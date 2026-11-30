@@ -350,7 +350,21 @@ GPT-2 的 `n_positions = 1024`，所以表有 1024 行；行数和上下文长�
 
 **方法二：不加向量，转角度。** Llama 之后的模型用 RoPE（旋转位置编码）：不改输入向量，而是在 attention 算 $$q \cdot k$$ 之前，把 $$q$$、$$k$$ 按各自的位置旋转一个角度（[《算法工程师的数学（03）：正交与旋转、特征值与 <span class="inline-tip" data-tip="singular value decomposition：奇异值分解">SVD</span>》](/orthogonal-rotation-svd-and-low-rank.html)的正交矩阵），使得两者的内积只依赖**位置差**。它不需要那张表、外推到更长上下文也更自然。[《现代 LLM 结构（03）：位置编码与外推》](/positional-encoding-and-long-context.html)专门讲它；本篇的玩具例子和 GPT-2 都用方法一。
 
-两种方法在上下文上限上的差别是：位置表只覆盖训练过的行数，RoPE 则按位置计算旋转角度，没有这道表行数的硬上限。1024 在当时并不算小——attention 的算量和 $$T \times T$$ 权重表都随 $$T^2$$ 增长（第六章第 6 节）；早期 BERT 是 512、GPT-3 是 2048，后来 4K、8K、128K 上下文则在 RoPE 上配合专门的扩展技术，[《现代 LLM 结构（03）：位置编码与外推》](/positional-encoding-and-long-context.html)会继续讲。
+位置表只覆盖训练过的行数，RoPE 按位置现算旋转角度，没有表行数这道硬上限。但用 RoPE 的模型上下文也不能无限长，限制来自另外三处：
+
+1. **训练时见过多长。** 模型只见过训练长度以内的位置差。Llama-3-8B 用 8K 上下文训练，直接拿去处理 32K 的输入，程序能跑，效果没有保证。模型标称的上下文长度（8K、128K）指的是训练覆盖到的长度。
+2. **算量。** attention 的算量和 $$T \times T$$ 权重表随 $$T^2$$ 增长（第六章第 6 节）。
+3. **显存。** 推理时每个处理过的 token 都要留着它的 K、V（[《一个 token 的旅程》的「KV cache」一章](/transformer-token-journey-training-and-inference.html#六kv-cache为什么旧-token-不用重算)），占用随 $$T$$ 线性增长。
+
+| 限制 | GPT-2（位置表） | Llama-3-8B（RoPE） |
+|---|---|---|
+| 参数里写死的上限 | 有，表只有 1024 行 | 没有 |
+| 训练覆盖的长度 | 1024 | 8192 |
+| 算量与显存随长度增长 | 有 | 有 |
+
+Table: 上下文长度的三种限制：RoPE 只去掉了第一种
+
+1024 在当时不算小：BERT 是 512，GPT-3 是 2048。后来的 128K 上下文，是在 RoPE 上配合专门的扩展方法、并在长序列上训练得到的，[《现代 LLM 结构（03）：位置编码与外推》](/positional-encoding-and-long-context.html)讲这些方法。
 
 用上一节那两句话把两种方法各走一遍。为了能口算，token 向量取二维：猫 = (2, 0)、追 = (0, 2)、狗 = (2, 1)；方法一的位置表取 4 行：位置 0 = (1, 0)、1 = (0, 1)、2 = (−1, 0)、3 = (0, −1)；方法二让每个位置转 30°（$$q$$、$$k$$ 直接取 token 向量本身，省掉 $$W_Q, W_K$$）：
 
@@ -1014,18 +1028,22 @@ Table: GPT-2 small 的参数量逐项：embedding 占 31.6%，FFN 占每层的 6
    也是 $$[T, d]$$。两个原因：残差连接要把子层输出**加回**输入，形状不同加不了；形状不变才能把任意多个 block 串起来，且 lm_head 只需要处理一种形状。见[第八章](#八残差连接与-layernorm让几十层能训)、[第十章](#十把它们叠起来)。
    </details>
 
-4. 为什么 FFN 占一层参数的三分之二，而不是 attention？
+4. GPT-2 的一层里，为什么 FFN 占参数的三分之二，而不是 attention？Llama-3-8B 的这个比例是多少？
 
    <details markdown="1"><summary>答案</summary>
 
-   attention 四个 $$d \times d$$ 矩阵共 $$4d^2$$；FFN 是 $$d \times 4d$$ 加 $$4d \times d$$ 共 $$8d^2$$。attention 本身（打分、softmax、加权求和）没有参数，参数只在投影矩阵里。见[第七章第 3 节](#3-ffn-占一层参数的三分之二)。
+   GPT-2：attention 四个 $$d \times d$$ 矩阵共 $$4d^2$$；FFN 是 $$d \times 4d$$ 加 $$4d \times d$$ 共 $$8d^2$$，占 $$8 / 12$$，即三分之二。attention 本身（打分、softmax、加权求和）没有参数，参数只在投影矩阵里。
+
+   Llama-3-8B 的矩阵形状不同，比例也不同：attention 是 $$2 \times 4096 \times 4096 + 2 \times 4096 \times 1024 \approx 41.9$$M，FFN 是 $$3 \times 4096 \times 14336 \approx 176.2$$M，FFN 约占 80%。各模型的比例不一样，FFN 占大头这一点相同。见[第六章第 7 节](#7-这一子层的参数)、[第七章第 3 节](#3-ffn-占一层参数的三分之二)。
    </details>
 
-5. GPT-2 的上下文上限是 1024 个 token，这个限制来自哪个部件？Llama 为什么没有同样的硬上限？
+5. GPT-2 的上下文上限是 1024 个 token，这个限制来自哪个部件？Llama 用 RoPE，没有这个部件，它的上下文可以无限长吗？
 
    <details markdown="1"><summary>答案</summary>
 
-   来自位置 embedding 表：它的行数就是训练前定下的上下文长度（`n_positions` = 1024），上限写死在参数里，第 1025 个位置没有训练过的向量，要加长只能扩表再训。Llama 用 RoPE，位置是一个角度而不是查表，任何位置都能算（能不能算得**好**是另一回事，[《现代 LLM 结构（03）：位置编码与外推》](/positional-encoding-and-long-context.html)讲外推）。见[第五章第 2 节](#2-两种给位置的方法)。
+   来自位置 embedding 表：它的行数就是训练前定下的上下文长度（`n_positions` = 1024），上限写死在参数里，第 1025 个位置没有训练过的向量，要加长只能扩表再训。
+
+   不能。Llama 用 RoPE，位置是一个现算的角度，任何位置都算得出来，参数里没有上限。但还有三种限制：模型只见过训练长度以内的位置差（Llama-3-8B 是 8K），超过之后效果没有保证；attention 的算量随 $$T^2$$ 增长；KV cache 的显存随 $$T$$ 线性增长。[《现代 LLM 结构（03）：位置编码与外推》](/positional-encoding-and-long-context.html)讲怎样把训练长度之外的位置用起来。见[第五章第 2 节](#2-两种给位置的方法)。
    </details>
 
 6. 原始 Transformer 的 decoder 有三个子层，GPT 只有两个，少了哪个？它的功能在 GPT 里由什么代替？
