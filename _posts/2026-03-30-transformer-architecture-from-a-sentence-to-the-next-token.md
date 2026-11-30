@@ -54,7 +54,7 @@ updated: 2026-11-29
 |---|---|---|---|---|---|
 | token embedding | 整数编号 → 向量（查表） | 有：$$V \times d$$ 的表 | `transformer.wte.weight` | $$[T, d]$$ | [第五章](#五token-embedding把编号变成向量) |
 | 位置 embedding | 告诉模型"这是第几个 token" | 有（GPT-2）/ 无（RoPE） | `transformer.wpe.weight` | $$[T, d]$$，加到 token 向量上 | [第六章](#六位置-embedding告诉模型这是第几个-token) |
-| attention 子层 | 每个 token 看别的 token、把有用的信息加到自己身上 | 有：四个 $$d \times d$$ 的矩阵 | `transformer.h.{i}.attn.c_attn`（$$W_Q, W_K, W_V$$ 拼成一个）<br/>`transformer.h.{i}.attn.c_proj`（$$W_O$$） | $$[T, d]$$，加回残差流 | [第七章](#七attention-子层让-token-互相看) |
+| attention 子层 | 每个 token 看别的 token、把有用的信息加到自己身上 | 有：四个矩阵，GPT-2 里都是 $$d \times d$$ | `transformer.h.{i}.attn.c_attn`（$$W_Q, W_K, W_V$$ 拼成一个）<br/>`transformer.h.{i}.attn.c_proj`（$$W_O$$） | $$[T, d]$$，加回残差流 | [第七章](#七attention-子层让-token-互相看) |
 | FFN 子层 | attention 只是对 $$V$$ 加权平均（线性）；FFN 逐 token「放大 → GELU → 压回」，给模型提供非线性，也是主要参数与知识的所在 | 有：两个矩阵，$$d \times 4d$$ 与 $$4d \times d$$ | `transformer.h.{i}.mlp.c_fc`<br/>`transformer.h.{i}.mlp.c_proj` | $$[T, d]$$，加回残差流 | [第八章](#八ffn-子层让每个-token-自己想一想) |
 | 残差连接 + LayerNorm | 让几十层能训得动 | LayerNorm 有 $$2d$$ 个；残差没有 | `transformer.h.{i}.ln_1`、`transformer.h.{i}.ln_2`<br/>最后一次是 `transformer.ln_f` | $$[T, d]$$ | [第九章](#九残差连接与-layernorm让几十层能训) |
 | lm_head | 向量 → 词表上的分数 | 有：$$d \times V$$，常与 embedding 表共用 | `lm_head.weight`（与 `transformer.wte.weight` 是同一个张量） | $$[T, V]$$ | [第十章](#十lm_head把向量变成词表上的分数) |
@@ -93,6 +93,12 @@ Table: attention 子层的四个矩阵与权重文件里两个线性层的对应
 
 拼成一个只是为了一次矩阵乘法算完，结果与三个矩阵各乘一次完全相同。
 
+**说明**：
+
+- **$$W_O$$ 做什么**：12 个头各算出一个 $$[T, 64]$$ 的结果，并排拼成 $$[T, 768]$$。拼完之后，第 1–64 维只来自头 0，第 65–128 维只来自头 1，各头的结果互不相干。乘 $$W_O$$ 之后，输出的每一维都是这 768 个数的加权和，12 个头的结果混到了一起，然后加回残差流。手算例子在[第七章第 6 节](#6-多头12-个头各看各的)。
+- **为什么叫 proj**：proj 是 projection（投影），这里指「乘一个矩阵，把向量变到另一组坐标里」。[原论文](https://arxiv.org/abs/1706.03762)把 $$W_Q, W_K, W_V, W_O$$ 都叫 projection，$$W_O$$ 的 O 是 output。GPT-2 的代码只把每个子层的最后一个线性层叫 `c_proj`，它的输出直接加回残差流：attention 子层的 `c_proj` 是 768 → 768，FFN 子层的 `c_proj` 是 3072 → 768。
+- **形状**：GPT-2 里四个矩阵都是 768 × 768。这不是必须的，别的模型有不是方阵的，见[第七章第 7 节](#7-这一子层的参数)。
+
 表里有两类东西，存放的位置和存活的时间不同：
 
 - **参数**：「参数存在哪」一列列出的张量，`{i}` 是 block 的序号 0–11，block 里的每个 `nn.Linear` 与 LayerNorm 下面各有 `.weight`、`.bias` 两个张量。模型建好时分配，训练时被更新，存盘时按这些键写进权重文件；模型有多大，说的就是它们。
@@ -113,18 +119,7 @@ Table: attention 子层的四个矩阵与权重文件里两个线性层的对应
 
 Table: 本文的六种部件与「七个权重矩阵」的对应——七个矩阵全落在 attention 与 FFN 两个子层里，其余四种部件在那张表之外
 
-FFN 那一行写成式子（省略偏置）：
-
-$$
-\text{GPT-2：}\ \text{FFN}(x) = \text{GELU}(x W_{\text{up}})\, W_{\text{down}}
-\qquad
-\text{Llama：}\ \text{FFN}(x) = \left[ \text{SiLU}(x W_{\text{gate}}) \odot (x W_{\text{up}}) \right] W_{\text{down}}
-$$
-
-**说明**：
-
-- GELU 和 SiLU 是同一类东西：逐元素的激活函数，没有参数。$$W_{\text{gate}}$$ 不是激活函数，是多出来的第三个矩阵，$$\odot$$ 是逐元素相乘。
-- 两者的差别在「放行多少」由谁算。GPT-2 的 $$\text{GELU}(z) = z \cdot \Phi(z)$$ 里，$$\Phi(z)$$ 在 0 到 1 之间，决定 $$z$$ 通过多少，它和 $$z$$ 都来自同一个 $$x W_{\text{up}}$$。Llama 把这件事交给单独的一路 $$x W_{\text{gate}}$$（过 SiLU），再去乘 $$x W_{\text{up}}$$，所以多一个矩阵。
+FFN 那一行的两种写法（公式、形状、参数量）在[第八章第 2 节](#2-gpt-2-与-llama-的两种写法)。
 
 所以那一节的 $$QK^\top$$、$$\mathrm{softmax}(\cdot)V$$ 是数据之间的运算、没有参数，这里的残差与 LayerNorm 同理；两边的数字也能互相印证——第十一章第 2 节数出 GPT-2 small 一层 7.09M 参数，几乎全在 `attn.c_attn`、`attn.c_proj`、`mlp.c_fc`、`mlp.c_proj` 这四个线性层里，两个 LayerNorm 只占 3072 个；把形状换成 Llama-3-8B 的，就是那一节的 218M。
 
@@ -141,7 +136,7 @@ $$
 | 五 | token embedding | 查表：编号 → 向量<br/>查表等价于 one-hot 乘矩阵 |
 | 六 | 位置 embedding | attention 不知道顺序（换序实验）<br/>两种给位置的方法：查位置表与 RoPE |
 | 七 | attention 子层 | 为什么需要它：GPT-2 真实的 attention 图<br/>Q / K / V 三个投影<br/>d = 4 的六步手算<br/>写成循环：两次求和的下标<br/>为什么除 √d、为什么 mask<br/>多头：怎么切、两个头的手算、为什么各头看的不一样<br/>这一子层的四个参数矩阵 |
-| 八 | FFN 子层 | 为什么 attention 之后还要它<br/>GELU 与 4d<br/>d = 2 的小 FFN：非线性起了什么作用<br/>知识存在哪 |
+| 八 | FFN 子层 | 为什么 attention 之后还要它<br/>GELU 与 4d<br/>d = 2 的小 FFN：非线性起了什么作用<br/>GPT-2 与 Llama 的两种写法<br/>知识存在哪 |
 | 九 | 残差连接与 LayerNorm | 深了为什么训不动<br/>LayerNorm 手算<br/>pre-norm 与 post-norm：LayerNorm 在加号的哪一边 |
 | 十 | lm_head | 最后一次 LayerNorm 与 lm_head<br/>与 embedding 表共享权重：logit 是内积 |
 | 十一 | 把它们叠起来 | 一个 block 的数据流<br/>GPT-2 small 的 1.24 亿参数逐项数出来 |
@@ -238,6 +233,19 @@ decoder-only 后来成为许多 LLM 的常见形态，可以从几种工程与�
 Table: 词表与 wte：行号对齐的两张表
 
 两张表靠同一个行号对上：词表把 `"The"` 变成 464，`wte` 用 464 取出向量。
+
+行号能对上，不是建表时安排的，是训练的结果：
+
+1. **先有词表。** 分词器先训练好，词表有多少行（50257）随之定下。
+2. **建模型时，`wte` 只知道行数。** 配置里写 `vocab_size = 50257`，模型据此分配一张 50257 行的表，里面是随机数。这时第 464 行与 `"The"` 没有任何关系。
+3. **训练把两者绑在一起。** 训练文本全部用这个分词器切。每次出现 `"The"`，模型读到的编号都是 464，被取出、被梯度更新的都是第 464 行。训练结束，第 464 行就成了 `"The"` 的向量。
+
+**说明**：
+
+- 词表不需要知道 `wte`。`wte` 需要知道的只有词表的行数，每一行对应哪个 token 是训练时学的。
+- 权重和分词器必须成对使用。Hugging Face 上的模型仓库把 `vocab.json` 和权重文件放在一起，就是这个原因。
+- 拿别的分词器给这份权重用，程序不会报错（只要编号小于 50257 就能取到一行），但取到的是别的 token 的向量，输出没有意义。
+- 往词表里加 token，`wte` 要同步加行。新行是随机数，要再训练才有用。
 
 `wte` 里的 $$50257 \times 768$$ 个数都是可训练参数。训练结束时，意思相近的词（cat / dog / kitten）的**行向量**方向接近。这不是设计出来的，是训练"顺便"学出来的。
 
@@ -523,6 +531,16 @@ Table: 把 d = 4 切成两个头：同一个 t2，两个头分出的权重不同
 
 两个头对同一个 token 给出了两组不同的权重：头 0 偏向 t2 自己；头 1 里 t2 的 query 是零向量，三个分数全是 0，于是平均分给三个 token。两个头的输出拼起来是 $$(0.75, 0.75, 0.33, 0.33)$$，再乘 $$W_O$$。它和单头的结果不一样：多头不是把单头的计算拆开做，而是换成了一个不同的函数——每个头在自己的子空间里单独做 softmax。
 
+拼起来的 4 个数里，前两个只来自头 0，后两个只来自头 1。$$W_O$$ 在这个玩具里是一个 $$4 \times 4$$ 的矩阵，取一个例子：
+
+$$
+(0.75,\ 0.75,\ 0.33,\ 0.33)
+\begin{pmatrix} 1 & 0 & 0 & 0 \\ 0 & 1 & 0 & 0 \\ 1 & 0 & 1 & 0 \\ 0 & 1 & 0 & 1 \end{pmatrix}
+= (1.08,\ 1.08,\ 0.33,\ 0.33)
+$$
+
+输出的第 1 个数是 $$0.75 \times 1 + 0.33 \times 1 = 1.08$$，同时用到了头 0 和头 1 的结果。不乘 $$W_O$$，输出的前两维永远只含头 0 的结果；$$W_O$$ 里的数是训练出来的，各头的结果按什么比例混合由它决定。
+
 "切"这个字容易让人以为是把输入向量的 768 维分给 12 个头、每头只看其中 64 维——不是。被切的是**投影之后**的结果：$$W_Q$$ 是一个 $$768 \times 768$$ 的矩阵，$$x W_Q$$ 得到 768 维，再平均切成 12 段；而 $$W_Q$$ 的第 $$i$$ 段 64 列本身就是一个独立的 $$768 \times 64$$ 小矩阵 $$W_Q^{(i)}$$。所以"切成 12 段"等价于"12 个头各有一个从**整个** 768 维输入读进来的小投影"，每个头都能看到输入的全部信息，切分的位置本身没有任何讲究——按 64 维平均切只是为了把 12 个小矩阵拼成一个大矩阵、一次乘完。
 
 那怎么保证各头看的方向不一样？**没有任何机制保证。** 12 套 $$W_Q^{(i)}, W_K^{(i)}, W_V^{(i)}$$ 只是随机初始化得不同，训练时梯度各自更新；"一个看上一个词、一个看主语"是训练"顺便"分工出来的结果，不是设计出来的。事实上也常常没分工好——GPT-2 里有不少头几乎只看第一个 token（相当于什么都不看），剪掉一层里的大部分头对效果影响很小[^heads]。多头的价值不在"保证每头一个方向"，而在于给了模型同时学多种关系的**容量**，用不用得上由训练决定。形状变化在 [《算法工程师的数学（01）：向量、矩阵与形状》](/vectors-matrices-shapes-and-flops.html)画过：
@@ -561,7 +579,28 @@ nanoGPT 把前三个矩阵拼成 `c_attn`（768 × 2304），把 $$W_O$$ 叫作 
 
 Attention 本身没有参数：打分、softmax、加权求和都是固定运算，学习发生在四个投影矩阵里。
 
-Llama 后续用 GQA 缩小 $$W_K, W_V$$，并去掉 bias；四个矩阵的角色不变（[《现代 LLM 结构（04）：Attention 变体与 KV cache》](/attention-variants-and-kv-cache.html)）。
+四个矩阵都是 $$d \times d$$，是原论文和 GPT-2 的取法，不是必须的。必须满足的只有三条：
+
+1. $$W_Q, W_K, W_V$$ 的输入一侧是 $$d$$：它们读的是残差流。
+2. $$W_O$$ 的输出一侧是 $$d$$：它的结果要加回残差流。
+3. 每个头的 Q 与 K 一样宽：两者要做点积。
+
+另一侧的宽度由头数和每头的维度决定。记 Q 的头数为 $$h$$、K 和 V 的头数为 $$h_{kv}$$、每头 $$d_h$$ 维，则 $$W_Q$$ 是 $$d \times (h \cdot d_h)$$，$$W_K, W_V$$ 是 $$d \times (h_{kv} \cdot d_h)$$，$$W_O$$ 是 $$(h \cdot d_h) \times d$$。原论文和 GPT-2 取 $$d_h = d / h$$、$$h_{kv} = h$$，四个就都成了 $$d \times d$$。两个不这样取的模型：
+
+| 模型 | $$d$$ | Q 的头数 × 每头维度 | K、V 的头数 | $$W_Q$$ | $$W_K, W_V$$ | $$W_O$$ |
+|---|---:|---|---:|---|---|---|
+| 原论文 base | 512 | 8 × 64 = 512 | 8 | 512 × 512 | 512 × 512 | 512 × 512 |
+| GPT-2 small | 768 | 12 × 64 = 768 | 12 | 768 × 768 | 768 × 768 | 768 × 768 |
+| Llama-3-8B | 4096 | 32 × 128 = 4096 | 8 | 4096 × 4096 | 4096 × 1024 | 4096 × 4096 |
+| Gemma 7B | 3072 | 16 × 256 = 4096 | 16 | 3072 × 4096 | 3072 × 4096 | 4096 × 3072 |
+
+Table: 四个模型里 attention 四个矩阵的形状（按各模型公开的 config.json 计算）
+
+**说明**：
+
+- Llama-3-8B 的 K、V 只有 8 个头，每 4 个 Q 头共用一组 K、V，所以 $$W_K, W_V$$ 只有 1024 列。这种做法叫 GQA（grouped-query attention，分组查询注意力），见[《现代 LLM 结构（04）：Attention 变体与 KV cache》](/attention-variants-and-kv-cache.html)。
+- Gemma 7B 的每头维度是 256，16 个头合起来 4096 维，比 $$d = 3072$$ 宽，四个矩阵都不是方阵。
+- Llama 和 Gemma 的这四个线性层都不带 bias。四个矩阵的角色在所有模型里相同。
 
 ## 八、FFN 子层：让每个 token 自己想一想
 
@@ -575,7 +614,7 @@ $$
 \text{FFN}(x) = \text{GELU}(x W_1 + b_1)\, W_2 + b_2, \qquad W_1 \in \mathbb{R}^{d \times 4d},\; W_2 \in \mathbb{R}^{4d \times d}
 $$
 
-先把 768 维放大到 3072 维，过一个非线性函数，再压回 768 维。GELU 是 ReLU 的平滑版本（[《深度学习基础（03）：反向传播——手推一个两层网络》](/backpropagation-by-hand.html)），负半轴不是硬截到 0 而是缓缓压到 0，GPT-2 起成为标配；公式与导数的完整对照见[《深度学习基础（04）：激活函数——从 sigmoid 到 SwiGLU》](/activation-functions-from-sigmoid-to-swiglu.html)。"4 倍"是原论文的经验选择，之后被沿用；Llama 换成三个矩阵的 SwiGLU、宽度改为约 2.7 倍（[《现代 LLM 结构（01）：从 GPT-2 到 Llama——五处改动与参数量》](/gpt2-to-llama-five-changes-and-parameter-count.html)讲 14336 怎么来的），但"放大 → 非线性 → 压回"的形状没变。
+先把 768 维放大到 3072 维，过一个非线性函数，再压回 768 维。GELU 是 ReLU 的平滑版本（[《深度学习基础（03）：反向传播——手推一个两层网络》](/backpropagation-by-hand.html)），负半轴不是硬截到 0 而是缓缓压到 0，GPT-2 起成为标配；公式与导数的完整对照见[《深度学习基础（04）：激活函数——从 sigmoid 到 SwiGLU》](/activation-functions-from-sigmoid-to-swiglu.html)。"4 倍"是原论文的经验选择，之后被沿用；Llama 换成三个矩阵的 SwiGLU（下一节），但"放大 → 非线性 → 压回"的形状没变。
 
 GELU 的定义是 $$\text{GELU}(z) = z \cdot \Phi(z)$$，$$\Phi$$ 是标准正态分布的累积分布函数（一个服从标准正态分布的随机数小于 $$z$$ 的概率）：$$z$$ 很大时 $$\Phi \approx 1$$，输出约等于 $$z$$；$$z$$ 很负时 $$\Phi \approx 0$$，输出约等于 0。
 
@@ -607,13 +646,78 @@ $$
 
 Table: 一个 d = 2 的小 FFN：输入取反，有 GELU 时输出不再跟着取反
 
-去掉 GELU，两个矩阵乘起来就是一个 $$2 \times 2$$ 矩阵 $$W_1 W_2 = \begin{pmatrix} 2 & 0 \\ 1 & 3 \end{pmatrix}$$，输入取反输出也只是取反，两层等于一层。加上 GELU，第 2 个中间单元对 $$x = (1, -1)$$ 的值是 −2，几乎被关掉（−0.05）；对 $$-x$$ 是 2，几乎原样通过（1.95）。同一个单元对一种输入"打开"、对另一种"关闭"，输出就不再是输入的线性函数。下面第 3 节说的"探测器"，指的就是这种按输入开关的中间单元。
+去掉 GELU，两个矩阵乘起来就是一个 $$2 \times 2$$ 矩阵 $$W_1 W_2 = \begin{pmatrix} 2 & 0 \\ 1 & 3 \end{pmatrix}$$，输入取反输出也只是取反，两层等于一层。加上 GELU，第 2 个中间单元对 $$x = (1, -1)$$ 的值是 −2，几乎被关掉（−0.05）；对 $$-x$$ 是 2，几乎原样通过（1.95）。同一个单元对一种输入"打开"、对另一种"关闭"，输出就不再是输入的线性函数。下面第 4 节说的"探测器"，指的就是这种按输入开关的中间单元。
 
-### 2. 它在一层里占了三分之二
+### 2. GPT-2 与 Llama 的两种写法
+
+GPT-2 的 FFN 是两个矩阵夹一个激活函数。Llama 以及之后的大多数开源模型用三个矩阵的 SwiGLU（Swish-Gated Linear Unit，Swish 门控线性单元；Swish 是 SiLU 的另一个名字）。Llama 把放大的矩阵叫 up、压回的叫 down、多出来的叫 gate；上一节的 $$W_1$$、$$W_2$$ 按这个叫法就是 $$W_{\text{up}}$$、$$W_{\text{down}}$$：
+
+$$
+\begin{aligned}
+\text{GPT-2：}\quad & \text{FFN}(x) = \text{GELU}(x W_{\text{up}} + b_1)\, W_{\text{down}} + b_2 \\
+\text{Llama：}\quad & \text{FFN}(x) = \left[ \text{SiLU}(x W_{\text{gate}}) \odot (x W_{\text{up}}) \right] W_{\text{down}}
+\end{aligned}
+$$
+
+$$\odot$$ 是逐元素相乘。Llama 的式子里没有 $$b$$，不是省略：它的线性层都不带偏置。
+
+```mermaid
+%% 图：GPT-2 small 与 Llama-3-8B 的 FFN：两个矩阵一条路，三个矩阵两条路
+flowchart LR
+    subgraph OLD["GPT-2 small：两个矩阵"]
+        direction TB
+        A0["x #91;T, 768#93;"] --> A1["<b>乘 W_up（c_fc）</b><br/>#91;T, 3072#93;"]
+        A1 --> A2["<b>GELU</b><br/>无参数，#91;T, 3072#93;"]
+        A2 --> A3["<b>乘 W_down（c_proj）</b><br/>#91;T, 768#93;"]
+    end
+    subgraph NEW["Llama-3-8B：三个矩阵"]
+        direction TB
+        B0["x #91;T, 4096#93;"] --> B1["<b>乘 W_gate（gate_proj）</b><br/>#91;T, 14336#93;"]
+        B0 --> B2["<b>乘 W_up（up_proj）</b><br/>#91;T, 14336#93;"]
+        B1 --> B5["<b>SiLU</b><br/>无参数，#91;T, 14336#93;"]
+        B5 --> B3["<b>逐元素相乘</b><br/>无参数，#91;T, 14336#93;"]
+        B2 --> B3
+        B3 --> B4["<b>乘 W_down（down_proj）</b><br/>#91;T, 4096#93;"]
+    end
+    OLD ~~~ NEW
+```
+
+| 对比项 | GPT-2 small | Llama-3-8B |
+|---|---|---|
+| 矩阵 | 两个：$$W_{\text{up}}$$、$$W_{\text{down}}$$ | 三个：$$W_{\text{gate}}$$、$$W_{\text{up}}$$、$$W_{\text{down}}$$ |
+| 权重文件里的名字 | `mlp.c_fc`、`mlp.c_proj` | `mlp.gate_proj`、`mlp.up_proj`、`mlp.down_proj` |
+| 激活函数（无参数） | $$\text{GELU}(z) = z \cdot \Phi(z)$$ | $$\text{SiLU}(z) = z \cdot \sigma(z)$$，$$\sigma$$ 是 sigmoid |
+| 中间宽度 | 3072，是 $$d$$ 的 4 倍 | 14336，是 $$d$$ 的 3.5 倍 |
+| 偏置 | 两个线性层都有 | 没有 |
+| 一层 FFN 的参数量 | 2 × 768 × 3072 + 3072 + 768 = 4,722,432 | 3 × 4096 × 14336 = 176,160,768 |
+
+Table: GPT-2 small 与 Llama-3-8B 的 FFN 对照
+
+只看一个中间单元。「系数」是乘到 up 这一路上的那个数：
+
+| 写法 | up 这一路的值 | gate 这一路的值 | 系数 | 这个单元的输出 |
+|---|---:|---:|---:|---:|
+| GPT-2 | 2 | 没有这一路 | $$\Phi(2) = 0.977$$ | 1.954 |
+| GPT-2 | −2 | 没有这一路 | $$\Phi(-2) = 0.023$$ | −0.046 |
+| Llama | 1 | 2 | $$\text{SiLU}(2) = 1.762$$ | 1.762 |
+| Llama | 1 | −2 | $$\text{SiLU}(-2) = -0.238$$ | −0.238 |
+| Llama | −1 | 2 | $$\text{SiLU}(2) = 1.762$$ | −1.762 |
+
+Table: 一个中间单元的输出：GPT-2 的系数由 up 的值自己决定，Llama 的系数由另一路 gate 决定
+
+**说明**：
+
+- **GELU 和 SiLU 是同一类东西**：逐元素的激活函数，没有参数。$$W_{\text{gate}}$$ 不是激活函数，是多出来的第三个矩阵。
+- **差别在系数由谁算**。GPT-2 的系数 $$\Phi(z)$$ 和被乘的 $$z$$ 是同一个数算出来的，$$z$$ 定了输出就定了（表的前两行）。Llama 的系数来自另一个矩阵 $$W_{\text{gate}}$$：up 这一路同样是 1，gate 是 2 时输出 1.762，gate 是 −2 时输出 −0.238（第 3、4 行）。
+- **多一个矩阵，参数量没有按 1.5 倍涨**。中间宽度仍取 $$4d$$ 的话，三个矩阵是 $$12d^2$$ 个参数。把宽度缩到 $$\tfrac{8}{3}d$$，三个矩阵是 $$3 \times d \times \tfrac{8}{3}d = 8d^2$$，与两个矩阵的 $$2 \times d \times 4d = 8d^2$$ 相同。Llama-2-7B 就是这样取的：$$\tfrac{8}{3} \times 4096 \approx 10923$$，向上取到 256 的倍数是 11008。Llama-3-8B 在此基础上再乘 1.3，得到 14336（[《现代 LLM 结构（01）：从 GPT-2 到 Llama——五处改动与参数量》](/gpt2-to-llama-five-changes-and-parameter-count.html)有完整的算式）。
+- **为什么换**：依据是实验。[Shazeer 2020《GLU Variants Improve Transformer》](https://arxiv.org/abs/2002.05202)在参数量和计算量相同的条件下比较了几种写法，SwiGLU 的效果好于 ReLU 和 GELU 的两矩阵 FFN。论文没有给出原因，原话是「We offer no explanation as to why these architectures seem to work」。此后 PaLM、Llama 和多数开源模型都用了它。
+- **实现上 gate 和 up 常拼成一个矩阵**。两路读的是同一个 $$x$$，vLLM 的 Llama 实现把 $$W_{\text{gate}}$$ 和 $$W_{\text{up}}$$ 横着拼成 `gate_up_proj`（4096 × 28672），乘一次再把结果对半切开。这与 `c_attn` 把 $$W_Q, W_K, W_V$$ 拼成一个是同一个做法。
+
+### 3. 它在一层里占了三分之二
 
 一层的参数数一数：attention 四个矩阵 $$4d^2$$，FFN 两个矩阵 $$8d^2$$——**FFN 占一层参数的三分之二**（GPT-2 small：4.72M 对 2.36M）。这个比例在 Llama 上更高（约 80%，[《现代 LLM 结构（01）：从 GPT-2 到 Llama——五处改动与参数量》](/gpt2-to-llama-five-changes-and-parameter-count.html)的表）。所以"大模型的参数主要在 attention 里"是个常见误解；attention 负责决定看谁，真正的"存储"在 FFN。
 
-### 3. 知识存在哪
+### 4. 知识存在哪
 
 有一个有用的直觉：把 $$W_1$$ 的 3072 列看成 3072 个"探测器"，每个探测器问输入向量一个问题（"这是不是在讲一种动物？""前面是不是出现了 Paris？"），GELU 决定答"是"的强度，$$W_2$$ 再把答"是"的探测器对应的"回答向量"加起来。可解释性研究（Geva 等，2021 起）确实在真实模型的 FFN 里找到了这种 key–value 结构：某些神经元专门在特定主题出现时激活，并把对应的词推向输出。这也是为什么"往模型里塞知识"（预训练）主要涨的是 FFN，而 MoE（[《现代 LLM 结构（06）：MoE 的路由、激活参数量与通信形态》](/moe-compute-and-communication.html)）选择把 **FFN** 复制成多个专家而不是复制 attention。
 
@@ -810,7 +914,7 @@ Table: GPT-2 small 的参数量逐项：embedding 占 31.6%，FFN 占每层的 6
 
    <details markdown="1"><summary>答案</summary>
 
-   attention 四个 $$d \times d$$ 矩阵共 $$4d^2$$；FFN 是 $$d \times 4d$$ 加 $$4d \times d$$ 共 $$8d^2$$。attention 本身（打分、softmax、加权求和）没有参数，参数只在投影矩阵里。见[第八章第 2 节](#2-它在一层里占了三分之二)。
+   attention 四个 $$d \times d$$ 矩阵共 $$4d^2$$；FFN 是 $$d \times 4d$$ 加 $$4d \times d$$ 共 $$8d^2$$。attention 本身（打分、softmax、加权求和）没有参数，参数只在投影矩阵里。见[第八章第 3 节](#3-它在一层里占了三分之二)。
    </details>
 
 5. GPT-2 的上下文上限是 1024 个 token，这个限制来自哪个部件？Llama 为什么没有同样的硬上限？
