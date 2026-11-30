@@ -2531,7 +2531,18 @@ How it is built (`_plugins/moments.rb`):
   「一切机制都建立在一个事实上」, 「读的时候带着 L0 第八篇的置信区间」). Write the
   concrete statement instead: what the thing is, what number, where it is
   used. Cut sentences that only grade the reader or announce what the text
-  is about to do.
+  is about to do. More of the same, flagged on Transformer 01 (author,
+  2026-11-30, Discussion #376: 「记住，这些都是AI味浓的表现，以后不要用这种
+  表述方式了」): 「一个有用的读法：」, 「有一个有用的直觉：」, 「两个观察：」,
+  「一层的参数数一数：」, 「数一数图里有几种……——六种」, 「两个不这样取的
+  模型：」, 「先把……祛魅」, 「接下来要说一件容易被忽略……的事」, 「更深一层的
+  原因……一句话版本」, and a section heading that hides its subject
+  (「它在一层里占了三分之二」 → 「FFN 占一层参数的三分之二」). Write the way a
+  person would say it — 「可以这么理解：」, 「算一下 GPT-2 一层的参数量：」,
+  「这个取法没有限制，Llama-3-8B 和 Gemma 7B 就不是这么做的：」 — or use
+  「**说明**：」 + a list; several observations are always a list. A heading
+  names its subject. A chapter too thin to stand alone becomes a subsection
+  of its neighbour (same discussion).
 - **Code and prose must be linkable**: in a multi-line block that the prose
   discusses piece by piece, mark the lines (`# ①`, `# ②` … or trailing
   comments) and refer to the marks. 「逐行解释」 is a code block followed by a

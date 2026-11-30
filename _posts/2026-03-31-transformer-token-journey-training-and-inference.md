@@ -112,7 +112,7 @@ loss（标量）: 2.7805   ≈ ln(16) = 2.7726
 
 三件事情值得关注：
 
-- 从 `wte` 到 `ln_f`，形状一直是 $$[B, T, d] = [2, 5, 8]$$——[《Transformer 长什么样》的「把它们叠起来」一章](/transformer-architecture-from-a-sentence-to-the-next-token.html#十一把它们叠起来)说的"每个方框输入输出相同"在这里变成一列相同的数字；只有两处临时变宽（QKV 合并成 $$3d$$、FFN 放大到 $$4d$$）又缩回来。
+- 从 `wte` 到 `ln_f`，形状一直是 $$[B, T, d] = [2, 5, 8]$$——[《Transformer 长什么样》的「把它们叠起来」一章](/transformer-architecture-from-a-sentence-to-the-next-token.html#十把它们叠起来)说的"每个方框输入输出相同"在这里变成一列相同的数字；只有两处临时变宽（QKV 合并成 $$3d$$、FFN 放大到 $$4d$$）又缩回来。
 - `lm_head` 之后是 $$[B, T, V] = [2, 5, 16]$$：**每个位置**都有一个词表分布，不只是最后一个。这是下一节的关键。
 - 随机初始化的 loss 恰好约等于 $$\ln V = \ln 16 = 2.77$$：模型还什么都不会，每个位置在 16 个词里均匀乱猜，交叉熵就是 $$\ln V$$（《[算法工程师的数学（05）：从最大似然到交叉熵——第一个要会推的 loss](/from-maximum-likelihood-to-cross-entropy.html)》）。GPT-2 词表 50257，训练开始时 loss 约 10.8，同理。
 

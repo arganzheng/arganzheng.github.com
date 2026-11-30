@@ -91,7 +91,7 @@ Table: 本文的章节安排与 train.py 的对应
 
 ## 二、数据：`prepare.py` 把文本变成整数
 
-模型吃的是 token 编号（[《Transformer 长什么样》的「token embedding」一章](/transformer-architecture-from-a-sentence-to-the-next-token.html#五token-embedding把编号变成向量)）。莎士比亚这个例子用**字符级**分词：每个不同的字符就是一个 token，词表只有 65 个（大小写字母各 26 个、10 个标点、数字 3、空格、换行）：
+模型吃的是 token 编号（[《Transformer 长什么样》的「token embedding」一章](/transformer-architecture-from-a-sentence-to-the-next-token.html#四token-embedding把编号变成向量)）。莎士比亚这个例子用**字符级**分词：每个不同的字符就是一个 token，词表只有 65 个（大小写字母各 26 个、10 个标点、数字 3、空格、换行）：
 
 ```python title='prepare.py 节选：字符级分词与 train.bin / val.bin'
 # data/shakespeare_char/prepare.py（节选：略去下载、打印与 encode / decode 两个函数的包装）
@@ -641,7 +641,7 @@ Table: 只改层数：参数量、loss 与每步耗时（耗时按 mps 上单独
 
 读这张表：
 
-- **参数量**：每加一层多 0.20M（一层 = attention 4 个 $$128 \times 128$$ + FFN 两个 $$128 \times 512$$ ≈ 0.197M），embedding 那 $$65 \times 128 + 64 \times 128$$ 不随层数变——[《Transformer 长什么样》第十一章的参数表](/transformer-architecture-from-a-sentence-to-the-next-token.html#2-gpt-2-small-的-124-亿参数)在另一个模型上又对了一次。
+- **参数量**：每加一层多 0.20M（一层 = attention 4 个 $$128 \times 128$$ + FFN 两个 $$128 \times 512$$ ≈ 0.197M），embedding 那 $$65 \times 128 + 64 \times 128$$ 不随层数变——[《Transformer 长什么样》第十章的参数表](/transformer-architecture-from-a-sentence-to-the-next-token.html#2-gpt-2-small-的-124-亿参数)在另一个模型上又对了一次。
 - **loss**：2 → 4 层降了 0.16，4 → 8 层只降了 0.07。翻倍的参数换来的收益在递减；而且 8 层的 train / val 差距（1.41 / 1.59）比 2 层（1.71 / 1.82）大——模型越大越容易把 1 MB 的数据背下来。
 - **每步耗时**：层是串行的（第 $$l$$ 层的输入是第 $$l-1$$ 层的输出），8 层的一步大约是 4 层的两倍。同样 7 分钟，2 层能跑 4000 步、8 层只能跑 1000 步——"更深"不是免费的。
 

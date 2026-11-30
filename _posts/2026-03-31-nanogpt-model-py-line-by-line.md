@@ -71,11 +71,11 @@ Table: model.py 里五样运行时对象的创建时机、存放位置与去向
 | 类 | 行数 | 对应《Transformer 长什么样》的哪一章 | 做什么 |
 |---|---:|---|---|
 | `LayerNorm` | 10 | [「LayerNorm 做什么」一节](/transformer-architecture-from-a-sentence-to-the-next-token.html#2-layernorm-做什么) | 可选 bias 的 LayerNorm（PyTorch 自带的不支持 `bias=False`） |
-| `CausalSelfAttention` | 48 | [「Attention 子层」一章](/transformer-architecture-from-a-sentence-to-the-next-token.html#七attention-子层让-token-互相看) | Q / K / V 投影、多头、causal mask、softmax、加权求和、W_O |
-| `MLP` | 15 | [「FFN 子层」一章](/transformer-architecture-from-a-sentence-to-the-next-token.html#八ffn-子层让每个-token-自己想一想) | $$d \to 4d \to$$ GELU $$\to d$$ |
+| `CausalSelfAttention` | 48 | [「Attention 子层」一章](/transformer-architecture-from-a-sentence-to-the-next-token.html#六attention-子层让-token-互相看) | Q / K / V 投影、多头、causal mask、softmax、加权求和、W_O |
+| `MLP` | 15 | [「FFN 子层」一章](/transformer-architecture-from-a-sentence-to-the-next-token.html#七ffn-子层让每个-token-自己想一想) | $$d \to 4d \to$$ GELU $$\to d$$ |
 | `Block` | 13 | [「一个 block」一节](/transformer-architecture-from-a-sentence-to-the-next-token.html#1-一个-block) | pre-norm + 两个残差 |
 | `GPTConfig` | 9 | 全篇的超参数 | `block_size`、`vocab_size`、`n_layer`、`n_head`、`n_embd`、`dropout`、`bias` |
-| `GPT` | 213 | [「token embedding」](/transformer-architecture-from-a-sentence-to-the-next-token.html#五token-embedding把编号变成向量)、[「位置 embedding」](/transformer-architecture-from-a-sentence-to-the-next-token.html#六位置-embedding告诉模型这是第几个-token)、[「lm_head」](/transformer-architecture-from-a-sentence-to-the-next-token.html#十lm_head把向量变成词表上的分数)三章；两条动态线见[《一个 token 的旅程》](/transformer-token-journey-training-and-inference.html) | embedding、堆 block、lm_head、权重共享、初始化；`forward`、`generate`、`from_pretrained`、`configure_optimizers`、`estimate_mfu` |
+| `GPT` | 213 | [「token embedding」](/transformer-architecture-from-a-sentence-to-the-next-token.html#四token-embedding把编号变成向量)、[「位置 embedding」](/transformer-architecture-from-a-sentence-to-the-next-token.html#五位置-embedding告诉模型这是第几个-token)、[「lm_head」](/transformer-architecture-from-a-sentence-to-the-next-token.html#九lm_head把向量变成词表上的分数)三章；两条动态线见[《一个 token 的旅程》](/transformer-token-journey-training-and-inference.html) | embedding、堆 block、lm_head、权重共享、初始化；`forward`、`generate`、`from_pretrained`、`configure_optimizers`、`estimate_mfu` |
 
 Table: nanoGPT model.py 的六个类与它们对应的结构
 
@@ -288,7 +288,7 @@ class Block(nn.Module):
         return x
 ```
 
-[`MLP`](#mlp-init) 是[《Transformer 长什么样》的「FFN 子层」一章](/transformer-architecture-from-a-sentence-to-the-next-token.html#八ffn-子层让每个-token-自己想一想)的公式原样：`c_fc` 放大到 $$4d$$（$$768 \to 3072$$），GELU，`c_proj` 压回 $$d$$。[`forward`](#mlp-fwd) 四行按顺序执行，每个 token 各自过——`nn.Linear` 作用于最后一维，前面的 `[B, T]` 都是"批"，所以 token 之间天然不交流。
+[`MLP`](#mlp-init) 是[《Transformer 长什么样》的「FFN 子层」一章](/transformer-architecture-from-a-sentence-to-the-next-token.html#七ffn-子层让每个-token-自己想一想)的公式原样：`c_fc` 放大到 $$4d$$（$$768 \to 3072$$），GELU，`c_proj` 压回 $$d$$。[`forward`](#mlp-fwd) 四行按顺序执行，每个 token 各自过——`nn.Linear` 作用于最后一维，前面的 `[B, T]` 都是"批"，所以 token 之间天然不交流。
 
 [`Block`](#block-init) 把四个部件装在一起，[`forward` 两行](#block-fwd)就是[「一个 block」一节](/transformer-architecture-from-a-sentence-to-the-next-token.html#1-一个-block)那张数据流图：`x + attn(ln_1(x))`——先归一化、过 attention、加回原来的 `x`（残差）；再对 FFN 做一遍。LayerNorm 在子层**之前**（pre-norm），残差加的是**归一化之前**的 `x`——这两点决定了残差流不经过任何归一化，梯度有一条直通路（[「pre-norm 与 post-norm」一节](/transformer-architecture-from-a-sentence-to-the-next-token.html#3-pre-norm-与-post-norm)）。
 
