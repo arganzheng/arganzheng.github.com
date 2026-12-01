@@ -236,7 +236,7 @@ class EngineCore:
 一轮 `schedule()` 的顺序：
 
 1. **先排 running 队列。** 对每个请求算出 `num_new_tokens`，截到剩余预算，再调 `kv_cache_manager.allocate_slots(request, num_new_tokens, ...)` 给这些 token 要 block。
-2. **块不够就抢占。** `allocate_slots` 返回 `None` 表示空闲块不够。默认 FCFS 策略弹出 running 队列尾部的请求（priority 策略选优先级最低的），`_preempt_request` 释放它的全部 block、把 `num_computed_tokens` 清零、放回 waiting 队首，然后重试分配。被抢占的请求下次调度时重新 prefill，前缀缓存里还没被驱逐的块可以直接复用。
+2. **块不够就抢占。** `allocate_slots` 返回 `None` 表示空闲块不够。默认 FCFS 策略弹出 running 队列尾部的请求（priority 策略选优先级最低的），`_preempt_request` 释放它的全部 block、把 `num_computed_tokens` 清零、放回 waiting（FCFS 在队首，priority 按优先级插入），然后重试分配。被抢占的请求下次调度时重新 prefill，前缀缓存里还没被驱逐的块可以直接复用。
 3. **再排 waiting 队列。** 本轮只要发生过抢占，就不接纳新请求。否则逐个取 waiting 请求：running 数到上限就停；`num_computed_tokens == 0` 的请求先调 `kv_cache_manager.get_computed_blocks(request)` 查前缀缓存，命中的 token 不再计算；剩下的 token 走 `allocate_slots`，失败就停止接纳。
 4. **打包 `SchedulerOutput`。** 首次调度的请求放进 `scheduled_new_reqs`（`NewRequestData`，带完整 prompt token ids、采样参数、block ids），已在 Worker 上的放进 `scheduled_cached_reqs`（`CachedRequestData`，只带新 block ids 等增量），再加上每个请求的 `num_scheduled_tokens`、总数 `total_num_scheduled_tokens`、`finished_req_ids` / `preempted_req_ids`，以及投机解码、多模态 encoder 输入等扩展字段。
 
@@ -255,7 +255,7 @@ flowchart TB
     S["<b>Scheduler.schedule()</b><br/>token_budget = max_num_scheduled_tokens"]
     R["<b>取 running 队列下一个请求</b><br/>num_new_tokens 截到剩余预算"]
     A["<b>KVCacheManager.allocate_slots()</b><br/>BlockPool.get_new_blocks()：空闲块够吗？"]
-    P["<b>Scheduler._preempt_request()</b><br/>• KVCacheManager.free() → BlockPool.free_blocks()<br/>• ref_cnt − 1<br/>• 请求放回 waiting 队首"]
+    P["<b>Scheduler._preempt_request()</b><br/>• KVCacheManager.free() → BlockPool.free_blocks()<br/>• ref_cnt − 1<br/>• 请求放回 waiting（FCFS 在队首）"]
     OK["<b>记入本轮</b><br/>token_budget −= num_new_tokens"]
     W["<b>取 waiting 队首请求</b><br/>running 数未到 max_num_running_reqs"]
     G["<b>KVCacheManager.get_computed_blocks()</b><br/>查 BlockPool 的 hash → block 表，得到命中的块"]
