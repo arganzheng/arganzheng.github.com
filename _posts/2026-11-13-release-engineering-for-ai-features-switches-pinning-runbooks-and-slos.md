@@ -7,7 +7,7 @@ tags: [AI, LLM, AI-Application, Production, Release, SRE, SLO]
 catalog: true
 ---
 
-事故先说：周五下午一位工程师在控制台改了一句 system prompt 上线；周一发现一类用例的拒答率翻倍——但没有版本记录，不知道改了什么，也没法一键回滚；同时供应商在周末把浮动别名指向了新快照，两个变化叠在一起，分不清谁造成的。另一个：模型供应商宕机 40 分钟，AI 功能全部报错，没有 fallback、没有降级、没有 runbook，值班的人不知道该做什么。
+一个事故：周五下午一位工程师在控制台改了一句 system prompt 上线；周一发现一类用例的拒答率翻倍——但没有版本记录，不知道改了什么，也没法一键回滚；同时供应商在周末把浮动别名指向了新快照，两个变化叠在一起，分不清谁造成的。另一个：模型供应商宕机 40 分钟，AI 功能全部报错，没有 fallback、没有降级、没有 runbook，值班的人不知道该做什么。
 
 这一篇把《Prompt 与上下文工程》的[《prompt 当代码管》](/prompts-as-code-versioning-evals-and-context-vs-retrieval.html)（prompt 当代码管）与《评测、可观测与可追溯》的[《回归与门禁》](/regression-gates-silent-model-updates-ab-and-online-evaluation.html)（门禁、影子、灰度）合成一个**发布体系**：什么算发布、特性开关与 kill switch、钉版本、依赖变更的纳入、五本 runbook、质量与成本 SLO、值班。
 
@@ -23,13 +23,13 @@ catalog: true
 %%{init: {"flowchart": {"wrappingWidth": 270}}}%%
 %% 图：改动 = 发布：版本 → 门禁 → 灰度 → 生产 / 回滚，钉快照与 kill switch
 flowchart TB
-    C["<b>任何会改变模型行为的改动</b><br/>prompt · 模型快照 · effort · schema · 工具集 · 检索配置 · harness 版本"] -- "改动 = 发布" --> V["<b>不可变版本 + 标签</b><br/>staging / canary / production"]
+    C["<b>任何会改变模型行为的改动</b><br/>• prompt<br/>• 模型快照<br/>• effort<br/>• schema<br/>• 工具集<br/>• 检索配置<br/>• harness 版本"] -- "改动 = 发布" --> V["<b>不可变版本 + 标签</b><br/>• staging<br/>• canary<br/>• production"]
     V --> G["门禁：评测集（《回归与门禁》）"]
     G -- "过" --> CN["灰度：特性开关按租户 / 比例放量"]
     CN -- "在线指标正常" --> PR["production"]
     CN -- "回归" --> RB["一键回滚到上一个版本"]
     PR -. "供应商别名指向新快照：钉住快照 + 依赖变更单独发布，<br/>两个变化不叠在一起" .-> V
-    K["kill switch：供应商宕机 40 分钟 → 关掉 AI 功能走降级路径<br/>runbook 写清谁在什么信号下按"] -.-> PR
+    K["<b>kill switch</b><br/>• 供应商宕机 40 分钟 → 关掉 AI 功能走降级路径<br/>• runbook 写清谁在什么信号下按"] -.-> PR
 
 ```
 
@@ -102,11 +102,12 @@ Table: 算作发布的改动清单
 > 对得上：按租户 / 用户比例生效、灰度就是对 1% 打开新版本、kill switch 就是不发版就能拨的运维开关——feature flag 平台的做法原样可用。对不上的是关掉之后去哪：普通 flag 关掉通常回到旧代码路径，那条路一直在跑、确定可用；AI 功能的降级路径（规则回答、缓存答案、转人工）平时没有流量，要单独建、单独演练，否则 kill switch 切到的是一条没人走过的路。
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 400}}}%%
 %% 图：开关的三个层次与三种状态——功能级（整个 AI 功能：开 / 降级 / 关，按租户与比例），能力级（agent 的某个工具、检索的某一路、judge 抽样各自可关），版本级（prompt / 模型的 canary 与 production 标签）；kill switch 是值班在秒级把任一层切到降级或关的权限，不经发布流程，上线前就要存在并演练过
 flowchart TB
     subgraph F["功能级：「AI 客服」"]
         direction LR
-        F1["开：正常"] --> F2["降级：规则回答 · 缓存答案 · 转人工<br/>或更便宜 / 保守的配置"] --> F3["关：不可用，有提示"]
+        F1["开：正常"] --> F2["<b>降级</b><br/>• 规则回答<br/>• 缓存答案<br/>• 转人工<br/>• 或更便宜 / 保守的配置"] --> F3["关：不可用，有提示"]
     end
     subgraph C["能力级：功能内部各自可关"]
         direction LR
@@ -117,7 +118,7 @@ flowchart TB
         V1["canary → prompt v13 · 1%"] ~~~ V2["production → prompt v12 · 99%"]
     end
     F ~~~ C ~~~ V
-    KS["kill switch：值班秒级操作，不改代码不经发布<br/>供应商宕机 → 降级 · 成本暴涨 → 关非核心 · 注入事件 → 关涉事工具 · 质量骤降 → 标签回旧版"] -.-> F
+    KS["<b>kill switch：值班秒级操作，不改代码不经发布</b><br/>• 供应商宕机 → 降级<br/>• 成本暴涨 → 关非核心<br/>• 注入事件 → 关涉事工具<br/>• 质量骤降 → 标签回旧版"] -.-> F
     KS -.-> C
     KS -.-> V
     classDef ok fill:#eefaf0,stroke:#4d9a5c,color:#222
@@ -293,11 +294,12 @@ Table: 四类 SLO
 质量与成本 SLO 是 AI 功能新增的两类；各有**错误预算**——预算耗尽时冻结非紧急发布、先修（SRE 的老规则）。
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 230}}}%%
 %% 图：四类 SLO 与错误预算——可用性（成功率含 fallback 后 99.9%）、延迟（TTFT p95 ≤ 1.5 s）、质量（在线 judge ≥ 4.0、格式失败 ≤ 0.5%、点踩率 ≤ 3%）、成本（每任务 p95 ≤ 0.50 美元）；每类一个月度错误预算，消耗到 100% 就冻结非紧急发布先修；质量与成本是 AI 功能新增的两类，前两类是传统 SRE 的
 flowchart LR
     subgraph SLO["四类 SLO（月度）"]
         direction TB
-        A["<b>可用性：成功率 ≥ 99.9%</b><br/>（含 fallback 后）"] ~~~ L["<b>延迟：TTFT p95 ≤ 1.5 s</b><br/>总时长 p95"] ~~~ Q["<b>质量：在线 judge ≥ 4.0 / 5</b><br/>格式失败 ≤ 0.5% · 点踩率 ≤ 3%"] ~~~ C["<b>成本：每任务 p95 ≤ 0.50 美元</b><br/>每功能日消耗"]
+        A["<b>可用性：成功率 ≥ 99.9%</b><br/>（含 fallback 后）"] ~~~ L["<b>延迟：TTFT p95 ≤ 1.5 s</b><br/>总时长 p95"] ~~~ Q["<b>质量：在线 judge ≥ 4.0 / 5</b><br/>• 格式失败 ≤ 0.5%<br/>• 点踩率 ≤ 3%"] ~~~ C["<b>成本：每任务 p95 ≤ 0.50 美元</b><br/>每功能日消耗"]
     end
     SLO --> EB["错误预算：每类允许的月度违约量"]
     EB -->|"消耗 < 100%"| GO["正常发布节奏"]
