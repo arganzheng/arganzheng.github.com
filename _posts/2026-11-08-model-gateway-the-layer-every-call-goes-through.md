@@ -7,9 +7,7 @@ tags: [AI, LLM, AI-Application, Production, Gateway, LiteLLM]
 catalog: true
 ---
 
-事故先说：一个团队有十二个服务各自调模型，每个服务的环境变量里有一份供应商 API key；某个 key 被写进了日志、日志被同步到第三方；月底账单是一个总数，没人知道哪个功能花了多少；供应商限流时十二个服务各自重试，把限流打得更狠；想加一个 fallback 供应商，要改十二处。这些问题的共同解是一层**模型网关**：所有模型调用经过它，供应商 key 只在它那里，路由、限流、归因、日志在一处。
-
-这一篇讲网关的七项职责、市面上的选项各是什么定位、什么时候自建、以及网关**不该**做什么。
+一个团队有十二个服务各自调模型，每个服务的环境变量里有一份供应商 API key；某个 key 被写进了日志、日志被同步到第三方；月底账单是一个总数，没人知道哪个功能花了多少；供应商限流时十二个服务各自重试，把限流打得更狠；想加一个 fallback 供应商，要改十二处。这些问题的共同解是一层**模型网关**：所有模型调用经过它，供应商 key 只在它那里，路由、限流、归因、日志在一处。
 
 本篇要回答的核心问题是：
 
@@ -27,7 +25,7 @@ flowchart TB
         direction LR
         A1["客服"] --- A2["搜索"] --- A3["报告 agent"] --- A4["…"]
     end
-    APPS -- "逻辑模型名 chat-default<br/>网关凭据（按服务 / 租户发）" --> GW["<b>模型网关</b><br/>① 认证与密钥 ② 路由与 fallback ③ 限流与配额<br/>④ 成本归因 ⑤ 日志 / trace ⑥ 缓存 ⑦ 内容检查"]
+    APPS -- "逻辑模型名 chat-default<br/>网关凭据（按服务 / 租户发）" --> GW["<b>模型网关</b><br/>1. 认证与密钥<br/>2. 路由与 fallback<br/>3. 限流与配额<br/>4. 成本归因<br/>5. 日志 / trace<br/>6. 缓存<br/>7. 内容检查"]
     GW -- "供应商 key 只在这里" --> P1["OpenAI"] & P2["Anthropic"] & P3["自托管 vLLM"]
     GW -. "限流时统一退避，不是十二个服务各自重试" .-> P1
 
@@ -75,9 +73,10 @@ Table: 本文的章节安排
 应用请求一个**逻辑模型名**（`chat-default`、`reasoning-high`、`cheap-classifier`），网关映射到具体供应商与快照——换模型改一处配置。fallback 链按《模型作为组件》的[《客户端工程》](/llm-client-engineering-retries-timeouts-streaming-and-rate-limits.html)的方向性：同模型重试 → 同家族降档 → 跨供应商（**推理状态、加密压缩 item、工具方言不能跟着切**——网关要知道哪些请求不可跨供应商，或让应用声明）→ 非模型路径（应用侧）。故障检测：错误率、超时、429 的滑动窗口；熔断与半开（《模型作为组件》的[《客户端工程》](/llm-client-engineering-retries-timeouts-streaming-and-rate-limits.html)）。
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：逻辑模型名到供应商的路由表——应用只写 chat-default / reasoning-high / cheap-classifier；网关把它映射到具体快照并挂一条 fallback 链：同模型重试 → 同家族降档 → 跨供应商（只对无状态请求；会话中途带推理状态的请求声明「绑定供应商」不可跨）→ 返回错误让应用走非模型路径；换模型只改这张表
 flowchart TB
-    APP["<b>应用请求</b><br/>model = chat-default<br/>标签：租户 · 功能 · prompt v12<br/>会话中途？绑定供应商"] --> GW["网关路由表"]
+    APP["<b>应用请求</b><br/>• model = chat-default<br/>• 标签：租户、功能、prompt v12<br/>• 会话中途？绑定供应商"] --> GW["网关路由表"]
     GW -->|"chat-default"| M1["claude-sonnet-5"]
     GW -->|"reasoning-high"| M2["gpt-5.6-sol · effort high"]
     GW -->|"cheap-classifier"| M3["gemini-3.5-flash-lite"]
@@ -85,7 +84,7 @@ flowchart TB
     M1 -->|"② 容量 / 超时：同家族降档"| F1["claude-haiku-4-5"]
     F1 -->|"③ 整家不可用 · 且请求无状态"| F2["gpt-5.6-terra"]
     F1 -.->|"③ 会话中途带推理状态：不可跨 → 返回错误"| X["应用侧：非模型路径"]
-    C["熔断：30 s 内错误率 > 20% 打开<br/>半开探测后恢复"] -.-> M1
+    C["<b>熔断</b><br/>• 30 s 内错误率 > 20% 打开<br/>• 半开探测后恢复"] -.-> M1
     classDef app fill:#eef6ff,stroke:#5b8fd6,color:#222
     classDef gw fill:#fff7e0,stroke:#c98a00,color:#222
     classDef m fill:#eefaf0,stroke:#4d9a5c,color:#222
@@ -105,14 +104,15 @@ flowchart TB
 
 ### 4. 缓存
 
-两种要分清。**精确缓存**（同样的请求体返回同样的响应）：对幂等的、非确定性可接受的查询有效（分类、抽取同一文档），对对话与 agent 无效（每步不同）；TTL 要短、按租户隔离。**语义缓存**（相似的问题返回缓存的答案）：风险大——"相似"不等于"同答案"（"退货要多久"与"退款要多久"），只在 FAQ 类且能容忍的场景用，并让用户能刷新。**供应商侧的 prompt caching**（《Prompt 与上下文工程》的[《prompt caching 与上下文的排列》](/prompt-caching-and-context-layout.html)）是第三件事：网关不做，但要**不破坏**它——网关不能改请求体的顺序、不能注入动态内容到前缀、要透传 `prompt_cache_key` 与断点标记。
+**精确缓存**（同样的请求体返回同样的响应）：对幂等的、非确定性可接受的查询有效（分类、抽取同一文档），对对话与 agent 无效（每步不同）；TTL 要短、按租户隔离。**语义缓存**（相似的问题返回缓存的答案）：风险大——"相似"不等于"同答案"（"退货要多久"与"退款要多久"），只在 FAQ 类且能容忍的场景用，并让用户能刷新。**供应商侧的 prompt caching**（《Prompt 与上下文工程》的[《prompt caching 与上下文的排列》](/prompt-caching-and-context-layout.html)）是第三件事：网关不做，但要**不破坏**它——网关不能改请求体的顺序、不能注入动态内容到前缀、要透传 `prompt_cache_key` 与断点标记。
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 235}}}%%
 %% 图：三种「缓存」要分清——精确缓存：请求体逐字节相同才返回缓存响应，对幂等查询有效、对对话无效；语义缓存：「退货要多久」与「退款要多久」向量相近却是两条不同政策，默认关、只在声明可缓存的 FAQ 上开；供应商侧 prompt caching 是第三件事，网关不做，但不能改前缀、要透传 prompt_cache_key 与断点标记
 flowchart TB
     subgraph E["① 精确缓存（网关做，可选）"]
         direction LR
-        E1["请求体哈希相同"] --> E2["<b>返回缓存的响应</b><br/>分类同一文档 ✓ · 对话 / agent ✗（每步不同）"]
+        E1["请求体哈希相同"] --> E2["<b>返回缓存的响应</b><br/>• 分类同一文档 ✓<br/>• 对话 / agent ✗（每步不同）"]
     end
     subgraph S["② 语义缓存（网关能做，默认关）"]
         direction LR
@@ -176,10 +176,11 @@ Table: 网关选项与定位
 常见的做法：自建一层薄网关做凭据、归因、脱敏、trace（合规相关），后面接 LiteLLM 一类做路由与供应商适配（适配器多且更新快，自己维护不划算）。
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：常见的混合架构——自建一层薄网关做合规相关的四件事（凭据映射、归因账本、脱敏、OTel trace 出口，流量不出域），后面接 LiteLLM 一类做路由、fallback、熔断与百余供应商的适配器（更新快，自己维护不划算）；供应商 key 只在密钥库里
 flowchart LR
-    A1["服务 A"] & A2["服务 B"] & A3["agent 运行时"] -->|"网关凭据 · 逻辑模型名 · 标签"| THIN["<b>自建薄网关（域内）</b><br/>凭据 → 模型白名单 / 配额<br/>归因账本：usage × 价目表<br/>PII / 凭据脱敏<br/>OTel span 出口"]
-    THIN --> LL["<b>LiteLLM（自托管）</b><br/>路由表 · fallback 链 · 熔断<br/>百余供应商适配器 · OpenAI 兼容接口"]
+    A1["服务 A"] & A2["服务 B"] & A3["agent 运行时"] -->|"网关凭据 · 逻辑模型名 · 标签"| THIN["<b>自建薄网关（域内）</b><br/>• 凭据 → 模型白名单 / 配额<br/>• 归因账本：usage × 价目表<br/>• PII / 凭据脱敏<br/>• OTel span 出口"]
+    THIN --> LL["<b>LiteLLM（自托管）</b><br/>• 路由表<br/>• fallback 链<br/>• 熔断<br/>• 百余供应商适配器<br/>• OpenAI 兼容接口"]
     LL --> V1["OpenAI"] & V2["Anthropic"] & V3["自托管 vLLM"]
     KV["<b>密钥库（Vault）</b><br/>供应商 key 只在这里"] -.-> LL
     classDef app fill:#eef6ff,stroke:#5b8fd6,color:#222
@@ -207,11 +208,12 @@ flowchart LR
 L4 讲的 agent 运行时（会话、工具、权限）在网关之上：运行时组装请求、经网关调模型；网关不参与工具执行与权限判定（那是《工具、Agent 与 harness》的[《权限、沙箱与安全边界》](/permissions-sandboxes-and-security-boundaries-for-agents.html)的四层，在运行时里）。托管的 Agents API（《工具、Agent 与 harness》的[《agent 运行时》](/agent-runtime-sessions-persistence-and-durable-execution.html)）把运行时放在供应商侧——此时网关只是它前面的一跳（或不存在）。
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 400}}}%%
 %% 图：网关在栈里的位置——上面是应用层（prompt 组装 · 检索 · 上下文管理）与 agent 运行时（会话 · 工具执行 · 权限四层），它们组装好请求经网关调模型；网关只管调用这一跳的七件事，不碰业务逻辑、不改请求体、不参与工具执行与权限判定；下面是供应商与自托管推理
 flowchart TB
-    APP["<b>应用层（L2 · L3）</b><br/>prompt 组装 · 检索 · 上下文预算与压缩"]
-    RT["<b>agent 运行时（L4）</b><br/>会话日志 · 工具执行 · 权限档 / 审批 / 执行策略 / 沙箱"]
-    GW["<b>模型网关（本篇）</b><br/>认证与密钥 · 路由与 fallback · 限流与配额 · 缓存 · 归因 · 日志与脱敏 · 抽象"]
+    APP["<b>应用层（L2 · L3）</b><br/>• prompt 组装<br/>• 检索<br/>• 上下文预算与压缩"]
+    RT["<b>agent 运行时（L4）</b><br/>• 会话日志<br/>• 工具执行<br/>• 权限档 / 审批 / 执行策略 / 沙箱"]
+    GW["<b>模型网关（本篇）</b><br/>• 认证与密钥<br/>• 路由与 fallback<br/>• 限流与配额<br/>• 缓存<br/>• 归因<br/>• 日志与脱敏<br/>• 抽象"]
     V["供应商 API · 自托管推理（vLLM）"]
     APP --> RT -->|"组装好的请求 + 逻辑模型名 + 标签"| GW --> V
     X1["✗ 不在网关：prompt 组装 · 检索 · 工具执行 · 权限判定 · 改请求体"] -.-> GW
@@ -229,7 +231,7 @@ flowchart TB
 
 ## 六、实践建议
 
-**先跑一段：按 token 限流，预扣再结算。** 网关与普通 API 网关最不一样的地方：一次请求花多少要等响应回来才知道，所以进门时按上限预扣，结束后把没用完的还回去：
+**按 token 限流，预扣再结算。** 网关与普通 API 网关最不一样的地方：一次请求花多少要等响应回来才知道，所以进门时按上限预扣，结束后把没用完的还回去：
 
 ```python title="TokenBudget：按 token 的令牌桶，预扣与结算"
 class TokenBudget:
