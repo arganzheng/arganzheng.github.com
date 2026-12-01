@@ -87,13 +87,13 @@ $$
 \frac{\partial \mathcal{L}}{\partial x} = W^\top G + s\, A^\top B^\top G
 $$
 
-三个式子各说明一件事：
+**说明**：
 
 - $$\partial \mathcal{L} / \partial B$$ 是 $$d_{out} \times r$$，$$\partial \mathcal{L} / \partial A$$ 是 $$r \times d_{in}$$——**从来没有人算 $$d_{out} \times d_{in}$$ 的 $$\partial \mathcal{L} / \partial W = G x^\top$$**。冻结的 $$W$$ 连 `.grad` 都没有。
 - $$\partial \mathcal{L} / \partial A$$ 里有一个 $$B^\top$$：$$B = 0$$ 时它是零。所以默认初始化下**第一步只有 $$B$$ 在动**，$$A$$ 的梯度随 $$B$$ 长大才出现。
 - $$\partial \mathcal{L} / \partial x$$ 里有 $$W^\top G$$：要把梯度传给下一层（更靠近输入的那一层），**必须穿过冻结的 $$W$$**。这一项的算量与全量微调完全相同，LoRA 一分没省。
 
-拿具体数字过一遍。$$W = \begin{pmatrix} 1 & 0 & 2 \\ 0 & 1 & 0 \end{pmatrix}$$ 冻结，$$r = 1$$，$$A = (1, -1, 0)$$，$$B = (0, 0)^\top$$，$$\alpha = 2$$ 所以 $$s = 2$$。输入 $$x = (2, 1, 1)^\top$$，目标 $$t = (3, 0)^\top$$，损失 $$\mathcal{L} = \frac12 \lVert y - t \rVert^2$$。
+**例子**：$$W = \begin{pmatrix} 1 & 0 & 2 \\ 0 & 1 & 0 \end{pmatrix}$$ 冻结，$$r = 1$$，$$A = (1, -1, 0)$$，$$B = (0, 0)^\top$$，$$\alpha = 2$$ 所以 $$s = 2$$。输入 $$x = (2, 1, 1)^\top$$，目标 $$t = (3, 0)^\top$$，损失 $$\mathcal{L} = \frac12 \lVert y - t \rVert^2$$。
 
 第一步：
 
@@ -117,7 +117,7 @@ $$
 
 ### 2.3 初始化：为什么是 A 随机、B 为零
 
-初始化要满足两个条件：训练开始时 $$W' = W$$（不能一上来就把预训练模型改坏），又不能让梯度全为零（否则永远学不动）。$$B A$$ 只要有一个为零就满足第一条；两个都为零则 $$\partial \mathcal{L} / \partial B = s G (Ax)^\top = 0$$、$$\partial \mathcal{L} / \partial A = s B^\top G x^\top = 0$$，违反第二条。所以是**一个零、一个随机**。选 $$B = 0$$、$$A$$ 随机（`peft` 默认 Kaiming 均匀，`init_lora_weights="gaussian"` 是 $$\mathcal{N}(0, 1/r)$$）而不是反过来，有一个不那么显然的理由：$$A$$ 随机时 $$h = A x$$ 是输入的一个随机投影，第一步 $$B$$ 的梯度 $$s G h^\top$$ 立刻就是有信息的；若 $$A = 0$$、$$B$$ 随机，第一步 $$h = 0$$，只有 $$A$$ 动而 $$A$$ 的梯度 $$s B^\top G x^\top$$ 里的 $$B$$ 是无关的随机方向。第五节的实验把五种初始化各训 20 步比一比。
+初始化要满足两个条件：训练开始时 $$W' = W$$（不能一上来就把预训练模型改坏），又不能让梯度全为零（否则永远学不动）。$$B A$$ 只要有一个为零就满足第一条；两个都为零则 $$\partial \mathcal{L} / \partial B = s G (Ax)^\top = 0$$、$$\partial \mathcal{L} / \partial A = s B^\top G x^\top = 0$$，违反第二条。所以是**一个零、一个随机**。选 $$B = 0$$、$$A$$ 随机（`peft` 默认 Kaiming 均匀，`init_lora_weights="gaussian"` 是 $$\mathcal{N}(0, 1/r)$$）而不是反过来，理由是：$$A$$ 随机时 $$h = A x$$ 是输入的一个随机投影，第一步 $$B$$ 的梯度 $$s G h^\top$$ 立刻就是有信息的；若 $$A = 0$$、$$B$$ 随机，第一步 $$h = 0$$，只有 $$A$$ 动而 $$A$$ 的梯度 $$s B^\top G x^\top$$ 里的 $$B$$ 是无关的随机方向。第五节的实验把五种初始化各训 20 步比一比。
 
 PiSSA、OLoRA、EVA、LoftQ 这些"更聪明的初始化"都不满足 $$BA = 0$$，它们的做法是同时改 $$W$$ 让 $$W_{res} + BA = W$$ 仍成立——留到[《选参》](/lora-hyperparameters-rank-targets-alpha-lr-and-variants.html)。
 
@@ -150,7 +150,12 @@ Qwen2.5-0.5B 的每层有七个线性层：注意力的 $$q, k, v, o$$ 与 MLP �
 
 Table: Qwen2.5-0.5B 每层七个线性层的参数与 r=16 的 LoRA 参数
 
-两个观察：**矩阵越"方"、越大，LoRA 占比越小**（$$r(d_{in} + d_{out}) / d_{in} d_{out}$$ 在 $$d_{in} = d_{out} = d$$ 时是 $$2r / d$$）；GQA 让 $$k, v$$ 很窄，给它们挂 LoRA 的相对开销大但绝对量小。乘 24 层再加起来：
+**说明**：
+
+- **矩阵越"方"、越大，LoRA 占比越小**（$$r(d_{in} + d_{out}) / d_{in} d_{out}$$ 在 $$d_{in} = d_{out} = d$$ 时是 $$2r / d$$）。
+- GQA 让 $$k, v$$ 很窄，给它们挂 LoRA 的相对开销大但绝对量小。
+
+乘 24 层再加起来：
 
 | 配置 | 0.5B 可训练 | 占比 | 8B 可训练 | 占比 |
 |---|---|---|---|---|
@@ -181,15 +186,16 @@ $$
 
 全量训练每个 token 每个参数约 6 次浮点运算：前向 2、反向 4（对输入的梯度 2、对权重的梯度 2）。LoRA：前向多了 $$B A x$$ 两个瘦矩阵乘，$$r = 16$$ 时 0.5B 上每层多 0.73M 对 30M FLOPs（2.5%），8B 上是 0.6%；反向里对输入的梯度 $$W^\top G$$ 照算（2 次），对权重的梯度只算 $$A$$、$$B$$ 的（几乎为 0）。所以 LoRA 每 token 约 $$4N$$ 对全量的 $$6N$$——**理论上只快三分之一**，不是可训练参数少多少倍就快多少倍。
 
-一层线性层上的前向与反向画出来，实线是前向、虚线是反向，标出哪些梯度仍要算、哪一项被省掉：
+图中实线是前向、虚线是反向。
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：LoRA 一层线性层的前向与反向：∂L/∂x 仍要算穿过每一层，∂L/∂W 被省掉
 flowchart TB
-    x["<b>输入 x</b><br/>（仍需保存供反向，激活值不省）"] --> W["<b>冻结 W  $$d_{out} \times d_{in}$$</b><br/>BF16 一份：无梯度、无主权重、无 Adam"]
-    x --> A["<b>A  $$r \times d_{in}$$</b><br/>可训练，高斯初始化"]
-    A --> B["<b>B  $$d_{out} \times r$$</b><br/>可训练，初始为 0"]
-    W --> y["<b>$$y = Wx + \frac{\alpha}{r} BAx$$</b><br/>额外 FLOPs ≈ $$r(d_{in} + d_{out}) / (d_{in} d_{out})$$，8B 上不到 1%"]
+    x["<b>输入 x</b><br/>• 仍需保存供反向<br/>• 激活值不省"] --> W["<b>冻结 W  $$d_{out} \times d_{in}$$</b><br/>• BF16 一份<br/>• 无梯度<br/>• 无主权重<br/>• 无 Adam"]
+    x --> A["<b>A  $$r \times d_{in}$$</b><br/>• 可训练<br/>• 高斯初始化"]
+    A --> B["<b>B  $$d_{out} \times r$$</b><br/>• 可训练<br/>• 初始为 0"]
+    W --> y["<b>$$y = Wx + \frac{\alpha}{r} BAx$$</b><br/>• 额外 FLOPs ≈ $$r(d_{in} + d_{out}) / (d_{in} d_{out})$$<br/>• 8B 上不到 1%"]
     B --> y
     y --> gy["$$\partial L/\partial y$$（来自上一层的反向）"]
     gy -.->|"$$\partial L/\partial x = W^\top \partial L/\partial y$$  仍要算，穿过每一层"| x
@@ -227,7 +233,7 @@ $$
 
 Table: 全量与 LoRA 一步训练的实测（FP32，CPU；`01_low_rank.py speed`）
 
-读法：
+**说明**：
 
 - **前向没有变快**（0.91 对 0.94 s）：LoRA 的前向多了 $$168 \times 2$$ 个瘦矩阵乘与 168 次加法，算子数几乎翻倍（5091 → 9963，矩阵乘 437 → 1445），只是它们都很小。
 - **省的是梯度与 Adam 状态**：1885 MB → 34 MB、3769 MB → 67 MB，正是 $$494M \times 4\ \text{B}$$ 对 $$8.8M \times 4\ \text{B}$$ 那两本账（3.1、3.2 节）。
@@ -235,7 +241,7 @@ Table: 全量与 LoRA 一步训练的实测（FP32，CPU；`01_low_rank.py speed
 
 ## 四、检验低秩假设：全量微调的 ΔW 到底有多"低秩"
 
-前面都是"假设 $$\Delta W$$ 低秩"之下的推导。这一节直接看：真的全量微调一次，学到的 $$\Delta W$$ 是什么样。
+前面都是"假设 $$\Delta W$$ 低秩"之下的推导。这一节用一次真实的全量微调检验它。
 
 ### 4.1 两个看似矛盾的结论
 
@@ -276,7 +282,7 @@ Table: 全量微调 80 步后 ΔW 的谱：前 r 个奇异值占的能量（`01_
 
 Table: ΔW 截到秩 r 后装回模型的效果（最后一行只装线性层的 ΔW，embedding / lm_head / norm 的改动没装，所以与[《选参》](/lora-hyperparameters-rank-targets-alpha-lr-and-variants.html)全量模型的 2.3924 不同）
 
-读法：
+**说明**：
 
 - **$$\Delta W$$ 本身不低秩**：秩 16 只占方阵 40–68%、MLP 矩阵 20–28% 的能量，要到秩 256 才覆盖九成以上——这是 Biderman 等 2024 的"高秩"。
 - **但有用的部分低秩**：秩 1 就拿到了全部收益的 95%（2.4936 → 2.4084，不截是 2.3993），秩 16 的 2.3959 已经**好于不截**。剩下的 80% 能量是对这个任务无用的成分——它带来的只有遗忘（普通文本 loss 从 2.8823 涨到 2.8917）。这是 Hu 等 2021 的"内在秩很低"。
@@ -297,23 +303,23 @@ Table: ΔW 截到秩 r 后装回模型的效果（最后一行只装线性层的
 
 Table: 五种 A、B 初始化各训 20 步（`01_low_rank.py init`）
 
-读法：
+**说明**：
 
 - **有一个是零，训练前就等于 base**（前三列 +0.0000）；都随机则一开始就把模型改坏（loss 从 2.49 跳到 14.8），20 步也救不回来。
-- **都为 0 永远学不动**：$$\partial \mathcal{L} / \partial B = s G h^\top$$ 里 $$h = A x = 0$$，$$\partial \mathcal{L} / \partial A = s B^\top G x^\top$$ 里 $$B = 0$$，两个梯度恒为零，训完的 $$A$$、$$B$$ 仍是 0、验证 loss 一位小数都没变。日志里的训练 loss 在下降只是各步 batch 不同，不是在学——这是看训练曲线时要记住的一课。
+- **都为 0 永远学不动**：$$\partial \mathcal{L} / \partial B = s G h^\top$$ 里 $$h = A x = 0$$，$$\partial \mathcal{L} / \partial A = s B^\top G x^\top$$ 里 $$B = 0$$，两个梯度恒为零，训完的 $$A$$、$$B$$ 仍是 0、验证 loss 一位小数都没变。日志里的训练 loss 在下降只是各步 batch 不同，不是在学。
 - **$$B = 0$$、$$A$$ 随机比反过来好**（2.4473 对 2.4813）：$$h = A x$$ 是输入的随机投影，第一步 $$B$$ 的梯度就有信息；反过来第一步 $$h = 0$$，只有 $$A$$ 动而它的梯度里乘着一个随机的 $$B$$。而且随机的 $$B$$ 比随机的 $$A$$ 大一个量级（168 个矩阵合起来的范数 318 对 29.9）：Kaiming 均匀的幅度是 $$1 / \sqrt{\text{fan\_in}}$$，$$B$$ 的 fan_in 是 $$r = 16$$，$$A$$ 的是 $$d_{in} = 896$$ 或 4864。同一个 lr 下 $$\Delta W = sBA$$ 的更新尺度完全不同——这就是[《选参》](/lora-hyperparameters-rank-targets-alpha-lr-and-variants.html)里 LoRA+ 讨论的 $$A$$、$$B$$ 不对称。
 - `gaussian` 的 $$A$$ 范数是默认的 4 倍（124 对 29.9），20 步学到的略少（2.4595）。两者都能用，差别在前几步的有效学习率上；`peft` 默认就好。
 
 ## 六、什么时候低秩假设不成立
 
-把本文的账与检验合起来，可以说清 LoRA 的适用边界：
+**LoRA 的适用边界**：
 
 - **格式、风格、指令跟随、领域口吻**：改动集中在少数方向上，$$r = 8 \sim 64$$ 够，LoRA 与全量接近且忘得更少——这是 SFT 的主要场景，也是 LoRA 成为默认的原因。
 - **注入大量新知识、继续预训练、代码与数学的大幅提升**：需要的改动本身是高秩的，LoRA 明显不如全量（Biderman 等 2024 的代码实验差 5–10 个点）。这时要么全量，要么 LoRA 把 $$r$$ 开到 256 以上并挂全部线性层、再接受它仍然学得少一些。
 - **新增 token、改词表**：LoRA 只挂线性层，embedding 与 lm_head 冻结，新 token 那一行永远不动——[《工程》](/lora-in-production-adapters-merging-multi-lora-and-serving.html)有实验与修法。
 - **训练预算充足、只服务一个模型**：LoRA 省的显存与存储没有价值，全量微调是更简单的选择。
 
-判断的办法不是猜，是[《选参》](/lora-hyperparameters-rank-targets-alpha-lr-and-variants.html)的对照实验：同数据同步数，全量与几种 $$r$$ 的 LoRA 并排比验证 loss 与遗忘。
+判断的办法是[《选参》](/lora-hyperparameters-rank-targets-alpha-lr-and-variants.html)的对照实验：同数据同步数，全量与几种 $$r$$ 的 LoRA 并排比验证 loss 与遗忘。
 
 ## 七、本文小结
 

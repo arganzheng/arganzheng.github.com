@@ -15,8 +15,6 @@ updated: 2026-11-23
 
 ![三篇正文的骨架与共用的一组实验：01 低秩假设（为什么）→ 02 选参（怎么配）→ 03 工程（怎么上线），三篇都建在同一组实验上：Qwen2.5-0.5B · no_robots 800 条 · 80 步，比验证回复 loss（训练前 2.4936）、普通文本 loss 变化与 s/步](/img/in-post/lora-series-recap-and-self-test-overview.svg)
 
-一张速查表：
-
 | 问题 | 答案 | 在哪篇 |
 |---|---|---|
 | LoRA 的公式 | $$y = Wx + \frac{\alpha}{r}BAx$$，$$A \in \mathbb{R}^{r \times d_{in}}$$ 随机、$$B \in \mathbb{R}^{d_{out} \times r}$$ 为零，$$W$$ 冻结 | 01 §2 |
@@ -53,7 +51,7 @@ Table: 三篇正文的速查表
 
 ### 02 选参：r、target_modules、alpha、lr 与 QLoRA / DoRA / PiSSA 各让模型变成什么
 
-十三种配置、同一份数据、同样 80 步，一张表回答"怎么选"：
+十三种配置、同一份数据、同样 80 步的对照：
 
 - **$$r$$ 是容量**：$$r = 4 \to 16$$ 验证回复 loss 从 2.4141 到 2.3943（全量 2.3924），$$16 \to 64$$ 不再改善（2.3958），遗忘却从 +0.0107 涨到 +0.0436、超过全量的 +0.0213。小任务 $$r = 16$$ 够；知识注入要大 $$r$$ 或全量。
 - **挂哪里比 $$r$$ 重要**：只挂 attention（2.2M）2.4113，挂全部线性层（8.8M）2.3943；同样参数翻 4 倍，$$r$$ 从 16 到 64 却没有收益。默认 `all-linear`。
@@ -199,8 +197,6 @@ Table: 常见误区
 - 本系列在整张地图上的位置（L5 专题，在[《后训练：从 SFT 到可验证奖励》](/post-training-from-sft-to-verifiable-rewards.html)之后，是它的 SFT 一篇的放大）见[《AI 算法工程师学习地图》](/ai-algorithm-engineer-learning-roadmap.html)。
 
 ### 延伸阅读
-
-本系列用到的原始论文与文档：
 
 - Hu 等 2021，*LoRA: Low-Rank Adaptation of Large Language Models*——原始论文；第 7 节的子空间分析是"$$r$$ 边际收益递减"的来源。
 - Aghajanyan 等 2020，*Intrinsic Dimensionality Explains the Effectiveness of Language Model Fine-Tuning*——低秩假设的出处。

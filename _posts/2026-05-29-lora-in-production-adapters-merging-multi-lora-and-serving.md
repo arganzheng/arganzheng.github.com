@@ -10,7 +10,7 @@ updated: 2026-10-10
 
 > **更新 @2026-09-30**：实验用 peft 0.21.1、transformers 5.17.0、bitsandbytes 0.50.2、PyTorch 2.14（CPU），模型 Qwen2.5-0.5B，adapter 是[《选参》](/lora-hyperparameters-rank-targets-alpha-lr-and-variants.html)训出的 `r16_all`（$$r = 16$$ 全部线性层）与 `r16_attn`（$$r = 16$$ 只挂 attention）。配套脚本 `ai-learning-labs/lora/03_deploy.py`（子实验 `files` / `merge` / `quant` / `multi` / `tokens`）。
 
-前两篇回答了"为什么"与"怎么配"，训出来的东西是一个目录：`adapter_config.json` 加一个几十 MB 的 `adapter_model.safetensors`。本文回答从这个目录到线上服务之间的每一个问题：文件里有什么、装回去与训练结束时是否一致、合并前后差多少、换一个量化过的底座差多少、两个 adapter 能不能同时挂或加起来、一个底座服务几十个客户的显存怎么算、为什么 DPO 用了 LoRA 就不用再放参考模型、为什么新加的特殊 token 学不会。每个问题都有一个实验和一组数字。
+前两篇回答了"为什么"与"怎么配"，训出来的东西是一个目录：`adapter_config.json` 加一个几十 MB 的 `adapter_model.safetensors`。本文回答从这个目录到线上服务之间的每一个问题：文件里有什么、装回去与训练结束时是否一致、合并前后差多少、换一个量化过的底座差多少、两个 adapter 能不能同时挂或加起来、一个底座服务几十个客户的显存怎么算、为什么 DPO 用了 LoRA 就不用再放参考模型、为什么新加的特殊 token 学不会。
 
 ## 一、adapter 文件里有什么
 
@@ -94,7 +94,7 @@ merge_and_unload 后：模型里 lora 模块 0 个，参数量 494.0M（与底�
 合并后的模型存到 out/ckpt/merged_r16_all（1.85 GiB，与底座一样大）
 ```
 
-三个数字各说明一件事：
+**说明**：
 
 - **合并前后 logits 的最大差 $$3 \times 10^{-4}$$**（logits 本身量级 10，相对 $$10^{-5}$$；adapter 让 logits 变了 18.8），是 FP32 加法舍入穿过 24 层累积的结果，不是行为差异。BF16 下合并要小心：$$W$$ 是 BF16、$$\Delta W$$ 比 $$W$$ 小两个数量级，`W + ΔW` 在 BF16 里会丢掉 $$\Delta W$$ 的大部分有效位。做法是把 $$W$$ 升到 FP32 加完再转回 BF16（`peft` 对 BF16 权重会这样做），或者干脆存 FP32 / BF16 两份。
 - **前向时间**：合并后少了 336 个瘦 GEMM 与 168 次加法，单条请求在 CPU 上快 18%（65 → 53 ms）。GPU 上小 batch 时差距类似（kernel launch 主导），大 batch 时差距变小。
@@ -104,7 +104,7 @@ merge_and_unload 后：模型里 lora 模块 0 个，参数量 494.0M（与底�
 
 ## 三、量化底座与 adapter 的失配
 
-adapter 是对着某个精度的 $$W$$ 学的。工程上常见的组合有四种：
+adapter 是对着某个精度的 $$W$$ 学的。
 
 | 训练时 | 服务时 | 差别来自 |
 |---|---|---|
@@ -128,7 +128,7 @@ Table: 训练与服务时底座精度的四种组合
 
 Table: 同一个 adapter 换底座精度、以及先合并再量化的效果（`03_deploy.py quant`；NF4 = bitsandbytes `load_in_4bit`、双重量化，CPU）
 
-看什么：**换底座精度带来的差别与量化误差同量级，adapter 并没有失效**。训练前 FP32 → NF4 差 0.084，训练后两种组合差 0.092；adapter 在 FP32 上带来 −0.099、装到 NF4 上仍带来 −0.092。先合并再量化与量化底座挂 adapter 几乎一样（2.4854 / 2.4860）——0.5B 上 $$\Delta W$$ 比 NF4 的量化步长小得多，加进去再量化基本被四舍五入掉了，于是与不合并同解。最后一行说明配对训练的价值：对着 NF4 底座训的 QLoRA adapter 在 NF4 底座上是 2.4663，比 FP32 上训的搬过来好 0.02——它学会了补一部分量化误差。QLoRA 训的 adapter 装到 BF16 底座上是同一件事反过来——差别不大但确实存在，而且方向不确定，上线前要在验证集上重测一次，不能默认等价。`peft` 对 bitsandbytes 底座的 `merge_and_unload` 会先反量化再加 $$\Delta W$$ 再重新量化，多一次量化误差；要最干净的合并结果，用 BF16 底座加载 adapter 再合并，然后按服务需要量化。
+**说明**：**换底座精度带来的差别与量化误差同量级，adapter 并没有失效**。训练前 FP32 → NF4 差 0.084，训练后两种组合差 0.092；adapter 在 FP32 上带来 −0.099、装到 NF4 上仍带来 −0.092。先合并再量化与量化底座挂 adapter 几乎一样（2.4854 / 2.4860）——0.5B 上 $$\Delta W$$ 比 NF4 的量化步长小得多，加进去再量化基本被四舍五入掉了，于是与不合并同解。最后一行说明配对训练的价值：对着 NF4 底座训的 QLoRA adapter 在 NF4 底座上是 2.4663，比 FP32 上训的搬过来好 0.02——它学会了补一部分量化误差。QLoRA 训的 adapter 装到 BF16 底座上是同一件事反过来——差别不大但确实存在，而且方向不确定，上线前要在验证集上重测一次，不能默认等价。`peft` 对 bitsandbytes 底座的 `merge_and_unload` 会先反量化再加 $$\Delta W$$ 再重新量化，多一次量化误差；要最干净的合并结果，用 BF16 底座加载 adapter 再合并，然后按服务需要量化。
 
 ## 四、多个 adapter：切换、合成、参考模型
 
@@ -177,7 +177,7 @@ Table: 两个同任务 adapter 的三种合成（`03_deploy.py multi`）
 
 三种合成都落在两个原 adapter 之间，没有一种好于最好的那个——同一任务的 adapter 合成拿到的是"平均"，不是"叠加"。`cat` 与 `svd` 几乎一样（2.4065 / 2.4063）：`svd` 截到 16 几乎没丢东西，说明 $$B_1 A_1 + B_2 A_2$$ 这个秩 32 的矩阵有效秩其实不到 16——又一次印证[《低秩假设》](/lora-low-rank-hypothesis-gradients-and-accounts.html)。
 
-`linear` 与 `cat` 的差别值得记住：两个 adapter 的 $$\Delta W$$ 之和是 $$B_1 A_1 + B_2 A_2$$，`cat` 精确等于它；`linear` 算的是 $$(w_1 B_1 + w_2 B_2)(w_1 A_1 + w_2 A_2)$$，多了 $$B_1 A_2$$、$$B_2 A_1$$ 两个交叉项——两个 adapter 是各自独立训的，$$B_1$$ 与 $$A_2$$ 之间没有任何关系，交叉项是噪声。所以合成不同任务的 adapter 用 `cat` 或 `svd`，`linear` 只适合同一任务不同 checkpoint（它们的 $$A$$、$$B$$ 从同一个初始化出发，方向相近）。
+`linear` 与 `cat` 的差别：两个 adapter 的 $$\Delta W$$ 之和是 $$B_1 A_1 + B_2 A_2$$，`cat` 精确等于它；`linear` 算的是 $$(w_1 B_1 + w_2 B_2)(w_1 A_1 + w_2 A_2)$$，多了 $$B_1 A_2$$、$$B_2 A_1$$ 两个交叉项——两个 adapter 是各自独立训的，$$B_1$$ 与 $$A_2$$ 之间没有任何关系，交叉项是噪声。所以合成不同任务的 adapter 用 `cat` 或 `svd`，`linear` 只适合同一任务不同 checkpoint（它们的 $$A$$、$$B$$ 从同一个初始化出发，方向相近）。
 
 ### 4.3 `disable_adapter()`：DPO / GRPO 的免费参考模型
 
@@ -234,8 +234,6 @@ $$
 
 Table: 新 token 的 embedding 在三种配置下训一步的变化（`03_deploy.py tokens`）
 
-三种修法与代价：
-
 | 修法 | 训什么 | 0.5B 上多出的可训练参数 | 说明 |
 |---|---|---|---|
 | 什么都不做 | — | 0 | 新 token 学不会 |
@@ -247,8 +245,6 @@ Table: 让 LoRA 学会新 token 的三种做法
 `modules_to_save` 的本质是"这些模块全量训"：`peft` 复制一份、训副本、保存时整份存进 adapter。词表大（Qwen 151936 × 896 = 136M）时这一份比全部 LoRA 参数大得多，能用 `trainable_token_indices` 就不用它。
 
 ## 七、上线清单
-
-把本文的每个实验压成一行：
 
 | 检查 | 怎么做 | 依据 |
 |---|---|---|

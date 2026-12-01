@@ -19,8 +19,6 @@ updated: 2026-09-30
 
 三篇正文都配同一组实验：Qwen2.5-0.5B 上，同一份 800 条指令数据、同样 80 步，把全量微调与十二种 LoRA 配置逐个训一遍，比验证集回复的 loss、比普通文本 loss 的变化（遗忘）、比每步耗时；再把全量微调学到的 $$\Delta W$$ 做 SVD，看它到底有多"低秩"。所有数字在一台 8 线程的 CPU 上跑出，与作者在 Apple Silicon 上跑《后训练》的[《SFT》](/sft-data-chat-template-loss-mask-and-peft.html)的基线一致（训练前验证回复 loss 2.4936、普通文本 loss 2.8748）。
 
-系列覆盖的范围是三段：
-
 | 段 | 问题 | 内容 | 篇 |
 |---|---|---|---|
 | 第一段 | 为什么 | 低秩假设从哪来<br/>$$W + \frac{\alpha}{r} BA$$ 的前向、梯度与初始化<br/>参数 / 训练状态 / FLOPs / 激活四本账<br/>全量微调的 $$\Delta W$$ 到底低不低秩 | [《低秩假设》](/lora-low-rank-hypothesis-gradients-and-accounts.html) |
@@ -41,7 +39,7 @@ Table: 系列三段的范围
 
 ### 低秩假设是一个可以直接检验的经验假设
 
-「微调对权重的改动是低秩的」是 LoRA 的全部前提。它不是定理——Biderman 等 2024 的谱分析表明全量微调的 $$\Delta W$$ 其实是高秩的，Hu 等 2021 却在 GPT-3 上用 $$r = 1$$ 追平了全量。两件事怎么同时成立？本系列的[《低秩假设》](/lora-low-rank-hypothesis-gradients-and-accounts.html)直接把 0.5B 模型全量微调 80 步得到的 168 个 $$\Delta W$$ 做 SVD：前 16 个奇异值占多少能量、截到秩 16 装回模型后效果剩多少。读完这一篇，「格式是低秩的、知识是高秩的」不再是一句转述。
+「微调对权重的改动是低秩的」是 LoRA 的全部前提。它不是定理——Biderman 等 2024 的谱分析表明全量微调的 $$\Delta W$$ 其实是高秩的，Hu 等 2021 却在 GPT-3 上用 $$r = 1$$ 追平了全量。两件事怎么同时成立？本系列的[《低秩假设》](/lora-low-rank-hypothesis-gradients-and-accounts.html)直接把 0.5B 模型全量微调 80 步得到的 168 个 $$\Delta W$$ 做 SVD：前 16 个奇异值占多少能量、截到秩 16 装回模型后效果剩多少。
 
 ### 从训练到服务是一条完整的链
 
@@ -49,16 +47,16 @@ adapter 存下来只有几十 MB，这个数字决定了 LoRA 在产品侧的价
 
 ## 系列的整体主线
 
-三篇沿着「为什么 → 怎么配 → 怎么上线」走，用同一个模型、同一份数据、同一组实验串起来：
+三篇沿着「为什么 → 怎么配 → 怎么上线」走，用同一个模型、同一份数据、同一组实验串起来。
 
 ```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 240}}}%%
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：三篇正文的主线：01 讲低秩假设与四本账，02 用十三种配置的对照矩阵定每个旋钮，03 把训好的 adapter 送到服务
 flowchart TB
-    P1["<b>01 为什么</b><br/>低秩假设 · $$W + (\alpha/r)BA$$ · 梯度手算<br/>参数 / 状态 / FLOPs / 激活四本账<br/>全量微调 $$\Delta W$$ 的奇异值谱"]
-    P2["<b>02 怎么配</b><br/>r · target_modules · $$\alpha$$ 与 rsLoRA · lr 与 LoRA+<br/>PiSSA / DoRA / OLoRA / EVA / LoftQ<br/>QLoRA · 十二种配置的对照矩阵 · 选择表"]
-    P3["<b>03 怎么上线</b><br/>adapter 文件 · 加载与合并 · 量化失配<br/>多 adapter · multi-LoRA 服务的账<br/>参考模型 · 新 token"]
-    E["<b>同一组实验</b><br/>Qwen2.5-0.5B · no_robots 800 条 · 80 步<br/>验证回复 loss · 普通文本 loss（遗忘）· s/步"]
+    P1["<b>01 为什么</b><br/>• 低秩假设<br/>• $$W + (\alpha/r)BA$$<br/>• 梯度手算<br/>• 参数 / 状态 / FLOPs / 激活四本账<br/>• 全量微调 $$\Delta W$$ 的奇异值谱"]
+    P2["<b>02 怎么配</b><br/>• r<br/>• target_modules<br/>• $$\alpha$$ 与 rsLoRA<br/>• lr 与 LoRA+<br/>• PiSSA / DoRA / OLoRA / EVA / LoftQ<br/>• QLoRA<br/>• 十二种配置的对照矩阵<br/>• 选择表"]
+    P3["<b>03 怎么上线</b><br/>• adapter 文件<br/>• 加载与合并<br/>• 量化失配<br/>• 多 adapter<br/>• multi-LoRA 服务的账<br/>• 参考模型<br/>• 新 token"]
+    E["<b>同一组实验</b><br/>• Qwen2.5-0.5B<br/>• no_robots 800 条<br/>• 80 步<br/>• 验证回复 loss<br/>• 普通文本 loss（遗忘）<br/>• s/步"]
     P1 --> P2 --> P3
     E -.-> P1
     E -.-> P2
@@ -70,7 +68,7 @@ flowchart TB
     class E exp
 ```
 
-贯穿三篇的几条线，在系列总结里单独拎出来：
+**贯穿三篇的几条线**：
 
 - **一个公式**：$$W' = W + \frac{\alpha}{r} BA$$，$$A \in \mathbb{R}^{r \times d_{in}}$$ 随机、$$B \in \mathbb{R}^{d_{out} \times r}$$ 为零。[《低秩假设》](/lora-low-rank-hypothesis-gradients-and-accounts.html)推它的梯度，[《选参》](/lora-hyperparameters-rank-targets-alpha-lr-and-variants.html)调它的每个符号，[《工程》](/lora-in-production-adapters-merging-multi-lora-and-serving.html)把它合并回 $$W$$ 或按请求切换 $$(A, B)$$。
 - **四本账**：可训练参数 $$r(d_{in} + d_{out})$$、训练状态（冻结权重 2 B + 可训练 16 B）、前向多出的 FLOPs 与 kernel、激活值一分不省。每一篇都回到这四本账上算一次。
