@@ -1217,6 +1217,15 @@ Table: A、B、C、D 四个请求的抢占与恢复逐步表
 * step 4 中 D 需要重算的是 60 个 Prompt token 加上 step 1、2 已经生成的 2 个 token，共 62 个；其中 3 个整块（48 token）的 hash 仍在 Block Pool 里可以命中（Prefix Cache 的细节见[《KV Cache》](/kv-cache-memory-core.html)），所以 `num_new_tokens = 14` 而不是 62——这就是 §4 说的"Recomputation 不一定那么贵"；
 * step 5 空闲块归零，说明 step 4 的接纳其实已经把系统推到了悬崖边，下一节的 Watermark 正是为了在 step 4 就拒绝这次接纳。
 
+![抢占 D 前后的三个请求容器与 Request D 的字段](/img/in-post/scheduler-preempt-queues.svg)
+
+**说明**：
+
+* 左右两栏对应上表的 step 3，图里另外放了两个请求：E 在 `waiting` 里排队，F 是 `WAITING_FOR_STRUCTURED_OUTPUT_GRAMMAR`，停在 `skipped_waiting`；
+* 三个容器都只存 `Request` 的引用，抢占就是把 D 的引用从 `running` 队尾搬到 `waiting` 下标 0；
+* `num_tokens` 不变，已经生成的 2 个 token 还在；`num_computed_tokens` 归零，所以恢复时要推进的是 62 个 token；
+* D 的 4 个块从 `req_to_blocks` 摘下、还给 `BlockPool`，前 3 个满块在被别人占用之前哈希仍能查到，这就是 step 4 命中的 48 个 token。
+
 
 ### 6. Watermark：给 KV Cache 留一点安全余量
 
