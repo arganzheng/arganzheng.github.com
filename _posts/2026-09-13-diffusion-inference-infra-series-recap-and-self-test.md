@@ -134,7 +134,7 @@ Table: 本文的章节安排
 - Amdahl $$1/((1-a) + a/s)$$：$$a$$ 0.72，$$s$$ 2 → 1.56×、3.5 → 2.06×、5 → 2.36×、∞ → 3.57×。
 - 分数矩阵 $$40 \times 75600^2 \times 2$$ 字节 = 425 GiB；FlashAttention 下激活 7.2 GiB、CFG batch 2 → 14.4 GiB；129 帧 22.7 + 26.6 = 49 GiB。
 - 17 → 129 帧：latent 帧 5 → 33（6.6 倍），线性 6.6×、attention 44×、每步 21×。
-- 叠加：FA3 + compile + FP8 + Sage + 稀疏 80% + TeaCache ≈ 6×（24 → 3.9 min），8 卡 USP 再 6× → 37 s + VAE 7 s。
+- 叠加：FA3 + compile + FP8 + Sage + 稀疏 80% + TeaCache ≈ 6×（24 → 3.9 min），8 卡 USP 再 6× → 37 s + VAE（单卡 7 s，8 卡 patch 并行约 1 s）。
 
 **常见误解**："算出注意力分数再把小的置零就是稀疏 attention"——在 $$N = 10^5$$ 上分数矩阵根本不能物化，稀疏必须是 kernel 跳块。另一个："attention 稀疏 80% 就快 5 倍"——Amdahl：28% 的线性项不动，端到端 2.06×，上限 3.57×。
 

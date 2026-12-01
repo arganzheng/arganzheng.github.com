@@ -277,11 +277,11 @@ $$N = 75,600$$、块 128：$$591 \times 591 = 35$$ 万个块，一个 bool 掩�
 | + SageAttention | 5.5 | 6.2（再 2×） | 11.7 | 9.8 min | 有损 I |
 | + 稀疏 80%（STA / SVG，kernel 效率 70%） | 5.5 | 2.4（再 2.6×） | 7.9 | 6.6 min | 有损 II |
 | + TeaCache 跳 40%（视频上可行） | ×0.6 | ×0.6 | 4.7 | 3.9 min | 有损 II，与稀疏正交 |
-| + 8 卡 USP（[《多卡并行》](/multi-gpu-diffusion-parallelism-usp-cfg-pipefusion.html)，效率 80%） | | | 0.74 | **37 s** | 加 VAE 解码 7 s |
+| + 8 卡 USP（[《多卡并行》](/multi-gpu-diffusion-parallelism-usp-cfg-pipefusion.html)，效率 80%） | | | 0.74 | **37 s** | 另加 VAE 解码：单卡 7 s，8 卡 patch 并行按 1/8 估约 1 s |
 
 Table: Wan2.1-14B 720p 81 帧 50 步的叠加账
 
-从 24 分钟到 40 秒：**单卡的四项拿到 6×，多卡拿到另一个 6×**。这张表也说明视频服务的形态：单卡不可能给出可接受的延迟，多卡是必需的（[《多卡并行》](/multi-gpu-diffusion-parallelism-usp-cfg-pipefusion.html)），少步蒸馏（[《少步与自回归》](/few-step-and-autoregressive-video-generation-systems.html)：FastWan 3 步）再拿一个 10×。
+从 24 分钟到约 40 秒（37 s + 并行 VAE 约 1 s）：**单卡的五项拿到 6×，多卡拿到另一个 6×**。这张表也说明视频服务的形态：单卡不可能给出可接受的延迟，多卡是必需的（[《多卡并行》](/multi-gpu-diffusion-parallelism-usp-cfg-pipefusion.html)），少步蒸馏（[《少步与自回归》](/few-step-and-autoregressive-video-generation-systems.html)：FastWan 3 步）再拿一个 10×。
 
 ## 九、实现对照与实践
 
