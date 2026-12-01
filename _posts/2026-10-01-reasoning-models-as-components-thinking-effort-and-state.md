@@ -257,7 +257,7 @@ prompt caching 缓存的是**输入前缀**（[《成本与延迟的账》](/tok
 flowchart TB
     subgraph R1["第 k 轮"]
         direction TB
-        H["<b>历史（含前 k−1 轮的思考块）</b><br/>• 输入价<br/>• 命中缓存打 0.1 折"] --> NEW["<b>本轮新思考 3,000 token</b><br/>• 输出价<br/>• 全价<br/>• 不进任何缓存"] --> OUT["<b>本轮回答 / tool_call</b><br/>输出价"]
+        H["<b>历史（含前 k−1 轮的思考块）</b><br/>• 输入价<br/>• 命中缓存按 0.1 倍"] --> NEW["<b>本轮新思考 3,000 token</b><br/>• 输出价<br/>• 全价<br/>• 不进任何缓存"] --> OUT["<b>本轮回答 / tool_call</b><br/>输出价"]
     end
     R1 --> R2["<b>第 k+1 轮：</b><br/>刚才的思考块并入历史，变成输入价"]
     E["只有一个办法减少它：调低 effort"] -.-> NEW
