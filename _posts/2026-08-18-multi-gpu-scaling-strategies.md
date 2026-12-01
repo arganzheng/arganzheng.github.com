@@ -604,7 +604,7 @@ Decode 阶段每次只生成一个或少量新 token。
 
 ① 启动时的气泡
 
-假设有三个 stage，开始处理第一个 microbatch 的启动阶段，后面的 stage 还没有输入；在结束阶段，前面的 stage 已经完成，而后面的 stage 仍在处理剩余数据。GPU 暂时没有工作可执行的时间段，就是流水线气泡。
+假设有三个 stage。在启动阶段（开始处理第一个 microbatch 时），后面的 stage 还没有输入；在结束阶段，前面的 stage 已经完成，而后面的 stage 仍在处理剩余数据。GPU 暂时没有工作可执行的时间段，就是流水线气泡。
 
 ![PP 的流水线气泡：Fill、Steady、Drain（3 stage × 4 microbatch）](/img/in-post/multi-gpu-scaling-strategies-pp-fill-steady-drain.svg)
 
@@ -1651,7 +1651,7 @@ Table: 不同模型规模与场景的推荐并行策略
 - **EP 与 TP 可组合**，通常 `TP × EP = 总 GPU 数`
 - **DP 永远是最外层的吞吐倍增器**——它不解决"装不下"，只解决"不够快"
 
-把三种策略叠在一起时，vLLM 在 `vllm/distributed/parallel_state.py` 的 `initialize_model_parallel()` 里按 **DP × PP × PCP × TP** 的顺序排布 rank（TP 在最内层，相邻 rank 优先落在同一台机器上），以 TP=2 × PP=2 × DP=2、两台 4 卡机器为例，每张卡是哪个 TP rank、哪个 PP stage、哪个 DP 副本，每条通信走哪条链路：
+三种策略叠在一起时，vLLM 在 `vllm/distributed/parallel_state.py` 的 `initialize_model_parallel()` 里按 **DP × PP × PCP × TP** 的顺序排布 rank（TP 在最内层，相邻 rank 优先落在同一台机器上）。以 TP=2 × PP=2 × DP=2、两台 4 卡机器为例，每张卡属于哪个 TP rank、哪个 PP stage、哪个 DP 副本，每条通信走哪条链路，如下图：
 
 ![TP=2 × PP=2 × DP=2 在两台 4 卡机器上的 rank 布局](/img/in-post/multi-gpu-scaling-strategies-tp-pp-dp-rank-layout.svg)
 
@@ -1763,7 +1763,7 @@ Table: 典型链路的带宽量级
 
 Table: 主要数据移动类型的分析
 
-因此，并不是所有通信都同样值得优化：
+因此，并不是所有通信都值得优化：
 
 > TP 集合通信和 EP Token Dispatch 通常是最值得优先优化的通信路径，因为它们既可能数据量较大，又处于模型层级或 Token 路由的同步依赖链上。CPU-GPU 小消息则更需要关注调用次数、同步方式和启动延迟，而不是链路带宽。
 

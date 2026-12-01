@@ -1229,7 +1229,7 @@ output_token_ids = rejection_sample(metadata.draft_token_ids, metadata.num_draft
 
 ### 7. 收益与代价的量化
 
-第 2 节的例子是 batch=1、"验证 6 个位置比 1 个位置只多 3 ms"。
+第 2 节的例子是 batch=1、"验证 6 个位置比 1 个位置只多 3 ms"，这里推广到不同 batch，并给出临界点。
 
 **"验证几乎免费"的边界在哪里？** 一步 decode 的时间约等于 `max(权重读取时间, 计算时间)`。每张卡 17.6 GB 权重、3.35 TB/s → 读取 5.3 ms；每 token 每卡的计算量约 `2 × 8.75 GFLOP`，H100 BF16 稠密 989 TFLOPS。两者相等时的 token 数：
 
