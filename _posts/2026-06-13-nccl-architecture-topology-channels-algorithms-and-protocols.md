@@ -572,6 +572,15 @@ send/recv 的连接则一直是按需的：`ncclSend/ncclRecv` 第一次碰到�
 
 所以 channel 是 NCCL 的**并行度单位**：一次 all_reduce 的 S 字节被切成 nChannels 份，每份在自己的 ring 上独立跑完整个算法，互不同步。它同时也是**资源单位**：每个 channel 每个 peer 每方向的 buffer 是 Simple 4 MiB + LL 512 KiB + LL128 约 4.7 MiB（`DEFAULT_BUFFSIZE`、`DEFAULT_LL_BUFFSIZE`、`DEFAULT_LL128_BUFFSIZE`，`src/init.cc`），32 个 channel 的 ring 就是 32 × 2 方向 × 约 9 MiB ≈ 600 MiB 显存。这是 `NCCL_MAX_NCHANNELS` 除了性能之外的另一个用途。
 
+![channel 1 到 rank next 的发送连接（P2P）：主机内存、本卡显存与对端显存里的对象](/img/in-post/nccl-architecture-channel-objects.svg)
+
+**说明**：
+
+- CPU 侧找到一条连接的路径是 `comm->channels[1].peers[next]->send[0].conn`，`next` 就是 `ring.next`。`peers` 里还有 Collnet 与 NVLS 的项，图里省略。
+- kernel 用的是显存里的另一份：`ncclDevChannelPeer` 只留 `ncclConnInfo`，不带 `transportComm`、`proxyConn` 这些只有 CPU 用的字段。`ncclDevChannel.peers` 也是指针数组，图里直接连到它的 `[next]` 一项指向的对象。
+- 图的下半部分是没走 copy engine、也没开 P2P read 的 P2P 连接：发送端的 `head` 在本卡，`tail` 与 Simple buffer 在对端。接收端的 `ncclConnInfo` 反过来，`tail` 与 buffer 在本卡，`head` 指向发送端。
+- 跨机（NET）时 `connFifo` 指向主机内存里的 8 项数组；上面这种 P2P 连接的 `connFifo` 是空指针。
+
 ### 4. nChannels 怎么定
 
 三层决定：
