@@ -57,22 +57,21 @@ with torch.autocast("cuda", dtype=torch.bfloat16):
 
 在这个上下文里，PyTorch 按一张内置的表决定每个算子用什么精度：**矩阵乘法、卷积**在 bf16 上跑（输入自动转成 bf16）；**reduction 类**——softmax、LayerNorm、loss、求和——留在 fp32。前者是计算与显存的大头，bf16 让它快一倍多、中间结果的显存减半；后者对精度敏感，多几个数在 fp32 上算不费什么。
 
-脚本量了一下：
-
 ```text title="autocast 下 Linear 输出 bf16、softmax fp32、权重仍 fp32"
 autocast 下: Linear 输出 torch.bfloat16, .float() 后 softmax torch.float32; 权重本身仍是 torch.float32（主副本不变）
 ```
 
-最后半句是关键：**`autocast` 不改变参数的存储精度**。参数本体仍是 fp32（或你加载时指定的 dtype），前向时临时转成 bf16 参与矩阵乘。优化器更新的是那份 fp32 的"主权重"（master weights）。一步训练里数据在两种精度之间怎么走，画出来是这样——每个方框就是显存里的一份东西，括号里是每个参数占的字节数：
+最后半句是关键：**`autocast` 不改变参数的存储精度**。参数本体仍是 fp32（或你加载时指定的 dtype），前向时临时转成 bf16 参与矩阵乘。优化器更新的是那份 fp32 的"主权重"（master weights）。下图是一步训练里数据在两种精度之间的走向，每个方框是显存里的一份东西，框里标了每个参数占的字节数：
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：混合精度下一步训练的数据流：fp32 主权重、bf16 副本与激活、fp32 的 loss 与优化器状态
 flowchart TB
     W32["<b>fp32 主权重 W</b><br/>（4 字节 / 参数，常驻）"]
     W16["<b>bf16 权重副本</b><br/>（2 字节 / 参数，前向时转出）"]
     ACT["<b>bf16 激活</b><br/>矩阵乘的输入与输出"]
     LOSS["<b>fp32 loss</b><br/>softmax / norm / loss 留在 fp32"]
-    G16["<b>梯度 ∂L/∂W</b><br/>（原生 autocast 下 dtype 跟随 fp32 叶子参数：4 字节；<br/>Megatron 式配方才存 bf16 梯度 2 字节）"]
+    G16["<b>梯度 ∂L/∂W</b><br/>• 原生 autocast 下 dtype 跟随 fp32 叶子参数：4 字节<br/>• Megatron 式配方才存 bf16 梯度：2 字节"]
     OPT["<b>AdamW 状态 m、v</b><br/>（4 + 4 字节 / 参数，fp32 常驻）"]
     W32 -- "① autocast：转成 bf16" --> W16
     W16 -- "② 矩阵乘（Tensor Core）" --> ACT
@@ -133,13 +132,13 @@ Table: 训练时每个参数在显存里的 16 字节
 
 Table: Llama-3-8B 三种微调方案的显存：冻结权重、训练状态与合计
 
-读它：
+**说明**：
 
 - **全量微调**：每个参数 16 字节，128.5 GB，还没算激活。一张 80 GB 的 H100 放不下；至少两张卡并用 FSDP 把状态切开（第六章）。
 - **LoRA**：基座冻结，不需要梯度与优化器状态，只留一份 bf16 权重（2 字节 / 参数 = 16.1 GB）；可训练的只有 41.9M 个 LoRA 参数，它们的 16 字节合计 0.67 GB。**一张卡绰绰有余。** 这就是 LoRA 在工程上流行的原因——《[算法工程师的数学（03）：正交与旋转、特征值与 SVD——从 RoPE 到 LoRA](/orthogonal-rotation-svd-and-low-rank.html)》讲了它的数学，这里是它省下的每一个字节。
 - **QLoRA**：基座再量化到 4 bit（约 0.5 字节 / 参数，加上量化常数略多），4.4 GB；LoRA 部分不变。消费级 24 GB 显卡能跑。代价是每次前向要把 4-bit 权重反量化成 bf16 参与矩阵乘，慢一些；量化本身在 L6 系列。
 
-结论一眼可见，而且**先于任何效果上的考虑**：不是"LoRA 效果够不够好"，而是"不用 LoRA 你有几张卡"。
+这个结论**先于任何效果上的考虑**：不是"LoRA 效果够不够好"，而是"不用 LoRA 你有几张卡"。
 
 ### 3. 推理只有一份
 
@@ -170,7 +169,7 @@ Llama-3-8B，$$B = 1$$、$$T = 4096$$：
 
 Table: Llama-3-8B（B = 1、T = 4096）的激活账
 
-第二行是粗估（attention 的输入、$$q, k, v$$、attention 输出、MLP 输入、gate 与 up 的 14336 维中间量、激活函数的输入……每一项都是 $$B \times T \times (\text{d 或 } d_{ff})$$ 个 bf16），精确的公式与每一项的来源在《大规模训练工程》的[《训练任务的状态解剖》](/training-state-anatomy-memory-and-mfu.html)。量级是要记住的：**长序列、大 batch 下，激活是显存的大头，可以比参数与优化器状态加起来还大。**
+第二行是粗估（attention 的输入、$$q, k, v$$、attention 输出、MLP 输入、gate 与 up 的 14336 维中间量、激活函数的输入……每一项都是 $$B \times T \times (\text{d 或 } d_{ff})$$ 个 bf16），精确的公式与每一项的来源在《大规模训练工程》的[《训练任务的状态解剖》](/training-state-anatomy-memory-and-mfu.html)。从量级上看，**长序列、大 batch 下，激活是显存的大头，可以比参数与优化器状态加起来还大。**
 
 ### 3. gradient checkpointing
 
@@ -232,7 +231,7 @@ model = FullyShardedDataParallel(model, ...)   # 或 accelerate / trl 的配置�
 
 ## 七、算的与量的
 
-账要对得上实测才算会算。PyTorch 提供 `torch.cuda.max_memory_allocated()`（峰值分配）与 `memory_reserved()`（向驱动申请的总量，含碎片）。做法：跑之前按本篇算出预期值，跑一步之后读峰值，误差在 30% 以内算对账成功。
+算出来的账要和实测对一遍。PyTorch 提供 `torch.cuda.max_memory_allocated()`（峰值分配）与 `memory_reserved()`（向驱动申请的总量，含碎片）。做法：跑之前按本篇算出预期值，跑一步之后读峰值，误差在 30% 以内算对账成功。
 
 脚本在有 CUDA 的机器上会跑一段：8 层 `Linear(2048, 2048)` 共 33.6M 参数、fp32 训练，算 4 + 4 + 4 + 4 = 16 字节 / 参数 = 0.54 GB，量峰值应在 0.5–0.7 GB（多出的是激活与临时量）。没有 GPU 的机器上它打印一句跳过——但 dtype 那一节在 CPU 上就能验证：
 
@@ -251,7 +250,7 @@ torch.int8       1000×1000 = 1.0 MB  (element_size 1)
 - **激活**是账外的一块：不按参数算，与参数量无关，与 batch × 序列 × 层数 × $$d$$ 成正比；8B 在 $$T = 4096$$、$$B = 1$$ 时约 16.5 GiB，$$B = 8$$ 时 132 GiB，可以比参数与状态加起来还大。**gradient checkpointing** 只存每层输入、反向重算，多约 30% 计算换掉大部分激活。
 - **OOM 先问落在哪一块**：加载就爆是权重、第一步 backward 爆是状态、序列变长爆是激活、生成时爆是忘了 `no_grad` 或 KV cache。
 - **多卡启用即可**：DDP 每卡一份完整模型、all-reduce 梯度（前提是放得进一张卡）；FSDP 把参数 / 梯度 / 状态切到各卡、按层 all-gather（8 卡上 128.5 GB → 每卡 16 GB）。张量 / 流水 / 专家并行属于预训练规模。
-- **算的与量的**：`numel() × element_size()` 是任何张量的字节数；跑前算、跑后 `max_memory_allocated()` 对账，误差 30% 内算会算。
+- **算的与量的**：`numel() × element_size()` 是任何张量的字节数；跑前算、跑后 `max_memory_allocated()` 对账，误差在 30% 以内算对上。
 
 ## 九、自测
 

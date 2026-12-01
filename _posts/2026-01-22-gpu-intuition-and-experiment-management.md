@@ -61,7 +61,7 @@ $$
 \text{ridge} = \frac{989 \times 10^{12}\ \text{FLOP/s}}{3.35 \times 10^{12}\ \text{字节/s}} \approx 295\ \text{FLOP/字节}
 $$
 
-算术强度高于 295 的操作受算力限制，低于的受带宽限制。这就是 **roofline 模型**的全部内容：一条水平线（算力上限）和一条斜线（带宽 × 强度），操作的性能被压在两条线下面。画出来（两轴都是对数坐标，H100 的数字）：
+算术强度高于 295 的操作受算力限制，低于的受带宽限制。这就是 **roofline 模型**的全部内容：一条水平线（算力上限）和一条斜线（带宽 × 强度），操作的性能被压在两条线下面。下图两轴都是对数坐标，用的是 H100 的数字：
 
 ![H100 的 Roofline：斜线是带宽 × 强度，横线是 989 TFLOPS；decode 落在左边的 memory-bound 区，prefill 与训练落在右边](/img/in-post/gpu-intuition-roofline-h100.svg)
 
@@ -79,7 +79,7 @@ $$
 
 再快就要换更高带宽的卡或量化权重（读的字节少一半），**模型多聪明都没用**。
 
-把 batch 加大：权重读一次被 $$B$$ 个 token 共享，强度变成 $$B$$ FLOP/字节；算的时间 $$2NB / 989\text{T}$$ 随 $$B$$ 线性涨，搬的时间不变。算几个点：
+把 batch 加大：权重读一次被 $$B$$ 个 token 共享，强度变成 $$B$$ FLOP/字节；算的时间 $$2NB / 989\text{T}$$ 随 $$B$$ 线性涨，搬的时间不变。
 
 | batch | 带宽时间 | 算力时间 | 瓶颈 | 吞吐 |
 |---:|---:|---:|---|---:|
@@ -105,7 +105,7 @@ prefill 把 prompt 的 4096 个 token 一起过模型。算力用第二章那条
 
 ## 四、显存的四块
 
-### 1. 表
+### 1. 四块的大小由什么决定
 
 | 块 | 大小由什么决定 | 训练 | 推理 |
 |---|---|---|---|
@@ -161,11 +161,11 @@ aten::native_layer_norm_backward                    2.85%      1.519ms          
 前三个算子占比: aten::mm 25%, attention_backward 16%, gelu_backward 10%
 ```
 
-读法：
+**说明**：
 
 - **矩阵乘（`mm` / `addmm` / `bmm`）与 attention 应占大头**——这里 `mm` 25% + `addmm` 10% + attention 前后向 26% ≈ 60%，正常。如果 `copy_`、`to`、`contiguous` 或几千个小算子占大头，就是形状转换或 launch 开销在吃时间。
 - **反向约是前向的两倍**：`_scaled_dot_product_flash_attention_backward` 8.4 ms vs 前向 5.2 ms，`gelu_backward` 5.6 vs 3.8——《[深度学习基础（03）：反向传播——手推一个两层网络](/backpropagation-by-hand.html)》讲的"反向 = 2 × 前向"在表里直接可见。
-- `mm` 调用 43 次：4 层 × 每层几个线性层 × 前向 + 反向两个 GEMM。数一数就知道模型结构。
+- `mm` 调用 43 次：4 层 × 每层几个线性层 × 前向 + 反向两个 GEMM。从调用次数能反推出模型结构。
 
 会读它意味着能回答"这一步 300 ms 花在哪"——是 attention、是 FFN 的 GEMM、是数据加载等 GPU 空转（表里 GPU 时间加起来远小于墙钟时间）、还是几千个小算子的 launch 开销。到这里为止；怎么让那个算子快起来，是 Infra 06 系列的事。
 
@@ -198,7 +198,11 @@ seed 1:      3.378334 → 与 seed 0 差 0.1404，这就是'单个数字不算�
 {"run_id": "20260914-205033", "commit": "a9531a3", "metrics": {"loss_seed0": 3.2379, "loss_seed1": 3.3783}}
 ```
 
-三件事：同 seed 两次结果**完全一致**（CPU 上；GPU 上某些 kernel——比如 atomic add 的 scatter——本身非确定，需要 `torch.use_deterministic_algorithms(True)` 且接受变慢）；换个 seed 差 0.14——**20 步的训练里 seed 的影响比很多"方法改进"都大**，这是 《[算法工程师的数学（08）：统计推断与拟合——评测的置信区间与 scaling law](/statistical-inference-and-fitting-scaling-laws.html)》"多 seed 报均值与标准差"在工程上的原因；记录是一个 JSON，七项齐全。
+**说明**：
+
+1. 同 seed 两次结果**完全一致**（CPU 上；GPU 上某些 kernel——比如 atomic add 的 scatter——本身非确定，需要 `torch.use_deterministic_algorithms(True)` 且接受变慢）。
+2. 换个 seed 差 0.14——**20 步的训练里 seed 的影响比很多"方法改进"都大**，这是 《[算法工程师的数学（08）：统计推断与拟合——评测的置信区间与 scaling law](/statistical-inference-and-fitting-scaling-laws.html)》"多 seed 报均值与标准差"在工程上的原因。
+3. 记录是一个 JSON，七项齐全。
 
 ### 3. 与方法论的关系
 

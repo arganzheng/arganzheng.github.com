@@ -23,31 +23,16 @@ updated: 2026-11-14
 ### 2. 六个库
 
 ```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 220}}}%%
+%%{init: {"flowchart": {"wrappingWidth": 300}}}%%
 %% 图：Hugging Face 六个库的分工：Hub 存放，datasets / tokenizers 准备数据，transformers / peft / trl 训练，accelerate 分发
 flowchart LR
-    HUB["`**Hub**
-config.json · safetensors
-tokenizer.json · 数据集`"]
-    DS["`**datasets**
-load · map · filter
-streaming · Arrow`"]
-    TOK["`**tokenizers**
-BPE 训练与编码（Rust 内核）
-（chat template 由 transformers 的
-PreTrainedTokenizer 应用）`"]
-    TF["`**transformers**
-AutoModel · AutoTokenizer
-generate · Trainer`"]
-    PEFT["`**peft**
-LoraConfig · get_peft_model
-merge_and_unload`"]
-    TRL["`**trl**
-SFTTrainer · DPOTrainer
-GRPOTrainer · RewardTrainer`"]
-    ACC["`**accelerate**
-launch · 设备放置
-DDP / FSDP / DeepSpeed 配置`"]
+    HUB["<b>Hub</b><br/>• config.json<br/>• safetensors<br/>• tokenizer.json<br/>• 数据集"]
+    DS["<b>datasets</b><br/>• load<br/>• map<br/>• filter<br/>• streaming<br/>• Arrow"]
+    TOK["<b>tokenizers</b><br/>• BPE 训练与编码（Rust 内核）<br/>• chat template 由 transformers 的 PreTrainedTokenizer 应用"]
+    TF["<b>transformers</b><br/>• AutoModel<br/>• AutoTokenizer<br/>• generate<br/>• Trainer"]
+    PEFT["<b>peft</b><br/>• LoraConfig<br/>• get_peft_model<br/>• merge_and_unload"]
+    TRL["<b>trl</b><br/>• SFTTrainer<br/>• DPOTrainer<br/>• GRPOTrainer<br/>• RewardTrainer"]
+    ACC["<b>accelerate</b><br/>• launch<br/>• 设备放置<br/>• DDP / FSDP / DeepSpeed 配置"]
 
     HUB --> DS & TF
     DS --> TOK --> TRL
@@ -85,7 +70,7 @@ Table: 本文的章节安排
  "intermediate_size": 4864, "vocab_size": 151936, "tie_word_embeddings": true, ...}
 ```
 
-这是 Qwen2.5-0.5B 的。先把每个字段翻译成人话：
+这是 Qwen2.5-0.5B 的 `config.json`，各字段的含义：
 
 | 字段 | 值 | 意思 |
 |---|---:|---|
@@ -353,7 +338,7 @@ $$W' = W + \frac{\alpha}{r} BA$$，《[算法工程师的数学（03）：正交
 
 ## 六、为什么读源码是最快的路
 
-Hugging Face 的库是当前算法工作的事实标准，也是**最好的教材**——比论文更准确（论文写的是想法，代码写的是实际做法），比教程更完整。几个值得直接读的入口：
+Hugging Face 的库是当前算法工作的事实标准，也是**最好的教材**——比论文更准确（论文写的是想法，代码写的是实际做法），比教程更完整。
 
 | 想学 | 读 | 大约多长 |
 |---|---|---|
@@ -368,7 +353,7 @@ Table: 值得直接读的 Hugging Face 源码入口
 
 这六个入口后来各读成了一篇：[《读 Hugging Face 源码》](/reading-hugging-face-source-code.html)（四篇）——01 `from_pretrained` 与一次前向到 loss、02 `generate` 的循环、03 tokenizers 与 datasets、04 peft 与 trl 的三种 loss——每篇从上表的一行进入，读到与 L0 / L4 / L5 的公式对应的那几行为止。
 
-方法很简单：**遇到一个后训练概念，先读它在 `trl` 里的实现，再读论文。** 库的版本变化快，函数名会变（本文写作时的接口未必与你读到时一致），但找到入口的方法不变——从 Trainer 的 `compute_loss` 往下追，或者在编辑器里对着一个 API 名按"跳转到定义"。读到一个看不懂的公式，回《算法工程师的数学》里讲它的那一篇；读到一个看不懂的形状操作，回《[数据科学三剑客](/numpy-pandas-matplotlib-for-algorithm-engineers.html#四reshapetranspose-与-einsum)》「reshape、transpose 与 einsum」一章。
+做法是：**遇到一个后训练概念，先读它在 `trl` 里的实现，再读论文。** 库的版本变化快，函数名会变（本文写作时的接口未必与你读到时一致），但找到入口的方法不变——从 Trainer 的 `compute_loss` 往下追，或者在编辑器里对着一个 API 名按"跳转到定义"。读到一个看不懂的公式，回《算法工程师的数学》里讲它的那一篇；读到一个看不懂的形状操作，回《[数据科学三剑客](/numpy-pandas-matplotlib-for-algorithm-engineers.html#四reshapetranspose-与-einsum)》「reshape、transpose 与 einsum」一章。
 
 ## 七、本文小结
 
