@@ -12,7 +12,7 @@ comments_path: /decoding-extensions-sampling-speculative-and-structured-output.h
 
 > **NOTE** 本文基于 vLLM v0.27.1（tag `6e448d0`, 2026-08-11）源码剖析。文中文件路径、类名和函数名均以该版本为准；vLLM 迭代很快，阅读时请以你手上的版本对照。
 >
-> **版本提示 @2026-11-12**：v0.29.0（2026-09-09）起，Model Runner V2（`vllm/v1/worker/gpu/`）成为所有模型的默认实现，V1 的 `GPUModelRunner`（`vllm/v1/worker/gpu_model_runner.py`）被宣布弃用，只在 V2 尚不支持的配置下作为回退。本文第二章的 `Sampler`、`LogitsProcessor` / `BatchUpdate` 接口与 `InputBatch` 讲的是 V1 路径：V2 有独立的采样器（`vllm/v1/worker/gpu/sample/`，Gumbel 采样、按槽位存请求状态）和新的 logits processor 接口；结构化输出的调度器侧（grammar 编译、bitmask）不变。
+> **版本提示 @2026-11-12**：v0.29.0（2026-09-09）起，Model Runner V2（`vllm/v1/worker/gpu/`）成为所有模型的默认实现，V1 的 `GPUModelRunner`（`vllm/v1/worker/gpu_model_runner.py`）被宣布弃用，只在 V2 尚不支持的配置下作为回退；v0.27.1 里非 MoE 的生成模型大多已默认走 V2（自定义 logits processor 等配置退回 V1）。本文第二章的 `Sampler`、`LogitsProcessor` / `BatchUpdate` 接口与 `InputBatch` 讲的是 V1 路径：V2 有独立的采样器（`vllm/v1/worker/gpu/sample/`，Gumbel 采样、按槽位存请求状态）和新的 logits processor 接口；结构化输出的调度器侧（grammar 编译、bitmask）不变。
 
 
 [《请求形态的扩展》](/request-shapes-multi-lora-and-multimodal.html)讲的是输入在变：同一个 batch 里的请求各带不同的 LoRA、各带几张图。这一篇看另一端——**输出在变**。
@@ -249,15 +249,24 @@ class LogitsProcessor(ABC):
 @dataclass(frozen=True)
 class BatchUpdate:
     batch_size: int
-    removed: Sequence[int]                                  # 被移出 batch 的下标
+    removed: Sequence[int]                                  # 空出后没有被新请求或搬行填上的下标
     added: Sequence[tuple[int, SamplingParams, list[int] | None, list[int]]]
                                                             # (下标, 参数, prompt_ids, output_ids 的引用)
     moved: Sequence[tuple[int, int, MoveDirectionality]]    # 请求在 batch 内的位置变动（单向 / 交换）
 ```
 
-为什么接口是这个形状？因为 vLLM V1 的 `InputBatch`（`vllm/v1/worker/gpu_input_batch.py`）是一个**持久 batch**：请求不是每步重新排列，而是占着一个下标，完成的请求腾出的坑由后来者填上、或者把队尾的请求挪过来补洞。一个 logits processor 如果维护了任何"按下标索引的状态"（比如 `min_p` 的 `[max_num_reqs]` 张量），就必须跟着这些增删移动同步。`InputBatch` 里的 `BatchUpdateBuilder` 在一步之内收集所有 `removed / added / moved`，`refresh_metadata()` 时打包成一个 `BatchUpdate` 喂给每个处理器——`removed` 按降序排好，处理顺序固定为 removed → added → moved。
+为什么接口是这个形状？因为 vLLM V1 的 `InputBatch`（`vllm/v1/worker/gpu_input_batch.py`）是一个**持久 batch**：请求不是每步重新排列，而是占着一个下标，完成的请求腾出的坑由后来者填上、或者把队尾的请求挪过来补洞。一个 logits processor 如果维护了任何"按下标索引的状态"（比如 `min_p` 的 `[max_num_reqs]` 张量），就必须跟着这些增删移动同步。`InputBatch` 里的 `BatchUpdateBuilder` 在一步之内收集所有 `removed / added / moved`，`refresh_metadata()` 时打包成一个 `BatchUpdate` 喂给每个处理器——被新请求或队尾请求填上的下标会从 `removed` 弹出，剩下的按降序排好；接口注释约定的处理顺序是 removed → added → moved，内置处理器实际按 added → removed → moved，因为两者下标不重叠，结果相同。
 
 `added` 元组里的 `output_tok_ids` 是**对请求输出列表的引用**，不是拷贝（接口注释里特意写了 "Key assumption"）。这样 `MinTokensLogitsProcessor` 在 `update_state()` 时只要看 `len(out_tok_ids) >= min_toks` 就知道哪些请求已经过了最小长度，可以从自己的稀疏字典里删掉——不需要任何人通知它"又生成了一个 token"。
+
+![一步之内的 BatchUpdate 与处理器的按行状态](/img/in-post/output-changes-batch-update.svg)
+
+**说明**：
+
+- B、D、F 空出行 1、3、5：新来的 G 填最小的空行 1，`condense()` 再把最后一行 E 从行 4 挪到空行 3；
+- 已被填上的空行会从 `removed` 里弹出，所以处理器最后收到的只有 `[5]`；
+- `MinPLogitsProcessor` 的稠密数组按行改 4 个格子：行 1 写入 0.25，行 5 清零，行 4 的 0.15 搬到行 3 后清零；
+- `MinTokensLogitsProcessor` 的字典按行号改键：键 4 变成键 3，原来键 3 上 D 的条目被覆盖，值里的列表引用不变。
 
 内置的三个处理器（`vllm/v1/sample/logits_processor/builtin.py`）刻意示范了两种状态组织方式：
 
@@ -806,7 +815,7 @@ Table: 输出解析源码导航
 
    <details markdown="1"><summary>答案</summary>
 
-   vLLM V1 的 `InputBatch` 是持久的——请求在 batch 里占一个下标，完成的请求腾出的坑由后来者填上或由队尾请求挪过来补；处理器维护的每请求状态（如 `min_p` 的 `[max_num_reqs]` 张量、`logit_bias` 的稀疏字典）必须同步这些增删移动，否则状态与行对不上。所以每步先用 `BatchUpdate`（removed → added → moved）更新状态，再对整批向量化处理。
+   vLLM V1 的 `InputBatch` 是持久的——请求在 batch 里占一个下标，完成的请求腾出的坑由后来者填上或由队尾请求挪过来补；处理器维护的每请求状态（如 `min_p` 的 `[max_num_reqs]` 张量、`logit_bias` 的稀疏字典）必须同步这些增删移动，否则状态与行对不上。所以每步先用 `BatchUpdate`（`removed` / `added` / `moved`）更新状态，再对整批向量化处理。
 
    </details>
 

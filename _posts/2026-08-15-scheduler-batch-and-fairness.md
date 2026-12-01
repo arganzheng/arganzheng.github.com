@@ -60,7 +60,7 @@ flowchart TB
     S["<b>一轮开始：定这一轮的 token 预算（第四章）</b><br/>• 预算是这一步最多处理多少 token<br/>• 它是计算额度，不是请求数"] --> R["<b>先推进 running 里的请求（第二章）</b><br/>• decode 每个要 1 个 token<br/>• 投机解码要 1+K 个<br/>• 请求随时加入、随时离开"]
     R --> ALLOC{"要新块时<br/>KV 池还有吗？"}
     ALLOC -->|有| W["<b>剩余预算分给 waiting（第三章）</b><br/>• 先查前缀缓存，命中的不用算<br/>• 剩下的按预算切块<br/>• 分不到块就停止接纳"]
-    ALLOC -->|没有| PRE["<b>抢占最晚到的那个（第六章）</b><br/>• KV 全部归还、已算 token 清零<br/>• 回到等待队列队头<br/>• 本轮抢占过就不接新请求"]
+    ALLOC -->|没有| PRE["<b>抢占最晚到的那个（第六章）</b><br/>• KV 全部归还、已算 token 清零<br/>• 回到等待队列（FCFS 在队头）<br/>• 本轮抢占过就不接新请求"]
     PRE --> W
     W --> MIX["<b>三类需求统一表示（第五章）</b><br/>• prefill 一块、decode 一个、投机 1+K 个<br/>• 对调度器只是「本轮推进几个 token」"]
     MIX --> OUT["<b>产出 SchedulerOutput（第五章第 4 节）</b><br/>• 谁跑、跑几个 token、块号在哪<br/>• 新请求带全量，老请求只带增量"]
@@ -589,7 +589,7 @@ flowchart TB
         R1 --> R2["allocate_slots() 分配 KV block"]
         R2 -->|"成功"| R3["<b>记入本轮</b><br/>• token_budget -= num_new_tokens<br/>• 加入 scheduled_running_reqs"]
         R2 -->|"失败"| R4["<b>选牺牲者</b><br/>• FCFS 取 running 队尾<br/>• PRIORITY 取 (priority, arrival) 最大者"]
-        R4 --> R5["<b>_preempt_request(victim)</b><br/>释放 KV，进入 waiting 队头"]
+        R4 --> R5["<b>_preempt_request(victim)</b><br/>释放 KV，放回 waiting"]
         R5 --> R6{"victim 就是<br/>当前请求？"}
         R6 -->|"否"| R2
         R6 -->|"是：确实没资源"| W0
@@ -981,7 +981,7 @@ EngineCoreProc                               vllm/v1/engine/core.py
 %% 图：KV Cache 不够时：D 进不来，只能抢占 Running Request 腾出空间
 flowchart TB
     A["Token Budget 足够（D 分得到 token）"] --> B["D 需要 KV Cache（Prompt 4K）"] --> C["Free Blocks 不足"] --> D["无法接纳 D，需要释放 KV Cache"] --> E["选择一个 Running Request"]
-    E --> P["<b>Preemption：_preempt_request()</b><br/>1. 释放它的 KV Cache<br/>2. 状态变 PREEMPTED<br/>3. num_computed_tokens 清零（恢复时重算）<br/>4. 放回 waiting 队首（prepend_request）"]
+    E --> P["<b>Preemption：_preempt_request()</b><br/>1. 释放它的 KV Cache<br/>2. 状态变 PREEMPTED<br/>3. num_computed_tokens 清零（恢复时重算）<br/>4. 放回 waiting（FCFS 在队首）"]
     classDef card fill:#ffffff,stroke:#a9b6c4,color:#243447
     classDef compute fill:#eef5ff,stroke:#5880b4,color:#1d3557
     classDef memory fill:#eff9f4,stroke:#4b9477,color:#1f4a37
@@ -992,26 +992,26 @@ flowchart TB
     class C waiting
 ```
 
-vLLM V1 当前主要使用 **Recomputation** 思路：抢占一个请求时，把它的 KV Cache 全部释放、`num_computed_tokens` 清零、状态改回 waiting 并插到队头，等轮到它时从头重新计算（能命中前缀缓存的那部分不用真算，见本节后面）。
+vLLM V1 当前主要使用 **Recomputation** 思路：抢占一个请求时，把它的 KV Cache 全部释放、`num_computed_tokens` 清零、状态改成 PREEMPTED 并放回 waiting（默认的 FCFS 策略插到队头），等轮到它时从头重新计算（能命中前缀缓存的那部分不用真算，见本节后面）。
 
 > [!NOTE] Java 经验参照：抢占是丢掉已经做完的工作
 >
-> 「抢占」这个词容易让人想到线程被调度器换下去——线程的现场被保存，下次接着跑，代价只是一次上下文切换。这里完全不同：被抢占的请求**没有现场可保存**，它已经算出来的 KV 全部归还，恢复时要从头再算一遍。更接近的类比是数据库里长事务被回滚后重做，或者乐观锁冲突后的重试：已完成的工作被丢弃，代价与已经做了多少成正比。两处差别还要补上——这里没有冲突检测，抢占的触发条件只是「显存不够」；而且被丢的请求插到队头而不是队尾，所以它不会被反复饿死，但也意味着系统更容易在「抢占 → 立刻恢复 → 再抢占」之间震荡，这是本章最后要靠 Watermark 处理的问题。
+> 「抢占」这个词容易让人想到线程被调度器换下去——线程的现场被保存，下次接着跑，代价只是一次上下文切换。这里完全不同：被抢占的请求**没有现场可保存**，它已经算出来的 KV 全部归还，恢复时要从头再算一遍。更接近的类比是数据库里长事务被回滚后重做，或者乐观锁冲突后的重试：已完成的工作被丢弃，代价与已经做了多少成正比。两处差别还要补上——这里没有冲突检测，抢占的触发条件只是「显存不够」；而且默认的 FCFS 策略下，被丢的请求插到队头而不是队尾，所以它不会被反复饿死，但也意味着系统更容易在「抢占 → 立刻恢复 → 再抢占」之间震荡，这是本章最后要靠 Watermark 处理的问题。
 
 也就是说：
 
 > **抢占并不是把 Request 本身删除，而是释放它占用的 KV Cache，之后再重新计算。**
 
-一个 Request 在 Scheduler 眼里的生命周期是一个很小的状态机（`vllm/v1/request.py` 的 `RequestStatus`）。注意 PREEMPTED 并不是一个独立的队列——它只是 waiting 队列里一种特殊的状态：被 `prepend_request` 放到队头，恢复时 `num_computed_tokens` 从 0（或 Prefix Cache 命中数）重新开始：
+一个 Request 在 Scheduler 眼里的生命周期是一个很小的状态机（`vllm/v1/request.py` 的 `RequestStatus`）。注意 PREEMPTED 并不是一个独立的队列——它只是 waiting 队列里一种特殊的状态：被 `prepend_request` 放回去（FCFS 在队头，PRIORITY 按优先级插入），恢复时 `num_computed_tokens` 从 0（或 Prefix Cache 命中数）重新开始：
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 180}}}%%
-%% 图：Request 在 Scheduler 眼里的状态机：WAITING → RUNNING → PREEMPTED 回到 waiting 队头，终态都排在 PREEMPTED 之后
+%% 图：Request 在 Scheduler 眼里的状态机：WAITING → RUNNING → PREEMPTED 回到 waiting，终态都排在 PREEMPTED 之后
 flowchart TB
     NEW(("add_request()")) --> WAITING["<b>WAITING</b><br/>• 在 waiting 队列排队<br/>• num_computed_tokens = 0"]
     WAITING -->|"waiting 循环：allocate_slots() 成功<br/>且未达 max_num_seqs"| RUNNING["<b>RUNNING</b><br/>• 在 running 列表<br/>• 每轮拿 num_new_tokens"]
     WAITING -->|"KV 不够 / 预算耗尽 / 名额已满"| WAITING
-    RUNNING -->|"running 循环：allocate_slots() 失败<br/>被选为牺牲者 _preempt_request()"| PREEMPTED["<b>PREEMPTED</b><br/>• KV block 已释放<br/>• num_computed_tokens = 0<br/>• 放回 waiting 队头"]
+    RUNNING -->|"running 循环：allocate_slots() 失败<br/>被选为牺牲者 _preempt_request()"| PREEMPTED["<b>PREEMPTED</b><br/>• KV block 已释放<br/>• num_computed_tokens = 0<br/>• 放回 waiting"]
     PREEMPTED -->|"下一轮 waiting 循环重新接纳<br/>Prefix Cache 命中部分可跳过"| RUNNING
     RUNNING -->|"生成 EOS / stop token"| FS["FINISHED_STOPPED"]
     RUNNING -->|"达到 max_tokens 或 max_model_len"| FL["FINISHED_LENGTH_CAPPED"]
@@ -1074,7 +1074,7 @@ flowchart TB
     ADD(("Request 构造"))
     G["<b>WAITING_FOR_STRUCTURED_OUTPUT_GRAMMAR</b><br/>带结构化输出约束，语法还在后台编译"]
     W["<b>WAITING</b><br/>普通 waiting 队列"]
-    P["<b>PREEMPTED</b><br/>waiting 队头"]
+    P["<b>PREEMPTED</b><br/>waiting（FCFS 在队头）"]
     RK["<b>WAITING_FOR_REMOTE_KVS</b><br/>• 已为外部 KV 分好本地块<br/>• 等 KV Connector 收完"]
     RUN["<b>RUNNING</b>"]
     S["<b>WAITING_FOR_STREAMING_REQ</b><br/>• 可续写的流式会话停下<br/>• 仍占一个 running 名额"]
@@ -1179,9 +1179,9 @@ request.num_computed_tokens = 0
 - **FCFS**：`self.running.pop()`，即 running 列表末尾、最晚加入的那个请求——近似 LIFO；
 - **PRIORITY**：`max(self.running, key=lambda r: (r.priority, r.arrival_time))`，即优先级数值最大（最不重要）、其中最晚到达的请求。`priority` 由请求携带，数值越小越优先。
 
-两种策略下被抢占的 Request 都会重新放回 Waiting 队列的前部（`prepend_request`），以便尽快恢复。
+被抢占的 Request 都由 `prepend_request` 放回 Waiting 队列：FCFS 插到队头，以便尽快恢复；PRIORITY 的队列是堆，`prepend_request` 等同 `add_request`，按 `(priority, arrival_time)` 排到自己的位置，不保证在队头。
 
-概念上：
+FCFS 下，概念上：
 
 - **Running**
   - A
@@ -1192,21 +1192,21 @@ request.num_computed_tokens = 0
 如果 D 被抢占，它不是回到等待队列的尾部，而是插到**队头**。恢复时：
 
 - **Waiting**
-  - D → A → B → ...
+  - D → E → ...
 
 这样可以避免被抢占的 Request 长时间得不到恢复。
 
-下面用一个具体的 step 序列说明抢占、重新入队和 Recomputation 在时间上怎样交错（Block = 16 token，KV Cache 初始空闲 7 块，watermark = 0；A/B/C 已在 Decode，D 是新到请求，Prompt = 60 token）：
+下面用一个具体的 step 序列说明抢占、重新入队和 Recomputation 在时间上怎样交错（Block = 16 token，KV Cache 初始空闲 5 块，watermark = 0，关闭异步调度；A/B/C 已在 Decode，其中 A 只占 1 块、step 3 生成最后一个 token；D 是新到请求，Prompt = 60 token）：
 
-图例：P(n) = Prefill n token；D = Decode 1 token；× = 已被抢占，不在 running。
+图例：P(n) = Prefill n token；D = Decode 1 token；× = 已被抢占，不在 running；– = 已完成。
 
 | step | A | B | C | D | 空闲块 | 这一轮发生了什么 |
 | --- | --- | --- | --- | --- | --- | --- |
-| 1 | D | D | D | P(60) | 7→3 | waiting 循环接纳 D，一次 Prefill 完<br>占 4 块（60 token 落在第 4 块内） |
-| 2 | D | D | D | D | 3→2 | A 生成的 token 跨入新块，再占 1 块 |
-| 3 | D | D | D | × | 2→4 | B 跨块（2→1）；C 跨块时 allocate 失败 → 牺牲 running 队尾的 D（LIFO）<br>D 释放 4 块（1→5），C 拿 1 块（→4）<br>本轮有抢占，waiting 队列不再接纳 |
-| 4 | D | D | D | P(14) | 4→0 | D 在 waiting 队头被重新接纳：<br>62 token 中前 48 命中 Prefix Cache<br>（3 个整块还在池里），只重算 14 个 |
-| 5 | D | D | D | D | 0→0 | 四个请求都在 Decode；空闲为 0，<br>下一个跨块就会再次触发抢占 |
+| 1 | D | D | D | P(60) | 5→1 | waiting 循环接纳 D，一次 Prefill 完<br>占 4 块（60 token 落在第 4 块内） |
+| 2 | D | D | D | D | 1→0 | B 生成的 token 跨入新块，再占 1 块 |
+| 3 | D | D | D | × | 0→4 | C 跨块时 allocate 失败 → 牺牲 running 队尾的 D（LIFO）<br>D 释放 4 块（0→4），C 拿 1 块（→3）<br>本轮有抢占，waiting 队列不再接纳<br>A 完成，释放 1 块（→4） |
+| 4 | – | D | D | P(14) | 4→0 | D 在 waiting 队头被重新接纳：<br>62 token 中前 48 命中 Prefix Cache<br>（3 个整块还在池里），只重算 14 个 |
+| 5 | – | D | D | D | 0→0 | B、C、D 都在 Decode；空闲为 0，<br>下一个跨块就会再次触发抢占 |
 
 Table: A、B、C、D 四个请求的抢占与恢复逐步表
 
@@ -1216,6 +1216,15 @@ Table: A、B、C、D 四个请求的抢占与恢复逐步表
 * step 3 抢占发生后，即使预算还剩很多、waiting 里还有别的新请求，第二个循环也不会执行（`if not preempted_reqs`）；
 * step 4 中 D 需要重算的是 60 个 Prompt token 加上 step 1、2 已经生成的 2 个 token，共 62 个；其中 3 个整块（48 token）的 hash 仍在 Block Pool 里可以命中（Prefix Cache 的细节见[《KV Cache》](/kv-cache-memory-core.html)），所以 `num_new_tokens = 14` 而不是 62——这就是 §4 说的"Recomputation 不一定那么贵"；
 * step 5 空闲块归零，说明 step 4 的接纳其实已经把系统推到了悬崖边，下一节的 Watermark 正是为了在 step 4 就拒绝这次接纳。
+
+![抢占 D 前后的三个请求容器与 Request D 的字段](/img/in-post/scheduler-preempt-queues.svg)
+
+**说明**：
+
+* 左右两栏对应上表的 step 3，图里另外放了两个请求：E 在 `waiting` 里排队，F 是 `WAITING_FOR_STRUCTURED_OUTPUT_GRAMMAR`，停在 `skipped_waiting`；
+* 三个容器都只存 `Request` 的引用，抢占就是把 D 的引用从 `running` 队尾搬到 `waiting` 下标 0；
+* `num_tokens` 不变，已经生成的 2 个 token 还在；`num_computed_tokens` 归零，所以恢复时要推进的是 62 个 token；
+* D 的 4 个块从 `req_to_blocks` 摘下、还给 `BlockPool`，前 3 个满块在被别人占用之前哈希仍能查到，这就是 step 4 命中的 48 个 token。
 
 
 ### 6. Watermark：给 KV Cache 留一点安全余量
@@ -1352,7 +1361,7 @@ Table: Scheduler 源码导航
 
    <details markdown="1"><summary>答案</summary>
 
-   从 running 队列尾部（最晚来的）抢占，释放它全部块、状态设为 PREEMPTED 并放回 waiting 队首，`num_computed_tokens` 清零；重算的代价在 prefix cache 存在时远低于理论最坏（前缀块大多还在缓存里），而 swap 到 CPU 要 PCIe 拷贝且管理复杂。
+   从 running 队列尾部（最晚来的）抢占，释放它全部块、状态设为 PREEMPTED 并放回 waiting 队首（FCFS；PRIORITY 抢优先级最低的，按优先级插回），`num_computed_tokens` 清零；重算的代价在 prefix cache 存在时远低于理论最坏（前缀块大多还在缓存里），而 swap 到 CPU 要 PCIe 拷贝且管理复杂。
 
    </details>
 
@@ -1376,7 +1385,7 @@ Table: Scheduler 源码导航
 
    <details markdown="1"><summary>答案</summary>
 
-   它先到就先占 KV 与 budget，后面的短请求排队（TTFT 高）；优先级让高优先级请求插到 waiting 队首甚至抢占低优先级 running 请求，解决“谁先”，但不改变“长请求占 KV 久”这个事实——公平性最终受 KV 容量限制。
+   它先到就先占 KV 与 budget，后面的短请求排队（TTFT 高）；优先级让高优先级请求排到 waiting 前面甚至抢占低优先级 running 请求，解决“谁先”，但不改变“长请求占 KV 久”这个事实——公平性最终受 KV 容量限制。
 
    </details>
 
@@ -1384,7 +1393,7 @@ Table: Scheduler 源码导航
 
    <details markdown="1"><summary>答案</summary>
 
-   WAITING → RUNNING → FINISHED_*；KV 不够时 RUNNING 被抢占成 PREEMPTED（放回 waiting 队头），重新准入后直接回 RUNNING。准入要 token budget 有剩余、running 数（含停下的流式会话）未到 `max_num_seqs`、`allocate_slots()` 分得到块、（有 LoRA 时）`max_loras` 未满，且本轮没有发生过抢占。`WAITING_FOR_STRUCTURED_OUTPUT_GRAMMAR`（语法没编译完）、`WAITING_FOR_REMOTE_KVS`（外部 KV 没收完）、`WAITING_FOR_STREAMING_REQ`（流式会话在等下一段输入）放在 `skipped_waiting`，`_try_promote_blocked_waiting_request()` 解除阻塞之前一律跳过。
+   WAITING → RUNNING → FINISHED_*；KV 不够时 RUNNING 被抢占成 PREEMPTED（放回 waiting，FCFS 在队头），重新准入后直接回 RUNNING。准入要 token budget 有剩余、running 数（含停下的流式会话）未到 `max_num_seqs`、`allocate_slots()` 分得到块、（有 LoRA 时）`max_loras` 未满，且本轮没有发生过抢占。`WAITING_FOR_STRUCTURED_OUTPUT_GRAMMAR`（语法没编译完）、`WAITING_FOR_REMOTE_KVS`（外部 KV 没收完）、`WAITING_FOR_STREAMING_REQ`（流式会话在等下一段输入）放在 `skipped_waiting`，`_try_promote_blocked_waiting_request()` 解除阻塞之前一律跳过。
 
    </details>
 
@@ -1408,4 +1417,4 @@ Table: Scheduler 源码导航
 [^q1]: decode 请求 1 个；新请求的 prefill 在 chunked prefill 下可以只推进 budget 剩余的部分——一个 8K 的 prompt 被切成几轮，每轮与其他请求的 decode 混在同一个 batch，长 prefill 不独占 GPU、decode 的 TPOT 稳定。token budget 是把吞吐与延迟连起来的旋钮——大 budget 吞吐高、TTFT 低但 TPOT 抖，小 budget 反之。详见[第三](#三chunked-prefill为什么一个-request-也不能一次吃完)至[五章](#五mixed-batch为什么-prefilldecode-与-speculative-可以共存)。
 [^q2]: 靠 **chunked prefill**：一个 32K token 的 prompt 不在一轮里全部 prefill（那会独占整轮预算、让所有 decode 请求停一拍、TPOT 抖动），而是按本轮 token budget 的剩余量切成若干 chunk，每轮推进一段（`num_computed_tokens` 逐轮增加、直到追上 `num_tokens`），与其他请求的 decode 混在同一个 batch 里；代价是这个请求的 TTFT 变长，换来的是其他请求的 TPOT 平稳与 GPU 每轮都被喂满。
 [^q3]: 每轮的额度是 **token budget** = `max_num_scheduled_tokens`（如 512）：这一轮所有请求新计算的 token 数之和 $$\sum \text{num\_new\_tokens}_i$$ 不能超过它，同时还受 `max_num_seqs` 与 KV cache 块是否分得出的约束。分配方式：先遍历 running 队列，decode 请求各要 1 个 token（投机解码时 $$k+1$$）、未完成 prefill 的请求要 $$\min(\text{还差的 token 数}, \text{剩余预算})$$；再用剩余预算从 waiting 队列按顺序接新请求（chunked prefill 让它们只拿到剩余的部分）；任何一个请求分不到 KV 块就触发抢占——所以调度的是 token 这种资源，请求只是资源的归属对象。
-[^q4]: **抢占（preemption）**：当一个 running 请求下一步需要新的 KV 块而 BlockManager 分不出来时，Scheduler 从 running 队列**尾部**（最晚到的）开始把请求挤出去、释放它们的块，直到前面的请求能分到；被挤出的请求回到 waiting 队列头部，用两种方式之一恢复——**重算**（丢掉 KV，之后重新 prefill，V1 的默认）或 **swap**（把 KV 块拷到 CPU 内存、之后再拷回）。所以 Scheduler 同时受计算约束（token budget）与显存约束（KV 块）：前者决定这一轮最多推进多少，后者决定哪些请求有资格被推进，两者任一不满足都不能把请求放进这一轮。
+[^q4]: **抢占（preemption）**：当一个 running 请求下一步需要新的 KV 块而 BlockManager 分不出来时，Scheduler 从 running 队列**尾部**（最晚到的）开始把请求挤出去、释放它们的块，直到前面的请求能分到；被挤出的请求回到 waiting 队列（FCFS 在头部，PRIORITY 按优先级插入），用两种方式之一恢复——**重算**（丢掉 KV，之后重新 prefill，V1 的默认）或 **swap**（把 KV 块拷到 CPU 内存、之后再拷回）。所以 Scheduler 同时受计算约束（token budget）与显存约束（KV 块）：前者决定这一轮最多推进多少，后者决定哪些请求有资格被推进，两者任一不满足都不能把请求放进这一轮。

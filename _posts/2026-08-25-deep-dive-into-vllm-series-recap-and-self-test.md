@@ -142,7 +142,7 @@ vLLM V1 遵循控制面 / 数据面分离：`api_server` → `AsyncLLM` → `Inp
 Scheduler 在 Token Budget 与 KV Cache 的双重约束下，每一轮动态决定哪些请求执行、每个推进多少 token。它没有"prefill 阶段"与"decode 阶段"，调度单位是 token：每步先服务 running（每请求至少 1 token），再从 waiting 按 FCFS 准入，直到 `max_num_batched_tokens`、`max_num_seqs` 或 KV 块用尽。Continuous Batching、Chunked Prefill、Mixed Batch、投机解码由此统一：一个请求这一轮推进 256、1 或 5 个 token 只是同一模型的不同取值。
 
 - 2050 token、阈值 512 → 512 × 4 + 2 五段；budget 2048、`max_num_seqs` 256 时 256 个 decode 只用 12.5% 预算——decode 为主的在线服务往往是 `max_num_seqs` 而非 budget 在决定 batch。
-- KV 不够按 LIFO 抢占 running 队尾、重算而非 swap：`running.pop()` + `num_computed_tokens = 0` + `prepend_request`；抢占后本轮不再接纳 waiting。`RequestStatus` 状态机里 PREEMPTED 只有一条出路——回 WAITING（放到队头）。
+- KV 不够按 LIFO 抢占 running 队尾、重算而非 swap：`running.pop()` + `num_computed_tokens = 0` + `prepend_request`；抢占后本轮不再接纳 waiting。`RequestStatus` 状态机里 PREEMPTED 只有一条出路——回 waiting 队列（FCFS 在队头，PRIORITY 按优先级插入）。
 - token budget 是延迟与吞吐的旋钮：大 → TTFT 低、吞吐高、TPOT 抖；小 → TPOT 稳、TTFT 长。
 
 **常见误解**："抢占谁取决于谁缺块"——牺牲者是 running 队尾最晚进入者，与谁触发失败无关。

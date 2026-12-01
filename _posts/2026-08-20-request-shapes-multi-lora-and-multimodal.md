@@ -432,7 +432,7 @@ self.lora_b_stacked = tuple(torch.zeros(max_loras, 1, lora_b_out_size, max_lora_
 
 Table: LoRAModelManager 的两层缓存
 
-`activate_adapter(lora_id)`：找第一个空槽（`lora_index_to_id` 里的 `None`），遍历 `self.modules` 里每个 LoRA 层调用 `set_lora()`——**激活一个 adapter = 对每一层做一次 H2D（host-to-device，CPU 内存 → 显存）拷贝**。`LRUCacheLoRAModelManager.activate_adapter()` 在槽满时先 `_active_adapters.remove_oldest()`，其 `_on_remove` 回调把槽位清空。两层缓存的 LRU 序在每次访问时 `touch()`，`pin_adapter()` 可以把某个 adapter 钉在两层里不被淘汰。
+`activate_adapter(lora_id)`：找第一个空槽（`lora_index_to_id` 里的 `None`），遍历 `self.modules` 里每个 LoRA 层调用 `set_lora()`——**激活一个 adapter = 对每一层做一次 H2D（host-to-device，CPU 内存 → 显存）拷贝**。`LRUCacheLoRAModelManager.activate_adapter()` 在槽满时先 `_active_adapters.remove_oldest()`，其 `_on_remove` 回调把 `lora_index_to_id` 里对应的一格置为 `None`。两层缓存的 LRU 序在每次访问时 `touch()`，`pin_adapter()` 可以把某个 adapter 钉在两层里不被淘汰。
 
 Worker 侧是 `LRUCacheWorkerLoRAManager`（`vllm/lora/worker_manager.py`）：`_apply_adapters(lora_requests)` 先检查本步请求的不同 adapter 数 ≤ `lora_slots`（超了直接 `RuntimeError`——但调度器保证了不会超，见第 5 节），然后对每个 `add_adapter()`：不在 CPU 缓存里就 `_load_adapter()`——用 `PEFTHelper.from_local_dir()`（`vllm/lora/peft_helper.py`）读 `adapter_config.json` 并 `validate_legal()`（rank 不能超过 `max_lora_rank`），`LoRAModel.from_local_checkpoint()`（`vllm/lora/lora_model.py`）读 safetensors；CPU 缓存满则 `remove_oldest_adapter()`；最后 `activate_adapter()`。源码注释特意说明先加载再淘汰是为了"确保新 adapter 有效后再驱逐旧的"，代价是 CPU 侧短暂超过 `max_cpu_loras`。
 
@@ -443,13 +443,22 @@ Worker 侧是 `LRUCacheWorkerLoRAManager`（`vllm/lora/worker_manager.py`）：`
 | 1 | a | 磁盘 → CPU 加载 a；`activate` → 槽 0 | a | – | `[a]` | 读盘 + H2D |
 | 2 | b | 磁盘 → CPU 加载 b；`activate` → 槽 1 | a | b | `[a b]` | 读盘 + H2D |
 | 3 | a, b | 两层都命中，只 `touch()` | a | b | `[a b]` | 零拷贝 |
-| 4 | c | 磁盘 → CPU 加载 c；GPU 满：`remove_oldest` = a（槽 0 清零），c 逐层 H2D `copy_` 进槽 0 | **c** | b | `[a b c]` | 读盘 + H2D |
+| 4 | c | 磁盘 → CPU 加载 c；GPU 满：`remove_oldest` = a（槽 0 置空），c 逐层 H2D `copy_` 进槽 0 | **c** | b | `[a b c]` | 读盘 + H2D |
 | 5 | a | CPU 命中，不读磁盘；GPU 满：淘汰 b（槽 1），a 重新 H2D 进槽 1 | c | **a** | `[b c a]` | 只 H2D |
 | 6 | d | CPU 满（3）：先加载 d 再淘汰最旧的 b；GPU 淘汰 c，d 进槽 0 | **d** | a | `[c a d]` | 读盘 + H2D |
 
 Table: 两层 LRU 下一段请求流的换入换出
 
-读磁盘：步 1、2、4、6；只 H2D：步 5；零拷贝：步 3。GPU 层的淘汰只是把槽位清零，adapter 仍留在 CPU 层（步 4 的 a 在步 5 免去了磁盘读）；CPU 层的淘汰才真正丢弃权重。第 6 节会说明这些加载都发生在 `execute_model` 里、整个 batch 同步等待。
+读磁盘：步 1、2、4、6；只 H2D：步 5；零拷贝：步 3。GPU 层的淘汰只是把槽位标成空（旧权重到下一个 adapter 换入这个槽时才清零），adapter 仍留在 CPU 层（步 4 的 a 在步 5 免去了磁盘读）；CPU 层的淘汰才真正丢弃权重。第 6 节会说明这些加载都发生在 `execute_model` 里、整个 batch 同步等待。
+
+![一次换入前后的槽位与两层 LRU](/img/in-post/request-shapes-lora-slots.svg)
+
+**说明**：
+
+- 三列是上表步 5 的三个时刻（`max_loras=2`、`max_cpu_loras=3`）；
+- CPU 层全程是 a、b、c 三个 `LoRAModel`，只有 LRU 序变了，所以不用读磁盘；
+- `remove_oldest()` 改的是两本账：`_active_adapters` 去掉 b，`lora_index_to_id[1]` 变成 `None`；
+- `set_lora(1, …)` 对 a 覆盖到的每个 LoRA 层先 `reset_lora(1)` 清零，再把 a 的 A、B 拷进第 0 维下标为 1 的那一块，张量本身不重新分配；a 没有权重的层只 `reset_lora(1)`，图里没有画。
 
 每一步的映射由 `LoRAModelRunnerMixin.set_active_loras()`（`vllm/v1/worker/lora_model_runner_mixin.py`）驱动：`InputBatch.make_lora_inputs()` 从 `request_lora_mapping[req_index]` 展开出 `token_lora_mapping`（每个调度 token 一个）和 `prompt_lora_mapping`（每个采样位置一个，给 `LogitsProcessorWithLoRA` 用），打包成 `LoRAMapping` → `set_active_adapters()` → `LoRAModelManager._set_adapter_mapping()` → `punica_wrapper.update_metadata()` → `LoRAKernelMeta.prepare_tensors()`。注意这条链上有一次**编号换算**：`InputBatch` 与 `LoRAMapping` 里放的是 adapter 的 `lora_int_id`（0 表示无 LoRA），到 `punica_wrapper/utils.py` 的 `convert_mapping()` 才按 `lora_index_to_id` 反查成**槽位下标**（−1 表示无 LoRA）——kernel 只认槽位（就是第 2 节那张三种编号对照表的第一行到第二行）。
 
@@ -646,11 +655,11 @@ encoder 用双向注意力，一张图必须整体编码（注释："the encoder
 
 ### 4. `EncoderCacheManager`：encoder 输出的分配与释放
 
-接着上面的比喻：盘子（encoder 输出的显存）在 worker 进程里，就是 `GPUModelRunner.encoder_cache` 那个普通 dict；但**哪个盘子有人在用、哪个盘子可以收、什么时候通知 worker 收**，这本账在调度器进程里，由 `EncoderCacheManager`（`vllm/v1/core/encoder_cache_manager.py`）记。它管的是**账**，不是显存本身，账本上只有四样东西：
+接着上面的比喻：盘子（encoder 输出的显存）在 worker 进程里，就是 V1 的 `GPUModelRunner.encoder_cache` 那个普通 dict（非 MoE 的生成模型大多默认走 V2，那里是一个 `EncoderCache` 对象，释放时机相同）；但**哪个盘子有人在用、哪个盘子可以收、什么时候通知 worker 收**，这本账在调度器进程里，由 `EncoderCacheManager`（`vllm/v1/core/encoder_cache_manager.py`）记。它管的是**账**，不是显存本身，账本上只有四样东西：
 
 | 字段 | 类型 | 含义 |
 |---|---|---|
-| `cache_size` / `num_free_slots` / `num_freeable_slots` | `int` | 总容量 / 空余 / 可回收，单位都是 **embedding 数** |
+| `cache_size` / `num_free_slots` / `num_freeable_slots` | `int` | 总容量 / 空余 / 空余加可回收（`freeable` 里的总数），单位都是 **embedding 数** |
 | `cached` | `dict[mm_hash → set[request_id]]` | 哪些请求正在引用这份 encoder 输出（引用数 > 0 不可驱逐） |
 | `freeable` | `OrderedDict[mm_hash → num_embeds]` | 引用数已归零、可以被驱逐的，FIFO 先进先出 |
 | `freed` | `list[mm_hash]` | 本步真正驱逐的，通过 `SchedulerOutput.free_encoder_mm_hashes` 通知 worker `pop` |
@@ -664,13 +673,13 @@ Table: EncoderCacheManager 的字段
 %% 图：EncoderCacheManager 里一个 mm_hash 的状态迁移：不在 cache → 本步调度 → cached → freeable → freed
 flowchart TB
   none["<b>不在 cache</b><br/>（未编码，或已被 worker pop）"]
-  none -- "can_allocate() 通过 → allocate()<br/>扣 num_free_slots，引用 +1" --> sched["<b>本步 scheduled_encoder_inputs</b><br/>worker _execute_mm_encoder() 写入 dict"]
+  none -- "can_allocate() 通过 → allocate()<br/>两个计数都扣，引用 +1" --> sched["<b>本步 scheduled_encoder_inputs</b><br/>worker _execute_mm_encoder() 写入 dict"]
   sched --> cached["<b>cached#91;mm_hash#93;</b><br/>• 值：引用它的 request_id 集合<br/>• 引用数 > 0，不可驱逐"]
   cached -- "另一请求 check_and_update_cache()<br/>命中：引用 +1，不再调度 encoder" --> cached
   cached -- "占位区间 prefill 完 /<br/>请求结束或被抢占<br/>free_encoder_input()，引用归零" --> freeable["<b>freeable（FIFO）</b><br/>可被驱逐，但输出仍在 dict 里"]
   freeable -- "新请求引用同一张图<br/>从 freeable 摘出，引用 +1" --> cached
   freeable -- "别的图 can_allocate() 空间不够<br/>从 FIFO 头部驱逐" --> freed["<b>freed 列表</b><br/>随 SchedulerOutput.<br/>free_encoder_mm_hashes 下发"]
-  freed -- "下一步 execute_model 开头<br/>encoder_cache.pop()" --> none
+  freed -- "本步 execute_model 开头<br/>encoder_cache.pop()" --> none
   classDef live fill:#e8f5e9,stroke:#2e7d32;
   classDef dying fill:#fff3cd,stroke:#b8860b;
   class sched,cached live;
@@ -680,11 +689,20 @@ flowchart TB
 生命周期：
 
 1. `check_and_update_cache(request, i)`：图已在 cache 里（另一个请求算过，或本请求上一步算过）→ 加引用、从 `freeable` 摘出，**不再调度 encoder**。同一张图在两个请求里只编码一次；
-2. `can_allocate(request, i, budget, already_scheduled)`：先看 compute budget，再看 `num_free_slots`，不够则从 `freeable` 头部（最早释放的）驱逐直到够，驱逐的 hash 记入 `freed`。"驱逐"只是记账，worker 在下一步的 `execute_model` 开头才真正 `encoder_cache.pop()`；
-3. `allocate(request, i)`：扣 `num_free_slots`，加引用；
+2. `can_allocate(request, i, budget, already_scheduled)`：先看 compute budget，再看 `num_free_slots`；不够、但 `num_freeable_slots` 够，则从 `freeable` 头部（最早释放的）驱逐直到够，驱逐的 hash 记入 `freed`。"驱逐"只是记账，worker 在本步的 `execute_model` 开头才真正 `encoder_cache.pop()`；
+3. `allocate(request, i)`：`num_free_slots` 与 `num_freeable_slots` 同扣，加引用；
 4. `_free_encoder_inputs()`（调度器 `update_from_output()` 里，每步之后）：占位区间已经完全落在 `num_computed_tokens` 之前（开 EAGLE 时再多留 1 个 token 的 lookahead）→ `free_encoder_input()`，引用数归零则进 `freeable`。请求结束或被抢占 → `free(request)` 全部释放。
 
 注意第 4 步：**一张图的 encoder 输出在它的占位区间 prefill 完之后就可以释放**——之后 decode 只依赖 KV，不再需要 encoder 输出。所以 encoder cache 的驻留时间是"从编码到该图 prefill 完"，通常只有几步；它更像一个跨 chunk、跨请求的短期缓冲，而不是 KV 那样伴随请求全程的状态。
+
+![EncoderCacheManager 的账本在一次驱逐前后的变化](/img/in-post/request-shapes-encoder-cache-ledger.svg)
+
+**说明**：
+
+- 例子里每张图 576 个 embedding，`cache_size` 取 2048；A 正被 r1 引用，B、C 的引用集合已空，B 先进 `freeable`；
+- `num_freeable_slots` 等于空余加上 `freeable` 里的总数（320 + 576 × 2 = 1472），所以驱逐 B 不改变它，只让 `num_free_slots` 从 320 变成 896；
+- `allocate(D)` 同时从两个计数里各扣 576；
+- 调度器一侧只改账，B 的张量要等 Worker 收到 `free_encoder_mm_hashes` 才从 `encoder_cache` 里 `pop`。
 
 ### 5. 多模态 prefix cache：哈希与复用条件
 
