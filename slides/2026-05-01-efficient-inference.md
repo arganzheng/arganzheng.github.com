@@ -50,13 +50,13 @@ flowchart TB
 
 ## 01 · 解码策略：采样参数本身就在改分布
 
-**pass@1 与 pass@k 不能用同一组参数报告**
+**pass@1 与 pass@k 的最优温度不同，各自单独调**
 
 ![同一个排好序的分布上，top-k、top-p、min-p 三种截断各砍在哪里](/img/in-post/decoding-strategies-top-k-top-p-min-p.svg){: style="max-height: 300px"}
 
 <aside class="notes" markdown="1">
 原文 /decoding-strategies-sampling-and-constrained-generation.html。R1 / Qwen3 模型卡：T = 0.6、top-p 0.95、无重复惩罚。greedy 路径未被训练，长输出下重复退化被放大。
-结论原文：pass@1 奖励稳定走最可能的路（最优低温），pass@k 奖励至少一次走到（最优中高温）——**两者不能用同一组参数报告**；温度只改比值不置零，**截断才把尾部置零**；推理模型不用 greedy。
+结论原文：pass@1 奖励稳定走最可能的路（最优低温），pass@k 奖励至少一次走到（最优中高温）——**两者各自单独调温度**；温度只改比值不置零，**截断才把尾部置零**；推理模型不用 greedy。
 02 投机解码是唯一不改变输出分布的方法。
 </aside>
 

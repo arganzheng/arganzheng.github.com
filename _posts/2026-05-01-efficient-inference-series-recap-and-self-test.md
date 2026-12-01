@@ -45,7 +45,7 @@ flowchart TB
 
 | 篇 | 回答的问题 | 一句话结论 | 必记的数字 / 公式 |
 |---|---|---|---|
-| [第一篇：解码策略、采样与约束生成](/decoding-strategies-sampling-and-constrained-generation.html) | 同一个模型，temperature 从 0.6 调到 1.0，pass@1 与 pass@64 各怎么变？为什么方向相反？ | 采样参数本身就在改分布：pass@1 奖励稳定走最可能的路、最优低温，pass@k 奖励至少一次走到、最优中高温<br/>两者不能用同一组参数报告<br/>推理模型不用 greedy | $$dH/dT = \text{Var}(z)/T^3$$<br/>128K 词表尾部总质量可达 10%<br/>pass@1 最优 $$T \approx 0.2$$、pass@100 最优 $$\approx 0.8$$<br/>R1 / Qwen3：$$T = 0.6$$、top-p 0.95、无重复惩罚<br/>pass@k $$= 1 - \binom{n-c}{k}/\binom{n}{k}$$ |
+| [第一篇：解码策略、采样与约束生成](/decoding-strategies-sampling-and-constrained-generation.html) | 同一个模型，temperature 从 0.6 调到 1.0，pass@1 与 pass@64 各怎么变？为什么方向相反？ | 采样参数本身就在改分布：pass@1 奖励稳定走最可能的路、最优低温，pass@k 奖励至少一次走到、最优中高温<br/>两者各自单独调温度<br/>推理模型不用 greedy | $$dH/dT = \text{Var}(z)/T^3$$<br/>128K 词表尾部总质量可达 10%<br/>pass@1 最优 $$T \approx 0.2$$、pass@100 最优 $$\approx 0.8$$<br/>R1 / Qwen3：$$T = 0.6$$、top-p 0.95、无重复惩罚<br/>pass@k $$= 1 - \binom{n-c}{k}/\binom{n}{k}$$ |
 | [第二篇：投机解码：草稿、接受率与树](/speculative-decoding-drafters-acceptance-and-trees.html) | 为什么 EAGLE 的接受率高于 Medusa 而草稿成本差不多？一个 70B 模型该用什么草稿？ | 接受率 $$= 1 - \text{TV}(p, q)$$，训草稿就是蒸馏<br/>EAGLE 赢在条件依赖与特征输入<br/>树用宽度换深度但受 ridge 约束<br/>投机是延迟工具不是吞吐工具 | $$\mathbb{E}[\text{tokens}] = \frac{1 - \alpha^{\gamma+1}}{1 - \alpha}$$、speedup $$= \mathbb{E}/(\gamma c + 1)$$<br/>$$c \approx 0.02$$–$$0.05$$<br/>接受长度 Medusa 2.5–3 → EAGLE 3.8–4.5 → EAGLE-3 5–6.5<br/>MTP 接受率 85–90%、约 1.8×<br/>$$B \cdot N_{tree} \lesssim \text{ridge}$$ |
 | [第三篇：训练后量化：误差模型、GPTQ、AWQ 与旋转](/post-training-quantization-gptq-awq-and-rotation.html) | 一个 4-bit 模型比 16-bit 慢在哪、快在哪？为什么同样是 4 bit 有的模型无损、有的崩掉？ | 快在 memory-bound 的 decode、慢在 prefill 与大 batch<br/>崩掉几乎总是分布形状——权重重尾与激活的固定通道离群<br/>GPTQ 补偿、AWQ 保护、SmoothQuant 迁移、旋转摊平 | 舍入误差方差 $$\Delta^2/12$$，每少 1 bit ×4<br/>group 内一个 $$15\sigma$$ 权重让 INT4 的 $$\Delta = 2\sigma$$<br/>g128 有效 4.156 bit、元数据 4%<br/>Hadamard 把 1000 摊成约 17<br/>QuaRot 70B W4A4KV4 困惑度 3.32 → 3.73<br/>70B 权重 141 → 39.8 GB |
 | [第四篇：量化感知训练、低比特与量化模型的评测](/quantization-aware-training-low-bit-and-evaluating-quantized-models.html) | 困惑度只升 0.1 的 4-bit 模型，在什么任务上会掉 5 个点？怎么在部署前发现？ | 困惑度是所有 token 的平均，任务由关键 token 的 argmax 决定<br/>先掉的是多步推理、长上下文、多语言与指令细节<br/>逐 token KL 是直接度量<br/>QAT 在末段以全精度的自己为教师把退化压回一半 | STE：$$\hat{w} = w + \text{sg}(Q(w) - w)$$<br/>Llama-3-8B W4：PPL +0.36、MMLU −1–2、GSM8K −3–6、needle −10 以上<br/>4-bit 均值 KL 0.01–0.05 nat、超 0.1 明显<br/>NF4 双重量化 4.127 bit<br/>末段 QAT 用最后 5–10% token<br/>Gemma 3 QAT 5000 步 |
@@ -72,14 +72,14 @@ Table: 本文的章节安排
 
 **核心问题**：同一个模型，temperature 从 0.6 调到 1.0，pass@1 与 pass@64 各怎么变？为什么方向相反？
 
-**结论**：解码策略不改参数、不改一次前向的成本，但决定了用户看到的每个字、评测报出的每个数字、RL 探索到的东西。所有策略在做三件事之一：变形（temperature 改变熵，$$dH/dT = \text{Var}_{p_T}(z)/T^3$$，效果依赖 logits 尺度所以跨模型不可比，且不把任何概率置零）、截断（top-k 固定个数、top-p 固定质量、min-p 相对于 $$p_{\max}$$；截断存在的理由是 128K 词表的尾部即使每个只有 $$10^{-6}$$ 总质量也可达 10%）、搜索（beam 在开放生成上失效——长度偏差、平淡与重复，最大化序列概率不是生成的正确目标）。top-p 在高温下失效因为它是累计判断，头部一变平几十上百个尾部 token 一起进 nucleus；min-p 对每个 token 独立判断所以更稳。约束解码把语法编成 FSM / PDA、每步 mask 掉不合法 token，但得到的是逐 token 归一化的贪心约束、不是模型在合法输出上的条件分布，schema 远离自然格式时"格式对了、答案错了"。pass@1 与 pass@k 对温度的响应相反：pass@k 由难题决定、且依赖 $$k$$ 次采样之间的多样性；推理模型训练时在 $$T = 1$$ 下采样，greedy 路径未被训练过，所以模型卡明确不推荐 greedy。
+**结论**：解码策略不改参数、不改一次前向的成本，但决定了用户看到的每个字、评测报出的每个数字、RL 探索到的东西。所有策略在做三件事之一：变形（temperature 改变熵，$$dH/dT = \text{Var}_{p_T}(z)/T^3$$，效果依赖 logits 尺度所以跨模型不可比，且不把任何概率置零）、截断（top-k 固定个数、top-p 固定质量、min-p 相对于 $$p_{\max}$$；截断存在的理由是 128K 词表的尾部即使每个只有 $$10^{-6}$$ 总质量也可达 10%）、搜索（beam 在开放生成上失效——长度偏差、平淡与重复，最大化序列概率不是生成的正确目标）。top-p 在高温下失效因为它是累计判断，头部一变平几十上百个尾部 token 一起进 nucleus；min-p 对每个 token 独立判断所以更稳。约束解码把语法编成 FSM / PDA、每步 mask 掉不合法 token，但得到的是逐 token 归一化的贪心约束、不是模型在合法输出上的条件分布，schema 远离自然格式时"格式对了、答案错了"。pass@1 与 pass@k 对温度的响应相反：pass@k 由难题决定，难题的单次正确率 $$q$$ 可能随升温上升；推理模型训练时在 $$T = 1$$ 下采样，greedy 路径未被训练过，所以模型卡明确不推荐 greedy。
 
 **必记**：
 
 - $$p_T \propto \exp(z/T)$$；$$p_T(i)/p_T(j) = (p_1(i)/p_1(j))^{1/T}$$——低温放大头部但不置零。
 - 尾部总质量：$$10^5$$ 个 $$10^{-6}$$ 的 token 合起来 0.1；$$T = 0.7$$ 也许只降到 0.02，仍不是零。
 - 顺序由框架定：HF 是 temperature → top-k → top-p → min-p，vLLM 是 temperature → min-p → top-k / top-p；不要同时开多个截断。
-- pass@1 最优温度约 0.2、pass@100 约 0.8（Codex 经验）；两者不能用同一组参数报告。
+- pass@1 最优温度约 0.2、pass@100 约 0.8（Codex 经验）；两者各自单独调。
 - 推理模型：$$T = 0.6$$、top-p 0.95、无重复惩罚、不用 greedy（R1 / Qwen3 模型卡）。
 - self-consistency：GSM8K 56.5% → 74.4%（PaLM 540B，$$n = 40$$）；pass@k 无偏估计 $$1 - \binom{n-c}{k}/\binom{n}{k}$$；RLVR 提高 pass@1 不提高 pass@k。
 
@@ -194,7 +194,7 @@ Table: 本文的章节安排
 
 ### 4. 困惑度是平均，任务看关键 token
 
-[《解码策略、采样与约束生成》](/decoding-strategies-sampling-and-constrained-generation.html)先给了评测的前提：采样参数是协议里最大的一项，pass@1 与 pass@k 不能用同一组参数报，选择题用约束解码还是自由回答再抽取可以差好几个点。[《训练后量化》](/post-training-quantization-gptq-awq-and-rotation.html)给了退化不均匀的第一个层面——敏感层（首尾层、out_proj / down_proj、lm_head、MoE 路由）与校准集分布（英文网页上校准的模型在中文与代码上损失更大）。
+[《解码策略、采样与约束生成》](/decoding-strategies-sampling-and-constrained-generation.html)先给了评测的前提：采样参数是协议里最大的一项，pass@1 与 pass@k 的最优温度不同，选择题用约束解码还是自由回答再抽取可以差好几个点。[《训练后量化》](/post-training-quantization-gptq-awq-and-rotation.html)给了退化不均匀的第一个层面——敏感层（首尾层、out_proj / down_proj、lm_head、MoE 路由）与校准集分布（英文网页上校准的模型在中文与代码上损失更大）。
 
 [《量化感知训练、低比特与量化模型的评测》](/quantization-aware-training-low-bit-and-evaluating-quantized-models.html)把它变成一个明确的机制：困惑度是所有 token 的平均，容易的 token 从 0.9 到 0.88 贡献 0.02，关键的 token 从 0.4 到 0.3 或被翻转；Llama-3-8B W4 的 PPL +0.36、MMLU −1–2、GSM8K −3–6、needle −10 以上相差一个量级。先掉的四类任务（多步推理、长上下文、低资源语言与代码、指令细节）与"退化集中在难题"是判断任何压缩方法的清单，逐 token KL 的 P99 是不需要 benchmark 的直接度量。[《KV cache 压缩》](/kv-cache-compression-quantization-eviction-and-sparse-attention.html)的 needle 是驱逐方法的试金石，理由相同：needle 在被读到时是"不重要"的，摘要看不到它的缺失。[《剪枝、深度缩放与小模型配方》](/pruning-depth-scaling-and-small-model-recipes.html)以最极端的形式重演——删 25% 层 PPL +0.3、MMLU 悬崖前平坦、GSM8K 从 50 掉到 10 以下，因为多选只要"大致对"的残差流、生成要每步精确，而后训练写进深层的格式遵循在预训练文本的困惑度里完全看不到。六篇里每一个"无损"的声明，都要问在哪个指标、哪类任务、什么协议下。
 
