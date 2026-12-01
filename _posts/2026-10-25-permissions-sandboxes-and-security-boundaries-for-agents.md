@@ -20,9 +20,10 @@ catalog: true
 ### 1. 四层
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 240}}}%%
 %% 图：工具调用要过的四层：权限档是静态范围，审批策略与执行策略是动态判断，沙箱是执行时的强制，被拦住后再看是否允许升级
 flowchart TB
-    CALL["<b>模型返回一个工具调用</b><br/>shell: rm -rf ./build · write: src/x.py · http: DELETE /volumes/7"] --> L1{"① 权限档<br/>这个会话能碰什么？"}
+    CALL["<b>模型返回一个工具调用</b><br/>• shell: rm -rf ./build<br/>• write: src/x.py<br/>• http: DELETE /volumes/7"] --> L1{"① 权限档<br/>这个会话能碰什么？"}
     L1 -->|"超出档位：写只读区、访问网络"| DENY1["拒绝（不问人）"]
     L1 -->|"在档位内"| L2{"② 审批策略 + ③ 执行策略<br/>这类动作要问人吗？"}
     L2 -->|"forbidden"| DENY2["拒绝"]
@@ -67,8 +68,6 @@ Table: 本文的章节安排
 
 ### 1. Codex：`PermissionProfile`
 
-三个内置档：
-
 | 档 | 文件系统 | 网络 | 沙箱 |
 |---|---|---|---|
 | `:read-only` | 只读 | 关 | 开 |
@@ -77,7 +76,7 @@ Table: 本文的章节安排
 
 Table: Codex 的三个内置权限档
 
-`protocol/src/permissions.rs` 里的类型把范围表达为文件系统访问模式（读 / 写 / 无）、特殊路径（`.git` 一类）、网络沙箱策略；`core/src/config/permissions.rs` 把配置解析成档位。`.git` 只读是一个值得注意的细节：agent 可以改源码，但不能直接篡改版本历史——历史的改动要经过 git 命令，而 git 命令受执行策略管（第三章）。名字里的 `danger` 是有意的：全权限档在 UI 与配置里都带着警告。
+`protocol/src/permissions.rs` 里的类型把范围表达为文件系统访问模式（读 / 写 / 无）、特殊路径（`.git` 一类）、网络沙箱策略；`core/src/config/permissions.rs` 把配置解析成档位。`.git` 只读意味着 agent 可以改源码，但不能直接篡改版本历史——历史的改动要经过 git 命令，而 git 命令受执行策略管（第三章）。名字里的 `danger` 是有意的：全权限档在 UI 与配置里都带着警告。
 
 ### 2. DeepSeek Harness：三档同构
 
@@ -123,11 +122,19 @@ prefix_rule(
 )
 ```
 
-要点：**规则按 token 前缀匹配**（`git push` 匹配任何以它开头的命令），**三种决定**（允许、问人、禁止），**`justification` 会出现在审批提示里**（人看到"为什么要审批"），**`match` / `not_match` 是加载时校验的单元测试**——写错规则在加载时就失败，而不是在生产里放过一条 `rm -rf`。`host_executable` 元数据约束哪些绝对路径能通过基名规则（防止把一个恶意二进制命名为 `ls`）。CLI 输出评估结果的 JSON，可以离线测试一条命令会被怎么判。
+**说明**：
+
+- **规则按 token 前缀匹配**（`git push` 匹配任何以它开头的命令）；
+- **三种决定**（允许、问人、禁止）；
+- **`justification` 会出现在审批提示里**（人看到"为什么要审批"）；
+- **`match` / `not_match` 是加载时校验的单元测试**——写错规则在加载时就失败，而不是在生产里放过一条 `rm -rf`。
+
+`host_executable` 元数据约束哪些绝对路径能通过基名规则（防止把一个恶意二进制命名为 `ls`）。CLI 输出评估结果的 JSON，可以离线测试一条命令会被怎么判。
 
 这个设计把"哪些命令危险"从模型的判断与人的临场判断里拿出来，变成**可版本化、可测试、可审查的策略文件**——《Prompt 与上下文工程》的[《prompt 当代码管》](/prompts-as-code-versioning-evals-and-context-vs-retrieval.html)"prompt 当代码管"的安全侧版本。
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 245}}}%%
 %% 图：execpolicy 的前缀规则怎么判一条命令——把命令切成 token，按前缀匹配规则：git status 只匹配默认 allow；git push origin main 匹配 ["git", ["push","reset"]] 前缀 → prompt，审批提示里带 justification；rm -rf / 匹配 forbidden；规则文件加载时先跑 match / not_match 的例子，写错的规则在加载时就失败
 flowchart TB
     C["命令 → token 序列"] --> M{"按前缀匹配规则"}
@@ -135,7 +142,7 @@ flowchart TB
     M -->|"git push origin main<br/>命中 [git, [push, reset]]"| P["<b>prompt</b><br/>审批提示：「重写远端或本地历史，需要人确认」"]
     M -->|"rm -rf /<br/>命中 [rm, -rf]"| F["forbidden：不问人，直接拒"]
     M -->|"ls（实际是 /tmp/evil/ls）"| H["host_executable 不在允许的绝对路径 → 不走基名规则"]
-    R["规则文件（Starlark，版本库里）"] -->|"加载时"| T["跑每条规则的 match / not_match 例子<br/>写错 → 加载失败，不进生产"]
+    R["规则文件（Starlark，版本库里）"] -->|"加载时"| T["<b>加载时校验</b><br/>• 跑每条规则的 match / not_match 例子<br/>• 写错 → 加载失败，不进生产"]
     T --> M
     classDef step fill:#fff7e0,stroke:#c98a00,color:#222
     classDef dec fill:#eef6ff,stroke:#5b8fd6,color:#222
@@ -223,7 +230,7 @@ Agents API 的九家合作方（E2B、Modal、Daytona、Cloudflare、Blaxel、Di
 
 ## 五、Claude Code 的六步判定
 
-Agent SDK 文档把一个工具请求的判定顺序写得很精确，值得整段记住：
+Agent SDK 文档写明了一个工具请求的判定顺序：
 
 1. **hooks 先跑**。hook 可以直接拒绝或放行到下一步；hook 返回 `allow` **不跳过**后面的 deny 与 ask 规则。
 2. **deny 规则**（`disallowed_tools` 与 settings.json）。匹配即拒绝，**即使在 `bypassPermissions` 模式下**。裸名 deny（`Bash`）在评估前就把工具从模型上下文里移除，这一步只查带作用域的（`Bash(rm *)`）。
@@ -232,7 +239,7 @@ Agent SDK 文档把一个工具请求的判定顺序写得很精确，值得整�
 5. **allow 规则**（`allowed_tools` 与 settings.json）。匹配即放行。
 6. **`canUseTool` 回调**。以上都没决定的交给它；`dontAsk` 模式跳过这一步直接拒绝。
 
-三个设计决定值得注意：
+这个顺序里有三个设计决定：
 
 1. **deny 高于一切**（硬边界不受模式影响）；
 2. **hooks 在最前但不能绕过 deny**（可编程但有底线）；
@@ -303,6 +310,7 @@ agent "猜测删除 staging 卷只作用于 staging"、"在没被要求的情况
 - **监控审批率**：一个会话里 prompt 出现的比例、人拒绝的比例——拒绝率接近零说明规则太松或人已疲劳，接近百分百说明规则太严。
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 235}}}%%
 %% 图：策略化授权把审批从「每条都问」变成「只问真正要判断的」——一个会话里 200 个工具调用：只读 140 个自动过、写工作区 40 个按规则自动过、Guardian 把 15 个「显然安全」放行、3 个「显然危险」自动拒，只有 2 个不可逆 / 对外的动作送人；人每次看到的都值得看
 flowchart TB
     ALL["一个会话：200 个工具调用"] --> RO["<b>只读 140</b><br/>read-only 档内 → 自动"]
@@ -312,7 +320,7 @@ flowchart TB
     G -->|"显然安全 15"| OK["自动过"]
     G -->|"显然危险 3<br/>rm -rf 生产路径 · force push"| NO["自动拒"]
     G -->|"中间 2"| ASK["<b>送人，带 justification</b><br/>「删除卷：不可逆，备份在同一卷上」"]
-    ASK -.- MON["监控：prompt 比例 · 人的拒绝率<br/>拒绝率 ≈ 0 → 规则太松或人已疲劳<br/>≈ 100% → 规则太严"]
+    ASK -.- MON["<b>监控：prompt 比例、人的拒绝率</b><br/>• 拒绝率 ≈ 0 → 规则太松或人已疲劳<br/>• ≈ 100% → 规则太严"]
     classDef n fill:#fff7e0,stroke:#c98a00,color:#222
     classDef ok fill:#eefaf0,stroke:#4d9a5c,color:#222
     classDef bad fill:#fdecea,stroke:#c0392b,color:#222
@@ -330,7 +338,7 @@ flowchart TB
 
 ## 八、实践建议
 
-**先跑一段：二十行的执行策略。** 执行策略回答的是「这条命令自动执行、先问人、还是禁止」。最小的实现是一张自上而下匹配的规则表，默认问人：
+**二十行的执行策略。** 执行策略回答的是「这条命令自动执行、先问人、还是禁止」。最小的实现是一张自上而下匹配的规则表，默认问人：
 
 ```python title="decide：allow / prompt / forbidden 三档的执行策略"
 import fnmatch
