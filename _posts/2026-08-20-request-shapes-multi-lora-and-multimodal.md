@@ -659,7 +659,7 @@ encoder 用双向注意力，一张图必须整体编码（注释："the encoder
 
 | 字段 | 类型 | 含义 |
 |---|---|---|
-| `cache_size` / `num_free_slots` / `num_freeable_slots` | `int` | 总容量 / 空余 / 可回收，单位都是 **embedding 数** |
+| `cache_size` / `num_free_slots` / `num_freeable_slots` | `int` | 总容量 / 空余 / 空余加可回收（`freeable` 里的总数），单位都是 **embedding 数** |
 | `cached` | `dict[mm_hash → set[request_id]]` | 哪些请求正在引用这份 encoder 输出（引用数 > 0 不可驱逐） |
 | `freeable` | `OrderedDict[mm_hash → num_embeds]` | 引用数已归零、可以被驱逐的，FIFO 先进先出 |
 | `freed` | `list[mm_hash]` | 本步真正驱逐的，通过 `SchedulerOutput.free_encoder_mm_hashes` 通知 worker `pop` |
@@ -673,13 +673,13 @@ Table: EncoderCacheManager 的字段
 %% 图：EncoderCacheManager 里一个 mm_hash 的状态迁移：不在 cache → 本步调度 → cached → freeable → freed
 flowchart TB
   none["<b>不在 cache</b><br/>（未编码，或已被 worker pop）"]
-  none -- "can_allocate() 通过 → allocate()<br/>扣 num_free_slots，引用 +1" --> sched["<b>本步 scheduled_encoder_inputs</b><br/>worker _execute_mm_encoder() 写入 dict"]
+  none -- "can_allocate() 通过 → allocate()<br/>两个计数都扣，引用 +1" --> sched["<b>本步 scheduled_encoder_inputs</b><br/>worker _execute_mm_encoder() 写入 dict"]
   sched --> cached["<b>cached#91;mm_hash#93;</b><br/>• 值：引用它的 request_id 集合<br/>• 引用数 > 0，不可驱逐"]
   cached -- "另一请求 check_and_update_cache()<br/>命中：引用 +1，不再调度 encoder" --> cached
   cached -- "占位区间 prefill 完 /<br/>请求结束或被抢占<br/>free_encoder_input()，引用归零" --> freeable["<b>freeable（FIFO）</b><br/>可被驱逐，但输出仍在 dict 里"]
   freeable -- "新请求引用同一张图<br/>从 freeable 摘出，引用 +1" --> cached
   freeable -- "别的图 can_allocate() 空间不够<br/>从 FIFO 头部驱逐" --> freed["<b>freed 列表</b><br/>随 SchedulerOutput.<br/>free_encoder_mm_hashes 下发"]
-  freed -- "下一步 execute_model 开头<br/>encoder_cache.pop()" --> none
+  freed -- "本步 execute_model 开头<br/>encoder_cache.pop()" --> none
   classDef live fill:#e8f5e9,stroke:#2e7d32;
   classDef dying fill:#fff3cd,stroke:#b8860b;
   class sched,cached live;
@@ -689,8 +689,8 @@ flowchart TB
 生命周期：
 
 1. `check_and_update_cache(request, i)`：图已在 cache 里（另一个请求算过，或本请求上一步算过）→ 加引用、从 `freeable` 摘出，**不再调度 encoder**。同一张图在两个请求里只编码一次；
-2. `can_allocate(request, i, budget, already_scheduled)`：先看 compute budget，再看 `num_free_slots`，不够则从 `freeable` 头部（最早释放的）驱逐直到够，驱逐的 hash 记入 `freed`。"驱逐"只是记账，worker 在下一步的 `execute_model` 开头才真正 `encoder_cache.pop()`；
-3. `allocate(request, i)`：扣 `num_free_slots`，加引用；
+2. `can_allocate(request, i, budget, already_scheduled)`：先看 compute budget，再看 `num_free_slots`；不够、但 `num_freeable_slots` 够，则从 `freeable` 头部（最早释放的）驱逐直到够，驱逐的 hash 记入 `freed`。"驱逐"只是记账，worker 在本步的 `execute_model` 开头才真正 `encoder_cache.pop()`；
+3. `allocate(request, i)`：`num_free_slots` 与 `num_freeable_slots` 同扣，加引用；
 4. `_free_encoder_inputs()`（调度器 `update_from_output()` 里，每步之后）：占位区间已经完全落在 `num_computed_tokens` 之前（开 EAGLE 时再多留 1 个 token 的 lookahead）→ `free_encoder_input()`，引用数归零则进 `freeable`。请求结束或被抢占 → `free(request)` 全部释放。
 
 注意第 4 步：**一张图的 encoder 输出在它的占位区间 prefill 完之后就可以释放**——之后 decode 只依赖 KV，不再需要 encoder 输出。所以 encoder cache 的驻留时间是"从编码到该图 prefill 完"，通常只有几步；它更像一个跨 chunk、跨请求的短期缓冲，而不是 KV 那样伴随请求全程的状态。
