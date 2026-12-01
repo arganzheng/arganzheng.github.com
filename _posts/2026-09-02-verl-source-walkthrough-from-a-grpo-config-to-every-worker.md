@@ -468,7 +468,7 @@ driver 一直只持有键和标签；张量只在第 7 阶段经过 driver，而
 
 ### 3. 版本号
 
-`update_weights(global_steps)` 一路把 `global_steps` 带到最后：`ServerAdapter.update_weights` 末尾 `server_handle.set_global_steps.remote(global_steps)`，server 记下；agent loop 从 server 的响应里拿到版本、写进 `AgentLoopOutput` 的元数据 → TransferQueue 的 tag → `ReplayBuffer` 算 staleness（[《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)）。
+`update_weights(global_steps)` 一路把 `global_steps` 带到最后：`ServerAdapter.update_weights` 末尾 `server_handle.set_global_steps.remote(global_steps)`，server 记下；agent loop 从 server 的响应里拿到版本、写进 `AgentLoopOutput` 的元数据 → TransferQueue 的 tag → trainer 的 `_compute_metrics` 算训练 batch 的 staleness（[《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)）。
 
 ## 九、样本通路与异步
 
