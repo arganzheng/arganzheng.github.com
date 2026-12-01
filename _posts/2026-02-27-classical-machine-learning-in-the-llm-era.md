@@ -21,8 +21,6 @@ catalog: true
 
 举一个例子说明这个系列的取法。"奖励模型会过拟合、导致 reward hacking"是 L5 里一句常见的话；本系列的[《什么是学习》](/what-is-learning-splits-generalization-and-bias-variance.html)先用 30 个点拟合一条正弦曲线把**过拟合**本身画出来（多项式次数从 1 到 25，训练误差一路降、验证误差在次数 15 之后飙升），再讲奖励模型为什么是过拟合的典型（8B 参数的特征提取器 + 几万对偏好数据），最后指出经典解法——更多数据、正则化（RLHF 的 KL 项）、早停、集成——每一条在 L5 里的对应物。[《逻辑回归与奖励模型》](/linear-and-logistic-regression-the-skeleton-of-reward-models.html)再用逻辑回归拟合一个 Bradley-Terry 模型，看到"奖励模型的 loss 就是逻辑回归的 loss 作用在分差上"，并把标注噪声从小调到大，看模型准确率始终贴着标注一致率的上限走。
 
-系列覆盖的范围可以概括为一张"重现表"：
-
 | 经典概念 | 在 LLM 工作里的重现 | 在哪一篇 |
 |---|---|---|
 | 训练 / 验证 / 测试集划分、测试集泄漏 | benchmark 污染：测试题混进预训练语料；在同一 benchmark 上反复调参 | [《什么是学习》](/what-is-learning-splits-generalization-and-bias-variance.html) |
@@ -43,7 +41,7 @@ catalog: true
 
 Table: 经典机器学习概念在 LLM 工作里的重现表
 
-十五行里的每一个概念都要讲到**能亲手实现、能看图说出它的假设与失效方式**——但不追求推导的完备（SVM 讲原问题与核技巧，不讲对偶的求解）。这决定了本系列的深度标准。
+表里十五行的每一个概念都要讲到**能亲手实现、能看图说出它的假设与失效方式**——但不追求推导的完备（SVM 讲原问题与核技巧，不讲对偶的求解）。这决定了本系列的深度标准。
 
 除了机制，每篇还有两样东西：一节**来龙去脉**（这个算法是谁、在什么年代、为解决什么问题发明的，前一代败在哪，今天在哪里还在用、什么时候不该用）和一章**真实数据的经典案例**——历史上真正推动这个算法的那类问题，从数据长什么样、基线是多少，到代码、效果数字、上线还差什么：
 
@@ -122,7 +120,7 @@ SVM 与 LDA 退场了，但"测试集只能看一次"、"参数远多于样本�
 
 Table: 十篇的主题与内容
 
-监督学习按输出分两大类——**回归**（预测一个连续值：房价 320 万、这条回答得 7.3 分）与**分类**（预测一个类别：是 / 不是垃圾邮件、这道题答对 / 答错）。两类各有一篇打底：[《线性回归》](/linear-regression-least-squares-ridge-and-lasso.html)讲的是回归的原型——"特征加权求和"直接当预测值；[《逻辑回归与奖励模型》](/linear-and-logistic-regression-the-skeleton-of-reward-models.html)讲的逻辑回归虽然名字里有"回归"，做的是**分类**——它把同样的加权和再过一个 sigmoid 函数（把任意实数压到 0～1 之间的 S 形曲线，[《逻辑回归与奖励模型》](/linear-and-logistic-regression-the-skeleton-of-reward-models.html)第二章画它）变成"属于正类的概率"。这里先记住这一对区别就够，两篇会各自从零讲起。回归这一侧只有[《线性回归》](/linear-regression-least-squares-ridge-and-lasso.html)一篇专讲，但不是只有线性回归。主流的回归算法有五类：
+监督学习按输出分两大类——**回归**（预测一个连续值：房价 320 万、这条回答得 7.3 分）与**分类**（预测一个类别：是 / 不是垃圾邮件、这道题答对 / 答错）。两类各有一篇打底：[《线性回归》](/linear-regression-least-squares-ridge-and-lasso.html)讲的是回归的原型——"特征加权求和"直接当预测值；[《逻辑回归与奖励模型》](/linear-and-logistic-regression-the-skeleton-of-reward-models.html)讲的逻辑回归虽然名字里有"回归"，做的是**分类**——它把同样的加权和再过一个 sigmoid 函数（把任意实数压到 0～1 之间的 S 形曲线，[《逻辑回归与奖励模型》](/linear-and-logistic-regression-the-skeleton-of-reward-models.html)第二章画它）变成"属于正类的概率"。两篇各自从零讲起。回归这一侧只有[《线性回归》](/linear-regression-least-squares-ridge-and-lasso.html)一篇专讲，但不是只有线性回归。主流的回归算法有五类：
 
 1. **线性回归**及其正则版本 Ridge / Lasso——[《线性回归》](/linear-regression-least-squares-ridge-and-lasso.html)；
 2. **回归树**（CART）：每片叶子输出落进这一格的样本均值——[《集成》](/ensembles-random-forest-and-gradient-boosting.html)，梯度提升的每一棵都是回归树；
@@ -133,8 +131,6 @@ Table: 十篇的主题与内容
 LLM 时代真正常用的回归问题——奖励模型打分、scaling law 拟合——用的正是第 1 类线性模型与它的变体。
 
 第一篇是**方法论的底座**：什么是泛化、为什么会过拟合、误差从哪来。第二到六篇是**监督学习**：从线性模型到三个基础分类器、SVM，再到树的集成，以及它们在 LLM 数据管线与奖励模型里的位置。第七到九篇是**无监督学习**：不需要标签的三件事——聚类、降维、去重。第十篇是**评估**：一切结论是否成立的最后一道关。
-
-三条交织的线索：
 
 | 篇 | 概念线 | 这一篇里最该记住的数字 | LLM 线 |
 |---|---|---|---|
@@ -356,9 +352,7 @@ Table: 各篇配套脚本做的事
 
 案例脚本（`case_01_housing_split.py` … `case_10_bank_marketing.py`）对应上面"各篇的真实数据案例"那张表，数据下载与缓存在 `_data.py`。
 
-二十个脚本跑完、改过参数，L2 就够了。最值得改着玩的三个：[《逻辑回归与奖励模型》](/linear-and-logistic-regression-the-skeleton-of-reward-models.html)的奖励模型（把标注噪声调大，看准确率贴着上限走）、[《集成》](/ensembles-random-forest-and-gradient-boosting.html)的梯度提升（把学习率调到 1.0 看它过拟合）、[《评估》](/evaluation-from-confusion-matrix-to-judge-agreement.html)的配对检验（把分歧题数调小，看显著性消失）。
-
-与它平行的阅读线：
+二十个脚本里最值得改参数重跑的三个：[《逻辑回归与奖励模型》](/linear-and-logistic-regression-the-skeleton-of-reward-models.html)的奖励模型（把标注噪声调大，看准确率贴着上限走）、[《集成》](/ensembles-random-forest-and-gradient-boosting.html)的梯度提升（把学习率调到 1.0 看它过拟合）、[《评估》](/evaluation-from-confusion-matrix-to-judge-agreement.html)的配对检验（把分歧题数调小，看显著性消失）。
 
 | 篇 | 读什么 |
 |---|---|
