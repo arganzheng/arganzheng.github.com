@@ -120,7 +120,7 @@ Table: 本文的章节安排
 
 - DPO 梯度权重 $$\sigma(\hat r_l - \hat r_w)$$，与 RM 梯度同形；$$\beta$$ 默认 0.1（Zephyr 0.01，Llama 3 0.1）。
 - 成本 $$8N$$/token：8B、10 万对约 9 GPU 小时，GRPO 一轮几百到上千；两个模型 128 GB，参考对数概率可预计算，LoRA 下关掉 adapter 的底座就是参考，约 20 GB。
-- KL 监控要自己算：$$\text{KL} \approx \mathbb{E}[\hat r_\theta] / \beta$$（chosen 上）；到 2–3 nats 用 judge 核对。
+- KL 监控要自己算：用当前策略采样，取 $$\log \pi_\theta - \log \pi_{ref}$$ 的均值（不能用 chosen 上的 $$\mathbb{E}[\hat r_\theta] / \beta$$ 代替）；到 2–3 nats 用 judge 核对。
 - 拒绝采样 + SFT 就是把 BoN 分布蒸进策略，$$K = 30$$ 约 2.4 nats；Llama 3 六轮迭代，RPO NLL 权重 0.2，DPO loss 里 mask 掉特殊 token。
 - Tülu 3：on-policy 偏好数据 > off-policy，长度归一化 DPO > 标准。
 
@@ -200,7 +200,7 @@ Table: 本文的章节安排
 
 ### 2. KL 预算与 Goodhart
 
-[《偏好数据与奖励模型》](/preference-data-and-reward-models.html)给出规律：金奖励随 $$d = \sqrt{\text{KL}}$$ 先升后降，$$\beta$$ 系数随 RM 变大、数据变多而减小，best-of-N 的 $$\log N - (N-1)/N$$ 是免费的 KL 尺。[《在线 RL》](/online-rl-ppo-grpo-and-the-rlhf-trio.html)把它变成操作：$$\beta$$ 是奖励与 KL 的汇率，InstructGPT 0.02 到 Tülu 3 0.05，可自适应到一个目标 KL；三种估计量里 $$k_1$$ 进奖励、$$k_3$$ 进 loss；训练时 KL 到 2–3 nats 就该用 held-out judge 核对。[《离线 RL》](/offline-rl-dpo-and-its-family.html)发现 DPO 逃不掉：过优化曲线与 PPO 形状相同，只是 hacking 的对象换成数据没覆盖的地方，KL 要用 $$\mathbb{E}[\hat r] / \beta$$ 自己估。
+[《偏好数据与奖励模型》](/preference-data-and-reward-models.html)给出规律：金奖励随 $$d = \sqrt{\text{KL}}$$ 先升后降，$$\beta$$ 系数随 RM 变大、数据变多而减小，best-of-N 的 $$\log N - (N-1)/N$$ 是免费的 KL 尺。[《在线 RL》](/online-rl-ppo-grpo-and-the-rlhf-trio.html)把它变成操作：$$\beta$$ 是奖励与 KL 的汇率，InstructGPT 0.02 到 Tülu 3 0.05，可自适应到一个目标 KL；三种估计量里 $$k_1$$ 进奖励、$$k_3$$ 进 loss；训练时 KL 到 2–3 nats 就该用 held-out judge 核对。[《离线 RL》](/offline-rl-dpo-and-its-family.html)发现 DPO 逃不掉：过优化曲线与 PPO 形状相同，只是 hacking 的对象换成数据没覆盖的地方，KL 要用当前策略采样、取 $$\log(\pi_\theta / \pi_{ref})$$ 的均值自己估。
 
 [《推理模型与可验证奖励》](/reasoning-models-and-verifiable-rewards.html)与[《Agent 与工具调用的 RL》](/agentic-rl-tool-use-environments-and-trajectories.html)是这条线的反面：规则奖励下 Goodhart 没有入口，DAPO 干脆去掉 KL，Agent RL 里 KL ≈ 0——但验证器自己的漏洞（多个 `\boxed{}`、改测试文件）成了新的入口，"预算"变成了"堵漏"。[《评测》](/evaluating-llms-benchmarks-judges-and-contamination.html)把同一件事搬到评测：代理奖励涨、真实质量掉的检测要一个与奖励不同的度量，这是自建评测集的四个必要理由之一。
 

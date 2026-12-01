@@ -215,7 +215,7 @@ flowchart TB
 ### DPO 与 PPO 差在哪，变体差在哪
 
 - PPO 上限略高：能**探索**到参考下低概率的正确回答；DPO 性价比高（不采样，9 GPU 小时）
-- DPO 逃不掉过优化：曲线形状与 PPO 相同，hacking 的对象换成**数据没覆盖的地方**；KL 用 $$\mathbb E[\hat r]/\beta$$ 自己估
+- DPO 逃不掉过优化：曲线形状与 PPO 相同，hacking 的对象换成**数据没覆盖的地方**；KL 用当前策略采样、取 $$\log(\pi_\theta/\pi_{ref})$$ 的均值自己估
 - 变体（IPO、KTO、SimPO、RPO、ORPO）在标准 benchmark 上互有胜负——**换一份更 on-policy 的数据收益大于换方法**
 - 有效的两个要素：on-policy 采样 + 负梯度
 - Llama 3 在 DPO loss 里 mask 掉特殊 token：模板 token 在 chosen 与 rejected 里都出现，对数比差是纯噪声
