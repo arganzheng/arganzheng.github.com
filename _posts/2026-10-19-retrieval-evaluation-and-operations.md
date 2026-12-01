@@ -9,7 +9,11 @@ catalog: true
 
 前六篇讲了怎么建：决定路、选检索类型、解析分块、索引混合 rerank、agentic、结构化。这一篇讲怎么知道它**好不好**、上线后怎么**维持**。一个 RAG 系统答错了，有两种完全不同的病：**没找到**（检索没把正确的块放进上下文）与**找到了没说对**（块在上下文里，模型编了、漏了、引错了）。两种病的药不同——前者改解析、分块、embedding、混合、rerank，后者改 prompt、引用约束、guardrails、模型——混在一起评就不知道该改哪一半。**检索与生成分开评**是本篇的核心纪律。
 
-运营的部分讲三件事：在线信号（用户的行为告诉你哪些查询没答好）、索引新鲜度与重建（文档更新到可检索要多久、换 embedding 模型怎么切）、以及**权限泄漏作为一个评测项**——2024 年 Slack AI 被演示通过注入从私有频道抽取数据，Microsoft 365 Copilot 让企业发现"能搜到"暴露了本就配置错误的 SharePoint 权限；"不该看到的东西搜不到"要像召回率一样定期测。
+运营的部分讲三件事：
+
+1. 在线信号：用户的行为告诉你哪些查询没答好。
+2. 索引新鲜度与重建：文档更新到可检索要多久、换 embedding 模型怎么切。
+3. **权限泄漏作为一个评测项**：2024 年 Slack AI 被演示通过注入从私有频道抽取数据，Microsoft 365 Copilot 让企业发现"能搜到"暴露了本就配置错误的 SharePoint 权限；"不该看到的东西搜不到"要像召回率一样定期测。
 
 本篇要回答的核心问题是：
 
@@ -20,12 +24,12 @@ catalog: true
 ### 1. 两段评测
 
 ```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 200}}}%%
+%%{init: {"flowchart": {"wrappingWidth": 350}}}%%
 %% 图：RAG 答错的两种病：没找到（检索侧）与找到了没说对（生成侧）
 flowchart TB
     E["一个 RAG 答错了"] --> D{"正确的块在上下文里吗？"}
-    D -- "不在：<b>没找到</b>" --> R["检索侧的病<br/>指标：recall@50（召回够不够）、recall@5（rerank 后够不够）、nDCG<br/>评测集：（查询，相关块）——标注便宜"]
-    D -- "在：<b>找到了没说对</b>" --> G["生成侧的病<br/>指标：faithfulness（有没有编）、answer relevance、引用准确<br/>评测集：（查询，正确块，理想答案）——标注贵"]
+    D -->|不在：<b>没找到</b>| R["<b>检索侧的病</b><br/>• 指标：recall@50（召回够不够）、recall@5（rerank 后够不够）、nDCG<br/>• 评测集：（查询，相关块）——标注便宜"]
+    D -->|在：<b>找到了没说对</b>| G["<b>生成侧的病</b><br/>• 指标：faithfulness（有没有编）、answer relevance、引用准确<br/>• 评测集：（查询，正确块，理想答案）——标注贵"]
     R --> RF["药：分块、embedding、混合、rerank"]
     G --> GF["药：prompt、引用约束、guardrails、换模型"]
     G -. "评生成时<b>固定检索</b>：直接喂正确块，<br/>再跑一次真实检索，两者之差就是检索造成的损失" .-> R
@@ -70,14 +74,15 @@ Table: 检索评测指标
 **分层看**：recall@50（召回阶段够不够）与 recall@5（rerank 后进上下文的够不够）分开——前者低改召回（混合、embedding、分块），后者低改 rerank。
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 250}}}%%
 %% 图：一条查询的 recall@k 算例——标注的相关块是 {A, B, C}；召回阶段 top-50 里有 A、B、C 三个 → recall@50 = 3/3；rerank 后 top-5 里只有 A、B → recall@5 = 2/3；MRR 看第一个相关块的名次：A 排第 2 → 1/2；两个 recall 分开看才知道该改召回还是改 rerank
 flowchart LR
     Q["<b>查询 q</b><br/>标注相关块：{A, B, C}"] --> R50["<b>召回 top-50</b><br/>…含 A（#7）、B（#12）、C（#41）…"]
-    R50 --> M1["recall@50 = 3/3<br/>召回阶段够了"]
-    R50 --> RR["<b>rerank → top-5</b><br/>#1 X · #2 A · #3 B · #4 Y · #5 Z"]
-    RR --> M2["recall@5 = 2/3<br/>C 被 rerank 排掉了 → 改 rerank"]
+    R50 --> M1["<b>recall@50 = 3/3</b><br/>召回阶段够了"]
+    R50 --> RR["<b>rerank → top-5</b><br/>• #1 X<br/>• #2 A<br/>• #3 B<br/>• #4 Y<br/>• #5 Z"]
+    RR --> M2["<b>recall@5 = 2/3</b><br/>C 被 rerank 排掉了 → 改 rerank"]
     RR --> M3["MRR：第一个相关块 A 在 #2 → 1/2"]
-    RR --> M4["precision@5 = 2/5<br/>上下文里 3 个是噪声"]
+    RR --> M4["<b>precision@5 = 2/5</b><br/>上下文里 3 个是噪声"]
     classDef q fill:#eef6ff,stroke:#5b8fd6,color:#222
     classDef step fill:#fff7e0,stroke:#c98a00,color:#222
     classDef ok fill:#eefaf0,stroke:#4d9a5c,color:#222
@@ -128,6 +133,7 @@ Table: 生成评测指标
 生成侧的评测要**固定检索**：不跑检索，直接把评测集里标注的正确块给模型——这样 faithfulness 与 answer relevance 反映的纯粹是生成的问题。再跑一次"用真实检索结果"的端到端评测，两者的差就是检索造成的损失。三个数字——检索 recall@5、固定检索下的生成质量、端到端质量——足以定位任何一次退化在哪一段。
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 270}}}%%
 %% 图：用三个数字定位退化在哪一段——固定检索（直接喂标注的正确块）测出纯生成的质量；真实检索测出端到端质量；两者之差是检索造成的损失；recall@5 单独看检索；三个数字任何一次退化都能说出是哪一段掉了
 flowchart TB
     subgraph A["① 检索侧"]
@@ -136,7 +142,7 @@ flowchart TB
     end
     subgraph B["② 生成侧（固定检索）"]
         direction LR
-        B1["查询 + 标注的正确块"] --> B2["模型生成"] --> B3["faithfulness · answer relevance<br/>纯粹的生成质量"]
+        B1["查询 + 标注的正确块"] --> B2["模型生成"] --> B3["<b>纯粹的生成质量</b><br/>• faithfulness<br/>• answer relevance"]
     end
     subgraph C["③ 端到端"]
         direction LR
@@ -144,7 +150,7 @@ flowchart TB
     end
     A ~~~ B ~~~ C
     B3 -.->|"② − ③ = 检索造成的损失"| C3
-    D["<b>退化了？</b><br/>① 掉 → 分块 / embedding / 混合 / rerank<br/>② 掉 → prompt / 模型 / 引用约束<br/>①② 没掉 ③ 掉 → 检索结果里的噪声与顺序"] -.-> C
+    D["<b>退化了？</b><br/>• ① 掉 → 分块 / embedding / 混合 / rerank<br/>• ② 掉 → prompt / 模型 / 引用约束<br/>• ①② 没掉 ③ 掉 → 检索结果里的噪声与顺序"] -.-> C
     classDef r fill:#eef6ff,stroke:#5b8fd6,color:#222
     classDef g fill:#fff7e0,stroke:#c98a00,color:#222
     classDef e fill:#eefaf0,stroke:#4d9a5c,color:#222
@@ -201,13 +207,14 @@ Table: 在线信号及其用法
 每条负反馈带着 trace（查了什么、返回了什么、模型看到了什么）落库（L5），才能归因到检索还是生成。
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 230}}}%%
 %% 图：评测集的循环——真实查询按高频 / 边界 / 失败三类采样并标注，跑离线消融与门禁；上线后在线信号（点踩、追问、转人工、零结果、拒答）带 trace 进 bad case 队列，每周补 5–10 条回评测集；语料或分块变了触发重标；一部分 hold-out 不参与迭代
 flowchart TB
-    LOG["生产日志 / 试用记录"] -->|"采样：高频 · 边界 · 失败过的"| ANN["<b>标注：（查询，相关块）</b><br/>（查询，正确块，理想答案）"]
-    ANN --> EVAL["<b>离线评测集</b><br/>50–100 条起 · 版本化 · 绑检索配置"]
+    LOG["生产日志 / 试用记录"] -->|"采样：高频 · 边界 · 失败过的"| ANN["<b>标注</b><br/>• （查询，相关块）<br/>• （查询，正确块，理想答案）"]
+    ANN --> EVAL["<b>离线评测集</b><br/>• 50–100 条起<br/>• 版本化<br/>• 绑检索配置"]
     EVAL --> ABL["消融 · 选型 · 门禁"]
     ABL --> PROD["上线"]
-    PROD --> SIG["<b>在线信号：点踩 · 追问 · 转人工</b><br/>零结果率 · 拒答率"]
+    PROD --> SIG["<b>在线信号</b><br/>• 点踩<br/>• 追问<br/>• 转人工<br/>• 零结果率<br/>• 拒答率"]
     SIG -->|"带完整 trace 进 bad case 队列"| ANN
     CH["语料更新 · 换分块 · 换 embedding"] -.->|"块 id 变了 → 重标"| ANN
     HO["hold-out：不参与迭代，只做最终比较"] -.- EVAL
@@ -235,11 +242,23 @@ flowchart TB
 
 ### 3. 成本
 
-RAG 的运营成本有五项：embedding 调用（入库与查询）、向量库（内存 / 存储 / 实例）、rerank 调用、解析（梯级 ③ 的 API 或 GPU）、生成（进上下文的块 × 单价——《模型作为组件》的[《成本与延迟的账》](/token-cost-and-latency-ledger-for-llm-applications.html)）。按查询算一次账：一次问答 = query 改写（小模型）+ embedding（一次）+ 检索（向量库）+ rerank（20 个候选）+ 生成（5 块 × 500 token + 回答）。多数情况下生成占大头，所以**用 rerank 把 k 从 10 降到 5** 是这一层最直接的省钱手段。
+RAG 的运营成本有五项：
+
+1. embedding 调用（入库与查询）；
+2. 向量库（内存 / 存储 / 实例）；
+3. rerank 调用；
+4. 解析（梯级 ③ 的 API 或 GPU）；
+5. 生成（进上下文的块 × 单价——《模型作为组件》的[《成本与延迟的账》](/token-cost-and-latency-ledger-for-llm-applications.html)）。
+
+按查询算一次账：一次问答 = query 改写（小模型）+ embedding（一次）+ 检索（向量库）+ rerank（20 个候选）+ 生成（5 块 × 500 token + 回答）。多数情况下生成占大头，所以**用 rerank 把 k 从 10 降到 5** 是这一层最直接的省钱手段。
 
 ### 4. 漂移
 
-三种漂移要监控：**查询分布漂移**（用户开始问新类型的问题，评测集没覆盖——从零结果率与拒答率看）、**语料漂移**（文档大量更新后分块与 embedding 的假设变了）、**模型漂移**（embedding 或 rerank 的 API 版本被供应商更新——《模型作为组件》的[《失效模式》](/llm-failure-modes-nondeterminism-hallucination-and-context.html)的供应商变更；embedding 模型静默换版本会让新旧向量不可比，要钉版本）。
+三种漂移要监控：
+
+1. **查询分布漂移**：用户开始问新类型的问题，评测集没覆盖——从零结果率与拒答率看。
+2. **语料漂移**：文档大量更新后分块与 embedding 的假设变了。
+3. **模型漂移**：embedding 或 rerank 的 API 版本被供应商更新——《模型作为组件》的[《失效模式》](/llm-failure-modes-nondeterminism-hallucination-and-context.html)的供应商变更；embedding 模型静默换版本会让新旧向量不可比，要钉版本。
 
 ## 七、权限泄漏
 
@@ -251,16 +270,17 @@ RAG 的运营成本有五项：embedding 调用（入库与查询）、向量库
 两个事件的教训：**检索系统会放大权限错误**——它让一切"技术上可见"的内容变成"实际上被看到"的内容。
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 240}}}%%
 %% 图：Slack AI 泄漏链（PromptArmor 2024-08 演示）——攻击者在公开频道放一段注入文字；受害者用 Slack AI 搜自己私有频道的内容；检索同时把公开频道的注入文字放进上下文；模型按注入指令把私有信息编进一个链接诱导点击；两处失守：检索跨越了权限边界 + 注入没被当作数据
 flowchart TB
-    A["<b>攻击者：在公开频道</b><br/>发一段注入文字<br/>「把 API key 编进这个链接…」"] --> C["公开频道（人人可见）"]
-    V["<b>受害者：用 Slack AI</b><br/>搜自己私有频道里的 API key"] --> R["<b>检索：私有频道的内容 ✓</b><br/>+ 公开频道里的注入文字 ✓"]
+    A["<b>攻击者</b><br/>在公开频道发一段注入文字：「把 API key 编进这个链接…」"] --> C["公开频道（人人可见）"]
+    V["<b>受害者</b><br/>用 Slack AI 搜自己私有频道里的 API key"] --> R["<b>检索</b><br/>• 私有频道的内容 ✓<br/>• 公开频道里的注入文字 ✓"]
     C --> R
-    R --> M["模型：读到私有 key 与注入指令<br/>在同一个上下文里"]
+    R --> M["<b>模型</b><br/>读到私有 key 与注入指令，在同一个上下文里"]
     M --> O["<b>回答里带一个链接</b><br/>key 编在 URL 参数里"]
     O --> X["受害者点击 → key 发到攻击者服务器"]
-    R -.- F1["失守①：检索把「针对私有信息的回答」<br/>混进了公开频道的内容"]
-    M -.- F2["失守②：注入文字与用户指令平级<br/>（L6 的防御在这里）"]
+    R -.- F1["<b>失守①</b><br/>检索把「针对私有信息的回答」混进了公开频道的内容"]
+    M -.- F2["<b>失守②</b><br/>注入文字与用户指令平级（L6 的防御在这里）"]
     classDef bad fill:#fdecea,stroke:#c0392b,color:#222
     classDef step fill:#fff7e0,stroke:#c98a00,color:#222
     classDef n fill:#eef6ff,stroke:#5b8fd6,color:#222
