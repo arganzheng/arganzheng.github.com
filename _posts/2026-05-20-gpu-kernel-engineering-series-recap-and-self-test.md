@@ -15,19 +15,19 @@ updated: 2026-11-23
 
 > **读完这十一篇，你应该能回答哪些问题？[^q0] 哪些数字与结论必须能脱口而出？[^q1] 怎么判断自己是"读过"还是"掌握"了？[^q2]**
 
-先把整个系列放在一张图上——箭头是**推导或前置上的依赖**（箭头尾端的结论被箭头头端当作前提），不是阅读顺序：
+整个系列放在一张图上，箭头是**推导或前置上的依赖**（箭头尾端的结论被箭头头端当作前提），不是阅读顺序：
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 180}}}%%
 %% 图：GPU Kernel 工程全景：先算理论上界，再从 memory-bound 到 compute-bound 逐类 kernel 逼近它
 flowchart TB
-    G1["<b>01 硬件结构与 Roofline</b><br/>字节数、FLOPs、ridge point"] --> G2["02 CUDA 编程模型与第一个 kernel<br/>怎么写、怎么测"]
+    G1["<b>01 硬件结构与 Roofline</b><br/>• 字节数<br/>• FLOPs<br/>• ridge point"] --> G2["<b>02 CUDA 编程模型与第一个 kernel</b><br/>• 怎么写<br/>• 怎么测"]
     G2 --> G3["<b>03 访存合并与 elementwise</b><br/>把带宽用满"]
-    G3 --> G4["04 shared memory 与 reduction<br/>softmax、LayerNorm、online softmax"]
+    G3 --> G4["<b>04 shared memory 与 reduction</b><br/>• softmax<br/>• LayerNorm<br/>• online softmax"]
     G3 --> G5["<b>05 GEMM：naive → 分块</b><br/>复用让强度过 ridge"]
-    G5 --> G6["06 Tensor Core、CUTLASS、CuTe<br/>把分块接到 mma"]
+    G5 --> G6["<b>06 Tensor Core、CUTLASS、CuTe</b><br/>把分块接到 mma"]
     G4 & G5 --> G7["<b>07 Triton</b><br/>块级编程，编译器替你做前六篇的一半"]
-    G4 & G6 --> G8["<b>08 Attention kernel</b><br/>FlashAttention、PagedAttention——前七篇的汇合点"]
+    G4 & G6 --> G8["<b>08 Attention kernel</b><br/>• FlashAttention、PagedAttention<br/>• 前七篇的汇合点"]
     G6 & G7 --> G9["<b>09 量化与融合 kernel</b><br/>decoder layer 的其余部分"]
     G8 & G9 --> G10["<b>10 剖析、测试与贡献</b><br/>把 kernel 做成产品"]
 
@@ -35,7 +35,7 @@ flowchart TB
 
 ## 一、总览：系列回答的问题与主线
 
-系列的一句话主张是：**每个 kernel 先算它理论上应该多快，再测它实际多快，再用 profiler 解释差距，再动手缩小差距**。理论下界来自 kernel 的两个数——字节数与 FLOPs——和硬件的两个数——峰值带宽与峰值算力；相除得到算术强度与 ridge point，比一下就知道是 memory-bound 还是 compute-bound，方向是减字节还是喂满 Tensor Core。硬件基线全系列一致：A100（2.0 TB/s、BF16 312 TFLOPS、FP32 19.5 TFLOPS、108 个 SM），随文标注 H100（3.35 TB/s、989 TFLOPS、132 个 SM）。
+系列的主张是：**每个 kernel 先算它理论上应该多快，再测它实际多快，再用 profiler 解释差距，再动手缩小差距**。理论下界来自 kernel 的两个数——字节数与 FLOPs——和硬件的两个数——峰值带宽与峰值算力；相除得到算术强度与 ridge point，比一下就知道是 memory-bound 还是 compute-bound，方向是减字节还是喂满 Tensor Core。硬件基线全系列一致：A100（2.0 TB/s、BF16 312 TFLOPS、FP32 19.5 TFLOPS、108 个 SM），随文标注 H100（3.35 TB/s、989 TFLOPS、132 个 SM）。
 
 | 篇 | 回答的问题 | 一句话结论 | 必记的数字 / 公式 |
 |---|---|---|---|
@@ -335,12 +335,13 @@ Table: 六个 SGEMM 版本对 HBM 的算术强度与占 FP32 峰值的比例
 [《GEMM》](/gemm-from-naive-to-tiled.html)把天平推向 ILP：寄存器分块用约 128 个寄存器换 8 倍的 LDS 减少，25% 占用率是 compute-bound GEMM 的常态；[《Tensor Core》](/tensor-cores-cutlass-and-cute.html)里 Hopper 的 `setmaxnreg` 把 producer 压到 40 个寄存器、consumer 给 232 个，是同一个取舍。[《Attention Kernel》](/attention-kernels-flashattention-and-pagedattention.html)里 decode 的 split-KV 解决另一种在飞不足——batch 小、head 少时 block 数填不满 SM。[《剖析、测试与贡献》](/kernel-profiling-testing-and-contribution.html)把这条线收成判断顺序：SOL 未满且 long scoreboard 高才是问题，先看占用率的限制因素，不论如何加 ILP。
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：kernel 优化的判断顺序：算术强度与 ridge 比较，memory-bound 只能减字节，compute-bound 上 Tensor Core，latency-bound 提在飞
 flowchart TB
-    B["字节数 B（合并 · 融合 · 不物化 · 量化）"] --> I["算术强度 I = F / B"]
+    B["<b>字节数 B</b><br/>• 合并<br/>• 融合<br/>• 不物化<br/>• 量化"] --> I["算术强度 I = F / B"]
     F["FLOPs F"] --> I
-    tile["<b>tile 尺寸与复用层次</b><br/>shared · 寄存器 · fragment · L2"] --> B
-    ridge["ridge = P_peak / BW<br/>A100 BF16 156 · FP32 10 · H100 295"] --> cmp{"I 与 ridge 比"}
+    tile["<b>tile 尺寸与复用层次</b><br/>• shared<br/>• 寄存器<br/>• fragment<br/>• L2"] --> B
+    ridge["<b>ridge = P_peak / BW</b><br/>• A100 BF16 156<br/>• FP32 10<br/>• H100 295"] --> cmp{"I 与 ridge 比"}
     I --> cmp
     cmp -- "I < ridge" --> mem["<b>memory-bound</b><br/>T = B / BW，目标 85–90% 带宽"]
     cmp -- "I > ridge" --> comp["<b>compute-bound</b><br/>T = F / P_peak，目标 Tensor pipe"]

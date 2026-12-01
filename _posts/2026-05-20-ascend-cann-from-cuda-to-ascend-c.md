@@ -21,7 +21,7 @@ date: 2026-05-20 12:00:00
 
 ## 一、总览
 
-一个 Ascend C 算子跑起来是这样一条路：host 侧把数据放进 Global Memory 并启动若干个核，每个核认领一段数据，把其中一个 tile 从核外搬进核内 buffer、在 Vector 单元上算完、再搬回核外，循环到本核那段做完。下图画的是这条路上的每一站，以及各站在哪一章展开：
+一个 Ascend C 算子跑起来是这样一条路：host 侧把数据放进 Global Memory 并启动若干个核，每个核认领一段数据，把其中一个 tile 从核外搬进核内 buffer、在 Vector 单元上算完、再搬回核外，循环到本核那段做完。路上的每一站与它所在的章节：
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 340}}}%%
@@ -39,7 +39,7 @@ flowchart TB
     DB -. "决定每个队列有几块 buffer、每块多大" .-> UB
     CU["<b>Cube 路径：GEMM 要多走两级（第八章）</b><br/>• GM 到 L1、再到 L0A/L0B，结果落在 L0C，经 FixPipe 搬出<br/>• Matmul 高阶 API 把这套流水收进一次 IterateAll"]
     GM -. "Add 不走这条" .-> CU
-    MS["<b>怎么验证：三种运行模式（第七章）</b><br/>• CPU 调试看逻辑、仿真看流水、真机用 msprof 测性能"]
+    MS["<b>怎么验证：三种运行模式（第七章）</b><br/>• CPU 调试看逻辑<br/>• 仿真看流水<br/>• 真机用 msprof 测性能"]
     MS -. "同一份 kernel 源码" .-> V
 ```
 
@@ -52,7 +52,7 @@ flowchart TB
 - **Cube 路径**：GEMM 多两级存储和一套分形布局要求，所以官方给的是 `Matmul` 高阶 API 而不是让你手写流水（[第八章](#八从-add-到-matmulcube-与高阶-api)）。
 - **三种运行模式**：同一份 kernel 源码可以在宿主机 CPU 上单步、在仿真器上看流水、在真机上测性能，这是 CUDA 侧没有对应物的开发体验（[第七章](#七host-侧与三种运行模式)）。
 
-图里这些对象容易混的地方是「谁分配、在哪一级存储、活多久、谁看得见」。下表按本篇的 Add 列出（三个队列各 2 块、每块 128 个 half）：
+图里这些对象容易混的地方是「谁分配、在哪一级存储、活多久、谁看得见」——本篇的 Add 里三个队列各 2 块、每块 128 个 half：
 
 | 对象 | 谁分配、何时产生 | 在哪一级存储 | 活多久 | 谁看得见 |
 |---|---|---|---|---|
@@ -70,7 +70,7 @@ Table: 本篇几个对象的分配者、所在存储、寿命与可见范围
 
 ### 1. 答案先说在前面
 
-一句话：**普通 CUDA elementwise 用线程直接发全局 load/store；Ascend C 的 Vector Add 用显式搬运把 GM 数据送入核内，再做向量运算**。
+**普通 CUDA elementwise 用线程直接发全局 load/store；Ascend C 的 Vector Add 用显式搬运把 GM 数据送入核内，再做向量运算**。
 
 本篇使用的 Vector 张量计算接口操作核内 buffer，核外的 Global Memory 必须由搬运单元显式搬进来。于是 CUDA 里一个线程"直接读一个全局地址再加一下"的写法在 Ascend C 里不存在，取而代之的是 `CopyIn → Compute → CopyOut` 三段，和一套管理核内 buffer 与段间同步的队列。这是最大的结构性差异；其余概念（多核切分、分块、双缓冲、host 侧 launch）在 CUDA 里都有对应物，只是名字和显式程度不同。
 
@@ -307,7 +307,7 @@ AscendC::GlobalTensor<half> zGm;
 1. **空间管理**：`AllocTensor` / `FreeTensor` 是一对，像一个固定块大小的小型分配器；
 2. **执行序约束**：`EnQue` / `DeQue` 是一对，表达"生产者发出的搬运必须在消费者使用前完成"。
 
-这两对不是风格上的对称，而是对应两类不同的数据依赖。官方[编程范式文档](https://www.hiascend.com/doc_center/source/zh/canncommercial/800/developmentguide/opdevg/Ascendcopdevg/atlas_ascendc_10_0016.html)把它们展开成了硬件同步指令：`EnQue` 发一个 set 信号、`DeQue` 发一个 wait 并等它，解决的是对内存的**写后读**（搬运还没写完，计算就来读）；`AllocTensor` 发 wait 等这块内存被读完、`FreeTensor` 发 set 通知可以重复写，解决的是**读后写**（上一轮的消费者还在读，下一轮的搬运就来覆盖）。跟着一块 buffer 走一圈，四个调用各自卡在哪里就清楚了：
+这两对不是风格上的对称，而是对应两类不同的数据依赖。官方[编程范式文档](https://www.hiascend.com/doc_center/source/zh/canncommercial/800/developmentguide/opdevg/Ascendcopdevg/atlas_ascendc_10_0016.html)把它们展开成了硬件同步指令：`EnQue` 发一个 set 信号、`DeQue` 发一个 wait 并等它，解决的是对内存的**写后读**（搬运还没写完，计算就来读）；`AllocTensor` 发 wait 等这块内存被读完、`FreeTensor` 发 set 通知可以重复写，解决的是**读后写**（上一轮的消费者还在读，下一轮的搬运就来覆盖）。跟着一块 buffer 走一圈，四个调用各自卡在哪里：
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 300}}}%%
@@ -354,7 +354,7 @@ Table: CUDA 与 Ascend C 的并行维度对照
 
 ### 3. 双缓冲：为什么它能重叠，以及它不保证什么
 
-`BUFFER_NUM = 2` 是这个样例里唯一的"性能"开关。机制是这样的：队列深度为 2 时，`CopyIn(i+1)` 的 `AllocTensor` 可以拿到另一块空间——因为 `Compute(i)` 用的那块还没还、但空间不只一块——于是第 `i+1` 轮的搬运可以在第 `i` 轮的计算还在进行时就发出。搬运由 MTE 单元执行、计算由 Vector 单元执行，两者是不同的硬件单元，因此**可能**在时间上重叠：
+`BUFFER_NUM = 2` 是这个样例里唯一的"性能"开关：队列深度为 2 时，`CopyIn(i+1)` 的 `AllocTensor` 可以拿到另一块空间——因为 `Compute(i)` 用的那块还没还、但空间不只一块——于是第 `i+1` 轮的搬运可以在第 `i` 轮的计算还在进行时就发出。搬运由 MTE 单元执行、计算由 Vector 单元执行，两者是不同的硬件单元，因此**可能**在时间上重叠：
 
 ```mermaid
 %% 图：两个输入 buffer 的复用依赖，不代表实测时间线
@@ -366,7 +366,7 @@ flowchart LR
     B --> O["输出 buffer：搬回结果 i"]
 ```
 
-图中只画数据与复用依赖，不代表实测时间或固定串行顺序。GM→UB 与 UB→GM 也不是同一个搬运方向；即使输入只有一个 buffer，不同输出队列的搬出也未必与下一次搬入完全串行。几个必须说清的边界：
+图中只画数据与复用依赖，不代表实测时间或固定串行顺序。GM→UB 与 UB→GM 也不是同一个搬运方向；即使输入只有一个 buffer，不同输出队列的搬出也未必与下一次搬入完全串行。**边界**：
 
 - 重叠的前提是两个单元都有活干。搬运远长于计算（大尺寸流式 Add 常见的情况；这个固定小样例也可能主要受启动与 cache 影响）时，加深队列只能把计算藏进搬运，总时间仍由搬运决定——和[《访存合并与 elementwise kernel》](/memory-coalescing-and-elementwise-kernels.html)"到了带宽墙只能减字节"是同一条道理；
 - 深度加倍要么占用更多核内空间，要么（像这个样例）把单块变小；单块变小本身可能降低搬运效率；
@@ -380,7 +380,7 @@ flowchart LR
 - **核内不整除**：最后一个 tile 不足 `TILE_LENGTH`，分别记录有效长度与合法搬运长度，不能只把 `DataCopy` 的 count 改成余数；
 - **对齐**：搬运指令对起止地址与长度有对齐要求，把一个非整数倍长度直接当最后一块搬，可能既不合法也不高效；若按对齐粒度补齐，必须在 host 分配/初始化真实 padding，不能把 count 向上取整后越过原张量读写；也可以按型号选择支持非对齐搬运的 API，或单独实现尾块路径。该版本样例的 256 B 搬运长度与偏移均为 32 B 的整数倍。
 
-把样例的 `8 * 2048` 换成 10,000 个 half，用这个样例的参数（8 核、tile 128）手算一遍，就知道尾块问题具体长什么样：
+把样例的 `8 * 2048` 换成 10,000 个 half，用这个样例的参数（8 核、tile 128）手算一遍：
 
 | 量 | 值 | 怎么来的 |
 |---|---:|---|
@@ -458,7 +458,7 @@ mm.IterateAll(gmC);
 mm.End();
 ```
 
-对照[《Tensor Core、CUTLASS 与 CuTe》的「读一个 CUTLASS 3.x GEMM 实例」一节](/tensor-cores-cutlass-and-cute.html#5-读一个-cutlass-3x-gemm-实例)读这段很有意思：模板参数里 `TPosition::GM` + `CubeFormat::ND` + dtype 描述三个矩阵"在哪、什么布局、什么类型"，和 CUTLASS 3.x 的 GEMM 模板参数（layout、element type、arch tag）是同一类信息；`tiling` 里的 `singleCoreM/N`、`baseM/baseN` 描述每核任务与基本分块，可与 CUTLASS 的分层 tile 思路类比，但不能把 `baseM/baseN` 机械等同于 WarpShape。`IterateAll` 把"按 K 维迭代、累加在 L0C、结果经 FixPipe 写出"这套循环收进了一次调用——换 CUDA 的话，相当于直接用 CUTLASS 的 collective API 而不是自己写 `mma.sync` 的主循环。
+对照[《Tensor Core、CUTLASS 与 CuTe》的「读一个 CUTLASS 3.x GEMM 实例」一节](/tensor-cores-cutlass-and-cute.html#5-读一个-cutlass-3x-gemm-实例)读这段：模板参数里 `TPosition::GM` + `CubeFormat::ND` + dtype 描述三个矩阵"在哪、什么布局、什么类型"，和 CUTLASS 3.x 的 GEMM 模板参数（layout、element type、arch tag）是同一类信息；`tiling` 里的 `singleCoreM/N`、`baseM/baseN` 描述每核任务与基本分块，可与 CUTLASS 的分层 tile 思路类比，但不能把 `baseM/baseN` 机械等同于 WarpShape。`IterateAll` 把"按 K 维迭代、累加在 L0C、结果经 FixPipe 写出"这套循环收进了一次调用——换 CUDA 的话，相当于直接用 CUTLASS 的 collective API 而不是自己写 `mma.sync` 的主循环。
 
 host 侧的 tiling 则给出了"按 shape 算配置"的具体形态：
 
@@ -481,7 +481,7 @@ tilingApi.GetTiling(tilingData);
 
 ## 九、概念映射总表与迁移清单
 
-把前面几章压成一张表，这是本篇最该记住的东西：
+把前面几章压成一张表：
 
 | CUDA 概念 | 昇腾侧 | 迁移性质 |
 |---|---|---|

@@ -25,7 +25,7 @@ updated: 2026-11-18
 
 ## 一、总览
 
-一个 kernel 从「为什么慢」到「别人敢用」，要过两段路：上半段是读报告，几个量一层决定一层，最后落到 Roofline 上的分类；下半段是做产品，源码变成 fatbin、注册成算子、接进框架，每一步都有测试和 benchmark 守着。下图画的是这两段，以及每个环节在哪一章展开：
+一个 kernel 从「为什么慢」到「别人敢用」，要过两段路：上半段是读报告，几个量一层决定一层，最后落到 Roofline 上的分类；下半段是做产品，源码变成 fatbin、注册成算子、接进框架，每一步都有测试和 benchmark 守着。两段路上的每个环节与它所在的章节：
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 330}}}%%
@@ -33,8 +33,8 @@ updated: 2026-11-18
 flowchart TB
     subgraph R["读报告：哪个量决定哪个量"]
         direction TB
-        cfg["<b>launch 配置与资源</b><br/>每 block 线程数、每线程寄存器、每 block shared、grid 大小（第四章）"]
-        occ["<b>occupancy</b><br/>theoretical：寄存器 / shared / warp 几个上限取最小<br/>achieved：再被 waves 与 tail 拉低（第四章）"]
+        cfg["<b>launch 配置与资源（第四章）</b><br/>• 每 block 线程数<br/>• 每线程寄存器<br/>• 每 block shared<br/>• grid 大小"]
+        occ["<b>occupancy（第四章）</b><br/>• theoretical：寄存器 / shared / warp 几个上限取最小<br/>• achieved：再被 waves 与 tail 拉低"]
         fly["<b>在飞字节</b><br/>驻留 warp × 每 warp 独立请求数 × 每请求字节数（第五章）"]
         sol["<b>SOL Memory / Compute</b><br/>实测吞吐 ÷ 峰值，即 Roofline 上的位置（第四章）"]
         stall["<b>Warp State</b><br/>long scoreboard 等 stall 的占比（第四章）"]
@@ -51,7 +51,7 @@ flowchart TB
         direction TB
         cu["<b>my_ops.cu</b><br/>kernel + host 包装（第九章）"]
         fat["<b>fatbin（嵌在 .so 里）</b><br/>每个 -gencode 目标一份 SASS，外加 PTX（第八章）"]
-        reg["<b>算子注册</b><br/>TORCH_LIBRARY schema + CUDA 实现 + register_fake（第九章）"]
+        reg["<b>算子注册（第九章）</b><br/>• TORCH_LIBRARY schema<br/>• CUDA 实现<br/>• register_fake"]
         op["<b>torch.ops.my_ops.rms_norm</b><br/>eager 与 torch.compile 都经 Dispatcher 调到它（第九章）"]
         vllm["<b>接入 vLLM</b><br/>torch_bindings.cpp → _custom_ops.py → 层里的选择分支（第十章）"]
         gate["<b>守门</b><br/>• pytest + opcheck（第六章）<br/>• benchmark 与回归阈值（第七章）<br/>• PR 与 CI 硬件矩阵（第十一章）"]
@@ -75,7 +75,7 @@ flowchart TB
 - **接入 vLLM**：注册进 `torch.ops._C` 之后，还要在 Python 侧的层或量化方法里写「什么时候选它」（[第十章](#十接入-vllm)）。
 - **守门**：正确性测试（[第六章](#六正确性测试)）、benchmark（[第七章](#七benchmark-方法)）、PR 与 CI（[第十一章](#十一一个-kernel-pr-的完整流程)）。
 
-图下半段的几样产物容易搞混：哪些在编译期就定了、哪些是进程启动时才注册的、哪些只是磁盘上的报告。下表按产生的先后列出：
+图下半段的几样产物容易搞混：哪些在编译期就定了、哪些是进程启动时才注册的、哪些只是磁盘上的报告。下表按产生的先后排列：
 
 | 对象 | 何时产生 | 存在哪里 | 活多久 | 谁读它 |
 |---|---|---|---|---|
@@ -150,7 +150,10 @@ $$
 
 Table: Llama-3-8B 一层 decoder 在 M = 8192 prefill 下每个 kernel 的字节数、FLOPs 与 A100 理论时间
 
-GEMM 的理论时间按 312 TFLOPS 算，memory-bound kernel 按 2.0 TB/s 算，attention 的 FLOPs 已经乘了因果掩码的 1/2。这张表有两个用途：一是给后面每一个 profiler 数字一个参照——fused add+RMSNorm（理论 134 µs）实测 180 µs 就是 74% 的带宽利用率，可以接受；实测 400 µs 就一定有问题；二是给出 profiler 应该先看谁：如果 GEMM 与 attention 各自达到峰值的 70% 以上，整层的时间就由它们主导，memory-bound kernel 加起来不到 1 ms，融合它们的收益上限就是这 1 ms 的一部分。
+GEMM 的理论时间按 312 TFLOPS 算，memory-bound kernel 按 2.0 TB/s 算，attention 的 FLOPs 已经乘了因果掩码的 1/2。这张表有两个用途：
+
+1. 给后面每一个 profiler 数字一个参照：fused add+RMSNorm（理论 134 µs）实测 180 µs 就是 74% 的带宽利用率，可以接受；实测 400 µs 就一定有问题。
+2. 给出 profiler 应该先看谁：如果 GEMM 与 attention 各自达到峰值的 70% 以上，整层的时间就由它们主导，memory-bound kernel 加起来不到 1 ms，融合它们的收益上限就是这 1 ms 的一部分。
 
 decode 阶段（$$M = 1$$ 或几十）这张表会完全翻转：所有 GEMM 的算术强度都变成 $$M$$ 量级，全部 memory-bound，时间由读权重决定，整层理论时间约为权重字节 / 带宽。那时 profiler 要回答的问题变成"GEMV 类 kernel 的带宽利用率是多少"以及"kernel 之间的空隙有多大"。同一个 layer、两种形状、两套完全不同的瓶颈，这是 Nsight Systems 与 Nsight Compute 分工的起点。
 
@@ -163,15 +166,16 @@ decode 阶段（$$M = 1$$ 或几十）这张表会完全翻转：所有 GEMM 的
 **Nsight Compute（ncu）** 只看单个 kernel 的内部：它把这个 kernel 重放（replay）几十次，每次采集一组硬件计数器，最后拼成一份报告。开销极大（一个 kernel 可能被重放 40 次以上），所以必须用过滤器只选一两个 kernel。它回答的是"这个 kernel 为什么慢"。
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：profiling 的分工与顺序：先算理论下界，torch.profiler 找算子，nsys 看时间线，最后才用 ncu 看 kernel 内部
 flowchart TB
     theory["<b>① 先算理论下界</b><br/>每个 kernel 的 bytes / BW、FLOPs / P_peak"]
     tp["<b>② torch.profiler</b><br/>哪个算子慢？（Python 栈 ↔ kernel）"]
-    nsys["<b>③ Nsight Systems（nsys）</b><br/>时间线：kernel 之间有空隙吗？CPU 拖后腿吗？<br/>开销 ~几 %，可跑整个前向"]
+    nsys["<b>③ Nsight Systems（nsys）</b><br/>• 时间线：kernel 之间有空隙吗？CPU 拖后腿吗？<br/>• 开销 ~几 %，可跑整个前向"]
     gap{"时间在 kernel 之间<br/>还是 kernel 内部？"}
-    between["<b>修 launch / 同步 / 分配器</b><br/>CUDA graph、去 .item()、算子融合<br/>（ncu 帮不上）"]
-    which["按 实测 / 理论下界 的比值排序<br/>比值最大的 kernel 是下一步对象"]
-    ncu["<b>④ Nsight Compute（ncu）</b><br/>重放 40+ 次采硬件计数器<br/>只对 1–2 个 kernel 用 -k / -c 过滤"]
+    between["<b>修 launch / 同步 / 分配器</b><br/>• CUDA graph<br/>• 去 .item()<br/>• 算子融合<br/>• ncu 帮不上"]
+    which["<b>挑下一个 kernel</b><br/>• 按 实测 / 理论下界 的比值排序<br/>• 比值最大的 kernel 是下一步对象"]
+    ncu["<b>④ Nsight Compute（ncu）</b><br/>• 重放 40+ 次采硬件计数器<br/>• 只对 1–2 个 kernel 用 -k / -c 过滤"]
     fix["⑤ 第五章的决策树 → 改 kernel → 回到 ①"]
 
     theory --> tp --> nsys --> gap
@@ -235,7 +239,7 @@ nsys stats --report cuda_gpu_kern_sum layer.nsys-rep
 nsys stats --report nvtx_kern_sum layer.nsys-rep
 ```
 
-`cuda_gpu_kern_sum` 输出一张按总时间排序的表，每行是一个 kernel 名（模板参数很长，用 `--format csv` 再处理更方便）。读法有三条：
+`cuda_gpu_kern_sum` 输出一张按总时间排序的表，每行是一个 kernel 名（模板参数很长，用 `--format csv` 再处理更方便）。**读法**：
 
 - **前几行加起来占多少**。如果 GEMM 与 attention 加起来超过 85%，融合小 kernel 的收益上限就在剩下的 15% 里，先优化 GEMM 与 attention。
 - **每个 kernel 的均值与理论下界的比值**。用[「decoder layer 各 kernel 的理论下界」一节](#2-decoder-layer-各-kernel-的理论下界)的表逐个除，比值最大（离 Roofline 最远）的就是下一步 ncu 的对象。
@@ -279,7 +283,7 @@ ncu --nvtx --nvtx-include "attn_norm/" -c 1 -o rms python run_layer.py
 ncu-ui rms_full.ncu-rep
 ```
 
-几个细节：
+**说明**：
 
 1. `--set full` 包含所有 section，一个 kernel 会被重放 40 次左右，用 `-c` 限制数量。
 2. `-k regex:` 匹配的是 demangled 之后的函数名。
@@ -300,7 +304,7 @@ ncu-ui rms_full.ncu-rep
 
 ### 3. Memory Workload Analysis：访存模式对不对
 
-这一节回答的是[《访存合并与 elementwise kernel》](/memory-coalescing-and-elementwise-kernels.html)和[《共享内存与 reduction》](/shared-memory-reduction-and-softmax.html)的问题——合并、向量化、bank conflict——在真实硬件上的答案。要看的指标：
+这一节回答的是[《访存合并与 elementwise kernel》](/memory-coalescing-and-elementwise-kernels.html)和[《共享内存与 reduction》](/shared-memory-reduction-and-softmax.html)的问题——合并、向量化、bank conflict——在真实硬件上的答案。
 
 **DRAM 吞吐（Memory Throughput，GB/s）**：直接与标称带宽比。同时看 DRAM 读写的总字节数，与理论最小字节数比：RMSNorm 一行 4096 BF16 读 8 KiB 写 8 KiB，8192 行是 128 MiB，如果 ncu 报出 DRAM 读了 200 MiB，说明有重复读——比如两遍 kernel 先算方差再归一化、而两遍之间行数据被从 L2 逐出。
 
@@ -329,7 +333,7 @@ Table: 每线程加载宽度与理想 Sectors/Req
 - ncu 统计的是：每发一条指令，warp 平均 stall 了多少周期，按原因分类（上图全是 long scoreboard）。
 - 解法只有两个：更多 warp（occupancy ↑，让 · 更多），或每个 warp 发出更多独立请求再等（ILP ↑，让 S 更短）。
 
-这一节是 latency-bound kernel 的核心。每个 SM 有 4 个 warp 调度器，每个周期各挑一个"就绪"的 warp 发一条指令。一个 warp 不就绪时处于某种 **stall** 状态；ncu 统计每个 warp 平均每发一条指令要 stall 多少周期，并按原因分解。原因的读法：
+这一节是 latency-bound kernel 的核心。每个 SM 有 4 个 warp 调度器，每个周期各挑一个"就绪"的 warp 发一条指令。一个 warp 不就绪时处于某种 **stall** 状态；ncu 统计每个 warp 平均每发一条指令要 stall 多少周期，并按原因分解。
 
 | stall 原因 | 含义 | 通常对应的问题 |
 |---|---|---|
@@ -436,34 +440,34 @@ Table: 做对了与有问题两个版本的 SOL 与 occupancy 对照
 %% 图：ncu 的决策树：先用 SOL 把 kernel 分成 memory / compute / latency-bound 三类，再按类看 Tensor pipe 与 stall 原因
 flowchart TB
     sol["读 GPU Speed of Light"]
-    mem["<b>Memory > 80%</b><br/><b>memory-bound</b>"]
-    comp["<b>Compute > 80%</b><br/><b>compute-bound</b>"]
-    lat["两者都 < 40–50%<br/><b>latency-bound</b>"]
+    mem["<b>memory-bound</b><br/>Memory > 80%"]
+    comp["<b>compute-bound</b><br/>Compute > 80%"]
+    lat["<b>latency-bound</b><br/>两者都 < 40–50%"]
     sol --> mem
     sol --> comp
     sol --> lat
 
-    memfix["<b>已到带宽极限，只能减字节：</b><br/>· 融合相邻 kernel<br/>· 重算代替存储<br/>· 低精度存储 / 传输<br/>· 减少重复读（tile 复用）"]
+    memfix["<b>已到带宽极限，只能减字节</b><br/>• 融合相邻 kernel<br/>• 重算代替存储<br/>• 低精度存储 / 传输<br/>• 减少重复读（tile 复用）"]
     mem --> memfix
 
     tensor{"Compute Workload：<br/>Tensor pipe 利用率？"}
     comp --> tensor
     thi["<b>高 → 已到算力极限</b><br/>换算法或换精度"]
-    tlo["<b>低 → Tensor Core 没用上，或</b><br/>fragment 转换 / softmax / 地址计算太多：<br/>· 换 mma / wgmma 形状<br/>· ldmatrix / TMA<br/>· 交错 softmax 与 GEMM<br/>· 减少类型转换"]
+    tlo["<b>低 → Tensor Core 没用上，或</b><br/>fragment 转换 / softmax / 地址计算太多：<br/>• 换 mma / wgmma 形状<br/>• ldmatrix / TMA<br/>• 交错 softmax 与 GEMM<br/>• 减少类型转换"]
     tensor -- "高" --> thi
     tensor -- "低" --> tlo
 
     occ{"Occupancy 够吗？"}
     lat --> occ
-    occlo["<b>occupancy 低 → 看限制因素：</b><br/>· 寄存器 → 减每线程工作量、__launch_bounds__、<br/>　-maxrregcount（盯住 spill）<br/>· shared → 减 tile、swizzle 代替 padding<br/>· grid 太小（waves < 1）→ split-K、更小 tile<br/>· tail（waves 非整数）→ 调 tile 让 wave 满"]
+    occlo["<b>occupancy 低 → 看限制因素</b><br/>• 寄存器 → 减每线程工作量、__launch_bounds__、<br/>　-maxrregcount（盯住 spill）<br/>• shared → 减 tile、swizzle 代替 padding<br/>• grid 太小（waves < 1）→ split-K、更小 tile<br/>• tail（waves 非整数）→ 调 tile 让 wave 满"]
     stall{"occupancy 够 →<br/>看主导 stall"}
     occ -- "低" --> occlo
     occ -- "够" --> stall
 
-    s1["<b>long scoreboard</b><br/>访存延迟未隐藏：<br/>ILP（多个独立加载在飞）、<br/>向量化、cp.async 流水"]
-    s2["<b>MIO / short scoreboard</b><br/>shared 访问过多或 bank conflict：<br/>寄存器分块、swizzle、ldmatrix"]
-    s3["<b>barrier</b><br/>同步太多：双缓冲减同步、<br/>warp 级独立工作、减小 block"]
-    s4["LG throttle → 访存指令太碎：向量化<br/>math pipe throttle → 其实 compute-bound<br/>no instruction → 展开过度，减代码体积"]
+    s1["<b>long scoreboard</b><br/>访存延迟未隐藏：<br/>• ILP（多个独立加载在飞）<br/>• 向量化<br/>• cp.async 流水"]
+    s2["<b>MIO / short scoreboard</b><br/>shared 访问过多或 bank conflict：<br/>• 寄存器分块<br/>• swizzle<br/>• ldmatrix"]
+    s3["<b>barrier</b><br/>同步太多：<br/>• 双缓冲减同步<br/>• warp 级独立工作<br/>• 减小 block"]
+    s4["<b>其他主导 stall</b><br/>• LG throttle → 访存指令太碎：向量化<br/>• math pipe throttle → 其实 compute-bound<br/>• no instruction → 展开过度，减代码体积"]
     stall --> s1
     stall --> s2
     stall --> s3
@@ -527,7 +531,7 @@ Table: 按 dtype 定的 tolerance
 
 `torch.testing.assert_close` 的 BF16 默认值就是 rtol=1.6e-2、atol=1e-5。归约类 kernel（norm、softmax、attention）通常要把 atol 调大到 1e-2 左右——归一化后的输出量级在 1 附近，1e-5 的 atol 在 rtol 面前几乎不起作用，但对接近 0 的输出元素（相对误差无意义）需要绝对容差兜底。vLLM 的 `test_layernorm.py` 对 RMSNorm 用 `atol=1e-2, rtol=1e-2` 并注释了原因："LayerNorm operators typically have larger numerical errors than other operators because they involve reductions"。量化 kernel 的对照对象是"量化过程本身的参考实现"：把权重按同样的 scale 反量化成 FP32 再做 GEMM，与 kernel 输出比；不要与原始 FP32 权重的结果比，那个差异是量化误差而不是 kernel 错误。
 
-tolerance 调大之前要问一句：是 kernel 累加顺序不同带来的合理误差，还是有 bug？一个经验判断：合理误差在所有元素上是随机分布的、量级与 ulp 相当；bug 通常集中在某些行（边界行）、某些列（最后一个不完整的 tile）或者是系统性的（全部偏小一个因子）。`(y - ref).abs().max()` 的位置比大小更有信息量。
+tolerance 调大之前要问一句：是 kernel 累加顺序不同带来的合理误差，还是有 bug？合理误差在所有元素上是随机分布的、量级与 ulp 相当；bug 通常集中在某些行（边界行）、某些列（最后一个不完整的 tile）或者是系统性的（全部偏小一个因子）。`(y - ref).abs().max()` 的位置比大小更有信息量。
 
 ### 2. 边界 shape、非连续输入与其他维度
 
@@ -594,7 +598,12 @@ def test_rms_norm(default_vllm_config, num_tokens, hidden_size, add_residual,
         )
 ```
 
-值得学的几点：宽度列表刻意混入 769 与 5125 这种非对齐值；`strided_input` 用切片制造非连续输入并断言它确实非连续；`forward_native` 是 PyTorch 组合算子的参考实现；最后一行的 `opcheck` 是 `tests/kernels/utils.py` 里对 `torch.library.opcheck` 的一层薄封装——把 `torch.allclose` patch 成支持 FP8 的版本，默认跑 `test_schema`、`test_autograd_registration`、`test_faketensor`、`test_aot_dispatch_dynamic` 四项。[第九章](#3-python-侧编译加载fake-kernelopcheck)会解释这四项检查的是什么。
+这份测试里有四处值得照抄：
+
+- 宽度列表刻意混入 769 与 5125 这种非对齐值；
+- `strided_input` 用切片制造非连续输入并断言它确实非连续；
+- `forward_native` 是 PyTorch 组合算子的参考实现；
+- 最后一行的 `opcheck` 是 `tests/kernels/utils.py` 里对 `torch.library.opcheck` 的一层薄封装——把 `torch.allclose` patch 成支持 FP8 的版本，默认跑 `test_schema`、`test_autograd_registration`、`test_faketensor`、`test_aot_dispatch_dynamic` 四项。[第九章](#3-python-侧编译加载fake-kernelopcheck)会解释这四项检查的是什么。
 
 ### 4. 完整的 pytest 测试文件
 
@@ -725,12 +734,13 @@ benchmark 的目标是给出一个**可复现、可比较**的数字。四个来
 一次计时迭代里，哪些动作在两个 event 之间、哪些在外面，决定了数字测的是什么：
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：一次 benchmark 里哪些动作被计时：warmup 与 L2 flush 都在 start event 之外，只有被测 kernel 落在两个 event 之间
 flowchart TB
-    warm["<b>warmup</b><br/>JIT 编译、cuBLAS 句柄、分配器冷启动<br/>跑完不计时"]
+    warm["<b>warmup（跑完不计时）</b><br/>• JIT 编译<br/>• cuBLAS 句柄<br/>• 分配器冷启动"]
     subgraph iter["每次计时迭代，重复 N 次"]
         direction TB
-        flush["<b>L2 flush</b><br/>写一块大于 L2 的缓冲区<br/>排在 start event 之前，不计时"]
+        flush["<b>L2 flush</b><br/>• 写一块大于 L2 的缓冲区<br/>• 排在 start event 之前，不计时"]
         start["start event"]
         kern["<b>被测 kernel</b>"]
         stop["end event"]
@@ -868,7 +878,7 @@ if __name__ == "__main__":
 
 用法：`python bench_rmsnorm.py --save baseline.json` 记录当前版本；改 kernel 之后 `python bench_rmsnorm.py --compare baseline.json`，任何 shape 变慢超过 3% 就以非零退出码结束，可以直接接进 CI。表格里 `BW%` 这一列对 8192×4096 应该落在 75–90%；对 1×4096（decode 单行，只有 16 KiB 数据、一个 block）会只有百分之几——那不是 kernel 的问题，是 launch 开销（约 3–5 µs）主导了 16 KiB 数据 8 ns 的理论时间，正是 decode 需要 CUDA graph 与算子融合的原因。
 
-顺带一句 `torch.utils.benchmark.Timer` 的用法，作为 `do_bench` 之外的选择：
+`torch.utils.benchmark.Timer` 是 `do_bench` 之外的另一个选择：
 
 ```python title="torch.utils.benchmark.Timer 的用法"
 from torch.utils.benchmark import Timer
@@ -929,7 +939,7 @@ at::Tensor my_gemm(const at::Tensor& a, const at::Tensor& b) {
 ```mermaid
 %% 图：编译期与运行期的两级选择：nvcc 按 -gencode 编多份 SASS 进 fatbin，驱动挑 SASS，host 函数按 compute capability 挑入口
 flowchart TB
-    src["<b>my_gemm.cu</b><br/>device 代码用 __CUDA_ARCH__ 在编译期分支<br/>host 代码看不到这个宏"]
+    src["<b>my_gemm.cu</b><br/>• device 代码用 __CUDA_ARCH__ 在编译期分支<br/>• host 代码看不到这个宏"]
     nvcc["<b>nvcc -gencode ×3</b><br/>device 阶段每个目标编一遍"]
     subgraph fatbin["一个 fatbin（嵌在 .so 里）"]
         s80["<b>SASS sm_80</b><br/>cp.async + mma.sync 分支"]
@@ -941,7 +951,7 @@ flowchart TB
     nvcc --> s90
     nvcc --> ptx
 
-    host["<b>运行期 host: my_gemm()</b><br/>cc = major × 10 + minor（运行时查询）<br/>cc ≥ 90 → my_gemm_sm90 · cc ≥ 80 → my_gemm_sm80 · 否则 TORCH_CHECK 报错"]
+    host["<b>运行期 host: my_gemm()</b><br/>• cc = major × 10 + minor（运行时查询）<br/>• cc ≥ 90 → my_gemm_sm90<br/>• cc ≥ 80 → my_gemm_sm80<br/>• 否则 TORCH_CHECK 报错"]
     a100["<b>A100（cc 8.0）</b><br/>驱动加载 sm_80 SASS"]
     h100["<b>H100（cc 9.0）</b><br/>驱动加载 sm_90 SASS"]
     newer["<b>更新架构（无匹配 SASS）</b><br/>驱动 JIT compute_90 PTX：首次启动慢，且用不上新特性"]
@@ -978,16 +988,17 @@ flowchart TB
 把 kernel 注册成 **算子（operator）** 就是给 PyTorch 一份"它做了什么"的声明：一个 schema 字符串描述输入输出与可变性，一个 fake kernel 描述输出的 shape/dtype/device 如何由输入决定。有了这两样，编译器就能把它当成一个不透明但形状已知的节点放进图里。
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 300}}}%%
 %% 图：为什么要注册成算子：schema、CUDA 实现与 fake kernel 各就各位，eager 与 torch.compile 走不同路径都不 graph break
 flowchart TB
     py["Python: torch.ops.my_ops.rms_norm(x, w, eps)"]
     disp["<b>Dispatcher</b><br/>按输入 tensor 的 device / 是否 Fake 选实现"]
-    schema["<b>TORCH_LIBRARY(my_ops)</b><br/>schema: rms_norm(Tensor x, Tensor w, float eps) -> Tensor<br/>声明输入输出与可变性"]
-    cuda["TORCH_LIBRARY_IMPL(my_ops, CUDA)<br/>真正 launch kernel"]
-    fake["<b>register_fake / Meta</b><br/>只算输出 shape · dtype · device，不碰数据"]
+    schema["<b>TORCH_LIBRARY(my_ops)</b><br/>• schema: rms_norm(Tensor x, Tensor w, float eps) -> Tensor<br/>• 声明输入输出与可变性"]
+    cuda["<b>TORCH_LIBRARY_IMPL(my_ops, CUDA)</b><br/>真正 launch kernel"]
+    fake["<b>register_fake / Meta</b><br/>• 只算输出 shape、dtype、device<br/>• 不碰数据"]
     eager["<b>eager 执行</b><br/>真实 CUDA tensor"]
-    compile["<b>torch.compile / torch.export</b><br/>Dynamo 用 fake kernel 追踪形状，<br/>算子成为图中一个不透明节点（不 graph break）"]
-    check["<b>torch.library.opcheck</b><br/>校验 schema、fake 与真实实现一致、<br/>autograd / 别名声明"]
+    compile["<b>torch.compile / torch.export</b><br/>• Dynamo 用 fake kernel 追踪形状<br/>• 算子成为图中一个不透明节点（不 graph break）"]
+    check["<b>torch.library.opcheck</b><br/>• 校验 schema<br/>• fake 与真实实现一致<br/>• autograd / 别名声明"]
 
     py --> disp
     schema -. "注册" .-> disp
@@ -1286,11 +1297,11 @@ kernel 注册进 `torch.ops._C` 只是让它可调用；决定"什么时候调�
 flowchart TB
     cu["<b>csrc/xxx.cu</b><br/>kernel 与 host 函数"]
     hdr["<b>csrc/ops.h</b><br/>host 函数声明"]
-    bind["<b>csrc/torch_bindings.cpp</b><br/>ops.def 写 schema<br/>ops.impl(name, torch::kCUDA, #38;fn)"]
-    cmake["<b>CMakeLists.txt</b><br/>源文件加进 VLLM_EXT_SRC<br/>cuda_archs_loose_intersection 定架构"]
+    bind["<b>csrc/torch_bindings.cpp</b><br/>• ops.def 写 schema<br/>• ops.impl(name, torch::kCUDA, #38;fn)"]
+    cmake["<b>CMakeLists.txt</b><br/>• 源文件加进 VLLM_EXT_SRC<br/>• cuda_archs_loose_intersection 定架构"]
     so["<b>_C 扩展（.so）</b><br/>REGISTER_EXTENSION 生成 PyInit__C"]
     op["<b>torch.ops._C.xxx</b><br/>能调用了，但还没人调"]
-    wrap["<b>vllm/_custom_ops.py</b><br/>薄包装；返回新 tensor 的算子加 register_fake"]
+    wrap["<b>vllm/_custom_ops.py</b><br/>• 薄包装<br/>• 返回新 tensor 的算子加 register_fake"]
     subgraph sel["什么时候调它：Python 侧的选择逻辑"]
         direction LR
         layer["<b>层</b><br/>RMSNorm.forward_cuda"]
@@ -1308,22 +1319,23 @@ flowchart TB
 
 ## 十一、一个 kernel PR 的完整流程
 
-从想法到合入，一条 kernel PR 要过的关卡按顺序排出来是这样的（每一步的"产出物"就是下一步的输入）：
+从想法到合入，一条 kernel PR 要过的关卡是有顺序的：每一步的"产出物"就是下一步的输入。
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：一个 kernel PR 的完整流程：RFC → 实现 → 正确性测试 → benchmark → 数值行为变了则模型评测 → lint → review
 flowchart TB
     idea["动机：哪个模型 / shape / 现有 kernel 离 Roofline 差多少"]
-    rfc["<b>① 开 issue / RFC</b><br/>方案、架构与 dtype 范围、benchmark 计划<br/>→ 等 maintainer 正面回应"]
-    impl["<b>② 实现</b><br/>csrc/ kernel + ops.h + torch_bindings.cpp + CMakeLists<br/>+ _custom_ops.py + 层里的选择逻辑"]
-    test["<b>③ 正确性</b><br/>tests/kernels/：FP32 参考、按 dtype 的 tolerance<br/>边界 shape、非连续输入、opcheck"]
-    bench["<b>④ benchmark</b><br/>warmup、L2 flush、中位数<br/>多 shape × 多 GPU（≥ A100 + H100）的 before/after 表"]
+    rfc["<b>① 开 issue / RFC</b><br/>• 方案<br/>• 架构与 dtype 范围<br/>• benchmark 计划<br/>• 等 maintainer 正面回应"]
+    impl["<b>② 实现</b><br/>• csrc/ kernel<br/>• ops.h<br/>• torch_bindings.cpp<br/>• CMakeLists<br/>• _custom_ops.py<br/>• 层里的选择逻辑"]
+    test["<b>③ 正确性（tests/kernels/）</b><br/>• FP32 参考<br/>• 按 dtype 的 tolerance<br/>• 边界 shape<br/>• 非连续输入<br/>• opcheck"]
+    bench["<b>④ benchmark</b><br/>• warmup<br/>• L2 flush<br/>• 中位数<br/>• 多 shape × 多 GPU（≥ A100 + H100）的 before/after 表"]
     eval{"改变了数值行为？<br/>（量化、累加顺序）"}
     lmeval["<b>模型评测</b><br/>lm_eval GSM8K 等"]
-    lint["<b>⑤ pre-commit run --all-files</b><br/>ruff / clang-format / mypy；git commit -s（DCO）"]
-    pr["⑥ PR：Purpose / Test Plan / Test Result<br/>+ AI 辅助声明"]
-    review["⑦ review：该不该有 → 正确性边界 → 数值 →<br/>多架构 fallback → 编译时间与体积 → 复用 → benchmark 可信度"]
-    ci["<b>⑧ CI 硬件矩阵</b><br/>Buildkite kernels.yaml：按 source_file_dependencies 触发，<br/>指定 device: h100 / b200"]
+    lint["<b>⑤ pre-commit run --all-files</b><br/>• ruff / clang-format / mypy<br/>• git commit -s（DCO）"]
+    pr["<b>⑥ PR</b><br/>• Purpose<br/>• Test Plan<br/>• Test Result<br/>• AI 辅助声明"]
+    review["<b>⑦ review</b><br/>该不该有 → 正确性边界 → 数值 →<br/>多架构 fallback → 编译时间与体积 → 复用 → benchmark 可信度"]
+    ci["<b>⑧ CI 硬件矩阵</b><br/>• Buildkite kernels.yaml 按 source_file_dependencies 触发<br/>• 指定 device: h100 / b200"]
     merge["合入"]
 
     idea --> rfc --> impl --> test --> bench --> eval
