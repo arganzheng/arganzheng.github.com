@@ -28,7 +28,7 @@ updated: 2026-11-23
 | [07 layout 系统](/triton-compiler-layouts-and-linear-layout.html) | layout 是什么、怎样统一？ | layout = 硬件位置 → 张量下标的函数，在类型里<br/>`#blocked` 智能构造<br/>`#slice` / `#mma` / `#dot_op`<br/>Linear Layout = GF(2) 线性映射，基向量表<br/>转换代价由 `dst⁻¹∘src` 逐维 `quotient` 判定<br/>默认 layout 每线程 1 元素<br/>Coalesce 按 AxisInfo 定 `order` 与 `sizePerThread` | `[64, 64]` 默认 `#blocked`：lane 管列低 5 位、warp 位 2 管行 1、寄存器管行 2..32<br/>到 `#mma` 需 shared memory（warp 位 → lane 位）<br/>A tile → `[1, 8], [8, 4], [4, 1]` |
 | [08 layout 优化](/triton-compiler-layout-optimization-and-tensor-cores.html) | 二十多个 `convert_layout` 怎样变成一个？ | `RemoveLayoutConversions` 两阶段：锚点前向传播 + 冲突消解 + 后向重物化（代价模型）+ 三种 hoist<br/>`AccelerateMatmul` 选 MMA 版本、`warpsPerCTA` 偏向 M、`kWidth = 32 / 位宽`<br/>epilogue 转换被 `dot` 与 `store` 两个锚夹住 | 23 → 3 → 7 → 3 → 1<br/>`[128, 128]` → `warpsPerCTA = [2, 2]`<br/>`#mma → #dot_op` 在 `[4, 1]` 下零 shared memory、`[2, 2]` 下 8 条 `st.shared` + 15 barrier |
 | [09 流水与异步](/triton-compiler-software-pipelining-hopper-blackwell-gluon.html) | `num_stages` 变成了什么？ | `AssignLatencies`（提前 `(S−1)/(层级+1)` 个迭代）→ `ScheduleLoops`（最长 latency 路径分 stage）→ `LowerLoops`（缓冲数 = stage 差）→ `PipelineExpander`<br/>Hopper `wgmma` 异步 +1 缓冲、TMA + mbarrier<br/>Blackwell TMEM + `tcgen05`<br/>`warp_specialize` 三区<br/>Gluon 跳过全部自动 pass | `num_stages = 3`：2 缓冲、prologue 2 次 load、`async_wait {num = 2}`、15 个 iter_args<br/>Hopper 3 缓冲、`pendings = 1`、iter_args 4<br/>WS：默认区 4 warp epilogue、1 warp MMA、2 warp TMA |
-| [10 下降到 LLVM](/triton-compiler-lowering-tritongpu-to-llvm.html) | tile 级 op 怎样变成每线程指令？ | 张量 → 每线程 struct<br/>`applyLinearLayout` 把基向量 XOR 成地址算术<br/>`load` 按 `vec` 发谓词 `ld.global.vN`<br/>`reduce` 三级由规约维落在 register / lane / warp 位决定<br/>`mma.sync` 内联汇编与 `ldmatrix`<br/>`convert_layout` 三条路<br/>`AllocateSharedMemory` 着色复用<br/>`Membar` 区间相交插 barrier | rowsum：7 加 + 5 shuffle + 16 字节<br/>matmul 64 条 `mma.sync`、26 条 `ldmatrix`、24 条 `cp.async`、10 个 barrier<br/>流水线缓冲与 epilogue scratch 同为 32 KB、`ttg.shared = 32768` |
+| [10 下降到 LLVM](/triton-compiler-lowering-tritongpu-to-llvm.html) | tile 级 op 怎样变成每线程指令？ | 张量 → 每线程 struct<br/>`applyLinearLayout` 把基向量 XOR 成地址算术<br/>`load` 按 `vec` 发谓词 `ld.global.vN`<br/>`reduce` 三级由规约维落在 register / lane / warp 位决定<br/>`mma.sync` 内联汇编与 `ldmatrix`<br/>`convert_layout` 三条路<br/>`AllocateSharedMemory` 着色复用<br/>`Membar` 区间相交插 barrier | rowsum：7 加 + 5 shuffle + 16 字节<br/>matmul 64 条 `mma.sync`、26 条 `ldmatrix`、24 条 `cp.async`、10 个 barrier<br/>流水线缓冲 32 KB、epilogue scratch 16 KB 复用其中一段、`ttg.shared = 32768` |
 | [11 缓存与运行时](/triton-compiler-ptx-cubin-cache-runtime-and-amd.html) | 编译流水线怎样组织、产物去哪、AMD 有什么不同？ | `compile()` 按阶段表逐级、`metadata` 累积、缓存组原子<br/>key 五成分<br/>dump / override<br/>惰性加载、运行时生成的 C launcher、`cuLaunchKernelEx`<br/>AMD：layout pass 共用、`#amd_mfma`、自己的流水器、LLVM 直出 ISA、无第二编译器 | `triton_key` 含 `libtriton.so` 哈希<br/>34 个元数据字段<br/>block = `32 × num_warps`<br/>gfx942：wave 64、MFMA 32×32×8、144 VGPR、0 spill、`Occupancy 3` |
 | [12 TVM](/tvm-schedule-language-and-auto-tuning.html) | 另一条路怎么走？ | 算法 / 调度分离<br/>block 是算法、循环是调度<br/>原语带形式化前置条件<br/>DLight 规则 = Triton 自动决定的显式版<br/>MetaSchedule 搜带采样点的 trace<br/>设计空间是一条轴 | CPU 1089 → 52 μs<br/>Metal 700 GFLOP/s<br/>DLight `storage_align(…, 16, 8)` 代替 swizzle<br/>MetaSchedule 空间 10⁴–10⁶ vs Triton autotune 几十个 |
 | [13 工作台](/ml-compiler-developer-workbench.html) | 怎样改它、测它、定位它？ | macOS 可构建，假 `ptxas` 编到 PTX<br/>lit 277 文件 9.5 s、gtest 毫秒、pytest 需 GPU<br/>`MLIR_ENABLE_DUMP` 72 份<br/>二分八步<br/>lit 两种断言<br/>加 pass 七步<br/>读 PR 倒序 | `lit < 20`<br/>`--run-reproducer`<br/>`TRITON_INTERPRET=1` 是编译器 / kernel 的分界线 |
@@ -225,7 +225,7 @@ Table: 贯穿十三篇的概念表
 | epilogue 的转换是优化没做好 | 两端被硬件决定锚住，消不掉；Gluon 或 TMA store 是绕法 | 08 / 09 |
 | `num_stages = 3` → 3 个缓冲 | 缓冲数 = stage 差 = 2；Hopper 因 `wgmma` 异步 +1 | 09 |
 | TTGIR 里有 barrier | 一个没有；由 `Membar` 推出，`convert_layout` / `reduce` 内部的由 lowering 发 | 10 |
-| shared memory 用量 = 各缓冲之和 | 生命期不重叠的复用；matmul 32 KB 不是 64 KB | 10 |
+| shared memory 用量 = 各缓冲之和 | 生命期不重叠的复用；matmul 32 KB 不是 48 KB | 10 |
 | 改 `.cpp` 就生效 | 要重新构建且装进 import 到的那份 Triton；否则 `triton_key` 不变、旧缓存命中 | 11 / 13 |
 | TVM 调度写错会算错 | 原语拒绝不合法变换；只会慢 | 12 |
 | 改编译器必须有 GPU | lit、gtest、`triton-opt`、编到 PTX 与 AMD ISA 都不需要 | 13 |
@@ -313,7 +313,7 @@ Table: 常见误区与事实
 3. 同一个 kernel 编到 `sm_80` 与 `sm_90`，`metadata["shared"]` 从 32768 变 49152，而 `num_stages` 都是 3。用 09 与 10 解释这 16 KB 从哪来，并说 Hopper 上 epilogue 的 `convert_layout` scratch 为什么没有让它更大。
 
    <details markdown="1"><summary>答案</summary>
-   Hopper 的 `wgmma` 异步、`warp_group_dot_wait {pendings = 1}` 允许一条 MMA 在飞，它读的缓冲不能被覆盖，`loadRequiresAdditionalBuffer` 让缓冲数从 2 变 3：3 × (8 + 8) KB = 48 KB。epilogue 的 `#mma → #blocked` scratch 是 32 KB，在循环后活跃，与流水线缓冲不干涉、复用同一段地址，总量取最大值 48 KB 而不是相加。（用 TMA store 时它变成 `local_alloc` 到 `#nvmma_shared` 再 TMA 写回，同理复用。）
+   Hopper 的 `wgmma` 异步、`warp_group_dot_wait {pendings = 1}` 允许一条 MMA 在飞，它读的缓冲不能被覆盖，`loadRequiresAdditionalBuffer` 让缓冲数从 2 变 3：3 × (8 + 8) KB = 48 KB。epilogue 的 `#mma → #blocked` scratch 不超过整个 tile 的 32 KB，在循环后活跃，与流水线缓冲不干涉、复用同一段地址，总量取最大值 48 KB 而不是相加。（用 TMA store 时它变成 `local_alloc` 到 `#nvmma_shared` 再 TMA 写回，同理复用。）
    </details>
 
 4. 你要给 Triton 加一个新的 GPU 后端（假设一个新厂商，warp 大小 32，有自己的 MMA 指令与 fragment 布局）。按 03 / 04 / 07 / 10 / 11，列出必须新写与可以复用的部分。

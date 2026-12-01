@@ -296,11 +296,11 @@ Hopper 的 `ttng.warp_group_dot` 在 `DotOpToLLVM/WGMMA.cpp`：操作数是 `mem
 |---|---|
 | `cvtReordersRegisters` | 纯 SSA 重排：新 struct 的第 r 个元素 = 旧 struct 的第 σ(r) 个，零指令（`llvm.extractvalue` / `insertvalue` 被 LLVM 折掉） |
 | `cvtNeedsWarpShuffle` | `transferWithinWarp`：把 `dst⁻¹ ∘ src` 在 lane 维的部分分解成若干轮 `shfl.sync.idx`（每轮每个 lane 发一个值、收一个值）加寄存器 `select`；`getWarpLayoutConvertDecomposition` 算最少几轮 |
-| 否则 | `transferWithinBlock`：算一个中间 shared memory 布局（`chooseShemLayoutForRegToRegConversion`——**在 LL 上搜索一个让写和读都无 bank conflict 的 swizzle**）；每线程 `st.shared` 自己的元素 → barrier → 按目标 layout `ld.shared` → 若 scratch 不够大则分多轮，每轮之间再 barrier |
+| 否则 | `transferWithinBlock`：算一个中间 shared memory 布局（`chooseShemLayoutForRegToRegConversion`——**在 LL 上搜索一个让写和读都无 bank conflict 的 swizzle**）；每线程 `st.shared` 自己的元素 → barrier → 按目标 layout `ld.shared` → 源和目标都放在寄存器位上、又不在同一条访存里的下标位按轮切开（`reps`），scratch 只要一轮的大小，每轮之间再 barrier，共 `2 × reps − 1` 个 |
 
 Table: convert_layout 的三条下降路径
 
-[《layout 优化与 Tensor Core 路径》](/triton-compiler-layout-optimization-and-tensor-cores.html) §五.3 的实验里 `#mma → #blocked` 生成 8 条 `st.shared::cta.v4.b32` 与 3 个 barrier（一轮 + 前后同步），`#mma → #dot_op` 零指令，就是这三条路里的第三与第一。epilogue 那一次转换的 32 KB scratch 就是第三条路的中间缓冲。
+[《layout 优化与 Tensor Core 路径》](/triton-compiler-layout-optimization-and-tensor-cores.html) §五.3 的实验里 `#mma → #blocked` 生成 8 条 `st.shared::cta.v4.b32` 与 3 个 barrier（两轮，`2 × 2 − 1 = 3`），`#mma → #dot_op` 零指令，就是这三条路里的第三与第一。epilogue 那一次转换的 16 KB scratch 就是第三条路的中间缓冲：`[128, 128]` bf16 共 32 KB，分两轮。
 
 ## 八、AllocateSharedMemory
 
@@ -340,7 +340,7 @@ void allocate(buffers, interference) {
 
 源码注释坦白说 "We are wasting memory here"——着色之后只会把 offset 往后挪，不做精确的区间装箱。结果写成属性：`local_alloc` 与需要 scratch 的 op 得到 `allocation.offset = N`，模块得到 `ttg.shared = 总字节数`——就是 `metadata["shared"]`，运行时用它设动态 shared memory 大小。
 
-matmul 的 `ttg.shared = 32768`：流水线的两个缓冲 `2 × 128 × 32 × 2 + 2 × 32 × 128 × 2 = 32768` 字节在循环内活跃；epilogue 的 `convert_layout` scratch `128 × 128 × 2 = 32768` 字节在循环后活跃；A、B 的活跃区间相交，`calculateStarts` 给它们 0 和 16384；scratch 与两者的活跃区间都不相交，也从 0 起；没有干涉边，`allocate` 不用挪——**总量是 32 KB 而不是 64 KB**。[《layout 优化与 Tensor Core 路径》](/triton-compiler-layout-optimization-and-tensor-cores.html) §五.1 说的"复用同一段地址"就是这里。`rowsum` 的 16 字节是跨 warp 规约的 4 个 f32 部分结果。
+matmul 的 `ttg.shared = 32768`：流水线的两个缓冲 `2 × 128 × 32 × 2 + 2 × 32 × 128 × 2 = 32768` 字节在循环内活跃；epilogue 的 `convert_layout` scratch `128 × 128 × 2 / 2 = 16384` 字节（两轮，每轮一半）在循环后活跃；A、B 的活跃区间相交，`calculateStarts` 给它们 0 和 16384；scratch 与两者的活跃区间都不相交，也从 0 起；没有干涉边，`allocate` 不用挪——**总量是 32 KB 而不是 48 KB**。[《layout 优化与 Tensor Core 路径》](/triton-compiler-layout-optimization-and-tensor-cores.html) §五.1 说的"复用同一段地址"就是这里。`rowsum` 的 16 字节是跨 warp 规约的 4 个 f32 部分结果。
 
 ### 3. 谁在读这些偏移
 
@@ -409,7 +409,7 @@ Table: matmul 里 10 个 barrier 的来源
 4. `reduce` 三级：`register` 位 → 线程内加法，`lane` 位 → 每位一次 `shfl.sync.bfly`，`warp` 位 → shared memory 交换 + barrier；规模全由规约维落在 LL 的哪些位决定。rowsum：7 加 + 5 shuffle + 16 字节 scratch。
 5. `dot`：按 fragment 索引从 struct 挑元素、打包成 i32、发 `mma.sync` 内联汇编（约束 `0,1,2,3` 让累加器就地）；`local_load` 到 `#dot_op` 用 `ldmatrix`（`.trans` 折转置），地址由 `#dot_op` 与 `#shared` 的 LL 复合算出；`wgmma` 用 64 位矩阵描述符，`tcgen05` 单线程发出。
 6. `convert_layout` 三条路：寄存器重排零指令；warp 内若干轮 `shfl.idx`；否则经 shared memory，中间布局由 LL 搜索得到无 bank conflict 的 swizzle，多轮之间 barrier。
-7. `AllocateSharedMemory`：收集显式缓冲与 op 的 scratch，Liveness 算活跃区间，`calculateStarts` 定初始 offset（不同时活跃的复用地址），干涉图 first-fit 着色把还冲突的挪开；`allocation.offset` 与 `ttg.shared`。matmul 的流水线缓冲与 epilogue scratch 各 32 KB、不重叠、总量 32 KB。
+7. `AllocateSharedMemory`：收集显式缓冲与 op 的 scratch，Liveness 算活跃区间，`calculateStarts` 定初始 offset（不同时活跃的复用地址），干涉图 first-fit 着色把还冲突的挪开；`allocation.offset` 与 `ttg.shared`。matmul 的流水线缓冲 32 KB、epilogue scratch 16 KB、不重叠、总量 32 KB。
 8. `Membar`：沿程序顺序（虚拟块上的不动点）维护自上一个 barrier 以来的读写区间，新访问与之 RAW / WAR / WAW 相交就在前面插 `gpu.barrier`；`MemWaitOpTrait` 的 op 后必插。matmul 的 10 个 barrier 由此推出，只有 `convert_layout` 内部的由 lowering 自己发。
 
 ## 十一、自测

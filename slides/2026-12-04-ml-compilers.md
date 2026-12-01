@@ -288,7 +288,7 @@ def add(x_ptr, y_ptr, n, BLOCK: tl.constexpr):
 |---|---|
 | rowsum | 7 加 + 5 shuffle + 16 字节 |
 | matmul | 64 条 `mma.sync`、26 条 `ldmatrix`、24 条 `cp.async`、10 个 barrier |
-| shared memory | 流水线缓冲与 epilogue scratch 同为 32 KB，生命期不重叠 → `ttg.shared = 32768` 不是 64 KB |
+| shared memory | 流水线缓冲 32 KB、epilogue scratch 16 KB，生命期不重叠 → `ttg.shared = 32768` 不是 48 KB |
 
 <aside class="notes" markdown="1">
 原文 /triton-compiler-lowering-tritongpu-to-llvm.html。
