@@ -44,7 +44,7 @@ Table: 系列六篇各改成本公式的哪一项
 
 ### 每种方法都改变了模型，只是程度不同
 
-这一层最容易被忽略的事实是：**除了投机解码，所有的推理优化都改变了模型的输出**。量化到 4 bit 的模型在困惑度上只差 0.1，但在长上下文检索、多步推理、低资源语言上的退化可能是几个点到十几个点；KV 驱逐在摘要任务上无损，在"大海捞针"上直接失败；层裁剪去掉 25% 的层困惑度只升一点，下游任务掉一半。这些退化是**分布不均匀**的——它们集中在某些能力上——而常用的评测（困惑度、MMLU）恰好对它们不敏感。
+**除了投机解码，所有的推理优化都改变了模型的输出**。量化到 4 bit 的模型在困惑度上只差 0.1，但在长上下文检索、多步推理、低资源语言上的退化可能是几个点到十几个点；KV 驱逐在摘要任务上无损，在"大海捞针"上直接失败；层裁剪去掉 25% 的层困惑度只升一点，下游任务掉一半。这些退化是**分布不均匀**的——它们集中在某些能力上——而常用的评测（困惑度、MMLU）恰好对它们不敏感。
 
 所以这个系列的每一篇都有一节讲"怎么评"。一个压缩方法在论文里报告的"精度损失 < 1%"，要问：在哪个指标上、哪类任务上、什么协议下。这是 《[后训练（08）：评测：benchmark、LLM-as-judge、Arena 与污染](/evaluating-llms-benchmarks-judges-and-contamination.html)》评测方法论在这一层的直接应用。
 
@@ -81,27 +81,15 @@ Table: 系列六篇各改成本公式的哪一项
 系列的主线是一个问题：**推理的成本由什么决定，每种方法改变了其中哪一项，代价是什么。** 一次 decode 步的时间由权重字节、KV 字节、算力三项决定（《现代 LLM 结构》的[《前向的算量与访存量》](/transformer-flops-bytes-and-roofline.html)与《现代 LLM 结构》的[《MoE 的路由、激活参数量与通信形态》](/moe-compute-and-communication.html)）；产出一个 token 的成本还要乘上"每次前向产出几个 token"的倒数。四条线各改其中一项：
 
 ```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 260}}}%%
+%%{init: {"flowchart": {"wrappingWidth": 215}}}%%
 %% 图：系列的整体主线：每 token 的成本由权重字节、KV 字节、算力与每次前向产出的 token 数决定，四条线各改其中一项
 flowchart TB
-    COST["`**每 token 的成本**
-= (权重字节 + KV 字节) / 带宽 ÷ 每次前向产出的 token 数
-+ 算力项`"]
-    DEC["`**改解码过程**（一、二）
-采样与约束：改分布，不改成本
-投机解码：每次前向产出多个 token`"]
-    WQ["`**改权重表示**（三、四）
-PTQ / QAT：权重字节 ÷ 4
-W8A8 / FP8：算力项也变`"]
-    KV["`**改 KV**（五）
-KV 量化：KV 字节 ÷ 2–4
-驱逐 / 稀疏：KV 数量 ÷ k`"]
-    ST["`**改结构**（六）
-剪枝 / 层裁剪：参数数量 ÷ k
-小模型配方：从头或蒸馏`"]
-    EVAL["`**评测**（每篇末）
-分布变了多少 · 在哪类输入上
-困惑度掩盖了什么`"]
+    COST["<b>每 token 的成本</b><br/>= (权重字节 + KV 字节) / 带宽 ÷ 每次前向产出的 token 数<br/>+ 算力项"]
+    DEC["<b>改解码过程（一、二）</b><br/>• 采样与约束：改分布，不改成本<br/>• 投机解码：每次前向产出多个 token"]
+    WQ["<b>改权重表示（三、四）</b><br/>• PTQ / QAT：权重字节 ÷ 4<br/>• W8A8 / FP8：算力项也变"]
+    KV["<b>改 KV（五）</b><br/>• KV 量化：KV 字节 ÷ 2–4<br/>• 驱逐 / 稀疏：KV 数量 ÷ k"]
+    ST["<b>改结构（六）</b><br/>• 剪枝 / 层裁剪：参数数量 ÷ k<br/>• 小模型配方：从头或蒸馏"]
+    EVAL["<b>评测（每篇末）</b><br/>• 分布变了多少<br/>• 在哪类输入上<br/>• 困惑度掩盖了什么"]
     COST --> DEC
     COST --> WQ
     COST --> KV
@@ -119,7 +107,7 @@ KV 量化：KV 字节 ÷ 2–4
 
 四条线可以叠加，但叠加的收益不是相乘：量化后的模型做投机解码，验证前向更早进入 compute-bound；KV 量化与 KV 驱逐都在减少 KV 字节，第二个的边际收益取决于第一个做了多少；剪枝后的模型再量化，两种误差叠加。[《剪枝、深度缩放与小模型配方》](/pruning-depth-scaling-and-small-model-recipes.html)末尾用一张总表把六篇的方法放在"分布是否改变 × 收益区间 × 代价 × 适用负载"的坐标上。
 
-贯穿六篇的三条线索：
+**贯穿六篇的三条线索**：
 
 - **推导线**：拒绝采样的分布等式（[《投机解码》](/speculative-decoding-drafters-acceptance-and-trees.html)，从 [《现代 LLM 结构》的投机解码篇](/speculative-decoding-draft-verify-and-payoff.html) 的证明出发讲怎么提高接受率）、量化误差的统计模型与 OBS 的拉格朗日推导（[《训练后量化》](/post-training-quantization-gptq-awq-and-rotation.html)）、STE 的梯度与 NF4 的分位推导（[《量化感知训练、低比特与量化模型的评测》](/quantization-aware-training-low-bit-and-evaluating-quantized-models.html)）、KV 离群值的通道结构（[《KV cache 压缩》](/kv-cache-compression-quantization-eviction-and-sparse-attention.html)）、OBS 在剪枝上的形式（[《剪枝、深度缩放与小模型配方》](/pruning-depth-scaling-and-small-model-recipes.html)）——每种方法的目标函数都能写出来。
 - **成本线**：每种方法改了成本公式的哪一项、收益区间在哪（回到 Roofline）、量化的元数据占多少字节、草稿模型训练要多少算力、剪枝 + 蒸馏比从头训省多少 token。
