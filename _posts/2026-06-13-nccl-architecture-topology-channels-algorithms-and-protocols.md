@@ -1020,7 +1020,7 @@ do {
 
 NET transport 的 `sendProxyProgress`（`src/transport/net.cc`）对每个 channel 的每个 sub 维护三个游标 `posted`（已放给 GPU 写的 slot）、`transmitted`（已交给网卡的）、`done`（网卡已完成的），每一轮：
 
-1. `posted < done + NCCL_STEPS` 时向前推 `posted`。ring / tree 用的专用 buffer 这一步不写 `head`；send/recv 的共享 buffer 才在这一步写 `sendMem->head = base + posted − NCCL_STEPS`，告诉 GPU 有新 slot 可写；
+1. `posted < done + maxDepth` 时向前推 `posted`（专用 buffer 的 `maxDepth` 是 8，共享 buffer 是 `min(8, 16 / nsubs)`）。ring / tree 用的专用 buffer 这一步不写 `head`；send/recv 默认用的共享 buffer 才在这一步写 `sendMem->head = base + posted − NCCL_STEPS`，告诉 GPU 有新 slot 可写；
 2. 看 `recvMem->tail`（GPU 写完一个 slot 后推进），如果 `connFifo[slot].size != -1` 说明 GPU 填好了这个 slot（LL/LL128 在 sysmem 时还要逐 line 验 flag），调 `ncclNet->isend`；
 3. 对 `done < transmitted` 的请求调 `ncclNet->test`，完成了就推 `done`；专用 buffer 在这一步写 `sendMem->head = base + done`，GPU 可以复用该 slot。
 
