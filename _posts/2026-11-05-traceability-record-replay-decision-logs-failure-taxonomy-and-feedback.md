@@ -162,7 +162,7 @@ flowchart TB
 
 ### 1. 建
 
-《工具、Agent 与 harness》的[《可靠性、评测与运营 agent》](/agent-reliability-evaluation-and-operations.html)给了 agent 的十类，推广到全部应用形态：
+《工具、Agent 与 harness》的[《可靠性、评测与运营 agent》](/agent-reliability-evaluation-and-operations.html)给了 agent 的十类；推广到全部应用形态的一张表：
 
 | 类 | 表现 | 主要药（层） |
 |---|---|---|
