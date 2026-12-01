@@ -515,9 +515,9 @@ Table: 按目标选篇：问题 → 入口篇 → 需要补的前置
 ### 版本与硬件基线
 
 - 源码：**vLLM v0.27.1**（tag `6e448d0`，2026-08-11）。全系列的文件路径、类名和函数名以此为准；vLLM 目录结构变动很快，读旧版本或新版本时请以本地源码对照。文中不引用行号。
-- 引擎：v0.27.1 只有 V1 引擎；`vllm/v1/worker/gpu_model_runner.py` 是默认的 Model Runner，`vllm/v1/worker/gpu/model_runner.py` 是可通过 `VLLM_USE_V2_MODEL_RUNNER` 启用的新实现，文中以前者为主线并在涉及处标注。
+- 引擎：v0.27.1 只有 V1 引擎；`vllm/v1/worker/gpu_model_runner.py` 是 Model Runner V1，`vllm/v1/worker/gpu/model_runner.py` 是新实现 V2；非 MoE 的生成模型（hybrid 和无 attention 的除外）和少数 MoE 架构默认走 V2，可用 `VLLM_USE_V2_MODEL_RUNNER` 指定，文中以 V1 为主线并在涉及处标注。
 - 版本提示 @2026-11-12：截至 v0.32.0（2026-10-18），以下变化与本系列有关，全系列整体升级前先按此对照：
-  - **Model Runner V2 成为默认**（v0.29.0）：V1 的 `GPUModelRunner` 被宣布弃用、只作回退。[《鸟瞰 vLLM》](/vllm-request-lifecycle-overview.html)的 ModelRunner 一节与请求流放大图的执行侧、[《GPU 执行》](/gpu-execution-kernels-and-graphs.html)的翻译层、CUDA Graph 与投机解码、[《输出在变》](/output-changes-sampling-and-structured-output.html)的采样器与 logits processor 讲的都是 V1 路径。
+  - **Model Runner V2 成为所有模型的默认**（v0.29.0）：V1 的 `GPUModelRunner` 被宣布弃用、只作回退。[《鸟瞰 vLLM》](/vllm-request-lifecycle-overview.html)的 ModelRunner 一节与请求流放大图的执行侧、[《GPU 执行》](/gpu-execution-kernels-and-graphs.html)的翻译层、CUDA Graph 与投机解码、[《输出在变》](/output-changes-sampling-and-structured-output.html)的采样器与 logits processor 讲的都是 V1 路径。
   - 调度（v0.31.0）：已经持有 KV 块的等待请求进入单独的 `kv_holding_waiting` 队列，优先于普通 `waiting` 调度（[《Scheduler》](/scheduler-batch-and-fairness.html)、[《PD 分离》](/prefill-decode-disaggregation.html)）。
   - prefix cache（v0.29.0）：sha256 类哈希下 `NONE_HASH` 默认就是确定值，不再需要设置 `PYTHONHASHSEED`（[《KV Cache》](/kv-cache-memory-core.html)）。
   - 多卡（v0.29.0）：TP 的 all-reduce 默认改走 FlashInfer（[《Multi-GPU》](/multi-gpu-scaling-strategies.html)）。

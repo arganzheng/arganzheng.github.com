@@ -655,7 +655,7 @@ encoder 用双向注意力，一张图必须整体编码（注释："the encoder
 
 ### 4. `EncoderCacheManager`：encoder 输出的分配与释放
 
-接着上面的比喻：盘子（encoder 输出的显存）在 worker 进程里，就是 `GPUModelRunner.encoder_cache` 那个普通 dict；但**哪个盘子有人在用、哪个盘子可以收、什么时候通知 worker 收**，这本账在调度器进程里，由 `EncoderCacheManager`（`vllm/v1/core/encoder_cache_manager.py`）记。它管的是**账**，不是显存本身，账本上只有四样东西：
+接着上面的比喻：盘子（encoder 输出的显存）在 worker 进程里，就是 V1 的 `GPUModelRunner.encoder_cache` 那个普通 dict（非 MoE 的生成模型大多默认走 V2，那里是一个 `EncoderCache` 对象，释放时机相同）；但**哪个盘子有人在用、哪个盘子可以收、什么时候通知 worker 收**，这本账在调度器进程里，由 `EncoderCacheManager`（`vllm/v1/core/encoder_cache_manager.py`）记。它管的是**账**，不是显存本身，账本上只有四样东西：
 
 | 字段 | 类型 | 含义 |
 |---|---|---|

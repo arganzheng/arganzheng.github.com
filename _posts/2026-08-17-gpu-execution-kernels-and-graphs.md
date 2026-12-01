@@ -9,7 +9,7 @@ updated: 2026-11-24
 
 > **NOTE** 本文基于 vLLM v0.27.1（tag `6e448d0`, 2026-08-11）源码剖析。文中文件路径、类名和函数名均以该版本为准；vLLM 迭代很快，阅读时请以你手上的版本对照。
 >
-> **版本提示 @2026-11-12**：v0.29.0（2026-09-09）起，Model Runner V2（`vllm/v1/worker/gpu/`）成为所有模型的默认实现，V1 的 `GPUModelRunner`（`vllm/v1/worker/gpu_model_runner.py`）被宣布弃用，只在 V2 尚不支持的配置下作为回退。本文第二章（`SchedulerOutput` 到 GPU 张量的翻译）、CUDA Graph 与投机解码三章的源码讲的是 V1 路径：V2 有自己的输入准备（`vllm/v1/worker/gpu/input_batch.py`、`block_table.py`、`attn_utils.py`）、CUDA Graph 管理（`cudagraph_utils.py`）、拒绝采样与整套 speculator（`vllm/v1/worker/gpu/spec_decode/`），机制与本文一致，类名和文件不同；在 v0.29 及以后的版本里调试输入准备，断点要打在 `vllm/v1/worker/gpu/model_runner.py`。Medusa 在 v0.33.0 的预发布版中已被删除。
+> **版本提示 @2026-11-12**：v0.29.0（2026-09-09）起，Model Runner V2（`vllm/v1/worker/gpu/`）成为所有模型的默认实现，V1 的 `GPUModelRunner`（`vllm/v1/worker/gpu_model_runner.py`）被宣布弃用，只在 V2 尚不支持的配置下作为回退；v0.27.1 里非 MoE 的生成模型大多已默认走 V2。本文第二章（`SchedulerOutput` 到 GPU 张量的翻译）、CUDA Graph 与投机解码三章的源码讲的是 V1 路径：V2 有自己的输入准备（`vllm/v1/worker/gpu/input_batch.py`、`block_table.py`、`attn_utils.py`）、CUDA Graph 管理（`cudagraph_utils.py`）、拒绝采样与整套 speculator（`vllm/v1/worker/gpu/spec_decode/`），机制与本文一致，类名和文件不同；在 v0.29 及以后的版本里调试输入准备，断点要打在 `vllm/v1/worker/gpu/model_runner.py`。Medusa 在 v0.33.0 的预发布版中已被删除。
 
 
 前面几篇解决的是"这一轮算哪些 token"（Scheduler）和"它们的状态放在哪里"（KV Cache）。这一篇的问题是：
@@ -296,7 +296,7 @@ Table: 从 Python 调用到 GPU 硬件的对应
 - 内存地址必须固定，靠 placeholder tensor 复用；
 - 不支持动态控制流，所以 Decode（固定模式）适用，Prefill（可变）不适用。
 
-捕获与重放在默认的 `GPUModelRunner` 路径下由 `CUDAGraphWrapper`（`vllm/compilation/cuda_graph.py`）负责，"这一步用哪种模式、哪个 batch size 的图"由 `CudagraphDispatcher`（`vllm/v1/cudagraph_dispatcher.py`）在每次 forward 前决定；V2 Model Runner（`vllm/v1/worker/gpu/`）则用 `CudaGraphManager`（`cudagraph_utils.py`）承担同样职责。"用哪种模式"由配置枚举 `CUDAGraphMode`（`vllm/config/compilation.py`）描述：
+捕获与重放在 V1 的 `GPUModelRunner` 路径下由 `CUDAGraphWrapper`（`vllm/compilation/cuda_graph.py`）负责，"这一步用哪种模式、哪个 batch size 的图"由 `CudagraphDispatcher`（`vllm/v1/cudagraph_dispatcher.py`）在每次 forward 前决定；V2 Model Runner（`vllm/v1/worker/gpu/`）则用 `CudaGraphManager`（`cudagraph_utils.py`）承担同样职责，FULL 图存在它自己的 `graphs` 字典里；本章的类名和图以 V1 为例。"用哪种模式"由配置枚举 `CUDAGraphMode`（`vllm/config/compilation.py`）描述：
 
 ```python title="compilation.py：CUDAGraphMode 枚举"
 # vllm/config/compilation.py
@@ -1303,7 +1303,7 @@ Table: 贯穿全文例子在不同投机配置下的 Decode 时间
 | 想看什么 | 从哪开始 |
 |---|---|
 | 输入翻译 | `vllm/v1/worker/gpu_model_runner.py` → `GPUModelRunner._update_states()`、`_prepare_inputs()`、`_build_attention_metadata()`、`_determine_batch_execution_and_padding()`、`_bookkeeping_sync()`；`vllm/v1/worker/block_table.py` → `BlockTable.commit_block_table()` / `compute_slot_mapping()` |
-| **一轮 batch 在 GPU 上怎么跑** | `vllm/v1/worker/gpu_model_runner.py`（默认）、`vllm/v1/worker/gpu_input_batch.py`；V2 实现在 `vllm/v1/worker/gpu/`（输入翻译见本文第二章） |
+| **一轮 batch 在 GPU 上怎么跑** | `vllm/v1/worker/gpu_model_runner.py`（V1，本文主线）、`vllm/v1/worker/gpu_input_batch.py`；V2 实现在 `vllm/v1/worker/gpu/`（输入翻译见本文第二章） |
 | Worker 进程的常驻循环 | `vllm/v1/executor/multiproc_executor.py` → `WorkerProc.worker_busy_loop()`、`handle_output()`；EngineCore 一侧 `MultiprocExecutor.collective_rpc()`；`vllm/v1/worker/gpu_worker.py` → `Worker.execute_model()` / `sample_tokens()` |
 | C++ / CUDA 算子怎样注册给 Python | `csrc/libtorch_stable/torch_bindings.cpp`（`STABLE_TORCH_LIBRARY_FRAGMENT` / `STABLE_TORCH_LIBRARY_IMPL`）、`csrc/core/registration.h`（`REGISTER_EXTENSION`）、`vllm/_custom_ops.py`（`torch.ops._C.*` 的包装） |
 | Python 写的自定义算子 | `vllm/utils/torch_utils.py` → `direct_register_custom_op()`；`vllm/model_executor/layers/attention/attention.py` → `unified_attention_with_output`；图切分点 `vllm/config/compilation.py` → `CompilationConfig.splitting_ops` |

@@ -364,7 +364,7 @@ Table: KV 管理对照
 
 ### 1. runner 与 worker 的位置
 
-vLLM 的 `GPUModelRunner`（`v1/worker/gpu_model_runner.py`）在 worker 进程里，持久化的 `InputBatch` 跨步增量更新（[《GPU 执行》第二章](/gpu-execution-kernels-and-graphs.html#二forward-之前scheduleroutput-如何变成-gpu-张量)）；SGLang 的 `ModelRunner` 在调度进程里，由 `TpModelWorker.forward_batch_generation()` 调用，`ScheduleBatch` → `ModelWorkerBatch` → `ForwardBatch` 三次转换都不出进程。overlap 时 `Scheduler.run_batch()` 在 `forward_stream` 上发起 forward，采样可以被 `delay_sample_func` 推迟、D2H 拷贝走单独的 `copy_stream`（`launch_batch_sample_if_needed`）。
+vLLM 的 V1 `GPUModelRunner`（`v1/worker/gpu_model_runner.py`；非 MoE 的生成模型大多默认走 V2）在 worker 进程里，持久化的 `InputBatch` 跨步增量更新（[《GPU 执行》第二章](/gpu-execution-kernels-and-graphs.html#二forward-之前scheduleroutput-如何变成-gpu-张量)）；SGLang 的 `ModelRunner` 在调度进程里，由 `TpModelWorker.forward_batch_generation()` 调用，`ScheduleBatch` → `ModelWorkerBatch` → `ForwardBatch` 三次转换都不出进程。overlap 时 `Scheduler.run_batch()` 在 `forward_stream` 上发起 forward，采样可以被 `delay_sample_func` 推迟、D2H 拷贝走单独的 `copy_stream`（`launch_batch_sample_if_needed`）。
 
 ### 2. attention backend 怎么选
 
