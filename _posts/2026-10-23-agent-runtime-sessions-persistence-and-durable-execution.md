@@ -177,7 +177,7 @@ stateDiagram-v2
     direction LR
     state "Running（每步：追加事件）" as Running
     [*] --> Running: 领取任务
-    Running --> Suspended: 需要审批 / 等 webhook / 等定时器<br/>（写日志、释放 worker、推 UI）
+    Running --> Suspended: 需要审批 / 等 webhook /<br/>等定时器（写日志、<br/>释放 worker、推 UI）
     Suspended --> Running: 批准 / 事件到达 / 定时器<br/>（新 worker 从日志加载）
     Suspended --> Degraded: 等太久（几小时 / 一天）<br/>取消或按「未批准」继续
     Running --> Interrupted: 用户「停」（步骤边界）
