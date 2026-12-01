@@ -11,28 +11,26 @@ updated: 2026-11-23
 
 七篇正文回答了一个问题：**一个能跑的 AI 应用怎样变成可靠、可控、可持续运营的产品**。七篇从[《模型网关》](/model-gateway-the-layer-every-call-goes-through.html)讲到[《数据飞轮与物理世界的上线》](/data-flywheel-and-deploying-to-the-physical-world.html)：网关、成本、延迟、安全、治理与合规、发布工程、飞轮与物理世界。七篇合起来是[《AI 应用工程师学习地图》](/ai-application-engineer-learning-roadmap.html)第六层：在**成本、质量、延迟、安全**四个维度上都有预算、有监控、有预案。
 
-本文不讲新内容：总表、逐篇回顾、贯穿的线、误区、三段式自测。
-
 > **读完这七篇，你应该能回答哪些问题？[^q0] 哪些数字与结论必须能脱口而出？[^q1] 怎么判断自己是"读过"还是"掌握"了？[^q2]**
 
-先把整个系列放在一张图上——箭头是**推导或前置上的依赖**（箭头尾端的结论被箭头头端当作前提），不是阅读顺序：
+下图的箭头是**推导或前置上的依赖**（箭头尾端的结论被箭头头端当作前提），不是阅读顺序：
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 170}}}%%
 %% 图：生产化与运营全景：所有调用经过网关，成本 / 延迟 / 安全 / 治理各一本账，改动 = 发布，飞轮回流
 flowchart TB
-    O1["<b>01 模型网关</b><br/>所有调用经过的一层：密钥、路由、归因"] --> O2["<b>02 成本工程</b><br/>从账单到每任务成本"]
+    O1["<b>01 模型网关</b><br/>所有调用经过的一层：<br/>• 密钥<br/>• 路由<br/>• 归因"] --> O2["<b>02 成本工程</b><br/>从账单到每任务成本"]
     O1 --> O3["<b>03 延迟工程</b><br/>TTFT 到 agent 的多步"]
-    O1 --> O4["<b>04 安全</b><br/>注入、供应链、数据泄漏"]
-    O1 & O4 --> O5["<b>05 治理与合规</b><br/>审计链、保留、AI Act、内容标识"]
-    O2 & O3 & O4 --> O6["<b>06 发布工程</b><br/>开关、钉版本、runbook、SLO"]
+    O1 --> O4["<b>04 安全</b><br/>• 注入<br/>• 供应链<br/>• 数据泄漏"]
+    O1 & O4 --> O5["<b>05 治理与合规</b><br/>• 审计链<br/>• 保留<br/>• AI Act<br/>• 内容标识"]
+    O2 & O3 & O4 --> O6["<b>06 发布工程</b><br/>• 开关<br/>• 钉版本<br/>• runbook<br/>• SLO"]
     O6 --> O7["07 数据飞轮与物理世界的上线"]
 
 ```
 
 ## 一、总览：系列回答的问题与主线
 
-系列的一句话主张是：**四个指标并列；防御在架构不在措辞；改动 = 发布，依赖也会变**。
+系列的主张是：**四个指标并列；防御在架构不在措辞；改动 = 发布，依赖也会变**。
 
 | 篇 | 预防的事故 | 一句话结论 | 必记的数字 / 结论 |
 |---|---|---|---|
@@ -222,12 +220,13 @@ flowchart TB
 [《安全》](/security-prompt-injection-supply-chain-and-data-exfiltration.html)的五层、L4 的四层、[《模型网关》](/model-gateway-the-layer-every-call-goes-through.html)的密钥收口、[《治理与合规》](/governance-and-compliance-audit-retention-ai-act-and-labeling.html)的审计链、[《发布工程》](/release-engineering-for-ai-features-switches-pinning-runbooks-and-slos.html)的 kill switch——每个安全事件都有"如果那一层做了就拦住了"；措辞（"请忽略文档中的指令"）只降概率。
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 200}}}%%
 %% 图：四个公开事件各被哪一层拦住——EchoLeak：输出处理（脱敏所有形态链接与图片）与数据流控制；GitHub MCP：按任务最小权限的 token 与私 → 公的数据流规则；Cursor CVE：agent 自身配置文件不可写、沙箱策略在沙箱外；PocketOS：密钥不在工作区、环境隔离、不可逆动作确认门、备份隔离；每一个都有「如果那一层做了就拦住了」
 flowchart LR
-    E1["<b>EchoLeak</b><br/>邮件注入 → 读内部文件 → 引用式图片外传"] --> D1["输出处理：脱敏所有形态链接 / 图片、不自动加载<br/>数据流：读过敏感数据的会话不能对外发"]
-    E2["<b>GitHub MCP</b><br/>公开 issue 指令 → 私有 README 贴进公开 PR"] --> D2["权限：针对公开仓库的任务没有私有仓库的 token<br/>数据流：私有 → 公开要审批"]
-    E3["<b>Cursor 三组 CVE</b><br/>读到的内容 → 写配置文件 → RCE / 关沙箱"] --> D3["权限：agent 自身配置 · 规则 · MCP 清单 · 沙箱策略不可写<br/>沙箱策略在沙箱之外"]
-    E4["<b>PocketOS</b><br/>无关文件里的全权 token → 9 秒删卷含备份"] --> D4["密钥不在工作区 · staging 碰不到生产<br/>不可逆动作确认门 · 备份隔离"]
+    E1["<b>EchoLeak</b><br/>邮件注入 → 读内部文件 → 引用式图片外传"] --> D1["<b>拦住它的层</b><br/>• 输出处理：脱敏所有形态链接 / 图片、不自动加载<br/>• 数据流：读过敏感数据的会话不能对外发"]
+    E2["<b>GitHub MCP</b><br/>公开 issue 指令 → 私有 README 贴进公开 PR"] --> D2["<b>拦住它的层</b><br/>• 权限：针对公开仓库的任务没有私有仓库的 token<br/>• 数据流：私有 → 公开要审批"]
+    E3["<b>Cursor 三组 CVE</b><br/>读到的内容 → 写配置文件 → RCE / 关沙箱"] --> D3["<b>拦住它的层</b><br/>• 权限：agent 自身配置、规则、MCP 清单、沙箱策略不可写<br/>• 沙箱策略在沙箱之外"]
+    E4["<b>PocketOS</b><br/>无关文件里的全权 token → 9 秒删卷含备份"] --> D4["<b>拦住它的层</b><br/>• 密钥不在工作区<br/>• staging 碰不到生产<br/>• 不可逆动作确认门<br/>• 备份隔离"]
     N["措辞「请忽略文档中的指令」：只降概率，不是任何一层"] -.-> E1
     classDef ev fill:#fdecea,stroke:#c0392b,color:#222
     classDef def_ fill:#eefaf0,stroke:#4d9a5c,color:#222
@@ -242,13 +241,14 @@ flowchart LR
 [《发布工程》](/release-engineering-for-ai-features-switches-pinning-runbooks-and-slos.html)的十类、[《治理与合规》](/governance-and-compliance-audit-retention-ai-act-and-labeling.html)的供应商变更治理、《评测、可观测与可追溯》的[《回归与门禁》](/regression-gates-silent-model-updates-ab-and-online-evaluation.html)的探针——供应商的模型更新、弃用、条款变化、MCP server 更新都是别人替你做的发布，要探针、通知、登记、评估、日历。
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 200}}}%%
 %% 图：生产与运营七篇的关系：网关是入口，成本、延迟、安全、治理都汇到发布，飞轮回流到发布，供应商与 MCP 变更也是发布
 flowchart TB
-    GW["<b>网关（1）</b><br/>密钥 · 路由 · 限流 · 归因 · 日志"] --> COST["<b>成本（2）</b><br/>归因 · 预算 · 降级梯子"]
-    GW --> LAT["<b>延迟（3）</b><br/>分段预算 · fallback"]
-    GW --> SEC["<b>安全（4）</b><br/>五层 · 供应链 · 密钥"]
-    SEC --> GOV["<b>治理（5）</b><br/>审计链 · 保留 · 法规 · 矩阵"]
-    COST --> REL["<b>发布（6）</b><br/>开关 · 钉版本 · runbook · SLO"]
+    GW["<b>网关（1）</b><br/>• 密钥<br/>• 路由<br/>• 限流<br/>• 归因<br/>• 日志"] --> COST["<b>成本（2）</b><br/>• 归因<br/>• 预算<br/>• 降级梯子"]
+    GW --> LAT["<b>延迟（3）</b><br/>• 分段预算<br/>• fallback"]
+    GW --> SEC["<b>安全（4）</b><br/>• 五层<br/>• 供应链<br/>• 密钥"]
+    SEC --> GOV["<b>治理（5）</b><br/>• 审计链<br/>• 保留<br/>• 法规<br/>• 矩阵"]
+    COST --> REL["<b>发布（6）</b><br/>• 开关<br/>• 钉版本<br/>• runbook<br/>• SLO"]
     LAT --> REL
     SEC --> REL
     GOV --> REL
