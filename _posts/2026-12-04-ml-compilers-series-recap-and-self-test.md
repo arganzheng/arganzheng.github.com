@@ -167,7 +167,7 @@ Table: 一个 matmul kernel 的完整路径
 | 寿命档 | 具体是什么 | 谁产出 | 什么时候没的 | 哪一篇讲 |
 |---|---|---|---|---|
 | 只活在一个 pass 里 | AxisInfo 的三元组（contiguity / divisibility / constancy） | `AxisInfoAnalysis` | IR 一改就失效，留下的只有它影响过的 layout 与向量宽度 | 06 |
-| ^^ | shared memory 的活跃区间与着色结果 | `AllocateSharedMemory` | 写出偏移之后即弃 | 10 |
+| ^^ | shared memory 的活跃区间与干涉图 | `AllocateSharedMemory` | 写出偏移之后即弃 | 10 |
 | ^^ | 读写区间（`BlockInfo`） | `Membar` | 插完 barrier 即弃 | 10 |
 | ^^ | 重物化的代价估算、冲突消解的中间状态 | `RemoveLayoutConversions` | 做完决定即弃 | 08 |
 | 活一次编译 | TTIR / TTGIR 的 op 与类型 | 前端与各 pass 原地改写 | 下降到 LLVM 方言时整体消失 | 05、10 |
@@ -281,7 +281,7 @@ Table: 常见误区与事实
 8. 计算：一个 kernel 有 `local_alloc` A（16 KB，循环内活跃）、B（16 KB，循环内）、一个 `convert_layout` scratch C（24 KB，循环后）、一个 `reduce` scratch D（1 KB，循环后且与 C 重叠活跃）。`ttg.shared` 是多少？
 
    <details markdown="1"><summary>答案</summary>
-   干涉：A–B、C–D 各相交，A / B 与 C / D 不相交。着色：A 色 0、B 色 1、C 色 0（与 A 同色，不干涉）、D 色 1。颜色 0 的最大尺寸 24 KB、颜色 1 的 16 KB → 总量 40 KB（对齐后）。不是 57 KB。
+   活跃区间 A–B、C–D 各相交，A / B 与 C / D 不相交。`calculateStarts` 按大小排序给初始 offset：C 在 0、A 在 0、B 在 16 KB、D 在 24 KB；活跃区间与地址都相交的一对也没有，干涉图为空，不用再挪 → 总量 max(24, 16 + 16, 24 + 1) = 32 KB。不是 57 KB。
    </details>
 
 9. 判断：改了 `Coalesce.cpp` 并 `ninja` 重新构建后，旧的 `~/.triton/cache` 目录全部失效。
@@ -313,7 +313,7 @@ Table: 常见误区与事实
 3. 同一个 kernel 编到 `sm_80` 与 `sm_90`，`metadata["shared"]` 从 32768 变 49152，而 `num_stages` 都是 3。用 09 与 10 解释这 16 KB 从哪来，并说 Hopper 上 epilogue 的 `convert_layout` scratch 为什么没有让它更大。
 
    <details markdown="1"><summary>答案</summary>
-   Hopper 的 `wgmma` 异步、`warp_group_dot_wait {pendings = 1}` 允许一条 MMA 在飞，它读的缓冲不能被覆盖，`loadRequiresAdditionalBuffer` 让缓冲数从 2 变 3：3 × (8 + 8) KB = 48 KB。epilogue 的 `#mma → #blocked` scratch 是 32 KB，在循环后活跃，与流水线缓冲不干涉、同色、复用同一段地址，总量取最大值 48 KB 而不是相加。（用 TMA store 时它变成 `local_alloc` 到 `#nvmma_shared` 再 TMA 写回，同理复用。）
+   Hopper 的 `wgmma` 异步、`warp_group_dot_wait {pendings = 1}` 允许一条 MMA 在飞，它读的缓冲不能被覆盖，`loadRequiresAdditionalBuffer` 让缓冲数从 2 变 3：3 × (8 + 8) KB = 48 KB。epilogue 的 `#mma → #blocked` scratch 是 32 KB，在循环后活跃，与流水线缓冲不干涉、复用同一段地址，总量取最大值 48 KB 而不是相加。（用 TMA store 时它变成 `local_alloc` 到 `#nvmma_shared` 再 TMA 写回，同理复用。）
    </details>
 
 4. 你要给 Triton 加一个新的 GPU 后端（假设一个新厂商，warp 大小 32，有自己的 MMA 指令与 fragment 布局）。按 03 / 04 / 07 / 10 / 11，列出必须新写与可以复用的部分。

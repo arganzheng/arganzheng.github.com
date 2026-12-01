@@ -48,7 +48,7 @@ flowchart TB
 | 五 | `reduce` | 线程内 → warp 内 `shfl` → 跨 warp shared memory；rowsum 的实测 |
 | 六 | `dot` 与 `local_load` | `mma.sync` 内联汇编与 fragment 的寄存器打包<br/>`ldmatrix` 按 swizzle 算地址<br/>`wgmma` 的描述符 |
 | 七 | `convert_layout` | 三条路径的代码生成；shared memory 版本的 swizzle |
-| 八 | AllocateSharedMemory | 活跃区间、干涉图、first-fit 着色；matmul 的 32 KB 怎么来 |
+| 八 | AllocateSharedMemory | 活跃区间、初始 offset、干涉图、first-fit 着色；matmul 的 32 KB 怎么来 |
 | 九 | Membar | RAW / WAR 区间相交<br/>虚拟块上的不动点<br/>为什么 `async_wait` 后面跟 barrier |
 | 十 | 本文小结 |  |
 | 十一 | 自测 | 5 道题 |
@@ -318,20 +318,29 @@ void run() {
   resolveLiveness();       // ② 活跃区间：用 MLIR 的 Liveness 分析算每个缓冲从第几条 op 活到第几条（op 按程序顺序编号）
   computeOffsets();        // ③ 分配
 }
+void computeOffsets() {
+  // 按大小从大到小排序
+  calculateStarts(buffers);                                  // 初始 offset：同时活跃的往后错开，不同时活跃的可以从同一地址起
+  buildInterferenceGraph(buffers, interference);             // 干涉图：活跃区间与地址区间同时相交的两个缓冲之间有边
+  do {
+    allocate(buffers, interference);
+    buildInterferenceGraph(buffers, interference);
+  } while (!interference.empty());                           // 挪动后可能出现新的干涉，重复到没有边
+}
 void allocate(buffers, interference) {
   // First-fit graph coloring
-  for (auto x : buffers) {                                   // 干涉图：活跃区间相交的两个缓冲之间有边
+  for (auto x : buffers) {
     available = 全 true;
     for (auto y : interference.lookup(x)) if (colors[y] >= 0) available[colors[y]] = false;
     colors[x] = 第一个 available 的颜色;                      // 贪心着色
   }
-  // 同色的缓冲不干涉，可以共用地址；offset = 该颜色之前所有颜色的最大尺寸之和 + 对齐
+  // 0 号色的缓冲 offset 不动；其余颜色的挪到所有干涉邻居的末尾 = max(邻居的 offset + size) + 对齐
 }
 ```
 
-有 `LLVM_DEBUG` 注释坦白说 "We are wasting memory here"——颜色 c 的起点取前面所有颜色的**最大**尺寸之和，而不是精确的区间装箱。结果写成属性：`local_alloc` 与需要 scratch 的 op 得到 `allocation.offset = N`，模块得到 `ttg.shared = 总字节数`——就是 `metadata["shared"]`，运行时用它设动态 shared memory 大小。
+源码注释坦白说 "We are wasting memory here"——着色之后只会把 offset 往后挪，不做精确的区间装箱。结果写成属性：`local_alloc` 与需要 scratch 的 op 得到 `allocation.offset = N`，模块得到 `ttg.shared = 总字节数`——就是 `metadata["shared"]`，运行时用它设动态 shared memory 大小。
 
-matmul 的 `ttg.shared = 32768`：流水线的两个缓冲 `2 × 128 × 32 × 2 + 2 × 32 × 128 × 2 = 32768` 字节在循环内活跃；epilogue 的 `convert_layout` scratch `128 × 128 × 2 = 32768` 字节在循环后活跃；两者不干涉、同色、`offset = 0`——**总量是 32 KB 而不是 64 KB**。[《layout 优化与 Tensor Core 路径》](/triton-compiler-layout-optimization-and-tensor-cores.html) §五.1 说的"复用同一段地址"就是这里。`rowsum` 的 16 字节是跨 warp 规约的 4 个 f32 部分结果。
+matmul 的 `ttg.shared = 32768`：流水线的两个缓冲 `2 × 128 × 32 × 2 + 2 × 32 × 128 × 2 = 32768` 字节在循环内活跃；epilogue 的 `convert_layout` scratch `128 × 128 × 2 = 32768` 字节在循环后活跃；A、B 的活跃区间相交，`calculateStarts` 给它们 0 和 16384；scratch 与两者的活跃区间都不相交，也从 0 起；没有干涉边，`allocate` 不用挪——**总量是 32 KB 而不是 64 KB**。[《layout 优化与 Tensor Core 路径》](/triton-compiler-layout-optimization-and-tensor-cores.html) §五.1 说的"复用同一段地址"就是这里。`rowsum` 的 16 字节是跨 warp 规约的 4 个 f32 部分结果。
 
 ### 3. 谁在读这些偏移
 
@@ -373,7 +382,7 @@ void MembarAnalysis::update(Operation *op, BlockInfo *blockInfo, ...) {
 }
 ```
 
-沿程序顺序扫描，维护"自上一个 barrier 以来读写过的区间"，新 op 的访问与之相交（RAW、WAR 或 WAW）就在它前面插一个 barrier。区间用的正是 `AllocateSharedMemory` 的偏移——**两个缓冲同色（同地址）但不同时活跃**时，`Membar` 仍会看到"先写 A 后读 B、地址相交"而插 barrier，这是复用地址的正确性保证。`memdesc_subslice` 的信息让分析知道两个访问是同一缓冲的不同子块（不相交，不插）。
+沿程序顺序扫描，维护"自上一个 barrier 以来读写过的区间"，新 op 的访问与之相交（RAW、WAR 或 WAW）就在它前面插一个 barrier。区间用的正是 `AllocateSharedMemory` 的偏移——**两个缓冲同地址但不同时活跃**时，`Membar` 仍会看到"先写 A 后读 B、地址相交"而插 barrier，这是复用地址的正确性保证。`memdesc_subslice` 的信息让分析知道两个访问是同一缓冲的不同子块（不相交，不插）。
 
 控制流：分析在**虚拟块**上跑不动点——`scf.for` 的循环体末尾的状态要流回开头（上一轮末尾写的、这一轮开头读，中间要 barrier），`scf.if` 的两个分支合并取并集。`RegionBranchOpInterface` 提供后继关系（[《MLIR（上）》](/mlir-ir-structure-dialects-and-ods.html) §六）。
 
@@ -400,7 +409,7 @@ Table: matmul 里 10 个 barrier 的来源
 4. `reduce` 三级：`register` 位 → 线程内加法，`lane` 位 → 每位一次 `shfl.sync.bfly`，`warp` 位 → shared memory 交换 + barrier；规模全由规约维落在 LL 的哪些位决定。rowsum：7 加 + 5 shuffle + 16 字节 scratch。
 5. `dot`：按 fragment 索引从 struct 挑元素、打包成 i32、发 `mma.sync` 内联汇编（约束 `0,1,2,3` 让累加器就地）；`local_load` 到 `#dot_op` 用 `ldmatrix`（`.trans` 折转置），地址由 `#dot_op` 与 `#shared` 的 LL 复合算出；`wgmma` 用 64 位矩阵描述符，`tcgen05` 单线程发出。
 6. `convert_layout` 三条路：寄存器重排零指令；warp 内若干轮 `shfl.idx`；否则经 shared memory，中间布局由 LL 搜索得到无 bank conflict 的 swizzle，多轮之间 barrier。
-7. `AllocateSharedMemory`：收集显式缓冲与 op 的 scratch，Liveness 算活跃区间，干涉图 first-fit 着色，同色复用地址；`allocation.offset` 与 `ttg.shared`。matmul 的流水线缓冲与 epilogue scratch 各 32 KB、不重叠、总量 32 KB。
+7. `AllocateSharedMemory`：收集显式缓冲与 op 的 scratch，Liveness 算活跃区间，`calculateStarts` 定初始 offset（不同时活跃的复用地址），干涉图 first-fit 着色把还冲突的挪开；`allocation.offset` 与 `ttg.shared`。matmul 的流水线缓冲与 epilogue scratch 各 32 KB、不重叠、总量 32 KB。
 8. `Membar`：沿程序顺序（虚拟块上的不动点）维护自上一个 barrier 以来的读写区间，新访问与之 RAW / WAR / WAW 相交就在前面插 `gpu.barrier`；`MemWaitOpTrait` 的 op 后必插。matmul 的 10 个 barrier 全部由此推出。
 
 ## 十一、自测
