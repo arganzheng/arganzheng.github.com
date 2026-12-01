@@ -747,7 +747,7 @@ flowchart TB
     subgraph nodeside["同一节点上的 CSI node 侧"]
         FUSE["<b>FUSE 客户端进程</b><br/>• DaemonSet 或 per-PVC mount Pod<br/>• 占节点 CPU / 内存<br/>• 重启时使用者 I/O 中断"]
         Hit{"数据块在<br/>本地缓存？"}
-        Cache["<b>本地 NVMe 缓存目录</b><br/>• 数据沿原路返回 Pod<br/>• hostPath / local PV<br/>• 容量与驱逐策略决定命中率"]
+        Cache["<b>本地 NVMe 缓存目录 → 数据沿原路返回 Pod</b><br/>• hostPath / local PV<br/>• 容量与驱逐策略决定命中率"]
     end
     Meta["<b>元数据引擎</b><br/>• JuiceFS：Redis / TiKV 等<br/>• Alluxio：master<br/>• open / stat 全走这里：小文件性能的来源，也是新的单点"]
     Obj["<b>对象存储（S3 / MinIO）</b><br/>数据集与权重的源"]
@@ -845,7 +845,7 @@ Table: 同步与异步 checkpoint 的算术
 
 异步 checkpoint 把存储带宽需求降了一个量级以上，代价是每节点上百 GB 的 host 内存和"最新一份可能还没落盘"的语义。平台要做的是：给训练 Pod 留够 host 内存（`resources.requests.memory` 要算上这一份）、存储网与 RDMA 网分开（否则后台写会和 all_reduce 抢带宽）、并监控 upload 的完成时间是否一直小于 checkpoint 间隔——一旦超过就会积压。
 
-把同一套算术（14 字节/参数、30 分钟一次、同步要求 1 分钟写完）推到别的规模上，下面全是推算，不是实测：
+把同一套算术（14 字节/参数、30 分钟一次、同步要求 1 分钟写完）推到别的规模上，能看出哪一项随什么变化。下面全是推算，不是实测：
 
 | 任务规模 | 状态总量 | 同步：聚合写 | 同步：每节点 | 同步：每 rank | 异步：聚合写（30 min 内） | 异步：pinned host 内存 / 节点 |
 |---|---|---|---|---|---|---|

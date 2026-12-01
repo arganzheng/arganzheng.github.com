@@ -50,7 +50,7 @@ flowchart TB
 flowchart TB
     subgraph XD["xDiT（xfuser）"]
         direction TB
-        XD1["<b>torchrun --nproc_per_node=N</b><br/>用户脚本"] --> XD2["<b>xFuserArgs.create_config() → EngineConfig</b><br/>（config/args.py，含 init_distributed_environment）"] --> XD3["<b>xDiTParallel(pipe, engine_config)</b><br/>（parallel.py）"] --> XD4["<b>xFuserPipelineWrapperRegister</b><br/>• → xFuserFluxPipeline（model_executor/pipelines/pipeline_flux.py）<br/>• 包装 diffusers 的 FluxPipeline"] --> XD5["<b>initialize_runtime_state → initialize_model_parallel</b><br/>（core/distributed/runtime_state.py / parallel_state.py）"] --> XD6["<b>xFuserFluxAttentionWrapper 替换 attention processor</b><br/>• model_executor/models/transformers/transformer_flux.py<br/>• USP：core/long_ctx_attention/"] --> XD7["<b>diffusers 的 transformer 原样执行</b><br/>每个 rank 一份"]
+        XD1["<b>torchrun --nproc_per_node=N</b><br/>用户脚本"] --> XD2["<b>xFuserArgs.create_config() → EngineConfig</b><br/>（config/args.py，含 init_distributed_environment）"] --> XD3["<b>xDiTParallel(pipe, engine_config)</b><br/>（parallel.py）"] --> XD4["<b>xFuserPipelineWrapperRegister</b><br/>→ xFuserFluxPipeline（model_executor/pipelines/pipeline_flux.py）<br/>包装 diffusers 的 FluxPipeline"] --> XD5["<b>initialize_runtime_state → initialize_model_parallel</b><br/>（core/distributed/runtime_state.py / parallel_state.py）"] --> XD6["<b>xFuserFluxAttentionWrapper 替换 attention processor</b><br/>• model_executor/models/transformers/transformer_flux.py<br/>• USP：core/long_ctx_attention/"] --> XD7["<b>diffusers 的 transformer 原样执行</b><br/>每个 rank 一份"]
     end
     classDef xd fill:#fff7e0,stroke:#c98a00,color:#222
     class XD1 xd

@@ -36,7 +36,7 @@ flowchart TB
     A1 -- "是" --> A1Y["<b>缓存</b><br/>• 命中步位置直方图：末尾命中多 → 降阈值<br/>• CFG 发灰 → 两分支分状态<br/>• 蒸馏模型 → 关缓存"]
     A1 -- "否" --> A2{"开了 FP8 / INT4 / 8-bit attention？"}
     A2 -- "是" --> A2Y["<b>量化</b><br/>• 逐层开关二分<br/>• VAE 是否被一起量化"]
-    A2 -- "否" --> A3["<b>视频闪烁</b><br/>• 逐帧 PSNR 的凹陷是否按 chunk 周期出现<br/>• 周期 → VAE 分块接缝<br/>• 随机 → 稀疏 attention"]
+    A2 -- "否" --> A3["<b>视频闪烁</b><br/>逐帧 PSNR 的凹陷是否按 chunk 周期出现：<br/>• 周期 → VAE 分块接缝<br/>• 随机 → 稀疏 attention"]
     S -- "半夜 OOM" --> O1{"报错栈在 vae.decode？"}
     O1 -- "是" --> O1Y["<b>VAE 解码峰值</b><br/>• tiling / 时间分块<br/>• 解码前先 offload DiT<br/>• Parallel VAE"]
     O1 -- "否" --> O1N["<b>DiT 激活</b><br/>• 分辨率 / 帧数的长尾请求<br/>• 限制最大形状或改走 SP 池"]
@@ -55,7 +55,7 @@ flowchart TB
 %%{init: {"flowchart": {"wrappingWidth": 545}}}%%
 %% 图：配置的推导顺序：算账 → 无损单卡 → 有损 I → 有损 II → 延迟仍不达 SLO 则多卡
 flowchart TB
-    S0["输入：模型 · 分辨率 / 帧数 · 步数 · CFG · GPU 型号与数量 · 延迟 SLO · 吞吐目标 · 质量预算"] --> S1["<b>① 算账（《负载画像》）</b><br/>• diffusion_ledger.py：三段 FLOPs / 显存 / 时间<br/>• → 单卡放不放得下？单卡延迟离 SLO 多远？"]
+    S0["输入：模型 · 分辨率 / 帧数 · 步数 · CFG · GPU 型号与数量 · 延迟 SLO · 吞吐目标 · 质量预算"] --> S1["<b>① 算账（《负载画像》）</b><br/>diffusion_ledger.py：三段 FLOPs / 显存 / 时间<br/>→ 单卡放不放得下？单卡延迟离 SLO 多远？"]
     S1 --> S2["<b>② 无损单卡（《单卡执行》）</b><br/>• offload / VAE tiling → FA3 → compile 或 BCG → 预定义分辨率 warmup<br/>• 基线：固定 seed 的 20 张图"]
     S2 --> S3["<b>③ 有损 I（《单卡执行》）</b><br/>• FP8 线性层<br/>• SageAttention<br/>• 门限 PSNR > 35 dB"]
     S3 --> S4["<b>④ 有损 II（《跨步冗余》《视频：长序列 attention》）</b><br/>• 跨步缓存阈值扫描<br/>• 稀疏 attention（视频）<br/>• 门限按产品，PSNR 30 dB 上下<br/>• 人工 A/B"]
@@ -231,7 +231,7 @@ Table: 确定性漂移的来源与对策
 
 | # | 信号 | 最可能的原因 | 先查 | 修 |
 |---|---|---|---|---|
-| 1 | **VAE 解码 OOM**：DiT 28 步跑完、最后一刻 OOM；高分辨率 / 长视频才出 | 解码器全分辩率 fp32 特征图（[《负载画像》](/diffusion-inference-workload-anatomy-and-cost-ledger.html)：2048² 8 GiB、视频百 GiB）；DiT 释放前解码 | 报错栈在 `vae.decode`；峰值显存曲线的最后一个尖峰 | VAE tiling / 时间分块<br/>DiT 权重先 offload 再解码<br/>Parallel VAE<br/>限制最大分辨率 |
+| 1 | **VAE 解码 OOM**：DiT 28 步跑完、最后一刻 OOM；高分辨率 / 长视频才出 | 解码器全分辨率 fp32 特征图（[《负载画像》](/diffusion-inference-workload-anatomy-and-cost-ledger.html)：2048² 8 GiB、视频百 GiB）；DiT 释放前解码 | 报错栈在 `vae.decode`；峰值显存曲线的最后一个尖峰 | VAE tiling / 时间分块<br/>DiT 权重先 offload 再解码<br/>Parallel VAE<br/>限制最大分辨率 |
 | 2 | **FP8 后 NaN / 全黑图 / 色偏** | 激活离群值让 per-tensor scale 饱和<br/>某些层（首末层、adaLN）不该量化<br/>VAE 被一起量化了 | 逐层开关 FP8 二分；检查 VAE 精度 | 敏感层留 bf16<br/>per-token / per-block scale<br/>VAE 保持 fp32 |
 | 3 | **缓存伪影**：细节模糊、文字粘连、颜色偏移；关掉缓存正常 | 阈值过高<br/>末尾步保护不足<br/>蒸馏模型开了缓存 | 命中步的位置分布（末尾命中太多）；模型是否少步 | 降阈值<br/>`B_n` 尾块全算<br/>蒸馏模型禁用 |
 | 4 | **CFG 模型开缓存后饱和 / 发灰** | 条件 / 无条件分支共用缓存状态 | 单独跑 CFG 关闭对比 | 按 CFG 上下文分状态（[《跨步冗余》](/timestep-redundancy-caching-and-step-skipping.html)） |
@@ -342,7 +342,7 @@ Table: 监控面板与指标
    （1）缓存阈值调出门限 → 验证质量抽检面板能独立于性能面板发现质量回归；（2）发非预定义分辨率 → 验证重编译告警与 p99 面板，以及形状限制 / warmup 列表是否完整；（3）关 VAE tiling 发 2048² → 验证显存告警、OOM 时请求失败而实例不崩、VAE 解码尖峰在显存面板可见。三次都能十分钟内定位，值班手册才完整。详见[第七章](#七可观测)。
    </details>
 
-[^q0]: p99 抬升而 p50 不变：先查重编译次数与请求形状分布（未 warmup 的分辨率触发 `torch.compile` 重编译），其次队列深度与分池负载（排队而非执行变慢）。伪影：先看是否开了跨步缓存以及命中步的位置直方图（末尾命中过多 → 细节模糊；CFG 分支共享状态 → 饱和发灰；蒸馏模型误开缓存），再看量化（FP8 色偏 / NaN、INT4 纹理）与稀疏 attention（视频闪烁），逐项关闭二分。OOM：看报错栈在不在 `vae.decode`、峰值显存曲线的最后一个尖峰——高分辩率 / 长视频的 VAE 解码峰值（2048² 8 GiB、视频百 GiB）是最常见原因，修法是 tiling / 时间分块 / Parallel VAE / 先 offload DiT。详见[第六章](#六常见故障)。
+[^q0]: p99 抬升而 p50 不变：先查重编译次数与请求形状分布（未 warmup 的分辨率触发 `torch.compile` 重编译），其次队列深度与分池负载（排队而非执行变慢）。伪影：先看是否开了跨步缓存以及命中步的位置直方图（末尾命中过多 → 细节模糊；CFG 分支共享状态 → 饱和发灰；蒸馏模型误开缓存），再看量化（FP8 色偏 / NaN、INT4 纹理）与稀疏 attention（视频闪烁），逐项关闭二分。OOM：看报错栈在不在 `vae.decode`、峰值显存曲线的最后一个尖峰——高分辨率 / 长视频的 VAE 解码峰值（2048² 8 GiB、视频百 GiB）是最常见原因，修法是 tiling / 时间分块 / Parallel VAE / 先 offload DiT。详见[第六章](#六常见故障)。
 
 [^q1]: 每步 ms（按形状分位）与由账算出的 MFU、三段各自的 ms、缓存命中率与命中步位置直方图、队列深度与估算等待、每卡峰值显存（含 VAE 解码尖峰）、每步 NCCL 时间占比与 rank 间每步时间差、重编译次数、API 的 p50 / p99 与错误率、job 积压；以及一条性能面板看不出的：定期对固定 prompt × seed 生成并与基线比 PSNR 的质量抽检。告警线：每步 +20%、命中率 ±30%、等待 > SLO/2、显存 > 90%、抽检 PSNR 低于门限 3 dB、重编译 > 0、rank 差 > 10%。详见[第七章](#七可观测)。
 

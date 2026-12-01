@@ -134,7 +134,7 @@ flowchart TB
     end
     subgraph S["顺序级：enable_sequential_cpu_offload()"]
         direction LR
-        S1["<b>每个子模块（逐层 / 逐块）</b><br/>• 用时搬入<br/>• 用完搬出"]
+        S1["<b>每个子模块</b><br/>用时搬入、用完搬出（逐层 / 逐块）"]
     end
     subgraph G["分组级：enable_group_offload() / --dit-layerwise-offload"]
         direction LR
@@ -252,7 +252,7 @@ Table: 扩散负载对编译友好的性质
 
 编译消掉的是**算子内**的开销；CUDA graph 消掉的是**算子间**的 CPU launch 开销——把一步的全部 kernel 录成一张图、一次提交。LLM decode 依赖它（每步只有几毫秒的计算、launch 开销占比大）；扩散的一步有一两百毫秒计算，launch 开销占比小，收益不如编译。但对**小模型 / 高分辨率下的多卡**（每卡计算变短）与**少步蒸馏模型**它又重要起来。
 
-CUDA graph 的问题是全图必须静态：attention 的某些后端、集合通信（多卡）、依赖 prompt 长度的部分不能录进去。SGLang 的 **breakable CUDA graph**（`--enable-breakable-cuda-graph`）把 DiT 前向按固定分辩率分段捕获、attention 与集合通信留在 eager，两者交替执行；文档给出 Qwen-Image 1024² 在 2×H200 TP2 上每步 124.7 → 83.1 ms（1.5×，Qwen-Image 60 层小算子多、launch 占比高），代价是每张卡多 5 GB 捕获显存、每个服务分辩率都要预先捕获，且与 `torch.compile`、Cache-DiT 互斥。
+CUDA graph 的问题是全图必须静态：attention 的某些后端、集合通信（多卡）、依赖 prompt 长度的部分不能录进去。SGLang 的 **breakable CUDA graph**（`--enable-breakable-cuda-graph`）把 DiT 前向按固定分辨率分段捕获、attention 与集合通信留在 eager，两者交替执行；文档给出 Qwen-Image 1024² 在 2×H200 TP2 上每步 124.7 → 83.1 ms（1.5×，Qwen-Image 60 层小算子多、launch 占比高），代价是每张卡多 5 GB 捕获显存、每个服务分辨率都要预先捕获，且与 `torch.compile`、Cache-DiT 互斥。
 
 ## 五、量化：换更快的 Tensor Core
 
@@ -360,7 +360,7 @@ Table: DiT 特有的融合 kernel 模式
 
 ### 1. 峰值的来源
 
-[《负载画像》](/diffusion-inference-workload-anatomy-and-cost-ledger.html)：FLUX 1024² 的 VAE 解码激活 2 GiB、Wan 720p 81 帧 107 GiB。解码器的最后几级在像素分辩率上以 128 通道 fp32 工作，一份特征图 = 像素数 × 128 × 4 字节。VAE 默认 **fp32**（bf16 下重建有色带与色偏——VAE 的激活范围大、对精度敏感，SGLang 的 `--vae-precision bf16` 明确标为有损）。
+[《负载画像》](/diffusion-inference-workload-anatomy-and-cost-ledger.html)：FLUX 1024² 的 VAE 解码激活 2 GiB、Wan 720p 81 帧 107 GiB。解码器的最后几级在像素分辨率上以 128 通道 fp32 工作，一份特征图 = 像素数 × 128 × 4 字节。VAE 默认 **fp32**（bf16 下重建有色带与色偏——VAE 的激活范围大、对精度敏感，SGLang 的 `--vae-precision bf16` 明确标为有损）。
 
 ### 2. tiling 与 slicing
 
@@ -382,7 +382,7 @@ Table: DiT 特有的融合 kernel 模式
 %% 图：单卡优化的顺序：bf16 基线 → 无损装下 → 无损算快 → 几乎不可见的有损 → 可见但可接受的有损 → 多卡或换模型
 flowchart TB
     S0["<b>bf16 eager 基线</b><br/>记录：<br/>• 每步 ms<br/>• 峰值显存<br/>• 一组固定 seed 的输出图"] --> S1["<b>无损：装下</b><br/>• 模型级 offload<br/>• VAE tiling<br/>• 视频：逐层 offload"]
-    S1 --> S2["<b>无损：算快</b><br/>• FA3<br/>• torch.compile（或 breakable CUDA graph）<br/>• warmup 预定义分辩率"]
+    S1 --> S2["<b>无损：算快</b><br/>• FA3<br/>• torch.compile（或 breakable CUDA graph）<br/>• warmup 预定义分辨率"]
     S2 --> S3["<b>有损 I：几乎不可见</b><br/>• FP8 线性层<br/>• SageAttention<br/>• 门限：PSNR > 35 dB"]
     S3 --> S4["<b>有损 II：可见但可接受</b><br/>• SVDQuant INT4（消费卡）<br/>• 跨步缓存（《跨步冗余》）<br/>• 稀疏 attention（《视频：长序列 attention》）<br/>• 门限：按产品定，PSNR 30 dB 上下"]
     S4 --> S5["还不够 → 多卡（《多卡并行》）或换模型（《少步与自回归》）"]
@@ -458,7 +458,7 @@ Table: 单卡优化机制在四个引擎里的实现对照
 | 量化 | 收益来自 Tensor Core 峰值，不来自字节 | FP8 GEMM 2× → 端到端 1.3–1.5×；Hopper 无 INT4 |
 | SVDQuant | 低秩分支吸收离群值 + Nunchaku 融合 kernel | FLUX 22 → 6.5 GiB；4090 上 3× vs W4A16 |
 | 评测 | 对基线图的 PSNR / SSIM / LPIPS，不是困惑度 | > 35 不可见，30–35 细看可见 |
-| VAE | fp32、像素分辩率特征图；tiling / 时间分块 | 1024² 2 GiB → tile 0.5 GiB；Wan 107 GiB → 按帧 1.3 GiB |
+| VAE | fp32、像素分辨率特征图；tiling / 时间分块 | 1024² 2 GiB → tile 0.5 GiB；Wan 107 GiB → 按帧 1.3 GiB |
 
 Table: 单卡扩散执行的规则与数字小结
 
@@ -489,11 +489,11 @@ Table: 单卡扩散执行的规则与数字小结
    Hopper 没有 INT4 Tensor Core（有 FP8 / INT8），W4A4 在 H100 上只能反量化后用 bf16 / FP8 算，省显存不省时间；Ada / Ampere / Blackwell 有 INT4（或 NVFP4）Tensor Core，吞吐 4×。低秩分支 $$X L_1 L_2$$（秩 32）FLOPs 不到 2%，但单独跑要多读写一遍激活 $$[N, d]$$——在 memory-bound 的小 kernel 上这是 20% 的时间；Nunchaku 把它融进 INT4 GEMM（共享输入读取、直接加进累加器）才让它只占 2%。详见[第五章](#五量化换更快的-tensor-core)。
    </details>
 
-4. 一个 FLUX 服务允许用户任选分辩率，开了 `torch.compile` 之后 p99 延迟反而恶化。最可能的原因是什么？两种对策？
+4. 一个 FLUX 服务允许用户任选分辨率，开了 `torch.compile` 之后 p99 延迟反而恶化。最可能的原因是什么？两种对策？
 
    <details markdown="1">
    <summary>答案</summary>
-   每个新的 $$(H, W)$$ 组合都是新形状，触发重编译（FLUX 一次 1–3 分钟），分辩率组合多时不断重编译。对策：只允许一组预定义分辩率并在启动时预编译（`--warmup-resolutions`）；或 `dynamic=True` 用符号形状（GEMM 调优变弱）。[《配置、评测与排障》](/diffusion-inference-configuration-evaluation-and-troubleshooting.html)称之为"重编译风暴"。详见[第四章](#四编译与-cuda-graph)。
+   每个新的 $$(H, W)$$ 组合都是新形状，触发重编译（FLUX 一次 1–3 分钟），分辨率组合多时不断重编译。对策：只允许一组预定义分辨率并在启动时预编译（`--warmup-resolutions`）；或 `dynamic=True` 用符号形状（GEMM 调优变弱）。[《配置、评测与排障》](/diffusion-inference-configuration-evaluation-and-troubleshooting.html)称之为"重编译风暴"。详见[第四章](#四编译与-cuda-graph)。
    </details>
 
 5. SageAttention 把 Q·K 量化到 INT8，LLM 上会改变生成的 token，扩散上却几乎不可见。两个原因？它仍然被列为"有损"，最先坏的是什么？

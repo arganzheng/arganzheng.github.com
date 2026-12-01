@@ -11,7 +11,7 @@ date: 2026-09-13 20:00:00
 
 九篇正文回答了一个问题：**图像与视频生成这种 compute-bound 的负载，推理系统该长什么样，为什么 vLLM 的那一套在它身上大半用不上**。[《负载画像》](/diffusion-inference-workload-anatomy-and-cost-ledger.html)算清一次生成三段的 FLOPs、字节与秒，[《单卡执行》](/single-gpu-diffusion-execution-attention-compile-quantization-offload.html)在单卡上换 MFU，[《跨步冗余》](/timestep-redundancy-caching-and-step-skipping.html)利用相邻步的冗余改有效步数，[《视频：长序列 attention》](/video-diffusion-long-sequence-attention-and-sparsity.html)算视频的 $$N^2$$ 与稀疏化，[《多卡并行》](/multi-gpu-diffusion-parallelism-usp-cfg-pipefusion.html)用通信换墙钟，[《少步与自回归》](/few-step-and-autoregressive-video-generation-systems.html)看步数被蒸馏掉之后系统怎样变、KV cache 怎样回来，[《serving 形态》](/diffusion-serving-shapes-batching-disaggregation-and-cost.html)把这些放进一个服务，[《三个引擎的对照》](/diffusion-engines-compared-sglang-diffusion-vllm-omni-xdit.html)走一遍三个引擎，[《配置、评测与排障》](/diffusion-inference-configuration-evaluation-and-troubleshooting.html)变成配置、评测与排障。九篇合起来，是[《大模型推理系统揭秘》](/deep-dive-into-vllm.html)那条推理主线的另一半。
 
-本文不讲新内容，做三件事：把九篇压成一张表与九段回顾，把贯穿九篇的几条线拎出来，然后给一套三段式的通关自测——判断与计算、跨篇综合、面试题。各篇末尾的自测检验的是"这一篇读懂了没有"，这里检验的是"九篇能不能连起来用"。《配置、评测与排障》末尾的"系列总结"一节（九篇的账、与 LLM serving 的对照、三种能力）也并入本文。
+本文不讲新内容，做三件事：把九篇压成一张表与九段回顾，把贯穿九篇的几条线拎出来，然后给一套三段式的通关自测——判断与计算、跨篇综合、面试题。各篇末尾的自测检验的是"这一篇读懂了没有"，这里检验的是"九篇能不能连起来用"。
 
 > **读完这九篇，你应该能回答哪些问题？[^q0] 哪些数字与结论必须能脱口而出？[^q1] 怎么判断自己是"读过"还是"掌握"了？[^q2]**
 

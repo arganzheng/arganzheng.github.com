@@ -365,6 +365,7 @@ Prometheus 的 ServiceMonitor（dcgm-exporter Helm 的 `serviceMonitor.enabled`�
 > Micrometer 里给一个计数器多挂一个 tag，成本通常忽略不计：tag 的取值是有限的几个枚举，多一维就多几条时序。这一层的 label 取值不是枚举，是**每次部署、每次调度都在变的字符串**：`pod-template-hash`、`batch.kubernetes.io/job-name` 每次发布一换，每张卡每换一个 Pod 就是一组新时序；`model_name` 和 `fairness_id` 的取值是租户数。
 >
 > 所以这里加 label 之前要先问一句"它一个月会出现多少个不同的值"。超过上限还有一个后果是别处没有的：**指标库不会崩，账单会出错**——超限的值被折叠成 `other`，总数仍然对得上，只是多出一笔没人认领的成本。
+
 - **每 rank 的训练指标**。1024 个 rank × 每 rank 十几个指标是可以接受的（一两万条），但如果再乘上 `step` 作为标签就不行——step 是值不是标签，这是 Prometheus 与 TensorBoard 的分工边界。
 
 一个经验的阈值：单个 Prometheus 的活跃时序控制在几百万以内；每加一个标签之前，先算它的取值个数。

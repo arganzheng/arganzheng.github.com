@@ -246,7 +246,7 @@ Table: 自回归视频生成的代表工作
 %%{init: {"flowchart": {"wrappingWidth": 200, "padding": 12}}}%%
 %% 图：一个 chunk 的前向：3 个 latent 帧的 token 走 4 步，attention 看前面 chunk 的 KV cache，算完把自己的 K / V 追加进去
 flowchart LR
-    KV["<b>KV cache</b><br/>• chunk 1 … k−1 的 K / V<br/>• 每层、每 head"] --> ATT
+    KV["<b>KV cache</b><br/>chunk 1 … k−1 的 K / V<br/>（每层、每 head）"] --> ATT
     subgraph CHUNK["第 k 个 chunk（3 个 latent 帧 = 4,680 token）× 4 步"]
         direction TB
         IN["噪声 chunk + 条件"] --> ATT["<b>attention</b><br/>• Q = 本 chunk<br/>• K/V = 本 chunk ∪ 缓存"] --> OUT["去噪 4 步 → clean chunk"]

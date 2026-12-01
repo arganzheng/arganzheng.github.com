@@ -167,7 +167,7 @@ GIE 在 `docs/proposals/003-model-server-protocol/README.md` 里把 EPP 对引�
 
 ### 1. v1.6.1 的仓库分工
 
-文档和早期博客里的路径已经对不上了，下表是各样东西在 v1.6.1 里的位置：
+各样东西的位置如下：
 
 | 东西 | v1.6.1 所在 | API group / 路径 |
 |---|---|---|
@@ -748,7 +748,7 @@ spec:
     streamDisconnect: bill_generated
 ```
 
-"三倍"落在 `tpm` 与 `concurrency` 上；"谁先服务"落在 `objective` 上。如果两个租户应当**同等优先、只是额度不同**，就让两者都用 `standard-traffic`，靳 `round-robin-fairness-policy` 在饱和时轮转两条流，而三倍的差别只由外层的 TPM 体现。
+"三倍"落在 `tpm` 与 `concurrency` 上；"谁先服务"落在 `objective` 上。如果两个租户应当**同等优先、只是额度不同**，就让两者都用 `standard-traffic`，靠 `round-robin-fairness-policy` 在饱和时轮转两条流，而三倍的差别只由外层的 TPM 体现。
 
 这些限制是**每租户每模型**的，而不是每租户总量的。两个模型的池是两组 GPU，一个租户在 7B 池上的用量不应吃掉它在 70B 池上的额度；反过来，总量配额（一个租户一个月花多少钱）是 FinOps 的事，下一篇讨论。
 
@@ -916,7 +916,7 @@ EPP 在 `modelRewriteIfNeeded` 里按规则改写请求体的 `model`，改写�
 flowchart TB
     REQ["<b>请求</b><br/>• model=llama-70b 或 support-assistant<br/>• IPP 都映射为 X-Gateway-Base-Model-Name: llama-70b"]
     subgraph route["HTTPRoute llama-70b —— 池间灰度（跨缓存边界）"]
-        R1["<b>rule 1</b><br/>• 匹配 header x-canary=fp8<br/>• 或认证层注入的 x-tenant-tier=internal"]
+        R1["<b>rule 1</b><br/>匹配 header x-canary=fp8<br/>或认证层注入的 x-tenant-tier=internal"]
         R2["<b>rule 2：无 header 条件</b><br/>weight 90 / 10，按请求随机"]
     end
     subgraph poolA["InferencePool llama-70b-bf16 —— 独立 EPP 与前缀索引"]

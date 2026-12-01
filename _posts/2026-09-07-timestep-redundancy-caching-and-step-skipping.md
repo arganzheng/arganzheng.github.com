@@ -267,7 +267,7 @@ Table: 跨步缓存伪影的形态、原因与对策
 
 ### 3. 阈值怎么定
 
-服务侧的做法：对每个模型 × 分辩率 × 步数，离线用一个几十条 prompt 的固定集扫阈值，记录（加速比，PSNR 分布的 p10，人工 A/B 通过率），选质量预算内的最大阈值，作为该配置的默认；允许用户按请求关闭（SGLang 的 `--enable-cache-dit` 与 `--cache-dit-params` 是采样参数、可按请求传）。[《配置、评测与排障》](/diffusion-inference-configuration-evaluation-and-troubleshooting.html)给出完整流程。
+服务侧的做法：对每个模型 × 分辨率 × 步数，离线用一个几十条 prompt 的固定集扫阈值，记录（加速比，PSNR 分布的 p10，人工 A/B 通过率），选质量预算内的最大阈值，作为该配置的默认；允许用户按请求关闭（SGLang 的 `--enable-cache-dit` 与 `--cache-dit-params` 是采样参数、可按请求传）。[《配置、评测与排障》](/diffusion-inference-configuration-evaluation-and-troubleshooting.html)给出完整流程。
 
 > [!NOTE] Java 经验参照：降级开关
 >
@@ -355,7 +355,7 @@ Table: 跨步缓存在四个引擎里的实现对照
 | 结构 | 便宜信号 → 阈值 → 复用缓存残差；首末步强制全算 | 全是 hook |
 | 信号 | TeaCache：调制后输入的 L1 差 + 多项式<br/>FBCache：首块残差差<br/>MagCache：离线幅度曲线 | 成本 ≈ 0 / 1 个 block / 0 |
 | 账 | $$T \to T_\text{full} + T_\text{hit}\,\epsilon$$；speedup $$\approx T / T_\text{full}$$ | 命中 12 步 1.75×<br/>上限约 2×<br/>视频可到 4× |
-| 阈值 | 按模型 × 分辩率 × 步数扫曲线，取质量预算内最大 | FLUX TeaCache 0.25 / 0.4 / 0.6 → 1.5 / 1.8 / 2.0× |
+| 阈值 | 按模型 × 分辨率 × 步数扫曲线，取质量预算内最大 | FLUX TeaCache 0.25 / 0.4 / 0.6 → 1.5 / 1.8 / 2.0× |
 | 质量 | 对基线图 PSNR / LPIPS<br/>FID 无用<br/>细节与文字先坏 | 0.4 → 约 30 dB |
 | CFG | 两份状态 | 混用 → 饱和 / 发灰 |
 | 序列并行 | 决策全局一致（all-reduce 信号或 rank 0 广播） | 否则结果错或 hang |

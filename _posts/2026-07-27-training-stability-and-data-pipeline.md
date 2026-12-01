@@ -220,7 +220,7 @@ bf16 成因的指纹：spike **没有任何前兆**，grad norm 在同一步跳�
 
 ### 4. 成因三：注意力 logit 增长
 
-Wortsman et al. 2023（"Small-scale proxies for large-scale Transformer training instabilities"）用小模型复现了大模型的两种不稳定，其中第一种就是**注意力 logit 增长**：$$q \cdot k / \sqrt{d}$$ 的量级随 $$\|W_q\| \|W_k\|$$ 的增长而增长，训练到一定阶段某些头的 logit 达到几百，softmax 饱和成 one-hot，梯度要么穿不过（softmax 的 Jacobian 接近零）要么在 bf16 里失去分辩率。ViT-22B（Dehghani et al. 2023）是最早公开报告靶向这个问题的：在 $$q$$、$$k$$ 上各加一个 LayerNorm 再做点积，把 logit 的量级钉在 $$\sqrt{d}$$ 附近。
+Wortsman et al. 2023（"Small-scale proxies for large-scale Transformer training instabilities"）用小模型复现了大模型的两种不稳定，其中第一种就是**注意力 logit 增长**：$$q \cdot k / \sqrt{d}$$ 的量级随 $$\|W_q\| \|W_k\|$$ 的增长而增长，训练到一定阶段某些头的 logit 达到几百，softmax 饱和成 one-hot，梯度要么穿不过（softmax 的 Jacobian 接近零）要么在 bf16 里失去分辨率。ViT-22B（Dehghani et al. 2023）是最早公开报告靶向这个问题的：在 $$q$$、$$k$$ 上各加一个 LayerNorm 再做点积，把 logit 的量级钉在 $$\sqrt{d}$$ 附近。
 
 这一成因的指纹是**唯一能在事前几百步就看到的**：注意力 logit 最大值单调上升，越过某个阈值（经验上 bf16 下 100 左右开始危险）后 loss 才反应。Megatron 0.18.0 把这个信号做成了可选项：`TransformerConfig.log_max_attention_logit`，开着时 `megatron/core/optimizer/qk_clip.py` 的 `clip_qk(model, log_max_only=True)` 每步遍历各层的 `core_attention.current_max_attn_logits`，在 DP（含 CP）组上取 MAX 后返回全模型的最大 logit，`training.py` 的 `train_step()` 把它作为 `log_max_attention_logit` 返回给日志。同一文件还实现了 MuonClip 风格的 `qk_clip`：`qk_clip_threshold`（默认 100）与 `qk_clip_alpha`（默认 0.5），超过阈值时按 $$\eta = \min(\text{threshold} / \max\text{logit}, 1)$$ 缩放 $$W_q$$、$$W_k$$——这是"处理"而不只是"记录"。
 
