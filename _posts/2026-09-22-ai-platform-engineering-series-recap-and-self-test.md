@@ -104,7 +104,7 @@ Table: 本文的章节安排
 
 **核心问题**：两个团队各有 16 卡配额，A 提交了一个 32 卡任务，B 的卡空着。Volcano、Kueue、Slurm 里这个任务分别会怎样？借用、抢占、等待各自的配置是什么？
 
-**结论**：kube-scheduler 逐 Pod 决定，32 卡任务调度了 30 个就卡住——已起的 Pod 占着卡等 rendezvous 超时、重建、再等，两个大任务互相卡成活锁；"要么全起要么都不起"只能在调度 / 准入层做。Volcano 换掉调度器：Job → PodGroup（`minMember`）→ Queue，`allocate` 模拟全部 task、`JobReady` 才 Commit；`guarantee ≤ deserved ≤ capability` 表达保底 / 可借可收 / 上限，`reclaim` 收回超出 `deserved` 的部分，但 gang 插件不允许把 Job 打到 `minMember` 以下，满 gang 任务要靠 v1.15 的 `gangreclaim` 才收得回。Kueue 不换调度器：webhook 置 `suspend=true`，Workload → LocalQueue → ClusterQueue，cohort 内按 `borrowingLimit` / `lendingLimit` 借用，`reclaimWithinCohort` 把整个 Workload 驱逐回队列。差别在介入时机：Volcano 在 Pod 之后做节点级 gang，Kueue 在 Pod 之前做配额级 gang，后者的盲区是节点级放置，TAS 补这一块。拓扑 `hard` 约束换可预期的带宽，代价是等更久。Slurm 默认 `GrpTRES` 硬配额根本不借。
+**结论**：kube-scheduler 逐 Pod 决定，32 卡任务调度了 30 个就卡住——已起的 Pod 占着卡等 rendezvous 超时、重建、再等，两个大任务互相卡成活锁；"要么全起要么都不起"只能在调度 / 准入层做。Volcano 换掉调度器：Job → PodGroup（`minMember`）→ Queue，`allocate` 逐个模拟 task、`JobReady` 才 Commit；`guarantee ≤ deserved ≤ capability` 表达保底 / 可借可收 / 上限，`reclaim` 收回超出 `deserved` 的部分，但 gang 插件不允许把 Job 打到 `minMember` 以下，满 gang 任务要靠 v1.15 的 `gangreclaim` 才收得回。Kueue 不换调度器：webhook 置 `suspend=true`，Workload → LocalQueue → ClusterQueue，cohort 内按 `borrowingLimit` / `lendingLimit` 借用，`reclaimWithinCohort` 把整个 Workload 驱逐回队列。差别在介入时机：Volcano 在 Pod 之后做节点级 gang，Kueue 在 Pod 之前做配额级 gang，后者的盲区是节点级放置，TAS 补这一块。拓扑 `hard` 约束换可预期的带宽，代价是等更久。Slurm 默认 `GrpTRES` 硬配额根本不借。
 
 **必记**：
 
