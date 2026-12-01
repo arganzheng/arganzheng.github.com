@@ -11,27 +11,43 @@ updated: 2026-11-23
 
 十篇正文回答了一个问题：**一个几十层甚至上百层的网络，为什么能训、什么时候不能训、训不动的时候该看哪个数字**。[《深度模型演进史》](/evolution-of-deep-models-from-perceptron-to-transformer.html)用三起两落的时间线串起阈值单元、感知机、反向传播、CNN、Embedding、RNN、attention 与 Transformer，也用 XOR 区分“能表示”与“能学会”；[《损失函数》](/loss-functions-from-mse-to-dpo.html)把「好」写成一个可求导的数，第三至第七篇是训练动力学——反向传播写出梯度，激活函数改变梯度，初始化 / 归一化 / 残差稳定深层，优化器定步长，正则化讨论泛化；后三篇分别讲视觉、表示与序列结构。十篇合起来，是 Transformer 组件的来历，也是读预训练技术报告中训练配方的公式出处。
 
-回看这段历史，可以记住三件事：单个线性边界无法表达 XOR；多层网络的表达能力要靠反向传播、初始化、数据与算力才能变成可训练系统；卷积、词向量、循环与 attention 是交叉发展的分支，并非一条必然的进步直线。演进史的复习题：①感知机与 ADALINE 的更新分别看什么误差？②万能逼近定理为什么不能保证训练成功？③AlexNet 的 top-5 结果与 Transformer 的 BLEU / 训练成本分别说明了什么？
+回看这段历史，可以记住三件事：
 
-本文不讲新内容，做三件事：把十篇压成一张表与十段回顾，把贯穿系列的几条线拎出来，然后给一套通关自测——判断与计算、跨篇综合、面试题，以及激活函数与 Embedding 的加试。各篇末尾的自测检验的是"这一篇读懂了没有"，这里检验的是"十篇能不能连起来用"。
+1. 单个线性边界无法表达 XOR；
+2. 多层网络的表达能力要靠反向传播、初始化、数据与算力才能变成可训练系统；
+3. 卷积、词向量、循环与 attention 是交叉发展的分支，并非一条必然的进步直线。
+
+演进史的复习题：
+
+1. 感知机与 ADALINE 的更新分别看什么误差？
+2. 万能逼近定理为什么不能保证训练成功？
+3. AlexNet 的 top-5 结果与 Transformer 的 BLEU / 训练成本分别说明了什么？
+
+本文不讲新内容，做三件事：
+
+1. 把十篇压成一张表与十段回顾；
+2. 把贯穿系列的几条线拎出来；
+3. 给一套通关自测——判断与计算、跨篇综合、面试题，以及激活函数与 Embedding 的加试。
+
+各篇末尾的自测检验的是"这一篇读懂了没有"，这里检验的是"十篇能不能连起来用"。
 
 > **读完这十篇，你应该能回答哪些问题？[^q0] 哪些数字与结论必须能脱口而出？[^q1] 怎么判断自己是"读过"还是"掌握"了？[^q2]**
 
-先把整个系列放在一张图上——箭头是**推导或前置上的依赖**（箭头尾端的结论被箭头头端当作前提），不是阅读顺序：
+下图的箭头是**推导或前置上的依赖**（箭头尾端的结论被箭头头端当作前提），不是阅读顺序：
 
 ```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 190}}}%%
+%%{init: {"flowchart": {"wrappingWidth": 300}}}%%
 %% 图：深度学习基础全景：写出梯度、看激活、稳定训练、定步长、看泛化，再走过卷积、表示与循环
 flowchart TB
-    H["<b>01 深度模型演进史</b><br/>感知机 → Transformer"] --> D0["<b>02 损失函数</b><br/>「好」写成可求导的标量<br/>$$G_Z = (P - Y)/m$$ 是反向起点"]
+    H["<b>01 深度模型演进史</b><br/>感知机 → Transformer"] --> D0["<b>02 损失函数</b><br/>• 「好」写成可求导的标量<br/>• $$G_Z = (P - Y)/m$$ 是反向起点"]
     D0 --> D1["<b>03 反向传播</b><br/>写出那串 Jacobian 的乘积"]
     D1 --> D2["<b>04 激活函数</b><br/>非线性改变梯度与 FFN"]
     D2 --> D3["<b>05 初始化 / 归一化 / 残差</b><br/>稳定深层训练"]
     D3 --> D4["<b>06 优化器</b><br/>稳定梯度后怎样定步长"]
     D4 --> D5["<b>07 正则化与泛化</b><br/>挑出的解为什么泛化"]
-    D3 --> D6["<b>08 CNN</b><br/>局部性、参数共享与残差"]
+    D3 --> D6["<b>08 CNN</b><br/>• 局部性<br/>• 参数共享<br/>• 残差"]
     D6 --> D7["<b>09 Embedding</b><br/>离散 token → 可学习向量"]
-    D7 --> D8["<b>10 RNN</b><br/>BPTT 衰减；attention 的前史"]
+    D7 --> D8["<b>10 RNN</b><br/>• BPTT 衰减<br/>• attention 的前史"]
     D8 -. "seq2seq 瓶颈 → attention 诞生" .-> T["→ L4 Transformer"]
     D6 -. "patch → token（ViT）" .-> T
 
@@ -43,7 +59,7 @@ flowchart TB
 
 ## 一、总览：系列回答的问题与主线
 
-系列的一句话主张是：**深网络训练里的每个现象都能推到公式、代到数字、用几十行代码复现，然后在 LLM 里认出它的形态**。主线是一条连乘链：前向的方差每层乘一个因子、反向的梯度是一串 Jacobian 的乘积，因子偏离 1 就指数放大或消失——[《反向传播》](/backpropagation-by-hand.html)写出这串乘积，[《激活函数》](/activation-functions-from-sigmoid-to-swiglu.html)展示激活导数如何改变它，[《训练为什么不稳定》](/initialization-normalization-and-residual.html)用初始化 / 归一化 / 残差稳定深层，[《优化器》](/optimizers-from-sgd-to-adamw.html)定步长，[《正则化与泛化》](/regularization-and-generalization.html)讨论泛化；[《CNN》](/cnn-from-lenet-to-resnet-and-vit.html)与[《RNN》](/rnn-lstm-and-the-birth-of-attention.html)在卷积与循环两条线上再看同一条链，[《Embedding 与表示学习》](/embedding-and-representation-learning.html)补上离散 token 如何变成上下文表示。十篇用配套脚本与 NumPy 小框架，实验可在笔记本 CPU 上复现。
+系列的主张是：**深网络训练里的每个现象都能推到公式、代到数字、用几十行代码复现，然后在 LLM 里认出它的形态**。主线是一条连乘链：前向的方差每层乘一个因子、反向的梯度是一串 Jacobian 的乘积，因子偏离 1 就指数放大或消失——[《反向传播》](/backpropagation-by-hand.html)写出这串乘积，[《激活函数》](/activation-functions-from-sigmoid-to-swiglu.html)展示激活导数如何改变它，[《训练为什么不稳定》](/initialization-normalization-and-residual.html)用初始化 / 归一化 / 残差稳定深层，[《优化器》](/optimizers-from-sgd-to-adamw.html)定步长，[《正则化与泛化》](/regularization-and-generalization.html)讨论泛化；[《CNN》](/cnn-from-lenet-to-resnet-and-vit.html)与[《RNN》](/rnn-lstm-and-the-birth-of-attention.html)在卷积与循环两条线上再看同一条链，[《Embedding 与表示学习》](/embedding-and-representation-learning.html)补上离散 token 如何变成上下文表示。十篇用配套脚本与 NumPy 小框架，实验可在笔记本 CPU 上复现。
 
 | 篇 | 回答的问题 | 一句话结论 | 必记的数字 / 公式 |
 |---|---|---|---|
@@ -320,7 +336,7 @@ Table: 本文的章节安排
 
 Table: 贯穿十篇的推导、数字与 LLM 线索
 
-概念之间真实的依赖关系（不是阅读顺序）画出来是这样——连乘导致消失 / 爆炸，三种修法各接一环，残差又带出新的约束：
+下图是概念之间真实的依赖关系（不是阅读顺序）：连乘导致消失 / 爆炸，三种修法各接一环，残差又带出新的约束。
 
 ```mermaid
 %% 图：Transformer 部件的来历：连乘导致消失 / 爆炸，三种修法各接一环，残差又带出新的约束
@@ -343,7 +359,7 @@ flowchart TB
 |---|---|---|---|
 | 反向传播要算出每层的 Jacobian | 一个 20 万参数网络的一层 Jacobian 就有 13 GB | 只算 VJP $$J^T v$$，对 Linear 就是两个 GEMM | [《反向传播》](/backpropagation-by-hand.html) |
 | 激活显存与参数量成正比 | 每层保存的是该层输入 $$[m, \text{宽度}]$$ | 与 batch × 序列长 × 层数 × 宽度成正比，与参数量无关<br/>重算用 33% 算力换掉 | [《反向传播》](/backpropagation-by-hand.html) |
-| 初始化对了深网络就能训 | 初��化只管 $$t = 0$$<br/>训练后因子偏离、随机乘积分布变宽 | Kaiming 的 64 层 plain 网络梯度范数在层间 1.7 到 13，lr 0.05 三步 NaN | [《训练为什么不稳定》](/initialization-normalization-and-residual.html) |
+| 初始化对了深网络就能训 | 初始化只管 $$t = 0$$<br/>训练后因子偏离、随机乘积分布变宽 | Kaiming 的 64 层 plain 网络梯度范数在层间 1.7 到 13，lr 0.05 三步 NaN | [《训练为什么不稳定》](/initialization-normalization-and-residual.html) |
 | 加了 LayerNorm 就不需要残差 | 归一化切断前向连乘，反向仍是 64 个 Jacobian 的乘积 | 无残差加 LN 300 步 37%<br/>残差把梯度范数拉到各层均匀 | [《训练为什么不稳定》](/initialization-normalization-and-residual.html) |
 | Post-Norm 效果好，LLM 应该用它 | 顶层梯度是底层 4 倍，需要 warmup、深了难训 | LLM 用 Pre-Norm 加 final norm<br/>lr 0.05 时 91.6% 对 8.8% | [《训练为什么不稳定》](/initialization-normalization-and-residual.html) |
 | Adam + $$L_2$$ 就是 AdamW | $$\lambda\theta$$ 混进 $$g$$ 被 $$1/\sqrt{v}$$ 缩放，梯度小的参数被过度衰减 | 同一 $$\lambda = 0.1$$：$$\lVert W_1 \rVert$$ 2.33 对 23.59，准确率 86.2% 对 95.6% | [《优化器》](/optimizers-from-sgd-to-adamw.html) |

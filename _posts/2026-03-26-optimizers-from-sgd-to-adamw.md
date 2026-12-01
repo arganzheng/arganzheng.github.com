@@ -44,21 +44,13 @@ Table: 两种训练策略（与优化器无关，套在任何优化器外面）
 %%{init: {"flowchart": {"wrappingWidth": 200}}}%%
 %% 图：一步 AdamW 更新的解剖：梯度经裁剪、两个矩、学习率调度，weight decay 走一条不经过矩的支路
 flowchart LR
-    G["梯度 $$g_t$$"] --> C["裁剪
-$$g \leftarrow g \cdot \min(1, c/\lVert g \rVert)$$"]
-    C --> M["`**一阶矩 m**
-$$m \leftarrow \beta_1 m + (1-\beta_1) g$$
-（Momentum：方向）`"]
-    C --> V["`**二阶矩 v**
-$$v \leftarrow \beta_2 v + (1-\beta_2) g^2$$
-（每参数的尺度）`"]
-    M --> D["$$\hat m / (\sqrt{\hat v} + \epsilon)$$
-量级 ≈ 1，与 g 大小无关"]
+    G["梯度 $$g_t$$"] --> C["<b>裁剪</b><br/>$$g \leftarrow g \cdot \min(1, c/\lVert g \rVert)$$"]
+    C --> M["<b>一阶矩 m</b><br/>$$m \leftarrow \beta_1 m + (1-\beta_1) g$$<br/>• Momentum：方向"]
+    C --> V["<b>二阶矩 v</b><br/>$$v \leftarrow \beta_2 v + (1-\beta_2) g^2$$<br/>• 每参数的尺度"]
+    M --> D["<b>归一化的更新量</b><br/>$$\hat m / (\sqrt{\hat v} + \epsilon)$$<br/>• 量级 ≈ 1<br/>• 与 g 大小无关"]
     V --> D
-    D --> LR["× $$\eta_t$$
-（warmup / cosine / WSD）"]
-    TH["参数 $$\theta$$"] --> WD["`**weight decay**
-$$\eta_t \cdot \lambda \cdot \theta$$`"]
+    D --> LR["<b>× $$\eta_t$$</b><br/>• warmup<br/>• cosine<br/>• WSD"]
+    TH["参数 $$\theta$$"] --> WD["<b>weight decay</b><br/>$$\eta_t \cdot \lambda \cdot \theta$$"]
     LR --> UPD(("−"))
     WD --> UPD
     UPD --> NEW["$$\theta_{\text{new}}$$"]
@@ -71,7 +63,7 @@ $$\eta_t \cdot \lambda \cdot \theta$$`"]
 
 黄色是两份与参数同形的状态（每参数 8 字节，第八章的账）；weight decay 那条路直接从 $$\theta$$ 出发绕过了矩的归一化——这正是 AdamW 与"在 loss 里加 $$L_2$$"的区别（第五章），后者的 $$\lambda\theta$$ 会混进 $$g$$ 再被 $$\sqrt{v}$$ 除掉。
 
-抽象归抽象，放到一个具体梯度上走一遍就一目了然了。同一个标量参数 $$\theta = 1.0$$、同一个梯度 $$g = 0.5$$、$$\eta = 0.1$$，四种优化器第一步的中间量（[`case_06_optimizer_toys.py`](https://github.com/arganzheng/ai-learning-labs/blob/main/deep-learning-foundations/case_06_optimizer_toys.py) 的 `one-step`）：
+**例子**：同一个标量参数 $$\theta = 1.0$$、同一个梯度 $$g = 0.5$$、$$\eta = 0.1$$，四种优化器第一步的中间量（[`case_06_optimizer_toys.py`](https://github.com/arganzheng/ai-learning-labs/blob/main/deep-learning-foundations/case_06_optimizer_toys.py) 的 `one-step`）：
 
 ![同一个梯度 \\(g=0.5\\) 下四种优化器的第一步：SGD 与 Momentum 都是 \\(-0.05\\)；Adam 先算 \\(m=0.050\\)、\\(v=2.5\times10^{-4}\\)，偏差修正后 \\(\hat m=g\\)、\\(\hat v=g^2\\)，更新量 \\(-0.100\approx-\eta\,\mathrm{sign}(g)\\) 与 \\(g\\) 大小无关；AdamW 在 Adam 项 \\(-0.100\\) 之外加一条不进矩的 wd 支路 \\(-\eta\lambda\theta=-0.010\\)，合计 \\(-0.110\\)](/img/in-post/dl-opt-one-step.svg)
 
@@ -160,7 +152,7 @@ $$
 
 ### 2. 线性 scaling 规则
 
-由此得到一个直接的推论。$$k$$ 步 batch 为 $$B$$、学习率 $$\eta$$ 的 SGD，总位移是 $$-\eta \sum_{j=1}^{k} g_{B}^{(j)}$$；一步 batch 为 $$kB$$、学习率 $$k\eta$$ 的 SGD，位移是 $$-k\eta\, g_{kB} = -\eta \sum_{j=1}^{k} g_{B}^{(j)}$$（把大 batch 拆成 $$k$$ 个小 batch）。**如果这 $$k$$ 步之内梯度基本不变**，两者走到同一个地方。这就是 Goyal 等 2017 的线性 scaling 规则：batch 乘 $$k$$，学习率乘 $$k$$，训练轨迹近似不变，而每个样本的计算量不变、步数少 $$k$$ 倍——这是大 batch 训练的全部动机。
+$$k$$ 步 batch 为 $$B$$、学习率 $$\eta$$ 的 SGD，总位移是 $$-\eta \sum_{j=1}^{k} g_{B}^{(j)}$$；一步 batch 为 $$kB$$、学习率 $$k\eta$$ 的 SGD，位移是 $$-k\eta\, g_{kB} = -\eta \sum_{j=1}^{k} g_{B}^{(j)}$$（把大 batch 拆成 $$k$$ 个小 batch）。**如果这 $$k$$ 步之内梯度基本不变**，两者走到同一个地方。这就是 Goyal 等 2017 的线性 scaling 规则：batch 乘 $$k$$，学习率乘 $$k$$，训练轨迹近似不变，而每个样本的计算量不变、步数少 $$k$$ 倍——这是大 batch 训练的全部动机。
 
 ### 3. 梯度累积：用小显存模拟大 batch
 
@@ -184,7 +176,7 @@ for micro_step, (inputs, targets) in enumerate(loader):
 
 它用更多前向 / 反向调用换更低的峰值激活显存；激活显存随 micro-batch 大小增长，参数与优化器状态不变。BatchNorm 的均值、方差仍按每个 micro-batch 单独统计，因此不等价于一次性的大 batch；LayerNorm 与 RMSNorm 在样本 / token 内归一化，不受跨 micro-batch 统计差异影响。
 
-实测一下（`case_06_optimizer_toys.py` 的 `grad-accum`，两层 MLP、batch 64 拆成 4×16）：
+实测结果（`case_06_optimizer_toys.py` 的 `grad-accum`，两层 MLP、batch 64 拆成 4×16）：
 
 ```text
 两层 MLP 784-256-10，batch 64 一次反向 vs 4×16 累积（loss/4）
@@ -410,7 +402,13 @@ SGD 不裁剪时一个坏 batch 让 loss 从 0.19 跳到 1.18，400 步后仍没
 
 ### 3. 梯度范数曲线怎么读
 
-梯度范数是训练里第二重要的曲线（第一是 loss）。健康的形状：初期较大、随 loss 下降而下降、后期在一个水平上小幅波动。三种病态：**持续上升**——学习率太大或某层失稳，spike 的前兆；**周期性尖峰**——数据里有周期出现的异常样本（比如每个 epoch 同一位置的坏文件）；**裁剪一直在介入**（范数长期高于 $$c$$）——说明 $$c$$ 设得太小或学习率太大，裁剪变成了在系统性地缩小学习率。记录"被裁剪的步数比例"是一个便宜的健康指标。
+梯度范数是训练里第二重要的曲线（第一是 loss）。健康的形状：初期较大、随 loss 下降而下降、后期在一个水平上小幅波动。三种病态：
+
+1. **持续上升**——学习率太大或某层失稳，spike 的前兆；
+2. **周期性尖峰**——数据里有周期出现的异常样本（比如每个 epoch 同一位置的坏文件）；
+3. **裁剪一直在介入**（范数长期高于 $$c$$）——说明 $$c$$ 设得太小或学习率太大，裁剪变成了在系统性地缩小学习率。
+
+记录"被裁剪的步数比例"是一个便宜的健康指标。
 
 ## 八、优化器状态的账与更省的优化器
 
@@ -443,7 +441,7 @@ Table: 省优化器状态的方法
 
 ### 3. 二阶与新优化器
 
-Adam 对每个参数用一个标量 $$1/\sqrt{v}$$ 做预处理，是"对角"的曲率信息。Shampoo、SOAP、Muon 一类用矩阵级的预处理（对权重矩阵的行空间与列空间分别归一，或直接把更新正交化），每步更贵但步数更少；Muon 在 2024–2025 年的一些开源预训练里显示出比 AdamW 更高的算力效率。SOPHIA 用 Hessian 对角的估计代替 $$v$$。这些是当前活跃的方向，知道它们都在回答同一个问题——**用多少曲率信息换多少步数**——就够了；AdamW 仍是默认。
+Adam 对每个参数用一个标量 $$1/\sqrt{v}$$ 做预处理，是"对角"的曲率信息。Shampoo、SOAP、Muon 一类用矩阵级的预处理（对权重矩阵的行空间与列空间分别归一，或直接把更新正交化），每步更贵但步数更少；Muon 在 2024–2025 年的一些开源预训练里显示出比 AdamW 更高的算力效率。SOPHIA 用 Hessian 对角的估计代替 $$v$$。这些是当前活跃的方向，回答的是同一个问题——**用多少曲率信息换多少步数**；AdamW 仍是默认。
 
 ## 九、案例：同一个 MNIST MLP，优化器与训练策略各试一遍
 
@@ -496,7 +494,12 @@ Table: 优化器对比：最优学习率、准确率与状态大小
 
 Table: 学习率扫描：四种优化器各自的最优点
 
-读法：（一）**调好学习率后四种优化器差不到半个点**——两层 MLP 上谁都能训，"Adam 更准"在这里不成立；（二）**最优学习率差 300 倍**（SGD 1.0 vs Adam 0.003）——这就是第四章说的 Adam 把每个参数的更新量归一到 $$\approx \eta$$，而 SGD 的更新量是 $$\eta \times$$ 梯度、这个网络的梯度很小；（三）Adam 的最优学习率在几乎所有模型上都是 $$10^{-3}$$ 量级、SGD 的每个模型都要重找——**Adam 的优势不在成绩，在于不用重新找学习率**；（四）代价是右边那一列：Momentum 多存一份参数、Adam 多存两份，每参数 8 字节，这是第八章 Llama-3-8B 优化器状态 64 GB 的来源。
+**说明**：
+
+1. **调好学习率后四种优化器差不到半个点**——两层 MLP 上谁都能训，"Adam 更准"在这里不成立。
+2. **最优学习率差 300 倍**（SGD 1.0 vs Adam 0.003）——这就是第四章说的 Adam 把每个参数的更新量归一到 $$\approx \eta$$，而 SGD 的更新量是 $$\eta \times$$ 梯度、这个网络的梯度很小。
+3. Adam 的最优学习率在几乎所有模型上都是 $$10^{-3}$$ 量级、SGD 的每个模型都要重找——**Adam 的优势不在成绩，在于不用重新找学习率**。
+4. 代价是右边那一列：Momentum 多存一份参数、Adam 多存两份，每参数 8 字节，这是第八章 Llama-3-8B 优化器状态 64 GB 的来源。
 
 **Adam 第一步的更新量**（$$\max \lvert \Delta\theta \rvert / \eta$$）：有偏差修正 1.00（$$\beta_2$$ 无关）；无偏差修正 $$\beta_2 = 0.999$$ 时 3.16、$$\beta_2 = 0.95$$ 时 0.45——与第四章的 $$(1 - \beta_1) / \sqrt{1 - \beta_2}$$ 一致。
 
