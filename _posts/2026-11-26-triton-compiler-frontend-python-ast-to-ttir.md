@@ -592,7 +592,7 @@ Table: Combine.cpp 的 pattern
 1. 同一个 `matmul_kernel`，依次用以下实参调用，每次 `M, N, K` 都是 16 的倍数，其余参数不变：(a) `stride_ak = 1`；(b) `stride_ak = 2`；(c) `stride_ak = 32`；(d) `stride_ak = 1` 但 `a` 的 `data_ptr` 不是 16 的倍数。一共编译几次？
 
    <details markdown="1"><summary>答案</summary>
-   四次。(a) `stride_ak → ("constexpr", 1)`；(b) `("i32", "")`；(c) `("i32", "D")`；(d) `stride_ak` 与 (a) 相同但 `a_ptr → ("*bf16", "")` 而不是 `"D"`。四组 specialization 两两不同，各编译一次。把 `stride_ak` 放进 `do_not_specialize` 可以让 (b)(c) 合并（都变成 `("i32", None)`），但 (a) 仍然单独——除非同时放进 `do_not_specialize`，此时等于 1 也不再特化，代价是 K 方向的连续性对编译器不可见。
+   四次。(a) `stride_ak → ("constexpr", 1)`；(b) `("i32", "")`；(c) `("i32", "D")`；(d) `stride_ak` 与 (a) 相同但 `a_ptr → ("*bf16", "")` 而不是 `"D"`。四组 specialization 两两不同，各编译一次。把 `stride_ak` 放进 `do_not_specialize` 可以让 (a)(b)(c) 合并（都变成 `("i32", None)`，等于 1 也不再特化），只剩 (d) 因为 `a_ptr` 单独一份，共两次；代价是 K 方向的连续性对编译器不可见。
    </details>
 
 2. 下面的 kernel 片段能不能编译？如果不能，报什么样的错、为什么？
