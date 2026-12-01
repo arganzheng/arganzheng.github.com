@@ -454,7 +454,7 @@ Table: 掌握程度的判据
 - **并行策略的选择与实现**：张量 / 流水 / 专家并行、checkpoint、容错、MFU，在[《大规模训练工程：从并行策略到容错恢复》](/large-scale-training-from-parallelism-to-fault-tolerance.html)；本系列只到 DDP / FSDP 启用。
 - **每个训练概念的原理**：混合精度为什么能工作、梯度裁剪剪的是什么、warmup 为什么必须，分别在 L4《现代 LLM 结构》的《浮点格式、数值稳定性与混合精度》与 L3 深度学习基础系列。本系列只讲怎么用、在训练循环的哪一行。
 - **后训练算法本身**：SFT 的数据、DPO / GRPO 的原理，在 L5 后训练系列。本系列只到"用 `trl` 跑起来、知道去哪读源码"。
-- **本系列的前置**：形状规则与 FLOPs、LoRA 的参数量、交叉熵、置信区间，在 [L0《算法工程师的数学》](/math-for-ai-algorithm-engineers.html)；六篇里每个"L0 第几篇"的引用都指向它。
+- **本系列的前置**：形状规则与 FLOPs、LoRA 的参数量、交叉熵、置信区间，在 [L0《算法工程师的数学》](/math-for-ai-algorithm-engineers.html)；六篇里对 L0 的引用都指向它。
 - **地图定位**：这一层在整张地图上的位置，以及 L2 经典机器学习之后往哪走，见[《AI 算法工程师学习地图》](/ai-algorithm-engineer-learning-roadmap.html)。
 
 回到总纲：[《算法工程师的工具箱：从一个想法到一次能跑的实验》](/tooling-for-ai-algorithm-engineers.html)。

@@ -43,7 +43,7 @@ flowchart TB
 | [第四篇：离线 RL](/offline-rl-dpo-and-its-family.html) | DPO 真的不需要奖励模型？隐式奖励在哪失效？与 PPO 训出的差在哪？ | 闭式解反解奖励代入 Bradley-Terry，RM 被对数比替代<br/>只在数据分布上受约束→似然同降、过优化、长度<br/>PPO 上限略高（探索），DPO 性价比高<br/>on-policy 数据比 loss 变体重要 | $$\pi^* \propto \pi_{ref}\, e^{r/\beta}$$<br/>$$\hat r = \beta \log(\pi_\theta / \pi_{ref})$$<br/>$$\beta$$ 0.1<br/>$$8N$$/token，10 万对 9 GPU 小时<br/>两模型 128 GB，LoRA 约 20 GB<br/>Llama 3 六轮、RPO $$\alpha = 0.2$$ |
 | [第五篇：推理模型与可验证奖励](/reasoning-models-and-verifiable-rewards.html) | 规则奖励为什么能训出长思维链？R1 四阶段各修什么？rollout 多多少？ | 验证器正确时难 hack → R1 选择撤 KL、探索走极远（配方取舍非必然）<br/>对长度中立<br/>放大基座已有的推理模式<br/>四阶段各修上一步暴露的一个问题 | AIME 15.6 → 71.0（cons@64 86.7）<br/>80 万条 = 60 万推理 + 20 万非推理<br/>一步 512 × 16 × 16K = 1.3 亿 token，多 8–64 倍，KV 16 TiB<br/>总算力 $$10^{22}$$–$$10^{23}$$<br/>PRM 78.2 vs ORM 72.4 @ $$N = 1860$$<br/>32B 蒸馏 72.6 vs RL 47 |
 | [第六篇：Agent 与工具调用的 RL](/agentic-rl-tool-use-environments-and-trajectories.html) | 与单轮 RLVR 差在哪一行公式、哪一处 mask、哪一段系统？瓶颈为什么在环境？ | 对数概率变成 $$T$$ 段之和，环境转移不含 $$\theta$$<br/>工具输出必须 mask，否则学会编造<br/>异步 rollout 从优化变成必需 | 20 轮轨迹 48K token、八成是环境的、每个有效 token 成本 5 倍<br/>前缀缓存 48 万 → 4.8 万 prefill<br/>500 任务 × 8：环境 320 CPU·小时 vs 模型 7 GPU·小时<br/>落后 $$k$$ = 1–4 步几乎无损<br/>KL ≈ 0 |
-| [第七篇：蒸馏](/knowledge-distillation-for-llms.html) | 三种蒸馏各学到什么、漏掉什么？R1 为什么给小模型选蒸馏？ | logits 级学分布、序列级学模式、on-policy 修暴露偏差——采样像 RL、梯度是 token 级散度（不经采样反传），反向 KL 里学生的熵项不能丢<br/>前向 KL 覆盖、反向 KL 集中<br/>小模型靠探索碰不到正确解 | 每 token 几到几十 bit vs 硬标签 < 1 bit<br/>128K 词表 BF16 每 token 256 KB、top-64 约 256 B<br/>R1-Distill 一两千 GPU 小时 vs RL 几万<br/>on-policy ≈ RL 的 1/10<br/>1.5B 29% / 7B 55% / 32B 72.6%<br/>Minitron 940 亿 token、少 40 倍 |
+| [第七篇：蒸馏](/knowledge-distillation-for-llms.html) | 三种蒸馏各学到什么、漏掉什么？R1 为什么给小模型选蒸馏？ | logits 级学分布、序列级学模式、on-policy 修暴露偏差——采样像 RL、梯度是 token 级散度（不经采样反传），反向 KL 里学生的熵项不能丢<br/>前向 KL 覆盖、反向 KL 集中<br/>小模型靠探索碰不到正确解 | 每 token 几到几十 bit vs 硬标签 < 1 bit<br/>128K 词表 BF16 每 token 256 KB、top-64 约 384 B<br/>R1-Distill 一两千 GPU 小时 vs RL 几万<br/>on-policy ≈ RL 的 1/10<br/>1.5B 29% / 7B 55% / 32B 72.6%<br/>Minitron 940 亿 token、少至多 40 倍 |
 | [第八篇：评测](/evaluating-llms-benchmarks-judges-and-contamination.html) | MMLU 涨 2 个点是能力、协议还是污染？judge 的 80% 胜率去掉长度剩多少？ | 分数 = 能力 + 协议 + 噪声 + 污染，三关（协议、区间、污染）都过才是能力；judge 有位置、长度、自我偏好三种偏差，要用长度控制的 win rate | 协议 5–15 点<br/>$$\pm 1.96\sqrt{p(1-p)/n}$$：1000 题 ±3、AIME 30 题 ±18、MMLU ±0.8<br/>污染子集 10–30 点<br/>GSM1K 掉 13 点<br/>MMLU-Redux 6.5% 错题<br/>位置改判 20–30%<br/>长度控制后与 Arena 相关 0.94 → 0.98 |
 
 Table: 八篇的核心问题、结论与必记公式
@@ -170,7 +170,7 @@ Table: 本文的章节安排
 - 128K 词表 BF16 每 token 256 KB，40 亿 token 1 PB 存不下；top-64 要存 id（int32）+ 概率（BF16）约 384 B/token → 1.5 TB；覆盖多少概率质量取决于分布尖锐度与温度，不是固定 99%。
 - R1-Distill：教师生成 80 万条约 300 H100 小时，32B 学生 SFT 约 1000 GPU 小时，合计一两千；同基座推理 RL 几万——便宜一到两个数量级且效果更好。
 - on-policy 每步教师前向 $$2N_T$$ 是主项（32B 教师、1.5B 学生时占 85%）；Qwen3 与 Thinking Machines 报告 ≈ RL 的 1/10。
-- 容量上限：R1-Distill 1.5B 29% / 7B 55% / 32B 72.6%（同一份数据）；Minitron 剪枝 + 蒸馏 940 亿 token，比从头训少 40 倍；Gemma 2 2B 预训练蒸馏 2T token。
+- 容量上限：R1-Distill 1.5B 29% / 7B 55% / 32B 72.6%（同一份数据）；Minitron 剪枝 + 蒸馏 940 亿 token，比从头训少至多 40 倍（论文口径）；Gemma 2 2B 预训练蒸馏 2T token。
 
 **常见误解**："蒸馏出的小模型学到了教师的能力"——学到的是教师在覆盖任务上的输出模式，R1-Distill 在数学代码强、通用对话与多语言明显弱；对策是数据多样性与 on-policy。另一个："前向 KL 是标准选择"——分类上差别不大，开放生成上前向 KL 更危险。
 
@@ -188,15 +188,15 @@ Table: 本文的章节安排
 - GSM1K：部分模型掉 13 个点以上；MMLU-Redux：约 6.5% 的题有错；污染子集高 10–30 点。
 - 自建：区分 3 个点要 500–1000 题；judge 与人一致率低于 80% 就换 judge 或改 rubric；版本化、保密、留核心子集做锚。
 
-**常见误解**："两个模型的置信区间不重叠才算显著"——同一批题上做配对比较能消掉题目难度，1000 题上 A 对 B 错 60、A 错 B 对 40 就勉强显著。另一个："Arena 第一就是最强"——它是路过用户的主观偏好，风格控制后排名会变，且头部厂商的私测等价于在榜上做 best-of-N。
+**常见误解**："两个模型的置信区间不重叠才算显著"——同一批题上做配对比较能消掉题目难度，1000 题上 A 对 B 错 20、A 错 B 对 0 就明确显著（$$p \approx 2 \times 10^{-6}$$），60 对 40 则不显著（精确双侧 $$p \approx 0.057$$）。另一个："Arena 第一就是最强"——它是路过用户的主观偏好，风格控制后排名会变，且头部厂商的私测等价于在榜上做 best-of-N。
 
 ## 三、贯穿全系列的几条线
 
 ### 1. 奖励从哪来：三件套的一格换了四次手
 
-[《SFT》](/sft-data-chat-template-loss-mask-and-peft.html)没有奖励也没有参考，只有策略与标注好的目标序列——奖励隐含在数据里。[《偏好数据与奖励模型》](/preference-data-and-reward-models.html)造出显式的奖励：人（或 AI）的成对偏好经 Bradley-Terry 变成一个标量函数，参考随之出场，因为学出来的奖励是代理、代理要用 KL 锚住。[《离线 RL》](/offline-rl-dpo-and-its-family.html)把奖励折进策略——$$\beta \log(\pi_\theta / \pi_{ref})$$ 既是 RM 又是最优策略，参考从"算 KL 的模型"变成 loss 里的分母。[《推理模型与可验证奖励》](/reasoning-models-and-verifiable-rewards.html)与[《Agent 与工具调用的 RL》](/agentic-rl-tool-use-environments-and-trajectories.html)把奖励换成验证器与环境状态，奖励不再是代理，参考的作用退到只防格式崩坏，$$\beta$$ 到 0。[《蒸馏》](/knowledge-distillation-for-llms.html)把奖励换成教师的逐 token 对数概率，稠密、精确、来自一个不会被 hack 的固定模型，参考也不再需要。
+[《SFT》](/sft-data-chat-template-loss-mask-and-peft.html)没有奖励也没有参考，只有策略与标注好的目标序列——奖励隐含在数据里。[《偏好数据与奖励模型》](/preference-data-and-reward-models.html)造出显式的奖励：人（或 AI）的成对偏好经 Bradley-Terry 变成一个标量函数，参考随之出场，因为学出来的奖励是代理、代理要用 KL 锚住。[《离线 RL》](/offline-rl-dpo-and-its-family.html)把奖励折进策略——$$\beta \log(\pi_\theta / \pi_{ref})$$ 既是 RM 又是最优策略，参考从"算 KL 的模型"变成 loss 里的分母。[《推理模型与可验证奖励》](/reasoning-models-and-verifiable-rewards.html)与[《Agent 与工具调用的 RL》](/agentic-rl-tool-use-environments-and-trajectories.html)把奖励换成验证器与环境状态，奖励不再是代理，参考的作用退到只防格式崩坏，$$\beta$$ 到 0。[《蒸馏》](/knowledge-distillation-for-llms.html)把奖励换成教师的逐 token 分布，稠密、精确、来自一个不会被 hack 的固定模型，参考也不再需要。
 
-这条线上的每一步都改变了成本结构与失效方式：奖励越是学出来的代理，就越需要参考、越有 KL 预算、越容易被钻空子；奖励越可验证，就越能撤掉参考、走得越远、但只在有标准答案的地方存在。[《评测》](/evaluating-llms-benchmarks-judges-and-contamination.html)的 judge 是这条线的镜像——它是一个没被训练的 RM，偏差方向与 RM 的 hacking 完全一致。[《评测》](/evaluating-llms-benchmarks-judges-and-contamination.html)末尾那张"三件套的最终一张表"就是这条线的终点：SFT 1 个模型、RM 1、PPO / GRPO 4 / 3、DPO 2 → 1、RLVR 与 Agent RL 2–3（加环境）、蒸馏 2。
+这条线上的每一步都改变了成本结构与失效方式：奖励越是学出来的代理，就越需要参考、越有 KL 预算、越容易被钻空子；奖励越可验证，就越能撤掉参考、走得越远、但只在有标准答案的地方存在。[《评测》](/evaluating-llms-benchmarks-judges-and-contamination.html)的 judge 是这条线的镜像——它是一个没被训练的 RM，偏差方向与 RM 的 hacking 完全一致。同一条线换成同时在场的模型数来看：SFT 1 个模型、RM 1、PPO / GRPO 4 / 3、DPO 2 → 1、RLVR 与 Agent RL 2–3（加环境）、蒸馏 2。
 
 ### 2. KL 预算与 Goodhart
 
@@ -387,7 +387,7 @@ Table: 常见误区与正确说法
 
    <details markdown="1"><summary>答案</summary>
 
-   **答案要点**：(1) SFT：只有策略，奖励隐含在标注序列里，无参考，1 个模型；(2) RM：Bradley-Terry 把成对偏好变成标量，是逻辑回归，1 epoch；(3) PPO：显式 RM、$$k_1$$ 进每 token 奖励、加价值模型，4 个模型 288 GB；GRPO：组内均值 / 标准差代替价值，$$k_3$$ 进 loss，3 个 160 GB；(4) DPO：奖励折进 $$\beta \log(\pi_\theta / \pi_{ref})$$，参考是分母，2 → 1 个模型，离线；(5) RLVR / Agent RL：奖励换成验证器 / 环境状态，参考极弱或无，多轮加 mask 与异步；(6) 蒸馏：奖励换成教师分布，on-policy 蒸馏 = 奖励为 $$\log p_T$$ 的稠密 RL；(7) 2025 年的新名字（DAPO、GSPO、SimPO、KTO）各是这张表上一格的改动。
+   **答案要点**：(1) SFT：只有策略，奖励隐含在标注序列里，无参考，1 个模型；(2) RM：Bradley-Terry 把成对偏好变成标量，是逻辑回归，1 epoch；(3) PPO：显式 RM、$$k_1$$ 进每 token 奖励、加价值模型，4 个模型 288 GB；GRPO：组内均值 / 标准差代替价值，$$k_3$$ 进 loss，3 个 160 GB；(4) DPO：奖励折进 $$\beta \log(\pi_\theta / \pi_{ref})$$，参考是分母，2 → 1 个模型，离线；(5) RLVR / Agent RL：奖励换成验证器 / 环境状态，参考极弱或无，多轮加 mask 与异步；(6) 蒸馏：奖励换成教师分布，on-policy 蒸馏采样像 RL、梯度是逐 token 的散度（不经采样反传）；(7) 2025 年的新名字（DAPO、GSPO、SimPO、KTO）各是这张表上一格的改动。
    **追问方向**：DAPO 的四个修正各改目标函数的哪一项；ORPO / SimPO 去掉参考为什么都要长度归一化；在线 DPO 属于哪一格。
    **好答案与一般答案的区别**：一般答案按时间罗列方法；好答案先给骨架，再把每个名字定位到"奖励从哪来、参考怎么约束、要不要价值模型"三个问题上。
 

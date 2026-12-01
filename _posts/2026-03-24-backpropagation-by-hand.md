@@ -18,7 +18,7 @@ updated: 2026-10-13
 
 本文用一个两层 MLP（Linear、ReLU、Linear、softmax、交叉熵）把这些规则推到底。它足够小，每一步形状都能写清楚；又足够完整，Transformer 里的 Linear、激活函数、norm 和 loss 反向都遵循同样的链式法则。
 
-> **不用框架，能不能手推并手写两层网络的反向传播，再用有限差分检查？能不能由此解释训练 FLOPs 为什么约为 $$6ND$$、激活为什么要存？**[^q0][^q1]
+> **不用框架，能不能手推并手写两层网络的反向传播，再用有限差分检查？[^q0] 能不能由此解释训练 FLOPs 为什么约为 $$6ND$$、激活为什么要存？[^q1]**
 
 ## 一、总览：前向算 loss，反向算梯度
 
@@ -387,7 +387,7 @@ Table: batch 128 下前向与反向的分层计算量
 
 ### 2. 训练 FLOPs 等于 6ND
 
-参数量为 $$N$$ 的网络，前向每个 token 约需 $$2N$$ FLOPs，反向约需 $$4N$$，训练 $$D$$ 个 token 的总量约为 $$6ND$$。例如 8B 模型训练 15T token，估算为 $$6\times8\times10^9\times15\times10^{12}=7.2\times10^{23}$$ FLOPs。这里的 $$2N$$ 忽略偏置和逐元素操作；attention 的 $$QK^T$$ 与 $$PV$$ 不含参数，长序列时也不能忽略，详见《[现代 LLM 结构（02）：Transformer 的 FLOPs、显存与 Roofline](/transformer-flops-bytes-and-roofline.html)》。
+参数量为 $$N$$ 的网络，前向每个 token 约需 $$2N$$ FLOPs，反向约需 $$4N$$，训练 $$D$$ 个 token 的总量约为 $$6ND$$。例如 8B 模型训练 15T token，估算为 $$6\times8\times10^9\times15\times10^{12}=7.2\times10^{23}$$ FLOPs。这里的 $$2N$$ 忽略偏置和逐元素操作；attention 的 $$QK^T$$ 与 $$PV$$ 不含参数，长序列时也不能忽略，详见《[现代 LLM 结构（02）：前向的算量与访存量](/transformer-flops-bytes-and-roofline.html)》。
 
 $$2N$$ 忽略了 attention 中与参数无关、随序列长度增长的矩阵乘。启用 checkpoint 重算后，再额外执行一次前向，总量约为 $$8N$$ / token。
 

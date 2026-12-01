@@ -19,7 +19,7 @@ updated: 2026-11-23
 
 六篇合起来，是[《现代 LLM 结构》](/llm-architecture-evolution-roadmap-from-gpt2.html)那条成本公式的算法侧。
 
-各篇末尾的自测检验的是"这一篇读懂了没有"，本文的通关自测检验的是"六篇能不能连起来用"。[《剪枝、深度缩放与小模型配方》](/pruning-depth-scaling-and-small-model-recipes.html)末尾的系列总表也一并收进本文。
+各篇末尾的自测检验的是"这一篇读懂了没有"，本文的通关自测检验的是"六篇能不能连起来用"。
 
 > **读完这六篇，你应该能回答哪些问题？[^q0] 哪些数字与结论必须能脱口而出？[^q1] 怎么判断自己是"读过"还是"掌握"了？[^q2]**
 
@@ -50,7 +50,7 @@ flowchart TB
 | [第三篇：训练后量化：误差模型、GPTQ、AWQ 与旋转](/post-training-quantization-gptq-awq-and-rotation.html) | 一个 4-bit 模型比 16-bit 慢在哪、快在哪？为什么同样是 4 bit 有的模型无损、有的崩掉？ | 快在 memory-bound 的 decode、慢在 prefill 与大 batch<br/>崩掉几乎总是分布形状——权重重尾与激活的固定通道离群<br/>GPTQ 补偿、AWQ 保护、SmoothQuant 迁移、旋转摊平 | 舍入误差方差 $$\Delta^2/12$$，每少 1 bit ×4<br/>group 内一个 $$15\sigma$$ 权重让 INT4 的 $$\Delta = 2\sigma$$<br/>g128 有效 4.156 bit、元数据 4%<br/>Hadamard 把 1000 摊成约 17<br/>QuaRot 70B W4A4KV4 困惑度 3.32 → 3.73<br/>70B 权重 141 → 39.8 GB |
 | [第四篇：量化感知训练、低比特与量化模型的评测](/quantization-aware-training-low-bit-and-evaluating-quantized-models.html) | 困惑度只升 0.1 的 4-bit 模型，在什么任务上会掉 5 个点？怎么在部署前发现？ | 困惑度是所有 token 的平均，任务由关键 token 的 argmax 决定<br/>先掉的是多步推理、长上下文、多语言与指令细节<br/>逐 token KL 是直接度量<br/>QAT 在末段以全精度的自己为教师把退化压回一半 | STE：$$\hat{w} = w + \text{sg}(Q(w) - w)$$<br/>Llama-3-8B W4：PPL +0.36、MMLU −1–2、GSM8K −3–6、needle −10 以上<br/>4-bit 均值 KL 0.01–0.05 nat、超 0.1 明显<br/>NF4 双重量化 4.127 bit<br/>末段 QAT 用最后 5–10% token<br/>Gemma 3 QAT 5000 步 |
 | [第五篇：KV cache 压缩：量化、驱逐与稀疏 attention](/kv-cache-compression-quantization-eviction-and-sparse-attention.html) | 128K 上下文的 KV 从 40 GB 压到 10 GB，哪种办法在哪类任务上安全？ | key 有固定通道离群、value 没有，所以 key per-channel、value per-token<br/>FP8 KV 永远是第一步<br/>驱逐假设"过去不重要 = 将来不重要"，在问题未知、信息密度高的任务上不成立 | 70B 每 token KV 320 KB、128K 为 40 GB → FP8 20 → INT4 12.5（元数据 25%，实际 3.2×）→ +SnapKV 25% 3.1 GB<br/>KIVI 2 bit：key per-token 崩掉、per-channel +0.1<br/>sink 吃 30–50% 注意力<br/>NSA 64K 下 KV 读取 ÷ 11 |
-| [第六篇：剪枝、深度缩放与小模型配方](/pruning-depth-scaling-and-small-model-recipes.html) | 剪掉 25% 的层困惑度只升 0.3，为什么下游任务掉一半？蒸馏能恢复多少？ | 中后层是残差流上的小修正，删掉对平均预测影响小、对关键位置的多步组合与后训练能力破坏大；剪枝必须蒸馏恢复，赢的是 token 效率不是精度上限 | OBS 重要性 $$w_q^2 / [H^{-1}]_{qq}$$<br/>Wanda $$\lvert w_{ij} \rvert \cdot \lVert X_j \rVert$$<br/>中后层余弦相似度 0.85–0.95<br/>悬崖 70B 约 40%、13B 约 30%<br/>Minitron 15B → 8B 用 94B token 对从头 8T，省 40×<br/>蒸馏比继续预训练高 3–4 MMLU 点<br/>2:4 稀疏 GEMM 1.3–1.8× |
+| [第六篇：剪枝、深度缩放与小模型配方](/pruning-depth-scaling-and-small-model-recipes.html) | 剪掉 25% 的层困惑度只升 0.3，为什么下游任务掉一半？蒸馏能恢复多少？ | 中后层是残差流上的小修正，删掉对平均预测影响小、对关键位置的多步组合与后训练能力破坏大；剪枝必须蒸馏恢复，赢的是 token 效率不是精度上限 | OBS 重要性 $$w_q^2 / [H^{-1}]_{qq}$$<br/>Wanda $$\lvert w_{ij} \rvert \cdot \lVert X_j \rVert$$<br/>中后层余弦相似度 0.85–0.95<br/>悬崖 70B 约 40%、13B 约 30%<br/>Minitron 15B → 8B 用 94B token 对从头 8T，省 85×（论文口径至多 40×）<br/>蒸馏比继续预训练高 3–4 MMLU 点<br/>2:4 稀疏 GEMM 1.3–1.8× |
 
 Table: 六篇的核心问题、结论与必记公式
 
@@ -78,7 +78,7 @@ Table: 本文的章节安排
 
 - $$p_T \propto \exp(z/T)$$；$$p_T(i)/p_T(j) = (p_1(i)/p_1(j))^{1/T}$$——低温放大头部但不置零。
 - 尾部总质量：$$10^5$$ 个 $$10^{-6}$$ 的 token 合起来 0.1；$$T = 0.7$$ 也许只降到 0.02，仍不是零。
-- 多数库的顺序：temperature → top-k → top-p → min-p；不要同时开多个截断。
+- 顺序由框架定：HF 是 temperature → top-k → top-p → min-p，vLLM 是 temperature → min-p → top-k / top-p；不要同时开多个截断。
 - pass@1 最优温度约 0.2、pass@100 约 0.8（Codex 经验）；两者不能用同一组参数报告。
 - 推理模型：$$T = 0.6$$、top-p 0.95、无重复惩罚、不用 greedy（R1 / Qwen3 模型卡）。
 - self-consistency：GSM8K 56.5% → 74.4%（PaLM 540B，$$n = 40$$）；pass@k 无偏估计 $$1 - \binom{n-c}{k}/\binom{n}{k}$$；RLVR 提高 pass@1 不提高 pass@k。
@@ -110,7 +110,7 @@ Table: 本文的章节安排
 
 **必记**：
 
-- $$\Delta^2/12$$；每少 1 bit 方差 ×4；INT8 → INT4 方差 ×256；高斯权重 4 bit 最优裁剪 $$\alpha \approx 2.5$$–$$3\sigma$$。
+- $$\Delta^2/12$$；每少 1 bit 方差 ×4；INT8 → INT4 方差约 ×256（精确 $$(127/7)^2 \approx 329$$）；高斯权重 4 bit 最优裁剪 $$\alpha \approx 2.5$$–$$3\sigma$$。
 - 元数据：INT4 + FP16 scale + INT4 zero，g128 = 4.156 bit（3.85×）、g32 = 4.625 bit（3.46×）；MXFP4 4.25 bit、NVFP4 4.5 bit。
 - GPTQ：OPT-175B INT4 困惑度 RTN 8.34 → 10.54，GPTQ 8.68；校准集 128 × 2048 token，阻尼 $$0.01 \times \text{mean}(\text{diag} H)$$；act-order 再降 0.05–0.2。
 - AWQ 的 $$\alpha$$ 多数层在 0.3–0.7；与 GPTQ 组合只多收 0.02–0.05。
@@ -140,7 +140,7 @@ Table: 本文的章节安排
 
 **核心问题**：128K 上下文的 KV 从 40 GB 压到 10 GB，哪种办法在哪类任务上安全？
 
-**结论**：三条路对分布的影响从小到大：量化是可控噪声，驱逐是任务依赖的有损近似，训练时稀疏在推理时是精确的但要重训。KV 的数值结构决定量化粒度：key 继承 hidden state 的通道级离群、且 RoPE 不改变每对维度的范数，value 没有系统性离群；key 的误差进 logits 被 softmax 指数放大，value 的误差被 attention 权重平均抑制——所以 KIVI 对 key 沿 token 分组 per-channel、对 value per-token，2 bit 下粒度选错崩掉、选对困惑度只升 0.1。FP8 / INT8 KV 几乎在所有任务上无损，是所有部署都应开的选项。驱逐的成因链：softmax 强制权重和为 1，很多 head 在很多位置不需要关注任何东西，第一个 token 全序列可见、被 massive activation 做成"垃圾桶"——这就是 attention sink，驱逐它即崩。H2O 按累计注意力留 top-k、偏向早出现的 token；SnapKV 在 prefill 后用观察窗（问题）选 25%，问题已知的 QA 上近无损；PyramidKV 按层分配。它们在 needle 上失败的机制是：needle 在被读到时就是"不重要"的。一般原则：基于注意力的驱逐假设"过去不重要的将来也不重要"，只在问题已知、只依赖近期、或输入冗余大时成立。NSA（压缩 / 选择 / 滑窗三分支加门控）与 MoBA（key 均值点积选块）是训练时的结构决定，精确且把 KV 读取减少一个量级。
+**结论**：三条路对分布的影响从小到大：量化是可控噪声，驱逐是任务依赖的有损近似，训练时稀疏在推理时是精确的但要重训。KV 的数值结构决定量化粒度：key 继承 hidden state 的通道级离群、且 RoPE 不改变每对维度的范数，value 没有系统性离群；key 的误差进 logits 被 softmax 指数放大，value 的误差被 attention 权重平均抑制——所以 KIVI 对 key 沿 token 分组 per-channel、对 value per-token，2 bit 下粒度选错崩掉、选对困惑度只升 0.1。FP8 / INT8 KV 几乎在所有任务上无损，是多数部署该最先开的选项（看后端支持与 scale 校准）。驱逐的成因链：softmax 强制权重和为 1，很多 head 在很多位置不需要关注任何东西，第一个 token 全序列可见、被 massive activation 做成"垃圾桶"——这就是 attention sink，驱逐它即崩。H2O 按累计注意力留 top-k、偏向早出现的 token；SnapKV 在 prefill 后用观察窗（问题）选 25%，问题已知的 QA 上近无损；PyramidKV 按层分配。它们在 needle 上失败的机制是：needle 在被读到时就是"不重要"的。一般原则：基于注意力的驱逐假设"过去不重要的将来也不重要"，只在问题已知、只依赖近期、或输入冗余大时成立。NSA（压缩 / 选择 / 滑窗三分支加门控）与 MoBA（key 均值点积选块）是训练时的结构决定，精确且把 KV 读取减少一个量级。
 
 **必记**：
 
@@ -157,7 +157,7 @@ Table: 本文的章节安排
 
 **核心问题**：剪掉 25% 的层，困惑度只升 0.3，为什么下游任务掉一半？蒸馏能恢复多少？
 
-**结论**：剪掉的东西不能靠更好的舍入找回来，必须靠训练恢复，所以剪枝几乎总是"剪枝 + 蒸馏"。非结构化剪枝的重要性得分来自[《训练后量化》](/post-training-quantization-gptq-awq-and-rotation.html)同一套 OBS 推导，$$\mathcal{E}_q = w_q^2/[H^{-1}]_{qq}$$（SparseGPT），Wanda 用一阶的 $$\lvert w_{ij} \rvert \cdot \lVert X_j \rVert_2$$ 在 50% 稀疏下与之接近——"哪些权重重要"的一阶答案是"乘大激活的那些"，与 AWQ 同一个观察；但非结构化 50% 在 GPU 上不变快，只有 2:4 被 Tensor Core 兑现，且 decode 的权重字节只到 5/8。层裁剪的依据是残差结构 $$h_{l+1} = h_l + f_l(h_l)$$：中后层输入输出的余弦相似度 0.85–0.95，是残差流上的小修正，删掉困惑度几乎不变、MMLU 到悬崖前几乎平坦；但 GSM8K 可从 50 掉到 10 以下，因为生成任务要 100–300 token 每步精确、中后层正是做多步组合的地方、后训练写进深层的格式与指令遵循最脆弱。宽度剪枝按激活统计估重要性（Minitron）或学 mask（Sheared LLaMA）；剪宽度恢复后精度最好、剪深度延迟降最多。恢复必须蒸馏：Minitron 同样 94B token，蒸馏比继续预训练高 3–4 MMLU 点；恢复后仍低于原模型、推理类任务恢复最慢、且要重做后训练。[《剪枝、深度缩放与小模型配方》](/pruning-depth-scaling-and-small-model-recipes.html)末尾把六篇放到一张"分布是否改变 × 收益区间 × 代价 × 退化集中在哪"的总表上，回答"70B 怎么变成能用的 8B"。
+**结论**：剪掉的东西不能靠更好的舍入找回来，必须靠训练恢复，所以剪枝几乎总是"剪枝 + 蒸馏"。非结构化剪枝的重要性得分来自[《训练后量化》](/post-training-quantization-gptq-awq-and-rotation.html)同一套 OBS 推导，$$\mathcal{E}_q = w_q^2/[H^{-1}]_{qq}$$（SparseGPT），Wanda 用一阶的 $$\lvert w_{ij} \rvert \cdot \lVert X_j \rVert_2$$ 在 50% 稀疏下与之接近——"哪些权重重要"的一阶答案是"乘大激活的那些"，与 AWQ 同一个观察；但非结构化 50% 在 GPU 上不变快，只有 2:4 被 Tensor Core 兑现，且 decode 的权重字节只到 5/8。层裁剪的依据是残差结构 $$h_{l+1} = h_l + f_l(h_l)$$：中后层输入输出的余弦相似度 0.85–0.95，是残差流上的小修正，删掉困惑度几乎不变、MMLU 到悬崖前几乎平坦；但 GSM8K 可从 50 掉到 10 以下，因为生成任务要 100–300 token 每步精确、中后层正是做多步组合的地方、后训练写进深层的格式与指令遵循最脆弱。宽度剪枝按激活统计估重要性（Minitron）或学 mask（Sheared LLaMA）；剪宽度恢复后精度最好、剪深度延迟降最多。恢复必须蒸馏：Minitron 同样 94B token，蒸馏比继续预训练高 3–4 MMLU 点；恢复后仍低于原模型、推理类任务恢复最慢、且要重做后训练。
 
 **必记**：
 
@@ -225,7 +225,7 @@ Table: 贯穿六篇的概念及其关系
 | 低温已经把尾部去掉了 | 温度只改比值不置零；128K 词表尾部总质量可达 10%，$$T = 0.7$$ 也许只降到 0.02 | 截断（top-p / min-p）才把尾部置零；高温下 min-p 比 top-p 稳 | [《解码策略、采样与约束生成》](/decoding-strategies-sampling-and-constrained-generation.html) |
 | 草稿的 argmax 一致率就是接受率 | 接受率是 $$1 - \text{TV}$$，两个分布的重叠 | argmax 相同但形状不同 TV 可以很大；greedy 下才退化为 top-1 准确率 | [《投机解码》](/speculative-decoding-drafters-acceptance-and-trees.html) |
 | 树越大加速越多 | 验证 $$N_{tree}$$ 个节点要满足 $$B \cdot N_{tree} \lesssim \text{ridge}$$ | 树在 batch 1 上最有效<br/>batch 8 × 64 = 512 已过 ridge<br/>大 batch 缩树或关掉 | [《投机解码》](/speculative-decoding-drafters-acceptance-and-trees.html) |
-| INT4 的误差只是 INT8 的两倍 | 步长翻倍方差 ×4<br/>少 4 bit 方差 ×256<br/>一个 $$15\sigma$$ 权重让 $$\Delta \approx 2.1\sigma$$ | INT8 RTN 够用、INT4 RTN 不够，必须 GPTQ / AWQ 加 per-group | [《训练后量化》](/post-training-quantization-gptq-awq-and-rotation.html) |
+| INT4 的误差只是 INT8 的两倍 | 步长翻倍方差 ×4<br/>少 4 bit 方差约 ×256（精确 ×329）<br/>一个 $$15\sigma$$ 权重让 $$\Delta \approx 2.1\sigma$$ | INT8 RTN 够用、INT4 RTN 不够，必须 GPTQ / AWQ 加 per-group | [《训练后量化》](/post-training-quantization-gptq-awq-and-rotation.html) |
 | W4A16 让高吞吐服务也快 4 倍 | GEMM 仍是 BF16，dequant 在 compute-bound 区间是额外算力 | 高吞吐用 W8A8 / FP8（字节 ÷ 2、算力 × 2、近无损）或 W4A4（需旋转） | [《训练后量化》](/post-training-quantization-gptq-awq-and-rotation.html) |
 | 困惑度 +0.1 就是无损 | 困惑度是平均，关键 token 的翻转被稀释 | Llama-3-8B W4：PPL +0.36 对应 GSM8K −3–6、needle −10 以上；看逐 token KL 的 P99 | [《量化感知训练、低比特与量化模型的评测》](/quantization-aware-training-low-bit-and-evaluating-quantized-models.html) |
 | QAT 要从头训 | 量化误差是细节，主要能力在全精度下学会即可 | 末段 QAT：最后 5–10% token 或 SFT 阶段，教师是全精度的自己 | [《量化感知训练、低比特与量化模型的评测》](/quantization-aware-training-low-bit-and-evaluating-quantized-models.html) |
@@ -461,5 +461,5 @@ Table: 掌握程度的判据
 回到总纲：[《高效推理与压缩（算法侧）：解码、投机、量化与 KV》](/efficient-inference-and-compression-for-llms.html)。
 
 [^q0]: 六个：采样参数怎么定、评测用 greedy 还是采样、温度改了 pass@k 怎么变（变形 / 截断 / 搜索、pass@1 与 pass@k 的相反响应）；投机解码在这个负载上有收益吗、草稿用什么、接受率预期多少（$$1 - \text{TV}$$、蒸馏训草稿、EAGLE 与 MTP、ridge 约束）；量化到几位、用哪种方法、group 多大、为什么这个模型量化后崩了（$$\Delta^2/12$$、重尾与离群、GPTQ / AWQ / 旋转）；需要 QAT 吗、怎么在部署前发现量化的任务退化（STE、末段 QAT、困惑度掩盖的四类任务、逐 token KL）；128K 的 KV 怎么压、哪种办法在这类任务上安全（key / value 的结构、FP8 → INT4 → 驱逐的安全序、sink）；一个 70B 怎么变成能用的 8B、剪枝 + 蒸馏还是从头训（余弦相似度、悬崖、Minitron 的 token 账）。详见[第二章](#二逐篇回顾)。
-[^q1]: 尾部总质量可达 10%、pass@1 最优 $$T \approx 0.2$$ 与 pass@100 约 0.8、推理模型 $$T = 0.6$$ / top-p 0.95；$$\alpha = 1 - \text{TV}$$、$$\mathbb{E}[\text{tokens}] = \frac{1 - \alpha^{\gamma+1}}{1 - \alpha}$$、接受长度 Medusa 2.5–3 → EAGLE-3 5–6.5、MTP 85–90%、$$B \cdot N_{tree} \lesssim \text{ridge}$$；$$\Delta^2/12$$ 与每少 1 bit ×4、$$15\sigma$$ 让 $$\Delta \approx 2.1\sigma$$、g128 = 4.156 bit、Hadamard 1000 → 17、70B 141 → 39.8 GB；Llama-3-8B W4 的 PPL +0.36 / MMLU −1–2 / GSM8K −3–6 / needle −10 以上、KL 0.01–0.05 nat、末段 QAT 5–10% token；70B 128K KV 40 → 20 → 12.5 → 3.1 GB、key per-channel / value per-token、sink 30–50%；余弦 0.85–0.95、悬崖 70B 约 40%、Minitron 94B token 对 8T 省 40×、蒸馏比继续预训练 +3–4 MMLU。详见[第一章](#一总览系列回答的问题与主线)、[第三章](#三贯穿全系列的几条线)。
+[^q1]: 尾部总质量可达 10%、pass@1 最优 $$T \approx 0.2$$ 与 pass@100 约 0.8、推理模型 $$T = 0.6$$ / top-p 0.95；$$\alpha = 1 - \text{TV}$$、$$\mathbb{E}[\text{tokens}] = \frac{1 - \alpha^{\gamma+1}}{1 - \alpha}$$、接受长度 Medusa 2.5–3 → EAGLE-3 5–6.5、MTP 85–90%、$$B \cdot N_{tree} \lesssim \text{ridge}$$；$$\Delta^2/12$$ 与每少 1 bit ×4、$$15\sigma$$ 让 $$\Delta \approx 2.1\sigma$$、g128 = 4.156 bit、Hadamard 1000 → 17、70B 141 → 39.8 GB；Llama-3-8B W4 的 PPL +0.36 / MMLU −1–2 / GSM8K −3–6 / needle −10 以上、KL 0.01–0.05 nat、末段 QAT 5–10% token；70B 128K KV 40 → 20 → 12.5 → 3.1 GB、key per-channel / value per-token、sink 30–50%；余弦 0.85–0.95、悬崖 70B 约 40%、Minitron 94B token 对 8T 省 85×（论文口径至多 40×）、蒸馏比继续预训练 +3–4 MMLU。详见[第一章](#一总览系列回答的问题与主线)、[第三章](#三贯穿全系列的几条线)。
 [^q2]: 用第五章的三段自测：A 组 10 题判断与计算（至少 8 题）、B 组 5 题跨篇综合（至少 4 题）、C 组 7 道面试题（每题说出一半以上要点）；D 组的表给出"读过 / 掌握 / 能教人"三级的表现。详见[第五章](#五通关自测)。

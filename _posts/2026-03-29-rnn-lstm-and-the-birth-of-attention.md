@@ -37,7 +37,7 @@ Table: 从 RNN 到 attention 的四个节点
 | 五 | seq2seq 与它的瓶颈 | encoder-decoder、固定向量、翻译质量随句长下降的实测（8 → 32 步） |
 | 六 | attention 的诞生 | Bahdanau 的公式、对齐矩阵、它与 softmax(QK^T)V 的对应 |
 | 七 | RNN 的两个致命缺点与 Transformer 的回答 | 串行 vs 并行（实测硬件利用率差 4.5 倍）、路径长度、`O(n²)` 的代价、RNN 的回声 |
-| 九 | 案例：字符级 LSTM 写莎士比亚 | 与《Transformer 原理与实现》的[《手搓 GPT（下）》](/nanogpt-train-py-and-training-a-model-that-writes.html)的 nanoGPT 同一份语料、同一预算：val loss 1.71 vs 1.66<br/>生成样例<br/>seq2seq + attention 的对齐矩阵热力图<br/>其余实验的代码与结果 |
+| 八 | 案例：字符级 LSTM 写莎士比亚 | 与《Transformer 原理与实现》的[《手搓 GPT（下）》](/nanogpt-train-py-and-training-a-model-that-writes.html)的 nanoGPT 同一份语料、同一预算：val loss 1.71 vs 1.66<br/>生成样例<br/>seq2seq + attention 的对齐矩阵热力图<br/>其余实验的代码与结果 |
 | 九 | 本文小结 |  |
 | 十 | 自测 | 6 道题 |
 
@@ -298,7 +298,7 @@ Table: 加上 attention 后倒序任务的准确率
 
 ![倒序任务学到的 8×8 对齐矩阵热力图：一条反对角线，输出第 1 步 89% 的权重在输入第 8 位，之后每步往前挪一格；细看偏了一格——第 2 步仍在看第 8 位](/img/in-post/dl-case-06-alignment.svg)
 
-左边是 Bahdanau 等 2015 论文图 3 里英法翻译的真实对齐——大体沿对角线（两种语言词序接近），在 "European Economic Area" ↔ "zone économique européenne" 处交叉（法语形容词后置）：
+下面是 Bahdanau 等 2015 论文图 3 里英法翻译的真实对齐——大体沿对角线（两种语言词序接近），在 "European Economic Area" ↔ "zone économique européenne" 处交叉（法语形容词后置）：
 
 ![Bahdanau 等 2015 图 3(a)：英语句子（横轴）与法语译文（纵轴）之间学到的对齐权重，亮格是高权重，大体沿对角线、在形容词短语处交叉。图片版权归原作者，此处为教学评述引用](/img/in-post/dl-paper-bahdanau-fig3a.webp)
 

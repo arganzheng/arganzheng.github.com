@@ -99,7 +99,7 @@ prefill 把 prompt 的 4096 个 token 一起过模型。算力用第二章那条
 ### 3. 用它判断结构改动
 
 - 把 FFN 做大（$$d_{ff}$$ 翻倍）：参数与 FLOPs 同比涨，decode 每 token 多读一倍权重——memory-bound 的时间翻倍；
-- 换成 MoE（每 token 只激活一部分专家）：FLOPs 降、**全部专家的权重都要驻留在显存里**；每步实际读多少取决于 batch——batch 1 只读被选中的几个专家，batch 大了几乎所有专家都会被某个 token 选中、读的字节趋近全部权重——所以"稀疏省算量不省显存、大 batch 下也不省访存"（《[现代 LLM 结构（03）：位置编码与外推](/positional-encoding-and-long-context.html)》）；
+- 换成 MoE（每 token 只激活一部分专家）：FLOPs 降、**全部专家的权重都要驻留在显存里**；每步实际读多少取决于 batch——batch 1 只读被选中的几个专家，batch 大了几乎所有专家都会被某个 token 选中、读的字节趋近全部权重——所以"稀疏省算量不省显存、大 batch 下也不省访存"（《[现代 LLM 结构（06）：MoE 的路由、激活参数量与通信形态](/moe-compute-and-communication.html)》）；
 - 上下文变长：attention 的 $$QK^T$$ 与 $$T^2$$ 成正比，KV cache 与 $$T$$ 成正比（下一章）；
 - 量化到 4 bit：decode 读的字节降到 1/4，memory-bound 的时间也降到 1/4——这是量化对推理有效的根本原因（L6）。
 

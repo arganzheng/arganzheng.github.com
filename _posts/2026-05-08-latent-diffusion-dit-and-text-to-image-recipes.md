@@ -246,7 +246,7 @@ LAION-5B 经过：CLIP 图文相似度阈值（去掉不匹配的）、美学分
 
 ### 4. 分辨率平移与两阶段
 
-上一篇第六章讲了时间步随分辨率的平移。实践中还有**两阶段分辨率**：先在 $$256^2$$ 预训练（便宜、学语义），再在 $$1024^2$$ 微调（学细节）；SD3 与 FLUX 都这样做。高分辨率阶段的数据量可以少一个量级。
+上一篇第四章讲了时间步随分辨率的平移。实践中还有**两阶段分辨率**：先在 $$256^2$$ 预训练（便宜、学语义），再在 $$1024^2$$ 微调（学细节）；SD3 与 FLUX 都这样做。高分辨率阶段的数据量可以少一个量级。
 
 ## 六、采样加速
 
@@ -261,7 +261,7 @@ LAION-5B 经过：CLIP 图文相似度阈值（去掉不匹配的）、美学分
 - **Progressive distillation**（Salimans & Ho 2022）：学生学习用一步模拟教师的两步；反复，每轮步数减半。$$1000 \to 4$$ 需要 8 轮。质量在 4 步以下明显下降。
 - **Consistency models**（Song 等 2023）：让网络学一个"一致性函数"$$f(x_t, t) = x_0$$——ODE 轨迹上任何一点都映射到同一个终点。训练时要求相邻两个时间点的输出一致（consistency distillation 用教师给出相邻点；consistency training 不用教师）。一步生成可用，多步（2–4）更好。**LCM**（Latent Consistency Models，Luo 等 2023）把它用在 SD 的 latent 上，4 步生成质量接近 SD 25 步；LCM-LoRA 让蒸馏只训一个 LoRA、可插到任何 SD 微调模型上。
 - **对抗蒸馏**（ADD，Sauer 等 2023；SDXL-Turbo）：学生一步生成的图既要接近教师的多步结果（蒸馏损失）又要骗过一个判别器（对抗损失，判别器用 DINOv2 特征）。1 步可用、4 步很好；对抗损失让细节锐利但多样性降低。**LADD**（潜空间对抗蒸馏）把判别器放到 latent 空间，是 SD3-Turbo 的方法。
-- **Rectified flow 的 reflow**（上一篇第五章）：让轨迹变直，1–2 步；InstaFlow 用它把 SD 1.5 蒸到 1 步。
+- **Rectified flow 的 reflow**（上一篇第三章）：让轨迹变直，1–2 步；InstaFlow 用它把 SD 1.5 蒸到 1 步。
 - **分布匹配蒸馏**（DMD，Yin 等 2024）：让学生的输出分布匹配教师的分布（用两个分数网络估计 KL 梯度），1 步；DMD2 去掉了回归损失、加 GAN，是 2024 年 1 步生成的最强方法之一。
 
 FLUX.1-schnell 是 FLUX.1 经过（未公开细节的）对抗蒸馏的 1–4 步版本；FLUX.1-dev 是 guidance 蒸馏（去掉 CFG 的两倍成本）但保持 28 步。
@@ -337,7 +337,7 @@ Table: 视频生成模型的配方对照
 
 ### 4. 成本
 
-HunyuanVideo 13B 生成 5 秒 720p：token 数约 $$(129/4) \times (720/16) \times (1280/16) \approx 32 \times 45 \times 80 = 115K$$ 个（patch 2 后），50 步，每步线性项 $$2 \times 6.8B \times 119K \approx 1.6$$ PFLOPs（每个 token 只经过双流块的一条流与单流块，约 6.8B 参数，而不是全部 13B），attention 项 $$4 L N^2 d = 4 \times 60 \times 119K^2 \times 3072 \approx 10.5$$ PFLOPs——是线性项的 6 倍多，一步约 12 PFLOPs，50 步总计约 600 PFLOPs——是 FLUX 一张图的 300 倍，单卡 H100 二十多分钟，实际都在多卡序列并行上跑。视频生成是 attention 主导的负载，这笔账的系统含义在 Infra 地图的 11[《扩散模型推理基础设施》](/diffusion-model-inference-infrastructure.html)里展开。视频生成是当前算力最密集的生成任务，也是步数蒸馏（CausVid、Self-Forcing 一类的自回归 + 蒸馏）最迫切的领域。
+HunyuanVideo 13B 生成 5 秒 720p：token 数约 $$\big((129 - 1)/4 + 1\big) \times (720/16) \times (1280/16) = 33 \times 45 \times 80 \approx 119K$$ 个（patch 2 后），50 步，每步线性项 $$2 \times 6.8B \times 119K \approx 1.6$$ PFLOPs（每个 token 只经过双流块的一条流与单流块，约 6.8B 参数，而不是全部 13B），attention 项 $$4 L N^2 d = 4 \times 60 \times 119K^2 \times 3072 \approx 10.5$$ PFLOPs——是线性项的 6 倍多，一步约 12 PFLOPs，50 步总计约 600 PFLOPs——FLUX 一张图按同一口径（每 token 约 6.45B 参数，含 attention 项）约 2.1 PFLOPs，视频是它的近 300 倍，单卡 H100 二十多分钟，实际都在多卡序列并行上跑。视频生成是 attention 主导的负载，这笔账的系统含义在 Infra 地图的 11[《扩散模型推理基础设施》](/diffusion-model-inference-infrastructure.html)里展开。视频生成是当前算力最密集的生成任务，也是步数蒸馏（CausVid、Self-Forcing 一类的自回归 + 蒸馏）最迫切的领域。
 
 ## 九、扩散的后训练
 
@@ -391,7 +391,7 @@ $$
 | 求解器 | DPM-Solver / UniPC 10–20 步 | 不重训的极限 |
 | 步数蒸馏 | progressive → consistency（LCM 4 步）→ 对抗（Turbo 1–4 步）→ DMD2（1 步） | 上限是教师<br/>多样性降<br/>FID 不够评 |
 | 成本 | SD 1.5 80 T / 3 s<br/>FLUX 2.8 P / 12 s<br/>7B LLM 1000 token 14 T / 25 s | 扩散 compute-bound、无自回归 KV、按步数 / 分辨率组 batch |
-| 视频 | 3D VAE（4× 时间、8× 空间）+ 时空 patch + 全 3D attention；5 s 720p ≈ 100K token | HunyuanVideo 13B ≈ 600 P（attention 占八成以上），FLUX 的 300× |
+| 视频 | 3D VAE（4× 时间、8× 空间）+ 时空 patch + 全 3D attention；5 s 720p ≈ 100K token | HunyuanVideo 13B ≈ 600 P（attention 占八成以上），同口径下 FLUX 的近 300× |
 | 后训练 | 美学微调<br/>Diffusion-DPO（ELBO 替代似然）<br/>奖励微调<br/>可验证奖励 + GRPO | 与 L5 平行，含 reward hacking |
 
 Table: Latent diffusion 与 DiT 的规则小结

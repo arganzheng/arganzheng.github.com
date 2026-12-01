@@ -327,7 +327,7 @@ flowchart LR
 ![同一目标分布上前向 KL 与反向 KL 拟合的形状差异](/img/in-post/knowledge-distillation-for-llms-forward-reverse-kl.svg){: style="max-height: 380px"}
 
 <aside class="notes" markdown="1">
-原文 /knowledge-distillation-for-llms.html。R1-Distill 一两千 GPU 小时 vs RL 几万；1.5B 29% / 7B 55% / 32B 72.6%（AIME）；Minitron 940 亿 token、少 40 倍。
+原文 /knowledge-distillation-for-llms.html。R1-Distill 一两千 GPU 小时 vs RL 几万；1.5B 29% / 7B 55% / 32B 72.6%（AIME）；Minitron 940 亿 token、少至多 40 倍。
 </aside>
 
 <!-- v -->
@@ -337,7 +337,7 @@ flowchart LR
 | 量 | 数 |
 |---|---|
 | 软标签 vs 硬标签 | 每 token **几到几十 bit** vs < 1 bit |
-| 128K 词表 BF16 完整 logits | 每 token 256 KB；top-64 约 256 B |
+| 128K 词表 BF16 完整 logits | 每 token 256 KB；top-64 约 384 B |
 | on-policy 蒸馏成本 | ≈ RL 的 1/10 |
 | 序列级 = 拒绝采样 = R1 阶段 3 | 同一件事的三个名字 |
 
@@ -346,7 +346,7 @@ flowchart LR
 
 ### 要点
 
-- 教师的逐 token 对数概率：稠密、精确、来自一个不会被 hack 的固定模型——**参考也不再需要**
+- 教师的逐 token 分布：稠密、精确、来自一个不会被 hack 的固定模型——**参考也不再需要**
 
 <!-- v -->
 

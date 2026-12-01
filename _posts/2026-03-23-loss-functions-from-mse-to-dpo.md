@@ -14,7 +14,7 @@ date: 2026-03-23 21:00:00
 
 最大似然 → 交叉熵的推导在《[算法工程师的数学（05）：从最大似然到交叉熵——第一个要会推的 loss](/from-maximum-likelihood-to-cross-entropy.html)》；DPO 的 KL 视角在《[算法工程师的数学（06）：熵、交叉熵与 KL——从困惑度到 DPO](/entropy-cross-entropy-and-kl-to-dpo.html)》；各损失的代码手写在《[面试手撕代码（17）：手撕损失函数与训练算法](/coding-interview-losses-and-training-algorithms.html)》。本篇管的是**为什么选它**、**梯度长什么样**、以及**曲线不对时往哪查**。全篇的核心问题是：
 
-> **一个训练任务，怎样变成一个可求导的数？不同任务为什么选不同的 loss？loss 曲线不对时，往哪看？[^q0]**
+> **一个训练任务，怎样变成一个可求导的数？[^q0] 不同任务为什么选不同的 loss？[^q1] loss 曲线不对时，往哪看？[^q2]**
 
 ## 一、总览：训练只能优化一个可求导的标量
 
@@ -329,4 +329,6 @@ one-hot 在 MNIST 上已经相当校准（ECE 0.96%），label smoothing 把平�
 
    </details>
 
-[^q0]: 分工：怎么推导（数学篇）、怎么写代码（面试篇）、为什么选它（本篇）。三篇不重复——推导见《[算法工程师的数学（05）：从最大似然到交叉熵](/from-maximum-likelihood-to-cross-entropy.html)》，实现见《[面试手撕代码（17）：手撕损失函数与训练算法](/coding-interview-losses-and-training-algorithms.html)》。
+[^q0]: 多数 loss 的做法是假设数据的生成分布，把观测数据的概率取负对数，得到一个对参数可求导的标量。详见[第一章](#一总览训练只能优化一个可求导的标量)。
+[^q1]: 一看概率假设：高斯噪声对应 MSE，拉普拉斯噪声对应 MAE，类别分布对应交叉熵，成对比较对应 Bradley–Terry / DPO；二看梯度：分类用 MSE 会多乘 $$\sigma'(z) \le 0.25$$，饱和区学不动，交叉熵的梯度是 $$p - y$$。详见[第二章](#二回归msemae-与-huber)、[第三章](#三分类交叉熵为什么不选-mse)、[第七章](#七偏好-lossbradleyterry-与-dpo)。
+[^q2]: 先对初始 loss（应约为 $$\ln C$$，语言模型约为 $$\ln V$$），再查 NaN / log(0)；loss 降而指标不降时看校准与逐类召回；出现 spike 看 logits 是否漂移，用 z-loss 约束。详见[第八章](#八诊断loss-曲线告诉你的第一件事)。

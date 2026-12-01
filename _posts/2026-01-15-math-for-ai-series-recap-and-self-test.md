@@ -160,7 +160,7 @@ RL 里的策略 $$\pi_\theta(y \mid x)$$ 是同一个条件分布换了名字。
 
 **核心问题**（[《熵、交叉熵与 KL》](/entropy-cross-entropy-and-kl-to-dpo.html)）：能不能分清熵、交叉熵、KL 各是什么？能不能从 KL 约束的最优策略推出 DPO 的 loss？
 
-**结论**：熵 $$H(p) = -\sum p\log p$$ 是分布自身的不确定程度，均匀分布最大（$$\log V$$）、确定性分布为 0；交叉熵 $$H(p, q) = -\sum p\log q$$ 是用 $$q$$ 编码 $$p$$ 的平均码长；KL 是多付的那部分，$$H(p, q) = H(p) + D_{\mathrm{KL}}(p \Vert q)$$，非负、不对称。训练时 $$p$$ 是 one-hot 所以交叉熵就是负对数似然；蒸馏时 $$p$$ 是 teacher 的软分布，最小化交叉熵与最小化 KL 只差常数；等式还说明 loss 降不到数据的熵以下——Chinchilla 的 $$E = 1.69$$ 就是对这个下限的估计。困惑度 $$e^{\text{loss}}$$ 读作"每步平均在几个 token 里犹豫"。KL 的方向决定行为：forward 期望在 $$p$$ 上、mode-covering、$$q$$ 变宽；reverse 期望在 $$q$$ 上、mode-seeking、$$q$$ 收窄。RLHF 的 $$\beta D_{\mathrm{KL}}(\pi \Vert \pi_{\text{ref}})$$ 是 reverse——策略可以放弃参考模型的一部分模式，但不能去参考模型认为不可能的地方，于是在高概率区里挑奖励高的收窄，"对齐降低多样性"不是副作用而是定义行为。Bradley-Terry 把偏好变成概率 $$\sigma(r_w - r_l)$$，奖励模型的 loss 是逻辑回归。DPO 的推导链四步：KL 约束目标的闭式解 $$\pi^* = \frac{1}{Z}\pi_{\text{ref}} e^{r/\beta}$$ → 反解 $$r = \beta\log(\pi^*/\pi_{\text{ref}}) + \beta\log Z$$ → 代入 Bradley-Terry，同一 prompt 的 $$Z(x)$$ 抵消 → 用 $$\pi_\theta$$ 代 $$\pi^*$$ 套模板。没有一步超出最小集。
+**结论**：熵 $$H(p) = -\sum p\log p$$ 是分布自身的不确定程度，均匀分布最大（$$\log V$$）、确定性分布为 0；交叉熵 $$H(p, q) = -\sum p\log q$$ 是用 $$q$$ 编码 $$p$$ 的平均码长；KL 是多付的那部分，$$H(p, q) = H(p) + D_{\mathrm{KL}}(p \Vert q)$$，非负、不对称。训练时 $$p$$ 是 one-hot 所以交叉熵就是负对数似然；蒸馏时 $$p$$ 是 teacher 的软分布，最小化交叉熵与最小化 KL 只差常数；等式还说明 loss 降不到数据的熵以下——Chinchilla 的 $$E = 1.69$$ 就是对这个下限的估计。困惑度 $$e^{\text{loss}}$$ 读作"每步平均在几个 token 里犹豫"。KL 的方向决定行为：forward 期望在 $$p$$ 上、mode-covering、$$q$$ 变宽；reverse 期望在 $$q$$ 上、mode-seeking、$$q$$ 收窄。RLHF 的 $$\beta D_{\mathrm{KL}}(\pi \Vert \pi_{\text{ref}})$$ 是 reverse——策略可以放弃参考模型的一部分模式，但不能去参考模型认为不可能的地方，于是在高概率区里挑奖励高的收窄，"对齐降低多样性"要奖励形状一起解释，不是 reverse KL 的定义行为。Bradley-Terry 把偏好变成概率 $$\sigma(r_w - r_l)$$，奖励模型的 loss 是逻辑回归。DPO 的推导链四步：KL 约束目标的闭式解 $$\pi^* = \frac{1}{Z}\pi_{\text{ref}} e^{r/\beta}$$ → 反解 $$r = \beta\log(\pi^*/\pi_{\text{ref}}) + \beta\log Z$$ → 代入 Bradley-Terry，同一 prompt 的 $$Z(x)$$ 抵消 → 用 $$\pi_\theta$$ 代 $$\pi^*$$ 套模板。没有一步超出最小集。
 
 **必记**：
 
@@ -302,7 +302,7 @@ flowchart TB
 | 训练第一步 loss 越低越好 | 随机模型只能给均匀分布，loss 应是 $$\ln V$$ | 远低于 $$\ln V$$ 是数据泄漏或 loss 算错 | [《从最大似然到交叉熵》](/from-maximum-likelihood-to-cross-entropy.html) |
 | 温度不影响模型之间的比较 | 同一个模型不同温度是不同的分布 | 比较必须固定采样设置；带温度要多跑几次报方差 | [《从最大似然到交叉熵》](/from-maximum-likelihood-to-cross-entropy.html) |
 | KL 是距离，方向无所谓 | KL 不对称，$$q$$ 表达能力不够时 forward 覆盖、reverse 收窄 | RLHF 用 reverse；"对齐降低多样性"要奖励形状配合，有熵上升的反例 | [《熵、交叉熵与 KL》](/entropy-cross-entropy-and-kl-to-dpo.html) |
-| 策略梯度减 baseline 会引入偏差 | $$\mathbb{E}_{\pi_\theta}[\nabla\log\pi_\theta] = 0$$ | 期望不变、方差降低；GRPO 减组均值同理 | [《导数、梯度与链式法则》](/derivatives-gradients-chain-rule-and-policy-gradient.html) |
+| 策略梯度减 baseline 会引入偏差 | $$\mathbb{E}_{\pi_\theta}[\nabla\log\pi_\theta] = 0$$ | $$b$$ 不依赖 $$y$$ 时期望不变；GRPO 的组均值含 $$y$$ 自己，估计缩 $$(1 - 1/G)$$ 倍 | [《导数、梯度与链式法则》](/derivatives-gradients-chain-rule-and-policy-gradient.html) |
 | HumanEval 差 3 个点是提升 | 164 题、80% 附近区间半宽 ±6.1%，独立比较要 8.7 个点 | 在噪声里；配对更灵敏但量级不变 | [《统计推断与拟合》](/statistical-inference-and-fitting-scaling-laws.html) |
 
 Table: 常见误区与正确说法

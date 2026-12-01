@@ -50,7 +50,7 @@ Table: 系列六篇各改成本公式的哪一项
 
 ### 算法侧与系统侧的分界需要说清楚
 
-一个常见的误分类是把 PagedAttention、continuous batching 归入"推理算法"。它们不是——它们是内存管理与调度，对模型透明。反过来，量化 kernel（Marlin、Machete）、投机解码在引擎里的实现（vLLM 的 `SpecDecodeWorker`）、KV 量化的存储格式，是系统工作，但它们**实现**的是本系列讲的算法。分界线是：**算法决定"算什么"，系统决定"怎么算得快"**。算法工程师需要知道系统侧的约束——比如 W4A16 的收益只在 memory-bound 区间兑现（[本系列《训练后量化：误差模型、GPTQ、AWQ 与旋转》](/post-training-quantization-gptq-awq-and-rotation.html)第二章，依据是[《现代 LLM 结构》的《前向的算量与访存量》](/transformer-flops-bytes-and-roofline.html)的 Roofline）、投机解码在大 batch 下反而变慢——因为这些约束决定了算法的适用范围；但不需要写 kernel。
+一个常见的误分类是把 PagedAttention、continuous batching 归入"推理算法"。它们不是——它们是内存管理与调度，对模型透明。反过来，量化 kernel（Marlin、Machete）、投机解码在引擎里的实现（vLLM 的 `vllm/v1/spec_decode`）、KV 量化的存储格式，是系统工作，但它们**实现**的是本系列讲的算法。分界线是：**算法决定"算什么"，系统决定"怎么算得快"**。算法工程师需要知道系统侧的约束——比如 W4A16 的收益只在 memory-bound 区间兑现（[本系列《训练后量化：误差模型、GPTQ、AWQ 与旋转》](/post-training-quantization-gptq-awq-and-rotation.html)第二章，依据是[《现代 LLM 结构》的《前向的算量与访存量》](/transformer-flops-bytes-and-roofline.html)的 Roofline）、投机解码在大 batch 下反而变慢——因为这些约束决定了算法的适用范围；但不需要写 kernel。
 
 ### 现有材料的断层
 
@@ -105,7 +105,7 @@ flowchart TB
     class EVAL ev
 ```
 
-四条线可以叠加，但叠加的收益不是相乘：量化后的模型做投机解码，验证前向更早进入 compute-bound；KV 量化与 KV 驱逐都在减少 KV 字节，第二个的边际收益取决于第一个做了多少；剪枝后的模型再量化，两种误差叠加。[《剪枝、深度缩放与小模型配方》](/pruning-depth-scaling-and-small-model-recipes.html)末尾用一张总表把六篇的方法放在"分布是否改变 × 收益区间 × 代价 × 适用负载"的坐标上。
+四条线可以叠加，但叠加的收益不是相乘：量化后的模型做投机解码，验证前向更早进入 compute-bound；KV 量化与 KV 驱逐都在减少 KV 字节，第二个的边际收益取决于第一个做了多少；剪枝后的模型再量化，两种误差叠加。[《系列总结与通关自测》](/efficient-inference-series-recap-and-self-test.html)第三章按"分布改变多少、改成本公式的哪一项、收益止于哪个区间"把六篇连起来对照。
 
 **贯穿六篇的三条线索**：
 
@@ -162,7 +162,7 @@ PTQ 到 4 bit 是当前的舒适区；再往下（3 bit、2 bit、三值）或�
 
 最后一条线改的是参数的数量。这一篇讲**删掉一部分参数之后模型还剩多少、怎么恢复**，以及它与"直接训一个小模型"的对比。
 
-**核心内容**：非结构化剪枝——幅度剪枝、Wanda（权重 × 激活）、SparseGPT（OBS 在剪枝上的形式，与 GPTQ 同一套数学）；2:4 结构化稀疏在硬件上兑现的条件；结构化剪枝——层裁剪（ShortGPT 的 Block Influence、为什么中后层最"多余"）、宽度剪枝（Sheared LLaMA 的可学习 mask）、MoE 的专家剪枝；剪枝后的恢复——为什么必须蒸馏、Minitron 的"剪枝 + 蒸馏"流水线与它的算力账（相比从头训省 40 倍 token）；小模型配方对照——Llama 3.2 1B / 3B、Qwen2.5-0.5B、Gemma 3 1B、SmolLM、MobileLLM 各自怎么得到、深而窄还是浅而宽；系列总结——把六篇的方法放到一张"分布是否改变 × 收益区间 × 代价 × 适用负载"的总表上，回答"一个 70B 怎么变成一个能用的 8B"。
+**核心内容**：非结构化剪枝——幅度剪枝、Wanda（权重 × 激活）、SparseGPT（OBS 在剪枝上的形式，与 GPTQ 同一套数学）；2:4 结构化稀疏在硬件上兑现的条件；结构化剪枝——层裁剪（ShortGPT 的 Block Influence、为什么中后层最"多余"）、宽度剪枝（Sheared LLaMA 的可学习 mask）、MoE 的专家剪枝；剪枝后的恢复——为什么必须蒸馏、Minitron 的"剪枝 + 蒸馏"流水线与它的算力账（94B token 对 15B 从头训的 8T 省 85 倍，论文口径至多 40 倍）；小模型配方对照——Llama 3.2 1B / 3B、Qwen2.5-0.5B、Gemma 3 1B、SmolLM、MobileLLM 各自怎么得到、深而窄还是浅而宽。
 
 **要回答的问题**：剪掉 25% 的层，困惑度只升 0.3，为什么下游任务掉一半？蒸馏能恢复多少？
 
@@ -227,7 +227,7 @@ Table: 系列建议的动手顺序
 | 需要 QAT 吗？怎么在部署前发现量化的任务退化？ | [《量化感知训练、低比特与量化模型的评测》](/quantization-aware-training-low-bit-and-evaluating-quantized-models.html) |
 | 128K 上下文的 KV 怎么压？哪种办法在这类任务上安全？ | [《KV cache 压缩》](/kv-cache-compression-quantization-eviction-and-sparse-attention.html) |
 | 一个 70B 怎么变成一个能用的 8B？剪枝 + 蒸馏还是从头训？ | [《剪枝、深度缩放与小模型配方》](/pruning-depth-scaling-and-small-model-recipes.html) |
-| 这些方法叠加时收益怎么算？代价怎么叠加？ | [《剪枝、深度缩放与小模型配方》](/pruning-depth-scaling-and-small-model-recipes.html)总表 |
+| 这些方法叠加时收益怎么算？代价怎么叠加？ | [《剪枝、深度缩放与小模型配方》](/pruning-depth-scaling-and-small-model-recipes.html#八剪枝与量化的叠加)第八章 |
 
 Table: 读完高效推理系列后应能回答的追问
 

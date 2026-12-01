@@ -379,7 +379,7 @@ $$
 
 ### 6. 一张表：每个名字改了哪一项
 
-把 GRPO 的目标函数拆成六个部件，每个变体对应一处：
+把 GRPO 的目标函数拆成七个部件，每个变体对应一处：
 
 | 部件 | GRPO（2024） | RLOO | REINFORCE++ | Dr. GRPO | DAPO | GSPO |
 |---|---|---|---|---|---|---|
@@ -420,7 +420,7 @@ Table: 一步 RL 的 FLOPs 拆分
 
 ### 3. 时间的拆分：为什么生成常占一半以上
 
-FLOPs 相同，时间不同。训练的前向反向是大矩阵乘，MFU 40%；参考与 RM 的前向是 prefill 形态（整条序列一次算），MFU 也高。**生成是 decode**：每步一个 token，memory-bound（《[现代 LLM 结构（07）：MTP——改训练目标而不改主干的多 token 预测](/multi-token-prediction-mtp.html)》），即便 4096 条序列一起 decode，MFU 也只有 10–25%，且有三个额外的拖累：
+FLOPs 相同，时间不同。训练的前向反向是大矩阵乘，MFU 40%；参考与 RM 的前向是 prefill 形态（整条序列一次算），MFU 也高。**生成是 decode**：每步一个 token，memory-bound（《[现代 LLM 结构（02）：前向的算量与访存量](/transformer-flops-bytes-and-roofline.html)》），即便 4096 条序列一起 decode，MFU 也只有 10–25%，且有三个额外的拖累：
 
 - **长尾**：同一 batch 里最长的回答决定这一步何时结束，其余序列在等——回答长度的方差越大（推理模型尤甚），浪费越多；连续批处理能缓解但不能消除，因为下一步训练要等全部 rollout 完成；
 - **KV cache**：4096 条 × 1300 token × 128 KiB（Llama-3-8B 规格）= **650 GiB**（约 698 GB），一张卡放不下，8 张 80 GB 卡的 596 GiB 也放不下（还没算权重），要分几波生成、开 prefix 共享（同一 prompt 的 $$G$$ 条回答共用 prompt 部分的 KV），或用更大的推理集群；
@@ -550,7 +550,7 @@ trainer.train()
 | 策略梯度 | $$\mathbb{E}[\nabla \log \pi(y)\,(R - b)]$$；$$b$$ 不依赖 $$y$$ 则无偏 | 一步 = 按奖励加权的 SFT |
 | PPO | $$V_\psi$$ 逐 token baseline<br/>GAE $$\gamma = 1, \lambda = 0.95$$<br/>clip $$\epsilon = 0.2$$ | 四模型，8B 规格 288 GB 状态 |
 | GRPO | $$\hat A_i = (r_i - \text{mean}) / \text{std}$$；组内 $$G$$ 条 | 三模型，160 GB；$$G$$ = 8–64 |
-| 变体 | Dr. GRPO 去两个归一化<br/>DAPO clip-higher / 动态采样 / token 级 / 无 KL<br/>GSPO 序列级比值 | 一张六部件表 |
+| 变体 | Dr. GRPO 去两个归一化<br/>DAPO clip-higher / 动态采样 / token 级 / 无 KL<br/>GSPO 序列级比值 | 一张七部件表 |
 | 一步的 token | $$B \times G \times \bar L$$ | 512 × 8 × 1000 = 410 万 |
 | FLOPs | $$\approx 12N$$/token（PPO $$20N$$） | 训练一半，三个前向各六分之一 |
 | 时间 | 生成 MFU 10–25%，长尾，引擎切换 | 生成占 50–80% 墙钟 |

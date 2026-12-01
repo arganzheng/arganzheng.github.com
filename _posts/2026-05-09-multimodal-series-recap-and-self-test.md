@@ -48,7 +48,7 @@ flowchart TB
 | [第五篇：语音（下）](/speech-understanding-generation-and-full-duplex.html) | 直接生成语音 token 为什么伤文本能力？全双工的时延由什么决定？ | 模态竞争 → 把说与想分开（内心独白 / Thinker-Talker）；时延 = 分帧 + 首 token + 解码 + 语义决策，全双工把串联四段压成一个模型的一步 | 一分钟：声学 3.6 万 / 语义 3000 / 文本 200<br/>RVQ $$8 \times 1024 = 2^{80}$$，6 kbps<br/>Whisper 30 s → 1500 位置<br/>Moshi 80 ms 帧、160 / 200 ms<br/>半双工 1–3 s<br/>每路半张 H100 |
 | [第六篇：扩散模型（上）](/diffusion-models-ddpm-score-matching-and-flow-matching.html) | 去噪为什么等于学会生成？ELBO 怎么变成一行 MSE？DDIM 为什么能跳步？ | 猜噪声的网络知道每个带噪点"数据在哪个方向"<br/>ELBO 的高斯 KL 只剩均值差，用噪声表示后就是 MSE<br/>DDIM 取确定性的反向路径（ODE）可大步走 | 闭式 $$x_t = \sqrt{\bar\alpha_t} x_0 + \sqrt{1 - \bar\alpha_t}\, \epsilon$$<br/>$$\beta$$ 1e-4 → 0.02<br/>DDIM 20 步 ≈ 1000 步 |
 | [第七篇：扩散模型（下）](/score-matching-flow-matching-and-classifier-free-guidance.html) | DDPM、score matching、flow matching 为什么是同一件事？CFG 的 $$w = 7.5$$ 是什么？ | 在高斯路径 $$x_t = a_t x_0 + b_t\epsilon$$ 下三者是同一个分数 $$\nabla_x \log p_t$$ 的线性参数化，损失差一个 $$t$$ 权重，采样解同一个概率流 ODE<br/>reflow 拉直轨迹一步采样<br/>CFG 逐噪声层把 $$p_t(c \mid x)$$ 升到 $$w$$ 次幂（终点不是干净分布的幂） | $$\epsilon = -\sigma s$$<br/>$$v = \epsilon - x_0$$<br/>$$2^{7.5} \approx 180$$<br/>toy reflow 直线度 0.49 → 1.00 |
-| [第八篇：Latent diffusion 与 DiT](/latent-diffusion-dit-and-text-to-image-recipes.html) | 为什么在 latent 空间做？DiT 赢在哪？一张图与一次 LLM 推理怎么比？ | VAE 接管感知压缩，扩散只做语义（1/10 算力）<br/>DiT 的 FID 随 GFLOPs 平滑下降、与分配无关<br/>扩散 compute-bound 多步并行，LLM memory-bound 串行，加速手段是步数蒸馏 | f8 4ch 48×、16ch 12×<br/>DiT-XL/2 FID 2.27<br/>FLUX 12B、28 步、2.8 PFLOPs vs 7B LLM 1000 token 14 TFLOPs，200× 而时间相近<br/>LCM 4 步、Turbo 1–4 步<br/>5 s 720p 视频 ≈ 115K token、600 PFLOPs |
+| [第八篇：Latent diffusion 与 DiT](/latent-diffusion-dit-and-text-to-image-recipes.html) | 为什么在 latent 空间做？DiT 赢在哪？一张图与一次 LLM 推理怎么比？ | VAE 接管感知压缩，扩散只做语义（1/10 算力）<br/>DiT 的 FID 随 GFLOPs 平滑下降、与分配无关<br/>扩散 compute-bound 多步并行，LLM memory-bound 串行，加速手段是步数蒸馏 | f8 4ch 48×、16ch 12×<br/>DiT-XL/2 FID 2.27<br/>FLUX 12B、28 步、2.8 PFLOPs vs 7B LLM 1000 token 14 TFLOPs，200× 而时间相近<br/>LCM 4 步、Turbo 1–4 步<br/>5 s 720p 视频 ≈ 119K token、600 PFLOPs |
 | [第九篇：自回归生成与统一模型](/autoregressive-image-generation-and-unified-models.html) | AR 与扩散各赢在哪？理解与生成的表示能不能共享？ | AR 赢在与 LLM 共享一切与"一切皆 token"的统一，扩散赢在质量、效率、编辑生态；表示目前部分共享（共享 attention、分开 FFN），方向是收敛 | VQ commitment $$\beta = 0.25$$<br/>LlamaGen 16384 码本利用率 97%<br/>栅格 $$1024^2$$ 4096 步 100 s<br/>VAR 10 尺度 680 token、FID 1.73 vs DiT 2.27<br/>Janus-Pro GenEval 0.80<br/>BAGEL 14B MoT |
 
 Table: 九篇的核心问题、结论与必记公式
@@ -158,7 +158,7 @@ Table: 本文的章节安排
 
 **必记**：
 
-- DDPM：$$T = 1000$$，$$\beta_t$$ 从 $$10^{-4}$$ 线性到 0.02；$$\bar\alpha_T \approx 0.0047 \ne 0$$ 是零终端 SNR 要修的问题。
+- DDPM：$$T = 1000$$，$$\beta_t$$ 从 $$10^{-4}$$ 线性到 0.02；$$\bar\alpha_T \approx 4 \times 10^{-5}$$；Stable Diffusion 的 scaled-linear 调度是 $$\bar\alpha_T \approx 0.0047 \ne 0$$，这是零终端 SNR 要修的问题。
 - $$t = 300$$ 处 $$\bar\alpha = 0.394$$；反向一步 $$\tilde\mu_t \approx 0.006\, x_0 + 0.993\, x_t$$——每步只挪 0.6%。
 - toy：$$t = 990$$ 的噪声预测 MSE 为 0、$$t = 50$$ 为 0.66——学到数据的是小 $$t$$。
 - $$v = \sqrt{\bar\alpha_t}\, \epsilon - \sqrt{1 - \bar\alpha_t}\, x_0$$；DDIM 50 步 ≈ DDPM 1000 步，20 步可用，5 步散掉；DPM-Solver 10–20 步。
@@ -185,7 +185,7 @@ Table: 本文的章节安排
 
 **核心问题**：为什么在 latent 空间做？DiT 相比 U-Net 赢在哪？一张图的生成成本与一次 LLM 推理怎么比？
 
-**结论**：像素空间的扩散把大部分算力花在人眼不分辨的高频细节上；Rombach 等把感知压缩交给 VAE（一次确定性解码重建细节），扩散只在 48 倍小的 latent 上学语义与结构，用 1/10 的训练算力达到像素扩散的 FID。VAE 四项损失（L1 + LPIPS + 极小权重的 KL + 对抗）继承自 VQGAN，4 通道是信息瓶颈（小文字、手指），SD3 增到 16 通道，但需要 2B 以上的扩散模型才能利用。DiT 把 latent patch 化送进标准 Transformer，adaLN-Zero 注入条件，核心结果是 **FID 随 GFLOPs 平滑下降、与参数怎么分配无关**——LLM scaling law 在扩散上的重现，而 U-Net 没有这样的规律；MMDiT 让文本与图像 token 双流权重、联合 attention，优于 cross-attention 且优势随规模扩大；FLUX 加单流块与 2D RoPE。文本编码器从 CLIP（词袋）到 T5-XXL（Imagen：换 T5 比放大扩散更有效）到 LLM；recaption（DALL-E 3 95% 合成 caption + 推理时 prompt 扩写）是数据侧最大的杠杆。成本结构：一张图 = 步数 × 每步一个 4096 token 序列的前向（CFG ×2），compute-bound、无 KV cache、无串行；FLUX 一张图 2.8 PFLOPs 是 7B LLM 一次 1000 token 回答（14 TFLOPs）的 200 倍，时间却相近——LLM decode 每步 1 个 token、MFU 约 1%。所以扩散的加速是步数蒸馏（progressive → consistency / LCM 4 步 → 对抗蒸馏 Turbo 1–4 步 → DMD2 1 步），服务系统用静态 batch，L6 的推理优化几乎不适用。视频把 patch 推广为时空 patch，5 s 720p 约 115K token，attention 占八成以上，是 FLUX 一张图的 300 倍。
+**结论**：像素空间的扩散把大部分算力花在人眼不分辨的高频细节上；Rombach 等把感知压缩交给 VAE（一次确定性解码重建细节），扩散只在 48 倍小的 latent 上学语义与结构，用 1/10 的训练算力达到像素扩散的 FID。VAE 四项损失（L1 + LPIPS + 极小权重的 KL + 对抗）继承自 VQGAN，4 通道是信息瓶颈（小文字、手指），SD3 增到 16 通道，但需要 2B 以上的扩散模型才能利用。DiT 把 latent patch 化送进标准 Transformer，adaLN-Zero 注入条件，核心结果是 **FID 随 GFLOPs 平滑下降、与参数怎么分配无关**——LLM scaling law 在扩散上的重现，而 U-Net 没有这样的规律；MMDiT 让文本与图像 token 双流权重、联合 attention，优于 cross-attention 且优势随规模扩大；FLUX 加单流块与 2D RoPE。文本编码器从 CLIP（词袋）到 T5-XXL（Imagen：换 T5 比放大扩散更有效）到 LLM；recaption（DALL-E 3 95% 合成 caption + 推理时 prompt 扩写）是数据侧最大的杠杆。成本结构：一张图 = 步数 × 每步一个 4096 token 序列的前向（CFG ×2），compute-bound、无 KV cache、无串行；FLUX 一张图 2.8 PFLOPs 是 7B LLM 一次 1000 token 回答（14 TFLOPs）的 200 倍，时间却相近——LLM decode 每步 1 个 token、MFU 约 1%。所以扩散的加速是步数蒸馏（progressive → consistency / LCM 4 步 → 对抗蒸馏 Turbo 1–4 步 → DMD2 1 步），服务系统用静态 batch，L6 的推理优化几乎不适用。视频把 patch 推广为时空 patch，5 s 720p 约 119K token，attention 占八成以上，同口径下是 FLUX 一张图的近 300 倍。
 
 **必记**：
 
@@ -227,7 +227,7 @@ Table: 本文的章节安排
 
 成本线的中心量是 token 数。[《VLM 的结构（上）》](/vision-encoders-clip-siglip-and-self-supervised-vit.html)给出编码器一端：$$(336 / 14)^2 = 576$$、$$(384 / 14)^2 \approx 729$$（27.4 取 27，实际 processor 会裁到 378），分辨率翻三倍 token 翻九倍，而分辨率恰是 OCR 任务的第一决定因素。[《VLM 的结构（下）》](/vlm-architecture-connectors-injection-and-dynamic-resolution.html)把它变成一张"每 token 多少像素"的表——196、784、3136——并给出甜点：$$28 \times 28$$ 对文字够、对自然图片冗余，所以 2×2 merge 几乎无损而 4×4 池化在 OCR 上掉；视频是帧数 × 每帧 token，1 分钟 2 fps 就是 30K；M-RoPE 让一张 $$32 \times 32$$ token 的图只消耗 32 个位置。[《VLM 的训练》](/vlm-training-recipe-data-stages-and-evaluation.html)提醒配比要按 token 数而非样本数算——文档 2K、caption 图 256——阶段 2 的成本因此由 token 数主导。
 
-[《语音（下）》](/speech-understanding-generation-and-full-duplex.html)的账更大：一分钟语音在 25 Hz 是 1500 token、在 EnCodec 声学 token 下 3.6 万，一小时会议 9 万个连续特征 token 超过多数上下文，所以语音比图片更需要低帧率（Mimi 12.5 Hz）与流式。[《Latent diffusion、DiT 与文生图配方》](/latent-diffusion-dit-and-text-to-image-recipes.html)把 token 数与步数相乘：一张 $$1024^2$$ 图是 4096 个 latent token × 28–50 步 × CFG 两次，5 s 视频是 115K token 且 attention 的 $$N^2$$ 项占八成。[《自回归图像生成与统一模型》](/autoregressive-image-generation-and-unified-models.html)则是 token 数 × 串行：栅格 AR 的 4096 token 就是 4096 步 decode，VAR 用 680 个 token、10 步换回并行。同一个 token 数，在 prefill、扩散、AR decode 三种形态下的代价差几个量级——这是下一条线。
+[《语音（下）》](/speech-understanding-generation-and-full-duplex.html)的账更大：一分钟语音在 25 Hz 是 1500 token、在 EnCodec 声学 token 下 3.6 万，一小时会议 9 万个连续特征 token 超过多数上下文，所以语音比图片更需要低帧率（Mimi 12.5 Hz）与流式。[《Latent diffusion、DiT 与文生图配方》](/latent-diffusion-dit-and-text-to-image-recipes.html)把 token 数与步数相乘：一张 $$1024^2$$ 图是 4096 个 latent token × 28–50 步 × CFG 两次，5 s 视频是 119K token 且 attention 的 $$N^2$$ 项占八成。[《自回归图像生成与统一模型》](/autoregressive-image-generation-and-unified-models.html)则是 token 数 × 串行：栅格 AR 的 4096 token 就是 4096 步 decode，VAR 用 680 个 token、10 步换回并行。同一个 token 数，在 prefill、扩散、AR decode 三种形态下的代价差几个量级——这是下一条线。
 
 ### 3. 离散与连续：两种生成形态、两种成本形态
 
@@ -249,15 +249,15 @@ scaling 是另一个共同点，且它决定了结构的胜负。[《Latent diff
 
 | 概念 | 出现的篇 | 关系 |
 |---|---|---|
-| 目标函数决定保留的信息 | 一、二、三、四、六、七 | 一给原理（对比 vs caption vs 自监督）<br/>二用于 connector<br/>三接到幻觉<br/>四语义 vs 声学 token<br/>六 VAE 瓶颈与 REPA<br/>七 tokenizer 的重建 / 生成张力 |
-| 每 token 多少像素 / 多少毫秒 | 一、二、四、六、七 | 一 576 / 729<br/>二 196 / 784 / 3136 与甜点<br/>四 25 Hz vs 75 × 8<br/>六 4096 latent token × 步数<br/>七 4096 步串行 vs 680 token 10 步 |
-| 残差量化 RVQ | 四、七 | 四在同一位置逐级<br/>七 VAR 在尺度上逐级<br/>都由粗到细、第一级承载主体 |
-| 离散 token 与自回归生成 | 四、七 | 四语音主流用离散 token 生成（连续 mel + flow 亦可）；七图像 VQ token 进 LLM 范式，VAR / MaskGIT 修正串行 |
-| compute-bound vs memory-bound | 二、五、六、七 | 二 prefill 的账<br/>五、六扩散多步并行、无自回归 KV<br/>七栅格 AR 继承 decode 的带宽瓶颈 |
-| CFG / 锐化 | 五、六、七 | 五推导与 $$w = 7.5$$<br/>六 FLUX 蒸馏掉两倍成本<br/>七 logits 空间 $$w \approx 2$$ |
-| 新旧参数与模态竞争 | 一、三、四、七 | 一解冻编码器与取层<br/>三两阶段与 lr 分组<br/>四 Thinker-Talker、内心独白<br/>七 Chameleon 不稳定、Janus 解耦、BAGEL MoT |
-| recaption / 数据过滤 | 一、三、六 | 一 DFN<br/>三 ShareGPT4V、Molmo<br/>六 DALL-E 3 95%、SD3 50% |
-| scaling law | 一、六、七 | 一编码器分辨率 > 参数<br/>六 DiT FID ∝ GFLOPs<br/>七 VAR、LlamaGen、BAGEL 涌现 |
+| 目标函数决定保留的信息 | 一、二、三、四、八、九 | 一给原理（对比 vs caption vs 自监督）<br/>二用于 connector<br/>三接到幻觉<br/>四语义 vs 声学 token<br/>八 VAE 瓶颈与 REPA<br/>九 tokenizer 的重建 / 生成张力 |
+| 每 token 多少像素 / 多少毫秒 | 一、二、四、八、九 | 一 576 / 729<br/>二 196 / 784 / 3136 与甜点<br/>四 25 Hz vs 75 × 8<br/>八 4096 latent token × 步数<br/>九 4096 步串行 vs 680 token 10 步 |
+| 残差量化 RVQ | 四、九 | 四在同一位置逐级<br/>九 VAR 在尺度上逐级<br/>都由粗到细、第一级承载主体 |
+| 离散 token 与自回归生成 | 四、九 | 四语音主流用离散 token 生成（连续 mel + flow 亦可）；九图像 VQ token 进 LLM 范式，VAR / MaskGIT 修正串行 |
+| compute-bound vs memory-bound | 二、七、八、九 | 二 prefill 的账<br/>七、八扩散多步并行、无自回归 KV<br/>九栅格 AR 继承 decode 的带宽瓶颈 |
+| CFG / 锐化 | 七、八、九 | 七推导与 $$w = 7.5$$<br/>八 FLUX 蒸馏掉两倍成本<br/>九 logits 空间 $$w \approx 2$$ |
+| 新旧参数与模态竞争 | 一、三、五、九 | 一解冻编码器与取层<br/>三两阶段与 lr 分组<br/>五 Thinker-Talker、内心独白<br/>九 Chameleon 不稳定、Janus 解耦、BAGEL MoT |
+| recaption / 数据过滤 | 一、三、八 | 一 DFN<br/>三 ShareGPT4V、Molmo<br/>八 DALL-E 3 95%、SD3 50% |
+| scaling law | 一、八、九 | 一编码器分辨率 > 参数<br/>八 DiT FID ∝ GFLOPs<br/>九 VAR、LlamaGen、BAGEL 涌现 |
 
 Table: 贯穿九篇的概念及其关系
 
@@ -443,7 +443,7 @@ Table: 常见误区与正确说法
    <details markdown="1"><summary>答案</summary>
 
    **答案要点**：(1) 扩散每步是 4096 token 的并行前向，compute-bound、MFU 50%+、无自回归 KV cache（文本 cross-attn K/V 可缓存）、每步形状相同；LLM decode 每步 1 token、memory-bound、MFU ~1%——FLUX 2.8 PFLOPs vs 7B LLM 14 TFLOPs，时间相近；(2) 所以静态 batch 即可，不需要 continuous batching、投机解码、KV 压缩；(3) 降到 1 秒的路是步数：更好的求解器到 10–20 步是免费的极限，再往下要蒸馏——consistency（LCM 4 步）、对抗蒸馏（Turbo / schnell 1–4 步）、DMD2（1 步），FLUX.1-schnell 4 步约 2 秒；guidance 蒸馏先去掉 CFG 的 ×2；(4) 量化只有 FP8 有效，INT4 伤画质；(5) 代价：上限是教师、多样性降、评测要用人类偏好 / GenEval。
-   **追问方向**：视频为什么是 attention 主导（115K token，$$N^2$$ 占八成）；多 GPU 用 patch 并行还是步间流水线；蒸馏后 $$w$$ 与负 prompt 为什么失效。
+   **追问方向**：视频为什么是 attention 主导（119K token，$$N^2$$ 占八成）；多 GPU 用 patch 并行还是步间流水线；蒸馏后 $$w$$ 与负 prompt 为什么失效。
    **好答案与一般答案的区别**：一般答案列加速技巧；好答案先从每步的算术强度说清为什么 LLM 的手段不适用，再按"免费 → 重训"的顺序排步数。
 
    </details>

@@ -101,7 +101,7 @@ BPE 的合并**只在正则切出的一段内部**发生——这是为什么 `c
 
 `AutoTokenizer.from_pretrained` 返回的 `Qwen2Tokenizer` 继承 `PreTrainedTokenizerFast`（`tokenization_utils_tokenizers.py`），它的 `self._tokenizer` 就是 Rust 的 `tokenizers.Tokenizer` 对象——配套脚本打印 `backend Tokenizer`。5.x 里"慢"tokenizer（纯 Python 的 `tokenization_python.py`）只剩极少数模型还在用；绝大多数时候读到的 Python 代码只做三件事：
 
-1. **加载与对齐**：`__init__` 用 `TokenizerFast.from_file(tokenizer.json)` 建后端，再按 `tokenizer_config.json` 设 `truncation` / `padding` / 特殊 token；`added_tokens_decoder` 里的 22 个 `AddedToken`（`<|im_start|>` 等）是**绕过 BPE**直接匹配的字符串——所以 `len(tok) = 151665 = 151643 + 22`，`vocab_size` 属性只算 BPE 的 151643，`config.json` 里的 `vocab_size: 151936` 又是另一个数（embedding 表留了余量对齐到 64 的倍数）。三个数不同是新手常撞的坑。
+1. **加载与对齐**：`__init__` 用 `TokenizerFast.from_file(tokenizer.json)` 建后端，再按 `tokenizer_config.json` 设 `truncation` / `padding` / 特殊 token；`added_tokens_decoder` 里的 22 个 `AddedToken`（`<|im_start|>` 等）是**绕过 BPE**直接匹配的字符串——所以 `len(tok) = 151665 = 151643 + 22`，`vocab_size` 属性只算 BPE 的 151643，`config.json` 里的 `vocab_size: 151936` 又是另一个数（embedding 表留了余量对齐到 128 的倍数）。三个数不同是新手常撞的坑。
 2. **`__call__` → `_batch_encode_plus`**：把字符串或字符串列表整理成 batch，设好截断 / 填充，一次 `self._tokenizer.encode_batch(...)` 进 Rust——Rust 内部用 rayon 多线程，这是它比纯 Python 快两个数量级的原因。返回的 `Encoding` 对象带 `ids`、`tokens`、`offsets`（每个 token 在原文的字符区间，配套脚本打印 `(0,3), (3,7)...`）、`attention_mask`、`special_tokens_mask`。
 3. **`BatchEncoding`**：一个 dict 子类，`return_tensors="pt"` 时把列表转成张量，`.to(device)` 一起搬，还保留 `word_ids()` / `char_to_token()` 这类对齐查询——NER、抽取式 QA 靠它们。
 

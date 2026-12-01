@@ -54,7 +54,7 @@ adapter 存下来只有几十 MB，这个数字决定了 LoRA 在产品侧的价
 %% 图：三篇正文的主线：01 讲低秩假设与四本账，02 用十三种配置的对照矩阵定每个旋钮，03 把训好的 adapter 送到服务
 flowchart TB
     P1["<b>01 为什么</b><br/>• 低秩假设<br/>• $$W + (\alpha/r)BA$$<br/>• 梯度手算<br/>• 参数 / 状态 / FLOPs / 激活四本账<br/>• 全量微调 $$\Delta W$$ 的奇异值谱"]
-    P2["<b>02 怎么配</b><br/>• r<br/>• target_modules<br/>• $$\alpha$$ 与 rsLoRA<br/>• lr 与 LoRA+<br/>• PiSSA / DoRA / OLoRA / EVA / LoftQ<br/>• QLoRA<br/>• 十二种配置的对照矩阵<br/>• 选择表"]
+    P2["<b>02 怎么配</b><br/>• r<br/>• target_modules<br/>• $$\alpha$$ 与 rsLoRA<br/>• lr 与 LoRA+<br/>• PiSSA / DoRA / OLoRA / EVA / LoftQ<br/>• QLoRA<br/>• 十三种配置的对照矩阵<br/>• 选择表"]
     P3["<b>03 怎么上线</b><br/>• adapter 文件<br/>• 加载与合并<br/>• 量化失配<br/>• 多 adapter<br/>• multi-LoRA 服务的账<br/>• 参考模型<br/>• 新 token"]
     E["<b>同一组实验</b><br/>• Qwen2.5-0.5B<br/>• no_robots 800 条<br/>• 80 步<br/>• 验证回复 loss<br/>• 普通文本 loss（遗忘）<br/>• s/步"]
     P1 --> P2 --> P3

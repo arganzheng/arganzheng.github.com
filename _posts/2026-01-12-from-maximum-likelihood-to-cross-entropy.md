@@ -494,7 +494,7 @@ Table: 一条 nanoGPT 训练日志的三行与它们的含义
 
    </details>
 
-下一篇进入信息论：熵、交叉熵、KL 三个量的定义与关系，KL 的方向为什么决定"对齐会降低多样性"，以及从 KL 约束的最优策略一路推出 DPO。
+下一篇进入信息论：熵、交叉熵、KL 三个量的定义与关系，KL 的方向与"对齐降低多样性"是什么关系，以及从 KL 约束的最优策略一路推出 DPO。
 
 配套代码：[`math-for-ai/05_mle_to_cross_entropy.py`](https://github.com/arganzheng/ai-learning-labs/blob/main/math-for-ai/05_mle_to_cross_entropy.py)——硬币似然曲线、玩具语言模型、下溢演示、softmax 对拍与溢出、nanoGPT 首步 loss 与三种 bug、GPT-2 上的温度 / top-k / top-p、Qwen2.5 chat 模板的 loss mask、奖励模型曲线、读日志；本文全部图与数字由它生成，输出在 `expected/`。
 
