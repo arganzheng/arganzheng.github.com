@@ -118,23 +118,24 @@ Table: 更低层的 dump 开关与工具
 
 ### 1. 二分：从 Python 到 pass
 
-回答核心问题。用户给了 `repro.py`：某个 `(M, N, K)` 下 `matmul_kernel` 的结果与 `torch.matmul` 不符。步骤：
+回答核心问题。用户给了 `repro.py`：某个 `(M, N, K)` 下 `matmul_kernel` 的结果与 `torch.matmul` 不符。
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 560}}}%%
 %% 图：结果不符的二分步骤：固定复现 → 排除 LLVM / ptxas → dump 每级 IR → 用解释器验证 TTIR 语义 → 二分 pass
 flowchart TB
-    s0["① 固定复现：TRITON_ALWAYS_COMPILE=1、固定输入（seed）、缩到最小形状与 num_warps<br/>判断是否与 num_stages / 架构 / dtype 相关（各改一个）"]
-    s1["② 排除后端：DISABLE_LLVM_OPT=1 结果对了？→ LLVM 优化的锅（罕见，LLVM_IR_ENABLE_DUMP 二分 pass）<br/>disable_ptxas_opt 结果对了？→ ptxas 的锅（报 NVIDIA）"]
-    s2["③ 拿到每级 IR：TRITON_KERNEL_DUMP=1 → ~/.triton/dump/&lt;src.hash&gt;/{ttir,ttgir,llir,ptx}"]
-    s3["④ 用解释器验证 TTIR 语义：TRITON_INTERPRET=1 python repro.py<br/>解释器直接执行 Python 语义，不经过任何 pass；它也错 → 是用户 kernel 或前端的问题"]
-    s4["⑤ 二分 pass：MLIR_ENABLE_DUMP 拿到 72 份 IR；<br/>取中间某一份 X.ttgir，triton.compile('X.ttgir') 从那里编到底、跑、比对<br/>对 → 错误在 X 之后；错 → 在 X 之前。log2(72) ≈ 6.2，7 轮"]
-    s5["⑥ 锁定 pass P：P 之前的 IR 对、之后的错。读两份 IR 的 diff，找出 P 改错的那个 op"]
-    s6["⑦ 最小化：删掉 IR 里与该 op 无关的一切（保持 verifier 通过），直到 triton-opt --P 仍复现<br/>通常剩 10–30 行"]
-    s7["⑧ 固定成 lit 测试：RUN 行 + CHECK 期望正确的输出；先确认它在当前代码上失败"]
+    s0["<b>① 固定复现</b><br/>• TRITON_ALWAYS_COMPILE=1<br/>• 固定输入（seed）<br/>• 缩到最小形状与 num_warps<br/>• 判断是否与 num_stages / 架构 / dtype 相关（各改一个）"]
+    s1["<b>② 排除后端</b><br/>• DISABLE_LLVM_OPT=1 结果对了？→ LLVM 优化的锅（罕见，LLVM_IR_ENABLE_DUMP 二分 pass）<br/>• disable_ptxas_opt 结果对了？→ ptxas 的锅（报 NVIDIA）"]
+    s2["<b>③ 拿到每级 IR</b><br/>TRITON_KERNEL_DUMP=1 → ~/.triton/dump/&lt;src.hash&gt;/{ttir,ttgir,llir,ptx}"]
+    s3["<b>④ 用解释器验证 TTIR 语义</b><br/>• TRITON_INTERPRET=1 python repro.py<br/>• 解释器直接执行 Python 语义，不经过任何 pass；它也错 → 是用户 kernel 或前端的问题"]
+    s4["<b>⑤ 二分 pass</b><br/>• MLIR_ENABLE_DUMP 拿到 72 份 IR<br/>• 取中间某一份 X.ttgir，triton.compile('X.ttgir') 从那里编到底、跑、比对<br/>• 对 → 错误在 X 之后；错 → 在 X 之前<br/>• log2(72) ≈ 6.2，7 轮"]
+    s5["<b>⑥ 锁定 pass P</b><br/>• P 之前的 IR 对、之后的错<br/>• 读两份 IR 的 diff，找出 P 改错的那个 op"]
+    s6["<b>⑦ 最小化</b><br/>• 删掉 IR 里与该 op 无关的一切（保持 verifier 通过），直到 triton-opt --P 仍复现<br/>• 通常剩 10–30 行"]
+    s7["<b>⑧ 固定成 lit 测试</b><br/>• RUN 行 + CHECK 期望正确的输出<br/>• 先确认它在当前代码上失败"]
     s0 --> s1 --> s2 --> s3 --> s4 --> s5 --> s6 --> s7
 ```
 
-几个关键工具的细节：
+**说明**：
 
 - **`triton.compile("X.ttgir")`**（[《缓存、运行时与 AMD 对照》](/triton-compiler-ptx-cubin-cache-runtime-and-amd.html) §二）：`IRSource` 从该阶段**之后**继续。要能把中间 IR 编到底，IR 必须是某个阶段边界（`ttgir` 边界是 `make_ttgir` 结束）；pass 中间的 IR 不能直接用 `compile()`，但可以先用 `triton-opt` 把剩余的 `make_ttgir` pass 跑完（按 §三.1 的表接着跑），再交给 `compile()`。或者用 **override**：`TRITON_KERNEL_OVERRIDE=1` 加 override 目录里的 `X.ttgir`，`compile()` 在 `ttgir` 阶段用你的文件替换产物——适合"手改一处再跑"。
 - **`TRITON_INTERPRET=1`**：`python/triton/runtime/interpreter.py` 用 numpy 逐 op 解释 TTIR 语义（每个 `tl.*` 函数有 numpy 实现），CPU 上跑、可以 `print` 与 `pdb`。它是"编译器错还是 kernel 错"的分界线。
