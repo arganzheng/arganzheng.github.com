@@ -124,10 +124,10 @@ Table: 输出侧的运行时检查
 ```mermaid
 %% 图：运行时 guardrails 的位置与代价——输入侧（注入 · PII · 越界 · 长度 · 限流）在上下文组装之前拦；输出侧（schema · 业务校验 · 引用存在 · PII · 有害 · 忠实度 · 动作四层）在工具执行与呈现之前拦 / 改写 / 重试 / 降级；规则微秒级同步做，分类器几十毫秒，judge 几百毫秒只放在高风险路径同步、其余异步标记进队列
 flowchart TB
-    U["用户输入 / 工具返回"] --> IN["<b>输入侧检查</b><br/>注入模式（规则 + 分类器）· PII 脱敏 · 越界分类 · 长度 · 限流"]
+    U["用户输入 / 工具返回"] --> IN["<b>输入侧检查</b><br/>• 注入模式（规则 + 分类器）<br/>• PII 脱敏<br/>• 越界分类<br/>• 长度<br/>• 限流"]
     IN -->|"通过 / 标记或降权后继续"| CTX["上下文组装 → 模型"]
     IN -->|"拦"| BLOCK["拒绝 / 拒答"]
-    CTX --> OUT["<b>输出侧检查</b><br/>schema · 业务校验 · 引用存在性 · PII / 凭据 · 有害内容"]
+    CTX --> OUT["<b>输出侧检查</b><br/>• schema<br/>• 业务校验<br/>• 引用存在性<br/>• PII / 凭据<br/>• 有害内容"]
     OUT -->|"过"| HR{"高风险路径？<br/>对外发送 · 不可逆 · 合规敏感"}
     HR -->|"是"| SYNC["同步：忠实度 judge（几百 ms）+ 动作四层"]
     HR -->|"否"| ACT["工具执行 / 呈现"]
@@ -135,7 +135,7 @@ flowchart TB
     SYNC -->|"通过"| ACT
     SYNC -->|"不过"| STOP["拦"]
     OUT -->|"不过"| FIX["带错误重试一次 → 降级 / 拒答出口"]
-    C["代价：每项检查加延迟 + 误拦率<br/>规则 µs · 分类器几十 ms · judge 几百 ms–s"] -.-> OUT
+    C["<b>代价：每项检查加延迟 + 误拦率</b><br/>• 规则 µs<br/>• 分类器几十 ms<br/>• judge 几百 ms–s"] -.-> OUT
     classDef n fill:#fff7e0,stroke:#c98a00,color:#222
     classDef dec fill:#eef6ff,stroke:#5b8fd6,color:#222
     classDef ok fill:#eefaf0,stroke:#4d9a5c,color:#222
@@ -183,13 +183,14 @@ Table: 幻觉检测的实际手段
 > 前后两端对得上：瞬时错误带退避与重试预算地重试，下游持续不可用时熔断、走降级路径（缓存答案、静态页、转人工）。对不上的在中间两级：降档和跨供应商换的不是同一个服务的另一个实例，回答质量会变，所以要在 trace 里标出这次回答来自哪一级、评测时分开看；跨供应商时推理状态和加密的压缩 item 带不过去，会话不能像无状态请求那样直接切走。
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 300}}}%%
 %% 图：运行时 fallback 的四级梯子——瞬时错误先同模型重试；容量或超时降档到同家族更小模型；大故障跨供应商（会话状态要可读才能带过去，加密压缩 item 与推理状态带不过去）；最后降级到非模型路径：规则回答、转人工、稍后再试；每一级触发条件不同，fallback 后的回答在 trace 里标来源
 flowchart TB
     E["一次调用失败"] --> L1{"瞬时？429 · 5xx · 网络"}
-    L1 -->|"是"| R1["<b>① 重试：同模型</b><br/>退避 + 抖动 · 重试预算"]
+    L1 -->|"是"| R1["<b>① 重试：同模型</b><br/>• 退避 + 抖动<br/>• 重试预算"]
     L1 -->|"容量 / 超时持续"| R2["<b>② 降档：同家族更小模型</b><br/>Opus → Sonnet"]
-    R2 -->|"整家不可用"| R3["<b>③ 跨供应商</b><br/>会话状态要可读 · 推理状态与加密压缩 item 带不过去 · prompt 可能要调"]
-    R3 -->|"都不行"| R4["<b>④ 非模型路径</b><br/>规则回答 · 缓存答案 · 转人工 · 「稍后再试」"]
+    R2 -->|"整家不可用"| R3["<b>③ 跨供应商</b><br/>• 会话状态要可读<br/>• 推理状态与加密压缩 item 带不过去<br/>• prompt 可能要调"]
+    R3 -->|"都不行"| R4["<b>④ 非模型路径</b><br/>• 规则回答<br/>• 缓存答案<br/>• 转人工<br/>• 「稍后再试」"]
     R1 & R2 & R3 -.->|"trace 标记：这次回答来自哪一级"| T["评测时分开看"]
     classDef dec fill:#eef6ff,stroke:#5b8fd6,color:#222
     classDef a fill:#eefaf0,stroke:#4d9a5c,color:#222
@@ -262,7 +263,7 @@ flowchart TB
     end
     OPEN ~~~ CLOSED
     OPEN -.- N1["便宜 · 真实分布 · 测感知与非决策部分"]
-    CLOSED -.- N2["测决策的后果 · 多步累积 · 与他人的交互<br/>决策系统必须有它"]
+    CLOSED -.- N2["<b>决策系统必须有它</b><br/>• 测决策的后果<br/>• 测多步累积<br/>• 测与他人的交互"]
     classDef o fill:#fff7e0,stroke:#c98a00,color:#222
     classDef c fill:#eefaf0,stroke:#4d9a5c,color:#222
     classDef n fill:#eef6ff,stroke:#5b8fd6,color:#222
@@ -280,16 +281,17 @@ flowchart TB
 几百万公里的真实里程覆盖不了每百万公里一次的事件；而这些稀有事件正是致命的。仿真的核心价值是**放大长尾**：从真实日志里挖出稀有场景 → 参数化 → 生成成千上万变体 → 闭环跑。覆盖率的度量：场景库的维度覆盖（天气 × 路况 × 参与者 × 行为）、真实日志里出现的场景类型有多少在仿真库里有对应、新采集的日志里"仿真库没见过"的比例（它下降说明覆盖在收敛）。数字 agent 的对应：评测集的类型覆盖、bad case 队列里"分类不了的新类"的比例（[《可追溯》](/traceability-record-replay-decision-logs-failure-taxonomy-and-feedback.html)）。
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 300}}}%%
 %% 图：用仿真放大长尾——几百万公里的真实里程里「雨夜横穿的行人」只出现几次；从日志里挖出这个场景、参数化（雨量 · 光照 · 行人速度 · 距离 · 车速）、生成一万种变体、闭环跑，把每百万公里一次的事件变成可以反复测的东西；覆盖率看新日志里「仿真库没见过」的比例是否在下降
 flowchart TB
     LOG["<b>真实日志：几百万公里</b><br/>「雨夜横穿的行人」出现 3 次"] --> MINE["挖出稀有场景"]
-    MINE --> PARAM["<b>参数化</b><br/>雨量 · 光照 · 行人速度 · 出现距离 · 车速 · 路面"]
-    PARAM --> GEN["<b>生成 10,000 种变体</b><br/>场景仿真 / 世界模型生成"]
+    MINE --> PARAM["<b>参数化</b><br/>• 雨量<br/>• 光照<br/>• 行人速度<br/>• 出现距离<br/>• 车速<br/>• 路面"]
+    PARAM --> GEN["<b>生成 10,000 种变体</b><br/>• 场景仿真<br/>• 世界模型生成"]
     GEN --> RUN["闭环跑 → 失败的变体进回归库"]
     NEW["新采集的日志"] --> COV{"仿真库里有对应场景？"}
     COV -->|"有"| OK["覆盖"]
     COV -->|"没有：新类"| MINE
-    COV -.- M["度量：「没见过」的比例下降 = 覆盖在收敛<br/>数字 agent 的对应：bad case 里分类不了的新类比例"]
+    COV -.- M["<b>度量</b><br/>• 「没见过」的比例下降 = 覆盖在收敛<br/>• 数字 agent 的对应：bad case 里分类不了的新类比例"]
     classDef n fill:#fff7e0,stroke:#c98a00,color:#222
     classDef dec fill:#eef6ff,stroke:#5b8fd6,color:#222
     classDef ok fill:#eefaf0,stroke:#4d9a5c,color:#222
