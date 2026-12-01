@@ -10,7 +10,7 @@ updated: 2026-10-27
 
 > **更新 @2026-10-27**：本篇拆成四篇。源码导读分别移到 [03《Megatron-LM》](/megatron-lm-architecture-and-source-guide.html)、[04《DeepSpeed》](/deepspeed-architecture-and-source-guide.html)、[05《torchtitan》](/torchtitan-architecture-and-source-guide.html)，本篇只留三者的对比。
 
-三个框架各有一篇源码导读，三份结论可以各压成一句话：
+三个框架各有一篇源码导读，三份结论分别是：
 
 - [《Megatron-LM》](/megatron-lm-architecture-and-source-guide.html)：把一个 DP 副本内的所有 bf16 参数拍进一段连续 buffer，梯度也拍进另一个 buffer，优化器只看自己那 $$1/N_d$$ 段。
 - [《DeepSpeed》](/deepspeed-architecture-and-source-guide.html)：让每个参数在不用的时候只剩 $$1/N_d$$ 的碎片，用到时临时拼回来、用完立即打碎。
@@ -24,7 +24,7 @@ updated: 2026-10-27
 
 ## 一、总览：同一个 $$W_k$$，三种住法
 
-同一个参数的同一个字，在三个框架里分别住在显存的什么地方？答案可以压成一句话：**三个框架各自从四种状态中的哪一种出发来组织代码**。
+同一个参数的同一个字，在三个框架里分别住在显存的什么地方？答案在于**三个框架各自从四种状态中的哪一种出发来组织代码**。
 
 - **Megatron 从模型结构出发**（TP 切矩阵、PP 切层）：bf16 参数是一等公民，全程常驻。
 - **DeepSpeed 从优化器状态出发**（ZeRO 逐级切 O → G → P）：bf16 参数是"临时物"，fp32 分区才是持久的。
@@ -32,7 +32,7 @@ updated: 2026-10-27
 
 后面每一章的显存表、通信时间线、checkpoint 差别，都能从这一句话推出来。
 
-比较类的文章容易读成一张表，但三个框架的差异不是平行的九个格子：它们回答的是同一个问题，分叉在第一层，到了"谁发起通信"这一层 DeepSpeed 与 torchtitan 其实走同一条路，到了 checkpoint 又因为容器不同再次分开。本篇的主线就是这四层：
+三个框架的差异不是平行的九个格子：它们回答的是同一个问题，分叉在第一层，到了"谁发起通信"这一层 DeepSpeed 与 torchtitan 其实走同一条路，到了 checkpoint 又因为容器不同再次分开。本篇的主线就是这四层：
 
 ```mermaid
 %% 图：三个框架从同一个问题分叉、合流、再分叉的四层
@@ -59,7 +59,7 @@ flowchart TB
     HK -->|"分片自描述"| TK["<b>checkpoint 按参数名（第八章）</b><br/>• DCP 直接读写 DTensor<br/>• 换并行度就是一次重分片"]
 ```
 
-逐节点一句话：
+**说明**：
 
 - **同一个问题**：三个框架面对的是同一件事——把一份放不下的训练状态切到 $$N_d$$ 张卡上，分歧从"切的单位是什么"开始。
 - **Megatron：切字节区间**（[第五章](#五分片在内存里长什么样)）：先把一个 DP 副本的参数拍成一段连续 buffer，再按字节平分，所以切点与参数边界无关。
@@ -71,15 +71,13 @@ flowchart TB
 
 ![三框架每卡参数相关常驻显存](/img/in-post/compare-f1-resident-memory.svg){: .clickable alt="三根横向堆叠条，每段上方标出该段的 dtype 与名称：Megatron TP2×PP2×DP2 ZeRO-1 分五段（bf16 参数 0.75、fp32 梯度 1.50、fp32 主参数 0.75、Adam m 0.75、Adam v 0.75）合计 4.50 GB；DeepSpeed ZeRO-3 DP8 五段（bf16 参数、bf16 梯度、fp32 主参数、Adam m、Adam v）合计 3.00 GB；torchtitan FSDP4×TP2 四段（fp32 参数＝主参数、fp32 梯度、Adam m、Adam v 各 0.618）合计 2.47 GB（括注不绑定为 3.00）。"}
 
-按图读，三行各一句话：
+**说明**：
 
 - **Megatron**：多出来的常驻是完整的 bf16 参数和完整的 fp32 梯度。
 - **DeepSpeed**：五项全部除以 $$N_d = 8$$。
 - **torchtitan**：没有单独的 bf16 参数，那个 fp32 分片同时就是主参数，所以只有四段。
 
 这张图和下面全文都只算 train-ledger 8 卡配置下**常驻**的参数相关显存，激活和每层临时 all-gather 出来的完整参数不算，那是第三章的事。
-
-压缩成三行就是：
 
 |  | Megatron-LM | DeepSpeed | torchtitan |
 |---|---|---|---|
@@ -117,7 +115,7 @@ Table: Megatron-LM、DeepSpeed、torchtitan 的架构差异（完整版）
 
 Table: 本篇用到的符号
 
-三个框架都建在 `torch.distributed` 上，但用到的层次不同。两个名字先说清楚：
+三个框架都建在 `torch.distributed` 上，但用到的层次不同。下面用到两个名字：
 
 - **DeviceMesh**：一张给 rank 编号的 n 维网格，每一维有个名字，`mesh["tp"]` 就给出每张卡自己的 TP 组。
 - **DTensor**：一个张量加上它所在的 mesh、加上每一维的 placement（`Shard(d)` 沿该维切开 / `Replicate()` 各卡一份 / `Partial()` 各卡一个待归约的部分和），`redistribute` 换摆放方式时它自动发对应的集合通信。
@@ -140,7 +138,7 @@ Table: 三框架用到的 torch.distributed 层次
 
 Megatron 与 DeepSpeed 诞生于 DeviceMesh 和 DTensor 之前，各自手写了进程组管理、集合通信调用和流水线调度；torchtitan 诞生于之后，是这些原生 API 的参考用法。[《torchtitan》](/torchtitan-architecture-and-source-guide.html)讲过，这条路在 v0.3.0 又往前走了一步：参数的切分方式不再由 `ColwiseParallel` 这类 API 逐个 module 指定，而是由一份声明式的 `ShardingConfig` 描述。
 
-源码引用版本：Megatron Core core_v0.18.0、DeepSpeed v0.19.2、torchtitan v0.3.0、PyTorch v2.13.0。各框架的目录地图与逐文件导读在[《Megatron-LM》](/megatron-lm-architecture-and-source-guide.html#六源码导读)、[《DeepSpeed》](/deepspeed-architecture-and-source-guide.html#六源码导读按优化器状态切)、[《torchtitan》](/torchtitan-architecture-and-source-guide.html#六源码导读用原生原语组合)各自的「源码导读」一章；torchtitan 一处与旧版用法不同要先说明：v0.2.x 用 TOML 文件配置一次运行，v0.3.0 已经不是——`torchtitan/config/README.md` 明确说一次运行由一个返回 `Trainer.Config` 的 Python 函数描述，本篇引用的配置写法都是 v0.3.0 的。
+源码引用版本：Megatron Core core_v0.18.0、DeepSpeed v0.19.2、torchtitan v0.3.0、PyTorch v2.13.0。各框架的目录地图与逐文件导读在[《Megatron-LM》](/megatron-lm-architecture-and-source-guide.html#六源码导读)、[《DeepSpeed》](/deepspeed-architecture-and-source-guide.html#六源码导读按优化器状态切)、[《torchtitan》](/torchtitan-architecture-and-source-guide.html#六源码导读用原生原语组合)各自的「源码导读」一章；torchtitan 一处与旧版用法不同：v0.2.x 用 TOML 文件配置一次运行，v0.3.0 已经不是——`torchtitan/config/README.md` 明确说一次运行由一个返回 `Trainer.Config` 的 Python 函数描述，本篇引用的配置写法都是 v0.3.0 的。
 
 ## 二、来龙去脉：三条线怎么走到今天
 
@@ -185,7 +183,7 @@ Table: 三条时序并排：一个 DP 组内的一个参数
 
 ![三框架里一个 DP 组内的一个参数在一个 step 里的时序](/img/in-post/megatron-deepspeed-torchtitan-one-step-timeline.svg)
 
-代入一个具体的数：Llama 3 8B（$$N = 8 \times 10^9$$），8 卡纯 DP（$$N_d = 8$$），每卡常驻的训练状态是：
+**例子**：Llama 3 8B（$$N = 8 \times 10^9$$），8 卡纯 DP（$$N_d = 8$$），每卡常驻的训练状态是：
 
 - **Megatron**：$$2 + 4 + 12/8 = 7.5$$ 字节/参数，约 60 GB。bf16 参数和 fp32 梯度都是完整的一份，只有优化器状态被切。
 - **DeepSpeed Stage 3**：$$(2 + 2 + 12)/8 = 2$$ 字节/参数，约 16 GB；梯度用 fp32 时是 $$(2 + 4 + 12)/8 = 2.25$$，约 18 GB。另加当前层临时 all-gather 出的 bf16 参数。
@@ -241,7 +239,7 @@ toy 为了能在 23 个元素上画图，只保留了每家的基本规则，真
 
 **2、DeepSpeed 那行画的就是真实规则本身。** "每参数各自 pad 到 $$N_d$$ 的倍数"即 `partition_parameters.py` 按 DP 组大小补齐的做法，只是 23 个元素太小，体现不出它按参数独立补齐后段内 padding 位置的细节。
 
-四种切法四种边界，画出来是：
+四种切法四种边界：
 
 ![23 个元素的四种切法](/img/in-post/compare-f5-shard-layouts.svg){: .clickable alt="四行条带，每格一个元素：Megatron 把 c、B、A 逆序拍平进一段 buffer、pad 到 24、两半各 12 均分（rank1 拿到 A[1:12] 加 1 个 pad）；DeepSpeed 每个参数各自 pad 均分（c 切成 3 和 2 加一个 pad）；FSDP1 全部拍平成 FlatParameter 再均分（rank0 正好是完整的 A）；FSDP2 每个参数沿第 0 维 DTensor Shard(0)（A 切成 2 和 2 行、B 各 1 行、c 切成 3 和 2）。边框蓝=r0、橙=r1。"}
 
@@ -299,9 +297,7 @@ Table: 前向前 all-gather 分片参数：Stage 3 vs FSDP1 vs FSDP2
 
 ## 六、进程组：同样 8 张卡，三种分组
 
-并行策略落到代码里的第一件事是进程组：每张卡属于哪一个 TP 组、哪一个 DP 组、哪一个 PP 组。三个框架用三种方式回答这个问题。
-
-三种方式各一句话（三个实现分别在[《Megatron-LM》](/megatron-lm-architecture-and-source-guide.html#五进程组)、[《DeepSpeed》](/deepspeed-architecture-and-source-guide.html#五进程组groupspy-的委托与自建)、[《torchtitan》](/torchtitan-architecture-and-source-guide.html#五进程组paralleldims-与-devicemesh)的「进程组」一章）：
+并行策略落到代码里的第一件事是进程组：每张卡属于哪一个 TP 组、哪一个 DP 组、哪一个 PP 组。三个框架用三种方式回答这个问题（三个实现分别在[《Megatron-LM》](/megatron-lm-architecture-and-source-guide.html#五进程组)、[《DeepSpeed》](/deepspeed-architecture-and-source-guide.html#五进程组groupspy-的委托与自建)、[《torchtitan》](/torchtitan-architecture-and-source-guide.html#五进程组paralleldims-与-devicemesh)的「进程组」一章）：
 
 - **Megatron**：`parallel_state` 是一张由模块级全局变量组成的注册表，`RankGenerator` 按 `order="tp-cp-ep-dp-pp"` 枚举 rank 填进去。
 - **DeepSpeed**：`groups.py` 是委托优先，`mpu` 在就转发给外部，不在就克隆整个世界。
@@ -394,11 +390,14 @@ Table: 1F1B 在三个框架里的写法
 
 ## 八、怎么选
 
-选型不是排行榜，先回答两个问题：模型能不能改写成框架自己的层？能改写的话，更看重极限 MFU 还是并行策略的可组合性？
+选型不是排行榜，先回答两个问题：
+
+1. 模型能不能改写成框架自己的层？
+2. 能改写的话，更看重极限 MFU 还是并行策略的可组合性？
 
 ![选型决策图](/img/in-post/compare-f7-decision.svg){: .clickable alt="决策树：问题一「模型能否改写成框架自己的层？」——不能→DeepSpeed（包裹任意 nn.Module；ZeRO-3 / offload 省显存）；能→问题二「更看重什么？」——千卡级极限 MFU→Megatron（手写通信重叠、TP/PP 最成熟），并行策略常改、PyTorch 原生可组合→torchtitan（DTensor + FSDP2，策略写成声明）。"}
 
-把"适合"一行展开成三句话，只从上面读过的机制推：
+三个框架各自适合的场景，只从上面讲过的机制推：
 
 - **追求极限 MFU 的千卡级 dense / MoE 预训练 → Megatron**。它的 bf16 参数全程常驻、通信两大块与计算重叠，手写重叠和 TE / FP8、MoE 全套是三个框架里最深的；代价是模型必须用它的层写，外部模型要转换。
 - **已有训练脚本要放大、显存不够、小集群 → DeepSpeed**。它包裹任意 `nn.Module`，零侵入就能把 ZeRO-3 + offload 打开，让几卡训动十几 B；代价是参数经常"不在"（`GatheredParameters`、六个 stage3_* 阈值靠经验调），与 PP 组合受限。
@@ -756,7 +755,7 @@ def compare_with_ledger(probe_json: str, model, cfg, precision="bf16", optimizer
     print("  ledger per-step comm by kind:", {k: fmt(v) for k, v in pl.by_kind().items()})
 ```
 
-对账分三项读。
+对账分三项。
 
 **1、常驻。** 取稳态各步 `resident_before` 的最小值（step 边界、激活已释放）与 ledger 的 `per_gpu` 三项之和比较。Megatron 应当接近 4.5 GB 加上 fp32 梯度 buffer 未清零的部分（`zero_grad_buffer()` 只置零不释放，所以它一直在）；DeepSpeed 与 torchtitan 应当接近 3 GB，若 DeepSpeed 明显更高，看 `stage3_param_persistence_threshold` 下有多少参数被标成 `ds_persist`。
 

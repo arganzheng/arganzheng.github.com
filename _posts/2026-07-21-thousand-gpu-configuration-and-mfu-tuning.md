@@ -30,7 +30,7 @@ updated: 2026-09-20
 
 ## 一、总览
 
-本篇按**配置的时间顺序**组织：先把一组配置算出来（第二至四章），再把它跑起来、让通信藏进计算（第五章），然后用 profiler 把实测与预期的差距拆成七项并逐项处置（第六、七章），最后把定版的配置留痕（第八章）。整条链画成一张图。三个菱形是要做判断的地方，也是链上三处会折回去改配置的位置：
+本篇按**配置的时间顺序**组织：先把一组配置算出来（第二至四章），再把它跑起来、让通信藏进计算（第五章），然后用 profiler 把实测与预期的差距拆成七项并逐项处置（第六、七章），最后把定版的配置留痕（第八章）。下图里三个菱形是要做判断的地方，也是链上三处会折回去改配置的位置：
 
 ```mermaid
 %% 图：千卡配置的决策链：从一份规格到一份定版配置，每一步落在哪一章
@@ -57,7 +57,7 @@ flowchart TB
     class PAR,BATCH,RC,OVL,BRK,PERF,LOCK act;
 ```
 
-逐节点要点：
+**说明**：
 
 - **输入：模型规格与集群规格**：$$N$$、$$L$$、$$h$$、$$a$$、$$s$$ 与卡数、节点内卡数、每卡显存、两条链路的带宽。这十来个数决定了后面每一步的可选集。
 - **四步定并行度**（[第二章](#二从规格推配置70b--1024-h100-的完整推导)）：顺序固定为 TP → PP → DP → CP，因为每一步的上限由上一步的结果决定。
@@ -132,7 +132,7 @@ Table: 千卡配置的自由度与约束
 
 ### 3. 本篇涉及的旋钮与量
 
-配置面上来回说的那些名词，一半是人定的旋钮，一半是旋钮决定出来的量。它们住在不同的地方、活不同的时长、也不是都看得见，这张表是后面各章的词表：
+配置面上来回说的那些名词，一半是人定的旋钮，一半是旋钮决定出来的量。它们住在不同的地方、活不同的时长、也不是都看得见：
 
 | 对象 | 谁决定 / 创建 | 活在哪一侧 | 活多久 | 谁能看见 | 本篇章节 |
 |---|---|---|---|---|---|
@@ -152,11 +152,11 @@ Table: 本篇的旋钮与量：谁决定、活在哪、活多久、谁能看见
 
 ### 4. 决策流程
 
-四步放大之后是这样的——每一步的上限各有来源，定完之后剩下的卡才是下一步的可选集：
+四步里每一步的上限各有来源，定完之后剩下的卡才是下一步的可选集：
 
 ![四步定并行度的判据：每一步的上限由什么决定、定完之后还剩多少卡给下一步](/img/in-post/thousand-gpu-configuration-parallel-config-decision-flow.svg)
 
-按图读这几步，细节分别在后面各章：
+**说明**（细节分别在后面各章）：
 
 - **TP**（[第二章](#二从规格推配置70b--1024-h100-的完整推导)）：上限是 NVLink 域的卡数；开序列并行后激活也除以 $$t$$。
 - **PP**（第二章）：决定每卡参数份额与在途激活。$$p$$ 越大显存越松、气泡越大，所以先用交错调度压气泡，而不是先加 $$m$$。
@@ -205,7 +205,7 @@ Table: 本文的章节安排
 
 模型取 Llama 3 70B 的结构：$$L=80$$、$$h=8192$$、$$a=64$$（8 个 KV 头）、FFN 中间维 28672（SwiGLU）、词表 128256，$$N \approx 70.6\text{B}$$，其中输入 embedding 约 1.05B。集群 128 节点 × 8 张 H100 SXM，节点内 NVSwitch，每 GPU 一张 400 Gb/s 网卡。序列长 $$s=8192$$，global batch $$B_{tok} = 4\text{Mi} = 4{,}194{,}304$$ token，即 $$B = 512$$ 条序列。
 
-先算三个与配置无关的数：
+三个与配置无关的数：
 
 - **静态状态总量**：$$70.6\text{B} \times 18 \approx 1.27\text{ TB}$$（Megatron 路径）；平均到 1024 卡是 1.24 GB/卡——只要状态被充分切分，静态状态不是问题；问题在于**怎么切**决定通信量。
 - **每 step FLOP**：每 token $$6 \times 69.5\text{B} + 12 \times 80 \times 8192 \times 8192 \approx 4.17 \times 10^{11} + 0.64 \times 10^{11} = 4.81 \times 10^{11}$$；每 step $$4.81 \times 10^{11} \times 4.19 \times 10^6 \approx 2.02 \times 10^{18}$$。分到 1024 卡、按 989 TFLOPS 标称，**理论下限 2.0 s/step**。MFU 42% 对应 4.75 s/step、约 88 万 token/s；32% 对应 6.2 s/step、约 68 万 token/s。
@@ -237,11 +237,11 @@ Table: PP 的三个候选：每卡参数与激活
 
 $$d = 1024 / (8p)$$：候选 A 是 32，B 是 64。每条流水线每 step 处理 $$B/d$$ 条序列，$$b=1$$ 时 $$m = B/d$$：A 是 16，B 是 8。
 
-三个维度落到 128 个节点上是什么样子，用候选 A 画出来（Megatron `initialize_model_parallel()` 默认 `order="tp-cp-ep-dp-pp"`，TP 变化最快、PP 最慢；torchtitan 的 DeviceMesh 维度顺序 `pp, dp, cp, tp` 结果相同）：
+候选 A 的三个维度在 128 个节点上的排布（Megatron `initialize_model_parallel()` 默认 `order="tp-cp-ep-dp-pp"`，TP 变化最快、PP 最慢；torchtitan 的 DeviceMesh 维度顺序 `pp, dp, cp, tp` 结果相同）：
 
 ![候选 A 在 128 个节点上的 rank 排布](/img/in-post/thousand-gpu-configuration-candidate-a-rank-layout.svg)
 
-读这张网格：
+**说明**：
 
 - 一个格子 = 一个 TP 组：节点内 8 卡，走 NVSwitch（0.94 GB/层/micro-batch）。
 - 一列 = 一条流水线：节点 k → 32+k → 64+k → 96+k，p2p 走节点间网卡。
@@ -361,7 +361,7 @@ $$
 2. **$$b$$ 是性能参数**：每次前向喂进去的序列数，由显存与 GEMM 效率决定。
 3. **$$m$$ 是前两者的商**：它同时是 PP 的 micro-batch 数和梯度累积步数——**在 PP 下这两个概念是同一个数**。Megatron 的 `megatron/core/num_microbatches_calculator.py` 的 `get_num_microbatches()` 返回的就是它；torchtitan 的 `Trainer` 用 `global_batch_size // (local_batch_size × dp_degree)` 算出 `gradient_accumulation_steps`，PP 下再由 `pipeline_parallel_microbatch_size` 把 `local_batch_size` 切成流水 micro-batch。
 
-等价性有个必须注意的细节：梯度累积里每一步的 loss 要按累积步数平均，否则梯度会大 $$m$$ 倍。CPU toy 实测（`07_config_toys.py accum`）：
+等价性有个条件：梯度累积里每一步的 loss 要按累积步数平均，否则梯度会大 $$m$$ 倍。CPU toy 实测（`07_config_toys.py accum`）：
 
 ```text
 一次 b=16 大 batch 的 loss = 1.018233
@@ -478,11 +478,13 @@ torchtitan v0.3.0 的 `torchtitan/distributed/activation_checkpoint.py` 在这�
 >
 > 两处不一样。一是这段缓冲不是可以随时换掉的数组：`_ParamAndGradBuffer` 在 DDP 包装模型时就分配好一整段连续显存，每个 bucket 只是它上面的一个视图，大小定下来就不改了。二是"刷"不能 fire-and-forget：优化器更新之前必须等全部 bucket 的通信完成，所以 bucket 大小不只影响吞吐，还决定反向结束后有多少通信没有计算可盖——它既是吞吐旋钮，也是延迟旋钮。
 
-有一个陷阱：梯度累积期间不能 reduce。$$m$$ 个 micro-batch 只有最后一个的反向该触发通信，前 $$m-1$$ 个要关掉——Megatron 在 `schedules.py` 里通过 `no_sync_func` / `disable_grad_sync()` / `enable_grad_sync()` 做这件事；FSDP2 是 `set_requires_gradient_sync(False)`（`torch/distributed/fsdp/_fully_shard/_fully_shard.py` 的 `FSDPModule`），并可用 `set_reshard_after_backward(False)` 让累积期间不重新分片参数、省掉下一次 all-gather。**重叠只在最后一个 micro-batch 的反向里发生**，所以 DP 通信能藏起来的上限是"一次反向的时间"，$$m$$ 越大这个上限相对越宽松。把一个 step 的两条 stream 摆在同一根时间轴上（以 4 个 bucket 为例）：
+有一个陷阱：梯度累积期间不能 reduce。$$m$$ 个 micro-batch 只有最后一个的反向该触发通信，前 $$m-1$$ 个要关掉——Megatron 在 `schedules.py` 里通过 `no_sync_func` / `disable_grad_sync()` / `enable_grad_sync()` 做这件事；FSDP2 是 `set_requires_gradient_sync(False)`（`torch/distributed/fsdp/_fully_shard/_fully_shard.py` 的 `FSDPModule`），并可用 `set_reshard_after_backward(False)` 让累积期间不重新分片参数、省掉下一次 all-gather。**重叠只在最后一个 micro-batch 的反向里发生**，所以 DP 通信能藏起来的上限是"一次反向的时间"，$$m$$ 越大这个上限相对越宽松。同一根时间轴上一个 step 的两条 stream（以 4 个 bucket 为例）：
 
 ![一个 step 内计算与通信两条 stream 的时间轴](/img/in-post/thousand-gpu-configuration-compute-comm-two-streams-timeline.svg)
 
-RS = reduce-scatter 梯度，AG = all-gather 更新后的参数；bucket 按反向顺序编号（b3 是最后几层，最先算完）。图里能看出四件事：
+RS = reduce-scatter 梯度，AG = all-gather 更新后的参数；bucket 按反向顺序编号（b3 是最后几层，最先算完）。
+
+**说明**：
 
 1. 前 $$m-1$$ 个 micro-batch 通信流是空的。
 2. 最后一个 bucket（b0，最前面几层）算完时反向已经结束，它的 reduce-scatter 没有计算可以盖，是必然暴露的尾部（第六章第 3 节预算里的"DP 尾部 0.05–0.1 s"）。
@@ -514,7 +516,7 @@ Megatron 走 Transformer Engine 的 userbuffers：`ModelParallelConfig.tp_comm_o
 
 Table: 重叠失败的常见原因与处置
 
-第三条值得多说一句：GPU 上通信与计算"并行"的前提是两种 kernel 同时驻留在 SM 上。NCCL kernel 每个 channel 占一个 block，几十个 channel 就是几十个 SM；H100 有 132 个 SM，计算 kernel 若是按满 SM 设计的 GEMM，两者只能轮流。这是本系列不展开的 NCCL 侧细节，但它是"重叠没发生"最难查的一种：时间线上两类 kernel 看起来是并行发起的，实际是串行执行的，只有看每个 kernel 的实际时长是否比单独跑时变长才能确认。
+关于第三条：GPU 上通信与计算"并行"的前提是两种 kernel 同时驻留在 SM 上。NCCL kernel 每个 channel 占一个 block，几十个 channel 就是几十个 SM；H100 有 132 个 SM，计算 kernel 若是按满 SM 设计的 GEMM，两者只能轮流。这是本系列不展开的 NCCL 侧细节，但它是"重叠没发生"最难查的一种：时间线上两类 kernel 看起来是并行发起的，实际是串行执行的，只有看每个 kernel 的实际时长是否比单独跑时变长才能确认。
 
 ## 六、MFU 损失的七项拆解
 
@@ -543,12 +545,13 @@ Table: 时间线上的各项开销与测法
 表里的七种形状两两之间容易混：4 与 6 都是"GPU 全空"，只差 CPU 线程当时在干什么；2 与 7 都是"通信 kernel 很长"，只差是带宽不够还是在等别人；3 与 5 都是"计算 kernel 在跑"，只差反向里有没有多出一份前向。把时间线上任意一段空隙归到某一项，走的是下面这棵判定树：
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 240}}}%%
 %% 图：一段空隙归到七项的判定树：先看计算 stream，再看通信 kernel 是 SendRecv 还是集合通信，GPU 全空时看 CPU 线程停在哪
 flowchart TB
-    S["<b>取一段 step 内的时间片</b><br/>看三条泳道：计算 / 通信 / CPU"] --> Q1{"计算 stream 有 kernel 在跑？"}
+    S["<b>取一段 step 内的时间片</b><br/>看三条泳道：<br/>• 计算<br/>• 通信<br/>• CPU"] --> Q1{"计算 stream 有 kernel 在跑？"}
     Q1 -- "是" --> Q5{"反向区间 GEMM 时长<br/>超过前向的 2 倍？"}
     Q5 -- "是，超出部分" --> R3["③ 重计算"]
-    Q5 -- "否" --> R5["<b>⑤ kernel 效率</b><br/>GEMM 达峰率 + 非 GEMM 时长"]
+    Q5 -- "否" --> R5["<b>⑤ kernel 效率</b><br/>• GEMM 达峰率<br/>• 非 GEMM 时长"]
     Q1 -- "否" --> Q2{"通信 stream 有 NCCL kernel？"}
     Q2 -- "是" --> Q3{"kernel 名是 SendRecv？"}
     Q3 -- "是" --> R1["① PP 气泡"]
@@ -632,7 +635,7 @@ Table: 单独去掉一项换来多少 MFU
 
 单项提升加起来（2.2 + 1.9 + 1.4 + …）比 9.8 小：MFU 是 step 时间的倒数，先修掉一项之后分母变小，剩下的每一项能换来的点数反而更多。所以上表那一列用等比分摊，让七项之和正好是那 10 个点。第九章 `mfu_breakdown.py` 打印的 "MFU pts" 用的是另一个口径——一阶近似 $$\Delta_i T_{ideal} / T_{step}^2$$（0.40 s 那项算出 2.1 点，与这里的 2.2 点接近），单项够用，七项相加会偏小。
 
-这张表说明的方法论比数字重要。七项按"谁来修"分成四类：
+七项按"谁来修"分成四类：
 
 1. **配置错误**：四项（2、3、5、6），加起来 6 个点，靠读一遍启动脚本就能修。
 2. **硬件问题**：一项（7），约 2 个点。profiler 只能指出它存在，修它要靠[《容错与弹性》](/fault-tolerance-and-elastic-training.html)的手段。
@@ -657,7 +660,7 @@ H100 的 FP8 tensor core 峰值是 bf16 的两倍（1979 对 989 TFLOPS 标称�
 
 **2、torchtitan 走 torchao 的 `Float8LinearConverter`**（`torchtitan/components/quantization/float8.py`）。`llama3_405b()` 默认开，`filter_fqns=["lm_head"]` 排除输出层，recipe 为 `rowwise` 或 `rowwise_with_gw_hp`，任一维不是 16 的倍数的线性层自动跳过。它要求 `torch.compile`（`model_compile_enabled` 传给 converter）才有性能：不编译的话量化 op 不融合，反而变慢。
 
-收敛性不在本篇范围，但要说一句：FP8 是数值配置的变更，第八章的"前后基准"对它必须包含 loss 曲线对比，不能只看 MFU。
+收敛性不在本篇范围，但 FP8 是数值配置的变更，第八章的"前后基准"对它必须包含 loss 曲线对比，不能只看 MFU。
 
 ### 2. 融合 kernel
 
@@ -669,7 +672,7 @@ H100 的 FP8 tensor core 峰值是 bf16 的两倍（1979 对 989 TFLOPS 标称�
 
 torchtitan 的编译策略在 `torchtitan/distributed/compile.py` 的 `apply_compile()`：**对每个 transformer block 单独 `compile(backend=..., fullgraph=True)`**，而不是编译整个模型。理由是重复结构：80 个 block 结构相同，Dynamo 只需追踪一次、其余命中缓存，编译时间从几十分钟降到几分钟；`fullgraph=True` 保证 block 内没有 graph break。收益在第六章第 6、7 项：Inductor 把 norm / RoPE / 激活函数 / residual 融成少数 Triton kernel，一个 block 的 kernel 数从几十降到十几，CPU 发射开销与非 GEMM 时间同时下降；`MemoryBudgetAC` 只有在它之上才可用。
 
-顺序很重要。`torchtitan/models/llama3/parallelize.py` 的 `parallelize_llama()` 的次序是：TP（`model.parallelize`）→ AC（`ac_config.build().apply(model)`）→ compile（`apply_compile`）→ FSDP（`apply_fsdp_to_decoder`）。三处先后各有理由。
+`torchtitan/models/llama3/parallelize.py` 的 `parallelize_llama()` 的次序是：TP（`model.parallelize`）→ AC（`ac_config.build().apply(model)`）→ compile（`apply_compile`）→ FSDP（`apply_fsdp_to_decoder`）。三处先后各有理由。
 
 **1、TP 在 compile 之前。** DTensor 的 TP 是模块级改写，所以编译器看到的是已经并行的 block，通信 op 进入了图里——这也是 async TP 能把 all-gather 与 matmul 改写成分块流水的前提。
 
@@ -951,7 +954,12 @@ if __name__ == "__main__":
     main()
 ```
 
-几点说明。第一，"MFU pts" 一列按 $$\Delta_i \cdot T_{ideal} / T_{step}^2$$ 折算——把该项归零后 MFU 的一阶提升量。第二，kernel 效率项用 `ideal_s` 作基准，所以它把 GEMM 未达峰与非 GEMM kernel 两者都算进去，想分开看就对照 `gemm_s / attn_s` 与总 `compute_s`。第三，`recompute` 用"反向 GEMM 超出前向两倍"的差法，对 torchtitan 的 `SelectiveAC`（重算一半 mm）和 `FullAC` 有效，对只重算非 GEMM 的策略会低估。第四，最后一行的 residual 是自检：七项加理论时间应当接近 step 时间，差得多说明分类规则（GEMM 名字模式、DataLoader op 名）需要按你的 trace 调整——kernel 名字随 cuBLAS/TE 版本变，这份列表不是权威。
+**说明**：
+
+1. "MFU pts" 一列按 $$\Delta_i \cdot T_{ideal} / T_{step}^2$$ 折算——把该项归零后 MFU 的一阶提升量。
+2. kernel 效率项用 `ideal_s` 作基准，所以它把 GEMM 未达峰与非 GEMM kernel 两者都算进去，想分开看就对照 `gemm_s / attn_s` 与总 `compute_s`。
+3. `recompute` 用"反向 GEMM 超出前向两倍"的差法，对 torchtitan 的 `SelectiveAC`（重算一半 mm）和 `FullAC` 有效，对只重算非 GEMM 的策略会低估。
+4. 最后一行的 residual 是自检：七项加理论时间应当接近 step 时间，差得多说明分类规则（GEMM 名字模式、DataLoader op 名）需要按你的 trace 调整——kernel 名字随 cuBLAS/TE 版本变，这份列表不是权威。
 
 在 8 卡上应当能看到四条**定性**规律（数字随机器而异，这里不给）：
 

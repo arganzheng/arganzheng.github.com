@@ -51,13 +51,13 @@ flowchart TB
 - **`components/` 的组件**（[第六章第 1 节](#1-目录地图)）：优化器、checkpoint、metrics 都是可替换的 `Configurable`，它们直接消费 DTensor 分片，不需要先把参数拼回完整形状。
 - **`_Action` 动作表**（[第七章](#七1f1bpytorch-的动作表写法)）：PyTorch 把 1F1B 这类过程式调度翻译成一张动作表，连 FSDP 的 unshard / reshard 都是表里的一行，所以自定义调度可以用 CSV 描述。
 
-先看 train-ledger 的 8 卡配置：FSDP 4 × TP 2，开启 sequence parallel（SP），不启用 PP。FSDP 的 `dp_shard` 组沿四张卡切分，TP 组两张卡配对。下面这张 DeviceMesh 网格图画出 8 张卡的排列，以及某一层 unshard 之后的参数形态。
+train-ledger 的 8 卡配置是 FSDP 4 × TP 2，开启 sequence parallel（SP），不启用 PP。FSDP 的 `dp_shard` 组沿四张卡切分，TP 组两张卡配对。下面这张 DeviceMesh 网格图画出 8 张卡的排列，以及某一层 unshard 之后的参数形态。
 
 ![8 张 rank 排成 4×2 的 DeviceMesh，上排 tp0（rank 0/2/4/6）、下排 tp1（rank 1/3/5/7）；卡名下方的彩色横条按 dp_shard 位着色（dp0 蓝、dp1 绿、dp2 橙、dp3 紫）；同一列两张卡是 TP 组，同一行四张卡是 dp_shard 组；每张卡常驻 fp32 参数、梯度和 Adam 状态的分片；下方显示某层 unshard 后沿 dp_shard 临时拼出的 bf16 参数](/img/in-post/torchtitan-f1-device-mesh.svg)
 
 同一列的两张卡组成 TP 组。开了 SP 之后，TP 组内的通信是激活的 all-gather 与 reduce-scatter：`colwise_config()` 让输出按最后一维切，`rowwise_config(output_sp=True)` 把 Partial 输出 reduce-scatter 成序列维分片（不开 SP 才是 all-reduce）。同一行的四张卡组成 `dp_shard` 组，负责参数 all-gather 与梯度 reduce-scatter。每张 rank 常驻该 TP 矩阵切片在四个 `dp_shard` rank 中的一份 fp32 DTensor 参数、fp32 梯度以及 Adam 的 $$m,v$$。norm 参数在 TP 维复制，不再按 TP 切；16 层各两个 norm 加最终 norm 共 67,584 个参数，只占 tied 总量 $$N$$ 的约 0.0055%。
 
-一个 step 可以按五步读：
+一个 step 分五步：
 
 1. `Trainer.__init__` 在 meta 设备构造模型；`parallelize_llama()` 把 TP 与 FSDP 的分片信息放进 DTensor，此时仍没有参数存储；`to_empty()` 才按本 rank 的分片形状分配内存，随后初始化。
 2. 前向到某层时，FSDP hook 沿 `dp_shard` all-gather 参数分片，并把完整参数从 fp32 转成 bf16；TP 维仍只保留本 rank 的矩阵半片。
@@ -65,7 +65,7 @@ flowchart TB
 4. 反向前再 unshard 一次；梯度按 fp32 reduce-scatter 回各 rank 的分片，完整 bf16 参数与梯度释放。
 5. AdamW 在本地 fp32 分片上更新。更新结果已经是参数分片，不需要再做一次 all-gather；下个 step 前向时按需取回。
 
-先定义字节账里的符号：$$N$$ 是 tied 后的模型参数总数，$$N_d=4$$ 是 FSDP `dp_shard` 度数，$$N_t=2$$ 是 TP 度数。Llama 3.2 1B 的 `_1b()` 显式设置 `enable_weight_tying=True`，所以 embedding 与 lm_head 共用权重。按实际形状求和后 $$N=1,235,814,400$$；[《Megatron-LM》](/megatron-lm-architecture-and-source-guide.html)与[《DeepSpeed》](/deepspeed-architecture-and-source-guide.html)两篇使用未绑定 embedding/head 的 $$1,498,482,688$$，差值正是词表矩阵 $$128256\times2048$$。`set_decoder_sharding_config()` 把 `tok_embeddings` 与 `lm_head` 的 weight 都声明为 TP `S(0)`，这块共享词表矩阵计入下面的 TP 切分部分。
+字节账里的符号：$$N$$ 是 tied 后的模型参数总数，$$N_d=4$$ 是 FSDP `dp_shard` 度数，$$N_t=2$$ 是 TP 度数。Llama 3.2 1B 的 `_1b()` 显式设置 `enable_weight_tying=True`，所以 embedding 与 lm_head 共用权重。按实际形状求和后 $$N=1,235,814,400$$；[《Megatron-LM》](/megatron-lm-architecture-and-source-guide.html)与[《DeepSpeed》](/deepspeed-architecture-and-source-guide.html)两篇使用未绑定 embedding/head 的 $$1,498,482,688$$，差值正是词表矩阵 $$128256\times2048$$。`set_decoder_sharding_config()` 把 `tok_embeddings` 与 `lm_head` 的 weight 都声明为 TP `S(0)`，这块共享词表矩阵计入下面的 TP 切分部分。
 
 每个由 TP 切开的参数元素，在每张卡上对应 fp32 参数 4 字节、fp32 梯度 4 字节、Adam 的 $$m,v$$ 共 8 字节。《训练任务的状态解剖》的[「混合精度的字节账：16 与 18」](/training-state-anatomy-memory-and-mfu.html#三混合精度的字节账16-与-18)一节推导了 16 字节这个系数。因此 TP 切开的主要参数，每卡常驻：
 
@@ -76,7 +76,7 @@ flowchart TB
 
 这里 $$N_r=67,584$$ 是 TP 复制的 norm 参数数。总量为 $$16(N-N_r)/(N_dN_t)+16N_r/N_d$$，约 **2.472 GB（2.303 GiB）/卡**；若把 norm 也近似当成 TP 切分，误差约 0.135 MB/卡。
 
-公式里只有两个除法，代进去逐项算一遍就能核对：TP 切开的参数数是 $$N-N_r=1{,}235{,}746{,}816$$，每卡分到 $$(N-N_r)/(N_dN_t)=1{,}235{,}746{,}816/8=154{,}468{,}352$$ 个元素；norm 不按 TP 切，每卡分到 $$N_r/N_d=67{,}584/4=16{,}896$$ 个元素。
+公式里只有两个除法，代入数字：TP 切开的参数数是 $$N-N_r=1{,}235{,}746{,}816$$，每卡分到 $$(N-N_r)/(N_dN_t)=1{,}235{,}746{,}816/8=154{,}468{,}352$$ 个元素；norm 不按 TP 切，每卡分到 $$N_r/N_d=67{,}584/4=16{,}896$$ 个元素。
 
 | 状态 | 每卡元素数 | 字节/元素 | 每卡字节 |
 |---|---:|---:|---:|
@@ -92,7 +92,7 @@ Table: 8 卡 FSDP 4 × TP 2 下每卡常驻状态的逐项字节
 
 一个 Transformer 层有 60,821,504 个参数，其中 attention / FFN 矩阵经 TP 切半，norm 在 TP 间复制。某 rank 在该层 unshard 后临时持有约 30.41M 个 bf16 参数，约 **60.8 MB**；这是完整 `dp_shard` 维、仍为 TP 半片的参数。prefetch 还可能让下一层的参数提前进入显存。
 
-读源码时最容易混的不是函数调用，而是「这个东西是谁造的、它在谁的内存里、什么时候没了」。下表把本篇会反复出现的对象列在一起，后面各章只展开其中一个。
+读源码时最容易混的不是函数调用，而是「这个东西是谁造的、它在谁的内存里、什么时候没了」。本篇会反复出现的对象如下，后面各章只展开其中一个。
 
 | 对象 | 谁创建 | 活在哪一侧 | 活多久 | 谁能看见 |
 |---|---|---|---|---|
@@ -110,7 +110,10 @@ Table: 8 卡 FSDP 4 × TP 2 下每卡常驻状态的逐项字节
 
 Table: torchtitan 里核心对象的创建者、所在侧与生命周期
 
-两条规律贯穿全表：常驻的东西都是分片，完整形状只在一层计算的那一瞬间出现；CPU 侧只有描述（mesh、placement、配置和游标），GPU 侧才有数据。
+两条规律贯穿全表：
+
+1. 常驻的东西都是分片，完整形状只在一层计算的那一瞬间出现。
+2. CPU 侧只有描述（mesh、placement、配置和游标），GPU 侧才有数据。
 
 ## 二、来龙去脉
 
@@ -211,7 +214,7 @@ def llama3_1b_fsdp4_tp2() -> Trainer.Config:
     )
 ```
 
-字段按用途分组读：
+**说明**（字段按用途分组）：
 
 - **并行度**：`data_parallel_shard_degree=4` 与 `tensor_parallel_degree=2` 用满 8 卡；SP 开启；没有 PP；不指定 PP 时 `fsdp_reshard_after_forward="default"` 解析为前向后 reshard。
 - **精度**：分片参数与主参数保持 fp32；前向 all-gather 后按 `mixed_precision_param` 转 bf16；梯度归约使用 fp32。
@@ -265,7 +268,7 @@ v0.3.0 新增 `spmd_backend`：`"partial_dtensor" | "full_dtensor" | "spmd_types
 
 ### 1. 目录地图
 
-先看一次训练会经过哪些目录。之后每节只沿一个问题往下读。
+一次训练会经过的目录如下，之后每节只沿一个问题往下读。
 
 ```text title="torchtitan 目录地图"
 torchtitan/
@@ -317,8 +320,6 @@ meta 构造的价值不在于「省几次分配」，而在于参数第一次获
 
 玩具模型只有 7,168 个逻辑参数。meta 与 `fully_shard` 之后都没有参数存储；`to_empty()` 后每 rank 有 14,336 B 的 fp32 参数分片。首次 AdamW step 后，toy 观测到 m、v 共 57,344 B；图里最后一格把参数与 m/v 合计为 71,680 B。真实 Llama 3.2 1B 的数字见总览，不能把 toy 的绝对字节数当成生产模型显存。
 
-`Trainer.__init__` 的执行顺序如下：
-
 ```text title="Trainer.__init__ 的执行顺序"
 Trainer.__init__(config: Trainer.Config)
   init_distributed()                             dist_utils.init_distributed(config.comm) → ParallelDims.from_config(config.parallelism, world_size)
@@ -342,7 +343,10 @@ Trainer.__init__(config: Trainer.Config)
   train_context = dist_utils.get_spmd_context(parallel_dims)
 ```
 
-有两个顺序上的结果。**meta → 并行化 → `to_empty` → `init_weights`**，避免先在单卡物化完整模型；405B 也可以先构造形状，再分配各 rank 的 shard。**并行化在优化器之前**，所以优化器拿到的已经是 DTensor 分片，AdamW 的逐元素更新在本地完成。
+这个顺序带来两个结果：
+
+1. **meta → 并行化 → `to_empty` → `init_weights`**，避免先在单卡物化完整模型；405B 也可以先构造形状，再分配各 rank 的 shard。
+2. **并行化在优化器之前**，所以优化器拿到的已经是 DTensor 分片，AdamW 的逐元素更新在本地完成。
 
 `Trainer.Config` 是配置树根。metrics、loss、optimizer、dataloader、checkpoint、profiler、activation_checkpoint、validator 都是有内嵌 `Config` dataclass 的 `Configurable` 组件；`Config.build(...)` 构造实例。`torchtitan/config/configs.py` 放无组件归属的 `TrainingConfig`、`ParallelismConfig` 等字段。一次运行就是一个返回 `Trainer.Config` 的 Python 函数，例如 `models/llama3/config_registry.py` 的 `llama3_debugmodel()`；`--module llama3 --config llama3_debugmodel` 选中它。
 
@@ -394,14 +398,15 @@ Table: `apply_fsdp_to_decoder()` 给模型装上 FSDP 单元的步骤
 这几步的集合通信跑在 `FSDPCommContext` 管理的 all-gather、reduce-scatter、all-reduce 三条 stream 上，与计算流分开，才有重叠的余地。
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：FSDP2 的对象关系：fully_shard 装上 FSDPState，FSDPParamGroup 驱动 unshard / reshard，三条专用 stream 做集合通信
 flowchart TB
-    FS["fully_shard(block, mesh, mp_policy)<br/>block 的类换成 FSDPTransformerBlock"]
-    ST["<b>FSDPState</b><br/>注册 _pre_forward / _post_forward hook<br/>/ _pre_backward hook"]
-    PG["<b>FSDPParamGroup</b><br/>unshard / reshard / post_backward"]
-    PR["FSDPParam × k（w1 / w2 / w3 ...）<br/>每个持有一个 DTensor Shard(0) fp32<br/>unshard 后临时挂上完整 bf16"]
-    AG["<b>all_gather_stream</b><br/>foreach_all_gather：分片转 bf16、<br/>拷进连续 buffer、一次 all-gather"]
-    RS["<b>reduce_scatter_stream</b><br/>foreach_reduce：bf16 梯度拷进<br/>buffer、fp32 reduce-scatter"]
+    FS["<b>fully_shard(block, mesh, mp_policy)</b><br/>block 的类换成 FSDPTransformerBlock"]
+    ST["<b>FSDPState</b><br/>• 注册 _pre_forward hook<br/>• 注册 _post_forward hook<br/>• 注册 _pre_backward hook"]
+    PG["<b>FSDPParamGroup</b><br/>• unshard<br/>• reshard<br/>• post_backward"]
+    PR["<b>FSDPParam × k（w1 / w2 / w3 ...）</b><br/>• 每个持有一个 DTensor Shard(0) fp32<br/>• unshard 后临时挂上完整 bf16"]
+    AG["<b>all_gather_stream</b><br/>foreach_all_gather：<br/>• 分片转 bf16<br/>• 拷进连续 buffer<br/>• 一次 all-gather"]
+    RS["<b>reduce_scatter_stream</b><br/>foreach_reduce：<br/>• bf16 梯度拷进 buffer<br/>• fp32 reduce-scatter"]
     AR["<b>all_reduce_stream</b><br/>仅 HSDP：dp_replicate 维 all-reduce"]
     FS --> ST --> PG --> PR
     PR ~~~ AG
@@ -491,8 +496,6 @@ torchtitan 的一个取舍是 fp32 分片既是模型参数也是主参数，没
 
 `Trainer.train()` 的循环短：加载 checkpoint，循环调用 `train_step(data_iterator)`，保存 checkpoint，可选 validate，再推进 profiler。第一步后 `set_pg_timeouts()` 把进程组 timeout 从 `comm.init_timeout_seconds`（默认 300 秒，容忍初始化和编译）降到 `comm.train_timeout_seconds`（默认 100 秒），用于更快发现训练期 hang。
 
-`train_step()` 可压缩为下面几步：
-
 ```text title="torchtitan train_step() 的骨架"
 optimizers.zero_grad()
 取 gradient_accumulation_steps × num_pipeline_parallel_microbatches 个 micro-batch，统计 local_valid_tokens
@@ -507,7 +510,7 @@ optimizers.step(); lr_schedulers.step()
 metrics_processor.log(step, global_avg_loss, global_max_loss, grad_norm, ...)                loss_mesh 上 dist_sum / dist_max
 ```
 
-每一步有明确目的：
+**说明**（每一步的目的）：
 
 1. 全局 token 数用于正确归一 loss。
 2. 梯度累积重复 forward/backward。
@@ -541,7 +544,7 @@ metrics_processor.log(step, global_avg_loss, global_max_loss, grad_norm, ...)   
 
 ## 八、本文小结
 
-torchtitan 中，一个 bf16 参数的一生可以压成一句话：meta 上先建形状，TP 与 FSDP 决定 DTensor 分片，`to_empty` 才分配 fp32 参数；前向和反向前 unshard 得到临时 bf16 参数，反向梯度 reduce-scatter 回 fp32 分片，AdamW 在这份参数上本地更新。
+torchtitan 中，一个 bf16 参数的一生是这样的：meta 上先建形状，TP 与 FSDP 决定 DTensor 分片，`to_empty` 才分配 fp32 参数；前向和反向前 unshard 得到临时 bf16 参数，反向梯度 reduce-scatter 回 fp32 分片，AdamW 在这份参数上本地更新。
 
 主要 TP 切分状态的常驻账是 $$16(N-N_r)/(N_dN_t)$$，TP 复制 norm 再加 $$16N_r/N_d$$；通信约 $$3N$$，PP 下不 reshard 可约为 $$2N$$。最重要的差异在表示方式：每个参数都是携带 mesh 和 placement 的 DTensor，DCP、TP、FSDP 与 `clip_grad_norm_` 可组合使用。
 

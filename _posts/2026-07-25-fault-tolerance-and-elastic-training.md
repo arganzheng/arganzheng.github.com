@@ -27,7 +27,7 @@ Llama 3 论文（Dubey et al. 2024，*The Llama 3 Herd of Models*）第 3.3.4 �
 
 > **一千张卡平均每几小时坏一张。每次故障从发现到恢复训练要多久？[^q0] 其中检测、重启、加载 checkpoint、回退重算各占多少？[^q1] 把有效训练时间从 85% 提到 95%，最该缩短的是哪一段？[^q2]**
 
-依照系列惯例，先说清本篇数字的来源：
+依照系列惯例，本篇数字的来源是：
 
 - 论文数字注明出处；
 - 本篇的时间数字（检测多少秒、重启多少分钟）是**量级估计**，用来演示公式的用法，不是任何一台集群的实测；
@@ -37,7 +37,7 @@ Llama 3 论文（Dubey et al. 2024，*The Llama 3 Herd of Models*）第 3.3.4 �
 
 ## 一、总览
 
-容错的机制分散在六处——PyTorch 的 NCCL watchdog、torchrun 的 elastic agent、NVRx 的监视进程、torchft 的 Lighthouse、Megatron 的重跑状态机、调度器的节点排除列表——但它们串在同一条线上：故障发生、被某个超时或某次校验发现、被判成哪一类、交给哪条处置路径、最后落到"丢了多少训练时间"这笔账上。本篇按这条线组织，所以先给出全图，再按机制逐章展开。
+容错的机制分散在六处——PyTorch 的 NCCL watchdog、torchrun 的 elastic agent、NVRx 的监视进程、torchft 的 Lighthouse、Megatron 的重跑状态机、调度器的节点排除列表——但它们串在同一条线上：故障发生、被某个超时或某次校验发现、被判成哪一类、交给哪条处置路径、最后落到"丢了多少训练时间"这笔账上。本篇按这条线组织。
 
 ### 1. 本篇的主线：从一次故障到训练重新在跑
 
@@ -67,7 +67,7 @@ flowchart TB
     class LD,ACC ok;
 ```
 
-逐节点要点：
+**说明**：
 
 - **故障发生**：硬件坏、进程崩、链路断只是其中一种形态，"卡住"与"算错"同样是故障，而且更难发现。
 - **怎么被发现**（[第三章](#三三类故障与检测手段矩阵)）：没有一个统一的检测器，只有一组超时与校验；检测时间 $$T_d$$ 由其中最短的那个决定。
@@ -84,7 +84,7 @@ flowchart TB
 
 ### 2. 容错机制里的几个对象：谁创建、活在哪、活多久、谁能看见
 
-上面每个方框背后都有一个具体的对象在记状态。它们分散在训练进程、监视进程、协调服务和存储里，生命周期也不一样——看清这张表，后面各章的机制就只是在这些对象上加操作：
+上面每个方框背后都有一个具体的对象在记状态。它们分散在训练进程、监视进程、协调服务和存储里，生命周期也不一样；后面各章的机制只是在这些对象上加操作：
 
 | 对象 | 谁创建 | 活在哪一侧 | 活多久 | 谁能看见 | 本篇章节 |
 |---|---|---|---|---|---|
@@ -99,7 +99,10 @@ flowchart TB
 
 Table: 容错机制里的核心对象及其生命周期
 
-两件事值得先记住：**检测这一侧的对象全是"每个 rank 各自一份"**，所以任何一个 rank 的判断都要经过一次全局归约或一次上报才能变成全体动作；**协调这一侧的对象全在训练进程之外**（rendezvous 后端、Lighthouse、监视进程、调度器），因为训练进程本身就是可能死掉的那个。
+**说明**：
+
+1. **检测这一侧的对象全是"每个 rank 各自一份"**，所以任何一个 rank 的判断都要经过一次全局归约或一次上报才能变成全体动作。
+2. **协调这一侧的对象全在训练进程之外**（rendezvous 后端、Lighthouse、监视进程、调度器），因为训练进程本身就是可能死掉的那个。
 
 ### 3. 本篇用到的记账符号与《分布式 checkpoint》的结论
 
@@ -134,11 +137,11 @@ Table: 本篇用到的符号
 
 Table: Llama 3 405B 预训练的中断统计（Dubey et al. 2024，§3.3.4）
 
-最后一行值得停一下：单卡 5.8 年的 MTBF 是相当可靠的硬件，但 16K 张放在一起就是每三小时坏一张。**故障率随卡数线性增长**，而每次故障的代价（检测、重启、加载、回退）与卡数关系不大——所以同一套容错方案，在 1024 卡上有效训练时间 98%，到 16K 卡可能只剩 85%。第二章的公式就是把这句话写成算式。
+看最后一行：单卡 5.8 年的 MTBF 是相当可靠的硬件，但 16K 张放在一起就是每三小时坏一张。**故障率随卡数线性增长**，而每次故障的代价（检测、重启、加载、回退）与卡数关系不大——所以同一套容错方案，在 1024 卡上有效训练时间 98%，到 16K 卡可能只剩 85%。第二章的公式就是把这句话写成算式。
 
 ### 5. 容错的四个环节：一次故障的时间线
 
-主线图给的是分支，接下来这张图给的是时长：把"检测 → 重启 → 加载 → 回退"摆到同一条时间轴上，看每一段各自有多长、各自有哪些可选做法。
+主线图给的是分支，下图给的是时长："检测 → 重启 → 加载 → 回退"在同一条时间轴上，每一段各自有多长、各自有哪些可选做法。
 
 ![故障之后的四个环节：检测、重启、加载、回退](/img/in-post/fault-tolerance-four-stages.svg)
 
@@ -198,7 +201,7 @@ $$
 
 ### 2. 有效训练时间的五项公式
 
-先用一组能在纸上算完的数字走一遍：观察 10 小时（600 分钟）训练，其间坏了 4 次，checkpoint 每 10 分钟存一次、每次让训练停 30 秒，一次故障从发生到重新训练要等检测 4 分钟、重启 5 分钟、加载 1 分钟。
+**例子**：观察 10 小时（600 分钟）训练，其间坏了 4 次，checkpoint 每 10 分钟存一次、每次让训练停 30 秒，一次故障从发生到重新训练要等检测 4 分钟、重启 5 分钟、加载 1 分钟。
 
 | 要算的量 | 取值 | 怎么来的 |
 |---|---:|---|
@@ -212,9 +215,9 @@ $$
 
 Table: 有效训练时间的一个纸笔算例（10 小时窗口、4 次故障）
 
-三项加起来正好 600 分钟。同一个结果也可以不数次数直接算出来：$$1 - L/M = 1 - 15/150 = 0.9$$ 是故障吃掉的比例，$$1 + \delta/\tau = 1 + 0.5/10 = 1.05$$ 是 checkpoint 摊进来的比例，$$0.9 / 1.05 = 0.857$$。下面把它写成一般形式。
+三项加起来正好 600 分钟。同一个结果也可以不数次数直接算出来：$$1 - L/M = 1 - 15/150 = 0.9$$ 是故障吃掉的比例，$$1 + \delta/\tau = 1 + 0.5/10 = 1.05$$ 是 checkpoint 摊进来的比例，$$0.9 / 1.05 = 0.857$$。
 
-设训练在墙钟时间 $$T_{total}$$ 里做了 $$T_{useful}$$ 的有用计算。三类时间不是有用计算：
+写成一般形式：设训练在墙钟时间 $$T_{total}$$ 里做了 $$T_{useful}$$ 的有用计算。三类时间不是有用计算：
 
 - **checkpoint 停顿**：每 τ 的有用时间付一次 δ，共 $$T_{useful} \cdot \delta/\tau$$；
 - **故障损失**：故障按 $$1/M$$ 的频率发生，每次损失 $$L = T_d + T_r + T_l + \tau/2$$——检测、重启、加载三段是纯等待，$$\tau/2$$ 是平均回退量（故障时刻在间隔内均匀分布）；共 $$T_{total} \cdot L/M$$；
@@ -288,7 +291,7 @@ Table: Llama 3 数字代入的三个场景
 
 </details>
 
-三个观察：
+**说明**：
 
 - **1024 卡上三个场景差别很小**（93.8% → 98.9%）：M 长达两天，每次故障丢 20 分钟也无所谓。这是为什么很多团队在千卡以下感受不到容错工程的价值——数学上它确实不值多少。
 - **16K 卡上 A → B 提升 16 个点，全部来自 δ**：同步改异步一件事，就把有效时间从 71% 拉到 87%。这与 Llama 3 论文的叙述一致：他们把 checkpoint 开销压得很低是达到 >90% 的前提。
@@ -331,7 +334,7 @@ Llama 3 的 419 次里，前两类占了绝大部分，第三类 6 次；但第�
 
 Table: 检测矩阵：显式 / 隐式 / 静默 × 五层
 
-一个结论：**隐式故障的检测时间由最短的那个超时决定**。NCCL watchdog 默认 10 分钟是"最后一道防线"，不是设计目标；框架层的心跳（NVRx）和应用层的 step 告警都是为了把它压到分钟级。
+**隐式故障的检测时间由最短的那个超时决定**。NCCL watchdog 默认 10 分钟是"最后一道防线"，不是设计目标；框架层的心跳（NVRx）和应用层的 step 告警都是为了把它压到分钟级。
 
 ### 3. NCCL watchdog 与 `TORCH_NCCL_*`
 
@@ -405,7 +408,11 @@ while True:
         rdzv_handler.num_nodes_waiting() > 0 → 有新节点在等着加入：_restart_workers()（成员变化不计入 restarts）
 ```
 
-三点值得注意。第一，`--max-restarts` 默认是 **0**：不加它，任何一个 worker 挂掉整个任务就结束，"torchrun 自动重启"必须显式打开。第二，重启计数是 agent 本地的：每个 agent 各自数自己的 `_remaining_restarts`，通过 rendezvous 同步的是"要不要重新集合"而不是"还剩几次"。第三，"有新节点在等"也触发重启——这就是弹性的入口：`--nnodes=min:max` 时，一个节点退出后其余节点在 min 以上仍可继续，一个节点回来后大家重启一次把它接进来。
+**说明**：
+
+1. `--max-restarts` 默认是 **0**：不加它，任何一个 worker 挂掉整个任务就结束，"torchrun 自动重启"必须显式打开。
+2. 重启计数是 agent 本地的：每个 agent 各自数自己的 `_remaining_restarts`，通过 rendezvous 同步的是"要不要重新集合"而不是"还剩几次"。
+3. "有新节点在等"也触发重启——这就是弹性的入口：`--nnodes=min:max` 时，一个节点退出后其余节点在 min 以上仍可继续，一个节点回来后大家重启一次把它接进来。
 
 重启后的进程能拿到一些环境变量（`local_elastic_agent.py` 的 `_start_workers()` 设置）：`TORCHELASTIC_RESTART_COUNT`（第几次重启）、`TORCHELASTIC_MAX_RESTARTS`、`TORCHELASTIC_RUN_ID`，以及照常的 `RANK / LOCAL_RANK / WORLD_SIZE / MASTER_ADDR / MASTER_PORT / GROUP_RANK`。**训练脚本不需要知道自己是不是被重启的**——它只需要"启动时若有 checkpoint 就加载"这一条逻辑，这是所有自动重启方案对应用代码的唯一要求。第十章 `chaos/kill_rank.py` 用 `TORCHELASTIC_RESTART_COUNT` 决定只在第一次运行时制造故障。
 
@@ -430,12 +437,13 @@ rendezvous 回答一个问题：**这一轮参与训练的是哪些节点，各�
 把 `_RendezvousJoinOp` 的分支与四个超时画在一起（每次 `sync()` 后重新走一遍判断）：
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：rendezvous 的分支与四个超时：到 max 立即完成，到 min 后再等 last_call，join 超时则 FAILED
 flowchart TB
-    S["节点启动 / 重启：_RendezvousJoinOp 写入参与者列表<br/>每 5 s _keep_alive 刷新心跳"] --> Q1{"参与者数 ≥ max_nodes？"}
-    Q1 -->|"是"| DONE["完成：round += 1，分配 group_rank / world_size / store<br/>worker 运行中，_sanitize 剔除 5 s 无心跳的节点"]
+    S["<b>节点启动 / 重启</b><br/>• _RendezvousJoinOp 写入参与者列表<br/>• 每 5 s _keep_alive 刷新心跳"] --> Q1{"参与者数 ≥ max_nodes？"}
+    Q1 -->|"是"| DONE["<b>完成</b><br/>• round += 1，分配 group_rank / world_size / store<br/>• worker 运行中，_sanitize 剔除 5 s 无心跳的节点"]
     Q1 -->|"否"| Q2{"参与者数 ≥ min_nodes？"}
-    Q2 -->|"是"| LC["从达到 min 起等 last_call（默认 30 s）<br/>期间新节点可继续加入"]
+    Q2 -->|"是"| LC["<b>last_call 等待</b><br/>• 从达到 min 起等 last_call（默认 30 s）<br/>• 期间新节点可继续加入"]
     LC -->|"又有节点来"| Q1
     LC -->|"last_call 超时"| DONE
     Q2 -->|"否，未到 join 超时：sleep 后 sync() 再看"| Q1
@@ -507,27 +515,28 @@ Table: 一次进程重启的时间账（数字是量级，非实测）
 
 Table: inprocess.Wrapper 的组件清单
 
-`__init__` 里的一串 `enforce_value` 规定了它们的顺序关系：`soft_timeout < hard_timeout < barrier_timeout`、`heartbeat_interval < heartbeat_timeout < barrier_timeout`、各监视间隔小于 `soft_timeout`。理解这些默认值就理解了它的检测能力：**hang 在 60 秒内被 `ProgressWatchdog` + `soft_timeout` 发现**（对比 NCCL watchdog 的 600 秒），rank 消失在 30 秒内被心跳发现，进程整体卡死由进程外的 `MonitorProcess` 兜底。
+`__init__` 里的一串 `enforce_value` 规定了它们的顺序关系：`soft_timeout < hard_timeout < barrier_timeout`、`heartbeat_interval < heartbeat_timeout < barrier_timeout`、各监视间隔小于 `soft_timeout`。这些默认值体现了它的检测能力：**hang 在 60 秒内被 `ProgressWatchdog` + `soft_timeout` 发现**（对比 NCCL watchdog 的 600 秒），rank 消失在 30 秒内被心跳发现，进程整体卡死由进程外的 `MonitorProcess` 兜底。
 
 一次重启的流程：某 rank 抛异常或超时 → `MonitorThread` 通知 store → 其他 rank 的 `MonitorThread` 收到、向主线程注入 `RankShouldRestart` → 所有 rank 执行 `abort`（解开卡住的集合通信）→ `finalize` 清理 → `health_check` → 通过 store 的 barrier 会合 → `rank_assignment` 算出新的 rank 与 world size（不健康的 rank 变为 inactive，返回 None）→ `initialize` → 重新调用训练函数。整个过程进程不退出、CUDA context 不重建、Python 模块不重新 import。
 
-把这个循环连同它的三个分支（不健康 rank 被剔除、健康 rank 不够时交给外层 `ft_launcher`、hard timeout 直接杀）画出来：
+这个循环连同它的三个分支（不健康 rank 被剔除、健康 rank 不够时交给外层 `ft_launcher`、hard timeout 直接杀）：
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 230}}}%%
 %% 图：inprocess.Wrapper 的重启循环：异常、进度停滞或心跳丢失触发全体 rank 重启，hard timeout 直接杀
 flowchart TB
-    T["训练函数运行中（被 Wrapper 包裹）<br/>MonitorThread · MonitorProcess · ProgressWatchdog 各自轮询"] --> E{"触发条件"}
-    E -->|"本 rank 抛异常"| N["MonitorThread 经内部 TCPStore 通知全部 rank<br/>各 rank 主线程被注入 RankShouldRestart<br/>last_call_wait 1 s 合并并发故障"]
+    T["<b>训练函数运行中（被 Wrapper 包裹）</b><br/>各自轮询：<br/>• MonitorThread<br/>• MonitorProcess<br/>• ProgressWatchdog"] --> E{"触发条件"}
+    E -->|"本 rank 抛异常"| N["<b>触发全体 rank 重启</b><br/>• MonitorThread 经内部 TCPStore 通知全部 rank<br/>• 各 rank 主线程被注入 RankShouldRestart<br/>• last_call_wait 1 s 合并并发故障"]
     E -->|"进度停滞 > soft_timeout 60 s<br/>或心跳丢失 > heartbeat_timeout 30 s"| N
     E -->|"停滞 > hard_timeout 90 s"| K["<b>直接终止该 rank</b><br/>（SIGTERM → 5 s → SIGKILL）"]
-    N --> A["abort：AbortTorchDistributed / AbortTransformerEngine，解开卡住的集合通信<br/>finalize：ThreadedFinalize 限时清理（Megatron 的 destroy_state）"]
+    N --> A["<b>abort 与 finalize</b><br/>• abort：AbortTorchDistributed / AbortTransformerEngine，解开卡住的集合通信<br/>• finalize：ThreadedFinalize 限时清理（Megatron 的 destroy_state）"]
     A --> H{"health_check<br/>CudaHealthCheck + GPU / NVLink"}
     H -->|"不健康"| I["<b>该 rank 变为 inactive</b><br/>（返回 None，退出参与）"]
-    H -->|"健康"| BR["内部 store 上 barrier 会合（barrier_timeout 120 s）<br/>rank_assignment：Tree / ShiftRanks / FillGaps<br/>算新 rank 与 world size，热备 rank 补位"]
+    H -->|"健康"| BR["<b>barrier 会合与 rank_assignment</b><br/>• 内部 store 上 barrier 会合（barrier_timeout 120 s）<br/>• rank_assignment：Tree / ShiftRanks / FillGaps<br/>• 算新 rank 与 world size，热备 rank 补位"]
     I --> BR
     BR --> Q{"活跃 rank ≥ min_world_size？"}
-    Q -->|"是"| INIT["<b>initialize：RetryController</b><br/>重新调用训练函数（进程 / CUDA / import 全部保留）"] --> T
-    Q -->|"否"| NR["NestedRestarter 上报 RankMonitorServer<br/>由 ft_launcher 做进程级重启（外层兜底）"]
+    Q -->|"是"| INIT["<b>initialize：RetryController</b><br/>• 重新调用训练函数<br/>• 进程 / CUDA / import 全部保留"] --> T
+    Q -->|"否"| NR["<b>交给外层</b><br/>• NestedRestarter 上报 RankMonitorServer<br/>• 由 ft_launcher 做进程级重启（外层兜底）"]
     classDef run fill:#e8f5e9,stroke:#2e7d32;
     classDef bad fill:#ffebee,stroke:#c62828;
     classDef step fill:#e3f2fd,stroke:#1565c0;
@@ -575,9 +584,10 @@ torchft v0.2.0 的协调服务 Lighthouse 是 Rust 实现（`src/lighthouse.rs`�
 三层角色的关系——注意副本组**内部**仍是普通的、不容错的 NCCL 进程组，torchft 只接管副本**之间**的那一维：
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 320}}}%%
 %% 图：torchft 的三层角色：Lighthouse 算 quorum，每个副本组的 rank 0 是 ManagerServer，副本内部仍是普通 NCCL 进程组
 flowchart TB
-    LH["Lighthouse（Rust，torchft_lighthouse）<br/>LighthouseService：Quorum / Heartbeat<br/>每 quorum_tick_ms 100 ms 跑一次 quorum_compute"]
+    LH["<b>Lighthouse（Rust，torchft_lighthouse）</b><br/>• LighthouseService：Quorum / Heartbeat<br/>• 每 quorum_tick_ms 100 ms 跑一次 quorum_compute"]
     subgraph rg0["副本组 0 = 一个 DP 副本"]
         direction TB
         M0["<b>rank 0：ManagerServer</b><br/>副本代表，发心跳与 quorum 请求"]
@@ -745,7 +755,7 @@ torchft 不是免费的，代价有五处：
 
 v0.2.0 的进程组 abort 路径仍标注为实验性（Baby 进程组就是为它的不可靠而设计的），torchtitan 的集成也标注为 experimental。它解决的是"DP 副本级"的容错；副本内部（TP/PP/FSDP）的故障仍然要靠前几章的重启。
 
-把第四、五、六章的三种恢复方式放在一起对照——它们不是替代关系，而是按故障单元从大到小、保留状态从少到多排列，实践中嵌套使用：
+第四、五、六章的三种恢复方式不是替代关系，而是按故障单元从大到小、保留状态从少到多排列，实践中嵌套使用：
 
 | 维度 | 进程重启（torchrun / ft_launcher） | 进程内重启（NVRx inprocess.Wrapper） | 副本组弹性（torchft） |
 |---|---|---|---|
@@ -768,7 +778,7 @@ Table: 三种恢复方式的对照
 
 Llama 3 的"3 次人工介入"背后是自动化的坏卡处理：一张卡坏了，重启之后如果它还在，很可能再坏一次——第二章公式里的 $$1/M$$ 不是常数，它有一部分是"同一张卡反复坏"贡献的。隔离流程在引擎侧只有两个要求：**每次故障能归因到具体的 rank / 节点**（日志里的 rank 标记、Xid 与 hostname 的对应、NCCL 错误消息里的对端信息、NVRx 的 `attribution/` 模块从日志和 Flight Recorder 归因），以及**重启时能排除这个节点**（进程重启时由调度器换节点；进程内重启时 `rank_assignment` 的 `Tree` 按节点剔除；torchft 里坏副本组不再加入 quorum）。调度器侧的排除列表、节点驱逐策略不在本系列范围。
 
-一个实用的规则：同一节点在 24 小时内造成两次不明原因中断就隔离送检。它建立在归因之上——没有按 rank 的日志与指标（[《长时训练的可观测与运维》](/long-running-training-observability-and-operations.html)），隔离就无从谈起。
+实用规则：同一节点在 24 小时内造成两次不明原因中断就隔离送检。它建立在归因之上——没有按 rank 的日志与指标（[《长时训练的可观测与运维》](/long-running-training-observability-and-operations.html)），隔离就无从谈起。
 
 ### 2. 预检：`gpu_sniff_test.py` 与 NVRx 的健康检查
 
@@ -803,7 +813,7 @@ Table: straggler 的成因与特征
 
 ![一个 step 内各 rank 的时间线（rank 5 是 straggler）](/img/in-post/fault-tolerance-straggler-timeline.svg)
 
-toy `straggler` 把这个判据跑给你看：4 个 rank，rank 2 每步多睡 50ms，实测——
+toy `straggler` 验证这个判据：4 个 rank，rank 2 每步多睡 50ms，实测——
 
 ```text
 rank 0: 计算  17.2 ms   all_reduce 内等待 171.8 ms
@@ -899,18 +909,19 @@ optimizer.step()
 `RerunState` 的完整转移——两次比对、三种结论，中间隔着一次"存盘退出、换卡重启"：
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 250}}}%%
 %% 图：RerunStateMachine 的状态转移：原地重跑比对一次，换卡重跑再比对一次，得出瞬时错误、持久错误或结果可疑
 flowchart TB
     S0["NOT_RUNNING_YET"] --> S1["<b>INITIAL_RUN</b><br/>保存 RNG 状态，包装 data iterator"]
     S1 --> V{"validate_result：rejection_func 为 True？<br/>（NaN / Inf / spiky loss / large grad）"}
-    V -->|"否"| OK["正常：should_checkpoint_and_exit 返回 False<br/>optimizer.step()"]
-    V -->|"任一 rank 为是（_reduce_any）"| S2["<b>RERUNNING_IN_PLACE</b><br/>恢复 RNG、rewind iterator<br/>同一张卡重跑本 step"]
+    V -->|"否"| OK["<b>正常</b><br/>• should_checkpoint_and_exit 返回 False<br/>• optimizer.step()"]
+    V -->|"任一 rank 为是（_reduce_any）"| S2["<b>RERUNNING_IN_PLACE</b><br/>• 恢复 RNG<br/>• rewind iterator<br/>• 同一张卡重跑本 step"]
     S2 --> C1{"两次结果经 comparison_func<br/>在 tolerance 内一致？"}
     C1 -->|"不一致"| TR["<b>TRANSIENT_ERROR（瞬时错误）</b><br/>记录到 tracker 文件，fatal 则退出，否则继续"]
-    C1 -->|"一致"| S3["<b>WILL_RERUN_FROM_CHECKPOINT</b><br/>should_checkpoint_and_exit → 存 checkpoint 并退出<br/>EXIT_CODE_RESUME_TO_DISAMBIGUATE"]
+    C1 -->|"一致"| S3["<b>WILL_RERUN_FROM_CHECKPOINT</b><br/>• should_checkpoint_and_exit → 存 checkpoint 并退出<br/>• EXIT_CODE_RESUME_TO_DISAMBIGUATE"]
     S3 --> SCHED["外部调度器重启任务"]
     SCHED --> SAME{"落回同一张卡？"}
-    SAME -->|"是"| AGAIN["RERUNNING_AGAIN_FROM_CHECKPOINT<br/>再存盘退出"] --> SCHED
+    SAME -->|"是"| AGAIN["<b>RERUNNING_AGAIN_FROM_CHECKPOINT</b><br/>再存盘退出"] --> SCHED
     SAME -->|"否"| S4["<b>RERUNNING_FROM_CHECKPOINT</b><br/>在另一张卡上重跑同一 step"]
     S4 --> C2{"与初次结果一致？"}
     C2 -->|"不一致"| PE["<b>PERSISTENT_ERROR</b><br/>原卡持久坏：记 suspicious_node / suspicious_device"]
@@ -923,7 +934,7 @@ flowchart TB
     class S1,S2,S3,S4,AGAIN st;
 ```
 
-文档里两条假设值得记住：控制流必须确定（重跑要产生相同序列的 `validate_result` 调用），但**计算不必确定**（通过 `tolerance` 容忍）；以及它只能重跑当前 step——上一步算错、这一步才表现为 spike 的情况抓不到。
+文档里有两条假设：控制流必须确定（重跑要产生相同序列的 `validate_result` 调用），但**计算不必确定**（通过 `tolerance` 容忍）；以及它只能重跑当前 step——上一步算错、这一步才表现为 spike 的情况抓不到。
 
 ### 4. `fault_injector.py`：演练用的故障注入
 
