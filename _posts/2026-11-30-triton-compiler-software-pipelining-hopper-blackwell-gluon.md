@@ -161,7 +161,7 @@ if (canUseAsyncCp || isTMALoad(op)) {
 %a_52 = ttg.local_load %a_51 token %a_50 : ... -> tensor<128x16xbf16, #ttg.dot_op<{opIdx = 0, parent = #mma, kWidth = 2}>>   // ⑤ Prefetch：第 0 个 K 子块进寄存器
 %b_54 = ttg.local_load %b_53 token %a_50 : ... -> tensor<16x128xbf16, #ttg.dot_op<{opIdx = 1, parent = #mma, kWidth = 2}>>
 %acc_55:15 = scf.for %k = %c0_i32 to %K step %c32_i32 iter_args(%acc_70 = %cst, ..., %a_82 = %a_52, %b_83 = %b_54, ...) {   // ⑥ 15 个 iter_args
-  %a_89 = ttg.async_wait %a_74, %b_76 {num = 2 : i32}                                    // ⑦ 等下一次迭代的数据
+  %a_89 = ttg.async_wait %a_74, %b_76 {num = 2 : i32}                                    // ⑦ 等本次迭代的数据
   %a_91 = ttg.local_load %a_90 token %a_80 : memdesc<128x16xbf16> -> #dot_op             //    当前迭代第 1 个 K 子块 [0, 16]
   %b_93 = ttg.local_load %b_92 token %a_81
   %acc_94 = tt.dot %a_82, %b_83, %acc_70 : tensor<128x16xbf16, #dot_op> * tensor<16x128xbf16, #dot_op> -> tensor<128x128xf32, #mma>   // ⑧ dot：第 0 个子块（上轮预取）
