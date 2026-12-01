@@ -294,7 +294,7 @@ Chameleon（Meta 2024）：图像用 VQ tokenizer（8192 码本，$$512^2 \to 10
 
 ### 3. 路线二：双编码器（Janus）
 
-Janus（DeepSeek 2024）的核心论点：理解需要**高层语义**、生成需要**低层细节**，一个视觉编码器难以两全。所以解耦：理解侧用 SigLIP 的连续特征（与 VLM 相同）+ MLP，生成侧用 VQ tokenizer（LlamaGen 的）+ MLP，两侧的特征都进同一个 LLM（1.3B），生成侧的输出经一个独立的头预测 VQ token。训练三阶段（对齐 → 统一预训练 → SFT）。Janus-Pro（2025，1B / 7B）扩大数据与规模，理解侧在 MMBench / MMMU 上接近同规模 VLM，生成侧 GenEval 0.80（超过 SD3-medium 的 0.74，接近 DALL-E 3 的 0.67——GenEval 测的是 prompt 遵循，不是画质）。
+Janus（DeepSeek 2024）的核心论点：理解需要**高层语义**、生成需要**低层细节**，一个视觉编码器难以两全。所以解耦：理解侧用 SigLIP 的连续特征（与 VLM 相同）+ MLP，生成侧用 VQ tokenizer（LlamaGen 的）+ MLP，两侧的特征都进同一个 LLM（1.3B），生成侧的输出经一个独立的头预测 VQ token。训练三阶段（对齐 → 统一预训练 → SFT）。Janus-Pro（2025，1B / 7B）扩大数据与规模，理解侧在 MMBench / MMMU 上接近同规模 VLM，生成侧 GenEval 0.80（超过 SD3-medium 的 0.74 与 DALL-E 3 的 0.67——GenEval 测的是 prompt 遵循，不是画质）。
 
 代价：两套视觉表示，理解与生成之间没有共享的视觉空间——"看到的"与"画的"是不同的编码。
 
