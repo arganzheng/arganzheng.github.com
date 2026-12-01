@@ -13,16 +13,16 @@ updated: 2026-11-23
 
 > **读完这四篇，你应该能回答哪些问题？[^q0] 哪些文件名、函数名与数字必须能脱口而出？[^q1] 怎么判断自己是"读过"还是"掌握"了？[^q2]**
 
-先把整个系列放在一张图上——箭头是**调用或数据上的依赖**，不是阅读顺序：
+图中箭头是**调用或数据上的依赖**，不是阅读顺序。
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 230}}}%%
 %% 图：四篇的依赖：03 造 input_ids / labels 与 batch，01 的模型算前向与 ForCausalLMLoss，02 的 generate 反复调 01 的 forward，04 的 peft 改 01 的 nn.Linear、trl 用 03 的 apply_chat_template 与 map 造 labels、用 01 的 loss_function 算 SFT loss
 flowchart TB
-    T3["<b>03 tokenizers · datasets</b><br/>tokenizer.json 五段 · chat template · Arrow · map · collate_fn"]
-    T1["<b>01 transformers 模型侧</b><br/>from_pretrained 六步 · DecoderLayer · attention 注册表 · KV cache · ForCausalLMLoss"]
-    T2["<b>02 generate</b><br/>GenerationConfig · LogitsProcessor · StoppingCriteria · _sample 循环"]
-    T4["<b>04 peft · trl</b><br/>inject_adapter · lora.Linear · build_labels · dpo_loss · _compute_loss"]
+    T3["<b>03 tokenizers · datasets</b><br/>• tokenizer.json 五段<br/>• chat template<br/>• Arrow<br/>• map<br/>• collate_fn"]
+    T1["<b>01 transformers 模型侧</b><br/>• from_pretrained 六步<br/>• DecoderLayer<br/>• attention 注册表<br/>• KV cache<br/>• ForCausalLMLoss"]
+    T2["<b>02 generate</b><br/>• GenerationConfig<br/>• LogitsProcessor<br/>• StoppingCriteria<br/>• _sample 循环"]
+    T4["<b>04 peft · trl</b><br/>• inject_adapter<br/>• lora.Linear<br/>• build_labels<br/>• dpo_loss<br/>• _compute_loss"]
     T3 -- "input_ids · labels · attention_mask" --> T1
     T1 -- "forward(past_key_values) 每步一次" --> T2
     T4 -- "setattr 换掉 nn.Linear" --> T1
@@ -32,7 +32,7 @@ flowchart TB
 
 ## 一、总览：系列回答的问题与主线
 
-系列的一句话主张是：**这几个库的骨架是「注册表 + 字符串键」，读源码就是找到注册表、找到 `compute_loss`、找到 `forward` 里那一行调用，往下追**。`model_type` 选模型类、`_attn_implementation` 选 attention 函数、`loss_type` 选 loss、`target_modules` 选要换的层——每一处都是一张表和一个键，模型代码不改，实现随便换。
+系列的主张是：**这几个库的骨架是「注册表 + 字符串键」，读源码就是找到注册表、找到 `compute_loss`、找到 `forward` 里那一行调用，往下追**。`model_type` 选模型类、`_attn_implementation` 选 attention 函数、`loss_type` 选 loss、`target_modules` 选要换的层——每一处都是一张表和一个键，模型代码不改，实现随便换。
 
 | 篇 | 回答的问题 | 一句话结论 | 必记的文件 / 函数 / 数字 |
 |---|---|---|---|
@@ -111,7 +111,7 @@ tokenizers 的 assistant mask（`{% raw %}{% generation %}{% endraw %}`）→ tr
 
 Table: 贯穿全系列的概念及其关系
 
-同样这些概念按时间排开：一次 LoRA SFT 从启动到存盘，有的只在训练前做一次，有的每一步都做：
+按时间看，一次 LoRA SFT 从启动到存盘，这些概念有的只在训练前用一次，有的每一步都用。
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 270}}}%%
@@ -128,7 +128,7 @@ flowchart LR
     subgraph STEP["每个训练步"]
         direction TB
         B1["DataLoader worker：__getitem__ → query_table → formatter"]
-        B2["<b>collator</b><br/>DataCollatorForLanguageModeling<br/>pad，labels 补 -100"]
+        B2["<b>collator</b><br/>• DataCollatorForLanguageModeling<br/>• pad，labels 补 -100"]
         B3["model(**inputs)：每个 lora.Linear 多一项 lora_B(lora_A(x)) · scaling"]
         B4["ForCausalLMLoss：shift，ignore_index=-100，num_items_in_batch"]
         B5["反向 + optimizer.step：只更新 lora_A、lora_B"]

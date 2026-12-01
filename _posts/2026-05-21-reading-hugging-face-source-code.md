@@ -19,7 +19,7 @@ updated: 2026-10-18
 
 Hugging Face 的五个库加起来几十万行，本系列不通读，只沿**一次 LoRA SFT 会走到的调用链**读：模型怎么加载、一次前向怎么走到 loss、`generate` 的循环长什么样、文本怎么变成 `input_ids`、数据怎么从 Arrow 文件到一个 batch、LoRA 怎么挂到 `nn.Linear` 上、SFT 的 `-100` 在哪一步填、DPO 与 GRPO 的公式各是哪十几行。每一篇的写法相同：先用一张调用链图给出骨架，再逐段贴源码——只贴那一段真正在做事的几行，其余用文件名 + 函数名指路——最后把它与本地图前面各层的公式或结构图对上。
 
-举一个例子说明这个系列的取法。「LoRA 是给权重加一个低秩增量 $$BA$$」是 《[算法工程师的数学（03）：正交与旋转、特征值与 SVD——从 RoPE 到 LoRA](/orthogonal-rotation-svd-and-low-rank.html)》的数学；到了源码里它是三件可查验的事：
+**例子**：「LoRA 是给权重加一个低秩增量 $$BA$$」是 《[算法工程师的数学（03）：正交与旋转、特征值与 SVD——从 RoPE 到 LoRA](/orthogonal-rotation-svd-and-low-rank.html)》的数学；到了源码里它是三件可查验的事：
 
 1. `inject_adapter` 用 `named_modules` 逐个匹配 `target_modules`，命中的 `nn.Linear` 被 `setattr` 换成 `lora.Linear`，`all-linear` 会排除 `lm_head`；
 2. `update_layer` 建 `lora_A`（kaiming）与 `lora_B`（全零），`scaling = α/r`——所以训练开始时增量恰好为零；
@@ -61,16 +61,16 @@ transformers 有 518 个模型目录，但 decoder-only 语言模型几乎全是
 四篇沿着一次 LoRA SFT 的数据流走：模型先加载起来（[《transformers 模型侧》](/transformers-from-pretrained-to-forward-and-loss.html)），它的两端是整数 `input_ids`——出的一端是 `generate`（[《generate》](/transformers-generate-call-chain.html)），进的一端是 tokenizer 与 datasets（[《tokenizers 与 datasets》](/tokenizers-and-datasets-from-messages-to-input-ids.html)）——最后把 LoRA 挂上去、把三种 loss 算出来（[《peft 与 trl》](/peft-and-trl-lora-sft-dpo-grpo-in-source.html)）。
 
 ```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 260}}}%%
+%%{init: {"flowchart": {"wrappingWidth": 290}}}%%
 %% 图：四篇沿一次 LoRA SFT 的数据流：第三篇的 tokenizers / datasets 造 input_ids 与 labels，第一篇的 transformers 模型算前向与 loss，第四篇的 peft 挂 LoRA、trl 给三种 Trainer，第二篇的 generate 是推理侧的出口
 flowchart LR
-    D["<b>03 tokenizers · datasets</b><br/>messages → input_ids / labels<br/>Arrow 文件 → collate_fn"] --> M["<b>01 transformers 模型侧</b><br/>from_pretrained → nn.Module<br/>forward → logits → ForCausalLMLoss"]
-    M --> G["<b>02 generate</b><br/>LogitsProcessor 一串<br/>_sample 的 while 循环"]
-    P["<b>04 peft · trl</b><br/>lora.Linear 的一行<br/>SFT 的 -100 · dpo_loss · GRPO"] --> M
+    D["<b>03 tokenizers · datasets</b><br/>• messages → input_ids / labels<br/>• Arrow 文件 → collate_fn"] --> M["<b>01 transformers 模型侧</b><br/>• from_pretrained → nn.Module<br/>• forward → logits → ForCausalLMLoss"]
+    M --> G["<b>02 generate</b><br/>• LogitsProcessor 一串<br/>• _sample 的 while 循环"]
+    P["<b>04 peft · trl</b><br/>• lora.Linear 的一行<br/>• SFT 的 -100<br/>• dpo_loss<br/>• GRPO"] --> M
     D --> P
 ```
 
-贯穿四篇的几条设计线，在系列总结里单独拎出来：
+贯穿四篇的设计线有四条：
 
 1. **注册表 + 字符串键**：`model_type` → 模型类、`_attn_implementation` → attention 函数、`loss_type` → loss 函数、`target_modules` → 要换的层——模型代码不改，实现随便换。
 2. **Rust / Arrow 内核 + Python 壳**：tokenizers 与 datasets 的 Python 源码里要知道哪一行之下是另一种语言。
@@ -86,14 +86,14 @@ flowchart LR
 flowchart TB
     subgraph UP["训练与微调"]
         direction LR
-        TRL["<b>trl</b><br/>SFTTrainer · DPOTrainer · GRPOTrainer"]
-        PEFT["<b>peft</b><br/>get_peft_model · lora.Linear"]
+        TRL["<b>trl</b><br/>• SFTTrainer<br/>• DPOTrainer<br/>• GRPOTrainer"]
+        PEFT["<b>peft</b><br/>• get_peft_model<br/>• lora.Linear"]
     end
-    TF["<b>transformers</b><br/>from_pretrained · forward · generate · Trainer"]
+    TF["<b>transformers</b><br/>• from_pretrained<br/>• forward<br/>• generate<br/>• Trainer"]
     subgraph DATA["数据"]
         direction LR
-        TOK["<b>tokenizers</b><br/>Python 绑定 · PreTrainedTokenizerFast 的后端"]
-        DS["<b>datasets</b><br/>load_dataset · Dataset · map"]
+        TOK["<b>tokenizers</b><br/>• Python 绑定<br/>• PreTrainedTokenizerFast 的后端"]
+        DS["<b>datasets</b><br/>• load_dataset<br/>• Dataset<br/>• map"]
     end
     subgraph CORE["内核（不是 Python）"]
         direction LR

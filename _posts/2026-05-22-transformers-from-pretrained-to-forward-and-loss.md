@@ -70,7 +70,7 @@ Table: 本文的章节安排
 
 ## 二、Auto 类怎么选类
 
-### 1. 两张表
+### 1. Auto 类的两张表
 
 `AutoModelForCausalLM` 本身没有 `__init__`，它是 `models/auto/auto_factory.py` 里 `_BaseAutoModelClass` 的子类，类属性 `_model_mapping` 指向一张表。`from_pretrained` 做的第一件事是把 `config.json` 读成配置对象：
 
@@ -91,13 +91,13 @@ return model_class.from_pretrained(pretrained_model_name_or_path, *model_args, c
 
 Table: Auto 类依赖的两张表
 
-`AutoModelForCausalLM`、`AutoModelForSequenceClassification`、`AutoModel` 各有自己的第二张表，第一张表共用。所以"一个 Hub 名字怎么变成一个类"只有一条链：**`config.json` → `model_type` → 配置类 → 查本任务头的表 → 模型类**。配套脚本打印这条链：
+`AutoModelForCausalLM`、`AutoModelForSequenceClassification`、`AutoModel` 各有自己的第二张表，第一张表共用。所以"一个 Hub 名字怎么变成一个类"只有一条链：**`config.json` → `model_type` → 配置类 → 查本任务头的表 → 模型类**。
 
 ```text title="配套脚本打印的 model_type → 模型类链"
 model_type qwen2 -> Qwen2ForCausalLM | config class Qwen2Config
 ```
 
-### 2. 为什么是惰性的
+### 2. 映射表为什么是惰性的
 
 表里存的是字符串 `"Qwen2ForCausalLM"` 而不是类对象。`_LazyAutoMapping.__getitem__` 拿到配置类后，先在 `_reverse_config_mapping` 里查回 `model_type`，再用 `importlib` 只导入 `transformers.models.qwen2` 这一个子模块取出类。518 个模型目录如果在 `import transformers` 时全部导入，光是 Python 的模块加载就要几秒——惰性表让 `import transformers` 只花几百毫秒，用到哪个模型才导入哪个。读源码时的副作用是：**在 `AutoModelForCausalLM` 上"跳转到定义"跳不到 `Qwen2ForCausalLM`**，要先去 `modeling_auto.py` 查表，再打开对应目录。
 
@@ -112,8 +112,6 @@ model_type qwen2 -> Qwen2ForCausalLM | config class Qwen2Config
 `PreTrainedModel.from_pretrained`（`modeling_utils.py`，一个几百行的函数）先做文件解析：`_get_resolved_checkpoint_files` 按优先级找 `model.safetensors`，找不到再找 `model.safetensors.index.json`（分片：index 的 `weight_map` 字段是"参数名 → 在哪个分片文件"），都没有才退回 `pytorch_model.bin`。0.5B 是单文件 988 MB；8B 是四个分片加一个 index。工具箱的《Hugging Face 生态》画过 safetensors 的字节布局（8 字节头长 + JSON 头 + 数据区），这里用到的正是那个设计——JSON 头里有每个张量的 dtype、shape、字节偏移，**不读数据区就知道全部形状**。
 
 ### 2. 先搭骨架，不分配内存
-
-接着是本文最值得记住的一段：
 
 ```python title="modeling_utils.py：在 init context 里先搭骨架"
 # modeling_utils.py  PreTrainedModel.from_pretrained（节选）
@@ -150,7 +148,13 @@ Table: 加载时三类对不上的键
 
 ### 4. 收尾：绑权重、初始化、`eval()`
 
-`_finalize_model_loading` 做三件事：把 `missing_keys` 从 meta 设备搬到真实设备并初始化；`tie_weights`——`LlamaForCausalLM._tied_weights_keys = {"lm_head.weight": "model.embed_tokens.weight"}`，当 `config.tie_word_embeddings` 为真时让两者共用同一块存储（配套脚本验证 `data_ptr` 相同；这就是 0.5B 的 `lm_head` 不在参数量里的原因）；最后 `model.eval()`。**`from_pretrained` 返回的模型默认是 eval 模式**，dropout 关着——训练前 Trainer 会调 `model.train()`，自己写循环的人常忘。
+`_finalize_model_loading` 做三件事：
+
+1. 把 `missing_keys` 从 meta 设备搬到真实设备并初始化。
+2. `tie_weights`——`LlamaForCausalLM._tied_weights_keys = {"lm_head.weight": "model.embed_tokens.weight"}`，当 `config.tie_word_embeddings` 为真时让两者共用同一块存储（配套脚本验证 `data_ptr` 相同；这就是 0.5B 的 `lm_head` 不在参数量里的原因）。
+3. `model.eval()`。
+
+**`from_pretrained` 返回的模型默认是 eval 模式**，dropout 关着——训练前 Trainer 会调 `model.train()`，自己写循环的人常忘。
 
 ### 5. `dtype` 与 `device_map`
 
@@ -352,7 +356,7 @@ flowchart TB
     subgraph SD["sdpa：不传时选它"]
         direction TB
         S1["<b>sdpa_attention_forward</b><br/>• 一次 scaled_dot_product_attention<br/>• enable_gqa=True，不物化 T × T"]
-        SM["<b>mask</b><br/>布尔张量；没有 padding 时为 None，交给 is_causal=True"]
+        SM["<b>mask</b><br/>• 布尔张量<br/>• 没有 padding 时为 None，交给 is_causal=True"]
         S1 ~~~ SM
     end
     subgraph FA["flash_attention_2：显式传"]
@@ -370,7 +374,7 @@ flowchart TB
 
 ### 1. `DynamicCache` 与一个 `torch.cat`
 
-`use_cache=True` 且没传 cache 时，`LlamaModel.forward` 建 `past_key_values = DynamicCache(config=self.config)`：每层一个 `DynamicLayer`，`update` 是全部秘密：
+`use_cache=True` 且没传 cache 时，`LlamaModel.forward` 建 `past_key_values = DynamicCache(config=self.config)`：每层一个 `DynamicLayer`，历史的拼接全在它的 `update` 里：
 
 ```python title="DynamicLayer.update：一个 torch.cat"
 # cache_utils.py  DynamicLayer.update
@@ -393,7 +397,7 @@ position_ids = torch.arange(inputs_embeds.shape[1], device=...) + past_seen_toke
 decode 第 6 个 token 时 `position_ids = [5]`——RoPE 才知道它在第 5 位。这就是为什么手写 decode 循环时忘了传 `past_key_values` 会得到乱码：不是 attention 看不见历史（那是另一个错），而是每个新 token 都被当成第 0 位旋转。
 
 
-配套脚本那一次 prefill 加一次 decode，cache 与形状的变化是：
+**例子**：配套脚本的一次 prefill 加一次 decode。
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 320}}}%%
@@ -453,7 +457,7 @@ def ForCausalLMLoss(logits, labels, vocab_size, num_items_in_batch=None, ignore_
     return fixed_cross_entropy(logits, shift_labels, num_items_in_batch, ignore_index, **kwargs)
 ```
 
-三件事：
+**说明**：
 
 1. **升 fp32**：logits 在 bf16 下过 softmax 会丢精度（L1 工具箱的《PyTorch 使用层（上）》"多出来的四样"之二）。
 2. **shift**：位置 $$t$$ 的 logits 预测 $$t+1$$ 的 token。实现是在 labels 末尾垫一个 `-100` 再整体左移一位——比 `logits[:, :-1]` 少一次拷贝。配套脚本验证：`labels = input_ids` 时模型的 `loss` 与手算 `cross_entropy(logits[0, :-1], input_ids[0, 1:])` 相等到最后一位，`3.9506`。

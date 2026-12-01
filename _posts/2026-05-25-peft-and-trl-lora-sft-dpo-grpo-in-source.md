@@ -112,9 +112,6 @@ self._mark_only_adapters_as_trainable(model)        # 除了名字带 "lora_" �
 
 `_check_target_module_exists` 对每个模块名做上一节的匹配；匹配上的交给 `LoraModel._create_and_replace`：按目标层类型（`nn.Linear` / `nn.Embedding` / `nn.Conv2d` / 量化的 `bnb.Linear4bit` 各有对应的 LoRA 层）新建一个 `lora.Linear(target, adapter_name, r, lora_alpha, ...)`，然后 `setattr(parent, target_name, new_module)`——用 Python 的属性赋值把 `self_attn.q_proj` 换掉，`Qwen2Attention.forward` 里 `self.q_proj(hidden_states)` 那一行代码不用改。24 层 × 7 个 = 168 个替换。最后 `_mark_only_adapters_as_trainable` 把基座全部冻结：配套脚本 `trainable 8,798,208 of 502,830,976 (1.75%)`——与《后训练》SFT 篇那张表的 8.8M 对上。
 
-
-替换完之后，`peft_model.base_model.model.model.layers[0].self_attn.q_proj` 这条路径上的每一级是：
-
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 320}}}%%
 %% 图：get_peft_model 之后从 PeftModel 到一个 q_proj 的对象路径
@@ -203,7 +200,7 @@ def unmerge(self):
 
 ## 四、trl：SFT 的数据契约
 
-### 1. 三种格式
+### 1. SFT 数据的三种格式
 
 `SFTTrainer` 接受的 `train_dataset` 一行可以是三种形状之一，`_prepare_dataset` 按列名判断：
 
@@ -215,7 +212,7 @@ def unmerge(self):
 
 Table: SFTTrainer 的三种数据格式与 loss mask 来源
 
-`completion_only_loss` 默认 `None`，`__init__` 里 `self.completion_only_loss = "prompt" in dataset_sample and "completion" in dataset_sample`——有这两列就自动只算 completion 的 loss；`messages` 格式想只算 assistant 要显式 `assistant_only_loss=True`，而且模板必须有 `{% raw %}{% generation %}{% endraw %}`，否则 `_prepare_dataset` 报 "may be missing the `{% raw %}{% generation %}{% endraw %}` keyword"——上一篇的伏笔：Qwen2.5 自带的模板没有这个标记。
+`completion_only_loss` 默认 `None`，`__init__` 里 `self.completion_only_loss = "prompt" in dataset_sample and "completion" in dataset_sample`——有这两列就自动只算 completion 的 loss；`messages` 格式想只算 assistant 要显式 `assistant_only_loss=True`，而且模板必须有 `{% raw %}{% generation %}{% endraw %}`，否则 `_prepare_dataset` 报 "may be missing the `{% raw %}{% generation %}{% endraw %}` keyword"——Qwen2.5 自带的模板没有这个标记。
 
 ### 2. `build_labels`：`-100` 在这里填
 
@@ -238,7 +235,7 @@ if "labels" not in column_names:
     dataset = dataset.map(build_labels, fn_kwargs={"mask_columns": mask_columns}, remove_columns=mask_columns, **map_kwargs)
 ```
 
-规则一句话：**某个位置的所有 mask 位都是 1，`labels` 才等于 `input_ids`，否则 `-100`**。这是一次 `datasets.map`（[《tokenizers 与 datasets》](/tokenizers-and-datasets-from-messages-to-input-ids.html)第六章，有缓存），发生在训练开始前，不在每步的 collator 里——1.x 之前的 trl 在 collator 里造 labels，现在提前到数据准备阶段，`labels` 成为数据集的一列，你可以在 `trainer.train_dataset[0]["labels"]` 里直接检查 mask 对不对（《后训练》SFT 篇建议的"打印 loss mask 比例"就该看这一列）。[《transformers 模型侧》](/transformers-from-pretrained-to-forward-and-loss.html)的 `ForCausalLMLoss` 再把 labels 左移一位——所以 **completion 的第一个 token 由 prompt 的最后一个位置预测**，它的 loss 是算的；prompt 内部的位置全不算。
+规则是：**某个位置的所有 mask 位都是 1，`labels` 才等于 `input_ids`，否则 `-100`**。这是一次 `datasets.map`（[《tokenizers 与 datasets》](/tokenizers-and-datasets-from-messages-to-input-ids.html)第六章，有缓存），发生在训练开始前，不在每步的 collator 里——1.x 之前的 trl 在 collator 里造 labels，现在提前到数据准备阶段，`labels` 成为数据集的一列，你可以在 `trainer.train_dataset[0]["labels"]` 里直接检查 mask 对不对（《后训练》SFT 篇建议的"打印 loss mask 比例"就该看这一列）。[《transformers 模型侧》](/transformers-from-pretrained-to-forward-and-loss.html)的 `ForCausalLMLoss` 再把 labels 左移一位——所以 **completion 的第一个 token 由 prompt 的最后一个位置预测**，它的 loss 是算的；prompt 内部的位置全不算。
 
 ### 3. packing
 
@@ -299,10 +296,10 @@ def compute_loss(self, model, inputs, return_outputs=False, num_items_in_batch=N
 《后训练》DPO 篇算显存账时说"LoRA 下参考模型免费"，来源就是第二条。
 
 
-把三种来源和策略模型的那次前向放在一起，一个 batch 走到 `dpo_loss` 的路是：
+一个 batch 的 `dpo_loss` 要两组 log p：策略模型的一组来自那次拼接前向，参考模型的一组来自三种来源之一。
 
 ```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 300}}}%%
+%%{init: {"flowchart": {"wrappingWidth": 290}}}%%
 %% 图：DPOTrainer 一个 batch 的策略 log p 与参考 log p 各从哪来
 flowchart TB
     B["一个 batch：prompt、chosen、rejected"]
@@ -310,8 +307,8 @@ flowchart TB
     P{"precompute_ref_log_probs？"}
     PC["训练前已对全部数据算好、存成两列，直接读"]
     M{"ref_model 为 None 且模型是 peft？"}
-    NR["null_ref_context → disable_adapter()<br/>同一个模型关掉 LoRA 再前向，零额外显存"]
-    RM["ref_model 前向一次<br/>显存多一份基座"]
+    NR["<b>null_ref_context</b><br/>• 内部是 disable_adapter()<br/>• 同一个模型关掉 LoRA 再前向<br/>• 零额外显存"]
+    RM["<b>ref_model 前向一次</b><br/>显存多一份基座"]
     L["dpo_loss：-logsigmoid(β · ((logπ_c − logπref_c) − (logπ_r − logπref_r)))"]
     B --> CF --> L
     B --> P
@@ -367,10 +364,10 @@ if self.scale_rewards != "none":
 `rewards.view(-1, G)` 把同一 prompt 的 $$G$$ 条排成一行，减行均值、除行标准差——《[算法工程师的数学（07）：导数、梯度与链式法则——softmax 的梯度与策略梯度](/derivatives-gradients-chain-rule-and-policy-gradient.html)》的 $$(R - \text{mean}) / \text{std}$$。`scale_rewards="batch"` 换成整个 batch 的标准差（<span class="inline-tip" data-tip="GRPO Done Right，去掉按长度、按组标准差归一的 GRPO 修正版">Dr. GRPO</span> 建议不除、`"none"`），`+1e-4` 防止一组全对或全错时除零——那种组的优势全为 0，对梯度没贡献，这就是 DAPO 的 dynamic sampling 要把它们过滤掉的原因。
 
 
-从采样到优势，张量的形状是这样变的（$$B$$ 个 prompt，每个采 $$G$$ 条）：
+图中 $$B$$ 是 prompt 数，$$G$$ 是每个 prompt 采的条数。
 
 ```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 320}}}%%
+%%{init: {"flowchart": {"wrappingWidth": 400}}}%%
 %% 图：GRPO 一步里 rewards 按组变成 advantages 的形状变化
 flowchart TB
     P["B 个 prompt"]
@@ -378,7 +375,7 @@ flowchart TB
     RW["reward_funcs 按 reward_weights 加权 → rewards #91;B·G#93;"]
     V["rewards.view(-1, G) → #91;B, G#93;：同一 prompt 的 G 条排成一行"]
     MS["每行 nanmean、nanstd → repeat_interleave(G) → 回到 #91;B·G#93;"]
-    AD["advantages = (rewards − 组均值) / (组标准差 + 1e-4)<br/>一行全对或全错时这一行全为 0"]
+    AD["<b>组内优势</b><br/>advantages = (rewards − 组均值) / (组标准差 + 1e-4)<br/>• 一行全对或全错时这一行全为 0"]
     LS["<b>_compute_loss</b><br/>• 每条的优势广播到它的每个 completion token<br/>• −min(coef_1·A, coef_2·A)，beta ≠ 0 时加 β·KL<br/>• 按 loss_type 用 mask 归一"]
     P --> GEN --> RW --> V --> MS --> AD --> LS
 ```

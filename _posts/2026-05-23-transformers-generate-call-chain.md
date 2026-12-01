@@ -13,7 +13,7 @@ updated: 2026-09-30
 
 上一篇的前向在 `logits` 处结束：`[B, T, 151936]` 个分数。推理时接下来的每一件事——把最后一个位置的分数变成一个 token、把它拼回去、再前向一次——都在 `model.generate(...)` 里。这个函数是 transformers 最常被调用、也最常被抱怨"看不懂"的函数：`generate` 本身 400 行，它调的 `_sample` 300 行，分散在四个文件里的 `LogitsProcessor` 有五十多个类。
 
-其实骨架很简单：**一份配置 → 一串对 logits 的变换 → 一串停止条件 → 一个 while 循环**。本篇按这四段读，最后把 `temperature=0.7, top_k=50, top_p=0.9` 这三个参数各自对应的十行代码摆出来——《[算法工程师的数学（05）：从最大似然到交叉熵——第一个要会推的 loss](/from-maximum-likelihood-to-cross-entropy.html)》讲的采样公式，代码里就是这几行。
+骨架是四段：**一份配置 → 一串对 logits 的变换 → 一串停止条件 → 一个 while 循环**。`temperature=0.7, top_k=50, top_p=0.9` 这三个参数各自对应十行代码——《[算法工程师的数学（05）：从最大似然到交叉熵——第一个要会推的 loss](/from-maximum-likelihood-to-cross-entropy.html)》讲的采样公式，代码里就是这几行。
 
 本篇要回答的核心问题是：
 
@@ -21,7 +21,7 @@ updated: 2026-09-30
 
 ## 一、总览
 
-### 1. 四段
+### 1. generate 的四段
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 320}}}%%
@@ -63,7 +63,7 @@ Table: 本文的章节安排
 
 ### 1. 三层优先级
 
-`generate` 的第一件实事是 `self._prepare_generation_config(generation_config, **kwargs)`。它的注释写得很清楚：**调用时的 kwargs > 模型的 `self.generation_config` > 全局默认值**。`self.generation_config` 是 `from_pretrained` 收尾时（上一篇第三章的 `adjust_generation_fn`）从仓库的 `generation_config.json` 读出来的——Qwen2.5-0.5B 的是：
+`generate` 的第一件实事是 `self._prepare_generation_config(generation_config, **kwargs)`。它的注释写明了优先级：**调用时的 kwargs > 模型的 `self.generation_config` > 全局默认值**。`self.generation_config` 是 `from_pretrained` 收尾时（上一篇第三章的 `adjust_generation_fn`）从仓库的 `generation_config.json` 读出来的——Qwen2.5-0.5B 的是：
 
 ```text title="Qwen2.5-0.5B 的 generation_config.json"
 {'max_new_tokens': 2048, 'do_sample': False, 'bos_token_id': 151643, 'eos_token_id': 151643}
@@ -78,25 +78,25 @@ Table: 本文的章节安排
 `generation_config.update(**kwargs)` 返回它**不认识**的键，这些成为 `model_kwargs`，原样传给 `forward`——`attention_mask`、`pixel_values`、`inputs_embeds` 都是这样到模型里的。`_validate_model_kwargs` 会拿 `forward` 的签名检查，拼错的参数名（`temperture`）在这里报 `ValueError` 而不是被静默忽略——4.x 早期它是静默的，很多"为什么 temperature 没生效"的 issue 之后才加了校验。
 
 
-传给 `generate` 的一个 kwargs 只会走两条路之一：
+传给 `generate` 的一个 kwargs 只有两条去向：覆盖 `GenerationConfig` 的同名字段，或作为 `model_kwargs` 传给 `forward`。
 
 ```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 300}}}%%
+%%{init: {"flowchart": {"wrappingWidth": 340}}}%%
 %% 图：generate 的 kwargs 两条去向
 flowchart TB
-    KW["generate 收到的全部 kwargs<br/>max_new_tokens、temperature、attention_mask…"]
-    GC["self.generation_config<br/>from_pretrained 收尾时读的 generation_config.json"]
+    KW["<b>generate 收到的全部 kwargs</b><br/>• max_new_tokens<br/>• temperature<br/>• attention_mask…"]
+    GC["<b>self.generation_config</b><br/>from_pretrained 收尾时读的 generation_config.json"]
     U{"generation_config.update(**kwargs)<br/>是 GenerationConfig 的字段吗？"}
     KW --> U
     GC --> U
     U -- "是：覆盖同名字段" --> G["<b>本次调用的 GenerationConfig</b><br/>• 传了的字段用 kwargs<br/>• 没传的用仓库值，仓库也没有就用全局默认"]
-    U -- "不是：作为返回值交出来" --> MK["model_kwargs<br/>attention_mask、pixel_values、inputs_embeds…"]
+    U -- "不是：作为返回值交出来" --> MK["<b>model_kwargs</b><br/>• attention_mask<br/>• pixel_values<br/>• inputs_embeds…"]
     MK --> V{"_validate_model_kwargs<br/>forward 的签名里有吗？"}
     V -- "有" --> FW["原样传给 forward"]
     V -- "没有，例如拼错的 temperture" --> ER["ValueError"]
 ```
 
-### 3. 模式
+### 3. 解码模式怎么选
 
 `generation_config.get_generation_mode()`：`num_beams` 为 1 时，`do_sample=True` → `SAMPLE`，否则 `GREEDY_SEARCH`（`penalty_alpha` 与 `top_k` 同时设了 → `CONTRASTIVE_SEARCH`）；`num_beams > 1` → `BEAM_SEARCH` / `BEAM_SAMPLE` / `GROUP_BEAM_SEARCH`；传了 `assistant_model` → `ASSISTED_GENERATION`。5.x 里 greedy 与 sample 是同一个 `_sample` 函数（`do_sample` 只在选 token 那一行分叉），所以配套脚本打印 `mode GenerationMode.SAMPLE`，greedy 时也走同一段循环。
 
@@ -105,19 +105,19 @@ flowchart TB
 %% 图：get_generation_mode 按配置字段选解码模式
 flowchart TB
     B{"num_beams > 1？"}
-    B -- "是" --> BM["BEAM_SEARCH / BEAM_SAMPLE / GROUP_BEAM_SEARCH<br/>→ _beam_search"]
+    B -- "是" --> BM["<b>beam 类模式 → _beam_search</b><br/>• BEAM_SEARCH<br/>• BEAM_SAMPLE<br/>• GROUP_BEAM_SEARCH"]
     B -- "否" --> A{"传了 assistant_model？"}
-    A -- "是" --> AS["ASSISTED_GENERATION<br/>→ _assisted_decoding"]
+    A -- "是" --> AS["<b>ASSISTED_GENERATION</b><br/>→ _assisted_decoding"]
     A -- "否" --> C{"do_sample？"}
     C -- "True" --> S["SAMPLE → _sample，选 token 用 multinomial"]
     C -- "False" --> D{"penalty_alpha 与 top_k 都设了？"}
-    D -- "是" --> CS["CONTRASTIVE_SEARCH<br/>5.x 已移到 Hub 的 custom_generate"]
+    D -- "是" --> CS["<b>CONTRASTIVE_SEARCH</b><br/>5.x 已移到 Hub 的 custom_generate"]
     D -- "否" --> G["GREEDY_SEARCH → 同一个 _sample，选 token 用 argmax"]
 ```
 
 ## 三、变换 logits 的一串函数
 
-### 1. 接口
+### 1. `LogitsProcessor` 的接口
 
 ```python title="LogitsProcessor 与 LogitsProcessorList 的接口"
 class LogitsProcessor:
@@ -132,7 +132,7 @@ class LogitsProcessorList(list):
 
 `scores` 是 `[B, V]` 的 fp32 logits（`_sample` 里先 `.float()` 再传进来），`input_ids` 是到目前为止的整段序列（repetition penalty 要看它）。一个处理器就是"拿 logits、返回 logits"的纯函数，串成 list 依次作用——这是 transformers 里最干净的一处设计，自己写一个只需要实现 `__call__`，通过 `logits_processor=LogitsProcessorList([...])` 传进去（合并时 `_merge_criteria_processor_list` 不允许与配置字段生成的处理器同类型重复）。
 
-### 2. 装配
+### 2. 处理器的装配顺序
 
 `_get_logits_processor` 是 200 行的 `if generation_config.xxx is not None: processors.append(XxxLogitsProcessor(...))`。配套脚本用 `do_sample=True, temperature=0.7, top_k=50, top_p=0.9, repetition_penalty=1.1` 装配出：
 
@@ -142,7 +142,7 @@ class LogitsProcessorList(list):
 
 顺序由代码里 `append` 的顺序决定，不由你传参的顺序决定：先是所有"processor"（改分数：penalty、n-gram 禁止、bad words、min length 把 eos 压成 $$-\infty$$……），再是 `do_sample` 为真时才加的"warper"（改分布形状：temperature → top_h → top_k → top_p → min_p → typical_p → epsilon / eta cutoff），最后可选的 watermark 与 `LogitNormalization`。**temperature 在 top-k / top-p 之前**：top-p 看的是累计概率，而概率由 temperature 之后的 logits 决定——先截断再除温度会让 top-p 的含义变化。greedy（`do_sample=False`）时 warper 一个都不加，传了 `temperature` 也无效，5.x 会打警告。
 
-### 3. 每个十行
+### 3. 四个处理器的实现
 
 ```python title="TemperatureLogitsWarper"
 class TemperatureLogitsWarper(LogitsProcessor):
@@ -188,7 +188,7 @@ class RepetitionPenaltyLogitsProcessor(LogitsProcessor):
 配套脚本用 `output_scores=True` 把每一步 processor 之后的 `scores` 拿出来：第一步 151936 个分数里**只有 1 个是有限值**——`temperature=0.7` 之后第一名的概率已经超过 0.9，top-p 把其他全删了；`multinomial` 在这一步等于 argmax。采样与 greedy 的前两个 token 因此相同（`' mat.'`），之后才分叉。
 
 
-把这一步的 151936 个分数逐个处理器跟下去，有限值的个数是这样减到 1 的：
+这一步的分数逐个处理器过下去，有限值从 151936 个减到 1 个。
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 360}}}%%
@@ -205,7 +205,7 @@ flowchart TB
 
 ## 四、什么时候停
 
-### 1. 三个条件
+### 1. 三个停止条件
 
 ```python title="StoppingCriteria 的接口"
 class StoppingCriteria(ABC):
@@ -264,7 +264,7 @@ while self._has_unfinished_sequences(...):
 
 `next_token_logits = outputs.logits[:, -1].to(copy=True, ...)`：拷一份是为了让 `outputs` 能被释放——prefill 那一步的 `outputs.logits` 可能很大，抓着切片的引用就抓着整块内存。
 
-`DeferredStopCheck` 是 5.x 的一个性能修补：`unfinished_sequences.max() == 0` 要把 GPU 上的一个数读回 CPU，这是一次同步，每步一次会让 CPU 无法提前排队下一步的 kernel。修法是异步拷贝、**下一步**再读——代价是循环多跑一步、流式输出晚一个 token。类的 docstring 把这个权衡写得很清楚，值得读。
+`DeferredStopCheck` 是 5.x 的一个性能修补：`unfinished_sequences.max() == 0` 要把 GPU 上的一个数读回 CPU，这是一次同步，每步一次会让 CPU 无法提前排队下一步的 kernel。修法是异步拷贝、**下一步**再读——代价是循环多跑一步、流式输出晚一个 token。这个权衡写在类的 docstring 里。
 
 ### 3. `torch.compile` 与 chunked prefill
 

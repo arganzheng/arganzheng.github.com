@@ -11,7 +11,7 @@ updated: 2026-09-30
 
 > **更新 @2026-09-30**：本文对着 **tokenizers 0.23.2**（Rust 库 + Python 绑定）、**transformers 5.17.0** 的 `tokenization_utils_base.py` / `tokenization_utils_tokenizers.py` / `utils/chat_template_utils.py`、**datasets 5.0.1** 的 `arrow_dataset.py`（7417 行）/ `load.py` / `builder.py` / `iterable_dataset.py` 读，配套脚本在 `ai-learning-labs/hf-source-reading/`，用本地缓存的 Qwen2.5-0.5B tokenizer 与 `HuggingFaceH4/no_robots` 数据集。路径与名字以这些版本为准，不引用行号。
 
-前两篇的模型两端都是整数：`input_ids` 进、`input_ids` 出。把 `"猫坐在垫子上"` 变成 `[10236, 234, 104, 104427, ...]`、把 `[{"role": "user", "content": "Hi"}]` 变成带 `<|im_start|>` 的一串 token，是 `tokenizers` 的事；把 9500 条对话从磁盘上的 Arrow 文件按需取出来、对每条跑一遍 tokenizer 并把结果存回磁盘、在多进程里并行、下次跑时直接命中缓存，是 `datasets` 的事。两个库都是"Rust / C++ 内核 + 薄 Python 壳"，读它们的 Python 源码时要知道**哪一行之下是另一种语言**——本文把这条线画出来。
+前两篇的模型两端都是整数：`input_ids` 进、`input_ids` 出。把 `"猫坐在垫子上"` 变成 `[10236, 234, 104, 104427, ...]`、把 `[{"role": "user", "content": "Hi"}]` 变成带 `<|im_start|>` 的一串 token，是 `tokenizers` 的事；把 9500 条对话从磁盘上的 Arrow 文件按需取出来、对每条跑一遍 tokenizer 并把结果存回磁盘、在多进程里并行、下次跑时直接命中缓存，是 `datasets` 的事。两个库都是"Rust / C++ 内核 + 薄 Python 壳"，读它们的 Python 源码时要知道**哪一行之下是另一种语言**。
 
 本篇要回答的核心问题是：
 
@@ -19,7 +19,7 @@ updated: 2026-09-30
 
 ## 一、总览
 
-### 1. 两条流水线
+### 1. tokenizers 与 datasets 的两条流水线
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 300}}}%%
@@ -63,7 +63,7 @@ Table: 本文的章节安排
 
 ### 1. 一个 JSON 描述一条流水线
 
-`Qwen/Qwen2.5-0.5B` 的 `tokenizer.json` 有 7 MB，顶层只有九个键：`version`、`truncation`、`padding`、`added_tokens`、`normalizer`、`pre_tokenizer`、`post_processor`、`decoder`、`model`。后五个就是 Rust 库 `tokenizers` 的流水线，一段一个组件，**`Tokenizer.from_file` 读这个 JSON 就把整条流水线搭出来**——不需要任何 Python 代码，所以同一个文件能被 Python、Node、Rust 的 tokenizers 直接用。配套脚本把 Qwen2.5 的每一段打印出来：
+`Qwen/Qwen2.5-0.5B` 的 `tokenizer.json` 有 7 MB，顶层只有九个键：`version`、`truncation`、`padding`、`added_tokens`、`normalizer`、`pre_tokenizer`、`post_processor`、`decoder`、`model`。后五个就是 Rust 库 `tokenizers` 的流水线，一段一个组件，**`Tokenizer.from_file` 读这个 JSON 就把整条流水线搭出来**——不需要任何 Python 代码，所以同一个文件能被 Python、Node、Rust 的 tokenizers 直接用。
 
 | 段 | Qwen2.5-0.5B 的配置 | 做什么 |
 |---|---|---|
@@ -75,7 +75,7 @@ Table: 本文的章节安排
 
 Table: tokenizer.json 的五段与 Qwen2.5 的配置
 
-[L4 预训练系列的《分词与词表：BPE、词表大小与 token 效率》](/tokenizer-vocabulary-and-token-efficiency.html)讲了 BPE 的算法与词表设计；这里补代码层面的两点。
+[L4 预训练系列的《分词与词表：BPE、词表大小与 token 效率》](/tokenizer-vocabulary-and-token-efficiency.html)讲了 BPE 的算法与词表设计。
 
 ### 2. `Ġ` 与字节级
 
@@ -88,8 +88,6 @@ ids:    [785, 8251, 7578, 389, 279, 5517, 13, 10236, 234, 104, 104427, 102628, 4
 `Ġ` 是字节 0x20（空格）在 ByteLevel 映射下的可见字符——GPT-2 的做法是把 256 个字节一一映射到 Unicode 的可打印区，这样 BPE 的词表里没有任何"不可见"或"不合法"的字符串，任何输入都不会 OOV（out of vocabulary，输入里有词表表示不了的部分）。副作用是中文看起来是乱码：`猫` 的 UTF-8 是三个字节 `E7 8C AB`，映射成 `ç`、`Į`、`«`，词表里没有把这三个合并起来的 merge，所以 `猫` 被切成 3 个 token（前面还带一个空格）；`坐在` 两个字六个字节合成了一个 token `åĿĲåľ¨`——常见词组在训练语料里出现够多，merges 表学到了它。`decoder` 段负责把这些字符逐个还原成字节再 UTF-8 解码，所以 `decode` 永远能还原原文，即使单个 token 不是完整字符。
 
 ### 3. 正则切词决定了 token 边界
-
-`pre_tokenizer` 里那条正则（GPT-2 / GPT-4 风格）：
 
 ```text title="GPT-2 / GPT-4 风格的 pre_tokenizer 正则"
 (?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+
@@ -108,7 +106,7 @@ BPE 的合并**只在正则切出的一段内部**发生——这是为什么 `c
 3. **`BatchEncoding`**：一个 dict 子类，`return_tensors="pt"` 时把列表转成张量，`.to(device)` 一起搬，还保留 `word_ids()` / `char_to_token()` 这类对齐查询——NER、抽取式 QA 靠它们。
 
 
-三个数是层层包含的关系，画在 token id 轴上：
+三个数在 token id 轴上是层层包含的关系。
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 320}}}%%
@@ -142,9 +140,9 @@ padding_side: right
 
 ## 四、chat template
 
-### 1. 一段 Jinja
+### 1. chat template 是一段 Jinja
 
-`tokenizer_config.json` 里的 `chat_template` 是一段 2427 字符的 Jinja 模板（工具箱的《Hugging Face 生态》提过）。`apply_chat_template(messages, tokenize=True)` 分两步：`render_jinja_template`（`utils/chat_template_utils.py`）把 `messages` 渲染成一个字符串，然后 `self(rendered, ...)` 走第三章的路。渲染结果：
+`tokenizer_config.json` 里的 `chat_template` 是一段 2427 字符的 Jinja 模板（工具箱的《Hugging Face 生态》提过）。`apply_chat_template(messages, tokenize=True)` 分两步：`render_jinja_template`（`utils/chat_template_utils.py`）把 `messages` 渲染成一个字符串，然后 `self(rendered, ...)` 走第三章的路。
 
 ```text title="apply_chat_template 渲染出的字符串"
 <|im_start|>system\nYou are terse.<|im_end|>\n<|im_start|>user\nHi<|im_end|>\n<|im_start|>assistant\nHello!<|im_end|>\n
@@ -207,19 +205,19 @@ ds2 = ds.map(lambda ex: {"n_tok": len(tok.apply_chat_template(ex["messages"], to
 `cache-a89dbbef0b763772.arrow` 里的十六进制是 **fingerprint**（`fingerprint.py`）：`update_fingerprint(old_fingerprint, transform, transform_args)` 把上一个 dataset 的 fingerprint、`"map"` 这个变换名、以及全部参数（包括你传的函数）一起哈希。函数怎么哈希？`dill` 把函数对象序列化（字节码 + 闭包里引用的对象 + 默认参数），再 hash 字节串——所以**同一个 lambda 写两遍能命中缓存**（配套脚本第二次相同的 `map` 只花 0.7 秒，是校验与打开文件的开销），改了函数体里任何一个字符或闭包引用的 tokenizer 就是新 fingerprint、新文件。哈希失败（函数引用了不可序列化的对象）时 datasets 会打警告并用随机 fingerprint——这就是"为什么 `map` 每次都重跑"最常见的原因，修法是 `new_fingerprint=` 手动指定，或把不可序列化的东西移出函数。`@fingerprint_transform(inplace=False)` 装饰器贴在 `map`、`filter`、`select`、`shuffle`、`sort`、`rename_column` 等每一个返回新 dataset 的方法上——**每个 `Dataset` 对象都有唯一的 fingerprint，它是这个对象的"内容地址"**。
 
 
-一次 `map` 是重跑还是读缓存，判断顺序是：
+一次 `map` 重跑还是读缓存，先看 `fn` 能否序列化，再看缓存文件是否存在。
 
 ```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 300}}}%%
+%%{init: {"flowchart": {"wrappingWidth": 380}}}%%
 %% 图：map 用 fingerprint 决定重跑还是读缓存
 flowchart TB
     IN["<b>ds.map(fn, ...) 的哈希输入</b><br/>• 上游 dataset 的 fingerprint<br/>• 变换名 map<br/>• 全部参数，fn 经 dill 序列化"]
     H{"fn 能被 dill 序列化吗？"}
-    FP["update_fingerprint 得到新 fingerprint<br/>缓存文件名 cache-‹fingerprint›.arrow"]
+    FP["<b>update_fingerprint</b><br/>• 得到新 fingerprint<br/>• 缓存文件名 cache-‹fingerprint›.arrow"]
     RND["打警告，用随机 fingerprint：永远不命中"]
     EX{"文件已存在且 load_from_cache_file？"}
-    HIT["Dataset.from_file 直接打开<br/>配套脚本 0.7 秒"]
-    RUN["_map_single：取批 → fn → ArrowWriter 写新文件<br/>配套脚本 9500 条 4.3 秒"]
+    HIT["<b>读缓存</b><br/>• Dataset.from_file 直接打开<br/>• 配套脚本 0.7 秒"]
+    RUN["<b>重跑</b><br/>• _map_single：取批 → fn → ArrowWriter 写新文件<br/>• 配套脚本 9500 条 4.3 秒"]
     IN --> H
     H -- "能" --> FP --> EX
     H -- "不能" --> RND --> RUN
@@ -232,7 +230,7 @@ flowchart TB
 `ds.shuffle(seed=0)` 只生成一张 9500 行的**行号表**放进 `_indices`（配套脚本：`MemoryMappedTable`，也在磁盘上），`_data` 一个字节没动；`select`、`train_test_split`、`shard` 同理。取第 $$i$$ 条时先查 `_indices[i]` 得到真实行号再去 `_data` 取——多一次间接寻址，代价是随机访问 Arrow 表比顺序扫慢，`shuffle` 之后的 `map` 会明显变慢，`ds.flatten_indices()` 把间接层物化掉。
 
 
-`_indices` 是 `ds[i]` 与磁盘上第几行之间的一层间接：
+`_indices` 是 `ds[i]` 与磁盘上第几行之间的一层间接。
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 300}}}%%
