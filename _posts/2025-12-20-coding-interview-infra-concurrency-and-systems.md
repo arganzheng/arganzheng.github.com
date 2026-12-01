@@ -63,7 +63,12 @@ class ThreadSafeLRU:
             return v
 ```
 
-**两个要点**：`get` 不是只读操作——它把节点移到头部，不加锁会破坏链表；`get_or_compute` 的**缓存穿透**问题——多个线程同时 miss 同一个 key 会重复计算。持锁计算最简单但把慢操作串行化了；上面的"锁外计算 + 锁内二次检查"允许重复计算但不阻塞其他 key；更进一步是"每个 key 一个正在计算的 Future"（singleflight），第二个 miss 的线程等第一个的结果。配套脚本 8 线程 1600 次访问，热点 key 命中 1258 次。
+**两个要点**：
+
+1. `get` 不是只读操作——它把节点移到头部，不加锁会破坏链表。
+2. `get_or_compute` 的**缓存穿透**问题——多个线程同时 miss 同一个 key 会重复计算。持锁计算最简单但把慢操作串行化了；上面的"锁外计算 + 锁内二次检查"允许重复计算但不阻塞其他 key；更进一步是"每个 key 一个正在计算的 Future"（singleflight），第二个 miss 的线程等第一个的结果。
+
+配套脚本 8 线程 1600 次访问，热点 key 命中 1258 次。
 
 C++ 版（`topk_lru.cpp`）：`unordered_map<K, list::iterator>` + `list<pair<K, V>>` + `mutex`。`list::splice` 把节点移到头部是 $$O(1)$$ 且**不使迭代器失效**——这是选 `std::list` 而不是 `deque` / `vector` 的原因。
 
@@ -96,11 +101,12 @@ class BoundedQueue:
 ```
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 flowchart TB
     A["消费者 A 在 not_empty.wait() 上睡"] --> B["生产者放入 1 个元素，notify()"]
     B --> C["A 被唤醒，但要先重新拿到锁"]
     C --> D["消费者 B 此时刚进入 get()，先拿到锁，看到非空，取走元素"]
-    D --> E["A 拿到锁：如果是 if，直接 pop 空列表 → 崩<br>如果是 while，重新检查条件 → 继续 wait"]
+    D --> E["<b>A 拿到锁</b><br/>• 如果是 if，直接 pop 空列表 → 崩<br/>• 如果是 while，重新检查条件 → 继续 wait"]
 ```
 
 **为什么 `while`**：被唤醒到重新拿到锁之间，条件可能已被别的线程改变（上图）；POSIX 还允许**虚假唤醒**（没人 `notify` 也可能返回）。`while` 让每次醒来都重新验证。**两个条件变量**：只用一个的话 `notify` 可能叫醒一个生产者而不是消费者（反之亦然），浪费一次唤醒甚至死锁；分开后 `put` 只叫消费者、`get` 只叫生产者。**`notify` vs `notify_all`**：这里每次只放 / 取一个元素，`notify` 一个就够；条件复杂（多个线程可能同时满足）时用 `notify_all`。
@@ -163,12 +169,13 @@ public:
 ```
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 540}}}%%
 flowchart TB
     F["free_"] --> B0["块 0（前 8 B：next → 块 1）"]
     B0 --> B1["块 1（next → 块 2）"]
     B1 --> B2["块 2（next → 块 3）"]
     B2 --> B3["块 3（next → null）"]
-    B3 --> A["alloc()：返回 free_ 指向的块，free_ = 它的 next<br>release(p)：p->next = free_，free_ = p（LIFO，刚释放的先复用）"]
+    B3 --> A["<b>分配与释放</b><br/>• alloc()：返回 free_ 指向的块，free_ = 它的 next<br/>• release(p)：p->next = free_，free_ = p（LIFO，刚释放的先复用）"]
 ```
 
 **空闲链表嵌在块内**：不需要额外的元数据数组，空闲块自己的内存存指针（被分配出去的块不在链表里，内容随用户）。**为什么不用 `malloc`**：通用分配器要处理任意大小、有锁、有元数据头（16 字节）、可能碎片化；固定大小池 $$O(1)$$、无碎片、cache 友好（连续、LIFO 复用刚释放的热块）——PyTorch 的 CUDA caching allocator、vLLM 的 KV block 池都是这个思路的变体。**线程安全**：加一把 `mutex`，或每线程一个池（thread-local cache，像 tcmalloc），或无锁的 CAS 栈（要处理 ABA）。
@@ -225,9 +232,10 @@ def ring_allreduce(chunks_per_rank):
 ```
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 flowchart TB
-    A["reduce-scatter：第 step 步，rank r 把块 (r−step) mod N 发给 r+1<br>接收方累加。N−1 步后 rank r 持有块 (r+1) mod N 的完整和"] --> B["all-gather：rank r 把刚完成的块发给 r+1<br>N−1 步后每个 rank 有全部 N 块的和"]
-    B --> C["每 rank 每步发 1 块 = $$V/N$$ 字节<br>共 $$2(N-1)$$ 步 → $$2(N-1)/N \cdot V \approx 2V$$，<br/>与 N 无关"]
+    A["<b>reduce-scatter</b><br/>• 第 step 步，rank r 把块 (r−step) mod N 发给 r+1<br/>• 接收方累加<br/>• N−1 步后 rank r 持有块 (r+1) mod N 的完整和"] --> B["<b>all-gather</b><br/>• rank r 把刚完成的块发给 r+1<br/>• N−1 步后每个 rank 有全部 N 块的和"]
+    B --> C["<b>通信量</b><br/>• 每 rank 每步发 1 块 = $$V/N$$ 字节<br/>• 共 $$2(N-1)$$ 步 → $$2(N-1)/N \cdot V \approx 2V$$<br/>• 与 N 无关"]
 ```
 
 **通信量**：每个 rank 每步发一块（$$V / N$$ 字节），$$2(N - 1)$$ 步，合计 $$2 \frac{N - 1}{N} V < 2V$$——**与 rank 数无关**，这是 ring 的关键性质（参数服务器方案里 server 的入流量是 $$N \cdot V$$，随 $$N$$ 线性增长）。代价是延迟：$$2(N - 1)$$ 个串行步，$$N$$ 大时延迟主导，所以 NCCL 对小消息用 tree、大消息用 ring。配套脚本 $$N = 4$$：每 rank 发 6 块。
@@ -264,9 +272,10 @@ class Sequence:
 ```
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 flowchart TB
-    A["序列 s：6 token，block_size 4 → 块 [b0, b1]，ref 都是 1"] --> B["s.fork() → child 共享 [b0, b1]，ref 变 2<br>没有复制任何 KV 数据"]
-    B --> C["child.append_token()：最后一块 b1 是共享的（ref 2）<br>→ copy_on_write：b1 的 ref 回 1，child 拿新块 b2"]
+    A["序列 s：6 token，block_size 4 → 块 [b0, b1]，ref 都是 1"] --> B["<b>s.fork()</b><br/>• child 共享 [b0, b1]，ref 变 2<br/>• 没有复制任何 KV 数据"]
+    B --> C["<b>child.append_token()</b><br/>• 最后一块 b1 是共享的（ref 2）<br/>• copy_on_write：b1 的 ref 回 1，child 拿新块 b2"]
     C --> D["s 仍用 [b0, b1]，child 用 [b0, b2]：前缀 b0 继续共享"]
     D --> E["两者 free() 后引用归零，3 块全部回到空闲池"]
 ```

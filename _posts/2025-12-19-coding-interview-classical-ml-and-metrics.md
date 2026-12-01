@@ -53,10 +53,11 @@ def kmeans(X, k, iters, rng):
 ```
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 flowchart TB
-    A["目标：$$J = \sum_i \lVert x_i - c_{\text{label}_i} \rVert^2$$"] --> B["分配步：固定中心，每个点选最近的中心<br>→ 对每个 i 单独最小化 → J 不增"]
-    B --> C["更新步：固定分配，每簇中心 = 簇内均值<br>→ 均值是 $$\sum \lVert x - c \rVert^2$$ 的唯一最小点 → J 不增"]
-    C --> D["$$J \ge 0$$ 单调不增 + 分配方式有限 → 有限步收敛<br>（到局部最优，不是全局）"]
+    A["目标：$$J = \sum_i \lVert x_i - c_{\text{label}_i} \rVert^2$$"] --> B["<b>分配步</b><br/>• 固定中心，每个点选最近的中心<br/>• 对每个 i 单独最小化 → J 不增"]
+    B --> C["<b>更新步</b><br/>• 固定分配，每簇中心 = 簇内均值<br/>• 均值是 $$\sum \lVert x - c \rVert^2$$ 的唯一最小点 → J 不增"]
+    C --> D["<b>收敛</b><br/>• $$J \ge 0$$ 单调不增 + 分配方式有限 → 有限步收敛<br/>• 到局部最优，不是全局"]
     D --> B
 ```
 
@@ -167,7 +168,13 @@ def ndcg_at_k(relevance, k):                                     # relevance 按
     return dcg / idcg if idcg > 0 else 0.0
 ```
 
-**三个部件**：增益 $$2^{rel} - 1$$（让高相关的文档权重指数级更大；线性增益 $$rel$$ 也常用）、位置折扣 $$1 / \log_2(i + 1)$$（第 1 位不折、第 2 位 0.63、第 10 位 0.29）、除以理想排序的 DCG 归一化到 $$[0, 1]$$。配套例子 `[3, 2, 3, 0, 1, 2]` 的 NDCG@5 = 0.876——把第三位的 3 换到第二位就是 1.0。**MRR** 只看第一个相关结果的位置（$$1 / \text{rank}$$），适合"只要一个正确答案"的场景；NDCG 适合多相关文档、分级相关度。RAG 的检索评测两者都常报。
+**三个部件**：
+
+1. 增益 $$2^{rel} - 1$$（让高相关的文档权重指数级更大；线性增益 $$rel$$ 也常用）。
+2. 位置折扣 $$1 / \log_2(i + 1)$$（第 1 位不折、第 2 位 0.63、第 10 位 0.29）。
+3. 除以理想排序的 DCG 归一化到 $$[0, 1]$$。
+
+配套例子 `[3, 2, 3, 0, 1, 2]` 的 NDCG@5 = 0.876——把第三位的 3 换到第二位就是 1.0。**MRR** 只看第一个相关结果的位置（$$1 / \text{rank}$$），适合"只要一个正确答案"的场景；NDCG 适合多相关文档、分级相关度。RAG 的检索评测两者都常报。
 
 ## 四、卷积、池化与 NMS
 
@@ -197,8 +204,9 @@ def conv2d(x, w, b=None, stride=1, pad=0):                       # w: (C_out, C_
 ```
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 360}}}%%
 flowchart TB
-    X["x：(N, C_in, H, W)"] -->|"pad、按 stride 取每个感受野"| COLS["cols：(N·H_out·W_out, C_in·kh·kw)<br>每行 = 一个输出位置的感受野展平"]
+    X["x：(N, C_in, H, W)"] -->|"pad、按 stride 取每个感受野"| COLS["<b>cols：(N·H_out·W_out, C_in·kh·kw)</b><br/>每行 = 一个输出位置的感受野展平"]
     W["w：(C_out, C_in, kh, kw)"] -->|"reshape"| WM["w_mat：(C_out, C_in·kh·kw)"]
     COLS -->|"cols @ w_matᵀ"| O["(N·H_out·W_out, C_out)"]
     WM --> O
@@ -233,7 +241,12 @@ def nms(boxes, scores, iou_thresh):
     return keep
 ```
 
-NMS 是贪心：每轮取剩余最高分的框、删掉与它 IoU 超过阈值的框。最坏 $$O(M^2)$$（所有框互不重叠时）。**soft-NMS** 不删而是按 IoU 衰减分数，缓解密集目标被误删。**IoU 的两个坑**：不相交时 `x2 - x1` 为负，要 clip 到 0；坐标是否含端点（像素坐标 +1）要与数据集约定一致。配套脚本与 `torchvision.ops.nms` 对拍（30 个随机框）。
+NMS 是贪心：每轮取剩余最高分的框、删掉与它 IoU 超过阈值的框。最坏 $$O(M^2)$$（所有框互不重叠时）。**soft-NMS** 不删而是按 IoU 衰减分数，缓解密集目标被误删。**IoU 的两个坑**：
+
+1. 不相交时 `x2 - x1` 为负，要 clip 到 0。
+2. 坐标是否含端点（像素坐标 +1）要与数据集约定一致。
+
+配套脚本与 `torchvision.ops.nms` 对拍（30 个随机框）。
 
 ## 五、与参考实现对拍
 

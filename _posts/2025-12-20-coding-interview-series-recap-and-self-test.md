@@ -888,7 +888,7 @@ Table: 掌握程度的判据
 
 ## 六、下一步
 
-这个系列只帮你把已经会的东西在面试里稳定地写出来，不教你学会一个方向。系列边界之外该去哪：
+这个系列只帮你把已经会的东西在面试里稳定地写出来，不教你学会一个方向。
 
 - **Python 与 Java / C++ 的语言机制**（GIL、内存模型、对象模型）不在本系列，见 Infra 地图的[《Python 在 AI-Infra：从语言机制到生产交付》](/python-for-ai-infra.html)与[《C++ 在 AI-Infra：从对象模型到算子扩展》](/cpp-for-ai-infra.html)。
 - **模型组件"为什么这样设计"的原理**——反向传播、归一化、优化器在[《深度学习基础：从反向传播到残差》](/deep-learning-foundations.html)；attention 变体、KV cache 的账、参数量与算量在[《现代 LLM 结构：从 GPT-2 到今天的演进》](/llm-architecture-evolution-roadmap-from-gpt2.html)；DPO、PPO、GRPO 的推导与评测在[《后训练：从 SFT 到可验证奖励》](/post-training-from-sft-to-verifiable-rewards.html)。后六篇只讲"怎么正确地写出来"，推导与设计动机在这三个系列。
