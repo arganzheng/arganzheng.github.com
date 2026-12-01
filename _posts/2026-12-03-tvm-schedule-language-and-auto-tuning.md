@@ -132,7 +132,7 @@ for i, j_0, k, j_1 in T.grid(128, 16, 128, 8):
         Y[vi, vj] = Y[vi, vj] + A[vi, vk] * B[vk, vj]
 ```
 
-**block 的语义一个字没变**——`Y[vi, vj] += A[vi, vk] * B[vk, vj]`——变的只是外面的循环与 `vj` 的绑定表达式。这就是"算法 / 调度分离"在 IR 上的形态：block 是算法，block 之外的循环结构是调度。第 4 步后：
+**block 的语义一个字没变**——`Y[vi, vj] += A[vi, vk] * B[vk, vj]`——变的只是外面的循环与 `vj` 的绑定表达式。这就是"算法 / 调度分离"在 IR 上的形态：block 是算法，block 之外的循环结构是调度。
 
 ![split 与 reorder 前后的 PrimFunc 对象树](/img/in-post/tvm-schedule-primfunc-objects.svg)
 
@@ -142,6 +142,8 @@ for i, j_0, k, j_1 in T.grid(128, 16, 128, 8):
 - 橙色是变了的部分：`For j` 变成 `For j_0` 与 `For j_1`，`For k` 夹在两者之间，`iter_values[1]` 从 `j` 变成 `j_0 * 8 + j_1`。
 - 底部的 `SBlock "Y"` 没有变：`iter_vars`、`reads`、`writes`、`init`、`body` 里只有 `vi`、`vj`、`vk`，不出现任何循环变量。
 - 中间缓冲 `Y` 登记在根 block 的 `alloc_buffers` 里，`A`、`B`、`C` 是 `PrimFunc` 的 `params`。
+
+第 4 步后：
 
 ```python title="第 4 步之后的 IR"
 for i_0 in T.parallel(32):
