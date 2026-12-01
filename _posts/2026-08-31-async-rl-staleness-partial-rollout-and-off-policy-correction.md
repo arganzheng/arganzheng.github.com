@@ -369,6 +369,16 @@ flowchart TB
 
 wait 策略不在这里丢组，而是在取样时检查在飞的组：有组的版本跨度到了阈值，就先阻塞、等它完成。sync 模式下没有过期这一条，失败组默认保留、缺的位置 padding。图里每条进"淘汰"的边都会改变训练 batch 的分布，而且是单向的：DAPO 筛掉太难和太简单的 prompt，失败与 drop 筛掉更长、更慢的轨迹。
 
+![样本缓冲的键、标签与值：淘汰补发前后](/img/in-post/async-rl-replay-buffer-keys.svg)
+
+**说明**：
+
+- 键有两种：`{uid}` 是 prompt 键（标签里 `is_prompt` 为真），它的 `status` 就是组的状态；`{uid}_{session_id}_{index}` 是轨迹键，`status` 只有 `success`。归组就是取轨迹键里第一个 `_` 之前的部分。
+- 红色两组被淘汰：u1 的跨度是 `global_steps − 组的 global_steps + 1` = 9，超过阈值；u3 是 `failure`。淘汰把 prompt 键与全部轨迹键一起清掉，值也随之删除。
+- `refill_fn` 的参数是全部被淘汰的组的个数，同一组命中多个条件只补一次；新 prompt 以 `pending`、当前 `global_steps` 登记。
+- u4 的一条轨迹已经写入，但 u4 仍是 `running`，不可取。
+- 图底部的 `KVBatchMeta` 只带键与标签；取走 u2 时它的 prompt 键被清掉，两条轨迹的值仍留在存储单元里。
+
 ### 3. 补发与预热
 
 淘汰一个组就要补发一个 prompt 让生成侧补上，否则缓冲会空。verl 的 `refill_fn` 由训练器注入、按需从流式 dataloader（`data.gen_batch_size`）取 prompt 提交给 agent loop。开训前先投 `num_warmup_batches` 个 batch 的 prompt（默认 1）让缓冲有存货——预热的量决定第一步的等待与初始 staleness：投得多，训练器第一步不用等，但这些样本都是版本 0 生成的、会被后面几步陆续用掉、staleness 逐步升到 warmup 的批数。
