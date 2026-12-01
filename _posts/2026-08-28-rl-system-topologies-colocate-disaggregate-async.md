@@ -483,7 +483,7 @@ class PPOTrainerSeparateAsync(PPOTrainer):
 | 异步节奏 | `trainer.v1.separate_async.parameter_sync_step` | 几次 mini-batch 更新同步一次权重 |
 | ^^ | `trainer.v1.*.num_warmup_batches` | 开训前预热几个 batch 的生成 |
 | ^^ | `data.gen_batch_size` | 流式 dataloader 每次投多少 prompt |
-| staleness | `trainer.v1.sampler.max_off_policy_threshold` | 轨迹最多跨几个版本（默认 `8`） |
+| staleness | `trainer.v1.sampler.max_off_policy_threshold` | 一个组从 prompt 提交到取样最多跨几个版本（默认 `8`） |
 | ^^ | `trainer.v1.sampler.max_off_policy_strategy` | `drop` \| `wait` |
 | 权重同步 | `actor_rollout_ref.rollout.checkpoint_engine.backend` | `naive`（共置）\| `nccl` \| `nixl` \| `mooncake` \| `delta_sharded` |
 | ^^ | `actor_rollout_ref.rollout.free_cache_engine` | 共置下是否 sleep / wake（默认 `true`） |

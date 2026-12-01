@@ -139,7 +139,7 @@ Table: 本文的章节安排
 {: .async-rl-table}
 | 框架 | 配置 | 定义 | 默认 / 建议 |
 |---|---|---|---|
-| verl v1 | trainer.v1.sampler.max_off_policy_threshold | 一条轨迹跨越的版本数上限（int） | 8 |
+| verl v1 | trainer.v1.sampler.max_off_policy_threshold | 一个组跨越的版本数上限（int，从 prompt 提交到取样） | 8 |
 | AReaL | rollout.max_head_offpolicyness | 新请求开始时，允许落后当前版本的最大步数 | 0 = 同步；建议 2–8 |
 | meituan fully_async | async_training.staleness_threshold | 过期样本占一次同步周期样本数的比例（float） | < 1；0 = 同步 |
 
