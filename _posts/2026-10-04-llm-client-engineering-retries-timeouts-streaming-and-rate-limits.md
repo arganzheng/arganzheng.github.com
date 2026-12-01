@@ -24,7 +24,7 @@ catalog: true
 ### 1. 一次调用在客户端经过的检查点
 
 ```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 270}}}%%
+%%{init: {"flowchart": {"wrappingWidth": 260}}}%%
 %% 图：一次调用在客户端经过的检查点：数 token、取并发槽、四层超时发送、错误分类后退避重试或 fallback、解析并记 trace
 flowchart TB
     S(["业务层发起调用"]) --> CNT["<b>数 token</b><br/>超过上下文或预算 → 先压缩 / 拒绝，不发"]

@@ -783,6 +783,7 @@ Table: 三类 ML 编译器
 ### 4. 家谱
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 230}}}%%
 %% 图：编译器家谱：LLVM → MLIR 提供基础设施，Halide → TVM 提供调度思想，Triton 从 LLVM 直出起步、2022 年重写到 MLIR
 flowchart TB
     llvm["<b>LLVM（2003）</b><br/>通用中端 + 多后端"]

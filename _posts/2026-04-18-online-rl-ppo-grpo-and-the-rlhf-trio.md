@@ -42,7 +42,7 @@ Table: 在线 RL 方法的模型数、baseline 与采样数
 一步在线 RL 里四个模型各站的位置——虚线框里的价值模型只有 PPO 有，GRPO 用同一 prompt 的 $$G$$ 条回答的组内均值代替它：
 
 ```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 270}}}%%
+%%{init: {"flowchart": {"wrappingWidth": 200}}}%%
 %% 图：一步在线 RL 里四个模型的位置：策略 rollout，奖励模型与参考模型整形奖励，价值模型仅 PPO 有
 flowchart TB
     X["一批 prompt x"] --> POL["<b>策略 $$\pi_\theta$$（推理引擎里的副本）</b><br/>rollout：每个 prompt 生成 1 条（PPO）或 G 条（GRPO）"]

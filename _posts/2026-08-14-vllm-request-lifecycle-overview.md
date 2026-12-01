@@ -80,7 +80,7 @@ Table: 本文的章节安排
 逻辑视图回答“系统由哪些模块组成、谁调用谁”。先看总图，再分三节：第 1 节看总图里最重要的一条分界——控制面与数据面；第 2 节自顶向下走一遍四类核心组件；第 3 节换成数据对象的角度，看这些组件持有和传递的东西落在哪四个域里。
 
 ```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 290}}}%%
+%%{init: {"flowchart": {"wrappingWidth": 260}}}%%
 %% 图：vLLM 的逻辑视图：CPU 上的控制面只处理元数据，GPU 上的数据面只处理张量，两者只经 SchedulerOutput / ModelRunnerOutput 交互
 flowchart TB
     Client["Client / OpenAI SDK"]

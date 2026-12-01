@@ -284,7 +284,7 @@ FP8 只对**线性层的 GEMM**（占 FLUX 每步的 80%）生效，attention �
 4-bit 是另一个量级的问题：权重与激活都到 4 bit 时，两边的离群值都装不下 16 个量化级。LLM 的做法（SmoothQuant：把激活的离群值"搬"到权重上）不够——搬过去之后权重的离群值又量化不了。**SVDQuant**（Li 等 2024，ICLR 2025）的做法是**多加一条低秩分支吸收离群值**：
 
 ```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%%{init: {"flowchart": {"wrappingWidth": 200}}}%%
 %% 图：SVDQuant：激活平滑后权重做 SVD，前 32 个奇异值走 16-bit 低秩分支吸收离群值，剩余走 INT4 Tensor Core
 flowchart LR
     X["激活 X（有离群值）"] --> SM["<b>平滑</b><br/>$$\hat X = X / s$$<br/>• 离群值搬到权重"]

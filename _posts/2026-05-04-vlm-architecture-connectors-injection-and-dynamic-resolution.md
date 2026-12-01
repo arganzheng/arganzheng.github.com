@@ -199,7 +199,7 @@ connector 解决的是「翻译成 LLM 的向量」，注入方式解决的是�
 两种注入的差别落在 LLM 的每一层上：
 
 ```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 266}}}%%
+%%{init: {"flowchart": {"wrappingWidth": 230}}}%%
 %% 图：序列注入与 cross-attention 注入：图片特征在 LLM 各层里经过哪里、KV 存在哪里
 flowchart LR
     subgraph A["A. 序列注入（LLaVA、Qwen2-VL）"]

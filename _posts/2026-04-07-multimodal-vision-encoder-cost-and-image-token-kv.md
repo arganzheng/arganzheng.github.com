@@ -26,7 +26,7 @@ date: 2026-04-07 10:00:00
 一个只会读文字的 LLM 之所以能"看图"，靠的是**把图片伪装成一段 token**，插进文字 token 中间，decoder 完全不知道它们来自图片：
 
 ```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%%{init: {"flowchart": {"wrappingWidth": 320}}}%%
 %% 图：一张图在多模态 LLM 里的全程：像素 → patch → vision encoder → connector → image token → decoder 的 prefill 与 KV，各步标出所在章节
 flowchart TB
     IMG["<b>一张图</b><br/>1024 × 1024 像素"] --> P["<b>patchify（第二章）</b><br/>• 切成 14 × 14 的小方块<br/>• 约 5000 个 patch，每个先拉直成向量"]
@@ -291,7 +291,7 @@ Llama-3.2-11B-Vision 的 `config.json` 给出的结构：
 两种注入的数据流放在一起看（都按 Llama-3-8B 规格的 32 层自注意力、6400 个图片向量）：
 
 ```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%%{init: {"flowchart": {"wrappingWidth": 260}}}%%
 %% 图：两种注入方式的数据流对比：序列注入把 image token 放进 decoder 的输入序列，cross-attention 注入把图片特征放在 8 个 cross-attention 层的 K、V 里
 flowchart LR
     subgraph A["decoder 序列注入（LLaVA、Qwen2-VL、InternVL2）"]

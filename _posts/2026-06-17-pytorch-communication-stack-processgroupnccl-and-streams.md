@@ -715,7 +715,7 @@ eager 模式下返回的是 `AsyncCollectiveTensor`，一个 tensor 子类，带
 三条线程之间没有直接调用关系，全靠两个共享变量（`workMetaList_`、`heartbeat_`）和 TCPStore 上的信号联系起来：
 
 ```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 320}}}%%
+%%{init: {"flowchart": {"wrappingWidth": 290}}}%%
 %% 图：两条边线程：Watchdog 每 100 ms 遍历 workMetaList_ 并给 heartbeat_ 计数，HeartbeatMonitor 读心跳并轮询 TCPStore 的 dump 信号
 flowchart TB
     Main["<b>主线程</b><br/>collective() → workEnqueue(work)"]

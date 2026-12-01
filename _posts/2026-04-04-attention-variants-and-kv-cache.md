@@ -103,7 +103,7 @@ $$
 先用 3 个 token 手算。下图「不缓存」一栏每步把前缀整段重算，「缓存 K、V」一栏只算新 token 那一行、把结果追加进 cache（数的是一层里的投影行数和 score 个数）：
 
 ```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 380}}}%%
+%%{init: {"flowchart": {"wrappingWidth": 290}}}%%
 %% 图：生成 3 个 token 时，不缓存与缓存 K、V 每步各算什么
 flowchart TB
     subgraph YES["缓存 K、V：每步只算新 token 一行"]

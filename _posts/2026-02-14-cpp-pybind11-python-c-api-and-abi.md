@@ -545,7 +545,7 @@ m.def("empty", &minic10::empty,
 把 3.3 节的两轮 `load`、本节的重载尝试和 3.6 节的异常翻译连起来，胶水函数处理一次调用的全部分支如下：
 
 ```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 300}}}%%
+%%{init: {"flowchart": {"wrappingWidth": 230}}}%%
 %% 图：pybind11 胶水函数处理一次调用的分支
 flowchart TB
     PYCALL["Python 调用 mc.add(a, b)，此时持有 GIL"]

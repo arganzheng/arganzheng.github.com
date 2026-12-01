@@ -55,7 +55,7 @@ REGISTER_EXTENSION(TORCH_EXTENSION_NAME)
 一个算子从源码里的一行注册宏，到出现在 Dispatcher 的算子表里，要依次经过预处理、编译、链接、加载四个阶段；PyTorch 自己的两千多个算子多走一步，先由 torchgen 把 yaml 生成为同样写着注册宏的 `.cpp`，之后走的是同一条路：
 
 ```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%%{init: {"flowchart": {"wrappingWidth": 360}}}%%
 %% 图：一个算子从注册宏到进入 Dispatcher 算子表的全过程
 flowchart TB
     YAML["<b>native_functions.yaml</b><br/>PyTorch 内置算子，每个算子一个条目"]

@@ -102,6 +102,7 @@ flowchart TB
 
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 230}}}%%
 %% 图：get_generation_mode 按配置字段选解码模式
 flowchart TB
     B{"num_beams > 1？"}

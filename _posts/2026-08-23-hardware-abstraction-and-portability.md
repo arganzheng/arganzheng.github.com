@@ -165,7 +165,7 @@ Attention、通信、量化和模型执行路径中也不断加入类似分支�
 理想的依赖关系如下：
 
 ```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 380}}}%%
+%%{init: {"flowchart": {"wrappingWidth": 230}}}%%
 %% 图：硬件适配的理想依赖关系：Serving Core 只依赖 Platform 抽象层，CUDA / ROCm / Ascend / XPU 在其下各自实现
 graph TD
     CORE["<b>vLLM Serving Core</b><br/>只依赖抽象能力，不包含芯片分支<br/>• Scheduler<br/>• KV Cache Manager<br/>• EngineCore"]

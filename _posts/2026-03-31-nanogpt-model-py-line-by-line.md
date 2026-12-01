@@ -30,7 +30,7 @@ updated: 2026-11-18
 `model.py` 的六个类是一层套一层的持有关系：`GPT` 持有两张 embedding 表、一串 `Block` 和输出层，每个 `Block` 持有两个 `LayerNorm`、一个 `CausalSelfAttention`、一个 `MLP`，`GPTConfig` 把超参数传给每个构造函数。下图按「谁持有谁」把它们连起来，并标出每个类、`GPT` 的每个方法在哪一章展开：
 
 ```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 290}}}%%
+%%{init: {"flowchart": {"wrappingWidth": 260}}}%%
 %% 图：nanoGPT model.py 六个类的组合关系与 GPT 的方法
 flowchart TB
     CFG["<b>GPTConfig（第五章）</b><br/>• block_size<br/>• vocab_size<br/>• n_layer<br/>• n_head<br/>• n_embd<br/>• dropout<br/>• bias"]
