@@ -249,15 +249,15 @@ scaling 是另一个共同点，且它决定了结构的胜负。[《Latent diff
 
 | 概念 | 出现的篇 | 关系 |
 |---|---|---|
-| 目标函数决定保留的信息 | 一、二、三、四、六、七 | 一给原理（对比 vs caption vs 自监督）<br/>二用于 connector<br/>三接到幻觉<br/>四语义 vs 声学 token<br/>六 VAE 瓶颈与 REPA<br/>七 tokenizer 的重建 / 生成张力 |
-| 每 token 多少像素 / 多少毫秒 | 一、二、四、六、七 | 一 576 / 729<br/>二 196 / 784 / 3136 与甜点<br/>四 25 Hz vs 75 × 8<br/>六 4096 latent token × 步数<br/>七 4096 步串行 vs 680 token 10 步 |
-| 残差量化 RVQ | 四、七 | 四在同一位置逐级<br/>七 VAR 在尺度上逐级<br/>都由粗到细、第一级承载主体 |
-| 离散 token 与自回归生成 | 四、七 | 四语音主流用离散 token 生成（连续 mel + flow 亦可）；七图像 VQ token 进 LLM 范式，VAR / MaskGIT 修正串行 |
-| compute-bound vs memory-bound | 二、五、六、七 | 二 prefill 的账<br/>五、六扩散多步并行、无自回归 KV<br/>七栅格 AR 继承 decode 的带宽瓶颈 |
-| CFG / 锐化 | 五、六、七 | 五推导与 $$w = 7.5$$<br/>六 FLUX 蒸馏掉两倍成本<br/>七 logits 空间 $$w \approx 2$$ |
-| 新旧参数与模态竞争 | 一、三、四、七 | 一解冻编码器与取层<br/>三两阶段与 lr 分组<br/>四 Thinker-Talker、内心独白<br/>七 Chameleon 不稳定、Janus 解耦、BAGEL MoT |
-| recaption / 数据过滤 | 一、三、六 | 一 DFN<br/>三 ShareGPT4V、Molmo<br/>六 DALL-E 3 95%、SD3 50% |
-| scaling law | 一、六、七 | 一编码器分辨率 > 参数<br/>六 DiT FID ∝ GFLOPs<br/>七 VAR、LlamaGen、BAGEL 涌现 |
+| 目标函数决定保留的信息 | 一、二、三、四、八、九 | 一给原理（对比 vs caption vs 自监督）<br/>二用于 connector<br/>三接到幻觉<br/>四语义 vs 声学 token<br/>八 VAE 瓶颈与 REPA<br/>九 tokenizer 的重建 / 生成张力 |
+| 每 token 多少像素 / 多少毫秒 | 一、二、四、八、九 | 一 576 / 729<br/>二 196 / 784 / 3136 与甜点<br/>四 25 Hz vs 75 × 8<br/>八 4096 latent token × 步数<br/>九 4096 步串行 vs 680 token 10 步 |
+| 残差量化 RVQ | 四、九 | 四在同一位置逐级<br/>九 VAR 在尺度上逐级<br/>都由粗到细、第一级承载主体 |
+| 离散 token 与自回归生成 | 四、九 | 四语音主流用离散 token 生成（连续 mel + flow 亦可）；九图像 VQ token 进 LLM 范式，VAR / MaskGIT 修正串行 |
+| compute-bound vs memory-bound | 二、七、八、九 | 二 prefill 的账<br/>七、八扩散多步并行、无自回归 KV<br/>九栅格 AR 继承 decode 的带宽瓶颈 |
+| CFG / 锐化 | 七、八、九 | 七推导与 $$w = 7.5$$<br/>八 FLUX 蒸馏掉两倍成本<br/>九 logits 空间 $$w \approx 2$$ |
+| 新旧参数与模态竞争 | 一、三、五、九 | 一解冻编码器与取层<br/>三两阶段与 lr 分组<br/>五 Thinker-Talker、内心独白<br/>九 Chameleon 不稳定、Janus 解耦、BAGEL MoT |
+| recaption / 数据过滤 | 一、三、八 | 一 DFN<br/>三 ShareGPT4V、Molmo<br/>八 DALL-E 3 95%、SD3 50% |
+| scaling law | 一、八、九 | 一编码器分辨率 > 参数<br/>八 DiT FID ∝ GFLOPs<br/>九 VAR、LlamaGen、BAGEL 涌现 |
 
 Table: 贯穿九篇的概念及其关系
 
