@@ -540,7 +540,7 @@ hints = get_type_hints(User)
 # {'name': <class 'str'>, 'age': <class 'int'>, 'email': str | None}
 ```
 
-`get_type_hints()` 返回一个类或函数的类型注解字典。它比直接读 `__annotations__` 更可靠，差别有三点：
+`get_type_hints()` 返回一个类或函数的类型注解字典。它比直接读 `__annotations__` 更可靠，差别有四点：
 
 | | `__annotations__` | `get_type_hints()` |
 |---|---|---|

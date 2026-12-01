@@ -44,7 +44,7 @@ flowchart TB
 | [第五篇：对象模型与协议](/python-object-model-and-protocols.html) | 对象怎么被创建，属性和方法怎么被找到，语法怎么交给对象自己决定？ | 类由 `type` 创建；`obj.attr` 是一个固定算法；`model(x)`、`for`、`[]` 查的是类型上的特殊方法 | 属性查找：数据描述符 → 实例字典 → 非数据描述符 → `__getattr__`<br/>`super()` 是 MRO 里的下一个<br/>只定义 `__eq__` 会让 `__hash__` 变成 `None` |
 | [第六篇：装饰器、生成器与上下文管理器](/python-decorators-generators-and-context-managers.html) | 装饰器、生成器、`with` 各在什么时候执行、改变了哪一段调用或执行过程？ | 装饰器在定义时执行一次、返回替代对象；生成器是挂起的帧；`with` 展开为 `__enter__` / `__exit__` | `break` 不等于 `close()`<br/>`__exit__` 返回真值才抑制异常<br/>类实现的装饰器用在方法上要补 `__get__` |
 | [第七篇：类型表达与 typing 工具箱](/python-type-expression-and-the-typing-toolbox.html) | 类型意图怎么写下来——`typing` 工具箱里每个工具表达哪一种意图？ | 注解只是写下的意图，解释器只把它存进 `__annotations__`；`ABC` 是名义子类型、`Protocol` 是结构子类型，`ParamSpec` 让装饰器不吃掉签名 | `Protocol` 3.8、<code>X &#124; Y</code> 3.10、`ParamSpec` 3.10、`Self` 3.11<br/>`@runtime_checkable` 只查方法存在、不查签名<br/>`TypedDict` 的实例仍是普通 `dict` |
-| [第八篇：类型信息的分发与消费](/python-type-information-distribution-and-consumption.html) | 写下的注解怎么随包分发；静态检查器和运行时框架读到的是同一份信息吗，各自能做什么、不能做什么？ | 提供与消费拆成两层：存根与 `py.typed` 负责分发，mypy / pyright 静态消费，`@dataclass` 与 Pydantic 在运行时读注解 | `get_type_hints()` 比 `__annotations__` 多做三件事<br/>mypy 默认不检查没标注的函数体<br/>`py.typed` 要进 `package-data` |
+| [第八篇：类型信息的分发与消费](/python-type-information-distribution-and-consumption.html) | 写下的注解怎么随包分发；静态检查器和运行时框架读到的是同一份信息吗，各自能做什么、不能做什么？ | 提供与消费拆成两层：存根与 `py.typed` 负责分发，mypy / pyright 静态消费，`@dataclass` 与 Pydantic 在运行时读注解 | `get_type_hints()` 比 `__annotations__` 多做四件事<br/>mypy 默认不检查没标注的函数体<br/>`py.typed` 要进 `package-data` |
 | [第九篇：数据契约设计](/python-data-contract-design-dataclass-pydantic-and-settings.html) | 什么时候用 `dataclass`、什么时候上 Pydantic，校验放在系统的哪一层？ | 在系统边界用 Pydantic 校验一次，内部传递不自动校验字段类型的 `@dataclass` | Pydantic 校验默认发生、会转换、错误一次性全部报出<br/>`BaseSettings`：显式传入 > 环境变量 > `.env` > 默认值<br/>`@dataclass(slots=True)` 3.10+ |
 | [第十篇：并发、异步与任务协作](/python-concurrency-asynchrony-and-task-collaboration.html) | 瓶颈在哪？任务怎么协作？下游跟不上时系统怎么稳？ | 按瓶颈选模型不按 API 流行度：线程管阻塞 I/O，进程绕开 GIL，asyncio 管大量 I/O 协作；背压、超时、取消、批处理是过载时的稳定手段 | 线程池默认 $$\min(32, \text{cpu} + 4)$$<br/>OS 线程约 8 MB 栈、协程几 KB<br/>`fork` 只复制调用线程，3.14 起 Linux 默认 `forkserver`<br/>`/dev/shm` 默认 64 MB<br/>队列默认无界、`asyncio.Lock` 不可重入、`CancelledError` 是 `BaseException`<br/>FastAPI `def` 端点线程池 40 |
 | [第十一篇：Python 的动态机制及工程实践](/python-reflection-metaprogramming-and-plugin-architecture.html) | 运行时怎么访问和改造程序结构？怎么用它做插件系统与路由，又不失控？ | 反射观察、元编程改造、动态加载导入<br/>插件化 = 注册表 + 发现 + 契约 + 边界<br/>动态机制只在启动时"选择"，热路径避免重复反射与校验 | 侵入性递增：显式注册 → 装饰器 → 描述符 → `__init_subclass__` → 元类<br/>`getattr` ≈ 23 ns（2.3×）、`inspect.signature` ≈ 3700 ns（约 370×）<br/>三种发现机制<br/>用户输入能选名字、不能造名字 |
@@ -195,7 +195,7 @@ Table: 本文的章节安排
 
 **必记**：
 
-- `get_type_hints()` 比裸 `__annotations__` 多做三件事：把字符串注解（`from __future__ import annotations` 后全是字符串）求值成类型对象、合并整条 MRO 的注解、给带 `None` 默认值的参数补成 `X | None`。框架都用它。
+- `get_type_hints()` 比裸 `__annotations__` 多做四件事：把字符串注解（`from __future__ import annotations` 后全是字符串）求值成类型对象、合并整条 MRO 的注解、默认去掉 `Annotated` 的元数据、3.10 及之前给带 `None` 默认值的参数补成 `Optional[X]`。框架都用它。
 - mypy 默认不检查没标注的函数体（参数视为 `Any`），`check_untyped_defs` 或 `strict` 等配置才会收紧这部分检查——"过了 mypy"不等于"被检查过"。
 - `py.typed` 在源码目录存在不够，还要在 `[tool.setuptools.package-data]` 里带上，否则构建 wheel 时不会打进去，下游依然看不到类型。
 
