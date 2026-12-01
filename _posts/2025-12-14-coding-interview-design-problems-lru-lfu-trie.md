@@ -557,6 +557,15 @@ flowchart TB
     B --> C["<b>add(3, d)</b><br/>• 3 → tree[3]<br/>• 3+1=4 → tree[4]<br/>• 4+4=8 → tree[8]<br/>• 8+8 &gt; n 停；所有覆盖位置 3 的区间都更新了"]
 ```
 
+![树状数组每格的覆盖区间，以及 prefix(7) 读的格与 add(3, +2) 写的格](/img/in-post/coding-interview-design-fenwick-cover.svg)
+
+**说明**：
+
+- 横条 `[i]` 是 `tree[i]`，盖住的位置就是它求和的区间，条长等于 `lowbit(i)`。
+- `prefix(7)` 读的三条（绿色）首尾相接、不重叠，正好拼成位置 1–7。
+- `add(3, +2)` 写的三条（橙色）都盖住位置 3，每条加 2；其余五条不含位置 3，不用动。
+- 下方是 `i` 的二进制：`prefix` 每步去掉最低位的 1，`add` 每步加上最低位的 1。
+
 <div class="code-tabs" markdown="1">
 ```python
 class NumArray:
