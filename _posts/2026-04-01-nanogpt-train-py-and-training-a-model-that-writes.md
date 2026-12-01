@@ -12,7 +12,7 @@ updated: 2026-11-18
 
 [《手搓 GPT（上）》](/nanogpt-model-py-line-by-line.html)逐行读过的 `model.py` 定义了一个 GPT，但它的权重是随机数，输出是乱码。让它变成一个"会写东西"的模型，还差三样：**数据**（一段文本怎么变成模型能吃的整数数组）、**训练循环**（[《一个 token 的旅程》](/transformer-token-journey-training-and-inference.html)里那一步"取 batch → 前向 → loss → 反向 → 更新"怎么写成能跑几十万步、能断点续训、能多卡的代码）、**一次实际的训练**（看着 loss 从 4.17 掉到 1.66、输出从乱码变成像莎士比亚台词的东西）。nanoGPT 的 `train.py`（336 行）加 `prepare.py`（68 行）就是这三样。
 
-这一篇把 `train.py` 按块过完，然后在一台 MacBook 上用莎士比亚全集训 2000 步（7 分钟），再把层数改成 2 和 8 各训一次——这是你第一次亲手**改模型结构并看到后果**。训练循环里的每个机制（混合精度、梯度累积、学习率调度、DDP）本身在[《算法工程师的工具箱》](/tooling-for-ai-algorithm-engineers.html)与[《PyTorch 深度实践》](/deep-dive-into-pytorch.html)两个系列里都讲过，这里只讲**它们在这个脚本里的位置和为什么在那里**。
+这一篇把 `train.py` 按块过完，然后在一台 MacBook 上用莎士比亚全集训 2000 步（7 分钟），再把层数改成 2 和 8 各训一次，看**改模型结构的后果**。训练循环里的每个机制（混合精度、梯度累积、学习率调度、DDP）本身在[《算法工程师的工具箱》](/tooling-for-ai-algorithm-engineers.html)与[《PyTorch 深度实践》](/deep-dive-into-pytorch.html)两个系列里都讲过，这里只讲**它们在这个脚本里的位置和为什么在那里**。
 
 本篇要回答的核心问题是：
 
@@ -23,21 +23,21 @@ updated: 2026-11-18
 从文本到续写要过三个脚本：`prepare.py` 运行一次，把文本编码成磁盘上的整数数组；`train.py` 反复从数组里切 batch、更新模型，并定期把训练状态写成 `ckpt.pt`；`sample.py` 读回 `ckpt.pt` 生成文本。下图是这条流水线上的脚本、文件和进程内的状态，括号里是展开它的章：
 
 ```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 360}}}%%
+%%{init: {"flowchart": {"wrappingWidth": 540}}}%%
 %% 图：nanoGPT 从文本到续写的流水线：三个脚本与它们读写的文件
 flowchart TB
-    TXT["<b>input.txt</b><br/>莎士比亚全集，1.1 MB 文本"] --> PREP["<b>prepare.py</b><br/>字符 → 整数，65 个字符的词表（第二章）"]
-    PREP --> BIN["<b>train.bin / val.bin、meta.pkl</b><br/>uint16 数组，1.0M / 0.11M 个 token；字符表（第二章）"]
-    CFG["<b>配置全局变量</b><br/>默认值，再由 configurator.py 覆盖（第三、四章）"]
+    TXT["<b>input.txt</b><br/>莎士比亚全集，1.1 MB 文本"] --> PREP["<b>prepare.py（第二章）</b><br/>• 字符 → 整数<br/>• 65 个字符的词表"]
+    PREP --> BIN["<b>train.bin / val.bin、meta.pkl（第二章）</b><br/>• uint16 数组，1.0M / 0.11M 个 token<br/>• 字符表"]
+    CFG["<b>配置全局变量（第三、四章）</b><br/>默认值，再由 configurator.py 覆盖"]
     MODEL["<b>model.py</b><br/>GPTConfig / GPT 的类定义"]
-    BIN --> GB["<b>train.py · get_batch</b><br/>随机切 batch_size 个长 block_size 的窗口（第五章）"]
-    BIN -- "meta.pkl 里的 vocab_size" --> INIT["<b>train.py · 模型初始化与四层包装</b><br/>scratch / resume / gpt2*<br/>GradScaler、优化器、compile、DDP（第六、七章）"]
+    BIN --> GB["<b>train.py · get_batch（第五章）</b><br/>随机切 batch_size 个长 block_size 的窗口"]
+    BIN -- "meta.pkl 里的 vocab_size" --> INIT["<b>train.py · 模型初始化与四层包装（第六、七章）</b><br/>• scratch / resume / gpt2*<br/>• GradScaler、优化器、compile、DDP"]
     MODEL --> INIT
     CFG --> INIT
-    GB --> LOOP["<b>train.py · 训练循环</b><br/>lr → 评估 → 梯度累积 × 前向 / 反向 → clip → step（第八、九章）"]
+    GB --> LOOP["<b>train.py · 训练循环（第八、九章）</b><br/>lr → 评估 → 梯度累积 × 前向 / 反向 → clip → step"]
     INIT --> LOOP
-    LOOP --> CKPT["<b>out_dir/ckpt.pt</b><br/>model、optimizer、model_args、iter_num、best_val_loss、config（第九章）<br/>续训时由模型初始化读回（第六章）"]
-    CKPT --> SAMPLE["<b>sample.py</b><br/>加载 ckpt.pt，model.generate() 续写（第十章）"]
+    LOOP --> CKPT["<b>out_dir/ckpt.pt（第九章）</b><br/>• model、optimizer、model_args、iter_num、best_val_loss、config<br/>• 续训时由模型初始化读回（第六章）"]
+    CKPT --> SAMPLE["<b>sample.py（第十章）</b><br/>• 加载 ckpt.pt<br/>• model.generate() 续写"]
 ```
 
 - **input.txt**：原始文本，`prepare.py` 第一次运行时下载到 `data/shakespeare_char/`；训练脚本不读它。
@@ -132,7 +132,7 @@ val has 111,540 tokens
 
 `chars` 是排好序的 65 个字符，编号就是它在这个列表里的下标：换行是 0、空格是 1、`C` 是 15、`F` 是 18、`i` 是 47、`r` 是 56、`s` 是 57、`t` 是 58。全文开头的 `First Citi` 这 10 个字符因此存成 `[18, 47, 56, 57, 58, 1, 15, 47, 58, 47]`。
 
-这段脚本做了三个决定：
+**说明**：这段脚本做了三个决定。
 
 1. **`uint16`**：词表小于 65536，每个 token 两字节就够，文件是文本的两倍大而不是 8 倍。
 2. **训练 / 验证按 9 : 1 切开**：验证集要是模型没见过的数据（《[LLM 时代的经典机器学习（01）：什么是学习——划分、泛化、过拟合与偏差-方差](/what-is-learning-splits-generalization-and-bias-variance.html)》）。
@@ -273,7 +273,7 @@ def get_batch(split):
     return x, y
 ```
 
-[《算法工程师的工具箱（03）：PyTorch 使用层（上）——五个对象与二十行训练循环》](/pytorch-in-use-five-objects-and-a-training-loop.html)用 `Dataset` + `DataLoader`，nanoGPT 用 18 行自己写。三件事：
+[《算法工程师的工具箱（03）：PyTorch 使用层（上）——五个对象与二十行训练循环》](/pytorch-in-use-five-objects-and-a-training-loop.html)用 `Dataset` + `DataLoader`，nanoGPT 用 18 行自己写：
 
 1. [`np.memmap`](#gb-memmap)：把 `train.bin` 映射进内存而不是读进来——OpenWebText 的 `train.bin` 有 17 GB，读不进 RAM；memmap 把文件当成一个数组来读：`data[i:i+64]` 只会让操作系统从磁盘读进这 64 个数所在的那一页，其余部分不进内存。每次调用重新 memmap 是绕一个已知的内存泄漏。
 2. [随机窗口](#gb-window)：从数据里随机挑 `batch_size` 个起点，每个起点切 `block_size` 个 token 当 `x`，**右移一位**再切当 `y`——[《一个 token 的旅程》第二章「Teacher forcing」](/transformer-token-journey-training-and-inference.html#2-teacher-forcing一次前向t-个训练信号)的"目标 = 输入右移一位"就在这两行。`torch.stack` 把 `batch_size` 个一维张量叠成 `[B, T]`，叠出来的是**连续**张量，所以[《手搓 GPT（上）》的「forward」一章](/nanogpt-model-py-line-by-line.html#七forward训练分支与推理分支)里的 `targets.view(-1)` 才不报错。拿第二章那 10 个编号、`block_size = 4` 走一遍：若随机到起点 `i = 2`，`x = data[2:6] = [56, 57, 58, 1]`（`rst `），`y = data[3:7] = [57, 58, 1, 15]`（`st C`）。`x` 的第 0 位 `r` 要预测 `y` 的第 0 位 `s`，第 3 位空格要预测 `C`——一个窗口里 4 个位置各有一个目标。没有 epoch 的概念：每步随机采样，训练多久由 `max_iters` 决定——预训练的数据量大到看不完一遍时，这是常见做法。
@@ -400,7 +400,7 @@ if ddp:
     model = DDP(model, device_ids=[ddp_local_rank])
 ```
 
-四件事各一句，机制都在别处讲过：
+四层包装的机制都在别处讲过：
 
 - [`GradScaler`](#wrap-scaler)：只在 fp16 下启用。fp16 的指数位只有 5 位，小梯度会下溢成 0；scaler 先把 loss 乘一个大数再反向、更新前再除回来。fp16 能表示的最小正数约 $$6 \times 10^{-8}$$，一个 $$10^{-8}$$ 的梯度存进 fp16 直接变成 0；GradScaler 默认先乘 $$2^{16} = 65536$$，它变成 $$6.6 \times 10^{-4}$$，fp16 存得下（[《算法工程师的工具箱》的《PyTorch 使用层（下）》第二章「混合精度」](/pytorch-in-use-mixed-precision-memory-ledger-and-multi-gpu.html#二混合精度)；bf16 为什么不需要见[《现代 LLM 结构》的《浮点格式、数值稳定性与混合精度》第六章「混合精度训练」](/floating-point-formats-and-mixed-precision.html#六混合精度训练)）。`enabled=False` 时它的每个方法都是空操作，所以后面的代码不用写两套。
 - [优化器](#wrap-opt)：[《手搓 GPT（上）》第十章](/nanogpt-model-py-line-by-line.html#十configure_optimizers-与-estimate_mfu)的 `configure_optimizers`（二维参数才 decay）；续训时把优化器状态（Adam 的两个动量）也读回来——不读回来，恢复后前几百步会因为动量从零重新估计而抖动。读完把 `checkpoint` 置 `None` 释放那份内存。
@@ -605,7 +605,7 @@ iter 1500: loss 1.5963, time 364.55ms, mfu 0.20%
 real 7m34s
 ```
 
-读这段日志：
+**说明**：
 
 - **step 0 的 4.17 ≈ $$\ln 65 = 4.17$$**——[《一个 token 的旅程》的「形状从头到尾」一节](/transformer-token-journey-training-and-inference.html#1-形状从头到尾)说的"随机初始化在词表上均匀乱猜"，这里词表是 65 个字符。
 - **2000 步后 val loss 1.66**：每个字符平均 $$e^{1.66} \approx 5.3$$ 个候选里犹豫（困惑度 PPL = $$e^{\text{loss}}$$，[《工具箱（03）》](/pytorch-in-use-five-objects-and-a-training-loop.html)讲过）；从 65 到 5.3，它学到了英语拼写和莎士比亚的格式。
@@ -627,7 +627,7 @@ What I can a won the doof did so live!
 
 ## 十一、改结构：2 层、4 层、8 层
 
-第一次改结构。其他全部不动，只改 `--n_layer`：
+其他全部不动，只改 `--n_layer`：
 
 | `n_layer` | 参数量 | step 1000 val loss | 最终 val loss（step 1750） | 每步耗时 |
 |---:|---:|---:|---:|---:|
@@ -639,13 +639,13 @@ Table: 只改层数：参数量、loss 与每步耗时（耗时按 mps 上单独
 
 ![只改层数在 shakespeare_char 上 2000 步的 loss 曲线：2 层 0.40M 参数 val loss 到 1.82，4 层 0.80M 到 1.66，8 层 1.58M 到 1.59；实线 val、虚线 train，三条虚线在 1000 步后都跑到实线下面](/img/in-post/transformer-04-shakespeare-loss-by-depth.svg)
 
-读这张表：
+**说明**：
 
 - **参数量**：每加一层多 0.20M（一层 = attention 4 个 $$128 \times 128$$ + FFN 两个 $$128 \times 512$$ ≈ 0.197M），embedding 那 $$65 \times 128 + 64 \times 128$$ 不随层数变——[《Transformer 长什么样》第十章的参数表](/transformer-architecture-from-a-sentence-to-the-next-token.html#2-gpt-2-small-的-124-亿参数)在另一个模型上又对了一次。
 - **loss**：2 → 4 层降了 0.16，4 → 8 层只降了 0.07。翻倍的参数换来的收益在递减；而且 8 层的 train / val 差距（1.41 / 1.59）比 2 层（1.71 / 1.82）大——模型越大越容易把 1 MB 的数据背下来。
 - **每步耗时**：层是串行的（第 $$l$$ 层的输入是第 $$l-1$$ 层的输出），8 层的一步大约是 4 层的两倍。同样 7 分钟，2 层能跑 4000 步、8 层只能跑 1000 步——"更深"不是免费的。
 
-这个小实验的三个通用结论，后面每一篇都会用到：
+这个小实验有三个通用结论：
 
 1. **参数量随层数线性增长**（每层 0.20M，embedding 不变），但 loss 不是——[《现代 LLM 结构（01）》](/gpt2-to-llama-five-changes-and-parameter-count.html)用参数量公式解释每层多少、[《现代 LLM 结构（02）》](/transformer-flops-bytes-and-roofline.html)算每层多少 FLOPs；
 2. **每步耗时随层数线性增长**——层是串行的，深了就慢，这是[《现代 LLM 结构（06）：MoE 的路由、激活参数量与通信形态》](/moe-compute-and-communication.html)想绕开的约束（加参数不加每 token 的计算）；

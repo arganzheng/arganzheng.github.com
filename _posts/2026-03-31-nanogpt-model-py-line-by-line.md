@@ -30,17 +30,17 @@ updated: 2026-11-18
 `model.py` 的六个类是一层套一层的持有关系：`GPT` 持有两张 embedding 表、一串 `Block` 和输出层，每个 `Block` 持有两个 `LayerNorm`、一个 `CausalSelfAttention`、一个 `MLP`，`GPTConfig` 把超参数传给每个构造函数。下图按「谁持有谁」把它们连起来，并标出每个类、`GPT` 的每个方法在哪一章展开：
 
 ```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 260}}}%%
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：nanoGPT model.py 六个类的组合关系与 GPT 的方法
 flowchart TB
-    CFG["<b>GPTConfig（第五章）</b><br/>block_size · vocab_size · n_layer · n_head · n_embd · dropout · bias"]
+    CFG["<b>GPTConfig（第五章）</b><br/>• block_size<br/>• vocab_size<br/>• n_layer<br/>• n_head<br/>• n_embd<br/>• dropout<br/>• bias"]
     CFG -. "传给每个构造函数" .-> G["<b>GPT（第六章）</b><br/>• forward：训练 / 推理两个分支（第七章）<br/>• generate：自回归采样（第八章）<br/>• from_pretrained：装入 GPT-2 权重（第九章）<br/>• configure_optimizers、estimate_mfu（第十章）"]
-    G --> EMB["<b>transformer.wte / wpe</b><br/>两张 Embedding 表：vocab × d、block_size × d（第六章）"]
-    G --> H["<b>transformer.h</b><br/>ModuleList：n_layer × Block（第六章）"]
-    G --> TAIL["<b>transformer.ln_f → lm_head</b><br/>Linear(d, vocab)，weight 与 wte 共享（第六章）"]
-    H --> B["<b>Block（第四章）</b><br/>pre-norm + 两次残差相加"]
-    B --> A1["<b>ln_1 → attn: CausalSelfAttention</b><br/>c_attn (d → 3d) · c_proj (d → d)（第二、三章）"]
-    B --> A2["<b>ln_2 → mlp: MLP</b><br/>c_fc (d → 4d) · GELU · c_proj (4d → d)（第二、四章）"]
+    G --> EMB["<b>transformer.wte / wpe（第六章）</b><br/>• 两张 Embedding 表<br/>• vocab × d、block_size × d"]
+    G --> H["<b>transformer.h（第六章）</b><br/>ModuleList：n_layer × Block"]
+    G --> TAIL["<b>transformer.ln_f → lm_head（第六章）</b><br/>• Linear(d, vocab)<br/>• weight 与 wte 共享"]
+    H --> B["<b>Block（第四章）</b><br/>• pre-norm<br/>• 两次残差相加"]
+    B --> A1["<b>ln_1 → attn: CausalSelfAttention（第二、三章）</b><br/>• c_attn (d → 3d)<br/>• c_proj (d → d)"]
+    B --> A2["<b>ln_2 → mlp: MLP（第二、四章）</b><br/>• c_fc (d → 4d)<br/>• GELU<br/>• c_proj (4d → d)"]
 ```
 
 - **GPTConfig**：七个超参数的 `dataclass`，构造模型前由调用方填好；`GPT` 把它存在 `self.config`，并原样传给每个 `Block`、`CausalSelfAttention`、`MLP` 的构造函数（[第五章](#五gptconfig为什么-vocab_size-是-50304)）。
@@ -679,7 +679,7 @@ Table: GPT-2 small 每个 token 一次前向加反向的 FLOPs
 
 ## 十一、名字对照：nanoGPT、HuggingFace GPT-2、Llama
 
-读别的模型代码时，先把名字对上。三处同一结构：
+读别的模型代码时，先把名字对上：
 
 | 结构 | nanoGPT | HF `modeling_gpt2.py` | HF `modeling_llama.py` |
 |---|---|---|---|

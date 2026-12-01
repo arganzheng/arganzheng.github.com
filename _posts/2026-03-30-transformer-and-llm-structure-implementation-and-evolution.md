@@ -17,26 +17,27 @@ comments_path: /transformer-and-llm-for-infra-engineers.html
 Transformer 的结构图里每个部件为什么在那里？训练与推理的一次前向分别做什么？一个最小 GPT 如何从公式落到代码，再从随机权重训练成会续写的模型？四篇文章围绕同一个 GPT-2 结构的小模型回答这些问题。下图是这个模型从文本到续写经过的环节：
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：一个 GPT-2 结构的小模型从文本到续写经过的环节
 flowchart TB
     TXT["<b>文本</b><br/>分词成一串 token 编号"]
     subgraph M["模型：同一套结构和参数，训练与推理共用"]
         direction TB
-        EMB["<b>embedding</b><br/>token 表 + 位置表：编号 → 向量"]
-        BLK["<b>N 个 block</b><br/>attention 子层 + FFN 子层<br/>各带残差连接与 LayerNorm"]
+        EMB["<b>embedding</b><br/>• token 表 + 位置表<br/>• 编号 → 向量"]
+        BLK["<b>N 个 block</b><br/>• attention 子层 + FFN 子层<br/>• 各带残差连接与 LayerNorm"]
         HEAD["<b>lm_head</b><br/>向量 → 词表上每个词的分数"]
         EMB --> BLK --> HEAD
     end
     subgraph TR["训练：每一步更新模型的参数，循环很多步"]
         direction TB
-        LOSS["<b>loss</b><br/>每个位置预测下一个 token<br/>交叉熵取平均"]
-        BACK["<b>反向与更新</b><br/>每个参数得到梯度<br/>AdamW 走一步"]
+        LOSS["<b>loss</b><br/>• 每个位置预测下一个 token<br/>• 交叉熵取平均"]
+        BACK["<b>反向与更新</b><br/>• 每个参数得到梯度<br/>• AdamW 走一步"]
         LOSS --> BACK
     end
     subgraph INF["推理：参数不再变"]
         direction TB
-        PRE["<b>prefill</b><br/>整段 prompt 过一次前向<br/>留下 KV cache"]
-        DEC["<b>decode</b><br/>每次只算 1 个新 token<br/>采样后接到末尾"]
+        PRE["<b>prefill</b><br/>• 整段 prompt 过一次前向<br/>• 留下 KV cache"]
+        DEC["<b>decode</b><br/>• 每次只算 1 个新 token<br/>• 采样后接到末尾"]
         PRE --> DEC
     end
     TXT --> M
