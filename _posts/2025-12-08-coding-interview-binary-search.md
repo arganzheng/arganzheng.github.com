@@ -355,11 +355,13 @@ static int kthSmallestMatrix(int[][] matrix, int k) {
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
-%% 图：LC 4 二分切分点的过程
+%% 图：LC 4 在短数组上二分切分点的两轮过程
 flowchart TB
-    A["<b>初始状态</b><br/>• a = [1,3], b = [2]，m+n=3，half=2<br/>• lo=0 hi=2"] --> B["<b>i=1, j=1</b><br/>aLeft=1 aRight=3 bLeft=2 bRight=+∞"]
-    B --> C{"aLeft ≤ bRight ✓ 且 bLeft ≤ aRight ✓ → 合法"}
-    C --> D["总数奇 → 中位数 = max(aLeft, bLeft) = 2"]
+    A["<b>初始状态</b><br/>• a = [1,3], b = [2]，a 更长 → 交换成 a = [2], b = [1,3]<br/>• m=1, n=2，half=2<br/>• lo=0 hi=1"] --> B["<b>i=0, j=2</b><br/>aLeft=−∞ aRight=2 bLeft=3 bRight=+∞"]
+    B --> C{"bLeft=3 > aRight=2 → a 左边取少了"}
+    C -- "lo = i+1 = 1" --> E["<b>i=1, j=1</b><br/>aLeft=2 aRight=+∞ bLeft=1 bRight=3"]
+    E --> F{"aLeft ≤ bRight ✓ 且 bLeft ≤ aRight ✓ → 合法"}
+    F --> D["总数奇 → 中位数 = max(aLeft, bLeft) = 2"]
 ```
 
 <div class="code-tabs" markdown="1">
