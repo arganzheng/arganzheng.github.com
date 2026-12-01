@@ -408,7 +408,7 @@ def hash_block_tokens(
     )
 ```
 
-这个签名里有三个细节：
+**说明**：
 
 1. **哈希函数是注入进来的，不是 Python 内建的 `hash()`**，返回值也是 bytes 而非 int。`CacheConfig.prefix_caching_hash_algo` 默认 `sha256`（pickle 序列化后取 SHA-256），可选 `sha256_cbor`、`xxhash`、`xxhash_cbor`；CBOR 两种是可跨进程、跨语言复现的序列化，xxhash 更快但不是密码学哈希，在多租户场景下碰撞的风险要自己权衡。块哈希要在多个 worker、甚至跨节点（PD 分离、LMCache）之间对得上，必须可控且可复现。
 2. **链条起点 `NONE_HASH` 默认是随机的。** `init_none_hash()` 在未设置 `PYTHONHASHSEED` 时取 `os.urandom(32)`，即每个进程一个随机起点；只有显式设置 `PYTHONHASHSEED` 才会变成确定值。这是一个刻意的安全默认：随机起点让块哈希无法被外部预测，避免跨租户的缓存探测；而想让多进程/多节点共享同一份 prefix cache，就必须放弃这个默认。**可复现性和不可预测性在这里是一对取舍**，vLLM 默认选了后者。

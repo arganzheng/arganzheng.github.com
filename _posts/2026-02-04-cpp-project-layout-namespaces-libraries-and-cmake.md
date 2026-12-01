@@ -791,7 +791,7 @@ flowchart TB
     class WINC,WLIB,WCM,WC wheel
 ```
 
-黄色的四个框是最终进 wheel 的内容，图里有三件事：
+**说明**（黄色的四个框是最终进 wheel 的内容）：
 
 1. **两步有先后。** CMake 先把库装进 `torch/lib/`，setuptools 才能拿 `-ltorch_python` 去链接 `_C`（虚线）。
 2. **CMake 的 `install` 命令决定三个目录里有什么。** 以 `c10` 为例：`install(TARGETS c10 EXPORT Caffe2Targets DESTINATION lib)` 把库装进 `lib/`，同时把 `c10` 这个 target 登记进导出集合 `Caffe2Targets`；`install(DIRECTORY ... FILES_MATCHING PATTERN "*.h")` 把头文件拷进 `include/c10/`。

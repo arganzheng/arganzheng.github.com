@@ -85,7 +85,7 @@ class InferenceConfig(BaseModel):
     top_p: float = 1.0
 ```
 
-上面这一个类定义同时做了三件事：
+**说明**（这一个类定义同时提供）：
 
 1. **静态类型检查**：mypy/pyright 能检查代码中对 `InferenceConfig` 字段的使用；
 2. **运行时校验**：通过普通构造或 `model_validate()` 进入模型的数据，会按约束解析、转换并校验（`ge=1`、`le=32768`）；

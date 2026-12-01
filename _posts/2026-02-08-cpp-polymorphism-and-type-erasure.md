@@ -1891,7 +1891,7 @@ static PyObject* set_grad_enabled(PyObject* _unused, PyObject* args, PyObject* k
 #define END_HANDLE_TH_ERRORS END_HANDLE_TH_ERRORS_RET(nullptr)
 ```
 
-机制只有三步：
+**机制**：
 
 1. `HANDLE_TH_ERRORS` 开一个 `try`，包住整个函数体。
 2. `END_HANDLE_TH_ERRORS` 的 `catch (const std::exception&)` 接住逃出函数体的 C++ 异常，交给 `torch::translate_exception_to_python`（`torch/csrc/Exceptions.cpp`）。它把异常重新抛出，再用 `CATCH_CORE_ERRORS` 那一串 `catch` 按类型匹配——顺序重要：子类在前，`c10::Error` 兜底在后，否则 `IndexError` 会被 `Error` 的 catch 先接住。

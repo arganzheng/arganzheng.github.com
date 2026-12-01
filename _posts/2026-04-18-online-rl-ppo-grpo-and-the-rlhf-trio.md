@@ -320,7 +320,7 @@ $$
 \mathcal{L}_{GRPO} = \frac{1}{G} \sum_{i=1}^{G} \frac{1}{|y_i|} \sum_{t=1}^{|y_i|} \Big[ \min\big(\rho_{i,t} \hat A_i,\ \text{clip}(\rho_{i,t}, 1 - \epsilon, 1 + \epsilon) \hat A_i\big) - \beta\, k_3\big(\pi_\theta, \pi_{ref}\big)_{i,t} \Big]
 $$
 
-它做了三件事：
+**相对 PPO 的改动**：
 
 1. **去掉价值模型**（baseline 来自采样而非学习）；
 2. **按 prompt 归一化**（[《偏好数据与奖励模型》](/preference-data-and-reward-models.html)说过奖励只在同一 prompt 下可比，组内归一化正好只比同 prompt 的）；

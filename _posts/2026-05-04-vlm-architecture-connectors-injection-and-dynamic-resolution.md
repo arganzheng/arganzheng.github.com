@@ -60,7 +60,7 @@ flowchart TB
 > [!NOTE]
 > cross-attention 在本篇出现在两个地方，容易混。一处在 connector 里面：resampler / Q-Former 用一组 query 对全部 patch 做 cross-attention，把几百个 patch 压成几十个 token。另一处是注入方式 B：LLM 每隔几层插一层 cross-attention，去读图像特征。所以 cross-attention 不是 connector 的替代品，走 cross-attention 注入的模型也有 connector——表 1 里 Flamingo 用的是 Perceiver resampler，Llama 3.2 Vision 用的是投影。
 
-表 1 里有三个趋势：
+**表 1 里的趋势**：
 
 1. 注入方式几乎全部收敛到 decoder 序列；
 2. connector 从「固定 query 的 resampler」（Flamingo、BLIP-2、Qwen-VL）转向「MLP + 空间压缩」（2×2 merge / pixel shuffle / pooling）；
