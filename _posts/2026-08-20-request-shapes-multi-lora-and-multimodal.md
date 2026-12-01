@@ -451,6 +451,15 @@ Table: 两层 LRU 下一段请求流的换入换出
 
 读磁盘：步 1、2、4、6；只 H2D：步 5；零拷贝：步 3。GPU 层的淘汰只是把槽位标成空（旧权重到下一个 adapter 换入这个槽时才清零），adapter 仍留在 CPU 层（步 4 的 a 在步 5 免去了磁盘读）；CPU 层的淘汰才真正丢弃权重。第 6 节会说明这些加载都发生在 `execute_model` 里、整个 batch 同步等待。
 
+![一次换入前后的槽位与两层 LRU](/img/in-post/request-shapes-lora-slots.svg)
+
+**说明**：
+
+- 三列是上表步 5 的三个时刻（`max_loras=2`、`max_cpu_loras=3`）；
+- CPU 层全程是 a、b、c 三个 `LoRAModel`，只有 LRU 序变了，所以不用读磁盘；
+- `remove_oldest()` 改的是两本账：`_active_adapters` 去掉 b，`lora_index_to_id[1]` 变成 `None`；
+- `set_lora(1, …)` 对每个 LoRA 层先 `reset_lora(1)` 清零，再把 a 的 A、B 拷进第 0 维下标为 1 的那一块，张量本身不重新分配。
+
 每一步的映射由 `LoRAModelRunnerMixin.set_active_loras()`（`vllm/v1/worker/lora_model_runner_mixin.py`）驱动：`InputBatch.make_lora_inputs()` 从 `request_lora_mapping[req_index]` 展开出 `token_lora_mapping`（每个调度 token 一个）和 `prompt_lora_mapping`（每个采样位置一个，给 `LogitsProcessorWithLoRA` 用），打包成 `LoRAMapping` → `set_active_adapters()` → `LoRAModelManager._set_adapter_mapping()` → `punica_wrapper.update_metadata()` → `LoRAKernelMeta.prepare_tensors()`。注意这条链上有一次**编号换算**：`InputBatch` 与 `LoRAMapping` 里放的是 adapter 的 `lora_int_id`（0 表示无 LoRA），到 `punica_wrapper/utils.py` 的 `convert_mapping()` 才按 `lora_index_to_id` 反查成**槽位下标**（−1 表示无 LoRA）——kernel 只认槽位（就是第 2 节那张三种编号对照表的第一行到第二行）。
 
 ### 4. 显存账：`max_loras` × `max_lora_rank` 买了什么
