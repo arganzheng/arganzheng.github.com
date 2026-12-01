@@ -1142,6 +1142,14 @@ Table: 两个 Exclude 守卫嵌套时 excluded 集合与分发结果的变化
 
 每进一层守卫，最高优先级的 key 就往下掉一级，这就是 redispatch 能一层层落到后端 kernel 的原因。第 2 步算出的 `BackendSelect` 对 `add_` 是 fallthrough（`aten/src/ATen/core/BackendSelectFallbackKernel.cpp`），会被 `computeDispatchKeySet` 的 `key_mask` 去掉，实际调到的是 `CPU` kernel。第 2 步的增量只有一个 key，所以第 3 步析构不会把外层守卫加进去的 Autograd 一族一起减掉——"只记增量"保证的就是嵌套时各还各的。
 
+![两个 Exclude 守卫嵌套时 TLS 与栈上的取值](/img/in-post/cpp-concurrency-local-dispatch-keyset-guards.svg)
+
+**说明**：
+
+- `PODLocalDispatchKeySet` 只存 `included_`、`excluded_` 两个 `uint64_t`；图中把 `excluded_` 的相关位按 Autocast、Autograd、ADInplaceOrView 三族各画成一格，虚线格是 `excluded()` 异或默认集合之后算出来的。
+- 守卫对象在栈上，`tls_` 指向构造它的那个线程的 TLS，`exclude_` 只存自己新加的位：内层守卫请求排除 Autograd 和 ADInplaceOrView 两族，Autograd 已经在集合里，记下的是 `0 0 1`。
+- 另一个线程有自己的一份变量，不受这两个守卫影响。
+
 守卫只改动和恢复**自己那个集合**（included 或 excluded），不碰另一个。`.cpp` 里一大段注释讨论了"整份快照 vs 只快照自己那一半"的取舍：如果守卫快照整份状态，而中间有人用非 RAII API 改了另一半，守卫析构时会把那个修改也一并抹掉。PyTorch 选择了只恢复自己的部分。`ForceDispatchKeyGuard` 是相反的选择——它快照整份 `LocalDispatchKeySet`，析构时整体恢复，`InferenceMode` 和 `ThreadLocalStateGuard` 用的是这条路径（通过 `_force_tls_local_dispatch_key_set`）。
 
 ### 5. 非 RAII API：为什么也需要
