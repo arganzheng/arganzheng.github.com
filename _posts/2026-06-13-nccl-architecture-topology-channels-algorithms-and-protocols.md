@@ -1026,6 +1026,16 @@ NET transport 的 `sendProxyProgress`（`src/transport/net.cc`）对每个 chann
 
 接收侧 `recvProxyProgress` 对称：先 `irecv` 把 slot 交给网卡，完成后（GDR 时可能还要 `iflush` 确保数据对 GPU 可见）推 `recvMem->tail` 让 GPU 去读。所有 GPU–proxy 之间的同步都靠 `head`/`tail` 这两个 64 位计数器，位于 GPU 能读写的内存里（`gdcSync` 开着时用 GDRCopy 让 CPU 直接写显存里的计数器，省一次 PCIe 往返——[《RDMA 与 GPUDirect》的「GDRCopy 与 GPUDirect 家族」一节](/rdma-and-gpudirect.html#九gdrcopy-与-gpudirect-家族)讲的 GDRCopy 用途）。
 
+![发送侧一个 sub 的 posted、transmitted、done 与 8 个 slot 的快照](/img/in-post/nccl-architecture-proxy-cursors.svg)
+
+**说明**：
+
+- 画的是 ring / tree 用的专用 buffer、Simple 协议、`sliceSteps` = 1 的情形。三个游标都是 op 内的步数，加上 `base`（这个 op 的起始步）再对 8 取模才是 slot。
+- 蓝色是 `done` 到 `transmitted`，等网卡完成，`requests` 里有请求句柄；橙色是 `transmitted` 到 `tail − base`，GPU 已写完、等 `isend`；绿色到 `posted` 为止，归 GPU 写。
+- slot 7 的 `size` 已经填了而 `tail` 还没推到，所以 proxy 发送前要同时看 `size != -1` 和 `tail > base + transmitted` 两个条件。
+- `posted − done` = 8，窗口已满；`done` 再前进一步，slot 2 才能重新交给 GPU。专用 buffer 下 proxy 写给 GPU 的 `head` 是 `base + done`。
+- 三个游标只有 proxy 读写，GPU 看到的只有 `head`、`tail` 与 `connFifo`。
+
 一个 slot 从发送端 GPU 写入到接收端 GPU 读走，五个参与者之间谁等谁：
 
 ```mermaid
