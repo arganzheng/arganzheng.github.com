@@ -21,25 +21,26 @@ date: 2026-04-07 10:00:00
 
 ## 一、总览：三笔账与一个结论
 
-### 0. 先说清楚"多模态"是怎么接进来的
+### 0. "多模态"是怎么接进来的
 
-算账之前，先把机制说明白——否则下面每一笔账都不知道在算谁。一个只会读文字的 LLM 之所以能"看图"，靠的是**把图片伪装成一段 token**，插进文字 token 中间，decoder 完全不知道它们来自图片：
+一个只会读文字的 LLM 之所以能"看图"，靠的是**把图片伪装成一段 token**，插进文字 token 中间，decoder 完全不知道它们来自图片：
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：一张图在多模态 LLM 里的全程：像素 → patch → vision encoder → connector → image token → decoder 的 prefill 与 KV，各步标出所在章节
 flowchart TB
-    IMG["<b>一张图</b><br/>1024 × 1024 像素"] --> P["<b>patchify（第二章）</b><br/>切成 14 × 14 的小方块<br/>→ 约 5000 个 patch，每个先拉直成向量"]
-    P --> ENC["<b>vision encoder（第二章）</b><br/>ViT，一个独立的 Transformer<br/>每个 patch 变成一个 $$d_{vit}$$ 维向量，patch 之间做 attention"]
-    ENC --> CON["<b>connector：2×2 合并 + MLP（第三章）</b><br/>÷4 变成约 1300 个向量，并投影到 decoder 的 $$d_{model}$$ 维"]
+    IMG["<b>一张图</b><br/>1024 × 1024 像素"] --> P["<b>patchify（第二章）</b><br/>• 切成 14 × 14 的小方块<br/>• 约 5000 个 patch，每个先拉直成向量"]
+    P --> ENC["<b>vision encoder（第二章）</b><br/>• ViT，一个独立的 Transformer<br/>• 每个 patch 变成一个 $$d_{vit}$$ 维向量<br/>• patch 之间做 attention"]
+    ENC --> CON["<b>connector：2×2 合并 + MLP（第三章）</b><br/>• ÷4 变成约 1300 个向量<br/>• 投影到 decoder 的 $$d_{model}$$ 维"]
     TXT["<b>文字 prompt</b><br/>请描述这张图"] --> TOK["<b>tokenizer + embedding 表</b><br/>→ 文字 token 的 embedding"]
-    CON --> SEQ["<b>拼成一个序列（第四章）</b><br/>[文字 token] [约 1300 个 image token] [文字 token]<br/>每个位置都是一个 $$d_{model}$$ 维向量，decoder 分不出谁来自图"]
+    CON --> SEQ["<b>拼成一个序列（第四章）</b><br/>[文字 token] [约 1300 个 image token] [文字 token]<br/>• 每个位置都是一个 $$d_{model}$$ 维向量<br/>• decoder 分不出谁来自图"]
     TOK --> SEQ
-    SEQ --> DEC["<b>decoder（第四章）</b><br/>照常 prefill、逐 token 生成文字"]
-    DEC --> KVC["<b>image token 的 KV（第四章）</b><br/>每层给每个 image token 留一份 K、V<br/>decode 每一步都读，活到请求结束"]
+    SEQ --> DEC["<b>decoder（第四章）</b><br/>• 照常 prefill<br/>• 逐 token 生成文字"]
+    DEC --> KVC["<b>image token 的 KV（第四章）</b><br/>• 每层给每个 image token 留一份 K、V<br/>• decode 每一步都读<br/>• 活到请求结束"]
     ENC -. "另一条路线（第五章）：不进序列，<br/>作 cross-attention 的 K、V" .-> DEC
 ```
 
-图里每个节点的要点：
+**说明**：
 
 - **patchify**：文字有 tokenizer 把字切成 token，图片没有——像素太多（100 万个），也没有「词」。ViT 的办法是把图切成 14×14 像素的小方块（**patch**，相当于图片的「字」），每个方块拉直成一个向量；patch 数只由分辨率决定。见[第二章](#二从像素到-patchvision-encoder-的账)。
 - **vision encoder**（视觉编码器）：一个独立的 Transformer，让方块之间互相看（attention），输出每个方块的语义向量。它通常先用图文对比学习（CLIP，《[算法工程师的数学（02）：内积、范数与余弦相似度](/inner-product-norms-and-cosine-similarity.html)》提过）单独训好，所以输出的向量已经「懂图」。它的算量一次性、与文本无关。见[第二章](#二从像素到-patchvision-encoder-的账)。
@@ -63,7 +64,7 @@ VLM 的结构选择（connector 有几种、注入方式怎么选、动态分辨
 
 Table: 一张图进入多模态 LLM 的三段账
 
-结论提前给出：**就驻留显存与并发容量而言，图片贵的不是 encoder，而是它变成的那几百上千个 token 在 decoder 里占的 KV**。以 Llama-3-70B 规格的 decoder（每 token KV 320 KiB）为例，1369 个 image token 的 encoder 输出是 21 MiB，它们的 KV 是 428 MiB，是前者的 20 倍；而且 encoder 输出用完即弃，KV 要陪伴整个请求。首 token 延迟是另一个指标：encoder 的十几毫秒与 image token 的 prefill 算量都要计入，[第四章的「prefill 的另一面」一节](#3-prefill-的另一面)分开算。
+**就驻留显存与并发容量而言，图片贵的不是 encoder，而是它变成的那几百上千个 token 在 decoder 里占的 KV**。以 Llama-3-70B 规格的 decoder（每 token KV 320 KiB）为例，1369 个 image token 的 encoder 输出是 21 MiB，它们的 KV 是 428 MiB，是前者的 20 倍；而且 encoder 输出用完即弃，KV 要陪伴整个请求。首 token 延迟是另一个指标：encoder 的十几毫秒与 image token 的 prefill 算量都要计入，[第四章的「prefill 的另一面」一节](#3-prefill-的另一面)分开算。
 
 这条链路上先后出现六个对象，容易混的是「什么时候算出来、存在哪、活多久」。下表以一张 1024² 的图、Qwen2-VL 式的 encoder（5476 个 patch、1369 个 image token）、Llama-3-70B 规格的 decoder 为例：
 
@@ -151,7 +152,7 @@ $$\text{FLOPs}_{vit} = 2 N_{vit} \cdot n_p + 4 L_{vit}\, n_p^2\, d_{vit}$$
 
 Table: 四个 vision encoder 的参数量与 FLOPs
 
-三个观察：
+**说明**：
 
 1. **encoder 参数量在 0.3–0.8 B**，是 decoder 的 4–10%。它的权重字节（BF16 0.6–1.6 GB）在显存账里不是主角。
 2. **attention 的二次项在高分辨率下会追上权重项**。576 个 patch 时 attention 只占 9%；5476 个 patch 时占 42%；Llama 3.2 的 4 tile 拼成 6404 个 patch 时占 45%。这就是 Qwen2.5-VL 改用 window attention 的原因：32 层里 28 层只在 8×8 patch 的窗口（112 px）内做 attention，attention FLOPs 从 4.9 T 降到 0.66 T，总量降 36%。
@@ -191,11 +192,11 @@ Table: 三类 connector 的做法、token 数与参数量
 
 ### 2. 2×2 merge 的精确布局
 
-第二类是当前的主流，值得把布局画清楚。下图以一个 112×112 像素的区域（8×8 个 patch，正好是 Qwen2.5-VL 的一个 attention window）为例：
+第二类是当前的主流。下图以一个 112×112 像素的区域（8×8 个 patch，正好是 Qwen2.5-VL 的一个 attention window）为例：
 
 ![patchify → 2×2 merge → decoder 序列](/img/in-post/multimodal-vision-encoder-cost-patch-merge.svg)
 
-三点：
+**说明**：
 
 - merge 不是池化，是**拼接**：4 个 $$d_{vit}$$ 维向量拼成一个 $$4 d_{vit}$$ 维向量，信息没有丢，只是让 MLP 决定怎么压。MLP 的输入维度因此是 5120 而不是 1280。
 - 每个 image token 对应 28×28 像素。Qwen2-VL 的 token 数**近似**是 $$n_{img} \approx \lceil H / 28 \rceil \cdot \lceil W / 28 \rceil$$：336² → 144，1024² → 37 × 37 = 1369，1920 × 1080 → 69 × 39 = 2691。精确值要看 processor 的 `smart_resize`：它先把边长 **round**（不是 ceil）到 28 的倍数，再按 `min_pixels` / `max_pixels` 缩放到预算内——1009² 会被 round 成 1008² → 36² = 1296，而 ceil 会给 37² = 1369；模型卡里的 `max_pixels` 与本地 processor 的默认值也可能不同。所以预算要以 processor 输出的 `image_grid_thw` 为准，不要拿原始像素套公式。
@@ -290,6 +291,7 @@ Llama-3.2-11B-Vision 的 `config.json` 给出的结构：
 两种注入的数据流放在一起看（都按 Llama-3-8B 规格的 32 层自注意力、6400 个图片向量）：
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：两种注入方式的数据流对比：序列注入把 image token 放进 decoder 的输入序列，cross-attention 注入把图片特征放在 8 个 cross-attention 层的 K、V 里
 flowchart LR
     subgraph A["decoder 序列注入（LLaVA、Qwen2-VL、InternVL2）"]
@@ -302,9 +304,9 @@ flowchart LR
     subgraph B["cross-attention 注入（Llama 3.2 Vision）"]
         direction TB
         B1["<b>输入序列</b><br/>只有文字 token"]
-        B0["<b>图片特征</b><br/>6404 个向量，不进序列"]
+        B0["<b>图片特征</b><br/>• 6404 个向量<br/>• 不进序列"]
         B2["<b>32 层自注意力</b><br/>Q、K、V 都来自文字"]
-        B3["<b>8 层 cross-attention</b><br/>Q 来自文字，K、V 来自图片特征"]
+        B3["<b>8 层 cross-attention</b><br/>• Q 来自文字<br/>• K、V 来自图片特征"]
         B4["<b>两份 KV</b><br/>• 文字 KV：32 层 × 文字长度<br/>• 图片 K、V：8 层 × 6400，200 MiB，大小固定"]
         B1 --> B2 --> B4
         B1 --> B3
@@ -349,7 +351,7 @@ Qwen2-VL 的 M-RoPE（Multimodal RoPE）把 $$d_{head} = 128$$ 的 64 对旋转�
 
 Table: M-RoPE 下各类 token 的 (t, h, w) 位置
 
-手算一个小例子：两个文字 token，接一张 2 行 × 3 列共 6 个 token 的图，再接一个文字 token（省略图片前后的两个特殊标记）。图片起始位置 $$s = 2$$：
+**例子**：两个文字 token，接一张 2 行 × 3 列共 6 个 token 的图，再接一个文字 token（省略图片前后的两个特殊标记）。图片起始位置 $$s = 2$$：
 
 | 序列下标 | token | 一维 RoPE 的位置 | M-RoPE 的 $$(t, h, w)$$ |
 |---:|---|---:|---|
@@ -365,12 +367,12 @@ Table: M-RoPE 下各类 token 的 (t, h, w) 位置
 
 Table: 两个文字 token 夹一张 2 × 3 token 的图：一维位置与 M-RoPE 位置对照
 
-表里能读出两件事：
+**说明**：
 
 1. 图 (0, 0) 与它正下方的图 (1, 0)，一维位置差 3（一行的宽度），M-RoPE 下只在 $$h$$ 上差 1、$$w$$ 相同；图 (0, 2) 与图 (1, 0) 在图上分属两行的两端，一维位置只差 1，M-RoPE 下 $$h$$ 差 1、$$w$$ 差 2。
 2. 图片之后的文字从 $$s + \max(2, 3) = 5$$ 继续，而一维编号已经到了 8。
 
-第二件事是 M-RoPE 对长上下文的一个副作用：一张 37 × 37 = 1369 个 token 的图，只让位置编号前进 37 而不是 1369。图片在位置空间里占的"长度"是它的边长，不是它的面积。这对[《位置编码与外推》的「为什么外推失败」一节](/positional-encoding-and-long-context.html#3-为什么外推失败)讨论的 RoPE 外推范围是个好消息，但**不改变 KV cache 的账**——KV 仍然是 1369 份。位置编码决定 attention 怎么"看"，不决定要"存"多少。
+第 2 条是 M-RoPE 对长上下文的一个副作用：一张 37 × 37 = 1369 个 token 的图，只让位置编号前进 37 而不是 1369。图片在位置空间里占的"长度"是它的边长，不是它的面积。这对[《位置编码与外推》的「为什么外推失败」一节](/positional-encoding-and-long-context.html#3-为什么外推失败)讨论的 RoPE 外推范围是个好消息，但**不改变 KV cache 的账**——KV 仍然是 1369 份。位置编码决定 attention 怎么"看"，不决定要"存"多少。
 
 对 kernel 的含义：M-RoPE 的实现是三组不同的 $$\cos / \sin$$ 表按维度段拼接后做一次普通 RoPE 旋转，计算量与一维 RoPE 相同；但 position id 从一个 `[seq]` 向量变成 `[3, seq]`，推理引擎的 position 管理要随之改动。
 

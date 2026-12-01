@@ -13,7 +13,11 @@ updated: 2026-11-18
 
 前面几篇改的都是**结构**：换归一化、换位置编码、换 FFN、换 attention 的 K/V、把 FFN 换成专家。这一篇改的是另一样东西——**训练目标**。从 GPT-2 起，模型学的一直是"看前文、预测下一个 token"，每个位置只有一个正确答案、一份监督信号。MTP（multi-token prediction，多 token 预测）让每个位置**额外**预测后面第 2、第 3 个 token：同一批数据，榨出两三倍的监督信号；训完之后那几个额外的预测头还能拿来做投机解码的草稿，白送一个 1.8 倍的生成加速。DeepSeek-V3 把它写进了正式的训练配方，是 2024 年以后"改目标"这一条路上最成功的例子。
 
-这一篇讲清三件事：MTP 为什么可能有用、DeepSeek-V3 的 MTP 模块长什么样（它不是简单地多加几个输出头）、以及在[《Transformer 原理与实现》训出的那个 nanoGPT](/nanogpt-train-py-and-training-a-model-that-writes.html) 上挂一个 MTP 模块训一遍会看到什么——包括一个诚实的结果：小模型上主任务没有变好，但 MTP 头对"下下个 token"的命中率到了 45%。
+这一篇讲三件事：
+
+1. MTP 为什么可能有用；
+2. DeepSeek-V3 的 MTP 模块长什么样（它不是简单地多加几个输出头）；
+3. 在[《Transformer 原理与实现》训出的那个 nanoGPT](/nanogpt-train-py-and-training-a-model-that-writes.html) 上挂一个 MTP 模块训一遍会看到什么——包括一个诚实的结果：小模型上主任务没有变好，但 MTP 头对"下下个 token"的命中率到了 45%。
 
 本篇要回答的核心问题是：
 
@@ -21,19 +25,19 @@ updated: 2026-11-18
 
 ## 一、总览：为什么盯上训练目标
 
-MTP 只在训练时给主干加一个模块、一项 loss；训练结束后这个模块有两条去向。下图把训练和推理两段连起来，括号里是展开它的章节：
+MTP 只在训练时给主干加一个模块、一项 loss；训练结束后这个模块有两条去向（图中括号里是展开它的章节）：
 
 ```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 320}}}%%
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：MTP 的全貌：训练时主干之上多一个模块、多一项 loss，推理时这个模块丢掉或留作草稿
 flowchart TB
     subgraph TRAIN["训练时"]
         direction TB
         DATA["<b>一条样本：$$T + 2$$ 个连续 token</b><br/>位置 i 有两个目标：$$t_{i+1}$$ 与 $$t_{i+2}$$（第二章）"]
-        TRUNK["<b>主干：L 个 block</b><br/>输出每个位置的表示 $$h_i$$，结构不因 MTP 改动"]
-        HEAD["<b>主头</b><br/>共享 lm_head 预测 $$t_{i+1}$$，得到主 loss"]
+        TRUNK["<b>主干：L 个 block</b><br/>• 输出每个位置的表示 $$h_i$$<br/>• 结构不因 MTP 改动"]
+        HEAD["<b>主头</b><br/>• 共享 lm_head 预测 $$t_{i+1}$$<br/>• 得到主 loss"]
         MTP["<b>MTP 模块（第二章）</b><br/>• 输入：$$h_i$$ 与真实 $$t_{i+1}$$ 的 embedding<br/>• 自有参数：两个 norm、一个投影、一个 block<br/>• 共享 lm_head 预测 $$t_{i+2}$$，得到 MTP loss"]
-        LOSS["<b>总 loss（第三章）</b><br/>主 loss + $$\lambda$$ × MTP loss，梯度经两个头回到主干"]
+        LOSS["<b>总 loss（第三章）</b><br/>• 主 loss + $$\lambda$$ × MTP loss<br/>• 梯度经两个头回到主干"]
         DATA --> TRUNK
         TRUNK --> HEAD
         TRUNK --> MTP
@@ -41,9 +45,9 @@ flowchart TB
         HEAD --> LOSS
         MTP --> LOSS
     end
-    LOSS --> W["<b>训练完的权重</b><br/>主干 + MTP 模块（DeepSeek-V3：671B + 11.5B）"]
-    W --> DROP["<b>去向一：丢掉（第四章）</b><br/>只部署主干，与普通 decoder-only 模型无异"]
-    W --> DRAFT["<b>去向二：留作草稿（第四章）</b><br/>每步多算一个 block，先猜出 $$t_{i+2}$$<br/>接受率为 p 时每步前进 $$1 + p$$ 个 token"]
+    LOSS --> W["<b>训练完的权重</b><br/>• 主干 + MTP 模块<br/>• DeepSeek-V3：671B + 11.5B"]
+    W --> DROP["<b>去向一：丢掉（第四章）</b><br/>• 只部署主干<br/>• 与普通 decoder-only 模型无异"]
+    W --> DRAFT["<b>去向二：留作草稿（第四章）</b><br/>• 每步多算一个 block，先猜出 $$t_{i+2}$$<br/>• 接受率为 p 时每步前进 $$1 + p$$ 个 token"]
 ```
 
 - **一条样本**：取 batch 时比 next-token 训练多拿一个 token，每个位置就有了第二个目标 $$t_{i+2}$$；数据本身不变（[第二章第 2 节](#2-每个位置多预测一个数据的对齐)）。
@@ -134,7 +138,7 @@ flowchart TB
 3. **一个完整的 Transformer block**（attention + FFN，带 causal mask）：对 $$h'_i$$ 这一序列再算一层，让位置 $$i$$ 也能看别的位置的 $$h'$$。
 4. **共享的 lm_head**：把结果映射到词表，得到对 $$t_{i+2}$$ 的分布。
 
-第 1、4 样共享主干的 embedding 表与 lm_head，所以 MTP 模块的自有参数只有两个 norm、一个投影和一个 block。这笔账可以逐项手算，两个尺度各算一遍：
+第 1、4 样共享主干的 embedding 表与 lm_head，所以 MTP 模块的自有参数只有两个 norm、一个投影和一个 block。nanoGPT 与 DeepSeek-V3 两个尺度下逐项算：
 
 | 自有参数 | 第五章的 nanoGPT（$$d = 128$$，无 bias） | DeepSeek-V3（$$d = 7168$$） |
 |---|---:|---:|
@@ -153,7 +157,7 @@ Table: 一个 MTP 模块的自有参数：nanoGPT 与 DeepSeek-V3 两个尺度
 
 ### 2. 每个位置多预测一个：数据的对齐
 
-拿一句短句做例子，输入 `The cat sat on the`：
+**例子**：输入 `The cat sat on the`。
 
 | 位置 $$i$$ | 主干看到 | 主头预测（$$t_{i+1}$$） | MTP 模块额外喂入（真实 $$t_{i+1}$$） | MTP 头预测（$$t_{i+2}$$） |
 |---|---|---|---|---|
@@ -167,7 +171,7 @@ Table: D=1 的 MTP：每个位置两个目标；序列末尾少一个位置有 M
 
 实现上只是取 batch 时多拿一个 token：$$T + 2$$ 个连续 token，主头的目标是右移一位，MTP 头的目标是右移两位。因果性没有破坏：位置 $$i$$ 预测 $$t_{i+2}$$ 时用到的是 $$t_{\le i}$$（经主干）和 $$t_{i+1}$$（经 embedding），都是它"应该知道"的——推理时这两样也都能拿到（第四章）。
 
-把这一步的每个张量形状按顺序写出来（$$B$$ 条样本、每条 $$T$$ 个位置、隐藏维 $$d$$、词表 $$V$$；括号里是第五章实验的取值 $$d = 128$$、$$V = 65$$ 个字符）：
+这一步各张量的形状如下（$$B$$ 条样本、每条 $$T$$ 个位置、隐藏维 $$d$$、词表 $$V$$；括号里是第五章实验的取值 $$d = 128$$、$$V = 65$$ 个字符）：
 
 | 步骤 | 张量 | 形状 |
 |---|---|---|
@@ -211,7 +215,7 @@ Table: 一个两步依赖的玩具分布
 - 并行头不知道第一个空，最好也只能学会边缘分布：mat $$0.5 \times 0.8 + 0.5 \times 0.2 = 0.5$$、floor 0.5。它在真实数据上的期望交叉熵是 $$-\ln 0.5 = 0.693$$。
 - 顺序模块拿到了真实的第一个空，能学会条件分布 (0.8, 0.2)，期望交叉熵是 $$-(0.8 \ln 0.8 + 0.2 \ln 0.2) = 0.500$$。
 
-两者差的 0.193 nats 不是模型能力的差别，而是并行头**根本拿不到**的信息（第一个空的取值）造成的，模型再大也消不掉。两种结构的依赖关系对照如下：
+两者差的 0.193 nats 不是模型能力的差别，而是并行头**根本拿不到**的信息（第一个空的取值）造成的，模型再大也消不掉。
 
 ```mermaid
 %% 图：并行头与顺序模块预测 t_{i+2} 时的依赖：并行头只看 h_i，顺序模块还看真实的 t_{i+1}；D=2 时顺序模块链式往后接
@@ -219,8 +223,8 @@ flowchart TB
     subgraph PAR["并行头（Gloeckle 等）"]
         direction TB
         PH["$$h_i$$"] --> P1["头 1 → $$t_{i+1}$$"]
-        PH --> P2["头 2 → $$t_{i+2}$$<br/>不知道 $$t_{i+1}$$"]
-        PH --> P3["头 3 → $$t_{i+3}$$<br/>不知道 $$t_{i+1}, t_{i+2}$$"]
+        PH --> P2["<b>头 2 → $$t_{i+2}$$</b><br/>不知道 $$t_{i+1}$$"]
+        PH --> P3["<b>头 3 → $$t_{i+3}$$</b><br/>不知道 $$t_{i+1}, t_{i+2}$$"]
     end
     subgraph SEQ["顺序模块（DeepSeek-V3 的写法，D = 2）"]
         direction TB
@@ -253,16 +257,14 @@ $$D > 1$$ 时第 $$k$$ 级吃第 $$k-1$$ 级的输出和真实的 $$t_{i+k}$$，
 2. 把 $$h_i$$ 与 $$\text{Emb}(\hat t_{i+1})$$ 喂给 MTP 模块，得到 $$t_{i+2}$$ 的分布，抽出 $$\hat t_{i+2}$$——只多算了一个 block，不是整个模型；
 3. 下一步主模型同时验证 $$\hat t_{i+1}, \hat t_{i+2}$$（一次前向算两个位置）：都对就一步前进两个 token，第二个错就退回。
 
-一步之内的分支如下：
-
 ```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 340}}}%%
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：MTP 当草稿的一个 decode 步：主模型一次前向验证上一步的草稿并产出新的 h，MTP 模块只多算一个 block 给出下一步的草稿
 flowchart TB
     IN["<b>主模型一次前向</b><br/>输入：上一步接受的 token 与草稿 $$\hat t_{i+2}$$（两个位置）"] --> V{"主头在草稿位置的预测<br/>与 $$\hat t_{i+2}$$ 一致？"}
-    V -->|"一致：接受"| A2["本步前进 2 个 token<br/>草稿 + 主头在下一位置的新 token"]
-    V -->|"不一致：拒绝"| A1["本步前进 1 个 token<br/>用主头的预测替换草稿，丢掉草稿位置的 KV"]
-    A2 --> D["<b>MTP 模块：一个 block + lm_head</b><br/>输入最新位置的 h 与刚得到的新 token<br/>给出下一步的草稿"]
+    V -->|"一致：接受"| A2["<b>本步前进 2 个 token</b><br/>• 草稿<br/>• 主头在下一位置的新 token"]
+    V -->|"不一致：拒绝"| A1["<b>本步前进 1 个 token</b><br/>• 用主头的预测替换草稿<br/>• 丢掉草稿位置的 KV"]
+    A2 --> D["<b>MTP 模块：一个 block + lm_head</b><br/>• 输入最新位置的 h 与刚得到的新 token<br/>• 给出下一步的草稿"]
     A1 --> D
     D --> IN
 ```
@@ -346,7 +348,7 @@ loss = loss_main + lam * loss_mtp        # lam = 0.3
   MTP 头对 t+2：val loss 1.8149，top-1 命中率 45.3%
 ```
 
-把两次训练每个评测点的读数并排（数字全部来自同一份日志）：
+两次训练每个评测点的读数如下（数字全部来自同一份日志）：
 
 | step | 基线主头 val loss | 带 MTP 主头 val loss | 差（带 MTP − 基线） | MTP 头 val loss | $$t_{i+2}$$ top-1 命中 |
 |---:|---:|---:|---:|---:|---:|
@@ -361,7 +363,7 @@ loss = loss_main + lam * loss_mtp        # lam = 0.3
 
 Table: 带与不带 MTP 的验证集读数：主头的差忽正忽负，MTP 头始终低于主头
 
-三个读数：
+**说明**：
 
 1. **主任务没有变好**：1.9375 对 1.9364；八个评测点里主头的差五正三负，幅度不超过 0.031，没有稳定的方向。这与 Gloeckle 等的观察一致——他们在 0.3B–13B 上扫过规模，0.3B、0.6B 时 4-token 预测在 [MBPP](# "tip: Mostly Basic Python Problems，约一千道入门级 Python 编程题组成的代码生成评测集，指标 pass@1 是一次生成就通过全部测试的比例")上反而不如基线（pass@1 1.0 对 1.8、3.0 对 4.7），模型变大后才反超，13B 时 [HumanEval](# "tip: OpenAI 发布的代码生成评测集，164 道手写 Python 函数题，每题附单元测试") 多解 12%、MBPP 多解 17%（论文附录表 S7 与摘要）；0.8M 参数、1 MB 数据的模型没有"预谋"的余地。DeepSeek-V3 报告的提升是在 671B / 14.8T token 上的。**在小模型上做实验然后宣称 MTP 无用或有用，都是错的**——[《算法工程师的实验方法论》的「能外推的与不能外推的」一节](/experimental-methodology-for-ai-algorithm-engineers.html#2-能外推的与不能外推的)把这类结论归为"随规模改变方向"的一类。
 2. **MTP 头很准**：对下下个字符 top-1 命中 45%，val loss 1.81 比主头的 1.94 还低——它知道真实的 $$t_{i+1}$$，又多了一层 block。这个 45% 就是把它当投机 draft 时的大致接受率（字符级；DeepSeek-V3 在 BPE（byte-pair encoding，反复合并最常见的相邻 pair 得到词表） token 上是 85–90%）。

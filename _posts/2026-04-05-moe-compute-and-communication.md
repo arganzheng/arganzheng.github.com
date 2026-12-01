@@ -22,13 +22,13 @@ date: 2026-04-05 10:00:00
 一个 token 过一层 MoE 走五步：router 打分、取 top-$$k$$、把隐状态送到选中的专家、专家各算一遍 FFN、把结果送回来加权求和。下图画的是多卡部署下的这条路径，并标出三个"参数量"各落在图上哪一块、两次 all-to-all 出现在哪两条边、各部分在哪一章展开：
 
 ```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 250}}}%%
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：一个 token 过 MoE 层的路径，以及总参数量、激活参数量、每步读取量各对应哪一部分
 flowchart TB
     X["<b>输入 x</b><br/>token 所在卡上的 d 维隐状态"]
-    RT["<b>router 打分（第二章）</b><br/>$$W_r x$$ → E 个分数；参数只有 E × d"]
-    TK["<b>top-k 选择（第二章）</b><br/>k 个专家编号 + 门控权重 $$g_i$$，每层每 token 现算"]
-    LB["<b>负载均衡（第七章）</b><br/>辅助损失 / 容量因子 / 选择偏置 $$b_i$$<br/>让各专家收到的 token 数接近"]
+    RT["<b>router 打分（第二章）</b><br/>• $$W_r x$$ → E 个分数<br/>• 参数只有 E × d"]
+    TK["<b>top-k 选择（第二章）</b><br/>• k 个专家编号<br/>• 门控权重 $$g_i$$<br/>• 每层每 token 现算"]
+    LB["<b>负载均衡（第七章）</b><br/>• 辅助损失<br/>• 容量因子<br/>• 选择偏置 $$b_i$$<br/>• 让各专家收到的 token 数接近"]
     X --> RT --> TK
     LB -. "调整谁被选中" .-> TK
     subgraph POOL["这一层的 E 个路由专家：权重全部驻留显存 → 总参数量（第三章）"]
@@ -146,11 +146,12 @@ $$y = \sum_{i \in \text{TopK}(s)} g_i \cdot \text{FFN}_i(x) \ \big(+ \sum_{j=1}^
 把三步放在一起，一个 token 经过 MoE 层的数据流如下（以 $$k = 2$$ 为例，灰色是未被选中、这一步不参与计算的专家；共享专家绕过 router 直接接收输入）：
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：MoE 层的结构：router 打分、top-k 选择，只有选中的专家参与计算，共享专家绕过 router
 flowchart TB
     TOK["输入 token x（d 维）"]
     RT["<b>router：$$W_r x$$，$$W_r$$ 是 E × d</b><br/>softmax 或 sigmoid 得到 E 个分数 $$s_i$$"]
-    TK["top-k 选择（k = 2）<br/>$$g_i = s_i / \sum s_j$$（$$i \in \text{TopK}$$），其余 $$g_i = 0$$"]
+    TK["<b>top-k 选择（k = 2）</b><br/>$$g_i = s_i / \sum s_j$$（$$i \in \text{TopK}$$），其余 $$g_i = 0$$"]
     TOK --> RT --> TK
     subgraph routed["E 个路由专家：结构相同、参数独立的 SwiGLU FFN，各 $$3 \cdot d \cdot d_{ff}$$ 参数"]
         E1["<b>$$\text{FFN}_1$$</b><br/>选中，$$g_1 > 0$$"]
@@ -180,7 +181,7 @@ flowchart TB
 
 这个想法本身不新：Shazeer 等 2017 在 LSTM（long short-term memory，带门控记忆的 RNN） 上做过稀疏门控的 MoE 层，GShard（Lepikhin 等 2020）与 Switch Transformer（Fedus 等 2021）把它搬到 Transformer 并解决了大规模训练的均衡与并行问题。Mixtral（Jiang 等 2024）与 DeepSeek 系列让它成为开源模型的主流结构。结构层面几年没有大变，变的是粒度与规模，而正是粒度与规模决定了系统成本。
 
-还要注意 MoE 只替换 FFN，attention 部分与 dense 模型完全相同。因此一个 MoE 模型里 attention 的参数、KV cache、对上下文长度的二次方算量，都和同结构的 dense 模型一样——[《前向的算量与访存量》](/transformer-flops-bytes-and-roofline.html)、[《Attention 变体与 KV cache》](/attention-variants-and-kv-cache.html)、[《长上下文的成本与结构手段》](/long-context-cost-and-structural-remedies.html)的结论直接适用。MoE 改变的只是 FFN 那一块的参数、算量与访存之间的比例关系。
+MoE 只替换 FFN，attention 部分与 dense 模型完全相同。因此一个 MoE 模型里 attention 的参数、KV cache、对上下文长度的二次方算量，都和同结构的 dense 模型一样——[《前向的算量与访存量》](/transformer-flops-bytes-and-roofline.html)、[《Attention 变体与 KV cache》](/attention-variants-and-kv-cache.html)、[《长上下文的成本与结构手段》](/long-context-cost-and-structural-remedies.html)的结论直接适用。MoE 改变的只是 FFN 那一块的参数、算量与访存之间的比例关系。
 
 ### 3. 一段参考实现
 
@@ -347,7 +348,7 @@ $$671\text{B} \times 1\text{ byte} = 671\text{ GB}$$
 
 一台 8 卡 H100 的 [HBM](# "tip: high bandwidth memory，GPU 的显存；H100 每卡 80 GB，读取带宽约 3.35 TB/s") 总量是 $$8 \times 80 = 640$$ GB，放不下权重本身，更不用说 KV cache 与激活。至少要两台（1280 GB），而且两台也只是"放得下"。如果用 BF16，1342 GB，至少三台。DeepSeek 报告里的实际部署规模远大于此：prefill 用 4 节点 32 卡（EP32），decode 用 40 节点 320 卡（EP320）。EP 是专家并行（Expert Parallelism）的缩写，数字是卡数；为什么要用这么大的规模，是[第四章](#四decode-的访存形态稀疏收益随-batch-减弱)要算的东西。
 
-值得一提的是，DeepSeek-V3 的显存压力几乎全部来自权重而不是 KV cache。MLA 让它的 KV cache 每 token 每层只有 $$(512 + 64) \times 2 = 1152$$ 字节，61 层 68.6 KiB，128K 上下文只要 8.6 GiB（[《Attention 变体与 KV cache》的「参数量与缓存量」一节](/attention-variants-and-kv-cache.html#3-参数量与缓存量)）。Llama-3-70B 的 GQA 每 token 320 KiB，128K 上下文 40 GiB。也就是说，两个模型的显存构成刚好相反：70B 是权重 141 GB、KV 随并发膨胀；V3 是权重 671 GB、KV 很小。这也是 V3 选择 MLA 的原因之一——权重已经占掉这么多，KV cache 必须压到极致，才能在 EP 集群的每张卡上留出足够的并发空间。
+DeepSeek-V3 的显存压力几乎全部来自权重而不是 KV cache。MLA 让它的 KV cache 每 token 每层只有 $$(512 + 64) \times 2 = 1152$$ 字节，61 层 68.6 KiB，128K 上下文只要 8.6 GiB（[《Attention 变体与 KV cache》的「参数量与缓存量」一节](/attention-variants-and-kv-cache.html#3-参数量与缓存量)）。Llama-3-70B 的 GQA 每 token 320 KiB，128K 上下文 40 GiB。也就是说，两个模型的显存构成刚好相反：70B 是权重 141 GB、KV 随并发膨胀；V3 是权重 671 GB、KV 很小。这也是 V3 选择 MLA 的原因之一——权重已经占掉这么多，KV cache 必须压到极致，才能在 EP 集群的每张卡上留出足够的并发空间。
 
 Mixtral 也有同样的问题，只是数量级小：BF16 权重 93.4 GB，单张 H100 放不下，至少两卡；算量却只有 $$2 \times 12.9 \approx 26$$ GFLOPs/token，比 Llama-3-8B 的 15 GFLOPs 多不到一倍。它的 KV cache 与 Llama-3-8B 完全相同（每 token 128 KiB），两卡[张量并行](# "tip: Tensor Parallelism，TP：把每个权重矩阵切成几份放到几张卡上，每层末尾用一次 all-reduce 合并结果")部署后剩余的显存足够放几十万 token 的 KV。从"算量像 13B、显存像 47B"这一点看，Mixtral 是理解 MoE 部署形态最温和的入门例子；DeepSeek-V3 则把同样的矛盾放大了一个数量级。
 
@@ -407,8 +408,6 @@ Table: 不同 batch 下 DeepSeek-V3 每步读取的参数量
 也就是说，只有 $$B = 1$$ 时 DeepSeek-V3 的"每步读 37B"才成立。$$B = 32$$ 时它每步读的字节数（FP8 434 GB）已经是 Llama-3-70B（BF16 141 GB）的 3 倍；$$B = 128$$ 时是 4.7 倍。[《前向的算量与访存量》的「时间下界」一章](/transformer-flops-bytes-and-roofline.html#六时间下界)给出的 decode 时间下界是"权重字节数 / HBM 带宽"，按 H100 的 3.35 TB/s，假设权重能放在一张卡上（当然放不下，这里只为比较）：Llama-3-70B 每步下界 42 ms，DeepSeek-V3 在 $$B = 32$$ 时每步下界 130 ms。稀疏节省了算量，但没有节省访存——而 decode 恰恰是访存瓶颈的阶段。
 
 ### 3. 三个数分开算
-
-现在可以完整回答核心问题：
 
 | 数 | 决定什么 | DeepSeek-V3 | Llama-3-70B | 两者之比 |
 |---|---|---:|---:|---:|
@@ -470,7 +469,7 @@ EP 下一个 MoE 层的执行流程：
 
 attention 部分在 EP 下通常是数据并行的（每卡处理 batch 的一个切片，各自持有自己序列的 KV cache），所以 token "所在的卡"是明确的。每个 MoE 层两次 all-to-all，58 层共 116 次，全部在前向的关键路径上。
 
-用一个缩小的例子把 token、专家、卡三者的映射摆出来（EP4，$$E = 8$$，$$k = 2$$，每卡持有 2 个 token）：
+**例子**：EP4，$$E = 8$$，$$k = 2$$，每卡持有 2 个 token。token、专家、卡三者的映射如下：
 
 | | rank0 | rank1 | rank2 | rank3 |
 |---|---|---|---|---|
@@ -555,9 +554,10 @@ prefill 阶段的数字更直观：一个 4096 token 的序列，每层 dispatch
 这个限制之所以能省流量，是因为一份 hidden state 只需跨 IB 到达目标节点**一次**，节点内再由 NVLink 分发给该节点上的多个专家。下图以一个 token 的 8 个专家落在 4 个节点（1 + 3 + 2 + 2）为例：
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：节点受限路由：一份 hidden state 跨 IB 只到达每个目标节点一次，节点内再由 NVLink 分发
 flowchart TB
-    T["token 的 hidden state（本节点 N0）<br/>先按节点亲和度选 4 个节点，再在其中取 top-8"]
+    T["<b>token 的 hidden state（本节点 N0）</b><br/>• 先按节点亲和度选 4 个节点<br/>• 再在其中取 top-8"]
     subgraph n0["节点 N0（本节点）"]
         G0["<b>本地 GPU</b><br/>专家 a"]
     end
@@ -662,7 +662,7 @@ grouped GEMM 是对这个问题的工程回答：把 $$E$$ 个不同形状（行
 
 前面所有推导都假设路由均匀。实际训练中 router 会自发地偏爱少数专家（被选多的专家训练得更好，因此被选得更多），如果不加干预会塌缩到几个专家上。负载不均既是建模问题，也是系统问题。
 
-本章讲三种训练时的均衡手段，再看不均衡在专家并行下的后果。三种手段作用在不同的位置：
+训练时的均衡手段有三种，作用在不同的位置：
 
 | 手段 | 作用在哪 | 怎么起作用 | 代价 | 谁在用 |
 |---|---|---|---|---|
@@ -926,7 +926,7 @@ if __name__ == "__main__":
   flops/token        141.1 GFLOPs
 ```
 
-几点核对：
+**核对**：
 
 - Mixtral 总参数 46.70B、激活 12.88B，与[第三章](#三参数量与激活参数量)手算一致；
 - DeepSeek-V3 总参数 671.03B，与技术报告的 671B 一致；激活 37.55B 比报告的 37B 略高，差别来自 router（0.11B）与 embedding 的计法（报告的 37B 是取整数字），正文统一用 37B 与 74 GFLOPs；
@@ -944,8 +944,6 @@ MoE 把 dense 模型里绑在一起的三个数拆开了：
 - **每步实际读取的参数量**决定 decode 带宽：随 batch 从 37B 趋近 671B，$$B = 32$$ 时已是 434B，因为期望激活专家数 $$E[1 - (1 - k/E)^B]$$ 在中等 batch 下就接近 $$E$$。
 
 第三个数是"37B 的模型比 70B 难部署"的直接原因，也是 DeepSeek-V3 必须用大规模 EP 的原因：只有把专家分散到很多卡上，每卡的读取量才回到可控范围。EP 的代价是每层两次 all-to-all（每 token 每层 dispatch 56 KiB + combine 112 KiB）、每专家 GEMM 只有 $$Tk/E$$ 行（decode 时可能只有 1 行）、以及负载不均时最慢的卡决定全层时间。节点受限路由、aux-loss-free 均衡、冗余专家、共享专家、grouped GEMM，都是围绕这几项代价的应对。
-
-本篇算出的数字汇总：
 
 | 量 | Mixtral 8x7B | DeepSeek-V3 | Llama-3-70B（dense 对照） |
 |---|---:|---:|---:|

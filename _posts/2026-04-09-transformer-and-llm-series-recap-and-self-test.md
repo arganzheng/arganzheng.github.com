@@ -15,7 +15,7 @@ updated: 2026-11-23
 
 > **读完这十篇，你应该能回答哪些问题？[^q0] 哪些数字与结论必须能脱口而出？[^q1] 怎么判断自己是"读过"还是"掌握"了？[^q2]**
 
-先把整个系列放在一张图上——箭头是**推导或前置上的依赖**（箭头尾端的结论被箭头头端当作前提），不是阅读顺序：
+下图是整个系列的依赖关系：箭头是**推导或前置上的依赖**（箭头尾端的结论被箭头头端当作前提），不是阅读顺序。
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 150}}}%%
@@ -42,7 +42,7 @@ flowchart TB
 
 ## 一、总览：系列回答的问题与主线
 
-系列的一句话主张是：**主流 LLM 共用同一种 decoder-only 主干，这种结构能用 300 行写出来；它之后的每一处演进都在回答一个能用数字说清的问题；它的成本由四组变量决定——结构、运行点、数值、方法——多模态加第五组，每一格都有公式，代入 `config.json` 就能算出数字，不必等 benchmark**。《Transformer 原理与实现》用同一份代码（$$d = 4$$ 的手算 → 带 KV cache 的极小 GPT → nanoGPT）从头到尾验证；本系列用同一种方法（写出公式 → 代入真实模型的超参 → 算出数字 → 解释对系统的意义）、同三个模型（Llama-3-8B / 70B 代表 dense + GQA，DeepSeek-V3 代表 MLA + 细粒度 MoE + FP8；Mixtral 8x7B 与四个多模态模型作对照）、同一张卡（H100 SXM：80 GB、3.35 TB/s、BF16 989 TFLOPS），把这张表逐格填满。
+系列的主张是：**主流 LLM 共用同一种 decoder-only 主干，这种结构能用 300 行写出来；它之后的每一处演进都在回答一个能用数字说清的问题；它的成本由四组变量决定——结构、运行点、数值、方法——多模态加第五组，每一格都有公式，代入 `config.json` 就能算出数字，不必等 benchmark**。《Transformer 原理与实现》用同一份代码（$$d = 4$$ 的手算 → 带 KV cache 的极小 GPT → nanoGPT）从头到尾验证；本系列用同一种方法（写出公式 → 代入真实模型的超参 → 算出数字 → 解释对系统的意义）、同三个模型（Llama-3-8B / 70B 代表 dense + GQA，DeepSeek-V3 代表 MLA + 细粒度 MoE + FP8；Mixtral 8x7B 与四个多模态模型作对照）、同一张卡（H100 SXM：80 GB、3.35 TB/s、BF16 989 TFLOPS），把这张表逐格填满。
 
 | 篇 | 回答的问题 | 一句话结论 | 必记的数字 / 公式 |
 |---|---|---|---|
@@ -378,15 +378,16 @@ Table: "参数量"在各篇里被拆成的几个数
 把这四条线合在一张依赖图上，就是本系列共用的成本模型——结构与数值决定三组量，运行点决定工作点，相除后与 ridge 比较：
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：本系列共用的成本模型：结构与数值决定参数量、权重字节与 KV cache，运行点决定工作点，算术强度与 ridge 比较
 flowchart TB
-    S["结构：L、d、$$d_{ff}$$、$$n_{kv}$$、专家数与 top-k<br/>（参数量、KV cache、MoE 三篇）"]
+    S["<b>结构：L、d、$$d_{ff}$$、$$n_{kv}$$、专家数与 top-k</b><br/>（参数量、KV cache、MoE 三篇）"]
     N["<b>参数量 N、激活参数量</b><br/>（参数量、MoE 两篇）"]
-    K["KV cache / token = $$2 L\, n_{kv} d_{head}$$ · bytes/elem<br/>（KV cache 一篇）"]
-    D["数值：bytes/param、bytes/elem<br/>（浮点格式一篇与量化专题）"]
+    K["<b>KV cache / token = $$2 L\, n_{kv} d_{head}$$ · bytes/elem</b><br/>（KV cache 一篇）"]
+    D["<b>数值：bytes/param、bytes/elem</b><br/>（浮点格式一篇与量化专题）"]
     W["权重字节 = N · bytes/param"]
     F["<b>FLOPs / token ≈ 2N + 4dLs</b><br/>（算量与访存、长上下文两篇）"]
-    R["运行点：batch B、上下文 s、prefill / decode<br/>（算量与访存、长上下文、MoE、投机解码、多模态）"]
+    R["<b>运行点：batch B、上下文 s、prefill / decode</b><br/>（算量与访存、长上下文、MoE、投机解码、多模态）"]
     H["每步字节 = 权重字节 + B · s · KV/token"]
     I["算术强度 I = FLOPs / 字节"]
     G["ridge = 峰值算力 / 带宽（H100 BF16 约 295）"]
