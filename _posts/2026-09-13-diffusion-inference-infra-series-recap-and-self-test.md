@@ -45,7 +45,7 @@ $$\eta$$ 是《单卡执行》，$$T_\text{eff}$$ 是《跨步冗余》与《少
 |---|---|---|---|
 | [第一篇：负载画像](/diffusion-inference-workload-anatomy-and-cost-ledger.html) | FLUX.1-dev 1024² 28 步在 H100 上每步多少 FLOPs、几秒、三段各占多少？换成 Wan 5 秒 720p 哪一项变了几个量级？ | 三段里算力全在 DiT<br/>一次前向就是 compute-bound<br/>图像模型是 GEMM 负载，视频模型是 attention 负载 | $$N = \frac{H}{fp}\frac{W}{fp}\frac{F_\text{lat}}{p_t} + N_\text{txt}$$<br/>每步 $$2 P_\text{tok} N + 4 L N^2 d$$<br/>FLUX 74.3 T / 步、attention 20%、2.1 P、$$\eta$$ 0.45 时 4.8 s<br/>强度 3,100 vs 拐点 295<br/>150× FLOPs、0.8× 时间<br/>Wan 75,600 token、attention 72%、650 P、24 min |
 | [第二篇：单卡执行](/single-gpu-diffusion-execution-attention-compile-quantization-offload.html) | 24 GB 的 4090 放不放得下 FLUX？FA3、compile、FP8、SVDQuant 依次加上每步降到多少、哪一步图片可见地变了？ | 无损先有损后<br/>编译是最大的无损收益<br/>量化的收益来自 Tensor Core 峰值而不来自字节<br/>逐层 offload 的判据是每层计算 / 搬运 | eager 6.71 s → compile 4.30 s（1.56×，$$\eta$$ 0.31 → 0.49）<br/>FP8 GEMM 2× → 端到端 1.3–1.5×<br/>SVDQuant 22 → 6.5 GiB、4090 上 3×、Hopper 无 INT4<br/>PSNR > 35 dB 不可见、30–35 细看可见<br/>Wan 逐层 offload 免费（0.7 s vs 27 ms）、FLUX 慢 6×（2.7 ms vs 16 ms） |
-| [第三篇：跨步冗余](/timestep-redundancy-caching-and-step-skipping.html) | FLUX 28 步 TeaCache 阈值 0.4 命中多少步、加速多少、PSNR 掉到多少？为什么在 schnell 的 4 步上一步都省不下来？ | 便宜信号 → 阈值 → 复用缓存残差，首末步强制全算；本质是自适应的少步采样，上限约 2×，与步数蒸馏互斥 | $$T \to T_\text{full} + T_\text{hit}\,\epsilon$$、speedup $$\approx T / T_\text{full}$$<br/>0.25 / 0.4 / 0.6 → 1.5 / 1.8 / 2.0×<br/>0.4 时约 16 全算 12 复用、约 30 dB<br/>视频到 4.4×<br/>CFG 两份状态<br/>SP 下决策全局一致 |
+| [第三篇：跨步冗余](/timestep-redundancy-caching-and-step-skipping.html) | FLUX 28 步 TeaCache 阈值 0.4 命中多少步、加速多少、PSNR 掉到多少？为什么在 schnell 的 4 步上一步都省不下来？ | 便宜信号 → 阈值 → 复用缓存残差，首末步要保护；本质是自适应的少步采样，上限约 2×，与步数蒸馏互斥 | $$T \to T_\text{full} + T_\text{hit}\,\epsilon$$、speedup $$\approx T / T_\text{full}$$<br/>0.25 / 0.4 / 0.6 → 1.5 / 1.8 / 2.0×<br/>0.4 时约 16 全算 12 复用、约 30 dB<br/>视频到 4.4×<br/>CFG 两份状态<br/>SP 下决策全局一致 |
 | [第四篇：视频与稀疏化](/video-diffusion-long-sequence-attention-and-sparsity.html) | Wan 一步的 attention 多少 PFLOPs、占几成？稀疏 80% 端到端加速多少？帧数 4 倍哪一项 16 倍？ | $$N$$ 到十万后 $$4LN^2d$$ 压过 $$2P_\text{tok}N$$<br/>稀疏必须落到 FlashAttention 的 block 粒度<br/>收益受 Amdahl 约束 | 交叉点 $$N \approx 6d$$<br/>Wan 4.7 P attention / 6.5 P 每步、72%<br/>分数矩阵 425 GiB 不可物化<br/>Amdahl $$1/((1-a) + a/s)$$：$$a$$ 0.72、$$s$$ 3.5 → 2.06×、上限 3.57×<br/>17 → 129 帧每步 21×<br/>叠加 24 min → 40 s |
 | [第五篇：多卡并行](/multi-gpu-diffusion-parallelism-usp-cfg-pipefusion.html) | 8 张 H100 生成 FLUX，CFG 2 × Ulysses 4 与 TP 8 各通信多少？以太网互联的两台 8×L40 为什么 PipeFusion 赢？视频为什么 SP 必需？ | 扩散多卡为延迟（切一个请求），吞吐永远是 DP 最优<br/>SP 通信是 TP 的 $$1/p$$，PipeFusion 是 TP 的 $$1/L$$<br/>NVLink 用 USP、弱互联加 PipeFusion | TP $$4\frac{p-1}{p}Nd$$、Ulysses $$4\frac{p-1}{p^2}Nd$$<br/>FLUX $$p$$ = 4：4.8 GB vs 1.2 GB / 步<br/>CFG 并行每步 0.5 MB<br/>PipeFusion 28 MB / 步<br/>4×H100 1.63 s（2.63×）<br/>Wan 8 卡一步 29 → 4 s<br/>乘积 = 卡数 |
 | [第六篇：少步与自回归](/few-step-and-autoregressive-video-generation-systems.html) | schnell 4 步 vs dev 28 步每张 FLOPs、QPS、哪些优化还有用？自回归视频每 chunk 的 KV 多大？为什么"没有 KV cache"的负载又需要它了？ | 蒸馏拿走了"几十步里大半是保守余量"，依赖相邻步相似的优化全部失效；因果化让视频生成向 LLM serving 收敛 | DiT 2.08 P → 0.30 P（1/7）、0.80 s、1.25 张/s<br/>另两段 2.6% → 15.6%<br/>KV 每 token $$2dL \times 2$$ 字节：Wan 1.3B 184 KB、chunk 0.86 GB、窗口 21 帧 6 GB<br/>SD-Turbo 4090 约 90 fps |
@@ -108,7 +108,7 @@ Table: 本文的章节安排
 
 **核心问题**：FLUX 28 步，TeaCache 阈值取 0.4：命中多少步、端到端加速多少、对原图的 PSNR 掉到多少、哪些地方先坏？同样的方法为什么在 FLUX.1-schnell 的 4 步上一步都省不下来？
 
-**结论**：采样沿一条平滑轨迹数值积分，相邻步的网络输出在中段只差 5–10%，开头（决定构图）与结尾（补细节）差 20–40%。这一族方法结构相同：一个便宜的信号预测这一步的输出变化（TeaCache 用调制后输入的相对 L1 差加多项式，FBCache 算完第一个 block 看残差差，MagCache 离线校准幅度曲线），一个阈值决定算还是复用，一份缓存保存上一次全算的残差；首末步强制全算，命中天然集中在中段。账上 $$T$$ 变成 $$T_\text{full} + T_\text{hit}\,\epsilon$$，加速比 $$\approx T / T_\text{full}$$，图像上限约 2×（要 3× 就要跳掉三分之二，中段撑不住），视频更相似、步数更多，到 4.4×。它本质是自适应的少步采样，所以与高阶采样器部分重叠、与步数蒸馏互斥：4 步模型每步都在轨迹转折点，相对差 50% 以上，任何阈值都不命中。实现全是 hook，交互三条：CFG 两份状态、序列并行下决策全局一致、蒸馏模型不开。
+**结论**：采样沿一条平滑轨迹数值积分，相邻步的网络输出在中段只差 5–10%，开头（决定构图）与结尾（补细节）差 20–40%。这一族方法结构相同：一个便宜的信号预测这一步的输出变化（TeaCache 用调制后输入的相对 L1 差加多项式，FBCache 算完第一个 block 看残差差，MagCache 离线校准幅度曲线），一个阈值决定算还是复用，一份缓存保存上一次全算的残差；首末步要保护，命中天然集中在中段。账上 $$T$$ 变成 $$T_\text{full} + T_\text{hit}\,\epsilon$$，加速比 $$\approx T / T_\text{full}$$，图像上限约 2×（要 3× 就要跳掉三分之二，中段撑不住），视频更相似、步数更多，到 4.4×。它本质是自适应的少步采样，所以与高阶采样器部分重叠、与步数蒸馏互斥：4 步模型每步都在轨迹转折点，相对差 50% 以上，任何阈值都不命中。实现全是 hook，交互三条：CFG 两份状态、序列并行下决策全局一致、蒸馏模型不开。
 
 **必记**：
 
@@ -514,7 +514,7 @@ Table: 常见误区与正确说法
 
    <details markdown="1"><summary>答案</summary>
 
-   **答案要点**：(1) 相邻步输出中段只差 5–10%，首末 20–40%；(2) 结构：便宜信号（TeaCache 调制后输入的 L1 差 + 多项式、FBCache 首块残差差、MagCache 离线幅度曲线）→ 阈值 → 复用缓存残差，首末步强制全算；(3) 账 $$T \to T_\text{full} + T_\text{hit}\epsilon$$，加速 $$\approx T / T_\text{full}$$，图像上限约 2×（FLUX 0.4 → 1.8×），视频到 4.4×；(4) 质量：对同 seed 基线图 PSNR 约 30 dB、LPIPS 约 0.1，细节与文字先坏，FID 无用，每个模型 × 形状 × 步数扫一条曲线；(5) 不能开：蒸馏模型（4 步无冗余）；要注意：CFG 两份状态、SP 下决策全局一致、请求间 reset；(6) 实现全是 hook，Cache-DiT 正成为事实标准接口。
+   **答案要点**：(1) 相邻步输出中段只差 5–10%，首末 20–40%；(2) 结构：便宜信号（TeaCache 调制后输入的 L1 差 + 多项式、FBCache 首块残差差、MagCache 离线幅度曲线）→ 阈值 → 复用缓存残差，首末步要保护；(3) 账 $$T \to T_\text{full} + T_\text{hit}\epsilon$$，加速 $$\approx T / T_\text{full}$$，图像上限约 2×（FLUX 0.4 → 1.8×），视频到 4.4×；(4) 质量：对同 seed 基线图 PSNR 约 30 dB、LPIPS 约 0.1，细节与文字先坏，FID 无用，每个模型 × 形状 × 步数扫一条曲线；(5) 不能开：蒸馏模型（4 步无冗余）；要注意：CFG 两份状态、SP 下决策全局一致、请求间 reset；(6) 实现全是 hook，Cache-DiT 正成为事实标准接口。
    **追问方向**：TaylorSeer 外推为什么能跳更多步；MagCache 对调度的价值；与高阶采样器的重叠。
    **好答案与一般答案的区别**：一般答案描述 TeaCache 的流程；好答案把它定位为"自适应的少步采样"，由此自然推出上限、与蒸馏互斥、伪影顺序。
 

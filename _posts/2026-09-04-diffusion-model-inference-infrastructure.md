@@ -248,7 +248,7 @@ Table: 一次 FLUX 1024² 生成跑起来时，卡上与它周边的十三样东
 - 谱系：DeepCache（U-Net 时代，复用跳连的高层特征）→ FORA / Δ-DiT（均匀间隔跳步）→ **TeaCache**（用时间步 embedding 调制后的输入的相对 L1 差预测输出差，多项式重标、累积、过阈值才全算）→ **First-Block Cache**（算第一个 block、看它的残差变了多少，没变就复用整个上一步的输出）→ **Cache-DiT** 的 DBCache（前 $$F_n$$ 个 block 全算、后面的按残差差决定）与 TaylorSeer（用泰勒展开外推而不是复用）→ MagCache（幅度比）→ AdaCache（逐层）；
 - 命中率 → 加速比：$$\text{speedup} = T / (T_\text{full} + T_\text{hit} \cdot \epsilon)$$，FLUX 28 步阈值 0.4 命中约一半、端到端 1.5–2×；视频上到 4.4×（TeaCache 在 Open-Sora-Plan）；
 - 质量代价与评测：VBench 掉 0.07%、对原图的 PSNR 30 dB 上下；伪影的形态（闪烁、细节丢失）与阈值扫描曲线；
-- 交互：与 CFG（条件 / 无条件分支各自的缓存状态）、与序列并行（各卡的跳步决策必须一致——用同一个标量）、与 layerwise offload（跳过的层不用搬）、与**少步蒸馏互斥**（4 步之间没有冗余可利用）；首末步总是全算；
+- 交互：与 CFG（条件 / 无条件分支各自的缓存状态）、与序列并行（各卡的跳步决策必须一致——用同一个标量）、与 layerwise offload（跳过的层不用搬）、与**少步蒸馏互斥**（4 步之间没有冗余可利用）；首末步要保护；
 - 实现：都不改单个模型的代码，在模型外面包一层——diffusers 的 `CacheMixin` / `HookRegistry`，vLLM-Omni 以 hook 挂上的 TeaCache / MagCache / StepCache / Cache-DiT 后端（`cache/selector.py`），SGLang 的 `runtime/cache/`（TeaCache 混入 DiT 基类 `CachableDiT`）与 Cache-DiT 集成，xDiT 的 `model_executor/cache/`（把 block 列表换成带缓存的包装模块）。
 
 核心问题是：

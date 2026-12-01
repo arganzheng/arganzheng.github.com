@@ -143,7 +143,7 @@ flowchart TB
 
 <aside class="notes" markdown="1">
 原文 /timestep-redundancy-caching-and-step-skipping.html。
-结论原文：便宜信号 → 阈值 → 复用缓存残差，首末步强制全算；**本质是自适应的少步采样，上限约 2×，与步数蒸馏互斥**——在 schnell 的 4 步上一步都省不下来。
+结论原文：便宜信号 → 阈值 → 复用缓存残差，首末步要保护；**本质是自适应的少步采样，上限约 2×，与步数蒸馏互斥**——在 schnell 的 4 步上一步都省不下来。
 </aside>
 
 <!-- v -->

@@ -122,7 +122,7 @@ FLUX 28 步里，相邻步网络输出（残差）的相对 L1 差 $$\frac{\lVer
 
 《负载画像》的[「一步里到底算了什么」](/diffusion-inference-workload-anatomy-and-cost-ledger.html#3-一步里到底算了什么diffusers-的去噪循环)一节给出的 FLUX.1-dev 1024² 28 步 $$\sigma$$ 序列是同一件事的另一面：时间偏移让第 0 步只走 $$\lvert \text{dt} \rvert = 0.012$$、第 14 步 0.027、最后一步 0.105。开头几步虽然步长小，但网络在从纯噪声里定构图，输出方向本身变化大；最后几步步长是开头的 9 倍，每一步对 latent 的改动都大。中段两者都温和，相邻两步的输出最像。
 
-所以所有方法都**强制首末步全算**，并且自适应方法（TeaCache、FBCache）的命中天然集中在中段——它们比均匀跳步（每两步跳一步）在同样命中数下质量更好，这是 TeaCache 论文的核心论点。
+所以这一族方法都要**保护首末步**（强制全算哪几步各引擎不同，见[第四章](#四三种信号)），并且自适应方法（TeaCache、FBCache）的命中天然集中在中段——它们比均匀跳步（每两步跳一步）在同样命中数下质量更好，这是 TeaCache 论文的核心论点。
 
 ### 3. 视频更相似
 
@@ -160,8 +160,10 @@ TeaCache（Liu 等 2024，"Timestep Embedding Tells"）的观察：网络**输�
 $$
 \delta_t = \frac{\lVert \text{mod}(x_t, t) - \text{mod}(x_{t+1}, t+1) \rVert_1}{\lVert \text{mod}(x_{t+1}, t+1) \rVert_1}, \qquad
 \text{acc} \mathrel{+}= \text{poly}(\delta_t), \qquad
-\text{全算} \iff \text{acc} \ge \tau \ \text{或首末步}
+\text{全算} \iff \text{acc} \ge \tau \ \text{或强制全算的步}
 $$
+
+强制全算哪几步各引擎不同：vLLM-Omni 只有第一步，xDiT 是首末步，SGLang 的 Wan 是 `start_skipping` / `end_skipping` 区间之外的步。
 
 阈值 $$\tau$$ 是用户唯一要调的量：FLUX 推荐 0.25 / 0.4 / 0.6 对应约 1.5 / 1.8 / 2.0×，HunyuanVideo 0.1 / 0.15 对应 1.6 / 2.1×——不同模型的尺度不同，因为多项式是按模型拟合的。
 
@@ -362,7 +364,7 @@ Table: 跨步缓存在四个引擎里的实现对照
 | 项 | 规则 | 数字（FLUX 28 步） |
 |---|---|---|
 | 冗余的来源 | 采样沿平滑轨迹，相邻步输出相似；中段最相似，首末变化大 | 中段相对差 5–10%，首末 20–40% |
-| 结构 | 便宜信号 → 阈值 → 复用缓存残差；首末步强制全算 | 全是 hook |
+| 结构 | 便宜信号 → 阈值 → 复用缓存残差；首末步要保护 | 全是 hook |
 | 信号 | TeaCache：调制后输入的 L1 差 + 多项式<br/>FBCache：首块残差差<br/>MagCache：离线幅度曲线 | 成本 ≈ 0 / 1 个 block / 0 |
 | 账 | $$T \to T_\text{full} + T_\text{hit}\,\epsilon$$；speedup $$\approx T / T_\text{full}$$ | 命中 12 步 1.75×<br/>上限约 2×<br/>视频可到 4× |
 | 阈值 | 按模型 × 分辨率 × 步数扫曲线，取质量预算内最大 | FLUX TeaCache 0.25 / 0.4 / 0.6 → 1.5 / 1.8 / 2.0× |
