@@ -71,7 +71,10 @@ Table: 本文的章节安排
 
 Table: 四家的 prompt cache 机制
 
-两个设计差别值得注意。**显式 vs 自动**：Anthropic 的显式断点让你精确控制"缓存到哪"，代价是要理解规则（最小长度、20 块回看）并在代码里维护；自动缓存零维护但你不知道它缓存了哪一段——只能从 usage 反推。**存储费**：Gemini 的显式缓存是唯一按时间收费的，它的模型是"你租一块 KV 存储"，适合长文档问答（把 500 页手册存一小时、问二十个问题），不适合高频短会话。
+**两个设计差别**：
+
+1. **显式 vs 自动**：Anthropic 的显式断点让你精确控制"缓存到哪"，代价是要理解规则（最小长度、20 块回看）并在代码里维护；自动缓存零维护但你不知道它缓存了哪一段——只能从 usage 反推。
+2. **存储费**：Gemini 的显式缓存是唯一按时间收费的，它的模型是"你租一块 KV 存储"，适合长文档问答（把 500 页手册存一小时、问二十个问题），不适合高频短会话。
 
 ## 三、断点的分层
 
@@ -150,7 +153,7 @@ Table: 破坏缓存命中的操作清单
 
 ### 2. Manus 的三条规则
 
-Manus 的博客把它们压成三句，值得原样记：
+Manus 的博客把它们压成三句：
 
 1. **保持 prompt 前缀稳定。** 由于自回归的性质，一个 token 的差异让其后的缓存全部失效——常见的错误是在 system 开头放精确时间戳。
 2. **上下文只追加。** 不修改之前的动作与观察；序列化要确定性——很多框架不保证 JSON 键序，一次序列化的差异就静默地毁掉缓存。
@@ -180,16 +183,17 @@ agent 在不同阶段可用的工具不同（规划阶段不该写文件、确�
 OpenAI 与 Anthropic 的 tool search 是另一条路：工具定义不常驻、按需加载。它解决的是"工具太多占预算"（[《上下文的解剖》](/anatomy-of-the-context-window.html)），代价是按需加载的定义在历史中间、不可缓存；对"阶段性可用"这个问题，屏蔽仍然更好。
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 260}}}%%
 %% 图：按阶段控制工具可用性的两种做法——按阶段增删 tools 让最前面的前缀失效、历史里引用了已删工具的调用会让模型困惑；保留全部定义、用 logits 屏蔽（自托管，按 browser_ / shell_ 前缀屏蔽一类）或 tool_choice 约束（API）控制可用性，前缀一个字节不变
 flowchart TB
     subgraph A["增删 tools（直觉做法）"]
         direction LR
         A1["规划阶段：tools = [search, read]"] --> A2["执行阶段：tools = [search, read, write, shell]"] --> A3["确认前：tools = [search, read]"]
-        A1 -.- AX["每次切换 → tools 变 → 前缀全部失效<br/>历史里的 write 调用引用了已删的工具"]
+        A1 -.- AX["<b>后果</b><br/>• 每次切换 → tools 变 → 前缀全部失效<br/>• 历史里的 write 调用引用了已删的工具"]
     end
     subgraph B["屏蔽（Manus 做法）"]
         direction LR
-        B1["全部阶段：tools = [search, read, write, shell]（不变）"] --> B2["规划阶段：屏蔽 write_ / shell_ 前缀的 logits<br/>或 tool_choice 限定"] --> B3["执行阶段：全部放开"]
+        B1["全部阶段：tools = [search, read, write, shell]（不变）"] --> B2["<b>规划阶段</b><br/>• 屏蔽 write_ / shell_ 前缀的 logits<br/>• 或 tool_choice 限定"] --> B3["执行阶段：全部放开"]
         B1 -.- BX["前缀逐字节不变 → 命中"]
     end
     A ~~~ B
@@ -242,18 +246,19 @@ Table: 缓存命中率的排查表
 《模型作为组件》的[《API 契约（一）》](/llm-api-contract-messages-tools-structured-output-and-streaming.html)的中间层记录了四类 token；每个请求算命中率，按会话、按请求类型、按模型聚合；再加两个派生指标——**未缓存输入 token / 请求**（绝对量）与**缓存节省的美元 / 天**（$$n_{\text{hit}} \times (p_{\text{in}} - p_{\text{hit}})$$ 减去写入加价）。第二个数字通常是让团队认真对待排列规则的那一个。
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 252}}}%%
 %% 图：命中率排查的决策树——先看 cache_creation 是否为 0（前缀不足最小长度或没放断点），再看是否每轮都在写入（前缀每次不同：时间戳、随机 id、序列化不确定），再看是否随会话长度下降（半静态层每轮更新或检索结果放在历史前），再看是否只有部分用户不命中（间隔超 TTL），最后看是否某天骤降（部署改了前缀或换了模型）
 flowchart TB
     Q["命中率低于预期"] --> A{"cache_creation 也是 0？"}
-    A -->|"是"| A1["前缀不足最小长度（512–4,096，按模型）<br/>或 Anthropic 没放断点"]
+    A -->|"是"| A1["<b>可能原因</b><br/>• 前缀不足最小长度（512–4,096，按模型）<br/>• 或 Anthropic 没放断点"]
     A -->|"否"| B{"每轮都是写入、没有读取？"}
-    B -->|"是"| B1["<b>前缀每次不同：</b><br/>时间戳 · 随机 id · JSON 键序不定<br/>→ diff 连续两次请求体的前 N 字节"]
+    B -->|"是"| B1["<b>前缀每次不同：</b><br/>• 时间戳<br/>• 随机 id<br/>• JSON 键序不定<br/>• → diff 连续两次请求体的前 N 字节"]
     B -->|"否"| C{"随会话长度下降？"}
-    C -->|"是"| C1["半静态层每轮更新<br/>或检索结果放在历史前面"]
+    C -->|"是"| C1["<b>可能原因</b><br/>• 半静态层每轮更新<br/>• 或检索结果放在历史前面"]
     C -->|"否"| D{"只有部分用户不命中？"}
     D -->|"是"| D1["<b>请求间隔超 TTL</b><br/>→ 统计间隔分布，考虑 1 小时 TTL"]
     D -->|"否"| E{"某天骤降？"}
-    E -->|"是"| E1["部署改了 system / tools / schema<br/>或换模型（一次性失效，正常）"]
+    E -->|"是"| E1["<b>可能原因</b><br/>• 部署改了 system / tools / schema<br/>• 或换模型（一次性失效，正常）"]
     E -->|"否 · 多实例"| F1["<b>路由到不同缓存节点</b><br/>→ 传 prompt_cache_key"]
     classDef dec fill:#eef6ff,stroke:#5b8fd6,color:#222
     classDef fix fill:#fff7e0,stroke:#c98a00,color:#222
