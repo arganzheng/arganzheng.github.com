@@ -377,6 +377,14 @@ Stage 1 与 Stage 2 的分歧在归约的时机和归约后留什么：
 - `overlap_comm=True`：通信放在单独的 stream 上，与反向计算重叠。
 - `contiguous_gradients=True`：本 rank 分区的梯度拷进一段连续内存（`grads_in_partition`）以减少碎片。它在每次反向第一次用到时分配，按整个参数拷，长度是与本 rank 分区有交集的各参数的元素数之和，通常比分区大；反向结束时引用置 `None`，显存由梯度视图留到 `step()` 拼出 fp32 梯度为止。
 
+![IPGBucket、param.grad 与 grads_in_partition 在归约前后的指向](/img/in-post/deepspeed-ipg-bucket-grads.svg)
+
+**说明**：
+
+- 图里是 Stage 2、DP=4 的 rank 1，`contiguous_gradients` 与 `reduce_scatter` 都取默认的 true，没有梯度累积。一个 param group 有 A（5 个元素）、B（4 个）、C（7 个），共 16 个，每个分区 4 个，分区 1 是 A4、B0、B1、B2。
+- 反向从后往前，所以 bucket 里的次序是 C、B、A，与参数在 `bit16_groups_flat` 里的次序相反，同一个分区的格子不连续。
+- `copy_grads_in_partition()` 按整个参数拷贝，`grads_in_partition` 有 9 个元素，多于分区的 4 个；只有绿格是归约后的值，构造 fp32 主参数的 `.grad` 时由 `get_flat_partition()` 切出来。
+
 > [!NOTE] Java 经验参照：IPG bucket 与带缓冲的批量写
 >
 > 梯度先攒进 bucket、满了才归约，和 `BufferedOutputStream` 攒满缓冲才真正 `write()` 是同一个权衡：调用次数少了、单次大了，总开销下降。不一样的是 flush 的自由度——`BufferedOutputStream` 何时 flush 只由本线程决定，而 bucket 的归约是集合通信，DP 组里各 rank 得刷同一批梯度、顺序一致，所以 `reduce_bucket_size` 不只是缓冲大小，它同时决定了各 rank 的同步点有多密。还有一处：flush 完缓冲就空了，而 bucket 归约完，本 rank 还要把属于自己分区的那一段梯度留下来。
