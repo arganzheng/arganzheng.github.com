@@ -175,11 +175,11 @@ sequenceDiagram
 %% 图：一个会话的状态机——运行中 → 需要审批 / 等外部事件时挂起（写日志、释放 worker、推 UI）→ 批准 / 事件到达 / 定时器触发时唤醒（新 worker 加载日志继续）→ 完成或预算耗尽；用户中断在步骤边界进入；挂起等太久按超时策略降级
 stateDiagram-v2
     direction LR
+    state "Running（每步：追加事件）" as Running
     [*] --> Running: 领取任务
     Running --> Suspended: 需要审批 / 等 webhook / 等定时器<br/>（写日志、释放 worker、推 UI）
     Suspended --> Running: 批准 / 事件到达 / 定时器<br/>（新 worker 从日志加载）
     Suspended --> Degraded: 等太久（几小时 / 一天）<br/>取消或按「未批准」继续
-    Running --> Running: 每步：追加事件
     Running --> Interrupted: 用户「停」（步骤边界）
     Interrupted --> Running: 新指令进日志
     Running --> Done: 最终回答

@@ -34,7 +34,7 @@ flowchart TB
     OK -->|"是"| PARSE["解析：拼接增量 · 工具参数等 done · 读 usage · 读 stop_reason"]
     PARSE --> DONE(["返回业务层 + 记 trace"])
     OK -->|"否"| CLS{"错误分类"}
-    CLS -->|"可重试：429 / 5xx / 529 / 超时 / 连接断"| BACK["<b>退避</b><br/>• 指数 + 抖动<br/>• 遵守 Retry-After<br/>• 重试预算未耗尽？"]
+    CLS -->|"可重试：429 / 5xx / 529 / 超时 / 连接断"| BACK["<b>退避（指数 + 抖动，遵守 Retry-After）</b><br/>重试预算未耗尽？"]
     BACK -->|"是"| SLOT
     BACK -->|"否"| FB
     CLS -->|"不可重试：400 · 401 · 配额不足 · 内容过滤"| FB{"有 fallback？"}

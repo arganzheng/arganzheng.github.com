@@ -193,21 +193,20 @@ Table: 本文的章节安排
 读后面六个系列时，每一种手段都应该能回答"它在对付[《失效模式》](/llm-failure-modes-nondeterminism-hallucination-and-context.html)的哪一条"。
 
 ```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 300, "rankSpacing": 200}}}%%
 %% 图：七条失效模式各由后面哪一层对付——这张图是整个应用地图的索引：左列是第一篇的七条失效，右列是 L2–L7 六个系列，每条边是一种具体手段
 flowchart LR
-    F1["① 非确定性"] --> L5["<b>L5 评测与可观测</b><br/>• 按分布评<br/>• 录制回放<br/>• 回归门禁<br/>• guardrails"]
-    F2["② 幻觉"] --> L3["<b>L3 检索与知识</b><br/>• 给材料<br/>• 要引用"]
+    F1["① 非确定性"] --> L5["<b>L5 评测与可观测</b><br/>按分布评、录制回放、回归门禁、guardrails"]
+    F2["② 幻觉"] --> L3["<b>L3 检索与知识</b><br/>给材料、要引用"]
     F2 --> L5
-    F2 --> L7["<b>L7 产品与体验</b><br/>• 引用的呈现<br/>• 不确定性的表达"]
-    F3["③ 指令遵循 / prompt 敏感"] --> L2["<b>L2 上下文工程</b><br/>• prompt 当代码<br/>• 预算<br/>• 压缩"]
+    F2 --> L7["<b>L7 产品与体验</b><br/>引用的呈现、不确定性的表达"]
+    F3["③ 指令遵循 / prompt 敏感"] --> L2["<b>L2 上下文工程</b><br/>prompt 当代码、预算、压缩"]
     F3 --> L5
     F4["④ 上下文标称 ≠ 有效"] --> L2
     F4 --> L3
     F5["⑤ 知识截止"] --> L3
-    F5 --> L4["<b>L4 Agent 与 harness</b><br/>• 工具<br/>• 权限<br/>• 沙箱<br/>• 运行时"]
+    F5 --> L4["<b>L4 Agent 与 harness</b><br/>工具、权限、沙箱、运行时"]
     F6["⑥ 供应商变更"] --> L5
-    F6 --> L6["<b>L6 生产与运维</b><br/>• 网关<br/>• 发布<br/>• 安全"]
+    F6 --> L6["<b>L6 生产与运维</b><br/>网关、发布、安全"]
     F7["⑦ 越界"] --> L4
     F7 --> L6
     classDef fail fill:#fdecea,stroke:#c0392b,color:#222

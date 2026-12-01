@@ -93,7 +93,7 @@ flowchart TB
     CK["一个 checkpoint"] --> V["<b>27 个私有变体</b><br/>各自在 Arena 上收集对战"]
     V --> S["<b>27 个分数</b><br/>真实能力 + 各自的随机噪声"]
     S --> MAX["<b>只公布最高的那个</b><br/>撤回其余 26 个"]
-    MAX --> PUB["<b>公布分</b><br/>• = 真实能力 + 最大的噪声<br/>• 系统性偏高（选择偏差）"]
+    MAX --> PUB["公布分 = 真实能力 + 最大的噪声<br/>系统性偏高（选择偏差）"]
     classDef step fill:#fff7e0,stroke:#c98a00,color:#222
     classDef bad fill:#fdecea,stroke:#c0392b,color:#222
     class CK,V,S step

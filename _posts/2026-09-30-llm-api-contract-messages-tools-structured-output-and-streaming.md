@@ -225,7 +225,7 @@ Table: 四家流式接口的事件类型
 %%{init: {"flowchart": {"wrappingWidth": 240}}}%%
 %% 图：一次流式响应的事件时间线与四层超时——连接超时管到连上、首事件超时管到第一个事件（TTFT）、事件间超时管生成卡住、总超时兜底；工具参数分片要等 done 事件再解析，用量只在末尾出现
 flowchart TB
-    C["建连接"] --> E0["<b>开始事件</b><br/>• message_start<br/>• response.created"]
+    C["建连接"] --> E0["<b>开始事件</b><br/>message_start /<br/>response.created"]
     E0 --> E1["<b>文本增量 × n</b><br/>按增量拼接"]
     E1 --> E2["<b>工具参数增量 × m</b><br/>分片字符串，先攒着"]
     E2 --> E3["<b>工具参数 done</b><br/>此时才 json.loads"]

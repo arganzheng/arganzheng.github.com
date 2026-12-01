@@ -168,7 +168,7 @@ flowchart LR
         B1 ~~~ B2 ~~~ B3 ~~~ B4
     end
     subgraph C["平台为 AI 功能负责"]
-        C1["<b>2026-05 慕尼黑地区法院</b><br/>• AI Overview 的不实指控<br/>• 不享有搜索引擎的责任豁免"]
+        C1["<b>2026-05 慕尼黑地区法院</b><br/>AI Overview 的不实指控<br/>不享有搜索引擎的责任豁免"]
     end
     A --> B --> C
     classDef s1 fill:#fff7e0,stroke:#c98a00,color:#222
