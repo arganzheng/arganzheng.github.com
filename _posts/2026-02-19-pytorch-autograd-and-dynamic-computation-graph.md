@@ -213,8 +213,6 @@ v[i] = ∂L/∂y[i]
 
 这个例子里假设 `v = (10, 1)`，意思是：`y[0]` 增加 1，`L` 增加 10；`y[1]` 增加 1，`L` 增加 1。
 
-到这里，这一节的符号都齐了：
-
 | 符号 | 含义 | 形状（本例） | 从哪里来 |
 |---|---|---|---|
 | `x` | 这一步运算的输入 | 3 | 前向 |
@@ -395,7 +393,7 @@ y.backward(torch.ones_like(y))
 
 ### 1. 什么是计算图？
 
-考虑下面的计算：
+**例子**：
 
 ```python title='四行计算：x*x、+3、sum'
 x = torch.tensor(2.0, requires_grad=True)
@@ -403,8 +401,6 @@ y = x * x
 z = y + 3
 loss = z.sum()
 ```
-
-其 forward 关系可以简单表示为：
 
 ```mermaid
 %% 图：它的 forward 关系图：x 同时是 * 的两个操作数，y 加常数 3 得到 z，z 求和得到 loss
@@ -483,7 +479,7 @@ z = y.relu()
 loss = z.sum()
 ```
 
-大致过程是：
+**说明**：
 
 1. 执行 x * 2
 2. 创建乘法结果 y
@@ -702,7 +698,7 @@ flowchart LR
     y["<b>y（non-leaf）</b><br/>requires_grad=True"]
     mul(["<b>MulBackward0</b>"])
     acc(["<b>AccumulateGrad</b><br/>variable 指向 x"])
-    none["None<br/>常数 3 不需要梯度"]
+    none["<b>None</b><br/>常数 3 不需要梯度"]
     x["<b>x（leaf）</b><br/>• requires_grad=True<br/>• grad_fn 为 None"]
     g["x.grad"]
 
@@ -732,8 +728,6 @@ print(y.grad_fn.next_functions)
 acc = y.grad_fn.next_functions[0][0]
 print(acc.variable is x)   # True：这个节点知道要把梯度写给谁
 ```
-
-这样三种 Tensor 在反向图里的位置就齐了：
 
 | Tensor | Python 里的 `grad_fn` | 在反向图里对应什么 | 源码字段（`AutogradMeta`） |
 |---|---|---|---|
@@ -860,8 +854,6 @@ Autograd 和 Optimizer 是两个独立的部件：Autograd 只负责算出梯度
 
 Table: 一个参数在 Adam 训练中对应的数据：位置、写入者和生命周期
 
-下面这段代码把三处数据都打印出来：
-
 ```python title='Adam 走一步之后：.grad 仍是原始梯度，动量在 optimizer.state 里'
 import torch
 from torch import nn
@@ -890,7 +882,7 @@ print(p.grad)                        # None：梯度被清掉
 print(optimizer.state[p]['exp_avg']) # tensor([[0.1000, 0.1000]])：状态原样保留
 ```
 
-这段代码对应三个结论：
+**说明**：
 
 - **`step()` 不改 `.grad`**：Adam 读走梯度后，把一阶矩、二阶矩写进自己的 `state`，`.grad` 保持不变（源码：[`Adam._init_group`](https://github.com/pytorch/pytorch/blob/37e9156f58a51d220ebb7a17b42acfa1b4121430/torch/optim/adam.py#L140-L193) 在第一次 step 时为每个有梯度的参数创建这三项）。
 - **`zero_grad()` 不清状态**：它只清 `.grad`。Adam 的状态从第一次 step 起一直存在，直到 Optimizer 对象被销毁。
@@ -976,7 +968,7 @@ run(True)    # None 0.69 -> 0.69              u 被跳过
 run(False)   # tensor([0.]) 0.69 -> 0.6831    u 仍被 weight decay 改小
 ```
 
-所以原来那句"业务代码不能无条件假设 `parameter.grad` 一定是 Tensor"指的是两件事：
+所以业务代码不能无条件假设 `parameter.grad` 一定是 Tensor，这包含两件事：
 
 1. **读 `.grad` 之前要判空**。统计梯度范数、写日志、手动改梯度的代码，如果直接写 `p.grad.norm()`，遇到这一步没参与 forward 的参数、被冻结的参数，或者在 `zero_grad()` 之后、`backward()` 之前读取，都会因为 `None` 报错。应当写成：
 
@@ -1076,7 +1068,7 @@ flowchart TB
         k_fn["<b>loss.grad_fn</b><br/>MseLossBackward0"]
         k_sv1["<b>saved tensors</b><br/>outputs, targets"]
         k_fn2["<b>next_functions →</b><br/>AddmmBackward0 / ReluBackward0 …"]
-        k_sv2["<b>saved tensors</b><br/>每一层的激活值<br/>（backward 之前 / retain_graph 时）"]
+        k_sv2["<b>saved tensors</b><br/>• 每一层的激活值<br/>• backward 之前 / retain_graph 时"]
         k_list -->|"引用"| k_loss
         k_loss -->|"引用"| k_fn
         k_fn -->|"持有"| k_sv1
@@ -1501,7 +1493,7 @@ y.backward()
 print(x.grad)  # tensor(6.)
 ```
 
-这里：
+**说明**：
 
 - forward：y = x²
 - 局部导数：dy/dx = 2x

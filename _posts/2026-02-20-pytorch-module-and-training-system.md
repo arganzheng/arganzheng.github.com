@@ -124,7 +124,7 @@ class MLP(nn.Module):
         return self.fc2(hidden)
 ```
 
-可以看出，模型的定义其实是由两个部分组成：
+模型的定义由两个部分组成：
 
 1. `__init__`：
     定义有哪些子 Module、Parameter 和 Buffer
@@ -326,7 +326,7 @@ flowchart TB
 
 ### 1. 为什么需要注册？
 
-先澄清一件事：第二章的 `MLP` 里写的 `self.fc1 = nn.Linear(...)`、`self.fc2 = nn.Linear(...)` **已经是注册**了——不是"没注册的写法"。`nn.Module` 重写了 Python 的属性赋值（下一节的 `__setattr__`），凡是把一个 `Parameter`、一个子 `Module` 赋给 `self.xxx`，它就悄悄把这个对象登记进自己的内部字典（`_parameters` / `_modules`）。你什么都不用多做，注册在赋值的那一刻就发生了。
+第二章的 `MLP` 里写的 `self.fc1 = nn.Linear(...)`、`self.fc2 = nn.Linear(...)` **已经是注册**了——不是"没注册的写法"。`nn.Module` 重写了 Python 的属性赋值（下一节的 `__setattr__`），凡是把一个 `Parameter`、一个子 `Module` 赋给 `self.xxx`，它就悄悄把这个对象登记进自己的内部字典（`_parameters` / `_modules`）。你什么都不用多做，注册在赋值的那一刻就发生了。
 
 那为什么还要有"注册"这个概念？因为训练系统里有一大堆事是**替你自动做**的，它们都靠这份登记簿：
 
@@ -637,8 +637,6 @@ self.register_buffer(
 
 Table: Parameter、Buffer 与普通属性的行为
 
-这张表是理解模型状态的关键。
-
 ### 5. 为什么普通 Tensor 不会自动迁移？
 
 ```python title='BadModule：普通 Tensor 属性'
@@ -876,7 +874,7 @@ def evaluate(
     return total_loss / total_count
 ```
 
-这里同时处理了：
+**说明**：
 
 - Module 评估状态；
 - 不记录梯度；
@@ -1464,8 +1462,6 @@ for inputs, targets in loader:
     scaler.update()
 ```
 
-这三行各自做了什么、和 autocast、Optimizer 之间怎么配合，用一次迭代的时序来看：
-
 ![GradScaler 的一次迭代：autocast 前向返回 outputs 和 loss，scale 放大 loss，backward，step 内部 unscale 并查溢出、梯度正常才调用 optimizer.step，update 调整 scale](/img/in-post/pytorch-module-gradscaler-timeline.svg)
 
 1. `with autocast(dtype=float16)`：forward 中 matmul 等算子用 FP16 计算，loss 等归约算子保持 FP32，返回 outputs、loss。
@@ -1477,7 +1473,10 @@ for inputs, targets in loader:
    - 发现 inf / nan：跳过本步 `optimizer.step()`，参数保持不变（所以图里 `optimizer.step()` 画成虚线框）。
 5. `scaler.update()`：本步溢出 → scale ÷= 2；连续 2000 步正常 → scale ×= 2。
 
-要点有两个：`scaler.step()` 内部才做 unscale 和溢出检查，所以如果需要在 step 前做梯度裁剪，必须先显式调用 `scaler.unscale_(optimizer)`；`scaler.update()` 让 scale 自适应——溢出就减半、长期稳定就翻倍，这也是它必须在每步 `step()` 之后调用的原因。
+**说明**：
+
+1. `scaler.step()` 内部才做 unscale 和溢出检查，所以如果需要在 step 前做梯度裁剪，必须先显式调用 `scaler.unscale_(optimizer)`。
+2. `scaler.update()` 让 scale 自适应——溢出就减半、长期稳定就翻倍，这也是它必须在每步 `step()` 之后调用的原因。
 
 BF16 的指数范围接近 FP32，很多训练场景不需要和 FP16 完全相同的缩放策略，但具体行为仍取决于硬件、算子和版本。
 
@@ -1598,17 +1597,17 @@ start_epoch = checkpoint["epoch"] + 1
 
 如果只加载模型而不加载 Optimizer state，训练可能不能从原来的优化轨迹继续。
 
-一个完整的 save / resume 流程如下。save 时是“收集所有会影响后续训练轨迹的状态”，resume 时则有严格的先后顺序——模型对象必须先由代码构造出来，`optimizer` 又必须在 `model.to(device)` 之后才能 `load_state_dict`，否则 Optimizer state 会留在 CPU 上、与参数设备不一致：
+save 时是“收集所有会影响后续训练轨迹的状态”，resume 时则有严格的先后顺序——模型对象必须先由代码构造出来，`optimizer` 又必须在 `model.to(device)` 之后才能 `load_state_dict`，否则 Optimizer state 会留在 CPU 上、与参数设备不一致：
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：save 时收集的全部状态：模型、优化器、scheduler、scaler、进度、RNG 与 Sampler 位置
 flowchart TB
     subgraph trainer["训练器持有的状态（save 时收集）"]
-        S1["<b>model.state_dict()</b><br/>参数 + 持久化 Buffer"]
+        S1["<b>model.state_dict()</b><br/>• 参数<br/>• 持久化 Buffer"]
         S2["<b>optimizer.state_dict()</b><br/>• exp_avg / exp_avg_sq<br/>• step / param_groups"]
-        S3["<b>scheduler.state_dict()</b><br/>last_epoch、base_lrs"]
-        S4["<b>scaler.state_dict()</b><br/>当前 scale、growth_tracker"]
+        S3["<b>scheduler.state_dict()</b><br/>• last_epoch<br/>• base_lrs"]
+        S4["<b>scaler.state_dict()</b><br/>• 当前 scale<br/>• growth_tracker"]
         S5["<b>epoch + global_step</b><br/>训练进度"]
         S6["<b>RNG 状态</b><br/>• random<br/>• numpy<br/>• torch<br/>• cuda"]
         S7["<b>DataLoader / Sampler 位置</b><br/>epoch 内已消费的 batch 数"]
@@ -1616,7 +1615,7 @@ flowchart TB
         S3 ~~~ S4
         S5 ~~~ S6
     end
-    CK["checkpoint = dict(...) 收齐全部状态<br/>torch.save(checkpoint, tmp)<br/>os.replace(tmp, path) 原子写入"]
+    CK["<b>写 checkpoint</b><br/>1. checkpoint = dict(...) 收齐全部状态<br/>2. torch.save(checkpoint, tmp)<br/>3. os.replace(tmp, path) 原子写入"]
     S2 --> CK
     S4 --> CK
     S6 --> CK
@@ -1634,13 +1633,13 @@ resume 是 save 的逆过程，但顺序不能乱：
 %%{init: {"flowchart": {"wrappingWidth": 620}}}%%
 %% 图：resume 的六步顺序：先构造对象，load 权重，to(device)，再 load 优化器状态
 flowchart TB
-    R0["torch.load(path, map_location='cpu')<br/>weights_only=True 默认，只含 Tensor / 基本容器"]
-    R1["1. 用代码重新构造 model / optimizer / scheduler<br/>state_dict 里没有类定义和 forward"]
-    R2["2. model.load_state_dict(ckpt#91;'model'#93;, strict=True)<br/>校验 key 与 shape"]
+    R0["<b>torch.load(path, map_location='cpu')</b><br/>weights_only=True 默认，只含 Tensor / 基本容器"]
+    R1["<b>1. 用代码重新构造 model / optimizer / scheduler</b><br/>state_dict 里没有类定义和 forward"]
+    R2["<b>2. model.load_state_dict(ckpt#91;'model'#93;, strict=True)</b><br/>校验 key 与 shape"]
     R3["3. model.to(device)"]
-    R4["4. optimizer.load_state_dict(ckpt#91;'optimizer'#93;)<br/>必须在 to(device) 之后：state 会被搬到参数所在设备"]
+    R4["<b>4. optimizer.load_state_dict(ckpt#91;'optimizer'#93;)</b><br/>必须在 to(device) 之后：state 会被搬到参数所在设备"]
     R5["5. scheduler / scaler.load_state_dict"]
-    R6["6. 恢复 RNG 状态，start_epoch = epoch + 1<br/>Sampler.set_epoch / 跳过已消费 batch"]
+    R6["<b>6. 恢复 RNG 状态，start_epoch = epoch + 1</b><br/>Sampler.set_epoch / 跳过已消费 batch"]
     R0 --> R1 --> R2 --> R3 --> R4 --> R5 --> R6
 
     classDef io fill:#fff8e1,stroke:#f9a825;

@@ -197,7 +197,7 @@ flowchart TB
 
 Table: 三条相互交织的线索：抽象线、执行线、工程线
 
-需要说明的是，这条主线按**职责层**推进，而不是按源码目录。PyTorch 的源码按库分层是 `torch/`（Python）→ `torch/csrc/`（绑定、Autograd 引擎、c10d）→ `aten/src/ATen/`（Dispatcher、算子）→ `c10/`（TensorImpl、Device、Allocator），两种分层并不重合：[《Tensor 与内存布局》](/pytorch-tensor-and-memory-layout.html)讲的 Tensor 元数据在源码上住在最底层的 c10，却是用户最先接触、其余一切所依赖的抽象，所以放在最前面。[《PyTorch 整体介绍》](/pytorch-overall-introduction.html)会给出一张"组件 → 源码位置 → 职责层 → 展开篇"的对照表；从《Tensor 与内存布局》到《分布式 PyTorch》的八篇，小结各附一张"本篇涉及的源码位置"表，把该篇讨论的机制落到具体文件；[《PyTorch 的工程体系》](/pytorch-engineering-system.html)的仓库地图则给出完整目录。读者可以随时在职责层和源码层两个坐标系之间切换。
+这条主线按**职责层**推进，而不是按源码目录。PyTorch 的源码按库分层是 `torch/`（Python）→ `torch/csrc/`（绑定、Autograd 引擎、c10d）→ `aten/src/ATen/`（Dispatcher、算子）→ `c10/`（TensorImpl、Device、Allocator），两种分层并不重合：[《Tensor 与内存布局》](/pytorch-tensor-and-memory-layout.html)讲的 Tensor 元数据在源码上住在最底层的 c10，却是用户最先接触、其余一切所依赖的抽象，所以放在最前面。[《PyTorch 整体介绍》](/pytorch-overall-introduction.html)会给出一张"组件 → 源码位置 → 职责层 → 展开篇"的对照表；从《Tensor 与内存布局》到《分布式 PyTorch》的八篇，小结各附一张"本篇涉及的源码位置"表，把该篇讨论的机制落到具体文件；[《PyTorch 的工程体系》](/pytorch-engineering-system.html)的仓库地图则给出完整目录。读者可以随时在职责层和源码层两个坐标系之间切换。
 
 把上面几条线索、源码坐标和后文"贯穿全系列的实践线"合在一起，十篇文章可以汇总成一张表：
 

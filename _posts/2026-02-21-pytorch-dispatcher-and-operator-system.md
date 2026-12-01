@@ -418,7 +418,7 @@ Operator Table 里填的函数，就是实现层的入口。它有三种来源�
 
 Table: 实现入口函数的三种来源
 
-这里要澄清“Native Functions”的双重身份：**声明**在 `native_functions.yaml`（第二章，定义），**函数主体**在 `aten/src/ATen/native/`（本章，实现）。二者由第三章的注册代码连接。
+“Native Functions”有两重身份：**声明**在 `native_functions.yaml`（第二章，定义），**函数主体**在 `aten/src/ATen/native/`（本章，实现）。二者由第三章的注册代码连接。
 
 下面是前两种来源在 v2.10.0 里的真实代码。
 
@@ -936,16 +936,17 @@ z = torch.add(x, y)
    - 构造结果 Tensor，挂上 `grad_fn`
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：用户调用时的路径：torch.add → Binding → at::add → Dispatcher → Autograd 包装 → 再次分发 → TensorIterator → CUDA Kernel
 flowchart TB
     P[torch.add] --> B[Python Binding] --> API[at::add]
     API --> D[Dispatcher]
-    D -->|AutogradCUDA| AG[Autograd 包装<br/>记录 AddBackward0]
+    D -->|AutogradCUDA| AG["<b>Autograd 包装</b><br/>记录 AddBackward0"]
     AG -->|再次分发| D
     D -->|CUDA| NF[at::native::add]
     NF --> TI[TensorIterator]
     TI --> K[CUDA Kernel]
-    K --> R[结果 Tensor<br/>带 grad_fn]
+    K --> R["<b>结果 Tensor</b><br/>带 grad_fn"]
 ```
 
 ### 3. 换一个上下文

@@ -178,17 +178,16 @@ print(x.is_contiguous(), y.is_contiguous())   # True False
 
 ### 3. Tensor 的核心字段
 
-可以用一张图表示 Tensor 如何解释 Storage：
-
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：Tensor 如何解释 Storage：storage_offset、sizes、strides、dtype / device 共同决定一个 view
 flowchart LR
-    S[Storage<br/>一段底层数据]
-    O[storage_offset<br/>起始位置]
-    Z[sizes / shape<br/>逻辑形状]
-    T[strides<br/>维度步长]
-    D[dtype / device<br/>类型与设备]
-    V[Tensor View<br/>逻辑访问方式]
+    S["<b>Storage</b><br/>一段底层数据"]
+    O["<b>storage_offset</b><br/>起始位置"]
+    Z["<b>sizes / shape</b><br/>逻辑形状"]
+    T["<b>strides</b><br/>维度步长"]
+    D["<b>dtype / device</b><br/>类型与设备"]
+    V["<b>Tensor View</b><br/>逻辑访问方式"]
 
     S --> V
     O --> V
@@ -197,7 +196,7 @@ flowchart LR
     D --> V
 ```
 
-其中：
+**说明**：
 
 - `Storage` 提供真实的数据存储；
 - `storage_offset` 决定 Tensor 从 Storage 的哪个位置开始；
@@ -306,7 +305,7 @@ y = x.view(2, 3)
 
 这个例子的结果和上一节的图完全一样：`y` 的 shape 是 `(2, 3)`、stride 是 `(3, 1)`，与 `x` 共用一份 storage。
 
-如果布局不满足要求，`view()` 通常会直接报错，而不是自动复制。这里先给一个后面反复用到的词一个最短的定义：**contiguous**（连续）指 Tensor 的元素在底层存储里的顺序，和按行优先一个个数过去的逻辑顺序完全一致——上一章 `x` 是，`y` 不是。`view()` 能不能成功，本质上是在问"目标形状能不能用一组 stride 描述当前存储"；对 contiguous 的 Tensor 永远可以。第六章专门讲它。
+如果布局不满足要求，`view()` 通常会直接报错，而不是自动复制。**contiguous**（连续）指 Tensor 的元素在底层存储里的顺序，和按行优先一个个数过去的逻辑顺序完全一致——上一章 `x` 是，`y` 不是。`view()` 能不能成功，本质上是在问"目标形状能不能用一组 stride 描述当前存储"；对 contiguous 的 Tensor 永远可以。第六章专门讲它。
 
 **`reshape()`**
 
@@ -591,7 +590,7 @@ Table: 转置后的 y 按逻辑顺序读，storage 下标的步长不是常数
 z = y.contiguous().view(6)
 ```
 
-这里的过程是：
+**说明**：
 
 1. y：非连续 view
 2. contiguous()：创建连续副本
@@ -1194,7 +1193,7 @@ y2.untyped_storage().data_ptr() == y.untyped_storage().data_ptr()   # True：仍
 
 反过来，如果想让 `(3,)` 当成“三行一列”去广播，自动规则帮不上忙（它只会在前面补维），要自己写 `y.unsqueeze(1)` 得到 `(3, 1)`。
 
-要说明的是，上面是**等价写法**，不是 PyTorch 内部真的调用了这两个函数。查源码可以看到，`x + y` 既不调用 `unsqueeze`，也不生成 `expand` 视图，而是在遍历元素之前直接算出同样的 shape 和 stride：
+上面是**等价写法**，不是 PyTorch 内部真的调用了这两个函数。查源码可以看到，`x + y` 既不调用 `unsqueeze`，也不生成 `expand` 视图，而是在遍历元素之前直接算出同样的 shape 和 stride：
 
 | 场景 | 源码位置 | 怎么处理前面缺的维度 |
 |---|---|---|

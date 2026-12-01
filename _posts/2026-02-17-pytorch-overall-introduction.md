@@ -133,7 +133,7 @@ layer = nn.Linear(128, 256, device=device)
 y = layer(x)
 ```
 
-这段代码表达了几个关键动作：
+**说明**：
 
 - 创建一个形状为 `(32, 128)` 的 Tensor；
 - 创建一个输入维度为 128、输出维度为 256 的线性层；
@@ -142,7 +142,7 @@ y = layer(x)
 
 用户不需要直接管理底层计算库或编写设备 Kernel，但这些工作仍然会由 PyTorch 及其依赖的后端完成。
 
-需要注意，**Python API 是 PyTorch 最主要的用户入口，但 Python 层并不只是简单的包装层**。模型组织、训练流程以及部分编译逻辑都可能由 Python 代码承担；C++ 运行时、算子实现和设备后端则承担 Tensor 管理、算子分发与具体执行等关键职责。
+**Python API 是 PyTorch 最主要的用户入口，但 Python 层并不只是简单的包装层**。模型组织、训练流程以及部分编译逻辑都可能由 Python 代码承担；C++ 运行时、算子实现和设备后端则承担 Tensor 管理、算子分发与具体执行等关键职责。
 
 ### 2. PyTorch 的基本组成
 
@@ -249,7 +249,7 @@ Dispatcher 的职责也不只是判断“走 CPU 还是 CUDA”。自动求导�
 
 #### PyTorch 不只是 Python API
 
-考虑下面的代码：
+**例子**：
 
 ```python title='两个 CUDA 张量相加'
 import torch
@@ -330,8 +330,6 @@ Table: 容易混淆的 PyTorch 概念
 - 编译流程可能利用自动求导相关机制生成前向图和反向图，并以 FX 等形式表示，但这些图仍不等同于最终的设备执行计划。
 
 建立这些边界之后，再阅读源码或分析性能，就可以更明确地判断：当前讨论的是用户编程接口、模型组织、算子语义、分发机制、图表示，还是设备上的实际计算。
-
-后续的静态分层图和动态执行路径，将在这些概念边界的基础上进一步展开。
 
 ## 三、PyTorch 与其他深度学习框架
 
@@ -971,9 +969,7 @@ Autograd 包装层随后发起 **Redispatch（重新分发）**，使用排除�
 
 此时，`z` 已包含相应的形状、数据类型、设备和存储信息，也关联了后续求导所需的 `grad_fn`。
 
-但需要区分两件事：
-
-**Python 调用返回，不等于 GPU 计算已经完成。**
+但 **Python 调用返回，不等于 GPU 计算已经完成。**
 
 CUDA 计算通常是异步提交的。Python 得到 `z` 时，加法 Kernel 可能仍在排队或执行。同一 Stream 中后续提交的计算会按顺序执行，因此程序可以继续提交依赖 `z` 的设备操作，而不必在每次算子调用后等待 GPU。
 
@@ -996,7 +992,7 @@ CUDA 计算通常是异步提交的。Python 得到 `z` 时，加法 Kernel 可�
 
 此外，ATen 是一个算子体系，而不是 Dispatcher 之后的单一中转层。它既提供第三步中的算子接口，也包含第五步中的大量后端实现。因此，本章按照调用中的职责展开，而不把“ATen Operator”另外列为后端计算之前的一站。
 
-理解本章时，首先记住主线即可：**用户发起调用，绑定层连接语言边界，算子接口提供契约，Dispatcher 选择处理者，后端组织计算，结果携带必要的状态返回。**
+本章的主线是：**用户发起调用，绑定层连接语言边界，算子接口提供契约，Dispatcher 选择处理者，后端组织计算，结果携带必要的状态返回。**
 
 这些接口、注册机制和实现代码在源码中如何组织，正是第七章要介绍的第三张地图。
 
@@ -1035,11 +1031,9 @@ Table: PyTorch 源码目录与库的分层
 
 编译之后，这四层对应几个动态库：`libc10`（c10）、`libtorch_cpu` 与 `libtorch_cuda`（ATen 和 `torch/csrc` 中与 Python 无关的部分：Autograd 引擎、c10d 等）、`libtorch_python`（Python 绑定）。`import torch` 时它们被依次加载；[《C++ 扩展与自定义算子》](/pytorch-cpp-extension-and-custom-operators.html)里的 C++ 扩展链接的正是这些库，ABI 问题也由此而来。
 
-下面自上而下逐层说明每一层放什么、向上提供什么。
-
 ### 1. `torch/`：Python 层
 
-用户直接接触的一切都在这里：`torch.nn`、`torch.optim`、`torch.utils.data`、`torch.distributed` 的 Python 侧，以及 `torch.Tensor` 的大部分 Python 方法。值得注意的是**编译栈的主体也在这一层**：Dynamo（`torch/_dynamo`）、AOTAutograd（`torch/_functorch`）、Inductor（`torch/_inductor`）和 FX（`torch/fx`）都是 Python 代码——编译器分析的是 Python 程序，产出的是 Triton / C++ 源码，它自己不必是 C++。
+用户直接接触的一切都在这里：`torch.nn`、`torch.optim`、`torch.utils.data`、`torch.distributed` 的 Python 侧，以及 `torch.Tensor` 的大部分 Python 方法。**编译栈的主体也在这一层**：Dynamo（`torch/_dynamo`）、AOTAutograd（`torch/_functorch`）、Inductor（`torch/_inductor`）和 FX（`torch/fx`）都是 Python 代码——编译器分析的是 Python 程序，产出的是 Triton / C++ 源码，它自己不必是 C++。
 
 这一层不做 Tensor 计算。所有真正的计算都通过 `torch._C` 这个扩展模块进入下一层。
 
@@ -1110,7 +1104,7 @@ Table: 组件、源码位置与系列篇章的对照
 
 ## 八、PyTorch 工程中最重要的几个边界
 
-前面三张地图描述的是"系统由什么组成、代码怎么流动、东西在哪"。读源码和做取舍时，更常遇到的是四个反复出现的边界。先用一张表汇总，再逐个展开：
+前面三张地图描述的是"系统由什么组成、代码怎么流动、东西在哪"。读源码和做取舍时，更常遇到的是四个反复出现的边界：
 
 | 边界 | 一侧 | 另一侧 | 工程取舍 | 典型例子 | 展开篇 |
 |---|---|---|---|---|---|
