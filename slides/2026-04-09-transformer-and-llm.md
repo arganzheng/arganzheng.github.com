@@ -134,6 +134,16 @@ encoder 双向读源句、decoder causal 生成、cross-attention 读 encoder �
 
 <!-- v -->
 
+### 同一张结构图的三种走法
+
+![训练的前向、prefill、decode 第 1 步在每个方框上的形状：差别集中在位置 embedding 的行号和 attention 里 K、V 的读写](/img/in-post/transformer-02-three-passes-on-structure.svg){: style="max-height: 520px"}
+
+<aside class="notes" markdown="1">
+玩具模型 d = 8、2 头、V = 16。三种走法经过同样的方框、同一份参数。decode 的位置 embedding 只取 1 行，行号 = cache 里已有的 token 数；Q 只有 1 行，K、V 是 cache 里的历史加新算的 1 行，打分表 1 × 4，没有要遮的格子。prefill 的前 2 行 logits 不用。
+</aside>
+
+<!-- v -->
+
 ### 数字
 
 - 有 / 无 KV cache 输出逐 token **一致**；prompt 256 生成 256 快 **7.9 倍**
