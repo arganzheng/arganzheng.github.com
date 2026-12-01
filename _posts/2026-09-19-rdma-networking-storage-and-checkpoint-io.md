@@ -80,7 +80,7 @@ Table: 网络与存储层的引擎需求
 
 Table: 网络与存储这一层在内核、进程和存储上留下的东西
 
-四条读法：
+**说明**：
 
 **1、三个地方，三种可见性。**内核那一档（驱动、netns 模式）要 ssh 上节点看；持久存储那一档（checkpoint、权重、缓存块）是文件，看得见也数得清；最麻烦的是中间一档——NCCL 选的路径、host 内存里那份还没上传的副本——它们不在任何 API 对象里，`kubectl` 看不到，只能从日志和指标里倒推。
 
@@ -144,8 +144,6 @@ NCCL 的 IB transport 需要的是另一条路：
 
 Table: overlay 与 RDMA 直通的对照
 
-第三章到第五章就是把右边那一列一项项铺出来。
-
 ## 三、第二张网卡：Multus 与 NetworkAttachmentDefinition
 
 ### 1. Multus 的位置：thin 与 thick
@@ -183,27 +181,28 @@ v4.3.0 的 DRA 支持基于 Kubernetes 1.26–1.30 的 alpha API，与 1.31 起�
 
 ### 3. 四种接入方式
 
-RDMA 网卡进 Pod 的第二张网卡有四种常见接法。它们决定的是**IP 接口**怎么进 Pod；RDMA 设备文件由第四章的 device plugin 负责，两者是正交的。下图把这两条链放在一起看：kubelet 创建 Pod 时分别走 CNI 和 device plugin 两个扩展点，前者给 Pod 两个 IP 接口（`eth0` 走内核协议栈；`net1` 也是内核接口，但 NCCL 只用它做握手），后者把 `/dev/infiniband/*` 挂进容器；NCCL 的数据面最终只经 verbs 直达 HCA，两条链在此汇合。唯一的交叉点是 NAD 上的 `resourceName` 注解——host-device/sriov 接法需要 CNI 知道 device plugin 分到了哪张网卡。
+RDMA 网卡进 Pod 的第二张网卡有四种常见接法。它们决定的是**IP 接口**怎么进 Pod；RDMA 设备文件由第四章的 device plugin 负责，两者是正交的。下图中，kubelet 创建 Pod 时分别走 CNI 和 device plugin 两个扩展点，前者给 Pod 两个 IP 接口（`eth0` 走内核协议栈；`net1` 也是内核接口，但 NCCL 只用它做握手），后者把 `/dev/infiniband/*` 挂进容器；NCCL 的数据面最终只经 verbs 直达 HCA，两条链在此汇合。唯一的交叉点是 NAD 上的 `resourceName` 注解——host-device/sriov 接法需要 CNI 知道 device plugin 分到了哪张网卡。
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 260}}}%%
 %% 图：RDMA 网卡进 Pod 的两条链：CNI 扩展点给 Pod eth0 与 net1 两个 IP 接口，device plugin 把 /dev/infiniband/* 挂进去
 flowchart TB
-    PodSpec["<b>Pod spec</b><br/>annotations: k8s.v1.cni.cncf.io/networks: rdma-net<br/>resources.limits: rdma/rdma_shared_device_a: 1"]
+    PodSpec["<b>Pod spec</b><br/>• annotations: k8s.v1.cni.cncf.io/networks: rdma-net<br/>• resources.limits: rdma/rdma_shared_device_a: 1"]
     subgraph ipchain["IP 接口这条链（第三章，CNI 扩展点）"]
         Kubelet1["kubelet 调 CNI ADD"]
-        NAD["<b>NAD rdma-net</b><br/>spec.config = CNI JSON<br/>注解 resourceName（host-device/sriov 才需要）"]
+        NAD["<b>NAD rdma-net</b><br/>• spec.config = CNI JSON<br/>• 注解 resourceName（host-device/sriov 才需要）"]
         Multus["<b>Multus 元插件</b><br/>读 networks 注解，取 NAD，逐个调 delegate"]
-        DefCNI["<b>默认 CNI</b><br/>Calico / Cilium / Flannel"]
-        Delegate["<b>delegate CNI</b><br/>ipoib / macvlan / host-device / sriov"]
-        Eth0["<b>eth0：veth + overlay IP</b><br/>Service / NetworkPolicy / DNS 只认它<br/>数据走内核协议栈"]
-        Net1["<b>net1：RDMA 侧 IP</b><br/>IPoIB 子接口 / macvlan / VF<br/>内核接口，只承担 OOB 握手与 RoCE GID"]
+        DefCNI["<b>默认 CNI</b><br/>• Calico<br/>• Cilium<br/>• Flannel"]
+        Delegate["<b>delegate CNI</b><br/>• ipoib<br/>• macvlan<br/>• host-device<br/>• sriov"]
+        Eth0["<b>eth0：veth + overlay IP</b><br/>• Service / NetworkPolicy / DNS 只认它<br/>• 数据走内核协议栈"]
+        Net1["<b>net1：RDMA 侧 IP</b><br/>• IPoIB 子接口 / macvlan / VF<br/>• 内核接口，只承担 OOB 握手与 RoCE GID"]
     end
     subgraph devchain["设备文件这条链（第四章，device plugin 扩展点）"]
         Kubelet2["kubelet 调 device plugin Allocate"]
-        DP["rdma-shared-dev-plugin（一组 PF × rdmaHcaMax）<br/>或 SR-IOV device plugin（一 VF 一 Pod）"]
-        DevFiles["/dev/infiniband/uverbsN umadN issmN rdma_cm<br/>以 rwm 挂进容器；需 IPC_LOCK"]
+        DP["<b>RDMA device plugin</b><br/>• rdma-shared-dev-plugin（一组 PF × rdmaHcaMax）<br/>• 或 SR-IOV device plugin（一 VF 一 Pod）"]
+        DevFiles["<b>RDMA 设备文件</b><br/>• /dev/infiniband/uverbsN umadN issmN rdma_cm<br/>• 以 rwm 挂进容器<br/>• 需 IPC_LOCK"]
     end
-    Verbs["<b>NCCL IB transport</b><br/>用户态 verbs 经 uverbsN 下发工作请求<br/>数据 GPU 显存 ⇄ HCA（GPUDirect RDMA），绕过内核协议栈"]
+    Verbs["<b>NCCL IB transport</b><br/>• 用户态 verbs 经 uverbsN 下发工作请求<br/>• 数据 GPU 显存 ⇄ HCA（GPUDirect RDMA），绕过内核协议栈"]
 
     PodSpec --> Kubelet1
     PodSpec --> Kubelet2
@@ -295,7 +294,7 @@ Network Operator 的例子（`example/crs/mellanox.com_v1alpha1_nicclusterpolicy
 
 分配时发生什么（`pkg/resources/server.go`）：`Allocate` 对每个容器返回同一份 `deviceSpec`——非 CDI 模式下是 `ContainerAllocateResponse.Devices`，CDI 模式下（`useCdi`）是以 `nvidia.com` 为前缀的 CDI 注解。`deviceSpec` 由 `getDevicesSpec` 汇总所有匹配网卡的 `GetRdmaSpec()`，而 `pkg/resources/rdma_device_spec.go` 的 `Get` 用 `utils.GetRdmaDevices(pciAddress)` 从 PCI 地址找到 RDMA 设备再列出其字符设备，每个以 `HostPath == ContainerPath`、权限 `rwm` 挂入。`VerifyRdmaSpec` 要求 `rdma_cm`、`umad`、`uverbs` 三类设备都在（`requiredRdmaDevices`）。也就是说，Pod 请求 `rdma/rdma_shared_device_a: 1` 之后，容器里会出现该资源下所有网卡的 `/dev/infiniband/uverbsN`、`umadN`、`issmN` 与共享的 `/dev/infiniband/rdma_cm`。
 
-两点常被忽略：
+**说明**：
 
 - 它**没有**做 GPU 亲和。一个 8 卡 8 网卡的节点配成一个资源，Pod 拿到的是 8 张网卡的设备文件，由 NCCL 自己按 PCIe 距离选卡；想让 Pod 只看到某几张，要拆成多个 `configList` 项（用 `ifNames` 分组）并请求对应的资源名。
 - 它**要求** RDMA 子系统处于 shared netns 模式：`resources_manager.go` 的 `ValidateRdmaSystemMode` 调 `netlink.RdmaSystemGetNetnsMode`，返回 `exclusive` 就报错退出（见本章第 4 节）。
@@ -448,21 +447,22 @@ GPUDirect RDMA 需要 GPU 驱动侧的 `nvidia_peermem` 模块（把显存作为
 
 ### 3. 两个 Operator 的顺序
 
-两者的依赖关系是：**nvidia_peermem 要针对当前的 OFED 内核模块编译并在其后加载**。所以推荐顺序是 Network Operator 的 OFED 驱动先就位，GPU Operator 的驱动容器再启动；OFED 升级重载后，`nvidia-peermem-ctr` 的 `reload_nvidia_peermem` 负责重新加载。Network Operator 用节点标签 `network.nvidia.com/operator.mofed.wait` 表达"OFED 尚未就绪"（`controllers/mofed_wait_labels.go` 设置：`mofed-container` 未 Ready 时为 `"true"`，Ready 后改为 `"false"`，标签并不删除；`pkg/nodeinfo/attributes.go` 的 `NodeLabelWaitOFED`）；这个标签出现在 Network Operator Helm values 的 `sriovOperatorConfig.configDaemonNodeSelector` 里（`mofed.wait: "false"`）。GPU Operator 在 `internal/nodeinfo/attributes.go` 里定义了同名常量，但 v26.7.0 的控制器并不读它；GPU 侧认的是 OFED 容器在 `/run/mellanox/drivers` 下写出的 `.driver-ready`（Network Operator 的 OFED 容器探针查的就是它，GPU Operator validator 的 `MOFED.runValidation` 也 `stat` 这个文件）。两个 Operator 各自的 Helm 参数与安装顺序以 NVIDIA 文档为准，本篇只说明机制。把这条依赖链画出来，两个 Operator 之间靠的是同一个宿主机路径：
+两者的依赖关系是：**nvidia_peermem 要针对当前的 OFED 内核模块编译并在其后加载**。所以推荐顺序是 Network Operator 的 OFED 驱动先就位，GPU Operator 的驱动容器再启动；OFED 升级重载后，`nvidia-peermem-ctr` 的 `reload_nvidia_peermem` 负责重新加载。Network Operator 用节点标签 `network.nvidia.com/operator.mofed.wait` 表达"OFED 尚未就绪"（`controllers/mofed_wait_labels.go` 设置：`mofed-container` 未 Ready 时为 `"true"`，Ready 后改为 `"false"`，标签并不删除；`pkg/nodeinfo/attributes.go` 的 `NodeLabelWaitOFED`）；这个标签出现在 Network Operator Helm values 的 `sriovOperatorConfig.configDaemonNodeSelector` 里（`mofed.wait: "false"`）。GPU Operator 在 `internal/nodeinfo/attributes.go` 里定义了同名常量，但 v26.7.0 的控制器并不读它；GPU 侧认的是 OFED 容器在 `/run/mellanox/drivers` 下写出的 `.driver-ready`（Network Operator 的 OFED 容器探针查的就是它，GPU Operator validator 的 `MOFED.runValidation` 也 `stat` 这个文件）。两个 Operator 各自的 Helm 参数与安装顺序以 NVIDIA 文档为准，本篇只说明机制。两个 Operator 之间靠的是同一个宿主机路径：
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 260}}}%%
 %% 图：两个 Operator 的顺序：Network Operator 的 OFED 驱动先就位并写出 .driver-ready，GPU Operator 的驱动容器再启动并加载 nvidia_peermem
 flowchart TB
-    NCP["NicClusterPolicy.spec.ofedDriver<br/>（Network Operator）"]
-    OFED["OFED / DOCA 驱动容器 DaemonSet<br/>加载 mlx5_core · ib_core · ib_uverbs · rdma_cm"]
+    NCP["<b>Network Operator</b><br/>NicClusterPolicy.spec.ofedDriver"]
+    OFED["<b>OFED / DOCA 驱动容器 DaemonSet</b><br/>• 加载 mlx5_core<br/>• 加载 ib_core<br/>• 加载 ib_uverbs<br/>• 加载 rdma_cm"]
     Publish["<b>驱动树发布到宿主机</b><br/>/run/mellanox/drivers"]
-    WaitLabel["节点标签 network.nvidia.com/operator.mofed.wait<br/>OFED 就绪前为 true，就绪后改为 false"]
-    CP["ClusterPolicy.spec.driver.rdma.enabled = true<br/>（GPU Operator）"]
-    GPUDrv["<b>GPU 驱动容器 DaemonSet</b><br/>nvidia / nvidia_uvm / nvidia_modeset"]
-    Peermem["<b>nvidia-peermem-ctr sidecar</b><br/>挂 /run/mellanox/drivers（HostToContainer）<br/>reload_nvidia_peermem：针对当前 ib_core 编译并加载"]
-    Validator["validator：lsmod 有 nvidia_peermem<br/>→ 写 nvidia-peermem-ready 状态文件"]
+    WaitLabel["<b>节点标签</b><br/>• network.nvidia.com/operator.mofed.wait<br/>• OFED 就绪前为 true，就绪后改为 false"]
+    CP["<b>GPU Operator</b><br/>ClusterPolicy.spec.driver.rdma.enabled = true"]
+    GPUDrv["<b>GPU 驱动容器 DaemonSet</b><br/>• nvidia<br/>• nvidia_uvm<br/>• nvidia_modeset"]
+    Peermem["<b>nvidia-peermem-ctr sidecar</b><br/>• 挂 /run/mellanox/drivers（HostToContainer）<br/>• reload_nvidia_peermem：针对当前 ib_core 编译并加载"]
+    Validator["<b>validator</b><br/>lsmod 有 nvidia_peermem → 写 nvidia-peermem-ready 状态文件"]
     Ready["Pod 里 NCCL 日志出现 via NET/IB/N/GDRDMA"]
-    Upgrade["<b>OFED 升级（upgradePolicy）</b><br/>drain 节点 → 重载 mlx5_core<br/>所有用着网卡的 Pod 断开"]
+    Upgrade["<b>OFED 升级（upgradePolicy）</b><br/>• drain 节点 → 重载 mlx5_core<br/>• 所有用着网卡的 Pod 断开"]
 
     NCP --> OFED --> Publish
     OFED --> WaitLabel
@@ -601,18 +601,19 @@ Table: NCCL_DEBUG=INFO 里要看的几行
 只要第一行列出了正确数量的 HCA、`Using network IB`、每个 channel 都有 `GDRDMA`，网络这一层就是通的；再慢就不是平台的问题，而是第三章之外的调优范围。按固定顺序读这几行，就是一棵四层决策树，每一层的"否"分支都对应一个明确的修法：
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 260}}}%%
 %% 图：读 NCCL_DEBUG=INFO 的四层决策树：Using network 是 IB 还是 Socket，HCA 数够不够，OOB 接口是否 net1，每个 channel 有没有 GDRDMA
 flowchart TB
-    Start["NCCL_DEBUG=INFO<br/>NCCL_DEBUG_SUBSYS=INIT,NET"]
+    Start["<b>环境变量</b><br/>• NCCL_DEBUG=INFO<br/>• NCCL_DEBUG_SUBSYS=INIT,NET"]
     Q1{"Using network<br/>IB 还是 Socket？"}
-    Sock["<b>Using network Socket：回落了</b><br/>前面必有 NET/IB : No device found.<br/>容器里没有 uverbs：没请求 rdma/… 资源、<br/>selector 没匹配到网卡、节点 Allocatable 为 0"]
+    Sock["<b>Using network Socket：回落了</b><br/>• 前面必有 NET/IB : No device found.<br/>• 容器里没有 uverbs：没请求 rdma/… 资源、selector 没匹配到网卡、节点 Allocatable 为 0"]
     Q2{"NET/IB : Using<br/>HCA 数够？"}
-    FewHCA["NET/IB : Using 列出的 HCA 少于期望<br/>NCCL_IB_HCA 名字写成 netdev 名、^ 排除反了，<br/>或 shared plugin 的 selector 只选了部分网卡"]
+    FewHCA["<b>NET/IB : Using 列出的 HCA 少于期望</b><br/>• NCCL_IB_HCA 名字写成 netdev 名、^ 排除反了<br/>• 或 shared plugin 的 selector 只选了部分网卡"]
     Q3{"OOB 接口<br/>是 net1？"}
-    OOB["OOB eth0:10.244…：握手走了 overlay<br/>握手慢、偶发 timeout<br/>设 NCCL_SOCKET_IFNAME=net1"]
+    OOB["<b>OOB eth0:10.244…：握手走了 overlay</b><br/>• 握手慢、偶发 timeout<br/>• 设 NCCL_SOCKET_IFNAME=net1"]
     Q4{"每个 channel<br/>都有 /GDRDMA？"}
-    NoGDR["via NET/IB/N 后没有 /GDRDMA：数据经 host 内存中转，带宽约一半<br/>宿主机 lsmod 无 nvidia_peermem → 开 driver.rdma.enabled<br/>GPU Direct RDMA Disabled (distance N > M) → 拓扑 / NCCL_NET_GDR_LEVEL"]
-    OK["网络这一层是通的<br/>再慢看大消息 busbw：NCCL 调优或硬件问题，不在平台层"]
+    NoGDR["<b>via NET/IB/N 后没有 /GDRDMA</b><br/>• 数据经 host 内存中转，带宽约一半<br/>• 宿主机 lsmod 无 nvidia_peermem → 开 driver.rdma.enabled<br/>• GPU Direct RDMA Disabled (distance N > M) → 拓扑 / NCCL_NET_GDR_LEVEL"]
+    OK["<b>网络这一层是通的</b><br/>再慢看大消息 busbw：NCCL 调优或硬件问题，不在平台层"]
 
     Start --> Q1
     Q1 -- "Socket" --> Sock
@@ -736,18 +737,19 @@ spec:
 缓存层这一类方案（JuiceFS/Alluxio/Fluid）在 Pod 里也只是一个 PVC，但一次 `read()` 在节点上要经过的组件比并行文件系统多得多——元数据和数据分两条路，数据又按缓存命中与否分两条：
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 260}}}%%
 %% 图：缓存层文件系统里一次 read() 的路径：FUSE 客户端分元数据与数据两条路，数据再按本地缓存命中与否分两条
 flowchart TB
     subgraph podside["训练 Pod"]
-        DL["<b>dataloader worker</b><br/>open / stat / read"]
+        DL["<b>dataloader worker</b><br/>• open<br/>• stat<br/>• read"]
         Mount["PVC 挂载点（FUSE 文件系统）"]
     end
     subgraph nodeside["同一节点上的 CSI node 侧"]
-        FUSE["<b>FUSE 客户端进程</b><br/>DaemonSet 或 per-PVC mount Pod<br/>占节点 CPU / 内存；重启时使用者 I/O 中断"]
+        FUSE["<b>FUSE 客户端进程</b><br/>• DaemonSet 或 per-PVC mount Pod<br/>• 占节点 CPU / 内存<br/>• 重启时使用者 I/O 中断"]
         Hit{"数据块在<br/>本地缓存？"}
-        Cache["本地 NVMe 缓存目录 → 数据沿原路返回 Pod<br/>hostPath / local PV<br/>容量与驱逐策略决定命中率"]
+        Cache["<b>本地 NVMe 缓存目录</b><br/>• 数据沿原路返回 Pod<br/>• hostPath / local PV<br/>• 容量与驱逐策略决定命中率"]
     end
-    Meta["<b>元数据引擎</b><br/>JuiceFS：Redis / TiKV 等；Alluxio：master<br/>open / stat 全走这里：小文件性能的来源，也是新的单点"]
+    Meta["<b>元数据引擎</b><br/>• JuiceFS：Redis / TiKV 等<br/>• Alluxio：master<br/>• open / stat 全走这里：小文件性能的来源，也是新的单点"]
     Obj["<b>对象存储（S3 / MinIO）</b><br/>数据集与权重的源"]
 
     DL --> Mount --> FUSE
@@ -843,7 +845,7 @@ Table: 同步与异步 checkpoint 的算术
 
 异步 checkpoint 把存储带宽需求降了一个量级以上，代价是每节点上百 GB 的 host 内存和"最新一份可能还没落盘"的语义。平台要做的是：给训练 Pod 留够 host 内存（`resources.requests.memory` 要算上这一份）、存储网与 RDMA 网分开（否则后台写会和 all_reduce 抢带宽）、并监控 upload 的完成时间是否一直小于 checkpoint 间隔——一旦超过就会积压。
 
-把同一套算术（14 字节/参数、30 分钟一次、同步要求 1 分钟写完）推到别的规模上，能看出哪一项随什么变化。下面全是推算，不是实测：
+把同一套算术（14 字节/参数、30 分钟一次、同步要求 1 分钟写完）推到别的规模上，下面全是推算，不是实测：
 
 | 任务规模 | 状态总量 | 同步：聚合写 | 同步：每节点 | 同步：每 rank | 异步：聚合写（30 min 内） | 异步：pinned host 内存 / 节点 |
 |---|---|---|---|---|---|---|
@@ -854,7 +856,7 @@ Table: 同步与异步 checkpoint 的算术
 
 Table: 不同任务规模下 checkpoint 的写带宽需求
 
-三个规律：
+**说明**：
 
 1. **聚合写带宽只跟状态总量挂钩**，与卡数无关——同一个 70B 从 64 卡扩到 1024 卡，存储侧的 16.7 GB/s 一分不少，只是摊到每节点、每 rank 的份额变小了；
 2. **千卡训练更大的模型时，同步写要的聚合带宽（这里 95 GB/s）对大多数集群配套的并行文件系统都是很高的要求**（能否达到以具体部署为准），异步才把它拉回到几 GB/s 的量级——这是"千卡任务默认异步 checkpoint"的算术依据；
