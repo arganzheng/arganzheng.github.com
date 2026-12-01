@@ -85,7 +85,7 @@ def sdpa(q, k, v, mask=None):
     return softmax(scores) @ v
 ```
 
-三个必问点：
+**必问点**：
 
 - **为什么除 $$\sqrt{d}$$**：$$q, k$$ 的分量方差为 1 时，内积 $$q \cdot k$$ 的方差是 $$d$$。不缩放的话 $$d = 128$$ 时分数的标准差是 11，softmax 几乎变成 one-hot，梯度消失。除以 $$\sqrt{d}$$ 把方差拉回 1。
 - **mask 为什么是 $$-\infty$$ 而不是 0**：分数为 0 经过 softmax 仍有正概率（$$e^0 = 1$$）；$$-\infty$$ 才让 $$e^{-\infty} = 0$$，该位置的权重恰好为 0。实现上用 `-1e9` 或 `float('-inf')`，PyTorch 的 `masked_fill(mask, float('-inf'))`。

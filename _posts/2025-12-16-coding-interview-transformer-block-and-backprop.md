@@ -33,9 +33,10 @@ Table: Transformer block 的出题方式、考点与追问
 ## 二、Transformer block 的结构
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 flowchart TB
     X["x：(B, T, D)"] --> LN1["LayerNorm<sub>1</sub>"]
-    LN1 --> ATT["<b>Multi-Head Attention</b><br>$$W_{qkv}$$ (D, 3D)、$$W_o$$ (D, D)"]
+    LN1 --> ATT["<b>Multi-Head Attention</b><br/>• $$W_{qkv}$$ (D, 3D)<br/>• $$W_o$$ (D, D)"]
     ATT --> ADD1["$$x + \mathrm{attn}(\mathrm{LN}_1(x))$$"]
     X --> ADD1
     ADD1 --> LN2["LayerNorm<sub>2</sub>"]
@@ -71,7 +72,13 @@ def rms_norm(x, gamma, eps=1e-6):
     return x / rms * gamma                        # 不减均值、没有 beta
 ```
 
-三个细节：沿**最后一维**（特征维）归一化，每个 token 独立——这是它与 BatchNorm 的区别，也是它不依赖 batch、适合变长序列的原因；方差是**有偏**的（除 $$N$$ 不除 $$N - 1$$）；`eps` 加在开方**里面**。RMSNorm 去掉了均值中心化和 `beta`，少一次归约、少 $$D$$ 个参数，效果相当——LLaMA 全系用它。
+**三个细节**：
+
+1. 沿**最后一维**（特征维）归一化，每个 token 独立——这是它与 BatchNorm 的区别，也是它不依赖 batch、适合变长序列的原因。
+2. 方差是**有偏**的（除 $$N$$ 不除 $$N - 1$$）。
+3. `eps` 加在开方**里面**。
+
+RMSNorm 去掉了均值中心化和 `beta`，少一次归约、少 $$D$$ 个参数，效果相当——LLaMA 全系用它。
 
 ### 2. 激活与 FFN
 
@@ -243,7 +250,13 @@ class Value:
             v._backward()
 ```
 
-三个要点：**每个算子在前向时就把反向闭包挂在输出上**（闭包捕获了输入和输出的引用）；**梯度累加**（`+=`）——同一个 `Value` 在图里被多个节点用到时，各分支的贡献要加起来；**拓扑序**保证反向到某节点时，它的所有下游都已经把梯度传给它。$$f = \text{relu}(ab + a^2) / b$$ 在 $$a = 2, b = 3$$ 处，`a.grad = 7/3`、`b.grad = -4/9`，与 torch 完全一致。
+**三个要点**：
+
+1. **每个算子在前向时就把反向闭包挂在输出上**（闭包捕获了输入和输出的引用）。
+2. **梯度累加**（`+=`）——同一个 `Value` 在图里被多个节点用到时，各分支的贡献要加起来。
+3. **拓扑序**保证反向到某节点时，它的所有下游都已经把梯度传给它。
+
+$$f = \text{relu}(ab + a^2) / b$$ 在 $$a = 2, b = 3$$ 处，`a.grad = 7/3`、`b.grad = -4/9`，与 torch 完全一致。
 
 ## 五、与参考实现对拍
 

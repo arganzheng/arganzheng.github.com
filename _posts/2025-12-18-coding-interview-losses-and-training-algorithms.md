@@ -133,11 +133,12 @@ def ppo_clip_loss(logp_new, logp_old, adv, eps=0.2):
 ```
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 flowchart TB
     A["ratio $$r = \pi_\text{new}(a) / \pi_\text{old}(a)$$，四种情况"] --> B1["<b>$$A \gt 0$$，$$r \le 1 + \epsilon$$：$$\text{loss} = -rA$$</b><br>梯度推 r 变大（提高好动作的概率）"]
-    B1 --> B2["$$A \gt 0$$，$$r \gt 1 + \epsilon$$：min 取 clip 项 $$-(1 + \epsilon)A$$，是常数<br>梯度 0 → 不再奖励继续增大"]
+    B1 --> B2["<b>$$A \gt 0$$，$$r \gt 1 + \epsilon$$：min 取 clip 项 $$-(1 + \epsilon)A$$，是常数</b><br/>梯度 0 → 不再奖励继续增大"]
     B2 --> C1["<b>$$A \lt 0$$，$$r \ge 1 - \epsilon$$：$$\text{loss} = -rA = r \lvert A \rvert$$</b><br>梯度推 r 变小（压低坏动作的概率）"]
-    C1 --> C2["$$A \lt 0$$，$$r \lt 1 - \epsilon$$：clip 项 $$-(1 - \epsilon)A$$，常数<br>梯度 0 → 不再惩罚继续减小"]
+    C1 --> C2["<b>$$A \lt 0$$，$$r \lt 1 - \epsilon$$：clip 项 $$-(1 - \epsilon)A$$，常数</b><br/>梯度 0 → 不再惩罚继续减小"]
 ```
 
 **为什么是 min 而不是直接 clip**：`min` 让 clip 只在"改进方向越界"时生效——$$A > 0$$ 且 $$r$$ 已经大于 $$1 + \epsilon$$ 时不再给梯度（防止一步走太远），但 $$A > 0$$ 且 $$r < 1 - \epsilon$$ 时仍用原始项（允许把过低的概率拉回来）。是一个**悲观下界**。配套脚本：$$A = 1$$，`ratio` 从 1.0 到 1.65，loss 在 $$-1.2$$ 处截平。

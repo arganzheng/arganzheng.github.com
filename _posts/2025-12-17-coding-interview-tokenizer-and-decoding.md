@@ -63,14 +63,19 @@ def _merge(sym, pair):                                           # 把元组里�
 ```
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 flowchart TB
-    A["语料：low×5 lower×2 newest×6 widest×3<br>拆成字符 + </w>"] --> B["统计相邻对：(t, </w>) 出现 9 次最多 → 合并 t</w>"]
+    A["<b>语料</b><br/>• low×5 lower×2 newest×6 widest×3<br/>• 拆成字符 + </w>"] --> B["统计相邻对：(t, </w>) 出现 9 次最多 → 合并 t</w>"]
     B --> C["(s, t</w>) 9 次 → st</w>；(e, st</w>) 9 次 → est</w>"]
     C --> D["(o, w) 7 次 → ow；(l, ow) 7 次 → low"]
     D --> E["… 10 次合并后词表：字符 + t</w> st</w> est</w> ow low west</w> ne newest</w> low</w> wi"]
 ```
 
-**三个细节**：`</w>` 让"词尾的 t"和"词中的 t"是不同符号，否则 `est` 会跨词边界合并；tie-break 用 `(频次, 字典序)`，否则 `Counter` 的迭代顺序决定结果、不同运行不一致；每次合并后要重新统计——朴素实现 $$O(k \cdot \text{语料大小})$$，工业实现用增量更新（只重算受影响的词）。
+**三个细节**：
+
+1. `</w>` 让"词尾的 t"和"词中的 t"是不同符号，否则 `est` 会跨词边界合并。
+2. tie-break 用 `(频次, 字典序)`，否则 `Counter` 的迭代顺序决定结果、不同运行不一致。
+3. 每次合并后要重新统计——朴素实现 $$O(k \cdot \text{语料大小})$$，工业实现用增量更新（只重算受影响的词）。
 
 ### 2. 编码
 
@@ -98,9 +103,10 @@ def bpe_encode(word, merges):
 logits 到 token 的流水线：
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 flowchart TB
     L["logits (V,)"] --> R["repetition penalty：已出现 token 的 logit 往'更不可能'推"]
-    R --> T["<b>temperature：logits / T</b><br>T→0 贪心，T=1 原分布，T&gt;1 更平"]
+    R --> T["<b>temperature：logits / T</b><br/>• T→0 贪心<br/>• T=1 原分布<br/>• T&gt;1 更平"]
     T --> S["softmax → probs"]
     S --> K["top-k：只留概率最大的 k 个"]
     K --> P["top-p：按概率降序累加，超过 p 的部分丢掉（保留首个越界项）"]
@@ -129,7 +135,13 @@ def sample_logits(logits, temperature=1.0, top_k=0, top_p=1.0, min_p=0.0, rng=No
 
 **top-p 的边界**：`cum - probs[order] >= top_p` 表示"在这个元素**之前**累计已经达到 p"——它和之后的都丢；第一个让累计越过 p 的元素**保留**（否则 `top_p = 0.5`、首个概率 0.6 时会一个都不剩）。HF 的实现是同一语义（`sorted_indices_to_remove` 右移一位）。
 
-**为什么 temperature 在 softmax 之前、截断在之后**：temperature 改变分布的形状（$$T < 1$$ 让大的更大），截断是在形状确定后砍尾巴；先截断再调温会让保留集合与最终分布不一致。三种截断的直觉：top-k 固定个数、不看分布形状；top-p 自适应个数——分布尖时留得少、平时留得多；min-p 用相对阈值，对"一个很确定 + 一堆长尾"的分布比 top-p 更稳（top-p 会把长尾留进来）。
+**为什么 temperature 在 softmax 之前、截断在之后**：temperature 改变分布的形状（$$T < 1$$ 让大的更大），截断是在形状确定后砍尾巴；先截断再调温会让保留集合与最终分布不一致。
+
+**三种截断的区别**：
+
+1. top-k 固定个数、不看分布形状。
+2. top-p 自适应个数——分布尖时留得少、平时留得多。
+3. min-p 用相对阈值，对"一个很确定 + 一堆长尾"的分布比 top-p 更稳（top-p 会把长尾留进来）。
 
 配套脚本用 `[2.0, 1.5, 1.0, 0.0, -1.0]` 采一万次：`T=0.5` 把首项概率从 0.46 推到 0.65；`top_k=2` 只剩前两个；`top_p=0.8` 留三个（0.46 + 0.28 = 0.74 < 0.8，第三个 0.17 让累计越界、保留）。
 

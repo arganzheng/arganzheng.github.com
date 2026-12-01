@@ -45,6 +45,7 @@ Table: 题面线索、结构组合与每个操作的做法
 - 哈希表存 `key → 链表节点`：`get` 通过哈希 $$O(1)$$ 定位节点，然后把节点摘下来移到头部——**摘节点**要改前驱的 `next`，所以必须是**双向**链表；淘汰尾部 $$O(1)$$。
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 260}}}%%
 flowchart TB
     subgraph M["map：key → 节点"]
         K3["3"] ; K1["1"] ; K2["2"]
@@ -55,7 +56,7 @@ flowchart TB
     K3 -.-> N3
     K1 -.-> N1
     K2 -.-> N2
-    L --> G["get(1)：map 定位 N1 → 摘下 → 插到 head 后<br>put 新 key 且满：摘 tail.prev = N2 → map 删 2 → 新节点插 head 后"]
+    L --> G["<b>两个操作</b><br/>• get(1)：map 定位 N1 → 摘下 → 插到 head 后<br/>• put 新 key 且满：摘 tail.prev = N2 → map 删 2 → 新节点插 head 后"]
 ```
 
 两个哨兵 `head`、`tail` 让"摘节点""插头部"不用判断空链表 / 头尾特殊情况。
@@ -187,10 +188,11 @@ static class LRUCache {
 **为什么 `min_freq` 维护是 O(1)**：新 key 进来 `min_freq` 必然变 1；访问一个 key 使其频次 +1 时，只有当它是 `min_freq` 桶里最后一个时 `min_freq` 才 +1（不可能跳更多，因为它自己刚进了 `min_freq + 1` 桶）。
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 flowchart TB
     A["put(1) put(2)：buckets = {1: [1, 2]}，min_freq=1"] --> B["<b>get(1)：1 从桶 1 移到桶 2</b><br>buckets = {1: [2], 2: [1]}，min_freq 仍 1"]
-    B --> C["put(3)（满）：淘汰 buckets[1] 头部 = 2<br>buckets = {1: [3], 2: [1]}，min_freq=1"]
-    C --> D["get(3)：3 到桶 2；桶 1 空且 == min_freq → min_freq=2<br>buckets = {2: [1, 3]}"]
+    B --> C["<b>put(3)（满）：淘汰 buckets[1] 头部 = 2</b><br/>buckets = {1: [3], 2: [1]}，min_freq=1"]
+    C --> D["<b>get(3)：3 到桶 2</b><br/>• 桶 1 空且 == min_freq → min_freq=2<br/>• buckets = {2: [1, 3]}"]
     D --> E["put(4)（满）：淘汰 buckets[2] 头部 = 1（与 3 同频，但更久未用）"]
 ```
 
@@ -371,8 +373,9 @@ static class Trie {
 **LC 212 单词搜索 II**：网格里找出字典中所有出现的单词。对每个单词做 LC 79 是 $$O(W \cdot mn \cdot 3^L)$$；把所有单词建成 Trie，网格 DFS 时**沿 Trie 走**——当前格子的字符不在当前 Trie 节点的孩子里就剪掉，一次 DFS 同时匹配所有单词。命中后把 `end` 置空（或删掉 `word`）去重；叶子用完后从 Trie 摘掉，越搜越快。
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 320}}}%%
 flowchart TB
-    A["words = [oath, pea, eat, rain] 建成一棵 Trie<br>root 下四条链：o-a-t-h · p-e-a · e-a-t · r-a-i-n"] --> B["从每个格子 DFS(i, j, node=root)"]
+    A["<b>words = [oath, pea, eat, rain]</b><br/>建成一棵 Trie，root 下四条链<br/>• o-a-t-h<br/>• p-e-a<br/>• e-a-t<br/>• r-a-i-n"] --> B["从每个格子 DFS(i, j, node=root)"]
     B --> C["board[i][j] 不在 node.children → 返回（整条分支剪掉）"]
     B --> D["在：node = child；child.end → 收集单词、置 end=False（去重）"]
     D --> E["标记格子 '#'，四方向递归，恢复"]
@@ -540,9 +543,10 @@ static class RandomizedSet {
 **原理**：`tree[i]` 存原数组区间 `(i − lowbit(i), i]` 的和，其中 `lowbit(i) = i & -i` 是 `i` 二进制最低位的 1。更新 `i` 时沿 `i += lowbit(i)` 向上更新所有包含它的区间；求前缀和 `[1, i]` 时沿 `i -= lowbit(i)` 累加不重叠的区间。1-based。
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 flowchart TB
-    A["tree[i] 覆盖 (i − lowbit(i), i]<br>tree[1]=(0,1] tree[2]=(0,2] tree[3]=(2,3] tree[4]=(0,4]<br>tree[5]=(4,5] tree[6]=(4,6] tree[7]=(6,7] tree[8]=(0,8]"] --> B["<b>prefix(7)：7 → tree[7] (6,7]</b><br>7−1=6 → tree[6] (4,6]<br>6−2=4 → tree[4] (0,4]<br>4−4=0 停；三段不重叠拼成 (0,7]"]
-    B --> C["<b>add(3, d)：3 → tree[3]</b><br>3+1=4 → tree[4]<br>4+4=8 → tree[8]<br>8+8 &gt; n 停；所有覆盖位置 3 的区间都更新了"]
+    A["<b>tree[i] 覆盖 (i − lowbit(i), i]</b><br/>• tree[1]=(0,1] tree[2]=(0,2] tree[3]=(2,3] tree[4]=(0,4]<br/>• tree[5]=(4,5] tree[6]=(4,6] tree[7]=(6,7] tree[8]=(0,8]"] --> B["<b>prefix(7)</b><br/>• 7 → tree[7] (6,7]<br/>• 7−1=6 → tree[6] (4,6]<br/>• 6−2=4 → tree[4] (0,4]<br/>• 4−4=0 停；三段不重叠拼成 (0,7]"]
+    B --> C["<b>add(3, d)</b><br/>• 3 → tree[3]<br/>• 3+1=4 → tree[4]<br/>• 4+4=8 → tree[8]<br/>• 8+8 &gt; n 停；所有覆盖位置 3 的区间都更新了"]
 ```
 
 <div class="code-tabs" markdown="1">
