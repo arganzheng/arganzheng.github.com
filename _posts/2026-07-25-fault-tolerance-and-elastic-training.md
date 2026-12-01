@@ -439,7 +439,7 @@ rendezvous 回答一个问题：**这一轮参与训练的是哪些节点，各�
 **说明**：
 
 - 例子取 `min_nodes` = 2、`max_nodes` = 4，三个节点 n0、n1、n2；黄格是与左边一列不同的字段，心跳写成相对秒数。
-- ② 里 n2 的心跳过期，被 `_sanitize()` 移出；n0 已经先一步重启，`_RendezvousExitOp` 把它移出 `participants`，再进入时这一轮仍是 `complete`，只能排进 `wait_list`。n1 看到 `num_nodes_waiting()` > 0，也会重启。
+- ② 里 n2 的心跳过期，被 `_sanitize()` 移出；n0 的 worker 已经先失败、agent 先一步重启（`--max-restarts` ≥ 1），`_RendezvousExitOp` 把它移出 `participants`，再进入时这一轮仍是 `complete`，只能排进 `wait_list`。n1 看到 `num_nodes_waiting()` > 0，也会重启。
 - ③ 里 n1 退出后 `participants` 变空，`complete` 置回 False、`round` 加 1；n0、n1 重新加入，序号先都记 0，达到 `min_nodes` 时才设 `deadline`，完成那一刻再统一编号。
 - 每个 agent 只改自己的 `_state` 快照。写回时带着令牌 `_token`：c10d 用 `compare_set` 比对上一版状态，etcd 用 `prevIndex` 比对版本号；比对失败的一方丢掉本地改动，在新状态上重算下一个 `_Action`。
 
