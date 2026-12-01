@@ -5,7 +5,7 @@ title: "PyTorch 深度实践（04）：nn.Module——登记、遍历与调用"
 subtitle: "nn.Module: Registration, Traversal and the Call Protocol"
 tags: [PyTorch, AI, AI-Infra]
 catalog: true
-updated: 2026-12-01
+updated: 2026-12-02
 redirect_from:
   - /pytorch-module-and-training-system.html
 comments_path: /pytorch-module-and-training-system.html
@@ -102,44 +102,32 @@ super().__setattr__("_modules", {})
 `Net()` 构造完之后，打印实例的 `__dict__` 有哪些键：
 
 ```python title='Net 实例的 __dict__ 里有什么'
-for key in vars(net):
-    print(key)
+from pprint import pprint
+
+pprint([key for key in vars(net) if "hook" not in key], width=80, compact=True)
+print(sum("hook" in key for key in vars(net)))
 print(list(net._modules.keys()), list(net._parameters.keys()), list(net._buffers.keys()))
 print('embed' in vars(net), 'n_blocks' in vars(net))
 ```
 
 ```text title='输出'
-training
-_parameters
-_buffers
-_non_persistent_buffers_set
-_backward_pre_hooks
-_backward_hooks
-_is_full_backward_hook
-_forward_hooks
-_forward_hooks_with_kwargs
-_forward_hooks_always_called
-_forward_pre_hooks
-_forward_pre_hooks_with_kwargs
-_state_dict_hooks
-_state_dict_pre_hooks
-_load_state_dict_pre_hooks
-_load_state_dict_post_hooks
-_modules
-n_blocks
+['training', '_parameters', '_buffers', '_non_persistent_buffers_set',
+ '_modules', 'n_blocks']
+12
 ['embed', 'blocks', 'drop', 'head'] [] []
 False True
 ```
 
 **说明**：
 
+- `__dict__` 一共 18 个键。名字里带 `hook` 的 12 个（十一张 hook 表加一个标志位）第六章再讲，这里只列其余 6 个。
 - `__dict__` 里没有 `embed`、`blocks`、`drop`、`head` 这四个键。它们被放进了 `_modules` 这张表。
 - `n_blocks` 是一个整数，留在 `__dict__` 里，是普通属性。
 - `Net` 自己的 `_parameters` 和 `_buffers` 是空的。它的 243 个参数都在子模块的表里。
 
 ### 2. `Net` 实例的内存图
 
-![Net 实例在内存里的样子：Net 的 __dict__ 里有 training、空的 _parameters 和 _buffers、有四项的 _modules、普通属性 n_blocks；_modules 的四项分别指向 Linear、ModuleList、Dropout、Linear 实例；Linear 的 _parameters 里是 weight 和 bias；ModuleList 的 _modules 里是两个 Block；Block 的 _modules 里是 fc 和 bn；BatchNorm1d 的 _parameters 里是 weight、bias，_buffers 里是 running_mean、running_var、num_batches_tracked](/img/in-post/pytorch-module-instance-tables.svg)
+![Net 实例在内存里的样子：每个 Module 实例各有三张登记表，_modules 里的项指向子模块实例](/img/in-post/pytorch-module-instance-tables.svg)
 
 **说明**：
 
@@ -181,13 +169,17 @@ class M(nn.Module):
         self.gain = nn.Parameter(torch.ones(3))
 
 m = M()
-print([n for n, _ in m.named_parameters()], [n for n, _ in m.named_buffers()], list(m.state_dict().keys()))
+print([n for n, _ in m.named_parameters()])
+print([n for n, _ in m.named_buffers()])
+print(list(m.state_dict().keys()))
 m.double()
 print(m.scale.dtype, m.offset.dtype, m.mask.dtype, m.gain.dtype)
 ```
 
 ```text title='输出'
-['gain'] ['offset', 'mask'] ['gain', 'offset']
+['gain']
+['offset', 'mask']
+['gain', 'offset']
 torch.float32 torch.float64 torch.float64 torch.float64
 ```
 
@@ -430,7 +422,8 @@ flowchart TB
 ```python title='Module._named_members 的核心'
 memo = set()
 for module_prefix, module in self.named_modules(prefix=prefix):
-    for k, v in get_members_fn(module):          # 对 named_parameters 来说是 module._parameters.items()
+    # 对 named_parameters 来说，get_members_fn(module) 是 module._parameters.items()
+    for k, v in get_members_fn(module):
         if v is None or v in memo:
             continue
         memo.add(v)
@@ -486,7 +479,7 @@ def _apply(self, fn):
     return self
 ```
 
-![net.double() 之后：左边 _parameters 里 weight 这一项之前和之后都指向同一个 Parameter 对象，只是对象里的数据从 float32 换成 float64，optimizer 的 param_groups 持有的还是同一个对象；右边 _buffers 里 running_mean 这一项之前指向 Tensor A（float32），之后指向新建的 Tensor B（float64），之前取出来的变量 rm 仍指向旧的 Tensor A](/img/in-post/pytorch-module-apply-before-after.svg)
+![net.double() 之后：Parameter 对象没换、只换了里面的数据，Buffer 的表项换成了新 Tensor](/img/in-post/pytorch-module-apply-before-after.svg)
 
 ```python title='验证：Parameter 对象没换，Buffer 换了'
 w = net.embed.weight
@@ -509,6 +502,18 @@ True
 - **普通 Tensor 属性不在两张表里，`_apply` 碰不到它**。这就是第二章里 `scale` 停在 `float32` 的原因。
 - 「Parameter 对象不换」是默认行为。`torch.__future__.set_overwrite_module_params_on_conversion(True)` 之后，`_apply` 会新建 Parameter 放回表里，先建的优化器手里就是旧对象了。习惯上先 `model.to(device)` 再构造优化器，两种配置下都不会出问题。
 - `fn` 改的是 dtype 或 device，不改形状和数值含义。`net.half()` 之后 243 个参数占的字节数减半，名字和结构都不变。
+- **改 dtype 时只动浮点 Tensor**。`.half()`、`.to(torch.float16)` 交给 `_apply` 的函数里有一个判断：只有浮点或复数 Tensor 才转 dtype，整数 Tensor 只跟着换设备（源码：[`Module.to` 里的 `convert`](https://github.com/pytorch/pytorch/blob/v2.10.0/torch/nn/modules/module.py#L1358-L1371)）。`BatchNorm1d` 的计数器 `num_batches_tracked` 是 int64，`net.half()` 之后仍是 int64：
+
+  ```python title='half() 不改整数 Buffer'
+  bn = Net().half().blocks[0].bn
+  print(bn.running_mean.dtype, bn.num_batches_tracked.dtype)
+  ```
+
+  ```text title='输出'
+  torch.float16 torch.int64
+  ```
+
+- **`forward` 里临时创建的 Tensor 也不归 `_apply` 管**。`torch.zeros(n)` 默认建在 CPU 上，模型在 GPU 上时拿它和输入运算会报设备不一致。写成 `torch.zeros(n, device=x.device, dtype=x.dtype)`，让它跟着输入走。
 
 ### 4. `train()` 与 `eval()`：递归改一个布尔值
 
@@ -525,7 +530,30 @@ def eval(self):
 
 （源码：[`Module.train`](https://github.com/pytorch/pytorch/blob/v2.10.0/torch/nn/modules/module.py#L2878)）
 
-它做的事只有一件：把树上每个节点的 `training` 改成同一个值。真正改变行为的是读这个值的模块。`Net` 里有两个：
+它做的事只有一件：把树上每个节点的 `training` 改成同一个值。真正改变行为的是读这个值的模块：
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 420}}}%%
+%% 图：net.eval() 的作用范围：11 个节点的 training 都被改写，只有 Dropout 和 BatchNorm1d 在 forward 里读它
+flowchart TB
+    E["net.eval()，即 net.train(False)"]
+    W["沿 _modules 递归<br/>11 个 Module 实例的 training 都改成 False"]
+    L["<b>Net、ModuleList、Block、Linear</b><br/>forward 里不读 training，行为不变"]
+    D["<b>Dropout</b><br/>forward 里读 self.training"]
+    B["<b>BatchNorm1d</b><br/>forward 里读 self.training"]
+
+    E --> W
+    W --> L
+    W --> D
+    W --> B
+
+    classDef same fill:#eeeeee,stroke:#757575;
+    classDef diff fill:#e3f2fd,stroke:#1565c0;
+    class L same;
+    class D,B diff;
+```
+
+`Net` 里读它的两个模块，各自在两种状态下做什么：
 
 | 模块 | 读 `self.training` 的地方 | `training=True` | `training=False` |
 |---|---|---|---|
@@ -595,6 +623,29 @@ for name, buf in self._buffers.items():
         destination[prefix + name] = buf.detach()
 ```
 
+`state_dict()` 对每个子模块递归调用自己，调用时把「到这个子模块为止的路径」作为 `prefix` 传下去（源码：[`Module.state_dict`](https://github.com/pytorch/pytorch/blob/v2.10.0/torch/nn/modules/module.py#L2192)）。以第一个 `Block` 里 BatchNorm 的 `running_mean` 为例，它的键是这样一层层拼出来的：
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 460}}}%%
+%% 图：state_dict 键的由来：每递归一层，prefix 后面接上这一层在 _modules 里的键和一个点
+flowchart TB
+    N0["<b>net.state_dict()</b><br/>prefix 是空字符串"]
+    N1["<b>ModuleList（blocks）.state_dict()</b><br/>prefix 是 'blocks.'"]
+    N2["<b>Block（0）.state_dict()</b><br/>prefix 是 'blocks.0.'"]
+    N3["<b>BatchNorm1d（bn）.state_dict()</b><br/>prefix 是 'blocks.0.bn.'"]
+    K["<b>写进字典的一项</b><br/>键：'blocks.0.bn.' 加上 _buffers 里的名字 'running_mean'<br/>值：running_mean.detach()"]
+
+    N0 -- "_modules#91;'blocks'#93;" --> N1
+    N1 -- "_modules#91;'0'#93;" --> N2
+    N2 -- "_modules#91;'bn'#93;" --> N3
+    N3 -- "_save_to_state_dict" --> K
+
+    classDef out fill:#e8f5e9,stroke:#2e7d32;
+    class K out;
+```
+
+所有节点写的是同一个字典，所以结果是扁平的：
+
 ```python title='Net 的 state_dict'
 sd = net.state_dict()
 print(type(sd).__name__, len(sd))
@@ -651,7 +702,27 @@ False True False
 0.9999999701976776
 ```
 
-参数原地加 1，之前取出的 `sd` 跟着变了。所以：
+参数原地加 1，之前取出的 `sd` 跟着变了：
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 420}}}%%
+%% 图：state_dict 里的 Tensor 与参数共用存储：detach 只新建 Tensor 对象，clone 才复制数据
+flowchart TB
+    P["<b>net.head.bias</b><br/>Parameter 对象，requires_grad 为 True"]
+    S["<b>sd#91;'head.bias'#93;</b><br/>detach() 得到的 Tensor 对象<br/>requires_grad 为 False"]
+    D["<b>同一块存储</b><br/>optimizer.step() 原地改的就是这里"]
+    C["<b>sd#91;'head.bias'#93;.clone()</b><br/>新的 Tensor 对象"]
+    D2["<b>另一块存储</b><br/>之后的训练改不到它"]
+
+    P --> D
+    S --> D
+    C --> D2
+
+    classDef mem fill:#fff8e1,stroke:#f9a825;
+    class D,D2 mem;
+```
+
+所以：
 
 - 「记下目前最好的一版权重，训完再恢复」要拷贝：`{k: v.clone() for k, v in sd.items()}`。
 - 把 `state_dict()` 交给后台线程异步保存，也要先拷贝，否则写盘期间训练还在改它。
@@ -664,15 +735,18 @@ False True False
 ```python title='键不一致时'
 sd = Net(n_blocks=2).state_dict()
 r = Net(n_blocks=1).load_state_dict(sd, strict=False)
-print(r.unexpected_keys)
+pprint(r.unexpected_keys, width=80, compact=True)
 r = Net(n_blocks=3).load_state_dict(sd, strict=False)
-print(r.missing_keys)
+pprint(r.missing_keys, width=80, compact=True)
 Net(n_blocks=3).load_state_dict(sd)
 ```
 
 ```text title='输出'
-['blocks.1.fc.weight', 'blocks.1.fc.bias', 'blocks.1.bn.weight', 'blocks.1.bn.bias', 'blocks.1.bn.running_mean', 'blocks.1.bn.running_var', 'blocks.1.bn.num_batches_tracked']
-['blocks.2.fc.weight', 'blocks.2.fc.bias', 'blocks.2.bn.weight', 'blocks.2.bn.bias', 'blocks.2.bn.running_mean', 'blocks.2.bn.running_var']
+['blocks.1.fc.weight', 'blocks.1.fc.bias', 'blocks.1.bn.weight',
+ 'blocks.1.bn.bias', 'blocks.1.bn.running_mean', 'blocks.1.bn.running_var',
+ 'blocks.1.bn.num_batches_tracked']
+['blocks.2.fc.weight', 'blocks.2.fc.bias', 'blocks.2.bn.weight',
+ 'blocks.2.bn.bias', 'blocks.2.bn.running_mean', 'blocks.2.bn.running_var']
 RuntimeError: Error(s) in loading state_dict for Net:
 	Missing key(s) in state_dict: "blocks.2.fc.weight", "blocks.2.fc.bias", ...
 ```
@@ -688,6 +762,28 @@ RuntimeError: Error(s) in loading state_dict for Net:
   ```text title='Net(width=16).load_state_dict(sd, strict=False) 的报错'
   size mismatch for embed.weight: copying a param with shape torch.Size([8, 4]) from checkpoint, the shape in current model is torch.Size([16, 4]).
   ```
+
+键和形状都对上之后，加载做的是**把值拷进模型已有的 Tensor**，不是用字典里的 Tensor 把它们换掉。源码里是 `torch.no_grad()` 下的 `param.copy_(input_param)`（[`Module._load_from_state_dict`](https://github.com/pytorch/pytorch/blob/v2.10.0/torch/nn/modules/module.py#L2343)）：
+
+```python title='加载之后 Parameter 还是原来那个对象'
+src, dst = Net(), Net()
+w = dst.embed.weight
+opt = torch.optim.SGD(dst.parameters(), lr=0.1)
+dst.load_state_dict(src.state_dict())
+print(dst.embed.weight is w, opt.param_groups[0]['params'][0] is w)
+print(torch.equal(w, src.embed.weight), w.data_ptr() == src.embed.weight.data_ptr())
+```
+
+```text title='输出'
+True True
+True False
+```
+
+**说明**：
+
+- 第一行：加载之后 `dst.embed.weight` 还是原来的对象，加载之前建的优化器仍然指向它。
+- 第二行：值与 `src` 的相同，但两边各有各的存储。加载之后继续训练 `dst`，不会改到 `src` 或那个字典。
+- 值是拷进去的，所以**参数留在它原来的设备和 dtype 上**。模型在 GPU 上，字典是 `torch.load(..., map_location="cpu")` 读出来的，加载之后参数仍在 GPU 上。
 
 `torch.load` 读文件用的是 pickle，反序列化时可以执行任意代码。PyTorch 2.6 起 `weights_only=True` 是默认值，只允许还原 Tensor、基本容器和明确列入白名单的类型。文件里只有 `state_dict` 时天然满足这个限制。
 
@@ -722,14 +818,15 @@ flowchart TB
     P["<b>① forward pre-hook</b><br/>• 参数：module、输入<br/>• 可以返回新的输入来替换"]
     F["<b>② self.forward(输入)</b>"]
     H["<b>③ forward hook</b><br/>• 参数：module、输入、输出<br/>• 可以返回新的输出来替换"]
-    B["<b>④ 挂上 backward hook</b><br/>反向经过这个模块时才执行"]
     R["返回输出"]
     C --> Q
     Q -->|"没有"| F0
-    Q -->|"有"| P --> F --> H --> B --> R
+    Q -->|"有"| P --> F --> H --> R
     classDef q fill:#fff8e1,stroke:#f9a825;
     class Q q;
 ```
+
+图里只画了前向时执行的 hook。用 `register_full_backward_hook` 登记的 backward hook 不在这条线上执行：`_call_impl` 在 ① 之后、② 之前包住输入，在 ③ 之后包住输出，为的是在计算图上记下这个模块的边界；hook 本身要等 `backward()` 反向经过这个模块时才执行。
 
 子模块的调用是嵌套的：`Net.forward` 里写的 `block(x)` 又是一次 `Block.__call__`，`Block.forward` 里的 `self.fc(x)` 又是一次 `Linear.__call__`。每一层各自检查自己的 hook 表。
 
@@ -740,9 +837,19 @@ flowchart TB
 ```python title='登记三个 hook，看执行顺序'
 log = []
 blk = net.blocks[0]
-h1 = blk.register_forward_pre_hook(lambda m, args: log.append(("pre ", type(m).__name__, tuple(args[0].shape))))
-h2 = blk.register_forward_hook(lambda m, args, out: log.append(("post", type(m).__name__, tuple(out.shape))))
-h3 = blk.fc.register_forward_hook(lambda m, args, out: log.append(("post", type(m).__name__, tuple(out.shape))))
+
+
+def pre_hook(module, args):
+    log.append(("pre ", type(module).__name__, tuple(args[0].shape)))
+
+
+def post_hook(module, args, output):
+    log.append(("post", type(module).__name__, tuple(output.shape)))
+
+
+h1 = blk.register_forward_pre_hook(pre_hook)
+h2 = blk.register_forward_hook(post_hook)
+h3 = blk.fc.register_forward_hook(post_hook)
 
 net(x)
 print(log)

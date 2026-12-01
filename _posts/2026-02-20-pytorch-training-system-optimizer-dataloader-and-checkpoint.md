@@ -6,7 +6,7 @@ subtitle: "The Training System: Optimizer, DataLoader, the Loop and Checkpoints"
 date: 2026-02-20 20:00:00
 tags: [PyTorch, AI, AI-Infra]
 catalog: true
-updated: 2026-12-01
+updated: 2026-12-02
 ---
 
 [《nn.Module》](/pytorch-nn-module-registration-traversal-and-call.html)讲了模型对象自己：参数登记在哪里、怎样被遍历、怎样导出成 `state_dict`。训练时模型只是其中一个对象，旁边还有优化器、数据管线，可能还有梯度缩放器和学习率调度器。它们各自持有状态，在每一步里按固定的顺序读写同一批 Parameter。
@@ -34,6 +34,54 @@ for inputs, targets in loader:
     optimizer.step()
 ```
 
+文中的代码片段都假定先执行了下面这段准备代码（`Net` 的定义与上一篇相同）：
+
+<details markdown="1"><summary>公共准备代码：import、Net 的定义、一个固定的 batch</summary>
+
+```python title='公共准备代码'
+import os
+
+import torch
+import torch.nn.functional as F
+from torch import nn
+
+
+class Block(nn.Module):
+    def __init__(self, width):
+        super().__init__()
+        self.fc = nn.Linear(width, width)
+        self.bn = nn.BatchNorm1d(width)
+
+    def forward(self, x):
+        return x + torch.relu(self.bn(self.fc(x)))
+
+
+class Net(nn.Module):
+    def __init__(self, in_dim=4, width=8, n_blocks=2, n_classes=3):
+        super().__init__()
+        self.embed = nn.Linear(in_dim, width)
+        self.blocks = nn.ModuleList(Block(width) for _ in range(n_blocks))
+        self.drop = nn.Dropout(0.5)
+        self.head = nn.Linear(width, n_classes)
+        self.n_blocks = n_blocks
+
+    def forward(self, x):
+        x = self.embed(x)
+        for block in self.blocks:
+            x = block(x)
+        return self.head(self.drop(x))
+
+
+from torch.nn.utils.rnn import pad_sequence
+from torch.utils.data import DataLoader, Dataset, get_worker_info
+
+device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+x = torch.randn(16, 4)              # 一个固定的 batch：16 个样本，4 个特征
+y = torch.randint(0, 3, (16,))      # 16 个标签，取值 0、1、2
+```
+
+</details>
+
 循环体的五行各动了哪些状态：
 
 ![一次训练迭代的状态流：zero_grad 清空 grad，DataLoader 交出 batch，Module 前向时 Autograd 记录计算图，backward 写入 grad，step 原地更新参数](/img/in-post/pytorch-module-train-iteration-timeline.svg)
@@ -60,7 +108,7 @@ Table: 一次迭代里各对象持有的状态和读写者
 |---|---|---|
 | 二 | Optimizer | `param_groups` 和 `state` 两个数据结构<br/>AdamW 一步对三个数做了什么<br/>`.grad` 的累加与清零<br/>参数组<br/>冻结参数冻住了什么<br/>每个参数 16 字节 |
 | 三 | 数据管线 | Dataset、Sampler、DataLoader 的分工<br/>`collate_fn`<br/>worker 进程与队列<br/>从主机内存到 GPU |
-| 四 | 完整的循环 | 训练与评估函数<br/>四种顺序错误 |
+| 四 | 完整的循环 | 训练与评估函数<br/>四种顺序错误<br/>梯度裁剪和学习率调度器放在哪一行 |
 | 五 | 混合精度 | autocast 改了什么<br/>GradScaler 的一次迭代 |
 | 六 | checkpoint 与恢复 | 要存哪些状态<br/>优化器的 `state_dict` 长什么样<br/>恢复的顺序<br/>不恢复优化器状态会怎样 |
 | 七 | 本文小结 | 含源码位置 |
@@ -289,7 +337,28 @@ RandomSampler [[4, 1, 7, 5], [3, 9, 0, 8], [6, 2]]
 
 ### 2. `collate_fn`：把样本拼成 batch
 
-worker 拿到一个索引列表，对每个索引调 `dataset[i]`，再把得到的样本列表交给 `collate_fn`。默认的 `collate_fn` 按位置把各个样本的同一个字段堆起来：
+一个 batch 从索引到 Tensor 要经过三步。以上面 `shuffle=True` 时的第一个 batch 为例：
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 460}}}%%
+%% 图：一个 batch 的产生过程：Sampler 出索引，BatchSampler 分组，Dataset 取样本，collate_fn 拼成 batch
+flowchart TB
+    S["<b>RandomSampler</b><br/>把 0 到 9 打乱，一次给一个索引：4、1、7、5、3、9……"]
+    BS["<b>BatchSampler</b><br/>每 4 个包成一个列表：#91;4, 1, 7, 5#93;"]
+    DS["<b>Dataset.__getitem__</b><br/>对列表里的每个索引调用一次，得到 4 个样本<br/>每个样本的特征形状是 (4,)，标签是零维 Tensor"]
+    CO["<b>collate_fn</b><br/>把 4 个样本的同一个字段堆在一起"]
+    B["<b>一个 batch</b><br/>特征形状 (4, 4)，标签形状 (4,)"]
+
+    S --> BS
+    BS --> DS
+    DS --> CO
+    CO --> B
+
+    classDef out fill:#e8f5e9,stroke:#2e7d32;
+    class B out;
+```
+
+后两步在同一个地方做：拿到一个索引列表，对每个索引调 `dataset[i]`，再把得到的样本列表交给 `collate_fn`（`num_workers=0` 时在主进程里，否则在 worker 进程里，见下一节）。默认的 `collate_fn` 按位置把各个样本的同一个字段堆起来：
 
 ```python title='默认 collate 的结果'
 xb, yb, ib, wb = next(iter(DataLoader(ds, batch_size=4)))
@@ -461,6 +530,50 @@ Table: 训练循环里的四种顺序错误
 
 `zero_grad()` 放在循环体开头还是 `step()` 之后都可以。要保证的是：每次 `backward()` 之前，`.grad` 里只有你想保留的东西。
 
+### 3. 梯度裁剪和学习率调度器放在哪一行
+
+实际的训练循环里常常还有两样东西：梯度裁剪和学习率调度器。它们各自读写的状态决定了位置：
+
+| 操作 | 读写什么 | 放在哪里 |
+|---|---|---|
+| `clip_grad_norm_(model.parameters(), max_norm)` | 读所有参数的 `.grad`，总范数超过 `max_norm` 时原地按比例缩小 | `backward()` 之后、`optimizer.step()` 之前 |
+| `scheduler.step()` | 改 `optimizer.param_groups[i]['lr']` | `optimizer.step()` 之后 |
+
+Table: 梯度裁剪和学习率调度器读写的状态与位置
+
+```python title='带梯度裁剪和 StepLR 的五步'
+torch.manual_seed(0)
+net = Net()
+opt = torch.optim.AdamW(net.parameters(), lr=1e-2)
+scheduler = torch.optim.lr_scheduler.StepLR(opt, step_size=2, gamma=0.5)
+x, y = torch.randn(16, 4), torch.randint(0, 3, (16,))
+
+for step in range(5):
+    opt.zero_grad()
+    F.cross_entropy(net(x), y).backward()
+    before = torch.nn.utils.clip_grad_norm_(net.parameters(), max_norm=0.5)
+    after = torch.sqrt(sum((p.grad ** 2).sum() for p in net.parameters()))
+    opt.step()
+    scheduler.step()
+    print(step, round(before.item(), 3), round(after.item(), 3), opt.param_groups[0]["lr"])
+```
+
+```text title='输出'
+0 1.395 0.5 0.01
+1 1.962 0.5 0.005
+2 0.711 0.5 0.005
+3 1.204 0.5 0.0025
+4 1.279 0.5 0.0025
+```
+
+**说明**：
+
+- 第二、三列是裁剪前后全部梯度的总范数。`clip_grad_norm_` 返回裁剪前的值，并把 `.grad` 原地缩小到总范数等于 0.5。它改的是 `.grad`，所以必须在 `backward()` 写完梯度之后、`step()` 读梯度之前。
+- 最后一列是这一步结束后的学习率。`StepLR` 每调用 2 次 `scheduler.step()` 把 `lr` 乘以 0.5；它直接改写 `param_groups` 里的 `lr`，下一次 `optimizer.step()` 读到的就是新值。
+- `scheduler.step()` 放在 `optimizer.step()` 之后，这一步用的才是调度器为这一步定的学习率。顺序反过来，第一个学习率值会被跳过，PyTorch 会给出警告。
+- 调度器按「步」还是按「轮」调用，取决于它的参数是按什么单位写的。上面是每步调一次；按轮调度的写法是在 `train_one_epoch` 返回之后调一次。
+- 调度器自己记着已经调用了多少次（`last_epoch`），这就是 checkpoint 里要存 `scheduler.state_dict()` 的原因（[第六章](#六checkpoint-与恢复)）。
+
 ## 五、混合精度：循环的一个变体
 
 ### 1. autocast 改了什么
@@ -608,21 +721,52 @@ flowchart TB
 - B：训练 10 步，保存模型和优化器的 `state_dict`，构造新的模型和优化器，加载两者，再训练 10 步；
 - C：与 B 相同，但只加载模型，优化器是新建的。
 
-```python title='比较三种做法最后的参数'
-diff = lambda a, b: max((p - q).abs().max().item() for p, q in zip(a.parameters(), b.parameters()))
+```python title='三种做法：A 连续训练，B 恢复模型和优化器，C 只恢复模型'
+g = torch.Generator().manual_seed(0)
+batches = [(torch.randn(16, 4, generator=g), torch.randint(0, 3, (16,), generator=g))
+           for _ in range(20)]
+
+
+def run(mode):
+    torch.manual_seed(1)
+    net = Net()
+    opt = torch.optim.AdamW(net.parameters(), lr=1e-2)
+    for i, (x, y) in enumerate(batches):
+        if i == 10 and mode != "A":                  # 模拟中断：保存，再全部重新构造
+            model_sd = {k: v.clone() for k, v in net.state_dict().items()}
+            opt_sd = opt.state_dict()
+            rng = torch.get_rng_state()
+            net = Net()
+            net.load_state_dict(model_sd)
+            opt = torch.optim.AdamW(net.parameters(), lr=1e-2)
+            if mode == "B":
+                opt.load_state_dict(opt_sd)
+            torch.set_rng_state(rng)                 # 让后 10 步的 Dropout 与 A 相同
+        opt.zero_grad()
+        F.cross_entropy(net(x), y).backward()
+        opt.step()
+    return net
+
+
+def diff(a, b):
+    return max((p - q).abs().max().item() for p, q in zip(a.parameters(), b.parameters()))
+
+
+net_a, net_b, net_c = run("A"), run("B"), run("C")
 print(diff(net_a, net_b))
 print(round(diff(net_a, net_c), 6))
 ```
 
 ```text title='输出'
 0.0
-0.092583
+0.098031
 ```
 
 **说明**：
 
-- B 与 A 逐位相同。模型和优化器的状态都恢复了（Dropout 的随机种子在这个实验里也是固定的），训练接上了原来的轨迹。
-- C 与 A 的参数最大相差 0.09。只恢复了模型，优化器的 `exp_avg`、`exp_avg_sq` 从 0 开始、`step` 从 0 计数，偏差修正重新生效，恢复后头几步的步长与原来差很多。
+- B 与 A 逐位相同。模型和优化器的状态都恢复了，训练接上了原来的轨迹。脚本里还恢复了随机数状态（`torch.set_rng_state`）：重新构造 `Net()` 会消耗随机数，不恢复的话后 10 步 Dropout 丢弃的位置与 A 不同，B 也不会逐位相同。这对应上面表里「随机数状态」那一行。
+- `diff` 是两个模型对应参数之间最大的绝对差。
+- C 与 A 的参数最大相差约 0.1。只恢复了模型，优化器的 `exp_avg`、`exp_avg_sq` 从 0 开始、`step` 从 0 计数，偏差修正重新生效，恢复后头几步的步长与原来差很多。
 - C 不报错，loss 也继续下降，只是在恢复点附近会有一个跳变。大模型训练里这个跳变可能要很多步才能消化。
 
 > [!NOTE] Java 经验参照：恢复训练与重启有状态服务
@@ -705,7 +849,7 @@ Table: 本篇涉及的源码位置
 
    <details markdown="1"><summary>答案</summary>
 
-   不报错。优化器的统计量从 0 开始，恢复后的更新与原来不同；例子里 10 步之后参数最大相差 0.09，而两者都恢复时差是 0。见[第六章第 4 节](#4-不恢复优化器状态会怎样)。
+   不报错。优化器的统计量从 0 开始，恢复后的更新与原来不同；例子里 10 步之后参数最大相差约 0.1，而两者都恢复时差是 0。见[第六章第 4 节](#4-不恢复优化器状态会怎样)。
    </details>
 
 [^q0]: **谁持有什么**：模型持有 Parameter（值和 `.grad`）与 Buffer；优化器的 `param_groups` 持有同一批 Parameter 的引用和超参数，`state` 持有每个参数的统计量；DataLoader 持有这一轮的索引顺序；Autograd 持有这次前向的计算图。**谁读谁写**：前向读参数、训练状态下写 Buffer；`backward()` 写 `.grad`；`step()` 读 `.grad`、写参数和 `state`；`zero_grad()` 清 `.grad`。**恢复**：模型、优化器、调度器、梯度缩放器各自的 `state_dict`，加上训练进度，要逐位复现还要随机数状态；模型按名字对齐，优化器按位置对齐，先 `model.to(device)` 再加载优化器状态。只恢复模型不报错，但优化器的统计量从 0 开始，轨迹变了。详见[第一章](#一总览一次迭代里的对象)、[第二章](#二optimizer拿着同一批-parameter-的引用)、[第六章](#六checkpoint-与恢复)。
