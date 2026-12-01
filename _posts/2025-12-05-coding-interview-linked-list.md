@@ -185,9 +185,10 @@ static ListNode reverseListRecursive(ListNode head) {
 **头插法**：定位到 `left` 的前驱 `pre`，然后做 `right − left` 次"把 `cur.next` 摘下、插到 `pre` 后面"。`cur` 自己不动，每次它后面的节点被搬到前面去。
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 flowchart TB
-    A["1 → 2 → 3 → 4 → 5，left=2 right=4<br>pre=1，cur=2"] --> B["<b>第 1 次：摘 3，插到 pre 后</b><br>1 → 3 → 2 → 4 → 5"]
-    B --> C["第 2 次：摘 4（cur.next），插到 pre 后<br>1 → 4 → 3 → 2 → 5"]
+    A["<b>初始状态</b><br/>• 1 → 2 → 3 → 4 → 5，left=2 right=4<br/>• pre=1，cur=2"] --> B["<b>第 1 次：摘 3，插到 pre 后</b><br>1 → 3 → 2 → 4 → 5"]
+    B --> C["<b>第 2 次：摘 4（cur.next），插到 pre 后</b><br/>1 → 4 → 3 → 2 → 5"]
     C --> D["做了 right−left = 2 次，结束"]
 ```
 
@@ -231,12 +232,13 @@ static ListNode reverseBetween(ListNode head, int left, int right) {
 **分解**：外层循环每次处理一组：(1) 从 `group_prev` 往后探 $$k$$ 步找到 `kth`，不够则结束；(2) 记下 `group_next = kth.next`；(3) 用三指针反转 `group_prev.next … kth`，`prev` 初值设为 `group_next`，这样反转后的尾巴自然指向下一组；(4) 把 `group_prev.next` 接到 `kth`，`group_prev` 前进到反转后的组尾。
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 flowchart TB
-    A["dummy → 1 → 2 → 3 → 4 → 5，k=2<br>group_prev = dummy"] --> B["探 2 步：kth = 2，group_next = 3"]
-    B --> C["反转 1→2，prev 初值 = 3：<br>得 2 → 1 → 3"]
+    A["<b>初始状态</b><br/>• dummy → 1 → 2 → 3 → 4 → 5，k=2<br/>• group_prev = dummy"] --> B["探 2 步：kth = 2，group_next = 3"]
+    B --> C["<b>反转 1→2，prev 初值 = 3</b><br/>得 2 → 1 → 3"]
     C --> D["dummy.next = kth(2)；group_prev = 1（原组头）"]
-    D --> E["探 2 步：kth = 4，group_next = 5<br>反转得 4 → 3 → 5；1.next = 4；group_prev = 3"]
-    E --> F["探 2 步：只有 5，不够 → 返回 dummy.next<br>2 → 1 → 4 → 3 → 5"]
+    D --> E["<b>第二组</b><br/>• 探 2 步：kth = 4，group_next = 5<br/>• 反转得 4 → 3 → 5<br/>• 1.next = 4<br/>• group_prev = 3"]
+    E --> F["<b>第三组</b><br/>• 探 2 步：只有 5，不够 → 返回 dummy.next<br/>• 2 → 1 → 4 → 3 → 5"]
 ```
 
 <div class="code-tabs" markdown="1">
@@ -301,11 +303,12 @@ $$
 也就是：从头走 $$a$$ 步到入口，等于从相遇点走 $$c - b$$ 步（回到入口）再绕 $$k - 1$$ 圈。所以两个指针同速走 $$a$$ 步后都在入口。
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 flowchart TB
     H["head"] -->|a 步| E["入口"]
     E -->|b 步| M["相遇点"]
     M -->|c − b 步| E
-    N["相遇后：p 从 head 出发，slow 从相遇点出发，同速<br>p 走 a 步到入口；slow 走 a = (k−1)c + (c−b) 步也到入口"]
+    N["<b>相遇后</b><br/>• p 从 head 出发，slow 从相遇点出发，同速<br/>• p 走 a 步到入口<br/>• slow 走 a = (k−1)c + (c−b) 步也到入口"]
 ```
 
 <div class="code-tabs" markdown="1">

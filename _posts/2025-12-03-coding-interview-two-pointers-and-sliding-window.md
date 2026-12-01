@@ -173,8 +173,9 @@ static int lengthOfLongestSubstring(String s) {
 - `missing == 0` 时窗口已覆盖。收左边：左端字符 `need[s[left]] < 0` 说明多余，可以放心丢；等于 0 时它是必需的，丢掉后 `missing += 1`，窗口重新变得不满足。
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 flowchart TB
-    A["<b>right 进一个字符 c</b><br>need[c] > 0 ? missing-- : 无<br>need[c]--"] --> B{"missing == 0 ?"}
+    A["<b>right 进一个字符 c</b><br/>• need[c] > 0 ? missing-- : 无<br/>• need[c]--"] --> B{"missing == 0 ?"}
     B -- 否 --> A
     B -- 是 --> C["<b>窗口覆盖 t：</b><br>while need[s[left]] < 0：丢左端多余字符，left++"]
     C --> D["记录 [left, right] 若更短"]
@@ -273,9 +274,10 @@ static int characterReplacement(String s, int k) {
 **推演**：排序，固定 `i`，在 `(i, n-1]` 上对撞找两数之和为 `-nums[i]`。三处去重：`i` 与前一个相同则跳过；找到一组后 `lo` 跳过相同值；`hi` 跳过相同值。
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 flowchart TB
-    A["排序：[-4, -1, -1, 0, 1, 2]"] --> B["i=0 (-4)：lo=1, hi=5<br>-4-1+2=-3 &lt; 0 → lo++ … 全部 &lt; 0，无解"]
-    B --> C["i=1 (-1)：lo=2, hi=5<br>-1-1+2=0 ✓ 记录 [-1,-1,2]；lo→3, hi→4<br>-1+0+1=0 ✓ 记录 [-1,0,1]"]
+    A["排序：[-4, -1, -1, 0, 1, 2]"] --> B["<b>i=0 (-4)</b><br/>• lo=1, hi=5<br/>• -4-1+2=-3 &lt; 0 → lo++ … 全部 &lt; 0，无解"]
+    B --> C["<b>i=1 (-1)</b><br/>• lo=2, hi=5<br/>• -1-1+2=0 ✓ 记录 [-1,-1,2]；lo→3, hi→4<br/>• -1+0+1=0 ✓ 记录 [-1,0,1]"]
     C --> D["i=2 (-1)：与 nums[1] 相同 → 跳过（去重）"]
     D --> E["i=3 (0)：0 &gt; 0? 否；lo=4, hi=5：0+1+2 &gt; 0 → hi-- → 结束"]
     E --> F["答案 [[-1,-1,2], [-1,0,1]]"]

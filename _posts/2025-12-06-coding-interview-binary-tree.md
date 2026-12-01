@@ -39,13 +39,14 @@ Table: 题面线索、对应做法与遍历顺序
 3. **终止条件**——通常是 `node is None` 返回什么（0、`True`、`None`、`(0, 0)`）。
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 flowchart TB
     A["dfs(node)"] --> B{"node 为空？"}
     B -- 是 --> C["返回基例：0 / True / None"]
     B -- 否 --> D["前序位置：进入时的处理"]
     D --> E["l = dfs(node.left)"]
     E --> F["r = dfs(node.right)"]
-    F --> G["<b>后序位置：用 l、r 算</b><br>① 更新全局答案（如果有）<br>② 返回给父节点的值"]
+    F --> G["<b>后序位置：用 l、r 算</b><br/>1. 更新全局答案（如果有）<br/>2. 返回给父节点的值"]
 ```
 
 ### 2. 后序"返回链、更新路径"
@@ -233,10 +234,11 @@ static TreeNode lowestCommonAncestor(TreeNode root, TreeNode p, TreeNode q) {
 **两个工具**：哈希表 `pos[val] → 中序下标`，让"根在中序里的位置"是 $$O(1)$$；一个前序指针 `pre_idx` 顺序消耗前序数组——因为前序的顺序就是"根、左子树全部、右子树全部"，先递归左子树自然先消耗左子树的节点。递归只需要传中序的区间 `[lo, hi)`。
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 flowchart TB
-    A["pre = [3,9,20,15,7]  in = [9,3,15,20,7]<br>pos = {9:0, 3:1, 15:2, 20:3, 7:4}"] --> B["rec(0,5)：根 = pre[0]=3，mid = pos[3]=1<br>左 = rec(0,1)，右 = rec(2,5)"]
-    B --> C["rec(0,1)：根 = pre[1]=9，mid=0<br>左 rec(0,0) 空，右 rec(1,1) 空"]
-    B --> D["rec(2,5)：根 = pre[2]=20，mid=3<br>左 rec(2,3) → 15；右 rec(4,5) → 7"]
+    A["<b>输入与哈希表</b><br/>• pre = [3,9,20,15,7]<br/>• in = [9,3,15,20,7]<br/>• pos = {9:0, 3:1, 15:2, 20:3, 7:4}"] --> B["<b>rec(0,5)</b><br/>• 根 = pre[0]=3，mid = pos[3]=1<br/>• 左 = rec(0,1)，右 = rec(2,5)"]
+    B --> C["<b>rec(0,1)</b><br/>• 根 = pre[1]=9，mid=0<br/>• 左 rec(0,0) 空，右 rec(1,1) 空"]
+    B --> D["<b>rec(2,5)</b><br/>• 根 = pre[2]=20，mid=3<br/>• 左 rec(2,3) → 15；右 rec(4,5) → 7"]
 ```
 
 <div class="code-tabs" markdown="1">
@@ -288,9 +290,10 @@ private static TreeNode rec(int[] pre, Map<Integer, Integer> pos, int lo, int hi
 **模板 2 的典型应用**：`gain(node)` 返回"从 `node` 向下走一条链的最大和"（负贡献截断为 0）；答案在每个节点处用 `node.val + l + r` 更新（路径在此拐弯）。
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 flowchart TB
-    A["gain(15) = 15，gain(7) = 7"] --> B["节点 20：l=15, r=7<br>更新 best = 20+15+7 = 42<br>返回 20 + max(15,7) = 35"]
-    C["gain(9) = 9（best 候选 9）"] --> D["节点 -10：l=9, r=35<br>候选 -10+9+35 = 34 &lt; 42<br>返回 -10+35 = 25"]
+    A["gain(15) = 15，gain(7) = 7"] --> B["<b>节点 20</b><br/>• l=15, r=7<br/>• 更新 best = 20+15+7 = 42<br/>• 返回 20 + max(15,7) = 35"]
+    C["gain(9) = 9（best 候选 9）"] --> D["<b>节点 -10</b><br/>• l=9, r=35<br/>• 候选 -10+9+35 = 34 &lt; 42<br/>• 返回 -10+35 = 25"]
     B --> D
     D --> E["答案 42（路径 15-20-7，不经过根）"]
 ```
