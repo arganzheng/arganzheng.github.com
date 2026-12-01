@@ -43,6 +43,7 @@ LeetCode 类题目有大量资料，但"手写 multi-head attention""手写 BPE"
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：题面信号与各类模式的对应关系
 flowchart LR
     Q["题面里的信号"] --> A["<b>数组 / 字符串上找</b><br/>• 子数组<br/>• 子串<br/>• 配对"]
     Q --> B["链式 / 树形 / 图结构"]
@@ -73,6 +74,7 @@ flowchart LR
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：四十分钟面试的八步时间分配
 flowchart TB
     S1["<b>1 澄清（3 分钟）</b><br/>• 输入范围<br/>• 重复<br/>• 空<br/>• 负数<br/>• 返回什么"] --> S2["<b>2 举例（2 分钟）</b><br/>• 一个普通例子<br/>• 一个边界例子<br/>• 手算答案"]
     S2 --> S3["<b>3 暴力（2 分钟）</b><br>说出 O(n²) 解法和它的瓶颈"]

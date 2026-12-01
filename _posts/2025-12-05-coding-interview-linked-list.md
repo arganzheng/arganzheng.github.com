@@ -186,6 +186,7 @@ static ListNode reverseListRecursive(ListNode head) {
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：LC 92 头插法两次摘插的链表状态
 flowchart TB
     A["<b>初始状态</b><br/>• 1 → 2 → 3 → 4 → 5，left=2 right=4<br/>• pre=1，cur=2"] --> B["<b>第 1 次：摘 3，插到 pre 后</b><br>1 → 3 → 2 → 4 → 5"]
     B --> C["<b>第 2 次：摘 4（cur.next），插到 pre 后</b><br/>1 → 4 → 3 → 2 → 5"]
@@ -233,6 +234,7 @@ static ListNode reverseBetween(ListNode head, int left, int right) {
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：LC 25 以 k = 2 逐组探路与反转的过程
 flowchart TB
     A["<b>初始状态</b><br/>• dummy → 1 → 2 → 3 → 4 → 5，k=2<br/>• group_prev = dummy"] --> B["探 2 步：kth = 2，group_next = 3"]
     B --> C["<b>反转 1→2，prev 初值 = 3</b><br/>得 2 → 1 → 3"]
@@ -304,6 +306,7 @@ $$
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：LC 142 快慢指针的相遇点与入环点的距离关系
 flowchart TB
     H["head"] -->|a 步| E["入口"]
     E -->|b 步| M["相遇点"]

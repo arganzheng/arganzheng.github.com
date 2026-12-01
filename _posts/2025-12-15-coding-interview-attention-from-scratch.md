@@ -35,6 +35,7 @@ Table: attention 的出题方式、考点与通常的追问
 设 batch $$B$$、序列长 $$T$$、模型维 $$D$$、头数 $$H$$、每头维 $$d = D / H$$。
 
 ```mermaid
+%% 图：多头注意力从输入到输出的张量形状变化
 flowchart TB
     X["x：(B, T, D)"] -->|"@ W_qkv (D, 3D)"| QKV["qkv：(B, T, 3D)"]
     QKV -->|"split 最后一维"| Q["q, k, v：各 (B, T, D)"]
@@ -213,6 +214,7 @@ def attention_online(q, k, v, block):            # q: (d,), k/v: (T, d)
 ```
 
 ```mermaid
+%% 图：online softmax 逐块更新基准、分母与累加值的递推
 flowchart TB
     A["<b>块 1：$$\text{scores}_1 \to m_1 = \max(\text{scores}_1)$$</b><br>$$\ell_1 = \sum e^{s - m_1}$$，$$\text{acc}_1 = \sum e^{s - m_1} v$$"] --> B["<b>块 2：$$m_2 = \max(m_1, \max \text{scores}_2)$$</b><br>旧值乘 $$e^{m_1 - m_2}$$ 归到新基准"]
     B --> C["<b>$$\ell_2 = \ell_1 \cdot e^{m_1 - m_2} + \sum e^{s - m_2}$$</b><br>$$\text{acc}_2 = \text{acc}_1 \cdot e^{m_1 - m_2} + \sum e^{s - m_2} v$$"]

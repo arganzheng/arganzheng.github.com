@@ -30,6 +30,7 @@ transition: slide
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 200}}}%%
+%% 图：题面信号到解题模式的判断
 flowchart TB
     Q{"题面里出现什么？"}
     Q -- "子数组 / 配对" --> A["滑动窗口（02）· 前缀和（01）<br/>单调栈（03）"]

@@ -299,6 +299,7 @@ static int numIslands(char[][] g) {
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：LC 994 多源 BFS 逐分钟的网格状态
 flowchart TB
     A["<b>t=0</b><br/>• 烂橘子 (0,0) 入队，fresh=6<br/>• 2 1 1 / 1 1 0 / 0 1 1"] --> B["<b>t=1</b><br/>• (0,1) (1,0) 烂，fresh=4<br/>• 2 2 1 / 2 1 0 / 0 1 1"]
     B --> C["<b>t=2</b><br/>• (0,2) (1,1) 烂，fresh=2<br/>• 2 2 2 / 2 2 0 / 0 1 1"]
@@ -371,6 +372,7 @@ static int orangesRotting(int[][] g) {
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：LC 207 / 210 Kahn 算法的入度与队列变化
 flowchart TB
     A["<b>建图</b><br/>• 边 [1,0] [2,0] [3,1] [3,2]：0→1, 0→2, 1→3, 2→3<br/>• indeg = [0,1,1,2]"] --> B["队列 [0]：出 0，order=[0]；1、2 入度→0，入队"]
     B --> C["出 1：3 入度→1；出 2：3 入度→0，入队"]
@@ -473,6 +475,7 @@ private static boolean dfs(List<List<Integer>> g, int[] color, int u) {
 **双向 BFS**：从两端同时扩展，每次扩展**较小**的一侧，两侧相遇即停。单向 BFS 访问 $$O(b^d)$$ 个状态，双向是 $$O(2 b^{d/2})$$，深度大时快几个量级。
 
 ```mermaid
+%% 图：LC 127 双向 BFS 两端边界的扩展过程
 flowchart TB
     A["front={hit}  back={cog}  steps=1"] --> B["扩 front：hot → front={hot}，steps=2"]
     B --> C["front 与 back 同大，扩 front：dot, lot → steps=3"]

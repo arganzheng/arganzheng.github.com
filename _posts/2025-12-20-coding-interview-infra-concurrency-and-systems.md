@@ -102,6 +102,7 @@ class BoundedQueue:
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：有界阻塞队列中消费者被唤醒后条件失效的时序
 flowchart TB
     A["消费者 A 在 not_empty.wait() 上睡"] --> B["生产者放入 1 个元素，notify()"]
     B --> C["A 被唤醒，但要先重新拿到锁"]
@@ -170,6 +171,7 @@ public:
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 540}}}%%
+%% 图：内存池空闲链表的块结构与分配、释放操作
 flowchart TB
     F["free_"] --> B0["块 0（前 8 B：next → 块 1）"]
     B0 --> B1["块 1（next → 块 2）"]
@@ -233,6 +235,7 @@ def ring_allreduce(chunks_per_rank):
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：ring allreduce 的两个阶段与通信量
 flowchart TB
     A["<b>reduce-scatter</b><br/>• 第 step 步，rank r 把块 (r−step) mod N 发给 r+1<br/>• 接收方累加<br/>• N−1 步后 rank r 持有块 (r+1) mod N 的完整和"] --> B["<b>all-gather</b><br/>• rank r 把刚完成的块发给 r+1<br/>• N−1 步后每个 rank 有全部 N 块的和"]
     B --> C["<b>通信量</b><br/>• 每 rank 每步发 1 块 = $$V/N$$ 字节<br/>• 共 $$2(N-1)$$ 步 → $$2(N-1)/N \cdot V \approx 2V$$，与 N 无关"]
@@ -273,6 +276,7 @@ class Sequence:
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：paged KV cache 块引用计数在 fork 与写时复制中的变化
 flowchart TB
     A["序列 s：6 token，block_size 4 → 块 [b0, b1]，ref 都是 1"] --> B["<b>s.fork()</b><br/>• child 共享 [b0, b1]，ref 变 2<br/>• 没有复制任何 KV 数据"]
     B --> C["<b>child.append_token()</b><br/>• 最后一块 b1 是共享的（ref 2）<br/>• copy_on_write：b1 的 ref 回 1，child 拿新块 b2"]

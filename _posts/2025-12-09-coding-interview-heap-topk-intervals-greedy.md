@@ -97,6 +97,7 @@ for (int[] iv : intervals) {
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：LC 215 快速选择的两轮三路分区
 flowchart TB
     A["[3,2,1,5,6,4]，k=2 → 找升序第 4 个（0-based）"] --> B["<b>pivot=4</b><br/>• 分区 [3,2,1] [4] [5,6]<br/>• lt=3, gt=3（== 区是 [3,3]）"]
     B --> C{"target=4 &gt; gt=3 → 在右段 [5,6]，lo=4"}
@@ -204,6 +205,7 @@ static int[] topKFrequent(int[] nums, int k) {
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：LC 295 依次加入 1、2、3 时两个堆的内容
 flowchart TB
     A["<b>add(1)</b><br/>• 进 small=[1]<br/>• 倒最大到 large=[1]，small=[]<br/>• large 多 → 倒回：small=[1] large=[]"] --> B["<b>add(2)</b><br/>• 进 small=[2,1]<br/>• 倒 2 到 large=[2]，small=[1]<br/>• 平衡 → 中位数 1.5"]
     B --> C["<b>add(3)</b><br/>• 进 small=[3,1]<br/>• 倒 3 到 large=[2,3]，small=[1]<br/>• large 多 → 倒 2 回 small=[2,1] large=[3]<br/>• 中位数 2"]
@@ -289,6 +291,7 @@ static int[][] mergeIntervals(int[][] intervals) {
 **按开始时间排序 + 最小堆存结束时间**：依次处理会议，如果堆顶（最早结束的会议室）已经空出（`end <= start`），复用它（弹出再推入新结束时间）；否则开新房间。堆的大小就是需要的房间数。
 
 ```mermaid
+%% 图：LC 253 最小堆中会议结束时间的变化
 flowchart TB
     A["排序：[0,30] [5,10] [15,20]"] --> B["[0,30]：堆空 → 开房，ends=[30]"]
     B --> C["[5,10]：堆顶 30 &gt; 5 未空出 → 开房，ends=[10,30]"]
@@ -332,6 +335,7 @@ static int minMeetingRooms(int[][] intervals) {
 **按层贪心**：把"一跳能到的范围"看成 BFS 的一层。维护当前层的右边界 `end` 和下一层能到的最远 `farthest`；走到 `end` 时跳数加一，`end = farthest`。不需要真的 BFS。
 
 ```mermaid
+%% 图：LC 45 按层贪心中 end 与 farthest 的推进
 flowchart TB
     A["[2,3,1,1,4]：end=0 farthest=0 steps=0"] --> B["i=0：farthest=max(0,0+2)=2；i==end → steps=1, end=2"]
     B --> C["i=1：farthest=max(2,1+3)=4"]

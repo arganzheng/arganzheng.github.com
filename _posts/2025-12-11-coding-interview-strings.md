@@ -121,6 +121,7 @@ for (int k = m + n - 1; k > 0; k--) {
 **中心扩展**：$$2n - 1$$ 个中心（$$n$$ 个字符 + $$n - 1$$ 个间隙），每个中心向两侧扩到不相等为止，$$O(n^2)$$ 时间、$$O(1)$$ 空间。比区间 DP（$$O(n^2)$$ 时间 + $$O(n^2)$$ 空间）省空间、代码短，面试首选。
 
 ```mermaid
+%% 图：LC 5 在 babad 上逐个中心扩展的过程
 flowchart TB
     A["s = babad，遍历中心"] --> B["i=0：奇 (0,0) → 'b'；偶 (0,1) b≠a → 空"]
     B --> C["i=1：奇 (1,1) → 扩到 (0,2) 'bab' ✓ 长 3；偶 (1,2) a≠b"]
@@ -223,6 +224,7 @@ static String manacher(String s) {
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 480}}}%%
+%% 图：LC 28 KMP 在 aaaaab 中匹配 aab 的过程
 flowchart TB
     A["<b>输入</b><br/>• needle = aab，lps = [0,1,0]<br/>• haystack = aaaaab"] --> B["i=0 a==n[0] k=1；i=1 a==n[1] k=2"]
     B --> C["<b>i=2</b><br/>• a ≠ n[2]=b → k = lps[1] = 1（前缀 'a' 仍匹配）<br/>• a == n[1] → k=2"]
@@ -329,6 +331,7 @@ Java 版对负数的处理：`|INT_MIN| = INT_MAX + 1`，输入 `-2147483648` �
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：LC 43 计算 123 × 456 的逐位累加与统一进位
 flowchart TB
     A["123 × 456，res 长 6"] --> B["<b>逐对相乘累加（不进位）</b><br>res = [0, 4, 13, 28, 27, 18]"]
     B --> C["<b>从右统一进位</b><br/>• 18 → 8 进 1<br/>• 27+1=28 → 8 进 2<br/>• 28+2=30 → 0 进 3<br/>• 13+3=16 → 6 进 1<br/>• 4+1=5"]

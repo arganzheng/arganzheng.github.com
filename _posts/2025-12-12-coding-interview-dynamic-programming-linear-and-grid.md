@@ -35,6 +35,7 @@ Table: 题面线索、状态形状与代表题
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：动态规划的五步法与滚动数组优化
 flowchart TB
     A["<b>1 定义状态 f[i]（或 f[i][j]）</b><br/>用一句话说清它的含义，包括'以 i 结尾'还是'前 i 个'"] --> B["<b>2 写转移</b><br/>• f[i] 由哪些更小的状态决定？<br/>• 枚举'最后一步'是什么"]
     B --> C["<b>3 初始条件</b><br/>• 最小的子问题答案<br/>• f[0] 是空前缀 / 一个元素？"]
@@ -97,6 +98,7 @@ static int coinChange(int[] coins, int amount) {
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：LC 300 的 tails 数组逐元素变化
 flowchart TB
     A["nums = [10, 9, 2, 5, 3, 7, 101, 18]"] --> B["10 → tails=[10]；9 替换 → [9]；2 替换 → [2]"]
     B --> C["5 追加 → [2, 5]；3 替换 5 → [2, 3]"]
@@ -248,6 +250,7 @@ static int longestCommonSubsequence(String a, String b) {
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：LC 72 编辑距离的转移来源
 flowchart TB
     A["f[i][j]：a[:i] → b[:j]"] --> B{"a[i−1] == b[j−1]？"}
     B -- 是 --> C["f[i−1][j−1]（不用操作）"]

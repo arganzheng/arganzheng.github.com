@@ -86,6 +86,7 @@ def info_nce(q, k, temperature=0.07):                            # q, k 已 L2 �
 ```
 
 ```mermaid
+%% 图：InfoNCE 从归一化到交叉熵的计算步骤
 flowchart TB
     A["q (N, d)、k (N, d) 各自 L2 归一化"] --> B["<b>相似度矩阵 $$S = qk^\top / \tau$$：(N, N)</b><br>$$S[i][j] = \cos(q_i, k_j) / \tau$$"]
     B --> C["第 i 行的正确类别是 j = i（对角线）"]
@@ -134,6 +135,7 @@ def ppo_clip_loss(logp_new, logp_old, adv, eps=0.2):
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：PPO 裁剪目标在四种 A 与 ratio 组合下的梯度
 flowchart TB
     A["ratio $$r = \pi_\text{new}(a) / \pi_\text{old}(a)$$，四种情况"] --> B1["<b>$$A \gt 0$$，$$r \le 1 + \epsilon$$：$$\text{loss} = -rA$$</b><br>梯度推 r 变大（提高好动作的概率）"]
     B1 --> B2["<b>$$A \gt 0$$，$$r \gt 1 + \epsilon$$：min 取 clip 项 $$-(1 + \epsilon)A$$，是常数</b><br/>梯度 0 → 不再奖励继续增大"]
