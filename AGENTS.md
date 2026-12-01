@@ -1790,8 +1790,14 @@ How it is built (`_plugins/moments.rb`):
     Series whose overview is not published render as grey 即将发布 text
     (`roadmap-series-link.html`), so no link points at a future post.
 - **Update-note exception:** when no usable version predates the post (no tag,
-  or the only tag is months stale), a post may cite a newer version *if* it
-  carries a note as the first line of the body:
+  or the only tag is months stale), **or when a newer version differs from the
+  one at writing time in a way that matters for the features the post covers**
+  (author, 2026-12-01: 「如果新的版本跟原来写作时间的版本在文章中的特性有比较大
+  差异，并且很重要，应该采用加更新说明的方式」), the post cites the newer version
+  *and* carries a note as the first line of the body (do not just roll the post
+  back to the older version; before choosing, read the release notes in between
+  and diff the source the post cites — moved files, renamed internals and APIs
+  the post does not mention do not count):
   `> **更新 @YYYY-MM-DD**：本文 X 部分基于 vA 刷新；其余源码引用仍以 … 为准。`
   Use it sparingly, list only the projects actually refreshed, and keep one
   version set per project per post — refreshing means re-verifying every claim

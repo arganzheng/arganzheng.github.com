@@ -1136,9 +1136,8 @@ from torch.autograd.graph import saved_tensors_hooks
 
 概念上可以实现：
 
-1. 保存到 GPU 的中间 Tensor（pack）
-2. 压缩或搬到 CPU（unpack）
-3. backward 时恢复
+1. forward 保存中间 Tensor 时（pack）：压缩它，或从 GPU 搬到 CPU
+2. backward 取用它时（unpack）：解压，或搬回 GPU
 
 这类机制可以换取显存空间，但会引入：
 
