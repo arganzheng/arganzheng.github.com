@@ -556,7 +556,7 @@ static class RandomizedSet {
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
-%% 图：树状数组各格的覆盖区间与查询、更新路径
+%% 图：prefix(7) 与 add(3, d) 的下标跳转
 flowchart TB
     A["<b>tree[i] 覆盖 (i − lowbit(i), i]</b><br/>• tree[1]=(0,1] tree[2]=(0,2] tree[3]=(2,3] tree[4]=(0,4]<br/>• tree[5]=(4,5] tree[6]=(4,6] tree[7]=(6,7] tree[8]=(0,8]"] --> B["<b>prefix(7)</b><br/>• 7 → tree[7] (6,7]<br/>• 7−1=6 → tree[6] (4,6]<br/>• 6−2=4 → tree[4] (0,4]<br/>• 4−4=0 停；三段不重叠拼成 (0,7]"]
     B --> C["<b>add(3, d)</b><br/>• 3 → tree[3]<br/>• 3+1=4 → tree[4]<br/>• 4+4=8 → tree[8]<br/>• 8+8 &gt; n 停；所有覆盖位置 3 的区间都更新了"]
