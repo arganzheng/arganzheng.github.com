@@ -173,8 +173,6 @@ judge 的四类偏差与 2026 年的数字：**位置**（偏爱先出现或后�
 
 > 核心问题：**不同形态的应用各评什么？过程指标为什么与结果并列？每题跑几次？[^q3]**
 
-一张矩阵：
-
 - **单步任务**（分类、抽取、生成）：准确率 / F1、格式遵循率、schema 通过率、拒答正确率（该拒的拒、不该拒的不拒——《Prompt 与上下文工程》的[《结构化输出》](/structured-output-constrained-decoding-and-schema-design.html)的出口）、成本、TTFT 与总时长；
 - **RAG**（《检索与知识接入》的[《检索评测与运营》](/retrieval-evaluation-and-operations.html)）：检索侧 recall@k / MRR / nDCG，生成侧 faithfulness / answer relevance / 引用正确率，固定检索评生成，三个数字定位；
 - **agent**（《工具、Agent 与 harness》的[《可靠性、评测与运营 agent》](/agent-reliability-evaluation-and-operations.html)）：结果、效率（步数 / token / 美元 / 墙钟）、过程正确性、安全（越权尝试）、鲁棒性（面对工具错误与注入）、部分结果质量；
