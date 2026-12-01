@@ -21,15 +21,15 @@ updated: 2026-11-18
 RMSNorm、softmax、LayerNorm 的 kernel 走的是同一条数据路径：一行从 HBM 读进寄存器，在寄存器里先各自累加，再在 warp 内、block 内两级汇总成一个整行标量，广播回每个线程，最后第二遍写出。下图是这条路径，以及每一步在哪一章展开：
 
 ```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 330}}}%%
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：一个按行归约的 kernel 的数据路径：HBM → 寄存器 → warp shuffle → shared memory → 广播 → 写回
 flowchart TB
-    HBM["<b>HBM 上的一行 x</b><br/>d = 4096 的 BF16 行是 8 KiB；读一次、写一次就是全部流量（第二章）"]
+    HBM["<b>HBM 上的一行 x</b><br/>• d = 4096 的 BF16 行是 8 KiB<br/>• 读一次、写一次就是全部流量（第二章）"]
     HBM -->|"16 字节向量化、合并加载"| REG["<b>每线程寄存器里的部分和</b><br/>每个线程先在 FP32 里串行累加自己负责的元素（第四章 v5、第八章）"]
-    REG --> WS["<b>warp 内归约：32 → 1</b><br/>5 步 __shfl_xor_sync，不经过 shared memory、不需要栅栏（第四章 v6、第五章）"]
+    REG --> WS["<b>warp 内归约：32 → 1</b><br/>• 5 步 __shfl_xor_sync<br/>• 不经过 shared memory、不需要栅栏（第四章 v6、第五章）"]
     WS --> D{"一行只交给一个 warp？<br/>d ≤ 1024 时是（第六章）"}
     D -->|"是：warp-per-row"| BC
-    D -->|"否：block-per-row"| SH["<b>shared memory 里的 32 个部分和</b><br/>每个 warp 的 lane 0 写一个，__syncthreads() 之后 warp 0 读回再 shuffle（第三章）"]
+    D -->|"否：block-per-row"| SH["<b>shared memory 里的 32 个部分和</b><br/>• 每个 warp 的 lane 0 写一个<br/>• __syncthreads() 之后 warp 0 读回再 shuffle（第三章）"]
     SH --> BC["<b>整行标量，广播给每个线程</b><br/>• RMSNorm：$$\text{rstd}$$<br/>• softmax：$$(m, l)$$，合并算子不是加法（第七章）<br/>• LayerNorm：$$(n, \mu, M_2)$$，Welford 合并（第八章）"]
     BC --> OUT["<b>第二遍：写出 HBM 上的 y</b><br/>寄存器里的 $$x$$ 乘整行标量与 $$\gamma$$（第十章）"]
     SH -.->|"一个输出要多个 block 分担时"| GL["<b>global staging buffer + 原子计数</b><br/>最后到达的 block 读回所有部分和收尾（第五章、第九章）"]
@@ -129,8 +129,6 @@ $$
 - **每线程 `atomicAdd` 到同一个地址**。256 个线程同时对 shared 或 global 的同一个 float 做原子加。原子操作在同一地址上是串行化的，256 次争用比串行加法更慢，而且 float 加法不满足结合律，结果每次运行还不一样。
 - **多次 kernel launch**。先 launch 一个 kernel 求平方和写回 global，再 launch 一个 kernel 读回来缩放。每次 launch 有几微秒的固定开销，中间结果还要往返 HBM 一次。
 - **shared memory bank conflict 或 `__syncthreads()` 太多**。用了 shared memory 但访问模式让 32 个线程撞到同一个 bank，或者 reduction 树的每一级都做一次 block 级同步——每次同步都让 block 里所有 warp 停下来等最慢的那个。
-
-四个来源与解法一一对应：
 
 | 慢的来源 | 解法 | 在哪一章 |
 |---|---|---|
@@ -752,7 +750,7 @@ __global__ void rms_norm_kernel(scalar_t* __restrict__ out,
 }
 ```
 
-对照第四、六、八章逐点看：
+**说明**（对照第四、六、八章）：
 
 - **一行一个 block**：`grid(num_tokens)`，`blockIdx.x` 就是行号。block 大小由 host 侧决定：`max_block_size = (num_tokens < 256) ? 1024 : 256`，行少时用大 block 增加每行的并行度，行多时用小 block 让更多 block 同时驻留。
 - **向量化累加**：`VEC_SIZE = gcd(16 / sizeof(scalar_t), hidden_size)`，BF16 时是 8（16 字节一次加载）。累加变量 `variance` 是 `float`，每个 BF16 先 `static_cast<float>` 再平方——FP32 累加。
@@ -813,13 +811,14 @@ if (dim_size <= 2048 && dim_size*sizeof(scalar_t) <= 8192) {
 这段 host 代码本质是一棵按行长度分派的决策树，四个叶子对应四种"行放在哪里"的策略：
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：SoftMax.cu 按行长度分派的决策树：warp-per-row、寄存器版、shared 版、全局版四个叶子
 flowchart TB
     classDef q fill:#fef9c3,stroke:#a16207
     classDef k fill:#dbeafe,stroke:#1d4ed8
     classDef k2 fill:#dcfce7,stroke:#15803d
     Q1{"dim_size ≤ 2048<br/>且 dim_size × sizeof(scalar_t) ≤ 8 KiB？"}:::q
-    Q1 -->|"是（BF16 到 2048，FP64 到 1024）"| WS["<b>dispatch_softmax_forward</b><br/>warp-per-row：一行进一个 warp 的寄存器<br/>零 shared、零 __syncthreads()"]:::k2
+    Q1 -->|"是（BF16 到 2048，FP64 到 1024）"| WS["<b>dispatch_softmax_forward</b><br/>• warp-per-row：一行进一个 warp 的寄存器<br/>• 零 shared、零 __syncthreads()"]:::k2
     Q1 -->|"否"| Q2{"每线程潜在寄存器数<br/>potential_reg_cnt < 10？"}:::q
     Q2 -->|"是"| REG["<b>cunn_SoftMaxForwardReg</b><br/>block-per-row，整行留在寄存器"]:::k
     Q2 -->|"否"| Q3{"整行放得进 shared？<br/>can_use_smem"}:::q
@@ -893,9 +892,8 @@ C10_DEVICE bool mark_block_finished() const {
 }
 ```
 
-跨 block 的这一级，谁等谁、原子操作用在哪里，画出来是：
-
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：Reduce.cuh 跨 block 的一级：各 block 写 staging buffer，原子计数选出最后到达的 block 做最终归约
 flowchart TB
     classDef b fill:#dbeafe,stroke:#1d4ed8
@@ -904,12 +902,12 @@ flowchart TB
     classDef gray fill:#f3f4f6,stroke:#6b7280
     subgraph blocks["同一个输出由 gridDim.y 个 block 分担，各自先做 thread + block 归约"]
         direction LR
-        B0["block y=0<br/>部分和 p0"]:::b ~~~ B1["block y=1<br/>部分和 p1"]:::b ~~~ Bd["…"]:::b ~~~ Bn["block y=n-1<br/>部分和 p(n-1)"]:::b
+        B0["<b>block y=0</b><br/>部分和 p0"]:::b ~~~ B1["<b>block y=1</b><br/>部分和 p1"]:::b ~~~ Bd["…"]:::b ~~~ Bn["<b>block y=n-1</b><br/>部分和 p(n-1)"]:::b
     end
     blocks -->|"写 staging#91;y#93;，然后 __threadfence()"| ST["<b>global staging buffer</b><br/>p0, p1, …, p(n-1)"]:::g
-    ST --> AT["prev = atomicAdd(semaphores#91;x#93;, 1)<br/>原子只用来计数，不累加浮点"]:::g
+    ST --> AT["<b>原子计数</b><br/>• prev = atomicAdd(semaphores#91;x#93;, 1)<br/>• 原子只用来计数，不累加浮点"]:::g
     AT -->|"prev < n-1"| EX["<b>不是最后一个到达的 block</b><br/>直接退出"]:::gray
-    AT -->|"prev == n-1"| LAST["<b>最后到达的 block</b><br/>读回全部 n 个部分和<br/>再做一次树形归约（顺序固定，结果确定）"]:::r
+    AT -->|"prev == n-1"| LAST["<b>最后到达的 block</b><br/>• 读回全部 n 个部分和<br/>• 再做一次树形归约（顺序固定，结果确定）"]:::r
     LAST --> OUT["写最终输出"]:::r
 ```
 
@@ -1039,7 +1037,7 @@ void rmsnorm_bf16(__nv_bfloat16* out, const __nv_bfloat16* in,
 }
 ```
 
-逐行核对：
+**说明**：
 
 - `in_v[threadIdx.x + it * BLOCK]` 让 warp 内 32 个线程读连续的 512 字节（4 条 128 字节 cache line，完全合并）。
 - `buf[ITERS]` 在 d = 4096 时是 2 个 `uint4` = 8 个 32 位寄存器，整个 kernel 大约 30–40 个寄存器，occupancy 不受限。
@@ -1127,7 +1125,7 @@ void softmax_bf16(__nv_bfloat16* out, const __nv_bfloat16* in, int rows, int d,
 }
 ```
 
-几处细节：
+**说明**：
 
 - **初值**。$$m = -\infty, l = 0$$。第一个元素到来时 $$m_{\text{new}} = x_0$$，$$l = 0 \cdot e^{-\infty} + e^0 = 1$$，正确。`__expf(-INFINITY)` 返回 0，不是 NaN。
 - **空状态与 $$-\infty$$**。$$m = -\infty$$ 表示"还没有任何元素"。两处会出 NaN：（1）局部更新时输入本身是 $$-\infty$$（掩码位）——$$m - m_{\text{new}} = (-\infty) - (-\infty)$$；（2）合并时两个 lane 都为空（$$d < 32$$ 的空 lane，或整行被掩码）。两处守卫缺一不可。用 Python 按上面 kernel 的递推逐 lane 模拟：去掉合并处的守卫，$$d = 1, 7, 15$$ 的随机行 $$l$$ 都是 NaN；去掉局部更新的守卫，$$d = 64$$、`x[5]` 为 $$-\infty$$ 的行（lane 5 先吃进 $$-\infty$$、再吃进一个有限值）$$l$$ 是 NaN；两处都有时与直接计算的 $$l$$ 一致，而 `torch.softmax` 在这些行上都是有限值——所以上面两处都加了 `m == -INFINITY` 的分支，让空状态的贡献恰好是 0；整行全 $$-\infty$$ 时 $$l = 0$$、输出 NaN，与 PyTorch 一致。测试要覆盖这些边界，而不只是 8192 × 4096 的随机矩阵。

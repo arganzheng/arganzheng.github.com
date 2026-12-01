@@ -10,7 +10,7 @@ updated: 2026-11-18
 
 [《CUDA 编程模型与第一个 kernel》](/cuda-programming-model-and-first-kernel.html)写出了第一个 kernel：一个 BF16 的 `y = x + b`，每个线程处理一个元素。它能跑、结果正确，但没有回答"它跑得够快吗"。这一篇就回答这个问题，并把答案推到极限。
 
-先把理论下界放在最前面，后面所有讨论都对着它算。BF16 的 `y = x + b` 对每个元素读 2 个 BF16、写 1 个 BF16，共 6 字节，做 1 次加法（1 FLOP）：
+后面所有讨论都对着一个理论下界算。BF16 的 `y = x + b` 对每个元素读 2 个 BF16、写 1 个 BF16，共 6 字节，做 1 次加法（1 FLOP）：
 
 $$
 \text{算术强度} = \frac{1\ \text{FLOP}}{6\ \text{B}} \approx 0.17\ \text{FLOP/B}
@@ -35,16 +35,17 @@ AI 负载里除 GEMM 与 attention 之外的绝大多数算子——激活函数
 一个 elementwise kernel 的时间几乎全花在一条路径上：warp 发出加载指令，32 个地址被归并成 sector，经 L1、L2 到 HBM 取回，算完再原路写回。下图是这条路径，以及决定它能否跑满带宽的几个环节在哪一章展开：
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：elementwise kernel 的访存路径：warp 的 32 个地址 → sector → L1 / L2 → HBM，以及决定带宽利用率的环节
 flowchart TB
-    HOST["<b>host 侧：TensorIterator 与 launch</b><br/>广播、合并维度、判断连续与对齐，选出 kernel（第五、六章）"]
-    WARP["<b>一个 warp 的一条加载指令</b><br/>32 个线程、32 个地址<br/>每线程 2 B（BF16 标量）或 16 B（int4）（第三章）"]
-    COAL["<b>合并：按 32 B sector 归并地址</b><br/>效率 = 有效字节 ÷ (sector 数 × 32 B)<br/>连续对齐 100%，跨步 ≥ 32 B 只剩 12.5%（第二章）"]
+    HOST["<b>host 侧：TensorIterator 与 launch</b><br/>• 广播、合并维度<br/>• 判断连续与对齐<br/>• 选出 kernel（第五、六章）"]
+    WARP["<b>一个 warp 的一条加载指令</b><br/>• 32 个线程、32 个地址<br/>• 每线程 2 B（BF16 标量）或 16 B（int4）（第三章）"]
+    COAL["<b>合并：按 32 B sector 归并地址</b><br/>• 效率 = 有效字节 ÷ (sector 数 × 32 B)<br/>• 连续对齐 100%，跨步 ≥ 32 B 只剩 12.5%（第二章）"]
     L1["<b>L1：每 SM 192 KB</b><br/>128 B cache line = 4 个 sector"]
     L2["<b>L2：整卡 40 MB</b><br/>与 L1、HBM 之间都按 32 B sector 搬"]
-    HBM["<b>HBM2e：2.0 TB/s，延迟 ~600 ns</b><br/>BF16 add 每元素 6 B，$$n = 2^{28}$$ 时下界 0.81 ms<br/>实测能到约 90%（第八章）"]
+    HBM["<b>HBM2e：2.0 TB/s，延迟 ~600 ns</b><br/>• BF16 add 每元素 6 B，$$n = 2^{28}$$ 时下界 0.81 ms<br/>• 实测能到约 90%（第八章）"]
     REG["<b>寄存器</b><br/>BF16 转 float 计算，舍回 BF16 写出（第三章）"]
-    INF["<b>在飞请求（第四章）</b><br/>Little's law：整卡 ≈1.2 MB，每 SM ≈11 KB<br/>靠占用率 + ILP 填满"]
+    INF["<b>在飞请求（第四章）</b><br/>• Little's law：整卡 ≈1.2 MB，每 SM ≈11 KB<br/>• 靠占用率 + ILP 填满"]
     FUSE["<b>融合（第七章）</b><br/>到 90% 之后唯一的办法：减少 HBM 总字节数"]
     HOST --> WARP --> COAL --> L1 --> L2 --> HBM
     HBM -- "数据返回" --> REG
@@ -136,8 +137,6 @@ Table: A100 访存路径各级的粒度、延迟与带宽
 其中四种画出来，每个小格 4 B：
 
 ![四种访问模式触碰的 sector：连续对齐 4 个 100%，起点偏移 4 B 5 个 80%，跨步 2 8 个 50%，跨步 8 每线程独占一个 sector，32 个 12.5%](/img/in-post/memory-coalescing-access-patterns.svg)
-
-汇总成表：
 
 | 访问模式（32 线程 × 4 B，有效 128 B） | sector 数 | 搬运字节 | 效率 |
 |---|---|---|---|
@@ -306,15 +305,16 @@ $$
 $$
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：Little's law 算占用率：在飞字节 = 带宽 × 延迟，每 warp 加载宽度决定需要多少 warp / SM
 flowchart LR
     classDef k fill:#dbeafe,stroke:#1d4ed8
     BW["带宽 2.0 TB/s"]:::k --> L["<b>Little's law</b><br/>在飞字节 = 带宽 × 延迟"]
     LAT["HBM 延迟 ~600 ns"]:::k --> L
     L --> F["<b>整卡需保持 ≈1.2 MB 在飞</b><br/>÷ 108 SM ≈ 11 KB / SM"]
-    F --> A["每 warp 一条 32-bit 加载 = 128 B<br/>→ 需要 ≈88 个 warp / SM<br/>超过 64 的硬件上限"]
-    F --> B["每 warp 一条 128-bit 加载 = 512 B<br/>→ 需要 ≈22 个 warp / SM"]
-    F --> C["每 warp 两条 128-bit 加载在飞（ILP）<br/>→ 需要 ≈11 个 warp / SM"]
+    F --> A["<b>每 warp 一条 32-bit 加载 = 128 B</b><br/>• 需要 ≈88 个 warp / SM<br/>• 超过 64 的硬件上限"]
+    F --> B["<b>每 warp 一条 128-bit 加载 = 512 B</b><br/>需要 ≈22 个 warp / SM"]
+    F --> C["<b>每 warp 两条 128-bit 加载在飞（ILP）</b><br/>需要 ≈11 个 warp / SM"]
 ```
 
 分到 108 个 SM 上，每个 SM 要保持约 11 KB 的加载请求在路上。一个 warp 一条 128-bit 加载（32 线程 × 16 B）是 512 B，所以每个 SM 至少要有
@@ -447,20 +447,21 @@ void gpu_kernel_impl_nocast(TensorIteratorBase& iter, const func_t& f) {
 从 `gpu_kernel` 到最终落地的三个 kernel，一共经过两次判断；后面 2–4 节逐个读它们，这里先把整条决策链画出来：
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：gpu_kernel 的路径选择：是否连续、能否向量化两次判断，落到 vectorized / unrolled / 带 offset 计算的三个 kernel
 flowchart TB
     classDef host fill:#f1f5f9,stroke:#475569
     classDef dec fill:#fef3c7,stroke:#b45309
     classDef k fill:#dbeafe,stroke:#1d4ed8
-    OP["算子实现：gpu_kernel(iter, lambda)<br/>AT_DISPATCH 已把运行期 dtype 变成 scalar_t"]:::host
+    OP["<b>算子实现：gpu_kernel(iter, lambda)</b><br/>AT_DISPATCH 已把运行期 dtype 变成 scalar_t"]:::host
     IMPL["<b>gpu_kernel_impl_nocast</b><br/>data(0) = 输出，data(1..) = 输入"]:::host
     Q1{"iter.is_contiguous()<br/>所有操作数都连续？"}:::dec
-    LV["<b>launch_vectorized_kernel</b><br/>vec_size = min(16 / sizeof, can_vectorize_up_to)<br/>非 sm_90 / sm_100 再压到 ≤ 4"]:::host
+    LV["<b>launch_vectorized_kernel</b><br/>• vec_size = min(16 / sizeof, can_vectorize_up_to)<br/>• 非 sm_90 / sm_100 再压到 ≤ 4"]:::host
     Q2{"vec_size ≥ 2？<br/>输出与每个输入指针都对齐"}:::dec
-    KV["vectorized_elementwise_kernel(vec_size)<br/>128 线程 × 8 元素 = 1024 元素 / block<br/>只有最后一个 block 走带边界检查的 unroll"]:::k
-    KU["<b>unrolled_elementwise_kernel</b><br/>标量加载，每线程 4 元素<br/>TrivialOffsetCalculator + 每元素边界检查"]:::k
+    KV["<b>vectorized_elementwise_kernel(vec_size)</b><br/>• 128 线程 × 8 元素 = 1024 元素 / block<br/>• 只有最后一个 block 走带边界检查的 unroll"]:::k
+    KU["<b>unrolled_elementwise_kernel</b><br/>• 标量加载，每线程 4 元素<br/>• TrivialOffsetCalculator + 每元素边界检查"]:::k
     OC["<b>make_offset_calculator(iter)</b><br/>逐维 divmod × stride，IntDivider 魔数除法"]:::host
-    KL["elementwise_kernel(128, 2 或 4)（legacy）<br/>标量加载 + OffsetCalculator::get(idx)"]:::k
+    KL["<b>elementwise_kernel(128, 2 或 4)（legacy）</b><br/>标量加载 + OffsetCalculator::get(idx)"]:::k
     OP --> IMPL --> Q1
     Q1 -- "是" --> LV --> Q2
     Q2 -- "是（2 / 4 / 8）" --> KV
@@ -506,7 +507,7 @@ static inline void launch_vectorized_kernel(int64_t N, const func_t& f, array_t 
 }
 ```
 
-逐行对应前面的概念：
+**说明**：
 
 - `vec_size = 16 / sizeof(cpp_type)`：目标是 16 字节一次加载。BF16 得 8，FP32 得 4。
 - `can_vectorize_up_to<func_t>(data)`：对输出和每个输入指针检查对齐，取最小值（`MemoryAccess.cuh`）：
@@ -637,8 +638,6 @@ __global__ void elementwise_kernel(int N, func_t f) {
 
 `nt = 128` 线程、每线程 `vt` 个元素（4 字节以上类型取 2，更小的取 4）。`idx += nt` 保持相邻线程访问相邻 index，展开 `vt` 次给出 ILP。传入的 lambda 用 `OffsetCalculator::get(idx)` 把线性 index 拆成各操作数的字节 offset——它内部就是第五章描述的"逐维 divmod × stride"，只是用 `IntDivider` 的魔数除法代替了真除法，最多支持 25 维（`MAX_DIMS`）。
 
-三个 kernel 对比一下：
-
 | kernel | block | 每线程元素 | 加载方式 | 边界检查 | 适用 |
 |---|---|---|---|---|---|
 | `vectorized_elementwise_kernel` | 128 | 8 (io=1:16) | aligned_vector | 只在最后 block | 连续且对齐 |
@@ -747,7 +746,7 @@ Table: 三个独立 kernel 与融合 kernel 的读写次数、字节数与相对
 
 `torch.compile` 的 Inductor 后端对 pointwise 算子做的最主要优化，就是把这一串融合成一个 Triton kernel。它的收益不来自任何单个算子"更快"——`add` 的 Triton 版本和 ATen 版本都是 90% 带宽——而来自**字节数减少**。用 Roofline 的语言：memory-bound 区域里，kernel 已经贴在带宽斜线上，往上走的唯一办法是把点向右移（提高算术强度），融合就是把多个 1 FLOP/6 B 的点合并成一个几 FLOP/6 B 的点（relu、乘、加各算 1 FLOP 只是记账口径，SiLU 这类含 exp 的函数走 SFU、不能按 1 FLOP 塞进同一个屋顶）。
 
-从这个角度重新审视 elementwise 优化的边界：
+由此得到 elementwise 优化的边界：
 
 - 单个 elementwise kernel 的上限是带宽，可优化空间就是从 60% 到 90% 这段，手写与框架实现差距通常不超过 1.5 倍；
 - 一旦到了 90%，**唯一有意义的优化就是让它消失**：融合进邻居（Inductor、手写 fused kernel），或融合进 GEMM 的 epilogue（CUTLASS 的 epilogue fusion，见[《Tensor Core、CUTLASS 与 CuTe》](/tensor-cores-cutlass-and-cute.html)）、attention 的输出阶段（见[《Attention Kernel——FlashAttention 与 PagedAttention》](/attention-kernels-flashattention-and-pagedattention.html)）；

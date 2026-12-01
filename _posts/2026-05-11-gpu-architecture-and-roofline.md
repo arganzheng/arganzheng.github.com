@@ -19,12 +19,12 @@ updated: 2026-11-18
 一个 kernel 跑多快，由两条路径中更慢的那条决定：指令从 launch 一路落到执行单元，数据从 HBM 一级级搬到寄存器。下图把 A100 上这两条路径画在一起，最后交给 Roofline 判定瓶颈：
 
 ```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 330}}}%%
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：一次 kernel launch 在 A100 上的执行路径与数据路径，以及 Roofline 怎样判定瓶颈
 flowchart TB
     L["<b>一次 kernel launch</b><br/>提交一批 thread block（grid）"]
     L -->|"按空闲资源分派，block 不迁移（第三章）"| SM["<b>SM：整卡 108 个</b><br/>• 最多驻留 2048 线程 = 64 warp、32 block<br/>• 寄存器与 shared 用量决定实际驻留数（第四章）"]
-    SM --> SCH["<b>warp 调度器：每 SM 4 个</b><br/>每周期从就绪 warp 里挑一个发一条指令<br/>等内存的 warp 被切走，不乱序（第四章）"]
+    SM --> SCH["<b>warp 调度器：每 SM 4 个</b><br/>• 每周期从就绪 warp 里挑一个发一条指令<br/>• 等内存的 warp 被切走，不乱序（第四章）"]
     SCH -->|"FFMA：32 个 lane 各一次 FMA"| CC["<b>CUDA Core</b><br/>FP32 19.5 TFLOPS（第二章）"]
     SCH -->|"mma.sync：整个 warp 一个小矩阵"| TC["<b>Tensor Core</b><br/>BF16 312 TFLOPS（第四章）"]
     HBM["<b>HBM2e：80 GB，2.0 TB/s</b><br/>kernel 输入输出的来源与去处（第五章）"] -->|"所有 SM 的流量都经过"| L2["<b>L2：40 MB，整卡共享</b><br/>拦下多个 block 对同一数据的重复读（第五章）"]
@@ -32,7 +32,7 @@ flowchart TB
     SHM --> REG["<b>寄存器：每 SM 256 KB</b><br/>线程私有，操作数从这里进执行单元（第五章）"]
     REG --> CC
     REG --> TC
-    CC --> RF["<b>Roofline</b><br/>$$T = \max(F / P_{peak},\ B / BW)$$<br/>$$I = F / B$$ 与 ridge 156 比：左边 memory-bound，右边 compute-bound（第六章）"]
+    CC --> RF["<b>Roofline</b><br/>$$T = \max(F / P_{peak},\ B / BW)$$<br/>• $$I = F / B$$ 与 ridge 156 比<br/>• 左边 memory-bound，右边 compute-bound（第六章）"]
     TC --> RF
     HBM -.->|"B：最小 HBM 字节数"| RF
     RF -.->|"两条屋顶都没碰到"| LAT["<b>latency-bound</b><br/>驻留 warp 或在飞的访存太少（第九章）"]
@@ -92,13 +92,14 @@ Table: 本文的章节安排
 
 ### 1. 晶体管预算怎么分
 
-CPU 和 GPU 都由晶体管构成，差别在于同一份晶体管预算花在了什么地方。先看两块芯片的版图长什么样：
+CPU 和 GPU 都由晶体管构成，差别在于同一份晶体管预算花在了什么地方，从两块芯片的版图上就能看出来：
 
 ![CPU 与 GPU 芯片版图的对比。左：CPU 几个大核心，每个核心里 ALU 只占一角，其余是分支预测、乱序调度与私有缓存，底部是几十 MB 的共享 L3；右：A100 由 108 个小 SM 铺满，每个 SM 是 64 个 FP32 单元 + 4 个 Tensor Core + 256 KB 寄存器 + 192 KB L1/shared，中间一条 40 MB 的 L2，底部接 HBM](/img/in-post/gpu-cpu-vs-gpu-die-layout.svg)
 
-左边一颗 CPU 只有几个核心，每个核心的大部分面积不是算术单元；右边一颗 A100 是 108 个几乎一样的小格子，每个格子里主要是算术单元和寄存器，缓存只有中间那一条。下面这张图说明为什么会长成这样——面对"一条指令要等内存"这个共同问题，两种芯片选了两条路：
+左边一颗 CPU 只有几个核心，每个核心的大部分面积不是算术单元；右边一颗 A100 是 108 个几乎一样的小格子，每个格子里主要是算术单元和寄存器，缓存只有中间那一条。会长成这样，是因为面对"一条指令要等内存"这个共同问题，两种芯片选了两条路：
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 同一份晶体管预算，CPU 与 GPU 各花在了哪里
 flowchart TB
     classDef cpu fill:#fef3c7,stroke:#b45309
@@ -106,11 +107,11 @@ flowchart TB
     Q["同一份晶体管预算，一条指令要等内存时怎么办？"]
     subgraph CPU["CPU 核心：面积买单线程的低延迟"]
         direction TB
-        C1["分支预测器"]:::cpu ~~~ C2["<b>乱序执行：几百项重排缓冲</b><br/>寄存器重命名、推测执行"]:::cpu ~~~ C3["<b>大缓存：私有 L1/L2</b><br/>+ 几十 MB 共享 L3"]:::cpu ~~~ C4["<b>ALU：只占核心面积</b><br/>很小一部分"]:::cpu
+        C1["分支预测器"]:::cpu ~~~ C2["<b>乱序执行</b><br/>• 几百项重排缓冲<br/>• 寄存器重命名<br/>• 推测执行"]:::cpu ~~~ C3["<b>大缓存</b><br/>• 私有 L1/L2<br/>• 几十 MB 共享 L3"]:::cpu ~~~ C4["<b>ALU</b><br/>只占核心面积很小一部分"]:::cpu
     end
     subgraph GPU["GPU SM：面积买总吞吐"]
         direction TB
-        G1["<b>ALU：64 个 FP32</b><br/>+ 4 个 Tensor Core"]:::gpu ~~~ G2["<b>寄存器文件 256 KiB / SM</b><br/>整卡 27 MiB，与 40 MB 的 L2 同量级"]:::gpu ~~~ G3["<b>小缓存：L1/shared</b><br/>合计 192 KB"]:::gpu ~~~ G4["<b>4 个顺序发射的 warp 调度器</b><br/>没有分支预测、没有乱序"]:::gpu
+        G1["<b>ALU</b><br/>• 64 个 FP32<br/>• 4 个 Tensor Core"]:::gpu ~~~ G2["<b>寄存器文件</b><br/>• 256 KiB / SM<br/>• 整卡 27 MiB，与 40 MB 的 L2 同量级"]:::gpu ~~~ G3["<b>小缓存</b><br/>L1/shared 合计 192 KB"]:::gpu ~~~ G4["<b>4 个顺序发射的 warp 调度器</b><br/>• 没有分支预测<br/>• 没有乱序"]:::gpu
     end
     Q -->|"猜它接下来要什么<br/>重排它后面的指令"| CPU
     Q -->|"不猜不排<br/>直接切到另一个线程"| GPU
@@ -120,7 +121,7 @@ flowchart TB
 
 GPU 把这套逻辑翻转过来。它假设手头有**成千上万个彼此独立的线程**可以调度，于是一个线程在等内存时，硬件不去猜它接下来要什么、不去重排它的指令，而是直接切到另一个线程去执行。这样一来：分支预测、OoO、大缓存这些"缩短单线程等待"的电路都可以省掉，省下的面积全部换成 ALU 和寄存器。同样的晶体管预算下，A100 一颗芯片有 6912 个 FP32 计算单元和 108 × 256 KiB = 27 MiB 的寄存器文件——与 40 MB 的 L2 同一量级（一颗服务器 CPU 的寄存器文件只有几十 KB）；每个 SM 的 L1/shared 合计 192 KB，一颗服务器 CPU 单个核心的 L2 都常常比这个大。GPU 的 cache 不是用来"让数据尽量在手边"的，而是用来合并访存、平滑突发流量的，这是**吞吐优化**的设计。
 
-一句话概括：**CPU 用面积换单线程的低延迟，GPU 用面积换总吞吐，并用海量线程把延迟藏起来**。
+**CPU 用面积换单线程的低延迟，GPU 用面积换总吞吐，并用海量线程把延迟藏起来**。
 
 这个取舍不是免费的。它要求负载本身具备两个性质：有足够多可以并行的独立工作，且这些工作的控制流大体一致。矩阵乘法、elementwise、reduction、卷积、attention 都满足；一个链表遍历或者一个递归下降解析器则完全不满足，放到 GPU 上会比 CPU 慢得多。理解这一点，就理解了为什么本系列后面所有 kernel 的写法都在做同一件事：**把问题重新组织成成千上万个形状相同的小任务**，让硬件有足够的 warp 可以切换。
 
@@ -129,17 +130,18 @@ GPU 把这套逻辑翻转过来。它假设手头有**成千上万个彼此独�
 CPU 上的线程切换是操作系统的事：保存几十个寄存器和状态到内存、切换页表、恢复另一个线程的状态，代价是微秒级，所以 CPU 不能靠切线程来掩盖一次 100 ns 的 cache miss。GPU 上的 warp 切换则由硬件调度器每个周期做一次，不搬任何东西。两者并排：
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% CPU 线程切换（操作系统，微秒级）与 GPU warp 切换（硬件调度器，零开销）
 flowchart TB
     subgraph CPUsw["CPU：线程 A 等内存，操作系统切到线程 B"]
         direction TB
-        A1["线程 A 触发 cache miss / 时间片到"] --> A2["陷入内核：保存 A 的几十个寄存器、<br/>程序计数器、标志位到内存"] --> A3["切换页表、刷 TLB、<br/>选下一个线程"] --> A4["从内存恢复 B 的寄存器与状态"] --> A5["回到用户态执行 B"]
+        A1["线程 A 触发 cache miss / 时间片到"] --> A2["<b>陷入内核，把 A 的状态保存到内存</b><br/>• 几十个寄存器<br/>• 程序计数器<br/>• 标志位"] --> A3["<b>换到下一个线程</b><br/>• 切换页表<br/>• 刷 TLB<br/>• 选下一个线程"] --> A4["从内存恢复 B 的寄存器与状态"] --> A5["回到用户态执行 B"]
         A5 -.- AN["<b>≈ 1–数 µs，几千个周期</b><br/>远大于一次 100 ns 的 cache miss"]
     end
     subgraph GPUsw["GPU：warp 0 等内存，调度器切到 warp 1"]
         direction TB
-        B1["warp 0 的 load 指令发出，<br/>结果要几百周期后才回来"] --> B2["调度器在就绪的 warp 里挑一个：warp 1<br/>（它的寄存器一直就在寄存器文件里）"] --> B3["下一个周期发射 warp 1 的指令"]
-        B3 -.- BN["0 个额外周期：不保存、不恢复，<br/>只是换一个 PC 取指"]
+        B1["<b>warp 0 的 load 指令发出</b><br/>结果要几百周期后才回来"] --> B2["<b>调度器在就绪的 warp 里挑一个：warp 1</b><br/>它的寄存器一直就在寄存器文件里"] --> B3["下一个周期发射 warp 1 的指令"]
+        B3 -.- BN["<b>0 个额外周期</b><br/>• 不保存、不恢复<br/>• 只是换一个 PC 取指"]
     end
     classDef c fill:#fef3c7,stroke:#b45309,color:#222
     classDef g fill:#dbeafe,stroke:#1d4ed8,color:#222
@@ -175,6 +177,7 @@ flowchart TB
 每个 SM 内部又分为 4 个 partition（NVIDIA 称之为 processing block），每个 partition 有自己的 warp 调度器、一份 64 KB 的寄存器文件、16 个 FP32 单元、16 个 INT32 单元、8 个 FP64 单元、以及一个 Tensor Core；4 个 partition 共用一块 192 KB 的 L1/shared memory SRAM：
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 一个 A100 SM 的内部：4 个 partition 各有调度器、寄存器与执行单元，共享 192 KB L1/shared
 flowchart TB
     classDef sch fill:#fef3c7,stroke:#b45309
@@ -185,27 +188,27 @@ flowchart TB
         direction TB
         subgraph P0["Partition 0"]
             direction TB
-            S0["warp 调度器"]:::sch --> E0["<b>16 FP32 · 16 INT32 · 8 FP64</b><br/>1 Tensor Core"]:::exe
+            S0["warp 调度器"]:::sch --> E0["<b>执行单元</b><br/>• 16 FP32<br/>• 16 INT32<br/>• 8 FP64<br/>• 1 Tensor Core"]:::exe
             R0["寄存器 64 KB"]:::reg
         end
         subgraph P1["Partition 1"]
             direction TB
-            S1["warp 调度器"]:::sch --> E1["<b>16 FP32 · 16 INT32 · 8 FP64</b><br/>1 Tensor Core"]:::exe
+            S1["warp 调度器"]:::sch --> E1["<b>执行单元</b><br/>• 16 FP32<br/>• 16 INT32<br/>• 8 FP64<br/>• 1 Tensor Core"]:::exe
             R1["寄存器 64 KB"]:::reg
         end
         subgraph P2["Partition 2"]
             direction TB
-            S2["warp 调度器"]:::sch --> E2["<b>16 FP32 · 16 INT32 · 8 FP64</b><br/>1 Tensor Core"]:::exe
+            S2["warp 调度器"]:::sch --> E2["<b>执行单元</b><br/>• 16 FP32<br/>• 16 INT32<br/>• 8 FP64<br/>• 1 Tensor Core"]:::exe
             R2["寄存器 64 KB"]:::reg
         end
         subgraph P3["Partition 3"]
             direction TB
-            S3["warp 调度器"]:::sch --> E3["<b>16 FP32 · 16 INT32 · 8 FP64</b><br/>1 Tensor Core"]:::exe
+            S3["warp 调度器"]:::sch --> E3["<b>执行单元</b><br/>• 16 FP32<br/>• 16 INT32<br/>• 8 FP64<br/>• 1 Tensor Core"]:::exe
             R3["寄存器 64 KB"]:::reg
         end
         P0 ~~~ P2
         P1 ~~~ P3
-        L1["L1 数据缓存 / shared memory：192 KB SRAM，4 个 partition 共享<br/>load/store 单元 · SFU（exp、rsqrt …）"]:::mem
+        L1["<b>4 个 partition 共享的部分</b><br/>• L1 数据缓存 / shared memory：192 KB SRAM<br/>• load/store 单元<br/>• SFU（exp、rsqrt …）"]:::mem
         P2 --- L1
         P3 --- L1
     end
@@ -321,17 +324,18 @@ block 落到 SM 之后，它的线程被按 32 个连续编号一组切成 warp�
 把本章和上一章拼起来，硬件一侧从整卡到一个执行 lane 有四层；CUDA 编程模型给其中每一层起了一个名字。[《CUDA 编程模型与第一个 kernel》](/cuda-programming-model-and-first-kernel.html)会从这些名字出发写代码，这里先把对应关系画出来：
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 硬件四层（GPU → SM → warp → lane）与 CUDA 编程模型名字（grid → block → — → thread）的对应
 flowchart TB
     classDef sw fill:#dbeafe,stroke:#1d4ed8
     classDef hw fill:#fef3c7,stroke:#b45309
     subgraph HW["芯片上有的（硬件位置）"]
         direction TB
-        G["<b>整块 GPU</b><br/>108 个 SM"]:::hw --> S["<b>SM</b><br/>4 个调度器、192 KB shared"]:::hw --> W["<b>Warp</b><br/>32 线程，调度与发射的单位"]:::hw --> C["<b>一个执行 lane</b><br/>CUDA Core 上的一次 FMA"]:::hw
+        G["<b>整块 GPU</b><br/>108 个 SM"]:::hw --> S["<b>SM</b><br/>• 4 个调度器<br/>• 192 KB shared"]:::hw --> W["<b>Warp</b><br/>32 线程，调度与发射的单位"]:::hw --> C["<b>一个执行 lane</b><br/>CUDA Core 上的一次 FMA"]:::hw
     end
     subgraph SW["CUDA 编程模型里的名字"]
         direction TB
-        g["<b>Grid</b><br/>一次 kernel launch 的全部 block"]:::sw --> b["<b>Block</b><br/>128 / 256 / 512 线程"]:::sw --> w["（warp：代码里没有这个变量<br/>但硬件按 32 个线程切）"]:::sw --> t["<b>Thread</b><br/>一份代码、一个编号"]:::sw
+        g["<b>Grid</b><br/>一次 kernel launch 的全部 block"]:::sw --> b["<b>Block</b><br/>128 / 256 / 512 线程"]:::sw --> w["<b>（warp）</b><br/>• 代码里没有这个变量<br/>• 但硬件按 32 个线程切"]:::sw --> t["<b>Thread</b><br/>一份代码、一个编号"]:::sw
     end
     G <-.->|"撒满整卡<br/>block 间无序、独立"| g
     S <-.->|"整块落到一个 SM，不迁移<br/>block 内共享 shared memory<br/>与硬件屏障"| b
@@ -348,7 +352,7 @@ flowchart TB
 
 Table: 硬件层级与编程模型名字的对应
 
-一句话总结：**block 是硬件分派的单位、也是程序员手里最小的"可协作"单位；warp 是硬件调度的单位，程序员看不见但必须时刻记着；SM 是执行这些 warp 的地方；SIMT 是 warp 内部的执行方式**。后面几篇所有优化，本质上都是在这几层之间对齐：让一个 warp 的 32 个 lane 访问连续地址、走同一条分支；让一个 block 的数据在 shared memory 里被复用；让一次 launch 有足够多的 block 填满 108 个 SM。
+**block 是硬件分派的单位、也是程序员手里最小的"可协作"单位；warp 是硬件调度的单位，程序员看不见但必须时刻记着；SM 是执行这些 warp 的地方；SIMT 是 warp 内部的执行方式**。后面几篇所有优化，本质上都是在这几层之间对齐：让一个 warp 的 32 个 lane 访问连续地址、走同一条分支；让一个 block 的数据在 shared memory 里被复用；让一次 launch 有足够多的 block 填满 108 个 SM。
 
 有了这幅画面，下一章看 SM 是怎么把一堆 warp 跑起来、遇到分歧和访存延迟时又是怎么处理的。
 
@@ -356,13 +360,14 @@ Table: 硬件层级与编程模型名字的对应
 
 ### 1. 分歧怎么执行：两条路径串行
 
-第三章说过一个 warp 一条指令，分歧的分支要串行执行。具体过程是这样的：
+第三章说过一个 warp 一条指令，分歧的分支要串行执行：
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% warp divergence：一个 if 的两条路径在同一个 warp 里先后串行执行，不满足条件的 lane 被 mask
 flowchart TB
-    A["32 个线程到达 if (threadIdx.x % 2 == 0)"] --> B["路径 1：a = f(x)<br/>偶数线程执行，奇数线程被 mask 掉旁观<br/>耗时 = f 的时间，有效线程 16/32"]
-    B --> C["路径 2：a = g(x)<br/>奇数线程执行，偶数线程被 mask 掉旁观<br/>耗时 = g 的时间，有效线程 16/32"]
+    A["32 个线程到达 if (threadIdx.x % 2 == 0)"] --> B["<b>路径 1：a = f(x)</b><br/>• 偶数线程执行，奇数线程被 mask 掉旁观<br/>• 耗时 = f 的时间，有效线程 16/32"]
+    B --> C["<b>路径 2：a = g(x)</b><br/>• 奇数线程执行，偶数线程被 mask 掉旁观<br/>• 耗时 = g 的时间，有效线程 16/32"]
     C --> D["重汇合：32 个线程继续执行 if 之后的指令"]
 ```
 
@@ -385,6 +390,7 @@ if ((threadIdx.x / 32) % 2 == 0) { a = f(x); } else { a = g(x); }
 每个 SM 有 4 个 warp 调度器，每个调度器每周期挑一个"就绪"的 warp 发射一条指令。一条 warp 指令发出去之后，如果它依赖的数据还没回来（比如上一条是 HBM load，要等几百周期），这个 warp 就变成"未就绪"，调度器不等它，转去发射另一个就绪 warp 的指令：
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 延迟隐藏：一个 warp 等内存时调度器发射另一个就绪 warp 的指令，而不是乱序执行
 flowchart TB
     classDef rdy fill:#dcfce7,stroke:#15803d
@@ -395,10 +401,10 @@ flowchart TB
     end
     subgraph WAIT["等待中的 warp（load 未返回）"]
         direction LR
-        w0["warp 0<br/>还差 ~400 周期"]:::wait ~~~ w1["warp 1<br/>还差 ~350 周期"]:::wait ~~~ w3["warp 3、4、6 …"]:::wait
+        w0["<b>warp 0</b><br/>还差 ~400 周期"]:::wait ~~~ w1["<b>warp 1</b><br/>还差 ~350 周期"]:::wait ~~~ w3["warp 3、4、6 …"]:::wait
     end
-    SCH["<b>warp 调度器</b><br/>每周期从就绪者里挑一个发一条指令<br/>零切换开销：状态都在寄存器文件里"]
-    EX["<b>执行单元</b><br/>FP32 / INT32 / Tensor Core / load-store"]
+    SCH["<b>warp 调度器</b><br/>• 每周期从就绪者里挑一个发一条指令<br/>• 零切换开销：状态都在寄存器文件里"]
+    EX["<b>执行单元</b><br/>• FP32<br/>• INT32<br/>• Tensor Core<br/>• load-store"]
     RDY --> SCH --> EX
     EX -->|"发出 load 后进入等待"| WAIT
     WAIT -.->|"数据回来 → 重新就绪"| RDY
@@ -437,11 +443,12 @@ flowchart LR
 Tensor Core 不是独立于 SM 的另一块芯片，它就是 SM 每个 partition 里的一个执行单元（第二章 SM 图里每个 partition 的那个"1 Tensor Core"），和 FP32 单元并列，由同一个 warp 调度器发射指令。区别在于指令的形状：
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% Tensor Core 与 CUDA Core 在 partition 里并列，前者做小矩阵乘、后者做标量 FMA
 flowchart TB
     SCH["同一个 partition 的同一个 warp 调度器"]
-    SCH -->|"发一条 FFMA"| CC["<b>16 个 FP32 CUDA Core</b><br/>32 个线程各做一次标量 FMA<br/>= 64 FLOP"]
-    SCH -->|"发一条 mma.sync m16n8k16"| TC["<b>1 个 Tensor Core</b><br/>整个 warp 合作完成 16×8×16 矩阵乘加<br/>= 4096 FLOP"]
+    SCH -->|"发一条 FFMA"| CC["<b>16 个 FP32 CUDA Core</b><br/>32 个线程各做一次标量 FMA = 64 FLOP"]
+    SCH -->|"发一条 mma.sync m16n8k16"| TC["<b>1 个 Tensor Core</b><br/>整个 warp 合作完成 16×8×16 矩阵乘加 = 4096 FLOP"]
 ```
 
 CUDA Core 的一条指令是"32 个线程各做一次标量 FMA"，Tensor Core 的一条指令是"整个 warp 合作完成一个小矩阵乘加"。Ampere 上 BF16 的主力形状是 `m16n8k16`：一条 `mma.sync` 指令做 $$16 \times 8 \times 16 = 2048$$ 次乘加，即 4096 FLOP。
@@ -468,6 +475,7 @@ Tensor Core 有两个约束决定了后面几篇的很多设计：
 GPU 上一个字节从 HBM 到 ALU 要经过的每一级，和第三章的硬件层级是一一对应的：一个 lane（thread）私有的是寄存器，一个 block 共享的是 shared memory，整卡共享的是 L2 和 HBM：
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 内存层次：寄存器（lane 私有）→ shared / L1（block 共享）→ L2 → HBM（整卡共享）
 flowchart TB
     classDef sc fill:#dbeafe,stroke:#1d4ed8
@@ -481,11 +489,11 @@ flowchart TB
     end
     subgraph mem["存储层级（A100）：越往下越大、越慢"]
         direction TB
-        REG["<b>寄存器</b><br/>256 KB / SM · ~0 周期"]:::m0
-        SHM["<b>shared memory</b><br/>≤164 KB / SM · ~20–30 周期<br/>每 SM 每周期 128 B，整卡 ≈19 TB/s"]:::m1
-        L1["<b>L1 cache</b><br/>与 shared 共用 192 KB SRAM，透明"]:::m1
-        L2["<b>L2</b><br/>40 MB · ~200 周期 · 数 TB/s"]:::m2
-        HBM["<b>HBM2e</b><br/>80 GB · ~400–800 周期 · 2.0 TB/s"]:::m3
+        REG["<b>寄存器</b><br/>• 256 KB / SM<br/>• ~0 周期"]:::m0
+        SHM["<b>shared memory</b><br/>• ≤164 KB / SM<br/>• ~20–30 周期<br/>• 每 SM 每周期 128 B，整卡 ≈19 TB/s"]:::m1
+        L1["<b>L1 cache</b><br/>• 与 shared 共用 192 KB SRAM<br/>• 透明"]:::m1
+        L2["<b>L2</b><br/>• 40 MB<br/>• ~200 周期<br/>• 数 TB/s"]:::m2
+        HBM["<b>HBM2e</b><br/>• 80 GB<br/>• ~400–800 周期<br/>• 2.0 TB/s"]:::m3
         REG --- SHM --- L1 --> L2 --> HBM
     end
     REG <-.->|"私有，编译器分配"| t
@@ -507,7 +515,7 @@ Table: A100 内存层级的容量、带宽与延迟
 
 H100 对应的数字：shared/L1 每 SM 256 KB（shared 最大 228 KB），L2 50 MB，HBM3 80 GB 约 3.35 TB/s；每 SM 每周期 shared 带宽仍是 128 字节。
 
-几个数字值得停一下：
+**说明**：
 
 - **寄存器文件与 L2 同量级**。27 MiB 的寄存器文件对 40 MB 的 L2（寄存器略小，但是同一个数量级），这在 CPU 上不可想象——CPU 的寄存器是 KB 级、L2 是 MB 级。这就是第二章说的"把面积换成寄存器"。
 - **shared memory 的带宽比 HBM 高一个数量级**。每 SM 每周期 128 字节，乘 108 个 SM 和 1.41 GHz，约 19.5 TB/s，是 HBM 的 10 倍。所以"把数据从 HBM 搬进 shared memory 然后反复使用"能提速，前提是重复使用的次数足够多。
@@ -526,7 +534,7 @@ H100 对应的数字：shared/L1 每 SM 256 KB（shared 最大 228 KB），L2 50
 
 ### 3. 容量数字决定了分块的尺寸
 
-这张表里的容量不只是背景知识，它们直接决定了后面 kernel 的参数选择。举两个后面会反复出现的例子：
+这张表里的容量不只是背景知识，它们直接决定了后面 kernel 的参数选择：
 
 - GEMM 分块：一个 block 若用 $$128 \times 128$$ 的输出 tile、$$BK = 32$$、BF16、双缓冲，shared memory 需要 $$2 \times (128 + 128) \times 32 \times 2 = 32$$ KiB。A100 的 164 KB 可以放 5 个这样的 block，但 2048 线程的上限和寄存器（每线程持有 $$8 \times 8$$ 的累加器就是 64 个 FP32 寄存器，再加地址与 fragment）往往先成为约束。
 - attention 分块：FlashAttention 的 HBM 流量与片上能放下的 K、V 块大小成反比——shared memory 越大、每次装进来的 K/V 越多，对 K/V 的重复读取次数就越少。H100 的 228 KB 相比 A100 的 164 KB，允许更大的 tile，这是同一个 kernel 在 Hopper 上换一组 tile 参数就能更快的原因之一。
@@ -777,19 +785,18 @@ FlashAttention-3、CUTLASS 3.x 的 Hopper GEMM、DeepGEMM 都建立在 TMA + wgm
 写 kernel 会接触到一串工具。先看源码变成机器码、再跑起来的路径，每个工具都挂在这条路径的某一站上：
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 工具链地图：nvcc、PTX、SASS、Nsight Systems、Nsight Compute 各看什么
 flowchart TB
     classDef tool fill:#f3f4f6,stroke:#6b7280,stroke-dasharray:4 3
     CU[".cu 源码"] -->|"nvcc 前端"| PTX["<b>PTX</b><br/>虚拟 ISA，与具体 GPU 无关"]
     PTX -->|"ptxas"| SASS["<b>SASS</b><br/>sm_80 真实机器码"]
-    SASS --> FAT["<b>fat binary</b><br/>几代架构的 SASS + 一份 PTX"]
+    SASS --> FAT["<b>fat binary</b><br/>• 几代架构的 SASS<br/>• 一份 PTX"]
     FAT -->|"加载；遇到没有对应 SASS 的新 GPU<br/>驱动 JIT 编译 PTX"| RUN["在 GPU 上执行"]
-    PTX -.-> T1["<b>nvcc -ptx</b><br/>编译器有没有发出想要的指令：<br/>ld.global.v4 / cp.async / mma.sync / ldmatrix"]:::tool
-    SASS -.-> T2["-Xptxas -v：寄存器数、shared、spill 字节<br/>cuobjdump -sass / nvdisasm：最终指令序列、控制流图"]:::tool
-    RUN -.-> T3["nsys：kernel 之间的间隙、launch 开销、CPU/GPU 重叠<br/>ncu：单 kernel 的带宽/算力利用率、occupancy、stall 原因<br/>compute-sanitizer：越界、未初始化读、竞争"]:::tool
+    PTX -.-> T1["<b>nvcc -ptx：编译器有没有发出想要的指令</b><br/>• ld.global.v4<br/>• cp.async<br/>• mma.sync<br/>• ldmatrix"]:::tool
+    SASS -.-> T2["<b>看 SASS 的工具</b><br/>• -Xptxas -v：寄存器数、shared、spill 字节<br/>• cuobjdump -sass / nvdisasm：最终指令序列、控制流图"]:::tool
+    RUN -.-> T3["<b>看运行过程的工具</b><br/>• nsys：kernel 之间的间隙、launch 开销、CPU/GPU 重叠<br/>• ncu：单 kernel 的带宽/算力利用率、occupancy、stall 原因<br/>• compute-sanitizer：越界、未初始化读、竞争"]:::tool
 ```
-
-各自看的东西不同：
 
 | 工具 / 产物 | 它是什么 | 看什么 |
 | --- | --- | --- |
@@ -831,24 +838,25 @@ Table: CUDA 工具链：各工具看什么
 把第六章的 Roofline、两个利用率、实际流量与理论流量之比，和上面的三类情况串起来，就是本系列的方法论：
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 诊断决策图：从 Roofline 位置到该查哪个指标
 flowchart TD
     classDef mb fill:#dbeafe,stroke:#1d4ed8
     classDef cb fill:#ffedd5,stroke:#c2410c
     classDef done fill:#dcfce7,stroke:#15803d
     classDef fix fill:#fef9c3,stroke:#a16207
-    A["<b>1. 算 F（FLOPs）</b><br/>和 B（最小字节数）<br/>I = F / B"] --> R{"I 与 ridge 比"}
-    R -->|"I < ridge"| M["<b>memory-bound</b><br/>目标：带宽利用率<br/>85–90%"]:::mb
-    R -->|"I > ridge"| C["<b>compute-bound</b><br/>目标：Tensor Core<br/>利用率 70–85%"]:::cb
-    M --> T["<b>2. 用 cudaEvent 测 T_actual</b><br/>（预热、中位数、L2 flush）<br/>算带宽利用率、算力利用率<br/>以及实际流量 / 理论流量"]
+    A["<b>1. 算 F 和 B</b><br/>• F：FLOPs<br/>• B：最小字节数<br/>• I = F / B"] --> R{"I 与 ridge 比"}
+    R -->|"I < ridge"| M["<b>memory-bound</b><br/>目标：带宽利用率 85–90%"]:::mb
+    R -->|"I > ridge"| C["<b>compute-bound</b><br/>目标：Tensor Core 利用率 70–85%"]:::cb
+    M --> T["<b>2. 用 cudaEvent 测 T_actual</b><br/>• 测法：预热、中位数、L2 flush<br/>• 算带宽利用率、算力利用率<br/>• 算实际流量 / 理论流量"]
     C --> T
-    T -->|"对应利用率<br/>已接近上限"| D1["<b>到屋顶了</b><br/>只能减字节 / 减 FLOP<br/>融合、低精度<br/>不写中间结果"]:::done
-    T -->|"两个利用率<br/>都低"| D2["<b>latency-bound</b><br/>提高 occupancy、ILP<br/>更多 block 填满 SM"]:::fix
-    T -->|"实际流量<br/>≫ 理论流量"| D3["<b>访存模式问题</b><br/>coalescing、tile 复用<br/>L2 友好的 block 顺序"]:::fix
-    T -->|"算力利用率低<br/>但流量正常"| D4["<b>搬运没藏在计算后面</b><br/>流水线、异步拷贝<br/>减少非 MMA 指令"]:::fix
+    T -->|"对应利用率<br/>已接近上限"| D1["<b>到屋顶了：只能减字节 / 减 FLOP</b><br/>• 融合<br/>• 低精度<br/>• 不写中间结果"]:::done
+    T -->|"两个利用率<br/>都低"| D2["<b>latency-bound</b><br/>• 提高 occupancy、ILP<br/>• 更多 block 填满 SM"]:::fix
+    T -->|"实际流量<br/>≫ 理论流量"| D3["<b>访存模式问题</b><br/>• coalescing<br/>• tile 复用<br/>• L2 友好的 block 顺序"]:::fix
+    T -->|"算力利用率低<br/>但流量正常"| D4["<b>搬运没藏在计算后面</b><br/>• 流水线<br/>• 异步拷贝<br/>• 减少非 MMA 指令"]:::fix
 ```
 
-一句话：**先算字节数和 FLOPs，得到理论时间；再测；差距如果在带宽或算力利用率上，按对应的手段优化；如果两个利用率都低，先解决 latency**。
+**先算字节数和 FLOPs，得到理论时间；再测；差距如果在带宽或算力利用率上，按对应的手段优化；如果两个利用率都低，先解决 latency**。
 
 ## 十、本文小结
 

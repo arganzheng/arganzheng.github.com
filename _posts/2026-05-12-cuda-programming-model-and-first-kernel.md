@@ -25,21 +25,22 @@ $$
 一个 vector add 从源码到跑完，要经过编译、分配、发射、执行、同步五步。下图按这条路径画出本篇讲的每个机制，并标出它在哪一章展开：
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：一个 kernel 从源码到跑完：nvcc 编译、CPU 发射进 stream、block 落到 SM、warp 带 mask 执行、在同步点取回结果与错误
 flowchart TB
     classDef h fill:#fef3c7,stroke:#b45309
     classDef d fill:#dbeafe,stroke:#1d4ed8
     classDef bot fill:#fee2e2,stroke:#b91c1c
     SRC["<b>.cu 源码</b><br/>__global__ kernel 只写一个线程做什么（第二章）"]:::h
-    SRC --> NVCC["<b>nvcc 分离编译</b><br/>host 代码交给宿主编译器<br/>device 代码 → PTX → SASS，打包成 fatbin（第七章）"]:::h
+    SRC --> NVCC["<b>nvcc 分离编译</b><br/>• host 代码交给宿主编译器<br/>• device 代码 → PTX → SASS，打包成 fatbin（第七章）"]:::h
     NVCC --> HOST["<b>CPU 上的 host 程序</b><br/>控制流始终在这里（第二章）"]:::h
     HOST -->|"cudaMalloc / cudaMemcpy（第四章）"| HBM
     HOST -->|"kernel#lt;#lt;#lt;grid, block, 0, stream#gt;#gt;#gt;<br/>几微秒后立即返回（第五章）"| STREAM["<b>stream：GPU 上的有序队列</b><br/>memset、kernel、event 按提交顺序执行（第五章）"]:::d
     STREAM --> GRID["<b>grid → block → thread</b><br/>每个 block 整块落到一个 SM，不迁移（第三章）"]:::d
     NVCC -.->|"加载时 driver 挑匹配的 SASS<br/>没有就 JIT 编译 PTX（第七章）"| GRID
-    GRID --> WARP["<b>warp：32 个连续编号的线程</b><br/>一条指令 + 一个 active mask<br/>warp 内分支两路都走（第八章）"]:::d
+    GRID --> WARP["<b>warp：32 个连续编号的线程</b><br/>• 一条指令 + 一个 active mask<br/>• warp 内分支两路都走（第八章）"]:::d
     WARP <-->|"每线程读 8 字节、写 4 字节"| HBM["<b>HBM 显存：标称 2.0 TB/s</b><br/>vector add 的瓶颈：3 GiB 至少 1.6 ms（第九章）"]:::bot
-    STREAM -.->|"event 记下 GPU 时间戳"| SYNC["<b>同步点</b><br/>cudaEventSynchronize、cudaMemcpy 等<br/>异步错误在这里才报出（第五、六章）"]:::h
+    STREAM -.->|"event 记下 GPU 时间戳"| SYNC["<b>同步点</b><br/>• cudaEventSynchronize、cudaMemcpy 等<br/>• 异步错误在这里才报出（第五、六章）"]:::h
     SYNC -.->|"CPU 拿到时间、结果或错误码"| HOST
 ```
 
@@ -101,13 +102,14 @@ Table: 本文的章节安排
 控制流始终在 host 上。CPU 负责分配显存、拷贝数据、发起 GPU 上的计算、等待结果。GPU 上运行的每一段代码都是被 CPU"发射"（launch）出去的一个函数，这个函数叫 **kernel**：
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：两个处理器、两个地址空间：host 内存与显存之间只有显式拷贝，CPU 只传 device 指针发射 kernel
 flowchart LR
     classDef h fill:#fef3c7,stroke:#b45309
     classDef d fill:#dbeafe,stroke:#1d4ed8
     subgraph HOST["host：CPU + 内存"]
         direction TB
-        CPU["<b>CPU</b><br/>控制流在这里<br/>分配、拷贝、launch、等待"]:::h
+        CPU["<b>CPU</b><br/>• 控制流在这里<br/>• 分配、拷贝、launch、等待"]:::h
         HM["<b>host 内存</b><br/>h_a、h_b、h_c"]:::h
     end
     subgraph DEV["device：GPU + HBM"]
@@ -170,17 +172,18 @@ vector_add_f32<<<grid, block>>>(d_a, d_b, d_c, n);
 一次 kernel launch 启动一个 **grid**；grid 由若干 **block** 组成；block 由若干 **thread** 组成。这三个名字对应上一篇讲的硬件层级：grid 撒满整卡，一个 block 整块落到一个 SM 上、不迁移，block 内的线程被硬件按 32 个连续编号切成 warp，每个线程是 warp 里的一个 lane：
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：三层结构与硬件位置：Grid → Block → Thread 对应整卡 → SM → lane，warp 没有内建变量
 flowchart TB
     classDef sw fill:#dbeafe,stroke:#1d4ed8
     classDef hw fill:#fef3c7,stroke:#b45309
     subgraph HW["硬件位置（上一篇）"]
         direction TB
-        G["<b>整块 GPU</b><br/>108 个 SM"]:::hw --> S["<b>SM</b><br/>4 个调度器、192 KB shared"]:::hw --> W["<b>Warp</b><br/>32 线程，调度与发射的单位"]:::hw --> C["一个执行 lane"]:::hw
+        G["<b>整块 GPU</b><br/>108 个 SM"]:::hw --> S["<b>SM</b><br/>• 4 个调度器<br/>• 192 KB shared"]:::hw --> W["<b>Warp</b><br/>32 线程，调度与发射的单位"]:::hw --> C["一个执行 lane"]:::hw
     end
     subgraph SW["编程模型（本篇）"]
         direction TB
-        g["<b>Grid</b><br/>gridDim 个 block<br/>launch 时给出"]:::sw --> b["<b>Block</b><br/>blockDim 个线程<br/>launch 时给出"]:::sw --> w["<b>（warp：无内建变量</b><br/>threadIdx.x / 32 自己算）"]:::sw --> t["<b>Thread</b><br/>threadIdx / blockIdx 唯一标识"]:::sw
+        g["<b>Grid</b><br/>• gridDim 个 block<br/>• launch 时给出"]:::sw --> b["<b>Block</b><br/>• blockDim 个线程<br/>• launch 时给出"]:::sw --> w["<b>（warp）</b><br/>• 无内建变量<br/>• threadIdx.x / 32 自己算"]:::sw --> t["<b>Thread</b><br/>threadIdx / blockIdx 唯一标识"]:::sw
     end
     G <-.->|"block 间无序、独立<br/>无同步、无共享内存"| g
     S <-.->|"整块落到一个 SM<br/>共享 shared memory<br/>__syncthreads 对齐"| b
@@ -230,11 +233,11 @@ grid 大小是向上取整算出来的，所以最后一个 block 里通常有�
 
 ### 3. block 大小怎么选
 
-几条经验规则：
+**经验规则**：
 
 - **必须是 32 的倍数。** block 在硬件上被切成 warp，每 32 个线程一个；block 大小 100 会得到 4 个 warp，其中最后一个只有 4 个线程有效，剩下 28 个 lane 的执行槽位白白浪费。
 - **128–256 是最常见的选择。** 上限是 1024。太小（比如 32）会让每个 SM 上驻留的 block 数触到"每 SM 最多 32 个 block"的限制，从而无法填满每 SM 2048 线程的容量；太大则让 block 成为粗粒度的调度单位，寄存器和 shared memory 的分配也更难与 SM 的容量匹配。
-- **与 occupancy 的关系一句话：** 一个 SM 能同时驻留多少个 block，由寄存器（65536 个 / SM）、shared memory、最大 32 block/SM、最大 2048 线程/SM 四个上限中最紧的那个决定；block 大小是这个计算的输入之一，具体展开留给[《访存合并与 elementwise kernel》](/memory-coalescing-and-elementwise-kernels.html)的[「grid-stride loop 与占用率」一章](/memory-coalescing-and-elementwise-kernels.html#四grid-stride-loop-与占用率)。
+- **与 occupancy 的关系。** 一个 SM 能同时驻留多少个 block，由寄存器（65536 个 / SM）、shared memory、最大 32 block/SM、最大 2048 线程/SM 四个上限中最紧的那个决定；block 大小是这个计算的输入之一，具体展开留给[《访存合并与 elementwise kernel》](/memory-coalescing-and-elementwise-kernels.html)的[「grid-stride loop 与占用率」一章](/memory-coalescing-and-elementwise-kernels.html#四grid-stride-loop-与占用率)。
 
 对一维 elementwise kernel，256 是一个几乎不会错的起点。
 
@@ -319,7 +322,7 @@ Table: 同步版 `cudaMemcpy` 按拷贝方向的返回时机
 
 ### 2. 为什么 PyTorch 不直接用它们
 
-PyTorch 的每个 CUDA Tensor 的 Storage 背后并不是一次 `cudaMalloc`。原因一句话：**`cudaMalloc` 和 `cudaFree` 慢（微秒到毫秒级），并且 `cudaFree` 隐含一次设备同步**——它要等 GPU 上所有正在运行的工作结束，才能安全地回收这块内存。一个训练步里有成千次 Tensor 的创建与销毁，每次都同步会把 CPU-GPU 流水彻底打断。
+PyTorch 的每个 CUDA Tensor 的 Storage 背后并不是一次 `cudaMalloc`。原因是：**`cudaMalloc` 和 `cudaFree` 慢（微秒到毫秒级），并且 `cudaFree` 隐含一次设备同步**——它要等 GPU 上所有正在运行的工作结束，才能安全地回收这块内存。一个训练步里有成千次 Tensor 的创建与销毁，每次都同步会把 CPU-GPU 流水彻底打断。
 
 所以 PyTorch 用 **Caching Allocator**（`c10/cuda/CUDACachingAllocator.cpp`，v2.10.0）：向驱动申请大块显存后自己切分和复用，Tensor 释放时只是把块还回缓存池而不调 `cudaFree`。这也是为什么 `del` 一个 Tensor 后 `nvidia-smi` 显示的显存占用不会下降。本系列不展开分配器的机制；kernel 开发者需要知道的只是：从 PyTorch 拿到的 `data_ptr()` 是分配器切出来的一段地址，**分配的起点**对齐是 512 字节（分配器的最小粒度），但 `data_ptr()` 是起点加 `storage_offset`——`x[1:]` 这样的连续切片 `is_contiguous()` 为 True、指针却只偏了 2 字节（CPU 上验证：base % 16 == 0，view % 16 == 2）。所以向量化访存前要在运行时检查指针对齐，不能"放心"（[《访存合并与 elementwise kernel》的「对齐要求、`reinterpret_cast` 与尾部处理」一节](/memory-coalescing-and-elementwise-kernels.html#3-对齐要求reinterpret_cast-与尾部处理)会做这个检查）。
 
@@ -479,7 +482,7 @@ launch 之后的习惯写法是 `CUDA_CHECK(cudaGetLastError());`。PyTorch 里�
 
 ### 3. `compute-sanitizer`
 
-一句话：`compute-sanitizer ./vector_add` 会在 kernel 里每次越界访问、未初始化读、竞争条件（`--tool racecheck`）处精确报出线程坐标与源码行（需要 `-lineinfo`）。它比"等到下一次同步点看到一个 illegal address"快一个数量级，写新 kernel 时先过一遍是划算的。
+`compute-sanitizer ./vector_add` 会在 kernel 里每次越界访问、未初始化读、竞争条件（`--tool racecheck`）处精确报出线程坐标与源码行（需要 `-lineinfo`）。它比"等到下一次同步点看到一个 illegal address"快一个数量级，写新 kernel 时先过一遍是划算的。
 
 ## 七、编译：nvcc 做了什么
 
@@ -534,7 +537,7 @@ PyTorch 的 wheel 就是这样构建的（`TORCH_CUDA_ARCH_LIST` 环境变量控
 
 ### 3. `compute_XX` 与 `sm_XX` 的区别，以及前向兼容
 
-这是最容易混淆的一对概念：
+**说明**：
 
 - `compute_XX` 是**虚拟架构**，决定生成的 PTX 可以用哪些指令特性（比如 `compute_80` 才有 `cp.async` 和 BF16 的 `mma`）；
 - `sm_XX` 是**真实架构**，决定 SASS 给哪一代 GPU 用。
@@ -552,9 +555,8 @@ JIT 的代价是第一次加载时几秒到几十秒的编译（结果缓存在 
 > [!NOTE] Java 经验参照：字节码与 PTX
 > `javac` 产出的字节码不绑定某种 CPU，由 JVM 在运行时编成本机机器码；PTX 同样不绑定某一代 GPU，由 driver 在加载时编成这张卡的 SASS，所以一份 PTX 能跑在编译时还不存在的架构上。对不上的有两处：HotSpot 先解释执行、找出热点方法再编译，CUDA 没有解释执行这一档，PTX 必须先编成 SASS 才能运行，而 fatbin 里有匹配的 SASS 时根本不做 JIT；JIT 出的 SASS 默认写进磁盘上的 compute cache，之后的进程直接复用，driver 升级后才作废。
 
-运行时加载 kernel 的选择过程：
-
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：运行时加载 kernel 的选择：有匹配的 SASS 直接加载，否则找兼容的 SASS，再否则 JIT 编译 PTX，都没有就报错
 flowchart TD
     classDef ok fill:#dcfce7,stroke:#15803d
@@ -565,11 +567,11 @@ flowchart TD
     B -->|"没有"| D{"有同一大版本、更低小版本的 SASS？<br/>例如 sm_80 cubin 跑在 sm_86 上"}
     D -->|"有"| C
     D -->|"没有"| E{"有 compute_YY ≤ XX 的 PTX？"}
-    E -->|"有"| F["<b>JIT 编译 PTX → SASS</b><br/>首次几秒到几十秒，缓存到 ~/.nv/ComputeCache<br/>可能不如离线 ptxas 的代码优"]:::jit
+    E -->|"有"| F["<b>JIT 编译 PTX → SASS</b><br/>• 首次几秒到几十秒<br/>• 缓存到 ~/.nv/ComputeCache<br/>• 可能不如离线 ptxas 的代码优"]:::jit
     E -->|"没有"| G["cudaErrorNoKernelImageForDevice"]:::bad
 ```
 
-一个常见的错误现象值得记住：在 H100 上运行一个只有 `-gencode arch=compute_80,code=sm_80`（没有 PTX）编出来的程序，会得到 `cudaErrorNoKernelImageForDevice`——"no kernel image is available for execution on the device"。
+一个常见的错误现象：在 H100 上运行一个只有 `-gencode arch=compute_80,code=sm_80`（没有 PTX）编出来的程序，会得到 `cudaErrorNoKernelImageForDevice`——"no kernel image is available for execution on the device"。
 
 ### 4. 两个必备的编译选项
 
@@ -856,7 +858,7 @@ int main() {
 }
 ```
 
-几处设计说明：
+**说明**：
 
 - **warmup**：第一次 launch 包含上下文初始化、模块加载（可能触发 JIT）、GPU 从低功耗状态升频等一次性开销，可能比稳态慢几倍到几十倍。10 次 warmup 足以进入稳态。
 - **中位数而不是平均值**：GPU 计时的噪声是单边的——偶尔会有某次迭代因为时钟调整、其他进程抢占等原因慢很多，几乎不会有异常快的。平均值被这些离群点拉高，中位数不受影响。报告分布（最小值、中位数、P90）比一个数更好，[《剖析、测试与贡献》的「benchmark 方法」一章](/kernel-profiling-testing-and-contribution.html#七benchmark-方法)会回到这个话题。
@@ -974,8 +976,6 @@ if __name__ == "__main__":
 **（3）grid 太小时 SM 未填满。** 本篇 grid 有一百万个 block，不存在这个问题。但如果 $$n$$ 只有 $$10^5$$，grid 只有 400 个 block，每个 SM 摊到不到 4 个 block、不到 1024 线程——占 SM 容量的一半，在飞的访存请求数不够，带宽自然上不去。[《GPU 为什么这样设计——硬件结构与 Roofline》](/gpu-architecture-and-roofline.html)的[「延迟隐藏靠 warp 切换，而不是乱序执行」一节](/gpu-architecture-and-roofline.html#2-延迟隐藏靠-warp-切换而不是乱序执行)讲的"GPU 靠并发隐藏延迟"在这里变成了具体的数字：一个 SM 要维持接近满带宽，需要足够多的字节在飞（bytes in flight ≈ 带宽 × 延迟；2 TB/s × 约 600 ns 的 HBM 延迟 ≈ 1.2 MB，摊到 108 个 SM 每个约 11 KB），每线程只发一个 4 字节的读请求时，需要几千个线程同时驻留才能凑够。
 
 **（4）每线程一个元素，warp 数不足以隐藏延迟。** 这与（3）相关但不同。即使 grid 足够大，每个线程的工作也只是"读 8 字节、写 4 字节、结束"。一个 warp 发出加载请求后要等约几百个周期才能拿到数据，期间调度器必须切到别的 warp；而每个 warp 从开始到结束只发三条访存指令，warp 的生命周期太短，调度器频繁地在 block 退出和新 block 进驻之间切换，SM 的实际并发访存量达不到上限。解决方法是让每个线程做更多事：用 `float4` 一次读 16 字节（向量化访存），用 grid-stride loop 让一个线程处理多个元素。这两个手段是下一篇[《访存合并与 elementwise kernel》](/memory-coalescing-and-elementwise-kernels.html)的主线，它们能把 elementwise kernel 从 80% 推到可达带宽的 95% 以上。
-
-四个来源并排看：
 
 | 来源 | 在本篇 FP32、$$n = 2^{28}$$ 上的量 | 能否消除 | 怎么处理 |
 |---|---|---|---|

@@ -42,6 +42,7 @@ Table: 系列覆盖的 kernel 类型
 一个 kernel 的快慢只由两件事决定：字节从 HBM 走到计算单元要花多少时间，计算单元做完这些 FLOP 要花多少时间。所有手段都落在这条路径上的某一级，或者落在「少走一趟」上。下图把十一篇放回这条路径：上半是硬件与字节经过的层级，中间是 Roofline 的判定，下半是两侧各自的手段与两种写法，括号里是篇号。
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：kernel 优化的对象与路径——存储层级、Roofline 判定与两侧的手段（括号里是篇号）
 flowchart TB
     HW["硬件（第一篇）：A100 有 108 个 SM，每个 SM 最多驻留 64 个 warp，延迟靠零开销的 warp 切换隐藏"]
@@ -58,11 +59,11 @@ flowchart TB
     MB["<b>低于 ridge：时间由字节决定</b><br/>• 合并与向量化，每线程搬 16 字节（第三篇）<br/>• shared 汇总 + warp shuffle 做归约（第四篇）<br/>• 让字节变少：融合、低精度、KV 量化（第九篇）"]
     CB["<b>高于 ridge：时间由 FLOPs 决定</b><br/>• shared 分块 + 寄存器分块把强度提上去（第五篇）<br/>• fragment、ldmatrix、cp.async / TMA 流水（第六篇）"]
     ATT["<b>Attention：两侧各占一半（第八篇）</b><br/>• prefill：tiling 不物化中间矩阵，拉回 FLOPs 一侧<br/>• decode：每步读全部 KV，只能减字节、填满 SM"]
-    WRITE["<b>两种写法</b><br/>CUDA C++ 从线程写起（第二篇）；Triton 以块为单位写，编译器接手（第七篇）"]
+    WRITE["<b>两种写法</b><br/>• CUDA C++ 从线程写起（第二篇）<br/>• Triton 以块为单位写，编译器接手（第七篇）"]
     subgraph OUT["写完之后"]
         direction LR
-        ENG["<b>做成产品（第十篇）</b><br/>先算下界，再用 Nsight 解释差距；<br/>测试、benchmark、多架构、接入框架"]
-        PORT["<b>换一套硬件（第十一篇）</b><br/>算法不变量留下，访存与同步重写：<br/>搬入 / 计算 / 搬出三段"]
+        ENG["<b>做成产品（第十篇）</b><br/>• 先算下界，再用 Nsight 解释差距<br/>• 测试、benchmark、多架构、接入框架"]
+        PORT["<b>换一套硬件（第十一篇）</b><br/>• 算法不变量留下<br/>• 访存与同步重写：搬入 / 计算 / 搬出三段"]
     end
     HW --> MEM --> JUDGE
     JUDGE -->|"低"| MB
@@ -73,7 +74,7 @@ flowchart TB
     WRITE -.->|"同一组 kernel 的两种实现"| ATT
 ```
 
-图里每个方框对应的篇目与要点：
+**说明**：
 
 - **硬件与分析框架**：GPU 的晶体管买的是吞吐，延迟靠零开销的 warp 切换隐藏，所以驻留 warp 的状态同时住在寄存器文件里、驻留数受寄存器总量硬性限制。这一篇不写 kernel，只建立「一段计算理论上最快能多快」的算法。见[《GPU 为什么这样设计——硬件结构与 Roofline》](/gpu-architecture-and-roofline.html)。
 - **字节走过的层级**：每一级的带宽差一个数量级，优化的本质是把数据尽量停在靠上的那几级、少往 HBM 跑。层级的容量与延迟见《GPU 为什么这样设计》的[「内存层次：容量、带宽、延迟」一节](/gpu-architecture-and-roofline.html#五内存层次容量带宽延迟)。
@@ -127,7 +128,7 @@ Python 层的调度、内存管理、API 设计当然重要，但贡献者多、
 
 ### Triton 降低了门槛，但没有消灭底层
 
-Triton 让写一个融合 kernel 的成本从几百行 CUDA 变成几十行 Python，`torch.compile` 更是完全自动。这会让人觉得手写 CUDA 已经不必要。但事实是：
+Triton 让写一个融合 kernel 的成本从几百行 CUDA 变成几十行 Python，`torch.compile` 更是完全自动。这会让人觉得手写 CUDA 已经不必要，其实不然：
 
 - Triton 的编程模型本身就是 GPU 执行模型的抽象——不理解 warp、shared memory、coalescing，写不出快的 Triton；
 - Triton 的性能上限低于精心手写的 CUDA/CUTLASS，FlashAttention-3、DeepGEMM、vLLM 的量化 GEMM 都不是 Triton 写的；
