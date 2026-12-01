@@ -9,7 +9,7 @@ catalog: true
 
 上一篇结束时，matmul kernel 的 TTGIR 里有 **23 个** `ttg.convert_layout`。它们来自两个各自为政的决定：`ConvertTritonToTritonGPU` 给每个张量一个默认 layout、给 `expand_dims` 与 `tt.dot` 的操作数各插一次转换；Coalesce 给每个 load / store 一个访存友好的 layout、在前后各插一次转换。每个 pass 只保证自己的 op 拿到想要的 layout，用 `convert_layout` 与外界隔离。而每个 `convert_layout` 都可能是一次 shared memory 往返加两个 barrier。
 
-这一篇讲把它们收拾干净的几个 pass。`RemoveLayoutConversions` 把 23 个消到 3 个；`AccelerateMatmul` 把 `tt.dot` 的累加器换成 Tensor Core 的 `#mma` layout、操作数换成 `#dot_op`，顺手又加回 4 个；`RemoveLayoutConversions` 再跑一次，回到 3 个；流水化之后（下一篇）剩 1 个——在 epilogue，`#mma → #blocked`，写回之前。这一个消不掉，本篇要说清为什么。
+这一篇讲把它们收拾干净的几个 pass。`RemoveLayoutConversions` 把 23 个消到 3 个；`AccelerateMatmul` 把 `tt.dot` 的累加器换成 Tensor Core 的 `#mma` layout、操作数换成 `#dot_op`，顺手又加回 4 个；`RemoveLayoutConversions` 再跑一次，回到 3 个；流水化之后（下一篇）剩 1 个——在 epilogue，`#mma → #blocked`，写回之前。这一个消不掉，原因见第五章。
 
 总纲对这一篇提出的核心问题是：
 
@@ -53,7 +53,7 @@ Table: 本文的章节安排
 
 ## 二、RemoveLayoutConversions
 
-### 1. 问题的形状
+### 1. Coalesce 之后的多余转换
 
 Coalesce 之后的循环体（上一篇 §六.2）：
 
@@ -85,7 +85,7 @@ Coalesce 之后的循环体（上一篇 §六.2）：
 
 Table: 哪些 op 是 layout 锚点
 
-锚点的直觉：**layout 只在与硬件打交道的地方有意义**——访存指令需要合并、Tensor Core 指令需要 fragment 布局。中间的算术运算在任何 layout 下都是每线程对自己持有的元素做同样的事，layout 对它们是透明的。所以算法让"透明"的 op 服从"硬件"的 op。
+可以这么理解锚点：**layout 只在与硬件打交道的地方有意义**——访存指令需要合并、Tensor Core 指令需要 fragment 布局。中间的算术运算在任何 layout 下都是每线程对自己持有的元素做同样的事，layout 对它们是透明的。所以算法让"透明"的 op 服从"硬件"的 op。
 
 ### 3. 前向传播
 
@@ -121,12 +121,13 @@ for (Attribute e : info.encodings) {
 前向传播消不掉的转换，第二阶段从另一头试：对每个剩下的 `convert_layout`，**能不能把它的源那一整段计算用目标 layout 重新算一遍**（rematerialize），使转换不再需要？
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 560}}}%%
 %% 图：后向重物化：取 convert_layout 源的后向切片，代价模型判定值得就用目标 layout 把切片重算一遍并删掉 convert
 flowchart TB
     cvt["convert_layout %x : #A -> #B"]
-    slice["取 %x 的后向切片：所有定义 %x 所依赖的、可以重物化的 op<br/>（canBeRemat：不是昂贵的 load / store、不是 dot / atomic、不是 while）<br/>直到遇到常量、函数参数、或不可重物化的 op 为止"]
+    slice["<b>取 %x 的后向切片</b><br/>所有定义 %x 所依赖的、可以重物化的 op<br/>直到遇到常量、函数参数、或不可重物化的 op 为止<br/>• canBeRemat：不是昂贵的 load / store、不是 dot / atomic、不是 while"]
     cost{"isRematBeneficial？<br/>convertLayoutCost ≥ rematerialisationCost"}
-    rewrite["rewriteSlice：把切片里每个 op 复制一份、结果类型改成 #B，<br/>%x 的 #B 版本直接产出，convert 删除"]
+    rewrite["<b>rewriteSlice</b><br/>• 把切片里每个 op 复制一份、结果类型改成 #B<br/>• %x 的 #B 版本直接产出，convert 删除"]
     keep["保留 convert"]
     cvt --> slice --> cost
     cost -- "是" --> rewrite
@@ -217,7 +218,7 @@ while (product(warps) < numWarps) {
 
 对 `[128, 128]`：`reps = [8, 16]` → N 多，`warps = [1, 2]`、`reps = [8, 8]` → 平手偏向 M，`warps = [2, 2]`。所以 `#mma<{warpsPerCTA = [2, 2]}>`：每个 warp 负责 `[64, 64]`，M 方向 4 条 × N 方向 8 条 = 32 条 `m16n8k16`。源码注释说明偏向 M 的理由：A 操作数的 fragment 比 B 大（`m16k16` 比 `k16n8` 多一倍寄存器），M 上多分 warp 让每个 warp 持有的 A 更少。
 
-`warpsPerTileV2` 之前先看有没有**链式 dot**（同一 Region 里另一个 `dot` 消费本 `dot` 的结果——attention 的 `P = softmax(Q Kᵀ)` 喂 `P V`）：有的话让两个 `dot` 的 `warpsPerCTA` 一致，或者全部 warp 放在 M 上（`{numWarps, 1}`）。这是 §五.3 那个实验的伏笔。
+`warpsPerTileV2` 之前先看有没有**链式 dot**（同一 Region 里另一个 `dot` 消费本 `dot` 的结果——attention 的 `P = softmax(Q Kᵀ)` 喂 `P V`）：有的话让两个 `dot` 的 `warpsPerCTA` 一致，或者全部 warp 放在 M 上（`{numWarps, 1}`）。见 §五.3 的实验。
 
 Hopper 的 `warpsPerTileV3` 另有规则：`wgmma` 以 warp group（4 个 warp）为单位，`instrShape = [16 × 4, N, 16]`，N 可以到 256。
 
@@ -281,8 +282,6 @@ Table: OptimizeDotOperands 的四条 pattern
 
 ### 1. 两个锚
 
-最终 TTGIR 的 epilogue：
-
 ```mlir title="最终 TTGIR 的 epilogue"
 %c = arith.truncf %acc_55#0 : tensor<128x128xf32, #mma> to tensor<128x128xbf16, #mma>
 ...
@@ -302,7 +301,7 @@ Gluon（[《软件流水》](/triton-compiler-software-pipelining-hopper-blackwe
 
 ### 3. 两个实验：attention 的 P·V
 
-核心问题第二问。attention 里 `P = softmax(Q Kᵀ)` 出自第一个 `dot`（`#mma`），要作为 A 操作数进第二个 `dot`（`#dot_op<{opIdx = 0, parent = #mma, kWidth = 2}>`）。这个 `#mma → #dot_op` 的转换走哪条路？用[《layout 系统与 Linear Layout》](/triton-compiler-layouts-and-linear-layout.html) §四.6 的判定直接问编译器——写一个只含这个转换的 TTGIR，lower 到 LLVM 方言，数 shared memory 指令与 barrier：
+**核心问题第二问**：attention 里 `P = softmax(Q Kᵀ)` 出自第一个 `dot`（`#mma`），要作为 A 操作数进第二个 `dot`（`#dot_op<{opIdx = 0, parent = #mma, kWidth = 2}>`）。这个 `#mma → #dot_op` 的转换走哪条路？用[《layout 系统与 Linear Layout》](/triton-compiler-layouts-and-linear-layout.html) §四.6 的判定直接问编译器——写一个只含这个转换的 TTGIR，lower 到 LLVM 方言，数 shared memory 指令与 barrier：
 
 ```mlir title="mma2dot.mlir：只含 #mma → #dot_op 的转换"
 #mma = #ttg.nvidia_mma<{versionMajor = 2, versionMinor = 0, warpsPerCTA = [4, 1], instrShape = [16, 8]}>
