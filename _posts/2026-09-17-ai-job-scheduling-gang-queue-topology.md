@@ -247,6 +247,15 @@ plugin 是"按什么规则"，`volcano pkg/scheduler/plugins/` 下每个目录�
 
 `allocate` 的骨架在 `volcano pkg/scheduler/actions/allocate/allocate.go` 的 `Action.Execute` 注释里写得很清楚（"1. pick a queue … 5. use ssn.NodeOrderFn to judge the best node"）。关键的 gang 语义在 `allocateResourcesForTasks`：它为 Job 新建一个 `framework.Statement`（`volcano pkg/scheduler/framework/statement.go`），逐个 task 调用 `Statement.Allocate`（在快照上扣资源、记录操作但不真正绑定），每放下一个 task 就检查一次 ready，达到就停。循环结束后有三个出口：`ssn.JobReady(job)` 满足就 `Statement.Commit`（真正发出绑定，没处理完的 task 随 Job 放回队列）；没 ready 但 `ssn.JobPipelined(job)` 满足，Statement 既不提交也不回滚，预占只在本 Session 内有效；两者都不满足就 `Statement.Discard`（回滚快照，什么都没发生）。这就是 gang 的实现：**模拟分配 + 整组达到阈值才提交**。`JobReady` 与 `JobPipelined` 的区别是，pipelined 允许 task 排到正在释放资源的节点上等（`Statement.Pipeline`），为 preempt/reclaim 之后的分配留位置。
 
+![Session 快照、Statement 与 SchedulerCache 在 Allocate、Commit、Discard 前后的内容](/img/in-post/ai-job-scheduling-statement-states.svg)
+
+**说明**：
+
+- A 到 D 是第二章那 4 台空机器，p0 到 p3 各要 8 卡，格子里的数字是空闲卡数；
+- ② 只改 Session 里的节点与 task，外加 `operations` 里的 4 条记录，`SchedulerCache` 没有变化；
+- ③ 逐条取出记录调 `AddBindTask`：`SchedulerCache` 的节点扣资源，task 进 `BindFlowChannel` 等待绑定；
+- ④ 从最后一条往前撤销，Session 回到 ① 的样子，`SchedulerCache` 始终没有变化。
+
 ```mermaid
 %% 图：allocate action 的骨架：选队列、选 Job，逐 task 过滤打分，在 Session 快照上 Allocate / Pipeline，凑齐 minMember 才 Commit
 flowchart TB
