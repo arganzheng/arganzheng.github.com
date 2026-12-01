@@ -8,7 +8,11 @@ catalog: true
 updated: 2026-09-15
 ---
 
-前两篇的数学在二维点云和 $$32^2$$ 的 CIFAR 上就能跑；要生成 $$1024^2$$ 的图，中间隔着三个工程决定。**在哪个空间做扩散**——像素空间的 $$1024 \times 1024 \times 3$$ 太大，Latent Diffusion 先用一个 VAE 把图压到 $$128 \times 128 \times 4$$（或 16 通道），扩散在 latent 上做，48 倍的压缩让训练与采样都进入可行区间。**用什么网络**——2022 年是 U-Net，2023 年 DiT 证明 Transformer 在扩散上同样遵循 scaling law，2024 年 SD3 与 FLUX 用 MMDiT 让文本与图像 token 在同一个 Transformer 里交互。**文本怎么进入**——CLIP 文本塔、T5-XXL、还是 LLM，决定了模型对 prompt 的理解深度。
+前两篇的数学在二维点云和 $$32^2$$ 的 CIFAR 上就能跑；要生成 $$1024^2$$ 的图，中间隔着三个工程决定：
+
+1. **在哪个空间做扩散**——像素空间的 $$1024 \times 1024 \times 3$$ 太大，Latent Diffusion 先用一个 VAE 把图压到 $$128 \times 128 \times 4$$（或 16 通道），扩散在 latent 上做，48 倍的压缩让训练与采样都进入可行区间。
+2. **用什么网络**——2022 年是 U-Net，2023 年 DiT 证明 Transformer 在扩散上同样遵循 scaling law，2024 年 SD3 与 FLUX 用 MMDiT 让文本与图像 token 在同一个 Transformer 里交互。
+3. **文本怎么进入**——CLIP 文本塔、T5-XXL、还是 LLM，决定了模型对 prompt 的理解深度。
 
 这一篇也讲扩散模型与 LLM **完全不同的成本结构**：一张图是一个 4096 token 序列的前向乘以步数，每步是大 batch 的 GEMM，compute-bound、没有自回归的 token 级 KV cache（文本 cross-attention 的 K/V 仍可跨步缓存）、没有 token 级的串行（步与步之间仍是串行）——所以它的加速手段不是投机解码与量化 KV，而是**步数蒸馏**：从 50 步到 4 步到 1 步。最后是视频：把"patch 是图像的 token"推广到"时空 patch 是视频的 token"。
 
@@ -36,23 +40,15 @@ Table: 主流文生图模型的配方
 表里的每一列对应下面这条流水线上的一个部件——训练时图像先进 VAE 编码器变成 latent 再加噪，采样时从噪声 latent 出发、去噪几十步、最后过一次 VAE 解码器：
 
 ```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 260}}}%%
+%%{init: {"flowchart": {"wrappingWidth": 400}}}%%
 %% 图：文生图流水线：文本编码器给条件，VAE 编码器把图像压成 latent，去噪网络迭代几十步，VAE 解码器重建像素
 flowchart TB
-    TXT["文本 prompt"] --> TE["`**文本编码器**
-CLIP 文本塔 / T5-XXL / LLM`"]
+    TXT["文本 prompt"] --> TE["<b>文本编码器</b><br/>• CLIP 文本塔<br/>• T5-XXL<br/>• LLM"]
     TE -- "条件 c" --> NET
-    IMG["训练图像 1024²"] -. "训练时" .-> VE["`**VAE 编码器**（f8）
-1024² × 3 → 128² × 4（48× 更小）
-或 128² × 16（12× 更小）`"]
+    IMG["训练图像 1024²"] -. "训练时" .-> VE["<b>VAE 编码器（f8）</b><br/>• 1024² × 3 → 128² × 4（48× 更小）<br/>• 或 128² × 16（12× 更小）"]
     VE -. "加噪到 $$x_t$$" .-> NET
-    Z["噪声 latent $$x_T \sim \mathcal{N}(0, I)$$
-128² × 16"] -- "采样时" --> NET["`**去噪网络**
-U-Net + cross-attn 或 DiT / MMDiT
-每步：预测 $$\epsilon$$ 或 v，配 CFG 两次前向
-× 20–50 步`"]
-    NET -- "$$x_0$$ latent" --> VD["`**VAE 解码器**
-一次前向重建像素细节`"]
+    Z["<b>噪声 latent</b><br/>• $$x_T \sim \mathcal{N}(0, I)$$<br/>• 128² × 16"] -- "采样时" --> NET["<b>去噪网络</b><br/>• U-Net + cross-attn 或 DiT / MMDiT<br/>• 每步：预测 $$\epsilon$$ 或 v，配 CFG 两次前向<br/>• × 20–50 步"]
+    NET -- "$$x_0$$ latent" --> VD["<b>VAE 解码器</b><br/>一次前向重建像素细节"]
     VD --> OUT["图像 1024²"]
 
     classDef text fill:#eefaf0,stroke:#4d9a5c,color:#222
@@ -63,7 +59,13 @@ U-Net + cross-attn 或 DiT / MMDiT
     class NET net
 ```
 
-三条趋势：latent 通道从 4 到 16；网络从 U-Net 到 DiT；预测目标从 $$\epsilon$$ 到 rectified flow；文本编码器从 CLIP 到 T5 / LLM；数据从原始 alt-text 到 recaption。
+**趋势**：
+
+- latent 通道从 4 到 16
+- 网络从 U-Net 到 DiT
+- 预测目标从 $$\epsilon$$ 到 rectified flow
+- 文本编码器从 CLIP 到 T5 / LLM
+- 数据从原始 alt-text 到 recaption
 
 ### 2. 为什么在 latent 空间、DiT 赢在哪
 
@@ -97,8 +99,6 @@ Table: 本文的章节安排
 
 $$1024^2 \times 3$$ 的图有 3.1M 个数。U-Net 在这个尺寸上的第一层就要处理 $$1024^2$$ 个位置；如果用 Transformer，patch 16 也有 4096 个 token，patch 8 有 16384 个。且扩散的每一步都要在这个尺寸上前向，50 步就是 50 次。Imagen 与 DALL-E 2 的解法是**级联**：先在 $$64^2$$ 生成，再用两个超分扩散模型放大到 $$256^2$$、$$1024^2$$——三个模型、三套训练、错误在级联中累积。
 
-把这笔账算出来：
-
 | 空间 | 形状 | 数的个数 | 相对像素空间 | patch 2 的 DiT 序列长度 |
 |---|---|---:|---:|---:|
 | 像素 | $$1024 \times 1024 \times 3$$ | 3,145,728 | 1× | 262,144 |
@@ -111,7 +111,7 @@ Transformer 的 attention 成本随序列长度平方增长，262144 个 token �
 
 Rombach 等 2022（Latent Diffusion Models）的观察：图像生成的"感知压缩"与"语义压缩"可以分开。前者（去掉人眼不分辨的高频细节）是一个确定性的、容易学的任务，用[自编码器](# "tip: autoencoder：两个网络，编码器把输入压成一个短向量（latent），解码器从短向量重建输入，训练目标是重建误差最小。VAE（variational autoencoder）在此基础上让 latent 服从一个概率分布并加 KL 正则")一次完成；后者（学分布、生成结构与内容）是难的任务，交给扩散——在压缩后的空间里做。
 
-### 2. 把它缩小到能跑：PCA 当 VAE，16 维里做扩散
+### 2. 缩小版的 latent diffusion：PCA 当 VAE，16 维里做扩散
 
 《[LLM 时代的经典机器学习（08）：降维——PCA、SVD、t-SNE / UMAP 与 embedding 的各向异性](/dimensionality-reduction-pca-svd-tsne-and-umap.html)》的 PCA 就是最简单的自编码器：编码器 = 投影到前 $$k$$ 个主成分，解码器 = 乘回去加均值。用它当"VAE"，在 1797 张 $$8 \times 8$$ 手写数字上把 64 个像素压成 16 个数：
 
@@ -150,7 +150,12 @@ $$
 \mathcal{L} = \underbrace{\lVert x - \hat x \rVert_1}_{\text{重建}} + \lambda_{perc} \underbrace{\lVert \phi(x) - \phi(\hat x) \rVert^2}_{\text{LPIPS 感知}} + \lambda_{KL} \underbrace{D_{KL}(q(z \mid x) \| \mathcal{N}(0, I))}_{\text{正则，权重极小}} + \lambda_{adv} \underbrace{\mathcal{L}_{GAN}}_{\text{patch 判别器}}
 $$
 
-四项各管一件事：L1 重建管低频正确；LPIPS（一个预训练 VGG 的特征距离）管感知上的相似而不是逐像素相似；KL 项的权重极小（$$10^{-6}$$），它不是为了让 latent 真的是标准高斯（那会损失太多信息），只是防止 latent 的尺度爆炸——所以 SD 的"VAE"更像一个带轻微正则的自编码器，latent 分布远非高斯，需要一个 scale factor（0.18215）把它归一化到单位方差供扩散使用；对抗项管高频纹理的真实感——没有它重建是模糊的。
+**说明**：
+
+- L1 重建管低频正确。
+- LPIPS（一个预训练 VGG 的特征距离）管感知上的相似而不是逐像素相似。
+- KL 项的权重极小（$$10^{-6}$$），它不是为了让 latent 真的是标准高斯（那会损失太多信息），只是防止 latent 的尺度爆炸——所以 SD 的"VAE"更像一个带轻微正则的自编码器，latent 分布远非高斯，需要一个 scale factor（0.18215）把它归一化到单位方差供扩散使用。
+- 对抗项管高频纹理的真实感——没有它重建是模糊的。
 
 $$f = 8$$、$$c = 4$$：$$512^2 \times 3 = 786K$$ 个数 → $$64^2 \times 4 = 16K$$ 个数，**48 倍压缩**。论文比较了 $$f \in \{1, 2, 4, 8, 16, 32\}$$：$$f = 4$$–$$8$$ 是甜点——更小的 $$f$$ 压缩不够、扩散慢；更大的 $$f$$ 重建质量掉、扩散学不到细节。
 
@@ -160,7 +165,13 @@ $$f = 8$$、$$c = 4$$：$$512^2 \times 3 = 786K$$ 个数 → $$64^2 \times 4 = 1
 
 ### 5. VAE 的瓶颈与另一条路
 
-VAE 决定了扩散模型能生成什么的**上限**——扩散只能生成 VAE 能解码的东西。VAE 的问题：（1）重建的细节缺失（上述）；（2）latent 空间的语义结构差——相邻的 latent 值可能解码出很不同的像素，让扩散模型的任务变难；（3）编码器与扩散模型分开训，latent 不是为扩散优化的。REPA（Yu 等 2024）发现让 DiT 的中间表示对齐一个预训练视觉编码器（DINOv2）的特征，训练快 17 倍——说明 latent 空间的语义结构对扩散的学习效率影响很大。2025 年的方向之一是让 VAE 的 latent 更"语义化"（VA-VAE 用视觉基础模型对齐 latent），或者干脆把 latent 换成视觉编码器的特征。
+VAE 决定了扩散模型能生成什么的**上限**——扩散只能生成 VAE 能解码的东西。VAE 的问题：
+
+1. 重建的细节缺失（上述）。
+2. latent 空间的语义结构差——相邻的 latent 值可能解码出很不同的像素，让扩散模型的任务变难。
+3. 编码器与扩散模型分开训，latent 不是为扩散优化的。
+
+REPA（Yu 等 2024）发现让 DiT 的中间表示对齐一个预训练视觉编码器（DINOv2）的特征，训练快 17 倍——说明 latent 空间的语义结构对扩散的学习效率影响很大。2025 年的方向之一是让 VAE 的 latent 更"语义化"（VA-VAE 用视觉基础模型对齐 latent），或者干脆把 latent 换成视觉编码器的特征。
 
 ## 三、从 U-Net 到 DiT
 
@@ -297,7 +308,7 @@ Table: 主流文生图模型的采样算力与时间
 
 Table: LLM 服务与扩散服务的差别
 
-这是 Infra 地图的范畴，这里只说明：扩散模型的"推理优化"与 [L6](/efficient-inference-and-compression-for-llms.html) 讲的 LLM 推理优化几乎没有重叠——L6 的六篇里只有量化的部分适用。
+这些差别的展开属于 Infra 地图的范畴。扩散模型的"推理优化"与 [L6](/efficient-inference-and-compression-for-llms.html) 讲的 LLM 推理优化几乎没有重叠——L6 的六篇里只有量化的部分适用。
 
 ## 八、视频生成
 
