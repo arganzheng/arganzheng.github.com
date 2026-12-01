@@ -88,7 +88,7 @@ $$
 p(a, b) = p(a \mid b)\, p(b) = p(b \mid a)\, p(a)
 $$
 
-"$$a$$ 和 $$b$$ 同时发生的概率 = 先发生 $$b$$ 的概率 × 在 $$b$$ 发生的条件下 $$a$$ 发生的概率"。一个例子：
+"$$a$$ 和 $$b$$ 同时发生的概率 = 先发生 $$b$$ 的概率 × 在 $$b$$ 发生的条件下 $$a$$ 发生的概率"。**例子**：
 
 | | 下雨（$$B = 1$$） | 不下雨（$$B = 0$$） | 边缘 $$p(a)$$ |
 |---|---:|---:|---:|
@@ -151,7 +151,7 @@ p("我 爱 北京") = p("我") × p("爱" | "我") × p("北京" | "我 爱")
 
 - **训练目标是 next-token prediction**（[《从最大似然到交叉熵》](/from-maximum-likelihood-to-cross-entropy.html)）：让训练集里每个真实的下一个 token 在模型分布里的概率尽量大。
 - **推理是逐个 token 生成**：从 $$p_\theta(\cdot \mid \text{prompt})$$ 里抽一个 token，接到后面，再算下一个分布，再抽……每一步只依赖前文。
-- **KV cache 能增量追加**：算 $$p(x_{t+1} \mid x_{\le t})$$ 时前文 $$x_{\le t}$$ 与上一步的 $$x_{<t}$$ 只多了一个 token。"条件分布"本身只保证前文不变；要让前面 token 的中间结果（key、value）**不用重算**，还需要架构上的一条性质——因果 attention 里第 $$i$$ 个位置的 key / value 只依赖 $$x_{\le i}$$，后面来了新 token 也不改它。Transformer decoder 满足这一条，所以缓存有效；一个双向编码器就不满足（新 token 会改前面所有位置的表示）。画出来是这样：
+- **KV cache 能增量追加**：算 $$p(x_{t+1} \mid x_{\le t})$$ 时前文 $$x_{\le t}$$ 与上一步的 $$x_{<t}$$ 只多了一个 token。"条件分布"本身只保证前文不变；要让前面 token 的中间结果（key、value）**不用重算**，还需要架构上的一条性质——因果 attention 里第 $$i$$ 个位置的 key / value 只依赖 $$x_{\le i}$$，后面来了新 token 也不改它。Transformer decoder 满足这一条，所以缓存有效；一个双向编码器就不满足（新 token 会改前面所有位置的表示）。
 
   ![KV cache 为什么可以只追加：第 3 步前三个 token 的 k、v 已在缓存里；第 4 步来了新 token 只新算 k₄、v₄，旧的一个数都不变；新 token 的 q₄ 去和全部四个 k 算分](/img/in-post/probability-basics-kv-cache-causal-append.svg)
 
@@ -184,10 +184,10 @@ $$
 \text{Var}[X] = \mathbb{E}\big[(X - \mathbb{E}[X])^2\big] = \mathbb{E}[X^2] - (\mathbb{E}[X])^2
 $$
 
-方差的平方根叫**标准差** $$\sigma$$，与 $$X$$ 同单位。两条规则：
+方差的平方根叫**标准差** $$\sigma$$，与 $$X$$ 同单位。方差有两条规则：
 
-- 常数倍：$$\text{Var}[aX] = a^2\,\text{Var}[X]$$（标准差放大 $$a$$ 倍，方差放大 $$a^2$$ 倍）；
-- **独立**变量之和：$$\text{Var}[X + Y] = \text{Var}[X] + \text{Var}[Y]$$。**方差相加，标准差不相加**——$$n$$ 个独立、方差 $$\sigma^2$$ 的量加起来，方差 $$n\sigma^2$$，标准差 $$\sqrt{n}\,\sigma$$。
+1. 常数倍：$$\text{Var}[aX] = a^2\,\text{Var}[X]$$（标准差放大 $$a$$ 倍，方差放大 $$a^2$$ 倍）；
+2. **独立**变量之和：$$\text{Var}[X + Y] = \text{Var}[X] + \text{Var}[Y]$$。**方差相加，标准差不相加**——$$n$$ 个独立、方差 $$\sigma^2$$ 的量加起来，方差 $$n\sigma^2$$，标准差 $$\sqrt{n}\,\sigma$$。
 
 第二条是第七章三个推导的共同来源。
 
@@ -209,7 +209,7 @@ Table: 常见分布的取值、参数、期望方差与出现场合
 
 ![五个常见分布长什么样：伯努利两根柱、二项 n=10 的钟形柱状、类别分布词表上高矮不一的柱、高斯钟形曲线（σ 越大越矮胖）、均匀分布区间内平顶](/img/in-post/probability-basics-common-distributions-shapes.svg)
 
-读图的规矩：前三个是**离散**分布，每根柱子是一个取值的概率，柱高加起来等于 1；后两个是**连续**分布，曲线下的**面积**才是概率，整条曲线下面积为 1。语言模型输出的就是第三张——词表上 $$V$$ 根高矮不一的柱子。
+**说明**：前三个是**离散**分布，每根柱子是一个取值的概率，柱高加起来等于 1；后两个是**连续**分布，曲线下的**面积**才是概率，整条曲线下面积为 1。语言模型输出的就是第三张——词表上 $$V$$ 根高矮不一的柱子。
 
 高斯的密度函数
 
@@ -225,7 +225,7 @@ $$
 
 ### 1. 独立高斯之和仍是高斯，方差相加
 
-$$X \sim \mathcal{N}(\mu_1, \sigma_1^2)$$，$$Y \sim \mathcal{N}(\mu_2, \sigma_2^2)$$ 独立，则 $$X + Y \sim \mathcal{N}(\mu_1 + \mu_2,\; \sigma_1^2 + \sigma_2^2)$$。两个用处：
+$$X \sim \mathcal{N}(\mu_1, \sigma_1^2)$$，$$Y \sim \mathcal{N}(\mu_2, \sigma_2^2)$$ 独立，则 $$X + Y \sim \mathcal{N}(\mu_1 + \mu_2,\; \sigma_1^2 + \sigma_2^2)$$。
 
 **初始化的方差传播**（《[深度学习基础（05）：训练为什么不稳定——初始化、归一化与残差](/initialization-normalization-and-residual.html)》展开）。一层网络 $$y = Wx$$，$$y$$ 的每个分量是 $$d$$ 项 $$W_{ij} x_j$$ 之和。若 $$W_{ij}$$ 独立、方差 $$\sigma_W^2$$，$$x_j$$ 方差 $$\sigma_x^2$$，则 $$\text{Var}[y_i] = d\,\sigma_W^2 \sigma_x^2$$。想让 $$y$$ 的方差与 $$x$$ 相同（信号经过很多层不放大不缩小），就要 $$\sigma_W^2 = 1/d$$——这是 Xavier / Kaiming 初始化"标准差取 $$1/\sqrt{d}$$ 量级"的来源。Llama 用固定的 0.02，与 $$1/\sqrt{4096} = 0.0156$$ 同量级。
 
@@ -233,11 +233,11 @@ $$X \sim \mathcal{N}(\mu_1, \sigma_1^2)$$，$$Y \sim \mathcal{N}(\mu_2, \sigma_2
 
 ### 2. 为什么 attention 除以 $$\sqrt{d_k}$$
 
-先说它在哪：Transformer 的 attention 写作 $$\text{softmax}(QK^T / \sqrt{d_k})\,V$$，名字叫 **scaled dot-product attention**——"点积"是 $$QK^T$$（[《内积、范数与余弦相似度》](/inner-product-norms-and-cosine-similarity.html)：每个 query 与每个 key 的内积），"scaled" 就是除以 $$\sqrt{d_k}$$ 这一步。那一篇只说了一句"为了让 softmax 不过饱和"，这里用方差把它算出来。
+Transformer 的 attention 写作 $$\text{softmax}(QK^T / \sqrt{d_k})\,V$$，名字叫 **scaled dot-product attention**——"点积"是 $$QK^T$$（[《内积、范数与余弦相似度》](/inner-product-norms-and-cosine-similarity.html)：每个 query 与每个 key 的内积），"scaled" 就是除以 $$\sqrt{d_k}$$ 这一步。那一篇只说了一句"为了让 softmax 不过饱和"，这里用方差把它算出来。
 
 attention 的 score 是 $$q^T k = \sum_{i=1}^{d_k} q_i k_i$$，$$d_k$$ 项之和。假设 $$q_i, k_i$$ 各自独立、均值 0、方差 1，则每一项 $$q_i k_i$$ 均值 0、方差 $$\mathbb{E}[q_i^2 k_i^2] = \mathbb{E}[q_i^2]\,\mathbb{E}[k_i^2] = 1$$，$$d_k$$ 项相加**方差是 $$d_k$$**，标准差 $$\sqrt{d_k}$$。$$d_k = 128$$ 时 score 的标准差约 11——过 softmax（[《从最大似然到交叉熵》](/from-maximum-likelihood-to-cross-entropy.html)）后概率几乎全压在最大的那一项上，其余接近零，梯度也接近零，训不动。除以 $$\sqrt{d_k}$$ 把 score 的方差拉回 1，softmax 才能工作在"有区分度但不饱和"的区间。
 
-用数字感受一下：$$d_k = 4$$ 时 score 的标准差是 2，两个 token 的 score 差个 2、3 分很正常，softmax 后概率大约是 0.9 : 0.1，有区分度也有余地；$$d_k = 128$$ 时标准差 11，随便两个 token 的 score 就能差出 10 分以上，softmax 后是 0.99995 : 0.00005——几乎是一个 token 独占，其他全被忽略，而且这种极端概率对输入的微小变化几乎没有响应（梯度 ≈ 0）。除以 $$\sqrt{128} \approx 11.3$$ 之后，128 维的 score 又回到标准差 1，和 $$d_k = 1$$ 时一样温和。
+**例子**：$$d_k = 4$$ 时 score 的标准差是 2，两个 token 的 score 差个 2、3 分很正常，softmax 后概率大约是 0.9 : 0.1，有区分度也有余地；$$d_k = 128$$ 时标准差 11，随便两个 token 的 score 就能差出 10 分以上，softmax 后是 0.99995 : 0.00005——几乎是一个 token 独占，其他全被忽略，而且这种极端概率对输入的微小变化几乎没有响应（梯度 ≈ 0）。除以 $$\sqrt{128} \approx 11.3$$ 之后，128 维的 score 又回到标准差 1，和 $$d_k = 1$$ 时一样温和。
 
 | | $$d_k$$ 项之和 | 方差 | 标准差 | 除以 $$\sqrt{d_k}$$ 后 |
 |---|---|---:|---:|---:|
@@ -246,7 +246,7 @@ attention 的 score 是 $$q^T k = \sum_{i=1}^{d_k} q_i k_i$$，$$d_k$$ 项之和
 
 Table: 除以 √d_k 把 score 的标准差从 √d_k 拉回 1
 
-这一行推导只用了"独立和的方差相加"。公式 3（$$\text{softmax}(QK^T / \sqrt{d_k})\,V$$）里那个 $$\sqrt{d_k}$$ 从此不用背。
+这一行推导只用了"独立和的方差相加"。公式 3（$$\text{softmax}(QK^T / \sqrt{d_k})\,V$$）里的 $$\sqrt{d_k}$$ 就是这么来的。
 
 ## 八、本文小结
 
