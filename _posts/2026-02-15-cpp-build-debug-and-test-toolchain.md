@@ -66,14 +66,14 @@ static PyObject* THPModule_crashIfCsrcASAN(PyObject* module, PyObject* arg) {
 %%{init: {"flowchart": {"wrappingWidth": 320}}}%%
 %% 图：一个 C++ 改动从写完到合入经过的工具链
 flowchart TB
-    SRC["<b>改动</b><br/>.cpp / .h、CMakeLists.txt"]
-    GEN["<b>构建目录 build/</b><br/>build.ninja、CMakeCache.txt、compile_commands.json"]
+    SRC["<b>改动</b><br/>• .cpp / .h<br/>• CMakeLists.txt"]
+    GEN["<b>构建目录 build/</b><br/>• build.ninja<br/>• CMakeCache.txt<br/>• compile_commands.json"]
     BIN["<b>产物</b><br/>.o → libc10.so、libtorch_cpu.so、bin/ 下的测试二进制"]
-    IDE["<b>clangd、clang-tidy</b><br/>编辑时的红线、提交前的静态检查"]
-    TEST["<b>gtest 二进制 + pytest</b><br/>C++ 层的契约、Python 可见的行为"]
-    DBG["<b>gdb / lldb、core dump</b><br/>看变量、拿崩溃点的栈"]
+    IDE["<b>clangd、clang-tidy</b><br/>• 编辑时的红线<br/>• 提交前的静态检查"]
+    TEST["<b>gtest 二进制 + pytest</b><br/>• C++ 层的契约<br/>• Python 可见的行为"]
+    DBG["<b>gdb / lldb、core dump</b><br/>• 看变量<br/>• 拿崩溃点的栈"]
     SAN["<b>ASan + UBSan、TSan 构建</b><br/>单独的构建目录，同一批测试再跑一遍"]
-    CI["<b>CI 矩阵</b><br/>gcc / clang、x86_64 / aarch64、CUDA 版本"]
+    CI["<b>CI 矩阵</b><br/>• gcc / clang<br/>• x86_64 / aarch64<br/>• CUDA 版本"]
     SRC -- "cmake 配置（第二章）" --> GEN
     GEN -- "Ninja + ccache 编译链接（第三章）<br/>-O、-g、-march 在此定死（第四章）" --> BIN
     GEN -- "逐文件的编译命令（第五、十章）" --> IDE
@@ -188,7 +188,7 @@ add_subdirectory(test)
 add_subdirectory(benchmark)
 ```
 
-[《工程布局》](/cpp-project-layout-namespaces-libraries-and-cmake.html)的 mini-c10 骨架就是照它写的。这里有三处值得停下来。
+[《工程布局》](/cpp-project-layout-namespaces-libraries-and-cmake.html)的 mini-c10 骨架就是照它写的。
 
 **`file(GLOB ...)`**：用通配符收集源文件。CMake 官方一直不推荐 glob——新增文件后必须重新运行 cmake，否则构建系统不知道它的存在；CMake 3.12 起可以加 `CONFIGURE_DEPENDS` 让构建系统在每次构建前重新检查通配结果，但 v2.10.0 的 `c10/CMakeLists.txt` 没有用它，所以在 c10 下新增一个 `.cpp` 之后要手动重跑 cmake。c10 用 glob；上层的 `caffe2/CMakeLists.txt` 则从 `build_variables.bzl` 读显式的文件列表（[《工程布局》](/cpp-project-layout-namespaces-libraries-and-cmake.html)提过，那是"哪个 `.cpp` 进哪个库"的权威清单）。
 
@@ -212,13 +212,12 @@ Table: PUBLIC、PRIVATE、INTERFACE 的传播规则
 
 传递是链式的：`torch_cpu` 链接 `c10`（`PUBLIC`），`torch_python` 链接 `torch_cpu`，于是 `torch_python` 自动拿到 c10 的头文件路径和 `headeronly`。这也是为什么 `find_package(Torch)` 之后只需要 `target_link_libraries(my_ext torch)` 一行——所有传递属性自动带过来。
 
-沿这条链看 c10 的几项属性各自走到了哪里：
-
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：c10 的属性沿 target_link_libraries 传播：PUBLIC 的头文件目录和 headeronly 一路传到扩展，PRIVATE 的 fmt 与 hidden 可见性留在 c10
 flowchart TB
-    C10["<b>c10</b><br/>PUBLIC：c10 头文件目录、headeronly<br/>PRIVATE：fmt、-fvisibility=hidden、-DC10_BUILD_MAIN_LIB"]
-    C10 -->|"PUBLIC 部分传下去"| CPU["<b>torch_cpu</b><br/>链接 c10（PUBLIC）<br/>拿到：c10 头文件目录、headeronly"]
+    C10["<b>c10</b><br/>• PUBLIC：c10 头文件目录、headeronly<br/>• PRIVATE：fmt、-fvisibility=hidden、-DC10_BUILD_MAIN_LIB"]
+    C10 -->|"PUBLIC 部分传下去"| CPU["<b>torch_cpu</b><br/>• 链接 c10（PUBLIC）<br/>• 拿到：c10 头文件目录、headeronly"]
     CPU -->|"c10 作为 PUBLIC 依赖继续传"| DOWN["<b>torch_python、my_ext</b><br/>拿到：c10 头文件目录、headeronly"]
     C10 -.->|"PRIVATE：不传"| KEEP["fmt、hidden 可见性只出现在<br/>c10 自己的 .cpp 的编译命令里"]
 ```
@@ -313,7 +312,7 @@ endif()
 find_package_handle_standard_args(Torch DEFAULT_MSG TORCH_LIBRARY TORCH_INCLUDE_DIRS)
 ```
 
-逐段读：
+**说明**：
 
 1. **定位安装前缀**：从自己所在的路径向上三级（`share/cmake/Torch/` → `<prefix>`）。所以 `find_package(Torch)` 之前必须让 CMake 找到这个目录——要么 `-DCMAKE_PREFIX_PATH=$(python -c 'import torch;print(torch.utils.cmake_prefix_path)')`，要么 `-DTorch_DIR=...`。
 
@@ -325,7 +324,7 @@ find_package_handle_standard_args(Torch DEFAULT_MSG TORCH_LIBRARY TORCH_INCLUDE_
 
 5. **给 `torch` 目标设属性**：`INTERFACE_INCLUDE_DIRECTORIES` 就是 2.3 节的 `INTERFACE` 传递——链接 `torch` 的目标自动拿到头文件路径；`CXX_STANDARD 17` 声明 PyTorch 2.10 的头文件需要 C++17——与本系列 mini-c10 用的标准一致。`TORCH_CXX_FLAGS` 在模板里只是"如果有就设上"——在 v2.10.0 的源码树里，这个模板文件本身并没有 `set(TORCH_CXX_FLAGS ...)`，也没有任何 `_GLIBCXX_USE_CXX11_ABI` 的字样。（PyTorch 2.x 中的变化：早期版本的 `TorchConfig.cmake.in` 会写 `set(TORCH_CXX_FLAGS "-D_GLIBCXX_USE_CXX11_ABI=@GLIBCXX_USE_CXX11_ABI@")`，让下游自动继承 ABI 设置；2.6/2.7 Linux wheel 统一切到 CXX11 ABI 后，2.8 起这一行从 CMake 模板里删除（同时 `cpp_extension.py` 也不再传 `-D_GLIBCXX_USE_CXX11_ABI`）——v2.10.0 的 `cmake/` 目录下已经找不到它。老教程里 `set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} ${TORCH_CXX_FLAGS}")` 这一行在 2.10 上是无害的空操作。）
 
-一句话总结 `find_package(Torch)` 找到了什么：**一组 IMPORTED 目标（`torch`、`torch_cpu`、`c10`……），每个目标知道自己的 `.so` 在哪里、头文件在哪里、需要什么 C++ 标准、依赖哪些其他目标**。你链接 `torch`，链接器命令行上出现的是 `libtorch.so libtorch_cpu.so libc10.so ...` 的绝对路径。
+`find_package(Torch)` 找到的是**一组 IMPORTED 目标（`torch`、`torch_cpu`、`c10`……），每个目标知道自己的 `.so` 在哪里、头文件在哪里、需要什么 C++ 标准、依赖哪些其他目标**。你链接 `torch`，链接器命令行上出现的是 `libtorch.so libtorch_cpu.so libc10.so ...` 的绝对路径。
 
 > [!NOTE] 与 Java 对照：find_package 不是声明一个 Maven 依赖
 > Maven 依赖是一个坐标，Maven 负责把 jar 下载到本地；jar 与平台无关，拿到就能用。`find_package` 只是**找**别人已经装好的东西：装在哪里、版本对不对、编译器和 ABI 是否匹配，都由你负责。找到的 `.so` 与平台、编译器、ABI 绑定，所以依赖出问题可能暴露在四个阶段中的任何一个：配置期 `find_package` 失败、编译期头文件找不到、链接期 undefined reference、加载期 `.so` 找不到。
@@ -369,7 +368,10 @@ append_cmake_prefix_path("torch" "torch.utils.cmake_prefix_path")
 find_package(Torch REQUIRED)
 ```
 
-两点先说明。第一，`CMAKE_CXX_STANDARD 17`：vLLM 0.15 和 PyTorch 2.10 一样用 C++17 编译，与本系列一致。第二，`TORCH_SUPPORTED_VERSION_CUDA "2.9.1"`：vLLM v0.15.0 钉的是 torch 2.9.1（`pyproject.toml` 和 `requirements/` 里的版本与此保持同步），注释说版本不匹配只是警告而不是错误——`find_package(Torch)` 之后它会比较 `Torch_VERSION` 与这个值。这就是"扩展项目要钉住 libtorch 版本"的具体做法：ABI 契约（第七篇）意味着 vLLM 的 `.so` 只对它编译时那个 libtorch 版本负责。
+**说明**：
+
+1. `CMAKE_CXX_STANDARD 17`：vLLM 0.15 和 PyTorch 2.10 一样用 C++17 编译，与本系列一致。
+2. `TORCH_SUPPORTED_VERSION_CUDA "2.9.1"`：vLLM v0.15.0 钉的是 torch 2.9.1（`pyproject.toml` 和 `requirements/` 里的版本与此保持同步），注释说版本不匹配只是警告而不是错误——`find_package(Torch)` 之后它会比较 `Torch_VERSION` 与这个值。这就是"扩展项目要钉住 libtorch 版本"的具体做法：ABI 契约（第七篇）意味着 vLLM 的 `.so` 只对它编译时那个 libtorch 版本负责。
 
 `append_cmake_prefix_path` 定义在 `cmake/utils.cmake`，就是"问 Python 要路径"：
 
@@ -437,7 +439,10 @@ function (define_extension_target MOD_NAME)
 endfunction()
 ```
 
-注意两点。第一，`Python_add_library(... MODULE ...)`：Python 扩展模块用 `MODULE` 而不是 `SHARED`——它是被 `dlopen` 的，不会被别人 `-l` 链接，CMake 对两者的处理略有不同（`MODULE` 不生成 `.dylib`/import lib，只生成能加载的 `.so`）。`USE_SABI 3` 是 Python 稳定 ABI（[《与 Python 之间》](/cpp-pybind11-python-c-api-and-abi.html)讲过 vLLM 为什么用 `TORCH_LIBRARY` 而不是 pybind11——正是为了能用稳定 ABI，一个 `.so` 服务多个 Python 版本）。第二，`target_link_libraries(${MOD_NAME} PRIVATE torch ...)`：只链 `torch`，不链 `torch_python`——[《工程布局》](/cpp-project-layout-namespaces-libraries-and-cmake.html)「自定义扩展链接到哪一个」一节的结论。CUDA 分支特意不用 `TORCH_LIBRARIES`，因为它会把 cuDNN、NCCL 等一堆依赖拉进来。
+**说明**：
+
+1. `Python_add_library(... MODULE ...)`：Python 扩展模块用 `MODULE` 而不是 `SHARED`——它是被 `dlopen` 的，不会被别人 `-l` 链接，CMake 对两者的处理略有不同（`MODULE` 不生成 `.dylib`/import lib，只生成能加载的 `.so`）。`USE_SABI 3` 是 Python 稳定 ABI（[《与 Python 之间》](/cpp-pybind11-python-c-api-and-abi.html)讲过 vLLM 为什么用 `TORCH_LIBRARY` 而不是 pybind11——正是为了能用稳定 ABI，一个 `.so` 服务多个 Python 版本）。
+2. `target_link_libraries(${MOD_NAME} PRIVATE torch ...)`：只链 `torch`，不链 `torch_python`——[《工程布局》](/cpp-project-layout-namespaces-libraries-and-cmake.html)「自定义扩展链接到哪一个」一节的结论。CUDA 分支特意不用 `TORCH_LIBRARIES`，因为它会把 cuDNN、NCCL 等一堆依赖拉进来。
 
 `find_package` 本身不负责让 libtorch 出现在机器上；vLLM 用"问 Python"的手法，把"装在哪、版本对不对"交给了 pip 装好的那份 torch。
 
@@ -554,7 +559,7 @@ flowchart TB
     NINJA -->|"是"| HASH["<b>ccache</b><br/>对预处理后的源码内容 + 编译选项算哈希"]
     HASH --> HIT{"缓存命中？"}
     HIT -->|"是"| COPY["直接取出上次的 .o"]
-    HIT -->|"否"| COMPILE["调用真正的编译器<br/>结果存进缓存"]
+    HIT -->|"否"| COMPILE["<b>调用真正的编译器</b><br/>结果存进缓存"]
     COPY --> LINK["重新链接用到这个 .o 的库"]
     COMPILE --> LINK
 ```
@@ -602,7 +607,7 @@ DEBUG=1 USE_DISTRIBUTED=0 USE_MKLDNN=0 USE_CUDA=0 BUILD_TEST=0 \
     python -m pip install --no-build-isolation -v -e .
 ```
 
-`BUILD_TEST=0` 值得单独说：它关掉的是几百个 gtest 可执行文件的构建（第九章），只在改测试时才需要打开。这些开关**只在第一次配置时生效**——`CMakeCache.txt` 生成后就固化了，之后要改用 `ccmake build/` 或直接编辑 cache，或者 `CMAKE_FRESH=1` 重来。
+`BUILD_TEST=0` 关掉的是几百个 gtest 可执行文件的构建（第九章），只在改测试时才需要打开。这些开关**只在第一次配置时生效**——`CMakeCache.txt` 生成后就固化了，之后要改用 `ccmake build/` 或直接编辑 cache，或者 `CMAKE_FRESH=1` 重来。
 
 **第三，只构建需要的目标。** `CONTRIBUTING.md`："Working on a test binary? Run `(cd build && ninja bin/test_binary_name)` to rebuild only that test binary (without rerunning cmake)"。绕开 `setup.py`，直接对 Ninja 说要什么。
 
@@ -763,7 +768,7 @@ if(NOT MSVC)
   endif()
 ```
 
-几个值得注意的决策：
+**说明**：
 
 - **`-O2 -fPIC` 写进全局 `CMAKE_CXX_FLAGS`**：`-fPIC`（位置无关代码）是动态库的硬要求。`-O2` 放在全局 flags 里，而 CMake 把 `CMAKE_CXX_FLAGS` 排在 `CMAKE_CXX_FLAGS_<TYPE>` 前面，所以 Release 构建的命令行是 `... -O2 ... -O3 -DNDEBUG`，后出现的 `-O3` 胜出；Debug 构建是 `... -O2 ... -g -fno-omit-frame-pointer -O0`，`-O0` 胜出。`cmake/Dependencies.cmake` 末尾还对 `NDEBUG` 做了一次显式的加/删，保证 Release 有、其他没有。
 - **`-Wall -Wextra` 加一组 `-Werror=<specific>`**：不是全局 `-Werror`，而是把少数几类**几乎一定是 bug** 的警告升级为错误——函数没有返回值（`return-type`）、有虚函数但析构不虚（`non-virtual-dtor`，[《多态与类型擦除》](/cpp-polymorphism-and-type-erasure.html)讲过后果）、printf 格式串与参数不匹配（`format`）。其他警告保留为警告。
@@ -831,7 +836,7 @@ function(torch_compile_options libname)
   endif()
 ```
 
-两处要点：
+**说明**：
 
 - **`PRIVATE`**：这些是"PyTorch 自己怎么编"，不传给下游。扩展作者不会因为链接 `torch` 而被迫接受 `-Werror`。
 - **`-fvisibility=hidden` 且 `NOT USE_ASAN`**：[《宏、静态注册与代码生成》](/cpp-macros-static-registration-and-codegen.html)讲过这个选项让所有没标 `C10_API`/`TORCH_API` 的符号不导出。注释给了两个理由：一是模拟 Windows 的 dllexport 语义，让 Linux 上就能发现漏标 `TORCH_API` 的问题；二是 UBSan 下要关掉——跨库的模板实例会各有一份定义，隐藏可见性让它们无法合并，UBSan 的 vptr 检查会认为是不同类型（开头 `test.sh` 那段注释说的正是同一件事）。
@@ -915,9 +920,18 @@ clangd 是 LLVM 的语言服务器（LSP）。VS Code、Neovim、Emacs、CLion �
 
 PyTorch 的 `CONTRIBUTING.md` 有一节 "Code completion and IDE support" 专门说这件事，并提醒 `torch/csrc` 下的文件需要用 Ninja 生成器才能进 `compile_commands.json`（Makefile 生成器对某些目标导出不全）。
 
-实际操作只有三步：确保 `build/compile_commands.json` 存在；在仓库根 `ln -s build/compile_commands.json .`（clangd 默认在源文件所在目录向上找）；编辑器装 clangd 插件。一个百万行的 C++ 项目就"被 IDE 理解"了。第一次打开某个文件时 clangd 要把它预处理、解析一遍（`ATen.h` 展开后几十万行，要几秒到十几秒），之后靠索引。
+实际操作只有三步：
 
-两个常见坑：**头文件没有对应的编译命令**——`.h` 不是翻译单元，clangd 会猜一个 include 它的 `.cpp` 的命令来用，有时猜错（表现为一堆假的 "file not found"）；**生成的头文件**——`ATen/ops/*.h`、`ATen/core/TensorBody.h` 只在 build 目录里，没构建过就没有，clangd 也就找不到。
+1. 确保 `build/compile_commands.json` 存在。
+2. 在仓库根 `ln -s build/compile_commands.json .`（clangd 默认在源文件所在目录向上找）。
+3. 编辑器装 clangd 插件。
+
+这样一个百万行的 C++ 项目就"被 IDE 理解"了。第一次打开某个文件时 clangd 要把它预处理、解析一遍（`ATen.h` 展开后几十万行，要几秒到十几秒），之后靠索引。
+
+clangd 有两个常见坑：
+
+1. **头文件没有对应的编译命令**——`.h` 不是翻译单元，clangd 会猜一个 include 它的 `.cpp` 的命令来用，有时猜错（表现为一堆假的 "file not found"）。
+2. **生成的头文件**——`ATen/ops/*.h`、`ATen/core/TensorBody.h` 只在 build 目录里，没构建过就没有，clangd 也就找不到。
 
 ### 3. 与 lint 的关系
 
@@ -1019,6 +1033,7 @@ Linux 上 attach 可能被 `ptrace_scope` 拦住（`/proc/sys/kernel/yama/ptrace
 CPU kernel 的断点位置有三个层次，从 Python 到最底层：
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：CPU kernel 的断点层次：从 Python 入口经 Dispatcher、autograd、后端 wrapper 到 DispatchStub 的 kernel
 flowchart TD
     A["Python: torch.add(x, y)"] --> B["torch/csrc/autograd/generated/python_torch_functions_*.cpp<br/>THPVariable_add（参数解析）"]
@@ -1026,7 +1041,7 @@ flowchart TD
     C --> D["autograd 层：VariableType_*.cpp 里的 add_Tensor"]
     D --> E["后端注册函数：RegisterCPU.cpp 里的 wrapper"]
     E --> F["at::native 实现：aten/src/ATen/native/BinaryOps.cpp add_out"]
-    F --> G["DispatchStub → kernel：aten/src/ATen/native/cpu/BinaryOpsKernel.cpp<br/>add_kernel（AVX2 / AVX512 / DEFAULT 三份）"]
+    F --> G["<b>DispatchStub → kernel</b><br/>• aten/src/ATen/native/cpu/BinaryOpsKernel.cpp<br/>• add_kernel（AVX2 / AVX512 / DEFAULT 三份）"]
 ```
 
 在哪一层断取决于想看什么：
@@ -1059,7 +1074,7 @@ Python-level repr of *this:
 tensor([1., 2., 3., 4.], dtype=torch.float64)
 ```
 
-它的实现原理很巧妙，第十二章逐段读脚本本身；一句话版本：脚本不自己解析内存布局，而是在被调试进程里**调用一个 C++ 函数** `torch::gdb::tensor_repr(tensor)`（`torch/csrc/utils.cpp`），那个函数把 Tensor 包成 Python 对象、调 Python 的 `repr()`、把结果字符串拷到 `malloc` 的缓冲区返回。所以你看到的就是 Python 里 `print(t)` 会打印的东西——包括 dtype、device、requires_grad。三条命令：
+实现原理在第十二章逐段读。简单说，脚本不自己解析内存布局，而是在被调试进程里**调用一个 C++ 函数** `torch::gdb::tensor_repr(tensor)`（`torch/csrc/utils.cpp`），那个函数把 Tensor 包成 Python 对象、调 Python 的 `repr()`、把结果字符串拷到 `malloc` 的缓冲区返回。所以你看到的就是 Python 里 `print(t)` 会打印的东西——包括 dtype、device、requires_grad。
 
 | 命令 | 参数类型 | 背后的 C++ 函数 |
 |---|---|---|
@@ -1123,7 +1138,7 @@ Breakpoint 1: where = demo_o2`minic10::(anonymous namespace)::add_cpu(minic10::T
        Variable: id = {0x00001511}, name = "out", type = "Tensor", valid ranges = <block>, location = <empty>, decl = add.cpp:13
 ```
 
-三个观察，每个都是 `-O2` 调试的典型症状：
+这段输出里有 `-O2` 调试的三个典型症状：
 
 1. **断点落在了内联函数里**：`+ 40 [inlined] intrusive_ptr<TensorImpl>::operator->() const at intrusive_ptr.h:55`。函数入口后的第一条"有源码行"的指令属于被内联进来的 `operator->`，而不是 `add_cpu` 自己的语句。回溯里会显示 `[inlined]` 帧，但你不能在它里面 `finish`。
 2. **参数只在很短的地址范围内可见**：`a` 的位置是寄存器 `W0`，有效范围 `[0xb8c, 0xbd8)`——76 个字节的指令之后，寄存器被复用，`a` 就变成 `<optimized out>`。`b` 更短。
@@ -1256,8 +1271,6 @@ use(p[0]);                              // 读已释放的内存：可能读到�
 3. 用 `MALLOC_CHECK_`（glibc）、`MALLOC_PERTURB_`（让 `free` 后的内存被填成固定模式，读到 `0xdeadbeef` 之类的值就说明读了已释放内存）等更轻量的手段。
 4. 对 CUDA 内存，`compute-sanitizer`（原 `cuda-memcheck`）是 ASan 的 GPU 对应物。
 
-把这些合起来，排查流程是：
-
 ```mermaid
 %% 图：崩溃与不崩溃两条排查路径：core / gdb 看栈，ASan / UBSan / TSan 抓未定义行为
 flowchart TD
@@ -1280,8 +1293,6 @@ Sanitizer 是编译器（clang 和 gcc 都支持）的一组选项，让编译�
 
 > [!NOTE] 与 Java 对照：检查的代价什么时候付
 > JVM 对数组下标、空引用、类型转换的检查是语言语义的一部分，每次执行都做（JIT 只在能证明安全时省掉），代价付在生产环境的每一次运行里。C++ 默认一个都不做；sanitizer 让你只**在测试时**付这个代价，发布的二进制不带检查。这是 C++"不为没用的东西付费"的直接后果：安全检查要主动打开，测试没跑到的路径就没有被检查过。
-
-三个最常用的 sanitizer，能抓什么、抓不到什么：
 
 | Sanitizer | 选项 | 能抓 | 抓不到 | 开销 |
 |---|---|---|---|---|
@@ -1469,17 +1480,21 @@ if [[ "$BUILD_ENVIRONMENT" == *-clang*-asan* ]]; then
 fi
 ```
 
-三个选择：用 clang（ASan 是 LLVM 项目，clang 的支持最完整；CI 的 job 名是 `linux-jammy-py3.10-clang18-asan`）；`REL_WITH_DEB_INFO=1`（有优化——ASan 构建本来就慢，`-O0` 会慢到跑不完测试；有符号——报告里才有文件行号）；`UBSAN_FLAGS="-fno-sanitize-recover=all"`（UBSan 默认报告后继续执行，这个选项让它在第一个 UB 处就终止，保证 CI 失败而不是只留一行日志）。`UBSAN_FLAGS` 不以 `USE_`/`BUILD_` 开头，所以要靠 `tools/setup_helpers/cmake.py` 里 `additional_options` 那张表显式列出才能传给 CMake（3.4 节），再由 `FindSanitizer.cmake` 追加到 `undefined` 的选项里（上面的代码里看得到）。
+三个选择：
 
-测试侧就是开头那段 `.ci/pytorch/test.sh`。现在可以逐行解释了：
+1. 用 clang（ASan 是 LLVM 项目，clang 的支持最完整；CI 的 job 名是 `linux-jammy-py3.10-clang18-asan`）。
+2. `REL_WITH_DEB_INFO=1`（有优化——ASan 构建本来就慢，`-O0` 会慢到跑不完测试；有符号——报告里才有文件行号）。
+3. `UBSAN_FLAGS="-fno-sanitize-recover=all"`（UBSan 默认报告后继续执行，这个选项让它在第一个 UB 处就终止，保证 CI 失败而不是只留一行日志）。
+
+`UBSAN_FLAGS` 不以 `USE_`/`BUILD_` 开头，所以要靠 `tools/setup_helpers/cmake.py` 里 `additional_options` 那张表显式列出才能传给 CMake（3.4 节），再由 `FindSanitizer.cmake` 追加到 `undefined` 的选项里（上面的代码里看得到）。
+
+测试侧就是开头那段 `.ci/pytorch/test.sh`：
 
 - `ASAN_OPTIONS=detect_leaks=0:...`：**关掉泄漏检测**。`CONTRIBUTING.md` 直说："Python leaks a lot of memory. Possibly we could configure a suppression file, but we haven't gotten around to it." Python 解释器退出时故意不释放很多东西，LSan 会报几千条假泄漏。`detect_stack_use_after_return=true` 开启栈上 use-after-return 检测（默认关，有额外开销）；`strict_init_order=true` 和 `check_initialization_order=true` 抓[《宏、静态注册与代码生成》](/cpp-macros-static-registration-and-codegen.html)讲的静态初始化顺序问题；`detect_odr_violation=1` 抓 ODR 违反（[《编译模型》](/cpp-compilation-model-from-cpp-to-shared-object.html)）——同一个符号在两个 `.so` 里有不同定义；`detect_container_overflow=0` 关掉 libstdc++ 容器的额外标注检查（误报多）。
 - `UBSAN_OPTIONS=print_stacktrace=1:suppressions=$PWD/ubsan.supp`：UBSan 报告带栈；抑制文件 `ubsan.supp` 在仓库根，只有一行 `vptr:pybind11::detail::translate_exception`——pybind11 的异常翻译里有一处已知的 vptr 误报。
 - `TORCH_USE_RTLD_GLOBAL=1` 和那一大段注释：[《编译模型》](/cpp-compilation-model-from-cpp-to-shared-object.html)讲过 `_C.so` 默认用 `RTLD_LOCAL` 加载。C++ 扩展测试会加载多个依赖 libtorch 的 `.so`，`RTLD_LOCAL` 下每个 `.so` 看到的 `std::_Sp_counted_base` 类型信息是不同的拷贝，UBSan 的 vptr 检查按地址比较 `type_info`，就报"member call on address which does not point to an object of type ..."。用 `RTLD_GLOBAL` 让所有库共享同一份符号就解决了。注释还诚实地说 "UBSAN is kind of right here: if we relied on RTTI across C++ extension modules they would indeed do the wrong thing"。
 - `LD_PRELOAD=$(clang --print-file-name=libclang_rt.asan-x86_64.so)`：8.3 节解释过。`clang --print-file-name` 让 clang 报告它自带的运行时库的路径，比硬编码版本号可靠。
 - 最后几行故意崩溃：`_crash_if_csrc_asan(3)` 在 `libtorch_python.so` 里越界写栈数组，`_crash_if_aten_asan(3)` 在 `libtorch_cpu.so` 里做同样的事（`aten/src/ATen/Utils.cpp` 的 `_crash_if_asan`），`_crash_if_vptr_ubsan()` 触发一次 vptr 违规。**如果这三次没有崩，说明 ASan/UBSan 没有真正生效**——可能是 `LD_PRELOAD` 路径错了，可能是某个库没重编——那么后面所有"测试通过"都是假的。这是一种对检测工具本身的自检，值得在任何引入 sanitizer 的项目里照做。
-
-构建侧和测试侧连起来，ASan 进入一个没有插桩的 `python` 进程要经过这几步：
 
 ```mermaid
 %% 图：ASan 从 USE_ASAN=1 到进入 python 进程的构建期与运行期步骤
@@ -1501,8 +1516,6 @@ flowchart TB
 `-shared-libasan` 与 `LD_PRELOAD` 是一对：`python` 解释器本身没有插桩，前者让 `.so` 不自带运行时，后者保证运行时在进程的第一次 `malloc` 之前就位。菱形那一步是对检测工具本身的自检：没崩通常是 `LD_PRELOAD` 路径错了或某个库没重编。
 
 ### 5. 什么时候跑哪个
-
-回到核心问题。一个 C++ 改动应该经过：
 
 | 阶段 | 工具 | 抓什么 | 成本 |
 |---|---|---|---|
@@ -1607,7 +1620,14 @@ if(BUILD_TEST)
 endif()
 ```
 
-逐行：`GLOB_RECURSE *_test.cpp` 用文件名约定发现测试；`NAME_WE`（name without extension）取出 `intrusive_ptr_test`，加前缀成 `c10_intrusive_ptr_test`；`add_executable` 一个文件一个二进制（好处：某个测试挂了不影响其他的，可以单独重跑；坏处：几十个二进制各自链接 gtest，构建慢——所以 `BUILD_TEST=0` 能省不少时间）；`target_link_libraries(... ${C10_LIB} gmock gtest gtest_main)`——链接被测库和 gtest；`add_test` 把它注册给 CTest（CMake 自带的测试驱动，`ctest -R c10_intrusive` 能按名字跑）；`INSTALL_RPATH` 让安装到 `test/` 目录的二进制能找到 `../lib/libc10.so`（[《编译模型》](/cpp-compilation-model-from-cpp-to-shared-object.html)的 RPATH）。
+**说明**：
+
+- `GLOB_RECURSE *_test.cpp` 用文件名约定发现测试。
+- `NAME_WE`（name without extension）取出 `intrusive_ptr_test`，加前缀成 `c10_intrusive_ptr_test`。
+- `add_executable` 一个文件一个二进制（好处：某个测试挂了不影响其他的，可以单独重跑；坏处：几十个二进制各自链接 gtest，构建慢——所以 `BUILD_TEST=0` 能省不少时间）。
+- `target_link_libraries(... ${C10_LIB} gmock gtest gtest_main)`——链接被测库和 gtest。
+- `add_test` 把它注册给 CTest（CMake 自带的测试驱动，`ctest -R c10_intrusive` 能按名字跑）。
+- `INSTALL_RPATH` 让安装到 `test/` 目录的二进制能找到 `../lib/libc10.so`（[《编译模型》](/cpp-compilation-model-from-cpp-to-shared-object.html)的 RPATH）。
 
 第二个块是一种特殊的测试："头文件能不能在某个 C++ 标准下编过"。`cpp17_header_build_check.cpp` 只是 include 一堆 c10 头文件，用 `CXX_STANDARD_REQUIRED ON` 严格钉在 C++17 上编译，成功就是通过。这类测试防的是"某个头文件不小心用了只有 C++20 才有的特性（`concept`、`std::span`、`<=>`……），PyTorch 自己的构建碰巧没报错，但下游用 C++17 的扩展编不过"。
 
@@ -1649,7 +1669,7 @@ list(APPEND ATen_CUDA_TEST_SRCS
 
 ### 3. C++ 测试与 Python 测试的分工
 
-PyTorch 的测试绝大部分是 Python（`test/` 下几百个 `test_*.py`，用 `torch.testing._internal.common_utils.TestCase`）。C++ 测试只覆盖一小部分。分工的逻辑：
+PyTorch 的测试绝大部分是 Python（`test/` 下几百个 `test_*.py`，用 `torch.testing._internal.common_utils.TestCase`）。C++ 测试只覆盖一小部分。
 
 **用 C++ 测的：**
 
@@ -1664,7 +1684,7 @@ PyTorch 的测试绝大部分是 Python（`test/` 下几百个 `test_*.py`，用
 - **端到端行为。** 序列化、多进程、分布式、`torch.compile`——涉及的组件太多，只有在 Python 层才能便宜地组装起来。
 - **绝大多数回归测试。** 一个 bug 通常是从 Python 报告的，最短的复现就是 Python 代码，回归测试也就写在 Python 里。
 
-一个实用的判断标准：**如果这个行为能从 Python 观察到，用 Python 测；否则用 C++ 测**。写一个新算子时，C++ 层的 kernel 函数不需要 gtest——Python 侧对 `torch.ops.myops.scale_shift` 的测试已经覆盖了它；但如果你改了 `c10::SmallVector` 的增长策略，只有 C++ 测试能验证。
+判断标准：**如果这个行为能从 Python 观察到，用 Python 测；否则用 C++ 测**。写一个新算子时，C++ 层的 kernel 函数不需要 gtest——Python 侧对 `torch.ops.myops.scale_shift` 的测试已经覆盖了它；但如果你改了 `c10::SmallVector` 的增长策略，只有 C++ 测试能验证。
 
 > [!NOTE] 与 Java 对照：一个框架与两层测试
 > Java 项目的单元测试通常只有 JUnit 一层，因为被测接口都在 Java 里。PyTorch 是 C++ 内核加 Python 外壳，接口分在两层，测试也就分成 gtest 和 pytest 两层：接口在哪一层，测试就写在哪一层。
@@ -1742,7 +1762,7 @@ TabWidth:        8
 UseTab:          Never
 ```
 
-读过前面几篇源码的读者对这些规则应该有直觉：两空格缩进（`IndentWidth: 2`）、80 列、大括号不换行（`Attach`）、`T* p` 而不是 `T *p`（`PointerAlignment: Left`）、`public:` 比类体缩进少一格（`AccessModifierOffset: -1`，这就是源码里 ` public:` 前面那一个空格）、参数一行放不下就**每个参数一行**（`BinPackParameters: false`，所以 `KernelFunction.h` 里的长签名都是竖排的）、`template <...>` 单独一行（`AlwaysBreakTemplateDeclarations`）、include 按"带 `.h` 的尖括号 → 不带 `.h` 的尖括号（标准库） → 其他"三组排序。`StatementMacros` 告诉 clang-format 哪些宏像语句一样以分号结束，否则它会把 `C10_DEFINE_bool(...)` 后面的代码格式弄乱——这是宏（[《宏、静态注册与代码生成》](/cpp-macros-static-registration-and-codegen.html)）给工具链带来的麻烦之一。`Standard: c++17` 只影响格式化器对语法的理解（例如 `>>` 是不是模板闭合），它不是编译选项——这里恰好与 CMake 里的 `CMAKE_CXX_STANDARD 17` 一致，但两者互不影响。
+这些规则在前面几篇引用的源码里都能看到：两空格缩进（`IndentWidth: 2`）、80 列、大括号不换行（`Attach`）、`T* p` 而不是 `T *p`（`PointerAlignment: Left`）、`public:` 比类体缩进少一格（`AccessModifierOffset: -1`，这就是源码里 ` public:` 前面那一个空格）、参数一行放不下就**每个参数一行**（`BinPackParameters: false`，所以 `KernelFunction.h` 里的长签名都是竖排的）、`template <...>` 单独一行（`AlwaysBreakTemplateDeclarations`）、include 按"带 `.h` 的尖括号 → 不带 `.h` 的尖括号（标准库） → 其他"三组排序。`StatementMacros` 告诉 clang-format 哪些宏像语句一样以分号结束，否则它会把 `C10_DEFINE_bool(...)` 后面的代码格式弄乱——这是宏（[《宏、静态注册与代码生成》](/cpp-macros-static-registration-and-codegen.html)）给工具链带来的麻烦之一。`Standard: c++17` 只影响格式化器对语法的理解（例如 `>>` 是不是模板闭合），它不是编译选项——这里恰好与 CMake 里的 `CMAKE_CXX_STANDARD 17` 一致，但两者互不影响。
 
 vLLM 的 `.clang-format` 更短，`BasedOnStyle: Google` 打底，只覆盖几项（也是两空格、80 列、`PointerAlignment: Left`），并关掉了 include 排序（`SortIncludes: false`，注释说排序会引入错误——CUDA 头文件的包含顺序有时是有意义的）。
 
@@ -1894,7 +1914,7 @@ is_formatter = true
 ```
 {% endraw %}
 
-值得注意的是 `include_patterns` **不是**整个 `aten/`——`aten/src/ATen/native/` 下大部分目录不在列表里。这是历史包袱：老代码没有统一格式化过，一次性格式化会制造巨大的 diff 干扰 `git blame`，所以逐目录推进。`init_command` 从 S3 下载固定版本的 clang-format 二进制到 `.lintbin/`——**版本钉死**，因为不同版本的 clang-format 对同一份 `.clang-format` 的输出可能不同。`exclude_patterns` 里的 `vk_mem_alloc.h`、`dlpack.h`、`pythoncapi_compat.h` 是 vendored 的第三方单头文件，保持原样方便对照上游更新。
+`include_patterns` **不是**整个 `aten/`——`aten/src/ATen/native/` 下大部分目录不在列表里。这是历史包袱：老代码没有统一格式化过，一次性格式化会制造巨大的 diff 干扰 `git blame`，所以逐目录推进。`init_command` 从 S3 下载固定版本的 clang-format 二进制到 `.lintbin/`——**版本钉死**，因为不同版本的 clang-format 对同一份 `.clang-format` 的输出可能不同。`exclude_patterns` 里的 `vk_mem_alloc.h`、`dlpack.h`、`pythoncapi_compat.h` 是 vendored 的第三方单头文件，保持原样方便对照上游更新。
 
 **`CLANGTIDY`**：
 
@@ -2231,7 +2251,7 @@ TEST(IntrusivePtrTest, givenStackObject_whenReclaimed_thenCrashes) {
 
 ### 2. `tools/gdb/pytorch-gdb.py`：调试器扩展是怎么写的
 
-全文 108 行，实现了 6.4 节的三条命令。它值得读的原因是：它演示了"调试器可以在被调试进程里执行代码"这一在 Java 调试里很少用到的能力（JDWP 也支持在目标 JVM 里调方法，IDE 的表达式求值就是这样实现的，但 gdb 把它暴露得更直接）。
+全文 108 行，实现了 6.4 节的三条命令。它演示了"调试器可以在被调试进程里执行代码"这一在 Java 调试里很少用到的能力（JDWP 也支持在目标 JVM 里调方法，IDE 的表达式求值就是这样实现的，但 gdb 把它暴露得更直接）。
 
 **第一部分：一个上下文管理器**：
 
@@ -2302,8 +2322,6 @@ class TensorRepr(gdb.Command):  # type: ignore[misc, no-any-unimported]
 `gdb.Command` 子类的构造函数注册命令名 `torch-tensor-repr`，`gdb.COMPLETE_EXPRESSION` 让 Tab 补全把参数当 C++ 表达式补全。`invoke` 是命令体。核心是 `gdb.parse_and_eval(f"torch::gdb::tensor_repr({name})")`：让 gdb 在被调试进程里**调用**一个 C++ 函数——gdb 会在目标进程里构造一次函数调用（压参数、跳转、等返回），把返回值作为 `gdb.Value` 拿回来。`name` 是用户给的表达式，比如 `*this` 或 `self`，原样拼进去。
 
 返回值是 `char*`，`res.string()` 让 gdb 从目标进程读出 C 字符串。然后第二次 `parse_and_eval` 调 `free()` 释放那块内存——因为字符串是在目标进程的堆上 `malloc` 的，gdb 自己没法释放。`(void)` 强转是为了让 gdb 不去打印 `free` 的返回值。
-
-一次 `torch-tensor-repr self` 在两个进程之间的往返：
 
 ```mermaid
 %% 图：torch-tensor-repr 的一次执行：gdb 里的脚本两次让被调试进程执行函数
@@ -2384,7 +2402,15 @@ error:
 }
 ```
 
-这个函数是[《与 Python 之间》](/cpp-pybind11-python-c-api-and-abi.html)内容的一次集中复习：`PyGILState_Ensure()`（调试器随时可能停在任何线程上，不一定持有 GIL，所以要先拿）；`THPVariable_Wrap` 把 `at::Tensor` 包成 Python 对象（《与 Python 之间》：`THPVariable` 不是 pybind11 而是手写的 Python C API）；`PyObject_Repr` 就是 Python 的 `repr()`；`Py_XDECREF` 释放引用；最后 `PyGILState_Release`。用 `malloc` 而不是 `new[]` 的理由写在注释里——从 gdb 里调 `free` 比调 `delete[]` 容易（`delete[]` 不是一个可以按名字调用的函数）。`goto error` 加 `NOLINTNEXTLINE(cppcoreguidelines-avoid-goto,hicpp-avoid-goto)` 是 10.3 节 `.clang-tidy` 里 `hicpp-avoid-goto` 检查的一次显式压制——Python C API 风格的错误处理用 goto 是惯例。
+这个函数用的都是[《与 Python 之间》](/cpp-pybind11-python-c-api-and-abi.html)讲过的 API：
+
+- `PyGILState_Ensure()`（调试器随时可能停在任何线程上，不一定持有 GIL，所以要先拿）。
+- `THPVariable_Wrap` 把 `at::Tensor` 包成 Python 对象（《与 Python 之间》：`THPVariable` 不是 pybind11 而是手写的 Python C API）。
+- `PyObject_Repr` 就是 Python 的 `repr()`。
+- `Py_XDECREF` 释放引用。
+- 最后 `PyGILState_Release`。
+
+用 `malloc` 而不是 `new[]` 的理由写在注释里——从 gdb 里调 `free` 比调 `delete[]` 容易（`delete[]` 不是一个可以按名字调用的函数）。`goto error` 加 `NOLINTNEXTLINE(cppcoreguidelines-avoid-goto,hicpp-avoid-goto)` 是 10.3 节 `.clang-tidy` 里 `hicpp-avoid-goto` 检查的一次显式压制——Python C API 风格的错误处理用 goto 是惯例。
 
 那段 `NB` 注释记录了一个真实的 bug：函数签名是 `const at::Tensor&`，理论上 gdb 传的是引用；但 gdb 有时会把用户表达式的地址原样传进来，如果函数内部 `std::move` 了这个 Tensor，用户正在调试的那个变量就被掏空了——调试器改变了程序状态。所以不能 move。[《值、引用与所有权》](/cpp-value-semantics-ownership-and-raii.html)讲的"移动之后原对象处于有效但未指定状态"在调试工具里也是要小心的事。
 
@@ -2420,7 +2446,7 @@ lldb 版 `tools/lldb/pytorch_lldb.py` 用的是 lldb 的"类型摘要提供器"�
 
 ### 3. `.clang-tidy`：怎么读一条检查的名字
 
-10.3 节已经逐组讲了这个文件。这里补一个读法：clang-tidy 的检查名是 `<模块>-<检查>`，模块名告诉你这条规则的**来源和性质**：
+10.3 节已经逐组讲了这个文件。clang-tidy 的检查名是 `<模块>-<检查>`，模块名表示这条规则的**来源和性质**：
 
 | 模块 | 来源 | 性质 |
 |---|---|---|
@@ -2438,7 +2464,13 @@ Table: clang-tidy 检查模块的来源与性质
 
 遇到一条不认识的检查，`clang-tidy --list-checks -checks='*' \| grep <name>` 确认它存在，然后到 LLVM 文档（`clang.llvm.org/extra/clang-tidy/checks/`）读它的说明——每条都有"为什么这是问题"和"怎么修"的示例。与 Java 的 ErrorProne 文档是同一种东西。
 
-这三个文件合在一起回答了一个问题：**PyTorch 用什么手段保证几百万行 C++ 的质量？** 答案是三层：`intrusive_ptr_test.cpp` 这样的单元测试锁定语言层面的契约；`pytorch-gdb.py` 这样的工具让人能在出问题时看进去；`.clang-tidy` 这样的静态规则在代码进仓库前拦住已知的模式。第八章的 sanitizer 是第四层——运行时的动态检查。
+PyTorch 保证几百万行 C++ 的质量，靠的是这三个文件代表的三层手段：
+
+1. `intrusive_ptr_test.cpp` 这样的单元测试锁定语言层面的契约。
+2. `pytorch-gdb.py` 这样的工具让人能在出问题时看进去。
+3. `.clang-tidy` 这样的静态规则在代码进仓库前拦住已知的模式。
+
+第八章的 sanitizer 是第四层——运行时的动态检查。
 
 ## 十三、mini-c10：补齐工程
 
@@ -2558,13 +2590,11 @@ install(DIRECTORY minic10/ DESTINATION include/minic10 FILES_MATCHING PATTERN "*
 install(EXPORT minic10Targets NAMESPACE minic10:: DESTINATION share/cmake/minic10)  # 让别人能 find_package(minic10)
 ```
 
-这份文件里谁链接谁、哪些属性会传下去：
-
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 360}}}%%
 %% 图：mini-c10 的 CMake 目标依赖：sanitizer 选项经 PUBLIC 传到所有下游，hidden 可见性与警告选项留在 minic10
 flowchart TB
-    SAN["<b>minic10_sanitizer</b><br/>INTERFACE 目标，没有源文件<br/>USE_ASAN=ON 时承载两个选项<br/>-fsanitize=address<br/>-fsanitize=undefined"]
+    SAN["<b>minic10_sanitizer</b><br/>• INTERFACE 目标，没有源文件<br/>• USE_ASAN=ON 时承载两个选项<br/>• -fsanitize=address<br/>• -fsanitize=undefined"]
     THR["Threads::Threads"]
     LIB["<b>minic10</b><br/>• Version.cpp、add.cpp、mul.cpp<br/>• PUBLIC：头文件目录<br/>• PRIVATE：MINIC10_BUILD_MAIN_LIB 宏<br/>• PRIVATE：-fvisibility=hidden 与警告选项"]
     SAN -->|"PUBLIC"| LIB
@@ -2763,7 +2793,13 @@ TEST(IntrusivePtrTest, givenSharedPtr_whenCopiedFromManyThreads_thenUseCountRetu
 }
 ```
 
-与 c10 版本的三处差异：`use_count()` 在[《并发、内存模型、TLS 与守卫》](/cpp-concurrency-memory-model-tls-and-guards.html)里返回 `size_t`，所以断言写 `1u` 而不是 `1`（否则 gtest 的 `EXPECT_EQ` 会报有符号/无符号比较警告——`c10/test/CMakeLists.txt` 给测试加 `-Wno-unused-variable` 就是为了应付这类噪音）；`DestructableMock` 只有一个布尔（mini-c10 没有 `release_resources`）；自赋值测试用一个引用别名绕开 clang 的 `-Wself-assign-overloaded`（c10 用 `#pragma clang diagnostic ignored` 整体关掉）。最后一个测试把《并发、内存模型、TLS 与守卫》「演示：两个线程的 TLS 隔离」一节里八线程拷贝的演示写成了断言：8 线程各拷贝一万次，计数回到 1，析构恰好一次——把 `refcount_` 改回非原子的 `size_t`，这个测试会间歇性失败或 double free，用 `-fsanitize=thread` 则每次都报。
+与 c10 版本的三处差异：
+
+1. `use_count()` 在[《并发、内存模型、TLS 与守卫》](/cpp-concurrency-memory-model-tls-and-guards.html)里返回 `size_t`，所以断言写 `1u` 而不是 `1`（否则 gtest 的 `EXPECT_EQ` 会报有符号/无符号比较警告——`c10/test/CMakeLists.txt` 给测试加 `-Wno-unused-variable` 就是为了应付这类噪音）。
+2. `DestructableMock` 只有一个布尔（mini-c10 没有 `release_resources`）。
+3. 自赋值测试用一个引用别名绕开 clang 的 `-Wself-assign-overloaded`（c10 用 `#pragma clang diagnostic ignored` 整体关掉）。
+
+最后一个测试把《并发、内存模型、TLS 与守卫》「演示：两个线程的 TLS 隔离」一节里八线程拷贝的演示写成了断言：8 线程各拷贝一万次，计数回到 1，析构恰好一次——把 `refcount_` 改回非原子的 `size_t`，这个测试会间歇性失败或 double free，用 `-fsanitize=thread` 则每次都报。
 
 ### 3. `test/dispatcher_test.cpp`
 
@@ -3027,7 +3063,7 @@ UseTab: Never
 
 ### 1. 一个 C++ 改动的检查清单
 
-回答核心问题。一个改动从写完到可以提 PR，按成本从低到高：
+一个改动从写完到可以提 PR，按成本从低到高要跑这些：
 
 | 步骤 | 检查项 | 怎么做 | 什么时候做 |
 |---:|---|---|---|
@@ -3082,8 +3118,6 @@ Table: 一个 C++ 改动提 PR 前的检查清单
 
 "确认正确"靠 Debug 构建加 gtest/pytest——Debug 构建让你在出错时能用 gdb/lldb 看到真实的变量，gtest 测语言层面的契约（`intrusive_ptr_test.cpp` 的 325 个测试），pytest 测能从 Python 观察到的行为。"没有内存错误"靠 ASan+UBSan 构建再跑一遍测试——C++ 不会像 JVM 那样在运行时替你检查，越界和 use-after-free 默认什么都不发生，只有插桩的构建能把它们变成带三张栈的确定报告；改了并发代码再加 TSan。"不会在别的编译器上炸"靠 CI 矩阵——gcc 和 clang 各编一遍、x86 和 aarch64 各跑一遍，因为警告集、UB 的表现、ABI 细节都是编译器相关的，没有推理能替代实际编译。
 
-支撑这些的工具链：
-
 | 工具 | 职责 | 在 PyTorch 里的体现 |
 |---|---|---|
 | CMake | 描述目标和它们的属性；`find_package` 找已安装的依赖 | `c10/CMakeLists.txt`、`TorchConfig.cmake.in`、`Caffe2Targets.cmake` |
@@ -3099,7 +3133,7 @@ Table: 一个 C++ 改动提 PR 前的检查清单
 
 Table: 本篇涉及的工具链及其在 PyTorch 里的体现
 
-Java 工程师需要接受的是：这些不是一个工具的十个功能，而是十个独立演化、各有配置文件、需要分别学的工具。PyTorch 的 `CONTRIBUTING.md`、`setup.py` 开头的注释、`.lintrunner.toml` 是把它们粘起来的胶水，也是读懂一个大型 C++ 项目"怎么工作"的最好入口。
+对 Java 工程师来说，这些不是一个工具的十个功能，而是十个独立演化、各有配置文件、需要分别学的工具。PyTorch 的 `CONTRIBUTING.md`、`setup.py` 开头的注释、`.lintrunner.toml` 是把它们粘起来的胶水，也是读懂一个大型 C++ 项目"怎么工作"的最好入口。
 
 ## 十六、自测
 

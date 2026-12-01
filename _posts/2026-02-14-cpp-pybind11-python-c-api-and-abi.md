@@ -74,16 +74,16 @@ static PyObject * THPVariable_contiguous(PyObject* self, PyObject* args, PyObjec
 一次 `torch.ops.myops.op(t)` 调用从 Python 进入 C++ 再返回，要依次穿过下面这条链；链能跑起来的前提，是装着胶水和 kernel 的那个 `.so` 在 `import` 时通过了三层 ABI 的匹配。
 
 ```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 360, "rankSpacing": 34}}}%%
+%%{init: {"flowchart": {"wrappingWidth": 440, "rankSpacing": 34}}}%%
 %% 图：一次 Python 调用穿过 Python / C++ 边界的全链，与扩展 .so 加载时要匹配的三层 ABI
 flowchart TB
-    OBJ["<b>Python 对象 torch.Tensor</b><br/>内存里是 THPVariable：PyObject_HEAD + at::Tensor cdata<br/>（第二章、第五章）"]
-    IN["<b>胶水入口：参数转换</b><br/>pybind11 的 type_caster 或 C API 的 PythonArgParser<br/>PyObject* → at::Tensor，全程持有 GIL<br/>（第三章、第七章）"]
-    REL["<b>gil_scoped_release</b><br/>进 kernel 前释放 GIL，作用域结束时重新获取<br/>（第四章）"]
-    K["<b>Dispatcher → C++ kernel</b><br/>只见 at::Tensor / IValue，不碰任何 PyObject<br/>（第八章、第九章）"]
-    OUT["<b>胶水出口：包装返回值、翻译异常</b><br/>THPVariable_Wrap：at::Tensor → PyObject*<br/>C++ 异常 → 设置 Python 异常并返回空指针<br/>（第三章、第五章）"]
+    OBJ["<b>Python 对象 torch.Tensor（第二章、第五章）</b><br/>内存里是 THPVariable：PyObject_HEAD + at::Tensor cdata"]
+    IN["<b>胶水入口：参数转换（第三章、第七章）</b><br/>• pybind11 的 type_caster 或 C API 的 PythonArgParser<br/>• PyObject* → at::Tensor，全程持有 GIL"]
+    REL["<b>gil_scoped_release（第四章）</b><br/>进 kernel 前释放 GIL，作用域结束时重新获取"]
+    K["<b>Dispatcher → C++ kernel（第八章、第九章）</b><br/>只见 at::Tensor / IValue，不碰任何 PyObject"]
+    OUT["<b>胶水出口：包装返回值、翻译异常（第三章、第五章）</b><br/>• THPVariable_Wrap：at::Tensor → PyObject*<br/>• C++ 异常 → 设置 Python 异常并返回空指针"]
     RET["<b>回到 Python</b><br/>得到新的 torch.Tensor，或看到一个 Python 异常"]
-    TI["<b>TensorImpl</b><br/>C++ 堆上的张量本体，有自己的引用计数<br/>pyobj_slot 记着它的 Python 包装对象<br/>（第六章）"]
+    TI["<b>TensorImpl（第六章）</b><br/>• C++ 堆上的张量本体，有自己的引用计数<br/>• pyobj_slot 记着它的 Python 包装对象"]
     OBJ -- "调用进入扩展，此时已持有 GIL" --> IN
     IN --> REL
     REL --> K
@@ -93,9 +93,9 @@ flowchart TB
     TI -. "kernel 操作的是这一侧" .-> K
     subgraph ABI["前提：import 这个 .so 时要同时匹配的三层 ABI，任何一层不匹配都加载失败（第十章到第十二章）"]
         direction LR
-        A1["<b>CPython ABI</b><br/>cp312 / abi3"]
-        A2["<b>C++ 标准库 ABI</b><br/>_GLIBCXX_USE_CXX11_ABI<br/>GLIBCXX_3.4.x"]
-        A3["<b>PyTorch C++ ABI</b><br/>torch 版本、编译器、CUDA"]
+        A1["<b>CPython ABI</b><br/>• cp312<br/>• abi3"]
+        A2["<b>C++ 标准库 ABI</b><br/>• _GLIBCXX_USE_CXX11_ABI<br/>• GLIBCXX_3.4.x"]
+        A3["<b>PyTorch C++ ABI</b><br/>• torch 版本<br/>• 编译器<br/>• CUDA"]
         A1 ~~~ A2 ~~~ A3
     end
     RET ~~~ ABI
@@ -136,7 +136,7 @@ Table: 本文的章节安排
 
 ## 二、Python C API 基础：`PyObject`、引用计数、GIL、`PyObject_Call`
 
-pybind11 是建在 Python C API 之上的一层 C++ 模板。PyTorch 的 Python 绑定两层都用，而且在最关键的 `Tensor` 上用的是底层那层。所以先把 C API 的四个概念讲到"读懂 `python_variable.cpp` 所需"的程度。
+pybind11 是建在 Python C API 之上的一层 C++ 模板。PyTorch 的 Python 绑定两层都用，而且在最关键的 `Tensor` 上用的是底层那层。
 
 ### 1. `PyObject` 与 `PyObject_HEAD`：C 语言的"继承"
 
@@ -166,8 +166,6 @@ inline const at::Tensor& THPVariable_Unpack(PyObject* obj) {
 
 > [!NOTE] 与 Java 对照：jobject 是不透明句柄，PyObject* 是真实地址
 > JNI 交给 native 代码的 `jobject` 是一个间接句柄：看不到 Java 对象的内存布局，读写字段只能经 `JNIEnv` 的函数（`GetIntField` 等），所以 GC 可以移动对象、JVM 可以改布局而不影响已编译的 JNI 库。`PyObject*` 则是对象的真实地址，头文件公开了结构体定义，扩展直接读 `ob_type`、把它 cast 成自己的结构体——快，代价是对象不能移动，布局一变扩展就要重编。
-
-把一个 `torch.Tensor` 实例的这块内存和两种指针画在一起：
 
 ```mermaid
 %% 图：一个 torch.Tensor 实例的内存布局与两种指针视角
@@ -281,7 +279,7 @@ CPython 的 GIL（Global Interpreter Lock）保证同一时刻只有一个线程
 
 C API 的原语是 `PyEval_SaveThread()`（释放，返回当前线程状态）和 `PyEval_RestoreThread(tstate)`（重新获取）。Python 自己的 `Py_BEGIN_ALLOW_THREADS / Py_END_ALLOW_THREADS` 宏就是这两个调用。对于一个"不知道自己有没有 GIL"的 C++ 线程（比如 autograd 引擎的工作线程）要回调 Python，用 `PyGILState_Ensure()/PyGILState_Release()`。第四章会看到 pybind11 为这两个方向各提供一个 RAII 守卫。
 
-一个常被忽略的点：`gil_scoped_release` 之后**不能析构任何 `py::object`**，因为析构会 `Py_DECREF`。这条规则和 PyTorch 的一个设计直接相关——`TensorImpl` 析构时可能要 `Py_DECREF` 它的 Python 包装对象，而析构可能发生在任何线程、任何 GIL 状态下。第五章会看到 PyTorch 怎么处理。
+`gil_scoped_release` 之后**不能析构任何 `py::object`**，因为析构会 `Py_DECREF`。这条规则和 PyTorch 的一个设计直接相关——`TensorImpl` 析构时可能要 `Py_DECREF` 它的 Python 包装对象，而析构可能发生在任何线程、任何 GIL 状态下。第五章会看到 PyTorch 怎么处理。
 
 > [!NOTE] 与 Java 对照：JVM 没有 GIL，native 代码默认不挡别的线程
 > Java 线程进入 native 方法后，其他 Java 线程照常运行，垃圾回收一般也不必等它返回——所以 JNI 里没有"进计算前先放锁"这个动作。Python 正相反：从解释器进来的调用默认持有 GIL，C++ 不主动释放，整个进程里的其他 Python 线程就都停着。JNI 里性质相近的约束是 `GetPrimitiveArrayCritical`：从它返回到对应的 `Release` 之间不能调用其他 JNI 函数、不能阻塞，因为这段时间 JVM 可能为此推迟垃圾回收。两条规则方向相反（一个是"拿着的时候要快"，一个是"放掉以后别碰"），共同点是都划出一段禁止某类操作的区间。
@@ -396,7 +394,7 @@ CPython 允许扩展在 C 里从零定义一个类型，这给了 PyTorch 完全
 
 ## 三、pybind11 的工作方式：模板生成胶水代码
 
-pybind11 是一个 header-only 的 C++ 库，它做的事情可以一句话概括：**用模板在编译期为每个被绑定的函数生成一段 C API 胶水代码**——解析 `args` 元组、把每个 `PyObject*` 转成对应的 C++ 类型、调用函数、把返回值转回 `PyObject*`、把 C++ 异常翻译成 Python 异常。[《模板与泛型编程》](/cpp-templates-and-generic-programming.html)讲过模板是"按类型生成代码"，pybind11 是这一能力最重的应用之一。
+pybind11 是一个 header-only 的 C++ 库，它做的事情是：**用模板在编译期为每个被绑定的函数生成一段 C API 胶水代码**——解析 `args` 元组、把每个 `PyObject*` 转成对应的 C++ 类型、调用函数、把返回值转回 `PyObject*`、把 C++ 异常翻译成 Python 异常。[《模板与泛型编程》](/cpp-templates-and-generic-programming.html)讲过模板是"按类型生成代码"，pybind11 是这一能力最重的应用之一。
 
 PyTorch v2.10.0 源码树把 pybind11 作为 `third_party/pybind11` 子模块（钉在 pybind11 3.0.1）；`torch/csrc/utils/pybind.h` 里有 `#define IS_PYBIND_2_13_PLUS PYBIND11_VERSION_HEX >= 0x020D0000`，说明代码需要兼容 pybind11 2.13 之前和之后的版本。本文引用的 pybind11 头文件片段来自 venv 里 `pip install pybind11` 安装的 pybind11 3.0.1（与 PyTorch 钉的版本一致），涉及的接口（`gil_scoped_release`、`type_caster`、`py::object`）在 2.x 与 3.x 之间语义一致。
 
@@ -417,7 +415,7 @@ void pybind11_init__minic10(pybind11::module_& m)   // 宏后面跟的 { ... } �
 
 （pybind11 3.x 改用了 CPython 的多阶段初始化，`PyInit_` 返回 `PyModuleDef_Init(&def)`，真正的 `pybind11_init_` 在 `Py_mod_exec` 槽里被调用；2.x 是单阶段的。对读者来说只需记住：`PYBIND11_MODULE` 后面那对花括号里的代码，在 `import` 时运行一次。）
 
-一个有意思的对照是 vLLM 的 `csrc/core/registration.h`：
+对照 vLLM 的 `csrc/core/registration.h`：
 
 ```cpp title="vLLM REGISTER_EXTENSION：手写的 PyInit_ 入口"
 // REGISTER_EXTENSION allows the shared library to be loaded and initialized
@@ -547,6 +545,7 @@ m.def("empty", &minic10::empty,
 把 3.3 节的两轮 `load`、本节的重载尝试和 3.6 节的异常翻译连起来，胶水函数处理一次调用的全部分支如下：
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 300}}}%%
 %% 图：pybind11 胶水函数处理一次调用的分支
 flowchart TB
     PYCALL["Python 调用 mc.add(a, b)，此时持有 GIL"]
@@ -555,12 +554,12 @@ flowchart TB
     LOADOK{"每个参数的 type_caster::load<br/>都返回 true？"}
     MORE{"还有重载没试？"}
     ROUND{"这一轮已经是 convert=true？"}
-    TYPEERR["设置 TypeError，列出全部候选签名<br/>返回 nullptr<br/>（运算符重载改为返回 NotImplemented）"]
-    RUN["调用被绑定的 C++ 函数<br/>实参取自各个 caster 的 value"]
+    TYPEERR["<b>设置 TypeError</b><br/>• 列出全部候选签名<br/>• 返回 nullptr<br/>• 运算符重载改为返回 NotImplemented"]
+    RUN["<b>调用被绑定的 C++ 函数</b><br/>实参取自各个 caster 的 value"]
     THROWN{"C++ 函数抛异常？"}
-    RESTORE["restore()：把它带着的 Python 异常<br/>放回错误指示器，返回 nullptr"]
-    TRANS["交给已注册的异常翻译器<br/>设置对应的 Python 异常，返回 nullptr"]
-    CASTRET["返回值的 type_caster::cast<br/>得到 new reference，交还解释器"]
+    RESTORE["<b>restore()</b><br/>• 把它带着的 Python 异常放回错误指示器<br/>• 返回 nullptr"]
+    TRANS["<b>交给已注册的异常翻译器</b><br/>• 设置对应的 Python 异常<br/>• 返回 nullptr"]
+    CASTRET["<b>返回值的 type_caster::cast</b><br/>• 得到 new reference<br/>• 交还解释器"]
     PYCALL --> GLUE --> PICK --> LOADOK
     LOADOK -->|"是"| RUN
     LOADOK -->|"否"| MORE
@@ -815,7 +814,7 @@ pybind11 还提供了声明式写法 `py::call_guard<py::gil_scoped_release>()`�
 
 那 `dispatch_contiguous` 里 `self` 是一个 `const Tensor&`，引用的是 `THPVariable::cdata`，那块内存**在 Python 对象里面**，为什么放掉 GIL 还能用？因为 `cdata` 是一个 C++ 对象，`self.contiguous()` 只读 `intrusive_ptr` 指向的 `TensorImpl`，完全不碰 `PyObject` 头部的引用计数。而且调用方（Python 帧）持有这个 `torch.Tensor` 的引用，只要调用没返回，Python 对象就不会被释放，`cdata` 就有效。这是**借用**：C++ 借了 Python 对象里的一个 C++ 子对象，借用期间不改 Python 计数。
 
-但有一个微妙的地方。第六章会讲，`TensorImpl` 的 C++ 引用计数从 1 变 2 或从 2 变 1 时，会 `Py_INCREF/Py_DECREF` 它的 Python 包装对象。这可能发生在无 GIL 的算子执行中——kernel 拷贝了一份 `Tensor`，或者 `IValue` 栈被清空。PyTorch 的处理是让这两个操作自己去拿 GIL（`torch/csrc/PyInterpreter.cpp`）：
+不过第六章会讲，`TensorImpl` 的 C++ 引用计数从 1 变 2 或从 2 变 1 时，会 `Py_INCREF/Py_DECREF` 它的 Python 包装对象。这可能发生在无 GIL 的算子执行中——kernel 拷贝了一份 `Tensor`，或者 `IValue` 栈被清空。PyTorch 的处理是让这两个操作自己去拿 GIL（`torch/csrc/PyInterpreter.cpp`）：
 
 ```cpp title="ConcretePyInterpreterVTable::decref：自己拿 GIL 再改计数"
 void ConcretePyInterpreterVTable::decref(PyObject* pyobj) const {
@@ -1034,7 +1033,7 @@ static PyObject* THPVariable_WrapWithType(
 }
 ```
 
-逐行看：
+**说明**：
 
 - `T&&` 加 `std::forward<T>`：[《值、引用与所有权》](/cpp-value-semantics-ownership-and-raii.html)里的转发引用。传 `const Tensor&` 进来就拷贝句柄（C++ 计数 +1），传 `Tensor&&` 进来就移动（计数不变）。
 - undefined tensor 变成 `None`——`Py_RETURN_NONE` 是 `Py_INCREF(Py_None); return Py_None;`。
@@ -1116,7 +1115,7 @@ static void THPVariable_dealloc(PyObject* self) {
 
 四步：从 GC 的跟踪列表里摘掉；`THPVariable_clear` 断开所有引用（`Py_CLEAR` 两个 hook 字段、清空 `pyobj_slot`、在无 GIL 下把 `cdata` 赋成空 tensor）；**显式调用析构函数** `cdata.~Variable()`（对应 5.3 节的 placement new；`Variable` 是 `at::Tensor` 的别名）；最后 `tp_free` 归还内存。C++ 对象嵌在 C 运行时管理的内存里时，构造和析构都必须手工配对——这在 C++ 里叫"手动对象生命周期管理"，除了这种跨运行时的场景几乎不该出现。
 
-`THPVariable_clear` 中有一个断言值得注意：
+`THPVariable_clear` 中有一个断言：
 
 ```cpp title="THPVariable_clear 里的 use_count 断言"
     if (pyobj_slot->load_pyobj() == (PyObject*)self) {
@@ -1133,7 +1132,7 @@ static void THPVariable_dealloc(PyObject* self) {
 
 ### 5. 分层：c10 不知道 Python
 
-一个结构性的问题：`TensorImpl` 在 `libc10.so` 里，`libc10.so` 不链接 Python，甚至不 `#include <Python.h>`。它怎么持有一个 `PyObject*`、怎么 `Py_DECREF`？
+`TensorImpl` 在 `libc10.so` 里，`libc10.so` 不链接 Python，甚至不 `#include <Python.h>`。它怎么持有一个 `PyObject*`、怎么 `Py_DECREF`？
 
 第一步，`c10/util/python_stub.h` 只声明不定义：
 
@@ -1250,13 +1249,12 @@ PyTorch 2.x 中的变化：早期 2.x 版本里 `PyObjectSlot` 的 `PyInterprete
 - Python 对象 `THPVariable` 的 `ob_refcnt`，由解释器管理；
 - C++ 对象 `TensorImpl` 的 `combined_refcount_`，由 `intrusive_ptr` 管理。
 
-它们之间的关系：
-
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 240}}}%%
 %% 图：两个引用计数谁持有谁：THPVariable 经 cdata 强引用 TensorImpl，TensorImpl 经 pyobj_slot_ 回指
 flowchart LR
-    PY["<b>THPVariable (PyObject)</b><br/>ob_refcnt<br/>at::Tensor cdata"]
-    IMPL["<b>TensorImpl</b><br/>combined_refcount_ (kHasPyObject 位)<br/>PyObjectSlot pyobj_slot_"]
+    PY["<b>THPVariable (PyObject)</b><br/>• ob_refcnt<br/>• at::Tensor cdata"]
+    IMPL["<b>TensorImpl</b><br/>• combined_refcount_ (kHasPyObject 位)<br/>• PyObjectSlot pyobj_slot_"]
     PY -- "cdata：一个强引用（intrusive_ptr）" --> IMPL
     IMPL -- "pyobj_slot_：裸 PyObject*<br/>（C++ 计数 ≥ 2 时额外持有一个 Python 强引用）" --> PY
 ```
@@ -1276,7 +1274,7 @@ u.my_tag                          # 期望还是 "hello"
 
 ### 2. v2.10.0 的机制：计数在 1 和 2 之间变化时联动
 
-`c10/util/intrusive_ptr.h` 里 `intrusive_ptr_target` 的成员注释把规则写得很清楚：
+`c10/util/intrusive_ptr.h` 里 `intrusive_ptr_target` 的成员注释写了这条规则：
 
 ```cpp title="Note [PyObject preservation for Tensor and Storages]"
   // Note [PyObject preservation for Tensor and Storages]
@@ -1334,7 +1332,7 @@ constexpr uint64_t kHasPyObject = (uint64_t(1) << 63);
 
 `incref_pyobject/decref_pyobject` 是 `intrusive_ptr_target` 上的虚函数，默认空实现，`TensorImpl` 和 `StorageImpl` 覆盖为"从 `pyobj_slot_` 读出 `PyObject*`，经 `pyobj_interpreter()` 调 `incref/decref`"（5.5 节），最终经 `PyInterpreterVTable` 落到 `Py_INCREF/Py_DECREF`（4.3 节看到它们会自己拿 GIL）。`if constexpr` 加 `TargetTraits<TTarget>::can_have_pyobject`（[《模板与泛型编程》](/cpp-templates-and-generic-programming.html)）保证只有 `TensorImpl`/`StorageImpl` 及其基类的 `intrusive_ptr` 实例化里才编进这段代码，`intrusive_ptr<Node>` 之类零开销。
 
-把 6.1 节的例子走一遍：
+**例子**：6.1 节那段代码逐步执行时两个计数的变化。
 
 | 步骤 | C++ 强计数 | Python 计数 | 说明 |
 |---|---|---|---|
@@ -1412,14 +1410,14 @@ static int THPVariable_traverse(PyObject* self, visitproc visit, void* arg) {
 ///     visited and cleared as well if they contain any PyObject.
 ```
 
-以及一个诚实的告诫：为了性能不会遍历整个 autograd 图，所以"用户可以制造出无法回收的环"（issue 7343）。这类环的表现是显存不释放，[《值、引用与所有权》](/cpp-value-semantics-ownership-and-raii.html)「回答核心问题」一节的四步排查里"autograd 保存"那一项的深层原因之一就在这里。
+注释还说明：为了性能不会遍历整个 autograd 图，所以"用户可以制造出无法回收的环"（issue 7343）。这类环的表现是显存不释放，[《值、引用与所有权》](/cpp-value-semantics-ownership-and-raii.html)「回答核心问题」一节的四步排查里"autograd 保存"那一项的深层原因之一就在这里。
 
 > [!NOTE] 与 Java 对照：跨边界的环，两边的垃圾回收器都看不穿
 > JVM 的可达性分析能回收 Java 堆内部的任意环，不需要对象配合；但它看不进 C++ 堆。C++ 侧通过 global reference 持有一个 Java 对象时，这个引用就是 GC 根：如果那个 Java 对象又经 `nativeHandle` 持有这个 C++ 对象，这一对就一直活到有人 `DeleteGlobalRef`，JNI 没有让 native 代码"报告自己持有谁"的接口，只能改用 `NewWeakGlobalRef` 或显式释放来打破。CPython 的做法是把这件事交给扩展：`tp_traverse` 报告得对，穿过 C++ 对象的环就能被回收；多报或漏报，换来的是提前释放或泄漏。
 
 ## 七、回到源码：`torch/csrc/utils/pybind.h` 里的 caster
 
-有了前面五章，这个文件可以一段一段读了。它的作用是：**让 pybind11 绑定的函数能直接用 `at::Tensor`、`at::Device`、`at::ScalarType`、`at::IntArrayRef` 等作为参数和返回值，转换落到 C API 定义的那些 `THPxxx` 类型上。**
+这个文件的作用是：**让 pybind11 绑定的函数能直接用 `at::Tensor`、`at::Device`、`at::ScalarType`、`at::IntArrayRef` 等作为参数和返回值，转换落到 C API 定义的那些 `THPxxx` 类型上。**
 
 ### 1. `at::Tensor`：转发到 `THPVariable_Wrap/Unpack`
 
@@ -1461,7 +1459,7 @@ handle type_caster<at::Tensor>::cast(
 }
 ```
 
-四点值得注意：
+**说明**：
 
 1. `load` 里 `value = THPVariable_Unpack(obj)` 是一次 `at::Tensor` 的**拷贝赋值**——`intrusive_ptr` 拷贝，C++ 计数 +1（可能触发 6.2 节的 1 → 2 钩子，进而 `Py_INCREF`）。caster 对象活到被绑定函数返回，`value` 随之析构，计数 -1。这就是核心问题里"从 Python 传到 C++"那一步的引用计数变化。
 2. `cast` 返回 `handle(THPVariable_Wrap(src))`：`THPVariable_Wrap` 返回 new reference，`handle` 不管计数，正好符合 caster `cast` "返回 new reference" 的契约。pybind11 拿到后把它作为函数返回值交给解释器。
@@ -1588,8 +1586,6 @@ struct type_caster<c10::DispatchKey>
 
 `c10::DispatchKey` 用 `py::enum_` 绑定过（`torch._C.DispatchKey`），所以默认的 `type_caster_base` 能处理枚举实例。这个特化在它之上加了"也接受字符串"：`base::load` 失败就把 `str` 解析成枚举值存进 `tmp`，`value = &tmp`（`type_caster_base` 的 `value` 是 `void*`，指向 C++ 对象）。这是一个"继承默认行为再扩展"的 caster 写法，本文 mini-c10 一节会照着它写一个 `Tensor` 的 caster。
 
-把这一章的五个 caster 并排放：
-
 | C++ 类型 | Python 侧对象 | `load`（Python → C++） | 转出的值存在哪 | `cast`（C++ → Python） |
 |---|---|---|---|---|
 | `at::Tensor` | `torch.Tensor`（`THPVariable`，含子类） | `THPVariable_Check` 后拷贝 `cdata` 句柄，C++ 计数 +1 | `value` 成员，一个 `at::Tensor` | `THPVariable_Wrap`：已有包装对象就返回同一个，没有才新建 |
@@ -1606,7 +1602,7 @@ Table: pybind.h 里五个 caster 的对照
 
 ## 八、回答核心问题：一次 `torch.ops.myops.op(t)` 的完整路径
 
-现在把前面的零件装起来，沿一条真实路径走一遍：用户在 Python 里调用一个自定义算子 `torch.ops.myops.scale(t, 2.0)`，它由 `TORCH_LIBRARY(myops, m) { m.def("scale(Tensor x, float alpha) -> Tensor"); }` 定义、`TORCH_LIBRARY_IMPL(myops, CPU, m)` 注册（[《宏、静态注册与代码生成》](/cpp-macros-static-registration-and-codegen.html)）。
+这一章走的路径是：用户在 Python 里调用一个自定义算子 `torch.ops.myops.scale(t, 2.0)`，它由 `TORCH_LIBRARY(myops, m) { m.def("scale(Tensor x, float alpha) -> Tensor"); }` 定义、`TORCH_LIBRARY_IMPL(myops, CPU, m)` 注册（[《宏、静态注册与代码生成》](/cpp-macros-static-registration-and-codegen.html)）。
 
 ### 1. Python 侧：`torch.ops.myops.scale` 是什么
 
@@ -1756,7 +1752,7 @@ py::object toPyObject(IValue ivalue) {
   // ...
 ```
 
-`std::move(ivalue).toTensor()` 用右值重载把 `Tensor` 从 `IValue` 里搬出来（计数不变，仍是 1）。`py::cast(std::move(tensor))` → `type_caster<at::Tensor>::cast`——注意它的签名是 `cast(const at::Tensor& src, ...)`，所以这里的 `std::move` 并不会真的移动——→ `THPVariable_Wrap(src)` → `THPVariable_WrapWithType`。接下来的计数变化值得逐步看：
+`std::move(ivalue).toTensor()` 用右值重载把 `Tensor` 从 `IValue` 里搬出来（计数不变，仍是 1）。`py::cast(std::move(tensor))` → `type_caster<at::Tensor>::cast`——注意它的签名是 `cast(const at::Tensor& src, ...)`，所以这里的 `std::move` 并不会真的移动——→ `THPVariable_Wrap(src)` → `THPVariable_WrapWithType`。接下来的计数变化：
 
 1. `pyobj_slot->load_pyobj()` 为空（新 tensor 没有 Python 对象），`tp_alloc` 一个 `THPVariable`（Python 计数 1），placement new **拷贝**构造 `cdata`：C++ 计数 1 → 2。此时 `pyobj_slot_` 还是空、`kHasPyObject` 还没设，所以**不**触发 1 → 2 钩子。
 2. `is_uniquely_owned()` 为假（计数是 2），走 `init_once`：CAS 把新对象存进 slot；然后在设置 `kHasPyObject` 位的循环里发现 `refcount(combined) > 1`，先 `Py_INCREF(obj)`（Python 计数 1 → 2）——这一步是为了在"计数 ≥ 2 时 C++ 侧持有一个 Python 引用"这个不变量生效前把账做平。
@@ -1770,16 +1766,17 @@ py::object toPyObject(IValue ivalue) {
 ### 6. 汇总
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 560}}}%%
 %% 图：一次 torch.ops 调用的汇总：从 pybind11 胶水到 kernel，标出每处引用计数与 GIL 的变化
 flowchart TD
-    A["Python: torch.ops.myops.scale(t, 2.0)<br/>GIL: 持有"] --> B["<b>pybind11 cpp_function 胶水</b><br/>args/kwargs → py::args/py::kwargs（Py_INCREF）"]
+    A["<b>Python: torch.ops.myops.scale(t, 2.0)</b><br/>GIL: 持有"] --> B["<b>pybind11 cpp_function 胶水</b><br/>args/kwargs → py::args/py::kwargs（Py_INCREF）"]
     B --> C["<b>_maybe_handle_torch_function</b><br/>扫描 __torch_function__（borrowed 引用）"]
-    C --> D["createStackForSchema → toIValue<br/>① PyObject* → at::Tensor（type_caster::load / THPVariable_Unpack，C++ 计数 1→2，Py_INCREF）<br/>② at::Tensor → IValue"]
+    C --> D["<b>createStackForSchema → toIValue</b><br/>• ① PyObject* → at::Tensor（type_caster::load / THPVariable_Unpack，C++ 计数 1→2，Py_INCREF）<br/>• ② at::Tensor → IValue"]
     D --> E["<b>gil_scoped_release</b><br/>GIL: 释放"]
-    E --> F["Dispatcher::callBoxed → KernelFunction boxed 路径<br/>③ IValue → const Tensor&（引用，不改计数）<br/>kernel 运行，产出新 Tensor<br/>④ Tensor → IValue 压栈；输入 IValue 出栈，C++ 计数 2→1<br/>→ decref_pyobject：临时 gil_scoped_acquire，Py_DECREF(t)"]
+    E --> F["<b>Dispatcher::callBoxed → KernelFunction boxed 路径</b><br/>• ③ IValue → const Tensor&（引用，不改计数）<br/>• kernel 运行，产出新 Tensor<br/>• ④ Tensor → IValue 压栈；输入 IValue 出栈，C++ 计数 2→1<br/>• → decref_pyobject：临时 gil_scoped_acquire，Py_DECREF(t)"]
     F --> G["<b>gil_scoped_release 析构</b><br/>GIL: 重新持有"]
-    G --> H["createPyObjectForStack → toPyObject<br/>⑤ IValue → Tensor → PyObject*（type_caster::cast / THPVariable_Wrap：tp_alloc + placement new cdata，设 kHasPyObject）"]
-    H --> I["返回 py::object.release() 给解释器<br/>Python: y 得到新 torch.Tensor"]
+    G --> H["<b>createPyObjectForStack → toPyObject</b><br/>⑤ IValue → Tensor → PyObject*（type_caster::cast / THPVariable_Wrap：tp_alloc + placement new cdata，设 kHasPyObject）"]
+    H --> I["<b>返回 py::object.release() 给解释器</b><br/>Python: y 得到新 torch.Tensor"]
 ```
 
 回答核心问题：
@@ -1932,7 +1929,7 @@ torch/csrc/stable/
 torch/headeronly/             # 完全不依赖 libtorch 的 header-only 部分：ScalarType、Half、BFloat16、STD_TORCH_CHECK……
 ```
 
-它的原理在 `torch/csrc/inductor/aoti_torch/c/shim.h` 文件头写得很清楚：
+它的原理写在 `torch/csrc/inductor/aoti_torch/c/shim.h` 文件头：
 
 ```cpp title="aoti_torch/c/shim.h 文件头：stable C API 的原理"
 // This header defines a stable C API for certain ATen functionality in
@@ -1952,7 +1949,7 @@ torch/headeronly/             # 完全不依赖 libtorch 的 header-only 部分�
 //  - Only pointers (AtenTensorHandle counts), integers and floats in headers
 ```
 
-思路是经典的：**C++ ABI 不稳定，C ABI 稳定，所以在两者之间放一层 `extern "C"` 的函数（`aoti_torch_*`），扩展只调这层 C 函数，PyTorch 升级时只要保证这些 C 函数的签名不变就行。** `torch::stable::Tensor` 是这层 C 接口上的一个 header-only C++ 包装（`torch/csrc/stable/tensor_struct.h`）：
+**C++ ABI 不稳定，C ABI 稳定，所以在两者之间放一层 `extern "C"` 的函数（`aoti_torch_*`），扩展只调这层 C 函数，PyTorch 升级时只要保证这些 C 函数的签名不变就行。** `torch::stable::Tensor` 是这层 C 接口上的一个 header-only C++ 包装（`torch/csrc/stable/tensor_struct.h`）：
 
 ```cpp title="torch::stable::Tensor：shared_ptr 包 C 句柄"
 class Tensor {
@@ -2047,7 +2044,7 @@ STABLE_TORCH_LIBRARY_IMPL(libtorch_agnostic_2_9, CUDA, m) {
 
 `TORCH_TARGET_VERSION`（`torch/csrc/stable/version.h`）让头文件在编译期只暴露"2.9 时已经存在的 C 函数"，这样编出来的 `.so` 理论上能在 PyTorch ≥ 2.9 的任何版本上加载。
 
-**v2.10.0 时点的现状，要如实说明：**
+**v2.10.0 时点的现状：**
 
 1. 这一层还很年轻，主要用户还是 PyTorch 自己的测试和 AOTInductor。vLLM v0.15.0 **没有**用它：`csrc/` 下全部是 `TORCH_LIBRARY_EXPAND` + `torch::Tensor&` 的经典写法，`CMakeLists.txt` 里没有 `TORCH_TARGET_VERSION`，wheel 仍然钉死一个 PyTorch 版本（`TORCH_SUPPORTED_VERSION_CUDA "2.9.1"`）。
 2. 覆盖面有限。`torch/csrc/stable/ops.h` 里只有二十几个算子（`empty`、`empty_like`、`from_blob`、`copy_`、`fill_`、`matmul`、`sum`、`transpose`、`view`、`parallel_for` 等）；`torch::stable::Tensor` 只有元数据访问（`sizes`、`strides`、`scalar_type`、`device`……）和 `data_ptr`/`mutable_data_ptr`，kernel 主要还是拿裸指针自己算。这对 vLLM 这种"全部是自己写的 CUDA kernel"的项目原则上够用，对需要在 C++ 里大量调用 ATen 算子的扩展还不够。
@@ -2290,7 +2287,7 @@ def get_compiler_abi_compatibility_and_version(compiler) -> tuple[bool, TorchVer
     return (False, TorchVersion('.'.join(numeric_version)))
 ```
 
-它检查的是：
+**说明**：
 
 1. **只对二进制安装的 PyTorch 检查**（`_is_binary_build`）。从源码编的 PyTorch，编译器就是你自己的，没什么可比。
 2. **编译器种类**要在平台白名单里（Linux: gcc/clang，macOS: Apple clang），`check_compiler_ok_for_platform` 会 `realpath` 解析 `c++ → g++` 的符号链接，还会对 `ccache`/`sccache` 包装器调 `-v` 看 `COLLECT_GCC=`。
@@ -2535,7 +2532,7 @@ flowchart TB
     subgraph CPPHEAP["C++ 堆"]
         HELD["<b>实例的 Tensor</b><br/>由 holder 管理，随 Python 实例释放"]
         IMPLA["TensorImpl：c 的数据"]
-        IMPLB["TensorImpl：从 list 拷出的 4 个 float<br/>caster 析构时释放"]
+        IMPLB["<b>TensorImpl</b><br/>• 从 list 拷出的 4 个 float<br/>• caster 析构时释放"]
     end
     PYT -->|"holder：unique_ptr&lt;Tensor&gt;"| HELD
     HELD -->|"intrusive_ptr"| IMPLA
@@ -2546,7 +2543,7 @@ flowchart TB
 
 图是调用进行到 `dispatch_mul` 时的样子（这一行来自下一小节的测试脚本）：实线是持有，虚线是借用或拷贝。两个参数在 `dispatch_mul` 里都是 `const Tensor&`，背后一个借自 Python 实例，一个是 caster 临时造的。
 
-几个和正文对应的点（前两条对应上图）：
+**说明**（前两条对应上图）：
 
 - **caster 里 `tmp` 的生命周期**：`type_caster<Tensor>` 对象由 pybind11 在胶水函数的栈上创建，活到被绑定函数返回。`value = &tmp` 指向它自己的成员，所以被绑定函数拿到的 `const Tensor&` 在调用期间有效——和 7.3 节 `IntArrayRef` caster 的 `v_value` 是同一个道理。被绑定函数如果想留住这个 tensor，必须拷贝句柄（计数 +1），不能存引用。
 - **`dispatch_add` 释放 GIL 之后只碰 C++ 对象**：`a`、`b` 是 `const Tensor&`，指向 Python 对象内部（holder 里）的 `Tensor`，`minic10::add` 只读 `TensorImpl`，不碰任何 `PyObject`。返回值 `Tensor` 在 GIL 重新获取之后才被 `type_caster<Tensor>::cast` 包成 Python 对象。
@@ -2635,7 +2632,7 @@ inside no_grad: False
 after: True
 ```
 
-逐条对照：
+**说明**：
 
 - `use_count = 1`：Python 对象的 holder 里那一个 `Tensor` 是 `TensorImpl` 的唯一持有者。`d = c` 是 Python 层的别名，不新建 `Tensor`，计数不变——这和 `torch.Tensor` 一样：Python 侧多一个变量名，C++ 计数不变。
 - `mc.add([...], [...])` 成功：两个 list 参数走了 caster 的第二条路径。`TypeError` 那条里 `'not a tensor'` 是 `str`，两条路径都失败，pybind11 报错并打印它从 `type_caster<Tensor>::name` 拿到的类型名 `_minic10.Tensor`。
@@ -2734,8 +2731,6 @@ ld: symbol(s) not found for architecture arm64
 
 两边各自编译都成功——编译器只看头文件，头文件在各自的宏定义下都是自洽的。到链接才发现：库导出的是 `...N5mylib7__cxx116stringE`（`mylib::__cxx11::string`），扩展要的是 `...N5mylib6stringE`（`mylib::string`）。
 
-整个过程：
-
 ```mermaid
 %% 图：同一个头文件在两个宏取值下生成两个对不上的符号
 flowchart TB
@@ -2762,7 +2757,7 @@ flowchart TB
 
 编译阶段两条支路互不相见，各自通过；唯一把两边放在一起比较的是符号解析，而它只比较名字。上面的终端记录走的是「ld 报 Undefined symbols」那个出口，Linux 上的真实事故走「ImportError」那个（见本节末尾的说明）。
 
-`c++filt` 一对比就清楚了：
+用 `c++filt` 对比两个符号：
 
 ```bash title="c++filt 对比两个不匹配的符号"
 $ echo __ZN3c105ErrorC1EPKcRKN5mylib7__cxx116stringE | c++filt

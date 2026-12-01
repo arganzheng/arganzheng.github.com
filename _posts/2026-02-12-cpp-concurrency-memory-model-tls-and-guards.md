@@ -74,17 +74,17 @@ struct C10_API NoGradGuard : public AutoGradMode {
 ## 一、总览
 
 ```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 300}}}%%
+%%{init: {"flowchart": {"wrappingWidth": 280}}}%%
 %% 图：torch.no_grad() 背后的并发机制：守卫改写 TLS、Dispatcher 读 TLS，以及线程边界上的三种处理
 flowchart TB
-    PY["<b>with torch.no_grad():</b><br/>Python 上下文管理器"] -- "进入 / 退出（第九章）" --> G["<b>RAII 守卫（第六、七、八章）</b><br/>构造：存旧值、设新值<br/>析构：恢复旧值"]
-    G -- "读写当前线程那一份" --> TLS["<b>thread_local 状态（第五章）</b><br/>autograd_state_tls：grad mode<br/>raw_local_dispatch_key_set<br/>current_streams"]
-    TLS -- "每次算子调用读取" --> DISP["<b>Dispatcher 与 autograd kernel（第七、九章）</b><br/>included / excluded 集合参与选 dispatch key<br/>GradMode::is_enabled() 决定是否建反向图"]
+    PY["<b>with torch.no_grad():</b><br/>Python 上下文管理器"] -- "进入 / 退出（第九章）" --> G["<b>RAII 守卫（第六、七、八章）</b><br/>• 构造：存旧值、设新值<br/>• 析构：恢复旧值"]
+    G -- "读写当前线程那一份" --> TLS["<b>thread_local 状态（第五章）</b><br/>• autograd_state_tls：grad mode<br/>• raw_local_dispatch_key_set<br/>• current_streams"]
+    TLS -- "每次算子调用读取" --> DISP["<b>Dispatcher 与 autograd kernel（第七、九章）</b><br/>• included / excluded 集合参与选 dispatch key<br/>• GradMode::is_enabled() 决定是否建反向图"]
     TLS -- "新线程从初始值开始，不继承" --> BND{"任务交给另一个线程"}
     BND -- "at::launch、autograd 引擎" --> TS["<b>ThreadLocalState（第九章）</b><br/>调用方拍快照，工作线程用守卫装上"]
-    BND -- "at::parallel_for" --> PF["<b>intra-op 线程（第十章）</b><br/>OpenMP 线程组或原生线程池<br/>不传播 TLS，循环体只做算术"]
-    BND -- "CUDA kernel launch" --> CU["<b>当前 stream（第十一章）</b><br/>各线程向自己的当前 stream 入队<br/>launch 不加锁"]
-    PF -- "任务队列被多个线程共享" --> TP["<b>c10::ThreadPool（第二章）</b><br/>mutex + condition_variable + 队列"]
+    BND -- "at::parallel_for" --> PF["<b>intra-op 线程（第十章）</b><br/>• OpenMP 线程组或原生线程池<br/>• 不传播 TLS，循环体只做算术"]
+    BND -- "CUDA kernel launch" --> CU["<b>当前 stream（第十一章）</b><br/>• 各线程向自己的当前 stream 入队<br/>• launch 不加锁"]
+    PF -- "任务队列被多个线程共享" --> TP["<b>c10::ThreadPool（第二章）</b><br/>• mutex<br/>• condition_variable<br/>• 队列"]
     TS -- "闭包里的 Tensor 跨线程拷贝、销毁" --> RC["<b>intrusive_ptr 引用计数（第三、四章）</b><br/>std::atomic：relaxed 增、acq_rel 减"]
     classDef tls fill:#e8f4f8,stroke:#00788f;
     classDef shared fill:#fdf2e3,stroke:#c98a2b;
@@ -289,7 +289,7 @@ void ThreadPool::main_loop(std::size_t index) {
 }
 ```
 
-这段代码是 C++ 条件变量的标准用法，有四处细节：
+这段代码是 C++ 条件变量的标准用法：
 
 - `condition_.wait(lock, pred)` 要求传入 **`unique_lock`**（不能是 `lock_guard`），因为 wait 内部要先解锁、被唤醒后再加锁——这就是为什么 `unique_lock` 必须存在。
 - 带谓词的 `wait(lock, pred)` 等价于 `while (!pred()) wait(lock);`，自动处理**虚假唤醒**（spurious wakeup）。
@@ -380,7 +380,9 @@ Table: 六种 memory order
 
 ### 3. release/acquire 配对建立 happens-before
 
-内存模型的核心规则只有一条：**一个 release 写与一个读到该写入值的 acquire 读之间建立 synchronizes-with 关系，进而 release 之前的所有写对 acquire 之后的所有读可见**。用一段最小代码：
+内存模型的核心规则只有一条：**一个 release 写与一个读到该写入值的 acquire 读之间建立 synchronizes-with 关系，进而 release 之前的所有写对 acquire 之后的所有读可见**。
+
+**例子**：
 
 ```cpp title="release/acquire 配对的最小例子：producer 与 consumer"
 int payload = 0;                     // 普通变量
@@ -395,8 +397,6 @@ void consumer() {
   assert(payload == 42);                              // (D) 因此能看到 A
 }
 ```
-
-用 Mermaid 画出这几条边：
 
 ```mermaid
 %% 图：release / acquire 配对建立 happens-before：sequenced-before 与 synchronizes-with 两种边拼出第三种
@@ -458,15 +458,15 @@ struct ThreadSHMContext {
 
 生产者写完数据后 `commit_ready_stamp()` 用 **release** 写戳，消费者 `get_ready_stamp()` 用 **acquire** 读戳——正是 3.3 节的模式：戳可见时，戳之前写入的数据也一定可见。x86 分支用 `volatile` 加显式 `_mm_mfence()`，是把硬件强序当作前提的老写法；AArch64 分支则依赖 C++ 内存模型。这个对照说明了为什么标准化的 memory order 值得学：它让同一段代码在不同硬件上有同样的正确性保证，而不需要为每个平台手写 fence。
 
-`static_assert(std::atomic<char>::is_always_lock_free)` 也值得注意：`std::atomic<T>` 对某些 `T` 可能用内部锁实现（比如没有对应宽度原子指令的平台），这行断言在编译期排除这种情况。`c10/util/intrusive_ptr.h` 里对 `std::atomic<uint64_t>` 也有类似的 `static_assert(sizeof(std::atomic<uint64_t>) == 8)`，同一个目的。
+`static_assert(std::atomic<char>::is_always_lock_free)` 是一处编译期检查：`std::atomic<T>` 对某些 `T` 可能用内部锁实现（比如没有对应宽度原子指令的平台），这行断言在编译期排除这种情况。`c10/util/intrusive_ptr.h` 里对 `std::atomic<uint64_t>` 也有类似的 `static_assert(sizeof(std::atomic<uint64_t>) == 8)`，同一个目的。
 
 ## 四、为什么 `intrusive_ptr` 的引用计数 relaxed 增、acq_rel 减
 
-有了 release/acquire 的概念，可以回答本文开头的那个问题了。这是全文第一处"回到源码"：`c10/util/intrusive_ptr.h`。
+引用计数的增减在 `c10/util/intrusive_ptr.h` 里，两种内存序的选择用上一章的 release/acquire 就能解释。
 
 ### 1. PyTorch 2.10 的引用计数布局
 
-先说一个版本敏感的细节。早期的 `intrusive_ptr_target` 有两个独立的原子字段 `refcount_` 和 `weakcount_`，对应两组函数 `atomic_refcount_increment`/`atomic_refcount_decrement` 和 `atomic_weakcount_increment`/`atomic_weakcount_decrement`。在 v2.10.0 的源码里，两个计数已经合并成一个 64 位字段，函数名也随之变成 `atomic_combined_refcount_increment`/`atomic_combined_refcount_decrement`（PyTorch 2.x 中的变化：合并成一个字段是为了能用一条原子指令同时操作强、弱两个计数；最高位 `kHasPyObject` 还被拿来标记"是否有 Python 包装对象"）：
+早期的 `intrusive_ptr_target` 有两个独立的原子字段 `refcount_` 和 `weakcount_`，对应两组函数 `atomic_refcount_increment`/`atomic_refcount_decrement` 和 `atomic_weakcount_increment`/`atomic_weakcount_decrement`。在 v2.10.0 的源码里，两个计数已经合并成一个 64 位字段，函数名也随之变成 `atomic_combined_refcount_increment`/`atomic_combined_refcount_decrement`（PyTorch 2.x 中的变化：合并成一个字段是为了能用一条原子指令同时操作强、弱两个计数；最高位 `kHasPyObject` 还被拿来标记"是否有 Python 包装对象"）：
 
 ```cpp title="合并的引用计数常量：低 32 位强、高 31 位弱"
 namespace detail {
@@ -512,7 +512,7 @@ inline uint64_t atomic_combined_refcount_increment(
 }
 ```
 
-为什么增加可以用 relaxed？想一想什么时候会执行 +1：**你手里已经有一个有效的 `intrusive_ptr`**，正在拷贝它。这意味着对象此刻至少有一个强引用，不可能被释放。+1 本身不"发布"任何数据给别的线程，也不需要"看到"别的线程发布的数据；它唯一要保证的是原子性（两个线程同时 +1 结果是 +2 而不是 +1），而这正是 relaxed 提供的全部。注释说的 "happens-before decrement" 由程序逻辑保证：你是先拷贝（+1）、再在某个时刻销毁（-1），同一个线程内顺序天然成立。
+为什么增加可以用 relaxed？执行 +1 的前提是**你手里已经有一个有效的 `intrusive_ptr`**，正在拷贝它。这意味着对象此刻至少有一个强引用，不可能被释放。+1 本身不"发布"任何数据给别的线程，也不需要"看到"别的线程发布的数据；它唯一要保证的是原子性（两个线程同时 +1 结果是 +2 而不是 +1），而这正是 relaxed 提供的全部。注释说的 "happens-before decrement" 由程序逻辑保证：你是先拷贝（+1）、再在某个时刻销毁（-1），同一个线程内顺序天然成立。
 
 > [!NOTE] 与 Java 对照：AtomicInteger 的习惯写法对应 seq_cst
 > Java 靠 GC 管理对象生命周期，没有引用计数；最接近的 `AtomicInteger.incrementAndGet()` 是 `volatile` 级别的语义，相当于 seq_cst。照这个习惯写 C++ 会写成不带参数的 `fetch_add(1)`——默认 seq_cst，结果正确，但声明了比需要更强的顺序。c10 的做法是每次原子操作写明够用的最弱一档，并在注释里给出理由。
@@ -538,7 +538,7 @@ inline uint64_t atomic_combined_refcount_decrement(
 }
 ```
 
-场景是这样的：线程 T1 和 T2 各持有一个指向同一 `TensorImpl` 的 `intrusive_ptr`。T1 修改了对象的某个字段（比如 `sizes_`），然后销毁自己的指针（-1，计数 2→1）。T2 随后销毁自己的指针（-1，计数 1→0），并执行 `delete`，析构函数会读对象的字段、释放 `Storage`。
+**例子**：线程 T1 和 T2 各持有一个指向同一 `TensorImpl` 的 `intrusive_ptr`。T1 修改了对象的某个字段（比如 `sizes_`），然后销毁自己的指针（-1，计数 2→1）。T2 随后销毁自己的指针（-1，计数 1→0），并执行 `delete`，析构函数会读对象的字段、释放 `Storage`。
 
 要保证 T2 的析构函数看到 T1 之前写入的所有内容（否则可能释放一个"半新半旧"的对象，或者漏掉 T1 挂上去的资源），需要：**T1 的 -1 是 release，T2 的 -1 是 acquire**，两者之间建立 synchronizes-with，从而 T1 之前的所有写 happens-before T2 的析构。
 
@@ -608,7 +608,7 @@ flowchart TB
   }
 ```
 
-`reset_not_null_` 开头那个快速路径值得多看一眼：先用 acquire **读**一次，如果强、弱计数都是 1（`is_uniquely_owned`），说明当前线程是唯一持有者，直接 `store(0, relaxed)` 然后 `delete`，省掉一条带 lock 前缀的读-改-写指令。这是安全的，因为既然只有自己持有，就不可能有另一个线程并发地 +1（要 +1 必须先持有一个拷贝）。acquire 读是为了和之前其他线程的 release 减（它们把计数降到 1）同步——和 4.3 节的推理一致。
+`reset_not_null_` 开头有一条快速路径：先用 acquire **读**一次，如果强、弱计数都是 1（`is_uniquely_owned`），说明当前线程是唯一持有者，直接 `store(0, relaxed)` 然后 `delete`，省掉一条带 lock 前缀的读-改-写指令。这是安全的，因为既然只有自己持有，就不可能有另一个线程并发地 +1（要 +1 必须先持有一个拷贝）。acquire 读是为了和之前其他线程的 release 减（它们把计数降到 1）同步——和 4.3 节的推理一致。
 
 `use_count()` 用 relaxed 读：
 
@@ -654,7 +654,7 @@ libc++ 与 c10 的选择相同。libstdc++ 的增也用 acq_rel，比需要的�
   }
 ```
 
-刚 `new` 出来的对象没有任何其他线程能看到，所以初始化计数用 relaxed `store` 即可——在 x86 上就是一条普通 `mov`。注释里连汇编差异都写清楚了，这种"每条原子指令都要有理由"的态度，是读 c10 代码时应该带着的。
+刚 `new` 出来的对象没有任何其他线程能看到，所以初始化计数用 relaxed `store` 即可——在 x86 上就是一条普通 `mov`。注释里连汇编差异都写清楚了。
 
 ## 五、`thread_local`：语言机制，以及 c10 里有哪些线程局部状态
 
@@ -723,7 +723,7 @@ MSVC 不允许从 DLL 导出 `thread_local` 变量，所以 Windows 上只能导
 
 ### 2. 为什么 PyTorch 把这些状态做成线程局部的
 
-一个自然的疑问：`no_grad` 为什么不是全局开关？答案是"上下文"和"线程"天然绑定。一个进程里可能同时有：主线程在做推理（`no_grad`），DataLoader 的工作线程在做数据增广（需要 autograd 关闭吗？不一定），autograd 引擎的设备线程在跑 backward（必须以 forward 时的 grad mode 为准）。如果 `no_grad` 是全局的，任何一个线程进入它都会影响其他所有线程，结果是不可预测的。**线程局部是让"作用域内生效"这个语义在多线程下成立的唯一办法**——Python 的 `with` 块是一个线程的执行流上的一段，它只应该影响这个线程。
+`no_grad` 不是全局开关，因为"上下文"和"线程"天然绑定。一个进程里可能同时有：主线程在做推理（`no_grad`），DataLoader 的工作线程在做数据增广（需要 autograd 关闭吗？不一定），autograd 引擎的设备线程在跑 backward（必须以 forward 时的 grad mode 为准）。如果 `no_grad` 是全局的，任何一个线程进入它都会影响其他所有线程，结果是不可预测的。**线程局部是让"作用域内生效"这个语义在多线程下成立的唯一办法**——Python 的 `with` 块是一个线程的执行流上的一段，它只应该影响这个线程。
 
 PyTorch 2.10 的 C++ 层里以 `thread_local` 存储的主要状态：
 
@@ -739,7 +739,7 @@ PyTorch 2.10 的 C++ 层里以 `thread_local` 存储的主要状态：
 
 Table: PyTorch C++ 层的主要 thread_local 状态
 
-看几个定义。`AutogradState` 的存储（`c10/core/AutogradState.cpp`）：
+`AutogradState` 的存储（`c10/core/AutogradState.cpp`）：
 
 ```cpp title="autograd_state_tls 的定义"
 namespace {
@@ -811,7 +811,7 @@ void setCurrentCUDAStream(CUDAStream stream) {
 
 "stream 池是全局的，当前 stream 是线程局部的"——这一句在第十一章讨论 kernel launch 为什么不用锁时还会用到。
 
-还有一个静态初始化的细节。`c10/core/impl/LocalDispatchKeySet.cpp` 开头：
+`c10/core/impl/LocalDispatchKeySet.cpp` 开头有一处和静态初始化有关：
 
 ```cpp title="Note [TLS Initialization]：POD 必须零初始化"
 // NB: POD, must be zero initialized!
@@ -955,7 +955,7 @@ struct TORCH_API AutoDispatchBelowADInplaceOrView {
 > [!NOTE] 与 Java 对照：AutoCloseable 字段不会自动关闭
 > `try-with-resources` 只管理 `try (...)` 里声明的局部资源。一个 Java 类把 `AutoCloseable` 存成字段时，必须自己实现 `close()` 并在里面逐个转调。C++ 的成员析构由编译器按声明的逆序自动调用，所以这两个守卫类连析构函数都不用写。
 
-这两个守卫用在什么地方？在 autograd 自动生成的 kernel 里。`tools/autograd/gen_variable_type.py` 生成 `VariableType_*.cpp` 时会插入：
+这两个守卫用在 autograd 自动生成的 kernel 里。`tools/autograd/gen_variable_type.py` 生成 `VariableType_*.cpp` 时会插入：
 
 ```python title="gen_variable_type.py 生成 kernel 时插入守卫"
         if get_view_info(f) is not None or modifies_arguments(f):
@@ -973,8 +973,6 @@ struct TORCH_API AutoDispatchBelowADInplaceOrView {
 [《宏、静态注册与代码生成》](/cpp-macros-static-registration-and-codegen.html)讨论过代码生成；这是生成代码依赖运行时守卫来维持正确性的一个例子。
 
 ### 4. 守卫的分类
-
-把本篇涉及的守卫按"管什么"分一下类：
 
 | 守卫 | 管理的状态 | 存储位置 | 定义文件 |
 |---|---|---|---|
@@ -996,7 +994,7 @@ Table: 守卫按管理状态的分类
 
 ## 七、回到源码：`c10/core/impl/LocalDispatchKeySet.h`
 
-这个文件是 PyTorch 里最典型的"TLS + 守卫"组合，也是 `InferenceMode`、`AutoDispatchBelow*`、`ThreadLocalState` 的公共基础。逐段读一遍。
+这个文件是 PyTorch 里最典型的"TLS + 守卫"组合，也是 `InferenceMode`、`AutoDispatchBelow*`、`ThreadLocalState` 的公共基础。
 
 ### 1. 文件头注释：两个集合
 
@@ -1050,7 +1048,7 @@ static_assert(
     "PODLocalDispatchKeySet must be a POD type.");
 ```
 
-两个 `uint64_t`，没有构造函数，没有虚函数——`static_assert(std::is_trivial_v<...>)` 在编译期保证这一点，这样它就能被放进零初始化的 TLS 段。存储的值是"实际集合 XOR 默认集合"：存 0 时 `included()` 返回 `default_included_set`（`c10/core/DispatchKeySet.h` 里定义为 `{BackendSelect, ADInplaceOrView}`），`set_included(x)` 存的是 `x ^ default`，读回来再 XOR 一次就还原。XOR 两次等于没做，这是这个技巧的全部数学。
+两个 `uint64_t`，没有构造函数，没有虚函数——`static_assert(std::is_trivial_v<...>)` 在编译期保证这一点，这样它就能被放进零初始化的 TLS 段。存储的值是"实际集合 XOR 默认集合"：存 0 时 `included()` 返回 `default_included_set`（`c10/core/DispatchKeySet.h` 里定义为 `{BackendSelect, ADInplaceOrView}`），`set_included(x)` 存的是 `x ^ default`，读回来再 XOR 一次就还原。XOR 两次等于没做。
 
 `LocalDispatchKeySet` 是它的"解码后"版本，两个真正的 `DispatchKeySet` 成员，从 POD 隐式构造：
 
@@ -1121,7 +1119,7 @@ ExcludeDispatchKeyGuard::~ExcludeDispatchKeyGuard() {
 
 三步骨架再次出现，只是"保存"的不是旧集合本身，而是**增量**：`include_` 记下"这次真正新加进去的 key"（`include - tls_->included()`，已经在集合里的不算），构造函数体把增量并进 TLS，析构时再把同一份增量减掉。效果等价于恢复旧值，但如果要加的 key 本来就在集合里，`include_` 为空，构造和析构都不碰 TLS。`tls_` 缓存 TLS 地址是 5.1 节说的省一次 `__tls_get_addr` 的优化——注意这个地址**只在同一个线程内有效**，而守卫对象本来就不能跨线程移动，所以是安全的。
 
-把两个守卫嵌套起来走一遍。对一个 CPU tensor 调原地算子 `add_`：tensor 自带的 key 集合是 `{CPU, AutocastCPU, ADInplaceOrView, AutogradCPU}`（`c10/core/TensorImpl.cpp` 的构造函数加上后三个），included 集合始终是默认的 `{BackendSelect, ADInplaceOrView}`，变的只有 excluded：
+**例子**（两个守卫嵌套）：对一个 CPU tensor 调原地算子 `add_`，tensor 自带的 key 集合是 `{CPU, AutocastCPU, ADInplaceOrView, AutogradCPU}`（`c10/core/TensorImpl.cpp` 的构造函数加上后三个），included 集合始终是默认的 `{BackendSelect, ADInplaceOrView}`，变的只有 excluded：
 
 | 步骤（同一线程） | 这个守卫记下的增量 `exclude_` | TLS 的 excluded 集合（解码后） | tensor 的 key 并上 included、减去 excluded 后优先级最高的 key |
 |---|---|---|---|
@@ -1135,7 +1133,7 @@ Table: 两个 Exclude 守卫嵌套时 excluded 集合与分发结果的变化
 
 每进一层守卫，最高优先级的 key 就往下掉一级，这就是 redispatch 能一层层落到后端 kernel 的原因。第 2 步算出的 `BackendSelect` 对 `add_` 是 fallthrough（`aten/src/ATen/core/BackendSelectFallbackKernel.cpp`），会被 `computeDispatchKeySet` 的 `key_mask` 去掉，实际调到的是 `CPU` kernel。第 2 步的增量只有一个 key，所以第 3 步析构不会把外层守卫加进去的 Autograd 一族一起减掉——"只记增量"保证的就是嵌套时各还各的。
 
-注意守卫只改动和恢复**自己那个集合**（included 或 excluded），不碰另一个。`.cpp` 里一大段注释讨论了"整份快照 vs 只快照自己那一半"的取舍：如果守卫快照整份状态，而中间有人用非 RAII API 改了另一半，守卫析构时会把那个修改也一并抹掉。PyTorch 选择了只恢复自己的部分。`ForceDispatchKeyGuard` 是相反的选择——它快照整份 `LocalDispatchKeySet`，析构时整体恢复，`InferenceMode` 和 `ThreadLocalStateGuard` 用的是这条路径（通过 `_force_tls_local_dispatch_key_set`）。
+守卫只改动和恢复**自己那个集合**（included 或 excluded），不碰另一个。`.cpp` 里一大段注释讨论了"整份快照 vs 只快照自己那一半"的取舍：如果守卫快照整份状态，而中间有人用非 RAII API 改了另一半，守卫析构时会把那个修改也一并抹掉。PyTorch 选择了只恢复自己的部分。`ForceDispatchKeyGuard` 是相反的选择——它快照整份 `LocalDispatchKeySet`，析构时整体恢复，`InferenceMode` 和 `ThreadLocalStateGuard` 用的是这条路径（通过 `_force_tls_local_dispatch_key_set`）。
 
 ### 5. 非 RAII API：为什么也需要
 
@@ -1338,8 +1336,6 @@ class VirtualGuardImpl final : public DeviceGuardImplInterface {
 };
 ```
 
-两层结构用 Mermaid 表示：
-
 ```mermaid
 %% 图：DeviceGuard 的两层结构：运行期确定设备类型走虚调用，编译期已知则内联去虚化
 flowchart TD
@@ -1352,7 +1348,7 @@ flowchart TD
     CGI --> CUDA["cudaSetDevice / cudaGetDevice"]
 ```
 
-一句话总结：**通用代码走虚接口跨越库边界，后端专用代码走模板把虚调用消掉**。写 CUDA kernel 的 host 代码时应该用 `c10::cuda::CUDAGuard`（或 `at::cuda::CUDAGuard`），不要用 `c10::DeviceGuard`，就是为了走快的那条路。
+**通用代码走虚接口跨越库边界，后端专用代码走模板把虚调用消掉**。写 CUDA kernel 的 host 代码时应该用 `c10::cuda::CUDAGuard`（或 `at::cuda::CUDAGuard`），不要用 `c10::DeviceGuard`，就是为了走快的那条路。
 
 ### 3. 为什么要包一层：`c10::DeviceGuard` 的样板代码
 
@@ -1460,18 +1456,19 @@ class InlineStreamGuard : private InlineDeviceGuard<T> {
 
 ### 1. 从 Python 到 TLS
 
-把前几节串起来，`with torch.no_grad():` 在 C++ 层做的事情是：
+`with torch.no_grad():` 在 C++ 层做的事情：
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 520}}}%%
 %% 图：torch.no_grad() 从 Python 到 TLS：一路调到 thread_local 的 AutogradState
 flowchart TD
     P1["Python: with torch.no_grad():"] --> P2["<b>no_grad.__enter__()</b><br/>torch/autograd/grad_mode.py"]
-    P2 --> P3["self.prev = torch.is_grad_enabled()<br/>torch.set_grad_enabled(False)"]
+    P2 --> P3["<b>__enter__ 的函数体</b><br/>• self.prev = torch.is_grad_enabled()<br/>• torch.set_grad_enabled(False)"]
     P3 --> P4["<b>set_grad_enabled.__init__ →</b><br/>torch._C._set_grad_enabled(False)"]
     P4 --> C1["<b>torch/csrc/autograd/init.cpp</b><br/>set_grad_enabled(): GradMode::set_enabled(false)"]
     C1 --> C2["<b>c10/core/GradMode.cpp</b><br/>AutogradState::get_tls_state().set_grad_mode(false)"]
-    C2 --> C3["<b>c10/core/AutogradState.cpp</b><br/>thread_local AutogradState autograd_state_tls<br/>grad_mode_ 位 = 0（仅当前线程）"]
-    C3 --> K["之后每个算子的 autograd kernel：<br/>compute_requires_grad() 首先检查 GradMode::is_enabled()<br/>为 false 则不建反向图"]
+    C2 --> C3["<b>c10/core/AutogradState.cpp</b><br/>• thread_local AutogradState autograd_state_tls<br/>• grad_mode_ 位 = 0（仅当前线程）"]
+    C3 --> K["<b>之后每个算子的 autograd kernel</b><br/>• compute_requires_grad() 首先检查 GradMode::is_enabled()<br/>• 为 false 则不建反向图"]
     P5["no_grad.__exit__()"] --> P6["torch.set_grad_enabled(self.prev)"] --> C1
 ```
 
@@ -1506,7 +1503,7 @@ inline bool compute_requires_grad(Args&&... args) {
 
 ### 2. 为什么对其他线程不生效
 
-答案现在是显然的：`autograd_state_tls` 是 `thread_local`，**每个 OS 线程有一份独立实例**。`torch._C._set_grad_enabled(False)` 修改的是调用它的那个线程（通常是 Python 主线程）的实例。另一个线程——无论是 Python 的 `threading.Thread`（CPython 线程就是 OS 线程，只是共享 GIL）、DataLoader 的 worker 线程、还是 C++ 的 `at::launch` 线程——读到的是自己那份，初始值 `grad_mode = true`。
+`autograd_state_tls` 是 `thread_local`，**每个 OS 线程有一份独立实例**。`torch._C._set_grad_enabled(False)` 修改的是调用它的那个线程（通常是 Python 主线程）的实例。另一个线程——无论是 Python 的 `threading.Thread`（CPython 线程就是 OS 线程，只是共享 GIL）、DataLoader 的 worker 线程、还是 C++ 的 `at::launch` 线程——读到的是自己那份，初始值 `grad_mode = true`。
 
 `torch/autograd/grad_mode.py` 的 docstring 明确写着 "This context manager is thread local; it will not affect computation in other threads."；`torch/csrc/api/include/torch/utils.h` 里对 `torch::NoGradGuard` 的注释说的是同一句话。`c10/core/GradMode.h` 里那个 "thread local (!)" 的感叹号，就是在提醒 C++ 用户这个容易被忽略的事实。
 
@@ -1669,7 +1666,13 @@ inline void parallel_for(
     const F& f);
 ```
 
-三个约定：闭区间起点 `begin`、开区间终点 `end`、分块粒度 `grain_size`（它实际决定的是"要不要并行"和"分几块"，见下面两节）。`f` 是模板参数 `F`，lambda 按 `const F&` 传入——[《模板与泛型编程》](/cpp-templates-and-generic-programming.html)讲过，这意味着每个调用点的 lambda 类型都不同，`parallel_for` 会为每个调用点实例化一份，lambda 体可以被完全内联进循环。
+三个约定：
+
+1. `begin` 是闭区间起点。
+2. `end` 是开区间终点。
+3. `grain_size` 是分块粒度（它实际决定的是"要不要并行"和"分几块"，见下面两节）。
+
+`f` 是模板参数 `F`，lambda 按 `const F&` 传入——[《模板与泛型编程》](/cpp-templates-and-generic-programming.html)讲过，这意味着每个调用点的 lambda 类型都不同，`parallel_for` 会为每个调用点实例化一份，lambda 体可以被完全内联进循环。
 
 那段 Warning 是第九章的续篇：`parallel_for` **不**传播 TLS，所以循环体里不能调 tensor 算子（算子会读 TLS 决定分发路径），只能操作裸指针。这是刻意的性能取舍：`parallel_for` 是最内层的热循环，每次调用都拷贝十几份 TLS 的开销不可接受；而循环体本来就应该只做算术。
 
@@ -1779,7 +1782,7 @@ inline void invoke_parallel(
 
 `#pragma omp parallel` 是 OpenMP 的编译器指令：花括号内的代码块由 OpenMP 运行时维护的线程池中的所有线程**各执行一遍**。每个线程通过 `omp_get_thread_num()` 拿到自己的编号，自己算出负责的区间 `[begin_tid, begin_tid + chunk_size)`。线程数上限是 `omp_get_num_threads()`，再被 `divup(总数, grain_size)` 截断——这就是 grain size 参与"分几块"的地方：1000 个元素、grain 300、8 个线程，只用 4 个线程各 250 个。
 
-异常处理值得注意：OpenMP 并行区域**不允许异常逃逸**（会 `terminate`），所以每个线程用 `try/catch(...)` 捕获，用 `std::atomic_flag::test_and_set()` 保证只有第一个异常被存进 `std::exception_ptr`，并行区域结束后在主线程 `rethrow_exception`。`std::atomic_flag` 是最小的原子类型，`test_and_set` 是原子的"置 1 并返回旧值"，这里用它当"只让一个线程进来"的门闩。这是本文第三章的原子操作的又一个实际用途。
+异常处理：OpenMP 并行区域**不允许异常逃逸**（会 `terminate`），所以每个线程用 `try/catch(...)` 捕获，用 `std::atomic_flag::test_and_set()` 保证只有第一个异常被存进 `std::exception_ptr`，并行区域结束后在主线程 `rethrow_exception`。`std::atomic_flag` 是最小的原子类型，`test_and_set` 是原子的"置 1 并返回旧值"，这里用它当"只让一个线程进来"的门闩。这是本文第三章的原子操作的又一个实际用途。
 
 OpenMP 是编译器扩展而不是库：`#pragma` 在预处理后由编译器生成 fork/join 代码，没开 `-fopenmp` 时 `#pragma omp` 被忽略、代码退化为单线程。
 
@@ -1892,8 +1895,6 @@ Table: 1000 个元素、grain 300、8 个线程时两个后端的分块
 
 OpenMP 后端先定块数再均分，块可以小于 `grain_size`（250 < 300）；原生后端先把块大小抬到至少 `grain_size`，余数落在最后一块（100 个）。
 
-两个后端的差别：
-
 | | OpenMP 后端 | 原生后端 |
 |---|---|---|
 | 线程来源 | OpenMP 运行时的线程组（libgomp / libomp） | ATen 自己的 `TaskThreadPool` 单例 |
@@ -1983,7 +1984,7 @@ int intraop_default_num_threads() {
 
 ### 6. `parallel_for` 与 `no_grad` 的关系
 
-回到第九章留下的问题。`parallel_for` 的工作线程（无论是 OpenMP 线程组还是原生线程池）都是长期存活的线程，它们的 TLS 保持各自的初始值：grad mode 为 true，dispatch key 集合为默认。如果在 `no_grad` 块里调一个 CPU 算子，算子内部的 `parallel_for` 循环体在工作线程上执行——**工作线程的 `GradMode::is_enabled()` 是 true**。这没有关系，因为循环体只做算术，不读 TLS；autograd 的判断在调用 `parallel_for` 之前就在主线程上做完了。但如果有人在循环体里调 `at::add`（违反了那条 Warning），行为就会和主线程不一致。第十三章的 mini-c10 会把这个现象直接演示出来。
+`parallel_for` 的工作线程（无论是 OpenMP 线程组还是原生线程池）都是长期存活的线程，它们的 TLS 保持各自的初始值：grad mode 为 true，dispatch key 集合为默认。如果在 `no_grad` 块里调一个 CPU 算子，算子内部的 `parallel_for` 循环体在工作线程上执行——**工作线程的 `GradMode::is_enabled()` 是 true**。这没有关系，因为循环体只做算术，不读 TLS；autograd 的判断在调用 `parallel_for` 之前就在主线程上做完了。但如果有人在循环体里调 `at::add`（违反了那条 Warning），行为就会和主线程不一致。第十三章的 mini-c10 会把这个现象直接演示出来。
 
 ## 十一、为什么 CUDA kernel launch 不用锁
 
@@ -2537,7 +2538,7 @@ void parallel_for(int64_t begin, int64_t end, int64_t grain_size, const F& f) {
 } // namespace minic10
 ```
 
-`use_parallel` 的四个条件照搬 `Parallel-inl.h`，分块算法照搬 `ParallelOpenMP.h`。三种实现并排看：
+`use_parallel` 的四个条件照搬 `Parallel-inl.h`，分块算法照搬 `ParallelOpenMP.h`。
 
 | | mini-c10 `parallel_for` | ATen OpenMP 后端 | ATen 原生后端 |
 |---|---|---|---|

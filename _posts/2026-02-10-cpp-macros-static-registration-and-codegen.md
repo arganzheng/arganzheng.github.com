@@ -55,16 +55,16 @@ REGISTER_EXTENSION(TORCH_EXTENSION_NAME)
 一个算子从源码里的一行注册宏，到出现在 Dispatcher 的算子表里，要依次经过预处理、编译、链接、加载四个阶段；PyTorch 自己的两千多个算子多走一步，先由 torchgen 把 yaml 生成为同样写着注册宏的 `.cpp`，之后走的是同一条路：
 
 ```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 380}}}%%
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：一个算子从注册宏到进入 Dispatcher 算子表的全过程
 flowchart TB
     YAML["<b>native_functions.yaml</b><br/>PyTorch 内置算子，每个算子一个条目"]
-    HAND["<b>手写的算子源文件</b><br/>TORCH_LIBRARY(myops, m) #123; m.def(...) #125;<br/>TORCH_LIBRARY_IMPL(myops, CPU, m) #123; m.impl(...) #125;"]
+    HAND["<b>手写的算子源文件</b><br/>• TORCH_LIBRARY(myops, m) #123; m.def(...) #125;<br/>• TORCH_LIBRARY_IMPL(myops, CPU, m) #123; m.impl(...) #125;"]
     GEN["<b>生成的 RegisterSchema.cpp、RegisterCPU.cpp</b><br/>内容同样是 TORCH_LIBRARY、TORCH_LIBRARY_IMPL 块"]
     TU["<b>翻译单元</b><br/>• 一个 static const TorchLibraryInit 对象<br/>• 一个以用户花括号为函数体的初始化函数"]
     OBJ["<b>目标文件 .o</b><br/>初始化表 .init_array 里记着这个对象的构造代码"]
     SO["<b>动态库 .so 或可执行文件</b><br/>各目标文件的初始化表合并成一张"]
-    CTOR["<b>TorchLibraryInit 的构造函数</b><br/>构造 torch::Library，调用初始化函数，执行 m.def、m.impl"]
+    CTOR["<b>TorchLibraryInit 的构造函数</b><br/>• 构造 torch::Library<br/>• 调用初始化函数<br/>• 执行 m.def、m.impl"]
     DISP["<b>Dispatcher::singleton() 的算子表</b><br/>每个算子一个 OperatorEntry：schema 加各 DispatchKey 的 kernel"]
     PY["<b>torch.ops.myops.scale_shift</b><br/>每次访问属性时按 myops::scale_shift 查表"]
     YAML -- "torchgen 在构建时生成（第十章）" --> GEN
@@ -112,8 +112,6 @@ Table: 本文的章节安排
 ### 1. 预处理发生在编译之前
 
 [《编译模型》](/cpp-compilation-model-from-cpp-to-shared-object.html)讲过 C++ 的四个阶段，预处理是第一步。它的输入是源文件，输出是翻译单元，中间只做**文本变换**，完全不理解 C++ 语法——它不知道什么是类型、什么是作用域，只认识以 `#` 开头的行和已经定义的宏名。
-
-所有预处理指令：
 
 | 指令 | 作用 |
 |---|---|
@@ -243,7 +241,7 @@ vLLM 有四个 `torch_bindings.cpp`（`csrc/`、`csrc/cpu/`、`csrc/moe/`、`csr
 
 ## 三、宏的三种用途
 
-大型 C++ 项目里宏的用法看起来五花八门，归类只有三种。分清用途，读的时候就知道该往哪个方向理解。
+大型 C++ 项目里宏的用法看起来五花八门，归类只有三种。
 
 ### 1. 用途一：条件编译
 
@@ -349,7 +347,7 @@ C++ 到 C++17 为止都没有枚举反射，X-macro 是最常见的替代。看�
 
 `C10_THROW_ERROR` 写在 `Device.cpp` 第 60 行，展开出来的 `__FILE__` 就是 `"c10/core/Device.cpp"`、`__LINE__` 就是 `60`。如果 `C10_THROW_ERROR` 是一个函数，`__FILE__` 就永远是 `Exception.h`。
 
-这条用途还有一个更细的变体：**惰性求值**。函数的实参在调用前一定会全部求值；宏的参数只是文本，放在什么位置就什么时候求值。`TORCH_CHECK(cond, "x = ", x)` 把消息参数放进 `if (!cond) { ... }` 的花括号里，`cond` 为真时那些参数一个字节都不会被计算。这是 `TORCH_CHECK` 必须是宏的第二个原因。下一节把它完整展开。
+这条用途还有一个更细的变体：**惰性求值**。函数的实参在调用前一定会全部求值；宏的参数只是文本，放在什么位置就什么时候求值。`TORCH_CHECK(cond, "x = ", x)` 把消息参数放进 `if (!cond) { ... }` 的花括号里，`cond` 为真时那些参数一个字节都不会被计算。这是 `TORCH_CHECK` 必须是宏的第二个原因。
 
 > [!NOTE] 与 Java 对照：调用点信息
 > Java 的异常在创建时由 JVM 填好栈轨迹，文件名和行号来自 `.class` 里的调试信息；日志框架要知道调用位置，则在运行期用 `StackWalker` 或 `Thread.getStackTrace()` 回溯栈帧，有成本。C++ 运行时没有这样的栈轨迹可取，位置只能在编译前由宏写成常量放进调用点，好处是不占运行时间。
@@ -377,7 +375,7 @@ PyTorch 的代码风格对宏的态度是"能不用就不用"。判断标准就�
   }
 ```
 
-三个观察：
+**说明**：
 
 1. 它展开成一个 `if` 语句，**不是表达式**，也没有用 `do { } while (0)` 包起来。所以 `TORCH_CHECK` 不能出现在需要表达式的地方，并且 `if (a) TORCH_CHECK(x); else ...` 会因为悬垂 `else` 出问题。PyTorch 代码里 `TORCH_CHECK` 总是独立成句，就是这个原因。
 2. `!(cond)` 给 `cond` 加了括号——防止 `TORCH_CHECK(a || b)` 展开成 `!a || b`。这是写函数宏的基本纪律：**每个参数出现时都加括号**。
@@ -497,6 +495,7 @@ Exception raised from scale_shift_cpu at /path/to/ext.cpp:12 (most recent call f
 把 4.1–4.4 节连起来，一次 `TORCH_CHECK(x > 0, "x = ", x)` 在运行时只有两条路径：
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：一次 TORCH_CHECK 的两条运行路径
 flowchart TB
     S["TORCH_CHECK(x &gt; 0, #quot;x = #quot;, x)"] --> Q{"C10_UNLIKELY_OR_CONST(!(x &gt; 0))"}
@@ -504,7 +503,7 @@ flowchart TB
     Q -->|"真：检查失败（冷路径）"| M["<b>TORCH_CHECK_MSG → torchCheckMsgImpl</b><br/>• 没有消息：返回默认字面量<br/>• 单个字面量：原样返回<br/>• 其他：c10::str 拼成 std::string"]
     M --> F["<b>torchCheckFail（定义在 libc10.so）</b><br/>• 收到 __func__、__FILE__、__LINE__ 和消息<br/>• 声明为 noreturn"]
     F --> T["throw c10::Error(#123;func, file, line#125;, msg)"]
-    T --> P["Python 侧的 RuntimeError：<br/>Exception raised from 函数名 at 文件:行号"]
+    T --> P["<b>Python 侧的 RuntimeError</b><br/>Exception raised from 函数名 at 文件:行号"]
 ```
 
 左边一支是每次调用都走的路，只有一次条件判断；`#cond`、`__FILE__`、`__LINE__` 在预处理阶段已经变成常量，不占这条路的时间。拼消息、构造异常、`throw` 全在右边一支，而 `C10_UNLIKELY` 让编译器把这一支排到函数的冷区。
@@ -716,7 +715,7 @@ class Registerer {
       ::c10::demangle_type<__VA_ARGS__>());
 ```
 
-一行 `C10_REGISTER_CLASS(MyRegistry, foo, FooImpl)` 展开成 `static RegistererMyRegistry g_MyRegistry42(#key, MyRegistry(), DefaultCreator<FooImpl>, "FooImpl");`——一个名字由 `C10_ANONYMOUS_VARIABLE` 保证不重复的静态对象。`Register` 方法里那段注释也值得看："since registration is carried out at static initialization time, we do not want to have an explicit dependency on glog's initialization function"——静态初始化阶段能依赖的东西很有限，这是第七章的主题。
+一行 `C10_REGISTER_CLASS(MyRegistry, foo, FooImpl)` 展开成 `static RegistererMyRegistry g_MyRegistry42(#key, MyRegistry(), DefaultCreator<FooImpl>, "FooImpl");`——一个名字由 `C10_ANONYMOUS_VARIABLE` 保证不重复的静态对象。`Register` 方法里的注释写道："since registration is carried out at static initialization time, we do not want to have an explicit dependency on glog's initialization function"——静态初始化阶段能依赖的东西很有限，这是第七章的主题。
 
 `DeviceGuardImplInterface.h` 的 `C10_REGISTER_GUARD_IMPL` 是同一模式的定制版：
 
@@ -768,7 +767,7 @@ class Registerer {
 
 ## 六、`TORCH_LIBRARY(myops, m)` 展开成什么
 
-现在可以正面回答核心问题了。`torch/library.h` 是 PyTorch 算子注册的公开 API 头文件，1100 行，三个宏在文件末尾。
+`torch/library.h` 是 PyTorch 算子注册的公开 API 头文件，1100 行，三个宏在文件末尾。
 
 ### 1. `TORCH_LIBRARY`
 
@@ -809,7 +808,7 @@ void TORCH_LIBRARY_init_myops(torch::Library& m) {
 }
 ```
 
-三句话：
+**说明**：
 
 1. **前向声明**一个 `static` 函数 `TORCH_LIBRARY_init_myops`。`static` 让它内部链接，不同扩展里同名不冲突。
 2. **定义一个 `static const` 对象** `TORCH_LIBRARY_static_init_myops`，类型是 `torch::detail::TorchLibraryInit`，构造参数里有第 1 步那个函数的地址、命名空间字符串（`#ns` 把标识符 `myops` 字符串化成 `"myops"`）、以及这一行的文件和行号。这就是 5.2 节的"注册器对象"。
@@ -993,7 +992,7 @@ Table: 三个注册宏的差别
 
 vLLM 在 `TORCH_LIBRARY` 块里紧跟着 `def` 写 `impl`，用的是第一行"函数自带的 key"这一格；torchgen 把 `def` 和 `impl` 拆到 `RegisterSchema.cpp` 与 `RegisterCPU.cpp`，用的是第一行加第三行。
 
-头文件里还有一句针对静态分析工具的注释值得注意：
+头文件里还有一句针对静态分析工具的注释：
 
 ```cpp title='头文件里关于初始化函数命名的注释：供 code analyzer 用'
 // NB: The EXACT NAMING of the initializer functions (e.g.,
@@ -1005,20 +1004,19 @@ vLLM 在 `TORCH_LIBRARY` 块里紧跟着 `def` 写 `impl`，用的是第一行"�
 
 ### 5. 回答核心问题：从 `import` 到 `torch.ops.myops.scale_shift`
 
-把整条链串起来：
-
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：从 load_library 到算子可调用：dlopen 触发静态构造，TORCH_LIBRARY 宏在构造函数里向 Dispatcher 注册
 flowchart TD
-    A["Python: torch.ops.load_library('ext.so')<br/>或 import ext（若 ext.so 是 Python 扩展）"] --> B["ctypes.CDLL / dlopen"]
-    B --> C["动态加载器 ld.so 映射 ext.so，<br/>解析依赖（libtorch_cpu.so 等）"]
+    A["<b>Python 侧加载</b><br/>• torch.ops.load_library('ext.so')<br/>• 或 import ext（若 ext.so 是 Python 扩展）"] --> B["ctypes.CDLL / dlopen"]
+    B --> C["<b>动态加载器 ld.so</b><br/>• 映射 ext.so<br/>• 解析依赖（libtorch_cpu.so 等）"]
     C --> D["<b>执行 ext.so 的 .init_array：</b><br/>每个 static 对象的构造函数"]
     D --> E["<b>TorchLibraryInit 构造函数</b><br/>→ Library 构造函数 → registerLibrary('myops')"]
-    E --> F["调用 TORCH_LIBRARY_init_myops(m)<br/>→ m.def(...) → Dispatcher::registerDef"]
-    D --> G["TorchLibraryInit（IMPL）构造函数<br/>→ TORCH_LIBRARY_IMPL_init_myops_CPU_0(m)<br/>→ m.impl(...) → Dispatcher::registerImpl"]
+    E --> F["<b>调用 TORCH_LIBRARY_init_myops(m)</b><br/>→ m.def(...) → Dispatcher::registerDef"]
+    D --> G["<b>TorchLibraryInit（IMPL）构造函数</b><br/>→ TORCH_LIBRARY_IMPL_init_myops_CPU_0(m)<br/>→ m.impl(...) → Dispatcher::registerImpl"]
     F --> H["Dispatcher 的 OperatorEntry 表里<br/>多了一行 myops::scale_shift"]
     G --> H
-    H --> I["Python: torch.ops.myops.scale_shift<br/>_OpNamespace.__getattr__<br/>→ torch._C._jit_get_operation('myops::scale_shift')<br/>→ 查 Dispatcher"]
+    H --> I["<b>Python: torch.ops.myops.scale_shift</b><br/>_OpNamespace.__getattr__<br/>→ torch._C._jit_get_operation('myops::scale_shift')<br/>→ 查 Dispatcher"]
 ```
 
 Python 侧的两端都可以在源码里找到。`torch/_ops.py` 的 `_Ops.load_library`：
@@ -1267,11 +1265,9 @@ Table: 符号可见性对 .so 内外的影响
 
 ### 3. 静态库：没被引用的目标文件会被丢掉
 
-[《编译模型》的「静态库与动态库」](/cpp-compilation-model-from-cpp-to-shared-object.html#3-静态库与动态库)一节留下的问题现在可以正面讨论了。链接器处理静态库 `.a` 的规则是：**只从归档里取出那些能解析当前未定义符号的目标文件**。一个 `.o` 如果没有任何符号被别人引用，链接器认为它没用，不会把它放进最终产物。
+[《编译模型》的「静态库与动态库」](/cpp-compilation-model-from-cpp-to-shared-object.html#3-静态库与动态库)一节讲过链接器处理静态库 `.a` 的规则：**只从归档里取出那些能解析当前未定义符号的目标文件**。一个 `.o` 如果没有任何符号被别人引用，链接器认为它没用，不会把它放进最终产物。
 
 而一个典型的算子实现文件——比如 torchgen 生成的 `RegisterCPU.cpp`，或者用户写的 `my_kernels.cpp`——的全部内容是：一堆匿名命名空间里的 kernel 函数（内部链接）、几个 `TORCH_LIBRARY_IMPL` 块（展开出来全是 `static`）。**这个文件没有任何外部链接的符号**，没有人引用它，也没法引用它。把它打进 `.a`，链接时链接器看一眼："没有人需要这个 `.o`"，丢掉。注册器对象不存在，`.init_array` 里没有它，`torch.ops.myops.xxx` 报 `AttributeError`。没有任何编译或链接错误。
-
-画出来：
 
 ```mermaid
 %% 图：链接器从静态库里只取被引用的目标文件：靠静态注册器生效的 add.o 没有被引用的符号，被整个丢掉
@@ -1586,7 +1582,7 @@ Table: 构建系统传入的配置宏
 
 ### 1. 单一事实来源：`native_functions.yaml`
 
-`aten/src/ATen/native/native_functions.yaml` 是一个 16000 多行的 YAML 文件，`grep -c "^- func:"` 得到 2666 个条目（PyTorch 2.10.0）。每个条目描述一个算子。挑一个简单的：
+`aten/src/ATen/native/native_functions.yaml` 是一个 16000 多行的 YAML 文件，`grep -c "^- func:"` 得到 2666 个条目（PyTorch 2.10.0）。每个条目描述一个算子。下面是 `bincount` 的条目：
 
 ```yaml title='native_functions.yaml 里的 bincount 条目'
 - func: bincount(Tensor self, Tensor? weights=None, SymInt minlength=0) -> Tensor
@@ -1598,8 +1594,6 @@ Table: 构建系统传入的配置宏
   tags: dynamic_output_shape
   autogen: bincount.out
 ```
-
-字段含义：
 
 | 字段 | 含义 |
 |---|---|
@@ -1727,10 +1721,10 @@ m.def("bincount(Tensor self, Tensor? weights=None, SymInt minlength=0) -> Tensor
 flowchart LR
     Y["<b>native_functions.yaml</b><br/>- func: bincount(...)<br/>dispatch: CPU: _bincount_cpu"] --> G[torchgen/gen.py]
     G --> F["<b>Functions.h / ops/bincount.h</b><br/>公开 C++ API：at::bincount(...)"]
-    G --> O["Operators.h / Operators_N.cpp<br/>at::_ops::bincount::call → Dispatcher"]
+    G --> O["<b>Operators.h / Operators_N.cpp</b><br/>at::_ops::bincount::call → Dispatcher"]
     G --> S["<b>RegisterSchema.cpp</b><br/>TORCH_LIBRARY(aten, m) { m.def(...) }"]
-    G --> R["<b>RegisterCPU.cpp</b><br/>wrapper_CPU__bincount + TORCH_LIBRARY_IMPL(aten, CPU, m)"]
-    G --> N["NativeFunctions.h / ops/bincount_native.h<br/>声明 at::native::_bincount_cpu"]
+    G --> R["<b>RegisterCPU.cpp</b><br/>• wrapper_CPU__bincount<br/>• TORCH_LIBRARY_IMPL(aten, CPU, m)"]
+    G --> N["<b>NativeFunctions.h / ops/bincount_native.h</b><br/>声明 at::native::_bincount_cpu"]
     G --> T["<b>core/TensorBody.h</b><br/>Tensor::bincount() 方法"]
     H["<b>SummaryOps.cpp（手写）</b><br/>at::native::_bincount_cpu"] -.被 R 调用.-> R
 ```
@@ -1873,7 +1867,7 @@ TORCH_FN(wrapper_CPU__bincount));
 
 它把函数指针**编码成一个类型**（函数地址作为非类型模板参数），让 `KernelFunction` 在编译期就知道要调哪个函数，可以内联——[《模板与泛型编程》](/cpp-templates-and-generic-programming.html)的非类型模板参数、[《多态与类型擦除》](/cpp-polymorphism-and-type-erasure.html)的类型擦除在这里合流。手写扩展里 `m.impl("x", &fn)` 传的是运行期函数指针，多一次间接调用；torchgen 生成的代码用 `TORCH_FN` 省掉它。
 
-模板 `RegisterDispatchKey.cpp` 的骨架和它包含的头文件（`ATen/DeviceGuard.h`、`ATen/core/op_registration/adaption.h`、`torch/library.h` 等）以及 `RegisterDispatchDefinitions.ini` 里那句注释也值得看：
+模板 `RegisterDispatchKey.cpp` 的骨架和它包含的头文件（`ATen/DeviceGuard.h`、`ATen/core/op_registration/adaption.h`、`torch/library.h` 等）以及 `RegisterDispatchDefinitions.ini` 里那句注释如下：
 
 ```cpp title='模板 RegisterDispatchKey.cpp：TORCH_LIBRARY_IMPL 放在匿名命名空间里'
 // NB: TORCH_LIBRARY_IMPL must be in an anonymous namespace to avoid
@@ -1898,16 +1892,15 @@ TORCH_API at::Tensor _bincount_cpu(const at::Tensor & self, const ::std::optiona
 
 **`core/TensorBody.h`**：`variants: method` 让它生成 `Tensor::bincount(...)` 成员函数，同样转发到 `at::_ops::bincount::call`。
 
-上面按文件逐个看了生成物；按一次调用经过它们的先后排起来是这样：
-
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 560}}}%%
 %% 图：一次 at::bincount 调用穿过的生成代码与手写代码
 flowchart TB
     U1["用户代码：at::bincount(x)"] --> FN["<b>Functions.h（生成）</b><br/>inline at::bincount：补默认参数后转调"]
     U2["用户代码：x.bincount()"] --> TBODY["<b>core/TensorBody.h（生成）</b><br/>inline Tensor::bincount：转调"]
-    FN --> OPS["<b>Operators_N.cpp（生成）</b><br/>at::_ops::bincount::call<br/>首次调用时 findSchemaOrThrow 取句柄，存进 static auto op"]
+    FN --> OPS["<b>Operators_N.cpp（生成）</b><br/>• at::_ops::bincount::call<br/>• 首次调用时 findSchemaOrThrow 取句柄，存进 static auto op"]
     TBODY --> OPS
-    OPS --> DISP["<b>c10::Dispatcher::call（手写）</b><br/>按参数的 DispatchKeySet 在 OperatorEntry 里查 kernel<br/>表项在加载时由 RegisterSchema.cpp 的 m.def 与 RegisterCPU.cpp 的 m.impl 填好"]
+    OPS --> DISP["<b>c10::Dispatcher::call（手写）</b><br/>• 按参数的 DispatchKeySet 在 OperatorEntry 里查 kernel<br/>• 表项在加载时填好<br/>• 填表的是 RegisterSchema.cpp 的 m.def 与 RegisterCPU.cpp 的 m.impl"]
     DISP --> WRAP["<b>RegisterCPU.cpp（生成）</b><br/>wrapper_CPU__bincount：把 SymInt 转成 int64_t"]
     WRAP --> KERN["<b>SummaryOps.cpp（手写）</b><br/>at::native::_bincount_cpu：真正的计算"]
     classDef gen fill:#eef4fb,stroke:#5b8fd6;
@@ -1950,9 +1943,9 @@ CMake 配置阶段先 `--dry-run` 一次拿到"会生成哪些文件"的列表�
 
 ### 6. 为什么生成而不是手写
 
-把上面的清单数一下：一个 `bincount` 条目，至少产出 `Functions.h`、`ops/bincount.h`、`Operators.h`、`Operators_N.cpp`、`ops/bincount_ops.h`、`RegisterSchema.cpp`、`RegisterCPU.cpp`、`RegisterCUDA.cpp`、`RegisterMPS.cpp`、`NativeFunctions.h`、`ops/bincount_native.h`、`TensorBody.h`、`ops/bincount_cpu_dispatch.h` 十几处代码，全部是机械的、彼此必须一致的样板。手写的问题不是工作量，是**一致性**：改一个参数的类型要同步改十几处，漏一处就是编译错误或者更糟的静默不一致。生成保证了它们来自同一个源。
+一个 `bincount` 条目，至少产出 `Functions.h`、`ops/bincount.h`、`Operators.h`、`Operators_N.cpp`、`ops/bincount_ops.h`、`RegisterSchema.cpp`、`RegisterCPU.cpp`、`RegisterCUDA.cpp`、`RegisterMPS.cpp`、`NativeFunctions.h`、`ops/bincount_native.h`、`TensorBody.h`、`ops/bincount_cpu_dispatch.h` 十几处代码，全部是机械的、彼此必须一致的样板。手写的问题不是工作量，是**一致性**：改一个参数的类型要同步改十几处，漏一处就是编译错误或者更糟的静默不一致。生成保证了它们来自同一个源。
 
-宏做不到这件事的原因也清楚了：宏不能读 yaml、不能按 `dispatch:` 字段的内容决定往哪个文件写、不能推导"`SymInt` 到 `int64_t` 需要 `guard_int`"这种类型转换规则。宏适合"同一处的重复"（X-macro），生成器适合"跨文件的重复"。
+宏做不到这件事：宏不能读 yaml、不能按 `dispatch:` 字段的内容决定往哪个文件写、不能推导"`SymInt` 到 `int64_t` 需要 `guard_int`"这种类型转换规则。宏适合"同一处的重复"（X-macro），生成器适合"跨文件的重复"。
 
 元数据放在独立的 yaml 里、而不是写成 C++ 源码里某种标注，一个原因是同一份 yaml 还要被 Python 层（`torch/_ops.py` 的类型信息、文档、Dynamo）读——它不只是 C++ 的元数据。
 
@@ -2017,7 +2010,7 @@ Library& Library::_def(c10::FunctionSchema&& schema, c10::OperatorName* out_name
 }
 ```
 
-逐段看：
+**说明**：
 
 - 三个检查全是本篇第四章的宏：`TORCH_CHECK` 检查用户能犯的错（在 `IMPL` 块里 `def`、命名空间不匹配），`TORCH_INTERNAL_ASSERT` 检查构造函数已经保证过的不变量。每条消息末尾的 `ERROR_CONTEXT` 展开成 `"(Error occurred while processing ", toString(kind_), " block at ", file_, ":", line_, ")"`——用户看到的报错会精确指向哪个 `TORCH_LIBRARY` 块的哪一行。
 - `schema.setNamespaceIfNotSet(ns_->c_str())`：用户写 `ops.def("silu_and_mul(...)")` 不带命名空间，这里补上 `_C::`。
@@ -2033,7 +2026,7 @@ Library& Library::_def(c10::FunctionSchema&& schema, c10::OperatorName* out_name
 
 ### 2. vLLM 的两个绑定文件
 
-开头那段 `csrc/cpu/torch_bindings.cpp` 现在可以完整读懂了：
+回到开头那段 `csrc/cpu/torch_bindings.cpp`：
 
 ```cpp title='vLLM torch_bindings.cpp 开头：TORCH_LIBRARY_EXPAND(TORCH_EXTENSION_NAME, ops)'
 TORCH_LIBRARY_EXPAND(TORCH_EXTENSION_NAME, ops) {
@@ -2058,7 +2051,7 @@ CUDA 后端的 `csrc/torch_bindings.cpp`（8.4 节看过）是同一个骨架的
 
 ### 3. `torch/headeronly/macros/Macros.h` 的整体结构
 
-这个 694 行的头文件是 c10 所有基础宏的集散地，按本篇的三种用途归一下类，读的时候就有地图了：
+这个 694 行的头文件是 c10 所有基础宏的集散地，按本篇的三种用途归类：
 
 | 行号范围（约） | 内容 | 用途 |
 |---|---|---|
@@ -2075,7 +2068,7 @@ CUDA 后端的 `csrc/torch_bindings.cpp`（8.4 节看过）是同一个骨架的
 
 Table: Macros.h 的整体结构
 
-`C10_ERASE`（`C10_ALWAYS_INLINE C10_ATTR_VISIBILITY_HIDDEN`）是个有意思的组合：标在一个函数上表示"总是内联，且不导出"——保证它不会作为独立符号出现在 `.so` 里，[《编译模型》](/cpp-compilation-model-from-cpp-to-shared-object.html)的 ODR 一章讲的"多份 inline 定义不一致时链接器任选一份"的问题，就不会跨 `.so` 发生在它身上。
+`C10_ERASE`（`C10_ALWAYS_INLINE C10_ATTR_VISIBILITY_HIDDEN`）标在一个函数上表示"总是内联，且不导出"——保证它不会作为独立符号出现在 `.so` 里，[《编译模型》](/cpp-compilation-model-from-cpp-to-shared-object.html)的 ODR 一章讲的"多份 inline 定义不一致时链接器任选一份"的问题，就不会跨 `.so` 发生在它身上。
 
 `HIDDEN_NAMESPACE_BEGIN(torch, stable, detail)` 是 8.4 节看到 `torch/csrc/stable/library.h` 用的：把整个命名空间声明为 hidden 可见性（`namespace torch __attribute__((visibility("hidden"))) { ... }`），让稳定 ABI 层的实现细节不会从任何 `.so` 泄漏出去。
 
@@ -2392,7 +2385,7 @@ OperatorHandle Dispatcher::findOpOrThrow(const std::string& qualname) const {
 
 三处对应第七章的三条规避：`realSingleton()` 是函数内静态；`registerImpl` 用 `findOrRegisterName_` 容忍 impl 先于 def；`OperatorEntry` 有 `has_schema` 标志而不是假定 schema 一定在。
 
-`registerLibrary` 里有一个值得注意的细节：`MINI_CHECK` 的消息参数里引用了 `found->second`，而 `found` 在检查通过时等于 `end()`——解引用它是未定义行为。这段代码之所以正确，恰恰是因为消息参数惰性求值：只有 `found != end()` 时才会走到消息拼接。这是 4.3 节那条性质的一个实际依赖，如果 `MINI_CHECK` 是函数，这里就是 bug。
+`registerLibrary` 里 `MINI_CHECK` 的消息参数引用了 `found->second`，而 `found` 在检查通过时等于 `end()`——解引用它是未定义行为。这段代码之所以正确，恰恰是因为消息参数惰性求值：只有 `found != end()` 时才会走到消息拼接。这是 4.3 节那条性质的一个实际依赖，如果 `MINI_CHECK` 是函数，这里就是 bug。
 
 《多态与类型擦除》的 `OperatorEntry` 在本篇加了两个调试字段：
 
@@ -2757,7 +2750,7 @@ clang++ -std=c++17 main.o -L. -lminic10 -o demo_shared
 DYLD_LIBRARY_PATH=. ./demo_shared    # Linux: LD_LIBRARY_PATH=. 或加 -Wl,-rpath,'$ORIGIN'
 ```
 
-输出与 A 相同。动态库是一个整体，加载时四个翻译单元的 `.init_array`（Mach-O 里叫 `__mod_init_func`）条目全部执行。看看这个库导出了什么：
+输出与 A 相同。动态库是一个整体，加载时四个翻译单元的 `.init_array`（Mach-O 里叫 `__mod_init_func`）条目全部执行。这个库导出的符号：
 
 ```text title='libminic10.dylib 导出的符号：只有 Dispatcher 的成员'
 $ nm -gC libminic10.dylib | grep -v " U "
@@ -2786,8 +2779,6 @@ $ nm -C libminic10.dylib | grep -E "add_cpu|MINI_LIBRARY"
 ```
 
 小写 `t`/`b`：在库里，但不导出。它们不需要被任何人找到，加载器会执行它们。
-
-四种链接方式并排：
 
 | 链接方式 | 进入最终产物的目标文件 | 注册器是否运行 | `registered ops` | 结果 |
 |---|---|---|---|---|
@@ -2936,13 +2927,9 @@ Table: 静态注册常见错误速查
 
 ## 十四、本文小结
 
-回到开头的问题。
-
 **一个 `.so` 被 `import` 后，里面的算子怎么就出现在 `torch.ops.myops` 下了？**
 
 `import` 是 `dlopen`。`dlopen` 在返回之前执行这个 `.so` 的 `.init_array`，也就是它所有静态存储期对象的构造函数。`TORCH_LIBRARY(myops, m) { ... }` 被预处理器展开成一个 `static const torch::detail::TorchLibraryInit` 对象加一个函数定义；这个对象的构造函数构造一个 `torch::Library`（向 `Dispatcher::singleton()` 登记命名空间 `myops`），再调用用户写的那个函数体，函数体里的 `m.def(...)`/`m.impl(...)` 最终落到 `Dispatcher::registerDef`/`registerImpl`，往算子表里写一行。之后 Python 访问 `torch.ops.myops.foo`，`_OpNamespace.__getattr__` 用字符串 `"myops::foo"` 查这张表。"没有任何函数被显式调用"是对的——调用者是动态加载器，不是用户代码。
-
-支撑这个答案的机制：
 
 | 机制 | 一句话 | 在 PyTorch 里的体现 |
 |---|---|---|
