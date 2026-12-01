@@ -22,12 +22,13 @@ updated: 2026-11-14
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
-%% 图：跨步缓存的一个决策、一份缓存：算一个便宜的信号并累积，达到阈值或首末步全算并更新残差，否则复用缓存残差
+%% 图：跨步缓存的一个决策、一份缓存：算一个便宜的信号，过阈值或强制全算的步全算并更新残差，否则复用缓存残差
 flowchart TB
     IN["第 t 步输入 $$x_t, t, c$$"] --> SIG["<b>信号：算一个便宜的量</b><br/>• TeaCache：调制后输入的相对 L1 差<br/>• FBCache：第 1 个 block 的残差相对差<br/>• MagCache：残差幅度比（离线校准）"]
-    SIG --> ACC["<b>累积（跨多个跳过的步）</b><br/>并按多项式重标"]
-    ACC --> DEC{"累积差 ≥ 阈值？
-或首末步？"}
+    SIG --> ACC["<b>累积（FBCache 不累积）</b><br/>TeaCache 另按多项式重标"]
+    ACC --> DEC{"TeaCache：累积差 ≥ 阈值
+FBCache / MagCache：> 阈值
+或强制全算的步？"}
     DEC -- "是：全算" --> FULL["<b>全算</b><br/>• 跑完 57 个 block<br/>• 输出 = 输入 + 残差<br/>• <b>更新缓存：残差</b>"]
     DEC -- "否：复用" --> HIT["<b>复用</b><br/>• 输出 = 输入 + <b>缓存的残差</b>（TaylorSeer：+ 一阶外推）<br/>• 成本 ≈ 0（FBCache：1 个 block）"]
     FULL --> OUT["$$\epsilon$$ / v 预测 → 采样器 → $$x_{t-1}$$"]
