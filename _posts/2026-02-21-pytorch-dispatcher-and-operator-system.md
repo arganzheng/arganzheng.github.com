@@ -714,12 +714,12 @@ Table: no_grad 与 inference_mode 关掉求导的不同做法
 |---|---|---|
 | 输入 | `x`：CUDA Tensor，`requires_grad=True` | `{AutogradCUDA, ADInplaceOrView, CUDA}` |
 | ^^ | `y`：CUDA Tensor，`requires_grad=False` | `{AutogradCUDA, ADInplaceOrView, CUDA}`，和 `x` 一样 |
-| TLS | 普通状态 / `no_grad` | included 含 ADInplaceOrView；excluded 里没有 Autograd（`no_grad` 只改 GradMode 标志） |
+| TLS | 普通状态 / `no_grad` | included 含 ADInplaceOrView 和 BackendSelect；excluded 里没有 Autograd（`no_grad` 只改 GradMode 标志） |
 | ^^ | `inference_mode` | excluded 加入 Autograd 一族；ADInplaceOrView 不进 excluded，只从 included 里拿掉 |
-| 合并结果 | 普通 / `no_grad` | `{AutogradCUDA, ADInplaceOrView, CUDA}` |
-| ^^ | `inference_mode` | `{ADInplaceOrView, CUDA}`（ADInplaceOrView 是输入 Tensor 自带的） |
-| 掩掉 fallthrough | 普通 / `no_grad` | ADInplaceOrView 在 `add` 上是 fallthrough，去掉后 `{AutogradCUDA, CUDA}` → 最高优先级 AutogradCUDA |
-| ^^ | `inference_mode` | 去掉 ADInplaceOrView 后 `{CUDA}` → 直接 CUDA |
+| 合并结果 | 普通 / `no_grad` | `{AutogradCUDA, ADInplaceOrView, BackendSelect, CUDA}` |
+| ^^ | `inference_mode` | `{ADInplaceOrView, BackendSelect, CUDA}`（ADInplaceOrView 是输入 Tensor 自带的，BackendSelect 来自 TLS included） |
+| 掩掉 fallthrough | 普通 / `no_grad` | ADInplaceOrView 和 BackendSelect 在 `add` 上是 fallthrough，去掉后 `{AutogradCUDA, CUDA}` → 最高优先级 AutogradCUDA |
+| ^^ | `inference_mode` | 去掉 ADInplaceOrView 和 BackendSelect 后 `{CUDA}` → 直接 CUDA |
 
 Table: no_grad 与 inference_mode 下 DispatchKeySet 的合并结果
 
@@ -729,10 +729,10 @@ Table: no_grad 与 inference_mode 下 DispatchKeySet 的合并结果
 flowchart TB
     TX["<b>输入 x</b><br/>• CUDA Tensor，requires_grad=True<br/>• KeySet = #123;AutogradCUDA, ADInplaceOrView, CUDA#125;"]
     TY["<b>输入 y</b><br/>• CUDA Tensor，requires_grad=False<br/>• KeySet 与 x 相同"]
-    TLS["<b>线程局部状态 TLS</b><br/>• 普通状态：included 含 ADInplaceOrView<br/>• inference_mode：excluded 加入 Autograd 一族，included 去掉 ADInplaceOrView<br/>• torch.func / tracing：included 加入相应 Key<br/>• no_grad 不改这里，它只改 GradMode 标志"]
+    TLS["<b>线程局部状态 TLS</b><br/>• 普通状态：included 含 ADInplaceOrView 和 BackendSelect<br/>• inference_mode：excluded 加入 Autograd 一族，included 去掉 ADInplaceOrView<br/>• torch.func / tracing：included 加入相应 Key<br/>• no_grad 不改这里，它只改 GradMode 标志"]
     OR["<b>① OR 合并所有输入的 KeySet</b><br/>#123;AutogradCUDA, ADInplaceOrView, CUDA#125;"]
-    MERGE["<b>② 加上 TLS included，减去 TLS excluded</b><br/>• 普通 / no_grad：#123;AutogradCUDA, ADInplaceOrView, CUDA#125;<br/>• inference_mode：#123;ADInplaceOrView, CUDA#125;"]
-    MASK["<b>③ 掩掉 add 上的 fallthrough Key</b><br/>ADInplaceOrView"]
+    MERGE["<b>② 加上 TLS included，减去 TLS excluded</b><br/>• 普通 / no_grad：#123;AutogradCUDA, ADInplaceOrView, BackendSelect, CUDA#125;<br/>• inference_mode：#123;ADInplaceOrView, BackendSelect, CUDA#125;"]
+    MASK["<b>③ 掩掉 add 上的 fallthrough Key</b><br/>• ADInplaceOrView<br/>• BackendSelect"]
     KS["<b>本次调用的 DispatchKeySet</b><br/>• 普通 / no_grad：#123;AutogradCUDA, CUDA#125;<br/>• inference_mode：#123;CUDA#125;"]
     TOP["<b>取最高优先级 Key</b><br/>• 普通 / no_grad：AutogradCUDA<br/>• inference_mode：CUDA"]
     TX --> OR
@@ -772,7 +772,7 @@ flowchart TB
 
 功能 Key 的优先级高于后端 Key。仍用上一节的调用 `z = x + y`（两个 CUDA Tensor，`x` 需要梯度），它命中的功能 Key 是 AutogradCUDA：
 
-1. 合并得 {AutogradCUDA, ADInplaceOrView, CUDA}；ADInplaceOrView 在 `add` 上登记的是 fallthrough（没有事要做，原因见[上一节第 4 点](#2-合并-dispatchkeyset)），被掩掉，DispatchKeySet = {AutogradCUDA, CUDA}，取 AutogradCUDA；
+1. 合并得 {AutogradCUDA, ADInplaceOrView, BackendSelect, CUDA}；ADInplaceOrView 和 BackendSelect 在 `add` 上登记的是 fallthrough（没有事要做，原因见[上一节第 4 点](#2-合并-dispatchkeyset)），被掩掉，DispatchKeySet = {AutogradCUDA, CUDA}，取 AutogradCUDA；
 2. Autograd 包装实现（Codegen 生成）：
    - 检查 requires_grad，记录 AddBackward0，保存反向所需的值；
    - 用 `ks & after_autograd_keyset` 从 KeySet 中去掉 Autograd，剩 {CUDA}，再次调用 Dispatcher；
@@ -782,7 +782,7 @@ flowchart TB
 
 ![一次 add 调用两次经过 Dispatcher：先命中 AutogradCUDA 包装，去掉 Autograd 后再分发到 CUDA kernel](/img/in-post/pytorch-dispatcher-add-two-dispatches.svg)
 
-1. Dispatcher：KeySet = {AutogradCUDA, CUDA}（ADInplaceOrView 已作为 fallthrough 掩掉），取最高优先级 AutogradCUDA，第一次分发到 Autograd 包装。
+1. Dispatcher：KeySet = {AutogradCUDA, CUDA}（ADInplaceOrView 和 BackendSelect 已作为 fallthrough 掩掉），取最高优先级 AutogradCUDA，第一次分发到 Autograd 包装。
 2. AutogradCUDA 包装：检查 requires_grad，创建 AddBackward0，保存反向所需的值；用 `ks & after_autograd_keyset` 再次调用 `add.Tensor(x, y)`；同时 `AutoDispatchBelowADInplaceOrView` 把 Autograd 和 ADInplaceOrView 加入 TLS excluded，管的是 kernel 里再嵌套调用的算子。
 3. Dispatcher：KeySet 去掉 Autograd 后只剩 {CUDA}，第二次分发到 CUDA kernel。
 4. CUDA kernel：`at::native::add` → TensorIterator → launch CUDA Kernel，返回结果 Tensor。
@@ -826,7 +826,7 @@ at::Tensor add_Tensor(c10::DispatchKeySet ks, const at::Tensor& self,
 
 这就是“Autograd Kernel 与设备 Kernel 是什么关系”的答案：Autograd 是注册在功能 Key 上的一层实现，通过**再次分发**串联到后端实现。Functionalize、Python Dispatch、Vmap 都是同样的机制。
 
-在 `torch.no_grad()` 中，Autograd 包装层**仍然被命中**——它读到 GradMode 关闭，跳过记录 `grad_fn` 那一步，直接再分发到 CUDA；省的是建图的工作，不是分发的那一跳。要连这一跳也省掉，用 `torch.inference_mode()`：它把 Autograd Key 加入 TLS 的 excluded 集合，剩下的 ADInplaceOrView 在 `add` 上是 fallthrough，DispatchKeySet 直接是 `{CUDA}`。
+在 `torch.no_grad()` 中，Autograd 包装层**仍然被命中**——它读到 GradMode 关闭，跳过记录 `grad_fn` 那一步，直接再分发到 CUDA；省的是建图的工作，不是分发的那一跳。要连这一跳也省掉，用 `torch.inference_mode()`：它把 Autograd Key 加入 TLS 的 excluded 集合，剩下的 ADInplaceOrView 和 BackendSelect 在 `add` 上都是 fallthrough，DispatchKeySet 直接是 `{CUDA}`。
 
 ### 5. Dispatcher 不是简单的 if/else
 
@@ -937,7 +937,7 @@ z = torch.add(x, y)
 
 1. **入口**：`torch.add` → Python Binding 解析参数 → `at::add(x, y)`
 2. **分发**：查 Operator Table 取 Schema，校验参数
-   - DispatchKeySet = {AutogradCUDA, CUDA}（ADInplaceOrView 是 fallthrough，已掩掉）
+   - DispatchKeySet = {AutogradCUDA, CUDA}（ADInplaceOrView 和 BackendSelect 是 fallthrough，已掩掉）
    - 取 AutogradCUDA → Autograd 包装：记录 AddBackward0，去掉 Autograd Key，再次分发
    - 取 CUDA → `at::native::add`
 3. **执行**：TensorIterator 对齐 shape / dtype / stride，划分迭代空间
@@ -970,7 +970,7 @@ flowchart TB
 
 Table: 不同上下文下的 DispatchKeySet 与路径
 
-表里写的是掩掉 fallthrough 之后真正用来查表的集合：每个普通 Tensor 自带的 ADInplaceOrView 对 `add` 都是 fallthrough，所以都不出现。
+表里写的是掩掉 fallthrough 之后真正用来查表的集合：每个普通 Tensor 自带的 ADInplaceOrView 和 TLS 加进来的 BackendSelect 对 `add` 都是 fallthrough，所以都不出现。
 
 开发态填好的表不变，变化的只是运行态查到的槽位。
 
