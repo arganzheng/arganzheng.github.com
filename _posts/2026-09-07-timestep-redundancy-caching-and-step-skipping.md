@@ -22,11 +22,11 @@ updated: 2026-11-14
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
-%% 图：跨步缓存的一个决策、一份缓存：算一个便宜的信号并累积，超过阈值或首末步全算并更新残差，否则复用缓存残差
+%% 图：跨步缓存的一个决策、一份缓存：算一个便宜的信号并累积，达到阈值或首末步全算并更新残差，否则复用缓存残差
 flowchart TB
     IN["第 t 步输入 $$x_t, t, c$$"] --> SIG["<b>信号：算一个便宜的量</b><br/>• TeaCache：调制后输入的相对 L1 差<br/>• FBCache：第 1 个 block 的残差相对差<br/>• MagCache：残差幅度比（离线校准）"]
     SIG --> ACC["<b>累积（跨多个跳过的步）</b><br/>并按多项式重标"]
-    ACC --> DEC{"累积差 > 阈值？
+    ACC --> DEC{"累积差 ≥ 阈值？
 或首末步？"}
     DEC -- "是：全算" --> FULL["<b>全算</b><br/>• 跑完 57 个 block<br/>• 输出 = 输入 + 残差<br/>• <b>更新缓存：残差</b>"]
     DEC -- "否：复用" --> HIT["<b>复用</b><br/>• 输出 = 输入 + <b>缓存的残差</b>（TaylorSeer：+ 一阶外推）<br/>• 成本 ≈ 0（FBCache：1 个 block）"]
@@ -154,12 +154,12 @@ Table: 跨步缓存方法的谱系
 
 ### 1. TeaCache：调制后的输入
 
-TeaCache（Liu 等 2024，"Timestep Embedding Tells"）的观察：网络**输出**的跨步差不能事先知道，但网络**输入**的跨步差可以——而两者强相关。直接用 $$x_t$$ 的差不够准（$$x_t$$ 的变化在高噪声与低噪声区含义不同），TeaCache 用**经时间步 embedding 调制后的输入**：第一个 block 的 adaLN 把 $$x_t$$ 归一化后乘上从 $$t$$ 算出的 scale、加 shift——这一步把"这一时刻网络实际看到的东西"算出来了，它的跨步相对 L1 差与输出的差几乎线性相关。再用一个**四次多项式**把输入差映射到估计的输出差（系数按模型离线拟合，FLUX 的一组是 $$[498.7, -283.8, 55.9, -3.82, 0.264]$$，vLLM-Omni 与 xDiT 都内置了这一组；diffusers v0.40 没有 TeaCache 实现），跨跳过的步**累积**，累积值超过阈值才全算并清零。
+TeaCache（Liu 等 2024，"Timestep Embedding Tells"）的观察：网络**输出**的跨步差不能事先知道，但网络**输入**的跨步差可以——而两者强相关。直接用 $$x_t$$ 的差不够准（$$x_t$$ 的变化在高噪声与低噪声区含义不同），TeaCache 用**经时间步 embedding 调制后的输入**：第一个 block 的 adaLN 把 $$x_t$$ 归一化后乘上从 $$t$$ 算出的 scale、加 shift——这一步把"这一时刻网络实际看到的东西"算出来了，它的跨步相对 L1 差与输出的差几乎线性相关。再用一个**四次多项式**把输入差映射到估计的输出差（系数按模型离线拟合，FLUX 的一组是 $$[498.7, -283.8, 55.9, -3.82, 0.264]$$，vLLM-Omni 与 xDiT 都内置了这一组；diffusers v0.40 没有 TeaCache 实现），跨跳过的步**累积**，累积值达到阈值才全算并清零。
 
 $$
 \delta_t = \frac{\lVert \text{mod}(x_t, t) - \text{mod}(x_{t+1}, t+1) \rVert_1}{\lVert \text{mod}(x_{t+1}, t+1) \rVert_1}, \qquad
 \text{acc} \mathrel{+}= \text{poly}(\delta_t), \qquad
-\text{全算} \iff \text{acc} > \tau \ \text{或首末步}
+\text{全算} \iff \text{acc} \ge \tau \ \text{或首末步}
 $$
 
 阈值 $$\tau$$ 是用户唯一要调的量：FLUX 推荐 0.25 / 0.4 / 0.6 对应约 1.5 / 1.8 / 2.0×，HunyuanVideo 0.1 / 0.15 对应 1.6 / 2.1×——不同模型的尺度不同，因为多项式是按模型拟合的。
