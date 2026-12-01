@@ -163,7 +163,7 @@ flowchart TB
     iter -- "否" --> done
 ```
 
-要点：
+**说明**：
 
 - **不动点**：一条 pattern 的输出可能是另一条的输入（`mul → shl` 之后，`shl` 又可能与相邻的 `shl` 合并），driver 反复扫直到没有变化。`max-iterations=10` 是保险——两条互相抵消的 pattern（A 把 x 变成 y，B 把 y 变成 x）会无限循环，达到上限时报 `pattern rewrite did not converge`。
 - **fold 优先**：每个 op 的 `fold()` 方法（ODS `hasFolder`）在 pattern 之前试。`fold` 与 pattern 的区别：`fold` **不能创建新 op**，只能返回一个已有的 `Value` 或一个 `Attribute`（常量），所以它可以在任何地方安全调用（builder 在创建 op 时也会先试 fold）；pattern 可以做任何改写。`addptr %p, 0 → %p` 是 fold，`addptr(addptr(p, a), b) → addptr(p, a + b)` 要新建一个 `addi`，是 pattern。
@@ -282,18 +282,17 @@ Greedy rewrite 有一个隐含前提：**改写前后，被替换的值类型相
 ### 2. 四个组件
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 260}}}%%
 %% 图：Dialect Conversion 的四个组件：ConversionTarget 定合法性，TypeConverter 定类型怎么变，ConversionPattern 定 op 怎么变，driver 全部成功才提交
 flowchart TB
-    target["<b>ConversionTarget：合法性</b><br/>Legal：这些 op / 方言不用动<br/>Illegal：这些必须消失<br/>Dynamic：由谓词判断（如「所有 tensor 操作数都带 layout」）"]
-    tc["<b>TypeConverter：类型怎么变</b><br/>addConversion：tensor&lt;…&gt; → tensor&lt;…, #blocked&gt;<br/>materialization：两个类型之间需要桥接时插什么 op"]
-    pats["ConversionPattern 集合：每种 op 怎么变<br/>matchAndRewrite(op, adaptor, rewriter)<br/>adaptor 里是「已经转换过的」操作数"]
-    driver["applyPartialConversion / applyFullConversion<br/>按合法性挑出要转的 op，逐个应用 pattern<br/>记录所有改动，中间允许类型不一致<br/>全部成功才提交，任何一步失败则整体回滚"]
+    target["<b>ConversionTarget：合法性</b><br/>• Legal：这些 op / 方言不用动<br/>• Illegal：这些必须消失<br/>• Dynamic：由谓词判断（如「所有 tensor 操作数都带 layout」）"]
+    tc["<b>TypeConverter：类型怎么变</b><br/>• addConversion：tensor&lt;…&gt; → tensor&lt;…, #blocked&gt;<br/>• materialization：两个类型之间需要桥接时插什么 op"]
+    pats["<b>ConversionPattern 集合：每种 op 怎么变</b><br/>• matchAndRewrite(op, adaptor, rewriter)<br/>• adaptor 里是「已经转换过的」操作数"]
+    driver["<b>applyPartialConversion / applyFullConversion</b><br/>• 按合法性挑出要转的 op，逐个应用 pattern<br/>• 记录所有改动，中间允许类型不一致<br/>• 全部成功才提交，任何一步失败则整体回滚"]
     target --> driver
     tc --> driver
     pats --> driver
 ```
-
-逐个看：
 
 **ConversionTarget**：声明哪些 op 是"合法"（转换结束时允许存在）。`addLegalDialect<TritonGPUDialect>()`、`addIllegalOp<scf::ParallelOp>()`、`addDynamicallyLegalDialect<ArithDialect, …>(pred)`——动态合法性用一个谓词判断，Triton 的谓词是"这个 op 的所有 tensor 类型操作数和结果都已经有 encoding"。driver 只对**不合法**的 op 应用 pattern，合法的跳过；结束时若还有不合法的 op，`applyFullConversion` 报错，`applyPartialConversion` 允许（用于分多步转换）。
 
@@ -547,11 +546,11 @@ func.func @g(%arg0: i1) -> i32 {
 ```mermaid
 %% 图：一个 Triton pass 从哪里来：Passes.td 用 TableGen 声明 → mlir-tblgen 生成 CRTP 基类与 create / register 函数 → .cpp 实现 runOnOperation
 flowchart TB
-    td["include/triton/Dialect/TritonGPU/Transforms/Passes.td<br/>def TritonGPUCoalesce : Pass&lt;&quot;tritongpu-coalesce&quot;, &quot;mlir::ModuleOp&quot;&gt; { dependentDialects = [ttg] }"]
-    gen["<b>mlir-tblgen -gen-pass-decls</b><br/>→ impl::TritonGPUCoalesceBase&lt;Derived&gt;（CRTP 基类：名字、选项、依赖方言）<br/>→ createTritonGPUCoalesce()<br/>→ registerTritonGPUCoalesce()"]
-    cpp["lib/Dialect/TritonGPU/Transforms/Coalesce.cpp<br/>struct CoalescePass : impl::TritonGPUCoalesceBase&lt;CoalescePass&gt; { void runOnOperation() override {…} }"]
+    td["<b>include/triton/Dialect/TritonGPU/Transforms/Passes.td</b><br/>def TritonGPUCoalesce : Pass&lt;&quot;tritongpu-coalesce&quot;, &quot;mlir::ModuleOp&quot;&gt; { dependentDialects = [ttg] }"]
+    gen["<b>mlir-tblgen -gen-pass-decls →</b><br/>• impl::TritonGPUCoalesceBase&lt;Derived&gt;（CRTP 基类：名字、选项、依赖方言）<br/>• createTritonGPUCoalesce()<br/>• registerTritonGPUCoalesce()"]
+    cpp["<b>lib/Dialect/TritonGPU/Transforms/Coalesce.cpp</b><br/>struct CoalescePass : impl::TritonGPUCoalesceBase&lt;CoalescePass&gt; { void runOnOperation() override {…} }"]
     py["<b>python/src/passes.cc</b><br/>ADD_PASS_WRAPPER_0(&quot;add_coalesce&quot;, createTritonGPUCoalesce)<br/>= m.def(&quot;add_coalesce&quot;, [](PassManager &amp;pm){ pm.addPass(createTritonGPUCoalesce()); })"]
-    compiler["third_party/nvidia/backend/compiler.py<br/>passes.ttgpuir.add_coalesce(pm)"]
+    compiler["<b>third_party/nvidia/backend/compiler.py</b><br/>passes.ttgpuir.add_coalesce(pm)"]
     opt["<b>bin/RegisterTritonDialects.h</b><br/>registerTritonGPUPasses() → triton-opt --tritongpu-coalesce"]
     td --> gen --> cpp
     gen --> py --> compiler
