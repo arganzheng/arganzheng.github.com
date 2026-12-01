@@ -205,6 +205,14 @@ static class UnionFind {
 ```
 </div>
 
+![并查集的 parent、size 数组与对应的森林：union(0, 4) 与 find(7) 前后](/img/in-post/coding-interview-graph-union-find-arrays.svg)
+
+**说明**：
+
+- 右边的森林就是 `parent` 数组：箭头 `x → parent[x]`，蓝色是根（`parent[x] == x`）。
+- `union(0, 4)` 只写 `parent[4]`、`size[0]` 和 `count`；两棵树同大，不交换，4 挂到 0 下。`size[4]` 仍是 4，`size` 只在根上有意义。
+- `find(7)` 把 `parent[7]` 改成祖父 4，然后 `x` 直接跳到 4；4 的父节点已经是根，写回的值不变。7 到根从 3 条边变成 2 条。
+
 ### 5. Dijkstra（堆 + 懒删除）
 
 <div class="code-tabs" markdown="1">
