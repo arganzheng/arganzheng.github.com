@@ -254,6 +254,15 @@ flowchart TB
 - **模型对象**：`model.parameters()` 的每个张量的 `data_ptr()` 不变，`load_weights` 直接往里写。
 - **KV 块表**：块的地址不变，调度器不用重建元数据；但**块里的内容已经不是原来的**——所以要 `reset_prefix_cache()`。
 
+![CuMemAllocator 的记录、虚拟地址区间与物理页：睡眠前后](/img/in-post/colocated-trainer-rollout-cumem-mapping.svg)
+
+**说明**：
+
+- 图里每个标签只画一条记录；实际上一次底层分配一条，键就是 `cuMemAddressReserve` 返回的虚拟地址，`sleep()` / `wake_up()` 遍历全部记录。
+- ② 与 ③：两个标签都被摘掉物理页，差别只在 CPU 内存里留下什么——level 1 是整块权重的 `cpu_backup_tensor`，level 2 是 `Worker` 的 `_sleep_saved_buffers`（只有 `named_buffers()`）。
+- ④：`create_and_map` 用原来的 `handle` 把新物理页映射回 `0xA…`；没有 `cpu_backup_tensor`，所以内容未定，等权重同步写入。`0xB…` 仍然没有物理页。
+- `handle` 里的 `p_memHandle` 指向一个 `CUmemGenericAllocationHandle`：物理页每次新建，它的内容跟着更新，指针本身不变。
+
 ### 3. 唤醒后要补的两件事
 
 `Worker.wake_up` 在 `allocator.wake_up` 之后做两件事：
