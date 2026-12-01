@@ -63,7 +63,7 @@ Table: 本文比较的五个 tokenizer
 
 Llama 3 自己的 tokenizer 需要授权下载，本文用 cl100k_base 近似它的英文行为；两者在英文上的切分几乎相同，中文上 Llama 3 多出的 28K token 会比 cl100k 好一些，但仍远不及双语料训练的 Qwen 与 DeepSeek。
 
-一个提醒：表里"词表"一列是 tokenizer 实际拥有的 token 数，模型 `config.json` 里的 `vocab_size` 往往比它大——Qwen2.5-7B 是 152 064 对 151 665，DeepSeek-V3 是 129 280 对 128 815。多出来的几百个是**填充位**，第四章会解释它为什么存在、为什么恰好都是 128 的倍数。
+表里"词表"一列是 tokenizer 实际拥有的 token 数，模型 `config.json` 里的 `vocab_size` 往往比它大——Qwen2.5-7B 是 152 064 对 151 665，DeepSeek-V3 是 129 280 对 128 815。多出来的几百个是**填充位**，第四章会解释它为什么存在、为什么恰好都是 128 的倍数。
 
 ### 3. 本文的章节安排
 
@@ -160,13 +160,13 @@ def merge_pair(word, a, b):
 
 ![英文四家 9–10 个 token；中文 GPT-2 47 个（几乎全是字节碎片）、cl100k 30 个、Qwen 15 个、DeepSeek 13 个；Python 那行 GPT-2 29 个（每个空格一格）、其他 17–18 个](/img/in-post/pretrain-02-tokenizers-side-by-side.svg)
 
-三个观察：
+**说明**：
 
 1. **英文四家几乎一样**（9 或 10 个）。词表到 50K 时英文常用词就已经各是一格了，再扩大词表加进来的是罕见词和其他语言。
 2. **中文差 3.6 倍**（47 对 13）。GPT-2 的训练语料几乎没有中文，一个汉字是 3 个字节，它只能切成 3 个字节碎片（图里的 �）；cl100k 好一些，但"词""决""价"这些常用字仍是碎片；Qwen 和 DeepSeek 的语料里中文多，"一句话""决定了""价钱"这样的词组都成了一格。**同一句中文，用 GPT-2 系的模型处理要付 3.6 倍的 token**——prefill、decode 步数、KV cache、API 计费全部按这个比例。
 3. **代码里的空格**。GPT-2 把 8 个缩进空格切成 8 个 token，后来的 tokenizer 把连续空格合成一格（`␣␣␣␣␣␣␣␣`）。这一项改进让代码的 token 数几乎减半。
 
-这三个观察合起来是一句话：**词表是训练语料的化石**。哪种语言、哪种文本在训 tokenizer 的语料里多，它在这个词表下就便宜。第五章第 5 节讲中文 / 代码 / 数字三个特例，第六章第 1 节用它解释"欠训练 token"，第六章第 3 节讲多语言的价格差。
+这三点说的是同一件事：**词表是训练语料的化石**。哪种语言、哪种文本在训 tokenizer 的语料里多，它在这个词表下就便宜。第五章第 5 节讲中文 / 代码 / 数字三个特例，第六章第 1 节用它解释"欠训练 token"，第六章第 3 节讲多语言的价格差。
 
 ### 5. 词表多大合适：一个自己训出来的曲线
 
@@ -191,7 +191,7 @@ Table: 词表每翻一倍，每个 token 多代表多少字符（英文网页语
 
 ### 6. 这一章之后
 
-到这里，tokenizer 是什么、BPE 怎么工作、词表大小换什么，都有了图。剩下的章节是**算账**：把"词表翻倍成本线性涨"里的那条线算出来（第四章：$$2Vd$$ 参数、lm_head 的 FLOPs 与字节、logits 显存），把"省多少 token"换成每字符的成本（第五章），再看 tokenizer 对模型行为的副作用（第六章）和怎么换词表（第七章）。读的时候记住这一章的两张图就够了：合并规则表，和那条越来越平的曲线。
+到这里，tokenizer 是什么、BPE 怎么工作、词表大小换什么，都有了图。剩下的章节是**算账**：把"词表翻倍成本线性涨"里的那条线算出来（第四章：$$2Vd$$ 参数、lm_head 的 FLOPs 与字节、logits 显存），把"省多少 token"换成每字符的成本（第五章），再看 tokenizer 对模型行为的副作用（第六章）和怎么换词表（第七章）。后面的章节反复用到这一章的两张图：合并规则表，和那条越来越平的曲线。
 
 ## 三、从词到子词：为什么是 BPE
 
@@ -204,7 +204,7 @@ Table: 词表每翻一倍，每个 token 多代表多少字符（英文网页语
 
 **子词**（subword）是中间解：常见词整个是一个 token，罕见词拆成几段有意义的碎片，任何字符串都能表示，词表大小可以自己定。BPE 是得到子词词表最常用的算法。
 
-用一个数字看两端的差距。《现代 LLM 结构》的《前向的算量与访存量》的 prefill 账：Llama-3-8B 处理 $$s$$ 个 token 的权重项是 $$2Ns$$，attention 项是 $$4 d L s^2 = 4 \times 4096 \times 32 \times s^2$$。一段 100 万字符的英文，词级切分约 20 万 token，字节级 100 万 token：
+《现代 LLM 结构》的《前向的算量与访存量》的 prefill 账：Llama-3-8B 处理 $$s$$ 个 token 的权重项是 $$2Ns$$，attention 项是 $$4 d L s^2 = 4 \times 4096 \times 32 \times s^2$$。一段 100 万字符的英文，词级切分约 20 万 token，字节级 100 万 token：
 
 | 切分 | token 数 | 权重项 | attention 项 | 合计 |
 |---|---|---|---|---|
@@ -242,7 +242,7 @@ Table: 文本表示的五种方式
 
 Table: 同一个词 tokenization 在五种表示下各是什么
 
-读表的顺序是从上往下：每一行都在修前一行的短板——词袋没语义，Word2Vec 加了语义但一词一向量；字节级没有 OOV 但太长；子词把"没有 OOV"与"序列不长"同时拿到，再把向量交给模型自己学、随上下文变。下面四条就是这个顺序的展开。
+读表的顺序是从上往下：每一行都在修前一行的短板——词袋没语义，Word2Vec 加了语义但一词一向量；字节级没有 OOV 但太长；子词把"没有 OOV"与"序列不长"同时拿到，再把向量交给模型自己学、随上下文变。
 
 为什么 LLM 落在最后一行？四个原因，每个都对应前几行的一个短板：
 
@@ -255,13 +255,13 @@ Table: 同一个词 tokenization 在五种表示下各是什么
 
 ### 3. BPE 算法
 
-Byte Pair Encoding 最初是一种压缩算法（Gage 1994），Sennrich 等 2016 把它用到机器翻译的词表构建上。算法本身第二章第 3 节已经写成代码、画成图：初始词表是全部单字符（或 256 个字节），把语料切成词、每个词表示为符号序列，然后重复"统计相邻对 → 合并最高频的一对 → 语料里替换"，直到词表到目标大小。这里不再重复，只补三个在真实词表上同样成立的观察。
+Byte Pair Encoding 最初是一种压缩算法（Gage 1994），Sennrich 等 2016 把它用到机器翻译的词表构建上。算法本身第二章第 3 节已经写成代码、画成图：初始词表是全部单字符（或 256 个字节），把语料切成词、每个词表示为符号序列，然后重复"统计相邻对 → 合并最高频的一对 → 语料里替换"，直到词表到目标大小。这里不再重复，只补三点，它们在真实词表上同样成立。
 
 1. **合并顺序就是词表**。训练的产物不是一个词的集合，而是一个有序的 merge 列表；编码时对每个词按同样顺序反复合并。所以 BPE 的编码是确定的、贪心的、不需要搜索。tiktoken 把这个列表存成"token 字节串 → rank"的字典，编码时每次找 rank 最小的相邻对合并，是同一件事的另一种写法。
 2. **子词是统计的产物，不是语言学的**。`est` 被学出来是因为 `newest` 和 `widest` 都有它，不是因为它是后缀；同理 GPT-2 的词表里有 `␣the` 也有 `the`（␣ 表示前导空格；后者不带空格，出现在行首或引号后）——两个 id，模型要各学一遍。大小写也是如此：`The`、`␣The`、`the`、`␣the`、`THE` 是五个 token，词表里有相当一部分位置花在同一个词的变体上。
 3. **没见过的组合退回到碎片**。`␣wide` 退成 `␣ w i d e` 五格，因为 `w i`、`i d` 从没成为高频对。真实词表上这就是"罕见词被切碎"——一个专有名词或一段 base64 可能占几十个 token。
 
-编码的复杂度值得一提。朴素实现对一个长度 $$n$$ 的词每次合并要扫一遍，最多合并 $$n - 1$$ 次，$$O(n^2)$$；由于预分词把词切得很短（英文词平均 5 个字符），这不成问题。真正的成本在**训练**：每合并一次要重新统计全部相邻对的频次，语料 $$T$$ 个字节、合并 $$V$$ 次是 $$O(TV)$$——1 MB 语料训 16K 词表在配套脚本的朴素实现里要两分钟；工业实现（Hugging Face `tokenizers`、SentencePiece）用增量更新（只更新受本次合并影响的对）加多线程，几十 GB 语料训 100K 词表以小时计。
+编码时，朴素实现对一个长度 $$n$$ 的词每次合并要扫一遍，最多合并 $$n - 1$$ 次，$$O(n^2)$$；由于预分词把词切得很短（英文词平均 5 个字符），这不成问题。真正的成本在**训练**：每合并一次要重新统计全部相邻对的频次，语料 $$T$$ 个字节、合并 $$V$$ 次是 $$O(TV)$$——1 MB 语料训 16K 词表在配套脚本的朴素实现里要两分钟；工业实现（Hugging Face `tokenizers`、SentencePiece）用增量更新（只更新受本次合并影响的对）加多线程，几十 GB 语料训 100K 词表以小时计。
 
 ### 4. byte-level 与预分词
 
@@ -320,11 +320,12 @@ Table: BPE、WordPiece 与 Unigram 的对照
 把上面的部件按 Hugging Face `tokenizers` 库的组织方式排一下，一个 tokenizer 是四段可替换的流水线——`tokenizer.json` 文件的顶层就是这四个键（外加一个负责反向还原的 `decoder`）：
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：tokenizer 的四段流水线：Normalizer → Pre-tokenizer → Model → Post-processor
 flowchart TB
-    T["原始文本"] --> N["<b>Normalizer</b><br/>NFC/NFKC、小写、去重音<br/>（byte-level BPE 通常为空）"]
-    N --> P["<b>Pre-tokenizer</b><br/>正则切段 + 字节映射"]
-    P --> M["<b>Model</b><br/>BPE / WordPiece / Unigram<br/>在每段内切成 token"]
+    T["原始文本"] --> N["<b>Normalizer</b><br/>• NFC/NFKC、小写、去重音<br/>• byte-level BPE 通常为空"]
+    N --> P["<b>Pre-tokenizer</b><br/>• 正则切段<br/>• 字节映射"]
+    P --> M["<b>Model</b><br/>• BPE / WordPiece / Unigram<br/>• 在每段内切成 token"]
     M --> PP["<b>Post-processor</b><br/>加 BOS/EOS、特殊 token、模板"]
     PP --> I["id 序列"]
 
@@ -332,7 +333,7 @@ flowchart TB
     class P,M hot;
 ```
 
-逐段看它的输入输出、常见选项，以及改它会改变什么：
+**说明**（每段的输入输出、常见选项，以及改它会改变什么）：
 
 1. **Normalizer：统一写法**。输入原始字符串，输出规范化后的字符串。常见操作有 Unicode 规范化（NFC 把"e + 组合重音"合成一个 `é`；NFKC 还把全角 `Ａ` 折成半角 `A`、`①` 折成 `1`）、小写化、去重音。它决定"同一个字符串的不同 Unicode 写法算不算一个 token"。byte-level BPE 大多留空或只做 NFC：GPT-2 是 `null`，Qwen2.5 是 `NFC`，DeepSeek-V3 是空序列；BERT 的 `BertNormalizer` 做小写 + 清理控制字符 + 给每个汉字两侧加空格（所以 BERT 的中文永远是单字）；T5 用 SentencePiece 的预编译字符映射表（`Precompiled`）。它对压缩率影响很小，但**不可逆**：小写化之后 `Apple` 与 `apple` 再也分不开——这是 BERT-uncased 不区分大小写、GPT 系列区分的原因。
 2. **Pre-tokenizer：先切成不可跨越的段**。输入规范化后的字符串，输出一串"词"（各带在原文中的偏移）。Model 只在每段内部合并，**段的边界就是 token 永远不能跨越的边界**，所以上一节讲的数字切法、空格归属、标点能不能连着换行，全在这一段决定。GPT-2 是 `ByteLevel`（内置那条正则 + 字节到可见字符的映射）；Qwen2.5 是 `Split`（自己的正则，数字 `\p{N}` 逐位）接 `ByteLevel`；DeepSeek-V3 是四段串联——`\p{N}{1,3}` 三位一段、CJK 连续段、再一条主正则——最后 `ByteLevel`；BERT 的 `BertPreTokenizer` 按空白与标点切；T5 的 `Metaspace` 把空格换成 `▁` 并粘到后面的词上。
@@ -391,8 +392,8 @@ Llama 2 到 Llama 3 的 7B/8B 规格，骨架几乎一样（都是 32 层、$$d 
 
 这是训练框架的要求。Megatron-LM 的 `--make-vocab-size-divisible-by` 默认 128，理由有两个：
 
-- **GEMM 对齐**。lm_head 的输出维度 $$V$$ 是矩阵乘的 $$N$$ 维，Tensor Core 在 $$N$$ 是 64 或 128 的倍数时才走最快的 tile 形状；
-- **张量并行整除**。lm_head 与 embedding 沿 $$V$$ 切到 TP 组的各卡上（下一节），$$V$$ 必须能被 TP 度整除，且每卡的分片也要对齐。128 的倍数在 TP = 8 时每卡 16 的倍数——刚好够。
+1. **GEMM 对齐**。lm_head 的输出维度 $$V$$ 是矩阵乘的 $$N$$ 维，Tensor Core 在 $$N$$ 是 64 或 128 的倍数时才走最快的 tile 形状；
+2. **张量并行整除**。lm_head 与 embedding 沿 $$V$$ 切到 TP 组的各卡上（下一节），$$V$$ 必须能被 TP 度整除，且每卡的分片也要对齐。128 的倍数在 TP = 8 时每卡 16 的倍数——刚好够。
 
 多出来的填充位在 tokenizer 里没有对应的字符串，模型永远不会输出它们（训练时它们从不作为目标出现，logits 会被压到极低），但它们**占参数、占 FLOPs、占显存**——Qwen2.5-7B 的 399 个填充位是 $$2 \times 399 \times 3584 = 2.9$$M 参数，不多，但推理时如果 top-k 采样不把它们排除，理论上仍可能被采到。vLLM 与 HF 的 generate 都按 tokenizer 的实际大小截断 logits，这是那个 `vocab_size ≠ len(tokenizer)` 差异在推理框架里的落点。
 
@@ -427,8 +428,6 @@ $$
 其中 $$z_y$$ 只在持有目标 id 的那张卡上非零，其余卡填 0，一次 all-reduce sum 取得。每个 token 三个标量的通信，logits 显存降为 $$1/t$$：TP = 8 时 8K 序列 3.9 GiB → 0.49 GiB。梯度 $$\partial \ell / \partial z_j = \text{softmax}_j - \mathbb{1}[j = y]$$ 每卡在自己的分片上就地算出，不需要再通信。
 
 **分块融合**（Liger Kernel、Apex 的 fused cross entropy、Unsloth）。不切卡而是切 token：把 $$\text{tokens}$$ 分成 $$c$$ 个块，每块算 $$[\text{chunk}, d] \times [d, V]$$ 得到一小块 logits，立刻算 loss 与梯度 $$\partial \ell / \partial h$$（$$[\text{chunk}, d]$$，很小）并把对 lm_head 权重的梯度累加进去，然后丢掉这块 logits。峰值显存从 $$\text{tokens} \times V \times 4$$ 降到 $$\text{chunk} \times V \times 4$$：chunk = 1024 时 128K 词表只需 0.5 GiB，与序列长度无关。代价是 lm_head 的 GEMM 被切成 $$c$$ 个小 GEMM，$$\text{chunk}$$ 太小会掉出 Tensor Core 的高效区，所以 chunk 通常取 1K–4K。
-
-同一个 8B 骨架换四种词表的全套数字：
 
 | $$V$$ | 参数 | 词表占比 | FLOPs/token | lm_head 占比 | decode 读 lm_head（H100） | 8K 序列 logits（FP32） |
 |---|---|---|---|---|---|---|
@@ -522,7 +521,7 @@ Table: 从零训 BPE 时词表大小的边际收益
 
 Tao 等 2024 把这件事做成了 scaling law：在固定训练算力下，最优词表大小随非词表参数量 $$N_{nv}$$ 呈幂律增长（他们拟合的指数约 0.4–0.5——词表应比参数长得慢，但要一起长），且当前多数模型的词表**偏小**——他们估计 Llama-2-70B 的最优词表应在 216K 以上而不是 32K。论文的另一个结论对系统更有用：**训练数据越多，最优词表越大**。理由是 embedding 要靠出现次数训练，罕见 token 在数据少时训不好，拖累整体；数据多了这个约束放松。这与业界的走向一致：Llama 3 128K、Qwen 152K、Gemma 256K、GPT-4o 200K。
 
-中文一列在这个实验里始终是 1.00——语料里没有中文，BPE 学不到任何跨字节的合并，每个汉字保持 3 个字节 token。这是下一节的主题。
+中文一列在这个实验里始终是 1.00——语料里没有中文，BPE 学不到任何跨字节的合并，每个汉字保持 3 个字节 token。
 
 ### 5. 三个特例：中文、代码、数字
 
@@ -608,11 +607,11 @@ BPE 是贪心的，一段文字的切法依赖它后面跟着什么。`http://` 
 
 一个英文为主的模型要服务中文，最直接的办法是**往词表里加 token**然后继续预训练。Chinese-LLaMA（Cui 等 2023）给 Llama 的 32K 词表加了约 20K 中文 token 到 49 953，中文压缩率提高约一倍。工程上有三个问题：
 
-- **新 embedding 怎么初始化**。随机初始化的新行会让模型在见到新 token 时输出乱码，且要很多数据才能追上。常见做法是把新 token 按旧词表切成碎片，取碎片 embedding 的**均值**作初始值——一个由 `分 + 词` 合成的新 token，初始向量是两个字的平均。lm_head 的新行同样处理。
-- **要多少数据**。新 token 的 embedding 每出现一次才更新一次。按 Zipf 估计，词表末尾的 token 在语料中的频率约 $$1/(V \ln V)$$，$$V = 50\text{K}$$ 时约 $$2 \times 10^{-6}$$；要让它累积 1 万次有效更新，需要约 50 亿 token 的目标语言语料——Chinese-LLaMA 用了 200 亿。数据不足时新 token 就是第六章的欠训练 token。
-- **旧能力怎么保**。继续预训练用的语料如果全是目标语言，英文能力会退化（[《训练配方与稳定性》](/pretraining-recipe-and-training-stability.html)会讲课程与回放）。Chinese-LLaMA 的做法是先只训 embedding 与 lm_head、再放开 LoRA、最后全量。
+1. **新 embedding 怎么初始化**。随机初始化的新行会让模型在见到新 token 时输出乱码，且要很多数据才能追上。常见做法是把新 token 按旧词表切成碎片，取碎片 embedding 的**均值**作初始值——一个由 `分 + 词` 合成的新 token，初始向量是两个字的平均。lm_head 的新行同样处理。
+2. **要多少数据**。新 token 的 embedding 每出现一次才更新一次。按 Zipf 估计，词表末尾的 token 在语料中的频率约 $$1/(V \ln V)$$，$$V = 50\text{K}$$ 时约 $$2 \times 10^{-6}$$；要让它累积 1 万次有效更新，需要约 50 亿 token 的目标语言语料——Chinese-LLaMA 用了 200 亿。数据不足时新 token 就是第六章的欠训练 token。
+3. **旧能力怎么保**。继续预训练用的语料如果全是目标语言，英文能力会退化（[《训练配方与稳定性》](/pretraining-recipe-and-training-stability.html)会讲课程与回放）。Chinese-LLaMA 的做法是先只训 embedding 与 lm_head、再放开 LoRA、最后全量。
 
-一个反面的账：扩词表让每个 token 贵了（$$V$$ 从 32K 到 50K，7B 模型每 token +2%），如果目标语言在流量里只占一小部分，这 2% 是所有请求都要付的税。所以商业模型倾向于一开始就用大的多语言词表，而不是事后扩。
+扩词表的代价：每个 token 贵了（$$V$$ 从 32K 到 50K，7B 模型每 token +2%），如果目标语言在流量里只占一小部分，这 2% 是所有请求都要付的税。所以商业模型倾向于一开始就用大的多语言词表，而不是事后扩。
 
 ### 2. 词表裁剪
 
@@ -663,11 +662,17 @@ def encode_word(word_bytes, rank):                    # rank: (a, b) -> merge �
     return ids
 ```
 
-脚本跑三件事：玩具例子逐步打印合并（上面那段）；在 Python 标准库源码上扫词表大小 256 → 16 384 并报告训练集与三段样本的 bytes/token（第五章第 4 节的表）；把中文句子喂给这个词表看它退回字节级。1 MB 语料到 16K 词表约两分钟——朴素实现每次合并都重新统计全部对；`--quick` 只跑玩具例子与两个词表大小。
+脚本跑三件事：
+
+1. 玩具例子逐步打印合并（上面那段）；
+2. 在 Python 标准库源码上扫词表大小 256 → 16 384 并报告训练集与三段样本的 bytes/token（第五章第 4 节的表）；
+3. 把中文句子喂给这个词表看它退回字节级。
+
+1 MB 语料到 16K 词表约两分钟——朴素实现每次合并都重新统计全部对；`--quick` 只跑玩具例子与两个词表大小。
 
 ### 2. `tokenizer_compare.py`：五个真实 tokenizer
 
-依赖 `tiktoken` 与 `tokenizers`，输出第五章的全部对比表：四段样本的 token 数与字符/token、中文的 token/汉字与切分示例、13 位数字的切法、8 个空格缩进的 token 数。换成自己的样本只需改 `SAMPLES`。想加 Llama 3 自己的 tokenizer，用 `Tokenizer.from_pretrained("meta-llama/Meta-Llama-3-8B")`（需要 Hugging Face 授权）。一个实用的扩展：把你线上真实的 prompt 抽样几千条喂进去，按语言分组算字符/token——这比任何论文里的数字都更接近你的容量规划需要的汇率。
+依赖 `tiktoken` 与 `tokenizers`，输出第五章的全部对比表：四段样本的 token 数与字符/token、中文的 token/汉字与切分示例、13 位数字的切法、8 个空格缩进的 token 数。换成自己的样本只需改 `SAMPLES`。想加 Llama 3 自己的 tokenizer，用 `Tokenizer.from_pretrained("meta-llama/Meta-Llama-3-8B")`（需要 Hugging Face 授权）。还可以把你线上真实的 prompt 抽样几千条喂进去，按语言分组算字符/token——这比任何论文里的数字都更接近你的容量规划需要的汇率。
 
 ### 3. `llm_cost_09_vocab.py`：成本表加上词表这一列
 
@@ -698,7 +703,7 @@ tokenizer 决定成本表的两端：
 Table: tokenizer 决定的成本表两端
 
 
-几条对系统的含义：
+对系统的含义：
 
 - 词表每翻倍，8B 模型每 token 贵 3.5%、训练 logits 显存翻倍，小模型的 lm_head 占比会失控；最优词表随模型与数据一起增长，当前的 128K–256K 是这条曲线上的一段而不是终点。
 - 多语言服务的 token 预算、上下文窗口"有多长"、API 计费的公平性，都要按语言分别估；"1 token ≈ 0.75 个英文词"的经验规则只对英文成立。
