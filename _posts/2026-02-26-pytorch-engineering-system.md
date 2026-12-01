@@ -1037,7 +1037,7 @@ if __name__ == "__main__":
     run_tests()
 ```
 
-`SHAPES` 覆盖了大纲检查清单里的标量、空 Tensor、一维、高维；`noncontiguous=True` 覆盖 layout；`@dtypes` 覆盖 dtype；`instantiate_device_type_tests` 覆盖设备。极端数值（inf / nan / 极大 alpha）加一个 `test_extremal` 用 `torch.tensor([float("inf"), float("nan"), 1e38])` 与参考实现比对（`equal_nan=True`）。
+`SHAPES` 覆盖了标量、空 Tensor、一维、高维；`noncontiguous=True` 覆盖 layout；`@dtypes` 覆盖 dtype；`instantiate_device_type_tests` 覆盖设备。极端数值（inf / nan / 极大 alpha）加一个 `test_extremal` 用 `torch.tensor([float("inf"), float("nan"), 1e38])` 与参考实现比对（`equal_nan=True`）。
 
 Autograd 测试独立一个文件，因为它的输入要求（fp64、`requires_grad`）不同：
 
@@ -1171,7 +1171,7 @@ myops::scale_shift(Tensor x, float alpha, float beta, Tensor? mask=None) -> Tens
 
 `myops` 依赖 PyTorch，所以它也要走第八章：`setup.py` 里声明 `torch>=2.5,<2.7`，每个 PyTorch 小版本发布后把 CI 矩阵加一列、跑一遍、必要时重编译并发新 tag；`__init__.py` 里的运行时版本检查（[《C++ 扩展与自定义算子》「构建、ABI 与分发」一章的「运行时检查」](/pytorch-cpp-extension-and-custom-operators.html#4-运行时检查)）把 ABI 不匹配变成明确的 `ImportError`。
 
-### 7. 对照大纲的检查清单
+### 7. 检查清单
 
 | 正确性覆盖 | 靠什么 | 工程质量 | 靠什么 |
 |---|---|---|---|
@@ -1187,7 +1187,7 @@ myops::scale_shift(Tensor x, float alpha, float beta, Tensor? mask=None) -> Tens
 
 Table: 自定义算子项目的正确性覆盖与工程质量两张清单
 
-大纲要求的"支持 CPU、CUDA、Autograd、Meta，并具有完整测试和 Benchmark 的自定义算子"到这里在**结构上**完成——本章给的是骨架与关键片段（`test_autograd.py`、`test_compile.py` 只有节选，没有完整 `__main__` 与注册），CI 文件是结构示意；照抄需要补齐这些文件并在有 CUDA 的机器上实际跑过，本文没有替你跑。它把前九篇串成了一条线：Schema（[《Dispatcher 与算子系统》](/pytorch-dispatcher-and-operator-system.html)）→ stride 与 dtype 处理（[《Tensor 与内存布局》](/pytorch-tensor-and-memory-layout.html)、[《C++ 扩展与自定义算子》](/pytorch-cpp-extension-and-custom-operators.html)）→ 反向（[《自动求导与动态计算图》](/pytorch-autograd-and-dynamic-computation-graph.html)）→ Fake 与 compile（[《编译执行与图优化》](/pytorch-compilation-and-graph-optimization.html)）→ Benchmark（[《性能优化与调试》](/pytorch-performance-optimization-and-debugging.html)）→ DDP 一致性（[《分布式 PyTorch》](/pytorch-distributed-training.html)）→ 七个关卡（本篇）。
+"支持 CPU、CUDA、Autograd、Meta，并具有完整测试和 Benchmark 的自定义算子"到这里在**结构上**完成——本章给的是骨架与关键片段（`test_autograd.py`、`test_compile.py` 只有节选，没有完整 `__main__` 与注册），CI 文件是结构示意；照抄需要补齐这些文件并在有 CUDA 的机器上实际跑过，本文没有替你跑。它把前九篇串成了一条线：Schema（[《Dispatcher 与算子系统》](/pytorch-dispatcher-and-operator-system.html)）→ stride 与 dtype 处理（[《Tensor 与内存布局》](/pytorch-tensor-and-memory-layout.html)、[《C++ 扩展与自定义算子》](/pytorch-cpp-extension-and-custom-operators.html)）→ 反向（[《自动求导与动态计算图》](/pytorch-autograd-and-dynamic-computation-graph.html)）→ Fake 与 compile（[《编译执行与图优化》](/pytorch-compilation-and-graph-optimization.html)）→ Benchmark（[《性能优化与调试》](/pytorch-performance-optimization-and-debugging.html)）→ DDP 一致性（[《分布式 PyTorch》](/pytorch-distributed-training.html)）→ 七个关卡（本篇）。
 
 ## 十、本文小结
 
