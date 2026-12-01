@@ -1,7 +1,7 @@
 ---
 layout: post
 series: deep-dive-into-pytorch
-title: "PyTorch 深度实践（08）：性能优化与调试"
+title: "PyTorch 深度实践（09）：性能优化与调试"
 subtitle: "Performance Optimization and Debugging in PyTorch"
 tags: [PyTorch, AI, AI-Infra]
 catalog: true
@@ -752,13 +752,13 @@ Table: 分开执行与融合执行的访存次数
 Table: FP32、TF32、FP16、BF16 四种精度格式
 
 - **TF32** 不是存储格式：输入输出仍是 fp32 Tensor，矩阵乘内部把尾数截到 10 位。`torch.set_float32_matmul_precision("high")` 开启。对用户几乎透明，代价是矩阵乘精度降到 fp16 水平。
-- **FP16** 指数位少，**容易溢出和下溢**：梯度小于 6.1e-5 就进入非正规数区间、有效位逐位丢失，小于约 3e-8 才真正归零（`torch.tensor(1e-5).half()` 仍是 1.0014e-5，不是 0）；激活值大于 65504 变 inf。[《nn.Module 与训练系统》的「混合精度训练入门」](/pytorch-module-and-training-system.html#十一混合精度训练入门)里的 `GradScaler` 为它存在：把 loss 放大后反向，让小梯度不下溢。
+- **FP16** 指数位少，**容易溢出和下溢**：梯度小于 6.1e-5 就进入非正规数区间、有效位逐位丢失，小于约 3e-8 才真正归零（`torch.tensor(1e-5).half()` 仍是 1.0014e-5，不是 0）；激活值大于 65504 变 inf。[《训练系统》的「GradScaler：给 float16 的梯度留出范围」一节](/pytorch-training-system-optimizer-dataloader-and-checkpoint.html#2-gradscaler给-float16-的梯度留出范围)里的 `GradScaler` 为它存在：把 loss 放大后反向，让小梯度不下溢。
 - **BF16** 范围与 fp32 相同，不需要 GradScaler，但尾数只有 7 位——相近的数相减会损失大部分有效位。它是当前大模型训练的默认，因为范围问题比精度问题更难处理。
 
 > [!NOTE] Java 经验参照：把 double 换成 float
 > Java 服务里把 `double` 换成 `float` 通常只为省内存，标量运算的速度差别不大，所以很少有人为了快去降精度。GPU 上情况不同，原因在上面的 Roofline：矩阵乘走 Tensor Core 时 bf16 的峰值算力是 fp32 的 16 倍，逐元素算子要搬的数据量减半，降精度直接换成时间和显存。所以 PyTorch 的基线已经是 fp32，训练还要继续降到 bf16。
 
-[《nn.Module 与训练系统》](/pytorch-module-and-training-system.html)讲过 `autocast` 的用法。它不是把所有 Tensor 变成 bf16，而是按算子分类：
+[《训练系统》](/pytorch-training-system-optimizer-dataloader-and-checkpoint.html)讲过 `autocast` 的用法。它不是把所有 Tensor 变成 bf16，而是按算子分类：
 
 | autocast 的处理 | 算子 | 为什么 |
 |---|---|---|
@@ -1384,7 +1384,7 @@ Table: 症状、归类、工具与处方速查
 |---|---|---|
 | 访存模式决定 memory-bound Kernel 的实际带宽 | 第六章 §7 | [《Tensor 与内存布局》](/pytorch-tensor-and-memory-layout.html)：stride / contiguous |
 | 泄漏几乎总是持有了带 `grad_fn` 的 Tensor | 第八章 §6 | [《自动求导与动态计算图》](/pytorch-autograd-and-dynamic-computation-graph.html)：`grad_fn` 持有计算图 |
-| 混合精度为什么快、快在哪类瓶颈、代价的边界 | 第六章 §5–6 | [《nn.Module 与训练系统》](/pytorch-module-and-training-system.html)：autocast / GradScaler |
+| 混合精度为什么快、快在哪类瓶颈、代价的边界 | 第六章 §5–6 | [《训练系统》](/pytorch-training-system-optimizer-dataloader-and-checkpoint.html)：autocast / GradScaler |
 | 每个算子在 CPU 上的固定成本从哪来 | 第五章 §1 | [《Dispatcher 与算子系统》](/pytorch-dispatcher-and-operator-system.html)：入口 / 分发 / 执行 |
 | 融合是 memory-bound 算子的处方 | 第六章 §4 | [《编译执行与图优化》](/pytorch-compilation-and-graph-optimization.html)：融合与内存规划 |
 

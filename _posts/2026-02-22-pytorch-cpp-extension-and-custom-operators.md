@@ -1,7 +1,7 @@
 ---
 layout: post
 series: deep-dive-into-pytorch
-title: "PyTorch 深度实践（06）：C++ 扩展与自定义算子"
+title: "PyTorch 深度实践（07）：C++ 扩展与自定义算子"
 subtitle: "C++ Extensions and Custom Operators in PyTorch"
 tags: [PyTorch, AI, AI-Infra]
 catalog: true

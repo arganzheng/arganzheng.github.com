@@ -1,7 +1,7 @@
 ---
 layout: post
 series: deep-dive-into-pytorch
-title: "PyTorch 深度实践（07）：编译执行与图优化"
+title: "PyTorch 深度实践（08）：编译执行与图优化"
 subtitle: "Compilation and Graph Optimization in PyTorch"
 tags: [PyTorch, AI, AI-Infra]
 catalog: true
@@ -1375,7 +1375,7 @@ y.sum().backward()
 
 `y.sum()` 在编译区域外，由 Eager Autograd 处理。`backward()` 沿 `grad_fn` 回溯：`SumBackward0` 是普通 Eager 节点；下一个是 `CompiledFunctionBackward`。第一次走到这里时，反向图才交给 Inductor 编译（第四章 §6），之后的 `backward()` 直接复用；它调用编译后的反向 `call()`，内部是一个融合 Kernel 加两次 cuBLAS。再往前是 `x`、`weight`、`bias` 的叶子节点，梯度累加到 `.grad`。
 
-[《自动求导与动态计算图》](/pytorch-autograd-and-dynamic-computation-graph.html)的 Autograd 引擎、[《nn.Module 与训练系统》](/pytorch-module-and-training-system.html)的参数与 Optimizer、本篇的编译产物，在这一步汇合：**编译改变的是节点内部的执行方式，没有改变 Autograd 图的拓扑和 Optimizer 看到的接口**。
+[《自动求导与动态计算图》](/pytorch-autograd-and-dynamic-computation-graph.html)的 Autograd 引擎、[《训练系统》](/pytorch-training-system-optimizer-dataloader-and-checkpoint.html)的参数与 Optimizer、本篇的编译产物，在这一步汇合：**编译改变的是节点内部的执行方式，没有改变 Autograd 图的拓扑和 Optimizer 看到的接口**。
 
 ### 4. 第三次调用：shape 变化，同一分支
 

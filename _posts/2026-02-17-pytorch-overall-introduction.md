@@ -88,7 +88,7 @@ flowchart TB
 
 ### 1. 本文的定位
 
-本文是《PyTorch 深度实践：从 Tensor 到深度学习运行时》的第一篇。它只负责建立全局地图，不深入某一个模块的全部实现：先回答 PyTorch 是什么、不是什么，把它与其他框架放在一起比较，并按架构演进梳理它为什么长成今天的样子；然后用三张地图组织全文的主体；最后给出 PyTorch 工程中最重要的四个边界。系列后面的文章沿着这张地图逐个展开：[《Tensor 与内存布局》](/pytorch-tensor-and-memory-layout.html)、[《自动求导与动态计算图》](/pytorch-autograd-and-dynamic-computation-graph.html)、[《nn.Module 与训练系统》](/pytorch-module-and-training-system.html)、[《Dispatcher 与算子系统》](/pytorch-dispatcher-and-operator-system.html)、[《C++ 扩展与自定义算子》](/pytorch-cpp-extension-and-custom-operators.html)、[《编译执行与图优化》](/pytorch-compilation-and-graph-optimization.html)、[《性能优化与调试》](/pytorch-performance-optimization-and-debugging.html)、[《分布式 PyTorch》](/pytorch-distributed-training.html)、[《PyTorch 的工程体系》](/pytorch-engineering-system.html)。
+本文是《PyTorch 深度实践：从 Tensor 到深度学习运行时》的第一篇。它只负责建立全局地图，不深入某一个模块的全部实现：先回答 PyTorch 是什么、不是什么，把它与其他框架放在一起比较，并按架构演进梳理它为什么长成今天的样子；然后用三张地图组织全文的主体；最后给出 PyTorch 工程中最重要的四个边界。系列后面的文章沿着这张地图逐个展开：[《Tensor 与内存布局》](/pytorch-tensor-and-memory-layout.html)、[《自动求导与动态计算图》](/pytorch-autograd-and-dynamic-computation-graph.html)、[《nn.Module》](/pytorch-nn-module-registration-traversal-and-call.html)、[《训练系统》](/pytorch-training-system-optimizer-dataloader-and-checkpoint.html)、[《Dispatcher 与算子系统》](/pytorch-dispatcher-and-operator-system.html)、[《C++ 扩展与自定义算子》](/pytorch-cpp-extension-and-custom-operators.html)、[《编译执行与图优化》](/pytorch-compilation-and-graph-optimization.html)、[《性能优化与调试》](/pytorch-performance-optimization-and-debugging.html)、[《分布式 PyTorch》](/pytorch-distributed-training.html)、[《PyTorch 的工程体系》](/pytorch-engineering-system.html)。
 
 ### 2. 三张地图
 
@@ -1090,7 +1090,7 @@ c10（读作 "C-ten"，名字是 Caffe2 与 ATen 的双关）是所有层共同�
 |---|---|---|---|
 | TensorImpl、StorageImpl、stride、dtype、device | `c10/core/` | 编程接口与应用表达 | [《Tensor 与内存布局》](/pytorch-tensor-and-memory-layout.html) |
 | Autograd 引擎、`grad_fn`、saved tensors | `torch/csrc/autograd/` | 编程接口与应用表达| [《自动求导与动态计算图》](/pytorch-autograd-and-dynamic-computation-graph.html) |
-| `nn.Module`、Optimizer、DataLoader、序列化 | `torch/nn/` `torch/optim/` `torch/utils/data/` | 编程接口与应用表达 | [《nn.Module 与训练系统》](/pytorch-module-and-training-system.html) |
+| `nn.Module`、Optimizer、DataLoader、序列化 | `torch/nn/` `torch/optim/` `torch/utils/data/` | 编程接口与应用表达 | [《nn.Module》](/pytorch-nn-module-registration-traversal-and-call.html)<br/>[《训练系统》](/pytorch-training-system-optimizer-dataloader-and-checkpoint.html) |
 | Operator Schema、Dispatcher、native 算子、Codegen | `aten/src/ATen/` `torchgen/` | 算子与分发运行时 | [《Dispatcher 与算子系统》](/pytorch-dispatcher-and-operator-system.html) |
 | pybind11 绑定、`TORCH_LIBRARY`、C++/CUDA 扩展 | `torch/csrc/` `torch/utils/cpp_extension.py` | Python 与 C++ 边界 | [《C++ 扩展与自定义算子》](/pytorch-cpp-extension-and-custom-operators.html) |
 | Dynamo、AOTAutograd、Inductor、FX | `torch/_dynamo/` `torch/_functorch/` `torch/_inductor/` `torch/fx/` |  图表示与编译 | [《编译执行与图优化》](/pytorch-compilation-and-graph-optimization.html) |
@@ -1232,7 +1232,7 @@ PyTorch 不是一个单纯的 Python 库，而是连接模型代码、Tensor 编
 
 - [《Tensor 与内存布局》](/pytorch-tensor-and-memory-layout.html)放大 Tensor；
 - [《自动求导与动态计算图》](/pytorch-autograd-and-dynamic-computation-graph.html)放大 Autograd；
-- [《nn.Module 与训练系统》](/pytorch-module-and-training-system.html)放大 Module 与训练系统；
+- [《nn.Module》](/pytorch-nn-module-registration-traversal-and-call.html)和[《训练系统》](/pytorch-training-system-optimizer-dataloader-and-checkpoint.html)放大 Module 与训练系统；
 - [《Dispatcher 与算子系统》](/pytorch-dispatcher-and-operator-system.html)与[《C++ 扩展与自定义算子》](/pytorch-cpp-extension-and-custom-operators.html)放大算子运行时；
 - [《编译执行与图优化》](/pytorch-compilation-and-graph-optimization.html)放大图与编译；
 - [《性能优化与调试》](/pytorch-performance-optimization-and-debugging.html)沿动态地图测量时间去了哪里；
@@ -1293,7 +1293,7 @@ PyTorch 不是一个单纯的 Python 库，而是连接模型代码、Tensor 编
 [^q0]: 靠一条分层的运行时链路，每层各解决一件事：Python 里的 `y = model(x)` 先落到 **Tensor**（数据 + 形状 + 布局 + dtype + 设备 + 生命周期，Python 对象只是 C++ `TensorImpl` 的句柄）；每个算子调用进入 **Dispatcher**，按 Tensor 的 DispatchKeySet 选实现路径——Autograd key 上的包装先记录 `grad_fn` 建图（自动求导），再落到 CPU / CUDA / 第三方后端的 kernel（跨设备）；**编译**是把这条逐算子分发的路径整体换掉（Dynamo 捕获整图、AOTAutograd 拆前后向、Inductor 生成融合 kernel）；**分布式**对五类状态各做复制或分片的决定，用集合通信在 stream 上与计算重叠。四种能力能叠加，是因为都建立在同一个算子系统之上。详见[第五章](#五第一张地图静态视角pytorch-的逻辑分层)、[第六章](#六第二张地图动态视角一次算子调用发生了什么)；本系列从[《Tensor 与内存布局》](/pytorch-tensor-and-memory-layout.html)到[《分布式 PyTorch》](/pytorch-distributed-training.html)逐层展开。
 [^q1]: 因为算子的「定义」与「实现」是分开的：`native_functions.yaml` 定义一个抽象算子，CPU 与 CUDA 各注册一份 kernel 到不同的 DispatchKey；调用时 Dispatcher 从输入 Tensor 的 device 算出 key、查表选实现。新硬件通过 PrivateUse1 与 device plugin 接入同一张表。详见[第五章](#五第一张地图静态视角pytorch-的逻辑分层)、[第六章](#六第二张地图动态视角一次算子调用发生了什么)，展开在[《Dispatcher 与算子系统》](/pytorch-dispatcher-and-operator-system.html)。
 [^q2]: Tensor 是「元数据 + 共享的 Storage」：`view` / `transpose` / 切片只创建新的 `TensorImpl`（改 sizes / strides / offset），与原 Tensor 共用 Storage；`contiguous()`、`.to()` 跨设备或改 dtype、`clone()` 才分配新 Storage 并复制。详见[第五章](#五第一张地图静态视角pytorch-的逻辑分层)，展开在[《Tensor 与内存布局》](/pytorch-tensor-and-memory-layout.html)。
-[^q3]: `model(x)` 调的是 `nn.Module.__call__`，它在 `forward` 前后执行 forward pre-hooks / forward hooks、处理 backward hooks 的注册，并做一些状态检查；直接调 `forward` 绕过了这一层，hooks 不触发。详见[第五章](#五第一张地图静态视角pytorch-的逻辑分层)，展开在[《nn.Module 与训练系统》](/pytorch-module-and-training-system.html)。
+[^q3]: `model(x)` 调的是 `nn.Module.__call__`，它在 `forward` 前后执行 forward pre-hooks / forward hooks、处理 backward hooks 的注册，并做一些状态检查；直接调 `forward` 绕过了这一层，hooks 不触发。详见[第五章](#五第一张地图静态视角pytorch-的逻辑分层)，展开在[《nn.Module》的「调用：`net(x)` 到 `forward` 之间」一章](/pytorch-nn-module-registration-traversal-and-call.html#六调用netx-到-forward-之间)。
 [^q4]: Dynamo 在字节码层符号求值，只能把「能用 Tensor 元数据决定」的代码编进图；依赖 Tensor 具体值的分支（`if x.sum() > 0`）、不支持的 Python 特性、`.item()` 这类强制同步的调用都会切开图（graph break），前后各编一段、中间回到 eager。eager 下这些代码毫无问题，所以只有编译时才暴露。详见[第六章](#六第二张地图动态视角一次算子调用发生了什么)、[第八章](#八pytorch-工程中最重要的几个边界)，展开在[《编译执行与图优化》](/pytorch-compilation-and-graph-optimization.html)。
 [^q5]: GPU 是异步执行的：CPU 只负责发 kernel，如果每个 kernel 很小、发得又慢（launch-bound）或 CPU 在等 `.item()` / `nonzero` 这类同步点（sync-bound），GPU 大部分时间在空等——但 Python profiler 看到的每个函数都不慢。要用 `torch.profiler` 看时间线上 CPU 与 GPU 两侧谁在空闲。详见[第六章](#六第二张地图动态视角一次算子调用发生了什么)，展开在[《性能优化与调试》](/pytorch-performance-optimization-and-debugging.html)。
 [^q6]: 多卡多了通信：DDP 每步 all-reduce 梯度、FSDP 每层 all-gather 参数与 reduce-scatter 梯度，这些通信只有与计算重叠才不占额外时间；再加上数据加载、每卡 batch 变小导致 GEMM 效率下降、慢卡拖住 collective，加速比自然低于卡数。详见[第八章](#八pytorch-工程中最重要的几个边界)，展开在[《分布式 PyTorch》](/pytorch-distributed-training.html)。

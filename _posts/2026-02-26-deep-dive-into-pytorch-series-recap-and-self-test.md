@@ -1,7 +1,7 @@
 ---
 layout: post
 series: deep-dive-into-pytorch
-title: "PyTorch 深度实践（11）：系列总结与通关自测"
+title: "PyTorch 深度实践（12）：系列总结与通关自测"
 subtitle: "Deep Dive into PyTorch: Series Recap and Final Self-Test"
 tags: [PyTorch, AI, AI-Infra]
 catalog: true
@@ -9,17 +9,17 @@ date: 2026-02-26 20:00:00
 updated: 2026-11-17
 ---
 
-十篇正文回答了一个问题：**PyTorch 如何把 Python 里写下的张量计算，变成可求导、可扩展、可优化、可分布式执行的运行时系统**。[《PyTorch 整体介绍》](/pytorch-overall-introduction.html)画全局地图，[《Tensor 与内存布局》](/pytorch-tensor-and-memory-layout.html)、[《自动求导与动态计算图》](/pytorch-autograd-and-dynamic-computation-graph.html)、[《nn.Module 与训练系统》](/pytorch-module-and-training-system.html)讲编程模型，[《Dispatcher 与算子系统》](/pytorch-dispatcher-and-operator-system.html)和[《C++ 扩展与自定义算子》](/pytorch-cpp-extension-and-custom-operators.html)讲算子运行时，[《编译执行与图优化》](/pytorch-compilation-and-graph-optimization.html)讲编译，[《性能优化与调试》](/pytorch-performance-optimization-and-debugging.html)讲性能，[《分布式 PyTorch》](/pytorch-distributed-training.html)讲多卡，[《PyTorch 的工程体系》](/pytorch-engineering-system.html)讲这个系统靠什么一直正确、一直可用。十篇合起来，是从 `loss.backward()` 一路追问到硬件与集群的一张图。
+十一篇正文回答了一个问题：**PyTorch 如何把 Python 里写下的张量计算，变成可求导、可扩展、可优化、可分布式执行的运行时系统**。[《PyTorch 整体介绍》](/pytorch-overall-introduction.html)画全局地图，[《Tensor 与内存布局》](/pytorch-tensor-and-memory-layout.html)、[《自动求导与动态计算图》](/pytorch-autograd-and-dynamic-computation-graph.html)、[《nn.Module》](/pytorch-nn-module-registration-traversal-and-call.html)、[《训练系统》](/pytorch-training-system-optimizer-dataloader-and-checkpoint.html)讲编程模型，[《Dispatcher 与算子系统》](/pytorch-dispatcher-and-operator-system.html)和[《C++ 扩展与自定义算子》](/pytorch-cpp-extension-and-custom-operators.html)讲算子运行时，[《编译执行与图优化》](/pytorch-compilation-and-graph-optimization.html)讲编译，[《性能优化与调试》](/pytorch-performance-optimization-and-debugging.html)讲性能，[《分布式 PyTorch》](/pytorch-distributed-training.html)讲多卡，[《PyTorch 的工程体系》](/pytorch-engineering-system.html)讲这个系统靠什么一直正确、一直可用。十一篇合起来，是从 `loss.backward()` 一路追问到硬件与集群的一张图。
 
 本文不讲新内容，做三件事：
 
-1. 把十篇压成一张表与十段回顾。
+1. 把十一篇压成一张表与十一段回顾。
 2. 把贯穿全系列的几条线拎出来。
 3. 给一套三段式的通关自测——判断与计算、跨篇综合、面试题。
 
-各篇末尾的自测检验的是"这一篇读懂了没有"，这里检验的是"十篇能不能连起来用"。
+各篇末尾的自测检验的是"这一篇读懂了没有"，这里检验的是"十一篇能不能连起来用"。
 
-> **读完这十篇，你应该能回答哪些问题？[^q0] 哪些数字与结论必须能脱口而出？[^q1] 怎么判断自己是"读过"还是"掌握"了？[^q2]**
+> **读完这十一篇，你应该能回答哪些问题？[^q0] 哪些数字与结论必须能脱口而出？[^q1] 怎么判断自己是"读过"还是"掌握"了？[^q2]**
 
 下图是整个系列的全景——箭头是**推导或前置上的依赖**（箭头尾端的结论被箭头头端当作前提），不是阅读顺序：
 
@@ -29,27 +29,29 @@ updated: 2026-11-17
 flowchart TB
     P1["01 整体介绍：三层运行时链路"] --> T2["<b>02 Tensor 与内存布局</b><br/>Storage · shape · stride"]
     T2 --> A3["03 Autograd 与动态图"]
-    A3 --> M4["04 nn.Module 与训练系统"]
-    T2 --> D5["<b>05 Dispatcher 与算子系统</b><br/>一切能力建立在它之上"]
+    A3 --> M4["<b>04 nn.Module</b><br/>登记、遍历与调用"]
+    M4 --> M5["<b>05 训练系统</b><br/>Optimizer、DataLoader、checkpoint"]
+    T2 --> D5["<b>06 Dispatcher 与算子系统</b><br/>一切能力建立在它之上"]
     A3 --> D5
-    D5 --> X6["06 C++ 扩展与自定义算子"]
-    D5 --> C7["<b>07 编译执行与图优化</b><br/>torch.compile"]
-    M4 & C7 --> P8["<b>08 性能优化与调试</b><br/>profiler、Roofline"]
-    P8 --> D9["<b>09 分布式 PyTorch</b><br/>DDP / FSDP / 并行"]
-    X6 & D9 --> E10["<b>10 工程体系</b><br/>一次改动怎么到达用户"]
+    D5 --> X6["07 C++ 扩展与自定义算子"]
+    D5 --> C7["<b>08 编译执行与图优化</b><br/>torch.compile"]
+    M5 & C7 --> P8["<b>09 性能优化与调试</b><br/>profiler、Roofline"]
+    P8 --> D9["<b>10 分布式 PyTorch</b><br/>DDP / FSDP / 并行"]
+    X6 & D9 --> E10["<b>11 工程体系</b><br/>一次改动怎么到达用户"]
 
 ```
 
 ## 一、总览：系列回答的问题与主线
 
-系列的主张是：**PyTorch 不是一个 Python 库，而是一条分层的运行时链路——Python 表达、C++ 运行时、CUDA 执行——每一层各解决一件事，而所有能力（求导、跨设备、编译、分布式）都建立在同一个算子系统之上**。三条线索贯穿十篇：抽象线（Tensor → Autograd → Module → Operator → Compiler）、执行线（Python → C++ → CUDA → Kernel → Hardware）、工程线（Training → Profiling → Distributed → Testing → Build）。读每一篇时问的都是同一组问题：这一层的职责是什么、边界在哪、代价是多少。
+系列的主张是：**PyTorch 不是一个 Python 库，而是一条分层的运行时链路——Python 表达、C++ 运行时、CUDA 执行——每一层各解决一件事，而所有能力（求导、跨设备、编译、分布式）都建立在同一个算子系统之上**。三条线索贯穿十一篇：抽象线（Tensor → Autograd → Module → Operator → Compiler）、执行线（Python → C++ → CUDA → Kernel → Hardware）、工程线（Training → Profiling → Distributed → Testing → Build）。读每一篇时问的都是同一组问题：这一层的职责是什么、边界在哪、代价是多少。
 
 | 篇 | 回答的问题 | 一句话结论 | 必记的数字 / 公式 |
 |---|---|---|---|
 | [《PyTorch 整体介绍》](/pytorch-overall-introduction.html) | 执行 `torch.add(x, y)` 时内部发生了什么？ | 五个职责层、一条动态调用路径、四层源码；Autograd 只是 Operator Table 上优先级更高的一个 Key | 职责六层<br/>源码四层 `torch/` → `torch/csrc/` → `aten/src/ATen/` → `c10/`，依赖只能向下<br/>四个边界<br/>2.0 于 2023 年 3 月 15 日发布 |
 | [《Tensor 与内存布局》](/pytorch-tensor-and-memory-layout.html) | Tensor 到底是什么？ | 数据、形状、布局、类型、设备与生命周期的组合；view 只改元数据，`contiguous` / `.to()` / `clone` 才复制 | `offset = storage_offset + Σ i_k × stride_k`<br/>`[2,3,4]` 连续 strides `(12, 4, 1)`<br/>fp16 最大 65504、bf16 尾数 7 位<br/>`expand` 的 stride 为 0<br/>`allocated` 与 `reserved` 不是一个东西 |
 | [《自动求导与动态计算图》](/pytorch-autograd-and-dynamic-computation-graph.html) | PyTorch 如何把链式法则变成一次沿图的反向遍历？ | 前向就地建图，每个 `Node.apply` 算一次 VJP，梯度 `+=` 到叶子的 `.grad`；保存一个输出等于保存整张图 | 每节点算 VJP 不物化 Jacobian（`[B, 4096]` 层每样本 $$4096^2$$ 个数）<br/>`.grad` 是累加<br/>version counter 抓 in-place<br/>`gradcheck` 用 float64 |
-| [《nn.Module 与训练系统》](/pytorch-module-and-training-system.html) | 模型结构、参数状态、数据管线和训练循环如何组织成可保存、可迁移的系统？ | `__setattr__` 的注册机制决定框架能否发现对象；一切状态都在 `state_dict` 里 | Adam 训练每参数 16 B（4 + 4 + 4 + 4），7B → 112 GB<br/>GradScaler 初始 65536、溢出 ÷2、连续 2000 步 ×2<br/>`prefetch_factor` 默认 2<br/>worker 是进程 |
+| [《nn.Module》](/pytorch-nn-module-registration-traversal-and-call.html) | 写下 `self.fc = nn.Linear(...)` 之后，框架怎么找到它和它的权重？`model(x)` 与 `model.forward(x)` 差在哪？ | 每个 Module 实例有三张登记表，`__setattr__` 按值的类型登记；`parameters()`、`.to()`、`train()`、`state_dict()` 是沿 `_modules` 的同一个递归 | list 不是 Module，要用 `ModuleList`<br/>`eval()` 只改 `training` 标志，不关梯度<br/>`state_dict()` 返回的是引用<br/>hook 在 `__call__` 里，直接调 `forward` 会跳过 |
+| [《训练系统》](/pytorch-training-system-optimizer-dataloader-and-checkpoint.html) | 一次迭代里模型、优化器、数据管线各持有什么、谁读谁写？中断后要恢复哪些状态？ | 模型和优化器指向同一批 Parameter 对象；恢复训练要恢复模型、优化器、调度器、缩放器的 `state_dict` 和进度 | Adam 训练每参数 16 B（4 + 4 + 4 + 4），7B → 112 GB<br/>GradScaler 初始 65536、溢出 ÷2、连续 2000 步 ×2<br/>`prefetch_factor` 默认 2<br/>worker 是进程 |
 | [《Dispatcher 与算子系统》](/pytorch-dispatcher-and-operator-system.html) | 谁决定 `x + y` 调用哪个 Kernel？ | 开发态填表（定义 → 注册 → 实现）、运行态查表（入口 → 分发 → 执行），交汇于 Operator Table；功能 Key 做完事再次分发 | DispatchKeySet = 各输入 OR + TLS include − exclude，取最高优先级<br/>一次 `add` 两次经过 Dispatcher<br/>五种实现模式<br/>开了 autocast 时，`mm` 这类有 autocast 实现的算子：AutocastCUDA → AutogradCUDA → CUDA |
 | [《C++ 扩展与自定义算子》](/pytorch-cpp-extension-and-custom-operators.html) | 自己写一个算子，怎么接入算子系统？ | 三步、两种接入、四个阶段；实现层必须处理 device、dtype、stride、生命周期四件事 | `blocks = (n + 255) / 256`<br/>warp 32 线程、取数按 32 B 扇区，stride 2 访问带宽利用 50%，最坏多搬 8 倍<br/>`gradcheck` 必须 float64<br/>ABI：`_GLIBCXX_USE_CXX11_ABI` 一致 |
 | [《编译执行与图优化》](/pytorch-compilation-and-graph-optimization.html) | `torch.compile` 到底做了什么？ | 前端 Dynamo 捕获、中端 AOTAutograd 变换、后端 Inductor 生成，共享 FX Graph；运行时靠 Guard 决定复用 | `f` 热路径：3 次分发 → 0 次、3 次 launch → 2 次<br/>Guard `size[0] == 128` → `s0 > 64`<br/>缓存条目上限 8<br/>`backend="eager"` / `"aot_eager"` / `"inductor"` |
@@ -57,14 +59,14 @@ flowchart TB
 | [《分布式 PyTorch》](/pytorch-distributed-training.html) | 一张卡放不下或跑不完时，如何切分状态并让通信与计算重叠？ | 五类状态各做一个决定（复制 / 分片），每个决定对应一种集合通信原语与一个时机 | ring all_reduce 每 rank 收发 $$2(N-1)/N \cdot n$$ → 2n<br/>DDP 2P、FSDP 3P<br/>每 rank 静态显存 16P → 16P/N<br/>TP 每层 4 次 all_reduce、只在节点内<br/>PP 气泡 $$(K-1)/(M+K-1)$$ |
 | [《PyTorch 的工程体系》](/pytorch-engineering-system.html) | 它怎么做到一直正确、一直可用？ | 一次改动过七关，守住正确性、性能、兼容性；框架工程是在组合爆炸下求可行 | 2000+ 算子 × 约 15 种 dtype × 设备 × 布局 × 模式 → 几十万测试实例<br/>五种 oracle<br/>`pull` 层约两小时<br/>小版本每三到四个月、cut 距发布约 6 周<br/>弃用保留至少一个小版本（通常两个） |
 
-Table: 十篇的核心问题、结论与必记公式
+Table: 十一篇的核心问题、结论与必记公式
 
 ### 1. 本文的章节安排
 
 | 章 | 内容 |
 |---|---|
 | 二 | 逐篇回顾：核心问题、结论、必记、常见误解 |
-| 三 | 贯穿十篇的五条线：Tensor 元数据向下决定访存、Autograd 是一个 Key、固定成本与"少而大"、16 B/参数这笔账、契约与实现分离 |
+| 三 | 贯穿十一篇的五条线：Tensor 元数据向下决定访存、Autograd 是一个 Key、固定成本与"少而大"、16 B/参数这笔账、契约与实现分离 |
 | 四 | 常见误区表 |
 | 五 | 通关自测：A 判断与计算 10 题、B 跨篇综合 5 题、C 面试题 7 题、D 掌握判据 |
 | 六 | 下一步 |
@@ -120,23 +122,40 @@ Table: 本文的章节安排
 
 **常见误解**："`requires_grad` 表示有没有梯度"——它是"要不要追踪"的开关。另一个："`model.eval()` 关闭了梯度"——它只切换 Module 行为，与 `no_grad()` / `inference_mode()` 是两回事。
 
-### 4. 第四篇：nn.Module 与训练系统
+### 4. 第四篇：nn.Module
 
-**核心问题**：PyTorch 如何把模型结构、参数状态、数据管线和训练循环组织成一个可以保存、迁移、复用和扩展的系统？
+**核心问题**：为什么 `Parameter` 会被 Optimizer 自动发现？为什么 list 里的 `Linear` 和普通 Tensor 不会进入 `state_dict`，也不会随 `.to()` 迁移？`'blocks.0.bn.weight'` 这样的名字是怎么来的？为什么 `model.eval()` 不等于关闭梯度？`model(x)` 与 `model.forward(x)` 差在哪里？
 
-**结论**：一切靠 `nn.Module` 的注册机制：`__setattr__` 拦截赋值，把 `Parameter` 登进 `_parameters`、子 Module 登进 `_modules`、`register_buffer` 登进 `_buffers`；只有被登记的对象才参与 `parameters()` 遍历、`state_dict()` 保存、`.to()` 递归迁移与 `train()` / `eval()` 切换——Python list 里的 Module 不会被登记，要用 `ModuleList`。`state_dict` 把状态表示为"限定名 → Tensor"的有序字典，`load_state_dict` 按名字对齐，`strict=False` 会把缺失与多余的键都只记录不报错；优化器有自己的 `state_dict`，两者一起才是 checkpoint；`torch.save` 是 pickle，`weights_only=True` 用受限 unpickler 防任意代码执行。Optimizer 持有 param groups 与 `state`：FP32 + Adam 下每个参数对应 param、grad、`exp_avg`、`exp_avg_sq` 四块各 4 B，合计 16 B，7B 模型静态就是 112 GB——[《性能优化与调试》](/pytorch-performance-optimization-and-debugging.html)与[《分布式 PyTorch》](/pytorch-distributed-training.html)所有显存账的基准。数据管线由 `Dataset`（取一条）、`Sampler`（出索引）、`DataLoader`（worker 进程、`collate`、`pin_memory` 线程、预取）组成；GPU 利用率低不一定是 Kernel 问题，可能是 DataLoader 没及时供给。混合精度里 autocast 在算子层按算子选 dtype，`GradScaler` 处理 fp16 缩放：`scaler.step()` 内部才 unscale，裁剪前要显式 `unscale_`。
+**结论**：每个 Module 实例的 `__dict__` 里有三张表：`_modules`、`_parameters`、`_buffers`。`__setattr__` 在赋值时按值的运行时类型把它登记进其中一张，都不是才当普通属性；`__getattr__` 在普通查找失败后去三张表里取。`parameters()`、`.to()`、`train()`、`state_dict()` 是同一个递归：从根沿 `_modules` 先序走遍整棵树，对每个节点的表做同一件事。所以 Optimizer 拿到的是登记过的 Parameter；list 里的 Module 和普通 Tensor 不在表里，这些 API 都看不到它们。名字是从根到节点一路上 `_modules` 的键用点号连起来，再加表里的键。`_apply` 给 Parameter 换数据、对象不换，给 Buffer 换表项。`train()` / `eval()` 只是把每个节点的 `training` 改成同一个布尔值，读它的是 Dropout、BatchNorm；关梯度记录是 `no_grad` / `inference_mode` 的事。`state_dict` 是遍历时把 Parameter 和要保存的 Buffer 写进一个字典，返回的 Tensor 与参数共用存储；`load_state_dict` 按键对齐，`strict=False` 把缺失与多余的键只记录不报错。`model(x)` 走 `__call__`，在 `forward` 前后执行登记在这个实例上的 hook，直接调 `forward` 会跳过。
+
+**必记**：
+
+- 三张表：`_modules`、`_parameters`、`_buffers`，每个实例各有一份；子类 `__init__` 要先调 `super().__init__()`。
+- 四种放法：Parameter（进 `parameters()` 和 `state_dict`，随 `.to()`）、Buffer（不进 `parameters()`）、`persistent=False` 的 Buffer（也不进 `state_dict`）、普通属性（三样都没有）。
+- 同一个 Parameter 在 `parameters()` 里只出现一次，权重共享不会被更新两遍。
+- 验证和推理：`model.eval()` 加 `torch.inference_mode()`，两件事各管各的。
+- `state_dict()` 返回引用，要留一份快照得 `clone()`；`torch.load` 自 2.6 起默认 `weights_only=True`。
+
+**常见误解**："`self.running_mean = t` 与 `register_buffer` 一样"——普通 Tensor 属性不进 `state_dict`、不随 `.to()` 迁移。另一个："`load_state_dict(strict=False)` 更安全"——它是"加载了 checkpoint 但效果像没训过"的最常见来源。
+
+### 5. 第五篇：训练系统
+
+**核心问题**：`optimizer.step()` 是怎样改到模型参数的？冻结参数之后，BatchNorm 的统计量为什么还在变？为什么 DataLoader 可能成为训练瓶颈？恢复训练时只加载模型权重，会发生什么？
+
+**结论**：Optimizer 的 `param_groups` 里放的是 Parameter 的引用，与模型的 `_parameters` 表指向同一批对象；`backward()` 把梯度写在对象的 `.grad` 上，`step()` 读 `.grad` 并原地改值，下一次前向读到的就是新值。`state` 以 Parameter 为键放每个参数的统计量，第一次 `step()` 才创建：FP32 + Adam 下每个参数对应 param、grad、`exp_avg`、`exp_avg_sq` 四块各 4 B，合计 16 B，7B 模型静态就是 112 GB——[《性能优化与调试》](/pytorch-performance-optimization-and-debugging.html)与[《分布式 PyTorch》](/pytorch-distributed-training.html)所有显存账的基准。`requires_grad_(False)` 只让 Parameter 没有梯度，`step()` 遇到 `.grad is None` 整个跳过；BatchNorm 的统计量是 Buffer，由训练状态下的前向更新，要对模块调 `.eval()` 才不动。数据管线由 `Dataset`（第 i 个样本是什么）、`Sampler`（顺序）、`DataLoader`（派发索引、worker 进程、`collate`、`pin_memory` 线程、预取）组成；数据准备得比 GPU 消费得慢时结果队列是空的，GPU 在等 batch，所以 GPU 利用率低不一定是 Kernel 的问题。混合精度里 autocast 按算子选精度、不改参数，`GradScaler` 给 fp16 的小梯度留出范围。恢复训练要恢复模型、优化器、调度器、缩放器的 `state_dict` 和进度；只加载模型权重不报错，优化器的统计量从 0 开始，训练不再沿原来的轨迹。
 
 **必记**：
 
 - 16 B/参数 = 4（param）+ 4（grad）+ 4（`exp_avg`）+ 4（`exp_avg_sq`）；其中一半属于 Optimizer state。
-- GradScaler：初始 scale 65536，溢出 ÷2，连续 2000 步正常 ×2；`update()` 必须在每步 `step()` 之后。
-- `DataLoader(num_workers=4)` 的 worker 是进程（绕开 GIL），每个 epoch 重启除非 `persistent_workers`；`prefetch_factor` 默认 2，结果队列深度 = `num_workers × prefetch_factor`。
-- `pin_memory=True` 在主进程的专用线程做，之后 `to("cuda", non_blocking=True)` 才是真正异步 DMA。
-- 训练问题排查顺序：Module 注册 → Parameter 被发现 → Buffer 迁移 → 同一 device → DataLoader 供给 → loss 连到参数 → grad 清零与更新 → checkpoint 完整。
+- AdamW 第一步每个参数的步长都是 lr，只看梯度的符号；权重衰减直接乘在参数上。
+- GradScaler：初始 scale 65536，溢出 ÷2，连续 2000 步正常 ×2；`update()` 必须在每步 `step()` 之后。bf16 不需要它。
+- `DataLoader(num_workers=4)` 的 worker 是进程（绕开 GIL），每个 epoch 重启除非 `persistent_workers`；`prefetch_factor` 默认 2，最多预先派出 `num_workers × prefetch_factor` 个 batch。
+- `pin_memory=True` 在主进程的专用线程做，之后 `to("cuda", non_blocking=True)` 才是真正异步的拷贝。
+- 模型的 `state_dict` 按名字对齐，优化器的按位置对齐；先 `model.to(device)` 再加载优化器状态。
 
-**常见误解**："`self.running_mean = t` 与 `register_buffer` 一样"——普通 Tensor 属性不进 `state_dict`、不随 `.to()` 迁移。另一个："`load_state_dict(strict=False)` 更安全"——它是"加载了 checkpoint 但效果像没训过"的最常见来源。
+**常见误解**："冻结了参数，这一层就完全不变了"——BatchNorm 的 `running_mean` 还在更新。另一个："恢复训练加载权重就够了"——不报错，但 loss 在恢复点会跳变。
 
-### 5. 第五篇：Dispatcher 与算子系统
+### 6. 第六篇：Dispatcher 与算子系统
 
 **核心问题**：写下 `z = x + y` 时，谁决定这个操作对应哪个算子、位于哪个设备、是否需要 Autograd、最终调用哪个 Kernel？
 
@@ -152,7 +171,7 @@ Table: 本文的章节安排
 
 **常见误解**："Dispatcher 是按 device 的 if/else"——它是多维、可多次的运行时分发系统，Key 由元数据与执行上下文合成。另一个："Schema、Dispatcher、ATen、TensorIterator 是一条直线"——它们分属开发态与运行态两个维度。
 
-### 6. 第六篇：C++ 扩展与自定义算子
+### 7. 第七篇：C++ 扩展与自定义算子
 
 **核心问题**：自己写一个算子（`scale_shift(x, alpha, beta) = alpha * x + beta`），把它接入 PyTorch 的算子系统，要做哪几件事、用什么工具、按什么顺序练？
 
@@ -168,7 +187,7 @@ Table: 本文的章节安排
 
 **常见误解**："用 pybind11 导出一个函数就是自定义算子"——那只是普通函数，不进 Operator Table，Autograd、Meta、`torch.compile` 都看不见它。另一个："在开发机上能跑就能交付"——PyTorch 版本、CUDA 版本、C++ ABI、编译器、GPU 架构任一不一致都可能加载失败或静默崩溃。
 
-### 7. 第七篇：编译执行与图优化
+### 8. 第八篇：编译执行与图优化
 
 **核心问题**：`torch.compile` 到底做了什么？它为什么不是"把 Python 翻译成 CUDA"？
 
@@ -184,7 +203,7 @@ Table: 本文的章节安排
 
 **常见误解**："`torch.compile` 就是先 `symbolic_trace` 再优化"——`symbolic_trace` 对 Proxy 做 `bool()` 直接报错，Dynamo 在字节码层重新实现了捕获。另一个："Guard 失败与 graph break 是一回事"——前者是调用时的失效、决定是否重编，后者是捕获时的边界、决定图有多大。
 
-### 8. 第八篇：性能优化与调试
+### 9. 第九篇：性能优化与调试
 
 **核心问题**：如何判断一个 PyTorch 程序慢，以及如何定位它为什么慢？
 
@@ -201,7 +220,7 @@ Table: 本文的章节安排
 
 **常见误解**："GPU 利用率低就去优化 Kernel"——利用率低说明 GPU 在等 CPU 或同步点，此时优化任何 Kernel 都无效。另一个："`reserved` 高是泄漏"——那是 caching allocator 的缓存；`empty_cache()` 不解决碎片，只减少 `reserved`。
 
-### 9. 第九篇：分布式 PyTorch
+### 10. 第十一篇：分布式 PyTorch
 
 **核心问题**：当一张卡放不下模型或跑不完数据时，PyTorch 如何把计算和状态切分到多个设备，并让通信与计算重叠？
 
@@ -218,7 +237,7 @@ Table: 本文的章节安排
 
 **常见误解**："FSDP 比 DDP 省显存也省通信"——它不省通信：按元素数 3P 对 2P，按字节在常见 dtype 配置下持平；省的是 16P → 16P/N 的显存。另一个："加卡就该线性加速"——总 batch 不变时 per-rank 计算随 N 缩小，而带宽项通信量不随 N 减少，两条曲线会交叉。
 
-### 10. 第十篇：PyTorch 的工程体系
+### 11. 第十一篇：PyTorch 的工程体系
 
 **核心问题**：前九篇描述的是一个已经正确运行的系统——它是怎么做到一直正确、一直可用的？
 
@@ -239,7 +258,7 @@ Table: 本文的章节安排
 
 ### 1. Tensor 元数据一路向下决定访存
 
-[《Tensor 与内存布局》](/pytorch-tensor-and-memory-layout.html)建立的六个字段——尤其是 stride 与 dtype——不只是解释"view 为什么不复制"，它们决定了下面每一层的行为。[《Dispatcher 与算子系统》](/pytorch-dispatcher-and-operator-system.html)的 TensorIterator 消费的正是 shape / stride / storage_offset / dtype：构造迭代空间、检测连续布局、划分并行块，Kernel 只表达对一个元素做什么。[《C++ 扩展与自定义算子》](/pytorch-cpp-extension-and-custom-operators.html)把同一件事放到自定义 Kernel 里：`data_ptr<T>()` 返回的是 `storage_offset` 之后的起始地址，对非连续 Tensor 直接一维遍历会得到错误结果，所以要么 `contiguous()` 用一次拷贝换 Kernel 简单、要么 TensorIterator 用地址计算换零拷贝；而 warp 内 32 个线程访问连续地址才能把 32 B 扇区用满，跨步 2 就只剩 50% 带宽利用。[《性能优化与调试》](/pytorch-performance-optimization-and-debugging.html)给出后果的度量：逐元素算子几乎总是 memory-bound，时间由字节数除以带宽决定；单个转置 view 参与运算并不慢（TensorIterator 沿物理布局遍历），两个输入布局正交时才掉带宽；bf16 把数据量减半，所以同一个 Kernel 时间大致减半。《Tensor 与内存布局》的 dtype 位域（fp16 5/10、bf16 8/7）在[《nn.Module 与训练系统》](/pytorch-module-and-training-system.html)成为 GradScaler 存在的理由，在《性能优化与调试》成为 Tensor Core 16 倍算力与"主参数必须保留 fp32 副本"的依据。
+[《Tensor 与内存布局》](/pytorch-tensor-and-memory-layout.html)建立的六个字段——尤其是 stride 与 dtype——不只是解释"view 为什么不复制"，它们决定了下面每一层的行为。[《Dispatcher 与算子系统》](/pytorch-dispatcher-and-operator-system.html)的 TensorIterator 消费的正是 shape / stride / storage_offset / dtype：构造迭代空间、检测连续布局、划分并行块，Kernel 只表达对一个元素做什么。[《C++ 扩展与自定义算子》](/pytorch-cpp-extension-and-custom-operators.html)把同一件事放到自定义 Kernel 里：`data_ptr<T>()` 返回的是 `storage_offset` 之后的起始地址，对非连续 Tensor 直接一维遍历会得到错误结果，所以要么 `contiguous()` 用一次拷贝换 Kernel 简单、要么 TensorIterator 用地址计算换零拷贝；而 warp 内 32 个线程访问连续地址才能把 32 B 扇区用满，跨步 2 就只剩 50% 带宽利用。[《性能优化与调试》](/pytorch-performance-optimization-and-debugging.html)给出后果的度量：逐元素算子几乎总是 memory-bound，时间由字节数除以带宽决定；单个转置 view 参与运算并不慢（TensorIterator 沿物理布局遍历），两个输入布局正交时才掉带宽；bf16 把数据量减半，所以同一个 Kernel 时间大致减半。《Tensor 与内存布局》的 dtype 位域（fp16 5/10、bf16 8/7）在[《训练系统》](/pytorch-training-system-optimizer-dataloader-and-checkpoint.html)成为 GradScaler 存在的理由，在《性能优化与调试》成为 Tensor Core 16 倍算力与"主参数必须保留 fp32 副本"的依据。
 
 ### 2. Autograd 是一个 DispatchKey
 
@@ -251,7 +270,7 @@ Table: 本文的章节安排
 
 ### 4. 16 B/参数这笔账
 
-同一个数字在三篇里各算一次。[《nn.Module 与训练系统》](/pytorch-module-and-training-system.html)在 Optimizer 一章第一次写下它：FP32 + Adam 下每个参数对应 param、grad、`exp_avg`、`exp_avg_sq` 四块各 4 B，7B 模型 112 GB，其中一半是 Optimizer state，并预告它是多卡训练最先被切分的状态。[《性能优化与调试》](/pytorch-performance-optimization-and-debugging.html)把它放进显存的构成——前三项是静态的、与 batch 无关，激活值随 batch 线性增长；并指出混合精度下这个数字不变（原生 autocast：参数与 `.grad` 都还是 fp32；bf16 主流程：bf16 参数 2 + bf16 梯度 2 + fp32 主参数 4 + m 4 + v 4），收益全在激活值上；案例里 38M 参数的小模型静态部分微不足道，checkpointing 换 batch 反而不值得。[《分布式 PyTorch》](/pytorch-distributed-training.html)以它为所有显存账的基准：DDP 每卡 16P，ZeRO-1 4P + 12P/N，ZeRO-2 2P + 14P/N，FSDP 16P/N；7B 模型 8 卡 FSDP 静态 14 GB，激活 143 GB 远超显存，《性能优化与调试》"不值得"的 checkpointing 在这里成为必需（激活降到约 13 GB，代价 +33% 计算）；HSDP 的代价正是静态显存从 3.5 GB 回到 14 GB。[《PyTorch 的工程体系》](/pytorch-engineering-system.html)的升级 playbook 第 5 步"旧 checkpoint 在新版本加载并续训"，加载的就是这 16 B 里属于 `state_dict` 与优化器 `state_dict` 的部分。
+同一个数字在三篇里各算一次。[《训练系统》](/pytorch-training-system-optimizer-dataloader-and-checkpoint.html)在 Optimizer 一章第一次写下它：FP32 + Adam 下每个参数对应 param、grad、`exp_avg`、`exp_avg_sq` 四块各 4 B，7B 模型 112 GB，其中一半是 Optimizer state，并预告它是多卡训练最先被切分的状态。[《性能优化与调试》](/pytorch-performance-optimization-and-debugging.html)把它放进显存的构成——前三项是静态的、与 batch 无关，激活值随 batch 线性增长；并指出混合精度下这个数字不变（原生 autocast：参数与 `.grad` 都还是 fp32；bf16 主流程：bf16 参数 2 + bf16 梯度 2 + fp32 主参数 4 + m 4 + v 4），收益全在激活值上；案例里 38M 参数的小模型静态部分微不足道，checkpointing 换 batch 反而不值得。[《分布式 PyTorch》](/pytorch-distributed-training.html)以它为所有显存账的基准：DDP 每卡 16P，ZeRO-1 4P + 12P/N，ZeRO-2 2P + 14P/N，FSDP 16P/N；7B 模型 8 卡 FSDP 静态 14 GB，激活 143 GB 远超显存，《性能优化与调试》"不值得"的 checkpointing 在这里成为必需（激活降到约 13 GB，代价 +33% 计算）；HSDP 的代价正是静态显存从 3.5 GB 回到 14 GB。[《PyTorch 的工程体系》](/pytorch-engineering-system.html)的升级 playbook 第 5 步"旧 checkpoint 在新版本加载并续训"，加载的就是这 16 B 里属于 `state_dict` 与优化器 `state_dict` 的部分。
 
 ### 5. 契约与实现分离
 
@@ -268,7 +287,7 @@ Table: 本文的章节安排
 | 两条异步时间线、Stream | 四、八、九 | 四 pinned memory + `non_blocking` 才真正异步<br/>八 计时必须同步、五类瓶颈的根源<br/>九 NCCL 通信是独立 stream 上的 Kernel，`Work.wait()` 是 stream 依赖 |
 | checkpoint / `state_dict` | 四、九、十 | 四 模型与优化器两份 `state_dict`、`weights_only`<br/>九 分布式 Checkpoint<br/>十 `_version` 升级机制与 playbook 第 5 步 |
 
-Table: 贯穿十篇的概念及其关系
+Table: 贯穿十一篇的概念及其关系
 
 ## 四、常见误区
 
@@ -278,8 +297,8 @@ Table: 贯穿十篇的概念及其关系
 | `reshape` 总是零拷贝 | 不连续时先 `contiguous()` 复制再 view | 能 view 就 view，否则复制；返回值是否共享内存不确定 | [《Tensor 与内存布局》](/pytorch-tensor-and-memory-layout.html) |
 | `del x` 后显存就释放了 | 小 view 仍持有同一 Storage；释放的块只回缓存 | 用 `.clone()` / `.item()` 切断共享；`reserved` 不降是缓存不是泄漏 | [《Tensor 与内存布局》](/pytorch-tensor-and-memory-layout.html) |
 | 把 `loss` 存进 list 只是保存一个数 | `loss` 通过 `grad_fn` 持有整张图与所有激活 | 用 `loss.item()` 或 `.detach()`；泄漏几乎总是持有了带 `grad_fn` 的 Tensor | [《自动求导与动态计算图》](/pytorch-autograd-and-dynamic-computation-graph.html) |
-| `model.eval()` 关闭了梯度 | 它只切换 Module 行为（dropout、BN） | 评估要 `eval()` + `inference_mode()` 一起用 | [《nn.Module 与训练系统》](/pytorch-module-and-training-system.html) |
-| `self.layers = [nn.Linear(...) ...]` 会被 Module 管理 | list 不是 Module，`__setattr__` 不登记 | 用 `nn.ModuleList` / `nn.Sequential`，否则不进优化器、不进 `state_dict`、不迁移 | [《nn.Module 与训练系统》](/pytorch-module-and-training-system.html) |
+| `model.eval()` 关闭了梯度 | 它只切换 Module 行为（dropout、BN） | 评估要 `eval()` + `inference_mode()` 一起用 | [《nn.Module》](/pytorch-nn-module-registration-traversal-and-call.html) |
+| `self.layers = [nn.Linear(...) ...]` 会被 Module 管理 | list 不是 Module，`__setattr__` 不登记 | 用 `nn.ModuleList` / `nn.Sequential`，否则不进优化器、不进 `state_dict`、不迁移 | [《nn.Module》](/pytorch-nn-module-registration-traversal-and-call.html) |
 | Dispatcher 是按 device 的 if/else | Key 由元数据与 TLS 合成，功能 Key 再次分发 | 多维、可多次的运行时分发系统；一次 `add` 两次经过 Dispatcher | [《Dispatcher 与算子系统》](/pytorch-dispatcher-and-operator-system.html) |
 | 自定义 Kernel 处理连续 float32 就够了 | dtype、device、stride、空 Tensor、生命周期、backward 都要处理 | `AT_DISPATCH` 展开 dtype、`CUDAGuard` 切设备、`contiguous()` 或 TensorIterator、`register_fake` | [《C++ 扩展与自定义算子》](/pytorch-cpp-extension-and-custom-operators.html) |
 | `torch.compile` 把 Python 翻译成 CUDA | 它只捕获可分析的 Tensor 计算，把不能确定的部分变成 Guard | 能确定的固化进代码，不能确定的变成运行时检查；捕获不了就 graph break 退回 Eager | [《编译执行与图优化》](/pytorch-compilation-and-graph-optimization.html) |
@@ -398,7 +417,7 @@ Table: 常见误区与正确说法
 
    <details markdown="1"><summary>答案</summary>
 
-   [《分布式 PyTorch》](/pytorch-distributed-training.html)："为什么加卡不线性"的第三组原因——总 batch 不变时 per-rank batch 变成 1/8，Kernel 变小；[《性能优化与调试》](/pytorch-performance-optimization-and-debugging.html)：单个 Kernel 的 GPU 时间低于 10～30 µs 的 CPU 固定成本就是 launch-bound，处方是增大 per-rank batch、融合 / `torch.compile`、CUDA Graphs、fused 优化器；[《nn.Module 与训练系统》](/pytorch-module-and-training-system.html)：也要排除 DataLoader 供给不足（GPU 大段空白、CPU 停在 DataLoader）。同时检查通信是否暴露（《分布式 PyTorch》 DDP 最后一个桶无法重叠）。
+   [《分布式 PyTorch》](/pytorch-distributed-training.html)："为什么加卡不线性"的第三组原因——总 batch 不变时 per-rank batch 变成 1/8，Kernel 变小；[《性能优化与调试》](/pytorch-performance-optimization-and-debugging.html)：单个 Kernel 的 GPU 时间低于 10～30 µs 的 CPU 固定成本就是 launch-bound，处方是增大 per-rank batch、融合 / `torch.compile`、CUDA Graphs、fused 优化器；[《训练系统》](/pytorch-training-system-optimizer-dataloader-and-checkpoint.html)：也要排除 DataLoader 供给不足（GPU 大段空白、CPU 停在 DataLoader）。同时检查通信是否暴露（《分布式 PyTorch》 DDP 最后一个桶无法重叠）。
 
    </details>
 
@@ -494,9 +513,9 @@ Table: 常见误区与正确说法
 
 | 水平 | 表现 |
 |---|---|
-| 读过 | 能说出十篇各讲什么；知道 stride、`grad_fn`、DispatchKey、Guard、launch-bound、all_reduce、OpInfo 这些名词 |
+| 读过 | 能说出十一篇各讲什么；知道 stride、`grad_fn`、DispatchKey、Guard、launch-bound、all_reduce、OpInfo 这些名词 |
 | 掌握 | A 组能不翻书算出 8 题以上<br/>B 组能说出每题用了哪几篇的什么<br/>拿到一段慢的训练代码能先判断 GPU 在等谁、拿到一个分布式配置能算出每卡显存与每 step 通信量 |
-| 能教人 | C 组每题能给出全部要点并预判追问；能解释十篇里每个反直觉结论（Autograd 只是一个 Key、FSDP 通信比 DDP 多 50%、低精度对 launch-bound 无效、`empty_cache()` 不解决碎片、flaky 不能靠重跑）为什么成立 |
+| 能教人 | C 组每题能给出全部要点并预判追问；能解释十一篇里每个反直觉结论（Autograd 只是一个 Key、FSDP 通信比 DDP 多 50%、低精度对 launch-bound 无效、`empty_cache()` 不解决碎片、flaky 不能靠重跑）为什么成立 |
 
 Table: 掌握程度的判据
 
@@ -504,7 +523,7 @@ Table: 掌握程度的判据
 
 ## 六、下一步
 
-十篇讲的是 PyTorch 本身：编程模型、算子系统、编译器、性能与分布式运行时、工程体系。几个紧邻的方向不在范围内，总纲的边界一节已经列出——Python 语言本身（CPython 的对象模型、GIL）、C++ 语言本身（模板、RAII、静态注册）、单个 CUDA Kernel 的内部优化（共享内存、Tensor Core 编程）、LLM 推理系统（Continuous Batching、KV Cache、Prefill / Decode 分离）。本系列覆盖它们依赖的基础，不讨论它们自身的设计。
+十一篇讲的是 PyTorch 本身：编程模型、算子系统、编译器、性能与分布式运行时、工程体系。几个紧邻的方向不在范围内，总纲的边界一节已经列出——Python 语言本身（CPython 的对象模型、GIL）、C++ 语言本身（模板、RAII、静态注册）、单个 CUDA Kernel 的内部优化（共享内存、Tensor Core 编程）、LLM 推理系统（Continuous Batching、KV Cache、Prefill / Decode 分离）。本系列覆盖它们依赖的基础，不讨论它们自身的设计。
 
 - 本系列是[《AI 算法工程师学习地图》](/ai-algorithm-engineer-learning-roadmap.html) L1 工具箱的深入篇：算法侧的[《算法工程师的工具箱》](/tooling-for-ai-algorithm-engineers.html)讲 PyTorch 的"用"——五个对象、二十行训练循环、显存的账——本系列讲"改"。没读过前者的读者可以回去补"用"的那一半。
 - 本系列在 Infra 地图上的位置与它前后的系列，见[《AI-Infra 工程师学习地图》](/ai-infra-learning-roadmap.html)；三张地图如何共享本系列，见[《AI 全栈学习地图》](/ai-fullstack-learning-roadmap.html)。

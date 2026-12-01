@@ -196,7 +196,7 @@ class CausalSelfAttention(nn.Module):
 
 ### 1. 三个投影合成一个矩阵
 
-[《Transformer 长什么样》的「Q、K、V：三个投影」一节](/transformer-architecture-from-a-sentence-to-the-next-token.html#2-qkv三个投影)里 $$W_Q, W_K, W_V$$ 是三个 $$d \times d$$ 矩阵。这里[只有一个 `c_attn`](#attn-cattn)，形状 $$d \to 3d$$（GPT-2 small：$$768 \to 2304$$）。数学上完全等价——把三个矩阵**横着拼**成一个宽矩阵，$$x$$ 乘一次得到 $$[B, T, 3d]$$，再[沿最后一维切成三段](#attn-split)就是 $$Q, K, V$$。为什么合并：一次大 GEMM 比三次小 GEMM 快（少两次 kernel launch、少两次读 $$x$$），[《PyTorch 深度实践（08）：性能优化与调试》](/pytorch-performance-optimization-and-debugging.html)讲为什么。名字 `c_attn`（c = Conv1D）沿用 OpenAI 原版代码，为了和 HF 权重对上。
+[《Transformer 长什么样》的「Q、K、V：三个投影」一节](/transformer-architecture-from-a-sentence-to-the-next-token.html#2-qkv三个投影)里 $$W_Q, W_K, W_V$$ 是三个 $$d \times d$$ 矩阵。这里[只有一个 `c_attn`](#attn-cattn)，形状 $$d \to 3d$$（GPT-2 small：$$768 \to 2304$$）。数学上完全等价——把三个矩阵**横着拼**成一个宽矩阵，$$x$$ 乘一次得到 $$[B, T, 3d]$$，再[沿最后一维切成三段](#attn-split)就是 $$Q, K, V$$。为什么合并：一次大 GEMM 比三次小 GEMM 快（少两次 kernel launch、少两次读 $$x$$），[《PyTorch 深度实践（09）：性能优化与调试》](/pytorch-performance-optimization-and-debugging.html)讲为什么。名字 `c_attn`（c = Conv1D）沿用 OpenAI 原版代码，为了和 HF 权重对上。
 
 [`c_proj`](#attn-cproj) 是[「多头：12 个头各看各的」一节](/transformer-architecture-from-a-sentence-to-the-next-token.html#6-多头12-个头各看各的)的 $$W_O$$：多头拼接后再混合一次。
 
@@ -222,7 +222,7 @@ class CausalSelfAttention(nn.Module):
 
 Table: 手写 attention 的五行与六步手算的对应
 
-那个 mask 为什么[叫 `bias`](#attn-mask)？又是为了和 OpenAI / HF 的 checkpoint 键名一致（它们把 mask 存成了一个叫 `attn.bias` 的 buffer）。`register_buffer` 让它随模型 `.to(device)`、进 `state_dict`（`from_pretrained` 里要专门把它剔掉），但不是参数、没有梯度、不进优化器。这个 buffer 只在 `self.flash` 为假时才注册：PyTorch 2.0 及以后走 Flash 路径，模型里没有 `attn.bias`，`state_dict` 里也没有这个键——[《PyTorch 深度实践（04）：nn.Module 与训练系统》](/pytorch-module-and-training-system.html)讲 buffer 与 parameter 的区别。`torch.tril(torch.ones(T, T))` 就是六步手算图里那个下三角的 0/1 矩阵，`view(1, 1, T, T)` 加两个维度是为了能广播到 `[B, nh, T, T]`。
+那个 mask 为什么[叫 `bias`](#attn-mask)？又是为了和 OpenAI / HF 的 checkpoint 键名一致（它们把 mask 存成了一个叫 `attn.bias` 的 buffer）。`register_buffer` 让它随模型 `.to(device)`、进 `state_dict`（`from_pretrained` 里要专门把它剔掉），但不是参数、没有梯度、不进优化器。这个 buffer 只在 `self.flash` 为假时才注册：PyTorch 2.0 及以后走 Flash 路径，模型里没有 `attn.bias`，`state_dict` 里也没有这个键——[《PyTorch 深度实践（04）：nn.Module——登记、遍历与调用》](/pytorch-nn-module-registration-traversal-and-call.html)讲 buffer 与 parameter 的区别。`torch.tril(torch.ones(T, T))` 就是六步手算图里那个下三角的 0/1 矩阵，`view(1, 1, T, T)` 加两个维度是为了能广播到 `[B, nh, T, T]`。
 
 ### 4. 拼回去
 
@@ -376,7 +376,7 @@ class GPT(nn.Module):
 
 ### 1. 拼结构
 
-[`nn.ModuleDict`](#gpt-dict) 装着[《Transformer 长什么样》](/transformer-architecture-from-a-sentence-to-the-next-token.html)整体结构图从下到上的部件：`wte`（token 表 $$V \times d$$）、`wpe`（位置表 $$\text{block\_size} \times d$$）、`drop`（embedding 后的 dropout）、`h`（$$n_{\text{layer}}$$ 个 `Block` 的 `ModuleList`，[《PyTorch 深度实践（04）：nn.Module 与训练系统》](/pytorch-module-and-training-system.html)讲为什么不能用普通 list）、`ln_f`（最后一次 LayerNorm）。用 `ModuleDict` 而不是直接 `self.wte = ...`，只为了让 `state_dict` 的键长成 `transformer.wte.weight`——与 HF 一致。
+[`nn.ModuleDict`](#gpt-dict) 装着[《Transformer 长什么样》](/transformer-architecture-from-a-sentence-to-the-next-token.html)整体结构图从下到上的部件：`wte`（token 表 $$V \times d$$）、`wpe`（位置表 $$\text{block\_size} \times d$$）、`drop`（embedding 后的 dropout）、`h`（$$n_{\text{layer}}$$ 个 `Block` 的 `ModuleList`，[《PyTorch 深度实践（04）：nn.Module——登记、遍历与调用》](/pytorch-nn-module-registration-traversal-and-call.html)讲为什么不能用普通 list）、`ln_f`（最后一次 LayerNorm）。用 `ModuleDict` 而不是直接 `self.wte = ...`，只为了让 `state_dict` 的键长成 `transformer.wte.weight`——与 HF 一致。
 
 [`lm_head`](#gpt-head) 是 $$d \to V$$ 的线性层，不带 bias。
 
@@ -654,7 +654,7 @@ $$\tau = 0.5$$ 等于把 logits 之间的差距放大一倍（$$2.0 - 1.0 = 1$$ 
 
 [《算法工程师的工具箱（03）：PyTorch 使用层（上）》](/pytorch-in-use-five-objects-and-a-training-loop.html)说 `weight_decay=0.1` 是"参数别太大"的惩罚。nanoGPT 不是对所有参数一视同仁：[按维度分两组](#opt-groups)——二维以上的（所有矩阵：`c_attn`、`c_proj`、`c_fc`、`wte`、`wpe`）做 decay，一维的（所有 bias、LayerNorm 的 $$\gamma$$、$$\beta$$）不做。理由：decay 是在压"权重的大小"，对矩阵这是正则化；对 LayerNorm 的缩放参数，压向 0 会直接破坏归一化后的尺度，对 bias 也没意义。这是训练 Transformer 的通行做法（HF 的 Trainer 也这么分）。
 
-[fused AdamW](#opt-fused)：PyTorch 2.0 起 `AdamW(fused=True)` 把几十个参数张量的更新合成一个 kernel，避免那一篇说的"100 个参数张量 × 10 个算子 = 1000 次 launch"（[《PyTorch 深度实践（08）：性能优化与调试》](/pytorch-performance-optimization-and-debugging.html)）；只在 CUDA 上可用，所以先检查。
+[fused AdamW](#opt-fused)：PyTorch 2.0 起 `AdamW(fused=True)` 把几十个参数张量的更新合成一个 kernel，避免那一篇说的"100 个参数张量 × 10 个算子 = 1000 次 launch"（[《PyTorch 深度实践（09）：性能优化与调试》](/pytorch-performance-optimization-and-debugging.html)）；只在 CUDA 上可用，所以先检查。
 
 ### 2. MFU：用了硬件几成算力
 

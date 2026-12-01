@@ -10,7 +10,7 @@ updated: 2026-11-17
 
 ## 总览：PyTorch 在系统里负责哪一段
 
-《PyTorch 深度实践：从 Tensor 到深度学习运行时》是一组共十篇的系列文章，面向有后端工程经验、尤其是 Java 背景、准备进入 AI-Infra 方向的工程师，系统梳理 PyTorch 从 Python API 到 C++、CUDA、编译器、性能分析和分布式运行时的主要机制。
+《PyTorch 深度实践：从 Tensor 到深度学习运行时》是一组共十一篇的系列文章，面向有后端工程经验、尤其是 Java 背景、准备进入 AI-Infra 方向的工程师，系统梳理 PyTorch 从 Python API 到 C++、CUDA、编译器、性能分析和分布式运行时的主要机制。
 
 一次训练调用，看起来只有四行：
 
@@ -28,7 +28,7 @@ optimizer.step()
 %% 图：一次训练 step 在 PyTorch 内部经过的部件，以及各篇展开的位置
 flowchart TB
     USER["<b>用户代码</b><br/>• model(inputs)<br/>• loss.backward()<br/>• optimizer.step()"]
-    MOD["<b>nn.Module 与训练循环</b><br/>• 模块树、Parameter、state_dict、Optimizer、DataLoader<br/>• 见《nn.Module 与训练系统》"]
+    MOD["<b>nn.Module 与训练循环</b><br/>• 模块树、Parameter、state_dict、Optimizer、DataLoader<br/>• 见《nn.Module》《训练系统》"]
     TEN["<b>Tensor</b><br/>• 元数据：shape、stride、dtype、device<br/>• Storage：一段设备内存<br/>• 见《Tensor 与内存布局》"]
     OP["<b>forward 里的每一次算子调用</b><br/>例如 torch.add(x, y)"]
     DISP["<b>Dispatcher</b><br/>• 按输入 Tensor 的 DispatchKeySet 查这个算子的 kernel 表<br/>• 见《Dispatcher 与算子系统》"]
@@ -174,18 +174,19 @@ flowchart TB
 
 ## 系列的整体主线
 
-十篇文章按照 PyTorch 的内部抽象逐步展开：
+十一篇文章按照 PyTorch 的内部抽象逐步展开：
 
 1. [《PyTorch 整体介绍》](/pytorch-overall-introduction.html)：建立全局地图；
 2. [《Tensor 与内存布局》](/pytorch-tensor-and-memory-layout.html)：理解 Tensor 如何表示数据；
 3. [《自动求导与动态计算图》](/pytorch-autograd-and-dynamic-computation-graph.html)：理解 Autograd 如何表示梯度计算；
-4. [《nn.Module 与训练系统》](/pytorch-module-and-training-system.html)：理解 Module 如何组织模型和训练；
-5. [《Dispatcher 与算子系统》](/pytorch-dispatcher-and-operator-system.html)：理解 Dispatcher 如何选择算子实现；
-6. [《C++ 扩展与自定义算子》](/pytorch-cpp-extension-and-custom-operators.html)：理解 Python 如何扩展到 C++ 和 CUDA；
-7. [《编译执行与图优化》](/pytorch-compilation-and-graph-optimization.html)：理解动态图如何进入编译执行；
-8. [《性能优化与调试》](/pytorch-performance-optimization-and-debugging.html)：理解程序为什么快或慢；
-9. [《分布式 PyTorch》](/pytorch-distributed-training.html)：理解多卡如何通过通信协同；
-10. [《PyTorch 的工程体系》](/pytorch-engineering-system.html)：理解一次改动如何经过测试、CI 和发布安全地到达用户。
+4. [《nn.Module》](/pytorch-nn-module-registration-traversal-and-call.html)：理解 Module 如何登记、遍历和调用模型里的对象；
+5. [《训练系统》](/pytorch-training-system-optimizer-dataloader-and-checkpoint.html)：理解优化器、数据管线和 checkpoint 如何围绕同一批参数配合；
+6. [《Dispatcher 与算子系统》](/pytorch-dispatcher-and-operator-system.html)：理解 Dispatcher 如何选择算子实现；
+7. [《C++ 扩展与自定义算子》](/pytorch-cpp-extension-and-custom-operators.html)：理解 Python 如何扩展到 C++ 和 CUDA；
+8. [《编译执行与图优化》](/pytorch-compilation-and-graph-optimization.html)：理解动态图如何进入编译执行；
+9. [《性能优化与调试》](/pytorch-performance-optimization-and-debugging.html)：理解程序为什么快或慢；
+10. [《分布式 PyTorch》](/pytorch-distributed-training.html)：理解多卡如何通过通信协同；
+11. [《PyTorch 的工程体系》](/pytorch-engineering-system.html)：理解一次改动如何经过测试、CI 和发布安全地到达用户。
 
 可以把这条主线进一步归纳为三条相互交织的线索：
 
@@ -199,22 +200,23 @@ Table: 三条相互交织的线索：抽象线、执行线、工程线
 
 这条主线按**职责层**推进，而不是按源码目录。PyTorch 的源码按库分层是 `torch/`（Python）→ `torch/csrc/`（绑定、Autograd 引擎、c10d）→ `aten/src/ATen/`（Dispatcher、算子）→ `c10/`（TensorImpl、Device、Allocator），两种分层并不重合：[《Tensor 与内存布局》](/pytorch-tensor-and-memory-layout.html)讲的 Tensor 元数据在源码上住在最底层的 c10，却是用户最先接触、其余一切所依赖的抽象，所以放在最前面。[《PyTorch 整体介绍》](/pytorch-overall-introduction.html)会给出一张"组件 → 源码位置 → 职责层 → 展开篇"的对照表；从《Tensor 与内存布局》到《分布式 PyTorch》的八篇，小结各附一张"本篇涉及的源码位置"表，把该篇讨论的机制落到具体文件；[《PyTorch 的工程体系》](/pytorch-engineering-system.html)的仓库地图则给出完整目录。读者可以随时在职责层和源码层两个坐标系之间切换。
 
-把上面几条线索、源码坐标和后文"贯穿全系列的实践线"合在一起，十篇文章可以汇总成一张表：
+把上面几条线索、源码坐标和后文"贯穿全系列的实践线"合在一起，十一篇文章可以汇总成一张表：
 
 | 篇 | 标题 | 所在线索 | 核心源码目录 | 实践落点 |
 |---|---|---|---|---|
 | 1 | [PyTorch 整体介绍](/pytorch-overall-introduction.html) | 三条线的起点：全局地图 | 全仓库四层：`torch/` → `torch/csrc/` → `aten/src/ATen/` → `c10/` | 无独立项目，建立地图与对照表 |
 | 2 | [Tensor 与内存布局](/pytorch-tensor-and-memory-layout.html) | 抽象线：Tensor | `c10/core/`（TensorImpl、StorageImpl） | 简化版 Tensor：用 shape、stride、offset 实现索引、transpose 和 contiguous copy |
 | 3 | [自动求导与动态计算图](/pytorch-autograd-and-dynamic-computation-graph.html) | 抽象线：Autograd | `torch/csrc/autograd/` | Mini-Autograd：加法与乘法节点、保存父节点、拓扑排序、反向传播 |
-| 4 | [`nn.Module` 与训练系统](/pytorch-module-and-training-system.html) | 抽象线：Module；工程线：Training | `torch/nn/` `torch/optim/` `torch/utils/data/` | 一个完整的训练程序 |
-| 5 | [Dispatcher 与算子系统](/pytorch-dispatcher-and-operator-system.html) | 抽象线：Operator；执行线：C++ | `aten/src/ATen/` `torchgen/` | 原生算子 `add` / `add_` / `add.out` 的完整路径 |
-| 6 | [C++ 扩展与自定义算子](/pytorch-cpp-extension-and-custom-operators.html) | 执行线：Python → C++ → CUDA → Kernel | `torch/csrc/` `torch/utils/cpp_extension.py` | `scale_shift` 算子（`myops` 项目）：Python 契约 → C++ CPU → CUDA → Autograd 与 Meta |
-| 7 | [编译执行与图优化](/pytorch-compilation-and-graph-optimization.html) | 抽象线：Compiler | `torch/_dynamo/` `torch/_functorch/` `torch/_inductor/` `torch/fx/` | 一个带 shape 分支的小函数，跟踪其四次调用 |
-| 8 | [性能优化与调试](/pytorch-performance-optimization-and-debugging.html) | 工程线：Profiling；执行线：Kernel → Hardware | `torch/profiler/` `c10/cuda/` `torch/cuda/` | 一个 Transformer block 的训练 step：基线 → 采集 → 归类 → 处方 → 优化报告 |
-| 9 | [分布式 PyTorch](/pytorch-distributed-training.html) | 工程线：Distributed | `torch/csrc/distributed/` `torch/distributed/` | 同一个 Transformer block 从 8 卡扩到 4 机 32 卡，算清显存与通信账 |
-| 10 | [PyTorch 的工程体系](/pytorch-engineering-system.html) | 工程线：Testing → Build | `test/` `torch/testing/` `tools/` `.github/` | 把 `myops` 项目走完构建、正确性、性能、CI、发布、兼容七关 |
+| 4 | [`nn.Module`：登记、遍历与调用](/pytorch-nn-module-registration-traversal-and-call.html) | 抽象线：Module | `torch/nn/` | 一个带嵌套、BatchNorm 和 Dropout 的小模型，逐项看它的登记表 |
+| 5 | [训练系统：Optimizer、DataLoader 与 checkpoint](/pytorch-training-system-optimizer-dataloader-and-checkpoint.html) | 工程线：Training | `torch/optim/` `torch/utils/data/` `torch/amp/` | 同一个小模型的训练循环与中断恢复实验 |
+| 6 | [Dispatcher 与算子系统](/pytorch-dispatcher-and-operator-system.html) | 抽象线：Operator；执行线：C++ | `aten/src/ATen/` `torchgen/` | 原生算子 `add` / `add_` / `add.out` 的完整路径 |
+| 7 | [C++ 扩展与自定义算子](/pytorch-cpp-extension-and-custom-operators.html) | 执行线：Python → C++ → CUDA → Kernel | `torch/csrc/` `torch/utils/cpp_extension.py` | `scale_shift` 算子（`myops` 项目）：Python 契约 → C++ CPU → CUDA → Autograd 与 Meta |
+| 8 | [编译执行与图优化](/pytorch-compilation-and-graph-optimization.html) | 抽象线：Compiler | `torch/_dynamo/` `torch/_functorch/` `torch/_inductor/` `torch/fx/` | 一个带 shape 分支的小函数，跟踪其四次调用 |
+| 9 | [性能优化与调试](/pytorch-performance-optimization-and-debugging.html) | 工程线：Profiling；执行线：Kernel → Hardware | `torch/profiler/` `c10/cuda/` `torch/cuda/` | 一个 Transformer block 的训练 step：基线 → 采集 → 归类 → 处方 → 优化报告 |
+| 10 | [分布式 PyTorch](/pytorch-distributed-training.html) | 工程线：Distributed | `torch/csrc/distributed/` `torch/distributed/` | 同一个 Transformer block 从 8 卡扩到 4 机 32 卡，算清显存与通信账 |
+| 11 | [PyTorch 的工程体系](/pytorch-engineering-system.html) | 工程线：Testing → Build | `test/` `torch/testing/` `tools/` `.github/` | 把 `myops` 项目走完构建、正确性、性能、CI、发布、兼容七关 |
 
-Table: 十篇的标题、线索、源码目录与实践落点
+Table: 十一篇的标题、线索、源码目录与实践落点
 
 这不是严格的单向依赖：
 
@@ -337,49 +339,60 @@ Tensor 不只是一个多维数组，它是**数据、布局、类型和设备�
 
 同时，本篇会解释每次 forward 为什么可以创建一张新的图，以及 Python 控制流为什么能够直接参与 Eager Mode 下的模型计算。
 
-### 4. `nn.Module` 与训练系统
+### 4. `nn.Module`：登记、遍历与调用
 
-这一篇从模型对象开始，讨论 PyTorch 如何组织参数、子模块、状态、数据和训练循环。
+这一篇只讲模型对象自己：一个 `nn.Module` 实例里有什么，框架靠什么找到它的参数。
 
 这一篇会覆盖：
 
-- `nn.Module`；
-- `nn.Parameter`；
-- 参数注册；
-- 子模块注册；
-- `register_buffer()`；
-- `state_dict()`；
-- `load_state_dict()`；
+- 每个 Module 实例上的三张登记表：`_modules`、`_parameters`、`_buffers`；
+- `nn.Parameter`、`register_buffer()` 与普通属性的区别；
+- `__setattr__()` 的登记与 `__getattr__()` 的取值；
+- `ModuleList`、`ModuleDict`、`Sequential`；
+- `named_modules()`、`parameters()` 的递归遍历；
+- `.to()`、`.half()` 对 Parameter 和 Buffer 的不同做法；
 - `train()` 与 `eval()`；
-- hooks；
-- Optimizer；
-- param groups；
-- 梯度清零与梯度累积；
-- Dataset、Sampler、DataLoader；
-- pinned memory；
-- CPU-GPU 数据传输；
-- 混合精度训练的基本概念。
-
-内部会分成几个部分：
-
-- 4.1 模型对象与模块树
-- 4.2 参数、Buffer 与 state_dict
-- 4.3 Optimizer 与训练循环
-- 4.4 Dataset、Sampler、DataLoader 与数据搬运
-- 4.5 混合精度训练入门
+- `state_dict()` 与 `load_state_dict()`；
+- `__call__` 与 hooks。
 
 这一篇重点回答：
 
 - 为什么 `Parameter` 会被 Optimizer 自动发现？
-- 为什么普通 Tensor 不会自动进入 `state_dict`？
-- `Module.__setattr__()` 如何管理参数和子模块？
-- 为什么 DataLoader 可能成为训练瓶颈？
+- 为什么 list 里的 `Linear` 和普通 Tensor 不会进入 `state_dict`，也不会随 `.to()` 迁移？
+- `'blocks.0.bn.weight'` 这样的名字是怎么来的？
 - 为什么 `model.eval()` 不等于关闭梯度？
+- `model(x)` 与 `model.forward(x)` 差在哪里？
 
 > [!NOTE] Java 经验参照：这一篇用得上的旧经验
-> 文中在对应机制旁边给出参照：组合模式的组件树之于 Module 树，把对象状态导出成 `Map` 之于 `state_dict`，带上限的生产者—消费者队列之于 DataLoader，重启有状态服务之于恢复训练。每处都写明哪里对得上、哪里对不上。
+> 文中在对应机制旁边给出参照：注解加反射的声明式登记之于赋值时按类型登记，把对象状态导出成 `Map` 之于 `state_dict`。每处都写明哪里对得上、哪里对不上。
 
-### 5. Dispatcher 与算子系统
+### 5. 训练系统：Optimizer、DataLoader 与 checkpoint
+
+这一篇讲模型之外的对象怎样围绕同一批 Parameter 配合，沿用上一篇的小模型。
+
+这一篇会覆盖：
+
+- Optimizer 的 `param_groups` 与 `state`；
+- AdamW 一步的手算；
+- 梯度清零与梯度累积、参数组、冻结参数；
+- Dataset、Sampler、DataLoader 与 `collate_fn`；
+- worker 进程、队列与预取；
+- pinned memory 与 CPU 到 GPU 的拷贝；
+- 训练与评估循环；
+- 混合精度：autocast 与 GradScaler；
+- checkpoint 与恢复训练。
+
+这一篇重点回答：
+
+- `optimizer.step()` 是怎样改到模型参数的？
+- 冻结参数之后，BatchNorm 的统计量为什么还在变？
+- 为什么 DataLoader 可能成为训练瓶颈？
+- 恢复训练时只加载模型权重，会发生什么？
+
+> [!NOTE] Java 经验参照：这一篇用得上的旧经验
+> 文中在对应机制旁边给出参照：带上限的生产者—消费者队列之于 DataLoader，重启有状态服务之于恢复训练。每处都写明哪里对得上、哪里对不上。
+
+### 6. Dispatcher 与算子系统
 
 这一篇是从 PyTorch 使用者走向 PyTorch 源码阅读者的关键一步。
 
@@ -408,7 +421,7 @@ Tensor 不只是一个多维数组，它是**数据、布局、类型和设备�
 
 这一篇不从复杂的 Attention 算子开始，而是先通过简单算子建立 Dispatcher、ATen 和 Kernel 之间的关系，再把这套方法迁移到更复杂的算子。
 
-### 6. C++ 扩展与自定义算子
+### 7. C++ 扩展与自定义算子
 
 这一篇从“阅读框架”走向“扩展框架”，讨论 Python 如何连接到 C++ 和 CUDA。
 
@@ -458,7 +471,7 @@ flowchart TB
 
 一个可用的自定义算子不能只在连续的 `float32` Tensor 上运行，还需要认真处理 dtype、device、stride、空 Tensor、生命周期、错误检查和 backward。
 
-### 7. 编译执行与图优化
+### 8. 编译执行与图优化
 
 这一篇讨论 PyTorch 如何在保留 Eager Mode 灵活性的同时，通过编译器获得更高的执行效率。
 
@@ -513,7 +526,7 @@ def f(x, weight, bias):
 
 还会重点解释 graph break、guard、动态 shape 和编译缓存，因为 `torch.compile()` 并不是把任意 Python 代码直接转换成 CUDA，而是尝试捕获其中可分析的计算部分。
 
-### 8. 性能优化与调试
+### 9. 性能优化与调试
 
 这一篇围绕一个核心问题展开：
 
@@ -565,7 +578,7 @@ def f(x, weight, bias):
 - 是否只对特定输入 shape 有效；
 - 是否把成本从运行时转移到了编译或初始化阶段。
 
-### 9. 分布式 PyTorch
+### 10. 分布式 PyTorch
 
 这一篇回答单卡放不下模型或跑不完数据之后的问题。它不按 API 组织（DDP 一章、FSDP 一章、张量并行一章），而是用一条主线把所有并行策略放进同一张表：
 
@@ -607,7 +620,7 @@ Table: 《分布式 PyTorch》的三层结构
 - 什么时候该从数据并行换到模型并行，多种并行怎么组合？
 - 为什么增加 GPU 数量不一定带来线性加速？
 
-### 10. PyTorch 的工程体系：一次改动如何安全地到达用户
+### 11. PyTorch 的工程体系：一次改动如何安全地到达用户
 
 前九篇描述的都是一个已经存在、并且正确运行的系统。这一篇换一个问题：**它是怎么做到一直正确、一直可用的？**
 
@@ -634,9 +647,9 @@ Table: 一次改动的生命周期与关卡
 实践终点是把[《C++ 扩展与自定义算子》](/pytorch-cpp-extension-and-custom-operators.html)的 `scale_shift` 算子（`myops` 项目）重新拿出来，让它走完这七关：复用 PyTorch 的测试基础设施、建立 Benchmark 基线与回归阈值、搭 CI 矩阵、守住 Schema 契约并完成一次向后兼容的演进、发布制品，最后站到使用者一侧看如何跟随 PyTorch 升级。
 
 
-### 11. 系列总结与通关自测
+### 12. 系列总结与通关自测
 
-最后一篇不讲新内容：把十篇正文压成一张「问题 → 结论 → 必记数字」的表并逐篇回顾，拎出贯穿全系列的几条线与常见误区，然后给一套三段式通关自测——十道判断与计算、五道跨篇综合、若干道面试题，答案各自折叠，附「读过 / 掌握 / 能教人」的判据。各篇末尾的自测检验的是一篇读懂了没有，这一篇检验的是十篇能不能连起来用；读完正文再做。
+最后一篇不讲新内容：把十一篇正文压成一张「问题 → 结论 → 必记数字」的表并逐篇回顾，拎出贯穿全系列的几条线与常见误区，然后给一套三段式通关自测——十道判断与计算、五道跨篇综合、若干道面试题，答案各自折叠，附「读过 / 掌握 / 能教人」的判据。各篇末尾的自测检验的是一篇读懂了没有，这一篇检验的是十一篇能不能连起来用；读完正文再做。
 
 ## 贯穿全系列的实践线
 
@@ -680,7 +693,7 @@ Table: 围绕 scale_shift 算子的两篇：实现它与发布它
 
 Table: 后半段以真实训练负载为对象的三篇
 
-[《nn.Module 与训练系统》](/pytorch-module-and-training-system.html)和[《Dispatcher 与算子系统》](/pytorch-dispatcher-and-operator-system.html)没有独立的实践项目：前者以一个完整训练程序作为落点，后者以原生算子 `add` 的完整路径作为源码阅读的样例。
+[《nn.Module》](/pytorch-nn-module-registration-traversal-and-call.html)、[《训练系统》](/pytorch-training-system-optimizer-dataloader-and-checkpoint.html)和[《Dispatcher 与算子系统》](/pytorch-dispatcher-and-operator-system.html)没有独立的实践项目：前两篇用同一个小模型，逐项看它的登记表、训练循环和中断恢复，后者以原生算子 `add` 的完整路径作为源码阅读的样例。
 
 各篇实践的重心不同：简化实现关注机制是否复现，算子项目关注正确性测试与 Benchmark，案例章节关注测量方法与优化报告。共同的要求只有一条：**每个结论都能在代码或数据上验证，而不是停留在示意图。**
 
@@ -768,14 +781,15 @@ PyTorch 的以下部分变化较快：
 1. [PyTorch 整体介绍](/pytorch-overall-introduction.html)
 2. [Tensor 与内存布局](/pytorch-tensor-and-memory-layout.html)
 3. [自动求导与动态计算图](/pytorch-autograd-and-dynamic-computation-graph.html)
-4. [`nn.Module` 与训练系统](/pytorch-module-and-training-system.html)
-5. [Dispatcher 与算子系统](/pytorch-dispatcher-and-operator-system.html)
-6. [C++ 扩展与自定义算子](/pytorch-cpp-extension-and-custom-operators.html)
-7. [编译执行与图优化](/pytorch-compilation-and-graph-optimization.html)
-8. [性能优化与调试](/pytorch-performance-optimization-and-debugging.html)
-9. [分布式 PyTorch](/pytorch-distributed-training.html)
-10. [PyTorch 的工程体系：一次改动如何安全地到达用户](/pytorch-engineering-system.html)
-11. [系列总结与通关自测](/deep-dive-into-pytorch-series-recap-and-self-test.html)
+4. [`nn.Module`：登记、遍历与调用](/pytorch-nn-module-registration-traversal-and-call.html)
+5. [训练系统：Optimizer、DataLoader 与 checkpoint](/pytorch-training-system-optimizer-dataloader-and-checkpoint.html)
+6. [Dispatcher 与算子系统](/pytorch-dispatcher-and-operator-system.html)
+7. [C++ 扩展与自定义算子](/pytorch-cpp-extension-and-custom-operators.html)
+8. [编译执行与图优化](/pytorch-compilation-and-graph-optimization.html)
+9. [性能优化与调试](/pytorch-performance-optimization-and-debugging.html)
+10. [分布式 PyTorch](/pytorch-distributed-training.html)
+11. [PyTorch 的工程体系：一次改动如何安全地到达用户](/pytorch-engineering-system.html)
+12. [系列总结与通关自测](/deep-dive-into-pytorch-series-recap-and-self-test.html)
 
 
 ## 最终目标
@@ -791,7 +805,7 @@ loss.backward()
 一路追问并回答：
 
 1. Tensor 如何表示输入？（[《Tensor 与内存布局》](/pytorch-tensor-and-memory-layout.html)）
-2. Module 如何组织模型？（[《nn.Module 与训练系统》](/pytorch-module-and-training-system.html)）
+2. Module 如何组织模型？（[《nn.Module》](/pytorch-nn-module-registration-traversal-and-call.html)）
 3. Autograd 如何构建计算图？（[《自动求导与动态计算图》](/pytorch-autograd-and-dynamic-computation-graph.html)）
 4. Dispatcher 如何选择算子？（[《Dispatcher 与算子系统》](/pytorch-dispatcher-and-operator-system.html)）
 5. 自定义算子如何接入 Dispatcher 与 Autograd？（[《C++ 扩展与自定义算子》](/pytorch-cpp-extension-and-custom-operators.html)）

@@ -1,7 +1,7 @@
 ---
 layout: post
 series: deep-dive-into-pytorch
-title: "PyTorch 深度实践（10）：PyTorch 的工程体系——一次改动如何安全地到达用户"
+title: "PyTorch 深度实践（11）：PyTorch 的工程体系——一次改动如何安全地到达用户"
 subtitle: "The Engineering System of PyTorch: How a Change Travels Safely from Commit to Production"
 tags: [PyTorch, AI, AI-Infra]
 catalog: true

@@ -243,7 +243,7 @@ ptdtype = {'float32': torch.float32, 'bfloat16': torch.bfloat16, 'float16': torc
 ctx = nullcontext() if device_type == 'cpu' else torch.amp.autocast(device_type=device_type, dtype=ptdtype)
 ```
 
-[DDP 判定](#init-ddp)：`torchrun` 启动时会给每个进程设 `RANK` / `LOCAL_RANK` / `WORLD_SIZE` 环境变量（[《PyTorch 深度实践（09）：分布式 PyTorch》](/pytorch-distributed-training.html)），有就是多卡。每个进程绑到自己的 GPU、用不同的随机种子（否则 8 张卡取到同样的 batch）、只有 rank 0 打日志存 checkpoint；**梯度累积步数按卡数分摊**——8 卡时每卡 5 次，合起来还是 40 个 micro-batch，保证不管几张卡，[每次迭代的 token 数](#init-tokens)不变。这就是"改卡数不改配方"的实现。
+[DDP 判定](#init-ddp)：`torchrun` 启动时会给每个进程设 `RANK` / `LOCAL_RANK` / `WORLD_SIZE` 环境变量（[《PyTorch 深度实践（10）：分布式 PyTorch》](/pytorch-distributed-training.html)），有就是多卡。每个进程绑到自己的 GPU、用不同的随机种子（否则 8 张卡取到同样的 batch）、只有 rank 0 打日志存 checkpoint；**梯度累积步数按卡数分摊**——8 卡时每卡 5 次，合起来还是 40 个 micro-batch，保证不管几张卡，[每次迭代的 token 数](#init-tokens)不变。这就是"改卡数不改配方"的实现。
 
 [随机种子](#init-seed) 1337 固定，实验可复现（[《算法工程师的工具箱（06）：GPU 直觉与实验管理》](/gpu-intuition-and-experiment-management.html)）；TF32 让 A100 上 fp32 矩阵乘走 Tensor Core（[《现代 LLM 结构（10）：浮点格式、数值稳定性与混合精度》](/floating-point-formats-and-mixed-precision.html)）。[`ctx`](#init-ctx) 是之后每次前向都要包一层的 `autocast` 上下文：CUDA 上用低精度（[《算法工程师的工具箱（04）：PyTorch 使用层（下）》](/pytorch-in-use-mixed-precision-memory-ledger-and-multi-gpu.html)的混合精度），CPU 上是 `nullcontext()`——什么都不做。注意 `device_type` 只认 `cuda`，MPS 也走 CPU 分支，所以本文的 MacBook 实跑其实是 fp32。
 
@@ -277,7 +277,7 @@ def get_batch(split):
 
 1. [`np.memmap`](#gb-memmap)：把 `train.bin` 映射进内存而不是读进来——OpenWebText 的 `train.bin` 有 17 GB，读不进 RAM；memmap 把文件当成一个数组来读：`data[i:i+64]` 只会让操作系统从磁盘读进这 64 个数所在的那一页，其余部分不进内存。每次调用重新 memmap 是绕一个已知的内存泄漏。
 2. [随机窗口](#gb-window)：从数据里随机挑 `batch_size` 个起点，每个起点切 `block_size` 个 token 当 `x`，**右移一位**再切当 `y`——[《一个 token 的旅程》第二章「Teacher forcing」](/transformer-token-journey-training-and-inference.html#2-teacher-forcing一次前向t-个训练信号)的"目标 = 输入右移一位"就在这两行。`torch.stack` 把 `batch_size` 个一维张量叠成 `[B, T]`，叠出来的是**连续**张量，所以[《手搓 GPT（上）》的「forward」一章](/nanogpt-model-py-line-by-line.html#七forward训练分支与推理分支)里的 `targets.view(-1)` 才不报错。拿第二章那 10 个编号、`block_size = 4` 走一遍：若随机到起点 `i = 2`，`x = data[2:6] = [56, 57, 58, 1]`（`rst `），`y = data[3:7] = [57, 58, 1, 15]`（`st C`）。`x` 的第 0 位 `r` 要预测 `y` 的第 0 位 `s`，第 3 位空格要预测 `C`——一个窗口里 4 个位置各有一个目标。没有 epoch 的概念：每步随机采样，训练多久由 `max_iters` 决定——预训练的数据量大到看不完一遍时，这是常见做法。
-3. [pinned memory + `non_blocking`](#gb-pin)：CUDA 上先把 `x`、`y` 放进页锁定内存再异步搬到 GPU，让下一批数据的传输和当前批的计算重叠（[《PyTorch 深度实践》的《nn.Module 与训练系统》第九章「CPU-GPU 数据传输与训练流水线」](/pytorch-module-and-training-system.html#九cpu-gpu-数据传输与训练流水线)）。第九章会看到它怎么被用上。
+3. [pinned memory + `non_blocking`](#gb-pin)：CUDA 上先把 `x`、`y` 放进页锁定内存再异步搬到 GPU，让下一批数据的传输和当前批的计算重叠（[《PyTorch 深度实践》的《训练系统》的「从主机内存到 GPU」一节](/pytorch-training-system-optimizer-dataloader-and-checkpoint.html#4-从主机内存到-gpu)）。第九章会看到它怎么被用上。
 
 > [!NOTE] Java 经验参照：memmap 与 MappedByteBuffer
 > `np.memmap` 相当于 `FileChannel.map()` 得到的 `MappedByteBuffer`：文件内容按需由操作系统换页进来，不占 Java 堆（这里是不占 Python 进程自己分配的内存）。两点不同：单个 `MappedByteBuffer` 最多映射 2 GB，17 GB 的文件要自己分段，`np.memmap` 一个数组就能盖住；切片后的 `.astype(np.int64)` 会把这一小段**复制**成普通数组，所以 `x`、`y` 不再依赖映射，下一次调用重新映射也不影响它们。
@@ -361,7 +361,7 @@ model.to(device)
 三种来源对应 [`init_from`](#cfg-init) 的三个取值、三种场景：
 
 - [`scratch`](#mi-scratch)：从零训（预训练）。
-- [`resume`](#mi-resume)：断点续训——从 `ckpt.pt` 里读回模型参数、`iter_num`、`best_val_loss`，结构超参**强制**用 checkpoint 里的（层数对不上就加载不了），第七章再读回优化器状态。那个 `_orig_mod.` 前缀是 `torch.compile` 包装模型后 `state_dict` 键名多出来的（[《PyTorch 深度实践（07）：编译执行与图优化》](/pytorch-compilation-and-graph-optimization.html)），存之前没剥干净这里就剥。真实的大规模训练里 checkpoint 与恢复是一门大学问（[《大规模训练工程（08）：分布式 checkpoint》](/distributed-checkpoint-format-async-save-and-resharding.html)），这 22 行是它的最小形态。
+- [`resume`](#mi-resume)：断点续训——从 `ckpt.pt` 里读回模型参数、`iter_num`、`best_val_loss`，结构超参**强制**用 checkpoint 里的（层数对不上就加载不了），第七章再读回优化器状态。那个 `_orig_mod.` 前缀是 `torch.compile` 包装模型后 `state_dict` 键名多出来的（[《PyTorch 深度实践（08）：编译执行与图优化》](/pytorch-compilation-and-graph-optimization.html)），存之前没剥干净这里就剥。真实的大规模训练里 checkpoint 与恢复是一门大学问（[《大规模训练工程（08）：分布式 checkpoint》](/distributed-checkpoint-format-async-save-and-resharding.html)），这 22 行是它的最小形态。
 - [`gpt2*`](#mi-gpt2)：从 OpenAI 权重出发**微调**，调用的是 `model.py` 里的 `GPT.from_pretrained`。
 
 [`crop_block_size`](#mi-crop)：加载的 GPT-2 上下文是 1024，想用更短的就切位置表（[《手搓 GPT（上）》第九章「from_pretrained」](/nanogpt-model-py-line-by-line.html#九from_pretrained把-openai-的权重搬进来)）。最后 `model.to(device)` 把参数搬到 GPU。
@@ -404,7 +404,7 @@ if ddp:
 
 - [`GradScaler`](#wrap-scaler)：只在 fp16 下启用。fp16 的指数位只有 5 位，小梯度会下溢成 0；scaler 先把 loss 乘一个大数再反向、更新前再除回来。fp16 能表示的最小正数约 $$6 \times 10^{-8}$$，一个 $$10^{-8}$$ 的梯度存进 fp16 直接变成 0；GradScaler 默认先乘 $$2^{16} = 65536$$，它变成 $$6.6 \times 10^{-4}$$，fp16 存得下（[《算法工程师的工具箱》的《PyTorch 使用层（下）》第二章「混合精度」](/pytorch-in-use-mixed-precision-memory-ledger-and-multi-gpu.html#二混合精度)；bf16 为什么不需要见[《现代 LLM 结构》的《浮点格式、数值稳定性与混合精度》第六章「混合精度训练」](/floating-point-formats-and-mixed-precision.html#六混合精度训练)）。`enabled=False` 时它的每个方法都是空操作，所以后面的代码不用写两套。
 - [优化器](#wrap-opt)：[《手搓 GPT（上）》第十章](/nanogpt-model-py-line-by-line.html#十configure_optimizers-与-estimate_mfu)的 `configure_optimizers`（二维参数才 decay）；续训时把优化器状态（Adam 的两个动量）也读回来——不读回来，恢复后前几百步会因为动量从零重新估计而抖动。读完把 `checkpoint` 置 `None` 释放那份内存。
-- [`torch.compile`](#wrap-compile)：[《PyTorch 深度实践（07）：编译执行与图优化》](/pytorch-compilation-and-graph-optimization.html)；A100 上给 GPT-2 提速约 1.3–1.5 倍，代价是启动多花一分钟。MacBook 上关掉（`--compile=False`）。
+- [`torch.compile`](#wrap-compile)：[《PyTorch 深度实践（08）：编译执行与图优化》](/pytorch-compilation-and-graph-optimization.html)；A100 上给 GPT-2 提速约 1.3–1.5 倍，代价是启动多花一分钟。MacBook 上关掉（`--compile=False`）。
 - [DDP](#wrap-ddp)：多卡时把模型包进 `DistributedDataParallel`，反向时自动 all-reduce 梯度（[《PyTorch 深度实践》的《分布式 PyTorch》第三章「DDP」](/pytorch-distributed-training.html#三并行策略1ddp复制模型切分数据同步梯度)）；下面训练循环里有一处专门为它写的优化。
 
 ## 八、`estimate_loss` 与 `get_lr`
@@ -566,7 +566,7 @@ if ddp:
 2. [设学习率](#loop-lr)：每步算 `get_lr(iter_num)`，写进每个参数组——[《一个 token 的旅程》第四章「AdamW 走一步」](/transformer-token-journey-training-and-inference.html#四更新adamw-走一步)里的 $$\eta$$ 就是它。
 3. [评估与 checkpoint](#loop-eval)：每 `eval_interval` 步在 rank 0 上跑 `estimate_loss`；验证 loss 创新低（或 `always_save_checkpoint`）就存一份 checkpoint（第 0 步只评估不存）——**模型、优化器状态、结构超参、步数、当时的最低验证 loss、配置**六样。续训要读回前五样；`config` 是留作记录的配置快照。第六章的 `resume` 读的就是这个字典。
 4. [梯度累积](#loop-accum)：想要每步 49 万 token 但显存放不下那么大的 batch，就分 `gradient_accumulation_steps` 个 micro-batch，每个[前向 + 反向](#loop-fwd)但**不更新**，梯度在 `.grad` 里累加（`.grad` 默认累加而不是覆盖，正是为此），最后一起 `step`。[loss 除以累积步数](#loop-fwd)让累加后的梯度等于大 batch 的平均梯度。`with ctx` 是第四章的 autocast。
-5. [预取](#loop-prefetch)：前向刚提交给 GPU（异步，[《PyTorch 深度实践（08）：性能优化与调试》](/pytorch-performance-optimization-and-debugging.html)），CPU 立刻去取下一个 batch——两件事重叠。第五章的 pinned memory 在这里派上用场。
+5. [预取](#loop-prefetch)：前向刚提交给 GPU（异步，[《PyTorch 深度实践（09）：性能优化与调试》](/pytorch-performance-optimization-and-debugging.html)），CPU 立刻去取下一个 batch——两件事重叠。第五章的 pinned memory 在这里派上用场。
 6. [DDP 的小优化](#loop-sync)：默认 DDP 每次 `backward` 都 all-reduce 梯度；累积 40 个 micro-batch 就通信 40 次，浪费。只在**最后一个** micro-step 同步——官方写法是 `model.no_sync()` 上下文，作者直接改那个内部标志。
 7. [反向](#loop-bwd)：`scaler.scale(loss)` 在 fp16 下放大 loss 再 `backward`；bf16 / fp32 下 scaler 是空操作。
 8. [梯度裁剪](#loop-clip)：先 `unscale_` 把梯度除回真实尺度，再把全部梯度的总范数裁到 1.0——[《工具箱（03）》](/pytorch-in-use-five-objects-and-a-training-loop.html)说的"少一样迟早出事"的那一样，[《预训练（05）：训练配方与稳定性》](/pretraining-recipe-and-training-stability.html)讲它防的 loss spike。
@@ -610,7 +610,7 @@ real 7m34s
 - **step 0 的 4.17 ≈ $$\ln 65 = 4.17$$**——[《一个 token 的旅程》的「形状从头到尾」一节](/transformer-token-journey-training-and-inference.html#1-形状从头到尾)说的"随机初始化在词表上均匀乱猜"，这里词表是 65 个字符。
 - **2000 步后 val loss 1.66**：每个字符平均 $$e^{1.66} \approx 5.3$$ 个候选里犹豫（困惑度 PPL = $$e^{\text{loss}}$$，[《工具箱（03）》](/pytorch-in-use-five-objects-and-a-training-loop.html)讲过）；从 65 到 5.3，它学到了英语拼写和莎士比亚的格式。
 - **train 与 val 从 step 1000 起拉开**（1.90 / 1.95 → 1.50 / 1.66）：1 MB 数据、0.8M 参数，开始过拟合；再训下去 val 会停在 1.6 左右而 train 继续降——《[LLM 时代的经典机器学习（01）：什么是学习——划分、泛化、过拟合与偏差-方差](/what-is-learning-splits-generalization-and-bias-variance.html)》的曲线。真实预训练数据远大于参数，几乎不会过拟合。
-- **MFU 0.2%**：命令没有改 `gradient_accumulation_steps`，它仍是默认的 40，所以每次迭代是 40 个 micro-batch，每个 $$12 \times 64 = 768$$ 个 token，共 30,720 个 token。按[《手搓 GPT（上）》第十章的公式](/nanogpt-model-py-line-by-line.html#2-mfu用了硬件几成算力)：$$N = 0.80$$M，每 token $$6N + 12LHQT = 4.78\text{M} + 0.39\text{M} = 5.17$$M FLOPs，一次迭代 $$5.17\text{M} \times 30{,}720 = 1.6 \times 10^{11}$$ FLOPs；日志里那一步用了 0.365 s，每秒 $$4.4 \times 10^{11}$$ FLOPs，除以 A100 的 312 TFLOP/s 是 0.14%（日志打印的是指数平滑后的 0.20%）。分母按 A100 算，在 MPS 上本来就偏低；但更主要的是 768 个 token 的 micro-batch 太小，每个 kernel 的计算量很少，时间大部分花在 kernel 启动上——[《PyTorch 深度实践（08）：性能优化与调试》](/pytorch-performance-optimization-and-debugging.html)里的 launch-bound。这个配置是为了几分钟看到结果，不是为了效率。
+- **MFU 0.2%**：命令没有改 `gradient_accumulation_steps`，它仍是默认的 40，所以每次迭代是 40 个 micro-batch，每个 $$12 \times 64 = 768$$ 个 token，共 30,720 个 token。按[《手搓 GPT（上）》第十章的公式](/nanogpt-model-py-line-by-line.html#2-mfu用了硬件几成算力)：$$N = 0.80$$M，每 token $$6N + 12LHQT = 4.78\text{M} + 0.39\text{M} = 5.17$$M FLOPs，一次迭代 $$5.17\text{M} \times 30{,}720 = 1.6 \times 10^{11}$$ FLOPs；日志里那一步用了 0.365 s，每秒 $$4.4 \times 10^{11}$$ FLOPs，除以 A100 的 312 TFLOP/s 是 0.14%（日志打印的是指数平滑后的 0.20%）。分母按 A100 算，在 MPS 上本来就偏低；但更主要的是 768 个 token 的 micro-batch 太小，每个 kernel 的计算量很少，时间大部分花在 kernel 启动上——[《PyTorch 深度实践（09）：性能优化与调试》](/pytorch-performance-optimization-and-debugging.html)里的 launch-bound。这个配置是为了几分钟看到结果，不是为了效率。
 
 用 `sample.py` 读回 checkpoint 续写（贪心以外的采样，温度 0.8、top-k 200）：
 

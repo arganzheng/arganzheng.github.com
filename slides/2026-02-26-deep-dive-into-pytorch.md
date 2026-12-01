@@ -1,7 +1,7 @@
 ---
 layout: slides
 title: "PyTorch 深度实践：从 Tensor 到深度学习运行时"
-subtitle: "系列精华 · 十篇正文每篇一页，按 ↓ 看机制图与数字"
+subtitle: "系列精华 · 十一篇正文每篇一页，按 ↓ 看机制图与数字"
 permalink: /slides/deep-dive-into-pytorch.html
 series: deep-dive-into-pytorch
 date: 2026-02-26 23:30:00 +0800
@@ -29,7 +29,7 @@ transition: slide
 
 ---
 
-## 十篇怎么连起来：一次训练 step 经过的部件
+## 十一篇怎么连起来：一次训练 step 经过的部件
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 190}}}%%
@@ -143,15 +143,34 @@ flowchart TB
 
 ---
 
-## 04 · nn.Module 与训练系统：一切状态都在 `state_dict` 里
+## 04 · nn.Module：三张登记表，一个递归
+
+**`parameters()`、`.to()`、`train()`、`state_dict()` 都是沿 `_modules` 走遍整棵树**
+
+![Net 实例在内存里：每个 Module 实例的 __dict__ 里有 _modules、_parameters、_buffers 三张表](/img/in-post/pytorch-module-instance-tables.svg){: style="max-height: 440px"}
+
+<aside class="notes" markdown="1">
+原文 /pytorch-nn-module-registration-traversal-and-call.html。`__setattr__` 按值的类型登记 Parameter / Module / Buffer；**list 不是 Module**，用 `ModuleList`。名字 = 路径上 `_modules` 的键用点号连起来。
+`model.eval()` 只改 `training` 标志，**不关梯度**——评估要 `eval()` + `inference_mode()` 一起用。`state_dict()` 返回引用；hook 在 `__call__` 里，直接调 `forward` 会跳过。
+</aside>
+
+<!-- v -->
+
+### `.to()` / `.half()`：Parameter 对象不换，Buffer 换成新 Tensor
+
+![net.double() 之后：_parameters 里的 Parameter 对象不变、只换数据，optimizer 的引用仍有效；_buffers 里的表项指向新 Tensor](/img/in-post/pytorch-module-apply-before-after.svg){: style="max-height: 400px"}
+
+---
+
+## 05 · 训练系统：模型和优化器指向同一批 Parameter
 
 **Adam 每参数 16 字节——7B = 112 GB 放不下的根源**
 
 ![FP32 + Adam(W) 下每个参数的 16 字节：param、grad 各 4 B 由 Module 持有，exp_avg、exp_avg_sq 各 4 B 由 Optimizer 持有](/img/in-post/pytorch-module-16-bytes-per-parameter.svg){: style="max-height: 340px"}
 
 <aside class="notes" markdown="1">
-原文 /pytorch-module-and-training-system.html。GradScaler 初始 65536、溢出 ÷2、连续 2000 步 ×2；prefetch_factor 默认 2；DataLoader worker 是进程。
-结论原文：`__setattr__` 的注册机制决定框架能否发现对象（**list 不是 Module**，用 `ModuleList`）；Adam 训练**每参数 16 字节**——7B 模型 112 GB，一张卡放不下的根源。
+原文 /pytorch-training-system-optimizer-dataloader-and-checkpoint.html。`backward()` 写 `.grad`，`step()` 读 `.grad` 原地改参数；`state` 第一次 `step()` 才创建。冻结参数后 BatchNorm 的 Buffer 仍在更新，要 `.eval()`。
+GradScaler 初始 65536、溢出 ÷2、连续 2000 步 ×2；prefetch_factor 默认 2；DataLoader worker 是进程。恢复训练只加载模型不报错，但优化器统计量从 0 开始，轨迹变了。
 </aside>
 
 <!-- v -->
@@ -168,13 +187,9 @@ flowchart LR
     O --> CK
 ```
 
-<aside class="notes" markdown="1">
-补充要点：`model.eval()` 只切换 dropout / BN，**不关梯度**——评估要 `eval()` + `inference_mode()` 一起用
-</aside>
-
 ---
 
-## 05 · Dispatcher：开发态填表、运行态查表
+## 06 · Dispatcher：开发态填表、运行态查表
 
 **一次 `add` 两次经过 Dispatcher：功能 Key 做完事再次分发**
 
@@ -182,7 +197,6 @@ flowchart LR
 
 <aside class="notes" markdown="1">
 原文 /pytorch-dispatcher-and-operator-system.html。DispatchKeySet = 各输入 OR + TLS include − exclude，取最高优先级。
-__setattr__ 注册 Param / Module / Buffer；循环 batch → fwd → loss → bwd → step；autocast · Hook · checkpoint。
 </aside>
 
 <!-- v -->
@@ -230,7 +244,7 @@ flowchart TB
 
 ---
 
-## 06 · C++ 扩展与自定义算子：三步、两种接入、四个阶段
+## 07 · C++ 扩展与自定义算子：三步、两种接入、四个阶段
 
 **三步接入；实现层管 device、dtype、stride、生命周期**
 
@@ -265,7 +279,7 @@ flowchart LR
 
 ---
 
-## 07 · 编译执行：`torch.compile` 到底做了什么
+## 08 · 编译执行：`torch.compile` 到底做了什么
 
 **Dynamo 捕获 → AOTAutograd 变换 → Inductor 生成**，共享 FX Graph；运行时 **Guard** 定复用，捕获不了就 graph break 退 Eager。
 
@@ -342,7 +356,7 @@ add 和 relu 都是按下标算一个元素的函数，复合成一个循环体 
 
 ---
 
-## 08 · 性能优化：CPU 与 GPU 是两条异步时间线
+## 09 · 性能优化：CPU 与 GPU 是两条异步时间线
 
 **CPU 提交与 GPU 执行是两条异步时间线；优化是把瓶颈从一类推到另一类**
 
@@ -404,7 +418,7 @@ flowchart LR
 
 ---
 
-## 09 · 分布式：五类状态各做一个决定
+## 10 · 分布式：五类状态各做一个决定
 
 **五类状态各选复制还是分片——ring all_reduce 每 rank 收发 → 2n**
 
@@ -444,7 +458,7 @@ FSDP 分片的是存储，仍是**数据并行**；TP / PP / CP / EP 切开计�
 
 ---
 
-## 10 · 工程体系：一次改动过七关
+## 11 · 工程体系：一次改动过七关
 
 **2000+ 算子 × 15 dtype × 设备 × 布局——在组合爆炸下求可行**
 

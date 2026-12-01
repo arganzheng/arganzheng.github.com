@@ -1,7 +1,7 @@
 ---
 layout: post
 series: deep-dive-into-pytorch
-title: "PyTorch 深度实践（09）：分布式 PyTorch"
+title: "PyTorch 深度实践（10）：分布式 PyTorch"
 subtitle: "Distributed Training in PyTorch: Collectives, DDP, FSDP, TP, PP, CP and EP"
 tags: [PyTorch, AI, AI-Infra]
 catalog: true
@@ -809,7 +809,7 @@ fully_shard(block, mesh=mesh, offload_policy=CPUOffloadPolicy())
 
 ### 9. 混合精度策略
 
-`MixedPrecisionPolicy` 与[《nn.Module 与训练系统》](/pytorch-module-and-training-system.html)的 `autocast` 不同，它作用在**参数存储**层面：
+`MixedPrecisionPolicy` 与[《训练系统》](/pytorch-training-system-optimizer-dataloader-and-checkpoint.html)的 `autocast` 不同，它作用在**参数存储**层面：
 
 - **`param_dtype`**：all_gather 时把 fp32 分片 cast 成 bf16 再通信 → 通信量减半，计算用 bf16；
 - **`reduce_dtype`**：reduce_scatter 用的 dtype；fp32 更稳定，代价是梯度通信量翻倍；
@@ -1661,7 +1661,7 @@ DDP 全复制只分数据；ZeRO 三级逐个把优化器状态、梯度、参�
 ### 4. 与前几篇的连接
 
 - [《自动求导与动态计算图》](/pytorch-autograd-and-dynamic-computation-graph.html)的 autograd hook：→ DDP Reducer 和 FSDP 的反向 hook 都挂在它上面
-- [《nn.Module 与训练系统》](/pytorch-module-and-training-system.html)的 autocast / 主参数：→ MixedPrecisionPolicy：fp32 分片、bf16 通信与计算
+- [《训练系统》](/pytorch-training-system-optimizer-dataloader-and-checkpoint.html)的 autocast / 主参数：→ MixedPrecisionPolicy：fp32 分片、bf16 通信与计算
 - [《编译执行与图优化》](/pytorch-compilation-and-graph-optimization.html)的 graph break / 导出：→ DDP + torch.compile 在桶边界切图；pipeline() 用 export 切 stage；异步 TP 由 Inductor 改写通信
 - [《性能优化与调试》](/pytorch-performance-optimization-and-debugging.html)的异步 Stream / 同步点：→ 通信 Stream 与计算 Stream 的重叠；Work.wait() 是 Stream 依赖而非 CPU 阻塞
 - 同篇的 launch-bound：→ 加卡后 per-rank batch 变小，瓶颈回到 CPU 侧
