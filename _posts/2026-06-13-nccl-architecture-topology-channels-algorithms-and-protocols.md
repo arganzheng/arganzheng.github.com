@@ -83,7 +83,7 @@ flowchart TB
 | `ncclTopoGraph`（五种 pattern） | `ncclTopoCompute`<br/>第二次 AllGather 后各 rank 取最小值对齐 | host 内存（`comm->graphs[]`） | 整个 comm | host 侧；各 rank 必须一致，否则会选出不同算法而 hang |
 | channel（`ncclChannel`） | `initChannel` / `setupChannel`，条数由 `ncclTopoPostset` 定 | host 一份，`devCommSetup` 把 `ncclDevChannel` 拷进显存 | 整个 comm | 设备侧每个 block 只读自己那一条 |
 | ring / tree 结构 | `ncclBuildRings` / `ncclGetDtree`，装进 channel | 与 channel 同在（`ring.prev/next/userRanks`、`tree.up/down`） | 整个 comm | kernel 开头整块拷进 shared memory |
-| 连接（`ncclConnector`）与 FIFO buffer | transport 的 `setup` / `connect`，首次用到该算法时才建 | P2P 在显存、用 cuMem / IPC 句柄导给对端<br/>SHM 在主机共享内存<br/>NET 开 GDR 时在显存、否则在 pinned host 内存（LL 的 buffer 始终在 host） | 整个 comm | 每 channel、每 peer、每方向各一份，对端靠句柄映射 |
+| 连接（`ncclConnector`）与 FIFO buffer | transport 的 `setup` / `connect`，首次用到该算法时才建 | P2P 在显存、用 cuMem / IPC 句柄导给对端<br/>SHM 在主机共享内存<br/>NET 开 GDR 时在显存、否则在 pinned host 内存（发送侧 LL 的 buffer 始终在 host） | 整个 comm | 每 channel、每 peer、每方向各一份，对端靠句柄映射 |
 | `head` / `tail` 计数器 | 与连接一起分配（`ncclSendMem` / `ncclRecvMem`） | NET 路径上在 pinned host 内存；开了 GDRCopy 时 `head` 放显存，让 CPU 直接写 | 整个 comm | GPU kernel 与 proxy 线程都读写，这是两者唯一的同步点 |
 | proxy service 线程 | `ncclProxyCreate` | host，一个 `proxyState` 一个线程 | 到 comm 销毁时 `pthread_join` | 本地 rank 通过 socket / UDS 与它通话 |
 | proxy progress 线程 | 第一次需要时由 service 线程 `ncclProxyProgressCreate` | host，同上 | 同上 | 它轮询本 GPU 所有 channel 的 `ncclProxyArgs` |
@@ -593,7 +593,7 @@ send/recv 的连接则一直是按需的：`ncclSend/ncclRecv` 第一次碰到�
 这是一个深度为 8 的流水线：任意时刻最多 8 个 slot 在飞。跨机时 proxy 线程也按同样的 `head`/`tail` 协议与 GPU 交互（[第九章](#九执行期enqueuekernel-与-proxy)）。`NCCL_BUFFSIZE` 调大只对"链路带宽 × 往返延迟 > 8 × 512 KiB"的场景有意义，比如长距离 RoCE；一般不动。
 
 > [!NOTE] Java 经验参照：环形缓冲与 head / tail
-> 这正是 `ArrayBlockingQueue` 的结构：固定容量的数组、两个单调前进的下标、生产者在队满时等待、消费者取走后让出一格。NCCL 这里的 `head` / `tail` 也是单调递增的 64 位计数，取模才得到数组下标，所以不需要"区分空与满"的技巧。对不上的地方有两处：`ArrayBlockingQueue` 用一把锁加两个条件变量让线程睡下去，NCCL 两边都是自旋（GPU 在 `waitPeer` 里转，proxy 在 `test` 里轮询），没有唤醒机制；而且这个数组不在同一个地址空间里——P2P 时它在对端显存，跨机时它在 pinned 主机内存，由网卡搬运，所以"入队"是一次 RDMA write，不是一次 `offer`。
+> 这正是 `ArrayBlockingQueue` 的结构：固定容量的数组、两个单调前进的下标、生产者在队满时等待、消费者取走后让出一格。NCCL 这里的 `head` / `tail` 也是单调递增的 64 位计数，取模才得到数组下标，所以不需要"区分空与满"的技巧。对不上的地方有两处：`ArrayBlockingQueue` 用一把锁加两个条件变量让线程睡下去，NCCL 两边都是自旋（GPU 在 `waitPeer` 里转，proxy 在 `test` 里轮询），没有唤醒机制；而且这个数组不在同一个地址空间里——P2P 时它在对端显存，跨机时两端各有一份（开 GDR 时在各自显存，否则在 pinned 主机内存），由网卡搬运，所以"入队"是一次 RDMA write，不是一次 `offer`。
 
 ### 6. 两本账：channel 数的取舍
 
