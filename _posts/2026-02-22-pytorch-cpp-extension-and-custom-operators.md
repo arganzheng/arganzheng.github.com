@@ -245,7 +245,7 @@ C++:     at::Tensor scale_shift(const at::Tensor& x, double alpha, double beta)
 ```mermaid
 %% 图：定义、注册、实现三步的关系：定义决定签名并在 Operator Table 建行，注册把实现填入槽位
 flowchart TB
-    D[定义<br/>Schema 字符串] -->|决定实现的签名| I[实现<br/>符合签名的函数]
+    D["<b>定义</b><br/>Schema 字符串"] -->|决定实现的签名| I["<b>实现</b><br/>符合签名的函数"]
     D -->|在 Operator Table 建一行| OT[(Operator Table)]
     I -->|注册：填入某个 Key 的槽位| OT
     U[torch.ops.myops.scale_shift] -->|运行时查表| OT
@@ -364,18 +364,22 @@ Table: TORCH_LIBRARY 宏族与三步的对应
 这三个宏展开后都是一个**静态初始化对象**。共享库被加载时，C++ 运行时执行静态初始化，对象的构造函数被调用，构造函数里执行你写的花括号代码块，`m.def` / `m.impl` 把 Schema 和函数指针写入 Operator Table。
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：import 触发的静态初始化链：从 .so 加载到 torch.ops 可用
 flowchart TB
     IMP["Python: import myops._C"] --> LOAD["动态链接器加载 .so"]
     LOAD --> INIT["执行静态初始化"]
     INIT --> DEF["<b>TORCH_LIBRARY(myops, m)</b><br/>m.def(...)"]
-    INIT --> IMPL["TORCH_LIBRARY_IMPL(myops, CPU, m)<br/>m.impl(...)"]
+    INIT --> IMPL["<b>TORCH_LIBRARY_IMPL(myops, CPU, m)</b><br/>m.impl(...)"]
     DEF -->|新增一行| OT[(Operator Table)]
     IMPL -->|填入 CPU 槽位| OT
     OT --> USE["torch.ops.myops.scale_shift 可用"]
 ```
 
-这解释了两个现象：为什么 `import` 一个扩展模块之后算子就“凭空出现”了；为什么 `TORCH_LIBRARY` 同一命名空间不能出现两次——第二次静态初始化会尝试重复建表。
+这解释了两个现象：
+
+1. `import` 一个扩展模块之后算子就“凭空出现”了。
+2. `TORCH_LIBRARY` 同一命名空间不能出现两次——第二次静态初始化会尝试重复建表。
 
 > [!NOTE] Java 经验参照：加载时初始化
 > JNI 库被 `System.loadLibrary` 加载后，JVM 会调用库里导出的 `JNI_OnLoad`，库在这个函数里做初始化（例如 `RegisterNatives`）；`TORCH_LIBRARY` 同样是“库一加载就执行注册代码”。不同点有两个：这里没有一个由框架调用的固定入口函数，执行注册的是动态链接器在加载 `.so` 时运行的 C++ 静态对象构造，所以不经过 Python 的裸 `dlopen`（`torch.ops.load_library`）也能完成注册；一个库里可以有很多个这样的静态对象，不同源文件之间的执行先后没有保证，注册代码不能依赖顺序。
@@ -416,7 +420,7 @@ Table: 混合注册：C++ 管 Schema 与实现，Python 管反向与 Fake
 
 Table: Python 与 C++ 侧的选型建议
 
-最后一行值得注意：新后端适配不需要重新定义 `aten::add`，只需要给它的 Operator Table 行填上新 Key 的槽位。这正是“定义与实现解耦”在硬件适配上的价值。
+按最后一行，新后端适配不需要重新定义 `aten::add`，只需要给它的 Operator Table 行填上新 Key 的槽位。这正是“定义与实现解耦”在硬件适配上的价值。
 
 ## 四、进入 C++ 之前：扩展的构建基础
 
@@ -431,16 +435,17 @@ PyTorch C++ 扩展本质上是一个**共享库**（Linux 下是 `.so`，Windows
 3. `import` 时，共享库被加载，其中的 `TORCH_LIBRARY` 静态初始化执行，算子注册完成。
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：C++ 扩展的构建期与运行期：源码编成 .so，import 时静态初始化执行 TORCH_LIBRARY 注册
 flowchart TB
     subgraph BUILD["构建期"]
         direction LR
-        SRC[scale_shift.cpp<br/>scale_shift_cuda.cu] -->|g++ / nvcc 编译| OBJ[目标文件 .o]
-        OBJ -->|链接 libtorch / libc10 / CUDA| SO[共享库<br/>myops.so]
+        SRC["<b>源码</b><br/>• scale_shift.cpp<br/>• scale_shift_cuda.cu"] -->|g++ / nvcc 编译| OBJ[目标文件 .o]
+        OBJ -->|链接 libtorch / libc10 / CUDA| SO["<b>共享库</b><br/>myops.so"]
     end
     subgraph RUN["运行期"]
         direction LR
-        LOAD[动态加载<br/>import 或 load_library] -->|静态初始化| REG[TORCH_LIBRARY 注册]
+        LOAD["<b>动态加载</b><br/>import 或 load_library"] -->|静态初始化| REG[TORCH_LIBRARY 注册]
         REG --> OT[(Operator Table)]
     end
     SO --> LOAD
@@ -607,7 +612,7 @@ Table: 三种构建方式对比
 
 ### 5. 两种把 C++ 暴露给 Python 的方式
 
-这是初学者最容易混淆的地方。C++ 函数让 Python 调到，有两条完全不同的路：
+C++ 函数让 Python 调到，有两条完全不同的路，容易混在一起：
 
 **pybind11：绑定为普通 Python 函数**
 
@@ -671,7 +676,7 @@ Table: pybind11 与 TORCH_LIBRARY 暴露方式的差别
 
 ### 6. 最小可编译骨架
 
-把前面的内容放在一起，一个最小的扩展骨架是：
+一个最小的扩展骨架：
 
 - **scale_shift/**
   - scale_shift.cpp        定义 + CPU 注册 + CPU 实现
@@ -749,7 +754,11 @@ def scale_shift(x: torch.Tensor, alpha: float, beta: float) -> torch.Tensor:
     return alpha * x + beta
 ```
 
-三步在这几行里全部完成：从类型注解推导出 Schema；把函数体注册为默认实现；`mutates_args=()` 声明不修改输入。
+三步在这几行里全部完成：
+
+- 从类型注解推导出 Schema。
+- 把函数体注册为默认实现。
+- `mutates_args=()` 声明不修改输入。
 
 ### 2. 与直接写 Python 函数的区别
 
@@ -902,7 +911,10 @@ TORCH_LIBRARY_IMPL(myops, CPU, m) {
 }
 ```
 
-三步在同一个文件里清晰可见：`m.def` 定义，`m.impl` 注册，`scale_shift_cpu` 实现。两处约定值得说明：`AT_DISPATCH_FLOATING_TYPES_AND2(kHalf, kBFloat16, …)` 让 CPU 与后面的 CUDA 版支持同一组 dtype（float32 / float64 / float16 / bfloat16），否则第九章"CPU 与 CUDA 结果一致"那条测试在半精度上会一边报 dtype 错误一边正常返回；输出用 `MemoryFormat::Contiguous` 显式声明为连续布局，而不是 `empty_like(x)` 默认的"沿用输入 stride"——这样 CPU、CUDA、Fake 三个实现给出的 stride 才是同一个，`opcheck` 对非连续输入的元数据比对才能通过。
+三步都在同一个文件里：`m.def` 定义，`m.impl` 注册，`scale_shift_cpu` 实现。代码里有两处约定：
+
+1. `AT_DISPATCH_FLOATING_TYPES_AND2(kHalf, kBFloat16, …)` 让 CPU 与后面的 CUDA 版支持同一组 dtype（float32 / float64 / float16 / bfloat16），否则第九章"CPU 与 CUDA 结果一致"那条测试在半精度上会一边报 dtype 错误一边正常返回。
+2. 输出用 `MemoryFormat::Contiguous` 显式声明为连续布局，而不是 `empty_like(x)` 默认的"沿用输入 stride"——这样 CPU、CUDA、Fake 三个实现给出的 stride 才是同一个，`opcheck` 对非连续输入的元数据比对才能通过。
 
 ### 6. `data_ptr` 的边界
 
@@ -917,7 +929,11 @@ for (int64_t i = 0; i < x_contig.numel(); ++i) {
 }
 ```
 
-三个注意点：`data_ptr<T>()` 要求 dtype 与 `T` 匹配，否则抛错；它返回的是 `storage_offset` 之后的起始地址；对非连续 Tensor 直接一维遍历会得到错误结果——这就是前面先 `contiguous()` 的原因。
+三个注意点：
+
+1. `data_ptr<T>()` 要求 dtype 与 `T` 匹配，否则抛错。
+2. 它返回的是 `storage_offset` 之后的起始地址。
+3. 对非连续 Tensor 直接一维遍历会得到错误结果——这就是前面先 `contiguous()` 的原因。
 
 ### 7. Python 侧验证
 
@@ -952,7 +968,7 @@ NotImplementedError: Could not run 'myops::scale_shift' with arguments from the 
 
 ### 2. 读懂一个 Kernel 需要的几个概念
 
-本系列聚焦在 PyTorch 尽量不涉及 CUDA 相关细节。但下面的 Kernel 代码，以及[《性能优化与调试》](/pytorch-performance-optimization-and-debugging.html)分析 GPU 瓶颈时用到的 occupancy、访存合并等词，都建立在几个 CUDA 执行模型的基本概念上。这里用最少的篇幅把它们讲清楚，够读懂本文和这一篇即可；写高性能 Kernel 需要的更多知识不在本系列范围内。
+本系列聚焦在 PyTorch 尽量不涉及 CUDA 相关细节。但下面的 Kernel 代码，以及[《性能优化与调试》](/pytorch-performance-optimization-and-debugging.html)分析 GPU 瓶颈时用到的 occupancy、访存合并等词，都建立在几个 CUDA 执行模型的基本概念上。这一节只讲读懂本文和这一篇所需的部分；写高性能 Kernel 需要的更多知识不在本系列范围内。
 
 **Host 与 Device**。CPU 及其内存是 host，GPU 及其显存是 device。两边地址空间独立：`x.data_ptr()` 对 CUDA Tensor 返回的是设备地址，在 CPU 代码里解引用会崩溃；反过来，Kernel 里也不能访问主机内存。数据在两边之间移动只能靠显式拷贝（`.to()`、`.cpu()`，见[《Tensor 与内存布局》第九章「Device：数据到底在哪里执行」](/pytorch-tensor-and-memory-layout.html#九device数据到底在哪里执行)）。所以 Launch 函数的职责之一是：**只把设备指针和标量参数传给 Kernel**。
 
@@ -974,7 +990,7 @@ Table: CUDA Kernel 里区分"是哪个线程"的三个内建变量
   - ...
   - block k     thread 0 .. 255   → 元素 256k .. n-1（其余线程直接返回）
 
-把公式代入一组具体数字：n=1024、每 block 256 线程，正好切成 4 个 block，每个线程的 `idx` 由所在 block 的起点加上自己在 block 内的编号得到：
+**例子**：n=1024、每 block 256 线程，正好切成 4 个 block，每个线程的 `idx` 由所在 block 的起点加上自己在 block 内的编号得到：
 
 ```text title='n=1024 时的 launch 配置与线程下标'
 n = 1024, threads = 256  →  blocks = (1024 + 255) / 256 = 4
@@ -1244,7 +1260,13 @@ def _fake(x, alpha, beta):
 
 `memory_format=torch.contiguous_format` 不是可有可无的：Fake 实现描述的元数据里**包括 stride**。第六、七章的真实实现都返回连续输出，若这里写成默认的 `empty_like(x)`（沿用输入 stride），对转置输入 Fake 会报"输出 stride 与输入相同"、真实实现却给出连续 stride，`opcheck` 的 `test_faketensor` 会失败，`torch.compile` 也可能据错误的 stride 做出错误的布局假设。
 
-有了它：`torch.compile` 可以把算子纳入图捕获；Meta Tensor 上可以调用这个算子做 shape 推断；`opcheck` 能检查 Fake 与真实实现是否一致。C++ 侧的等价做法是向 `Meta` Key 注册一个只调用 `at::empty_like` 的函数。
+有了 Fake 实现：
+
+- `torch.compile` 可以把算子纳入图捕获。
+- Meta Tensor 上可以调用这个算子做 shape 推断。
+- `opcheck` 能检查 Fake 与真实实现是否一致。
+
+C++ 侧的等价做法是向 `Meta` Key 注册一个只调用 `at::empty_like` 的函数。
 
 > [!NOTE] Java 经验参照：编译器怎样对待 native 实现
 > HotSpot 的 JIT 也看不进普通 JNI native 方法的内部，把它当作一次不透明调用；调用方照样能被编译，因为方法签名已经给出了返回值的静态类型。`torch.compile` 同样看不进 Kernel，但它追踪时需要的是输出的 shape、dtype、device、stride，这些不在 Schema 里（Schema 只写了 `-> Tensor`），要由 Fake 实现算出来。没有 Fake 实现，编译器就无法把这个算子放进它捕获的图里。

@@ -11,11 +11,17 @@ updated: 2026-11-17
 
 十篇正文回答了一个问题：**PyTorch 如何把 Python 里写下的张量计算，变成可求导、可扩展、可优化、可分布式执行的运行时系统**。[《PyTorch 整体介绍》](/pytorch-overall-introduction.html)画全局地图，[《Tensor 与内存布局》](/pytorch-tensor-and-memory-layout.html)、[《自动求导与动态计算图》](/pytorch-autograd-and-dynamic-computation-graph.html)、[《nn.Module 与训练系统》](/pytorch-module-and-training-system.html)讲编程模型，[《Dispatcher 与算子系统》](/pytorch-dispatcher-and-operator-system.html)和[《C++ 扩展与自定义算子》](/pytorch-cpp-extension-and-custom-operators.html)讲算子运行时，[《编译执行与图优化》](/pytorch-compilation-and-graph-optimization.html)讲编译，[《性能优化与调试》](/pytorch-performance-optimization-and-debugging.html)讲性能，[《分布式 PyTorch》](/pytorch-distributed-training.html)讲多卡，[《PyTorch 的工程体系》](/pytorch-engineering-system.html)讲这个系统靠什么一直正确、一直可用。十篇合起来，是从 `loss.backward()` 一路追问到硬件与集群的一张图。
 
-本文不讲新内容，做三件事：把十篇压成一张表与十段回顾，把贯穿全系列的几条线拎出来，然后给一套三段式的通关自测——判断与计算、跨篇综合、面试题。各篇末尾的自测检验的是"这一篇读懂了没有"，这里检验的是"十篇能不能连起来用"。
+本文不讲新内容，做三件事：
+
+1. 把十篇压成一张表与十段回顾。
+2. 把贯穿全系列的几条线拎出来。
+3. 给一套三段式的通关自测——判断与计算、跨篇综合、面试题。
+
+各篇末尾的自测检验的是"这一篇读懂了没有"，这里检验的是"十篇能不能连起来用"。
 
 > **读完这十篇，你应该能回答哪些问题？[^q0] 哪些数字与结论必须能脱口而出？[^q1] 怎么判断自己是"读过"还是"掌握"了？[^q2]**
 
-先把整个系列放在一张图上——箭头是**推导或前置上的依赖**（箭头尾端的结论被箭头头端当作前提），不是阅读顺序：
+下图是整个系列的全景——箭头是**推导或前置上的依赖**（箭头尾端的结论被箭头头端当作前提），不是阅读顺序：
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 540}}}%%
@@ -36,7 +42,7 @@ flowchart TB
 
 ## 一、总览：系列回答的问题与主线
 
-系列的一句话主张是：**PyTorch 不是一个 Python 库，而是一条分层的运行时链路——Python 表达、C++ 运行时、CUDA 执行——每一层各解决一件事，而所有能力（求导、跨设备、编译、分布式）都建立在同一个算子系统之上**。三条线索贯穿十篇：抽象线（Tensor → Autograd → Module → Operator → Compiler）、执行线（Python → C++ → CUDA → Kernel → Hardware）、工程线（Training → Profiling → Distributed → Testing → Build）。读每一篇时问的都是同一组问题：这一层的职责是什么、边界在哪、代价是多少。
+系列的主张是：**PyTorch 不是一个 Python 库，而是一条分层的运行时链路——Python 表达、C++ 运行时、CUDA 执行——每一层各解决一件事，而所有能力（求导、跨设备、编译、分布式）都建立在同一个算子系统之上**。三条线索贯穿十篇：抽象线（Tensor → Autograd → Module → Operator → Compiler）、执行线（Python → C++ → CUDA → Kernel → Hardware）、工程线（Training → Profiling → Distributed → Testing → Build）。读每一篇时问的都是同一组问题：这一层的职责是什么、边界在哪、代价是多少。
 
 | 篇 | 回答的问题 | 一句话结论 | 必记的数字 / 公式 |
 |---|---|---|---|

@@ -10,7 +10,7 @@ updated: 2026-11-17
 
 前面七篇建立了 PyTorch 的执行模型：Tensor 如何存储（[《Tensor 与内存布局》](/pytorch-tensor-and-memory-layout.html)），Autograd 如何记录反向（[《自动求导与动态计算图》](/pytorch-autograd-and-dynamic-computation-graph.html)），算子如何分发到 Kernel（[《Dispatcher 与算子系统》](/pytorch-dispatcher-and-operator-system.html)），编译器如何把多个算子融合成更少的 Kernel（[《编译执行与图优化》](/pytorch-compilation-and-graph-optimization.html)）。每一篇都在某处留下一句"性能问题后面单独讨论"。
 
-这一篇兑现这些承诺。它围绕一个问题展开：
+这一篇集中讨论性能，回答一个问题：
 
 > **如何判断一个 PyTorch 程序慢，以及如何定位它为什么慢？[^q0]**
 
@@ -150,6 +150,7 @@ Table: 性能工具地图：每种工具能看到什么
 其中"定位瓶颈"一步是一棵决策树：先看 GPU 泳道的形态，再看是谁在占时间，最后落到五类之一及其处方（工具与处方的完整对照见 §4 的表格和第四章 §6）：
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 300}}}%%
 %% 图：定位瓶颈的决策树：先看 GPU 泳道形态，再看谁占时间，落到 Launch / Python / Sync / Memory / Compute 五类之一
 flowchart TB
     tl["采集时间线：torch.profiler / nsys"] --> q1{"GPU 泳道的形态？"}
@@ -160,12 +161,12 @@ flowchart TB
     q2 -->|"Python 函数 / 框架逻辑"| py["<b>Python-bound</b><br/>第五章"]
     q3 -->|"add / layer_norm<br/>softmax 等逐元素与归约"| mem["<b>Memory-bound</b><br/>第六章"]
     q3 -->|"mm / bmm / conv"| comp["<b>Compute-bound</b><br/>第六章"]
-    launch --> launch_rx["<b>增大 batch、融合</b><br/>fused 优化器<br/>CUDA Graphs"]
-    py --> py_rx["<b>向量化、compile</b><br/>预处理移出循环"]
+    launch --> launch_rx["<b>处方</b><br/>• 增大 batch<br/>• 融合<br/>• fused 优化器<br/>• CUDA Graphs"]
+    py --> py_rx["<b>处方</b><br/>• 向量化<br/>• compile<br/>• 预处理移出循环"]
     sync --> data["<b>特例：数据加载</b><br/>GPU 大段空白，CPU 停在 DataLoader"]
-    data --> sync_rx["<b>批量 .item()</b><br/>pinned + non_blocking<br/>num_workers、prefetch"]
-    mem --> mem_rx["<b>融合 / SDPA</b><br/>bf16、数据布局"]
-    comp --> comp_rx["<b>Tensor Core</b><br/>bf16 / TF32<br/>减少计算量"]
+    data --> sync_rx["<b>处方</b><br/>• 批量 .item()<br/>• pinned + non_blocking<br/>• num_workers<br/>• prefetch"]
+    mem --> mem_rx["<b>处方</b><br/>• 融合 / SDPA<br/>• bf16<br/>• 数据布局"]
+    comp --> comp_rx["<b>处方</b><br/>• Tensor Core<br/>• bf16 / TF32<br/>• 减少计算量"]
     classDef cpu fill:#fde9d9,stroke:#c0392b;
     classDef gpu fill:#e8f5e9,stroke:#1e8449;
     classDef mid fill:#fff4d6,stroke:#b9770e;
@@ -263,7 +264,7 @@ CUDA Event 则把"打点"这件事交给 GPU 自己做——Event 也是入队�
 2. GPU 执行到 start Event 时记下 `Ts`，执行到 end Event 时记下 `Te`。两个 Event 之间也可能空等 CPU 提交下一个 Kernel。
 3. CPU 在 `torch.cuda.synchronize()` 返回后读取 `start.elapsed_time(end) = Te - Ts`。这是 GPU 两次打点之间的区间，不是纯 Kernel 时间之和。
 
-哪些操作会隐式同步、代价何时显现，是第七章 Sync-bound 的内容。这一章只需记住：**测量必须同步，且只在测量边界同步**。
+哪些操作会隐式同步、代价何时显现，是第七章 Sync-bound 的内容。这一章的结论是：**测量必须同步，且只在测量边界同步**。
 
 ## 三、度量（2）：Benchmark 方法——怎么得到可信的数字
 
@@ -413,7 +414,7 @@ Self CPU time total: 59.1 ms
 Self CUDA time total: 71.5 ms
 ```
 
-几个关键读法：
+**说明**：
 
 - **`Self CUDA time total` vs 墙钟时间**：如果 3 个 step 墙钟 210 ms、CUDA 总时间 71.5 ms，GPU 只忙了三分之一——瓶颈在 CPU 侧或同步。
 - **`cudaLaunchKernel` 的 Self CPU**：1840 次 launch 花了 22.6 ms，平均 12 µs 一次，占 CPU 时间 38%——典型的 launch-bound 信号。
@@ -444,7 +445,11 @@ torch.cuda.nvtx.range_push("attention")
 torch.cuda.nvtx.range_pop()
 ```
 
-用 Nsight Systems 而非 `torch.profiler` 的场景：怀疑瓶颈在 PyTorch 之外（数据预处理进程、文件 I/O、其他进程抢 GPU）；多 GPU 训练看通信与计算的重叠；需要看 CUDA 驱动层的行为（内存拷贝方向、Stream 依赖）。
+用 Nsight Systems 而非 `torch.profiler` 的场景：
+
+- 怀疑瓶颈在 PyTorch 之外（数据预处理进程、文件 I/O、其他进程抢 GPU）。
+- 多 GPU 训练看通信与计算的重叠。
+- 需要看 CUDA 驱动层的行为（内存拷贝方向、Stream 依赖）。
 
 ### 5. Nsight Compute：单个 Kernel 的内部
 
@@ -473,7 +478,7 @@ Table: Nsight Compute 的关键指标
 
 ### 6. 从形态到归类
 
-本章到此结束。把测量结果对应到五类瓶颈，是进入第五至七章的入口：
+测量结果按下表对应到五类瓶颈，各类在第五至七章展开：
 
 | 时间线形态 | Profiler 表格特征 | 归类 | 章节 |
 |---|---|---|---|
@@ -614,7 +619,7 @@ Python-bound 的处方与 launch 无关，是把 CPU 在做的"别的事"挪走�
 
 Table: Python-bound 的处方：把非计算工作挪走
 
-一个判断标准：训练循环的每次迭代里，除了 `model(x)`、`loss.backward()`、`optimizer.step()` 之外的所有代码，都应该问一句"它必须在这里、每步都做吗"。
+训练循环的每次迭代里，除了 `model(x)`、`loss.backward()`、`optimizer.step()` 之外的每一行代码，都要确认它是否必须在这里、每步都做。
 
 ### 10. 处方的顺序
 
@@ -788,7 +793,12 @@ Table: autocast 对三类算子的处理
 
 这也解释了第三章 §4 的容差依据：bf16 有效精度约 2～3 位十进制，实现之间的差异在 `1e-2` 量级是正常的，`1e-5` 的容差对 bf16 没有意义。
 
-什么时候不该用低精度：模型很小、launch-bound（没有收益，有 cast 开销）；数值敏感的任务；推理时精度要求高于速度；还没有 fp32 基线和正确性测试。
+不该用低精度的情形：
+
+- 模型很小、launch-bound（没有收益，有 cast 开销）。
+- 数值敏感的任务。
+- 推理时精度要求高于速度。
+- 还没有 fp32 基线和正确性测试。
 
 ### 7. 处方三：数据布局
 
@@ -909,7 +919,7 @@ y = model(current)
 
 这里要先 `wait_stream`，再提交第 $$i+1$$ 个拷贝。[v2.10.0 的 `Stream.wait_stream`](https://github.com/pytorch/pytorch/blob/v2.10.0/torch/cuda/streams.py) 只覆盖调用时已经提交的工作：它在 copy_stream 上记录 Event，再让 compute_stream 等这个 Event。这样计算第 $$i$$ 个 batch 不会被第 $$i+1$$ 个拷贝挡住。
 
-把这段代码里四个角色的交互画出来，两条 Stream 上并发的部分和必须串行的依赖就一目了然：
+这段代码里四个角色的交互如下图，两条 Stream 上哪些部分并发、哪些依赖必须串行：
 
 ![copy_stream 与 compute_stream 的重叠及依赖](/img/in-post/pytorch-performance-optimization-and-debugging-stream-overlap.svg)
 

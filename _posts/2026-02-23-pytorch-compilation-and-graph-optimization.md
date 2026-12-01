@@ -198,8 +198,6 @@ Table: 编译器与运行时两个维度
 
 ### 5. 两个容易混淆的名字：backend 与 FX
 
-进入正文前必须澄清两个术语冲突。
-
 **"backend"**。`torch.compile` 有一个 `backend` 参数：
 
 ```python title="torch.compile 的 backend 参数"
@@ -267,7 +265,7 @@ Table: torch.fx 的三个类
 - **call_module**：调用子 Module（self.linear）
 - **output**：函数返回值
 
-这个设计刻意极简：FX 只规定“程序是一串对 Tensor 的操作”，不规定操作是什么。这一点在后面很重要。
+这个设计刻意极简：FX 只规定“程序是一串对 Tensor 的操作”，不规定操作是什么。
 
 ### 2. 用 `symbolic_trace` 看一眼
 
@@ -593,7 +591,7 @@ output         output     output                      ((relu,),)           {}
 
 `tanh` 不在图里，`if` 也不在图里。除了 `placeholder` 的命名（`L_x_` 表示"局部变量 x"，来自 Dynamo 对帧的分析），这张图与第二章 `symbolic_trace(f_body)` 的结果相同——Dynamo 把带分支的 `f` 捕获成了不带分支的 `f_body`。
 
-发生了什么：Dynamo 符号求值到 `x.shape[0] > 64` 时，FakeTensor 告诉它 `x.shape[0]` 是 `128`，于是这个比较在**编译期**被算成 `True`，`POP_JUMP_IF_FALSE` 指令被静态决定，只有 `relu` 分支被继续追踪。
+**说明**：Dynamo 符号求值到 `x.shape[0] > 64` 时，FakeTensor 告诉它 `x.shape[0]` 是 `128`，于是这个比较在**编译期**被算成 `True`，`POP_JUMP_IF_FALSE` 指令被静态决定，只有 `relu` 分支被继续追踪。
 
 ### 5. 代价：Guard
 
@@ -958,14 +956,14 @@ Table: 从改写的字节码到 call() 的四层对象
 
 Kernel 名字编码了它的来源：`poi` 是 pointwise（`red` 是 reduction，`per` 是 persistent reduction），`fused_add_relu` 是被融合的算子，`0` 是序号。
 
-这里有几个值得对照前几篇的细节：
+**说明**（与前几篇对照）：
 
 - **广播变成了索引算术**。[《Tensor 与内存布局》](/pytorch-tensor-and-memory-layout.html)讲 `bias` 广播到 `(128, 64)` 在 Eager 里靠 stride 为 0 的 view，[《Dispatcher 与算子系统》](/pytorch-dispatcher-and-operator-system.html)讲 TensorIterator 负责按 stride 遍历。这里两者都不存在了：`x0 = xindex % 64` 直接在生成代码里算出 `bias` 的读取位置。编译器把运行时的元数据解释**固化成了编译期的代码**。
 - **融合 Kernel 不经过 Dispatcher**。`call()` 里的 Triton Kernel 是直接 launch，不查 Operator Table；`extern_kernels.mm` 就是 `torch.mm`，照常走一次 Dispatcher 到 cuBLAS。所以编译省掉的是**逐元素算子**的分发与 Python 开销，不是把 Dispatcher 整个绕开。按设备选实现这件事改由谁做，见 §5。
 - **内存复用是静态决定的**。`buf1 = buf0` 不是运行时分配器的决定，而是编译器看到 `mm` 的输出在 `add` 之后不再被引用，直接原地写。
 - **shape 被烧进了代码**。`128`、`64`、`8192` 都是常量。这是 Guard 存在的原因之一：输入 shape 一变，这份代码就不再正确。
 
-把 `call()` 里的 buffer 生命周期画出来，可以看清"内存复用是静态决定的"这句话：三个逻辑中间值（`mm`、`add`、`relu` 的输出）最终只对应一次显存分配。
+`call()` 里 buffer 的生命周期如下图：三个逻辑中间值（`mm`、`add`、`relu` 的输出）最终只对应一次显存分配，这就是"内存复用是静态决定的"。
 
 ![call() 里 buffer 的生命周期：三个逻辑值共用一次分配](/img/in-post/pytorch-compilation-and-graph-optimization-buffer-lifetime.svg)
 
@@ -1243,7 +1241,7 @@ Guard 是编译栈的**正确性基础**：Inductor 之所以能把 `128`、`64`
 4. 第四次调用，`size=[32, 32]`：Guard 检查 `s0 > 64`，失败。
    - 重编译，这次走 `tanh` 分支，Guard 为 `s0 <= 64`。
 
-把这条演化链画成状态机：节点是函数当前积累的编译产物，边是每次调用带来的转移；黄色边表示流水线真正运行，绿色边表示直接复用。注意每次重编译后 Guard 的形态都在变。
+下图是这条演化链的状态机：节点是函数当前积累的编译产物，边是每次调用带来的转移；黄色边表示流水线真正运行，绿色边表示直接复用。每次重编译后 Guard 的形态都在变。
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
@@ -1472,7 +1470,7 @@ Table: 同一套组件可以组成的其他路径
 
 `mode` 与 `backend` 的关系：`backend` 选择 Dynamo 之后接哪段流水线，`mode` 在 `inductor` 后端内部调整策略。两者可以同时指定。
 
-`torch.compile` 与 `torch.export` 的区别值得单独说明：前者是**带回退的 JIT**——捕获不了就切断，保证程序能跑；后者是**无回退的 AOT**——必须捕获整图，否则报错，换来的是产物不依赖原始 Python 代码。两者共享 Dynamo 和 FX Graph，分歧在对 graph break 的态度。
+`torch.compile` 与 `torch.export` 的区别：前者是**带回退的 JIT**——捕获不了就切断，保证程序能跑；后者是**无回退的 AOT**——必须捕获整图，否则报错，换来的是产物不依赖原始 Python 代码。两者共享 Dynamo 和 FX Graph，分歧在对 graph break 的态度。
 
 更早的 TorchScript（`torch.jit.trace` / `torch.jit.script`）是 1.x 时代的图捕获方案，用一套独立的 IR 和解释器。它已不再是主要发展方向，本系列不展开。
 
@@ -1548,7 +1546,7 @@ Table: 四个运行时机制小结
   - 第三次 batch 256 触发动态化，分支 Guard 变成 `s0 > 64`，追加第二份产物。
   - 第四次 batch 32 走 `tanh`，追加第三份产物。
 
-原始程序里的 `if` 最终由运行时的分支 Guard 区分：最初的静态产物仍然保留，动态的两份产物分别对应 `relu` 和 `tanh`。这是理解 `torch.compile` 最重要的一个画面：**它没有把 Python 翻译成 CUDA，它把 Python 里能确定的部分固化进代码，把不能确定的部分变成运行时检查。**
+原始程序里的 `if` 最终由运行时的分支 Guard 区分：最初的静态产物仍然保留，动态的两份产物分别对应 `relu` 和 `tanh`。**`torch.compile` 没有把 Python 翻译成 CUDA，它把 Python 里能确定的部分固化进代码，把不能确定的部分变成运行时检查。**
 
 ### 3. 几个容易混淆的名字
 

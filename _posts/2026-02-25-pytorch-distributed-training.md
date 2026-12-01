@@ -439,7 +439,7 @@ work = dist.all_reduce(t, async_op=True)     # 立即返回 Work 句柄，通信
 work.wait()                                  # 让当前 Stream 等待通信完成（是 Stream 间的依赖，不阻塞 CPU）
 ```
 
-这三行代码涉及三个执行者——CPU 线程、计算 Stream、NCCL 通信 Stream——它们之间的关系放在一条时间轴上看最清楚：
+这三行代码涉及三个执行者——CPU 线程、计算 Stream、NCCL 通信 Stream——三者在同一条时间轴上的关系如下图：
 
 ![async_op=True：CPU 线程、compute stream、NCCL stream 的时间线](/img/in-post/pytorch-distributed-training-async-op-timeline.svg)
 
@@ -521,7 +521,7 @@ flowchart TB
     G1 -- "hook 通知 Reducer" --> B1
     B0 -- "桶内参数全部就位" --> AR0["<b>异步 all_reduce(bucket 0)</b><br/>• 在通信 Stream 上执行<br/>• 与 layer 2、1 的反向计算重叠"]
     B1 -- "桶内参数全部就位" --> AR1["<b>异步 all_reduce(bucket 1)</b><br/>• 在通信 Stream 上执行<br/>• 最后一个桶，无法重叠"]
-    AR0 --> W["backward() 返回前等待所有桶完成<br/>归约结果就在桶内存里（gradient_as_bucket_view）"]
+    AR0 --> W["<b>backward() 返回前</b><br/>• 等待所有桶完成<br/>• 归约结果就在桶内存里（gradient_as_bucket_view）"]
     AR1 --> W
     classDef comm fill:#fde68a,stroke:#b45309;
     classDef bucket fill:#dbeafe,stroke:#1d4ed8;
@@ -568,7 +568,7 @@ model.register_comm_hook(state, powerSGD_hook.powerSGD_hook)
 
 前者几乎无损（归约在 bf16 上做，累加误差略大于 fp32）；后者是有损压缩，适合带宽极度受限（跨数据中心、以太网）的场景。hook 拿到的是整个桶的 Tensor，返回一个 Future——自定义的通信策略都从这里进。
 
-### 5. 几个必须知道的细节
+### 5. DDP 的使用细节
 
 **梯度累积**：如果每次 `backward()` 都同步，累积 4 次就通信 4 次。`no_sync()` 关闭中间几次的同步：
 
@@ -852,7 +852,7 @@ f 和 g 互为**共轭**：一个前向通信、反向不通信，另一个反�
 
 **Attention 按 head 切**。q、k、v 的三个投影是列并行，每个 rank 得到 heads/N 个 head 的 q、k、v（H/N 列刚好是 heads/N 个 head 拼起来）；attention 计算在 head 之间独立，各 rank 本地完成；输出投影 proj 是行并行，末尾 all_reduce。要求 head 数能被 N 整除；GQA 时 kv head 数也要能整除。
 
-这里有一个工程细节：[《性能优化与调试》](/pytorch-performance-optimization-and-debugging.html)的案例把 q、k、v 合并成一个 `qkv` Linear（3H 列）。对它做列并行，每个 rank 拿到的是 3H/N 列——是 q 的一段、k 的一段、v 的一段**交错**在一起，本地 `split(H, dim=-1)` 会切错。要么把 qkv 拆成三个 Linear，要么在切分时按 [q 段, k 段, v 段] 的顺序重排权重（Megatron 的做法）。第十一章案例会先做这个改动。
+**工程细节**：[《性能优化与调试》](/pytorch-performance-optimization-and-debugging.html)的案例把 q、k、v 合并成一个 `qkv` Linear（3H 列）。对它做列并行，每个 rank 拿到的是 3H/N 列——是 q 的一段、k 的一段、v 的一段**交错**在一起，本地 `split(H, dim=-1)` 会切错。要么把 qkv 拆成三个 Linear，要么在切分时按 [q 段, k 段, v 段] 的顺序重排权重（Megatron 的做法）。第十一章案例会先做这个改动。
 
 **Embedding 按 vocab 切**（行并行的变体）：每个 rank 持有词表的 1/N 行，查表时不在自己范围内的 token 输出 0，然后 all_reduce——只有一个 rank 贡献非零值，求和等于查表结果。
 
@@ -920,7 +920,7 @@ TP 下层的输入/输出激活是复制的。LayerNorm、Dropout、残差相加
 - **现在**：g 是 reduce_scatter（部分和 → 序列分片，每 rank 只拿 S/N 个 token 的完整和），f 是 all_gather（序列分片 → 完整，进入列并行前凑齐所有 token）；
 - **反向**：g 的反向是 all_gather，f 的反向是 reduce_scatter。
 
-把一个 Transformer 子层（以 MLP 为例）从进到出画出来，哪段激活是序列分片、哪段是 hidden 分片、哪里发生通信：
+下图是一个 Transformer 子层（以 MLP 为例）从进到出的过程：哪段激活是序列分片、哪段是 hidden 分片、哪里发生通信。
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 480}}}%%
@@ -1092,7 +1092,7 @@ Transformer 中除了 attention，所有算子都是逐 token 的（Linear、Lay
 2. step 1：rank i 用 K_{i−1}、V_{i−1} 累加 Q_i 对块 i−1 的 attention，同时传下一块；
 3. ……到 step N−1 完成。
 
-以 N=4 为例，把每个 rank 在每一步手里持有的 K/V 块列成表，ring 的传递规律一目了然——Q 不动，K/V 每步整体右移一格：
+以 N=4 为例，下表是每个 rank 在每一步手里持有的 K/V 块——Q 不动，K/V 每步整体右移一格：
 
 | | step 0 | step 1 | step 2 | step 3 |
 |---|---|---|---|---|
@@ -1296,7 +1296,7 @@ fully_shard(model, mesh=mesh["dp"])
 
 ### 4. 统一表
 
-把第三至八章的所有策略放进一张表。P 为参数量，N 为该并行维度的度，通信量以状态大小为单位：
+下表汇总第三至八章的所有策略。P 为参数量，N 为该并行维度的度，通信量以状态大小为单位：
 
 | 策略 | 计算 | 数据 | 参数 | 梯度 | 优化器状态 | 激活 | 通信原语 | 通信时机 | 每 rank 静态显存 | 通信量 / step |
 |---|---|---|---|---|---|---|---|---|---|---|
@@ -1462,7 +1462,7 @@ NCCL 自带 `nccl-tests`（`all_reduce_perf` 等）可以在不跑模型的情�
 - **计算图不一致**：DDP 中某个 rank 有参数未使用（第三章 §5）；
 - **硬件 / 网络**：某张卡挂了、IB 链路断了、NCCL 内部错误。
 
-排查顺序可以画成一棵决策树，从"是不是所有 rank 都卡住了"开始问：
+排查顺序如下面的决策树，从"是不是所有 rank 都卡住了"开始：
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 480}}}%%
@@ -1520,7 +1520,7 @@ torchfrtrace --prefix /tmp/nccl_trace_rank_          # 分析：哪个 rank 缺�
 
 ### 7. 为什么加卡不线性
 
-大纲里的问题，现在可以系统回答。扩展效率低于 1 的原因，按主线分为四组：
+扩展效率低于 1 的原因，按主线分为四组：
 
 - **通信时间**：带宽项 2βn 不随 N 减少；延迟项 2(N-1)α 随 N 增加；只有重叠部分是免费的
 - **同步等待**：BSP 模型下每步所有 rank 必须到齐，最慢的决定速度；rank 越多，出现慢 rank 的概率越大

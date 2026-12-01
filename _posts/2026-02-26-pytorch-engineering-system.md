@@ -69,7 +69,7 @@ flowchart TB
 
 ### 1. 生命周期
 
-把上图的七关逐个列出来，每一关要回答的问题是：
+七关各自要回答的问题：
 
 | 关卡 | 要回答的问题 | 章节 |
 |---|---|---|
@@ -225,7 +225,7 @@ python setup.py develop
 > [!NOTE] Java 经验参照：增量编译
 > Maven / Gradle 的增量编译以类为单位：改一个方法体，通常只重编这个类，签名变了才波及依赖它的类。C++ 的头文件是按文本包含进每个翻译单元的，`c10/` 里一个头文件改任何一行，所有直接或间接 `#include` 它的 `.cpp` 都要重编。Ninja 负责只编这些文件，ccache 负责在预处理后的内容没变时复用旧的目标文件。
 
-`TORCH_CUDA_ARCH_LIST` 值得单独强调：不设置时会为所有支持的架构生成代码，构建时间和 `libtorch_cuda.so` 的体积都翻几倍。这也是[《C++ 扩展与自定义算子》「构建、ABI 与分发」一章](/pytorch-cpp-extension-and-custom-operators.html#十构建abi-与分发)里"no kernel image is available"错误的另一面。
+`TORCH_CUDA_ARCH_LIST` 不设置时会为所有支持的架构生成代码，构建时间和 `libtorch_cuda.so` 的体积都翻几倍。这也是[《C++ 扩展与自定义算子》「构建、ABI 与分发」一章](/pytorch-cpp-extension-and-custom-operators.html#十构建abi-与分发)里"no kernel image is available"错误的另一面。
 
 ### 4. 调试到 C++
 
@@ -240,8 +240,6 @@ compute-sanitizer python test.py                     # CUDA 的越界 / 竞态�
 ```
 
 [《Dispatcher 与算子系统》](/pytorch-dispatcher-and-operator-system.html)的分发路径、[《自动求导与动态计算图》](/pytorch-autograd-and-dynamic-computation-graph.html)的 Autograd 引擎，用 `REL_WITH_DEB_INFO` 构建加 gdb 单步走一遍，是理解它们最直接的方式。
-
-到这里改动能在本机跑起来了。下一关：证明它是对的。
 
 ## 三、第二关：结果正确
 
@@ -261,7 +259,7 @@ Table: PyTorch 测试用的五种 oracle
 
 前两种回答"算得对不对"，后三种回答"不同路径是否一致"。**一个新算子至少要有第一种或第二种作为绝对标准**，否则跨后端一致只能证明两个实现错得一样。
 
-参考实现值得多说一句。`torch._refs` 是一组用 PyTorch 基本算子（`torch._prims`）写成的 Python 参考实现，覆盖数百个算子。它同时是三样东西：测试 oracle、`torch.compile` 分解的来源（[《编译执行与图优化》「中端：AOTAutograd 变换」一章](/pytorch-compilation-and-graph-optimization.html#四中端aotautograd-变换)的 decomposition 很多来自这里）、以及新后端的兜底实现。一份代码三种用途，是框架工程里"参考实现"的典型价值。
+`torch._refs` 是一组用 PyTorch 基本算子（`torch._prims`）写成的 Python 参考实现，覆盖数百个算子。它同时是三样东西：测试 oracle、`torch.compile` 分解的来源（[《编译执行与图优化》「中端：AOTAutograd 变换」一章](/pytorch-compilation-and-graph-optimization.html#四中端aotautograd-变换)的 decomposition 很多来自这里）、以及新后端的兜底实现。一份代码三种用途，是框架工程里"参考实现"的典型价值。
 
 ### 2. OpInfo：一处声明，万处生成
 
@@ -464,8 +462,6 @@ Table: gradcheck 比较的两个 Jacobian
 
 跑单个文件：`python test/test_ops.py -k test_noncontiguous_samples_add`；跑一类：`python test/run_test.py -i test_autograd`。C++ 测试在构建时 `BUILD_TEST=1` 生成到 `build/bin/`。
 
-改动在本机通过了相关测试。但"对"不等于"快"——下一关。
-
 ## 四、第三关：没有变慢
 
 正确性有明确的 oracle；性能没有——"变慢了"要先回答"比什么慢、慢多少算问题、噪声有多大"。[《性能优化与调试》的「Benchmark 方法」一章](/pytorch-performance-optimization-and-debugging.html#三度量2benchmark-方法怎么得到可信的数字)建立了单次测量的纪律（同步、warmup、中位数、口径），这一章讨论把它变成**持续的、自动的**检查。
@@ -620,7 +616,7 @@ flowchart TB
 3. 正式发布 2.x.0
 4. 补丁 2.x.1、2.x.2：同样走 cherry-pick 流程
 
-用分支图看更直观：主干一直往前走并每天出 nightly，release 分支从 cut 那一刻起只靠 cherry-pick 前进，RC 和正式版、补丁版都是它上面的 tag：
+下面的分支图里，主干一直往前走并每天出 nightly，release 分支从 cut 那一刻起只靠 cherry-pick 前进，RC 和正式版、补丁版都是它上面的 tag：
 
 ```mermaid
 %% 图：节奏与分支：主干每天出 nightly，release 分支从 cut 起只靠 cherry-pick 前进，RC 与正式版是它上面的 tag
@@ -839,7 +835,7 @@ flowchart TB
 > [!NOTE] Java 经验参照：序列化版本号
 > 两边都是"旧数据缺字段，由加载代码补上"：Java 在 `readObject` 里给旧流中没有的字段赋值，`_load_from_state_dict` 给旧 checkpoint 补 `num_batches_tracked`。不同在版本号的用法：`serialVersionUID` 只用来判等，不一致就抛 `InvalidClassException`，兼容演进时要保持它不变，`readObject` 也就无从知道数据是哪一版写的；`_version` 是随数据保存的递增整数，加载代码可以按"低于 2"这样的条件分支。
 
-到这里，改动走完了维护者一侧的六关。换到另一侧。
+
 
 ## 八、第七关：使用者如何跟随演进
 
@@ -883,7 +879,7 @@ python -W error::FutureWarning -W error::DeprecationWarning -m pytest tests/
 - **7. 性能基线**：与旧版本在同一硬件上对比 Benchmark（《性能优化与调试》的口径）；变慢的项归因后再决定是否接受
 - **8. 灰度**：先升级一部分作业或一个集群分区，观察一段时间再全量
 
-画成流程：每一步都有明确的输出物，通过才进下一步，失败则回到旧镜像 tag——回退的成本在每一层都一样低，这是分层的前提：
+流程图里每一步都有明确的输出物，通过才进下一步，失败则回到旧镜像 tag——回退的成本在每一层都一样低，这是分层的前提：
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
