@@ -228,12 +228,12 @@ Jina 2024 年提出的另一条路：先把整篇文档过 embedding 模型（�
 最便宜的做法：把解析得到的标题层级（"第三章 差旅 > 3.2 报销标准 > 3.2.1 住宿"）作为前缀拼到块上。对制度、手册、代码（文件路径 + 类名 + 函数名）效果显著，零模型调用。它是 contextual retrieval 的确定性版本，两者可叠加。
 
 ```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 380}}}%%
+%%{init: {"flowchart": {"wrappingWidth": 250}}}%%
 %% 图：三种给块加上下文的做法——结构路径前缀（零模型调用，拼上「第三章 > 3.2 > 3.2.1」）、contextual retrieval（每块一次模型调用生成 50–100 token 的位置说明，文档放缓存前缀只付读价）、late chunking（整篇先过长上下文 embedding 再按块池化，不额外调模型）；Anthropic 的数字：contextual 让 top-20 失败率降 49%，加 rerank 降 67%
 flowchart TB
     RAW["<b>原始块：「本季度营收增长 12%」</b><br/>不知道是哪家公司、哪个季度"]
     RAW --> A["<b>① 结构路径前缀（免费）</b><br/>「ACME 2025 Q3 财报 > 经营回顾 > 营收」+ 块"]
-    RAW --> B["<b>② contextual retrieval（每块一次模型调用）</b><br/>• 模型读全文 + 块<br/>• 生成「本块来自 ACME 2025 Q3 财报的营收部分…」<br/>• 把这段前置到块上<br/>• 文档放缓存前缀：百万 token 语料 ≈ 1 美元"]
+    RAW --> B["<b>② contextual retrieval（每块一次模型调用）</b><br/>• 模型读全文 + 块<br/>• 生成「本块来自 ACME 2025 Q3 财报的营收部分，比较了…」<br/>• 把这段前置到块上<br/>• 文档放缓存前缀：百万 token 语料 ≈ 1 美元"]
     RAW --> C["<b>③ late chunking（不额外调模型）</b><br/>整篇过长上下文 embedding → 每个 token 的向量已「看过」全文 → 按块边界池化"]
     A & B --> IDX["embedding + BM25 索引"]
     C --> IDX
