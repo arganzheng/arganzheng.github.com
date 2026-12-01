@@ -98,7 +98,7 @@ flowchart TB
     C1 -->|"是"| U1["用录好的输出，跑应用侧：解析 · 权限 · 卫士 · 工具"] --> P2["重放第 2 步 …"]
     P2 --> Ck{"第 k 步：哈希一致？"}
     Ck -->|"是"| Uk["继续用录制"]
-    Ck -->|"否：工具返回格式变了 → 模型会看到不同的输入"| STOP["停在第 k 步，标记「需要重跑」<br/>只重跑分叉点之后的步骤"]
+    Ck -->|"否：工具返回格式变了 → 模型会看到不同的输入"| STOP["<b>停在第 k 步，标记「需要重跑」</b><br/>只重跑分叉点之后的步骤"]
     X["✗ 静默用旧输出：以为通过了，实际模型从没见过新输入"] -.-> Ck
     R -.-> C1
     classDef n fill:#fff7e0,stroke:#c98a00,color:#222
@@ -162,7 +162,7 @@ flowchart TB
 
 ### 1. 建
 
-《工具、Agent 与 harness》的[《可靠性、评测与运营 agent》](/agent-reliability-evaluation-and-operations.html)给了 agent 的十类；推广到全部应用形态的一张表：
+《工具、Agent 与 harness》的[《可靠性、评测与运营 agent》](/agent-reliability-evaluation-and-operations.html)给了 agent 的十类，推广到全部应用形态：
 
 | 类 | 表现 | 主要药（层） |
 |---|---|---|
@@ -249,16 +249,17 @@ bad case 队列有：**owner**（谁看）、**SLA**（多久内分类与决定�
 修好的失效模式：用例进评测集（回归）、失败分类分布里该类应下降、原始反馈标记"已修"——如果产品形态允许，告诉用户。闭环让反馈有回报，用户才会继续给。
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：从一条点踩到一条回归用例的闭环——用户点踩时带 trace id 落库进 bad case 队列（owner · SLA）；打开三级 trace 与决策点日志定位到那一步；打失败类；版本 diff 看这类何时开始、对齐哪次变更；修 prompt / 检索 / 工具 / 策略；用例进评测集，非模型改动用录制回放验证；过门禁发布；原始反馈标「已修」，如果产品允许告诉用户
 flowchart TB
-    F["用户点踩 / 修改后提交 / 转人工<br/>+ trace id（会话 id · 任务 id）"] --> Q["<b>bad case 队列</b><br/>owner · SLA · 去重计数 · 状态 = 新"]
-    Q --> T["打开 trace：三级树 + 决策点日志<br/>定位到第 k 步"]
+    F["<b>用户点踩 / 修改后提交 / 转人工</b><br/>+ trace id（会话 id · 任务 id）"] --> Q["<b>bad case 队列</b><br/>• owner<br/>• SLA<br/>• 去重计数<br/>• 状态 = 新"]
+    Q --> T["<b>打开 trace：三级树 + 决策点日志</b><br/>定位到第 k 步"]
     T --> C["<b>失败分类：打主类（+ 次类）</b><br/>分布进面板"]
     C --> D["<b>版本 diff：这类何时开始？</b><br/>对齐哪次变更（含供应商外部变更）"]
     D --> FIX["修：prompt / 检索 / 工具 / 策略 / 模型"]
     FIX --> E["<b>用例进评测集（回归）</b><br/>非模型改动 → 录制回放验证"]
     E --> G["门禁（第四篇）→ 发布"]
-    G --> CL["闭环：反馈标「已修」· 该类分布下降<br/>产品允许则告诉用户"]
+    G --> CL["<b>闭环</b><br/>• 反馈标「已修」<br/>• 该类分布下降<br/>• 产品允许则告诉用户"]
     classDef in fill:#fdecea,stroke:#c0392b,color:#222
     classDef step fill:#fff7e0,stroke:#c98a00,color:#222
     classDef ok fill:#eefaf0,stroke:#4d9a5c,color:#222
@@ -288,7 +289,7 @@ flowchart TB
 
 ## 八、实践建议
 
-**先跑一段：录制与回放。** 把模型调用包一层：录制时照常调用并按请求内容存下响应，回放时只从录像里取。请求变了，回放会直接报错：
+**录制与回放。** 把模型调用包一层：录制时照常调用并按请求内容存下响应，回放时只从录像里取。请求变了，回放会直接报错：
 
 ```python title="recorded：按请求内容的哈希录制与回放模型调用"
 import hashlib
