@@ -38,15 +38,15 @@ Table: 本文的章节安排
 %%{init: {"flowchart": {"wrappingWidth": 620}}}%%
 %% 图：AxisInfo 的来路与去路：三处入口 → 逐 op 传递 → gcd 汇合到不动点 → 几个上界取 min 决定向量宽度
 flowchart TB
-  SRC["<b>入口：信息只有三个来源</b><br/>• 函数参数上的 tt.divisibility = 16（前端按实参值标上）<br/>• tl.multiple_of / max_contiguous / max_constancy：在定义那个值的 op 上挂属性<br/>• 常量与 make_range 自带的精确值<br/>其余一切从悲观初值出发：三个属性全是 1"]
+  SRC["<b>入口：信息只有三个来源</b><br/>其余一切从悲观初值出发：三个属性全是 1<br/>• 函数参数上的 tt.divisibility = 16（前端按实参值标上）<br/>• tl.multiple_of / max_contiguous / max_constancy：在定义那个值的 op 上挂属性<br/>• 常量与 make_range 自带的精确值"]
   PROP["<b>传播：每种 op 一条传递函数</b><br/>• splat / expand_dims / broadcast 搬维度<br/>• addi、addptr 取 gcd，muli 相乘<br/>• remsi、乘一个运行时 stride、两个 arange 相加，都把 contiguity 打回 1"]
   JOIN["<b>汇合：join 全程取 gcd，循环迭代到不动点</b><br/>• 分支与 iter_args 多路汇合时留更保守的那个<br/>• 循环体 yield 的值流回 block 参数再算一轮，直到不再变化"]
-  MIN["<b>出口：向量宽度是几个上界取 min</b><br/>• 128 bit 能装几个元素<br/>• divisibility ÷ 元素字节数<br/>• contiguity<br/>• layout 给每线程的连续元素数<br/>• mask 的 constancy：一个谓词管几个元素<br/>任何一个掉到 1，整条访存就退成标量"]
+  MIN["<b>出口：向量宽度是几个上界取 min</b><br/>任何一个掉到 1，整条访存就退成标量<br/>• 128 bit 能装几个元素<br/>• divisibility ÷ 元素字节数<br/>• contiguity<br/>• layout 给每线程的连续元素数<br/>• mask 的 constancy：一个谓词管几个元素"]
   USE["<b>谁拿去用</b><br/>• Coalesce 选 sizePerThread<br/>• LoadStoreOpToLLVM 定向量宽度与谓词个数<br/>• mask 全真判断、TMA 描述符的对齐检查"]
   SRC --> PROP --> JOIN --> MIN --> USE
 ```
 
-这条链上有一件事值得先记住：推理结果**不写进 IR**，只活在分析的状态里，IR 改一次就得重算——想看只能用第八章的 `triton-opt -test-print-alignment` 打出来。
+推理结果**不写进 IR**，只活在分析的状态里，IR 改一次就得重算——想看只能用第八章的 `triton-opt -test-print-alignment` 打出来。
 
 源码：`include/triton/Analysis/AxisInfo.h`、`lib/Analysis/AxisInfo.cpp`（约 1500 行，本文覆盖其中所有传递规则）、`test/Analysis/test-alignment.mlir`（1290 行 lit 测试，本文引用的每个"预期结果"都来自它）、消费者在 `lib/Dialect/TritonGPU/Transforms/CoalesceUtils.cpp`、`Utility.cpp` 与 `third_party/nvidia/lib/TritonNVIDIAGPUToLLVM/LoadStoreOpToLLVM.cpp`。
 
@@ -161,7 +161,7 @@ AxisInfo::initDimVectorFromHint(op->getDiscardableAttr("tt.constancy"), &newCons
 
 Table: 叶子 op 的 AxisInfo 初值
 
-`get_program_id` 是最值得注意的一行：**编译器不知道 `pid` 的任何性质**（它是运行时的 `blockIdx`）。所有从 `pid` 出发的地址运算，对齐信息只能来自乘上去的常量——这就是核心问题里 `pid * BLOCK` 与 `pid * n` 的差别。
+`get_program_id` 这一行：**编译器不知道 `pid` 的任何性质**（它是运行时的 `blockIdx`）。所有从 `pid` 出发的地址运算，对齐信息只能来自乘上去的常量——这就是核心问题里 `pid * BLOCK` 与 `pid * n` 的差别。
 
 ## 四、传递函数：每种 op 的规则
 
@@ -197,8 +197,6 @@ Table: 形状类 op 的传递规则
 
 $$\text{contig}(a+b) = \max\bigl(\gcd(\text{const}(a), \text{contig}(b)),\ \gcd(\text{contig}(a), \text{const}(b))\bigr)$$
 
-用循环写出来：
-
 ```python title="加法 contiguity 规则的循环解释"
 # 一段里 t 从 0 到 L-1：a 常量、b 连续 → a + (b0 + t) 连续，段长 = min(常量段, 连续段) = gcd
 # 两者都连续 → (a0 + t) + (b0 + t) = a0 + b0 + 2t，步长 2，不连续 → 1
@@ -219,7 +217,7 @@ $$\text{contig}(a+b) = \max\bigl(\gcd(\text{const}(a), \text{contig}(b)),\ \gcd(
 %9 = arith.addi %0, %arg0  ; %arg0: contig 1, div 4, const 2 → [2], [2], [1]
 ```
 
-`%9` 是最能说明规则的一例：`[0,1,2,3,…] + [4,4,8,8,12,12,…]`，常量段长 2、连续段长 128，结果连续段长 gcd(2, 128) = 2（`4 5 | 10 11 | 16 17 …`）；divisibility gcd(2^30, 4, 结果 contig 2) = 2。
+以 `%9` 为例：`[0,1,2,3,…] + [4,4,8,8,12,12,…]`，常量段长 2、连续段长 128，结果连续段长 gcd(2, 128) = 2（`4 5 | 10 11 | 16 17 …`）；divisibility gcd(2^30, 4, 结果 contig 2) = 2。
 
 `addptr` 的例子（指针参数 divisibility 16 字节）：
 
@@ -308,7 +306,7 @@ Table: 除法与取模的传递规则
 
 Table: 逻辑、选择、移位、极值与类型转换的传递规则
 
-`load` 的规则是理解"AxisInfo 只关于地址、不关于数据"的一个好例子：`tl.load(ptr)` 的结果是内存里的数，编译器不可能知道它们是否连续；但如果 `ptr` 沿某一维 constancy 为 32（32 个线程读同一个地址），结果沿那一维也是 32 个相同的值——[《TritonGPU 到 LLVM 的下降》](/triton-compiler-lowering-tritongpu-to-llvm.html)的 elementwise lowering 会用这个 constancy 做去重，让 32 个相同元素的运算只做一次。
+`load` 的规则体现了"AxisInfo 只关于地址、不关于数据"：`tl.load(ptr)` 的结果是内存里的数，编译器不可能知道它们是否连续；但如果 `ptr` 沿某一维 constancy 为 32（32 个线程读同一个地址），结果沿那一维也是 32 个相同的值——[《TritonGPU 到 LLVM 的下降》](/triton-compiler-lowering-tritongpu-to-llvm.html)的 elementwise lowering 会用这个 constancy 做去重，让 32 个相同元素的运算只做一次。
 
 ## 五、汇合与循环：分析怎样收敛
 
@@ -341,7 +339,7 @@ Table: AxisInfoAnalysis 要实现的三个方法
 
 框架负责其余一切：维护每个值的 lattice、按 use-def 边把变化传播给使用者、把 `scf.for` 的 `yield` 值汇合到下一轮的 block 参数、迭代到没有变化为止。**稀疏**（sparse）指传播沿 SSA 的 use-def 边而不是沿 CFG 逐块——只有操作数变了的 op 才重新算。
 
-`visitOperation` 开头有一个细节：
+`visitOperation` 开头先处理未初始化的操作数：
 
 ```cpp title="visitOperation 跳过未初始化的操作数"
 for (auto op : operands)
@@ -437,13 +435,13 @@ Table: AxisInfo 的消费者
 
 Table: 三个变体的 AxisInfo 逐步推演
 
-三个结论：
+**结论**：
 
 1. **contiguity 在三种情况下都是 1024**——`arange` 提供的连续性不会被一个不对齐的偏移破坏。丢的是 divisibility。
 2. 没有提示时，`pid * n` 的 divisibility 是 1，整条链的对齐信息只剩指针参数自己的 16 字节，与偏移 gcd 之后是 4 字节（一个 f32），**每线程只能拿 1 个元素**，load 退化成 `ld.global.b32`。
 3. `tl.multiple_of(n, 16)` 只是在 `%n` 那个值上把 divisibility 从 1 改成 16，后面的传递规则不变，结果完全恢复。它必须写在 `n` 被乘之前——写成 `tl.multiple_of(pid * n, 16)` 也行（挂在 `muli` 上），写成 `tl.multiple_of(offs, 16)`（挂在 `addi` 上）同样有效但已经绕过了推理。
 
-其他常见的信息杀手，各给一行规则：
+其他常见的信息杀手：
 
 | 写法 | 丢什么 | 原因（对应规则） |
 |---|---|---|
@@ -488,7 +486,7 @@ triton-opt matmul_kernel.ttir -test-print-alignment -o /dev/null 2>&1 | head -60
 %18 = tt.addptr %16, %17                                     => contiguity = [1, 32], divisibility = [2, 16], constancy = [1, 1]     ; a_ptrs
 ```
 
-逐行核对第四章的规则：
+**与第四章规则的对照**：
 
 - `%2`：`pid * 128`，乘法规则——`pid` 不连续，divisibility 1 × 128 = 128；
 - `%5`：`splat + arange`，contiguity = gcd(const 128, contig 128) = 128，divisibility = gcd(128, $$2^{30}$$, 128) = 128——核心问题第一问在 128 上的实例；
@@ -499,8 +497,6 @@ triton-opt matmul_kernel.ttir -test-print-alignment -o /dev/null 2>&1 | head -60
 - `%18`：**`a_ptrs`**。第 1 维：contiguity = gcd(const 32, contig 32) = 32；divisibility = gcd(16, $$2^{30}$$ × 2, 32 × 2) = 16。第 0 维：contiguity 1；divisibility = gcd(16, 1 × 2) = **2**——沿 M 方向相邻两行的指针相差 `stride_am` 个元素，行首的对齐只能保证到一个 bf16。
 
 消费者的读数：`getAlignment(%18)` 沿 `order[0] = 1`：maxMultiple = 16 / 2 = 8，maxContig = 32，alignment = **8**——每线程 8 个 bf16 = 一条 128 bit load。这正是下一篇 Coalesce 给 `a_ptrs` 的 `#blocked<{sizePerThread = [1, 8], …}>` 里那个 8 的来源。
-
-循环体与写回部分：
 
 ```text title="循环体与写回部分的 AxisInfo"
 %47 = tt.addptr %arg10, %cst_0                              => contiguity = [1, 32], divisibility = [2, 16], constancy = [1, 1]     ; a_ptrs += 32
