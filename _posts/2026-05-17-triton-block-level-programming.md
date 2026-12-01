@@ -24,16 +24,16 @@ Triton 把一个 kernel 拆成两半：程序员写一个 program 处理哪块�
 %%{init: {"flowchart": {"wrappingWidth": 340}}}%%
 %% 图：Triton matmul 从源码到 Tensor Core：程序员写什么、编译器决定什么、一个 K 迭代的数据走哪条路
 flowchart TB
-    SRC["<b>程序员写的：一个 program 的块级张量代码</b><br/>tl.program_id、tl.arange、tl.load / tl.store + mask、tl.dot<br/>没有 threadIdx、__shared__、__syncthreads（第二章）"]
+    SRC["<b>程序员写的：一个 program 的块级张量代码</b><br/>• tl.program_id、tl.arange<br/>• tl.load / tl.store + mask<br/>• tl.dot<br/>• 没有 threadIdx、__shared__、__syncthreads（第二章）"]
     KNOB["<b>launch 时定下的编译期参数</b><br/>• constexpr：BLOCK_M / N / K、GROUP_SIZE_M<br/>• num_warps、num_stages<br/>• 由 @triton.autotune 搜索或 @triton.heuristics 算出（第二章）"]
-    JIT["<b>JIT 编译与缓存</b><br/>按源码 hash、constexpr 取值、参数特化属性各编一份 cubin<br/>存进 ~/.triton/cache，命中就不再编（第二、四章）"]
-    TTGIR["<b>TTGIR：编译器给每个张量选 layout</b><br/>#blocked、#shared、#dot_op、#mma<br/>coalesce、pipeline、swizzle、插 barrier 都在这一层（第四章）"]
+    JIT["<b>JIT 编译与缓存</b><br/>• 按源码 hash、constexpr 取值、参数特化属性各编一份 cubin<br/>• 存进 ~/.triton/cache，命中就不再编（第二、四章）"]
+    TTGIR["<b>TTGIR：编译器给每个张量选 layout</b><br/>• #blocked、#shared、#dot_op、#mma<br/>• coalesce、pipeline、swizzle、插 barrier 都在这一层（第四章）"]
     HBM["<b>HBM：A、B 的 K-tile</b><br/>program 由 GROUP_SIZE_M 分组排序，提高 L2 命中（第三章）"]
     SMEM["<b>shared memory 环形缓冲</b><br/>num_stages 个 K-tile，cp.async 绕过寄存器直写（第二、四章）"]
     FRAG["<b>寄存器：mma fragment 与 FP32 累加器</b><br/>ldmatrix 装成 #dot_op，mma.sync 累加到 #mma（第三、四章）"]
     OUT["<b>写回 C</b><br/>#mma → #blocked 要经一次 shared memory 往返（第四章）"]
     EDGE["<b>编译器的边界：那 10%</b><br/>• 流水与 warp 分工的精细控制<br/>• epilogue 的布局转换<br/>• 小 shape 的 tile 选择<br/>• 指令级调度（第六章）"]
-    PROD["<b>生产中的 Triton kernel</b><br/>Inductor 生成的融合 kernel、vLLM fused_moe_kernel、prefix-prefill attention（第五章）"]
+    PROD["<b>生产中的 Triton kernel（第五章）</b><br/>• Inductor 生成的融合 kernel<br/>• vLLM fused_moe_kernel<br/>• prefix-prefill attention"]
 
     SRC --> JIT
     KNOB --> JIT
@@ -68,7 +68,7 @@ flowchart TB
 - **编译器的边界**：四项差距合起来是「4096³ 达 cuBLAS 的 90–95%、小形状 70–85%」的来源（[第六章](#六编译器的边界那-10-在哪里)）。
 - **生产中的 Triton kernel**：Inductor 的 pointwise kernel 与手写 `add_kernel` 同构；`fused_moe_kernel` 是一份带 gather 的 grouped GEMM；prefix-prefill 是 Triton 写的 online softmax attention（[第五章](#五生产中的-triton-kernel)）。
 
-图里几样东西有的在寄存器、有的在 shared memory、有的在磁盘上，寿命从一个 K-step 到跨进程不等，最容易混的是编译缓存和 autotune 结果：
+图里几样东西有的在寄存器、有的在 shared memory、有的在磁盘上，寿命从一个 K-step 到跨进程不等。编译缓存和 autotune 结果容易混。
 
 | 对象 | 谁产生、何时 | 存在哪里 | 活多久 | 谁能看见 |
 |---|---|---|---|---|
@@ -117,7 +117,7 @@ CUDA 的执行模型有三层：grid、block、thread。程序员写的是**一�
 
 一个 program 底层仍然由 `num_warps × 32` 个线程执行（`num_warps` 默认 4，即 128 线程），但这些线程如何分摊张量里的元素，程序员看不到、也不能指定。这就是 Triton 与 CUDA 最本质的区别：**CUDA 是 SIMT（每个线程一份标量代码），Triton 是 SPMD（single program, multiple data，每个进程跑同一份程序、处理不同数据） 之上的块级张量语言（每个 block 一份张量代码）**。
 
-用最小的 elementwise 例子对照两者：
+**例子**：最小的 elementwise kernel。
 
 ```cpp title="CUDA add_kernel：一个线程一个元素"
 // CUDA：一个线程处理一个元素
@@ -168,7 +168,7 @@ Triton 的核心原语只有几个，全部围绕"块级张量"：
 
 ![tl.arange(0, 1024) 到 128 个线程的两种分法](/img/in-post/triton-block-level-programming-arange-split.svg)
 
-这就是 **layout** ——Triton 编译器为每个块级张量选定的"线程到元素的映射"。它不在源代码里，而是编译器中间表示（TTGIR）的一部分，第四章会读它的具体编码。这里先给出最重要的直觉：
+这就是 **layout** ——Triton 编译器为每个块级张量选定的"线程到元素的映射"。它不在源代码里，而是编译器中间表示（TTGIR）的一部分，第四章会读它的具体编码。它大致这样选：
 
 - 对于要合并访存的 `tl.load`，编译器会选"每个线程拿连续几个元素、相邻线程拿相邻段"的 layout，使一个 warp 的 32 个线程覆盖连续的 32 × 16 字节 = 512 字节，并把每个线程的 8 个 BF16（16 字节）合成一条 128 bit 的向量化 load——这正是[《访存合并与 elementwise kernel》的「`float4`、`__nv_bfloat162` 与 `int4`」一节](/memory-coalescing-and-elementwise-kernels.html#2-float4__nv_bfloat162-与-int4)手写 `__nv_bfloat162`/`uint4` 向量化访存所做的事，Triton 自动做了；
 - 对于 `tl.sum(x, axis=0)` 这类归约，编译器先在线程内累加自己持有的元素，再用 warp shuffle 在 warp 内归约，最后（如果跨 warp）经 shared memory 归约——[《共享内存与 reduction》的「reduction 的六个版本」一章](/shared-memory-reduction-and-softmax.html#四reduction-的六个版本)里的三段式 reduction，Triton 自动做了；
@@ -206,7 +206,7 @@ Triton 藏起了线程，但留下两个与硬件直接相关的旋钮，都在 
   - 处理 4096 以上长度的 softmax 行用 8 或 16；
   - `[128, 256]` 的 matmul tile 用 8。
 
-**`num_stages`**：软件流水的深度，即编译器把 `for` 循环体（典型是 GEMM 的 K 循环）转换成多级流水时，同时在飞的迭代数。Ampere 上默认 3。它精确对应[《GEMM——从 naive 到分块》的「v5：双缓冲与软件流水」一章](/gemm-from-naive-to-tiled.html#六v5双缓冲与软件流水)和[《Tensor Core、CUTLASS 与 CuTe》](/tensor-cores-cutlass-and-cute.html#四实践ampere-bf16-gemm)手写的**多 stage `cp.async` 流水**：`num_stages=3` 意味着 shared memory 里同时保有 3 个 K-tile 的缓冲区，一个在被 `mma` 消费，另两个正在从全局内存异步加载。把 K 循环的前几个迭代按缓冲区画出来，就能看到"3 个缓冲区、2 个在飞"是怎么轮转的，以及第四章读 PTX 时 `cp.async.wait_group` 后面那个数字从哪来：
+**`num_stages`**：软件流水的深度，即编译器把 `for` 循环体（典型是 GEMM 的 K 循环）转换成多级流水时，同时在飞的迭代数。Ampere 上默认 3。它精确对应[《GEMM——从 naive 到分块》的「v5：双缓冲与软件流水」一章](/gemm-from-naive-to-tiled.html#六v5双缓冲与软件流水)和[《Tensor Core、CUTLASS 与 CuTe》](/tensor-cores-cutlass-and-cute.html#四实践ampere-bf16-gemm)手写的**多 stage `cp.async` 流水**：`num_stages=3` 意味着 shared memory 里同时保有 3 个 K-tile 的缓冲区，一个在被 `mma` 消费，另两个正在从全局内存异步加载。下表是 K 循环前几个迭代里"3 个缓冲区、2 个在飞"的轮转，第四章读 PTX 时 `cp.async.wait_group` 后面那个数字就来自这里。
 
 | K 迭代 | buf0 | buf1 | buf2 | 本迭代：先等、再算、再发 |
 |---|---|---|---|---|
@@ -248,14 +248,13 @@ def matmul_kernel(a_ptr, b_ptr, c_ptr, M, N, K, ...):
     ...
 ```
 
-它的工作方式，用一次调用的流程画出来：
-
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：@triton.autotune 一次调用的流程：新 key 首次出现时剪枝、逐 config 编译计时选最快，之后直接命中缓存
 flowchart TB
     invoke["调用 kernel#91;grid#93;(args)"]
     key{"(M, N, K) 这组 key<br/>进程内缓存里有吗？"}
-    prune["<b>prune_configs_by</b><br/>early_config_prune / perf_model 剪枝"]
+    prune["<b>prune_configs_by 剪枝</b><br/>• early_config_prune<br/>• perf_model"]
     loop["<b>对每个候选 config：</b><br/>编译（或命中 ~/.triton/cache）→ 跑若干次 → 取中位数"]
     pick["<b>选最快的 config</b><br/>写入进程内字典（不落盘）"]
     launch["按选中的 constexpr / num_warps / num_stages 发射"]
@@ -328,7 +327,7 @@ def triton_add(x: torch.Tensor, y: torch.Tensor) -> torch.Tensor:
     return out
 ```
 
-几个细节：
+**说明**：
 
 - **grid 是一个 lambda**，接收 `meta`（本次 launch 的全部 constexpr 与 `num_warps` 等），返回 grid 元组。这样 grid 的计算可以依赖 `BLOCK_SIZE`，在 autotune 的场景下尤其必要——不同 config 的 `BLOCK_SIZE` 不同，grid 也不同；
 - **`n_elements` 不是 constexpr**，它是普通的运行时整数（但会被 16 的倍数特化，见[「`tl.constexpr`」一节](#4-tlconstexpr与-cuda-模板参数的对应)）；
@@ -490,11 +489,9 @@ def triton_matmul(a: torch.Tensor, b: torch.Tensor) -> torch.Tensor:
     return c
 ```
 
-逐段解释。
-
 **K 循环与 `tl.dot`**。`a` 是 `[BLOCK_M, BLOCK_K]` 的 BF16 张量，`b` 是 `[BLOCK_K, BLOCK_N]`，`tl.dot(a, b, acc)` 计算 `acc += a @ b`，累加器是 FP32 的 `[BLOCK_M, BLOCK_N]`。编译器把它翻译成 Ampere 上的 `mma.sync.aligned.m16n8k16.row.col.f32.bf16.bf16.f32`——一个 `128 × 128 × 32` 的 tile 需要 $$(128/16) \times (128/8) \times (32/16) = 256$$ 条 `mma.sync`，分给 4 个 warp 各 64 条。这对应《Tensor Core、CUTLASS 与 CuTe》手写的 fragment 循环，但程序员不需要知道 `m16n8k16` 是什么。Hopper 上同一行 `tl.dot` 会被编译成 `wgmma.mma_async`。
 
-autotune 列表里的五个 config 看起来只是几组数字，但每一组都对应一份确定的资源账：shared memory 由 `(BLOCK_M + BLOCK_N) × BLOCK_K × 2 B × num_stages` 决定，累加器寄存器由 `BLOCK_M × BLOCK_N / (num_warps × 32)` 决定，tile 越大对 L2/HBM 的算术强度 `BLOCK_M × BLOCK_N / (BLOCK_M + BLOCK_N)` 越高但 program 越少。把它们算出来，就能看出 autotune 实际在什么之间取舍：
+autotune 列表里的五个 config 看起来只是几组数字，但每一组都对应一份确定的资源账：shared memory 由 `(BLOCK_M + BLOCK_N) × BLOCK_K × 2 B × num_stages` 决定，累加器寄存器由 `BLOCK_M × BLOCK_N / (num_warps × 32)` 决定，tile 越大对 L2/HBM 的算术强度 `BLOCK_M × BLOCK_N / (BLOCK_M + BLOCK_N)` 越高但 program 越少。
 
 | config（BM×BN×BK / warps / stages） | 每 stage smem（A+B） | 总 smem | acc 寄存器/线程 | mma.sync / warp / K-step | 4096³ 的 program 数 | tile 算术强度（FLOP/B） |
 |---|---|---|---|---|---|---|
@@ -510,12 +507,12 @@ Table: matmul autotune 五个 config 的资源账
 
 **mask 与 `other=0.0`**。K 方向的 mask 只在 `K % BLOCK_K != 0` 时的最后一个迭代有作用，越界的位置填 0，对点积没有贡献。M/N 方向没有 mask，而是用了 `% M`、`% N` 取模：越界的行会回卷到矩阵开头，读到的是合法地址上的无用数据，算出来的 `acc` 行在 epilogue 被 `c_mask` 丢弃。这样做是为了让 `tl.load` 在 K 循环内不带 M/N 方向的 mask——mask 会阻碍编译器生成 `cp.async` 的多 stage 流水（带 mask 的加载需要额外的谓词处理）。这是 Triton 官方教程 `03-matrix-multiplication.py` 的写法。
 
-**`GROUP_SIZE_M` 的 L2 swizzle**。这是 matmul kernel 里最不直观、也最值得推导的一段。grid 是一维的，共 $$P = \lceil M/B_M \rceil \times \lceil N/B_N \rceil$$ 个 program。最简单的映射是行主序：`pid_m = pid // num_pid_n`，`pid_n = pid % num_pid_n`。用 $$M = N = K = 4096$$、$$B_M = B_N = 128$$ 代入，$$\lceil 4096/128 \rceil = 32$$，共 1024 个 program。A100 的 108 个 SM 同时驻留的 program 数取决于 occupancy，设一"波"约 108 个（每 SM 一个）：
+**`GROUP_SIZE_M` 的 L2 swizzle**。grid 是一维的，共 $$P = \lceil M/B_M \rceil \times \lceil N/B_N \rceil$$ 个 program。最简单的映射是行主序：`pid_m = pid // num_pid_n`，`pid_n = pid % num_pid_n`。用 $$M = N = K = 4096$$、$$B_M = B_N = 128$$ 代入，$$\lceil 4096/128 \rceil = 32$$，共 1024 个 program。A100 的 108 个 SM 同时驻留的 program 数取决于 occupancy，设一"波"约 108 个（每 SM 一个）：
 
 - **行主序**：前 108 个 program 的 `pid_m` 取 0–3（108/32 ≈ 3.4），`pid_n` 跑遍 0–31。它们需要的数据：A 的 4 个行 panel（每个 $$128 \times 4096 \times 2\ \text{B} = 1$$ MiB），加 B 的**全部** 32 个列 panel（每个 $$4096 \times 128 \times 2\ \text{B} = 1$$ MiB），共约 36 MiB；
 - **分组（`GROUP_SIZE_M = 8`）**：把 program 按 8 个 `pid_m` 为一组重排，组内按列主序走：同一组的 $$8 \times 32 = 256$$ 个 program 中，前 108 个覆盖 `pid_m` 0–7 的全部 8 行 panel，`pid_n` 只到 0–13（108/8 = 13.5）。需要的数据：A 的 8 个 panel + B 的 14 个 panel ≈ 22 MiB。
 
-缩小到 8×8 个 tile、一波 16 个 program 来画（格子里的数字是 pid，涂色的是这一波正在算的 tile）：
+**例子**：缩小到 8×8 个 tile、一波 16 个 program，格子里的数字是 pid，涂色的是这一波正在算的 tile。
 
 ![行主序与分组 swizzle 下一波 program 覆盖的 tile](/img/in-post/triton-block-level-programming-l2-swizzle.svg)
 
@@ -534,13 +531,14 @@ Triton matmul 能接近 cuBLAS，是因为编译器自动做了《GEMM——从 
 ### 1. 编译流水线的六层
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：Triton 编译流水线的六层：Python 源码 → TTIR → TTGIR → LLVM IR → PTX → cubin
 flowchart TB
     py["<b>Python 源码</b><br/>@triton.jit 函数"]
-    ttir["<b>TTIR（Triton IR）</b><br/>硬件无关的块级张量 IR<br/>tt.load / tt.store / tt.dot / tt.reduce / scf.for"]
-    ttgir["<b>TTGIR（TritonGPU IR）</b><br/>每个张量带 layout<br/>#blocked / #shared / #mma / #dot_op"]
-    llir["<b>LLVM IR（NVPTX）</b><br/>线程级标量/向量代码<br/>layout 已展开成线程索引运算"]
-    ptx["<b>PTX</b><br/>mma.sync / cp.async / ldmatrix / ld.global.v4"]
+    ttir["<b>TTIR（Triton IR）</b><br/>• 硬件无关的块级张量 IR<br/>• tt.load / tt.store / tt.dot / tt.reduce / scf.for"]
+    ttgir["<b>TTGIR（TritonGPU IR）</b><br/>• 每个张量带 layout<br/>• #blocked、#shared、#mma、#dot_op"]
+    llir["<b>LLVM IR（NVPTX）</b><br/>• 线程级标量/向量代码<br/>• layout 已展开成线程索引运算"]
+    ptx["<b>PTX</b><br/>• mma.sync<br/>• cp.async<br/>• ldmatrix<br/>• ld.global.v4"]
     cubin["<b>cubin（SASS）</b><br/>缓存到 ~/.triton/cache/"]
 
     py -- "AST 解析、constexpr 代入<br/>编译期分支删除" --> ttir
@@ -550,7 +548,7 @@ flowchart TB
     ptx -- "ptxas：寄存器分配、指令调度" --> cubin
 
     m1["≈ 模板实例化 / if constexpr"]
-    m2["<b>≈ 前几篇手写 CUDA 的全部：</b><br/>向量化、多 stage cp.async、ldmatrix<br/>bank conflict 消除、__syncthreads 位置"]
+    m2["<b>≈ 前几篇手写 CUDA 的全部：</b><br/>• 向量化<br/>• 多 stage cp.async<br/>• ldmatrix<br/>• bank conflict 消除<br/>• __syncthreads 位置"]
     m3["≈ 手写线程索引、shfl、inline PTX"]
     m4["= nvcc 后端，与 CUDA 相同"]
     ttir ~~~ m1
@@ -569,8 +567,6 @@ flowchart TB
     class ttgir hot
     class m1,m2,m3,m4 note
 ```
-
-每一层做什么：
 
 | 层 | 输入 | 主要工作 | 对应 CUDA 里的手工操作 |
 |---|---|---|---|
@@ -601,7 +597,7 @@ TTGIR 里的每个张量类型都带一个 layout 属性。以 `add_kernel`（`B
 %x = tt.load %ptrs, %mask : tensor<1024x!tt.ptr<bf16>, #blocked>
 ```
 
-读法：`sizePerThread = [8]` 每个线程持有连续 8 个元素；`threadsPerWarp = [32]` 一个 warp 的 32 个线程沿这一维排开；`warpsPerCTA = [4]` 4 个 warp 沿这一维排开。于是一个线程持有 8 × 2 B = 16 字节连续数据（一条 128 bit load），一个 warp 覆盖 512 字节连续内存，4 个 warp 覆盖 2 KiB = 1024 个 BF16，恰好是整个 tile。**看到 `sizePerThread` 里有 8（BF16）或 4（FP32），就意味着编译器做了 128 bit 向量化；看到 1，就是没做**——通常是因为它推断不出指针的连续性，需要检查 stride 是否为 constexpr 或加 `tl.multiple_of` 提示。
+**说明**：`sizePerThread = [8]` 每个线程持有连续 8 个元素；`threadsPerWarp = [32]` 一个 warp 的 32 个线程沿这一维排开；`warpsPerCTA = [4]` 4 个 warp 沿这一维排开。于是一个线程持有 8 × 2 B = 16 字节连续数据（一条 128 bit load），一个 warp 覆盖 512 字节连续内存，4 个 warp 覆盖 2 KiB = 1024 个 BF16，恰好是整个 tile。**看到 `sizePerThread` 里有 8（BF16）或 4（FP32），就意味着编译器做了 128 bit 向量化；看到 1，就是没做**——通常是因为它推断不出指针的连续性，需要检查 stride 是否为 constexpr 或加 `tl.multiple_of` 提示。
 
 二维的例子，matmul 里 A 的 `[128, 32]` BF16 tile 在 `num_warps=4` 下是：
 
@@ -625,16 +621,17 @@ TTGIR 里的每个张量类型都带一个 layout 属性。以 `add_kernel`（`B
 
 `versionMajor = 2` 是 Ampere 的 `mma.sync`（Hopper `wgmma` 是 3），`instrShape = [16, 8]` 是 `m16n8`，`warpsPerCTA = [2, 2]` 4 个 warp 排成 2 × 2 各负责 64 × 64 的子块。epilogue 的 `tl.store` 需要的 layout 与 `#mma` 不同，中间会有一个 `ttg.convert_layout` ——这一次 shared memory 往返就是 epilogue 的固有开销之一。
 
-把这几个 layout 按一个 K 迭代里数据流过的顺序串起来，标出每一步数据所在的存储层次、编译器为这一步生成的 PTX 指令，以及它替代了前几篇的哪段手写代码：
+下图按一个 K 迭代里数据流过的顺序，标出每一步数据所在的存储层次、编译器为这一步生成的 PTX 指令，以及它替代了前几篇的哪段手写代码。
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 275}}}%%
 %% 图：一个 K 迭代里的 layout 流转：#blocked 加载、#shared 环形缓冲、#dot_op fragment、#mma 累加器、再经 #blocked 写回
 flowchart TB
     gA["全局内存：A、B 的 K-tile（BF16）"]
-    blk["<b>#blocked（加载布局）</b><br/>sizePerThread=#91;1,8#93;：每线程连续 8 个 BF16 = 16 B<br/>只决定每个线程负责搬哪 16 B"]
-    shr["#shared = swizzled_shared（shared memory）<br/>vec=8, perPhase=2, maxPhase=4<br/>num_stages 个 K-tile 的环形缓冲"]
-    dop["#dot_op（寄存器：mma fragment）<br/>A、B 操作数在各线程里的片段"]
-    mma["#mma = nvidia_mma（寄存器：FP32 累加器）<br/>warpsPerCTA=#91;2,2#93;, instrShape=#91;16,8#93;"]
+    blk["<b>#blocked（加载布局）</b><br/>• sizePerThread=#91;1,8#93;：每线程连续 8 个 BF16 = 16 B<br/>• 只决定每个线程负责搬哪 16 B"]
+    shr["<b>#shared = swizzled_shared（shared memory）</b><br/>• vec=8, perPhase=2, maxPhase=4<br/>• num_stages 个 K-tile 的环形缓冲"]
+    dop["<b>#dot_op（寄存器：mma fragment）</b><br/>A、B 操作数在各线程里的片段"]
+    mma["<b>#mma = nvidia_mma（寄存器：FP32 累加器）</b><br/>• warpsPerCTA=#91;2,2#93;<br/>• instrShape=#91;16,8#93;"]
     blk2["<b>#blocked（写回布局，寄存器）</b><br/>每线程连续 8 个 BF16，可合并写"]
     gC["全局内存：C tile（BF16）"]
 
@@ -649,7 +646,7 @@ flowchart TB
     n1["<b>≈《访存合并》的 uint4 向量化</b><br/>+《GEMM》的多 stage cp.async"]
     n2["<b>≈《Tensor Core》的 ldmatrix</b><br/>+ padding / XOR swizzle"]
     n3["<b>≈《Tensor Core》的 fragment 循环</b><br/>+ __syncthreads 位置"]
-    n4["<b>epilogue 固有开销：</b><br/>一次 smem 往返 + 两次 barrier"]
+    n4["<b>epilogue 固有开销：</b><br/>• 一次 smem 往返<br/>• 两次 barrier"]
     shr ~~~ n1
     dop ~~~ n2
     mma ~~~ n3
@@ -725,7 +722,7 @@ def triton_poi_fused_add_mul_0(in_ptr0, in_ptr1, out_ptr0, xnumel, XBLOCK : tl.c
 
 对照[「BF16 elementwise add」一节](#1-bf16-elementwise-add)的手写 `add_kernel`，它的结构完全一样，只是命名规范化了：`xnumel` 是元素总数，`XBLOCK` 是 `BLOCK_SIZE`，`xindex`/`xmask` 是 `offs`/`mask`，`tmp*` 是融合进来的每一个 elementwise op。`@triton_heuristics.pointwise` 是 Inductor 自己的装饰器（在 `torch/_inductor/runtime/triton_heuristics.py`），它包装了 `triton.autotune`：按 `size_hints` 生成若干 `XBLOCK`/`num_warps` 候选，默认只选一个启发式配置，`torch.compile(mode="max-autotune")` 时才真正 benchmark。`_poi_` 表示 pointwise，`_red_` 表示 reduction（会多出 `rnumel`、`RBLOCK`、`tl.sum(..., 1)`），`_per_` 是 persistent reduction。
 
-一个重要的事实：**Inductor 的 matmul 默认不用 Triton**。`torch.mm`/`addmm`/`bmm` 在生成的代码里是 `extern_kernels.mm(...)`，即直接调 cuBLAS。只有 `mode="max-autotune"`（或 `torch._inductor.config.max_autotune_gemm=True`）时，Inductor 才会拿它的 Triton matmul 模板（`torch/_inductor/kernel/mm.py`，与[「matmul」一节](#3-matmultldot-与-l2-swizzle)的写法同源，多了 epilogue 融合）与 cuBLAS 同台 benchmark，选快的那个。这本身就是对本文核心问题的一个工业界回答：**Triton 的 GEMM 在多数形状上不如 cuBLAS，但在能把后续 pointwise 融进 epilogue 的场景下可能反超，所以值得比一比**。
+**Inductor 的 matmul 默认不用 Triton**。`torch.mm`/`addmm`/`bmm` 在生成的代码里是 `extern_kernels.mm(...)`，即直接调 cuBLAS。只有 `mode="max-autotune"`（或 `torch._inductor.config.max_autotune_gemm=True`）时，Inductor 才会拿它的 Triton matmul 模板（`torch/_inductor/kernel/mm.py`，与[「matmul」一节](#3-matmultldot-与-l2-swizzle)的写法同源，多了 epilogue 融合）与 cuBLAS 同台 benchmark，选快的那个。这本身就是对本文核心问题的一个工业界回答：**Triton 的 GEMM 在多数形状上不如 cuBLAS，但在能把后续 pointwise 融进 epilogue 的场景下可能反超，所以值得比一比**。
 
 ### 2. vLLM 的 `fused_moe_kernel`：grouped GEMM
 
@@ -736,7 +733,7 @@ MoE 层的计算是：每个 token 被路由到 top-k 个 expert，每个 expert
 
 ![sorted_token_ids 与 expert_ids 的构造示例](/img/in-post/triton-block-level-programming-moe-align.svg)
 
-拿 `pid_m = 2` 这个 program 走一遍：
+**例子**：`pid_m = 2` 这个 program。
 
 | 量 | 怎么算 | 值 | 用途 |
 |---|---|---|---|
@@ -871,7 +868,7 @@ def _fwd_kernel(Q, K, V, K_cache, V_cache, B_Loc, sm_scale, ..., Out, ...,
 
 三层 grid `(batch, head, query 方向的 tile)`，每个 program 负责一个 head 的 `BLOCK_M` 行 query，在 K/V 方向上循环，用 `m_i`、`l_i`、`acc` 三个寄存器驻留的张量做 **online softmax**：$$m_{\text{new}} = \max(m, \max_j s_j)$$，$$l_{\text{new}} = l \cdot e^{m - m_{\text{new}}} + \sum_j e^{s_j - m_{\text{new}}}$$，`acc` 同步按 $$\alpha = e^{m - m_{\text{new}}}$$ 缩放。两次 `tl.dot`（QKᵀ 与 PV）都走 Tensor Core，$$S$$ 与 $$P$$ 从不落到全局内存——这就是 FlashAttention 的算法骨架，[《Attention Kernel》的「FlashAttention：分块 + online softmax + 不物化 S」一章](/attention-kernels-flashattention-and-pagedattention.html#三flashattention分块--online-softmax--不物化-s)会从头推导。
 
-用一行 query 的 4 个分数手算一遍：分数 `[1, 3, 2, 5]`，`BLOCK_N = 2`，分两个 tile 进来。
+**例子**：一行 query 的 4 个分数 `[1, 3, 2, 5]`，`BLOCK_N = 2`，分两个 tile 进来。
 
 | 步骤 | 本 tile 的分数 | $$m$$ | $$\alpha = e^{m_{\text{旧}} - m}$$ | $$l$$ |
 |---|---|---:|---:|---:|
@@ -883,7 +880,7 @@ Table: online softmax 的 running max 与 running sum：分数 [1, 3, 2, 5]、�
 
 一次看完 4 个分数时，$$\sum_j e^{s_j - 5} = 0.0183 + 0.1353 + 0.0498 + 1 = 1.2034$$，与分块的结果相同。`acc` 也一样：tile 0 里按 $$m = 3$$ 加权累加的 V 行，在 tile 1 开头乘上 $$\alpha = 0.1353$$，就换算成了按 $$m = 5$$ 的权重。
 
-这里值得注意的两点：
+**说明**：
 
 - **paged KV cache 的间接寻址**：`B_Loc` 是 block table，`bn` 是物理块号，`off_k` 由 `bn` 与块内偏移拼出。与 `fused_moe_kernel` 一样，这是 Triton 能写、cuBLAS/标准库不能写的"不规整"访存；
 - **`num_stages=1`**：launch 处显式传了 `num_stages=1`（文件顶部的注释也记录了原因）。attention 的内循环有数据依赖（`m_i`、`l_i` 跨迭代传递）、有间接寻址、有两个 `tl.dot`，Triton 的 pipeline pass 对它的收益有限甚至为负，所以关掉。这与 FlashAttention-2/3 手工设计的流水（K 与 V 的加载交错、softmax 与 `mma` 重叠）形成鲜明对比——那正是[第六章](#六编译器的边界那-10-在哪里)要讨论的"10%"。
@@ -931,17 +928,16 @@ Table: online softmax 的 running max 与 running sum：分数 [1, 3, 2, 5]、�
 
 ### 3. 什么时候值得手写
 
-反过来就是答案，先画成一棵决策树：
-
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 260}}}%%
 %% 图：什么时候值得手写的决策树：需要 Triton 没暴露的指令、memory-bound、端到端热点、Hopper 极限四个问题
 flowchart TB
     q0{"需要 Triton 没暴露的指令？<br/>mma/cp.async/mbarrier 级 PTX、<br/>stmatrix、TMA multicast、cluster"}
     q1{"是 memory-bound 吗？<br/>elementwise / norm / softmax / gather"}
     q2{"是端到端热点吗？<br/>占比 ≥ 30%、形状固定、<br/>大规模长期运行"}
     q3{"目标是 Hopper 极限吗？<br/>warp specialization、ping-pong、<br/>Tensor Core 利用率 75%+"}
-    hand["<b>手写 CUDA / CUTLASS / CuTe</b><br/>（FlashAttention、DeepGEMM、vLLM CUTLASS MoE）"]
-    triton["<b>Triton</b><br/>30–60 行，手写的 90% 以上<br/>（torch.compile 融合 kernel、fused_moe、研究性 kernel）"]
+    hand["<b>手写 CUDA / CUTLASS / CuTe</b><br/>• FlashAttention<br/>• DeepGEMM<br/>• vLLM CUTLASS MoE"]
+    triton["<b>Triton</b><br/>• 30–60 行，手写的 90% 以上<br/>• torch.compile 融合 kernel<br/>• fused_moe<br/>• 研究性 kernel"]
 
     q0 -- "是" --> hand
     q0 -- "否" --> q1

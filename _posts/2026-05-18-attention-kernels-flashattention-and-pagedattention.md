@@ -28,10 +28,10 @@ flowchart TB
     QREG["<b>寄存器：$$Q_i$$ 行块</b><br/>从 HBM 读 1 次，整个循环常驻（第四章）"]
     SMEM["<b>shared memory：$$K_j$$、$$V_j$$ tile</b><br/>cp.async 或 TMA 双缓冲搬入（第四章）"]
     S["<b>寄存器：$$S_{ij} = Q_i K_j^T$$</b><br/>Tensor Core 计算，FP32 累加（第三章）"]
-    SM["<b>online softmax 一步</b><br/>更新 m、l，O 乘 $$e^{m - m_{\text{new}}}$$；exp 走 SFU，H100 上与 matmul 时间可比，FA3 用 ping-pong 重叠（第三章、第四章）"]
+    SM["<b>online softmax 一步</b><br/>• 更新 m、l，O 乘 $$e^{m - m_{\text{new}}}$$<br/>• exp 走 SFU，H100 上与 matmul 时间可比，FA3 用 ping-pong 重叠（第三章、第四章）"]
     PV["<b>寄存器：$$O_i \mathrel{+}= P_{ij} V_j$$</b><br/>P 的累加器直接当下一个 mma 的 A 操作数（第八章）"]
-    OUT["<b>写回 HBM</b><br/>O 与 lse 各写 1 次；lse 留给反向重算 P（第四章）"]
-    SPLIT["<b>decode：split-KV</b><br/>Q 只有 1 行，每读 1 字节 KV 只做 g 次 FLOP，时间由带宽决定（第五章）；序列切段并行，各段 (m, l, O) 由 reduce kernel 合并（第六章）"]
+    OUT["<b>写回 HBM</b><br/>• O 与 lse 各写 1 次<br/>• lse 留给反向重算 P（第四章）"]
+    SPLIT["<b>decode：split-KV</b><br/>• Q 只有 1 行，每读 1 字节 KV 只做 g 次 FLOP，时间由带宽决定（第五章）<br/>• 序列切段并行，各段 (m, l, O) 由 reduce kernel 合并（第六章）"]
 
     HBM -- "Q 行块" --> QREG
     HBM -- "K、V tile：prefill 重读 N/B_r 遍、多命中 L2（第三章）" --> SMEM
@@ -116,7 +116,7 @@ $$
 
 其中 $$Q, K, V \in \mathbb{R}^{N \times d}$$，$$S, P \in \mathbb{R}^{N \times N}$$。$$N$$ 是序列长度，$$d$$ 是 head dim。本文的默认例子是 $$N = 4096$$、$$d = 128$$、BF16。
 
-本篇会反复用到两个前面篇章的结论，这里自足地重新给出。
+本篇会反复用到两个前面篇章的结论：Roofline 与 online softmax。
 
 **Roofline。** 一个 kernel 的算术强度 $$I = \text{FLOPs} / \text{bytes}$$（对 HBM 而言），设备的 ridge point 是峰值算力除以峰值带宽。A100 BF16 的 ridge 是 $$312 / 2.0 \approx 156$$ FLOP/byte：$$I$$ 低于 156 的 kernel 受带宽限制（memory-bound），时间下界是字节数 / 2.0 TB/s；高于 156 的受算力限制（compute-bound），时间下界是 FLOPs / 312 TFLOPS。
 
@@ -126,7 +126,7 @@ $$
 m_{\text{new}} = \max(m, x_i), \qquad l_{\text{new}} = l \cdot e^{m - m_{\text{new}}} + e^{x_i - m_{\text{new}}}
 $$
 
-用四个数 $$x = [2, 1, 4, 3]$$ 走一遍（初值 $$m = -\infty$$、$$l = 0$$）：
+**例子**：四个数 $$x = [2, 1, 4, 3]$$，初值 $$m = -\infty$$、$$l = 0$$。
 
 | 来的元素 | $$m_{\text{new}}$$ | 修正因子 $$e^{m - m_{\text{new}}}$$ | $$l_{\text{new}}$$ |
 |---:|---:|---:|---:|
@@ -143,14 +143,14 @@ Table: online softmax 逐个更新 (m, l) 的手算例子
 
 ### 2. 标准实现：物化 S 与 P
 
-标准的 attention 实现（就是 PyTorch 里 `q @ k.transpose(-1, -2)`、`softmax`、`@ v` 三行代码所做的事）要把 $$S$$ 和 $$P$$ 完整地写进 HBM 再读回来。数一下字节：
+标准的 attention 实现（就是 PyTorch 里 `q @ k.transpose(-1, -2)`、`softmax`、`@ v` 三行代码所做的事）要把 $$S$$ 和 $$P$$ 完整地写进 HBM 再读回来：
 
 - $$Q, K, V, O$$ 各是 $$4096 \times 128 \times 2$$ B = **1 MiB**；
 - $$S = QK^T$$ 有 $$N^2 = 4096^2 = 16{,}777{,}216$$（约 16M）个元素，BF16 下是 **32 MiB**，若用 FP32 存放则是 64 MiB；
 - 第一个 GEMM 写 $$S$$（32 MiB），softmax 读 $$S$$ 写 $$P$$（32 + 32 MiB），第二个 GEMM 读 $$P$$（32 MiB）：**与 $$N^2$$ 成正比的流量至少 $$4 \times 32 = 128$$ MiB**；
 - 加上 $$Q, K, V, O$$ 的 4 MiB，共约 **132 MiB**。如果 softmax 之前还要加 mask、之后还有 dropout，每一步都再来一次 32 MiB 的读写。
 
-FLOPs 呢？两个 GEMM 形状分别是 $$[N, d] \times [d, N]$$ 和 $$[N, N] \times [N, d]$$，各 $$2 N^2 d$$，合计：
+两个 GEMM 形状分别是 $$[N, d] \times [d, N]$$ 和 $$[N, N] \times [N, d]$$，FLOPs 各 $$2 N^2 d$$，合计：
 
 $$
 \text{FLOPs} = 4 N^2 d = 4 \times 16.78\text{M} \times 128 \approx 8.6\ \text{GFLOP}
@@ -236,7 +236,7 @@ $$
 
 ### 3. HBM 流量：O(N²d²/M)
 
-现在数 FlashAttention 的字节数。$$Q$$ 读一次、$$O$$ 写一次，各 1 MiB。$$K, V$$ 呢？每个 $$Q$$ 块都要把 $$K, V$$ 从头到尾读一遍，所以 $$K, V$$ 各被读 $$N / B_r$$ 次：
+FlashAttention 的字节数：$$Q$$ 读一次、$$O$$ 写一次，各 1 MiB。每个 $$Q$$ 块都要把 $$K, V$$ 从头到尾读一遍，所以 $$K, V$$ 各被读 $$N / B_r$$ 次：
 
 $$
 \text{bytes}_{\text{FA}} = \underbrace{2 N d}_{Q, O} + \underbrace{\frac{N}{B_r} \cdot 2 N d}_{K, V} \ \text{（元素数）}
@@ -244,13 +244,13 @@ $$
 
 $$B_r$$ 由 shared memory 大小 $$M$$ 决定：一个 tile 要同时放下 $$Q_i, K_j, V_j$$ 和 $$S_{ij}$$（或它们中的一部分），Dao 等 2022 论文的选择是 $$B_c = M / (4d)$$，$$B_r = \min(B_c, d)$$，于是 $$N/B_r \approx 4Nd/M$$，K/V 的流量约为 $$4Nd/M \cdot 2Nd = 8N^2d^2/M$$，即 **$$\Theta(N^2 d^2 / M)$$**。对比标准实现的 $$\Theta(N^2)$$：多了一个 $$d^2/M$$ 的因子，$$d = 128$$、$$M = 100$$ KB 时 $$d^2 / M = 16384 / 102400 \approx 0.16$$，再除以 FP32 的 4 字节或 BF16 的 2 字节，就是数量级上的节省。
 
-代入具体数字更直观。取 FlashAttention-2 常用的 $$B_r = 128$$：
+**例子**：取 FlashAttention-2 常用的 $$B_r = 128$$：
 
 - $$K, V$$ 各被读 $$4096 / 128 = 32$$ 次，每次 1 MiB，共 **64 MiB**；
 - 加 $$Q$$ 读、$$O$$ 写 2 MiB，合计 **66 MiB**；
 - 标准实现是 132 MiB，**约 2 倍**；$$B_r = 256$$ 时 K/V 只读 16 次，合计 34 MiB，约 4 倍。
 
-"只有 2 倍"看起来不够惊艳，但注意两件事。
+实际收益比这 2 倍大，原因有两个。
 
 **1、FlashAttention 这一项随 $$B_r$$ 增大而缩小。**
 
@@ -262,7 +262,7 @@ $$B_r$$ 由 shared memory 大小 $$M$$ 决定：一个 tile 要同时放下 $$Q_
 
 算一下算术强度确认：以 66 MiB 计，$$I = 8.6\ \text{G} / 69\ \text{MB} \approx 125$$；以实际 HBM 流量 4 MiB 计，$$I \approx 2000$$。无论哪种口径都在 156 附近或远高于它。
 
-顺便说明一下循环顺序对这笔账的影响。上面按 "外层遍历 $$Q$$ 块、内层遍历 $$K, V$$ 块" 来数，这是 FlashAttention-2 的顺序；FlashAttention-1 论文里是反过来的——外层遍历 $$K_j, V_j$$（每块只从 HBM 载入一次），内层遍历 $$Q_i$$，于是 $$Q$$ 以及运行量 $$O_i, m_i, l_i$$ 要被反复从 HBM 读进来、更新、写回去，共 $$N / B_c$$ 遍。两种顺序的渐近流量都是 $$\Theta(N^2 d^2 / M)$$，但 v2 的顺序让 $$O_i$$ 全程留在寄存器，少了一份 $$N / B_c$$ 倍的 $$O$$ 读写，也少了它带来的同步——这是 [FA2](#1-flashattention-2dao-2023并行化与-warp-分工) 第一项改动的动机。两种循环顺序下，哪些量常驻片上、哪些量在 HBM 上往返，对照如下：
+循环顺序也影响这笔账。上面按 "外层遍历 $$Q$$ 块、内层遍历 $$K, V$$ 块" 来数，这是 FlashAttention-2 的顺序；FlashAttention-1 论文里是反过来的——外层遍历 $$K_j, V_j$$（每块只从 HBM 载入一次），内层遍历 $$Q_i$$，于是 $$Q$$ 以及运行量 $$O_i, m_i, l_i$$ 要被反复从 HBM 读进来、更新、写回去，共 $$N / B_c$$ 遍。两种顺序的渐近流量都是 $$\Theta(N^2 d^2 / M)$$，但 v2 的顺序让 $$O_i$$ 全程留在寄存器，少了一份 $$N / B_c$$ 倍的 $$O$$ 读写，也少了它带来的同步——这是 [FA2](#1-flashattention-2dao-2023并行化与-warp-分工) 第一项改动的动机。
 
 | 项 | FA1：外层 K/V 块、内层 Q 块 | FA2：外层 Q 块、内层 K/V 块 |
 |---|---|---|
@@ -280,7 +280,7 @@ Table: FA1 与 FA2 循环顺序下的 HBM 读写
 
 FlashAttention 的 FLOPs 比标准实现**略多**：每个 tile 多了 $$B_r \times d$$ 次乘法做 rescale（$$\mathrm{diag}(e^{m - m_{\text{new}}}) O_i$$），以及最后的 $$O_i / l_i$$。这些相对于 $$4N^2 d$$ 的 GEMM 只是 $$O(N^2 d / B_c)$$ 的小项，但确实存在。它的收益全部来自 IO，不来自算法上少算了什么。
 
-还有一件容易被忽略的事：$$N^2$$ 次 exp。Tensor Core 极快而 SFU（special function unit，做 exp、rsqrt 等）很慢。A100 每 SM 每周期能做 1024 次 dense BF16 FMA（Tensor Core），但 SFU 只有 16 次/周期。每个 $$S$$ 元素对应 $$4d = 512$$ FLOP = 256 次 FMA，用 Tensor Core 需要 $$256/1024 = 0.25$$ 周期；1 次 exp 需要 $$1/16 \approx 0.06$$ 周期——**exp 占到了 matmul 时间的 1/4**。H100 上 Tensor Core 快了 3 倍多而 SFU 没有同比例提升（Shah 等 2024 给的数字是约 989 TFLOPS matmul 对约 3.9 TFLOPS 特殊函数），这个比例进一步恶化到接近 1:2。所以从 FlashAttention-2 起，"减少非矩阵运算"和"让 exp 与 matmul 重叠"成了主要优化方向，而不是继续省 HBM 流量。
+另一项开销是 $$N^2$$ 次 exp。Tensor Core 极快而 SFU（special function unit，做 exp、rsqrt 等）很慢。A100 每 SM 每周期能做 1024 次 dense BF16 FMA（Tensor Core），但 SFU 只有 16 次/周期。每个 $$S$$ 元素对应 $$4d = 512$$ FLOP = 256 次 FMA，用 Tensor Core 需要 $$256/1024 = 0.25$$ 周期；1 次 exp 需要 $$1/16 \approx 0.06$$ 周期——**exp 占到了 matmul 时间的 1/4**。H100 上 Tensor Core 快了 3 倍多而 SFU 没有同比例提升（Shah 等 2024 给的数字是约 989 TFLOPS matmul 对约 3.9 TFLOPS 特殊函数），这个比例进一步恶化到接近 1:2。所以从 FlashAttention-2 起，"减少非矩阵运算"和"让 exp 与 matmul 重叠"成了主要优化方向，而不是继续省 HBM 流量。
 
 ## 四、FlashAttention-2 与 FlashAttention-3
 
@@ -354,7 +354,7 @@ prefill 处理 prompt 的全部 token，$$Q$$ 有 $$N_q$$ 行、$$K, V$$ 有 $$N
 
 ### 2. decode：Q 只有一行，每 token 读全部 KV
 
-decode 每步只生成一个 token：$$Q$$ 是 $$1 \times d$$（每个 head），但要对整个上下文的 $$K, V$$ 做 attention。数一下 Llama-3-8B（32 层、8 个 KV head、$$d_{\text{head}} = 128$$、BF16）每个 token 的 KV cache：
+decode 每步只生成一个 token：$$Q$$ 是 $$1 \times d$$（每个 head），但要对整个上下文的 $$K, V$$ 做 attention。Llama-3-8B（32 层、8 个 KV head、$$d_{\text{head}} = 128$$、BF16）每个 token 的 KV cache 是：
 
 $$
 32 \times 8 \times 128 \times 2\ (K, V) \times 2\ \text{B} = 131072\ \text{B} = 128\ \text{KiB}
@@ -362,7 +362,7 @@ $$
 
 上下文长度 $$s$$ 时，每生成一个 token 要读 $$128\ \text{KiB} \times s$$：$$s = 4096$$ 是 512 MiB，$$s = 8192$$ 是 1 GiB。
 
-它的算术强度低到什么程度？对一个 KV head、一个 token 位置，读 $$K$$ 和 $$V$$ 各 $$d$$ 个元素（BF16 共 $$4d$$ 字节），做 $$QK$$ 的 $$2d$$ FLOPs 加 $$PV$$ 的 $$2d$$ FLOPs。若 $$g$$ 个 query head 共享这一份 KV（GQA，Grouped-Query Attention，分组查询注意力；Llama-3-8B 是 32/8 = 4），FLOPs 乘 $$g$$：
+它的算术强度这样算：对一个 KV head、一个 token 位置，读 $$K$$ 和 $$V$$ 各 $$d$$ 个元素（BF16 共 $$4d$$ 字节），做 $$QK$$ 的 $$2d$$ FLOPs 加 $$PV$$ 的 $$2d$$ FLOPs。若 $$g$$ 个 query head 共享这一份 KV（GQA，Grouped-Query Attention，分组查询注意力；Llama-3-8B 是 32/8 = 4），FLOPs 乘 $$g$$：
 
 $$
 I_{\text{decode}} = \frac{4 d g}{4 d} = g\ \text{FLOP/byte（BF16 KV）}
@@ -370,7 +370,7 @@ $$
 
 KV cache 用 FP8 存时分母减半，$$I \approx 2g$$。所以 decode attention 的算术强度约为 $$1\sim 2 \cdot g$$ FLOP/byte，$$g = 4$$ 时是 4–8，与 A100 的 ridge 156 相差一个半数量级以上——**彻底 memory-bound**，无论 kernel 写得多好，时间都等于 KV 字节数 / 带宽。
 
-这回答了核心问题的第二半。一步 decode 的时间下界是：
+一步 decode 的时间下界是：
 
 $$
 t_{\text{decode}} \ge \frac{\text{权重字节}}{\text{BW}} + \frac{\text{batch} \times s \times 128\ \text{KiB}}{\text{BW}}
@@ -416,7 +416,7 @@ $$
 
 即多一次查表（一个 int32 读，几乎总在 L1/L2 里），然后按物理块地址读连续的 $$B$$ 个 token。对 kernel 而言，KV 不再是一个 $$[N, d]$$ 的连续矩阵，而是 $$N/B$$ 个通过指针数组间接访问的 $$[B, d]$$ 小矩阵——这也是为什么 block size 不能太小：每个 block 内的读是连续合并的，块间是随机跳转。
 
-block size 的取舍可以用字节数说清楚。一个 block、一个 KV head 的 K 是 $$B \times d \times 2$$ 字节，$$B = 16$$、$$d = 128$$ 时是 4 KiB（V 同样 4 KiB），正好是 32 条 128 字节 cache line——每次跳转之后至少有 4 KiB 的连续读，DRAM 的页开销与 TLB 开销被摊薄到可以忽略。$$B$$ 再大一些（32、64）对 kernel 更友好（tile 边界与 block 边界更容易对齐，查表次数更少），但调度层的内部碎片会增加：每个序列最后一个块平均浪费 $$B/2$$ 个 token 的空间。16 与 32 是两边都能接受的折中；FlashAttention 与 FlashInfer 的 paged 接口对 block size 的要求也大致在这个范围（FA 要求是 16 的倍数，与其 tile 的 k16 对齐有关）。
+block size 的取舍按字节数算：一个 block、一个 KV head 的 K 是 $$B \times d \times 2$$ 字节，$$B = 16$$、$$d = 128$$ 时是 4 KiB（V 同样 4 KiB），正好是 32 条 128 字节 cache line——每次跳转之后至少有 4 KiB 的连续读，DRAM 的页开销与 TLB 开销被摊薄到可以忽略。$$B$$ 再大一些（32、64）对 kernel 更友好（tile 边界与 block 边界更容易对齐，查表次数更少），但调度层的内部碎片会增加：每个序列最后一个块平均浪费 $$B/2$$ 个 token 的空间。16 与 32 是两边都能接受的折中；FlashAttention 与 FlashInfer 的 paged 接口对 block size 的要求也大致在这个范围（FA 要求是 16 的倍数，与其 tile 的 k16 对齐有关）。
 
 ### 2. vLLM 的 CUDA kernel：paged_attention_v1
 
@@ -546,7 +546,7 @@ for (int i = threadIdx.x; i < HEAD_SIZE; i += NUM_THREADS) {
 
 这个思路在 FlashAttention 仓库里叫 **Flash-decoding**（split-KV）：decode 时 $$\text{batch} \times \text{heads}$$ 不够填满 SM，就把 KV 序列切成 $$S$$ 段，$$S$$ 倍的 block 并行，最后一个小 kernel 合并。FA2/FA3 的 `num_splits` 参数、FlashInfer 的 split-KV plan、vLLM Triton kernel 的 "3D" 模式（`NUM_SEGMENTS_PER_SEQ`）都是同一个东西。vLLM 还有一个通用的 `merge_attn_states` kernel（`csrc/attention/merge_attn_states.cu`）专门做两段结果的合并，接口是 `(prefix_output, prefix_lse, suffix_output, suffix_lse)`——以 logsumexp 形式传 $$(m, l)$$，用 `p_scale = e^{lse_p - lse_{max}} / (e^{lse_p - lse_{max}} + e^{lse_s - lse_{max}})` 加权。它被用在 cascade attention（多个请求共享前缀时，前缀部分算一次、后缀各算一次再 merge）和 chunked prefill 中。
 
-顺带一句版本事实：在 v0.20.0 的 CUDA 路径上，V1 引擎的 attention 已经交给 FlashAttention、FlashInfer 或 Triton 后端；这套 `paged_attention_v1/v2` 主要还在 ROCm 等路径（`rocm_aiter_fa.py`）里使用。但它是理解"分页 KV 如何被 kernel 访问"最直接的教材。
+在 v0.20.0 的 CUDA 路径上，V1 引擎的 attention 已经交给 FlashAttention、FlashInfer 或 Triton 后端；这套 `paged_attention_v1/v2` 主要还在 ROCm 等路径（`rocm_aiter_fa.py`）里使用。但它是理解"分页 KV 如何被 kernel 访问"最直接的教材。
 
 ## 七、变长 batch、因果掩码与 sliding window
 
@@ -570,7 +570,7 @@ kernel 里一个 block 拿到序列编号 $$b$$ 后，用 `cu_seqlens[b]` 和 `c
 
 sliding window（Mistral 等模型用，窗口 $$W$$）让第 $$i$$ 行只看 $$[i - W + 1, i]$$。分块上就是**同时裁掉左边的块**：只遍历与 $$[i_{\min} - W + 1, i_{\max}]$$ 相交的 KV 块（$$i_{\min}, i_{\max}$$ 是本 $$Q$$ 块的行范围），块内再逐元素 mask 掉 $$j < i - W + 1$$ 的部分。vLLM 的 `compute_tile_loop_bounds` 里 `tile_start = max(0, first_allowed_key // TILE_SIZE)`、`tile_end = (last_allowed_key // TILE_SIZE) + 1` 就是这个裁剪；FA2 的 `window_size=(left, right)` 参数在 `n_block_min` 上做同样的事。上下文远长于 $$W$$ 时，每个 $$Q$$ 块只做约 $$W / B_c + 1$$ 次 tile 迭代（窗口左端一般不和块边界对齐，多出一个左边界块），attention 成本从 $$O(N^2)$$ 降为 $$O(NW)$$。
 
-一个细节：window 裁剪后，一行的某个 tile 可能整行被 mask（全 $$-\infty$$），此时 $$m_{\text{new}}$$ 若仍是 $$-\infty$$ 会让 $$e^{S - m_{\text{new}}}$$ 变成 NaN。vLLM 的 `softmax_step` 里 `m_j = tl.where(m_j > -inf, m_j, 0.0)` 就是防这个。后面自己写的 kernel通过保证"每行访问的第一个 tile 至少有一个合法列"来规避，但在窗口场景下必须显式处理。
+window 裁剪后，一行的某个 tile 可能整行被 mask（全 $$-\infty$$），此时 $$m_{\text{new}}$$ 若仍是 $$-\infty$$ 会让 $$e^{S - m_{\text{new}}}$$ 变成 NaN。vLLM 的 `softmax_step` 里 `m_j = tl.where(m_j > -inf, m_j, 0.0)` 就是防这个。后面自己写的 kernel通过保证"每行访问的第一个 tile 至少有一个合法列"来规避，但在窗口场景下必须显式处理。
 
 ## 八、Triton 版 FlashAttention 与 CUDA 版的结构对照
 
@@ -586,7 +586,7 @@ Triton 官方 tutorial 06（fused attention）是最容易读懂的 FlashAttenti
 
 ### 2. 实践一：完整的 Triton FlashAttention 前向（因果 + GQA）
 
-下面是本篇的第一个实践：一个支持因果掩码与 GQA 的 FlashAttention-2 风格前向 kernel。输入布局 `[B, H, N, d]`，$$K, V$$ 的 head 数 $$H_{kv}$$ 可以小于 $$H_q$$，query head `h` 映射到 KV head `h // g`（$$g = H_q / H_{kv}$$）。要求 `BLOCK_M % BLOCK_N == 0`、head dim 为 2 的幂。
+这个实践是一个支持因果掩码与 GQA 的 FlashAttention-2 风格前向 kernel。输入布局 `[B, H, N, d]`，$$K, V$$ 的 head 数 $$H_{kv}$$ 可以小于 $$H_q$$，query head `h` 映射到 KV head `h // g`（$$g = H_q / H_{kv}$$）。要求 `BLOCK_M % BLOCK_N == 0`、head dim 为 2 的幂。
 
 ```python title="flash_attn_triton.py：因果 + GQA 的 FA2 前向"
 # flash_attn_triton.py
@@ -728,7 +728,7 @@ def flash_attn_fwd(q, k, v, causal=True, sm_scale=None,
     return o, lse
 ```
 
-几处值得逐行核对的地方：
+**说明**：
 
 - **grid 与索引**：`program_id(1)` 遍历 $$B \times H_q$$，`off_hk = off_hq // GROUP` 完成 GQA 映射；`Lse` 是 `[B, Hq, N]` 连续张量，所以 `off_hz * N_CTX + offs_m` 正确。
 - **不会出现 NaN**：因果模式下每行访问的第一个 tile 是 `start_n = 0`（阶段一）或 `start_n = diag_lo`（阶段二，此时阶段一为空），而 `diag_lo <= offs_m` 对块内所有行成立且 `diag_lo < N_CTX`，所以每行至少有一个合法列，`m_ij` 有限。后续 tile 整行被 mask 时 `p = exp2(-inf) = 0`、`alpha = exp2(0) = 1`，安全。`N_CTX` 以外的 padding 行不写回。
@@ -905,7 +905,7 @@ __device__ void attn_1rowblock_warp(/* ... */) {
 }
 ```
 
-步骤 (4) 的 C→A fragment 复用值得单独画出来——这是 $$S \to P \to PV$$ 能全程留在寄存器的原因：
+步骤 (4) 的 C→A fragment 复用是 $$S \to P \to PV$$ 能全程留在寄存器的原因。
 
 ![C 累加器到 A fragment 的寄存器复用](/img/in-post/attention-kernels-c-to-a-fragment.svg)
 
@@ -920,7 +920,7 @@ frag_p[kk].reg3 = pack(acc_s[2kk+1][2], acc_s[2kk+1][3]);  // 行 g+8, 列 8-15
 
 同一 lane 在 C 里持有的 (行, 列) 与它要为 A 提供的 (行, k) 重合，所以不经 smem。
 
-标出几个复用点：
+**说明**：
 
 - (a) $$Q$$ 的 A fragment 全程常驻寄存器，这是 "外循环遍历 Q 块" 的直接后果；
 - (b) 步骤 (4) 的 C→A fragment 复用是 FA2 能在寄存器内完成 $$S \to P \to PV$$ 的关键——`m16n8k16` 的累加器布局中每线程持有第 `lane/4` 行与第 `lane/4 + 8` 行的两对相邻元素，与 A 操作数布局中每线程持有的位置重合，只差一次 FP32→BF16 的 pack；
@@ -938,8 +938,6 @@ frag_p[kk].reg3 = pack(acc_s[2kk+1][2], acc_s[2kk+1][3]);  // 行 g+8, 列 8-15
 - **Triton 实现**：vLLM 的 `triton_unified_attention.py`（[「vLLM 的 triton_unified_attention」一节](#4-vllm-的-triton_unified_attention一个-kernel-统一-prefill-与-decode)）、SGLang 的 Triton 后端、Triton tutorial 06 及其衍生。可移植性最好（ROCm 直接可用），性能在 Ampere 上通常落后手写 FA2 一到三成，在 Hopper 上落后 FA3 更多。
 - **PyTorch 的 `scaled_dot_product_attention`**：不是一个独立 kernel 而是一个分发器，按输入的 dtype、head dim、是否有 mask、是否需要梯度等条件在 FlashAttention-2、cuDNN、memory-efficient（xFormers 派生）与 math 四个后端之间选择；`torch.nn.attention.sdpa_kernel` 可以强制指定。本篇实践里的 `F.scaled_dot_product_attention(..., is_causal=True, enable_gqa=True)` 在 A100 上通常走 FlashAttention-2 后端，所以它既是正确性参考也是一个有意义的性能基线。
 
-把上面几家按几个维度并排：
-
 | 后端 | 实现方式 | 目标架构 | 分页 KV | 变长 / split-KV | 强项 | 在 vLLM v0.20.0 中 |
 |---|---|---|---|---|---|---|
 | FlashAttention-2 | CUDA + CuTe 手写，`mma.sync` | sm_80+ | 原版无；vllm-flash-attn 加 `block_table` + `seqused_k` | `cu_seqlens`；`num_splits` | prefill，Tensor Core 利用率 | `FLASH_ATTN`（sm_80 默认） |
@@ -952,13 +950,14 @@ frag_p[kk].reg3 = pack(acc_s[2kk+1][2], acc_s[2kk+1][3]);  // 行 g+8, 列 8-15
 
 Table: attention 后端对照与 vLLM 的选择
 
-选择的原则可以压缩成三条：
+选择的原则有三条：
 
 1. prefill 追求 Tensor Core 利用率，优先 FA3（sm_90）或 FA2；
 2. decode 追求带宽利用率与并行度，split-KV 的策略质量比 GEMM 效率更重要，FlashInfer 与 FA3 的 scheduler 在这里下了最多功夫；
 3. 需要非标准特性（新的 mask 形状、bias、KV 量化格式）时，Triton 版本的修改成本远低于 CUDA 版本，这是它在生产系统里一直有一席之地的原因。
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 300}}}%%
 %% 图：vLLM 选 attention 后端的流程：用户指定优先，否则按设备能力的优先级列表逐个 validate_configuration
 flowchart TB
     start["vLLM 启动：选 attention 后端"]
@@ -967,7 +966,7 @@ flowchart TB
     cap{"设备能力"}
     order80["<b>sm_80 / sm_90 优先级</b><br/>FLASH_ATTN → FLASHINFER → TRITON_ATTN → FLEX_ATTENTION"]
     order100["<b>sm_100+（Blackwell）优先级</b><br/>FLASHINFER → FLASH_ATTN → TRITON_ATTN → FLEX_ATTENTION"]
-    val["逐个调用 validate_configuration<br/>dtype · head size · block size · KV 量化 · ALiBi …"]
+    val["<b>逐个调用 validate_configuration</b><br/>• dtype<br/>• head size<br/>• block size<br/>• KV 量化<br/>• ALiBi …"]
     pick["取第一个通过的后端"]
     fav{"FLASH_ATTN 内部：<br/>sm_90 且特性支持？"}
     fa3["FA3"]

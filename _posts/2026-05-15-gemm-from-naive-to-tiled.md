@@ -24,12 +24,12 @@ GEMM 的每一次优化都在回答同一个问题：一个操作数从 HBM 读�
 %%{init: {"flowchart": {"wrappingWidth": 340}}}%%
 %% 图：一个 block 算一个 128×128 C tile 的数据路径：三级存储上的三层复用
 flowchart TB
-    HBM["<b>HBM：输入矩阵 A、B</b><br/>FP32 4096² 各 64 MiB，最少各读一遍（第二章）<br/>不分块时每次 FMA 读两次，逻辑读取 512 GiB（第三章）"]
-    L2["<b>L1 / L2 cache</b><br/>硬件自动缓存重复读，HBM 流量下降<br/>但请求数与 load 指令数不变（第三章）"]
-    SMEM["<b>shared memory：As、Bs 子块</b><br/>每个 block 一份，每套 (128 + 128) × 8 个 float<br/>• A 子块被 BN 个输出复用，B 子块被 BM 个，$$I_{\text{HBM}} = 32$$（第四章）<br/>• 3 套环形轮转，2 套在途，每 tile 一次同步（第六章）"]
-    REG["<b>寄存器片段 a_frag[8]、b_frag[8]</b><br/>每线程每个 k 从 shared 读 16 个数<br/>做 8×8 外积 = 64 次 FMA，$$I_{\text{smem}} = 2$$（第五章）"]
-    ACC["<b>累加器 acc[8][8]</b><br/>每线程 64 个寄存器，沿整个 K 累加<br/>连同片段约 128 个 → 每 SM 2 个 block（第五章）"]
-    C["<b>HBM：输出矩阵 C</b><br/>只写一次，64 MiB<br/>边界 block 越界不写（第七章）"]
+    HBM["<b>HBM：输入矩阵 A、B</b><br/>• FP32 4096² 各 64 MiB，最少各读一遍（第二章）<br/>• 不分块时每次 FMA 读两次，逻辑读取 512 GiB（第三章）"]
+    L2["<b>L1 / L2 cache</b><br/>• 硬件自动缓存重复读，HBM 流量下降<br/>• 但请求数与 load 指令数不变（第三章）"]
+    SMEM["<b>shared memory：As、Bs 子块</b><br/>• 每个 block 一份，每套 (128 + 128) × 8 个 float<br/>• A 子块被 BN 个输出复用，B 子块被 BM 个，$$I_{\text{HBM}} = 32$$（第四章）<br/>• 3 套环形轮转，2 套在途，每 tile 一次同步（第六章）"]
+    REG["<b>寄存器片段 a_frag[8]、b_frag[8]</b><br/>• 每线程每个 k 从 shared 读 16 个数<br/>• 做 8×8 外积 = 64 次 FMA，$$I_{\text{smem}} = 2$$（第五章）"]
+    ACC["<b>累加器 acc[8][8]</b><br/>• 每线程 64 个寄存器，沿整个 K 累加<br/>• 连同片段约 128 个 → 每 SM 2 个 block（第五章）"]
+    C["<b>HBM：输出矩阵 C</b><br/>• 只写一次，64 MiB<br/>• 边界 block 越界不写（第七章）"]
     GRID["<b>grid：1024 个 block 排上 108 个 SM</b><br/>• 每 SM 2 个 → 216 个槽位，4.74 波（第八章）<br/>• M 很小时 block 不够，沿 K 拆分（第十章）"]
 
     HBM --> L2
@@ -57,7 +57,7 @@ flowchart TB
 - **HBM：输出矩阵 C**：epilogue 每线程以 `float4` 写回 8×8 个结果；M、N 不是 128 的倍数时边界 block 补 0 计算、越界不写（[第七章](#七v6边界处理)）。
 - **grid**：1024 个 block 在 216 个槽位上跑 4.74 波，最后一波没排满，约损失 5%（[「wave quantization」一节](#2-wave-quantization)）；decode 时 M 只有 8，只有 32 个 block，要靠 split-K / stream-K 沿 K 拆出更多工作（[第十章](#十split-kstream-k-与-gemv)）。
 
-图里的几样东西分属不同的存储层级，谁分配、活多久、谁能看见各不相同。按本文的 v3 / v5 列出：
+**说明**：下表以本文的 v3 / v5 为例。
 
 | 对象 | 谁分配、何时产生 | 存在哪一级 | 活多久 | 谁能看见 |
 |---|---|---|---|---|
@@ -74,17 +74,18 @@ Table: 本文 GEMM 里各对象的分配者、存储层级、寿命与可见范�
 
 全文只用 CUDA Core 做 FP32 SGEMM，不碰 Tensor Core。这是刻意的：分块、寄存器复用、软件流水、bank conflict 这些原理在 FP32 上最容易看清楚，而[《Tensor Core、CUTLASS 与 CuTe》](/tensor-cores-cutlass-and-cute.html)讲的 Tensor Core、CUTLASS、CuTe 只是把同一套结构换成了更宽的指令。方法论与前几篇一致：**每一版先算它的访存量与算术强度，把它标在 Roofline 上，再写代码，再解释差距。**
 
-六个版本是一条"瓶颈不断迁移"的路：每解决一层瓶颈，下一层就浮出来。先把整条路画出来，后面每一章只是放大其中一步：
+六个版本是一条"瓶颈不断迁移"的路：每解决一层瓶颈，下一层就浮出来。
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：GEMM 六个版本的瓶颈迁移：从 naive 到 cp.async 流水，每解决一层瓶颈下一层浮出来
 flowchart TB
-    v1["<b>v1 naive</b><br/>一线程一输出，操作数全从全局读<br/>I_HBM = 0.25 · ~1–3%"]
-    v2["<b>v2 shared 分块</b><br/>32×32 tile 进 shared，block 内复用<br/>I_HBM = 8 · ~10–20%"]
-    v3["<b>v3 寄存器分块</b><br/>每线程 8×8 外积，128×128 tile<br/>I_HBM = 32 · I_smem = 2 · ~40–60%"]
-    v4["<b>v4 加载优化</b><br/>float4 LDG/LDS + A 转置存入<br/>~55–70%"]
-    v5["<b>v5 cp.async 流水</b><br/>3-stage 环形 buffer，每 tile 1 次同步<br/>~70–80%"]
-    cublas["<b>cuBLAS</b><br/>warp tile 重映射 · swizzle · epilogue 重排<br/>~85–95%"]
+    v1["<b>v1 naive</b><br/>• 一线程一输出，操作数全从全局读<br/>• I_HBM = 0.25<br/>• ~1–3%"]
+    v2["<b>v2 shared 分块</b><br/>• 32×32 tile 进 shared，block 内复用<br/>• I_HBM = 8<br/>• ~10–20%"]
+    v3["<b>v3 寄存器分块</b><br/>• 每线程 8×8 外积，128×128 tile<br/>• I_HBM = 32<br/>• I_smem = 2<br/>• ~40–60%"]
+    v4["<b>v4 加载优化</b><br/>• float4 LDG/LDS<br/>• A 转置存入<br/>• ~55–70%"]
+    v5["<b>v5 cp.async 流水</b><br/>• 3-stage 环形 buffer，每 tile 1 次同步<br/>• ~70–80%"]
+    cublas["<b>cuBLAS</b><br/>• warp tile 重映射<br/>• swizzle<br/>• epilogue 重排<br/>• ~85–95%"]
 
     v1 -- "瓶颈：L1/L2 请求数、load 延迟" --> v2
     v2 -- "瓶颈：shared 带宽（上限 25%）" --> v3
@@ -100,7 +101,7 @@ flowchart TB
     class v5,cublas comp
 ```
 
-三种颜色对应三类瓶颈：
+**说明**：
 
 - 红色两版对全局 / L2 是 memory-bound。
 - 黄色两版跨过了 HBM 的 ridge，瓶颈落在 shared 与指令上。
@@ -207,14 +208,15 @@ void gemm_internal_cublas<float>(CUDABLAS_GEMM_ARGTYPES(float)) {
 两个 FP32 矩阵的 `torch.matmul` 走的是哪一支，要看 `addmm_out_cuda_impl` 的参数：二维 matmul 经 `mm` 进来时 `beta = 0`、没有 bias，而 cuBLASLt 路径的准入检查（`isInputCompliesAddmmCudaLt`）要求 `beta == 1`，所以它直接走普通 cuBLAS：
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：两个二维 FP32 张量的 torch.matmul 到 cublasSgemm 的调用路径（PyTorch v2.10.0）
 flowchart TB
     MM["<b>torch.matmul(A, B)</b><br/>两个二维张量 → at::mm"]
-    IMPL["<b>addmm_out_cuda_impl</b><br/>mm_out_cuda 以 beta = 0、alpha = 1 调用<br/>native/cuda/Blas.cpp"]
+    IMPL["<b>addmm_out_cuda_impl</b><br/>• mm_out_cuda 以 beta = 0、alpha = 1 调用<br/>• native/cuda/Blas.cpp"]
     LT{"cuBLASLt 路径可用？<br/>要求 beta = 1 且 bias 可融合"}
     LTL["<b>launchGemmAndBiasCublasLt</b><br/>bias、激活融进 epilogue"]
     GC["<b>launchGemmCublas</b><br/>→ at::cuda::blas::gemm#60;float#62;"]
-    GI["<b>gemm_internal#60;float#62;</b><br/>默认 BLAS 后端是 cuBLAS<br/>cuda/CUDABlas.cpp"]
+    GI["<b>gemm_internal#60;float#62;</b><br/>• 默认 BLAS 后端是 cuBLAS<br/>• cuda/CUDABlas.cpp"]
     SG["<b>cublasSgemm</b><br/>列主序接口，交换 A、B 传入"]
 
     MM --> IMPL --> LT
@@ -223,9 +225,10 @@ flowchart TB
     LT -- "否（matmul 属于这一支）" --> GC --> GI --> SG
 ```
 
-有两个细节值得留意。第一，cuBLAS 是列主序接口，而 PyTorch 张量默认行主序，`cublasCommonArgs`（`native/cuda/cuBlasCommonArgs.h`）的注释写得很直白："we run the gemm as B.T @ A.T"——行主序的 $$C = AB$$ 等价于列主序的 $$C^T = B^T A^T$$，交换两个操作数即可，不需要真的转置任何数据。第二，同一文件里 FP32 的 `computeType` 默认是 `CUBLAS_COMPUTE_32F`，只有当 `torch.backends.cuda.matmul.allow_tf32 = True`（或 `torch.set_float32_matmul_precision("high")`）时才切到 `CUBLAS_COMPUTE_32F_FAST_TF32`，把 FP32 输入送进 TF32 Tensor Core（156 TFLOPS，8 倍算力，但尾数只有 10 位）。后面做正确性对照时要确认这个开关是关的，否则参照值本身就带着 TF32 的误差。
+**说明**：
 
-有了 7.0 ms 的理论时间和 cuBLAS 的位置，下面六版 kernel 每一版都可以问同一个问题：它离 7.0 ms 差多少，差在哪。
+1. cuBLAS 是列主序接口，而 PyTorch 张量默认行主序，`cublasCommonArgs`（`native/cuda/cuBlasCommonArgs.h`）的注释写得很直白："we run the gemm as B.T @ A.T"——行主序的 $$C = AB$$ 等价于列主序的 $$C^T = B^T A^T$$，交换两个操作数即可，不需要真的转置任何数据。
+2. 同一文件里 FP32 的 `computeType` 默认是 `CUBLAS_COMPUTE_32F`，只有当 `torch.backends.cuda.matmul.allow_tf32 = True`（或 `torch.set_float32_matmul_precision("high")`）时才切到 `CUBLAS_COMPUTE_32F_FAST_TF32`，把 FP32 输入送进 TF32 Tensor Core（156 TFLOPS，8 倍算力，但尾数只有 10 位）。后面做正确性对照时要确认这个开关是关的，否则参照值本身就带着 TF32 的误差。
 
 ## 三、v1：naive——每线程一个输出
 
@@ -257,8 +260,6 @@ __global__ void sgemm_v1_naive(int M, int N, int K,
 //   dim3 grid((N + 31) / 32, (M + 7) / 8);
 //   sgemm_v1_naive<<<grid, block>>>(M, N, K, A, B, C);
 ```
-
-一个 warp 在某个 $$k$$ 上读到的是什么，画出来一看就明白：
 
 ![v1 中一个 warp 在某个 k 上读到的 A、B 元素](/img/in-post/gemm-from-naive-to-tiled-v1-warp-reads.svg)
 
@@ -314,7 +315,7 @@ L1 的命中率并不高（$$B$$ 是 64 MiB 的流式访问，一个 SM 上的 b
 
 共 K/BK 段。每个 A 元素进 shared 一次后被 BN 个输出用到，每个 B 元素被 BM 个输出用到。
 
-数一下全局读取量。每个 tile 沿 $$K$$ 读取 $$(BM + BN) \cdot K$$ 个元素，共 $$\frac{M}{BM} \cdot \frac{N}{BN}$$ 个 tile：
+全局读取量这样算：每个 tile 沿 $$K$$ 读取 $$(BM + BN) \cdot K$$ 个元素，共 $$\frac{M}{BM} \cdot \frac{N}{BN}$$ 个 tile：
 
 $$
 \text{Reads}_{\text{tiled}} = \frac{MN}{BM \cdot BN} \cdot (BM + BN) \cdot K = MNK \left( \frac{1}{BN} + \frac{1}{BM} \right)
@@ -337,7 +338,7 @@ $$BK$$ 消掉了——它不影响对全局内存的算术强度，只影响一�
 
 Table: 分块把算术强度变成一个可设计的参数
 
-关键的一行是 128×128：全局读取从 512 GiB 降到 4 GiB，算术强度 32 FLOP/byte，**跨过了 FP32 的 ridge point 10 并留下 3 倍余量**。这意味着只要 tile 足够大，GEMM 对全局内存就是 compute-bound 的；4 GiB 走 HBM 只要 2 ms，比 7.0 ms 的算力时间短。32×32 的 tile 是一个有意思的临界点：16 GiB、8 FLOP/byte，刚好卡在 ridge 下面；64×64 以 16 FLOP/byte 勉强跨过，但余量只有 1.6 倍，任何一点访存效率损失就会把它拖回 memory-bound——这也是为什么 FP32 GEMM 的默认 tile 通常是 128 宽而不是 64 宽。
+关键的一行是 128×128：全局读取从 512 GiB 降到 4 GiB，算术强度 32 FLOP/byte，**跨过了 FP32 的 ridge point 10 并留下 3 倍余量**。这意味着只要 tile 足够大，GEMM 对全局内存就是 compute-bound 的；4 GiB 走 HBM 只要 2 ms，比 7.0 ms 的算力时间短。32×32 的 tile 在临界点上：16 GiB、8 FLOP/byte，刚好卡在 ridge 下面；64×64 以 16 FLOP/byte 勉强跨过，但余量只有 1.6 倍，任何一点访存效率损失就会把它拖回 memory-bound——这也是为什么 FP32 GEMM 的默认 tile 通常是 128 宽而不是 64 宽。
 
 > [!NOTE] Java 经验参照：循环分块
 > 在 CPU 上用 `double[][]` 写三重循环矩阵乘，把 i、j、k 三个循环各切成小块、让一块 A 和一块 B 在 cache 里被反复用完再换下一块，做的就是这里的分块：同一个元素从慢存储读一次、在快存储里被用 BM 或 BN 次，上面的读取量公式原样适用。对不上的地方是谁管这块快存储：CPU cache 由硬件按地址自动装入和淘汰，块切大了只是命中率下降；shared memory 要 kernel 自己写搬运代码、自己用 `__syncthreads()` 保证写完再读，容量超了编译或启动就会失败，而且只有同一个 block 的线程能看见。
@@ -405,7 +406,7 @@ $$
 
 再加上指令发射（每 3 条指令只有 1 条是 FFMA，每个 warp 调度器每周期只发一条）和两次同步的开销，v2 通常落在 FP32 峰值的 10–20%。它把 HBM 流量从 512 GiB 砍到 16 GiB，性能却只提高了几倍——瓶颈已经从 L2 挪到了 shared memory 和指令发射，Roofline 的"内存"轴要换成 shared memory 带宽重新画一次。
 
-结论是清楚的：**必须让每次从 shared 读进来的数在寄存器里被复用多次**。这又是同一个原理——把"最内层缓存"从 shared memory 再下移一层到寄存器。
+所以**必须让每次从 shared 读进来的数在寄存器里被复用多次**，也就是把"最内层缓存"从 shared memory 再下移一层到寄存器。
 
 ## 五、v3：寄存器分块（含 v4 的加载优化）
 
@@ -429,11 +430,12 @@ $$
 同时 block 的线程数从 $$BM \cdot BN$$ 降到 $$\frac{BM}{TM} \cdot \frac{BN}{TN}$$：128×128 的 tile、8×8 的线程块，只要 256 个线程。这就解锁了 32 FLOP/byte 的全局算术强度。三层复用一起看，就是同一个"越靠近计算单元、容量越小、复用越密"的金字塔：
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：三层复用的金字塔：HBM → shared → 寄存器 → 累加器，越靠近计算单元容量越小、复用越密
 flowchart TB
-    hbm["<b>HBM / L2</b><br/>A: M×K　B: K×N　C: M×N<br/>每个元素被 BN（或 BM）个输出用到"]
-    smem["<b>shared memory（block 级）</b><br/>As: BM×BK　Bs: BK×BN<br/>每次载入被 block 内所有线程复用<br/>I_HBM = BM·BN / 2(BM+BN) = 32"]
-    reg["<b>寄存器（线程级）</b><br/>a_frag[TM]　b_frag[TN]<br/>每个 a 用 TN 次，每个 b 用 TM 次<br/>I_smem = TM·TN / 2(TM+TN) = 2"]
+    hbm["<b>HBM / L2</b><br/>• A: M×K　B: K×N　C: M×N<br/>• 每个元素被 BN（或 BM）个输出用到"]
+    smem["<b>shared memory（block 级）</b><br/>• As: BM×BK　Bs: BK×BN<br/>• 每次载入被 block 内所有线程复用<br/>• I_HBM = BM·BN / 2(BM+BN) = 32"]
+    reg["<b>寄存器（线程级）</b><br/>• a_frag[TM]　b_frag[TN]<br/>• 每个 a 用 TN 次，每个 b 用 TM 次<br/>• I_smem = TM·TN / 2(TM+TN) = 2"]
     acc["<b>累加器 acc[TM][TN]</b><br/>沿整个 K 累加，K 次 FMA 才写回一次"]
 
     hbm -- "cp.async / LDG.128，每 BK 一次" --> smem
@@ -584,7 +586,7 @@ sgemm_v3_regtile(int M, int N, int K,
 //   sgemm_v3_regtile<128, 128, 8, 8, 8><<<grid, block>>>(M, N, K, A, B, C);
 ```
 
-先把线程在 tile 上的铺法画出来——后面所有关于"广播"、"bank conflict"的判断都取决于一个 warp 的 32 个线程落在 $$C$$ tile 的哪些位置：
+后面所有关于"广播"、"bank conflict"的判断都取决于一个 warp 的 32 个线程落在 $$C$$ tile 的哪些位置。
 
 ![256 个线程在 128×128 C tile 上的铺法](/img/in-post/gemm-from-naive-to-tiled-thread-layout.svg)
 
@@ -594,9 +596,13 @@ sgemm_v3_regtile(int M, int N, int K,
   - `As[kk][tm*8 .. +8]`：只有 2 个不同 tm → 2 个地址，广播，1 个 wavefront。
   - `Bs[kk][tn*8 .. +8]`：16 个不同 tn，各 2 条 LDS.128，相邻 tn 地址相差 32 B。
 
-几处索引值得对一遍。$$A$$ 的加载：`A_LOADS = 128 × 8 / 1024 = 1`，`idx` 取遍 0–255，`r = idx / 2` 覆盖 128 行，`c ∈ {0, 4}` 覆盖 8 个 $$k$$，每个元素恰好被搬一次。$$B$$ 的加载：`r = idx / 32` 覆盖 8 行，`c = (idx % 32) × 4` 覆盖 128 列。转置写入 `As[c + 0][r]` 在一个 warp 内：`r` 取 16 个连续值、`c` 取两个值，地址 `c × 128 + r`，$$c = 4$$ 的那一组偏移 512 个 float，是 32 的整倍数，与 $$c = 0$$ 落在相同的 bank——2 路 conflict。它每个 tile 只发生 4 次，对比 $$8 \times 64$$ 条 FFMA，可以忽略；要消除它，把 `As` 改成 `As[BK][BM + 4]`（行跨度 132 个 float，`c = 4` 那组错开 16 个 bank，且 528 字节的行跨度仍是 16 字节对齐）即可。
+**说明**：
 
-读取阶段：`As[kk][tm * TM + i]` 一个 warp 里只有两个不同的 `tm`（`tid / 16`），是两个地址的广播，一个 wavefront。`Bs[kk][tn * TN + j]` 16 个不同的 `tn` 各读一个 `float4`，地址间隔 32 字节；32 字节的间隔意味着 `tn` 与 `tn + 4` 落在相同的 4 个 bank，16 个地址分成 4 组，需要 4 个 wavefront，而理想是 2 个（256 字节 / 128 字节）。这是本文实现里**有意保留的一处残余 bank conflict**：修法是把每个线程的 8 列拆成两段不相邻的 4 列（`tn * 4` 和 `BN/2 + tn * 4`），让相邻 `tn` 读相邻的 16 字节，代价是 epilogue 的写地址也要相应拆开。[「CUDA Core 的极限」一节](#2-cuda-core-的极限到-cublas-的-7080-以后)讨论"离 cuBLAS 还差什么"时会回到它。把 16 个 `tn` 各自落在哪些 bank 列出来，conflict 在哪、修法为什么有效就很直观：
+- **$$A$$ 的加载**：`A_LOADS = 128 × 8 / 1024 = 1`，`idx` 取遍 0–255，`r = idx / 2` 覆盖 128 行，`c ∈ {0, 4}` 覆盖 8 个 $$k$$，每个元素恰好被搬一次。
+- **$$B$$ 的加载**：`r = idx / 32` 覆盖 8 行，`c = (idx % 32) × 4` 覆盖 128 列。
+- **转置写入** `As[c + 0][r]` 在一个 warp 内：`r` 取 16 个连续值、`c` 取两个值，地址 `c × 128 + r`，$$c = 4$$ 的那一组偏移 512 个 float，是 32 的整倍数，与 $$c = 0$$ 落在相同的 bank——2 路 conflict。它每个 tile 只发生 4 次，对比 $$8 \times 64$$ 条 FFMA，可以忽略；要消除它，把 `As` 改成 `As[BK][BM + 4]`（行跨度 132 个 float，`c = 4` 那组错开 16 个 bank，且 528 字节的行跨度仍是 16 字节对齐）即可。
+
+读取阶段：`As[kk][tm * TM + i]` 一个 warp 里只有两个不同的 `tm`（`tid / 16`），是两个地址的广播，一个 wavefront。`Bs[kk][tn * TN + j]` 16 个不同的 `tn` 各读一个 `float4`，地址间隔 32 字节；32 字节的间隔意味着 `tn` 与 `tn + 4` 落在相同的 4 个 bank，16 个地址分成 4 组，需要 4 个 wavefront，而理想是 2 个（256 字节 / 128 字节）。这是本文实现里**有意保留的一处残余 bank conflict**：修法是把每个线程的 8 列拆成两段不相邻的 4 列（`tn * 4` 和 `BN/2 + tn * 4`），让相邻 `tn` 读相邻的 16 字节，代价是 epilogue 的写地址也要相应拆开。[「CUDA Core 的极限」一节](#2-cuda-core-的极限到-cublas-的-7080-以后)讨论"离 cuBLAS 还差什么"时会回到它。下图是 16 个 `tn` 在现状与修法下各自落在的 bank。
 
 ![Bs 读取的 bank 分布：现状与修法](/img/in-post/gemm-from-naive-to-tiled-bs-banks.svg)
 
@@ -608,7 +614,7 @@ sgemm_v3_regtile(int M, int N, int K,
 
 ### 1. Ampere 之前的写法：寄存器预取
 
-思路是让 tile $$k+1$$ 的加载与 tile $$k$$ 的计算重叠。先看 v3 的时间轴到底浪费在哪：
+思路是让 tile $$k+1$$ 的加载与 tile $$k$$ 的计算重叠。
 
 ![v3 串行与 v5 流水的时间轴](/img/in-post/gemm-from-naive-to-tiled-pipeline-timeline.svg)
 
@@ -630,9 +636,7 @@ commit_group               # 即使没有实际 copy 也 commit 一个空 group�
 compute tile t from buffer t mod S
 ```
 
-把 $$S = 3$$ 的环形 buffer 逐轮列出来，`wait_group(S-2) = wait_group(1)` 为什么恰好保证 tile $$t$$ 落地就一目了然：
-
-S = 3，buffer 0/1/2 轮转。▓ = 正在被计算，░ = 在途（cp.async 已发出），· = 空闲 / 刚释放。
+**例子**：$$S = 3$$ 的环形 buffer，`wait_group(S-2) = wait_group(1)` 恰好保证 tile $$t$$ 落地。buffer 0/1/2 轮转。▓ = 正在被计算，░ = 在途（cp.async 已发出），· = 空闲 / 刚释放。
 
 | 轮次 | buf0 | buf1 | buf2 | 本轮动作 |
 |---|---|---|---|---|
@@ -860,7 +864,7 @@ Table: tile 参数与寄存器、shared、占用率的三角关系
 
 ### 2. wave quantization
 
-还有一个与 tile 无关于算术强度、却实实在在影响几个百分点的因素。128×128 的 tile 在 4096² 的 $$C$$ 上切出：
+128×128 的 tile 在 4096² 的 $$C$$ 上切出：
 
 $$
 \frac{4096}{128} \times \frac{4096}{128} = 1024\ \text{blocks}
@@ -880,7 +884,7 @@ $$
 
 ### 1. 六版在 Roofline 上的位置
 
-把前面每一版的数字放在一张表里。"占峰值"一列是文献与常见实现的经验区间，具体数字取决于参数与形状，读者在 A100 上跑出的数字大致应该落在这些区间内：
+表中"占峰值"一列是文献与常见实现的经验区间，具体数字取决于参数与形状，读者在 A100 上跑出的数字大致应该落在这些区间内：
 
 | 版本 | 对 HBM 的 I | 对 shared 的 I | 主要瓶颈 | 占 FP32 峰值（经验区间） |
 |---|---|---|---|---|
@@ -896,7 +900,7 @@ Table: GEMM 各版本的算术强度、主要瓶颈与占 FP32 峰值的经验�
 
 ![六版 SGEMM 在 A100 FP32 Roofline 上的位置](/img/in-post/gemm-from-naive-to-tiled-roofline.svg)
 
-从 Roofline 的视角复述一遍这条路径：v1 在图的最左边，x 轴 0.25、被斜线压死；v2 向右走到 8，仍在斜线下面，而且换成 shared memory 那条 Roofline 之后更明显；v3 跨过 ridge 到 32，进入水平线下方，从此以后的优化都不再改变 x 坐标，只是让点沿着垂直方向向水平线靠近——v4 减少指令数、v5 重叠加载与计算，都是在"已经 compute-bound"的前提下压缩非计算的开销。**跨过 ridge 只需要分块；贴近峰值需要流水线。**
+六版在 Roofline 图上的移动：v1 在图的最左边，x 轴 0.25、被斜线压死；v2 向右走到 8，仍在斜线下面，而且换成 shared memory 那条 Roofline 之后更明显；v3 跨过 ridge 到 32，进入水平线下方，从此以后的优化都不再改变 x 坐标，只是让点沿着垂直方向向水平线靠近——v4 减少指令数、v5 重叠加载与计算，都是在"已经 compute-bound"的前提下压缩非计算的开销。**跨过 ridge 只需要分块；贴近峰值需要流水线。**
 
 ### 2. CUDA Core 的极限：到 cuBLAS 的 70–80% 以后
 
@@ -907,7 +911,7 @@ v5 与 cuBLAS 之间还有 10–20 个百分点，分散在几个地方：
 - **epilogue**。$$C$$ 的写回是 64 MiB，理论 33 µs，占 7 ms 的 0.5%；但 v5 的 epilogue 是每线程 8 行各一个 `float4`，一个 warp 一次写 2 行各 256 字节，合并度尚可但不完美。cuBLAS 会先把累加器经 shared memory 重排，再以完整 128 字节 cache line 写回，并在这里融合 $$\alpha$$、$$\beta$$、bias、激活。
 - **wave quantization** 与 tile 启发式，上一节已述。
 
-值得强调的是：这些优化每一项只值 2–5 个百分点，而且互相牵制——更大的 warp tile 要更多寄存器，swizzle 增加地址计算。**在 CUDA Core 上把 SGEMM 从 80% 推到 95% 的工程量，比从 3% 推到 80% 还大**，这也是为什么绝大多数场景直接用 cuBLAS 或 CUTLASS 而不是手写。
+这些优化每一项只值 2–5 个百分点，而且互相牵制——更大的 warp tile 要更多寄存器，swizzle 增加地址计算。**在 CUDA Core 上把 SGEMM 从 80% 推到 95% 的工程量，比从 3% 推到 80% 还大**，这也是为什么绝大多数场景直接用 cuBLAS 或 CUTLASS 而不是手写。
 
 而真正的量级差距不在这里。同一块 A100，BF16 Tensor Core 的峰值是 312 TFLOPS，是 FP32 CUDA Core 的 16 倍；一条 `mma.sync.m16n8k16` 让一个 warp 一条指令做 2048 次乘加，而 FFMA 一条只做 32 次。本文建立的每一层结构——block tile、warp tile、shared 布局、流水线——原样保留，只是最内层的 $$TM \times TN$$ 外积换成了 Tensor Core 指令，并且因为算力高了 16 倍，ridge point 也从 10 跳到 156 FLOP/byte，128×128 的 tile 在 BF16 下是 64 FLOP/byte（同样的 FLOPs，字节减半），仍低于 156，**又回到了斜线下面**。这就是《Tensor Core、CUTLASS 与 CuTe》要解决的问题。
 
@@ -1097,7 +1101,7 @@ report("v5", lambda: ext.sgemm_v5(A, B))
 
 读者跑出来的数字大致应该落在[「六版在 Roofline 上的位置」一节](#1-六版在-roofline-上的位置)表里的区间：v1 在 200–700 ms（1–3%），v2 在 35–70 ms，v3 在 10–13 ms，v5 在 8.8–10 ms，cuBLAS 在 7.4–8.2 ms。如果 v3 或 v5 明显低于区间下限，先看 `-Xptxas -v` 有没有 spill，再看 Nsight Compute 里 `smsp__sass_average_data_bytes_per_wavefront_mem_shared`（bank conflict 指标）和 `sm__inst_executed_pipe_fma` 占比——[《剖析、测试与贡献——把 kernel 做成产品》的「Nsight Compute：看 kernel 内部」一节](/kernel-profiling-testing-and-contribution.html#四nsight-compute看-kernel-内部)系统讲这些指标。
 
-对 L2 flush 多说一句：4096³ 的 GEMM 输入 128 MiB 超过 40 MB 的 L2，flush 与否差别不大；但形状小的时候（比如 1024³，输入 8 MiB）不 flush 会让 $$A$$、$$B$$ 全程驻留 L2，测出来的是一个偏乐观的数字。
+关于 L2 flush：4096³ 的 GEMM 输入 128 MiB 超过 40 MB 的 L2，flush 与否差别不大；但形状小的时候（比如 1024³，输入 8 MiB）不 flush 会让 $$A$$、$$B$$ 全程驻留 L2，测出来的是一个偏乐观的数字。
 
 ## 十二、本文小结
 

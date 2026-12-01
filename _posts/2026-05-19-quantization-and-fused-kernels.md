@@ -23,14 +23,14 @@ updated: 2026-11-18
 %% 图：attention 之外的 kernel：量化权重与激活怎样进 GEMM，融合 kernel 省掉哪些 HBM 往返
 flowchart TB
     RES["<b>残差流 x、residual</b><br/>HBM，BF16，每行 d 个元素"]
-    NQ["<b>fused add + RMSNorm（+ 动态量化）</b><br/>一行一个 block，中间值留在寄存器 / L1<br/>• 分开 13 B/元素，融合 7 B/元素（第五章）<br/>• W8A8 时顺带输出 FP8 激活和每 token 一个 scale（第四章）"]
+    NQ["<b>fused add + RMSNorm（+ 动态量化）</b><br/>• 一行一个 block，中间值留在寄存器 / L1<br/>• 分开 13 B/元素，融合 7 B/元素（第五章）<br/>• W8A8 时顺带输出 FP8 激活和每 token 一个 scale（第四章）"]
     W["<b>离线量化好的权重（HBM）</b><br/>• W4A16：packed INT4 + 每 128 个 k 一个 scale，约 4.15 bit/权重（第二、三章）<br/>• W8A8：FP8 E4M3 + per-channel 或 128×128 块 scale（第四章）"]
-    MAIN["<b>量化 GEMM 主循环</b><br/>tile 经 cp.async / TMA 进 shared memory<br/>• W4A16：寄存器里 lop3 + hfma2 解包成 BF16 fragment，再做 BF16 mma（第三章）<br/>• W8A8：FP8 直接进 Tensor Core；128×128 块 scale 每 128 个 k 在 CUDA Core 上乘一次（第四章）"]
+    MAIN["<b>量化 GEMM 主循环</b><br/>• tile 经 cp.async / TMA 进 shared memory<br/>• W4A16：寄存器里 lop3 + hfma2 解包成 BF16 fragment，再做 BF16 mma（第三章）<br/>• W8A8：FP8 直接进 Tensor Core；128×128 块 scale 每 128 个 k 在 CUDA Core 上乘一次（第四章）"]
     RF["<b>Roofline 决定哪种量化划算（第三章）</b><br/>• decode，M 小：memory-bound，只看权重字节，W4A16 快约 3 倍<br/>• prefill，M 大：compute-bound，W4A16 多出解包指令反而略慢；W8A8 的 FLOPs 时间减半"]
     EPI["<b>epilogue</b><br/>FP32 累加器 × $$s_a(i) \cdot s_b(j)$$，转 BF16 写回 HBM（第四章）"]
     EW["<b>GEMM 之间的 memory-bound 小 kernel（第五章）</b><br/>• RoPE：就地旋转 q、k<br/>• reshape_and_cache：k、v 写进分页 KV cache<br/>• SiLU-and-mul：6 B/元素"]
-    MOE["<b>MoE 层的 FFN（第六章）</b><br/>topk_softmax → moe_align_block_size → grouped GEMM<br/>每个 expert 平均只分到 $$Tk/E$$ 行"]
-    SMP["<b>采样（第七章）</b><br/>top-k / top-p 选择、投机解码的拒绝采样"]
+    MOE["<b>MoE 层的 FFN（第六章）</b><br/>• topk_softmax → moe_align_block_size → grouped GEMM<br/>• 每个 expert 平均只分到 $$Tk/E$$ 行"]
+    SMP["<b>采样（第七章）</b><br/>• top-k / top-p 选择<br/>• 投机解码的拒绝采样"]
     VER["<b>数值验证（第八章）</b><br/>与反量化后的参考比，不与原始权重比"]
 
     RES --> NQ
@@ -54,7 +54,7 @@ flowchart TB
 - **采样**：难点是对 128K 词表的排序 / 选择和小 launch 之间的同步，不是算力（[第七章](#七采样-kernel)）。
 - **数值验证**：量化误差是算法的事，验证 kernel 时参考侧用反量化后的权重（[第八章](#八数值验证tolerance-怎么定)）。十个 kernel 怎样接成一层前向，见[「组装 decoder layer 前向」一节](#5-组装-decoder-layer-前向)。
 
-图里的量化相关对象容易混：哪些离线算好、哪些每次前向现算，存在 HBM、shared memory 还是寄存器，活多久。下表以一个 $$4096 \times 4096$$ 的权重、$$T = 8192$$ 个 token 为例：
+图里的量化相关对象有的离线算好、有的每次前向现算，分别存在 HBM、shared memory 或寄存器。下表以一个 $$4096 \times 4096$$ 的权重、$$T = 8192$$ 个 token 为例：
 
 | 对象 | 谁产生、何时 | 存在哪里 | 活多久 | 大小 |
 |---|---|---|---|---|
@@ -70,9 +70,9 @@ flowchart TB
 
 Table: 量化 GEMM 相关对象的产生时机、存放位置与寿命
 
-### 1. 答案先说在前面
+### 1. INT4 为什么只在 decode 一侧划算
 
-答案其实只有一句话——decode 在 Roofline 的 memory-bound 一侧，prefill 在 compute-bound 一侧，而 INT4 只减少字节、不减少 FLOPs、还额外增加反量化指令——但要把这句话说清楚，需要先知道 INT4 在寄存器里长什么样、怎么解开、解开之后怎么喂给 Tensor Core。所以本篇从格式开始。
+decode 在 Roofline 的 memory-bound 一侧，prefill 在 compute-bound 一侧，而 INT4 只减少字节、不减少 FLOPs、还额外增加反量化指令。反量化的开销取决于 INT4 在寄存器里长什么样、怎么解开、解开之后怎么喂给 Tensor Core，所以本篇从格式开始。
 
 ### 2. 范围与基线
 
@@ -99,7 +99,7 @@ Table: 本文的章节安排
 
 ### 1. 位布局与动态范围
 
-对写 kernel 的人来说，一个格式只有三件事要紧：多少位、多少位给指数（决定动态范围）、多少位给尾数（决定相对精度）。把常见格式排在一起：
+对写 kernel 的人来说，一个格式只有三件事要紧：多少位、多少位给指数（决定动态范围）、多少位给尾数（决定相对精度）。
 
 | 格式 | 位 | 符号/指数/尾数 | 最大正值 | 最小正规范值 | 相对精度 eps (2^-mantissa) |
 |---|---|---|---|---|---|
@@ -113,11 +113,11 @@ Table: 本文的章节安排
 
 Table: 常见数值格式的位分配、范围与相对精度
 
-把位布局画出来（S = 符号，E = 指数位，M = 尾数位）：
+位布局里 S = 符号，E = 指数位，M = 尾数位：
 
 ![FP32 / BF16 / FP16 / E4M3 / E5M2 的位布局](/img/in-post/quantization-and-fused-kernels-bit-layouts.svg)
 
-几个要点：
+**说明**：
 
 - **BF16 与 FP16 的取舍**：BF16 拿 FP32 的高 16 位，指数范围与 FP32 相同，所以不会像 FP16 那样在 65504 处溢出；代价是尾数只有 7 位，相对精度 $$2^{-7} \approx 0.8\%$$。LLM 推理里激活的 outlier 可以到几百甚至上千，所以 BF16 成为默认。
 - **E4M3 与 E5M2**：E4M3 的最大值只有 448，并且 **没有 inf**——指数尾数全 1 的编码被拿去表示 NaN，换来多一个可表示的数（448 而不是 240）。这是 NVIDIA 的 `e4m3fn` 变体（fn = finite + NaN），PyTorch 的 `torch.float8_e4m3fn` 与 CUDA 的 `__nv_fp8_e4m3` 都是它。E5M2 就是 FP16 砍掉 8 位尾数，有 inf/NaN，范围到 57344，但相对精度只有 25%。工程上 E4M3 用于权重与前向激活，E5M2 主要出现在训练梯度里。
@@ -131,7 +131,7 @@ Table: 常见数值格式的位分配、范围与相对精度
 - Hopper 的 FP8 `wgmma` 累加器是 FP32 寄存器，但硬件内部的累加精度**有限**——DeepSeek-V3 技术报告（2024）指出 Hopper FP8 Tensor Core 的累加大约保留 14 位尾数精度，对 K=4096 这种长 reduction 会引入可见误差。这是后面"per-block 128×128 scale 为什么要 promote 到 FP32 累加"的原因。
 - INT8 Tensor Core 用 INT32 累加，没有精度损失（$$127 \times 127 \times 4096 \approx 6.6 \times 10^7$$，远小于 $$2^{31}$$）。
 
-一句话：**输入可以低精度，累加尽量 FP32。**这也是本系列所有 CUDA 示例"输入 BF16、累加 float"约定的来源。
+**输入可以低精度，累加尽量 FP32。**这也是本系列所有 CUDA 示例"输入 BF16、累加 float"约定的来源。
 
 ### 3. CUDA 类型与转换指令
 
@@ -189,7 +189,7 @@ __device__ inline void dequant<half2, vllm::kU4B8.id(), false>(int q,
 
 ![一个 uint32 里 8 个 INT4 的位排布](/img/in-post/quantization-and-fused-kernels-int4-unpack.svg)
 
-逐行看：
+**说明**：
 
 1. `lo` 取每个 16 位半字的低 4 位（第 0、4 个元素），或上 `0x6400` 得到 $$1024 + q$$。
 2. `SUB = 0x6408` 是 FP16 的 $$1032 = 1024 + 8$$，一次 `__hsub2` 同时完成"减 1024"和"减零点 8"。例：$$q = 5$$ 时 `0x6405` 是 1029，减 1032 得 $$-3 = 5 - 8$$。
@@ -244,7 +244,7 @@ H100 上对应 4.8 ms 与 1.2 ms。理论上界是 4 倍（更准确是 $$16 / 4
 
 **prefill（M = 数千）**：$$I \approx M \gg 156$$，两者都在 compute-bound 一侧。此时时间由 $$2MKN / P_{peak}$$ 决定——**INT4 不减少 FLOPs**，Tensor Core 做的仍是 BF16 `mma`，权重字节少读的那 24 MiB（对 4096×4096）在 0.44 ms 的计算时间面前只值 12 µs。而反量化是纯额外指令：每个 BF16 权重元素进入 `mma` 之前，都要在寄存器里被 `lop3` + `hfma2` + `hmul2` 处理一次，而且是**每被一个 block 加载一次就处理一次**——权重 tile $$BN \times BK$$ 被 $$M / BM$$ 个 block 各加载一遍，所以反量化的总指令数约 $$KN \cdot (M / BM) \cdot c$$（$$c \approx 1$$ 条/元素）。$$M = 4096$$、$$BM = 64$$ 时是 $$4096^2 \times 64 \approx 1.1$$ G 条整数/FP16 指令，与 `ldmatrix`、`mma` 抢同一个 warp 调度器的 issue slot。加上 INT4 kernel 的 tile 配置是为小 M 调的（Marlin 的 `thread_m_blocks` 最大 4，即 $$BM \le 64$$），大 M 下比 cuBLAS 为大 tile 优化的 BF16 kernel 慢 10% 到 30% 是常见的。
 
-把两条曲线画在同一张图上，三个区域一目了然（$$K = N = 4096$$，A100，理论下界）：
+下图取 $$K = N = 4096$$，A100，理论下界。
 
 ![W4A16 与 BF16 GEMM 时间随 M 的变化](/img/in-post/quantization-and-fused-kernels-w4a16-roofline.svg)
 
@@ -260,7 +260,7 @@ H100 上 ridge 是 295，交叉点约 $$M \approx 74$$。
 
 ### 3. Marlin 的结构
 
-Marlin（Frantar 等 2024，"Mixed Auto-Regressive Linear kernel"）是专门为 $$M \le 64$$ 的小 batch 设计的 W4A16 kernel，目标是在 M 从 1 增长到 16 甚至 32 时**仍然保持接近 4 倍的加速**——朴素的反量化 GEMV 在 M = 1 时能接近带宽上限，但 M 一到 8 就掉下来。它的做法可以概括为六点：
+Marlin（Frantar 等 2024，"Mixed Auto-Regressive Linear kernel"）是专门为 $$M \le 64$$ 的小 batch 设计的 W4A16 kernel，目标是在 M 从 1 增长到 16 甚至 32 时**仍然保持接近 4 倍的加速**——朴素的反量化 GEMV 在 M = 1 时能接近带宽上限，但 M 一到 8 就掉下来。它的做法有六点：
 
 1. **权重预先重排（repack）**成 `mma` fragment 友好的布局：一个 `int4`（16 字节）从 shared memory 读出来直接就是某个 warp 某条 `mma.m16n8k16` 需要的 B fragment 的打包形式，不需要 `ldmatrix` 转置，也不需要在寄存器间 shuffle。`csrc/quantization/marlin/gptq_marlin_repack.cu` 与 `awq_marlin_repack.cu` 做这件事，一次性离线完成。
 2. **`cp.async` 多 stage 流水**（默认 4 stage）：全局到 shared 的拷贝异步进行，同时 shared 到寄存器（`ldsm` 即 `ldmatrix`，用于 A）和 `mma` 并行；`cp_async_wait<stages - 2>` 控制流水深度。
@@ -306,7 +306,7 @@ __global__ void Marlin(
   // reductions as possible.
 ```
 
-把注释里这个 3×3 tile、5 个 block 的例子展开——哪个 block 算哪些 tile、哪些 slice 需要跨 block 归约：
+**例子**：注释里的 3×3 tile、5 个 block，哪个 block 算哪些 tile、哪些 slice 需要跨 block 归约。
 
 ![3×3 tile、5 个 block 的 stripe 分配](/img/in-post/quantization-and-fused-kernels-marlin-stripe.svg)
 
@@ -408,17 +408,18 @@ $$
 
 内层求和只在一个 128 宽的 K 块内做，**每个块的部分和要先乘上该块的 scale 再累加到总和**——这一步必须在主循环里、每 128 个 K 做一次，不能推到 epilogue。它带来两个后果：一是 K 循环里多了一次"累加器 × scale 再加到另一组累加器"的 FP32 运算，需要两套累加寄存器；二是这恰好给了一个机会把 `wgmma` 的有限精度累加"promote"到真正的 FP32——每 128 个 K，把 Tensor Core 累加器的值乘 scale 后加进 CUDA Core 维护的 FP32 累加器，然后清零 Tensor Core 累加器重新开始。DeepGEMM（DeepSeek 2025）用 JIT 生成针对具体形状的 kernel、TMA 搬运、`wgmma` 异步发射、warp specialization（producer warp 做 TMA，consumer warpgroup 做 `wgmma` + promote）来实现它；vLLM 在 `csrc/libtorch_stable/quantization/w8a8/cutlass/c3x/scaled_mm_blockwise_sm90_fp8.cu` 里用 CUTLASS 的 blockwise scaling mainloop 做了同样的事。
 
-两种路径的 K 循环放在一起对比——scale 乘在哪、需要几套累加器：
+两种路径的 K 循环差在两处：scale 乘在哪、需要几套累加器。
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 200}}}%%
 %% 图：两种 scale 路径的 K 循环：scale 不依赖 k 时放 epilogue，per-block 128×128 时每 128 个 k 在 CUDA Core 上 promote 一次
 flowchart TB
     subgraph ep["per-tensor / per-token / per-channel：scale 不依赖 k"]
         direction TB
         e1["载入 A_q, B_q 的一个 K tile"]
-        e2["wgmma：acc_tc += A_q · B_q<br/>(一套 FP32 累加器，硬件内部精度有限)"]
+        e2["<b>wgmma</b><br/>• acc_tc += A_q · B_q<br/>• 一套 FP32 累加器<br/>• 硬件内部精度有限"]
         e3{"K 遍历完？"}
-        e4["epilogue：D = s_a(i) · s_b(j) · acc_tc<br/>转 BF16 写出"]
+        e4["<b>epilogue</b><br/>• D = s_a(i) · s_b(j) · acc_tc<br/>• 转 BF16 写出"]
         e1 --> e2 --> e3
         e3 -- "否" --> e1
         e3 -- "是" --> e4
@@ -427,9 +428,9 @@ flowchart TB
         direction TB
         b1["载入第 b 块的 A_q, B_q（128 个 k）"]
         b2["wgmma：acc_tc += A_q · B_q"]
-        b3["<b>promote（CUDA Core，FP32）：</b><br/>acc_fp32 += s_a(i,b) · s_b(b,j) · acc_tc<br/>acc_tc = 0"]
+        b3["<b>promote（CUDA Core，FP32）：</b><br/>• acc_fp32 += s_a(i,b) · s_b(b,j) · acc_tc<br/>• acc_tc = 0"]
         b4{"b 遍历完？"}
-        b5["epilogue：D = acc_fp32 转 BF16 写出<br/>(不再乘 scale)"]
+        b5["<b>epilogue</b><br/>• D = acc_fp32<br/>• 转 BF16 写出<br/>• 不再乘 scale"]
         b1 --> b2 --> b3 --> b4
         b4 -- "否" --> b1
         b4 -- "是" --> b5
@@ -527,9 +528,10 @@ Table: RMSNorm 与动态量化分开 / 融合的字节数
 
 这一章的所有 kernel 都是 memory-bound 的 elementwise 或 row-wise 操作，算术强度在 1 FLOP/byte 以下（回顾：BF16 的 $$y = x + b$$ 每元素 6 字节、1 FLOP，$$1/6$$ FLOP/byte，与 A100 的 ridge 156 差三个数量级）。它们的理论时间就是字节数除以带宽，融合唯一的目的是**减少往返 HBM 的字节数**——中间结果留在寄存器里，不写出再读回。所以每种模式先列字节表。
 
-以"residual add → RMSNorm → 动态量化"这条 decoder layer 里最常见的链为例，分开做与融合做各有哪些张量经过 HBM（每元素字节数，BF16 输入）：
+**例子**：decoder layer 里最常见的链"residual add → RMSNorm → 动态量化"，图中标的是经过 HBM 的张量与每元素字节数，BF16 输入。
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 250}}}%%
 %% 图：分开与融合的字节数：residual add → RMSNorm → 动态量化，三次 launch 13 B/元素对一次 launch 7 B/元素
 flowchart TB
     subgraph sep["分开：3 次 launch，共 13 B/元素"]
@@ -546,7 +548,7 @@ flowchart TB
     subgraph fus["融合：1 次 launch，共 7 B/元素"]
         direction TB
         f_in["HBM: x, residual（读 2+2 B）"]
-        f_k["<b>fused add + RMSNorm + quant</b><br/>z = x + r → rms → absmax → cvt<br/>z 留在寄存器 / L1"]
+        f_k["<b>fused add + RMSNorm + quant</b><br/>• z = x + r → rms → absmax → cvt<br/>• z 留在寄存器 / L1"]
         f_r["HBM: residual'（写 2 B）"]
         f_out["HBM: x_fp8（写 1 B）+ scale"]
         f_in --> f_k
@@ -659,7 +661,10 @@ Table: residual add 与 RMSNorm 分开 / 融合的字节数
   }
 ```
 
-注意两个细节：方差用的是**写回 BF16 之后**的 `temp`（`sum_squares` 在 `_f16Vec` 上算，先转 float），第二遍从 `residual_v` 重新读——这一读命中 L1/L2，不增加 HBM 流量，但省下了把一行 4096 个值留在寄存器里的压力。[第九章](#1-fused-residual--rmsnorm)的实现沿用这个结构。
+**说明**：
+
+1. 方差用的是**写回 BF16 之后**的 `temp`（`sum_squares` 在 `_f16Vec` 上算，先转 float）。
+2. 第二遍从 `residual_v` 重新读——这一读命中 L1/L2，不增加 HBM 流量，但省下了把一行 4096 个值留在寄存器里的压力。[第九章](#1-fused-residual--rmsnorm)的实现沿用这个结构。
 
 ### 4. RoPE：两种布局，就地旋转
 
@@ -762,7 +767,7 @@ __global__ void reshape_and_cache_kernel(
 
 K cache 的 `[num_blocks, num_heads, head_size/x, block_size, x]` 布局里，$$x = 16 / \text{sizeof(cache\_t)}$$（BF16 时 8）：把 head_size 维切成若干段，每段 $$x$$ 个元素（16 字节）连续存放，同一段内 `block_size` 个 token 相邻。这是为 v1 PagedAttention kernel 设计的——那里一个 thread group 一次读 16 字节的 K，正好是一个 token 在一段上的 $$x$$ 个元素，`block_size` 个 token 的同一段连续，一个 warp 一次读的就是连续 `block_size × 16` 字节。V cache 的 `[num_blocks, num_heads, head_size, block_size]` 则是 head_size 维在外、token 在内，对应 v1 kernel 里 V 按列（head_size 维）做点积、沿 token 维合并读取。写入端的代价是 V 的每个元素要跨 `block_size` 的 stride 写（上面 `value_dst[i * block_size]`）——写是分散的，但每个 token 只有 4 KiB，可以接受。
 
-把一个 cache block 里一个 KV head 的存放方式画出来（BF16，`head_size = 128`，`block_size = 16`，`x = 8`）：
+**例子**：一个 cache block 里一个 KV head 的存放方式（BF16，`head_size = 128`，`block_size = 16`，`x = 8`）。
 
 ![一个 cache block 内 K/V 的存放方式](/img/in-post/quantization-and-fused-kernels-kv-cache-block.svg)
 
@@ -781,18 +786,19 @@ $$
 GPU 上不能一个 token 一个 token 地算——要把走同一个 expert 的 token 收集到一起做 GEMM。于是 vLLM 的 fused MoE 流水线（`vllm/model_executor/layers/fused_moe/fused_moe.py` 编排，kernel 在 `csrc/moe/`）是：
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：vLLM fused MoE 流水线：topk_softmax → moe_align_block_size → grouped GEMM #1 → SiLU-and-mul → grouped GEMM #2 → 加权求和
 flowchart TB
     logits["router logits [T, E]"]
     topk["<b>topk_softmax</b><br/>每 token 选 top-k（可 renormalize）"]
-    ids["<b>topk_weights [T, k]</b><br/>topk_ids [T, k]"]
+    ids["<b>topk_softmax 的输出</b><br/>• topk_weights [T, k]<br/>• topk_ids [T, k]"]
     align["<b>moe_align_block_size</b><br/>按 expert 计数排序，每段 pad 到 BLOCK_M 倍数"]
-    meta["<b>sorted_token_ids [T·k + pad]</b><br/>expert_ids [#M-tile]<br/>num_tokens_post_padded"]
-    g1["grouped GEMM #1（fused_moe_kernel）<br/>每个 M-tile: A 行 = gather(sorted_token_ids)，B = W1[expert_ids[tile]]"]
+    meta["<b>moe_align_block_size 的输出</b><br/>• sorted_token_ids [T·k + pad]<br/>• expert_ids [#M-tile]<br/>• num_tokens_post_padded"]
+    g1["<b>grouped GEMM #1（fused_moe_kernel）</b><br/>• 每个 M-tile: A 行 = gather(sorted_token_ids)<br/>• B = W1[expert_ids[tile]]"]
     gu["[T·k, 2·d_ff]（gate ‖ up）"]
     act["SiLU-and-mul"]
     h["[T·k, d_ff]"]
-    g2["<b>grouped GEMM #2</b><br/>B = W2[e]，epilogue × topk_weights"]
+    g2["<b>grouped GEMM #2</b><br/>• B = W2[e]<br/>• epilogue × topk_weights"]
     o["[T·k, d]"]
     sum["<b>moe_sum / unpermute</b><br/>每 token 把 k 份加起来"]
     out["[T, d]"]
@@ -823,7 +829,7 @@ router logits 一行只有 $$E$$ 个数（8 到 256），一个 block 一行太�
 - `expert_ids[max_num_m_blocks]`：第 $$m$$ 个 M-tile 属于哪个 expert；
 - `num_tokens_post_padded`：padding 后的总行数。
 
-一个小例子把三个输出的关系摆出来（$$T = 5$$、$$k = 2$$、$$E = 3$$、`block_size = 4`）：
+**例子**：$$T = 5$$、$$k = 2$$、$$E = 3$$、`block_size = 4`。
 
 ![moe_align_block_size 三个输出的小例子](/img/in-post/quantization-and-fused-kernels-moe-align.svg)
 
@@ -931,8 +937,6 @@ kernel 层的改进方向是**不排序**：用 radix select（按位分桶、�
 > `DoubleStream.sum()` 的 Javadoc 写明：浮点和取决于加法顺序，这个方法的加法顺序故意不作规定，同样的输入可能得到不同的结果。所以测试里比较两个 `double` 和用 `assertEquals(expected, actual, delta)` 而不是 `==`。kernel 的情形一样：split-K、warp shuffle 归约、Tensor Core 内部的加法顺序都与参考实现不同，所以用 `rtol` / `atol`。对不上的一点：Java 的误差只来自 `double` 的加法顺序，量级约 $$10^{-16}$$；kernel 还有输入与输出的 BF16 / FP8 舍入，tolerance 要大十几个数量级，由格式的尾数位数决定，不由加法顺序决定。
 
 **3. FP8 per-tensor 的 outlier 效应要单独测。**一行激活里一个 300 的 outlier 会让 per-tensor scale 变成 $$300/448 \approx 0.67$$，此时绝对值小于 0.67 的元素全部量化为 0 或 $$\pm 0.67$$——这不是 bug，是格式的性质。测试数据要用有 outlier 的分布（如少数元素乘 100 的正态分布）而不是纯 `randn`，并检查 per-token 与 per-tensor 两种粒度下误差的差别是否符合预期。
-
-tolerance 的经验表：
 
 | kernel | 参考 | rtol | atol | 备注 |
 |---|---|---|---|---|
@@ -1211,7 +1215,7 @@ __global__ void w4a16_gemv_kernel(__nv_bfloat16* __restrict__ y,
 //     y, x, reinterpret_cast<const uint32_t*>(packed.data_ptr<int32_t>()), scales, M, N, K);
 ```
 
-逐行核对四处容易错的地方：
+四处容易错的地方：
 
 1. `(packed >> (4 * j)) & 0xF` 先转 `int` 再转 `float` 再减 8，得到 $$-8$$ 到 $$7$$。
 2. `scol[w / WORDS_PER_GROUP]` 正确，因为字 $$w$$ 覆盖 $$k = 8w$$ 到 $$8w + 7$$，group 编号是 $$8w / G = w / (G/8)$$，且 $$G$$ 是 8 的倍数保证一个字不跨 group。
@@ -1246,19 +1250,20 @@ __global__ void w4a16_gemv_kernel(__nv_bfloat16* __restrict__ y,
 
 Table: Llama 风格 decoder layer 的 10 步 kernel 序列
 
-第 10 步之后，下一层的第 1 步以 (x = ffn_out, residual) 进入。画成数据流，颜色标出每一步是本系列哪一篇的 kernel、以及哪些边界被融合掉了：
+第 10 步之后，下一层的第 1 步以 (x = ffn_out, residual) 进入。图中颜色标出每一步是本系列哪一篇的 kernel、以及哪些边界被融合掉了。
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：一个 decoder layer 前向的十次 launch：四个 GEMM、两处 attention 读写端、四个融合的 elementwise / row-wise kernel
 flowchart TB
     in["x [T,4096] + residual [T,4096]"]
-    n1["<b>① fused_add_rms_norm</b><br/>residual += x；xn = norm(residual)·w"]
-    qkv["② QKV GEMM [T,4096]×[6144,4096]ᵀ<br/>BF16 mma.sync（T 大）/ INT4 GEMV（T 小）"]
+    n1["<b>① fused_add_rms_norm</b><br/>• residual += x<br/>• xn = norm(residual)·w"]
+    qkv["<b>② QKV GEMM</b><br/>• [T,4096]×[6144,4096]ᵀ<br/>• BF16 mma.sync（T 大）<br/>• INT4 GEMV（T 小）"]
     rope["③ rope_neox（q, k 就地）"]
     cache["<b>④ reshape_and_cache</b><br/>k, v → paged KV cache"]
-    attn["<b>⑤ attention</b><br/>prefill: flash / decode: paged"]
+    attn["<b>⑤ attention</b><br/>• prefill: flash<br/>• decode: paged"]
     og["⑥ O GEMM [T,4096]×[4096,4096]ᵀ"]
-    n2["<b>⑦ fused_add_rms_norm</b><br/>residual += attn_out；xn2 = norm(residual)"]
+    n2["<b>⑦ fused_add_rms_norm</b><br/>• residual += attn_out<br/>• xn2 = norm(residual)"]
     gu["⑧ gate_up GEMM [T,4096]×[28672,4096]ᵀ"]
     silu["⑨ silu_and_mul → h [T,14336]"]
     down["⑩ down GEMM [T,14336]×[4096,14336]ᵀ"]

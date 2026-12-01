@@ -8,7 +8,7 @@ catalog: true
 updated: 2026-11-18
 ---
 
-上一篇用 CUDA Core 把 GEMM 的分块结构讲透了。回顾一下那个结构，因为本篇要做的事情就是把它"接"到另一种计算单元上：
+上一篇用 CUDA Core 把 GEMM 的分块结构讲透了，本篇把它"接"到另一种计算单元上。那个结构是：
 
 - 一个 thread block 负责输出矩阵 $$C$$ 的一个 $$BM \times BN$$ 的 tile，沿 $$K$$ 维以 $$BK$$ 为步长循环；
 - 每一步把 $$A$$ 的 $$BM \times BK$$ 子块和 $$B$$ 的 $$BK \times BN$$ 子块搬进 shared memory，全局读取量从 naive 的 $$2MNK$$ 个元素降为 $$MNK \cdot (1/BM + 1/BN)$$，$$BM = BN = 128$$ 时减少 128 倍（$$2 / (2/128)$$）；
@@ -25,29 +25,28 @@ updated: 2026-11-18
 
 ## 一、总览
 
-### 1. 答案先说在前面
-
-答案先说在前面，后文逐步展开：
+### 1. 三条数据流的差别
 
 - **计算单元变了**：从"每线程一个 $$TM \times TN$$ 累加器"变成"每 warp 若干个 mma fragment"。累加器仍在寄存器里，但它属于 warp 而不是线程——每个线程持有的是一个 $$16 \times 8$$ 结果矩阵里由硬件规定的 4 个位置。
 - **数据流变了**：从"shared → 寄存器（任意布局）"变成"shared → `ldmatrix` → fragment（固定布局）→ `mma`"。因为 `mma` 指令对 32 个线程各自寄存器里放的是矩阵的哪几个元素有硬性规定，所以你必须关心布局；`ldmatrix` 是硬件提供的"按这个规定从 shared memory 装载"的指令。
 - **Hopper 上再进一步**：数据流变成"TMA → shared（swizzled）→ `wgmma` 直接读 shared"，寄存器里只剩累加器，搬运工作从线程手里拿走交给硬件。
 
-三条数据流并排画出来，本篇的主线就是从左到右这条演化：
+本篇的主线是下图从左到右的演化。
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 200}}}%%
 %% 图：三条 GEMM 数据流的演化：CUDA Core 的 FFMA、Ampere 的 mma.sync、Hopper 的 TMA + wgmma
 flowchart LR
     subgraph cc["CUDA Core（《GEMM——从 naive 到分块》）"]
         direction TB
         g1["global"] -- "cp.async<br/>每线程 16 B" --> s1["<b>shared</b><br/>（padding / 转置）"]
-        s1 -- "LDS.128<br/>任意布局" --> r1["<b>寄存器</b><br/>a_frag / b_frag"]
+        s1 -- "LDS.128<br/>任意布局" --> r1["<b>寄存器</b><br/>• a_frag<br/>• b_frag"]
         r1 -- "FFMA ×64<br/>每线程 8×8 外积" --> acc1["<b>acc[8][8]</b><br/>属于线程"]
     end
     subgraph amp["Tensor Core · Ampere（本篇第四章）"]
         direction TB
         g2["global"] -- "cp.async<br/>每线程 16 B" --> s2["<b>shared</b><br/>（XOR swizzle）"]
-        s2 -- "ldmatrix.x4<br/>硬件规定布局" --> r2["<b>fragment</b><br/>a[4] b[2]"]
+        s2 -- "ldmatrix.x4<br/>硬件规定布局" --> r2["<b>fragment</b><br/>• a[4]<br/>• b[2]"]
         r2 -- "mma.sync m16n8k16<br/>每 warp 一条 = 4096 FLOP" --> acc2["<b>acc[4]</b><br/>属于 warp"]
     end
     subgraph hop["Tensor Core · Hopper（第五章）"]
@@ -69,7 +68,7 @@ flowchart LR
 
 三条链越往右越短：寄存器这一级先从"任意布局"变成"硬件规定布局"，到 Hopper 干脆消失，操作数不再经过线程手里。
 
-图里每个方框的要点：
+**说明**：
 
 - **CUDA Core 一列**（[《GEMM——从 naive 到分块》](/gemm-from-naive-to-tiled.html)的终点，作为对照）：
   - **global**：A、B 在 HBM 里，每个线程用 `cp.async` 一次搬 16 字节进 shared。
@@ -86,8 +85,6 @@ flowchart LR
   - **shared（硬件 swizzle）**：swizzle 模式写在 tensor map 和 wgmma descriptor 里，地址置换由硬件完成。
   - **acc[64+]**：`wgmma` 经 descriptor 直接读 shared，寄存器里只剩累加器，`m64n128k16` 每线程 64 个 float（[「wgmma」一节](#2-wgmma从-shared-memory-直接读操作数)）；搬运与计算分给 producer / consumer 两种 warpgroup（[「warp specialization」一节](#3-warp-specialization生产者与消费者)）。
 - 图外还有两层：CUTLASS / CuTe 把每一列的 tile 形状、fragment 布局、swizzle、流水深度变成模板参数与 Layout（[第六章](#六cutlass-与-cute)）；PyTorch 经 cuBLAS / cuBLASLt 用上这些 kernel（[第七章](#七pytorch-与-vllm-如何使用-tensor-core)）。
-
-图中几样东西容易混在一起：谁创建、放在哪一级存储、活多久、谁看得见。
 
 | 对象 | 谁创建、何时 | 存在哪里 | 活多久 | 谁能看见 |
 |---|---|---|---|---|
@@ -131,7 +128,7 @@ $$
 
 一条指令、一个 warp（32 个线程协作）、$$M \cdot N \cdot K$$ 次乘加。
 
-下面要直接读写的是 **PTX** 指令，先交代它是什么。PTX（Parallel Thread Execution）是 NVIDIA 定义的一套虚拟指令集：CUDA C++ 先被编译成 PTX 文本，再由 `ptxas` 或驱动翻译成某一代 GPU 的机器码 SASS。它的位置相当于 Java 的字节码——与具体硬件代际无关、有公开的规范（PTX ISA 文档）、最终还要再编译一次。一条 PTX 指令写成"操作名加一串用点号隔开的修饰符"，后面跟操作数，例如 `add.s32 d, a, b` 是 32 位有符号加法。Tensor Core 的矩阵乘加在 CUDA C++ 里没有对应的运算符，要用就得像在 C 里嵌汇编那样，用 `asm volatile("…")` 把 PTX 指令直接写进函数（内联 PTX，第四章的代码就是这样做的）。所以读这一篇不需要会写汇编，只需要会按点号把一条长指令拆开读。
+下面要直接读写的是 **PTX** 指令。PTX（Parallel Thread Execution）是 NVIDIA 定义的一套虚拟指令集：CUDA C++ 先被编译成 PTX 文本，再由 `ptxas` 或驱动翻译成某一代 GPU 的机器码 SASS。它的位置相当于 Java 的字节码——与具体硬件代际无关、有公开的规范（PTX ISA 文档）、最终还要再编译一次。一条 PTX 指令写成"操作名加一串用点号隔开的修饰符"，后面跟操作数，例如 `add.s32 d, a, b` 是 32 位有符号加法。Tensor Core 的矩阵乘加在 CUDA C++ 里没有对应的运算符，要用就得像在 C 里嵌汇编那样，用 `asm volatile("…")` 把 PTX 指令直接写进函数（内联 PTX，第四章的代码就是这样做的）。所以读这一篇不需要会写汇编，只需要会按点号把一条长指令拆开读。
 
 Ampere 上 BF16 的主力形状是 `m16n8k16`，指令写全是：
 
@@ -139,7 +136,7 @@ Ampere 上 BF16 的主力形状是 `m16n8k16`，指令写全是：
 mma.sync.aligned.m16n8k16.row.col.f32.bf16.bf16.f32  D, A, B, C
 ```
 
-逐段读：
+**说明**：
 
 - `mma.sync`：warp 级同步矩阵乘加；
 - `aligned`：要求 warp 内所有线程执行同一条指令；
@@ -151,7 +148,9 @@ mma.sync.aligned.m16n8k16.row.col.f32.bf16.bf16.f32  D, A, B, C
 
 操作数放哪：每 lane 4+2 个 32 位寄存器装 A、B（每个寄存器 2 个 BF16），4 个 f32 装 D——谁拿哪几个是硬件规定的。
 
-"操作数是一个矩阵，却放在每个线程的寄存器里"是这条指令最不像普通指令的地方，先在一个缩小的玩具上看（4 个线程、$$D_{4 \times 2} = A_{4 \times 2} \cdot B_{2 \times 2}$$，是为了能手算而虚构的规格，真实的分法在下一章）：
+"操作数是一个矩阵，却放在每个线程的寄存器里"是这条指令最不像普通指令的地方。
+
+**例子**：一个缩小的玩具（4 个线程、$$D_{4 \times 2} = A_{4 \times 2} \cdot B_{2 \times 2}$$，是为了能手算而虚构的规格，真实的分法在下一章）：
 
 $$
 A = \begin{pmatrix} 1 & 2 \\ 3 & 4 \\ 5 & 6 \\ 7 & 8 \end{pmatrix},\quad
@@ -201,7 +200,7 @@ $$
 - [《GEMM——从 naive 到分块》](/gemm-from-naive-to-tiled.html)里「读 TM+TN 个数做 TM×TN 次 FMA」的指令配比在这里完全不够看。
 
 
-这个数字对写 kernel 有一个直接的推论：一条 `m16n8k16` 是 2048 次乘加，一个 Tensor Core 每周期 256 次，所以**一条 mma 在 Tensor Core 上占 8 个周期**。要让 Tensor Core 饱和，每个调度器上必须每 8 个周期发出一条 mma。中间那 8 个周期，同一个调度器除了 mma 自己最多只能再发 7 条其他指令——装载 fragment、算地址、同步、循环控制，全部要挤在这个预算里。CUDA Core 版本的 GEMM 里，每个线程"从 shared memory 读 $$TM + TN$$ 个数、做 $$TM \cdot TN$$ 次 FMA"这种比例，在 Tensor Core 上完全不够看：**装载数据的指令必须极度高效**。这就是 `ldmatrix`（一条指令装满一个 fragment）、`cp.async`（不占寄存器的搬运）以及 Hopper 上 TMA（一条指令搬整个 tile）存在的理由。
+由此推出：一条 `m16n8k16` 是 2048 次乘加，一个 Tensor Core 每周期 256 次，所以**一条 mma 在 Tensor Core 上占 8 个周期**。要让 Tensor Core 饱和，每个调度器上必须每 8 个周期发出一条 mma。中间那 8 个周期，同一个调度器除了 mma 自己最多只能再发 7 条其他指令——装载 fragment、算地址、同步、循环控制，全部要挤在这个预算里。CUDA Core 版本的 GEMM 里，每个线程"从 shared memory 读 $$TM + TN$$ 个数、做 $$TM \cdot TN$$ 次 FMA"这种比例，在 Tensor Core 上完全不够看：**装载数据的指令必须极度高效**。这就是 `ldmatrix`（一条指令装满一个 fragment）、`cp.async`（不占寄存器的搬运）以及 Hopper 上 TMA（一条指令搬整个 tile）存在的理由。
 
 ### 3. 三代编程接口
 
@@ -274,7 +273,7 @@ $$
 
 Table: m16n8k16 的三个 fragment（a0…）
 
-画成图（每格标出持有该元素的 lane 和寄存器；一格是两个相邻 BF16）：
+图中每格标出持有该元素的 lane 和寄存器，一格是两个相邻 BF16。
 
 ![A fragment（16×16）各元素所在的 lane 与寄存器](/img/in-post/tensor-cores-cutlass-and-cute-a-fragment.svg)
 
@@ -364,7 +363,7 @@ FlashAttention 就要用到它（见[《Attention Kernel——FlashAttention 与
 
 `ldmatrix` 每个阶段（phase）服务 8 个线程，每个线程读 16 字节，共 128 字节——正好是 32 个 bank × 4 字节。要无冲突，这 8 个 16 字节段必须落在互不相同的 8 个"bank 组"（每组 4 个 bank）上。
 
-现在看实际访问模式。以 $$128 \times 32$$ 的 BF16 tile 为例，一行 32 个元素 = 64 字节 = 4 个 16 字节的 chunk。一个 phase 中的 8 个线程读 **8 个连续行的同一个 chunk**：地址是 $$r \cdot 64 + c \cdot 16$$，$$r = 0..7$$。bank 组编号是地址除以 16 再模 8，即 $$(4r + c) \bmod 8$$——$$r$$ 为偶数时都等于 $$c$$，奇数时都等于 $$c + 4$$。8 个访问只落在 2 个 bank 组上，**4 路 conflict**，`ldmatrix` 的吞吐直接掉到四分之一。如果 $$BK = 64$$（一行 128 字节），8 行同一 chunk 全落在同一个 bank 组，8 路 conflict。
+以 $$128 \times 32$$ 的 BF16 tile 为例，一行 32 个元素 = 64 字节 = 4 个 16 字节的 chunk。一个 phase 中的 8 个线程读 **8 个连续行的同一个 chunk**：地址是 $$r \cdot 64 + c \cdot 16$$，$$r = 0..7$$。bank 组编号是地址除以 16 再模 8，即 $$(4r + c) \bmod 8$$——$$r$$ 为偶数时都等于 $$c$$，奇数时都等于 $$c + 4$$。8 个访问只落在 2 个 bank 组上，**4 路 conflict**，`ldmatrix` 的吞吐直接掉到四分之一。如果 $$BK = 64$$（一行 128 字节），8 行同一 chunk 全落在同一个 bank 组，8 路 conflict。
 
 CUDA Core 版本的 GEMM 也有这个问题（[《GEMM——从 naive 到分块》的「从全局到 shared 的加载：向量化、转置、bank conflict」一节](/gemm-from-naive-to-tiled.html#3-从全局到-shared-的加载向量化转置bank-conflict)用 padding 或转置存储解决），但在 Tensor Core 版本里它更致命：前面算过，每 8 个周期就要发一条 mma，`ldmatrix` 慢 4 倍意味着 Tensor Core 大部分时间在等数据。
 
@@ -374,7 +373,7 @@ $$
 \text{chunk}_{\text{phys}} = \text{chunk}_{\text{logic}} \oplus \left( \lfloor r / 2 \rfloor \bmod 4 \right)
 $$
 
-把一个 phase 里 8 个 lane 读的 8 行、同一逻辑 chunk（以 $$c = 0$$ 为例）的落点列出来：
+**例子**：一个 phase 里 8 个 lane 读的 8 行、同一逻辑 chunk（$$c = 0$$）的落点。
 
 ![不 swizzle 与 swizzle 下 8 行 chunk 的 bank 组](/img/in-post/tensor-cores-cutlass-and-cute-swizzle-bank.svg)
 
@@ -414,8 +413,6 @@ block tile $$128 \times 128 \times 32$$。每个 k-tile 从全局搬入 $$(128 +
 
 Table: BF16 mma GEMM 的设计参数
 
-
-三层 tile 嵌套画出来：
 
 ![三层 tile 嵌套：block、warp、mma](/img/in-post/tensor-cores-cutlass-and-cute-tile-nesting.svg)
 
@@ -618,7 +615,7 @@ void bf16_gemm_tn(const __nv_bfloat16* A, const __nv_bfloat16* B, __nv_bfloat16*
 }
 ```
 
-几处需要逐行核对的地方：
+**说明**：
 
 - **内联 PTX 的约束**：`ldmatrix` 输出 4 个 `"=r"`（32 位无符号），地址是 `"r"`（shared memory 的 32 位地址，由 `__cvta_generic_to_shared` 得到）；`mma` 的累加器用 `"+f"`（既读又写的 float），A 4 个、B 2 个 `"r"`，共 10 个操作数，`%0`–`%9` 与 PTX 中 `D, A, B, C` 的顺序一致，C 与 D 复用同一组寄存器。`cp.async` 的全局地址用 `"l"`（64 位）。
 - **`ldmatrix` 的 lane → 地址映射**：A 用 `a_row = lane & 15`、`a_col = (lane >> 4) * 8`，得到 lane 0–7 → (行 0–7, 列 0)、8–15 → (行 8–15, 列 0)、16–23 → (行 0–7, 列 8)、24–31 → (行 8–15, 列 8)，输出 `r0..r3` 依次是 `a0..a3`。B 用 `b_row = (lane & 7) + (lane >> 4) * 8`、`b_col = ((lane >> 3) & 1) * 8`，lane 0–7 → ($$n$$ 0–7, $$k$$ 0) 给第 $$j$$ 个 n8 tile 的 `b0`，8–15 → ($$n$$ 0–7, $$k$$ 8) 给它的 `b1`，16–23 与 24–31 给第 $$j+1$$ 个 tile。
@@ -627,7 +624,7 @@ void bf16_gemm_tn(const __nv_bfloat16* A, const __nv_bfloat16* B, __nv_bfloat16*
 - **shared memory**：$$3 \times 2 \times 128 \times 32 \times 2$$ B = 49152 B，恰好是不 opt-in 的 48 KiB 静态上限。想用 4 stage 需要改成 `extern __shared__` 加 `cudaFuncSetAttribute(..., cudaFuncAttributeMaxDynamicSharedMemorySize, 65536)`。
 - **占用率**：每线程约 128 个寄存器 × 256 线程 = 32768，每 SM 可驻留 2 个 block（寄存器）；shared memory 48 KiB × 2 = 96 KiB，也允许 2 个。2 个 block = 16 个 warp，每个调度器 4 个 warp，足以隐藏 mma 与 ldmatrix 的延迟。
 
-把"流水的正确性"那一条按轮次展开，看每一轮三个 stage 各自在干什么：
+**例子**："流水的正确性"那一条按轮次展开。
 
 | 轮 kt | wait_group 1 后到齐 | 计算 ldmatrix+mma | 预取 cp.async | 在飞 |
 |---|---|---|---|---|
@@ -722,7 +719,9 @@ cp.async.bulk.tensor.2d.shared::cluster.global.mbarrier::complete_tx::bytes
 - 完成通知通过 **mbarrier**：发起前用 `mbarrier.arrive.expect_tx` 告知 barrier "期待 N 个字节到达"，TMA 每写完一段就把 `tx-count` 减掉相应字节数，消费者用 `mbarrier.try_wait.parity` 等到 barrier 翻转；
 - **单线程发起**：整个 block 只需一个线程发出这条指令，其他线程完全空闲。
 
-mbarrier 的"到达计数 + 事务字节数"双条件是理解 TMA 完成通知的关键，把一个 `full[s]` barrier 在一轮里的状态列出来（以 A、B 各一个 $$128 \times 64$$ BF16 tile = 16 KiB 为例）：
+mbarrier 的"到达计数 + 事务字节数"双条件决定了 TMA 的完成通知何时发出。
+
+**例子**：A、B 各一个 $$128 \times 64$$ BF16 tile = 16 KiB，一个 `full[s]` barrier 在一轮里的状态。
 
 | 事件 | pending arrivals | tx-count | phase |
 |---|---|---|---|
@@ -812,7 +811,7 @@ if (warpgroup == producer) {
 }
 ```
 
-`setmaxnreg` 是这套结构里容易被忽略但很关键的一条指令：一个 block 的寄存器预算按线程数平均分配（384 线程时每线程最多 168 个），但 producer 只需要几十个寄存器，consumer 却要装 $$64 \times 256$$ 累加器的一部分（每线程 128 个 float）加地址。`setmaxnreg.dec`/`.inc` 允许 warpgroup 在运行时把寄存器"让"给同一 block 的其他 warpgroup——上面的 40 / 232 / 232 是 CUTLASS 中 1 producer + 2 consumer 配置的典型值，$$(40 + 232 + 232) \times 128 = 64512 \le 65536$$。
+`setmaxnreg` 在这套结构里很关键：一个 block 的寄存器预算按线程数平均分配（384 线程时每线程最多 168 个），但 producer 只需要几十个寄存器，consumer 却要装 $$64 \times 256$$ 累加器的一部分（每线程 128 个 float）加地址。`setmaxnreg.dec`/`.inc` 允许 warpgroup 在运行时把寄存器"让"给同一 block 的其他 warpgroup——上面的 40 / 232 / 232 是 CUTLASS 中 1 producer + 2 consumer 配置的典型值，$$(40 + 232 + 232) \times 128 = 64512 \le 65536$$。
 
 两个 consumer warpgroup 有两种调度：
 
@@ -839,11 +838,9 @@ vLLM 的 FP8 GEMM 配置里两种都出现，下一章会看到。
 
 CUTLASS 2.x（Volta 到 Ampere）的核心抽象是 `ThreadblockShape / WarpShape / InstructionShape` 三层 tile 加一个 `Stages`，对应第四章的 block tile 128×128×32、warp tile 64×32、mma 形状 16×8×16、3 stage。它的线程 ↔ 数据映射由一堆 `ThreadMap`、`TileIterator` 类手工实现，每种布局、每种数据类型一套。
 
-CUTLASS 3.x（2023 年起）以 **CuTe** 和 **Hopper** 为中心重写：所有"哪个线程持有哪个元素"的问题统一用 CuTe 的 `Layout` 代数表达，kernel 结构围绕 TMA + warp specialization 设计，Ampere 通过同一套接口向下兼容。理解 3.x 的关键是先理解 CuTe，再理解分层。
+CUTLASS 3.x（2023 年起）以 **CuTe** 和 **Hopper** 为中心重写：所有"哪个线程持有哪个元素"的问题统一用 CuTe 的 `Layout` 代数表达，kernel 结构围绕 TMA + warp specialization 设计，Ampere 通过同一套接口向下兼容。
 
 ### 2. 3.x 的分层
-
-从上到下：
 
 ```text title="CUTLASS 3.x 的分层：从 Adapter 到 Collective"
 device::GemmUniversalAdapter<Kernel>      host 侧入口：参数检查、workspace、launch
@@ -858,17 +855,16 @@ device::GemmUniversalAdapter<Kernel>      host 侧入口：参数检查、worksp
 CuTe：Layout / Tensor / Shape / Stride / local_tile / local_partition —— 所有层共用的坐标代数
 ```
 
-把这棵树和第四章的手写 kernel 左右对照：
-
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 225}}}%%
 %% 图：CUTLASS 3.x 的分层与手写 kernel 的对照：device → kernel → collective → TiledMma / TiledCopy → CuTe
 flowchart TB
     subgraph cutlass["CUTLASS 3.x"]
         direction TB
-        dev["<b>device::GemmUniversalAdapter</b><br/>参数检查、workspace、launch"]
-        ker["<b>kernel::GemmUniversal</b><br/>__global__ 函数体、tile 坐标、warp 角色"]
-        ml["<b>collective::CollectiveMma</b><br/>k 循环 + 多 stage 流水"]
-        ep["collective::CollectiveEpilogue<br/>写回 + EVT 融合"]
+        dev["<b>device::GemmUniversalAdapter</b><br/>• 参数检查<br/>• workspace<br/>• launch"]
+        ker["<b>kernel::GemmUniversal</b><br/>• __global__ 函数体<br/>• tile 坐标<br/>• warp 角色"]
+        ml["<b>collective::CollectiveMma</b><br/>• k 循环<br/>• 多 stage 流水"]
+        ep["<b>collective::CollectiveEpilogue</b><br/>• 写回<br/>• EVT 融合"]
         tm["<b>TiledMma</b><br/>MMA_Atom 平铺成 warp tile"]
         tc["<b>TiledCopy</b><br/>Copy_Atom 平铺成 block 拷贝"]
         cute["<b>CuTe Layout / Tensor</b><br/>所有层共用的坐标代数"]
@@ -881,7 +877,7 @@ flowchart TB
     subgraph hand["第四章手写 kernel"]
         direction TB
         h1["<b>bf16_gemm_tn()</b><br/>host 函数"]
-        h2["<b>bf16_gemm_tn_kernel</b><br/>blockIdx 解析、warp_m/warp_n"]
+        h2["<b>bf16_gemm_tn_kernel</b><br/>• blockIdx 解析<br/>• warp_m、warp_n"]
         h3["for kt … cp_async_wait / __syncthreads / load_tile"]
         h4["acc → bf16x2 store"]
         h5["16 × mma_bf16_16816"]
@@ -939,7 +935,7 @@ ALayout = Layout<Shape <Shape <_4, _8>, Shape <_2, _2, _2>>,
                  Stride<Stride<_32, _1>, Stride<_16, _8, _128>>>
 ```
 
-读法：thread 坐标 $$(t, g)$$，$$t = \text{lane} \bmod 4$$ 的 stride 是 32 = $$16 \times 2$$，即 $$k = 2t$$；$$g = \text{lane}/4$$ 的 stride 是 1，即 $$m = g$$。value 坐标 $$(v_0, v_1, v_2)$$：$$v_0$$ stride 16 是 $$k + 1$$（同一寄存器里的第二个 BF16），$$v_1$$ stride 8 是 $$m + 8$$（`a1`），$$v_2$$ stride 128 是 $$k + 8$$（`a2`）。这正是[「m16n8k16 的三个 fragment」一节](#1-m16n8k16-的三个-fragment)那张 A fragment 图，只是变成了一个可以被 `print_latex` 打印、可以和其他 Layout 组合的代数对象。
+**说明**：thread 坐标 $$(t, g)$$，$$t = \text{lane} \bmod 4$$ 的 stride 是 32 = $$16 \times 2$$，即 $$k = 2t$$；$$g = \text{lane}/4$$ 的 stride 是 1，即 $$m = g$$。value 坐标 $$(v_0, v_1, v_2)$$：$$v_0$$ stride 16 是 $$k + 1$$（同一寄存器里的第二个 BF16），$$v_1$$ stride 8 是 $$m + 8$$（`a1`），$$v_2$$ stride 128 是 $$k + 8$$（`a2`）。这正是[「m16n8k16 的三个 fragment」一节](#1-m16n8k16-的三个-fragment)那张 A fragment 图，只是变成了一个可以被 `print_latex` 打印、可以和其他 Layout 组合的代数对象。
 
 ### 4. 一个 CuTe 小程序
 
@@ -1136,18 +1132,17 @@ Tensor& addmm_out_cuda_impl(Tensor& result, const Tensor& self, const Tensor& ma
 - FP32 输入默认**不**走 TF32 Tensor Core，需要 `torch.backends.cuda.matmul.allow_tf32 = True`（或 `set_float32_matmul_precision("high")`）；
 - 维度不是 8（BF16）/ 16（INT8、FP8）的倍数时 cuBLAS 可能退到效率较低的 kernel，这也是为什么 vocab size、hidden size 通常对齐到 64 或 128。
 
-把这几个分派条件画成一棵决策树，从 `torch.matmul` 到最终落在哪种计算单元、几个 kernel：
-
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 300}}}%%
 %% 图：torch.matmul 的分派决策树：按 dtype 落到 Tensor Core、TF32、FP32 CUDA Core 或 _scaled_mm，再看能否走 cuBLASLt 融合 bias
 flowchart TB
-    entry["torch.matmul / torch.mm / nn.Linear<br/>→ addmm_out_cuda_impl"]
+    entry["<b>addmm_out_cuda_impl 的入口</b><br/>• torch.matmul<br/>• torch.mm<br/>• nn.Linear"]
     dt{"输入 dtype？"}
     entry --> dt
-    bf["<b>BF16 / FP16</b><br/>Tensor Core（mma.sync / wgmma）"]
+    bf["<b>BF16 / FP16</b><br/>• Tensor Core<br/>• mma.sync / wgmma"]
     tf32["<b>TF32 Tensor Core</b><br/>m16n8k8，输入截断到 19 位"]
     fp32["<b>FP32 CUDA Core FFMA</b><br/>A100 上限 19.5 TFLOPS"]
-    i8["<b>INT8 / FP8：不走 addmm</b><br/>torch._scaled_mm 或<br/>vLLM 的 CUTLASS kernel（下一节）"]
+    i8["<b>INT8 / FP8：不走 addmm</b><br/>• torch._scaled_mm<br/>• 或 vLLM 的 CUTLASS kernel（下一节）"]
     dt -- "BF16 / FP16" --> bf
     dt -- "FP32 且 allow_tf32=True" --> tf32
     dt -- "FP32（默认）" --> fp32
@@ -1156,8 +1151,8 @@ flowchart TB
     bf --> bias
     tf32 --> bias
     fp32 --> bias
-    lt["<b>cuBLASLt cublasLtMatmul</b><br/>epilogue 融合 BIAS / RELU / GELU<br/>1 个 kernel"]
-    cb["<b>cuBLAS cublasGemmEx</b><br/>alpha·AB + beta·C<br/>激活另跑 1 个 elementwise kernel"]
+    lt["<b>cuBLASLt cublasLtMatmul</b><br/>• epilogue 融合 BIAS / RELU / GELU<br/>• 1 个 kernel"]
+    cb["<b>cuBLAS cublasGemmEx</b><br/>• alpha·AB + beta·C<br/>• 激活另跑 1 个 elementwise kernel"]
     bias -- "是" --> lt
     bias -- "否" --> cb
     lt -. "Lt 启发式失败则回退" .-> cb
