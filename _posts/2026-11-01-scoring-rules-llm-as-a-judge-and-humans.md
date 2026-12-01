@@ -25,7 +25,7 @@ judge 是一个**测量仪器**，仪器要先被测量。2026 年两项大规�
 flowchart TB
     O["一条输出"] --> R{"能用<b>规则</b>判吗？<br/>字段齐不齐、枚举、容差、引用 id 是否存在"}
     R -- "能：确定、免费" --> RR["规则打分"]
-    R -- "不能：「解释清楚吗」「忠实吗」" --> J["<b>LLM-as-judge</b> 打分<br/>rubric、pairwise 换序去偏"]
+    R -- "不能：「解释清楚吗」「忠实吗」" --> J["<b>LLM-as-judge 打分</b><br/>• rubric<br/>• pairwise 换序去偏"]
     J --> C{"judge 校准过吗？"}
     C -- "抽 30–50 条与人比，一致率 ≥ 85%" --> OK["可用"]
     C -- "一致率不够" --> H["<b>人</b>：重标、改 rubric、换 judge 模型"]
@@ -147,14 +147,15 @@ Table: judge 校准的最小协议
 任何一步没过：该轴上的结论"建在假设上"；决定性的对送 jury（多个 judge 投票）或人。
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：judge 校准的八步协议——先有人的校准集（双标注者 κ ≥ 0.6，否则先修指南），再量 judge 与人的 kappa（≥ 0.61 才能用），然后逐一测四类偏差（交换顺序、长度匹配、格式对照、遮蔽来源 + 跨家族），算敏感度 / 特异度反推真实通过率，最后固定 rubric 并持续抽检；judge 模型升级、rubric 改、任务分布变则重校
 flowchart TB
-    S1["<b>① 校准集：人工标几十到几百条</b><br/>双标注者 κ ≥ 0.6，否则先修标注指南"] --> S2["② judge 评校准集，与人比 Cohen's kappa<br/>≥ 0.61 可用 · < 0.4 不能用"]
+    S1["<b>① 校准集：人工标几十到几百条</b><br/>双标注者 κ ≥ 0.6，否则先修标注指南"] --> S2["<b>② judge 评校准集，与人比 Cohen's kappa</b><br/>• ≥ 0.61 可用<br/>• < 0.4 不能用"]
     S2 --> S3["<b>③ 位置：每对交换顺序再评</b><br/>只保留双向一致"]
     S3 --> S4["④ 长度：长度匹配的改写对照"]
     S4 --> S5["⑤ 风格：内容相同、格式化 vs 纯文本"]
     S5 --> S6["⑥ 来源：遮蔽模型身份 + 跨家族 judge / jury"]
-    S6 --> S7["⑦ 校准偏移：从校准集算敏感度 s 与特异度 t<br/>$$p = (p_{obs} - (1-t)) / (s - (1-t))$$"]
+    S6 --> S7["<b>⑦ 校准偏移：从校准集算敏感度 s 与特异度 t</b><br/>$$p = (p_{obs} - (1-t)) / (s - (1-t))$$"]
     S7 --> S8["⑧ rubric 版本化 · 批量评估中抽样人核"]
     S8 -->|"judge 模型升级 · rubric 改 · 任务分布变"| S1
     S2 -.->|"没过"| X["<b>该轴结论「建在假设上」</b><br/>决定性的对送 jury 或人"]
@@ -264,7 +265,7 @@ xychart-beta
 
 ## 七、实践建议
 
-**先跑一段：从 2×2 表算 kappa。** 把 judge 与人工在校准集上的判定数成四格，十行就能算出 Cohen's kappa：
+**从 2×2 表算 kappa。** 把 judge 与人工在校准集上的判定数成四格，十行就能算出 Cohen's kappa：
 
 ```python title="cohen_kappa：从四格计数算一致率与 kappa"
 def cohen_kappa(both_good: int, human_only: int, judge_only: int, both_bad: int) -> None:
