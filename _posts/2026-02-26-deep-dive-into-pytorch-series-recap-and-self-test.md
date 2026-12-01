@@ -50,7 +50,7 @@ flowchart TB
 | [《Tensor 与内存布局》](/pytorch-tensor-and-memory-layout.html) | Tensor 到底是什么？ | 数据、形状、布局、类型、设备与生命周期的组合；view 只改元数据，`contiguous` / `.to()` / `clone` 才复制 | `offset = storage_offset + Σ i_k × stride_k`<br/>`[2,3,4]` 连续 strides `(12, 4, 1)`<br/>fp16 最大 65504、bf16 尾数 7 位<br/>`expand` 的 stride 为 0<br/>`allocated` 与 `reserved` 不是一个东西 |
 | [《自动求导与动态计算图》](/pytorch-autograd-and-dynamic-computation-graph.html) | PyTorch 如何把链式法则变成一次沿图的反向遍历？ | 前向就地建图，每个 `Node.apply` 算一次 VJP，梯度 `+=` 到叶子的 `.grad`；保存一个输出等于保存整张图 | 每节点算 VJP 不物化 Jacobian（`[B, 4096]` 层每样本 $$4096^2$$ 个数）<br/>`.grad` 是累加<br/>version counter 抓 in-place<br/>`gradcheck` 用 float64 |
 | [《nn.Module 与训练系统》](/pytorch-module-and-training-system.html) | 模型结构、参数状态、数据管线和训练循环如何组织成可保存、可迁移的系统？ | `__setattr__` 的注册机制决定框架能否发现对象；一切状态都在 `state_dict` 里 | Adam 训练每参数 16 B（4 + 4 + 4 + 4），7B → 112 GB<br/>GradScaler 初始 65536、溢出 ÷2、连续 2000 步 ×2<br/>`prefetch_factor` 默认 2<br/>worker 是进程 |
-| [《Dispatcher 与算子系统》](/pytorch-dispatcher-and-operator-system.html) | 谁决定 `x + y` 调用哪个 Kernel？ | 开发态填表（定义 → 注册 → 实现）、运行态查表（入口 → 分发 → 执行），交汇于 Operator Table；功能 Key 做完事再次分发 | DispatchKeySet = 各输入 OR + TLS include − exclude，取最高优先级<br/>一次 `add` 两次经过 Dispatcher<br/>五种实现模式<br/>AutocastCUDA → AutogradCUDA → CUDA |
+| [《Dispatcher 与算子系统》](/pytorch-dispatcher-and-operator-system.html) | 谁决定 `x + y` 调用哪个 Kernel？ | 开发态填表（定义 → 注册 → 实现）、运行态查表（入口 → 分发 → 执行），交汇于 Operator Table；功能 Key 做完事再次分发 | DispatchKeySet = 各输入 OR + TLS include − exclude，取最高优先级<br/>一次 `add` 两次经过 Dispatcher<br/>五种实现模式<br/>开了 autocast 时，`mm` 这类有 autocast 实现的算子：AutocastCUDA → AutogradCUDA → CUDA |
 | [《C++ 扩展与自定义算子》](/pytorch-cpp-extension-and-custom-operators.html) | 自己写一个算子，怎么接入算子系统？ | 三步、两种接入、四个阶段；实现层必须处理 device、dtype、stride、生命周期四件事 | `blocks = (n + 255) / 256`<br/>warp 32 线程、取数按 32 B 扇区，stride 2 访问带宽利用 50%，最坏多搬 8 倍<br/>`gradcheck` 必须 float64<br/>ABI：`_GLIBCXX_USE_CXX11_ABI` 一致 |
 | [《编译执行与图优化》](/pytorch-compilation-and-graph-optimization.html) | `torch.compile` 到底做了什么？ | 前端 Dynamo 捕获、中端 AOTAutograd 变换、后端 Inductor 生成，共享 FX Graph；运行时靠 Guard 决定复用 | `f` 热路径：3 次分发 → 0 次、3 次 launch → 2 次<br/>Guard `size[0] == 128` → `s0 > 64`<br/>缓存条目上限 8<br/>`backend="eager"` / `"aot_eager"` / `"inductor"` |
 | [《性能优化与调试》](/pytorch-performance-optimization-and-debugging.html) | 如何判断一个程序慢，以及定位它为什么慢？ | CPU 与 GPU 是两条异步时间线<br/>五类瓶颈 + 显存四类<br/>优化是把瓶颈从一类推到另一类 | CPU 每算子固定成本 10～30 µs<br/>$$T \ge \max(\text{字节}/\text{带宽}, \text{FLOPs}/\text{算力})$$<br/>A100 ridge point FP32 ≈ 10、BF16 ≈ 156 FLOP/Byte<br/>融合 5N → 2N 访存<br/>案例 166 → 2207 samples/s（13 倍） |
@@ -146,7 +146,7 @@ Table: 本文的章节安排
 
 - `torch.add` 是 Python 绑定入口，`at::add` 是 Codegen 生成的 C++ 入口，`at::native::add`（`add_cpu` 等）是被注册的实现主体：开发者写第三个，用户调第一个。
 - `add.Tensor`、`add.Scalar`、`add.out` 是同名不同 Schema 的 overload，各是独立的 `OperatorEntry`。
-- 带 CUDA 与 AutogradCUDA 且开 autocast：AutocastCUDA → AutogradCUDA → CUDA，每层用 `ExcludeDispatchKeyGuard` 去掉自己。
+- 普通 CUDA Tensor 开 autocast，算子是 `mm` 这类有 autocast 实现的：AutocastCUDA → AutogradCUDA → CUDA；Autocast 用 `ExcludeDispatchKeyGuard` 去掉自己，Autograd 用 `ks & c10::after_autograd_keyset` 再分发。
 - 反向来自 `derivatives.yaml`：Codegen 据此生成 `VariableType` 包装 Kernel 注册到 Autograd Key；Schema、后端实现、导数公式是三处声明。
 - 源码阅读顺序：yaml 找 Schema 与 dispatch → `ATen/native/` 找函数主体 → 判断五种模式 → `derivatives.yaml` 找反向 → Meta 验证 shape → Profiler 看实际 launch。
 
@@ -243,7 +243,7 @@ Table: 本文的章节安排
 
 ### 2. Autograd 是一个 DispatchKey
 
-[《PyTorch 整体介绍》](/pytorch-overall-introduction.html)的一句话"Autograd 是一个 DispatchKey"在后面五篇里反复兑现。[《自动求导与动态计算图》](/pytorch-autograd-and-dynamic-computation-graph.html)从用户视角看它：每个算子在前向时记录 `grad_fn`、用 `SavedVariable` 保存反向所需的值。[《Dispatcher 与算子系统》](/pytorch-dispatcher-and-operator-system.html)从运行态看它：Autograd 是 Operator Table 上优先级高于后端 Key 的功能 Key，`VariableType` 里的包装 Kernel 由 Codegen 从 `derivatives.yaml` 生成，做完记录后 `AutoDispatchBelowAutograd` 把自己排除、再次分发到 CUDA——一次 `add` 两次经过 Dispatcher；Autocast、Functionalize、Python 子类拦截都是同一条链上的 Key。[《C++ 扩展与自定义算子》](/pytorch-cpp-extension-and-custom-operators.html)要求自定义算子自己往这个槽位填东西：`register_autograd` 或 Autograd Key 上的 `torch::autograd::Function`，`opcheck` 检查它的注册是否合法，`gradcheck` 用有限差分检查数值。[《编译执行与图优化》](/pytorch-compilation-and-graph-optimization.html)的 AOTAutograd 是把这层"提前做"：用 FakeTensor 追踪 autograd 得到整张反向图，运行时只剩一个 `CompiledFunctionBackward` 节点——编译改变了节点内部的执行方式，没有改变 Autograd 图的拓扑与 Optimizer 看到的接口。[《分布式 PyTorch》](/pytorch-distributed-training.html)的 DDP `Reducer` 与 FSDP 的反向 hook 都挂在《自动求导与动态计算图》的 autograd hook 上，梯度就绪的那一刻就是通信开始的时刻。[《PyTorch 的工程体系》](/pytorch-engineering-system.html)则用 `gradcheck` 作为五种 oracle 之一守住每个反向节点。
+[《PyTorch 整体介绍》](/pytorch-overall-introduction.html)的一句话"Autograd 是一个 DispatchKey"在后面五篇里反复兑现。[《自动求导与动态计算图》](/pytorch-autograd-and-dynamic-computation-graph.html)从用户视角看它：每个算子在前向时记录 `grad_fn`、用 `SavedVariable` 保存反向所需的值。[《Dispatcher 与算子系统》](/pytorch-dispatcher-and-operator-system.html)从运行态看它：Autograd 是 Operator Table 上优先级高于后端 Key 的功能 Key，`VariableType` 里的包装 Kernel 由 Codegen 从 `derivatives.yaml` 生成，做完记录后用 `ks & c10::after_autograd_keyset` 把自己排除、再次分发到 CUDA——一次 `add` 两次经过 Dispatcher；Autocast、Functionalize、Python 子类拦截都是同一条链上的 Key。[《C++ 扩展与自定义算子》](/pytorch-cpp-extension-and-custom-operators.html)要求自定义算子自己往这个槽位填东西：`register_autograd` 或 Autograd Key 上的 `torch::autograd::Function`，`opcheck` 检查它的注册是否合法，`gradcheck` 用有限差分检查数值。[《编译执行与图优化》](/pytorch-compilation-and-graph-optimization.html)的 AOTAutograd 是把这层"提前做"：用 FakeTensor 追踪 autograd 得到整张反向图，运行时只剩一个 `CompiledFunctionBackward` 节点——编译改变了节点内部的执行方式，没有改变 Autograd 图的拓扑与 Optimizer 看到的接口。[《分布式 PyTorch》](/pytorch-distributed-training.html)的 DDP `Reducer` 与 FSDP 的反向 hook 都挂在《自动求导与动态计算图》的 autograd hook 上，梯度就绪的那一刻就是通信开始的时刻。[《PyTorch 的工程体系》](/pytorch-engineering-system.html)则用 `gradcheck` 作为五种 oracle 之一守住每个反向节点。
 
 ### 3. 固定成本与"少而大"
 
@@ -332,7 +332,7 @@ Table: 常见误区与正确说法
 
    <details markdown="1"><summary>答案</summary>
 
-   两种情形 KeySet 都是 `{AutogradCUDA, AutocastCUDA, ADInplaceOrView, CUDA}`——`requires_grad` 与 `no_grad` 都不改 KeySet。第一种：AutogradCUDA（读到 GradMode 关闭，不记录 `grad_fn`）→ AutocastCUDA（`add` 属 fallthrough 类，不转精度）→ CUDA。第二种：AutogradCUDA（发现没有输入 `requires_grad`，不记录）→ CUDA。只有 `inference_mode()` 会在合成 KeySet 时把 Autograd 一族剔掉，一次分发直接到后端。
+   两种情形输入的 KeySet 都是 `{AutocastCUDA, AutogradCUDA, ADInplaceOrView, CUDA}`——`requires_grad` 与 `no_grad` 都不改 KeySet；`add` 在 AutocastCUDA 上是 fallthrough，合并时被掩掉，不会命中。第一种：AutogradCUDA（读到 GradMode 关闭，不记录 `grad_fn`）→ CUDA。第二种：AutogradCUDA（发现没有输入 `requires_grad`，不记录）→ CUDA。只有 `inference_mode()` 会在合成 KeySet 时把 Autograd 一族剔掉，一次分发直接到后端。
 
    </details>
 

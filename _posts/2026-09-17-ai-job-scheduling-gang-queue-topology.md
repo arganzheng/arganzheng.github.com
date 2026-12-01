@@ -234,7 +234,7 @@ action 是"做什么"，`volcano pkg/scheduler/actions/` 下每个目录一个�
 | action | 做什么 |
 |---|---|
 | `enqueue` | 把 PodGroup 从 Pending 变成 Inqueue：问 plugin 的 `JobEnqueueable`（配额上放不放得下 `minResources`） |
-| `allocate` | 核心：按 `QueueOrderFn` 选队列 → `JobOrderFn` 选 Job → `TaskOrderFn` 选 task → `PredicateFn` 过滤节点 → `NodeOrderFn` 打分<br/>为一个 Job 的所有 task 在 `Statement` 里模拟分配，`JobReady` 才 `Commit`，否则 `Discard` |
+| `allocate` | 核心：按 `QueueOrderFn` 选队列 → `JobOrderFn` 选 Job → `TaskOrderFn` 选 task → `PredicateFn` 过滤节点 → `NodeOrderFn` 打分<br/>在 `Statement` 里逐个模拟分配一个 Job 的 task，`JobReady` 就 `Commit`；没 ready 但 `JobPipelined` 的留到 Session 结束、不提交；两者都不满足才 `Discard` |
 | `preempt` | 同队列内，高优先级的饥饿 Job 抢占低优先级 Job 的 task（`JobStarving` / `Preemptable` 回调） |
 | `reclaim` | 跨队列，把借出去的资源收回来：受害者队列必须 `reclaimable`，且它超出了 `deserved` |
 | `backfill` | 把没有资源请求（BestEffort）的 task 塞进剩余空隙 |
@@ -245,7 +245,16 @@ Table: Volcano 的 action 列表
 
 plugin 是"按什么规则"，`volcano pkg/scheduler/plugins/` 下每个目录一个，通过在 `OnSessionOpen` 里向 Session 注册回调来参与决定。tiers 是优先级层：第一层的 plugin 先表态，有明确结论就不再问第二层。
 
-`allocate` 的骨架在 `volcano pkg/scheduler/actions/allocate/allocate.go` 的 `Action.Execute` 注释里写得很清楚（"1. pick a queue … 5. use ssn.NodeOrderFn to judge the best node"）。关键的 gang 语义在 `allocateForJob`：它为 Job 新建一个 `framework.Statement`（`volcano pkg/scheduler/framework/statement.go`），逐个 task 调用 `Statement.Allocate`（在快照上扣资源、记录操作但不真正绑定），全部 task 处理完后检查 `ssn.JobReady(job)`——满足就 `Statement.Commit`（真正发出绑定），不满足就 `Statement.Discard`（回滚快照，什么都没发生）。这就是 gang 的实现：**模拟分配 + 整体提交或整体回滚**。`JobReady` 与 `JobPipelined` 的区别是，pipelined 允许 task 排到正在释放资源的节点上等（`Statement.Pipeline`），为 preempt/reclaim 之后的分配留位置。
+`allocate` 的骨架在 `volcano pkg/scheduler/actions/allocate/allocate.go` 的 `Action.Execute` 注释里写得很清楚（"1. pick a queue … 5. use ssn.NodeOrderFn to judge the best node"）。关键的 gang 语义在 `allocateResourcesForTasks`：它为 Job 新建一个 `framework.Statement`（`volcano pkg/scheduler/framework/statement.go`），逐个 task 调用 `Statement.Allocate`（在快照上扣资源、记录操作但不真正绑定），每放下一个 task 就检查一次 ready，达到就停；有 task 过滤后没有节点、缺它已凑不够时也停（`NeedContinueAllocating`，`minMember` 等于全部 task 数时第一次失败就停）。循环结束后有三个出口：`ssn.JobReady(job)` 满足就由调用者 `allocateResources` 执行 `Statement.Commit`（真正发出绑定，没处理完的 task 随 Job 放回队列）；没 ready 但 `ssn.JobPipelined(job)` 满足，Statement 既不提交也不回滚，预占只在本 Session 内有效；两者都不满足就 `Statement.Discard`（回滚快照，什么都没发生）。这就是 gang 的实现：**模拟分配 + 整组达到阈值才提交**。`JobReady` 与 `JobPipelined` 的区别是，pipelined 允许 task 排到正在释放资源的节点上等（`Statement.Pipeline`），为 preempt/reclaim 之后的分配留位置。
+
+![Session 快照、Statement 与 SchedulerCache 在 Allocate、Commit、Discard 前后的内容](/img/in-post/ai-job-scheduling-statement-states.svg)
+
+**说明**：
+
+- A 到 D 是第二章那 4 台空机器，p0 到 p3 各要 8 卡，格子里的数字是空闲卡数；
+- ② 只改 Session 里的节点与 task，外加 `operations` 里的 4 条记录，图中 `SchedulerCache` 的字段没有变化；
+- ③ 逐条取出记录调 `AddBindTask`：`SchedulerCache` 的节点扣资源，task 进 `BindFlowChannel` 等待绑定；
+- ④ 从最后一条往前撤销，图中 Session 的字段回到 ① 的值，`SchedulerCache` 的字段始终没有变化。
 
 ```mermaid
 %% 图：allocate action 的骨架：选队列、选 Job，逐 task 过滤打分，在 Session 快照上 Allocate / Pipeline，凑齐 minMember 才 Commit
@@ -257,24 +266,27 @@ flowchart TB
     HasNode -->|"是"| Alloc["<b>Statement.Allocate</b><br/>快照上扣资源、记一笔操作"]
     HasNode -->|"否，但有节点正在释放"| Pipe["<b>Statement.Pipeline</b><br/>记为 pipelined，等资源释放"]
     HasNode -->|"否"| Skip["该 task 本轮无处可放"]
-    Alloc --> More{"还有 task？"}
+    Alloc --> More{"还没 ready、<br/>还有 task<br/>且仍可能凑够？"}
     Pipe --> More
     Skip --> More
     More -->|"是"| NextTask
     More -->|"否"| Ready{"ssn.JobReady(job)？<br/>已分配数 ≥ minMember<br/>且各 task / subGroup 达阈值"}
     Ready -->|"是"| Commit["<b>Statement.Commit</b><br/>一次性发出全部绑定"]
-    Ready -->|"否"| Discard["<b>Statement.Discard</b><br/>回滚快照，集群状态如同什么都没发生"]
+    Ready -->|"否"| Piped{"ssn.JobPipelined(job)？<br/>算上 pipelined 的 task"}
+    Piped -->|"是"| Hold["<b>保留 Statement</b><br/>不提交，只在<br/>本 Session 内占位"]
+    Piped -->|"否"| Discard["<b>Statement.Discard</b><br/>回滚快照，集群状态<br/>如同什么都没发生"]
     Commit --> Next["处理下一个 Job"]
+    Hold --> Next
     Discard --> Next
     classDef good fill:#e3f5e1,stroke:#2e7d32;
     classDef bad fill:#fde2e2,stroke:#c0392b;
     classDef sim fill:#eef3fb,stroke:#3b6ea5;
     class Commit good;
     class Discard bad;
-    class NewStmt,Alloc,Pipe sim;
+    class NewStmt,Alloc,Pipe,Hold sim;
 ```
 
-图里蓝色的三步都发生在快照上：直到 `Commit` 之前，API server 没有收到任何 Bind 请求，其他 Job 也看不到这些"预占"——这和 kube-scheduler 每处理完一个 Pod 就 Bind 的做法是根本差别，也是第二章那种"4 个成功等于 0 个成功"在 Volcano 里不会出现的原因。
+图里蓝色的几步都发生在快照上：直到 `Commit` 之前，API server 没有收到任何 Bind 请求，被 `Discard` 的 Job 也不给其他 Job 留下"预占"——这和 kube-scheduler 每处理完一个 Pod 就 Bind 的做法是根本差别，也是第二章那种"4 个成功等于 0 个成功"在 Volcano 里不会出现的原因。
 
 ### 3. gang 插件做了什么
 
@@ -464,7 +476,7 @@ Kueue 准入是按配额做的加法，不保证 kube-scheduler 真能把每个 
 |---|---|---|
 | 定位 | 替换 kube-scheduler 的批处理调度器 | kube-scheduler 之前的准入控制器 |
 | 介入时机 | Pod 创建后（vcjob 的 Pod 在 PodGroup Inqueue 后创建） | Pod 创建前（suspend=true 直到 admitted） |
-| gang 的保证 | 强：allocate 在快照上模拟全部 task，JobReady 才 Commit | 弱：按配额做加法；节点层面靠 TAS 或 waitForPodsReady 补 |
+| gang 的保证 | 强：allocate 在快照上逐个模拟 task，JobReady 才 Commit | 弱：按配额做加法；节点层面靠 TAS 或 waitForPodsReady 补 |
 | 配额对象 | Queue（capability / deserved / guarantee，层级 parent） | ClusterQueue（nominalQuota / borrowingLimit / lendingLimit，cohort，Cohort 树） |
 | 异构表达 | 按 ResourceList 的资源名（nvidia.com/gpu 与 MIG 资源名分开算） | ResourceFlavor（同一资源名按 nodeLabels 分成多种 flavor） |
 | 借用与回收 | capacity 插件 + reclaim action；受 gang 插件限制 | cohort 借用；preemption.reclaimWithinCohort / borrowWithinCohort |
@@ -1114,7 +1126,7 @@ Running
 - **gang**：一组 Pod 要么 ≥ minMember 个同时调度，要么都不；必须在调度器/准入层做，应用重试无效；K8s v1.37 的 WAS（`scheduling.k8s.io/v1beta1` PodGroup）是原生雏形
 - **Volcano**
   - Job → PodGroup(minMember) → Queue；周期 Session，actions enqueue/allocate/preempt/reclaim/backfill + tiers of plugins
-  - allocate 在 Statement 上模拟全部 task，JobReady 才 Commit；gang 插件禁止把 Job 抢到 minMember 以下（→ gangpreempt/gangreclaim）
+  - allocate 在 Statement 上逐个模拟 task，JobReady 才 Commit；gang 插件禁止把 Job 抢到 minMember 以下（→ gangpreempt/gangreclaim）
 - **Queue 配额**：guarantee ≤ deserved ≤ capability：保底 / 可借可收 / 上限；capacity 插件解释，reclaim action 执行回收；reclaimable 默认 true
 - **Kueue**
   - 不换调度器，webhook 置 suspend=true；Workload(podSets) → LocalQueue → ClusterQueue(ResourceFlavor 配额) → admitted → unsuspend
@@ -1256,5 +1268,5 @@ mini-platform/sched/
 
    </details>
 
-[^q0]: **Volcano**：Job → PodGroup（`minMember` = 32）→ Queue；A 队列 `deserved` 16 卡、`capability` 可设 32；每个调度周期 `allocate` 在 Statement 上模拟全部 task、`JobReady` 才 Commit——32 卡凑不齐一个 Pod 都不起；B 空闲时 A 可以借用到 `capability`，任务起来；B 提交任务时 `reclaim` 把超出 `deserved` 的部分回收，gang 插件禁止把 A 抢到 `minMember` 以下，所以 task 级 `reclaim` 动不了 A 的 32 卡任务（它继续跑、B 等），要整个回收得启用 `gangreclaim`；`capability` = 16 则永远 Pending（[第三章](#三volcano一个更懂批处理的调度器)）。**Kueue**：不换调度器，webhook 把 Job 置 `suspend=true`；Workload → LocalQueue → ClusterQueue（A 的 `nominalQuota` 16）；A、B 在同一 cohort 时 A 可以借用 B 的空闲配额，上限由 A 的 `borrowingLimit` 与 B 的 `lendingLimit` 决定——配了就 admitted、unsuspend，没配就 Pending；B 提交任务时 `reclaimWithinCohort` 让 B 收回被借的配额（A 的 Workload 被整个驱逐、回队列）（[第四章](#四kueue调度器之前的配额闸门)）。**Slurm**：账户的 `GrpTRES` 限制 A 为 16 卡，`sbatch --gres=gpu:32` 直接 Pending（`AssocGrpGRES`）；借用需要 QOS 的 `GrpTRES` 放宽或 preemptable QOS（[第九章](#九对照slurm-与-ray)）。哲学差别：Volcano 在 Pod 之后做节点级 gang，Kueue 在 Pod 之前做配额级 gang（[第五章](#五两种哲学的对比)）。
+[^q0]: **Volcano**：Job → PodGroup（`minMember` = 32）→ Queue；A 队列 `deserved` 16 卡、`capability` 可设 32；每个调度周期 `allocate` 在 Statement 上逐个模拟 task、`JobReady` 才 Commit——32 卡凑不齐一个 Pod 都不起；B 空闲时 A 可以借用到 `capability`，任务起来；B 提交任务时 `reclaim` 把超出 `deserved` 的部分回收，gang 插件禁止把 A 抢到 `minMember` 以下，所以 task 级 `reclaim` 动不了 A 的 32 卡任务（它继续跑、B 等），要整个回收得启用 `gangreclaim`；`capability` = 16 则永远 Pending（[第三章](#三volcano一个更懂批处理的调度器)）。**Kueue**：不换调度器，webhook 把 Job 置 `suspend=true`；Workload → LocalQueue → ClusterQueue（A 的 `nominalQuota` 16）；A、B 在同一 cohort 时 A 可以借用 B 的空闲配额，上限由 A 的 `borrowingLimit` 与 B 的 `lendingLimit` 决定——配了就 admitted、unsuspend，没配就 Pending；B 提交任务时 `reclaimWithinCohort` 让 B 收回被借的配额（A 的 Workload 被整个驱逐、回队列）（[第四章](#四kueue调度器之前的配额闸门)）。**Slurm**：账户的 `GrpTRES` 限制 A 为 16 卡，`sbatch --gres=gpu:32` 直接 Pending（`AssocGrpGRES`）；借用需要 QOS 的 `GrpTRES` 放宽或 preemptable QOS（[第九章](#九对照slurm-与-ray)）。哲学差别：Volcano 在 Pod 之后做节点级 gang，Kueue 在 Pod 之前做配额级 gang（[第五章](#五两种哲学的对比)）。
 [^q1]: **借用**：Volcano 是 Queue 的 `capability` > `deserved`（capacity 插件按 `guarantee ≤ deserved ≤ capability` 解释）；Kueue 是同一 cohort + `borrowingLimit` / `lendingLimit`；Slurm 是 QOS 的 `GrpTRES` 或 preemptable QOS。**抢占 / 回收**：Volcano 的 `reclaim` action + `reclaimable`；Kueue 的三开关 `reclaimWithinCohort`（收回被借）、`withinClusterQueue`（同队列按优先级）、`borrowWithinCohort`（借用者能否抢占）；代价是 $$N_{gpu} \times$$（距上次 checkpoint 时间 + 重启时间），以整任务为单位，grace period 要覆盖一次 checkpoint。**等待**：Volcano `capability` = `deserved`；Kueue 不配 cohort 或 `borrowingLimit: 0`，`waitForPodsReady` 在时间维度做 all-or-nothing。详见[第七章](#七抢占优先级与-checkpoint)、[第十章](#十回答核心问题借用抢占等待)。

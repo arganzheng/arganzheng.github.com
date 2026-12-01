@@ -226,7 +226,7 @@ flowchart TB
 
 | 要点 | 细节 |
 |---|---|
-| AutocastCUDA → AutogradCUDA → CUDA：autocast 先 cast，autograd 记图，最后 kernel | 「Dispatcher 是按 device 的 if/else」是误区 |
+| 开 autocast 调 `mm`（有 autocast 实现）：AutocastCUDA → AutogradCUDA → CUDA，autocast 先 cast，autograd 记图，最后 kernel | 「Dispatcher 是按 device 的 if/else」是误区 |
 
 ---
 
@@ -416,7 +416,7 @@ flowchart LR
 | PP | 切层间 | 参数 / K | 层间激活 | 气泡 $$(K-1)/(M+K-1)$$ |
 
 <aside class="notes" markdown="1">
-原文 /pytorch-distributed-training.html。DDP Reducer 的桶按注册顺序逆序划分、每桶约 25 MB；compute stream 与 NCCL stream 两条 stream 重叠。
+原文 /pytorch-distributed-training.html。DDP Reducer 第一次迭代默认只有一个桶，之后按梯度就位顺序重建、每桶约 25 MB；compute stream 与 NCCL stream 两条 stream 重叠。
 结论原文：参数、梯度、优化器状态、激活、数据——各选**复制还是分片**，每个决定对应一种集合通信原语与一个时机；ring all_reduce 每 rank 收发 $$2(N-1)/N \cdot n \to 2n$$。
 「计算」列：DDP、FSDP 是数据并行，每个 rank 算完整的一层；TP、PP 是模型并行，一条样本的前向要多个 rank 合作。SPMD 的 Single 指程序一份，进程有 N 个；MASTER_ADDR 指向启动时互相发现用的 TCPStore，不是调度进程。NCCL 的集合通信在 GPU 上是通信 Kernel（ncclDevKernel_ 开头），和算子提交的计算 Kernel 排在不同的 Stream 上。
 </aside>
