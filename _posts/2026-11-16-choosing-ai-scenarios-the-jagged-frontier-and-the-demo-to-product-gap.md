@@ -70,7 +70,7 @@ Table: 本文的章节安排
 %%{init: {"xyChart": {"width": 760, "height": 340, "plotReservedSpacePercent": 60}, "themeVariables": {"xyChart": {"plotColorPalette": "#c0392b, #5b8fd6, #4d9a5c"}}}}%%
 xychart-beta
     title "用 AI 相对不用 AI 的变化（百分点 / 百分比）"
-    x-axis ["边界内：速度", "边界内：质量", "边界外：出错率"]
+    x-axis ["边界内：速度", "边界内：质量", "边界外：正确率"]
     y-axis "相对变化" -30 --> 50
     bar [25, 40, -19]
 ```
