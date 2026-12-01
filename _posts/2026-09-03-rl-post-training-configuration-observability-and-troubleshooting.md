@@ -91,7 +91,7 @@ Table: 配置（开训前）与运维（开训后）的分工
 | **staleness 分布** | trainer 的 `_compute_metrics`（均值 / 最大 / 最小），要样本的生成版本号在 | driver | **不能** | 异步的第一类原因看不见 |
 | **reward 的数据源标签** | 数据侧打上，奖励服务带回 | 产生在数据侧 | **不能**——标签要在数据进来时就打 | 某个沙箱池挂了看不出，只看到总 reward 变平（故障 ⑪） |
 | 每个实例当前的 `global_steps` | 推理 server 自己暴露 | 推理 server | 当前值能，历史趋势不能 | 版本漂移发现得晚（故障 ⑨） |
-| 四类淘汰计数 | `ReplayBuffer` 分别累加 | driver | 能 | 分不清有效 batch 变小是谁筛的（故障 ⑫） |
+| 三类淘汰计数 | `ReplayBuffer` 分别累加 | driver | 能 | 分不清有效 batch 变小是谁筛的（故障 ⑫） |
 | 活跃沙箱容器数与租约年龄 | 沙箱服务或平台 | CPU 集群 | 能 | 沙箱泄漏要等到集群耗尽才发现（故障 ⑥） |
 | 每实例 token/s 与 `response_length` 的 p50 / p99 | 推理 server | 推理 server | 能 | 长尾突增分不清是模型变了还是某台机器慢（故障 ⑬） |
 | `reserved` 与 `allocated` 显存 | 各 worker | 训练与推理 worker | 能 | 碎片累积型 OOM 事前没有预警（故障 ⑭） |
