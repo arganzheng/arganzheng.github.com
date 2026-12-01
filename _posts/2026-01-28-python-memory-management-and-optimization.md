@@ -10,7 +10,7 @@ updated: 2026-11-16
 
 一个推理服务上线后，进程的常驻内存（RSS）每小时稳定上涨 300 MB，三天后被 OOM killer 杀掉。值班的人打开 `tracemalloc`，它记录的已追踪分配总共只涨了 20 MB。剩下的 280 MB 在哪？这类问题在 AI-Infra 服务里几乎是必修课，答案通常不在任何一行"算得慢"的 Python 代码里，而在几个看不见的地方：原生缓冲区未必进入 `tracemalloc` 的追踪范围（现代 NumPy 通常会主动登记数据分配，PyTorch Storage 则不能指望它覆盖）；一个请求级的 `dict` 缓存没有上限，每个 key 挂着一段 tensor；一次 `arr[mask]` 以为是视图其实是拷贝；pymalloc 把释放的小对象内存留在自己的 arena 里不还给操作系统；CUDA 的缓存分配器同样把显存攥在手里——`nvidia-smi` 看到的数字与 PyTorch 实际在用的差一倍。
 
-Python 在这类系统里不做最重的数值计算，它做的是组织请求、配置与任务对象，管理数据结构的生命周期，调用 NumPy / PyTorch，并把 CPU 内存、原生缓冲区与 GPU 显存连在一起。于是它的内存问题也换了形态：不是"某段代码慢"，而是对象太多、临时对象活得太久、容器无界增长、隐式拷贝、Python 对象与原生数据之间的隐式转换，以及三块内存的所有权边界不清。要定位开头那 280 MB，得先弄清一件事：
+Python 在这类系统里不做最重的数值计算，它做的是组织请求、配置与任务对象，管理数据结构的生命周期，调用 NumPy / PyTorch，并把 CPU 内存、原生缓冲区与 GPU 显存连在一起。于是它的内存问题也换了形态：不是"某段代码慢"，而是对象太多、临时对象活得太久、容器无界增长、隐式拷贝、Python 对象与原生数据之间的隐式转换，以及三块内存的所有权边界不清。
 
 本文要回答的核心问题是：
 
@@ -19,23 +19,23 @@ Python 在这类系统里不做最重的数值计算，它做的是组织请求�
 ## 一、总览
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 300}}}%%
 %% 图：三块内存各有各的量尺：Python 堆（pymalloc）、原生缓冲区、CUDA 缓存分配器
-%%{init: {"flowchart": {"wrappingWidth": 230}}}%%
 flowchart TB
     subgraph PY["Python 堆：小对象由 pymalloc 管"]
         direction TB
-        P1["int / str / dict / list 的对象头与槽位<br/>tracemalloc 看得见"] --> P2["释放后留在 arena 里复用，<br/>不一定还给操作系统 → RSS 不降"]
+        P1["<b>小对象</b><br/>• int / str / dict / list 的对象头与槽位<br/>• tracemalloc 看得见"] --> P2["<b>释放后</b><br/>• 留在 arena 里复用<br/>• 不一定还给操作系统 → RSS 不降"]
     end
     subgraph NAT["原生缓冲区：malloc / 库自己的分配器"]
         direction TB
-        N1["NumPy 数据、torch CPU Storage<br/>tracemalloc 能否看到取决于分配器接入"] --> N2["Python 包装对象保存元数据与引用<br/>底层缓冲区可以远大于包装对象"]
+        N1["<b>数据缓冲区</b><br/>• NumPy 数据、torch CPU Storage<br/>• tracemalloc 能否看到取决于分配器接入"] --> N2["<b>Python 包装对象</b><br/>• 保存元数据与引用<br/>• 底层缓冲区可以远大于包装对象"]
     end
     subgraph GPU["显存：CUDA 缓存分配器"]
         direction TB
-        G1["最后一个存储使用者释放后<br/>显存可能留在 PyTorch 缓存池"] --> G2["allocated 看活跃张量，reserved 看分配器保留<br/>nvidia-smi 还含上下文等额外开销"]
+        G1["<b>最后一个存储使用者释放后</b><br/>显存可能留在 PyTorch 缓存池"] --> G2["<b>三个读数</b><br/>• allocated 看活跃张量<br/>• reserved 看分配器保留<br/>• nvidia-smi 还含上下文等额外开销"]
     end
     PY --- NAT --- GPU
-    X["请求创建包装对象 → 转换分配缓冲区 → 缓存或视图保留引用<br/>释放引用后，缓冲区何时可复用由其所有者决定"] -.-> NAT
+    X["<b>一次请求经过三块内存</b><br/>• 请求创建包装对象 → 转换分配缓冲区 → 缓存或视图保留引用<br/>• 释放引用后，缓冲区何时可复用由其所有者决定"] -.-> NAT
 
 ```
 
@@ -93,18 +93,19 @@ print(result)
 真实服务在这条链路中还会插入 GPU 推理。谁发起转换、谁持有结果，要沿调用路径逐段追：
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：一个数值请求从 JSON 对象到张量再到响应的内存路径
 flowchart TB
-    J["请求解析器<br/>创建 dict、list、float"] --> N["np.array(values)<br/>分配并填充 CPU 数值缓冲区"]
-    N -- "torch.from_numpy" --> T["CPU Tensor 包装<br/>共享 ndarray 的存储"]
-    T -- "服务选择 CUDA 推理时" --> G["复制到设备存储<br/>原生运行时提交计算"]
+    J["<b>请求解析器</b><br/>创建 dict、list、float"] --> N["<b>np.array(values)</b><br/>分配并填充 CPU 数值缓冲区"]
+    N -- "torch.from_numpy" --> T["<b>CPU Tensor 包装</b><br/>共享 ndarray 的存储"]
+    T -- "服务选择 CUDA 推理时" --> G["<b>CUDA 推理</b><br/>• 复制到设备存储<br/>• 原生运行时提交计算"]
     G -- ".cpu() 等待传输完成" --> C["CPU 输出 Tensor"]
-    T -- "本例直接往返" --> L[".tolist()<br/>创建 Python 列表与标量"]
+    T -- "本例直接往返" --> L["<b>.tolist()</b><br/>创建 Python 列表与标量"]
     C -- ".tolist()" --> L
-    L --> R["响应序列化器<br/>编码字节并发送"]
+    L --> R["<b>响应序列化器</b><br/>编码字节并发送"]
 ```
 
-这里有几处容易低估的成本：
+**容易低估的成本**：
 
 1. JSON 解析创建大量 Python `dict`、`list`、`float` 对象；
 2. `np.array()` 将 Python 对象转换为连续的 NumPy 内存；
@@ -206,18 +207,19 @@ NumPy 数组通常将数据存储在连续的原生内存中，避免为每个�
 把两种存法摊开来比，差距来自"每个数是不是一个对象"：
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：一百万个数的两种存法：list 里的指针 + 独立 float 对象，对比 ndarray 的一块连续缓冲区
 flowchart TB
     subgraph L["list：values = [float(i) for i in range(1_000_000)]"]
         direction TB
-        LH["<b>list 对象</b><br/>对象头 + 长度 + ob_item 指针"] --> LP["<b>指针数组 ob_item</b><br/>每格 8 B × 1,000,000 ≈ 8 MB"]
-        LP --> F0["<b>float 对象 0.0</b><br/>ob_refcnt 8 B · ob_type 8 B · 数值 8 B = 24 B"]
+        LH["<b>list 对象</b><br/>• 对象头<br/>• 长度<br/>• ob_item 指针"] --> LP["<b>指针数组 ob_item</b><br/>每格 8 B × 1,000,000 ≈ 8 MB"]
+        LP --> F0["<b>float 对象 0.0</b><br/>• ob_refcnt 8 B<br/>• ob_type 8 B<br/>• 数值 8 B<br/>• 共 24 B"]
         LP --> F1["<b>float 对象 1.0</b><br/>24 B"]
         LP --> FN["……共 1,000,000 个，≈ 24 MB"]
     end
     subgraph A["ndarray：np.arange(1_000_000, dtype=np.float32)"]
         direction TB
-        AH["<b>ndarray 对象</b><br/>shape、strides、dtype、data 指针"] --> AB["<b>一块连续缓冲区</b><br/>#91;0.0#93;#91;1.0#93;#91;2.0#93;…<br/>每个 4 B × 1,000,000 = 4 MB"]
+        AH["<b>ndarray 对象</b><br/>• shape<br/>• strides<br/>• dtype<br/>• data 指针"] --> AB["<b>一块连续缓冲区</b><br/>• #91;0.0#93;#91;1.0#93;#91;2.0#93;…<br/>• 每个 4 B × 1,000,000 = 4 MB"]
     end
     L ~~~ A
 ```
@@ -482,13 +484,14 @@ small_view = large_array[:10]
 即使 `small_view` 只使用很少的数据，它仍然让整块底层存储保持存活。注意被保留的是存储及其所有权链，不要求原始变量名或每一层中间视图都存活。
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：小视图通过所有权链保留大缓冲区，复制后才能独立存活
 flowchart TB
     A["large_array 名称"] --> O["拥有数据的 ndarray"]
-    V["small_view<br/>10 个元素的元数据"] -- "base / 所有权链" --> O
-    O --> B["大缓冲区<br/>100,000,000 个 float32"]
-    V -- ".copy()" --> C["small_copy 的独立缓冲区<br/>只有 10 个 float32"]
-    D["del large_array<br/>只解除名称绑定"] -. "不移除视图的引用" .-> V
+    V["<b>small_view</b><br/>10 个元素的元数据"] -- "base / 所有权链" --> O
+    O --> B["<b>大缓冲区</b><br/>100,000,000 个 float32"]
+    V -- ".copy()" --> C["<b>small_copy 的独立缓冲区</b><br/>只有 10 个 float32"]
+    D["<b>del large_array</b><br/>只解除名称绑定"] -. "不移除视图的引用" .-> V
 ```
 
 - `small_view.nbytes` 只有 40，但它保留的存储是 400 MB。
@@ -795,8 +798,6 @@ array = cpu_tensor.numpy()
 values = array.tolist()
 ```
 
-这条链路的边界应逐个确认：
-
 | 调用 | 触发动作与消费者 | 存储 / 生命周期 |
 |---|---|---|
 | `gpu_tensor.cpu()` | GPU 输出交给 CPU 后处理 | 对 CUDA Tensor 分配 CPU 存储并传输；已在 CPU 上则可直接返回原对象 |
@@ -1069,12 +1070,13 @@ def create_handler(large_model):
 回到前面的数值请求：若把失败的 Task 放进全局 `history`，即使请求协程已经退出，下面的链仍可能存在：
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：失败任务沿异常与 traceback 保留请求缓冲区的路径
 flowchart TB
     H["长期存活的 history 容器"] --> T["失败 Task / Future"]
     T --> E["保存的异常对象"]
     E --> B["traceback"]
-    B --> F["执行帧的局部变量<br/>payload、array、tensor"]
+    B --> F["<b>执行帧的局部变量</b><br/>• payload<br/>• array<br/>• tensor"]
     F --> S["原生 Storage / 大缓冲区"]
     C["GC 看到从 history 可达"] -. "仍然存活，不能回收" .-> T
 ```
@@ -1416,7 +1418,7 @@ def predict(array: np.ndarray):
 
 推理服务还应在加载时调用 `model.eval()`，在执行边界使用 `torch.inference_mode()` / `torch.no_grad()`（它们与 eval 的职责不同），避免意外保存 autograd 图。gRPC / HTTP 发送前仍需按协议序列化，跨设备也仍有传输成本，不能把返回 Tensor 称为整个链路零拷贝。
 
-这个版本并不适用于所有 API，但它展示了一个重要原则：
+这个版本并不适用于所有 API，它体现的原则是：
 
 > 尽量在明确的边界完成必要转换，并避免在链路中反复改变数据表示。
 

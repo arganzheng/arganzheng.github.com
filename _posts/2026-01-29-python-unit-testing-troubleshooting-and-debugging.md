@@ -27,14 +27,15 @@ AI-Infra 的 Python 代码——异步调度、动态 batch、多后端切换、
 - **运行时诊断**：`tracemalloc`、`faulthandler`、`cProfile`。
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：开发验证、故障定位与运行时诊断的衔接
 flowchart TB
     A[开发者提交改动] --> B[pytest 收集测试]
-    B --> C[fixture 提供对象<br/>Mock / monkeypatch 替换依赖]
+    B --> C["<b>准备依赖</b><br/>• fixture 提供对象<br/>• Mock / monkeypatch 替换依赖"]
     C --> D[执行测试并采集覆盖率]
-    D -- 测试失败 --> F[开发者定位<br/>pdb / logging / traceback / inspect]
+    D -- 测试失败 --> F["<b>开发者定位</b><br/>• pdb<br/>• logging<br/>• traceback<br/>• inspect"]
     E[线上监控或用户报告症状] --> F
-    F -- 需要运行时证据 --> G[工程师采集诊断数据<br/>tracemalloc 内存 / faulthandler 栈 / cProfile 耗时]
+    F -- 需要运行时证据 --> G["<b>工程师采集诊断数据</b><br/>• tracemalloc 内存<br/>• faulthandler 栈<br/>• cProfile 耗时"]
     F -- 原因已明确 --> H[修复并补回归测试]
     G --> H
     H --> B
@@ -294,7 +295,7 @@ flowchart TB
     end
 ```
 
-从图里能直接读出两条规则：
+**两条规则**：
 
 1. **teardown 按 setup 的逆序执行**：`test_2` 结束时先结束 function 级 fixture，再关 `test_a.py` 的 `db_connection`。本例 `model` 只用了 `return`，没有显式卸载逻辑；真实模型若需释放外部资源，应改用 `yield` 并写出清理步骤。
 2. **fixture 只能依赖范围不比自己窄的 fixture**：`db_connection`（module）可以用 `model`（session），反过来让 `model` 依赖一个 function 级的 fixture，pytest 会报 `ScopeMismatch`——外层对象活得比内层长，内层每个测试结束就被拆掉了。
@@ -389,9 +390,10 @@ async_client = AsyncMock()
 - 不要用普通 `Mock` 模拟需要 `await` 的方法，否则测试可能无法发现协程调用错误。
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：AsyncMock 的调用记录与等待记录
 flowchart TB
-    A[调用 backend.predict] --> B[记录 call_args<br/>返回协程对象]
+    A[调用 backend.predict] --> B["<b>调用时</b><br/>• 记录 call_args<br/>• 返回协程对象"]
     B -- await 协程 --> C[记录 await_args / await_count]
     C --> D{side_effect 是否设置}
     D -- 否 --> E[返回 return_value]
@@ -594,12 +596,12 @@ flowchart TB
     subgraph W["错误：patch loader.download_model 之后"]
         direction TB
         WL["<b>loader.download_model</b><br/>loader 模块里的名字"] --> WF["fake_download"]
-        WS["<b>service.download_model</b><br/>被测代码查的名字"] --> WO["原函数<br/>测试仍去下载真实模型"]
+        WS["<b>service.download_model</b><br/>被测代码查的名字"] --> WO["<b>原函数</b><br/>测试仍去下载真实模型"]
     end
     subgraph R["正确：patch service.download_model 之后"]
         direction TB
         RL["<b>loader.download_model</b><br/>loader 模块里的名字"] --> RO["原函数"]
-        RS["<b>service.download_model</b><br/>被测代码查的名字"] --> RF["fake_download<br/>替换生效"]
+        RS["<b>service.download_model</b><br/>被测代码查的名字"] --> RF["<b>fake_download</b><br/>替换生效"]
     end
     classDef bad fill:#fdecea,stroke:#c0392b,color:#7a1f16
     classDef good fill:#e6f4ea,stroke:#4d9a5c,color:#1b4d2a
@@ -753,11 +755,12 @@ Table: logging 的四个组件与 Logback 对应
 一条日志的流动路径是：`Logger` → `Filter` → 沿 logger 树向上传播 → 各级 `Handler` → `Formatter` → 输出。其中有两道级别判断：第一道是发出日志的那个 logger 的**有效级别**（自己没设级别就取最近一个设了级别的祖先的），第二道是每个 Handler 自己的级别。向上传播时**不再检查祖先 logger 的级别和 Filter**，只检查祖先身上每个 Handler 的级别：
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：一条日志记录从 logger 到输出：logger 级别、Handler 级别与向上传播
 flowchart TB
-    A["logger.debug(...)<br/>在 inference.backends.torch 上调用"] --> B{"级别 ≥ logger 的有效级别<br/>且 Filter 放行？"}
+    A["<b>logger.debug(...)</b><br/>在 inference.backends.torch 上调用"] --> B{"级别 ≥ logger 的有效级别<br/>且 Filter 放行？"}
     B -- 否 --> X["丢弃"]
-    B -- 是 --> D["<b>当前 logger 上的每个 Handler</b><br/>记录级别 ≥ Handler 级别且 Handler 的 Filter 放行<br/>→ Formatter 格式化，输出一次"]
+    B -- 是 --> D["<b>当前 logger 上的每个 Handler</b><br/>• 记录级别 ≥ Handler 级别且 Handler 的 Filter 放行<br/>• 放行后 Formatter 格式化，输出一次"]
     D --> P{"propagate 为 True<br/>且还有父 logger？"}
     P -- "是：换到父 logger" --> D
     P -- 否 --> Z["结束"]
@@ -818,8 +821,6 @@ logger.propagate = False
 ```
 
 ### 4. 库与应用的责任分工
-
-这一条是最容易出错的地方，规则很明确：
 
 **库（library）只创建 logger，不配置输出。**
 
@@ -980,7 +981,7 @@ async def add_request_id(request, call_next):
 
 Table: logging 与 SLF4J + Logback 对照
 
-最后一行值得强调：**Python 也要用惰性格式化**。
+表中最后一行：**Python 也要用惰性格式化**。
 
 ```python title="惰性格式化：%s 占位 vs f-string"
 # 好：只有该级别真的会输出时才做字符串格式化
@@ -1110,14 +1111,15 @@ for statistic in snapshot_after.compare_to(
 ```
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：请求前后快照到分配行增长量的定位路径
 flowchart TB
     A[启动 tracemalloc] --> B[请求前快照 before]
     B --> C[运行同一批请求]
     C --> D[请求后快照 after]
-    D --> E[after.compare_to before<br/>按 lineno 汇总差值]
+    D --> E["<b>after.compare_to before</b><br/>按 lineno 汇总差值"]
     B --> E
-    E --> F[检查 size_diff / count_diff<br/>回查增长的分配行]
+    E --> F["<b>读差值</b><br/>• 检查 size_diff / count_diff<br/>• 回查增长的分配行"]
 ```
 
 - 差值表示两次快照间仍被追踪的分配净增长，不是期间累计分配量。
@@ -1357,8 +1359,6 @@ graph TD
     K --> H
     L --> H
 ```
-
-这样更符合本系列的定位：从 Python 语言和工具出发，解决 AI-Infra 工程中的实际问题。
 
 ## 十八、自测
 

@@ -26,7 +26,7 @@ updated: 2026-11-16
 
 Table: 工程化工具链：Java 与 Python 的对应
 
-这张表里最值得注意的是**"没有等价物"那一行**。Python 没有 Spring 这样的单一核心框架来统摄一切，工程化是由若干相互独立的工具组合出来的。这意味着两件事：一是选择更自由，二是**没有人替你做决定**——项目的工程规范必须自己立。
+表中应用框架一行写的是**"没有等价物"**：Python 没有 Spring 这样的单一核心框架来统摄一切，工程化是由若干相互独立的工具组合出来的。这意味着两件事：一是选择更自由，二是**没有人替你做决定**——项目的工程规范必须自己立。
 
 Java 开发者常有的一个错觉是"Python 简单，随便装装就能跑"。在单机脚本上确实如此，但 AI-Infra 的场景会迅速打破这个错觉：
 
@@ -44,15 +44,15 @@ Java 开发者常有的一个错觉是"Python 简单，随便装装就能跑"。
 以 `inference-service` 为例：开发者修改依赖声明后生成锁文件，CI 按锁安装并检查代码，构建任务产出 wheel 和镜像，部署平台再启动服务进程。各阶段消费的是上一阶段留下的文件或制品，不是开发者电脑上那份“已经装好”的环境。
 
 ```mermaid
-%% 图：从 pyproject 到运行：锁文件 → 虚拟环境 → 质量门 → wheel → 容器镜像
 %%{init: {"flowchart": {"wrappingWidth": 400}}}%%
+%% 图：从 pyproject 到运行：锁文件 → 虚拟环境 → 质量门 → wheel → 容器镜像
 flowchart TB
-    A["开发者修改 pyproject.toml<br/>元数据 + 依赖声明（第二章）"] -- "uv lock，审查并提交" --> B["uv.lock / poetry.lock<br/>解析结果与制品哈希（第四章）"]
-    B -- "CI：uv sync --locked" --> C["虚拟环境<br/>第三章"]
-    C --> D["质量门：ruff、mypy、pytest<br/>第六章"]
-    D -- "构建任务" --> E["产物：wheel / sdist<br/>第七章"]
-    E --> F["容器镜像：多阶段构建、CUDA 基础镜像<br/>第八章"]
-    F -- "部署平台启动" --> G["ASGI 服务进程<br/>加载模型，通过就绪检查后接流量"]
+    A["<b>开发者修改 pyproject.toml（第二章）</b><br/>• 元数据<br/>• 依赖声明"] -- "uv lock，审查并提交" --> B["<b>uv.lock / poetry.lock（第四章）</b><br/>解析结果与制品哈希"]
+    B -- "CI：uv sync --locked" --> C["<b>虚拟环境</b><br/>第三章"]
+    C --> D["<b>质量门（第六章）</b><br/>• ruff<br/>• mypy<br/>• pytest"]
+    D -- "构建任务" --> E["<b>产物（第七章）</b><br/>• wheel<br/>• sdist"]
+    E --> F["<b>容器镜像（第八章）</b><br/>• 多阶段构建<br/>• CUDA 基础镜像"]
+    F -- "部署平台启动" --> G["<b>ASGI 服务进程</b><br/>• 加载模型<br/>• 通过就绪检查后接流量"]
     B -. "AI-Infra 的难点（第五章）：torch 的 CUDA 版本、flash-attn 的预编译轮子、同一份 lock 跨 GPU 架构" .-> F
 
 ```
@@ -74,7 +74,7 @@ Table: 从项目声明到运行环境的交付对象
 
 ### 2. 本文的边界与版本基线
 
-需要说明本文的边界。以下内容属于其他篇，本文只做交叉引用，不重复展开：
+以下内容属于其他篇，本文只做交叉引用，不重复展开：
 
 - **测试**（pytest、fixture、mock、覆盖率）与**日志配置** → [《单元测试、问题定位与调试实践》](/python-unit-testing-troubleshooting-and-debugging.html)
 - **异步与并发**（asyncio、GIL、事件循环）→ [《并发、异步与任务协作》](/python-concurrency-asynchrony-and-task-collaboration.html)
@@ -126,7 +126,7 @@ dependencies = [
 ]
 ```
 
-几个关键字段：
+**关键字段**：
 
 - **`requires-python`**：声明包支持的解释器版本，供安装器筛选发行版。Ruff 可以据此推断目标版本，mypy 则应显式配置 `python_version`（未配置时通常使用运行 mypy 的 Python 版本）。
 - **`dependencies`**：**抽象依赖**（abstract dependencies），只声明"需要什么"，不锁定具体版本。锁定是另一件事，见第四章。
@@ -274,13 +274,11 @@ markers = ["slow: marks tests as slow"]
 
 Table: pyproject.toml 与 Maven 不像的部分
 
-最后一行值得多说一句：PyPI 没有 groupId 这样的命名空间，包名是全局先到先得的扁平空间。这直接导致了**名称抢注**和**typosquatting**（把 `reqeusts` 注册成恶意包）这类供应链风险。所以企业项目应该：固定依赖版本、使用锁文件与 hash 校验、定期扫描漏洞——这些在第四章展开。
+表中最后一行：PyPI 没有 groupId 这样的命名空间，包名是全局先到先得的扁平空间。这直接导致了**名称抢注**和**typosquatting**（把 `reqeusts` 注册成恶意包）这类供应链风险。所以企业项目应该：固定依赖版本、使用锁文件与 hash 校验、定期扫描漏洞——这些在第四章展开。
 
 ## 三、虚拟环境与解释器隔离
 
 ### 1. 为什么 Python 比 Java 更依赖环境隔离
-
-这是 Java 开发者最需要转换观念的一点。
 
 > [!NOTE] 与 Java 对照：classpath 与包环境
 > 两个独立 JVM 进程可以通过各自的 classpath 选不同依赖；同一 JVM 内还可以用不同 ClassLoader 隔离。普通 classpath 内若有同名类，也会发生遮蔽，不能把它理解成自动解决全部版本冲突。
@@ -348,7 +346,7 @@ $ which python
 
 ### 3. 虚拟环境解决不了什么
 
-这一点必须说清楚，否则会产生虚假的安全感。虚拟环境隔离的只是 **Python 包**，以下东西一概不隔离：
+虚拟环境隔离的只是 **Python 包**，以下东西一概不隔离：
 
 | 层次 | 是否被虚拟环境隔离 | 说明 |
 |---|---|---|
@@ -552,14 +550,14 @@ uv run pytest                  # 在项目环境里执行命令，无需激活
 ```mermaid
 %% 图：修改依赖声明后，更新锁、检查锁与冻结安装的不同路径
 flowchart TB
-    EDIT["开发者修改 pyproject.toml<br/>pydantic 下界改为 2.11"] --> DEV["开发路径：uv lock<br/>重新解析并写入 uv.lock"]
-    DEV --> REVIEW["审查声明与锁文件<br/>一起提交 git"]
-    EDIT --> CI["CI：uv sync --locked<br/>检查现有锁能否保持不变"]
+    EDIT["<b>开发者修改 pyproject.toml</b><br/>pydantic 下界改为 2.11"] --> DEV["<b>开发路径：uv lock</b><br/>重新解析并写入 uv.lock"]
+    DEV --> REVIEW["<b>审查声明与锁文件</b><br/>一起提交 git"]
+    EDIT --> CI["<b>CI：uv sync --locked</b><br/>检查现有锁能否保持不变"]
     CI --> CHECK{"旧锁仍为 2.10.4？"}
-    CHECK -- "是，与新下界冲突" --> STOP["失败并停止构建<br/>由开发者更新锁文件"]
-    CHECK -- "否，锁与声明一致" --> INSTALL["安装锁定依赖<br/>再运行质量检查"]
+    CHECK -- "是，与新下界冲突" --> STOP["<b>失败并停止构建</b><br/>由开发者更新锁文件"]
+    CHECK -- "否，锁与声明一致" --> INSTALL["<b>安装锁定依赖</b><br/>再运行质量检查"]
     REVIEW --> CI
-    EDIT -. "若误用 --frozen" .-> SKIP["跳过声明一致性检查<br/>可能仍按旧锁安装 2.10.4"]
+    EDIT -. "若误用 --frozen" .-> SKIP["<b>跳过声明一致性检查</b><br/>可能仍按旧锁安装 2.10.4"]
 ```
 
 - 更新锁发生在开发阶段，应审查版本和来源的变化。
@@ -647,7 +645,7 @@ torch==2.4.0+rocm6.1
 
 `+` 后面的部分叫**本地版本标识**（local version identifier，PEP 440）。它的语义是"同一个上游版本的本地变体"，原本设计给"打了私有补丁的重新构建"用，PyTorch 借用它来区分 CUDA 编译目标。
 
-几个必须知道的性质：
+**本地版本标识的性质**：
 
 - **PyPI 不接受带本地版本标识的包**。所以 `pip install torch==2.4.0+cu121` 从默认 PyPI 装不到，必须指定 PyTorch 自己的索引；
 - **`==2.4.0` 可以匹配 `2.4.0+cu121`**：约束没有本地版本段时，匹配时忽略候选的本地版本；`==2.4.0+cu121` 则要求这个具体变体。排序时 `2.4.0 < 2.4.0+cu121 < 2.5.0`，匹配与排序不是同一件事；
@@ -682,15 +680,16 @@ pip install torch --extra-index-url https://download.pytorch.org/whl/cu121
 **`--extra-index-url` 在这里是危险的**：pip 不区分候选来自哪个索引，它把 PyPI 和 PyTorch 索引上的所有 `torch` 合成一个列表，再按 PEP 440 取满足约束的最高版本：
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：--extra-index-url 下 pip 怎样在两个索引的 torch 里选一个
 flowchart TB
-    R["pip install torch<br/>--extra-index-url .../whl/cu121"] --> P["PyPI：torch 2.4.0、2.5.0 …<br/>默认构建，CUDA 版本由该版本决定"]
-    R --> T["PyTorch cu121 索引：<br/>torch 2.4.0+cu121 …"]
+    R["pip install torch<br/>--extra-index-url .../whl/cu121"] --> P["<b>PyPI</b><br/>• torch 2.4.0、2.5.0 …<br/>• 默认构建，CUDA 版本由该版本决定"]
+    R --> T["<b>PyTorch cu121 索引</b><br/>torch 2.4.0+cu121 …"]
     P --> M["合并成一个候选列表"]
     T --> M
     M --> V{"取最高版本"}
-    V -- "PyPI 有更新的上游版本" --> W1["2.5.0 > 2.4.0+cu121<br/>装上 PyPI 的默认构建"]
-    V -- "上游版本相同" --> W2["2.4.0+cu121 > 2.4.0<br/>装上 cu121 构建"]
+    V -- "PyPI 有更新的上游版本" --> W1["<b>2.5.0 > 2.4.0+cu121</b><br/>装上 PyPI 的默认构建"]
+    V -- "上游版本相同" --> W2["<b>2.4.0+cu121 > 2.4.0</b><br/>装上 cu121 构建"]
 ```
 
 本地版本标识只在上游版本相同时才参与比较，所以结果取决于 PyPI 当天有没有更新的版本：今天装到 cu121，PyTorch 发了新版之后，同一条命令就装到 PyPI 上的默认构建，你以为装的是 cu121 专版，实际装的是别的。这类"明明指定了却没生效"的问题非常难查。
@@ -759,7 +758,7 @@ python -c "import torch; print(torch.cuda.is_available(), torch.cuda.device_coun
 
 Table: CUDA 兼容性典型报错与对应层次
 
-最后一行值得注意：wheel 是针对特定的 GPU 架构列表编译的。很新的卡（如刚发布的架构）在旧 torch wheel 里可能没有对应的 kernel，即使 CUDA 版本都对得上也跑不了。
+表中最后一行：wheel 是针对特定的 GPU 架构列表编译的。很新的卡（如刚发布的架构）在旧 torch wheel 里可能没有对应的 kernel，即使 CUDA 版本都对得上也跑不了。
 
 ### 4. 为什么 AI 项目的锁文件经常跨平台失效
 
@@ -915,7 +914,7 @@ ignore = [
 - `ASYNC` 能查出在协程里调用阻塞函数（`time.sleep`、同步 `requests`）这类问题——这正是[《并发、异步与任务协作》](/python-concurrency-asynchrony-and-task-collaboration.html)讲的事件循环阻塞陷阱，Ruff 可以在 CI 里自动拦住一部分；
 - `B008`（函数默认值里调用函数）、`B023`（闭包里的循环变量延迟绑定）都是 Python 特有的陷阱，靠 review 很难每次都发现。
 
-`__init__.py` 那条 per-file-ignore 值得解释：`F401` 是"导入了但没使用"，但 `__init__.py` 里的导入往往是故意做**重导出**（对外暴露 API），并非无用。更规范的做法是配合 `__all__` 声明——见[《模块与导入系统》](/python-modules-and-the-import-system.html)的"模块是对象，包是带 `__path__` 的模块"一章。
+`__init__.py` 那条 per-file-ignore 的原因：`F401` 是"导入了但没使用"，但 `__init__.py` 里的导入往往是故意做**重导出**（对外暴露 API），并非无用。更规范的做法是配合 `__all__` 声明——见[《模块与导入系统》](/python-modules-and-the-import-system.html)的"模块是对象，包是带 `__path__` 的模块"一章。
 
 ### 2. 渐进式引入与 noqa 的边界
 
@@ -1017,7 +1016,7 @@ Ruff 和 mypy 的职责不重叠，都需要：
 
 Table: Ruff 与 mypy / pyright 的分工
 
-一个直观的例子：
+**例子**：
 
 ```python title="Ruff 通过、mypy 报错：Optional 未处理"
 from dataclasses import dataclass
@@ -1095,9 +1094,7 @@ python -m build
 #   inference_service-0.1.0-py3-none-any.whl ← wheel
 ```
 
-wheel 的文件名编码了兼容性信息，这是理解 AI 包分发的关键：
-
-以 `torch-2.4.0+cu121-cp311-cp311-linux_x86_64.whl` 为例，按 `-` 切开：
+wheel 的文件名编码了兼容性信息。以 `torch-2.4.0+cu121-cp311-cp311-linux_x86_64.whl` 为例，按 `-` 切开：
 
 | 段 | 取值 | 含义 |
 |---|---|---|
@@ -1311,15 +1308,16 @@ CMD [".venv/bin/uvicorn", "inference_service.main:app", "--host", "0.0.0.0"]
 只改了 `src/` 里一行代码时，两种写法要重建的层：
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 300}}}%%
 %% 图：改一行业务代码后，两种 Dockerfile 各有哪些层命中缓存、哪些要重建
 flowchart TB
     subgraph GOOD["正确分层：依赖声明在前"]
         direction TB
-        G1["FROM python:3.11-slim<br/>命中"] --> G2["COPY pyproject.toml uv.lock<br/>没变，命中"] --> G3["RUN uv sync --no-install-project<br/>命中：依赖层直接复用"] --> G4["COPY src/ 与 README.md<br/>源码变了，失效"] --> G5["RUN uv sync --no-editable<br/>重建：安装项目本身"]
+        G1["<b>FROM python:3.11-slim</b><br/>命中"] --> G2["<b>COPY pyproject.toml uv.lock</b><br/>没变，命中"] --> G3["<b>RUN uv sync --no-install-project</b><br/>命中：依赖层直接复用"] --> G4["<b>COPY src/ 与 README.md</b><br/>源码变了，失效"] --> G5["<b>RUN uv sync --no-editable</b><br/>重建：安装项目本身"]
     end
     subgraph BAD["反面写法：COPY . . 在前"]
         direction TB
-        B1["FROM python:3.11-slim<br/>命中"] --> B2["COPY . .<br/>内容变了，失效"] --> B3["RUN pip install -e .<br/>重建：重新执行依赖安装"]
+        B1["<b>FROM python:3.11-slim</b><br/>命中"] --> B2["<b>COPY . .</b><br/>内容变了，失效"] --> B3["<b>RUN pip install -e .</b><br/>重建：重新执行依赖安装"]
     end
     classDef hit fill:#e6f4ea,stroke:#4d9a5c,color:#1b4d2a
     classDef miss fill:#fdecea,stroke:#c0392b,color:#7a1f16
@@ -1327,7 +1325,7 @@ flowchart TB
     class B2,B3,G4,G5 miss
 ```
 
-关键点：
+**说明**：
 
 - `--no-install-project` 让第一步只装依赖、不装项目本身，这样项目代码还没拷进来也能跑；
 - `--frozen` 直接按锁文件装、不做一致性检查——镜像构建前 CI 已用 `--locked` 核过锁文件（对应第四章）；
@@ -1459,8 +1457,6 @@ gunicorn inference_service.main:app \
     --bind 0.0.0.0:8000
 ```
 
-理解这套模型的要点：
-
 **每个 worker 是独立进程，各有自己的 GIL 和事件循环。** 单个 worker 内部靠 asyncio 组织 I/O 等待；同步阻塞调用仍可能卡住事件循环。多进程可以并行执行 Python CPU 工作，但也增加内存开销。旧的 `uvicorn.workers` 模块已弃用，上例采用独立的 `uvicorn-worker` 包。
 
 **worker 数怎么定，取决于瓶颈在哪：**
@@ -1476,16 +1472,17 @@ Table: uvicorn worker 数按瓶颈的建议
 **GPU 推理服务的 worker 数是个坑**。若应用的启动逻辑在每个 API worker 内加载同一个 14GB 模型，`--workers 4` 就会尝试建立四份模型副本，仅权重已有 56GB，还没算 KV cache 和临时张量；一张 24GB 卡放不下。
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：API worker 内加载模型与独立推理引擎的副本边界
 flowchart TB
     START["部署平台启动 API"] --> LOCAL["模式一：每个 worker 自己加载模型"]
-    LOCAL --> W1["worker 1<br/>加载 14GB 权重"]
-    LOCAL --> W2["worker 2…4<br/>各加载 14GB 权重"]
-    W1 --> GPU["同一张 24GB GPU<br/>四份权重已需 56GB，无法容纳"]
+    LOCAL --> W1["<b>worker 1</b><br/>加载 14GB 权重"]
+    LOCAL --> W2["<b>worker 2…4</b><br/>各加载 14GB 权重"]
+    W1 --> GPU["<b>同一张 24GB GPU</b><br/>四份权重已需 56GB，无法容纳"]
     W2 --> GPU
     START --> REMOTE["模式二：API worker 只做转发"]
-    REMOTE --> ENGINE["独立推理引擎管理模型<br/>调度、批处理、KV cache"]
-    ENGINE --> DEVICE["按引擎拓扑分配 GPU<br/>单卡副本或多卡张量并行"]
+    REMOTE --> ENGINE["<b>独立推理引擎管理模型</b><br/>• 调度<br/>• 批处理<br/>• KV cache"]
+    ENGINE --> DEVICE["<b>按引擎拓扑分配 GPU</b><br/>单卡副本或多卡张量并行"]
 ```
 
 - 简单单卡服务可先用一个加载模型的进程，依靠异步请求组织与批处理提升吞吐；GPU 执行仍由推理引擎调度。
@@ -1535,7 +1532,7 @@ async def create_completion(request: CompletionRequest):
 
 **其四，与类型系统的协同。** FastAPI 消费 Pydantic 模型做输入校验和 OpenAPI 生成，见[《数据契约设计——dataclass、Pydantic 与配置管理》](/python-data-contract-design-dataclass-pydantic-and-settings.html)。
 
-需要说明的是，这个结论**只针对模型服务层**。如果你要做的是带管理后台、用户体系、复杂数据模型的平台类系统（比如训练任务管理平台），Django 依然是合理选择——它的 admin 和 ORM 能省掉大量工作。选型取决于负载特征，不存在普遍更优的框架。
+这个结论**只针对模型服务层**。如果你要做的是带管理后台、用户体系、复杂数据模型的平台类系统（比如训练任务管理平台），Django 依然是合理选择——它的 admin 和 ORM 能省掉大量工作。选型取决于负载特征，不存在普遍更优的框架。
 
 ## 九、串起来：一个可复现的项目骨架
 
