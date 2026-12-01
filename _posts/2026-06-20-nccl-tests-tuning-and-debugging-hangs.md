@@ -622,8 +622,8 @@ Flight Recorder 是 ProcessGroupNCCL 里的一个环形缓冲（`torch/csrc/dist
 - **time_created_ns**：enqueue 时间
 - **timeout_ms**：这条 work 的 timeout
 - **start_ / end_ event**：用于查询状态：scheduled / started / completed
-- **time_discovered_started**：watchdog 发现 kernel 已开始的时间
-- **time_discovered_completed**：watchdog 发现 kernel 已完成的时间
+- **time_discovered_started**：watchdog 把 work 移出列表时或 dump 时，查到 kernel 已开始的时间
+- **time_discovered_completed**：watchdog 把 work 移出列表时或 dump 时，查到 kernel 已完成的时间
 - **retired_**：已从 workMetaList_ 移出；retired 但未 completed = 超时了
 - **thread_id / thread_name**：发起调用的线程
 
