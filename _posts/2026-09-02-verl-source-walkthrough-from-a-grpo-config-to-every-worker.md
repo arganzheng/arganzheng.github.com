@@ -46,6 +46,7 @@ Table: 一个 bf16 分片的旅程：从 update_actor 到推理引擎
 ### 2. 进程地图
 
 ```mermaid
+%%{init: {"flowchart": {"nodeSpacing": 20}}}%%
 %% 图：verl 的进程地图：driver 进程是单控制器，每张卡上 hybrid worker 与 vLLM EngineCore 共置，CPU 侧是 Ray 与奖励服务
 flowchart TB
     subgraph D[driver 进程：单控制器]
@@ -57,17 +58,17 @@ flowchart TB
     subgraph G[GPU 节点：8 张卡]
         direction LR
         subgraph W0[卡 0]
-            H0[hybrid worker<br/>ActorRolloutRefWorker<br/>FSDP actor + ref]
-            V0[vLLM server + EngineCore<br/>TP rank 0 of 实例 0]
+            H0["<b>hybrid worker</b><br/>• ActorRolloutRefWorker<br/>• FSDP actor + ref"]
+            V0["<b>vLLM server + EngineCore</b><br/>TP rank 0 of 实例 0"]
         end
         subgraph W1[卡 1]
             H1[hybrid worker]
-            V1[vLLM EngineCore<br/>TP rank 1 of 实例 0]
+            V1["<b>vLLM EngineCore</b><br/>TP rank 1 of 实例 0"]
         end
         Wn[卡 2–7：同样 3 个实例]
     end
     subgraph C[CPU 侧 Ray actor]
-        AL[AgentLoopWorker × N<br/>协程：generate / tool]
+        AL["<b>AgentLoopWorker × N</b><br/>协程：generate / tool"]
         RW[RewardWorker × N]
         TQ[TransferQueue 存储单元]
     end
@@ -104,7 +105,7 @@ flowchart TB
 
 Table: verl 里的十三类对象：住在哪个进程、谁创建、活多久、谁能看见
 
-三条读法：
+**说明**：
 
 1. **「谁能看见」这一列的分界线就是进程边界**，而 verl 里真正跨进程的数据通路只有两条：Ray RPC（走元数据与控制命令）和 TransferQueue（走张量）。看源码时碰到一个张量，先问它是从哪条通路来的，就不会把 driver 的代码和 worker 的代码读混。
 2. **只有 hybrid worker 那一行是「一个进程里住着好几套东西」**——训练器、ref、推理引擎的句柄都在里面，这正是共置形态的形状，也是[第五章](#五hybrid-workeractorrolloutrefworker-与-model-engine)要展开的那一行。分离形态下这一行会拆成两个进程，其余十二行不变。
@@ -222,10 +223,10 @@ flowchart TB
     DF["<b>dispatch_fn</b><br/>按 actor mesh 的 dp 维切成 2 份"]
     C0["chunk 0"]
     C1["chunk 1"]
-    W0["worker 0<br/>dp 0 · tp 0"]
-    W1["worker 1<br/>dp 0 · tp 1"]
-    W2["worker 2<br/>dp 1 · tp 0"]
-    W3["worker 3<br/>dp 1 · tp 1"]
+    W0["<b>worker 0</b><br/>• dp 0<br/>• tp 0"]
+    W1["<b>worker 1</b><br/>• dp 0<br/>• tp 1"]
+    W2["<b>worker 2</b><br/>• dp 1<br/>• tp 0"]
+    W3["<b>worker 3</b><br/>• dp 1<br/>• tp 1"]
     CF["<b>collect_fn</b><br/>每个 dp 组收一个 rank 的输出，按 mesh 拼回"]
     C --> DF
     DF --> C0 & C1
@@ -287,7 +288,7 @@ for resource_pool, class_dict in self.resource_pool_to_cls.items():
 
 ## 五、hybrid worker：`ActorRolloutRefWorker` 与 model engine
 
-### 1. 三层
+### 1. hybrid worker 的三层
 
 ```text title="角色层、训练 worker 层、引擎层"
 ActorRolloutRefWorker（verl/workers/engine_workers.py）        —— 角色层：知道 actor / ref / rollout 三者的关系与顺序
@@ -533,8 +534,6 @@ for rollout_id in range(args.start_rollout_id, args.num_rollout):
     actor_model.update_weights()                                              # update_weights_from_tensor / from_distributed
     if args.offload_rollout: ray.get(rollout_manager.onload_kv.remote())
 ```
-
-与 verl 的分歧：
 
 |  | verl | slime |
 |---|---|---|

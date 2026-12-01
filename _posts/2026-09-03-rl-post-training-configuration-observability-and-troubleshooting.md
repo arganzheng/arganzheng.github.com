@@ -15,7 +15,7 @@ updated: 2026-11-13
 3. **某个沙箱池挂了**：它上面的任务 reward 全是零；
 4. **上一次权重同步漏了一部分参数**：一个实例的 `update_weights` 超时，版本号却推进了。
 
-它们在 reward 曲线上长得一样。十分钟内区分它们，靠的不是这十分钟里的机智，是开训前采集了哪些信号——这是本系列最后一篇的主题。
+它们在 reward 曲线上长得一样。十分钟内区分它们，靠的不是这十分钟里的机智，是开训前采集了哪些信号。
 
 前七篇建立了账（[《负载画像》](/rl-step-anatomy-rollout-reward-train.html)）、形态（[《系统形态》](/rl-system-topologies-colocate-disaggregate-async.html)）、四个机制（[《共置》](/colocated-trainer-and-rollout-engine-memory-handoff.html)到[《Agentic rollout》](/agentic-rollout-multi-turn-tools-sandboxes-and-environment-services.html)）、代码（[《verl 源码导读》](/verl-source-walkthrough-from-a-grpo-config-to-every-worker.html)）。这一篇把它们变成两件可以照着做的事：**开训前**——给定模型、GPU 数、任务形态，按固定顺序推出系统形态、配比、两套并行配置、同步方式与异步参数，算出全步 MFU 的预期值并逐项拆解损失，为 RL 特有的状态设计 checkpoint，决定要不要为确定性付吞吐的代价，列出必须采集的指标；**开训后**——一张故障表，每一类只有 RL 系统才有的故障（跨引擎的 NCCL hang、同步中途的 OOM、sleep 之后的静默错误、训推差异导致的 reward 崩塌、沙箱泄漏、Ray 对象存储溢出）的信号与排查路径，以及回到开头那十分钟的决策树。末尾是引擎对平台的要求，和全系列的总结。
 
@@ -42,7 +42,7 @@ flowchart TB
 
 ### 1. reward 变成平台：十分钟内怎么排查
 
-四个原因、四个信号、四个动作，按"最便宜的先看"排序：
+下表按"最便宜的先看"排序：
 
 | 看什么 | 两分钟内能确认的 | 若是，做什么 |
 |---|---|---|
@@ -80,7 +80,7 @@ Table: 配置（开训前）与运维（开训后）的分工
 
 ### 3. 哪些数事后补不上
 
-上一节说「缺任何一条，那十分钟就变成一个小时」，但这句话对不同的指标并不同样成立。下面这张表按**能不能事后补**把要看的数分成两类——这一列才是「开训前」这三个字真正的分量所在：
+上一节说「缺任何一条，那十分钟就变成一个小时」，但这句话对不同的指标并不同样成立。下表按**能不能事后补**把要看的数分成两类：
 
 | 要看的数 | 谁产生 | 在哪一侧 | 能不能事后补 | 不采的后果 |
 |---|---|---|---|---|
@@ -98,7 +98,7 @@ Table: 配置（开训前）与运维（开训后）的分工
 
 Table: 要看的十一个数：谁产生、在哪一侧、能不能事后补、不采的后果
 
-三条结论：
+**结论**：
 
 1. **只有四样东西事后补不上**：样本的生成版本号、采样时的 logprob、staleness 分布、reward 的数据源标签。它们的共同点是都只在产生的那一刻存在，而且都必须**存进数据结构**（样本里、数据集里），不是加一个计时器就能有的。
 2. **而这四样正好对应那十分钟里要区分的四个原因**。所以「开训前采集」这件事不是运维阶段的清单，是数据结构设计：样本结构里少一个字段，排障路径就少一条。
@@ -122,7 +122,7 @@ Table: 本文的章节安排
 
 ## 二、配置的推导顺序
 
-### 1. 六步
+### 1. 推出配置的六步
 
 | 步 | 输入 | 输出 | 依据 |
 |---|---|---|---|
@@ -174,7 +174,7 @@ Table: 从账推配置的六步：输入、输出与依据
 
 DeepSeek-V3 规格，$$B = 512$$、$$G = 16$$、$$P = 1\text{K}$$、$$\bar L = 8\text{K}$$，代码任务（沙箱奖励）。
 
-**这是容量估算，不是跑过 512 张 H100 的配置。** 用它演示配比怎样撞上显存约束。源码能确定分组规则和 KV 的存储口径，不能替这组硬件给出吞吐、KV 池或同步耗时。先把假设写清楚：
+**这是容量估算，不是跑过 512 张 H100 的配置。** 用它演示配比怎样撞上显存约束。源码能确定分组规则和 KV 的存储口径，不能替这组硬件给出吞吐、KV 池或同步耗时。本例的假设：
 
 - 本例的 K 按 1000、GB 按 $$10^9$$ B 算。推理 PP = 1，prefill / decode context parallel 都取 1；FP8 指权重量化，MLA KV 仍按 BF16 算，不启用 MTP。模型尺寸取 [DeepSeek-V3 的固定配置](https://huggingface.co/deepseek-ai/DeepSeek-V3/blob/e815299b0bcbac849fa540c768ef21845365c9eb/config.json)。
 - **32 卡是一个引擎组，不是 TP 再乘一个独立的 EP 维度**：TP = 8、组内 DP = 4，开启 EP 后专家跨这 32 卡分片，EP = 32；组内有 4 个处理不同请求的 DP 副本。verl v0.9.0 的 [`RolloutConfig.__post_init__`](https://github.com/volcengine/verl/blob/v0.9.0/verl/workers/config/rollout.py) 会校验 `expert_parallel_size = tensor_model_parallel_size × data_parallel_size`，[`RolloutReplica`](https://github.com/volcengine/verl/blob/v0.9.0/verl/workers/rollout/replica.py) 的组规模是 TP × DP × PP。vLLM v0.27.1 的 [`FusedMoEParallelConfig`](https://github.com/vllm-project/vllm/blob/v0.27.1/vllm/model_executor/layers/fused_moe/config.py) 也按 TP / DP 形成专家组，不支持把这里写成 TP = 8、EP = 4。
@@ -452,8 +452,8 @@ Table: RL 系统特有的故障：信号、原因与排查
 ## 八、那十分钟
 
 ```mermaid
-%% 图：那十分钟的诊断流程
 %%{init: {"flowchart": {"curve": "linear", "rankSpacing": 24, "nodeSpacing": 24}}}%%
+%% 图：那十分钟的诊断流程
 flowchart TB
     A["<b>告警：reward 平台</b><br/>步时间不变，无报错"] --> R{"看 reward 按源<br/>某源 → 0，其余正常？"}
     R -->|是| RF["① ⑪ 沙箱池 / 验证服务"]
@@ -463,7 +463,7 @@ flowchart TB
     P -->|是| PF["③ ⑤ 训推不一致"]
     P -->|否| S{"看 staleness / 长度 / 同步耗时<br/>三者都涨？"}
     S -->|是| SF["④ staleness"]
-    S -->|否| N["<b>⑤ 未命中这四类常见系统故障</b><br/>转查算法 / 数据 / 学习率 / 课程"]
+    S -->|否| N["<b>⑤ 未命中这四类常见系统故障</b><br/>转查<br/>• 算法<br/>• 数据<br/>• 学习率<br/>• 课程"]
     RF ~~~ VF ~~~ PF ~~~ SF
 ```
 
@@ -497,7 +497,7 @@ RL 任务向调度器申请的不是"N 张卡"，是一组异质资源加几个�
 
 Table: 引擎对平台的要求
 
-一句话：**RL 任务是平台上第一种"训练 + 服务 + 批处理"三合一的工作负载**，调度器要么把它当三个任务加一层编排（Ray 在做的事），要么把"异质 gang"做成一等公民。
+**RL 任务是平台上第一种"训练 + 服务 + 批处理"三合一的工作负载**，调度器要么把它当三个任务加一层编排（Ray 在做的事），要么把"异质 gang"做成一等公民。
 
 ## 十、自测
 
