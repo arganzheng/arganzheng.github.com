@@ -10,7 +10,7 @@ updated: 2026-11-14
 
 上一篇算出 FLUX.1-dev 一步 74 TFLOPs、eager 下 MFU 只有 0.31。这一篇讨论**不改变这 74 TFLOPs**（或改变得可控）的全部单卡手段：让同样的 FLOPs 跑得更快（换 attention 后端、编译、量化到 FP8 / INT4 用更快的 Tensor Core），以及让 31.5 GiB 的权重装进 24 GB 的卡（三段的 offload、逐层 offload、VAE 分块）。它们在账上改的是 $$\eta$$ 与字节，不是 FLOPs 的公式。
 
-单卡优化的顺序有讲究：先做**无损**的（后端、编译、offload、VAE 分块——输出与基线 bit-exact 或只有浮点漂移），再做**有损**的（FP8、INT4、8-bit attention——输出可见地变了，需要质量预算）。三个引擎的文档都把 flag 分成这两栏，本文也按这个顺序。
+单卡优化的顺序是先做**无损**的（后端、编译、offload、VAE 分块——输出与基线 bit-exact 或只有浮点漂移），再做**有损**的（FP8、INT4、8-bit attention——输出可见地变了，需要质量预算）。三个引擎的文档都把 flag 分成这两栏，本文也按这个顺序。
 
 本篇要回答的核心问题是：
 
@@ -21,20 +21,16 @@ updated: 2026-11-14
 ### 1. 4090 上放 12B：六种手段各改账上的哪一项
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：六种手段各改账上的哪一项：attention 后端、编译与融合改 η，量化改峰值与权重字节，offload 改权重字节，VAE tiling 改解码峰值
 flowchart LR
     subgraph OPT["六种手段"]
         direction TB
-        A["attention 后端
-FA2 → FA3 / SageAttention"]
-        C["torch.compile / CUDA graph
-小算子融合、launch 摊平"]
-        F["融合 kernel
-adaLN · QK-norm+RoPE · GELU epilogue"]
-        Q["量化 FP8 / INT4
-用 2× / 4× 吞吐的 Tensor Core"]
-        O["offload
-三段轮流在卡上 · 逐层预取"]
+        A["<b>attention 后端</b><br/>FA2 → FA3 / SageAttention"]
+        C["<b>torch.compile / CUDA graph</b><br/>• 小算子融合<br/>• launch 摊平"]
+        F["<b>融合 kernel</b><br/>• adaLN<br/>• QK-norm+RoPE<br/>• GELU epilogue"]
+        Q["<b>量化 FP8 / INT4</b><br/>用 2× / 4× 吞吐的 Tensor Core"]
+        O["<b>offload</b><br/>• 三段轮流在卡上<br/>• 逐层预取"]
         T["VAE tiling / slicing"]
     end
     subgraph LEDGER["改账上的哪一项
@@ -75,13 +71,13 @@ Table: 六种手段逐项叠加的账
 
 表里"输出"一列的 PSNR / SSIM 都是对同 seed 基线图的距离，第五章第 4 节解释这几个数怎么读。
 
-三个结论：
+**结论**：
 
 - **编译是最大的一项无损收益**（1.56×）：扩散是形状固定、步数固定、每步相同的负载，几乎是 `torch.compile` 的理想用例；eager 下 GEMM 之外的几十个小算子占了近一半时间。
 - **量化的收益来自 Tensor Core 峰值，不来自字节**：FLUX 单请求已经 compute-bound，权重从 22 GiB 变 11 GiB 本身不提速；提速的是 FP8 Tensor Core 的 2× 吞吐。这与 LLM decode 里"权重减半 → 时间减半"的逻辑相反。
 - **24 GB 卡上的问题首先是装下**：不量化要靠 offload（慢 3–5 倍，因为每步搬 22 GiB 权重过 PCIe），量化到 INT4 之后 6.5 GiB 常驻，才谈得上快。
 
-### 2. 这九样东西，哪些搬得走
+### 2. 占显存的九样东西，哪些搬得走
 
 单卡优化听起来是六种手段，落到显存上只有一个问题：**在某个时刻，哪些东西必须在卡上**。把一次 FLUX 1024² 生成里占显存的东西列出来，上面那张图的每条边都能对上这张表里的一行。
 
@@ -99,7 +95,7 @@ Table: 六种手段逐项叠加的账
 
 Table: 一次 FLUX 1024² 生成里占显存的九样东西，哪些搬得走
 
-四条读法：
+**说明**：
 
 1. **搬得走的只有三行权重（第 1、2、6 行）。**激活、latent、编译产物都搬不了，所以 offload 的上限是算得出来的：三段合计 31.5 GiB 最多压到 DiT 段的 22.5 GiB（模型级），再往下就只能逐层——而逐层付的不是显存，是第 2 行每步重搬一遍。
 2. **24 GB 的卡上跑 12B 只有两条路**：让第 2 行每步搬一遍（整步慢到 PCIe 的 0.9 s，比计算本身还长），或者把第 2 行换成第 3 行（6.5 GiB 常驻，代价是一份质量预算）。没有第三条。
@@ -129,24 +125,20 @@ Table: 本文的章节安排
 [《负载画像》](/diffusion-inference-workload-anatomy-and-cost-ledger.html)的字节账：FLUX 三段权重 31.5 GiB，但 DiT 段只需 22.5 GiB。offload 的全部内容就是**让不在用的部分不占显存**，粒度从粗到细有三种：
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：offload 的三种粒度：模型级三段轮流上卡，顺序级逐层搬入搬出，分组级在另一条 stream 上预取下一组
 flowchart TB
     subgraph M["模型级：pipeline.enable_model_cpu_offload()"]
         direction LR
-        M1["文本编码器 → GPU
-算完 → CPU"] --> M2["DiT → GPU
-28 步 → CPU"] --> M3["VAE → GPU
-解码"]
+        M1["<b>文本编码器 → GPU</b><br/>算完 → CPU"] --> M2["<b>DiT → GPU</b><br/>28 步 → CPU"] --> M3["<b>VAE → GPU</b><br/>解码"]
     end
     subgraph S["顺序级：enable_sequential_cpu_offload()"]
         direction LR
-        S1["每个子模块用时搬入
-用完搬出（逐层 / 逐块）"]
+        S1["<b>每个子模块（逐层 / 逐块）</b><br/>• 用时搬入<br/>• 用完搬出"]
     end
     subgraph G["分组级：enable_group_offload() / --dit-layerwise-offload"]
         direction LR
-        G1["按 block 分组，下一组在另一条 stream 上预取、与当前组的计算重叠
-显存 = 两组；搬运隐藏在计算后面（如果计算够长）"]
+        G1["<b>按 block 分组</b><br/>• 下一组在另一条 stream 上预取、与当前组的计算重叠<br/>• 显存 = 两组<br/>• 搬运隐藏在计算后面（如果计算够长）"]
     end
     M -. "显存 = max(三段) = DiT 22.5 GiB；每次生成搬 31 GiB" .-> S
     S -. "显存 = 一层；每步搬 22 GiB 权重，PCIe 25 GB/s → 每步 +0.9 s" .-> G
@@ -168,7 +160,7 @@ Table: offload 的三种粒度
 
 分组预取的收益完全取决于**每层的计算时间与搬运时间之比**。Wan 14B 一层权重 0.67 GB、搬运 27 ms（25 GB/s），而一层的计算在 720p 81 帧上是 29 s / 40 = 0.73 s——搬运只占 4%，可以完全藏在计算后面；SGLang 的文档给出 Wan A14B 显存从 40 GB 降到约 11 GB、速度几乎不变，并且对 Wan / MOVA 一类视频模型**默认开启**。FLUX 一层权重 0.39 GB、搬运 16 ms，而 1024² 上一层计算只有 154 / 57 = 2.7 ms——搬运是计算的 6 倍，逐层 offload 会让每步慢到 H2D 的速度（≈ 22 GiB / 25 GB/s ≈ 0.9 s）。所以同一个 flag 在视频模型上"免费"、在图像模型上"慢 6 倍"，SGLang 的性能指南明确建议图像模型关掉它（`--dit-layerwise-offload false`），并给出 `--dit-offload-prefetch-size` 调预取深度。
 
-两条 stream 怎样交替，按时间排开看最清楚。预取深度 1（卡上同时只有"正在算的一层"与"正在搬的下一层"），FLUX 1024² 一步的开头：
+**两条 stream 的交替**：预取深度 1（卡上同时只有"正在算的一层"与"正在搬的下一层"），FLUX 1024² 一步的开头：
 
 | 时刻（ms） | 拷贝 stream（H2D） | 计算 stream | 计算 stream 在干什么 |
 |---|---|---|---|
@@ -191,7 +183,7 @@ Table: FLUX 逐层预取的两条 stream（预取深度 1）
 - **独立服务 / 独立卡**：文本编码器作为一个 stage 单独部署，输出 embedding 传给 DiT 的卡——[《serving 形态》](/diffusion-serving-shapes-batching-disaggregation-and-cost.html)的三段分离；vLLM-Omni 的 stage-based 部署与 SGLang 的 disaggregation 都支持；
 - **不加载**：SD3 允许推理时不加载 T5（只用两个 CLIP），省 9 GiB，代价是文字渲染与复杂 prompt 变差（算法地图 《[多模态（08）：Latent diffusion、DiT 与文生图配方](/latent-diffusion-dit-and-text-to-image-recipes.html)》的消融）。
 
-另一个细节：**prompt embedding 缓存**。同一个 prompt 被反复请求（同 prompt 多 seed、批量出图）时，文本编码器的输出可以按 prompt 缓存——vLLM-Omni 的 `PromptEmbedCache`（`diffusion/cache/prompt_embed_cache.py`：包住 pipeline 的 `encode_prompt`，按可哈希的调用参数做 LRU）；每条 4 MiB，缓存一千条 4 GiB。diffusers 的 `text_kv_cache` hook（`hooks/text_kv_cache.py`）是另一回事：在一次生成之内把每个 block 的文本 K / V 投影算一次、跨步复用，目前只接了 NucleusMoE-Image 的 block。这是扩散推理里唯一像"前缀缓存"的东西。
+**prompt embedding 缓存**。同一个 prompt 被反复请求（同 prompt 多 seed、批量出图）时，文本编码器的输出可以按 prompt 缓存——vLLM-Omni 的 `PromptEmbedCache`（`diffusion/cache/prompt_embed_cache.py`：包住 pipeline 的 `encode_prompt`，按可哈希的调用参数做 LRU）；每条 4 MiB，缓存一千条 4 GiB。diffusers 的 `text_kv_cache` hook（`hooks/text_kv_cache.py`）是另一回事：在一次生成之内把每个 block 的文本 K / V 投影算一次、跨步复用，目前只接了 NucleusMoE-Image 的 block。这是扩散推理里唯一像"前缀缓存"的东西。
 
 ### 3. 24 GB 卡上的 FLUX
 
@@ -219,8 +211,8 @@ Table: FLUX attention 各后端的效率
 
 SageAttention 把 $$Q$$、$$K$$ 按 block 平滑后量化到 INT8，用 INT8 Tensor Core 算 $$QK^\top$$（Ada / Hopper 上 INT8 吞吐是 bf16 的 2×），softmax 后的 $$P$$ 与 $$V$$ 用 FP16 / FP8 累加。它的误差在 LLM 上会累积到 logits、改变采样的 token；在扩散上却几乎不可见——两个原因：
 
-- **每一步的误差被后续步的去噪吸收**：扩散的每步是在预测"当前 latent 里的噪声"，一步的小误差相当于多加了一点噪声，下一步会把它当作噪声去掉。这是扩散模型对近似计算（低精度 attention、跨步缓存、稀疏 attention）普遍鲁棒的根源，也是[《跨步冗余》](/timestep-redundancy-caching-and-step-skipping.html)与[《视频：长序列 attention》](/video-diffusion-long-sequence-attention-and-sparsity.html)的前提；
-- **输出是像素而不是离散 token**：LLM 的一个 logit 错位就换了一个词，图像的一个像素值偏 1/255 不可见。
+1. **每一步的误差被后续步的去噪吸收**：扩散的每步是在预测"当前 latent 里的噪声"，一步的小误差相当于多加了一点噪声，下一步会把它当作噪声去掉。这是扩散模型对近似计算（低精度 attention、跨步缓存、稀疏 attention）普遍鲁棒的根源，也是[《跨步冗余》](/timestep-redundancy-caching-and-step-skipping.html)与[《视频：长序列 attention》](/video-diffusion-long-sequence-attention-and-sparsity.html)的前提；
+2. **输出是像素而不是离散 token**：LLM 的一个 logit 错位就换了一个词，图像的一个像素值偏 1/255 不可见。
 
 代价仍然存在：SageAttention 在细节纹理、文字渲染上有可测的 PSNR 下降（对基线图 30–35 dB），所以三个引擎都把它列在"有损"栏，SGLang 除了全局的 `--attention-backend sage_attn`，还允许按请求覆盖（采样参数 `--attention-backend-override sage_attn`，在 breakable CUDA graph、`torch.compile` 下会被拒绝），不必全局开。
 
@@ -292,24 +284,17 @@ FP8 只对**线性层的 GEMM**（占 FLUX 每步的 80%）生效，attention �
 4-bit 是另一个量级的问题：权重与激活都到 4 bit 时，两边的离群值都装不下 16 个量化级。LLM 的做法（SmoothQuant：把激活的离群值"搬"到权重上）不够——搬过去之后权重的离群值又量化不了。**SVDQuant**（Li 等 2024，ICLR 2025）的做法是**多加一条低秩分支吸收离群值**：
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：SVDQuant：激活平滑后权重做 SVD，前 32 个奇异值走 16-bit 低秩分支吸收离群值，剩余走 INT4 Tensor Core
 flowchart LR
-    X["激活 X（有离群值）"] --> SM["平滑：$$\hat X = X / s$$
-离群值搬到权重"]
+    X["激活 X（有离群值）"] --> SM["<b>平滑</b><br/>$$\hat X = X / s$$<br/>• 离群值搬到权重"]
     SM --> SPLIT
     subgraph W["权重 $$\hat W = W \cdot s$$（离群值集中）"]
         direction TB
-        SVD["SVD：$$\hat W = L_1 L_2 + R$$
-前 r=32 个奇异值
-→ $$L_1 L_2$$（16-bit）
-剩余 R → INT4"]
+        SVD["<b>SVD</b><br/>$$\hat W = L_1 L_2 + R$$<br/>• 前 r=32 个奇异值 → $$L_1 L_2$$（16-bit）<br/>• 剩余 R → INT4"]
     end
-    SPLIT["$$\hat X$$"] --> LR["低秩分支
-$$\hat X L_1 L_2$$
-（16-bit，秩 32，FLOPs 可忽略）"]
-    SPLIT --> Q4["低比特分支
-$$Q(\hat X) \cdot Q(R)$$
-（INT4 Tensor Core）"]
+    SPLIT["$$\hat X$$"] --> LR["<b>低秩分支</b><br/>$$\hat X L_1 L_2$$<br/>• 16-bit<br/>• 秩 32<br/>• FLOPs 可忽略"]
+    SPLIT --> Q4["<b>低比特分支</b><br/>$$Q(\hat X) \cdot Q(R)$$<br/>• INT4 Tensor Core"]
     LR --> ADD["+"]
     Q4 --> ADD
     ADD --> Y["输出"]
@@ -334,7 +319,7 @@ LLM 的 W4（GPTQ（逐层用二阶信息补偿误差的训练后权重量化方
 
 Table: LLM 量化评测与扩散量化评测的差别
 
-三个对基线图的度量各量什么：
+三个对基线图的度量：
 
 1. **PSNR**（peak signal-to-noise ratio，峰值信噪比）：两张图逐像素差的均方误差 MSE，换成 $$\text{PSNR} = 10 \log_{10} \frac{255^2}{\text{MSE}}$$ dB。它只看像素值差多少，不看差在哪里。
 2. **SSIM**（structural similarity）：在每个小窗口里比较两张图的局部均值、方差与协方差，取值 0–1，1 是完全相同；对整体亮度平移不如 PSNR 敏感，对结构（边缘、纹理）的破坏更敏感。
@@ -393,20 +378,13 @@ Table: DiT 特有的融合 kernel 模式
 ### 1. 顺序
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：单卡优化的顺序：bf16 基线 → 无损装下 → 无损算快 → 几乎不可见的有损 → 可见但可接受的有损 → 多卡或换模型
 flowchart TB
-    S0["bf16 eager 基线
-记录：每步 ms · 峰值显存 · 一组固定 seed 的输出图"] --> S1["无损：装下
-模型级 offload · VAE tiling
-（视频：逐层 offload）"]
-    S1 --> S2["无损：算快
-FA3 · torch.compile（或 breakable CUDA graph）· warmup 预定义分辩率"]
-    S2 --> S3["有损 I：几乎不可见
-FP8 线性层 · SageAttention
-门限：PSNR > 35 dB"]
-    S3 --> S4["有损 II：可见但可接受
-SVDQuant INT4（消费卡）· 跨步缓存（《跨步冗余》）· 稀疏 attention（《视频：长序列 attention》）
-门限：按产品定，PSNR 30 dB 上下"]
+    S0["<b>bf16 eager 基线</b><br/>记录：<br/>• 每步 ms<br/>• 峰值显存<br/>• 一组固定 seed 的输出图"] --> S1["<b>无损：装下</b><br/>• 模型级 offload<br/>• VAE tiling<br/>• 视频：逐层 offload"]
+    S1 --> S2["<b>无损：算快</b><br/>• FA3<br/>• torch.compile（或 breakable CUDA graph）<br/>• warmup 预定义分辩率"]
+    S2 --> S3["<b>有损 I：几乎不可见</b><br/>• FP8 线性层<br/>• SageAttention<br/>• 门限：PSNR > 35 dB"]
+    S3 --> S4["<b>有损 II：可见但可接受</b><br/>• SVDQuant INT4（消费卡）<br/>• 跨步缓存（《跨步冗余》）<br/>• 稀疏 attention（《视频：长序列 attention》）<br/>• 门限：按产品定，PSNR 30 dB 上下"]
     S4 --> S5["还不够 → 多卡（《多卡并行》）或换模型（《少步与自回归》）"]
 
     classDef ok fill:#eefaf0,stroke:#4d9a5c,color:#222
