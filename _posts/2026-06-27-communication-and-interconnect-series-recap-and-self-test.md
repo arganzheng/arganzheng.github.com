@@ -15,26 +15,26 @@ updated: 2026-11-23
 
 > **读完这八篇，你应该能回答哪些问题？[^q0] 哪些数字与结论必须能脱口而出？[^q1] 怎么判断自己是"读过"还是"掌握"了？[^q2]**
 
-先把整个系列放在一张图上——箭头是**推导或前置上的依赖**（箭头尾端的结论被箭头头端当作前提），不是阅读顺序：
+下图是整个系列，箭头是**推导或前置上的依赖**（箭头尾端的结论被箭头头端当作前提），不是阅读顺序：
 
 ```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 180}}}%%
+%%{init: {"flowchart": {"wrappingWidth": 205}}}%%
 %% 图：通信与互联系列全景：先造 α-β 尺子，再给 β 与 α 填数，汇合到 NCCL
 flowchart TB
-    N1["<b>01 集合通信原语与代价模型</b><br/>造一把尺子：$$T = \alpha + S/\beta$$<br/>α-β 模型与 ring all_reduce 的推导"]
+    N1["<b>01 集合通信原语与代价模型</b><br/>• 造一把尺子：$$T = \alpha + S/\beta$$<br/>• α-β 模型与 ring all_reduce 的推导"]
     N1 --> N2["<b>02 硬件互联</b><br/>给 $$\beta$$ 填上真实数字：PCIe / NVLink / IB"]
     N1 --> N3["<b>03 RDMA 与 GPUDirect</b><br/>给 $$\alpha$$ 填上真实数字：绕过 CPU"]
     N2 & N3 --> N4["<b>04 NCCL 架构</b><br/>在探测到的拓扑上选 ring / tree、channel、协议"]
-    N4 --> N5["<b>05 PyTorch 的通信栈</b><br/>ProcessGroupNCCL、stream、重叠"]
+    N4 --> N5["<b>05 PyTorch 的通信栈</b><br/>• ProcessGroupNCCL<br/>• stream<br/>• 重叠"]
     N5 --> N6["<b>06 nccl-tests、调优与排障</b><br/>把前五篇变成一条曲线与一棵决策树"]
-    N4 & N5 --> N7["<b>07 推理侧的通信</b><br/>custom all-reduce、KV 传输"]
-    N4 & N5 --> N8["<b>08 MoE 的通信</b><br/>all-to-all、DeepEP、GPU 发起"]
+    N4 & N5 --> N7["<b>07 推理侧的通信</b><br/>• custom all-reduce<br/>• KV 传输"]
+    N4 & N5 --> N8["<b>08 MoE 的通信</b><br/>• all-to-all<br/>• DeepEP<br/>• GPU 发起"]
 
 ```
 
 ## 一、总览：系列回答的问题与主线
 
-系列的一句话主张是：**每一次通信都在算两本账——带宽的账与延迟的账——分清在算哪本账，才知道该换算法、该换硬件、还是什么都不用换**。带宽的账看链路速率、算法的带宽效率、协议的有效载荷比例；延迟的账看步数、握手次数、kernel 启动、proxy 线程的响应，到 MoE 的 decode 还要加上一项发起速率。八篇用同一个四段法（算一算 → 看一看 → 测一测 → 比一比）在各自的层上把两本账各算一遍，并留下一套能在任何新机器上跑一遍的诊断工具集 comm-probe。
+系列的主张是：**每一次通信都在算两本账——带宽的账与延迟的账——分清在算哪本账，才知道该换算法、该换硬件、还是什么都不用换**。带宽的账看链路速率、算法的带宽效率、协议的有效载荷比例；延迟的账看步数、握手次数、kernel 启动、proxy 线程的响应，到 MoE 的 decode 还要加上一项发起速率。八篇用同一个四段法（算一算 → 看一看 → 测一测 → 比一比）在各自的层上把两本账各算一遍，并留下一套能在任何新机器上跑一遍的诊断工具集 comm-probe。
 
 | 篇 | 回答的问题 | 一句话结论 | 必记的数字 / 公式 |
 |---|---|---|---|
@@ -262,22 +262,22 @@ KV 传输回到带宽的账但是点对点、动态对端、无归约、要与�
 
 ### 1. 两本账与拐点：同一个 API，两种相反的答案
 
-整个系列反复算的是同一个式子。把它画成量与量之间的依赖，就是下面这张图——箭头是「决定」，不是数据流向：
+整个系列反复算的是同一个式子。下图是量与量之间的依赖，箭头是「决定」，不是数据流向：
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 200}}}%%
 %% 图：一次通信的时间由哪些量决定：n 与 S 经算法变成步数与字节，链路与协议决定 α 与 β，拐点把消息分到两本账
 flowchart TB
-    NS["<b>n、S</b><br/>参与者数与每 rank 字节<br/>由并行策略与框架给定"]
-    PATH["<b>链路与路径</b><br/>NVLink / PCIe / 网卡<br/>PIX … SYS、GDR 开不开"]
-    ALG["<b>算法 × 协议</b><br/>把 n、S 变成走几步、每步搬多少字节<br/>Ring / Tree / NVLS，LL / LL128 / Simple"]
-    AL["<b>α：每步的固定开销</b><br/>链路延迟 + 协议握手 + kernel launch"]
+    NS["<b>n、S</b><br/>• 参与者数与每 rank 字节<br/>• 由并行策略与框架给定"]
+    PATH["<b>链路与路径</b><br/>• NVLink / PCIe / 网卡<br/>• PIX … SYS、GDR 开不开"]
+    ALG["<b>算法 × 协议</b><br/>• 把 n、S 变成走几步、每步搬多少字节<br/>• Ring / Tree / NVLS，LL / LL128 / Simple"]
+    AL["<b>α：每步的固定开销</b><br/>• 链路延迟<br/>• 协议握手<br/>• kernel launch"]
     BE["<b>β：有效带宽</b><br/>链路速率 × 路径折扣 × 有效载荷比例"]
     T["<b>$$T = \text{步数} \times \alpha + \text{每 rank 字节} / \beta$$</b>"]
     K["<b>拐点 $$S^* = n\alpha\beta$$</b><br/>消息落在哪一侧，决定算哪本账"]
     L["<b>延迟的账</b><br/>• 减步数：Tree、NVLS、one-shot<br/>• 降 α：LL、NVLink、CUDA IPC<br/>• 合并：DDP bucket、group"]
     BW["<b>带宽的账</b><br/>• 换链路、多网卡、开 GDR<br/>• 提高有效载荷：LL → LL128 → Simple<br/>• 更多 channel"]
-    ISS["<b>第三项：发起速率 × 条数</b><br/>上千条小消息时 α 不再只付一次<br/>CPU proxy 线程 → IBGDA"]
+    ISS["<b>第三项：发起速率 × 条数</b><br/>• 上千条小消息时 α 不再只付一次<br/>• CPU proxy 线程 → IBGDA"]
     NS --> ALG
     PATH --> ALG
     PATH --> AL
