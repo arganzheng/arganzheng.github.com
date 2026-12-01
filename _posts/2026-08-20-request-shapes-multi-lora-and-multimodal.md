@@ -23,14 +23,14 @@ updated: 2026-11-24
 
 > **当一个 batch 里的请求各带不同的 LoRA、各带几张图片时，"一个模型、一份权重、一串 token"的假设在哪里破了？[^q0] vLLM 用什么把它重新缝起来，代价是多少？[^q1]**
 
-先回答上面的问题——这两问的答案，后面的章节都是它的展开：
+这两问的答案：
 
 - **multi-LoRA** 靠两件事：一是**一个 kernel 处理全部 adapter**——token 不按 adapter 物理重排，只是先算出一份"按 adapter 分好组的行号名单"，每个 adapter 的计算单元照名单去 gather（按索引取）自己的行；二是**槽位静态预分配 + 两层 LRU**——GPU 上按 `max_loras × max_lora_rank` 一次买断一排空槽，adapter 权重在磁盘 → CPU → GPU 槽位之间用两级 LRU 换入换出。
 - **多模态**靠三件事：encoder（ViT 等）**单独跑、单独算预算**，输出按图片哈希做**短期缓存**；prompt 里的图片位置先放普通占位 token，查表得到"形状对但值错"的 embedding，再用一张**布尔掩码**把 encoder 输出盖上去。
 - 两者都要**隔离 prefix cache**：往 KV 块哈希里多加一个键（adapter 名 / 图片哈希 + 偏移），否则不同 adapter、不同图片会错误地复用同一份 KV。
 - **代价**：multi-LoRA 花的是显存（静态买断）与 kernel launch 次数，不是 FLOPs；多模态花的主要是图片占位 token 的 KV（比 encoder 输出大约 20 倍、且伴随请求全程），encoder 输出本身既小又短命。
 
-两种扩展之前还有一层逐请求的输入变化，比它们常见得多：每个 `/v1/chat/completions` 请求带着自己的对话轮次、自己的工具定义、自己的 `tool_choice` 和模板开关，这些在进引擎之前就要被 chat template 压成一串 token id。它不打破上面任何一个假设——它产出的正是那串 token——但模板与模型不配，是线上"模型答非所问、工具从来不被调用、生成停不下来"最常见的原因。第二章先把这一段打开，第三、四章再看 LoRA 和图片。
+两种扩展之前还有一层逐请求的输入变化，比它们常见得多：每个 `/v1/chat/completions` 请求带着自己的对话轮次、自己的工具定义、自己的 `tool_choice` 和模板开关，这些在进引擎之前就要被 chat template 压成一串 token id。它不打破上面任何一个假设——它产出的正是那串 token——但模板与模型不配，是线上"模型答非所问、工具从来不被调用、生成停不下来"最常见的原因。
 
 ## 一、总览：假设在哪里破了
 
@@ -56,7 +56,7 @@ flowchart TB
     class KV out;
 ```
 
-逐节点要点：
+**说明**：
 
 - **请求带进来什么**（[第二章第 1 节](#1-每个请求带进来什么)）：这一篇的全部变化都来自请求自己带的东西，所以它们是**请求级**的——同一个 batch 里每行都可能不同，不能靠启动参数一次定下。
 - **先压成一串 token id**（[第二章](#二从-messages-到-token-idchat-template-与工具定义)）：渲染发生在引擎之外的 API 进程里，产出的正是前八篇假设的那串 token，所以它不破坏假设；但它决定了前缀能不能命中，也决定了模型能不能看懂工具格式。
@@ -83,11 +83,12 @@ flowchart TB
 
 Table: 输入变化带进来的新对象及其生命周期
 
-两件事值得先记住：**adapter 的显存是启动时买断的，图片的显存是跟着请求走的**——所以 multi-LoRA 的容量规划在启动参数里做完，多模态的容量规划必须按负载估算；**encoder 输出是全篇最短命的对象**，它只需要活到被盖进 embedding，真正长期占着显存的是那些图片占位 token 的 KV（第四章第 6 节会算这笔账）。
+**说明**：
+
+1. **adapter 的显存是启动时买断的，图片的显存是跟着请求走的**——所以 multi-LoRA 的容量规划在启动参数里做完，多模态的容量规划必须按负载估算；
+2. **encoder 输出是全篇最短命的对象**，它只需要活到被盖进 embedding，真正长期占着显存的是那些图片占位 token 的 KV（第四章第 6 节会算这笔账）。
 
 ### 3. 三个隐含假设
-
-把这条执行链路上的隐含假设摆出来：
 
 | 假设 | 它在哪里被依赖 | 谁打破它 |
 |---|---|---|
@@ -135,7 +136,7 @@ Table: 本文的章节安排
 
 > **一个 `/v1/chat/completions` 请求带着对话、工具定义和图片进门，它是怎么变成引擎看到的那串 token id 的？[^q2] 模板和模型不配时会坏在哪里？[^q3]**
 
-前八篇说"API Server 把请求变成 token id"时一笔带过。这一步全在 API Server 进程里，引擎侧（Scheduler、KV Cache、Worker）从头到尾只看到 `prompt_token_ids`；可模型能不能读懂这串 token，取决于它是不是按训练时的格式拼出来的。本章沿一个请求走一遍，再看拼错时的样子。
+前八篇说"API Server 把请求变成 token id"时一笔带过。这一步全在 API Server 进程里，引擎侧（Scheduler、KV Cache、Worker）从头到尾只看到 `prompt_token_ids`；可模型能不能读懂这串 token，取决于它是不是按训练时的格式拼出来的。
 
 ### 1. 每个请求带进来什么
 
@@ -160,11 +161,12 @@ Table: chat 请求里影响渲染的字段
 ### 2. 渲染流水线：从 HTTP 请求到 `EngineCoreRequest`
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 400}}}%%
 %% 图：一个 chat 请求在 API Server 进程里从 JSON 变成 EngineCoreRequest
 flowchart TB
   subgraph api["API Server 进程"]
     direction TB
-    req["<b>ChatCompletionRequest</b><br/>messages、tools、tool_choice<br/>chat_template_kwargs、图片 URL"]
+    req["<b>ChatCompletionRequest</b><br/>• messages、tools、tool_choice<br/>• chat_template_kwargs、图片 URL"]
     chk["<b>OnlineRenderer.render_chat()</b><br/>• 校验 tool_choice 与启动参数<br/>• tools → tool_dicts<br/>• 拒绝未受信任的请求级模板"]
     parse["<b>parse_chat_messages()</b><br/>• messages → ConversationMessage<br/>• 图片收进 mm_data，留下占位标记<br/>• 历史 tool_calls 的 arguments 转成 dict"]
     tmpl["<b>safe_apply_chat_template()</b><br/>• resolve_chat_template() 选模板<br/>• Jinja 渲染出 prompt 文本<br/>• add_generation_prompt 补上助手轮开头"]
@@ -177,7 +179,7 @@ flowchart TB
   ip -- "EngineCoreRequest（ZMQ）" --> core["<b>EngineCore 进程</b><br/>Scheduler 只看到 prompt_token_ids"]
 ```
 
-按代码走一遍（文件都在 v0.27.1 的 `vllm/` 下）：
+**说明**（文件都在 v0.27.1 的 `vllm/` 下）：
 
 1. **入口与校验。** `OpenAIServingChat._create_chat_completion()`（`entrypoints/openai/chat_completion/serving.py`）调 `render_chat_request()`，后者把活交给 `OnlineRenderer.render_chat()`（`renderers/online_renderer.py`）。这里先拦掉启动参数不支持的请求：`tool_choice="auto"` 要求服务端同时开了 `--enable-auto-tool-choice` 和 `--tool-call-parser`，`required` 或点名函数要求有 tool parser，否则直接返回错误；`tools` 被 `model_dump()` 成普通 dict（`tool_choice="none"` 且开了 `--exclude-tools-when-tool-choice-none` 时置空，模板里就不会出现工具定义）；请求自带的 `chat_template` 在 `validate_chat_template()` 里被拒，除非开了 `--trust-request-chat-template`。
 2. **解析消息。** `OnlineRenderer.preprocess_chat()` → `HfRenderer.render_messages()`（`renderers/hf.py`）→ `parse_chat_messages()`（`entrypoints/chat_utils.py`）。OpenAI 格式的消息被整理成模板认识的 `ConversationMessage`：图片、音频这类内容块交给 `MultiModalItemTracker` 收进 `mm_data`，原位置留一个占位标记（下一节）；`_postprocess_messages()` 把历史 assistant 轮里 `tool_calls[].function.arguments` 从 JSON **字符串**解析成 **dict**——OpenAI 协议里它是字符串，而 HF 的工具模板约定它是对象，模板会再用 `tojson` 把它写回文本。
@@ -200,7 +202,7 @@ flowchart TB
 3. `AutoTokenizer` 的模板，即 `tokenizer_config.json` 里那份；
 4. vLLM 为少数没发模板的模型准备的兜底文件（`get_chat_template_fallback_path()`）。
 
-四级都没有，`safe_apply_chat_template()` 抛 `ChatTemplateResolutionError`——transformers 4.44 起不再有"默认模板"。第 2 级的条件值得留意：带工具的请求跳过 processor 模板。以 Qwen2.5-VL-7B-Instruct 为例，它的 processor 模板（`chat_template.json`）里没有任何工具相关的分支，带 `tools` 的请求如果用它，工具定义就进不了 prompt。
+四级都没有，`safe_apply_chat_template()` 抛 `ChatTemplateResolutionError`——transformers 4.44 起不再有"默认模板"。注意第 2 级的条件：带工具的请求跳过 processor 模板。以 Qwen2.5-VL-7B-Instruct 为例，它的 processor 模板（`chat_template.json`）里没有任何工具相关的分支，带 `tools` 的请求如果用它，工具定义就进不了 prompt。
 
 **content format。** OpenAI 协议里一条消息的 `content` 既可以是字符串，也可以是内容块列表 `[{"type": "text", ...}, {"type": "image_url", ...}]`；模板对这两种写法的期待不同。`resolve_chat_template_content_format()` 在 `--chat-template-content-format auto`（默认）时解析模板的 Jinja 语法树（`_detect_content_format()`）：模板里有遍历 `message['content']` 各个元素的循环，判为 `openai`，否则判为 `string`。判定结果决定 `parse_chat_messages()` 怎么处理图片：
 
@@ -364,7 +366,7 @@ class LoRAKernelMeta:
 
 Table: LoRA 链上的三种编号
 
-记住一句话：**请求认 `lora_int_id`，显存认槽位，kernel 的 program 认自己在 grid 里的格号，再用格号查出槽位**。例子里 `lora_idx=1` 这一格查到槽位 1，于是它去 `lora_token_start_loc[1]=2` 开始的名单里取 3 行（第 0、1、5 行），乘 `lora_a_stacked[1]`；`lora_idx=0` 和 `lora_idx=3` 查到 −1，整格退出。
+**请求认 `lora_int_id`，显存认槽位，kernel 的 program 认自己在 grid 里的格号，再用格号查出槽位**。例子里 `lora_idx=1` 这一格查到槽位 1，于是它去 `lora_token_start_loc[1]=2` 开始的名单里取 3 行（第 0、1、5 行），乘 `lora_a_stacked[1]`；`lora_idx=0` 和 `lora_idx=3` 查到 −1，整格退出。
 
 有了名单，剩下的就是两次普通的小矩阵乘。vLLM v0.27.1 的实现是两个 Triton kernel（`vllm/lora/ops/triton_ops/`）：
 
@@ -377,7 +379,7 @@ Table: LoRA 的两个 Triton kernel
 
 结果：y 第 0、1、5 行 `+= B₁·(A₁·x)`，第 2 行 `+= B₂·(A₂·x)`，第 3、4 行只有基座输出。
 
-把上面的话对应到 kernel 源码里的关键几行（`_lora_shrink_kernel`；不想看代码的读者可以跳过这段，前面的图已经是全部原理）：
+对应到 kernel 源码里的关键几行（`_lora_shrink_kernel`；不想看代码的读者可以跳过这段，前面的图已经是全部原理）：
 
 ```python title="_lora_shrink_kernel 的关键几行"
 slice_id = tl.program_id(axis=1)
@@ -407,9 +409,9 @@ ram = tl.load(token_indices_sorted_by_lora_ids + lora_m_indices_start + cta_m_of
 > 「GPU 上一排槽位 + CPU 上一层缓存 + 最久未用淘汰」这套结构，对着连接池加二级缓存的经验大体读得通，但有两处要改口。第一，**容量是一次买断的**：槽位数和每个槽位的大小在启动时由参数定下，哪怕线上只用到一个 adapter，其余槽位的显存也一直占着——对象池可以先小后大、按需增长，这里不能，因为显存要在启动 profile 时一并算进 KV 池的扣除项。第二，**换入的代价是一次拷贝而不是一次构造**：淘汰一个 adapter 不会释放槽位，只是把另一份权重从主机内存拷进同一块显存；所以命中率低时的表现不是「变慢一点」，而是每步多出一次 PCIe 传输，并且这段时间 GPU 在等。规划的办法也因此不同：对象池看 QPS 和持有时间，这里直接数「同时在线的 adapter 有几个」，让它不超过槽位数。
 
 
-上一节的 kernel 假定"每个活跃 adapter 的 A、B 已经在 GPU 上、按槽位堆好"。这一节讲这些槽位怎么来、adapter 怎么进出。先给一句话版本：**GPU 上一开始就按 `max_loras` 个空槽把显存买断，adapter 权重在"磁盘 → CPU 内存 → GPU 槽位"两级楼梯上换入换出，每级各有一个 LRU；GPU 层被淘汰只是把槽位让出来（权重还在 CPU 层），CPU 层被淘汰才是真正丢掉。**
+上一节的 kernel 假定"每个活跃 adapter 的 A、B 已经在 GPU 上、按槽位堆好"。这些槽位怎么来、adapter 怎么进出，可以这么理解：**GPU 上一开始就按 `max_loras` 个空槽把显存买断，adapter 权重在"磁盘 → CPU 内存 → GPU 槽位"两级楼梯上换入换出，每级各有一个 LRU；GPU 层被淘汰只是把槽位让出来（权重还在 CPU 层），CPU 层被淘汰才是真正丢掉。**
 
-先看槽位。`BaseLinearLayerWithLoRA.create_lora_weights()` 在模型加载时为每个 LoRA 层一次性分配：
+`BaseLinearLayerWithLoRA.create_lora_weights()` 在模型加载时为每个 LoRA 层一次性分配：
 
 ```python title="create_lora_weights()：按 max_loras 预分配槽位"
 self.lora_a_stacked = tuple(torch.zeros(max_loras, 1, lora_a_out_size, self.input_size, dtype=lora_dtype, device=device)
@@ -524,30 +526,31 @@ Table: 有无 LoRA 时录的 CUDA graph
 
 基座量化不影响 LoRA 路径：`BaseLinearLayerWithLoRA._apply_sync()` 先调 `self._get_quant_method().apply(self.base_layer, x, bias)` 得到基座输出——这里的 `quant_method` 可以是 FP8、GPTQ、AWQ 任何一种——再把 `lora_dtype`（默认跟基座 dtype，量化基座时通常是 bf16）精度的 `B·A·x` 加上去。**LoRA 权重本身不量化**，所以第 4 节的显存账在 W4A16 基座上不变，只是相对占比更高（基座每卡从 17.6 GB 降到约 4.4 GB，8 个槽位的 1.44 GB 就成了显眼的一块）。
 
-两处延伸只点名：MoE 模型的 expert 权重也可以挂 LoRA（`FusedMoEWithLoRA`、`fused_moe_lora_op.py`，`enable_mixed_moe_lora_format` / `enable_moe_shared_loras` 控制格式）；多模态模型的视觉塔与 connector 也可以挂（`enable_tower_connector_lora`，`LoRAMappingType.TOWER / CONNECTOR`），第五章会回到它。
+两处延伸：MoE 模型的 expert 权重也可以挂 LoRA（`FusedMoEWithLoRA`、`fused_moe_lora_op.py`，`enable_mixed_moe_lora_format` / `enable_moe_shared_loras` 控制格式）；多模态模型的视觉塔与 connector 也可以挂（`enable_tower_connector_lora`，`LoRAMappingType.TOWER / CONNECTOR`），第五章会回到它。
 
 ## 四、多模态：一部分 embedding 不是查表得来的
 
 ### 1. 输入处理流水线：HF processor 的复用与缓存
 
-文本请求在第二章的渲染流水线里走到 tokenize 就结束了；多模态请求在那之后还要把图片变成像素张量、算出它会占多少 token、把占位符（placeholder：在 prompt 里替图片"占座"的 N 个特殊 token，N = 这张图会变成多少个 embedding）展开进 prompt——chat template 只写下了**一个**占位标记（[第二章第 3 节](#3-chat-template-从哪来content-format-与图片占位)），这里把它换成 N 个。先把一张图从进门到变成 KV 的完整路径摆出来——它跨了三个进程，两级缓存（processor cache、encoder cache）分别落在前两个进程的边界上，本章 1–4 节就是沿着这条路径展开：
+文本请求在第二章的渲染流水线里走到 tokenize 就结束了；多模态请求在那之后还要把图片变成像素张量、算出它会占多少 token、把占位符（placeholder：在 prompt 里替图片"占座"的 N 个特殊 token，N = 这张图会变成多少个 embedding）展开进 prompt——chat template 只写下了**一个**占位标记（[第二章第 3 节](#3-chat-template-从哪来content-format-与图片占位)），这里把它换成 N 个。一张图从进门到变成 KV 的完整路径跨了三个进程，两级缓存（processor cache、encoder cache）分别落在前两个进程的边界上：
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 260}}}%%
 %% 图：一张图从进门到变成 KV 的路径：API server 进程做输入处理与 processor cache，EngineCore 管 encoder cache，Worker 编码
 flowchart TB
   subgraph api["API server 进程：输入处理（第 1 节）"]
     img["<b>图片 + 文本 prompt</b><br/>MultiModalHasher 对原始像素算 mm_hash"] --> pcache{"processor cache 命中?"}
     pcache -- "未命中" --> hf["<b>HF processor</b><br/>resize / 切 patch → pixel_values"]
-    pcache -- "命中" --> nodata["data = None<br/>张量不再过 IPC"]
+    pcache -- "命中" --> nodata["<b>不重复传张量</b><br/>• data = None<br/>• 张量不再过 IPC"]
     hf --> ph["<b>PromptReplacement</b><br/>image → N 个 image_token，产出 PlaceholderRange"]
     nodata --> ph
   end
   ph -- "MultiModalFeatureSpec<br/>(mm_hash, mm_position, data)" --> ecm
   subgraph eng["EngineCore 进程：Scheduler（第 3、4 节）"]
-    ecm["<b>EncoderCacheManager</b><br/>check_and_update_cache / can_allocate<br/>扣 encoder_compute_budget"] --> so["<b>SchedulerOutput</b><br/>scheduled_encoder_inputs / free_encoder_mm_hashes"]
+    ecm["<b>EncoderCacheManager</b><br/>• check_and_update_cache<br/>• can_allocate<br/>• 扣 encoder_compute_budget"] --> so["<b>SchedulerOutput</b><br/>• scheduled_encoder_inputs<br/>• free_encoder_mm_hashes"]
   end
   subgraph wk["Worker 进程：GPUModelRunner.execute_model（第 2、3 节）"]
-    so --> enc["_execute_mm_encoder()：ViT embed_multimodal()<br/>先于 decoder 单独跑，输出写入<br/>encoder_cache#91;mm_hash#93;（普通 dict，显存）"]
+    so --> enc["<b>_execute_mm_encoder()</b><br/>• ViT embed_multimodal()<br/>• 先于 decoder 单独跑<br/>• 输出写入 encoder_cache#91;mm_hash#93;（普通 dict，显存）"]
     so --> emb["<b>embed_input_ids()</b><br/>占位 token 查表：形状对、值错"]
     enc --> merge["<b>_gather_mm_embeddings()</b><br/>is_mm_embed 掩码就地覆盖"]
     emb --> merge
@@ -602,17 +605,22 @@ def _merge_multimodal_embeddings(inputs_embeds, multimodal_embeddings, is_multim
 
 具体地，`is_multimodal` 这张 `[total_num_scheduled_tokens]` 的布尔掩码由 `GPUModelRunner._gather_mm_embeddings()` 构造：遍历本步每个请求、找出与 `[num_computed_tokens, num_computed_tokens + num_scheduled_tokens)` 窗口重叠的 `mm_features`（`get_mm_features_in_window()`），对每个重叠的图计算本步覆盖的是它的第 `start_idx` 到 `end_idx` 个占位，只取 encoder 输出的对应片段（`pos_info.get_embeds_indices_in_range()` 处理 `is_embed` 掩码下的下标换算）。掩码在 CPU pinned 内存上填好再传 GPU，避免 D2H 同步。
 
-下面用一个 13 token 的 prompt 把这几层下标对齐：`PlaceholderRange` 给出占位区间（offset=2，length=9），`is_embed` 挖掉区间里夹着的文本 token（位置 6 是一个换行），encoder 一共输出 8 个 embedding e0..e7；chunk 窗口再把区间切成两半，每半只取 encoder 输出的对应片段：
+**例子**：用一个 13 token 的 prompt 把这几层下标对齐。`PlaceholderRange` 给出占位区间（offset=2，length=9），`is_embed` 挖掉区间里夹着的文本 token（位置 6 是一个换行），encoder 一共输出 8 个 embedding e0..e7；chunk 窗口再把区间切成两半，每半只取 encoder 输出的对应片段：
 
 ![占位区间、is_embed 掩码、encoder 输出下标与两个 chunk 窗口的对齐](/img/in-post/request-shapes-multi-lora-and-multimodal-placeholder-align.svg)
 
-最后一步就是 `inputs_embeds[is_mm_embed] = mm_embeds_flat`——盖掉查表得到的占位 embedding。注意两点：位置 6 的换行虽然在占位区间内，但 `is_embed=0`，它保留查表 embedding，encoder 输出的下标也跳过它；chunk 2 的 `start_idx=4` 是"encoder 输出的第 4 个"而不是"占位区间的第 5 个位置"——`get_embeds_indices_in_range()` 做的正是这两个坐标系之间的换算。
+最后一步就是 `inputs_embeds[is_mm_embed] = mm_embeds_flat`——盖掉查表得到的占位 embedding。
+
+**说明**：
+
+1. 位置 6 的换行虽然在占位区间内，但 `is_embed=0`，它保留查表 embedding，encoder 输出的下标也跳过它；
+2. chunk 2 的 `start_idx=4` 是"encoder 输出的第 4 个"而不是"占位区间的第 5 个位置"——`get_embeds_indices_in_range()` 做的正是这两个坐标系之间的换算。
 
 encoder 输出从 `self.encoder_cache[mm_hash]` 取——这是一个普通的 `dict[str, torch.Tensor]`，不是预分配的显存池。取不到会 `RuntimeError("Encoder cache miss")`，唯一的例外是 EAGLE 的 draft 多看了一个位置、读到了尚未编码的下一张图（调度器与 runner 用 `shift_computed_tokens=1` 表达这个偏移，见[《GPU 执行》的投机解码一章](/gpu-execution-kernels-and-graphs.html#六能不能少跑几轮模型-投机解码)）。
 
 ### 3. encoder 的独立执行与预算
 
-先用一句话建立这两节的画面：**encoder 是一道单独的菜，有自己的锅（每步的计算预算）和临时盘子（encoder cache）；菜做好先放盘子里，decoder 要用时从盘子里取；等这张图的占位区间 prefill 完、菜上桌了，盘子就可以收走**。第 3 节讲锅——encoder 怎么单独跑、预算怎么算、预算不够时调度器怎么办；第 4 节讲盘子——`EncoderCacheManager` 怎么给盘子记账。
+可以这么理解：**encoder 是一道单独的菜，有自己的锅（每步的计算预算）和临时盘子（encoder cache）；菜做好先放盘子里，decoder 要用时从盘子里取；等这张图的占位区间 prefill 完、菜上桌了，盘子就可以收走**。第 3 节讲锅——encoder 怎么单独跑、预算怎么算、预算不够时调度器怎么办；第 4 节讲盘子——`EncoderCacheManager` 怎么给盘子记账。
 
 encoder（ViT / 音频编码器）不是 decoder forward 的一部分——它在 `execute_model` 里**先于** decoder 单独跑（`GPUModelRunner._execute_mm_encoder()`）：从 `scheduler_output.scheduled_encoder_inputs` 取出本步要编码的项，`group_and_batch_mm_kwargs()`（`vllm/v1/worker/utils.py`）按模态分组、同模态的项拼成一个 batch，调用模型的 `embed_multimodal(**kwargs)`（`SupportsMultiModal` 协议，`vllm/model_executor/models/interfaces.py`），输出按 `mm_hash` 写进 `self.encoder_cache`。视觉编码器可以有自己的 CUDA graph（`EncoderCudaGraphManager`，`vllm/v1/worker/encoder_cudagraph.py`）。TP 下有两种切法（`MultiModalConfig.mm_encoder_tp_mode`）："weights" 按 TP 切 ViT 权重（默认），"data" 每卡持有完整 ViT、把图片分给各卡（`run_dp_sharded_vision_model()`，`vllm/model_executor/models/vision.py`）——ViT 很小，切权重通信占比高，切数据往往更快。
 
@@ -654,11 +662,12 @@ Table: EncoderCacheManager 的字段
 一个 `mm_hash` 在这套账里的状态迁移如下（`freeable` 与 `cached` 之间可以来回，`freed` 之后 worker 才真正释放显存）：
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 330}}}%%
 %% 图：EncoderCacheManager 里一个 mm_hash 的状态迁移：不在 cache → 本步调度 → cached → freeable → freed
 flowchart TB
   none["<b>不在 cache</b><br/>（未编码，或已被 worker pop）"]
-  none -- "can_allocate() 通过 → allocate()<br/>扣 num_free_slots，引用 +1" --> sched["本步 scheduled_encoder_inputs<br/>worker _execute_mm_encoder() 写入 dict"]
-  sched --> cached["cached#91;mm_hash#93;<br/>= 引用它的 request_id 集合<br/>引用数 > 0，不可驱逐"]
+  none -- "can_allocate() 通过 → allocate()<br/>扣 num_free_slots，引用 +1" --> sched["<b>本步 scheduled_encoder_inputs</b><br/>worker _execute_mm_encoder() 写入 dict"]
+  sched --> cached["<b>cached#91;mm_hash#93;</b><br/>• = 引用它的 request_id 集合<br/>• 引用数 > 0，不可驱逐"]
   cached -- "另一请求 check_and_update_cache()<br/>命中：引用 +1，不再调度 encoder" --> cached
   cached -- "占位区间 prefill 完 /<br/>请求结束或被抢占<br/>free_encoder_input()，引用归零" --> freeable["<b>freeable（FIFO）</b><br/>可被驱逐，但输出仍在 dict 里"]
   freeable -- "新请求引用同一张图<br/>从 freeable 摘出，引用 +1" --> cached
