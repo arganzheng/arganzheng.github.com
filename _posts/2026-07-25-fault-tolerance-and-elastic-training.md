@@ -340,7 +340,7 @@ Table: 检测矩阵：显式 / 隐式 / 静默 × 五层
 
 PyTorch 的 NCCL 后端对每一次集合通信记一个 `WorkNCCL`，`torch/csrc/distributed/c10d/ProcessGroupNCCL.cpp` 的 `Watchdog::runLoop()` 在独立线程里轮询这些 work，`WorkNCCL::checkTimeout()` 比较"从 enqueue 到现在"与进程组的 timeout（`init_process_group(timeout=)`，默认值 `ProcessGroupNCCL.hpp` 的 `kProcessGroupNCCLDefaultTimeout` = 10 分钟）。超时怎么处理由 `TORCH_NCCL_ASYNC_ERROR_HANDLING` 决定，2.13 的默认是 `3`（`ErrorHandlingMode::SkipCleanUp`）：abort communicator 并把异常抛给主线程，进程随之退出——把隐式故障**转化为显式故障**，让 agent 能看到。设为 `0`（`NoHandling`）时超时只记日志不动作，训练会永远挂着。`TORCH_NCCL_BLOCKING_WAIT` 是另一条路：主线程同步等待、不创建 watchdog，一般不用。
 
-与本篇相关的还有四个变量（均在 `ProcessGroupNCCL.hpp` 定义、`.cpp` 里 `getCvar*` 读取默认值）：
+与本篇相关的变量有五个（均在 `ProcessGroupNCCL.hpp` 定义、`.cpp` 里 `getCvar*` 读取默认值）：
 
 | 变量 | 2.13 默认 | 作用 |
 |---|---|---|
@@ -350,7 +350,7 @@ PyTorch 的 NCCL 后端对每一次集合通信记一个 `WorkNCCL`，`torch/csr
 | TORCH_NCCL_COORD_CHECK_MILSEC | 1000 | HeartbeatMonitor 轮询间隔 |
 | TORCH_NCCL_PROPAGATE_ERROR | false | 一个进程组出错时把错误传播到其他进程组 |
 
-Table: 与容错相关的四个 TORCH_NCCL_* 变量
+Table: 与容错相关的五个 TORCH_NCCL_* 变量
 
 `HeartbeatMonitor::runLoop()` 解决的是"看门狗自己死了"的问题：watchdog 线程在 `cudaEventQuery` 这类调用里卡住时，谁来发现？答案是再来一个只看 watchdog 心跳的线程，8 分钟没心跳就 dump 调试信息（[《长时训练的可观测与运维》](/long-running-training-observability-and-operations.html)的 Flight Recorder）并终止进程。这两层超时——集合通信 10 分钟、watchdog 心跳 8 分钟——是 PyTorch 自带的 hang 检测上限，toy `watchdog` 在 gloo 上演示同一件事：2 个 rank、进程组超时 3 秒，rank 1 在 all-reduce 前睡 6 秒，rank 0 的实测是——
 
