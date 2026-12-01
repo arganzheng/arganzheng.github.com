@@ -44,7 +44,7 @@ flowchart TB
     subgraph PF["切层 + patch：PipeFusion"]
         direction LR
         P1["卡 0：层 1–14"] --> P2["卡 1：层 15–28"] --> P3["卡 2：层 29–42"] --> P4["卡 3：层 43–57"]
-        PFN["<b>patch 流水</b><br/>• latent 切 M 个 patch 依次流过<br/>• attention 的 K/V 用上一步的（stale）"]
+        PFN["<b>patch 流水</b><br/>• latent 切 M 个 patch 依次流过<br/>• attention 的 K/V：还没算到的 patch 用上一步的（stale）"]
     end
     subgraph TP["切权重：张量并行 / FSDP"]
         direction LR
@@ -318,7 +318,7 @@ latent 切成 $$p$$ 个空间 patch，每卡一个 patch、**复制全部权重*
 
 ### 3. PipeFusion：patch 级流水线
 
-PipeFusion 把**层**切到 $$p$$ 个 stage（每卡持 $$L/p$$ 层，权重切 $$1/p$$），把 latent 切成 $$M$$ 个 patch；每步里 $$M$$ 个 patch 依次流过 $$p$$ 个 stage，像 TeraPipe 一样形成流水线——stage 1 算 patch 2 时 stage 2 在算 patch 1。attention 需要的"其他 patch 的 K / V"用上一步的 stale 值（本 stage 存自己那些层的全部 patch 的 K / V：$$2 N d \cdot L/p$$，FLUX 4 stage 0.8 GB）。stage 间只传 patch 的激活边界：每步每 stage 发出 $$N d$$（分 $$M$$ 片），**与层数无关**——是 SP 的 $$1/L$$。
+PipeFusion 把**层**切到 $$p$$ 个 stage（每卡持 $$L/p$$ 层，权重切 $$1/p$$），把 latent 切成 $$M$$ 个 patch；每步里 $$M$$ 个 patch 依次流过 $$p$$ 个 stage，像 TeraPipe 一样形成流水线——stage 1 算 patch 2 时 stage 2 在算 patch 1。attention 需要的"其他 patch 的 K / V"：排在当前 patch 之前的，本步已经算过，用本步的值；排在之后的用上一步的 stale 值（本 stage 存自己那些层的全部 patch 的 K / V：$$2 N d \cdot L/p$$，FLUX 4 stage 0.8 GB）。stage 间只传 patch 的激活边界：每步每 stage 发出 $$N d$$（分 $$M$$ 片），**与层数无关**——是 SP 的 $$1/L$$。
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 280}}}%%
