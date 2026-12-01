@@ -443,6 +443,6 @@ elif self.loss_type == "dapo": ...
 
 ## 下一篇
 
-四篇正文到此结束：模型怎么加载与前向、怎么生成、数据怎么变成 `input_ids` 与 `labels`、LoRA 与三种 loss 各在哪一行。总结篇把它们压成一张「问题 → 文件 → 函数」的索引表，回顾贯穿六个库的几条设计线（注册表 + 字符串键、Rust / Arrow 内核 + Python 壳、`-100` 一个约定串起三个库、`disable_adapter` 一个上下文省一份模型），再给一套自测。
+四篇正文到此结束：模型怎么加载与前向、怎么生成、数据怎么变成 `input_ids` 与 `labels`、LoRA 与三种 loss 各在哪一行。总结篇把它们压成一张「问题 → 文件 → 函数」的索引表，回顾贯穿五个库的几条设计线（注册表 + 字符串键、Rust / Arrow 内核 + Python 壳、`-100` 一个约定串起三个库、`disable_adapter` 一个上下文省一份模型），再给一套自测。
 
 [^q0]: `get_peft_model` → `PeftModel` → `LoraModel.inject_adapter`：`named_modules` 逐个用 `target_modules` 匹配（`all-linear` 先展开成所有 `nn.Linear` 减 `lm_head`），命中的 `setattr` 换成 `lora.Linear(base_layer)`，`update_layer` 建 `lora_A`（`[r, in]`，kaiming）、`lora_B`（`[out, r]`，零）、`scaling = α/r`，最后冻结不带 `lora_` 的参数。`SFTTrainer._prepare_dataset`：套模板 / 拼 prompt+completion 得 `input_ids` 与 `assistant_masks` / `completion_mask`，一次 `map` 跑 `build_labels`——所有 mask 位为 1 则 `labels = input_ids`，否则 `-100`；collator 只 pad（labels 填 `-100`）。`dpo_loss`：`-F.logsigmoid(beta * ((chosen_logps - ref_chosen_logps) - (rejected_logps - ref_rejected_logps)))`。GRPO：`advantages = (rewards - 组均值) / (组标准差 + 1e-4)`，`_compute_loss` 里 `coef_1 = exp(logπ − logπ_old)`、`coef_2 = clamp(coef_1, 1−ε_low, 1+ε_high)`、`-min(coef_1·A, coef_2·A) + β·KL`，按 `loss_type` 归一。详见[第二章](#二peft找到要换的层)至[第七章](#七trlgrpo)。
