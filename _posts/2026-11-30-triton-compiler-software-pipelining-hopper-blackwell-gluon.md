@@ -161,7 +161,7 @@ if (canUseAsyncCp || isTMALoad(op)) {
 %a_52 = ttg.local_load %a_51 token %a_50 : ... -> tensor<128x16xbf16, #ttg.dot_op<{opIdx = 0, parent = #mma, kWidth = 2}>>   // ⑤ Prefetch：第 0 个 K 子块进寄存器
 %b_54 = ttg.local_load %b_53 token %a_50 : ... -> tensor<16x128xbf16, #ttg.dot_op<{opIdx = 1, parent = #mma, kWidth = 2}>>
 %acc_55:15 = scf.for %k = %c0_i32 to %K step %c32_i32 iter_args(%acc_70 = %cst, ..., %a_82 = %a_52, %b_83 = %b_54, ...) {   // ⑥ 15 个 iter_args
-  %a_89 = ttg.async_wait %a_74, %b_76 {num = 2 : i32}                                    // ⑦ 等下一次迭代的数据
+  %a_89 = ttg.async_wait %a_74, %b_76 {num = 2 : i32}                                    // ⑦ 等本次迭代的数据
   %a_91 = ttg.local_load %a_90 token %a_80 : memdesc<128x16xbf16> -> #dot_op             //    当前迭代第 1 个 K 子块 [0, 16]
   %b_93 = ttg.local_load %b_92 token %a_81
   %acc_94 = tt.dot %a_82, %b_83, %acc_70 : tensor<128x16xbf16, #dot_op> * tensor<16x128xbf16, #dot_op> -> tensor<128x128xf32, #mma>   // ⑧ dot：第 0 个子块（上轮预取）
@@ -185,9 +185,18 @@ ttg.local_dealloc %a
 1. ① **2 个缓冲**：`num_stages = 3` → latency 2 → `stageDiff = 2`。不是 3——`num_stages` 数的是 stage（load 的 stage 0、中间 1、`dot` 的 stage 2），缓冲数是 load 与 `dot` 的 stage 差。
 2. ③ **prologue 里 2 次 load**（每次 A、B 各一组）：迭代 0 与迭代 1 的，分别进缓冲 0 和 1；每次都带一个"这次迭代存在吗"的 mask（② 与 `%acc_39`），K 太小时 load 被谓词掉而不是越界。
 3. ④ ⑦ **`async_wait {num = 2}` 等的是最老的一批**：`num` 是"允许还在飞的 commit group 数"；每次迭代 A、B 各 1 组，允许 2 组在飞 = 允许最近一个迭代的 load 未完成 = 等待再之前那个迭代的到达。循环体里等的是"本次迭代要用的数据"，它在两个迭代前发出。
-4. ⑨ load 发在 `dot` 之后、`dot` 用的缓冲是刚刚 `wait` 到的那个，新 load 写的是上一轮 `dot` 用完的那个——**stage 高的先执行**（§二.3 的 cluster 顺序）保证了缓冲的读写不冲突，不需要额外 barrier（`async_wait` 之后 `LowerLoops` 插的 `local_load` 与下一轮 `async_copy` 之间的 WAR 由[《TritonGPU 到 LLVM 的下降》](/triton-compiler-lowering-tritongpu-to-llvm.html)的 `Membar` 分析保证）。
+4. ⑨ load 发在本轮的 `local_load` 之后，写的正是本轮 `local_load` 刚读完的那个缓冲（迭代 i 的数据在缓冲 i % 2，迭代 i+2 的也是）——**stage 高的先执行**（§二.3 的 cluster 顺序）保证了同一缓冲先读后写（`async_wait` 之后 `LowerLoops` 插的 `local_load` 与本轮 ⑨ 的 `async_copy` 之间的 WAR 由[《TritonGPU 到 LLVM 的下降》](/triton-compiler-lowering-tritongpu-to-llvm.html)的 `Membar` 分析保证）。
 5. ⑤ ⑧ ⑩ ⑪ `Prefetch` 的痕迹：K = 32 拆成两个 16，每轮两条 `dot`，第 0 个子块在上一轮末尾就 `local_load` 好了（作为 iter_arg `%a_82` 传进来）。
 6. ⑥ 15 个 iter_args：累加器 1 + 指针 2 + 缓冲下标 2 + `async` token 4 + 缓冲视图 2 + wait token 2 + 预取操作数 2。
+
+![两个缓冲与未完成的 commit group 在 prologue 和头两次循环里的变化](/img/in-post/software-pipelining-two-buffers-timeline.svg)
+
+**说明**：
+
+- 每行是一步执行之后的状态，圈码对应上面的 TTGIR；格子里的 `0：在飞` 指缓冲里是迭代 0 的数据，还没有到齐。A、B 各有两个缓冲，同一下标的状态相同，合画一格。
+- `async_wait {num = 2}` 留下最新的两组：prologue 里等掉 A0、B0，循环第 0 次的第二个 wait 等掉 A1、B1。
+- ⑦ 执行时未完成的只有两组，不用等；真正等数据的是 ⑩ 之前的那个 wait。
+- 迭代 2 写进缓冲 0 时，迭代 0 的两个 K 子块都已经由 `local_load` 读进寄存器。
 
 ## 四、Hopper：TMA、`wgmma`、mbarrier
 
@@ -368,7 +377,7 @@ ttng.wait_barrier %acc_2, %c0_i32                               // ④ 默认区
 
 ### 3. 自动划分怎么做
 
-`lib/Dialect/TritonGPU/Transforms/WarpSpecialization/`：`ScheduleLoops` 给 op 分 stage 的同时，warp specialization 用同一套 `CoarseSchedule` 给 op 分 **partition**（`loop.partition` 属性）：TMA load 一个分区、MMA 一个分区、其余留在默认区；`PartitionLoops` 把循环按分区切成几个独立的 `scf.for`；`LoadMMASpecialization` 在分区之间插 mbarrier 与 `arrive / wait`；`OptimizePartitionWarps` 决定每个分区几个 warp（`relayoutWarps`：把分区体当成一个独立的 `tt.func` 跑一遍 layout 推断，看最少几个 warp 能装下）与寄存器数；`RewritePartitionDependencies` 把跨分区的值变成 shared memory 传递。整个机制只对 `tl.range(..., warp_specialize=True)` 标记的循环启用（`tt.warp_specialize` 属性），且目前只在 Blackwell 上稳定——上一节的 Hopper 报错就是证据。
+`lib/Dialect/TritonGPU/Transforms/WarpSpecialization/` 与 `third_party/nvidia/lib/Dialect/NVWS/Transforms/`：`PartitionScheduling` 在数据流图上用启发式给 op 分 **partition**（`ttg.partition` 属性）：TMA load 一个分区、MMA 一个分区、其余留在默认区；`InsertAref` 把跨分区的值改成 shared memory 缓冲上的生产 / 消费（`nvws.aref` 的 put / get）；`LowerAref` 把它们变成多份缓冲、mbarrier 与 `arrive / wait`（内部跑 `AssignStagePhase` 定缓冲下标与 phase）；`PartitionLoops` 把循环按分区切成几个独立的 `scf.for`；`OptimizePartitionWarps` 决定每个分区几个 warp（按最大张量粗估每线程寄存器数，能装下就减半，下限是含 TMA load 的分区 2 个、读写 TMEM 的 4 个）与寄存器数，warp 数变了且体内有张量的分区由 `relayoutWarps` 当成一个独立的 `tt.func` 重跑一遍 layout 推断。整个机制只对 `tl.range(..., warp_specialize=True)` 标记的循环启用（`tt.warp_specialize` 属性），且目前只在 Blackwell 上稳定——第四章末尾的 Hopper 报错就是证据。
 
 ## 七、Gluon
 
@@ -433,7 +442,7 @@ flowchart LR
     subgraph gluon["Gluon（gl）"]
         direction TB
         g1["<b>前端</b><br/>• Python AST → 直接生成带 layout 的 TTGIR<br/>• 同一个 CodeGenerator，语义函数不同"]
-        g2["<b>少量清理</b><br/>canonicalize、ResolveAutoEncodings（gl.AutoLayout 的推断）、<br/>CombineTensorSelectAndIf、AllocateWarpGroups、OptimizeBarriers"]
+        g2["<b>少量清理</b><br/>canonicalize、ResolveAutoEncodings（gl.AutoLayout 的推断）、<br/>CombineTensorSelectAndIf、TMALowering、SCCP、CSE"]
         g3["TritonGPU → LLVM（同一套）"]
         g1 --> g2 --> g3
     end
@@ -443,9 +452,9 @@ flowchart LR
     class t2,t3,t4 skip
 ```
 
-`third_party/nvidia/backend/compiler.py` 的 `make_ttgir` 开头：`if knobs.compilation.enable_experimental_consan or is_gluon: … return` 分支——Gluon 的 TTGIR 只过几个不改变 layout 的 pass（`ttgpuir.add_inliner`、`add_canonicalizer`、`add_resolve_auto_encodings`、`add_allocate_warp_groups` 等），**前面三篇（[《layout 系统与 Linear Layout》](/triton-compiler-layouts-and-linear-layout.html)、[《layout 优化与 Tensor Core 路径》](/triton-compiler-layout-optimization-and-tensor-cores.html)、本篇）讲的全部自动 pass 一个不跑**。用户写的 layout 就是最终的 layout，用户放的 barrier 就是最终的 barrier。换来的是：写错 layout 编译器只报类型错误不会替你修，忘了 wait 就是数据竞争。
+`third_party/nvidia/backend/compiler.py` 的 `add_stages`：`Language.GLUON` 没有 `ttir` 阶段，`ttgir` 阶段走独立的 `gluon_to_ttgir`，不走 `make_ttgir`——Gluon 的 TTGIR 只过几个不做 layout 优化的 pass（`gluon.add_inliner`、`add_infer_coalesced_encodings`、`add_resolve_auto_encodings`、`add_canonicalizer`、`add_combine_tensor_select_and_if` 等），**前面三篇（[《layout 系统与 Linear Layout》](/triton-compiler-layouts-and-linear-layout.html)、[《layout 优化与 Tensor Core 路径》](/triton-compiler-layout-optimization-and-tensor-cores.html)、本篇）讲的全部自动 pass 一个不跑**。用户写的 layout 就是最终的 layout，用户放的 barrier 就是最终的 barrier。换来的是：写错 layout 编译器只报类型错误不会替你修，忘了 wait 就是数据竞争。
 
-Gluon 的意义超出"专家模式"：它是**编译器边界的制度化**。Triton 的设计承诺是"用户定 tile，编译器定 layout"（[《编译器的骨架》](/compiler-skeleton-ir-ssa-and-passes.html) §八.2）；十年的经验说这个承诺在规则 kernel 上兑现得很好、在前沿硬件的前沿 kernel 上兑现不了。Gluon 把边界画在了 TTGIR 这一层：往上（Python 前端、类型系统、运行时、缓存）和往下（TTGIR → LLVM → PTX 的 lowering，[《TritonGPU 到 LLVM 的下降》](/triton-compiler-lowering-tritongpu-to-llvm.html)）都复用，中间那段启发式的 layout 与调度决策由用户接管。新硬件特性（Blackwell 的 `tcgen05`、TMEM、Rubin）现在往往**先在 Gluon 里暴露**，等编译器的自动路径成熟再进 `tl`。
+Gluon 的意义超出"专家模式"：它是**编译器边界的制度化**。Triton 的设计承诺是"用户定 tile，编译器定 layout"（[《编译器的骨架》](/compiler-skeleton-ir-ssa-and-passes.html) §八.2）；这个承诺在规则 kernel 上兑现得很好、在前沿硬件的前沿 kernel 上兑现不了。Gluon 把边界画在了 TTGIR 这一层：往上（Python 前端、类型系统、运行时、缓存）和往下（TTGIR → LLVM → PTX 的 lowering，[《TritonGPU 到 LLVM 的下降》](/triton-compiler-lowering-tritongpu-to-llvm.html)）都复用，中间那段启发式的 layout 与调度决策由用户接管。新硬件特性（Blackwell 的 `tcgen05`、TMEM、Rubin）现在往往**先在 Gluon 里暴露**，等编译器的自动路径成熟再进 `tl`。
 
 ## 八、本文小结
 
@@ -496,4 +505,4 @@ TTGIR 到此定型：layout、shared memory 缓冲、异步拷贝、barrier、Te
 
 [^q1]: 缓冲变成 **3 个**：`wgmma` 异步、`warp_group_dot_wait {pendings = 1}` 允许一条 MMA 在飞，它读的缓冲在下一轮 wait 前不能覆盖，`loadRequiresAdditionalBuffer` 加一；`shared` 从 32768 变 49152。操作数不再 `local_load` 进寄存器，`warp_group_dot` 直接读 `#nvmma_shared` 布局的 `memdesc`（A 64 字节 swizzle、B 128 字节）。用 tensor descriptor 之后 `cp.async` 变成 TMA：**每个缓冲一个 mbarrier**（`memdesc<3x1xi64>`，`init_barrier … 1`），生产者是 TMA 引擎——一个线程执行 `barrier_expect %bar, 16384`（A + B 的字节数）并发出两条 `async_tma_copy_global_to_local … %bar`，硬件搬完 tile 后按事务字节数到达；消费者是 MMA warp group——`wait_barrier %bar, %phase` 等 phase 翻转，phase 作为 iter_arg 每轮缓冲用尽翻一次以复用同一 barrier。iter_args 从 15 个降到 4 个（累加器、两个缓冲计数、phase），epilogue 变成 `local_alloc + fence_async_shared + async_tma_copy_local_to_global + async_tma_store_wait`。详见[第四章](#四hoppertmawgmmambarrier)。
 
-[^q2]: `ttg.warp_specialize` 有三个区域（Blackwell、`warp_specialize=True` 的实测 IR）。**默认区**（原 `num_warps = 4` 个 warp）：循环期间 `warp_yield` 空转，循环后 `wait_barrier` 等 MMA 全部完成、`tmem_load` 读累加器、转换、store——epilogue。**partition0，`num_warps(1)`**：MMA 循环——`wait_barrier`（等"缓冲已满"）、`tc_gen5_mma … {is_async}`（完成时到达"缓冲已空"的 barrier），循环后 `tc_gen5_commit` 通知 epilogue；一个 warp 即可，因为 `tcgen05.mma` 单线程发起。**partition1，`num_warps(2)`**：TMA 循环——`wait_barrier`（等"缓冲已空"）、`barrier_expect`、两条 `async_tma_copy_global_to_local`（到达"缓冲已满"）。两个分区 `IsolatedFromAbove`，所用的缓冲、barrier、描述符、TMEM 句柄全部显式传参；`requestedRegisters = [24, 24]` 让分区 warp 只保留 24 个寄存器、其余让给默认区；总 warp 数 4 + 1 + 2 对齐到 8。自动划分由 `WarpSpecialization/` 下的 pass 完成：按 `CoarseSchedule` 分 partition、切循环、插 mbarrier、`relayoutWarps` 定每分区 warp 数。详见[第六章](#六warp-specialization)。
+[^q2]: `ttg.warp_specialize` 有三个区域（Blackwell、`warp_specialize=True` 的实测 IR）。**默认区**（原 `num_warps = 4` 个 warp）：循环期间 `warp_yield` 空转，循环后 `wait_barrier` 等 MMA 全部完成、`tmem_load` 读累加器、转换、store——epilogue。**partition0，`num_warps(1)`**：MMA 循环——`wait_barrier`（等"缓冲已满"）、`tc_gen5_mma … {is_async}`（完成时到达"缓冲已空"的 barrier），循环后 `tc_gen5_commit` 通知 epilogue；一个 warp 即可，因为 `tcgen05.mma` 单线程发起。**partition1，`num_warps(2)`**：TMA 循环——`wait_barrier`（等"缓冲已空"）、`barrier_expect`、两条 `async_tma_copy_global_to_local`（到达"缓冲已满"）。两个分区 `IsolatedFromAbove`，所用的缓冲、barrier、描述符、TMEM 句柄全部显式传参；`requestedRegisters = [24, 24]` 让分区 warp 只保留 24 个寄存器、其余让给默认区；总 warp 数 4 + 1 + 2 对齐到 8。自动划分由 `WarpSpecialization/` 与 NVWS 的 pass 完成：`PartitionScheduling` 分 partition、`InsertAref` / `LowerAref` 插 mbarrier、`PartitionLoops` 切循环、`OptimizePartitionWarps` 定每分区 warp 数。详见[第六章](#六warp-specialization)。

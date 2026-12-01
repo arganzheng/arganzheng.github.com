@@ -288,7 +288,7 @@ def add(x_ptr, y_ptr, n, BLOCK: tl.constexpr):
 |---|---|
 | rowsum | 7 加 + 5 shuffle + 16 字节 |
 | matmul | 64 条 `mma.sync`、26 条 `ldmatrix`、24 条 `cp.async`、10 个 barrier |
-| shared memory | 流水线缓冲与 epilogue scratch 同为 32 KB，生命期不重叠 → `ttg.shared = 32768` 不是 64 KB |
+| shared memory | 流水线缓冲 32 KB、epilogue scratch 16 KB，生命期不重叠 → `ttg.shared = 32768` 不是 48 KB |
 
 <aside class="notes" markdown="1">
 原文 /triton-compiler-lowering-tritongpu-to-llvm.html。
@@ -349,14 +349,14 @@ def add(x_ptr, y_ptr, n, BLOCK: tl.constexpr):
 | 工具 | 用途 |
 |---|---|
 | `triton-opt --pass` | 单独跑一个 pass，lit 断言 |
-| `MLIR_ENABLE_DUMP=1` | 每个 pass 后 dump，74 份 |
+| `MLIR_ENABLE_DUMP=1` | 每个 pass 前 dump，72 份 |
 | `--run-reproducer` | 崩溃复现 |
 | `TRITON_INTERPRET=1` | 编译器 bug 还是 kernel bug 的分界线 |
 | lit 两种断言 | `CHECK` 精确 / `CHECK-DAG` 无序 |
 
 <aside class="notes" markdown="1">
 原文 /ml-compiler-developer-workbench.html。
-结论原文：macOS 可构建**，假 `ptxas` 编到 PTX；lit 277 文件 9.5 s、gtest 毫秒、pytest 需 GPU；`MLIR_ENABLE_DUMP` 74 份；二分八步；加 pass 七步；读 PR 倒序——**改编译器不必有 GPU**。
+结论原文：macOS 可构建**，假 `ptxas` 编到 PTX；lit 277 文件 9.5 s、gtest 毫秒、pytest 需 GPU；`MLIR_ENABLE_DUMP` 72 份；二分八步；加 pass 七步；读 PR 倒序——**改编译器不必有 GPU**。
 </aside>
 
 <!-- v -->
@@ -419,7 +419,7 @@ def add(x_ptr, y_ptr, n, BLOCK: tl.constexpr):
 
 - 「epilogue 的转换是优化没做好」——被两个锚夹住
 - 「`num_stages = 3` → 3 个缓冲」——2 个
-- 「TTGIR 里有 barrier」——一个没有，Membar 推出
+- 「TTGIR 里有 barrier」——一个没有，Membar 与 lowering 插
 - 「shared memory = 各缓冲之和」——着色复用
 - 「改 `.cpp` 就生效」——重新构建 + 装对那份
 - 「改编译器必须有 GPU」——lit / gtest / 编到 PTX 都不需要

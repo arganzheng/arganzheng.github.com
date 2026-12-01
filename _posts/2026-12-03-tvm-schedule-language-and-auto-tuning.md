@@ -20,7 +20,7 @@ catalog: true
 | 章 | 主题 | 内容 |
 |---|---|---|
 | 二 | 算法与调度分离 | Halide 血统<br/>TVM 的分层：Relax → TensorIR → 目标代码<br/>v0.26 的 `tirx` / `s_tir` 拆分 |
-| 三 | TensorIR | PrimFunc、Buffer、SBlock、迭代变量的 S / R 标注、`T.init`；与 Triton IR 的对照 |
+| 三 | TensorIR | PrimFunc、BufferVar、SBlock、迭代变量的 S / R 标注、`T.init`；与 Triton IR 的对照 |
 | 四 | 调度原语 | 一个 CPU matmul 的五步：`split / reorder / reverse_compute_at / vectorize / parallel / decompose_reduction`，每步的 IR 与耗时；一次被拒绝的变换 |
 | 五 | GPU 调度 | `bind`、`cache_read("shared")`、`cache_write("local")`<br/>生成的 Metal 与 CUDA 源码<br/>编译器插的 barrier |
 | 六 | 下降 | `s_tir` pipeline 的 pass 表<br/>`tensorize` 与 Tensor Core intrinsic<br/>生成的 LLVM IR |
@@ -61,7 +61,7 @@ flowchart TB
     class stir hot
 ```
 
-v0.26 把原来的 `tir` 模块拆成两个：**`tirx`**——核心 IR 定义与 lowering pass（`PrimFunc`、`Buffer`、`SBlock`、表达式、语句），**`s_tir`**（Schedulable TIR）——调度原语、MetaSchedule、DLight、tensor intrinsic。TVMScript 里两者都通过 `from tvm.script import tirx as T` 访问。这与 MLIR 的"基础设施 / 内容"分离（[《MLIR（上）》](/mlir-ir-structure-dialects-and-ods.html)）是同一种冲动：IR 与操作 IR 的工具分开。TVM 的目标列表（LLVM CPU、CUDA、Metal、OpenCL、Vulkan、ROCm、WebGPU、Hexagon……）比 Triton 宽得多——**它的代码生成器输出的是目标语言的源码或 LLVM IR，而不是某一家 GPU 的 PTX**，可移植性是设计目标之一。
+v0.26 把原来的 `tir` 模块拆成两个：**`tirx`**——核心 IR 定义与 lowering pass（`PrimFunc`、`BufferVar`、`SBlock`、表达式、语句），**`s_tir`**（Schedulable TIR）——调度原语、MetaSchedule、DLight、tensor intrinsic。TVMScript 里两者都通过 `from tvm.script import tirx as T` 访问。这与 MLIR 的"基础设施 / 内容"分离（[《MLIR（上）》](/mlir-ir-structure-dialects-and-ods.html)）是同一种冲动：IR 与操作 IR 的工具分开。TVM 的目标列表（LLVM CPU、CUDA、Metal、OpenCL、Vulkan、ROCm、WebGPU、Hexagon……）比 Triton 宽得多——**它的代码生成器输出的是目标语言的源码或 LLVM IR，而不是某一家 GPU 的 PTX**，可移植性是设计目标之一。
 
 ## 三、TensorIR
 
@@ -99,7 +99,7 @@ class MyModule:
 
 ### 2. `tirx` 的其余部分
 
-`PrimFunc`（参数 + body + attrs）、`Buffer`（shape、dtype、strides、`scope`——`global` / `shared` / `shared.dyn` / `local` / `wmma.matrix_a`……）、`For`（`kind`：serial / parallel / vectorized / unrolled / **thread_binding**——绑到 `blockIdx.x` 等的循环就是 GPU 的线程结构）、`BufferLoad / BufferStore`、`Call`（intrinsic：`T.tvm_mma_sync`、`T.ptx_ldmatrix`、`T.tvm_fill_fragment`）。GPU 的线程层次不是特殊结构，就是 `For` 的一种 kind——`for i_0 in T.thread_binding(16, thread="blockIdx.y")`。
+`PrimFunc`（参数 + body + attrs）、`BufferVar`（类型为 `BufferType` 的变量：shape、dtype、strides、`storage_scope`——`global` / `shared` / `shared.dyn` / `local` / `wmma.matrix_a`……）、`For`（`kind`：serial / parallel / vectorized / unrolled / **thread_binding**——绑到 `blockIdx.x` 等的循环就是 GPU 的线程结构）、`BufferLoad / BufferStore`、`Call`（intrinsic：`T.tvm_mma_sync`、`T.ptx_ldmatrix`、`T.tvm_fill_fragment`）。GPU 的线程层次不是特殊结构，就是 `For` 的一种 kind——`for i_0 in T.thread_binding(16, thread="blockIdx.y")`。
 
 ## 四、调度原语：一个 CPU matmul 的五步
 
@@ -132,7 +132,18 @@ for i, j_0, k, j_1 in T.grid(128, 16, 128, 8):
         Y[vi, vj] = Y[vi, vj] + A[vi, vk] * B[vk, vj]
 ```
 
-**block 的语义一个字没变**——`Y[vi, vj] += A[vi, vk] * B[vk, vj]`——变的只是外面的循环与 `vj` 的绑定表达式。这就是"算法 / 调度分离"在 IR 上的形态：block 是算法，block 之外的循环结构是调度。第 4 步后：
+**block 的语义一个字没变**——`Y[vi, vj] += A[vi, vk] * B[vk, vj]`——变的只是外面的循环与 `vj` 的绑定表达式。这就是"算法 / 调度分离"在 IR 上的形态：block 是算法，block 之外的循环结构是调度。
+
+![split 与 reorder 前后的 PrimFunc 对象树](/img/in-post/tvm-schedule-primfunc-objects.svg)
+
+**说明**：
+
+- `SBlockRealize` 把循环变量绑到 block 变量：`iter_values` 的三项依次是 `iter_vars` 里 `vi`、`vj`、`vk` 的值。
+- 橙色是变了的部分：`For j` 变成 `For j_0` 与 `For j_1`，`For k` 夹在两者之间，`iter_values[1]` 从 `j` 变成 `j_0 * 8 + j_1`。
+- 底部的 `SBlock "Y"` 没有变：`iter_vars`、`reads`、`writes`、`init`、`body` 里只有 `vi`、`vj`、`vk`，不出现任何循环变量。
+- 中间缓冲 `Y` 登记在根 block 的 `alloc_buffers` 里，`A`、`B`、`C` 是 `PrimFunc` 的 `params`。
+
+第 4 步后：
 
 ```python title="第 4 步之后的 IR"
 for i_0 in T.parallel(32):

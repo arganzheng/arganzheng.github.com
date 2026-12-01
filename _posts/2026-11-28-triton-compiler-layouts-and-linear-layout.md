@@ -351,7 +351,7 @@ $$
 
 ### 7. 与 CuTe 对照
 
-`LinearLayout.h` 的注释专门比较了 NVIDIA CUTLASS 3 的 CuTe（《GPU Kernel 工程》的《Tensor Core、CUTLASS 与 CuTe》）：两者都是"可编程、可组合的 layout 代数"，都取代了各自前身的手写特例。差别：LL 的维有名字（CuTe 编号）；CuTe 支持嵌套与非 2 的幂 shape（LL 不支持——所以 LL 不能表示 padding，Triton 的 `#padded_shared` 是 LL 之外的补充）；CuTe 的 swizzle 是 layout 之后的独立一步，LL 里 swizzle 就是 layout；**LL 可以被程序搜索**——"找一个读入某寄存器 layout 时无 bank conflict 的 shared layout"是一个可以在 LL 上求解的问题（`chooseShemLayoutForRegToRegConversion`、`GenericSwizzling.cpp`），CuTe 靠人选；LL 在编译器里运行、不在 GPU 关键路径上，不需要 CuTe 那样的 C++ 模板技巧。
+`LinearLayout.h` 的注释专门比较了 NVIDIA CUTLASS 3 的 CuTe（《GPU Kernel 工程》的《Tensor Core、CUTLASS 与 CuTe》）：两者都是"可编程、可组合的 layout 代数"，都取代了各自前身的手写特例。差别：LL 的维有名字（CuTe 编号）；CuTe 支持嵌套与非 2 的幂 shape（LL 不支持——所以 LL 不能表示 padding，Triton 的 `#padded_shared` 是 LL 之外的补充）；CuTe 的 swizzle 是 layout 之后的独立一步，LL 里 swizzle 就是 layout；**LL 可以被程序搜索**——"找一个读入某寄存器 layout 时无 bank conflict 的 shared layout"是一个可以在 LL 上求解的问题（`GenericSwizzling.cpp` 的 `optimalSwizzling`），CuTe 靠人选；LL 在编译器里运行、不在 GPU 关键路径上，不需要 CuTe 那样的 C++ 模板技巧。
 
 ## 五、初始 layout：`ConvertTritonToTritonGPU`
 
@@ -408,7 +408,7 @@ flowchart TB
     slice["<b>找同切片的访存 op</b><br/>• 找出与本 op 在同一 def-use 切片里、同 shape、同 order 的其他访存 op<br/>• 同一批指针算术喂出来的 load / store 应共享 layout"]
     per["<b>算 perThread</b><br/>perThread = max over 这些 op 的 getNumElementsPerThread<br/>= min(divisibility / 元素字节数, contiguity, 该 op 每线程上限)"]
     cap["perThread = min(perThread, 元素总数 / 线程数)"]
-    store["<b>非 load（store / atomic）</b><br/>再取 min 自己的值 —— store 每线程最多 128 bit，否则 warp 级写有空洞"]
+    store["<b>非 load（store / atomic）</b><br/>再取 min 自己的值 —— 不跟同切片的别的 op 取大，否则 warp 级写有空洞"]
     build["<b>智能构造新 layout</b><br/>• sizePerThread = 全 1，sizePerThread#91;order#91;0#93;#93; = perThread<br/>• BlockedEncodingAttr::get(shape, sizePerThread, order, numWarps, …)"]
     rewrite["<b>convertDistributedOpEncoding</b><br/>操作数 convert_layout 到新 layout → 建新 op → 结果 convert_layout 回原 layout → 替换"]
     ptr --> order --> slice --> per --> cap --> store --> build --> rewrite
@@ -467,7 +467,7 @@ Coalesce **只改 load / store 自己**（① ② ③ 是它的手法：前后�
 3. Linear Layout 把所有 layout 统一为 GF(2) 上的线性映射：由输入维每一位的基向量（输出下标向量）完全确定，任意输入的像是基向量的 XOR；swizzle、转置、广播、复制都是普通线性映射。`#blocked → LL` 是三个 `identityStandardND` 的乘积再按 shape 补 / 截寄存器维。
 4. layout 转换的代价由 `dst.invertAndCompose(src)` 决定：从 `block`、`warp`、`lane` 起逐个 `quotient`，剩 `register` → 寄存器重排；剩 `{register, lane}` → shuffle；`warp` 剥不掉 → shared memory。`[64, 64]` 的默认 `#blocked` 到 `#mma`：源的 warp 位与寄存器位在目标里变成 lane 位，必须过 shared memory。
 5. `ConvertTritonToTritonGPU` 给每个张量"每线程 1 元素、行优先"的默认 layout，`expand_dims` 要求输入是结果的 `#slice`，`tt.dot` 操作数插到 `#dot_op`——产出的 IR 到处是 `convert_layout`。
-6. Coalesce 按 AxisInfo 的 contiguity 定 `order`、按 alignment 定 `sizePerThread[order[0]]`（≤ 128 bit），同切片同 order 的访存取最大值共享，store 另有 128 bit 上限，智能构造其余参数，前后插 `convert_layout` 只改 load / store 自己。A tile 得到 `[1, 8], [8, 4], [4, 1]`，一个 warp 一趟 8 行 × 64 字节。
+6. Coalesce 按 AxisInfo 的 contiguity 定 `order`、按 alignment 定 `sizePerThread[order[0]]`（≤ 128 bit），同切片同 order 的访存取最大值共享，store 再取 min 自己的值，智能构造其余参数，前后插 `convert_layout` 只改 load / store 自己。A tile 得到 `[1, 8], [8, 4], [4, 1]`，一个 warp 一趟 8 行 × 64 字节。
 7. shared layout 描述下标 → 偏移：`#swizzled_shared` 的 `vec / perPhase / maxPhase` 是编译器为 `ldmatrix` 算出的 XOR 参数，`#nvmma_shared` 是 Hopper 硬件定义的布局；`memdesc` 是 shared memory 张量的类型。
 
 ## 九、自测
