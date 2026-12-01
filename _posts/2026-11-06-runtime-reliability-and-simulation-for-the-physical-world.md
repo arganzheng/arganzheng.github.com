@@ -263,7 +263,7 @@ flowchart TB
     end
     OPEN ~~~ CLOSED
     OPEN -.- N1["便宜 · 真实分布 · 测感知与非决策部分"]
-    CLOSED -.- N2["<b>决策系统必须有它</b><br/>• 测决策的后果<br/>• 测多步累积<br/>• 测与他人的交互"]
+    CLOSED -.- N2["<b>决策系统必须有闭环</b><br/>• 测决策的后果<br/>• 测多步累积<br/>• 测与他人的交互"]
     classDef o fill:#fff7e0,stroke:#c98a00,color:#222
     classDef c fill:#eefaf0,stroke:#4d9a5c,color:#222
     classDef n fill:#eef6ff,stroke:#5b8fd6,color:#222
