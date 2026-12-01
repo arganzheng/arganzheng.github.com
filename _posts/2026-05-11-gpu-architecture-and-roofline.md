@@ -838,7 +838,7 @@ Table: CUDA 工具链：各工具看什么
 把第六章的 Roofline、两个利用率、实际流量与理论流量之比，和上面的三类情况串起来，就是本系列的方法论：
 
 ```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 160}}}%%
+%%{init: {"flowchart": {"wrappingWidth": 200, "nodeSpacing": 10, "padding": 10}}}%%
 %% 诊断决策图：从 Roofline 位置到该查哪个指标
 flowchart TD
     classDef mb fill:#dbeafe,stroke:#1d4ed8
@@ -850,7 +850,7 @@ flowchart TD
     R -->|"I > ridge"| C["<b>compute-bound</b><br/>目标：Tensor Core 利用率 70–85%"]:::cb
     M --> T["<b>2. 用 cudaEvent 测 T_actual</b><br/>• 测法：预热、中位数、L2 flush<br/>• 算带宽利用率、算力利用率<br/>• 算实际流量 / 理论流量"]
     C --> T
-    T -->|"对应利用率<br/>已接近上限"| D1["<b>到屋顶了：只能减字节 / 减 FLOP</b><br/>• 融合<br/>• 低精度<br/>• 不写中间结果"]:::done
+    T -->|"对应利用率<br/>已接近上限"| D1["<b>到屋顶了</b><br/>只能减字节 / 减 FLOP：<br/>• 融合<br/>• 低精度<br/>• 不写中间结果"]:::done
     T -->|"两个利用率<br/>都低"| D2["<b>latency-bound</b><br/>• 提高 occupancy、ILP<br/>• 更多 block 填满 SM"]:::fix
     T -->|"实际流量<br/>≫ 理论流量"| D3["<b>访存模式问题</b><br/>• coalescing<br/>• tile 复用<br/>• L2 友好的 block 顺序"]:::fix
     T -->|"算力利用率低<br/>但流量正常"| D4["<b>搬运没藏在计算后面</b><br/>• 流水线<br/>• 异步拷贝<br/>• 减少非 MMA 指令"]:::fix

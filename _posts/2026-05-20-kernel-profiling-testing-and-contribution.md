@@ -1293,6 +1293,7 @@ kernel 注册进 `torch.ops._C` 只是让它可调用；决定"什么时候调�
 - **attention 后端级别**：`vllm/v1/attention/backends/` 下每个文件是一个后端（`flash_attn.py`、`flashinfer.py`、`triton_attn.py`、`flex_attention.py`、`mla/`），`registry.py` 注册它们，`vllm/platforms/cuda.py` 的 `get_attn_backend_cls` 按设备能力、dtype、head size、KV cache dtype 与用户配置选择。
 
 ```mermaid
+%%{init: {"flowchart": {"nodeSpacing": 18}}}%%
 %% 图：一个新 kernel 接入 vLLM 要经过的文件：C++ 侧注册进 torch.ops._C，Python 侧包装后由三个层次的选择逻辑决定何时调用
 flowchart TB
     cu["<b>csrc/xxx.cu</b><br/>kernel 与 host 函数"]

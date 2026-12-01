@@ -42,7 +42,7 @@ Table: 主流 VLM 的结构选择
 表 1 把 12 个主流 VLM 按四个部件排开，列的顺序就是一张图走过的顺序：先按分辨率策略缩放或切块，再进编码器，经 connector 映射，最后注入 LLM。编码器在上篇讲过，本篇讲每一行剩下的三列：connector、注入方式、分辨率策略。四个部件与两条注入路径的连接见图 1：
 
 ```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 400}}}%%
+%%{init: {"flowchart": {"wrappingWidth": 320}}}%%
 %% 图：VLM 的四个部件：分辨率策略 → 视觉编码器 → connector → 注入 LLM decoder，注入方式有拼进序列与 cross-attention 两种
 flowchart TB
     IMG["图像（任意尺寸、任意宽高比）"] --> RES["<b>⓪ 分辨率策略</b><br/>• 固定分辨率（缩放到 224 / 336）<br/>• tile（切成固定大小的块 + 缩略图）<br/>• 原生动态（按原图尺寸切 patch）<br/>• 决定 $$N_{patch}$$"]

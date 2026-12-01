@@ -145,14 +145,13 @@ Table: 操作系统虚拟内存与 PagedAttention 的对应
 映射关系如下图，物理块号完全不需要连续：
 
 ```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 160}}}%%
 %% 图：页表思想的映射：逻辑块连续，Block Table 把它们映到不连续的物理 KV 块
 graph LR
     subgraph LOG["逻辑视图（连续）"]
         B0["<b>Blk 0</b><br/>$$t_1$$–$$t_{16}$$"] --- B1["<b>Blk 1</b><br/>$$t_{17}$$–$$t_{32}$$"] --- B2["<b>Blk 2</b><br/>$$t_{33}$$–$$t_{48}$$"]
     end
     subgraph BT["Block Table"]
-        T["<b>逻辑块 → 物理块</b><br/>• VB0 → PB7<br/>• VB1 → PB13<br/>• VB2 → PB21"]
+        T["VB0 → PB7<br/>VB1 → PB13<br/>VB2 → PB21"]
     end
     subgraph PHY["物理 KV 块（不连续）"]
         P7["PB 7"]

@@ -2591,7 +2591,7 @@ install(EXPORT minic10Targets NAMESPACE minic10:: DESTINATION share/cmake/minic1
 ```
 
 ```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 360}}}%%
+%%{init: {"flowchart": {"wrappingWidth": 320}}}%%
 %% 图：mini-c10 的 CMake 目标依赖：sanitizer 选项经 PUBLIC 传到所有下游，hidden 可见性与警告选项留在 minic10
 flowchart TB
     SAN["<b>minic10_sanitizer</b><br/>• INTERFACE 目标，没有源文件<br/>• USE_ASAN=ON 时承载两个选项：-fsanitize=address、-fsanitize=undefined"]
