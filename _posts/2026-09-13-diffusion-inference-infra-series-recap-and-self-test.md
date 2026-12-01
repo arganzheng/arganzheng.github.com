@@ -396,11 +396,11 @@ Table: 常见误区与正确说法
 
    </details>
 
-6. Wan 720p 81 帧在 8 卡 Ulysses 下，每步每卡 all-to-all 的通信量多少？一个 $$[N, d]$$ bf16 张量 774 MB、40 层。按 NVLink 有效 300 GB/s 估时间，与 8 卡每步约 3.6 s 的计算比。
+6. Wan 720p 81 帧在 8 卡 Ulysses 下，每次前向每卡 all-to-all 的通信量多少？一个 $$[N, d]$$ bf16 张量 774 MB、40 层。按 NVLink 有效 300 GB/s 估时间，与 8 卡每次前向约 1.8 s（CFG 一步两次前向，共约 3.6 s）的计算比。
 
    <details markdown="1"><summary>答案</summary>
 
-   每层 $$4 \times \frac{7}{64} \times 774 \text{ MB} = 339$$ MB，40 层 13.5 GB；300 GB/s 下约 45 ms，占 3.6 s 的 1% 左右——视频上 SP 接近线性的原因。对比 TP 8：$$4 \times \frac{7}{8} \times 774 = 2.7$$ GB / 层，108 GB / 步，约 0.4 s，约 10% 且在关键路径。
+   每层 $$4 \times \frac{7}{64} \times 774 \text{ MB} = 339$$ MB，40 层 13.5 GB；300 GB/s 下约 45 ms，是 1.8 s 的 2.5% 左右——视频上 SP 接近线性的原因。对比 TP 8：$$4 \times \frac{7}{8} \times 774 = 2.7$$ GB / 层，每次前向 108 GB，约 0.36 s，约 20% 且在关键路径。
 
    </details>
 

@@ -63,12 +63,12 @@ flowchart TB
 
 **每步每卡的通信量**（FLUX.1-dev 1024²：$$N = 4608$$、$$d = 3072$$、$$L = 57$$，一个 $$[N, d]$$ bf16 张量 28 MB；$$p = 4$$；Wan2.1-14B 720p 81 帧：$$N = 75{,}600$$、$$d = 5120$$、$$L = 40$$，一个张量 774 MB；$$p = 8$$）：
 
-| 刀法 | 每层通信 | FLUX 每步（$$p=4$$） | Wan 每步（$$p=8$$） | 能否与计算重叠 | 权重 | 适合的互联 |
+| 刀法 | 每层通信 | FLUX 每步（$$p=4$$） | Wan 每次前向（$$p=8$$） | 能否与计算重叠 | 权重 | 适合的互联 |
 |---|---|---|---|---|---|---|
 | **张量并行** | 2 次 all-reduce：$$4\frac{p-1}{p} N d$$ | 4.8 GB | 108 GB | 难（在关键路径上） | 切 $$1/p$$ | NVLink |
 | **Ulysses** | 4 次 all-to-all：$$4\frac{p-1}{p^2} N d$$ | 1.2 GB | 13.5 GB | 部分 | 复制 | NVLink（all-to-all 对拓扑敏感） |
 | **Ring** | K / V 绕环：$$2\frac{p-1}{p} N d$$ | 2.4 GB | 54 GB | **是**（与分块 attention 重叠） | 复制 | NVLink / 跨节点 |
-| **CFG 并行** | 每步一次：$$N_\text{img} c p^2$$ | 0.5 MB | 10 MB | — | 复制 | 任何 |
+| **CFG 并行** | 每步一次：$$N_\text{img} c p^2$$ | 0.5 MB | 10 MB（每步） | — | 复制 | 任何 |
 | **PipeFusion** | 每步每 stage：$$N d$$（分 M 片） | 28 MB | 0.8 GB | **是**（流水线） | 切 $$1/p$$（按层） | **PCIe / 以太网** |
 | **DistriFusion** | 每层 async all-gather：$$2\frac{p-1}{p} N d$$ | 2.4 GB | 54 GB | 是（用 stale 值） | 复制 | NVLink / PCIe |
 | **FSDP 推理** | 每层 all-gather 权重：$$2P/L \cdot \frac{p-1}{p}$$ | 17 GB（全部权重） | 23 GB | 可预取 | 切 $$1/p$$ | NVLink |
@@ -182,7 +182,7 @@ Table: FLUX 4 卡 Ulysses 的时间拆账
 
 ### 2. 通信量
 
-ring all-reduce 每卡收发 $$2\frac{p-1}{p}$$ 倍张量大小，每层两次：$$4\frac{p-1}{p} N d \times 2$$ 字节。FLUX $$p = 4$$：$$4 \times 0.75 \times 28 \text{ MB} = 85$$ MB / 层，57 层 4.8 GB / 步；NVLink（H100 每卡 900 GB/s 双向，all-reduce 有效约 300 GB/s）16 ms——对比 4 卡每步计算约 40 ms，通信占 30% 且在关键路径上。Wan $$p = 8$$：$$4 \times 0.875 \times 774 = 2.7$$ GB / 层，40 层 108 GB / 步，约 0.4 s——对比每步计算 3.6 s，约 10%。
+ring all-reduce 每卡收发 $$2\frac{p-1}{p}$$ 倍张量大小，每层两次：$$4\frac{p-1}{p} N d \times 2$$ 字节。FLUX $$p = 4$$：$$4 \times 0.75 \times 28 \text{ MB} = 85$$ MB / 层，57 层 4.8 GB / 步；NVLink（H100 每卡 900 GB/s 双向，all-reduce 有效约 300 GB/s）16 ms——对比 4 卡每步计算约 40 ms，通信占 30% 且在关键路径上。Wan $$p = 8$$：$$4 \times 0.875 \times 774 = 2.7$$ GB / 层，40 层每次前向 108 GB，约 0.36 s——对比每次前向计算 1.8 s（CFG 一步两次前向，共 3.6 s），约 20%。
 
 ### 3. 何时仍是首选
 
