@@ -430,6 +430,15 @@ flowchart LR
 - **首次是全量种子**：第一次同步走普通的全量路径（values-only），发完之后再由 `prime_delta_snapshots()` 用各 rank 的当前分片建立快照；之后每步都是稀疏的。
 - **推理侧原地覆盖**：SGLang 的 `--custom-weight-loader` 钩子挂一个 verl 提供的 loader（`verl.workers.rollout.sglang_rollout.delta_loader.apply_delta`），校验每个 bucket 的校验和、把稀疏 delta 变成 NaN 掩码的稠密张量、只覆盖非 NaN 位置；接收侧峰值是一个 bucket，与模型大小无关。
 
+![delta_sharded 的分片、快照、变化对与 NaN 掩码张量](/img/in-post/weight-sync-delta-pairs.svg)
+
+**说明**：
+
+- 例子是一个形状 `[4, 3]` 的参数，两个 rank 各持两行；`Shard(0)` 的分片在展平后是连续的一段，所以局部下标加上 `offset` 就是完整张量里的位置。
+- 比较之后 `snap` 整段刷新成 `local`，作为下一步的基准。
+- `DeltaParam` 里 `pos_start` / `pos_end` 是 `__positions__` 的**字节**偏移，`val_start` / `val_end` 是 `__values__` 的**元素**偏移；一个 flush 里多个参数共用这两段。
+- 接收侧把 NaN 当「这个位置不变」的标记：`copy_` 被临时替换，先算 `torch.where(torch.isnan(src), self, src)` 再写入，只有 2、7、10 三个位置被改写。
+
 **没有任何 rank 持有完整模型**——全量 all-gather 与 rank 0 物化都消失了。这就是它在 0.5B 上也比全量快（1.3 倍）的原因：省的不只是字节。
 
 ### 3. 测量
