@@ -434,6 +434,15 @@ rendezvous 回答一个问题：**这一轮参与训练的是哪些节点，各�
 
 另两个超时是 `close`（30 秒）与 `heartbeat`（5 秒，一次心跳操作的时限）：节点用 `_keep_alive()` 每 `keep_alive_interval`（默认 5 秒）更新一次自己在状态里的时间戳，`_sanitize()` 把超过 `keep_alive_interval × keep_alive_max_attempt`（默认 5 × 3 = 15 秒）没有心跳的节点从参与者里剔掉。这四个值通过 `--rdzv-conf join_timeout=…,last_call_timeout=…` 调整。完成的那一刻 `_mark_rendezvous_complete()` 把参与者排序后依次编号，这就是各节点的 `group_rank`。
 
+![_RendezvousState 在节点掉线前后的变化与各 agent 的快照](/img/in-post/fault-tolerance-rendezvous-state.svg)
+
+**说明**：
+
+- 例子取 `min_nodes` = 2、`max_nodes` = 4，三个节点 n0、n1、n2；黄格是与左边一列不同的字段，心跳写成相对秒数。
+- ② 里 n2 的心跳过期，被 `_sanitize()` 移出；n0 已经先一步重启，`_RendezvousExitOp` 把它移出 `participants`，再进入时这一轮仍是 `complete`，只能排进 `wait_list`。n1 看到 `num_nodes_waiting()` > 0，也会重启。
+- ③ 里 n1 退出后 `participants` 变空，`complete` 置回 False、`round` 加 1；n0、n1 重新加入，序号先都记 0，达到 `min_nodes` 时才设 `deadline`，完成那一刻再统一编号。
+- 每个 agent 只改自己的 `_state` 快照。写回时带着令牌 `_token`：c10d 用 `compare_set` 比对上一版状态，etcd 用 `prevIndex` 比对版本号；比对失败的一方丢掉本地改动，在新状态上重算下一个 `_Action`。
+
 把 `_RendezvousJoinOp` 的分支与四个超时画在一起（每次 `sync()` 后重新走一遍判断）：
 
 ```mermaid
