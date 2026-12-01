@@ -5,7 +5,7 @@ title: "Transformer 原理与实现（02）：一个 token 的旅程——训练
 subtitle: "The Dynamic View: What Happens to a Token During Training and During Inference"
 tags: [Transformer, LLM, AI, AI-Infra]
 catalog: true
-updated: 2026-11-18
+updated: 2026-12-01
 ---
 
 > **本篇在系列中的位置。** 《Transformer 原理与实现》系列的第二篇。[《Transformer 长什么样》](/transformer-architecture-from-a-sentence-to-the-next-token.html)给了静态结构，本篇讲 token 怎么流过它：训练侧的 teacher forcing 与反向，推理侧的 prefill、decode 与 KV cache；[《手搓 GPT（上）：nanoGPT model.py 逐行解析》](/nanogpt-model-py-line-by-line.html)把这两条动态线对应到 nanoGPT 的代码。完整地图见[总纲](/transformer-and-llm-structure-implementation-and-evolution.html)。
@@ -70,7 +70,7 @@ Table: 训练与推理：同一个模型，两条不同的动态线
 
 | 章 | 主题 | 内容 |
 |---|---|---|
-| 二 | 训练侧的前向 | 一个 batch 的形状从头到尾；teacher forcing：一次前向 $$T$$ 个预测 |
+| 二 | 训练侧的前向 | 取一个 batch，形状从头到尾<br/>teacher forcing：一次前向 $$T$$ 个预测<br/>训练的 $$T$$ 与上下文长度 |
 | 三 | loss 与反向 | 交叉熵<br/>反向沿哪条路走：梯度怎样按注意力权重回传<br/>为反向保存的激活值有多大：Llama-3-8B 的一笔粗账 |
 | 四 | 更新 | AdamW 走一步；一步的完整清单 |
 | 五 | 推理侧：prefill 与 decode | 逐 token 生成<br/>为什么第一个 token 慢：读权重与计算的粗账<br/>采样 |
@@ -87,7 +87,17 @@ Table: 本文的章节安排
 
 ### 1. 形状从头到尾
 
-训练时取 $$B = 2$$ 句话、每句 $$T = 5$$ 个 token 作为输入，让 `token_journey.py` 把每一站的输出形状打印出来：
+训练的一步从取一个 batch 开始。下图取 $$B = 2$$、$$T = 5$$：从语料里切出 2 段，每段 $$T + 1 = 6$$ 个连续 token。
+
+![取一个 batch（B = 2、T = 5）：语料的 token 序列里切出两段，各 6 个连续 token；每段的前 5 个是输入、后 5 个是目标，两者错开一位；两段的输入行叠成形状 (2, 5) 的 x，目标行叠成形状 (2, 5) 的 y，x 与 y 同一格配成一对，一共 10 对](/img/in-post/transformer-02-batch-slicing.svg)
+
+**说明**：
+
+- 每段切 6 个，送进模型的是前 5 个。这 5 个位置每个都有自己的答案，都参与训练，所以这一步一共有 $$B \times T = 10$$ 个预测。第 6 个 token 不进模型，只当第 5 个位置的答案。
+- 两段在语料里的起点互不相干。nanoGPT 的 `get_batch` 每步随机抽 $$B$$ 个起点（[《手搓 GPT（下）》的「`get_batch`：穷人的 DataLoader」一章](/nanogpt-train-py-and-training-a-model-that-writes.html#五get_batch穷人的-dataloader)）。
+- 配套脚本 `token_journey.py` 没有语料，直接随机生成 2 × 6 个 0～15 的编号当作切出来的两段，图里的数字就是它生成的。
+
+把 $$[2, 5]$$ 的输入送进模型，让 `token_journey.py` 把每一站的输出形状打印出来：
 
 ```text title='B=2、T=5 时每一站的输出形状'
 输入 idx: (2, 5)  目标 targets: (2, 5)
@@ -116,7 +126,7 @@ loss（标量）: 2.7805   ≈ ln(16) = 2.7726
 
 ### 2. Teacher forcing：一次前向，T 个训练信号
 
-训练数据是从语料里切出来的一段连续文本，长 $$T + 1$$ 个 token。输入和目标各 $$T$$ 个，是这一段里错开一位的两个窗口：前 $$T$$ 个当输入，**后 $$T$$ 个当目标**。以第 0 句为例，$$T = 5$$，切出来的 6 个 token 是 `[5, 3, 8, 10, 14, 12]`：
+训练数据是从语料里切出来的一段连续文本，长 $$T + 1$$ 个 token。输入和目标各 $$T$$ 个，是这一段里错开一位的两个窗口：前 $$T$$ 个当输入，**后 $$T$$ 个当目标**。以上图的第 0 段为例，切出来的 6 个 token 是 `[5, 3, 8, 10, 14, 12]`：
 
 | 这一段里的第几个 token | 0 | 1 | 2 | 3 | 4 | 5 |
 |---|---:|---:|---:|---:|---:|---:|
@@ -144,7 +154,7 @@ Table: T = 5 时切出 6 个 token：输入和目标是错开一位的两个窗�
 
 Table: Teacher forcing：目标是输入右移一位，T 个位置各一个 loss
 
-$$T$$ 个 loss 的平均是 2.7583，两句话一起平均就是上面的 2.7805。
+$$T$$ 个 loss 的平均是 2.7583，两段一起平均就是上面的 2.7805。
 
 ![训练的一步：输入 The cat sat on the 的五个位置经过一次前向同时得到五个词表分布，目标是输入右移一位 cat sat on the mat，每个位置一个 −log p，平均成这一步的 loss；反向传播沿同一条路走回去，每个参数得到 .grad](/img/in-post/transformer-02-training-step-teacher-forcing.svg)
 
@@ -153,7 +163,27 @@ $$T$$ 个 loss 的平均是 2.7583，两句话一起平均就是上面的 2.7805
 1. **causal mask**（[《Transformer 长什么样》的「为什么 mask：只能看左边」一节](/transformer-architecture-from-a-sentence-to-the-next-token.html#5-为什么-mask只能看左边)）保证位置 $$i$$ 的输出只用了 token $$0..i$$ 的信息——所以位置 2 的预测"看到 [5, 3, 8] 预测下一个"，和推理时只有这三个 token 的情形**完全一样**，没有偷看答案。
 2. **目标用真实的下一个 token，而不是模型自己刚预测的那个**。如果位置 3 的输入要等位置 2 预测出来才知道，就串行了；直接把真实文本喂进去，5 个位置互不依赖，可以并行算。这个做法叫 **teacher forcing**（老师强制喂正确答案）。
 
-于是一句 $$T$$ 个 token 的话提供 $$T$$ 个训练样本，成本只是一次前向——这是 decoder-only 训练效率高的根本原因（《Transformer 长什么样》的「为什么 mask：只能看左边」一节提过这一点）。代价是训练时模型从没见过"自己刚犯的错"，推理时错一个字后面就可能越错越远（exposure bias），后训练系列的 RL 部分处理这个问题。
+于是一段 $$T$$ 个 token 的输入提供 $$T$$ 个训练样本，成本只是一次前向。这 $$T$$ 个样本的前文长度各不相同，依次是 1、2、……、$$T$$ 个 token，就是上表「看到」那一列。这是 decoder-only 训练效率高的根本原因（《Transformer 长什么样》的「为什么 mask：只能看左边」一节提过这一点）。代价是训练时模型从没见过"自己刚犯的错"，推理时错一个字后面就可能越错越远（exposure bias），后训练系列的 RL 部分处理这个问题。
+
+### 3. 训练时的 T 与推理时的上下文长度
+
+模型的上下文长度是写在配置里的一个上限，nanoGPT 叫 `block_size`。训练时每段的输入长度 $$T$$ 不能超过它，推理时 prompt 加上已生成的 token 也不能超过它：
+
+| 对比项 | 本文的玩具模型 | nanoGPT 训练 GPT-2 small |
+|---|---|---|
+| 上下文长度上限 | 8，`wpe` 有 8 行 | 1024，`wpe` 有 1024 行 |
+| 训练时每段的输入长度 $$T$$ | 本文取 5 | 1024，`get_batch` 每段都切满 |
+| 一段提供的训练样本的前文长度 | 1～5 | 1～1024 |
+| 推理时能处理的序列长度 | 1～8 | 1～1024 |
+
+Table: 训练时每段的长度 T 与模型的上下文长度上限
+
+**说明**：
+
+- nanoGPT 把 $$T$$ 取成上限，训练的 $$T$$ 和上下文长度是同一个数 `block_size`。
+- 两者不必相等，$$T$$ 可以比上限短，本文的 5 就小于 8。但没训练到的长度没有保证：玩具模型如果一直用 $$T = 5$$ 训练，`wpe` 的第 5、6、7 行从没进过前向，收不到梯度，推理到第 6 个 token 之后用的是没训练过的位置向量。
+- 一段长 $$T$$ 的训练数据包含前文长度 1～$$T$$ 的全部情形，所以推理时 prompt 不必凑满上下文长度，从 1 个 token 到上限都是训练见过的长度。
+- 模型标称的上下文长度（GPT-2 的 1024、Llama-3-8B 的 8K）就是这个上限，也是训练覆盖到的最大长度。GPT-2 的位置表只有 1024 行，超过就查不到；Llama 的 RoPE 没有表，超过也能算，效果没有保证（[《Transformer 长什么样》的「两种给位置的方法」一节](/transformer-architecture-from-a-sentence-to-the-next-token.html#2-两种给位置的方法)）。
 
 ## 三、loss 与反向
 
@@ -373,7 +403,7 @@ Table: 训练、prefill、decode 三种运转方式的差别
 - **KV cache**：causal 结构下旧 token 的 K、V 不随新 token 改变，算一次存下来；实测有 / 无 cache 输出完全一致、生成 256 个 token 快 7.9 倍；代价是每层每 token 一份 K、V（Llama-3-8B 128 KiB / token）。
 - 训练、prefill、decode 是三种不同的运转形态，差别在输入形状、mask、dropout、保存什么、瓶颈在哪。
 
-配套脚本 `token_journey.py`（[ai-learning-labs/transformer-and-llm](https://github.com/arganzheng/ai-learning-labs/tree/main/transformer-and-llm)）实现了带 KV cache 的极小 GPT，打印本文全部形状、逐位置 loss、梯度、一步更新、有 / 无 cache 的一致性与计时；`tools/gen_token_journey_svg.py` 生成本文的六张图。
+配套脚本 `token_journey.py`（[ai-learning-labs/transformer-and-llm](https://github.com/arganzheng/ai-learning-labs/tree/main/transformer-and-llm)）实现了带 KV cache 的极小 GPT，打印本文全部形状、逐位置 loss、梯度、一步更新、有 / 无 cache 的一致性与计时；`tools/gen_token_journey_svg.py` 生成本文除「取一个 batch」之外的六张图。
 
 ## 九、自测
 

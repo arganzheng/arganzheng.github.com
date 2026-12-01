@@ -6,7 +6,7 @@ subtitle: "From the Original Transformer to the GPT-2 Decoder-only Stack"
 tags: [Transformer, LLM, AI, AI-Infra]
 catalog: true
 date: 2026-03-30 12:00:00
-updated: 2026-11-29
+updated: 2026-12-01
 ---
 
 > **本篇在系列中的位置。** 《Transformer 原理与实现》系列的第一篇。先看本系列要拆解的 GPT-2 small 总览，再回到 2017 年的 encoder-decoder Transformer，比较三条路线，最后逐个打开 GPT-2 的部件；[《一个 token 的旅程》](/transformer-token-journey-training-and-inference.html)让一个 token 在这张图上动起来，[《手搓 GPT（上）：nanoGPT model.py 逐行解析》](/nanogpt-model-py-line-by-line.html)再把它写成代码。完整地图见[总纲](/transformer-and-llm-structure-implementation-and-evolution.html)。
@@ -352,7 +352,7 @@ GPT-2 的 `n_positions = 1024`，所以表有 1024 行；行数和上下文长�
 
 位置表只覆盖训练过的行数，RoPE 按位置现算旋转角度，没有表行数这道硬上限。但用 RoPE 的模型上下文也不能无限长，限制来自另外三处：
 
-1. **训练时见过多长。** 模型只见过训练长度以内的位置差。Llama-3-8B 用 8K 上下文训练，直接拿去处理 32K 的输入，程序能跑，效果没有保证。模型标称的上下文长度（8K、128K）指的是训练覆盖到的长度。
+1. **训练时见过多长。** 训练数据是一段一段送进模型的，每段的 token 数有一个上限，这个上限就是训练长度（[《一个 token 的旅程》的「训练时的 T 与推理时的上下文长度」一节](/transformer-token-journey-training-and-inference.html#3-训练时的-t-与推理时的上下文长度)）。模型只见过训练长度以内的位置差。Llama-3-8B 用 8K 上下文训练，直接拿去处理 32K 的输入，程序能跑，效果没有保证。模型标称的上下文长度（8K、128K）指的是训练覆盖到的长度。
 2. **算量。** attention 的算量和 $$T \times T$$ 权重表随 $$T^2$$ 增长（第六章第 6 节）。
 3. **显存。** 推理时每个处理过的 token 都要留着它的 K、V（[《一个 token 的旅程》的「KV cache」一章](/transformer-token-journey-training-and-inference.html#六kv-cache为什么旧-token-不用重算)），占用随 $$T$$ 线性增长。
 
@@ -707,18 +707,18 @@ $$\odot$$ 是逐元素相乘。Llama 的式子里没有 $$b$$，不是省略：�
 flowchart LR
     subgraph OLD["GPT-2 small：两个矩阵"]
         direction TB
-        A0["x #91;T, 768#93;"] --> A1["<b>乘 W_up（c_fc）</b><br/>#91;T, 3072#93;"]
+        A0["x #91;T, 768#93;"] --> A1["<b>乘 $$W_{\text{up}}$$（c_fc）</b><br/>#91;T, 3072#93;"]
         A1 --> A2["<b>GELU</b><br/>无参数，#91;T, 3072#93;"]
-        A2 --> A3["<b>乘 W_down（c_proj）</b><br/>#91;T, 768#93;"]
+        A2 --> A3["<b>乘 $$W_{\text{down}}$$（c_proj）</b><br/>#91;T, 768#93;"]
     end
     subgraph NEW["Llama-3-8B：三个矩阵"]
         direction TB
-        B0["x #91;T, 4096#93;"] --> B1["<b>乘 W_gate（gate_proj）</b><br/>#91;T, 14336#93;"]
-        B0 --> B2["<b>乘 W_up（up_proj）</b><br/>#91;T, 14336#93;"]
+        B0["x #91;T, 4096#93;"] --> B1["<b>乘 $$W_{\text{gate}}$$（gate_proj）</b><br/>#91;T, 14336#93;"]
+        B0 --> B2["<b>乘 $$W_{\text{up}}$$（up_proj）</b><br/>#91;T, 14336#93;"]
         B1 --> B5["<b>SiLU</b><br/>无参数，#91;T, 14336#93;"]
         B5 --> B3["<b>逐元素相乘</b><br/>无参数，#91;T, 14336#93;"]
         B2 --> B3
-        B3 --> B4["<b>乘 W_down（down_proj）</b><br/>#91;T, 4096#93;"]
+        B3 --> B4["<b>乘 $$W_{\text{down}}$$（down_proj）</b><br/>#91;T, 4096#93;"]
     end
     OLD ~~~ NEW
 ```
@@ -745,25 +745,25 @@ $$
 flowchart LR
     subgraph OLD["GPT-2 的写法"]
         direction TB
-        A0["x = (1, −1)"] --> A1["<b>乘 W_up</b><br/>u = (1, −2, 0, 1)"]
+        A0["x = (1, −1)"] --> A1["<b>乘 $$W_{\text{up}}$$</b><br/>u = (1, −2, 0, 1)"]
         A1 --> A2["<b>GELU</b><br/>(0.84, −0.05, 0, 0.84)"]
-        A2 --> A3["<b>乘 W_down</b><br/>(0.84, −0.89)"]
+        A2 --> A3["<b>乘 $$W_{\text{down}}$$</b><br/>(0.84, −0.89)"]
     end
     subgraph NEW["Llama 的写法"]
         direction TB
-        B0["x = (1, −1)"] --> B1["<b>乘 W_gate</b><br/>g = (2, −1, 0, −2)"]
-        B0 --> B2["<b>乘 W_up</b><br/>u = (1, −2, 0, 1)"]
+        B0["x = (1, −1)"] --> B1["<b>乘 $$W_{\text{gate}}$$</b><br/>g = (2, −1, 0, −2)"]
+        B0 --> B2["<b>乘 $$W_{\text{up}}$$</b><br/>u = (1, −2, 0, 1)"]
         B1 --> B5["<b>SiLU</b><br/>(1.76, −0.27, 0, −0.24)"]
         B5 --> B3["<b>逐元素相乘</b><br/>(1.76, 0.54, 0, −0.24)"]
         B2 --> B3
-        B3 --> B4["<b>乘 W_down</b><br/>(1.76, 0.78)"]
+        B3 --> B4["<b>乘 $$W_{\text{down}}$$</b><br/>(1.76, 0.78)"]
     end
     OLD ~~~ NEW
 ```
 
 中间那几个方框的输出都是 4 个数，每个数对应一个中间单元：
 
-| 中间单元 | 「乘 W_up」的输出 $$u$$ | GPT-2「GELU」的输出 | 「乘 W_gate」的输出 $$g$$ | 「SiLU」的输出 | Llama「逐元素相乘」的输出 |
+| 中间单元 | 「乘 $$W_{\text{up}}$$」的输出 $$u$$ | GPT-2「GELU」的输出 | 「乘 $$W_{\text{gate}}$$」的输出 $$g$$ | 「SiLU」的输出 | Llama「逐元素相乘」的输出 |
 |---|---:|---:|---:|---:|---:|
 | 第 1 个 | 1 | 0.84 | 2 | 1.76 | 1.76 × 1 = 1.76 |
 | 第 2 个 | −2 | −0.05 | −1 | −0.27 | −0.27 × (−2) = 0.54 |
@@ -1043,7 +1043,7 @@ Table: GPT-2 small 的参数量逐项：embedding 占 31.6%，FFN 占每层的 6
 
    来自位置 embedding 表：它的行数就是训练前定下的上下文长度（`n_positions` = 1024），上限写死在参数里，第 1025 个位置没有训练过的向量，要加长只能扩表再训。
 
-   不能。Llama 用 RoPE，位置是一个现算的角度，任何位置都算得出来，参数里没有上限。但还有三种限制：模型只见过训练长度以内的位置差（Llama-3-8B 是 8K），超过之后效果没有保证；attention 的算量随 $$T^2$$ 增长；KV cache 的显存随 $$T$$ 线性增长。[《现代 LLM 结构（03）：位置编码与外推》](/positional-encoding-and-long-context.html)讲怎样把训练长度之外的位置用起来。见[第五章第 2 节](#2-两种给位置的方法)。
+   不能。Llama 用 RoPE，位置是一个现算的角度，任何位置都算得出来，参数里没有上限。但还有三种限制：模型只见过训练长度以内的位置差（Llama-3-8B 训练时每段最长 8K 个 token，它标称的上下文长度就是这个数），超过之后效果没有保证；attention 的算量随 $$T^2$$ 增长；KV cache 的显存随 $$T$$ 线性增长。[《现代 LLM 结构（03）：位置编码与外推》](/positional-encoding-and-long-context.html)讲怎样把训练长度之外的位置用起来。见[第五章第 2 节](#2-两种给位置的方法)。
    </details>
 
 6. 原始 Transformer 的 decoder 有三个子层，GPT 只有两个，少了哪个？它的功能在 GPT 里由什么代替？
