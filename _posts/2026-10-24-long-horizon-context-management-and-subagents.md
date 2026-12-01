@@ -9,7 +9,7 @@ catalog: true
 
 《Prompt 与上下文工程》的[《上下文预算与压缩》](/context-budgeting-offloading-and-compaction.html)讲了长任务上下文管理的**策略**：隔离 → 卸载 → 清理 → 压缩，代价递增；复述对抗漂移。这一篇看**实现**——这些策略在 harness 的运行时里是什么样的代码与配置：Codex 的 `compact*` 模块族、DeepSeek Harness 的 `compaction` 与 `spill` 包组、`plan` / `todo` / `goal` 三个包、Claude Code 的 auto-compact 与子 agent。然后讲隔离手段里最重要的一种——**子 agent**——的三种形态与它们的取舍：Claude Code 的 subagent 与 agent teams、Codex 的 `multi_agents`、DeepSeek Harness 的七种子 agent 后端——其中包括把 Claude Code 与 Codex 作为子 agent 拉起。
 
-一个反复出现的数字值得先记住：Anthropic 的多 agent 研究系统报告 agent 用的 token 约是聊天的 4 倍、多 agent 系统约是聊天的 15 倍。子 agent 是隔离上下文最有效的手段，也是成本放大最快的手段——两面要一起看。
+Anthropic 的多 agent 研究系统报告 agent 用的 token 约是聊天的 4 倍、多 agent 系统约是聊天的 15 倍。子 agent 是隔离上下文最有效的手段，也是成本放大最快的手段——两面要一起看。
 
 本篇要回答的核心问题是：
 
@@ -61,13 +61,14 @@ Table: 本文的章节安排
 `spill/` 是一个独立包组——"把全文存到模型上下文之外，返回一个带取回指引的定位符"——分三个包：存储服务（`spill`）、本地文件系统后端（`spill-local`）、结果策略（决定什么时候溢出）。它是《Prompt 与上下文工程》的[《上下文预算与压缩》](/context-budgeting-offloading-and-compaction.html)"卸载"原则的一等实现：工具返回超过阈值不进上下文，模型看到的是"内容已存为 `spill://…`，共 N 行，前几行如下，用 `read` 取回"。作为独立包组的意义是**可替换**：把本地后端换成对象存储、把策略换成按工具类型的阈值，不动循环。
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 300}}}%%
 %% 图：DeepSeek Harness 的 spill 包组——工具返回先过结果策略（超阈值？按工具类型？），超了就交给存储服务写到本地文件系统后端（可换成对象存储），上下文里只进一个定位符「spill://…，共 N 行，前几行如下，用 read 取回」；策略、存储、后端三个包各自可替换，循环不动
 flowchart TB
     T["工具返回：30K token 的日志"] --> P{"spill-policy<br/>结果策略：超阈值？"}
     P -->|"否"| IN["原样进上下文"]
     P -->|"是"| S["<b>spill</b><br/>存储服务"]
-    S --> B["<b>spill-local</b><br/>本地文件系统后端<br/>（可换：对象存储）"]
-    S --> LOC["<b>上下文里只进定位符：</b><br/>spill://run-7/tool-12 · 共 4,210 行<br/>前 10 行预览 · 用 read 取回"]
+    S --> B["<b>spill-local</b><br/>• 本地文件系统后端<br/>• 可换：对象存储"]
+    S --> LOC["<b>上下文里只进定位符</b><br/>• spill://run-7/tool-12<br/>• 共 4,210 行<br/>• 前 10 行预览<br/>• 用 read 取回"]
     LOC -.->|"模型需要时 read(定位符, 范围)"| B
     classDef step fill:#fff7e0,stroke:#c98a00,color:#222
     classDef dec fill:#eef6ff,stroke:#5b8fd6,color:#222
@@ -102,11 +103,12 @@ DeepSeek Harness 的 `compaction-tool-result-pruner` 在压缩之前先修剪超
 两家都把压缩做成**多个可组合的步骤**（修剪 / 会话记忆 → 摘要 → 回退），都把结果**写进日志**，都在**思考链结束的边界**触发（《模型作为组件》的[《API 契约（二）》](/reasoning-models-as-components-thinking-effort-and-state.html)）。差别在摘要形态（Codex 服务端加密 vs DeepSeek Harness 可读事件）与可替换性（Codex 的模块是代码、DeepSeek Harness 的是插件）——[《源码级对照》](/coding-agent-harness-comparison-codex-deepseek-harness-claude-code.html)对照。
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 255}}}%%
 %% 图：三个 harness 的压缩链都是「便宜的一步 → 摘要 → 回退」——Codex：会话记忆压缩（结构化任务状态，多数不调模型）→ compact.rs 本地摘要或 compact_remote_v2 服务端加密 item → compact_model_fallback；DeepSeek Harness：tool-result-pruner 修剪 → compaction-basic 自动摘要 / 命令 → 可读事件进日志；Claude Code：微压缩旧工具返回 → 83.5% 处 auto-compact → CLAUDE.md 重注入；都在思考链边界触发、结果都写进日志
 flowchart LR
     subgraph CX["Codex"]
         direction TB
-        C1["<b>会话记忆压缩</b><br/>结构化任务状态替代摘要，多数不调模型"] --> C2["compact.rs 本地摘要<br/>或 compact_remote_v2：服务端加密 item"] --> C3["<b>compact_model_fallback</b><br/>压缩模型不可用时回退"]
+        C1["<b>会话记忆压缩</b><br/>结构化任务状态替代摘要，多数不调模型"] --> C2["<b>摘要</b><br/>• compact.rs 本地摘要<br/>• 或 compact_remote_v2：服务端加密 item"] --> C3["<b>compact_model_fallback</b><br/>压缩模型不可用时回退"]
     end
     subgraph DS["DeepSeek Harness"]
         direction TB
@@ -136,7 +138,7 @@ DeepSeek Harness 把 Manus 的 todo.md（《Prompt 与上下文工程》的[《�
 
 ### 2. Codex 的 `plan` 与 `get_context_remaining`
 
-`tools/handlers/plan.rs` 让模型写与更新计划；`get_context_remaining.rs` 让模型**看到自己还剩多少上下文预算**——这是一个有意思的设计：把预算变成模型的输入，让它自己决定何时收敛、何时卸载。Codex 的会话记忆压缩靠的就是这些结构化的任务状态。
+`tools/handlers/plan.rs` 让模型写与更新计划；`get_context_remaining.rs` 让模型**看到自己还剩多少上下文预算**——这个设计把预算变成模型的输入，让它自己决定何时收敛、何时卸载。Codex 的会话记忆压缩靠的就是这些结构化的任务状态。
 
 ### 3. Claude Code
 
@@ -182,18 +184,19 @@ subagent 的定义有三种方式：程序化（Agent SDK 的 `agents` 参数）
 
 Table: DeepSeek Harness 的七种 subagent 后端
 
-最后两个值得停一下：一个 harness 可以把另外两家的 harness 作为自己的子 agent——委派一个子任务给 Claude Code 或 Codex，拿回结果。`hooks/` 包组还有 Claude Code / Codex 的 hooks 桥接。这说明 2026 年 harness 之间的**互操作已经是事实**：它们共享 MCP、共享 SKILL.md、共享 AGENTS.md（《Prompt 与上下文工程》的[《prompt 当代码管》](/prompts-as-code-versioning-evals-and-context-vs-retrieval.html)），现在还能互相调用。"该用哪个 harness"的问题正在变成"该怎么组合"。
+有了最后两个后端，一个 harness 可以把另外两家的 harness 作为自己的子 agent——委派一个子任务给 Claude Code 或 Codex，拿回结果。`hooks/` 包组还有 Claude Code / Codex 的 hooks 桥接。这说明 2026 年 harness 之间的**互操作已经是事实**：它们共享 MCP、共享 SKILL.md、共享 AGENTS.md（《Prompt 与上下文工程》的[《prompt 当代码管》](/prompts-as-code-versioning-evals-and-context-vs-retrieval.html)），现在还能互相调用。"该用哪个 harness"的问题正在变成"该怎么组合"。
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 210}}}%%
 %% 图：子 agent 的三种形态与 DeepSeek Harness 的七种后端——spawn 从零开始隔离的上下文（适合独立探索），fork 复制父会话的事件前缀继承历史（适合接着当前状态并行做一件事，事件溯源让它只是复制前缀），进程外经 SDK / ACP 起外部 agent，甚至把 Claude Code 或 Codex 拉起当子 agent；主 agent 拿回的只有摘要
 flowchart TB
     M["<b>主 agent</b><br/>会话日志：事件 1…k"] -->|"派发指令：任务 · 边界 · 返回格式"| SUB
     subgraph SUB["subagent 接缝：七种后端"]
         direction LR
-        S1["<b>spawn-in-process</b><br/>全新上下文，从零开始"] ~~~ S2["<b>fork-in-process</b><br/>复制事件 1…k 再追加<br/>继承历史"] ~~~ S3["<b>dsh-sdk / acp</b><br/>进程外起一个 dsh 或外部 agent"] ~~~ S4["<b>claude-code / codex</b><br/>把另一家 harness 拉起当子 agent"]
+        S1["<b>spawn-in-process</b><br/>全新上下文，从零开始"] ~~~ S2["<b>fork-in-process</b><br/>• 复制事件 1…k 再追加<br/>• 继承历史"] ~~~ S3["<b>dsh-sdk / acp</b><br/>进程外起一个 dsh 或外部 agent"] ~~~ S4["<b>claude-code / codex</b><br/>把另一家 harness 拉起当子 agent"]
     end
     SUB -->|"返回：一段结构化摘要（主 agent 拿到的全部）"| M
-    SUB -.- N["每个子 agent：自己的预算 · 卫士 · 权限（如只读）<br/>完整轨迹可从父会话追到（trace 是树）"]
+    SUB -.- N["<b>每个子 agent</b><br/>• 自己的预算、卫士、权限（如只读）<br/>• 完整轨迹可从父会话追到（trace 是树）"]
     classDef m fill:#eef6ff,stroke:#5b8fd6,color:#222
     classDef s fill:#fff7e0,stroke:#c98a00,color:#222
     classDef x fill:#eefaf0,stroke:#4d9a5c,color:#222
