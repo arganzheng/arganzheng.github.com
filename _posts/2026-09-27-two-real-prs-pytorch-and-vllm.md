@@ -35,7 +35,7 @@ flowchart TB
         B1["起点：引擎挂死的 bug 报告"] --> B2["阅读：启动时的 KV cache 容量检查"] --> B3["diff + 3 个新测试 + 复现脚本"] --> B4["CI：需要 ready label 才跑全量"] --> B5["review 往返 → 合入"]
     end
     A ~~~ B
-    A5 & B5 -.-> X["第六章的问题：从 issue 到合入，时间去了哪里——<br/>写代码只占一小部分：PyTorch 的花在采数据上，vLLM 的花在等 review 上"]
+    A5 & B5 -.-> X["<b>第六章的问题：从 issue 到合入，时间去了哪里</b><br/>写代码只占一小部分：PyTorch 的花在采数据上，vLLM 的花在等 review 上"]
 ```
 
 
@@ -96,7 +96,7 @@ Table: 两个 PR 的基本事实
 
 ### 4. 七个阶段里，哪些事外面根本看不见
 
-上一节那张表给的是每个阶段去哪里取数据。但走读有一条硬边界：**`gh` 能取到的只有 GitHub 上留下痕迹的东西**，而两个 PR 里最长的那一段恰好都在痕迹之外。下表把每个阶段的可见与不可见分开列：
+上一节那张表给的是每个阶段去哪里取数据。但走读有一条硬边界：**`gh` 能取到的只有 GitHub 上留下痕迹的东西**，而两个 PR 里最长的那一段恰好都在痕迹之外。
 
 | 阶段 | GitHub 上留下的痕迹 | 走读能算出什么 | 外面看不见、只有自己记得的 |
 |---|---|---|---|
@@ -110,7 +110,7 @@ Table: 两个 PR 的基本事实
 
 Table: 七个阶段的可见痕迹与不可见部分
 
-四条读法：
+**说明**：
 
 1. **走读算得出来的全是「谁在等谁」，算不出来的全是「作者在干什么」。** 两个 PR 最长的那一段都落在后一类：#185344 的 27 天只能推断为采数据，#47272 的 63 天连推断都做不了。所以第八章那份复盘模板的第 0 节「事实」可以照抄 GitHub，第 8 节「时间去了哪里」只有作者自己能填。
 2. **force-push 是唯一会抹掉痕迹的动作。** 它覆盖的版本在 PR 页上不留任何记录，所以回应 review 意见时不要 force-push 打乱 review 上下文，而复盘里要自己记下改过几版、每版改了什么。
@@ -284,7 +284,7 @@ Severity breakdown of wrong predictions:
   > 3x slowdown (severe):      0
 ```
 
-这张表的呈现方式值得学：它没有说"快了多少"，因为一个启发式不能用单一加速比描述；它说的是**在多大的采样空间里、选对的比例是多少、选错的时候最坏损失多大**。96 个误判逐条列出，最差 1.81x，没有超过 3x 的。reviewer 据此能判断风险上限，而不必自己跑 benchmark。body 还主动指出弱点："batch=2 is the noisy area -- L40/RTX5090 and H100 tend do disagree there"。
+这张表没有说"快了多少"，因为一个启发式不能用单一加速比描述；它说的是**在多大的采样空间里、选对的比例是多少、选错的时候最坏损失多大**。96 个误判逐条列出，最差 1.81x，没有超过 3x 的。reviewer 据此能判断风险上限，而不必自己跑 benchmark。body 还主动指出弱点："batch=2 is the noisy area -- L40/RTX5090 and H100 tend do disagree there"。
 
 对新贡献者来说，这张表也暴露了这个 PR 真正的成本：4 种 GPU、3792 个点。GitHub 上看不到这些数据是怎么采的，但 issue 开出（4 月 30 日）到 PR 开出（5 月 27 日）之间有 27 天，而 PR 本身只开了 5 天——合理的推断是，大部分时间花在数据上，而不是那 104 行代码上。
 
@@ -315,7 +315,7 @@ Check mergeability of ghstack PR  pull_request  success   .github/workflows/chec
 >
 > 「主干本来就是红的」这件事你一定遇过，判断方法也一样：先看同一个任务在主干上的最近几次结果，再看失败的 step 和退出码——这里退出码 127 是「命令找不到」，一个只改 `.cpp` 的 PR 不可能引起它，和 Jenkins 上看到 `No such file or directory` 时的推断完全同构。
 >
-> 对不上的是你手上的权限。Jenkins 里你通常能自己点 Rebuild、能进 workspace 看现场、能让有权限的人点一下 override 强行放过；这里外部贡献者**什么都点不了**：PyTorch 的 `ciflow/*` 标签要写权限才能打，vLLM 的 Buildkite 要 reviewer 敲 `/ci run`。能用的只有三样——`gh pr checks` 看清单、Dr. CI 的归因、以及 `@pytorchbot merge -i` 这个「带着已知无关失败合入」的显式入口。最后这个值得单独记住：它把 Jenkins 世界里一次口头的 override 变成了一条留在 PR 上的命令，谁放过了什么、什么时候放过的，都是可查的记录。
+> 对不上的是你手上的权限。Jenkins 里你通常能自己点 Rebuild、能进 workspace 看现场、能让有权限的人点一下 override 强行放过；这里外部贡献者**什么都点不了**：PyTorch 的 `ciflow/*` 标签要写权限才能打，vLLM 的 Buildkite 要 reviewer 敲 `/ci run`。能用的只有三样——`gh pr checks` 看清单、Dr. CI 的归因、以及 `@pytorchbot merge -i` 这个「带着已知无关失败合入」的显式入口。最后这个把 Jenkins 世界里一次口头的 override 变成了一条留在 PR 上的命令，谁放过了什么、什么时候放过的，都是可查的记录。
 
 ### 6. review
 
@@ -345,7 +345,7 @@ review 全部发生在 PR 开出后四小时内的一个窗口里，然后是四
 
 **2026-06-01 14:05，@IvanYashchuk** 批准并评论 `@pytorchbot merge`。14:08 pytorchmergebot："Merge started…ETA 0-4 Hours"。14:13："Merge failed. Reason: 1 mandatory check(s) failed. The first few are: - pull / linux-docs / build-docs-cpp-false"。14:20 作者 `@pytorchbot merge -i`。14:22 bot："Your change will be merged while ignoring the following 2 checks…"。14:23 打上 `Merged` 标签、关闭 PR。
 
-关于 "Authored with Claude" 这一条要多说一句。PyTorch 的 `AI_POLICY.md` 与 `CONTRIBUTING.md` 都不禁止 AI 辅助，要求的是"你对你发出的每一行负责"。reviewer 的意见不是"不能用 Claude"，而是**这句话放在源码注释里没有维护价值**——它不解释启发式、不帮助后人修改；PR 描述末尾的 "Authored with Claude." 则保留了下来，进了 commit message。政策的边界在这个例子里非常具体：声明放描述，代码里只放对维护者有用的东西。
+关于 "Authored with Claude" 这一条，PyTorch 的 `AI_POLICY.md` 与 `CONTRIBUTING.md` 都不禁止 AI 辅助，要求的是"你对你发出的每一行负责"。reviewer 的意见不是"不能用 Claude"，而是**这句话放在源码注释里没有维护价值**——它不解释启发式、不帮助后人修改；PR 描述末尾的 "Authored with Claude." 则保留了下来，进了 commit message。政策的边界在这个例子里非常具体：声明放描述，代码里只放对维护者有用的东西。
 
 ### 7. 合入之后
 
@@ -475,7 +475,7 @@ Table: Buildkite 任务名对回 test_areas
 
 ### 6. review
 
-review 的记录要分两部分看：maintainer 的一条，社区成员的两条。
+review 的记录分两部分：maintainer 的一条，社区成员的两条。
 
 **2026-08-16 12:02 与 14:17，@malaiwah**（不是 maintainer）在 PR 下留了两条很长的评论。第一条给出在一台 RTX 5090 上、用一个混合 Mamba 模型、只改 `--gpu-memory-utilization` 得到的六行实测表：0.9555 时"starts, then 0 tok/s forever"——正是这个 PR 的边界；0.9585 时"re-prefills forever"——这个 PR 修不了的另一行。他明确指出这些数字来自一个 fork 构建。第二条评论宣布自己开了 #52530 处理"请求侧"，并写道："**This PR owns the capacity side.**…**Please do not merge #52530 instead of this.**" 这是查重规则被正确执行的一个实例：发现相邻问题的人主动划清边界，而不是开一个覆盖两者的竞争 PR。
 
@@ -520,7 +520,7 @@ gh pr list --repo vllm-project/vllm --state all --search "47272 in:body,title" \
 2. #48724（@ricky-chaoju，07-15 开出，"[Bugfix][Core] Reserve the null block in auto-fit max_model_len"，body 里写 "This is not a duplicate of #47272: that PR fixes the explicit `max_model_len` validation and its diff keeps `check_memory = available_memory`…"——这在 7 月 15 日是对的，8 月 18 日之后就不成立了；截至 09-07 仍 open，mergify 在 08-20 给它打了冲突提示）
 3. #51156（spec decode 相关，只是提及）
 
-没有 revert。#48724 是一个值得记住的反例：它在开出时确实不重复，但原 PR 在 review 中吸收了它的范围，而它没有跟进——查重不是一次性的动作。
+没有 revert。#48724 是一个反例：它在开出时确实不重复，但原 PR 在 review 中吸收了它的范围，而它没有跟进——查重不是一次性的动作。
 
 ## 五、两个走读的对照表
 
@@ -575,7 +575,7 @@ PR 阶段总计 5 天 5 小时 50 分。分解：
 - **CI**：约 20 分钟（不算 workflow 本身的运行时间，那与作者无关）
 - **作者工作**：约 4 天——其中 3 天 22 小时是 reviewer 一条评论引出的补充验证
 
-把表里的时间段按归类摆到同一条时间轴上（UTC），一眼能看出最长的那根条是作者自己的验证，往返和 CI 短到几乎看不见：
+把表里的时间段按归类摆到同一条时间轴上（UTC），最长的那根条是作者自己的验证，往返和 CI 短到几乎看不见：
 
 ```mermaid
 %%{init: {"gantt": {"useWidth": 835, "fontSize": 15, "sectionFontSize": 15, "barHeight": 24, "barGap": 6, "leftPadding": 90, "rightPadding": 20}}}%%
@@ -664,7 +664,7 @@ gantt
 
 **哪些可以省**：47 天的沉默里，作者一次也没有 ping。`docs/contributing/README.md` 写着 "If the PR is not reviewed within 7 days, please feel free to ping the reviewer or the vLLM team."——第 8 天、第 15 天各留一句话，不保证有效，但把主动权留在自己手里。请求 9 位 reviewer 的做法反而稀释了责任：没有一个人觉得"是自己的"。另一处可省的是 6 个 CI 失败——`rg -ln "num_gpu_blocks_override=3[23]" tests/` 在提交前就能找到那两个把池子开到边界上的测试；第三个（1 MB 池子）不容易预见，但前两个可以。这两项合起来，PR 的历时可能从 50 天压到两三周。**哪些是正常成本**：CI 不自动跑，是 vLLM 用 GPU 预算换来的规则，必须等 `ready`；maintainer 的一条评论把范围扩大到 auto-fit，是正确的技术判断，7 小时的响应是合理的；两轮 Buildkite 各一个多小时是硬件矩阵的固定开销；合入后错过 v0.28.0，是两周一版 + 提前切分支的节奏决定的，与作者无关。
 
-还有一段"不可见"的时间值得单独说：PR 开出前的 63 天（从 #41069 合入到 #47272 开出）与 PyTorch 那边的 27 天性质不同。PyTorch 作者在采数据；vLLM 作者在这 63 天里的工作无法从 GitHub 看到——可能是遇到 bug、定位、写复现，也可能只是在 7 月 1 日才碰到它。走读能算出来的只有 GitHub 上留下痕迹的时间，这也是贡献日志存在的理由之一：只有作者自己记，才知道时间真正去了哪里。
+还有一段"不可见"的时间：PR 开出前的 63 天（从 #41069 合入到 #47272 开出）与 PyTorch 那边的 27 天性质不同。PyTorch 作者在采数据；vLLM 作者在这 63 天里的工作无法从 GitHub 看到——可能是遇到 bug、定位、写复现，也可能只是在 7 月 1 日才碰到它。走读能算出来的只有 GitHub 上留下痕迹的时间，这也是贡献日志存在的理由之一：只有作者自己记，才知道时间真正去了哪里。
 
 ### 3. 两张时间线并排
 
@@ -682,7 +682,7 @@ gantt
 
 Table: 两张时间线并排
 
-结论很直接：**小 PR 的时间不在写代码上**。PyTorch 那个的时间在数据上，这是这类改动的本体成本；vLLM 那个的时间在等待上，其中大半是可以用一句 ping 缩短的。两个项目的 review 承诺（PyTorch "4 个工作日"、vLLM "2–3 天给状态、7 天可 ping"）在这两个样本里一个远快于承诺（3 小时 42 分）、一个远慢于承诺（47 天）——承诺是平均值，个案要靠自己推进。
+**小 PR 的时间不在写代码上**。PyTorch 那个的时间在数据上，这是这类改动的本体成本；vLLM 那个的时间在等待上，其中大半是可以用一句 ping 缩短的。两个项目的 review 承诺（PyTorch "4 个工作日"、vLLM "2–3 天给状态、7 天可 ping"）在这两个样本里一个远快于承诺（3 小时 42 分）、一个远慢于承诺（47 天）——承诺是平均值，个案要靠自己推进。
 
 ## 七、映射回前三篇
 
