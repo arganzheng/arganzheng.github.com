@@ -95,7 +95,7 @@ Table: 本文的章节安排
 - token 数：LLaVA-1.5 576；2×2 merge 144；Q-Former 32；LLaVA-NeXT $$2 \times 2$$ + 缩略图 = 2880；InternVL ≤ 40 tile × 256 ≈ 10K。
 - Qwen2-VL：$$224^2$$ → 64、$$448^2$$ → 256、$$1344 \times 896$$ → 1536；默认上下限 $$256 \times 28^2$$ 到 $$1280 \times 28^2$$；DocVQA 94.5。
 - 每 token 像素：LLaVA 196（$$14^2$$，冗余）、Qwen2-VL 784（$$28^2$$，文字甜点）、Gemma 3 3136（$$56^2$$，文字勉强）。
-- 原生 $$N = 5120$$ patch 时 ViT attention 2.1 TFLOPs 与线性部分 6.9 TFLOPs 同量级——必须窗口化。
+- 原生 $$N = 5120$$ patch 时 ViT attention 4.3 TFLOPs 与线性部分 6.9 TFLOPs 同量级——必须窗口化。
 - 成本：576 token 在 7B 里 prefill 约 8 TFLOPs、KV 约 72 MB；1 分钟视频 2 fps × 256 token/帧 = 30K。
 - M-RoPE 下一张 $$32 \times 32$$ token 的图只消耗 32 个位置 id。
 
