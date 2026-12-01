@@ -328,6 +328,15 @@ flowchart TB
 
 FBCache 的 hook 挂在**第一个 block**（算完它才决策）与**尾块**（保存"第 2 块到末尾"的残差）上，中间的 block 各挂一个"若复用则跳过"的 hook；TeaCache 挂在整个 transformer 的 forward 上；DBCache 挂在第 $$F_n$$ 与第 $$L - B_n$$ 个 block 上。状态按请求生命周期管理——**忘了 reset 是最常见的 bug**：上一个请求的缓存残差被下一个请求的第一步复用。
 
+![First Block Cache 的 StateManager、两份状态与 hook 的读写字段（diffusers）](/img/in-post/timestep-redundancy-state-manager.svg)
+
+**说明**：
+
+- 三类 hook 引用同一个 `StateManager`；`get_state()` 按 `_current_context` 取状态，键第一次出现时才新建一份。管线用 `cache_context("cond")` / `cache_context("uncond")` 切换。
+- 两个上下文各自决策：图里同一步 cond 复用、uncond 全算，只有全算的一侧改写三个张量字段。
+- 复用的步不更新 `head_block_residual`，所以 diff 总是和上一次全算步比，不是和上一步比。
+- 只有块 0 的 hook 是 `_is_stateful`，上下文切换与 reset 都经它作用到这个共享的 `StateManager`。
+
 ### 2. 实现对照
 
 | | diffusers v0.40 | SGLang Diffusion v0.5.19 | vLLM-Omni v0.28 | xDiT |
