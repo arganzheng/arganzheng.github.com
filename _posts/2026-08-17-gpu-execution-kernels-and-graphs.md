@@ -20,7 +20,7 @@ updated: 2026-11-24
 
 ### 1. 本篇的主线：一步的时间分成几段，四章各削一段
 
-本篇四章不是四种互不相干的优化，而是对同一笔时间账的四次下刀：前三章让「一步」更短，第四章让「步数」更少。先给出全图：
+本篇四章不是四种互不相干的优化，而是对同一笔时间账的四次下刀：前三章让「一步」更短，第四章让「步数」更少。
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 460}}}%%
@@ -41,7 +41,7 @@ flowchart TB
     class L4 last;
 ```
 
-逐节点要点：
+**说明**：
 
 - **一步的时间由几段组成**：这一步的时间分别卡在哪一段，决定了该动哪一刀——[《如何衡量 LLM Serving》](/how-to-measure-llm-serving.html)的指标是判断依据，本篇是对策。四段之前还有一段常被忽略的翻译：调度结果变成 GPU 张量（[第二章](#二forward-之前scheduleroutput-如何变成-gpu-张量)）。
 - **削发射**（[第三章](#三gpu-为什么在空转-kernel-launch-与-cuda-graph)）：decode 一步的 kernel 又多又小，CPU 发射时间可能和 GPU 执行时间同一量级；CUDA Graph 把这段压到一次提交，代价是执行形状必须落在录过的档位里。
@@ -52,7 +52,7 @@ flowchart TB
 
 ### 2. 一步执行里的几个对象：谁创建、活在哪一侧、活多久、谁能看见
 
-本篇不新增对象，但它是整个系列里对象寿命差别最大的一篇——有的跟实例一样长，有的只活一步。先把这张表放在前面，后面各章的机制就只是在这些对象上做取舍：
+本篇不新增对象，但它是整个系列里对象寿命差别最大的一篇——有的跟实例一样长，有的只活一步。后面各章的机制就只是在这些对象上做取舍：
 
 | 对象 | 谁创建 | 活在哪一侧 | 活多久 | 谁能看见 | 本篇章节 |
 |---|---|---|---|---|---|
@@ -67,7 +67,10 @@ flowchart TB
 
 Table: 一步执行里的核心对象及其生命周期
 
-两件事值得先记住：**只有常驻 batch 表、CUDA Graph 和权重是跨步存在的**，其余全是每步重建——所以第二章讲的「翻译」是每一步都要付的固定成本，这也是 CUDA Graph 之外还要把输入准备向量化的原因；**CUDA Graph 那块固定 buffer 是本篇最反直觉的一个约束**：图录下来的是地址而不是数据，所以每步都得把新的输入拷到同一个地方，形状也必须补齐到录过的档位。
+**说明**：
+
+1. **只有常驻 batch 表、CUDA Graph 和权重是跨步存在的**，其余全是每步重建——所以第二章讲的「翻译」是每一步都要付的固定成本，这也是 CUDA Graph 之外还要把输入准备向量化的原因；
+2. **CUDA Graph 那块固定 buffer 是本篇最反直觉的一个约束**：图录下来的是地址而不是数据，所以每步都得把新的输入拷到同一个地方，形状也必须补齐到录过的档位。
 
 ### 3. GPU 上的四种浪费形态
 
@@ -87,7 +90,7 @@ Table: GPU 上的四种浪费形态
 
 **回到前面的例子**（Llama-3-70B、8×H100、TP=8）：每张卡持有 17.6 GB 权重，H100 HBM 带宽 3.35 TB/s，于是**一次 decode 的权重读取下界约 5.3 ms**；加上 KV 读取、80 层 × 2 次 All-Reduce 和 kernel 开销，实测一步大约在 10 ms 量级。
 
-那么这个请求的账就清楚了：
+这个请求的账：
 
 | 环节 | 估算 | 占比 |
 |---|---|---|
@@ -97,7 +100,7 @@ Table: GPU 上的四种浪费形态
 
 Table: 贯穿全文例子的一笔时间账
 
-**看清楚这个 3% vs 97%**：TTFT 只有 92 ms，而 97% 的时间花在那 300 次逐 token 的 decode 上。这解释了为什么绝大多数优化都是针对 Decode 侧的优化——Prefill 再快一倍，端到端也只省 3%。
+TTFT 只有 92 ms，而 97% 的时间花在那 300 次逐 token 的 decode 上。这解释了为什么绝大多数优化都是针对 Decode 侧的优化——Prefill 再快一倍，端到端也只省 3%。
 
 ### 5. 本文的章节安排
 
@@ -119,7 +122,7 @@ Table: 本文的章节安排
 
 > **调度器交出来的是“哪个请求本轮推进多少 token”，kernel 要的是“这个 token 的 KV 写到哪个 slot、这个请求能读哪些块”——中间这层翻译在哪做、做了什么，又为什么不让 GPU 等？[^q1]**
 
-[《Scheduler》](/scheduler-batch-and-fairness.html)的调度决策和本文后面四章的 GPU 执行之间，隔着这一层翻译。做翻译的是 `GPUModelRunner.execute_model()` 的前半段：`_update_states()`、`_prepare_inputs()`、`_build_attention_metadata()` 三个函数，再加一次执行模式选择。先看全貌，下面两张表再展开：
+[《Scheduler》](/scheduler-batch-and-fairness.html)的调度决策和本文后面四章的 GPU 执行之间，隔着这一层翻译。做翻译的是 `GPUModelRunner.execute_model()` 的前半段：`_update_states()`、`_prepare_inputs()`、`_build_attention_metadata()` 三个函数，再加一次执行模式选择。
 
 ![SchedulerOutput → GPU 输入的映射](/img/in-post/source-code-request-walkthrough-scheduler-output-to-gpu.svg)
 
@@ -154,18 +157,18 @@ Table: SchedulerOutput 到 GPU 输入的四步翻译
 
 所以 `SchedulerOutput` 和 GPU 计算之间隔着的这一层不是调模型，而是把调度决策翻译成 GPU 数据结构：`slot_mapping` 告诉每个 token 的 KV 写去哪，`block_table` 告诉每个请求能读到哪些块，CUDA Graph / Eager 的选择也在这里决定。这层翻译是看懂后面 Prefill、Decode 和 Mixed Batch 执行差异的前提。
 
-这一层为什么必须存在：`slot_mapping` 是[《KV Cache》](/kv-cache-memory-core.html)分块存储的直接产物（KV 不连续，所以必须逐 token 给出落点），`block_table` 是 Prefix Cache 共享的直接产物（多个请求可能指向同一个物理块，见《KV Cache》），而“走 Graph 还是 Eager”则是本文第三章 CUDA Graph 那个约束的落地位置（图里的形状必须固定）。**三个字段，三处设计约束。**
+这一层为什么必须存在：`slot_mapping` 是[《KV Cache》](/kv-cache-memory-core.html)分块存储的直接产物（KV 不连续，所以必须逐 token 给出落点），`block_table` 是 Prefix Cache 共享的直接产物（多个请求可能指向同一个物理块，见《KV Cache》），而“走 Graph 还是 Eager”则是本文第三章 CUDA Graph 那个约束的落地位置（图里的形状必须固定）。
 
 ### 3. 一步之内的时序：CPU 与 GPU 在哪里等谁
 
-上面讲的是“翻译什么”，还有一个问题是“翻译和计算在时间上怎么排”。[《鸟瞰 vLLM》的控制面与数据面](/vllm-request-lifecycle-overview.html#1-两个面控制面与数据面的分离)那张单步时间线把一步分成四段，落到源码是：
+[《鸟瞰 vLLM》的控制面与数据面](/vllm-request-lifecycle-overview.html#1-两个面控制面与数据面的分离)那张单步时间线把一步分成四段，落到源码是：
 
 1. **schedule（CPU，EngineCore 进程）**：`Scheduler.schedule()` 从 running / waiting 里按 token 预算分配本步额度，产出 `SchedulerOutput`（主循环见[《Scheduler》](/scheduler-batch-and-fairness.html#5-调度循环跑在哪里enginecoreproc-的三个线程与-step)）。
 2. **prepare（CPU，Worker 进程）**：`GPUModelRunner._update_states()` 按 `SchedulerOutput` 增删 `InputBatch` 的行，`_prepare_inputs()` 拼 `input_ids` / `positions`、H2D 拷贝、算 `slot_mapping`。
 3. **model forward（GPU）**：`_model_forward()` 逐层 launch kernel，纯 decode 时整张 CUDA Graph 一次 replay。
 4. **sample（GPU → CPU）**：`_sample()` 采出 `sampled_token_ids`，`_bookkeeping_sync()` 拷回 CPU，打包成 `ModelRunnerOutput` 交回 Scheduler。
 
-那张图说 CPU 准备 N+1 步时 GPU 在算 N 步，它成立的前提是**一步之内 CPU 几乎不等 GPU**。v0.27.1 把一步拆成 `execute_model()` 和 `sample_tokens()` 两次调用，下面按时间顺序标出每个动作发生在 CPU 还是 GPU、哪里是异步入队、哪里是真正的同步点：
+那张图说 CPU 准备 N+1 步时 GPU 在算 N 步，它成立的前提是**一步之内 CPU 几乎不等 GPU**。v0.27.1 把一步拆成 `execute_model()` 和 `sample_tokens()` 两次调用：
 
 ```mermaid
 %% 图：一步之内 CPU 与 GPU 在哪里等谁：execute_model 与 sample_tokens 两次调用，标出异步入队与真正的同步点
@@ -199,7 +202,7 @@ sequenceDiagram
     Note over EC,GPU: 开启 async scheduling 时, D2H 改由 AsyncGPUModelRunnerOutput 在独立 copy stream 上做, 此处不再同步, 下一步 schedule() 不等本步的 token
 ```
 
-图里有四点要看：
+**说明**：
 
 1. **`execute_model()` 全程不同步。** 从 `_update_states()` 到 `compute_logits()`，CPU 做的只是填 pinned buffer、发 `non_blocking` 拷贝、launch kernel（或 replay 一张图）。`commit_block_table()` 被刻意放在 `_prepare_inputs()` 的第一行，让 block table 的 H2D 拷贝和后面的 numpy 计算重叠——源码注释明说这是一项优化（“Start copying the block table first”）。
 2. **同步点只有一个，且被推到最后。** `_bookkeeping_sync()` 里的 `_to_list()` 用 `transfer_event.synchronize()` 等采样结果落到 CPU；它用 CUDA event 而不是 `tolist()` 直接触发的全 stream 同步，是为了不阻塞其他 stream 上的拷贝（比如 PD 分离时的 KV 传输）。在这个点之前，GPU 上排着的是 forward + 采样整条队列，CPU 等的时间就是 GPU 真正的计算时间。
@@ -258,7 +261,7 @@ Table: 从 Python 调用到 GPU 硬件的对应
 
 在 Decode 阶段，每步模型 Forward 要启动**数百到上千个** CUDA Kernel，而每个 Kernel 的实际 GPU 计算时间可能只有几十微秒。数量之所以这么多，是因为它是**逐层累乘**的：以 80 层的 Llama-3-70B 为例，单层就有 RMSNorm ×2、QKV Proj、RoPE、Attention、O Proj、MLP 的三个 GEMM 与激活，TP=8 下还要再加 2 次 All-Reduce——十几个 kernel × 80 层，一步下来轻松上千。32 层的 7B 也在数百这个量级。
 
-这里要先破除一个常见的误解：**kernel launch 本身是异步的，CPU 提交完就返回，并不会傻等 GPU 算完。** 正常情况下 CPU 会一路往前提交，把 GPU 的任务队列填满，提交开销完全隐藏在 GPU 执行时间背后。所以真正的成立条件只有一个：
+注意，**kernel launch 本身是异步的，CPU 提交完就返回，并不会傻等 GPU 算完。** 正常情况下 CPU 会一路往前提交，把 GPU 的任务队列填满，提交开销完全隐藏在 GPU 执行时间背后。所以真正的成立条件只有一个：
 
 > **当单个 kernel 的 GPU 执行时间 < CPU 提交它所需的时间时，GPU 就会追上 CPU，队列被抽干，开始出现气泡。**
 
@@ -268,7 +271,7 @@ Table: 从 Python 调用到 GPU 硬件的对应
 
 ![无 CUDA Graph：Decode 阶段的 Launch-Bound 气泡](/img/in-post/gpu-execution-kernels-and-graphs-launch-bound-bubbles.svg)
 
-把时间线拆开看：
+**说明**：
 
 1. 时刻 0，CPU 开始提交 K1，花了 4μs。
 2. 时刻 4，CPU 提交完 K1，立刻开始提交 K2；同一时间 GPU 拿到 K1 开始执行。
@@ -281,9 +284,9 @@ Table: 从 Python 调用到 GPU 硬件的对应
 
 > [!NOTE] Java 经验参照：录下来的是地址，不是数据
 >
-> CUDA Graph 很像 JIT：把一段反复执行、形状稳定的代码先录（编）一次，之后直接跑这份产物，省掉每次的解释与发射开销。两处差别值得记住。第一，**录下来的是地址**：图里固化了每个 kernel 的参数指针，所以每一步都必须把新的输入拷进录制时那几块固定 buffer——JIT 编出来的代码是对寄存器和栈操作，换一组入参照样能跑，这里不行。第二，**没有去优化这条退路**：JIT 发现假设不成立会 deopt 回解释执行，同一段逻辑继续正确运行；CUDA Graph 的「假设」是执行形状，形状不在录过的档位里时不是回退而是走另一条完全不同的路（eager 逐个发射），性能差一截。所以这里的工程重点不在「录得快不快」，而在「怎么让每一步都落进档位里」——这就是下文分桶与向上补齐的来源。
+> CUDA Graph 很像 JIT：把一段反复执行、形状稳定的代码先录（编）一次，之后直接跑这份产物，省掉每次的解释与发射开销。两处差别：第一，**录下来的是地址**：图里固化了每个 kernel 的参数指针，所以每一步都必须把新的输入拷进录制时那几块固定 buffer——JIT 编出来的代码是对寄存器和栈操作，换一组入参照样能跑，这里不行。第二，**没有去优化这条退路**：JIT 发现假设不成立会 deopt 回解释执行，同一段逻辑继续正确运行；CUDA Graph 的「假设」是执行形状，形状不在录过的档位里时不是回退而是走另一条完全不同的路（eager 逐个发射），性能差一截。所以这里的工程重点不在「录得快不快」，而在「怎么让每一步都落进档位里」——这就是下文分桶与向上补齐的来源。
 
-为了消灭上述图中高达 62.5% 的恐怖气泡，CUDA Graph 改变了游戏规则。它在模型初始化或第一轮时将一系列 Kernel Launch 录制成一个"计算图"，之后用一次 Launch 重放整个图：
+为了消灭上图中占 62.5% 的气泡，CUDA Graph 在模型初始化或第一轮时将一系列 Kernel Launch 录制成一个"计算图"，之后用一次 Launch 重放整个图：
 
 ![CUDA Graph：一次 Launch 重放整个 Decode 步](/img/in-post/gpu-execution-kernels-and-graphs-cuda-graph-replay.svg)
 
@@ -317,7 +320,7 @@ cudagraph_capture_sizes = [1, 2, 4] + list(range(8, 256, 8)) + list(range(256, m
 # max_size = max_cudagraph_capture_size，默认 min(max_num_seqs * 2, 512)
 ```
 
-本质上这是一张字典：启动时按 key 把图录好存进去，运行时拼出同样的 key 查表、replay。分两步看。
+本质上这是一张字典：启动时按 key 把图录好存进去，运行时拼出同样的 key 查表、replay。
 
 **启动时录图。** key 是 `BatchDescriptor(num_tokens, num_reqs, uniform, has_lora, num_active_loras)`。`CudagraphDispatcher.initialize_cudagraph_keys()` 对每个 capture size 生成 key：默认的 `FULL_AND_PIECEWISE` 下每个 size 两个——一个 FULL 给纯 decode batch（`uniform=True`，`num_reqs = size / (1 + 投机 token 数)`），一个 PIECEWISE 给混合 batch（`num_reqs=None`，任意请求数都能用）；开了 LoRA 再按 `num_active_loras` 的取值翻倍。然后对每个 key 跑一次捕获，`CUDAGraphWrapper` 把图存进 `concrete_cudagraph_entries: dict[BatchDescriptor, CUDAGraphEntry]`。PIECEWISE 的"一张"其实是一组：模型按 attention 切成若干段，每段一个 wrapper、各录一张，replay 时逐段重放。
 
@@ -352,7 +355,7 @@ flowchart TB
     subgraph SEG1["段 i：Inductor 编译 → 录成 CUDA Graph（按 num_tokens 桶固定形状）"]
         N1["RMSNorm"] --> QKV["QKV GEMM（QKVParallelLinear）"] --> ROPE["RoPE"]
     end
-    SEG1 --> ATT["vllm::unified_attention_with_output（splitting_op）<br/>eager 调用 FlashAttention / FlashInfer<br/>内部写 paged KV Cache 再算 attention<br/>形状随每个请求的 seq_len 变化"]
+    SEG1 --> ATT["<b>vllm::unified_attention_with_output（splitting_op）</b><br/>• eager 调用 FlashAttention / FlashInfer<br/>• 内部写 paged KV Cache 再算 attention<br/>• 形状随每个请求的 seq_len 变化"]
     ATT --> SEG2
     subgraph SEG2["段 i+1：编译 → CUDA Graph"]
         OPJ["O Proj GEMM"] --> AR1["All-Reduce（TP）"] --> N2["Fused Add + RMSNorm"] --> MLP["Gate/Up GEMM → SiLU·Mul → Down GEMM"] --> AR2["All-Reduce（TP）"]
@@ -368,7 +371,10 @@ flowchart TB
 
 于是 80 层的模型一次 forward 要 replay 约 81 段图、eager 调用 80 次 attention（相邻两层之间没有 splitting_op，上一层的后半段与下一层的前半段是同一段）。绿色段内 kernel 之间没有 launch 气泡，橙色的 attention 因为形状不固定只能由 CPU 逐次发射——但它是一层里最"胖"的 kernel，launch 开销相对可以接受；这就是 PIECEWISE 在混合 batch 下的取舍。FULL 模式则是把上图从头到尾（包括橙色的 attention）录成一张图，因此要求 attention backend 也能在固定形状下工作，这只对"每请求 1 个 token"的纯 decode batch 才容易满足。
 
-两个常见误解要澄清。第一，FULL 模式录的是**一张包含全部 kernel 的图**，replay 时 GPU 按图里记录的顺序执行这些 kernel——它减少的是 CPU 侧 launch 开销和 kernel 间的空隙，**不是**把 forward 融合成一个"超级 kernel"，每个 kernel 内部的执行时间一点没变。第二，CUDA Graph 与 `torch.compile` 是两个正交的轴：docstring 明说 "the cudagraph logic is generally orthogonal to the compilation logic"——PIECEWISE 依赖 piecewise 编译，但 FULL 图在不开编译时也能录。`CompilationConfig.mode`（`NONE / STOCK_TORCH_COMPILE / DYNAMO_TRACE_ONCE / VLLM_COMPILE`）管的是"要不要让 Inductor 生成融合 kernel"，`cudagraph_mode` 管的是"生成好的 kernel 序列要不要录成图"。
+澄清两个常见误解：
+
+1. FULL 模式录的是**一张包含全部 kernel 的图**，replay 时 GPU 按图里记录的顺序执行这些 kernel——它减少的是 CPU 侧 launch 开销和 kernel 间的空隙，**不是**把 forward 融合成一个"超级 kernel"，每个 kernel 内部的执行时间一点没变。
+2. CUDA Graph 与 `torch.compile` 是两个正交的轴：docstring 明说 "the cudagraph logic is generally orthogonal to the compilation logic"——PIECEWISE 依赖 piecewise 编译，但 FULL 图在不开编译时也能录。`CompilationConfig.mode`（`NONE / STOCK_TORCH_COMPILE / DYNAMO_TRACE_ONCE / VLLM_COMPILE`）管的是"要不要让 Inductor 生成融合 kernel"，`cudagraph_mode` 管的是"生成好的 kernel 序列要不要录成图"。
 
 这组模式和[《PD 分离》](/prefill-decode-disaggregation.html)有一个自然的对应：Decode 实例里没有 prefill，全部 batch 都是"每请求一个 token"的规则形状，`FULL_DECODE_ONLY` 用最少的显存拿到全部收益（这正是 docstring 里点名的用法）；Prefill 实例里每个 batch 的形状都不一样，图的收益本来就小，`PIECEWISE` 甚至 `NONE` 都合理。
 
@@ -385,8 +391,6 @@ FlashAttention 和 Kernel Fusion 减少的是"搬运次数"（别让中间结果
 ### 1. FlashAttention
 
 **1.1 vLLM的 Attention 后端与动态算子路由**
-
-在进入到 FlashAttention 之前，还是要先介绍一下 vLLM 的 Attention Backend 和 Selector 机制。
 
 Attention 算子的硬件执行效率高度依赖于工作负载（Workload）形态、硬件架构及数据类型（dtype）。vLLM 在 vllm/v1/attention/backends/ 下集成了数十种 Attention 后端，并在 registry.py 中通过 Selector 机制，根据 Head Size、dtype、硬件算力以及运行时特征（Prefill / Decode / Mixed / MLA）进行动态算子路由（Kernel Selection）。
 
@@ -495,9 +499,9 @@ FlashAttention 只保存当前 tile 和少量统计量，因此额外显存降�
 标准 Attention 里，中间矩阵要在 HBM 里反复读写。
 FlashAttention 把大部分中间计算压到片上内存完成，显著降低 HBM 访问压力。
 
-但是需要注意的是，FlashAttention 并没有把 HBM 访问从 O(N²) 降到 O(N·d)。论文给出的 IO 复杂度是 **O(N²d²/M)**（`M` 为可用 SRAM 大小）——**N² 这一项消不掉**，因为循环要沿一个方向走 `N/B` 次，每一次都得把另一侧的 tile 重新从 HBM 过一遍。它真正做的是把 N² 项的**系数**从 4 压到 `d²/M` 量级。
+但是，FlashAttention 并没有把 HBM 访问从 O(N²) 降到 O(N·d)。论文给出的 IO 复杂度是 **O(N²d²/M)**（`M` 为可用 SRAM 大小）——**N² 这一项消不掉**，因为循环要沿一个方向走 `N/B` 次，每一次都得把另一侧的 tile 重新从 HBM 过一遍。它真正做的是把 N² 项的**系数**从 4 压到 `d²/M` 量级。
 
-**但要注意，计算复杂度并没有任何改变**
+**计算复杂度并没有任何改变**
 FlashAttention 并没有把注意力从 O(N²) 变成 O(N)。
 它优化的是 IO 和显存占用，不是注意力本身的二次结构。
 
@@ -534,7 +538,7 @@ FlashAttention 在训练和推理中的作用并不完全相同。
 
 Decode 侧的办法不是继续沿 query 切，而是**把切分方向换到 KV 维度**：通过 **split-K / Flash-Decoding**，让多个 SM 各自处理一段历史 KV，先得到局部的注意力结果，再使用和 FlashAttention 完全一致的 `m`、`l` 在线 rescale 规则把这些局部结果合并起来。vLLM 中的 FlashInfer / paged decode kernel 走的就是这条路线，这也是上一节的 selector 需要根据 workload 形态做分派的原因。
 
-更进一步看，**“分块计算 + 在线累加”** 其实是同一个数学技巧在不同硬件层级上的重复出现，只是切分边界不同：
+**“分块计算 + 在线累加”** 其实是同一个数学技巧在不同硬件层级上的重复出现，只是切分边界不同：
 
 | 切分位置 | 沿什么方向切 | 方案 | 
 |---|---|---|
@@ -645,14 +649,14 @@ $$
 %%{init: {"flowchart": {"wrappingWidth": 360}}}%%
 %% 图：chunk_gated_delta_rule_fwd 的六个 kernel
 flowchart TB
-    IN["q、k、v、g、beta<br/>2050 token = 33 块"]
+    IN["<b>输入</b><br/>• q、k、v、g、beta<br/>• 2050 token = 33 块"]
     K1["<b>① chunk_local_cumsum</b><br/>块内对 g 求前缀和，得到累计衰减"]
     K2["<b>② chunk_scaled_dot_kkt_fwd</b><br/>每块算一个 64 × 64 的严格下三角 A"]
     K3["<b>③ solve_tril</b><br/>每块求 I + A 的逆"]
     K4["<b>④ recompute_w_u_fwd</b><br/>逆矩阵分别乘 k、v，得到 w、u"]
-    K5["<b>⑤ chunk_gated_delta_rule_fwd_h</b><br/>沿块串行 33 步<br/>记下每块起点的状态，再推进到块末"]
+    K5["<b>⑤ chunk_gated_delta_rule_fwd_h</b><br/>• 沿块串行 33 步<br/>• 记下每块起点的状态，再推进到块末"]
     K6["<b>⑥ chunk_fwd_o</b><br/>每块的输出 = 起点状态的贡献 + 块内 64 × 64 的贡献"]
-    OUT["输出 o<br/>末状态写回 ssm_state"]
+    OUT["<b>结果</b><br/>• 输出 o<br/>• 末状态写回 ssm_state"]
     IN --> K1 --> K2 --> K3 --> K4 --> K5 --> K6 --> OUT
     classDef par fill:#dbeafe,stroke:#1e3a8a,color:#111827
     classDef ser fill:#fde2c4,stroke:#9a3412,color:#111827
@@ -787,7 +791,7 @@ Kernel Fusion 的核心目标，是**把原本多个相邻的算子合并到一�
 
 Table: 未融合与融合后的 RMSNorm → RoPE → Residual
 
-可以看到，未融合版本的问题并不只是“多了几个算子”，而是每个算子之间都要把中间结果写回 HBM，再从 HBM 读出来继续处理。这种反复搬运数据的方式，会显著放大显存带宽压力。相比之下，融合后的 kernel 直接在一次执行过程中完成多个连续操作，只在最开始读取输入、最后写出结果，中间过程尽量留在寄存器或共享内存中，从而大幅减少内存访问。
+未融合版本的问题并不只是“多了几个算子”，而是每个算子之间都要把中间结果写回 HBM，再从 HBM 读出来继续处理。这种反复搬运数据的方式，会显著放大显存带宽压力。相比之下，融合后的 kernel 直接在一次执行过程中完成多个连续操作，只在最开始读取输入、最后写出结果，中间过程尽量留在寄存器或共享内存中，从而大幅减少内存访问。
 
 Kernel Fusion优化带来的收益主要有三类：
 
@@ -802,7 +806,7 @@ Kernel Fusion优化带来的收益主要有三类：
 
 **3.2 vLLM 中的 Kernel Fusion 实践**
 
-在 vLLM 中，Kernel Fusion 已经被广泛用于推理链路的多个环节，尤其集中在 `csrc/libtorch_stable/` 下的 CUDA 实现中，目标就是尽可能把高频、低算力密度但高访存代价的操作合并执行。下面这些算子就是比较典型的例子：
+在 vLLM 中，Kernel Fusion 已经被广泛用于推理链路的多个环节，尤其集中在 `csrc/libtorch_stable/` 下的 CUDA 实现中，目标就是尽可能把高频、低算力密度但高访存代价的操作合并执行。比较典型的例子：
 
 | 融合算子 | 涉及操作 | 实现位置 | 收益 |
 |----------|---------|---------|------|
@@ -827,7 +831,7 @@ Table: vLLM 里的融合算子
 * 采样阶段：如 top-k/top-p/temperature 一体化，减少生成端的额外开销；
 * 缓存阶段：如 KV Cache 写入与量化融合，降低显存占用并提高写入效率。
 
-可以看到，vLLM 的融合并不局限于某一个单点优化，而是围绕整个推理链路进行系统性的改造。其思路是：凡是存在“中间结果写回 HBM 再继续处理”的地方，都尽量尝试融合。
+vLLM 的融合并不局限于某一个单点优化，而是围绕整个推理链路进行系统性的改造。其思路是：凡是存在“中间结果写回 HBM 再继续处理”的地方，都尽量尝试融合。
 
 ### 4. 小结
 
@@ -899,7 +903,7 @@ FP8 有两种排布，推理基本只用前者：
 
 Table: FP8 的两种排布
 
-这个取舍很直白：E4M3 拿指数位换尾数位，**牺牲动态范围来保精度**——推理时数值范围可以靠 scaling 控住，精度却不能省。
+E4M3 拿指数位换尾数位，**牺牲动态范围来保精度**——推理时数值范围可以靠 scaling 控住，精度却不能省。
 
 FP8 推理的优势：
 
@@ -919,19 +923,19 @@ FP8 推理的优势：
 
 Table: 混合精度组合的显存、延迟与质量
 
-**表中数值是相对基准的比例，仅作量级示意，实际因模型和场景而异。** 读这张表时注意三条规律：
+**表中数值是相对基准的比例，仅作量级示意，实际因模型和场景而异。** 三条规律：
 
 - **TTFT 主要受权重量化影响**（Prefill 是 compute-bound，吃的是算力）
 - **TPOT 同时受权重量化和 KV 量化影响**（Decode 是 memory-bound，吃的是带宽）
 - **显存降低还有二阶收益**：省下的显存能换更大 batch，实际吞吐提升往往超过表里的单请求数字
 
-最后一句必须说在前面：**质量损失一定要用 eval benchmark 实测**（HumanEval、MMLU 等），不能靠"≈ 基准"这三个字就上生产。
+**质量损失一定要用 eval benchmark 实测**（HumanEval、MMLU 等），不能靠"≈ 基准"这三个字就上生产。
 
 ## 六、能不能少跑几轮模型？—— 投机解码
 
 前面三章都在优化"一轮怎么跑得更快"。这一章换个思路：**能不能让一轮多产出几个 token，从而少跑几轮？**
 
-先把投机解码的定位说清楚：它**不改变输出分布**（拒绝采样保证与直接用 Target 采样一致，greedy 下逐 token 相同），只改变"一次 Target forward 产出几个 token"。所以它和 CUDA Graph、量化一样是性能手段，归在本篇；而采样参数、结构化输出改变的是"输出什么"，放在[《输出在变》](/output-changes-sampling-and-structured-output.html)。
+投机解码**不改变输出分布**（拒绝采样保证与直接用 Target 采样一致，greedy 下逐 token 相同），只改变"一次 Target forward 产出几个 token"。所以它和 CUDA Graph、量化一样是性能手段，归在本篇；而采样参数、结构化输出改变的是"输出什么"，放在[《输出在变》](/output-changes-sampling-and-structured-output.html)。
 
 本章先讲原理和候选从哪来（第 1–3 节），再按 vLLM 里一步的走向讲调度器与 KV（第 4 节）、model runner（第 5 节）、拒绝采样（第 6 节），最后算账（第 7 节）并列出多卡与 PD 下的约束（第 8 节）。
 
@@ -950,8 +954,6 @@ Decode 阶段的核心瓶颈是**逐 Token 串行**：每一步只生成 1 个 t
 > 「先用便宜的办法猜几步，再用权威的办法核对，猜错就回滚」——这套形状在工程里很常见：CPU 的分支预测、乐观锁的 compare-and-set、缓存的先读后校验。差别在「接受」的判据。乐观锁是等值判断：读回来的版本号一样就提交，不一样就整笔重做。投机解码不是等值判断，而是**按概率接受**：同一个位置上，草稿模型给的分布和目标模型给的分布不同，拒绝采样按两者的比值决定接受还是重采——所以接受下来的 token 序列在统计上与逐个采样完全同分布，这才是「无损」的含义，而不是「两个模型猜的一样」。另一处差别是回滚的粒度：乐观锁冲突时整笔事务作废，这里只丢掉第一个被拒位置之后的部分，前面接受的位置连 KV 都留着，代价只是白算了几个位置。
 
 核心思想：用一个**小而快**的 Draft Model 一次性推测多个候选 token，然后用**大而准**的 Target Model 并行验证这些候选。
-
-在看流程之前，必须先破除一个几乎人人都会产生的误解：
 
 > **投机解码并没有消除自回归依赖。**
 
@@ -980,7 +982,7 @@ sequenceDiagram
     V-->>T: 本轮产出 3 个 token: $$d_1, d_2, t_3'$$
 ```
 
-三个要点：
+**说明**：
 
 - **一次 Target Forward 产出了 3 个 token**，理想情况最多能到 K+1 个（K 个都接受时，最后一个位置的分布再采一个 bonus token）；
 - **拒绝是"截断式"的**——位置 3 一旦被拒，后面的 4、5 全部作废，因为它们的前提已经不成立了。这也是接受率对收益影响巨大的原因；
@@ -1134,11 +1136,14 @@ request.num_computed_tokens -= num_rejected                    # 被拒的位置
 
 常说的"KV 回滚"，落到源码上**就是这一行减法**。vLLM 不调用任何"撤销"接口，也不释放被拒位置所在的物理块：被拒 token 占的槽位留在原地，下一步的 token 直接覆盖它们（`slot_mapping` 按 `num_computed_tokens` 算）。[《模型适配》](/model-adaptation-architecture.html)讲 DeepSeek MTP 时说的"暂存状态 vs 提交状态"，在 vLLM 里的实现就是 `num_computed_tokens` 与实际写入 KV 的位置之间的这个差。
 
-用一个请求连续两步的 KV 槽位把这件事画出来（K=3，第一步接受 1 个、拒绝 2 个）：
+**例子**：一个请求连续两步的 KV 槽位（K=3，第一步接受 1 个、拒绝 2 个）：
 
 ![连续两步的 KV 槽位（K=3）](/img/in-post/decoding-extensions-spec-kv-slots.svg)
 
-两点从图上一眼可见：`s` 这个"上一步采出的 token"在 step t 才写 KV，所以每步的输入总是 `1 + K` 个而不是 `K` 个；被拒位置的 KV 没有任何清理动作，正确性完全靠 `num_computed_tokens` 这个游标——prefix cache 的 `cache_blocks()` 也以它为界只缓存已计算的完整块，脏槽位因此不会被别的请求命中。
+**说明**：
+
+1. `s` 这个"上一步采出的 token"在 step t 才写 KV，所以每步的输入总是 `1 + K` 个而不是 `K` 个；
+2. 被拒位置的 KV 没有任何清理动作，正确性完全靠 `num_computed_tokens` 这个游标——prefix cache 的 `cache_blocks()` 也以它为界只缓存已计算的完整块，脏槽位因此不会被别的请求命中。
 
 同一处还调用 `make_spec_decoding_stats()` 累积 `SpecDecodingStats`（`vllm/v1/spec_decode/metrics.py`）：`num_drafts`、`num_draft_tokens`、`num_accepted_tokens`，以及**按位置**的 `num_accepted_tokens_per_pos` / `num_draft_tokens_per_pos`。它随 `SchedulerStats` 回到前端，`SpecDecodingLogging.log()` 定期打印一行：
 
@@ -1156,7 +1161,7 @@ Per-position acceptance rate: 0.812, 0.605, 0.412, Avg Draft acceptance rate: 61
 
 ### 5. Model runner：一次 forward 算 K+1 个位置
 
-调度器交出的 `SchedulerOutput.scheduled_spec_decode_tokens` 在 model runner 里变成 `SpecDecodeMetadata`（`vllm/v1/spec_decode/metadata.py`）。`GPUModelRunner._calc_spec_decode_metadata()` 的注释自带一个例子，照抄：
+调度器交出的 `SchedulerOutput.scheduled_spec_decode_tokens` 在 model runner 里变成 `SpecDecodeMetadata`（`vllm/v1/spec_decode/metadata.py`）。`GPUModelRunner._calc_spec_decode_metadata()` 的注释自带一个例子：
 
 ```python title="_calc_spec_decode_metadata 注释里的例子"
 # Inputs:
@@ -1262,7 +1267,7 @@ Table: 不同 batch 与 K 下验证是否免费
 
 Table: 贯穿全文例子在不同投机配置下的 Decode 时间
 
-最后一行是关键：**batch=128 时，投机解码把每一步拖慢 1.9 倍，只换来 2.5 倍的步数减少**——单请求延迟略好，系统吞吐反而下降（同样的 GPU 时间产出的 token 变少）。原因是额外的 draft 计算和多出来的验证位置，与其他请求竞争算力、显存带宽和执行资源；GPU 已经忙的时候，少跑几轮 Target 的收益抵不过这些开销。投机解码因此更适合 GPU 相对空闲、对 ITL 敏感的场景；吞吐优先的高并发服务要结合接受率、Draft 成本、batch size 实测。
+**batch=128 时，投机解码把每一步拖慢 1.9 倍，只换来 2.5 倍的步数减少**——单请求延迟略好，系统吞吐反而下降（同样的 GPU 时间产出的 token 变少）。原因是额外的 draft 计算和多出来的验证位置，与其他请求竞争算力、显存带宽和执行资源；GPU 已经忙的时候，少跑几轮 Target 的收益抵不过这些开销。投机解码因此更适合 GPU 相对空闲、对 ITL 敏感的场景；吞吐优先的高并发服务要结合接受率、Draft 成本、batch size 实测。
 
 **什么时候不该开**：
 
@@ -1276,7 +1281,7 @@ Table: 贯穿全文例子在不同投机配置下的 Decode 时间
 
 ### 8. 多卡与 PD 下的约束
 
-[《Multi-GPU》](/multi-gpu-scaling-strategies.html)和[《PD 分离》](/prefill-decode-disaggregation.html)没有专门讨论投机解码，这里把 v0.27.1 里与它们相关的几条约束列出来：
+[《Multi-GPU》](/multi-gpu-scaling-strategies.html)和[《PD 分离》](/prefill-decode-disaggregation.html)没有专门讨论投机解码，v0.27.1 里与它们相关的约束有：
 
 1. **draft 的 TP。** `SpeculativeConfig.draft_tensor_parallel_size` 只能是 1 或等于 target 的 TP（`SpeculativeConfig._verify_and_get_draft_tp()`；不设时取 target 的 TP，`mlp_speculator` 取 1）。`draft_model` 方法更严格，`DraftModelProposer._raise_if_draft_tp_mismatch()` 要求两者相等——注释给的原因是 target TP > 1、draft TP = 1 时各 rank 都在 rank 0 上编译 draft，torch.compile 缓存会互相覆盖。EAGLE 头随 target 的 TP 切开时，每卡的矩阵很小，draft 的每一步都要付 target 一层的 all-reduce，却只换来一层的计算。
 2. **draft 在哪个 PP stage。** `GPUModelRunner.__init__` 只在最后一个 PP rank 上创建 `drafter`（注释："currently we put the entire draft model on the last PP rank"）——logits 只在末 stage 产生，draft 紧跟采样。
