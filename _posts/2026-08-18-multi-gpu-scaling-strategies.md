@@ -20,7 +20,7 @@ updated: 2026-11-24
 
 ### 1. 本篇的主线：缺什么 → 切哪一维 → 通信落在哪条链路上
 
-五种并行策略不是五个可选项，而是沿一条判断链排下来的：先分清缺的是容量还是吞吐，再决定切哪一维，切法一定下来通信的位置和频率就定了，最后看这些通信落在机内还是跨节点——两者带宽差一个数量级，所以切法必须和拓扑对齐。本篇按这条线组织，所以先给出全图：
+五种并行策略不是五个可选项，而是沿一条判断链排下来的：先分清缺的是容量还是吞吐，再决定切哪一维，切法一定下来通信的位置和频率就定了，最后看这些通信落在机内还是跨节点——两者带宽差一个数量级，所以切法必须和拓扑对齐。本篇按这条线组织：
 
 ```mermaid
 %% 图：本篇主线：缺什么决定切哪一维，切法决定通信的位置与频率
@@ -42,18 +42,18 @@ flowchart TB
     class LINK,OPT opt;
 ```
 
-逐节点要点：
+**说明**：
 
 - **缺的是容量还是吞吐**：这个分叉决定了后面全部选择。容量不够是被迫拆分，拆分一定带来通信；吞吐不够则是整体复制，不引入任何跨卡通信——所以先问清楚这一句，能省掉很多无谓的调优。
 - **切哪一维**（[第三](#三tp-tensor-parallelism)至[六章](#六cp-context-parallelism)）：四种切法对应四种「装不下」的形态，不能互相替代；实际部署常常同时用两三种，顺序见[第七章](#七混合并行策略汇总)的组合表。
 - **整个模型复制一份**（[第二章](#二dp-data-parallelism)）：它和其余四个不是一类东西，前提恰恰是单卡装得下，所以永远在最外层。
-- **通信的位置与频率**（[第三章第 5 节](#5-tp-的代价通信)、[第四章第 5 节](#5-pp的代价流水线气泡)、[第五章第 7 节](#7-ep-的主要通信特征与性能瓶颈)）：这是本篇最该记住的一张对应关系——层内切的通信频率是「每层两次」，按层切是「每段一次」，差了两个数量级，这直接决定了哪种切法能跨节点。
+- **通信的位置与频率**（[第三章第 5 节](#5-tp-的代价通信)、[第四章第 5 节](#5-pp的代价流水线气泡)、[第五章第 7 节](#7-ep-的主要通信特征与性能瓶颈)）：层内切的通信频率是「每层两次」，按层切是「每段一次」，差了两个数量级，这直接决定了哪种切法能跨节点。
 - **落在哪条链路上**（[第八章第 1 节](#1-数据流向图谱谁在拖慢速度)）：同一个 all-reduce 走 NVLink 和走网卡差一个数量级，所以「TP 留在机内、PP 跨节点」不是经验口诀，而是这张链路带宽表的直接推论。
 - **让通信不出现在关键路径上**（[第八章第 3 节](#3-计算与通信的深度重叠隐藏等待时间)）：重叠能把通信藏起来，但藏不掉同步点；定位时先分清是带宽打满还是在等最慢的那个 rank，见[第八章第 4 节](#4-通信问题的定位方法)。
 
 ### 2. 多卡部署里的几个对象：谁创建、活在哪一侧、活多久、谁能看见
 
-多卡只增加了几样东西，但它们的寿命和可见范围差别很大。先把这张表放在前面，后面各章的通信就只是在这些对象之间搬数据：
+多卡只增加了几样东西，但它们的寿命和可见范围差别很大。后面各章的通信就只是在这些对象之间搬数据：
 
 | 对象 | 谁创建 | 活在哪一侧 | 活多久 | 谁能看见 | 本篇章节 |
 |---|---|---|---|---|---|
@@ -68,7 +68,10 @@ flowchart TB
 
 Table: 多卡部署里的核心对象及其生命周期
 
-两件事值得先记住：**权重分片与通信组是启动时定下、整个实例不变的**，所以换并行度等于重启；**「谁能看见」这一列解释了为什么通信只发生在固定的几个位置**——层内切的 rank 之间必须共享每层的输出，按层切的相邻段只需交换一次激活，而 KV 块从头到尾只属于一个段，这就是 PP 对 KV Cache 影响最小、也最适合跨节点的原因。
+**说明**：
+
+1. **权重分片与通信组是启动时定下、整个实例不变的**，所以换并行度等于重启；
+2. **「谁能看见」这一列解释了为什么通信只发生在固定的几个位置**——层内切的 rank 之间必须共享每层的输出，按层切的相邻段只需交换一次激活，而 KV 块从头到尾只属于一个段，这就是 PP 对 KV Cache 影响最小、也最适合跨节点的原因。
 
 ### 3. 五种并行策略与一张选择表
 
@@ -84,11 +87,9 @@ Table: 多卡部署里的核心对象及其生命周期
 
 Table: 五种并行策略的选择表
 
-这张表里最值得单独说的是 **DP**：它和其余四个不是一类东西。TP/PP/EP/CP 解决的都是"装不下"，是被迫拆分；**DP 解决的是"想要更多"，前提恰恰是单卡装得下**。所以生产部署里通常是"先用 TP/PP/EP/CP 把模型塞进一组卡，再用 DP 把这组卡整体复制 N 份来放大吞吐"——DP 永远是最外层。
+**DP** 和其余四个不是一类东西。TP/PP/EP/CP 解决的都是"装不下"，是被迫拆分；**DP 解决的是"想要更多"，前提恰恰是单卡装得下**。所以生产部署里通常是"先用 TP/PP/EP/CP 把模型塞进一组卡，再用 DP 把这组卡整体复制 N 份来放大吞吐"——DP 永远是最外层。
 
 这五种切法训练侧也全都在用，但训练多出三种状态——梯度、优化器状态、为反向保存的激活——所以训练侧还有 <span class="inline-tip" data-tip="Zero Redundancy Optimizer：零冗余优化器，把优化器状态/梯度/参数分片到各卡">ZeRO</span> / <span class="inline-tip" data-tip="Fully Sharded Data Parallel：全分片数据并行，PyTorch 自带的 ZeRO 式实现">FSDP</span> 这一族（切优化器状态与梯度），TP / PP / EP 也各多一半反向的通信。本篇只讲推理侧；训练侧的完整账（四种状态 × 六种切法、每 step 通信量、Llama 3 405B 的代入）在[大规模训练系列的《并行策略全景》《并行策略全景——每种并行切的是哪种状态》](/parallelism-strategies-which-state-to-shard.html)，那篇开头有一张两侧逐项对照的表。
-
-下面按 DP → TP → PP → EP → CP 的顺序展开，再汇总为组合策略，最后进入多 GPU 推理的性能深水区——通信优化。
 
 ### 4. 本文的章节安排
 
@@ -113,9 +114,9 @@ Table: 本文的章节安排
 ```mermaid
 %% 图：DP：每个 GPU 持有完整模型副本，各自处理不同请求
 graph LR
-    R["请求流"] --> G0["<b>GPU 0</b><br/>完整模型副本<br/>请求 1–10"]
-    R --> G1["<b>GPU 1</b><br/>完整模型副本<br/>请求 11–20"]
-    R --> G2["<b>GPU 2</b><br/>完整模型副本<br/>请求 21–30"]
+    R["请求流"] --> G0["<b>GPU 0</b><br/>• 完整模型副本<br/>• 请求 1–10"]
+    R --> G1["<b>GPU 1</b><br/>• 完整模型副本<br/>• 请求 11–20"]
+    R --> G2["<b>GPU 2</b><br/>• 完整模型副本<br/>• 请求 21–30"]
 ```
 
 | | 说明 |
@@ -143,7 +144,7 @@ Table: DP 的优势与局限
 
 Table: DP=2 与 TP=2 的对比
 
-一句话：**DP 买的是吞吐和隔离，TP 买的是单请求延迟和 KV 容量**。两者不冲突——生产上常见的"DP × TP"就是先用 TP 把单请求延迟压到目标以下，再用 DP 复制若干份填满并发。
+**DP 买的是吞吐和隔离，TP 买的是单请求延迟和 KV 容量**。两者不冲突——生产上常见的"DP × TP"就是先用 TP 把单请求延迟压到目标以下，再用 DP 复制若干份填满并发。
 
 ## 三、TP (Tensor Parallelism)
 
@@ -174,7 +175,7 @@ $$
 
 ![Column Parallel 与 Row Parallel 的切法](/img/in-post/multi-gpu-scaling-strategies-column-row-parallel.svg)
 
-图里只画了一次切分，放进整个 Transformer Layer 还有三点，后面几节逐一展开：
+图里只画了一次切分，放进整个 Transformer Layer 还有三点：
 
 1. **每层 All-Reduce 两次**：Attention 后一次、MLP 后一次。列切的输出分片正好是行切的输入分片，中间不用通信，只有行切算出的部分和要在末尾求和（[第 3 节](#3-为什么-column-和-row-可以配合而且经常成对出现)）；Attention 和 MLP 各有一对「列切 → 行切」，所以每层两次（[第 4 节](#4-tp-在-transformer-中怎么应用)）。
 2. **每层通信量 $$2V$$**：一次 All-Reduce 合并的是这一层输出的激活，逻辑量 $$V = B \times S \times H \times \text{sizeof(dtype)}$$，每层两次就是 $$2V$$（[第 5 节](#5-tp-的代价通信)给出 Decode 一步 80 层约 80 MiB 的算例）。
@@ -199,7 +200,7 @@ Table: Column Parallel 与 Row Parallel 的区别
 
 > Column Parallel 的输出分片，恰好对应 Row Parallel 的输入分片。
 
-可以用两个连续的 Linear Layer 来理解：
+**例子**：两个连续的 Linear Layer。
 
 $$
 X \rightarrow \text{Linear}_1 \rightarrow Y \rightarrow \text{Linear}_2 \rightarrow Z
@@ -344,7 +345,7 @@ $$
 
 图里 Oᵢ、Downᵢ 是 O Projection、Down Projection 按行切后落在 GPU i 上的那份权重，每张卡乘出来的只是一个部分和，All-Reduce 之后才是完整输出。
 
-这里可以抓住一个非常简单的规律：
+规律很简单：
 
 | Transformer 部分       | TP 方式               | 为什么                       |
 | -------------------- | ------------------- | ------------------------- |
@@ -361,7 +362,7 @@ Table: Transformer 各部分的 TP 方式
 
 ![Transformer Layer 的 TP 简化图：Attention 与 MLP](/img/in-post/multi-gpu-scaling-strategies-tp-layer-simplified.svg)
 
-这样就能看到 TP 在 Transformer 中最核心的结构：
+TP 在 Transformer 中最核心的结构是：
 
 $$
 \boxed{
@@ -464,7 +465,7 @@ Table: 不同互联对 TP 的适合度
 
 所以工程上通常遵循：**TP 优先放在高速互联的机内多卡**。跨机扩展时，则通常结合 **DP、PP、EP** 等并行方式，减少高频的跨机同步。
 
-> **一句话总结：TP 把一个 Transformer Layer 的矩阵计算拆给多张 GPU；Column Parallel 产生输出分片，Row Parallel 产生部分和，再通过 All-Reduce 合并。它用 GPU 间通信换取单卡计算和显存压力的降低，因此尤其依赖高速的机内互联。**
+> **TP 把一个 Transformer Layer 的矩阵计算拆给多张 GPU；Column Parallel 产生输出分片，Row Parallel 产生部分和，再通过 All-Reduce 合并。它用 GPU 间通信换取单卡计算和显存压力的降低，因此尤其依赖高速的机内互联。**
 
 ## 四、PP (Pipeline Parallelism)
 
@@ -480,13 +481,11 @@ PP的基本思路是：模型沿层的方向切开多个连续的stage，并将�
 - Stage 1：Layers 20–39
 - Stage 2：Layers 40–59
 
-其PP和数据流向如下所示：
-
 ```mermaid
 %% 图：PP 的数据流向：每个 GPU 负责一段层，边界激活经 P2P send 传给下一个 stage
 graph LR
     A["<b>GPU 0</b><br/>Layers 0–19"] -->|"P2P send<br/>hidden_states"| B["<b>GPU 1</b><br/>Layers 20–39"]
-    B -->|"P2P send<br/>hidden_states"| C["<b>GPU 2</b><br/>Layers 40–59<br/>→ logits"]
+    B -->|"P2P send<br/>hidden_states"| C["<b>GPU 2</b><br/>• Layers 40–59<br/>• → logits"]
 ```
 
 对于一个 batch，输入首先经过 GPU 0 的层；GPU 0 产生边界激活后，将其发送给 GPU 1，依此类推。每个 stage 只保存自己负责的模型层，以及这些层对应的中间状态和 KV cache。
@@ -510,7 +509,7 @@ PP 可以将模型不同层的权重和 KV cache 分布到多个 GPU 上，使�
 1. **模型权重无法放入单卡或单个 GPU 组；**
 2. **模型权重和 KV cache 的总显存需求过大。**
 
-需要注意，PP 并不会减少整个模型的总计算量。它主要改变的是：
+PP 并不会减少整个模型的总计算量。它主要改变的是：
 
 - 模型和缓存如何分布；
 - 请求如何经过不同 GPU；
@@ -692,7 +691,7 @@ PP 既可以用于训练，也可以用于推理，但两者关注的问题不�
 
 **③ 对比总结**
 
-两者的核心区别概括来说如下：
+两者的核心区别：
 
 > 训练 PP 的核心是调度 forward、backward 和激活显存；推理 PP 的核心是分布式执行 forward、管理 KV cache，以及在吞吐和延迟之间做权衡。
 
@@ -712,7 +711,7 @@ Table: 训练 PP 与推理 PP 的不同
 
 ### 7. PP 对 KV cache 有什么影响
 
-在大模型推理（Inference）场景下，PP 对 KV Cache 的管理、显存占用以及调度带来了极其深远的影响。
+在大模型推理（Inference）场景下，PP 对 KV Cache 的管理、显存占用以及调度影响很大。
 
 **① 空间分布式切分：KV Cache 被天然“分层切片”**
 
@@ -818,7 +817,7 @@ $$
 \text{单卡 Expert 参数量} \approx \frac{\text{总 Expert 参数量}}{\text{EP Size}}
 $$
 
-需要注意的是，EP 只切分 MoE 层中的 Expert。Router、Attention 层以及其他共享模块是否复制或切分，通常还要结合 Tensor Parallelism（TP）、Data Parallelism（DP）或 Pipeline Parallelism（PP）共同决定。
+EP 只切分 MoE 层中的 Expert。Router、Attention 层以及其他共享模块是否复制或切分，通常还要结合 Tensor Parallelism（TP）、Data Parallelism（DP）或 Pipeline Parallelism（PP）共同决定。
 
 ### 2. 为什么 MoE 需要 EP
 
@@ -843,7 +842,7 @@ EP 的代价是：Token 不一定会被发送到当前 GPU 上的 Expert，因�
 
 ### 3. EP 的完整执行流程
 
-一个典型的 EP MoE 层可以抽象为以下五个阶段：
+一个典型的 EP MoE 层可以抽象为五个阶段。
 
 从工程实现角度看，MoE 的瓶颈并不是“一个大 GEMM 算不动”，而是 **Router + 动态 Dispatch + 变长 Grouped GEMM + Combine** 这一整条动态流水线：
 
@@ -1051,8 +1050,6 @@ $$
 
 ### 4. EP 通信示意图
 
-将整个流程放在一起，可以表示为：
-
 ![MoE + EP 执行过程全图](/img/in-post/multi-gpu-scaling-strategies-moe-ep-overview.svg)
 
 对于 4 张 GPU，逻辑结构相同，只是通信参与者从 2 个扩展到 4 个。
@@ -1174,10 +1171,10 @@ Capacity Factor 减小：
 %% 图：EP 的两次 All-to-All：dispatch 把 token 送到持有对应 Expert 的卡，combine 再送回来
 graph LR
     subgraph G0["GPU 0（持有 Expert 0–3）"]
-        A0["<b>本地 token：</b><br/>去 E0–3 的 + 去 E4–7 的"] --> X0["<b>Expert 0–3</b><br/>GEMM"]
+        A0["<b>本地 token</b><br/>• 去 E0–3 的<br/>• 去 E4–7 的"] --> X0["<b>Expert 0–3</b><br/>GEMM"]
     end
     subgraph G1["GPU 1（持有 Expert 4–7）"]
-        A1["<b>本地 token：</b><br/>去 E4–7 的 + 去 E0–3 的"] --> X1["<b>Expert 4–7</b><br/>GEMM"]
+        A1["<b>本地 token</b><br/>• 去 E4–7 的<br/>• 去 E0–3 的"] --> X1["<b>Expert 4–7</b><br/>GEMM"]
     end
     A0 <-.->|"All-to-All Dispatch"| A1
     X0 <-.->|"All-to-All Combine"| X1
@@ -1188,8 +1185,6 @@ graph LR
 一种常见方法是把 Token 分成多个 Chunk（Chunk 0–3），让不同 Chunk 处于不同阶段：
 
 ![不同 Chunk 处于不同阶段](/img/in-post/multi-gpu-scaling-strategies-chunk-stages.svg)
-
-换成时间视角，按时刻展开：
 
 ![Chunk 流水线：按时刻展开](/img/in-post/multi-gpu-scaling-strategies-chunk-pipeline.svg)
 
@@ -1220,7 +1215,7 @@ T_{\text{compute}}
 )
 $$
 
-当然，实际效果取决于：
+实际效果取决于：
 
 - Token 数量；
 - Expert 负载是否均衡；
@@ -1303,7 +1298,7 @@ MoE 的每个 Expert 只处理一部分 Token。当 Token 数量较少或分布�
 
 Table: EP 与其他并行策略的区别
 
-EP 与 TP 的核心区别如下：
+EP 与 TP 的核心区别：
 
 ![TP 切权重与 EP 切 Expert 的区别](/img/in-post/multi-gpu-scaling-strategies-tp-vs-ep-split.svg)
 
@@ -1391,7 +1386,7 @@ outputs = communicator.combine(
 - FlashInfer 相关的 MoE/通信优化；
 - Mori 等通信调度与融合方案。
 
-具体后端是否可用，取决于 vLLM 版本、GPU 架构、CUDA 环境、节点拓扑和启动配置。因此，在技术文档中更稳妥的表述是：
+具体后端是否可用，取决于 vLLM 版本、GPU 架构、CUDA 环境、节点拓扑和启动配置。因此，更稳妥的表述是：
 
 > vLLM 通过通信抽象层提供 EP 的 Dispatch/Combine 能力，并可根据硬件和配置选择 DeepEP、NVLink 优化路径、FlashInfer 相关实现或其他通信后端。
 > 
@@ -1550,7 +1545,7 @@ Router 可以在多个副本之间进一步选择，从而减轻单个 GPU 的�
 
 专家并行是 MoE 模型扩展的关键并行策略。它通过将不同 Expert 分布到不同 GPU 上，实现 Expert 参数和计算任务的横向扩展。
 
-其基本执行流程一句话就能概括：**Router → Top-K Expert Selection → All-to-All Dispatch → 本地 Expert GEMM → All-to-All Combine → 按路由权重聚合**。
+其基本执行流程是：**Router → Top-K Expert Selection → All-to-All Dispatch → 本地 Expert GEMM → All-to-All Combine → 按路由权重聚合**。
 
 EP 的性能主要由以下因素共同决定：
 
@@ -1586,7 +1581,7 @@ Context Parallelism（CP）是一种面向长序列的并行技术，其核心�
 
 ### 2. Ring Attention
 
-但是这样问题也来了：在标准自注意力中，每个 Query 都需要与完整序列上的 Key 和 Value 进行计算。而现在每个 GPU 只保存本地序列片段，就无法直接完成全局注意力计算。
+但是，在标准自注意力中，每个 Query 都需要与完整序列上的 Key 和 Value 进行计算。而现在每个 GPU 只保存本地序列片段，就无法直接完成全局注意力计算。
 
 为此，CP 通常结合 Ring Attention，通过环形通信在不同 GPU 之间传递 Key-Value（KV）块。每个 GPU 保留本地 Query，并依次接收其他 GPU 上的 K、V，完成注意力结果的累加。
 
@@ -1674,11 +1669,11 @@ Table: 不同模型规模与场景的推荐并行策略
 - **EP 与 TP 可组合**，通常 `TP × EP = 总 GPU 数`
 - **DP 永远是最外层的吞吐倍增器**——它不解决"装不下"，只解决"不够快"
 
-把三种策略叠在一起时，每张卡到底是哪个 TP rank、哪个 PP stage、哪个 DP 副本，以及哪条通信走哪条链路，用一个具体的例子最清楚。vLLM 在 `vllm/distributed/parallel_state.py` 的 `initialize_model_parallel()` 里按 **DP × PP × PCP × TP** 的顺序排布 rank（TP 在最内层，相邻 rank 优先落在同一台机器上），下面以 TP=2 × PP=2 × DP=2、两台 4 卡机器为例：
+把三种策略叠在一起时，每张卡到底是哪个 TP rank、哪个 PP stage、哪个 DP 副本，以及哪条通信走哪条链路，用一个具体的例子说明。vLLM 在 `vllm/distributed/parallel_state.py` 的 `initialize_model_parallel()` 里按 **DP × PP × PCP × TP** 的顺序排布 rank（TP 在最内层，相邻 rank 优先落在同一台机器上），下面以 TP=2 × PP=2 × DP=2、两台 4 卡机器为例：
 
 ![TP=2 × PP=2 × DP=2 在两台 4 卡机器上的 rank 布局](/img/in-post/multi-gpu-scaling-strategies-tp-pp-dp-rank-layout.svg)
 
-读这张网格时注意三件事：
+**说明**：
 
 | 组 | 成员 | 传什么 | 走哪条链路 | 频率 |
 |---|---|---|---|---|
@@ -1707,9 +1702,7 @@ Table: 混合并行各通信组传什么、走哪条链路
 
 ### 1. 数据流向图谱：谁在拖慢速度？
 
-在讨论通信优化之前，先把一次推理中的主要数据移动路径展开来看。
-
-需要注意的是，模型推理可以粗略分为两个阶段：
+模型推理可以粗略分为两个阶段：
 
 - **初始化阶段**：加载模型权重、建立通信域、分配 KV Cache；
 - **推理阶段**：循环执行 Prefill 或 Decode，包括输入传递、层间计算、跨 GPU 通信、采样和 KV Cache 管理。
@@ -1719,13 +1712,13 @@ Table: 混合并行各通信组传什么、走哪条链路
 ```mermaid
 %% 图：推理循环中的数据流向：CPU 与 GPU 之间是 PCIe，GPU 之间是 NVLink / NVSwitch，跨节点经 NIC
 graph TB
-    CPU["<b>CPU / Host Memory</b><br/>Tokenizer · Scheduler · Block Table · Sampling Results"]
+    CPU["<b>CPU / Host Memory</b><br/>• Tokenizer<br/>• Scheduler<br/>• Block Table<br/>• Sampling Results"]
 
     CPU -->|"PCIe：input_ids, positions"| G0
     G0 -->|"PCIe：sampled token ids"| CPU
 
-    G0["<b>GPU 0 (HBM)</b><br/>Model Weights（分片） · Activations · KV Cache Blocks · Logits"]
-    G1["<b>GPU 1 (HBM)</b><br/>Model Weights（分片） · Activations · KV Cache Blocks · Logits"]
+    G0["<b>GPU 0 (HBM)</b><br/>• Model Weights（分片）<br/>• Activations<br/>• KV Cache Blocks<br/>• Logits"]
+    G1["<b>GPU 1 (HBM)</b><br/>• Model Weights（分片）<br/>• Activations<br/>• KV Cache Blocks<br/>• Logits"]
 
     G0 <-->|"NVLink / NVSwitch：<br/>All-Reduce · All-Gather · Reduce-Scatter"| G1
 
@@ -1765,7 +1758,7 @@ CPU-GPU 通信通常经过 PCIe。典型数据包括：
 
 如果使用 GPUDirect RDMA，网络设备可以更直接地访问 GPU 显存，减少不必要的 CPU 内存中转。否则，数据可能需要经过 Host Memory，额外增加拷贝次数和延迟。
 
-下面是典型链路的带宽量级：
+典型链路的带宽量级：
 
 | 链路 | 理论带宽量级 | 说明 |
 |---|---:|---|
@@ -1778,7 +1771,7 @@ Table: 典型链路的带宽量级
 
 这里需要避免将不同口径的带宽直接等价比较。例如，NVLink 或 NVSwitch 的宣传带宽可能是单 GPU 聚合带宽、双向带宽或系统总带宽，而 PCIe 和 InfiniBand 常按单向链路带宽描述。实际性能还取决于拓扑、并发度、消息大小和通信算法。
 
-下面是主要数据移动类型的分析：
+主要数据移动类型的分析：
 
 | 数据移动类型 | 方向 | 触发频率 | 数据量 / 带宽要求 | 常见技术 | 性能影响 |
 |---|---|---:|---:|---|---|
@@ -1898,7 +1891,10 @@ sequenceDiagram
     X->>E: ModelRunnerOutput（sampled token ids）
 ```
 
-两点值得注意。第一，`_is_driver_worker()`（`rank % tp_size == 0`）标出的 "driver worker" 在 v1 里只剩一个标记：输入由共享内存一次广播给所有 worker，不存在早期版本那种"driver 先收输入、再用 NCCL 广播给其他 TP worker"的第二跳，GPU 之间的 NCCL 通信只承担激活的 All-Reduce 和 PP 的 send/recv。第二，PP > 1 时非首 stage 的 worker 在 `GPUWorker.execute_model()` 里先通过 `get_pp_group().irecv_tensor_dict()` 等上游激活，非末 stage 算完用 `isend_tensor_dict()` 异步发出并返回 `None`，只有末 stage 产出 `ModelRunnerOutput`——这正是 `output_rank` 必须落在最后一个 PP stage 的原因。
+**说明**：
+
+1. `_is_driver_worker()`（`rank % tp_size == 0`）标出的 "driver worker" 在 v1 里只剩一个标记：输入由共享内存一次广播给所有 worker，不存在早期版本那种"driver 先收输入、再用 NCCL 广播给其他 TP worker"的第二跳，GPU 之间的 NCCL 通信只承担激活的 All-Reduce 和 PP 的 send/recv。
+2. PP > 1 时非首 stage 的 worker 在 `GPUWorker.execute_model()` 里先通过 `get_pp_group().irecv_tensor_dict()` 等上游激活，非末 stage 算完用 `isend_tensor_dict()` 异步发出并返回 `None`，只有末 stage 产出 `ModelRunnerOutput`——这正是 `output_rank` 必须落在最后一个 PP stage 的原因。
 
 **2.4 `CustomAllreduce`：针对特定场景的优化**
 
@@ -1912,7 +1908,7 @@ sequenceDiagram
 - 在小张量场景下，可能比通用 NCCL 路径具有更低的启动和同步开销；
 - 某些实现可利用 Hopper 等新架构提供的对称内存能力。
 
-需要特别强调，`CustomAllreduce` 并不是“任何场景都比 NCCL 快”。它通常更适合：
+`CustomAllreduce` 并不是“任何场景都比 NCCL 快”。它通常更适合：
 
 - 单机多卡；
 - GPU 之间具备良好的 P2P 或 NVLink 连接；
