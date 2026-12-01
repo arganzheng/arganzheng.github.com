@@ -53,8 +53,6 @@ Table: 系列覆盖的模型演进史、六个训练动力学问题与三类结�
 
 ![部件地图：输入 → Embedding → 层（线性/卷积/循环/attention + 激活 + 归一化 + 残差）→ 输出头 → 损失；损失 ↓ 反向传播 → 优化器 ↑ 回层里更新参数；初始化从肘形进层、正则化把惩罚项 / 平滑目标注进损失](/img/in-post/dl-component-map.svg)
 
-每个部件对应一个它要回答的问题，以及本系列回答它的那一篇：
-
 | 部件 | 回答的问题 | 在哪一篇 |
 |---|---|---|
 | 输入 / Embedding | 离散 token 或像素怎样变成向量 | 《[深度学习基础（09）：Embedding 与表示学习——从查表到句向量](/embedding-and-representation-learning.html)》 |
@@ -82,7 +80,7 @@ Transformer 之后，"深度学习基础"常被当成历史课跳过。但打开
 - Adam 的二阶矩与 warmup 是什么关系，为什么 warmup 必不可少？[^q2]
 - dropout 的期望等价是什么，为什么 LLM 预训练几乎不用它？[^q3]
 
-上面这一串词每一个在本系列里都有出处，总结篇会逐个回收；先给对照表，读完可以回来核对：
+上面这一串词每一个在本系列里都有出处，总结篇会逐个回收：
 
 | 技术报告里的词 | 它是哪个基础概念在大模型上的形态 | 篇 |
 |---|---|---|
@@ -181,8 +179,6 @@ Table: Transformer 的组件从哪里来
 Hopfield 网络、Boltzmann machine / RBM、自编码器、GAN、VAE 与 GNN 有各自的历史位置，但不构成本系列的三条结构主线；它们只在演进史的年代叙事中定位。站内的[多模态扩散模型篇](/diffusion-models-ddpm-score-matching-and-flow-matching.html)与[Latent Diffusion 篇](/latent-diffusion-dit-and-text-to-image-recipes.html)延伸生成模型，尚无专门的 GAN 或 VAE 文章。
 
 阅读顺序按依赖关系安排，不按年份：CNN 放在前面，因为残差与归一化在这条线上成熟，后面会复用；Embedding 在 RNN 前，因为循环网络接收的输入已经是 token 向量；RNN 放在最后，以 2014 年 attention 收尾，正好接到 Transformer。RNN / LSTM 的年代早于 Word2Vec；年代顺序见[《深度模型演进史：从感知机到 Transformer》](/evolution-of-deep-models-from-perceptron-to-transformer.html)。
-
-三条交织的线索：
 
 | 线索 | 从第一篇到第十篇 |
 |---|---|
@@ -412,8 +408,6 @@ Table: 各篇在 NumPy 小框架里加的东西
 Table: 各篇的案例
 
 大多数实验在 CPU 上几分钟内跑完（第八至第十篇的 PyTorch 案例在 Apple 芯片 / GPU 上更快），没有 GPU 不影响。框架的目的不是替代 PyTorch，而是让每一个训练现象都能在自己写的、每一行都懂的代码里复现一次；之后回到 PyTorch，`loss.backward()` 与 `optimizer.step()` 就不再是黑盒。
-
-与它平行的源码与资料阅读线：
 
 | 篇 | 论文与资料 |
 |---|---|

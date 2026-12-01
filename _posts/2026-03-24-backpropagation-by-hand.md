@@ -8,7 +8,11 @@ catalog: true
 updated: 2026-10-13
 ---
 
-`loss.backward()` 是训练代码里最短的一行。它沿计算图反向应用链式法则，一次得到 loss 对所有参数的梯度。理解它要抓住三件事：**梯度的形状与自变量相同**、**反向矩阵乘的计算量约为前向的两倍**、**前向中间结果要留到反向使用**。第一件帮助读梯度公式，第二件连接到训练 FLOPs 等于 $$6ND$$，第三件解释激活显存与重算。
+`loss.backward()` 是训练代码里最短的一行。它沿计算图反向应用链式法则，一次得到 loss 对所有参数的梯度。理解它要抓住三件事：
+
+1. **梯度的形状与自变量相同**：帮助读梯度公式；
+2. **反向矩阵乘的计算量约为前向的两倍**：连接到训练 FLOPs 等于 $$6ND$$；
+3. **前向中间结果要留到反向使用**：解释激活显存与重算。
 
 上一篇《[深度学习基础（02）：损失函数——怎样把「好」写成一个可求导的数](/loss-functions-from-mse-to-dpo.html)》给出了优化目标；本篇从梯度怎样计算开始。
 
@@ -20,7 +24,7 @@ updated: 2026-10-13
 
 ### 1. 反向传播在做什么
 
-先看计算方向。输入 $$X$$ 经过两层网络得到 loss；反向从 loss 开始，把梯度沿计算图送回参数。
+输入 $$X$$ 经过两层网络得到 loss；反向从 loss 开始，把梯度沿计算图送回参数。
 
 ![反向传播总览：前向从输入依次经过 Linear、ReLU 和 Linear 得到 loss，反向从 loss 把参数梯度传回两层权重](/img/in-post/backprop-overview.svg)
 
@@ -135,7 +139,7 @@ dL/de=2, dL/dz=2, dL/dw=4, dL/db=2, dL/dx=6
 前向有限差分 eps=0.001: w+eps=3.001, L(w+eps)=1.004004, dL/dw≈4.004000
 ```
 
-一句话：前向算数值，反向按链式法则逐边相乘，把损失的梯度传回每个输入和参数。
+前向算数值，反向按链式法则逐边相乘，把损失的梯度传回每个输入和参数。
 
 ### 2. 每个节点只做一件事
 
@@ -179,7 +183,7 @@ f=8; 路径 x*y 的梯度贡献 y=3; 路径 x 的贡献 1; 汇合后 df/dx=4
 
 ### 1. 梯度和自变量同形
 
-先说清楚「$$L$$ 对 $$x$$ 求导」这几个字：$$L$$ 是被求导的输出，叫因变量；$$x$$ 是对它求导的输入，叫自变量。「对」不是相乘也不是相加，只是说明对谁求导。梯度长什么样，由这两者的形状决定：
+「$$L$$ 对 $$x$$ 求导」里，$$L$$ 是被求导的输出，叫因变量；$$x$$ 是对它求导的输入，叫自变量。「对」不是相乘也不是相加，只是说明对谁求导。梯度长什么样，由这两者的形状决定：
 
 | 输出（因变量） | 对谁求导（自变量） | 结果 | 形状与例子 |
 |---|---|---|---|
@@ -343,8 +347,6 @@ db1=[-0.436812  0.      ]
 
 ### 2. 回到 784-256-10：五步反向
 
-一次迭代按时间展开如下：
-
 ![一次迭代的时间轴：前向保存激活，末端计算 loss，反向逐层释放激活，更新参数后清零梯度](/img/in-post/backprop-one-iteration.svg)
 
 下图把前向、主梯度链和参数梯度分开排列；橙色虚线标出保存边：
@@ -498,7 +500,12 @@ float64 1e-10 2.167002e-08
 
 ## 九、Autograd 做了什么
 
-PyTorch 自动化了四件事：前向记录动态图；每个算子实现 backward；保存反向需要的张量；叶子张量的 `.grad` 累加。
+PyTorch 自动化了四件事：
+
+1. 前向记录动态图；
+2. 每个算子实现 backward；
+3. 保存反向需要的张量；
+4. 叶子张量的 `.grad` 累加。
 
 | 机制 | 本文对应 | PyTorch 里 |
 |---|---|---|
@@ -509,7 +516,7 @@ PyTorch 自动化了四件事：前向记录动态图；每个算子实现 backw
 
 Table: 手写反向的四件事在 PyTorch 里的对应机制
 
-下面不是手画的示意图，而是脚本从真实 `loss.grad_fn` 沿 `next_functions` 广度优先遍历得到的节点：
+下图的节点不是手画的，是脚本从真实 `loss.grad_fn` 沿 `next_functions` 广度优先遍历得到的：
 
 ![PyTorch 两层 MLP 的真实 Autograd 反向图，从 NllLossBackward 沿 next_functions 展开到 AccumulateGrad](/img/in-post/backprop-autograd-graph.svg)
 
@@ -598,7 +605,13 @@ Table: NumPy 两层 MLP 在 MNIST 上逐 epoch 的 loss 与测试准确率
 
 初始 loss 2.46 接近 10 类随机猜测的 $$\ln10=2.30$$。第一个 epoch 的 batch loss 在 100 步内从约 2.3 降到 0.5；首个 epoch 结束测试准确率 92.52%，再训练 14 个 epoch 达到 97.61%。10,000 张测试图错 239 张，常见错分是形状相近的数字，例如 7 与 2、9 与 7、9 与 4。KNN、RBF-SVM 和 MLP 在同一数据集上的错误率分别为 2.95%、1.43% 和 2.39%；MLP 的特点是能继续堆叠层、学习可复用特征。每个 epoch 在笔记本 CPU 上约 0.1 秒。
 
-训练还留下三个可复现实验：把 ReLU 换成 GELU 或 SiLU 后重跑梯度检查；加一层观察 FLOPs 比值与激活增长；用 float32 做梯度检查观察舍入误差。MNIST 上的 97.6% 是小型基线，卷积、初始化、归一化、优化器、正则化与 attention 是后续内容要补足的部分。生产训练使用成熟框架；这段 NumPy 基座的价值是让前向、反向、算量和保存量都能逐行对应。
+训练还留下三个可复现实验：
+
+1. 把 ReLU 换成 GELU 或 SiLU 后重跑梯度检查；
+2. 加一层观察 FLOPs 比值与激活增长；
+3. 用 float32 做梯度检查观察舍入误差。
+
+MNIST 上的 97.6% 是小型基线，卷积、初始化、归一化、优化器、正则化与 attention 是后续内容要补足的部分。生产训练使用成熟框架；这段 NumPy 基座的价值是让前向、反向、算量和保存量都能逐行对应。
 
 训练曲线由 [`case_01_mnist_mlp.py`](https://github.com/arganzheng/ai-learning-labs/blob/main/deep-learning-foundations/case_01_mnist_mlp.py) 生成；NumPy 基础训练脚本为 [`01_backprop.py`](https://github.com/arganzheng/ai-learning-labs/blob/main/deep-learning-foundations/01_backprop.py)，配套玩具输出与图由 [`case_03_backprop_toys.py`](https://github.com/arganzheng/ai-learning-labs/blob/main/deep-learning-foundations/case_03_backprop_toys.py) 生成。
 
