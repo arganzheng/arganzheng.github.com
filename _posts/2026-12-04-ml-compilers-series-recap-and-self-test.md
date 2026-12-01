@@ -278,7 +278,7 @@ Table: 常见误区与事实
    错。`#mma<{[2, 2], [16, 8]}>` 的行号由 lane 位 4、8、16（行 1、2、4）、寄存器位 2（行 8）、warp 位 2（行 16）、寄存器位 16（行 32）管——沿列规约要 3 次 shuffle（lane 位）、2 次寄存器内加、一次跨 warp。
    </details>
 
-8. 计算：一个 kernel 有 `local_alloc` A（16 KB，循环内活跃）、B（16 KB，循环内）、一个 `convert_layout` scratch C（24 KB，循环后）、一个 `reduce` scratch D（1 KB，循环后且与 C 重叠活跃）。`ttg.shared` 是多少？
+8. 计算：一个 kernel 有 `local_alloc` A（16 KB，循环内活跃）、B（16 KB，循环内）、一个 `convert_layout` scratch C（24 KB，循环后）、一个 `local_alloc` D（1 KB，循环后且与 C 重叠活跃）。`ttg.shared` 是多少？
 
    <details markdown="1"><summary>答案</summary>
    活跃区间 A–B、C–D 各相交，A / B 与 C / D 不相交。`calculateStarts` 按大小排序给初始 offset：C 在 0、A 在 0、B 在 16 KB、D 在 24 KB；活跃区间与地址都相交的一对也没有，干涉图为空，不用再挪 → 总量 max(24, 16 + 16, 24 + 1) = 32 KB。不是 57 KB。
