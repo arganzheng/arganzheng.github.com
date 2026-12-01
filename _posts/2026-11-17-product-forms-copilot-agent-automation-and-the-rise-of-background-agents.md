@@ -126,9 +126,9 @@ Table: 产品形态的演进：2021–2026
 %%{init: {"flowchart": {"wrappingWidth": 230}}}%%
 %% 图：2021–2026 形态的演进，每一步 = 模型能力 + 一个 harness 机制——补全需要代码模型能续写 + 建议可便宜拒绝；对话需要指令遵循 + 对话框这个最低成本集成；编辑器内同步 agent 需要工具调用协议成熟 + 能跑几十步 + diff 审阅；后台 agent 需要运行时（持久化 · 挂起 · 沙箱）+ 上下文管理 + PR 作为交付物 + 成本可接受
 flowchart LR
-    S1["<b>2021–2023：补全（copilot）</b><br/>GitHub Copilot"] --> S2["<b>2023–2024：对话（copilot）</b><br/>ChatGPT 形态进各产品"]
-    S2 --> S3["<b>2024–2025：编辑器内同步 agent</b><br/>• Cursor Composer<br/>• Claude Code<br/>• Codex CLI"]
-    S3 --> S4["<b>2025–2026：后台 agent</b><br/>• Codex cloud<br/>• Claude Code on the web<br/>• Devin<br/>• Agents API"]
+    S1["<b>2021–2023</b><br/>补全（copilot）<br/>GitHub Copilot"] --> S2["<b>2023–2024</b><br/>对话（copilot）<br/>ChatGPT 形态进各产品"]
+    S2 --> S3["<b>2024–2025</b><br/>编辑器内同步 agent<br/>• Cursor Composer<br/>• Claude Code<br/>• Codex CLI"]
+    S3 --> S4["<b>2025–2026</b><br/>后台 agent<br/>• Codex cloud<br/>• Claude Code on the web<br/>• Devin<br/>• Agents API"]
     S1 -.- M1["<b>模型：代码续写</b><br/>harness：建议可便宜拒绝"]
     S2 -.- M2["<b>模型：指令遵循</b><br/>harness：对话框（最低成本集成）"]
     S3 -.- M3["<b>模型：能跑几十步</b><br/>harness：工具调用协议（L1 二）· diff 审阅"]
