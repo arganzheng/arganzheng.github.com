@@ -70,7 +70,7 @@ Table: 一步执行里的核心对象及其生命周期
 **说明**：
 
 1. **只有常驻 batch 表、CUDA Graph 和权重是跨步存在的**，其余全是每步重建——所以第二章讲的「翻译」是每一步都要付的固定成本，这也是 CUDA Graph 之外还要把输入准备向量化的原因；
-2. **CUDA Graph 那块固定 buffer 是本篇最反直觉的一个约束**：图录下来的是地址而不是数据，所以每步都得把新的输入拷到同一个地方，形状也必须补齐到录过的档位。
+2. **CUDA Graph 依赖一块固定 buffer**：图录下来的是地址而不是数据，所以每步都得把新的输入拷到同一个地方，形状也必须补齐到录过的档位。
 
 ### 3. GPU 上的四种浪费形态
 
@@ -89,8 +89,6 @@ Table: GPU 上的四种浪费形态
 ### 4. 回到前面的例子：一笔账
 
 **回到前面的例子**（Llama-3-70B、8×H100、TP=8）：每张卡持有 17.6 GB 权重，H100 HBM 带宽 3.35 TB/s，于是**一次 decode 的权重读取下界约 5.3 ms**；加上 KV 读取、80 层 × 2 次 All-Reduce 和 kernel 开销，实测一步大约在 10 ms 量级。
-
-这个请求的账：
 
 | 环节 | 估算 | 占比 |
 |---|---|---|
@@ -394,7 +392,7 @@ FlashAttention 和 Kernel Fusion 减少的是"搬运次数"（别让中间结果
 
 Attention 算子的硬件执行效率高度依赖于工作负载（Workload）形态、硬件架构及数据类型（dtype）。vLLM 在 vllm/v1/attention/backends/ 下集成了数十种 Attention 后端，并在 registry.py 中通过 Selector 机制，根据 Head Size、dtype、硬件算力以及运行时特征（Prefill / Decode / Mixed / MLA）进行动态算子路由（Kernel Selection）。
 
-其核心后端生态及工业界典型的推荐基准（Benchmark Prefs）划分如下：
+**核心后端与工业界典型的推荐基准（Benchmark Prefs）**：
 
 * **FlashInfer (flashinfer.py)**：默认的通用全能型后端。得益于对 Ragged Batch、PagedAttention 以及 Prefill+Decode 混合批次的深度汇编级优化，在 Decode 及 Mixed 场景下吞吐领先。
 * **FlashAttention (flash_attn.py)**：NVIDIA 生态的经典基准。在纯 Prefill 场景下对长 Query 具备极佳的矩阵乘法吞吐表现，并包含 flash_attn_diffkv 等衍生变体。
@@ -520,8 +518,6 @@ Table: Standard Attention 与 FlashAttention 的对比
 **FlashAttention 在显存上是渐进式的胜利（O(N²) → O(N)，这条无条件成立），在带宽上拿到的是一个常数倍的胜利**——倍数约为 `M/d²`，`d` 越小、SRAM 越大越划算。实测 2~4× 的加速也不只来自访存量本身，还来自少了一趟独立的 softmax kernel、以及不再被 N² 显存卡住 batch。
 
 **⑤ 训练和推理中的差异**
-
-FlashAttention 在训练和推理中的作用并不完全相同。
 
 - **训练时**，反向传播需要依赖注意力计算中的一些中间信息。  
   但 FlashAttention 为了节省显存，不会把完整的 `S` 和 `P` 中间矩阵保存下来。  
@@ -838,7 +834,7 @@ vLLM 的融合并不局限于某一个单点优化，而是围绕整个推理链
 Kernel Fusion 和 FlashAttention 的共同点在于，它们都在解决同一个根本问题：
 **把本可以在片上连续完成的计算，尽量压缩成一次执行，避免中间结果落到 HBM。**
 
-如果说 FlashAttention 是注意力内部的“算子内融合”，那么 Kernel Fusion 则更像是推理系统层面的“算子间融合”。二者结合起来，最终目标都是：
+FlashAttention 是注意力内部的“算子内融合”，Kernel Fusion 是推理系统层面的“算子间融合”，两者的最终目标都是：
 
 * 少读少写
 * 少 launch
@@ -892,7 +888,7 @@ Decode 之所以能加速，有三个叠加的原因：
 
 ### 3. FP8 推理
 
-FP8 是 H100/H200 引入的硬件原生低精度格式，vLLM 通过 `vllm/model_executor/layers/quantization/fp8.py` 支持：
+FP8 是 H100/H200 引入的硬件原生低精度格式，vLLM 通过 `vllm/model_executor/layers/quantization/fp8.py` 支持。
 
 FP8 有两种排布，推理基本只用前者：
 
@@ -1018,7 +1014,7 @@ Table: 普通 Decode 与投机解码的一次对比
 
 ![Speculative Decoding 的通用流程](/img/in-post/gpu-execution-kernels-and-graphs-spec-decode-flow.svg)
 
-**先分类：它们并不都是"推理技巧"。**
+**分类：它们并不都是"推理技巧"。**
 
 | 类别 | 方法 | 怎么产生候选 |
 |---|---|---|
@@ -1084,13 +1080,13 @@ EAGLE Head 要针对特定 Target 训练，不能对任意模型直接通用；�
 
 Table: vLLM 中投机解码 proposer 的家族
 
-MTP 在 vLLM 里复用 `EagleProposer`，这是工程抽象上的复用（候选生成与执行流程相同），**不等于 MTP 在算法上是 EAGLE 的特例**。几个实现细节决定了后面几节的形状：
+MTP 在 vLLM 里复用 `EagleProposer`，这是工程抽象上的复用（候选生成与执行流程相同），**不等于 MTP 在算法上是 EAGLE 的特例**。与后面几节有关的实现细节：
 
 - **`SpecDecodeBaseProposer`**（`llm_base_proposer.py`，近 1900 行）是 EAGLE / MTP / draft model 的公共实现：`propose()` 里 `for token_index in range(self.num_speculative_tokens - 1)` 串行跑 draft 模型；`load_model()` 处理与 target 共享 embedding / lm_head（`_maybe_share_embeddings()`、`_maybe_share_lm_head()`，draft model 子类覆写为不共享）；它持有**自己的 `CudagraphDispatcher`**，`initialize_cudagraph_keys()` 只允许 PIECEWISE（draft 侧不录 FULL 图）。
 - **draft 有自己的 KV cache group**：Draft 与 Target 的 KV 不共享——Target 在验证 forward 里用自己的层为候选 token 算出自己的 KV。`SpecDecodeBaseProposer.kv_cache_gid` 在 `initialize_attn_backend()` 时找到 `is_eagle_group` 为真的那个 group；调度器在 `KVCacheManager` 构造时传入 `use_eagle`，`KVCacheCoordinator` 用它标记 `eagle_group_ids`。对 70B 的 target 来说，EAGLE 头只有一层，每 token 的 draft KV 是 `4 KB`（与 target 的一层相同），2350 token 的请求约 9 MB——相对 734 MB 的 target KV 可以忽略；但一个 16 层、8 KV head、`head_dim=64` 的独立 1B draft 模型，每 token 是 `2 × 8 × 64 × 2 B × 16 = 32 KB`，即 target 的 10%，这就得算进显存预算了。
 - **`draft_probs` 有没有**决定了拒绝采样用哪条规则（第 6 节）：`draft_sample_method="probabilistic"` 时 `take_last_draft_probs()` 会把 draft 的分布留给 `RejectionSampler`；n-gram 一族天然没有分布。
 
-整套机制在 vLLM 里落在四个对象上，后面三节依次展开：
+整套机制在 vLLM 里落在四个对象上：
 
 ![投机解码在 vLLM 里涉及的四个组件](/img/in-post/decoding-extensions-spec-decode-roles.svg)
 
@@ -1174,9 +1170,9 @@ Per-position acceptance rate: 0.812, 0.605, 0.412, Avg Draft acceptance rate: 61
 # bonus_logits_indices:     [  3,   4,   7,   8,  10]
 ```
 
-看请求 0：它本步的 4 个 token 是 `[上一步采样的 token, d₁, d₂, d₃]`，forward 后需要 4 个位置的 logits——前 3 个（`target_logits_indices`）用来验证 `d₁ d₂ d₃`，第 4 个（`bonus_logits_indices`）是全部接受时的 bonus。请求 1 在 prefill，只要最后一个位置（104 → 全是 bonus）。于是 `logits_indices` 总长 `num_tokens + batch_size`，**logits 张量不再是 `[num_reqs, V]` 而是 `[num_reqs + Σ drafts, V]`**——采样一侧的 logits processor 因此不知道每一行属于哪个请求，[《输出在变》](/output-changes-sampling-and-structured-output.html)会讲这带来的限制。`draft_token_ids` 直接从 `input_ids[logits_indices][target_logits_indices + 1]` 取出来：draft 已经作为输入 token 喂进了 forward。
+请求 0 本步的 4 个 token 是 `[上一步采样的 token, d₁, d₂, d₃]`，forward 后需要 4 个位置的 logits——前 3 个（`target_logits_indices`）用来验证 `d₁ d₂ d₃`，第 4 个（`bonus_logits_indices`）是全部接受时的 bonus。请求 1 在 prefill，只要最后一个位置（104 → 全是 bonus）。于是 `logits_indices` 总长 `num_tokens + batch_size`，**logits 张量不再是 `[num_reqs, V]` 而是 `[num_reqs + Σ drafts, V]`**——采样一侧的 logits processor 因此不知道每一行属于哪个请求，[《输出在变》](/output-changes-sampling-and-structured-output.html)会讲这带来的限制。`draft_token_ids` 直接从 `input_ids[logits_indices][target_logits_indices + 1]` 取出来：draft 已经作为输入 token 喂进了 forward。
 
-**这一步和 CUDA Graph 的关系**是最容易被忽略的约束。[第三章](#2-cuda-graph静态执行图捕获与重放)讲 `FULL_AND_PIECEWISE` 时说"纯 decode batch 形状规则、可以按 batch size 分桶录图"——投机解码把"规则"的定义改了：
+**这一步和 CUDA Graph 的关系。** [第三章](#2-cuda-graph静态执行图捕获与重放)讲 `FULL_AND_PIECEWISE` 时说"纯 decode batch 形状规则、可以按 batch size 分桶录图"——投机解码把"规则"的定义改了：
 
 ```python title="gpu_model_runner.py：uniform_decode_query_len"
 # vllm/v1/worker/gpu_model_runner.py
@@ -1233,7 +1229,7 @@ output_token_ids = rejection_sample(metadata.draft_token_ids, metadata.num_draft
 
 ### 7. 收益与代价的量化
 
-第 2 节的例子是 batch=1、"验证 6 个位置比 1 个位置只多 3 ms"。这里推广到不同 batch，并给出临界点。
+第 2 节的例子是 batch=1、"验证 6 个位置比 1 个位置只多 3 ms"。
 
 **"验证几乎免费"的边界在哪里？** 一步 decode 的时间约等于 `max(权重读取时间, 计算时间)`。每张卡 17.6 GB 权重、3.35 TB/s → 读取 5.3 ms；每 token 每卡的计算量约 `2 × 8.75 GFLOP`，H100 BF16 稠密 989 TFLOPS。两者相等时的 token 数：
 
