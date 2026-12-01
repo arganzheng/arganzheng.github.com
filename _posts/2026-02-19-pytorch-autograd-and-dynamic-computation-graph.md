@@ -801,6 +801,15 @@ loss.backward()
 
 对于乘法节点 `y = x * x`，局部导数是 `∂y/∂x = 2x`。
 
+![一次 backward 中的反向图节点、依赖计数、就绪队列与梯度缓冲区](/img/in-post/pytorch-autograd-graphtask-states.svg)
+
+**说明**：
+
+- **计数按边数算**：`x * x` 的两个操作数都是 `x`，MulBackward0 有两条边指向同一个 AccumulateGrad，所以 `dependencies_` 里它的初值是 2。根节点 AddBackward0 不在表里，直接进 `heap_`。
+- **InputBuffer 是多路梯度相加的地方**：③ 只到了第 0 路，计数剩 1，AccumulateGrad 连同它的 InputBuffer（`buffer[0] = 2`）留在 `not_ready_`；④ 第 1 路的 2 加进同一个 `buffer[0]` 得 4，计数归零，才移进 `heap_`。
+- **`data_` 在梯度交出之前就清空**：`loss.backward()` 默认不保留图，引擎调用完 MulBackward0，先执行 `release_variables()`，再逐条边交出梯度，所以 ③ 里 `self_`、`other_` 已经是空的。
+- **`x.grad` 到 ⑤ 才写入**：值是 2 + 2 = 4，等于 `2x`。
+
 ### 2. 梯度默认会累积
 
 ```python title='连续两次 backward：3 + 4 累积到 x.grad'
