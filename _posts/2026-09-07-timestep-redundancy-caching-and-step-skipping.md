@@ -74,7 +74,7 @@ Table: FLUX 各跨步缓存方法的加速与质量
 | 3. 累积的相对差 | 一个标量 | 每分支一个 | 每一步 | 到下一次全算时清零 | 忘了清零 → 之后要么再不命中、要么一直命中 |
 | 4. 多项式重标系数 | 4–5 个常数 | 全局一份，按模型离线标定 | 不在运行时写 | 跨请求、跨生成的常量 | 换模型不换系数 → 阈值 0.4 不再是原来那个 0.4 |
 | 5. 步计数与首末步标志 | 两个 int | 每分支一个 | 每步 | 整次生成 | 首末步被跳 → 构图或细节坏 |
-| 6. 第一个 block 的残差（FBCache） | 27 MiB | 同第 1 行 | 每步（它总要算第一个 block） | 一步 | 决策依据失真 |
+| 6. 第一个 block 的残差（FBCache） | 27 MiB | 同第 1 行 | 全算的那一步（复用的步只拿它比较） | 到下一次全算 | 决策依据失真 |
 | 7. 一阶导数估计（TaylorSeer） | 27 MiB | 同第 1 行 | 全算的那一步 | 到下一次全算 | 连跳多步时外推发散 |
 | 8. 每张卡的跳步决策（多卡） | 一个 bool | **每卡一份** | 每步 | 一步 | 各卡不一致 → 集合通信错配，输出错或直接 hang |
 
@@ -310,7 +310,7 @@ SGLang 的 **CFG gating**（`--cfg-gate-step 0.5`）是另一种利用冗余的�
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
-%% 图：跨步缓存 hook 的结构：pre-forward 算信号并决策，全算则保存残差，复用则输出 = 输入 + 缓存残差，状态按请求 reset
+%% 图：跨步缓存 hook 的结构：pre-forward 算信号并决策，全算则保存残差，复用则输出 = 输入 + 缓存残差，状态在请求边界 reset
 flowchart TB
     subgraph HOOK["transformer.forward 的外层 hook"]
         direction TB
@@ -320,7 +320,7 @@ flowchart TB
     end
     STATE["<b>状态</b><br/>• 缓存残差（每 CFG 分支一份）<br/>• 上次信号值<br/>• 累积量<br/>• 步计数（首末步保护）"] <--> PRE
     STATE <--> SAVE
-    RESET["每个请求开始：reset()"] --> STATE
+    RESET["<b>请求边界：reset</b><br/>• SGLang、vLLM-Omni：请求开始<br/>• diffusers：pipeline 结束"] --> STATE
 
     classDef st fill:#eef6ff,stroke:#5b8fd6,color:#222
     class STATE,RESET st
