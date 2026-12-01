@@ -129,7 +129,7 @@ flowchart TB
     class CODE,OPS land;
 ```
 
-逐节点要点：
+**说明**：
 
 - **一步 = 三个作业 + 两次同步**：全系列的记账单位。三个作业的 FLOPs、显存与秒数，加上两次同步的字节数与耗时，就是这个系统的全部开销，推导在[《负载画像》](/rl-step-anatomy-rollout-reward-train.html)。
 - **生成与训练抢同一组卡**：矛盾只有这三条，后面所有机制都是在化解其中一条。注意「显存互斥」是硬的——不是变慢，是装不下。
@@ -158,7 +158,7 @@ flowchart TB
 
 Table: 一个 RL 作业跑起来后，一组 GPU 与它周边住着的九样东西
 
-这张表能直接读出四件事：
+**说明**：
 
 1. **寿命只有三档**：整个作业、一波 rollout、一步。跨档的只有两个特例——部分 rollout 的在飞轨迹，和异步下滞留在缓冲里的样本，而这两个特例正是[《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)全篇要处理的东西。
 2. **一张卡上有两份权重**。训练侧一份、推理侧一份，格式和切法都不同，还要每步对齐一次——这是 RL 系统与纯训练、纯推理系统最根本的差别，也是[《权重同步》](/weight-sync-from-training-shards-to-inference-shards.html)存在的理由。

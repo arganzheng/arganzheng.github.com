@@ -43,8 +43,6 @@ updated: 2026-11-14
 
 Table: 一次权重同步的账
 
-时间的三个量级：
-
 | 做法 | 瓶颈在哪 | 671B FP8 的一次同步 |
 |---|---|---|
 | 朴素：逐参数 all-gather → rank 0 广播 | rank 0 的那一张网卡，全模型都要经它流过 | 理论 13 s（50 GB/s），实测量级 60–80 s（有效 8–10 GB/s） |
@@ -69,7 +67,7 @@ Table: 权重同步的两半问题：布局与传输
 
 两半之间的接口是一个**流**：`(name, tensor)` 的生成器，名字是 HF 命名、张量是完整形状（或 delta 的稀疏表示），dtype 是推理侧要的。checkpoint engine 只管把这个流分桶送到对面，不知道 FSDP 还是 Megatron；引擎后端只管产出这个流，不知道对面是 vLLM 还是 SGLang。这层分工让 verl 能用同一套传输代码服务 FSDP / Megatron / VeOmni 三种训练后端与 vLLM / SGLang / TRT-LLM 三种推理后端。
 
-把两半串起来，一次同步是这样一条流水线——注意两个压字节的手段挂在**同一半**上，这解释了它们为什么可以叠加：
+把两半串起来，一次同步是一条流水线，两个压字节的手段挂在**同一半**上，这解释了它们为什么可以叠加：
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 460}}}%%
@@ -87,9 +85,9 @@ flowchart TB
     class IFACE iface;
 ```
 
-逐节点要点：
+**说明**：
 
-- **布局这一半决定快慢，传输那一半只决定秒数的系数**。这是本篇最反直觉的一点：朴素做法与增量同步差二十倍，两者走的是同一条 IB 链路。差别全在布局这一半——前者要求某个 rank 持有完整模型，后者让每个 rank 只碰自己那片，详见[第三章](#三布局之二从分片到完整再到分片)。
+- **布局这一半决定快慢，传输那一半只决定秒数的系数**。朴素做法与增量同步差二十倍，两者走的是同一条 IB 链路。差别全在布局这一半——前者要求某个 rank 持有完整模型，后者让每个 rank 只碰自己那片，详见[第三章](#三布局之二从分片到完整再到分片)。
 - **接口是一个流，而不是一个文件或一张表**。`(name, tensor)` 的生成器是懒的：一个参数 all-gather 出来、装进 bucket、发走、就释放，所以峰值显存是「最大的那个张量 + 两个 bucket」而不是模型大小，见[第五章](#五分桶与流水)。
 - **两个压字节的手段都挂在布局这一半**：量化（[第六章](#六量化传输)）挂在流的出口，把 bf16 的 1.34 TB 变成 FP8 的 0.67 TB；增量（[第七章](#七增量同步delta_sharded)）挂在流的入口，只让变化的位置进流。它们作用在同一半的两端，所以可以叠加——而且增量那一步顺带把「谁持有完整模型」这个问题取消了。
 - **传输那一半真正在挑的是「有几个出口」**。NCCL 广播与 NIXL 在 verl 的基准里打平，不是因为两种协议一样快，而是因为两者都被训练侧的单个出口卡住，见[第四章](#四传输方式)。
@@ -112,7 +110,7 @@ flowchart TB
 
 Table: 一次权重同步里出现的九样中间对象：谁创建、活多久、占多少、哪些做法才有
 
-三条结论：
+**结论**：
 
 1. **峰值显存不由模型大小决定，而由「最大的那个完整张量 + 两个 bucket」决定**。这就是分桶存在的理由，也是为什么 bucket 大小是个真旋钮而不是实现细节。
 2. **增量同步是用空间换链路**：它常驻一份 pinned 快照（每 rank 等于自己分片的大小，不是全模型），换掉了「全模型经一个 rank」这件事。这笔交换之所以划算，是因为快照摊在整个训练 world 上，而单点出口不会随 world 变大而变宽。
@@ -192,20 +190,20 @@ verl 0.9 的 release note 里有一项"Megatron-Bridge param mappings covering T
 注意力 / dense 层与路由专家在同步里走的是两条路：前者要先在 TP 组内 gather 成完整张量、再拆融合；后者本地就是完整的，只改编号、重新分组。以总览里的 671B 为例：
 
 ```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 380}}}%%
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：671B 一次同步里两类参数的路径：注意力 / dense 层要 TP all-gather，路由专家只改编号、8 组重分成 4 组
 flowchart TB
     subgraph TR["训练器：Megatron TP = 4 × PP = 2 × EP = 8"]
         direction TB
-        A["<b>注意力 / dense 层 / 共享专家</b><br/>每层按 TP = 4 切分<br/>只有持有该层的 PP stage 参与"]
-        E["<b>路由专家（95% 以上的参数）</b><br/>每个 EP rank 持有 32 个完整专家<br/>不用 all-gather"]
-        A --> AG["TP 组内 all-gather（NVLink）<br/>→ 完整的 mcore 张量"]
-        AG --> M1["Megatron-Bridge：mcore → HF<br/>QKV 按 query group 去交错再切三块<br/>linear_fc1 切成 gate / up"]
-        E --> M2["本地编号 → 全局编号<br/>拆堆叠张量 → 逐专家的 HF 张量"]
+        A["<b>注意力 / dense 层 / 共享专家</b><br/>• 每层按 TP = 4 切分<br/>• 只有持有该层的 PP stage 参与"]
+        E["<b>路由专家（95% 以上的参数）</b><br/>• 每个 EP rank 持有 32 个完整专家<br/>• 不用 all-gather"]
+        A --> AG["<b>TP 组内 all-gather（NVLink）</b><br/>→ 完整的 mcore 张量"]
+        AG --> M1["<b>Megatron-Bridge：mcore → HF</b><br/>• QKV 按 query group 去交错再切三块<br/>• linear_fc1 切成 gate / up"]
+        E --> M2["<b>改编号、拆堆叠</b><br/>• 本地编号 → 全局编号<br/>• 拆堆叠张量 → 逐专家的 HF 张量"]
     end
-    M1 & M2 --> Q["在线量化 bf16 → FP8<br/>块 128 × 128 + weight_scale_inv"]
-    Q --> T["分桶 512 MB → 传输<br/>NCCL 广播 / NIXL 点对点（第四章）"]
-    T --> V["<b>vLLM TP = 8 × EP = 4 的每个 rank</b><br/>load_weights 按 HF 名字找目标张量<br/>注意力：q / k / v 拼进 qkv_proj，取自己的 TP 切片<br/>专家：收自己那 64 个——来自两个训练 EP rank"]
+    M1 & M2 --> Q["<b>在线量化 bf16 → FP8</b><br/>• 块 128 × 128<br/>• weight_scale_inv"]
+    Q --> T["<b>分桶 512 MB → 传输</b><br/>NCCL 广播 / NIXL 点对点（第四章）"]
+    T --> V["<b>vLLM TP = 8 × EP = 4 的每个 rank</b><br/>• load_weights 按 HF 名字找目标张量<br/>• 注意力：q / k / v 拼进 qkv_proj，取自己的 TP 切片<br/>• 专家：收自己那 64 个——来自两个训练 EP rank"]
 ```
 
 两条路的差别决定了传输方式的选择：注意力一侧必须有人持有完整张量；专家一侧本来就没有人需要持有完整模型，训练 EP rank 可以把自己的 32 个专家直接发给需要它们的推理 rank。
@@ -233,7 +231,7 @@ per_tensor_param = (
 per_tensor_param = unfuse_moe_params(per_tensor_param, model_type)   # 融合的专家 → 逐专家
 ```
 
-三个细节：
+**说明**：
 
 1. FSDP2 的 `state_dict()` 只拿引用，`full_tensor()` 时才 all-gather，所以峰值是一个参数；
 2. FSDP1 要先 `load_fsdp_model_to_gpu` 把整个分片搬上卡再 unshard（0.9 为 FSDP2 跳过了这一步，release note 里的 "skips the whole-shard staging round trip"）；
@@ -285,7 +283,7 @@ Table: verl checkpoint engine 的七个后端与它们走的链路
 flowchart TB
     subgraph B["NCCL 广播（nccl）"]
         direction LR
-        B0["<b>训练 rank 0</b><br/>gather 出 bucket<br/>唯一的发送方"]
+        B0["<b>训练 rank 0</b><br/>• gather 出 bucket<br/>• 唯一的发送方"]
         B1["推理 rank 1"]
         B2["推理 rank 2"]
         B3["推理 rank …"]
@@ -404,7 +402,7 @@ LoRA 训练时 base 权重不变，每步变的只有 adapter（rank 64 的 LoRA
 
 ## 七、增量同步：`delta_sharded`
 
-### 1. 观察
+### 1. 每步有多少参数的字节变化
 
 RL 一步的学习率小（$$10^{-6}$$ 量级），一步之后**多数参数的 bf16 表示没有变**——bf16 只有 8 位尾数，更新量小于当前值的 $$2^{-8}$$ 就被舍掉。verl 的测量：dense 模型每步 1–3% 的参数字节变化，235B MoE 的早期步骤只有 0.02–0.05%（大多数专家在一步里没被路由到、梯度为零）。只传变化的位置，线上字节按这个比例缩。
 
@@ -413,16 +411,17 @@ RL 一步的学习率小（$$10^{-6}$$ 量级），一步之后**多数参数的
 `delta_sharded` 后端（`verl/checkpoint_engine/delta_checkpoint_engine.py` + `verl/workers/engine/utils/hf_delta_export.py`）把 diff 放到 **all-gather 之下**：
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 300, "padding": 8}}}%%
 %% 图：delta_sharded 权重同步：每个训练 rank 与 pinned 快照逐字节比较，只 gather 变化对，广播给推理 worker 原地覆盖
 flowchart LR
     subgraph T[每个训练 rank（FSDP Shard0）]
-        A[本 rank 的分片<br/>bf16] --> B[与 pinned CPU 快照<br/>逐字节比较]
+        A["<b>本 rank 的分片</b><br/>bf16"] --> B[与 pinned CPU 快照<br/>逐字节比较]
         B --> C[变化的 position, value<br/>换算成 HF 完整坐标]
         B --> D[刷新快照]
     end
-    C -->|稀疏 gather：只传变化对| R0[rank 0<br/>按 slot 拼接 → 分桶]
+    C -->|稀疏 gather：只传变化对| R0["<b>rank 0</b><br/>按 slot 拼接 → 分桶"]
     R0 -->|NCCL 广播 稀疏负载 + 校验和| W[推理 worker]
-    W --> E[校验 → 稀疏 → NaN 掩码稠密 delta<br/>原地覆盖变化位置]
+    W --> E["<b>应用 delta</b><br/>• 校验 → 稀疏 → NaN 掩码稠密 delta<br/>• 原地覆盖变化位置"]
 ```
 
 - **每个 rank 只管自己的分片**：在 pinned CPU 内存里存一份自己分片的快照，每步导出时按整数位比较（bit-exact，无阈值），得到变化的 `(position, value)`；位置换算成参数在 HF 完整张量里的绝对坐标（从 DTensor 的 spec 本地算出，不需要通信）。
@@ -447,7 +446,7 @@ verl 文档（H100、GSM8K GRPO、v1 `separate_async`、SGLang、稳态每步同
 
 Table: verl 文档中 delta_sharded 与全量 NCCL 的同步耗时
 
-两个规律：
+**规律**：
 
 1. **delta 的时间从 32B 到 235B 几乎持平**（稀疏 gather 摊在更大的训练 world 上），而全量随参数字节线性涨；
 2. **MoE 的收益最大**：稀疏比更低，而且全量路径里的专家 all-gather 本来就是最贵的一段。

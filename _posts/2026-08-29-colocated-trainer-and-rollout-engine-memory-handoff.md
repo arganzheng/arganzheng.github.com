@@ -12,7 +12,7 @@ updated: 2026-11-14
 
 2% 不值得写一篇。值得写的是这 7 秒之外的东西：推理引擎的 KV 池释放再建回来，里面的 prefix cache 全部作废；CUDA graph 捕获的是显存地址，地址变了图就废了——vLLM 的 sleep mode 用 CUDA 虚拟内存 API 把物理页摘下来而**保留虚拟地址**，正是为了不重捕获；训练器的 PyTorch caching allocator 与推理引擎的 `CuMemAllocator` 在同一块 HBM 上交替，一方保留着没释放的段另一方就挂不回来，所以切换前后要 `empty_cache`、要开关 `expandable_segments`；vLLM 启动时按 `gpu_memory_utilization` 定下的 KV 池大小是一次性的，共置下这个数字通常只有 0.5，**推理引擎在共置形态下只拿到半张卡的 KV 池，decode 吞吐比独占一张卡低 10–30%**——这才是共置真正的税，而它不出现在"切换耗时"这个指标里。
 
-这一篇做四件事：
+这一篇的内容：
 
 1. 把一次切换拆成每个动作：谁释放什么、走哪条链路、要几秒、留下什么隐性代价；
 2. 看 vLLM 的 sleep / wake_up 与 `CuMemAllocator`、SGLang 的 `torch_memory_saver`、FSDP 与 Megatron 的 offload 路径各是怎样实现「让渡」的；
@@ -69,7 +69,7 @@ vLLM 的 sleep mode 做的关键一步，是让"丢弃再重建"**不改变虚�
 
 ### 3. 共置的代价分三层，只有最小的那层看得见
 
-把上面两张表合起来看，这一篇的结论是一句话：**共置的代价有三层，而最常被当成指标盯的那一层是最小的**。
+把上面两张表合起来看，这一篇的结论是：**共置的代价有三层，而最常被当成指标盯的那一层是最小的**。
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 460}}}%%
@@ -95,7 +95,7 @@ flowchart TB
     class EDGE mid;
 ```
 
-逐节点要点：
+**说明**：
 
 - **第一层**在[第五章](#五一次切换的时间线verl-的-hybrid-worker)按动作逐项算，八个动作合计约 7 秒。它之所以小，是因为真正大的那块（57 GB 训练状态）走的是 PCIe 但只搬两次，而 KV 池的 30 GB 根本不搬——只是把物理页摘下挂回。
 - **第二层**是本篇真正的主题，在[第六章](#六隐性代价)。它的性质和第一层完全不同：第一层是每步付一次的固定开销，第二层是**整个生成阶段每一秒都在付**的效率折扣。
@@ -104,7 +104,7 @@ flowchart TB
 
 ### 4. 共置下一张卡上住着什么，换手时各怎么处理
 
-下面这张表把 32B、8 卡共置下一张卡上的东西全列出来，按「换手时怎么处理」分组。最值得看的是第四列——**虚拟地址保不保留**，这一列解释了为什么「丢弃再重建」在这里不是一件昂贵的事：
+下表列出 32B、8 卡共置下一张卡上的全部东西，按「换手时怎么处理」分组。第四列——**虚拟地址保不保留**——解释了为什么「丢弃再重建」在这里不是一件昂贵的事：
 
 | 对象 | 谁管它 | 换手时怎么处理 | 虚拟地址 / 重建代价 | 32B 8 卡每卡 |
 |---|---|---|---|---|
@@ -121,7 +121,7 @@ flowchart TB
 
 Table: 共置下一张卡上的十样东西：谁管它、换手时怎么处理、虚拟地址保不保留
 
-三条结论：
+**结论**：
 
 1. **换手只有三种处理方式，而真正区分代价的是第四列**。「丢弃再重建」听起来最贵，实际上在这里最便宜——因为 CUDA 虚拟内存 API 让丢弃不改变地址，上层持有地址的东西（CUDA Graph、块表、parameter 对象）一个都不用重建。
 2. **内容丢了但结构还在**。KV 池重新挂回来之后地址对、块表对，只是里面的字节是垃圾——所以切换的代价一半是「重新填充」（prefix cache 全 miss）而不是「重新分配」，这件事还要由业务自己记住（fp8 KV 必须显式清零）。
@@ -235,14 +235,14 @@ def wake_up(self, tags):
 `Worker.sleep(level)` 把 level 翻译成标签：level 1 备份 `weights`、丢 `kv_cache`；level 2 全丢；`wake_up(tags=["weights"])` 与 `wake_up(tags=["kv_cache"])` 可以**分开唤醒**——verl 的权重同步就利用了这一点：先只挂回权重区域、把新权重写进去、再挂回 KV 池，中间这段时间 KV 池的物理内存空着，留给训练器 all-gather 权重用。
 
 ```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 380}}}%%
+%%{init: {"flowchart": {"wrappingWidth": 430}}}%%
 %% 图：weights 与 kv_cache 两个标签区域在一步里的映射状态（hybrid 模式，sleep level 2）
 flowchart TB
-    G["<b>生成中</b><br/>weights：虚拟地址 + 物理页（8 GB）<br/>kv_cache：虚拟地址 + 物理页（~30 GB）"]
-    S["<b>sleep(level=2)</b><br/>两个区域都 cuMemUnmap + cuMemRelease<br/>物理页还给驱动，虚拟地址仍预留<br/>训练器拿到这 38 GB 物理显存"]
-    W["<b>wake_up(tags=[weights])</b><br/>weights：cuMemCreate + cuMemMap 回原地址，内容未定<br/>kv_cache：仍只有虚拟地址<br/>训练器 all-gather 参数，经 IPC 写进 weights"]
-    K["<b>wake_up(tags=[kv_cache])</b><br/>kv_cache：物理页映射回原地址<br/>fp8 KV 清零并重置 scale；reset_prefix_cache"]
-    P["持有这些地址的对象不用重建：<br/>CUDA graph · model.parameters() · KV 块表"]
+    G["<b>生成中</b><br/>• weights：虚拟地址 + 物理页（8 GB）<br/>• kv_cache：虚拟地址 + 物理页（~30 GB）"]
+    S["<b>sleep(level=2)</b><br/>• 两个区域都 cuMemUnmap + cuMemRelease<br/>• 物理页还给驱动，虚拟地址仍预留<br/>• 训练器拿到这 38 GB 物理显存"]
+    W["<b>wake_up(tags=[weights])</b><br/>• weights：cuMemCreate + cuMemMap 回原地址，内容未定<br/>• kv_cache：仍只有虚拟地址<br/>• 训练器 all-gather 参数，经 IPC 写进 weights"]
+    K["<b>wake_up(tags=[kv_cache])</b><br/>• kv_cache：物理页映射回原地址<br/>• fp8 KV 清零并重置 scale<br/>• reset_prefix_cache"]
+    P["<b>持有这些地址的对象不用重建</b><br/>• CUDA graph<br/>• model.parameters()<br/>• KV 块表"]
     G --> S --> W --> K -- "下一步生成" --> G
     P -.- W
     P -.- K
@@ -256,7 +256,12 @@ flowchart TB
 
 ### 3. 唤醒后要补的两件事
 
-`Worker.wake_up` 在 `allocator.wake_up` 之后做两件事：把 level 2 前保存的 `named_buffers()`（RoPE 的 cos/sin 表、归一化层的 running 统计一类不属于 `state_dict` 权重同步的缓冲）拷回去；若 KV 用 fp8，`post_kv_cache_wake_up()` 把 KV 块**清零**并把 `k_scale / v_scale` 重置为 1——新映射的物理页内容是随机的，fp8 的 scale 若留在 0 会让整个 KV 变成零。这两处是"丢弃再重建"的代价：**任何不经权重同步的状态都要显式恢复**，漏一个就是难查的静默错误（[《配置、可观测与排障》](/rl-post-training-configuration-observability-and-troubleshooting.html)会回到"权重之外的权重"）。
+`Worker.wake_up` 在 `allocator.wake_up` 之后做两件事：
+
+1. 把 level 2 前保存的 `named_buffers()`（RoPE 的 cos/sin 表、归一化层的 running 统计一类不属于 `state_dict` 权重同步的缓冲）拷回去；
+2. 若 KV 用 fp8，`post_kv_cache_wake_up()` 把 KV 块**清零**并把 `k_scale / v_scale` 重置为 1——新映射的物理页内容是随机的，fp8 的 scale 若留在 0 会让整个 KV 变成零。
+
+这两处是"丢弃再重建"的代价：**任何不经权重同步的状态都要显式恢复**，漏一个就是难查的静默错误（[《配置、可观测与排障》](/rl-post-training-configuration-observability-and-troubleshooting.html)会回到"权重之外的权重"）。
 
 ### 4. SGLang：`torch_memory_saver`
 
@@ -387,7 +392,10 @@ Table: 共置一步的显存时间线（verl v0.9.0 默认）：推理引擎 sle
 
 ![32B、8 卡共置：一张卡在一步各阶段的显存占用](/img/in-post/colocated-trainer-rollout-memory-per-phase.svg)
 
-图里有两处要看。一是 update_actor 那一列贴着 80 GB：fp32 主参数加 Adam 状态一项就是 49 GB，所以 32B 在 8 卡上必须开 `optimizer_offload`，让它只在这一段上卡。二是生成那一列上面空着三十多 GB：训练器已经全部让出，但 KV 池的块数在启动时按 `gpu_memory_utilization = 0.5` 定死，空出来的显存推理引擎用不上。这一块空白就是第六章第 1 节说的共置真实代价。
+**说明**：
+
+1. update_actor 那一列贴着 80 GB：fp32 主参数加 Adam 状态一项就是 49 GB，所以 32B 在 8 卡上必须开 `optimizer_offload`，让它只在这一段上卡。
+2. 生成那一列上面空着三十多 GB：训练器已经全部让出，但 KV 池的块数在启动时按 `gpu_memory_utilization = 0.5` 定死，空出来的显存推理引擎用不上。这一块空白就是第六章第 1 节说的共置真实代价。
 
 搬运合计约 7 秒，其中 4 秒是优化器状态的一对往返。三个可以省的地方：
 
