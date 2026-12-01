@@ -1031,7 +1031,7 @@ NET transport 的 `sendProxyProgress`（`src/transport/net.cc`）对每个 chann
 **说明**：
 
 - 画的是 ring / tree 用的专用 buffer、Simple 协议、`sliceSteps` = 1 的情形。三个游标都是 op 内的步数，加上 `base`（这个 op 的起始步）再对 8 取模才是 slot。
-- 蓝色是 `done` 到 `transmitted`，等网卡完成，`requests` 里有请求句柄；橙色是 `transmitted` 到 `tail − base`，GPU 已写完、等 `isend`；绿色到 `posted` 为止，归 GPU 写。
+- 蓝色是 `done` 到 `transmitted`，等网卡完成，`requests` 里有请求句柄（发完不清，其余 slot 可能留着旧句柄，proxy 不看）；橙色是 `transmitted` 到 `tail − base`，GPU 已写完、等 `isend`；绿色到 `posted` 为止，归 GPU 写。
 - slot 7 的 `size` 已经填了而 `tail` 还没推到，所以 proxy 发送前要同时看 `size != -1` 和 `tail > base + transmitted` 两个条件。
 - `posted − done` = 8，窗口已满；`done` 再前进一步，slot 2 才能重新交给 GPU。专用 buffer 下 proxy 写给 GPU 的 `head` 是 `base + done`。
 - 三个游标只有 proxy 读写，GPU 看到的只有 `head`、`tail` 与 `connFifo`。
