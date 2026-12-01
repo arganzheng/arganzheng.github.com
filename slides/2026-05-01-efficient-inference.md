@@ -211,10 +211,10 @@ flowchart TB
 
 | 步 | KV 大小 |
 |---|---|
-| BF16，每 token 320 KB | **40 GB** |
-| FP8（KL 0.001 nat） | 20 GB |
-| INT4（元数据 25%，实际 3.2×） | 12.5 GB |
-| + SnapKV 保留 25% | **3.1 GB** |
+| BF16，每 token 320 KiB | **40 GiB** |
+| FP8（KL 0.001 nat） | 20 GiB |
+| INT4（元数据 25%，实际 3.2×） | 12.5 GiB |
+| + SnapKV 保留 25% | **3.1 GiB** |
 
 <!-- v -->
 
@@ -304,7 +304,7 @@ flowchart TB
 | 02 | $$\alpha = 1 - \text{TV}$$；$$\mathbb E = (1-\alpha^{\gamma+1})/(1-\alpha)$$；$$B \cdot N_{tree} \lesssim$$ ridge |
 | 03 | $$\Delta^2/12$$；$$\text{tr}(EHE^\top)$$；Hadamard 1000 → 17 |
 | 04 | STE $$\hat w = w + \text{sg}(Q(w) - w)$$；PPL +0.36 ↔ needle −10 |
-| 05 | 70B 128K：40 → 20 → 12.5 → 3.1 GB；sink 吃 30–50% |
+| 05 | 70B 128K：40 → 20 → 12.5 → 3.1 GiB；sink 吃 30–50% |
 | 06 | $$w_q^2/[H^{-1}]_{qq}$$；2:4 1.3–1.8×；Minitron 省 85× |
 
 ---
