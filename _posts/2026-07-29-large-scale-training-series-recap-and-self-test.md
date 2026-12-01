@@ -185,7 +185,7 @@ Table: 本文的章节安排
 - 1024 卡 $$M \approx 48.8$$ h，三个场景 93.8% → 98.9% 差别很小；16K 卡 A → B 提升 16 个点全部来自 $$\delta$$，B → C 再提升 8 个点来自检测与重启。
 - 超时默认值：NCCL watchdog 10 min、HeartbeatMonitor 8 min、inprocess `soft_timeout` 60 s、torchft `heartbeat_timeout_ms` 5 s（`join_timeout_ms` 60 s 只是等 straggler 的上限，心跳一超时新 quorum 立刻形成）；`TORCH_NCCL_ASYNC_ERROR_HANDLING=3` 把超时变成显式错误。
 - NVRx 的监视进程不随 worker 重启：`ft_launcher` 在拉起 worker **之前**就为每个 local rank fork 一个 `RankMonitorServer`，worker 重启时它只收到新的 cycle 号。
-- torchrun：`--max-restarts` 默认 0；rendezvous c10d / etcd、`min:max` + `last_call` 30 s、join 600 s、心跳 5 s。
+- torchrun：`--max-restarts` 默认 0；rendezvous c10d / etcd、`min:max` + `last_call` 30 s、join 600 s、心跳 5 s 一次、15 s 无心跳剔除。
 - what-if 论文（OSDI 2025）：42.5% 的任务因 straggler 至少慢 10%，尾部浪费 45%；先看是否每步换 rank。
 - 确定性：控制流必须确定、计算可带 tolerance；全局确定性很慢，只在校准与排查时开。
 

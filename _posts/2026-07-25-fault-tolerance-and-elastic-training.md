@@ -432,7 +432,7 @@ rendezvous 回答一个问题：**这一轮参与训练的是哪些节点，各�
 2. 达到 `min_nodes` 但未到 `max_nodes`，从达到 min 的时刻起再等 `last_call` 超时（默认 30 秒，`RendezvousTimeout` 的 `_DEFAULT_TIMEOUTS`），期间有新节点来就接纳，超时后以当前成员完成；
 3. 一直不到 min，等 `join` 超时（默认 600 秒）后失败。
 
-另两个超时是 `close`（30 秒）与 `heartbeat`（5 秒）：节点用 `_keep_alive()` 定期更新自己在状态里的时间戳，`_sanitize()` 把超时未心跳的节点从参与者里剔掉。这四个值通过 `--rdzv-conf join_timeout=…,last_call_timeout=…` 调整。完成的那一刻 `_mark_rendezvous_complete()` 把参与者排序后依次编号，这就是各节点的 `group_rank`。
+另两个超时是 `close`（30 秒）与 `heartbeat`（5 秒，一次心跳操作的时限）：节点用 `_keep_alive()` 每 `keep_alive_interval`（默认 5 秒）更新一次自己在状态里的时间戳，`_sanitize()` 把超过 `keep_alive_interval × keep_alive_max_attempt`（默认 5 × 3 = 15 秒）没有心跳的节点从参与者里剔掉。这四个值通过 `--rdzv-conf join_timeout=…,last_call_timeout=…` 调整。完成的那一刻 `_mark_rendezvous_complete()` 把参与者排序后依次编号，这就是各节点的 `group_rank`。
 
 把 `_RendezvousJoinOp` 的分支与四个超时画在一起（每次 `sync()` 后重新走一遍判断）：
 
@@ -441,7 +441,7 @@ rendezvous 回答一个问题：**这一轮参与训练的是哪些节点，各�
 %% 图：rendezvous 的分支与四个超时：到 max 立即完成，到 min 后再等 last_call，join 超时则 FAILED
 flowchart TB
     S["<b>节点启动 / 重启</b><br/>• _RendezvousJoinOp 写入参与者列表<br/>• 每 5 s _keep_alive 刷新心跳"] --> Q1{"参与者数 ≥ max_nodes？"}
-    Q1 -->|"是"| DONE["<b>完成</b><br/>• round += 1，分配 group_rank / world_size / store<br/>• worker 运行中，_sanitize 剔除 5 s 无心跳的节点"]
+    Q1 -->|"是"| DONE["<b>完成</b><br/>• round += 1，分配 group_rank / world_size / store<br/>• worker 运行中，_sanitize 剔除 15 s 无心跳的节点"]
     Q1 -->|"否"| Q2{"参与者数 ≥ min_nodes？"}
     Q2 -->|"是"| LC["<b>last_call 等待</b><br/>• 从达到 min 起等 last_call（默认 30 s）<br/>• 期间新节点可继续加入"]
     LC -->|"又有节点来"| Q1
@@ -976,7 +976,7 @@ flowchart TB
 - **重启**
   - 调用链：torchrun → `LaunchConfig` → `LocalElasticAgent`；
   - `_invoke_run` 循环：某 worker FAILED 且有剩余 restarts → 全部重启；`--max-restarts` 默认 0；
-  - rendezvous：c10d（TCPStore，无外部服务）或 etcd（高可用）；min:max + last_call 30 s、join 600 s、心跳 5 s；
+  - rendezvous：c10d（TCPStore，无外部服务）或 etcd（高可用）；min:max + last_call 30 s、join 600 s、心跳 5 s 一次、15 s 无心跳剔除；
   - 进程重启 2–5 分钟：进程 + CUDA + NCCL comm init + 数据集，NCCL comm 是千卡下最不可控的一项。
 - **进程内重启**
   - NVRx `inprocess.Wrapper`：abort 解开通信 → finalize → health_check → rank_assignment → 重进训练函数，进程不退出；
