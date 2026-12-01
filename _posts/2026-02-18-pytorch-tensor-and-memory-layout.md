@@ -1197,9 +1197,9 @@ y2.untyped_storage().data_ptr() == y.untyped_storage().data_ptr()   # True：仍
 
 | 场景 | 源码位置 | 怎么处理前面缺的维度 |
 |---|---|---|
-| `x + y` 自动广播：算结果 shape | [`infer_size_impl`](https://github.com/pytorch/pytorch/blob/37e9156f58a51d220ebb7a17b42acfa1b4121430/aten/src/ATen/ExpandUtils.cpp#L17-L45) | 从最后一维往前逐维比较，缺的维度当作长度 1：`sizeB = (dimB >= 0) ? b[dimB] : 1` |
-| `x + y` 自动广播：算每个输入的 stride | [`TensorIteratorBase::compute_strides`](https://github.com/pytorch/pytorch/blob/37e9156f58a51d220ebb7a17b42acfa1b4121430/aten/src/ATen/TensorIterator.cpp#L1258-L1279) | 前面缺的维度 stride 直接填 0；长度为 1 而结果不为 1 的维度 stride 也填 0。不创建任何新 Tensor |
-| 手写 `y.expand(2, 3)` | [`inferExpandGeometryImpl`](https://github.com/pytorch/pytorch/blob/37e9156f58a51d220ebb7a17b42acfa1b4121430/aten/src/ATen/ExpandUtils.cpp#L65-L117) | 同样把缺的维度当作长度 1，再把被扩展的维度 stride 置 0。所以 `y.expand(2, 3)` 不必先 `unsqueeze` 也能用 |
+| `x + y` 自动广播：算结果 shape | [`infer_size_impl`](https://github.com/pytorch/pytorch/blob/v2.10.0/aten/src/ATen/ExpandUtils.cpp#L17-L42) | 从最后一维往前逐维比较，缺的维度当作长度 1：`sizeB = (dimB >= 0) ? b[dimB] : 1` |
+| `x + y` 自动广播：算每个输入的 stride | [`TensorIteratorBase::compute_strides`](https://github.com/pytorch/pytorch/blob/v2.10.0/aten/src/ATen/TensorIterator.cpp#L1277-L1298) | 前面缺的维度 stride 直接填 0；长度为 1 而结果不为 1 的维度 stride 也填 0。不创建任何新 Tensor |
+| 手写 `y.expand(2, 3)` | [`inferExpandGeometryImpl`](https://github.com/pytorch/pytorch/blob/v2.10.0/aten/src/ATen/ExpandUtils.cpp#L62-L114) | 同样把缺的维度当作长度 1，再把被扩展的维度 stride 置 0。所以 `y.expand(2, 3)` 不必先 `unsqueeze` 也能用 |
 
 Table: 广播在源码里的实现：三处都把缺的维度当作长度 1、stride 置 0，没有调用 unsqueeze
 

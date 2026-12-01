@@ -158,7 +158,7 @@ print(y)  # tensor([-2., -2.], grad_fn=<MvBackward0>)
 ```
 
 > [!NOTE] MvBackward0 是什么
-> `Mv` 是 matrix-vector，矩阵乘向量。`@` 会按两边的维度数转给不同的算子（[`matmul` 源码](https://github.com/pytorch/pytorch/blob/37e9156f58a51d220ebb7a17b42acfa1b4121430/aten/src/ATen/native/LinearAlgebra.cpp#L2050-L2057)），`grad_fn` 的名字跟着算子走：
+> `Mv` 是 matrix-vector，矩阵乘向量。`@` 会按两边的维度数转给不同的算子（[`matmul` 源码](https://github.com/pytorch/pytorch/blob/v2.10.0/aten/src/ATen/native/LinearAlgebra.cpp#L2033-L2040)），`grad_fn` 的名字跟着算子走：
 >
 > | 写法 | 实际调用的算子 | `grad_fn` |
 > |---|---|---|
@@ -166,9 +166,9 @@ print(y)  # tensor([-2., -2.], grad_fn=<MvBackward0>)
 > | 2 维 `@` 1 维（本例） | `mv` | `MvBackward0` |
 > | 2 维 `@` 2 维 | `mm` | `MmBackward0` |
 > | 3 维 `@` 3 维 | `bmm`，前后各有一步调整形状 | `UnsafeViewBackward0`，沿 `next_functions` 往前一个是 `BmmBackward0` |
-> | `nn.Linear`，输入 2 维、带 bias | `addmm`（[源码](https://github.com/pytorch/pytorch/blob/37e9156f58a51d220ebb7a17b42acfa1b4121430/aten/src/ATen/native/Linear.cpp#L112)） | `AddmmBackward0` |
+> | `nn.Linear`，输入 2 维、带 bias | `addmm`（[源码](https://github.com/pytorch/pytorch/blob/v2.10.0/aten/src/ATen/native/Linear.cpp#L108)） | `AddmmBackward0` |
 >
-> 名字的组成是"算子名 + `Backward` + 编号"。编号用来区分同名算子的不同重载，按它们在 `derivatives.yaml` 里出现的顺序从 0 排起（[生成代码](https://github.com/pytorch/pytorch/blob/37e9156f58a51d220ebb7a17b42acfa1b4121430/tools/autograd/load_derivatives.py#L730-L736)）。例如 `x.sum()` 是 `SumBackward0`，`x.sum(0)` 用的是带 `dim` 参数的重载，是 `SumBackward1`。`mv` 只有一个重载，所以是 0。
+> 名字的组成是"算子名 + `Backward` + 编号"。编号用来区分同名算子的不同重载，按它们在 `derivatives.yaml` 里出现的顺序从 0 排起（[生成代码](https://github.com/pytorch/pytorch/blob/v2.10.0/tools/autograd/load_derivatives.py#L715-L721)）。例如 `x.sum()` 是 `SumBackward0`，`x.sum(0)` 用的是带 `dim` 参数的重载，是 `SumBackward1`。`mv` 只有一个重载，所以是 0。
 
 把矩阵乘法按分量写开，就是两个普通的算式：
 
@@ -302,7 +302,7 @@ print(x2.grad)  # tensor([5., 0., 7.])   x2[1] < 0，这一位的梯度被挡住
 
 Table: 三种运算的 Jacobian 与反向时实际执行的计算
 
-PyTorch 把每个算子的这条公式写在 [`tools/autograd/derivatives.yaml`](https://github.com/pytorch/pytorch/blob/37e9156f58a51d220ebb7a17b42acfa1b4121430/tools/autograd/derivatives.yaml) 里。上表三行对应的条目如下，`grad` 就是上游梯度 `v`：
+PyTorch 把每个算子的这条公式写在 [`tools/autograd/derivatives.yaml`](https://github.com/pytorch/pytorch/blob/v2.10.0/tools/autograd/derivatives.yaml) 里。上表三行对应的条目如下，`grad` 就是上游梯度 `v`：
 
 ```yaml title='derivatives.yaml 里这三种运算的反向公式（节选）'
 - name: mv(Tensor self, Tensor vec) -> Tensor      # y = W x，self 是 W，vec 是 x
@@ -575,7 +575,7 @@ print(x.grad)  # tensor(4.)
 
 ### 2. Leaf Tensor 与 non-leaf Tensor
 
-先给定义。PyTorch 判断 leaf 只看一件事：**这个 Tensor 有没有 `grad_fn`**。没有 `grad_fn` 就是 leaf（`is_leaf=True`），有 `grad_fn` 就是 non-leaf（源码：[`VariableHooks::is_leaf`](https://github.com/pytorch/pytorch/blob/37e9156f58a51d220ebb7a17b42acfa1b4121430/torch/csrc/autograd/variable.cpp#L517-L523)）。`grad_fn` 记录"这个 Tensor 是哪个运算算出来的"，[本章第 4 节](#4-grad_fn-与-accumulategrad)细讲。按这条规则，Tensor 分成三种情况：
+先给定义。PyTorch 判断 leaf 只看一件事：**这个 Tensor 有没有 `grad_fn`**。没有 `grad_fn` 就是 leaf（`is_leaf=True`），有 `grad_fn` 就是 non-leaf（源码：[`VariableHooks::is_leaf`](https://github.com/pytorch/pytorch/blob/v2.10.0/torch/csrc/autograd/variable.cpp#L461-L467)）。`grad_fn` 记录"这个 Tensor 是哪个运算算出来的"，[本章第 4 节](#4-grad_fn-与-accumulategrad)细讲。按这条规则，Tensor 分成三种情况：
 
 | 情况 | `requires_grad` | `grad_fn` | `is_leaf` | 例子 |
 |---|---|---|---|---|
@@ -661,7 +661,7 @@ print(y.grad)  # None，同时 PyTorch 会给出一条 UserWarning
 
 读 `y.grad` 时 PyTorch 会警告"正在访问 non-leaf Tensor 的 `.grad`"，提醒这个值不会被填充。
 
-想让某个 non-leaf Tensor 保留梯度，唯一的办法是对它显式调用 `retain_grad()`。它在这个 Tensor 的 `grad_fn` 上注册一个钩子，反向传播经过时把梯度复制一份写进 `.grad`（源码：[`VariableHooks::retain_grad`](https://github.com/pytorch/pytorch/blob/37e9156f58a51d220ebb7a17b42acfa1b4121430/torch/csrc/autograd/variable.cpp#L592-L632)；对 leaf 调用它什么都不做）。
+想让某个 non-leaf Tensor 保留梯度，唯一的办法是对它显式调用 `retain_grad()`。它在这个 Tensor 的 `grad_fn` 上注册一个钩子，反向传播经过时把梯度复制一份写进 `.grad`（源码：[`VariableHooks::retain_grad`](https://github.com/pytorch/pytorch/blob/v2.10.0/torch/csrc/autograd/variable.cpp#L533-L573)；对 leaf 调用它什么都不做）。
 
 `retain_grad()` 要在 backward 之前调用。上面那段代码 `z.backward()` 已经跑过，图里保存的中间值被释放了，接着再 `z.backward()` 会报 "Trying to backward through the graph a second time"。重新前向一遍：
 
@@ -739,9 +739,9 @@ Table: 三种 Tensor 在反向图里对应的节点
 
 `AccumulateGrad` 的三个细节，都能在源码里对上：
 
-- **用到时才创建**。leaf 刚创建时没有这个节点；第一次有需要记录的运算用到它时才创建，之后复用（源码：[`grad_accumulator`](https://github.com/pytorch/pytorch/blob/37e9156f58a51d220ebb7a17b42acfa1b4121430/torch/csrc/autograd/variable.cpp#L293-L320)）。
+- **用到时才创建**。leaf 刚创建时没有这个节点；第一次有需要记录的运算用到它时才创建，之后复用（源码：[`grad_accumulator`](https://github.com/pytorch/pytorch/blob/v2.10.0/torch/csrc/autograd/variable.cpp#L289-L315)）。
 - **leaf 对它是弱引用**。真正持有这个节点的是用到它的算子节点；图释放后它也跟着释放，下一次 forward 再建。
-- **写入方式是累加**。`.grad` 为空时直接放上新梯度，否则加到旧值上（源码：[`accumulate_grad.h`](https://github.com/pytorch/pytorch/blob/37e9156f58a51d220ebb7a17b42acfa1b4121430/torch/csrc/autograd/functions/accumulate_grad.h)）。[第五章](#2-梯度默认会累积)的"梯度默认会累积"就来自这里。
+- **写入方式是累加**。`.grad` 为空时直接放上新梯度，否则加到旧值上（源码：[`accumulate_grad.h`](https://github.com/pytorch/pytorch/blob/v2.10.0/torch/csrc/autograd/functions/accumulate_grad.h)）。[第五章](#2-梯度默认会累积)的"梯度默认会累积"就来自这里。
 
 这些对象属于 Autograd 的运行时实现细节，不应该依赖具体类名编写业务逻辑。它们的价值主要在于调试和理解计算图。
 
@@ -757,7 +757,7 @@ weight = nn.Parameter(torch.randn(4, 2))
 print(weight.requires_grad)  # True
 ```
 
-`nn.Parameter` 一定是 leaf，即使传进去的是一个运算结果。它在构造时会先把传入的 Tensor 从原来的计算图上切下来（相当于 `detach()`），再设置 `requires_grad`，所以之前的运算历史不会带进来（源码：[`Parameter.__new__`](https://github.com/pytorch/pytorch/blob/37e9156f58a51d220ebb7a17b42acfa1b4121430/torch/nn/parameter.py#L51-L67) 调用的 [`_make_subclass`](https://github.com/pytorch/pytorch/blob/37e9156f58a51d220ebb7a17b42acfa1b4121430/torch/csrc/autograd/python_variable.cpp#L639-L667)）。这也是[本章第 2 节](#2-leaf-tensor-与-non-leaf-tensor)那个 `.to()` 的问题不会出现在模型参数上的原因：
+`nn.Parameter` 一定是 leaf，即使传进去的是一个运算结果。它在构造时会先把传入的 Tensor 从原来的计算图上切下来（相当于 `detach()`），再设置 `requires_grad`，所以之前的运算历史不会带进来（源码：[`Parameter.__new__`](https://github.com/pytorch/pytorch/blob/v2.10.0/torch/nn/parameter.py#L51-L60) 调用的 [`_make_subclass`](https://github.com/pytorch/pytorch/blob/v2.10.0/torch/csrc/autograd/python_variable.cpp#L623-L651)）。这也是[本章第 2 节](#2-leaf-tensor-与-non-leaf-tensor)那个 `.to()` 的问题不会出现在模型参数上的原因：
 
 ```python title='把一个 non-leaf 包成 nn.Parameter：得到的是 leaf'
 t = torch.randn(2, requires_grad=True) * 2
@@ -893,7 +893,7 @@ print(optimizer.state[p]['exp_avg']) # tensor([[0.1000, 0.1000]])：状态原样
 
 **说明**：
 
-- **`step()` 不改 `.grad`**：Adam 读走梯度后，把一阶矩、二阶矩写进自己的 `state`，`.grad` 保持不变（源码：[`Adam._init_group`](https://github.com/pytorch/pytorch/blob/37e9156f58a51d220ebb7a17b42acfa1b4121430/torch/optim/adam.py#L140-L193) 在第一次 step 时为每个有梯度的参数创建这三项）。
+- **`step()` 不改 `.grad`**：Adam 读走梯度后，把一阶矩、二阶矩写进自己的 `state`，`.grad` 保持不变（源码：[`Adam._init_group`](https://github.com/pytorch/pytorch/blob/v2.10.0/torch/optim/adam.py#L139-L192) 在第一次 step 时为每个有梯度的参数创建这三项）。
 - **`zero_grad()` 不清状态**：它只清 `.grad`。Adam 的状态从第一次 step 起一直存在，直到 Optimizer 对象被销毁。
 - **恢复训练要存两份**：`model.state_dict()` 里只有参数，`optimizer.state_dict()` 里才有 `exp_avg`、`exp_avg_sq` 和 `step`。只存前者，恢复后 Adam 的动量从零开始。
 
@@ -950,7 +950,7 @@ Table: zero_grad 的两种清理方式
 
 两种做法在大多数训练循环里结果相同，因为每个参数每一步都会参与 forward，backward 会给它写上新梯度。**差别出现在某个参数这一步没有参与 forward 的时候**，例如多个任务头轮流训练、条件分支只走了一边。这时 backward 不会碰这个参数：
 
-- 用 `None` 清理：它的 `.grad` 保持 `None`。Optimizer 遍历参数时遇到 `grad is None` 直接跳过（源码：[SGD](https://github.com/pytorch/pytorch/blob/37e9156f58a51d220ebb7a17b42acfa1b4121430/torch/optim/sgd.py#L89)、[Adam](https://github.com/pytorch/pytorch/blob/37e9156f58a51d220ebb7a17b42acfa1b4121430/torch/optim/adam.py#L152) 都是 `if p.grad is not None:` 才处理），这个参数这一步完全不动。
+- 用 `None` 清理：它的 `.grad` 保持 `None`。Optimizer 遍历参数时遇到 `grad is None` 直接跳过（源码：[SGD](https://github.com/pytorch/pytorch/blob/v2.10.0/torch/optim/sgd.py#L88)、[Adam](https://github.com/pytorch/pytorch/blob/v2.10.0/torch/optim/adam.py#L151) 都是 `if p.grad is not None:` 才处理），这个参数这一步完全不动。
 - 用 0 清理：它的 `.grad` 是全 0 的 Tensor。Optimizer 认为它有梯度，照常执行更新。梯度本身是 0，但 weight decay、momentum、Adam 的动量这些不只看当前梯度的项仍然会改动参数。
 
 下面用带 weight decay 的 SGD 验证。`w` 和 `u` 第一步都参与，第二步只有 `w` 参与：
@@ -1022,7 +1022,7 @@ y.backward()
 `SavedVariable` 和**激活值**（activation）不是同一个东西，但两者指向的数据大部分重合：
 
 - **激活值**是模型层面的说法，指 forward 过程中每一层算出来的中间结果。
-- **`SavedVariable`** 是 Autograd 内部的一个 C++ 类（源码：[`saved_variable.h`](https://github.com/pytorch/pytorch/blob/37e9156f58a51d220ebb7a17b42acfa1b4121430/torch/csrc/autograd/saved_variable.h)）。每个 `grad_fn` 节点用它把"反向时要用的 Tensor"存住：没有注册 saved tensors hooks 时，它持有对这个 Tensor 的引用（存的是本算子自己的非 leaf 输出时，为避免循环引用，持有的是共享同一块 Storage 和版本计数器的另一个 TensorImpl），并记下保存那一刻的版本号，反向时用来检查这个 Tensor 有没有被原地修改过。
+- **`SavedVariable`** 是 Autograd 内部的一个 C++ 类（源码：[`saved_variable.h`](https://github.com/pytorch/pytorch/blob/v2.10.0/torch/csrc/autograd/saved_variable.h)）。每个 `grad_fn` 节点用它把"反向时要用的 Tensor"存住：没有注册 saved tensors hooks 时，它持有对这个 Tensor 的引用（存的是本算子自己的非 leaf 输出时，为避免循环引用，持有的是共享同一块 Storage 和版本计数器的另一个 TensorImpl），并记下保存那一刻的版本号，反向时用来检查这个 Tensor 有没有被原地修改过。
 
 ![ExpBackward0 的 SavedVariable 与 Tensor a 共用的版本计数器在 in-place 前后的值](/img/in-post/pytorch-autograd-saved-version.svg)
 
@@ -1042,7 +1042,7 @@ y.backward()
 | `y = relu(a)` | 输出里哪些位置大于 0 | `_saved_result`（`y`） | 是 |
 | `y = a + b` | 不需要任何 Tensor | 没有保存 Tensor | 这个激活值没有被 `+` 保存 |
 
-Table: 几个算子在 grad_fn 上保存的内容（PyTorch 2.15 实测）
+Table: 几个算子在 grad_fn 上保存的内容（PyTorch v2.10.0）
 
 ```python title='查看 grad_fn 上保存了哪些 Tensor'
 import torch
@@ -1216,7 +1216,7 @@ print(y)                              # tensor([100.,   4.,   6.], grad_fn=<MulB
 print(y._version, z._version)         # 1 1：两者共用一个版本计数器
 ```
 
-版本计数器记录这块数据被原地修改了多少次。`detach()` 让 `z` 和 `y` 共用同一个计数器（源码：[`detach`](https://github.com/pytorch/pytorch/blob/37e9156f58a51d220ebb7a17b42acfa1b4121430/torch/csrc/autograd/VariableTypeManual.cpp#L451-L469) 调用 [`make_variable_non_differentiable_view`](https://github.com/pytorch/pytorch/blob/37e9156f58a51d220ebb7a17b42acfa1b4121430/torch/csrc/autograd/variable.h#L878-L900)，把 `y` 的版本计数器设给结果），所以通过 `z` 做的原地修改 Autograd 看得见：如果某个算子反向时要用 `y` 原来的值，`backward()` 会报 "one of the variables needed for gradient computation has been modified by an inplace operation"，不会悄悄算出错误的梯度。
+版本计数器记录这块数据被原地修改了多少次。`detach()` 让 `z` 和 `y` 共用同一个计数器（源码：[`detach`](https://github.com/pytorch/pytorch/blob/v2.10.0/torch/csrc/autograd/VariableTypeManual.cpp#L450-L468) 调用 [`make_variable_non_differentiable_view`](https://github.com/pytorch/pytorch/blob/v2.10.0/torch/csrc/autograd/variable.h#L874-L896)，把 `y` 的版本计数器设给结果），所以通过 `z` 做的原地修改 Autograd 看得见：如果某个算子反向时要用 `y` 原来的值，`backward()` 会报 "one of the variables needed for gradient computation has been modified by an inplace operation"，不会悄悄算出错误的梯度。
 
 所以 detach 改变的只是 Autograd 关系，它不等于 clone，也不复制数据。如果需要既切断梯度、又得到一份互不影响的数据，可以使用：
 
@@ -1269,9 +1269,9 @@ print((x * 2).requires_grad)          # True，梯度记录没有被关闭
 
 | 步骤 | 做了什么 | 源码 |
 |---|---|---|
-| 进入 | 记下当前值，再调用 `torch.set_grad_enabled(False)` | [`no_grad.__enter__`](https://github.com/pytorch/pytorch/blob/37e9156f58a51d220ebb7a17b42acfa1b4121430/torch/autograd/grad_mode.py#L81-L86) |
-| 标志存在哪里 | 线程局部的 `AutogradState` 里的 `grad_mode_` 位 | [`GradMode`](https://github.com/pytorch/pytorch/blob/37e9156f58a51d220ebb7a17b42acfa1b4121430/c10/core/GradMode.cpp#L5-L11)、[`AutogradState`](https://github.com/pytorch/pytorch/blob/37e9156f58a51d220ebb7a17b42acfa1b4121430/c10/core/AutogradState.h) |
-| 算子怎么用它 | 每个可微算子先问"输入里有没有需要梯度的"；标志为 `False` 时这个判断直接返回 `false`，于是不创建 `grad_fn`、不保存任何 Tensor | [`compute_requires_grad`](https://github.com/pytorch/pytorch/blob/37e9156f58a51d220ebb7a17b42acfa1b4121430/torch/csrc/autograd/functions/utils.h#L59-L65) |
+| 进入 | 记下当前值，再调用 `torch.set_grad_enabled(False)` | [`no_grad.__enter__`](https://github.com/pytorch/pytorch/blob/v2.10.0/torch/autograd/grad_mode.py#L80-L85) |
+| 标志存在哪里 | 线程局部的 `AutogradState` 里的 `grad_mode_` 位 | [`GradMode`](https://github.com/pytorch/pytorch/blob/v2.10.0/c10/core/GradMode.cpp#L5-L11)、[`AutogradState`](https://github.com/pytorch/pytorch/blob/v2.10.0/c10/core/AutogradState.h) |
+| 算子怎么用它 | 每个可微算子先问"输入里有没有需要梯度的"；标志为 `False` 时这个判断直接返回 `false`，于是不创建 `grad_fn`、不保存任何 Tensor | [`compute_requires_grad`](https://github.com/pytorch/pytorch/blob/v2.10.0/torch/csrc/autograd/functions/utils.h#L58-L64) |
 | 退出 | 把标志恢复成进入前的值 | 同第一行 |
 
 Table: no_grad 的实现：一个线程局部的布尔标志
@@ -1321,7 +1321,7 @@ print(torch.is_inference_mode_enabled())       # False
 
 #### 底层实现：比 `no_grad` 多做了什么
 
-`no_grad` 只改一个标志，算子仍然会经过 Autograd 这一层，只是在里面发现"不用记录"后放行。`inference_mode` 进一步让算子**完全绕过 Autograd 这一层**，并且让新建的 Tensor 不带 Autograd 需要的簿记信息。进入时做三件事（源码：[`c10::InferenceMode`](https://github.com/pytorch/pytorch/blob/37e9156f58a51d220ebb7a17b42acfa1b4121430/c10/core/InferenceMode.h#L54-L74)）：
+`no_grad` 只改一个标志，算子仍然会经过 Autograd 这一层，只是在里面发现"不用记录"后放行。`inference_mode` 进一步让算子**完全绕过 Autograd 这一层**，并且让新建的 Tensor 不带 Autograd 需要的簿记信息。进入时做三件事（源码：[`c10::InferenceMode`](https://github.com/pytorch/pytorch/blob/v2.10.0/c10/core/InferenceMode.h#L54-L74)）：
 
 | 做了什么 | 效果 |
 |---|---|
@@ -1333,7 +1333,7 @@ Table: 进入 inference_mode 时修改的线程局部状态
 
 dispatch key 是 PyTorch 决定"一次算子调用依次经过哪几层处理"的机制，[《Dispatcher 与算子系统》](/pytorch-dispatcher-and-operator-system.html)会展开讲；这里只需要知道 Autograd 是其中一层，`inference_mode` 把这一层整个跳过了。
 
-在这个模式里新建的 Tensor 叫 **inference tensor**。它和普通 Tensor 的差别在创建时就定下了（源码：[`TensorImpl` 构造函数](https://github.com/pytorch/pytorch/blob/37e9156f58a51d220ebb7a17b42acfa1b4121430/c10/core/TensorImpl.cpp#L165-L192)）：
+在这个模式里新建的 Tensor 叫 **inference tensor**。它和普通 Tensor 的差别在创建时就定下了（源码：[`TensorImpl` 构造函数](https://github.com/pytorch/pytorch/blob/v2.10.0/c10/core/TensorImpl.cpp#L147-L174)）：
 
 | | 普通 Tensor（包括 `no_grad` 下创建的） | inference tensor |
 |---|---|---|
@@ -1364,7 +1364,7 @@ c.add_(1)
 # RuntimeError: Inplace update to inference tensor outside InferenceMode is not allowed.
 ```
 
-官方文档的说法是"inference tensor 不能参与 autograd"。源码里实际的检查更窄：只有当它需要**被保存下来供反向使用**时才报错（[`SavedVariable` 构造函数](https://github.com/pytorch/pytorch/blob/37e9156f58a51d220ebb7a17b42acfa1b4121430/torch/csrc/autograd/saved_variable.cpp#L28-L44)里的注释说明了这一点），而一个 Tensor 会不会被保存取决于具体算子的导数公式。写代码时按文档那条更严的规则来最省心：**`inference_mode` 里产生的 Tensor 不要再拿去参与训练**；确实需要，就先 `clone()` 得到一个普通 Tensor。
+官方文档的说法是"inference tensor 不能参与 autograd"。源码里实际的检查更窄：只有当它需要**被保存下来供反向使用**时才报错（[`SavedVariable` 构造函数](https://github.com/pytorch/pytorch/blob/v2.10.0/torch/csrc/autograd/saved_variable.cpp#L30-L46)里的注释说明了这一点），而一个 Tensor 会不会被保存取决于具体算子的导数公式。写代码时按文档那条更严的规则来最省心：**`inference_mode` 里产生的 Tensor 不要再拿去参与训练**；确实需要，就先 `clone()` 得到一个普通 Tensor。
 
 因此 `inference_mode` 适合明确隔离的推理路径，不适合包住一段之后还需要训练的混合逻辑；后者用 `no_grad()`。
 
@@ -1383,7 +1383,7 @@ Table: detach()、no_grad()、inference_mode() 与 detach().clone() 的区别
 
 前面几节的例子都直接写了 `model.eval()`，这里单独说明它和 `model.train()` 是什么。
 
-每个 `nn.Module` 上有一个布尔属性 `training`，新建的模型默认是 `True`。这两个方法只做一件事：改这个属性，并且递归改所有子模块的（源码：[`Module.train`](https://github.com/pytorch/pytorch/blob/37e9156f58a51d220ebb7a17b42acfa1b4121430/torch/nn/modules/module.py#L2899-L2937)）：
+每个 `nn.Module` 上有一个布尔属性 `training`，新建的模型默认是 `True`。这两个方法只做一件事：改这个属性，并且递归改所有子模块的（源码：[`Module.train`](https://github.com/pytorch/pytorch/blob/v2.10.0/torch/nn/modules/module.py#L2878-L2916)）：
 
 | 调用 | 效果 |
 |---|---|
