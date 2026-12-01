@@ -337,7 +337,7 @@ Table: 视频生成模型的配方对照
 
 ### 4. 成本
 
-HunyuanVideo 13B 生成 5 秒 720p：token 数约 $$\big((129 - 1)/4 + 1\big) \times (720/16) \times (1280/16) = 33 \times 45 \times 80 \approx 119K$$ 个（patch 2 后），50 步，每步线性项 $$2 \times 6.8B \times 119K \approx 1.6$$ PFLOPs（每个 token 只经过双流块的一条流与单流块，约 6.8B 参数，而不是全部 13B），attention 项 $$4 L N^2 d = 4 \times 60 \times 119K^2 \times 3072 \approx 10.5$$ PFLOPs——是线性项的 6 倍多，一步约 12 PFLOPs，50 步总计约 600 PFLOPs——是 FLUX 一张图的 300 倍，单卡 H100 二十多分钟，实际都在多卡序列并行上跑。视频生成是 attention 主导的负载，这笔账的系统含义在 Infra 地图的 11[《扩散模型推理基础设施》](/diffusion-model-inference-infrastructure.html)里展开。视频生成是当前算力最密集的生成任务，也是步数蒸馏（CausVid、Self-Forcing 一类的自回归 + 蒸馏）最迫切的领域。
+HunyuanVideo 13B 生成 5 秒 720p：token 数约 $$\big((129 - 1)/4 + 1\big) \times (720/16) \times (1280/16) = 33 \times 45 \times 80 \approx 119K$$ 个（patch 2 后），50 步，每步线性项 $$2 \times 6.8B \times 119K \approx 1.6$$ PFLOPs（每个 token 只经过双流块的一条流与单流块，约 6.8B 参数，而不是全部 13B），attention 项 $$4 L N^2 d = 4 \times 60 \times 119K^2 \times 3072 \approx 10.5$$ PFLOPs——是线性项的 6 倍多，一步约 12 PFLOPs，50 步总计约 600 PFLOPs——FLUX 一张图按同一口径（每 token 约 6.45B 参数，含 attention 项）约 2.1 PFLOPs，视频是它的近 300 倍，单卡 H100 二十多分钟，实际都在多卡序列并行上跑。视频生成是 attention 主导的负载，这笔账的系统含义在 Infra 地图的 11[《扩散模型推理基础设施》](/diffusion-model-inference-infrastructure.html)里展开。视频生成是当前算力最密集的生成任务，也是步数蒸馏（CausVid、Self-Forcing 一类的自回归 + 蒸馏）最迫切的领域。
 
 ## 九、扩散的后训练
 
@@ -391,7 +391,7 @@ $$
 | 求解器 | DPM-Solver / UniPC 10–20 步 | 不重训的极限 |
 | 步数蒸馏 | progressive → consistency（LCM 4 步）→ 对抗（Turbo 1–4 步）→ DMD2（1 步） | 上限是教师<br/>多样性降<br/>FID 不够评 |
 | 成本 | SD 1.5 80 T / 3 s<br/>FLUX 2.8 P / 12 s<br/>7B LLM 1000 token 14 T / 25 s | 扩散 compute-bound、无自回归 KV、按步数 / 分辨率组 batch |
-| 视频 | 3D VAE（4× 时间、8× 空间）+ 时空 patch + 全 3D attention；5 s 720p ≈ 100K token | HunyuanVideo 13B ≈ 600 P（attention 占八成以上），FLUX 的 300× |
+| 视频 | 3D VAE（4× 时间、8× 空间）+ 时空 patch + 全 3D attention；5 s 720p ≈ 100K token | HunyuanVideo 13B ≈ 600 P（attention 占八成以上），同口径下 FLUX 的近 300× |
 | 后训练 | 美学微调<br/>Diffusion-DPO（ELBO 替代似然）<br/>奖励微调<br/>可验证奖励 + GRPO | 与 L5 平行，含 reward hacking |
 
 Table: Latent diffusion 与 DiT 的规则小结
