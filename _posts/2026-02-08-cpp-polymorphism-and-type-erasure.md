@@ -2127,7 +2127,7 @@ profiler 回调的接口是 boxed 的（它对所有算子通用），所以要�
   std::array<KernelFunction, c10::num_runtime_entries> dispatchTable_;
 ```
 
-`num_runtime_entries` 是 `c10/core/DispatchKey.h` 里的 `constexpr`，由 functionality key 数和 backend 数算出。这个数组**内嵌**在 `OperatorEntry` 里，每个算子一份；`KernelFunction` 是值类型（三个指针大小），所以整张表是连续内存，cache 友好。这正是 4.4 节说的"`KernelFunction` 必须能放进非模板类的数组"的原因——如果 kernel 是虚基类指针，表里存的是指针，多一次间接访问；如果是 `std::function`，每项 32 字节且可能各自指向堆上的闭包。
+`num_runtime_entries` 是 `c10/core/DispatchKey.h` 里的 `constexpr`，由 functionality key 数和 backend 数算出。这个数组**内嵌**在 `OperatorEntry` 里，每个算子一份；`KernelFunction` 是值类型（`functor_`、三个函数指针，加一个 `unique_ptr` 成员 `tokens_`，共五个指针大小），所以整张表是连续内存，cache 友好。这正是 4.4 节说的"`KernelFunction` 必须能放进非模板类的数组"的原因——如果 kernel 是虚基类指针，表里存的是指针，多一次间接访问；如果是 `std::function`，每项可能各自指向堆上的闭包。
 
 第二张表 `kernels_`：
 
