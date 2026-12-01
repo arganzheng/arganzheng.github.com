@@ -45,7 +45,7 @@ Table: 本文的章节安排
 
 ### 1. 从 schema 到自动机
 
-约束解码的思路：在每一步采样之前，先算出"哪些 token 接在当前已生成的文本后面仍然可能构成一个合法输出"，把其余 token 的概率置零（logits 设为 $$-\infty$$），再从剩下的里采样。画成一步是这样：
+约束解码的思路：在每一步采样之前，先算出"哪些 token 接在当前已生成的文本后面仍然可能构成一个合法输出"，把其余 token 的概率置零（logits 设为 $$-\infty$$），再从剩下的里采样。下图是其中一步：
 
 ![约束解码的一步：schema 允许的候选保留，其余 logit 置为负无穷，剩下的重新归一化后采样](/img/in-post/structured-output-constrained-decoding-mask.svg)
 
@@ -58,13 +58,14 @@ Table: 本文的章节安排
 vLLM 与 SGLang 都把这几种后端做成可选（vLLM 的 structured outputs 配置可选 `xgrammar`、`guidance`、`outlines`），四家 API 的 strict 模式是同一原理的私有实现。
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 255}}}%%
 %% 图：从 schema 到自动机的两条路——Outlines 把 schema 转成正则再编译成有限状态机，允许的 token 集合预先算好、采样时查表，但表达不了递归；XGrammar / llguidance 用上下文无关文法和下推自动机处理嵌套，把 token 集合拆成预计算部分和依赖栈的部分；两者都要在字节层面与 tokenizer 对齐
 flowchart TB
     S["JSON schema"] --> R["<b>正则表达式</b><br/>（Outlines，2023）"] --> F["<b>有限状态机 FSM</b><br/>每个状态的允许 token 集预先算好 → 采样时查表"]
-    S --> G["<b>上下文无关文法 CFG</b><br/>（XGrammar 2024 · llguidance）"] --> P["<b>下推自动机 + 栈</b><br/>预计算「与栈无关」的部分，运行时只算「依赖栈」的部分"]
+    S --> G["<b>上下文无关文法 CFG</b><br/>• XGrammar 2024<br/>• llguidance"] --> P["<b>下推自动机 + 栈</b><br/>预计算「与栈无关」的部分，运行时只算「依赖栈」的部分"]
     F -.->|"限制：递归结构只能展开到有限深度"| X1["嵌套任意深的对象 / 数组 ✗"]
     P -.->|"处理递归"| X2["嵌套任意深 ✓，每步微秒级"]
-    F & P --> B["<b>字节层 ↔ token 表的对齐</b><br/>一个 token 可能是半个字符串、跨引号<br/>→ 同一 schema 换 tokenizer 要重编译"]
+    F & P --> B["<b>字节层 ↔ token 表的对齐</b><br/>• 一个 token 可能是半个字符串、跨引号<br/>• → 同一 schema 换 tokenizer 要重编译"]
     B --> D["每步采样：不合法 token 的 logit 置 −∞"]
     classDef step fill:#fff7e0,stroke:#c98a00,color:#222
     classDef bad fill:#fdecea,stroke:#c0392b,color:#222
@@ -91,11 +92,12 @@ flowchart TB
 限制的另一面是**编译成本**：一个 schema 第一次使用要编译成自动机（OpenAI 文档提到首次请求的额外延迟，之后缓存）。这意味着 schema 应该是**稳定的**——每次请求动态生成一个不同的 schema（比如把候选 id 列表塞进 enum）会让每次都重新编译，且缓存失效。
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：strict 模式三条限制背后的自动机原因——可选字段让状态数按 2 的字段数次方增长，所以要求全部 required；additionalProperties: true 意味着任意键名、状态空间失控，所以必须显式 false；minLength / 复杂 pattern 要在自动机里数字符并与 JSON 转义规则复合，实现成本高
 flowchart LR
-    L1["<b>限制①：所有字段 required</b><br/>可选用 type: [string, null]"] --- R1["原因：n 个可选字段 = 2ⁿ 条分支<br/>全部 required 压成一条线"]
-    L2["<b>限制②：additionalProperties: false</b><br/>必须显式写"] --- R2["原因：允许任意键名 = 自动机要接受任意字符串作键<br/>状态空间失控"]
-    L3["<b>限制③：minLength · 复杂 pattern</b><br/>不支持或有条件支持"] --- R3["原因：要在自动机里数字符<br/>还要与 JSON 字符串的转义规则复合"]
+    L1["<b>限制①：所有字段 required</b><br/>可选用 type: [string, null]"] --- R1["<b>原因</b><br/>• n 个可选字段 = 2ⁿ 条分支<br/>• 全部 required 压成一条线"]
+    L2["<b>限制②：additionalProperties: false</b><br/>必须显式写"] --- R2["<b>原因</b><br/>• 允许任意键名 = 自动机要接受任意字符串作键<br/>• 状态空间失控"]
+    L3["<b>限制③：minLength · 复杂 pattern</b><br/>不支持或有条件支持"] --- R3["<b>原因</b><br/>• 要在自动机里数字符<br/>• 还要与 JSON 字符串的转义规则复合"]
     classDef lim fill:#fdecea,stroke:#c0392b,color:#222
     classDef why fill:#eef6ff,stroke:#5b8fd6,color:#222
     class L1,L2,L3 lim
