@@ -14,7 +14,7 @@ updated: 2026-11-14
 2. 容器根本起不来，`kubectl describe` 里是 `nvidia-container-cli: requirement error: unsatisfied condition: cuda>=13.1`；
 3. 一切正常，直到某个 kernel 启动时报 `the provided PTX was compiled with an unsupported toolchain`。
 
-这些报错都不是 Kubernetes 的问题，也不是引擎的问题。它们来自一件事：一个容器要用上 GPU，必须让四层软件——内核态驱动、用户态驱动库、CUDA Runtime、上层库——在版本上互相接受，而这四层分别由四个不同的角色控制：内核驱动由节点管理员（或 GPU Operator 的驱动容器）装，用户态驱动库由 Container Toolkit 从宿主机挂进容器，CUDA Runtime 随镜像（或 pip wheel）走，上层库由训练框架和推理引擎自己带。这四个角色互不知情，只靠 NVIDIA 定义的三条兼容规则维系。
+这些报错都不是 Kubernetes 的问题，也不是引擎的问题。它们的来源是：一个容器要用上 GPU，必须让四层软件——内核态驱动、用户态驱动库、CUDA Runtime、上层库——在版本上互相接受，而这四层分别由四个不同的角色控制：内核驱动由节点管理员（或 GPU Operator 的驱动容器）装，用户态驱动库由 Container Toolkit 从宿主机挂进容器，CUDA Runtime 随镜像（或 pip wheel）走，上层库由训练框架和推理引擎自己带。这四个角色互不知情，只靠 NVIDIA 定义的三条兼容规则维系。
 
 再往上，K8s 要回答的问题是"这台节点有几张卡、给哪个 Pod"。device plugin 用一个 gRPC 接口回答了"几张"，但它只能计数：调度器不知道这是 A100 还是 H100、显存是 40 GB 还是 80 GB、两张卡之间有没有 NVLink。Dynamic Resource Allocation（DRA）在 Kubernetes 1.34 GA，用 `ResourceSlice` 把设备的属性发布出来、用 CEL 表达式按属性选设备，是对 device plugin 局限的正面回答。最后还有一个常被低估的维度：一个带 CUDA 和 PyTorch 的镜像动辄 10 GB，拉取时间直接决定训练任务的启动时间和推理服务的扩容时间。
 
@@ -73,7 +73,7 @@ updated: 2026-11-14
 
 Table: 让容器用上 GPU 之后，节点上多出来的东西
 
-四条读法：
+**说明**：
 
 **1、这张表只有三段寿命，而故障都发生在段的边界。**内核段（驱动）、节点段（CDI spec、插件进程、节点标签）、容器段（CUDA Runtime、注入结果、分配记录）。本篇的三章正好各管一条边界：第二章的三条兼容规则是内核段与容器段之间的版本契约，第三章的 Toolkit / CDI 是内核段的东西怎么进容器段，第四章的 device plugin 是节点段怎么把内核段的卡数告诉 K8s。
 
@@ -173,18 +173,19 @@ Table: 驱动与 CUDA 版本的查法
 把三条规则连成一棵决策树——输入是节点的驱动 D（`nvidia-smi` 的 `Driver Version` 与右上角 `CUDA Version` 上限）和镜像的 Toolkit T（`torch.version.cuda`），沿着判断走到叶子就是结果与对应的错误码：
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 260}}}%%
 %% 图：驱动 D 与 Toolkit T 的兼容决策树：向后兼容无条件能跑，同大版本走 minor version compatibility，否则靠 cuda-compat 包
 flowchart TB
-    IN["输入：驱动 D（nvidia-smi 的 Driver Version，CUDA Version 上限）<br/>Toolkit T（torch.version.cuda / cudaRuntimeGetVersion）"]
+    IN["<b>输入</b><br/>• 驱动 D（nvidia-smi 的 Driver Version，CUDA Version 上限）<br/>• Toolkit T（torch.version.cuda / cudaRuntimeGetVersion）"]
     Q1{"D 原生支持的 CUDA 版本 ≥ T ?"}
     R1["<b>规则一：向后兼容</b><br/>无条件能跑"]
     Q2{"同一 CUDA 大版本，且<br/>D ≥ 该大版本基线 ?<br/>11.x 450.80.02 / 12.x 525.60.13 / 13.x 580.65.06"}
-    R2["规则二：minor version compatibility<br/>能跑，kernel 走 SASS"]
+    R2["<b>规则二：minor version compatibility</b><br/>能跑，kernel 走 SASS"]
     R2a["<b>例外一：只带 PTX 靠 JIT</b><br/>cudaErrorUnsupportedPtxVersion (222)"]
-    R2b["例外二：调用 T 新增的驱动侧 API<br/>cudaErrorCallRequiresNewerDriver (36)"]
+    R2b["<b>例外二：调用 T 新增的驱动侧 API</b><br/>cudaErrorCallRequiresNewerDriver (36)"]
     Q3{"数据中心 GPU，且 D 在受支持分支，<br/>且镜像含 cuda-compat-T ?"}
-    R3["规则三：forward compatibility<br/>compat 的 libcuda.so 经 ldconfig 生效<br/>ldconfig -p 指向 /usr/local/cuda/compat/"]
-    R4["<b>不能跑</b><br/>容器创建期：NVIDIA_REQUIRE_CUDA 拒绝（unsatisfied condition）<br/>绕过后：cudaErrorInsufficientDriver (35)，is_available() 为 False"]
+    R3["<b>规则三：forward compatibility</b><br/>• compat 的 libcuda.so 经 ldconfig 生效<br/>• ldconfig -p 指向 /usr/local/cuda/compat/"]
+    R4["<b>不能跑</b><br/>• 容器创建期：NVIDIA_REQUIRE_CUDA 拒绝（unsatisfied condition）<br/>• 绕过后：cudaErrorInsufficientDriver (35)，is_available() 为 False"]
     IN --> Q1
     Q1 -->|"是"| R1
     Q1 -->|"否"| Q2
@@ -203,8 +204,6 @@ flowchart TB
     class R4 bad;
     class Q1,Q2,Q3 q;
 ```
-
-下表是核心问题的三个组合在这棵树上落到的叶子：
 
 | 组合 | 适用规则 | 结果 |
 |---|---|---|
@@ -231,7 +230,10 @@ Container Toolkit 是"注入边界"的执行者。它以 NVIDIA Container Toolki
 3. 检查 `--require` 条件；
 4. 在容器 rootfs 内运行 `ldconfig`，让 `libcuda.so.1` 的符号链接和 ld cache 指向刚挂进来的库。
 
-把这条调用链按时间画出来，可以看清两件事：OCI spec 只在 `create` 之前被改过一次（只加了一条 hook），真正的注入发生在 `runc` 已经建好 namespace、尚未 exec 容器进程的 prestart 窗口里；以及 `--require` 检查失败为什么表现为"容器起不来"而不是 CUDA 报错——它在 hook 里就返回了非零退出码：
+按时间看这条调用链：
+
+1. OCI spec 只在 `create` 之前被改过一次（只加了一条 hook），真正的注入发生在 `runc` 已经建好 namespace、尚未 exec 容器进程的 prestart 窗口里。
+2. `--require` 检查失败表现为"容器起不来"而不是 CUDA 报错，是因为它在 hook 里就返回了非零退出码。
 
 ```mermaid
 %% 图：legacy 路径的 prestart hook 时序：nvidia-container-runtime 只往 OCI spec 加一条 hook，注入发生在 runc 建好 namespace 之后的 prestart 窗口
@@ -302,7 +304,7 @@ Toolkit 自身也能消费 CDI：`nvidia-container-runtime.mode = "cdi"` 时，`
 
 Table: legacy hook 与 CDI 的对照
 
-GPU Operator v26.7.0 的 `cdi.enabled` 默认 `true`（`api/nvidia/v1/clusterpolicy_types.go` 的 `CDIConfigSpec.Enabled`），它把 Toolkit 配成 CDI 模式、把 device plugin 的 `deviceListStrategy` 配成 `cdi-annotations,cdi-cri`（`controllers/object_controls.go` 的 `transformDevicePluginCtrForCDI`）。方向很清楚：hook 是过去，CDI 是现在和 DRA 的基础。
+GPU Operator v26.7.0 的 `cdi.enabled` 默认 `true`（`api/nvidia/v1/clusterpolicy_types.go` 的 `CDIConfigSpec.Enabled`），它把 Toolkit 配成 CDI 模式、把 device plugin 的 `deviceListStrategy` 配成 `cdi-annotations,cdi-cri`（`controllers/object_controls.go` 的 `transformDevicePluginCtrForCDI`）。hook 是过去，CDI 是现在和 DRA 的基础。
 
 ## 四、device plugin：让 kubelet 数得清 GPU
 
@@ -321,7 +323,11 @@ device plugin 是 kubelet 的一个扩展点：任何进程只要实现 `DeviceP
 
 kubelet 侧的实现在 `pkg/kubelet/cm/devicemanager/manager.go` 的 `ManagerImpl`：`PluginConnected` 处理注册，`PluginListAndWatchReceiver` → `genericDeviceUpdateCallback` 维护 `healthyDevices` / `unhealthyDevices` 两个集合并生成 `GetCapacity` 上报给节点状态；Pod 准入时 `Allocate` → `allocateContainerResources` → `devicesToAllocate` 从健康集合里挑设备，先经 Topology Manager 的 NUMA 亲和过滤（`filterByAffinity`），再调 `callGetPreferredAllocationIfAvailable` 征求插件意见，最后调插件的 `Allocate` 拿注入指令；`GetDeviceRunContainerOptions` 在创建容器时把这些指令并入 CRI 请求。分配结果写入 checkpoint 文件（`checkpointFile`）以便 kubelet 重启后恢复。
 
-把插件侧和 kubelet 侧串成一次完整的生命周期，注意方向：只有 `Register` 是插件主动调 kubelet，其余五个方法都是 kubelet 调插件；`ListAndWatch` 是一条常驻的流，`Allocate` 才是每个容器创建时发生一次的调用；调度器在整条链上只看到一个整数：
+插件侧和 kubelet 侧合起来是一次完整的生命周期：
+
+- 只有 `Register` 是插件主动调 kubelet，其余五个方法都是 kubelet 调插件；
+- `ListAndWatch` 是一条常驻的流，`Allocate` 才是每个容器创建时发生一次的调用；
+- 调度器在整条链上只看到一个整数。
 
 ```mermaid
 %% 图：device plugin v1beta1 的一次完整生命周期：只有 Register 是插件主动调 kubelet，ListAndWatch 是常驻流，Allocate 每容器一次
@@ -375,7 +381,7 @@ Table: device plugin 的相关 flags
 
 资源名的前缀 `nvidia.com` 定义在 `api/config/v1/consts.go` 的 `ResourceNamePrefix`，默认资源 `nvidia.com/gpu`。`internal/rm/nvml_manager.go` 的 `NewNVMLResourceManagers` 用 NVML 枚举设备，按 `migStrategy` 与 `sharing` 配置生成一个或多个 `ResourceManager`，每个对应一个资源名；`internal/plugin/server.go` 为每个资源起一个 `nvidiaDevicePlugin`，`Register` 时声明 `GetPreferredAllocationAvailable: true`，`ListAndWatch` 首次发送全部设备，之后在健康状态变化时重发。
 
-`GetPreferredAllocation` 的实现值得一看（`internal/rm/nvml_manager.go` 的 `getPreferredAllocation`）：如果可用设备都是完整 GPU、没有副本，走 `alignedAlloc`——调用 `gpuallocator` 库按 NVLink / PCIe 拓扑挑一组互连最好的卡（`NewBestEffortPolicy`）；否则按 `sharedDevicesAllocationPolicy` 用 `internal/rm/allocate.go` 的 `greedyAlloc` 在副本之间做 distributed 或 packed 分配。这是 device plugin 模型下唯一的"拓扑感知"——**节点内**、**分配时**、**建议性**的。调度器选节点时对此一无所知。
+`GetPreferredAllocation` 的实现（`internal/rm/nvml_manager.go` 的 `getPreferredAllocation`）：如果可用设备都是完整 GPU、没有副本，走 `alignedAlloc`——调用 `gpuallocator` 库按 NVLink / PCIe 拓扑挑一组互连最好的卡（`NewBestEffortPolicy`）；否则按 `sharedDevicesAllocationPolicy` 用 `internal/rm/allocate.go` 的 `greedyAlloc` 在副本之间做 distributed 或 packed 分配。这是 device plugin 模型下唯一的"拓扑感知"——**节点内**、**分配时**、**建议性**的。调度器选节点时对此一无所知。
 
 ### 3. Allocate 返回什么
 
@@ -404,7 +410,7 @@ Table: Pending 事件的三种读法
 
 ### 5. 三个局限
 
-device plugin 模型在 2018 年定型，它的边界今天看得很清楚：
+device plugin 模型在 2018 年定型，它的边界：
 
 - **只能计数，不能表达属性**。`nvidia.com/gpu: 2` 无法说"要 80 GB 的"或"要 H100"。变通办法是 GFD 打节点标签 + `nodeSelector`（第五章第 2 节），或按型号上报不同资源名（`resources.gpus[]` 的 pattern 重命名）。前者是节点级的，混卡节点无能为力；后者让每种卡型都成为独立配额，碎片化。
 - **调度器看不见拓扑**。`GetPreferredAllocation` 只在节点内、在 kubelet 已经选定节点后生效。要 8 张卡全在一个 NVLink 域、要 GPU 与 RDMA 网卡同 PCIe switch，调度器无法保证——它甚至不知道一个节点的 8 张卡是不是"凑得齐"。
@@ -475,6 +481,7 @@ MIG 策略为 `mixed` 时资源名变成 `nvidia.com/mig-1g.5gb` 之类，标签
 三组标签不是并列的，而是一条因果链：NFD 的硬件标签触发 Operator 打部署标签，部署标签是各 operand DaemonSet 的 `nodeSelector`，GFD 作为其中一个 operand 跑起来之后才有第三组属性标签；三组里只有第三组是给 Pod 和上层调度器消费的：
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 264}}}%%
 %% 图：节点标签的三个来源是一条因果链：NFD 的硬件标签触发 Operator 打部署标签，operand 起来后 GFD 才给出设备属性标签
 flowchart TB
     subgraph src1["来源一：NFD（硬件事实）"]
@@ -482,16 +489,16 @@ flowchart TB
     end
     subgraph src2["来源二：GPU Operator（部署控制）"]
         OP["controllers/state_manager.go"] --> L2["nvidia.com/gpu.present=true"]
-        OP --> L3["nvidia.com/gpu.deploy.driver / container-toolkit / device-plugin /<br/>gpu-feature-discovery / dcgm-exporter / mig-manager / operator-validator = true"]
+        OP --> L3["<b>nvidia.com/gpu.deploy.* = true</b><br/>• driver<br/>• container-toolkit<br/>• device-plugin<br/>• gpu-feature-discovery<br/>• dcgm-exporter<br/>• mig-manager<br/>• operator-validator"]
     end
     subgraph src3["来源三：GFD（设备属性）"]
-        GFD["GFD DaemonSet（NVML 读卡）"] --> L4["nvidia.com/gpu.product / gpu.memory / gpu.count / gpu.family /<br/>cuda.driver.major / cuda.runtime.major / mig.capable …"]
+        GFD["GFD DaemonSet（NVML 读卡）"] --> L4["<b>设备属性标签（nvidia.com/）</b><br/>• gpu.product<br/>• gpu.memory<br/>• gpu.count<br/>• gpu.family<br/>• cuda.driver.major<br/>• cuda.runtime.major<br/>• mig.capable …"]
     end
     L1 --> OP
-    L3 -->|"作为 operand DaemonSet 的 nodeSelector"| DS["driver → toolkit → device plugin → GFD → DCGM Exporter<br/>（每步等 validator 通过）"]
+    L3 -->|"作为 operand DaemonSet 的 nodeSelector"| DS["<b>operand DaemonSet</b><br/>• driver → toolkit → device plugin → GFD → DCGM Exporter<br/>• 每步等 validator 通过"]
     DS --> GFD
     L3 -.->|"某项改为 false = 该组件从此节点撤走"| DS
-    L4 --> USE1["Pod nodeSelector / nodeAffinity<br/>按型号、显存、驱动大版本选节点"]
+    L4 --> USE1["<b>Pod nodeSelector / nodeAffinity</b><br/>按型号、显存、驱动大版本选节点"]
     L4 --> USE2["Kueue ResourceFlavor 分池（《AI 任务调度》）"]
     classDef lbl fill:#fff8e1,stroke:#f9a825;
     classDef comp fill:#e3f2fd,stroke:#1565c0;
@@ -660,11 +667,9 @@ Docker Hub 上的 `nvidia/cuda:<cuda 版本>-<变体>-<发行版>` 是绝大多�
 
 Table: nvidia/cuda 的三种变体
 
-注意第二章的结论：**三种变体都不含 `libcuda.so`**。`base` 层带的 `cuda-compat` 包是那份"新版用户态驱动"，只在 forward compat 条件下由 Toolkit 启用。
+按第二章的结论，**三种变体都不含 `libcuda.so`**。`base` 层带的 `cuda-compat` 包是那份"新版用户态驱动"，只在 forward compat 条件下由 Toolkit 启用。
 
 ### 2. PyTorch 与 vLLM 镜像的层
-
-两条常见路线的层结构（量级）：
 
 | 镜像 | 层结构 | 体积 |
 |---|---|---|
@@ -714,7 +719,7 @@ devel 到 base 通常能去掉 5 GB 以上；`--no-cache-dir` 与清理 apt 列�
 - **P2P 分发**：Dragonfly、Kraken 这类工具让节点之间互相传层，registry 只出一份；适合几十节点同时拉同一镜像的训练任务启动。
 - **按需加载**：stargz / Nydus / SOCI 让容器在层未完全下载时就启动，按访问懒加载文件。对 CUDA 镜像效果有限——`import torch` 就会触碰大部分 `.so`，但对"镜像里有 devel 层但运行时用不到"的场景有用。
 
-镜像的 `imagePullPolicy` 也值得一提：`Always` 会在每次 Pod 创建时向 registry 校验 digest，即使本地有缓存；用 digest 引用（`image@sha256:…`）并设 `IfNotPresent`，既可复现又不多请求。
+还有镜像的 `imagePullPolicy`：`Always` 会在每次 Pod 创建时向 registry 校验 digest，即使本地有缓存；用 digest 引用（`image@sha256:…`）并设 `IfNotPresent`，既可复现又不多请求。
 
 ## 八、代价与边界
 
