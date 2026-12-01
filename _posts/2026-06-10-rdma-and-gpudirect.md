@@ -337,6 +337,15 @@ sequenceDiagram
 
 `ncclIbSendFifo` 每个元素 64 字节（`static_assert` 保证 32 字节对齐），含 `addr`、`size`、`rkeys[NCCL_IB_MAX_DEVS_PER_NIC]`（合并多网卡时每设备一个 rkey）、`nreqs`、`tag`、`idx`。这是一个"接收方驱动"（receiver-driven）的设计：接收方先说"准备好了，这里是地址"，发送方才写。它也是 NCCL 的一种流控——发送方永远不会写到接收方没准备好的地方，channel buffer 里的 `NCCL_STEPS` 个 slot 通过这个 FIFO 循环复用。
 
+![ncclIbSendFifo 的字段布局、两侧的 fifo 数组与 idx 判定](/img/in-post/rdma-and-gpudirect-sendfifo-layout.svg)
+
+**说明**：
+
+- 两侧的数组形状相同：`MAX_REQUESTS` = 256 行，每行 `NCCL_NET_IB_MAX_RECVS` = 8 个元素。图里每次只收一个请求（`nreqs` = 1），只用每行的第 0 个。
+- 接收方在 `remFifo.elems[slot]` 里填好元素，`idx` 填 `fifoTail + 1`，用 RDMA WRITE 写到发送方 `fifo` 的同一个 slot，然后 `fifoTail` 加 1。
+- 发送方只比较 `fifo[slot][0].idx` 与 `fifoHead + 1`：相等说明元素到了；不等就返回 `request = NULL`，由 proxy 下一轮再调 `ncclIbIsend`。
+- `idx` 不取模，一直递增，同一个 slot 隔 256 次才复用，前一轮留下的 `idx` 不会等于这一轮的期望值；发完后发送方还把 `fifo[slot][0]` 整个清零。
+
 在两本账上：一次数据传输的延迟是"FIFO 写（一次 RDMA WRITE，约 1–2 µs）+ 数据写 + 完成"，比纯 SEND/RECV 多一个 α，但 NCCL 的 FIFO 是流水化的——接收方总是提前 post 好多个 slot，稳态下 FIFO 写不在关键路径上。带宽上，每次数据传输额外的开销只有 64 字节的 FIFO 元素和一个 0 字节的 IMM，可以忽略。
 
 ## 五、连接建立
