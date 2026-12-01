@@ -134,7 +134,7 @@ Table: 八篇的主题与建立的东西
 
 > 核心问题：**什么时候需要多 agent？三种模式各适合什么？A2A 是什么？成本与调试代价有多大？[^q7]**
 
-先说不需要的情况：多数任务一个 agent 加更好的工具就够，多 agent 是为了三件事——上下文隔离、并行、专业化。三种模式：orchestrator-workers（一个主 agent 分解任务、多个子 agent 并行、主 agent 综合——Anthropic 的多 agent 研究系统，代价是约 15 倍于单次对话的 token）、handoff（OpenAI Agents SDK 的模式：控制权在 agent 之间移交、每个 agent 有自己的工具与指令）、层级（GPT-5.6 的 ultra 模式与 Responses 的 multi-agent beta：一次请求内并发子 agent 并综合）。Claude Code 的 agent teams（互相直接通信、共享任务列表）与 subagent（只回主 agent）的取舍表。**A2A**（Agent2Agent，Google 2025 年 6 月捐给 Linux 基金会）：跨厂商 agent 之间的任务协议——agent card、任务生命周期、与 MCP 的分工（MCP 是 agent 到工具，A2A 是 agent 到 agent）。成本、调试（多条轨迹的 trace）、失败传播、以及"先用一个 agent"的纪律。
+多数任务一个 agent 加更好的工具就够，多 agent 是为了三件事——上下文隔离、并行、专业化。三种模式：orchestrator-workers（一个主 agent 分解任务、多个子 agent 并行、主 agent 综合——Anthropic 的多 agent 研究系统，代价是约 15 倍于单次对话的 token）、handoff（OpenAI Agents SDK 的模式：控制权在 agent 之间移交、每个 agent 有自己的工具与指令）、层级（GPT-5.6 的 ultra 模式与 Responses 的 multi-agent beta：一次请求内并发子 agent 并综合）。Claude Code 的 agent teams（互相直接通信、共享任务列表）与 subagent（只回主 agent）的取舍表。**A2A**（Agent2Agent，Google 2025 年 6 月捐给 Linux 基金会）：跨厂商 agent 之间的任务协议——agent card、任务生命周期、与 MCP 的分工（MCP 是 agent 到工具，A2A 是 agent 到 agent）。成本、调试（多条轨迹的 trace）、失败传播、以及"先用一个 agent"的纪律。
 
 ### 8. memory 与 human-in-the-loop
 
