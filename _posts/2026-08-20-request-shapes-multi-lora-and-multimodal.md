@@ -695,6 +695,15 @@ flowchart TB
 
 注意第 4 步：**一张图的 encoder 输出在它的占位区间 prefill 完之后就可以释放**——之后 decode 只依赖 KV，不再需要 encoder 输出。所以 encoder cache 的驻留时间是"从编码到该图 prefill 完"，通常只有几步；它更像一个跨 chunk、跨请求的短期缓冲，而不是 KV 那样伴随请求全程的状态。
 
+![EncoderCacheManager 的账本在一次驱逐前后的变化](/img/in-post/request-shapes-encoder-cache-ledger.svg)
+
+**说明**：
+
+- 例子里每张图 576 个 embedding，`cache_size` 取 2048；A 正被 r1 引用，B、C 的引用集合已空，B 先进 `freeable`；
+- `num_freeable_slots` 等于空余加上 `freeable` 里的总数（320 + 576 × 2 = 1472），所以驱逐 B 不改变它，只让 `num_free_slots` 从 320 变成 896；
+- `allocate(D)` 同时从两个计数里各扣 576；
+- 调度器一侧只改账，B 的张量要等 Worker 收到 `free_encoder_mm_hashes` 才从 `encoder_cache` 里 `pop`。
+
 ### 5. 多模态 prefix cache：哈希与复用条件
 
 [《KV Cache》](/kv-cache-memory-core.html)的 `hash_block_tokens()` 只看 token id，而多模态请求里图片占位符的 token id 全是同一个 image token——两张不同的图会产生完全相同的 token 序列。`_gen_mm_extra_hash_keys()`（`vllm/v1/core/kv_cache_utils.py`）为每个与占位区间重叠的块加入 `(mm_feature.identifier, offset - start_token_idx)`：图的哈希，以及**图的起点相对块起点的偏移**（源码注释：确保同一张图出现在不同位置时块哈希不同）。
