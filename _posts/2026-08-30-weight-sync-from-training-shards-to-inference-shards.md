@@ -104,7 +104,7 @@ flowchart TB
 | FP8 的块缩放 `weight_scale_inv` | 量化 kernel | 和权重一样长 | 每 128 × 128 块一个 fp32，约权重的万分之一 | 只有量化传输；**它是训练侧没有的张量，必须一起传** |
 | CUDA IPC handle | 发送侧导出，接收侧 rebuild | 一个 bucket | 0——只是个句柄，字节没动 | 只有共置 |
 | pinned CPU 中转缓冲 | checkpoint-engine 的 CPU 路径 | 一次同步 | 全模型大小（671B FP8 要 670 GB 主机内存） | 只有 CPU / 磁盘中转 |
-| 上一版权重的 pinned 快照 | `delta_sharded` 第一次同步时建 | **整个作业** | 每 rank 等于自己分片的大小 | 只有增量同步 |
+| 上一版权重的 CPU 快照（默认 pinned） | `delta_sharded` 第一次同步时建 | **整个作业** | 每 rank 等于自己分片的大小 | 只有增量同步 |
 | 权重版本号 `global_steps` | 推理 server | 整个作业，每步加一 | 一个整数 | 异步形态必需 |
 | prefix cache 的哈希表与块引用 | 推理引擎的调度侧 | 同步后整个作废 | 很小 | 所有做法 |
 
@@ -113,8 +113,8 @@ Table: 一次权重同步里出现的九样中间对象：谁创建、活多久�
 **结论**：
 
 1. **峰值显存不由模型大小决定，而由「最大的那个完整张量 + 两个 bucket」决定**。这就是分桶存在的理由，也是为什么 bucket 大小是个真旋钮而不是实现细节。
-2. **增量同步是用空间换链路**：它常驻一份 pinned 快照（每 rank 等于自己分片的大小，不是全模型），换掉了「全模型经一个 rank」这件事。这笔交换之所以划算，是因为快照摊在整个训练 world 上，而单点出口不会随 world 变大而变宽。
-3. **只有两行的寿命是特殊的**：pinned 快照与版本号跨步存活，prefix cache 每步作废。其余七行都只活一次同步之内——同步结束后这张卡上应该一个字节都不剩，剩了就是碎片。
+2. **增量同步是用空间换链路**：它常驻一份 CPU 快照（每 rank 等于自己分片的大小，不是全模型），换掉了「全模型经一个 rank」这件事。这笔交换之所以划算，是因为快照摊在整个训练 world 上，而单点出口不会随 world 变大而变宽。
+3. **只有两行的寿命是特殊的**：CPU 快照与版本号跨步存活，prefix cache 每步作废。其余七行都只活一次同步之内——同步结束后这张卡上应该一个字节都不剩，剩了就是碎片。
 
 > [!NOTE] Java 经验参照：两边的类定义不一样
 >
@@ -237,7 +237,7 @@ per_tensor_param = unfuse_moe_params(per_tensor_param, model_type)   # 融合的
 2. FSDP1 要先 `load_fsdp_model_to_gpu` 把整个分片搬上卡再 unshard（0.9 为 FSDP2 跳过了这一步，release note 里的 "skips the whole-shard staging round trip"）；
 3. LoRA 有两条路——`merge=True` 时先把 adapter 合进 base 再导出完整权重，`merge=False` 时只导 adapter、推理侧当 LoRA 加载（每步传的字节从 2N 降到 adapter 的几十 MB，第七章）。
 
-FSDP 的分片是"每个参数沿第 0 维切 $$n$$ 份"，与 HF 形状只差一次 concat，**没有 Megatron 那种融合 / 交错问题**——这是 FSDP 后端在权重同步上简单得多的原因，也是 `delta_sharded` 先只支持 FSDP 的原因（第七章）。
+FSDP 的分片是"每个参数沿第 0 维切 $$n$$ 份"，与 HF 形状只差一次 concat，**没有 Megatron 那种融合 / 交错问题**——这是 FSDP 后端在权重同步上简单得多的原因，也是 `delta_sharded` 的文档范围先只列 FSDP 的原因（第七章）。
 
 ### 3. Megatron 的导出
 
@@ -269,7 +269,7 @@ verl 的 checkpoint engine 把传输抽象成三个接口——`send_weights`（
 | nixl | NIXL（<span class="inline-tip" data-tip="Unified Communication X，统一的高性能通信框架">UCX</span> / UCCL / Mooncake 后端） | all_gather + 环形点对点 | 分离、弹性 rollout、异构硬件 | 高：环拓扑可动态调 |
 | mooncake | Mooncake Transfer Engine | all_gather + 环形点对点 | 分离、固定集群 | 高 |
 | kimi_ckpt_engine | Mooncake P2P + NCCL 广播 | 先 offload 到 CPU，P2P 到一个推理 worker，再组内广播 | 分离、顺带落 checkpoint | 低 |
-| delta_sharded | NCCL（稀疏负载） | 分片 diff + 稀疏 gather + 广播 | 分离异步、FSDP 训练侧 | 低 |
+| delta_sharded | NCCL（稀疏负载） | 分片 diff + 稀疏 gather + 广播 | 分离异步；FSDP / VeOmni / Megatron-Bridge 训练侧 | 低 |
 
 Table: verl checkpoint engine 的七个后端与它们走的链路
 
@@ -409,14 +409,14 @@ RL 一步的学习率小（$$10^{-6}$$ 量级），一步之后**多数参数的
 
 ### 2. 机制
 
-`delta_sharded` 后端（`verl/checkpoint_engine/delta_checkpoint_engine.py` + `verl/workers/engine/utils/hf_delta_export.py`）把 diff 放到 **all-gather 之下**：
+`delta_sharded` 后端（`verl/checkpoint_engine/delta_checkpoint_engine.py` + `verl/workers/engine/utils.py` 的 `hf_delta_export`）把 diff 放到 **all-gather 之下**：
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 300, "padding": 8}}}%%
-%% 图：delta_sharded 权重同步：每个训练 rank 与 pinned 快照逐字节比较，只 gather 变化对，广播给推理 worker 原地覆盖
+%% 图：delta_sharded 权重同步：每个训练 rank 与 CPU 快照逐字节比较，只 gather 变化对，广播给推理 worker 原地覆盖
 flowchart LR
     subgraph T[每个训练 rank（FSDP Shard0）]
-        A["<b>本 rank 的分片</b><br/>bf16"] --> B[与 pinned CPU 快照<br/>逐字节比较]
+        A["<b>本 rank 的分片</b><br/>bf16"] --> B[与 CPU 快照<br/>逐字节比较]
         B --> C[变化的 position, value<br/>换算成 HF 完整坐标]
         B --> D[刷新快照]
     end
@@ -425,10 +425,19 @@ flowchart LR
     W --> E["<b>应用 delta</b><br/>• 校验 → 稀疏 → NaN 掩码稠密 delta<br/>• 原地覆盖变化位置"]
 ```
 
-- **每个 rank 只管自己的分片**：在 pinned CPU 内存里存一份自己分片的快照，每步导出时按整数位比较（bit-exact，无阈值），得到变化的 `(position, value)`；位置换算成参数在 HF 完整张量里的绝对坐标（从 DTensor 的 spec 本地算出，不需要通信）。
+- **每个 rank 只管自己的分片**：在 CPU 内存里存一份自己分片的快照（有 CUDA 且后端的 `delta_pin_snapshots` 为真时放 pinned 内存，默认为真；否则放普通内存），每步导出时按整数位比较（bit-exact，无阈值），得到变化的 `(position, value)`；位置换算成参数在 HF 完整张量里的绝对坐标（从 DTensor 的 spec 本地算出，不需要通信）。
 - **稀疏 gather 到 rank 0**：只传变化对，量按稀疏比缩；rank 0 只做拼接与分桶，不知道布局；`counts[K]` 对齐保证 gather 在各 rank 间步调一致。
-- **首次是全量种子**：第一次同步走普通的全量路径（values-only），同时建立快照；之后每步都是稀疏的。
+- **首次是全量种子**：第一次同步走普通的全量路径（values-only），发完之后再由 `prime_delta_snapshots()` 用各 rank 的当前分片建立快照；之后每步都是稀疏的。
 - **推理侧原地覆盖**：SGLang 的 `--custom-weight-loader` 钩子挂一个 verl 提供的 loader（`verl.workers.rollout.sglang_rollout.delta_loader.apply_delta`），校验每个 bucket 的校验和、把稀疏 delta 变成 NaN 掩码的稠密张量、只覆盖非 NaN 位置；接收侧峰值是一个 bucket，与模型大小无关。
+
+![delta_sharded 的分片、快照、变化对与 NaN 掩码张量](/img/in-post/weight-sync-delta-pairs.svg)
+
+**说明**：
+
+- 例子是一个形状 `[4, 3]` 的参数，两个 rank 各持两行；`Shard(0)` 的分片在展平后是连续的一段，所以局部下标加上 `offset` 就是完整张量里的位置。
+- 比较之后 `snap` 整段刷新成 `local`，作为下一步的基准。
+- `DeltaParam` 里 `pos_start` / `pos_end` 是 `positions_cpu` 的**字节**偏移，`val_start` / `val_end` 是 `values_gpu` 的**元素**偏移；一个 flush 里多个参数共用这两段，到接收侧的键名是 `__positions__` / `__values__`。
+- 接收侧把 NaN 当「这个位置不变」的标记：`copy_` 被临时替换，先算 `torch.where(torch.isnan(src), self, src)` 再写入，只有 2、7、10 三个位置被改写。
 
 **没有任何 rank 持有完整模型**——全量 all-gather 与 rank 0 物化都消失了。这就是它在 0.5B 上也比全量快（1.3 倍）的原因：省的不只是字节。
 
@@ -456,7 +465,7 @@ Table: verl 文档中 delta_sharded 与全量 NCCL 的同步耗时
 
 ### 4. 边界
 
-当前范围：分离形态（`hybrid_engine=False`）、FSDP1 / FSDP2 训练侧（需要 `Shard(0)` 的 DTensor）、SGLang 推理侧 bf16。Megatron 训练侧在路线图上（mcore → HF 的转换器要改写成"按块可分"的形式，交错 QKV 与 gate/up 拼接是行 / 块置换、能改；TP 列切用 `BlockPlacement` 的 dim-1 偏移表达）；量化推理侧（对量化后的字节做 diff）也在路线图上。VeOmni 的 FSDP2 + EP 已支持（"EP-aware sharded delta export"）。
+文档列出的范围：分离形态（`hybrid_engine=False`）、FSDP1 / FSDP2 训练侧（需要 `Shard(0)` 的 DTensor）、SGLang 推理侧 bf16。Megatron 训练侧的文档仍写在路线图上，v0.9.0 的代码已经实现（`MegatronEngine.get_per_tensor_param_delta_shard`，要求 Megatron-Bridge，不支持 LoRA）；量化推理侧（对量化后的字节做 diff）在路线图上。VeOmni 的 FSDP2 + EP 已支持（"EP-aware sharded delta export"）。
 
 增量同步与 decoupled PPO 有一个巧合的协同：后者本来就要保留上一步的权重（[《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)），diff 可以直接对着它做、省掉专用快照。
 

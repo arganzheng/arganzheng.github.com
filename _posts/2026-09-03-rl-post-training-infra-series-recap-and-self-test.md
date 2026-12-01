@@ -216,7 +216,7 @@ Table: 本文的章节安排
 
 [《负载画像》](/rl-step-anatomy-rollout-reward-train.html)留下一个伏笔：多数框架默认重算旧策略 logprob，付 $$2N_a$$、8% 的时间，为的是训推不一致——推理引擎算出的 $$\log \pi$$ 与训练器的不同。[《权重同步》](/weight-sync-from-training-shards-to-inference-shards.html)在同步的末尾加上 `set_global_steps`：同步是版本号唯一的推进点，同步失败一半而版本号推进了比同步慢危险得多。[《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)把两根线接起来：staleness 按版本数算（$$s = \lfloor (\tau + w) / T_{sync} \rfloor$$），版本号错一步全部统计错一步；修正的系统要求是 logprob 的份数——重算 2 份修不一致、不重算 2 份修 staleness、decoupled 3 份两者都修——而部分 rollout 下重算是错的（分段的 behave 策略只有推理侧逐 token 记录的 logprob 才对），所以异步系统默认不重算、不一致直接进重要性比。
 
-[《Agentic rollout》](/agentic-rollout-multi-turn-tools-sandboxes-and-environment-services.html)让轨迹跨的版本数更多（≈ 5），decoupled 接近必需，并加了一种不是数值的不一致——token 序列本身不一致（重新 tokenize 不幂等、chat template 轮边界）。[《verl 源码导读》](/verl-source-walkthrough-from-a-grpo-config-to-every-worker.html)把版本号一路带到 TransferQueue 的 tag，让 `ReplayBuffer` 能算 staleness；AReaL 的分歧点正在这里——版本对齐是 API 的一部分、三份 logprob 是默认。[《配置、可观测与排障》](/rl-post-training-configuration-observability-and-troubleshooting.html)的十分钟决策树里，"每实例版本"是第二步，`rollout_probs_diff` 是第三步，`full_determinism` 下它应接近纯精度差 $$10^{-3}$$；故障表里"实例版本漂移"与"sleep / wake 后静默错误"都是这两根线的断点。
+[《Agentic rollout》](/agentic-rollout-multi-turn-tools-sandboxes-and-environment-services.html)让轨迹跨的版本数更多（≈ 5），decoupled 接近必需，并加了一种不是数值的不一致——token 序列本身不一致（重新 tokenize 不幂等、chat template 轮边界）。[《verl 源码导读》](/verl-source-walkthrough-from-a-grpo-config-to-every-worker.html)把版本号一路带到 TransferQueue 的 tag，让 trainer 能算 staleness；AReaL 的分歧点正在这里——版本对齐是 API 的一部分、三份 logprob 是默认。[《配置、可观测与排障》](/rl-post-training-configuration-observability-and-troubleshooting.html)的十分钟决策树里，"每实例版本"是第二步，`rollout_probs_diff` 是第三步，`full_determinism` 下它应接近纯精度差 $$10^{-3}$$；故障表里"实例版本漂移"与"sleep / wake 后静默错误"都是这两根线的断点。
 
 ### 4. 配比按时间、且会漂
 
@@ -277,7 +277,7 @@ Table: 贯穿八篇的概念及其关系
 | 上一版权重的 CPU 快照 | `DetachActorWorker` | CPU 内存 | 一步到整个作业 | [《权重同步》](/weight-sync-from-training-shards-to-inference-shards.html)（增量 diff）、[《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)（decoupled） |
 | 一次同步的中间对象（完整张量、bucket、量化 scale、IPC handle） | checkpoint engine | 两侧 | **一次同步之内** | [《权重同步》](/weight-sync-from-training-shards-to-inference-shards.html) |
 | 沙箱容器与它的会话 | 沙箱网关 | CPU 集群，几千个 | 一条轨迹 | [《Agentic rollout》](/agentic-rollout-multi-turn-tools-sandboxes-and-environment-services.html) |
-| replay buffer 里的组、四类淘汰计数 | driver 的 `ReplayBuffer` | driver | 组：入队到取出或淘汰<br/>计数：整个作业 | [《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)、[《配置、可观测与排障》](/rl-post-training-configuration-observability-and-troubleshooting.html) |
+| replay buffer 里的组、三类淘汰计数 | driver 的 `ReplayBuffer` | driver | 组：入队到取出或淘汰<br/>计数：整个作业 | [《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)、[《配置、可观测与排障》](/rl-post-training-configuration-observability-and-troubleshooting.html) |
 | 权重版本号 `global_steps` | 推理 server | 推理 server，并随样本走 | 整个作业，每步加一 | [《权重同步》](/weight-sync-from-training-shards-to-inference-shards.html)、[《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)、[《配置、可观测与排障》](/rl-post-training-configuration-observability-and-troubleshooting.html) |
 | checkpoint（训练状态 + 数据进度 + 样本缓冲 + 在飞 prompt + 版本号） | 训练器与 driver | 持久存储 | 跨作业 | [《配置、可观测与排障》](/rl-post-training-configuration-observability-and-troubleshooting.html) |
 
@@ -473,7 +473,7 @@ Table: 常见误区与正确说法
    <details markdown="1"><summary>答案</summary>
 
    **答案要点**：(1) 两半：布局（分片 → HF 名字与形状的张量流，Megatron-Bridge 拆交错 QKV、拆 gate / up、专家编号；FSDP 只需 concat）与传输（IPC / NCCL 广播 / NIXL、Mooncake 环 / 经 CPU P2P / checkpoint 中转）；(2) 分桶 512 MB 双缓冲，峰值与 $$N$$ 无关；(3) 朴素路径全模型经 rank 0，235B 四分多钟，与网络无关；(4) 加速三招：多源点对点（每张网卡各发一份，MoE 专家天然点对点，1T 千卡 ~20 s）、量化传输（字节减半，scale 一起传）、增量（bit-exact diff、稀疏 gather，32B–235B 持平 12–15 s，MoE 每步只变 0.02–0.05%）；(5) 正确性：同步时 abort 或 drain、权重之外的权重、版本号只在成功后推进。
-   **追问方向**：为什么中间要过一遍"完整"；`delta_sharded` 为什么先只支持 FSDP；异步下同步频率与 staleness 的关系（bubble 公式）。
+   **追问方向**：为什么中间要过一遍"完整"；`delta_sharded` 的文档范围为什么先只列 FSDP；异步下同步频率与 staleness 的关系（bubble 公式）。
    **好答案与一般答案的区别**：一般答案说"NCCL 广播"；好答案把布局与传输分开，说出"谁持有完整模型"才是慢的原因。
 
    </details>

@@ -22,12 +22,13 @@ updated: 2026-11-14
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
-%% 图：跨步缓存的一个决策、一份缓存：算一个便宜的信号并累积，超过阈值或首末步全算并更新残差，否则复用缓存残差
+%% 图：跨步缓存的一个决策、一份缓存：算一个便宜的信号，过阈值或强制全算的步全算并更新残差，否则复用缓存残差
 flowchart TB
     IN["第 t 步输入 $$x_t, t, c$$"] --> SIG["<b>信号：算一个便宜的量</b><br/>• TeaCache：调制后输入的相对 L1 差<br/>• FBCache：第 1 个 block 的残差相对差<br/>• MagCache：残差幅度比（离线校准）"]
-    SIG --> ACC["<b>累积（跨多个跳过的步）</b><br/>并按多项式重标"]
-    ACC --> DEC{"累积差 > 阈值？
-或首末步？"}
+    SIG --> ACC["<b>累积（FBCache 不累积）</b><br/>TeaCache 另按多项式重标"]
+    ACC --> DEC{"TeaCache：累积差 ≥ 阈值
+FBCache / MagCache：> 阈值
+或强制全算的步？"}
     DEC -- "是：全算" --> FULL["<b>全算</b><br/>• 跑完 57 个 block<br/>• 输出 = 输入 + 残差<br/>• <b>更新缓存：残差</b>"]
     DEC -- "否：复用" --> HIT["<b>复用</b><br/>• 输出 = 输入 + <b>缓存的残差</b>（TaylorSeer：+ 一阶外推）<br/>• 成本 ≈ 0（FBCache：1 个 block）"]
     FULL --> OUT["$$\epsilon$$ / v 预测 → 采样器 → $$x_{t-1}$$"]
@@ -74,7 +75,7 @@ Table: FLUX 各跨步缓存方法的加速与质量
 | 3. 累积的相对差 | 一个标量 | 每分支一个 | 每一步 | 到下一次全算时清零 | 忘了清零 → 之后要么再不命中、要么一直命中 |
 | 4. 多项式重标系数 | 4–5 个常数 | 全局一份，按模型离线标定 | 不在运行时写 | 跨请求、跨生成的常量 | 换模型不换系数 → 阈值 0.4 不再是原来那个 0.4 |
 | 5. 步计数与首末步标志 | 两个 int | 每分支一个 | 每步 | 整次生成 | 首末步被跳 → 构图或细节坏 |
-| 6. 第一个 block 的残差（FBCache） | 27 MiB | 同第 1 行 | 每步（它总要算第一个 block） | 一步 | 决策依据失真 |
+| 6. 第一个 block 的残差（FBCache） | 27 MiB | 同第 1 行 | 全算的那一步（diffusers；复用的步只拿它比较） | 到下一次全算 | 决策依据失真 |
 | 7. 一阶导数估计（TaylorSeer） | 27 MiB | 同第 1 行 | 全算的那一步 | 到下一次全算 | 连跳多步时外推发散 |
 | 8. 每张卡的跳步决策（多卡） | 一个 bool | **每卡一份** | 每步 | 一步 | 各卡不一致 → 集合通信错配，输出错或直接 hang |
 
@@ -121,7 +122,7 @@ FLUX 28 步里，相邻步网络输出（残差）的相对 L1 差 $$\frac{\lVer
 
 《负载画像》的[「一步里到底算了什么」](/diffusion-inference-workload-anatomy-and-cost-ledger.html#3-一步里到底算了什么diffusers-的去噪循环)一节给出的 FLUX.1-dev 1024² 28 步 $$\sigma$$ 序列是同一件事的另一面：时间偏移让第 0 步只走 $$\lvert \text{dt} \rvert = 0.012$$、第 14 步 0.027、最后一步 0.105。开头几步虽然步长小，但网络在从纯噪声里定构图，输出方向本身变化大；最后几步步长是开头的 9 倍，每一步对 latent 的改动都大。中段两者都温和，相邻两步的输出最像。
 
-所以所有方法都**强制首末步全算**，并且自适应方法（TeaCache、FBCache）的命中天然集中在中段——它们比均匀跳步（每两步跳一步）在同样命中数下质量更好，这是 TeaCache 论文的核心论点。
+所以这一族方法都要**保护首末步**（强制全算哪几步各引擎不同，见[第四章](#四三种信号)），并且自适应方法（TeaCache、FBCache）的命中天然集中在中段——它们比均匀跳步（每两步跳一步）在同样命中数下质量更好，这是 TeaCache 论文的核心论点。
 
 ### 3. 视频更相似
 
@@ -154,13 +155,15 @@ Table: 跨步缓存方法的谱系
 
 ### 1. TeaCache：调制后的输入
 
-TeaCache（Liu 等 2024，"Timestep Embedding Tells"）的观察：网络**输出**的跨步差不能事先知道，但网络**输入**的跨步差可以——而两者强相关。直接用 $$x_t$$ 的差不够准（$$x_t$$ 的变化在高噪声与低噪声区含义不同），TeaCache 用**经时间步 embedding 调制后的输入**：第一个 block 的 adaLN 把 $$x_t$$ 归一化后乘上从 $$t$$ 算出的 scale、加 shift——这一步把"这一时刻网络实际看到的东西"算出来了，它的跨步相对 L1 差与输出的差几乎线性相关。再用一个**四次多项式**把输入差映射到估计的输出差（系数按模型离线拟合，FLUX 的一组是 $$[498.7, -283.8, 55.9, -3.82, 0.264]$$，vLLM-Omni 与 xDiT 都内置了这一组；diffusers v0.40 没有 TeaCache 实现），跨跳过的步**累积**，累积值超过阈值才全算并清零。
+TeaCache（Liu 等 2024，"Timestep Embedding Tells"）的观察：网络**输出**的跨步差不能事先知道，但网络**输入**的跨步差可以——而两者强相关。直接用 $$x_t$$ 的差不够准（$$x_t$$ 的变化在高噪声与低噪声区含义不同），TeaCache 用**经时间步 embedding 调制后的输入**：第一个 block 的 adaLN 把 $$x_t$$ 归一化后乘上从 $$t$$ 算出的 scale、加 shift——这一步把"这一时刻网络实际看到的东西"算出来了，它的跨步相对 L1 差与输出的差几乎线性相关。再用一个**四次多项式**把输入差映射到估计的输出差（系数按模型离线拟合，FLUX 的一组是 $$[498.7, -283.8, 55.9, -3.82, 0.264]$$，vLLM-Omni 与 xDiT 都内置了这一组；diffusers v0.40 没有 TeaCache 实现），跨跳过的步**累积**，累积值达到阈值才全算并清零。
 
 $$
 \delta_t = \frac{\lVert \text{mod}(x_t, t) - \text{mod}(x_{t+1}, t+1) \rVert_1}{\lVert \text{mod}(x_{t+1}, t+1) \rVert_1}, \qquad
 \text{acc} \mathrel{+}= \text{poly}(\delta_t), \qquad
-\text{全算} \iff \text{acc} > \tau \ \text{或首末步}
+\text{全算} \iff \text{acc} \ge \tau \ \text{或强制全算的步}
 $$
+
+强制全算哪几步各引擎不同：vLLM-Omni 只有第一步，xDiT 是首末步，SGLang 的 Wan 是 `start_skipping` / `end_skipping` 区间之外的步。
 
 阈值 $$\tau$$ 是用户唯一要调的量：FLUX 推荐 0.25 / 0.4 / 0.6 对应约 1.5 / 1.8 / 2.0×，HunyuanVideo 0.1 / 0.15 对应 1.6 / 2.1×——不同模型的尺度不同，因为多项式是按模型拟合的。
 
@@ -310,7 +313,7 @@ SGLang 的 **CFG gating**（`--cfg-gate-step 0.5`）是另一种利用冗余的�
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
-%% 图：跨步缓存 hook 的结构：pre-forward 算信号并决策，全算则保存残差，复用则输出 = 输入 + 缓存残差，状态按请求 reset
+%% 图：跨步缓存 hook 的结构：pre-forward 算信号并决策，全算则保存残差，复用则输出 = 输入 + 缓存残差，状态在请求边界 reset（xDiT 除外）
 flowchart TB
     subgraph HOOK["transformer.forward 的外层 hook"]
         direction TB
@@ -320,13 +323,22 @@ flowchart TB
     end
     STATE["<b>状态</b><br/>• 缓存残差（每 CFG 分支一份）<br/>• 上次信号值<br/>• 累积量<br/>• 步计数（首末步保护）"] <--> PRE
     STATE <--> SAVE
-    RESET["每个请求开始：reset()"] --> STATE
+    RESET["<b>请求边界：reset</b><br/>• SGLang、vLLM-Omni：请求开始<br/>• diffusers：pipeline 结束<br/>• xDiT：没有按请求的 reset"] --> STATE
 
     classDef st fill:#eef6ff,stroke:#5b8fd6,color:#222
     class STATE,RESET st
 ```
 
 FBCache 的 hook 挂在**第一个 block**（算完它才决策）与**尾块**（保存"第 2 块到末尾"的残差）上，中间的 block 各挂一个"若复用则跳过"的 hook；TeaCache 挂在整个 transformer 的 forward 上；DBCache 挂在第 $$F_n$$ 与第 $$L - B_n$$ 个 block 上。状态按请求生命周期管理——**忘了 reset 是最常见的 bug**：上一个请求的缓存残差被下一个请求的第一步复用。
+
+![First Block Cache 的 StateManager、两份状态与 hook 的读写字段（diffusers）](/img/in-post/timestep-redundancy-state-manager.svg)
+
+**说明**：
+
+- 三类 hook 引用同一个 `StateManager`；`get_state()` 按 `_current_context` 取状态，键第一次出现时才新建一份。管线用 `cache_context("cond")` / `cache_context("uncond")` 切换。
+- 两个上下文各自决策：图里同一步 cond 复用、uncond 全算，只有全算的一侧改写三个张量字段。
+- 复用的步不更新 `head_block_residual`，所以 diff 总是和上一次全算步比，不是和上一步比。
+- 只有块 0 的 hook 是 `_is_stateful`，上下文切换与 reset 都经它作用到这个共享的 `StateManager`。
 
 ### 2. 实现对照
 
@@ -352,7 +364,7 @@ Table: 跨步缓存在四个引擎里的实现对照
 | 项 | 规则 | 数字（FLUX 28 步） |
 |---|---|---|
 | 冗余的来源 | 采样沿平滑轨迹，相邻步输出相似；中段最相似，首末变化大 | 中段相对差 5–10%，首末 20–40% |
-| 结构 | 便宜信号 → 阈值 → 复用缓存残差；首末步强制全算 | 全是 hook |
+| 结构 | 便宜信号 → 阈值 → 复用缓存残差；首末步要保护 | 全是 hook |
 | 信号 | TeaCache：调制后输入的 L1 差 + 多项式<br/>FBCache：首块残差差<br/>MagCache：离线幅度曲线 | 成本 ≈ 0 / 1 个 block / 0 |
 | 账 | $$T \to T_\text{full} + T_\text{hit}\,\epsilon$$；speedup $$\approx T / T_\text{full}$$ | 命中 12 步 1.75×<br/>上限约 2×<br/>视频可到 4× |
 | 阈值 | 按模型 × 分辨率 × 步数扫曲线，取质量预算内最大 | FLUX TeaCache 0.25 / 0.4 / 0.6 → 1.5 / 1.8 / 2.0× |

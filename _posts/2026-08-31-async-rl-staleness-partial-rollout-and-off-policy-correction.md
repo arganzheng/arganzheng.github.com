@@ -97,7 +97,7 @@ Table: 异步系统里训练样本偏离当前策略的三处来源
 | 上一版权重的 CPU 快照 | `DetachActorWorker` 在同步前留下 | 一步到整个作业 | decoupled PPO 的第三份 logprob 算不出来 |
 | 一个 GRPO 组在缓冲里的状态（已完成几条、是否被淘汰） | replay buffer | 从入队到取出或淘汰 | 补发逻辑没有依据，组不完整就进训练 |
 | 在飞但未完成的轨迹（含它的 KV） | 推理引擎的调度器 | 跨步存活，直到写完或被丢 | 部分 rollout 无从续接，只能重新 prefill |
-| 四类淘汰的计数器（过期 / DAPO / 失败 / 超时） | replay buffer 各自累加 | 整个作业 | 第三个原因无法观测：只看到 batch 变了，不知道是谁筛的 |
+| 三类淘汰的计数器（过期 / DAPO / 失败，超时归失败） | replay buffer 各自累加 | 整个作业 | 第三个原因无法观测：只看到 batch 变了，不知道是谁筛的 |
 
 Table: 异步系统里一条样本身上要带着的十样东西：谁写的、活多久、不记下来的后果
 
@@ -139,13 +139,13 @@ Table: 本文的章节安排
 {: .async-rl-table}
 | 框架 | 配置 | 定义 | 默认 / 建议 |
 |---|---|---|---|
-| verl v1 | trainer.v1.sampler.max_off_policy_threshold | 一条轨迹跨越的版本数上限（int） | 8 |
+| verl v1 | trainer.v1.sampler.max_off_policy_threshold | 一个组跨越的版本数上限（int，从 prompt 提交到取样） | 8 |
 | AReaL | rollout.max_head_offpolicyness | 新请求开始时，允许落后当前版本的最大步数 | 0 = 同步；建议 2–8 |
 | meituan fully_async | async_training.staleness_threshold | 过期样本占一次同步周期样本数的比例（float） | < 1；0 = 同步 |
 
 Table: 三个框架对 staleness 上限的定义
 
-verl 的是**按轨迹**的版本跨度、在消费时检查；AReaL 的是**准入**时检查（版本落后太多的请求不让开始）；meituan 的是**按比例**（一个周期里最多生成 $$(1 + \text{threshold}) \times$$ 需要量的样本，多出来的是"预生成的过期样本"）。三者控制的是同一个量的不同侧面，第九章对照。
+verl 的是**按组**的版本跨度（从 prompt 提交到取样）、在消费时检查；AReaL 的是**准入**时检查（版本落后太多的请求不让开始）；meituan 的是**按比例**（一个周期里最多生成 $$(1 + \text{threshold}) \times$$ 需要量的样本，多出来的是"预生成的过期样本"）。三者控制的是同一个量的不同侧面，第九章对照。
 
 ### 2. staleness 与长度相关
 
@@ -184,7 +184,7 @@ Table: 回答长度与 staleness 的关系
   - `training/off_policy/evicted_samples`
   - `training/off_policy/evicted_samples_staleness/{mean,max,min}`
 
-最后一项只统计**因过期被淘汰的组**，不是训练 batch 的 staleness 分布。verl v0.9.0 的 `ReplayBuffer._evict_terminal_groups` 按 `当前 global_steps − prompt global_steps + 1` 记跨度，比本文的纯版本差多 1；对阈值前先统一口径。
+这两项只统计**因过期被淘汰的组**，不是训练 batch 的 staleness 分布；训练 batch 的由 `PPOTrainer._compute_metrics` 记在 `training/off_policy/trajectory_staleness/{mean,max,min}`（`global_steps − 1 − max_global_steps`）。verl v0.9.0 的 `ReplayBuffer._evict_terminal_groups` 按 `当前 global_steps − prompt global_steps + 1` 记跨度，比本文的纯版本差多 1；对阈值前先统一口径。
 
 版本号的来源是[《权重同步》](/weight-sync-from-training-shards-to-inference-shards.html)末尾的 `set_global_steps`——权重同步成功后推理实例记下版本，agent loop 把它写进每条轨迹的元数据。**版本号错一步，所有 staleness 统计都错一步**。
 
@@ -326,9 +326,9 @@ Table: 训推不一致的来源与逐 token logprob 差
 
 ### 1. 结构
 
-异步系统的中心是一个样本缓冲（replay buffer / message queue）：推理侧完成一条进一条，训练侧取满一个 batch 训一次。verl v1 的 `ReplayBuffer` 建在 TransferQueue 上，键是 `{uid}_{session_id}_{index}`（prompt、GRPO 组内第几条、第几个输出），值是 token id / logprob / mask 等，**标签**（status、global_steps 等）单独存在元数据服务器上——训练器选样本只看标签，不搬数据。
+异步系统的中心是一个样本缓冲（replay buffer / message queue）：推理侧完成一条进一条，训练侧取满一个 batch 训一次。verl v1 的 `ReplayBuffer` 建在 TransferQueue 上，键是 `{uid}_{session_id}_{index}`（prompt、GRPO 组内第几条、第几个输出），值是 token id / logprob / mask 等，**标签**（status、global_steps 等）单独存在元数据服务器上——训练器选样本只看标签，不搬数据。组的状态记在另一个键上：prompt 键 `{uid}` 的 `status` 依次是 `pending`、`running`、`finished` / `failure`；轨迹键的 `status` 只有 `success`。
 
-GRPO 的组约束让缓冲以**组**为单位：一个 prompt 的 $$G$$ 条要全部完成（`finished`）或有失败（`failure`）才成为"终态组"，才能被取；组内归一化的优势要 $$G$$ 条齐了才能算。所以缓冲的深度按组数计，一个组的完成时间由它最慢的那条决定——**组内的长尾**是异步吞不掉的（它比批的长尾小得多：$$G = 16$$ 条里最长的 vs 8192 条里最长的）。
+GRPO 的组约束让缓冲以**组**为单位：一个 prompt 的 $$G$$ 条要全部结束（都成功记 `finished`，至少一条失败记 `failure`）才成为"终态组"，才可能被取（async 下 `failure` 组直接淘汰）；组内归一化的优势要 $$G$$ 条齐了才能算。所以缓冲的深度按组数计，一个组的完成时间由它最慢的那条决定——**组内的长尾**是异步吞不掉的（它比批的长尾小得多：$$G = 16$$ 条里最长的 vs 8192 条里最长的）。
 
 ### 2. 淘汰矩阵
 
@@ -337,41 +337,47 @@ GRPO 的组约束让缓冲以**组**为单位：一个 prompt 的 $$G$$ 条要�
 {: .async-rl-table}
 | 筛 | 条件 | sync 模式 | async 模式 | 偏置方向 |
 |---|---|---|---|---|
-| staleness（drop） | 组跨越的版本数 > max_off_policy_threshold | NO-OP | 淘汰 k、补发 k | 偏向短回答（第二章） |
-| staleness（wait） | 同上 | NO-OP | 阻塞取样直到完成 | 无偏，训练器等 |
+| staleness（drop） | `finished` 组跨越的版本数 > max_off_policy_threshold | NO-OP | 淘汰 k、补发 k | 偏向短回答（第二章） |
+| staleness（wait） | 在飞组（`pending` / `running`）跨越的版本数 ≥ max_off_policy_threshold | NO-OP | 阻塞取样直到完成 | 无偏，训练器等 |
 | DAPO 过滤 | 组内配置的 reward 指标全同（全对 / 全错） | 可选：淘汰 k、补发 2k | 淘汰 k、补发 k | 偏向中等难度 prompt；训练后期全对率升 → 过滤比例升 → 生成负担升 |
 | 失败组 | 至少一条 session 出错（引擎异常、超时） | 保留、缺的 padding（可选补发） | 淘汰 k、补发 k | 偏向"不出错"的样本：超时的多是长回答 / 慢环境 |
 
 Table: 淘汰矩阵
 
-每一类淘汰都改变分布，并且**比例会随训练变化**：DAPO 过滤在训练后期（模型变强、全对率升）淘汰得越来越多，能留下有效训练信号的生成样本比例下降、补发负担上升；补发跟得上时，训练 batch 不一定缩小。超时淘汰在回答变长后变多。verl 分别记录过期、DAPO、失败的淘汰计数（`{prefix}/off_policy/evicted_samples`、`{prefix}/filter_groups/evicted_samples`、`{prefix}/rollout_failure/evicted_samples`），另有 DAPO 的 `filtered_reward_counts`；staleness 统计只覆盖过期淘汰组，`wait` 的阻塞时间要另记。第八章的诊断表靠这些信号。
+每一类淘汰都改变分布，并且**比例会随训练变化**：DAPO 过滤在训练后期（模型变强、全对率升）淘汰得越来越多，能留下有效训练信号的生成样本比例下降、补发负担上升；补发跟得上时，训练 batch 不一定缩小。超时淘汰在回答变长后变多。verl 分别记录过期、DAPO、失败的淘汰计数（`{prefix}/off_policy/evicted_samples`、`{prefix}/filter_groups/evicted_samples`、`{prefix}/rollout_failure/evicted_samples`），另有 DAPO 的 `filtered_reward_counts`；`evicted_samples_staleness` 只覆盖过期淘汰组，训练 batch 的看 `trajectory_staleness`，`wait` 的阻塞时间要另记。第八章的诊断表靠这些信号。
 
-一个组从完成到进训练 batch 要过的几道筛，按 verl v0.9.0 `ReplayBuffer._evict_terminal_groups` 的检查顺序画（async 模式）：
+一个组从完成到进训练 batch 要过的几道筛，按 verl v0.9.0 `ReplayBufferAsync._terminal_eviction_reasons` 与 `ReplayBuffer._evict_terminal_groups` 画（async 模式）。DAPO、失败、过期三个条件各自判定，命中任意一个就淘汰，没有先后：
 
 ```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 260}}}%%
-%% 图：一个 GRPO 组在 verl ReplayBuffer 里的去向（async 模式）：每一道淘汰都触发补发，并各记一类计数
+%%{init: {"flowchart": {"wrappingWidth": 340}}}%%
+%% 图：一个 GRPO 组在 verl ReplayBuffer 里的去向（async 模式）：三个淘汰条件各自判定、各记一类计数，取并集淘汰并补发
 flowchart TB
-    G["<b>生成侧</b><br/>• agent loop 跑完一条 session<br/>• kv_put 进 TransferQueue，标签 finished / failure"]
+    G["<b>生成侧</b><br/>• 每条轨迹写进 TransferQueue，标签 success<br/>• G 条都结束，prompt 键标 finished / failure"]
     T{"组内 G 条都到终态？"}
-    D{"DAPO：组内 reward 全同？"}
-    F{"有 session 失败？"}
-    S{"跨越版本数 > max_off_policy_threshold？"}
-    EV["<b>淘汰</b><br/>• 按原因记 filter_groups / rollout_failure / off_policy 计数<br/>• refill_fn 补发一个 prompt"]
+    C["<b>三个条件各自判定</b><br/>• DAPO：finished 组内 reward 全同<br/>• 失败：组的状态是 failure<br/>• 过期（drop）：finished 组跨越版本数 > 阈值"]
+    U{"命中任意一条？"}
+    EV["<b>淘汰</b><br/>• 按原因记 filter_groups / rollout_failure / off_policy 计数<br/>• refill_fn 按淘汰的组数补发，一组只补一次"]
     OK["<b>可取</b><br/>够 B 个组 → 一个训练 batch"]
     G --> T
-    T -- "否：等最慢的那条" --> T
-    T -- "是" --> D
-    D -- "是" --> EV
-    D -- "否" --> F
-    F -- "是" --> EV
-    F -- "否" --> S
-    S -- "是，drop 策略" --> EV
-    S -- "否（wait 策略下过期也不丢）" --> OK
+    T -- "否：等最慢的那条" --> G
+    T -- "是" --> C
+    C --> U
+    U -- "是" --> EV
+    U -- "否（wait 策略下过期也不丢）" --> OK
     EV -. "补发的 prompt 重新生成" .-> G
 ```
 
-wait 策略不在这里丢组，而是在取样时检查在飞的组：有组的版本跨度到了阈值，就先阻塞、等它完成。sync 模式下第四道是空操作，失败组默认保留、缺的位置 padding。图里每条进"淘汰"的边都会改变训练 batch 的分布，而且是单向的：DAPO 筛掉太难和太简单的 prompt，失败与 drop 筛掉更长、更慢的轨迹。
+wait 策略不在这里丢组，而是在取样时检查在飞的组：有组的版本跨度到了阈值，就先阻塞、等它完成。sync 模式下没有过期这一条，失败组默认保留、缺的位置 padding。图里每条进"淘汰"的边都会改变训练 batch 的分布，而且是单向的：DAPO 筛掉太难和太简单的 prompt，失败与 drop 筛掉更长、更慢的轨迹。
+
+![样本缓冲的键、标签与值：淘汰补发前后](/img/in-post/async-rl-replay-buffer-keys.svg)
+
+**说明**：
+
+- 键有两种：`{uid}` 是 prompt 键（标签里 `is_prompt` 为真），它的 `status` 就是组的状态；`{uid}_{session_id}_{index}` 是轨迹键，`status` 只有 `success`。归组就是取轨迹键里第一个 `_` 之前的部分。
+- 红色两组被淘汰：u1 的跨度是 `global_steps − 组的 global_steps + 1` = 9，超过阈值；u3 是 `failure`。淘汰把 prompt 键与全部轨迹键一起清掉，值也随之删除。
+- `refill_fn` 的参数是全部被淘汰的组的个数，同一组命中多个条件只补一次；新 prompt 以 `pending`、当前 `global_steps` 登记。
+- u4 的一条轨迹已经写入，但 u4 仍是 `running`，不可取。
+- 图底部的 `KVBatchMeta` 只带键与标签；取走 u2 时它的 prompt 键被清掉，两条轨迹的值仍留在存储单元里。
 
 ### 3. 补发与预热
 
@@ -427,7 +433,7 @@ Table: 频率
 |---|---|---|
 | 第一步：不一致有没有变？<br/>与异步无关的基线 | `training/rollout_probs_diff_{mean,max}`<br/>同时检查 `rollout_probs_diff_valid = 1` | 这是概率差，不是 logprob 差。先做同权重对照；若比同步基线高，检查是否同时换了 FP8 / 引擎版本 / MoE 路由。 |
 | ^^ | 序列级 $$\sum\lvert\Delta\log\pi\rvert$$ 的分布（另记） | 看长回答的累计差；MoE 看专家命中一致率。确认同权重下不一致涨了，先统一精度、确定性或开 TIS / MIS，再看异步。 |
-| 第二步：staleness 的分布与偏置 | 训练样本的 staleness 均值 / 最大 / 直方图（另记）<br/>`evicted_samples_staleness/{mean,max}`（仅过期淘汰组，按前文换算口径） | 训练样本均值 > 2 或最大 > 阈值一半，可先作告警线，具体阈值要用本任务验证。查生成用时、缓冲等待和参数漂移；不要把淘汰组的统计当成训练样本的分布，也不能据此断定同步频率 k 太大。 |
+| 第二步：staleness 的分布与偏置 | `trajectory_staleness/{mean,max}`（训练样本）<br/>训练样本的 staleness 直方图（另记）<br/>`evicted_samples_staleness/{mean,max}`（仅过期淘汰组，按前文换算口径） | 训练样本均值 > 2 或最大 > 阈值一半，可先作告警线，具体阈值要用本任务验证。查生成用时、缓冲等待和参数漂移；不要把淘汰组的统计当成训练样本的分布，也不能据此断定同步频率 k 太大。 |
 | ^^ | 被 drop 的组数<br/>被 drop 组的平均长度 vs 全体 | 前者高且后者长：drop 在筛长回答，换 `wait` 或部分 rollout。 |
 | ^^ | 被训练样本的长度分布 vs 生成侧的长度分布 | 两者分离：缓冲在偏置数据，查 drop 或超时。 |
 | ^^ | PPO clip 触发比例<br/>ρ 的分布 | 比同步基线高一倍以上：有效梯度可能在减少；先排除不一致，再结合版本差确认是不是 staleness。 |

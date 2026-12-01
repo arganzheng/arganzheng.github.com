@@ -11,12 +11,12 @@ updated: 2026-11-14
 一张 1024² 的图从 prompt 到像素，在 GPU 上是三段完全不同的计算：
 
 1. **文本编码器**跑一次，几百个 token、几十毫秒；
-2. **去噪网络**对整张 latent 做一次完整前向，重复几十步，占掉 97% 以上的时间；
+2. **去噪网络**对整张 latent 做一次完整前向，重复几十步，占掉绝大部分时间（FLUX 97%、Wan 接近 100%、SD3 89%）；
 3. **VAE 解码器**跑一次，算力不多，但显存峰值可能比前两段加起来还大。
 
 这三段各花多少 FLOP、多少字节、多少秒，是本系列后面八篇每一项优化的坐标系——不算清这张账，就不知道 TeaCache 省的是哪一项、序列并行切的是哪一项、蒸馏到 4 步改的是哪一个乘数。
 
-这一篇也要回答一个更根本的问题：**为什么这种负载的推理系统与 LLM 的几乎没有重叠？** 答案不在模型结构（DiT 就是 Transformer），而在一个数字：一次去噪前向的算术强度是几千 FLOP/字节，LLM decode 的是 2。前者在 batch 1 就撞上算力屋顶，后者在 batch 几十之前一直在带宽屋顶下——所有系统设计的分歧都从这里开始。
+这一篇也要回答一个更根本的问题：**为什么这种负载的推理系统与 LLM 的几乎没有重叠？** 答案不在模型结构（DiT 就是 Transformer），而在一个数字：一次去噪前向的算术强度是几千 FLOP/字节，LLM decode 的约为 1。前者在 batch 1 就撞上算力屋顶，后者在 batch 约 300 之前一直在带宽屋顶下——所有系统设计的分歧都从这里开始。
 
 本篇要回答的核心问题是：
 
@@ -284,7 +284,7 @@ Table: 主流扩散模型的 latent 与 token 数
 这一列决定了 $$N$$ 里要不要加 $$N_\text{txt}$$，也决定了文本编码器输出在每步里怎样被用：
 
 - **联合 attention（MMDiT，SD3 / FLUX / Qwen-Image / HunyuanVideo）**：文本 token 与图像 token 拼成一个序列做 self-attention。文本 token 也过线性层（双流块里过自己那套权重），也参与 $$N^2$$ 的 attention。FLUX 固定 pad 到 512 个 T5 token，所以 $$N = 4608$$ 而不是 4096——多了 12.5% 的序列、26% 的 attention。
-- **cross-attention（SD 1.x / SDXL 的 U-Net、Wan、CogVideoX 的部分层）**：图像 token 做 self-attention，另有一层 cross-attention 把文本作为 K / V。文本不进 $$N$$；cross-attention 的 FLOPs 是 $$4 N_\text{img} N_\text{txt} d$$，与 self-attention 的 $$4 N_\text{img}^2 d$$ 相比可忽略（Wan：512 vs 75,600）。**cross-attention 的 K / V 可以跨步缓存**——它是全流程里唯一一份"KV cache"，每层 $$2 N_\text{txt} d$$ 个数，Wan 40 层共 200 MiB，SGLang 与 vLLM-Omni 都缓存了它。
+- **cross-attention（SD 1.x / SDXL 的 U-Net、Wan、CogVideoX 的部分层）**：图像 token 做 self-attention，另有一层 cross-attention 把文本作为 K / V。文本不进 $$N$$；cross-attention 的 FLOPs 是 $$4 N_\text{img} N_\text{txt} d$$，与 self-attention 的 $$4 N_\text{img}^2 d$$ 相比可忽略（Wan：512 vs 75,600）。**cross-attention 的 K / V 可以跨步缓存**——它是全流程里唯一一份"KV cache"，每层 $$2 N_\text{txt} d$$ 个数，Wan 40 层共 400 MiB，SGLang 与 vLLM-Omni 都缓存了它。
 
 ### 3. 视频：token 数的三个乘数
 

@@ -247,7 +247,7 @@ Table: 一个 RL 作业跑起来后，一组 GPU 与它周边住着的九样东�
 - 传输方式：共置下的 CUDA IPC；分离下的 **NCCL 广播**（训练 rank 0 → 所有推理 rank，或按分片点对点）、**NIXL / Mooncake** 的 RDMA 传输、经磁盘或对象存储的 checkpoint 中转；各自的带宽、对进程组的要求、与训练 / 推理各自 NCCL 通信的冲突；
 - 分桶与流水：权重按 bucket 逐个 gather → 传输 → 加载，让三步重叠、并把峰值显存限制在一个 bucket；bucket 大小的选择；
 - **量化传输**：推理引擎用 FP8 / MXFP4 权重时，同步路径上要做在线量化——scale 怎么算、与推理侧的量化格式怎样对齐；
-- **增量同步**：每步只有一部分权重变化明显（LoRA 时更极端——只传 adapter）；verl 0.9 的 `delta_sharded` checkpoint engine 让每个训练 rank 只对自己的分片做字节 diff、只传变化的位置，报告 7B–72B 上比全量 NCCL 广播快 1.9–3.1 倍；
+- **增量同步**：每步只有一部分权重变化明显（LoRA 时更极端——只传 adapter）；verl 0.9 的 `delta_sharded` checkpoint engine 让每个训练 rank 只对自己的分片做字节 diff、只传变化的位置，报告 7B–72B 上比全量 NCCL 广播快 1.3–2.3 倍；
 - 一次同步多少秒：8B 的 16 GB 在 NVLink 内几秒、跨机 InfiniBand 几十秒；405B 的 810 GB、DeepSeek-V3 规格的 671B MoE 是分钟级——与步时间相比值不值、异步下同步频率怎么定；
 - 正确性：同步中途推理引擎不能生成（或必须知道自己在用哪个版本）；MTP 草稿模型、LoRA 合并、量化 scale 这些"权重之外的权重"漏同步的后果。
 

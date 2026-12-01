@@ -6,7 +6,7 @@ permalink: /slides/diffusion-inference-infra.html
 series: diffusion-inference-infra
 date: 2026-09-13 23:30:00 +0800
 author: arganzheng
-description: "《扩散模型推理基础设施》系列的分享用幻灯片：一次 DiT 前向算术强度 3,100 对 LLM decode 的 2、单卡的无损与有损优化、TeaCache 一族的跨步缓存、视频长序列 attention 的稀疏化、序列并行 / CFG 并行 / PipeFusion 为什么不是 TP、少步与自回归、serving 的卡数公式、SGLang Diffusion / vLLM-Omni / xDiT 对照、配置与排障。"
+description: "《扩散模型推理基础设施》系列的分享用幻灯片：一次 DiT 前向算术强度 3,100 对 LLM decode 的 1、单卡的无损与有损优化、TeaCache 一族的跨步缓存、视频长序列 attention 的稀疏化、序列并行 / CFG 并行 / PipeFusion 为什么不是 TP、少步与自回归、serving 的卡数公式、SGLang Diffusion / vLLM-Omni / xDiT 对照、配置与排障。"
 theme: white
 transition: slide
 ---
@@ -15,7 +15,7 @@ transition: slide
 
 > 先算清一次生成的**三本账（FLOPs、字节、秒）**，再看每一类优化在账上的哪一项做交换。
 
-一切从一个数字出发：**一次 DiT 前向的算术强度是 3,100 FLOP/字节，LLM decode 是 2**——
+一切从一个数字出发：**一次 DiT 前向的算术强度是 3,100 FLOP/字节，LLM decode 约为 1**——
 
 | 于是 | 与 LLM serving 相反 |
 |---|---|
@@ -143,7 +143,7 @@ flowchart TB
 
 <aside class="notes" markdown="1">
 原文 /timestep-redundancy-caching-and-step-skipping.html。
-结论原文：便宜信号 → 阈值 → 复用缓存残差，首末步强制全算；**本质是自适应的少步采样，上限约 2×，与步数蒸馏互斥**——在 schnell 的 4 步上一步都省不下来。
+结论原文：便宜信号 → 阈值 → 复用缓存残差，首末步要保护；**本质是自适应的少步采样，上限约 2×，与步数蒸馏互斥**——在 schnell 的 4 步上一步都省不下来。
 </aside>
 
 <!-- v -->
@@ -287,7 +287,7 @@ $$
 
 | | SGLang Diffusion | vLLM-Omni | xDiT |
 |---|---|---|---|
-| 进程模型 | HTTP / Scheduler / GPUWorker 三类 | stage 0 + stage N | torchrun SPMD |
+| 进程模型 | HTTP 进程 + 每卡一个 worker | API 进程 + 各 stage | torchrun SPMD |
 | pipeline 抽象 | `ComposedPipelineBase`（四 stage） | `DiffusionEngine` | `xFuserPipelineBaseWrapper` |
 | 调度 | 同构静态批 | 同构批，step 模式可步边界进出 | 无 |
 | 并行 | USP、CFG | 同 | USP、CFG、PipeFusion |
@@ -382,7 +382,7 @@ flowchart TB
 
 | 篇 | 一个数 / 一个公式 |
 |---|---|
-| 01 | 强度 3,100 vs 2<br/>FLUX 74.3 T / 步、4.8 s<br/>Wan 24 min |
+| 01 | 强度 3,100 vs 1<br/>FLUX 74.3 T / 步、4.8 s<br/>Wan 24 min |
 | 02 | compile 1.56×<br/>FP8 1.3–1.5×<br/>PSNR > 35 dB |
 | 03 | 阈值 0.4 → 1.8×、30 dB；上限 2× |
 | 04 | N ≈ 6d<br/>Amdahl 2.06× / 3.57×<br/>24 min → 40 s |

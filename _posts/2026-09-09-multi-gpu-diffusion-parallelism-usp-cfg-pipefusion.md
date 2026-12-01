@@ -44,7 +44,7 @@ flowchart TB
     subgraph PF["切层 + patch：PipeFusion"]
         direction LR
         P1["卡 0：层 1–14"] --> P2["卡 1：层 15–28"] --> P3["卡 2：层 29–42"] --> P4["卡 3：层 43–57"]
-        PFN["<b>patch 流水</b><br/>• latent 切 M 个 patch 依次流过<br/>• attention 的 K/V 用上一步的（stale）"]
+        PFN["<b>patch 流水</b><br/>• latent 切 M 个 patch 依次流过<br/>• attention 的 K/V：还没算到的 patch 用上一步的（stale）"]
     end
     subgraph TP["切权重：张量并行 / FSDP"]
         direction LR
@@ -63,12 +63,12 @@ flowchart TB
 
 **每步每卡的通信量**（FLUX.1-dev 1024²：$$N = 4608$$、$$d = 3072$$、$$L = 57$$，一个 $$[N, d]$$ bf16 张量 28 MB；$$p = 4$$；Wan2.1-14B 720p 81 帧：$$N = 75{,}600$$、$$d = 5120$$、$$L = 40$$，一个张量 774 MB；$$p = 8$$）：
 
-| 刀法 | 每层通信 | FLUX 每步（$$p=4$$） | Wan 每步（$$p=8$$） | 能否与计算重叠 | 权重 | 适合的互联 |
+| 刀法 | 每层通信 | FLUX 每步（$$p=4$$） | Wan 每次前向（$$p=8$$） | 能否与计算重叠 | 权重 | 适合的互联 |
 |---|---|---|---|---|---|---|
-| **张量并行** | 2 次 all-reduce：$$4\frac{p-1}{p} N d$$ | 4.8 GB | 186 GB | 难（在关键路径上） | 切 $$1/p$$ | NVLink |
+| **张量并行** | 2 次 all-reduce：$$4\frac{p-1}{p} N d$$ | 4.8 GB | 108 GB | 难（在关键路径上） | 切 $$1/p$$ | NVLink |
 | **Ulysses** | 4 次 all-to-all：$$4\frac{p-1}{p^2} N d$$ | 1.2 GB | 13.5 GB | 部分 | 复制 | NVLink（all-to-all 对拓扑敏感） |
 | **Ring** | K / V 绕环：$$2\frac{p-1}{p} N d$$ | 2.4 GB | 54 GB | **是**（与分块 attention 重叠） | 复制 | NVLink / 跨节点 |
-| **CFG 并行** | 每步一次：$$N_\text{img} c p^2$$ | 0.5 MB | 10 MB | — | 复制 | 任何 |
+| **CFG 并行** | 每步一次：$$N_\text{img} c p^2$$ | 0.5 MB | 10 MB（每步） | — | 复制 | 任何 |
 | **PipeFusion** | 每步每 stage：$$N d$$（分 M 片） | 28 MB | 0.8 GB | **是**（流水线） | 切 $$1/p$$（按层） | **PCIe / 以太网** |
 | **DistriFusion** | 每层 async all-gather：$$2\frac{p-1}{p} N d$$ | 2.4 GB | 54 GB | 是（用 stale 值） | 复制 | NVLink / PCIe |
 | **FSDP 推理** | 每层 all-gather 权重：$$2P/L \cdot \frac{p-1}{p}$$ | 17 GB（全部权重） | 23 GB | 可预取 | 切 $$1/p$$ | NVLink |
@@ -126,7 +126,7 @@ Table: 4 卡 Ulysses 下每张卡持有的十样东西
 | 五 | CFG 并行与 data parallel | 恒为 2 的免费并行<br/>8 卡 CFG 2 × Ulysses 4 的编组<br/>与 SP 的组合 |
 | 六 | PipeFusion 与 DistriFusion | 时间冗余换通信<br/>patch 流水线<br/>stale K/V 的显存<br/>DistriFusion 的异步 all-gather |
 | 七 | Parallel VAE 与 FSDP | 107 GiB 的解码峰值怎么切；权重分片作为显存策略 |
-| 八 | 混合并行与选型 | 乘积 = 卡数<br/>NVLink / PCIe / 以太网三张表<br/>视频的必需 |
+| 八 | 混合并行与选型 | 乘积 = 卡数<br/>NVLink / PCIe / 跨节点的选型<br/>视频的必需 |
 | 九 | 实现对照与实践 | 三个引擎的并行组；实践建议 |
 | 十 | 本文小结 |  |
 | 十一 | 自测 | 6 道题 |
@@ -182,7 +182,7 @@ Table: FLUX 4 卡 Ulysses 的时间拆账
 
 ### 2. 通信量
 
-ring all-reduce 每卡收发 $$2\frac{p-1}{p}$$ 倍张量大小，每层两次：$$4\frac{p-1}{p} N d \times 2$$ 字节。FLUX $$p = 4$$：$$4 \times 0.75 \times 28 \text{ MB} = 85$$ MB / 层，57 层 4.8 GB / 步；NVLink（H100 每卡 900 GB/s 双向，all-reduce 有效约 300 GB/s）16 ms——对比 4 卡每步计算约 40 ms，通信占 30% 且在关键路径上。Wan $$p = 8$$：$$4 \times 0.875 \times 774 = 2.7$$ GB / 层，40 层 108 GB / 步（表里按 $$p = 8$$ 的 186 GB 含双流修正），0.4–0.6 s——对比每步计算 3.6 s，10–15%。
+ring all-reduce 每卡收发 $$2\frac{p-1}{p}$$ 倍张量大小，每层两次：$$4\frac{p-1}{p} N d \times 2$$ 字节。FLUX $$p = 4$$：$$4 \times 0.75 \times 28 \text{ MB} = 85$$ MB / 层，57 层 4.8 GB / 步；NVLink（H100 每卡 900 GB/s 双向，all-reduce 有效约 300 GB/s）16 ms——对比 4 卡每步计算约 40 ms，通信占 30% 且在关键路径上。Wan $$p = 8$$：$$4 \times 0.875 \times 774 = 2.7$$ GB / 层，40 层每次前向 108 GB，约 0.36 s——对比每次前向计算 1.8 s（CFG 一步两次前向，共 3.6 s），约 20%。
 
 ### 3. 何时仍是首选
 
@@ -318,7 +318,7 @@ latent 切成 $$p$$ 个空间 patch，每卡一个 patch、**复制全部权重*
 
 ### 3. PipeFusion：patch 级流水线
 
-PipeFusion 把**层**切到 $$p$$ 个 stage（每卡持 $$L/p$$ 层，权重切 $$1/p$$），把 latent 切成 $$M$$ 个 patch；每步里 $$M$$ 个 patch 依次流过 $$p$$ 个 stage，像 TeraPipe 一样形成流水线——stage 1 算 patch 2 时 stage 2 在算 patch 1。attention 需要的"其他 patch 的 K / V"用上一步的 stale 值（本 stage 存自己那些层的全部 patch 的 K / V：$$2 N d \cdot L/p$$，FLUX 4 stage 0.8 GB）。stage 间只传 patch 的激活边界：每步每 stage 发出 $$N d$$（分 $$M$$ 片），**与层数无关**——是 SP 的 $$1/L$$。
+PipeFusion 把**层**切到 $$p$$ 个 stage（每卡持 $$L/p$$ 层，权重切 $$1/p$$），把 latent 切成 $$M$$ 个 patch；每步里 $$M$$ 个 patch 依次流过 $$p$$ 个 stage，像 TeraPipe 一样形成流水线——stage 1 算 patch 2 时 stage 2 在算 patch 1。attention 需要的"其他 patch 的 K / V"：排在当前 patch 之前的，本步已经算过，用本步的值；排在之后的用上一步的 stale 值（本 stage 存自己那些层的全部 patch 的 K / V：$$2 N d \cdot L/p$$，FLUX 4 stage 0.8 GB）。stage 间只传 patch 的激活边界：每步每 stage 发出 $$N d$$（分 $$M$$ 片），**与层数无关**——是 SP 的 $$1/L$$。
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 280}}}%%
@@ -343,6 +343,15 @@ flowchart LR
 
 流水线的气泡 $$\frac{p-1}{M+p-1}$$ 在单步内不小，但扩散有几十步、步与步之间可以**连续流水**（下一步的第一个 patch 紧接着本步的最后一个 patch 进入 stage 1，因为它用的是 stale K / V、不必等本步全部完成）——气泡只在整个生成的首尾出现一次。这是 PipeFusion 比 LLM 的流水线并行更好用的原因：LLM 的 decode 每步只有一个 token、流水线填不满；扩散每步有 $$M$$ 个 patch、几十步连续。
 
+![PipeFusion 的 K / V 槽位：本步与上一步](/img/in-post/multi-gpu-diffusion-pipefusion-kv-slots.svg)
+
+**说明**：
+
+- 例子是 FLUX 1024²：4096 个图像 token 切成 4 个 patch，每段 1024；文本 token 的 K / V 不进这个缓存，按 xDiT 的 `CacheManager` 画（不叠加序列并行）。
+- 每层先把当前 patch 的 K / V 写进自己的槽位，再把整段交给 attention：图像侧的 Q 只有一个 patch，K / V 是全部 4096 个图像 token。
+- 排在当前 patch 之前的槽位是本步刚写的，排在之后的才是上一步的值；所以 P1 的 K / V 里有 3/4 是 stale，P4 的全是本步的。
+- 四个 stage 各存各的层，同一时刻槽位的新旧不同：时刻 4，S1 已全部换成本步，S4 只换了 P1。
+
 PipeFusion 的适用面：**弱互联**——PCIe、以太网、跨节点。xDiT 的两台 8×L40 实验：1024² 上 Ulysses 4 × PipeFusion 4 让 16 卡比 8 卡再快 1.16 倍（Ulysses 在节点内、PipeFusion 跨节点）；4096² 上 Ulysses 2 × Ring 2 × PipeFusion 4 快 1.9 倍。NVLink 上不用它（USP 更好，PipeFusion 有气泡与 stale 误差）。**少步模型不用它**（[《少步与自回归》](/few-step-and-autoregressive-video-generation-systems.html)：4 步之间无相似性，stale K / V 误差大；xDiT 对 FLUX-schnell 不用 PipeFusion）。
 
 ## 七、Parallel VAE 与 FSDP
@@ -365,7 +374,7 @@ $$
 
 xDiT 的命令行就是这五个度数（另有 `--tensor_parallel_degree`，乘进同一个积）；SGLang 的是 `--num-gpus`、`--enable-cfg-parallel`、`--ulysses-degree`、`--ring-degree`（加 `--tp-size`）；vLLM-Omni 的是 `--usp`、`--ring`、`--tensor-parallel-size`、`--cfg-parallel-size`（加 `--use-hsdp` 与 `--vae-patch-parallel-size`）。约束：Ulysses 度整除 head 数；SP 度整除 $$N$$（否则 padding——SGLang 对 Wan 等视频管线默认开 `enable_sequence_shard`，按 token 而不是按帧切以减少 padding）。
 
-### 2. 三张选型表
+### 2. 三种互联的选型
 
 **单节点 NVLink（8×H100）**：
 
@@ -456,7 +465,7 @@ Table: 多卡扩散并行的规则与数字小结
    条件与无条件分支的网络前向完全独立，只在步末合成 $$\hat\epsilon$$ 时需要对方的预测 $$[N_\text{img}, c p^2]$$（FLUX 形状 0.5 MB），每步一次。FLUX.1-dev 与 HunyuanVideo 是 guidance 蒸馏模型，每步只有一次前向（$$g = 1$$），没有第二个分支可切。详见[第五章](#五cfg-并行与-data-parallel)。
    </details>
 
-4. PipeFusion 与 DistriFusion 都用上一步的 K / V（stale）。为什么在 FLUX.1-schnell（4 步）上不能用？两者在显存上的差别是什么？
+4. PipeFusion 与 DistriFusion 都用到上一步的 K / V（stale；PipeFusion 只对还没算到的 patch 用）。为什么在 FLUX.1-schnell（4 步）上不能用？两者在显存上的差别是什么？
 
    <details markdown="1">
    <summary>答案</summary>
