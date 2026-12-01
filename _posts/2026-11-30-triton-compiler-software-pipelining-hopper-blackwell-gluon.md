@@ -377,7 +377,7 @@ ttng.wait_barrier %acc_2, %c0_i32                               // ④ 默认区
 
 ### 3. 自动划分怎么做
 
-`lib/Dialect/TritonGPU/Transforms/WarpSpecialization/` 与 `third_party/nvidia/lib/Dialect/NVWS/Transforms/`：`PartitionScheduling` 在数据流图上用启发式给 op 分 **partition**（`ttg.partition` 属性）：TMA load 一个分区、MMA 一个分区、其余留在默认区；`InsertAref` 把跨分区的值改成 shared memory 缓冲上的生产 / 消费（`nvws.aref` 的 put / get）；`LowerAref` 把它们变成多份缓冲、mbarrier 与 `arrive / wait`（内部跑 `AssignStagePhase` 定缓冲下标与 phase）；`PartitionLoops` 把循环按分区切成几个独立的 `scf.for`；`OptimizePartitionWarps` 决定每个分区几个 warp（按最大张量粗估每线程寄存器数，能装下就减半，下限是含 TMA load 的分区 2 个、读写 TMEM 的 4 个）与寄存器数，warp 数变了的分区由 `relayoutWarps` 当成一个独立的 `tt.func` 重跑一遍 layout 推断。整个机制只对 `tl.range(..., warp_specialize=True)` 标记的循环启用（`tt.warp_specialize` 属性），且目前只在 Blackwell 上稳定——第四章末尾的 Hopper 报错就是证据。
+`lib/Dialect/TritonGPU/Transforms/WarpSpecialization/` 与 `third_party/nvidia/lib/Dialect/NVWS/Transforms/`：`PartitionScheduling` 在数据流图上用启发式给 op 分 **partition**（`ttg.partition` 属性）：TMA load 一个分区、MMA 一个分区、其余留在默认区；`InsertAref` 把跨分区的值改成 shared memory 缓冲上的生产 / 消费（`nvws.aref` 的 put / get）；`LowerAref` 把它们变成多份缓冲、mbarrier 与 `arrive / wait`（内部跑 `AssignStagePhase` 定缓冲下标与 phase）；`PartitionLoops` 把循环按分区切成几个独立的 `scf.for`；`OptimizePartitionWarps` 决定每个分区几个 warp（按最大张量粗估每线程寄存器数，能装下就减半，下限是含 TMA load 的分区 2 个、读写 TMEM 的 4 个）与寄存器数，warp 数变了且体内有张量的分区由 `relayoutWarps` 当成一个独立的 `tt.func` 重跑一遍 layout 推断。整个机制只对 `tl.range(..., warp_specialize=True)` 标记的循环启用（`tt.warp_specialize` 属性），且目前只在 Blackwell 上稳定——第四章末尾的 Hopper 报错就是证据。
 
 ## 七、Gluon
 
