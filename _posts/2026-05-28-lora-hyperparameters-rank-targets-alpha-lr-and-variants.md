@@ -120,7 +120,7 @@ Table: r = 64 上三种缩放：α = 128（scaling 2）、α = 32（scaling 0.5�
 
 Table: LoRA r = 16 all-linear 的 lr 扫描：1e-5 / 1e-4 / 1e-3，与全量 lr 1e-5 并排（Qwen2.5-0.5B，no_robots 800 条，80 步 × batch 4 × 512，CPU；训练前验证回复 loss 2.4936、普通文本 loss 2.8748）
 
-![四条训练 loss 曲线：lr 1e-5 的 LoRA 明显落后，1e-4 与 1e-3 的 LoRA 和全量 1e-5 几乎重合](/img/in-post/lora-hyperparameters-rank-targets-alpha-lr-and-variants-lr.svg)（Qwen2.5-0.5B，no_robots 800 条，80 步 × batch 4 × 512，CPU；训练前验证回复 loss 2.4936、普通文本 loss 2.8748）
+![四条训练 loss 曲线：lr 1e-5 的 LoRA 明显落后，1e-4 与 1e-3 的 LoRA 和全量 1e-5 几乎重合](/img/in-post/lora-hyperparameters-rank-targets-alpha-lr-and-variants-lr.svg)
 
 **说明**：
 
