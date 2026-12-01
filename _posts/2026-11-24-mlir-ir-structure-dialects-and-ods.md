@@ -76,14 +76,15 @@ Table: MLIR 的基础设施与内容
 ### 1. 包含关系
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：MLIR 的包含关系：Operation 拥有 Region，Region 拥有 Block，Block 拥有 Operation，Value 是 OpResult 或 BlockArgument
 flowchart TB
-    op["<b>Operation</b><br/>名字（dialect.mnemonic）· 操作数 Value* · 结果 OpResult<br/>属性字典 · Region 列表 · 后继 Block 列表 · Location"]
+    op["<b>Operation</b><br/>• 名字（dialect.mnemonic）<br/>• 操作数 Value*<br/>• 结果 OpResult<br/>• 属性字典<br/>• Region 列表<br/>• 后继 Block 列表<br/>• Location"]
     region["<b>Region</b><br/>Block 的有序列表"]
-    block["<b>Block</b><br/>Block 参数（BlockArgument）· Operation 的有序列表"]
-    value["<b>Value</b><br/>= OpResult（某个 Op 的第 i 个结果）<br/>或 BlockArgument（某个 Block 的第 i 个参数）"]
+    block["<b>Block</b><br/>• Block 参数（BlockArgument）<br/>• Operation 的有序列表"]
+    value["<b>Value</b><br/>• OpResult（某个 Op 的第 i 个结果）<br/>• 或 BlockArgument（某个 Block 的第 i 个参数）"]
     type_["<b>Type</b><br/>每个 Value 有且只有一个"]
-    attr["<b>Attribute</b><br/>编译期常量数据：整数、字符串、数组、类型、layout……"]
+    attr["<b>Attribute</b><br/>编译期常量数据：<br/>• 整数<br/>• 字符串<br/>• 数组<br/>• 类型<br/>• layout……"]
     op -- "0..n 个" --> region
     region -- "1..n 个" --> block
     block -- "0..n 个" --> op
@@ -127,7 +128,9 @@ mlir-opt --mlir-print-op-generic sum.mlir
 }) : () -> ()
 ```
 
-每一行的语法是固定的：`结果 = "方言.名字"(操作数) <{固有属性}> {可丢弃属性} ({region}) : 函数类型`。逐处看：
+每一行的语法是固定的：`结果 = "方言.名字"(操作数) <{固有属性}> {可丢弃属性} ({region}) : 函数类型`。
+
+**说明**：
 
 1. `"builtin.module"()` 是最外层的 Op，零操作数、零结果、一个 Region；`"func.func"()` 同样零操作数零结果，函数名和类型是它的**属性**（`sym_name`、`function_type`），函数体是它的 Region。**函数不是一种特殊的容器，是一个带属性和 Region 的普通 Op**。
 2. `^bb0(%arg0: memref<?xi32>, %arg1: index):` 是 Region 里第一个 Block 的标签和**参数**。函数的参数不是 Op 的操作数，是函数体 Region 入口 Block 的参数——外面看不到它们，里面靠它们拿到输入。
@@ -137,7 +140,7 @@ mlir-opt --mlir-print-op-generic sum.mlir
 6. `"scf.yield"(%7)` 是 Block 的**终结 op**（terminator）：每个 Block 最后一个 op 必须是 terminator，它决定控制流去哪——`scf.yield` 把值交回父 op，`cf.br` 跳到别的 Block，`func.return` 返回。
 7. 位置信息（`loc(...)`）默认不打印，加 `--mlir-print-debuginfo` 才出现；每个 Op 都有一个。
 
-通用形式是读 MLIR 源码时最好的心智模型：`Operation` 类里就是这几个字段——`name`、`operands`、`results`、`attrs`（现在拆成 properties 与 discardable attrs）、`regions`、`successors`、`loc`。任何一个方言的任何一个 op 都能用这种形式打印和解析，**不需要该方言的任何代码**（`-allow-unregistered-dialect`）——lit 测试里偶尔见到的 `"unknown.op"()` 就是这样来的。
+读 MLIR 源码时可以拿通用形式来对照：`Operation` 类里就是这几个字段——`name`、`operands`、`results`、`attrs`（现在拆成 properties 与 discardable attrs）、`regions`、`successors`、`loc`。任何一个方言的任何一个 op 都能用这种形式打印和解析，**不需要该方言的任何代码**（`-allow-unregistered-dialect`）——lit 测试里偶尔见到的 `"unknown.op"()` 就是这样来的。
 
 ### 3. Value 的两种来源
 
@@ -224,7 +227,7 @@ def Toy_AddPtrOp : Toy_Op<"addptr", [Pure, SameOperandsAndResultShape,
 
 > [!NOTE] Java 经验参照：又一个「写声明、生成代码」的构建步骤
 > 这套东西 Java 工程师做过：Lombok 的 `@Data`、MapStruct 的 `@Mapper`、Dagger 的 `@Component`，都是在构建期由注解处理器生成一堆 `.java`，编译进同一个产物；IDE 要装插件才跳得过去，构建没跑就满屏红。ODS 是同一件事换了一种写法——声明不写在注解里，而写在一门单独的语言（TableGen）里，由 `mlir-tblgen` 生成 `.h.inc` / `.cpp.inc` 文本包含进 C++。
-> 两处不同值得留意。一是**生成的代码是要读的**：Lombok 生成的 getter 没什么好看的，而一个 op 的 `verify()`、访问器、汇编格式解析器只存在于 `.inc` 里——读 Triton 源码时找不到某个方法的定义，第一反应应该是去构建目录里找 `.inc`，而不是以为自己看漏了。二是**声明本身是全集**：ODS 里一行 `Pure`，决定的是 CSE、DCE、LICM 会不会动这个 op；注解处理器很少有这种跨全局的影响力。
+> 不同有两处。一是**生成的代码是要读的**：Lombok 生成的 getter 没什么好看的，而一个 op 的 `verify()`、访问器、汇编格式解析器只存在于 `.inc` 里——读 Triton 源码时找不到某个方法的定义，第一反应应该是去构建目录里找 `.inc`，而不是以为自己看漏了。二是**声明本身是全集**：ODS 里一行 `Pure`，决定的是 CSE、DCE、LICM 会不会动这个 op；注解处理器很少有这种跨全局的影响力。
 
 生成：
 
@@ -279,7 +282,7 @@ public:
 };
 ```
 
-几个要点：
+**说明**：
 
 - **`AddPtrOp` 不持有数据**。它是一个 `Operation*` 的薄包装（`Op<…>` 基类只有一个指针成员），`getPtr()` 就是 `getOperation()->getOperand(0)`。`cast<AddPtrOp>(op)`、`dyn_cast<AddPtrOp>(op)` 是零成本的视图转换，判断依据是 `op->getName()`。这就是为什么 Triton 源码里到处是 `if (auto load = dyn_cast<tt::LoadOp>(op))`——把一个泛型 `Operation*` 看成一个具体 op。
 - **trait 是模板参数**（CRTP）。`Pure` 在 TableGen 层展开成三个 trait；`OneResult`、`NOperands<2>` 是从 `arguments` / `results` 推出来的。第六章讲 trait 的用途。
