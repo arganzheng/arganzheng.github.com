@@ -201,7 +201,13 @@ static void _launch(...) {
 }
 ```
 
-几个值得记住的点：**block 大小永远是 `32 × num_warps`、一维**——Triton 的 program 就是一个 block，`tl.program_id` 就是 `blockIdx`；grid 的 x 维乘上 `num_ctas`（集群里每个 CTA 是一个 block）；`constexpr` 参数和被特化为 1 的参数**不传**（它们已经编进 cubin，签名里没有）——这就是为什么同一个 Python 函数的不同特化需要不同的 launcher；`tt.divisibility` 特化的参数正常传（它只是编译时的假设）。`global_scratch` / `profile_scratch` 在 `CudaLauncher.__call__` 里按元数据大小分配后追加到参数末尾（[《TritonGPU 到 LLVM 的下降》](/triton-compiler-lowering-tritongpu-to-llvm.html) §二.3 多出来的两个指针）。
+**说明**：
+
+- **block 大小永远是 `32 × num_warps`、一维**——Triton 的 program 就是一个 block，`tl.program_id` 就是 `blockIdx`。
+- grid 的 x 维乘上 `num_ctas`（集群里每个 CTA 是一个 block）。
+- `constexpr` 参数和被特化为 1 的参数**不传**（它们已经编进 cubin，签名里没有）——这就是为什么同一个 Python 函数的不同特化需要不同的 launcher。
+- `tt.divisibility` 特化的参数正常传（它只是编译时的假设）。
+- `global_scratch` / `profile_scratch` 在 `CudaLauncher.__call__` 里按元数据大小分配后追加到参数末尾（[《TritonGPU 到 LLVM 的下降》](/triton-compiler-lowering-tritongpu-to-llvm.html) §二.3 多出来的两个指针）。
 
 Tensor descriptor 参数（[《软件流水》](/triton-compiler-software-pipelining-hopper-blackwell-gluon.html)的 TMA）在这里被展开：`TensorDescriptor` Python 对象 → launcher 用 `tensordesc_meta` 里的 block shape、调驱动的 `cuTensorMapEncodeTiled` 填一个 128 字节的 `CUtensorMap`，按值（`__grid_constant__`）传给 kernel——TTIR 签名里一个 `!tt.tensordesc` 参数在 LLVM 层是 1 个 128 字节的参数加上 shape / stride 的标量（[《软件流水》](/triton-compiler-software-pipelining-hopper-blackwell-gluon.html) TTIR 里 `%arg0: !tt.tensordesc<128x32xbf16>, %arg1: i32, %arg2: i32, %arg3: i64, %arg4: i64` 五个参数对应一个描述符）。
 
@@ -210,9 +216,10 @@ Tensor descriptor 参数（[《软件流水》](/triton-compiler-software-pipeli
 把[《从 Python AST 到 TTIR》](/triton-compiler-frontend-python-ast-to-ttir.html) §三与本篇接起来，一次 `kernel[grid](x, y, out, n, BLOCK_SIZE=1024)` 调用：
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：一次 kernel[grid](...) 调用的全流程：JITFunction.run 算特化 key → 缓存未命中则 compile → CompiledKernel 惰性加载 → CudaLauncher → cuLaunchKernelEx
 flowchart TB
-    jrun["<b>JITFunction.run</b><br/>算特化 key（dtype、constexpr、divisibility、equal_to_1）"]
+    jrun["<b>JITFunction.run</b><br/>算特化 key：<br/>• dtype<br/>• constexpr<br/>• divisibility<br/>• equal_to_1"]
     hit{"self.device_caches 命中？"}
     comp["compile(ASTSource)：五成分 key → 目录；命中读 json，否则跑阶段表"]
     ck["CompiledKernel（惰性）"]
