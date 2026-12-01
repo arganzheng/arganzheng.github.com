@@ -400,7 +400,7 @@ Table: 1F1B 在三个框架里的写法
 三个框架各自适合的场景，只从上面讲过的机制推：
 
 - **追求极限 MFU 的千卡级 dense / MoE 预训练 → Megatron**。它的 bf16 参数全程常驻、通信两大块与计算重叠，手写重叠和 TE / FP8、MoE 全套是三个框架里最深的；代价是模型必须用它的层写，外部模型要转换。
-- **已有训练脚本要放大、显存不够、小集群 → DeepSpeed**。它包裹任意 `nn.Module`，零侵入就能把 ZeRO-3 + offload 打开，让几卡训动十几 B；代价是参数经常"不在"（`GatheredParameters`、六个 stage3_* 阈值靠经验调），与 PP 组合受限。
+- **已有训练脚本要放大、显存不够、小集群 → DeepSpeed**。它包裹任意 `nn.Module`，零侵入就能把 ZeRO-3 + offload 打开，让几卡训动十几 B；代价是参数经常"不在"（`GatheredParameters`、Stage 3 的六个阈值靠经验调），与 PP 组合受限。
 - **新项目、研究、需要改并行策略 → torchtitan**。代码量最小，并行方案是 placement 的声明，改一个 `ShardingConfig` 就换一种切法；DTensor 让它与 DCP、TP、`torch.compile` 天然组合。代价是依赖 PyTorch 侧的实现是否到位，ZeRO-1/2 这类"省事"档没有。
 
 <details markdown="1"><summary>三框架取舍的完整对照表（10 行）</summary>
