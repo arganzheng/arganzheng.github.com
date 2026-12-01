@@ -33,15 +33,15 @@ updated: 2026-11-14
 ## 一、总览
 
 ```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 330}}}%%
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：一个改动从最小 diff 到合入要过的门
 flowchart TB
-    C["一个真实的修复"] --> D["<b>最小 diff</b>（第二章）：一个 PR 只做一件事<br/>顺手排 import 会让 review 多绕十天"]
-    D --> T["<b>测试</b>（第三章）：改动必须带测试；性能改动必须带 benchmark 数字（第四章）"]
-    T --> L["<b>本地 lint</b>（第五章）：lintrunner / pre-commit——CI 的第一道门在本机过"]
-    L --> P["<b>PR 描述与签名</b>（第六章）：Summary / Test Plan / BC-breaking；DCO 的 -s 一个 commit 都不能漏"]
-    P --> CI["<b>CI 矩阵</b>（第七章）：什么会跑、什么要 label 才跑、红了先看是不是 flaky"]
-    CI --> RV["<b>review</b>：回每条评论、不 force-push 打乱 review 上下文、耐心等 maintainer 的时区"]
+    C["一个真实的修复"] --> D["<b>最小 diff（第二章）</b><br/>• 一个 PR 只做一件事<br/>• 顺手排 import 会让 review 多绕十天"]
+    D --> T["<b>测试（第三章）</b><br/>• 改动必须带测试<br/>• 性能改动必须带 benchmark 数字（第四章）"]
+    T --> L["<b>本地 lint（第五章）</b><br/>lintrunner / pre-commit——CI 的第一道门在本机过"]
+    L --> P["<b>PR 描述与签名（第六章）</b><br/>• Summary / Test Plan / BC-breaking<br/>• DCO 的 -s 一个 commit 都不能漏"]
+    P --> CI["<b>CI 矩阵（第七章）</b><br/>• 什么会跑<br/>• 什么要 label 才跑<br/>• 红了先看是不是 flaky"]
+    CI --> RV["<b>review</b><br/>• 回每条评论<br/>• 不 force-push 打乱 review 上下文<br/>• 耐心等 maintainer 的时区"]
     RV --> MG["合入"]
     style MG fill:#eefaf0,stroke:#4d9a5c
 
@@ -88,7 +88,7 @@ Table: 六条通用做法与理由
 
 ### 3. 两个项目：同一环节两种做法
 
-先看整条路上每一步由谁推动。两个项目差别最大、新贡献者最容易以为"卡住了"的是第三、四步：PyTorch 的 CI 在开 PR 的那一刻就自己跑起来，vLLM 的测试在 reviewer 动手之前一个都不会跑（标黄的两格）。
+两个项目差别最大、新贡献者最容易以为"卡住了"的是第三、四步：PyTorch 的 CI 在开 PR 的那一刻就自己跑起来，vLLM 的测试在 reviewer 动手之前一个都不会跑（标黄的两格）。
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 300}}}%%
@@ -96,19 +96,19 @@ Table: 六条通用做法与理由
 flowchart LR
     subgraph PT["PyTorch v2.14.0"]
     direction TB
-    P1["<b>起点</b><br/>actionable issue（或 preapproved 的讨论）"] --> P2["<b>作者开 PR</b><br/>fix_issue 模板，写 Fixes #N；大改动用 ghstack 叠成多个 PR"]
-    P2 --> P3["<b>自动</b><br/>pull + Lint 立即跑；labeler.yml 按路径打 module: / release notes: 标签"]
-    P3 --> P4["<b>triage 分派 reviewer</b><br/>a couple business days；4 个工作日无回应可留言"]
-    P4 --> P5["<b>review 往返</b><br/>reviewer 视改动打 ciflow/trunk 等标签加跑；每次 push 自动重跑"]
+    P1["<b>起点</b><br/>actionable issue（或 preapproved 的讨论）"] --> P2["<b>作者开 PR</b><br/>• fix_issue 模板，写 Fixes #N<br/>• 大改动用 ghstack 叠成多个 PR"]
+    P2 --> P3["<b>自动</b><br/>• pull + Lint 立即跑<br/>• labeler.yml 按路径打 module: / release notes: 标签"]
+    P3 --> P4["<b>triage 分派 reviewer</b><br/>• a couple business days<br/>• 4 个工作日无回应可留言"]
+    P4 --> P5["<b>review 往返</b><br/>• reviewer 视改动打 ciflow/trunk 等标签加跑<br/>• 每次 push 自动重跑"]
     P5 --> P6["<b>@pytorchbot merge</b><br/>trymerge.py 查 merge_rules、标签、mandatory checks"]
     P6 --> P7["<b>bot push 到 main</b><br/>约 2 个月一个 minor 版本"]
     end
     subgraph VL["vLLM v0.28.0"]
     direction TB
-    V1["<b>起点</b><br/>issue；>500 行架构改动先开 [RFC]"] --> V2["<b>作者开 PR</b><br/>[Bugfix] 等标题前缀；Purpose / Test Plan / Test Result；每个 commit 带 -s"]
-    V2 --> V3["<b>自动</b><br/>mergify 按路径 / 标题打标；测试一个不跑，pre-commit 也要 verified / ready 或作者 ≥4 个合入 PR"]
-    V3 --> V4["<b>reviewer 接手</b><br/>敲 /ci run、approve 或打 ready；此后作者才能自己 /ci run"]
-    V4 --> V5["<b>review 往返</b><br/>每次 push 后要重新 /ci run；冲突时 mergify 打 needs-rebase"]
+    V1["<b>起点</b><br/>• issue<br/>• >500 行架构改动先开 [RFC]"] --> V2["<b>作者开 PR</b><br/>• [Bugfix] 等标题前缀<br/>• Purpose / Test Plan / Test Result<br/>• 每个 commit 带 -s"]
+    V2 --> V3["<b>自动</b><br/>• mergify 按路径 / 标题打标<br/>• 测试一个不跑，pre-commit 也要 verified / ready 或作者 ≥4 个合入 PR"]
+    V3 --> V4["<b>reviewer 接手</b><br/>• 敲 /ci run、approve 或打 ready<br/>• 此后作者才能自己 /ci run"]
+    V4 --> V5["<b>review 往返</b><br/>• 每次 push 后要重新 /ci run<br/>• 冲突时 mergify 打 needs-rebase"]
     V5 --> V6["<b>maintainer 打 ready、跑全量 CI</b><br/>绿了点 squash merge"]
     V6 --> V7["<b>进下一个 minor 版本</b><br/>约 2 周一版"]
     end
@@ -139,7 +139,7 @@ Table: PyTorch v2.14.0 与 vLLM v0.28.0：同一环节两种做法
 
 ### 4. 交出去的东西，合入之后还在不在
 
-这一篇要你交出十来样东西，它们不是一类：只有三样会进仓库，其余都停在 GitHub 上或者当场作废。但恰恰是那些不进仓库的东西决定了前三样能不能进去——这就是本篇所有规则的形状。下表按「合入之后还在不在」排：
+这一篇要你交出十来样东西，它们不是一类：只有三样会进仓库，其余都停在 GitHub 上或者当场作废。但恰恰是那些不进仓库的东西决定了前三样能不能进去——这就是本篇所有规则的形状。
 
 | 你交出的东西 | 它替 reviewer 回答什么 | 合入之后 | 谁会再读它 |
 |---|---|---|---|
@@ -158,7 +158,7 @@ Table: PyTorch v2.14.0 与 vLLM v0.28.0：同一环节两种做法
 
 Table: 这一篇交出的东西，按合入之后还在不在排
 
-四条可以直接改变写 PR 时力气分配的结论：
+**说明**：
 
 1. **十几道门交出的东西分两类：进仓库的三样（diff、测试、commit message）和不进仓库的其余**。不进仓库的那些不是次要的——正是它们决定了前三样能不能进去。但它们的价值在合入那一刻结清，而前三样要留几年。所以描述和 CI 状态写清楚就够，测试和 commit message 值得多花半小时。
 2. **不进仓库的东西里只有一样有下游用途**：`release notes:` 标签。它在合入时是硬条件（缺了 `@pytorchbot merge` 会拒），发布时又被用来生成 release note。其余（`ciflow/*`、`ready`、CI 红绿、本地 lint 输出）在合入那一刻全部作废。所以漏标签被拒不是形式主义，是漏了下一道工序的输入。
@@ -231,7 +231,7 @@ vLLM 没有 CI 层面的行数上限，但 `docs/contributing/README.md` 的 "No
 
 > Please keep the changes as concise as possible. For major architectural changes (>500 LOC excluding kernel/data/config/test), we would expect a GitHub issue (RFC) discussing the technical design and justification. Otherwise, we will tag it with `rfc-required` and might not go through the PR.
 
-注意排除项：kernel、数据、配置、测试不计入 500 行。一个 800 行的 CUDA kernel 加 300 行测试不需要 RFC；一个 600 行的调度器重构需要。（顺带一提：截至 2026-09 用 `gh api repos/vllm-project/vllm/labels/rfc-required` 查询，这个标签在仓库的标签列表里并不存在，`action-required` 也不存在——文档里写的标签名与实际标签可能已经漂移，以当前仓库为准。）
+注意排除项：kernel、数据、配置、测试不计入 500 行。一个 800 行的 CUDA kernel 加 300 行测试不需要 RFC；一个 600 行的调度器重构需要。（截至 2026-09 用 `gh api repos/vllm-project/vllm/labels/rfc-required` 查询，这个标签在仓库的标签列表里并不存在，`action-required` 也不存在——文档里写的标签名与实际标签可能已经漂移，以当前仓库为准。）
 
 vLLM 没有 ghstack。拆分大改动的做法是**顺序开 PR**：先开第 1 层，等它合入，再基于新的 main 开第 2 层。这意味着一叠 PR 的总周期等于各层周期之和，所以每层要尽量独立、尽量小。另一个约束来自 "Pull Request Limits and Escalation" 一节：没有写权限的贡献者最多同时开 6 个 PR（"The current cap is 6 open PRs"）。一叠 8 层的改动得分两批。
 
@@ -353,7 +353,7 @@ PyTorch 的要求写在 PR 模板里。`.github/PULL_REQUEST_TEMPLATE/fix_issue.
 
 vLLM 把 benchmark 分成两层。kernel 层在 `benchmarks/kernels/`，检出里有 66 个文件，命名就是 `benchmark_<kernel>.py`：`benchmark_paged_attention.py`、`benchmark_rmsnorm.py`、`benchmark_moe.py`、`benchmark_fp8_gemm.py`、`benchmark_reshape_and_cache_flash.py` 等。改一个 kernel，先看这个目录有没有对应的脚本；有就直接跑，没有就照着写一个放进去——`AGENTS.md` 明确说 kernel 性能脚本应该放在这里而不是 `tests/`。
 
-端到端层是 `vllm bench` 子命令。这里有一个版本变化要说清楚：`benchmarks/benchmark_serving.py`、`benchmark_throughput.py`、`benchmark_latency.py` 三个文件在 v0.28.0 检出里**仍然存在，但只是弃用桩**——运行它会打印 "DEPRECATED: This script has been moved to the vLLM CLI. Please use the following command instead: vllm bench serve" 然后 `sys.exit(1)`。实现已经搬到 `vllm/benchmarks/`（`serve.py`、`throughput.py`、`latency.py`、`startup.py`、`sweep/`、`mm_processor.py`），CLI 入口在 `vllm/entrypoints/cli/benchmark/`（同名文件）。所以 v0.28.0 的正确命令是：
+端到端层是 `vllm bench` 子命令。`benchmarks/benchmark_serving.py`、`benchmark_throughput.py`、`benchmark_latency.py` 三个文件在 v0.28.0 检出里**仍然存在，但只是弃用桩**——运行它会打印 "DEPRECATED: This script has been moved to the vLLM CLI. Please use the following command instead: vllm bench serve" 然后 `sys.exit(1)`。实现已经搬到 `vllm/benchmarks/`（`serve.py`、`throughput.py`、`latency.py`、`startup.py`、`sweep/`、`mm_processor.py`），CLI 入口在 `vllm/entrypoints/cli/benchmark/`（同名文件）。所以 v0.28.0 的正确命令是：
 
 ```bash title="vllm bench 的四个子命令"
 # vllm 已安装的环境
@@ -444,7 +444,7 @@ vLLM 用 `pre-commit`，配置在根目录 `.pre-commit-config.yaml`。`default_
 末尾       suggestion（只打印一条提示：--no-verify 跳过全部，SKIP=<hook-id> 跳过某个）
 ```
 
-`signoff-commit` 值得单独看：它挂在 `commit-msg` 阶段，用 `bash -c` 检查 `COMMIT_EDITMSG` 里有没有 `Signed-off-by: <git user.name> <git user.email>`，没有就追加一行。也就是说装好 pre-commit 之后忘了 `-s` 也不会漏签——但前提是 `pre-commit install` 装了 `commit-msg` 类型的钩子（默认会）。三个 `rust-cargo-*` hook 只在本地跑（`stages: [pre-commit]`，注释 "Only run locally as Buildkite will cover this"）；四个 `mypy-3.x` 中只有 3.10 本地跑，其余三个是 `manual` 阶段。
+`signoff-commit` 挂在 `commit-msg` 阶段，用 `bash -c` 检查 `COMMIT_EDITMSG` 里有没有 `Signed-off-by: <git user.name> <git user.email>`，没有就追加一行。也就是说装好 pre-commit 之后忘了 `-s` 也不会漏签——但前提是 `pre-commit install` 装了 `commit-msg` 类型的钩子（默认会）。三个 `rust-cargo-*` hook 只在本地跑（`stages: [pre-commit]`，注释 "Only run locally as Buildkite will cover this"）；四个 `mypy-3.x` 中只有 3.10 本地跑，其余三个是 `manual` 阶段。
 
 命令（`docs/contributing/README.md` "Linting" 与 `AGENTS.md` "Running linters"，在仓库根目录执行）：
 
@@ -509,7 +509,7 @@ Fixes #        ← 注释：Issue number. PRs without a linked issue may be auto
                ← 注释：If this change breaks backward compatibility, describe the impact and migration path. Otherwise, write "No".
 ```
 
-两句注释是这个模板的灵魂："PRs without a linked issue may be automatically closed"——没有 issue 的 PR 可能被自动关闭；"Overly verbose descriptions will be considered spam"——过长的描述被视为 spam。设计讨论应该在 issue 里，PR 描述只是指向它。
+模板里有两句注释："PRs without a linked issue may be automatically closed"——没有 issue 的 PR 可能被自动关闭；"Overly verbose descriptions will be considered spam"——过长的描述被视为 spam。设计讨论应该在 issue 里，PR 描述只是指向它。
 
 `docs_typo.md` 只有一个字段 `## What changed?`（"One sentence describing the change."），顶部加粗强调 "This template is only for documentation or typo changes. Do not use it for bug fixes or changes to code behavior, as those require an open issue first."
 
@@ -621,16 +621,15 @@ Inductor      ciflow/inductor ciflow/inductor-periodic ciflow/inductor-cu126 cif
 一个 PR 上的 workflow 因此有两个入口：`pull_request` 事件直接触发的默认组，和经"标签 → git tag → `on.push.tags`"这条间接链拉起的加跑组：
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：PyTorch PR 上的两种 CI 触发：pull_request 事件与 ciflow 标签
 flowchart TB
     PUSH["作者开 PR / push 新 commit"] -->|"pull_request 事件"| DEF["<b>默认组</b><br/>pull.yml + lint.yml，每次 push 都跑"]
-    LBL["reviewer 打 ciflow/trunk 标签<br/>（需写权限；有效标签见 pytorch-probot.yml 的 ciflow_push_tags）"] --> TAG["机器人给 PR 的 head commit<br/>打 git tag ciflow/trunk/&lt;PR号&gt;"]
+    LBL["<b>reviewer 打 ciflow/trunk 标签</b><br/>• 需写权限<br/>• 有效标签见 pytorch-probot.yml 的 ciflow_push_tags"] --> TAG["机器人给 PR 的 head commit<br/>打 git tag ciflow/trunk/&lt;PR号&gt;"]
     TAG -->|"push tag 事件"| WF["<b>加跑组</b><br/>trunk.yml 的 on.push.tags: ciflow/trunk/* 被触发"]
     DEF --> CK["结果都出现在 PR 的 checks 页"]
     WF --> CK
 ```
-
-改哪类文件该请求哪个标签：
 
 | 改动位置 | 至少请求 |
 |---|---|
@@ -720,14 +719,14 @@ Table: run_ci_command.py 的授权顺序（authorize()，命中即返回）
 
 pre-commit 也有门槛。`.github/workflows/pre-commit.yml` 的 `pre-run-check` job 要求 PR 有 `verified`、`ready` 或 `ready-run-all-tests` 标签之一，或作者已有至少 4 个合入的 PR（"PR must have the 'verified', 'ready', or 'ready-run-all-tests' label to run pre-commit, or the author must have at least 4 merged PRs"）。`verified` 标签的描述是 "Run pre-commit for new contributors without triggering other tests"。这意味着第一次贡献者连 lint 都要等人打标签——所以本地 `pre-commit run --all-files` 不是可选项。
 
-把授权、step 选择和"push 后不重跑"连起来，一个 vLLM PR 的 CI 实际跑了什么，由下面这条链决定：
+一个 vLLM PR 的 CI 实际跑了什么，由授权、step 选择和"push 后不重跑"连成的这条链决定：
 
 ```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 340}}}%%
+%%{init: {"flowchart": {"wrappingWidth": 336}}}%%
 %% 图：vLLM 一个 PR 的 CI 跑哪些 step：授权、run_all_patterns、source_file_dependencies、optional
 flowchart TB
     C["有人评论 /ci run"] --> AU{"授权？"}
-    AU -->|"否"| NO["<b>authorize() 拒绝</b><br/>放行条件：写权限 / CI_TRUSTED_USERS，<br/>或作者本人且 PR 有 ready 标签或受信 approval<br/>留言拒绝，什么都不跑"]
+    AU -->|"否"| NO["<b>authorize() 拒绝</b><br/>• 放行条件：写权限 / CI_TRUSTED_USERS，或作者本人且 PR 有 ready 标签或受信 approval<br/>• 留言拒绝，什么都不跑"]
     AU -->|"是"| RA{"命中 run_all_patterns？"}
     RA -->|"是"| ALL["<b>跑全部非 optional 的 step</b><br/>ci_config.yaml 的 run_all_patterns：CMakeLists.txt、setup.py、csrc/ 等"]
     RA -->|"否"| SFD["只跑 source_file_dependencies 与 diff 相交的 step"]
@@ -759,7 +758,7 @@ Table: PyTorch 与 vLLM 的 CI 系统对照
 
 ## 八、读 CI 日志：是自己的问题吗
 
-### 1. 先回答一个问题
+### 1. 先看 main 上这个任务是不是绿的
 
 CI 红了，第一件事不是看日志，而是问：**main 上这个任务现在是绿的吗？**如果 main 也红，大概率不是你的问题；如果 main 绿而你红，才值得读日志。两个项目都提供了看 main 状态的地方，并且都在文档里把这一步写在最前面。
 
@@ -863,7 +862,7 @@ review 意见分几类，每类的正确回应不同。原则只有一条：**�
 
 Table: 怎么回应 review 意见
 
-几条操作细节：
+操作细节：
 
 - **一轮意见一次性处理完再 push**，不要每改一条 push 一次——PyTorch 每次 push 触发几十个 job，vLLM 每次 push 之后 CI 要重新敲；
 - **不要 force-push 覆盖 review 过的历史**（PyTorch 的 `ghstack` 是例外，它本来就是 amend 模型）；vLLM 用新 commit 追加，合入时会 squash；
@@ -915,7 +914,7 @@ Table: @pytorchbot 评论写法与 trymerge.py 参数的对应
 
 `patterns` 是文件 glob（`gitutils.py` 的 `patterns_to_regex`：`*` 不跨目录、`**` 跨目录；以 `-` 开头的是排除项），`approved_by` 是有权批准这些文件改动的人或团队，`mandatory_checks_name` 是必须通过的 check（33 条里 31 条是 `EasyCLA`、`Lint`、`pull` 三项，pytorchbot 更新 commit pin 的那条加 `inductor`、更新 `test/slow_tests.json` 的那条加 `slow`）。`find_matching_merge_rule` 按文件顺序逐条试，找到第一条**PR 改动的每个文件都匹配其 `patterns`、且至少一个 approver 在 `approved_by` 里**的规则就通过。最后三条 `Metamates`（67 人）、`Core Reviewers`（14 人）、`Core Maintainers`（9 人）的 `patterns` 都是 `'*'`，作为兜底：这些人的 approve 对任何文件都算数。这解释了一个常见困惑："PR 被 approve 了为什么合不进"——approve 你的人不在你改动文件对应规则的 `approved_by` 里。拒绝信息只报最接近通过的一条规则：`reject_reason_score` 按"匹配了几个文件" < "文件全匹配但没有对应 approver" < "必过 check 还在跑" < "必过 check 失败"打分，取最高的那条。
 
-merge_rules.yaml 管的是"谁的 approve 算数"，它和"谁会被请来 review"是两份不同的文件。两个项目的分工如下：
+merge_rules.yaml 管的是"谁的 approve 算数"，它和"谁会被请来 review"是两份不同的文件。
 
 |  | PyTorch | vLLM |
 |---|---|---|
@@ -937,21 +936,19 @@ Table: 两个项目的 review 请求与合入权限分别由哪份文件决定
 
 **全局检查**——`check_for_sev`：如果仓库有 open 的、同时带 `ci: sev` 和 `merge blocking` 标签的 issue，所有合入暂停（"Not merging any PRs at the moment because there is a merge blocking … issue open"）。遇到这个不是你的问题，等。
 
-四类检查各自卡住时，PR 上看到的是哪条留言、该做什么：
-
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 300}}}%%
 %% 图：@pytorchbot merge 的四类检查与各自卡住时的处理
 flowchart TB
     M["评论 @pytorchbot merge"] --> G{"全局暂停？"}
-    G -->|"是"| GW["<b>有 ci: sev + merge blocking issue</b><br/>所有合入暂停；不是你的问题，等它关闭"]
+    G -->|"是"| GW["<b>有 ci: sev + merge blocking issue</b><br/>• 所有合入暂停<br/>• 不是你的问题，等它关闭"]
     G -->|"否"| R{"权限够？"}
-    R -->|"否"| RW["<b>没有匹配的 merge_rules.yaml 规则</b><br/>要求：PR 每个文件都匹配某条规则的 patterns，<br/>且有 approver 在它的 approved_by 里<br/>留言报最相关的一条；请那条规则的人批准"]
+    R -->|"否"| RW["<b>没有匹配的 merge_rules.yaml 规则</b><br/>• 要求：PR 每个文件都匹配某条规则的 patterns，且有 approver 在它的 approved_by 里<br/>• 留言报最相关的一条；请那条规则的人批准"]
     R -->|"是"| L{"标签齐？"}
-    L -->|"否"| LW["<b>缺 release notes: 或 topic: not user facing</b><br/>LABEL_ERR_MSG；用 @pytorchbot label 补上"]
+    L -->|"否"| LW["<b>缺 release notes: 或 topic: not user facing</b><br/>• LABEL_ERR_MSG<br/>• 用 @pytorchbot label 补上"]
     L -->|"是"| K{"必过 check 绿？"}
-    K -->|"否"| KW["<b>check 失败或还在跑</b><br/>失败：拒绝，留言列出前几个失败 job；<br/>还在跑：每 5 分钟重查（每轮先重查全局暂停），<br/>最长 400 分钟，超时打 land-failed 标签；<br/>评论时已失败的 check 可用 -i 忽略"]
-    K -->|"是"| OK["机器人 push 到 main<br/>commit 带 Pull Request resolved: 与 Approved by:"]
+    K -->|"否"| KW["<b>check 失败或还在跑</b><br/>• 失败：拒绝，留言列出前几个失败 job<br/>• 还在跑：每 5 分钟重查（每轮先重查全局暂停），最长 400 分钟，超时打 land-failed 标签<br/>• 评论时已失败的 check 可用 -i 忽略"]
+    K -->|"是"| OK["<b>机器人 push 到 main</b><br/>commit 带 Pull Request resolved: 与 Approved by:"]
     style OK fill:#eefaf0,stroke:#4d9a5c
 ```
 
@@ -988,7 +985,7 @@ vLLM 的合入是人做的：有写权限的 maintainer approve 之后打 `ready
 
 - **回应最后一轮意见**：`ready` 之后 CI 如果红了，作者可以自己 `/ci retry`；如果需要改代码，push 之后再 `/ci run`。
 
-还有一条自动化：`.github/workflows/add_label_automerge.yml` 在 maintainer 对 PR 启用 GitHub 的 auto-merge 时自动打上 `ready` 标签——所以看到 `ready` 出现，通常意味着 maintainer 已经决定合入，只等 CI。
+另外，`.github/workflows/add_label_automerge.yml` 在 maintainer 对 PR 启用 GitHub 的 auto-merge 时自动打上 `ready` 标签——所以看到 `ready` 出现，通常意味着 maintainer 已经决定合入，只等 CI。
 
 ### 3. 对照
 
@@ -1100,7 +1097,7 @@ Table: 两个项目 AI 政策的逐条对照
 
 ## 十三、回答核心问题：reviewer 的十分钟
 
-reviewer 打开 PR 的十分钟里，脑子里依次出现的问题大致是固定的。下表把每个问题对应到 PR 的哪一部分应该替他回答、两个项目分别用什么机制保证这一部分存在：
+reviewer 打开 PR 的十分钟里，脑子里依次出现的问题大致是固定的。
 
 | 分钟 | reviewer 的问题 | 谁来回答 | PyTorch 的机制 | vLLM 的机制 |
 |---|---|---|---|---|
