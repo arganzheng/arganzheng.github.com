@@ -1744,19 +1744,20 @@ inline {sig.decl()} {{
 
 产物：
 
-```cpp title='Functions.h 里生成的 at::bincount：inline 转调 _ops'
+```cpp title='ops/bincount.h 里生成的 at::bincount：inline 转调 _ops'
 // aten::bincount(Tensor self, Tensor? weights=None, SymInt minlength=0) -> Tensor
 inline at::Tensor bincount(const at::Tensor & self, const ::std::optional<at::Tensor> & weights={}, int64_t minlength=0) {
     return at::_ops::bincount::call(self, weights, minlength);
 }
-// 以及一个 bincount_symint(..., c10::SymInt minlength=0) 重载
 ```
 
-它是 `inline`，什么都不做，转手调 `at::_ops::bincount::call`。这一层存在的意义是给用户提供带默认参数、类型友好的签名（`int64_t` 而不是 `c10::SymInt`）。
+同一文件里还有一个 `bincount_symint(..., c10::SymInt minlength=0)` 重载。
 
-**`Operators.h` / `Operators_N.cpp`**（`Operators.cpp` 被分成 5 个分片编译）：Dispatcher 的入口。由 `ComputeOperators` 生成，声明部分：
+`at::bincount` 是 `inline`，什么都不做，转手调 `at::_ops::bincount::call`。这一层存在的意义是给用户提供带默认参数、类型友好的签名（`int64_t` 而不是 `c10::SymInt`）。
 
-```cpp title='Operators.h 里生成的 at::_ops::bincount 声明'
+**`Operators.h` / `Operators_N.cpp`**（`Operators.cpp` 被分成 5 个分片编译）：Dispatcher 的入口。由 `ComputeOperators` 生成，声明部分（`--per-operator-headers` 下在 `ops/bincount_ops.h`）：
+
+```cpp title='ops/bincount_ops.h 里生成的 at::_ops::bincount 声明'
 struct TORCH_API bincount {
   using schema = at::Tensor (const at::Tensor &, const ::std::optional<at::Tensor> &, c10::SymInt);
   using ptr_schema = schema*;
