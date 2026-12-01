@@ -603,7 +603,6 @@ def lsh_candidates(sigs, b=14, r=8): # 签名切段作 key 分桶，同桶即候
 
 Table: 预训练数据管线的公式与数字小结
 
-
 对 Infra 的含义：数据管线是预训练里唯一的 CPU 大工程，成本按文档数而非 token 数增长，贵在最上游的抽取，去重贵在 shuffle 而非哈希；训练时的数据 I/O 只有几十 MB/s，加载器的难点是打包时的文档掩码、确定性与断点续训、按来源加权采样和中途切换配比，而不是吞吐；数据消融是预算里应当预留的一项（1–3% 的算力），它的回报常常大于任何结构改动。
 
 配套代码：[`transformer-and-llm/minhash_lsh.py`](https://github.com/arganzheng/ai-learning-labs/blob/main/transformer-and-llm/minhash_lsh.py)、[`quality_filters.py`](https://github.com/arganzheng/ai-learning-labs/blob/main/transformer-and-llm/quality_filters.py)、[`llm_cost_11_data.py`](https://github.com/arganzheng/ai-learning-labs/blob/main/transformer-and-llm/llm_cost_11_data.py)，全部纯标准库；运行输出在 `expected/`。
