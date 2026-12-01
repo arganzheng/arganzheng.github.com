@@ -379,7 +379,7 @@ $$
 
 ### 6. 一张表：每个名字改了哪一项
 
-把 GRPO 的目标函数拆成六个部件，每个变体对应一处：
+把 GRPO 的目标函数拆成七个部件，每个变体对应一处：
 
 | 部件 | GRPO（2024） | RLOO | REINFORCE++ | Dr. GRPO | DAPO | GSPO |
 |---|---|---|---|---|---|---|
@@ -550,7 +550,7 @@ trainer.train()
 | 策略梯度 | $$\mathbb{E}[\nabla \log \pi(y)\,(R - b)]$$；$$b$$ 不依赖 $$y$$ 则无偏 | 一步 = 按奖励加权的 SFT |
 | PPO | $$V_\psi$$ 逐 token baseline<br/>GAE $$\gamma = 1, \lambda = 0.95$$<br/>clip $$\epsilon = 0.2$$ | 四模型，8B 规格 288 GB 状态 |
 | GRPO | $$\hat A_i = (r_i - \text{mean}) / \text{std}$$；组内 $$G$$ 条 | 三模型，160 GB；$$G$$ = 8–64 |
-| 变体 | Dr. GRPO 去两个归一化<br/>DAPO clip-higher / 动态采样 / token 级 / 无 KL<br/>GSPO 序列级比值 | 一张六部件表 |
+| 变体 | Dr. GRPO 去两个归一化<br/>DAPO clip-higher / 动态采样 / token 级 / 无 KL<br/>GSPO 序列级比值 | 一张七部件表 |
 | 一步的 token | $$B \times G \times \bar L$$ | 512 × 8 × 1000 = 410 万 |
 | FLOPs | $$\approx 12N$$/token（PPO $$20N$$） | 训练一半，三个前向各六分之一 |
 | 时间 | 生成 MFU 10–25%，长尾，引擎切换 | 生成占 50–80% 墙钟 |
