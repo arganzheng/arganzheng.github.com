@@ -49,7 +49,7 @@ flowchart TB
 | [第二篇：分词与词表](/tokenizer-vocabulary-and-token-efficiency.html) | 词表从 32K 扩到 128K，每 token 贵了 5.6%，为什么反而省钱？ | 成本要按字符而不是按 token 算：更大的词表让每 token 贵一点、让每段文字的 token 少很多，后者赢；前提是词表针对目标语言训练 | 词表参数 $$2Vd$$（Llama-3-8B 1.05B，13.1%）<br/>lm_head 每 token $$2Vd$$ FLOPs（7.0%，0.5B 模型 28%）<br/>英文 3.17 → 3.94 字符/token，每字符 FLOPs 低 15%、KV 低 20%<br/>中文在两个 128K 量级词表下差 2.1 倍 |
 | [第三篇：Scaling law](/scaling-laws-and-compute-optimal-training.html) | Llama-3 8B 训 15T 是 Chinchilla 最优的 10 倍数据、loss 高 0.05，为什么是正确的？ | Chinchilla 只最小化训练算力下的 loss；把推理算进去，最优点移向小模型、多数据 | $$L = E + A/N^\alpha + B/D^\beta$$<br/>$$C = 6ND$$<br/>$$D/N \approx 20$$<br/>固定 $$C$$ 缩小 10 倍：loss +0.053、推理 1/10<br/>服务 100T token 时最优 24B / 13.8T 而非 81B / 1.5T<br/>4 epoch 值 93% |
 | [第四篇：数据工程](/pretraining-data-pipeline-dedup-filtering-and-mixture.html) | DCLM 从 Common Crawl 抽出 240T token，为什么 baseline 只留下 3.8T？FineWeb 的 15T 打分后为什么只剩 1.3T？丢掉的是什么？ | 两条独立的漏斗（启发式过滤、四粒度去重、模型打分），每一级的刻度都被消融验证过；配比的百分比本质是 epoch 数 | DCLM 240T → 3.8T（1.6%）<br/>FineWeb 15T → 5.4T（36%）/ 1.3T（8.7%）<br/>MinHash 14 × 8 阈值 0.72<br/>跨快照全局去重反而更差<br/>25% 数学推理 ≈ 7.5 epoch<br/>一次消融 2700 H100 小时<br/>抽取 ≫ 去重 ≈ tokenize |
-| [第五篇：配方与稳定性](/pretraining-recipe-and-training-stability.html) | 405B 的 lr 8e-5、V3 的 2.2e-4，batch 16M 与 63M——怎么定的？V3 靠什么没有一次不可恢复的 spike？ | 超参表的每个数字都有来历（$$\mu$$P、梯度噪声尺度、$$1/(\eta\lambda)$$）；不稳定拆成三个可单独度量、单独修的机制 | lr 3e-4 → 1.5e-4 → 8e-5 随宽度降<br/>batch 4M → 16M / 12.6M → 63M ramp<br/>warmup 0.4–0.9%<br/>wd 时间尺度 $$1/(\eta\lambda)$$ ≈ 7–13% 训练<br/>QK-norm：logit 12592 → 22<br/>spike 一次约 1 万 GPU 小时<br/>$$T_{opt} = \sqrt{2\delta \cdot \text{MTBF}}$$ |
+| [第五篇：配方与稳定性](/pretraining-recipe-and-training-stability.html) | 405B 的 lr 8e-5、V3 的 2.2e-4，batch 16M 与 63M——怎么定的？V3 靠什么没有一次不可恢复的 spike？ | 超参表的每个数字都有来历（$$\mu$$P、梯度噪声尺度、$$1/(\eta\lambda)$$）；不稳定拆成三个可单独度量、单独修的机制 | lr 3e-4 → 1.5e-4 → 8e-5 随宽度降<br/>batch 4M → 16M / 12.6M → 63M ramp<br/>warmup 0.4–0.9%<br/>wd 时间尺度 $$1/(\eta\lambda)$$ ≈ 7–13% 训练<br/>QK-norm：logit 12592 → 22<br/>spike 一次重算约 2.7 千 GPU 小时<br/>$$T_{opt} = \sqrt{2\delta \cdot \text{MTBF}}$$ |
 
 Table: 五篇的核心问题、结论与必记公式
 
@@ -138,7 +138,7 @@ Table: 本文的章节安排
 
 **核心问题**：Llama 3 405B 的峰值学习率是 8e-5，DeepSeek-V3 是 2.2e-4，GPT-3 是 6e-5；batch 分别是 16M、63M、3.2M token。这些数字怎么定的？DeepSeek-V3 在 FP8 下训了 14.8T token 没有一次不可恢复的 loss spike——它开了哪些开关，每个开关在防什么？
 
-**结论**：配方分三组决定——目标（交叉熵；MTP 权重 0.3 → 0.1；代码 FIM 50%；Llama 3 掩跨文档 attention、DeepSeek 不掩）、优化（AdamW $$\beta = (0.9, 0.95)$$、wd 0.1、clip 1.0；峰值 lr 随宽度减小；batch 由临界 batch 定并随训练 ramp；warmup 按步数 0.4–0.9%；cosine → 10% 或 WSD）、稳定（QK-norm、z-loss、初始化、wd 排除项、Adam $$\epsilon$$）。峰值 lr 随宽度减小是 $$\mu$$P 的 $$\propto 1/d$$ 与 DeepSeek 经验律 $$0.31 C^{-0.125}$$ 的共同结论，7B 3e-4 → 70B 1.5e-4 → 405B 8e-5，GPT-3 的 6e-5 在同一条线上；V3 的 2.2e-4 高是因为 MoE 激活参数只有 37B 且 batch 更大。batch 由梯度噪声尺度 $$\text{tr}(\Sigma) / \lVert G \rVert^2$$ 决定、随训练增大所以 ramp（405B 4M → 8M → 16M，V3 12.6M → 63M），硬件下界是副本数 × 序列长。不稳定拆成三个机制：attention logit 增长（QK-norm 把 12592 压到 22）、输出 logit 漂移（z-loss $$10^{-4}$$）、单步过大（裁剪、warmup、$$\beta_2 = 0.95$$）；低精度放大每个开关的必要性。spike 的处理是回退 100 步、跳 200–500 个 batch，405B 一次 8 千–1.6 万 GPU 小时；硬件故障每 3 小时一次，checkpoint 间隔按 $$T_{opt} = \sqrt{2\delta \cdot \text{MTBF}}$$，异步保存让间隔短到 4–5 分钟、有效时间 > 90%。
+**结论**：配方分三组决定——目标（交叉熵；MTP 权重 0.3 → 0.1；代码 FIM 50%；Llama 3 掩跨文档 attention、DeepSeek 不掩）、优化（AdamW $$\beta = (0.9, 0.95)$$、wd 0.1、clip 1.0；峰值 lr 随宽度减小；batch 由临界 batch 定并随训练 ramp；warmup 按步数 0.4–0.9%；cosine → 10% 或 WSD）、稳定（QK-norm、z-loss、初始化、wd 排除项、Adam $$\epsilon$$）。峰值 lr 随宽度减小是 $$\mu$$P 的 $$\propto 1/d$$ 与 DeepSeek 经验律 $$0.31 C^{-0.125}$$ 的共同结论，7B 3e-4 → 70B 1.5e-4 → 405B 8e-5，GPT-3 的 6e-5 在同一条线上；V3 的 2.2e-4 高是因为 MoE 激活参数只有 37B 且 batch 更大。batch 由梯度噪声尺度 $$\text{tr}(\Sigma) / \lVert G \rVert^2$$ 决定、随训练增大所以 ramp（405B 4M → 8M → 16M，V3 12.6M → 63M），硬件下界是副本数 × 序列长。不稳定拆成三个机制：attention logit 增长（QK-norm 把 12592 压到 22）、输出 logit 漂移（z-loss $$10^{-4}$$）、单步过大（裁剪、warmup、$$\beta_2 = 0.95$$）；低精度放大每个开关的必要性。spike 的处理是回退 100 步、跳 200–500 个 batch，405B 一次重算约 2.7 千 GPU 小时（跳过的 batch 不重算）；硬件故障每 3 小时一次，checkpoint 间隔按 $$T_{opt} = \sqrt{2\delta \cdot \text{MTBF}}$$，异步保存让间隔短到 4–5 分钟、有效时间 > 90%。
 
 **必记**：
 
@@ -372,7 +372,7 @@ Table: 常见误区与正确说法
 
    <details markdown="1"><summary>答案</summary>
 
-   **答案要点**：(1) 先看三条曲线定位机制：attention logit 最大值（增长 → QK-norm / soft-cap / QK-Clip）、输出 $$\log Z$$（漂移 → z-loss $$10^{-4}$$）、梯度范数（单步过大 → 裁剪 1.0、warmup、$$\beta_2 = 0.95$$）；(2) 低精度（FP8 / BF16）放大每个开关的必要性——V3 用分块量化 + 每 128 项提升到 FP32 累加；(3) 处理流程：回退 100 步、跳 200–500 个 batch；(4) 代价：405B 一次约 1 万 GPU 小时，所以 checkpoint 间隔按 $$T_{opt} = \sqrt{2\delta \cdot \text{MTBF}}$$ 缩到几分钟；(5) 数据只是嫌疑之一，不是默认答案。
+   **答案要点**：(1) 先看三条曲线定位机制：attention logit 最大值（增长 → QK-norm / soft-cap / QK-Clip）、输出 $$\log Z$$（漂移 → z-loss $$10^{-4}$$）、梯度范数（单步过大 → 裁剪 1.0、warmup、$$\beta_2 = 0.95$$）；(2) 低精度（FP8 / BF16）放大每个开关的必要性——V3 用分块量化 + 每 128 项提升到 FP32 累加；(3) 处理流程：回退 100 步、跳 200–500 个 batch；(4) 代价：405B 一次重算约 2.7 千 GPU 小时，所以 checkpoint 间隔按 $$T_{opt} = \sqrt{2\delta \cdot \text{MTBF}}$$ 缩到几分钟；(5) 数据只是嫌疑之一，不是默认答案。
    **追问方向**：QK-norm 实验里的数字（logit 12592 → 22）；weight decay 排除项；MoE 的专家坍缩。
    **好答案与一般答案的区别**：一般答案说"降 lr、跳过坏数据"；好答案先把不稳定拆成三个可单独度量的机制，再对症。
 
@@ -424,5 +424,5 @@ Table: 掌握程度的判据
 回到总纲：[《预训练：从 tokenizer 到训练配方》](/pretraining-from-tokenizer-to-training-recipe.html)。
 
 [^q0]: 四个：换一个 tokenizer 会怎样（$$2Vd$$ 与每字符成本）；给定算力模型多大、数据多少、训完要服务多少（Chinchilla 与推理感知的最优点）；15T token 从哪来、丢掉的是什么、够不够（漏斗、MinHash、配比 → epoch）；超参表里的每个数字从哪来、训练为什么会崩（$$\mu$$P、梯度噪声尺度、三个机制与六个开关）。详见[第二章](#二逐篇回顾)。
-[^q1]: 词表参数 $$2Vd$$、Llama-3-8B 的 13.1% 与 7.0%；英文 3.17 → 3.94 字符/token、每字符低 15%；$$L = E + A/N^\alpha + B/D^\beta$$ 与 $$C = 6ND$$、$$D/N \approx 20$$；固定 $$C$$ 缩 10 倍 loss +0.053；服务 100T token 时 24B / 13.8T；4 epoch 值 93%；漏斗 DCLM 240T → 3.8T、FineWeb 15T → 1.3–5.4T；MinHash 14 × 8 阈值 0.72；25% ≈ 7.5 epoch；lr 3e-4 → 8e-5 随宽度、batch 4M → 16M ramp；QK-norm 12592 → 22；spike 一次约 1 万 GPU 小时。详见[第一章](#一总览系列回答的问题与主线)、[第三章](#三贯穿全系列的几条线)。
+[^q1]: 词表参数 $$2Vd$$、Llama-3-8B 的 13.1% 与 7.0%；英文 3.17 → 3.94 字符/token、每字符低 15%；$$L = E + A/N^\alpha + B/D^\beta$$ 与 $$C = 6ND$$、$$D/N \approx 20$$；固定 $$C$$ 缩 10 倍 loss +0.053；服务 100T token 时 24B / 13.8T；4 epoch 值 93%；漏斗 DCLM 240T → 3.8T、FineWeb 15T → 1.3–5.4T；MinHash 14 × 8 阈值 0.72；25% ≈ 7.5 epoch；lr 3e-4 → 8e-5 随宽度、batch 4M → 16M ramp；QK-norm 12592 → 22；spike 一次重算约 2.7 千 GPU 小时。详见[第一章](#一总览系列回答的问题与主线)、[第三章](#三贯穿全系列的几条线)。
 [^q2]: 用第五章的三段自测：A 组 10 题判断与计算（至少 8 题）、B 组 5 题跨篇综合（至少 4 题）、C 组 7 道面试题（每题说出一半以上要点）；D 组的表给出"读过 / 掌握 / 能教人"三级的表现。详见[第五章](#五通关自测)。

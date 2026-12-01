@@ -41,7 +41,7 @@ tokenizer 在 NLP 教材里、scaling law 在几篇论文里、数据工程在 F
 
 ### 算法与 Infra 在这里再次交汇
 
-预训练是算法工程师的领域，但它的每一步都有 Infra 的形态：lm_head 是最贵的单个矩阵、数据管线的 CPU 小时与 I/O 带宽、checkpoint 的写带宽换训练的有效时间、loss spike 一次一万 GPU 小时。算法工程师从本系列知道每个决定花多少，Infra 工程师从中知道 $$N$$、$$D$$ 从哪来、数据侧与 checkpoint 侧要准备什么。
+预训练是算法工程师的领域，但它的每一步都有 Infra 的形态：lm_head 是最贵的单个矩阵、数据管线的 CPU 小时与 I/O 带宽、checkpoint 的写带宽换训练的有效时间、loss spike 一次重算约 2.7 千 GPU 小时。算法工程师从本系列知道每个决定花多少，Infra 工程师从中知道 $$N$$、$$D$$ 从哪来、数据侧与 checkpoint 侧要准备什么。
 
 
 ## 适合哪些读者？
@@ -192,7 +192,7 @@ flowchart TB
 - 目标函数：交叉熵的单位（nats、PPL、bits/byte）；MTP 的收益与它的 lm_head 成本；文档打包时掩不掩跨文档 attention（Llama 3 掩、DeepSeek 不掩）；
 - 优化器与超参：AdamW 的 $$\beta_2 = 0.95$$、解耦 weight decay 与它的排除项、$$\epsilon$$ 随规模；batch 由梯度噪声尺度决定并随训练增大（405B：4M → 8M → 16M）；峰值 lr 随宽度减小（7B 3e-4 → 405B 8e-5）、$$\mu$$P 与 DeepSeek 的经验律；warmup 占步数不到 1%；
 - 调度：cosine、WSD、DeepSeek-V3 的四段；为什么 cosine 中途的 loss 不可比（[《Scaling law》](/scaling-laws-and-compute-optimal-training.html)分歧的根源）；退火与换数据；
-- 稳定性：attention logit 增长（QK-norm、soft-cap、QK-Clip）、输出 logit 漂移（z-loss）、单步过大（裁剪、warmup、$$\beta_2$$）；六个开关与 2024–25 年的默认配置（OLMo 2、Gemma 3、Qwen3、Kimi K2）；spike 的处理流程与代价（405B 一次约 1 万 GPU 小时）；低精度如何放大每个开关的必要性；
+- 稳定性：attention logit 增长（QK-norm、soft-cap、QK-Clip）、输出 logit 漂移（z-loss）、单步过大（裁剪、warmup、$$\beta_2$$）；六个开关与 2024–25 年的默认配置（OLMo 2、Gemma 3、Qwen3、Kimi K2）；spike 的处理流程与代价（405B 一次重算约 2.7 千 GPU 小时）；低精度如何放大每个开关的必要性；
 - 长上下文继续预训练（Llama 3 六步到 128K、DeepSeek-V3 两步）；该监控的几条曲线。
 
 核心问题是：
