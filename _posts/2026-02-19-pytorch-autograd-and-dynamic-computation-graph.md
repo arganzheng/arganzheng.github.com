@@ -1024,6 +1024,15 @@ y.backward()
 - **激活值**是模型层面的说法，指 forward 过程中每一层算出来的中间结果。
 - **`SavedVariable`** 是 Autograd 内部的一个 C++ 类（源码：[`saved_variable.h`](https://github.com/pytorch/pytorch/blob/37e9156f58a51d220ebb7a17b42acfa1b4121430/torch/csrc/autograd/saved_variable.h)）。每个 `grad_fn` 节点用它把"反向时要用的 Tensor"存住：它持有对这个 Tensor 的引用（存的是本算子自己的非 leaf 输出时，为避免循环引用，持有的是共享同一块 Storage 和版本计数器的另一个 TensorImpl），并记下保存那一刻的版本号，反向时用来检查这个 Tensor 有没有被原地修改过。
 
+![ExpBackward0 的 SavedVariable 与 Tensor a 共用的版本计数器在 in-place 前后的值](/img/in-post/pytorch-autograd-saved-version.svg)
+
+**说明**（`x = [1, 2]`，图中的 SavedVariable 属于 ExpBackward0）：
+
+- **版本号有两份**：`saved_version_` 是保存时抄下来的一个数，之后不再变；`version_` 是 Tensor 当前的版本号，每次原地修改加 1。
+- **计数器是共用的**：`exp` 保存的是自己的输出，`data_` 是另一个 TensorImpl，但和 `a` 引用同一个 VersionCounter、同一块 Storage，所以 `a.add_(1)` 的改动从 `data_` 一侧也看得到。
+- **保存输入时更直接**：像 `a * b` 这样保存的是输入，`data_` 就是那个 Tensor 本身，没有另一个 TensorImpl。
+- **检查发生在反向取值时**：`SavedVariable::unpack()` 比较这两个数，不相等就报 `modified by an inplace operation`。
+
 一个 `SavedVariable` 里存的可以是激活值，也可以不是；一个激活值也不一定被存。存什么由每个算子的导数公式决定，在 Python 里可以通过 `grad_fn` 上以 `_saved_` 开头的属性看到：
 
 | 算子 | 导数需要什么 | `grad_fn` 上保存了什么 | 存的是不是激活值 |
