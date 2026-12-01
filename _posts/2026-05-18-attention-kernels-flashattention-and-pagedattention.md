@@ -539,6 +539,16 @@ for (int i = threadIdx.x; i < HEAD_SIZE; i += NUM_THREADS) {
 
 这就是 online softmax 的**合并公式**：两段各有 $$(m_a, l_a, O_a)$$、$$(m_b, l_b, O_b)$$（$$O$$ 已归一化或未归一化都可以推），合并后 $$m = \max(m_a, m_b)$$，$$l = l_a e^{m_a - m} + l_b e^{m_b - m}$$，$$O = (O_a l_a e^{m_a - m} + O_b l_b e^{m_b - m}) / l$$。它与[「每个 tile 做什么」一节](#2-每个-tile-做什么)里 tile 间的 rescale 是同一个公式，只是两个操作数换成了两个并行 block 的结果。
 
+![paged_attention v1 与 v2 的 shared memory，以及 HBM 上 max_logits、exp_sums、tmp_out 的下标](/img/in-post/attention-kernels-v1-v2-memory.svg)
+
+**说明**：
+
+- 例子取 `seq_len` = `max_seq_len` = 1300、`BLOCK_SIZE` = 16、`HEAD_SIZE` = 128、4 个 warp，所以 `max_num_partitions` = 3，v1 的 `logits` 补齐到 82 个 KV block = 1312 个 float。
+- v1 的 `logits` 随序列变长；v2 每个 block 最多 512 个 float（2048 字节），与序列长度无关。最后一个 partition 有 276 个 token，用到 18 个 KV block，补齐到 288。
+- PV 段算完后，`logits` 那段 shared memory 改作 `out_smem`，给跨 warp 二分归约用；大小按 `max(logits_size, outputs_size)` 申请。
+- 同一个 `(s, h)` 的 3 个 partition 在三个中间数组里相邻，reduce kernel 从下标 `b` 起连续读：`max_logits` 和缩放后的 `exp_sums` 放进 shared memory，`tmp_out` 直接从 HBM 读。
+- v1 没有 `max_logits` 和 `exp_sums`（传入的是空指针），$$O$$ 直接写进 `out`。
+
 拿[「记号与两个需要重述的结论」一节](#1-记号与两个需要重述的结论)的四个数 $$[2, 1, 4, 3]$$ 验证：前一段 $$[2, 1]$$ 得 $$(m_a, l_a) = (2, 1.3679)$$，后一段 $$[4, 3]$$ 得 $$(m_b, l_b) = (4, 1.3679)$$；合并后 $$m = 4$$，$$l = 1.3679 \times e^{-2} + 1.3679 \times e^{0} = 1.5530$$，与逐个更新的结果一致。
 
 > [!NOTE] Java 经验参照：并行 stream 的 combiner
