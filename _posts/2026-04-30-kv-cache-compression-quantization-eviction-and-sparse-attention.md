@@ -95,7 +95,7 @@ decode 时每个新 token 的输出依赖对所有历史 KV 的 attention。历�
 
 ### 1. FP8 / INT8：免费的 2 倍
 
-KV 到 8 bit——FP8 E4M3 per-tensor 或 per-head 静态 scale，或 INT8 per-token 动态——对几乎所有模型与任务无损（KL 增量在 0.001 nat 量级）。原因是 8 bit 的 255 个级别足够精细，即使 key 有 20 倍的离群，其他通道仍有十几个级别。vLLM 的 `kv_cache_dtype="fp8"` 就是这个，attention kernel 在读 KV 时 dequant。它的收益是 KV 字节减半、decode 的 KV 读取流量减半——长上下文下直接体现为 decode 速度。用现代 LLM 结构系列的数字：Llama-3-8B 每 token 的 KV 从 128 KiB 变 64 KiB，128K 上下文从 16 GiB 变 8 GiB；70B 从 320 KiB 变 160 KiB；DeepSeek-V3 的 MLA 从 68.6 KiB 变 34.3 KiB。它的分量要和权重一起看：上下文 8K、batch 64 时，Llama-3-8B 每步 decode 要读 $$128\ \text{KiB} \times 8192 \times 64 = 64$$ GiB 的 KV，是 BF16 权重 16 GB 的四倍——这个区间里 **KV 量化对 decode 时间的影响大于权重量化**：权重 INT4 省 12 GB，KV FP8 省 32 GiB。**这是所有部署都应该开的选项。**
+KV 到 8 bit——FP8 E4M3 per-tensor 或 per-head 静态 scale，或 INT8 per-token 动态——对几乎所有模型与任务无损（KL 增量在 0.001 nat 量级）。原因是 8 bit 的 255 个级别足够精细，即使 key 有 20 倍的离群，其他通道仍有十几个级别。vLLM 的 `kv_cache_dtype="fp8"` 就是这个，attention kernel 在读 KV 时 dequant。它的收益是 KV 字节减半、decode 的 KV 读取流量减半——长上下文下直接体现为 decode 速度。用现代 LLM 结构系列的数字：Llama-3-8B 每 token 的 KV 从 128 KiB 变 64 KiB，128K 上下文从 16 GiB 变 8 GiB；70B 从 320 KiB 变 160 KiB；DeepSeek-V3 的 MLA 从 68.6 KiB 变 34.3 KiB。它的分量要和权重一起看：上下文 8K、batch 64 时，Llama-3-8B 每步 decode 要读 $$128\ \text{KiB} \times 8192 \times 64 = 64$$ GiB 的 KV，是 BF16 权重 16 GB 的四倍——这个区间里 **KV 量化对 decode 时间的影响大于权重量化**：权重 INT4 省 12 GB，KV FP8 省 32 GiB。**这是多数部署该最先开的选项**，前提是 kernel / 后端支持、scale 校准过。
 
 ### 2. KIVI：非对称的量化粒度
 
@@ -112,7 +112,7 @@ per-channel 的 key 量化有一个实现上的问题：per-channel 的 scale �
 
 INT2 只有 4 个级别，即使 per-channel，key 的量化误差也很大。KIVI 的 2 bit 靠残差窗口与 group（$$G = 32$$）勉强工作；KVQuant 加了两个技术——**pre-RoPE 量化**（在 RoPE 之前量化 key，因为 RoPE 的旋转让离群通道的值在 token 间变化、per-channel 的范围变大；量化 pre-RoPE 的 key 再在读取时施加 RoPE，需要 kernel 配合）与**非均匀格点**（按 key 分布的分位数放格点，类似 NF4）——把 3 bit 做到接近无损、2 bit 困惑度 +0.1–0.3。再往下没有实用的方法。
 
-实践的位置：**4 bit KV 是舒适区**（8 倍于 FP8 的 2 倍再 2 倍 = 4 倍总压缩），2 bit 是研究前沿。
+实践的位置：**4 bit KV 是舒适区**（FP8 的 2 倍再乘 2 倍 = 4 倍载荷压缩，计入元数据实际 3.2 倍），2 bit 是研究前沿。
 
 ### 4. 与 PagedAttention 的配合
 
@@ -301,7 +301,7 @@ KV 量化与权重量化叠加时，decode 的权重与 KV 两项流量都会减
 | 项 | 规则 / 公式 | 备注 |
 |---|---|---|
 | 结构 | key 有固定通道离群（继承 hidden state），value 没有 | key 误差被 softmax 指数放大；value 误差被 attention 平均抑制 |
-| 8 bit | FP8 / INT8 KV 几乎无损，字节减半 | 所有部署都应开 |
+| 8 bit | FP8 / INT8 KV 几乎无损，字节减半 | 多数部署先开（看后端支持与 scale 校准） |
 | KIVI | key per-channel（沿 token 分组 G = 32）+ value per-token；残差窗口 R 保持全精度 | 2 bit 靠粒度选择从崩掉到 +0.1；4 bit 是舒适区 |
 | KVQuant | pre-RoPE 量化 + 非均匀格点 | 3 bit 接近无损 |
 | sink | softmax 的多余质量需要垃圾桶<br/>第一个 token 全序列可见<br/>massive activation 让它的 key 与所有 query 点积大 | 驱逐 sink 即崩；可学习 sink 标量是训练侧解法 |
