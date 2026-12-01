@@ -58,7 +58,7 @@ flowchart TB
 
 ### 2. 输出语义带来的几个对象：谁创建、活在哪一侧、活多久、谁能看见
 
-两类变化新增的对象不多，但分布在三个进程里，寿命从「一步」到「跨请求」都有。代价落在谁身上，看这张表的「活在哪一侧」和「活多久」两列就够了：
+两类变化新增的对象不多，但分布在三个进程里，寿命从「一步」到「跨请求」都有。代价落在谁身上，看「活在哪一侧」和「活多久」两列：
 
 | 对象 | 谁创建 | 活在哪一侧 | 活多久 | 谁能看见 | 本篇章节 |
 |---|---|---|---|---|---|
@@ -75,7 +75,7 @@ Table: 输出语义带来的对象及其生命周期
 **说明**：
 
 1. **三样东西住在三个不同的进程里**——grammar 和掩码在调度器进程，采样参数和直方图在 Worker，解析状态在 API 进程；所以「结构化输出贵不贵」这个问题要分开看：它贵在调度器的 CPU 和 TTFT，不贵在 GPU。
-2. **只有参数张量一行是按行号索引的**，这解释了本篇最绕的那个接口为什么必须把「哪几行被加、被删、被换」告诉每一个处理器。
+2. **只有参数张量一行是按行号索引的**，这解释了 `LogitsProcessor` 接口为什么必须把「哪几行被加、被删、被换」告诉每一个处理器。
 
 ### 3. 输出契约：从 hidden_states 到 token
 
@@ -102,7 +102,7 @@ Table: 两类输出变化与它们打破的约定
 
 ### 5. 变化落在哪几层
 
-如果这两类变化只改 Sampler，本篇一章就够了。问题在于它们各自向上游捅了多深：
+这两类变化都不只改 Sampler，它们各自向上游影响到这些层：
 
 | 层 | 采样语义 | 输出约束（结构化输出） |
 |---|---|---|
@@ -119,7 +119,7 @@ Table: 两类输出变化在各层的适配与代价
 
 表里没有列出的第三件事是输出解析：采出的 token 在 API Server 进程里被 detokenize，再由 reasoning parser 和 tool parser 切成响应字段（第六章）；它不进 EngineCore，但 `tool_choice` 会经它反过来变成一条结构化输出约束。
 
-KV Cache 一行是空的，这本身就是一个结论：**输出语义的变化不影响状态怎么存**——不同的采样参数、不同的 grammar 产生的都是普通 token，KV 与 prefix cache 不需要多一个键（对比《请求形态的扩展》，LoRA 和多模态都要往块哈希里加 `extra_keys`）。
+KV Cache 一行是空的：**输出语义的变化不影响状态怎么存**——不同的采样参数、不同的 grammar 产生的都是普通 token，KV 与 prefix cache 不需要多一个键（对比《请求形态的扩展》，LoRA 和多模态都要往块哈希里加 `extra_keys`）。
 
 ### 6. 回到前面的例子：这一步有多贵？
 
@@ -298,7 +298,7 @@ def apply_penalties(logits, prompt_tokens_tensor, output_tokens_tensor,
     logits -= presence_penalties.unsqueeze(1) * output_mask
 ```
 
-`get_token_bin_counts_and_mask()` 用 `scatter_add_` 建一张 `[num_seqs, vocab_size + 1]` 的 **int64** 直方图（多出的一列给 padding 用）。代价算一下：
+`get_token_bin_counts_and_mask()` 用 `scatter_add_` 建一张 `[num_seqs, vocab_size + 1]` 的 **int64** 直方图（多出的一列给 padding 用）。
 
 | 项 | 量 | 说明 |
 |---|---|---|
@@ -359,7 +359,7 @@ if model_output is None:
     model_output = self.model_executor.sample_tokens(grammar_output)            # 掩码在采样前才送到 worker
 ```
 
-**bitmask 的生成与 forward 是重叠的**。这是 V1 把 `execute_model` 和 `sample_tokens` 拆成两个 RPC 的原因之一——掩码不需要在 forward 之前就绪，只需要在采样之前就绪。两条时间线并排看：
+**bitmask 的生成与 forward 是重叠的**。这是 V1 把 `execute_model` 和 `sample_tokens` 拆成两个 RPC 的原因之一——掩码不需要在 forward 之前就绪，只需要在采样之前就绪。
 
 ![GPU worker 与 CPU 调度器的两条时间线](/img/in-post/decoding-extensions-bitmask-timelines.svg)
 
@@ -444,7 +444,7 @@ class StructuredOutputGrammar(ABC):                 # 请求级，一个请求�
 
 这里的 `ReasoningParser` 和 API Server 用来把思考内容切进 `reasoning` 字段的是同一个类、同一个 `--reasoning-parser` 参数，但在两个进程里各有一个实例；"推理是否已结束"的初值由 API Server 从 prompt 算出、随请求带进来，见第六章第 3 节。
 
-和投机解码叠加时更绕：一个 draft 窗口内可能刚好跨过结束标记。`grammar_bitmask()` 的循环里 `detect_reasoning_end` 分支会对每个 draft 位置模拟"到这里为止的序列"判断是否结束，结束后把该窗口剩余位置改为约束、但**容忍**这些 draft 被 grammar 拒绝（它们是在没有掩码时产生的，不保证合法）。
+和投机解码叠加时，一个 draft 窗口内可能刚好跨过结束标记。`grammar_bitmask()` 的循环里 `detect_reasoning_end` 分支会对每个 draft 位置模拟"到这里为止的序列"判断是否结束，结束后把该窗口剩余位置改为约束、但**容忍**这些 draft 被 grammar 拒绝（它们是在没有掩码时产生的，不保证合法）。
 
 ### 6. 代价
 
@@ -516,7 +516,7 @@ PD 下 penalties 的历史：toy proxy 丢弃 P 的输出 token，D 从空的输
 
 ## 五、一步之内的顺序
 
-把前几章的内容按一步（`EngineCore.step()`）的时间轴排开。结构化输出与投机解码同时开启时交叉最多，所以下图画的是**结构化输出 + 投机解码 + penalties 同时开启**的一步；不开投机时，去掉其中的 draft 预留、`RejectionSampler` 和 `propose_draft_token_ids()`，剩下的就是结构化输出 + 普通 Sampler 的顺序。
+结构化输出与投机解码同时开启时交叉最多，所以下图按一步（`EngineCore.step()`）的时间轴，画的是**结构化输出 + 投机解码 + penalties 同时开启**的一步；不开投机时，去掉其中的 draft 预留、`RejectionSampler` 和 `propose_draft_token_ids()`，剩下的就是结构化输出 + 普通 Sampler 的顺序。
 
 ![结构化输出、投机解码与 penalties 同时开启时一步之内的顺序](/img/in-post/decoding-extensions-one-step-order.svg)
 
@@ -678,7 +678,7 @@ Table: `deepseek_r1` 推理解析器的流式切分
 
 （本步只来了一个 `<think>` 或 `</think>` token 时什么都不发——标记本身不进任何字段。）
 
-最后一行的覆盖有来历：DeepSeek-R1-Distill 系列的模板在助手轮开头就写了 `<｜Assistant｜><think>\n`，`<think>` 在 **prompt** 里，输出里只会出现 `</think>`。这就引出推理解析的另一半——**看 prompt**。`is_reasoning_end(prompt_token_ids)` 从 prompt 末尾往前扫，先遇到 `<think>` 返回假、先遇到 `</think>` 返回真。`parse_delta()` 第一次调用时用它初始化 `reasoning_ended`；`_create_chat_completion()` 在提交请求前也算一次，经 `engine_client.generate(..., reasoning_ended=...)` → `AsyncLLM.add_request()` 写到 `EngineCoreRequest` 上，EngineCore 拿到的初值和 API Server 一致。两个例子：
+最后一行的覆盖是因为：DeepSeek-R1-Distill 系列的模板在助手轮开头就写了 `<｜Assistant｜><think>\n`，`<think>` 在 **prompt** 里，输出里只会出现 `</think>`。所以推理解析还要**看 prompt**。`is_reasoning_end(prompt_token_ids)` 从 prompt 末尾往前扫，先遇到 `<think>` 返回假、先遇到 `</think>` 返回真。`parse_delta()` 第一次调用时用它初始化 `reasoning_ended`；`_create_chat_completion()` 在提交请求前也算一次，经 `engine_client.generate(..., reasoning_ended=...)` → `AsyncLLM.add_request()` 写到 `EngineCoreRequest` 上，EngineCore 拿到的初值和 API Server 一致。两个例子：
 
 1. **DeepSeek-R1-Distill**：prompt 以 `<think>\n` 结尾 → 推理未结束。API Server 把输出前段放进 `reasoning`；EngineCore 里第三章第 5 节的 `should_fill_bitmask()` 返回假，结构化输出等 `</think>` 出现才开始约束。
 2. **Qwen3 关思考**：`chat_template_kwargs={"enable_thinking": false}` 时模板在助手轮开头写上 `<think>\n\n</think>\n\n`（[《请求形态的扩展》第二章第 5 节](/request-shapes-multi-lora-and-multimodal.html#5-模板与模型不配时会怎样)讲过这个开关怎么进模板）→ 往前扫先遇到 `</think>` → 推理已结束。输出全部进 `content`，结构化输出从第一个 token 起生效。另外，请求设了 `include_reasoning=false` 时，API Server 直接传 `reasoning_ended=True`：既然不要推理内容，约束也就从第一个 token 开始。
