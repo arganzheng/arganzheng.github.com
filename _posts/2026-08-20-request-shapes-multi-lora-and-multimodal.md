@@ -277,7 +277,7 @@ For each function call, return a json object with function name and arguments wi
 
 ```
 
-用这个模型的 tokenizer 切开是 **232 个 token**。逐段对照请求看：
+用这个模型的 tokenizer 切开是 **232 个 token**。逐段对照请求：
 
 1. **系统段与工具定义。** 请求里没有 system 消息，模板补上默认的一句；因为有 `tools`，模板把每个工具 `tojson` 成一行放进 `<tools></tools>`，再写一段格式说明，教模型用 `<tool_call>` 包一个 `{"name": …, "arguments": …}` 的 JSON 来调用——**这段说明就是模型的工具调用格式**，输出侧的 `hermes` parser 认的正是它（[《输出在变》第六章](/output-changes-sampling-and-structured-output.html)）。同一段对话不带 `tools` 渲染只有 100 个 token：工具定义和说明占了 132 个，而且放在 prompt 的最前面。
 2. **轮次标记。** `<|im_start|>`（id 151644）和 `<|im_end|>`（151645）在词表里是单个**特殊 token**，各轮次靠它们分隔；最后一行 `<|im_start|>assistant\n` 是 `add_generation_prompt` 补的，切成 `[151644, 77091, 198]` 三个 token，模型从这里开始写。
@@ -289,7 +289,7 @@ For each function call, return a json object with function name and arguments wi
 - **工具定义是前缀的一部分。** 132 个 token 的工具段在 system 里、在所有对话之前，`tools` 列表相同（顺序、描述逐字相同）的请求共享这段前缀，[《KV Cache》的 prefix cache](/kv-cache-memory-core.html#四prefix-cache命中怎么找谁先被驱逐) 能命中；只要改一个工具的描述或调换两个工具的顺序，块哈希从工具段开始就对不上，后面整段对话都要重算。
 - **历史要"渲染得和生成时一样"才能复用。** [《KV Cache》](/kv-cache-memory-core.html)的 prefix cache 也缓存生成阶段写满的块。上一轮助手输出的 token 在下一轮会被模板从 `messages` **重新渲染**一次，两者逐 token 相同，上一轮的 KV 才能接着用。Qwen3 的模板是一个反例：它在重新渲染历史轮次时去掉上一个用户问题之前各轮的 `<think>…</think>` 推理内容，于是从那一轮起重新渲染的 token 与当时生成的不同，后面的块哈希都不命中。
 
-排查这一段不用猜：`vllm serve` 自带 `POST /tokenize`，请求体同样接受 `messages`、`tools`、`add_generation_prompt`，加上 `"return_token_strs": true` 就返回渲染并分词后的 token id 和每个 token 的字符串。它走的是同一个 `OnlineRenderer.preprocess_chat()`，拿到的就是引擎会看到的那串。
+排查这一段可以用 `vllm serve` 自带的 `POST /tokenize`，请求体同样接受 `messages`、`tools`、`add_generation_prompt`，加上 `"return_token_strs": true` 就返回渲染并分词后的 token id 和每个 token 的字符串。它走的是同一个 `OnlineRenderer.preprocess_chat()`，拿到的就是引擎会看到的那串。
 
 ### 5. 模板与模型不配时会怎样
 
@@ -356,7 +356,7 @@ class LoRAKernelMeta:
     lora_token_start_loc: torch.Tensor            # 每个槽位在排序数组里的起点（前缀和）
 ```
 
-**"槽位号"又是怎么来的**：这条链上其实有三种编号，名字都带 `lora`，很容易混。请求带来的是 adapter 的全局 id；GPU 上 adapter 权重按**槽位**堆放，kernel 只认槽位；kernel 内部还有一个 grid 下标。对照如下：
+**"槽位号"又是怎么来的**：这条链上其实有三种编号，名字都带 `lora`，很容易混。请求带来的是 adapter 的全局 id；GPU 上 adapter 权重按**槽位**堆放，kernel 只认槽位；kernel 内部还有一个 grid 下标。
 
 | 编号 | 谁产生 | 取值范围 | 无 LoRA 时 | 在哪里被用到 |
 |---|---|---|---|---|
@@ -474,8 +474,6 @@ Table: 一个 LoRA 槽位每层每卡的参数量
 
 再看 CPU 侧：一个完整的 rank-16 adapter（不切分）约 207 M 参数、414 MB bf16；`max_cpu_loras` 默认等于 `max_loras`，即 8 × 414 MB ≈ 3.3 GB 主机内存，**每个 worker 进程各一份**（TP=8 就是 8 份，每份存的是切分前的完整权重再切）。
 
-计算与 launch：
-
 | 项 | 量 | 说明 |
 |---|---|---|
 | 额外 FLOPs | 每 token 每层 `2 × 16 × (8192 + 8192) × 2`（q、o）+ … ≈ 基座的 0.2% | 忽略 |
@@ -520,7 +518,7 @@ Table: multi-LoRA 的计算与 launch 开销
 
 Table: 有无 LoRA 时录的 CUDA graph
 
-默认选择是一个典型的取舍：多录一套图换来"纯基座请求不付 LoRA 的 launch 成本"。`_lora_shrink_kernel` 开头那个 `if lora_id == -1: return` 是让同一张图能安全跑在"部分请求无 LoRA"的 batch 上的保证——grid 始终按 `max_loras + 1` 开，没用到的 adapter 维度整片早退。
+默认选择是多录一套图，换来"纯基座请求不付 LoRA 的 launch 成本"。`_lora_shrink_kernel` 开头那个 `if lora_id == -1: return` 是让同一张图能安全跑在"部分请求无 LoRA"的 batch 上的保证——grid 始终按 `max_loras + 1` 开，没用到的 adapter 维度整片早退。
 
 ### 8. 量化模型 + LoRA
 
@@ -589,7 +587,7 @@ class PlaceholderRange:
 
 **问题**：decoder 的输入必须是一条 `[num_tokens, hidden]` 的 embedding 矩阵，文本 token 的那几行查 embedding 表就有了，可图片那几行的 embedding 是 ViT 算出来的，怎么把两种来源拼到一条矩阵里？
 
-**直觉**：不拼，而是**先占位、再覆盖**。prompt 里图片所在的位置先塞上 `length` 个普通的占位 token（模型专用的 image token id，重复 N 次）——它们和文本一样走查表，得到的向量**形状是对的、值是错的**（谁会在意一个占位符查出来什么）；然后拿 encoder 的输出，用一张"哪些位置是图片"的布尔掩码，把这些行**就地盖掉**。这样 decoder 看到的仍是一条普通的 embedding 矩阵，调度器、KV 分块也仍然按普通 token 数。
+**直觉**：不拼，而是**先占位、再覆盖**。prompt 里图片所在的位置先塞上 `length` 个普通的占位 token（模型专用的 image token id，重复 N 次）——它们和文本一样走查表，得到的向量**形状是对的、值是错的**；然后拿 encoder 的输出，用一张"哪些位置是图片"的布尔掩码，把这些行**就地盖掉**。这样 decoder 看到的仍是一条普通的 embedding 矩阵，调度器、KV 分块也仍然按普通 token 数。
 
 到 model runner 时，多模态请求的 `prompt_token_ids` 已经是一串普通 token id，其中 `mm_position` 指向的区间填的是模型的 image token id（重复 `length` 次）。它们和文本 token 一起走 `embed_input_ids()`，得到一个"错误但形状正确"的 embedding；然后在正确的位置**覆盖**成 encoder 输出：
 
@@ -601,7 +599,7 @@ def _merge_multimodal_embeddings(inputs_embeds, multimodal_embeddings, is_multim
     return inputs_embeds
 ```
 
-这张掩码有两处让它不那么平凡。一是**占位区间里可能夹着真文本**：有的模型在每行图像 token 之间插一个换行 token，它在 `PlaceholderRange` 的区间之内，却不该被覆盖——`is_embed` 就是区间内的一张细粒度掩码，标出哪些位置真的要填 encoder 输出。二是 **chunked prefill**（[《Scheduler》](/scheduler-batch-and-fairness.html)：一个长 prompt 分几步算，每步只算一个 chunk）**可以把一张图切在两个 chunk 里**：这一步只算图的前半，就只能取 encoder 输出的前半——而"前半"要在两个坐标系之间换算：prompt 位置坐标下的"占位区间第几个位置"，和 encoder 输出坐标下的"第几个 embedding"，两者因为夹着的文本 token 而错位。
+这张掩码还要处理两种情况。一是**占位区间里可能夹着真文本**：有的模型在每行图像 token 之间插一个换行 token，它在 `PlaceholderRange` 的区间之内，却不该被覆盖——`is_embed` 就是区间内的一张细粒度掩码，标出哪些位置真的要填 encoder 输出。二是 **chunked prefill**（[《Scheduler》](/scheduler-batch-and-fairness.html)：一个长 prompt 分几步算，每步只算一个 chunk）**可以把一张图切在两个 chunk 里**：这一步只算图的前半，就只能取 encoder 输出的前半——而"前半"要在两个坐标系之间换算：prompt 位置坐标下的"占位区间第几个位置"，和 encoder 输出坐标下的"第几个 embedding"，两者因为夹着的文本 token 而错位。
 
 具体地，`is_multimodal` 这张 `[total_num_scheduled_tokens]` 的布尔掩码由 `GPUModelRunner._gather_mm_embeddings()` 构造：遍历本步每个请求、找出与 `[num_computed_tokens, num_computed_tokens + num_scheduled_tokens)` 窗口重叠的 `mm_features`（`get_mm_features_in_window()`），对每个重叠的图计算本步覆盖的是它的第 `start_idx` 到 `end_idx` 个占位，只取 encoder 输出的对应片段（`pos_info.get_embeds_indices_in_range()` 处理 `is_embed` 掩码下的下标换算）。掩码在 CPU pinned 内存上填好再传 GPU，避免 D2H 同步。
 
@@ -620,7 +618,7 @@ encoder 输出从 `self.encoder_cache[mm_hash]` 取——这是一个普通的 `
 
 ### 3. encoder 的独立执行与预算
 
-可以这么理解：**encoder 是一道单独的菜，有自己的锅（每步的计算预算）和临时盘子（encoder cache）；菜做好先放盘子里，decoder 要用时从盘子里取；等这张图的占位区间 prefill 完、菜上桌了，盘子就可以收走**。第 3 节讲锅——encoder 怎么单独跑、预算怎么算、预算不够时调度器怎么办；第 4 节讲盘子——`EncoderCacheManager` 怎么给盘子记账。
+可以这么理解：**encoder 是一道单独的菜，有自己的锅（每步的计算预算）和临时盘子（encoder cache）；菜做好先放盘子里，decoder 要用时从盘子里取；等这张图的占位区间 prefill 完、菜上桌了，盘子就可以收走**。
 
 encoder（ViT / 音频编码器）不是 decoder forward 的一部分——它在 `execute_model` 里**先于** decoder 单独跑（`GPUModelRunner._execute_mm_encoder()`）：从 `scheduler_output.scheduled_encoder_inputs` 取出本步要编码的项，`group_and_batch_mm_kwargs()`（`vllm/v1/worker/utils.py`）按模态分组、同模态的项拼成一个 batch，调用模型的 `embed_multimodal(**kwargs)`（`SupportsMultiModal` 协议，`vllm/model_executor/models/interfaces.py`），输出按 `mm_hash` 写进 `self.encoder_cache`。视觉编码器可以有自己的 CUDA graph（`EncoderCudaGraphManager`，`vllm/v1/worker/encoder_cudagraph.py`）。TP 下有两种切法（`MultiModalConfig.mm_encoder_tp_mode`）："weights" 按 TP 切 ViT 权重（默认），"data" 每卡持有完整 ViT、把图片分给各卡（`run_dp_sharded_vision_model()`，`vllm/model_executor/models/vision.py`）——ViT 很小，切权重通信占比高，切数据往往更快。
 
@@ -728,7 +726,7 @@ CPU 侧还有 processor cache 的 `4 GiB × (api_server_count + dp_size)`。
 
 **音频**的差异在模型结构：Whisper 一类是 encoder-decoder，音频 encoder 的输出不是 embedding 而是 cross-attention 的 K/V。vLLM 用 `EncoderDecoderCacheManager` 代替 `EncoderCacheManager`：所有 encoder 输入的 `start_pos=0`，只在第一步调度一次（`num_computed_tokens > 0` 后跳过），没有跨请求缓存；`SchedulerConfig.__post_init__` 对 encoder-decoder 模型**直接关闭 chunked prefill 与 prefix caching**（`disable_chunked_mm_input=True`、`enable_chunked_prefill=False`）——[《Scheduler》](/scheduler-batch-and-fairness.html)、[《KV Cache》](/kv-cache-memory-core.html)的两个核心机制在这类模型上都不可用。`vllm/multimodal/audio.py` 负责重采样等预处理。
 
-还有一个角落：Qwen-Omni 类的 `use_audio_in_video`，同一段占位符同时属于视频和音频两个 feature，`_gather_mm_embeddings()` 里 `is_mm_embed` 用 `|=` 合并两个掩码——`MultiModalBudget` 的注释也为此专门过滤了"没有独立占位符的模态"。
+还有一种情况：Qwen-Omni 类的 `use_audio_in_video`，同一段占位符同时属于视频和音频两个 feature，`_gather_mm_embeddings()` 里 `is_mm_embed` 用 `|=` 合并两个掩码——`MultiModalBudget` 的注释也为此专门过滤了"没有独立占位符的模态"。
 
 ## 五、两个扩展叠加，以及它们留给硬件抽象与 PD 分离的问题
 
