@@ -230,6 +230,15 @@ flowchart TB
     D --> E["i=4：同上 k=2；i=5：b == n[2] → k=3 == len → 返回 5−3+1 = 3"]
 ```
 
+![KMP 的 needle 与 lps 格子，以及 i = 6 处失配时 k 的两次跳转](/img/in-post/coding-interview-strings-kmp-jump.svg)
+
+**说明**：
+
+- 上半：`lps[5] = 2`，因为 `needle[:6]` 的前两格与后两格相同（绿、橙）。
+- 下半：三行 `needle` 按各自的 `k` 与 `haystack` 对齐，`i` 始终是 6，移动的是 `needle`。
+- 浅绿的格已知匹配、不再比较：`k` 从 6 退到 2，是把绿色的前缀 `aa` 移到橙色后缀 `aa` 的位置。
+- 每次只比 `needle[k]` 一格：`b`、`b` 失配，第三次 `a` 相等，`k` 变为 2。
+
 <div class="code-tabs" markdown="1">
 ```python
 def str_str(haystack, needle):
