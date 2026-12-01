@@ -549,8 +549,8 @@ r1 的前缀全命中、adapter 也已加载，但 KV 0.95 与队列 6 让它在
 
 - 两边面对同一个事实：r1 收过块 0、1、2，之后引擎淘汰了块 2；
 - 近似索引只有路由记录，`h2` 要等 r1 在 EPP 里的 LRU 装满被挤出、或 r1 下线才会消失，所以 r1 多算一块；
-- 精确索引收到 `BlockRemoved` 就删，红色虚框是被删的条目，得分与引擎一致；
-- 引擎上报的块哈希（a、b）与 EPP 自己算的 `requestKey`（k）是两套键，`engineToRequestKeys` 负责换算，淘汰事件靠它找到 `data` 里的行。
+- 精确索引收到 `BlockRemoved` 就删，红色虚框是被删的条目；两边块大小相等且事件已处理完时，得分与引擎一致；
+- 引擎上报的块哈希（a、b）与 EPP 自己算的 `requestKey`（k）是两套键（图中两个引擎没有设相同的 `PYTHONHASHSEED`，a0 与 b0 不同），`engineToRequestKeys` 负责换算，淘汰事件靠它找到 `data` 里的行。
 
 ### 5. PD 分离的 profile 与 sidecar
 
