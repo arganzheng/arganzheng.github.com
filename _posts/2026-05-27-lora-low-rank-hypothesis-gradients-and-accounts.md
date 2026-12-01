@@ -369,4 +369,4 @@ Table: 五种 A、B 初始化各训 20 步（`01_low_rank.py init`）
 
 ## 下一篇
 
-低秩假设在 SFT 上成立，剩下的问题是公式里每个符号取多少：$$r$$、$$\alpha$$、挂哪些矩阵、学习率、初始化、要不要量化底座。[《选参》](/lora-hyperparameters-rank-targets-alpha-lr-and-variants.html)把十二种配置在同一份数据上各训 80 步，每个旋钮给一组数字。
+低秩假设在 SFT 上成立，剩下的问题是公式里每个符号取多少：$$r$$、$$\alpha$$、挂哪些矩阵、学习率、初始化、要不要量化底座。[《选参》](/lora-hyperparameters-rank-targets-alpha-lr-and-variants.html)把十三种配置在同一份数据上各训 80 步，每个旋钮给一组数字。
