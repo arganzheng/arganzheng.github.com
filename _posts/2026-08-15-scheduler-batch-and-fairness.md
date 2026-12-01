@@ -145,7 +145,7 @@ Table: 本文的章节安排
 
 传统推理系统通常采用 Static Batching。
 
-**例子**：
+例如有三个请求：
 
 - Request A：生成 12 tokens
 - Request B：生成 6 tokens

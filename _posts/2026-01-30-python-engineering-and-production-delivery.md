@@ -1274,7 +1274,7 @@ twine upload dist/*                      # 正式发布
 
 ### 1. 分层与缓存：依赖和代码要分开装
 
-**反面例子**：
+先看一个**反面例子**：
 
 ```dockerfile title="反面例子：COPY . . 后再 pip install"
 FROM python:3.11-slim
