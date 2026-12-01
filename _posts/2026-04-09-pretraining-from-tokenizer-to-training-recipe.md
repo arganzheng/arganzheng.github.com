@@ -66,7 +66,7 @@ tokenizer 在 NLP 教材里、scaling law 在几篇论文里、数据工程在 F
 0. 第一篇：一次预训练是怎么跑起来的 —— 两个 Common Crawl 文件 → 过滤去重 → 训 BPE → 打包 → 迷你 iso-FLOP 选尺寸 → 训练看七条曲线 → 与 GPT-2 比 bits/byte
 1. 第二篇：分词与词表 —— BPE、2Vd、压缩率与每字符成本
 2. 第三篇：Scaling law —— Chinchilla 的 N/D 分配、推理成本纳入后的"过训练"
-3. 第四篇：预训练数据工程 —— 从 240T 到 15T 的漏斗、MinHash、配比 → epoch
+3. 第四篇：预训练数据工程 —— DCLM 与 FineWeb 的两条漏斗、MinHash、配比 → epoch
 4. 第五篇：训练配方与稳定性 —— lr、batch、调度、loss spike 的三个机制与六个开关
 
 贯穿后四篇的是同一条训练线：**Llama 3** 与 **DeepSeek-V3** 的技术报告——tokenizer 128K 与 129K、15T 与 14.8T token、lr 8e-5 与 2.2e-4；数据侧以 **FineWeb** 的公开管线作为参照。每一篇都用同样的方法：写出公式，代入真实模型的数字，算出结果，解释结果对系统意味着什么。
@@ -167,11 +167,11 @@ flowchart TB
 
 ### 3. 预训练数据工程：从 Common Crawl 到 15T token，去重、过滤与配比的账
 
-第四篇讲预训练里唯一不在 GPU 上跑的大工程：从 240T token 的网页正文到 15T 训练集之间的几十个步骤，每步留下多少、花多少、为什么。总览之后的「先讲明白」一章用[《一次预训练是怎么跑起来的》](/pretraining-end-to-end-from-web-pages-to-a-model.html)实跑的真实网页把每一步的"为什么"落到例子上：一篇屋顶公司的网页清洗前后 61 行剩 10 行、四道筛子各配一个被删的真实页面、FineWeb 论文里"全局去重反而更差"的消融曲线、以及网页 + 代码两个域配比 0–100% 各训一个小模型画出的两条方向相反的曲线。
+第四篇讲预训练里唯一不在 GPU 上跑的大工程：从 Common Crawl 的网页到训练集之间的几十个步骤，每步留下多少、花多少、为什么。总览之后的「先讲明白」一章用[《一次预训练是怎么跑起来的》](/pretraining-end-to-end-from-web-pages-to-a-model.html)实跑的真实网页把每一步的"为什么"落到例子上：一篇屋顶公司的网页清洗前后 61 行剩 10 行、四道筛子各配一个被删的真实页面、FineWeb 论文里"全局去重反而更差"的消融曲线、以及网页 + 代码两个域配比 0–100% 各训一个小模型画出的两条方向相反的曲线。
 
 这一篇会覆盖：
 
-- 原料：Common Crawl 的规模、正文抽取（WARC + trafilatura 远好于 WET）、语言识别；漏斗刻度 240T → 15T（6%）→ 1.3–5.4T（模型打分后）；
+- 原料：Common Crawl 的规模、正文抽取（WARC + trafilatura 远好于 WET）、语言识别；漏斗刻度：DCLM 240T → 3.8T（1.6%）、FineWeb 15T → 1.3–5.4T（模型打分后）；
 - 过滤的两层：Gopher 的文档级与重复度规则、C4 的行级规则（零成本，只清明显垃圾）；FineWeb-Edu 与 DCLM 的模型打分（大模型标几十万篇 → 小分类器跑全量）及其偏差；
 - 去重的四个粒度：URL、文档（MinHash 的 $$P[\min h(A) = \min h(B)] = J$$，LSH 的 $$1 - (1 - J^r)^b$$ 与阈值 0.72，灵敏度随文档长度变化）、行、子串；FineWeb"跨快照全局去重反而更差"的发现；
 - 配比换算成 epoch：$$w_i D / U_i$$——Llama 3 的 25% 数学推理意味着有限语料跑 7 个多 epoch；代理模型定权重（DoReMi、RegMix）；退火阶段换高质量数据，以及用退火评估一份新数据；合成数据的算术动机；
@@ -179,7 +179,7 @@ flowchart TB
 
 核心问题是：
 
-> **Common Crawl 有 240T token 的文本，为什么 Llama 3 只用了 15T？被丢掉的 94% 是什么、怎么判定的？15T 里 25% 的"数学与推理"从哪来？[^q3]**
+> **DCLM 从 Common Crawl 抽出 240T token，为什么 baseline 只留下 3.8T？FineWeb 的 15T 为什么打分后只剩 1.3T？被丢掉的是什么、怎么判定的？15T 里 25% 的"数学与推理"从哪来？[^q3]**
 
 实践：从零实现 MinHash + LSH 并验证 S 曲线；实现 Gopher / C4 规则并对典型网页判定；`llm_cost.py` 加上漏斗、CPU 小时、配比 → epoch。
 
@@ -272,8 +272,8 @@ flowchart TB
 
 最终目标是一种能力：**读报告的能力**——打开一份预训练技术报告，能把它的 tokenizer、$$D/N$$、数据配比与超参表放到本系列的表里，看出它站在哪个时代、与同行差在哪、每个决定花了多少；反过来，在自己定这些数字时，知道每个数字背后的账。
 
-[^q0]: 每个数字都是一笔账的解：**词表 128K**换压缩率——词表越大每个 token 越贵（embedding + lm_head 占比、logits 显存）但每句话 token 更少，Llama 3 从 32K 到 128K 每 token 贵 5.6%、英文 token 数少 15%、净省；**15T token** 由 scaling law 与推理成本共同决定——Chinchilla 最优是 $$D/N\approx20$$（8B → 160B），但为了部署便宜而「过训练」到 10 倍、换 0.05 nats 的 loss；数据从 Common Crawl 240T 经去重 / 过滤 / 配比留下 6%；**lr 8e-5 与 batch 16M** 来自小模型扫参随规模外推（lr 随 $$N$$ 下降、batch 随 loss 下降可增大）加稳定性开关（warmup、QK-norm、z-loss、梯度裁剪）。换一个数字会怎样，第二到五篇各给一条实跑曲线与 `llm_cost.py` 的一列。
+[^q0]: 每个数字都是一笔账的解：**词表 128K**换压缩率——词表越大每个 token 越贵（embedding + lm_head 占比、logits 显存）但每句话 token 更少，Llama 3 从 32K 到 128K 每 token 贵 5.6%、英文 token 数少 15%、净省；**15T token** 由 scaling law 与推理成本共同决定——Chinchilla 最优是 $$D/N\approx20$$（8B → 160B），但为了部署便宜而「过训练」到 10 倍、换 0.05 nats 的 loss；数据从 Common Crawl 经抽取 / 去重 / 过滤 / 配比得来（公开管线 DCLM 从 240T 留下 3.8T，1.6%）；**lr 8e-5 与 batch 16M** 来自小模型扫参随规模外推（lr 随 $$N$$ 下降、batch 随 loss 下降可增大）加稳定性开关（warmup、QK-norm、z-loss、梯度裁剪）。换一个数字会怎样，第二到五篇各给一条实跑曲线与 `llm_cost.py` 的一列。
 [^q1]: 每个 token 贵 5.6% 是因为 embedding 与 lm_head 从 $$2\times32K\times d$$ 变成 $$2\times128K\times d$$、lm_head 的 GEMM 与 logits 显存按 $$V$$ 增长；但更大的词表把同一段文本切成更少的 token——英文少约 15%、多语言与代码少得更多——而训练与推理成本都按 token 数计，token 数少 15% 远大于每 token 贵 5.6%，所以每字符成本反而下降，上下文窗口也相当于变长了。同一句中文在两个 128K 量级词表下 token 数差 2.1 倍，差在**训练 tokenizer 的语料配比与预分词规则**：中文占比高的语料会把常见汉字组合合并成一个 token，中文占比低的词表里一个汉字甚至要拆成 2–3 个 UTF-8 字节 token；预分词是否按标点 / 数字切、是否允许跨空格合并也改变合并结果。[《分词与词表》](/tokenizer-vocabulary-and-token-efficiency.html)用 `tiktoken` / `tokenizers` 对五个真实 tokenizer 实测。
 [^q2]: 因为 Chinchilla 的「最优」只最小化**训练**算力下的 loss（固定 $$C=6ND$$ 时 $$D/N\approx20$$），没有算推理：模型一旦部署，每个生成 token 的成本正比于 $$N$$，总推理 token 数远大于训练 token 数时，用 10 倍数据训一个小 10 倍的模型，loss 只高 0.05 nats、推理成本却降一个量级，总账（训练 + 推理）更便宜——这是 2024 年「过训练」的理由。2022 年的「最优」指 Chinchilla：给定训练算力的 loss 最低点；2024 年的「最优」指推理感知最优（Sardana & Frankle 一类分析）：给定预期推理总量，训练 + 推理总成本最低的 $$(N, D)$$，它把 $$D/N$$ 推到 100–1000。[《Scaling law》](/scaling-laws-and-compute-optimal-training.html)用 7 个字符级小模型拟合 $$L(N)$$（外推 1.317、实测 1.342）并给出 Chinchilla 计算器与推理感知最优点。
-[^q3]: 被丢掉的 94% 依次是：URL 黑名单与语言识别筛掉的非目标语言 / 成人 / 垃圾站点；**去重**去掉的重复（URL 级、文档级 MinHash、行级——占比最大，FineWeb 的消融发现全局去重反而更差，改为按 snapshot 内去重）；**质量过滤**去掉的模板页、导航残渣、过短 / 过长、符号比例异常（Gopher / C4 规则）与模型打分低的页面（fastText / 小分类器学 LLM 标注的「教育价值」）；最后是**去污染**（与评测集重叠的文本）。判定依据就是这些规则与分类器的阈值，每道筛子在 FineWeb / DCLM 论文里都有留存率与小模型消融。15T 里 25% 的「数学与推理」不是从网页里筛出来的——来自代码仓库（GitHub / Stack）、数学网页与论文的专门管线、以及合成 / 改写数据，配比由小模型上的域配比扫描（[《预训练数据工程》](/pretraining-data-pipeline-dedup-filtering-and-mixture.html)网页 + 代码两条方向相反的曲线）决定。
+[^q3]: 两支各有分母：DCLM-Pool 240T 筛成 3.8T（1.6%）；FineWeb 的 15T 再按教育价值筛出 1.3T（8.7%），15T ÷ 240T 不是保留率。被丢掉的是：URL 黑名单与语言识别筛掉的非目标语言 / 成人 / 垃圾站点；**去重**去掉的重复（URL 级、文档级 MinHash、行级——占比最大，FineWeb 的消融发现全局去重反而更差，改为按 snapshot 内去重）；**质量过滤**去掉的模板页、导航残渣、过短 / 过长、符号比例异常（Gopher / C4 规则）与模型打分低的页面（fastText / 小分类器学 LLM 标注的「教育价值」）；最后是**去污染**（与评测集重叠的文本）。判定依据就是这些规则与分类器的阈值，每道筛子在 FineWeb / DCLM 论文里都有留存率与小模型消融。15T 里 25% 的「数学与推理」靠三处：用分类器从网页里迭代召回（DeepSeekMath 四轮 14.7B → 120B）、重复约 7.5 个 epoch、合成数据，配比由小模型上的域配比扫描（[《预训练数据工程》](/pretraining-data-pipeline-dedup-filtering-and-mixture.html)网页 + 代码两条方向相反的曲线）决定。
 [^q4]: lr 与 batch 都由小模型扫参随规模外推：最优 lr 随 $$N$$ 幂律下降（405B 比 8B 低几倍）、与 batch 大致按平方根 / 线性规则联动；最优 batch（critical batch size）随 loss 下降而增大，所以 Llama 3 从 4M 逐步升到 16M，DeepSeek-V3 的 63M 对应它更大的数据量与 MoE 的激活参数量；两家 lr 差 3 倍主要是 MoE 与 dense 的激活参数不同加上各自的 µP / 扫参结果。DeepSeek-V3 在 FP8 下没有不可恢复的 spike，开的开关各防一件事：warmup + 阶梯 / cosine 调度（防开头 Adam 方差估计不准）、梯度裁剪 1.0（防单步大梯度）、QK-norm 或 attention logit 软限幅（防 attention logit 涨到上万、softmax 饱和——[《训练配方与稳定性》](/pretraining-recipe-and-training-stability.html)实测从 36 涨到 12592、QK-norm 钉在 22）、z-loss（防 $$\log Z$$ 漂移导致输出 logits 发散）、FP8 的细粒度分块缩放与高精度累加（防低精度溢出 / 下溢）、以及 checkpoint 回滚 + 跳过坏 batch 的运维开关。

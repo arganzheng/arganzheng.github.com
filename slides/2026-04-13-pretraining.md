@@ -58,13 +58,13 @@ flowchart TB
 
 ## 01 · 一次预训练是怎么跑起来的（实跑）
 
-**四道过滤只剩 16%——Llama 3 的 240T → 15T**
+**四道过滤只剩 16%**
 
 ![过滤漏斗：68,834 篇 → 语言 20,792 → Gopher 文档级 17,960 → C4 行级 15,264（字符减半）→ 重复度 11,295](/img/in-post/pretrain-e2e-2-filter-funnel.svg){: style="max-height: 400px"}
 
 <aside class="notes" markdown="1">
 原文 /pretraining-end-to-end-from-web-pages-to-a-model.html。两个 Common Crawl WET 文件，486 MB，英文 46%。过滤主要不是为了省算力，是决定模型学什么：数据里垃圾的比例就是输出里垃圾的比例。
-结论原文：原料是网页，大部分不是「文章」——四道过滤留下 **16%**，C4 行级一道就删掉一半字符（全是导航栏和页脚）；Llama 3 的 240T → 15T 也是约 6%。
+结论原文：原料是网页，大部分不是「文章」——四道过滤留下 **16%**，C4 行级一道就删掉一半字符（全是导航栏和页脚）。
 </aside>
 
 <!-- v -->
@@ -228,15 +228,15 @@ flowchart TB
 
 ---
 
-## 04 · 数据工程：一条漏斗，每级刻度都被消融过
+## 04 · 数据工程：两条漏斗，每级刻度都被消融过
 
-**240T → 15T → 1.3–5.4T；重复是控制分布不是消灭**
+**DCLM 240T → 3.8T，FineWeb 15T → 1.3T；重复是控制分布**
 
 ![FineWeb 图 3、4：全局 MinHash 去重（蓝）比只做基础过滤（粉）几乎没有提升甚至更差，按快照内去重才有效；教育质量分类器 ≥ 3 分留 8.7%（版权归原作者，教学评述引用）](/img/in-post/pretrain-paper-fineweb-fig3-4.webp){: style="max-height: 330px"}
 
 <aside class="notes" markdown="1">
 原文 /pretraining-data-pipeline-dedup-filtering-and-mixture.html。管线成本按文档数增长，贵在最上游的抽取（约 70 万核·小时）≫ 去重 ≈ tokenize；训练读带宽只要 9–46 MB/s。
-结论原文：240T → 15T（6%）→ 模型打分后 1.3–5.4T；启发式规则零成本只清明显垃圾，**模型打分要两级**（大模型标几十万篇、小分类器跑全量）；**跨快照全局去重反而更差**——重复是控制分布，不是消灭。
+结论原文：DCLM 240T → 3.8T（1.6%）；FineWeb 15T → 模型打分后 5.4T（36%）/ 1.3T（8.7%），两支分母不同；启发式规则零成本只清明显垃圾，**模型打分要两级**（大模型标几十万篇、小分类器跑全量）；**跨快照全局去重反而更差**——重复是控制分布，不是消灭。
 </aside>
 
 <!-- v -->
@@ -379,7 +379,7 @@ flowchart TB
 | 01 | 68,834 网页 → 16% → 38 MB；bits/byte 1.88 vs GPT-2 的 1.06 |
 | 02 | $$\text{FLOPs/字符} = \text{FLOPs/token} \div \text{字符/token}$$；128K 词表每字符 −15% |
 | 03 | $$L = E + A/N^\alpha + B/D^\beta$$、\(C=6ND\)；k = 10 时 +0.053 nats、推理 1/10 |
-| 04 | 240T → 15T → 1.3–5.4T；LSH 14 × 8 阈值 0.72；25% ≈ 7.5 epoch |
+| 04 | DCLM 240T → 3.8T，FineWeb 15T → 1.3–5.4T；LSH 14 × 8 阈值 0.72；25% ≈ 7.5 epoch |
 | 05 | lr ∝ \(1/d\)；$$\tau = 1/(\eta\lambda)$$；QK-norm 12,592 → 22；$$T_{opt} = \sqrt{2\delta\cdot\text{MTBF}}$$ |
 
 ---

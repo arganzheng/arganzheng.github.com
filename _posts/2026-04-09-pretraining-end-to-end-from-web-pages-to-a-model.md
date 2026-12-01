@@ -166,7 +166,7 @@ Table: 去重的两步与找到的重复
 
 三个近重复的例子都很典型：**模板文字**（cookie 提示）、**同站不同页**（只换了标题）、**动态页面**（同一段解释配不同的数据）。它们过了四道过滤——每一篇单看都是像样的英文正文——只有放在一起比较才能发现。这就是去重不能省的原因：过滤看的是"这篇像不像正文"，去重看的是"这篇是不是已经有了"。
 
-最终语料 **10,815 篇、3,845 万字符（38 MB）**。从 486 MB 的原始网页到这里，留下了 8%。Llama 3 的漏斗是 240T token → 15T，也是约 6%——比例惊人地一致，虽然规模差六个数量级（[《预训练数据工程》](/pretraining-data-pipeline-dedup-filtering-and-mixture.html)）。
+最终语料 **10,815 篇、3,845 万字符（38 MB）**。从 486 MB 的原始网页到这里，留下了 8%。工业规模的漏斗刻度各家不同（DCLM 从 240T token 留下 3.8T，1.6%），见[《预训练数据工程》](/pretraining-data-pipeline-dedup-filtering-and-mixture.html)。
 
 ## 五、tokenizer：模型只认整数
 
@@ -402,7 +402,7 @@ GPT-2 small（124M，WebText 40 GB 训的）：3.362 nats/token（PPL 28.8，它
 
 | 步 | 本文 | Llama 3 405B | 放大后多出来的工程 |
 |---|---|---|---|
-| 原料 | 2 个 WET 文件，68,834 网页 | 全部 Common Crawl 快照，约 240T token 的原始文本 | 从 WARC 重新抽正文（比 WET 干净）；PB 级存储与吞吐 |
+| 原料 | 2 个 WET 文件，68,834 网页 | Common Crawl 的大量快照（DCLM 抽 2008–2022 年快照得 240T token） | 从 WARC 重新抽正文（比 WET 干净）；PB 级存储与吞吐 |
 | 过滤 | 4 道规则，单进程几秒 | 规则 + 模型打分（用 Llama 2 给每篇文档打"教育价值"分）| 几万 CPU 核跑几天；每条规则的阈值用小模型消融定 |
 | 去重 | MinHash，1.1 万 篇 | URL 级、文档级 MinHash、行级三层去重 | 分布式 LSH；决定"去重到什么程度"（[《预训练数据工程》](/pretraining-data-pipeline-dedup-filtering-and-mixture.html)：FineWeb 发现跨快照去重反而更差） |
 | tokenizer | BPE 4096，一秒 | BPE 128K | 多语言配比决定每种语言的"价格"；数字怎么切 |
