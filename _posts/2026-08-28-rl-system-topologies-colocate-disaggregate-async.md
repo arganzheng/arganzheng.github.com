@@ -467,7 +467,7 @@ class PPOTrainerSeparateAsync(PPOTrainer):
 三种模式共用一个 `ReplayBuffer`（`verl/trainer/ppo/v1/replay_buffer.py`），底下是 TransferQueue：
 
 - agent loop 每完成一条轨迹，以 `{uid}_{session_id}_{index}` 为键写入，标签里的 `status` 是 `success`；同一 prompt 的 $$G$$ 条构成一个组，组的状态记在 prompt 键 `{uid}` 的标签上：`pending → running → finished / failure`；
-- 训练器 `sample(global_steps, batch_size)` 取 $$B$$ 个**终态的组**；`sync` 模式下 staleness 策略是 NO-OP（严格 on-policy），异步模式下按 `max_off_policy_threshold`（默认 8 个版本）用 `drop`（丢弃跨度超过阈值的 `finished` 组、补发新 prompt）或 `wait`（阻塞到跨度已达阈值的在飞组完成、训练它而不丢）处理；
+- 训练器 `sample(global_steps, batch_size)` 取 $$B$$ 个**终态的组**（异步模式下 `failure` 组直接淘汰，只取 `finished` 的）；`sync` 模式下 staleness 策略是 NO-OP（严格 on-policy），异步模式下按 `max_off_policy_threshold`（默认 8 个版本）用 `drop`（丢弃跨度超过阈值的 `finished` 组、补发新 prompt）或 `wait`（阻塞到跨度已达阈值的在飞组完成、训练它而不丢）处理；
 - DAPO 过滤（组内 reward 全同的组淘汰并补发）、失败组的处理都在同一个淘汰 / 补发矩阵里。
 
 也就是说，**样本通路不区分形态**——共置同步的"整批"只是"缓冲里恰好有 $$B$$ 个组、全部来自当前版本"的特例。这是 v1 统一 trainer 的核心设计：形态是资源池与钩子的事，控制流与样本通路一份。
