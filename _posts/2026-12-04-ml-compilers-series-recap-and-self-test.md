@@ -105,7 +105,7 @@ Table: 本文的章节安排
 
 ### 10. 第十篇：下降到 LLVM
 
-**结论**：张量变每线程 struct；LL 展开成 XOR 地址算术；`load` 按 `vec` 与谓词发内联 PTX；`reduce` 三级；`mma.sync` 的约束串与 fragment 打包；`ldmatrix` 地址由两个 LL 复合；`convert_layout` 三条路；`AllocateSharedMemory` first-fit 着色复用；`Membar` 沿虚拟块维护读写区间、RAW / WAR 相交插 barrier、`MemWaitOpTrait` 后必插。**总纲的问题**：op 之间的 `bar.sync` 由 `Membar` 依据 `AllocateSharedMemory` 的区间与 `MemoryEffectsOpInterface` 的读写插入，`convert_layout` / `reduce` 等 op 内部的由 lowering 发；`reduce` 的三级由规约维落在 register / lane / warp 位决定——rowsum 7 加、5 shuffle、一次 shared memory 交换。
+**结论**：张量变每线程 struct；LL 展开成 XOR 地址算术；`load` 按 `vec` 与谓词发内联 PTX；`reduce` 三级；`mma.sync` 的约束串与 fragment 打包；`ldmatrix` 地址由两个 LL 复合；`convert_layout` 三条路；`AllocateSharedMemory` first-fit 着色复用；`Membar` 沿虚拟块维护读写区间、RAW / WAR 相交插 barrier、`MemWaitOpTrait` 后（访存之前没有别的同步点时）插。**总纲的问题**：op 之间的 `bar.sync` 由 `Membar` 依据 `AllocateSharedMemory` 的区间与 `MemoryEffectsOpInterface` 的读写插入，`convert_layout` / `reduce` 等 op 内部的由 lowering 发；`reduce` 的三级由规约维落在 register / lane / warp 位决定——rowsum 7 加、5 shuffle、一次 shared memory 交换。
 
 **常见误解**：op 之间的 barrier 是 lowering pattern 自己插的（是一个独立分析）；shared memory 总量是各缓冲之和（生命期不重叠的复用地址）；`cp.async.wait_group` 之后不用 barrier（它只保证本线程的拷贝）。
 
@@ -357,7 +357,7 @@ Table: 常见误区与事实
 5. Membar 分析是什么、为什么必要、它保守在哪。
 
    <details markdown="1"><summary>答案</summary>
-   沿程序顺序维护自上一个 barrier 以来的 shared memory 读写区间，新访问 RAW / WAR / WAW 相交就在前面插 barrier，`MemWaitOpTrait` 后必插；虚拟块上做不动点处理循环与分支。必要：TTGIR 不写 barrier，`cp.async.wait_group` 只保证本线程；复用地址的正确性靠它。保守：不做 warp 级所有权分析（不同 warp 各读写自己那片也插）、区间粒度是整个缓冲（有子切片信息时例外）。追问：`canSkipBarSync` 与 warp specialization 用 mbarrier 的原因。
+   沿程序顺序维护自上一个 barrier 以来的 shared memory 读写区间，新访问 RAW / WAR / WAW 相交就在前面插 barrier，`MemWaitOpTrait` 后（访存之前没有别的同步点时）插；虚拟块上做不动点处理循环与分支。必要：TTGIR 不写 barrier，`cp.async.wait_group` 只保证本线程；复用地址的正确性靠它。保守：不做 warp 级所有权分析（不同 warp 各读写自己那片也插）、区间粒度是整个缓冲（有子切片信息时例外）。追问：`canSkipBarSync` 与 warp specialization 用 mbarrier 的原因。
    </details>
 
 6. Triton 的编译缓存 key 由什么组成？团队分发缓存时会遇到什么问题？
