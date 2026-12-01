@@ -104,7 +104,7 @@ flowchart TB
 | FP8 的块缩放 `weight_scale_inv` | 量化 kernel | 和权重一样长 | 每 128 × 128 块一个 fp32，约权重的万分之一 | 只有量化传输；**它是训练侧没有的张量，必须一起传** |
 | CUDA IPC handle | 发送侧导出，接收侧 rebuild | 一个 bucket | 0——只是个句柄，字节没动 | 只有共置 |
 | pinned CPU 中转缓冲 | checkpoint-engine 的 CPU 路径 | 一次同步 | 全模型大小（671B FP8 要 670 GB 主机内存） | 只有 CPU / 磁盘中转 |
-| 上一版权重的 pinned 快照 | `delta_sharded` 第一次同步时建 | **整个作业** | 每 rank 等于自己分片的大小 | 只有增量同步 |
+| 上一版权重的 CPU 快照（默认 pinned） | `delta_sharded` 第一次同步时建 | **整个作业** | 每 rank 等于自己分片的大小 | 只有增量同步 |
 | 权重版本号 `global_steps` | 推理 server | 整个作业，每步加一 | 一个整数 | 异步形态必需 |
 | prefix cache 的哈希表与块引用 | 推理引擎的调度侧 | 同步后整个作废 | 很小 | 所有做法 |
 
@@ -113,8 +113,8 @@ Table: 一次权重同步里出现的九样中间对象：谁创建、活多久�
 **结论**：
 
 1. **峰值显存不由模型大小决定，而由「最大的那个完整张量 + 两个 bucket」决定**。这就是分桶存在的理由，也是为什么 bucket 大小是个真旋钮而不是实现细节。
-2. **增量同步是用空间换链路**：它常驻一份 pinned 快照（每 rank 等于自己分片的大小，不是全模型），换掉了「全模型经一个 rank」这件事。这笔交换之所以划算，是因为快照摊在整个训练 world 上，而单点出口不会随 world 变大而变宽。
-3. **只有两行的寿命是特殊的**：pinned 快照与版本号跨步存活，prefix cache 每步作废。其余七行都只活一次同步之内——同步结束后这张卡上应该一个字节都不剩，剩了就是碎片。
+2. **增量同步是用空间换链路**：它常驻一份 CPU 快照（每 rank 等于自己分片的大小，不是全模型），换掉了「全模型经一个 rank」这件事。这笔交换之所以划算，是因为快照摊在整个训练 world 上，而单点出口不会随 world 变大而变宽。
+3. **只有两行的寿命是特殊的**：CPU 快照与版本号跨步存活，prefix cache 每步作废。其余七行都只活一次同步之内——同步结束后这张卡上应该一个字节都不剩，剩了就是碎片。
 
 > [!NOTE] Java 经验参照：两边的类定义不一样
 >
@@ -413,10 +413,10 @@ RL 一步的学习率小（$$10^{-6}$$ 量级），一步之后**多数参数的
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 300, "padding": 8}}}%%
-%% 图：delta_sharded 权重同步：每个训练 rank 与 pinned 快照逐字节比较，只 gather 变化对，广播给推理 worker 原地覆盖
+%% 图：delta_sharded 权重同步：每个训练 rank 与 CPU 快照逐字节比较，只 gather 变化对，广播给推理 worker 原地覆盖
 flowchart LR
     subgraph T[每个训练 rank（FSDP Shard0）]
-        A["<b>本 rank 的分片</b><br/>bf16"] --> B[与 pinned CPU 快照<br/>逐字节比较]
+        A["<b>本 rank 的分片</b><br/>bf16"] --> B[与 CPU 快照<br/>逐字节比较]
         B --> C[变化的 position, value<br/>换算成 HF 完整坐标]
         B --> D[刷新快照]
     end
