@@ -189,6 +189,15 @@ ttg.local_dealloc %a
 5. ⑤ ⑧ ⑩ ⑪ `Prefetch` 的痕迹：K = 32 拆成两个 16，每轮两条 `dot`，第 0 个子块在上一轮末尾就 `local_load` 好了（作为 iter_arg `%a_82` 传进来）。
 6. ⑥ 15 个 iter_args：累加器 1 + 指针 2 + 缓冲下标 2 + `async` token 4 + 缓冲视图 2 + wait token 2 + 预取操作数 2。
 
+![两个缓冲与未完成的 commit group 在 prologue 和头两次循环里的变化](/img/in-post/software-pipelining-two-buffers-timeline.svg)
+
+**说明**：
+
+- 每行是一步执行之后的状态，圈码对应上面的 TTGIR；格子里的 `0：在飞` 指缓冲里是迭代 0 的数据，还没有到齐。A、B 各有两个缓冲，同一下标的状态相同，合画一格。
+- `async_wait {num = 2}` 留下最新的两组：prologue 里等掉 A0、B0，循环第 0 次的第二个 wait 等掉 A1、B1。
+- ⑦ 执行时未完成的只有两组，不用等；真正等数据的是 ⑩ 之前的那个 wait。
+- 迭代 2 写进缓冲 0 时，迭代 0 的两个 K 子块都已经由 `local_load` 读进寄存器。
+
 ## 四、Hopper：TMA、`wgmma`、mbarrier
 
 同一个 kernel 编到 `sm_90`（`GPUTarget("cuda", 90, 32)`），不改源码：
