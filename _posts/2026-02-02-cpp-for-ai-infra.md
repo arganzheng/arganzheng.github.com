@@ -15,13 +15,14 @@ updated: 2026-11-17
 以 Python 里的一次 `z = x + y` 为例。Python 只负责把调用送到边界，之后选哪个实现、怎么算、内存何时释放，全部发生在 C++ 层；而这些 C++ 代码在 `import torch` 的那一刻就已经被加载并登记好了：
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：import torch 时的加载与注册，以及一次 x + y 在 C++ 层走过的路径
 flowchart TB
     SRC["<b>源码变成可加载的库</b><br/>01：编译、链接成 libc10、libtorch_cpu、_C 等 .so"]
-    REG["<b>加载时登记算子</b><br/>05：注册宏展开成静态对象<br/>初始化时写进 Dispatcher 的注册表"]
+    REG["<b>加载时登记算子</b><br/>• 05：注册宏展开成静态对象<br/>• 05：初始化时写进 Dispatcher 的注册表"]
     PY["<b>Python 调用 x + y</b><br/>07：把 Python 对象转成 at::Tensor，释放 GIL"]
-    DISP["<b>选择实现</b><br/>04：按 DispatchKeySet 查表，取出 kernel<br/>06：thread_local 守卫决定哪些 key 参与"]
-    KER["<b>执行 kernel</b><br/>03：模板按 dtype 各生成一份循环<br/>06：parallel_for 分块并行"]
+    DISP["<b>选择实现</b><br/>• 04：按 DispatchKeySet 查表，取出 kernel<br/>• 06：thread_local 守卫决定哪些 key 参与"]
+    KER["<b>执行 kernel</b><br/>• 03：模板按 dtype 各生成一份循环<br/>• 06：parallel_for 分块并行"]
     OWN["<b>返回结果，释放资源</b><br/>02：Tensor 是句柄，引用计数归零时释放内存"]
     TOOL["<b>验证与定位</b><br/>08：构建、测试、sanitizer、调试器"]
     SRC --> REG
@@ -36,7 +37,7 @@ flowchart TB
 
 > **PyTorch 和 vLLM 的 C++ 源码里，这段代码为什么这样写？[^q0]**
 
-一个典型例子。PyTorch 的 `at::Tensor` 在 Python 侧看起来是一个普通对象，但它的 C++ 定义大致是：
+**例子**：PyTorch 的 `at::Tensor` 在 Python 侧看起来是一个普通对象，但它的 C++ 定义大致是：
 
 ```cpp title="TensorBase 的 C++ 定义只有一个 impl_ 成员"
 class TensorBase {

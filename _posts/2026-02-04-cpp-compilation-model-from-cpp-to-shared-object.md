@@ -11,7 +11,7 @@ updated: 2026-11-18
 ---
 
 
-`import torch` 背后，Python 解释器真正加载的第一个 C 语言文件只有 15 行。先说清楚一件事：`import` 导入的不一定是 `.py` 文件。目录里如果放的是一个编译好的共享库 `_C.cpython-312-x86_64-linux-gnu.so`，同一条 `import` 语句会用 `dlopen`（操作系统提供的函数，在运行时把一个共享库加载进当前进程）加载它，并调用其中一个名为 `PyInit__C` 的 C 函数拿到模块对象——这是 Python 系列[《模块与导入系统》](/python-modules-and-the-import-system.html)讲的 `ExtensionFileLoader`。本篇从 C++ 这一侧接着讲：那个 `PyInit__C` 在哪、它编成了什么、又拉起了什么。它在 `torch/csrc/stub.c`，全文如下：
+`import torch` 背后，Python 解释器真正加载的第一个 C 语言文件只有 15 行。`import` 导入的不一定是 `.py` 文件：目录里如果放的是一个编译好的共享库 `_C.cpython-312-x86_64-linux-gnu.so`，同一条 `import` 语句会用 `dlopen`（操作系统提供的函数，在运行时把一个共享库加载进当前进程）加载它，并调用其中一个名为 `PyInit__C` 的 C 函数拿到模块对象——这是 Python 系列[《模块与导入系统》](/python-modules-and-the-import-system.html)讲的 `ExtensionFileLoader`。本篇从 C++ 这一侧接着讲：那个 `PyInit__C` 在哪、它编成了什么、又拉起了什么。它在 `torch/csrc/stub.c`，全文如下：
 
 ```c title='torch/csrc/stub.c 全文：PyInit__C 只是转调 initModule'
 #include <Python.h>
@@ -53,16 +53,16 @@ PyMODINIT_FUNC PyInit__C(void)
 以后文反复使用的两个源文件为例：`Version.cpp` 编成动态库 `libminic10.so`，`hello.cpp` 调用库里的 `version_string()`。从源文件到进程里一次能跳过去的函数调用，中间经过的产物如下：
 
 ```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 300, "rankSpacing": 34}}}%%
+%%{init: {"flowchart": {"wrappingWidth": 360, "rankSpacing": 34}}}%%
 %% 图：从 .cpp 到进程里可调用的函数：构建期的产物链与运行期的加载
 flowchart TB
     subgraph BUILD["构建期：每个 .cpp 各走一遍 ① ② ③，④ 把结果合起来"]
         SRC["<b>源文件 Version.cpp</b><br/>#include 头文件 Version.h"]
         TU["<b>翻译单元</b><br/>头文件已经粘贴进来的一整段文本"]
-        OBJ["<b>目标文件 Version.o</b><br/>机器码 + 符号表：<br/>定义了的标 T，引用了没定义的标 U"]
-        SO["<b>动态库 libminic10.so</b><br/>导出符号表 + 自己的 DT_NEEDED"]
-        HOBJ["<b>目标文件 hello.o</b><br/>hello.cpp 同样经过 ① ② ③，<br/>version_string 标 U"]
-        EXE["<b>可执行文件 hello</b><br/>DT_NEEDED: libminic10.so + 导入符号，<br/>没有库的代码"]
+        OBJ["<b>目标文件 Version.o</b><br/>• 机器码 + 符号表<br/>• 定义了的符号标 T<br/>• 引用了没定义的标 U"]
+        SO["<b>动态库 libminic10.so</b><br/>• 导出符号表<br/>• 自己的 DT_NEEDED"]
+        HOBJ["<b>目标文件 hello.o</b><br/>• hello.cpp 同样经过 ① ② ③<br/>• version_string 标 U"]
+        EXE["<b>可执行文件 hello</b><br/>• DT_NEEDED：libminic10.so<br/>• 导入符号<br/>• 没有库的代码"]
         SRC -- "① 预处理（第二、三章）" --> TU
         TU -- "② 编译、③ 汇编（第二章）<br/>一个名字能有几份定义：ODR（第四章）" --> OBJ
         OBJ -- "④ 链接成库（第五章）" --> SO
@@ -70,8 +70,8 @@ flowchart TB
         SO -. "链接期只检查符号存在并记账（第六章）" .-> EXE
     end
     subgraph RUN["运行期：程序启动或 dlopen 时"]
-        LDSO["<b>动态加载器 ld.so</b><br/>按 RPATH、LD_LIBRARY_PATH、RUNPATH<br/>为每个 DT_NEEDED 找到文件"]
-        PROC["<b>进程地址空间</b><br/>hello 与各个 .so 都已映射，<br/>version_string 的调用处填上真实地址"]
+        LDSO["<b>动态加载器 ld.so</b><br/>• 按 RPATH、LD_LIBRARY_PATH、RUNPATH 查找<br/>• 为每个 DT_NEEDED 找到文件"]
+        PROC["<b>进程地址空间</b><br/>• hello 与各个 .so 都已映射<br/>• version_string 的调用处填上真实地址"]
         LDSO -- "映射库，第二次符号解析（第六章）" --> PROC
     end
     EXE -- "⑤ 加载（第六章）" --> LDSO
@@ -266,25 +266,26 @@ grep -n "version_string" hello.s
 25:	bl	__ZN7minic1014version_stringEv
 ```
 
-`bl` 是 ARM64 的函数调用指令（x86-64 上这一行是 `callq __ZN7minic1014version_stringEv`）。整个 `hello.s` 里没有 `version_string` 的函数体，只有这一条「跳到名叫 `_ZN7minic1014version_stringEv` 的地方」。两次编译各自看到的东西：
+`bl` 是 ARM64 的函数调用指令（x86-64 上这一行是 `callq __ZN7minic1014version_stringEv`）。整个 `hello.s` 里没有 `version_string` 的函数体，只有这一条「跳到名叫 `_ZN7minic1014version_stringEv` 的地方」。
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：两个翻译单元各自编译：hello.cpp 只拿到声明，Version.cpp 才有函数体，链接器第一次同时看到两边
 flowchart TB
-    H["<b>Version.h</b><br/>std::string version_string();<br/>只有声明，没有函数体"]
+    H["<b>Version.h</b><br/>• std::string version_string();<br/>• 只有声明，没有函数体"]
     subgraph TU1["编译 hello.cpp：看不到 Version.cpp"]
         direction TB
-        A1["<b>hello.cpp 的翻译单元</b><br/>version_string 的声明<br/>+ main 的函数体"]
-        A2["<b>hello.o</b><br/>main：已定义<br/>version_string：只有一条调用，地址留空"]
+        A1["<b>hello.cpp 的翻译单元</b><br/>• version_string 的声明<br/>• main 的函数体"]
+        A2["<b>hello.o</b><br/>• main：已定义<br/>• version_string：只有一条调用，地址留空"]
         A1 --> A2
     end
     subgraph TU2["编译 Version.cpp：看不到 hello.cpp"]
         direction TB
-        B1["<b>Version.cpp 的翻译单元</b><br/>version_string 的声明<br/>+ version_string 的函数体"]
+        B1["<b>Version.cpp 的翻译单元</b><br/>• version_string 的声明<br/>• version_string 的函数体"]
         B2["<b>Version.o</b><br/>version_string：已定义"]
         B1 --> B2
     end
-    L["<b>链接器</b><br/>第一次同时看到两个 .o，<br/>把 hello.o 的调用对到 Version.o 的定义"]
+    L["<b>链接器</b><br/>• 第一次同时看到两个 .o<br/>• 把 hello.o 的调用对到 Version.o 的定义"]
     H -- "#include 粘贴" --> TU1
     H -- "#include 粘贴" --> TU2
     TU1 --> L
@@ -323,14 +324,14 @@ clang++ -std=c++17 -Wall -fPIC -I. -c minic10/core/Version.cpp -o Version.o
 
 ![链接做的两件事。左：链接前两个 .o 各有自己的符号表，hello.o 引用（U）version_string 而 Version.o 定义（T）它，地址都从 0 起；右：链接后的可执行文件装进进程的虚拟地址空间——代码段、数据段、堆、栈、动态库映射区各占一段——① 符号解析把每个 U 对到恰好一个 T，② 重定位把占位地址改成最终地址](/img/in-post/cpp-linking-symbol-resolution-and-relocation.svg)
 
-上面这张图画出这两件事。左边是链接前的两个 `.o`：各自的代码从地址 0 开始排，`hello.o` 的符号表里 `version_string` 标着 `U`（引用了、没定义），`Version.o` 里标着 `T`（定义了、对外可见）。右边是链接后的样子：可执行文件被装进进程的**虚拟地址空间**——每个进程一份，从低到高依次是代码段（`.text`）、全局变量（`.data` / `.bss`）、向上生长的堆、动态库的映射区、向下生长的栈；链接器给 `main` 和 `version_string` 各定下一个最终地址，再把 `hello.o` 里 `call ???` 的占位改成 `version_string` 的真实地址。第五章会用 `nm` 看这些字母。图里画的是 `version_string` 直接链进可执行文件的情况；它在 `.so` 里时，② 重定位这一步要推迟到运行时，见下面[「第五个阶段：加载」](#6-第五个阶段加载)一节。
+上图的左边是链接前的两个 `.o`：各自的代码从地址 0 开始排，`hello.o` 的符号表里 `version_string` 标着 `U`（引用了、没定义），`Version.o` 里标着 `T`（定义了、对外可见）。右边是链接后的样子：可执行文件被装进进程的**虚拟地址空间**——每个进程一份，从低到高依次是代码段（`.text`）、全局变量（`.data` / `.bss`）、向上生长的堆、动态库的映射区、向下生长的栈；链接器给 `main` 和 `version_string` 各定下一个最终地址，再把 `hello.o` 里 `call ???` 的占位改成 `version_string` 的真实地址。第五章会用 `nm` 看这些字母。图里画的是 `version_string` 直接链进可执行文件的情况；它在 `.so` 里时，② 重定位这一步要推迟到运行时，见下面[「第五个阶段：加载」](#6-第五个阶段加载)一节。
 
 ```bash title='两条链接命令：编 libminic10.so 与链 hello'
 clang++ -std=c++17 -shared -o libminic10.so Version.o
 clang++ -std=c++17 -I. examples/hello.cpp -L. -lminic10 -o hello
 ```
 
-第一条把 `Version.o` 链接成动态库；第二条编译 `hello.cpp`，并把它对 `minic10::version_string()` 的引用解析到 `libminic10.so` 里的定义。两条命令里的每个选项：
+第一条把 `Version.o` 链接成动态库；第二条编译 `hello.cpp`，并把它对 `minic10::version_string()` 的引用解析到 `libminic10.so` 里的定义。
 
 | 选项 | 含义 | 出现在 |
 |---|---|---|
@@ -442,7 +443,7 @@ C10_API std::ostream& operator<<(std::ostream& stream, const Device& device);
 } // namespace c10
 ```
 
-先认几个 Java 里没有的记号，后文会反复出现：
+这段代码里有几个 Java 没有的记号，后文会反复出现：
 
 | 记号 | 含义 | Java 里 |
 |---|---|---|
@@ -455,7 +456,7 @@ C10_API std::ostream& operator<<(std::ostream& stream, const Device& device);
 
 Table: c10/core/Device.h 里 Java 没有的记号
 
-注意三种成员：
+**说明**：这段代码里有三种成员。
 
 - ① `Device(DeviceType, DeviceIndex)`、`is_cuda()`、`validate()` **在类内直接给出函数体**。类内定义的成员函数隐含 `inline`（第四章解释为什么这样就不违反 ODR）。它们一两行就完，放在头文件里让编译器可以内联。
 - ② `Device(const std::string&)` 和 `str()` **只有声明**。它们的定义在 `c10/core/Device.cpp`（代码里标 ②）：
@@ -533,9 +534,9 @@ Table: 头文件通常包含的内容
 
 ### 4. 为什么改一个头文件要重编半个项目
 
-现在可以回答开头的问题了。`#include` 是文本粘贴，`Device.h` 的内容是每一个包含它的翻译单元的一部分。改了 `Device.h`，所有包含它的翻译单元的**输入**都变了，构建系统（CMake/Ninja 通过编译器生成的依赖文件 `.d` 追踪这种关系）必须把它们全部重编。
+`#include` 是文本粘贴，`Device.h` 的内容是每一个包含它的翻译单元的一部分。改了 `Device.h`，所有包含它的翻译单元的**输入**都变了，构建系统（CMake/Ninja 通过编译器生成的依赖文件 `.d` 追踪这种关系）必须把它们全部重编。
 
-看看 `c10/core/ScalarType.h` 开头包含了多少东西：
+`c10/core/ScalarType.h` 开头包含的头文件：
 
 ```cpp title='c10/core/ScalarType.h 开头包含的头文件列表'
 #pragma once
@@ -563,7 +564,7 @@ Table: 头文件通常包含的内容
 
 `ScalarType` 是 dtype，几乎每一个 ATen 文件都要用它。改一下 `c10/util/Half.h`，`ScalarType.h` 的所有包含者都要重编，也就是几乎整个 `libtorch_cpu.so`——上千个翻译单元，一小时级别。这就是 PyTorch 开发者对"往 c10 头文件里加东西"极其谨慎的原因，也是 `c10/CMakeLists.txt` 开头那段注释的背景（[下篇「三个命名空间对应三个层次」一节](/cpp-project-layout-namespaces-libraries-and-cmake.html#2-三个命名空间对应三个层次)）。
 
-Java 里改一个类，Gradle 这类构建工具的增量编译按类之间的依赖和对外签名（ABI）是否变化决定重编范围，通常到直接依赖它的类为止。C++ 的粒度是"文本包含"，粗得多——两边画出来：
+Java 里改一个类，Gradle 这类构建工具的增量编译按类之间的依赖和对外签名（ABI）是否变化决定重编范围，通常到直接依赖它的类为止。C++ 的粒度是"文本包含"，粗得多。
 
 ```mermaid
 %% 图：同一个改动在两种语言里的重编范围：Java 增量编译到直接依赖就停，C++ 所有 #include 它的翻译单元全部重编
@@ -586,7 +587,7 @@ flowchart LR
     class JA,JB,JC skip
 ```
 
-同一个改动在两种语言里的重编范围。Java 里 `Half` 的改动只要不改它对外的签名，增量编译到 `ScalarType` 就停了；C++ 里 `Half.h` 的文本是每个间接包含它的翻译单元的一部分，改一个字节，上千个 `.cpp` 的输入都变了。这带来了 C++ 项目特有的两个工程习惯：
+**说明**：Java 里 `Half` 的改动只要不改它对外的签名，增量编译到 `ScalarType` 就停了；C++ 里 `Half.h` 的文本是每个间接包含它的翻译单元的一部分，改一个字节，上千个 `.cpp` 的输入都变了。这带来了 C++ 项目特有的两个工程习惯：
 
 **1、前向声明（forward declaration）。** 一行 `class Tensor;` 只告诉编译器「有一个叫 `Tensor` 的类」，不说它有哪些成员、多大。够不够用，看编译器需不需要知道它的大小：
 
@@ -773,7 +774,7 @@ inline bool isFloatingType(ScalarType t) {
 #    instruction and crashes.
 ```
 
-源码相同、编译选项不同（`-mavx2` 与否）→ 机器码不同 → ODR 违反 → 在不支持 AVX2 的机器上非法指令崩溃。PyTorch 的解法是控制链接顺序，让非 AVX 版本先被链接器看到。这个注释值得记住：**ODR 关心的是"定义相同"，而"相同"包括编译方式。**
+源码相同、编译选项不同（`-mavx2` 与否）→ 机器码不同 → ODR 违反 → 在不支持 AVX2 的机器上非法指令崩溃。PyTorch 的解法是控制链接顺序，让非 AVX 版本先被链接器看到。这段注释说明：**ODR 关心的是"定义相同"，而"相同"包括编译方式。**
 
 ### 4. `static` 与匿名命名空间：内部链接
 
@@ -820,7 +821,12 @@ REGISTER_DISPATCH(div_true_stub, &div_true_kernel)
 // ...
 ```
 
-这样做有两个好处：不同 kernel 文件里同名的辅助函数不会冲突；符号不导出，`.so` 的符号表更小，加载更快。[《宏、静态注册与代码生成》](/cpp-macros-static-registration-and-codegen.html)讲静态注册时会重看这个文件。
+这样做有两个好处：
+
+1. 不同 kernel 文件里同名的辅助函数不会冲突；
+2. 符号不导出，`.so` 的符号表更小，加载更快。
+
+[《宏、静态注册与代码生成》](/cpp-macros-static-registration-and-codegen.html)讲静态注册时会重看这个文件。
 
 内部链接是**真的没有外部可见的名字**：别的翻译单元即使写了一行同名的声明，链接时也对不上这个符号。
 
@@ -993,7 +999,10 @@ flowchart LR
 
 ### 4. 符号可见性：`.so` 导出了什么
 
-动态库有自己的"公开/私有"概念。默认情况下，`.so` 里所有外部链接的符号都被导出（`nm -D` 能看到），任何人都能链接到它们。这有两个问题：符号表巨大（`libtorch_cpu.so` 有几十万个符号），加载慢；内部实现细节被人依赖，无法改动。
+动态库有自己的"公开/私有"概念。默认情况下，`.so` 里所有外部链接的符号都被导出（`nm -D` 能看到），任何人都能链接到它们。这有两个问题：
+
+1. 符号表巨大（`libtorch_cpu.so` 有几十万个符号），加载慢；
+2. 内部实现细节被人依赖，无法改动。
 
 GCC/Clang 用 `-fvisibility=hidden` 把默认改成"全部不导出"，再用 `__attribute__((visibility("default")))` 逐个标出要导出的。一个最小的例子，库里三个函数，只有一个标了导出：
 
@@ -1077,7 +1086,7 @@ Table: PyTorch 各动态库的导出宏
 
 每个宏外面那层 `#ifdef C10_BUILD_MAIN_LIB … #else … #endif` 是为 Windows 准备的。Windows 要求同一个声明在两种场合写法不同：编译这个库自己时写 `dllexport`（导出），别的库包含这个头文件时写 `dllimport`（导入）。于是需要一个开关告诉头文件"现在是不是在编译这个库本身"，这个开关就是 `C10_BUILD_MAIN_LIB`：CMake 只在编译 `libc10.so` 的源文件时加上 `-DC10_BUILD_MAIN_LIB`（`c10/CMakeLists.txt` 里的 `target_compile_options(c10 PRIVATE "-DC10_BUILD_MAIN_LIB")`，[下篇「小工程的每条命令在 PyTorch 里的写法」一节](/cpp-project-layout-namespaces-libraries-and-cmake.html#1-小工程的每条命令在-pytorch-里的写法)会看到），其余几个库的开关见上表第三列。在 Linux 上 `C10_IMPORT` 就定义成 `C10_EXPORT`，两个分支展开结果相同，读代码时可以直接把 `C10_API` 当成"导出"。
 
-现在可以回答开头 `stub.c` 里那行声明的作用了：
+开头 `stub.c` 里那行声明的作用：
 
 ```c title='stub.c 里给 PyInit__C 加导出属性的声明'
 __attribute__((visibility("default"))) PyObject* PyInit__C(void);
@@ -1090,7 +1099,7 @@ __attribute__((visibility("default"))) PyObject* PyInit__C(void);
 
 实际上 `_C` 是由 `setup.py` 的 setuptools `Extension` 编译的（[下篇「`stub.c` 与 `setup.py`：`_C` 是怎么编出来的」一节](/cpp-project-layout-namespaces-libraries-and-cmake.html#2-stubc-与-setuppy_c-是怎么编出来的)），没有加 `-fvisibility=hidden`，所有符号默认导出，去掉这行也能工作。PyTorch 仍然显式写上它，这样以后编译选项改成 `-fvisibility=hidden` 也不会出问题。
 
-[《宏、静态注册与代码生成》的「符号可见性：注册为什么会消失」一章](/cpp-macros-static-registration-and-codegen.html#八符号可见性注册为什么会消失)会详细讨论可见性如何影响静态注册。这里只需要建立一个直觉：**一个符号在 PyTorch 的 `.so` 里能不能被扩展链接到，取决于它的声明上有没有 `C10_API`/`TORCH_API`**。没有这个宏的函数，即使在头文件里声明了，链接扩展时也会 undefined reference。这是给 PyTorch 加新 API 时最常见的遗漏之一。
+[《宏、静态注册与代码生成》的「符号可见性：注册为什么会消失」一章](/cpp-macros-static-registration-and-codegen.html#八符号可见性注册为什么会消失)会详细讨论可见性如何影响静态注册。这里只需要知道：**一个符号在 PyTorch 的 `.so` 里能不能被扩展链接到，取决于它的声明上有没有 `C10_API`/`TORCH_API`**。没有这个宏的函数，即使在头文件里声明了，链接扩展时也会 undefined reference。这是给 PyTorch 加新 API 时最常见的遗漏之一。
 
 > [!NOTE] 与 Java 对照：public 与符号可见性
 > 两者都在回答「对库外暴露什么」，层次不同。Java 的 `public` / 包私有写在语言里，由编译器和 JVM 检查。C++ 的 `public` / `private` 只管类成员的访问，与导出无关：一个 `public` 成员函数如果没有 `C10_API` 这类标记，在 `-fvisibility=hidden` 下就不进 `.so` 的动态符号表，别的库在链接期找不到它。Java 9 模块的 `exports` 是包一级的导出声明，比 `public` 更接近这里的可见性。
@@ -1158,7 +1167,7 @@ sequenceDiagram
 >
 > Table: Java 与 C++ 的「找不到」错误对应
 
-**2、只对名字，不对类型。** `ld.so` 按符号名查表，名字对上就填地址。修饰名里只有参数类型的名字，返回值类型、结构体里有哪些字段都不检查，靠的是两边用同一份头文件编译。下面是一个可以照着跑的例子，库和程序共用一个头文件：
+**2、只对名字，不对类型。** `ld.so` 按符号名查表，名字对上就填地址。修饰名里只有参数类型的名字，返回值类型、结构体里有哪些字段都不检查，靠的是两边用同一份头文件编译。**例子**：库和程序共用一个头文件。
 
 ```cpp title='Options.h、Options.cpp、app.cpp：库和程序共用一个结构体'
 // Options.h
@@ -1222,7 +1231,7 @@ Linux 上的输出形如：
 	...
 ```
 
-`libminic10.so => not found`——链接期用 `-L.` 找到了它，但加载期 `ld.so` 不知道去当前目录找。这就是下一小节。
+`libminic10.so => not found`——链接期用 `-L.` 找到了它，但加载期 `ld.so` 不知道去当前目录找，它的搜索规则见下一小节。
 
 ### 2. 搜索路径：`LD_LIBRARY_PATH`、RPATH、RUNPATH、`$ORIGIN`
 
@@ -1234,7 +1243,7 @@ Linux 上的输出形如：
 4. `/etc/ld.so.cache`（由 `ldconfig` 从 `/etc/ld.so.conf` 生成）；
 5. 默认目录 `/lib`、`/usr/lib`（及 64 位变体）。
 
-第 1 条和第 3 条容易看混：老式的 `DT_RPATH` 排在 `LD_LIBRARY_PATH` **之前**，新式的 `DT_RUNPATH` 排在它**之后**，而且二进制里一旦有 `DT_RUNPATH`，`DT_RPATH` 就整个被忽略。画成判断流程：
+第 1 条和第 3 条容易看混：老式的 `DT_RPATH` 排在 `LD_LIBRARY_PATH` **之前**，新式的 `DT_RUNPATH` 排在它**之后**，而且二进制里一旦有 `DT_RUNPATH`，`DT_RPATH` 就整个被忽略。
 
 ```mermaid
 %% 图：ld.so 为一个 DT_NEEDED 库找文件的顺序：DT_RPATH 只在没有 DT_RUNPATH 时生效，LD_LIBRARY_PATH 夹在两者之间
@@ -1254,11 +1263,11 @@ flowchart TB
 
 三个可控的手段：
 
-**`LD_LIBRARY_PATH`**：最省事，也最脏——它影响进程里所有库的查找，经常导致"设了 CUDA 路径结果 libstdc++ 也被换掉了"这种事故。`torch/__init__.py` 里有一段注释提到过这类问题（`_load_global_deps` 函数里关于 `nvjitlink` 的注释：设了 `LD_LIBRARY_PATH` 后系统会选到错误/旧版本的库）。适合调试，不适合部署。
+**1、`LD_LIBRARY_PATH`**：最省事，也最脏——它影响进程里所有库的查找，经常导致"设了 CUDA 路径结果 libstdc++ 也被换掉了"这种事故。`torch/__init__.py` 里有一段注释提到过这类问题（`_load_global_deps` 函数里关于 `nvjitlink` 的注释：设了 `LD_LIBRARY_PATH` 后系统会选到错误/旧版本的库）。适合调试，不适合部署。
 
-**RPATH/RUNPATH**：把搜索路径**烧进二进制**。链接时加 `-Wl,-rpath,/path/to/lib`。现代链接器默认写的是 `DT_RUNPATH`（可以被 `LD_LIBRARY_PATH` 覆盖，且不传递给依赖的依赖），加 `-Wl,--disable-new-dtags` 才写老的 `DT_RPATH`。
+**2、RPATH/RUNPATH**：把搜索路径**烧进二进制**。链接时加 `-Wl,-rpath,/path/to/lib`。现代链接器默认写的是 `DT_RUNPATH`（可以被 `LD_LIBRARY_PATH` 覆盖，且不传递给依赖的依赖），加 `-Wl,--disable-new-dtags` 才写老的 `DT_RPATH`。
 
-**`$ORIGIN`**：RPATH 里的特殊标记，表示"这个二进制自己所在的目录"。`-Wl,-rpath,'$ORIGIN/lib'` 让程序无论被拷到哪里都能找到它旁边 `lib/` 目录里的库。这正是 pip 包能工作的原因。`setup.py` 里 `_C` 扩展的链接参数：
+**3、`$ORIGIN`**：RPATH 里的特殊标记，表示"这个二进制自己所在的目录"。`-Wl,-rpath,'$ORIGIN/lib'` 让程序无论被拷到哪里都能找到它旁边 `lib/` 目录里的库。这正是 pip 包能工作的原因。`setup.py` 里 `_C` 扩展的链接参数：
 
 ```python title='setup.py 里 _C 扩展的 rpath 参数：$ORIGIN / @loader_path'
     def make_relative_rpath_args(path: str) -> list[str]:
@@ -1414,16 +1423,17 @@ else:
 ```
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：import torch 时两种符号作用域：运行时依赖库进全局作用域，libtorch 自己留在局部作用域
 flowchart TB
     PY["<b>torch/__init__.py</b><br/>1. _load_global_deps()<br/>2. from torch._C import *"]
     subgraph GS["全局作用域（RTLD_GLOBAL）"]
-        GD["<b>libtorch_global_deps.so</b><br/>空文件 empty.c 编成，<br/>只有 DT_NEEDED"]
+        GD["<b>libtorch_global_deps.so</b><br/>• 空文件 empty.c 编成<br/>• 只有 DT_NEEDED"]
         DEPS["MKL、cudart 等运行时库"]
         GD -->|"DT_NEEDED"| DEPS
     end
     subgraph LS["局部作用域（RTLD_LOCAL）"]
-        EXT["<b>torch/_C.cpython-312-….so</b><br/>stub.c 编成，导出 PyInit__C"]
+        EXT["<b>torch/_C.cpython-312-….so</b><br/>• stub.c 编成<br/>• 导出 PyInit__C"]
         TP["libtorch_python.so"]
         TC["libtorch_cpu.so"]
         C10["libc10.so"]
@@ -1511,7 +1521,7 @@ torch/include/torch/csrc/api/include/torch/all.h:5:2: error: C++20 or later comp
 
 换成 `-std=c++20` 即可。这正是"编译扩展时的 `-std=` 要跟 PyTorch 保持一致"的实例：标准由你装的那个 wheel 决定，不由文章决定。下面的输出用 `-std=c++20` 编出，4.7 秒——一个 12 行的程序，因为 `torch/torch.h` 展开后是几十万行的翻译单元。
 
-这一步只需要头文件，不需要任何库。看一下它引用了什么：
+这一步只需要头文件，不需要任何库。用 `nm` 看它引用了哪些符号：
 
 ```bash title='用 nm 看 hello_torch.o 引用了哪些未定义符号'
 nm -C hello_torch.o | grep ' U ' | grep -E 'at::|c10::|torch::' | head -8
@@ -1629,7 +1639,7 @@ nm -DC $TORCH_DIR/lib/libc10.so | grep 'c10::Device::str'   # macOS: nm -C libc1
 
 Table: 手写 g++ 参数与 CMake 的对应
 
-[《构建、调试与测试工具链》](/cpp-build-debug-and-test-toolchain.html)会系统讲 CMake。这里的目的是让读者知道：**CMake 生成的最终命令和手写的没有本质区别，出了链接问题可以把 `ninja -v` 打出的命令拿出来单独跑。**
+[《构建、调试与测试工具链》](/cpp-build-debug-and-test-toolchain.html)会系统讲 CMake。这里只需要知道：**CMake 生成的最终命令和手写的没有本质区别，出了链接问题可以把 `ninja -v` 打出的命令拿出来单独跑。**
 
 ## 八、本文小结
 

@@ -54,9 +54,9 @@ flowchart TB
         LPY --> LCPU["libtorch_cpu.so<br/>（经空壳 libtorch.so）"]
         LCPU --> LC10["libc10.so"]
     end
-    WHEEL["<b>wheel：site-packages/torch/</b><br/>_C.cpython-*.so、lib/、include/、share/cmake/"]
-    RUN["<b>import torch</b><br/>dlopen _C，ld.so 沿 DT_NEEDED 把整条链加载进来"]
-    EXT["<b>下游扩展</b><br/>cpp_extension、vLLM 的 find_package(Torch)"]
+    WHEEL["<b>wheel：site-packages/torch/</b><br/>• _C.cpython-*.so<br/>• lib/<br/>• include/<br/>• share/cmake/"]
+    RUN["<b>import torch</b><br/>• dlopen _C<br/>• ld.so 沿 DT_NEEDED 把整条链加载进来"]
+    EXT["<b>下游扩展</b><br/>• cpp_extension<br/>• vLLM 的 find_package(Torch)"]
     TU -- "namespace 关键字（第二章）" --> SYM
     TU -- "目录由谁收进清单（第三章）" --> TGT
     SYM -- "符号进哪个库与前缀无关（第二章）" --> LIBS
@@ -225,7 +225,7 @@ vLLM 的 `csrc/` 没有自己的顶层命名空间约定，大部分 kernel 直�
 
 ### 5. 一个命名空间可以横跨多个库
 
-命名空间和库没有对应关系，这一点必须明确。`torch::` 命名空间里的 `torch::autograd::Engine` 在 `libtorch_cpu.so`（`torch/csrc/autograd/engine.cpp` 在 `build_variables.bzl` 的 `libtorch_core_sources` 列表里），而 `torch::autograd::PyNode` 在 `libtorch_python.so`（`torch/csrc/autograd/python_function.cpp` 在 `libtorch_python_core_sources` 里）。同一个目录 `torch/csrc/autograd/`、同一个命名空间，两个库。区分它们的规则是**是否 `#include <Python.h>`**：碰 Python 对象的进 `libtorch_python.so`，不碰的进 `libtorch_cpu.so`。`torch/csrc/README.md` 开头一句话说明了这个分界：
+命名空间和库没有对应关系。`torch::` 命名空间里的 `torch::autograd::Engine` 在 `libtorch_cpu.so`（`torch/csrc/autograd/engine.cpp` 在 `build_variables.bzl` 的 `libtorch_core_sources` 列表里），而 `torch::autograd::PyNode` 在 `libtorch_python.so`（`torch/csrc/autograd/python_function.cpp` 在 `libtorch_python_core_sources` 里）。同一个目录 `torch/csrc/autograd/`、同一个命名空间，两个库。区分它们的规则是**是否 `#include <Python.h>`**：碰 Python 对象的进 `libtorch_python.so`，不碰的进 `libtorch_cpu.so`。`torch/csrc/README.md` 开头一句话说明了这个分界：
 
 ```text title='torch/csrc/README.md：csrc 依赖 lib，反之不然'
 The csrc directory contains all of the code concerned with integration
@@ -244,13 +244,14 @@ versa.
 ### 1. 目录 → 库
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 200}}}%%
 %% 图：PyTorch 源码目录到 torch/lib 里的 .so：实线是编进哪个库，虚线是库依赖哪个库
 flowchart TD
     subgraph SRC[源码目录]
         C10[c10/]
         ATEN[aten/src/ATen/]
-        CSRC_CPP[torch/csrc/ 中不含 Python.h 的部分<br/>autograd 引擎、jit、api/、distributed 核心]
-        CSRC_PY[torch/csrc/ 中含 Python.h 的部分<br/>Module.cpp、autograd/python_*.cpp、utils/pybind.h]
+        CSRC_CPP["<b>torch/csrc/ 中不含 Python.h 的部分</b><br/>• autograd 引擎<br/>• jit<br/>• api/<br/>• distributed 核心"]
+        CSRC_PY["<b>torch/csrc/ 中含 Python.h 的部分</b><br/>• Module.cpp<br/>• autograd/python_*.cpp<br/>• utils/pybind.h"]
         STUB[torch/csrc/stub.c]
     end
     subgraph LIB[torch/lib/ 里的 .so]
@@ -258,9 +259,9 @@ flowchart TD
         LC10CUDA[libc10_cuda.so]
         LCPU[libtorch_cpu.so]
         LCUDA[libtorch_cuda.so]
-        LTORCH[libtorch.so<br/>空壳，只有 DT_NEEDED]
+        LTORCH["<b>libtorch.so</b><br/>空壳，只有 DT_NEEDED"]
         LPY[libtorch_python.so]
-        LGD[libtorch_global_deps.so<br/>空壳，只有 DT_NEEDED]
+        LGD["<b>libtorch_global_deps.so</b><br/>空壳，只有 DT_NEEDED"]
     end
     CEXT[torch/_C.cpython-*.so]
     C10 --> LC10
@@ -730,7 +731,7 @@ flowchart TB
 
 翻译成编译命令就是：用 C 编译器编 `stub.c`，`-L torch/lib -ltorch_python`，再加 `-Wl,-rpath,$ORIGIN/lib`，产物自动带上 `.cpython-312-x86_64-linux-gnu` 这样的后缀。相当于小工程里的 `add_executable(app main.cpp)` 加 `target_link_libraries(app PRIVATE binding)`。
 
-现在回到开头的 `stub.c`，每一行都能解释了：
+回到开头的 `stub.c`：
 
 ```c title='stub.c 逐行注释：每一行编成什么、链到哪'
 #include <Python.h>                         // PyObject、PyMODINIT_FUNC 的声明
@@ -798,14 +799,20 @@ flowchart TB
 
 所以 `site-packages/torch/` 是一份自带 `include/`、`lib/`、`share/cmake/` 的完整 C++ SDK。任何扩展——不管用 `torch.utils.cpp_extension`、vLLM 那样的 CMake，还是[上篇第七章](/cpp-compilation-model-from-cpp-to-shared-object.html#七实践一手写编译命令链接一个-libtorch-程序)手写的 `g++`——找的都是这三个目录。
 
-两点补充：
+**补充**：
 
 - `setup.py` 还支持把一个 wheel 拆成两个（环境变量 `BUILD_LIBTORCH_WHL` 与 `BUILD_PYTHON_ONLY`）：`libtorch.so` 及其依赖打成不带 `_C` 的 `torch_no_python`，Python 部分打成另一个。
 - vLLM 的 `setup.py` 是这条流水线的下游：它调 CMake 构建自己的 `_C.abi3.so`，对 PyTorch 的依赖全部经 `find_package(Torch)` 解析，所以 vLLM 的 wheel 必须和特定的 PyTorch 版本配对（[《与 Python 之间》](/cpp-pybind11-python-c-api-and-abi.html)）。
 
 ## 五、实践二：mini-c10 的目录结构与第一个可链接的库
 
-mini-c10 是贯穿全系列的练手项目，模仿 `c10/` 和 ATen Dispatcher 的核心结构。本篇只做三件事：建目录、写 CMake 骨架、编出第一个能被链接的 `libminic10.so`。后面每一篇往里加文件。
+mini-c10 是贯穿全系列的练手项目，模仿 `c10/` 和 ATen Dispatcher 的核心结构。本篇只做三件事：
+
+1. 建目录；
+2. 写 CMake 骨架；
+3. 编出第一个能被链接的 `libminic10.so`。
+
+后面每一篇往里加文件。
 
 ### 1. 目录结构
 
@@ -838,7 +845,6 @@ mini-c10/
 └── test/                         # 《构建、调试与测试工具链》
 ```
 
-和 PyTorch 的三个维度逐项对照：
 
 | 维度 | mini-c10 | PyTorch |
 |---|---|---|

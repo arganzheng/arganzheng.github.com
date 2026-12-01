@@ -86,7 +86,7 @@ flowchart TB
     subgraph DISP["分发层：运行期选 kernel，不经过虚函数"]
         KS["<b>DispatchKeySet</b><br/>从 Tensor 参数和线程局部状态算出的位集合"]
         TBL["<b>OperatorEntry::dispatchTable_</b><br/>std::array&lt;KernelFunction, N&gt;，每个算子一张"]
-        KF["<b>KernelFunction</b><br/>类型擦除的 kernel：functor_、boxed 函数指针、void* 形式的 unboxed 函数指针"]
+        KF["<b>KernelFunction</b><br/>• 类型擦除的 kernel<br/>• functor_<br/>• boxed 函数指针<br/>• void* 形式的 unboxed 函数指针"]
         KS -- "最高优先级的 key 换成数组下标（第九章）" --> TBL
         TBL -- "取出一项" --> KF
     end
@@ -145,7 +145,7 @@ Table: 本文的章节安排
 
 C++ 的成员函数默认**不虚**：调用哪个函数在编译期按变量的静态类型定下。只有显式标 `virtual` 的才参与运行期分派，调用点按对象的实际类型选实现。
 
-一个最小例子：
+**例子**：
 
 ```cpp title="Shape、Circle、Square：virtual、纯虚、override、final 的最小例子"
 struct Shape {                       // 抽象类：有纯虚函数，不能直接实例化
@@ -167,7 +167,7 @@ struct Square : Shape {
 };
 ```
 
-几个关键字的含义：
+**说明**：
 
 - `virtual`：声明这个函数参与运行期分派。派生类里覆盖它时可以不重写 `virtual`（继承下来的虚性不会丢），但习惯上写 `override`。
 - `override`（C++11）：告诉编译器"要覆盖基类的一个虚函数"。如果基类里没有签名一致的虚函数，编译报错。不写它，签名写错（比如漏了 `const`）时得到的是一个新的、不覆盖任何东西的函数，编译照样通过。PyTorch 的 clang-tidy 规则要求所有覆盖都写 `override`。
@@ -237,7 +237,7 @@ C++ 虚调用的实现是公开的、可预测的，而且会直接影响对象�
 > [!NOTE] 与 Java 对照：虚调用能不能被优化掉
 > Java 的 `invokevirtual` 语义相同，但执行它的是 JIT：HotSpot 靠类层次分析和运行期收集的类型信息，通常能把只见过一种实际类型的热点调用点内联成直接调用，假设失效时再退回去。C++ 没有运行期的这一层，编译时证明不了实际类型，那次间接跳转就一直留在机器码里。所以在 Java 里"接口调用很便宜"的经验不能带到 C++ 的热路径上。
 
-用上一节的 `Shape` / `Circle` / `Square` 画出来就是下面这样。两个对象各自开头有一个 vptr，指向**所属类**的 vtable；两张 vtable 槽位顺序一致（0 析构、1 `area`、2 `name`），`Square` 没覆盖 `name`，它的第 2 槽仍然指向 `Shape::name`。`s->area()` 就是沿着"对象 → vptr → 第 1 槽 → 函数"跳三次：
+以上一节的 `Shape` / `Circle` / `Square` 为例：两个对象各自开头有一个 vptr，指向**所属类**的 vtable；两张 vtable 槽位顺序一致（0 析构、1 `area`、2 `name`），`Square` 没覆盖 `name`，它的第 2 槽仍然指向 `Shape::name`。`s->area()` 就是沿着"对象 → vptr → 第 1 槽 → 函数"跳三次：
 
 ```mermaid
 %% 图：vtable 的三次跳转：对象 → vptr → 槽位 → 函数，Square 未覆盖的 name 仍指向 Shape::name
@@ -326,7 +326,7 @@ struct TORCH_API OperatorKernel : public c10::intrusive_ptr_target {
 
 ### 4. 为什么 `TensorImpl` 有虚函数而 `Tensor` 没有
 
-[《值、引用与所有权》](/cpp-value-semantics-ownership-and-raii.html)讲了 `Tensor` 是句柄、`TensorImpl` 是实体。从多态的角度再看一遍这个分工。
+[《值、引用与所有权》](/cpp-value-semantics-ownership-and-raii.html)讲了 `Tensor` 是句柄、`TensorImpl` 是实体，这个分工也决定了谁有虚函数。
 
 `at::TensorBase`（`aten/src/ATen/core/TensorBase.h`）和 `at::Tensor`（生成于 `aten/src/ATen/templates/TensorBody.h`）**没有任何虚函数**，析构是 `~TensorBase() noexcept = default;`。原因有三个：
 
@@ -421,7 +421,6 @@ struct TORCH_API NestedTensorImpl : public c10::TensorImpl {
 
 `x.detach()` 最终调 `shallow_copy_and_detach`。它必须是虚的：对一个 `SparseTensorImpl` 做 detach，新建的对象也必须是 `SparseTensorImpl`，而不是裁成 `TensorImpl`。这是经典的"虚拷贝构造"（virtual clone）模式——C++ 构造函数不能是虚的，所以用一个返回智能指针的虚函数代替。Java 里对应的是覆盖 `clone()`。
 
-总结这个分工：
 
 | | `Tensor` | `TensorImpl` |
 |---|---|---|
@@ -611,7 +610,7 @@ inline Return callUnboxedKernelFunction(
 }
 ```
 
-两点需要知道：
+**说明**：
 
 1. 函数指针和 `void*` 互转在标准里是"条件支持"（conditionally-supported），POSIX 要求支持（`dlsym` 返回 `void*` 就依赖它），所有主流平台都可以。
 2. **cast 回去的签名必须和存进去时一字不差**。`Return(OperatorKernel*, DispatchKeySet, const Tensor&, const Tensor&)` 和 `Return(OperatorKernel*, DispatchKeySet, Tensor, Tensor)` 是不同类型，用错了就是 UB——不是编译错误，而是参数按错误的方式压栈，运行时出错或悄悄算错。这就是为什么 `KernelFunction::call<Return, Args...>` 要求调用方**显式写出模板参数**，以及 `OperatorEntry` 要记 `cpp_signature_` 在注册时校验签名（第九章）。
@@ -735,7 +734,7 @@ class function_ref<Ret(Params...)> {
 - 构造时，模板构造函数知道 `Callable` 的具体类型，于是实例化一个静态函数 `callback_fn<Callable>`——它知道怎么把 `intptr_t` cast 回 `Callable*` 并调用 `operator()`。把这个静态函数的地址存进 `callback`，把闭包的地址存进 `callable`。
 - 从此 `function_ref` 本身不再知道 `Callable` 是什么，但 `callback_fn<Callable>` 知道。类型信息被"擦掉"，然后藏在了一个函数指针指向的代码里。
 
-和上一节的 `std::function` 放在一起看，两者都把闭包的类型擦掉了，差别在闭包归谁：
+`std::function` 和 `function_ref` 都把闭包的类型擦掉了，差别在闭包归谁：
 
 ```mermaid
 %% 图：std::function 与 function_ref 持有闭包的方式：一个拥有副本，一个借用调用方栈上的对象
@@ -970,7 +969,6 @@ class Cloneable : public Module {
 
 问题是 2.4 节提过的"虚拷贝构造"：`Module::clone()` 是虚函数，但基类不知道要 `make_shared<哪个类型>`。传统做法是每个子类手写一遍 `clone()`。这里用 CRTP 中间层 `Cloneable<Derived>` 自动生成：它知道 `Derived`，所以能写 `std::make_shared<Derived>(self)`，然后以 `override` 的方式把这个实现挂到 `Module` 的虚函数上。用户写 `struct Linear : Cloneable<Linear>`，就同时得到了运行期多态（`shared_ptr<Module>` 容器）和自动生成的 `clone`。注释最后一句解释了为什么不在 `Module` 本身用 CRTP——那样所有存 `Module` 的地方都得变成模板。
 
-把虚函数、CRTP 和 `Cloneable` 这种混用放在一起对照：
 
 | | 虚函数 | CRTP | CRTP 中间层 + 虚函数 |
 |---|---|---|---|
@@ -1001,7 +999,7 @@ C++ 没有统一基类，也没有默认的运行期类型信息，"把不同类
 > [!NOTE] 与 Java 对照：类型擦除不是泛型擦除
 > Java 不需要这个技巧：所有引用类型都继承 `Object`，对象头里带着类信息，`List<Object>` 天然能装任何对象，取出来 `instanceof` 或强转都有运行期检查。两个"擦除"也不是一回事：Java 的泛型擦除是编译器丢掉类型参数（`List<String>` 在运行期只是 `List`），对象自己的类型信息还在；C++ 的类型擦除是库作者手工把具体类型藏到函数指针后面，外壳里不留任何可以查询的类型信息，还原只能靠那几个"知道 `T`"的函数。
 
-`KernelFunction` 要擦的是 kernel 的**签名**。下面把它拆开看。
+`KernelFunction` 要擦的是 kernel 的**签名**。
 
 ### 2. 三个字段
 
@@ -1017,7 +1015,7 @@ C++ 没有统一基类，也没有默认的运行期类型信息，"把不同类
  */
 ```
 
-先定义两个词：
+两个术语：
 
 - **unboxed**：用普通 C++ 签名调用，`Tensor add(const Tensor& a, const Tensor& b)`。参数在寄存器/栈上，类型在编译期确定。
 - **boxed**：所有参数装进一个 `std::vector<IValue>`（叫 `Stack`），签名统一为 `void(const OperatorHandle&, Stack*)`。kernel 从栈上取参数、把结果压回栈。类型在运行期由 `IValue` 的 tag 确定。
@@ -1051,7 +1049,7 @@ Table: KernelFunction 的三个字段
 
 `OperatorKernel*` 出现在两个函数指针的第一个参数位置上，它就是 `function_ref` 里那个 `intptr_t callable`——"被装进去的东西"的地址。区别是 `KernelFunction` 拥有它（`intrusive_ptr`），而且它有一个公共基类 `OperatorKernel`（只为虚析构存在，2.3 节）。
 
-把三个字段和它们指向的东西画在一起，类型擦除的四步就落到了具体位置：模板工厂在**注册时**实例化两个知道 `KernelFunctor` 的静态函数，把地址存进三个字段；之后 `KernelFunction` 这个非模板类型只拿着这些地址，`KernelFunctor` 这个名字再也不出现。调用时唯一需要恢复的是签名，靠调用方显式给出的 `Args...` 把 `void*` cast 回去（3.3 节）：
+三个字段和它们指向的东西对应类型擦除的四步：模板工厂在**注册时**实例化两个知道 `KernelFunctor` 的静态函数，把地址存进三个字段；之后 `KernelFunction` 这个非模板类型只拿着这些地址，`KernelFunctor` 这个名字再也不出现。调用时唯一需要恢复的是签名，靠调用方显式给出的 `Args...` 把 `void*` cast 回去（3.3 节）：
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 340}}}%%
@@ -1198,7 +1196,7 @@ C10_ALWAYS_INLINE Return KernelFunction::call(
 
 快路径：`unboxed_kernel_func_` 非空 → `callUnboxedKernelFunction`（3.3 节）把 `void*` cast 回 `Return(OperatorKernel*, DispatchKeySet, Args...)` 直接调。慢路径：kernel 只有 boxed 版本 → `BoxedKernelWrapper` 把参数装箱后走 boxed 调用（6.4 节）。
 
-注释里 "Args is intentionally not Args&&" 值得多说一句。`make_boxed_from_unboxed_functor.h` 开头有一段长注释 `[Note: Argument forwarding in the dispatcher]`，核心意思是：完美转发 `template <class T> void f(T&& t)` 会**从实参推导** `T`，而这里的参数类型必须**由 kernel 的签名决定**——因为 cast 回来的签名必须和存进去的一字不差（3.3 节）。所以 dispatcher 里到处是 `template <class T> func(T t) { func2<T>(std::forward<T>(t)); }` 这种"看起来忘了写 `&&`"的写法，它是故意的：`T` 由调用方显式指定，`std::forward<T>` 按指定的 `T` 决定是拷贝、左值引用还是右值引用。
+注释里 "Args is intentionally not Args&&" 的原因如下。`make_boxed_from_unboxed_functor.h` 开头有一段长注释 `[Note: Argument forwarding in the dispatcher]`，核心意思是：完美转发 `template <class T> void f(T&& t)` 会**从实参推导** `T`，而这里的参数类型必须**由 kernel 的签名决定**——因为 cast 回来的签名必须和存进去的一字不差（3.3 节）。所以 dispatcher 里到处是 `template <class T> func(T t) { func2<T>(std::forward<T>(t)); }` 这种"看起来忘了写 `&&`"的写法，它是故意的：`T` 由调用方显式指定，`std::forward<T>` 按指定的 `T` 决定是拷贝、左值引用还是右值引用。
 
 ### 4. boxed 路径：`IValue` 栈与装箱/拆箱
 
@@ -1394,7 +1392,6 @@ TORCH_LIBRARY_IMPL(_, Conjugate, m) {
 
 ### 6. 为什么既有 boxed 又有 unboxed
 
-现在可以回答核心问题的后半句。
 
 **unboxed 是为了快。** `at::add(a, b)` 这样的 C++ 调用，参数类型编译期已知，不应该为了分发而把两个 `Tensor` 装进 `vector<IValue>` 再拆出来。unboxed 路径的总开销是：算 DispatchKeySet（几次位运算）、一次数组下标、一次通过 `void*` 的间接调用。对 `TORCH_FN` 注册的 kernel，间接调用的目标函数体内直接就是 kernel 代码。
 
@@ -1532,7 +1529,7 @@ payload 是一个嵌套 union（类定义末尾）：
   Tag tag{IValue::Tag::None};
 ```
 
-几个 C++ 知识点：
+**说明**：
 
 - union 的所有成员共享同一块内存，同一时刻只有一个"活着"。哪个活着由 union 自己不知道——这就是 `tag` 存在的理由。
 - C++11 之后 union 可以有**非平凡成员**（这里的 `at::Tensor`，它有析构函数），代价是编译器不再自动生成 union 的构造、拷贝、析构，全部要手写。`~Payload() {}` 故意为空，因为它不知道该不该调 `~Tensor()`；这个决定由 `IValue::destroy()` 按 tag 做。
@@ -1805,7 +1802,7 @@ void torchCheckFail(
 
 所以答案是：**`TORCH_CHECK` 失败时抛一个 `c10::Error`**，带函数名、文件、行号和拼好的消息。`TORCH_CHECK_INDEX`、`TORCH_CHECK_VALUE`、`TORCH_CHECK_TYPE`、`TORCH_CHECK_NOT_IMPLEMENTED` 抛对应的子类（通过 `TORCH_CHECK_WITH_MSG(error_t, ...)`）。`TORCH_INTERNAL_ASSERT` 也抛 `c10::Error`，只是消息模板不同、语义上表示"这是 PyTorch 自己的 bug 而不是用户错误"。
 
-和 `TORCH_CHECK` 放在一起理解的是 `[[noreturn]]`（`torchCheckFail`、`reportToTensorTypeError`、`OperatorEntry::reportError` 都有）：告诉编译器这个函数不会返回，于是调用它之后的代码可以按"不可达"优化，也不会报"函数没有返回值"的警告。
+`torchCheckFail`、`reportToTensorTypeError`、`OperatorEntry::reportError` 都标了 `[[noreturn]]`：告诉编译器这个函数不会返回，于是调用它之后的代码可以按"不可达"优化，也不会报"函数没有返回值"的警告。
 
 ### 3. C++ 异常的几条规则
 
@@ -1937,7 +1934,7 @@ pybind11 绑定的函数不用这对宏，而是用 pybind11 自己的异常翻�
 
 ## 九、回到源码：从 `at::add` 到 CPU kernel 的完整链路
 
-前面把零件拆完了，这一节按调用顺序把它们装回去。目标是回答核心问题的前半句：**Dispatcher 拿到 `OperatorHandle` 和参数后，用什么 C++ 机制调到 CPU kernel。** DispatchKeySet 怎么算不展开，只把它当成"从参数得到一个整数下标"。
+这一章按调用顺序回答核心问题的前半句：**Dispatcher 拿到 `OperatorHandle` 和参数后，用什么 C++ 机制调到 CPU kernel。** DispatchKeySet 怎么算不展开，只把它当成"从参数得到一个整数下标"。
 
 ### 1. 入口：torchgen 生成的 `at::_ops::add_Tensor::call`
 
@@ -1974,7 +1971,7 @@ at::Tensor add_Tensor::call(const at::Tensor & self, const at::Tensor & other, c
 }
 ```
 
-两个 C++ 细节：
+**说明**：
 
 - `static auto op = ...`：函数局部静态变量，第一次调用时初始化一次（按名字查表，慢），之后直接用（快）。C++11 保证这个初始化是线程安全的。
 - `add_Tensor::schema` 是 `at::Tensor(const at::Tensor&, const at::Tensor&, const at::Scalar&)` 这个**函数类型**。`typed<schema>()` 返回 `TypedOperatorHandle<schema>`，把签名带进类型里，从此 `op.call(...)` 的参数类型在编译期固定。
@@ -2057,7 +2054,7 @@ C10_ALWAYS_INLINE_UNLESS_MOBILE Return Dispatcher::call(
 
 `C10_ALWAYS_INLINE_UNLESS_MOBILE` 让整个 `Dispatcher::call` 内联进 `add_Tensor::call`，这样从 `at::add` 到 `KernelFunction::call` 之间没有任何函数调用边界，编译器可以把 `Return`、`Args...` 全部当作常量传播。
 
-profiler 分支 `callWithDispatchKeySlowPath` 值得看一眼，它展示了"unboxed 调用临时装箱"：
+profiler 分支 `callWithDispatchKeySlowPath` 展示了"unboxed 调用临时装箱"：
 
 ```cpp title="callWithDispatchKeySlowPath：profiler 需要时临时装箱"
   constexpr auto num_boxed_args = impl::boxed_size<Args...>();
@@ -2200,14 +2197,13 @@ OperatorEntry::AnnotatedKernelContainerIterator OperatorEntry::registerKernel(
 
 开头那段 `TORCH_CHECK(*cpp_signature == ...)` 是第二道签名检查：同一算子在不同 key 下注册的 unboxed kernel 必须签名一致（CPU kernel 和 CUDA kernel 的 C++ 签名不能一个用 `const Tensor&` 一个用 `Tensor`）。`emplace_front` 到 `kernels_`，然后 `updateDispatchTable_` 重算 `dispatchTable_` 对应槽位。`Dispatcher` 是这些操作的唯一入口，它持有一把全局 `std::mutex` 保护所有注册/注销；`lookup` 这条读路径不加锁——`Dispatcher::callBoxed` 上的注释 "this doesn't need the mutex because write operations on the list keep iterators intact" 说明了设计前提：`OperatorEntry` 存在 `std::list` 里，注册新算子不会让已有的句柄失效。
 
-把注册和调用两条路径与两张表画在一起：
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 360}}}%%
 %% 图：OperatorEntry 的两张表：注册写 kernels_ 再重算 dispatchTable_，调用只读 dispatchTable_
 flowchart TB
-    REG["<b>注册路径</b><br/>Dispatcher::registerImpl 调 OperatorEntry::registerKernel<br/>次数少，持有 Dispatcher 的全局 mutex"]
-    CALLP["<b>调用路径</b><br/>DispatchKeySet 经 getDispatchTableIndexForDispatchKeySet<br/>得到最高优先级 key 对应的整数下标 idx<br/>每次算子调用都走，不加锁"]
+    REG["<b>注册路径</b><br/>• Dispatcher::registerImpl 调 OperatorEntry::registerKernel<br/>• 次数少，持有 Dispatcher 的全局 mutex"]
+    CALLP["<b>调用路径</b><br/>• DispatchKeySet 经 getDispatchTableIndexForDispatchKeySet<br/>• 得到最高优先级 key 对应的整数下标 idx<br/>• 每次算子调用都走，不加锁"]
     subgraph OE["OperatorEntry：每个算子一个"]
         direction TB
         KS["<b>kernels_</b><br/>flat_hash_map：DispatchKey → list&lt;AnnotatedKernel&gt;<br/>• CPU：新注册的, 更早注册的<br/>• CUDA：…"]
@@ -2216,7 +2212,7 @@ flowchart TB
     end
     REG -- "emplace_front" --> KS
     CALLP -- "dispatchTable_#91;idx#93;" --> DT
-    DT --> KF["const KernelFunction&amp;<br/>交给 KernelFunction::call"]
+    DT --> KF["<b>const KernelFunction&amp;</b><br/>交给 KernelFunction::call"]
 ```
 
 调用路径从头到尾只碰 `dispatchTable_`；`kernels_` 只出现在注册路径上。同一个 key 重复注册时 `kernels_` 的链表变长，`dispatchTable_` 的槽位数不变，只是内容换成新的 `front()`。
@@ -2272,7 +2268,7 @@ flowchart TD
     M --> N["PopResult&lt;Return&gt;：从栈顶 IValue 取回结果"]
 ```
 
-用本篇的词汇回答核心问题：
+核心问题的答案：
 
 > **用什么机制？** 一张按 `DispatchKey` 下标的 `std::array<KernelFunction, N>`，每项是一个类型擦除的 kernel：一个 `intrusive_ptr<OperatorKernel>`（拥有 kernel 对象，基类只为虚析构存在）加两个函数指针。unboxed 指针被擦成 `void*` 以便所有签名的 kernel 放进同一个数组；调用时按 `TypedOperatorHandle<Return(Args...)>` 携带的签名 cast 回去。签名的正确性由注册时和 `typed<>()` 时的两道 `CppSignature` 检查保证。全程没有虚函数调用，唯一的运行期间接跳转是那一次函数指针调用，指针目标里 kernel 已被内联。
 >
@@ -2712,7 +2708,6 @@ class KernelFunction final {
 }  // namespace minic10
 ```
 
-和真实实现逐一对应：
 
 | mini-c10 | PyTorch |
 |---|---|
@@ -2727,7 +2722,11 @@ class KernelFunction final {
 
 Table: mini-c10 的 KernelFunction 与 PyTorch 的对应
 
-几处值得注意的 C++：`template <auto Func>` 是 C++17 的"自动推导类型的非类型模板参数"，`makeFromUnboxedFunction<&add_cpu>()` 里 `Func` 的类型是 `Tensor(*)(const Tensor&, const Tensor&)`，值是函数地址——比 `TORCH_FN` 少一层宏，但要求 C++17。`intrusive_ptr<OperatorKernel>::reclaim(functor.release())` 把派生类 `intrusive_ptr` 转成基类 `intrusive_ptr`（[《值、引用与所有权》](/cpp-value-semantics-ownership-and-raii.html)里 mini-c10 的 `intrusive_ptr` 没有转换构造函数，真实的 `c10::intrusive_ptr` 有）。`(stack.emplace_back(std::forward<Args>(args)), ...)` 是 C++17 折叠表达式，对参数包里每个参数执行一次逗号左边的表达式。
+**说明**：
+
+- `template <auto Func>` 是 C++17 的"自动推导类型的非类型模板参数"，`makeFromUnboxedFunction<&add_cpu>()` 里 `Func` 的类型是 `Tensor(*)(const Tensor&, const Tensor&)`，值是函数地址——比 `TORCH_FN` 少一层宏，但要求 C++17。
+- `intrusive_ptr<OperatorKernel>::reclaim(functor.release())` 把派生类 `intrusive_ptr` 转成基类 `intrusive_ptr`（[《值、引用与所有权》](/cpp-value-semantics-ownership-and-raii.html)里 mini-c10 的 `intrusive_ptr` 没有转换构造函数，真实的 `c10::intrusive_ptr` 有）。
+- `(stack.emplace_back(std::forward<Args>(args)), ...)` 是 C++17 折叠表达式，对参数包里每个参数执行一次逗号左边的表达式。
 
 ### 4. `dispatch/OperatorEntry.h`
 
@@ -3203,7 +3202,9 @@ registered keys for add: CPU, Meta
 
 Table: demo 注册后各槽位的 KernelFunction 与对应的调用步骤
 
-表里同名的 `wrap_kernel_functor_unboxed::call` 是按各自的 functor 类型实例化出来的不同函数。逐段对照：
+表里同名的 `wrap_kernel_functor_unboxed::call` 是按各自的 functor 类型实例化出来的不同函数。
+
+**说明**：
 
 - 步骤 1：CPU tensor 进来，`computeDispatchKey` 得到 `CPU`，`lookup` 拿到用 `makeFromUnboxedFunction` 注册的 kernel，`unboxed_kernel_func_` 非空，走快路径。`add_cpu` 的形参 `const Tensor&` 直接绑定到 `main` 里的 `a`、`b`，全程没有 `IValue`。
 - 步骤 2：Meta tensor 进来，key 是 `Meta`，`add` 在这个 key 下注册的是 boxed 函数，`unboxed_kernel_func_` 为空 → `KernelFunction::call` 把 `a`、`b` 装进 `Stack`（两次 `IValue(Tensor)` 构造，引用计数各 +1），调 `binary_meta_boxed`，它压回一个 Meta tensor，`std::move(stack[0]).to<Tensor>()` 把结果搬出来。打印的 `stack size=2` 就是装箱后的栈。

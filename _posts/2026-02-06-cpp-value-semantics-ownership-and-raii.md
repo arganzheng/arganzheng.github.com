@@ -47,7 +47,7 @@ at::Tensor scale_shift_cpu(const at::Tensor& x, double alpha, double beta) {
 
 > **`at::Tensor y = x;` 之后 `y` 和 `x` 是什么关系？[^q0] 什么时候数据真正被释放？[^q1]**
 
-读完本文，上面 `TensorBase` 的每一行都应该能读懂；第十章会逐行回头对照。
+第十章会逐行回头对照上面的 `TensorBase`。
 
 ## 一、总览
 
@@ -189,7 +189,7 @@ ptr->x                // 通过指针访问成员，等价于 (*ptr).x
 
 Table: * 与 & 在声明与表达式中的两种含义
 
-这两个符号的双重含义是 C++ 初学者最大的阅读障碍之一。一个可靠的判读办法：紧跟在类型名（`int`、`Tensor`、`const T`）后面的是声明，其余情况是运算。`Tensor&&` 里两个连写的 `&` 是第三种东西（右值引用），第六章讲。
+这两个符号的双重含义是 C++ 初学者最大的阅读障碍之一。可以这样判读：紧跟在类型名（`int`、`Tensor`、`const T`）后面的是声明，其余情况是运算。`Tensor&&` 里两个连写的 `&` 是第三种东西（右值引用），第六章讲。
 
 ### 4. 关键字速查
 
@@ -248,13 +248,12 @@ class intrusive_ptr { T* target_; /* ... */ };  // 类体里可以用 T 声明�
 - **头文件**：`#include <memory>` 引入智能指针，`<utility>` 引入 `std::move`，`<cstdio>` 引入 `printf`。[《编译模型》](/cpp-compilation-model-from-cpp-to-shared-object.html)讲过 `#include` 是文本拼接。
 - **`std::string` / `std::vector`**：与 Java 的 `String`/`ArrayList` 对应的标准库类型，但它们是**值类型**——这正是第三章要讲的第一件事。
 
-有了这些，就可以进入正文了。
 
 ## 三、对象在哪里：栈、堆与值语义
 
 ### 1. 先建立内存的图像
 
-Java 工程师很少需要想"对象在内存的哪个位置"，因为语言不让你看到地址。C++ 里地址随处可见，所以先把图像建立起来。一个正在运行的程序，内存里有两块与本文有关的区域：
+Java 工程师很少需要想"对象在内存的哪个位置"，因为语言不让你看到地址。C++ 里地址随处可见。一个正在运行的程序，内存里有两块与本文有关的区域：
 
 - **栈**（stack）：每次函数调用在栈顶压入一个**栈帧**（stack frame），存放这次调用的参数和局部变量；函数返回时整个栈帧弹出，里面的东西全部消失。分配和释放都只是移动一下栈顶指针，几乎零成本，但生命周期被函数调用严格限制。
 - **堆**（heap）：由 `new`/`malloc` 按需分配、由 `delete`/`free` 归还的区域。生命周期不受函数调用限制，但每次分配要走分配器，有开销，而且**谁分配、谁负责释放**是程序员的责任。
@@ -289,7 +288,7 @@ p.x=1 q.x=3 hp->x=1
 heap object at 0x104f4dc30, pointer variable itself at 0x16b3fec90
 ```
 
-逐行看：
+**说明**：
 
 - `Point` 有两个 `double`，所以一个 `Point` 对象占 16 字节。`p` 和 `q` 是两个不同的对象，地址相差 16——它们在 `main` 的栈帧里紧挨着。
 - `hp` 的**值**等于 `p` 的地址。`hp->x` 就是"顺着 `hp` 找到那个对象，取它的 `x`"，所以是 `p.x` 的 1，不是 `q.x` 的 3。
@@ -315,7 +314,7 @@ heap object at 0x104f4dc30, pointer variable itself at 0x16b3fec90
 > [!NOTE] 与 Java 对照：= 是拷贝，不是多一个引用
 > Java 的 `T b = a;` 让两个引用指向同一个对象，之后 `b.x = 1;` 改的也是 `a.x`；要一份独立的副本得显式调用 `clone()` 或拷贝构造器。C++ 的 `T b = a;` 产生一个新对象，改 `b` 不影响 `a`。`String` / `ArrayList` 在 Java 里赋值只复制引用，对应的 `std::string` / `std::vector` 赋值会把内容整个复制一遍——按 Java 的习惯随手写 `=`，可能就是一次大拷贝。
 
-"嵌在别的对象里"这一点也值得单独强调。C++ 里对象类型的字段就是对象本身：
+C++ 里对象类型的字段就是对象本身，嵌在外层对象里：
 
 ```cpp title="Line 里直接嵌着两个 Point：sizeof 为 32"
 struct Line { Point a; Point b; };   // sizeof(Line) == 32：两个 Point 直接嵌在 Line 里
@@ -396,7 +395,7 @@ dtor      a'
 dtor      a
 ```
 
-对照代码：
+**说明**：
 
 - `Tracer a("a")`：构造 `a`。
 - `Tracer b = a`：调用拷贝构造，得到 `a'`。此刻栈上有两个 `Tracer` 对象。
@@ -441,7 +440,7 @@ a=3 r=3 *p=3
 a=10 b=10 &r==&a? 1
 ```
 
-三点观察：
+**说明**：
 
 1. 通过 `r` 赋值改的就是 `a`。
 2. `&r` 和 `&a` 是同一个地址，`r` 没有自己的存储。
@@ -468,7 +467,7 @@ void f(const at::Tensor& t);   // 按常量引用：零开销，函数内不能�
 void f(at::Tensor& t);         // 按非常量引用：零开销，函数内可以改 t
 ```
 
-选择规则可以归纳成一张表。表里的"临时对象"指没有名字、只在一条语句里存在的对象，比如 `f(x.contiguous())` 中 `x.contiguous()` 的返回值，第六章会给它正式的名字（右值）：
+下表里的"临时对象"指没有名字、只在一条语句里存在的对象，比如 `f(x.contiguous())` 中 `x.contiguous()` 的返回值，第六章会给它正式的名字（右值）：
 
 | 写法 | 拷贝？ | 函数内能修改？ | 能接受临时对象？ | 典型用途 |
 |---|---|---|---|---|
@@ -583,7 +582,7 @@ error: 'this' argument to member function 'get' has type 'const Counter',
 
 如果 `defined()` 不加 `const`，那么 `void f(const at::Tensor& x) { x.defined(); }` 就编不过。这就是为什么写类的时候要给所有"只读"方法加 `const`——否则这个类型没法通过 `const T&` 传递，整个 PyTorch 的算子签名约定就用不了。
 
-**第五，`Tensor` 的 `const` 是浅的。** 这一点要特别小心：`const Tensor&` 保护的是**句柄**不被改（不能让它指向别的 `TensorImpl`），但不保护它**指向的数据**。`mutable_data_ptr()` 在 `TensorBase.h` 里就是 `const` 成员函数：
+**第五，`Tensor` 的 `const` 是浅的。** `const Tensor&` 保护的是**句柄**不被改（不能让它指向别的 `TensorImpl`），但不保护它**指向的数据**。`mutable_data_ptr()` 在 `TensorBase.h` 里就是 `const` 成员函数：
 
 ```cpp title="mutable_data_ptr 是 const 成员函数：Tensor 的 const 是浅的"
   void* mutable_data_ptr() const {
@@ -654,7 +653,13 @@ warning: reference to stack memory associated with local variable 'local' return
 
 `expect_contiguous()` 返回一个"可能是借用、可能是拥有"的包装（`MaybeOwned`，第十章再讲）。如果在一个临时 `Tensor` 上调用它，借用的对象在这个表达式结束时就死了，返回值立刻悬垂。参数列表后面的 `&&` 是"引用限定符"，意思是"这个版本的函数只在临时对象上被调用"，`= delete` 则是"禁止"（第五章）。合起来就是"禁止在临时对象上调用这个函数"，把这种错误从运行期提前到编译期。第六章讲完左值右值之后再回头看这一行会更清楚。
 
-这一章的要点：引用是零开销的别名，`const T&` 是只读输入的默认传参方式；`const` 的五个位置各有含义，其中 `const` 成员函数决定了一个类型能不能在 `const T&` 上使用；`Tensor` 的 `const` 是浅的；裸指针表达非拥有和可空；引用不延长寿命，悬垂是 C++ 特有的风险。
+这一章的要点：
+
+- 引用是零开销的别名，`const T&` 是只读输入的默认传参方式；
+- `const` 的五个位置各有含义，其中 `const` 成员函数决定了一个类型能不能在 `const T&` 上使用；
+- `Tensor` 的 `const` 是浅的；
+- 裸指针表达非拥有和可空；
+- 引用不延长寿命，悬垂是 C++ 特有的风险。
 
 ## 五、六大特殊成员函数与 Rule of Zero/Five
 
@@ -673,7 +678,7 @@ struct T {
 };
 ```
 
-3 和 4 的区别值得停一下：`T b = a;` 是**构造**一个新对象 `b`（此前 `b` 不存在），走拷贝构造；`b = a;` 是给**已经存在**的 `b` 赋新值，走拷贝赋值。后者的签名 `T& operator=(const T&)` 是运算符重载——C++ 允许类为 `=`、`+`、`==`、`[]` 等运算符定义自己的行为，`operator=` 就是 `=` 的定义。它返回 `T&`（`*this` 的引用）是为了支持 `a = b = c;` 这种链式写法。5 和 6 是第六章的主题，这里先知道它们存在。
+3 和 4 的区别：`T b = a;` 是**构造**一个新对象 `b`（此前 `b` 不存在），走拷贝构造；`b = a;` 是给**已经存在**的 `b` 赋新值，走拷贝赋值。后者的签名 `T& operator=(const T&)` 是运算符重载——C++ 允许类为 `=`、`+`、`==`、`[]` 等运算符定义自己的行为，`operator=` 就是 `=` 的定义。它返回 `T&`（`*this` 的引用）是为了支持 `a = b = c;` 这种链式写法。5 和 6 是第六章的主题，这里先知道它们存在。
 
 编译器生成的版本做的事情是"逐成员"（memberwise）操作：默认构造逐成员默认构造，拷贝构造逐成员拷贝构造，拷贝赋值逐成员赋值，析构逐成员析构（逆序）。对只包含 `int`、`double`、`std::string`、`std::vector` 这类成员的结构体，编译器生成的六个函数就是正确的，一个字都不用写——因为 `std::string` 和 `std::vector` 自己知道怎么正确地拷贝和释放。
 
@@ -682,7 +687,7 @@ struct T {
 
 ### 2. 一个 double free 的完整案例
 
-编译器生成的逐成员拷贝在什么时候是**错**的？当类直接管理某种资源（裸内存、文件句柄、引用计数）的时候。看一个最小的例子——一个自己 `new` 内存的缓冲区：
+编译器生成的逐成员拷贝在什么时候是**错**的？当类直接管理某种资源（裸内存、文件句柄、引用计数）的时候。**例子**：一个自己 `new` 内存的缓冲区。
 
 ```cpp title="自己 new 内存的 Buffer：只有构造与析构"
 #include <cstdio>
@@ -711,7 +716,7 @@ free  0x104c09c00
 [进程被系统中止：malloc: pointer being freed was not allocated]
 ```
 
-发生了什么：`Buffer b = a;` 逐成员拷贝，两个对象的 `data` 指向**同一块**堆内存。`main` 结束时 `b` 先析构、`delete[]` 那块内存；然后 `a` 析构、再 `delete[]` 一次同一个地址。这就是 **double free**，C++ 里最经典的内存错误之一。画出来：
+`Buffer b = a;` 逐成员拷贝，两个对象的 `data` 指向**同一块**堆内存。`main` 结束时 `b` 先析构、`delete[]` 那块内存；然后 `a` 析构、再 `delete[]` 一次同一个地址。这就是 **double free**，C++ 里最经典的内存错误之一。
 
 ![double free 的内存图：a 与 b 指向同一块堆内存](/img/in-post/cpp-value-semantics-ownership-and-raii-double-free.svg)
 
@@ -772,7 +777,7 @@ free  0x1009edbc0
 free  0x1009edbe0
 ```
 
-把每条语句执行完之后三个对象各自指向哪块内存列出来（地址取后三位）：
+每条语句执行完之后三个对象各自指向的内存（地址取后三位）：
 
 | 语句 | `a.data` | `b.data` | `c.data` | 这一步打印 |
 |---|---|---|---|---|
@@ -786,7 +791,7 @@ Table: 每条语句之后三个 Buffer 持有的堆块
 
 任何时刻，每块存活的堆内存都恰好只有一个对象的 `data` 指向它——这就是"每个资源只有一个所有者"在表里的样子。对照输出：`b` 拿到了一块新内存（`...bd0`）；`c` 从 `a` 手里**偷**走了 `...bc0`，`a.data` 变成空；`b = c` 时先把 `c` 深拷贝成一个临时对象 `tmp`（`...be0`），再把 `tmp` 和 `b` 的内容交换，函数返回时 `tmp` 析构、顺手释放了 `b` 原来的 `...bd0`——这就是 `after b = c` 之前那行 `free`。最后 `main` 结束，`c`、`b` 逆序析构，各释放自己那块，`a` 的 `data` 是空所以没有打印。每块内存恰好释放一次。
 
-**copy-and-swap** 值得多说一句，因为 `c10::intrusive_ptr` 的赋值也是这么写的（第九章）。赋值运算符最麻烦的地方是：要释放自己原来的资源、要接收新资源、还要处理 `a = a;` 这种自赋值和"拷贝过程中抛异常"的情况。copy-and-swap 把这三件事一次解决：先用参数构造一个临时对象（如果这一步抛异常，`*this` 还没被碰过，安然无恙），再和 `*this` 交换（交换指针不会抛异常），临时对象析构时带走旧资源。自赋值时 `tmp` 是自己的拷贝，交换后再析构掉，结果正确只是多做了一次拷贝。
+`c10::intrusive_ptr` 的赋值也用 **copy-and-swap**（第九章）。赋值运算符最麻烦的地方是：要释放自己原来的资源、要接收新资源、还要处理 `a = a;` 这种自赋值和"拷贝过程中抛异常"的情况。copy-and-swap 把这三件事一次解决：先用参数构造一个临时对象（如果这一步抛异常，`*this` 还没被碰过，安然无恙），再和 `*this` 交换（交换指针不会抛异常），临时对象析构时带走旧资源。自赋值时 `tmp` 是自己的拷贝，交换后再析构掉，结果正确只是多做了一次拷贝。
 
 ### 3. `= default` 与 `= delete`
 
@@ -795,7 +800,7 @@ C++11 加了两个声明方式，让"用编译器生成的"和"禁止"都能写�
 - `T(const T&) = default;`：显式要求编译器生成默认版本。作用是把"隐含的"写成"明确的"，读代码的人一眼就知道这个类是可拷贝的、行为是逐成员拷贝。
 - `T(const T&) = delete;`：显式禁止。任何试图拷贝的代码都会编译失败，错误信息是 "call to deleted constructor"。
 
-再看本文开头 `TensorBase` 的那几行，现在能读懂了：
+本文开头 `TensorBase` 的那几行：
 
 ```cpp title="TensorBase 的拷贝、移动、析构全部 = default"
   TensorBase(const TensorBase&) = default;
@@ -824,7 +829,7 @@ struct C10_API TensorImpl : public c10::intrusive_ptr_target {
 
 `TensorImpl` 是被引用计数管理的、独一无二的对象，拷贝它没有意义（两个 `TensorImpl` 共享一个引用计数？共享一个 `PyObject` 槽？），所以六个函数里除了析构全部删除，连默认构造都不允许（必须带着 `Storage` 和 `DispatchKeySet` 构造）。`StorageImpl` 同样（`c10/core/StorageImpl.h`）。
 
-这是一个非常实用的阅读线索：**看一个类的特殊成员函数是 `default` 还是 `delete`，就知道它是"值"还是"实体"**。`Tensor`、`Storage`、`Device`、`ScalarType` 是值，随便拷；`TensorImpl`、`StorageImpl`、`Allocator` 是实体，只能通过指针/引用/智能指针访问。
+读源码时可以这样判断：**看一个类的特殊成员函数是 `default` 还是 `delete`，就知道它是"值"还是"实体"**。`Tensor`、`Storage`、`Device`、`ScalarType` 是值，随便拷；`TensorImpl`、`StorageImpl`、`Allocator` 是实体，只能通过指针/引用/智能指针访问。
 
 > [!NOTE] 与 Java 对照：Java 的对象都是"实体"
 > Java 的对象只能通过引用访问，有自己的身份，赋值不产生副本——按这里的分类全是"实体"，只有基本类型是"值"。C++ 里两类都由用户定义的类充当，而且写法上看不出来：`Tensor y = x;` 能编译是因为 `Tensor` 是值，`TensorImpl b = a;` 编不过是因为它是实体。读一个陌生的 C++ 类型，先看它的拷贝构造是 `default` 还是 `delete`。
@@ -936,7 +941,7 @@ flowchart TB
 
 先解释 `explicit`。一个单参数的构造函数默认允许**隐式转换**：如果有 `Tensor(const TensorBase&)`，那么写 `Tensor t = some_tensor_base;` 或者把 `TensorBase` 传给一个接收 `Tensor` 的函数，编译器都会自动调用它。加上 `explicit` 就禁止了这种自动调用，必须写 `Tensor t(some_tensor_base);` 或 `Tensor(some_tensor_base)`。
 
-这里的用法很有讲究：从 `const TensorBase&` 构造要增加引用计数（有代价），所以标 `explicit`，调用方必须显式写出来，表明自己知道这件事；从 `TensorBase&&` 构造只是偷一个指针，零成本，所以允许隐式转换。**`explicit` 在 PyTorch 源码里几乎总是这个含义：这个转换不是免费的。** 本文开头 `TensorBase` 从 `intrusive_ptr` 构造的那个构造函数也是 `explicit`。
+从 `const TensorBase&` 构造要增加引用计数（有代价），所以标 `explicit`，调用方必须显式写出来，表明自己知道这件事；从 `TensorBase&&` 构造只是偷一个指针，零成本，所以允许隐式转换。**`explicit` 在 PyTorch 源码里几乎总是这个含义：这个转换不是免费的。** 本文开头 `TensorBase` 从 `intrusive_ptr` 构造的那个构造函数也是 `explicit`。
 
 ### 4. 移动在 PyTorch 源码里的样子
 
@@ -982,7 +987,7 @@ TensorImpl::TensorImpl(
 
 `Storage&&` 强迫调用方写 `std::move(storage)` 或传临时对象，明确表达"这个 Storage 的所有权转交给新的 TensorImpl"。注意初始化列表里 `storage_(std::move(storage))` 之后，`device_opt_(storage_.device())` 用的是成员 `storage_` 而不是参数 `storage`——参数已经被移走了，再读它就是读 moved-from 对象。这是 `std::move` 最常见的坑：**move 之后不要再用原对象**。
 
-还有一条初看别扭的规则：形参 `Storage&& storage` 在函数体内是一个**左值**（它有名字！），所以要再把它移进成员时必须再写一次 `std::move`。这条规则保证了不会在不知情的情况下被偷走资源——只有你显式写了 `std::move`，资源才可能被偷。
+还有一条规则：形参 `Storage&& storage` 在函数体内是一个**左值**（它有名字！），所以要再把它移进成员时必须再写一次 `std::move`。这条规则保证了不会在不知情的情况下被偷走资源——只有你显式写了 `std::move`，资源才可能被偷。
 
 ### 5. 按值返回为什么没有代价：RVO 与 NRVO
 
@@ -1013,7 +1018,6 @@ dtor      (moved-from)      和一次析构
 warning: moving a local object in a return statement prevents copy elision [-Wpessimizing-move]
 ```
 
-把 `return` 后面可能出现的几种表达式放在一起：
 
 ```mermaid
 %% 图：按值返回时 return 表达式的四种去向
@@ -1092,7 +1096,7 @@ Bad copy
 
 ### 8. `x.contiguous()` 返回的对象要拷贝数据吗
 
-[系列总纲](/cpp-for-ai-infra.html)「最终目标」一节里“`x.contiguous()` 返回的对象要拷贝数据吗”这个问题现在也能回答了。`TensorBase.h`：
+[系列总纲](/cpp-for-ai-infra.html)「最终目标」一节问到“`x.contiguous()` 返回的对象要拷贝数据吗”，答案在 `TensorBase.h`：
 
 ```cpp title="contiguous()：已连续就返回 *this 的拷贝（一个句柄）"
   TensorBase contiguous(MemoryFormat memory_format=MemoryFormat::Contiguous) const {
@@ -1530,7 +1534,7 @@ inline bool operator==(const intrusive_ptr<T>& a, const intrusive_ptr<T>& b) noe
 }  // namespace minic10
 ```
 
-逐段对照前面的章节：
+**说明**：
 
 - **`intrusive_ptr_target`**：只有一个 `refcount_`。它是 `mutable`（第四章）因为对 `const` 对象也要能加减计数；`friend class intrusive_ptr` 让 `intrusive_ptr` 能访问这个私有成员，其他人不能。析构函数 `protected` + `virtual`：`protected` 保证外界不能 `delete` 一个基类指针（只有 `intrusive_ptr` 内部可以），`virtual` 保证 `delete target_` 时调用的是派生类（`Widget`、`TensorImpl`）的析构函数而不只是基类的（[《多态与类型擦除》](/cpp-polymorphism-and-type-erasure.html)详解虚析构）。拷贝构造把计数重置为 0：拷贝出来的新对象还没人指着，当然计数是 0。
 - **`retain_()` / `reset_()`**：引用计数的全部逻辑。`reset_()` 里的 `delete target_` 就是第七章那条析构链的起点。
@@ -1636,11 +1640,11 @@ class C10_API intrusive_ptr_target {
 };
 ```
 
-与玩具版的对应关系一目了然：`mutable` 的计数、`friend class intrusive_ptr`、`protected` 虚析构、拷贝/移动构造把计数重置为 0——注释里那句 "intrinsic properties of the memory location"（内存位置的固有属性）正是玩具版注释的出处。差别有三点：
+与玩具版的对应关系：`mutable` 的计数、`friend class intrusive_ptr`、`protected` 虚析构、拷贝/移动构造把计数重置为 0——注释里那句 "intrinsic properties of the memory location"（内存位置的固有属性）正是玩具版注释的出处。差别有三点：
 
-- **计数是 `std::atomic<uint64_t>`**，多线程下的增减是原子操作。这是玩具版明确留给[《并发、内存模型、TLS 与守卫》](/cpp-concurrency-memory-model-tls-and-guards.html)的事。
-- **一个 64 位整数里同时放了强计数和弱计数**（`combined_refcount_`：低 32 位强计数，高 31 位弱计数，最高位是"有 Python 包装对象"的标记）。这样一次原子操作能同时读到两个计数。早期 2.x 版本是两个独立的 `std::atomic<uint32_t>`，v2.10.0 已合并。本文后面统一说"强计数"和"弱计数"，不区分物理布局。
-- **`release_resources()` 钩子**：强引用归零但还有弱引用时，对象暂时不能 `delete`（弱引用还要查它死没死），但可以先把昂贵的资源放掉。`TensorImpl::release_resources()` 就是把 `autograd_meta_` 和 `storage_` 重置，`StorageImpl::release_resources()` 是 `data_ptr_.clear();`——数据在强引用归零时立刻归还，不用等弱引用。
+1. **计数是 `std::atomic<uint64_t>`**，多线程下的增减是原子操作。这是玩具版明确留给[《并发、内存模型、TLS 与守卫》](/cpp-concurrency-memory-model-tls-and-guards.html)的事。
+2. **一个 64 位整数里同时放了强计数和弱计数**（`combined_refcount_`：低 32 位强计数，高 31 位弱计数，最高位是"有 Python 包装对象"的标记）。这样一次原子操作能同时读到两个计数。早期 2.x 版本是两个独立的 `std::atomic<uint32_t>`，v2.10.0 已合并。本文后面统一说"强计数"和"弱计数"，不区分物理布局。
+3. **`release_resources()` 钩子**：强引用归零但还有弱引用时，对象暂时不能 `delete`（弱引用还要查它死没死），但可以先把昂贵的资源放掉。`TensorImpl::release_resources()` 就是把 `autograd_meta_` 和 `storage_` 重置，`StorageImpl::release_resources()` 是 `data_ptr_.clear();`——数据在强引用归零时立刻归还，不用等弱引用。
 
 ### 4. 真实的 `retain_()` 与 `reset_()`
 
@@ -1694,7 +1698,7 @@ class C10_API intrusive_ptr_target {
 2. 一个快速路径：如果强弱计数都是 1，说明只有一个持有者，不需要原子减，直接 `delete`。
 3. 弱引用存在时的分支。
 
-把 `reset_()` 的全部分支画出来（判断条件取自 `c10/util/intrusive_ptr.h` 的 `reset_()`、`reset_not_null_()` 与 `release_resources_and_decrement_weakrefs_()`）：
+`reset_()` 的全部分支如下（判断条件取自 `c10/util/intrusive_ptr.h` 的 `reset_()`、`reset_not_null_()` 与 `release_resources_and_decrement_weakrefs_()`）：
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 360}}}%%
@@ -1900,7 +1904,7 @@ struct TORCH_API AutogradMeta : public c10::AutogradMetaInterface {
 
 ## 十、回到源码：从 `Tensor` 到显存的完整持有链
 
-前面九章的机制在这一章全部汇合。先兑现开头的承诺，把那段 `TensorBase` 逐行重读一遍；再沿着 `Tensor` → 显存这条链，把每一段对应到源码；最后回答核心问题。
+这一章先把开头那段 `TensorBase` 逐行重读一遍，再沿着 `Tensor` → 显存这条链把每一段对应到源码，最后回答核心问题。
 
 ### 1. 开头那段 `TensorBase` 逐行重读
 
@@ -2255,11 +2259,11 @@ CUDA 分配器从所有权的角度看**没有任何区别**。`c10/cuda/CUDACac
 
 删除器是 `local_raw_delete`，它把显存**还给缓存池**而不是 `cudaFree`。所以"`del t` 之后 `nvidia-smi` 显存没有下降"这个所有 PyTorch 用户都遇到过的现象，从 C++ 所有权的角度看是：`Tensor` 析构 → `TensorImpl` 计数归零 → `StorageImpl` 计数归零 → `DataPtr` 析构 → 调 `local_raw_delete` → 显存回到 caching allocator 的空闲块列表，**可以被下一次 `allocate` 复用**，但没有还给驱动。`torch.cuda.empty_cache()` 才会真正 `cudaFree`。缓存池内部怎么切块、怎么处理 stream 语义，是分配器算法的事，不在本文范围；本文只需看到：**整条 RAII 链在 `DataPtr` 这一层结束，最后一步做什么，完全由分配时塞进去的那个函数指针决定。**
 
-顺便说明一下为什么 `Allocator` 是全局裸指针而不是被 `StorageImpl` 拥有：`NativeCachingAllocator` 是一个 `static` 对象，生命周期与进程相同；成百万个 `StorageImpl` 都指向它，它比任何一个 `StorageImpl` 都活得久。用 `shared_ptr` 持有它只会白白多做几百万次原子操作。
+`Allocator` 是全局裸指针而不是被 `StorageImpl` 拥有，因为 `NativeCachingAllocator` 是一个 `static` 对象，生命周期与进程相同；成百万个 `StorageImpl` 都指向它，它比任何一个 `StorageImpl` 都活得久。用 `shared_ptr` 持有它只会白白多做几百万次原子操作。
 
 ### 9. 一次完整的创建：`at::empty`
 
-把上面各层串起来，看一个 tensor 是怎么诞生的。`aten/src/ATen/EmptyTensor.cpp` 的 `_empty_generic`（6.5 节引过）做了三件事：
+`aten/src/ATen/EmptyTensor.cpp` 的 `_empty_generic`（6.5 节引过）创建一个 tensor 时做了三件事：
 
 1. `c10::make_intrusive<StorageImpl>(use_byte_size_t(), size_bytes, allocator, /*resizable=*/true)`：`new` 一个 `StorageImpl`，它的构造函数调 `allocator->allocate(size_bytes)` 拿到 `DataPtr`（内存在这里分配，删除器在这里确定），强计数置 1。
 2. `detail::make_tensor_base<TensorImpl>(std::move(storage_impl), ks, dtype)`：`intrusive_ptr<StorageImpl>` 隐式转换成 `Storage`（`Storage(c10::intrusive_ptr<StorageImpl> ptr)` 构造函数没有 `explicit`），再作为 `Storage&&` 移进新 `new` 的 `TensorImpl`；`TensorImpl` 用 `make_intrusive` 创建，强计数置 1；`TensorBase` 包住它。
@@ -2269,7 +2273,7 @@ CUDA 分配器从所有权的角度看**没有任何区别**。`c10/cuda/CUDACac
 
 ### 10. 回答核心问题
 
-现在可以完整回答 **`at::Tensor y = x;` 之后 `y` 和 `x` 是什么关系？什么时候数据真正被释放？**
+回到核心问题：**`at::Tensor y = x;` 之后 `y` 和 `x` 是什么关系？什么时候数据真正被释放？**
 
 `at::Tensor y = x;` 调用 `Tensor(const Tensor&) = default`，逐成员拷贝 → 拷贝 `impl_` → `intrusive_ptr(const intrusive_ptr&)` → `target_ = rhs.target_; retain_();`。结果：
 
@@ -2277,7 +2281,6 @@ CUDA 分配器从所有权的角度看**没有任何区别**。`c10/cuda/CUDACac
 - 它们的 `impl_` 指向**同一个** `TensorImpl`，该 `TensorImpl` 的强计数从 1 变 2；`x.is_same(y)` 为 `true`，`x.use_count()` 为 2；
 - 因为是同一个 `TensorImpl`，它们共享一切：sizes、strides、dtype、requires_grad、grad、version counter、Python 对象槽。`y.add_(1)` 之后 `x` 也变了；`y.resize_(...)` 之后 `x` 的形状也变了。这一点与 view 不同——`x.view(...)` 会创建**新的** `TensorImpl`，只共享 `StorageImpl`，所以 view 有自己的形状但共享数据。
 
-三种关系的对照：
 
 | 操作 | `TensorImpl` | `StorageImpl` | 数据 | 修改一方，另一方看到什么 |
 |---|---|---|---|---|
@@ -2299,17 +2302,23 @@ Table: Tensor 拷贝、view 与 clone 的共享关系
 
 上面每一步都是同步的、确定的、发生在最后那个 `Tensor` 析构的那条语句里。没有 GC 的延迟，也没有 finalizer 的不确定性。这就是 C++ 能精确控制显存生命周期的原因，也是为什么 PyTorch 可以在 Python 端 `del` 一个 tensor 后立刻把显存给下一个 tensor 用。
 
-一个常见的困惑："`del x` 了，为什么显存没释放？"按上面四步逐条排查：还有别的 Python 变量引用它（步骤 1，Python 端引用）；它被 autograd 图保存了（步骤 1，`SavedVariable`）；它的某个 view 还活着（步骤 2）；释放了但在缓存池里（步骤 4）。每一种都对应链上的一个环节。
+"`del x` 了，为什么显存没释放？"按上面四步逐条排查：
+
+- 还有别的 Python 变量引用它（步骤 1，Python 端引用）；
+- 它被 autograd 图保存了（步骤 1，`SavedVariable`）；
+- 它的某个 view 还活着（步骤 2）；
+- 释放了但在缓存池里（步骤 4）。
+
+每一种都对应链上的一个环节。
 
 ### 11. 借用：`MaybeOwned` 与 `ExclusivelyOwned`（进阶）
 
-最后提一下两个为了**省掉引用计数**而存在的工具类型。`c10::MaybeOwned<Tensor>` 表示"可能拥有、可能只是借用"，4.5 节的 `expect_contiguous()` 用它：已经连续时借用 `*this`（不加计数），不连续时拥有新建的 tensor。它通过 `TensorBase` 一个 protected 的构造函数创建一个 +0 引用计数的 `Tensor`，并在析构时用 `unsafeReleaseTensorImpl()` "泄漏"它，从而抵消——这正是 9.7 节 `release()`/`reclaim()` 那对操作在库内部的用法。`c10::ExclusivelyOwned<Tensor>` 表示"确定自己是唯一持有者"，析构时可以跳过原子减直接 `delete`。读到它们时，只需要知道它们是 `Tensor` 的"零成本借用视图"和"确定独占视图"，不用深究实现。
+有两个为了**省掉引用计数**而存在的工具类型。`c10::MaybeOwned<Tensor>` 表示"可能拥有、可能只是借用"，4.5 节的 `expect_contiguous()` 用它：已经连续时借用 `*this`（不加计数），不连续时拥有新建的 tensor。它通过 `TensorBase` 一个 protected 的构造函数创建一个 +0 引用计数的 `Tensor`，并在析构时用 `unsafeReleaseTensorImpl()` "泄漏"它，从而抵消——这正是 9.7 节 `release()`/`reclaim()` 那对操作在库内部的用法。`c10::ExclusivelyOwned<Tensor>` 表示"确定自己是唯一持有者"，析构时可以跳过原子减直接 `delete`。读到它们时，只需要知道它们是 `Tensor` 的"零成本借用视图"和"确定独占视图"，不用深究实现。
 
 ## 十一、mini-c10：让第一个 Tensor 跑起来
 
 按系列约定，本篇实现 `minic10/util/intrusive_ptr.h`（9.2 节已经写好）、`minic10/core/Allocator.h`、`minic10/core/StorageImpl.h`、`minic10/core/TensorImpl.h`、`minic10/core/Tensor.h`。所有文件用 `clang++ -std=c++17 -Wall -Wextra` 编译验证过。命名空间 `minic10`。
 
-每个文件对照哪份真实源码、保留了哪些所有权结构、省掉了什么：
 
 | mini-c10 文件 | 对照的真实源码 | 保留 | 省掉 |
 |---|---|---|---|
@@ -2644,7 +2653,7 @@ y.defined()=0, w use_count=1
   [CPUAllocator] free 0x101459c20
 ```
 
-把每一步之后三个句柄的状态和两个计数列出来（计数取自上面的 `use_count` 打印；`StorageImpl` 的计数程序没有打印，由代码推出：`empty()` 里的 `storage` 被一路移动进 `TensorImpl`，此后只有这一个持有者）：
+下表的 `TensorImpl` 计数取自上面的 `use_count` 打印；`StorageImpl` 的计数程序没有打印，由代码推出：`empty()` 里的 `storage` 被一路移动进 `TensorImpl`，此后只有这一个持有者。
 
 | 步骤 | 语句 | `x` | `y` | `z` / `w` | `TensorImpl` 强计数 | `StorageImpl` 强计数 | 堆上发生的事 |
 |---|---|---|---|---|---:|---:|---|
@@ -2660,7 +2669,7 @@ Table: demo 每一步之后的句柄、引用计数与堆上的动作
 
 “堆上发生的事”一列只有首尾两行有内容：中间五步无论拷贝、移动还是赋值，改的都只是 `TensorImpl` 里的一个整数。`StorageImpl` 的计数全程是 1——三个句柄共享的是 `TensorImpl`，持有 `StorageImpl` 的始终只有这一个 `TensorImpl`；要让它变成 2，需要第二个 `TensorImpl`，也就是第十章表里的 view。
 
-逐段对照第十章的结论：
+**说明**：
 
 - 步骤 1：`malloc` 发生在 `StorageImpl` 构造函数的成员初始化列表里（`data_(allocator->allocate(nbytes))`），所以打印顺序是 malloc → StorageImpl ctor → TensorImpl ctor。`make_and_fill` 按值返回，没有多余的构造/析构打印——NRVO 生效。
 - 步骤 2、3：拷贝句柄只改计数，`is_same` 为真，通过 `y` 读到的是 `x` 写进去的数据。内层作用域的 `z` 析构只让计数从 3 回到 2，没有任何释放。

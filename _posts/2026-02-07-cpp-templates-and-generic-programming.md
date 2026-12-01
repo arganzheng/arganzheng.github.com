@@ -46,9 +46,9 @@ AT_DISPATCH_FLOATING_TYPES(input.scalar_type(), "log_sigmoid_cpu", [&] {
 flowchart TB
     subgraph CT["编译期：每个翻译单元各做一遍"]
         direction TB
-        DEF["<b>模板定义（头文件）</b><br/>template &lt;typename scalar_t&gt; void kernel(...)<br/>一份配方，本身不生成机器码"]
-        ARG["<b>模板实参</b><br/>类型 float、值 N = 4、lambda 的闭包类型"]
-        INST["<b>实例化</b><br/>代入实参，选主模板或特化，<br/>if constexpr / SFINAE 去掉不适用的分支"]
+        DEF["<b>模板定义（头文件）</b><br/>• template &lt;typename scalar_t&gt; void kernel(...)<br/>• 一份配方，本身不生成机器码"]
+        ARG["<b>模板实参</b><br/>• 类型 float<br/>• 值 N = 4<br/>• lambda 的闭包类型"]
+        INST["<b>实例化</b><br/>• 代入实参<br/>• 选主模板或特化<br/>• if constexpr / SFINAE 去掉不适用的分支"]
         OBJ["<b>目标文件 a.o、b.o</b><br/>kernel&lt;float&gt;、kernel&lt;double&gt; 各是一个弱符号"]
         DEF -- "被使用时才触发（第二章）" --> INST
         ARG -- "从调用实参推导，或显式写 &lt;T&gt;（第三、四章）" --> INST
@@ -103,7 +103,7 @@ Table: 本文的章节安排
 
 ### 1. 函数模板与隐式实例化
 
-先看最小的例子。一个对任意数值类型做逐元素相加的函数，在 C++ 里写成函数模板：
+**例子**：一个对任意数值类型做逐元素相加的函数，在 C++ 里写成函数模板。
 
 ```cpp title="最小的函数模板：add_kernel"
 template <typename scalar_t>
@@ -112,14 +112,14 @@ void add_kernel(const scalar_t* a, const scalar_t* b, scalar_t* out, int64_t n) 
 }
 ```
 
-`template <typename scalar_t>` 声明了一个模板参数 `scalar_t`。关键的认知转换是：**这段代码本身不是函数，编译器不会为它生成任何机器码**。它是一份配方，只有当某处用具体类型使用它时——`add_kernel<float>(...)` 或者让编译器从实参推导出 `scalar_t = float`——编译器才会把 `scalar_t` 替换成 `float`，生成一个真正的函数 `add_kernel<float>`，这一步叫**实例化**（instantiation）。再用 `double` 调用一次，就再实例化一个 `add_kernel<double>`。两个实例是两个独立的函数，各有各的符号、各有各的机器码：一个里面是单精度乘法指令，另一个是双精度。
+`template <typename scalar_t>` 声明了一个模板参数 `scalar_t`。**这段代码本身不是函数，编译器不会为它生成任何机器码**。它是一份配方，只有当某处用具体类型使用它时——`add_kernel<float>(...)` 或者让编译器从实参推导出 `scalar_t = float`——编译器才会把 `scalar_t` 替换成 `float`，生成一个真正的函数 `add_kernel<float>`，这一步叫**实例化**（instantiation）。再用 `double` 调用一次，就再实例化一个 `add_kernel<double>`。两个实例是两个独立的函数，各有各的符号、各有各的机器码：一个里面是单精度乘法指令，另一个是双精度。
 
 第十一章的 mini-c10 会用 `nm` 把这两个符号真的列出来。这里先记住结论：**一个模板 + N 组参数 = N 份代码**。后面几乎所有现象都由它推出。
 
 > [!NOTE] 与 Java 对照：类型参数在哪里消失
 > Java 泛型在编译成字节码时擦除类型参数，泛型方法只有一份字节码，运行期也问不出 `T` 是什么。C++ 模板在编译成机器码时把参数替换成具体类型，每组参数一份代码（单态化）；运行期同样没有 `T`，但不需要问，因为它已经编进了那份代码。
 
-对 AI-Infra 读者，这件事有一个熟悉的类比：`torch.compile` 对同一个 Python 函数，会按输入的 dtype、形状（guard）各编译一份专用的图，`f(float32 张量)` 和 `f(float64 张量)` 跑的是两份不同的生成代码。模板做的是同一件事，只是发生在编译期、由源码里显式或推导出的 `<T>` 触发，而 `torch.compile` 发生在运行期、由第一次见到的实参触发。两者的代价也同构：份数随参数组合增长（模板是编译时间与二进制体积，`torch.compile` 是 recompile 次数与缓存），这是第七章 `AT_DISPATCH` 只为有限几种 dtype 实例化、而不是对所有类型全开的原因。
+它可以和 `torch.compile` 类比：`torch.compile` 对同一个 Python 函数，会按输入的 dtype、形状（guard）各编译一份专用的图，`f(float32 张量)` 和 `f(float64 张量)` 跑的是两份不同的生成代码。模板做的是同一件事，只是发生在编译期、由源码里显式或推导出的 `<T>` 触发，而 `torch.compile` 发生在运行期、由第一次见到的实参触发。两者的代价也同构：份数随参数组合增长（模板是编译时间与二进制体积，`torch.compile` 是 recompile 次数与缓存），这是第七章 `AT_DISPATCH` 只为有限几种 dtype 实例化、而不是对所有类型全开的原因。
 
 ### 2. 类模板：`vector<int>` 和 `vector<string>` 是两个不相干的类型
 
@@ -144,13 +144,13 @@ void add_kernel(const scalar_t* a, const scalar_t* b, scalar_t* out, int64_t n) 
 
 ### 3. 实例化发生在哪里：模板为什么必须放在头文件
 
-[《编译模型》](/cpp-compilation-model-from-cpp-to-shared-object.html)讲过翻译单元：每个 `.cpp` 独立编译。现在把它和实例化放在一起看，会得到一条重要的工程规则。
+[《编译模型》](/cpp-compilation-model-from-cpp-to-shared-object.html)讲过翻译单元：每个 `.cpp` 独立编译。
 
 编译器要实例化 `add_kernel<float>`，必须在**当前翻译单元**里看得到 `add_kernel` 的完整定义（不只是声明），否则它不知道函数体长什么样，无法替换 `scalar_t`。这意味着模板的定义通常写在头文件里，谁包含谁实例化。这也是为什么 `c10/util/intrusive_ptr.h`、`c10/util/ArrayRef.h`、`c10/util/SmallVector.h` 这些文件几乎全部代码都在 `.h` 里，而不是像普通类那样声明在 `.h`、实现在 `.cpp`。
 
 同一个实例（比如 `intrusive_ptr<TensorImpl>::reset_()`）可能在几百个翻译单元里各实例化一份，链接器会把它们合并成一个——模板实例默认是[《编译模型》](/cpp-compilation-model-from-cpp-to-shared-object.html)讲过的 `inline`/弱符号语义，不违反 ODR。代价是编译时间：每个翻译单元都要重做一遍实例化。大型 C++ 项目编译慢，模板是首要原因之一。
 
-有一个例外值得专门看，因为 PyTorch 用它实现了 `Tensor::data_ptr<T>()`。`aten/src/ATen/core/TensorBase.h` 里只有声明：
+有一个例外：PyTorch 用它实现了 `Tensor::data_ptr<T>()`。`aten/src/ATen/core/TensorBase.h` 里只有声明：
 
 ```cpp title="TensorBase.h 里 data_ptr<T> 只有声明"
   // Implemented in aten/src/ATen/templates/TensorMethods.cpp
@@ -192,9 +192,14 @@ T* TensorBase::data_ptr() const {
  #undef DEFINE_CAST
 ```
 
-`template TORCH_API T* TensorBase::data_ptr() const;`（开头只有 `template` 而没有 `template <...>`，也没有函数体；`T` 由返回类型给出）是**显式实例化定义**：命令编译器在这个翻译单元里生成这个实例，并用 `TORCH_API` 导出符号。这样做的理由有两个：一是 `data_ptr<T>` 只对有限的一组 `T` 有意义（PyTorch 支持的 dtype 列表），把实例化收口到一个 `.cpp` 里，头文件就不必暴露 `check_type` 等实现细节；二是所有翻译单元共享 `libtorch_cpu.so` 里这一份实例，不再各自实例化。代价是：如果你在扩展里写 `x.data_ptr<MyStruct>()`，编译能过（声明可见），链接时报"未定义的引用"——因为没有任何地方实例化过它。[《构建、调试与测试工具链》](/cpp-build-debug-and-test-toolchain.html)排查链接错误时会再遇到这种情况。
+`template TORCH_API T* TensorBase::data_ptr() const;`（开头只有 `template` 而没有 `template <...>`，也没有函数体；`T` 由返回类型给出）是**显式实例化定义**：命令编译器在这个翻译单元里生成这个实例，并用 `TORCH_API` 导出符号。这样做的理由有两个：
 
-两种做法放在一起看，区别在于"实例的机器码由谁生成、符号在哪里"：
+1. `data_ptr<T>` 只对有限的一组 `T` 有意义（PyTorch 支持的 dtype 列表），把实例化收口到一个 `.cpp` 里，头文件就不必暴露 `check_type` 等实现细节；
+2. 所有翻译单元共享 `libtorch_cpu.so` 里这一份实例，不再各自实例化。
+
+代价是：如果你在扩展里写 `x.data_ptr<MyStruct>()`，编译能过（声明可见），链接时报"未定义的引用"——因为没有任何地方实例化过它。[《构建、调试与测试工具链》](/cpp-build-debug-and-test-toolchain.html)排查链接错误时会再遇到这种情况。
+
+两种做法的区别在于"实例的机器码由谁生成、符号在哪里"：
 
 ```mermaid
 %% 图：模板实例在哪里生成：定义在头文件时每个翻译单元各生成一份由链接器合并，只给声明时由 libtorch_cpu.so 的显式实例化统一提供
@@ -255,7 +260,7 @@ note: in instantiation of function template specialization
 
 模板里有两个关键字的用法是纯语法层面的，读源码时随处可见。两者的根源是同一件事：**编译器在读模板定义时还不知道 `T` 是什么**，但它必须把每一行都解析成确定的语法结构。凡是含有 `T` 的名字（`T::x`、`t.get`）都叫**依赖名**（dependent name），解析器对它一无所知，只能靠默认规则或作者的提示。
 
-先看一个最小的例子：
+**例子**：
 
 ```cpp title="T::x * p 是乘法还是指针声明？"
 template <typename T>
@@ -266,7 +271,7 @@ void f() {
 
 如果将来有人拿 `struct A { using x = int; };` 实例化，`T::x` 是类型 `int`，这一行应该是"声明一个 `int*` 变量 `p`"；如果拿 `struct B { static int x; };` 实例化，`T::x` 是一个 `int` 值，这一行应该是"把 `B::x` 乘以 `p`"然后丢掉结果。同一行代码，两种完全不同的语法树，而编译器在解析 `f` 的定义时——还没有任何人调用 `f<A>` 或 `f<B>`——就必须选一种。C++ 的规则是：**依赖名默认当成值**。所以上面这行被解析成乘法，clang 报的错是 `use of undeclared identifier 'p'`：它在找一个叫 `p` 的变量来做乘数。要表达"声明指针"，必须写 `typename T::x* p;`。这就是 `typename` 的全部作用——不是给读者看的，是告诉解析器"这个依赖名是类型，请按类型解析后面的内容"。（如果写了 `typename` 却拿 `B` 去实例化，错误变成 `typename specifier refers to non-type member 'x' in 'B'`：这时编译器已经知道 `T` 了，才有能力检查你说的对不对。）
 
-带着这个例子读源码里的写法。`c10/util/SmallVector.h` 的构造函数：
+源码里的写法，`c10/util/SmallVector.h` 的构造函数：
 
 ```cpp title="SmallVector 构造函数里的 typename 消歧义"
   template <
@@ -648,7 +653,7 @@ fused_add_rms_norm_kernel(
   }
 ```
 
-数一下实例化了多少份 kernel：dtype 三种（`VLLM_DISPATCH_FLOATING_TYPES` 是 Float/Half/BFloat16）× `width` 两种 = 6 份，全部在编译期生成，运行期用两层分支选一份：
+实例化的 kernel 份数：dtype 三种（`VLLM_DISPATCH_FLOATING_TYPES` 是 Float/Half/BFloat16）× `width` 两种 = 6 份，全部在编译期生成，运行期用两层分支选一份：
 
 | 内层 `switch` 的 `case`（dtype） | 外层 `if` 为真：`LAUNCH_FUSED_ADD_RMS_NORM(8)` | 外层 `if` 为假：`LAUNCH_FUSED_ADD_RMS_NORM(0)` |
 |---|---|---|
@@ -821,7 +826,7 @@ struct CanonicalizeStrTypes<char[N]> {
 
 "如果 `T` 是任意长度的 `char` 数组"——`char[N]` 是一个带非类型参数的模式。字符串字面量 `"msg"` 的类型是 `const char[4]`，这个偏特化把它统一成 `const char*`，让 `_str_wrapper<const char*>` 的全特化能命中。
 
-编译器为一个实例选定义的规则是：先用实参去匹配所有特化，有匹配的就用（多个都匹配时选更特殊的那个），都不匹配才落回主模板。把这两小节的例子按这个规则走一遍：
+编译器为一个实例选定义的规则是：先用实参去匹配所有特化，有匹配的就用（多个都匹配时选更特殊的那个），都不匹配才落回主模板。这两小节的例子按这个规则选中的定义如下：
 
 | 写出来的实例 | 选中的定义 | 选中的原因 | 得到什么 |
 |---|---|---|---|
@@ -842,7 +847,7 @@ Table: 全特化、偏特化与主模板的匹配选择
 
 ### 3. 函数模板不能偏特化，用重载
 
-一个常见的坑：**函数模板只能全特化，不能偏特化**。想对"所有指针类型"或"所有 `optional<T>`"给函数模板另一套实现，要用重载。`c10/util/StringUtil.h` 的 `_str`：
+**函数模板只能全特化，不能偏特化**。想对"所有指针类型"或"所有 `optional<T>`"给函数模板另一套实现，要用重载。`c10/util/StringUtil.h` 的 `_str`：
 
 ```cpp title="_str 的单参数版本：if constexpr 处理不可流式输出的枚举"
 template <typename T>
@@ -932,7 +937,7 @@ inline C10_API const char* torchCheckMsgImpl(
 
 变参模板加两个非模板重载：零个用户参数用默认消息，一个 `const char*` 直接返回，其他情况才走 `c10::str`。这又是 5.3 节"用重载代替偏特化"的应用。
 
-最后区分一下两种"三个点"：`AT_DISPATCH_FLOATING_TYPES(TYPE, NAME, ...)` 里的 `...` 和 `__VA_ARGS__` 是**预处理器**的变参宏，做的是文本替换，与类型无关（[《宏、静态注册与代码生成》](/cpp-macros-static-registration-and-codegen.html)展开）；`template <class... Args>` 是**模板**的参数包，编译器知道每个参数的类型。`AT_DISPATCH` 用的是前者，所以 lambda 里的逗号会把它切碎——这是 7.4 节 `AT_WRAP` 存在的原因。
+两种"三个点"要区分：`AT_DISPATCH_FLOATING_TYPES(TYPE, NAME, ...)` 里的 `...` 和 `__VA_ARGS__` 是**预处理器**的变参宏，做的是文本替换，与类型无关（[《宏、静态注册与代码生成》](/cpp-macros-static-registration-and-codegen.html)展开）；`template <class... Args>` 是**模板**的参数包，编译器知道每个参数的类型。`AT_DISPATCH` 用的是前者，所以 lambda 里的逗号会把它切碎——这是 7.4 节 `AT_WRAP` 存在的原因。
 
 ## 六、把分支移到编译期
 
@@ -1045,7 +1050,7 @@ SFINAE 是 "Substitution Failure Is Not An Error" 的缩写：在推导模板参
 
 `std::enable_if_t<cond, T>` 在 `cond` 为真时是 `T`，为假时不存在（代入失败）。三种常见摆放位置在源码里都有：
 
-**放在模板参数列表里**（`HeaderOnlyArrayRef.h` 的通用容器构造函数）：
+**1、放在模板参数列表里**（`HeaderOnlyArrayRef.h` 的通用容器构造函数）：
 
 ```cpp title="enable_if 放在模板参数列表里：通用容器构造函数"
   template <
@@ -1059,7 +1064,7 @@ SFINAE 是 "Substitution Failure Is Not An Error" 的缩写：在推导模板参
 
 "任何容器，只要它的 `data()` 返回 `T*` 或 `const T*`"——`decltype(std::declval<Container>().data())` 若 `Container` 没有 `data()` 就代入失败，`enable_if_t` 若返回类型不对也代入失败，两种情况下这个构造函数都安静地消失，不影响其他构造函数。
 
-**放在返回类型上**（4.3 节 vLLM 的两个 kernel 重载）：
+**2、放在返回类型上**（4.3 节 vLLM 的两个 kernel 重载）：
 
 ```cpp title="enable_if 放在返回类型上：两个互斥的 kernel 重载"
 template <typename scalar_t, int width>
@@ -1073,7 +1078,7 @@ fused_add_rms_norm_kernel(/* ... */)
 
 两个同名同参数的函数模板，返回类型分别是 `enable_if_t<A>` 和 `enable_if_t<!A>`（省略第二个参数时默认 `void`）。任意一组 `<scalar_t, width>` 只会让其中一个的返回类型合法，另一个被 SFINAE 移除，于是"向量化版本"和"通用版本"互斥共存。这比一个大 `if constexpr` 更适合 CUDA，因为两个版本的 `__shared__` 声明和循环结构完全不同。对照 4.3 节那张三行两列的实例表：`float`、`c10::Half`、`c10::BFloat16` 的 `_typeConvert<...>::exists` 都是 `true`，所以左列 `width = 8` 的三份只有第一个重载合法，右列 `width = 0` 的三份只有第二个重载合法。
 
-**放在一个哑参数上**（`aten/src/ATen/native/cpu/Loops.h`）：
+**3、放在一个哑参数上**（`aten/src/ATen/native/cpu/Loops.h`）：
 
 ```cpp title="enable_if 放在哑参数上：execute_op"
 template <typename func_t,
@@ -1142,7 +1147,6 @@ Table: 编译期分支与约束的几种手段对照
 
 ### 1. 问题：`dtype` 是运行期的值，kernel 需要编译期的类型
 
-把前五章的结论放在一起，就能看清 `AT_DISPATCH` 为什么必须存在。
 
 一个 `at::Tensor` 的 dtype 存在 `TensorImpl` 里，是一个 `ScalarType` 枚举值——**运行期的值**。用户在 Python 里写 `torch.randn(3, dtype=torch.float64)`，C++ 层只在运行时才知道这个 tensor 是 `Double`。
 
@@ -1218,7 +1222,7 @@ PyTorch 2.x 中的变化：v2.10.0 已把 `switch` 的骨架挪到了 `torch/hea
   }()
 ```
 
-逐行读：
+**说明**：
 
 - 整体是 `[&] { ... }()`——定义一个引用捕获一切的 lambda 并**立即调用**它（IIFE，immediately-invoked function expression）。这样做有两个效果：第一，整个宏是一个**表达式**而不是语句，可以写在 `return AT_DISPATCH_...(...)` 或赋值右边；第二，`switch` 里的 `return` 是从这个 lambda 返回，不是从外层函数返回，所以宏可以放在任何函数里而不会意外结束它。
 - `const auto& the_type = TYPE;`：`TYPE` 只求值一次（注释说明是为了避免 `TYPE` 是昂贵或有副作用的表达式时被重复求值）。
@@ -1261,19 +1265,18 @@ PyTorch 2.x 中的变化：v2.10.0 已把 `switch` 的骨架挪到了 `torch/hea
 
 ### 5. 完整展开：回答核心问题
 
-先把三层宏的转交关系和每一层贡献的代码放在一张图里：
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 420}}}%%
 %% 图：AT_DISPATCH_FLOATING_TYPES 的三层宏展开与各层产出的代码
 flowchart TB
     USER["AT_DISPATCH_FLOATING_TYPES(TYPE, NAME, lambda)"]
-    USER --> SW["<b>AT_DISPATCH_SWITCH</b><br/>aten/src/ATen/Dispatch.h<br/>补上 profiling 与 NotImplemented 两个钩子"]
-    USER --> CF["<b>AT_DISPATCH_CASE_FLOATING_TYPES</b><br/>aten/src/ATen/Dispatch.h<br/>lambda 的文本在这里变成两份"]
+    USER --> SW["<b>AT_DISPATCH_SWITCH</b><br/>aten/src/ATen/Dispatch.h<br/>• 补上 profiling 与 NotImplemented 两个钩子"]
+    USER --> CF["<b>AT_DISPATCH_CASE_FLOATING_TYPES</b><br/>aten/src/ATen/Dispatch.h<br/>• lambda 的文本在这里变成两份"]
     SW --> TS["<b>THO_DISPATCH_SWITCH_TMPL</b><br/>torch/headeronly/core/Dispatch.h<br/>• 立即调用的外层 lambda<br/>• TYPE 只求值一次，存进 _st<br/>• switch (_st) 的骨架与 default 报错"]
     CF -->|"Double + lambda"| CD["<b>AT_DISPATCH_CASE</b><br/>把 HINT 固定为 scalar_t"]
     CF -->|"Float + lambda"| CFL["<b>AT_DISPATCH_CASE</b><br/>把 HINT 固定为 scalar_t"]
-    CD --> HINT["<b>AT_PRIVATE_CASE_TYPE_USING_HINT</b><br/>aten/src/ATen/Dispatch.h<br/>补上选择性构建检查这个钩子"]
+    CD --> HINT["<b>AT_PRIVATE_CASE_TYPE_USING_HINT</b><br/>aten/src/ATen/Dispatch.h<br/>• 补上选择性构建检查这个钩子"]
     CFL --> HINT
     HINT --> TC["<b>THO_PRIVATE_CASE_TYPE_USING_HINT_TMPL</b><br/>torch/headeronly/core/Dispatch.h<br/>• case enum_type 的块<br/>• using scalar_t = ScalarTypeToCPPTypeT&lt;enum_type&gt;<br/>• return lambda()"]
     TS --> OUT["<b>预处理结果</b><br/>外层 lambda 里一个 switch，两个 case 块各带一份用户 lambda"]
@@ -1316,13 +1319,13 @@ flowchart TB
 }()
 ```
 
-现在可以回答核心问题：
+核心问题的答案：
 
 **`scalar_t` 从哪里来？** 从 `AT_DISPATCH_CASE` 宏在每个 `case` 块里生成的 `using scalar_t = ScalarTypeToCPPTypeT<enum_type>;`。名字 `scalar_t` 是 `AT_DISPATCH_CASE` 硬编码的 `HINT` 参数；类型由 `torch/headeronly/core/ScalarType.h` 里 `ScalarTypeToCPPType` 的全特化表查出。宏把运行期的枚举值变成了 `case` 标签上的编译期常量，模板再把编译期常量变成类型。
 
 **lambda 被编译了几次？** 源码里只写了一次，但预处理后 lambda 的**文本出现了两次**（每个 `case` 一份），它们是两个**不同的 lambda 表达式**、两个不同的闭包类型，各自编译一次；两个闭包体里的 `scalar_t` 分别绑定到 `double` 和 `float`。所以准确地说：不是"一个 lambda 被实例化两次"，而是"两个长得一样的 lambda 各编译一次"。加上 lambda 体内调用的所有模板（`Vectorized<scalar_t>`、`data_ptr<scalar_t>`、内层 `parallel_for` 的 `F`），每份都独立实例化。`AT_DISPATCH_ALL_TYPES_AND_COMPLEX_AND4(...)` 这样的宏会生成十几份。这是 ATen 的 `.cpp` 编译慢、`libtorch_cpu.so` 巨大的直接原因，也是选择性构建（`should_include_kernel_dtype`）存在的原因。
 
-顺便回答 5.4 节末尾埋的问题：因为 `__VA_ARGS__` 是预处理器的文本变参，lambda 体里如果有**不在括号内的逗号**（比如 `std::pair<int, int> p;` 或 `foo<A, B>()`），预处理器会把它切成多个参数。旧宏靠 `...` 吞掉尾部所有参数再用 `__VA_ARGS__` 原样吐出，所以 lambda 放在**最后一个参数**是安全的；`Dispatch_v2.h` 因为 lambda 后面还有 dtype 列表，就必须用 `AT_WRAP` 保护（下一小节）。
+5.4 节末尾提到的逗号问题：因为 `__VA_ARGS__` 是预处理器的文本变参，lambda 体里如果有**不在括号内的逗号**（比如 `std::pair<int, int> p;` 或 `foo<A, B>()`），预处理器会把它切成多个参数。旧宏靠 `...` 吞掉尾部所有参数再用 `__VA_ARGS__` 原样吐出，所以 lambda 放在**最后一个参数**是安全的；`Dispatch_v2.h` 因为 lambda 后面还有 dtype 列表，就必须用 `AT_WRAP` 保护（下一小节）。
 
 ### 6. 反向：`data_ptr<scalar_t>()` 里的运行期检查
 
@@ -1365,7 +1368,7 @@ vLLM 没有重新发明这套机制，而是直接复用 ATen 的 `AT_DISPATCH_S
   AT_DISPATCH_SWITCH(TYPE, NAME, VLLM_DISPATCH_CASE_FLOATING_TYPES(__VA_ARGS__))
 ```
 
-两点值得注意。第一，vLLM 的"浮点类型"是 Float/Half/BFloat16，**没有 Double**——推理引擎不需要双精度，多一份实例化只会增加编译时间和二进制大小。第二，`AT_DISPATCH_FP8_CASE` 直接调用 `AT_PRIVATE_CASE_TYPE_USING_HINT` 并把 `HINT` 改成 `fp8_t`：当一个 kernel 需要同时按激活 dtype 和 KV cache 的 fp8 dtype 分派时，两层 `AT_DISPATCH` 嵌套，内层用 `fp8_t` 命名，避免与外层的 `scalar_t` 冲突。这正好说明了 7.4 节的结论——`scalar_t` 只是 `HINT` 参数的默认值，不是什么保留字。
+有两处和 ATen 不同。第一，vLLM 的"浮点类型"是 Float/Half/BFloat16，**没有 Double**——推理引擎不需要双精度，多一份实例化只会增加编译时间和二进制大小。第二，`AT_DISPATCH_FP8_CASE` 直接调用 `AT_PRIVATE_CASE_TYPE_USING_HINT` 并把 `HINT` 改成 `fp8_t`：当一个 kernel 需要同时按激活 dtype 和 KV cache 的 fp8 dtype 分派时，两层 `AT_DISPATCH` 嵌套，内层用 `fp8_t` 命名，避免与外层的 `scalar_t` 冲突。这正好说明了 7.4 节的结论——`scalar_t` 只是 `HINT` 参数的默认值，不是什么保留字。
 
 同一文件里的 `VLLM_DISPATCH_FP8_TYPES`、`VLLM_DISPATCH_QUANT_TYPES`、`VLLM_DISPATCH_INTEGRAL_TYPES` 等都是同一套路——换 `case` 列表、落到同一个 `AT_DISPATCH_SWITCH`。vLLM v0.15.0 的 `csrc/` 下只有这一套 `dispatch_utils.h`，所有 CUDA kernel 都经它走 ATen 的宏；PyTorch 侧 `torch/headeronly/core/Dispatch.h` 里给稳定 ABI 扩展准备的 `THO_DISPATCH_SWITCH` / `THO_DISPATCH_CASE`（传入空 `PRELUDE` 和 `STD_TORCH_CHECK`），vLLM 0.15 尚未使用。
 
@@ -1565,7 +1568,7 @@ SmallVectorBase<Size_T>              BeginX 指针、Size、Capacity；grow 的�
                  └─ SmallVector<T, N>  +  SmallVectorStorage<T, N>   内联缓冲区 alignas(T) char InlineElts[N * sizeof(T)]
 ```
 
-`SmallVectorImpl<T>` 这一层的设计值得注意：函数参数写 `SmallVectorImpl<T>&` 就能同时接受 `SmallVector<T, 4>` 和 `SmallVector<T, 8>`，避免为每个 `N` 实例化一份调用方代码——这是"用继承擦掉一个模板参数"的常用手法，`ArrayRef` 的那个 `SmallVectorTemplateCommon<T, U>` 构造函数也是同样的考虑。
+`SmallVectorImpl<T>` 这一层的作用：函数参数写 `SmallVectorImpl<T>&` 就能同时接受 `SmallVector<T, 4>` 和 `SmallVector<T, 8>`，避免为每个 `N` 实例化一份调用方代码——这是"用继承擦掉一个模板参数"的常用手法，`ArrayRef` 的那个 `SmallVectorTemplateCommon<T, U>` 构造函数也是同样的考虑。
 
 用法上，`c10::DimVector`（`SmallVector<int64_t, 5>`）是 shape 计算的默认容器，`aten/src/ATen/ExpandUtils.h` 里 `infer_size_dimvector(IntArrayRef a, IntArrayRef b)` 返回它，`aten/src/ATen/native/TensorShape.cpp` 里 `DimVector sizes{0};` 这样的局部变量随处可见。选择规则：结果要**拥有**、长度通常小、在栈上用完就丢——用 `DimVector`；只是**借用**——用 `IntArrayRef`；要长期持有或可能很大——用 `std::vector`。`TensorImpl` 自己存 sizes/strides 用的是 `c10/core/impl/SizesAndStrides.h` 里一个更紧凑的手写结构（5 个元素内联，同样的思路），对外统一以 `IntArrayRef` 暴露。
 
@@ -1667,7 +1670,7 @@ Table: lambda 捕获列表的写法与生成的成员
 
 （`NUM_OF_LETTERS` 是 `constexpr`，实际不需要捕获；`[=]` 在这里是"这个 lambda 不依赖任何外部引用"的声明。）
 
-表格最后一行的**初始化捕获**（init-capture，C++14）值得单独讲，因为它解决的问题在 `[&]` / `[=]` 之外。C++11 的捕获只有两种：拷贝一份，或者引用外面那份。有一类对象两种都不行——**只能移动、不能拷贝**的对象，`std::unique_ptr` 是代表，[《值、引用与所有权》](/cpp-value-semantics-ownership-and-raii.html)的 `Buffer`、线程句柄、文件描述符包装都是。假设要把一个 `unique_ptr<Buffer>` 交给一个稍后执行的任务：
+表格最后一行的**初始化捕获**（init-capture，C++14）解决的问题在 `[&]` / `[=]` 之外。C++11 的捕获只有两种：拷贝一份，或者引用外面那份。有一类对象两种都不行——**只能移动、不能拷贝**的对象，`std::unique_ptr` 是代表，[《值、引用与所有权》](/cpp-value-semantics-ownership-and-raii.html)的 `Buffer`、线程句柄、文件描述符包装都是。假设要把一个 `unique_ptr<Buffer>` 交给一个稍后执行的任务：
 
 ```cpp title="unique_ptr 既不能 [=] 也不能 [&]：需要 init-capture"
 auto make_task(std::unique_ptr<Buffer> buf) {
@@ -1754,7 +1757,7 @@ std::function<void()> make_task(const Tensor& x) {
 }
 ```
 
-判断规则只有一条：**lambda 会不会在当前作用域结束后还被调用？** 会——只能按值捕获或初始化捕获（`[x, scale]`、`[x = std::move(x)]`）；不会——`[&]` 安全且更快。一个很好的信号是参数类型：接收 `std::function<void()>` 的接口（`aten/src/ATen/Parallel.h` 里的 `TORCH_API void launch(std::function<void()> func);` 是异步提交到线程池）通常意味着"会把它存起来稍后调用"，此时 `[&]` 几乎一定是错的；接收 `const F&` 模板参数并立即调用的接口（`parallel_for`、`AT_DISPATCH`）则可以放心 `[&]`。
+判断规则只有一条：**lambda 会不会在当前作用域结束后还被调用？** 会——只能按值捕获或初始化捕获（`[x, scale]`、`[x = std::move(x)]`）；不会——`[&]` 安全且更快。可以看参数类型：接收 `std::function<void()>` 的接口（`aten/src/ATen/Parallel.h` 里的 `TORCH_API void launch(std::function<void()> func);` 是异步提交到线程池）通常意味着"会把它存起来稍后调用"，此时 `[&]` 几乎一定是错的；接收 `const F&` 模板参数并立即调用的接口（`parallel_for`、`AT_DISPATCH`）则可以放心 `[&]`。
 
 另一个隐蔽的陷阱是 `[=]` 捕获 `this`：`[=]` 会隐式捕获 `this` 指针（按值拷贝的是指针本身），对象析构后调用闭包同样悬垂。C++20 已废弃 `[=]` 隐式捕获 `this`，要写 `[=, this]` 或 `[=, *this]` 明示。
 
@@ -2342,7 +2345,7 @@ flowchart TB
 
 `switch` 以下的两条路径各有一个闭包类型和一个 kernel 实例，对应源码里只写了一次的 lambda 和 `add_kernel`；`switch` 以上的两个符号各只有一份。
 
-逐行对照第七章的结论：
+**说明**：
 
 - `add_kernel<double>` 和 `add_kernel<float>`：源码里一个函数模板，目标文件里两个函数，各有各的地址。这就是 2.1 节的"一个模板 + N 组参数 = N 份代码"。不加 `-C` 看到的是 mangled 名 `__ZN7minic1012_GLOBAL__N_110add_kernelIdEEvPKT_S4_PS2_x` 与 `...IfE...`——`Id` 是 `<double>`，`If` 是 `<float>`，模板参数编进了符号名（[《与 Python 之间》](/cpp-pybind11-python-c-api-and-abi.html)讲 ABI 时会再谈 name mangling）。
 - `add(...)::$_0::operator()()`：`$_0` 是 `MINI_DISPATCH_SWITCH` 那个 IIFE 的闭包类型（7.3 节），只有一份。
