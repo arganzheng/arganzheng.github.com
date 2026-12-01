@@ -84,7 +84,7 @@ flowchart TB
 | channel（`ncclChannel`） | `initChannel` / `setupChannel`，条数由 `ncclTopoPostset` 定 | host 一份，`devCommSetup` 把 `ncclDevChannel` 拷进显存 | 整个 comm | 设备侧每个 block 只读自己那一条 |
 | ring / tree 结构 | `ncclBuildRings` / `ncclGetDtree`，装进 channel | 与 channel 同在（`ring.prev/next/userRanks`、`tree.up/down`） | 整个 comm | kernel 开头整块拷进 shared memory |
 | 连接（`ncclConnector`）与 FIFO buffer | transport 的 `setup` / `connect`，首次用到该算法时才建 | P2P 在显存、用 cuMem / IPC 句柄导给对端<br/>SHM 在主机共享内存<br/>NET 开 GDR 时在显存、否则在 pinned host 内存（发送侧 LL 的 buffer 始终在 host） | 整个 comm | 每 channel、每 peer、每方向各一份，对端靠句柄映射 |
-| `head` / `tail` 计数器 | 与连接一起分配（`ncclSendMem` / `ncclRecvMem`） | NET 路径上在 pinned host 内存；开了 GDRCopy 时 `head` 放显存，让 CPU 直接写 | 整个 comm | GPU kernel 与 proxy 线程都读写，这是两者唯一的同步点 |
+| `head` / `tail` 计数器 | 与连接一起分配（`ncclSendMem` / `ncclRecvMem`） | NET 路径上在 pinned host 内存；同进程且开了 GDRCopy 同步时，发送侧的 `head`、接收侧的 `tail` 放显存，让 CPU 直接写 | 整个 comm | GPU kernel 与 proxy 线程都读写，这是两者唯一的同步点 |
 | proxy service 线程 | `ncclProxyCreate` | host，一个 `proxyState` 一个线程 | 到 comm 销毁时 `pthread_join` | 本地 rank 通过 socket / UDS 与它通话 |
 | proxy progress 线程 | 第一次需要时由 service 线程 `ncclProxyProgressCreate` | host，同上 | 同上 | 它轮询本 GPU 所有 channel 的 `ncclProxyArgs` |
 | proxy op（`ncclProxyOp` → `ncclProxyArgs`） | 执行期生成，`ncclProxySaveOp` 投进 op 池 | op 池在 `/dev/shm` 的共享内存里，锁是 process-shared | 一次集合通信，`done` 后回收 | 本 GPU 的 progress 线程；PXN 时由另一个进程投进来 |
