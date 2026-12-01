@@ -44,6 +44,8 @@ import os
 import torch
 import torch.nn.functional as F
 from torch import nn
+from torch.nn.utils.rnn import pad_sequence
+from torch.utils.data import DataLoader, Dataset, get_worker_info
 
 
 class Block(nn.Module):
@@ -72,10 +74,8 @@ class Net(nn.Module):
         return self.head(self.drop(x))
 
 
-from torch.nn.utils.rnn import pad_sequence
-from torch.utils.data import DataLoader, Dataset, get_worker_info
-
 device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+torch.manual_seed(0)                # 固定随机种子，x、y 每次运行都相同
 x = torch.randn(16, 4)              # 一个固定的 batch：16 个样本，4 个特征
 y = torch.randint(0, 3, (16,))      # 16 个标签，取值 0、1、2
 ```
@@ -84,7 +84,7 @@ y = torch.randint(0, 3, (16,))      # 16 个标签，取值 0、1、2
 
 循环体的五行各动了哪些状态：
 
-![一次训练迭代的状态流：zero_grad 清空 grad，DataLoader 交出 batch，Module 前向时 Autograd 记录计算图，backward 写入 grad，step 原地更新参数](/img/in-post/pytorch-module-train-iteration-timeline.svg)
+![一次训练迭代里各对象的状态读写](/img/in-post/pytorch-module-train-iteration-timeline.svg)
 
 | 对象 | 它持有的状态 | 谁写 | 谁读 |
 |---|---|---|---|
@@ -140,7 +140,7 @@ print(len(opt.state), sorted(st.keys()), st['step'], tuple(st['exp_avg'].shape))
 12 ['exp_avg', 'exp_avg_sq', 'step'] tensor(1.) (8, 4)
 ```
 
-![Module 的 _parameters、Optimizer 的 param_groups 与 state 指向同一批 Parameter 对象](/img/in-post/pytorch-module-optimizer-references.svg)
+![Module 与 Optimizer 共同引用的 Parameter 对象](/img/in-post/pytorch-module-optimizer-references.svg)
 
 **说明**：
 
@@ -275,7 +275,7 @@ Table: 冻结的三个层面
 
 用 float32 和 Adam 类优化器训练时，一个标量参数在显存里对应四个同样大小的数：
 
-![FP32 + Adam(W) 下每个参数的 16 字节：param、grad 各 4 B 由 Module 持有，exp_avg、exp_avg_sq 各 4 B 由 Optimizer.state 持有；7B 模型换算 112 GB，其中 Optimizer state 56 GB](/img/in-post/pytorch-module-16-bytes-per-parameter.svg)
+![FP32 + Adam(W) 下每个参数的 16 字节](/img/in-post/pytorch-module-16-bytes-per-parameter.svg)
 
 `Net` 有 243 个参数，走一步之后 `state` 里的 `exp_avg` 和 `exp_avg_sq` 合计 486 个数，正好两倍。优化器状态占训练显存里固定的一半，这还没算激活值。[《性能优化与调试》](/pytorch-performance-optimization-and-debugging.html)把这几块放在一起算；多卡训练时，[《分布式 PyTorch》](/pytorch-distributed-training.html)的 ZeRO 和 FSDP 最先切分的就是优化器状态。
 
@@ -337,7 +337,7 @@ RandomSampler [[4, 1, 7, 5], [3, 9, 0, 8], [6, 2]]
 
 ### 2. `collate_fn`：把样本拼成 batch
 
-一个 batch 从索引到 Tensor 要经过三步。以上面 `shuffle=True` 时的第一个 batch 为例：
+一个 batch 从索引到 Tensor 要经过四步。以上面 `shuffle=True` 时的第一个 batch 为例：
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 460}}}%%
@@ -345,7 +345,7 @@ RandomSampler [[4, 1, 7, 5], [3, 9, 0, 8], [6, 2]]
 flowchart TB
     S["<b>RandomSampler</b><br/>把 0 到 9 打乱，一次给一个索引：4、1、7、5、3、9……"]
     BS["<b>BatchSampler</b><br/>每 4 个包成一个列表：#91;4, 1, 7, 5#93;"]
-    DS["<b>Dataset.__getitem__</b><br/>对列表里的每个索引调用一次，得到 4 个样本<br/>每个样本的特征形状是 (4,)，标签是零维 Tensor"]
+    DS["<b>Dataset.__getitem__</b><br/>• 对列表里的每个索引调用一次，得到 4 个样本<br/>• 每个样本的特征形状是 (4,)，标签是零维 Tensor"]
     CO["<b>collate_fn</b><br/>把 4 个样本的同一个字段堆在一起"]
     B["<b>一个 batch</b><br/>特征形状 (4, 4)，标签形状 (4,)"]
 
@@ -462,7 +462,7 @@ Table: 主机内存到 GPU 的两个开关
 
 理想的状态是 CPU 准备下一个 batch 与 GPU 计算当前 batch 同时进行：
 
-![理想的训练流水线：CPU Worker 依次准备 Batch N、N+1、N+2、N+3，GPU 晚一格依次计算 Batch N、N+1、N+2；CPU 准备 N+1 与 GPU 计算 N 在同一时段](/img/in-post/pytorch-module-ideal-pipeline.svg)
+![CPU 准备数据与 GPU 计算重叠的训练流水线](/img/in-post/pytorch-module-ideal-pipeline.svg)
 
 反方向的拷贝要少做。`output.cpu()`、`loss.item()`、`print(tensor)` 都要把数据从 GPU 取回主机，取之前必须等 GPU 上排着的计算全部做完，训练循环在这里停住。每步只取一个标量（`loss.item()`）影响不大；每步把一个大 Tensor 搬回来再转 NumPy，会明显拖慢训练。要累计的指标先在 GPU 上累加，隔若干步再取一次。
 
@@ -619,7 +619,7 @@ for inputs, targets in loader:
     scaler.update()
 ```
 
-![GradScaler 的一次迭代：autocast 前向返回 outputs 和 loss，scale 放大 loss，backward，step 内部 unscale 并查溢出、梯度正常才调用 optimizer.step，update 调整 scale](/img/in-post/pytorch-module-gradscaler-timeline.svg)
+![GradScaler 的一次迭代](/img/in-post/pytorch-module-gradscaler-timeline.svg)
 
 **说明**：
 

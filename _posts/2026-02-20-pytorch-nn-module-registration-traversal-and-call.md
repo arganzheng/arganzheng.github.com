@@ -127,7 +127,7 @@ False True
 
 ### 2. `Net` 实例的内存图
 
-![Net 实例在内存里的样子：每个 Module 实例各有三张登记表，_modules 里的项指向子模块实例](/img/in-post/pytorch-module-instance-tables.svg)
+![Net 各实例的三张登记表与子模块引用](/img/in-post/pytorch-module-instance-tables.svg)
 
 **说明**：
 
@@ -479,7 +479,7 @@ def _apply(self, fn):
     return self
 ```
 
-![net.double() 之后：Parameter 对象没换、只换了里面的数据，Buffer 的表项换成了新 Tensor](/img/in-post/pytorch-module-apply-before-after.svg)
+![net.double() 前后的 Parameter 与 Buffer](/img/in-post/pytorch-module-apply-before-after.svg)
 
 ```python title='验证：Parameter 对象没换，Buffer 换了'
 w = net.embed.weight
@@ -537,7 +537,7 @@ def eval(self):
 %% 图：net.eval() 的作用范围：11 个节点的 training 都被改写，只有 Dropout 和 BatchNorm1d 在 forward 里读它
 flowchart TB
     E["net.eval()，即 net.train(False)"]
-    W["沿 _modules 递归<br/>11 个 Module 实例的 training 都改成 False"]
+    W["<b>沿 _modules 递归</b><br/>11 个 Module 实例的 training 都改成 False"]
     L["<b>Net、ModuleList、Block、Linear</b><br/>forward 里不读 training，行为不变"]
     D["<b>Dropout</b><br/>forward 里读 self.training"]
     B["<b>BatchNorm1d</b><br/>forward 里读 self.training"]
@@ -633,7 +633,7 @@ flowchart TB
     N1["<b>ModuleList（blocks）.state_dict()</b><br/>prefix 是 'blocks.'"]
     N2["<b>Block（0）.state_dict()</b><br/>prefix 是 'blocks.0.'"]
     N3["<b>BatchNorm1d（bn）.state_dict()</b><br/>prefix 是 'blocks.0.bn.'"]
-    K["<b>写进字典的一项</b><br/>键：'blocks.0.bn.' 加上 _buffers 里的名字 'running_mean'<br/>值：running_mean.detach()"]
+    K["<b>写进字典的一项</b><br/>• 键：'blocks.0.bn.' 加上 _buffers 里的名字 'running_mean'<br/>• 值：running_mean.detach()"]
 
     N0 -- "_modules#91;'blocks'#93;" --> N1
     N1 -- "_modules#91;'0'#93;" --> N2
@@ -704,23 +704,13 @@ False True False
 
 参数原地加 1，之前取出的 `sd` 跟着变了：
 
-```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 420}}}%%
-%% 图：state_dict 里的 Tensor 与参数共用存储：detach 只新建 Tensor 对象，clone 才复制数据
-flowchart TB
-    P["<b>net.head.bias</b><br/>Parameter 对象，requires_grad 为 True"]
-    S["<b>sd#91;'head.bias'#93;</b><br/>detach() 得到的 Tensor 对象<br/>requires_grad 为 False"]
-    D["<b>同一块存储</b><br/>optimizer.step() 原地改的就是这里"]
-    C["<b>sd#91;'head.bias'#93;.clone()</b><br/>新的 Tensor 对象"]
-    D2["<b>另一块存储</b><br/>之后的训练改不到它"]
+![state_dict 里的 Tensor 与参数共用的存储](/img/in-post/pytorch-module-state-dict-shared-storage.svg)
 
-    P --> D
-    S --> D
-    C --> D2
+**说明**：
 
-    classDef mem fill:#fff8e1,stroke:#f9a825;
-    class D,D2 mem;
-```
+- `net.head.bias` 和 `sd['head.bias']` 是两个对象，各有各的 `requires_grad`，但指向同一块存储 A。
+- `optimizer.step()` 和上面的 `net.head.bias += 1` 都是原地改写存储 A，两个对象读到的都是新值。
+- `clone()` 把 3 个数复制到存储 B，之后的训练只改存储 A。
 
 所以：
 
