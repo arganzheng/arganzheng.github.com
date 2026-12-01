@@ -50,7 +50,7 @@ $$
 
 Table: 四家的价目
 
-三个观察：
+**说明**：
 
 - **跨度三个量级**。同样一百万输入 token，GPT-6 Astra 与 Fable 5.1 是 10 美元，DeepSeek 闲时是 0.15 美元，命中缓存是 0.003 美元。[《选型》](/model-selection-beyond-leaderboards.html)的第一问不是"哪个最好"，是"这个任务值多少钱"。
 - **输出价是输入价的 4–6 倍**。Sonnet 5 是 5 倍，GPT-5.6 Sol 是 5 倍，Gemini 3.8 Flash 是 5 倍，DeepSeek 是 4 倍，Astra 是 5 倍。思考 token 按输出价，所以推理模型让这个比例更致命。
@@ -79,9 +79,10 @@ prompt caching 缓存的是**前缀的 KV cache**：模型读过一段上下文�
 前缀必须逐字节相同的含义：system prompt、工具定义、few-shot 示例放在最前面且不变；动态内容（当前日期、用户名、检索结果）放在后面。一个把"今天是 2026-10-02 14:23"写在 system 开头的应用，每分钟都在让全部缓存失效。
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 300}}}%%
 %% 图：缓存前缀的顺序与失效的连锁——tools → system → 历史消息 → 当前消息，前缀逐字节相同才命中；改动任何一段，它后面的全部失效；把时间戳写进 system 开头，等于每分钟从头失效一次
 flowchart TB
-    T["<b>① tools</b><br/>工具定义"] --> S["<b>② system</b><br/>指令 · few-shot"] --> H["<b>③ 历史消息</b><br/>只追加"] --> U["<b>④ 当前消息 + 检索结果</b><br/>每次都不同，本来就不缓存"]
+    T["<b>① tools</b><br/>工具定义"] --> S["<b>② system</b><br/>• 指令<br/>• few-shot"] --> H["<b>③ 历史消息</b><br/>只追加"] --> U["<b>④ 当前消息 + 检索结果</b><br/>每次都不同，本来就不缓存"]
     T -.->|"改一个工具的描述"| X1["② ③ ④ 全部失效"]
     S -.->|"system 开头写「今天 14:23」"| X2["③ ④ 每分钟失效一次"]
     H -.->|"把中间一轮换成摘要"| X3["从那一轮起失效"]
@@ -142,9 +143,10 @@ xychart-beta
 - **控制回答长度**：在 prompt 里要求简洁、用结构化输出去掉寒暄、`max_tokens` 兜底（但截断有代价，见[《API 契约（一）》](/llm-api-contract-messages-tools-structured-output-and-streaming.html)）。
 - **别让模型输出可以由代码产出的东西**：让它返回一个 id 而不是复述整条记录，返回 diff 而不是整个文件。
 
-一个反直觉的账：**一次 agent 任务里，输出侧的成本常常小于输入侧**。20 步的循环，每步输入是累积的历史（几万 token），输出是几千 token 的思考加几百 token 的调用——输入 token 总量是输出的 5–10 倍，但输入大半命中缓存打一折，两边最后差不多。所以两边都要看。
+**一次 agent 任务里，输出侧的成本常常小于输入侧**。20 步的循环，每步输入是累积的历史（几万 token），输出是几千 token 的思考加几百 token 的调用——输入 token 总量是输出的 5–10 倍，但输入大半命中缓存打一折，两边最后差不多。所以两边都要看。
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 300}}}%%
 %% 图：一次 20 步 agent 任务的账，输入侧与输出侧各占一半——输入 token 总量是输出的 5–10 倍，但大半命中缓存打一折；输出（思考 + 调用）不到输入的十分之一，却按 4–6 倍的输出价全价计
 flowchart TB
     subgraph IN["输入侧：每步读累积的历史"]
@@ -155,7 +157,7 @@ flowchart TB
         direction TB
         O1["20 步 × 3,000 思考 + 300 调用 ≈ 6.6 万 token"] --> O2["不能缓存，全价"] --> O3["6.6 万 token × 输出价（= 5 × 输入价）"]
     end
-    I3 & O3 --> EQ["<b>两边差不多：都要看</b><br/>输入侧靠缓存 + 压缩，输出侧靠 effort"]
+    I3 & O3 --> EQ["<b>两边差不多：都要看</b><br/>• 输入侧靠缓存 + 压缩<br/>• 输出侧靠 effort"]
     classDef inp fill:#eefaf0,stroke:#4d9a5c,color:#222
     classDef outp fill:#fdecea,stroke:#c0392b,color:#222
     classDef n fill:#eef6ff,stroke:#5b8fd6,color:#222
@@ -251,10 +253,10 @@ xychart-beta
 %%{init: {"flowchart": {"wrappingWidth": 420}}}%%
 %% 图：一次调用的时间线：排队 → prefill → 思考 → 首个可见 token（TTFT 结束）→ decode → 最后一个 token
 flowchart TB
-    Q["<b>排队</b><br/>供应商侧的负载 · 你的限流队列"] --> P["<b>prefill</b><br/>读完整上下文，∝ 未缓存输入长度<br/>命中缓存的前缀跳过"]
-    P --> T["<b>思考</b><br/>∝ 思考 token 数 × 每 token 时间<br/>由 effort 决定"]
+    Q["<b>排队</b><br/>• 供应商侧的负载<br/>• 你的限流队列"] --> P["<b>prefill</b><br/>• 读完整上下文，∝ 未缓存输入长度<br/>• 命中缓存的前缀跳过"]
+    P --> T["<b>思考</b><br/>• ∝ 思考 token 数 × 每 token 时间<br/>• 由 effort 决定"]
     T --> F(["首个可见 token（TTFT 在此结束）"])
-    F --> D["<b>decode</b><br/>每 token 一步，速度由内存带宽决定<br/>总时长 ∝ 输出 token 数"]
+    F --> D["<b>decode</b><br/>• 每 token 一步，速度由内存带宽决定<br/>• 总时长 ∝ 输出 token 数"]
     D --> E(["最后一个 token（总时长）"])
 
     classDef seg fill:#fff7e0,stroke:#c98a00,stroke-width:2px,color:#222
@@ -276,7 +278,7 @@ flowchart TB
 
 Table: 延迟各段的决定因素
 
-prefill 为什么是 compute-bound 而 decode 是 memory-bound，Infra 地图 09 系列的前两篇讲透了；应用工程师只需要记结论：**输入长度影响 TTFT，输出长度影响总时长，模型大小影响 TPOT**。一个 TTFT 异常长的请求，先查这三样：输入是不是很长且没命中缓存、effort 是不是高、供应商是不是在排队（看状态页与 429 / 529 比例）。
+prefill 为什么是 compute-bound 而 decode 是 memory-bound，见 Infra 地图 09 系列的前两篇；结论是：**输入长度影响 TTFT，输出长度影响总时长，模型大小影响 TPOT**。一个 TTFT 异常长的请求，先查这三样：输入是不是很长且没命中缓存、effort 是不是高、供应商是不是在排队（看状态页与 429 / 529 比例）。
 
 ### 3. 量级
 
@@ -293,10 +295,11 @@ p50 与 p99 的差通常来自排队与重试，不来自模型。一个 p50 = 2
 价目是每 token 的，产品关心的是每任务的：一次客服会话、一次代码修改、一份报告。每任务成本 = 调用次数 × 每次调用成本，而调用次数在 agent 场景里是不确定的（模型决定循环几步）。所以要在 trace（L5）里按任务聚合四类 token 与思考 token，得到每任务成本的**分布**——p50 与 p95 都要看，agent 任务的 p95 常常是 p50 的 5–10 倍（那些走了弯路的轨迹）。
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 300}}}%%
 %% 图：从每 token 价到每任务成本——一次任务 = 不确定步数的调用，每次调用 = 五项 token × 价目；在 trace 里按任务聚合后看的是分布：p50 是正常轨迹，p95 是走了弯路的那 5%，常是 p50 的 5–10 倍
 flowchart TB
     P["<b>价目表</b><br/>每百万 token 的五个价"] --> C["<b>一次调用的成本</b><br/>五项 usage × 单价"]
-    C --> T["<b>一次任务</b><br/>= 模型决定的 N 次调用<br/>N 不确定"]
+    C --> T["<b>一次任务</b><br/>• = 模型决定的 N 次调用<br/>• N 不确定"]
     T --> A["<b>trace 里按 task_id 聚合</b><br/>（L5）"]
     A --> D1["<b>p50：正常轨迹</b><br/>例：8 步，0.12 美元"]
     A --> D2["<b>p95：走弯路的轨迹</b><br/>例：40 步，0.9 美元"]
