@@ -70,7 +70,7 @@ Table: 训练与推理：同一个模型，两条不同的动态线
 
 | 章 | 主题 | 内容 |
 |---|---|---|
-| 二 | 训练侧的前向 | 取一个 batch，形状从头到尾<br/>teacher forcing：一次前向 $$T$$ 个预测<br/>训练的 $$T$$ 与上下文长度 |
+| 二 | 训练侧的前向 | 取一个 batch，形状从头到尾<br/>teacher forcing：一次前向 $$T$$ 个预测<br/>训练的 $$T$$ 与上下文长度<br/>取 batch 的两种方式：随机起点与顺序切段 |
 | 三 | loss 与反向 | 交叉熵<br/>反向沿哪条路走：梯度怎样按注意力权重回传<br/>为反向保存的激活值有多大：Llama-3-8B 的一笔粗账 |
 | 四 | 更新 | AdamW 走一步；一步的完整清单 |
 | 五 | 推理侧：prefill 与 decode | 逐 token 生成<br/>为什么第一个 token 慢：读权重与计算的粗账<br/>采样 |
@@ -94,7 +94,7 @@ Table: 本文的章节安排
 **说明**：
 
 - 每段切 6 个，送进模型的是前 5 个。这 5 个位置每个都有自己的答案，都参与训练，所以这一步一共有 $$B \times T = 10$$ 个预测。第 6 个 token 不进模型，只当第 5 个位置的答案。
-- 两段在语料里的起点互不相干。nanoGPT 的 `get_batch` 每步随机抽 $$B$$ 个起点（[《手搓 GPT（下）》的「`get_batch`：穷人的 DataLoader」一章](/nanogpt-train-py-and-training-a-model-that-writes.html#五get_batch穷人的-dataloader)）。
+- 两段在语料里的起点互不相干，不必相邻。nanoGPT 的 `get_batch` 每步随机抽 $$B$$ 个起点（[《手搓 GPT（下）》的「`get_batch`：穷人的 DataLoader」一章](/nanogpt-train-py-and-training-a-model-that-writes.html#五get_batch穷人的-dataloader)）。另一种取法是按顺序切成相邻的段，两者的对比见[本章第 4 节](#4-取-batch-的两种方式随机起点与顺序切段)。
 - 配套脚本 `token_journey.py` 没有语料，直接随机生成 2 × 6 个 0～15 的编号当作切出来的两段，图里的数字就是它生成的。
 
 把 $$[2, 5]$$ 的输入送进模型，让 `token_journey.py` 把每一站的输出形状打印出来：
@@ -184,6 +184,62 @@ Table: 训练时每段的长度 T 与模型的上下文长度上限
 - 两者不必相等，$$T$$ 可以比上限短，本文的 5 就小于 8。但没训练到的长度没有保证：玩具模型如果一直用 $$T = 5$$ 训练，`wpe` 的第 5、6、7 行从没进过前向，收不到梯度，推理到第 6 个 token 之后用的是没训练过的位置向量。
 - 一段长 $$T$$ 的训练数据包含前文长度 1～$$T$$ 的全部情形，所以推理时 prompt 不必凑满上下文长度，从 1 个 token 到上限都是训练见过的长度。
 - 模型标称的上下文长度（GPT-2 的 1024、Llama-3-8B 的 8K）就是这个上限，也是训练覆盖到的最大长度。GPT-2 的位置表只有 1024 行，超过就查不到；Llama 的 RoPE 没有表，超过也能算，效果没有保证（[《Transformer 长什么样》的「两种给位置的方法」一节](/transformer-architecture-from-a-sentence-to-the-next-token.html#2-两种给位置的方法)）。
+
+### 4. 取 batch 的两种方式：随机起点与顺序切段
+
+一个 batch 的 $$B$$ 段从语料的哪里取，常见的做法有两种。下图用同一份 25 个 token 的语料，$$B = 2$$、$$T = 4$$，两种方式各走 3 步，每个条是一段送进模型的 4 个输入位置：
+
+![取 batch 的两种方式（B = 2、T = 4，语料 25 个 token，各走 3 步）：随机起点每步独立抽 2 个起点，各步的段互相重叠，也有位置一直没取到；顺序切段每步接着上一步往后取 8 个，每个位置恰好当一次输入，3 步走完一遍语料](/img/in-post/transformer-02-batch-sampling-two-ways.svg)
+
+**随机起点**：每步独立抽 $$B$$ 个起点，从每个起点往后取一段。nanoGPT 的 `get_batch` 是这种取法：
+
+```python title="随机起点：nanoGPT 的 get_batch（略去读文件和搬到 GPU 的部分）"
+ix = torch.randint(len(data) - block_size, (batch_size,))
+x = torch.stack([data[i : i + block_size] for i in ix])
+y = torch.stack([data[i + 1 : i + 1 + block_size] for i in ix])
+```
+
+**说明**：
+
+- 任何一个位置都可以当起点。图里语料有 25 个 token，起点可以是 0～20，共 21 个。
+- 每次抽取互相独立，所以同一步的两段、不同步的段都可能重叠，也可能有位置很久取不到。图里 3 步之后，位置 5、6、12、14、15 已经取到 2 次，位置 0～2、18、23 还没当过输入。
+- 没有「走完一遍语料」这回事，训练多久按步数算。
+- 不用记任何状态，三行代码。
+
+**顺序切段**：把语料从头到尾切成互不重叠的段，每步取接下来的 $$B$$ 段，取到末尾回到开头。Karpathy 复现 GPT-2 的 build-nanogpt 用的是这种取法（`DataLoaderLite`），最小的写法是：
+
+```python title="顺序切段的最小写法"
+buf = data[pos : pos + B * T + 1]
+x = buf[:-1].view(B, T)
+y = buf[1:].view(B, T)
+pos += B * T
+if pos + B * T + 1 > len(data):
+    pos = 0
+```
+
+**说明**：
+
+- 每步读 $$B \times T + 1$$ 个连续 token，前 $$B \times T$$ 个切成 $$B$$ 行当输入，整体右移一位再切成 $$B$$ 行当目标。每行最后一个位置的答案是下一段的第一个 token。
+- 每个 token 恰好当一次输入，走完一遍叫一个 epoch。图里 3 步走完一遍。
+- 段的边界是固定的。图里位置 8 每一遍都是一段的第一个 token，位置 11 的前文每一遍都只有 8、9、10 三个。随机起点下，同一个 token 每次落在段里的不同位置，前文有长有短。
+- 同一步的 $$B$$ 段在语料里相邻，往往来自同一篇文档，内容相近。所以更常见的做法是先切好段，再把段的顺序打乱后组 batch。Hugging Face 的 `run_clm.py` 就是这样：`group_texts` 切段，DataLoader 每个 epoch 打乱一次。
+
+一个 batch 里的段相邻还是不相邻，对模型的计算没有区别。$$B$$ 段各算各的：attention 只在同一段的 $$T$$ 个位置之间进行，第 0 段的任何位置都看不到第 1 段。把两段取成相邻的，第 1 段也不会把第 0 段当成前文。顺序切段里的「相邻」只是一种不重不漏走完语料的记账方式。
+
+| 对比项 | 随机起点 | 顺序切段 |
+|---|---|---|
+| 起点怎么定 | 每步随机抽 $$B$$ 个 | 接着上一步结束的位置，每段往后挪 $$T$$ |
+| 段与段是否重叠 | 可能重叠 | 不重叠 |
+| 能切出多少种不同的段（语料 $$N$$ 个 token） | 约 $$N$$ 种，每个位置都能当起点 | 约 $$N / T$$ 种 |
+| 走完一遍语料 | 没有这个概念，按步数算 | 约 $$N / (B \times T)$$ 步一遍 |
+| 同一个 token 的前文长度 | 每次取到时不同 | 每一遍都相同 |
+| 同一步里的 $$B$$ 段 | 来自语料各处 | 相邻；切好后打乱则来自各处 |
+| 要记的状态 | 无 | 当前位置 `pos` |
+| 例子 | nanoGPT | build-nanogpt、Hugging Face `run_clm.py` |
+
+Table: 取 batch 的两种方式对比
+
+语料小、要反复训练很多遍时，随机起点写起来最省事，每次切出的段也不一样。语料大到只过一遍左右时，顺序切段能保证每个 token 都用到一次、不重复。本文和[《手搓 GPT（下）》](/nanogpt-train-py-and-training-a-model-that-writes.html)用的都是随机起点。
 
 ## 三、loss 与反向
 
@@ -403,7 +459,7 @@ Table: 训练、prefill、decode 三种运转方式的差别
 - **KV cache**：causal 结构下旧 token 的 K、V 不随新 token 改变，算一次存下来；实测有 / 无 cache 输出完全一致、生成 256 个 token 快 7.9 倍；代价是每层每 token 一份 K、V（Llama-3-8B 128 KiB / token）。
 - 训练、prefill、decode 是三种不同的运转形态，差别在输入形状、mask、dropout、保存什么、瓶颈在哪。
 
-配套脚本 `token_journey.py`（[ai-learning-labs/transformer-and-llm](https://github.com/arganzheng/ai-learning-labs/tree/main/transformer-and-llm)）实现了带 KV cache 的极小 GPT，打印本文全部形状、逐位置 loss、梯度、一步更新、有 / 无 cache 的一致性与计时；`tools/gen_token_journey_svg.py` 生成本文除「取一个 batch」之外的六张图。
+配套脚本 `token_journey.py`（[ai-learning-labs/transformer-and-llm](https://github.com/arganzheng/ai-learning-labs/tree/main/transformer-and-llm)）实现了带 KV cache 的极小 GPT，打印本文全部形状、逐位置 loss、梯度、一步更新、有 / 无 cache 的一致性与计时；`tools/gen_token_journey_svg.py` 生成本文除「取一个 batch」和「取 batch 的两种方式」之外的六张图。
 
 ## 九、自测
 

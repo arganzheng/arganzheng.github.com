@@ -116,6 +116,7 @@ encoder 双向读源句、decoder causal 生成、cross-attention 读 encoder �
 <aside class="notes" markdown="1">
 原文 /transformer-token-journey-training-and-inference.html。随机初始化 loss ≈ ln V：16 词 2.78、GPT-2 词表 10.8、65 字符 4.17。反向要用前向中间量，激活与 B × T 成正比。
 取 batch：切 B 段、每段 T + 1 个连续 token，前 T 个是输入、后 T 个是目标，共 B × T 个预测，前文长度 1～T 都有。T 不超过上下文长度上限；nanoGPT 两者同为 block_size。
+取法两种：随机起点（nanoGPT，每步独立抽 B 个起点，段可重叠，没有 epoch）和顺序切段（不重叠，约 N / (B × T) 步一遍，通常切好后打乱）；段相不相邻对模型的计算没有区别。
 结论原文：causal mask + teacher forcing 让一句话 = T 个训练样本；推理时旧 token 的 K、V 不变，**算一次存下来就是 KV cache**——训练 / prefill / decode 是三种形态。
 </aside>
 
