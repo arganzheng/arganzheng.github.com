@@ -9,7 +9,7 @@ catalog: true
 
 agent 的核心机制不复杂：模型看上下文，决定调用什么工具，应用执行，把结果放回上下文，模型再决定——直到它给出最终回答。用任何一家的 API 写这个循环不超过 40 行。复杂的是把这个循环做**可靠**：它什么时候停、跑飞了谁拦、一步失败了怎么办、几十步之后上下文怎么办、每一步的状态放在哪、哪些动作要问人。这些问题的答案加起来就是 harness——本系列九篇的内容。这一篇先把循环本身解剖清楚，然后看两个生产实现——OpenAI Codex 的三层循环与 DeepSeek Harness 的日志驱动循环——各在最小循环之上加了什么。
 
-先立一个原则：**不是所有多步任务都需要循环**。Anthropic 2024 年 12 月的《Building effective agents》把"工作流"（代码预先定义步骤与分支，模型只在每步里工作）与"agent"（模型自己决定步骤）分开，并建议能用工作流就不用 agent——前者可预测、可测试、便宜。循环是给"步骤事先不知道"的任务的。
+**不是所有多步任务都需要循环**。Anthropic 2024 年 12 月的《Building effective agents》把"工作流"（代码预先定义步骤与分支，模型只在每步里工作）与"agent"（模型自己决定步骤）分开，并建议能用工作流就不用 agent——前者可预测、可测试、便宜。循环是给"步骤事先不知道"的任务的。
 
 本篇要回答的核心问题是：
 
@@ -23,12 +23,12 @@ agent 的核心机制不复杂：模型看上下文，决定调用什么工具�
 %%{init: {"flowchart": {"wrappingWidth": 200}}}%%
 %% 图：agent 循环的五段、四个卫士与三个出口
 flowchart TB
-    A["<b>① 组装上下文</b><br/>七层拼成一次请求，历史只追加"] --> B["<b>② 调模型</b><br/>流式、带工具定义、有超时"]
+    A["<b>① 组装上下文</b><br/>七层拼成一次请求，历史只追加"] --> B["<b>② 调模型</b><br/>• 流式<br/>• 带工具定义<br/>• 有超时"]
     B --> C{"③ 解析输出"}
     C -- "最终回答" --> END1["出口一：正常结束"]
     C -- "tool_call（模型的「决定」）" --> D["<b>④ 权限 → 沙箱里执行</b><br/>要问人的先问人"]
     D --> E["<b>⑤ 写回</b><br/>每个 call_id 一条结果，错误也是结果"] --> A
-    G["四个卫士：步数 / token / 美元 / 时间预算<br/>+ 重复调用与连续失败检测"] -. 每一圈都检查 .-> A
+    G["<b>四个卫士</b><br/>• 步数 / token / 美元 / 时间预算<br/>• 重复调用与连续失败检测"] -. 每一圈都检查 .-> A
     G -- "预算耗尽" --> END2["出口二：交付部分结果 + 未完成清单"]
     G -- "卫士触发" --> END3["出口三：降级给人"]
     style END2 fill:#fff3e0,stroke:#c98a00
@@ -131,7 +131,7 @@ flowchart LR
         direction TB
         C1["每步读一个 5K 的文件"] --> C2["第 40 步：上下文 200K"] --> C3["每步 2 美元 × 越来越多步"]
     end
-    D1 -.- G1["卫士：重复调用检测 + 步数上限<br/>→ 提醒换方法或交付部分结果"]
+    D1 -.- G1["<b>卫士：重复调用检测 + 步数上限</b><br/>→ 提醒换方法或交付部分结果"]
     D2 -.- G2["<b>卫士：单次工具超时</b><br/>→ 杀掉、把超时作为结果送回"]
     D3 -.- G3["<b>卫士：token / 美元预算</b><br/>→ 压缩或交付部分结果"]
     classDef bad fill:#fdecea,stroke:#c0392b,color:#222
@@ -154,7 +154,7 @@ Codex CLI 的 `codex-rs` 是一个一百多个 crate 的 Rust 工作区，`core`
 
 ### 3. 工具编排器
 
-`core/src/tools/orchestrator.rs` 是每个工具调用的路径，源码里的注释把顺序写得很清楚：
+`core/src/tools/orchestrator.rs` 是每个工具调用的路径，源码注释里写的顺序是：
 
 1. **审批**：按 `AskForApproval` 策略（`untrusted`——未信任项目里的命令除非有显式规则允许否则都要审批；`on-request`——默认，模型决定何时问；细粒度控制；`never`）与 `execpolicy` 规则（[《权限、沙箱与安全边界》](/permissions-sandboxes-and-security-boundaries-for-agents.html)）决定是否向会话请求审批，请求经事件通道到 UI，等用户；可选的 Guardian 审查——一个模型审另一个模型的高风险调用。
 2. **首次尝试，在选定的沙箱下**：`SandboxManager` 按权限档、工具的沙箱偏好、平台、是否有托管网络选初始沙箱（Seatbelt / bubblewrap + Landlock / Windows）。
@@ -163,6 +163,7 @@ Codex CLI 的 `codex-rs` 是一个一百多个 crate 的 Rust 工作区，`core`
 工具本身经 `tools/registry.rs` 注册、`tools/router.rs` 路由、`tools/parallel.rs` 并行；处理器在 `tools/handlers/`（shell、`apply_patch`、`plan`、`request_user_input`、`tool_search`、`multi_agents`、MCP、`view_image`……）。这一层是"权限范围是错误上限"原则的代码形态：任何工具调用都要先过审批再过沙箱，沙箱拒绝不自动升级。
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 260}}}%%
 %% 图：Codex 的三层循环——最外层 submission_loop 活到会话结束，经操作 / 事件通道连 TUI / exec / app-server；每个用户输入触发一个 turn loop：组装 prompt、调 Responses API、处理输出项直到模型不再返回工具调用，边界处压缩；每个工具调用走编排器：审批 → 选沙箱首次尝试 → 沙箱拒绝时按策略决定是否审批后无沙箱重试
 flowchart TB
     subgraph L1["第一层 submission_loop：会话的生命周期"]
@@ -178,7 +179,7 @@ flowchart TB
     end
     subgraph L3["第三层 工具编排器 orchestrator.rs"]
         direction LR
-        O1["① 审批：AskForApproval 策略 + execpolicy<br/>可选 Guardian 模型审查"] --> O2["② 在选定的沙箱里首次尝试"]
+        O1["<b>① 审批</b><br/>• AskForApproval 策略 + execpolicy<br/>• 可选 Guardian 模型审查"] --> O2["② 在选定的沙箱里首次尝试"]
         O2 -->|"成功"| O3["返回结果"]
         O2 -->|"沙箱拒绝"| O4{"策略允许升级？"}
         O4 -->|"never / on-request：不"| O5["返回拒绝说明"]
@@ -264,11 +265,12 @@ Table: 工作流与 agent 的区分
 问三个问题：步骤能不能事先写出来？每步的输入输出能不能定义清楚？失败了能不能在代码里处理？三个都能，用工作流——它便宜、可测、可预测。有一个不能，那一段用循环，其余仍用工作流。多数生产系统是**工作流里嵌一段 agent**：固定的入口与出口，中间一个有卫士的循环。
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 300}}}%%
 %% 图：工作流里嵌一段 agent——「读文档 → 抽字段 → 校验 → 入库」这类步骤事先知道的流程用代码写死；只有「校验失败时找出原因并修正」这一段步骤事先不知道，才放一个有四个卫士的循环；固定的入口与出口让不定的成本只花在那一段
 flowchart TB
     W1["<b>① 读文档</b><br/>（工作流）"] --> W2["<b>② 模型抽字段</b><br/>（工作流：一次调用）"] --> W3{"③ 校验"}
     W3 -->|"过"| W4["<b>④ 入库</b><br/>（工作流）"]
-    W3 -->|"不过"| AG["agent 循环：找出为什么不过、改正<br/>四个卫士 · 两个出口 · 步数 ≤ 10"]
+    W3 -->|"不过"| AG["<b>agent 循环</b><br/>• 找出为什么不过、改正<br/>• 四个卫士<br/>• 两个出口<br/>• 步数 ≤ 10"]
     AG -->|"修好 → 回校验"| W3
     AG -->|"预算耗尽 / 卫士触发"| H["转人工（第二出口）"]
     classDef wf fill:#eefaf0,stroke:#4d9a5c,color:#222
@@ -287,7 +289,7 @@ flowchart TB
 
 ## 六、实践建议
 
-**先看一段：真能跑的最小循环。** [第一章](#一总览)的伪代码补全成可运行的版本是下面五十行：一个只读工具、四个卫士（步数、token 预算、重复调用、单次超时）、一个出口。只用标准库，走 OpenAI 兼容的 `/chat/completions`，地址、key、模型名从环境变量读：
+**真能跑的最小循环。** [第一章](#一总览)的伪代码补全成可运行的版本是下面五十行：一个只读工具、四个卫士（步数、token 预算、重复调用、单次超时）、一个出口。只用标准库，走 OpenAI 兼容的 `/chat/completions`，地址、key、模型名从环境变量读：
 
 ```python title="最小 agent 循环：一个工具、四个卫士、一个出口"
 import json
