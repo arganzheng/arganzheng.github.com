@@ -19,7 +19,7 @@ updated: 2026-11-14
 
 每一道缝后面都有一个组件，每个组件的存在都是因为引擎提出了某个原生 Kubernetes 没打算满足的要求。
 
-所以在装任何组件之前，值得先把这些要求列出来。训练框架要什么？推理引擎要什么？两者要的东西哪些一致、哪些冲突？原生 Kubernetes 能满足哪些、满足不了哪些？满足不了的那些，分别由哪个组件、在哪一层去填？这一篇不装任何东西，只做这份清单，并用它把后面七篇的组件放到一张图上。
+所以在装任何组件之前，先把这些要求列出来。训练框架要什么？推理引擎要什么？两者要的东西哪些一致、哪些冲突？原生 Kubernetes 能满足哪些、满足不了哪些？满足不了的那些，分别由哪个组件、在哪一层去填？这一篇不装任何东西，只做这份清单，并用它把后面七篇的组件放到一张图上。
 
 本篇的核心问题：
 
@@ -91,7 +91,7 @@ Table: K8s 的四个假设与 AI 负载的四类空缺
 
 Table: 引擎要的每样东西，以及平台要保证它活多久
 
-这张表读出四条：
+**从表里得出的结论**：
 
 **1、两类负载的差别不在"要多少"，而在"要多久"。**训练要的是一段连续且不可中断的区间——$$W$$ 张卡从 rendezvous 到作业结束；推理要的是一条可以随时增减、但每一段都不许被打断的流水。前者让平台必须有队列和 gang，后者让平台必须有优雅停机和扩缩容。
 
@@ -147,8 +147,6 @@ rendezvous 是"$$W$$ 个进程如何互相找到并达成一致编号"的协议�
 
 `torchrun` 把这个事实做成了显式的策略。`run.py` 文档的 "Failure Modes" 一节写明：$$n$$ 个 worker 中任意 $$k \le n$$ 个失败，**所有** worker 被停止并重启，最多 `--max-restarts` 次。实现上，`torch/distributed/elastic/agent/server/api.py` 的 `SimpleElasticAgent._invoke_run()` 每隔 `monitor_interval` 调用 `_monitor_workers()`，一旦返回 `WorkerState.FAILED` 或 `UNHEALTHY`，就调用 `_restart_workers()`——停掉本地整组、重新 rendezvous、重新分配 `RANK` 与 `WORLD_SIZE`、重新启动。因为所有节点的 agent 共享同一个 rendezvous，一个节点重启 worker 组会让其他节点在下一轮 rendezvous 中察觉并跟着重启。至于 agent 自身或整个节点消失，文档明确写：由任务管理器决定是让整个任务失败（"gang semantics"）还是补一个节点——**这一步是平台的责任**。
 
-两条故障路径与两个责任方画在一起：
-
 ```mermaid
 %% 图：两条故障路径与两个责任方：worker 挂了 torchrun 在 --max-restarts 内自己闭环，agent 或节点消失由平台按 gang 或补节点处理
 flowchart TB
@@ -174,7 +172,7 @@ flowchart TB
 
 左边是 `torchrun` 在 `--max-restarts` 之内能自己闭环的部分：worker 挂了，本机停组、全员重新 rendezvous、重新编号、从 checkpoint 继续，平台看到的只是 Pod 还在 Running。右边是 `torchrun` 管不到的部分：agent 或节点没了，对应的 Pod 消失，要么整组重建（gang），要么补一个 Pod 让它回到左边的 rendezvous 路径——两种选择都要由平台做出。
 
-对平台的推论有三条：
+**对平台的推论**：
 
 - **全员到齐才算开始**。$$W$$ 个 Pod 里只起了 $$W-1$$ 个，起来的那些在 rendezvous 里等着，占着 GPU 不干活。等待的时间越长浪费越大，如果最后一个 Pod 永远等不到资源，就是死锁的开端（[《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)）。
 - **失败的单位是任务，不是 Pod**。Kubernetes Job 的 `backoffLimit` 数的是单个 Pod 的重启次数；训练任务需要的是"任何一个 Pod 失败 → 整组 Pod 一起重建"。
@@ -198,12 +196,13 @@ flowchart TB
 
 ### 5. 训练任务的生命周期
 
-最后是时间维度。训练任务是**有限时长的批处理**：提交、排队、被调度、运行数小时到数周、结束或失败、释放全部资源。它的运行时间由数据量和算力决定，与外部请求无关；它在排队时不占资源，在运行时独占资源，中间没有"部分运行"的状态（弹性训练是例外，但改变 $$W$$ 要重新 rendezvous，是重启而非平滑扩缩）。
+训练任务是**有限时长的批处理**：提交、排队、被调度、运行数小时到数周、结束或失败、释放全部资源。它的运行时间由数据量和算力决定，与外部请求无关；它在排队时不占资源，在运行时独占资源，中间没有"部分运行"的状态（弹性训练是例外，但改变 $$W$$ 要重新 rendezvous，是重启而非平滑扩缩）。
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：训练任务的生命周期
 flowchart TB
-    SUB["提交"] --> Q["<b>排队</b><br/>等配额 / 等资源凑齐"]
+    SUB["提交"] --> Q["<b>排队</b><br/>• 等配额<br/>• 等资源凑齐"]
     Q --> SCH["全员调度"]
     SCH --> RDZV["rendezvous"]
     RDZV --> RUN["<b>运行</b><br/>每 T 分钟写一次 checkpoint"]
@@ -212,7 +211,7 @@ flowchart TB
     FIN --> REL["释放全部 GPU"]
 ```
 
-这个生命周期对平台有三个含义：
+**这个生命周期对平台的含义**：
 
 1. **排队是正常状态**，需要队列、配额和公平性。
 2. **运行中被打断的代价可量化**——上次 checkpoint 之后的所有算力白费——所以抢占策略要知道这个代价。
@@ -240,7 +239,7 @@ Table: 一个副本的三种形态
 
 一个 LLM 请求在引擎里分两个阶段。**prefill** 把整段 prompt 一次算完，生成第一个 token，是计算密集的——几千个 token 并行通过模型，GPU 的算力被填满。**decode** 之后每步只生成一个 token，每步都要把全部权重从显存读一遍，是显存带宽密集的——GPU 算力大部分时间空着，瓶颈是每秒能读多少次权重。
 
-这个差别对平台有两个后果。第一，同一张卡上 prefill 与 decode 混跑时互相干扰：一个长 prompt 的 prefill 会让正在 decode 的所有请求那一步变慢，用户看到的是输出突然卡一下。第二，两个阶段的最优硬件不同：prefill 要算力，decode 要显存带宽和容量。PD 分离（prefill 与 decode 跑在不同的 Pod 组里，中间传 KV cache）把它们拆开，各自扩缩——这意味着**一个服务有两种副本、两套扩缩容指标、副本之间还要传数据**，[《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html)和[《模型网关与多租户》](/model-gateway-multi-tenancy-and-quota.html)会处理它的部署与路由形态。本文只需要知道：推理服务的"副本"可能不止一种。
+这个差别对平台有两个后果。第一，同一张卡上 prefill 与 decode 混跑时互相干扰：一个长 prompt 的 prefill 会让正在 decode 的所有请求那一步变慢，用户看到的是输出突然卡一下。第二，两个阶段的最优硬件不同：prefill 要算力，decode 要显存带宽和容量。PD 分离（prefill 与 decode 跑在不同的 Pod 组里，中间传 KV cache）把它们拆开，各自扩缩——这意味着**一个服务有两种副本、两套扩缩容指标、副本之间还要传数据**，[《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html)和[《模型网关与多租户》](/model-gateway-multi-tenancy-and-quota.html)会处理它的部署与路由形态。推理服务的"副本"可能不止一种。
 
 对应两个阶段的两个延迟指标贯穿交付层三篇：**TTFT**（time to first token，prefill 阶段加排队时间）与 **TPOT**（time per output token，decode 每步的时间）。vLLM v0.28.0 在 `vllm/v1/metrics/loggers.py` 的 `PrometheusStatLogger` 里以 `vllm:time_to_first_token_seconds` 和 `vllm:inter_token_latency_seconds` 两个直方图暴露它们。
 
@@ -300,16 +299,17 @@ Table: vLLM 与扩缩容和路由直接相关的 Prometheus 指标
 与训练相反，推理服务是**长驻**的：它的运行时间由业务决定，负载随时间波动，副本数随负载变化，版本要在不停服的情况下更新。
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：推理服务的生命周期
 flowchart TB
     DEP["部署"] --> READY["<b>副本就绪</b><br/>加载权重"]
     READY --> SERVE["接流量"]
-    SERVE --> SCALE["<b>随负载扩缩</b><br/>低谷时缩到最少副本或零；高峰前提前扩容"]
+    SERVE --> SCALE["<b>随负载扩缩</b><br/>• 低谷时缩到最少副本或零<br/>• 高峰前提前扩容"]
     SCALE --> UPG["<b>滚动升级</b><br/>新旧版本并存"]
     UPG -. "…" .-> OFF["下线"]
 ```
 
-它对平台有三个含义：
+**这个生命周期对平台的含义**：
 
 1. **没有"结束"**，成本是持续的，空闲副本的费用与忙时一样。
 2. **扩缩是常态**，每一次扩容都是一次几分钟的冷启动。
@@ -322,8 +322,6 @@ flowchart TB
 ## 四、两组矛盾的需求
 
 ### 1. 对照表
-
-把第二、三章的需求并排放：
 
 | 维度 | 训练任务 | 推理服务 |
 | --- | --- | --- |
@@ -456,8 +454,6 @@ Table: 原生 Kubernetes 的三种空缺
 
 训练任务只走资源层：`TrainJob` 提交、Kueue 准入、Pod 起来、跑完释放，交付层的三篇对它几乎没有内容（除了[《可观测、成本与 FinOps》](/ai-platform-observability-cost-and-finops.html)的任务级可观测与成本）。推理服务两层都走：先由资源层给出 Pod，再由交付层包装成服务。这也是为什么总纲说前四篇按"一个训练任务从提交到跑起来"推进、后三篇按"一个推理请求从进入到计费"推进。
 
-把"训练任务只走资源层"这条路展开到组件，可以看到它在哪三处会停下来等：
-
 ```mermaid
 %% 图：训练任务从提交到运行的三个等待点：Kueue 配额排队、kube-scheduler 逐 Pod 调度、torchrun rendezvous
 sequenceDiagram
@@ -519,13 +515,13 @@ Table: 组件全景图按层落位
 
 ### 5. 同位替代：Slurm 与 Ray
 
-两个系统经常被问到"它们在这张图上哪里"。答案是：它们不是图上的一层，而是**资源层调度部分的替代实现**——所以叫同位替代。
+Slurm 与 Ray 经常被问到"它们在这张图上哪里"。它们不是图上的一层，而是**资源层调度部分的替代实现**——所以叫同位替代。
 
 **Slurm** 是 HPC 集群二十年的标准答案。`sbatch` 提交、partition 是队列、GRES 表达 GPU、`--exclusive` 独占节点、backfill 调度填空隙、拓扑插件按交换机层级放任务——第三章训练任务的全部需求它都原生满足，gang 是它的默认语义而非扩展。它的短板恰好是推理侧：没有 Service、没有滚动升级、没有自动扩缩容、容器化是后来加的。HPC 出身的训练团队选 Slurm 是自然的，问题出在同一个集群还要跑推理服务的时候。Slinky 项目的 slurm-operator v1.2.2（`api/v1beta1` 的 `Controller`、`NodeSet`、`LoginSet` 等 CRD）把 Slurm 的控制面与计算节点作为 Kubernetes 对象来运行，是两个世界的一种桥接方式；[《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)会把它与 Kueue、Volcano 放在同一个核心问题下对照。
 
 **Ray** 是另一个方向：它自己有调度器（placement group、资源标签、actor），自己管进程组，自己做弹性。Ray Train 跑训练、Ray Serve 跑推理，都在 Ray 的抽象里。放到 Kubernetes 上，KubeRay v1.7.0 的 `RayCluster` / `RayJob` / `RayService`（`ray-operator/apis/ray/v1` 的 `RayClusterSpec` 等）申请节点级资源，Ray 在拿到的节点里再做细粒度调度——**两层调度器**。它适合 Python 逻辑重、多阶段流水线的场景；代价是 Ray 拿到的资源在 Kubernetes 看来已经"用掉了"，两层之间的利用率信息不通。
 
-两者的定位可以用一句话概括：Slurm 替代的是[《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)的调度层（并且顺带替代了任务表达），Ray 替代的是[《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)的调度层加[《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html)的 Serving 层（但都在自己的边界内）。本系列以 Kubernetes 生态为主线，两者只在[《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)与[《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html)作对照。
+两者的定位：Slurm 替代的是[《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)的调度层（并且顺带替代了任务表达），Ray 替代的是[《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)的调度层加[《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html)的 Serving 层（但都在自己的边界内）。本系列以 Kubernetes 生态为主线，两者只在[《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)与[《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html)作对照。
 
 ## 七、核心问题：两张需求表
 
@@ -604,7 +600,7 @@ Table: 推理服务的需求与原生 K8s 能否满足
 
 Table: 原生满足不了的五组需求
 
-值得注意的是训练与推理的空缺**几乎不重叠**：训练卡在调度与网络，推理卡在扩缩容与路由。只有"GPU 是不透明整数"是两者共同的空缺——这也是为什么[《容器里的 GPU》](/gpu-in-containers-driver-cuda-device-plugin.html)是两条阅读路径共同的第一站。
+训练与推理的空缺**几乎不重叠**：训练卡在调度与网络，推理卡在扩缩容与路由。只有"GPU 是不透明整数"是两者共同的空缺——这也是为什么[《容器里的 GPU》](/gpu-in-containers-driver-cuda-device-plugin.html)是两条阅读路径共同的第一站。
 
 反过来看，原生满足的部分也不少：Pod 的资源请求语法、headless Service 的稳定 DNS、Indexed Job 的序号、readinessProbe、PVC 抽象、HTTPRoute 的权重分流。平台组件几乎都建立在这些原生能力之上而非绕开它们——Kueue 用的是 Job 的 `suspend` 字段，LeaderWorkerSet 生成的是 StatefulSet，InferencePool 挂在 HTTPRoute 下面。**扩展而非替换**是这一层生态的共同选择，它的代价在第九章。
 
@@ -663,7 +659,7 @@ Table: 引擎需求 → K8s 空缺 → 平台机制 → 代价
 
 ### 2. 每叠一层的代价
 
-上表的"代价"列有三种共同模式，值得单独说。
+上表的"代价"列有三种共同模式。
 
 **版本契约的层数**。一个能用 GPU 的 Pod 依赖驱动、Container Toolkit、device plugin、CUDA Runtime 四层各自的版本，加上 Kubernetes 自身、Operator、调度器扩展、CRD 的 API 版本。每一层都有自己的发布节奏与兼容矩阵。总纲的版本基线表里有二十多个项目，这不是本系列的选择，而是这一层生态的现状：升级任何一个都要检查它与相邻层的契约。
 
@@ -807,7 +803,10 @@ spec:
           nvidia.com/gpu: 1
 ```
 
-两个细节值得注意。第一，`nvidia.com/gpu` 只写在 `limits` 里：扩展资源要求 `requests` 与 `limits` 相等，只写 `limits` 时 Kubernetes 会把 `requests` 设为同值。第二，命令是 `nvidia-smi -L`，[《容器里的 GPU》](/gpu-in-containers-driver-cuda-device-plugin.html)里它会列出容器内可见的那张卡；本篇它不会有机会运行。
+**说明**：
+
+1. `nvidia.com/gpu` 只写在 `limits` 里：扩展资源要求 `requests` 与 `limits` 相等，只写 `limits` 时 Kubernetes 会把 `requests` 设为同值。
+2. 命令是 `nvidia-smi -L`，[《容器里的 GPU》](/gpu-in-containers-driver-cuda-device-plugin.html)里它会列出容器内可见的那张卡；本篇它不会有机会运行。
 
 提交并观察：
 
@@ -829,7 +828,7 @@ Events:
                                                       scheduling, 3 No preemption victims found for incoming pod.
 ```
 
-逐段解读：
+**说明**：
 
 - `0/4 nodes are available`：Filter 阶段没有一个节点通过。`FailedScheduling` 事件由 kube-scheduler 发出，Pod 会留在调度队列里周期性重试，所以 `Age` 会不断刷新而事件只有一条。
 - `1 node(s) had untolerated taint {node-role.kubernetes.io/control-plane: }`：控制面节点因污点被排除，与 GPU 无关。
