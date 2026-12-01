@@ -66,13 +66,14 @@ Table: 本文的章节安排
 MCP 借鉴 LSP（Language Server Protocol）：LSP 让任何编辑器接任何语言的服务器，MCP 让任何模型客户端接任何工具服务器。一个 MCP server 暴露 **tools**（可调用的函数）、**resources**（可读的数据）、**prompts**（模板）；client（Claude Code、Codex、Cursor、你的应用）连接后发现并调用。传输有 stdio（本地进程）与 Streamable HTTP（远程）。
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 240}}}%%
 %% 图：MCP 借鉴 LSP——LSP 让 N 个编辑器接 M 种语言的服务器只需 N + M 个实现而不是 N × M；MCP 同理：任何模型客户端（Claude Code、Codex、Cursor、你的应用）接任何工具服务器（文件系统、GitHub、数据库、企业系统），server 暴露 tools / resources / prompts，client 发现并调用，传输是 stdio（本地）或 Streamable HTTP（远程）
 flowchart LR
     subgraph CL["MCP client"]
         direction TB
         C1["Claude Code"] ~~~ C2["Codex"] ~~~ C3["Cursor"] ~~~ C4["你的应用"]
     end
-    P["<b>MCP 协议</b><br/>tools · resources · prompts<br/>stdio / Streamable HTTP"]
+    P["<b>MCP 协议</b><br/>• tools、resources、prompts<br/>• stdio / Streamable HTTP"]
     subgraph SV["MCP server"]
         direction TB
         S1["文件系统"] ~~~ S2["GitHub"] ~~~ S3["数据库"] ~~~ S4["企业系统 / 你的业务工具"]
@@ -99,19 +100,20 @@ flowchart LR
 
 Table: MCP 2026-07-28 的变更
 
-一句话：**2026 年的 MCP 把自己从"一个有会话的 RPC 协议"改成"一个能在普通 HTTP 上横向扩展、授权按 OAuth 部署实践对齐、核心小扩展多的协议"**。注册表（server 的目录）仍在预览（API 2025 年 10 月冻结在 v0.1），不要把依赖建在它的稳定性上。
+**2026 年的 MCP 把自己从"一个有会话的 RPC 协议"改成"一个能在普通 HTTP 上横向扩展、授权按 OAuth 部署实践对齐、核心小扩展多的协议"**。注册表（server 的目录）仍在预览（API 2025 年 10 月冻结在 v0.1），不要把依赖建在它的稳定性上。
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 200}}}%%
 %% 图：MCP 从有状态到无状态——2025 版每个连接先 initialize 握手、协商版本与能力、拿一个 Mcp-Session-Id，之后的请求都要落到同一个 server 实例；2026-07-28 版取消握手，版本与能力放进每个请求的 _meta 与头里，任何一个实例都能处理任何一个请求，能放在普通的负载均衡与无状态函数后面
 flowchart TB
     subgraph OLD["2025 版：有状态会话"]
         direction LR
-        O1["<b>initialize 握手</b><br/>协商版本 · 能力"] --> O2["拿到 Mcp-Session-Id"] --> O3["<b>后续每个请求带 session id</b><br/>必须落到同一个 server 实例"]
+        O1["<b>initialize 握手</b><br/>• 协商版本<br/>• 协商能力"] --> O2["拿到 Mcp-Session-Id"] --> O3["<b>后续每个请求带 session id</b><br/>必须落到同一个 server 实例"]
         O3 -.- OX["负载均衡 · 无状态函数：难"]
     end
     subgraph NEW["2026-07-28 版：无状态核心"]
         direction LR
-        N1["<b>每个请求自带</b><br/>MCP-Protocol-Version 头 + _meta 里的能力"] --> N2["<b>任何实例都能处理</b><br/>没有会话要黏住"]
+        N1["<b>每个请求自带</b><br/>• MCP-Protocol-Version 头<br/>• _meta 里的能力"] --> N2["<b>任何实例都能处理</b><br/>没有会话要黏住"]
         N2 -.- NX["<b>普通 HTTP 基础设施上横向扩展</b><br/>server 发起的请求改为多轮往返请求（MRTR）"]
     end
     OLD ~~~ NEW
@@ -141,7 +143,7 @@ flowchart TB
 
 ### 2. 从模型的视角写
 
-DeepSeek Harness 的仓库规范里有一条值得所有人抄："**从模型的视角写模型可见的契约**：prompt、工具 schema、结果、诊断只含任务相关的概念，不含 UI、传输、实现的词汇。"一个工具描述里出现"调用后端 gRPC 接口"、"返回 Protobuf"对模型没有意义；"按订单号查询订单状态，返回状态、金额、更新时间；订单号未知时先用 `search_orders`"才是。
+DeepSeek Harness 的仓库规范里有一条值得照搬："**从模型的视角写模型可见的契约**：prompt、工具 schema、结果、诊断只含任务相关的概念，不含 UI、传输、实现的词汇。"一个工具描述里出现"调用后端 gRPC 接口"、"返回 Protobuf"对模型没有意义；"按订单号查询订单状态，返回状态、金额、更新时间；订单号未知时先用 `search_orders`"才是。
 
 ### 3. 结果也是契约
 
@@ -175,20 +177,21 @@ Agent Skills 的 `SKILL.md`（《Prompt 与上下文工程》的[《prompt 当�
 工具超过二十个、或多个 MCP server 动态接入时用；工具十个以内且稳定，全部常驻放在前缀里更好（可缓存、无额外步骤）。《Prompt 与上下文工程》的[《prompt caching 与上下文的排列》](/prompt-caching-and-context-layout.html)的"屏蔽而不删除"是另一个维度：阶段性可用的工具用 `tool_choice` 或 logits 屏蔽，不增删定义。
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 230}}}%%
 %% 图：tool search 的账——12 个 MCP server 共 80 个工具全部常驻：每步 9K token 在前缀里、任一 server 变化让前缀全部失效、模型在 80 个里选错的概率高；按需加载：常驻只有 80 行名字约 1K，模型先调 tool_search 找到 2 个工具的完整 schema（+600，在历史中间、不进缓存），再调用；总 token 降，命中率这个比例可能反而变差——看绝对量
 flowchart TB
     subgraph ALL["全部常驻"]
         direction LR
         A1["<b>80 个工具的完整 schema</b><br/>≈ 9K token，每步都在前缀里"] --> A2["模型从 80 个里选"] --> A3["调用"]
-        A1 -.- AX["任一 server 变了 → 前缀全失效<br/>工具越多选错越多"]
+        A1 -.- AX["<b>全部常驻的代价</b><br/>• 任一 server 变了 → 前缀全失效<br/>• 工具越多选错越多"]
     end
     subgraph LAZY["tool search：按需加载"]
         direction LR
         L1["<b>常驻：80 个名字 + 一行描述</b><br/>≈ 1K token"] --> L2["<b>tool_search('订单 状态')</b><br/>→ 2 个工具的完整 schema（+600）"] --> L3["调用"]
-        L2 -.- LX["<b>按需定义在历史中间，不进缓存</b><br/>多一步 · 依赖描述质量"]
+        L2 -.- LX["<b>按需加载的代价</b><br/>• 按需定义在历史中间，不进缓存<br/>• 多一步<br/>• 依赖描述质量"]
     end
     ALL ~~~ LAZY
-    R["规则：工具 ≤ 10 且稳定 → 全部常驻（可缓存、无额外步）<br/>> 20 或 server 动态接入 → tool search"] -.-> LAZY
+    R["<b>规则</b><br/>• 工具 ≤ 10 且稳定 → 全部常驻（可缓存、无额外步）<br/>• > 20 或 server 动态接入 → tool search"] -.-> LAZY
     classDef n fill:#fff7e0,stroke:#c98a00,color:#222
     classDef bad fill:#fdecea,stroke:#c0392b,color:#222
     classDef ok fill:#eefaf0,stroke:#4d9a5c,color:#222
@@ -210,8 +213,6 @@ flowchart TB
 
 ![传统工具调用与程序化工具调用的对照](/img/in-post/tool-calling-mcp-traditional-vs-ptc.svg)
 
-四家的实现：
-
 | | 名字 | 形态 |
 |---|---|---|
 | Anthropic | programmatic tool calling | 模型在沙箱里写并运行代码，代码调用你定义的工具，中间结果不进上下文 |
@@ -225,6 +226,7 @@ Table: 四家的程序化工具调用
 四家在 2025–2026 年不约而同做了同一件事，说明它解决的是一个真实且普遍的问题。
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 350}}}%%
 %% 图：同一个任务（500 条订单 → 过滤逾期 → 按客户汇总 → 前十）两种做法——传统工具调用四轮，每轮的中间结果（500 条 JSON、过滤后的、汇总后的）都进上下文，几万 token；程序化工具调用一轮：模型写一段程序在沙箱里调 fetch / filter / group / top10，中间结果留在程序里，只有前十进上下文，几百 token
 flowchart LR
     subgraph TRAD["传统：四轮，中间结果全进上下文"]
@@ -233,7 +235,7 @@ flowchart LR
     end
     subgraph PTC["程序化工具调用：一轮"]
         direction TB
-        P1["<b>模型写程序：</b><br/>a = fetch_orders(); b = filter(a, overdue)<br/>c = group_by(b, customer); return top10(c)"] --> P2["<b>沙箱运行</b><br/>fetch / filter / group 在程序内被调用<br/>中间结果留在程序里"] --> P3["<b>只有 top10 进上下文</b><br/>≈ 300 token → 模型回答"]
+        P1["<b>模型写程序</b><br/>• a = fetch_orders(); b = filter(a, overdue)<br/>• c = group_by(b, customer); return top10(c)"] --> P2["<b>沙箱运行</b><br/>• fetch / filter / group 在程序内被调用<br/>• 中间结果留在程序里"] --> P3["<b>只有 top10 进上下文</b><br/>≈ 300 token → 模型回答"]
     end
     TRAD ~~~ PTC
     classDef bad fill:#fdecea,stroke:#c0392b,color:#222
