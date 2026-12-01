@@ -554,7 +554,7 @@ trainer.train()
 | 一步的 token | $$B \times G \times \bar L$$ | 512 × 8 × 1000 = 410 万 |
 | FLOPs | $$\approx 12N$$/token（PPO $$20N$$） | 训练一半，三个前向各六分之一 |
 | 时间 | 生成 MFU 10–25%，长尾，引擎切换 | 生成占 50–80% 墙钟 |
-| 显存 | 状态 + KV cache | 4096 条 × 1300 token = 680 GiB KV |
+| 显存 | 状态 + KV cache | 4096 条 × 1300 token = 650 GiB KV |
 | 同步 | 每步把策略权重送进推理引擎 | 8B 16 GB；一步异步几乎无损 |
 
 Table: 在线 RL 的公式与数字小结
