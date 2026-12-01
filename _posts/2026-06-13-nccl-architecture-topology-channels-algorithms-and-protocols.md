@@ -1009,11 +1009,11 @@ do {
 } while ((state->stop == 0 || (state->stop == 1 && state->active)) && __atomic_load_n(proxyState->abortFlag, __ATOMIC_ACQUIRE) == 0);
 ```
 
-NET transport 的 `sendProxyProgress`（`src/transport/net.cc`）对每个 channel 的每个 sub 维护三个游标 `posted`（已告诉 GPU 可以写的 slot）、`transmitted`（已交给网卡的）、`done`（网卡已完成的），每一轮：
+NET transport 的 `sendProxyProgress`（`src/transport/net.cc`）对每个 channel 的每个 sub 维护三个游标 `posted`（已放给 GPU 写的 slot）、`transmitted`（已交给网卡的）、`done`（网卡已完成的），每一轮：
 
-1. `posted < done + NCCL_STEPS` 时向前推 `posted`，通过 `sendMem->head` 告诉 GPU 有新 slot 可写；
+1. `posted < done + NCCL_STEPS` 时向前推 `posted`。ring / tree 用的专用 buffer 这一步不写 `head`；send/recv 的共享 buffer 才在这一步写 `sendMem->head = base + posted − NCCL_STEPS`，告诉 GPU 有新 slot 可写；
 2. 看 `recvMem->tail`（GPU 写完一个 slot 后推进），如果 `connFifo[slot].size != -1` 说明 GPU 填好了这个 slot（LL/LL128 在 sysmem 时还要逐 line 验 flag），调 `ncclNet->isend`；
-3. 对 `done < transmitted` 的请求调 `ncclNet->test`，完成了就 `sendHead` 前进，GPU 可以复用该 slot。
+3. 对 `done < transmitted` 的请求调 `ncclNet->test`，完成了就推 `done`；专用 buffer 在这一步写 `sendMem->head = base + done`，GPU 可以复用该 slot。
 
 接收侧 `recvProxyProgress` 对称：先 `irecv` 把 slot 交给网卡，完成后（GDR 时可能还要 `iflush` 确保数据对 GPU 可见）推 `recvMem->tail` 让 GPU 去读。所有 GPU–proxy 之间的同步都靠 `head`/`tail` 这两个 64 位计数器，位于 GPU 能读写的内存里（`gdcSync` 开着时用 GDRCopy 让 CPU 直接写显存里的计数器，省一次 PCIe 往返——[《RDMA 与 GPUDirect》的「GDRCopy 与 GPUDirect 家族」一节](/rdma-and-gpudirect.html#九gdrcopy-与-gpudirect-家族)讲的 GDRCopy 用途）。
 
@@ -1028,7 +1028,7 @@ sequenceDiagram
   participant RP as 接收端 proxy
   participant RK as 接收端 GPU kernel
   Note over GK,RK: GPU 与 proxy 之间只靠 head / tail 两个 64 位计数器同步
-  SP->>GK: posted++，写 sendMem.head（有 slot 可写）
+  SP->>SP: posted++（专用 buffer 不写 head）
   RP->>NET: irecv(slot)，先把接收 slot 交给网卡
   GK->>GK: 归约后把 chunk 写进 slot
   GK->>SP: recvMem.tail++，connFifo 记下该 slot 的字节数
@@ -1037,7 +1037,8 @@ sequenceDiagram
   loop 每轮 progress
     SP->>NET: test(request)
   end
-  NET-->>SP: 发送完成，done++，推 sendHead（slot 可复用）
+  NET-->>SP: 发送完成，done++
+  SP->>GK: 写 sendMem.head（slot 可复用）
   NET-->>RP: test 返回接收完成，GDR 时再 iflush
   RP->>RK: recvMem.tail++（数据可读）
   RK->>RK: waitPeer 自旋看到 tail 前进，读 slot、归约、继续
