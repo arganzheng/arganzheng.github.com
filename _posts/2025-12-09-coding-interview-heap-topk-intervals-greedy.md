@@ -96,10 +96,11 @@ for (int[] iv : intervals) {
 **快速选择**：随机选 pivot，三路分区成 `< pivot`、`== pivot`、`> pivot`，看第 K 大（升序第 $$n - k$$ 个）落在哪一段，只递归那一段。期望 $$O(n)$$，最坏 $$O(n^2)$$（随机 pivot 让最坏几乎不发生），$$O(1)$$ 空间但会**修改数组**。
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 flowchart TB
-    A["[3,2,1,5,6,4]，k=2 → 找升序第 4 个（0-based）"] --> B["pivot=4：分区 [3,2,1] [4] [5,6]<br>lt=3, gt=3（== 区是 [3,3]）"]
+    A["[3,2,1,5,6,4]，k=2 → 找升序第 4 个（0-based）"] --> B["<b>pivot=4</b><br/>• 分区 [3,2,1] [4] [5,6]<br/>• lt=3, gt=3（== 区是 [3,3]）"]
     B --> C{"target=4 &gt; gt=3 → 在右段 [5,6]，lo=4"}
-    C --> D["pivot=5：分区 [] [5] [6]，lt=4 gt=4<br>target=4 落在 == 区 → 返回 5"]
+    C --> D["<b>pivot=5</b><br/>• 分区 [] [5] [6]，lt=4 gt=4<br/>• target=4 落在 == 区 → 返回 5"]
 ```
 
 <div class="code-tabs" markdown="1">
@@ -202,9 +203,10 @@ static int[] topKFrequent(int[] nums, int k) {
 **插入的顺序**：新数先进 `small`，再把 `small` 的最大弹到 `large`——这一进一出保证 `small` 的所有元素 $$\le$$ `large` 的所有元素；如果 `large` 多了，再把 `large` 的最小弹回 `small`。每次最多三次堆操作，$$O(\log n)$$。
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 flowchart TB
-    A["add(1)：进 small=[1]<br>倒最大到 large=[1]，small=[]<br>large 多 → 倒回：small=[1] large=[]"] --> B["add(2)：进 small=[2,1]<br>倒 2 到 large=[2]，small=[1]<br>平衡 → 中位数 1.5"]
-    B --> C["add(3)：进 small=[3,1]<br>倒 3 到 large=[2,3]，small=[1]<br>large 多 → 倒 2 回 small=[2,1] large=[3]<br>中位数 2"]
+    A["<b>add(1)</b><br/>• 进 small=[1]<br/>• 倒最大到 large=[1]，small=[]<br/>• large 多 → 倒回：small=[1] large=[]"] --> B["<b>add(2)</b><br/>• 进 small=[2,1]<br/>• 倒 2 到 large=[2]，small=[1]<br/>• 平衡 → 中位数 1.5"]
+    B --> C["<b>add(3)</b><br/>• 进 small=[3,1]<br/>• 倒 3 到 large=[2,3]，small=[1]<br/>• large 多 → 倒 2 回 small=[2,1] large=[3]<br/>• 中位数 2"]
 ```
 
 <div class="code-tabs" markdown="1">

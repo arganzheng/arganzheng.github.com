@@ -222,9 +222,10 @@ static String manacher(String s) {
 **`lps` 的含义**：`lps[i]` = `pattern[:i+1]` 的"最长真前缀等于真后缀"的长度。`aabaaab` 的 lps 是 `[0, 1, 0, 1, 2, 2, 3]`——`aabaaab` 的前缀 `aab` 等于后缀 `aab`，所以 `lps[6] = 3`。
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 480}}}%%
 flowchart TB
-    A["needle = aab，lps = [0,1,0]<br>haystack = aaaaab"] --> B["i=0 a==n[0] k=1；i=1 a==n[1] k=2"]
-    B --> C["i=2：a ≠ n[2]=b → k = lps[1] = 1（前缀 'a' 仍匹配）<br>a == n[1] → k=2"]
+    A["<b>输入</b><br/>• needle = aab，lps = [0,1,0]<br/>• haystack = aaaaab"] --> B["i=0 a==n[0] k=1；i=1 a==n[1] k=2"]
+    B --> C["<b>i=2</b><br/>• a ≠ n[2]=b → k = lps[1] = 1（前缀 'a' 仍匹配）<br/>• a == n[1] → k=2"]
     C --> D["i=3：a ≠ b → k = lps[1] = 1 → a == n[1] → k=2"]
     D --> E["i=4：同上 k=2；i=5：b == n[2] → k=3 == len → 返回 5−3+1 = 3"]
 ```
@@ -318,9 +319,10 @@ Java 版对负数的处理：`|INT_MIN| = INT_MAX + 1`，输入 `-2147483648` �
 **竖式**：`a[i] × b[j]` 的结果落在 `res[i + j + 1]`（下标从高位数），所有乘积先累加不进位，最后从低位到高位统一进位。$$O(mn)$$。
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 flowchart TB
     A["123 × 456，res 长 6"] --> B["<b>逐对相乘累加（不进位）</b><br>res = [0, 4, 13, 28, 27, 18]"]
-    B --> C["<b>从右统一进位：</b><br>18 → 8 进 1；27+1=28 → 8 进 2；28+2=30 → 0 进 3；13+3=16 → 6 进 1；4+1=5"]
+    B --> C["<b>从右统一进位</b><br/>• 18 → 8 进 1<br/>• 27+1=28 → 8 进 2<br/>• 28+2=30 → 0 进 3<br/>• 13+3=16 → 6 进 1<br/>• 4+1=5"]
     C --> D["res = [0, 5, 6, 0, 8, 8] → 去前导零 → 56088"]
 ```
 

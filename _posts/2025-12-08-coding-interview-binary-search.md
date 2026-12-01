@@ -72,7 +72,7 @@ static int upperBound(int[] a, int x) {
 ```
 </div>
 
-四条性质，记住就不会写错：
+`first_true` 的四条性质：
 
 1. 区间是**左闭右开** `[lo, hi)`，`hi` 是"全假时的返回值"，天然表示"没找到"。
 2. 循环条件 `lo < hi`，结束时 `lo == hi`，返回哪个都一样。
@@ -82,10 +82,11 @@ static int upperBound(int[] a, int x) {
 要"最后一个为真"（谓词是"真真真假假假"）：对 `not pred` 用 `first_true` 再减 1。
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 flowchart TB
     A["[lo, hi)：假 假 假 假 真 真 真"] --> B["mid 为假 → 答案在右：lo = mid + 1"]
     A --> C["mid 为真 → 答案在左（含 mid）：hi = mid"]
-    B --> D["lo == hi 时停：lo 指向第一个真<br>全假则 lo == 原 hi"]
+    B --> D["<b>lo == hi 时停</b><br/>• lo 指向第一个真<br/>• 全假则 lo == 原 hi"]
     C --> D
 ```
 
@@ -123,10 +124,11 @@ static int[] searchRange(int[] nums, int target) {
 这题的谓词不是全局单调的，所以要**变体**：每次看 `mid` 落在哪一段有序区间——`nums[lo] <= nums[mid]` 说明 `[lo, mid]` 有序（左段），否则 `[mid, hi]` 有序（右段）；再判断 target 是否在那个有序段里，决定往哪边走。
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 flowchart TB
-    A["[4,5,6,7,0,1,2]，target=0<br>lo=0 hi=6 mid=3 (7)"] --> B{"nums[lo]=4 ≤ nums[mid]=7？<br>是 → 左段 [4,5,6,7] 有序"}
+    A["<b>初始状态</b><br/>• [4,5,6,7,0,1,2]，target=0<br/>• lo=0 hi=6 mid=3 (7)"] --> B{"nums[lo]=4 ≤ nums[mid]=7？<br>是 → 左段 [4,5,6,7] 有序"}
     B --> C{"4 ≤ 0 &lt; 7？否 → target 不在左段 → lo = mid+1 = 4"}
-    C --> D["lo=4 hi=6 mid=5 (1)：nums[4]=0 ≤ 1 → 左段 [0,1] 有序<br>0 ≤ 0 &lt; 1 → 在左段 → hi = mid−1 = 4"]
+    C --> D["<b>lo=4 hi=6 mid=5 (1)</b><br/>• nums[4]=0 ≤ 1 → 左段 [0,1] 有序<br/>• 0 ≤ 0 &lt; 1 → 在左段 → hi = mid−1 = 4"]
     D --> E["lo=4 hi=4 mid=4 (0) == target → 返回 4"]
 ```
 
@@ -292,8 +294,9 @@ static int splitArray(int[] nums, int k) {
 **值域二分**：谓词 `count_le(x) >= k`（矩阵里 $$\le x$$ 的元素至少 $$k$$ 个）。`count_le` 从左下角出发走"阶梯"：当前元素 $$\le x$$ 就整列上面的 $$i + 1$$ 个都算上、右移；否则上移。$$O(n)$$。值域范围 `[matrix[0][0], matrix[-1][-1]]`。
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 flowchart TB
-    A["矩阵 [1,5,9 / 10,11,13 / 12,13,15]，k=8<br>值域 [1, 15]"] --> B["x=8：count_le=2 &lt; 8 → lo=9"]
+    A["<b>输入</b><br/>• 矩阵 [1,5,9 / 10,11,13 / 12,13,15]，k=8<br/>• 值域 [1, 15]"] --> B["x=8：count_le=2 &lt; 8 → lo=9"]
     B --> C["x=12：count_le=6 &lt; 8 → lo=13"]
     C --> D["x=14：count_le=8 ≥ 8 → hi=14"]
     D --> E["x=13：count_le=8 ≥ 8 → hi=13 → lo==hi → 答案 13"]
@@ -347,8 +350,9 @@ static int kthSmallestMatrix(int[][] matrix, int k) {
 **切分点二分**：在短数组 $$a$$ 上选切分点 $$i$$（左半取 $$a$$ 的前 $$i$$ 个），则 $$b$$ 的左半必须取 $$j = \lceil (m + n) / 2 \rceil - i$$ 个，让左半总数正好一半。切分合法 ⟺ 左半的最大 $$\le$$ 右半的最小，即 `a[i-1] <= b[j]` 且 `b[j-1] <= a[i]`。不合法时：`a[i-1] > b[j]` 说明 $$a$$ 左边取多了，`hi = i - 1`；否则 `lo = i + 1`。越界处用 $$\pm\infty$$。
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 flowchart TB
-    A["a = [1,3], b = [2]，m+n=3，half=2<br>lo=0 hi=2"] --> B["i=1, j=1：<br>aLeft=1 aRight=3 bLeft=2 bRight=+∞"]
+    A["<b>初始状态</b><br/>• a = [1,3], b = [2]，m+n=3，half=2<br/>• lo=0 hi=2"] --> B["<b>i=1, j=1</b><br/>aLeft=1 aRight=3 bLeft=2 bRight=+∞"]
     B --> C{"aLeft ≤ bRight ✓ 且 bLeft ≤ aRight ✓ → 合法"}
     C --> D["总数奇 → 中位数 = max(aLeft, bLeft) = 2"]
 ```

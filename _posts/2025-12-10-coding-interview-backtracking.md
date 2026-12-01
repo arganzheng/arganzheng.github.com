@@ -95,10 +95,11 @@ private static void bt(int[] nums, int start, Deque<Integer> path, List<List<Int
 **LC 47 有重复**：先排序；同一层里，如果 `nums[i] == nums[i-1]` 且 `nums[i-1]` **还没被用**，说明前一个相同元素在这一层刚被试过又撤销了，再选 `nums[i]` 会生成完全相同的分支——跳过。
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 flowchart TB
     A["[1,1,2] 排序后，第一层依次尝试"] --> B["选 nums[0]=1 ✓，进入第二层"]
-    B --> E["第二层：used[0]=True，选 nums[1]=1<br>nums[1]==nums[0] 但 used[0]=True → 不跳<br>（在 1 后面接另一个 1，合法）→ 得 [1,1,2] [1,2,1]"]
-    E --> C["回到第一层，撤销 nums[0]，试 nums[1]=1<br>nums[1]==nums[0] 且 used[0]=False（刚撤销）<br>→ 跳过：子树会和 B 完全一样"]
+    B --> E["<b>第二层：used[0]=True，选 nums[1]=1</b><br/>• nums[1]==nums[0] 但 used[0]=True → 不跳<br/>• 在 1 后面接另一个 1，合法 → 得 [1,1,2] [1,2,1]"]
+    E --> C["<b>回到第一层，撤销 nums[0]，试 nums[1]=1</b><br/>• nums[1]==nums[0] 且 used[0]=False（刚撤销）<br/>• 跳过：子树会和 B 完全一样"]
     C --> D["试 nums[2]=2 ✓ → [2,1,1]"]
 ```
 
@@ -207,9 +208,10 @@ private static void bt90(int[] nums, int start, Deque<Integer> path, List<List<I
 **LC 40 每个只用一次、有重复**：递归传 `i + 1` + 同层去重。
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 flowchart TB
-    A["[2,3,6,7] target=7，bt(start=0, remain=7)，第一层依次试"] --> B["选 2 → remain 5 → 选 2 → 3 → 选 2 → 1<br>→ 2 &gt; 1 break；回退选 3 → 0 ✓ [2,2,3]"]
-    B --> C["回到第一层，选 3 → remain 4 → 选 3 → 1 → break<br>→ 选 6 &gt; 4 break"]
+    A["[2,3,6,7] target=7，bt(start=0, remain=7)，第一层依次试"] --> B["<b>选 2</b><br/>• remain 5 → 选 2 → 3 → 选 2 → 1 → 2 &gt; 1 break<br/>• 回退选 3 → 0 ✓ [2,2,3]"]
+    B --> C["<b>回到第一层，选 3</b><br/>• remain 4 → 选 3 → 1 → break<br/>• 选 6 &gt; 4 break"]
     C --> D["选 6 → remain 1 → 全部 &gt; 1 break"]
     D --> E["选 7 → remain 0 ✓ [7]"]
 ```
@@ -430,8 +432,9 @@ private static boolean dfs(char[][] b, String w, int i, int j, int k) {
 **逐行放置**：每行必放一个，只需枚举列。冲突检查用三个集合：列、主对角线（`r - c` 相同）、副对角线（`r + c` 相同）——$$O(1)$$ 判断，不用扫棋盘。
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 480}}}%%
 flowchart TB
-    A["n=4，第 0 行放 c=1"] --> B["第 1 行：c=0 列冲突? 否 对角 r−c=1 与 −1? 否 r+c=1 与 1? 冲突 ✗<br>c=1 列冲突 ✗；c=2 r−c=−1 冲突 ✗；c=3 ✓"]
+    A["n=4，第 0 行放 c=1"] --> B["<b>第 1 行</b><br/>• c=0 列冲突? 否 对角 r−c=1 与 −1? 否 r+c=1 与 1? 冲突 ✗<br/>• c=1 列冲突 ✗<br/>• c=2 r−c=−1 冲突 ✗<br/>• c=3 ✓"]
     B --> C["第 2 行：c=0 ✓（列 0、r−c=2、r+c=2 都未占）"]
     C --> D["第 3 行：c=2 ✓ → 解 [.Q.., ...Q, Q..., ..Q.]"]
     D --> E["回溯到第 0 行：c=2 → 对称解；c=0 / c=3 走到底都冲突，无解"]
