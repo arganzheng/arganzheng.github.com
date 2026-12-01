@@ -33,7 +33,7 @@ flowchart TB
     S12["<b>DeepSpeedZeroOptimizer（第六章第 3 节）</b><br/>• Stage 1 / 2：参数每卡仍是整份<br/>• param group 拍平成 bit16_groups_flat<br/>• 本 rank 只持有一段 fp32 分区"]
     S3["<b>DeepSpeedZeroOptimizer_Stage3（第六章第 4 节）</b><br/>• 给每个子 module 注册四个 hook<br/>• 建 bf16 / fp32 扁平分区与梯度分区 buffer<br/>• 参数协调器按 trace 预取"]
     FWD["<b>engine(batch)（第六章第 4、6 节）</b><br/>• pre-forward hook 调 fetch_sub_module<br/>• all-gather 拼出完整 bf16 参数<br/>• post-forward hook 立即 partition() 打碎"]
-    BWD["<b>engine.backward(loss)（第六章第 3、4 节）</b><br/>• 反向前再 all-gather 同一层参数<br/>• 梯度进 IPG bucket，满则 reduce-scatter<br/>• 本 rank 只留自己分区的梯度"]
+    BWD["<b>engine.backward(loss)（第六章第 3、4 节）</b><br/>• 反向前再 all-gather 同一层参数<br/>• 梯度进 IPG bucket，满则按分区归约<br/>• 本 rank 只留自己分区的梯度"]
     STEP["<b>engine.step()（第六章第 6 节）</b><br/>• 不在梯度累积边界就只计数<br/>• 边界上 Adam 更新 fp32 分区<br/>• 新值拷回 ds_tensor，不 all-gather 参数"]
     INIT --> ENG
     PG --> ENG
@@ -56,7 +56,7 @@ flowchart TB
 - **`DeepSpeedZeroOptimizer`**（[第六章第 3 节](#3-stage-1--2扁平分区)）：Stage 1 / 2 的包装类，参数仍是整份，切的是 fp32 主参数与（Stage 2 的）梯度。
 - **`DeepSpeedZeroOptimizer_Stage3`**（[第六章第 4 节](#4-stage-3ds_tensor-与-hook)）：Stage 3 的包装类，连参数本体也切，代价是要在 module 边界上挂 hook 把参数取回来。
 - **`engine(batch)`**（[第六章第 4 节](#4-stage-3ds_tensor-与-hook)、[第 6 节](#6-训练循环forward--backward--step)）：前向每进一个 module，hook 就 all-gather 它的参数，算完立即释放。
-- **`engine.backward(loss)`**（[第六章第 3 节](#3-stage-1--2扁平分区)、[第 4 节](#4-stage-3ds_tensor-与-hook)）：反向再取回一次参数，梯度攒进 bucket 后 reduce-scatter，每个 rank 只留自己那一段。
+- **`engine.backward(loss)`**（[第六章第 3 节](#3-stage-1--2扁平分区)、[第 4 节](#4-stage-3ds_tensor-与-hook)）：反向再取回一次参数，梯度攒进 bucket 后按分区归约，每个 rank 只留自己那一段。
 - **`engine.step()`**（[第六章第 6 节](#6-训练循环forward--backward--step)）：只在梯度累积边界真的更新；更新后不把参数拼回来，留给下一个 step 的前向 hook。
 
 train-ledger 的 8 卡配置：ZeRO-3、DP=8，模型形状沿用[《Megatron-LM》](/megatron-lm-architecture-and-source-guide.html#一总览)的 Llama 3.2 1B（$$L=16$$、$$h=2048$$、$$f=8192$$、$$v=128256$$，总计约 1,498,482,688 个参数）。下面这张 ZeRO-3 分片图画的是每卡常驻什么，以及算到某一层 k 时完整参数从哪里来。
@@ -146,8 +146,8 @@ Table: DeepSpeed 的核心对象：谁创建、活在哪一侧、活多久、谁
 
 从表里看三级的差别：
 
-1. **Stage 1 只切 `single_partition_of_fp32_groups` 那一行。** 参数（`bit16_groups_flat`）和梯度在每张卡上都是整份，归约是 all-reduce，`grads_in_partition` 里只是顺便把本 rank 分区的梯度拷成连续内存。
-2. **Stage 2 多切梯度。** bucket 归约后只保留本 rank 分区的那一段，其余 `param.grad` 立即释放。
+1. **Stage 1 只切 `single_partition_of_fp32_groups` 那一行。** 参数（`bit16_groups_flat`）和梯度在每张卡上都是整份，梯度累积边界上才归约，`grads_in_partition` 里只是顺便把本 rank 分区的梯度拷成连续内存。
+2. **Stage 2 多切梯度。** bucket 归约后只保留与本 rank 分区有交集的参数的梯度，其余 `param.grad` 立即释放。
 3. **Stage 3 才动 `ds_tensor` 与完整 `param.data` 那两行。** 参数本体切成碎片，完整的 `param.data` 从一个常驻对象变成只活在 module 窗口里的临时对象。
 
 「谁能看见」这一列跟着变：Stage 1 / 2 里任何 rank 随时都能读到完整参数，Stage 3 里只有 hook 打开的那个窗口内才能。
@@ -362,10 +362,15 @@ flowchart TB
 2. `get_data_parallel_partitions()` 把扁平张量均分成 `dp_size` 段，得到 `parallel_partitioned_bit16_groups[i]`。
 3. `single_partition_of_fp32_groups[i]` = 本 rank 那一段的 fp32 克隆（`.detach().clone().float()`）——**fp32 主参数**，$$1/N_d$$。用户优化器的 `param_groups[i]['params']` 被替换成这一个 fp32 张量。
 
-梯度路径：`create_gradient_handling_hooks()` 给每个参数注册梯度 hook，`reduce_ready_partitions_and_remove_grads()` 把就位的梯度攒进 IPG（independent partition gradient）bucket（`IPGBucket`，大小 `reduce_bucket_size`，默认 5e8 元素），满了就 `reduce_ipg_grads()` → `average_tensor()`。归约这一步是 Stage 1 与 Stage 2 唯一的分歧：
+梯度路径：`create_gradient_handling_hooks()` 给每个参数注册梯度 hook，`reduce_ready_partitions_and_remove_grads()` 把就位的梯度攒进 IPG（independent partition gradient）bucket（`IPGBucket`，大小 `reduce_bucket_size`，默认 5e8 元素），满了就 `reduce_ipg_grads()` → `average_tensor()`。`contiguous_gradients=True`（默认）时，这一步的通信方式由两个开关决定，与 Stage 无关：
 
-- **Stage 2**（`partition_grads=True`）：按分区归属把 bucket 里的梯度分别 reduce 到各自的 owner（`reduce_scatter=True` 时用 reduce-scatter），本 rank 只保留自己分区的梯度，其余立即释放。
-- **Stage 1**：all-reduce，所有梯度在每张卡上都保留。
+- `reduce_scatter=True`（默认）：把 bucket 按分区归属切片。`use_multi_rank_bucket_allreduce=True`（默认）时各分区的切片拼在一起做一次 all-reduce，本 rank 只把自己分区的切片写回 bucket；设为 false 时改为对每个 owner 各做一次 reduce。
+- `reduce_scatter=False`：整个 bucket 直接 all-reduce。
+
+Stage 1 与 Stage 2 的分歧在归约的时机和归约后留什么：
+
+- **Stage 2**（`partition_grads=True`）：每次反向都归约；归约后与本 rank 分区没有交集的参数，`param.grad` 立即释放。
+- **Stage 1**：只在梯度累积边界归约（`overlap_comm=False` 时等反向结束，由 `reduce_gradients()` 把所有参数送进 bucket）；此前每个 micro-batch 的梯度在每张卡上整份累积，归约后也要到反向收尾才把 `param.grad` 置空。
 
 另有两个开关改变这条路径的形态：
 
