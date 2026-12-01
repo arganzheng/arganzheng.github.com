@@ -196,6 +196,14 @@ flowchart TB
     D --> E["put(4)（满）：淘汰 buckets[2] 头部 = 1（与 3 同频，但更久未用）"]
 ```
 
+![LFU 的 kv、kf、buckets 与 min_freq 在 get(3) 和满时 put(5, v5) 前后的内容](/img/in-post/coding-interview-design-lfu-tables.svg)
+
+**说明**：
+
+- 绿色是这一步写入的格，红色虚框是这一步删除的格；`buckets` 每行从左到右是访问先后，左端为头部。
+- `get(3)`：`kf[3]` 从 1 变 2，3 从桶 1 移到桶 2 尾部；桶 1 空了且是 `min_freq`，所以删桶、`min_freq` 变 2，`kv` 不动。
+- `put(5, v5)`：1、4、3 同为频次 2，弹出桶 2 头部的 1，同时从 `kv`、`kf` 删掉；新 key 进桶 1，`min_freq` 回到 1。
+
 <div class="code-tabs" markdown="1">
 ```python
 class LFUCache:
