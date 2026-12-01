@@ -20,13 +20,14 @@ catalog: true
 ### 1. prompt 的生命周期
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 300}}}%%
 %% 图：prompt 的生命周期：编辑出不可变版本，离线评测过门禁后打 staging，灰度 1% 再切 production，模型升级从评测重新触发
 flowchart TB
     E["编辑：prompt 文本 · 变量模板 · 绑定的模型与参数"] --> V["<b>新版本（不可变）</b><br/>version N"]
-    V --> T["<b>离线评测：评测集 × k 次</b><br/>格式遵循率 · 任务指标 · 成本 · 延迟"]
+    V --> T["<b>离线评测：评测集 × k 次</b><br/>• 格式遵循率<br/>• 任务指标<br/>• 成本<br/>• 延迟"]
     T -->|"回归"| E
     T -->|"通过"| L1["打标签 staging"]
-    L1 --> G["<b>灰度：标签 prod-canary → 1% 流量</b><br/>在线指标 · trace 绑定版本"]
+    L1 --> G["<b>灰度：标签 prod-canary → 1% 流量</b><br/>• 在线指标<br/>• trace 绑定版本"]
     G -->|"回归"| RB["回滚：把 production 标签指回 N-1"]
     G -->|"通过"| L2["打标签 production → 100%"]
     L2 --> M["监控：遵循率 · 出口使用率 · 命中率 · 成本 / 任务"]
@@ -118,7 +119,7 @@ flowchart LR
     W --> S["<b>关联的 schema（含字段顺序）· 工具集版本</b><br/>← 第三篇 · 《API 契约（一）》"]
     W --> C["<b>缓存断点的位置</b><br/>← 第五篇"]
     W --> N["变更说明：改了什么 · 为什么 · 评测结果"]
-    T & M & S & C --> B["<b>一起决定行为：</b><br/>同文本换 effort ≠ 同一版本；同 schema 换字段顺序 ≠ 同一版本"]
+    T & M & S & C --> B["<b>一起决定行为：</b><br/>• 同文本换 effort ≠ 同一版本<br/>• 同 schema 换字段顺序 ≠ 同一版本"]
     classDef root fill:#eef6ff,stroke:#5b8fd6,color:#222
     classDef part fill:#fff7e0,stroke:#c98a00,color:#222
     classDef n fill:#eefaf0,stroke:#4d9a5c,color:#222
@@ -163,7 +164,7 @@ promptfoo 一类工具把这一步做成 CI 任务：配置文件里列 prompt �
 > [!NOTE] 后端经验参照：prompt 标签之于镜像 tag 与 feature flag
 > 不可变版本 + 可移动标签，对得上不可变镜像 digest + 可移动 tag：发布与回滚都是改指针，不重新构建；`prod-canary` / `prod-a` 分流也和 feature flag 的按比例放量一样。对不上的是回滚的范围：移回标签只换回 prompt 文本与绑定，若旧版本绑定的模型快照已被供应商弃用，就回不到当初评测通过的那个组合。
 
-一个 prompt 专属的注意：**新版本第一轮的缓存**是全量写入（前缀变了），TTFT 与成本在灰度的头几分钟会高——不要把它误判为回归。
+有一点是 prompt 专属的：**新版本第一轮的缓存**是全量写入（前缀变了），TTFT 与成本在灰度的头几分钟会高——不要把它误判为回归。
 
 ### 4. A/B
 
@@ -208,8 +209,8 @@ SKILL.md 把[《上下文的解剖》](/anatomy-of-the-context-window.html)里�
 flowchart LR
     subgraph REPO["版本库"]
         direction TB
-        AG["<b>AGENTS.md</b><br/>构建 / 测试命令 · 硬规则 · 目录结构"]
-        SK["<b>skills/pdf-report/</b><br/>SKILL.md（name · description · 正文）<br/>scripts/ · references/"]
+        AG["<b>AGENTS.md</b><br/>• 构建 / 测试命令<br/>• 硬规则<br/>• 目录结构"]
+        SK["<b>skills/pdf-report/</b><br/>• SKILL.md（name、description、正文）<br/>• scripts/<br/>• references/"]
     end
     subgraph CTX["每轮的上下文"]
         direction TB
@@ -259,7 +260,7 @@ Table: 知识接入的三种形态
 
 Table: 三种形态在四个维度上的对照
 
-一个数字例子：一份 30K token 的产品手册，每天一万次问答。全放：每次 30K × 0.1× 读价（Sonnet 5：\$0.20 / 百万）= \$0.006，一天 \$60，加每次 5 分钟 TTL 内的写入；流水线检索：每次 3K 输入（\$2 / 百万）= \$0.006，一天 \$60 加检索系统——**成本相近**，差别在质量：全放让模型看到全部（适合需要跨章节综合的问题），检索让模型只看相关的（适合定位型问题，且不受有效长度影响）。手册涨到 300K 时全放不再可行（有效长度、加价门限），检索是唯一选择。
+**例子**：一份 30K token 的产品手册，每天一万次问答。全放：每次 30K × 0.1× 读价（Sonnet 5：\$0.20 / 百万）= \$0.006，一天 \$60，加每次 5 分钟 TTL 内的写入；流水线检索：每次 3K 输入（\$2 / 百万）= \$0.006，一天 \$60 加检索系统——**成本相近**，差别在质量：全放让模型看到全部（适合需要跨章节综合的问题），检索让模型只看相关的（适合定位型问题，且不受有效长度影响）。手册涨到 300K 时全放不再可行（有效长度、加价门限），检索是唯一选择。
 
 ```mermaid
 %% 图：每次请求的输入成本随语料大小变化（Sonnet 5 价目，美元）——全放上下文：语料 × 0.1 倍读价，随语料线性涨，且在有效长度与加价门限处不再可行；流水线检索：每次固定约 3K 输入，与语料大小无关；30K 处两者相近（0.006），300K 处全放已是 10 倍且不再可行
@@ -276,7 +277,7 @@ xychart-beta
 
 ### 3. 混合是常态
 
-生产系统通常三种都用：稀疏而稳定的核心资料全放（政策要点、术语表），大语料检索（文档库），复杂任务让 agent 用检索工具多轮查。L3 系列讲检索本身——三类检索、分块、rerank、agentic retrieval 的设计、检索评测。本篇的贡献只是决策的第一步：**先问这份资料属于哪一种**，再决定要不要建检索。
+生产系统通常三种都用：稀疏而稳定的核心资料全放（政策要点、术语表），大语料检索（文档库），复杂任务让 agent 用检索工具多轮查。L3 系列讲检索本身——三类检索、分块、rerank、agentic retrieval 的设计、检索评测。本篇只讲决策的第一步：**先问这份资料属于哪一种**，再决定要不要建检索。
 
 ```mermaid
 %% 图：一份资料该全放、流水线检索还是 agentic 检索的决策树——先看大小（几万 token 内且低于加价门限才可能全放），再看变化频率（常变的全放会反复失效），再看查询类型（全局综合 → 全放；定位型 → 流水线；多跳探索 → agentic）；生产系统三种混用
@@ -289,7 +290,7 @@ flowchart TB
     D -->|"是"| FULL["<b>全放上下文 + 缓存断点</b><br/>0.1× 读价，稳定"]
     D -->|"否：定位型"| B
     B -->|"否：定位型「报销上限是多少」"| PIPE["<b>流水线检索</b><br/>top-k 放动态段，几千 token / 请求"]
-    B -->|"是"| AGT["<b>agentic retrieval</b><br/>模型自己决定查什么、查几轮；卸载控制每次读的量"]
+    B -->|"是"| AGT["<b>agentic retrieval</b><br/>• 模型自己决定查什么、查几轮<br/>• 卸载控制每次读的量"]
     classDef dec fill:#eef6ff,stroke:#5b8fd6,color:#222
     classDef out fill:#eefaf0,stroke:#4d9a5c,color:#222
     class A,B,C,D dec
