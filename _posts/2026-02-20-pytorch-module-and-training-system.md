@@ -911,6 +911,14 @@ optimizer = torch.optim.AdamW(model.parameters(), lr=1e-3)
 6. optimizer.step()
 7. Parameter.data 更新
 
+![Module 的 _parameters、Optimizer 的 param_groups 与 state 指向同一批 Parameter 对象](/img/in-post/pytorch-module-optimizer-references.svg)
+
+**说明**：
+
+- **三处引用，一个对象**：`model._parameters`、`param_groups[0]['params']`、`state` 的键都指向同一个 Parameter，没有一处持有副本。
+- **更新是原地的**：`step()` 从 `params` 找到 Parameter，读 `.grad`，改 `.data` 里的值；对象没有换，Module 下一次 forward 用的就是新值。
+- **`param_groups` 放超参数，`state` 放逐参数的统计量**：`lr`、`betas` 等一组一份；`step`、`exp_avg`、`exp_avg_sq` 每个参数一份，第一次 `step()` 才创建，后两者与参数同形。
+
 ### 2. Optimizer 不负责计算梯度
 
 `loss.backward()` 负责根据计算图计算梯度；`optimizer.step()` 负责根据已有梯度和自身状态更新参数。
