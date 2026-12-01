@@ -194,7 +194,7 @@ Table: 本文的章节安排
 
 ### 1. 奖励从哪来：三件套的一格换了四次手
 
-[《SFT》](/sft-data-chat-template-loss-mask-and-peft.html)没有奖励也没有参考，只有策略与标注好的目标序列——奖励隐含在数据里。[《偏好数据与奖励模型》](/preference-data-and-reward-models.html)造出显式的奖励：人（或 AI）的成对偏好经 Bradley-Terry 变成一个标量函数，参考随之出场，因为学出来的奖励是代理、代理要用 KL 锚住。[《离线 RL》](/offline-rl-dpo-and-its-family.html)把奖励折进策略——$$\beta \log(\pi_\theta / \pi_{ref})$$ 既是 RM 又是最优策略，参考从"算 KL 的模型"变成 loss 里的分母。[《推理模型与可验证奖励》](/reasoning-models-and-verifiable-rewards.html)与[《Agent 与工具调用的 RL》](/agentic-rl-tool-use-environments-and-trajectories.html)把奖励换成验证器与环境状态，奖励不再是代理，参考的作用退到只防格式崩坏，$$\beta$$ 到 0。[《蒸馏》](/knowledge-distillation-for-llms.html)把奖励换成教师的逐 token 对数概率，稠密、精确、来自一个不会被 hack 的固定模型，参考也不再需要。
+[《SFT》](/sft-data-chat-template-loss-mask-and-peft.html)没有奖励也没有参考，只有策略与标注好的目标序列——奖励隐含在数据里。[《偏好数据与奖励模型》](/preference-data-and-reward-models.html)造出显式的奖励：人（或 AI）的成对偏好经 Bradley-Terry 变成一个标量函数，参考随之出场，因为学出来的奖励是代理、代理要用 KL 锚住。[《离线 RL》](/offline-rl-dpo-and-its-family.html)把奖励折进策略——$$\beta \log(\pi_\theta / \pi_{ref})$$ 既是 RM 又是最优策略，参考从"算 KL 的模型"变成 loss 里的分母。[《推理模型与可验证奖励》](/reasoning-models-and-verifiable-rewards.html)与[《Agent 与工具调用的 RL》](/agentic-rl-tool-use-environments-and-trajectories.html)把奖励换成验证器与环境状态，奖励不再是代理，参考的作用退到只防格式崩坏，$$\beta$$ 到 0。[《蒸馏》](/knowledge-distillation-for-llms.html)把奖励换成教师的逐 token 分布，稠密、精确、来自一个不会被 hack 的固定模型，参考也不再需要。
 
 这条线上的每一步都改变了成本结构与失效方式：奖励越是学出来的代理，就越需要参考、越有 KL 预算、越容易被钻空子；奖励越可验证，就越能撤掉参考、走得越远、但只在有标准答案的地方存在。[《评测》](/evaluating-llms-benchmarks-judges-and-contamination.html)的 judge 是这条线的镜像——它是一个没被训练的 RM，偏差方向与 RM 的 hacking 完全一致。[《评测》](/evaluating-llms-benchmarks-judges-and-contamination.html)末尾那张"三件套的最终一张表"就是这条线的终点：SFT 1 个模型、RM 1、PPO / GRPO 4 / 3、DPO 2 → 1、RLVR 与 Agent RL 2–3（加环境）、蒸馏 2。
 
@@ -387,7 +387,7 @@ Table: 常见误区与正确说法
 
    <details markdown="1"><summary>答案</summary>
 
-   **答案要点**：(1) SFT：只有策略，奖励隐含在标注序列里，无参考，1 个模型；(2) RM：Bradley-Terry 把成对偏好变成标量，是逻辑回归，1 epoch；(3) PPO：显式 RM、$$k_1$$ 进每 token 奖励、加价值模型，4 个模型 288 GB；GRPO：组内均值 / 标准差代替价值，$$k_3$$ 进 loss，3 个 160 GB；(4) DPO：奖励折进 $$\beta \log(\pi_\theta / \pi_{ref})$$，参考是分母，2 → 1 个模型，离线；(5) RLVR / Agent RL：奖励换成验证器 / 环境状态，参考极弱或无，多轮加 mask 与异步；(6) 蒸馏：奖励换成教师分布，on-policy 蒸馏 = 奖励为 $$\log p_T$$ 的稠密 RL；(7) 2025 年的新名字（DAPO、GSPO、SimPO、KTO）各是这张表上一格的改动。
+   **答案要点**：(1) SFT：只有策略，奖励隐含在标注序列里，无参考，1 个模型；(2) RM：Bradley-Terry 把成对偏好变成标量，是逻辑回归，1 epoch；(3) PPO：显式 RM、$$k_1$$ 进每 token 奖励、加价值模型，4 个模型 288 GB；GRPO：组内均值 / 标准差代替价值，$$k_3$$ 进 loss，3 个 160 GB；(4) DPO：奖励折进 $$\beta \log(\pi_\theta / \pi_{ref})$$，参考是分母，2 → 1 个模型，离线；(5) RLVR / Agent RL：奖励换成验证器 / 环境状态，参考极弱或无，多轮加 mask 与异步；(6) 蒸馏：奖励换成教师分布，on-policy 蒸馏采样像 RL、梯度是逐 token 的散度（不经采样反传）；(7) 2025 年的新名字（DAPO、GSPO、SimPO、KTO）各是这张表上一格的改动。
    **追问方向**：DAPO 的四个修正各改目标函数的哪一项；ORPO / SimPO 去掉参考为什么都要长度归一化；在线 DPO 属于哪一格。
    **好答案与一般答案的区别**：一般答案按时间罗列方法；好答案先给骨架，再把每个名字定位到"奖励从哪来、参考怎么约束、要不要价值模型"三个问题上。
 
