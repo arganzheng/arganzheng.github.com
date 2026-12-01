@@ -2765,15 +2765,21 @@ How it is built (`_plugins/moments.rb`):
     touched, read *every* Mermaid flowchart in it, not only the one the
     comment points at, and convert the boxes that are one of:
     1. a title followed by two or more plain centred lines → `• ` items;
-    2. one body line that joins several things with 「 · 」「、」「/」「；」
-       「+」 or a bracket aside (`融合 · 内存规划 · 代码生成`,
-       `size[0] == 128 / dtype / device`) → one `• ` item each;
+    2. one body line that is a plain list of separate things joined with
+       「 · 」「、」 or 「；」 (`融合 · 内存规划 · 代码生成`) → one `• ` item each;
     3. two or more lines with no title at all → add `<b>标题</b>` (what the
        box is) and list the rest.
     Leave alone: a title with a single short body line (stays centred), a
     single-line box, `{}` decision diamonds, edge labels, and a line that is
     one chain or expression (`mm → add → relu`, `i → max(add(i), 0)`) — a
-    chain is one item, never split at the arrows. Content does not change in
+    chain is one item, never split at the arrows. **Never split a line at**
+    (author, 2026-12-01, on the series sweep): a 「：」 or anything after it
+    (`行为优化：编译规则、降成本、提一致性` is one line), 「+」
+    (`pre-norm + 两次残差相加`), 「/」 (`梯度 hook / reduce-scatter`), or a
+    「，」 inside one sentence (`普通优化器，更新 fp32 分片`); and never turn
+    part of a line into a lead line of its own under the title
+    (`各自轮询：` + list). Once a line is kept for one of these, its 「、」 stay
+    too. Content does not change in
     such a pass. Then give the diagram
     `%%{init: {"flowchart": {"wrappingWidth": 440}}}%%` (or whatever keeps
     every item on one line) and look at the rendered figure: an item that

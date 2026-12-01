@@ -37,9 +37,9 @@ updated: 2026-11-14
 %% 图：一个改动从最小 diff 到合入要过的门
 flowchart TB
     C["一个真实的修复"] --> D["<b>最小 diff（第二章）</b><br/>• 一个 PR 只做一件事<br/>• 顺手排 import 会让 review 多绕十天"]
-    D --> T["<b>测试（第三章）</b><br/>• 改动必须带测试<br/>• 性能改动必须带 benchmark 数字（第四章）"]
+    D --> T["<b>测试（第三章）</b><br/>改动必须带测试；性能改动必须带 benchmark 数字（第四章）"]
     T --> L["<b>本地 lint（第五章）</b><br/>lintrunner / pre-commit——CI 的第一道门在本机过"]
-    L --> P["<b>PR 描述与签名（第六章）</b><br/>• Summary / Test Plan / BC-breaking<br/>• DCO 的 -s 一个 commit 都不能漏"]
+    L --> P["<b>PR 描述与签名（第六章）</b><br/>Summary / Test Plan / BC-breaking；DCO 的 -s 一个 commit 都不能漏"]
     P --> CI["<b>CI 矩阵（第七章）</b><br/>什么会跑、什么要 label 才跑、红了先看是不是 flaky"]
     CI --> RV["<b>review</b><br/>回每条评论、不 force-push 打乱 review 上下文、耐心等 maintainer 的时区"]
     RV --> MG["合入"]

@@ -131,7 +131,7 @@ flowchart TB
     s4["<b>⑤ 二分 pass</b><br/>• MLIR_ENABLE_DUMP 拿到 72 份 IR<br/>• 取中间某一份 X.ttgir，triton.compile('X.ttgir') 从那里编到底、跑、比对<br/>• 对 → 错误在 X 之后；错 → 在 X 之前<br/>• log2(72) ≈ 6.2，7 轮"]
     s5["<b>⑥ 锁定 pass P</b><br/>P 之前的 IR 对、之后的错。读两份 IR 的 diff，找出 P 改错的那个 op"]
     s6["<b>⑦ 最小化</b><br/>• 删掉 IR 里与该 op 无关的一切（保持 verifier 通过），直到 triton-opt --P 仍复现<br/>• 通常剩 10–30 行"]
-    s7["<b>⑧ 固定成 lit 测试</b><br/>• RUN 行 + CHECK 期望正确的输出<br/>• 先确认它在当前代码上失败"]
+    s7["<b>⑧ 固定成 lit 测试</b><br/>RUN 行 + CHECK 期望正确的输出；先确认它在当前代码上失败"]
     s0 --> s1 --> s2 --> s3 --> s4 --> s5 --> s6 --> s7
 ```
 
