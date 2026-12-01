@@ -324,10 +324,8 @@ Table: 四家的 token 计数方式
 stateDiagram-v2
     direction LR
     [*] --> Closed
-    Closed: 关闭 — 正常放行
-统计滑动窗口内的错误率 / 超时率
-    Open: 打开 — 不再发给它
-请求直接走 fallback
+    Closed: 关闭 — 正常放行<br/>统计滑动窗口内的错误率 / 超时率
+    Open: 打开 — 不再发给它<br/>请求直接走 fallback
     HalfOpen: 半开 — 放一个探测请求
     Closed --> Open: 30 s 内错误率 > 20%
     Open --> HalfOpen: 等待期到（如 30 s）
