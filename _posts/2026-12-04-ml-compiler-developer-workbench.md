@@ -280,7 +280,7 @@ Triton 每隔几周把 `cmake/llvm-info.json` 的 `llvm_hash` 推进到 LLVM mai
 1. `MLIR_ENABLE_DUMP=1` 对一个 Gluon kernel 会 dump 多少个 pass？为什么比 `tl` kernel 少得多？
 
    <details markdown="1"><summary>答案</summary>
-   `make_ttir` 不存在（Gluon 直接生成 TTGIR）；`make_ttgir` 走 `is_gluon` 分支，只有 inliner、canonicalizer、`resolve_auto_encodings`、`allocate_warp_groups` 等几个不改 layout 的 pass（[《软件流水》](/triton-compiler-software-pipelining-hopper-blackwell-gluon.html) §七.3）；`make_llir` 与 `tl` 相同（约 20 个）。总数约 25–30，而 `tl` 的 matmul kernel 是 70 个 pass（72 次 dump）。少的正是 Coalesce、RemoveLayoutConversions、AccelerateMatmul、Pipeline、WarpSpecialization 等全部自动决策 pass。
+   `make_ttir` 不存在（Gluon 直接生成 TTGIR）；`ttgir` 阶段走 `gluon_to_ttgir`，只有 inliner、canonicalizer、`infer_coalesced_encodings`、`resolve_auto_encodings`、`combine_tensor_select_and_if` 等几个不做 layout 优化的 pass（[《软件流水》](/triton-compiler-software-pipelining-hopper-blackwell-gluon.html) §七.3）；`make_llir` 与 `tl` 相同（约 20 个）。总数约 25–30，而 `tl` 的 matmul kernel 是 70 个 pass（72 次 dump）。少的正是 Coalesce、RemoveLayoutConversions、AccelerateMatmul、Pipeline、WarpSpecialization 等全部自动决策 pass。
    </details>
 
 2. 你手改了 dump 出来的 `X.ttgir`（删掉一个 `convert_layout`、把两端 layout 改成一致），想验证性能。用哪条路径最快把它跑起来？会在哪一步被拒绝？

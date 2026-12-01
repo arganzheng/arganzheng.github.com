@@ -442,7 +442,7 @@ flowchart LR
     subgraph gluon["Gluon（gl）"]
         direction TB
         g1["<b>前端</b><br/>• Python AST → 直接生成带 layout 的 TTGIR<br/>• 同一个 CodeGenerator，语义函数不同"]
-        g2["<b>少量清理</b><br/>• canonicalize<br/>• ResolveAutoEncodings（gl.AutoLayout 的推断）<br/>• CombineTensorSelectAndIf<br/>• AllocateWarpGroups<br/>• OptimizeBarriers"]
+        g2["<b>少量清理</b><br/>• canonicalize<br/>• ResolveAutoEncodings（gl.AutoLayout 的推断）<br/>• CombineTensorSelectAndIf<br/>• TMALowering<br/>• SCCP、CSE"]
         g3["TritonGPU → LLVM（同一套）"]
         g1 --> g2 --> g3
     end
@@ -452,7 +452,7 @@ flowchart LR
     class t2,t3,t4 skip
 ```
 
-`third_party/nvidia/backend/compiler.py` 的 `make_ttgir` 开头：`if knobs.compilation.enable_experimental_consan or is_gluon: … return` 分支——Gluon 的 TTGIR 只过几个不改变 layout 的 pass（`ttgpuir.add_inliner`、`add_canonicalizer`、`add_resolve_auto_encodings`、`add_allocate_warp_groups` 等），**前面三篇（[《layout 系统与 Linear Layout》](/triton-compiler-layouts-and-linear-layout.html)、[《layout 优化与 Tensor Core 路径》](/triton-compiler-layout-optimization-and-tensor-cores.html)、本篇）讲的全部自动 pass 一个不跑**。用户写的 layout 就是最终的 layout，用户放的 barrier 就是最终的 barrier。换来的是：写错 layout 编译器只报类型错误不会替你修，忘了 wait 就是数据竞争。
+`third_party/nvidia/backend/compiler.py` 的 `add_stages`：`Language.GLUON` 没有 `ttir` 阶段，`ttgir` 阶段走独立的 `gluon_to_ttgir`，不走 `make_ttgir`——Gluon 的 TTGIR 只过几个不做 layout 优化的 pass（`gluon.add_inliner`、`add_infer_coalesced_encodings`、`add_resolve_auto_encodings`、`add_canonicalizer`、`add_combine_tensor_select_and_if` 等），**前面三篇（[《layout 系统与 Linear Layout》](/triton-compiler-layouts-and-linear-layout.html)、[《layout 优化与 Tensor Core 路径》](/triton-compiler-layout-optimization-and-tensor-cores.html)、本篇）讲的全部自动 pass 一个不跑**。用户写的 layout 就是最终的 layout，用户放的 barrier 就是最终的 barrier。换来的是：写错 layout 编译器只报类型错误不会替你修，忘了 wait 就是数据竞争。
 
 Gluon 的意义超出"专家模式"：它是**编译器边界的制度化**。Triton 的设计承诺是"用户定 tile，编译器定 layout"（[《编译器的骨架》](/compiler-skeleton-ir-ssa-and-passes.html) §八.2）；这个承诺在规则 kernel 上兑现得很好、在前沿硬件的前沿 kernel 上兑现不了。Gluon 把边界画在了 TTGIR 这一层：往上（Python 前端、类型系统、运行时、缓存）和往下（TTGIR → LLVM → PTX 的 lowering，[《TritonGPU 到 LLVM 的下降》](/triton-compiler-lowering-tritongpu-to-llvm.html)）都复用，中间那段启发式的 layout 与调度决策由用户接管。新硬件特性（Blackwell 的 `tcgen05`、TMEM、Rubin）现在往往**先在 Gluon 里暴露**，等编译器的自动路径成熟再进 `tl`。
 
