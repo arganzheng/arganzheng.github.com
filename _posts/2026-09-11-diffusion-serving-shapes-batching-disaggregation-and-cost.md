@@ -25,29 +25,20 @@ updated: 2026-11-14
 ### 1. 一个 100 QPS 的生成服务长什么样
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 260, "padding": 12}}}%%
 %% 图：一个生成服务的结构：API 层估时与配额，队列按形状分池、合 batch，实例分文本编码、DiT、VAE 三段，结果落对象存储
 flowchart TB
     CLIENT["客户端"] -- "POST /v1/images/generations（同步）
-POST /v1/videos（异步 job）" --> API["API 层
-参数校验 · 时长估算 · 配额 · 任务表"]
-    API --> Q["队列 / 调度器
-按形状分池 · 按时长排序 · SLO 准入
-形状兼容的小请求合 batch"]
-    Q --> POOL1["池 A：1024²，28 步
-N 个 DiT 实例（单卡或 SP 组）"]
-    Q --> POOL2["池 B：视频 720p
-M 个 8 卡 SP 组"]
+POST /v1/videos（异步 job）" --> API["<b>API 层</b><br/>• 参数校验<br/>• 时长估算<br/>• 配额<br/>• 任务表"]
+    API --> Q["<b>队列 / 调度器</b><br/>• 按形状分池<br/>• 按时长排序<br/>• SLO 准入<br/>• 形状兼容的小请求合 batch"]
+    Q --> POOL1["<b>池 A：1024²，28 步</b><br/>N 个 DiT 实例（单卡或 SP 组）"]
+    Q --> POOL2["<b>池 B：视频 720p</b><br/>M 个 8 卡 SP 组"]
     subgraph STAGES["一个实例的三段（可分离）"]
         direction LR
-        TE["文本编码器
-（可共享 / CPU / 独立 stage）
-+ embedding 缓存"] --> DIT["DiT × T
-+ 附件：LoRA / ControlNet"] --> VAE["VAE 解码
-（独立 stage / Parallel VAE）"]
+        TE["<b>文本编码器</b><br/>• 可共享 / CPU / 独立 stage<br/>• + embedding 缓存"] --> DIT["<b>DiT × T</b><br/>+ 附件：LoRA / ControlNet"] --> VAE["<b>VAE 解码</b><br/>（独立 stage / Parallel VAE）"]
     end
     POOL1 --> STAGES
-    STAGES --> STORE["对象存储
-图片 / 视频文件 · 进度 · 预览"]
+    STAGES --> STORE["<b>对象存储</b><br/>• 图片 / 视频文件<br/>• 进度<br/>• 预览"]
     STORE -- "b64 / URL / 轮询" --> CLIENT
     METER["计量：GPU·秒 → 价格"] -.-> API
 
@@ -72,7 +63,7 @@ M 个 8 卡 SP 组"]
 
 Table: 100 QPS FLUX.1-dev 服务各配置的卡数与成本
 
-三个结论：
+**结论**：
 
 - **卡数由吞吐决定、吞吐由单卡时间决定、batch 不参与**：需要的卡数 = QPS × 单张 GPU·秒。前六篇的每一项优化直接按比例减少卡数；多卡 SP 不减少卡数（只减延迟）。
 - **成本按 GPU·秒计，与 LLM 的按 token 计不同**：一张图的 GPU·秒在收到请求时就能算出（分辨率、步数、CFG、模型），所以可以**事前定价、事前拒绝**——LLM 只能事后按 token 数结算。
@@ -98,7 +89,7 @@ Table: 100 QPS FLUX.1-dev 服务各配置的卡数与成本
 
 Table: 一个请求在服务里沿途留下的十一样东西
 
-四条读法：
+**说明**：
 
 1. **抢占便宜得出奇。**要保存的只有第 7 行：0.5 MB 的 latent 加一个步号，同 seed 下恢复后 bit-exact；第 8 行丢掉毫无损失。贵的是恢复时的周边——编译产物要热、SP 组要凑齐、自回归视频的 KV 要搬回来。所以[第四章](#四调度)的结论不是"抢占太贵"，而是"保存很便宜、落地很麻烦"，多数系统宁可分池。
 2. **第 2 行一个数同时干三件事**：排序键（最短作业优先）、准入判据（SLO）、计费依据。LLM serving 里这三件事各要一套办法——预测时长、中途抢占、按 token 事后结算——这里一个估算就够，因为它在收到请求时就是准确的。
@@ -164,11 +155,11 @@ Table: LLM 请求与扩散请求的对照
 
 ## 三、批处理
 
-### 1. 为什么几乎不提吞吐
+### 1. 为什么批处理几乎不提吞吐
 
 [《负载画像》](/diffusion-inference-workload-anatomy-and-cost-ledger.html)：FLUX 1024² 单请求的 GEMM 已经在算力屋顶上，batch 2 的每步时间 ≈ 2× 单请求，吞吐不变。更精确地说，batch 的收益 $$= \frac{\text{MFU}(b)}{\text{MFU}(1)}$$，当 MFU(1) 已经 0.5 以上时上限不到 2×、实际 1.0–1.2×。视频更极端：单请求激活 14 GiB，batch 2 就溢出，永远 batch 1。
 
-### 2. 何时有用
+### 2. 批处理何时有用
 
 - **小模型 × 低分辨率**（[《少步与自回归》](/few-step-and-autoregressive-video-generation-systems.html)）：SD3-Turbo 512²、SANA 1.6B、Z-Image——GEMM 不饱和，batch 4–8 有 2–3× 吞吐；
 - **同 prompt 多张**（`n = 4`）：文本编码一次、四份 latent 拼 batch——省的是文本编码器与固定开销，DiT 部分仍是线性；
@@ -200,7 +191,7 @@ Table: 时长可预测带来的调度策略
 
 这些在 LLM serving 里都做不好（不知道时长），在扩散上都是直接的。
 
-用一个能手算的队列看 SJF 与先来先服务（FIFO）的差别。一个实例（一张卡）几乎同时收到四个请求，各自的执行时间在准入时就能算出：
+**例子**：SJF 与先来先服务（FIFO）的差别。一个实例（一张卡）几乎同时收到四个请求，各自的执行时间在准入时就能算出：
 
 | 请求 | 估算执行时间 | FIFO：开始 = 等待 | SJF：开始 = 等待 |
 |---|---:|---:|---:|
@@ -239,22 +230,16 @@ Table: 三段的资源形态
 ### 2. 两种分离
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 260, "padding": 11}}}%%
 %% 图：两种分离：单体一个进程跑三段，分离成 encoder / denoiser / decoder 三个 stage 各自扩缩
 flowchart TB
     subgraph MONO["单体：一个进程三段"]
         direction TB
-        M["文本编码器 → DiT × T → VAE 解码
-显存 = 三段之和（或 offload）；每请求串行"]
+        M["<b>单体进程</b><br/>• 文本编码器 → DiT × T → VAE 解码<br/>• 显存 = 三段之和（或 offload）<br/>• 每请求串行"]
     end
     subgraph DIS["分离：三个 stage（vLLM-Omni 的 stage 0 / N；SGLang disaggregation 的 encoder / denoiser / decoder 角色）"]
         direction LR
-        E["encoder stage
-小卡 / CPU / 多实例共享
-输出 embedding 4 MiB"] -- "IPC / RDMA / 网络" --> D["denoiser stage
-DiT 的 SP 组
-输出 latent 0.5 MB"] -- "IPC / RDMA / 网络" --> V["decoder stage
-Parallel VAE / 独立卡
-输出像素"]
+        E["<b>encoder stage</b><br/>• 小卡 / CPU / 多实例共享<br/>• 输出 embedding 4 MiB"] -- "IPC / RDMA / 网络" --> D["<b>denoiser stage</b><br/>• DiT 的 SP 组<br/>• 输出 latent 0.5 MB"] -- "IPC / RDMA / 网络" --> V["<b>decoder stage</b><br/>• Parallel VAE / 独立卡<br/>• 输出像素"]
     end
     MONO -. "三段的显存与频次形态不同 → 各自扩缩" .-> DIS
 
@@ -265,7 +250,7 @@ Parallel VAE / 独立卡
 - **vLLM-Omni 的 stage-based 部署**：为全模态模型设计（一个请求可能经过 LLM → DiT → TTS 三个不同的模型），扩散是其中一种 stage；`vllm serve MODEL --omni` 默认加载 `vllm_omni/deploy/` 里该模型的 stage 配置，`--stage-overrides` 按 stage 改各自的 engine 参数（显存占比、设备等）；要把 stage 放到不同主机，就用 `--stage-id` 逐个单独启动——stage 0 是 orchestrator + API server，其余 stage 以 `--headless` 加 `--omni-master-address` 注册到它；stage 间用 OmniConnector 传张量（embedding、latent；同机默认 `SharedMemoryConnector`，跨机 `MooncakeStoreConnector`）。
 - **SGLang Diffusion 的 disaggregation**：`runtime/disaggregation/` 定义 `RoleType`——encoder / denoiser / decoder / server（无 GPU 的头节点）——每个角色一组进程，`orchestrator.py` 是中心路由、把请求依次送过三个角色，`transport/` 负责 stage 间的张量传输与缓冲，`dispatch_policy` 决定同一角色的多个实例里选哪个（`RoundRobin` / `MaxFreeSlotsFirst`）。
 
-### 3. 何时分
+### 3. 三段何时分离
 
 分离的收益：DiT 卡的显存密度、文本编码器与 VAE 可以按各自的负载独立扩缩（一个文本编码器实例服务几十个 DiT 实例）、VAE 的显存峰值不再限制 DiT 的分辨率上限。代价：stage 间传输（embedding 4 MiB、latent 0.5 MB——很小，但多一跳延迟）、三套进程的运维、单请求延迟多几十毫秒。**图像服务在 1024² 以下通常不分**（三段同卡 + offload 够用）；**视频服务几乎总是分 VAE**（百 GiB 的峰值不能与 DiT 抢显存）；**全模态服务必须分**（不同模型）。这与 vLLM 系列的 PD 分离形式相似、动机不同：PD 分离是因为 prefill 与 decode 的算力 / 带宽形态相反，这里是因为三段的显存与频次形态不同。
 
@@ -273,7 +258,7 @@ Parallel VAE / 独立卡
 
 ### 1. LoRA
 
-一个基座模型（FLUX）配上千个 LoRA（风格、角色、产品）是图像服务最常见的形态。三种服务方式：
+一个基座模型（FLUX）配上千个 LoRA（风格、角色、产品）是图像服务最常见的形态。
 
 | 方式 | 做法 | 切换成本 | 每步开销 | 适合 |
 |---|---|---|---|---|
