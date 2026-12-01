@@ -441,14 +441,14 @@ rendezvous 回答一个问题：**这一轮参与训练的是哪些节点，各�
 %% 图：rendezvous 的分支与四个超时：到 max 立即完成，到 min 后再等 last_call，join 超时则 FAILED
 flowchart TB
     S["<b>节点启动 / 重启</b><br/>• _RendezvousJoinOp 写入参与者列表<br/>• 每 5 s _keep_alive 刷新心跳"] --> Q1{"参与者数 ≥ max_nodes？"}
-    Q1 -->|"是"| DONE["<b>完成</b><br/>• round += 1，分配 group_rank / world_size / store<br/>• worker 运行中，_sanitize 剔除 15 s 无心跳的节点"]
+    Q1 -->|"是"| DONE["<b>完成</b><br/>• complete = True，分配 group_rank / world_size / store<br/>• worker 运行中，_sanitize 剔除 15 s 无心跳的节点"]
     Q1 -->|"否"| Q2{"参与者数 ≥ min_nodes？"}
     Q2 -->|"是"| LC["<b>last_call 等待</b><br/>• 从达到 min 起等 last_call（默认 30 s）<br/>• 期间新节点可继续加入"]
     LC -->|"又有节点来"| Q1
     LC -->|"last_call 超时"| DONE
     Q2 -->|"否，未到 join 超时：sleep 后 sync() 再看"| Q1
     Q2 -->|"否，join 超时（默认 600 s）"| FAIL["<b>RendezvousTimeoutError</b><br/>agent 返回 FAILED"]
-    DONE -->|"num_nodes_waiting > 0：有新节点在等"| RS["<b>agent _restart_workers()</b><br/>成员变化不计入 max_restarts"] --> S
+    DONE -->|"num_nodes_waiting > 0：有新节点在等"| RS["<b>agent _restart_workers()</b><br/>• 成员变化不计入 max_restarts<br/>• 参与者全部退出后 round += 1"] --> S
     classDef ok fill:#e8f5e9,stroke:#2e7d32;
     classDef bad fill:#ffebee,stroke:#c62828;
     classDef wait fill:#fff8e1,stroke:#f9a825;
