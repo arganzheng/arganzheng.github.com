@@ -1585,6 +1585,15 @@ Table: IntArrayRef、std::optional、DimVector 与 std::vector 的对象布局�
 
 `DimVector` 的对象比 `std::vector` 大一倍多，多出来的 40 字节就是那块内联缓冲区：`BeginX` 平时指向对象自己内部，`isSmall()` 判断的正是这一点。`IntArrayRef` 最小，因为它什么都不拥有。
 
+![SmallVector 的内联缓冲区与溢出到堆](/img/in-post/cpp-templates-small-vector-layout.svg)
+
+**说明**：
+
+- `DimVector` 就是 `SmallVector<int64_t, 5>`，两个时刻对象都是 56 字节；变的是 `BeginX` 指向哪里，以及 `Size`、`Capacity` 的值。
+- 不超过 5 个元素时 `BeginX` 指向对象自己的 `InlineElts`，没有堆分配。
+- 放第 6 个元素时，新容量是 `2 * OldCapacity + 1` = 11（`SmallVector.cpp` 的 `getNewCapacity`），`grow_pod` 在堆上分配 88 字节，再 `memcpy` 前 5 个。
+- 溢出之后 40 字节的内联缓冲区闲置，但仍占着对象的空间。
+
 三个类型放在一起看 ATen 的一条典型签名：
 
 ```cpp title="ATen 一条典型签名：IntArrayRef 加 std::optional"
