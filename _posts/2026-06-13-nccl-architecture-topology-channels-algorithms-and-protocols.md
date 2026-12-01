@@ -602,7 +602,7 @@ send/recv 的连接则一直是按需的：`ncclSend/ncclRecv` 第一次碰到�
 这是一个深度为 8 的流水线：任意时刻最多 8 个 slot 在飞。跨机时 proxy 线程也按同样的 `head`/`tail` 协议与 GPU 交互（[第九章](#九执行期enqueuekernel-与-proxy)）。`NCCL_BUFFSIZE` 调大只对"链路带宽 × 往返延迟 > 8 × 512 KiB"的场景有意义，比如长距离 RoCE；一般不动。
 
 > [!NOTE] Java 经验参照：环形缓冲与 head / tail
-> 这正是 `ArrayBlockingQueue` 的结构：固定容量的数组、两个单调前进的下标、生产者在队满时等待、消费者取走后让出一格。NCCL 这里的 `head` / `tail` 也是单调递增的 64 位计数，取模才得到数组下标，所以不需要"区分空与满"的技巧。对不上的地方有两处：`ArrayBlockingQueue` 用一把锁加两个条件变量让线程睡下去，NCCL 两边都是自旋（GPU 在 `waitPeer` 里转，proxy 在 `test` 里轮询），没有唤醒机制；而且这个数组不在同一个地址空间里——P2P 时它在对端显存，跨机时两端各有一份（开 GDR 时在各自显存，否则在 pinned 主机内存），由网卡搬运，所以"入队"是一次 RDMA write，不是一次 `offer`。
+> 这正是 `ArrayBlockingQueue` 的结构：固定容量的数组、两个单调前进的下标、生产者在队满时等待、消费者取走后让出一格。NCCL 这里的 `head` / `tail` 也是单调递增的 64 位计数，取模才得到数组下标，所以不需要"区分空与满"的技巧。对不上的地方有两处：`ArrayBlockingQueue` 用一把锁加两个条件变量让线程睡下去，NCCL 两边都是自旋（GPU 在 `waitPeer` 里转，proxy 在 `test` 里轮询），没有唤醒机制；而且这个数组不在同一个地址空间里——P2P 时它在对端显存（P2P read 时 Simple buffer 在发送端），跨机时两端各有一份（哪一端开 GDR 哪一端在显存，PXN 时发送那份在 proxy 所在的卡；否则在 pinned 主机内存，发送侧 LL 始终在主机内存），由网卡搬运，所以"入队"是一次 RDMA write，不是一次 `offer`。
 
 ### 6. 两本账：channel 数的取舍
 
