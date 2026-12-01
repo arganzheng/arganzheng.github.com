@@ -42,7 +42,7 @@ flowchart TB
 | [第六篇：发布](/release-engineering-for-ai-features-switches-pinning-runbooks-and-slos.html) | 改坏回不去、依赖变了没发现 | 十类算发布<br/>开关三态 + kill switch<br/>钉一切<br/>依赖变更进同一流程<br/>回滚前确认<br/>五本 runbook<br/>四类 SLO + 错误预算<br/>值班 | 控制台改动禁止<br/>kill switch 上线前存在并演练<br/>弃用是有截止日的发布 |
 | [第七篇：飞轮与物理](/data-flywheel-and-deploying-to-the-physical-world.html) | 系统不变好；车队更新出事 | 飞轮六环三判据<br/>微调在末端做行为优化<br/>四道门<br/>物理世界分阶段准入 + 安全案例 + 分批 OTA<br/>同构表 | 周新用例 / 月发布 / 分布变化；高风险 agent 的发布应更像 OTA |
 
-Table: 八篇预防的事故、结论与必记
+Table: 七篇预防的事故、结论与必记
 
 ### 1. 本文的章节安排
 
@@ -289,7 +289,7 @@ flowchart TB
 | 四道门 | [《数据飞轮与物理世界的上线》](/data-flywheel-and-deploying-to-the-physical-world.html) | 授权、隔离、脱敏、删除 |
 | 安全案例 | [《数据飞轮与物理世界的上线》](/data-flywheel-and-deploying-to-the-physical-world.html) | 结构化论证 + 证据；高风险 agent 借它 |
 
-Table: 贯穿八篇的概念表
+Table: 贯穿七篇的概念表
 
 ## 四、常见误区
 
