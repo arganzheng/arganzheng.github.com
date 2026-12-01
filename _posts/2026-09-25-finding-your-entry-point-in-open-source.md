@@ -23,15 +23,15 @@ updated: 2026-11-14
 ## 一、总览
 
 ```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 400}}}%%
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：找切入点：maintainer 写出的「想要什么」在标签、RFC、CI 失败、性能回归里
 flowchart TB
     W["想给 PyTorch / vLLM 提第一个 PR"] --> Q{"maintainer 已经写出了「想要什么」——去哪读？"}
-    Q --> L["<b>标签</b>（第二章）：good first issue / help wanted / triaged——每个项目的标签体系与它的含义"]
-    L --> RFC["<b>RFC 与 roadmap</b>（第三章）：大改动从讨论开始，不从 PR 开始"]
-    RFC --> CI["<b>CI 失败</b>（第四章）：低风险、高感谢度——flaky 测试、平台特有的失败"]
-    CI --> PERF["<b>性能回归</b>（第五章）：带数字的报告本身就是贡献"]
-    PERF --> D["<b>先讨论再动手，并查重</b>（第八章）：同一个 issue 可能已有人在做；一句「我来试试」省两周"]
+    Q --> L["<b>标签（第二章）</b><br/>good first issue / help wanted / triaged——每个项目的标签体系与它的含义"]
+    L --> RFC["<b>RFC 与 roadmap（第三章）</b><br/>大改动从讨论开始，不从 PR 开始"]
+    RFC --> CI["<b>CI 失败（第四章）</b><br/>低风险、高感谢度——flaky 测试、平台特有的失败"]
+    CI --> PERF["<b>性能回归（第五章）</b><br/>带数字的报告本身就是贡献"]
+    PERF --> D["<b>先讨论再动手，并查重（第八章）</b><br/>• 同一个 issue 可能已有人在做<br/>• 一句「我来试试」省两周"]
     D -. "「不欢迎单个 typo」：文档 / 类型的贡献要成批、要有上下文（第六章）" .-> Q
 
 ```
@@ -90,7 +90,7 @@ Table: 选题各环节的 PyTorch 与 vLLM 对照（标签规模（2026-09-07）
 
 ### 4. 每一条信号能用多久
 
-本章列出的信号不是一个量级的东西：有的几个月不变，有的当天就作废。选题时这件事决定了顺序——长效的信号用来挑题，短效的信号必须等到临动手前再查一次。下表按有效期从短到长排：
+本章列出的信号不是一个量级的东西：有的几个月不变，有的当天就作废。选题时这件事决定了顺序——长效的信号用来挑题，短效的信号必须等到临动手前再查一次。
 
 | 信号 | 在哪看 | 有效多久 | 过期的样子 |
 |---|---|---|---|
@@ -109,7 +109,7 @@ Table: 选题各环节的 PyTorch 与 vLLM 对照（标签规模（2026-09-07）
 
 Table: 选题信号按有效期排
 
-四处可以直接用的结论：
+**说明**：
 
 1. **加分项几乎都是长效的，减分项几乎都是当天的**。对比第八章那张打分表就能看出来：`actionable`、`help wanted`、成体系的批次按月算，而「已有 open PR」「maintainer 三个月前就不说话了」「CI 这条失败已经被修」全是当天的事实。所以选题这件事可以慢慢挑，**查重必须留到临动手前再做一次**。
 2. **最短的那一条恰好最容易被当成已经办完的事**：查重结论。它的有效期只有几天，而一个 PR 从动手到推上去往往不止几天——所以查重不是动手前的一次仪式，是每次 push 之前都该重做的检查。
@@ -137,7 +137,7 @@ Table: 本文的章节安排
 
 ### 1. PyTorch：682 个标签的分层
 
-`gh label list --repo pytorch/pytorch --limit 1000` 在 2026-09-07 返回 682 个标签。数量吓人，但结构清楚，按前缀分五层：
+`gh label list --repo pytorch/pytorch --limit 1000` 在 2026-09-07 返回 682 个标签。按前缀分五层：
 
 | 前缀 / 类别 | 数量 | 作用 | 例子 |
 |---|---|---|---|
@@ -278,10 +278,10 @@ wiki 的 "The Ultimate Guide to PyTorch Contributions"（`CONTRIBUTING.md` 与�
 - **actionable**：issue 里的信息足够任何人写出一个好 PR；打这个标签的 maintainer 愿意 review 对应的改动
 - **not planned**：有效但 ROI 太低
 
-把每个状态"等谁做什么"画出来，外部贡献者在每一格能做的事就清楚了——只有走到 `actionable` 才该写 PR，之前的格子里能做的是复现、找证据、参与设计：
+只有走到 `actionable` 才该写 PR，之前的每个状态里，外部贡献者能做的是复现、找证据、参与设计：
 
 ```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 220}}}%%
+%%{init: {"flowchart": {"wrappingWidth": 216}}}%%
 %% 图：PyTorch issue 的状态与外部贡献者在每个状态能做的事（RFC-0058 草案）
 flowchart TB
     NEW["新 issue"] --> TR["<b>triage</b><br/>打 module: 标签，进入某个状态"]
@@ -291,9 +291,9 @@ flowchart TB
     R -->|"maintainer 确认复现"| A
     S -->|"maintainer 决定要做"| A
     D -->|"maintainer 认可设计"| A
-    TR --> A["<b>actionable</b><br/>信息足够写出好 PR；打标的 maintainer 愿意 review"]
+    TR --> A["<b>actionable</b><br/>• 信息足够写出好 PR<br/>• 打标的 maintainer 愿意 review"]
     A --> PR["你写 PR（fix_issue 模板，Fixes #N）"]
-    R -.-> NP["<b>not planned</b> / 关闭<br/>有效但 ROI 太低"]
+    R -.-> NP["<b>not planned / 关闭</b><br/>有效但 ROI 太低"]
     S -.-> NP
     D -.-> NP
     style A fill:#eefaf0,stroke:#4d9a5c
@@ -349,7 +349,7 @@ Table: vLLM 与选题相关的标签
 
 "Selected onboarding tasks" 和 "Models with multi-modal capabilities" 指向两个 GitHub Project 看板（org 级 project 6 与 10），是 `good first issue` 与 `new-model` 之外由 maintainer 手工挑选过的子集。看板上的任务比标签更"新鲜"，因为标签是自动的，看板是人维护的。
 
-一个实查发现值得写下来：`600-new-model.yml` 模板写的是 `labels: ["new model"]`（带空格），而仓库里实际存在的标签是 `new-model`（连字符）。结果是通过模板提交的新模型请求**不会**自动得到 `new-model` 标签——截至查询只有 2 个 open issue 带 `new-model`，而按标题 `"[New Model]:" in:title` 搜索能找到一长串无标签的。所以找新模型任务时按标题前缀搜，不要按标签。这类不一致在快速演化的项目里常见，是"以当前仓库为准"的一个具体例子。
+实查发现：`600-new-model.yml` 模板写的是 `labels: ["new model"]`（带空格），而仓库里实际存在的标签是 `new-model`（连字符）。结果是通过模板提交的新模型请求**不会**自动得到 `new-model` 标签——截至查询只有 2 个 open issue 带 `new-model`，而按标题 `"[New Model]:" in:title` 搜索能找到一长串无标签的。所以找新模型任务时按标题前缀搜，不要按标签。这类不一致在快速演化的项目里常见，是"以当前仓库为准"的一个具体例子。
 
 ### 5. vLLM 的自动打标：mergify 与 issue_autolabel
 
@@ -399,7 +399,7 @@ issue 侧的自动打标在 `.github/workflows/issue_autolabel.yml`，按 issue 
 
 ### 6. 用标签读一个 issue
 
-把上面的表用起来。PyTorch #194344（2026-08-21，`actionable`）的标签是 `triaged, actionable, module: correctness (silent), module: testing, module: accelerator, bot-triaged`。逐个翻译：
+PyTorch #194344（2026-08-21，`actionable`）的标签是 `triaged, actionable, module: correctness (silent), module: testing, module: accelerator, bot-triaged`。逐个翻译：
 
 - **triaged**：有人看过
 - **actionable**：可以发 PR，有 maintainer 愿意 review
@@ -474,7 +474,7 @@ Table: vLLM RFC 模板的正文字段
 
 > Please keep the changes as concise as possible. For major architectural changes (>500 LOC excluding kernel/data/config/test), we would expect a GitHub issue (RFC) discussing the technical design and justification. Otherwise, we will tag it with `rfc-required` and might not go through the PR.
 
-两个细节：500 行**不算** kernel、数据、配置、测试；"might not go through the PR" 是委婉说法，实际就是不 review。还有一个实查发现：`rfc-required` 这个标签**不在** 2026-09-07 的 `gh label list` 结果里——它要么已被删除、要么从未作为标签存在，实际执行是 reviewer 在评论里说一句然后不再看。这不改变规则本身：超过 500 行的架构改动，先开 `[RFC]:` issue。
+500 行**不算** kernel、数据、配置、测试；"might not go through the PR" 是委婉说法，实际就是不 review。实查发现，`rfc-required` 这个标签**不在** 2026-09-07 的 `gh label list` 结果里——它要么已被删除、要么从未作为标签存在，实际执行是 reviewer 在评论里说一句然后不再看。这不改变规则本身：超过 500 行的架构改动，先开 `[RFC]:` issue。
 
 ### 3. roadmap 与 tracker issue
 
@@ -485,8 +485,6 @@ PyTorch 的对应物是标题带 `Tracking:` 或 `[Tracker]` 的 issue，以及 
 另一个 PyTorch 特有的入口是 `release-feature-request.yml` 模板（标签 `release-feature-request`，描述 "This tag is to mark Feature Tracked for PyTorch OSS Releases"）。它的字段包括 "Point(s) of contact"、"Release Mode (pytorch/pytorch features only)"、"Plan for documentations / tutorials"、"Testing Support (CI, test cases, etc..)"——这是**每个 release 要 highlight 的功能**的登记表，读它能知道下一版 maintainer 在忙什么，你的切入点最好不要和这些主线正面相撞，但可以做它们的周边（测试、文档、benchmark）。
 
 ### 4. 什么时候需要 RFC
-
-把两个项目的规则合成一张判断表：
 
 | 改动 | PyTorch | vLLM |
 |---|---|---|
@@ -622,7 +620,7 @@ PyTorch 的回归还有第二条路：**release 周期内的 cherry-pick**。`RE
 
 ### 1. 三处原文
 
-先把两个项目"不要什么"的原话放在一起。vLLM `AGENTS.md` 的 "No low-value busywork PRs" 一节：
+vLLM `AGENTS.md` 的 "No low-value busywork PRs" 一节：
 
 > Do not open one-off PRs for tiny edits (single typo, isolated style change, one mutable default, etc.). Mechanical cleanups are acceptable only when bundled with substantive work.
 
@@ -642,7 +640,7 @@ PyTorch `CONTRIBUTING.md` 的 "AI-Assisted Development" 一节第 1 条：
 
 ### 2. 成体系地做
 
-两份文档给出的替代方案是同一个词：**systematic**。文档与类型缺口仍然是门槛最低的切入点之一，条件是把它做成一个有范围、有依据的批次。几种可行的形态：
+两份文档给出的替代方案是同一个词：**systematic**。文档与类型缺口仍然是门槛最低的切入点之一，条件是把它做成一个有范围、有依据的批次。
 
 | 形态 | 依据 | PyTorch 例 | vLLM 例 |
 |---|---|---|---|
@@ -805,7 +803,7 @@ I'd like to take this one (`<issue title 截断>`). I'll dig into the root cause
 
 ### 4. "一周后会不会被关"的预测器
 
-回到核心问题的后半句。把本篇的信号合成一张打分表，动手前对候选逐项核对：
+动手前按下面的信号对候选逐项核对：
 
 | 信号 | 加分 | 减分 |
 |---|---|---|
@@ -821,9 +819,10 @@ Table: 一周后会不会被关的打分表
 
 减分项里任何一个"硬"的（`needs research`、≥3 个 PR、>500 行无 RFC、单个 typo）都足以让 PR 一周内被关。加分项里最强的两个是 **`actionable` + maintainer 写明了要什么**——这时候你的 PR 不是在申请 review，而是在交付一个已经被下单的东西。
 
-把本章的规则按动手前的顺序排成一条判断链，每一个分叉都对应上面的一条明文：
+按动手前的顺序，本章的规则是下面这条判断链，每一个分叉都对应上面的一条明文：
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 290}}}%%
 %% 图：动手写 PR 之前的判断链：查重、硬性减分项、是否先讨论
 flowchart TB
     C["<b>一个候选 issue</b><br/>先跑三条查重命令"] --> DUP{"已有 open PR？"}
@@ -831,12 +830,12 @@ flowchart TB
     DUP -->|"有，做法实质不同"| EXP["在 issue 里说明区别，等回应"]
     DUP -->|"没有"| HARD{"踩中硬性减分项？"}
     HARD -->|"needs research / typo"| STOP2["<b>换题</b>，或先补证据、攒成批次"]
-    HARD -->|">500 行无 RFC"| RFC["先开 RFC<br/>PyTorch：pytorch/rfcs；vLLM：[RFC] issue"]
+    HARD -->|">500 行无 RFC"| RFC["<b>先开 RFC</b><br/>• PyTorch：pytorch/rfcs<br/>• vLLM：[RFC] issue"]
     HARD -->|"都没有"| GATE{"有动手信号？"}
-    GATE -->|"没有"| CLAIM["写一条带信息的认领留言，然后等<br/>等待期间：复现、测量、写测试草稿"]
+    GATE -->|"没有"| CLAIM["<b>写一条带信息的认领留言，然后等</b><br/>等待期间：复现、测量、写测试草稿"]
     CLAIM --> GATE
     EXP --> GATE
-    GATE -->|"有"| GO["<b>动手写 PR</b><br/>信号：PyTorch 的 actionable；<br/>vLLM 的 help wanted 或 maintainer 一句 Sure"]
+    GATE -->|"有"| GO["<b>动手写 PR</b><br/>• PyTorch 的信号：actionable<br/>• vLLM 的信号：help wanted 或 maintainer 一句 Sure"]
     style GO fill:#eefaf0,stroke:#4d9a5c
 ```
 
@@ -897,7 +896,7 @@ Table: vLLM 的三个候选 issue
 
 清单上六个候选，两个"放弃"是因为撞车（P3、V3），一个"放弃"是因为已被按要求做完（P2），两个"备选"分别因为已基本完成（V1）和门槛高需先确认方向（V2）。选定 **P1 #183036**。下一步不是写代码，而是一条留言：说明已核对无 open PR、理解 @janeyx99 要的是"不让其他 optimizer 出同样问题"的修法、给出打算怎么改示例的生成方式、问一句这个方向是否可以。得到回应（或 4 个工作日无回应后按 `CONTRIBUTING.md` "Merging your Change" 一节的建议 ping 一次）再进入下一篇。
 
-这张清单还说明了一件事：在 2026 年的 PyTorch 和 vLLM，**`good first issue` 是竞争最激烈的池子**，因为它是每个新人和每个 agent 的第一个过滤条件。真正空着的位置在 `actionable` + `module: docs`、`needs reproduction`、`skipped`、`help wanted` 里那些需要读代码或需要测量的任务——它们要多花一两个小时理解，回报是没人和你抢。
+这张清单还说明，在 2026 年的 PyTorch 和 vLLM，**`good first issue` 是竞争最激烈的池子**，因为它是每个新人和每个 agent 的第一个过滤条件。真正空着的位置在 `actionable` + `module: docs`、`needs reproduction`、`skipped`、`help wanted` 里那些需要读代码或需要测量的任务——它们要多花一两个小时理解，回报是没人和你抢。
 
 ## 十、本文小结
 
