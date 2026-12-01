@@ -20,7 +20,7 @@ updated: 2026-11-24
 
 ### 1. 本篇的主线：一处模型差异往下走，停在哪一层
 
-全篇只回答一个问题：一处模型差异应该停在哪一层。三层从上到下越来越贵——停在模型层只用写一个文件，穿到运行时层就要改调度和显存账，落到算子层还要按平台各给一份。本篇按这条线组织，所以先给出全图：
+全篇只回答一个问题：一处模型差异应该停在哪一层。三层从上到下越来越贵——停在模型层只用写一个文件，穿到运行时层就要改调度和显存账，落到算子层还要按平台各给一份。本篇按这条线组织：
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 460}}}%%
@@ -43,7 +43,7 @@ flowchart TB
     class OK,SPEC out;
 ```
 
-逐节点要点：
+**说明**：
 
 - **一处模型差异进来**（[第二章第 2 节](#2-新模型差异如何向下游扩散)）：那一章把「哪种差异穿过哪几层」做成了一张矩阵；本图是它的纵向读法。
 - **模型层**（[第三章第 1](#1-接入链路全景)–[5 节](#5-模型落地modelloader-与-weightsmapper)）：只改「算什么」的差异停在这里——组合已有的公共层、在注册表登记、用协议声明能力、用映射表对上权重名字。接入工作量最小，也是绝大多数新模型的情况。
@@ -54,7 +54,7 @@ flowchart TB
 
 ### 2. 接入一个模型时产生的几个对象：谁创建、活在哪一侧、活多久、谁能看见
 
-本篇最容易被忽略的一条事实是：**模型类不在主进程里**。下面这张表把接入链路上的对象按「哪个进程、活多久」排一遍，第三章第 1 节的链路图就是它的时间线：
+**模型类不在主进程里**。下面这张表把接入链路上的对象按「哪个进程、活多久」排一遍，第三章第 1 节的链路图就是它的时间线：
 
 | 对象 | 谁创建 | 活在哪一侧 | 活多久 | 谁能看见 | 本篇章节 |
 |---|---|---|---|---|---|
@@ -69,7 +69,10 @@ flowchart TB
 
 Table: 接入一个模型时产生的对象及其生命周期
 
-两件事值得先记住：**「主进程只解析配置、Worker 进程才 import 模型」是本篇全部接入机制的前提**——所以注册表必须能在不 import 模型的前提下回答「支持不支持」，这就是惰性注册与子进程探测存在的理由；**只有 forward context 一行的「活多久」是一步**，模型类拿到的参数永远只有 token id 和位置，其余运行时信息都从这个每步重建的上下文里取，这是模型文件能和运行时解耦的关键。
+**说明**：
+
+1. **「主进程只解析配置、Worker 进程才 import 模型」是本篇全部接入机制的前提**——所以注册表必须能在不 import 模型的前提下回答「支持不支持」，这就是惰性注册与子进程探测存在的理由；
+2. **只有 forward context 一行的「活多久」是一步**，模型类拿到的参数永远只有 token id 和位置，其余运行时信息都从这个每步重建的上下文里取，这是模型文件能和运行时解耦的关键。
 
 ### 3. 本文的思路
 
@@ -197,7 +200,7 @@ vLLM 没有一个包含所有模型逻辑的超大基类，而是按变化边界
 
 ### 1. 接入链路全景
 
-这组抽象分在两个时间点、两类进程里。启动时，引擎主进程只解析配置、查注册表，不 import 任何模型文件；每个 Worker 进程才真正 import 模型类、在 GPU 上建结构、装权重。下图是一个模型从 checkpoint 到第一次 forward 之前走过的路：
+这组抽象分在两个时间点、两类进程里。启动时，引擎主进程只解析配置、查注册表，不 import 任何模型文件；每个 Worker 进程才真正 import 模型类、在 GPU 上建结构、装权重。
 
 ```mermaid
 %% 图：一个模型从 checkpoint 到第一次 forward：主进程只解析配置，Worker 进程才 import 模型、建结构、装权重
@@ -301,11 +304,11 @@ flowchart TB
     INTREE -->|"transformers, 或 auto 且未注册"| TF["<b>_try_resolve_transformers</b><br/>Transformers backend 类"]
     INTREE -->|"vllm 且未注册"| ERR["_raise_for_unsupported"]
     INTREE -->|"已注册"| NORM["<b>_normalize_arch</b><br/>后缀变体回退到基础 arch"]
-    NORM -->|"内置表 / module:class 字符串"| LAZY["<b>_LazyRegisteredModel</b><br/>只记 module_name + class_name<br/>主进程尚未 import"]
+    NORM -->|"内置表 / module:class 字符串"| LAZY["<b>_LazyRegisteredModel</b><br/>• 只记 module_name + class_name<br/>• 主进程尚未 import"]
     NORM -->|"register_model 传入类对象"| REGD["<b>_RegisteredModel</b><br/>已 import, 直接持有类"]
     LAZY -->|"inspect_model_cls"| CACHE{"modelinfos 缓存命中<br/>且源码 hash 一致?"}
-    LAZY -->|"load_model_cls"| LOAD["<b>importlib.import_module</b><br/>→ initialize_model<br/>model_cls(vllm_config, prefix)"]
-    CACHE -->|"是"| MI["<b>_ModelInfo → ModelConfig</b><br/>runner_type / convert_type<br/>supports_pp / is_hybrid ..."]
+    LAZY -->|"load_model_cls"| LOAD["<b>importlib.import_module</b><br/>• → initialize_model<br/>• model_cls(vllm_config, prefix)"]
+    CACHE -->|"是"| MI["<b>_ModelInfo → ModelConfig</b><br/>• runner_type<br/>• convert_type<br/>• supports_pp<br/>• is_hybrid ..."]
     CACHE -->|"否"| SUB["<b>_run_in_subprocess</b><br/>子进程 import 并做 Protocol 检查<br/>主进程不初始化 CUDA"]
     SUB -->|"写回缓存"| MI
     REGD --> MI
@@ -331,7 +334,7 @@ flowchart TB
 
 > [!NOTE] Java 经验参照：标记接口，但不用继承
 >
-> 「用一组小接口声明能力，而不是让所有实现继承一个大基类」这条，和 Java 里偏好窄接口、避免深继承树的经验完全一致；这里的 `Supports*` 差不多就是标记接口加几个约定方法。两处差别值得留意。第一，**不需要显式实现**：这些协议是运行时按结构判断的，模型文件不必 import 任何基类、也不写 `implements`，所以树外的第三方模型可以零依赖地接进来——代价是「忘了实现某个约定方法」不会在加载时被挡住，要等到走到那条路径才报错。第二，**声明不等于可用**：一个模型声明支持 LoRA，引擎仍要在启动参数里开 LoRA、还要有槽位，才会真的走那条路；换成 Java 的说法，相当于 `instanceof` 通过了，但容器还得注入对应的组件。所以第九节排查时的顺序是「先确认声明，再确认引擎启用了对应路径」。
+> 「用一组小接口声明能力，而不是让所有实现继承一个大基类」这条，和 Java 里偏好窄接口、避免深继承树的经验完全一致；这里的 `Supports*` 差不多就是标记接口加几个约定方法。两处差别：第一，**不需要显式实现**：这些协议是运行时按结构判断的，模型文件不必 import 任何基类、也不写 `implements`，所以树外的第三方模型可以零依赖地接进来——代价是「忘了实现某个约定方法」不会在加载时被挡住，要等到走到那条路径才报错。第二，**声明不等于可用**：一个模型声明支持 LoRA，引擎仍要在启动参数里开 LoRA、还要有槽位，才会真的走那条路；换成 Java 的说法，相当于 `instanceof` 通过了，但容器还得注入对应的组件。所以第九节排查时的顺序是「先确认声明，再确认引擎启用了对应路径」。
 
 
 模型类找到之后，还要回答：
@@ -340,7 +343,7 @@ flowchart TB
 
 vLLM 的模型类是两样东西的叠加：一个普通的 PyTorch `nn.Module`（参数注册、`state_dict`、device 迁移、与 PyTorch 工具链兼容），加上若干**能力协议**——定义在 `vllm/model_executor/models/interfaces_base.py` 和 `interfaces.py` 里的 `Protocol` 类。模型类继承哪个协议，就是向引擎声明"我支持这个能力"；引擎在固定的时间点检查这些声明，据此启用或拒绝对应的路径。
 
-看 `LlamaForCausalLM` 的类头就知道它声明了什么：
+**例子**：`LlamaForCausalLM` 的类头声明了：
 
 ```python
 # vllm/model_executor/models/llama.py
@@ -514,7 +517,7 @@ Table: Llama-3-8B：HF 权重到 vLLM 融合层的映射（HF key 省去 `model.
 
 Table: 运行时数据流上的对象：各自决定什么、包含什么、不包含什么
 
-对模型适配来说，关键是这条数据流**不经过模型代码的参数列表**。看 `LlamaAttention.forward` 的全部内容：
+对模型适配来说，关键是这条数据流**不经过模型代码的参数列表**。`LlamaAttention.forward` 的全部内容是：
 
 ```python
 # vllm/model_executor/models/llama.py — LlamaAttention
@@ -537,6 +540,7 @@ def forward(
 [融合投影后切开](#attn-qkv)、[对 q、k 做 RoPE](#attn-rope)，然后[把 q、k、v 交给 `self.attn`](#attn-call)——没有 `block_table`、没有 KV cache、没有 batch 里各序列的长度。这些由运行时放在一边：ModelRunner 在每步执行前用 `set_forward_context(attn_metadata, …)` 把本步的 metadata 放进一个全局上下文；`Attention` 层在 forward 里调用自定义算子 `unified_attention_with_output(…, layer_name)`，算子内部用 `get_attention_context(layer_name)` 取出本层的 `attn_metadata` 和 `kv_cache`，再调后端 `impl.forward`。后端也不是每步现选的：`Attention.__init__` 里按 head_size、dtype、kv_cache_dtype、是否 MLA、是否有 sink、是否滑窗调用 `get_attn_backend` 选定，之后固定。
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 360}}}%%
 %% 图：模型类与运行时的接缝：模型 forward 只收 input_ids 与 positions，attention 需要的 metadata 与 KV cache 由 ModelRunner 放进 forward context
 flowchart TB
     SO["<b>SchedulerOutput</b><br/>本步每个请求推进几个 token"]
@@ -550,8 +554,8 @@ flowchart TB
     subgraph RT["公共 Attention 层与后端：替模型管状态"]
         direction TB
         AL["<b>Attention 层</b><br/>构造时 get_attn_backend 选定后端"]
-        OP["<b>unified_attention_with_output</b><br/>get_attention_context(layer_name)<br/>取出本层 attn_metadata 与 kv_cache"]
-        IMPL["<b>后端 impl.forward</b><br/>FlashAttention / FlashInfer / Triton / MLA …"]
+        OP["<b>unified_attention_with_output</b><br/>• get_attention_context(layer_name)<br/>• 取出本层 attn_metadata 与 kv_cache"]
+        IMPL["<b>后端 impl.forward</b><br/>• FlashAttention<br/>• FlashInfer<br/>• Triton<br/>• MLA …"]
         AL --> OP --> IMPL
     end
     SO --> MR --> FWD
@@ -695,8 +699,6 @@ Table: 新模型接入时按现象优先检查的层
 这样可以避免模型还没正确加载，就从 kernel 或调度器开始排查。
 
 ### 10. 小结：动态性上浮，静态性下沉
-
-把本章的抽象和"什么变化落在这里"放在一张表里：
 
 | 抽象 | 回答的问题 | 什么变化落在这里 |
 |---|---|---|
@@ -889,8 +891,6 @@ Table: 通用实现与特化实现的对比
 边界可以概括为：**模型只改变"计算结构"时，通用抽象通常足够；模型改变"数据流、内存流或执行流"时，就需要特化实现。**
 
 ## 六、一个新模型接入 vLLM 的完整路径
-
-前文讲了 vLLM 的抽象和边界，这一章把它们排成施工顺序：
 
 > **一个新模型接入 vLLM，应该按什么顺序分析、实现、验证和优化？[^q5]**
 
@@ -1109,7 +1109,7 @@ DeepSeek V2 / V3 的接入不是增加一个模型类、补几条权重映射、
 2. **如何调度动态变化的计算路径**（MoE 的逐 token 路由）
 3. **如何保证动态状态在增量执行、并行执行和部分接受时的一致性**（MTP）
 
-它的适配因此跨越六个层次：模型配置与注册、权重加载与结构映射、注意力与 KV Cache 表达、MoE 路由与分布式执行、MTP 状态管理、调度 / 验证 / 回退与性能优化。下面三节各讲一个特性，每节先说变了什么，再说落在 vLLM 的哪段代码；机制本身在前面的篇目里已经讲过的，只给指针。
+它的适配因此跨越六个层次：模型配置与注册、权重加载与结构映射、注意力与 KV Cache 表达、MoE 路由与分布式执行、MTP 状态管理、调度 / 验证 / 回退与性能优化。
 
 ### 1. MLA：从注意力优化到 KV Cache 协议扩展
 
@@ -1169,7 +1169,7 @@ MLA 的特殊性被限制在模型、规格和后端三个明确的边界内，�
 
 ### 2. MoE：从静态执行图到动态专家路由
 
-Mixture-of-Experts（MoE）把单一的前馈网络换成多个专家，由路由器为每个 token 选少数几个专家执行：在保持较大参数规模的同时，每个 token 只激活部分参数。对推理引擎而言，MoE 带来的不是多几个 `Linear` 层，而是一套动态的 token → 专家执行机制。Dense 模型的路径是 token → Attention → MLP → 下一层；MoE 层里变成 Router → Top-k 选专家 → 按专家重排（跨卡时 All-to-All dispatch）→ 专家计算 → 还原顺序（跨卡时 All-to-All combine）。矩阵乘法的输入排列不再固定，各专家的负载也不再均匀，而且每一批 token 都不同。Token-to-Expert 映射、dispatch / combine 的通信和重叠，[《Multi-GPU》的 EP 一章](/multi-gpu-scaling-strategies.html#五ep-expert-parallelism)已经逐步展开；这里看它在 vLLM 里的落点。
+Mixture-of-Experts（MoE）把单一的前馈网络换成多个专家，由路由器为每个 token 选少数几个专家执行：在保持较大参数规模的同时，每个 token 只激活部分参数。对推理引擎而言，MoE 带来的不是多几个 `Linear` 层，而是一套动态的 token → 专家执行机制。Dense 模型的路径是 token → Attention → MLP → 下一层；MoE 层里变成 Router → Top-k 选专家 → 按专家重排（跨卡时 All-to-All dispatch）→ 专家计算 → 还原顺序（跨卡时 All-to-All combine）。矩阵乘法的输入排列不再固定，各专家的负载也不再均匀，而且每一批 token 都不同。Token-to-Expert 映射、dispatch / combine 的通信和重叠，[《Multi-GPU》的 EP 一章](/multi-gpu-scaling-strategies.html#五ep-expert-parallelism)已经逐步展开。
 
 **1、模型层：路由器 + 融合专家层。**
 
@@ -1214,12 +1214,13 @@ Multi-Token Prediction（MTP）改变了"一次只生成一个 token、确认后
 DeepSeek V3 的 checkpoint 里本来就带 MTP 层（`num_nextn_predict_layers` = 1）。开启 `--speculative-config '{"method": "mtp", …}'` 时，vLLM 从同一个 checkpoint 构造两个模型：
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 420}}}%%
 %% 图：DeepSeek MTP 的接入：同一个 checkpoint 经 hf_config_override 改写架构名，注册表解析出第二个模型类作为 draft
 flowchart TB
-    CK["<b>DeepSeek V3 checkpoint</b><br/>config.json：architectures = DeepseekV3ForCausalLM<br/>num_nextn_predict_layers = 1"]
+    CK["<b>DeepSeek V3 checkpoint</b><br/>• config.json：architectures = DeepseekV3ForCausalLM<br/>• num_nextn_predict_layers = 1"]
     T["<b>Target 模型</b><br/>DeepseekV3ForCausalLM<br/>（DeepseekV2ForCausalLM 的空子类）"]
     OV["<b>SpeculativeConfig.hf_config_override</b><br/>• model_type → deepseek_mtp<br/>• architectures → DeepSeekMTPModel<br/>• n_predict = num_nextn_predict_layers"]
-    R["<b>ModelRegistry</b><br/>_SPECULATIVE_DECODING_MODELS<br/>DeepSeekMTPModel → deepseek_mtp.DeepSeekMTP"]
+    R["<b>ModelRegistry</b><br/>• _SPECULATIVE_DECODING_MODELS<br/>• DeepSeekMTPModel → deepseek_mtp.DeepSeekMTP"]
     D["<b>Draft 模型 DeepSeekMTP</b><br/>• 只加载 MTP 层的权重<br/>• 与 target 共享 embedding、lm_head"]
     P["<b>EagleProposer</b><br/>串行跑 K 步 draft，第六篇"]
     CK --> T
