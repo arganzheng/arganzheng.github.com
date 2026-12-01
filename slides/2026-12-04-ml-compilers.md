@@ -419,7 +419,7 @@ def add(x_ptr, y_ptr, n, BLOCK: tl.constexpr):
 
 - 「epilogue 的转换是优化没做好」——被两个锚夹住
 - 「`num_stages = 3` → 3 个缓冲」——2 个
-- 「TTGIR 里有 barrier」——一个没有，Membar 推出
+- 「TTGIR 里有 barrier」——一个没有，Membar 与 lowering 插
 - 「shared memory = 各缓冲之和」——着色复用
 - 「改 `.cpp` 就生效」——重新构建 + 装对那份
 - 「改编译器必须有 GPU」——lit / gtest / 编到 PTX 都不需要

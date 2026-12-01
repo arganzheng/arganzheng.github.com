@@ -105,9 +105,9 @@ Table: 本文的章节安排
 
 ### 10. 第十篇：下降到 LLVM
 
-**结论**：张量变每线程 struct；LL 展开成 XOR 地址算术；`load` 按 `vec` 与谓词发内联 PTX；`reduce` 三级；`mma.sync` 的约束串与 fragment 打包；`ldmatrix` 地址由两个 LL 复合；`convert_layout` 三条路；`AllocateSharedMemory` first-fit 着色复用；`Membar` 沿虚拟块维护读写区间、RAW / WAR 相交插 barrier、`MemWaitOpTrait` 后必插。**总纲的问题**：所有 `bar.sync` 由 `Membar` 依据 `AllocateSharedMemory` 的区间与 `MemoryEffectsOpInterface` 的读写插入；`reduce` 的三级由规约维落在 register / lane / warp 位决定——rowsum 7 加、5 shuffle、一次 shared memory 交换。
+**结论**：张量变每线程 struct；LL 展开成 XOR 地址算术；`load` 按 `vec` 与谓词发内联 PTX；`reduce` 三级；`mma.sync` 的约束串与 fragment 打包；`ldmatrix` 地址由两个 LL 复合；`convert_layout` 三条路；`AllocateSharedMemory` first-fit 着色复用；`Membar` 沿虚拟块维护读写区间、RAW / WAR 相交插 barrier、`MemWaitOpTrait` 后必插。**总纲的问题**：op 之间的 `bar.sync` 由 `Membar` 依据 `AllocateSharedMemory` 的区间与 `MemoryEffectsOpInterface` 的读写插入，`convert_layout` / `reduce` 内部的由 lowering 发；`reduce` 的三级由规约维落在 register / lane / warp 位决定——rowsum 7 加、5 shuffle、一次 shared memory 交换。
 
-**常见误解**：barrier 是 lowering pattern 自己插的（是一个独立分析）；shared memory 总量是各缓冲之和（生命期不重叠的复用地址）；`cp.async.wait_group` 之后不用 barrier（它只保证本线程的拷贝）。
+**常见误解**：op 之间的 barrier 是 lowering pattern 自己插的（是一个独立分析）；shared memory 总量是各缓冲之和（生命期不重叠的复用地址）；`cp.async.wait_group` 之后不用 barrier（它只保证本线程的拷贝）。
 
 ### 11. 第十一篇：缓存与运行时
 
@@ -224,7 +224,7 @@ Table: 贯穿十三篇的概念表
 | 所有 `convert_layout` 走 shared memory | 三条路；`#mma → #dot_op` 在 `[4, 1]` 下零成本 | 07 / 08 |
 | epilogue 的转换是优化没做好 | 两端被硬件决定锚住，消不掉；Gluon 或 TMA store 是绕法 | 08 / 09 |
 | `num_stages = 3` → 3 个缓冲 | 缓冲数 = stage 差 = 2；Hopper 因 `wgmma` 异步 +1 | 09 |
-| TTGIR 里有 barrier | 一个没有；全由 `Membar` 推出 | 10 |
+| TTGIR 里有 barrier | 一个没有；由 `Membar` 推出，`convert_layout` / `reduce` 内部的由 lowering 发 | 10 |
 | shared memory 用量 = 各缓冲之和 | 生命期不重叠的复用；matmul 32 KB 不是 64 KB | 10 |
 | 改 `.cpp` 就生效 | 要重新构建且装进 import 到的那份 Triton；否则 `triton_key` 不变、旧缓存命中 | 11 / 13 |
 | TVM 调度写错会算错 | 原语拒绝不合法变换；只会慢 | 12 |
