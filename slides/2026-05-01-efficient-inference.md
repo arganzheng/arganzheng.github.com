@@ -254,7 +254,7 @@ flowchart TB
 | OBS / SparseGPT 重要性 | $$w_q^2 / [H^{-1}]_{qq}$$——与 GPTQ 同一个拉格朗日推导 |
 | Wanda | $$\lvert w_{ij}\rvert \cdot \lVert X_j\rVert$$——与 AWQ 同一个一阶观察 |
 | 非结构化 50% | Tensor Core 不识别零，**不变快** |
-| 2:4 | GEMM 1.3–1.8×，只在 compute-bound 有效；decode 字节只到 5/8 |
+| 2:4 | GEMM 1.3–1.8×，只在 compute-bound 有效；decode 字节只到 5/8（INT8；BF16 9/16） |
 | Minitron 15B → 8B | 94B token 蒸馏 vs 从头 8T，省 **85×**（论文口径至多 40×）；比继续预训练高 3–4 MMLU 点 |
 
 <!-- v -->

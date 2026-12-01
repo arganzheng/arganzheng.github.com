@@ -157,7 +157,7 @@ Table: 本文的章节安排
 
 **核心问题**：剪掉 25% 的层，困惑度只升 0.3，为什么下游任务掉一半？蒸馏能恢复多少？
 
-**结论**：剪掉的东西不能靠更好的舍入找回来，必须靠训练恢复，所以剪枝几乎总是"剪枝 + 蒸馏"。非结构化剪枝的重要性得分来自[《训练后量化》](/post-training-quantization-gptq-awq-and-rotation.html)同一套 OBS 推导，$$\mathcal{E}_q = w_q^2/[H^{-1}]_{qq}$$（SparseGPT），Wanda 用一阶的 $$\lvert w_{ij} \rvert \cdot \lVert X_j \rVert_2$$ 在 50% 稀疏下与之接近——"哪些权重重要"的一阶答案是"乘大激活的那些"，与 AWQ 同一个观察；但非结构化 50% 在 GPU 上不变快，只有 2:4 被 Tensor Core 兑现，且 decode 的权重字节只到 5/8。层裁剪的依据是残差结构 $$h_{l+1} = h_l + f_l(h_l)$$：中后层输入输出的余弦相似度 0.85–0.95，是残差流上的小修正，删掉困惑度几乎不变、MMLU 到悬崖前几乎平坦；但 GSM8K 可从 50 掉到 10 以下，因为生成任务要 100–300 token 每步精确、中后层正是做多步组合的地方、后训练写进深层的格式与指令遵循最脆弱。宽度剪枝按激活统计估重要性（Minitron）或学 mask（Sheared LLaMA）；剪宽度恢复后精度最好、剪深度延迟降最多。恢复必须蒸馏：Minitron 同样 94B token，蒸馏比继续预训练高 3–4 MMLU 点；恢复后仍低于原模型、推理类任务恢复最慢、且要重做后训练。
+**结论**：剪掉的东西不能靠更好的舍入找回来，必须靠训练恢复，所以剪枝几乎总是"剪枝 + 蒸馏"。非结构化剪枝的重要性得分来自[《训练后量化》](/post-training-quantization-gptq-awq-and-rotation.html)同一套 OBS 推导，$$\mathcal{E}_q = w_q^2/[H^{-1}]_{qq}$$（SparseGPT），Wanda 用一阶的 $$\lvert w_{ij} \rvert \cdot \lVert X_j \rVert_2$$ 在 50% 稀疏下与之接近——"哪些权重重要"的一阶答案是"乘大激活的那些"，与 AWQ 同一个观察；但非结构化 50% 在 GPU 上不变快，只有 2:4 被 Tensor Core 兑现，且 decode 的权重字节只到 5/8（INT8；BF16 是 9/16）。层裁剪的依据是残差结构 $$h_{l+1} = h_l + f_l(h_l)$$：中后层输入输出的余弦相似度 0.85–0.95，是残差流上的小修正，删掉困惑度几乎不变、MMLU 到悬崖前几乎平坦；但 GSM8K 可从 50 掉到 10 以下，因为生成任务要 100–300 token 每步精确、中后层正是做多步组合的地方、后训练写进深层的格式与指令遵循最脆弱。宽度剪枝按激活统计估重要性（Minitron）或学 mask（Sheared LLaMA）；剪宽度恢复后精度最好、剪深度延迟降最多。恢复必须蒸馏：Minitron 同样 94B token，蒸馏比继续预训练高 3–4 MMLU 点；恢复后仍低于原模型、推理类任务恢复最慢、且要重做后训练。
 
 **必记**：
 
@@ -231,7 +231,7 @@ Table: 贯穿六篇的概念及其关系
 | QAT 要从头训 | 量化误差是细节，主要能力在全精度下学会即可 | 末段 QAT：最后 5–10% token 或 SFT 阶段，教师是全精度的自己 | [《量化感知训练、低比特与量化模型的评测》](/quantization-aware-training-low-bit-and-evaluating-quantized-models.html) |
 | key 与 value 用同一种量化粒度 | key 有固定通道离群、value 没有；key 误差被 softmax 指数放大 | key per-channel（沿 token 分组）、value per-token；2 bit 下选错崩掉 | [《KV cache 压缩》](/kv-cache-compression-quantization-eviction-and-sparse-attention.html) |
 | 注意力低的 KV 可以安全驱逐 | needle 在被读到时就是"不重要"的；多跳的第二跳在问题之前不可知 | 驱逐只在问题已知（SnapKV）、只依赖近期（StreamingLLM）或输入冗余大时安全 | [《KV cache 压缩》](/kv-cache-compression-quantization-eviction-and-sparse-attention.html) |
-| 50% 非结构化稀疏让推理快一倍 | Tensor Core 不识别零，稀疏 GEMM 在 50% 下比稠密慢 | 只有 2:4 被硬件兑现（1.3–1.8×），且 decode 字节只到 5/8 | [《剪枝、深度缩放与小模型配方》](/pruning-depth-scaling-and-small-model-recipes.html) |
+| 50% 非结构化稀疏让推理快一倍 | Tensor Core 不识别零，稀疏 GEMM 在 50% 下比稠密慢 | 只有 2:4 被硬件兑现（1.3–1.8×），且 decode 字节只到 5/8（INT8；BF16 是 9/16） | [《剪枝、深度缩放与小模型配方》](/pruning-depth-scaling-and-small-model-recipes.html) |
 | 删层后 MMLU 不掉就是无损 | 多选只要正确选项 logit 最大；生成任务每步精确、格式遵循写在深层 | GSM8K 可从 50 掉到 10 以下；剪枝后必须蒸馏恢复并重做后训练 | [《剪枝、深度缩放与小模型配方》](/pruning-depth-scaling-and-small-model-recipes.html) |
 
 Table: 常见误区与正确说法
