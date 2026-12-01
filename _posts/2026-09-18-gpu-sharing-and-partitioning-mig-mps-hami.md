@@ -44,8 +44,6 @@ Kubernetes 用 device plugin 把 GPU 表达为**整数个扩展资源**：节点
 
 ### 3. 平台的机制（全局图）
 
-四层共享机制及其在 K8s 上的接线：
-
 | 层次 | 不隔离 | 时间片 | MPS | MIG |
 |---|---|---|---|---|
 | 机制 | 多进程直接共用 GPU | 驱动层按时间片轮转各进程的 CUDA context | 进程合并到一个 CUDA context，server 统一提交 kernel | 硬件分区：独立 SM、L2 slice、显存与带宽 |
@@ -65,7 +63,7 @@ HAMi 不是第五层，而是**在时间片之上用软件补上显存与算力�
 
 ### 4. 切分之后多出什么对象，改它们各要付什么
 
-上面那张表按"隔离强弱"排。换一个维度看同一组方案——每种切分会在系统里留下一个配置对象，这个对象住在哪一层、改它要停什么，决定了一个集群能多频繁地调整切分比例。
+上面那张表按"隔离强弱"排。每种切分会在系统里留下一个配置对象，这个对象住在哪一层、改它要停什么，决定了一个集群能多频繁地调整切分比例。
 
 | 对象 | 谁创建 | 住在哪里 | 活多久 / 改它要付什么 |
 |---|---|---|---|
@@ -81,9 +79,9 @@ HAMi 不是第五层，而是**在时间片之上用软件补上显存与算力�
 
 Table: 四种切分各自留下的配置对象，以及改一次要付什么
 
-四条读法：
+**说明**：
 
-**1、这张表里藏着一条轴：隔离越硬，配置对象离硬件越近，改它的影响半径越大。**HAMi 的配额写在 Pod spec 里，改一个 Pod；时间片和 MPS 写在 device plugin 的 ConfigMap 里，改一次是整个节点的所有卡；MIG 写在硬件上，改之前要先把卡清空。所以"选哪一层隔离"同时是在选"多久能改一次配比、改一次要停多少东西"——一个季度调一次的集群和一天换几次模型的集群，合适的答案不一样。这一条在只看隔离强度的对照表上是看不出来的。
+**1、隔离越硬，配置对象离硬件越近，改它的影响半径越大。**HAMi 的配额写在 Pod spec 里，改一个 Pod；时间片和 MPS 写在 device plugin 的 ConfigMap 里，改一次是整个节点的所有卡；MIG 写在硬件上，改之前要先把卡清空。所以"选哪一层隔离"同时是在选"多久能改一次配比、改一次要停多少东西"——一个季度调一次的集群和一天换几次模型的集群，合适的答案不一样。这一条在只看隔离强度的对照表上是看不出来的。
 
 **2、显存那一行是所有共卡事故的源头。**引擎在启动时一次划定、划完不归还，不存在运行时协商。所以同卡的两个引擎必须在**启动之前**就把各自的 `--gpu-memory-utilization` 之和压到 1 以下——没有任何一层机制会在运行时把显存要回来，MIG 不会，HAMi 的 `gpumem` 也只是在分配时记账。
 
@@ -114,13 +112,13 @@ Table: 本文的章节安排
 
 CUDA 从来不禁止多个进程同时打开一张 GPU。默认计算模式（`Default`）下，每个进程创建自己的 CUDA context，驱动在这些 context 之间做时间片轮转。所以"不隔离"和"时间片"在硬件层面是同一件事——差别只在 K8s 侧：不隔离指的是绕过 device plugin，在 Pod 里用 `hostPath` 挂 `/dev/nvidia*` 或直接设 `NVIDIA_VISIBLE_DEVICES`，让 kubelet 完全不知道这个 Pod 用了 GPU。
 
-它的代价不在 GPU 上，在调度上：kubelet 的资源账本里这张卡是空的，调度器可以把一个 `nvidia.com/gpu: 1` 的 Pod 也放上来，与这些"隐形"进程争抢；节点扩缩容、驱逐、成本分摊都看不到它们。这是开发机上的做法，不是平台的做法。本篇后面不再讨论它，但要记住：**时间片方案的 GPU 行为与它完全一样**，只是多了 kubelet 的账本。
+它的代价不在 GPU 上，在调度上：kubelet 的资源账本里这张卡是空的，调度器可以把一个 `nvidia.com/gpu: 1` 的 Pod 也放上来，与这些"隐形"进程争抢；节点扩缩容、驱逐、成本分摊都看不到它们。这是开发机上的做法，不是平台的做法。本篇后面不再讨论它，但**时间片方案的 GPU 行为与它完全一样**，只是多了 kubelet 的账本。
 
 > [!NOTE] Java 经验参照：装进两个容器就互不干扰
 >
 > 后端部署的默认假设：两个服务各自一个容器，CPU 由 cgroup 按份额分，内存有上限，一个进程 OOM 内核只杀它自己，文件系统互相看不见。这套假设在 GPU 上几乎整条落空——两个容器里的 CUDA 进程共用同一个驱动、同一张卡的显存地址空间，**容器边界在这里什么都没拦住**：显存没有 cgroup，超了是自己 `cudaMalloc` 失败（或者更糟，把邻居挤掉）；一个进程触发的 Xid 或非法地址访问可以把同卡的另一个进程一起带走。
 >
-> 换句话说，在 CPU 世界里"隔离"是部署方式的免费附赠，在 GPU 世界里它是一个要单独选型、单独付代价的功能——而本篇四层里只有 MIG 是硬件级的那种隔离。
+> 在 CPU 世界里"隔离"是部署方式的免费附赠，在 GPU 世界里它是一个要单独选型、单独付代价的功能——而本篇四层里只有 MIG 是硬件级的那种隔离。
 
 ### 2. 时间片：驱动层的轮转
 
@@ -143,6 +141,7 @@ CUDA Multi-Process Service 换了一种思路：不让多个 context 轮转，�
 时间片与 MPS 的结构差别在 context 的数量与位置：
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：时间片与 MPS 的结构差别：时间片每进程一个 context 由驱动轮转，MPS 把所有进程合并到 server 的一个 context
 flowchart TB
     subgraph ts["时间片：每个进程一个 context，驱动轮转"]
@@ -156,7 +155,7 @@ flowchart TB
         direction TB
         mpsA["<b>进程 A（客户端）</b><br/>独立 GPU 地址空间"] --> pipeA["CUDA_MPS_PIPE_DIRECTORY"]
         mpsB["<b>进程 B（客户端）</b><br/>独立 GPU 地址空间"] --> pipeA
-        pipeA --> server["<b>nvidia-cuda-mps-server</b><br/>pinned mem limit / active thread %"]
+        pipeA --> server["<b>nvidia-cuda-mps-server</b><br/>• pinned mem limit<br/>• active thread %"]
         server --> ctxS["单个 CUDA context"]
         ctxS --> mpsGPU["GPU（EXCLUSIVE_PROCESS，只对 server 开放）"]
         ctl["nvidia-cuda-mps-control -d"] -. "set_default_*" .-> server
@@ -184,7 +183,7 @@ Multi-Instance GPU 是 Ampere 起数据中心 GPU（A30、A100、H100、H200、B
 
 MIG 的代价来自"硬"：分区几何是固定的枚举（第三章），改几何要清空 GPU，切下来的 SM 与带宽不能借给邻居；一个 GI 空闲时它的资源就是空闲的，没有超卖。它把利用率问题从"谁来抢"变成了"分几块"。
 
-把三种机制下两个进程的 kernel 在 SM 上的占用画到同一条时间轴上，"轮转"、"并发"、"分区"的差别就很直观：
+三种机制下，两个进程的 kernel 在 SM 上的占用有"轮转"、"并发"、"分区"的差别：
 
 ![时间片、MPS、MIG 下 kernel 在 SM 上的占用](/img/in-post/gpu-sharing-and-partitioning-mig-mps-hami-sm-occupancy.svg)
 
@@ -204,7 +203,7 @@ MIG 的代价来自"硬"：分区几何是固定的枚举（第三章），改�
 
 Table: GPU 共享四个层次的对照
 
-"与其他机制"一列有两个细节值得记住：device plugin 的 README 明确"Time-slicing and MPS are mutually exclusive"、"Sharing with MPS is currently not supported on devices with MIG enabled"；而时间片可以叠在 MIG 设备上——README 列出 A100 上可时间片化的资源包括 `nvidia.com/mig-1g.5gb` 等。第八章回答核心问题时会用到这一点。
+"与其他机制"一列有两个细节：device plugin 的 README 明确"Time-slicing and MPS are mutually exclusive"、"Sharing with MPS is currently not supported on devices with MIG enabled"；而时间片可以叠在 MIG 设备上——README 列出 A100 上可时间片化的资源包括 `nvidia.com/mig-1g.5gb` 等。第八章回答核心问题时会用到这一点。
 
 ## 三、MIG：硬件分区与 K8s 的接线
 
@@ -457,8 +456,6 @@ HAMi 在容器内强制显存与算力上限的方式是 **CUDA 驱动 API 拦�
 
 于是容器里任何进程加载 `libcuda.so` 时，`libvgpu.so` 已先被动态链接器预加载，它导出同名的 CUDA 驱动 API 符号，在 `cuMemAlloc` 一类分配调用上检查累计用量是否超过 `CUDA_DEVICE_MEMORY_LIMIT`，超过则返回 OOM 错误；在显存查询上按配额改写返回值——这就是为什么上面的 Pod 里 vLLM 的 `--gpu-memory-utilization=0.9` 是相对 24 GB 而不是相对 80 GB 计算的（HAMi README 的生态表把与 vLLM 的集成描述为 "Run inference servers with GPU memory caps"；改写细节以 HAMi-core 文档为准）。算力限制的实现是在 kernel 提交路径上按 `CUDA_DEVICE_SM_LIMIT` 做令牌式节流：利用率超过份额时延迟后续提交。
 
-一次 CUDA 调用在 HAMi 容器里走的路径，以及两个限制各在哪一步生效：
-
 ```mermaid
 %% 图：一次 CUDA 调用在 HAMi 容器里的路径：ld.so.preload 装入 libvgpu.so，cuMemAlloc 查显存配额，cuLaunchKernel 按利用率节流
 flowchart TB
@@ -496,7 +493,7 @@ flowchart TB
 
 `CUDA_DISABLE_CONTROL=true` 会让 plugin 不挂 `ld.so.preload`，图中橙色的拦截层就不存在，容器直接看到整卡——这是调试时的逃生口，也说明限制完全依赖预加载生效。
 
-这个设计的性质要说清楚：
+**这个设计的性质**：
 
 - 它是**软件层、用户态**的限制。显存上限是"分配时拒绝"，不是硬件保护——一个进程若绕过 CUDA 驱动 API（静态链接、直接 ioctl）就不受限。对于用标准 CUDA 运行时的推理引擎，这在实践中足够。
 - 显存 OOM 被**限制在越界的容器内**：它自己的 `cudaMalloc` 失败，邻居不受影响。这是 HAMi 相对时间片最重要的改进。
@@ -585,7 +582,7 @@ HAMi 与 MPS 的情况不同：它们不切带宽与 L2，`gpucores: 40` 的容�
 
 Table: 各共享方案的资源份额与两个阶段的延迟
 
-表里最值得看的是 MIG 两行的 SM 与带宽份额**不成比例**（`3g.20gb` 是 3/7 对 4/8），以及 HAMi / MPS 的带宽列是"整卡"——前者决定了同一 profile 对 prefill 密集与 decode 密集的服务划算程度不同，后者是软件切分总吞吐更高、延迟波动也更大的直接原因。
+表里 MIG 两行的 SM 与带宽份额**不成比例**（`3g.20gb` 是 3/7 对 4/8），HAMi / MPS 的带宽列是"整卡"——前者决定了同一 profile 对 prefill 密集与 decode 密集的服务划算程度不同，后者是软件切分总吞吐更高、延迟波动也更大的直接原因。
 
 引擎侧的另一个影响是**启动时的显存探测**。vLLM 按 `--gpu-memory-utilization` × 可见显存总量预留 KV cache。在 MIG 实例里可见显存就是 GI 的显存，没有问题；在 HAMi 里可见显存被拦截库改写为 `gpumem` 配额，也没有问题；在裸时间片与 MPS 里，vLLM 看到的是整卡显存，默认的 `0.92 × 80 GB` 会撞上邻居——必须手动把 `--gpu-memory-utilization` 调到 `1/N` 以下并留出余量（MPS 下 pinned memory limit 会让越界的分配失败，时间片下则是先到先得）。
 
@@ -636,7 +633,7 @@ Table: 三个小模型与一张 A100 的三种方案
 
 ## 九、代价与边界
 
-每一种共享机制都在解决利用率问题的同时引入了新的问题。按机制列出：
+每一种共享机制都在解决利用率问题的同时引入了新的问题。
 
 **MIG**
 
