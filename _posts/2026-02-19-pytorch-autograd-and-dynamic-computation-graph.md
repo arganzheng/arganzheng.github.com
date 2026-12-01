@@ -1022,7 +1022,7 @@ y.backward()
 `SavedVariable` 和**激活值**（activation）不是同一个东西，但两者指向的数据大部分重合：
 
 - **激活值**是模型层面的说法，指 forward 过程中每一层算出来的中间结果。
-- **`SavedVariable`** 是 Autograd 内部的一个 C++ 类（源码：[`saved_variable.h`](https://github.com/pytorch/pytorch/blob/37e9156f58a51d220ebb7a17b42acfa1b4121430/torch/csrc/autograd/saved_variable.h)）。每个 `grad_fn` 节点用它把"反向时要用的 Tensor"存住：它持有对这个 Tensor 的引用，并记下保存那一刻的版本号，反向时用来检查这个 Tensor 有没有被原地修改过。
+- **`SavedVariable`** 是 Autograd 内部的一个 C++ 类（源码：[`saved_variable.h`](https://github.com/pytorch/pytorch/blob/37e9156f58a51d220ebb7a17b42acfa1b4121430/torch/csrc/autograd/saved_variable.h)）。每个 `grad_fn` 节点用它把"反向时要用的 Tensor"存住：它持有对这个 Tensor 的引用（存的是本算子自己的非 leaf 输出时，为避免循环引用，持有的是共享同一块 Storage 和版本计数器的另一个 TensorImpl），并记下保存那一刻的版本号，反向时用来检查这个 Tensor 有没有被原地修改过。
 
 一个 `SavedVariable` 里存的可以是激活值，也可以不是；一个激活值也不一定被存。存什么由每个算子的导数公式决定，在 Python 里可以通过 `grad_fn` 上以 `_saved_` 开头的属性看到：
 
