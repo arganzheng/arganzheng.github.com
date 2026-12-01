@@ -259,6 +259,15 @@ class BatchUpdate:
 
 `added` 元组里的 `output_tok_ids` 是**对请求输出列表的引用**，不是拷贝（接口注释里特意写了 "Key assumption"）。这样 `MinTokensLogitsProcessor` 在 `update_state()` 时只要看 `len(out_tok_ids) >= min_toks` 就知道哪些请求已经过了最小长度，可以从自己的稀疏字典里删掉——不需要任何人通知它"又生成了一个 token"。
 
+![一步之内的 BatchUpdate 与处理器的按行状态](/img/in-post/output-changes-batch-update.svg)
+
+**说明**：
+
+- B、D、F 空出行 1、3、5：新来的 G 填最小的空行 1，`condense()` 再把最后一行 E 从行 4 挪到空行 3；
+- 已被填上的空行会从 `removed` 里弹出，所以处理器最后收到的只有 `[5]`；
+- `MinPLogitsProcessor` 的稠密数组按行改 4 个格子：行 1 写入 0.25，行 5 清零，行 4 的 0.15 搬到行 3 后清零；
+- `MinTokensLogitsProcessor` 的字典按行号改键：键 4 变成键 3，原来键 3 上 D 的条目被覆盖，值里的列表引用不变。
+
 内置的三个处理器（`vllm/v1/sample/logits_processor/builtin.py`）刻意示范了两种状态组织方式：
 
 | 处理器 | 状态形态 | `apply()` 做什么 | argmax-invariant |
