@@ -717,13 +717,13 @@ Table: 几个常用工具解析器与它们认的格式
 | 步 | 新 token（id） | 解析器看到的 JSON 片段 | 本步发出的 delta |
 |---:|---|---|---|
 | 1 | `<tool_call>`（151657） | 空 | 无 |
-| 2–8 | `\n` `{"` `name` `":` ` "` `get` `_weather` | `{"name": "get_weather` | 无：名字的右引号还没到 |
+| 2–8 | `\n` `{"` `name` `":` <code>&#32;&quot;</code> `get` `_weather` | `{"name": "get_weather` | 无：名字的右引号还没到 |
 | 9 | `",`（497） | `{"name": "get_weather",` | `tool_calls[0]`：`id`、`type: "function"`、`function.name: "get_weather"` |
-| 10–12 | ` "` `arguments` `":` | `…, "arguments":` | 无：`arguments` 后面还没有值 |
-| 13 | ` {"`（5212） | `…, "arguments": {"` | `function.arguments: "{\""` |
+| 10–12 | <code>&#32;&quot;</code> `arguments` `":` | `…, "arguments":` | 无：`arguments` 后面还没有值 |
+| 13 | <code>&#32;{&quot;</code>（5212） | `…, "arguments": {"` | `function.arguments: "{\""` |
 | 14 | `city`（8926） | `… {"city` | `function.arguments: "city"` |
 | 15 | `":`（788） | `… {"city":` | `function.arguments: "\":"` |
-| 16 | ` "`（330） | `… {"city": "` | `function.arguments: " \""` |
+| 16 | <code>&#32;&quot;</code>（330） | `… {"city": "` | `function.arguments: " \""` |
 | 17 | `广州`（101980） | `… {"city": "广州` | `function.arguments: "广州"` |
 | 18 | `"}}\n`（95642） | `{"name": "get_weather", "arguments": {"city": "广州"}}`，已是完整 JSON | `function.arguments: "\"}"` |
 | 19 | `</tool_call>`（151658） | 同上 | 无 |

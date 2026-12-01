@@ -178,7 +178,7 @@ flowchart LR
     subgraph GOOD["✓ 几秒内能判断"]
         direction TB
         G1["<b>为什么问</b><br/>• 命中规则「删除类命令需确认」<br/>• 理由：清理旧构建产物以重新编译"] --> G2["<b>影响</b><br/>• 删除 ./build 下 12 个文件（约 40 MB）<br/>• 可撤销：是（git 未跟踪，但可重新构建）"]
-        G2 --> G3["<b>选项</b><br/>• [ 允许一次 ]<br/>• [ 允许本会话所有 rm -rf ./build ]<br/>• [ 拒绝 ]<br/>• [ 看细节 ]<br/>• 60 秒无操作 = 拒绝"]
+        G2 --> G3["<b>选项（60 秒无操作 = 拒绝）</b><br/>• [ 允许一次 ]<br/>• [ 允许本会话所有 rm -rf ./build ]<br/>• [ 拒绝 ]<br/>• [ 看细节 ]"]
     end
     BAD ~~~ GOOD
     classDef bad fill:#fdecea,stroke:#c0392b,color:#222

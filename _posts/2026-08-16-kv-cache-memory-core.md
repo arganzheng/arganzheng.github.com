@@ -218,7 +218,7 @@ Request 是逻辑层，只记 token 和进度，不直接碰显存。Scheduler �
 
 > **回到前面的例子**：2050 个 prompt token，`block_size=16`，于是需要 `⌈2050/16⌉ = 129` 个块（前 128 块装满 2048 个 token，第 129 块只装 2 个）。生成完 300 个 token 后，序列长 2350，共占 **147 个块**。
 >
-> 注意 **2000 个 token 的 system prompt 恰好是 125 个整块**，这里涉及 Prefix Cache 的一个硬约束——只有**装满**的块才会被缓存，所以可复用的边界永远对齐到 `block_size`。第四章就用这一点算账。
+> 注意 **2000 个 token 的 system prompt 恰好是 125 个整块**。这关系到 Prefix Cache 的一个硬约束——只有**装满**的块才会被缓存，所以可复用的边界永远对齐到 `block_size`。第四章就用这一点算账。
 
 ## 三、一个 KV 块的完整生命周期：分配、写入、读取、归还
 
@@ -339,7 +339,7 @@ Table: KV 块归还的触发与后果
 
 LRU 驱逐也不是一个显式步骤，而是分配的副作用：空闲链表头部的块就是最久没被访问的块，把它分出去时顺手摘掉它的 hash，这块缓存就"被驱逐"了。反过来，Prefix Cache 命中一个 `ref_cnt == 0` 的块时，`touch()` 把它从链表中摘出——命中即续命。这套设计让"空闲块"和"缓存块"共享同一份容量：缓存永远填满所有当前没在用的显存，且不需要任何后台淘汰线程。
 
-下图在一个 6 块的小池子上走一遍这四个动作（`get_new_blocks` / `free_blocks` / 驱逐 / `touch`），"空闲"和"缓存"共享同一条队列：
+下图在一个 6 块的小池子上在链表上走一遍这四个动作（`get_new_blocks` / `free_blocks` / 驱逐 / `touch`），可以看到"空闲"和"缓存"怎样共享同一条队列：
 
 ![6 块小池子上的 free_block_queue 演变](/img/in-post/kv-cache-memory-core-free-block-queue.svg)
 
@@ -433,7 +433,7 @@ for block_hash in block_hashes[: max_length // block_size]:
 hit_length = len(computed_blocks) * block_size
 ```
 
-从链头往后逐块查哈希表，[第一块未命中就停](#stop)——链式哈希保证后面的块不可能再命中，所以这是 O(命中块数) 的扫描。[扫描上限](#scan) `max_length` 来自调用方。查找还有两条规则：
+从链头往后逐块查哈希表，[第一块未命中就停](#stop)——链式哈希保证后面的块不可能再命中，所以这是 O(命中块数) 的扫描。[扫描上限](#scan) `max_length` 来自调用方，下面第一条规则就是它的取值：
 
 **1、命中最多到 `num_tokens - 1`。** `get_computed_blocks()` 传入的上限是 `request.num_tokens - 1`：哪怕整个 prompt 都在缓存里，最后一个 token 也必须重新算一遍，因为采样下一个 token 要它的 logits。又因为命中长度必须对齐到块，实际要重算的是最后一整块。2048 token 的 prompt 和缓存完全一致时，上限是 2047，只能命中 `2047 // 16 = 127` 块，最后一块 16 个 token 重算。
 
