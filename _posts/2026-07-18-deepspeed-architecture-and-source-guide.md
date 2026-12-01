@@ -139,14 +139,14 @@ DeepSpeed 的对象按从下到上的依赖关系读。下面这张依赖关系�
 | IPG bucket（`IPGBucketZ3`，每种通信 dtype 一个） | Stage 3 构造时；`contiguous_gradients=true` 时在 `_setup_for_real_optimizer()` 预分配 `reduce_bucket_size` 个元素 | GPU | 从第一个梯度就位到 bucket 满、reduce-scatter 完成 | 本 rank |
 | `bit16_groups_flat[i]`（Stage 1 / 2） | `DeepSpeedZeroOptimizer` 构造时把一个 param group 拍平拼接 | GPU | 整个训练 | 每个 rank 都是完整一份，各参数的 `.data` 是它的视图 |
 | `single_partition_of_fp32_groups[i]`（Stage 1 / 2 的 fp32 主参数） | 同上，取本 rank 那一段做 fp32 克隆 | GPU；`offload_optimizer` 时 CPU | 整个训练 | 本 rank 的用户优化器 |
-| `grads_in_partition`（Stage 1 / 2 本 rank 分区梯度的连续缓冲，`contiguous_gradients=true` 时才有） | 第一次有梯度要拷进分区时惰性分配 | GPU | 分配后整个训练复用 | 本 rank |
+| `grads_in_partition`（Stage 1 / 2 本 rank 分区梯度的连续缓冲，`contiguous_gradients=true` 时才有） | 每次反向第一次有梯度要拷进来时分配，长度 = 与本 rank 分区有交集的各参数的元素数之和 | GPU | 反向结束引用置 `None`，显存由梯度视图留到 `step()` 拼出 fp32 梯度为止 | 本 rank |
 | `self.data_parallel_group` | `groups._get_data_parallel_group()`：有 `mpu` 则委托，否则 `_clone_world_group()` | 通信库里的 communicator | 整个训练 | 组内所有 rank |
 
 Table: DeepSpeed 的核心对象：谁创建、活在哪一侧、活多久、谁能看见
 
 从表里看三级的差别：
 
-1. **Stage 1 只切 `single_partition_of_fp32_groups` 那一行。** 参数（`bit16_groups_flat`）和梯度在每张卡上都是整份，梯度累积边界上才归约，`grads_in_partition` 里只是顺便把本 rank 分区的梯度拷成连续内存。
+1. **Stage 1 只切 `single_partition_of_fp32_groups` 那一行。** 参数（`bit16_groups_flat`）和梯度在每张卡上都是整份，梯度累积边界上才归约，`grads_in_partition` 里只是顺便把与本 rank 分区有交集的参数的梯度拷成连续内存。
 2. **Stage 2 多切梯度。** bucket 归约后只保留与本 rank 分区有交集的参数的梯度，其余 `param.grad` 立即释放。
 3. **Stage 3 才动 `ds_tensor` 与完整 `param.data` 那两行。** 参数本体切成碎片，完整的 `param.data` 从一个常驻对象变成只活在 module 窗口里的临时对象。
 
@@ -375,7 +375,7 @@ Stage 1 与 Stage 2 的分歧在归约的时机和归约后留什么：
 另有两个开关改变这条路径的形态：
 
 - `overlap_comm=True`：通信放在单独的 stream 上，与反向计算重叠。
-- `contiguous_gradients=True`：本 rank 分区的梯度拷进一段连续内存（`grads_in_partition`，第一次用到时按本 rank 分区的元素数分配）以减少碎片。
+- `contiguous_gradients=True`：本 rank 分区的梯度拷进一段连续内存（`grads_in_partition`）以减少碎片。它在每次反向第一次用到时分配，按整个参数拷，长度是与本 rank 分区有交集的各参数的元素数之和，通常比分区大；反向结束时引用置 `None`，显存由梯度视图留到 `step()` 拼出 fp32 梯度为止。
 
 > [!NOTE] Java 经验参照：IPG bucket 与带缓冲的批量写
 >
