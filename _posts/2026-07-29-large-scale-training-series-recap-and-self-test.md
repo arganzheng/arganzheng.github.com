@@ -17,7 +17,7 @@ updated: 2026-11-23
 
 ## 一、总览：系列回答的问题与主线
 
-系列的一句话主张是：**训练引擎围绕状态组织，先算再试**。一个训练任务的全部状态只有四样——参数、梯度、优化器状态、激活；并行策略是决定它们放在哪张卡上，checkpoint 是把其中两样（参数与优化器状态）写到持久存储，容错是在一部分卡消失后重建它们，稳定性是保证它们的数值不跑飞，可观测是让它们的字节数与位置成为指标。每一篇都先给公式、代入 Llama 3 的 8B / 70B / 405B 与 1024 或 16K 张 H100，再到 Megatron Core 0.18.0、DeepSpeed 0.19.2、PyTorch 2.13.0（toy 实测 2.14）与 torchtitan v0.3.0 的源码里把同一个系数找出来。配置不是试出来的，是算出来再用少量实验校准的；checkpoint 间隔不是拍脑袋，是一个平方根；有效训练时间不是运气，是一个五项公式。
+系列的主张是：**训练引擎围绕状态组织，先算再试**。一个训练任务的全部状态只有四样——参数、梯度、优化器状态、激活；并行策略是决定它们放在哪张卡上，checkpoint 是把其中两样（参数与优化器状态）写到持久存储，容错是在一部分卡消失后重建它们，稳定性是保证它们的数值不跑飞，可观测是让它们的字节数与位置成为指标。每一篇都先给公式、代入 Llama 3 的 8B / 70B / 405B 与 1024 或 16K 张 H100，再到 Megatron Core 0.18.0、DeepSpeed 0.19.2、PyTorch 2.13.0（toy 实测 2.14）与 torchtitan v0.3.0 的源码里把同一个系数找出来。配置不是试出来的，是算出来再用少量实验校准的；checkpoint 间隔不是拍脑袋，是一个平方根；有效训练时间不是运气，是一个五项公式。
 
 | 篇 | 回答的问题 | 一句话结论 | 必记的数字 / 公式 |
 |---|---|---|---|
@@ -231,7 +231,7 @@ Table: 本文的章节安排
 
 总纲的第一句话是"训练引擎围绕状态组织"，十一篇是这句话在十一个层面上的展开。[《训练任务的状态解剖》](/training-state-anatomy-memory-and-mfu.html)给出四种状态的字节数与生命周期：前三样是 $$N$$ 的线性函数（16 或 18 字节 / 参数），激活是 token 数的线性函数（$$34sbh$$），激活峰值在前向末、梯度峰值在反向末。[《并行策略全景》](/parallelism-strategies-which-state-to-shard.html)决定它们放在哪张卡：每一个"切"对应一种通信，DP 系切副本之间的分工、模型并行系切一份模型。框架四篇（[《Megatron-LM》](/megatron-lm-architecture-and-source-guide.html)、[《DeepSpeed》](/deepspeed-architecture-and-source-guide.html)、[《torchtitan》](/torchtitan-architecture-and-source-guide.html)与[《三个框架对比》](/megatron-deepspeed-torchtitan-architecture-and-source-guide.html)）把"放在哪"落到容器上——连续 buffer 的视图、$$1/N_d$$ 的碎片、`Shard(0)` 的 DTensor——同一个 bf16 参数三种存在方式。
 
-把四种状态摊成一张网格，各篇的分工一眼可见：
+四种状态上各篇的分工：
 
 ![四种状态与十一篇的关系网格：参数、梯度、优化器状态、激活四行，各列是各篇对它们做的事](/img/in-post/large-scale-training-recap-state-grid.svg)
 
@@ -245,7 +245,7 @@ Table: 本文的章节安排
 
 ### 3. 框架线：三种取向，同一个对象的三个名字
 
-Megatron-LM 按模型结构切、DeepSpeed 按优化器状态切、torchtitan 用 PyTorch 原生原语组合。取向不同，要做的事是同一套：把四种状态装进容器、把 rank 组织成进程组、把状态写到磁盘、在故障后重建、让它们可观测。所以读完三个框架，手里最该留下的是一张词典——同一个对象在三家里各自叫什么：
+Megatron-LM 按模型结构切、DeepSpeed 按优化器状态切、torchtitan 用 PyTorch 原生原语组合。取向不同，要做的事是同一套：把四种状态装进容器、把 rank 组织成进程组、把状态写到磁盘、在故障后重建、让它们可观测。所以同一个对象在三家里各有一个名字：
 
 | 对象 / 主题 | Megatron Core 0.18.0 | DeepSpeed 0.19.2 | torchtitan v0.3.0 | 讲它的篇 |
 |---|---|---|---|---|
@@ -262,7 +262,7 @@ Megatron-LM 按模型结构切、DeepSpeed 按优化器状态切、torchtitan �
 
 Table: 同一个对象在三个框架里的名字
 
-对照着读的收获是分清两件事：哪些是分布式训练本身的要求——优化器状态一定以 fp32 存在某处、ZeRO 三级的字节数三家一致、落盘字节与并行配置无关；哪些只是框架的选择——连续 buffer 还是碎片、argparse 还是 Python 函数、自己写全局坐标还是让 DTensor 自描述。共同底座是 `torch.distributed`，三家的趋势同向：Megatron-FSDP 的 `ShardingStrategy`、DeepSpeed 的 DeviceMesh、torchtitan 的 `ShardingConfig`——分片正在成为数据的属性。
+对照着读，能分清两件事：哪些是分布式训练本身的要求——优化器状态一定以 fp32 存在某处、ZeRO 三级的字节数三家一致、落盘字节与并行配置无关；哪些只是框架的选择——连续 buffer 还是碎片、argparse 还是 Python 函数、自己写全局坐标还是让 DTensor 自描述。共同底座是 `torch.distributed`，三家的趋势同向：Megatron-FSDP 的 `ShardingStrategy`、DeepSpeed 的 DeviceMesh、torchtitan 的 `ShardingConfig`——分片正在成为数据的属性。
 
 ### 4. 运维线：从恢复点到有人值班的系统
 

@@ -62,7 +62,7 @@ flowchart TB
     class FIX1,FIX2 fixn;
 ```
 
-逐节点要点：
+**说明**：
 
 - **存储与索引**（[第六章](#六数据管线上存储与索引)）：离线预处理把文本变成 `.bin`/`.idx`，三个索引把"文档的集合"变成"定长样本的序列"；这一环的产出是只读的，全部 rank 共享。
 - **混合与采样顺序**（[第六章](#六数据管线上存储与索引)）：多来源按权重合成一条全局样本序列，顺序由 seed 唯一确定——这是后面"同一步能回放出同一批样本"的全部依据。
@@ -75,7 +75,7 @@ flowchart TB
 
 ### 2. 本篇涉及的对象：谁创建、活在哪、活多久、谁能看见
 
-上面每个方框背后都有具体的对象在记状态。稳定性这一侧的对象多是"每步算一次、不记就没了"，数据这一侧的对象多是"启动时建好、整个任务只读"，而两侧真正决定"能不能精确续训"的只有少数几个——看清这张表，后面各章的机制就只是在这些对象上加操作：
+上面每个方框背后都有具体的对象在记状态。稳定性这一侧的对象多是"每步算一次、不记就没了"，数据这一侧的对象多是"启动时建好、整个任务只读"，而两侧真正决定"能不能精确续训"的只有少数几个，后面各章的机制就只是在这些对象上加操作：
 
 | 对象 | 谁创建 | 活在哪一侧 | 活多久 | 谁能看见 | 本篇章节 |
 |---|---|---|---|---|---|
@@ -112,7 +112,7 @@ Table: 稳定性与数据管线里的核心对象及其生命周期
 
 Table: 本篇用到的记账符号
 
-三条前几篇的结论，本篇要反复用到，在此复述以求自治。
+前几篇有三条结论，本篇要反复用到：
 
 **1、为什么有 fp32 主参数与 fp32 优化器状态。** bf16 有 8 位指数、7 位尾数，相对精度约 $$2^{-8} \approx 0.4\%$$。一次 Adam 更新 $$\eta \cdot \hat m / \sqrt{\hat v}$$ 的量级约等于学习率 $$\eta \sim 10^{-4}$$，而参数本身的量级在 $$10^{-2}$$ 到 $$1$$ 之间——更新量与参数之比常常低于 $$2^{-8}$$，直接加到 bf16 参数上会被舍入成零。
 
@@ -182,7 +182,7 @@ Table: 本文的章节安排
 
 Table: loss spike 的三种形态
 
-三种形态的处置完全不同：
+三种形态的处置：
 
 1. 瞬时 spike 最常见也最无害，多数时候不需要处理。
 2. 可恢复 spike 是本篇的主角，PaLM 描述的就是它。
@@ -202,7 +202,7 @@ LR 成因的信号指纹：**param norm 的增长速率在 spike 前变快**（�
 
 ### 3. 成因二：bf16 精度
 
-先把"7 位尾数"换成一个数字。一个量级在 $$[0.5, 1)$$ 的 bf16 参数，相邻两个可表示值的间距（ulp）是 $$2^{-1} \times 2^{-7} = 2^{-8} \approx 0.0039$$；任何绝对值小于半个 ulp、即约 $$0.002$$ 的加数都会被舍入掉。而一次 Adam 更新的量级约等于学习率——$$3 \times 10^{-4}$$——比 $$0.002$$ 小一个量级。也就是说，**如果参数以 bf16 存放，绝大多数步的更新根本写不进去**；只有参数量级降到 $$10^{-2}$$ 以下的那些元素还能被更新到。这不是"精度略有损失"，而是"训练在多数参数上停止"。bf16 的 7 位尾数在四处会咬人：
+bf16 有 7 位尾数：一个量级在 $$[0.5, 1)$$ 的 bf16 参数，相邻两个可表示值的间距（ulp）是 $$2^{-1} \times 2^{-7} = 2^{-8} \approx 0.0039$$；任何绝对值小于半个 ulp、即约 $$0.002$$ 的加数都会被舍入掉。而一次 Adam 更新的量级约等于学习率——$$3 \times 10^{-4}$$——比 $$0.002$$ 小一个量级。也就是说，**如果参数以 bf16 存放，绝大多数步的更新根本写不进去**；只有参数量级降到 $$10^{-2}$$ 以下的那些元素还能被更新到。这不是"精度略有损失"，而是"训练在多数参数上停止"。bf16 的 7 位尾数在四处会咬人：
 
 **1、主参数。** 更新量小于 $$2^{-8}$$ 倍参数就会丢失，这在所有主流框架里都由 fp32 主参数解决，但要确认没有被关掉。
 
@@ -238,7 +238,7 @@ PaLM 论文有一个精妙的观察：把 spike 时的那批数据拿到**另一
 
 ### 7. 归因的方法
 
-五种成因，五种指纹，都要靠事前记录的信号来读。把它们放在一张表里：
+五种成因，五种指纹，都要靠事前记录的信号来读：
 
 | 成因 | 事前征兆 | spike 步的信号 | 回退+跳过后 |
 |---|---|---|---|
@@ -250,7 +250,7 @@ PaLM 论文有一个精妙的观察：把 spike 时的那批数据拿到**另一
 
 Table: 五种 spike 成因的信号指纹
 
-表是"指纹 → 成因"的对照，真正值班时是按信号一层层排除的。把上表压成一棵决策树，问题的顺序是"哪种成因的信号最独特、最早能看到"：
+表是"指纹 → 成因"的对照，真正值班时是按信号一层层排除的。压成决策树，问题的顺序是"哪种成因的信号最独特、最早能看到"：
 
 ```mermaid
 %% 图：loss spike 归因的决策树：先看是否发散，再依次看 logit 增长、param norm 增速、单 rank 的坏数据、优化器状态
@@ -266,7 +266,7 @@ flowchart TB
     C1 --> A1["<b>降 LR、加长 warmup、查调度拐点</b><br/>回退到异常开始之前重训"]
     Q2 -->|否| Q3{"global_max_loss 某个 rank<br/>远高于 avg?"}
     Q3 -->|是| C4["成因四：坏数据"]
-    C4 --> A4["<b>反查该 rank 那一步的样本</b><br/>回退 + 跳过；特征加进过滤规则"]
+    C4 --> A4["<b>反查该 rank 那一步的样本</b><br/>• 回退 + 跳过<br/>• 特征加进过滤规则"]
     Q3 -->|否| Q4{"spike 前 grad norm<br/>有一段低于正常的平台?"}
     Q4 -->|是| C5["成因五：优化器状态"]
     C5 --> A5["<b>回退 ~100 步 + 跳过 200–500 batch</b><br/>让状态与数据错相"]
@@ -282,7 +282,7 @@ flowchart TB
     class Q0,Q1,Q2,Q3,Q4,Q5 ask;
 ```
 
-归因不是为了写报告，而是决定下一步：
+归因的结论决定下一步：
 
 - LR 与 logit 成因：改配置（并可能回退到更早的 checkpoint 重训一段）。
 - 坏数据与优化器状态成因：回退 + 跳过。
@@ -290,7 +290,7 @@ flowchart TB
 
 ## 三、预防
 
-预防的目标是把每一步更新的方差压在一个阈值之下，让上面五种成因中的任何一种都不足以把参数推出稳定区。六种手段按"必开"到"按需"排列。先用一张表把"每种手段对准第二章的哪个成因、付什么代价、三框架里的开关在哪"对齐，各节再展开实现细节：
+预防的目标是把每一步更新的方差压在一个阈值之下，让上面五种成因中的任何一种都不足以把参数推出稳定区。六种手段按"必开"到"按需"排列。每种手段对准第二章的哪个成因、付什么代价、三框架里的开关在哪，见下表，各节再展开实现细节：
 
 | 手段 | 对准的成因 | 代价 | Megatron Core 0.18.0 | torchtitan v0.3.0 |
 |---|---|---|---|---|
@@ -314,7 +314,7 @@ $$
 
 每张卡算自己那一片的平方和，在**恰好覆盖所有分片各一次**的进程组上 all-reduce SUM，再开方。麻烦全在"恰好一次"这四个字上：哪些参数在多张卡上有副本（TP 组内复制的 LayerNorm、PP 首尾共享的 embedding、非分布式优化器下 DP 组内完整的梯度副本），哪些参数只在一张卡上有（TP 切开的矩阵、分布式优化器的分片），决定了归约组该是谁、哪些副本该被跳过。
 
-"算错一次"的后果用三个分片就能算出来。设三张卡上的本地范数是 3、4、12，阈值 $$c = 1.0$$：
+**例子**（"算错一次"的后果）：设三张卡上的本地范数是 3、4、12，阈值 $$c = 1.0$$：
 
 | 分片与汇总量 | 正确：每个分片计一次 | 算错：第 2 个分片在 TP 组内有副本，被计了两次 |
 |---|---:|---:|
@@ -327,9 +327,9 @@ $$
 
 Table: 一个分片被重复计数时裁剪系数的变化
 
-多算一个 16，全局范数从 13 变成 13.60，裁剪系数小了 4.4%——这一步的每一个参数都被多缩小 4.4%，而没有任何报错、没有任何 NaN，曲线只是比应有的样子慢一点。**范数算错的后果就是这样安静的**：高估范数 → 系数偏小 → 训练变慢。三个框架的做法：
+多算一个 16，全局范数从 13 变成 13.60，裁剪系数小了 4.4%——这一步的每一个参数都被多缩小 4.4%，而没有任何报错、没有任何 NaN，曲线只是比应有的样子慢一点。**范数算错的后果就是这样安静的**：高估范数 → 系数偏小 → 训练变慢。
 
-先在 CPU 上把这个缩放实测一遍（`10_stab_toys.py clip`）——一次人为的大梯度：
+在 CPU 上实测这个缩放（`10_stab_toys.py clip`）——一次人为的大梯度：
 
 ![全局范数裁剪：方向不变，整体缩到阈值](/img/in-post/training-stability-clip-2d.svg)
 
@@ -439,7 +439,7 @@ bf16 训练没有这一项；fp16 训练必须有。fp16 的指数只有 5 位�
 
 PaLM 论文 Training Instability 一节的原话大意是：遇到 spike 时，从 spike 前约 100 步的 checkpoint 重新开始，并跳过 200–500 个数据 batch，覆盖 spike 前后的那段数据；这样做之后 spike 不再在同一位置出现。他们同时验证了把同一批数据放到另一个 checkpoint 上不会 spike，从而把成因归结为数据与优化器状态的组合。
 
-这个动作看起来简单，拆开是三个操作：
+这个动作拆开是三个操作：
 
 1. **回退**：加载第 $$(T - k)$$ 步的 checkpoint，$$k \approx 100$$ → 依赖[《分布式 checkpoint》](/distributed-checkpoint-format-async-save-and-resharding.html)：checkpoint 密度与精确恢复
 2. **跳过**：让数据加载器从第 $$(T - k + n)$$ 步的位置开始，$$n \approx 200\text{–}500$$ → 依赖本篇第七章：数据位置可精确设置
@@ -499,7 +499,7 @@ torchtitan 与 DeepSpeed 没有等价的内建开关。torchtitan 的 `trainer.p
 
 ### 5. 处置流程
 
-把前四节压成值班时照着做的一张卡片（[《长时训练的可观测与运维》](/long-running-training-observability-and-operations.html)的值班手册会引用它）：
+前四节压成的值班卡片（[《长时训练的可观测与运维》](/long-running-training-observability-and-operations.html)的值班手册会引用它）：
 
 1. **确认形态。** loss 单步跳 > 10% 且 grad norm 跳 > 3×，就按 spike 处理。若 loss 已经 NaN 或持续上升不回头，那是发散，直接进入第 4 步。
 2. **等一等。** 瞬时 spike 多数在 50–100 步内自行回落。设一个观察窗（例如 100 步），期间不动。
@@ -535,7 +535,7 @@ torchtitan 与 DeepSpeed 没有等价的内建开关。torchtitan 的 `trainer.p
 
 Table: 每步都应记录的信号清单
 
-这张表有三个补充：
+**补充**：
 
 1. **记 clip 之前的原始值。** clip 之后的 grad norm 恒等于阈值，没有信息量。
 2. **grad norm 尽量按 PP stage 或按层分组记。** Megatron 的 `check_grads()` 本来就是按 bucket 算的，可以顺手记下来；分组之后能直接看出是哪一段网络出了问题。
@@ -560,24 +560,25 @@ Table: 每步都应记录的信号清单
 
 数据管线的目标有三条：喂得快（不成为 MFU 账上的一项）、可控（混合比例、shuffle、打包都按配方精确执行）、可回放（第七章）。本章讲前两条在 Megatron 里的实现——它是三个框架中最完整的一套——并对照 DeepSpeed 与 torchtitan。
 
-先看 Megatron 整条管线的各个环节**分别在哪里跑**——离线一次、启动时只有 rank 0、每个 rank、DataLoader worker 进程、还是训练进程——以及第七章要用的那个整数 `consumed_train_samples` 插在哪一环：
+Megatron 整条管线的各个环节**分别在哪里跑**——离线一次、启动时只有 rank 0、每个 rank、DataLoader worker 进程、还是训练进程——以及第七章要用的那个整数 `consumed_train_samples` 插在哪一环，见下图：
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：Megatron 数据管线各环节在哪跑：离线一次、启动时 rank 0、每个 rank、DataLoader worker、训练进程，consumed_train_samples 插在中间
 flowchart TB
     subgraph OFF["离线，一次性（CPU 集群）"]
         J["JSONL 文本"]
-        P["<b>tools/preprocess_data.py</b><br/>tokenize + append EOD"]
-        BIN["<b>.bin：token id 裸字节</b><br/>.idx：长度 / 偏移 / 文档边界"]
+        P["<b>tools/preprocess_data.py</b><br/>• tokenize<br/>• append EOD"]
+        BIN["<b>.bin / .idx</b><br/>• .bin：token id 裸字节<br/>• .idx：长度、偏移、文档边界"]
     end
     subgraph R0["启动时，仅 rank 0（helpers.cpp），其余 rank 等待"]
-        IDX["<b>GPTDataset 三索引</b><br/>document / sample / shuffle"]
-        BL["<b>BlendedDataset 两索引</b><br/>dataset_index / dataset_sample_index"]
+        IDX["<b>GPTDataset 三索引</b><br/>• document<br/>• sample<br/>• shuffle"]
+        BL["<b>BlendedDataset 两索引</b><br/>• dataset_index<br/>• dataset_sample_index"]
         CACHE["<b>path_to_cache/*.npy</b><br/>文件名含全部配置的哈希"]
     end
     subgraph ALL["每个 rank，启动时"]
-        MM["numpy.load(mmap_mode=r) 索引<br/>+ memmap .bin，只读访问到的页"]
-        SMP["<b>MegatronPretrainingSampler</b><br/>从 consumed_train_samples 起数<br/>切 #91;dp_rank×mbs, (dp_rank+1)×mbs) 给本 rank"]
+        MM["<b>映射索引与 .bin</b><br/>• numpy.load(mmap_mode=r) 索引<br/>• memmap .bin，只读访问到的页"]
+        SMP["<b>MegatronPretrainingSampler</b><br/>• 从 consumed_train_samples 起数<br/>• 切 #91;dp_rank×mbs, (dp_rank+1)×mbs) 给本 rank"]
     end
     subgraph WK["DataLoader worker（每 rank 2–8 个进程）"]
         GI["<b>GPTDataset.__getitem__</b><br/>三索引查表 → .bin O(1) 读 → mask / position_ids"]
@@ -585,7 +586,7 @@ flowchart TB
     end
     subgraph TR["训练进程（PP 首尾 stage 读，TP 组内 broadcast）"]
         GB["get_batch() → H2D → train_step"]
-        CNT["步末 consumed_train_samples += B<br/>随 args 进 checkpoint"]
+        CNT["<b>更新数据位置</b><br/>• 步末 consumed_train_samples += B<br/>• 随 args 进 checkpoint"]
     end
     J --> P --> BIN --> IDX --> BL --> CACHE --> MM --> SMP --> GI --> Q --> GB --> CNT
     CNT -. 恢复或跳过时只改这个整数 .-> SMP
@@ -660,7 +661,7 @@ Table: GPTDataset 的三个索引数组
 
 第四章的"反查坏 batch"就是把这条链倒着走：`consumed_train_samples` 加 rank 的切片位置给出 `idx`，三次查表后拿到文档 id，去 `.bin` 里看那几个文档是什么。
 
-三个要点。
+**说明**：
 
 **1、确定性。** 三个索引全部由 `numpy.random.RandomState(config.random_seed)` 生成（`--seed`），给定 seed、数据集、`sequence_length`、`num_samples`，索引是确定的。这是"数据顺序可回放"的第一层保证。
 
@@ -670,7 +671,7 @@ Table: GPTDataset 的三个索引数组
 
 **3、epoch 的处理。** `num_samples` 由 `train_iters × global_batch_size`（或 `train_samples`）决定，可能超过一个 epoch。`_get_num_epochs()` 算出需要几个 epoch，`_build_document_index()` 为每个 epoch 独立 shuffle 文档；最后一个不完整的 epoch 若少于 80%（`threshold = 0.80`）则 `separate_final_epoch = True`，其 shuffle 与前面的 epoch 分开，保证每份数据在被第二次看到之前，第一遍已经看完。
 
-一个规模感：15T token、平均文档 1000 token、$$s = 8192$$ 的预训练，文档数 $$D \approx 1.5 \times 10^{10}$$，样本数 $$\approx 1.8 \times 10^9$$。`document_index`（int32）约 60 GB，`sample_index`（2 × int32）约 15 GB，`shuffle_index`（样本数不到 $$2^{32}$$ 时用 uint32）约 7 GB，`.idx` 里的 `sequence_pointers`（int64）与 `sequence_lengths`（int32）合计约 180 GB——这些全部是**每个 rank 都要打开**的文件。它们靠 `numpy.load(mmap_mode="r")` 与 `memmap` 只把访问到的页读进来，所以实际驻留远小于文件大小；但构建它们是 rank 0 上的单机任务（`helpers.cpp` 的 C++ 循环），15T 规模下要几十分钟到几小时。这就是为什么 0.18.0 加了 `--per-dataset-sequences-path`（`tools/build_sequences_per_dataset.py` 预先统计每个数据集的序列数与文档数，让 `__len__` 不必打开 `.idx`）、`--dataloader-fast-cache-load` 与 `--dataloader-defer-npy-index-mmap`：千卡任务的启动时间里，数据集构建往往是最大的一项，而每次故障重启都要再付一次。
+**例子**：15T token、平均文档 1000 token、$$s = 8192$$ 的预训练，文档数 $$D \approx 1.5 \times 10^{10}$$，样本数 $$\approx 1.8 \times 10^9$$。`document_index`（int32）约 60 GB，`sample_index`（2 × int32）约 15 GB，`shuffle_index`（样本数不到 $$2^{32}$$ 时用 uint32）约 7 GB，`.idx` 里的 `sequence_pointers`（int64）与 `sequence_lengths`（int32）合计约 180 GB——这些全部是**每个 rank 都要打开**的文件。它们靠 `numpy.load(mmap_mode="r")` 与 `memmap` 只把访问到的页读进来，所以实际驻留远小于文件大小；但构建它们是 rank 0 上的单机任务（`helpers.cpp` 的 C++ 循环），15T 规模下要几十分钟到几小时。这就是为什么 0.18.0 加了 `--per-dataset-sequences-path`（`tools/build_sequences_per_dataset.py` 预先统计每个数据集的序列数与文档数，让 `__len__` 不必打开 `.idx`）、`--dataloader-fast-cache-load` 与 `--dataloader-defer-npy-index-mmap`：千卡任务的启动时间里，数据集构建往往是最大的一项，而每次故障重启都要再付一次。
 
 ### 4. 混合与多阶段
 
@@ -697,7 +698,7 @@ torchtitan 的对应物是 `torchtitan/hf_datasets/interleaved.py` 的 `Interlea
 
 显式的打包——变长序列拼成一条、注意力 kernel 按 `cu_seqlens` 分段——走 `megatron/core/packed_seq_params.py` 的 `PackedSeqParams(qkv_format="thd", cu_seqlens_q, cu_seqlens_kv, cu_seqlens_q_padded, cu_seqlens_kv_padded, max_seqlen_q, max_seqlen_kv, ...)`，传给 TE 的 fused attention 与 RoPE kernel；`thd` 格式（token-major，没有 batch 维）让一个 micro-batch 就是一条打包序列，这就是[《千卡配置实战》](/thousand-gpu-configuration-and-mfu-tuning.html)说"sequence packing 要求 `micro_batch_size = 1`"的原因。0.18.0 里造 `cu_seqlens` 的是 SFT 路径：`megatron/training/datasets/sft_dataset.py` 的 `SFTDataset.__getitem__()` 贪心地把对话塞进 `pack_length`，记录每条的累计长度到 `cu_seqlens`，CP 开启时把每条 pad 到 `2 × cp_size` 的倍数（CP 的负载均衡切分要求）；`pretrain_gpt.py` 的 `get_batch()` 拿到 `cu_seqlens` 与 `cu_seqlens_padded` 后构造 `PackedSeqParams`，并调 `update_seqlen_stats_from_cu_seqlens()` 让 FLOPs 计算按真实长度而不是 pad 后长度算——打包后 MFU 的分子要用真实 token 数。
 
-打包省多少直接算（`10_stab_toys.py packing`）：
+打包省多少（`10_stab_toys.py packing`）：
 
 ![padding 与 packing 的利用率对照](/img/in-post/training-stability-packing-vs-padding.svg)
 
@@ -753,7 +754,7 @@ Table: 数据流可恢复的三条要求
 
 ### 3. Megatron：位置是一个整数
 
-Megatron 的方案是最简单也最健壮的：**数据位置 = 训练已消费的样本数**，一个整数。把它画在样本号的数轴上，三条要求、跳过、换 DP 都是对这一个数的操作：
+Megatron 的方案是最简单也最健壮的：**数据位置 = 训练已消费的样本数**，一个整数。在样本号的数轴上，三条要求、跳过、换 DP 都是对这一个数的操作：
 
 ![Megatron 的数据位置：样本号数轴上的一个整数](/img/in-post/training-stability-and-data-pipeline-data-position-number-line.svg)
 
@@ -791,7 +792,7 @@ Table: 恢复、跳过、换 DP 都是对同一个整数的操作
 >
 > 不一样的是"那条日志"从哪来。Kafka 的分区是 broker 上一份不可变的、真实存在的记录序列，位点指向哪条就是哪条；Megatron 没有 broker，样本的全序是每个 rank 用同一个 seed 加同一份索引缓存**各自重建**出来的。所以多了一个 Kafka 没有的失效模式：数据集或 seed 被换掉之后，同一个整数指向的是另一批样本，而没有任何一方会报错。另外 DP 度变化不是一次 rebalance 协商，而是 `(整数, dp_rank, dp_size)` 的纯函数重新算一遍切片。
 
-把这套机制在数轴上画出来，并用一个最小 sampler 实测（`10_stab_toys.py resume`）：
+用一个最小 sampler 实测这套机制（`10_stab_toys.py resume`）：
 
 ![样本号数轴上的整数位置](/img/in-post/training-stability-resume-number-line.svg)
 
@@ -866,7 +867,7 @@ torchtitan 的 `batch_generator()` 用 `time.perf_counter()` 包住 `next(data_i
 4. 调对象存储的 `bin_chunk_nbytes` 与并发度。
 5. 最后才是把在线 tokenize 改成离线——它要重跑一遍预处理。
 
-一个粗算：一张 H100 上 Llama 3 8B、$$s = 8192$$、$$b = 1$$，一个 micro-batch 的前向反向约 0.3–0.4 s；DataLoader 只要能在这段时间里从任何地方读出 8192 个 token（int32 下 32 KB）就够了——本地 mmap 是微秒级，对象存储的一次范围请求是几十毫秒级，都远小于预算。**数据等待几乎从不是带宽问题，而是并发与调度问题**：worker 太少、在线 tokenize 太慢、worker 与 NCCL proxy 线程争同一批核（《容错与弹性》的[「straggler：没有故障但有人拖慢所有人」](/fault-tolerance-and-elastic-training.html#八straggler没有故障但有人拖慢所有人)列的成因之一）。
+粗算一下：一张 H100 上 Llama 3 8B、$$s = 8192$$、$$b = 1$$，一个 micro-batch 的前向反向约 0.3–0.4 s；DataLoader 只要能在这段时间里从任何地方读出 8192 个 token（int32 下 32 KB）就够了——本地 mmap 是微秒级，对象存储的一次范围请求是几十毫秒级，都远小于预算。**数据等待几乎从不是带宽问题，而是并发与调度问题**：worker 太少、在线 tokenize 太慢、worker 与 NCCL proxy 线程争同一批核（《容错与弹性》的[「straggler：没有故障但有人拖慢所有人」](/fault-tolerance-and-elastic-training.html#八straggler没有故障但有人拖慢所有人)列的成因之一）。
 
 ## 八、本文小结
 
