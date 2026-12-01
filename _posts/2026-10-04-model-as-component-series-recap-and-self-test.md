@@ -15,23 +15,23 @@ updated: 2026-11-23
 
 > **读完这六篇，你应该能回答哪些问题？[^q0] 哪些数字与结论必须能脱口而出？[^q1] 怎么判断自己是"读过"还是"掌握"了？[^q2]**
 
-先把整个系列放在一张图上——箭头是**推导或前置上的依赖**（箭头尾端的结论被箭头头端当作前提），不是阅读顺序：
+下图的箭头是**推导或前置上的依赖**（箭头尾端的结论被箭头头端当作前提），不是阅读顺序：
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 170}}}%%
 %% 图：模型作为组件全景：给一个没有规格书的组件写规格书——失效、契约、账、选型、客户端
 flowchart TB
-    C1["<b>01 失效模式</b><br/>七条可检测的性质"] --> C2["<b>02 API 契约（一）</b><br/>消息、工具、结构化输出、流式"]
-    C2 --> C3["<b>03 API 契约（二）</b><br/>推理模型：thinking、effort、跨轮状态"]
-    C2 & C3 --> C4["<b>04 成本与延迟的账</b><br/>四种输入价、TTFT 分解"]
-    C1 & C4 --> C5["<b>05 选型</b><br/>榜单失真、自己的评测集、弃用周期"]
-    C1 & C2 & C4 --> C6["<b>06 客户端工程</b><br/>重试、超时、幂等、限流、流式解析"]
+    C1["<b>01 失效模式</b><br/>七条可检测的性质"] --> C2["<b>02 API 契约（一）</b><br/>• 消息<br/>• 工具<br/>• 结构化输出<br/>• 流式"]
+    C2 --> C3["<b>03 API 契约（二）</b><br/>推理模型：<br/>• thinking<br/>• effort<br/>• 跨轮状态"]
+    C2 & C3 --> C4["<b>04 成本与延迟的账</b><br/>• 四种输入价<br/>• TTFT 分解"]
+    C1 & C4 --> C5["<b>05 选型</b><br/>• 榜单失真<br/>• 自己的评测集<br/>• 弃用周期"]
+    C1 & C2 & C4 --> C6["<b>06 客户端工程</b><br/>• 重试<br/>• 超时<br/>• 幂等<br/>• 限流<br/>• 流式解析"]
 
 ```
 
 ## 一、总览：系列回答的问题与主线
 
-系列的一句话主张是：**模型 API 没有供应商替你写的规格书，应用工程师要自己写——失效模式、契约、账、选型判据、客户端纪律，五部分缺一不可**。
+系列的主张是：**模型 API 没有供应商替你写的规格书，应用工程师要自己写——失效模式、契约、账、选型判据、客户端纪律，五部分缺一不可**。
 
 | 篇 | 回答的问题 | 一句话结论 | 必记的数字 / 结论 |
 |---|---|---|---|
@@ -193,20 +193,21 @@ Table: 本文的章节安排
 读后面六个系列时，每一种手段都应该能回答"它在对付[《失效模式》](/llm-failure-modes-nondeterminism-hallucination-and-context.html)的哪一条"。
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 300, "rankSpacing": 335}}}%%
 %% 图：七条失效模式各由后面哪一层对付——这张图是整个应用地图的索引：左列是第一篇的七条失效，右列是 L2–L7 六个系列，每条边是一种具体手段
 flowchart LR
-    F1["① 非确定性"] --> L5["<b>L5 评测与可观测</b><br/>按分布评 · 录制回放 · 回归门禁 · guardrails"]
-    F2["② 幻觉"] --> L3["<b>L3 检索与知识</b><br/>给材料 · 要引用"]
+    F1["① 非确定性"] --> L5["<b>L5 评测与可观测</b><br/>• 按分布评<br/>• 录制回放<br/>• 回归门禁<br/>• guardrails"]
+    F2["② 幻觉"] --> L3["<b>L3 检索与知识</b><br/>• 给材料<br/>• 要引用"]
     F2 --> L5
-    F2 --> L7["<b>L7 产品与体验</b><br/>引用的呈现 · 不确定性的表达"]
-    F3["③ 指令遵循 / prompt 敏感"] --> L2["<b>L2 上下文工程</b><br/>prompt 当代码 · 预算 · 压缩"]
+    F2 --> L7["<b>L7 产品与体验</b><br/>• 引用的呈现<br/>• 不确定性的表达"]
+    F3["③ 指令遵循 / prompt 敏感"] --> L2["<b>L2 上下文工程</b><br/>• prompt 当代码<br/>• 预算<br/>• 压缩"]
     F3 --> L5
     F4["④ 上下文标称 ≠ 有效"] --> L2
     F4 --> L3
     F5["⑤ 知识截止"] --> L3
-    F5 --> L4["<b>L4 Agent 与 harness</b><br/>工具 · 权限 · 沙箱 · 运行时"]
+    F5 --> L4["<b>L4 Agent 与 harness</b><br/>• 工具<br/>• 权限<br/>• 沙箱<br/>• 运行时"]
     F6["⑥ 供应商变更"] --> L5
-    F6 --> L6["<b>L6 生产与运维</b><br/>网关 · 发布 · 安全"]
+    F6 --> L6["<b>L6 生产与运维</b><br/>• 网关<br/>• 发布<br/>• 安全"]
     F7["⑦ 越界"] --> L4
     F7 --> L6
     classDef fail fill:#fdecea,stroke:#c0392b,color:#222
@@ -253,9 +254,10 @@ flowchart LR
 2026 年内四家都发生过"没改代码但行为变了"：Sonnet 5 的默认 thinking 与新 tokenizer、Fable 5.1 的历史校验与强制工具报错、Assistants API 关闭、Interactions 的 `outputs → steps`、DeepSeek 把 V4-Pro 路由到 V4.1 Flash、OpenAI 三批下线二十多个快照。对变化免疫的手段贯穿五篇：钉住快照（[《失效模式》](/llm-failure-modes-nondeterminism-hallucination-and-context.html)）、中间层把差异收在一处（[《API 契约（一）》](/llm-api-contract-messages-tools-structured-output-and-streaming.html)）、迁移三件事（[《API 契约（二）》](/reasoning-models-as-components-thinking-effort-and-state.html)）、模型名进配置与替代模型热身（[《选型》](/model-selection-beyond-leaderboards.html)）、熔断与 fallback 链（[《客户端工程》](/llm-client-engineering-retries-timeouts-streaming-and-rate-limits.html)）——以及所有这些的探测器：**评测集**。
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 250}}}%%
 %% 图：对供应商变化免疫的五道手段与它们共同的探测器——钉快照、中间层、迁移三件事、配置化的模型名与热身的替代模型、熔断与 fallback，每一道都在某一篇里；变化能不能被提前发现，只取决于评测集
 flowchart LR
-    V["<b>供应商变更</b><br/>权重 · 默认值 · tokenizer · 契约 · 下线 · 路由"] --> D["<b>探测器：评测集</b><br/>通知当天在新模型上跑全量"]
+    V["<b>供应商变更</b><br/>• 权重<br/>• 默认值<br/>• tokenizer<br/>• 契约<br/>• 下线<br/>• 路由"] --> D["<b>探测器：评测集</b><br/>通知当天在新模型上跑全量"]
     D --> H1["钉住快照（第一篇）"]
     D --> H2["中间层收拢差异（第二篇）"]
     D --> H3["迁移三件事：重跑 effort · 查 max_tokens · 查历史编辑（第三篇）"]
