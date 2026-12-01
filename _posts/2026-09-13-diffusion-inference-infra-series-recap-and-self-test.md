@@ -33,7 +33,7 @@ flowchart TB
 
 ## 一、总览：系列回答的问题与主线
 
-系列的主张是：**先算清一次生成的三本账（FLOPs、字节、秒），再看每一类优化在账上的哪一项做交换**。一切从一个数字出发——一次 DiT 前向的算术强度是 3,100 FLOP/字节，LLM decode 是 2：前者单请求就在算力屋顶上，所以优化的是 FLOPs 与 MFU 而不是字节，多卡是为了切短一个请求的墙钟而不是装下权重，调度面对的是时长完全可预测的批任务而不是不可预测的流。九篇的每一篇把新引入的机制记回《负载画像》的那张账：
+系列的主张是：**先算清一次生成的三本账（FLOPs、字节、秒），再看每一类优化在账上的哪一项做交换**。一切从一个数字出发——一次 DiT 前向的算术强度是 3,100 FLOP/字节，LLM decode 约为 1：前者单请求就在算力屋顶上，所以优化的是 FLOPs 与 MFU 而不是字节，多卡是为了切短一个请求的墙钟而不是装下权重，调度面对的是时长完全可预测的批任务而不是不可预测的流。九篇的每一篇把新引入的机制记回《负载画像》的那张账：
 
 $$
 t = t_\text{txt} + g \cdot T_\text{eff} \cdot \frac{2 P_\text{tok} N + 4 L N^2 d \cdot s^{-1}}{\text{峰值} \cdot \eta \cdot p \cdot e(p)} + t_\text{VAE}, \qquad \text{卡数} = \text{QPS} \times \text{GPU·秒}
@@ -82,7 +82,7 @@ Table: 本文的章节安排
 - 每步 $$2 P_\text{tok} N + 4 L N^2 d$$：FLUX 59.4 T + 14.9 T = 74.3 T，attention 20%；Wan 1.8 P + 4.7 P = 6.5 P，attention 72%；HunyuanVideo 129 帧 87%。
 - 每步 $$= g \cdot \text{FLOPs}_\text{fwd} / (\text{峰值} \cdot \eta)$$：$$\eta$$ 0.45 时 167 ms、28 步 4.68 s；xDiT 实测 eager 6.71 s（$$\eta$$ 0.31）、compile 4.30 s（0.49）。
 - 显存：三段权重 31.5 GiB（DiT 22.2 + T5 9.0 + VAE 0.3），DiT 激活 270 MiB（随 $$N$$ 线性、无 KV cache），VAE 解码峰值 2 GiB；Wan 激活 14.4 GiB、VAE 107 GiB。
-- 强度 $$\approx \frac{P_\text{tok}}{P} N \approx 3{,}100$$ vs 拐点 295；LLM decode 是 2。
+- 强度 $$\approx \frac{P_\text{tok}}{P} N \approx 3{,}100$$ vs 拐点 295；LLM decode 约为 1。
 - 放大器：2048² 每步是 1024² 的 5.6×、attention 占比 20% → 48%；17 → 129 帧每步 21×；4 步是 28 步的 1/7。
 
 **常见误解**："FLOPs 用参数量算"——FLUX 12B 与 Qwen-Image 20B 一次前向的 FLOPs 几乎相同（74 T vs 78 T），因为 $$P_\text{tok}$$ 都在 6.5B 上下，参数量决定的是显存不是算力。另一个："VAE 只占 0.1% 的 FLOPs 所以不用管"——它是三段里 OOM 最常发生的一段，720p 129 帧不分块 227 GiB。
@@ -240,7 +240,7 @@ Table: 本文的章节安排
 
 ### 2. compute-bound 决定一切，直到它不成立
 
-[《负载画像》](/diffusion-inference-workload-anatomy-and-cost-ledger.html)的一个数字——算术强度 3,100 对 2——是全系列每个"与 LLM 相反"的根。[《单卡执行》](/single-gpu-diffusion-execution-attention-compile-quantization-offload.html)：量化的收益来自峰值不来自字节，权重减半不减时间。[《多卡并行》](/multi-gpu-diffusion-parallelism-usp-cfg-pipefusion.html)：多卡为延迟不为装下，切序列不切权重，吞吐永远 DP 最优。[《serving 形态》](/diffusion-serving-shapes-batching-disaggregation-and-cost.html)：batch 不提吞吐，卡数由单张 GPU·秒决定，时长可预测让调度像批处理系统。[《配置、评测与排障》](/diffusion-inference-configuration-evaluation-and-troubleshooting.html)：GPU-Util 100% 不说明任何事。
+[《负载画像》](/diffusion-inference-workload-anatomy-and-cost-ledger.html)的一个数字——算术强度 3,100 对 1——是全系列每个"与 LLM 相反"的根。[《单卡执行》](/single-gpu-diffusion-execution-attention-compile-quantization-offload.html)：量化的收益来自峰值不来自字节，权重减半不减时间。[《多卡并行》](/multi-gpu-diffusion-parallelism-usp-cfg-pipefusion.html)：多卡为延迟不为装下，切序列不切权重，吞吐永远 DP 最优。[《serving 形态》](/diffusion-serving-shapes-batching-disaggregation-and-cost.html)：batch 不提吞吐，卡数由单张 GPU·秒决定，时长可预测让调度像批处理系统。[《配置、评测与排障》](/diffusion-inference-configuration-evaluation-and-troubleshooting.html)：GPU-Util 100% 不说明任何事。
 
 [《少步与自回归》](/few-step-and-autoregressive-video-generation-systems.html)给出了这条线的两个边界。一是 batch 在小模型 × 低分辨率 × 少步下重新有意义——不是 compute-bound 的结论错了，而是那个前提（一个请求的 GEMM 填满 GPU）不再成立，StreamDiffusion 的 stream batch 与 SGLang 的动态批处理都在这个区间。二是自回归视频：因果化之后"历史"出现了，KV cache、分页、流式、会话、不可预测时长全部回来，《负载画像》那张"08 的机制大半用不上"的表要重新画。[《三个引擎的对照》](/diffusion-engines-compared-sglang-diffusion-vllm-omni-xdit.html)把这一点解释成 SGLang 与 vLLM 恰好适合承载它的原因。
 
@@ -288,7 +288,7 @@ flowchart TB
 | 概念 | 出现的篇 | 关系 |
 |---|---|---|
 | 三本账、$$2P_\text{tok}N + 4LN^2d$$ | 一至七、九 | 一建账<br/>二至七各改一项<br/>九写成推导顺序 |
-| 算术强度、compute-bound | 一、二、五、七、九 | 一给出 3,100 vs 2<br/>二解释量化<br/>五解释多卡目的<br/>七解释 batch 与卡数<br/>九解释 GPU-Util |
+| 算术强度、compute-bound | 一、二、五、七、九 | 一给出 3,100 vs 1<br/>二解释量化<br/>五解释多卡目的<br/>七解释 batch 与卡数<br/>九解释 GPU-Util |
 | 相邻步相似 | 二、三、五、六、七 | 二（误差被吸收）<br/>三（缓存）<br/>五（stale K/V）<br/>七（LoRA 前 $$k$$ 步）<br/>六（蒸馏后失效） |
 | attention 占比 $$a$$ | 一、二、四、五、六、九 | 一给翻转<br/>二排序手段<br/>四给 $$N \approx 6d$$ 与 Amdahl<br/>五给 SP 必需<br/>六给 chunk 化<br/>九用它定重点 |
 | 步数 $$T$$ 与 $$g$$ | 一、三、五、六、七 | 一说是最大乘数<br/>三改有效值<br/>五的 CFG 并行依赖 $$g$$ = 2<br/>六直接改<br/>七进时长公式 |
@@ -484,7 +484,7 @@ Table: 常见误区与正确说法
 
    <details markdown="1"><summary>答案</summary>
 
-   **答案要点**：(1) 根源是一个数字：DiT 一次前向算术强度 3,100 对 LLM decode 的 2，单请求就 compute-bound；(2) 没有 KV cache——每步对全部 token 完整前向，K/V 用完即弃，只有 cross-attn 的文本 K/V 可缓存；(3) 连续批处理收益小——batch 2 ≈ 2× 时间，替代物是同形状的同构静态批与按时长的队列调度；(4) 投机解码无对象——没有串行 token 链，替代物是步数蒸馏与跨步缓存；(5) TP 通信 $$\propto Nd$$ 在关键路径且权重放得下，替代物是 SP / CFG 并行 / PipeFusion；(6) PD 分离变成三段分离——编码器小、DiT 重、VAE 显存峰值大；(7) 两边共有的只有 GEMM 与 attention 的 kernel。
+   **答案要点**：(1) 根源是一个数字：DiT 一次前向算术强度 3,100 对 LLM decode 的 1，单请求就 compute-bound；(2) 没有 KV cache——每步对全部 token 完整前向，K/V 用完即弃，只有 cross-attn 的文本 K/V 可缓存；(3) 连续批处理收益小——batch 2 ≈ 2× 时间，替代物是同形状的同构静态批与按时长的队列调度；(4) 投机解码无对象——没有串行 token 链，替代物是步数蒸馏与跨步缓存；(5) TP 通信 $$\propto Nd$$ 在关键路径且权重放得下，替代物是 SP / CFG 并行 / PipeFusion；(6) PD 分离变成三段分离——编码器小、DiT 重、VAE 显存峰值大；(7) 两边共有的只有 GEMM 与 attention 的 kernel。
    **追问方向**：什么情况下这些又回来了（自回归视频：KV、流式、会话）；batch 何时重新有意义（小模型 × 少步）。
    **好答案与一般答案的区别**：一般答案逐项说"不适用"；好答案从算术强度一个根出发推出全部分歧，并说出每一项的替代物与例外。
 
@@ -579,5 +579,5 @@ Table: 掌握程度的判据
 回到总纲：[《扩散模型推理基础设施：图像与视频生成的 serving》](/diffusion-model-inference-infrastructure.html)。
 
 [^q0]: 九个：一次生成要多少 FLOPs、显存、几秒，瓶颈在哪（三段的账、$$P_\text{tok}$$、roofline）；单卡还能快多少、哪些优化不改图（$$\eta$$、Tensor Core 峰值、offload 判据、PSNR 门限）；几十步里多少步可以不算、代价是什么（$$T_\text{full} + T_\text{hit}\epsilon$$、阈值曲线、与蒸馏互斥）；视频为什么是 attention 负载、稀疏化能换回多少（$$N \approx 6d$$、block 粒度、Amdahl）；该切序列、切 CFG 还是切流水线，NVLink 与以太网为什么答案不同（通信量公式、USP、PipeFusion）；蒸馏到 4 步之后系统怎么变、自回归视频为什么又要 KV cache（失效三项、chunk KV、会话）；服务怎么排队、分卡、算钱，视频为什么是异步 job（卡数 = QPS × GPU·秒、分池、三段分离）；三个引擎各把这些放在哪、该选哪个；配置怎么推、质量怎么测、坏了从哪查。详见[第二章](#二逐篇回顾)。
-[^q1]: 每步 $$2P_\text{tok}N + 4LN^2d$$，FLUX 74.3 T、attention 20%、2.1 P、4.8 s；Wan 75,600 token、6.5 P / 步、attention 72%、650 P、24 min；算术强度 3,100 vs 拐点 295 vs LLM decode 的 2；150× FLOPs、0.8× 时间；eager 6.71 → compile 4.30 s（$$\eta$$ 0.31 → 0.49）；FP8 1.3–1.5×、PSNR > 35 dB 不可见、30–35 细看可见；TeaCache 0.4 → 1.8×、约 30 dB，上限约 2×、视频 4.4×；交叉点 $$N \approx 6d$$、Amdahl $$a$$ 0.72 $$s$$ 3.5 → 2.06×、上限 3.57×；TP $$4\frac{p-1}{p}Nd$$、Ulysses 是它的 $$1/p$$、PipeFusion 是它的 $$1/L$$，4×H100 1.63 s（2.63×）；schnell 0.30 P、0.8 s、1/7；KV 每 token 184 KB、chunk 0.86 GB、窗口 6 GB；100 QPS 670 → 80 张、每张 \$0.0047 → \$0.0006、Wan 一段 \$0.22；VAE 峰值 2 / 8 / 107 / 227 GiB。详见[第一章](#一总览系列回答的问题与主线)、[第三章](#三贯穿全系列的几条线)。
+[^q1]: 每步 $$2P_\text{tok}N + 4LN^2d$$，FLUX 74.3 T、attention 20%、2.1 P、4.8 s；Wan 75,600 token、6.5 P / 步、attention 72%、650 P、24 min；算术强度 3,100 vs 拐点 295 vs LLM decode 的 1；150× FLOPs、0.8× 时间；eager 6.71 → compile 4.30 s（$$\eta$$ 0.31 → 0.49）；FP8 1.3–1.5×、PSNR > 35 dB 不可见、30–35 细看可见；TeaCache 0.4 → 1.8×、约 30 dB，上限约 2×、视频 4.4×；交叉点 $$N \approx 6d$$、Amdahl $$a$$ 0.72 $$s$$ 3.5 → 2.06×、上限 3.57×；TP $$4\frac{p-1}{p}Nd$$、Ulysses 是它的 $$1/p$$、PipeFusion 是它的 $$1/L$$，4×H100 1.63 s（2.63×）；schnell 0.30 P、0.8 s、1/7；KV 每 token 184 KB、chunk 0.86 GB、窗口 6 GB；100 QPS 670 → 80 张、每张 \$0.0047 → \$0.0006、Wan 一段 \$0.22；VAE 峰值 2 / 8 / 107 / 227 GiB。详见[第一章](#一总览系列回答的问题与主线)、[第三章](#三贯穿全系列的几条线)。
 [^q2]: 用第五章的三段自测：A 组 10 题判断与计算（至少 8 题）、B 组 5 题跨篇综合（至少 4 题）、C 组 7 道面试题（每题说出一半以上要点）；D 组的表给出"读过 / 掌握 / 能教人"三级的表现。详见[第五章](#五通关自测)。
