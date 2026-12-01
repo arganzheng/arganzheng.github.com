@@ -1115,7 +1115,7 @@ def discover_backends() -> dict[str, object]:
 %%{init: {"flowchart": {"wrappingWidth": 470}}}%%
 %% 图：入口点从声明到加载：插件包的 pyproject.toml → 安装后的 entry_points.txt → 主程序按 group 读取并导入
 flowchart TB
-    A["<b>插件包 pyproject.toml</b><br/>• #91;project.entry-points.#quot;my_ai.backends#quot;#93;<br/>• torch = #quot;my_package.torch_backend:TorchBackend#quot;"] -- "pip install 插件包" --> B["<b>site-packages/my_package-1.0.dist-info/entry_points.txt</b><br/>同样的 group、名字和 module:object 字符串"]
+    A["<b>插件包 pyproject.toml</b><br/>#91;project.entry-points.#quot;my_ai.backends#quot;#93;<br/>torch = #quot;my_package.torch_backend:TorchBackend#quot;"] -- "pip install 插件包" --> B["<b>site-packages/my_package-1.0.dist-info/entry_points.txt</b><br/>同样的 group、名字和 module:object 字符串"]
     B -- "entry_points(group='my_ai.backends')<br/>只读元数据，不导入任何模块" --> C["<b>EntryPoint 对象</b><br/>• name='torch'<br/>• value='my_package.torch_backend:TorchBackend'"]
     C -- "entry_point.load()" --> D["<b>import my_package.torch_backend</b><br/>执行模块顶层代码，再 getattr 取出 TorchBackend"]
     D --> E["<b>discovered['torch'] = TorchBackend</b>"]
