@@ -26,7 +26,7 @@ vLLM 的答案不是在核心代码里堆积更多硬件分支，而是建立一
 
 ### 1. 本篇的主线：换一块芯片，要换的东西落在哪里
 
-全篇跟着一个动作走：把一块新芯片接进来。它在启动时先要被认出来，之后 Serving 核心对它的全部提问都经过同一个入口，入口下面分成几条各自独立的实现路径；这些实现放在主仓库之外，但有一部分东西放不出去。本篇按这条线组织，所以先给出全图：
+全篇跟着一个动作走：把一块新芯片接进来。它在启动时先要被认出来，之后 Serving 核心对它的全部提问都经过同一个入口，入口下面分成几条各自独立的实现路径；这些实现放在主仓库之外，但有一部分东西放不出去。本篇按这条线组织：
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 460}}}%%
@@ -47,11 +47,11 @@ flowchart TB
     class P5 check;
 ```
 
-逐节点要点：
+**说明**：
 
 - **核心代码里不出现芯片名**（[第二章](#二一条设计原则硬件适配不能污染-serving-核心)）：这是全篇唯一的原则，后面所有机制都是为了让它成立。它也给出了一个可以数的判据，第九章第 1 节就按这个数来验收。
 - **先把平台认出来**（[第三章](#三platform硬件能力的统一来源)）：识别发生在启动最早的阶段，而且每个进程各做一次——[第六章第 1 节](#1-平台识别与注册)的时序图是昇腾这条路的具体版本。
-- **全部提问都走同一个入口**（[第四章](#四platformattention-backend-与-kernel-backend-的真实关系)）：这一章最该记住的是「几条并行路径」这个形状——attention 的选择、kernel 的导入、通信组的提供彼此独立，所以一块芯片可以只实现其中几条就先跑起来。[第四章第 4 节](#4-为什么-attention-要单独做-selector)解释为什么 attention 还要额外做一层选择。
+- **全部提问都走同一个入口**（[第四章](#四platformattention-backend-与-kernel-backend-的真实关系)）：这一章讲的是「几条并行路径」这个形状——attention 的选择、kernel 的导入、通信组的提供彼此独立，所以一块芯片可以只实现其中几条就先跑起来。[第四章第 4 节](#4-为什么-attention-要单独做-selector)解释为什么 attention 还要额外做一层选择。
 - **实现放在主仓库之外**（[第五](#五out-of-tree-插件架构把新硬件放到主仓库之外)、[六章](#六昇腾适配需要解决哪些问题)）：插件化的收益不是「不用改代码」，而是「改的代码不在别人的发布节奏里」。
 - **但有一部分放不出去**（[第七章](#七oot-适配的边界不是主仓库完全不用改)）：凡是要给抽象加一个新方法、或者核心流程要多一个挂点的情况，都得回主仓库——这是边界的真实位置。
 - **五条检查**（[第九章](#九如何判断硬件适配是否真正做到了解耦)）：前四条查解耦，最后一条查性能。两类问题的处理方式完全不同：解耦问题能靠重构解决，性能问题只能靠特化 kernel（[《模型适配》](/model-adaptation-architecture.html)里第三层的那件事）。
@@ -72,7 +72,10 @@ flowchart TB
 
 Table: 硬件抽象里的对象及其生命周期
 
-两件事值得先记住：**平台对象是「每个进程各一份」而不是「全局一份」**——主进程解析它只为回答配置问题，真正在设备上干活的是 Worker 进程里的那一份，这条区分和[《模型适配》](/model-adaptation-architecture.html)里「主进程不 import 模型类」是同一个考虑；**这一列里没有任何对象是「一步」的寿命**，全部在启动时定下、整个实例不变——这正是硬件变化属于**部署级**变化、而不是请求级变化的原因。
+**说明**：
+
+1. **平台对象是「每个进程各一份」而不是「全局一份」**——主进程解析它只为回答配置问题，真正在设备上干活的是 Worker 进程里的那一份，这条区分和[《模型适配》](/model-adaptation-architecture.html)里「主进程不 import 模型类」是同一个考虑。
+2. **这一列里没有任何对象是「一步」的寿命**，全部在启动时定下、整个实例不变——这正是硬件变化属于**部署级**变化、而不是请求级变化的原因。
 
 ### 3. 三道边界
 
@@ -96,9 +99,7 @@ Table: 本文的章节安排
 
 ## 二、一条设计原则：硬件适配不能污染 Serving 核心
 
-先看一个反例。
-
-假设 Scheduler 需要根据硬件特性决定是否允许某种调度策略，于是代码变成：
+**反例**：假设 Scheduler 需要根据硬件特性决定是否允许某种调度策略，于是代码变成：
 
 ```python title="反例：Scheduler 里按硬件分支"
 if is_cuda():
@@ -135,8 +136,6 @@ Attention、通信、量化和模型执行路径中也不断加入类似分支�
 
 > **硬件适配不能污染上层 Serving 逻辑。**
 
-把这句话放回前面几篇的语境里，会更容易理解。
-
 [《Scheduler》](/scheduler-batch-and-fairness.html)里讲的 Scheduler 关心的是：
 
 - 当前请求需要执行多少 token；
@@ -166,23 +165,24 @@ Attention、通信、量化和模型执行路径中也不断加入类似分支�
 理想的依赖关系如下：
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 380}}}%%
 %% 图：硬件适配的理想依赖关系：Serving Core 只依赖 Platform 抽象层，CUDA / ROCm / Ascend / XPU 在其下各自实现
 graph TD
-    CORE["<b>vLLM Serving Core</b><br/>Scheduler · KV Cache Manager · EngineCore<br/><br/>只依赖抽象能力，不包含芯片分支"]
+    CORE["<b>vLLM Serving Core</b><br/>只依赖抽象能力，不包含芯片分支<br/>• Scheduler<br/>• KV Cache Manager<br/>• EngineCore"]
 
     CORE --> PLATFORM
 
-    PLATFORM["<b>Platform 抽象层</b><br/>设备能力 · 数据类型 · 通信 · 算子导入<br/>Attention Backend 选择"]
+    PLATFORM["<b>Platform 抽象层</b><br/>• 设备能力<br/>• 数据类型<br/>• 通信<br/>• 算子导入<br/>• Attention Backend 选择"]
 
     PLATFORM --> CUDA
     PLATFORM --> ROCM
     PLATFORM --> ASCEND
     PLATFORM --> XPU
 
-    CUDA["<b>CudaPlatform</b><br/>CUDA / cuBLAS / FlashAttention<br/>FlashInfer / Triton"]
-    ROCM["<b>RocmPlatform</b><br/>ROCm / HIP / AITER"]
-    ASCEND["<b>AscendPlatform（OOT）</b><br/>CANN / ACL / NPU Kernel"]
-    XPU["<b>XPU Platform</b><br/>oneAPI / XPU Kernel"]
+    CUDA["<b>CudaPlatform</b><br/>• CUDA<br/>• cuBLAS<br/>• FlashAttention<br/>• FlashInfer<br/>• Triton"]
+    ROCM["<b>RocmPlatform</b><br/>• ROCm<br/>• HIP<br/>• AITER"]
+    ASCEND["<b>AscendPlatform（OOT）</b><br/>• CANN<br/>• ACL<br/>• NPU Kernel"]
+    XPU["<b>XPU Platform</b><br/>• oneAPI<br/>• XPU Kernel"]
 
     style CORE fill:#e8f3ff,stroke:#4a90e2
     style PLATFORM fill:#fff4d6,stroke:#d99a00
@@ -286,7 +286,7 @@ from vllm.platforms import current_platform
 
 然后通过它获取设备能力。
 
-需要注意的是，实际初始化路径会随着 vLLM 版本、插件机制和部署方式变化。对于博客来说，更准确的表述是：
+实际初始化路径会随着 vLLM 版本、插件机制和部署方式变化，更准确的表述是：
 
 > **`current_platform` 是运行时平台选择机制的统一出口。它背后可能来自内置平台，也可能来自通过插件机制注册的 Out-of-Tree 平台。**
 
@@ -307,6 +307,7 @@ from vllm.platforms import current_platform
 整体关系更接近下面这样：
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 248}}}%%
 %% 图：current_platform 的五条路径：Attention 选择、平台 kernel 导入、通信、配置检查、Worker / Device 执行
 graph TD
     START["vLLM 启动"] --> DETECT["平台检测与注册"]
@@ -321,12 +322,12 @@ graph TD
     ATTENTION --> SELECTOR["get_attn_backend()"]
     SELECTOR --> CONFIG2["AttentionSelectorConfig"]
     CONFIG2 --> PLATFORM_SELECT["current_platform.get_attn_backend_cls()"]
-    PLATFORM_SELECT --> BACKEND["<b>FlashAttention</b><br/>FlashInfer<br/>Triton<br/>AITER<br/>CANN Attention"]
+    PLATFORM_SELECT --> BACKEND["<b>Attention Backend</b><br/>• FlashAttention<br/>• FlashInfer<br/>• Triton<br/>• AITER<br/>• CANN Attention"]
 
     KERNEL --> IMPORT["import_kernels()"]
     IMPORT --> EXT["CUDA / HIP / CANN / XPU 扩展"]
 
-    COMM --> COMM_IMPL["<b>CudaCommunicator</b><br/>RCCL / HCCL / XCCL 等"]
+    COMM --> COMM_IMPL["<b>通信实现</b><br/>• CudaCommunicator<br/>• RCCL、HCCL、XCCL 等"]
 
     CONFIG --> CHECK["dtype、quantization、并行配置检查"]
     WORKER --> DEVICE["设备初始化、内存管理、执行上下文"]
@@ -433,17 +434,18 @@ class CudaPlatform(Platform):
 `import_kernels()` 只解决“把 `torch.ops._C.*` 这些符号装进进程”，还没有回答另一个问题：模型层里的一次 `SiluAndMul()(x)`，到底怎么走到不同后端的实现？这一步由 `vllm/model_executor/custom_op.py` 里的 `CustomOp` 基类负责。它的分派不是每次 forward 时做 `if is_cuda()`，而是在构造时一次性完成两层决策：先看插件有没有用 `CustomOp.register_oot` 把整个算子类换掉；再由 `dispatch_forward()` 根据“该算子是否启用”和 `current_platform` 选定一个 `forward_*` 方法，绑定到 `self._forward_method`，之后 `forward()` 只是转调它：
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 320}}}%%
 %% 图：CustomOp 的分派：构造时先查插件整类替换，再按是否启用与 current_platform 一次性绑定 forward 实现
 flowchart TB
-    NEW["模型层构造算子实例，如 SiluAndMul()<br/>CustomOp.__new__ 查 op_registry_oot"]
-    OOTCLS["改为实例化插件用 register_oot<br/>注册的替代类（整类替换）"]
-    INIT["__init__ → dispatch_forward()<br/>一次性绑定 self._forward_method"]
+    NEW["<b>算子构造</b><br/>• 模型层构造算子实例，如 SiluAndMul()<br/>• CustomOp.__new__ 查 op_registry_oot"]
+    OOTCLS["<b>整类替换</b><br/>改为实例化插件用 register_oot<br/>注册的替代类"]
+    INIT["<b>__init__ → dispatch_forward()</b><br/>一次性绑定 self._forward_method"]
     ENABLED{"该算子是否启用？<br/>compilation_config.custom_ops"}
     NATIVE["<b>forward_native</b><br/>纯 PyTorch 实现，可被 torch.compile 融合"]
     PLAT{"current_platform 是哪一种？"}
     HIP["<b>is_rocm → forward_hip</b><br/>未重写时默认转调 forward_cuda"]
-    OTHERS["is_cpu / is_tpu / is_xpu / is_out_of_tree<br/>→ forward_cpu / _tpu / _xpu / _oot<br/>未重写时默认转调 forward_native"]
-    CUDA["<b>其余 → forward_cuda</b><br/>调用 torch.ops._C.silu_and_mul<br/>（import_kernels() 加载的 _C 扩展）"]
+    OTHERS["<b>is_cpu / is_tpu / is_xpu / is_out_of_tree</b><br/>• → forward_cpu / _tpu / _xpu / _oot<br/>• 未重写时默认转调 forward_native"]
+    CUDA["<b>其余 → forward_cuda</b><br/>• 调用 torch.ops._C.silu_and_mul<br/>• _C 扩展由 import_kernels() 加载"]
 
     NEW -->|"未注册"| INIT
     NEW -->|"已注册"| OOTCLS
@@ -465,7 +467,13 @@ flowchart TB
     class CUDA,HIP kern;
 ```
 
-图里有三处值得注意。第一，`forward_hip` 默认直接转调 `forward_cuda`，因为 vLLM 假设 HIP 编译出的 `_C` 扩展与 CUDA 版本接口相同；而 `forward_cpu` / `forward_tpu` / `forward_xpu` / `forward_oot` 默认都退回 `forward_native`，也就是“没有专用 Kernel 就用纯 PyTorch 跑”。各后端只需要重写自己有专用实现的那一个方法：以 `SiluAndMul` 为例，`forward_xpu` 被重写为转调 `forward_cuda`（XPU 也编译了 `_C`），`forward_cpu` 只在 PowerPC 上走 `_C`、其余架构走 native。第二，“是否启用”这个分支由编译配置控制：算子被禁用时统一走 `forward_native`，让 `torch.compile` 有机会把它和相邻算子融合，这是 Kernel 路径与编译路径的交界。第三，OOT 平台有两种介入方式——粗粒度的 `register_oot` 整类替换，或者细粒度地只实现 `forward_oot`——这两个钩子都在主仓库里，插件不必 patch `dispatch_forward()`。
+**说明**：
+
+第一，`forward_hip` 默认直接转调 `forward_cuda`，因为 vLLM 假设 HIP 编译出的 `_C` 扩展与 CUDA 版本接口相同；而 `forward_cpu` / `forward_tpu` / `forward_xpu` / `forward_oot` 默认都退回 `forward_native`，也就是“没有专用 Kernel 就用纯 PyTorch 跑”。各后端只需要重写自己有专用实现的那一个方法：以 `SiluAndMul` 为例，`forward_xpu` 被重写为转调 `forward_cuda`（XPU 也编译了 `_C`），`forward_cpu` 只在 PowerPC 上走 `_C`、其余架构走 native。
+
+第二，“是否启用”这个分支由编译配置控制：算子被禁用时统一走 `forward_native`，让 `torch.compile` 有机会把它和相邻算子融合，这是 Kernel 路径与编译路径的交界。
+
+第三，OOT 平台有两种介入方式——粗粒度的 `register_oot` 整类替换，或者细粒度地只实现 `forward_oot`——这两个钩子都在主仓库里，插件不必 patch `dispatch_forward()`。
 
 ### 3. 路径三：平台直接提供通信和其他组件
 
@@ -508,7 +516,10 @@ LoRA、量化、内存管理以及平台特有的执行组件，也可能走类�
 
 Table: 内置后端与 OOT 插件在各扩展点的实现
 
-这张表有两个值得留意的地方。一是 ROCm 与 CUDA 共用 Worker、ModelRunner 和 Communicator，差异只落在 Platform 与 Kernel 扩展两层——这是“上层稳定、底层替换”做得最彻底的一对。二是 TPU 在 v0.27.1 里实际上已经走了和 OOT 插件相同的路径：主仓库只保留一个转发用的 `tpu.py`，真正实现在 `tpu_inference` 包里，这也说明第五章要讲的 Out-of-Tree 机制并不只是给第三方厂商用的。
+**说明**：
+
+- ROCm 与 CUDA 共用 Worker、ModelRunner 和 Communicator，差异只落在 Platform 与 Kernel 扩展两层——这是“上层稳定、底层替换”做得最彻底的一对。
+- TPU 在 v0.27.1 里实际上已经走了和 OOT 插件相同的路径：主仓库只保留一个转发用的 `tpu.py`，真正实现在 `tpu_inference` 包里，这也说明第五章要讲的 Out-of-Tree 机制并不只是给第三方厂商用的。
 
 ### 4. 为什么 Attention 要单独做 Selector？
 
@@ -553,13 +564,12 @@ OOT 的核心思想是：
 
 以昇腾为例，适配包可以独立维护在 `vllm-ascend` 中，而不是把所有 CANN 相关代码直接放入 vLLM 主仓库。
 
-从架构上看：
-
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 260}}}%%
 %% 图：Out-of-Tree 插件架构：vllm-ascend 依赖 vLLM 主仓库的 Platform 接口与 CANN 运行时
 graph LR
-    VLLM["<b>vLLM 主仓库</b><br/>Serving Core + Platform Interface"]
-    PLUGIN["<b>vllm-ascend</b><br/>AscendPlatform + Worker + Backend"]
+    VLLM["<b>vLLM 主仓库</b><br/>• Serving Core<br/>• Platform Interface"]
+    PLUGIN["<b>vllm-ascend</b><br/>• AscendPlatform<br/>• Worker<br/>• Backend"]
     CANN["<b>CANN / ACL / HCCL</b><br/>昇腾运行时与算子库"]
     USER["用户部署环境"]
 
@@ -644,8 +654,6 @@ sequenceDiagram
     Registry-->>Runtime: current_platform = AscendPlatform
     Runtime->>Runtime: 创建 Worker、Engine 和 Backend
 ```
-
-这里有一个重要的工程事实：
 
 > **平台注册只解决“让系统看见这个硬件”，不代表底层算子、通信和模型执行都已经可用。**
 
@@ -744,7 +752,7 @@ class AscendAttentionImpl:
 
 真正的实现通常还需要处理张量布局转换、元数据构造和不同执行阶段的分派。
 
-尤其要注意，Attention Backend 并不是只实现一个数学公式。它必须适配 vLLM 的运行时语义：
+Attention Backend 并不是只实现一个数学公式。它必须适配 vLLM 的运行时语义：
 
 1. 请求调度结果
 2. Attention Metadata
@@ -820,11 +828,11 @@ vLLM 的 KV Cache 管理器通常应该保持平台无关。它负责的是逻�
 
 因此，算子适配需要同时验证五件事：
 
-- 数值正确；
-- 形状正确；
-- 设备放置正确；
-- 异步执行正确；
-- 性能可接受。
+1. 数值正确；
+2. 形状正确；
+3. 设备放置正确；
+4. 异步执行正确；
+5. 性能可接受。
 
 ### 6. 量化支持
 
@@ -992,8 +1000,6 @@ sequenceDiagram
 > **上层流程保持稳定，底层实现可以替换。**
 
 ## 九、如何判断硬件适配是否真正做到了解耦？
-
-可以用下面几个问题进行检查。
 
 ### 1. 检查一：Serving 核心是否出现设备判断？
 
