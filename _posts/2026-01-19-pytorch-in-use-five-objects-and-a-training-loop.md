@@ -41,21 +41,14 @@ Table: PyTorch 的五个对象与最小用法
 五个对象在一步训练里各站一个位置，数据沿着一个环流动——第六章的二十行代码就是把这个环写出来：
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：一步训练里五个对象的位置——绿色数据进来，黄色前向算 loss，蓝色梯度回去改参数
-%%{init: {"flowchart": {"wrappingWidth": 260}}}%%
 flowchart TB
-    DS["`**Dataset**
-__getitem__ 取一条`"] --> DL["`**DataLoader**
-组 batch · 打乱 · 预取`"]
-    DL -- "batch（Tensor）" --> M["`**nn.Module**
-forward：参数 × 输入`"]
+    DS["<b>Dataset</b><br/>__getitem__ 取一条"] --> DL["<b>DataLoader</b><br/>• 组 batch<br/>• 打乱<br/>• 预取"]
+    DL -- "batch（Tensor）" --> M["<b>nn.Module</b><br/>forward：参数 × 输入"]
     M -- "logits" --> L["loss = cross_entropy(logits, labels)"]
-    L -- "backward()" --> AG["`**Autograd**
-沿前向记下的图反向
-把梯度累加到每个参数的 .grad`"]
-    AG -- ".grad" --> OPT["`**Optimizer**
-step()：用 .grad 更新参数
-zero_grad()：清零`"]
+    L -- "backward()" --> AG["<b>Autograd</b><br/>• 沿前向记下的图反向<br/>• 把梯度累加到每个参数的 .grad"]
+    AG -- ".grad" --> OPT["<b>Optimizer</b><br/>• step()：用 .grad 更新参数<br/>• zero_grad()：清零"]
     OPT -- "新参数" --> M
 
     classDef data fill:#eefaf0,stroke:#4d9a5c,color:#222
@@ -144,7 +137,7 @@ w.grad                          # 20
 loss.backward()                 # 报错：图已释放。要再算得重新前向
 ```
 
-前向时 Autograd 记下的图是这样的（矩形是 Tensor，圆角是记下的反向节点；实线是前向数据流，虚线是 `backward()` 走的路）：
+下图是前向时 Autograd 记下的图：矩形是 Tensor，圆角是记下的反向节点；实线是前向数据流，虚线是 `backward()` 走的路。
 
 ```mermaid
 %% 图：loss = (w·x − 1)² 的计算图——矩形是 Tensor，圆角是反向节点，虚线是 backward 走的路
@@ -245,7 +238,7 @@ blocks.0.mlp.2.bias        torch.Size([128])
 blocks.1.ln1.weight        ...
 ```
 
-关于它的四件事：
+**说明**：
 
 1. **键的名字来自注册**：`blocks.0.mlp.2.weight` 就是 `self.blocks[0].mlp[2].weight` 这条属性路径，`ModuleList` / `Sequential` 里的位置变成数字。加载一个 checkpoint 报 `Missing key(s)` / `Unexpected key(s)`，是两边的模块树不一样——名字对不上。
 2. **里面有参数，也有 buffer**：`register_buffer` 注册的东西（BatchNorm 的 running mean、RoPE 的 cos/sin 表）不参与求导但属于模型状态，也在 `state_dict` 里；纯 Python 属性（`self.heads = 4`）不在。
@@ -312,9 +305,10 @@ loader = DataLoader(ds, batch_size=32, shuffle=True, num_workers=4, collate_fn=c
 for batch in loader: ...
 ```
 
-`Dataset` 只定义"第 $$i$$ 条是什么"，其余全是 `DataLoader` 的事。一个 batch 从哪来：
+`Dataset` 只定义"第 $$i$$ 条是什么"，其余全是 `DataLoader` 的事。
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：DataLoader 的一步——Sampler 出下标 → worker 子进程取样本并 collate → 队列 → 主进程
 flowchart TB
     S["<b>Sampler：打乱后的下标序列</b><br/>[17, 3, 42, …]，每次给出 batch_size 个"]
@@ -323,7 +317,7 @@ flowchart TB
         G2["ds[3]"]
         G3["ds[42]"]
         G4["…"]
-        C["<b>collate_fn：list 的样本 → 一个 batch 的 Tensor</b><br/>（pad 到同长、堆成 [B, T]）"]
+        C["<b>collate_fn：list 的样本 → 一个 batch 的 Tensor</b><br/>• pad 到同长<br/>• 堆成 [B, T]"]
         G1 & G2 & G3 & G4 --> C
     end
     S --> W
@@ -360,7 +354,7 @@ sched = torch.optim.lr_scheduler.LambdaLR(opt, lambda s: cosine_with_warmup(s, c
 
 ![学习率调度曲线：前 100 步从 0 线性升到 3e-4（warmup），之后按 cosine 曲线从 3e-4 降到 3e-5；sched.step() 每步只算这个系数并写进 opt.param_groups 的 lr，参数由 opt.step() 改](/img/in-post/pytorch-in-use-warmup-cosine-lr-schedule.svg)
 
-画出来就是上面这条线。`weight_decay=0.1` 那个参数也顺便说清：它让每一步 `opt.step()` 在按梯度更新之外，再把每个参数往 0 的方向缩一点点（乘 $$1 - \eta \cdot 0.1$$），相当于给 loss 加了一项"参数别太大"的惩罚——《[算法工程师的数学（02）：内积、范数与余弦相似度](/inner-product-norms-and-cosine-similarity.html)》讲它为什么能防过拟合，这里只要知道它是优化器的参数、不是调度器的。
+画出来就是上面这条线。`weight_decay=0.1` 让每一步 `opt.step()` 在按梯度更新之外，再把每个参数往 0 的方向缩一点点（乘 $$1 - \eta \cdot 0.1$$），相当于给 loss 加了一项"参数别太大"的惩罚——《[算法工程师的数学（02）：内积、范数与余弦相似度](/inner-product-norms-and-cosine-similarity.html)》讲它为什么能防过拟合，这里只要知道它是优化器的参数、不是调度器的。
 
 ## 六、二十行训练循环，训一个小 Transformer
 

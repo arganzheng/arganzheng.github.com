@@ -81,7 +81,7 @@ x.max(axis=1)     # 沿 seq 取最大：(32, 4096)
 x.sum(axis=-1, keepdims=True)   # (32, 128, 1)——保留那一维为 1，方便下一步广播
 ```
 
-`axis=-1` 是"最后一维"，是最常用的写法，因为按 PyTorch 的约定最后一维是特征维。用 SQL 类比：`x.sum(axis=0)` 相当于把其余所有维度当 `GROUP BY` 的键、对 axis 0 上的元素做 `SUM`——被聚合的那一维在结果里消失，其余维度原样保留。把这一个概念对到模型里：
+`axis=-1` 是"最后一维"，是最常用的写法，因为按 PyTorch 的约定最后一维是特征维。用 SQL 类比：`x.sum(axis=0)` 相当于把其余所有维度当 `GROUP BY` 的键、对 axis 0 上的元素做 `SUM`——被聚合的那一维在结果里消失，其余维度原样保留。
 
 | 操作 | 张量 | 轴 | 含义 |
 |---|---|---|---|
@@ -113,8 +113,6 @@ Table: 几个常见操作沿哪个轴
 Table: 广播规则的逐维检查示例
 
 写法说明：`(3,)` 是 Python 表示"只有一个元素的元组"的写法——逗号是必需的，因为 `(3)` 就是数字 3。它读作"形状只有一维、这一维长 3"，缺的是**前面**的高维（行数），不是后面的。所以右对齐时它补成 `(1, 3)`：一行三列，而不是三行一列。
-
-实际运行：
 
 ```text title='三组形状的广播结果与一个 ValueError'
 (4,3) + (3,)  bias 加到每一行             -> (4, 3)
@@ -159,7 +157,7 @@ b = np.arange(3)[:, None] # (3, 1)
 
 ### 1. 多头 attention 的形状变换
 
-《[算法工程师的数学（01）：向量、矩阵与形状——一个 token 过一层要算多少](/vectors-matrices-shapes-and-flops.html)》说多头 attention 把 $$d$$ 拆成 $$h$$ 个头，每个头用 $$d_h = d / h$$ 维各算一份 attention。代码里是四行，用到四个操作，先把它们交代清楚：
+《[算法工程师的数学（01）：向量、矩阵与形状——一个 token 过一层要算多少](/vectors-matrices-shapes-and-flops.html)》说多头 attention 把 $$d$$ 拆成 $$h$$ 个头，每个头用 $$d_h = d / h$$ 维各算一份 attention。代码里是四行，用到四个操作：
 
 | 操作 | 是什么 | 例子 |
 |---|---|---|
@@ -188,7 +186,7 @@ S = Q @ K.transpose(0, 1, 3, 2)              # ④ [B, h, T, d_h] × [B, h, d_h,
 
 ### 2. einsum：把公式翻译成代码
 
-`einsum`（Einstein summation）用一个下标字符串描述矩阵乘法，是**把论文公式翻译成代码的最短路径**。先看最简单的二维例子——普通矩阵乘法 $$C_{ij} = \sum_k A_{ik} B_{kj}$$：
+`einsum`（Einstein summation）用一个下标字符串描述矩阵乘法，是**把论文公式翻译成代码的最短路径**。最简单的二维例子是普通矩阵乘法 $$C_{ij} = \sum_k A_{ik} B_{kj}$$：
 
 ```python title='einsum 写普通矩阵乘法'
 C = np.einsum("ik,kj->ij", A, B)     # 等价于 A @ B
@@ -210,8 +208,6 @@ S = np.einsum("bhqd,bhkd->bhqk", Q, K)       # 带 batch 与 head 的 Q K^T
 
 读法：`Q` 的四维叫 `b h q d`，`K` 的四维叫 `b h k d`；箭头右边是输出的维度 `b h q k`。**只出现在左边、没出现在右边的字母被求和**（这里是 `d`——内积就是沿 $$d$$ 求和）；**两边都出现的字母被保留**；右边的顺序就是输出形状。上面那行等价于 `Q @ K.transpose(0, 1, 3, 2)`，但不用想 transpose 的参数顺序。
 
-几个常见公式的 einsum：
-
 | 公式 | einsum | 含义 |
 |---|---|---|
 | $$S = QK^T$$ | `"btd,bsd->bts"` | 每个 query t 对每个 key s 的内积，沿 d 求和 |
@@ -227,7 +223,7 @@ Table: 常见公式的 einsum 写法
 
 ## 五、手写 causal attention
 
-### 1. 30 行
+### 1. 30 行 NumPy 实现
 
 把 L0 的公式 $$\text{Attention}(Q, K, V) = \text{softmax}(QK^T / \sqrt{d_k})\,V$$ 加上 causal mask（每个位置只能看自己和前面的）写出来：
 
@@ -339,8 +335,6 @@ summary = new.groupby("category")["correct"].agg(acc_new="mean", count="count")
 summary["ci95"] = 1.96 * np.sqrt(summary["acc_new"] * (1 - summary["acc_new"]) / summary["count"])
 ```
 
-回头读表：
-
 | 类别 | 题数 | 提升 | ±ci95 | 结论 |
 |---|---:|---:|---:|---|
 | algebra | 200 | +7.5 | 5.8 | 提升超过区间，可信 |
@@ -374,7 +368,10 @@ merged.filter(~pl.col("correct") & pl.col("correct_base"))
 
 ![两种方法各 5 个 seed 的 loss 曲线：左线性 x 轴，右对数 x 轴；实线是均值，阴影带是 ±1 标准差](/img/in-post/tooling-loss-curves-seeds-logx.webp)
 
-读它要建立两个习惯：1. 用对数 x 轴看训练早期（下一节）；2. 多个 seed 画均值与阴影带再下判断（第 3 节）。
+读它要建立两个习惯：
+
+1. 用对数 x 轴看训练早期（下一节）；
+2. 多个 seed 画均值与阴影带再下判断（第 3 节）。
 
 ### 2. 对数 x 轴看早期
 
@@ -405,7 +402,7 @@ scaling law 的图横纵轴都是对数刻度（`ax.set_xscale("log"); ax.set_ys
 
 ## 八、三个库与 PyTorch 的边界
 
-读到这里常有一个疑问：既然 PyTorch 的 Tensor 也能 `sum(axis=-1)`、也能画成表，为什么还要 NumPy、Pandas、Matplotlib？四者各管一段：
+PyTorch 的 Tensor 也能 `sum(axis=-1)`、也能画成表，但 NumPy、Pandas、Matplotlib 并没有因此多余，四者各管一段：
 
 | 库 | 管什么 | 不管什么 | 典型场景 |
 |---|---|---|---|

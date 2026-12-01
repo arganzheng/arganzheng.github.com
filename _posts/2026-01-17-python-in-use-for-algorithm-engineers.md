@@ -196,7 +196,7 @@ json.dump(asdict(cfg2), open(run_dir / "config.json", "w"))   # 存盘：datacla
 非法配置在构造时就报错: warmup 500 > max_steps 200
 ```
 
-两个细节值得记住：
+**说明**：
 
 1. **可变默认值要用 `field(default_factory=...)`。** 类体里的 `lora_targets: list = ["q_proj"]` 在**定义类时**求值一次，那个 `list` 对象成为类属性，之后每个实例的默认值都是同一个对象——实例 A `append` 了，实例 B 也看得到。Java 里字段初始化器 `List<String> tags = new ArrayList<>();` 是每次 `new` 都执行一遍，所以没有这个坑；Python 的函数默认参数（`def f(x=[])`）也是同一个陷阱。`default_factory=lambda: [...]` 传的是一个"每次构造时调用一次"的函数，每个实例拿到自己的 `list`。`dataclass` 会直接拒绝 `list` / `dict` / `set` 字面量默认值并抛 `ValueError`，但自定义的可变对象它查不出来，要自己记住。
 2. **校验放在 `__post_init__`。** `dataclass` 生成的 `__init__` 赋完值会调它；非法组合在构造时就炸，而不是训了 500 步之后。
@@ -209,7 +209,7 @@ json.dump(asdict(cfg2), open(run_dir / "config.json", "w"))   # 存盘：datacla
 
 ### 1. 一个 40 行的"玩具 PyTorch"
 
-PyTorch 的每个核心 API——`Dataset`、`DataLoader`、`nn.Module`、`@torch.no_grad()`、`with torch.autocast()`、`Trainer(**kwargs)`——都建在一个 Python 语法协议上。与其一个个背，不如用纯 Python 把它们各写一个最小版，跑起来与真的形状一致。先看代码（行号旁的蓝色数字可以点，跳到下面的解释）：
+PyTorch 的每个核心 API——`Dataset`、`DataLoader`、`nn.Module`、`@torch.no_grad()`、`with torch.autocast()`、`Trainer(**kwargs)`——都建在一个 Python 语法协议上。下面用纯 Python 把它们各写一个最小版，跑起来与真的形状一致（行号旁的蓝色数字可以点，跳到下面的解释）：
 
 ```python title='40 行纯 Python 的玩具 PyTorch：Dataset、loader、Module 与装饰器'
 import random, time
@@ -292,7 +292,7 @@ seeded(42) 两次得到相同的数: True; 退出后随机状态已恢复
 
 ### 2. 对照表：PyTorch 里看到的 ↔ 上面哪几行
 
-跑通之后再看这张表：左边是你在训练代码里看到的 PyTorch 写法，中间是它背后的 Python 协议，第三列点进去会高亮上面代码里对应的行：
+下表左边是你在训练代码里看到的 PyTorch 写法，中间是它背后的 Python 协议，第三列点进去会高亮上面代码里对应的行：
 
 | PyTorch 里看到的 | Python 协议 | 玩具实现 | 要点 |
 |---|---|---|---|
@@ -339,7 +339,7 @@ if __name__ == "__main__":                          # 多进程必须放在这�
 进程池: 0.15s  （3.1×，进程各有一个解释器，代价是启动与序列化）
 ```
 
-### 2. 为什么
+### 2. 线程为什么 1.0×、进程为什么到不了 8×
 
 - **线程 1.0×**：CPython 有一把全局解释器锁（GIL），同一时刻只有一个线程在执行 Python 字节码。线程对**等待**（网络、磁盘、等 GPU）有用，对**算**没用。这也是 `DataLoader(num_workers=4)` 开的是**进程**而不是线程的原因。
 - **进程 3.1× 而不是 8×**：每个进程是一个独立解释器，要启动、要把输入 `pickle` 过去、把结果 `pickle` 回来。任务越轻，序列化占比越大；`chunksize` 让每次传一批而不是一条，是最重要的调节旋钮。任务重（每条几毫秒以上）时能接近核数。
