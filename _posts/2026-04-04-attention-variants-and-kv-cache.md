@@ -92,7 +92,7 @@ $$
 
 其中 $$Q, K, V$$ 分别由输入 $$X \in \mathbb{R}^{s \times d}$$ 经 $$W_Q, W_K, W_V$$ 投影得到。$$K$$ 和 $$V$$ 的每一行只依赖对应位置那个 token 的输入，与后面的 token 无关——这个性质是 KV cache 存在的全部前提。
 
-[《前向的算量与访存量》的「decode 权重 GEMM 的算术强度」一节](/transformer-flops-bytes-and-roofline.html#4-decode-权重-gemm-的算术强度--b)的结论用一句话重述：decode 阶段每一步只处理一个新 token，权重 GEMM 的形状是 $$[B, d] \times [d, n]$$，算术强度约等于 batch 大小 $$B$$ FLOP/byte（BF16 权重每读 2 字节做 $$2B$$ FLOPs），而 H100 的 ridge point 是 $$989 / 3.35 \approx 295$$ FLOP/byte。$$B = 1$$ 时距 ridge 两个数量级，decode 是彻底的 memory-bound：Llama-3-8B 的 16.06 GB BF16 权重从 HBM 读一遍至少 4.8 ms，单请求上限约 208 token/s。
+[《前向的算量与访存量》的「decode 权重 GEMM 的算术强度」一节](/transformer-flops-bytes-and-roofline.html#4-decode-权重-gemm-的算术强度--b)的结论是：decode 阶段每一步只处理一个新 token，权重 GEMM 的形状是 $$[B, d] \times [d, n]$$，算术强度约等于 batch 大小 $$B$$ FLOP/byte（BF16 权重每读 2 字节做 $$2B$$ FLOPs），而 H100 的 ridge point 是 $$989 / 3.35 \approx 295$$ FLOP/byte。$$B = 1$$ 时距 ridge 两个数量级，decode 是彻底的 memory-bound：Llama-3-8B 的 16.06 GB BF16 权重从 HBM 读一遍至少 4.8 ms，单请求上限约 208 token/s。
 
 这一篇要加的是 decode 时的第二项 HBM 流量：KV cache。
 
@@ -103,7 +103,7 @@ $$
 先用 3 个 token 手算。下图「不缓存」一栏每步把前缀整段重算，「缓存 K、V」一栏只算新 token 那一行、把结果追加进 cache（数的是一层里的投影行数和 score 个数）：
 
 ```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 300}}}%%
+%%{init: {"flowchart": {"wrappingWidth": 380}}}%%
 %% 图：生成 3 个 token 时，不缓存与缓存 K、V 每步各算什么
 flowchart TB
     subgraph YES["缓存 K、V：每步只算新 token 一行"]
@@ -111,7 +111,7 @@ flowchart TB
         Y1["<b>第 1 步：输入 x1</b><br/>• 算 q1、k1、v1：1 行<br/>• cache 变成 #91;k1 v1#93;<br/>• score：q1·k1，1 个"]
         Y2["<b>第 2 步：输入 x2</b><br/>• 算 q2、k2、v2：1 行<br/>• cache 追加成 #91;k1 v1#93;#91;k2 v2#93;<br/>• score：q2 对 k1、k2，2 个"]
         Y3["<b>第 3 步：输入 x3</b><br/>• 算 q3、k3、v3：1 行<br/>• cache 追加成 3 行<br/>• score：q3 对 k1、k2、k3，3 个"]
-        YS["<b>合计</b><br/>投影 1 + 1 + 1 = 3 行，score 1 + 2 + 3 = 6 个，读 cache 1 + 2 + 3 = 6 行"]
+        YS["<b>合计</b><br/>• 投影 1 + 1 + 1 = 3 行<br/>• score 1 + 2 + 3 = 6 个<br/>• 读 cache 1 + 2 + 3 = 6 行"]
         Y1 --> Y2 --> Y3 --> YS
     end
     subgraph NO["不缓存：每步把前缀全部重算"]
@@ -119,12 +119,12 @@ flowchart TB
         N1["<b>第 1 步：输入 x1</b><br/>• 算 q、k、v：1 行<br/>• score：1 × 1 = 1 个"]
         N2["<b>第 2 步：输入 x1 x2</b><br/>• 算 q、k、v：2 行，k1、v1 与上一步完全相同<br/>• score：2 × 2 = 4 个"]
         N3["<b>第 3 步：输入 x1 x2 x3</b><br/>• 算 q、k、v：3 行，k1 v1 k2 v2 又算一遍<br/>• score：3 × 3 = 9 个"]
-        NS["<b>合计</b><br/>投影 1 + 2 + 3 = 6 行，score 1 + 4 + 9 = 14 个"]
+        NS["<b>合计</b><br/>• 投影 1 + 2 + 3 = 6 行<br/>• score 1 + 4 + 9 = 14 个"]
         N1 --> N2 --> N3 --> NS
     end
 ```
 
-3 个 token 时差别是 6 行对 3 行、14 个对 6 个；$$s$$ 个 token 时不缓存的投影是 $$s(s+1)/2$$ 行、score 是 $$s(s+1)(2s+1)/6$$ 个，缓存后是 $$s$$ 行与 $$s(s+1)/2$$ 个。缓存没省掉的是读取：cache 每步只追加一行，但每步都要被整份读一遍。把 decode 的前几步排开看：
+3 个 token 时差别是 6 行对 3 行、14 个对 6 个；$$s$$ 个 token 时不缓存的投影是 $$s(s+1)/2$$ 行、score 是 $$s(s+1)(2s+1)/6$$ 个，缓存后是 $$s$$ 行与 $$s(s+1)/2$$ 个。缓存没省掉的是读取：cache 每步只追加一行，但每步都要被整份读一遍：
 
 | 步 | 本步新算 | KV cache（每层，只追加、不修改） | 读取 | score 行 |
 |---|---|---|---|---|
@@ -145,7 +145,7 @@ Table: decode 前几步的 KV cache 追加与读取
 
 也就是说不缓存时**每一步都是一次 $$t$$ 个 token 的 prefill**（一次处理整段前缀的前向），单步 $$O(t^2)$$，生成 $$s$$ 个 token 累计 $$O(s^3)$$。缓存之后，每一步只算当前 token 的投影（权重项 $$2N$$ FLOPs），attention 项退化为 $$4 d t$$ 每层——单步 $$O(t)$$，累计 $$O(s^2)$$。
 
-用 Llama-3-8B 在 $$t = 4096$$ 处生成一个 token 感受一下差距。不缓存：权重项 $$15.0 \times 4096 \approx 61$$ TFLOP，attention 项 $$0.524 \text{ M} \times 4096^2 \approx 8.8$$ TFLOP，合计约 70 TFLOP，H100 上按 60% [MFU](# "tip: Model FLOPs Utilization，实际跑出的模型 FLOP/s 占硬件峰值 FLOP/s 的比例") 约 0.12 秒——**一个 token**。缓存：权重项 15 GFLOPs，attention 项 $$0.524 \text{ M} \times 4096 \approx 2.1$$ GFLOPs，合计 17 GFLOPs，且瓶颈在读权重与读 KV 的几毫秒上。**算量**差了四个数量级（70 T 对 17 G）；**时间**差得少一些——0.12 s 对约 5 ms，二十几倍——因为缓存之后那一步是 memory-bound，时间不再由 FLOPs 决定。所以"要不要 KV cache"从来不是一个选项，问题只是它要占多少显存、怎么让它占得更少。
+以 Llama-3-8B 在 $$t = 4096$$ 处生成一个 token 为例。不缓存：权重项 $$15.0 \times 4096 \approx 61$$ TFLOP，attention 项 $$0.524 \text{ M} \times 4096^2 \approx 8.8$$ TFLOP，合计约 70 TFLOP，H100 上按 60% [MFU](# "tip: Model FLOPs Utilization，实际跑出的模型 FLOP/s 占硬件峰值 FLOP/s 的比例") 约 0.12 秒——**一个 token**。缓存：权重项 15 GFLOPs，attention 项 $$0.524 \text{ M} \times 4096 \approx 2.1$$ GFLOPs，合计 17 GFLOPs，且瓶颈在读权重与读 KV 的几毫秒上。**算量**差了四个数量级（70 T 对 17 G）；**时间**差得少一些——0.12 s 对约 5 ms，二十几倍——因为缓存之后那一步是 memory-bound，时间不再由 FLOPs 决定。所以"要不要 KV cache"从来不是一个选项，问题只是它要占多少显存、怎么让它占得更少。
 
 代价是显存：$$K$$、$$V$$ 每层每 token 都要留在 HBM 里，并且每一步都要被读一遍。
 
@@ -160,7 +160,7 @@ $$
 \text{bytes/token} = 2 \cdot L \cdot n_{kv} \cdot d_{head} \cdot \text{bytes/elem}
 $$
 
-各因子的含义：
+**说明**：
 
 - 2：K 与 V 两份；
 - $$L$$：层数，每层各有一份 cache；
@@ -261,7 +261,7 @@ $$
 
 ### 3. GQA 对 decode attention 算术强度的影响
 
-GQA 除了省显存，还有一个常被忽略的收益：**提高 decode 时 attention 对 KV cache 的算术强度**。
+GQA 除了省显存，还**提高 decode 时 attention 对 KV cache 的算术强度**。
 
 decode 时，一条序列一个 query token 对上下文长度 $$s$$ 做 attention。看 KV cache 中的**一个元素**——比如某个位置 $$j$$、某个 KV head、某一维 $$i$$ 上的 key 值 $$k_{j,i}$$——它被读入片上之后被哪些计算使用：
 
@@ -278,11 +278,11 @@ MHA 下 $$g = 1$$，约 1 FLOP/byte；Llama-3-8B 的 GQA 提到 4，70B 提到 8
 
 GQA 的 $$g$$ 把这个数字从 1 提到 4 或 8，距 ridge point 295 仍差得远，但 KV 读取的**总字节数**同时缩小了 $$g$$ 倍，两者叠加，decode 的 KV 部分时间直接缩小 $$g$$ 倍。这是 GQA 的第二个收益。
 
-把这个推导记住：**每读一个 KV 元素，服务多少个 query head，算术强度就是多少**。MLA 会把这个数字推到 128。
+这个推导的结论是：**每读一个 KV 元素，服务多少个 query head，算术强度就是多少**。MLA 会把这个数字推到 128。
 
 ### 4. GQA 与张量并行的边界
 
-$$n_{kv}$$ 还决定了另一件事：tensor parallel（TP，张量并行，把一层的权重按 head / 列切到多张卡上）的切分粒度。attention 按 head 切分时，每张卡拿到 $$n_h / \text{TP}$$ 个 query head 和 $$n_{kv} / \text{TP}$$ 个 KV head。Llama-3-70B 的 8 个 KV 头意味着 TP = 8 时每卡恰好一个 KV 头、8 个 query head，KV cache 也恰好按卡均分——每卡每 token $$320 / 8 = 40$$ KiB。
+$$n_{kv}$$ 还决定 tensor parallel（TP，张量并行，把一层的权重按 head / 列切到多张卡上）的切分粒度。attention 按 head 切分时，每张卡拿到 $$n_h / \text{TP}$$ 个 query head 和 $$n_{kv} / \text{TP}$$ 个 KV head。Llama-3-70B 的 8 个 KV 头意味着 TP = 8 时每卡恰好一个 KV 头、8 个 query head，KV cache 也恰好按卡均分——每卡每 token $$320 / 8 = 40$$ KiB。
 
 TP 一旦超过 $$n_{kv}$$（比如 70B 用 TP = 16），KV 头就不够分了，只能**复制**：两张卡持有同一个 KV 头的副本，各算 4 个 query head：
 
@@ -536,7 +536,7 @@ prefill 是 compute-bound，多 400 TFLOP 就是多 0.4 秒以上（按 989 TFLO
 
 ### 7. 与 GQA 放在同一把尺子上
 
-一个自然的问题：如果 DeepSeek-V3 不用 MLA，而用一个"激进的 GQA"，能不能达到同样的 KV cache？每层 576 个数、$$d_{head} = 128$$，相当于 $$n_{kv} = 576 / 256 = 2.25$$ 个 KV 头——取 2 个 KV 头，128 个 query head 每 64 个共享一组 K、V，每层 512 个数，比 MLA 还少一点。缓存量上 GQA 完全做得到。
+如果 DeepSeek-V3 不用 MLA，而用一个"激进的 GQA"，能不能达到同样的 KV cache？每层 576 个数、$$d_{head} = 128$$，相当于 $$n_{kv} = 576 / 256 = 2.25$$ 个 KV 头——取 2 个 KV 头，128 个 query head 每 64 个共享一组 K、V，每层 512 个数，比 MLA 还少一点。缓存量上 GQA 完全做得到。
 
 差别在表达能力。GQA 的 2 个 KV 头意味着上下文里每个 token 只提供 2 个 128 维的 key 和 2 个 128 维的 value，128 个 query head 只能从这 2 组里选；MLA 的 128 个 head 各有自己的 $$W_{UK,h}$$、$$W_{UV,h}$$，从同一个 512 维 latent 里各取一个不同的 128 维投影——每个 head 看到的 key、value 都不同，只是它们共同被约束在一个 512 维子空间里。前者是"少几个头"，后者是"头很多但共享一个低秩底座"。DeepSeek-V2 论文的消融是两张表：dense 7B 模型上，MHA 明显好于 8 组的 GQA 和 MQA；MoE 模型上，MLA 在多数基准上好于 MHA，而 KV cache 只有 MHA 的 14%（小模型）和 4%（大模型），折合 2.25 组的 GQA。论文没有直接比较同等 KV 预算下的 MLA 与 GQA。MLA 这个结果的代价，就是下一节要列的那几条。
 
@@ -616,6 +616,7 @@ $$
 下图是两条请求的块表。A、B 的前 32 个 token 是同一段 system prompt，各自的块表前两项指向同一批物理块（下一节的 prefix 共享），后面的块各用各的：
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：分页后的 KV cache：两条序列的块表指向物理块池，相同前缀共用同一批块
 flowchart LR
     A0["<b>序列 A 的块表 #91;0#93;</b><br/>token 0–15"]
@@ -624,10 +625,10 @@ flowchart LR
     B0["<b>序列 B 的块表 #91;0#93;</b><br/>token 0–15"]
     B1["<b>序列 B 的块表 #91;1#93;</b><br/>token 16–31"]
     B2["<b>序列 B 的块表 #91;2#93;</b><br/>token 32–36"]
-    P7["<b>物理块 7</b><br/>system prompt 前 16 个 token 的 KV，引用计数 2"]
-    P3["<b>物理块 3</b><br/>system prompt 后 16 个 token 的 KV，引用计数 2"]
-    P9["<b>物理块 9</b><br/>A 自己的 16 个 token，已写满"]
-    P4["<b>物理块 4</b><br/>B 自己的 5 个 token，未写满"]
+    P7["<b>物理块 7</b><br/>• system prompt 前 16 个 token 的 KV<br/>• 引用计数 2"]
+    P3["<b>物理块 3</b><br/>• system prompt 后 16 个 token 的 KV<br/>• 引用计数 2"]
+    P9["<b>物理块 9</b><br/>• A 自己的 16 个 token<br/>• 已写满"]
+    P4["<b>物理块 4</b><br/>• B 自己的 5 个 token<br/>• 未写满"]
     A0 --> P7
     B0 --> P7
     A1 --> P3
@@ -813,7 +814,7 @@ Llama-3-70B       8    141GB     743     371      92      23
 DeepSeek-V3      16    671GB    4231    2115     528     132
 ```
 
-读这张表要注意几点：
+**说明**：
 
 - 并发数是**只算权重与 KV cache 的上界**。实际引擎还要留激活（prefill 一个 chunk 的中间张量）、CUDA graph、框架自身的显存，vLLM 默认 `gpu_memory_utilization=0.9` 一类的预留会再压掉 10% 左右，可以用 `reserve_frac` 模拟；
 - Llama-3-8B 在一张 H100 上 128K 上下文只能放 3 条序列，这就是"长上下文 = 低并发"的定量版本；8K 上下文 59 条对应第二章"64 条 8K 序列"的估算（差别来自 16.06 GB 权重与 64 GiB 预算的取整）；

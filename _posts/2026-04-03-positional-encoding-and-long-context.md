@@ -29,9 +29,9 @@ RoPE 没有位置表，位置信息是算出来的：序号乘上一组固定频
 flowchart TB
     PI["<b>Position Interpolation（第五章）</b><br/>位置除以 factor，压回训练范围"]
     NTK["<b>换 base（第四、五章）</b><br/>NTK-aware、Llama 3 的 base 500000：低频端波长拉长"]
-    YARN["<b>YaRN、Llama 3.1（第五章）</b><br/>按波长分三段改频率；YaRN 另加温度修正"]
+    YARN["<b>YaRN、Llama 3.1（第五章）</b><br/>• 按波长分三段改频率<br/>• YaRN 另加温度修正"]
     POS["<b>位置 m、n</b><br/>token 在序列里的序号，训练时最大到 L − 1"]
-    FREQ["<b>频率表（第三章）</b><br/>$$\theta_i = \text{base}^{-2i/d_{head}}$$，共 64 对<br/>波长 $$\lambda_i = 2\pi/\theta_i$$：6.28 到 5.4 万（第四章）"]
+    FREQ["<b>频率表（第三章）</b><br/>• $$\theta_i = \text{base}^{-2i/d_{head}}$$，共 64 对<br/>• 波长 $$\lambda_i = 2\pi/\theta_i$$（第四章）<br/>• 波长范围：6.28 到 5.4 万"]
     PHASE["<b>相位（第三章）</b><br/>$$m\theta_i$$：cos / sin 表里位置 m 的那一行"]
     ROT["<b>旋转后的 q、k（第三章）</b><br/>$$R_m q$$ 用完即丢，$$R_n k$$ 写进 KV cache"]
     SCORE["<b>attention 分数（第三章）</b><br/>内积里只剩 $$(m-n)\theta_i$$，只认相对距离"]
@@ -74,7 +74,7 @@ flowchart TB
 
 Table: RoPE 链路上各对象的计算时机、存放位置与开销
 
-### 1. 先把因果说清楚
+### 1. 位置编码与长上下文的关系
 
 位置编码和长上下文常被放在一起讲，但两者不是"一个为另一个而生"的关系：
 
@@ -242,7 +242,7 @@ $$
 
 旋转矩阵满足 $$R_m^\top R_n = R_{n - m}$$，所以 $$(R_m q)^\top (R_n k) = q^\top R_{n - m} k$$，与复数形式一致。
 
-再看一个直接的推论：与正弦编码不同，RoPE 对 $$e^{\mathrm{i}(m-n)\theta_i}$$ 的依赖是**乘性**的，相对距离通过 $$\cos((m-n)\theta_i)$$ 和 $$\sin((m-n)\theta_i)$$ 调制每一对的内积。高频对（$$\theta_i$$ 大）在距离变化几个 token 时就转过很多圈，对局部顺序敏感；低频对（$$\theta_i$$ 小）在几千个 token 内只转一小段弧，提供"大致离多远"的信息。这个直觉是[第四章](#四波长rope-的频谱)的基础。
+与正弦编码不同，RoPE 对 $$e^{\mathrm{i}(m-n)\theta_i}$$ 的依赖是**乘性**的，相对距离通过 $$\cos((m-n)\theta_i)$$ 和 $$\sin((m-n)\theta_i)$$ 调制每一对的内积。高频对（$$\theta_i$$ 大）在距离变化几个 token 时就转过很多圈，对局部顺序敏感；低频对（$$\theta_i$$ 小）在几千个 token 内只转一小段弧，提供"大致离多远"的信息。这个直觉是[第四章](#四波长rope-的频谱)的基础。
 
 ### 3. 实现：rotate_half 与 cos/sin 缓存
 
@@ -324,7 +324,7 @@ $$
 
 结果是 attention 分数在长距离上出现训练时没有的取值，而 softmax 对分数是指数敏感的：某几个错误的高分就会把注意力吸走，perplexity 在超过训练长度后迅速发散。这不是"模型不够聪明"，而是低频维度上的输入分布发生了偏移。
 
-一个常被忽略的细节：attention 分数是 64 对的**和**。即使只有 14 对（约 22%）的相位出界，只要这 14 对上 $$\lvert q_i \rvert \cdot \lvert k_i \rvert$$ 不小，总分就会被带偏。经验上模型恰恰倾向于在低频维度上放较大的范数——因为训练中低频维度几乎是单调的（相位没转完一圈时 $$\cos$$ 是单调的），是模型判断"离多远"最好用的特征。
+attention 分数是 64 对的**和**。即使只有 14 对（约 22%）的相位出界，只要这 14 对上 $$\lvert q_i \rvert \cdot \lvert k_i \rvert$$ 不小，总分就会被带偏。经验上模型恰恰倾向于在低频维度上放较大的范数——因为训练中低频维度几乎是单调的（相位没转完一圈时 $$\cos$$ 是单调的），是模型判断"离多远"最好用的特征。
 
 ### 4. base 10000 → 500000 解决了什么，没解决什么
 
@@ -365,7 +365,7 @@ $$
 \text{base}' = \text{base} \cdot \text{factor}^{d_{head}/(d_{head} - 2)}
 $$
 
-看看这个指数从哪来。新的角频率是 $$\theta_i' = (\text{base}')^{-2i/d_{head}}$$。在最低频的一对 $$i = d_{head}/2 - 1$$ 上：
+这个指数的来历：新的角频率是 $$\theta_i' = (\text{base}')^{-2i/d_{head}}$$。在最低频的一对 $$i = d_{head}/2 - 1$$ 上：
 
 $$
 \theta'_{d/2-1} = \text{base}^{-(d-2)/d} \cdot \text{factor}^{-\frac{d}{d-2} \cdot \frac{d-2}{d}} = \frac{\theta_{d/2-1}}{\text{factor}}
@@ -478,7 +478,7 @@ DeepSeek-V3 的 `config.json`：
 }
 ```
 
-各字段的含义：
+**说明**：
 
 - `type: yarn`：选择 YaRN 的三段规则。
 - `original_max_position_embeddings: 4096`：分段时用的 $$L$$。
@@ -661,7 +661,7 @@ YaRN 不动 / 混合 / 全插值 的对数: 26 24 14
 位置编码在参数量和算量表里几乎不占位置，却决定了模型在多长的序列上还"认得"位置。本篇的结论：
 
 1. 无 mask 的 attention 是置换等变的，causal mask 只给弱的顺序信号，位置要显式注入。正弦编码是加性的，$$q^\top k$$ 展开后依赖绝对位置；可学习编码有硬上限；相对 bias 需要 $$s \times s$$ 的额外项。RoPE 把 $$d_{head}$$ 维向量看成 $$d_{head}/2$$ 个复数、第 $$i$$ 对以 $$\theta_i = \text{base}^{-2i/d_{head}}$$ 旋转，$$q_m^\top k_n = \text{Re}[\sum_i q_i \bar{k}_i e^{\mathrm{i}(m-n)\theta_i}]$$ 只依赖 $$m - n$$——以绝对位置的实现得到相对位置的性质，且与 KV cache 天然兼容。
-2. 每一对的波长 $$\lambda_i = 2\pi \cdot \text{base}^{2i/d_{head}}$$ 是理解一切的钥匙。base 10000、$$d_{head} = 128$$ 时从 6.28 到 5.4 万；训练长度 8K 时 $$i \ge 50$$ 的 14 对没转完一圈，推 32K 时这些维度出现从未见过的相位，是外推失败的根源。base 500000 把最低频波长拉到 256 万，让 128K 内的长距离在数学上可区分，但"见过"只能靠在长序列上训练；高频维度不变，attention 熵随长度增长的问题也不归它管。
+2. 每一对的波长 $$\lambda_i = 2\pi \cdot \text{base}^{2i/d_{head}}$$ 是分析外推的依据。base 10000、$$d_{head} = 128$$ 时从 6.28 到 5.4 万；训练长度 8K 时 $$i \ge 50$$ 的 14 对没转完一圈，推 32K 时这些维度出现从未见过的相位，是外推失败的根源。base 500000 把最低频波长拉到 256 万，让 128K 内的长距离在数学上可区分，但"见过"只能靠在长序列上训练；高频维度不变，attention 熵随长度增长的问题也不归它管。
 3. PI 把所有 $$\theta_i$$ 除以 factor；NTK-aware 用 $$\text{base}' = \text{base} \cdot \text{factor}^{d/(d-2)}$$ 使最低频恰好插值 factor 倍、最高频不动；YaRN 按 $$r_i = L/\lambda_i$$ 分三段（$$r > \beta$$ 不动、$$r < \alpha$$ 全插值、中间线性），再用 $$\sqrt{1/t} = 0.1 \ln(\text{factor}) + 1$$ 修正温度；Llama 3.1 的 `factor 8 / low 1 / high 4 / 8192` 就是 $$\alpha = 1$$、$$\beta = 4$$ 的 YaRN 分段规则、不带温度；DeepSeek-V3 与 Qwen2.5 直接用 YaRN 字段。ALiBi 用 $$2^{-8h/n_h}$$ 的线性惩罚，外推好但局部性先验太强、无法表达内容与位置交互，被 RoPE 取代。
 
 位置方案只回答位置能否外推，不能保证模型在长文中检索与推理的质量；"用得起吗"——KV cache、prefill 的二次项和 sliding window 等结构手段——见[《长上下文的成本与结构手段》](/long-context-cost-and-structural-remedies.html)。在那之前先看 attention 自己：下一篇[《Attention 变体与 KV cache》](/attention-variants-and-kv-cache.html)讲 MHA → GQA → MQA → MLA 各把每 token 的 KV 压到多少，其中 MLA 要把 RoPE 从低秩压缩里解耦出来单独缓存——用的正是本篇 $$R_m^\top R_n = R_{n-m}$$ 这条性质。

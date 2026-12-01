@@ -43,10 +43,10 @@ flowchart TB
     BY["<b>每步从 HBM 读的字节（第四章）</b><br/>• 权重：15.0 GB，与 m 无关<br/>• KV cache：B × s × 128 KiB"]
     I["<b>算术强度 I（第五章）</b><br/>• I = FLOPs ÷ 字节<br/>• H100 的 ridge point：989 TFLOPS ÷ 3.35 TB/s ≈ 295"]
     R{"I 比 295 大还是小"}
-    MB["<b>decode：memory-bound（第六章）</b><br/>I ≈ B，读 KV 后更低<br/>时间 ≥ 字节 ÷ 带宽：B = 1 时 4.5 ms"]
-    CB["<b>prefill：compute-bound（第六章）</b><br/>I ≈ s，几千<br/>时间 ≥ FLOPs ÷ 峰值算力：8K 时 0.14 s"]
-    Q["<b>核心问题（第七章）</b><br/>只看权重要 B ≈ 295 才到 ridge<br/>8K 上下文下 KV cache 要 295 GiB，单卡放不下"]
-    T["<b>训练侧（第八章）</b><br/>每 token $$6N$$<br/>激活要留到反向，另占显存"]
+    MB["<b>decode：memory-bound（第六章）</b><br/>• I ≈ B，读 KV 后更低<br/>• 时间 ≥ 字节 ÷ 带宽：B = 1 时 4.5 ms"]
+    CB["<b>prefill：compute-bound（第六章）</b><br/>• I ≈ s，几千<br/>• 时间 ≥ FLOPs ÷ 峰值算力：8K 时 0.14 s"]
+    Q["<b>核心问题（第七章）</b><br/>• 只看权重要 B ≈ 295 才到 ridge<br/>• 8K 上下文下 KV cache 要 295 GiB<br/>• 单卡放不下"]
+    T["<b>训练侧（第八章）</b><br/>• 每 token $$6N$$<br/>• 激活要留到反向，另占显存"]
     P --> F
     M --> F
     P --> BY
@@ -108,15 +108,15 @@ Table: 本文的章节安排
 
 ### 1. 一个矩阵乘法的 FLOPs：2mkn
 
-一切从矩阵乘法开始。把 $$[m, k]$$ 的矩阵乘以 $$[k, n]$$ 的矩阵，输出 $$[m, n]$$，每个输出元素是 $$k$$ 个乘积的和，即 $$k$$ 次乘法与 $$k - 1$$ 次加法，工程上按 $$k$$ 次乘加（multiply-add）计，每次乘加算 2 FLOPs。于是：
+把 $$[m, k]$$ 的矩阵乘以 $$[k, n]$$ 的矩阵，输出 $$[m, n]$$，每个输出元素是 $$k$$ 个乘积的和，即 $$k$$ 次乘法与 $$k - 1$$ 次加法，工程上按 $$k$$ 次乘加（multiply-add）计，每次乘加算 2 FLOPs。于是：
 
 $$
 \text{FLOPs}([m,k] \times [k,n]) = 2 \cdot m \cdot k \cdot n
 $$
 
-这是本文唯一需要记住的原始公式，后面所有算量都是它在不同形状下的代入。
+后面所有算量都是这个公式在不同形状下的代入。
 
-三个维度在 Transformer 里各有固定的角色：$$k$$ 和 $$n$$ 是权重矩阵的两条边，由 `config.json` 决定，与输入无关；$$m$$ 是"这次一起算多少行"，由 batch 与序列长度决定，是运行时才知道的量。FLOPs 对三个维度都是线性的，但**读权重的字节数只与 $$k \cdot n$$ 有关，与 $$m$$ 无关**——这个不对称是后面所有结论的根源，先记住它。
+三个维度在 Transformer 里各有固定的角色：$$k$$ 和 $$n$$ 是权重矩阵的两条边，由 `config.json` 决定，与输入无关；$$m$$ 是"这次一起算多少行"，由 batch 与序列长度决定，是运行时才知道的量。FLOPs 对三个维度都是线性的，但**读权重的字节数只与 $$k \cdot n$$ 有关，与 $$m$$ 无关**——这个不对称是后面所有结论的根源。
 
 还要注意"FLOPs"与"FLOPS"的区别：前者是运算次数（一个量），后者是每秒运算次数（一个速率）。H100 的 989 TFLOPS 是速率；一次前向的 15 GFLOPs 是量；两者相除才是时间。本文严格区分这两个写法。
 
@@ -198,19 +198,20 @@ Table: 不同上下文长度下 attention 上下文项与权重项的比
 三个 GEMM 的输入来源画出来，就能看到反向为什么恰好是前向的两倍，以及为什么前向的激活 $$X$$ 必须保存到反向（[第八章](#八训练侧激活值显存与-mfu)的激活显存问题就从这里来）：
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：训练的三个 GEMM：前向一个，反向两个（dX 与 dW），前向的激活 X 必须保存到反向
 flowchart TB
   subgraph fwd["前向：1 个 GEMM，2mkn"]
-    X["X  #91;m, k#93;<br/>本层输入（激活）"]
-    W["W  #91;k, n#93;<br/>权重"]
-    Y["Y = X·W  #91;m, n#93;<br/>传给下一层"]
+    X["<b>X #91;m, k#93;</b><br/>本层输入（激活）"]
+    W["<b>W #91;k, n#93;</b><br/>权重"]
+    Y["<b>Y = X·W #91;m, n#93;</b><br/>传给下一层"]
     X --> Y
     W --> Y
   end
   subgraph bwd["反向：2 个 GEMM，共 4mkn"]
-    dY["dY  #91;m, n#93;<br/>下一层传回的梯度"]
-    dX["<b>$$dX = dY \cdot W^\top$$</b><br/>#91;m, n#93; × #91;n, k#93;，2mkn<br/>传给前一层"]
-    dW["<b>$$dW = X^\top \cdot dY$$</b><br/>#91;k, m#93; × #91;m, n#93;，2mkn<br/>交给优化器"]
+    dY["<b>dY #91;m, n#93;</b><br/>下一层传回的梯度"]
+    dX["<b>$$dX = dY \cdot W^\top$$</b><br/>• #91;m, n#93; × #91;n, k#93;，2mkn<br/>• 传给前一层"]
+    dW["<b>$$dW = X^\top \cdot dY$$</b><br/>• #91;k, m#93; × #91;m, n#93;，2mkn<br/>• 交给优化器"]
     dY --> dX
     dY --> dW
   end
@@ -239,7 +240,7 @@ $$
 \frac{7.2 \times 10^{23}}{3.96 \times 10^{14} \times 3600} \approx 5.1 \times 10^5\ \text{GPU-小时}
 $$
 
-即约 **50 万 H100 GPU-小时**；如果全程激活重算（$$8N$$），约 68 万。同样的算法对 Llama-3-70B 得到约 450 万 GPU-小时。这些数字与公开模型卡上的量级一致（模型卡的数字更大，因为包含更低的 MFU、故障重启与实验）。反过来用它们也可以做一件事：给一个训练团队的 GPU 数量与时间，反推他们大概训练了多少 token。
+即约 **50 万 H100 GPU-小时**；如果全程激活重算（$$8N$$），约 68 万。同样的算法对 Llama-3-70B 得到约 450 万 GPU-小时。这些数字与公开模型卡上的量级一致（模型卡的数字更大，因为包含更低的 MFU、故障重启与实验）。反过来，给一个训练团队的 GPU 数量与时间，也可以用它们反推他们大概训练了多少 token。
 
 ## 三、prefill 与 decode：同一组矩阵，两种 GEMM 形状
 
@@ -305,11 +306,11 @@ prefill 的 attention 项除以 2，是因为因果掩码下第 $$i$$ 个 token 
 > [!NOTE] Java 经验参照：一遍全表扫描回答一批查询
 > 一张没有索引的表上来了 64 个查询，各扫一遍是 64 次全表 I/O；攒成一批，在一遍扫描里对每一行依次求 64 个谓词，I/O 只付一次，多出来的只是 CPU。decode 的一步就是对 15 GB 权重的一次"全表扫描"，$$B$$ 个请求共用这一遍读取，continuous batching 的收益就来自这里。对不上的地方：每个请求还有自己的 KV cache，那部分读取各读各的，不能共用（[第四章第 2 节](#2-kv-cache每-token-128-kib乘以上下文乘以-batch)）。
 
-以 chunked prefill 为例，把单张卡上的时间轴画出来，就能看到它解决的是什么：
+以 chunked prefill 为例，单张卡上的时间轴如下：
 
 ![一个 8K prompt 到达时，不切分与 chunked prefill 的单卡时间轴](/img/in-post/transformer-flops-bytes-and-roofline-chunked-prefill-timeline.svg)
 
-两行的差别有三点：
+**说明**：
 
 1. **不切分**：8K 的 prefill（60% MFU 下约 240 ms，算术强度约 8000）独占 GPU，其他请求的 decode 在这 240 ms 里一步也走不了，[TBT](# "tip: time between tokens，同一个请求相邻两个输出 token 之间的间隔")出现一次 240 ms 的尖峰。
 2. **chunked prefill**：切成 8 块，每块 1K token。每一步的 batch 里是「一块 prefill 的 1024 个 token + 其他请求各 1 个 decode token」，权重只读一遍、两类 token 共用；这一步约 30 ms，由那 1024 个 prefill token 的算量决定，读权重的约 5 ms 被盖住。
@@ -452,7 +453,7 @@ $$
 I_{\text{weight}} = \frac{2 N_{gemm} \cdot B}{2 N_{gemm}} = B\ \text{FLOP/byte}
 $$
 
-这个结论干净得令人不安：**BF16 decode 的算术强度在数值上就等于 batch 大小。**每 2 字节的权重被读进来，对 $$B$$ 个 token 各做一次乘加，共 $$2B$$ FLOPs。
+**BF16 decode 的算术强度在数值上就等于 batch 大小。**每 2 字节的权重被读进来，对 $$B$$ 个 token 各做一次乘加，共 $$2B$$ FLOPs。
 
 $$B = 1$$ 时 $$I = 1$$，距 ridge point 295 差两个多数量级。这就是"decode 是 memory-bound 的"这句话的全部含义：不是某个 kernel 写得不好，而是工作负载的算术强度天然比硬件的 ridge point 低两个数量级。任何 kernel 优化都不可能把 $$B = 1$$ 的 decode 变成 compute-bound；能做的只有提高 $$B$$（continuous batching）、减少每步读的字节（量化，见算法地图的[《高效推理与压缩》](/efficient-inference-and-compression-for-llms.html)）、或者一步产出多个 token（[《投机解码——草稿、验证与收益条件》](/speculative-decoding-draft-verify-and-payoff.html)）。
 
@@ -480,7 +481,14 @@ $$
 
 Table: 几类算子的 FLOPs、字节数与算术强度
 
-回到[第 3 小节的 Roofline 图](#3-图)，图上每个点现在都有了出处。几个值得盯住的位置：$$B = 1$$ 的 decode 与 RMSNorm 落在同一点（$$I = 1$$），只能用 3.35 TFLOPS；纯权重的 decode 沿带宽线随 $$B$$ 向右上爬，到 $$B = 295$$ 才碰到 roof；但一旦加上 8K 上下文的 KV 读取，$$B = 64$$ 的点就被拉回到 $$I = 14.6$$，而且 $$B$$ 再大也越不过 $$I \approx 18$$ 那条线（[第七章第 2 节](#2-加上-kv-cache8k-上下文下单卡不可达)会算这个极限）；KV 读取本身钉在 $$I = g = 4$$ 不动；prefill 则在最右端吃满算力 roof。灰色虚线是 A100 的 roofline：ridge 从 156 挪到 295，同一个 $$B$$ 在 H100 上离 compute-bound 更远。
+回到[第 3 小节的 Roofline 图](#3-图)，图上每个点现在都有了出处：
+
+- $$B = 1$$ 的 decode 与 RMSNorm 落在同一点（$$I = 1$$），只能用 3.35 TFLOPS。
+- 纯权重的 decode 沿带宽线随 $$B$$ 向右上爬，到 $$B = 295$$ 才碰到 roof。
+- 一旦加上 8K 上下文的 KV 读取，$$B = 64$$ 的点就被拉回到 $$I = 14.6$$，而且 $$B$$ 再大也越不过 $$I \approx 18$$ 那条线（[第七章第 2 节](#2-加上-kv-cache8k-上下文下单卡不可达)会算这个极限）。
+- KV 读取本身钉在 $$I = g = 4$$ 不动。
+- prefill 在最右端吃满算力 roof。
+- 灰色虚线是 A100 的 roofline：ridge 从 156 挪到 295，同一个 $$B$$ 在 H100 上离 compute-bound 更远。
 
 ## 六、时间下界
 
@@ -500,11 +508,11 @@ $$
 
 （按全部 16.06 GB 粗算是 4.8 ms / 208 token/s，差 7%。）
 
-这是什么性质的数字要说清：它是**同一算法、同一精度、权重冷读、按标称峰值带宽**的理想下界——实测达不到它（有效带宽到不了标称值，还有 kernel launch、KV 读取、通信）。它**不是**"超过就是造假"的判据：量化改了字节数，投机解码一步产出多个 token，多张卡 TP 每张只读 $$1/n$$，H200/B200 带宽更高，任何一条都能让单流超过 220 token/s；反过来若一个 BF16 单卡 H100 的实测明显高于它，先查这四件事，而不是先怀疑数字。
+这个数字是**同一算法、同一精度、权重冷读、按标称峰值带宽**的理想下界——实测达不到它（有效带宽到不了标称值，还有 kernel launch、KV 读取、通信）。它**不是**"超过就是造假"的判据：量化改了字节数，投机解码一步产出多个 token，多张卡 TP 每张只读 $$1/n$$，H200/B200 带宽更高，任何一条都能让单流超过 220 token/s；反过来若一个 BF16 单卡 H100 的实测明显高于它，先查这四件事，而不是先怀疑数字。
 
 作为对照，这一步的算力时间是 $$19.3\ \text{GFLOPs} / 989\ \text{TFLOPS} \approx 0.02$$ ms，是访存时间的 1/230——与 $$I / I_{ridge} = 1/295$$ 同一量级。同样的算法，Llama-3-70B 若能放进一张卡：$$141 / 3.35 \approx 42$$ ms，约 24 token/s；A100 上的 8B 是 $$15.0 / 2.0 \approx 7.5$$ ms，133 token/s。
 
-这个 4.5 ms 值得多看一眼：它与模型的算力需求完全无关。把 Llama-3-8B 的 FFN 换成一半大小的 $$d_{ff}$$，FLOPs 减少 40%，权重字节也少约 40%，下界随字节一起降——决定它的是字节而不是 FLOPs；反过来把权重量化到 INT4（每参数约 0.53 字节，[《高效推理与压缩》的《训练后量化：误差模型、GPTQ、AWQ 与旋转》](/post-training-quantization-gptq-awq-and-rotation.html)会算精确的 4.25 bit），FLOPs 不变，下界降到约 1.2 ms。**对 decode 而言，"模型多大"的正确度量是字节，不是 FLOPs，也不是参数个数。**
+这个 4.5 ms 与模型的算力需求完全无关。把 Llama-3-8B 的 FFN 换成一半大小的 $$d_{ff}$$，FLOPs 减少 40%，权重字节也少约 40%，下界随字节一起降——决定它的是字节而不是 FLOPs；反过来把权重量化到 INT4（每参数约 0.53 字节，[《高效推理与压缩》的《训练后量化：误差模型、GPTQ、AWQ 与旋转》](/post-training-quantization-gptq-awq-and-rotation.html)会算精确的 4.25 bit），FLOPs 不变，下界降到约 1.2 ms。**对 decode 而言，"模型多大"的正确度量是字节，不是 FLOPs，也不是参数个数。**
 
 这也解释了 70B 与 8B 在 decode 上的差距为什么是 8.8 倍而不是"参数多所以更慢"这种模糊的说法：141 GB 对 16 GB，字节数之比就是时间之比。用两张 H100 做 TP=2 跑 70B，每卡读 70 GB，下界 21 ms、约 48 token/s；用 8 卡 TP=8，每卡读 17.6 GB，下界 5.3 ms，接近单卡 8B 的速度——前提是 all-reduce 的时间被重叠掉。
 
@@ -594,7 +602,7 @@ $$
 \frac{64\ \text{GiB}}{128\ \text{KiB}} = 524288 \approx 52\ \text{万 token}
 $$
 
-这是 batch 与上下文乘积的上限：$$B \times s \le 524288$$。几个点：
+这是 batch 与上下文乘积的上限：$$B \times s \le 524288$$。
 
 | 上下文 s | 最大 batch B | 每步读 KV | 每步下界 | 每 token FLOPs | I (FLOP/byte) |
 |---:|---:|---:|---:|---:|---:|
@@ -610,7 +618,7 @@ Table: 64 GB 的预算：B × s ≤ 52 万
 
 注意到当 KV cache 把显存填满时，每步读的 KV 字节数总是 64 GiB，与 $$s$$ 无关——总时间下界固定在约 25 ms，变的只是这 25 ms 里产出多少个 token。$$s = 1024$$ 时 $$B = 512$$，强度 94，是这张卡上离 ridge point 最近的配置，但仍差 3 倍。
 
-这张表还说明了一件事：在显存被 KV cache 填满的前提下，**吞吐与上下文长度成反比**。同样 25 ms 一步，1K 上下文能产出 512 个 token，128K 只能产出 4 个；每 token 的成本差 128 倍。这是长上下文服务比短上下文贵得多的直接原因，也是为什么服务方按"输入 token + 输出 token"计费而不是按请求数计费——它们对应的是真实的 HBM 字节数。
+这张表还说明，在显存被 KV cache 填满的前提下，**吞吐与上下文长度成反比**。同样 25 ms 一步，1K 上下文能产出 512 个 token，128K 只能产出 4 个；每 token 的成本差 128 倍。这是长上下文服务比短上下文贵得多的直接原因，也是为什么服务方按"输入 token + 输出 token"计费而不是按请求数计费——它们对应的是真实的 HBM 字节数。
 
 答案的后半段：**考虑 KV cache 之后，B ≈ 295 在 8K 上下文下既放不下、也不会 compute-bound；单卡 Llama-3-8B 的 BF16 decode 在任何实际上下文长度下都是 memory-bound 的。**要改变这个结论，只能减字节：
 
@@ -903,7 +911,12 @@ prefill 131072 causal=False     63.26 PFLOP  @60% MFU 106.598 s
 prefill 131072 causal=True      40.74 PFLOP  @60% MFU 68.651 s
 ```
 
-几处对照：脚本的 `weight_bytes` 用的是全部 16.06 GB（粗算口径），所以 $$B = 1$$、8K 时一步 5.11 ms（4.8 ms 权重 + 0.3 ms 的 1 GiB KV），196 token/s；$$B = 64$$ 时 25.3 ms、有效强度 14.6；$$B = 295$$ 时 KV 读取 295 GiB，脚本没有检查容量，这一行在单卡上是不存在的配置——加一行 `assert weight_bytes + kv_bytes <= gpu.hbm_bytes` 就能让脚本自己拒绝它。70B 的表说明它在单卡上放不下（141 GB 权重），表里的时间是"假如放得下"的下界。
+**说明**：
+
+- 脚本的 `weight_bytes` 用的是全部 16.06 GB（粗算口径），所以 $$B = 1$$、8K 时一步 5.11 ms（4.8 ms 权重 + 0.3 ms 的 1 GiB KV），196 token/s。
+- $$B = 64$$ 时 25.3 ms、有效强度 14.6。
+- $$B = 295$$ 时 KV 读取 295 GiB，脚本没有检查容量，这一行在单卡上是不存在的配置——加一行 `assert weight_bytes + kv_bytes <= gpu.hbm_bytes` 就能让脚本自己拒绝它。
+- 70B 的表说明它在单卡上放不下（141 GB 权重），表里的时间是"假如放得下"的下界。
 
 ### 3. 与实测对照的方法与预期差距
 

@@ -134,7 +134,7 @@ Table: RoPE 的二维手算：点积只取决于两个位置的差
 
 前两行的绝对位置不同、都相隔 2 个位置，点积同为 $$\cos 60° = 0.5$$；第三行相隔 6 个位置，点积是 $$\cos 180° = -1$$。真实模型里 $$d_{head} = 128$$ 维被分成 64 个这样的二维平面，各用一个频率。
 
-**代价。** RoPE 没有参数（旋转角由位置和固定频率算出），所以 Llama 的参数量里没有位置表这一项；每层每个 token 多一次逐元素的旋转，算量可以忽略。它没有"表的行数"这个硬上限，但训练时没见过的长度上效果仍会下降，这就引出了 NTK、YaRN 这些外推方法——波长与外推在[《位置编码与外推》](/positional-encoding-and-long-context.html)展开。本篇只需要记住一点：**RoPE 让位置这一项从参数量公式里消失了**。
+**代价。** RoPE 没有参数（旋转角由位置和固定频率算出），所以 Llama 的参数量里没有位置表这一项；每层每个 token 多一次逐元素的旋转，算量可以忽略。它没有"表的行数"这个硬上限，但训练时没见过的长度上效果仍会下降，这就引出了 NTK、YaRN 这些外推方法——波长与外推在[《位置编码与外推》](/positional-encoding-and-long-context.html)展开。对本篇的参数账来说，**RoPE 让位置这一项从参数量公式里消失了**。
 
 ### 3. GELU 两矩阵 FFN → SwiGLU 三矩阵
 
@@ -324,7 +324,7 @@ Table: 模型实践地图：各处变化的动机、成本、所在的演进线�
 
 ### 3. 2025 年的对照：路线图上还有哪些点
 
-Llama-3（2024）与 DeepSeek-V3（2024 年末）是本系列贯穿的两个数字基线，不是"最新"的模型。它们之后发布的主流开放权重模型没有引入新的槽位，而是在同一张路线图上换了组合与配置——这正是读懂路线图的价值。截至 2025 年秋，几个有代表性的 `config.json`（数字取自各自公开的配置，不重算）：
+Llama-3（2024）与 DeepSeek-V3（2024 年末）是本系列贯穿的两个数字基线，不是"最新"的模型。它们之后发布的主流开放权重模型没有引入新的槽位，而是在同一张路线图上换了组合与配置。截至 2025 年秋，几个有代表性的 `config.json`（数字取自各自公开的配置，不重算）：
 
 | 模型（发布） | 规模 | attention | 位置 / 长上下文 | FFN | 其他 |
 |---|---|---|---|---|---|
@@ -354,6 +354,7 @@ QK-norm 是本篇五处改动之外Qwen3、Llama 4 Scout、Gemma 3 都采用的�
 把一层（以 Llama-3-8B 为例，$$T$$ 为 token 数）内部的数据流和每一步的张量形状画出来，可以看到宽度只在两个子层内部变化、回到残差流时又都是 $$d = 4096$$；带参数的矩阵只有七个，其余节点（attention 计算、SiLU、逐元素乘、残差加法）都没有参数：
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：一层内部的数据流与张量形状（Llama-3-8B）：宽度只在两个子层内部变化，回到残差流时都是 d = 4096
 flowchart TB
     Hin["h_in #91;T, 4096#93;"]
@@ -362,7 +363,7 @@ flowchart TB
         Q["<b>q_proj 4096→4096</b><br/>#91;T, 32×128#93;"]
         K["<b>k_proj 4096→1024</b><br/>#91;T, 8×128#93;"]
         V["<b>v_proj 4096→1024</b><br/>#91;T, 8×128#93;"]
-        ATT["<b>$$\text{softmax}(QK^\top/\sqrt{128}) \cdot V$$</b><br/>32 个 head，无参数<br/>#91;T, 32×128#93;"]
+        ATT["<b>$$\text{softmax}(QK^\top/\sqrt{128}) \cdot V$$</b><br/>• 32 个 head，无参数<br/>• #91;T, 32×128#93;"]
         O["<b>o_proj 4096→4096</b><br/>#91;T, 4096#93;"]
     end
     ADD1["h + Attn(...) #91;T, 4096#93;"]
@@ -519,7 +520,7 @@ Table: 各模型 embedding + lm_head 的参数占比
 
 同为 $$d = 4096$$、$$L = 32$$ 的 Llama-2-7B 与 Llama-3-8B，占比差 3 倍多，全部来自词表从 32000 扩到 128256；Qwen2.5-0.5B 即使 tie 了也有超过四分之一的参数是查表用的 embedding。
 
-词表大小对系统的影响有两面：
+词表大小对系统的影响：
 
 **参数量与显存。** Llama 2 的词表是 32000，Llama 3 扩到 128256（4 倍）。同样 $$d = 4096$$，embedding + lm_head 从 262M 涨到 1.05B，多出的 789M 参数在 BF16 下是 1.58 GB 显存。Llama-2-7B 到 Llama-3-8B 的"多出来的 1.3B"由三项构成：词表 +789M，FFN 从 11008 加宽到 14336 再 +1.31B，GQA 把 K/V 从 32 头减到 8 头省了 805M；净增 $$0.789 + 1.309 - 0.805 \approx 1.29$$B——词表只占其中六成，另一大块是 FFN 加宽。
 
@@ -632,8 +633,6 @@ Table: Llama-3.1-405B 参数量逐项代入
 | 层内 attention / FFN | 19.2% / 80.8% |  | 17.6% / 82.4% |  |
 
 Table: Llama-3-8B 与 70B 的参数分布
-
-两个规律：
 
 **层内 FFN 占约 80%。** 这个比例由 $$d_{ff}/d = 3.5$$ 和 GQA 决定，对所有采用 SwiGLU + GQA 的 dense 模型大致相同。它意味着 dense 模型每 token 的 GEMM FLOPs 也有约 80% 花在 FFN 上（每参数 2 FLOPs），attention 的投影只占 20%——但这不包括 attention 对上下文的 $$QK^\top$$ 与 $$PV$$，那部分随 $$s$$ 增长，长上下文下会反过来成为主导。
 
@@ -784,7 +783,7 @@ Table: 四个 nn.Linear 的输入与输出维度
 
 `num_key_value_groups` 就是 GQA 的 $$g = n_h / n_{kv}$$。forward 里用 `repeat_kv` 把 K、V 沿 head 维复制 $$g$$ 次以匹配 Q 的 head 数（或者交给支持 GQA 的 attention kernel 直接处理，不做物理复制）。
 
-一个需要注意的细节：`nn.Linear` 的 `weight` 张量形状是 `[out_features, in_features]`，即 `q_proj.weight.shape == [4096, 4096]`，`k_proj.weight.shape == [1024, 4096]`。数学上写 $$x W_K$$、$$W_K \in \mathbb{R}^{d \times d_{kv}}$$，PyTorch 存的是它的转置。参数量不受影响，但读权重文件（safetensors 的 shape 字段）时要记得这一点。
+`nn.Linear` 的 `weight` 张量形状是 `[out_features, in_features]`，即 `q_proj.weight.shape == [4096, 4096]`，`k_proj.weight.shape == [1024, 4096]`。数学上写 $$x W_K$$、$$W_K \in \mathbb{R}^{d \times d_{kv}}$$，PyTorch 存的是它的转置。参数量不受影响，但读权重文件（safetensors 的 shape 字段）时要记得这一点。
 
 ### 3. LlamaMLP
 
@@ -990,7 +989,7 @@ if __name__ == "__main__":
             print_table(cfg)
 ```
 
-几点设计说明：
+**说明**：
 
 - `ModelConfig` 的字段与 `config.json` 一一对应，`from_config_json` 负责翻译字段名并处理缺省（没有 `num_key_value_heads` 视为 MHA，没有 `head_dim` 用 $$d / n_h$$）。后面几篇会给它加 `mla_rank`、`n_experts` 等字段，dense 模型这些字段保持默认值即可；
 - `param_count` 返回字典而不是单个数字，因为[《前向的算量与访存量》](/transformer-flops-bytes-and-roofline.html)算 FLOPs、[《Attention 变体与 KV cache》](/attention-variants-and-kv-cache.html)算 KV cache、《LoRA 专题》算 LoRA 参数都需要按组件取值；

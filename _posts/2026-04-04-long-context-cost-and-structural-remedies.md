@@ -26,8 +26,8 @@ updated: 2026-11-18
 %% 图：上下文长度 s 进入的三项成本，各自被哪些结构手段改写、落到哪个系统指标
 flowchart TB
     S["<b>一个上下文长 s 的请求</b><br/>full attention：每个 token 看前面全部 token"]
-    S --> KV["<b>线性项：KV cache（第二章）</b><br/>每请求 $$b \cdot L \cdot s$$ 字节<br/>Llama-3-70B 128K：40 GiB"]
-    S --> PF["<b>二次项：prefill 的 attention（第二章）</b><br/>$$4dL \cdot s^2/2$$ FLOPs<br/>Llama-3-8B 128K：4.5 PFLOP，占 prefill 的 70%"]
+    S --> KV["<b>线性项：KV cache（第二章）</b><br/>• 每请求 $$b \cdot L \cdot s$$ 字节<br/>• Llama-3-70B 128K：40 GiB"]
+    S --> PF["<b>二次项：prefill 的 attention（第二章）</b><br/>• $$4dL \cdot s^2/2$$ FLOPs<br/>• Llama-3-8B 128K：4.5 PFLOP<br/>• 占 prefill 的 70%"]
     S --> MID["<b>中间量：s × s 的 logits（第二章）</b><br/>128K 单头 32 GiB，不能物化"]
     KV --> KVR["<b>谁改写线性项</b><br/>• 滑窗、sink + 滑窗：s 换成 min(s, W)（第三章）<br/>• 全局 / 局部交错：系数乘 1/k（第三章）<br/>• MLA：系数减 57 倍，阶不变（第三章）<br/>• 线性 attention、SSM：换成固定大小的状态（第四章）<br/>• 块稀疏：一般不减（第三章）"]
     PF --> PFR["<b>谁改写二次项</b><br/>• 滑窗：$$s^2$$ 变成 $$sW$$（第三章）<br/>• 交错、混合架构：系数变成 full 层占比（第三、四章）<br/>• 块稀疏：乘稀疏度 ρ（第三章）<br/>• 线性层的分块形式：对 s 线性（第四章）"]
@@ -207,7 +207,7 @@ StreamingLLM（Xiao 等 2023）观察到一个现象：在 full attention 训练
 
 这解释了为什么朴素的滑窗（丢掉最早的 token）会让 full attention 训练的模型崩溃：sink 被丢了，softmax 的概率没地方去。StreamingLLM 的做法是永远保留开头 4 个 token 的 K、V，再加一个滑动窗口。KV cache 是 $$b \cdot L \cdot (4 + \min(s, W))$$，与滑窗同阶。它使一个 full attention 训练的模型可以在不微调的情况下处理无限长的流式输入——但代价与滑窗一样，窗口之外的信息丢失了，它是"流式稳定"而非"长上下文理解"。
 
-对位置编码有一个细节：保留 sink 并滑动窗口后，位置用的是**cache 内的相对位置**（sink 是 0–3，窗口内从 4 开始连续编号），而不是原始文本中的位置；否则 RoPE 的相对距离会超过训练长度，回到[《位置编码与外推》的「为什么外推失败」一节](/positional-encoding-and-long-context.html#3-为什么外推失败)讲的问题。以 $$W = 6$$、当前正在生成第 10003 个 token 为例，cache 里的内容与它们用的 RoPE 位置是：
+保留 sink 并滑动窗口后，位置用的是**cache 内的相对位置**（sink 是 0–3，窗口内从 4 开始连续编号），而不是原始文本中的位置；否则 RoPE 的相对距离会超过训练长度，回到[《位置编码与外推》的「为什么外推失败」一节](/positional-encoding-and-long-context.html#3-为什么外推失败)讲的问题。以 $$W = 6$$、当前正在生成第 10003 个 token 为例，cache 里的内容与它们用的 RoPE 位置是：
 
 ![StreamingLLM：cache 槽与 RoPE 位置](/img/in-post/long-context-cost-streamingllm-rope-positions.svg)
 
@@ -244,7 +244,7 @@ dense causal 是整个下三角，深色格子数随 $$s$$ 平方增长；滑窗
 
 Table: full attention 与六种手段的 KV cache 与算量函数
 
-值得注意的是 MLA 那一行：它减的是 KV cache 的**系数**（从 3.81 MiB 到 68.6 KiB），不改变它对 $$s$$ 的线性依赖，也不减少 attention 算量；而滑窗改的是**阶**（从 $$s$$ 到常数），但丢信息。两者正交，可以叠加。
+MLA 那一行减的是 KV cache 的**系数**（从 3.81 MiB 到 68.6 KiB），不改变它对 $$s$$ 的线性依赖，也不减少 attention 算量；而滑窗改的是**阶**（从 $$s$$ 到常数），但丢信息。两者正交，可以叠加。
 
 ## 四、换掉 attention：线性 attention、SSM 与混合架构
 
@@ -283,7 +283,9 @@ u_t=\beta_t\,\big(v_t-\alpha_t S_{t-1}^\top k_t\big),\qquad
 S_t=\alpha_t S_{t-1}+k_t u_t^\top
 $$
 
-其中 $$\alpha_t$$、$$\beta_t$$ 是由当前 token 算出的两个 0 到 1 之间的门。这一步做三件事：
+其中 $$\alpha_t$$、$$\beta_t$$ 是由当前 token 算出的两个 0 到 1 之间的门。
+
+**说明**：
 
 1. 遗忘：$$\alpha_t$$ 把旧状态整体乘小。
 2. 读出旧值：$$S_{t-1}^\top k_t$$ 是状态里 $$k_t$$ 这个方向上已经存着的 value。
@@ -443,7 +445,7 @@ Table: 长上下文对推理系统的五处影响（128K 请求，H100，BF16）
 
 **序列并行 / context parallel 的动机。** 当单个请求的 KV cache（70B 的 40 GiB）或激活（128K 时每层的 hidden state 就是 $$131072 \times 8192 \times 2\,\text{B} = 2$$ GiB）放不进一张卡、或 TTFT 要求单请求必须由多卡并行时，就需要把**序列维度**切到多张卡上。TP 切的是 head 维度（[《Attention 变体与 KV cache》的「GQA 与张量并行的边界」一节](/attention-variants-and-kv-cache.html#4-gqa-与张量并行的边界)），每张卡仍要处理全部 $$s$$ 个 token；序列并行切的是 token 维度，每张卡处理 $$s/P$$ 个 token，但 attention 需要所有 token 的 K、V——Ring Attention（Liu 等 2023）让 K、V 块在卡之间环形传递，每张卡对每个到达的 K、V 块做一次局部 attention 并用 online softmax 合并。它引入了新的通信项（每层传一遍全部 K、V），是长上下文训练与超长请求推理的标准手段。
 
-最后一个跨章节的提醒：位置编码的选择会限制以上所有手段，三处要在推理引擎里实现对：
+位置编码的选择会限制以上所有手段，三处要在推理引擎里实现对：
 
 - 滑窗与 sink 依赖"cache 内相对位置"的重新编号（[第三章第 3 节](#3-attention-sink-与-streamingllm)）。
 - [YaRN](/positional-encoding-and-long-context.html#3-yarn按波长分三段再修正温度) 的温度要乘进 cos/sin 表。

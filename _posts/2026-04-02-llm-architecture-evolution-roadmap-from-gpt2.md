@@ -41,7 +41,7 @@ flowchart TB
     DEC ~~~ ALL
 ```
 
-图里每个方框对应的篇目和要点：
+**说明**：
 
 - **输入**：文本是 token 编号；图片先过 vision encoder 与 connector 变成 image token，再拼进序列或经 cross-attention 层读入。encoder 的算量只花一次，image token 在 decoder 里的 KV 要占到请求结束。见[《多模态：vision encoder 的算量与 image token 的 KV 代价》](/multimodal-vision-encoder-cost-and-image-token-kv.html)。
 - **embedding、RMSNorm 与 lm_head**：GPT-2 到 Llama 的五处改动里，RMSNorm、去 bias、lm_head 不再与 embedding 共享权重落在这里；从 `config.json` 数参数量也从这里开始。见[《从 GPT-2 到 Llama——五处改动与参数量》](/gpt2-to-llama-five-changes-and-parameter-count.html)。
@@ -249,7 +249,7 @@ flowchart TB
     end
     subgraph L5["线 5：输入理解 + 输出生成"]
         direction LR
-        D0["只有文本 token"] -->|09| D1["输入：vision encoder + connector<br/>拼进序列 / cross-attention 注入"] -->|09| D2["<b>输出：图像 token / diffusion</b><br/>自回归语音"]
+        D0["只有文本 token"] -->|09| D1["<b>输入：vision encoder + connector</b><br/>拼进序列 / cross-attention 注入"] -->|09| D2["<b>输出：图像 token / diffusion</b><br/>自回归语音"]
     end
     subgraph AUX["辅线：训练稳定性"]
         direction LR
@@ -380,9 +380,10 @@ flowchart TB
 先把这六个数字标到模型结构上——每个数字都是图里某个方框的一条边长（《Transformer 原理与实现》系列的[《Transformer 长什么样》](/transformer-architecture-from-a-sentence-to-the-next-token.html)解释每个方框是什么，[《从 GPT-2 到 Llama——五处改动与参数量》](/gpt2-to-llama-five-changes-and-parameter-count.html)解释它与 GPT-2 差在哪）：
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：Llama-3-8B 的结构与 config.json 六个数字的对应：vocab_size 决定 embedding / lm_head 的行数，hidden_size 是贯穿全模型的向量宽度，num_hidden_layers 是同样的层重复几次，num_attention_heads / num_key_value_heads 决定 Q 与 K、V 投影的输出宽度，intermediate_size 是 FFN 中间的宽度
 flowchart TB
-    IN["token 编号"] --> EMB["<b>Embedding</b><br/>vocab_size × hidden_size = 128256 × 4096<br/>查一行 → 一个 4096 维向量"]
+    IN["token 编号"] --> EMB["<b>Embedding</b><br/>• vocab_size × hidden_size = 128256 × 4096<br/>• 查一行 → 一个 4096 维向量"]
     EMB --> L
     subgraph L["× num_hidden_layers = 32 个相同的层"]
         direction TB
@@ -399,10 +400,10 @@ flowchart TB
         end
         ATT --> FFN
     end
-    L --> NORM["RMSNorm"] --> HEAD["<b>lm_head</b><br/>hidden_size × vocab_size = 4096 × 128256<br/>→ 词表上每个 token 一个分数"]
+    L --> NORM["RMSNorm"] --> HEAD["<b>lm_head</b><br/>• hidden_size × vocab_size = 4096 × 128256<br/>• 输出：词表上每个 token 一个分数"]
 ```
 
-图中有两点值得注意：
+**说明**：
 
 1. **$$W_Q$$ 是 4096 → 4096 而 $$W_K$$、$$W_V$$ 是 4096 → 1024**：Q 有 32 个头、K 和 V 只有 8 个头（GQA）。每个头都是 128 维，$$32 \times 128 = 4096$$，$$8 \times 128 = 1024$$；推理时每个 K/V 头被 4 个 Q 头共用——[《从 GPT-2 到 Llama——五处改动与参数量》](/gpt2-to-llama-five-changes-and-parameter-count.html)讲这一处为什么改，[《Attention 变体与 KV cache》](/attention-variants-and-kv-cache.html)讲它省了多少 KV。
 2. **两个 head_dim 128 必须相同吗？** Q 与 K 的必须相同，因为 attention 分数是 $$q \cdot k$$ 的点积，长度不同乘不了；V 的 head_dim 原则上可以不同——它只参与加权求和，输出再由 $$W_O$$ 投回 hidden_size——DeepSeek-V3 的 MLA 就是 Q/K 每头 192 维（128 + 64 维 RoPE 部分）、V 每头 128 维。Llama 这类 GQA 模型三者都取 128，所以 `config.json` 只给一个 `head_dim`。
