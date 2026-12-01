@@ -2850,7 +2850,7 @@ if(NOT BUILD_SHARED_LIBS)
 endif()
 ```
 
-（验证环境（macOS arm64）没有安装 CMake，这段未经 cmake 实际配置；命令行版本已在 12.5 节验证。[《构建、调试与测试工具链》](/cpp-build-debug-and-test-toolchain.html)的 `CMakeLists.txt` 同样只逐条对照过 PyTorch 的写法，没有实际配置。）
+（这段未经 cmake 实际配置；命令行版本已在 12.5 节验证。[《构建、调试与测试工具链》](/cpp-build-debug-and-test-toolchain.html)的 `CMakeLists.txt` 同样只逐条对照过 PyTorch 的写法，没有实际配置。）
 
 ### 8. 与 PyTorch 的对照
 
