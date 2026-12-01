@@ -169,7 +169,7 @@ flowchart TB
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 320}}}%%
-%% 图：两种审批弹窗——「允许 / 拒绝」两个按钮训练用户点允许；好的审批让人几秒内判断：为什么问（justification：这条命令会删除 build 目录）、影响范围（12 个文件、可用 git 恢复）、选项（允许一次 · 允许本会话所有 rm -rf ./build · 拒绝 · 看细节）、默认安全（超时不批 = 拒绝）
+%% 图：两种审批弹窗——「允许 / 拒绝」两个按钮训练用户点允许；好的审批让人几秒内判断：为什么问（justification：这条命令会删除 build 目录）、影响范围（12 个文件、git 未跟踪但可重新构建）、选项（允许一次 · 允许本会话所有 rm -rf ./build · 拒绝 · 看细节）、默认安全（超时不批 = 拒绝）
 flowchart LR
     subgraph BAD["✗ 训练用户点允许"]
         direction TB
