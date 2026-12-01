@@ -323,6 +323,15 @@ device plugin 是 kubelet 的一个扩展点：任何进程只要实现 `DeviceP
 
 kubelet 侧的实现在 `pkg/kubelet/cm/devicemanager/manager.go` 的 `ManagerImpl`：`PluginConnected` 处理注册，`PluginListAndWatchReceiver` → `genericDeviceUpdateCallback` 维护 `healthyDevices` / `unhealthyDevices` 两个集合并生成 `GetCapacity` 上报给节点状态；Pod 准入时 `Allocate` → `allocateContainerResources` → `devicesToAllocate` 从健康集合里挑设备，先经 Topology Manager 的 NUMA 亲和过滤（`filterByAffinity`），再调 `callGetPreferredAllocationIfAvailable` 征求插件意见，最后调插件的 `Allocate` 拿注入指令；`GetDeviceRunContainerOptions` 在创建容器时把这些指令并入 CRI 请求。分配结果写入 checkpoint 文件（`checkpointFile`）以便 kubelet 重启后恢复。
 
+![一张卡转 Unhealthy 前后的设备集合、节点状态与 checkpoint](/img/in-post/gpu-in-containers-device-manager-state.svg)
+
+**说明**：
+
+- `available` 不是 `ManagerImpl` 的字段，是 `devicesToAllocate` 现算的 `healthyDevices` − `allocatedDevices`；
+- `capacity` 是健康与不健康两个集合之和，保持 8；`allocatable` 只数 `healthyDevices`，从 8 变 7；
+- `GPU-3` 仍在 `allocatedDevices` 里，checkpoint 的 `PodDeviceEntries` 也没动，所以 Pod P 不受影响；
+- `RegisteredDevices` 只存健康设备的 ID，kubelet 重启时只用到它的资源名：两个集合先置空，等插件重新注册。
+
 插件侧和 kubelet 侧合起来是一次完整的生命周期：
 
 - 只有 `Register` 是插件主动调 kubelet，其余五个方法都是 kubelet 调插件；
