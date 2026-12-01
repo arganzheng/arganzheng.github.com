@@ -64,7 +64,7 @@ flowchart TB
     TU["<b>翻译单元</b><br/>• 一个 static const TorchLibraryInit 对象<br/>• 一个以用户花括号为函数体的初始化函数"]
     OBJ["<b>目标文件 .o</b><br/>初始化表 .init_array 里记着这个对象的构造代码"]
     SO["<b>动态库 .so 或可执行文件</b><br/>各目标文件的初始化表合并成一张"]
-    CTOR["<b>TorchLibraryInit 的构造函数</b><br/>• 构造 torch::Library<br/>• 调用初始化函数<br/>• 执行 m.def、m.impl"]
+    CTOR["<b>TorchLibraryInit 的构造函数</b><br/>构造 torch::Library，调用初始化函数，执行 m.def、m.impl"]
     DISP["<b>Dispatcher::singleton() 的算子表</b><br/>每个算子一个 OperatorEntry：schema 加各 DispatchKey 的 kernel"]
     PY["<b>torch.ops.myops.scale_shift</b><br/>每次访问属性时按 myops::scale_shift 查表"]
     YAML -- "torchgen 在构建时生成（第十章）" --> GEN
@@ -1723,7 +1723,7 @@ flowchart LR
     G --> F["<b>Functions.h / ops/bincount.h</b><br/>公开 C++ API：at::bincount(...)"]
     G --> O["<b>Operators.h / Operators_N.cpp</b><br/>at::_ops::bincount::call → Dispatcher"]
     G --> S["<b>RegisterSchema.cpp</b><br/>TORCH_LIBRARY(aten, m) { m.def(...) }"]
-    G --> R["<b>RegisterCPU.cpp</b><br/>• wrapper_CPU__bincount<br/>• TORCH_LIBRARY_IMPL(aten, CPU, m)"]
+    G --> R["<b>RegisterCPU.cpp</b><br/>wrapper_CPU__bincount + TORCH_LIBRARY_IMPL(aten, CPU, m)"]
     G --> N["<b>NativeFunctions.h / ops/bincount_native.h</b><br/>声明 at::native::_bincount_cpu"]
     G --> T["<b>core/TensorBody.h</b><br/>Tensor::bincount() 方法"]
     H["<b>SummaryOps.cpp（手写）</b><br/>at::native::_bincount_cpu"] -.被 R 调用.-> R

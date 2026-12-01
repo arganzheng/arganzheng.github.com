@@ -48,7 +48,7 @@ flowchart TB
         direction TB
         DEF["<b>模板定义（头文件）</b><br/>• template &lt;typename scalar_t&gt; void kernel(...)<br/>• 一份配方，本身不生成机器码"]
         ARG["<b>模板实参</b><br/>• 类型 float<br/>• 值 N = 4<br/>• lambda 的闭包类型"]
-        INST["<b>实例化</b><br/>• 代入实参<br/>• 选主模板或特化<br/>• if constexpr / SFINAE 去掉不适用的分支"]
+        INST["<b>实例化</b><br/>• 代入实参，选主模板或特化<br/>• if constexpr / SFINAE 去掉不适用的分支"]
         OBJ["<b>目标文件 a.o、b.o</b><br/>kernel&lt;float&gt;、kernel&lt;double&gt; 各是一个弱符号"]
         DEF -- "被使用时才触发（第二章）" --> INST
         ARG -- "从调用实参推导，或显式写 &lt;T&gt;（第三、四章）" --> INST

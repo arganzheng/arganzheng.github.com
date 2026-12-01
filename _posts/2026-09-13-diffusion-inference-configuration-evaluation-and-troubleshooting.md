@@ -36,7 +36,7 @@ flowchart TB
     A1 -- "是" --> A1Y["<b>缓存</b><br/>• 命中步位置直方图：末尾命中多 → 降阈值<br/>• CFG 发灰 → 两分支分状态<br/>• 蒸馏模型 → 关缓存"]
     A1 -- "否" --> A2{"开了 FP8 / INT4 / 8-bit attention？"}
     A2 -- "是" --> A2Y["<b>量化</b><br/>• 逐层开关二分<br/>• VAE 是否被一起量化"]
-    A2 -- "否" --> A3["<b>视频闪烁</b><br/>逐帧 PSNR 的凹陷是否按 chunk 周期出现：<br/>• 周期 → VAE 分块接缝<br/>• 随机 → 稀疏 attention"]
+    A2 -- "否" --> A3["<b>视频闪烁</b><br/>逐帧 PSNR 的凹陷是否按 chunk 周期出现：<br/>周期 → VAE 分块接缝；随机 → 稀疏 attention"]
     S -- "半夜 OOM" --> O1{"报错栈在 vae.decode？"}
     O1 -- "是" --> O1Y["<b>VAE 解码峰值</b><br/>• tiling / 时间分块<br/>• 解码前先 offload DiT<br/>• Parallel VAE"]
     O1 -- "否" --> O1N["<b>DiT 激活</b><br/>• 分辨率 / 帧数的长尾请求<br/>• 限制最大形状或改走 SP 池"]

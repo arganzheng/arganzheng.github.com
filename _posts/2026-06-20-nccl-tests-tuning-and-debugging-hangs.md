@@ -36,7 +36,7 @@ flowchart TB
     FW["<b>框架：c10d</b><br/>• 建好 WorkNCCL 就返回，CPU 不等 GPU<br/>• watchdog 是整条路径上唯一的计时器（第七章）"]
     DEC["<b>NCCL 决策层</b><br/>按消息大小在算法、协议、channel 数里挑一组（第四章）"]
     TR["<b>NCCL transport</b><br/>节点内 P2P 还是 SHM，跨机 GDR 开没开（第四、五章）"]
-    LINK["<b>链路（第二、三章）</b><br/>• NVLink、PCIe、IB / RoCE<br/>• α 与 β 在这里定下"]
+    LINK["<b>链路（第二、三章）</b><br/>NVLink · PCIe · IB / RoCE，α 与 β 在这里定下"]
     KER["<b>对端的 NCCL kernel</b><br/>在 device flag 上自旋等数据，自己没有任何超时（第六章）"]
     SYM -->|"卡 / 错：从上往下"| FW
     SYM -->|"慢：从下往上"| LINK
@@ -893,7 +893,7 @@ hang 指 watchdog 报 timeout，或没有 watchdog 时进程不动。整棵树�
 %%{init: {"flowchart": {"wrappingWidth": 300}}}%%
 %% 图：hang 的判别树——先数进程数，再看各 rank 的 Flight Recorder 记录一致不一致
 flowchart TB
-    START["<b>watchdog 报 timeout 或进程不动</b><br/>先收齐：<br/>• 进程数<br/>• 全体 py-spy dump<br/>• FR dump<br/>• NCCL WARN<br/>• dmesg"]
+    START["<b>watchdog 报 timeout 或进程不动</b><br/>先收齐：进程数、全体 py-spy dump、FR dump、NCCL WARN、dmesg"]
     START --> Q1{"进程数够吗？"}
     Q1 -->|"少了"| E1["<b>类 E-崩溃</b><br/>看缺失 rank 的 stderr 与 dmesg"]
     Q1 -->|"都在"| Q2{"各 rank 的 FR 记录一致吗？"}

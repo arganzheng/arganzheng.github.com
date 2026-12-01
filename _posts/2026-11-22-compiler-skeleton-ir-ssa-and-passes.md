@@ -59,13 +59,13 @@ Table: 本文的章节安排
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：编译器的三段：前端产出 IR，中端做与目标无关的 IR → IR 优化，后端做指令选择、调度与寄存器分配
 flowchart LR
-    src["<b>源码</b><br/>• C<br/>• Python<br/>• …"]
+    src["<b>源码</b><br/>C / Python / …"]
     fe["<b>前端</b><br/>• 词法分析<br/>• 语法分析<br/>• 语义分析"]
     ir1["IR"]
     me["<b>中端</b><br/>• 与目标无关的优化<br/>• IR → IR"]
     ir2["IR（优化后）"]
     be["<b>后端</b><br/>• 指令选择<br/>• 调度<br/>• 寄存器分配"]
-    mc["<b>机器码</b><br/>• x86<br/>• ARM<br/>• PTX<br/>• …"]
+    mc["<b>机器码</b><br/>x86 / ARM / PTX / …"]
     src --> fe --> ir1 --> me --> ir2 --> be --> mc
 
     classDef ir fill:#dde9f7,stroke:#2e6da4
@@ -785,15 +785,15 @@ Table: 三类 ML 编译器
 ```mermaid
 %% 图：编译器家谱：LLVM → MLIR 提供基础设施，Halide → TVM 提供调度思想，Triton 从 LLVM 直出起步、2022 年重写到 MLIR
 flowchart TB
-    llvm["<b>LLVM（2003）</b><br/>• 通用中端<br/>• 多后端"]
+    llvm["<b>LLVM（2003）</b><br/>通用中端 + 多后端"]
     nvvm["<b>nvcc / NVVM（2007 起，2012 转 LLVM）</b><br/>CUDA C++ → PTX"]
     halide["<b>Halide（2012）</b><br/>算法 / 调度分离"]
     xla["<b>XLA（2017）</b><br/>HLO 图编译器，TPU 的编译器"]
-    tvm["<b>TVM（2017）</b><br/>• Halide 的调度<br/>• 自动调优<br/>• 图层"]
+    tvm["<b>TVM（2017）</b><br/>Halide 的调度 + 自动调优 + 图层"]
     tritonp["<b>Triton 论文（2019）</b><br/>块级编程，LLVM 直出"]
     mlir["<b>MLIR（2019）</b><br/>多层 IR 基础设施"]
     triton["<b>Triton 2.x（2022–）</b><br/>重写为 MLIR 方言：TTIR / TTGIR"]
-    inductor["<b>TorchInductor（2023）</b><br/>• 图层<br/>• 生成 Triton"]
+    inductor["<b>TorchInductor（2023）</b><br/>图层 + 生成 Triton"]
     tir["TVM TensorIR / Relax（2022–）"]
     stablehlo["<b>StableHLO / IREE / torch-mlir</b><br/>MLIR 上的图编译器"]
     gluon["<b>Gluon（2025）</b><br/>显式 layout 的 Triton 子语言"]

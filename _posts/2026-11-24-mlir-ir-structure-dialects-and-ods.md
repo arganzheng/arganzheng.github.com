@@ -84,7 +84,7 @@ flowchart TB
     block["<b>Block</b><br/>• Block 参数（BlockArgument）<br/>• Operation 的有序列表"]
     value["<b>Value</b><br/>• OpResult（某个 Op 的第 i 个结果）<br/>• 或 BlockArgument（某个 Block 的第 i 个参数）"]
     type_["<b>Type</b><br/>每个 Value 有且只有一个"]
-    attr["<b>Attribute</b><br/>编译期常量数据：<br/>• 整数<br/>• 字符串<br/>• 数组<br/>• 类型<br/>• layout……"]
+    attr["<b>Attribute</b><br/>编译期常量数据：整数、字符串、数组、类型、layout……"]
     op -- "0..n 个" --> region
     region -- "1..n 个" --> block
     block -- "0..n 个" --> op

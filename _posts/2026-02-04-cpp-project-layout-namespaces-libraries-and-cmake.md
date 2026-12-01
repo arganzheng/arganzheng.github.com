@@ -55,7 +55,7 @@ flowchart TB
         LCPU --> LC10["libc10.so"]
     end
     WHEEL["<b>wheel：site-packages/torch/</b><br/>• _C.cpython-*.so<br/>• lib/<br/>• include/<br/>• share/cmake/"]
-    RUN["<b>import torch</b><br/>• dlopen _C<br/>• ld.so 沿 DT_NEEDED 把整条链加载进来"]
+    RUN["<b>import torch</b><br/>dlopen _C，ld.so 沿 DT_NEEDED 把整条链加载进来"]
     EXT["<b>下游扩展</b><br/>• cpp_extension<br/>• vLLM 的 find_package(Torch)"]
     TU -- "namespace 关键字（第二章）" --> SYM
     TU -- "目录由谁收进清单（第三章）" --> TGT

@@ -86,7 +86,7 @@ flowchart TB
     subgraph DISP["分发层：运行期选 kernel，不经过虚函数"]
         KS["<b>DispatchKeySet</b><br/>从 Tensor 参数和线程局部状态算出的位集合"]
         TBL["<b>OperatorEntry::dispatchTable_</b><br/>std::array&lt;KernelFunction, N&gt;，每个算子一张"]
-        KF["<b>KernelFunction</b><br/>类型擦除的 kernel<br/>• functor_<br/>• boxed 函数指针<br/>• void* 形式的 unboxed 函数指针"]
+        KF["<b>KernelFunction</b><br/>类型擦除的 kernel：functor_、boxed 函数指针、void* 形式的 unboxed 函数指针"]
         KS -- "最高优先级的 key 换成数组下标（第九章）" --> TBL
         TBL -- "取出一项" --> KF
     end

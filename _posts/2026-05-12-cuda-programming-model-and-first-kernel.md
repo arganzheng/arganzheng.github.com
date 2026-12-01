@@ -567,7 +567,7 @@ flowchart TD
     B -->|"没有"| D{"有同一大版本、更低小版本的 SASS？<br/>例如 sm_80 cubin 跑在 sm_86 上"}
     D -->|"有"| C
     D -->|"没有"| E{"有 compute_YY ≤ XX 的 PTX？"}
-    E -->|"有"| F["<b>JIT 编译 PTX → SASS</b><br/>• 首次几秒到几十秒<br/>• 缓存到 ~/.nv/ComputeCache<br/>• 可能不如离线 ptxas 的代码优"]:::jit
+    E -->|"有"| F["<b>JIT 编译 PTX → SASS</b><br/>• 首次几秒到几十秒，缓存到 ~/.nv/ComputeCache<br/>• 可能不如离线 ptxas 的代码优"]:::jit
     E -->|"没有"| G["cudaErrorNoKernelImageForDevice"]:::bad
 ```
 

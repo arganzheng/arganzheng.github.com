@@ -47,7 +47,7 @@ flowchart TB
     bb["<b>BasicBlock</b><br/>指令列表，以一条终结指令结束"]
     inst["<b>Instruction</b><br/>• 操作码<br/>• 操作数（Value）<br/>• 类型<br/>• flag<br/>• metadata"]
     mod --> fn --> bb --> inst
-    val["<b>Value</b><br/>所有能被引用的东西的基类：<br/>• Instruction<br/>• Argument<br/>• Constant<br/>• GlobalVariable<br/>• BasicBlock"]
+    val["<b>Value</b><br/>所有能被引用的东西的基类：<br/>Instruction · Argument · Constant · GlobalVariable · BasicBlock"]
     inst -. "是一个" .-> val
     fn -. "是一个" .-> val
 ```
@@ -595,7 +595,7 @@ flowchart TB
     ttgir["TTGIR（MLIR，TritonGPU 方言）"]
     subgraph llir["make_llir"]
         direction TB
-        a1["<b>MLIR pass（结果仍是 MLIR，LLVM 方言）</b><br/>• scf→cf<br/>• AllocateSharedMemory<br/>• TritonGPUToLLVM<br/>• NVGPUToLLVM<br/>• nvvm→llvm 方言"]
+        a1["<b>MLIR pass（结果仍是 MLIR，LLVM 方言）</b><br/>scf→cf、AllocateSharedMemory、TritonGPUToLLVM、NVGPUToLLVM、nvvm→llvm 方言"]
         a2["llvm.to_module：MLIR LLVM 方言 → 真正的 llvm::Module（translateModuleToLLVMIR）"]
         a3["attach_datalayout(triple=nvptx64-nvidia-cuda, sm_80, +ptx90)；set_short_ptr"]
         a4["link_extern_libs：链接 libdevice（数学函数的 LLVM bitcode）"]

@@ -548,10 +548,10 @@ Table: 时间线上的各项开销与测法
 %%{init: {"flowchart": {"wrappingWidth": 240}}}%%
 %% 图：一段空隙归到七项的判定树：先看计算 stream，再看通信 kernel 是 SendRecv 还是集合通信，GPU 全空时看 CPU 线程停在哪
 flowchart TB
-    S["<b>取一段 step 内的时间片</b><br/>看三条泳道：<br/>• 计算<br/>• 通信<br/>• CPU"] --> Q1{"计算 stream 有 kernel 在跑？"}
+    S["<b>取一段 step 内的时间片</b><br/>看三条泳道：计算 / 通信 / CPU"] --> Q1{"计算 stream 有 kernel 在跑？"}
     Q1 -- "是" --> Q5{"反向区间 GEMM 时长<br/>超过前向的 2 倍？"}
     Q5 -- "是，超出部分" --> R3["③ 重计算"]
-    Q5 -- "否" --> R5["<b>⑤ kernel 效率</b><br/>• GEMM 达峰率<br/>• 非 GEMM 时长"]
+    Q5 -- "否" --> R5["<b>⑤ kernel 效率</b><br/>GEMM 达峰率 + 非 GEMM 时长"]
     Q1 -- "否" --> Q2{"通信 stream 有 NCCL kernel？"}
     Q2 -- "是" --> Q3{"kernel 名是 SendRecv？"}
     Q3 -- "是" --> R1["① PP 气泡"]

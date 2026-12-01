@@ -43,7 +43,7 @@ Table: 主流文生图模型的配方
 %%{init: {"flowchart": {"wrappingWidth": 400}}}%%
 %% 图：文生图流水线：文本编码器给条件，VAE 编码器把图像压成 latent，去噪网络迭代几十步，VAE 解码器重建像素
 flowchart TB
-    TXT["文本 prompt"] --> TE["<b>文本编码器</b><br/>• CLIP 文本塔<br/>• T5-XXL<br/>• LLM"]
+    TXT["文本 prompt"] --> TE["<b>文本编码器</b><br/>CLIP 文本塔 / T5-XXL / LLM"]
     TE -- "条件 c" --> NET
     IMG["训练图像 1024²"] -. "训练时" .-> VE["<b>VAE 编码器（f8）</b><br/>• 1024² × 3 → 128² × 4（48× 更小）<br/>• 或 128² × 16（12× 更小）"]
     VE -. "加噪到 $$x_t$$" .-> NET

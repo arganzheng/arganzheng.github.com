@@ -214,7 +214,7 @@ flowchart TB
     ANN --> EVAL["<b>离线评测集</b><br/>• 50–100 条起<br/>• 版本化<br/>• 绑检索配置"]
     EVAL --> ABL["消融 · 选型 · 门禁"]
     ABL --> PROD["上线"]
-    PROD --> SIG["<b>在线信号</b><br/>• 点踩<br/>• 追问<br/>• 转人工<br/>• 零结果率<br/>• 拒答率"]
+    PROD --> SIG["<b>在线信号</b><br/>点踩 · 追问 · 转人工<br/>零结果率 · 拒答率"]
     SIG -->|"带完整 trace 进 bad case 队列"| ANN
     CH["语料更新 · 换分块 · 换 embedding"] -.->|"块 id 变了 → 重标"| ANN
     HO["hold-out：不参与迭代，只做最终比较"] -.- EVAL

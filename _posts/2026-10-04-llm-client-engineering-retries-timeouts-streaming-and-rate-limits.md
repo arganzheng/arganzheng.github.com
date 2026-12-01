@@ -29,7 +29,7 @@ catalog: true
 flowchart TB
     S(["业务层发起调用"]) --> CNT["<b>数 token</b><br/>超过上下文或预算 → 先压缩 / 拒绝，不发"]
     CNT --> SLOT["<b>取并发槽 / 令牌</b><br/>按模型 · 按租户的限流器"]
-    SLOT --> SEND["<b>发送（流式或非流式）</b><br/>四层超时：<br/>• 连接<br/>• 首事件<br/>• 事件间<br/>• 总"]
+    SLOT --> SEND["<b>发送（流式或非流式）</b><br/>四层超时：连接 · 首事件 · 事件间 · 总"]
     SEND --> OK{"成功？"}
     OK -->|"是"| PARSE["解析：拼接增量 · 工具参数等 done · 读 usage · 读 stop_reason"]
     PARSE --> DONE(["返回业务层 + 记 trace"])

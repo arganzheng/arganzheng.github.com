@@ -111,7 +111,7 @@ flowchart TB
         Y1["<b>第 1 步：输入 x1</b><br/>• 算 q1、k1、v1：1 行<br/>• cache 变成 #91;k1 v1#93;<br/>• score：q1·k1，1 个"]
         Y2["<b>第 2 步：输入 x2</b><br/>• 算 q2、k2、v2：1 行<br/>• cache 追加成 #91;k1 v1#93;#91;k2 v2#93;<br/>• score：q2 对 k1、k2，2 个"]
         Y3["<b>第 3 步：输入 x3</b><br/>• 算 q3、k3、v3：1 行<br/>• cache 追加成 3 行<br/>• score：q3 对 k1、k2、k3，3 个"]
-        YS["<b>合计</b><br/>• 投影 1 + 1 + 1 = 3 行<br/>• score 1 + 2 + 3 = 6 个<br/>• 读 cache 1 + 2 + 3 = 6 行"]
+        YS["<b>合计</b><br/>投影 1 + 1 + 1 = 3 行，score 1 + 2 + 3 = 6 个，读 cache 1 + 2 + 3 = 6 行"]
         Y1 --> Y2 --> Y3 --> YS
     end
     subgraph NO["不缓存：每步把前缀全部重算"]
@@ -119,7 +119,7 @@ flowchart TB
         N1["<b>第 1 步：输入 x1</b><br/>• 算 q、k、v：1 行<br/>• score：1 × 1 = 1 个"]
         N2["<b>第 2 步：输入 x1 x2</b><br/>• 算 q、k、v：2 行，k1、v1 与上一步完全相同<br/>• score：2 × 2 = 4 个"]
         N3["<b>第 3 步：输入 x1 x2 x3</b><br/>• 算 q、k、v：3 行，k1 v1 k2 v2 又算一遍<br/>• score：3 × 3 = 9 个"]
-        NS["<b>合计</b><br/>• 投影 1 + 2 + 3 = 6 行<br/>• score 1 + 4 + 9 = 14 个"]
+        NS["<b>合计</b><br/>投影 1 + 2 + 3 = 6 行，score 1 + 4 + 9 = 14 个"]
         N1 --> N2 --> N3 --> NS
     end
 ```
@@ -625,10 +625,10 @@ flowchart LR
     B0["<b>序列 B 的块表 #91;0#93;</b><br/>token 0–15"]
     B1["<b>序列 B 的块表 #91;1#93;</b><br/>token 16–31"]
     B2["<b>序列 B 的块表 #91;2#93;</b><br/>token 32–36"]
-    P7["<b>物理块 7</b><br/>• system prompt 前 16 个 token 的 KV<br/>• 引用计数 2"]
-    P3["<b>物理块 3</b><br/>• system prompt 后 16 个 token 的 KV<br/>• 引用计数 2"]
-    P9["<b>物理块 9</b><br/>• A 自己的 16 个 token<br/>• 已写满"]
-    P4["<b>物理块 4</b><br/>• B 自己的 5 个 token<br/>• 未写满"]
+    P7["<b>物理块 7</b><br/>system prompt 前 16 个 token 的 KV，引用计数 2"]
+    P3["<b>物理块 3</b><br/>system prompt 后 16 个 token 的 KV，引用计数 2"]
+    P9["<b>物理块 9</b><br/>A 自己的 16 个 token，已写满"]
+    P4["<b>物理块 4</b><br/>B 自己的 5 个 token，未写满"]
     A0 --> P7
     B0 --> P7
     A1 --> P3

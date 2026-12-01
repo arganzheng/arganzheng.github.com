@@ -93,7 +93,7 @@ flowchart TB
     TI -. "kernel 操作的是这一侧" .-> K
     subgraph ABI["前提：import 这个 .so 时要同时匹配的三层 ABI，任何一层不匹配都加载失败（第十章到第十二章）"]
         direction LR
-        A1["<b>CPython ABI</b><br/>• cp312<br/>• abi3"]
+        A1["<b>CPython ABI</b><br/>cp312 / abi3"]
         A2["<b>C++ 标准库 ABI</b><br/>• _GLIBCXX_USE_CXX11_ABI<br/>• GLIBCXX_3.4.x"]
         A3["<b>PyTorch C++ ABI</b><br/>• torch 版本<br/>• 编译器<br/>• CUDA"]
         A1 ~~~ A2 ~~~ A3
@@ -558,8 +558,8 @@ flowchart TB
     RUN["<b>调用被绑定的 C++ 函数</b><br/>实参取自各个 caster 的 value"]
     THROWN{"C++ 函数抛异常？"}
     RESTORE["<b>restore()</b><br/>• 把它带着的 Python 异常放回错误指示器<br/>• 返回 nullptr"]
-    TRANS["<b>交给已注册的异常翻译器</b><br/>• 设置对应的 Python 异常<br/>• 返回 nullptr"]
-    CASTRET["<b>返回值的 type_caster::cast</b><br/>• 得到 new reference<br/>• 交还解释器"]
+    TRANS["<b>交给已注册的异常翻译器</b><br/>设置对应的 Python 异常，返回 nullptr"]
+    CASTRET["<b>返回值的 type_caster::cast</b><br/>得到 new reference，交还解释器"]
     PYCALL --> GLUE --> PICK --> LOADOK
     LOADOK -->|"是"| RUN
     LOADOK -->|"否"| MORE

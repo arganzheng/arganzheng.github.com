@@ -47,12 +47,12 @@ Java 开发者常有的一个错觉是"Python 简单，随便装装就能跑"。
 %%{init: {"flowchart": {"wrappingWidth": 400}}}%%
 %% 图：从 pyproject 到运行：锁文件 → 虚拟环境 → 质量门 → wheel → 容器镜像
 flowchart TB
-    A["<b>开发者修改 pyproject.toml（第二章）</b><br/>• 元数据<br/>• 依赖声明"] -- "uv lock，审查并提交" --> B["<b>uv.lock / poetry.lock（第四章）</b><br/>解析结果与制品哈希"]
+    A["<b>开发者修改 pyproject.toml（第二章）</b><br/>元数据 + 依赖声明"] -- "uv lock，审查并提交" --> B["<b>uv.lock / poetry.lock（第四章）</b><br/>解析结果与制品哈希"]
     B -- "CI：uv sync --locked" --> C["<b>虚拟环境</b><br/>第三章"]
-    C --> D["<b>质量门（第六章）</b><br/>• ruff<br/>• mypy<br/>• pytest"]
-    D -- "构建任务" --> E["<b>产物（第七章）</b><br/>• wheel<br/>• sdist"]
-    E --> F["<b>容器镜像（第八章）</b><br/>• 多阶段构建<br/>• CUDA 基础镜像"]
-    F -- "部署平台启动" --> G["<b>ASGI 服务进程</b><br/>• 加载模型<br/>• 通过就绪检查后接流量"]
+    C --> D["<b>质量门（第六章）</b><br/>ruff、mypy、pytest"]
+    D -- "构建任务" --> E["<b>产物（第七章）</b><br/>wheel / sdist"]
+    E --> F["<b>容器镜像（第八章）</b><br/>多阶段构建、CUDA 基础镜像"]
+    F -- "部署平台启动" --> G["<b>ASGI 服务进程</b><br/>加载模型，通过就绪检查后接流量"]
     B -. "AI-Infra 的难点（第五章）：torch 的 CUDA 版本、flash-attn 的预编译轮子、同一份 lock 跨 GPU 架构" .-> F
 
 ```

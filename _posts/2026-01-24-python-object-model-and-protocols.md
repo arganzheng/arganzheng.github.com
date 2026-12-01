@@ -77,16 +77,16 @@ class Runner:
 %% 图：Runner 从定义到调用：哪些发生在导入时，哪些发生在使用时
 flowchart TB
     subgraph DEFINE["定义阶段：首次导入执行模块代码时"]
-        BODY["<b>执行 class Runner 的类体</b><br/>• def 创建函数对象<br/>• 写进类命名空间"]
+        BODY["<b>执行 class Runner 的类体</b><br/>def 创建函数对象，写进类命名空间"]
         CLS["<b>元类创建类对象</b><br/>默认由 type 处理方法与描述符"]
-        REG["<b>应用 registered 装饰器</b><br/>• 登记类对象<br/>• 再把结果绑定到 Runner"]
+        REG["<b>应用 registered 装饰器</b><br/>登记类对象，再把结果绑定到 Runner"]
         BODY --> CLS --> REG
     end
     subgraph USE["使用阶段：每次创建或调用时"]
-        OBJ["<b>Runner(model)</b><br/>• __new__ 创建实例<br/>• __init__ 写入状态"]
+        OBJ["<b>Runner(model)</b><br/>__new__ 创建实例，__init__ 写入状态"]
         CALL["<b>runner(batch)</b><br/>类型上的 __call__ → with → model(batch)"]
-        GEN["<b>runner.stream(batch)</b><br/>• 绑定方法<br/>• 调用后只创建生成器"]
-        NEXT["<b>next(g) / for</b><br/>• 恢复帧<br/>• 运行到 yield<br/>• 再次挂起"]
+        GEN["<b>runner.stream(batch)</b><br/>绑定方法，调用后只创建生成器"]
+        NEXT["<b>next(g) / for</b><br/>恢复帧，运行到 yield，再次挂起"]
         OBJ --> CALL
         OBJ --> GEN --> NEXT
     end
@@ -365,11 +365,11 @@ print(Runner3.__dict__["run"].__get__(r3, Runner3))                    # 手工�
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：同一函数通过两个实例读取时，绑定方法分别持有谁
 flowchart TB
-    F["<b>类字典中的 run 函数</b><br/>• Runner3.__dict__#91;'run'#93;<br/>• 只有一份"]
-    A["<b>a = Runner3()</b><br/>• 读取 a.run<br/>• 触发函数的 __get__"]
-    B["<b>b = Runner3()</b><br/>• 读取 b.run<br/>• 触发函数的 __get__"]
-    MA["<b>绑定方法 a.run</b><br/>• __self__ → a<br/>• __func__ → run"]
-    MB["<b>绑定方法 b.run</b><br/>• __self__ → b<br/>• __func__ → run"]
+    F["<b>类字典中的 run 函数</b><br/>Runner3.__dict__#91;'run'#93;，只有一份"]
+    A["<b>a = Runner3()</b><br/>读取 a.run，触发函数的 __get__"]
+    B["<b>b = Runner3()</b><br/>读取 b.run，触发函数的 __get__"]
+    MA["<b>绑定方法 a.run</b><br/>__self__ → a，__func__ → run"]
+    MB["<b>绑定方法 b.run</b><br/>__self__ → b，__func__ → run"]
     A --> MA
     B --> MB
     MA -- "__func__" --> F

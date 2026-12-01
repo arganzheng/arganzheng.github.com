@@ -47,9 +47,9 @@ flowchart LR
     G["梯度 $$g_t$$"] --> C["<b>裁剪</b><br/>$$g \leftarrow g \cdot \min(1, c/\lVert g \rVert)$$"]
     C --> M["<b>一阶矩 m</b><br/>$$m \leftarrow \beta_1 m + (1-\beta_1) g$$<br/>• Momentum：方向"]
     C --> V["<b>二阶矩 v</b><br/>$$v \leftarrow \beta_2 v + (1-\beta_2) g^2$$<br/>• 每参数的尺度"]
-    M --> D["<b>归一化的更新量</b><br/>$$\hat m / (\sqrt{\hat v} + \epsilon)$$<br/>• 量级 ≈ 1<br/>• 与 g 大小无关"]
+    M --> D["<b>归一化的更新量</b><br/>$$\hat m / (\sqrt{\hat v} + \epsilon)$$<br/>量级 ≈ 1，与 g 大小无关"]
     V --> D
-    D --> LR["<b>× $$\eta_t$$</b><br/>• warmup<br/>• cosine<br/>• WSD"]
+    D --> LR["<b>× $$\eta_t$$</b><br/>warmup / cosine / WSD"]
     TH["参数 $$\theta$$"] --> WD["<b>weight decay</b><br/>$$\eta_t \cdot \lambda \cdot \theta$$"]
     LR --> UPD(("−"))
     WD --> UPD

@@ -293,7 +293,7 @@ flowchart LR
         direction TB
         SVD["<b>SVD</b><br/>$$\hat W = L_1 L_2 + R$$<br/>• 前 r=32 个奇异值 → $$L_1 L_2$$（16-bit）<br/>• 剩余 R → INT4"]
     end
-    SPLIT["$$\hat X$$"] --> LR["<b>低秩分支</b><br/>$$\hat X L_1 L_2$$<br/>• 16-bit<br/>• 秩 32<br/>• FLOPs 可忽略"]
+    SPLIT["$$\hat X$$"] --> LR["<b>低秩分支</b><br/>$$\hat X L_1 L_2$$<br/>16-bit，秩 32，FLOPs 可忽略"]
     SPLIT --> Q4["<b>低比特分支</b><br/>$$Q(\hat X) \cdot Q(R)$$<br/>• INT4 Tensor Core"]
     LR --> ADD["+"]
     Q4 --> ADD
@@ -381,7 +381,7 @@ Table: DiT 特有的融合 kernel 模式
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：单卡优化的顺序：bf16 基线 → 无损装下 → 无损算快 → 几乎不可见的有损 → 可见但可接受的有损 → 多卡或换模型
 flowchart TB
-    S0["<b>bf16 eager 基线</b><br/>记录：<br/>• 每步 ms<br/>• 峰值显存<br/>• 一组固定 seed 的输出图"] --> S1["<b>无损：装下</b><br/>• 模型级 offload<br/>• VAE tiling<br/>• 视频：逐层 offload"]
+    S0["<b>bf16 eager 基线</b><br/>记录：每步 ms · 峰值显存 · 一组固定 seed 的输出图"] --> S1["<b>无损：装下</b><br/>• 模型级 offload<br/>• VAE tiling<br/>• 视频：逐层 offload"]
     S1 --> S2["<b>无损：算快</b><br/>• FA3<br/>• torch.compile（或 breakable CUDA graph）<br/>• warmup 预定义分辨率"]
     S2 --> S3["<b>有损 I：几乎不可见</b><br/>• FP8 线性层<br/>• SageAttention<br/>• 门限：PSNR > 35 dB"]
     S3 --> S4["<b>有损 II：可见但可接受</b><br/>• SVDQuant INT4（消费卡）<br/>• 跨步缓存（《跨步冗余》）<br/>• 稀疏 attention（《视频：长序列 attention》）<br/>• 门限：按产品定，PSNR 30 dB 上下"]

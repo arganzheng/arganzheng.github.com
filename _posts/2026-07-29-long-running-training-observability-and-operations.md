@@ -298,7 +298,7 @@ flowchart TB
     DCGM["<b>dcgm-exporter</b><br/>• 从驱动读 DCGM_FI_*（硬件层）<br/>• 不经过训练进程"]
     RK -->|"每 step 追加一行"| JS --> EXP
   end
-  MR["<b>metrics rank（全任务一个）</b><br/>• print_rank_last<br/>• _get_metrics_rank"]
+  MR["<b>metrics rank（全任务一个）</b><br/>print_rank_last / _get_metrics_rank"]
   TBW["<b>TensorBoard / W&B</b><br/>• 按 step 的曲线：loss、grad norm、MFU<br/>• 算法与训练工程师看"]
   PROM["<b>Prometheus</b><br/>• 每 15–60 s 抓取<br/>• 标签 job / rank / host / gpu<br/>• 一个节点一个抓取目标"]
   AM["<b>Alertmanager</b><br/>• group_by job<br/>• inhibit_rules"]

@@ -433,7 +433,7 @@ flowchart LR
     subgraph gluon["Gluon（gl）"]
         direction TB
         g1["<b>前端</b><br/>• Python AST → 直接生成带 layout 的 TTGIR<br/>• 同一个 CodeGenerator，语义函数不同"]
-        g2["<b>少量清理</b><br/>• canonicalize<br/>• ResolveAutoEncodings（gl.AutoLayout 的推断）<br/>• CombineTensorSelectAndIf<br/>• AllocateWarpGroups<br/>• OptimizeBarriers"]
+        g2["<b>少量清理</b><br/>canonicalize、ResolveAutoEncodings（gl.AutoLayout 的推断）、<br/>CombineTensorSelectAndIf、AllocateWarpGroups、OptimizeBarriers"]
         g3["TritonGPU → LLVM（同一套）"]
         g1 --> g2 --> g3
     end

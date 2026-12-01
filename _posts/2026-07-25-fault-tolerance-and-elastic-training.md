@@ -525,7 +525,7 @@ Table: inprocess.Wrapper 的组件清单
 %%{init: {"flowchart": {"wrappingWidth": 230}}}%%
 %% 图：inprocess.Wrapper 的重启循环：异常、进度停滞或心跳丢失触发全体 rank 重启，hard timeout 直接杀
 flowchart TB
-    T["<b>训练函数运行中（被 Wrapper 包裹）</b><br/>各自轮询：<br/>• MonitorThread<br/>• MonitorProcess<br/>• ProgressWatchdog"] --> E{"触发条件"}
+    T["<b>训练函数运行中（被 Wrapper 包裹）</b><br/>MonitorThread · MonitorProcess · ProgressWatchdog 各自轮询"] --> E{"触发条件"}
     E -->|"本 rank 抛异常，<br/>或进度停滞 > soft_timeout 60 s，<br/>或心跳丢失 > heartbeat_timeout 30 s"| N["<b>触发全体 rank 重启</b><br/>• MonitorThread 经内部 TCPStore 通知全部 rank<br/>• 各 rank 主线程被注入 RankShouldRestart<br/>• last_call_wait 1 s 合并并发故障"]
     E -->|"停滞 > hard_timeout 90 s"| K["<b>直接终止该 rank</b><br/>（SIGTERM → 5 s → SIGKILL）"]
     N --> A["<b>abort 与 finalize</b><br/>• abort：AbortTorchDistributed / AbortTransformerEngine，解开卡住的集合通信<br/>• finalize：ThreadedFinalize 限时清理（Megatron 的 destroy_state）"]

@@ -155,7 +155,7 @@ flowchart TB
         direction TB
         mpsA["<b>进程 A（客户端）</b><br/>独立 GPU 地址空间"] --> pipeA["CUDA_MPS_PIPE_DIRECTORY"]
         mpsB["<b>进程 B（客户端）</b><br/>独立 GPU 地址空间"] --> pipeA
-        pipeA --> server["<b>nvidia-cuda-mps-server</b><br/>• pinned mem limit<br/>• active thread %"]
+        pipeA --> server["<b>nvidia-cuda-mps-server</b><br/>pinned mem limit / active thread %"]
         server --> ctxS["单个 CUDA context"]
         ctxS --> mpsGPU["GPU（EXCLUSIVE_PROCESS，只对 server 开放）"]
         ctl["nvidia-cuda-mps-control -d"] -. "set_default_*" .-> server

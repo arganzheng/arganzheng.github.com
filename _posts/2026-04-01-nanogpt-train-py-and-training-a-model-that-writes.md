@@ -26,7 +26,7 @@ updated: 2026-11-18
 %%{init: {"flowchart": {"wrappingWidth": 540}}}%%
 %% 图：nanoGPT 从文本到续写的流水线：三个脚本与它们读写的文件
 flowchart TB
-    TXT["<b>input.txt</b><br/>莎士比亚全集，1.1 MB 文本"] --> PREP["<b>prepare.py（第二章）</b><br/>• 字符 → 整数<br/>• 65 个字符的词表"]
+    TXT["<b>input.txt</b><br/>莎士比亚全集，1.1 MB 文本"] --> PREP["<b>prepare.py（第二章）</b><br/>字符 → 整数，65 个字符的词表"]
     PREP --> BIN["<b>train.bin / val.bin、meta.pkl（第二章）</b><br/>• uint16 数组，1.0M / 0.11M 个 token<br/>• 字符表"]
     CFG["<b>配置全局变量（第三、四章）</b><br/>默认值，再由 configurator.py 覆盖"]
     MODEL["<b>model.py</b><br/>GPTConfig / GPT 的类定义"]
@@ -37,7 +37,7 @@ flowchart TB
     GB --> LOOP["<b>train.py · 训练循环（第八、九章）</b><br/>lr → 评估 → 梯度累积 × 前向 / 反向 → clip → step"]
     INIT --> LOOP
     LOOP --> CKPT["<b>out_dir/ckpt.pt（第九章）</b><br/>• model、optimizer、model_args、iter_num、best_val_loss、config<br/>• 续训时由模型初始化读回（第六章）"]
-    CKPT --> SAMPLE["<b>sample.py（第十章）</b><br/>• 加载 ckpt.pt<br/>• model.generate() 续写"]
+    CKPT --> SAMPLE["<b>sample.py（第十章）</b><br/>加载 ckpt.pt，model.generate() 续写"]
 ```
 
 - **input.txt**：原始文本，`prepare.py` 第一次运行时下载到 `data/shakespeare_char/`；训练脚本不读它。

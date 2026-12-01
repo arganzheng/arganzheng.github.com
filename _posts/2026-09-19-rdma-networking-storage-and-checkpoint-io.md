@@ -192,8 +192,8 @@ flowchart TB
         Kubelet1["kubelet 调 CNI ADD"]
         NAD["<b>NAD rdma-net</b><br/>• spec.config = CNI JSON<br/>• 注解 resourceName（host-device/sriov 才需要）"]
         Multus["<b>Multus 元插件</b><br/>读 networks 注解，取 NAD，逐个调 delegate"]
-        DefCNI["<b>默认 CNI</b><br/>• Calico<br/>• Cilium<br/>• Flannel"]
-        Delegate["<b>delegate CNI</b><br/>• ipoib<br/>• macvlan<br/>• host-device<br/>• sriov"]
+        DefCNI["<b>默认 CNI</b><br/>Calico / Cilium / Flannel"]
+        Delegate["<b>delegate CNI</b><br/>ipoib / macvlan / host-device / sriov"]
         Eth0["<b>eth0：veth + overlay IP</b><br/>• Service / NetworkPolicy / DNS 只认它<br/>• 数据走内核协议栈"]
         Net1["<b>net1：RDMA 侧 IP</b><br/>• IPoIB 子接口 / macvlan / VF<br/>• 内核接口，只承担 OOB 握手与 RoCE GID"]
     end
@@ -458,7 +458,7 @@ flowchart TB
     Publish["<b>驱动树发布到宿主机</b><br/>/run/mellanox/drivers"]
     WaitLabel["<b>节点标签</b><br/>• network.nvidia.com/operator.mofed.wait<br/>• OFED 就绪前为 true，就绪后改为 false"]
     CP["<b>GPU Operator</b><br/>ClusterPolicy.spec.driver.rdma.enabled = true"]
-    GPUDrv["<b>GPU 驱动容器 DaemonSet</b><br/>• nvidia<br/>• nvidia_uvm<br/>• nvidia_modeset"]
+    GPUDrv["<b>GPU 驱动容器 DaemonSet</b><br/>nvidia / nvidia_uvm / nvidia_modeset"]
     Peermem["<b>nvidia-peermem-ctr sidecar</b><br/>• 挂 /run/mellanox/drivers（HostToContainer）<br/>• reload_nvidia_peermem：针对当前 ib_core 编译并加载"]
     Validator["<b>validator</b><br/>lsmod 有 nvidia_peermem → 写 nvidia-peermem-ready 状态文件"]
     Ready["Pod 里 NCCL 日志出现 via NET/IB/N/GDRDMA"]
@@ -741,7 +741,7 @@ spec:
 %% 图：缓存层文件系统里一次 read() 的路径：FUSE 客户端分元数据与数据两条路，数据再按本地缓存命中与否分两条
 flowchart TB
     subgraph podside["训练 Pod"]
-        DL["<b>dataloader worker</b><br/>• open<br/>• stat<br/>• read"]
+        DL["<b>dataloader worker</b><br/>open / stat / read"]
         Mount["PVC 挂载点（FUSE 文件系统）"]
     end
     subgraph nodeside["同一节点上的 CSI node 侧"]

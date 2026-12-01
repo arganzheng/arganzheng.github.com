@@ -201,7 +201,7 @@ flowchart TB
         AG --> M1["<b>Megatron-Bridge：mcore → HF</b><br/>• QKV 按 query group 去交错再切三块<br/>• linear_fc1 切成 gate / up"]
         E --> M2["<b>改编号、拆堆叠</b><br/>• 本地编号 → 全局编号<br/>• 拆堆叠张量 → 逐专家的 HF 张量"]
     end
-    M1 & M2 --> Q["<b>在线量化 bf16 → FP8</b><br/>• 块 128 × 128<br/>• weight_scale_inv"]
+    M1 & M2 --> Q["<b>在线量化 bf16 → FP8</b><br/>块 128 × 128 + weight_scale_inv"]
     Q --> T["<b>分桶 512 MB → 传输</b><br/>NCCL 广播 / NIXL 点对点（第四章）"]
     T --> V["<b>vLLM TP = 8 × EP = 4 的每个 rank</b><br/>• load_weights 按 HF 名字找目标张量<br/>• 注意力：q / k / v 拼进 qkv_proj，取自己的 TP 切片<br/>• 专家：收自己那 64 个——来自两个训练 EP rank"]
 ```

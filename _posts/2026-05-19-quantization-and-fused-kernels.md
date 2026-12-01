@@ -417,7 +417,7 @@ flowchart TB
     subgraph ep["per-tensor / per-token / per-channel：scale 不依赖 k"]
         direction TB
         e1["载入 A_q, B_q 的一个 K tile"]
-        e2["<b>wgmma</b><br/>• acc_tc += A_q · B_q<br/>• 一套 FP32 累加器<br/>• 硬件内部精度有限"]
+        e2["<b>wgmma</b><br/>• acc_tc += A_q · B_q<br/>• 一套 FP32 累加器，硬件内部精度有限"]
         e3{"K 遍历完？"}
         e4["<b>epilogue</b><br/>• D = s_a(i) · s_b(j) · acc_tc<br/>• 转 BF16 写出"]
         e1 --> e2 --> e3
@@ -794,11 +794,11 @@ flowchart TB
     ids["<b>topk_softmax 的输出</b><br/>• topk_weights [T, k]<br/>• topk_ids [T, k]"]
     align["<b>moe_align_block_size</b><br/>按 expert 计数排序，每段 pad 到 BLOCK_M 倍数"]
     meta["<b>moe_align_block_size 的输出</b><br/>• sorted_token_ids [T·k + pad]<br/>• expert_ids [#M-tile]<br/>• num_tokens_post_padded"]
-    g1["<b>grouped GEMM #1（fused_moe_kernel）</b><br/>每个 M-tile：<br/>• A 行 = gather(sorted_token_ids)<br/>• B = W1[expert_ids[tile]]"]
+    g1["<b>grouped GEMM #1（fused_moe_kernel）</b><br/>每个 M-tile：A 行 = gather(sorted_token_ids)，B = W1[expert_ids[tile]]"]
     gu["[T·k, 2·d_ff]（gate ‖ up）"]
     act["SiLU-and-mul"]
     h["[T·k, d_ff]"]
-    g2["<b>grouped GEMM #2</b><br/>• B = W2[e]<br/>• epilogue × topk_weights"]
+    g2["<b>grouped GEMM #2</b><br/>B = W2[e]，epilogue × topk_weights"]
     o["[T·k, d]"]
     sum["<b>moe_sum / unpermute</b><br/>每 token 把 k 份加起来"]
     out["[T, d]"]
@@ -1258,10 +1258,10 @@ Table: Llama 风格 decoder layer 的 10 步 kernel 序列
 flowchart TB
     in["x [T,4096] + residual [T,4096]"]
     n1["<b>① fused_add_rms_norm</b><br/>• residual += x<br/>• xn = norm(residual)·w"]
-    qkv["<b>② QKV GEMM</b><br/>• [T,4096]×[6144,4096]ᵀ<br/>• BF16 mma.sync（T 大）<br/>• INT4 GEMV（T 小）"]
+    qkv["<b>② QKV GEMM</b><br/>• [T,4096]×[6144,4096]ᵀ<br/>• BF16 mma.sync（T 大）/ INT4 GEMV（T 小）"]
     rope["③ rope_neox（q, k 就地）"]
     cache["<b>④ reshape_and_cache</b><br/>k, v → paged KV cache"]
-    attn["<b>⑤ attention</b><br/>• prefill: flash<br/>• decode: paged"]
+    attn["<b>⑤ attention</b><br/>prefill: flash / decode: paged"]
     og["⑥ O GEMM [T,4096]×[4096,4096]ᵀ"]
     n2["<b>⑦ fused_add_rms_norm</b><br/>• residual += attn_out<br/>• xn2 = norm(residual)"]
     gu["⑧ gate_up GEMM [T,4096]×[28672,4096]ᵀ"]

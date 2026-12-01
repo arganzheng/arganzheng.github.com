@@ -23,7 +23,7 @@ date: 2026-05-09 20:00:00
 flowchart TB
     subgraph U["理解线：其他模态 → token → LLM"]
         direction TB
-        V1["<b>01 视觉编码器</b><br/>• CLIP<br/>• SigLIP<br/>• 自监督 ViT"] --> V2["<b>02 VLM 的结构</b><br/>• connector<br/>• 注入<br/>• 动态分辨率"] --> V3["<b>03 VLM 的训练</b><br/>• 数据<br/>• 阶段<br/>• 评测"]
+        V1["<b>01 视觉编码器</b><br/>CLIP / SigLIP / 自监督 ViT"] --> V2["<b>02 VLM 的结构</b><br/>• connector<br/>• 注入<br/>• 动态分辨率"] --> V3["<b>03 VLM 的训练</b><br/>• 数据<br/>• 阶段<br/>• 评测"]
         A4["<b>04 语音（上）</b><br/>• mel 谱<br/>• Whisper<br/>• codec"] --> A5["<b>05 语音（下）</b><br/>• 理解<br/>• 生成<br/>• 全双工"]
     end
     subgraph G["生成线：从噪声去噪"]

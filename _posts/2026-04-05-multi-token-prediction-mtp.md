@@ -34,10 +34,10 @@ flowchart TB
     subgraph TRAIN["训练时"]
         direction TB
         DATA["<b>一条样本：$$T + 2$$ 个连续 token</b><br/>位置 i 有两个目标：$$t_{i+1}$$ 与 $$t_{i+2}$$（第二章）"]
-        TRUNK["<b>主干：L 个 block</b><br/>• 输出每个位置的表示 $$h_i$$<br/>• 结构不因 MTP 改动"]
-        HEAD["<b>主头</b><br/>• 共享 lm_head 预测 $$t_{i+1}$$<br/>• 得到主 loss"]
+        TRUNK["<b>主干：L 个 block</b><br/>输出每个位置的表示 $$h_i$$，结构不因 MTP 改动"]
+        HEAD["<b>主头</b><br/>共享 lm_head 预测 $$t_{i+1}$$，得到主 loss"]
         MTP["<b>MTP 模块（第二章）</b><br/>• 输入：$$h_i$$ 与真实 $$t_{i+1}$$ 的 embedding<br/>• 自有参数：两个 norm、一个投影、一个 block<br/>• 共享 lm_head 预测 $$t_{i+2}$$，得到 MTP loss"]
-        LOSS["<b>总 loss（第三章）</b><br/>• 主 loss + $$\lambda$$ × MTP loss<br/>• 梯度经两个头回到主干"]
+        LOSS["<b>总 loss（第三章）</b><br/>主 loss + $$\lambda$$ × MTP loss，梯度经两个头回到主干"]
         DATA --> TRUNK
         TRUNK --> HEAD
         TRUNK --> MTP
@@ -262,8 +262,8 @@ $$D > 1$$ 时第 $$k$$ 级吃第 $$k-1$$ 级的输出和真实的 $$t_{i+k}$$，
 %% 图：MTP 当草稿的一个 decode 步：主模型一次前向验证上一步的草稿并产出新的 h，MTP 模块只多算一个 block 给出下一步的草稿
 flowchart TB
     IN["<b>主模型一次前向</b><br/>输入：上一步接受的 token 与草稿 $$\hat t_{i+2}$$（两个位置）"] --> V{"主头在草稿位置的预测<br/>与 $$\hat t_{i+2}$$ 一致？"}
-    V -->|"一致：接受"| A2["<b>本步前进 2 个 token</b><br/>• 草稿<br/>• 主头在下一位置的新 token"]
-    V -->|"不一致：拒绝"| A1["<b>本步前进 1 个 token</b><br/>• 用主头的预测替换草稿<br/>• 丢掉草稿位置的 KV"]
+    V -->|"一致：接受"| A2["<b>本步前进 2 个 token</b><br/>草稿 + 主头在下一位置的新 token"]
+    V -->|"不一致：拒绝"| A1["<b>本步前进 1 个 token</b><br/>用主头的预测替换草稿，丢掉草稿位置的 KV"]
     A2 --> D["<b>MTP 模块：一个 block + lm_head</b><br/>• 输入最新位置的 h 与刚得到的新 token<br/>• 给出下一步的草稿"]
     A1 --> D
     D --> IN

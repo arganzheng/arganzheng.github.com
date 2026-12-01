@@ -426,8 +426,8 @@ Table: ClusterQueuePreemption 的三个开关
 flowchart TB
     Start["<b>待准入 Workload W 在 ClusterQueue 里放不下</b><br/>（flavorassigner 判定需要抢占）"] --> Q1{"CQ 已用 + W 请求<br/>≤ nominalQuota？"}
     Q1 -->|"是：在自己的配额内"| Q2{"cohort 里有别的 CQ<br/>借走了我的配额？"}
-    Q2 -->|"是"| R["<b>reclaimWithinCohort</b><br/>• Never<br/>• LowerPriority<br/>• Any"]
-    Q2 -->|"否：被本 CQ 已准入的 Workload 占着"| Wq["<b>withinClusterQueue</b><br/>• Never<br/>• LowerPriority<br/>• LowerOrNewerEqualPriority"]
+    Q2 -->|"是"| R["<b>reclaimWithinCohort</b><br/>Never / LowerPriority / Any"]
+    Q2 -->|"否：被本 CQ 已准入的 Workload 占着"| Wq["<b>withinClusterQueue</b><br/>• Never / LowerPriority<br/>• LowerOrNewerEqualPriority"]
     Q1 -->|"否：要借用才放得下"| Q3{"cohort 里有空闲<br/>未用配额？"}
     Q3 -->|"有"| Borrow["<b>直接借用，不抢占</b><br/>（受 borrowingLimit / lendingLimit 限制）"]
     Q3 -->|"没有"| B["<b>borrowWithinCohort.policy</b><br/>• Never / LowerPriority<br/>• 受害者优先级 ≤ maxPriorityThreshold"]

@@ -30,13 +30,13 @@ date: 2026-04-07 10:00:00
 %% 图：一张图在多模态 LLM 里的全程：像素 → patch → vision encoder → connector → image token → decoder 的 prefill 与 KV，各步标出所在章节
 flowchart TB
     IMG["<b>一张图</b><br/>1024 × 1024 像素"] --> P["<b>patchify（第二章）</b><br/>• 切成 14 × 14 的小方块<br/>• 约 5000 个 patch，每个先拉直成向量"]
-    P --> ENC["<b>vision encoder（第二章）</b><br/>• ViT，一个独立的 Transformer<br/>• 每个 patch 变成一个 $$d_{vit}$$ 维向量<br/>• patch 之间做 attention"]
-    ENC --> CON["<b>connector：2×2 合并 + MLP（第三章）</b><br/>• ÷4 变成约 1300 个向量<br/>• 投影到 decoder 的 $$d_{model}$$ 维"]
+    P --> ENC["<b>vision encoder（第二章）</b><br/>• ViT，一个独立的 Transformer<br/>• 每个 patch 变成一个 $$d_{vit}$$ 维向量，patch 之间做 attention"]
+    ENC --> CON["<b>connector：2×2 合并 + MLP（第三章）</b><br/>÷4 变成约 1300 个向量，并投影到 decoder 的 $$d_{model}$$ 维"]
     TXT["<b>文字 prompt</b><br/>请描述这张图"] --> TOK["<b>tokenizer + embedding 表</b><br/>→ 文字 token 的 embedding"]
-    CON --> SEQ["<b>拼成一个序列（第四章）</b><br/>[文字 token] [约 1300 个 image token] [文字 token]<br/>• 每个位置都是一个 $$d_{model}$$ 维向量<br/>• decoder 分不出谁来自图"]
+    CON --> SEQ["<b>拼成一个序列（第四章）</b><br/>[文字 token] [约 1300 个 image token] [文字 token]<br/>每个位置都是一个 $$d_{model}$$ 维向量，decoder 分不出谁来自图"]
     TOK --> SEQ
     SEQ --> DEC["<b>decoder（第四章）</b><br/>• 照常 prefill<br/>• 逐 token 生成文字"]
-    DEC --> KVC["<b>image token 的 KV（第四章）</b><br/>• 每层给每个 image token 留一份 K、V<br/>• decode 每一步都读<br/>• 活到请求结束"]
+    DEC --> KVC["<b>image token 的 KV（第四章）</b><br/>• 每层给每个 image token 留一份 K、V<br/>• decode 每一步都读，活到请求结束"]
     ENC -. "另一条路线（第五章）：不进序列，<br/>作 cross-attention 的 K、V" .-> DEC
 ```
 
@@ -304,9 +304,9 @@ flowchart LR
     subgraph B["cross-attention 注入（Llama 3.2 Vision）"]
         direction TB
         B1["<b>输入序列</b><br/>只有文字 token"]
-        B0["<b>图片特征</b><br/>• 6404 个向量<br/>• 不进序列"]
+        B0["<b>图片特征</b><br/>6404 个向量，不进序列"]
         B2["<b>32 层自注意力</b><br/>Q、K、V 都来自文字"]
-        B3["<b>8 层 cross-attention</b><br/>• Q 来自文字<br/>• K、V 来自图片特征"]
+        B3["<b>8 层 cross-attention</b><br/>Q 来自文字，K、V 来自图片特征"]
         B4["<b>两份 KV</b><br/>• 文字 KV：32 层 × 文字长度<br/>• 图片 K、V：8 层 × 6400，200 MiB，大小固定"]
         B1 --> B2 --> B4
         B1 --> B3

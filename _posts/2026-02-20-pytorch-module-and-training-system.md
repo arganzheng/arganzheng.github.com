@@ -1612,7 +1612,7 @@ save 时是“收集所有会影响后续训练轨迹的状态”，resume 时�
 %% 图：save 时收集的全部状态：模型、优化器、scheduler、scaler、进度、RNG 与 Sampler 位置
 flowchart TB
     subgraph trainer["训练器持有的状态（save 时收集）"]
-        S1["<b>model.state_dict()</b><br/>• 参数<br/>• 持久化 Buffer"]
+        S1["<b>model.state_dict()</b><br/>参数 + 持久化 Buffer"]
         S2["<b>optimizer.state_dict()</b><br/>• exp_avg / exp_avg_sq<br/>• step / param_groups"]
         S3["<b>scheduler.state_dict()</b><br/>• last_epoch<br/>• base_lrs"]
         S4["<b>scaler.state_dict()</b><br/>• 当前 scale<br/>• growth_tracker"]

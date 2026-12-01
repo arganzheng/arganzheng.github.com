@@ -23,7 +23,7 @@ flowchart TB
     TXT["<b>文本</b><br/>分词成一串 token 编号"]
     subgraph M["模型：同一套结构和参数，训练与推理共用"]
         direction TB
-        EMB["<b>embedding</b><br/>• token 表 + 位置表<br/>• 编号 → 向量"]
+        EMB["<b>embedding</b><br/>token 表 + 位置表：编号 → 向量"]
         BLK["<b>N 个 block</b><br/>• attention 子层 + FFN 子层<br/>• 各带残差连接与 LayerNorm"]
         HEAD["<b>lm_head</b><br/>向量 → 词表上每个词的分数"]
         EMB --> BLK --> HEAD

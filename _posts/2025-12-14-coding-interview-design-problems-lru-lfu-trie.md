@@ -383,7 +383,7 @@ static class Trie {
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 320}}}%%
 flowchart TB
-    A["<b>words = [oath, pea, eat, rain]</b><br/>建成一棵 Trie，root 下四条链<br/>• o-a-t-h<br/>• p-e-a<br/>• e-a-t<br/>• r-a-i-n"] --> B["从每个格子 DFS(i, j, node=root)"]
+    A["<b>words = [oath, pea, eat, rain]</b><br/>建成一棵 Trie<br/>root 下四条链：o-a-t-h · p-e-a · e-a-t · r-a-i-n"] --> B["从每个格子 DFS(i, j, node=root)"]
     B --> C["board[i][j] 不在 node.children → 返回（整条分支剪掉）"]
     B --> D["在：node = child；child.end → 收集单词、置 end=False（去重）"]
     D --> E["标记格子 '#'，四方向递归，恢复"]

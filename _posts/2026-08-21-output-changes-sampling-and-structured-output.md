@@ -197,7 +197,7 @@ flowchart TB
     PRE --> GR["<b>greedy 分支</b><br/>argmax(logits)，整张一起算"]
     PRE --> TEMP["<b>温度：logits / temperature</b><br/>（greedy 行的温度先换成 1）"]
     TEMP --> MINP["<b>argmax-invariant 处理器</b><br/>默认只有 min_p"]
-    MINP --> TKP["<b>top_k / top_p</b><br/>• Triton<br/>• FlashInfer<br/>• 逐行 sort"]
+    MINP --> TKP["<b>top_k / top_p</b><br/>Triton / FlashInfer / 逐行 sort"]
     TKP --> RND["<b>随机采样</b><br/>• argmax(probs / Exp(1) 噪声)<br/>• 带 seed 的行单独覆盖噪声"]
     GR --> ALLG["all_greedy？直接返回 greedy"]
     GR --> WH["<b>按行合流</b><br/>• torch.where(temperature < eps, greedy, random)<br/>• 逐行选择，不拆 batch"]

@@ -32,7 +32,7 @@ flowchart TB
     end
     subgraph GPU["显存：CUDA 缓存分配器"]
         direction TB
-        G1["<b>最后一个存储使用者释放后</b><br/>显存可能留在 PyTorch 缓存池"] --> G2["<b>三个读数</b><br/>• allocated 看活跃张量<br/>• reserved 看分配器保留<br/>• nvidia-smi 还含上下文等额外开销"]
+        G1["<b>最后一个存储使用者释放后</b><br/>显存可能留在 PyTorch 缓存池"] --> G2["<b>三个读数</b><br/>• allocated 看活跃张量，reserved 看分配器保留<br/>• nvidia-smi 还含上下文等额外开销"]
     end
     PY --- NAT --- GPU
     X["<b>一次请求里的缓冲区</b><br/>• 请求创建包装对象 → 转换分配缓冲区 → 缓存或视图保留引用<br/>• 释放引用后，缓冲区何时可复用由其所有者决定"] -.-> NAT
@@ -212,7 +212,7 @@ NumPy 数组通常将数据存储在连续的原生内存中，避免为每个�
 flowchart TB
     subgraph L["list：values = [float(i) for i in range(1_000_000)]"]
         direction TB
-        LH["<b>list 对象</b><br/>• 对象头<br/>• 长度<br/>• ob_item 指针"] --> LP["<b>指针数组 ob_item</b><br/>每格 8 B × 1,000,000 ≈ 8 MB"]
+        LH["<b>list 对象</b><br/>对象头 + 长度 + ob_item 指针"] --> LP["<b>指针数组 ob_item</b><br/>每格 8 B × 1,000,000 ≈ 8 MB"]
         LP --> F0["<b>float 对象 0.0</b><br/>• ob_refcnt 8 B<br/>• ob_type 8 B<br/>• 数值 8 B<br/>• 共 24 B"]
         LP --> F1["<b>float 对象 1.0</b><br/>24 B"]
         LP --> FN["……共 1,000,000 个，≈ 24 MB"]

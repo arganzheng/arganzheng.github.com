@@ -153,9 +153,9 @@ Table: retry 的三层：配置层、装饰层、运行层
 %% 图：参数化装饰器的定义阶段与调用阶段
 flowchart TB
     subgraph DEF["定义阶段：执行这条 def 时"]
-        EXPR["<b>求值 retry(3)</b><br/>• 返回 decorator<br/>• 记住 max_attempts = 3"]
+        EXPR["<b>求值 retry(3)</b><br/>返回 decorator，记住 max_attempts = 3"]
         FUNC["<b>创建原函数对象 f</b><br/>函数体此时不运行"]
-        WRAP["<b>应用 decorator(f)</b><br/>• 返回 wrapper<br/>• 把名称 predict 绑定到它"]
+        WRAP["<b>应用 decorator(f)</b><br/>返回 wrapper，把名称 predict 绑定到它"]
         EXPR --> FUNC --> WRAP
     end
     subgraph RUN["调用阶段：执行 predict(5) 时"]

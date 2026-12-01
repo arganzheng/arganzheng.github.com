@@ -51,7 +51,7 @@ flowchart TB
         direction TB
         cu["<b>my_ops.cu</b><br/>kernel + host 包装（第九章）"]
         fat["<b>fatbin（嵌在 .so 里）</b><br/>每个 -gencode 目标一份 SASS，外加 PTX（第八章）"]
-        reg["<b>算子注册（第九章）</b><br/>• TORCH_LIBRARY schema<br/>• CUDA 实现<br/>• register_fake"]
+        reg["<b>算子注册（第九章）</b><br/>TORCH_LIBRARY schema + CUDA 实现 + register_fake"]
         op["<b>torch.ops.my_ops.rms_norm</b><br/>eager 与 torch.compile 都经 Dispatcher 调到它（第九章）"]
         vllm["<b>接入 vLLM</b><br/>torch_bindings.cpp → _custom_ops.py → 层里的选择分支（第十章）"]
         gate["<b>守门</b><br/>• pytest + opcheck（第六章）<br/>• benchmark 与回归阈值（第七章）<br/>• PR 与 CI 硬件矩阵（第十一章）"]
@@ -464,9 +464,9 @@ flowchart TB
     occ -- "低" --> occlo
     occ -- "够" --> stall
 
-    s1["<b>long scoreboard</b><br/>访存延迟未隐藏：<br/>• ILP（多个独立加载在飞）<br/>• 向量化<br/>• cp.async 流水"]
-    s2["<b>MIO / short scoreboard</b><br/>shared 访问过多或 bank conflict：<br/>• 寄存器分块<br/>• swizzle<br/>• ldmatrix"]
-    s3["<b>barrier</b><br/>同步太多：<br/>• 双缓冲减同步<br/>• warp 级独立工作<br/>• 减小 block"]
+    s1["<b>long scoreboard</b><br/>访存延迟未隐藏：<br/>ILP（多个独立加载在飞）、<br/>向量化、cp.async 流水"]
+    s2["<b>MIO / short scoreboard</b><br/>shared 访问过多或 bank conflict：<br/>寄存器分块、swizzle、ldmatrix"]
+    s3["<b>barrier</b><br/>同步太多：双缓冲减同步、<br/>warp 级独立工作、减小 block"]
     s4["<b>其他主导 stall</b><br/>• LG throttle → 访存指令太碎：向量化<br/>• math pipe throttle → 其实 compute-bound<br/>• no instruction → 展开过度，减代码体积"]
     stall --> s1
     stall --> s2
@@ -995,7 +995,7 @@ flowchart TB
     disp["<b>Dispatcher</b><br/>按输入 tensor 的 device / 是否 Fake 选实现"]
     schema["<b>TORCH_LIBRARY(my_ops)</b><br/>• schema: rms_norm(Tensor x, Tensor w, float eps) -> Tensor<br/>• 声明输入输出与可变性"]
     cuda["<b>TORCH_LIBRARY_IMPL(my_ops, CUDA)</b><br/>真正 launch kernel"]
-    fake["<b>register_fake / Meta</b><br/>• 只算输出 shape、dtype、device<br/>• 不碰数据"]
+    fake["<b>register_fake / Meta</b><br/>只算输出 shape · dtype · device，不碰数据"]
     eager["<b>eager 执行</b><br/>真实 CUDA tensor"]
     compile["<b>torch.compile / torch.export</b><br/>• Dynamo 用 fake kernel 追踪形状<br/>• 算子成为图中一个不透明节点（不 graph break）"]
     check["<b>torch.library.opcheck</b><br/>• 校验 schema<br/>• fake 与真实实现一致<br/>• autograd / 别名声明"]
@@ -1328,13 +1328,13 @@ flowchart TB
 flowchart TB
     idea["动机：哪个模型 / shape / 现有 kernel 离 Roofline 差多少"]
     rfc["<b>① 开 issue / RFC</b><br/>• 方案<br/>• 架构与 dtype 范围<br/>• benchmark 计划<br/>• 等 maintainer 正面回应"]
-    impl["<b>② 实现</b><br/>• csrc/ kernel<br/>• ops.h<br/>• torch_bindings.cpp<br/>• CMakeLists<br/>• _custom_ops.py<br/>• 层里的选择逻辑"]
-    test["<b>③ 正确性（tests/kernels/）</b><br/>• FP32 参考<br/>• 按 dtype 的 tolerance<br/>• 边界 shape<br/>• 非连续输入<br/>• opcheck"]
+    impl["<b>② 实现</b><br/>csrc/ kernel + ops.h + torch_bindings.cpp + CMakeLists<br/>+ _custom_ops.py + 层里的选择逻辑"]
+    test["<b>③ 正确性（tests/kernels/）</b><br/>FP32 参考、按 dtype 的 tolerance<br/>边界 shape、非连续输入、opcheck"]
     bench["<b>④ benchmark</b><br/>• warmup<br/>• L2 flush<br/>• 中位数<br/>• 多 shape × 多 GPU（≥ A100 + H100）的 before/after 表"]
     eval{"改变了数值行为？<br/>（量化、累加顺序）"}
     lmeval["<b>模型评测</b><br/>lm_eval GSM8K 等"]
     lint["<b>⑤ pre-commit run --all-files</b><br/>• ruff / clang-format / mypy<br/>• git commit -s（DCO）"]
-    pr["<b>⑥ PR</b><br/>• Purpose<br/>• Test Plan<br/>• Test Result<br/>• AI 辅助声明"]
+    pr["<b>⑥ PR</b><br/>Purpose / Test Plan / Test Result<br/>+ AI 辅助声明"]
     review["<b>⑦ review</b><br/>该不该有 → 正确性边界 → 数值 →<br/>多架构 fallback → 编译时间与体积 → 复用 → benchmark 可信度"]
     ci["<b>⑧ CI 硬件矩阵</b><br/>• Buildkite kernels.yaml 按 source_file_dependencies 触发<br/>• 指定 device: h100 / b200"]
     merge["合入"]

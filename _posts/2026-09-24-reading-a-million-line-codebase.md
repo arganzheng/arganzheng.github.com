@@ -328,10 +328,10 @@ flowchart TB
     A["<b>vllm serve</b>"] --> B["<b>pyproject.toml</b><br/>[project.scripts]"]
     B --> C["<b>vllm/entrypoints/cli/main.py</b><br/>main()"]
     C --> D["<b>vllm/entrypoints/cli/serve.py</b><br/>ServeSubcommand.cmd()"]
-    D --> E["<b>vllm/entrypoints/openai/api_server.py</b><br/>• run_server()<br/>• build_async_engine_client_from_engine_args()"]
+    D --> E["<b>vllm/entrypoints/openai/api_server.py</b><br/>run_server() / build_async_engine_client_from_engine_args()"]
     E --> F["<b>vllm/v1/engine/async_llm.py</b><br/>AsyncLLM"]
     F --> G["<b>vllm/v1/engine/core_client.py</b><br/>EngineCoreClient"]
-    G --> H["<b>vllm/v1/engine/core.py</b><br/>• EngineCore<br/>• EngineCoreProc"]
+    G --> H["<b>vllm/v1/engine/core.py</b><br/>EngineCore / EngineCoreProc"]
     H --> I["<b>vllm/v1/core/sched/</b><br/>调度器"]
 ```
 
@@ -401,8 +401,8 @@ rg -ln 'void rms_norm\(' csrc
 %% 图：vLLM 版的一行链：_custom_ops 到 .cu
 flowchart TB
     A["<b>vllm/model_executor/layers/&lt;layer&gt;.py</b>"] --> B["<b>vllm/_custom_ops.py（或 vllm/kernels/vllm_c.py 的 IR 实现）</b><br/>def &lt;name&gt;()：torch.ops._C.&lt;name&gt;(...)"]
-    B -->|CUDA| C["<b>csrc/libtorch_stable/torch_bindings.cpp</b><br/>• ops.def(#quot;&lt;name&gt;(...)#quot;)<br/>• ops.impl(...)"]
-    B -->|CPU| D["<b>csrc/cpu/torch_bindings.cpp</b><br/>• ops.def(#quot;&lt;name&gt;(...)#quot;)<br/>• ops.impl(..., torch::kCPU, ...)"]
+    B -->|CUDA| C["<b>csrc/libtorch_stable/torch_bindings.cpp</b><br/>ops.def(#quot;&lt;name&gt;(...)#quot;) / ops.impl(...)"]
+    B -->|CPU| D["<b>csrc/cpu/torch_bindings.cpp</b><br/>ops.def(#quot;&lt;name&gt;(...)#quot;) / ops.impl(..., torch::kCPU, ...)"]
     C --> E["<b>csrc/libtorch_stable/&lt;kernel&gt;.cu</b>"]
     D --> F["<b>csrc/cpu/&lt;kernel&gt;.cpp</b>"]
 ```

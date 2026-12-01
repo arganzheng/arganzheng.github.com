@@ -439,7 +439,7 @@ SGLang 把 PD 分离做成了 `disaggregation/` 下的完整模块，`--disaggre
 flowchart LR
     subgraph VL["vLLM"]
         direction LR
-        VP["<b>外部 proxy</b><br/>• 示例脚本<br/>• 第三方项目"] --> VPP["<b>P 实例</b><br/>• Scheduler + KVConnector<br/>• save_kv_layer<br/>• get_finished"]
+        VP["<b>外部 proxy</b><br/>示例脚本 / 第三方项目"] --> VPP["<b>P 实例</b><br/>• Scheduler + KVConnector<br/>• save_kv_layer<br/>• get_finished"]
         VP --> VDD["<b>D 实例</b><br/>• Scheduler + KVConnector<br/>• start_load_kv<br/>• 匹配 ≠ 就绪"]
         VPP -.->|"NIXL / Mooncake / LMCache"| VDD
     end

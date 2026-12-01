@@ -31,7 +31,7 @@ catalog: true
 flowchart LR
     F{"应用形态"} --> S["<b>单步</b><br/>• 结果：准确率 / F1 / rubric<br/>• 形式：格式遵循率、schema 通过率、拒答正确率"]
     F --> RG["<b>RAG</b><br/>（分开评，《检索评测与运营》）<br/>• 检索侧：recall@k、nDCG<br/>• 生成侧：faithfulness、引用准确"]
-    F --> AG["<b>agent</b><br/>（《可靠性、评测与运营 agent》）<br/>结果之外看过程：<br/>• 步数<br/>• 越权<br/>• 工具选择<br/>• 部分结果<br/>• 成本"]
+    F --> AG["<b>agent</b><br/>结果之外看过程：步数、越权、<br/>工具选择、部分结果、成本<br/>（《可靠性、评测与运营 agent》）"]
     F --> MT["<b>多轮</b><br/>• 策略遵循<br/>• 轮数<br/>• 目标达成<br/>• 上下文丢失点"]
     S & RG & AG & MT --> X["<b>所有形态都并列报</b><br/>（按分布看、跑 n 次，按类型分层）<br/>• 成本 / 任务<br/>• p95 延迟<br/>• 安全（红队通过率）"]
 

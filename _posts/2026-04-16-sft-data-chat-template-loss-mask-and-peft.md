@@ -86,7 +86,7 @@ flowchart LR
         direction TB
         P1["<b>真实用户 prompt</b><br/>• 脱敏<br/>• 去重<br/>• 按能力分类"]
         P2["<b>人写 prompt</b><br/>按能力分桶定向补"]
-        P3["<b>合成 prompt</b><br/>• Self-Instruct<br/>• Evol<br/>• Magpie"]
+        P3["<b>合成 prompt</b><br/>Self-Instruct / Evol / Magpie"]
     end
     subgraph R["回答侧"]
         direction TB
@@ -94,7 +94,7 @@ flowchart LR
         R2["强模型生成"]
         R3["<b>当前模型采样 K 条</b><br/>→ 奖励模型 / 验证器选最好"]
     end
-    P1 & P2 & P3 --> F["<b>过滤</b><br/>• 规则<br/>• LLM 打分<br/>• 去重<br/>• 对评测集去污染"]
+    P1 & P2 & P3 --> F["<b>过滤</b><br/>• 规则 · LLM 打分 · 去重<br/>• 对评测集去污染"]
     R1 & R2 & R3 --> F
     F --> B["按能力分桶 → 配比 → SFT 集"]
 

@@ -49,7 +49,7 @@ flowchart TB
         CS2 --> CK
     end
     subgraph B["序列级"]
-        BT["`教师**生成** y`"] --> BS["<b>学生在 y 上 SFT</b><br/>• 交叉熵<br/>• 硬标签"]
+        BT["`教师**生成** y`"] --> BS["<b>学生在 y 上 SFT</b><br/>交叉熵，硬标签"]
     end
     subgraph A["logits 级"]
         A1["数据 / 教师的序列 y"] --> AT["<b>教师前向</b><br/>$$p_T(\cdot \mid \text{前缀})$$"]

@@ -1155,10 +1155,10 @@ Capacity Factor 减小：
 %% 图：EP 的两次 All-to-All：dispatch 把 token 送到持有对应 Expert 的卡，combine 再送回来
 graph LR
     subgraph G0["GPU 0（持有 Expert 0–3）"]
-        A0["<b>本地 token</b><br/>• 去 E0–3 的<br/>• 去 E4–7 的"] --> X0["<b>Expert 0–3</b><br/>GEMM"]
+        A0["<b>本地 token</b><br/>去 E0–3 的 + 去 E4–7 的"] --> X0["<b>Expert 0–3</b><br/>GEMM"]
     end
     subgraph G1["GPU 1（持有 Expert 4–7）"]
-        A1["<b>本地 token</b><br/>• 去 E4–7 的<br/>• 去 E0–3 的"] --> X1["<b>Expert 4–7</b><br/>GEMM"]
+        A1["<b>本地 token</b><br/>去 E4–7 的 + 去 E0–3 的"] --> X1["<b>Expert 4–7</b><br/>GEMM"]
     end
     A0 <-.->|"All-to-All Dispatch"| A1
     X0 <-.->|"All-to-All Combine"| X1

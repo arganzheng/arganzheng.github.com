@@ -167,7 +167,7 @@ flowchart TB
     end
     subgraph w8["W8A8（FP8 / INT8）"]
         direction TB
-        h8["<b>HBM：FP8/INT8 权重 + scale</b><br/>读 1/2 的字节"] --> tc8["<b>FP8/INT8 Tensor Core GEMM</b><br/>• 算力 2×<br/>• 累加 FP32/INT32"]
+        h8["<b>HBM：FP8/INT8 权重 + scale</b><br/>读 1/2 的字节"] --> tc8["<b>FP8/INT8 Tensor Core GEMM</b><br/>算力 2×，累加 FP32/INT32"]
         a8["<b>activations 在线量化</b><br/>• per-token 算 max → FP8/INT8<br/>• SmoothQuant 先 ÷ s"] --> tc8
         tc8 --> ep["<b>epilogue：× $$s_w$$ × $$s_a$$</b><br/>乘回 BF16"]
         ep --> o8["BF16 输出"]

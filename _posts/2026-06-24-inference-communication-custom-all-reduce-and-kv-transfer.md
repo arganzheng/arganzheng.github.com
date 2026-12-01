@@ -394,7 +394,7 @@ flowchart TB
     Q3{"should_use_fi_ar"}
     B3["<b>FlashInfer all-reduce</b><br/>需 VLLM_ALLREDUCE_USE_FLASHINFER=1"]
     Q4{"should_custom_ar<br/>字节数是 16 的倍数、weak contiguous、<br/>字节数 < max_size"}
-    B4["<b>custom all-reduce（第三章）</b><br/>• IPC 映射<br/>• flag barrier<br/>• 一个 kernel"]
+    B4["<b>custom all-reduce（第三章）</b><br/>IPC 映射 + flag barrier + 一个 kernel"]
     Q5{"should_use_symm_mem<br/>dtype 是 BF16、字节数 ≤ max_size"}
     B5["<b>torch symmetric memory</b><br/>multimem 或 two-shot（本章第 4 节）"]
     Q6{"pynccl_comm 存在且未禁用"}

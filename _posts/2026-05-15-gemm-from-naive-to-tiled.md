@@ -83,7 +83,7 @@ flowchart TB
     v1["<b>v1 naive</b><br/>• 一线程一输出，操作数全从全局读<br/>• I_HBM = 0.25<br/>• ~1–3%"]
     v2["<b>v2 shared 分块</b><br/>• 32×32 tile 进 shared，block 内复用<br/>• I_HBM = 8<br/>• ~10–20%"]
     v3["<b>v3 寄存器分块</b><br/>• 每线程 8×8 外积，128×128 tile<br/>• I_HBM = 32<br/>• I_smem = 2<br/>• ~40–60%"]
-    v4["<b>v4 加载优化</b><br/>• float4 LDG/LDS<br/>• A 转置存入<br/>• ~55–70%"]
+    v4["<b>v4 加载优化</b><br/>• float4 LDG/LDS + A 转置存入<br/>• ~55–70%"]
     v5["<b>v5 cp.async 流水</b><br/>• 3-stage 环形 buffer，每 tile 1 次同步<br/>• ~70–80%"]
     cublas["<b>cuBLAS</b><br/>• warp tile 重映射<br/>• swizzle<br/>• epilogue 重排<br/>• ~85–95%"]
 

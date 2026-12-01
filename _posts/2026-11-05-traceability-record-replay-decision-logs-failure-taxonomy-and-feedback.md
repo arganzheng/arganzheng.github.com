@@ -259,7 +259,7 @@ flowchart TB
     D --> FIX["修：prompt / 检索 / 工具 / 策略 / 模型"]
     FIX --> E["<b>用例进评测集（回归）</b><br/>非模型改动 → 录制回放验证"]
     E --> G["门禁（第四篇）→ 发布"]
-    G --> CL["<b>闭环</b><br/>• 反馈标「已修」<br/>• 该类分布下降<br/>• 产品允许则告诉用户"]
+    G --> CL["<b>闭环</b><br/>• 反馈标「已修」· 该类分布下降<br/>• 产品允许则告诉用户"]
     classDef in fill:#fdecea,stroke:#c0392b,color:#222
     classDef step fill:#fff7e0,stroke:#c98a00,color:#222
     classDef ok fill:#eefaf0,stroke:#4d9a5c,color:#222

@@ -568,12 +568,12 @@ Megatron 整条管线的各个环节**分别在哪里跑**——离线一次、�
 flowchart TB
     subgraph OFF["离线，一次性（CPU 集群）"]
         J["JSONL 文本"]
-        P["<b>tools/preprocess_data.py</b><br/>• tokenize<br/>• append EOD"]
+        P["<b>tools/preprocess_data.py</b><br/>tokenize + append EOD"]
         BIN["<b>.bin / .idx</b><br/>• .bin：token id 裸字节<br/>• .idx：长度、偏移、文档边界"]
     end
     subgraph R0["启动时，仅 rank 0（helpers.cpp），其余 rank 等待"]
-        IDX["<b>GPTDataset 三索引</b><br/>• document<br/>• sample<br/>• shuffle"]
-        BL["<b>BlendedDataset 两索引</b><br/>• dataset_index<br/>• dataset_sample_index"]
+        IDX["<b>GPTDataset 三索引</b><br/>document / sample / shuffle"]
+        BL["<b>BlendedDataset 两索引</b><br/>dataset_index / dataset_sample_index"]
         CACHE["<b>path_to_cache/*.npy</b><br/>文件名含全部配置的哈希"]
     end
     subgraph ALL["每个 rank，启动时"]

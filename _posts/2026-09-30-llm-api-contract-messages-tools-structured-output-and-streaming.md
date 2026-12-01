@@ -81,7 +81,7 @@ Anthropic 的 `system` 也是块列表，这是它的 `cache_control` 能精确�
 flowchart LR
     subgraph IN["一条 user 消息"]
         direction TB
-        I1["<b>文本块</b><br/>「这张发票的总额是多少？」"] ~~~ I2["<b>图片块</b><br/>• base64 / URL<br/>• 折成几百到一千多 token"] ~~~ I3["<b>文件块</b><br/>PDF"]
+        I1["<b>文本块</b><br/>「这张发票的总额是多少？」"] ~~~ I2["<b>图片块</b><br/>base64 / URL，折成几百到一千多 token"] ~~~ I3["<b>文件块</b><br/>PDF"]
     end
     subgraph OUT["一条 assistant 消息"]
         direction TB
@@ -337,7 +337,7 @@ Table: 适配层的五个职责
 %%{init: {"flowchart": {"wrappingWidth": 260}}}%%
 %% 图：中间层的位置——业务代码只看到一种内部的消息、工具调用、流式事件和用量表示；四家适配器各一个文件，契约变更只改对应文件；原始请求与响应从这里记进 trace
 flowchart TB
-    B["<b>业务代码 / agent 循环</b><br/>只认内部表示：<br/>• Message<br/>• ToolCall<br/>• StreamEvent<br/>• Usage"] --> M
+    B["<b>业务代码 / agent 循环</b><br/>只认内部表示：Message · ToolCall · StreamEvent · Usage"] --> M
     subgraph M["中间层：五个职责"]
         direction LR
         M1["归一化消息"] ~~~ M2["<b>归一化工具协议</b><br/>字符串 ↔ 对象"] ~~~ M3["归一化流式事件"] ~~~ M4["<b>归一化用量</b><br/>四类 token 分开记"] ~~~ M5["记录原始请求 / 响应 → trace"]

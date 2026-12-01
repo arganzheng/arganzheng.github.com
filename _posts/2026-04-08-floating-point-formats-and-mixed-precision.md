@@ -24,12 +24,12 @@ date: 2026-04-08 10:00:00
 %% 图：混合精度训练一步里每个量的格式、字节数与数值丢失的位置
 flowchart TB
     FMT["<b>浮点格式（第二、三章）</b><br/>• 指数位决定范围<br/>• 尾数位决定精度"]
-    M["<b>master 权重 · FP32（第六章）</b><br/>• 4 B / 参数<br/>• 更新只作用于它"]
-    C["<b>权重副本 · BF16 / FP16 / FP8（第六、七章）</b><br/>• 2 B 或 1 B / 参数<br/>• 转换时舍入一次"]
+    M["<b>master 权重 · FP32（第六章）</b><br/>4 B / 参数，更新只作用于它"]
+    C["<b>权重副本 · BF16 / FP16 / FP8（第六、七章）</b><br/>2 B 或 1 B / 参数，转换时舍入一次"]
     G["<b>GEMM：低精度输入，FP32 累加器（第五章）</b><br/>在 BF16 里累加会大数吃小数"]
     A["<b>激活 · BF16（第四章）</b><br/>残差相加、norm 的均方、softmax 上转 FP32 算"]
     L["<b>loss · FP32（第六章）</b><br/>FP16 训练在这里乘放大系数 S"]
-    GR["<b>梯度 · BF16 / FP16 / FP8 E5M2（第三、六章）</b><br/>• FP16 里太小的下溢成 0<br/>• 放大过头溢出成 inf"]
+    GR["<b>梯度 · BF16 / FP16 / FP8 E5M2（第三、六章）</b><br/>FP16 里太小的下溢成 0，放大过头溢出成 inf"]
     O["<b>优化器状态 m、v · FP32（第六章）</b><br/>各 4 B / 参数"]
     U["<b>更新 w ← w + Δw · FP32（第六章）</b><br/>放在 BF16 里做：1.0 + 0.001 = 1.0"]
     I["<b>推理（第八章）</b><br/>只剩权重副本、激活和 KV cache"]
@@ -352,13 +352,13 @@ Micikevicius 等 2017 提出的混合精度训练包含三个部件，后来所�
 flowchart TB
     master["FP32 master weights w"]
     cast["<b>cast 为 BF16/FP16 副本</b><br/>(FP32 → BF16 对低 16 位舍入)"]
-    fwd["<b>前向 GEMM</b><br/>• 输入 BF16<br/>• Tensor Core 累加 FP32<br/>• 输出 BF16"]
+    fwd["<b>前向 GEMM</b><br/>输入 BF16, Tensor Core 累加 FP32, 输出 BF16"]
     loss["loss (FP32 标量)"]
     scale["× S  仅 FP16 需要 loss scaling"]
     bwd["<b>反向 GEMM</b><br/>激活梯度、权重梯度均为 BF16"]
     grad["低精度梯度 g·S"]
     unscale["<b>转 FP32, ÷ S</b><br/>检查 inf/NaN, 有则跳过本步"]
-    opt["<b>Adam 更新 (全 FP32)</b><br/>• m, v 更新<br/>• w ← w + Δw"]
+    opt["<b>Adam 更新 (全 FP32)</b><br/>m, v 更新, w ← w + Δw"]
     master --> cast --> fwd --> loss --> scale --> bwd --> grad --> unscale --> opt --> master
     fwd -.->|"保存的激活 (BF16)"| bwd
     classDef fp32 fill:#d6eaf8,stroke:#2e6da4;

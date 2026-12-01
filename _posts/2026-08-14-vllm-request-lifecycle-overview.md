@@ -87,7 +87,7 @@ flowchart TB
 
     subgraph CP["控制面 · CPU · 只处理元数据"]
         direction TB
-        API["<b>API Server</b><br/>• FastAPI<br/>• uvicorn"]
+        API["<b>API Server</b><br/>FastAPI + uvicorn"]
         AsyncLLM["<b>AsyncLLM</b><br/>• tokenize / detokenize<br/>• 流式输出"]
         EngineCore["<b>EngineCore</b><br/>step() 主循环"]
         Scheduler["<b>Scheduler</b><br/>• 请求状态<br/>• 每轮给谁几个 token"]
@@ -101,7 +101,7 @@ flowchart TB
     subgraph DP["数据面 · GPU · 只处理张量"]
         direction TB
         Worker["<b>GPU Worker × N</b><br/>• 每个 TP / PP rank 一个<br/>• GPUModelRunner：block id → 输入张量、前向、采样"]
-        Attn["<b>Attention backend</b><br/>• FlashAttention<br/>• FlashInfer"]
+        Attn["<b>Attention backend</b><br/>FlashAttention / FlashInfer"]
         Mem["<b>GPU 显存</b><br/>• 权重分片<br/>• KV Cache<br/>• 激活"]
         NCCL["<b>NCCL</b><br/>rank 之间 all-reduce / P2P 传激活"]
     end
@@ -255,7 +255,7 @@ flowchart TB
     S["<b>Scheduler.schedule()</b><br/>token_budget = max_num_scheduled_tokens"]
     R["<b>取 running 队列下一个请求</b><br/>num_new_tokens 截到剩余预算"]
     A["<b>KVCacheManager.allocate_slots()</b><br/>BlockPool.get_new_blocks()：空闲块够吗？"]
-    P["<b>Scheduler._preempt_request()</b><br/>• KVCacheManager.free() → BlockPool.free_blocks()<br/>• ref_cnt − 1<br/>• 请求放回 waiting 队首"]
+    P["<b>Scheduler._preempt_request()</b><br/>• KVCacheManager.free() → BlockPool.free_blocks()<br/>• ref_cnt − 1，请求放回 waiting 队首"]
     OK["<b>记入本轮</b><br/>token_budget −= num_new_tokens"]
     W["<b>取 waiting 队首请求</b><br/>running 数未到 max_num_running_reqs"]
     G["<b>KVCacheManager.get_computed_blocks()</b><br/>查 BlockPool 的 hash → block 表，得到命中的块"]

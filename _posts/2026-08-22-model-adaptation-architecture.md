@@ -308,7 +308,7 @@ flowchart TB
     NORM -->|"register_model 传入类对象"| REGD["<b>_RegisteredModel</b><br/>已 import, 直接持有类"]
     LAZY -->|"inspect_model_cls"| CACHE{"modelinfos 缓存命中<br/>且源码 hash 一致?"}
     LAZY -->|"load_model_cls"| LOAD["<b>importlib.import_module</b><br/>→ initialize_model<br/>model_cls(vllm_config, prefix)"]
-    CACHE -->|"是"| MI["<b>_ModelInfo → ModelConfig</b><br/>• runner_type<br/>• convert_type<br/>• supports_pp<br/>• is_hybrid ..."]
+    CACHE -->|"是"| MI["<b>_ModelInfo → ModelConfig</b><br/>• runner_type / convert_type<br/>• supports_pp / is_hybrid ..."]
     CACHE -->|"否"| SUB["<b>_run_in_subprocess</b><br/>子进程 import 并做 Protocol 检查<br/>主进程不初始化 CUDA"]
     SUB -->|"写回缓存"| MI
     REGD --> MI
@@ -555,7 +555,7 @@ flowchart TB
         direction TB
         AL["<b>Attention 层</b><br/>构造时 get_attn_backend 选定后端"]
         OP["<b>unified_attention_with_output</b><br/>get_attention_context(layer_name)<br/>取出本层 attn_metadata 与 kv_cache"]
-        IMPL["<b>后端 impl.forward</b><br/>• FlashAttention<br/>• FlashInfer<br/>• Triton<br/>• MLA …"]
+        IMPL["<b>后端 impl.forward</b><br/>FlashAttention / FlashInfer / Triton / MLA …"]
         AL --> OP --> IMPL
     end
     SO --> MR --> FWD

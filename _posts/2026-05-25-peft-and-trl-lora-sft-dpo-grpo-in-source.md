@@ -307,7 +307,7 @@ flowchart TB
     P{"precompute_ref_log_probs？"}
     PC["训练前已对全部数据算好、存成两列，直接读"]
     M{"ref_model 为 None 且模型是 peft？"}
-    NR["<b>null_ref_context</b><br/>• 内部是 disable_adapter()<br/>• 同一个模型关掉 LoRA 再前向<br/>• 零额外显存"]
+    NR["<b>null_ref_context</b><br/>• 内部是 disable_adapter()<br/>• 同一个模型关掉 LoRA 再前向，零额外显存"]
     RM["<b>ref_model 前向一次</b><br/>显存多一份基座"]
     L["dpo_loss：-logsigmoid(β · ((logπ_c − logπref_c) − (logπ_r − logπref_r)))"]
     B --> CF --> L

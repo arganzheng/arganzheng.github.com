@@ -519,7 +519,7 @@ Table: 分层 KV Cache 的容量、带宽与适合存放的 KV
 %%{init: {"flowchart": {"wrappingWidth": 260}}}%%
 %% 图：分层 KV Cache 的查找树：本机 HBM → 本机 DRAM / SSD → 远端副本，只有远端有副本时才比较传输与重算的代价
 flowchart TB
-    Q["<b>某请求需要一段前缀的 KV</b><br/>• 新一轮对话<br/>• 工具返回后恢复<br/>• 迁移到新 Worker"] --> H{"本机 HBM 是否命中"}
+    Q["<b>某请求需要一段前缀的 KV</b><br/>新一轮对话 / 工具返回后恢复 / 迁移到新 Worker"] --> H{"本机 HBM 是否命中"}
     H -->|"命中"| USE["<b>直接复用</b><br/>代价 ≈ 0"]
     H -->|"未命中"| L{"本机 DRAM / SSD 是否有副本"}
     L -->|"有"| LOAD["<b>换入 HBM</b><br/>代价 ≈ KV 字节数 / PCIe 或 SSD 带宽"]

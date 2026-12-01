@@ -426,8 +426,8 @@ flowchart LR
 %% 图：生成器的帧不随返回销毁：每次 next() 让同一帧从上次的 yield 继续，跑到下一个 yield 再停住
 flowchart TB
     G0["<b>gen = countdown(3)</b><br/>• 造出生成器对象和它的帧，函数体一行都没执行<br/>• 帧里：n = 3"]
-    G0 -- "next(gen)" --> G1["<b>跑到 yield 停住，交出 3</b><br/>• 帧里：n = 3<br/>• 停在 yield 那一行"]
-    G1 -- "next(gen)" --> G2["<b>从 yield 接着跑，n -= 1，再到 yield 停住，交出 2</b><br/>• 帧里：n = 2<br/>• 停在 yield 那一行"]
+    G0 -- "next(gen)" --> G1["<b>跑到 yield 停住，交出 3</b><br/>帧里：n = 3，停在 yield 那一行"]
+    G1 -- "next(gen)" --> G2["<b>从 yield 接着跑，n -= 1，再到 yield 停住，交出 2</b><br/>帧里：n = 2，停在 yield 那一行"]
     G2 -- "继续 next(gen) …" --> G3["<b>循环结束，函数体跑完</b><br/>抛出 StopIteration，帧销毁"]
 ```
 

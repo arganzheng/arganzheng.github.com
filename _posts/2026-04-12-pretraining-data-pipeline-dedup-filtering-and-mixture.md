@@ -63,12 +63,12 @@ Llama 3 的 15T 训练集是 Meta 自己的管线，报告没有公布它的漏�
 %% 图：预训练数据管线全貌：从 Common Crawl 抓取到 tokenize 打包，中间是过滤、去重、打分、配比与污染检测
 flowchart TB
     CC["<b>Common Crawl WARC</b><br/>2500 亿次抓取"] --> URL["<b>URL 过滤</b><br/>• 黑名单<br/>• 成人站<br/>• 垃圾域"]
-    URL --> EX["<b>正文抽取</b><br/>• trafilatura<br/>• resiliparse"]
+    URL --> EX["<b>正文抽取</b><br/>trafilatura / resiliparse"]
     EX --> LID["<b>语言识别</b><br/>fastText ≥ 0.65"]
     LID --> H["<b>启发式规则</b><br/>• Gopher 文档级<br/>• C4 行级<br/>• 重复度"]
     H --> DD["<b>去重</b><br/>URL → 文档 MinHash → 行 → 子串"]
     DD --> PII["PII / 有害内容"]
-    PII --> Q["<b>模型打分</b><br/>• fastText<br/>• 线性回归"]
+    PII --> Q["<b>模型打分</b><br/>fastText / 线性回归"]
     Q --> CUR["<b>领域管线汇入</b><br/>• 代码<br/>• 数学<br/>• 多语言<br/>• 书籍<br/>• 百科"]
     CUR --> MIX["<b>配比 → epoch</b><br/>• 多阶段<br/>• 退火"]
     MIX --> DEC["污染检测"]

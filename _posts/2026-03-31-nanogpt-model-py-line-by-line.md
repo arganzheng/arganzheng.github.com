@@ -35,10 +35,10 @@ updated: 2026-11-18
 flowchart TB
     CFG["<b>GPTConfig（第五章）</b><br/>• block_size<br/>• vocab_size<br/>• n_layer<br/>• n_head<br/>• n_embd<br/>• dropout<br/>• bias"]
     CFG -. "传给每个构造函数" .-> G["<b>GPT（第六章）</b><br/>• forward：训练 / 推理两个分支（第七章）<br/>• generate：自回归采样（第八章）<br/>• from_pretrained：装入 GPT-2 权重（第九章）<br/>• configure_optimizers、estimate_mfu（第十章）"]
-    G --> EMB["<b>transformer.wte / wpe（第六章）</b><br/>• 两张 Embedding 表<br/>• vocab × d、block_size × d"]
+    G --> EMB["<b>transformer.wte / wpe（第六章）</b><br/>两张 Embedding 表：vocab × d、block_size × d"]
     G --> H["<b>transformer.h（第六章）</b><br/>ModuleList：n_layer × Block"]
-    G --> TAIL["<b>transformer.ln_f → lm_head（第六章）</b><br/>• Linear(d, vocab)<br/>• weight 与 wte 共享"]
-    H --> B["<b>Block（第四章）</b><br/>• pre-norm<br/>• 两次残差相加"]
+    G --> TAIL["<b>transformer.ln_f → lm_head（第六章）</b><br/>Linear(d, vocab)，weight 与 wte 共享"]
+    H --> B["<b>Block（第四章）</b><br/>pre-norm + 两次残差相加"]
     B --> A1["<b>ln_1 → attn: CausalSelfAttention（第二、三章）</b><br/>• c_attn (d → 3d)<br/>• c_proj (d → d)"]
     B --> A2["<b>ln_2 → mlp: MLP（第二、四章）</b><br/>• c_fc (d → 4d)<br/>• GELU<br/>• c_proj (4d → d)"]
 ```

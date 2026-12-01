@@ -202,7 +202,7 @@ flowchart TB
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：训练任务的生命周期
 flowchart TB
-    SUB["提交"] --> Q["<b>排队</b><br/>• 等配额<br/>• 等资源凑齐"]
+    SUB["提交"] --> Q["<b>排队</b><br/>等配额 / 等资源凑齐"]
     Q --> SCH["全员调度"]
     SCH --> RDZV["rendezvous"]
     RDZV --> RUN["<b>运行</b><br/>每 T 分钟写一次 checkpoint"]

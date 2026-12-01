@@ -84,7 +84,7 @@ flowchart TB
     BND -- "at::launch、autograd 引擎" --> TS["<b>ThreadLocalState（第九章）</b><br/>调用方拍快照，工作线程用守卫装上"]
     BND -- "at::parallel_for" --> PF["<b>intra-op 线程（第十章）</b><br/>• OpenMP 线程组或原生线程池<br/>• 不传播 TLS，循环体只做算术"]
     BND -- "CUDA kernel launch" --> CU["<b>当前 stream（第十一章）</b><br/>• 各线程向自己的当前 stream 入队<br/>• launch 不加锁"]
-    PF -- "任务队列被多个线程共享" --> TP["<b>c10::ThreadPool（第二章）</b><br/>• mutex<br/>• condition_variable<br/>• 队列"]
+    PF -- "任务队列被多个线程共享" --> TP["<b>c10::ThreadPool（第二章）</b><br/>mutex + condition_variable + 队列"]
     TS -- "闭包里的 Tensor 跨线程拷贝、销毁" --> RC["<b>intrusive_ptr 引用计数（第三、四章）</b><br/>std::atomic：relaxed 增、acq_rel 减"]
     classDef tls fill:#e8f4f8,stroke:#00788f;
     classDef shared fill:#fdf2e3,stroke:#c98a2b;

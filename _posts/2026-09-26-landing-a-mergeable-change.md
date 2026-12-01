@@ -40,8 +40,8 @@ flowchart TB
     D --> T["<b>测试（第三章）</b><br/>• 改动必须带测试<br/>• 性能改动必须带 benchmark 数字（第四章）"]
     T --> L["<b>本地 lint（第五章）</b><br/>lintrunner / pre-commit——CI 的第一道门在本机过"]
     L --> P["<b>PR 描述与签名（第六章）</b><br/>• Summary / Test Plan / BC-breaking<br/>• DCO 的 -s 一个 commit 都不能漏"]
-    P --> CI["<b>CI 矩阵（第七章）</b><br/>• 什么会跑<br/>• 什么要 label 才跑<br/>• 红了先看是不是 flaky"]
-    CI --> RV["<b>review</b><br/>• 回每条评论<br/>• 不 force-push 打乱 review 上下文<br/>• 耐心等 maintainer 的时区"]
+    P --> CI["<b>CI 矩阵（第七章）</b><br/>什么会跑、什么要 label 才跑、红了先看是不是 flaky"]
+    CI --> RV["<b>review</b><br/>回每条评论、不 force-push 打乱 review 上下文、耐心等 maintainer 的时区"]
     RV --> MG["合入"]
     style MG fill:#eefaf0,stroke:#4d9a5c
 

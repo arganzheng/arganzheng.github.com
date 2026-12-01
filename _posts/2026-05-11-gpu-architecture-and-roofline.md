@@ -404,7 +404,7 @@ flowchart TB
         w0["<b>warp 0</b><br/>还差 ~400 周期"]:::wait ~~~ w1["<b>warp 1</b><br/>还差 ~350 周期"]:::wait ~~~ w3["warp 3、4、6 …"]:::wait
     end
     SCH["<b>warp 调度器</b><br/>• 每周期从就绪者里挑一个发一条指令<br/>• 零切换开销：状态都在寄存器文件里"]
-    EX["<b>执行单元</b><br/>• FP32<br/>• INT32<br/>• Tensor Core<br/>• load-store"]
+    EX["<b>执行单元</b><br/>FP32 / INT32 / Tensor Core / load-store"]
     RDY --> SCH --> EX
     EX -->|"发出 load 后进入等待"| WAIT
     WAIT -.->|"数据回来 → 重新就绪"| RDY
@@ -491,7 +491,7 @@ flowchart TB
         direction TB
         REG["<b>寄存器</b><br/>• 256 KB / SM<br/>• ~0 周期"]:::m0
         SHM["<b>shared memory</b><br/>• ≤164 KB / SM<br/>• ~20–30 周期<br/>• 每 SM 每周期 128 B，整卡 ≈19 TB/s"]:::m1
-        L1["<b>L1 cache</b><br/>• 与 shared 共用 192 KB SRAM<br/>• 透明"]:::m1
+        L1["<b>L1 cache</b><br/>与 shared 共用 192 KB SRAM，透明"]:::m1
         L2["<b>L2</b><br/>• 40 MB<br/>• ~200 周期<br/>• 数 TB/s"]:::m2
         HBM["<b>HBM2e</b><br/>• 80 GB<br/>• ~400–800 周期<br/>• 2.0 TB/s"]:::m3
         REG --- SHM --- L1 --> L2 --> HBM
@@ -791,9 +791,9 @@ flowchart TB
     classDef tool fill:#f3f4f6,stroke:#6b7280,stroke-dasharray:4 3
     CU[".cu 源码"] -->|"nvcc 前端"| PTX["<b>PTX</b><br/>虚拟 ISA，与具体 GPU 无关"]
     PTX -->|"ptxas"| SASS["<b>SASS</b><br/>sm_80 真实机器码"]
-    SASS --> FAT["<b>fat binary</b><br/>• 几代架构的 SASS<br/>• 一份 PTX"]
+    SASS --> FAT["<b>fat binary</b><br/>几代架构的 SASS + 一份 PTX"]
     FAT -->|"加载；遇到没有对应 SASS 的新 GPU<br/>驱动 JIT 编译 PTX"| RUN["在 GPU 上执行"]
-    PTX -.-> T1["<b>nvcc -ptx：编译器有没有发出想要的指令</b><br/>• ld.global.v4<br/>• cp.async<br/>• mma.sync<br/>• ldmatrix"]:::tool
+    PTX -.-> T1["<b>nvcc -ptx：编译器有没有发出想要的指令</b><br/>ld.global.v4 / cp.async / mma.sync / ldmatrix"]:::tool
     SASS -.-> T2["<b>看 SASS 的工具</b><br/>• -Xptxas -v：寄存器数、shared、spill 字节<br/>• cuobjdump -sass / nvdisasm：最终指令序列、控制流图"]:::tool
     RUN -.-> T3["<b>看运行过程的工具</b><br/>• nsys：kernel 之间的间隙、launch 开销、CPU/GPU 重叠<br/>• ncu：单 kernel 的带宽/算力利用率、occupancy、stall 原因<br/>• compute-sanitizer：越界、未初始化读、竞争"]:::tool
 ```
@@ -850,7 +850,7 @@ flowchart TD
     R -->|"I > ridge"| C["<b>compute-bound</b><br/>目标：Tensor Core 利用率 70–85%"]:::cb
     M --> T["<b>2. 用 cudaEvent 测 T_actual</b><br/>• 测法：预热、中位数、L2 flush<br/>• 算带宽利用率、算力利用率<br/>• 算实际流量 / 理论流量"]
     C --> T
-    T -->|"对应利用率<br/>已接近上限"| D1["<b>到屋顶了</b><br/>只能减字节 / 减 FLOP：<br/>• 融合<br/>• 低精度<br/>• 不写中间结果"]:::done
+    T -->|"对应利用率<br/>已接近上限"| D1["<b>到屋顶了</b><br/>只能减字节 / 减 FLOP<br/>融合、低精度<br/>不写中间结果"]:::done
     T -->|"两个利用率<br/>都低"| D2["<b>latency-bound</b><br/>• 提高 occupancy、ILP<br/>• 更多 block 填满 SM"]:::fix
     T -->|"实际流量<br/>≫ 理论流量"| D3["<b>访存模式问题</b><br/>• coalescing<br/>• tile 复用<br/>• L2 友好的 block 顺序"]:::fix
     T -->|"算力利用率低<br/>但流量正常"| D4["<b>搬运没藏在计算后面</b><br/>• 流水线<br/>• 异步拷贝<br/>• 减少非 MMA 指令"]:::fix

@@ -43,7 +43,7 @@ Table: 四家的推理维度
 flowchart TB
     IN["输入：完整历史（含上一轮的 thinking / reasoning 状态）+ 本轮 user 或 tool result"] --> THINK["<b>思考阶段</b><br/>• 生成 thinking token：不可见 / 摘要<br/>• 按输出价计费<br/>• 占 TTFT"]
     THINK --> OUT["<b>可见输出</b><br/>文本 或 tool_call"]
-    OUT --> STATE["<b>返回给应用的状态</b><br/>• thinking block（Anthropic）<br/>• reasoning item（OpenAI）<br/>• thought signature（Gemini）"]
+    OUT --> STATE["<b>返回给应用的状态</b><br/>thinking block（Anthropic）/ reasoning item（OpenAI）/ thought signature（Gemini）"]
     STATE --> NEXT["<b>下一轮请求必须携带它</b><br/>（DeepSeek 例外：不携带）"]
     EFF["effort / thinking_level"] -.->|"控制思考 token 的量级"| THINK
     NEXT -.-> IN

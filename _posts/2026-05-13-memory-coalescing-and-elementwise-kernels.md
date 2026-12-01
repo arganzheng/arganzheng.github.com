@@ -38,7 +38,7 @@ AI 负载里除 GEMM 与 attention 之外的绝大多数算子——激活函数
 %%{init: {"flowchart": {"wrappingWidth": 260}}}%%
 %% 图：elementwise kernel 的访存路径：warp 的 32 个地址 → sector → L1 / L2 → HBM，以及决定带宽利用率的环节
 flowchart TB
-    HOST["<b>host 侧：TensorIterator 与 launch</b><br/>• 广播、合并维度<br/>• 判断连续与对齐<br/>• 选出 kernel（第五、六章）"]
+    HOST["<b>host 侧：TensorIterator 与 launch</b><br/>广播、合并维度、判断连续与对齐，选出 kernel（第五、六章）"]
     WARP["<b>一个 warp 的一条加载指令</b><br/>• 32 个线程、32 个地址<br/>• 每线程 2 B（BF16 标量）或 16 B（int4）（第三章）"]
     COAL["<b>合并：按 32 B sector 归并地址</b><br/>• 效率 = 有效字节 ÷ (sector 数 × 32 B)<br/>• 连续对齐 100%，跨步 ≥ 32 B 只剩 12.5%（第二章）"]
     L1["<b>L1：每 SM 192 KB</b><br/>128 B cache line = 4 个 sector"]

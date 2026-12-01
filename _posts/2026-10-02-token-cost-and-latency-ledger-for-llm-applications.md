@@ -157,7 +157,7 @@ flowchart TB
         direction TB
         O1["20 步 × 3,000 思考 + 300 调用 ≈ 6.6 万 token"] --> O2["不能缓存，全价"] --> O3["6.6 万 token × 输出价（= 5 × 输入价）"]
     end
-    I3 & O3 --> EQ["<b>两边差不多：都要看</b><br/>• 输入侧靠缓存 + 压缩<br/>• 输出侧靠 effort"]
+    I3 & O3 --> EQ["<b>两边差不多：都要看</b><br/>输入侧靠缓存 + 压缩，输出侧靠 effort"]
     classDef inp fill:#eefaf0,stroke:#4d9a5c,color:#222
     classDef outp fill:#fdecea,stroke:#c0392b,color:#222
     classDef n fill:#eef6ff,stroke:#5b8fd6,color:#222

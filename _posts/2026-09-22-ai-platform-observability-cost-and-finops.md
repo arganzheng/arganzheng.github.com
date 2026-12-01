@@ -68,7 +68,7 @@ Table: 填补空缺的采集组件与数据流
 %%{init: {"flowchart": {"wrappingWidth": 300}}}%%
 %% 图：四层采集汇到同一条管线：Prometheus 出指标与告警，OpenTelemetry 出 trace 与日志，成本引擎按 label 分摊后回流到配置
 flowchart TB
-    L["<b>四层采集</b><br/>• DCGM Exporter<br/>• kube-state-metrics / cAdvisor<br/>• vLLM / 训练进程<br/>• EPP / 网关日志"]
+    L["<b>四层采集</b><br/>DCGM Exporter · kube-state-metrics / cAdvisor · vLLM / 训练进程 · EPP / 网关日志"]
     P["<b>Prometheus</b><br/>• agent 模式采集 → 中心存储<br/>• recording rules 算三个数"]
     O["<b>OpenTelemetry Collector</b><br/>• trace：网关 → EPP → 引擎<br/>• 日志：NCCL / XID 模式匹配"]
     G["<b>Grafana 看板</b><br/>四层同屏"]
@@ -598,7 +598,7 @@ flowchart TB
     KS --> APPLY
     KA --> APPLY
     KP --> APPLY
-    APPLY --> CHECK["<b>月末：A / U / E 与 SLO 变了多少</b><br/>• 同一组 recording rules<br/>• 同一张看板"]
+    APPLY --> CHECK["<b>月末：A / U / E 与 SLO 变了多少</b><br/>同一组 recording rules，同一张看板"]
     CHECK -->|"下一个月"| M
     classDef knob fill:#fff4e0,stroke:#c98a1a;
     class KQ,KS,KA,KP knob;

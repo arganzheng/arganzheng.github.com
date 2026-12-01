@@ -271,7 +271,7 @@ flowchart TB
     NS["<b>n、S</b><br/>参与者数与每 rank 字节，<br/>由并行策略与框架给定"]
     PATH["<b>链路与路径</b><br/>• NVLink / PCIe / 网卡<br/>• PIX … SYS、GDR 开不开"]
     ALG["<b>算法 × 协议</b><br/>• 把 n、S 变成走几步、每步搬多少字节<br/>• Ring / Tree / NVLS，LL / LL128 / Simple"]
-    AL["<b>α：每步的固定开销</b><br/>• 链路延迟<br/>• 协议握手<br/>• kernel launch"]
+    AL["<b>α：每步的固定开销</b><br/>链路延迟 + 协议握手 + kernel launch"]
     BE["<b>β：有效带宽</b><br/>链路速率 × 路径折扣 × 有效载荷比例"]
     T["<b>$$T = \text{步数} \times \alpha + \text{每 rank 字节} / \beta$$</b>"]
     K["<b>拐点 $$S^* = n\alpha\beta$$</b><br/>消息落在哪一侧，决定算哪本账"]

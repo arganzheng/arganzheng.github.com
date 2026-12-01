@@ -199,9 +199,9 @@ OTel SDK 打点（按 `gen_ai.*`）→ Collector → 存储（ClickHouse / 对�
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：会话日志与 trace 是一份数据的两种视图——运行时写 append-only 的事件日志（它是状态：恢复、重放、分叉靠它）；一个导出器把日志事件映射成 OTel span 与事件（模型调用事件 → gen_ai chat span，工具事件 → execute_tool span，压缩 / 审批 / 卫士 → span 事件），送进可观测后端做面板、告警、评测采样；不要让 agent 循环各写一份
 flowchart TB
-    LOOP["agent 循环"] -->|"每步追加"| LOG["<b>会话日志（事件溯源）</b><br/>状态本身：<br/>• 恢复<br/>• 重放<br/>• 分叉"]
+    LOOP["agent 循环"] -->|"每步追加"| LOG["<b>会话日志（事件溯源）</b><br/>状态本身：恢复 · 重放 · 分叉"]
     LOG --> EXP["<b>导出器：事件 → span</b><br/>• 模型输出事件 → gen_ai chat span<br/>• 工具事件 → execute_tool span<br/>• 压缩 / 审批 / 卫士 → span 事件<br/>• 子会话 id → span 链接"]
-    EXP --> TR["<b>trace 后端</b><br/>可观测投影：<br/>• 面板<br/>• 告警<br/>• 评测采样<br/>• bad case 队列"]
+    EXP --> TR["<b>trace 后端</b><br/>可观测投影：面板 · 告警 · 评测采样 · bad case 队列"]
     X["<b>✗ 循环里另写一套 trace 埋点</b><br/>• 两份数据<br/>• 两处漂移"] -.-> LOOP
     classDef n fill:#fff7e0,stroke:#c98a00,color:#222
     classDef log fill:#eef6ff,stroke:#5b8fd6,color:#222

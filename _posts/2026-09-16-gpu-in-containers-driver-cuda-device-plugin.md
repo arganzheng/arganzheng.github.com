@@ -498,10 +498,10 @@ flowchart TB
     end
     subgraph src2["来源二：GPU Operator（部署控制）"]
         OP["controllers/state_manager.go"] --> L2["nvidia.com/gpu.present=true"]
-        OP --> L3["<b>nvidia.com/gpu.deploy.* = true</b><br/>• driver<br/>• container-toolkit<br/>• device-plugin<br/>• gpu-feature-discovery<br/>• dcgm-exporter<br/>• mig-manager<br/>• operator-validator"]
+        OP --> L3["<b>nvidia.com/gpu.deploy.* = true</b><br/>• driver / container-toolkit / device-plugin<br/>• gpu-feature-discovery / dcgm-exporter / mig-manager / operator-validator"]
     end
     subgraph src3["来源三：GFD（设备属性）"]
-        GFD["GFD DaemonSet（NVML 读卡）"] --> L4["<b>设备属性标签（nvidia.com/）</b><br/>• gpu.product<br/>• gpu.memory<br/>• gpu.count<br/>• gpu.family<br/>• cuda.driver.major<br/>• cuda.runtime.major<br/>• mig.capable …"]
+        GFD["GFD DaemonSet（NVML 读卡）"] --> L4["<b>设备属性标签（nvidia.com/）</b><br/>• gpu.product / gpu.memory / gpu.count / gpu.family<br/>• cuda.driver.major / cuda.runtime.major / mig.capable …"]
     end
     L1 --> OP
     L3 -->|"作为 operand DaemonSet 的 nodeSelector"| DS["<b>operand DaemonSet</b><br/>• driver → toolkit → device plugin → GFD → DCGM Exporter<br/>• 每步等 validator 通过"]

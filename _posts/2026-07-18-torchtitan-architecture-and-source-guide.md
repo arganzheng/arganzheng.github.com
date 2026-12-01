@@ -403,10 +403,10 @@ Table: `apply_fsdp_to_decoder()` 给模型装上 FSDP 单元的步骤
 flowchart TB
     FS["<b>fully_shard(block, mesh, mp_policy)</b><br/>block 的类换成 FSDPTransformerBlock"]
     ST["<b>FSDPState</b><br/>• 注册 _pre_forward hook<br/>• 注册 _post_forward hook<br/>• 注册 _pre_backward hook"]
-    PG["<b>FSDPParamGroup</b><br/>• unshard<br/>• reshard<br/>• post_backward"]
+    PG["<b>FSDPParamGroup</b><br/>unshard / reshard / post_backward"]
     PR["<b>FSDPParam × k（w1 / w2 / w3 ...）</b><br/>• 每个持有一个 DTensor Shard(0) fp32<br/>• unshard 后临时挂上完整 bf16"]
-    AG["<b>all_gather_stream</b><br/>foreach_all_gather：<br/>• 分片转 bf16<br/>• 拷进连续 buffer<br/>• 一次 all-gather"]
-    RS["<b>reduce_scatter_stream</b><br/>foreach_reduce：<br/>• bf16 梯度拷进 buffer<br/>• fp32 reduce-scatter"]
+    AG["<b>all_gather_stream</b><br/>foreach_all_gather：分片转 bf16、<br/>拷进连续 buffer、一次 all-gather"]
+    RS["<b>reduce_scatter_stream</b><br/>foreach_reduce：bf16 梯度拷进<br/>buffer、fp32 reduce-scatter"]
     AR["<b>all_reduce_stream</b><br/>仅 HSDP：dp_replicate 维 all-reduce"]
     FS --> ST --> PG --> PR
     PR ~~~ AG

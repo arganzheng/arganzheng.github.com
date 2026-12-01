@@ -60,9 +60,9 @@ flowchart TB
         SRC["<b>源文件 Version.cpp</b><br/>#include 头文件 Version.h"]
         TU["<b>翻译单元</b><br/>头文件已经粘贴进来的一整段文本"]
         OBJ["<b>目标文件 Version.o</b><br/>• 机器码 + 符号表<br/>• 定义了的符号标 T<br/>• 引用了没定义的标 U"]
-        SO["<b>动态库 libminic10.so</b><br/>• 导出符号表<br/>• 自己的 DT_NEEDED"]
+        SO["<b>动态库 libminic10.so</b><br/>导出符号表 + 自己的 DT_NEEDED"]
         HOBJ["<b>目标文件 hello.o</b><br/>• hello.cpp 同样经过 ① ② ③<br/>• version_string 标 U"]
-        EXE["<b>可执行文件 hello</b><br/>• DT_NEEDED：libminic10.so<br/>• 导入符号<br/>• 没有库的代码"]
+        EXE["<b>可执行文件 hello</b><br/>• DT_NEEDED: libminic10.so + 导入符号<br/>• 没有库的代码"]
         SRC -- "① 预处理（第二、三章）" --> TU
         TU -- "② 编译、③ 汇编（第二章）<br/>一个名字能有几份定义：ODR（第四章）" --> OBJ
         OBJ -- "④ 链接成库（第五章）" --> SO
@@ -1433,7 +1433,7 @@ flowchart TB
         GD -->|"DT_NEEDED"| DEPS
     end
     subgraph LS["局部作用域（RTLD_LOCAL）"]
-        EXT["<b>torch/_C.cpython-312-….so</b><br/>• stub.c 编成<br/>• 导出 PyInit__C"]
+        EXT["<b>torch/_C.cpython-312-….so</b><br/>stub.c 编成，导出 PyInit__C"]
         TP["libtorch_python.so"]
         TC["libtorch_cpu.so"]
         C10["libc10.so"]

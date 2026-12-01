@@ -23,7 +23,7 @@ catalog: true
 %%{init: {"flowchart": {"wrappingWidth": 270}}}%%
 %% 图：改动 = 发布：版本 → 门禁 → 灰度 → 生产 / 回滚，钉快照与 kill switch
 flowchart TB
-    C["<b>任何会改变模型行为的改动</b><br/>• prompt<br/>• 模型快照<br/>• effort<br/>• schema<br/>• 工具集<br/>• 检索配置<br/>• harness 版本"] -- "改动 = 发布" --> V["<b>不可变版本 + 标签</b><br/>• staging<br/>• canary<br/>• production"]
+    C["<b>任何会改变模型行为的改动</b><br/>• prompt<br/>• 模型快照<br/>• effort<br/>• schema<br/>• 工具集<br/>• 检索配置<br/>• harness 版本"] -- "改动 = 发布" --> V["<b>不可变版本 + 标签</b><br/>staging / canary / production"]
     V --> G["门禁：评测集（《回归与门禁》）"]
     G -- "过" --> CN["灰度：特性开关按租户 / 比例放量"]
     CN -- "在线指标正常" --> PR["production"]
@@ -107,7 +107,7 @@ Table: 算作发布的改动清单
 flowchart TB
     subgraph F["功能级：「AI 客服」"]
         direction LR
-        F1["开：正常"] --> F2["<b>降级</b><br/>• 规则回答<br/>• 缓存答案<br/>• 转人工<br/>• 或更便宜 / 保守的配置"] --> F3["关：不可用，有提示"]
+        F1["开：正常"] --> F2["<b>降级</b><br/>• 规则回答 · 缓存答案 · 转人工<br/>• 或更便宜 / 保守的配置"] --> F3["关：不可用，有提示"]
     end
     subgraph C["能力级：功能内部各自可关"]
         direction LR

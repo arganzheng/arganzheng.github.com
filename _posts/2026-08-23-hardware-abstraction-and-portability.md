@@ -179,10 +179,10 @@ graph TD
     PLATFORM --> ASCEND
     PLATFORM --> XPU
 
-    CUDA["<b>CudaPlatform</b><br/>• CUDA<br/>• cuBLAS<br/>• FlashAttention<br/>• FlashInfer<br/>• Triton"]
-    ROCM["<b>RocmPlatform</b><br/>• ROCm<br/>• HIP<br/>• AITER"]
-    ASCEND["<b>AscendPlatform（OOT）</b><br/>• CANN<br/>• ACL<br/>• NPU Kernel"]
-    XPU["<b>XPU Platform</b><br/>• oneAPI<br/>• XPU Kernel"]
+    CUDA["<b>CudaPlatform</b><br/>• CUDA / cuBLAS / FlashAttention<br/>• FlashInfer / Triton"]
+    ROCM["<b>RocmPlatform</b><br/>ROCm / HIP / AITER"]
+    ASCEND["<b>AscendPlatform（OOT）</b><br/>CANN / ACL / NPU Kernel"]
+    XPU["<b>XPU Platform</b><br/>oneAPI / XPU Kernel"]
 
     style CORE fill:#e8f3ff,stroke:#4a90e2
     style PLATFORM fill:#fff4d6,stroke:#d99a00
@@ -568,8 +568,8 @@ OOT 的核心思想是：
 %%{init: {"flowchart": {"wrappingWidth": 260}}}%%
 %% 图：Out-of-Tree 插件架构：vllm-ascend 依赖 vLLM 主仓库的 Platform 接口与 CANN 运行时
 graph LR
-    VLLM["<b>vLLM 主仓库</b><br/>• Serving Core<br/>• Platform Interface"]
-    PLUGIN["<b>vllm-ascend</b><br/>• AscendPlatform<br/>• Worker<br/>• Backend"]
+    VLLM["<b>vLLM 主仓库</b><br/>Serving Core + Platform Interface"]
+    PLUGIN["<b>vllm-ascend</b><br/>AscendPlatform + Worker + Backend"]
     CANN["<b>CANN / ACL / HCCL</b><br/>昇腾运行时与算子库"]
     USER["用户部署环境"]
 

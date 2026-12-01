@@ -32,7 +32,7 @@ flowchart TB
     end
     subgraph M["模型侧（第三、五篇）"]
         direction LR
-        S["<b>6 选尺寸</b><br/>3 个预算 × 8 个 N"] --> TR["<b>7 训练</b><br/>• 4 层 × 192 宽<br/>• N = 2.6M<br/>• 3 epoch，12 分钟"] --> E["<b>8 评</b><br/>• val loss 4.63<br/>• 1.88 bits/byte<br/>• GPT-2 是 1.06"]
+        S["<b>6 选尺寸</b><br/>3 个预算 × 8 个 N"] --> TR["<b>7 训练</b><br/>• 4 层 × 192 宽，N = 2.6M<br/>• 3 epoch，12 分钟"] --> E["<b>8 评</b><br/>• val loss 4.63<br/>• 1.88 bits/byte<br/>• GPT-2 是 1.06"]
     end
     D --> T --> M
     classDef d fill:#e8f5e9,stroke:#2e7d32,color:#222

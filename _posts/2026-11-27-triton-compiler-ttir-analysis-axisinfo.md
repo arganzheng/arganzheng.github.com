@@ -38,7 +38,7 @@ Table: 本文的章节安排
 %%{init: {"flowchart": {"wrappingWidth": 620}}}%%
 %% 图：AxisInfo 的来路与去路：三处入口 → 逐 op 传递 → gcd 汇合到不动点 → 几个上界取 min 决定向量宽度
 flowchart TB
-  SRC["<b>入口：信息只有三个来源</b><br/>除以下来源外，一切从悲观初值出发（三个属性全是 1）：<br/>• 函数参数上的 tt.divisibility = 16（前端按实参值标上）<br/>• tl.multiple_of / max_contiguous / max_constancy：在定义那个值的 op 上挂属性<br/>• 常量与 make_range 自带的精确值"]
+  SRC["<b>入口：信息只有三个来源</b><br/>其余值从悲观初值出发，三个属性全是 1<br/>• 函数参数上的 tt.divisibility = 16（前端按实参值标上）<br/>• tl.multiple_of / max_contiguous / max_constancy：在定义那个值的 op 上挂属性<br/>• 常量与 make_range 自带的精确值"]
   PROP["<b>传播：每种 op 一条传递函数</b><br/>• splat / expand_dims / broadcast 搬维度<br/>• addi、addptr 取 gcd，muli 相乘<br/>• remsi、乘一个运行时 stride、两个 arange 相加，都把 contiguity 打回 1"]
   JOIN["<b>汇合：join 全程取 gcd，循环迭代到不动点</b><br/>• 分支与 iter_args 多路汇合时留更保守的那个<br/>• 循环体 yield 的值流回 block 参数再算一轮，直到不再变化"]
   MIN["<b>出口：向量宽度是几个上界取 min</b><br/>任何一个掉到 1，整条访存就退成标量<br/>• 128 bit 能装几个元素<br/>• divisibility ÷ 元素字节数<br/>• contiguity<br/>• layout 给每线程的连续元素数<br/>• mask 的 constancy：一个谓词管几个元素"]

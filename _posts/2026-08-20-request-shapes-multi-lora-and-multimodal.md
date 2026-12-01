@@ -545,7 +545,7 @@ flowchart TB
   end
   ph -- "MultiModalFeatureSpec<br/>(mm_hash, mm_position, data)" --> ecm
   subgraph eng["EngineCore 进程：Scheduler（第 3、4 节）"]
-    ecm["<b>EncoderCacheManager</b><br/>• check_and_update_cache<br/>• can_allocate<br/>• 扣 encoder_compute_budget"] --> so["<b>SchedulerOutput</b><br/>• scheduled_encoder_inputs<br/>• free_encoder_mm_hashes"]
+    ecm["<b>EncoderCacheManager</b><br/>• check_and_update_cache / can_allocate<br/>• 扣 encoder_compute_budget"] --> so["<b>SchedulerOutput</b><br/>scheduled_encoder_inputs / free_encoder_mm_hashes"]
   end
   subgraph wk["Worker 进程：GPUModelRunner.execute_model（第 2、3 节）"]
     so --> enc["<b>_execute_mm_encoder()</b><br/>• ViT embed_multimodal()<br/>• 先于 decoder 单独跑<br/>• 输出写入 encoder_cache#91;mm_hash#93;（普通 dict，显存）"]

@@ -21,11 +21,11 @@ updated: 2026-11-23
 %%{init: {"flowchart": {"wrappingWidth": 160}}}%%
 %% 图：Agent 与 harness 全景：循环之外的一切都是 harness
 flowchart TB
-    A1["<b>01 最小循环</b><br/>• 40 行<br/>• 四个卫士<br/>• 出口"] --> A2["<b>02 工具与 MCP</b><br/>• 工具从哪来<br/>• 怎么被发现"]
+    A1["<b>01 最小循环</b><br/>40 行 + 四个卫士 + 出口"] --> A2["<b>02 工具与 MCP</b><br/>• 工具从哪来<br/>• 怎么被发现"]
     A1 --> A3["<b>03 运行时</b><br/>• 会话日志<br/>• durable execution"]
     A1 --> A4["04 长任务的上下文与子 agent"]
     A2 & A3 --> A5["<b>05 权限与沙箱</b><br/>权限范围是错误的上限"]
-    A1 & A2 & A3 & A4 & A5 --> A6["<b>06 源码对照</b><br/>• Codex<br/>• DeepSeek Harness<br/>• Claude Code<br/>• OpenHarness"]
+    A1 & A2 & A3 & A4 & A5 --> A6["<b>06 源码对照</b><br/>Codex / DeepSeek Harness / Claude Code / OpenHarness"]
     A4 --> A7["<b>07 多 agent</b><br/>• 编排<br/>• handoff<br/>• A2A"]
     A3 & A5 --> A8["08 记忆与 human-in-the-loop"]
     A5 & A7 & A8 --> A9["09 可靠性、评测与运营"]

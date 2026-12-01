@@ -40,7 +40,7 @@ flowchart LR
     subgraph cc["CUDA Core（《GEMM——从 naive 到分块》）"]
         direction TB
         g1["global"] -- "cp.async<br/>每线程 16 B" --> s1["<b>shared</b><br/>（padding / 转置）"]
-        s1 -- "LDS.128<br/>任意布局" --> r1["<b>寄存器</b><br/>• a_frag<br/>• b_frag"]
+        s1 -- "LDS.128<br/>任意布局" --> r1["<b>寄存器</b><br/>a_frag / b_frag"]
         r1 -- "FFMA ×64<br/>每线程 8×8 外积" --> acc1["<b>acc[8][8]</b><br/>属于线程"]
     end
     subgraph amp["Tensor Core · Ampere（本篇第四章）"]
@@ -863,8 +863,8 @@ flowchart TB
         direction TB
         dev["<b>device::GemmUniversalAdapter</b><br/>• 参数检查<br/>• workspace<br/>• launch"]
         ker["<b>kernel::GemmUniversal</b><br/>• __global__ 函数体<br/>• tile 坐标<br/>• warp 角色"]
-        ml["<b>collective::CollectiveMma</b><br/>• k 循环<br/>• 多 stage 流水"]
-        ep["<b>collective::CollectiveEpilogue</b><br/>• 写回<br/>• EVT 融合"]
+        ml["<b>collective::CollectiveMma</b><br/>k 循环 + 多 stage 流水"]
+        ep["<b>collective::CollectiveEpilogue</b><br/>写回 + EVT 融合"]
         tm["<b>TiledMma</b><br/>MMA_Atom 平铺成 warp tile"]
         tc["<b>TiledCopy</b><br/>Copy_Atom 平铺成 block 拷贝"]
         cute["<b>CuTe Layout / Tensor</b><br/>所有层共用的坐标代数"]
@@ -1136,7 +1136,7 @@ Tensor& addmm_out_cuda_impl(Tensor& result, const Tensor& self, const Tensor& ma
 %%{init: {"flowchart": {"wrappingWidth": 300}}}%%
 %% 图：torch.matmul 的分派决策树：按 dtype 落到 Tensor Core、TF32、FP32 CUDA Core 或 _scaled_mm，再看能否走 cuBLASLt 融合 bias
 flowchart TB
-    entry["<b>addmm_out_cuda_impl 的入口</b><br/>• torch.matmul<br/>• torch.mm<br/>• nn.Linear"]
+    entry["<b>addmm_out_cuda_impl 的入口</b><br/>torch.matmul / torch.mm / nn.Linear"]
     dt{"输入 dtype？"}
     entry --> dt
     bf["<b>BF16 / FP16</b><br/>• Tensor Core<br/>• mma.sync / wgmma"]

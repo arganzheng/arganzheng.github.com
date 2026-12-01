@@ -128,7 +128,7 @@ flowchart TB
     end
     G1 --> STEP["<b>最外层那个乘数被算法侧改掉（《少步与自回归》）</b><br/>28 步 → 4 步，FLOPs 直接除以 7<br/>• 跨步冗余失效：4 步之间没有相似性<br/>• PipeFusion / CFG 并行失效：没有 stale 可用、也没有 CFG 了<br/>• 自回归视频换回会话与 KV cache"]
     STEP --> SRV["<b>serving 在剩下的组合上排队（《serving 形态》）</b><br/>• 时长可预测 → 最短作业优先、按分辨率与步数分池<br/>• batch 几乎不提吞吐<br/>• 三段的资源需求不同 → 三段分离"]
-    SRV --> ENG["<b>三个引擎各把这些放在哪（《三个引擎的对照》）</b><br/>• SGLang Diffusion 塞进 LLM serving 的结构<br/>• vLLM-Omni 做 stage 流水线<br/>• xDiT 只做并行"]
+    SRV --> ENG["<b>三个引擎各把这些放在哪（《三个引擎的对照》）</b><br/>SGLang Diffusion 塞进 LLM serving 的结构，vLLM-Omni 做 stage 流水线，xDiT 只做并行"]
     ENG --> OPS["<b>落成决策与运维（《配置、评测与排障》）</b><br/>• 配置推导顺序<br/>• 对基线图的 PSNR / LPIPS<br/>• 确定性<br/>• 四类故障的排查路径"]
 ```
 

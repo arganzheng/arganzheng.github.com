@@ -26,10 +26,10 @@ RMSNorm、softmax、LayerNorm 的 kernel 走的是同一条数据路径：一行
 flowchart TB
     HBM["<b>HBM 上的一行 x</b><br/>• d = 4096 的 BF16 行是 8 KiB<br/>• 读一次、写一次就是全部流量（第二章）"]
     HBM -->|"16 字节向量化、合并加载"| REG["<b>每线程寄存器里的部分和</b><br/>每个线程先在 FP32 里串行累加自己负责的元素（第四章 v5、第八章）"]
-    REG --> WS["<b>warp 内归约：32 → 1</b><br/>• 5 步 __shfl_xor_sync<br/>• 不经过 shared memory、不需要栅栏（第四章 v6、第五章）"]
+    REG --> WS["<b>warp 内归约：32 → 1</b><br/>5 步 __shfl_xor_sync，不经过 shared memory、不需要栅栏（第四章 v6、第五章）"]
     WS --> D{"一行只交给一个 warp？<br/>d ≤ 1024 时是（第六章）"}
     D -->|"是：warp-per-row"| BC
-    D -->|"否：block-per-row"| SH["<b>shared memory 里的 32 个部分和</b><br/>• 每个 warp 的 lane 0 写一个<br/>• __syncthreads() 之后 warp 0 读回再 shuffle（第三章）"]
+    D -->|"否：block-per-row"| SH["<b>shared memory 里的 32 个部分和</b><br/>每个 warp 的 lane 0 写一个，__syncthreads() 之后 warp 0 读回再 shuffle（第三章）"]
     SH --> BC["<b>整行标量，广播给每个线程</b><br/>• RMSNorm：$$\text{rstd}$$<br/>• softmax：$$(m, l)$$，合并算子不是加法（第七章）<br/>• LayerNorm：$$(n, \mu, M_2)$$，Welford 合并（第八章）"]
     BC --> OUT["<b>第二遍：写出 HBM 上的 y</b><br/>寄存器里的 $$x$$ 乘整行标量与 $$\gamma$$（第十章）"]
     SH -.->|"一个输出要多个 block 分担时"| GL["<b>global staging buffer + 原子计数</b><br/>最后到达的 block 读回所有部分和收尾（第五章、第九章）"]

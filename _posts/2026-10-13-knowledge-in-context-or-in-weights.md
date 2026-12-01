@@ -213,7 +213,7 @@ flowchart TB
     Q["查询"] --> RW["<b>查询改写</b><br/>（可微调的小模型 ③）"]
     RW --> EMB["<b>embedding + BM25 召回</b><br/>（可微调 embedding ②）"]
     EMB --> RR["<b>rerank</b><br/>（可微调 rerank ②）"]
-    RR --> GEN["<b>生成（RAFT 微调 ①）</b><br/>• 在检索结果里找答案<br/>• 引用<br/>• 忽略干扰"]
+    RR --> GEN["<b>生成（RAFT 微调 ①）</b><br/>在检索结果里找答案、引用、忽略干扰"]
     KB["<b>检索库：事实在这里</b><br/>• 会变<br/>• 可引用<br/>• 按权限过滤"] --> EMB
     classDef step fill:#fff7e0,stroke:#c98a00,color:#222
     classDef ft fill:#eef6ff,stroke:#5b8fd6,color:#222

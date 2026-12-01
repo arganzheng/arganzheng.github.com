@@ -48,9 +48,9 @@ flowchart TB
     F4["<b>④ 上下文：标称 ≠ 有效</b><br/>• 中间遗忘<br/>• 腐化"] -.-> PRE
     F5["⑤ 知识截止"] -.-> PRE
     F3["③ 指令遵循 / prompt 敏感"] -.-> PRE
-    F1["<b>① 非确定性</b><br/>• 采样随机<br/>• batch 不变性缺失"] -.-> SAMP
+    F1["<b>① 非确定性</b><br/>采样随机 + batch 不变性缺失"] -.-> SAMP
     F2["<b>② 幻觉</b><br/>高概率续写 ≠ 真"] -.-> SAMP
-    F6["<b>⑥ 供应商变更</b><br/>• 权重<br/>• 默认值<br/>• tokenizer"] -.-> PRE
+    F6["<b>⑥ 供应商变更</b><br/>权重 / 默认值 / tokenizer"] -.-> PRE
     F6 -.-> SAMP
     F7["<b>⑦ 越界</b><br/>权限范围 = 错误上限"] -.-> ACT
 
@@ -103,7 +103,7 @@ flowchart LR
     end
     subgraph L1["第一层：采样"]
         direction TB
-        B1["<b>从概率分布里抽 token</b><br/>• temperature<br/>• top_p<br/>• top_k"] --> B2["排除：temperature = 0（贪心）"]
+        B1["<b>从概率分布里抽 token</b><br/>temperature / top_p / top_k"] --> B2["排除：temperature = 0（贪心）"]
     end
     subgraph L2["第二层：计算"]
         direction TB

@@ -680,8 +680,8 @@ flowchart TB
     end
     subgraph bwd["反向：2 个 GEMM，每参数 4 FLOP"]
         dY["上游梯度 $$\partial y$$ #91;tokens, k#93;"]
-        dX["<b>dgrad：$$\partial x = \partial y \, W^T$$</b><br/>• 2nk FLOP / token<br/>• 传给前一层"]
-        dW["<b>wgrad：$$\partial W = x^T \partial y$$</b><br/>• 2nk FLOP / token<br/>• 累加进梯度 buffer"]
+        dX["<b>dgrad：$$\partial x = \partial y \, W^T$$</b><br/>2nk FLOP / token，传给前一层"]
+        dW["<b>wgrad：$$\partial W = x^T \partial y$$</b><br/>2nk FLOP / token，累加进梯度 buffer"]
         dY --> dX
         dY --> dW
     end

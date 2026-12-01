@@ -113,7 +113,7 @@ flowchart TB
     end
     subgraph NEW["2026-07-28 版：无状态核心"]
         direction LR
-        N1["<b>每个请求自带</b><br/>• MCP-Protocol-Version 头<br/>• _meta 里的能力"] --> N2["<b>任何实例都能处理</b><br/>没有会话要黏住"]
+        N1["<b>每个请求自带</b><br/>MCP-Protocol-Version 头 + _meta 里的能力"] --> N2["<b>任何实例都能处理</b><br/>没有会话要黏住"]
         N2 -.- NX["<b>普通 HTTP 基础设施上横向扩展</b><br/>server 发起的请求改为多轮往返请求（MRTR）"]
     end
     OLD ~~~ NEW

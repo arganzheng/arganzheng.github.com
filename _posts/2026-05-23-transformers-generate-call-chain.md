@@ -105,7 +105,7 @@ flowchart TB
 %% 图：get_generation_mode 按配置字段选解码模式
 flowchart TB
     B{"num_beams > 1？"}
-    B -- "是" --> BM["<b>beam 类模式 → _beam_search</b><br/>• BEAM_SEARCH<br/>• BEAM_SAMPLE<br/>• GROUP_BEAM_SEARCH"]
+    B -- "是" --> BM["<b>beam 类模式 → _beam_search</b><br/>BEAM_SEARCH / BEAM_SAMPLE / GROUP_BEAM_SEARCH"]
     B -- "否" --> A{"传了 assistant_model？"}
     A -- "是" --> AS["<b>ASSISTED_GENERATION</b><br/>→ _assisted_decoding"]
     A -- "否" --> C{"do_sample？"}

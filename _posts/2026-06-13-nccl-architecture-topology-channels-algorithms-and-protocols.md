@@ -32,24 +32,24 @@ NCCL 对大多数使用者是一个黑盒：`ncclCommInitRank` 之后它就"能�
 flowchart TB
   subgraph INIT["初始化期 ncclCommInitRank：与消息无关，只做一次"]
     direction TB
-    B["<b>bootstrap（第二章）</b><br/>• uniqueId 里是 rank 0 的监听地址<br/>• TCP 环上两次 AllGather"]
+    B["<b>bootstrap（第二章）</b><br/>uniqueId 里是 rank 0 的监听地址，TCP 环上两次 AllGather"]
     X["<b>拓扑探测 → ncclTopoSystem（第三章）</b><br/>• /sys 的 PCIe 树<br/>• NVML 的 NVLink<br/>• net 插件的 NIC"]
-    P["<b>路径计算（第四章）</b><br/>• BFS 给每对设备一个类型与带宽<br/>• 类型取沿途最差的一段"]
-    G["<b>图搜索 → ncclTopoGraph（第五章）</b><br/>• 在节点内找 nChannels 条 ring / tree<br/>• 每条一份带宽配额"]
-    C["<b>connect 与 channel（第六章）</b><br/>• 局部图拼成全局 ring 与 double binary tree<br/>• channel 复制一倍"]
+    P["<b>路径计算（第四章）</b><br/>BFS 给每对设备一个类型与带宽，类型取沿途最差的一段"]
+    G["<b>图搜索 → ncclTopoGraph（第五章）</b><br/>在节点内找 nChannels 条 ring / tree，每条一份带宽配额"]
+    C["<b>connect 与 channel（第六章）</b><br/>局部图拼成全局 ring 与 double binary tree，channel 复制一倍"]
     T["<b>调优表 latencies / bandwidths（第七章、第八章）</b><br/>每个组合一对 lat 与 bw"]
     B --> X --> P --> G --> C --> T
   end
   subgraph RUN["执行期 ncclAllReduce：每次调用，只查表不搜索"]
     direction TB
-    E["<b>enqueue 与 plan（第九章）</b><br/>• 任务入队、聚合<br/>• 查表选算法 × 协议<br/>• 按消息大小缩 channel 数"]
-    K["<b>一个 kernel，nChannels 个 block（第九章）</b><br/>• 每 block 一条 ring / tree<br/>• 用 primitives 收发"]
+    E["<b>enqueue 与 plan（第九章）</b><br/>任务入队、聚合、查表选算法 × 协议，按消息大小缩 channel 数"]
+    K["<b>一个 kernel，nChannels 个 block（第九章）</b><br/>每 block 一条 ring / tree，用 primitives 收发"]
     E --> K
   end
   T -. "查表取最小" .-> E
   C -. "channel、连接、buffer" .-> K
   K -- "节点内：直接写对端显存" --> NVL["<b>NVLink / PCIe P2P（第六章）</b><br/>P2P 不可用时经主机共享内存 SHM 中转"]
-  K -- "跨机：写满一个 slot，tail 加一" --> PX["<b>proxy 线程（第九章）</b><br/>• GPU 不能提交 RDMA，CPU 线程替它 isend / test<br/>• 只靠 head / tail 同步"]
+  K -- "跨机：写满一个 slot，tail 加一" --> PX["<b>proxy 线程（第九章）</b><br/>GPU 不能提交 RDMA，CPU 线程替它 isend / test，只靠 head / tail 同步"]
   PX --> NIC["<b>网卡</b><br/>开了 GPUDirect RDMA 就直接读显存"]
   NVL --> PEER["<b>对端 GPU 显存（第八章）</b><br/>两本账在这条路径上相加"]
   NIC --> PEER
@@ -421,7 +421,7 @@ flowchart TB
   QANY{"放宽项用尽：<br/>有过任何解?"}
   P2["<b>第二个 pass</b><br/>• bwIntra ≥ 25 时 ncclTopoDupChannels：channel ×2、带宽 ÷2<br/>• 再试升一档速度，能保持 channel 数就采用"]
   FB["<b>退化</b><br/>• 按 GPU 编号 1 条 ring，bw 0.1<br/>• falling back to simple order"]
-  OUT["<b>ncclTopoGraph</b><br/>• nChannels<br/>• bwIntra/bwInter<br/>• typeIntra/typeInter<br/>• intra#91;#93; GPU 顺序<br/>• inter#91;#93; NIC"]
+  OUT["<b>ncclTopoGraph</b><br/>nChannels、bwIntra/bwInter<br/>typeIntra/typeInter、intra#91;#93; GPU 顺序、inter#91;#93; NIC"]
   S0 --> S1 --> Q1
   Q1 -->|"是"| P2
   Q1 -->|"否，还有可放宽项"| RL

@@ -49,12 +49,12 @@ flowchart TB
     POL -- "回答 y" --> RM["<b>奖励模型 r</b><br/>每条回答一个标量"]
     POL -- "回答 y" --> REF["<b>参考模型 $$\pi_{ref}$$</b><br/>每 token 的 $$\log \pi_{ref}$$"]
     POL -- "回答 y" --> V["<b>价值模型 V（仅 PPO）</b><br/>每 token 预测还能拿多少奖励"]
-    RM --> SH["<b>奖励整形</b><br/>• $$r_T$$ = RM 分<br/>• 每 token $$-\beta \cdot \text{KL}(\pi_\theta \Vert \pi_{ref})$$"]
+    RM --> SH["<b>奖励整形</b><br/>$$r_T$$ = RM 分，每 token $$-\beta \cdot \text{KL}(\pi_\theta \Vert \pi_{ref})$$"]
     REF --> SH
     SH --> ADV{"优势 $$\hat A$$"}
     V -- "GAE：逐 token" --> ADV
     SH -. "GRPO：组内 $$(r_i - \text{mean}) / \text{std}$$，整条回答共享" .-> ADV
-    ADV --> UPD["<b>更新策略 $$\pi_\theta$$（训练器里的副本）</b><br/>• clip 目标 + KL 项<br/>• K 个 epoch"]
+    ADV --> UPD["<b>更新策略 $$\pi_\theta$$（训练器里的副本）</b><br/>clip 目标 + KL 项，K 个 epoch"]
     UPD -- "新权重同步回推理引擎" --> POL
 
     classDef model fill:#fff7e0,stroke:#c98a00,stroke-width:2px,color:#222

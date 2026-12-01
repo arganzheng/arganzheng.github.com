@@ -723,7 +723,7 @@ flowchart TB
     WD["<b>Watchdog 线程 pt_nccl_watchdg</b><br/>• 每 100 ms（kWatchdogThreadSleepMillis）遍历一轮<br/>• 一轮：查 NCCL 异步错误 → 查超时 → 查完成 → 清理<br/>• 每轮 heartbeat_++"]
     HB["heartbeat_ 计数器"]
     HM["<b>HeartbeatMonitor 线程 pt_nccl_heartbt</b><br/>• 每 480 s（TORCH_NCCL_HEARTBEAT_TIMEOUT_SEC）读一次 heartbeat_<br/>• 每 1 s 轮询 TCPStore 上的 dump 信号"]
-    Store["<b>TCPStore（两个 key）</b><br/>• exception_dump<br/>• remote_error"]
+    Store["<b>TCPStore（两个 key）</b><br/>exception_dump / remote_error"]
     Peers["其他 rank 的 HeartbeatMonitor"]
     Dump["dump Flight Recorder"]
     Exit["<b>进程退出</b><br/>• handleException → 抛异常退出<br/>• 或 terminateProcess → std::abort()"]

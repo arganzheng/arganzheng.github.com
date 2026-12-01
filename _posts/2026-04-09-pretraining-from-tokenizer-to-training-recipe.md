@@ -99,9 +99,9 @@ Table: 一次预训练的八项工作与本系列的覆盖范围
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：一次模型迭代的三段：预训练造出 base（最贵、几个月一次）→ 中期训练在同一 base 上补数据、扩上下文 → 后训练造出面向用户的对话模型（便宜、可以几周一版）；大版本号通常换 base，小版本号通常只动后训练
 flowchart TB
-    PT["<b>预训练</b><br/>• 15T token<br/>• 几千到几万卡<br/>• 几个月<br/>• 产出 base 模型（只会续写）"] --> MT["<b>中期训练 / 退火</b><br/>• 高质量数据<br/>• 长上下文扩展<br/>• 同一个 base 上继续训几百 B token"]
-    MT --> POST["<b>后训练</b><br/>• SFT<br/>• RLHF / RLVR<br/>• 蒸馏<br/>• 产出对话 / 推理模型<br/>• 成本是预训练的 1% 量级"]
-    POST --> REL["<b>发布</b><br/>• GPT-x<br/>• Claude x<br/>• Gemini x"]
+    PT["<b>预训练</b><br/>• 15T token · 几千到几万卡 · 几个月<br/>• 产出 base 模型（只会续写）"] --> MT["<b>中期训练 / 退火</b><br/>• 高质量数据 · 长上下文扩展<br/>• 同一个 base 上继续训几百 B token"]
+    MT --> POST["<b>后训练</b><br/>• SFT · RLHF / RLVR · 蒸馏<br/>• 产出对话 / 推理模型，成本是预训练的 1% 量级"]
+    POST --> REL["<b>发布</b><br/>GPT-x · Claude x · Gemini x"]
     REL -. "小版本（x.1、x.5、日期后缀）：多数只重做后训练 / 中期训练" .-> MT
     REL -. "大版本：换一个新 base，重跑预训练" .-> PT
 ```

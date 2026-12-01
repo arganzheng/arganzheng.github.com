@@ -31,9 +31,9 @@ flowchart TB
     SRC["<b>草稿来源（第二章第 5 节）</b><br/>• 独立小模型、Medusa、EAGLE、n-gram、MTP 模块<br/>• 决定接受率 $$\alpha$$ 与单次代价 $$c$$"]
     TM["<b>时间模型 T(m)（第一章第 2 节）</b><br/>$$T(m) = \max(\text{读一遍权重},\ 2Nm/F)$$<br/>• Llama-3-8B、H100：m 小于 316 时恒为 4.8 ms"]
     DR["<b>① 起草：草稿模型自回归 $$\gamma$$ 步</b><br/>耗时 $$\gamma \cdot c \cdot T(B)$$"]
-    VF["<b>② 验证：目标模型一次前向（第二章第 4 节）</b><br/>• 算 $$B(\gamma + 1)$$ 行<br/>• 耗时 $$T(B(\gamma + 1))$$"]
+    VF["<b>② 验证：目标模型一次前向（第二章第 4 节）</b><br/>算 $$B(\gamma + 1)$$ 行，耗时 $$T(B(\gamma + 1))$$"]
     AR["<b>③ 判定：逐个接受，首个拒绝处重采样（第二章第 2 节）</b><br/>• 不做前向<br/>• 输出分布严格等于目标分布 $$p$$"]
-    OUT["<b>本轮产出（第二章第 3 节）</b><br/>• 1 到 $$\gamma + 1$$ 个<br/>• 期望 $$\dfrac{1 - \alpha^{\gamma+1}}{1 - \alpha}$$"]
+    OUT["<b>本轮产出（第二章第 3 节）</b><br/>1 到 $$\gamma + 1$$ 个，期望 $$\dfrac{1 - \alpha^{\gamma+1}}{1 - \alpha}$$"]
     SP["<b>加速比（第二章第 3、4 节）</b><br/>$$\dfrac{\text{期望产出} \times T(B)}{\gamma c \cdot T(B) + T(B(\gamma+1))}$$<br/>• $$B(\gamma+1)$$ 在 ridge 以下：$$\alpha$$ = 0.8、$$\gamma$$ = 4、$$c$$ = 0.1 时 2.4 倍<br/>• 越过 ridge：验证变贵，最低到 0.62 倍"]
 
     SRC -->|"$$c$$"| DR
@@ -131,7 +131,7 @@ decode 每步读 16 GB 权重、产出 $$B$$ 个 token。$$B = 1$$ 时，4.8 ms 
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：投机解码的一轮：草稿模型自回归 γ 步，目标模型一次前向验证，逐位置接受或拒绝后重采样
 flowchart TB
-    dr["<b>草稿模型自回归 $$\gamma$$ 步</b><br/>• $$x_1, \ldots, x_\gamma \sim q$$<br/>• 成本 $$\gamma \cdot c \cdot T(B)$$"] --> vf["<b>目标模型一次前向 $$\text{prefix}, x_1, \ldots, x_\gamma$$</b><br/>• 得到 $$p_1, \ldots, p_{\gamma+1}$$<br/>• 成本 $$T(B(\gamma+1))$$"]
+    dr["<b>草稿模型自回归 $$\gamma$$ 步</b><br/>$$x_1, \ldots, x_\gamma \sim q$$，成本 $$\gamma \cdot c \cdot T(B)$$"] --> vf["<b>目标模型一次前向 $$\text{prefix}, x_1, \ldots, x_\gamma$$</b><br/>得到 $$p_1, \ldots, p_{\gamma+1}$$，成本 $$T(B(\gamma+1))$$"]
     vf --> i1["i = 1"]
     i1 --> acc{"以概率 $$\min(1, p_i(x_i) / q_i(x_i))$$<br/>接受 $$x_i$$？"}
     acc -->|"接受"| more{"$$i = \gamma$$？"}
