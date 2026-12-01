@@ -1714,7 +1714,7 @@ m.def("bincount(Tensor self, Tensor? weights=None, SymInt minlength=0) -> Tensor
 
 ### 4. 一个 yaml 条目生成了什么
 
-写作时没有 PyTorch 的 `build/` 目录可对照，下面以模板和生成器代码为依据说明 `bincount` 条目在 `build/aten/src/ATen/` 下会出现在哪些文件里、长什么样。文件名和结构是确定的；下面各段「产物形如」的代码是按模板整理的示意，具体的空白、注释可能与实际生成物略有差别。
+下面说明 `bincount` 条目在 `build/aten/src/ATen/` 下会出现在哪些文件里、长什么样。各段「产物」代码摘自对 v2.10.0 源码树实际运行 `python -m torchgen.gen --per-operator-headers`（Python 3.12）的输出，只保留 `bincount` 相关的行，缩进和空行有调整。
 
 ```mermaid
 %% 图：一个 native_functions.yaml 条目生成了什么：torchgen 产出的头文件、注册文件与 wrapper
@@ -1742,21 +1742,22 @@ inline {sig.decl()} {{
 ```
 {% endraw %}
 
-产物形如：
+产物：
 
-```cpp title='Functions.h 里生成的 at::bincount：inline 转调 _ops'
+```cpp title='ops/bincount.h 里生成的 at::bincount：inline 转调 _ops'
 // aten::bincount(Tensor self, Tensor? weights=None, SymInt minlength=0) -> Tensor
 inline at::Tensor bincount(const at::Tensor & self, const ::std::optional<at::Tensor> & weights={}, int64_t minlength=0) {
     return at::_ops::bincount::call(self, weights, minlength);
 }
-// 以及一个 bincount_symint(..., c10::SymInt minlength=0) 重载
 ```
 
-它是 `inline`，什么都不做，转手调 `at::_ops::bincount::call`。这一层存在的意义是给用户提供带默认参数、类型友好的签名（`int64_t` 而不是 `c10::SymInt`）。
+同一文件里还有一个 `bincount_symint(..., c10::SymInt minlength=0)` 重载。
 
-**`Operators.h` / `Operators_N.cpp`**（`Operators.cpp` 被分成 5 个分片编译）：Dispatcher 的入口。由 `ComputeOperators` 生成，声明部分：
+`at::bincount` 是 `inline`，什么都不做，转手调 `at::_ops::bincount::call`。这一层存在的意义是给用户提供带默认参数、类型友好的签名（`int64_t` 而不是 `c10::SymInt`）。
 
-```cpp title='Operators.h 里生成的 at::_ops::bincount 声明'
+**`Operators.h` / `Operators_N.cpp`**（`Operators.cpp` 被分成 5 个分片编译）：Dispatcher 的入口。由 `ComputeOperators` 生成，声明部分（`--per-operator-headers` 下在 `ops/bincount_ops.h`）：
+
+```cpp title='ops/bincount_ops.h 里生成的 at::_ops::bincount 声明'
 struct TORCH_API bincount {
   using schema = at::Tensor (const at::Tensor &, const ::std::optional<at::Tensor> &, c10::SymInt);
   using ptr_schema = schema*;
@@ -1834,7 +1835,7 @@ at::Tensor wrapper_CPU__bincount(const at::Tensor & self, const ::std::optional<
                     return f'm.impl("{f.func.name}",\n{payload});\n'
 ```
 
-所有 CPU kernel 的 `m.impl(...)` 被 `gen.py` 的 `get_native_function_definitions` 收进一个 `TORCH_LIBRARY_IMPL` 块：
+同一组算子（functional / inplace / out）的 CPU 版 `m.impl(...)` 被 `gen.py` 的 `get_native_function_definitions` 收进一个 `TORCH_LIBRARY_IMPL` 块，每组一块：
 
 {% raw %}
 ```python title="get_native_function_definitions：把 m.impl 收进 TORCH_LIBRARY_IMPL 块"
@@ -1845,13 +1846,12 @@ TORCH_LIBRARY_IMPL({namespace}, {dispatch_key}, m) {{
 ```
 {% endraw %}
 
-产物形如：
+产物：
 
 ```cpp title='RegisterCPU.cpp 里生成的 TORCH_LIBRARY_IMPL(aten, CPU, m)'
 TORCH_LIBRARY_IMPL(aten, CPU, m) {
     m.impl("bincount",
 TORCH_FN(wrapper_CPU__bincount));
-    // ... 同一分片里其他几百个 CPU kernel
 }
 ```
 
@@ -2851,7 +2851,7 @@ if(NOT BUILD_SHARED_LIBS)
 endif()
 ```
 
-（验证环境（macOS arm64）没有安装 CMake，这段未经 cmake 实际配置；命令行版本已在 12.5 节验证。[《构建、调试与测试工具链》](/cpp-build-debug-and-test-toolchain.html)的 `CMakeLists.txt` 同样只逐条对照过 PyTorch 的写法，没有实际配置。）
+（这段未经 cmake 实际配置；命令行版本已在 12.5 节验证。[《构建、调试与测试工具链》](/cpp-build-debug-and-test-toolchain.html)的 `CMakeLists.txt` 同样只逐条对照过 PyTorch 的写法，没有实际配置。）
 
 ### 8. 与 PyTorch 的对照
 

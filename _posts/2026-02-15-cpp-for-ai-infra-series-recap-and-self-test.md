@@ -260,7 +260,7 @@ Table: 本文的章节安排
 
 ### 3. 编译期与运行期的分派：dtype、device、注册
 
-[《模板与泛型编程》](/cpp-templates-and-generic-programming.html)解决"按 dtype 选 kernel"：`dtype` 是运行期值，kernel 需要编译期类型，`AT_DISPATCH` 用一个 `switch` 把有限个运行期值映射到有限个编译期实例——每个 `case` 一份闭包、一份 `parallel_for`、一份向量化循环。[《多态与类型擦除》](/cpp-polymorphism-and-type-erasure.html)解决"按 device 选 kernel"：这必须是运行期的事，PyTorch 没有用虚函数，而是把任意签名的 kernel 用 `KernelFunction` 擦成两个函数指针加一个基类指针，`OperatorEntry` 按 `DispatchKey` 一次数组下标查到它。
+[《模板与泛型编程》](/cpp-templates-and-generic-programming.html)解决"按 dtype 选 kernel"：`dtype` 是运行期值，kernel 需要编译期类型，`AT_DISPATCH` 用一个 `switch` 把有限个运行期值映射到有限个编译期实例——每个 `case` 一份闭包、一份 `parallel_for`、一份向量化循环。[《多态与类型擦除》](/cpp-polymorphism-and-type-erasure.html)解决"按 device 选 kernel"：这必须是运行期的事，PyTorch 没有用虚函数，而是把任意签名的 kernel 用 `KernelFunction` 擦成两个函数指针（另有带 `SymInt` 的一个）加一个基类指针，`OperatorEntry` 按 `DispatchKey` 一次数组下标查到它。
 
 [《宏、静态注册与代码生成》](/cpp-macros-static-registration-and-codegen.html)解释这张表是怎么填的：`TORCH_LIBRARY_IMPL(myops, CPU, m)` 展开成静态对象，`dlopen` 时其构造函数把 `KernelFunction` 塞进 `OperatorEntry` 对应 key 的槽位；`torchgen` 从 2666 个 yaml 条目生成 `RegisterCPU.cpp` 等十几处样板，对原生算子做同样的事。[《与 Python 之间》](/cpp-pybind11-python-c-api-and-abi.html)则是这张表的 Python 入口：`torch.ops.myops.op(t)` 把参数装进 `IValue` 走 boxed 路径，这正是[《多态与类型擦除》](/cpp-polymorphism-and-type-erasure.html)里"通用层写一次"的用途。
 

@@ -83,8 +83,8 @@ flowchart TB
 | `ncclTopoGraph`（五种 pattern） | `ncclTopoCompute`<br/>第二次 AllGather 后各 rank 取最小值对齐 | host 内存（`comm->graphs[]`） | 整个 comm | host 侧；各 rank 必须一致，否则会选出不同算法而 hang |
 | channel（`ncclChannel`） | `initChannel` / `setupChannel`，条数由 `ncclTopoPostset` 定 | host 一份，`devCommSetup` 把 `ncclDevChannel` 拷进显存 | 整个 comm | 设备侧每个 block 只读自己那一条 |
 | ring / tree 结构 | `ncclBuildRings` / `ncclGetDtree`，装进 channel | 与 channel 同在（`ring.prev/next/userRanks`、`tree.up/down`） | 整个 comm | kernel 开头整块拷进 shared memory |
-| 连接（`ncclConnector`）与 FIFO buffer | transport 的 `setup` / `connect`，首次用到该算法时才建 | P2P 在显存、用 cuMem / IPC 句柄导给对端<br/>SHM 在主机共享内存<br/>NET 开 GDR 时在显存、否则在 pinned host 内存（LL 的 buffer 始终在 host） | 整个 comm | 每 channel、每 peer、每方向各一份，对端靠句柄映射 |
-| `head` / `tail` 计数器 | 与连接一起分配（`ncclSendMem` / `ncclRecvMem`） | NET 路径上在 pinned host 内存；开了 GDRCopy 时 `head` 放显存，让 CPU 直接写 | 整个 comm | GPU kernel 与 proxy 线程都读写，这是两者唯一的同步点 |
+| 连接（`ncclConnector`）与 FIFO buffer | transport 的 `setup` / `connect`，首次用到该算法时才建 | P2P 在显存、用 cuMem / IPC 句柄导给对端<br/>SHM 在主机共享内存<br/>NET 开 GDR 时在显存、否则在 pinned host 内存（发送侧 LL 的 buffer 始终在 host） | 整个 comm | 每 channel、每 peer、每方向各一份，对端靠句柄映射 |
+| `head` / `tail` 计数器 | 与连接一起分配（`ncclSendMem` / `ncclRecvMem`） | NET 路径上在 pinned host 内存；同进程且开了 GDRCopy 同步时，发送侧的 `head`、接收侧的 `tail` 放显存，让 CPU 直接写 | 整个 comm | GPU kernel 与 proxy 线程都读写，这是两者唯一的同步点 |
 | proxy service 线程 | `ncclProxyCreate` | host，一个 `proxyState` 一个线程 | 到 comm 销毁时 `pthread_join` | 本地 rank 通过 socket / UDS 与它通话 |
 | proxy progress 线程 | 第一次需要时由 service 线程 `ncclProxyProgressCreate` | host，同上 | 同上 | 它轮询本 GPU 所有 channel 的 `ncclProxyArgs` |
 | proxy op（`ncclProxyOp` → `ncclProxyArgs`） | 执行期生成，`ncclProxySaveOp` 投进 op 池 | op 池在 `/dev/shm` 的共享内存里，锁是 process-shared | 一次集合通信，`done` 后回收 | 本 GPU 的 progress 线程；PXN 时由另一个进程投进来 |
@@ -572,6 +572,15 @@ send/recv 的连接则一直是按需的：`ncclSend/ncclRecv` 第一次碰到�
 
 所以 channel 是 NCCL 的**并行度单位**：一次 all_reduce 的 S 字节被切成 nChannels 份，每份在自己的 ring 上独立跑完整个算法，互不同步。它同时也是**资源单位**：每个 channel 每个 peer 每方向的 buffer 是 Simple 4 MiB + LL 512 KiB + LL128 约 4.7 MiB（`DEFAULT_BUFFSIZE`、`DEFAULT_LL_BUFFSIZE`、`DEFAULT_LL128_BUFFSIZE`，`src/init.cc`），32 个 channel 的 ring 就是 32 × 2 方向 × 约 9 MiB ≈ 600 MiB 显存。这是 `NCCL_MAX_NCHANNELS` 除了性能之外的另一个用途。
 
+![channel 1 到 rank next 的发送连接（P2P）：主机内存、本卡显存与对端显存里的对象](/img/in-post/nccl-architecture-channel-objects.svg)
+
+**说明**：
+
+- CPU 侧找到一条连接的路径是 `comm->channels[1].peers[next]->send[0].conn`，`next` 就是 `ring.next`。`peers` 里还有 Collnet 与 NVLS 的项，图里省略。
+- kernel 用的是显存里的另一份：`ncclDevChannelPeer` 只留 `ncclConnInfo`，不带 `transportComm`、`proxyConn` 这些只有 CPU 用的字段。`ncclDevChannel.peers` 也是指针数组，图里直接连到它的 `[next]` 一项指向的对象。
+- 图的下半部分是没走 copy engine、也没开 P2P read 的 P2P 连接：发送端的 `head` 在本卡，`tail` 与 Simple buffer 在对端。接收端的 `ncclConnInfo` 反过来，`tail` 与 buffer 在本卡，`head` 指向发送端。
+- 跨机（NET）时 `connFifo` 指向主机内存里的 8 项数组；上面这种 P2P 连接的 `connFifo` 是空指针。
+
 ### 4. nChannels 怎么定
 
 三层决定：
@@ -593,7 +602,7 @@ send/recv 的连接则一直是按需的：`ncclSend/ncclRecv` 第一次碰到�
 这是一个深度为 8 的流水线：任意时刻最多 8 个 slot 在飞。跨机时 proxy 线程也按同样的 `head`/`tail` 协议与 GPU 交互（[第九章](#九执行期enqueuekernel-与-proxy)）。`NCCL_BUFFSIZE` 调大只对"链路带宽 × 往返延迟 > 8 × 512 KiB"的场景有意义，比如长距离 RoCE；一般不动。
 
 > [!NOTE] Java 经验参照：环形缓冲与 head / tail
-> 这正是 `ArrayBlockingQueue` 的结构：固定容量的数组、两个单调前进的下标、生产者在队满时等待、消费者取走后让出一格。NCCL 这里的 `head` / `tail` 也是单调递增的 64 位计数，取模才得到数组下标，所以不需要"区分空与满"的技巧。对不上的地方有两处：`ArrayBlockingQueue` 用一把锁加两个条件变量让线程睡下去，NCCL 两边都是自旋（GPU 在 `waitPeer` 里转，proxy 在 `test` 里轮询），没有唤醒机制；而且这个数组不在同一个地址空间里——P2P 时它在对端显存，跨机时它在 pinned 主机内存，由网卡搬运，所以"入队"是一次 RDMA write，不是一次 `offer`。
+> 这正是 `ArrayBlockingQueue` 的结构：固定容量的数组、两个单调前进的下标、生产者在队满时等待、消费者取走后让出一格。NCCL 这里的 `head` / `tail` 也是单调递增的 64 位计数，取模才得到数组下标，所以不需要"区分空与满"的技巧。对不上的地方有两处：`ArrayBlockingQueue` 用一把锁加两个条件变量让线程睡下去，NCCL 两边都是自旋（GPU 在 `waitPeer` 里转，proxy 在 `test` 里轮询），没有唤醒机制；而且这个数组不在同一个地址空间里——P2P 时它在对端显存（P2P read 时 Simple buffer 在发送端），跨机时两端各有一份（哪一端开 GDR 哪一端在显存，PXN 时发送那份在 proxy 所在的卡；否则在 pinned 主机内存，发送侧 LL 始终在主机内存），由网卡搬运，所以"入队"是一次 RDMA write，不是一次 `offer`。
 
 ### 6. 两本账：channel 数的取舍
 
@@ -1009,13 +1018,23 @@ do {
 } while ((state->stop == 0 || (state->stop == 1 && state->active)) && __atomic_load_n(proxyState->abortFlag, __ATOMIC_ACQUIRE) == 0);
 ```
 
-NET transport 的 `sendProxyProgress`（`src/transport/net.cc`）对每个 channel 的每个 sub 维护三个游标 `posted`（已告诉 GPU 可以写的 slot）、`transmitted`（已交给网卡的）、`done`（网卡已完成的），每一轮：
+NET transport 的 `sendProxyProgress`（`src/transport/net.cc`）对每个 channel 的每个 sub 维护三个游标 `posted`（已放给 GPU 写的 slot）、`transmitted`（已交给网卡的）、`done`（网卡已完成的），每一轮：
 
-1. `posted < done + NCCL_STEPS` 时向前推 `posted`，通过 `sendMem->head` 告诉 GPU 有新 slot 可写；
+1. `posted < done + maxDepth` 时向前推 `posted`（专用 buffer 的 `maxDepth` 是 8，共享 buffer 是 `min(8, 16 / nsubs)`）。ring / tree 用的专用 buffer 这一步不写 `head`；send/recv 默认用的共享 buffer 才在这一步写 `sendMem->head = base + posted − NCCL_STEPS`，告诉 GPU 有新 slot 可写；
 2. 看 `recvMem->tail`（GPU 写完一个 slot 后推进），如果 `connFifo[slot].size != -1` 说明 GPU 填好了这个 slot（LL/LL128 在 sysmem 时还要逐 line 验 flag），调 `ncclNet->isend`；
-3. 对 `done < transmitted` 的请求调 `ncclNet->test`，完成了就 `sendHead` 前进，GPU 可以复用该 slot。
+3. 对 `done < transmitted` 的请求调 `ncclNet->test`，完成了就推 `done`；专用 buffer 在这一步写 `sendMem->head = base + done`，GPU 可以复用该 slot。
 
 接收侧 `recvProxyProgress` 对称：先 `irecv` 把 slot 交给网卡，完成后（GDR 时可能还要 `iflush` 确保数据对 GPU 可见）推 `recvMem->tail` 让 GPU 去读。所有 GPU–proxy 之间的同步都靠 `head`/`tail` 这两个 64 位计数器，位于 GPU 能读写的内存里（`gdcSync` 开着时用 GDRCopy 让 CPU 直接写显存里的计数器，省一次 PCIe 往返——[《RDMA 与 GPUDirect》的「GDRCopy 与 GPUDirect 家族」一节](/rdma-and-gpudirect.html#九gdrcopy-与-gpudirect-家族)讲的 GDRCopy 用途）。
+
+![发送侧一个 sub 的 posted、transmitted、done 与 8 个 slot 的快照](/img/in-post/nccl-architecture-proxy-cursors.svg)
+
+**说明**：
+
+- 画的是 ring / tree 用的专用 buffer、Simple 协议、`sliceSteps` = 1 的情形。三个游标都是 op 内的步数，加上 `base`（这个 op 的起始步）再对 8 取模才是 slot。
+- 蓝色是 `done` 到 `transmitted`，等网卡完成，`requests` 里有请求句柄（发完不清，其余 slot 可能留着旧句柄，proxy 不看）；橙色是 `transmitted` 到 `tail − base`，GPU 已写完、等 `isend`；绿色到 `posted` 为止，归 GPU 写。
+- slot 7 的 `size` 已经填了而 `tail` 还没推到，所以 proxy 发送前要同时看 `size != -1` 和 `tail > base + transmitted` 两个条件。
+- `posted − done` = 8，窗口已满；`done` 再前进一步，slot 2 才能重新交给 GPU。专用 buffer 下 proxy 写给 GPU 的 `head` 是 `base + done`。
+- 三个游标只有 proxy 读写，GPU 看到的只有 `head`、`tail` 与 `connFifo`。
 
 一个 slot 从发送端 GPU 写入到接收端 GPU 读走，五个参与者之间谁等谁：
 
@@ -1028,7 +1047,7 @@ sequenceDiagram
   participant RP as 接收端 proxy
   participant RK as 接收端 GPU kernel
   Note over GK,RK: GPU 与 proxy 之间只靠 head / tail 两个 64 位计数器同步
-  SP->>GK: posted++，写 sendMem.head（有 slot 可写）
+  SP->>SP: posted++（专用 buffer 不写 head）
   RP->>NET: irecv(slot)，先把接收 slot 交给网卡
   GK->>GK: 归约后把 chunk 写进 slot
   GK->>SP: recvMem.tail++，connFifo 记下该 slot 的字节数
@@ -1037,7 +1056,8 @@ sequenceDiagram
   loop 每轮 progress
     SP->>NET: test(request)
   end
-  NET-->>SP: 发送完成，done++，推 sendHead（slot 可复用）
+  NET-->>SP: 发送完成，done++
+  SP->>GK: 写 sendMem.head（slot 可复用）
   NET-->>RP: test 返回接收完成，GDR 时再 iflush
   RP->>RK: recvMem.tail++（数据可读）
   RK->>RK: waitPeer 自旋看到 tail 前进，读 slot、归约、继续
