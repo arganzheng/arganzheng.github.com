@@ -23,7 +23,7 @@ updated: 2026-11-24
 
 ### 1. 本篇的主线：同一个请求的六个分叉点，以及每处差异归到哪一类
 
-本篇不按功能清单比较，而是让同一个请求沿前面十三篇建立的那条路径走一遍，在每个分叉点并排看两套系统的选择，然后把每处差异归成三类之一。先给出全图：
+本篇不按功能清单比较，而是让同一个请求沿前面十三篇建立的那条路径走一遍，在每个分叉点并排看两套系统的选择，然后把每处差异归成三类之一。
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 460}}}%%
@@ -44,7 +44,7 @@ flowchart TB
     class CH pick;
 ```
 
-逐节点要点：
+**说明**：
 
 - **进程与边界**（[第三章](#三进程与边界请求从-http-到-gpu)）：这是全篇最底层的一处分叉，后面五处多半是它的推论——决策要不要跨进程传，决定了有没有「翻译层」这笔开销，也决定了调度器要不要保证确定性。
 - **排哪条队列**（[第四章](#四调度一个-token-预算-vs-两条队列)）：vLLM 不分阶段、事后抢占；SGLang 分阶段、事前按预估准入、事后批量撤回并带反馈。两种做法在「长 prompt 与大量 decode 混在一起」时表现最不一样。
@@ -52,7 +52,7 @@ flowchart TB
 - **GPU 上谁执行**（[第六章](#六gpu-执行)）：这一层两边最接近，差异主要在配置方式，不在机制。
 - **多卡怎么切**（[第七章](#七多卡)）：共同部分几乎一致，分叉全在大规模 MoE 那一组能力上。
 - **PD、多级缓存与生态**（[第八](#八pd-分离与多级缓存)至[十章](#十api-与生态)）：这里的差别是「定位」而不是「能力」——一个把编排留给外部，一个把网关放进仓库。
-- **每处差异归成三类**：这是本篇最该带走的方法。出发点造成的差异改不掉，定位造成的差异要看你想要什么，时间差造成的差异不值得写进选型结论——[第二章第 3 节](#3-出发点留下的痕迹)给出前一类的判别办法。
+- **每处差异归成三类**：出发点造成的差异改不掉，定位造成的差异要看你想要什么，时间差造成的差异不值得写进选型结论——[第二章第 3 节](#3-出发点留下的痕迹)给出前一类的判别办法。
 - **怎么选**（[第十一章](#十一怎么选按工作负载不按排行榜)）：结论是一张按负载走的决策表，不是一个名字。
 
 ### 2. 同一个对象在两套系统里活多久、谁能看见
@@ -71,11 +71,14 @@ flowchart TB
 
 Table: 同一批对象在两套系统里的位置、寿命与可见范围
 
-两件事值得先记住：**第一行那一处差异派生出其余大半**——决策要不要跨进程传，决定了确定性要求、翻译层开销、以及执行侧能不能看见调度侧的信息；**「谁能看见」这一列正是两边能力边界的来源**，而不是功能清单的长短：vLLM 的执行侧看不见前缀命中，所以那类优化只能放在调度侧；SGLang 的网关在仓库里，所以它能把引擎内部状态用进路由。
+**说明**：
+
+1. **第一行那一处差异派生出其余大半**——决策要不要跨进程传，决定了确定性要求、翻译层开销、以及执行侧能不能看见调度侧的信息。
+2. **「谁能看见」这一列正是两边能力边界的来源**，而不是功能清单的长短：vLLM 的执行侧看不见前缀命中，所以那类优化只能放在调度侧；SGLang 的网关在仓库里，所以它能把引擎内部状态用进路由。
 
 ### 3. 同一个请求，vLLM 与 SGLang 各怎么走
 
-把两套系统压成三句话：
+**说明**：
 
 1. **出发点不同，功能面已经重叠。** vLLM 从 PagedAttention 出发——问题是 KV cache 的显存碎片，答案是分块；SGLang 从 RadixAttention 出发——问题是 LM 程序里大量共享前缀的重复计算，答案是用基数树管理 KV 的复用。今天 vLLM 默认开 prefix caching，SGLang 也有分页 allocator，两边都有 chunked prefill、投机解码、结构化输出、PD 分离、多模态。差别不在"有没有"，而在"状态放在哪、谁调谁"。
 2. **结构上，vLLM 是一个调度器指挥 N 个 worker，SGLang 是每个 TP rank 各跑一份调度器。** vLLM 把 Scheduler 和 KVCacheManager 放在一个 EngineCore 进程里，调度结果（`SchedulerOutput`）跨进程发给 worker；SGLang 的 Scheduler 与 ModelRunner 在同一个进程里，每个 TP rank 都收到同样的请求、做同样的决策，调度结果不用传。这一个选择决定了两边 tokenize / detokenize 的位置、overlap 的做法、以及把调度"做成确定性"的必要性。
@@ -137,22 +140,23 @@ SGLang 的起点是同年年底的论文《SGLang: Efficient Execution of Struct
 - **状态的归属**。vLLM 让 KVCacheManager 管块、Scheduler 管请求，二者之间是明确的接口；SGLang 的 `RadixCache` 同时是 KV 索引、前缀匹配器和驱逐器，`Scheduler` 直接持有它。
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 320}}}%%
 %% 图：两个出发点如何会师，又各自在今天的结构里留下什么痕迹
 flowchart LR
     subgraph V["vLLM 的起点（2023-06）"]
         V1["问题：KV 显存碎片"] --> V2["PagedAttention：按块分配 + block table"]
     end
     subgraph S["SGLang 的起点（2023-12）"]
-        S1["问题：LM 程序的前缀重复计算"] --> S2["RadixAttention：基数树 + 缓存感知调度<br/>压缩 FSM · 前端 DSL"]
+        S1["问题：LM 程序的前缀重复计算"] --> S2["<b>论文的三部分答案</b><br/>• RadixAttention：基数树 + 缓存感知调度<br/>• 压缩 FSM<br/>• 前端 DSL"]
     end
-    V2 -->|"V1 默认开 prefix caching"| M["<b>功能面重叠：</b><br/>chunked prefill · 投机解码 · 结构化输出 · PD 分离 · 多模态"]
+    V2 -->|"V1 默认开 prefix caching"| M["<b>功能面重叠</b><br/>• chunked prefill<br/>• 投机解码<br/>• 结构化输出<br/>• PD 分离<br/>• 多模态"]
     S2 -->|"page_size · 分页 allocator · chunked prefill"| M
     M --> D1["<b>痕迹 1：复用单位</b><br/>块 vs token 序列"]
     M --> D2["<b>痕迹 2：调度看命中</b><br/>少算几块 vs 排序依据"]
     M --> D3["<b>痕迹 3：状态归属</b><br/>KVCacheManager / Scheduler 分开 vs RadixCache 一体"]
 ```
 
-所以回答本章的问题：出发点为什么到今天还重要？[^q1]因为功能可以补，数据结构很难换——块哈希表与基数树各自决定了命中粒度、驱逐方式、锁定方式和调度器能看到什么，后面五、四两章会逐项看到。
+出发点为什么到今天还重要？[^q1]因为功能可以补，数据结构很难换——块哈希表与基数树各自决定了命中粒度、驱逐方式、锁定方式和调度器能看到什么，后面五、四两章会逐项看到。
 
 ## 三、进程与边界：请求从 HTTP 到 GPU
 
@@ -176,12 +180,13 @@ SGLang 的 `Engine._launch_subprocesses()`（`entrypoints/engine.py`）起的进
 - **DataParallelController 进程**（`dp_size` > 1 时，`managers/data_parallel_controller.py`）：按 `load_balance_method`（`round_robin` / `total_requests` / `total_tokens`，PD 模式下 `follow_bootstrap_room`）把请求分发给各 DP 副本的调度器。
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 260}}}%%
 %% 图：两套系统的进程拓扑：vLLM 一个 EngineCore 指挥 N 个 WorkerProc，SGLang 每个 rank 一个 Scheduler 进程、各自内含 ModelRunner
 flowchart LR
     subgraph VL["vLLM"]
         direction LR
-        VA["<b>API Server 进程</b><br/>AsyncLLM · InputProcessor（tokenize）<br/>OutputProcessor（detokenize）"]
-        VE["<b>EngineCore 进程</b><br/>Scheduler · KVCacheManager · Executor"]
+        VA["<b>API Server 进程</b><br/>• AsyncLLM<br/>• InputProcessor（tokenize）<br/>• OutputProcessor（detokenize）"]
+        VE["<b>EngineCore 进程</b><br/>• Scheduler<br/>• KVCacheManager<br/>• Executor"]
         VW0["<b>WorkerProc rank 0</b><br/>GPUModelRunner"]
         VW1["<b>WorkerProc rank 1</b><br/>GPUModelRunner"]
         VA -->|"ZMQ：EngineCoreRequest"| VE
@@ -193,8 +198,8 @@ flowchart LR
     subgraph SG["SGLang"]
         direction LR
         SA["<b>HTTP Server 进程</b><br/>TokenizerManager（tokenize · rid_to_state）"]
-        SS0["<b>Scheduler 进程 rank 0</b><br/>Scheduler · RadixCache · TpModelWorker · ModelRunner"]
-        SS1["<b>Scheduler 进程 rank 1</b><br/>Scheduler · RadixCache · TpModelWorker · ModelRunner"]
+        SS0["<b>Scheduler 进程 rank 0</b><br/>• Scheduler<br/>• RadixCache<br/>• TpModelWorker<br/>• ModelRunner"]
+        SS1["<b>Scheduler 进程 rank 1</b><br/>• Scheduler<br/>• RadixCache<br/>• TpModelWorker<br/>• ModelRunner"]
         SD["<b>Detokenizer 进程</b><br/>DecodeStatus 增量 detokenize"]
         SA -->|"ZMQ：TokenizedGenerateReqInput"| SS0
         SS0 -->|"broadcast_pyobj"| SS1
@@ -222,7 +227,7 @@ Table: 进程与边界对照
 > 「让每个节点各跑一份相同的逻辑、从而不必传播结果」是复制状态机的经典形状：同样的输入序列喂给同样的确定性状态机，各副本自然得到同样的状态。分布式系统里这套做法通常配一个共识协议来保证「输入序列真的相同」。这里**没有共识协议**——保证输入相同的办法是先把请求广播给所有 rank，之后就全靠「计算是确定的」这一条假设撑着。代价很具体：调度器里任何一处不确定性都会让 rank 之间分叉，而分叉的表现不是报错而是挂死（某些 rank 以为这一步要算 A，另一些以为算 B，集合通信对不上）。所以这条路上所有依赖本地状态的东西都要被排掉：时间、随机数、本地显存余量、哈希的随机化、字典遍历顺序。换成熟悉的说法：这相当于把一段逻辑同时跑在多个 JVM 上并要求结果逐位一致，而且没有任何校验机制告诉你哪一台算歪了。
 
 
-这是两套系统最底层的结构差异，值得单独问一句：为什么 SGLang 让每个 TP rank 各跑一份 Scheduler？[^q2]
+这是两套系统最底层的结构差异。为什么 SGLang 让每个 TP rank 各跑一份 Scheduler？[^q2]
 
 两种做法各付一种代价。vLLM 只算一次，但要把结果**序列化并跨进程传**，worker 侧还要把它翻译成张量——[《GPU 执行》第二章](/gpu-execution-kernels-and-graphs.html#二forward-之前scheduleroutput-如何变成-gpu-张量)的"翻译层"就是这个代价的体现；好处是 worker 完全被动，调度器可以任意复杂而不必关心确定性。SGLang 不传调度结果，但要求所有 rank **看到完全相同的输入、做出完全相同的决策**——`RequestReceiver` 先广播请求再调度就是为此，调度器里任何依赖本地状态的分支（时间、随机数、本地显存余量）都必须对所有 rank 一致；好处是 Scheduler 和 ModelRunner 之间没有进程边界，`ScheduleBatch` 直接变成 `ForwardBatch`，CPU 侧的准备工作可以与上一轮 GPU 执行紧密重叠（下一章的 overlap scheduler 建立在这上面）。
 
@@ -254,7 +259,7 @@ SGLang 的 `Scheduler.get_next_batch_to_run()` 是另一种形状：
 
 ### 3. 抢占 vs 撤回
 
-两边都解决"decode 到一半 KV 不够了"，但做法反映了各自的调度形状。vLLM 抢占发生在 `schedule()` 给 running 请求分块失败的那一刻，每次弹一个，弹出的请求回 waiting 排队重算。SGLang 的 `ScheduleBatch.retract_decode()`（`managers/schedule_batch.py`）在 decode batch 组好之前检查整体内存，按撤回策略排序后**一次撤回到够用为止**，被撤回的请求回 waiting、它们的 KV 释放回 allocator（已插入基数树的前缀仍可被命中），同时 `new_token_ratio` 被调高——系统承认刚才的预估过于乐观，接下来收新请求会更保守。所以回答：抢占与撤回有什么不同？[^q3]vLLM 是**事后、逐个、无记忆**的，SGLang 是**事前、批量、带反馈**的。
+两边都解决"decode 到一半 KV 不够了"，但做法反映了各自的调度形状。vLLM 抢占发生在 `schedule()` 给 running 请求分块失败的那一刻，每次弹一个，弹出的请求回 waiting 排队重算。SGLang 的 `ScheduleBatch.retract_decode()`（`managers/schedule_batch.py`）在 decode batch 组好之前检查整体内存，按撤回策略排序后**一次撤回到够用为止**，被撤回的请求回 waiting、它们的 KV 释放回 allocator（已插入基数树的前缀仍可被命中），同时 `new_token_ratio` 被调高——系统承认刚才的预估过于乐观，接下来收新请求会更保守。抢占与撤回有什么不同？[^q3]vLLM 是**事后、逐个、无记忆**的，SGLang 是**事前、批量、带反馈**的。
 
 ### 4. 两种 CPU / GPU 重叠
 
@@ -264,20 +269,21 @@ SGLang 的 `Scheduler.get_next_batch_to_run()` 是另一种形状：
 - SGLang 的 overlap scheduler（`Scheduler.event_loop_overlap()`，默认开，`--disable-overlap-schedule` 关闭）：`FutureMap`（`managers/overlap_utils.py`）给下一轮 batch 的 `input_ids` 填**负的 future 下标**，GPU 侧在 forward 入口 `resolve_forward_inputs` 时从 `output_tokens_buf` 取回上一轮刚采出的 token；调度线程维护一个 `result_queue`，GPU 跑第 N 轮时 CPU 处理第 N−1 轮的结果、准备第 N+1 轮。
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 260}}}%%
 %% 图：两套调度循环的一次迭代：vLLM 单循环单预算、先 running 后 waiting；SGLang 先尝试 prefill batch、否则 decode batch，并在组 decode 前检查内存与撤回
 flowchart TB
     subgraph VL["vLLM Scheduler.schedule()"]
         direction TB
-        VA["token_budget = max_num_scheduled_tokens"] --> VB["遍历 running：每请求 1 个 token 或剩余 chunk<br/>分块失败 → 弹出 running 尾部，PREEMPTED"]
-        VB --> VC["遍历 waiting（fcfs / priority）：<br/>查 prefix cache → 分块 → 占预算"]
+        VA["token_budget = max_num_scheduled_tokens"] --> VB["<b>遍历 running</b><br/>• 每请求 1 个 token 或剩余 chunk<br/>• 分块失败 → 弹出 running 尾部，PREEMPTED"]
+        VB --> VC["<b>遍历 waiting（fcfs / priority）</b><br/>查 prefix cache → 分块 → 占预算"]
         VC --> VD["SchedulerOutput → Executor"]
     end
     subgraph SG["SGLang Scheduler.get_next_batch_to_run()"]
         direction TB
         SA["合并上一轮 prefill batch 进 running_batch"] --> SB{"waiting 有请求？"}
-        SB -->|是| SC["PrefillAdder：按 schedule_policy 排序<br/>预算 = max_prefill_tokens · chunked_prefill_size · max_running_requests<br/>减去 new_token_ratio 预估的未来 KV"]
+        SB -->|是| SC["<b>PrefillAdder</b><br/>• 按 schedule_policy 排序<br/>• 预算 = max_prefill_tokens · chunked_prefill_size · max_running_requests<br/>• 减去 new_token_ratio 预估的未来 KV"]
         SC --> SE["prefill / extend batch → run_batch"]
-        SB -->|否| SD["update_running_batch：check_decode_mem<br/>不够 → retract_decode，调高 new_token_ratio"]
+        SB -->|否| SD["<b>update_running_batch</b><br/>• check_decode_mem<br/>• 不够 → retract_decode，调高 new_token_ratio"]
         SD --> SF["decode batch → run_batch"]
     end
 ```
@@ -319,11 +325,12 @@ SGLang 把同一件事拆成三个对象（`mem_cache/`）：
 一个请求的路径：进入 waiting 时 `Req.init_next_round_input()` 调 `tree_cache.match_prefix()`——`_match_prefix_helper` 从根沿 `children` 走，key 按 `page_size` 取第一页做字典键，节点匹配一半就 `_split_node`；命中的槽号成为 `prefix_indices`，对应节点 `inc_lock_ref`。prefill 时 `ScheduleBatch.prepare_for_extend()` 只为 `prefix_indices` 之后的 token 向 allocator 要新槽，写进 `req_to_token`。请求结束 `cache_finished_req()`：把 `origin_input_ids + output_ids` 按页对齐做成 key，`insert()` 进树（与已有节点重叠的部分释放重复的槽），再 `dec_lock_ref`。驱逐 `evict()` 只看 `lock_ref == 0` 的叶子，按 `EvictionStrategy`（`evict_policy.py`：LRU / LFU / FIFO / MRU）排优先级，从叶子往根剥。
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 260}}}%%
 %% 图：两种 KV 索引结构：vLLM 以块为单位、哈希链定位、请求持 block table；SGLang 以 token 槽为单位、基数树定位、请求在 req_to_token 矩阵里占一行
 flowchart LR
     subgraph VL["vLLM"]
         direction TB
-        VH["<b>cached_block_hash_to_block</b><br/>hash(parent, tokens, extra) → KVCacheBlock"] --> VB["<b>KVCacheBlock（16 token）</b><br/>ref_cnt · block_hash"]
+        VH["<b>cached_block_hash_to_block</b><br/>hash(parent, tokens, extra) → KVCacheBlock"] --> VB["<b>KVCacheBlock（16 token）</b><br/>• ref_cnt<br/>• block_hash"]
         VB --> VT["<b>请求的 block table</b><br/>[blk 7, blk 21, blk 3, …]"]
         VT --> VK["<b>KV tensor</b><br/>[num_blocks, 16, …]"]
     end
@@ -429,12 +436,13 @@ SGLang 把 PD 分离做成了 `disaggregation/` 下的完整模块，`--disaggre
 - **路由**：`sgl-model-gateway`（Rust）原生支持 `--pd-disaggregation --prefill … --decode …`，带 cache-aware 负载均衡、重试、熔断、Prometheus / OpenTelemetry；P / D 的配对由它的 `bootstrap_room` 决定，`DataParallelController` 的 `follow_bootstrap_room` 策略保证同一个请求的 P 与 D 落到对应的 DP rank。
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 260}}}%%
 %% 图：两套 PD 分离的边界：vLLM 以 KVConnector 钩子接入 Scheduler 与 ModelRunner、路由交给外部 proxy；SGLang 在 P、D 两侧各加两级队列，网关原生配对
 flowchart LR
     subgraph VL["vLLM"]
         direction LR
-        VP["<b>外部 proxy</b><br/>（示例脚本 / 第三方项目）"] --> VPP["P 实例：Scheduler + KVConnector<br/>save_kv_layer · get_finished"]
-        VP --> VDD["D 实例：Scheduler + KVConnector<br/>start_load_kv · 匹配 ≠ 就绪"]
+        VP["<b>外部 proxy</b><br/>• 示例脚本<br/>• 第三方项目"] --> VPP["<b>P 实例</b><br/>• Scheduler + KVConnector<br/>• save_kv_layer<br/>• get_finished"]
+        VP --> VDD["<b>D 实例</b><br/>• Scheduler + KVConnector<br/>• start_load_kv<br/>• 匹配 ≠ 就绪"]
         VPP -.->|"NIXL / Mooncake / LMCache"| VDD
     end
     subgraph SG["SGLang"]
@@ -532,13 +540,13 @@ Table: 按工作负载的选择倾向
 
 这张表的每一行都可能被下一个版本改写——两边都在补对方有的东西。更稳定的判断方法是本文的分析框架本身：拿到一个候选引擎，问它调度器在哪、几份、按什么准入；KV 以什么为单位、怎么索引、怎么驱逐；prefill 与 decode 有没有阶段；多卡与 PD 的边界画在哪；网关归谁。答案决定了它在你的工作负载上会怎么表现。
 
-### 3. 一句话
+### 3. 一句话概括两者的差别
 
 如果只记一句话，vLLM 和 SGLang 的差别是什么？[^q10]**vLLM 是"一个调度器 + 块"，SGLang 是"N 个相同的调度器 + 树"**——前者把状态做成可以序列化、可以跨进程与跨机器传递的单位，后者把状态做成调度器可以直接看见、直接利用的结构。其余的差异——prefill / decode 有无阶段、抢占还是撤回、网关在不在仓库里——大多是这一句话的推论。
 
 ## 十二、本文小结
 
-本文把前十三篇的分析框架用到了第二个系统上，得到的对照可以压成下面这张表。
+本文把前十三篇的分析框架用到了第二个系统上，得到的对照见下表。
 
 | 层 | vLLM v0.27.1 | SGLang v0.5.18 | 差异的来源 |
 |---|---|---|---|
