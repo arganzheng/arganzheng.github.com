@@ -272,7 +272,7 @@ Table: 20 轮轨迹的上下文增长账
 
 **说明**：
 
-- **轨迹里八成的 token 是环境的**——训练时它们要过前向（作为上下文），它们的位置上没有 policy loss，但梯度仍会**穿过**它们（后面的动作 token 通过 attention 依赖它们的表示，反向照样回传到这些位置的激活与参数），所以反向的算力按全部 token 算（《[现代 LLM 结构（07）：MTP——改训练目标而不改主干的多 token 预测](/multi-token-prediction-mtp.html)》），所以 Agent RL 每个"有效"训练 token 的代价是单轮的 5 倍。
+- **轨迹里八成的 token 是环境的**——训练时它们要过前向（作为上下文），它们的位置上没有 policy loss，但梯度仍会**穿过**它们（后面的动作 token 通过 attention 依赖它们的表示，反向照样回传到这些位置的激活与参数），反向的算力也按全部 token 算（《[现代 LLM 结构（07）：MTP——改训练目标而不改主干的多 token 预测](/multi-token-prediction-mtp.html)》），所以 Agent RL 每个"有效"训练 token 的代价是单轮的 5 倍。
 - rollout 时**前缀缓存**（推理引擎的 prefix caching）把累计 prefill 从二次降到线性，是 Agent rollout 引擎的必备功能；每轮工具返回的 token 要经过一次 prefill 追加进 KV cache，这部分是 compute-bound 的（《[现代 LLM 结构（07）：MTP——改训练目标而不改主干的多 token 预测](/multi-token-prediction-mtp.html)》），比生成便宜。
 
 上下文上限（32K–128K）决定了轨迹的最大长度，超过要截断——丢掉早期的工具输出（保留摘要）、或让模型自己总结。截断改变了状态，是训练与推理都要一致处理的又一个模板问题。
@@ -446,7 +446,7 @@ def rollout(policy, tok, task, max_turns=6):
 
 `ids` / `mask` 就是第六章的序列与 $$\mathcal{M}_i$$，训练时直接用，不必再按边界"铺开"。同一任务采 $$G$$ 条、组内归一化奖励、按[《在线 RL》](/online-rl-ppo-grpo-and-the-rlhf-trio.html)的 GRPO 更新——`trl` 新版的 `GRPOTrainer` 支持自定义 rollout 函数接入这样的循环，verl 的 agent loop 是它的生产版本。
 
-要看的东西：把 `segments` 的 mask 全设 1 再训一遍，对比模型是否开始在 `<tool_response>` 之前自己写出结果（第六章第 2 节的幻觉现象）；统计每条轨迹的轮数、环境调用次数、总 token 数与其中 mask = 1 的比例（第六章第 5 节的账）；记录每条轨迹的墙钟时间，看它的分布有多宽（第七章异步的理由）。
+要看的东西：把 `mask` 全设 1 再训一遍，对比模型是否开始在 `<tool_response>` 之前自己写出结果（第六章第 2 节的幻觉现象）；统计每条轨迹的轮数、环境调用次数、总 token 数与其中 mask = 1 的比例（第六章第 5 节的账）；记录每条轨迹的墙钟时间，看它的分布有多宽（第七章异步的理由）。
 
 ## 十一、本文小结
 
