@@ -105,7 +105,7 @@ KL 项的三个作用，按重要性：
 
 ### 2. β 的量级
 
-$$\beta$$ 是奖励与 KL 的汇率：$$\beta = 0.1$$ 表示"离参考策略 1 nat 的 KL 抵 0.1 分奖励"。它的合理值取决于奖励的尺度（[《偏好数据与奖励模型》](/preference-data-and-reward-models.html)：RM 的分差尺度由数据决定），所以公开配方里的数字要连同它们的 RM 一起看：InstructGPT 0.02，Llama 2 0.01，DeepSeekMath 的 GRPO 0.04，DeepSeek-R1 用 GRPO 默认，Tülu 3 的 RLVR 0.05，DAPO 干脆 **去掉 KL 项**（可验证奖励下 Goodhart 没有入口，KL 只剩限制探索的副作用）。规律是：奖励越不可 hack（规则奖励），$$\beta$$ 越小甚至为零；奖励越是学出来的代理，$$\beta$$ 越大。
+$$\beta$$ 是奖励与 KL 的汇率：$$\beta = 0.1$$ 表示"离参考策略 1 nat 的 KL 抵 0.1 分奖励"。它的合理值取决于奖励的尺度（[《偏好数据与奖励模型》](/preference-data-and-reward-models.html)：RM 的分差尺度由数据决定），所以公开配方里的数字要连同它们的 RM 一起看：InstructGPT 0.02，Llama 2 0.01，DeepSeekMath 的 GRPO 0.04，DeepSeek-R1 用 GRPO 默认，Tülu 3 的 RLVR 0.05，DAPO 干脆 **去掉 KL 项**（可验证奖励下 Goodhart 的入口小得多，KL 只剩限制探索的副作用）。规律是：奖励越难 hack（规则奖励），$$\beta$$ 越小甚至为零；奖励越是学出来的代理，$$\beta$$ 越大。
 
 $$\beta$$ 也可以自适应：InstructGPT 沿用 Ziegler 等 2019 的做法，设一个目标 KL，实测超过就放大 $$\beta$$、不足就缩小。这把"选 $$\beta$$"变成了"选 KL 预算"——后者更容易从[《偏好数据与奖励模型》](/preference-data-and-reward-models.html)的过优化曲线里读出来。
 
