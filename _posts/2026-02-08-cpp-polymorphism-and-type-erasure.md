@@ -108,7 +108,7 @@ flowchart TB
 
 - **`DispatchKeySet`**：一个 64 位的位集合，每次调用时由参数里各个 Tensor 自带的 key 集合和线程局部状态现算出来，不存在任何对象里。"这次调用该走哪个后端"的信息全在它里面。
 - **`dispatchTable_`**：内嵌在每个算子的 `OperatorEntry` 里的定长数组，注册 kernel 时填好。选 kernel 就是一次数组下标，不是 vtable 查找。
-- **`KernelFunction`**：数组的元素，值类型。它把签名各不相同的 kernel 擦成同一种类型：一个拥有 kernel 对象的 `intrusive_ptr<OperatorKernel>` 加两个函数指针，适配函数由模板在注册时生成。
+- **`KernelFunction`**：数组的元素，值类型。它把签名各不相同的 kernel 擦成同一种类型：一个拥有 kernel 对象的 `intrusive_ptr<OperatorKernel>` 加两个函数指针（另有带 `SymInt` 的一个，本文不展开），适配函数由模板在注册时生成。
 - **unboxed 与 boxed**：同一个 kernel 的两种调用约定。unboxed 保留 C++ 签名，是热路径；boxed 把参数装进 `IValue`（一个带类型标签的联合体）组成的栈，给不知道签名的通用代码用。两者可以互转。
 - **kernel 函数体**：逐元素的运算写成 lambda，作为模板参数传给 `cpu_kernel`，编译期就定下实现并内联；只有不需要内联的回调参数才用 `c10::function_ref`、`std::function` 这类擦除类型的可调用对象。
 - **`TensorImpl`、`Allocator`**：真正用虚函数的地方——堆上的实体对象和按设备替换的分配器。它们的实现在运行期由对象开头的 vptr 决定；句柄 `Tensor` 没有虚函数。
@@ -2287,7 +2287,7 @@ flowchart TD
 
 核心问题的答案：
 
-> **用什么机制？** 一张按 `DispatchKey` 下标的 `std::array<KernelFunction, N>`，每项是一个类型擦除的 kernel：一个 `intrusive_ptr<OperatorKernel>`（拥有 kernel 对象，基类只为虚析构存在）加两个函数指针。unboxed 指针被擦成 `void*` 以便所有签名的 kernel 放进同一个数组；调用时按 `TypedOperatorHandle<Return(Args...)>` 携带的签名 cast 回去。签名的正确性由注册时和 `typed<>()` 时的两道 `CppSignature` 检查保证。全程没有虚函数调用，唯一的运行期间接跳转是那一次函数指针调用，指针目标里 kernel 已被内联。
+> **用什么机制？** 一张按 `DispatchKey` 下标的 `std::array<KernelFunction, N>`，每项是一个类型擦除的 kernel：一个 `intrusive_ptr<OperatorKernel>`（拥有 kernel 对象，基类只为虚析构存在）加两个函数指针（另有带 `SymInt` 的一个，本文不展开）。unboxed 指针被擦成 `void*` 以便所有签名的 kernel 放进同一个数组；调用时按 `TypedOperatorHandle<Return(Args...)>` 携带的签名 cast 回去。签名的正确性由注册时和 `typed<>()` 时的两道 `CppSignature` 检查保证。全程没有虚函数调用，唯一的运行期间接跳转是那一次函数指针调用，指针目标里 kernel 已被内联。
 >
 > **为什么两条路径？** unboxed 给 C++ 调用方零装箱开销；boxed 给不知道具体签名的通用代码（解释器、fallback、Python、profiler、稳定 ABI）一个统一约定。每个 `KernelFunction` 都保证有 boxed 入口、可能有 unboxed 入口，两者之间的转换（`make_boxed_from_unboxed_functor`、`BoxedKernelWrapper`）由模板在注册时自动生成。
 
@@ -3340,5 +3340,5 @@ Table: demo 注册后各槽位的 KernelFunction 与对应的调用步骤
 
    </details>
 
-[^q0]: 不是虚函数，是**函数指针 + 模板生成的适配器**。`OperatorHandle` 指向一个 `OperatorEntry`，它按 dispatch key 存着一张 `KernelFunction` 表；Dispatcher 从参数的 Tensor 算出 `DispatchKeySet`、取最高优先级的 key、查表拿到 `KernelFunction`。`KernelFunction` 是手工类型擦除的可调用对象：一个 `OperatorKernel` 的 `intrusive_ptr` 加两个函数指针（unboxed 与 boxed 入口）；注册时模板把具体签名的函数包装成统一形态（`wrap_kernel_functor_unboxed`），调用时 `KernelFunction::call<Return, Args...>`（经 `callUnboxedKernelFunction`）把函数指针 `reinterpret_cast` 回带签名的类型再调。详见[第六章](#六类型擦除c10kernelfunction-的-boxed-与-unboxed-两条路径)、[第九章](#九回到源码从-atadd-到-cpu-kernel-的完整链路)。
+[^q0]: 不是虚函数，是**函数指针 + 模板生成的适配器**。`OperatorHandle` 指向一个 `OperatorEntry`，它按 dispatch key 存着一张 `KernelFunction` 表；Dispatcher 从参数的 Tensor 算出 `DispatchKeySet`、取最高优先级的 key、查表拿到 `KernelFunction`。`KernelFunction` 是手工类型擦除的可调用对象：一个 `OperatorKernel` 的 `intrusive_ptr` 加两个函数指针（unboxed 与 boxed 入口；另有带 `SymInt` 的一个，本文不展开）；注册时模板把具体签名的函数包装成统一形态（`wrap_kernel_functor_unboxed`），调用时 `KernelFunction::call<Return, Args...>`（经 `callUnboxedKernelFunction`）把函数指针 `reinterpret_cast` 回带签名的类型再调。详见[第六章](#六类型擦除c10kernelfunction-的-boxed-与-unboxed-两条路径)、[第九章](#九回到源码从-atadd-到-cpu-kernel-的完整链路)。
 [^q1]: unboxed 保留 C++ 签名（`Tensor(const Tensor&, Scalar)`），零装箱、可内联，是 `at::add(x, 1)` 这类 C++ 直调与 Python 绑定的热路径；boxed 用 `Stack*`（一个 `IValue` 向量）作统一约定，参数全部装进 `IValue` 这个 tagged union，让 autograd、tracing、fallback、TorchScript 这些「不知道具体签名」的通用层能处理任意算子——像 Java 的 `Method.invoke(Object...)`。两套约定之间有自动的 boxing / unboxing 适配器，代价是每次转换的装箱开销。详见[第六章](#六类型擦除c10kernelfunction-的-boxed-与-unboxed-两条路径)、[第七章](#七c10ivalue手工实现的带类型标签的联合体)。
