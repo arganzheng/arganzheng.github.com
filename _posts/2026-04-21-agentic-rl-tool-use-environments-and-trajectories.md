@@ -386,7 +386,7 @@ Table: 公开 Agent RL 配方
 
 ## 九、评测预告
 
-Agent 类 benchmark 与训练环境直接对应，其余各类见[《评测》](/evaluating-llms-benchmarks-judges-and-contamination.html)。
+Agent 类 benchmark 与训练环境直接对应，下表列它们各测什么，展开见[《评测》](/evaluating-llms-benchmarks-judges-and-contamination.html)。
 
 | benchmark | 测什么 | 形态 | 方差 |
 |---|---|---|---|

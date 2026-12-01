@@ -874,7 +874,7 @@ def evaluate(
     return total_loss / total_count
 ```
 
-**说明**：
+这里同时处理了：
 
 - Module 评估状态；
 - 不记录梯度；

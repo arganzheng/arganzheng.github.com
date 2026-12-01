@@ -72,7 +72,7 @@ Table: 量化 GEMM 相关对象的产生时机、存放位置与寿命
 
 ### 1. INT4 为什么只在 decode 一侧划算
 
-decode 在 Roofline 的 memory-bound 一侧，prefill 在 compute-bound 一侧，而 INT4 只减少字节、不减少 FLOPs、还额外增加反量化指令。反量化的开销取决于 INT4 在寄存器里长什么样、怎么解开、解开之后怎么喂给 Tensor Core，所以本篇从格式开始。
+decode 在 Roofline 的 memory-bound 一侧，prefill 在 compute-bound 一侧，而 INT4 只减少字节、不减少 FLOPs、还额外增加反量化指令。本篇从格式开始：INT4 在寄存器里长什么样、怎么解开、解开之后怎么喂给 Tensor Core。
 
 ### 2. 范围与基线
 
@@ -430,7 +430,7 @@ flowchart TB
         b2["wgmma：acc_tc += A_q · B_q"]
         b3["<b>promote（CUDA Core，FP32）：</b><br/>• acc_fp32 += s_a(i,b) · s_b(b,j) · acc_tc<br/>• acc_tc = 0"]
         b4{"b 遍历完？"}
-        b5["<b>epilogue</b><br/>• D = acc_fp32<br/>• 转 BF16 写出<br/>• 不再乘 scale"]
+        b5["<b>epilogue</b><br/>• D = acc_fp32 转 BF16 写出<br/>• 不再乘 scale"]
         b1 --> b2 --> b3 --> b4
         b4 -- "否" --> b1
         b4 -- "是" --> b5
@@ -794,7 +794,7 @@ flowchart TB
     ids["<b>topk_softmax 的输出</b><br/>• topk_weights [T, k]<br/>• topk_ids [T, k]"]
     align["<b>moe_align_block_size</b><br/>按 expert 计数排序，每段 pad 到 BLOCK_M 倍数"]
     meta["<b>moe_align_block_size 的输出</b><br/>• sorted_token_ids [T·k + pad]<br/>• expert_ids [#M-tile]<br/>• num_tokens_post_padded"]
-    g1["<b>grouped GEMM #1（fused_moe_kernel）</b><br/>• 每个 M-tile: A 行 = gather(sorted_token_ids)<br/>• B = W1[expert_ids[tile]]"]
+    g1["<b>grouped GEMM #1（fused_moe_kernel）</b><br/>每个 M-tile：<br/>• A 行 = gather(sorted_token_ids)<br/>• B = W1[expert_ids[tile]]"]
     gu["[T·k, 2·d_ff]（gate ‖ up）"]
     act["SiLU-and-mul"]
     h["[T·k, d_ff]"]

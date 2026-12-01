@@ -19,7 +19,7 @@ updated: 2026-11-17
 %% 图：import torch 时的加载与注册，以及一次 x + y 在 C++ 层走过的路径
 flowchart TB
     SRC["<b>源码变成可加载的库</b><br/>01：编译、链接成 libc10、libtorch_cpu、_C 等 .so"]
-    REG["<b>加载时登记算子</b><br/>• 05：注册宏展开成静态对象<br/>• 05：初始化时写进 Dispatcher 的注册表"]
+    REG["<b>加载时登记算子</b><br/>• 05：注册宏展开成静态对象，初始化时写进 Dispatcher 的注册表"]
     PY["<b>Python 调用 x + y</b><br/>07：把 Python 对象转成 at::Tensor，释放 GIL"]
     DISP["<b>选择实现</b><br/>• 04：按 DispatchKeySet 查表，取出 kernel<br/>• 06：thread_local 守卫决定哪些 key 参与"]
     KER["<b>执行 kernel</b><br/>• 03：模板按 dtype 各生成一份循环<br/>• 06：parallel_for 分块并行"]

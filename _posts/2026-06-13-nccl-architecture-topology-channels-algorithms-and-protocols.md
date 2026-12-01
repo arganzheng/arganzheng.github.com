@@ -697,13 +697,13 @@ Table: 三种协议的有效载荷、同步方式、延迟与带宽
 %%{init: {"flowchart": {"wrappingWidth": 560}}}%%
 %% 图：算法 / 协议候选集的决策链：Ring、Tree、LL、Simple 总是可用，三道门决定 LL128、NVLS、CollNet 能不能加
 flowchart TB
-  IN["<b>输入</b><br/>• typeIntra / typeInter<br/>• 有无 NVS<br/>• nNodes<br/>• collnet 插件<br/>• 计算能力<br/>• Ring、Tree、LL、Simple 总是可用，三道门决定还能加什么"]
-  Q128["<b>门 1</b><br/>• typeIntra ≤ NVB 且 typeInter ≤ PXB (Hopper 起 PXN/P2C)<br/>• 且各 GPU 计算能力相同且 ≥ 7.0 ?"]
+  IN["<b>输入与起点</b><br/>• 输入：typeIntra / typeInter、有无 NVS、nNodes、collnet 插件、计算能力<br/>• 起点：Ring、Tree、LL、Simple 总是可用，三道门决定还能加什么"]
+  Q128["门 1  typeIntra ≤ NVB 且 typeInter ≤ PXB (Hopper 起 PXN/P2C)<br/>且各 GPU 计算能力相同且 ≥ 7.0 ?"]
   QNVS["门 2  有 NVSwitch、Hopper 起、驱动支持 cuMulticast ?"]
   QN1["nNodes == 1 ?"]
   QCN["门 3  有 collnet 插件且 nNodes ≥ NCCL_COLLNET_NODE_THRESHOLD ?"]
   ENV["NCCL_ALGO / NCCL_PROTO 再清零一部分，rank 0 打印 Enabled Func/Proto/Algo Matrix"]
-  SEL["<b>执行期候选集</b><br/>• bandwidths#91;coll#93;#91;algo#93;#91;proto#93; ≠ 0 的组合<br/>• ncclTopoGetAlgoTime 对每个候选算 T = lat × latCount + S / (1000 × bw)<br/>• 取最小"]
+  SEL["<b>执行期候选集</b><br/>• bandwidths#91;coll#93;#91;algo#93;#91;proto#93; ≠ 0 的组合<br/>• ncclTopoGetAlgoTime 对每个候选算 T = lat × latCount + S / (1000 × bw)，取最小"]
   IN --> Q128
   Q128 -->|"是：+ Ring/Tree 的 LL128"| QNVS
   Q128 -->|"否：LL128 全为 0 (纯 PCIe、混卡)"| QNVS

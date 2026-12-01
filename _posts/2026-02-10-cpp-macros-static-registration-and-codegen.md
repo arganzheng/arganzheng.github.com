@@ -1900,7 +1900,7 @@ flowchart TB
     U2["用户代码：x.bincount()"] --> TBODY["<b>core/TensorBody.h（生成）</b><br/>inline Tensor::bincount：转调"]
     FN --> OPS["<b>Operators_N.cpp（生成）</b><br/>• at::_ops::bincount::call<br/>• 首次调用时 findSchemaOrThrow 取句柄，存进 static auto op"]
     TBODY --> OPS
-    OPS --> DISP["<b>c10::Dispatcher::call（手写）</b><br/>• 按参数的 DispatchKeySet 在 OperatorEntry 里查 kernel<br/>• 表项在加载时填好<br/>• 填表的是 RegisterSchema.cpp 的 m.def 与 RegisterCPU.cpp 的 m.impl"]
+    OPS --> DISP["<b>c10::Dispatcher::call（手写）</b><br/>• 按参数的 DispatchKeySet 在 OperatorEntry 里查 kernel<br/>• 表项在加载时由 RegisterSchema.cpp 的 m.def 与 RegisterCPU.cpp 的 m.impl 填好"]
     DISP --> WRAP["<b>RegisterCPU.cpp（生成）</b><br/>wrapper_CPU__bincount：把 SymInt 转成 int64_t"]
     WRAP --> KERN["<b>SummaryOps.cpp（手写）</b><br/>at::native::_bincount_cpu：真正的计算"]
     classDef gen fill:#eef4fb,stroke:#5b8fd6;

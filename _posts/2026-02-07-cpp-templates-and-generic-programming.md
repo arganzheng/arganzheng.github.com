@@ -119,7 +119,7 @@ void add_kernel(const scalar_t* a, const scalar_t* b, scalar_t* out, int64_t n) 
 > [!NOTE] 与 Java 对照：类型参数在哪里消失
 > Java 泛型在编译成字节码时擦除类型参数，泛型方法只有一份字节码，运行期也问不出 `T` 是什么。C++ 模板在编译成机器码时把参数替换成具体类型，每组参数一份代码（单态化）；运行期同样没有 `T`，但不需要问，因为它已经编进了那份代码。
 
-它可以和 `torch.compile` 类比：`torch.compile` 对同一个 Python 函数，会按输入的 dtype、形状（guard）各编译一份专用的图，`f(float32 张量)` 和 `f(float64 张量)` 跑的是两份不同的生成代码。模板做的是同一件事，只是发生在编译期、由源码里显式或推导出的 `<T>` 触发，而 `torch.compile` 发生在运行期、由第一次见到的实参触发。两者的代价也同构：份数随参数组合增长（模板是编译时间与二进制体积，`torch.compile` 是 recompile 次数与缓存），这是第七章 `AT_DISPATCH` 只为有限几种 dtype 实例化、而不是对所有类型全开的原因。
+模板实例化可以和 `torch.compile` 类比：`torch.compile` 对同一个 Python 函数，会按输入的 dtype、形状（guard）各编译一份专用的图，`f(float32 张量)` 和 `f(float64 张量)` 跑的是两份不同的生成代码。模板做的是同一件事，只是发生在编译期、由源码里显式或推导出的 `<T>` 触发，而 `torch.compile` 发生在运行期、由第一次见到的实参触发。两者的代价也同构：份数随参数组合增长（模板是编译时间与二进制体积，`torch.compile` 是 recompile 次数与缓存），这是第七章 `AT_DISPATCH` 只为有限几种 dtype 实例化、而不是对所有类型全开的原因。
 
 ### 2. 类模板：`vector<int>` 和 `vector<string>` 是两个不相干的类型
 
@@ -1368,7 +1368,7 @@ vLLM 没有重新发明这套机制，而是直接复用 ATen 的 `AT_DISPATCH_S
   AT_DISPATCH_SWITCH(TYPE, NAME, VLLM_DISPATCH_CASE_FLOATING_TYPES(__VA_ARGS__))
 ```
 
-有两处和 ATen 不同。第一，vLLM 的"浮点类型"是 Float/Half/BFloat16，**没有 Double**——推理引擎不需要双精度，多一份实例化只会增加编译时间和二进制大小。第二，`AT_DISPATCH_FP8_CASE` 直接调用 `AT_PRIVATE_CASE_TYPE_USING_HINT` 并把 `HINT` 改成 `fp8_t`：当一个 kernel 需要同时按激活 dtype 和 KV cache 的 fp8 dtype 分派时，两层 `AT_DISPATCH` 嵌套，内层用 `fp8_t` 命名，避免与外层的 `scalar_t` 冲突。这正好说明了 7.4 节的结论——`scalar_t` 只是 `HINT` 参数的默认值，不是什么保留字。
+这段宏有两点要说明。第一，vLLM 的"浮点类型"是 Float/Half/BFloat16，**没有 Double**——推理引擎不需要双精度，多一份实例化只会增加编译时间和二进制大小。第二，`AT_DISPATCH_FP8_CASE` 直接调用 `AT_PRIVATE_CASE_TYPE_USING_HINT` 并把 `HINT` 改成 `fp8_t`：当一个 kernel 需要同时按激活 dtype 和 KV cache 的 fp8 dtype 分派时，两层 `AT_DISPATCH` 嵌套，内层用 `fp8_t` 命名，避免与外层的 `scalar_t` 冲突。这正好说明了 7.4 节的结论——`scalar_t` 只是 `HINT` 参数的默认值，不是什么保留字。
 
 同一文件里的 `VLLM_DISPATCH_FP8_TYPES`、`VLLM_DISPATCH_QUANT_TYPES`、`VLLM_DISPATCH_INTEGRAL_TYPES` 等都是同一套路——换 `case` 列表、落到同一个 `AT_DISPATCH_SWITCH`。vLLM v0.15.0 的 `csrc/` 下只有这一套 `dispatch_utils.h`，所有 CUDA kernel 都经它走 ATen 的宏；PyTorch 侧 `torch/headeronly/core/Dispatch.h` 里给稳定 ABI 扩展准备的 `THO_DISPATCH_SWITCH` / `THO_DISPATCH_CASE`（传入空 `PRELUDE` 和 `STD_TORCH_CHECK`），vLLM 0.15 尚未使用。
 

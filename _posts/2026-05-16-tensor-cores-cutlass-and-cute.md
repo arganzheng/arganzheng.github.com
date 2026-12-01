@@ -719,7 +719,7 @@ cp.async.bulk.tensor.2d.shared::cluster.global.mbarrier::complete_tx::bytes
 - 完成通知通过 **mbarrier**：发起前用 `mbarrier.arrive.expect_tx` 告知 barrier "期待 N 个字节到达"，TMA 每写完一段就把 `tx-count` 减掉相应字节数，消费者用 `mbarrier.try_wait.parity` 等到 barrier 翻转；
 - **单线程发起**：整个 block 只需一个线程发出这条指令，其他线程完全空闲。
 
-mbarrier 的"到达计数 + 事务字节数"双条件决定了 TMA 的完成通知何时发出。
+TMA 的完成通知靠 mbarrier 的"到达计数 + 事务字节数"双条件。
 
 **例子**：A、B 各一个 $$128 \times 64$$ BF16 tile = 16 KiB，一个 `full[s]` barrier 在一轮里的状态。
 
@@ -1142,7 +1142,7 @@ flowchart TB
     bf["<b>BF16 / FP16</b><br/>• Tensor Core<br/>• mma.sync / wgmma"]
     tf32["<b>TF32 Tensor Core</b><br/>m16n8k8，输入截断到 19 位"]
     fp32["<b>FP32 CUDA Core FFMA</b><br/>A100 上限 19.5 TFLOPS"]
-    i8["<b>INT8 / FP8：不走 addmm</b><br/>• torch._scaled_mm<br/>• 或 vLLM 的 CUTLASS kernel（下一节）"]
+    i8["<b>INT8 / FP8：不走 addmm</b><br/>torch._scaled_mm 或<br/>vLLM 的 CUTLASS kernel（下一节）"]
     dt -- "BF16 / FP16" --> bf
     dt -- "FP32 且 allow_tf32=True" --> tf32
     dt -- "FP32（默认）" --> fp32

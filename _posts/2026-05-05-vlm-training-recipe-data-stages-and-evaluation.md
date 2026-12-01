@@ -39,8 +39,8 @@ Table: VLM 训练的标准阶段
 %% 图：VLM 的四阶段训练：对齐、多模态预训练、指令微调、偏好对齐，每阶段谁在学、谁被冻住
 flowchart LR
     S1["<b>阶段 1 对齐</b><br/>• ViT ❄<br/>• connector 🔥<br/>• LLM ❄<br/>• 几十万条 caption"]
-    S2["<b>阶段 2 多模态预训练</b><br/>• ViT 🔥(小 lr)<br/>• connector 🔥<br/>• LLM 🔥<br/>• 千万到亿级<br/>• caption / 交错 / OCR<br/>• grounding / 纯文本"]
-    S3["<b>阶段 3 指令微调</b><br/>• ViT ❄<br/>• connector 🔥<br/>• LLM 🔥<br/>• 几十万到几百万条问答<br/>• 文本指令"]
+    S2["<b>阶段 2 多模态预训练</b><br/>• ViT 🔥(小 lr)<br/>• connector 🔥<br/>• LLM 🔥<br/>• 千万到亿级：caption / 交错 / OCR / grounding / 纯文本"]
+    S3["<b>阶段 3 指令微调</b><br/>• ViT ❄<br/>• connector 🔥<br/>• LLM 🔥<br/>• 几十万到几百万条问答 + 文本指令"]
     S4["<b>阶段 4 偏好对齐</b><br/>• LLM 🔥<br/>• 几万对「有幻觉 / 无幻觉」"]
     S1 --> S2 --> S3 --> S4
     classDef st fill:#eef6ff,stroke:#5b8fd6,color:#222

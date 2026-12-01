@@ -657,14 +657,14 @@ Pydantic v2 中元类的核心流程：
 flowchart LR
     subgraph DC["@dataclass"]
         direction TB
-        D1["<b>类定义时（一次）</b><br/>• class 语句执行完<br/>• 装饰器读 __annotations__<br/>• 拼出 __init__ 源码<br/>• exec 成函数挂到类上"]
+        D1["<b>类定义时（一次）</b><br/>• class 语句执行完，装饰器读 __annotations__<br/>• 拼出 __init__ 源码<br/>• exec 成函数挂到类上"]
         D2["<b>实例化时（每次）</b><br/>• User(id='x', name=1)<br/>• 生成的 __init__ 只做 self.id = id<br/>• 不看类型，照样构造成功"]
         D1 --> D2
     end
     subgraph PD["Pydantic BaseModel"]
         direction TB
         P1["<b>类定义时（一次）</b><br/>• 元类 ModelMetaclass 拦截类的创建<br/>• get_type_hints 解析每个字段<br/>• 构建 core schema<br/>• 交给 pydantic-core 编译成验证器"]
-        P2["<b>实例化时（每次）</b><br/>• User(id='123', name='a')<br/>• 入参送进验证器<br/>• 先转换 '123' → 123，再校验<br/>• 失败则收集全部错误<br/>• 抛 ValidationError"]
+        P2["<b>实例化时（每次）</b><br/>• User(id='123', name='a')<br/>• 入参送进验证器<br/>• 先转换 '123' → 123，再校验<br/>• 失败则收集全部错误，抛 ValidationError"]
         P1 --> P2
     end
     DC ~~~ PD

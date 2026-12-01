@@ -541,7 +541,7 @@ flowchart TB
     N --> CHECK{"obj 是 Runner 的实例？"}
     CHECK -- "是" --> INIT["<b>调用 __init__</b><br/>• 按 obj 的实际类型调用<br/>• 初始化后返回 obj"]
     CHECK -- "否" --> RET["<b>直接返回 obj</b><br/>不调用 __init__"]
-    O["<b>runner(batch)</b><br/>调用已有实例"] --> CALL["<b>类型上的 Runner.__call__</b><br/>• 执行业务逻辑<br/>• 不是创建 Runner"]
+    O["<b>runner(batch)</b><br/>调用已有实例"] --> CALL["<b>类型上的 Runner.__call__</b><br/>执行业务逻辑，不是创建 Runner"]
 ```
 
 两条路径里都有 `__call__`，但接收者不同：前者由元类负责造实例，后者由实例的类型负责执行模型调用。

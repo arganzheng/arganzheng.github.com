@@ -1773,7 +1773,7 @@ flowchart TD
     B --> C["<b>_maybe_handle_torch_function</b><br/>扫描 __torch_function__（borrowed 引用）"]
     C --> D["<b>createStackForSchema → toIValue</b><br/>• ① PyObject* → at::Tensor（type_caster::load / THPVariable_Unpack，C++ 计数 1→2，Py_INCREF）<br/>• ② at::Tensor → IValue"]
     D --> E["<b>gil_scoped_release</b><br/>GIL: 释放"]
-    E --> F["<b>Dispatcher::callBoxed → KernelFunction boxed 路径</b><br/>• ③ IValue → const Tensor&（引用，不改计数）<br/>• kernel 运行，产出新 Tensor<br/>• ④ Tensor → IValue 压栈；输入 IValue 出栈，C++ 计数 2→1<br/>• → decref_pyobject：临时 gil_scoped_acquire，Py_DECREF(t)"]
+    E --> F["<b>Dispatcher::callBoxed → KernelFunction boxed 路径</b><br/>• ③ IValue → const Tensor&（引用，不改计数）<br/>• kernel 运行，产出新 Tensor<br/>• ④ Tensor → IValue 压栈；输入 IValue 出栈，C++ 计数 2→1 → decref_pyobject：临时 gil_scoped_acquire，Py_DECREF(t)"]
     F --> G["<b>gil_scoped_release 析构</b><br/>GIL: 重新持有"]
     G --> H["<b>createPyObjectForStack → toPyObject</b><br/>⑤ IValue → Tensor → PyObject*（type_caster::cast / THPVariable_Wrap：tp_alloc + placement new cdata，设 kHasPyObject）"]
     H --> I["<b>返回 py::object.release() 给解释器</b><br/>Python: y 得到新 torch.Tensor"]

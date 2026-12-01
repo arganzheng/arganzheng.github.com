@@ -1762,7 +1762,7 @@ TabWidth:        8
 UseTab:          Never
 ```
 
-这些规则在前面几篇引用的源码里都能看到：两空格缩进（`IndentWidth: 2`）、80 列、大括号不换行（`Attach`）、`T* p` 而不是 `T *p`（`PointerAlignment: Left`）、`public:` 比类体缩进少一格（`AccessModifierOffset: -1`，这就是源码里 ` public:` 前面那一个空格）、参数一行放不下就**每个参数一行**（`BinPackParameters: false`，所以 `KernelFunction.h` 里的长签名都是竖排的）、`template <...>` 单独一行（`AlwaysBreakTemplateDeclarations`）、include 按"带 `.h` 的尖括号 → 不带 `.h` 的尖括号（标准库） → 其他"三组排序。`StatementMacros` 告诉 clang-format 哪些宏像语句一样以分号结束，否则它会把 `C10_DEFINE_bool(...)` 后面的代码格式弄乱——这是宏（[《宏、静态注册与代码生成》](/cpp-macros-static-registration-and-codegen.html)）给工具链带来的麻烦之一。`Standard: c++17` 只影响格式化器对语法的理解（例如 `>>` 是不是模板闭合），它不是编译选项——这里恰好与 CMake 里的 `CMAKE_CXX_STANDARD 17` 一致，但两者互不影响。
+这份配置里的主要规则：两空格缩进（`IndentWidth: 2`）、80 列、大括号不换行（`Attach`）、`T* p` 而不是 `T *p`（`PointerAlignment: Left`）、`public:` 比类体缩进少一格（`AccessModifierOffset: -1`，这就是源码里 ` public:` 前面那一个空格）、参数一行放不下就**每个参数一行**（`BinPackParameters: false`，所以 `KernelFunction.h` 里的长签名都是竖排的）、`template <...>` 单独一行（`AlwaysBreakTemplateDeclarations`）、include 按"带 `.h` 的尖括号 → 不带 `.h` 的尖括号（标准库） → 其他"三组排序。`StatementMacros` 告诉 clang-format 哪些宏像语句一样以分号结束，否则它会把 `C10_DEFINE_bool(...)` 后面的代码格式弄乱——这是宏（[《宏、静态注册与代码生成》](/cpp-macros-static-registration-and-codegen.html)）给工具链带来的麻烦之一。`Standard: c++17` 只影响格式化器对语法的理解（例如 `>>` 是不是模板闭合），它不是编译选项——这里恰好与 CMake 里的 `CMAKE_CXX_STANDARD 17` 一致，但两者互不影响。
 
 vLLM 的 `.clang-format` 更短，`BasedOnStyle: Google` 打底，只覆盖几项（也是两空格、80 列、`PointerAlignment: Left`），并关掉了 include 排序（`SortIncludes: false`，注释说排序会引入错误——CUDA 头文件的包含顺序有时是有意义的）。
 
@@ -2402,7 +2402,7 @@ error:
 }
 ```
 
-这个函数用的都是[《与 Python 之间》](/cpp-pybind11-python-c-api-and-abi.html)讲过的 API：
+这个函数依次用到下面这些 API，多数在[《与 Python 之间》](/cpp-pybind11-python-c-api-and-abi.html)里讲过：
 
 - `PyGILState_Ensure()`（调试器随时可能停在任何线程上，不一定持有 GIL，所以要先拿）。
 - `THPVariable_Wrap` 把 `at::Tensor` 包成 Python 对象（《与 Python 之间》：`THPVariable` 不是 pybind11 而是手写的 Python C API）。
@@ -2594,7 +2594,7 @@ install(EXPORT minic10Targets NAMESPACE minic10:: DESTINATION share/cmake/minic1
 %%{init: {"flowchart": {"wrappingWidth": 360}}}%%
 %% 图：mini-c10 的 CMake 目标依赖：sanitizer 选项经 PUBLIC 传到所有下游，hidden 可见性与警告选项留在 minic10
 flowchart TB
-    SAN["<b>minic10_sanitizer</b><br/>• INTERFACE 目标，没有源文件<br/>• USE_ASAN=ON 时承载两个选项<br/>• -fsanitize=address<br/>• -fsanitize=undefined"]
+    SAN["<b>minic10_sanitizer</b><br/>• INTERFACE 目标，没有源文件<br/>• USE_ASAN=ON 时承载两个选项：-fsanitize=address、-fsanitize=undefined"]
     THR["Threads::Threads"]
     LIB["<b>minic10</b><br/>• Version.cpp、add.cpp、mul.cpp<br/>• PUBLIC：头文件目录<br/>• PRIVATE：MINIC10_BUILD_MAIN_LIB 宏<br/>• PRIVATE：-fvisibility=hidden 与警告选项"]
     SAN -->|"PUBLIC"| LIB

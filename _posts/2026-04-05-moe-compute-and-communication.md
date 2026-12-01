@@ -28,7 +28,7 @@ flowchart TB
     X["<b>输入 x</b><br/>token 所在卡上的 d 维隐状态"]
     RT["<b>router 打分（第二章）</b><br/>• $$W_r x$$ → E 个分数<br/>• 参数只有 E × d"]
     TK["<b>top-k 选择（第二章）</b><br/>• k 个专家编号<br/>• 门控权重 $$g_i$$<br/>• 每层每 token 现算"]
-    LB["<b>负载均衡（第七章）</b><br/>• 辅助损失<br/>• 容量因子<br/>• 选择偏置 $$b_i$$<br/>• 让各专家收到的 token 数接近"]
+    LB["<b>负载均衡（第七章）</b><br/>让各专家收到的 token 数接近：<br/>• 辅助损失<br/>• 容量因子<br/>• 选择偏置 $$b_i$$"]
     X --> RT --> TK
     LB -. "调整谁被选中" .-> TK
     subgraph POOL["这一层的 E 个路由专家：权重全部驻留显存 → 总参数量（第三章）"]
@@ -557,7 +557,7 @@ prefill 阶段的数字更直观：一个 4096 token 的序列，每层 dispatch
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：节点受限路由：一份 hidden state 跨 IB 只到达每个目标节点一次，节点内再由 NVLink 分发
 flowchart TB
-    T["<b>token 的 hidden state（本节点 N0）</b><br/>• 先按节点亲和度选 4 个节点<br/>• 再在其中取 top-8"]
+    T["<b>token 的 hidden state（本节点 N0）</b><br/>先按节点亲和度选 4 个节点，再在其中取 top-8"]
     subgraph n0["节点 N0（本节点）"]
         G0["<b>本地 GPU</b><br/>专家 a"]
     end

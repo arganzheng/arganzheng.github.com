@@ -173,7 +173,7 @@ flowchart TB
     tp["<b>② torch.profiler</b><br/>哪个算子慢？（Python 栈 ↔ kernel）"]
     nsys["<b>③ Nsight Systems（nsys）</b><br/>• 时间线：kernel 之间有空隙吗？CPU 拖后腿吗？<br/>• 开销 ~几 %，可跑整个前向"]
     gap{"时间在 kernel 之间<br/>还是 kernel 内部？"}
-    between["<b>修 launch / 同步 / 分配器</b><br/>• CUDA graph<br/>• 去 .item()<br/>• 算子融合<br/>• ncu 帮不上"]
+    between["<b>修 launch / 同步 / 分配器（ncu 帮不上）</b><br/>• CUDA graph<br/>• 去 .item()<br/>• 算子融合"]
     which["<b>挑下一个 kernel</b><br/>• 按 实测 / 理论下界 的比值排序<br/>• 比值最大的 kernel 是下一步对象"]
     ncu["<b>④ Nsight Compute（ncu）</b><br/>• 重放 40+ 次采硬件计数器<br/>• 只对 1–2 个 kernel 用 -k / -c 过滤"]
     fix["⑤ 第五章的决策树 → 改 kernel → 回到 ①"]

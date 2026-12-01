@@ -628,7 +628,7 @@ flowchart TB
     class OUT done;
 ```
 
-这段代码里有两点决定了"公平性"：
+这段代码里有两点对理解"公平性"很关键：
 
 1. **running 优先于 waiting**。已经在跑的 Decode 请求先拿预算和 KV，新请求只能吃剩下的——这是保证 TPOT 平稳的前提；
 2. **本轮一旦发生抢占，waiting 队列直接跳过**（`if not preempted_reqs` 才进入第二个循环）。因为抢占说明 KV Cache 已经紧张，再接纳新请求只会立刻触发下一次抢占。
@@ -1186,7 +1186,7 @@ request.num_computed_tokens = 0
 
 ### 5. LIFO Preemption 与重新入队
 
-抢占选择和重新入队遵循一个原则：
+在当前实现中，抢占选择和重新入队还涉及队列策略，其中一个重要原则是：
 
 > **尽量避免已经运行很久的 Request 被反复抢占。**
 

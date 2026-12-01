@@ -70,7 +70,7 @@ flowchart LR
     D --> P
 ```
 
-贯穿四篇的设计线有四条：
+贯穿四篇的设计线有四条，系列总结里单独拎出来：
 
 1. **注册表 + 字符串键**：`model_type` → 模型类、`_attn_implementation` → attention 函数、`loss_type` → loss 函数、`target_modules` → 要换的层——模型代码不改，实现随便换。
 2. **Rust / Arrow 内核 + Python 壳**：tokenizers 与 datasets 的 Python 源码里要知道哪一行之下是另一种语言。

@@ -27,7 +27,7 @@ updated: 2026-11-18
 flowchart TB
     S["<b>一个上下文长 s 的请求</b><br/>full attention：每个 token 看前面全部 token"]
     S --> KV["<b>线性项：KV cache（第二章）</b><br/>• 每请求 $$b \cdot L \cdot s$$ 字节<br/>• Llama-3-70B 128K：40 GiB"]
-    S --> PF["<b>二次项：prefill 的 attention（第二章）</b><br/>• $$4dL \cdot s^2/2$$ FLOPs<br/>• Llama-3-8B 128K：4.5 PFLOP<br/>• 占 prefill 的 70%"]
+    S --> PF["<b>二次项：prefill 的 attention（第二章）</b><br/>• $$4dL \cdot s^2/2$$ FLOPs<br/>• Llama-3-8B 128K：4.5 PFLOP，占 prefill 的 70%"]
     S --> MID["<b>中间量：s × s 的 logits（第二章）</b><br/>128K 单头 32 GiB，不能物化"]
     KV --> KVR["<b>谁改写线性项</b><br/>• 滑窗、sink + 滑窗：s 换成 min(s, W)（第三章）<br/>• 全局 / 局部交错：系数乘 1/k（第三章）<br/>• MLA：系数减 57 倍，阶不变（第三章）<br/>• 线性 attention、SSM：换成固定大小的状态（第四章）<br/>• 块稀疏：一般不减（第三章）"]
     PF --> PFR["<b>谁改写二次项</b><br/>• 滑窗：$$s^2$$ 变成 $$sW$$（第三章）<br/>• 交错、混合架构：系数变成 full 层占比（第三、四章）<br/>• 块稀疏：乘稀疏度 ρ（第三章）<br/>• 线性层的分块形式：对 s 线性（第四章）"]

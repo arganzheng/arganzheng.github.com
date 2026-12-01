@@ -45,7 +45,7 @@ flowchart TB
     R{"I 比 295 大还是小"}
     MB["<b>decode：memory-bound（第六章）</b><br/>• I ≈ B，读 KV 后更低<br/>• 时间 ≥ 字节 ÷ 带宽：B = 1 时 4.5 ms"]
     CB["<b>prefill：compute-bound（第六章）</b><br/>• I ≈ s，几千<br/>• 时间 ≥ FLOPs ÷ 峰值算力：8K 时 0.14 s"]
-    Q["<b>核心问题（第七章）</b><br/>• 只看权重要 B ≈ 295 才到 ridge<br/>• 8K 上下文下 KV cache 要 295 GiB<br/>• 单卡放不下"]
+    Q["<b>核心问题（第七章）</b><br/>• 只看权重要 B ≈ 295 才到 ridge<br/>• 8K 上下文下 KV cache 要 295 GiB，单卡放不下"]
     T["<b>训练侧（第八章）</b><br/>• 每 token $$6N$$<br/>• 激活要留到反向，另占显存"]
     P --> F
     M --> F

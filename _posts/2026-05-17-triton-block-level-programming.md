@@ -68,7 +68,7 @@ flowchart TB
 - **编译器的边界**：四项差距合起来是「4096³ 达 cuBLAS 的 90–95%、小形状 70–85%」的来源（[第六章](#六编译器的边界那-10-在哪里)）。
 - **生产中的 Triton kernel**：Inductor 的 pointwise kernel 与手写 `add_kernel` 同构；`fused_moe_kernel` 是一份带 gather 的 grouped GEMM；prefix-prefill 是 Triton 写的 online softmax attention（[第五章](#五生产中的-triton-kernel)）。
 
-图里几样东西有的在寄存器、有的在 shared memory、有的在磁盘上，寿命从一个 K-step 到跨进程不等。编译缓存和 autotune 结果容易混。
+图里几样东西有的在寄存器、有的在 shared memory、有的在磁盘上，寿命从一个 K-step 到跨进程不等。其中最容易混的是编译缓存和 autotune 结果。
 
 | 对象 | 谁产生、何时 | 存在哪里 | 活多久 | 谁能看见 |
 |---|---|---|---|---|

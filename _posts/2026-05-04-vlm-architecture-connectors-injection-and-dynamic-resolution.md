@@ -39,7 +39,7 @@ VLM 由四个部件组成：分辨率策略 → 视觉编码器 → connector �
 
 Table: 主流 VLM 的结构选择
 
-表 1 的列按四个部件排，列的顺序就是一张图走过的顺序：先按分辨率策略缩放或切块，再进编码器，经 connector 映射，最后注入 LLM。编码器在上篇讲过，本篇讲每一行剩下的三列：connector、注入方式、分辨率策略。四个部件与两条注入路径的连接见图 1：
+表 1 把 12 个主流 VLM 按四个部件排开，列的顺序就是一张图走过的顺序：先按分辨率策略缩放或切块，再进编码器，经 connector 映射，最后注入 LLM。编码器在上篇讲过，本篇讲每一行剩下的三列：connector、注入方式、分辨率策略。四个部件与两条注入路径的连接见图 1：
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 400}}}%%
@@ -49,7 +49,7 @@ flowchart TB
     RES --> ENC["<b>① 视觉编码器（ViT）（上篇）</b><br/>• 每个 patch 一个特征<br/>• $$N_{patch} \times d_v$$"]
     ENC --> CON["<b>② connector</b><br/>• MLP（不压缩）<br/>• 2×2 merge / pixel shuffle（4×）<br/>• resampler / Q-Former（固定 32–256 个 query）<br/>• $$N_{img} \times d_{LLM}$$"]
     CON -- "③ 注入方式 A：当作 token 拼进序列" --> SEQ["<b>LLM decoder</b><br/>• #91;文本 token | $$N_{img}$$ 个 image token | 文本 token#93;<br/>• image token 与文本同价<br/>• 同样的 attention、同样的 KV"]
-    CON -. "③ 注入方式 B：cross-attention（Flamingo、Llama 3.2 Vision）" .-> XA["<b>LLM decoder</b><br/>• 文本序列不变<br/>• 每隔几层插一层 cross-attention<br/>• cross-attention 去读图像特征<br/>• 图像不占文本序列长度与自注意力 KV<br/>• 视觉 K/V 另存、可跨步复用"]
+    CON -. "③ 注入方式 B：cross-attention（Flamingo、Llama 3.2 Vision）" .-> XA["<b>LLM decoder</b><br/>• 文本序列不变<br/>• 每隔几层插一层 cross-attention 去读图像特征<br/>• 图像不占文本序列长度与自注意力 KV<br/>• 视觉 K/V 另存、可跨步复用"]
 
     classDef enc fill:#eef6ff,stroke:#5b8fd6,color:#222
     classDef llm fill:#fff7e0,stroke:#c98a00,stroke-width:2px,color:#222
@@ -215,7 +215,7 @@ flowchart LR
         B2 --> B3["<b>gated cross-attention 层</b><br/>• Q = 文本，K / V = 视觉特征<br/>• 输出 × tanh(α)，α 从 0 开始"]
         V --> B3
         B3 --> B4["<b>重复（11B）</b><br/>• 40 层里共 8 层是 cross 层<br/>• 第 3、8、13 … 38 层"]
-        B4 --> B5["<b>两份 KV cache</b><br/>• 自注意力：T + 1 个位置 × 32 层<br/>• cross：N 个视觉 K / V × 8 层<br/>• cross 的 KV：prefill 算一次<br/>• cross 的 KV：decode 复用"]
+        B4 --> B5["<b>两份 KV cache</b><br/>• 自注意力：T + 1 个位置 × 32 层<br/>• cross：N 个视觉 K / V × 8 层<br/>• cross 的 KV：prefill 算一次、decode 复用"]
     end
     A ~~~ B
 

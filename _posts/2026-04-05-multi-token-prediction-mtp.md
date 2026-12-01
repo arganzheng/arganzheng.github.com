@@ -46,7 +46,7 @@ flowchart TB
         MTP --> LOSS
     end
     LOSS --> W["<b>训练完的权重</b><br/>• 主干 + MTP 模块<br/>• DeepSeek-V3：671B + 11.5B"]
-    W --> DROP["<b>去向一：丢掉（第四章）</b><br/>• 只部署主干<br/>• 与普通 decoder-only 模型无异"]
+    W --> DROP["<b>去向一：丢掉（第四章）</b><br/>只部署主干，与普通 decoder-only 模型无异"]
     W --> DRAFT["<b>去向二：留作草稿（第四章）</b><br/>• 每步多算一个 block，先猜出 $$t_{i+2}$$<br/>• 接受率为 p 时每步前进 $$1 + p$$ 个 token"]
 ```
 

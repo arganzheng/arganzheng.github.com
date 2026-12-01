@@ -32,7 +32,7 @@ flowchart TB
     SHM --> REG["<b>寄存器：每 SM 256 KB</b><br/>线程私有，操作数从这里进执行单元（第五章）"]
     REG --> CC
     REG --> TC
-    CC --> RF["<b>Roofline</b><br/>$$T = \max(F / P_{peak},\ B / BW)$$<br/>• $$I = F / B$$ 与 ridge 156 比<br/>• 左边 memory-bound，右边 compute-bound（第六章）"]
+    CC --> RF["<b>Roofline</b><br/>$$T = \max(F / P_{peak},\ B / BW)$$<br/>• $$I = F / B$$ 与 ridge 156 比：左边 memory-bound，右边 compute-bound（第六章）"]
     TC --> RF
     HBM -.->|"B：最小 HBM 字节数"| RF
     RF -.->|"两条屋顶都没碰到"| LAT["<b>latency-bound</b><br/>驻留 warp 或在飞的访存太少（第九章）"]
@@ -141,7 +141,7 @@ flowchart TB
     subgraph GPUsw["GPU：warp 0 等内存，调度器切到 warp 1"]
         direction TB
         B1["<b>warp 0 的 load 指令发出</b><br/>结果要几百周期后才回来"] --> B2["<b>调度器在就绪的 warp 里挑一个：warp 1</b><br/>它的寄存器一直就在寄存器文件里"] --> B3["下一个周期发射 warp 1 的指令"]
-        B3 -.- BN["<b>0 个额外周期</b><br/>• 不保存、不恢复<br/>• 只是换一个 PC 取指"]
+        B3 -.- BN["<b>0 个额外周期</b><br/>不保存、不恢复，只是换一个 PC 取指"]
     end
     classDef c fill:#fef3c7,stroke:#b45309,color:#222
     classDef g fill:#dbeafe,stroke:#1d4ed8,color:#222
@@ -208,7 +208,7 @@ flowchart TB
         end
         P0 ~~~ P2
         P1 ~~~ P3
-        L1["<b>4 个 partition 共享的部分</b><br/>• L1 数据缓存 / shared memory：192 KB SRAM<br/>• load/store 单元<br/>• SFU（exp、rsqrt …）"]:::mem
+        L1["<b>SM 的其他部件</b><br/>• L1 数据缓存 / shared memory：192 KB SRAM，4 个 partition 共享<br/>• load/store 单元<br/>• SFU（exp、rsqrt …）"]:::mem
         P2 --- L1
         P3 --- L1
     end
@@ -335,7 +335,7 @@ flowchart TB
     end
     subgraph SW["CUDA 编程模型里的名字"]
         direction TB
-        g["<b>Grid</b><br/>一次 kernel launch 的全部 block"]:::sw --> b["<b>Block</b><br/>128 / 256 / 512 线程"]:::sw --> w["<b>（warp）</b><br/>• 代码里没有这个变量<br/>• 但硬件按 32 个线程切"]:::sw --> t["<b>Thread</b><br/>一份代码、一个编号"]:::sw
+        g["<b>Grid</b><br/>一次 kernel launch 的全部 block"]:::sw --> b["<b>Block</b><br/>128 / 256 / 512 线程"]:::sw --> w["<b>（warp）</b><br/>代码里没有这个变量，但硬件按 32 个线程切"]:::sw --> t["<b>Thread</b><br/>一份代码、一个编号"]:::sw
     end
     G <-.->|"撒满整卡<br/>block 间无序、独立"| g
     S <-.->|"整块落到一个 SM，不迁移<br/>block 内共享 shared memory<br/>与硬件屏障"| b

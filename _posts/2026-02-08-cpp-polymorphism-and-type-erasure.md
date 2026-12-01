@@ -86,7 +86,7 @@ flowchart TB
     subgraph DISP["分发层：运行期选 kernel，不经过虚函数"]
         KS["<b>DispatchKeySet</b><br/>从 Tensor 参数和线程局部状态算出的位集合"]
         TBL["<b>OperatorEntry::dispatchTable_</b><br/>std::array&lt;KernelFunction, N&gt;，每个算子一张"]
-        KF["<b>KernelFunction</b><br/>• 类型擦除的 kernel<br/>• functor_<br/>• boxed 函数指针<br/>• void* 形式的 unboxed 函数指针"]
+        KF["<b>KernelFunction</b><br/>类型擦除的 kernel<br/>• functor_<br/>• boxed 函数指针<br/>• void* 形式的 unboxed 函数指针"]
         KS -- "最高优先级的 key 换成数组下标（第九章）" --> TBL
         TBL -- "取出一项" --> KF
     end
@@ -326,7 +326,7 @@ struct TORCH_API OperatorKernel : public c10::intrusive_ptr_target {
 
 ### 4. 为什么 `TensorImpl` 有虚函数而 `Tensor` 没有
 
-[《值、引用与所有权》](/cpp-value-semantics-ownership-and-raii.html)讲了 `Tensor` 是句柄、`TensorImpl` 是实体，这个分工也决定了谁有虚函数。
+[《值、引用与所有权》](/cpp-value-semantics-ownership-and-raii.html)讲了 `Tensor` 是句柄、`TensorImpl` 是实体。下面从多态的角度看这个分工。
 
 `at::TensorBase`（`aten/src/ATen/core/TensorBase.h`）和 `at::Tensor`（生成于 `aten/src/ATen/templates/TensorBody.h`）**没有任何虚函数**，析构是 `~TensorBase() noexcept = default;`。原因有三个：
 
@@ -2203,7 +2203,7 @@ OperatorEntry::AnnotatedKernelContainerIterator OperatorEntry::registerKernel(
 %% 图：OperatorEntry 的两张表：注册写 kernels_ 再重算 dispatchTable_，调用只读 dispatchTable_
 flowchart TB
     REG["<b>注册路径</b><br/>• Dispatcher::registerImpl 调 OperatorEntry::registerKernel<br/>• 次数少，持有 Dispatcher 的全局 mutex"]
-    CALLP["<b>调用路径</b><br/>• DispatchKeySet 经 getDispatchTableIndexForDispatchKeySet<br/>• 得到最高优先级 key 对应的整数下标 idx<br/>• 每次算子调用都走，不加锁"]
+    CALLP["<b>调用路径</b><br/>• DispatchKeySet 经 getDispatchTableIndexForDispatchKeySet 得到最高优先级 key 对应的整数下标 idx<br/>• 每次算子调用都走，不加锁"]
     subgraph OE["OperatorEntry：每个算子一个"]
         direction TB
         KS["<b>kernels_</b><br/>flat_hash_map：DispatchKey → list&lt;AnnotatedKernel&gt;<br/>• CPU：新注册的, 更早注册的<br/>• CUDA：…"]

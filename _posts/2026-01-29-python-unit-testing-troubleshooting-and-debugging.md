@@ -760,7 +760,7 @@ Table: logging 的四个组件与 Logback 对应
 flowchart TB
     A["<b>logger.debug(...)</b><br/>在 inference.backends.torch 上调用"] --> B{"级别 ≥ logger 的有效级别<br/>且 Filter 放行？"}
     B -- 否 --> X["丢弃"]
-    B -- 是 --> D["<b>当前 logger 上的每个 Handler</b><br/>• 记录级别 ≥ Handler 级别且 Handler 的 Filter 放行<br/>• 放行后 Formatter 格式化，输出一次"]
+    B -- 是 --> D["<b>当前 logger 上的每个 Handler</b><br/>记录级别 ≥ Handler 级别且 Handler 的 Filter 放行<br/>→ Formatter 格式化，输出一次"]
     D --> P{"propagate 为 True<br/>且还有父 logger？"}
     P -- "是：换到父 logger" --> D
     P -- 否 --> Z["结束"]

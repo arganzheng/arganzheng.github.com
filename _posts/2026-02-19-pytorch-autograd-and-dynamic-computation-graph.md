@@ -1068,7 +1068,7 @@ flowchart TB
         k_fn["<b>loss.grad_fn</b><br/>MseLossBackward0"]
         k_sv1["<b>saved tensors</b><br/>outputs, targets"]
         k_fn2["<b>next_functions →</b><br/>AddmmBackward0 / ReluBackward0 …"]
-        k_sv2["<b>saved tensors</b><br/>• 每一层的激活值<br/>• backward 之前 / retain_graph 时"]
+        k_sv2["<b>saved tensors</b><br/>每一层的激活值<br/>（backward 之前 / retain_graph 时）"]
         k_list -->|"引用"| k_loss
         k_loss -->|"引用"| k_fn
         k_fn -->|"持有"| k_sv1

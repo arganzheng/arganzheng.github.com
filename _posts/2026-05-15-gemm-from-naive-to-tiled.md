@@ -25,7 +25,7 @@ GEMM 的每一次优化都在回答同一个问题：一个操作数从 HBM 读�
 %% 图：一个 block 算一个 128×128 C tile 的数据路径：三级存储上的三层复用
 flowchart TB
     HBM["<b>HBM：输入矩阵 A、B</b><br/>• FP32 4096² 各 64 MiB，最少各读一遍（第二章）<br/>• 不分块时每次 FMA 读两次，逻辑读取 512 GiB（第三章）"]
-    L2["<b>L1 / L2 cache</b><br/>• 硬件自动缓存重复读，HBM 流量下降<br/>• 但请求数与 load 指令数不变（第三章）"]
+    L2["<b>L1 / L2 cache</b><br/>• 硬件自动缓存重复读，HBM 流量下降<br/>• 请求数与 load 指令数不变（第三章）"]
     SMEM["<b>shared memory：As、Bs 子块</b><br/>• 每个 block 一份，每套 (128 + 128) × 8 个 float<br/>• A 子块被 BN 个输出复用，B 子块被 BM 个，$$I_{\text{HBM}} = 32$$（第四章）<br/>• 3 套环形轮转，2 套在途，每 tile 一次同步（第六章）"]
     REG["<b>寄存器片段 a_frag[8]、b_frag[8]</b><br/>• 每线程每个 k 从 shared 读 16 个数<br/>• 做 8×8 外积 = 64 次 FMA，$$I_{\text{smem}} = 2$$（第五章）"]
     ACC["<b>累加器 acc[8][8]</b><br/>• 每线程 64 个寄存器，沿整个 K 累加<br/>• 连同片段约 128 个 → 每 SM 2 个 block（第五章）"]

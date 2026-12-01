@@ -932,7 +932,7 @@ for (int64_t i = 0; i < x_contig.numel(); ++i) {
 三个注意点：
 
 1. `data_ptr<T>()` 要求 dtype 与 `T` 匹配，否则抛错。
-2. 它返回的是 `storage_offset` 之后的起始地址。
+2. `data_ptr<T>()` 返回的是 `storage_offset` 之后的起始地址。
 3. 对非连续 Tensor 直接一维遍历会得到错误结果——这就是前面先 `contiguous()` 的原因。
 
 ### 7. Python 侧验证

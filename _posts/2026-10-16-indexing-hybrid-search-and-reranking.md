@@ -145,7 +145,7 @@ flowchart TB
     L2 --> L1["<b>第 1 层：几千个节点</b><br/>从上一层落点继续贪心"]
     L1 --> L0["<b>第 0 层：全部 100 万个节点，稠密短边</b><br/>局部精搜，返回 top-k"]
     L0 --> R["top-50 候选"]
-    F["<b>元数据过滤（权限 · 时间）</b><br/>• 下推到图遍历：走图时跳过不满足的节点<br/>• 而不是搜完 50 个再过滤剩 3 个"] -.-> L0
+    F["<b>元数据过滤（权限 · 时间）</b><br/>下推到图遍历：走图时跳过不满足的节点，<br/>而不是搜完 50 个再过滤剩 3 个"] -.-> L0
     classDef q fill:#eef6ff,stroke:#5b8fd6,color:#222
     classDef layer fill:#fff7e0,stroke:#c98a00,color:#222
     classDef ok fill:#eefaf0,stroke:#4d9a5c,color:#222

@@ -138,7 +138,7 @@ flowchart TB
     more -->|"否，i ← i + 1"| acc
     more -->|"是，$$\gamma$$ 个全接受"| bonus["<b>从 $$p_{\gamma+1}$$ 再采样 1 个</b><br/>本轮产出 $$\gamma + 1$$ 个"]
     acc -->|"拒绝"| rs["<b>从 $$\text{norm}(\max(0, p_i - q_i))$$ 重采样替代 $$x_i$$</b><br/>本轮产出 i 个"]
-    rs --> rb["<b>回退</b><br/>• 丢弃位置 i 及之后的草稿 token 与其 KV<br/>• 位置 i 换成重采样的 token<br/>• 它的 KV 下一轮才算"]
+    rs --> rb["<b>回退</b><br/>• 丢弃位置 i 及之后的草稿 token 与其 KV<br/>• 位置 i 换成重采样的 token，它的 KV 下一轮才算"]
     rb --> nx["下一轮"]
     bonus --> nx
     nx --> dr

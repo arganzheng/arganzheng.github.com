@@ -126,7 +126,7 @@ INT2 只有 4 个级别，即使 per-channel，key 的量化误差也很大。KI
 
 成因（Xiao 等的解释，后续 Sun 等 2024 的 massive activations 分析补充）：softmax 强制 attention 权重之和为 1，但很多 head 在很多位置**不需要关注任何东西**（当前 token 的信息足够，或这个 head 负责的模式没出现）。模型需要一个"垃圾桶"位置吸收多余的注意力——第一个 token 是最方便的选择，因为它对所有位置都可见（因果掩码下唯一对全序列可见的位置）。模型学会在第一个 token 的隐状态上产生 massive activation（上一篇讲的数千量级的值），让它的 key 与所有 query 的点积都大——成为 sink。sink 的 value 通常接近零向量，所以关注它等于"不加东西"。
 
-**说明**：
+由这个成因可以解释：
 
 - 驱逐 sink 会崩，是因为 softmax 的多余质量没地方去，被分到不该关注的位置。
 - sink 不一定只在第一个 token：分隔符、换行也常成为次级 sink。

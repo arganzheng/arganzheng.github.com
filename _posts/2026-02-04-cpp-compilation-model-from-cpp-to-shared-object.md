@@ -70,7 +70,7 @@ flowchart TB
         SO -. "链接期只检查符号存在并记账（第六章）" .-> EXE
     end
     subgraph RUN["运行期：程序启动或 dlopen 时"]
-        LDSO["<b>动态加载器 ld.so</b><br/>• 按 RPATH、LD_LIBRARY_PATH、RUNPATH 查找<br/>• 为每个 DT_NEEDED 找到文件"]
+        LDSO["<b>动态加载器 ld.so</b><br/>按 RPATH、LD_LIBRARY_PATH、RUNPATH<br/>为每个 DT_NEEDED 找到文件"]
         PROC["<b>进程地址空间</b><br/>• hello 与各个 .so 都已映射<br/>• version_string 的调用处填上真实地址"]
         LDSO -- "映射库，第二次符号解析（第六章）" --> PROC
     end

@@ -1468,7 +1468,7 @@ flowchart TD
     P4 --> C1["<b>torch/csrc/autograd/init.cpp</b><br/>set_grad_enabled(): GradMode::set_enabled(false)"]
     C1 --> C2["<b>c10/core/GradMode.cpp</b><br/>AutogradState::get_tls_state().set_grad_mode(false)"]
     C2 --> C3["<b>c10/core/AutogradState.cpp</b><br/>• thread_local AutogradState autograd_state_tls<br/>• grad_mode_ 位 = 0（仅当前线程）"]
-    C3 --> K["<b>之后每个算子的 autograd kernel</b><br/>• compute_requires_grad() 首先检查 GradMode::is_enabled()<br/>• 为 false 则不建反向图"]
+    C3 --> K["<b>之后每个算子的 autograd kernel</b><br/>• compute_requires_grad() 首先检查 GradMode::is_enabled()，为 false 则不建反向图"]
     P5["no_grad.__exit__()"] --> P6["torch.set_grad_enabled(self.prev)"] --> C1
 ```
 
