@@ -16,8 +16,6 @@ catalog: true
 3. 编辑历史消息返回 400（thinking block 的校验）。
 4. 在两个模型之间做 fallback 时对话历史不兼容（新模型的 thinking block 旧模型读不了）。
 
-本篇把这四个后果讲清楚。
-
 本篇要回答的核心问题是：
 
 > **推理模型的"思考"在 API 上是什么，怎么计费？[^q0] effort 参数控制什么，怎样决定用哪一档？[^q1] thinking block 为什么要原样送回，编辑历史会怎样？[^q2] 推理状态对 prompt caching 与多轮成本有什么影响？[^q3]**
@@ -40,11 +38,12 @@ Table: 四家的推理维度
 ### 2. 一轮推理调用的解剖
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：一轮推理调用的解剖：思考阶段生成不可见的 thinking token，产物作为状态必须在下一轮携带，effort 控制思考的量级
 flowchart TB
-    IN["输入：完整历史（含上一轮的 thinking / reasoning 状态）+ 本轮 user 或 tool result"] --> THINK["<b>思考阶段</b><br/>生成 thinking token：不可见 / 摘要<br/>按输出价计费 · 占 TTFT"]
+    IN["输入：完整历史（含上一轮的 thinking / reasoning 状态）+ 本轮 user 或 tool result"] --> THINK["<b>思考阶段</b><br/>• 生成 thinking token：不可见 / 摘要<br/>• 按输出价计费<br/>• 占 TTFT"]
     THINK --> OUT["<b>可见输出</b><br/>文本 或 tool_call"]
-    OUT --> STATE["<b>返回给应用的状态</b><br/>thinking block（Anthropic）/ reasoning item（OpenAI）/ thought signature（Gemini）"]
+    OUT --> STATE["<b>返回给应用的状态</b><br/>• thinking block（Anthropic）<br/>• reasoning item（OpenAI）<br/>• thought signature（Gemini）"]
     STATE --> NEXT["<b>下一轮请求必须携带它</b><br/>（DeepSeek 例外：不携带）"]
     EFF["effort / thinking_level"] -.->|"控制思考 token 的量级"| THINK
     NEXT -.-> IN
@@ -88,7 +87,9 @@ Table: 本文的章节安排
 
 ### 2. 计费
 
-四家都按**输出价**计思考 token。这是本篇最重要的账：输出价通常是输入价的 4–5 倍（[《成本与延迟的账》](/token-cost-and-latency-ledger-for-llm-applications.html)），而一次高 effort 的调用，思考 token 可以是回答 token 的十倍以上。一个数字例子（2026 年 9 月价目）：
+四家都按**输出价**计思考 token。输出价通常是输入价的 4–5 倍（[《成本与延迟的账》](/token-cost-and-latency-ledger-for-llm-applications.html)），而一次高 effort 的调用，思考 token 可以是回答 token 的十倍以上。
+
+**例子**（2026 年 9 月价目）：
 
 | 请求 | 输入 | 思考 | 回答 | 单价（输入 / 输出，每百万） | 成本 |
 |---|---|---|---|---|---|
@@ -166,7 +167,7 @@ OpenAI 的 GPT-6 Astra 也是 `low` 到 `max` 五档，另有 `reasoning.mode: p
 
 三条曲线的交点就是这个任务的档。**不同任务用不同的档**：一个应用里的意图分类用 `low`，复杂的多步 agent 用 `xhigh`，两者可以是同一个模型。这是"按任务计价"（price per task）而不是"按 token 计价"的思路——OpenAI 在发布 GPT-6 Astra 时的说法是市场正在"意识到你真正要买的是每任务的价格"。effort 就是把这个价格调到合适位置的旋钮。
 
-两条曲线画在一起是这个样子（示意：质量取 0–100 的任务指标，成本取相对 `low` 的倍数）：
+下图是示意：质量取 0–100 的任务指标，成本取相对 `low` 的倍数。
 
 ```mermaid
 %% 图：effort 各档的质量与成本曲线（示意）——质量在 high 之后饱和（88 → 90 → 90），成本却从 1 倍涨到 6 倍再到 14 倍；饱和点左边的最低档就是这个任务该用的档
@@ -219,13 +220,14 @@ Table: 四家推理状态的传递机制
 - **不能改动思考块之前的内容**：Fable 5.1 的历史校验意味着替换更早一轮的工具结果为摘要，会让后面所有 thinking block 失效。要压缩历史，只能在一个**新的**思考链开始处做——例如在一次工具循环完全结束、模型给出最终回答之后，再对整段历史做摘要（L2 上下文工程的"压缩"要在这些边界上做，L4 的 compaction 也是）。
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 300}}}%%
 %% 图：历史里哪里能改、哪里不能——一条思考链内（思考块 → 工具调用 → 工具结果 → 思考块 → 最终回答）任何一处改动都会让后面的思考块失效；只有在最终回答之后、下一条思考链开始之前，才能对整段历史做摘要
 flowchart TB
     subgraph CHAIN["一条思考链：中间不能动"]
         direction TB
         T1["<b>思考块 ①</b><br/>（带签名）"] --> C1["工具调用"] --> R1["<b>工具结果</b><br/>200 KB"] --> T2["<b>思考块 ②</b><br/>校验①之前的历史未变"] --> ANS["最终回答"]
     end
-    ANS --> CUT["<b>✂ 边界：这里可以压缩</b><br/>对整段做摘要、开新链"]
+    ANS --> CUT["<b>✂ 边界：这里可以压缩</b><br/>• 对整段做摘要<br/>• 开新链"]
     CUT --> NEXT["下一条思考链…"]
     X["<b>把 R1 换成摘要？</b><br/>→ ② 签名不匹配，被拒绝或丢弃"] -.-> R1
     classDef step fill:#fff7e0,stroke:#c98a00,color:#222
@@ -250,11 +252,12 @@ prompt caching 缓存的是**输入前缀**（[《成本与延迟的账》](/tok
 上一轮的思考块在下一轮变成了**输入**的一部分（Anthropic 原样送回、OpenAI 服务端拼接），这部分按输入价计费，并且能进缓存前缀。所以多轮 agent 的账是：每轮新思考按输出价、历史思考按输入价（缓存命中时打折）。
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 300}}}%%
 %% 图：多轮 agent 里思考 token 的两种身份——本轮新生成的思考按输出价全价、任何缓存都帮不上；上一轮的思考块回到历史里变成输入，按输入价计并能进缓存前缀
 flowchart TB
     subgraph R1["第 k 轮"]
         direction TB
-        H["<b>历史（含前 k−1 轮的思考块）</b><br/>输入价 · 命中缓存打 0.1 折"] --> NEW["<b>本轮新思考 3,000 token</b><br/>输出价 · 全价 · 不进任何缓存"] --> OUT["<b>本轮回答 / tool_call</b><br/>输出价"]
+        H["<b>历史（含前 k−1 轮的思考块）</b><br/>• 输入价<br/>• 命中缓存打 0.1 折"] --> NEW["<b>本轮新思考 3,000 token</b><br/>• 输出价<br/>• 全价<br/>• 不进任何缓存"] --> OUT["<b>本轮回答 / tool_call</b><br/>输出价"]
     end
     R1 --> R2["<b>第 k+1 轮：</b><br/>刚才的思考块并入历史，变成输入价"]
     E["只有一个办法减少它：调低 effort"] -.-> NEW
@@ -272,11 +275,11 @@ flowchart TB
 
 ### 3. Responses 与 Chat Completions 的缓存差别
 
-OpenAI 声称 Responses 在 agent 场景下比 Chat Completions 有更好的缓存利用（其内部测试的数字是 40–80% 的改善）。原因不神秘：服务端状态保证了历史逐字节一致（应用没有机会"顺手"改一下），reasoning item 也留在前缀里。用客户端状态的应用要靠自己保证这一点：历史只追加、不修改。
+OpenAI 声称 Responses 在 agent 场景下比 Chat Completions 有更好的缓存利用（其内部测试的数字是 40–80% 的改善）。原因是：服务端状态保证了历史逐字节一致（应用没有机会"顺手"改一下），reasoning item 也留在前缀里。用客户端状态的应用要靠自己保证这一点：历史只追加、不修改。
 
 ## 六、迁移时的默认值风险
 
-从非推理模型或早期推理模型迁到 2026 年的模型，默认值的变化足以让应用出问题。按供应商列：
+从非推理模型或早期推理模型迁到 2026 年的模型，默认值的变化足以让应用出问题。
 
 **Anthropic**：Sonnet 5（2026-06-30）与 Opus 5（2026-07-24）把 adaptive thinking 改为**默认开启**——不带 `thinking` 字段的请求在 4.6 / 4.8 上不思考，在 5 上思考。后果：
 
