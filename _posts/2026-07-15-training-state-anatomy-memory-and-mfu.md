@@ -511,7 +511,7 @@ $$5as$$ 这一项与其他项性质不同：它随 $$s^2$$ 增长（乘回 $$sb$
 
 ### 2. FlashAttention 之后
 
-FlashAttention（Dao et al. 2022）分块计算注意力，从不把 $$[s, s]$$ 的分数矩阵写进显存；反向时它重算分数矩阵，只需前向保留每行的 softmax 归一化常数（logsumexp，$$a \cdot s \cdot b$$ 个 fp32，相对 $$sbh$$ 可以忽略）。于是 $$5as/h$$ 一项**整个消失**，每层激活退化为 $$34sbh$$，与 $$s$$ 呈线性关系。注意这个"消失"有三个条件：
+FlashAttention（Dao et al. 2022）分块计算注意力，从不把 $$[s, s]$$ 的分数矩阵写进显存；反向时它重算分数矩阵，只需前向保留每行的 softmax 归一化常数（logsumexp，$$a \cdot s \cdot b$$ 个 fp32，相对 $$sbh$$ 可以忽略）。于是 $$5as/h$$ 一项**整个消失**，每层激活退化为 $$34sbh$$，与 $$s$$ 呈线性关系。注意这个"消失"有两个条件和一份代价：
 
 - 注意力用的是 FlashAttention 或同类融合 kernel（PyTorch 的 `scaled_dot_product_attention` 的 flash / memory-efficient 后端、Transformer Engine 的 fused attention）。用朴素的 `softmax(QKᵀ)V` 实现，这一项就回来了。
 - 注意力 dropout 为零或由 kernel 内部用随机数种子重放，不物化 mask。大模型预训练普遍不用注意力 dropout。
