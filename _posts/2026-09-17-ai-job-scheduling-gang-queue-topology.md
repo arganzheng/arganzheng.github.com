@@ -543,6 +543,15 @@ spec:
 
 TAS 的工作方式和普通 Kueue 准入有一个本质区别：**它做节点级的容量计算**。`kueue pkg/cache/scheduler/tas_flavor_snapshot.go` 维护每个拓扑域的空闲容量（节点 `status.allocatable` 减去所有已准入 TAS Workload 的用量、再减去所有非 Kueue 管理的 Pod 的用量），`kueue pkg/scheduler/flavorassigner/tas_flavorassigner.go` 在准入时按层级找一个能放下整个 PodSet 的域，找到后把结果写进 `PodSetAssignment.TopologyAssignment`（`workload_types.go`：`Levels` + `Slices[].ValuesPerLevel` / `PodCounts`）。准入后 Kueue 给每个 Pod 加 `kueue.x-k8s.io/topology` scheduling gate（`TopologySchedulingGate` 常量），Pod 创建时被挡在调度器外，Kueue 的 `topologyUngater` 控制器（`kueue pkg/controller/tas/topology_ungater.go`）按 TopologyAssignment 给每个 Pod 写上精确到 `kubernetes.io/hostname` 的 `nodeSelector`，再解开 gate。**到这一步 Kueue 实际上替 kube-scheduler 做了放置决定**，kube-scheduler 只是执行。这也是为什么 TAS 能提供节点层面的 gang 保证——它在准入时就确认了每个 Pod 有位置。代价文档也写了：Kueue 要开始跟踪集群里所有 Pod 和所有节点，内存和调度延迟都会上升。
 
+![TAS 的域树、TopologyAssignment 与每个 Pod 的 nodeSelector](/img/in-post/ai-job-scheduling-tas-domain-tree.svg)
+
+**说明**：
+
+- PodSet 有 5 个 Pod、每个 4 卡，注解是 `podset-required-topology` 的 rack 一级；`podCount` 是各域放得下的 Pod 数，r1 放得下 5 个，r2 只放得下 3 个；
+- 最细一级是 `kubernetes.io/hostname` 时，`levels` 只写这一级，block 与 rack 不进 `topologyAssignment`；
+- `valuesPerLevel` 把 n1、n2、n3 压成公共前缀加 `roots`，`podCounts.individual` 与 `roots` 按下标对应；
+- Pod 带 rank 时，rank 按 `podCounts` 依次展开：0、1 在 n1，2、3 在 n2，4 在 n3。
+
 ### 3. Volcano 的 HyperNode
 
 Volcano 用一个专门的 CRD 描述网络拓扑：`topology.volcano.sh/v1alpha1` 的 `HyperNode`（`volcano staging/src/volcano.sh/apis/pkg/apis/topology/v1alpha1/hypernode_types.go`）。`HyperNodeSpec.Tier` 是层级（数字越小带宽越高，`docs/design/Network Topology Aware Scheduling.md`："The smaller the value of the tier, the higher the bandwidth"），`HyperNodeSpec.Members[]` 是成员，每个成员 `Type` 为 `Node` 或 `HyperNode`，通过 `Selector` 的 `ExactMatch` / `RegexMatch` / `LabelMatch` 选中节点或下级 HyperNode。一个 spine-leaf 网络就是一棵 tier-1 叶子 HyperNode（各含若干节点）被 tier-2 HyperNode 包含的树。HyperNode 可以手写，也可以由 `docs/design/hyperNode-auto-discovery.md` 描述的发现器从 UFM、RoCE 或节点标签自动生成。
