@@ -541,7 +541,7 @@ r1 的前缀全命中、adapter 也已加载，但 KV 0.95 与队列 6 让它在
 
 **精确**（`precise-prefix-cache-producer` + `pkg/kvcache` + `pkg/kvevents`）：vLLM 以 `--kv-events-config '{"enable_kv_cache_events":true,"publisher":"zmq","endpoint":"tcp://*:5556",...,"topic":"kv@<podIP>:<port>@<model>"}'` 启动（llm-d `guides/precise-prefix-cache-routing/modelserver/gpu/vllm/base/patch-vllm.yaml`），EPP 的 `kvevents.Pool` 订阅每个 Pod 的 ZMQ 流，把 block-stored / block-removed / all-cleared 事件写进 `kvblock.Index`；`kvcache.Indexer.ScoreTokens` 把请求 token 切块、算哈希、查索引，`LongestPrefixScorer` 按"从第 0 块开始连续命中的最长前缀"给每个 Pod 打分。这要求 EPP 拿到**与引擎相同的 token 序列**——所以要配 `token-producer`，llm-d 的 guide 让它调 vLLM 的 `/v1/chat/completions/render` 端点（`dataproducer/tokenizer/vllm_http.go` 的 `chatRenderPath`）做分词，或在 EPP 里内置 tokenizer。精确方案的代价是每个 Pod 一条 ZMQ 订阅、EPP 内存里一份全局索引、以及分词的延迟；收益是命中率不再靠猜，多轮长上下文（agentic）负载下差别明显。
 
-近似方案不要求 EPP 的块大小等于引擎的 `block_size`：切块与哈希只在 EPP 内部使用。精确方案不要求两边的哈希一致：EPP 对事件里的 token 重算哈希，引擎上报的块哈希只用来换算（`preciseprefixcache/README.md`）；但块大小应当相等，或引擎的块是 EPP 块的整数倍，否则事件凑不满 EPP 的一块就不入索引，后续事件找不到父块被丢弃，或接到错误的父块上算出错的键。llm-d 的 guide 要求两边都是 64。
+近似方案不要求 EPP 的块大小等于引擎的 `block_size`：切块与哈希只在 EPP 内部使用；`autoTune`（默认开）时块大小取端点上报的 `block_size`，没有该指标或关掉时用 `blockSizeTokens`，小于 64 都按 64 算（`GetBlockSize`）。精确方案不要求两边的哈希一致：EPP 对事件里的 token 重算哈希，引擎上报的块哈希只用来换算（`preciseprefixcache/README.md`）；但块大小应当相等，或引擎的块是 EPP 块的整数倍，否则事件凑不满 EPP 的一块就不入索引，后续事件找不到父块被丢弃，或接到错误的父块上算出错的键。llm-d 的 guide 要求两边都是 64。
 
 ![近似前缀索引与精确前缀索引在同一时刻的内容](/img/in-post/model-gateway-prefix-index-approx-vs-precise.svg)
 
