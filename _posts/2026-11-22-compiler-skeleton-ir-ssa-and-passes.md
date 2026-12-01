@@ -56,22 +56,23 @@ Table: 本文的章节安排
 一个编译器把源语言翻译成目标语言。从 1960 年代开始，这个翻译就被切成三段，切分点是一种**中间表示**（Intermediate Representation，IR）：
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：编译器的三段：前端产出 IR，中端做与目标无关的 IR → IR 优化，后端做指令选择、调度与寄存器分配
 flowchart LR
-    src["<b>源码</b><br/>C / Python / …"]
-    fe["<b>前端</b><br/>词法 · 语法 · 语义分析"]
+    src["<b>源码</b><br/>• C<br/>• Python<br/>• …"]
+    fe["<b>前端</b><br/>• 词法分析<br/>• 语法分析<br/>• 语义分析"]
     ir1["IR"]
-    me["<b>中端</b><br/>与目标无关的优化<br/>IR → IR"]
+    me["<b>中端</b><br/>• 与目标无关的优化<br/>• IR → IR"]
     ir2["IR（优化后）"]
-    be["<b>后端</b><br/>指令选择 · 调度 · 寄存器分配"]
-    mc["<b>机器码</b><br/>x86 / ARM / PTX / …"]
+    be["<b>后端</b><br/>• 指令选择<br/>• 调度<br/>• 寄存器分配"]
+    mc["<b>机器码</b><br/>• x86<br/>• ARM<br/>• PTX<br/>• …"]
     src --> fe --> ir1 --> me --> ir2 --> be --> mc
 
     classDef ir fill:#dde9f7,stroke:#2e6da4
     class ir1,ir2 ir
 ```
 
-三段的分工：
+**说明**：
 
 1. **前端**只关心源语言：把字符流变成 token，把 token 变成语法树，做类型检查和名字解析，然后生成 IR。前端产出的 IR 通常是"直译"，不做优化。
 2. **中端**只关心 IR：读入 IR，做一系列**与目标机器无关**的变换，输出语义相同但更好的 IR。"更好"的标准可以是更快、更小、更省内存。这是编译器工作量最大的部分——LLVM 的 `lib/Transforms/` 目录有一百多个 pass。
@@ -93,14 +94,12 @@ Java 工程师每天用的工具链恰好把三段拆到了两个进程里：
 
 Table: javac 与 HotSpot 各是哪一段
 
-两点对照到 ML 编译器时特别有用：
+对照到 ML 编译器，有两点：
 
 - **IR 是可以序列化、跨进程的**：`.class` 文件就是被写到磁盘上的 IR。Triton 的编译缓存（[《缓存、运行时与 AMD 对照》](/triton-compiler-ptx-cubin-cache-runtime-and-amd.html)）保存的 `.ttir` / `.ttgir` / `.llir` 文件是同一回事——IR 的文本形式。
 - **JIT 与 AOT 的区别在"何时"而不在"怎么"**：C2 和 native-image 用的是同一套优化，只是一个在运行时（有 profile、有实参类型）、一个在构建时。`torch.compile` 和 Triton 都是 JIT——在第一次调用时才知道 shape、dtype 和 `constexpr` 的值，编译器拿这些值做特化，这是它们比 AOT 的 nvcc 多出的一块信息（[《从 Python AST 到 TTIR》](/triton-compiler-frontend-python-ast-to-ttir.html)）。
 
 ### 3. nvcc：两级后端
-
-CUDA 的编译器 nvcc 在同一张图里是这样的：
 
 ```mermaid
 %% 图：nvcc 的两级后端：cudafe++ 前端 → NVVM IR → libnvvm 出 PTX 虚拟 ISA → ptxas 出真实机器码 SASS
@@ -118,7 +117,7 @@ flowchart LR
     class nvvm,ptx ir
 ```
 
-它有**两级后端**：LLVM 的 NVPTX 后端把 IR 编成 PTX，PTX 是一种虚拟指令集（有无限多寄存器、与具体 GPU 代际无关）；`ptxas` 再把 PTX 编成某一代 GPU 的真实机器码 SASS，寄存器分配、指令调度这些"真正的后端工作"发生在 `ptxas` 里。这个结构决定了后面几篇的一个事实：**Triton 生成的 LLVM IR 和 PTX 里都没有寄存器数量的概念，spill 是 `ptxas` 决定的**（[《LLVM》](/llvm-the-shared-backend-and-nvptx.html)、[《缓存、运行时与 AMD 对照》](/triton-compiler-ptx-cubin-cache-runtime-and-amd.html)）。Triton 复用的是这张图的后半段——从 NVVM IR 往右，与 nvcc 完全相同；它替换的是前半段：前端不是 C++ 的 EDG 而是 Python 的 `ast`，中端在进入 LLVM 之前多了两层张量级的 IR（TTIR、TTGIR）。
+CUDA 的编译器 nvcc 有**两级后端**：LLVM 的 NVPTX 后端把 IR 编成 PTX，PTX 是一种虚拟指令集（有无限多寄存器、与具体 GPU 代际无关）；`ptxas` 再把 PTX 编成某一代 GPU 的真实机器码 SASS，寄存器分配、指令调度这些"真正的后端工作"发生在 `ptxas` 里。这个结构决定了后面几篇的一个事实：**Triton 生成的 LLVM IR 和 PTX 里都没有寄存器数量的概念，spill 是 `ptxas` 决定的**（[《LLVM》](/llvm-the-shared-backend-and-nvptx.html)、[《缓存、运行时与 AMD 对照》](/triton-compiler-ptx-cubin-cache-runtime-and-amd.html)）。Triton 复用的是这张图的后半段——从 NVVM IR 往右，与 nvcc 完全相同；它替换的是前半段：前端不是 C++ 的 EDG 而是 Python 的 `ast`，中端在进入 LLVM 之前多了两层张量级的 IR（TTIR、TTGIR）。
 
 ## 三、IR 的形态
 
@@ -233,7 +232,7 @@ for.end:                                          ; preds = %for.cond
 }
 ```
 
-逐段看：
+**说明**：
 
 1. ① 四个 `alloca`：前端给每个局部变量（包括两个参数）在栈上开一个槽。`s`、`i` 在 IR 里不是值，而是**内存地址**；对它们的每次读写都是显式的 `load` / `store`。这是 `-O0` 的 IR 最显眼的特点，也是下一章 SSA 要消掉的东西。
 2. ② `br label %for.cond`：无条件跳转。每个基本块以一条终结指令（`br` / `ret` / `switch` …）结束，这是"单出口"的形式化。
@@ -319,8 +318,6 @@ for.end:                                          ; preds = %for.cond
 
 SSA 之前，回答"这条指令用的 `s` 是哪条指令定义的"需要一次**可达定义分析**（reaching definitions）——沿 CFG 传播"哪些赋值可能到达这里"的集合。SSA 之后，答案是 O(1) 的：**每个值只有一个定义**，`%add` 的定义就是那一条 `add` 指令，用 `%add` 的地方直接指向它。这条从使用者到定义者的边叫 **use-def 链**，LLVM 把它存在 `Value` 对象里，`Value::users()` 和 `Use::get()` 是两个方向的遍历。
 
-几个经典优化在 SSA 上的形态：
-
 | 优化 | 非 SSA 上要做的 | SSA 上要做的 |
 |---|---|---|
 | 常量传播 | 可达定义分析，判断到达这个使用的所有定义是否都是同一个常量 | 看定义是不是常量指令；是就替换 |
@@ -372,7 +369,7 @@ flowchart TB
 
 ### 5. SSA 的退出：φ 消除
 
-机器指令里没有 φ。寄存器分配之前（或之中），φ 要被消掉：`s2 = φ(s0 from entry, s1 from for.inc)` 变成"在 `entry` 的末尾放一条 `s2 = s0`，在 `for.inc` 的末尾放一条 `s2 = s1`"——每个前驱在跳转前把自己那份值复制到共同的目标。如果寄存器分配把 `s0`、`s1`、`s2` 分到同一个物理寄存器，这些复制就是空操作，被删掉；否则留下 `mov` 指令。φ 消除的细节（丢失复制问题、交换问题）是后端的经典课题，本系列不展开；要记住的是：**SSA 是中端的形态，不是机器的形态**，从 SSA 到机器码有一步显式的退出。
+机器指令里没有 φ。寄存器分配之前（或之中），φ 要被消掉：`s2 = φ(s0 from entry, s1 from for.inc)` 变成"在 `entry` 的末尾放一条 `s2 = s0`，在 `for.inc` 的末尾放一条 `s2 = s1`"——每个前驱在跳转前把自己那份值复制到共同的目标。如果寄存器分配把 `s0`、`s1`、`s2` 分到同一个物理寄存器，这些复制就是空操作，被删掉；否则留下 `mov` 指令。φ 消除的细节（丢失复制问题、交换问题）是后端的经典课题，本系列不展开；**SSA 是中端的形态，不是机器的形态**，从 SSA 到机器码有一步显式的退出。
 
 ### 6. Sea of Nodes：SSA 的图形态
 
@@ -382,7 +379,7 @@ HotSpot C2 和 Graal 用的 IR 叫 **Sea of Nodes**（Cliff Click，1995）。�
 
 ### 7. MLIR 的选择：Block 参数代替 φ
 
-预告[《MLIR（上）》](/mlir-ir-structure-dialects-and-ods.html)的一个细节：MLIR 没有 φ 指令。它用**基本块参数**（block arguments）表达同一件事——一个块可以像函数一样声明参数，跳转到它的每个前驱在跳转指令里传实参：
+MLIR 没有 φ 指令（[《MLIR（上）》](/mlir-ir-structure-dialects-and-ods.html)会细讲）。它用**基本块参数**（block arguments）表达同一件事——一个块可以像函数一样声明参数，跳转到它的每个前驱在跳转指令里传实参：
 
 ```text title="MLIR 的块参数"
   cf.br ^loop(%c0, %c0 : i32, i32)       // 跳到 ^loop，传 s=0, i=0
@@ -482,7 +479,7 @@ Table: 分析精度的几个维度
 
 ## 六、经典优化，每个在 `opt` 上跑一遍
 
-有了 SSA 和分析结果，优化就是**改写 IR**。这一章把最常见的几个各跑一遍。LLVM 的 `opt` 工具接受 `-passes=` 指定任意 pass 序列，是观察单个优化效果的最好方式。
+有了 SSA 和分析结果，优化就是**改写 IR**。LLVM 的 `opt` 工具接受 `-passes=` 指定任意 pass 序列，是观察单个优化效果的最好方式。
 
 ### 1. 常量折叠与指令组合
 
@@ -627,7 +624,7 @@ define i32 @m(i32 %a) {
 
 调用被替换成函数体的副本（`%r.i` 的 `.i` 后缀是内联器给复制进来的值加的），`@sq` 因为是 `internal` 且不再被引用而被删掉。内联本身不省多少时间，它的价值是**打开优化的边界**：内联之后 `%x` 就是 `%a`，其他所有分析都能穿过原来的函数调用。C2 的性能大半来自内联（这也是为什么方法大小超过 `FreqInlineSize` 会显著影响性能）。Triton 走极端：`make_ttir` 的第一个 pass 是 inliner，**把所有 `@triton.jit` 子函数内联进 kernel**，之后的所有分析和优化都不需要考虑函数调用——AxisInfo 不需要过程间传播、layout 不需要跨函数一致（[《从 Python AST 到 TTIR》](/triton-compiler-frontend-python-ast-to-ttir.html)）。
 
-### 6. 一张表
+### 6. 经典优化一览
 
 | 优化 | 做什么 | 依赖的分析 | LLVM pass | HotSpot C2 对应 | Triton 对应 |
 |---|---|---|---|---|---|
@@ -719,13 +716,14 @@ LLVM 的历史局限是它**只有一层**中端 IR：所有前端都要把自�
 Triton 的分层是这条原则的直接应用：
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 540}}}%%
 %% 图：Triton 的渐进式下降：Python → TTIR（无 layout）→ TTGIR（带 layout）→ LLVM IR（每线程标量）→ PTX / SASS，每层能做什么、丢掉什么
 flowchart TB
-    py["<b>Python 函数</b><br/>信息：源码结构、constexpr 实参值、整数实参的对齐"]
-    ttir["<b>TTIR：块级张量 op，无 layout</b><br/>能做：代数简化、广播重排、AxisInfo 分析<br/>丢掉：Python 语法、函数边界（全内联）"]
-    ttgir["<b>TTGIR：张量带 layout</b><br/>能做：layout 选择与传播、Tensor Core 匹配、软件流水<br/>丢掉：与线程映射无关的抽象——每个张量已被钉到具体的线程分布"]
-    llir["LLVM IR：每线程的标量 / 向量代码<br/>能做：标量优化、指令级调度<br/>丢掉：张量、layout、块级语义（融合已不可能）"]
-    ptx["<b>PTX → SASS</b><br/>能做：寄存器分配、机器调度<br/>丢掉：类型、SSA"]
+    py["<b>Python 函数</b><br/>• 信息：源码结构、constexpr 实参值、整数实参的对齐"]
+    ttir["<b>TTIR：块级张量 op，无 layout</b><br/>• 能做：代数简化、广播重排、AxisInfo 分析<br/>• 丢掉：Python 语法、函数边界（全内联）"]
+    ttgir["<b>TTGIR：张量带 layout</b><br/>• 能做：layout 选择与传播、Tensor Core 匹配、软件流水<br/>• 丢掉：与线程映射无关的抽象——每个张量已被钉到具体的线程分布"]
+    llir["<b>LLVM IR：每线程的标量 / 向量代码</b><br/>• 能做：标量优化、指令级调度<br/>• 丢掉：张量、layout、块级语义（融合已不可能）"]
+    ptx["<b>PTX → SASS</b><br/>• 能做：寄存器分配、机器调度<br/>• 丢掉：类型、SSA"]
     py --> ttir --> ttgir --> llir --> ptx
 
     classDef ir fill:#dde9f7,stroke:#2e6da4
@@ -737,8 +735,6 @@ flowchart TB
 TTIR 和 TTGIR 之间的那条线是 Triton 最重要的设计决定：**layout 什么时候进入 IR**。太早，AxisInfo 这类与 layout 无关的分析要在每种 layout 上重做；太晚，layout 相关的优化没有位置做。Triton 的选择是 `ConvertTritonToTritonGPU` 这一步（[《layout 系统与 Linear Layout》](/triton-compiler-layouts-and-linear-layout.html)）——它之前的一切都不知道线程存在，它之后的一切都以 layout 为中心。
 
 ### 3. 抽象层次与"对的那一层"
-
-举三个具体的决定，看它们各自属于哪一层：
 
 | 决定 | 需要的信息 | 对的那一层 | 在 Triton 里的位置 |
 |---|---|---|---|
@@ -764,7 +760,7 @@ Triton 的用户能影响第二个（写 Gluon 或加 `tl.multiple_of` 提示）
 4. **内存规划**：张量的生命周期、原地更新、缓冲区复用，在图层是一个区间调度问题；到了标量层，每个张量已经是一个 `alloca` 或一个指针参数，编译器不再知道它们之间的关系。
 5. **自动微分与分布式切分**：这两个是"程序变换"而不是"优化"——从前向图生成反向图，或把一个张量运算切到多卡——它们只在张量层有定义。
 
-一句话：**标量 IR 丢掉了张量语义，而 ML 负载的所有大收益都来自张量语义。**
+**标量 IR 丢掉了张量语义，而 ML 负载的所有大收益都来自张量语义。**
 
 ### 2. GPU 让问题多了一维
 
@@ -789,17 +785,17 @@ Table: 三类 ML 编译器
 ```mermaid
 %% 图：编译器家谱：LLVM → MLIR 提供基础设施，Halide → TVM 提供调度思想，Triton 从 LLVM 直出起步、2022 年重写到 MLIR
 flowchart TB
-    llvm["<b>LLVM（2003）</b><br/>通用中端 + 多后端"]
-    nvvm["nvcc / NVVM（2007 起，2012 转 LLVM）<br/>CUDA C++ → PTX"]
+    llvm["<b>LLVM（2003）</b><br/>• 通用中端<br/>• 多后端"]
+    nvvm["<b>nvcc / NVVM（2007 起，2012 转 LLVM）</b><br/>CUDA C++ → PTX"]
     halide["<b>Halide（2012）</b><br/>算法 / 调度分离"]
     xla["<b>XLA（2017）</b><br/>HLO 图编译器，TPU 的编译器"]
-    tvm["<b>TVM（2017）</b><br/>Halide 的调度 + 自动调优 + 图层"]
+    tvm["<b>TVM（2017）</b><br/>• Halide 的调度<br/>• 自动调优<br/>• 图层"]
     tritonp["<b>Triton 论文（2019）</b><br/>块级编程，LLVM 直出"]
     mlir["<b>MLIR（2019）</b><br/>多层 IR 基础设施"]
     triton["<b>Triton 2.x（2022–）</b><br/>重写为 MLIR 方言：TTIR / TTGIR"]
-    inductor["<b>TorchInductor（2023）</b><br/>图层 + 生成 Triton"]
+    inductor["<b>TorchInductor（2023）</b><br/>• 图层<br/>• 生成 Triton"]
     tir["TVM TensorIR / Relax（2022–）"]
-    stablehlo["StableHLO / IREE / torch-mlir<br/>MLIR 上的图编译器"]
+    stablehlo["<b>StableHLO / IREE / torch-mlir</b><br/>MLIR 上的图编译器"]
     gluon["<b>Gluon（2025）</b><br/>显式 layout 的 Triton 子语言"]
 
     llvm --> nvvm
@@ -827,7 +823,7 @@ flowchart TB
 
 ### 5. 同一个 matmul，谁做决定
 
-预告[《TVM》](/tvm-schedule-language-and-auto-tuning.html)的对照表，这里先放三列：
+下表是[《TVM》](/tvm-schedule-language-and-auto-tuning.html)那张对照表里的三列：
 
 | 决定 | CUDA C++（nvcc） | Triton | TVM（MetaSchedule） |
 |---|---|---|---|
