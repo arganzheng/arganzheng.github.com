@@ -7,7 +7,7 @@ tags: [Compiler, MLIR, Triton, GPU, AI-Infra]
 catalog: true
 ---
 
-上一篇结束时，matmul kernel 的 TTIR 已经就位：函数参数上挂着 `tt.divisibility = 16`，`stride_ak = 1` 折叠进了地址运算，`addptr` 链合并成了一个。这些信息接下来要被**一个分析**消费。它决定[《layout 系统与 Linear Layout》](/triton-compiler-layouts-and-linear-layout.html)的 Coalesce 给每个 load / store 选什么 layout，决定[《TritonGPU 到 LLVM 的下降》](/triton-compiler-lowering-tritongpu-to-llvm.html)的 lowering 把一条 `tt.load` 变成一条 `ld.global.v4.b32` 还是四条 `ld.global.b32`，决定一个带 mask 的 store 能不能用一个谓词覆盖八个元素。它叫 `AxisInfo`。
+上一篇结束时，matmul kernel 的 TTIR 已经就位：函数参数上挂着 `tt.divisibility = 16`，`stride_ak = 1` 折叠进了地址运算，`a_ptrs` 由隔着 `broadcast` 的两个 `addptr` 算出。这些信息接下来要被**一个分析**消费。它决定[《layout 系统与 Linear Layout》](/triton-compiler-layouts-and-linear-layout.html)的 Coalesce 给每个 load / store 选什么 layout，决定[《TritonGPU 到 LLVM 的下降》](/triton-compiler-lowering-tritongpu-to-llvm.html)的 lowering 把一条 `tt.load` 变成一条 `ld.global.v4.b32` 还是四条 `ld.global.b32`，决定一个带 mask 的 store 能不能用一个谓词覆盖八个元素。它叫 `AxisInfo`。
 
 Triton 用户接触过它的两个末端：一头是 `tl.multiple_of(x, 16)` 这种提示，一头是 dump 出来的 TTGIR 里 `sizePerThread = [8]` 还是 `[1]`。中间那段——编译器怎样从"`M` 是 16 的倍数"推到"`c_ptrs` 沿第 1 维每 8 个元素对齐到 16 字节"——是这一篇的内容。它也是[《编译器的骨架》](/compiler-skeleton-ir-ssa-and-passes.html)讲的数据流分析在 Triton 里最重要的实例。
 
