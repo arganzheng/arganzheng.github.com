@@ -308,11 +308,11 @@ RDMA READ 在 NCCL 里只用于一个特殊目的：GDR 接收后的 **flush**�
 
 1. 接收方 `ncclIbIrecv`：为每个 QP post 一个 0 SGE 的 recv WR。
 2. 接收方 `ncclIbPostFifo`：把 `{addr, size, rkeys[], tag, idx}` 用 RDMA WRITE 写到发送方的 `comm->fifo[slot]`。
-3. 发送方 `ncclIbIsend`：看 `slots[0].idx == fifoHead+1`（对端的 FIFO 元素到了）是否成立；不成立就返回 `request = NULL`，proxy 下一轮再调。
+3. 发送方 `ncclIbIsend`：看 `slots[0].idx == fifoHead+1`（对端的 FIFO 元素到了）是否成立；不成立就返回 `request = NULL`，proxy 下一轮再调。`nreqs > 1` 时首元素到了，其余元素自旋等齐。
 4. 发送方校验 tag，`ncclIbMultiSend`：RDMA WRITE 数据到 `slots[r].addr` / `rkeys`。
 5. 接收方 `ncclIbTest` 轮询 CQ，收到 `RECV_RDMA_WITH_IMM`，记录 `imm_data` 为大小。
 
-两侧 proxy 与两侧网卡之间谁等谁：接收方先动（post recv、写 FIFO），发送方在 FIFO 元素到达前每次调 `ncclIbIsend` 都直接返回，由 proxy 下一轮再试；数据 WRITE 本身不产生对端完成，是最后那个 WITH_IMM 让接收方的 CQ 里冒出一个 CQE。
+两侧 proxy 与两侧网卡之间谁等谁：接收方先动（post recv、写 FIFO），发送方在 FIFO 首元素到达前每次调 `ncclIbIsend` 都直接返回，由 proxy 下一轮再试；数据 WRITE 本身不产生对端完成，是最后那个 WITH_IMM 让接收方的 CQ 里冒出一个 CQE。
 
 ```mermaid
 %% 图：接收方告诉发送方往哪写：先 post recv 并用 RDMA WRITE 送 FIFO 元素，发送方每轮检查一次、到了再发数据，末尾 WITH_IMM 产生对端完成
