@@ -197,7 +197,7 @@ flowchart LR
 
 ## 要点
 
-**`get_type_hints()` 比 `__annotations__` 多做四件事**
+**`get_type_hints()` 比 `__annotations__` 多做四件事（补 `Optional` 限 3.10 及之前）**
 
 | 要点 | 细节 |
 |---|---|
