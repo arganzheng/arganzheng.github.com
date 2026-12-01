@@ -6,7 +6,7 @@ subtitle: "The Training System: Optimizer, DataLoader, the Loop and Checkpoints"
 date: 2026-02-20 20:00:00
 tags: [PyTorch, AI, AI-Infra]
 catalog: true
-updated: 2026-12-02
+updated: 2026-12-01
 ---
 
 [《nn.Module》](/pytorch-nn-module-registration-traversal-and-call.html)讲了模型对象自己：参数登记在哪里、怎样被遍历、怎样导出成 `state_dict`。训练时模型只是其中一个对象，旁边还有优化器、数据管线，可能还有梯度缩放器和学习率调度器。它们各自持有状态，在每一步里按固定的顺序读写同一批 Parameter。

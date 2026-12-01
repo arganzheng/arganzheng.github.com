@@ -5,7 +5,7 @@ title: "PyTorch 深度实践（04）：nn.Module——登记、遍历与调用"
 subtitle: "nn.Module: Registration, Traversal and the Call Protocol"
 tags: [PyTorch, AI, AI-Infra]
 catalog: true
-updated: 2026-12-02
+updated: 2026-12-01
 redirect_from:
   - /pytorch-module-and-training-system.html
 comments_path: /pytorch-module-and-training-system.html
