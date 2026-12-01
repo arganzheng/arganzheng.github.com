@@ -539,6 +539,15 @@ flowchart TB
 
 `gradient_as_bucket_view=True` 让参数的 `.grad` 直接是桶内存的视图，省一次拷贝和一份梯度显存。`static_graph=True` 告诉 DDP 计算图每次迭代相同，可以跳过未使用参数的检查，并允许一次反向中多次调用同一模块的参数正确归约。
 
+![Reducer 的参数定位表、Bucket 的字段与 gradient_as_bucket_view 的内存差别](/img/in-post/pytorch-distributed-training-reducer-buckets.svg)
+
+**说明**（4 个参数，各 3276800 个 fp32 即 12.5 MiB，`bucket_cap_mb=25`，桶已按梯度就位顺序重建）：
+
+- **两个下标就能定位**：layer 3 的参数下标是 2，`variable_locators_[2]` = `{0, 1}`，即 `buckets_[0]` 的第 1 项。桶里的 `variable_indices`、`offsets`、`lengths`、`bucket_views_in` 都用这个桶内序号。
+- **`gradients` 是一块连续内存**：`bucket_views_in[i]` 是其中一段的视图，起点 `offsets[i]`，长度 `lengths[i]`，单位是元素个数。
+- **`pending` 归零就发起 all_reduce**：归约的对象是整个 `gradients`。桶按桶号顺序发起，`buckets_[1]` 先就位也要等 `buckets_[0]`。
+- **`gradient_as_bucket_view` 决定 `.grad` 指向哪里**：`False` 时是单独的内存，归约前后各拷一次；`True` 时就是桶里那一段。`.grad` 还不是视图时（例如第一次 backward，或被清成 `None` 之后），梯度先拷进桶，再让 `.grad` 指过去。
+
 ### 3. 显存账：DDP 不省显存
 
 DDP 复制了参数、梯度和优化器状态，每个 rank 的静态显存与单卡相同：
