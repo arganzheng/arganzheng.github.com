@@ -20,7 +20,7 @@ KV 压缩是本系列里"退化最不均匀"的一类方法：摘要任务上驱
 
 ## 一、总览：三条路与它们丢掉的东西
 
-### 1. 一张对照表
+### 1. KV 压缩方法对照
 
 | 方法 | 压缩什么 | 压缩比 | 丢掉什么 | 安全的任务 | 危险的任务 |
 |---|---|---|---|---|---|
@@ -67,7 +67,7 @@ Table: 本文的章节安排
 
 ### 1. key 与 value 的分布不同
 
-先用一组合成张量看这个差别。K 的第 3 个通道在所有 token 上都放大 12 倍；V 没有固定的离群通道，只让不同 token 的整体幅度变化。图里用同一套 signed INT4 量化器比较 per-channel 和 per-token 的重建误差。它是构造出来的例子，不是模型测量。
+**例子**：一组合成张量。K 的第 3 个通道在所有 token 上都放大 12 倍；V 没有固定的离群通道，只让不同 token 的整体幅度变化。图里用同一套 signed INT4 量化器比较 per-channel 和 per-token 的重建误差。它是构造出来的例子，不是模型测量。
 
 ![合成 K 与 V 的通道热图，以及 signed INT4 按通道或按 token 分组时的 RMSE 对比](/img/in-post/kv-cache-compression-kivi-granularity.svg)
 
@@ -81,7 +81,7 @@ value 是 $$W_V$$ 作用在同一个 hidden state 上，理论上也会继承离
 
 ### 2. 误差怎么进入 attention
 
-用两个位置看 key 的误差：原来的 logits 都是 0，attention 各占 0.5。若量化误差让其中一个 logit 增加 0.5，概率就变成约 0.622 和 0.378。key 误差先改写权重分配，value 误差则改写加权和里的内容。
+**例子**：两个位置，原来的 logits 都是 0，attention 各占 0.5。若量化误差让其中一个 logit 增加 0.5，概率就变成约 0.622 和 0.378。key 误差先改写权重分配，value 误差则改写加权和里的内容。
 
 key 的误差 $$\delta k$$ 进入 logits：$$q^\top (k + \delta k) = q^\top k + q^\top \delta k$$。softmax 对 logits 的误差是**指数级**敏感的——logits 差 1 对应概率比差 $$e$$。如果 $$q^\top \delta k$$ 在不同位置上的量级是 0.5，那么 attention 分布被明显扰动；且 query 在离群通道上的值大（那是它选择位置的方式），离群通道的 key 误差被 query 放大。这就是 key 量化比 value 量化难的原因。
 
@@ -126,7 +126,11 @@ INT2 只有 4 个级别，即使 per-channel，key 的量化误差也很大。KI
 
 成因（Xiao 等的解释，后续 Sun 等 2024 的 massive activations 分析补充）：softmax 强制 attention 权重之和为 1，但很多 head 在很多位置**不需要关注任何东西**（当前 token 的信息足够，或这个 head 负责的模式没出现）。模型需要一个"垃圾桶"位置吸收多余的注意力——第一个 token 是最方便的选择，因为它对所有位置都可见（因果掩码下唯一对全序列可见的位置）。模型学会在第一个 token 的隐状态上产生 massive activation（上一篇讲的数千量级的值），让它的 key 与所有 query 的点积都大——成为 sink。sink 的 value 通常接近零向量，所以关注它等于"不加东西"。
 
-这解释了两件事：为什么驱逐 sink 会崩（softmax 的多余质量没地方去，被分到不该关注的位置）；为什么 sink 不一定只在第一个 token（分隔符、换行也常成为次级 sink）。它还有一个训练侧的推论——在 softmax 里加一个可学习的"零位置"（off-by-one softmax，或 gpt-oss 使用的每 head 一个可学习的 sink 标量），模型就不需要用真实 token 当垃圾桶，量化与驱逐都更容易。
+**说明**：
+
+- 驱逐 sink 会崩，是因为 softmax 的多余质量没地方去，被分到不该关注的位置。
+- sink 不一定只在第一个 token：分隔符、换行也常成为次级 sink。
+- 训练侧的推论：在 softmax 里加一个可学习的"零位置"（off-by-one softmax，或 gpt-oss 使用的每 head 一个可学习的 sink 标量），模型就不需要用真实 token 当垃圾桶，量化与驱逐都更容易。
 
 ### 2. StreamingLLM：只留 sink 与窗口
 
@@ -150,7 +154,7 @@ PyramidKV（Cai 等 2024）的观察：不同层的 attention 模式不同——
 
 ### 6. 驱逐在 needle 上失败的原因
 
-先看 10 个 token、缓存预算为 6 的 toy example。H2O 在最近 3 个之外按累计注意力选 3 个；StreamingLLM 留 sink 和最近 5 个；SnapKV 用问题窗口的 attention 选较早的 3 个，再留最近 3 个。表里的分数是为说明选留过程而设的，不是论文或 benchmark 结果。
+**例子**：10 个 token、缓存预算为 6。H2O 在最近 3 个之外按累计注意力选 3 个；StreamingLLM 留 sink 和最近 5 个；SnapKV 用问题窗口的 attention 选较早的 3 个，再留最近 3 个。表里的分数是为说明选留过程而设的，不是论文或 benchmark 结果。
 
 | Token | 内容 | H2O 累计 attention | 问题窗口 attention |
 |---:|---|---:|---:|
@@ -170,8 +174,6 @@ Table: 10 个 token 的驱逐示例：累计 attention 与问题窗口 attention
 ![10 个 token 的驱逐示例：H2O 按累计分数选留，SnapKV 按问题 attention 选留；只有 SnapKV 保留低历史分数的 needle](/img/in-post/kv-cache-compression-eviction-scores.svg)
 
 H2O 留下 $$\{1,2,5,8,9,10\}$$，StreamingLLM 留下 sink 1 和最近的 6–10，SnapKV 留下问题分数最高的较早 token 4、7、6，再加最近的 8–10。needle 是 token 4，只有 SnapKV 把它留住。
-
-原有图把三种策略在同一段上下文上的结果并排画出：
 
 ![三种 KV 驱逐策略在 24 个 token 上各保留哪些：StreamingLLM 留 sink 与窗口，H2O 留累计注意力高的与窗口，SnapKV 按问题选；只有 SnapKV 留下了针](/img/in-post/kv-cache-compression-eviction-policies.svg)
 
@@ -219,7 +221,7 @@ Native Sparse Attention（Yuan 等 2025，DeepSeek）在每个 query 位置上�
 
 Mixture of Block Attention（Lu 等 2025，Moonshot）把 MoE 的路由思路用在 KV 块上：KV 按块（512 个 token）分组，每块的 key 取均值作为块的代表；query 与所有块代表做点积，选 top-$$k$$ 个块（$$k = 3$$），对选中块的全部 KV 做标准 attention（加上当前块必选，且保持因果）。没有压缩分支与门控，更简单；块的选择用的是 key 均值的点积，不需要额外参数。它的一个设计点是**可以与全 attention 切换**——训练时前期用全 attention、后期或部分层切到 MoBA，或者反过来，让同一个模型在两种模式间迁移。Kimi 的长上下文模型用了它。
 
-### 4. 为什么它们是精确的
+### 4. 为什么训练时稀疏是精确的
 
 NSA / MoBA 训练时就按这个模式计算 attention，模型学到的一切都建立在"只看这些块"的前提上；推理时执行同样的计算，得到的就是模型的输出，没有近似。与驱逐的区别是本质的：驱逐是在一个假设"看到全部"的模型上强行遮掉一部分；稀疏 attention 是一个从来就只看一部分的模型。
 
@@ -249,9 +251,9 @@ Table: KV 压缩的负载决策表
 
 ### 1. 字节账
 
-先拿一个公开配置算账。Llama-3.1-70B 有 80 层、64 个 attention head、8 个 KV head，hidden size 是 8192，所以每个 head 的维度是 128；这些数和 [Hugging Face 的 `config.json`](https://huggingface.co/meta-llama/Llama-3.1-70B-Instruct/blob/main/config.json) 一致，[Meta 的 torchtune 配置](https://github.com/meta-pytorch/torchtune/blob/main/torchtune/models/llama3_1/_model_builders.py)也列出了同一组结构参数。BF16 下，GQA 每 token 存 320 KiB，32K token 占 10 GiB，128K 占 40 GiB。FP8 把它减半；KIVI INT4 加上 scale/zero 后约 12.5 GiB，再另留 40 MiB 的 BF16 residual window。
+算一下 Llama-3.1-70B 的 KV 字节。它有 80 层、64 个 attention head、8 个 KV head，hidden size 是 8192，所以每个 head 的维度是 128；这些数和 [Hugging Face 的 `config.json`](https://huggingface.co/meta-llama/Llama-3.1-70B-Instruct/blob/main/config.json) 一致，[Meta 的 torchtune 配置](https://github.com/meta-pytorch/torchtune/blob/main/torchtune/models/llama3_1/_model_builders.py)也列出了同一组结构参数。BF16 下，GQA 每 token 存 320 KiB，32K token 占 10 GiB，128K 占 40 GiB。FP8 把它减半；KIVI INT4 加上 scale/zero 后约 12.5 GiB，再另留 40 MiB 的 BF16 residual window。
 
-下图把 GQA 的 BF16、FP8、INT4 和一个同尺寸的 MHA 对照放在一起。MHA 的 64 个 KV head 是反事实对照，不是 Llama-3.1-70B 的配置。
+图里 MHA 的 64 个 KV head 是反事实对照，不是 Llama-3.1-70B 的配置。
 
 ![Llama-3.1-70B GQA 的 KV cache 在 32K 与 128K 下的占用；MHA 是同尺寸、64 个 KV head 的对照计算](/img/in-post/kv-cache-compression-memory-budget.svg)
 
