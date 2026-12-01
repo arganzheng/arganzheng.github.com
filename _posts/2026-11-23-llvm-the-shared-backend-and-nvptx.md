@@ -39,14 +39,15 @@ Table: 本文的章节安排
 ### 1. 四层容器
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：LLVM IR 的四层容器：Module → Function → BasicBlock → Instruction，Instruction 与 Function 都是 Value
 flowchart TB
-    mod["<b>Module</b><br/>target triple · datalayout · 全局变量 · 函数 · metadata"]
-    fn["<b>Function</b><br/>签名 · 调用约定 · 属性 · 参数 · 基本块列表"]
+    mod["<b>Module</b><br/>• target triple<br/>• datalayout<br/>• 全局变量<br/>• 函数<br/>• metadata"]
+    fn["<b>Function</b><br/>• 签名<br/>• 调用约定<br/>• 属性<br/>• 参数<br/>• 基本块列表"]
     bb["<b>BasicBlock</b><br/>指令列表，以一条终结指令结束"]
-    inst["<b>Instruction</b><br/>操作码 · 操作数（Value）· 类型 · flag · metadata"]
+    inst["<b>Instruction</b><br/>• 操作码<br/>• 操作数（Value）<br/>• 类型<br/>• flag<br/>• metadata"]
     mod --> fn --> bb --> inst
-    val["<b>Value</b><br/>所有能被引用的东西的基类：<br/>Instruction · Argument · Constant · GlobalVariable · BasicBlock"]
+    val["<b>Value</b><br/>所有能被引用的东西的基类：<br/>• Instruction<br/>• Argument<br/>• Constant<br/>• GlobalVariable<br/>• BasicBlock"]
     inst -. "是一个" .-> val
     fn -. "是一个" .-> val
 ```
@@ -96,7 +97,7 @@ for.body:
 
 Table: attribute 与 metadata 的机制
 
-区分两者对读 Triton 的 LLVM IR 有用：函数参数上的 `align 16` 是 Triton 从 `tt.divisibility` 翻译来的承诺；`!dbg` 是 Python 源码行号，`-lineinfo` 会把它带到 SASS 供 Nsight Compute 使用；NVPTX 特有的 `"nvvm.maxntid"` 这类**函数属性**（LLVM 23 已从 `!nvvm.annotations` metadata 迁到函数 attribute）告诉后端一个 block 最多多少线程。
+在 Triton 的 LLVM IR 里，函数参数上的 `align 16` 是 Triton 从 `tt.divisibility` 翻译来的承诺；`!dbg` 是 Python 源码行号，`-lineinfo` 会把它带到 SASS 供 Nsight Compute 使用；NVPTX 特有的 `"nvvm.maxntid"` 这类**函数属性**（LLVM 23 已从 `!nvvm.annotations` metadata 迁到函数 attribute）告诉后端一个 block 最多多少线程。
 
 ### 5. 地址空间、intrinsic、内联汇编
 
@@ -140,7 +141,7 @@ function<eager-inv>(...loop-vectorize<no-interleave-forced-only;no-vectorize-for
 globaldce,constmerge,cg-profile,rel-lookup-table-converter,function(annotation-remarks),verify
 ```
 
-读法：
+**说明**：
 
 - 最外层是 module pass 序列；`function<eager-inv>(...)` 是"对每个函数跑括号里的序列"的适配器；`cgscc(...)` 是"沿调用图的强连通分量自底向上"，内联器 `inline` 在里面——**先处理被调用者再处理调用者**，这样内联进来的代码已经是优化过的；`loop-mssa(...)` 和 `loop(...)` 是"对每个循环"，前者带 MemorySSA。
 - 结构就是[《编译器的骨架》](/compiler-skeleton-ir-ssa-and-passes.html) §六.7 说的"变换 → 清理"：几乎每个大 pass 后面跟着 `instcombine` 和 `simplifycfg`。
@@ -205,12 +206,13 @@ mpm.run(*mod, mam);
 后端把 IR 变成机器码，核心是三步，中间夹着几次"清理"：
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 480}}}%%
 %% 图：后端的三件事：指令选择、指令调度、寄存器分配，前后夹着 IR 输入与机器码发射
 flowchart TB
     ir["LLVM IR（SSA，无限虚拟寄存器，与目标无关的指令）"]
-    isel["<b>指令选择</b><br/>IR 指令 → 目标指令（仍是虚拟寄存器）<br/>SelectionDAG（每个基本块建 DAG，模式匹配）或 GlobalISel"]
-    sched["指令调度（选择前 / 分配后各一次）<br/>按依赖与延迟排序，隐藏延迟、减少寄存器压力"]
-    ra["<b>寄存器分配</b><br/>虚拟寄存器 → 物理寄存器；装不下的 spill 到栈 / local memory<br/>φ 在此之前消除"]
+    isel["<b>指令选择</b><br/>• IR 指令 → 目标指令（仍是虚拟寄存器）<br/>• SelectionDAG（每个基本块建 DAG，模式匹配）或 GlobalISel"]
+    sched["<b>指令调度（选择前 / 分配后各一次）</b><br/>按依赖与延迟排序，隐藏延迟、减少寄存器压力"]
+    ra["<b>寄存器分配</b><br/>• 虚拟寄存器 → 物理寄存器<br/>• 装不下的 spill 到栈 / local memory<br/>• φ 在此之前消除"]
     emit["<b>机器码发射</b><br/>MC 层：汇编文本或目标文件"]
     ir --> isel --> sched --> ra --> emit
 
@@ -435,7 +437,7 @@ PTX：
 
 ## 六、PTX：虚拟 ISA
 
-PTX（Parallel Thread Execution）不是任何一代 GPU 的机器码。它是 NVIDIA 定义的**虚拟指令集**，特征：
+PTX（Parallel Thread Execution）不是任何一代 GPU 的机器码。它是 NVIDIA 定义的**虚拟指令集**：
 
 | 特征 | 含义 | 后果 |
 |---|---|---|
@@ -457,7 +459,7 @@ Table: PTX 作为虚拟 ISA 的特征
 
 ## 七、`ptxas`：第二个编译器
 
-### 1. 它做什么
+### 1. `ptxas` 做什么
 
 `ptxas` 把 PTX 编成某一代架构的 SASS（Streaming ASSembler，真实机器码）。它是一个完整的后端——**LLVM 后端没做的那些事在这里做**：
 
@@ -482,7 +484,7 @@ ptxas info    : Used R registers, S bytes smem, C bytes cmem[0]
 
 `spill stores` / `spill loads` 非零就是有 spill；`Used R registers` 是每线程的寄存器数。Triton 默认不把这段日志打出来（`TRITON_DUMP_PTXAS_LOG=1` 才打，见 `knobs.nvidia.dump_ptxas_log`）。
 
-### 2. Triton 怎样调用它
+### 2. Triton 怎样调用 `ptxas`
 
 `make_cubin`（`third_party/nvidia/backend/compiler.py`）拼的命令行：
 
@@ -585,7 +587,7 @@ Triton 的 AMD 后端（`third_party/amd`）因此比 NVIDIA 后端少一个阶�
 
 ## 九、LLVM 在 Triton 里的位置
 
-把 `third_party/nvidia/backend/compiler.py` 的三个阶段与本篇的内容对上：
+`third_party/nvidia/backend/compiler.py` 的三个阶段：
 
 ```mermaid
 %% 图：make_llir 的链：MLIR 各方言降到 LLVM 方言 → translateModuleToLLVMIR → 附 datalayout → 链接 libdevice → O3 优化
@@ -593,7 +595,7 @@ flowchart TB
     ttgir["TTGIR（MLIR，TritonGPU 方言）"]
     subgraph llir["make_llir"]
         direction TB
-        a1["MLIR pass：scf→cf、AllocateSharedMemory、TritonGPUToLLVM、NVGPUToLLVM、nvvm→llvm 方言<br/>（结果仍是 MLIR，LLVM 方言）"]
+        a1["<b>MLIR pass（结果仍是 MLIR，LLVM 方言）</b><br/>• scf→cf<br/>• AllocateSharedMemory<br/>• TritonGPUToLLVM<br/>• NVGPUToLLVM<br/>• nvvm→llvm 方言"]
         a2["llvm.to_module：MLIR LLVM 方言 → 真正的 llvm::Module（translateModuleToLLVMIR）"]
         a3["attach_datalayout(triple=nvptx64-nvidia-cuda, sm_80, +ptx90)；set_short_ptr"]
         a4["link_extern_libs：链接 libdevice（数学函数的 LLVM bitcode）"]
@@ -618,7 +620,7 @@ flowchart TB
     class c1 nv
 ```
 
-几个值得记住的细节：
+**说明**：
 
 - **`.llir` dump 是优化之后的 LLVM IR**：`metadata`、`asm["llir"]` 里看到的是 `optimize_module(O3)` 跑完的结果，不是 `TritonGPUToLLVM` 刚吐出来的样子。要看优化前的，用 `MLIR_ENABLE_DUMP=1` 看 MLIR LLVM 方言那一步（[《编译器开发者的工作台》](/ml-compiler-developer-workbench.html)）。
 - **libdevice**：`tl.exp`、`tl.sin` 这些数学函数不是 PTX 指令，是 NVIDIA 以 LLVM bitcode 形式提供的库函数（`libdevice.10.bc`，随 Triton 打包）；`link_extern_libs` 把它链进来，之后 `-O3` 会把这些函数内联。
