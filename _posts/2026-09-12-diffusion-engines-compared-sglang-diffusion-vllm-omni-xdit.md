@@ -8,7 +8,7 @@ catalog: true
 updated: 2026-11-14
 ---
 
-前七篇每篇末尾有一张对照表，指向三个引擎里实现同一机制的文件与类。这一篇把这些点连成线：一个"生成一张 FLUX 1024² 的图"的请求，在 SGLang Diffusion、vLLM-Omni 与 xDiT 里各自从哪里进来、经过哪些进程、哪些类、哪些函数，到哪里出去。三条线走完，三个引擎的取向就清楚了：**SGLang Diffusion 把扩散塞进了 LLM serving 的结构**（scheduler、worker、kernel 栈、warmup、CUDA graph 都复用），**vLLM-Omni 为全模态模型设计了 stage 流水线**（一个请求可以经过 LLM → DiT → TTS，扩散是其中一种 stage），**xDiT 只做并行**（把 diffusers 的 pipeline 包一层、换掉 attention、建好并行组，没有服务层）。而 **diffusers** 是三者共同的底座——模型定义、调度器、pipeline 的接口都从它来，三个引擎要么直接复用它的 pipeline、要么按它的接口重写"原生"版本。
+前七篇每篇末尾有一张对照表，指向三个引擎里实现同一机制的文件与类。这一篇把这些点连成线：一个"生成一张 FLUX 1024² 的图"的请求，在 SGLang Diffusion、vLLM-Omni 与 xDiT 里各自从哪里进来、经过哪些进程、哪些类、哪些函数，到哪里出去。三个引擎的取向不同：**SGLang Diffusion 把扩散塞进了 LLM serving 的结构**（scheduler、worker、kernel 栈、warmup、CUDA graph 都复用），**vLLM-Omni 为全模态模型设计了 stage 流水线**（一个请求可以经过 LLM → DiT → TTS，扩散是其中一种 stage），**xDiT 只做并行**（把 diffusers 的 pipeline 包一层、换掉 attention、建好并行组，没有服务层）。而 **diffusers** 是三者共同的底座——模型定义、调度器、pipeline 的接口都从它来，三个引擎要么直接复用它的 pipeline、要么按它的接口重写"原生"版本。
 
 本文只讨论**结构**——每个组件在哪、谁调谁；每个机制的原理在前七篇。版本：diffusers v0.40.0、SGLang v0.5.19（`sglang.multimodal_gen`）、vLLM-Omni v0.28.0（`vllm_omni.diffusion`）、xDiT 2026-09-02 的主线 commit `07572e7`（`xfuser`）。引用只到目录与类 / 函数名，不引行号。
 
@@ -21,58 +21,36 @@ updated: 2026-11-14
 ### 1. 一个生图请求在三个引擎里各走哪条路
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 560}}}%%
 %% 图：SGLang Diffusion 的路径：http_server → AsyncSchedulerClient → rank 0 的 Scheduler → 每个 worker 进程的 GPUWorker → ComposedPipelineBase
 flowchart TB
     subgraph SG["SGLang Diffusion（sglang.multimodal_gen）"]
         direction TB
-        SG1["http_server.py
-openai/image_api.py：/v1/images/generations"] --> SG3["AsyncSchedulerClient
-（scheduler_client.py，ZMQ）"] --> SG4["Scheduler（rank 0 的 worker 进程）
-（managers/scheduler.py）
-Req · 动态批处理准入 · warmup · 广播给其它 rank"] --> SG5["GPUWorker × num_gpus（每个 worker 进程一个）
-（managers/gpu_worker.py）"] --> SG6["ComposedPipelineBase
-（pipelines_core/composed_pipeline_base.py）
-stages：text_encoding → latent_preparation → denoising → decoding"] --> SG7["runtime/models/ 原生 DiT
-runtime/layers/：USPAttention · fused ops · cache"]
+        SG1["<b>http_server.py</b><br/>openai/image_api.py：/v1/images/generations"] --> SG3["<b>AsyncSchedulerClient</b><br/>（scheduler_client.py，ZMQ）"] --> SG4["<b>Scheduler（rank 0 的 worker 进程）</b><br/>• managers/scheduler.py<br/>• Req<br/>• 动态批处理准入<br/>• warmup<br/>• 广播给其它 rank"] --> SG5["<b>GPUWorker × num_gpus（每个 worker 进程一个）</b><br/>（managers/gpu_worker.py）"] --> SG6["<b>ComposedPipelineBase</b><br/>• pipelines_core/composed_pipeline_base.py<br/>• stages：text_encoding → latent_preparation → denoising → decoding"] --> SG7["<b>原生 DiT 与层</b><br/>• runtime/models/ 原生 DiT<br/>• runtime/layers/：USPAttention、fused ops、cache"]
     end
     classDef sg fill:#eef6ff,stroke:#5b8fd6,color:#222
     class SG1 sg
 ```
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 560}}}%%
 %% 图：vLLM-Omni 的路径：vllm serve --omni → AsyncOmni → Orchestrator → stage 0 的 DiffusionEngine → MultiprocDiffusionExecutor → DiffusionWorker
 flowchart TB
     subgraph VO["vLLM-Omni（vllm_omni.diffusion）"]
         direction TB
-        VO1["vllm serve MODEL --omni
-entrypoints/openai/：/v1/images/generations"] --> VO2["AsyncOmni（entrypoints/async_omni.py）
-API server 进程 + Orchestrator 线程"] --> VO3["stage 0：InlineStageDiffusionClient（单 stage 单副本）
-或 StageDiffusionClient → StageDiffusionProc（stage_diffusion_client.py / stage_diffusion_proc.py）"] --> VO4["DiffusionEngine
-（diffusion_engine.py）
-RequestScheduler / StepScheduler（sched/）"] --> VO5["MultiprocDiffusionExecutor → WorkerProc → DiffusionWorker
-（executor/ · worker/diffusion_worker.py）"] --> VO6["DiffusionModelRunner
-（worker/diffusion_model_runner.py）"] --> VO7["models/flux/pipeline_flux.py + flux_transformer.py
-attention/ · distributed/ · cache/ · offloader/"]
+        VO1["<b>vllm serve MODEL --omni</b><br/>entrypoints/openai/：/v1/images/generations"] --> VO2["<b>AsyncOmni（entrypoints/async_omni.py）</b><br/>• API server 进程<br/>• Orchestrator 线程"] --> VO3["<b>stage 0</b><br/>• InlineStageDiffusionClient（单 stage 单副本）<br/>• 或 StageDiffusionClient → StageDiffusionProc（stage_diffusion_client.py / stage_diffusion_proc.py）"] --> VO4["<b>DiffusionEngine</b><br/>• diffusion_engine.py<br/>• RequestScheduler / StepScheduler（sched/）"] --> VO5["<b>MultiprocDiffusionExecutor → WorkerProc → DiffusionWorker</b><br/>• executor/<br/>• worker/diffusion_worker.py"] --> VO6["<b>DiffusionModelRunner</b><br/>（worker/diffusion_model_runner.py）"] --> VO7["<b>原生 pipeline 与 transformer</b><br/>• models/flux/pipeline_flux.py + flux_transformer.py<br/>• attention/、distributed/、cache/、offloader/"]
     end
     classDef vo fill:#eefaf0,stroke:#4d9a5c,color:#222
     class VO1 vo
 ```
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 560}}}%%
 %% 图：xDiT 的路径：torchrun 用户脚本 → EngineConfig → xDiTParallel 包装 diffusers pipeline → 初始化并行组 → 替换 attention processor
 flowchart TB
     subgraph XD["xDiT（xfuser）"]
         direction TB
-        XD1["torchrun --nproc_per_node=N
-用户脚本"] --> XD2["xFuserArgs.create_config() → EngineConfig
-（config/args.py，含 init_distributed_environment）"] --> XD3["xDiTParallel(pipe, engine_config)
-（parallel.py）"] --> XD4["xFuserPipelineWrapperRegister
-→ xFuserFluxPipeline（model_executor/pipelines/pipeline_flux.py）
-包装 diffusers 的 FluxPipeline"] --> XD5["initialize_runtime_state → initialize_model_parallel
-（core/distributed/runtime_state.py / parallel_state.py）"] --> XD6["xFuserFluxAttentionWrapper 替换 attention processor
-（model_executor/models/transformers/transformer_flux.py）
-USP：core/long_ctx_attention/"] --> XD7["diffusers 的 transformer 原样执行
-每个 rank 一份"]
+        XD1["<b>torchrun --nproc_per_node=N</b><br/>用户脚本"] --> XD2["<b>xFuserArgs.create_config() → EngineConfig</b><br/>（config/args.py，含 init_distributed_environment）"] --> XD3["<b>xDiTParallel(pipe, engine_config)</b><br/>（parallel.py）"] --> XD4["<b>xFuserPipelineWrapperRegister</b><br/>• → xFuserFluxPipeline（model_executor/pipelines/pipeline_flux.py）<br/>• 包装 diffusers 的 FluxPipeline"] --> XD5["<b>initialize_runtime_state → initialize_model_parallel</b><br/>（core/distributed/runtime_state.py / parallel_state.py）"] --> XD6["<b>xFuserFluxAttentionWrapper 替换 attention processor</b><br/>• model_executor/models/transformers/transformer_flux.py<br/>• USP：core/long_ctx_attention/"] --> XD7["<b>diffusers 的 transformer 原样执行</b><br/>每个 rank 一份"]
     end
     classDef xd fill:#fff7e0,stroke:#c98a00,color:#222
     class XD1 xd
@@ -112,7 +90,7 @@ Table: 三个扩散引擎的定位对照
 
 Table: 同一个请求用到的九样东西在三个引擎里的落点
 
-四条读法：
+**说明**：
 
 1. **分歧集中在第 1、2、8 行——控制面住在哪个进程。**SGLang 把 `Scheduler` 放进 rank 0 的 worker 进程（和它的 LLM 侧同构），vLLM-Omni 放在 API 进程的 orchestrator 里（它要编排跨模态的多个 stage），xDiT 干脆没有这两行。第 3 到 7 行三家几乎一样：**机制层已经收敛，分歧全在服务层。**
 2. **第 8 行是 vLLM-Omni 唯一结构性独有的一行。**三段之间传的东西可以跨进程甚至跨主机，所以它天然能把文本编码器和 VAE 放到别的卡上；另外两家这一行在进程内，要做三段分离得另开一套机制（SGLang 的 disaggregation）。
