@@ -53,12 +53,13 @@ for k in range(0, K, BLOCK_K):
 Triton 把这件事拆成四个 pass（`make_ttgir` 里 `add_assign_latencies → add_schedule_loops → add_pipeline`，最后一个内部再分 `LowerLoops` 与 `PipelineExpander`），每一步只做一个决定：
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 560}}}%%
 %% 图：软件流水的四个 pass：AssignLatencies 决定哪些 load 值得流水，ScheduleLoops 分 stage，LowerLoops 变成 async_copy 与缓冲，PipelineExpander 机械展开
 flowchart TB
-    L["<b>AssignLatencies</b><br/>决定：哪些 load 值得流水、提前几个迭代<br/>输出：op 上的 tt.latency 属性"]
-    S["<b>ScheduleLoops</b><br/>决定：每个 op 属于哪个 stage、stage 内的顺序（cluster）<br/>输出：op 上的 loop.stage / loop.cluster 属性"]
-    LL["<b>LowerLoops</b><br/>决定：load 变成什么——async_copy 进几个缓冲、在哪里 wait<br/>输出：local_alloc、async_copy_global_to_local、async_wait、local_load、缓冲下标的 iter_args"]
-    E["<b>PipelineExpander</b><br/>机械展开：按 stage 生成 prologue、稳态循环体、epilogue<br/>输出：最终的 scf.for"]
+    L["<b>AssignLatencies</b><br/>• 决定：哪些 load 值得流水、提前几个迭代<br/>• 输出：op 上的 tt.latency 属性"]
+    S["<b>ScheduleLoops</b><br/>• 决定：每个 op 属于哪个 stage、stage 内的顺序（cluster）<br/>• 输出：op 上的 loop.stage / loop.cluster 属性"]
+    LL["<b>LowerLoops</b><br/>• 决定：load 变成什么——async_copy 进几个缓冲、在哪里 wait<br/>• 输出：local_alloc、async_copy_global_to_local、async_wait、local_load、缓冲下标的 iter_args"]
+    E["<b>PipelineExpander</b><br/>• 机械展开：按 stage 生成 prologue、稳态循环体、epilogue<br/>• 输出：最终的 scf.for"]
     P["<b>Prefetch</b><br/>把 dot 操作数从 shared memory 到寄存器的 local_load 提前一个子块"]
     L --> S --> LL --> E --> P
 ```
@@ -179,7 +180,7 @@ ttg.local_dealloc %b
 ttg.local_dealloc %a
 ```
 
-回答核心问题第一问：
+**核心问题第一问**：
 
 1. ① **2 个缓冲**：`num_stages = 3` → latency 2 → `stageDiff = 2`。不是 3——`num_stages` 数的是 stage（load 的 stage 0、中间 1、`dot` 的 stage 2），缓冲数是 load 与 `dot` 的 stage 差。
 2. ③ **prologue 里 2 次 load**（每次 A、B 各一组）：迭代 0 与迭代 1 的，分别进缓冲 0 和 1；每次都带一个"这次迭代存在吗"的 mask（② 与 `%acc_39`），K 太小时 load 被谓词掉而不是越界。
@@ -273,7 +274,7 @@ ttng.async_tma_copy_local_to_global %c_desc[%off_m, %off_n] %1                  
 ttng.async_tma_store_wait {pendings = 0 : i32}
 ```
 
-回答核心问题第二问。**mbarrier 是谁在等谁**：
+**核心问题第二问：mbarrier 是谁在等谁**：
 
 - ① 每个缓冲配一个 mbarrier（8 字节的 shared memory 对象，硬件维护到达计数和 **phase** 位）。`init_barrier %bar, 1`：到达计数 1——只有一个"到达者"，就是 TMA 引擎。
 - ② `barrier_expect %bar, 16384`：由一个线程执行，告诉 barrier "这一轮期待 16384 字节（A 8192 + B 8192）的事务"。`cp.async.bulk` 家族的完成机制是**事务计数**：TMA 每写完一段数据就向 barrier 报告字节数，字节数凑齐加上到达计数凑齐，barrier 翻转 phase。
@@ -282,7 +283,7 @@ ttng.async_tma_store_wait {pendings = 0 : i32}
 - ④ iter_args 从 15 个降到 4 个：没有 token、没有预取的操作数、没有缓冲视图——TMA + `wgmma` 把"数据在哪、到没到"全部交给硬件对象（描述符、mbarrier、`wgmma` 的 wait group）管理，编译器只剩下缓冲下标和 phase 两个计数器。
 - ⑧ epilogue 也换了：累加器先 `local_alloc` 进 shared memory（`#nvmma_shared`，这一步就是上一篇那个 `#mma → #blocked` 的转换的替身——目标从寄存器 layout 变成了 shared memory 布局），`fence_async_shared` 保证写完，`async_tma_copy_local_to_global` 一条指令写回整个 `[128, 128]` tile，`async_tma_store_wait` 收尾。**store 的合并访存问题在 TMA 下消失了**——TMA 引擎自己按描述符做地址生成。
 
-一个诚实的注记：同一份源码在 `sm_90` 上打开 `warp_specialize=True`，Triton v3.8.0 的编译器在 `async_tma_copy_global_to_local` 的 verifier 处报错（描述符块与张量元素数不匹配）——Hopper 的自动 warp specialization 在这个配置下还不成熟。下面 Blackwell 的例子能跑通。
+**说明**：同一份源码在 `sm_90` 上打开 `warp_specialize=True`，Triton v3.8.0 的编译器在 `async_tma_copy_global_to_local` 的 verifier 处报错（描述符块与张量元素数不匹配）——Hopper 的自动 warp specialization 在这个配置下还不成熟。下面 Blackwell 的例子能跑通。
 
 ## 五、Blackwell：`tcgen05` 与 Tensor Memory
 
@@ -344,7 +345,7 @@ ttng.wait_barrier %acc_2, %c0_i32                               // ④ 默认区
 %acc_13 = ttng.tmem_load %acc_4 : ... -> tensor<128x128xf32, #linear>   //    读累加器、写回
 ```
 
-回答核心问题第三问：
+**核心问题第三问**：
 
 - ① **默认区**（原来的 `num_warps = 4` 个 warp）在循环期间**空转**（`warp_yield` 什么都不产出），循环结束后做 epilogue：`tmem_load` 累加器、转换、store。它是可以隐式捕获外部值的区域。
 - ② **partition0，1 个 warp**：只跑 MMA 循环——等"满"barrier、发 `tcgen05.mma`。一个 warp 够了，因为 `tcgen05.mma` 是单线程发起的。
@@ -422,8 +423,8 @@ flowchart LR
     end
     subgraph gluon["Gluon（gl）"]
         direction TB
-        g1["前端：Python AST → 直接生成带 layout 的 TTGIR<br/>（同一个 CodeGenerator，语义函数不同）"]
-        g2["少量清理：canonicalize、ResolveAutoEncodings（gl.AutoLayout 的推断）、<br/>CombineTensorSelectAndIf、AllocateWarpGroups、OptimizeBarriers"]
+        g1["<b>前端</b><br/>• Python AST → 直接生成带 layout 的 TTGIR<br/>• 同一个 CodeGenerator，语义函数不同"]
+        g2["<b>少量清理</b><br/>• canonicalize<br/>• ResolveAutoEncodings（gl.AutoLayout 的推断）<br/>• CombineTensorSelectAndIf<br/>• AllocateWarpGroups<br/>• OptimizeBarriers"]
         g3["TritonGPU → LLVM（同一套）"]
         g1 --> g2 --> g3
     end
