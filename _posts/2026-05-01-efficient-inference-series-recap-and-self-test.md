@@ -110,7 +110,7 @@ Table: 本文的章节安排
 
 **必记**：
 
-- $$\Delta^2/12$$；每少 1 bit 方差 ×4；INT8 → INT4 方差 ×256；高斯权重 4 bit 最优裁剪 $$\alpha \approx 2.5$$–$$3\sigma$$。
+- $$\Delta^2/12$$；每少 1 bit 方差 ×4；INT8 → INT4 方差约 ×256（精确 $$(127/7)^2 \approx 329$$）；高斯权重 4 bit 最优裁剪 $$\alpha \approx 2.5$$–$$3\sigma$$。
 - 元数据：INT4 + FP16 scale + INT4 zero，g128 = 4.156 bit（3.85×）、g32 = 4.625 bit（3.46×）；MXFP4 4.25 bit、NVFP4 4.5 bit。
 - GPTQ：OPT-175B INT4 困惑度 RTN 8.34 → 10.54，GPTQ 8.68；校准集 128 × 2048 token，阻尼 $$0.01 \times \text{mean}(\text{diag} H)$$；act-order 再降 0.05–0.2。
 - AWQ 的 $$\alpha$$ 多数层在 0.3–0.7；与 GPTQ 组合只多收 0.02–0.05。
@@ -225,7 +225,7 @@ Table: 贯穿六篇的概念及其关系
 | 低温已经把尾部去掉了 | 温度只改比值不置零；128K 词表尾部总质量可达 10%，$$T = 0.7$$ 也许只降到 0.02 | 截断（top-p / min-p）才把尾部置零；高温下 min-p 比 top-p 稳 | [《解码策略、采样与约束生成》](/decoding-strategies-sampling-and-constrained-generation.html) |
 | 草稿的 argmax 一致率就是接受率 | 接受率是 $$1 - \text{TV}$$，两个分布的重叠 | argmax 相同但形状不同 TV 可以很大；greedy 下才退化为 top-1 准确率 | [《投机解码》](/speculative-decoding-drafters-acceptance-and-trees.html) |
 | 树越大加速越多 | 验证 $$N_{tree}$$ 个节点要满足 $$B \cdot N_{tree} \lesssim \text{ridge}$$ | 树在 batch 1 上最有效<br/>batch 8 × 64 = 512 已过 ridge<br/>大 batch 缩树或关掉 | [《投机解码》](/speculative-decoding-drafters-acceptance-and-trees.html) |
-| INT4 的误差只是 INT8 的两倍 | 步长翻倍方差 ×4<br/>少 4 bit 方差 ×256<br/>一个 $$15\sigma$$ 权重让 $$\Delta \approx 2.1\sigma$$ | INT8 RTN 够用、INT4 RTN 不够，必须 GPTQ / AWQ 加 per-group | [《训练后量化》](/post-training-quantization-gptq-awq-and-rotation.html) |
+| INT4 的误差只是 INT8 的两倍 | 步长翻倍方差 ×4<br/>少 4 bit 方差约 ×256（精确 ×329）<br/>一个 $$15\sigma$$ 权重让 $$\Delta \approx 2.1\sigma$$ | INT8 RTN 够用、INT4 RTN 不够，必须 GPTQ / AWQ 加 per-group | [《训练后量化》](/post-training-quantization-gptq-awq-and-rotation.html) |
 | W4A16 让高吞吐服务也快 4 倍 | GEMM 仍是 BF16，dequant 在 compute-bound 区间是额外算力 | 高吞吐用 W8A8 / FP8（字节 ÷ 2、算力 × 2、近无损）或 W4A4（需旋转） | [《训练后量化》](/post-training-quantization-gptq-awq-and-rotation.html) |
 | 困惑度 +0.1 就是无损 | 困惑度是平均，关键 token 的翻转被稀释 | Llama-3-8B W4：PPL +0.36 对应 GSM8K −3–6、needle −10 以上；看逐 token KL 的 P99 | [《量化感知训练、低比特与量化模型的评测》](/quantization-aware-training-low-bit-and-evaluating-quantized-models.html) |
 | QAT 要从头训 | 量化误差是细节，主要能力在全精度下学会即可 | 末段 QAT：最后 5–10% token 或 SFT 阶段，教师是全精度的自己 | [《量化感知训练、低比特与量化模型的评测》](/quantization-aware-training-low-bit-and-evaluating-quantized-models.html) |

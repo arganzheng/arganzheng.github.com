@@ -637,7 +637,7 @@ Table: 训练后量化的规则与公式小结
 
    <details markdown="1"><summary>答案</summary>
 
-   $$\Delta^2 / 12$$；少 4 bit 步长 ×16、方差 ×256。所以 INT8 几乎无感、INT4 必须靠 GPTQ / AWQ 一类补偿。
+   $$\Delta^2 / 12$$；少 4 bit 步长约 ×16、方差约 ×256（按对称量化的格点数精确算是 $$(127/7)^2 \approx 329$$）。所以 INT8 几乎无感、INT4 必须靠 GPTQ / AWQ 一类补偿。
 
    </details>
 

@@ -136,7 +136,7 @@ flowchart TB
 
 | 量 | 数 |
 |---|---|
-| 舍入误差方差 | $$\Delta^2/12$$：每少 1 bit ×4，INT8 → INT4 ×256 |
+| 舍入误差方差 | $$\Delta^2/12$$：每少 1 bit ×4，INT8 → INT4 约 ×256（精确 ×329） |
 | 一个 15σ 权重 | 让 INT4 的 Δ = 2σ——group 内一个离群值毁掉一组 |
 | g128 | 有效 4.156 bit，元数据 4% |
 | 输出误差 | $$\text{tr}(EHE^\top)$$，$$H = \mathbb E[XX^\top]$$：误差落在激活大的通道被放大 |
@@ -285,7 +285,7 @@ flowchart TB
 - 「评测用 greedy 最公平」——推理模型在 T = 1 下训练，greedy 路径未被训练
 - 「低温已经把尾部去掉了」——温度只改比值不置零；128K 词表尾部 10%
 - 「树越大加速越多」——$$B \cdot N_{tree} \lesssim$$ ridge，batch 8 × 64 已过
-- 「INT4 的误差只是 INT8 的两倍」——方差 ×256；一个 15σ 权重让 Δ = 2σ
+- 「INT4 的误差只是 INT8 的两倍」——方差约 ×256；一个 15σ 权重让 Δ = 2σ
 - 「W4A16 让高吞吐服务也快 4 倍」——GEMM 仍是 BF16，dequant 是额外算力
 - 「困惑度 +0.1 就是无损」——GSM8K −3–6、needle −10 以上；看 KL 的 P99
 - 「key 与 value 用同一种粒度」——key per-channel、value per-token
