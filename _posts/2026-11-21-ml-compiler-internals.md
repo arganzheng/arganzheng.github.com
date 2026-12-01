@@ -129,8 +129,6 @@ flowchart TB
 
 Table: 十三篇正文各讲什么
 
-三条交织的线索：
-
 | 线索 | 从《编译器的骨架》到《编译器开发者的工作台》 |
 |---|---|
 | 机制线 | SSA 与数据流 → LLVM IR → MLIR 的 IR 结构 → 三种变换框架 → 每种机制在 Triton 里的实例 |
@@ -166,7 +164,7 @@ Table: 贯穿系列的三条线索
 
 Table: 一次编译的产物、存放位置与寿命
 
-四条读法：
+**说明**：
 
 1. **只有三类东西跨得过进程边界**：落盘的各级 IR 与 cubin、`.json` 元数据、仓库里的测试。AST、分析结果、pass 的决策依据都在一次编译内作废——这决定了排障时手上能有什么。
 2. **IR 只记结果，不记理由**。TTGIR 里能看到一个张量最终是什么 layout，看不到 pass 为什么选它；PTX 里能看到 `bar.sync`，看不到 `Membar` 看到的是哪一对读写。所以定位靠的是逐 pass dump 加二分，而不是读编译器的日志。
@@ -430,7 +428,7 @@ Table: 一次编译的产物、存放位置与寿命
 
 > [!NOTE] Java 经验参照：看编译器做了什么的那套工具
 > Java 侧看 JIT 有一套固定动作：`-XX:+PrintCompilation` 看哪个方法在哪一层被编译、`-XX:+PrintInlining` 看内联决定、`-XX:+PrintAssembly`（配 hsdis）看最终汇编，JITWatch 把它们串成一个界面。Triton 侧几乎一一对应：`MLIR_ENABLE_DUMP=1` 打出每个 pass 之后的 IR，`TRITON_KERNEL_DUMP` 把各级产物落盘，`.ptx` 与 SASS 对应 PrintAssembly。
-> 差的那一件事恰好是关键：**JVM 的 dump 只能看，Triton 的产物可以手改再喂回去**（`TRITON_KERNEL_OVERRIDE`、`triton.compile("x.ttgir")`）。于是「把这个张量换成另一个 layout 会怎样」在 Triton 里是一个当场能做的实验，不必先改编译器再重建；这也是这一篇二分定位法的基础。
+> 差的那一件事是：**JVM 的 dump 只能看，Triton 的产物可以手改再喂回去**（`TRITON_KERNEL_OVERRIDE`、`triton.compile("x.ttgir")`）。于是「把这个张量换成另一个 layout 会怎样」在 Triton 里是一个当场能做的实验，不必先改编译器再重建；这也是这一篇二分定位法的基础。
 
 核心问题是：
 
