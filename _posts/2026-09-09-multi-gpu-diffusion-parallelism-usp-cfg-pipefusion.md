@@ -10,7 +10,14 @@ updated: 2026-11-14
 
 LLM serving 用多卡有两个理由：权重放不下（70B 的 140 GB 要切到几张卡上）、每步读权重的时间要切短（memory-bound，TP 让每张卡只读 1/p）。扩散推理的多卡理由不同：FLUX 的 22 GiB 一张卡放得下；单请求已经 compute-bound，多卡的目标是**把一个请求的 FLOPs 分到 p 张卡上、让墙钟缩短 p 倍**——而视频再加一个：14 GiB 的激活与几分钟的单卡时间让单卡本身不可接受。目标不同，切法就不同。
 
-切一个 DiT 前向有四种刀法：切**序列**（每张卡持有 $$N/p$$ 个 token，attention 时交换 K / V 或交换 head——Ulysses、Ring、USP）、切 **CFG 分支**（条件与无条件各一组卡，每步末交换一次预测）、切**层 + patch**（每张卡持有几层、latent 切成 patch 流过各层——PipeFusion，利用[《跨步冗余》](/timestep-redundancy-caching-and-step-skipping.html)的时间冗余让流水线不等）、切**权重**（LLM 的张量并行，或 FSDP 式的分片 + all-gather）。它们的通信量差几十倍，适合的互联从 NVLink 到以太网；混合并行把它们的乘积配成 GPU 数。xDiT 是这些方法的源头与参考实现，SGLang Diffusion 与 vLLM-Omni 都实现了其中的 USP 与 CFG 并行。
+切一个 DiT 前向有四种刀法：
+
+1. 切**序列**（每张卡持有 $$N/p$$ 个 token，attention 时交换 K / V 或交换 head——Ulysses、Ring、USP）；
+2. 切 **CFG 分支**（条件与无条件各一组卡，每步末交换一次预测）；
+3. 切**层 + patch**（每张卡持有几层、latent 切成 patch 流过各层——PipeFusion，利用[《跨步冗余》](/timestep-redundancy-caching-and-step-skipping.html)的时间冗余让流水线不等）；
+4. 切**权重**（LLM 的张量并行，或 FSDP 式的分片 + all-gather）。
+
+它们的通信量差几十倍，适合的互联从 NVLink 到以太网；混合并行把它们的乘积配成 GPU 数。xDiT 是这些方法的源头与参考实现，SGLang Diffusion 与 vLLM-Omni 都实现了其中的 USP 与 CFG 并行。
 
 本篇要回答的核心问题是：
 
@@ -21,32 +28,28 @@ LLM serving 用多卡有两个理由：权重放不下（70B 的 140 GB 要切�
 ### 1. 8 张卡怎么切：四种并行各通信多少
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 250}}}%%
 %% 图：四种刀法：切序列（Ulysses / Ring / USP）、切 CFG、切层加 patch（PipeFusion）、切权重（TP）
 flowchart TB
     subgraph SP["切序列：Ulysses / Ring / USP"]
         direction LR
         S1["卡 0：token 0–N/4"] ~~~ S2["卡 1：N/4–N/2"] ~~~ S3["卡 2"] ~~~ S4["卡 3"]
-        SPN["线性层各算自己的 token
-attention 时交换：Ulysses 换 head（all-to-all）
-Ring 传 K/V（P2P 环）"]
+        SPN["<b>计算与交换</b><br/>• 线性层各算自己的 token<br/>• attention 时交换：Ulysses 换 head（all-to-all），Ring 传 K/V（P2P 环）"]
     end
     subgraph CFG["切 CFG：CFG 并行"]
         direction LR
         C1["卡组 A：条件分支"] ~~~ C2["卡组 B：无条件分支"]
-        CFGN["每步末交换一次预测 $$\epsilon$$
-[N_img, c·p²]：0.5 MB"]
+        CFGN["<b>每步末交换一次预测 $$\epsilon$$</b><br/>[N_img, c·p²]：0.5 MB"]
     end
     subgraph PF["切层 + patch：PipeFusion"]
         direction LR
         P1["卡 0：层 1–14"] --> P2["卡 1：层 15–28"] --> P3["卡 2：层 29–42"] --> P4["卡 3：层 43–57"]
-        PFN["latent 切 M 个 patch 依次流过
-attention 的 K/V 用上一步的（stale）"]
+        PFN["<b>patch 流水</b><br/>• latent 切 M 个 patch 依次流过<br/>• attention 的 K/V 用上一步的（stale）"]
     end
     subgraph TP["切权重：张量并行 / FSDP"]
         direction LR
         T1["每卡持 1/4 权重"]
-        TPN["TP：每层两次 all-reduce [N, d]
-FSDP：每层 all-gather 权重"]
+        TPN["<b>每层的通信</b><br/>• TP：每层两次 all-reduce [N, d]<br/>• FSDP：每层 all-gather 权重"]
     end
 
     SP ~~~ CFG ~~~ PF ~~~ TP
@@ -81,7 +84,7 @@ xDiT 实测（FLUX.1-dev 28 步，`torch.compile`）：
 
 Table: xDiT 实测 FLUX.1-dev 各并行配置的时间
 
-三个结论：
+**结论**：
 
 - **序列并行的通信是 TP 的 $$1/p$$，PipeFusion 是 TP 的 $$1/L$$**。TP 也能用（SGLang 与 vLLM-Omni 都支持、Qwen-Image 在 H200 上验证过 TP 2），但在同样的卡数下它的通信最多、且在关键路径上；它唯一的优势是切权重——当卡装不下模型时（24 GB 卡跑 20B）才是首选。
 - **NVLink 上用 USP，PCIe / 以太网上用 PipeFusion**：4 卡 H100 Ulysses 2.63×；两台以太网互联的 8×L40 上 Ulysses 的 1.2 GB / 步要 100 ms 以上（超过每卡的计算），PipeFusion 的 28 MB 可忽略，xDiT 用 Ulysses 4 × PipeFusion 4 让 16 卡比 8 卡再快 1.16 倍。
@@ -106,7 +109,7 @@ Table: xDiT 实测 FLUX.1-dev 各并行配置的时间
 
 Table: 4 卡 Ulysses 下每张卡持有的十样东西
 
-四条读法：
+**说明**：
 
 1. **真正"每卡 1/p"的只有第 2、3、7 行——token 和它的噪声。**权重、条件向量、文本都是完整复制的，所以序列并行省的是**时间**不是显存：4 卡跑 FLUX 要 4 × 22.2 GiB，不是 22.2 GiB。这是它和张量并行、FSDP 最容易混的一点，也是[第三章](#三张量并行)说 TP"唯一的优势是切权重"的意思。
 2. **"不一致会怎样"有两种结果，要分开看**：第 3、8 行是**挂**（少一个参与者，集合通信等不到），第 5、6、7 行是**静默地错**（不报任何错，出一张坏图）。后一类难查得多，[《配置、评测与排障》](/diffusion-inference-configuration-evaluation-and-troubleshooting.html)把它们列进了故障表。
@@ -148,11 +151,11 @@ Table: 本文的章节安排
 
 Table: 多卡的三种目的在 LLM 与扩散上的差别
 
-最后一行是关键：**如果只要吞吐，扩散不应该切请求**——四张卡各跑一个请求的吞吐（4 张 / 4.30 s）永远高于四张卡切一个请求（1 张 / 1.63 s = 2.63 张 / 4.30 s）。切请求是为了**延迟**：一张图 4.3 s 太慢、一段视频 24 分钟不可接受。服务的选型（[《serving 形态》](/diffusion-serving-shapes-batching-disaggregation-and-cost.html)）就是在延迟 SLO 与吞吐成本之间选 p。
+从最后一行看，**如果只要吞吐，扩散不应该切请求**——四张卡各跑一个请求的吞吐（4 张 / 4.30 s）永远高于四张卡切一个请求（1 张 / 1.63 s = 2.63 张 / 4.30 s）。切请求是为了**延迟**：一张图 4.3 s 太慢、一段视频 24 分钟不可接受。服务的选型（[《serving 形态》](/diffusion-serving-shapes-batching-disaggregation-and-cost.html)）就是在延迟 SLO 与吞吐成本之间选 p。
 
 ### 2. scaling 为什么不到线性
 
-先把损失量出来：理想的 4 卡是 $$4.30 / 4 = 1.08$$ s，实测 1.63 s，多出 0.55 s，摊到 28 步是每步约 20 ms。通信只占其中一小块——Ulysses 每步每卡收发 1.2 GB，按 NVLink 上 all-to-all 有效约 300 GB/s 估是每步 4 ms、28 步 0.11 s；剩下约 0.44 s（每步 16 ms）来自下面另外两处：
+理想的 4 卡是 $$4.30 / 4 = 1.08$$ s，实测 1.63 s，多出 0.55 s，摊到 28 步是每步约 20 ms。通信只占其中一小块——Ulysses 每步每卡收发 1.2 GB，按 NVLink 上 all-to-all 有效约 300 GB/s 估是每步 4 ms、28 步 0.11 s；剩下约 0.44 s（每步 16 ms）来自下面另外两处：
 
 | 项 | 每步 | 28 步 |
 |---|---:|---:|
@@ -165,9 +168,9 @@ Table: FLUX 4 卡 Ulysses 的时间拆账
 
 四卡 2.63× 的损失来自三处：
 
-- **GEMM 变小**：每卡的线性层处理 $$N/p = 1152$$ 行，$$[1152, 3072] \times [3072, 12288]$$ 的 GEMM 效率低于 $$[4608, \cdot]$$ 的——tile 填不满、wave 数少；
-- **通信不完全重叠**：Ulysses 的 all-to-all 在 attention 前后，是同步点；Ring 能重叠但每步的环有启动开销；
-- **固定开销**：kernel launch、归一化、采样器的时间不随 p 减少。`torch.compile` 在多卡上的收益（2.6× vs 单卡 1.56×）正是因为它压掉了这部分——每卡计算变短之后固定开销的占比变大。
+1. **GEMM 变小**：每卡的线性层处理 $$N/p = 1152$$ 行，$$[1152, 3072] \times [3072, 12288]$$ 的 GEMM 效率低于 $$[4608, \cdot]$$ 的——tile 填不满、wave 数少；
+2. **通信不完全重叠**：Ulysses 的 all-to-all 在 attention 前后，是同步点；Ring 能重叠但每步的环有启动开销；
+3. **固定开销**：kernel launch、归一化、采样器的时间不随 p 减少。`torch.compile` 在多卡上的收益（2.6× vs 单卡 1.56×）正是因为它压掉了这部分——每卡计算变短之后固定开销的占比变大。
 
 视频上效率更高（每卡的 attention 块仍然很大、计算时间长），SGLang 的性能文档把 Ulysses 的扩展写作 "near-linear"，并建议 Wan2.2 先测纯 Ulysses。
 
@@ -195,30 +198,23 @@ ring all-reduce 每卡收发 $$2\frac{p-1}{p}$$ 倍张量大小，每层两次�
 DeepSpeed-Ulysses（Jacobs 等 2023）的思路：线性层不需要通信——每卡持有 $$N/p$$ 个 token，QKV 投影、MLP 各算自己的 token（权重复制）。只有 attention 需要看全部 token。Ulysses 在 attention 前做一次 **all-to-all**：把"每卡 $$N/p$$ 个 token 的全部 $$h$$ 个 head"重排成"每卡全部 $$N$$ 个 token 的 $$h/p$$ 个 head"——每卡对自己的 $$h/p$$ 个 head 做完整的 attention（不需要任何通信、直接调 FlashAttention），attention 后再一次 all-to-all 换回来。
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：Ulysses 的换 head：all-to-all 前按 token 切算线性层，all-to-all 后按 head 切做完整 attention，每层四次 all-to-all
 flowchart TB
     subgraph BEFORE["all-to-all 前：按 token 切（线性层在这个布局上算，无通信）"]
         direction LR
-        B0["卡 0：token 0–N/4
-head 0–23"]
-        B1["卡 1：token N/4–N/2
-head 0–23"]
-        B2["卡 2：token N/2–3N/4
-head 0–23"]
-        B3["卡 3：token 3N/4–N
-head 0–23"]
+        B0["<b>卡 0</b><br/>• token 0–N/4<br/>• head 0–23"]
+        B1["<b>卡 1</b><br/>• token N/4–N/2<br/>• head 0–23"]
+        B2["<b>卡 2</b><br/>• token N/2–3N/4<br/>• head 0–23"]
+        B3["<b>卡 3</b><br/>• token 3N/4–N<br/>• head 0–23"]
     end
     BEFORE -- "all-to-all（Q、K、V 各一次）：每卡收发 (p−1)/p · N·d/p" --> AFTER
     subgraph AFTER["attention 时：按 head 切（每卡对自己的 head 做完整 FlashAttention，无通信）"]
         direction LR
-        A0["卡 0：token 0–N
-head 0–5"]
-        A1["卡 1：token 0–N
-head 6–11"]
-        A2["卡 2：token 0–N
-head 12–17"]
-        A3["卡 3：token 0–N
-head 18–23"]
+        A0["<b>卡 0</b><br/>• token 0–N<br/>• head 0–5"]
+        A1["<b>卡 1</b><br/>• token 0–N<br/>• head 6–11"]
+        A2["<b>卡 2</b><br/>• token 0–N<br/>• head 12–17"]
+        A3["<b>卡 3</b><br/>• token 0–N<br/>• head 18–23"]
     end
     AFTER -- "all-to-all（O 一次）" --> BACK["回到按 token 切：输出投影 · MLP · 下一层"]
 
@@ -325,6 +321,7 @@ latent 切成 $$p$$ 个空间 patch，每卡一个 patch、**复制全部权重*
 PipeFusion 把**层**切到 $$p$$ 个 stage（每卡持 $$L/p$$ 层，权重切 $$1/p$$），把 latent 切成 $$M$$ 个 patch；每步里 $$M$$ 个 patch 依次流过 $$p$$ 个 stage，像 TeraPipe 一样形成流水线——stage 1 算 patch 2 时 stage 2 在算 patch 1。attention 需要的"其他 patch 的 K / V"用上一步的 stale 值（本 stage 存自己那些层的全部 patch 的 K / V：$$2 N d \cdot L/p$$，FLUX 4 stage 0.8 GB）。stage 间只传 patch 的激活边界：每步每 stage 发出 $$N d$$（分 $$M$$ 片），**与层数无关**——是 SP 的 $$1/L$$。
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 280}}}%%
 %% 图：PipeFusion 一个去噪步内的流水线：4 个 patch 依次流过 4 个 stage，气泡 (p−1)/(M+p−1)，跨步连续流水填掉大半
 flowchart LR
     subgraph T["一个去噪步内的流水线（p = 4 stage，M = 4 patch）"]
@@ -338,9 +335,7 @@ flowchart LR
         R7["时刻 7：S4(P4)"]
         R1 --> R2 --> R3 --> R4 --> R5 --> R6 --> R7
     end
-    NOTE["气泡：(p−1)/(M+p−1)；M = 4：43%
-M 越大气泡越小，但 patch 越小 GEMM 效率越低
-跨步：下一步的 S1(P1) 可紧接本步的 S1(P4)——步间流水线把气泡填掉大半"]
+    NOTE["<b>气泡</b><br/>• (p−1)/(M+p−1)；M = 4：43%<br/>• M 越大气泡越小，但 patch 越小 GEMM 效率越低<br/>• 跨步：下一步的 S1(P1) 可紧接本步的 S1(P4)——步间流水线把气泡填掉大半"]
     T ~~~ NOTE
     classDef full fill:#fff7e0,stroke:#c98a00,color:#222
     class R4 full
