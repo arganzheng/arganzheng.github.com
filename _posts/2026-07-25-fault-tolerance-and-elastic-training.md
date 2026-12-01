@@ -229,7 +229,7 @@ $$
 G = \frac{T_{useful}}{T_{total}} = \frac{1 - \dfrac{T_d + T_r + T_l + \tau/2}{M}}{1 + \dfrac{\delta}{\tau}}
 $$
 
-分子是故障损失，分母是保存代价。五个可动的量各在一处：
+分子是故障损失，分母是保存代价。六个可动的量各在一处：
 
 | 哪一项 | 出现在 | 由谁决定 | 量级（本篇假设，非实测） |
 |---|---|---|---|
@@ -240,7 +240,7 @@ $$
 | τ/2 回退 | 分子 | checkpoint 间隔 | τ_opt = √(2δM)，异步保存下几分钟 |
 | δ/τ 保存代价 | 分母 | 同步 vs 异步保存 | 同步几分钟 / τ<br/>异步几秒 / τ |
 
-Table: 有效训练时间公式里的五个量
+Table: 有效训练时间公式里的六个量
 
 ### 3. Young 公式在这个式子里的位置
 
@@ -340,7 +340,7 @@ Table: 检测矩阵：显式 / 隐式 / 静默 × 五层
 
 PyTorch 的 NCCL 后端对每一次集合通信记一个 `WorkNCCL`，`torch/csrc/distributed/c10d/ProcessGroupNCCL.cpp` 的 `Watchdog::runLoop()` 在独立线程里轮询这些 work，`WorkNCCL::checkTimeout()` 比较"从 enqueue 到现在"与进程组的 timeout（`init_process_group(timeout=)`，默认值 `ProcessGroupNCCL.hpp` 的 `kProcessGroupNCCLDefaultTimeout` = 10 分钟）。超时怎么处理由 `TORCH_NCCL_ASYNC_ERROR_HANDLING` 决定，2.13 的默认是 `3`（`ErrorHandlingMode::SkipCleanUp`）：abort communicator 并把异常抛给主线程，进程随之退出——把隐式故障**转化为显式故障**，让 agent 能看到。设为 `0`（`NoHandling`）时超时只记日志不动作，训练会永远挂着。`TORCH_NCCL_BLOCKING_WAIT` 是另一条路：主线程同步等待、不创建 watchdog，一般不用。
 
-与本篇相关的还有四个变量（均在 `ProcessGroupNCCL.hpp` 定义、`.cpp` 里 `getCvar*` 读取默认值）：
+与本篇相关的变量有五个（均在 `ProcessGroupNCCL.hpp` 定义、`.cpp` 里 `getCvar*` 读取默认值）：
 
 | 变量 | 2.13 默认 | 作用 |
 |---|---|---|
@@ -350,7 +350,7 @@ PyTorch 的 NCCL 后端对每一次集合通信记一个 `WorkNCCL`，`torch/csr
 | TORCH_NCCL_COORD_CHECK_MILSEC | 1000 | HeartbeatMonitor 轮询间隔 |
 | TORCH_NCCL_PROPAGATE_ERROR | false | 一个进程组出错时把错误传播到其他进程组 |
 
-Table: 与容错相关的四个 TORCH_NCCL_* 变量
+Table: 与容错相关的五个 TORCH_NCCL_* 变量
 
 `HeartbeatMonitor::runLoop()` 解决的是"看门狗自己死了"的问题：watchdog 线程在 `cudaEventQuery` 这类调用里卡住时，谁来发现？答案是再来一个只看 watchdog 心跳的线程，8 分钟没心跳就 dump 调试信息（[《长时训练的可观测与运维》](/long-running-training-observability-and-operations.html)的 Flight Recorder）并终止进程。这两层超时——集合通信 10 分钟、watchdog 心跳 8 分钟——是 PyTorch 自带的 hang 检测上限，toy `watchdog` 在 gloo 上演示同一件事：2 个 rank、进程组超时 3 秒，rank 1 在 all-reduce 前睡 6 秒，rank 0 的实测是——
 
@@ -432,7 +432,16 @@ rendezvous 回答一个问题：**这一轮参与训练的是哪些节点，各�
 2. 达到 `min_nodes` 但未到 `max_nodes`，从达到 min 的时刻起再等 `last_call` 超时（默认 30 秒，`RendezvousTimeout` 的 `_DEFAULT_TIMEOUTS`），期间有新节点来就接纳，超时后以当前成员完成；
 3. 一直不到 min，等 `join` 超时（默认 600 秒）后失败。
 
-另两个超时是 `close`（30 秒）与 `heartbeat`（5 秒）：节点用 `_keep_alive()` 定期更新自己在状态里的时间戳，`_sanitize()` 把超时未心跳的节点从参与者里剔掉。这四个值通过 `--rdzv-conf join_timeout=…,last_call_timeout=…` 调整。完成的那一刻 `_mark_rendezvous_complete()` 把参与者排序后依次编号，这就是各节点的 `group_rank`。
+另两个超时是 `close`（30 秒）与 `heartbeat`（5 秒，一次心跳操作的时限）：节点用 `_keep_alive()` 每 `keep_alive_interval`（默认 5 秒）更新一次自己在状态里的时间戳，`_sanitize()` 把超过 `keep_alive_interval × keep_alive_max_attempt`（默认 5 × 3 = 15 秒）没有心跳的节点从参与者里剔掉。这四个值通过 `--rdzv-conf join_timeout=…,last_call_timeout=…` 调整。完成的那一刻 `_mark_rendezvous_complete()` 把参与者排序后依次编号，这就是各节点的 `group_rank`。
+
+![_RendezvousState 在节点掉线前后的变化与各 agent 的快照](/img/in-post/fault-tolerance-rendezvous-state.svg)
+
+**说明**：
+
+- 例子取 `min_nodes` = 2、`max_nodes` = 4，三个节点 n0、n1、n2；黄格是与左边一列不同的字段，心跳写成相对秒数。
+- ② 里 n2 的心跳过期，被 `_sanitize()` 移出；n0 的 worker 已经先失败、agent 先一步重启（`--max-restarts` ≥ 1），`_RendezvousExitOp` 把它移出 `participants`，再进入时这一轮仍是 `complete`，只能排进 `wait_list`。n1 看到 `num_nodes_waiting()` > 0，也会重启。
+- ③ 里 n1 退出后 `participants` 变空，`complete` 置回 False、`round` 加 1；n0、n1 重新加入，序号先都记 0，达到 `min_nodes` 时才设 `deadline`，完成那一刻再统一编号。
+- 每个 agent 只改自己的 `_state` 快照。写回时带着令牌 `_token`：c10d 用 `compare_set` 比对上一版状态，etcd 用 `prevIndex` 比对版本号；比对失败的一方丢掉本地改动，在新状态上重算下一个 `_Action`。
 
 把 `_RendezvousJoinOp` 的分支与四个超时画在一起（每次 `sync()` 后重新走一遍判断）：
 
@@ -441,14 +450,14 @@ rendezvous 回答一个问题：**这一轮参与训练的是哪些节点，各�
 %% 图：rendezvous 的分支与四个超时：到 max 立即完成，到 min 后再等 last_call，join 超时则 FAILED
 flowchart TB
     S["<b>节点启动 / 重启</b><br/>• _RendezvousJoinOp 写入参与者列表<br/>• 每 5 s _keep_alive 刷新心跳"] --> Q1{"参与者数 ≥ max_nodes？"}
-    Q1 -->|"是"| DONE["<b>完成</b><br/>• round += 1，分配 group_rank / world_size / store<br/>• worker 运行中，_sanitize 剔除 5 s 无心跳的节点"]
+    Q1 -->|"是"| DONE["<b>完成</b><br/>• complete = True，分配 group_rank / world_size / store<br/>• worker 运行中，_sanitize 剔除 15 s 无心跳的节点"]
     Q1 -->|"否"| Q2{"参与者数 ≥ min_nodes？"}
     Q2 -->|"是"| LC["<b>last_call 等待</b><br/>• 从达到 min 起等 last_call（默认 30 s）<br/>• 期间新节点可继续加入"]
     LC -->|"又有节点来"| Q1
     LC -->|"last_call 超时"| DONE
     Q2 -->|"否，未到 join 超时：sleep 后 sync() 再看"| Q1
     Q2 -->|"否，join 超时（默认 600 s）"| FAIL["<b>RendezvousTimeoutError</b><br/>agent 返回 FAILED"]
-    DONE -->|"num_nodes_waiting > 0：有新节点在等"| RS["<b>agent _restart_workers()</b><br/>成员变化不计入 max_restarts"] --> S
+    DONE -->|"num_nodes_waiting > 0：有新节点在等"| RS["<b>agent _restart_workers()</b><br/>• 成员变化不计入 max_restarts<br/>• 参与者全部退出后 round += 1"] --> S
     classDef ok fill:#e8f5e9,stroke:#2e7d32;
     classDef bad fill:#ffebee,stroke:#c62828;
     classDef wait fill:#fff8e1,stroke:#f9a825;
@@ -976,7 +985,7 @@ flowchart TB
 - **重启**
   - 调用链：torchrun → `LaunchConfig` → `LocalElasticAgent`；
   - `_invoke_run` 循环：某 worker FAILED 且有剩余 restarts → 全部重启；`--max-restarts` 默认 0；
-  - rendezvous：c10d（TCPStore，无外部服务）或 etcd（高可用）；min:max + last_call 30 s、join 600 s、心跳 5 s；
+  - rendezvous：c10d（TCPStore，无外部服务）或 etcd（高可用）；min:max + last_call 30 s、join 600 s、心跳 5 s 一次、15 s 无心跳剔除；
   - 进程重启 2–5 分钟：进程 + CUDA + NCCL comm init + 数据集，NCCL comm 是千卡下最不可控的一项。
 - **进程内重启**
   - NVRx `inprocess.Wrapper`：abort 解开通信 → finalize → health_check → rank_assignment → 重进训练函数，进程不退出；

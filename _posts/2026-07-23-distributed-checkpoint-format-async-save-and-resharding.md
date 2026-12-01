@@ -589,7 +589,7 @@ toy `async` 在 CPU 上量同一件事：`dcp.save` 阻塞 311.6 ms，`dcp.async
 
 ### 5. 异步保存的隐藏成本
 
-异步保存把 δ 从分钟降到亚秒，但三样东西没有消失，只是换了形态：
+异步保存把 δ 从分钟降到亚秒，但四样东西没有消失，只是换了形态：
 
 - **后台 I/O 与训练争资源**。写文件的线程或进程占 CPU 核、占内存带宽、若 PFS 走以太网还占网卡——与数据加载 worker、与 NCCL 的主机侧代理线程争。Megatron 为此给异步 worker 设 nice 值与 I/O 优先级（`async_ckpt_cpu_priority`、`async_ckpt_io_priority`，在 `strategies/async_utils.py` 的 `_set_process_qos()` 里调 `os.nice` 与 `ionice`）。表现是保存期间 step 时间上浮几个百分点，练手项目会测这个数。
 - **上一次没写完就到了下一次**。`async_save` 的调用者必须在下一次保存前 `future.result()`（torchtitan 的 `maybe_wait_for_saving()` 在 `_save()` 开头做这件事）。若写入时间 > 保存间隔，训练会在这里等——异步保存的**间隔下限就是后台写入时间**。

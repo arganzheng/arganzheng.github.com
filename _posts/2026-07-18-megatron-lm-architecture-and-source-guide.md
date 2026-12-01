@@ -300,7 +300,7 @@ Megatron 的 `distributed/distributed_data_parallel.py` 的 `DistributedDataPara
 图里三条内存条的关系：
 
 - `param.data` = `param_data[a:b]` 的视图；`param.main_grad` = `grad_data[a:b]` 的视图（同一偏移，两段独立内存）。
-- 分片边界 ≠ 参数边界：W_L 前 8 个元素归 rank0、后 4 个归 rank1，DistributedOptimizer 只为本 rank 段建 fp32 主参数与 m、v。
+- 分片边界 ≠ 参数边界：W_L 前 4 个元素归 rank0、后 8 个归 rank1，DistributedOptimizer 只为本 rank 段建 fp32 主参数与 m、v。
 - 反向：bucket 内梯度全部就位 → reduce-scatter(`grad_data[bucket]`)，本 rank 段即归约结果。
 - step：fp32 主参数分片 → `param_data[本 rank 段]`（转 bf16）→ all-gather 拼回完整。
 
@@ -326,7 +326,16 @@ Megatron 的 `distributed/distributed_data_parallel.py` 的 `DistributedDataPara
 `optimizer/distrib_optimizer.py` 的 `DistributedOptimizer` 继承 `MixedPrecisionOptimizer`，是 `--use-distributed-optimizer` 打开时的优化器。它的分片单位不是参数而是 **buffer 的字节区间**：
 
 - `_build_gbuf_range_map()` 把每个 bucket 的 `[0, numel)` 均分成 `dp_size` 段，本 rank 负责第 `dp_rank` 段。这一段的边界不对齐参数边界——一个参数可能一半在本 rank、一半在邻居。`_build_model_gbuf_param_range_map()` 算出每个参数落在本 rank 段里的那一部分（`Range` 对象）。
-- `_build_model_and_main_param_groups()` 据此建五组张量：`model_float16_groups`（原 bf16 参数）、`shard_float16_groups`（bf16 参数在本 rank 段内的视图 `model_param.detach().view(-1)[start:end]`）、`shard_fp32_from_float16_groups`（**fp32 主参数**：`model_param.float().view(-1)[start:end]` 得到的独立 fp32 拷贝，只有本 rank 负责的那一段）、以及 fp32 参数的对应两组。内部优化器（Adam）的 `param_groups` 被替换成 `shard_fp32_from_float16_groups`——它只看到 $$1/N_d$$ 的 fp32 分片，一阶矩、二阶矩自然也只有 $$1/N_d$$。
+- `_build_model_and_main_param_groups()` 据此建五组张量：`model_float16_groups`（原 bf16 参数）、`shard_float16_groups`（bf16 参数在本 rank 段内的视图 `model_param.detach().view(-1)[start:end]`）、`shard_fp32_from_float16_groups`（**fp32 主参数**：由上一组的视图 `shard_model_param.clone().float()` 得到的独立 fp32 拷贝，只有本 rank 负责的那一段）、以及 fp32 参数的对应两组。内部优化器（Adam）的 `param_groups` 被替换成 `shard_fp32_from_float16_groups`——它只看到 $$1/N_d$$ 的 fp32 分片，一阶矩、二阶矩自然也只有 $$1/N_d$$。
+
+![DistributedOptimizer 的张量组与 Adam param_groups 的引用关系](/img/in-post/megatron-distributed-optimizer-param-groups.svg)
+
+**说明**：
+
+- 图里是 DP=2 的 rank 0：一个 bucket 依次放 b_L（4 个元素）和 W_L（12 个）；weight 先注册、bias 后注册，按反向顺序 b_L 在前，只有一个 param group，省略了参数之间的对齐 pad。rank 0 负责 [0, 8)，拿到整个 b_L 和 W_L 的前 4 个。
+- `shard_float16_groups` 与 `param_data` 是同一块内存；`shard_fp32_from_float16_groups` 是新分配的显存，只有本 rank 负责的 8 个元素。
+- `grad_data` 是 fp32 时，`shard_model_grad.float()` 不产生拷贝，主参数分片的 `.grad` 直接落在 `grad_data` 的 [0:4]、[4:8] 上。
+- `param_groups` 与 `shard_fp32_from_float16_groups` 引用的是同一批张量，Adam 的 `exp_avg`、`exp_avg_sq` 按这些分片建，所以每份也只有 8 个元素。
 
 DistributedOptimizer 一个 step 的优化器部分，按先后是四步：
 
@@ -363,7 +372,7 @@ rank0 all-gather 后 param_data sum=-4.6088
 
 | 时刻 | 事件 | 在哪里 |
 |---|---|---|
-| 初始化 | weight.data ← param_data[a:b] 视图（bf16，完整）<br/>weight.main_grad ← grad_data[a:b] 视图（fp32，完整，置零）<br/>主参数分片 ← weight.float()[本 rank 段]（fp32，1/N_d） | _ParamAndGradBuffer.__init__<br/>DistributedOptimizer._build_model_and_main_param_groups |
+| 初始化 | weight.data ← param_data[a:b] 视图（bf16，完整）<br/>weight.main_grad ← grad_data[a:b] 视图（fp32，完整，置零）<br/>主参数分片 ← weight 的视图[本 rank 段].clone().float()（fp32，1/N_d） | _ParamAndGradBuffer.__init__<br/>DistributedOptimizer._build_model_and_main_param_groups |
 | step i 前向 pre-hook | 等 weight 所在 bucket 的 all-gather 完成（step i-1 发出的） | DDP._make_forward_pre_hook → finish_param_sync |
 | 前向 / 反向 × m 次 | GEMM 读 weight（bf16，完整，全程不释放）<br/>每次反向：dW 累加进 main_grad（fp32）；param.grad 立即丢弃 | LinearWithGradAccumulationAndAsyncCommunication / _make_backward_post_hook |
 | 最后一个 micro-batch | bucket 内梯度全部就位 → reduce-scatter grad_data<br/>本 rank 得到 grad_data[本 rank 段] 的归约结果 | _ParamAndGradBucketGroup.start_grad_sync（异步） |

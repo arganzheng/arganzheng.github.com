@@ -369,9 +369,9 @@ Flight Recorder 解决的正是第二个问题：在每个 rank 上持续记录�
 | `collective_seq_id_` / `p2p_seq_id_` / `op_id_` | `collective_seq_id` / `p2p_seq_id` / `op_id` | 集合通信序号（每个 kernel launch +1）/ p2p 序号 / 逻辑 op 序号（coalesced 组内每 op +1） |
 | `profiling_name_` | `profiling_name` | "nccl:all_reduce"、"nccl:_allgather_base" 一类的名字 |
 | `traceback_` | `frames` | 发起时的 Python 栈（C++ 栈需 TORCH_FR_CPP_STACK） |
-| `start_` / `end_` | `state` | 两个 CUDA event；查询后得 scheduled / started / completed |
+| `start_` / `end_` | `state` | 两个 CUDA event；查询后得 scheduled / started / completed，没开计时没有 start event，不会出现 started |
 | `time_created_` | `time_created_ns` | 入队时间 |
-| `time_discovered_started_` / `_completed_` | `time_discovered_started_ns` / `_completed_ns` | watchdog 线程发现 kernel 开始 / 结束的时间（晚于实际） |
+| `time_discovered_started_` / `_completed_` | `time_discovered_started_ns` / `_completed_ns` | `update_state()` 查到 kernel 已开始 / 已结束的时间（晚于实际）；没有 start event 时前者为空 |
 | `timeout_ms_` | `timeout_ms` | 该 work 的超时 |
 | `isP2P_` | `is_p2p` |  |
 | `input_dims_` / `input_dtypes_` / `output_*` | `input_sizes` / `input_dtypes` / `output_sizes` / `output_dtypes` | 张量形状与类型——尺寸不匹配靠它抓 |
@@ -380,7 +380,16 @@ Flight Recorder 解决的正是第二个问题：在每个 rank 上持续记录�
 
 Table: Flight Recorder 的 Entry 字段与 dump 键
 
-`record()` 在 `ProcessGroupNCCL` 每次发起集合通信或 p2p 时被调用，`update_state()` 由 watchdog 线程在轮询时调用（查询两个 CUDA event 得出 `scheduled` / `started` / `completed`），`retire_id()` 在 work 完成时把 event 指针清掉并可选计算时长。`dump()` 产出 pickle，`dump_json()` 产出 JSON（不含栈，太大）；两者都带 `version`（`FlightRecorder.hpp` 里 `version_val` 为 "2.10"）、`pg_config`（每个进程组的 rank 列表，由 `record_pg_ranks()` 记录）、`pg_status`（每个进程组最后入队 / 开始 / 完成的序号）与 `entries`。
+`record()` 在 `ProcessGroupNCCL` 每次发起集合通信或 p2p 时被调用，`update_state()` 查询两个 CUDA event、把查到的时刻记进 `time_discovered_*`，只在两处被调用：watchdog 发现 work 完成后调的 `retire_id()`，和 dump 时的 `dump_entries()`；`retire_id()` 随后把 event 指针清掉并可选计算时长。`dump()` 产出 pickle，`dump_json()` 产出 JSON（不含栈，太大）；两者都带 `version`（`FlightRecorder.hpp` 里 `version_val` 为 "2.10"）、`pg_config`（每个进程组的 rank 列表，由 `record_pg_ranks()` 记录）、`pg_status`（每个进程组最后入队 / 开始 / 完成的序号）与 `entries`。
+
+![Flight Recorder 的环形数组、Entry 与 WorkNCCL 的指向](/img/in-post/long-running-training-fr-entry-ring.svg)
+
+**说明**：
+
+- 为了画得下，`max_entries_` 取 8（默认 2000），已记 11 条；`next_` 指向的 [3] 是最旧的一条，`dump_entries()` 从这里开始按顺序读一圈。
+- `WorkNCCL` 用 `trace_id_` 与 `trace_reset_epoch_` 找回自己的 `Entry`：下标是 (`reset_epoch_start_idx_[0]` + 10) % 8 = 2，再核对格子里的 `id_` 与 `reset_epoch_`；对不上说明那条已被覆盖，直接跳过。
+- 两条 Entry 的 `start_` 都是 nullptr：没开计时不建 start event（`TORCH_NCCL_ENABLE_TIMING`、`TORCH_NCCL_DESYNC_DEBUG`、`TORCH_DISTRIBUTED_DEBUG=DETAIL` 任一会开）。`retire_id()` 把 `end_` 也清掉并置 `retired_`。
+- `Entry` 里没有 `state` 字段，dump 时才推出来：`time_discovered_completed_`（图中「发现完成的时刻」）有值就是 completed，否则看 `time_discovered_started_`，都没有就是 scheduled。
 
 进程组级的 `pg_status` 单独有用：`ProcessGroupStatus` 的 `lastEnqueuedSeq` / `lastStartedSeq` / `lastCompletedSeq` 出现在超时的错误消息里（`getNCCLWatchdogTimeoutErrorMsg()`），不用分析器也能先看一眼"这个 rank 入队到第几次、完成到第几次"。
 
@@ -573,7 +582,7 @@ collective stack trace:
   ...
 ```
 
-读法：序号 2891 这次 all-gather，7 个 rank 发起了、都停在 `scheduled`（kernel 已入队但没开始——NCCL 的 kernel 在等最后一个参与者），**rank 5 没有发起它**。栈说明这是 FSDP 某个参数组的前向 unshard。第三步，看 rank 5 在干什么——用 `-j --selected-ranks 5` 只打它的记录：
+读法：序号 2891 这次 all-gather，7 个 rank 发起了、都停在 `scheduled`（已入队、没有完成；没开计时看不出 kernel 是否已开始，这里是 NCCL 的 kernel 在等最后一个参与者），**rank 5 没有发起它**。栈说明这是 FSDP 某个参数组的前向 unshard。第三步，看 rank 5 在干什么——用 `-j --selected-ranks 5` 只打它的记录：
 
 ```text title="只看 rank 5 的记录"
 $ torchfrtrace /work/run42/comm_traces -p rank_ -j --selected-ranks 5 --print_stack_trace | tail -8

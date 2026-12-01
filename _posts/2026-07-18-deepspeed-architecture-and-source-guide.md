@@ -33,7 +33,7 @@ flowchart TB
     S12["<b>DeepSpeedZeroOptimizer（第六章第 3 节）</b><br/>• Stage 1 / 2：参数每卡仍是整份<br/>• param group 拍平成 bit16_groups_flat<br/>• 本 rank 只持有一段 fp32 分区"]
     S3["<b>DeepSpeedZeroOptimizer_Stage3（第六章第 4 节）</b><br/>• 给每个子 module 注册四个 hook<br/>• 建 bf16 / fp32 扁平分区与梯度分区 buffer<br/>• 参数协调器按 trace 预取"]
     FWD["<b>engine(batch)（第六章第 4、6 节）</b><br/>• pre-forward hook 调 fetch_sub_module<br/>• all-gather 拼出完整 bf16 参数<br/>• post-forward hook 立即 partition() 打碎"]
-    BWD["<b>engine.backward(loss)（第六章第 3、4 节）</b><br/>• 反向前再 all-gather 同一层参数<br/>• 梯度进 IPG bucket，满则 reduce-scatter<br/>• 本 rank 只留自己分区的梯度"]
+    BWD["<b>engine.backward(loss)（第六章第 3、4 节）</b><br/>• 反向前再 all-gather 同一层参数<br/>• 梯度进 IPG bucket，满则按分区归约<br/>• 本 rank 只留自己分区的梯度"]
     STEP["<b>engine.step()（第六章第 6 节）</b><br/>• 不在梯度累积边界就只计数<br/>• 边界上 Adam 更新 fp32 分区<br/>• 新值拷回 ds_tensor，不 all-gather 参数"]
     INIT --> ENG
     PG --> ENG
@@ -56,7 +56,7 @@ flowchart TB
 - **`DeepSpeedZeroOptimizer`**（[第六章第 3 节](#3-stage-1--2扁平分区)）：Stage 1 / 2 的包装类，参数仍是整份，切的是 fp32 主参数与（Stage 2 的）梯度。
 - **`DeepSpeedZeroOptimizer_Stage3`**（[第六章第 4 节](#4-stage-3ds_tensor-与-hook)）：Stage 3 的包装类，连参数本体也切，代价是要在 module 边界上挂 hook 把参数取回来。
 - **`engine(batch)`**（[第六章第 4 节](#4-stage-3ds_tensor-与-hook)、[第 6 节](#6-训练循环forward--backward--step)）：前向每进一个 module，hook 就 all-gather 它的参数，算完立即释放。
-- **`engine.backward(loss)`**（[第六章第 3 节](#3-stage-1--2扁平分区)、[第 4 节](#4-stage-3ds_tensor-与-hook)）：反向再取回一次参数，梯度攒进 bucket 后 reduce-scatter，每个 rank 只留自己那一段。
+- **`engine.backward(loss)`**（[第六章第 3 节](#3-stage-1--2扁平分区)、[第 4 节](#4-stage-3ds_tensor-与-hook)）：反向再取回一次参数，梯度攒进 bucket 后按分区归约，每个 rank 只留自己那一段。
 - **`engine.step()`**（[第六章第 6 节](#6-训练循环forward--backward--step)）：只在梯度累积边界真的更新；更新后不把参数拼回来，留给下一个 step 的前向 hook。
 
 train-ledger 的 8 卡配置：ZeRO-3、DP=8，模型形状沿用[《Megatron-LM》](/megatron-lm-architecture-and-source-guide.html#一总览)的 Llama 3.2 1B（$$L=16$$、$$h=2048$$、$$f=8192$$、$$v=128256$$，总计约 1,498,482,688 个参数）。下面这张 ZeRO-3 分片图画的是每卡常驻什么，以及算到某一层 k 时完整参数从哪里来。
@@ -139,15 +139,15 @@ DeepSpeed 的对象按从下到上的依赖关系读。下面这张依赖关系�
 | IPG bucket（`IPGBucketZ3`，每种通信 dtype 一个） | Stage 3 构造时；`contiguous_gradients=true` 时在 `_setup_for_real_optimizer()` 预分配 `reduce_bucket_size` 个元素 | GPU | 从第一个梯度就位到 bucket 满、reduce-scatter 完成 | 本 rank |
 | `bit16_groups_flat[i]`（Stage 1 / 2） | `DeepSpeedZeroOptimizer` 构造时把一个 param group 拍平拼接 | GPU | 整个训练 | 每个 rank 都是完整一份，各参数的 `.data` 是它的视图 |
 | `single_partition_of_fp32_groups[i]`（Stage 1 / 2 的 fp32 主参数） | 同上，取本 rank 那一段做 fp32 克隆 | GPU；`offload_optimizer` 时 CPU | 整个训练 | 本 rank 的用户优化器 |
-| `grads_in_partition`（Stage 1 / 2 本 rank 分区梯度的连续缓冲，`contiguous_gradients=true` 时才有） | 第一次有梯度要拷进分区时惰性分配 | GPU | 分配后整个训练复用 | 本 rank |
+| `grads_in_partition`（Stage 1 / 2 本 rank 分区梯度的连续缓冲，`contiguous_gradients=true` 时才有） | 做归约的那次反向里，第一次有梯度要拷进来时分配（`offload_optimizer` 时不分配），长度 = 与本 rank 分区有交集的各参数的元素数之和 | GPU | 反向结束引用置 `None`；没有梯度累积时显存由梯度视图留到 `step()`，Stage 2 梯度累积时只有第一次反向的那块留到 `step()` | 本 rank |
 | `self.data_parallel_group` | `groups._get_data_parallel_group()`：有 `mpu` 则委托，否则 `_clone_world_group()` | 通信库里的 communicator | 整个训练 | 组内所有 rank |
 
 Table: DeepSpeed 的核心对象：谁创建、活在哪一侧、活多久、谁能看见
 
 从表里看三级的差别：
 
-1. **Stage 1 只切 `single_partition_of_fp32_groups` 那一行。** 参数（`bit16_groups_flat`）和梯度在每张卡上都是整份，归约是 all-reduce，`grads_in_partition` 里只是顺便把本 rank 分区的梯度拷成连续内存。
-2. **Stage 2 多切梯度。** bucket 归约后只保留本 rank 分区的那一段，其余 `param.grad` 立即释放。
+1. **Stage 1 只切 `single_partition_of_fp32_groups` 那一行。** 参数（`bit16_groups_flat`）和梯度在每张卡上都是整份，梯度累积边界上才归约，`grads_in_partition` 里只是顺便把与本 rank 分区有交集的参数的梯度拷成连续内存。
+2. **Stage 2 多切梯度。** bucket 归约后只保留与本 rank 分区有交集的参数的梯度，其余 `param.grad` 立即释放。
 3. **Stage 3 才动 `ds_tensor` 与完整 `param.data` 那两行。** 参数本体切成碎片，完整的 `param.data` 从一个常驻对象变成只活在 module 窗口里的临时对象。
 
 「谁能看见」这一列跟着变：Stage 1 / 2 里任何 rank 随时都能读到完整参数，Stage 3 里只有 hook 打开的那个窗口内才能。
@@ -352,25 +352,38 @@ flowchart TB
 
 **问题**：Stage 1/2 不切参数本身，参数在每张卡上仍是整份——怎么让「优化器状态切 1/N_d」又不破坏参数的完整地址？
 
-**直觉**：把一个 param group 里所有参数先拍平成一段连续内存，每段切成 $$N_d$$ 份，每个 rank 拿自己那份的 fp32 拷贝去更新；参数的 `.data` 仍是扁平张量里的视图，更新后 all-gather 拼回整段。下面这张扁平分区图用三个参数 A（5 个元素）、B（4 个）、C（2 个）走一遍：总数 11，pad 到 12，DP=4 时每段 3 个元素——分片边界落在参数内部，rank 1 那段前两个元素是 A3、A4，第三个是 B0。
+**直觉**：把一个 param group 里所有参数先拍平成一段连续内存，每段切成 $$N_d$$ 份，每个 rank 拿自己那份的 fp32 拷贝去更新；参数的 `.data` 仍是扁平张量里的视图，更新后 all-gather 拼回整段。下面这张扁平分区图用三个参数 A（5 个元素）、B（4 个）、C（5 个）走一遍：总数 14，DP=4 时 pad 到 $$2N_d=8$$ 的倍数 16，每段 4 个元素——分片边界落在参数内部，rank 1 那段第一个元素是 A4，后三个是 B0、B1、B2。
 
-![param group 拍平拼接成 bit16_groups_flat，pad 到 N_d 倍数后切成 N_d 段，每个 rank 克隆自己那段的 fp32 副本](/img/in-post/deepspeed-f3-flat-partition.svg)
+![param group 拍平拼接成 bit16_groups_flat，pad 到 2N_d 的倍数后切成 N_d 段，每个 rank 克隆自己那段的 fp32 副本](/img/in-post/deepspeed-f3-flat-partition.svg)
 
 `stage_1_and_2.py` 的 `DeepSpeedZeroOptimizer` 构造时，对每个 param group：
 
-1. 把组内所有 bf16 参数**拍平拼接**成一个一维张量 `bit16_groups_flat[i]`（`flatten_dense_tensors_aligned()`，pad 到 `dp_size` 的倍数），然后把每个参数的 `.data` 重新指向这个扁平张量里的视图——与 Megatron 的 `param_data` buffer 同一个思路，只是以 param group 而不是 dtype 为单位。
+1. 把组内所有 bf16 参数**拍平拼接**成一个一维张量 `bit16_groups_flat[i]`（`flatten_dense_tensors_aligned()`，pad 到 `2 × dp_size` 的倍数，2 是 `nccl_start_alignment_factor`，让 bf16 下每段的起点落在 4 字节边界上），然后把每个参数的 `.data` 重新指向这个扁平张量里的视图——与 Megatron 的 `param_data` buffer 同一个思路，只是以 param group 而不是 dtype 为单位。
 2. `get_data_parallel_partitions()` 把扁平张量均分成 `dp_size` 段，得到 `parallel_partitioned_bit16_groups[i]`。
 3. `single_partition_of_fp32_groups[i]` = 本 rank 那一段的 fp32 克隆（`.detach().clone().float()`）——**fp32 主参数**，$$1/N_d$$。用户优化器的 `param_groups[i]['params']` 被替换成这一个 fp32 张量。
 
-梯度路径：`create_gradient_handling_hooks()` 给每个参数注册梯度 hook，`reduce_ready_partitions_and_remove_grads()` 把就位的梯度攒进 IPG（independent partition gradient）bucket（`IPGBucket`，大小 `reduce_bucket_size`，默认 5e8 元素），满了就 `reduce_ipg_grads()` → `average_tensor()`。归约这一步是 Stage 1 与 Stage 2 唯一的分歧：
+梯度路径：`create_gradient_handling_hooks()` 给每个参数注册梯度 hook，`reduce_ready_partitions_and_remove_grads()` 把就位的梯度攒进 IPG（independent partition gradient）bucket（`IPGBucket`，大小 `reduce_bucket_size`，默认 5e8 元素），满了就 `reduce_ipg_grads()` → `average_tensor()`。`contiguous_gradients=True`（默认）时，这一步的通信方式由两个开关决定，与 Stage 无关：
 
-- **Stage 2**（`partition_grads=True`）：按分区归属把 bucket 里的梯度分别 reduce 到各自的 owner（`reduce_scatter=True` 时用 reduce-scatter），本 rank 只保留自己分区的梯度，其余立即释放。
-- **Stage 1**：all-reduce，所有梯度在每张卡上都保留。
+- `reduce_scatter=True`（默认）：把 bucket 按分区归属切片。`use_multi_rank_bucket_allreduce=True`（默认）时各分区的切片拼在一起做一次 all-reduce，本 rank 只把自己分区的切片写回 bucket；设为 false 时改为对每个 owner 各做一次 reduce。
+- `reduce_scatter=False`：整个 bucket 直接 all-reduce。
+
+Stage 1 与 Stage 2 的分歧在归约的时机和归约后留什么：
+
+- **Stage 2**（`partition_grads=True`）：每次反向都归约；归约后与本 rank 分区没有交集的参数，`param.grad` 立即释放。
+- **Stage 1**：只在梯度累积边界归约（`overlap_comm=False` 时等反向结束，由 `reduce_gradients()` 把所有参数送进 bucket）；此前每个 micro-batch 的梯度在每张卡上整份累积，归约后也要到反向收尾才把 `param.grad` 置空。
 
 另有两个开关改变这条路径的形态：
 
 - `overlap_comm=True`：通信放在单独的 stream 上，与反向计算重叠。
-- `contiguous_gradients=True`：本 rank 分区的梯度拷进一段连续内存（`grads_in_partition`，第一次用到时按本 rank 分区的元素数分配）以减少碎片。
+- `contiguous_gradients=True`：本 rank 分区的梯度拷进一段连续内存（`grads_in_partition`）以减少碎片。它在做归约的那次反向里第一次用到时分配（Stage 2 每次反向，Stage 1 只有梯度累积边界那次；`offload_optimizer` 时不分配），按整个参数拷，长度是与本 rank 分区有交集的各参数的元素数之和，通常比分区大；反向结束时引用置 `None`。没有梯度累积时，显存由梯度视图留到 `step()` 拼出 fp32 梯度为止；Stage 2 有梯度累积时，后几次反向的梯度加进第一次那块里，自己的那块随即释放。
+
+![IPGBucket、param.grad 与 grads_in_partition 在归约前后的指向](/img/in-post/deepspeed-ipg-bucket-grads.svg)
+
+**说明**：
+
+- 图里是 Stage 2、DP=4 的 rank 1，`contiguous_gradients` 与 `reduce_scatter` 都取默认的 true，没有梯度累积。一个 param group 有 A（5 个元素）、B（4 个）、C（7 个），共 16 个，每个分区 4 个，分区 1 是 A4、B0、B1、B2。
+- 反向从后往前，所以 bucket 里的次序是 C、B、A，与参数在 `bit16_groups_flat` 里的次序相反，同一个分区的格子不连续。
+- `copy_grads_in_partition()` 按整个参数拷贝，`grads_in_partition` 有 9 个元素，多于分区的 4 个；只有绿格是归约后的值，构造 fp32 主参数的 `.grad` 时由 `get_flat_partition()` 切出来。
 
 > [!NOTE] Java 经验参照：IPG bucket 与带缓冲的批量写
 >
@@ -553,7 +566,7 @@ Table: DeepSpeed 训练循环的三个调用
 
 `TrainSchedule.steps()` 是一个生成器，共 `2 × (micro_batches + stages - 1)` 步，每步 yield 一组 `PipeInstruction`——`RecvActivation`、`ForwardPass`、`SendActivation`、`RecvGrad`、`BackwardPass`、`SendGrad`、`LoadMicroBatch`、最后一步加 `ReduceTiedGrads`、`ReduceGrads`、`OptimizerStep`；`_exec_schedule()` 用 `_INSTRUCTION_MAP` 把每种指令映射到 `_exec_forward_pass()`、`_exec_send_activations()` 等方法。这是介于 Megatron 的过程式与 PyTorch pipelining 的动作表之间的第三种写法：调度是声明的（指令序列），执行是解释的。`num_pipe_buffers()` 返回 `min(stages - stage_id, micro_batches)`——就是 1F1B 在途 micro-batch 数 $$p - i$$。PP 与 ZeRO 的组合有限制：`_configure_zero_optimizer()` 在 `PipelineModule` 下强制 `overlap_comm=False`，Stage 3 与 PP 不兼容。
 
-JSON 配置是 DeepSpeed 易用性的来源，也是它的代价所在。`runtime/zero/config.py` 的 `DeepSpeedZeroConfig` 有四十多个字段，其中 Stage 3 的六个阈值（`stage3_prefetch_bucket_size`、`stage3_param_persistence_threshold`、`stage3_max_live_parameters`、`stage3_max_reuse_distance`、`sub_group_size`、`reduce_bucket_size`）共同决定显存峰值与通信重叠程度，但它们之间的关系不在任何一个地方被算出来——用户要靠经验或 `see_memory_usage` 的日志调。而且配置里有大量隐式耦合：
+JSON 配置是 DeepSpeed 易用性的来源，也是它的代价所在。`runtime/zero/config.py` 的 `DeepSpeedZeroConfig` 有四十多个字段，其中影响 Stage 3 的六个阈值（`stage3_prefetch_bucket_size`、`stage3_param_persistence_threshold`、`stage3_max_live_parameters`、`stage3_max_reuse_distance`、`sub_group_size`、`reduce_bucket_size`）共同决定显存峰值与通信重叠程度，但它们之间的关系不在任何一个地方被算出来——用户要靠经验或 `see_memory_usage` 的日志调。而且配置里有大量隐式耦合：
 
 - `train_batch_size`、`train_micro_batch_size_per_gpu`、`gradient_accumulation_steps` 三者给两个推第三个。
 - `bf16.enabled` 与 `fp16.enabled` 互斥。
