@@ -543,6 +543,15 @@ r1 的前缀全命中、adapter 也已加载，但 KV 0.95 与队列 6 让它在
 
 两者都不要求 EPP 的块大小等于引擎的 `block_size`。近似方案的切块与哈希只在 EPP 内部使用，小于 64 的块大小一律按 64 算（`GetBlockSize`）。精确方案收到事件后用 EPP 自己的 `blockSizeTokens` 对事件里的 token 重算哈希，引擎上报的块哈希只用来换算（`preciseprefixcache/README.md`："`blockSize`/`hashSeed` need not match the engine"）；但一个事件里凑不满 EPP 一块的尾部 token 会被丢弃（`chunkTokens`），llm-d 的 guide 把两边都设成 64。
 
+![近似前缀索引与精确前缀索引在同一时刻的内容](/img/in-post/model-gateway-prefix-index-approx-vs-precise.svg)
+
+**说明**：
+
+- 两边面对同一个事实：r1 收过块 0、1、2，之后引擎淘汰了块 2；
+- 近似索引只有路由记录，`h2` 要等 r1 在 EPP 里的 LRU 装满被挤出、或 r1 下线才会消失，所以 r1 多算一块；
+- 精确索引收到 `BlockRemoved` 就删，红色虚框是被删的条目，得分与引擎一致；
+- 引擎上报的块哈希（a、b）与 EPP 自己算的 `requestKey`（k）是两套键，`engineToRequestKeys` 负责换算，淘汰事件靠它找到 `data` 里的行。
+
 ### 5. PD 分离的 profile 与 sidecar
 
 PD 分离下一个请求要选两个 Pod。`disagg-profile-handler` 先跑 `decode` profile（总是），再由 decider 决定是否跑 `prefill` profile：`prefix-based-pd-decider` 读 decode 候选上的前缀匹配信息，只有**未命中的后缀长度 ≥ `nonCachedTokens`** 时才值得分离（`promptTokens` 另设一个最短提示长度门槛）。两个 profile 各自用 `prefill-filter` / `decode-filter`（按 `llm-d.ai/role` 标签，或用 `label-selector-filter` 适配外部系统的标签）缩候选，各自打分。结果写成两个 header：`x-gateway-destination-endpoint` 指向 decode Pod，`x-prefiller-host-port` 指向 prefill Pod（`docs/disaggregation.md`）。
