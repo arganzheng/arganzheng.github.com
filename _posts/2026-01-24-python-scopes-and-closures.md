@@ -46,7 +46,7 @@ Table: 本文的章节安排
 
 Table: code object 上的四张名单，对应编译器给名字分的四类
 
-用一个四层各放一个名字的例子把四张名单打印出来：
+**例子**：四层各放一个名字，把四张名单打印出来。
 
 ```python title="四层各放一个名字：看 code object 上的四张名单"
 import builtins
@@ -95,15 +95,14 @@ inner.__closure__[0].cell_contents = [20, 160]
 limit 在模块字典里: True   min 在 builtins 里: True
 ```
 
-把这些名字各自存在哪、`inner` 运行时怎么取到它们画出来：
-
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 210}}}%%
 %% 图：四层例子里每个名字存在哪：局部变量在各自的帧里，seen 在 cell 里被两边共同引用，limit 与 min 在两个字典里
 flowchart TB
     subgraph IFR["inner 的帧（L，每次调用一个）"]
-        IL["<b>局部变量</b><br/>x、doubled<br/>LOAD_FAST：就在本帧里"]
-        IG["<b>全局名称</b><br/>limit、min<br/>LOAD_GLOBAL：到字典里按名字找"]
-        IFV["<b>自由变量</b><br/>seen<br/>LOAD_DEREF：到 cell 里取"]
+        IL["<b>局部变量</b><br/>• x、doubled<br/>• LOAD_FAST：就在本帧里"]
+        IG["<b>全局名称</b><br/>• limit、min<br/>• LOAD_GLOBAL：到字典里按名字找"]
+        IFV["<b>自由变量</b><br/>• seen<br/>• LOAD_DEREF：到 cell 里取"]
     end
     subgraph MOD["模块字典（G）：先查这里"]
         LIMIT["limit = 100"]
@@ -129,6 +128,8 @@ flowchart TB
     class CELL,OC,IFV,CL cell
 ```
 
+**说明**：
+
 - **局部变量**（`x`、`doubled`、`total` …）：在谁的帧里就是谁的，调用结束随帧消失。
 - **`seen` 只有一份**，放在黄色的 cell 里。`outer` 的帧和 `inner` 函数对象各有一个箭头指向它：在 `outer` 的名单里它叫 cell 变量，在 `inner` 的名单里它叫自由变量，是同一个东西的两头。输出最后那个 `[20, 160]` 就是 `outer` 返回之后从 `inner` 手里的 cell 读出来的。
 - **`limit`、`min`** 不在任何帧里：`inner` 运行时先查模块字典，没有再查内置字典。所以在模块里定义一个叫 `min` 的变量，会把内置的 `min` 挡住。
@@ -153,7 +154,7 @@ L 这一层被拆成了两类，G 与 B 被并成了一类。
 > [!NOTE] 与 Java 对照：声明与赋值
 > Java 里 `int count;` 先声明局部变量，之后的 `count++` 只是使用；Python 里一句 `count = 99` 本身就让编译器把 `count` 归为本函数的局部变量，不管它写在函数的第几行（显式 `global` / `nonlocal` 除外）。
 
-三个函数，模块里有一个 `count = 10`，看各自读到什么：
+**例子**：模块里有一个 `count = 10`，三个函数各自读它。
 
 ```python title="只读、先读后赋值、声明后赋值：同一个 count 的三种归类"
 import traceback
@@ -196,14 +197,13 @@ declare_then_assign  局部变量 ('first',)          → 10
 模块里的 count 现在是 99
 ```
 
-三个函数运行时各自去哪里找 `count`：
-
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 220}}}%%
 %% 图：三个函数各自去哪里找 count：没有赋值的去模块字典，有赋值的只看自己的帧，声明了 global 的读写都落在模块字典
 flowchart TB
-    A["<b>only_read 的帧</b><br/>局部变量：无<br/>读 count：去模块字典"]
-    B["<b>read_then_assign 的帧</b><br/>局部变量：count、first（都还没有值）<br/>读 count：只看自己的帧，是空的，报错"]
-    C["<b>declare_then_assign 的帧</b><br/>局部变量：first<br/>count 声明了 global"]
+    A["<b>only_read 的帧</b><br/>• 局部变量：无<br/>• 读 count：去模块字典"]
+    B["<b>read_then_assign 的帧</b><br/>• 局部变量：count、first<br/>• 都还没有值<br/>• 读 count：只看自己的帧<br/>• 是空的，报错"]
+    C["<b>declare_then_assign 的帧</b><br/>• 局部变量：first<br/>• count 声明了 global"]
     MOD["<b>模块字典</b><br/>count = 10，最后被改成 99"]
     A -- "读到 10" --> MOD
     B ~~~ MOD
@@ -307,7 +307,7 @@ flowchart LR
 
 Table: 一个闭包从创建到被调用的四步
 
-所以闭包不是什么魔法："外层帧销毁了，但 cell 对象被内层函数对象引用着，所以还活着。" 再调用一次 `outer()` 会新建另一个 cell 和另一个 `inner` 函数对象，两次得到的闭包互不影响——第四章的计数器就靠这一点让每个计数器各数各的。这就是**词法作用域**：名称的解析依据函数**定义时**的代码结构，与调用位置无关。
+所以 `inner` 还能用 `seen` 的原因只有一条：外层帧销毁了，但 cell 对象被内层函数对象引用着，所以还活着。再调用一次 `outer()` 会新建另一个 cell 和另一个 `inner` 函数对象，两次得到的闭包互不影响——第四章的计数器就靠这一点让每个计数器各数各的。这就是**词法作用域**：名称的解析依据函数**定义时**的代码结构，与调用位置无关。
 
 在 AI-Infra 中闭包常用来携带少量配置进入回调：后端名、重试次数、指标标签、模型引用。但它也是隐式依赖——读者无法从函数签名看出它依赖了什么。
 
@@ -358,9 +358,9 @@ def make_fns():
 print([fn() for fn in make_fns()])          # [2, 2, 2]
 ```
 
-先看清 `lambda: i` 这个写法本身。`lambda 参数列表: 表达式` 定义一个匿名函数，冒号前是参数、冒号后是返回值；`lambda: i` 的参数列表是**空的**，所以 `i` 不是参数，而是一个要到外层去找的自由变量——每次调用它，都去 `make_fns` 的作用域里取 `i` **当前**的值。
+`lambda 参数列表: 表达式` 定义一个匿名函数，冒号前是参数、冒号后是返回值；`lambda: i` 的参数列表是**空的**，所以 `i` 不是参数，而是一个要到外层去找的自由变量——每次调用它，都去 `make_fns` 的作用域里取 `i` **当前**的值。
 
-用第三章的知识解释结果：`i` 是 `make_fns` 的 cell 变量，三个 lambda 的 `__closure__` 指向**同一个** cell（可以打印 `id(fn.__closure__[0])` 验证，三者相同）。lambda 体里的 `i` 在**调用时**才 `LOAD_DEREF`，此时循环早已结束，cell 里是最后一个值。
+结果是 `[2, 2, 2]` 的原因：`i` 是 `make_fns` 的 cell 变量，三个 lambda 的 `__closure__` 指向**同一个** cell（可以打印 `id(fn.__closure__[0])` 验证，三者相同）。lambda 体里的 `i` 在**调用时**才 `LOAD_DEREF`，此时循环早已结束，cell 里是最后一个值。
 
 修法是在创建时就把值固定下来——用默认参数（默认值在 `def`/`lambda` 求值时计算一次）：
 

@@ -8,7 +8,7 @@ catalog: true
 updated: 2026-11-16
 ---
 
-先看一个真实形状的故障。一个用 FastAPI 写的推理网关，后面接着 GPU 上的推理引擎：压测到每秒 200 个请求时 p99 延迟涨到 8 秒，而 GPU 利用率只有 30%——算力明明空着，请求却在排队。第一反应是"多开几个线程"，没用：请求处理里有一段纯 Python 的 tokenize 与 JSON 拼装，CPython 的全局解释器锁让 32 个线程也只能一个一个地算。换成多进程，吞吐上去了，但每个进程各自加载了一份 5 GB 的模型，显存翻了几倍。改成 `asyncio`，网络那一段快了，可是有人在协程里调了一个同步的 `requests.get`，整条事件循环被卡住 3 秒，所有请求一起等。
+一个用 FastAPI 写的推理网关，后面接着 GPU 上的推理引擎：压测到每秒 200 个请求时 p99 延迟涨到 8 秒，而 GPU 利用率只有 30%——算力明明空着，请求却在排队。第一反应是"多开几个线程"，没用：请求处理里有一段纯 Python 的 tokenize 与 JSON 拼装，CPython 的全局解释器锁让 32 个线程也只能一个一个地算。换成多进程，吞吐上去了，但每个进程各自加载了一份 5 GB 的模型，显存翻了几倍。改成 `asyncio`，网络那一段快了，可是有人在协程里调了一个同步的 `requests.get`，整条事件循环被卡住 3 秒，所有请求一起等。
 
 这个故障里的每一步都不是"不会用线程 / 进程 / async"，而是没回答对三个问题：瓶颈到底在哪一种资源上（GPU 空着，卡的是 CPU 上的 Python 还是网络等待？），任务之间该怎么交接（预处理、推理、后处理是三个阶段，中间用什么连？），以及下游慢了上游怎么办（队列无限长就是 OOM 的倒计时）。Python 在 AI-Infra 里不做最重的数值计算——那是 CUDA 与 C++ 的事——但推理服务、任务调度、数据预处理、监控与流水线编排都由它负责，系统的吞吐、尾延迟与资源利用率取决于它把这三个问题答对没有。所以本文不按"线程怎么建、`async` 怎么写"组织，而是围绕三个工程问题：
 
@@ -17,15 +17,15 @@ updated: 2026-11-16
 ## 一、总览
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 260}}}%%
 %% 图：并发模型的选择：按瓶颈在哪种资源上选线程 / 进程 / asyncio，再用有界队列组合
-%%{init: {"flowchart": {"wrappingWidth": 210}}}%%
 flowchart TB
     Q{"瓶颈在哪种资源上？"} -- "等 I/O：网络、磁盘、等 GPU / 下游" --> IO{"并发数？"}
-    IO -- "几十个" --> TH["<b>线程（第二章）</b><br/>GIL 在等待时释放，等待型任务能并发；<br/>写法最接近 Java"]
-    IO -- "几千个连接、流式" --> AS["<b>asyncio（第四章）</b><br/>单线程事件循环，await 处切换；<br/>一个同步调用会卡住所有人"]
-    Q -- "算：纯 Python 预处理" --> PR["<b>进程（第三章）</b><br/>独立解释器可多核并行；<br/>代价：序列化与各自的内存 / 模型"]
+    IO -- "几十个" --> TH["<b>线程（第二章）</b><br/>• GIL 在等待时释放<br/>• 等待型任务能并发<br/>• 写法最接近 Java"]
+    IO -- "几千个连接、流式" --> AS["<b>asyncio（第四章）</b><br/>• 单线程事件循环<br/>• await 处切换<br/>• 一个同步调用会卡住所有人"]
+    Q -- "算：纯 Python 预处理" --> PR["<b>进程（第三章）</b><br/>• 独立解释器可多核并行<br/>• 代价：序列化与各自的内存 / 模型"]
     Q -- "算：矩阵、卷积（NumPy / torch）" --> NAT["<b>先看原生运行时</b><br/>确认库内线程、GPU 调度与数据传输"]
-    TH & AS & PR --> C["<b>三者组合（第五章）：</b><br/>asyncio 收请求 → 线程池跑阻塞调用 → 进程池跑 CPU 预处理 → GPU 推理<br/>用有界队列连接，下游慢了上游要停（背压）"]
+    TH & AS & PR --> C["<b>三者组合（第五章）</b><br/>• asyncio 收请求 → 线程池跑阻塞调用 → 进程池跑 CPU 预处理 → GPU 推理<br/>• 用有界队列连接<br/>• 下游慢了上游要停（背压）"]
 
 ```
 
@@ -49,8 +49,6 @@ Python 正文以 **CPython 3.10–3.12 的带 GIL 构建**为主；`TaskGroup`�
 例如，一个事件循环可以在多个网络请求之间快速切换。虽然某个时刻只有一段 Python 代码在运行，但多个请求都能向前推进，这属于并发。
 
 而多个进程分别运行在不同 CPU 核心上，则属于并行。
-
-可以简单地表示为：
 
 ![并发与并行的时间线示意](/img/in-post/python-concurrency-asynchrony-and-task-collaboration-concurrency-vs-parallelism.svg)
 
@@ -84,7 +82,7 @@ Table: 三种执行模型一览
 
 **第三行**：Java 21 之后，"高并发 I/O"的答案从 `CompletableFuture`/Reactor 变成了虚拟线程。虚拟线程让你**用同步代码写法拿到异步的伸缩性**，而 Python 至今仍必须显式写 `async`/`await`。这是两个生态最大的分野，第四章会展开。
 
-三种模型在后面每一章都会按同一组维度展开，先把结论放在这里，读完全文再回头看：
+三种模型在后面每一章都按同一组维度展开，结论先列在这里：
 
 | 维度 | 线程 `threading` / `ThreadPoolExecutor` | 进程 `multiprocessing` / `ProcessPoolExecutor` | asyncio |
 | :--- | :--- | :--- | :--- |
@@ -172,13 +170,13 @@ python3.13t script.py
 
 3.13 里它是实验特性；从 Python 3.14 起（PEP 779）它成为官方支持的构建，但仍是可选构建，默认的解释器照旧带 GIL。换用之前要考虑三点：
 
-- 部分第三方 C 扩展尚未适配；
-- 单线程性能略有下降；
-- 默认构建仍带 GIL，生产环境换用前要先确认依赖的扩展都已支持 free-threaded。
+1. 部分第三方 C 扩展尚未适配；
+2. 单线程性能略有下降；
+3. 默认构建仍带 GIL，生产环境换用前要先确认依赖的扩展都已支持 free-threaded。
 
 但这是 Python 并发模型的重要演进方向。对于 Java 开发者来说，可以把 free-threaded Python 理解为 Python 正在向 Java 的真正多线程并行能力靠拢。
 
-对应 Java：free-threaded CPython 面临的挑战，正是 JVM 在 20 多年前就解决过的那些——细粒度锁、无锁数据结构、内存序、伪共享。有一点差异值得留意：JVM 从第一天起就有 JMM 规范，任何库作者都知道自己写的代码要在多线程下正确。而 Python 生态里绝大多数 C 扩展是在"有 GIL 兜底"的假设下写的，所以 free-threaded 模式的真正阻力不在 CPython 本身，而在 NumPy、PyTorch 这些扩展需要逐一审计和适配。这类似于"如果 Java 的整个生态都是在单线程假设下写出来的，然后某天你打开了多线程"。
+对应 Java：free-threaded CPython 面临的挑战，正是 JVM 在 20 多年前就解决过的那些——细粒度锁、无锁数据结构、内存序、伪共享。差异在于：JVM 从第一天起就有 JMM 规范，任何库作者都知道自己写的代码要在多线程下正确。而 Python 生态里绝大多数 C 扩展是在"有 GIL 兜底"的假设下写的，所以 free-threaded 模式的真正阻力不在 CPython 本身，而在 NumPy、PyTorch 这些扩展需要逐一审计和适配。这类似于"如果 Java 的整个生态都是在单线程假设下写出来的，然后某天你打开了多线程"。
 
 ### 5. 本文的章节安排
 
@@ -258,8 +256,8 @@ with ThreadPoolExecutor(max_workers=16) as executor:
 
 两个默认值需要注意：
 
-- `ThreadPoolExecutor` 默认 `max_workers = min(32, os.cpu_count() + 4)`，不像 Java 的 `newCachedThreadPool()` 那样无上限增长。这个默认值对 I/O 任务通常偏小，需要显式指定。
-- `executor.map()` 按提交顺序取结果，取第 2 个结果时可能阻塞，即使第 3 个早已完成。**延迟取结果不等于延迟提交**：3.10–3.12 默认会积极消费输入并提交任务，大输入仍可能积压；3.14+ 可用 `buffersize` 限制未产出结果的提交窗口。按完成顺序处理则用 `as_completed()`。
+1. `ThreadPoolExecutor` 默认 `max_workers = min(32, os.cpu_count() + 4)`，不像 Java 的 `newCachedThreadPool()` 那样无上限增长。这个默认值对 I/O 任务通常偏小，需要显式指定。
+2. `executor.map()` 按提交顺序取结果，取第 2 个结果时可能阻塞，即使第 3 个早已完成。**延迟取结果不等于延迟提交**：3.10–3.12 默认会积极消费输入并提交任务，大输入仍可能积压；3.14+ 可用 `buffersize` 限制未产出结果的提交窗口。按完成顺序处理则用 `as_completed()`。
 
 > [!NOTE] 与 Java 对照：平台线程池与虚拟线程
 > Python 的 worker 是 OS 线程，对照的是 Java 平台线程。Java 19+ 的 `ExecutorService.close()` 和 Python 线程池的 `with` 都会等待已提交任务；Java 的 `invokeAll()` 在返回前等全部完成，Python 的 `map()` 则在取结果时等待，二者不能视为同一个阻塞点。
@@ -420,8 +418,6 @@ def handle(request: dict) -> None:
 
 ### 5. 线程的边界：超时能做什么、为什么线程不能被取消
 
-这一节是线程模型和另外两种模型分歧最大的地方，也是从 Java 迁移过来最容易误判的地方。
-
 **超时只能约束等待方，不能停止执行方。** `future.result(timeout=2.0)` 超时后抛 `TimeoutError`，但 worker 线程里的任务**照常跑完**：
 
 ```python title="future.result 超时后 worker 里的任务照常跑"
@@ -453,7 +449,7 @@ with ThreadPoolExecutor(max_workers=1) as ex:
 cancel running: False | cancel pending: True
 ```
 
-这与 Java 有一个关键差别。Java 的 `future.cancel(true)` 会对正在运行的线程调 `interrupt()`，任务如果在阻塞点（`sleep`、`take`、`await`）会收到 `InterruptedException`，可以协作式地退出。Python 线程连这个协作式的信号通道都没有：**阻塞在 `time.sleep()`、`socket.recv()`、`queue.get()` 里的线程，从外部无法唤醒。**
+这与 Java 不同：Java 的 `future.cancel(true)` 会对正在运行的线程调 `interrupt()`，任务如果在阻塞点（`sleep`、`take`、`await`）会收到 `InterruptedException`，可以协作式地退出。Python 线程连这个协作式的信号通道都没有：**阻塞在 `time.sleep()`、`socket.recv()`、`queue.get()` 里的线程，从外部无法唤醒。**
 
 工程上的替代方案只有两种，都要求任务本身配合：
 
@@ -483,7 +479,12 @@ ex.shutdown(cancel_futures=True)
 # states: ['done', 'cancelled', 'cancelled', 'cancelled']  —— 第一个已在跑，只能等它
 ```
 
-这一条限制直接决定了两件事：第一，阻塞调用应设置内部时限，否则卡死的下游会长期占用 worker；第二，等待方超时不会自动停止工作。线程可用 Event 等协议协作退出，进程也可通过进程间信号协作停止；asyncio 在 4.5 节用取消异常管理等待链，三者都要由任务实现资源清理。
+这一条限制直接决定了两件事：
+
+1. 阻塞调用应设置内部时限，否则卡死的下游会长期占用 worker。
+2. 等待方超时不会自动停止工作。
+
+线程可用 Event 等协议协作退出，进程也可通过进程间信号协作停止；asyncio 在 4.5 节用取消异常管理等待链，三者都要由任务实现资源清理。
 
 ## 三、进程：绕开 GIL 的代价
 
@@ -574,10 +575,10 @@ Table: Java 多线程与 Python 多进程的连锁差异
 
 因此多进程有四条纪律：
 
-- 不要无意中复制巨大的模型对象（用 `initializer` 在 worker 里加载，而不是当参数传）；
-- 不要通过进程间消息传输大型 Tensor 或数组；
-- 不要在每个任务里重复初始化昂贵的运行时；
-- 大数据用**共享内存**传，并明确生命周期和所有权。
+1. 不要无意中复制巨大的模型对象（用 `initializer` 在 worker 里加载，而不是当参数传）；
+2. 不要通过进程间消息传输大型 Tensor 或数组；
+3. 不要在每个任务里重复初始化昂贵的运行时；
+4. 大数据用**共享内存**传，并明确生命周期和所有权。
 
 共享内存的标准库入口是 `multiprocessing.shared_memory`：
 
@@ -612,8 +613,8 @@ loader = DataLoader(
 
 DataLoader 也精确演示了多进程的两个经典代价：
 
-- `RuntimeError: DataLoader worker (pid X) is killed by signal: Bus error` —— 容器里 `/dev/shm` 默认只有 64MB，共享内存不够。要么 `docker run --shm-size=8g`，要么调小 `num_workers`。
-- worker 的内存成本取决于启动方式。spawn 重建 Dataset 等状态，fork 初始可写时复制共享页面，但 Python 对象引用计数等写入可能让页面私有化；不要假设一个大字典会一直零拷贝共享，也不要把每个 worker 都说成马上复制整个主进程。
+1. `RuntimeError: DataLoader worker (pid X) is killed by signal: Bus error` —— 容器里 `/dev/shm` 默认只有 64MB，共享内存不够。要么 `docker run --shm-size=8g`，要么调小 `num_workers`。
+2. worker 的内存成本取决于启动方式。spawn 重建 Dataset 等状态，fork 初始可写时复制共享页面，但 Python 对象引用计数等写入可能让页面私有化；不要假设一个大字典会一直零拷贝共享，也不要把每个 worker 都说成马上复制整个主进程。
 
 进程并不是"更快的线程"，而是更强隔离、也更高成本的执行单元。
 
@@ -717,7 +718,11 @@ async def fetch_all(urls: list[str]) -> list[str]:
 
 这里并不是创建了与请求数量相同的线程，而是由事件循环统一管理网络连接。当某个请求等待网络响应时，事件循环可以继续运行其他任务。
 
-写过 Node.js 的读者会觉得这段代码眼熟：`async def` / `await` / `gather` 几乎逐字对应 `async function` / `await` / `Promise.all`，而且执行模型也一样——**一个线程、一个事件循环、协作式让出**。这不是巧合：`async`/`await` 这套语法源自 C# 5（2012），JavaScript（ES2017）和 Python（3.5，2015）先后借用，背后的事件循环模型也同源。但有三处差别决定了 Python 代码不能照 JS 的直觉写。第一，JS 里事件循环是运行时自带、永远在跑的，任何一段 JS 代码天然就在循环里；Python 的事件循环是一个普通库对象，要 `asyncio.run()` 显式启动，同一个程序里还可以同时有线程池和进程池（第五章的组合模式正是靠这一点）。第二，JS 的 `Promise` 在创建的瞬间就开始执行；Python 调用 `async def` 函数得到的协程对象**什么都不做**，直到被 `await` 或交给 `create_task()`（4.3 节，也是最常见的 bug 来源）。第三，JS 的主线程只有这一种模型（`worker_threads` 是隔离的、只能靠消息传递的另一个循环），阻塞代码没有别的去处；Python 有共享内存的线程和多进程作为逃生口，`to_thread` / `run_in_executor`（4.9 节）就是把阻塞代码搬出循环的桥。
+写过 Node.js 的读者会觉得这段代码眼熟：`async def` / `await` / `gather` 几乎逐字对应 `async function` / `await` / `Promise.all`，而且执行模型也一样——**一个线程、一个事件循环、协作式让出**。这不是巧合：`async`/`await` 这套语法源自 C# 5（2012），JavaScript（ES2017）和 Python（3.5，2015）先后借用，背后的事件循环模型也同源。但有三处差别决定了 Python 代码不能照 JS 的直觉写：
+
+1. JS 里事件循环是运行时自带、永远在跑的，任何一段 JS 代码天然就在循环里；Python 的事件循环是一个普通库对象，要 `asyncio.run()` 显式启动，同一个程序里还可以同时有线程池和进程池（第五章的组合模式正是靠这一点）。
+2. JS 的 `Promise` 在创建的瞬间就开始执行；Python 调用 `async def` 函数得到的协程对象**什么都不做**，直到被 `await` 或交给 `create_task()`（4.3 节，也是最常见的 bug 来源）。
+3. JS 的主线程只有这一种模型（`worker_threads` 是隔离的、只能靠消息传递的另一个循环），阻塞代码没有别的去处；Python 有共享内存的线程和多进程作为逃生口，`to_thread` / `run_in_executor`（4.9 节）就是把阻塞代码搬出循环的桥。
 
 > [!NOTE] 与 Java 对照：虚拟线程与函数染色
 > Java 虚拟线程在 JDK 支持的阻塞点卸载载体，可以直接调用同步 `HttpClient.send()`；asyncio 不会替同步函数改写阻塞行为。Python 必须把异步调用沿 `async def` / `await` 链传播，遇到同步 SDK 时用线程桥接（§9）。
@@ -811,12 +816,13 @@ result = await client.get(url)
 把前面的请求协程 `fetch` 放进循环，关键不是“看见 await 就切换”，而是**等待的结果是否已经就绪**。结果未就绪时，Task 保存挂起位置，事件循环才有机会运行别的任务：
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 360}}}%%
 %% 图：请求 Task 在就绪队列与 I/O 等待之间的转换
 flowchart TB
     Q["事件循环的就绪队列"] --> R["恢复请求 Task"]
     R --> A{"await 的结果就绪了吗？"}
     A -- "已就绪" --> C["继续执行当前协程"]
-    A -- "未就绪" --> W["挂起 Task<br/>登记 I/O 或定时器等待"]
+    A -- "未就绪" --> W["<b>挂起 Task</b><br/>登记 I/O 或定时器等待"]
     W --> O["事件循环运行其他就绪任务"]
     W --> K["内核通知 I/O 就绪<br/>或定时器到期"]
     K --> F["完成 Future，安排恢复回调"]
@@ -832,8 +838,6 @@ flowchart TB
 
 
 对应 Java：这套模型 Java 程序员其实很熟悉，它就是 **Netty 的 EventLoop**。`uvicorn`（Python 最主流的 ASGI 服务器）默认用 `uvloop`——基于 libuv 的事件循环实现，和 Netty 基于 epoll/kqueue 是同一层抽象。
-
-对照关系：
 
 | Python asyncio | Netty / Reactor | 说明 |
 | :--- | :--- | :--- |
@@ -968,7 +972,7 @@ task = asyncio.create_task(fetch_data())
 
 Table: asyncio.Task 与 CompletableFuture 的 API 对照
 
-最后一行值得展开：Python **没有** `thenApply` / `thenCompose` / `thenCombine` 这一整套组合子，因为 `await` 已经让顺序组合变成了普通的顺序代码。`thenCompose(this::next)` 在 Python 里就是 `next(await first())`。这是 async/await 语法相对 CompletableFuture 链式 API 的主要优势。
+关于最后一行：Python **没有** `thenApply` / `thenCompose` / `thenCombine` 这一整套组合子，因为 `await` 已经让顺序组合变成了普通的顺序代码。`thenCompose(this::next)` 在 Python 里就是 `next(await first())`。这是 async/await 语法相对 CompletableFuture 链式 API 的主要优势。
 
 还有一个 Python 独有的陷阱：**`create_task()` 返回的 Task 只被事件循环弱引用**。如果不保存引用，任务可能在执行到一半时被 GC 回收：
 
@@ -1078,6 +1082,7 @@ Table: TaskGroup 与 StructuredTaskScope 的逐条对照
 表里"默认失败策略"一行在运行时是下面这个顺序。以前面的 `run_pipeline` 为例，假设 `encode` 抛出 `ValueError`、`load_metadata` 还在等网络：
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 360}}}%%
 %% 图：TaskGroup 子任务失败后的取消、清理与汇合
 flowchart TB
     P["run_pipeline 进入 TaskGroup"] --> E["encode 子任务"]
@@ -1085,14 +1090,20 @@ flowchart TB
     E -- "抛出 ValueError" --> G["TaskGroup 记录失败"]
     G -- "请求取消" --> C["load_metadata 收到 CancelledError"]
     M -- "等待元数据 I/O" --> C
-    C --> F["finally 清理连接<br/>继续传播取消"]
+    C --> F["<b>finally</b><br/>• 清理连接<br/>• 继续传播取消"]
     F --> J["TaskGroup 等全部子任务结束"]
     G --> J
-    J --> X["向父协程抛 ExceptionGroup<br/>infer 不会执行"]
+    J --> X["<b>向父协程抛 ExceptionGroup</b><br/>infer 不会执行"]
 ```
 
 
-三点值得看清：第一，`TaskGroup` 等到**每个**子任务都结束（包括被取消的那个把清理代码跑完）才把异常交给父协程，所以退出 `async with` 时不会留下还在跑的子任务；第二，被取消的子任务不算失败，`ExceptionGroup` 里只有真正的 `ValueError`；第三，父协程收到的是 `ExceptionGroup` 而不是裸的 `ValueError`，`except ValueError:` 接不住它，要写 `except* ValueError:`（见下文第 2 条）。取消信号在子任务里怎样表现为 `CancelledError`、为什么必须重新抛出，在 4.5 节展开。
+**说明**：
+
+1. `TaskGroup` 等到**每个**子任务都结束（包括被取消的那个把清理代码跑完）才把异常交给父协程，所以退出 `async with` 时不会留下还在跑的子任务。
+2. 被取消的子任务不算失败，`ExceptionGroup` 里只有真正的 `ValueError`。
+3. 父协程收到的是 `ExceptionGroup` 而不是裸的 `ValueError`，`except ValueError:` 接不住它，要写 `except* ValueError:`（见下文「2. 失败的表达」）。
+
+取消信号在子任务里怎样表现为 `CancelledError`、为什么必须重新抛出，在 4.5 节展开。
 
 三个实质差异：
 
@@ -1257,7 +1268,7 @@ Table: 三种执行模型中等待结束、工作停止与资源清理的区别
 
 ### 6. ContextVars：跨 `await` 传递上下文
 
-2.4 节用 `threading.local` 传递 Trace ID、Request ID 这类横切数据，前提是"一个请求独占一个线程"。asyncio 下这个前提不成立：成千上万个协程共享一个线程，`threading.local` 里的值会在请求之间串。用一个实验直接看：
+2.4 节用 `threading.local` 传递 Trace ID、Request ID 这类横切数据，前提是"一个请求独占一个线程"。asyncio 下这个前提不成立：成千上万个协程共享一个线程，`threading.local` 里的值会在请求之间串：
 
 ```python title="实验：同一线程里 threading.local 与 ContextVar 的取值"
 import asyncio
@@ -1336,7 +1347,7 @@ task = asyncio.create_task(handler())   # handler 内看到 "req-1"
 # handler 里再 set，不影响这里
 ```
 
-需要注意的是，Java 21+ 的虚拟线程**不推荐**用 `InheritableThreadLocal`：每个请求一个虚拟线程时，几十万份线程本地副本的内存开销是实打实的问题。这也是 `ScopedValue` 诞生的直接动机。
+Java 21+ 的虚拟线程**不推荐**用 `InheritableThreadLocal`：每个请求一个虚拟线程时，几十万份线程本地副本的内存开销是实打实的问题。这也是 `ScopedValue` 诞生的直接动机。
 
 **`ScopedValue` —— 语义上最接近的对应物**，Java 21 预览、**JDK 25 正式转正**（JEP 506）：
 
@@ -1349,8 +1360,6 @@ ScopedValue.where(REQUEST_ID, requestId)
 
 String id = REQUEST_ID.get();   // 未绑定时抛 NoSuchElementException
 ```
-
-对照：
 
 | | `contextvars.ContextVar` | `ThreadLocal` | `ScopedValue`（JDK 25 final） |
 | :--- | :--- | :--- | :--- |
@@ -1427,7 +1436,12 @@ async def producer(request: dict) -> None:
 
 当队列达到上限时，`put()` 会等待。这就是最基本的背压。
 
-`asyncio.Queue` 与 `queue.Queue`（2.2 节）、`multiprocessing.Queue`（3.3 节）的方法逐个对应，差别只有两点：阻塞方法要 `await`（`await queue.put(x)`、`await queue.get()`）；没有 `timeout=` 参数，限时等待要写 `asyncio.wait_for(queue.get(), t)` 或用 `asyncio.timeout()`。`put_nowait()` / `get_nowait()` 行为一样，只是异常类换成了 `asyncio.QueueFull` / `asyncio.QueueEmpty`（独立的类，不是 `queue.Full` 的别名，捕获时别写错）。默认同样**无界**，同样是 OOM 的常见来源。
+`asyncio.Queue` 与 `queue.Queue`（2.2 节）、`multiprocessing.Queue`（3.3 节）的方法逐个对应，差别只有两点：
+
+1. 阻塞方法要 `await`（`await queue.put(x)`、`await queue.get()`）。
+2. 没有 `timeout=` 参数，限时等待要写 `asyncio.wait_for(queue.get(), t)` 或用 `asyncio.timeout()`。
+
+`put_nowait()` / `get_nowait()` 行为一样，只是异常类换成了 `asyncio.QueueFull` / `asyncio.QueueEmpty`（独立的类，不是 `queue.Full` 的别名，捕获时别写错）。默认同样**无界**，同样是 OOM 的常见来源。
 
 消费者：
 
@@ -1486,21 +1500,19 @@ async def submit(request: dict) -> None:
         raise HTTPException(status_code=429, detail="server busy")
 ```
 
-`CallerRunsPolicy` 特别值得一提：它是 Java 生态里被低估的背压神器——队列满时让提交线程自己执行任务，提交方自动被拖慢，压力沿调用链向上游传导。Python 里没有等价物，因为"提交方"是协程，让它同步执行任务反而会阻塞事件循环。
+`CallerRunsPolicy` 是 Java 生态里被低估的背压手段：队列满时让提交线程自己执行任务，提交方自动被拖慢，压力沿调用链向上游传导。Python 里没有等价物，因为"提交方"是协程，让它同步执行任务反而会阻塞事件循环。
 
-最后一行的 Reactive Streams 是概念上最完整的背压：消费者用 `request(n)` 声明自己能吃多少，需求信号逐级向上游传播。有意思的是，**Python 的异步生成器天然具备这个性质**——`async for` 每次迭代才驱动生成器产出一个元素，消费者不拉就不生产，不需要额外协议。这是 5.2 节的重点。
+最后一行的 Reactive Streams 是概念上最完整的背压：消费者用 `request(n)` 声明自己能吃多少，需求信号逐级向上游传播。**Python 的异步生成器天然具备这个性质**——`async for` 每次迭代才驱动生成器产出一个元素，消费者不拉就不生产，不需要额外协议。这是 5.2 节的重点。
 
 背压的目标不是让所有请求都成功，而是防止系统在压力下失控。
 
 ### 8. asyncio 的同步原语：与线程版的三个差别
 
-`asyncio` 提供了和 2.3 节 `threading` 同名的 `Lock`、`Semaphore`、`BoundedSemaphore`、`Event`、`Condition`、`Barrier`，用法也一样，只是获取要 `await`（或 `async with`）。它们是协作式的——不阻塞线程，而是让协程在事件循环中等待。与线程版相比有三个差别，理解了执行模型就都能推出来：
+`asyncio` 提供了和 2.3 节 `threading` 同名的 `Lock`、`Semaphore`、`BoundedSemaphore`、`Event`、`Condition`、`Barrier`，用法也一样，只是获取要 `await`（或 `async with`）。它们是协作式的——不阻塞线程，而是让协程在事件循环中等待。与线程版相比有三个差别，都由执行模型决定：
 
 1. **先看共享状态由谁访问。** 仅由同一循环的 Task 访问、且不挂起或重入的同步片段通常不会被其他 Task 插入；跨 `await` 的不变量需要锁。若还有线程访问，asyncio 锁不能替代线程同步。
 2. **没有 `RLock`。** `asyncio.Lock` 不可重入，而且没有可重入版本。
 3. **公平性要看 API 契约。** Java Semaphore 可显式选公平模式；现代 CPython 的等待队列行为不能当作 asyncio.Semaphore 的跨版本严格公平保证。
-
-下面分别看三个最常用的原语，Java 对照集中在与 2.3 节不同的地方。
 
 #### 1. Semaphore：限制并发度
 
@@ -1559,7 +1571,7 @@ String limitedFetch(String url) throws Exception {
 
 Table: asyncio.Semaphore 与 Java Semaphore 对照
 
-两点差异值得注意：
+两点差异：
 
 1. **Python 缺 `tryAcquire()`**。想实现"拿不到就立刻返回 429"，别用 `asyncio.wait_for(sem.acquire(), timeout=0)`——3.12 实测即使有空余许可它也会先让出、然后直接超时；正确做法是先查 `sem.locked()`（没有许可时为 True），在同一事件循环、没有其他线程访问且取得可用许可不挂起的路径上，检查后立即 acquire 不会被其他 Task 插队：`if sem.locked(): return 429` 然后 `async with sem:`；或者干脆用有界队列。
 2. **公平性按契约与版本确认**。Java 可显式选择公平模式；现代 CPython 的 Semaphore 会照顾排队等待者，但文档没有像 `asyncio.Lock` 一样给出严格公平承诺。GPU slot 若要求租户公平，应由调度层明确实现，不能只依赖容器内部队列。
@@ -1600,7 +1612,7 @@ class ModelManager:
 
 `Lock` 保证 `reload` 和 `predict` 不会同时执行，避免在模型热加载过程中接受推理请求。
 
-需要注意：`asyncio.Lock` 不可重入——同一个协程在持有锁时再次 `acquire` 会死锁。如果需要可重入语义，需要自行封装。
+`asyncio.Lock` 不可重入——同一个协程在持有锁时再次 `acquire` 会死锁。如果需要可重入语义，需要自行封装。
 
 对应 Java：**这里是最容易踩坑的一处，因为 Java 的两种锁都是可重入的。**
 
@@ -1625,8 +1637,6 @@ class ModelManager:
 ```
 
 正确做法是把临界区逻辑抽成一个**不加锁的私有方法**，由公开方法负责加锁——这在 Java 里也是好实践，只是 Python 里它是硬性要求。
-
-完整对照：
 
 | | Python | Java |
 | :--- | :--- | :--- |
@@ -1705,7 +1715,7 @@ void loadAndServe(String path) {
 
 ### 9. Sync/Async Bridge：`to_thread`、`run_in_executor`、FastAPI 的分流
 
-到这里三种模型都讲完了，可以看它们怎么接在一起。真实的 AI 服务几乎总是三者混用：asyncio 做入口和编排，线程池承载只有同步接口的库，进程池承载 CPU 密集的预处理。连接它们的桥就是本节的内容——也是 4.2 节留下的"阻塞事件循环怎么办"的答案。
+真实的 AI 服务几乎总是三者混用：asyncio 做入口和编排，线程池承载只有同步接口的库，进程池承载 CPU 密集的预处理。连接它们的桥就是本节的内容——也是 4.2 节留下的"阻塞事件循环怎么办"的答案。
 
 #### 把同步函数放入线程池
 
@@ -1812,8 +1822,6 @@ async def preprocess_async(
 
 `run_in_executor` 返回的是一个 `asyncio.Future`，它在内部包装了线程池/进程池返回的 `concurrent.futures.Future`，完成时通过 `loop.call_soon_threadsafe()` 把结果搬回事件循环线程——这就是 4.3 节说的"两套 Future 之间的转换器"。反方向（从线程里向事件循环提交协程）用 `asyncio.run_coroutine_threadsafe(coro, loop)`，它返回一个 `concurrent.futures.Future` 供线程侧阻塞等待。
 
-三种模型在桥上的角色可以概括为：
-
 | 工作类型 | 放在哪 | 桥 | 取消语义 |
 | :--- | :--- | :--- | :--- |
 | 原生异步 I/O | 事件循环 | 不需要 | 协作式，`CancelledError` |
@@ -1834,7 +1842,7 @@ Table: 三种工作类型在事件循环桥上的角色
 
 GPU 推理通常不是单个请求越快越好，而是需要在延迟和批量之间做权衡。
 
-这是 AI-Infra 里最有价值的一个并发模式，主流框架都内置了。先看真实实现长什么样——Ray Serve 的 `@serve.batch`：
+这是 AI-Infra 里最有价值的一个并发模式，主流框架都内置了，例如 Ray Serve 的 `@serve.batch`：
 
 ```python title="Ray Serve 的 @serve.batch 装饰器"
 from ray import serve
@@ -1852,7 +1860,7 @@ class Model:
 
 vLLM 更进一步，用的是 **continuous batching**（也叫 in-flight batching）：不等整批推理完成才换批，而是每个 decode step 都重新组批，已完成的序列立即离开、新请求立即加入。这消除了传统静态批处理里"整批等最慢的那个"的浪费。
 
-理解内部机制仍然重要——下面手写一个展示收集与分发的最小骨架（Python 3.11+），尚不包含完整关闭协议：
+下面手写一个展示收集与分发的最小骨架（Python 3.11+），尚不包含完整关闭协议：
 
 ```python title="手写最小动态批处理器 BatchProcessor"
 import asyncio
@@ -1936,7 +1944,7 @@ class BatchProcessor:
                     self.queue.task_done()
 ```
 
-这个例子体现了几个重要思想：
+**说明**：
 
 - 请求通过队列进入推理阶段；
 - 队列有界（`maxsize`）：推理跟不上时，`submit` 会在 `await self.queue.put()` 处挂起，压力回传给调用方，而不是让队列无限增长；
@@ -1993,7 +2001,13 @@ async def main():
     print(results)                                                     # [0, 2, 4, ..., 38]，内部只跑了 3 次 predict.batch
 ```
 
-三处对应《对象如何工作》里装饰器一章的机制：`batched(...)` 是带参数的装饰器，两层闭包把 `max_batch_size` 带到 `submit_one` 里；`nonlocal processor` 让闭包在第一次调用时改写外层变量，把"创建队列与后台 Task"推迟到事件循环已经在跑的时候（`create_task` 需要运行中的循环，Queue 的循环绑定通常是惰性的；一起延迟创建更容易管理所有权）；`functools.wraps` 让 `predict.__name__` 与文档字符串保持原样。这个装饰器只演示接口改写：仅用于一个事件循环，不能跨多次 `asyncio.run()` 复用；关闭时还需保存并取消、等待 worker，清理队列中的 Future。Ray Serve 则统一管理这些生命周期——它的后台 Task 会跟着 replica 的生命周期启停，还处理了取消与超时；调用方看到的接口一模一样。
+三处对应《对象如何工作》里装饰器一章的机制：
+
+1. `batched(...)` 是带参数的装饰器，两层闭包把 `max_batch_size` 带到 `submit_one` 里。
+2. `nonlocal processor` 让闭包在第一次调用时改写外层变量，把"创建队列与后台 Task"推迟到事件循环已经在跑的时候（`create_task` 需要运行中的循环，Queue 的循环绑定通常是惰性的；一起延迟创建更容易管理所有权）。
+3. `functools.wraps` 让 `predict.__name__` 与文档字符串保持原样。
+
+这个装饰器只演示接口改写：仅用于一个事件循环，不能跨多次 `asyncio.run()` 复用；关闭时还需保存并取消、等待 worker，清理队列中的 Future。Ray Serve 则统一管理这些生命周期——它的后台 Task 会跟着 replica 的生命周期启停，还处理了取消与超时；调用方看到的接口一模一样。
 
 对应 Java：同一个模式在 Java 里是"攒批线程 + `BlockingQueue` + `CompletableFuture`"，`drainTo` 让攒批代码比 Python 短得多：
 
@@ -2105,8 +2119,6 @@ public Flux<String> completions(@RequestBody CompletionRequest req) {
                  .map(chunk -> "{\"text\":\"" + chunk + "\"}");
 }
 ```
-
-对照：
 
 | | Python | Java（Reactor） | Java 21+（虚拟线程） |
 | :--- | :--- | :--- | :--- |
@@ -2231,7 +2243,7 @@ async def infer_async(
     )
 ```
 
-这种模式下，事件循环负责接收请求和编排任务，推理线程负责与 GPU 交互。需要注意的是，如果模型或推理引擎不是线程安全的，`max_workers` 应设为 1，或者为每个 worker 维护独立的模型实例。
+这种模式下，事件循环负责接收请求和编排任务，推理线程负责与 GPU 交互。如果模型或推理引擎不是线程安全的，`max_workers` 应设为 1，或者为每个 worker 维护独立的模型实例。
 
 上面的默认拷贝会让推理线程等待传输完成；事件循环因等待的是线程 Future，仍可服务其他请求。若想减少主机端的拷贝等待，需要区分两个目标：`non_blocking=True` 尝试让主机尽早返回，**传输与计算能否重叠**还取决于 pinned memory、不同 stream、设备能力和依赖关系。可分页内存也可能支持主机异步提交，不能概括成“不是 pinned 就静默同步”。
 
@@ -2262,17 +2274,18 @@ result = host_result
 一次请求的结果要跨过两道完成边界：
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 360}}}%%
 %% 图：推理结果跨过 CUDA 完成事件与 asyncio Future 两道边界
 flowchart TB
     A["请求 Task：提交 run_in_executor"] --> T["推理线程：准备 pinned 输入"]
-    A --> W["await Future 挂起<br/>事件循环继续服务其他 Task"]
-    T --> S["CUDA stream<br/>H2D → kernel → D2H → 完成事件"]
+    A --> W["<b>await Future 挂起</b><br/>事件循环继续服务其他 Task"]
+    T --> S["<b>CUDA stream</b><br/>H2D → kernel → D2H → 完成事件"]
     T --> E["推理线程：done.synchronize 等待"]
     S -- "事件完成，CPU 输出可读" --> E
     E --> R["推理线程返回 CPU Tensor"]
     R --> F["执行器经线程安全回调<br/>完成 asyncio Future"]
     F --> B["请求 Task 恢复，读取结果"]
-    W -. "超时取消等待" .-> C["引擎停止协议<br/>不自动撤回已提交的 CUDA 工作"]
+    W -. "超时取消等待" .-> C["<b>引擎停止协议</b><br/>不自动撤回已提交的 CUDA 工作"]
 ```
 
 GPU 完成由事件保证，协程恢复由 Future 保证。把 `synchronize()` 或同步 `.cpu()` 直接写进 `async def`，等待就落到事件循环线程上；只取消 Future，则推理线程和设备可能仍在继续。
@@ -2445,7 +2458,7 @@ async def limited_process(item: dict) -> None:
         await process(item)
 ```
 
-但需要注意，Semaphore 只能限制同时执行的任务数，不能替代完整的队列、超时和拒绝策略。
+但 Semaphore 只能限制同时执行的任务数，不能替代完整的队列、超时和拒绝策略。
 
 ### 4. 没有设置超时
 
@@ -2470,8 +2483,6 @@ async def limited_process(item: dict) -> None:
 异步改善的是并发组织方式，不是物理执行时间。
 
 ## 七、一个实用的并发决策树
-
-可以按照以下顺序做选择：
 
 ### 1. 确定主要瓶颈
 
@@ -2617,7 +2628,7 @@ Python 并发编程的难点，并不在于记住 `async def`、`await` 或线�
 
 只有把这条链路中的等待、计算、资源和失败边界都设计清楚，异步和并发才能真正转化为 AI 系统的吞吐量、稳定性与可观测性。
 
-最后给从 Java 迁移过来的读者三句话的总结：
+对从 Java 迁移过来的读者，总结为三条：
 
 1. **不要指望运行时替你兜底。** Java 21 之后，虚拟线程让"用同步代码写高并发"重新成立；Python 没有这条捷径，阻塞就是阻塞，`async` 的传染性是你必须接受的成本。
 2. **概念对得上，默认值经常对不上。** 队列默认无界、锁不可重入、信号量公平性取决于契约与实现、`CancelledError` 是 `BaseException`——每一条单独看都是小事，叠在一起就是事故。

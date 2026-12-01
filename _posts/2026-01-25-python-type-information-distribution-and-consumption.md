@@ -25,14 +25,14 @@ updated: 2026-11-18
 下图以一行 `max_tokens: int | None = None` 为例，按"谁在什么时候做什么"排开：
 
 ```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 330}}}%%
+%%{init: {"flowchart": {"wrappingWidth": 360}}}%%
 %% 图：一行注解从写下、发布到被静态检查器和运行时库读取的路径
 flowchart TB
-    W["<b>库作者写下</b><br/>max_tokens: int | None = None<br/>C 扩展另写 .pyi 存根"]
-    W --> PUB["<b>打包发布（第二章）</b><br/>.py / .pyi 与 py.typed 一起进 wheel<br/>没注解的库由 types-* 或 typeshed 补"]
-    PUB --> ST["<b>开发时：mypy / pyright（第三章）</b><br/>不 import、不执行代码<br/>按查找顺序读源码或存根，推理并报错"]
-    PUB --> IMP["<b>运行时：import 执行 class 语句</b><br/>解释器求值注解，存进 __annotations__<br/>（3.14 起改为首次读取时才求值）"]
-    IMP --> RT["<b>运行时库读取（第四章）</b><br/>dataclass：类定义时生成 __init__<br/>Pydantic：类定义时建验证器，实例化时校验<br/>beartype：每次调用时检查"]
+    W["<b>库作者写下</b><br/>• max_tokens: int | None = None<br/>• C 扩展另写 .pyi 存根"]
+    W --> PUB["<b>打包发布（第二章）</b><br/>• .py / .pyi 与 py.typed 一起进 wheel<br/>• 没注解的库由 types-* 或 typeshed 补"]
+    PUB --> ST["<b>开发时：mypy / pyright（第三章）</b><br/>• 不 import、不执行代码<br/>• 按查找顺序读源码或存根，推理并报错"]
+    PUB --> IMP["<b>运行时：import 执行 class 语句</b><br/>• 解释器求值注解，存进 __annotations__<br/>• 3.14 起改为首次读取时才求值"]
+    IMP --> RT["<b>运行时库读取（第四章）</b><br/>• dataclass：类定义时生成 __init__<br/>• Pydantic：类定义时建验证器，实例化时校验<br/>• beartype：每次调用时检查"]
 ```
 
 两条读取路径互不依赖：mypy 从不执行代码，`__annotations__` 也不会因为 mypy 报错而改变。静态检查器防的是代码写错，运行时库处理的是进来的数据。
@@ -76,8 +76,6 @@ def matmul(a: Tensor, b: Tensor) -> Tensor: ...
 
 > **如何将库的公开 API 以类型检查器可发现、可读取和可传播的形式提供给下游代码。**
 
-常见机制的分工如下：
-
 | 机制 | 分工 |
 |---|---|
 | `.py` | 类型信息与 Python 实现写在同一个文件中 |
@@ -89,7 +87,7 @@ def matmul(a: Tensor, b: Tensor) -> Tensor: ...
 
 Table: 类型信息载体的分工
 
-需要注意的是，C/C++ 扩展并不一定没有类型信息；它们通常只是无法通过二进制实现本身被类型检查器直接推导。类型信息仍然可以由 `.pyi` 文件、Python 包装层、外部存根包或类型检查器插件提供。下面展开介绍这种外部存根包的类型信息提供机制。
+C/C++ 扩展并不一定没有类型信息；它们通常只是无法通过二进制实现本身被类型检查器直接推导。类型信息仍然可以由 `.pyi` 文件、Python 包装层、外部存根包或类型检查器插件提供。
 
 ### 1. .pyi 存根文件与 typeshed
 
@@ -163,8 +161,8 @@ flowchart TB
 
 mypy 1.19.1 里还有两处细节：
 
-- 同一个目录里 `foo.pyi` 和 `foo.py` 都在时，只用 `.pyi`（文档 [`running_mypy.rst`「How imports are found」](https://github.com/python/mypy/blob/v1.19.1/docs/source/running_mypy.rst)）。所以包内存根和 inline 注解不是先后两级，是同一级里 `.pyi` 盖住 `.py`
-- mypy 自带的 typeshed 只有标准库（外加 mypy-extensions 等几个）。查标准库模块时，它把 typeshed 提到已安装的包前面，免得 PyPI 上的 backport（比如 `dataclasses`）盖掉标准库存根
+1. 同一个目录里 `foo.pyi` 和 `foo.py` 都在时，只用 `.pyi`（文档 [`running_mypy.rst`「How imports are found」](https://github.com/python/mypy/blob/v1.19.1/docs/source/running_mypy.rst)）。所以包内存根和 inline 注解不是先后两级，是同一级里 `.pyi` 盖住 `.py`
+2. mypy 自带的 typeshed 只有标准库（外加 mypy-extensions 等几个）。查标准库模块时，它把 typeshed 提到已安装的包前面，免得 PyPI 上的 backport（比如 `dataclasses`）盖掉标准库存根
 
 > [!NOTE] 与 Java 对照：存根与 .class
 > Java 的类型签名由编译器写进 `.class`，下游编译只要拿到 jar（或只含签名的 API jar）就能检查调用。Python 没有这一步编译产物：检查器要么读 `.py` 源码里的注解，要么读单独的 `.pyi`。所以 `.pyi` 更像手工维护的"签名文件"，内容是否和实现一致没有编译器保证。
@@ -245,7 +243,7 @@ mypackage = ["py.typed", "*.pyi"]
 
 类型信息写好了、分发好了，接下来就是"谁来用"。消费方分为两种：**静态分析工具**在开发时检查类型正确性，**动态工具**在运行时利用类型信息做校验和解析。两者互补，不是替代关系。
 
-解释器会求值并保存注解，但不据此检查参数或返回值——`x: int = "hello"` 照样运行。在开发阶段让注解产生价值的是**静态类型检查器**。这一部分关于"谁来检查、怎么检查、检查到什么程度"。
+解释器会求值并保存注解，但不据此检查参数或返回值——`x: int = "hello"` 照样运行。在开发阶段让注解产生价值的是**静态类型检查器**。
 
 ### 1. mypy 与 pyright
 
@@ -553,16 +551,15 @@ hints = get_type_hints(User)
 
 Table: __annotations__ 与 get_type_hints() 的差别
 
-`get_type_hints()` 对一个类做的事可以画成下面这条路径：
-
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 360}}}%%
 %% 图：get_type_hints 解析类注解的路径
 flowchart TB
     C["get_type_hints(Node)"] --> M["沿 Node.__mro__ 逐个取各类自己的 __annotations__"]
     M --> S{"值是字符串？"}
-    S -- "是，如 'Node | None'" --> E["在该类所在模块的 globals 里 eval<br/>名字找不到就抛 NameError"]
+    S -- "是，如 'Node | None'" --> E["<b>在该类所在模块的 globals 里 eval</b><br/>名字找不到就抛 NameError"]
     S -- "否，已是类型对象" --> K["原样保留"]
-    E & K --> R["合并成一个 dict 返回<br/>默认去掉 Annotated 的元数据"]
+    E & K --> R["<b>合并成一个 dict 返回</b><br/>默认去掉 Annotated 的元数据"]
 ```
 
 第一点尤其重要。开启 `from __future__ import annotations` 后（或使用前向引用），所有注解都会以字符串形式保存：
@@ -606,7 +603,7 @@ def validate(cls, data: dict) -> object:
 
 ### 2. 框架如何消费注解：代码生成与元类
 
-上一节的 `validate()` 是一个玩具示例。真实框架读到注解之后做什么？主要有两条技术路线：**装饰器 + 代码生成**（`@dataclass`）和**元类 + 验证树**（Pydantic）。理解这两条路线，就理解了 Python 数据类框架的全部"魔法"。
+上一节的 `validate()` 是一个玩具示例。真实框架读到注解之后做什么？主要有两条技术路线：**装饰器 + 代码生成**（`@dataclass`）和**元类 + 验证树**（Pydantic）。
 
 **`@dataclass`：读注解，生成代码，但不校验**
 
@@ -631,7 +628,7 @@ print(inspect.signature(User.__init__))
 # (self, id: int, name: str) -> None      ← 这个 __init__ 是 exec 生成的
 ```
 
-这里有一个**必须说清楚的点**：`@dataclass` 只用注解做"字段声明"，它**完全不做类型校验**。注解在这里是触发器，不是检查依据：
+`@dataclass` 只用注解做"字段声明"，它**完全不做类型校验**。注解在这里是触发器，不是检查依据：
 
 ```python title="dataclass 不校验类型：错误类型照样构造成功"
 user = User(id="not an int", name=123)   # 不报错！
@@ -655,18 +652,19 @@ Pydantic v2 中元类的核心流程：
 关键在于**时机**：验证树是在类定义时一次性构建好的，实例化时只是执行它。把两条路线按"类定义时"和"实例化时"两个时刻对齐，差别就在第二行：
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 300}}}%%
 %% 图：@dataclass 与 Pydantic 在类定义时与实例化时各做了什么
 flowchart LR
     subgraph DC["@dataclass"]
         direction TB
-        D1["<b>类定义时（一次）</b><br/>class 语句执行完，装饰器读 __annotations__<br/>拼出 __init__ 源码，exec 成函数挂到类上"]
-        D2["<b>实例化时（每次）</b><br/>User(id='x', name=1)<br/>生成的 __init__ 只做 self.id = id<br/>不看类型，照样构造成功"]
+        D1["<b>类定义时（一次）</b><br/>• class 语句执行完<br/>• 装饰器读 __annotations__<br/>• 拼出 __init__ 源码<br/>• exec 成函数挂到类上"]
+        D2["<b>实例化时（每次）</b><br/>• User(id='x', name=1)<br/>• 生成的 __init__ 只做 self.id = id<br/>• 不看类型，照样构造成功"]
         D1 --> D2
     end
     subgraph PD["Pydantic BaseModel"]
         direction TB
-        P1["<b>类定义时（一次）</b><br/>元类 ModelMetaclass 拦截类的创建<br/>get_type_hints 解析每个字段<br/>构建 core schema，交给 pydantic-core 编译成验证器"]
-        P2["<b>实例化时（每次）</b><br/>User(id='123', name='a')<br/>入参送进验证器：先转换 '123' → 123，再校验<br/>失败则收集全部错误，抛 ValidationError"]
+        P1["<b>类定义时（一次）</b><br/>• 元类 ModelMetaclass 拦截类的创建<br/>• get_type_hints 解析每个字段<br/>• 构建 core schema<br/>• 交给 pydantic-core 编译成验证器"]
+        P2["<b>实例化时（每次）</b><br/>• User(id='123', name='a')<br/>• 入参送进验证器<br/>• 先转换 '123' → 123，再校验<br/>• 失败则收集全部错误<br/>• 抛 ValidationError"]
         P1 --> P2
     end
     DC ~~~ PD
@@ -727,8 +725,6 @@ add(1, "2")     # beartype.roar.BeartypeCallHintParamViolation:
                 # @beartyped add() parameter b="2" violates hint <class 'int'>
 ```
 
-beartype 的特点：
-
 | 特性 | beartype | Pydantic | 纯 isinstance |
 |---|---|---|---|
 | 使用方式 | `@beartype` 装饰器 | 继承 `BaseModel` | 手动写 `if isinstance` |
@@ -786,11 +782,12 @@ Table: 静态检查与运行时检查的分工
 **1. 信任边界（Trust Boundary）模式**：在系统的**入口处**做运行时校验，内部用静态检查。
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 360}}}%%
 %% 图：信任边界：入口运行时校验，内部依靠静态检查
 flowchart TB
-    IN["HTTP 请求体 JSON<br/>{'prompt': 'hi', 'max_tokens': '16'}"] --> V["<b>入口：FastAPI 调用 Pydantic</b><br/>'16' 转成 16；请求校验失败默认返回 422"]
+    IN["<b>HTTP 请求体 JSON</b><br/>{'prompt': 'hi', 'max_tokens': '16'}"] --> V["<b>入口：FastAPI 调用 Pydantic</b><br/>• '16' 转成 16<br/>• 请求校验失败默认返回 422"]
     V --> OBJ["校验通过的 CompletionRequest 对象"]
-    OBJ --> CORE["<b>内部：engine.generate(...)</b><br/>避免重复解析；mypy / pyright 在开发时检查调用"]
+    OBJ --> CORE["<b>内部：engine.generate(...)</b><br/>• 避免重复解析<br/>• mypy / pyright 在开发时检查调用"]
 ```
 
 ```python title="信任边界模式：入口用 Pydantic 校验，内部信任类型"
@@ -837,7 +834,7 @@ def __init__(self, config: ModelConfig) -> None:  # 只调用一次
 
 [《类型表达与 typing 工具箱》](/python-type-expression-and-the-typing-toolbox.html)里写下的注解，经过本篇的三段才起作用：**分发**——inline 注解随源码走，C 扩展与无注解的库靠 `.pyi` 存根，`py.typed` 告诉检查器"这个包的注解可信"，typeshed 与 `types-*` 补第三方的缺口；**静态消费**——mypy / pyright 在开发时做推理、收窄与兼容性检查，但只看到"写下来的"，看不到运行时的真实数据；**动态消费**——`__annotations__` / `get_type_hints()` 是原生入口，`@dataclass` 读注解生成代码（把注解当字段清单，不理解语义），Pydantic 用元类在类创建时读注解并编成校验器（理解语义），beartype 在调用时按注解检查。
 
-两侧的分工可以收成一句话：**静态检查管"写得对不对"，运行时校验管"来的数据对不对"**——前者零运行时开销但看不见外部输入，后者看得见外部输入但每次都要付钱。所以边界上用运行时校验、内部靠静态检查，这就是[《数据契约设计》](/python-data-contract-design-dataclass-pydantic-and-settings.html)数据契约设计的出发点。
+两侧的分工是：**静态检查管"写得对不对"，运行时校验管"来的数据对不对"**——前者零运行时开销但看不见外部输入，后者看得见外部输入但每次都要付钱。所以边界上用运行时校验、内部靠静态检查，这就是[《数据契约设计》](/python-data-contract-design-dataclass-pydantic-and-settings.html)数据契约设计的出发点。
 
 ## 六、自测
 

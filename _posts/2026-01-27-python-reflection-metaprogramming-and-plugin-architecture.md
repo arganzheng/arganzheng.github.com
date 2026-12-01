@@ -19,12 +19,12 @@ updated: 2026-11-16
 ## 一、总览
 
 ```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 260}}}%%
+%%{init: {"flowchart": {"wrappingWidth": 330}}}%%
 %% 图：动态机制的三个时刻：定义时登记、启动时按字符串选择、运行时热路径静态调用
 flowchart TB
     subgraph DEF["定义时（import 阶段）"]
         direction TB
-        D1["<b>@register('qwen3')</b><br/>装饰器把类登记进注册表"] --> REG["注册表：{'qwen3': Qwen3Model, 'llama': …}<br/>（dict、或 __init_subclass__ / 元类自动收集）"]
+        D1["<b>@register('qwen3')</b><br/>装饰器把类登记进注册表"] --> REG["<b>注册表</b><br/>• {'qwen3': Qwen3Model, 'llama': …}<br/>• dict、或 __init_subclass__ / 元类自动收集"]
     end
     subgraph RUN["启动时（选择）"]
         direction TB
@@ -66,7 +66,7 @@ Table: 本文的章节安排
 
 ## 二、AI-Infra 为什么需要动态机制
 
-在讨论"用什么机制"之前，先说清楚"为什么需要"。AI-Infra 对动态能力的需求来自三个方向：组件复杂性带来的解耦压力、静态代码与运行时环境之间的连接鸿沟，以及灵活性与热路径性能之间的权衡。
+AI-Infra 对动态能力的需求来自三个方向：组件复杂性带来的解耦压力、静态代码与运行时环境之间的连接鸿沟，以及灵活性与热路径性能之间的权衡。
 
 ### 1. 组件复杂性：系统需要解耦
 
@@ -134,10 +134,10 @@ Table: 名字到实现的映射：字符串、路由到类与函数
 
 围绕这层映射有四个必须回答的问题，第七章会把它们组合成插件系统：
 
-- 名字从哪来？：→ 配置 / 入口点 / 类声明
-- 名字映射到什么？：→ 注册表（值是类还是工厂？重名怎么办？）
-- 实现何时进内存？：→ 动态导入（启动全量？懒加载？失败算致命吗？）
-- 映射到的可信吗？：→ 契约（静态 Protocol + 加载期校验）
+1. 名字从哪来？：→ 配置 / 入口点 / 类声明
+2. 名字映射到什么？：→ 注册表（值是类还是工厂？重名怎么办？）
+3. 实现何时进内存？：→ 动态导入（启动全量？懒加载？失败算致命吗？）
+4. 映射到的可信吗？：→ 契约（静态 Protocol + 加载期校验）
 
 这四个问题语言不会替你回答，必须由系统设计者显式决定。
 
@@ -291,7 +291,7 @@ def validate_loader(loader: object) -> None:
         raise TypeError("loader must accept model_name")
 ```
 
-需要注意的是，运行时反射校验不能取代静态类型检查。它们解决的是不同问题：
+运行时反射校验不能取代静态类型检查。它们解决的是不同问题：
 
 - 静态类型检查：在开发阶段发现接口不匹配；
 - 运行时反射：在组件动态加载后确认实际对象结构。
@@ -344,7 +344,7 @@ Python 提供了一组作用阶段和侵入程度不同的机制，让代码可�
 
 Table: 元编程机制的介入时机与作用
 
-这四者能力递增、代价也递增。下面按从轻到重的顺序展开，选型依据留到第六章统一给出。而它们能够存在的共同前提，是 Python 里一个容易被忽略的事实：类本身也是对象。
+这四者能力递增、代价也递增。下面按从轻到重的顺序展开，选型依据留到第六章统一给出。它们能够存在的共同前提是：类本身也是对象。
 
 ### 1. 类也是对象：理解 `type`
 
@@ -501,7 +501,7 @@ async def infer(request: dict) -> dict:
 
 `property`、方法、类方法和静态方法，都建立在描述符机制之上。
 
-一个简单的验证描述符如下：
+**例子**：一个验证描述符。
 
 ```python title="PositiveInteger 验证描述符：__set_name__、__get__、__set__"
 from __future__ import annotations
@@ -662,10 +662,10 @@ print(RegistryMeta.registry["torch"])
 本章开头的表只说了各机制"在什么时候介入"。把它们放进同一条 `class` 语句——基类 `BaseBackend` 用上面的 `RegistryMeta`，假设它还定义了 `__init_subclass__`，类体里有一个 `PositiveInteger` 描述符，外面再套一个类装饰器 `register`——执行顺序是固定的：
 
 ```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 320}}}%%
+%%{init: {"flowchart": {"wrappingWidth": 400}}}%%
 %% 图：一条 class 语句的执行顺序：元类、描述符、__init_subclass__、类装饰器各在哪一步介入
 flowchart TB
-    S["<b>@register<br/>class TorchBackend(BaseBackend):</b>"] --> P["<b>1. 确定元类，调用 __prepare__</b><br/>元类取自基类（RegistryMeta）；<br/>返回空的命名空间 dict"]
+    S["<b>@register<br/>class TorchBackend(BaseBackend):</b>"] --> P["<b>1. 确定元类，调用 __prepare__</b><br/>• 元类取自基类（RegistryMeta）<br/>• 返回空的命名空间 dict"]
     P --> B["<b>2. 执行类体</b><br/>backend_name = 'torch'、def infer…、<br/>max_batch = PositiveInteger() 写进命名空间"]
     B --> N["<b>3. RegistryMeta.__new__ 开始</b><br/>调用 super().__new__，即 type.__new__"]
     subgraph TN["type.__new__ 内部"]
@@ -767,7 +767,7 @@ backend_cls = load_object(
 
 ## 六、关键决策点：如何避免滥用动态机制
 
-工具箱到这里就齐了。但"能用"和"该用"是两件事——动态机制用错位置，扩展性的收益会被可维护性的损失吃掉。
+"能用"和"该用"是两件事——动态机制用错位置，扩展性的收益会被可维护性的损失吃掉。
 
 这一节给两条决策线：**横向**选哪个元编程机制，**纵向**决定动态代码该出现在系统的哪个阶段。
 
@@ -800,8 +800,6 @@ Table: 元编程机制选型：侵入性、适用场景与代价
 第二条决策线更重要，因为它决定的是系统结构而不是写法：
 
 > 初始化阶段可以动态，热路径必须静态；系统边界可以动态，核心算法必须显式。
-
-具体划分如下。
 
 **初始化阶段（允许动态）**
 
@@ -946,7 +944,7 @@ class TorchBackend:
     ...
 ```
 
-这种写法简洁，但需要理解一个重要事实：
+这种写法简洁，但有一个前提：
 
 > 装饰器只有在定义它的模块被导入时才会执行。
 
@@ -1001,7 +999,7 @@ Table: 装饰器注册与 __init_subclass__ 注册的对比
 
 ### 3. 插件发现机制
 
-注册表有一个前提，前面已经反复提到，这里正式说清楚：
+注册表有一个前提：
 
 > 注册代码必须被执行。而在 Python 里，"被执行"等价于"所属模块被导入过"。
 
@@ -1114,11 +1112,11 @@ def discover_backends() -> dict[str, object]:
 这两段代码分属两个包，中间靠安装时写下的元数据连起来——主程序从头到尾没有写过 `my_package` 这个名字：
 
 ```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 380}}}%%
+%%{init: {"flowchart": {"wrappingWidth": 470}}}%%
 %% 图：入口点从声明到加载：插件包的 pyproject.toml → 安装后的 entry_points.txt → 主程序按 group 读取并导入
 flowchart TB
-    A["<b>插件包 pyproject.toml</b><br/>#91;project.entry-points.#quot;my_ai.backends#quot;#93;<br/>torch = #quot;my_package.torch_backend:TorchBackend#quot;"] -- "pip install 插件包" --> B["<b>site-packages/my_package-1.0.dist-info/entry_points.txt</b><br/>同样的 group、名字和 module:object 字符串"]
-    B -- "entry_points(group='my_ai.backends')<br/>只读元数据，不导入任何模块" --> C["<b>EntryPoint 对象</b><br/>name='torch'、value='my_package.torch_backend:TorchBackend'"]
+    A["<b>插件包 pyproject.toml</b><br/>• #91;project.entry-points.#quot;my_ai.backends#quot;#93;<br/>• torch = #quot;my_package.torch_backend:TorchBackend#quot;"] -- "pip install 插件包" --> B["<b>site-packages/my_package-1.0.dist-info/entry_points.txt</b><br/>同样的 group、名字和 module:object 字符串"]
+    B -- "entry_points(group='my_ai.backends')<br/>只读元数据，不导入任何模块" --> C["<b>EntryPoint 对象</b><br/>• name='torch'<br/>• value='my_package.torch_backend:TorchBackend'"]
     C -- "entry_point.load()" --> D["<b>import my_package.torch_backend</b><br/>执行模块顶层代码，再 getattr 取出 TorchBackend"]
     D --> E["<b>discovered['torch'] = TorchBackend</b>"]
 ```
@@ -1231,13 +1229,14 @@ def validate_backend(backend_cls: type) -> None:
 这里约定插件提供普通实例方法 `async def infer(self, request)`，由系统以关键字传入 `request`。`bind()` 只验证调用形状，不调用插件、不检查参数类型和返回值；返回 awaitable 的同步包装器也不在这个简化契约内。上面的 `cast()` 只影响静态检查，不提供额外运行时保障。
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 360}}}%%
 %% 图：插件启动阶段的契约检查与发布边界
 flowchart TB
     A[发现入口点或模块名] --> B[导入并取得候选类]
-    B --> C[检查 infer 是否为异步方法<br/>用 Signature.bind 验证调用形状]
+    B --> C["<b>契约检查</b><br/>• 检查 infer 是否为异步方法<br/>• 用 Signature.bind 验证调用形状"]
     C --> D{契约是否满足}
-    D -- 是 --> E[写入可用注册表<br/>供工厂实例化]
-    D -- 否 --> F[拒绝候选并记录原因<br/>必需插件失败则终止启动]
+    D -- 是 --> E["<b>写入可用注册表</b><br/>供工厂实例化"]
+    D -- 否 --> F["<b>拒绝候选并记录原因</b><br/>必需插件失败则终止启动"]
 ```
 
 - 装饰器可能在导入期间先登记候选；候选注册表不等于已验证的可用清单。
@@ -1440,9 +1439,9 @@ else:
 
 实际工程中应区分三种版本：
 
-- **插件版本**：插件自身发布版本；
-- **核心框架版本**：主系统版本；
-- **插件 API 版本**：双方约定的接口版本。
+1. **插件版本**：插件自身发布版本；
+2. **核心框架版本**：主系统版本；
+3. **插件 API 版本**：双方约定的接口版本。
 
 插件版本升级，不一定意味着 API 版本升级；核心框架升级，也不一定破坏插件 API。
 
@@ -1491,12 +1490,13 @@ else:
 对这里的普通 Python 插件模块，`reload` 会复用模块字典执行顶层代码，重新绑定执行到的名字；新源码未定义的旧名字仍可能残留。外部持有的旧类、旧函数和旧实例不会自动更新，但旧函数读取模块全局变量时可能看到新值。下面区分两条路径：没有注册冲突时，模块名可以绑定到新类；若 `@register_backend("torch")` 拒绝重名，装饰器会抛错，类名的最终绑定不会完成，整个重载也不成功。
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 300}}}%%
 %% 图：importlib.reload 之后谁指向新类、谁还指向旧类
 flowchart TB
-    M["模块字典保留<br/>顶层代码重新执行"] --> NEW["创建新的 TorchBackend 类"]
+    M["<b>reload 模块</b><br/>• 模块字典保留<br/>• 顶层代码重新执行"] --> NEW["创建新的 TorchBackend 类"]
     NEW --> CHECK{注册装饰器是否成功}
     CHECK -- 无冲突 --> BOUND["模块名字绑定到新类"]
-    CHECK -- 拒绝重名 --> ERR["抛 ValueError，reload 失败<br/>模块类名仍指向旧类"]
+    CHECK -- 拒绝重名 --> ERR["<b>抛 ValueError，reload 失败</b><br/>模块类名仍指向旧类"]
     subgraph KEEP["不会自动更新的外部引用"]
         direction TB
         INST["<b>reload 之前创建的实例</b><br/>backend.__class__"] ~~~ OTHER["<b>别的模块里</b><br/>from plugins.torch_backend import TorchBackend"] ~~~ REG["<b>registry._factories['torch']</b><br/>注册表模块没有被重载"]
@@ -1509,8 +1509,6 @@ flowchart TB
 因此，生产系统应优先设计显式的插件生命周期，而不是依赖模块重载。
 
 ### 9. 一个可维护的插件架构示例
-
-下面给出一个简化的完整结构：
 
 ```text title="插件架构示例的目录结构"
 ai_infra/
@@ -1710,7 +1708,7 @@ def chat_completion(
     ...
 ```
 
-这一步是关键：**handler 的签名本身就是这个接口的参数契约**。下一节要做的，就是让框架去读取这份契约。
+**handler 的签名本身就是这个接口的参数契约**，下一节让框架去读取这份契约。
 
 ### 3. 利用签名自动绑定请求参数
 
@@ -1805,11 +1803,12 @@ def dispatch(method: str, path: str, request: dict) -> Any:
 请求路径只查路由表、绑定当前请求参数并调用 handler，不再分析函数签名。
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 360}}}%%
 %% 图：路由签名到请求参数绑定器的两阶段处理
 flowchart TB
     A[启动时注册 handler] --> B[inspect.signature 分析参数]
-    B --> C[生成 bind 闭包<br/>保存必填名、可选名与额外字段策略]
-    C --> D[CompiledRoute 保存 handler 和 bind<br/>写入路由表]
+    B --> C["<b>生成 bind 闭包</b><br/>保存必填名、可选名与额外字段策略"]
+    C --> D["<b>CompiledRoute</b><br/>• 保存 handler 和 bind<br/>• 写入路由表"]
     E[请求到达：method / path / body] --> F[查路由表]
     D --> F
     F --> G[bind 检查缺失字段并构造 kwargs]
@@ -1896,7 +1895,7 @@ def dispatch(action: str, request: dict):
 
 ### 5. 热路径优化：路由解析的扁平化
 
-路由是全系统最热的一段代码，值得单独列出几条优化。它们本质上是同一件事：把动态操作往启动阶段推。
+路由是全系统最热的一段代码，下面六条优化做的是同一件事：把动态操作往启动阶段推。
 
 **① 启动时完成路由构建**
 
@@ -1945,7 +1944,7 @@ VERSIONED_ROUTES = {
 
 ## 九、其他综合应用案例
 
-前两章讲了插件化和路由分发。同一套机制还支撑着很多别的东西，列在这里说明它的通用性：
+插件化和路由分发之外，同一套机制还支撑着这些场景：
 
 | 应用领域 | 核心机制 | 作用 | 真实例子 |
 |---|---|---|---|
@@ -1970,15 +1969,13 @@ Table: 动态机制的其他综合应用案例
 
 ## 十、工程决策指南：权衡灵活性与可维护性
 
-前面讲的是怎么用，这一章讲代价和边界。
-
 动态机制的账单分三类：**性能**（热路径开销）、**可维护性**（调试变难、静态分析失效）和**安全**（不受限的动态执行）。下面六节按"先量化代价、再给出约束"的顺序展开。
 
 ### 1. 边界清晰化：反射用于初始化，而非热路径
 
 单次反射调用的开销以几十纳秒计，通常可以忽略。问题出在**它被放进了每请求、每 token 或每算子都要走一遍的路径**。
 
-先看一组历史量级（CPython 3.9 / Apple Silicon，`timeit` 数据；未附完整机器型号和基准脚本，不能作为可复现的性能承诺）。本文常用的 3.10–3.12 路径需在目标环境重测，尤其 3.11 引入专门化后，不同访问形式的比例也会变化：
+下面是一组历史量级（CPython 3.9 / Apple Silicon，`timeit` 数据；未附完整机器型号和基准脚本，不能作为可复现的性能承诺）。本文常用的 3.10–3.12 路径需在目标环境重测，尤其 3.11 引入专门化后，不同访问形式的比例也会变化：
 
 | 操作 | 耗时 | 相对直接访问 |
 |------|------|-------------|
@@ -1991,8 +1988,6 @@ Table: 动态机制的其他综合应用案例
 Table: 反射操作的耗时量级
 
 `getattr()` 和 `hasattr()` 只是常数倍开销，真正危险的是 `inspect.signature()`——它比一次属性访问慢两个数量级以上，还会构造一批临时对象。`importlib.import_module()` 首次导入更是毫秒级。
-
-三处典型的热路径反射：
 
 ```python title="三处典型的热路径反射"
 # 1. 每次请求都重新解析路径并导入
@@ -2034,11 +2029,11 @@ class Handler:
 
 配套的三条实践：
 
-- **缓存绑定方法**：`self._on_token = plugin.on_token` 把每次的属性查找降为一次局部变量读取；
-- **用 `functools.lru_cache` 缓存解析结果**：适用于 `load_object()` 这类纯函数式的路径解析；
-- **用 `__slots__` 替代 `__dict__`**：高频创建的小对象（如请求上下文）能同时节省内存和属性访问时间。
+1. **缓存绑定方法**：`self._on_token = plugin.on_token` 把每次的属性查找降为一次局部变量读取；
+2. **用 `functools.lru_cache` 缓存解析结果**：适用于 `load_object()` 这类纯函数式的路径解析；
+3. **用 `__slots__` 替代 `__dict__`**：高频创建的小对象（如请求上下文）能同时节省内存和属性访问时间。
 
-需要强调的是，这一节讨论的是**热路径**。插件发现、注册和校验发生在启动阶段，那里的反射开销无论多大都不值得优化——恰恰相反，应该把尽可能多的校验挪到启动阶段去做。
+这一节讨论的是**热路径**。插件发现、注册和校验发生在启动阶段，那里的反射开销无论多大都不值得优化——恰恰相反，应该把尽可能多的校验挪到启动阶段去做。
 
 > 属性访问的底层代价、`__slots__` 的收益量级，以及热路径的 profiling 方法，见[《Python 内存管理与优化》](/python-memory-management-and-optimization.html)。
 
@@ -2046,7 +2041,7 @@ class Handler:
 
 静态代码里，异常栈是一条可读的调用链。动态代码里，这条链会被装饰器、代理和动态派发切碎。
 
-看一个三层装饰器包裹的推理函数：
+**例子**：一个三层装饰器包裹的推理函数。
 
 ```python title="三层装饰器包裹的 infer 抛异常"
 @traced
@@ -2113,8 +2108,6 @@ except ImportError as exc:
 ### 3. 静态分析与 IDE 失效
 
 这是动态性最容易被低估的代价：**类型检查器看不见运行时才生成的东西**。
-
-三种典型的失效场景：
 
 ```python title="三种静态分析失效场景：Any、setattr、动态方法"
 # 1. 注册表返回 Any，下游全部丢失类型信息
@@ -2349,9 +2342,9 @@ def dump_registry(registry: dict[str, type]) -> list[dict[str, str]]:
 
 三个建议：
 
-- **启动时打印一次完整清单**，包括插件名、实现类的完整路径、来源文件和版本。这一条日志能省掉的排查时间，远超它占的篇幅。
-- **暴露一个管理端点**（如 `/admin/plugins`、`/admin/routes`），返回上面的结构化结果加降级状态。线上排查"这个副本到底装了什么"时，这比翻日志快得多。
-- **把发现数量做成指标**。插件数或路由数突然变化，通常意味着某个依赖的安装状态变了——这类问题不做成指标几乎不可能被及时发现。
+1. **启动时打印一次完整清单**，包括插件名、实现类的完整路径、来源文件和版本。这一条日志能省掉的排查时间，远超它占的篇幅。
+2. **暴露一个管理端点**（如 `/admin/plugins`、`/admin/routes`），返回上面的结构化结果加降级状态。线上排查"这个副本到底装了什么"时，这比翻日志快得多。
+3. **把发现数量做成指标**。插件数或路由数突然变化，通常意味着某个依赖的安装状态变了——这类问题不做成指标几乎不可能被及时发现。
 
 ## 十一、附：Java 与 Python 动态机制对照
 

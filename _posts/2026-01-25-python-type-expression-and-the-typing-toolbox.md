@@ -37,7 +37,7 @@ flowchart TB
     B --> D["「长得像就行」→ Protocol（结构化子类型，鸭子类型的静态版）"]
     C --> E["「一个有固定键的 dict」→ TypedDict"]
     D --> F["「可调用的东西」→ Callable、装饰器保留签名"]
-    E & F --> N["注解本身在运行时什么都不做：只是存进 __annotations__<br/>——谁来读它、怎么用，是中篇的事"]
+    E & F --> N["<b>注解本身在运行时什么都不做</b><br/>• 只是存进 __annotations__<br/>• 谁来读它、怎么用，是中篇的事"]
 
 ```
 
@@ -142,8 +142,6 @@ class FastAPI(Starlette):
 # PyTorch: torch/_C/_VariableFunctions.pyi
 def matmul(input: Tensor, other: Tensor, *, out: Tensor | None = None) -> Tensor: ...
 ```
-
-完整的内置容器对照表：
 
 | typing 旧写法 | 3.9+ 新写法 | Java 对应 | 说明 |
 |---|---|---|---|
@@ -603,7 +601,7 @@ T_co = TypeVar("T_co", covariant=True)      # 协变：只读场景
 T_contra = TypeVar("T_contra", contravariant=True)  # 逆变：只写场景
 ```
 
-什么时候需要关心？看一个具体例子：
+**例子**：一个只读容器 `ReadOnlyList`。
 
 ```python title='只读容器 ReadOnlyList 用协变是安全的'
 from typing import TypeVar, Generic, Iterator
@@ -642,7 +640,7 @@ flowchart TB
     E ~~~ CO ~~~ CT ~~~ IV
 ```
 
-逐个看箭头为什么是这个方向：
+**说明**：
 
 1. **协变，方向相同**。需要 `ReadOnlyList[Animal]` 的代码只会从里面**读**出元素、当作 `Animal` 用；给它一个装满 `Cat` 的列表，读出来的每一个都确实是 `Animal`，不会出错。
 2. **逆变，方向反过来**。设 `Sink[T]` 只有一个 `send(item: T)` 方法。需要 `Sink[Cat]` 的代码只会往里**写** `Cat`；一个能接收任意 `Animal` 的 `Sink[Animal]` 当然也能接收 `Cat`，所以 `Sink[Animal]` 可以顶替 `Sink[Cat]`。函数参数是最常见的逆变位置：`Callable[[Animal], None]` 可以赋给 `Callable[[Cat], None]`。
@@ -819,11 +817,9 @@ class Depends:
 
 ### 7. `type[C]`：类对象本身
 
-上一节的 `Callable` 描述"可以被调用的东西"。而在 Python 里，**类本身就是一个可以被调用的对象**——调用它会返回实例。这引出一个容易被忽略但极其重要的注解：`type[C]`。
+上一节的 `Callable` 描述"可以被调用的东西"。而在 Python 里，**类本身就是一个可以被调用的对象**——调用它会返回实例。给类对象本身写类型，用的注解是 `type[C]`。
 
 **实例 vs 类对象**
-
-这是 Python 类型注解里最需要分清的一组区别：
 
 ```python title='实例与类对象：Model 与 type[Model]'
 class Model: ...
@@ -838,7 +834,7 @@ build(Model)      # OK
 build(Model())    # 错误：期望类，给了实例
 ```
 
-`type[C]` 也接受 `C` 的**任意子类**（协变），这正符合直觉：
+`type[C]` 也接受 `C` 的**任意子类**（协变）：
 
 ```python title='type[C] 也接受子类：build(LlamaModel)'
 class LlamaModel(Model): ...
@@ -1838,7 +1834,7 @@ type Matrix = list[Vector]
 type Tree[T] = T | list[Tree[T]]  # 递归类型别名
 ```
 
-对应 Java 的 `typedef`——哦等等，Java 没有 typedef。这是 Python 类型系统比 Java 灵活的一个方面。
+Java 没有类型别名（没有 `typedef`），这是 Python 类型系统比 Java 灵活的一个方面。
 
 ```python title='真实项目里的 TypeAlias：torch.types 与 vLLM PromptType'
 # PyTorch: torch/types.py — 大量使用 TypeAlias 简化复杂类型
@@ -1879,7 +1875,10 @@ fn = cast(ScriptFunction, _get_function(qualified_name))
 row = cast(tuple[str, int], result.fetchone())
 ```
 
-`cast` 的使用频率在成熟项目中相当高。它的典型场景：1) 从 `dict`/`list` 中取值后类型检查器无法推断；2) 经过动态注册/反射后丢失了类型信息。
+`cast` 的使用频率在成熟项目中相当高，典型场景有两个：
+
+1. 从 `dict`/`list` 中取值后类型检查器无法推断。
+2. 经过动态注册/反射后丢失了类型信息。
 
 **TYPE_CHECKING：避免循环导入**
 

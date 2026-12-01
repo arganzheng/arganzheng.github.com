@@ -34,16 +34,17 @@ updated: 2026-11-18
 后面的例子用 `model_name="llama-3"`、`max_tokens="32"` 这组配置：文件或 HTTP 请求带来的 `"32"` 还是字符串，调度器需要的是受范围约束的整数；服务端口则由 `Settings()` 在启动时从环境变量等来源取得。
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 360}}}%%
 %% 图：推理配置在启动入口、请求入口与内部调度之间的数据流
 flowchart TB
-    FILE["配置文件 dict / HTTP JSON<br/>max_tokens 是字符串 32"] --> LOAD["启动代码 / FastAPI<br/>调用 model_validate 或请求校验"]
-    ENV["环境变量 / .env / 默认值<br/>PORT 等启动参数"] --> SET["启动时调用 Settings()<br/>先选择来源，再解析并校验"]
+    FILE["<b>配置文件 dict / HTTP JSON</b><br/>max_tokens 是字符串 32"] --> LOAD["<b>启动代码 / FastAPI</b><br/>调用 model_validate 或请求校验"]
+    ENV["<b>环境变量 / .env / 默认值</b><br/>PORT 等启动参数"] --> SET["<b>启动时调用 Settings()</b><br/>先选择来源，再解析并校验"]
     LOAD --> VALID{"Pydantic 校验通过？"}
     SET --> VALID
-    VALID -- "否" --> FAIL["构造失败或请求校验错误<br/>启动代码 / API 处理异常"]
-    VALID -- "是" --> MODEL["内存中的配置模型<br/>max_tokens / PORT 为整数"]
-    MODEL -- "显式构建内部数据" --> DC["dataclass / 引擎参数对象<br/>调度器读取已检查的字段"]
-    MODEL -- "model_dump / model_dump_json" --> OUTPUT["dict / JSON<br/>交给 API、日志或配置文件写入代码"]
+    VALID -- "否" --> FAIL["<b>构造失败或请求校验错误</b><br/>启动代码 / API 处理异常"]
+    VALID -- "是" --> MODEL["<b>内存中的配置模型</b><br/>max_tokens / PORT 为整数"]
+    MODEL -- "显式构建内部数据" --> DC["<b>dataclass / 引擎参数对象</b><br/>调度器读取已检查的字段"]
+    MODEL -- "model_dump / model_dump_json" --> OUTPUT["<b>dict / JSON</b><br/>交给 API、日志或配置文件写入代码"]
 ```
 
 - **读取不等于校验**：JSON / YAML 解析器只负责读出数据；`BaseModel` 才按字段约束检查它。
@@ -70,7 +71,7 @@ Table: 本文的章节安排
 - **模型元数据**：模型名、量化方式、并行度、KV cache 配置在进程间传递时的形状；
 - **内部数据结构**：一次推理请求在引擎内部流转时携带的上下文。
 
-在 Java 里这件事由多个技术栈拼起来：Lombok / `record` 消除模板代码，Bean Validation 做校验，Jackson 做序列化，`@ConfigurationProperties` 做配置绑定。Python 则高度收敛——`@dataclass` 和 Pydantic 两个工具覆盖了绝大部分场景。看一眼 Pydantic 模型的定义：
+在 Java 里这件事由多个技术栈拼起来：Lombok / `record` 消除模板代码，Bean Validation 做校验，Jackson 做序列化，`@ConfigurationProperties` 做配置绑定。Python 则高度收敛——`@dataclass` 和 Pydantic 两个工具覆盖了绝大部分场景。
 
 ```python title='一个 Pydantic 模型 InferenceConfig：Literal、Annotated 与 Field 约束'
 from pydantic import BaseModel, Field
@@ -84,7 +85,7 @@ class InferenceConfig(BaseModel):
     top_p: float = 1.0
 ```
 
-这一个类定义同时做了三件事：
+上面这一个类定义同时做了三件事：
 
 1. **静态类型检查**：mypy/pyright 能检查代码中对 `InferenceConfig` 字段的使用；
 2. **运行时校验**：通过普通构造或 `model_validate()` 进入模型的数据，会按约束解析、转换并校验（`ge=1`、`le=32768`）；
@@ -203,8 +204,6 @@ class User:
 
 **`frozen` 与 `slots`**
 
-两个常用参数：
-
 ```python title='frozen=True 与 slots=True 两个常用参数'
 from dataclasses import dataclass
 
@@ -264,7 +263,10 @@ User(id="abc", name="Bob", email="not-an-email")
 #   value is not a valid email address
 ```
 
-注意两点：一是 `EmailStr` 需要安装可选依赖 `email-validator`（可用 `pip install 'pydantic[email]'`）；二是普通字段校验能**聚合多个错误**，而不是遇到第一个就中断——这正是[《类型信息的分发与消费》第四章](/python-type-information-distribution-and-consumption.html#四类型信息消费层下动态消费运行时如何读取类型注解)提到的"收集所有错误路径"。
+**说明**：
+
+1. `EmailStr` 需要安装可选依赖 `email-validator`（可用 `pip install 'pydantic[email]'`）。
+2. 普通字段校验能**聚合多个错误**，而不是遇到第一个就中断——这正是[《类型信息的分发与消费》第四章](/python-type-information-distribution-and-consumption.html#四类型信息消费层下动态消费运行时如何读取类型注解)提到的"收集所有错误路径"。
 
 **Field：默认值与约束**
 
@@ -386,7 +388,10 @@ print(config.model_dump(exclude_defaults=True))     # 排除值等于默认值�
 {'model_name': 'llama-3', 'backend': 'cuda'}
 ```
 
-另外两个常用选项：`exclude_unset=True` 排除没有显式设置的字段，`mode="json"` 把 `datetime`、`UUID` 等转成 JSON 可序列化的形式。
+另外两个常用选项：
+
+1. `exclude_unset=True`：排除没有显式设置的字段。
+2. `mode="json"`：把 `datetime`、`UUID` 等转成 JSON 可序列化的形式。
 
 `@dataclass` 也能序列化，但要自己动手，且不处理嵌套的非 JSON 原生类型：
 
@@ -469,8 +474,6 @@ with open("serving.yaml") as f:
 config = ServingConfig.model_validate(raw)   # 校验 + 转换 + 嵌套构建
 ```
 
-对应的 `serving.yaml`：
-
 ```yaml title='对应的 serving.yaml'
 model_name: meta-llama/Llama-3-8B
 dtype: bfloat16
@@ -532,8 +535,6 @@ print(settings.APP_NAME)
 print(settings.PORT)       # int，不是 str
 ```
 
-对应的 `.env`：
-
 ```text title='对应的 .env 文件'
 DEBUG=True
 PORT=9000
@@ -554,7 +555,7 @@ DATABASE_URL=postgresql://user:pass@localhost:5432/dbname
 
 最后这一条是配置契约最重要的性质：**把配置错误从运行期挪到启动期**。
 
-用上面的 `Settings` 和 `.env` 走一遍：假设启动命令是 `export PORT=7000; python app.py`，代码里写的是 `Settings()`（没有显式传值）。每个字段独立地从高到低找第一个有值的来源，然后把字符串转换成声明的类型：
+**例子**：沿用上面的 `Settings` 和 `.env`，假设启动命令是 `export PORT=7000; python app.py`，代码里写的是 `Settings()`（没有显式传值）。每个字段独立地从高到低找第一个有值的来源，然后把字符串转换成声明的类型：
 
 | 字段 | 显式传入 | 环境变量 | `.env` | 类默认值 | 最终取值 |
 |---|---|---|---|---|---|
@@ -570,16 +571,17 @@ Table: 一次 Settings() 里每个字段的取值来源
 来源选择和类型校验是两步。把例子中的环境变量改成 `PORT=hello`，即使 `.env` 仍有合法的 `9000`，也不会退回去重试：
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 360}}}%%
 %% 图：Settings 的来源覆盖与校验失败路径
 flowchart TB
-    INIT["显式传值<br/>本例没有 PORT"] --> PICK["按优先级合并来源<br/>高优先级覆盖同名字段"]
-    ENV["环境变量<br/>PORT = hello"] --> PICK
-    DOT[".env<br/>PORT = 9000"] --> PICK
-    DEFAULT["类默认值<br/>PORT = 8000"] --> PICK
-    PICK --> RAW["选中的 PORT 是 hello<br/>其余候选值已被覆盖"]
+    INIT["<b>显式传值</b><br/>本例没有 PORT"] --> PICK["<b>按优先级合并来源</b><br/>高优先级覆盖同名字段"]
+    ENV["<b>环境变量</b><br/>PORT = hello"] --> PICK
+    DOT["<b>.env</b><br/>PORT = 9000"] --> PICK
+    DEFAULT["<b>类默认值</b><br/>PORT = 8000"] --> PICK
+    PICK --> RAW["<b>合并结果</b><br/>• 选中的 PORT 是 hello<br/>• 其余候选值已被覆盖"]
     RAW --> CHECK{"能解析为 int？"}
-    CHECK -- "否" --> ERROR["抛 ValidationError<br/>不回退到 .env 或默认值"]
-    CHECK -- "是" --> SETTINGS["构建 Settings 对象<br/>交给服务启动代码"]
+    CHECK -- "否" --> ERROR["<b>抛 ValidationError</b><br/>不回退到 .env 或默认值"]
+    CHECK -- "是" --> SETTINGS["<b>构建 Settings 对象</b><br/>交给服务启动代码"]
 ```
 
 **多环境配置**
@@ -702,8 +704,8 @@ API 层用 Pydantic、引擎内部选轻量结构是常见做法，但不能据�
 
 反过来的两种常见错误：
 
-- **内部到处用 Pydantic**：每次构造对象都跑一遍校验，在每 token 都要构造对象的推理热路径上会成为可观的开销；
-- **边界用 dataclass**：外部脏数据长驱直入，错误在很深的调用栈里才暴露，排查成本极高。
+1. **内部到处用 Pydantic**：每次构造对象都跑一遍校验，在每 token 都要构造对象的推理热路径上会成为可观的开销；
+2. **边界用 dataclass**：外部脏数据长驱直入，错误在很深的调用栈里才暴露，排查成本极高。
 
 `attrs` 同样是成熟选择，支持转换器、校验器等能力；已有项目依赖它时，不必为了统一工具而迁移。选型要看现有模型能力和热路径的实际成本。
 
@@ -759,13 +761,13 @@ Table: Java 与 Python 数据契约对照
 
 Java 的编译期类型检查由语言工具链完成，JSON 解析和 Bean Validation 仍需各自的运行时框架；Python 的注解本身不强制检查，由静态工具和 Pydantic 等库分别消费。Pydantic v2 构建校验 Schema 并交给 `pydantic-core` 执行，这仍然是库提供的约束，不是把注解变成了 Python 语言的强制类型系统。
 
-对 AI-Infra 工程来说，实践上最值得记住的就三条：
+对 AI-Infra 工程，落到实践上是三条：
 
 1. **注解要写**，哪怕暂时不上 mypy——它首先是给人读的；
 2. **边界要校验**，用 Pydantic 挡住所有外部输入，让错误在启动时或入口处暴露；
 3. **热路径要干净**，内部传递用 `@dataclass`，不要在每 token 的循环里反复做运行时检查。
 
-再遇到 AI Infra 源码中的类型注解，就不会觉得是天书了。关键不是一次记住所有工具，而是理解每个工具解决的问题——在真实代码中遇到时能查到、能读懂、能用对。
+这些工具不必一次全记住，知道每个工具解决什么问题，在真实代码中遇到时能查到、能读懂、能用对。
 
 ## 五、自测
 
