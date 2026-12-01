@@ -2476,7 +2476,7 @@ PyTorch 保证几百万行 C++ 的质量，靠的是这三个文件代表的三�
 
 按系列约定，本篇给 mini-c10 补上：完整的 `CMakeLists.txt`（库、算子、Python 模块、gtest、ASan 选项、`compile_commands.json`）、`test/intrusive_ptr_test.cpp`、`test/dispatcher_test.cpp`、`.clang-format`，以及一个 lldb 会话。**先说清边界**：这些文件是按前面各篇的接口**设计**出来的骨架，没有在一个仓库里整体配置、编译、跑通过——已知的接缝包括：`CMakeLists.txt` 引用的 `Dispatcher.cpp` / `RegisterSchema.cpp` 前面各篇只给了头文件；[《多态与类型擦除》](/cpp-polymorphism-and-type-erasure.html)的 `IValue` 只装 `Tensor` / `int64` / `double` / `bool`，`dispatcher_test.cpp` 里若对 `int` 做 boxed 调用会因 `to<int>()` 未实例化而编译失败；sanitizer 选项要 `PUBLIC` 才能传给测试目标；导出的 `targets` 文件不是 `find_package` 的 Config 文件，还缺 `Config.cmake.in` 与 `find_dependency(Threads)`。把它当"照着补齐就能编"的清单读，而不是当已交付的可运行工程。
 
-**关于验证的说明。** 验证环境（macOS arm64）没有安装 CMake、Ninja、gtest 和 clang-format（`which cmake ninja clang-format` 均为空），只有 Apple clang 21 和 lldb。因此：所有 C++ 文件（从[《值、引用与所有权》](/cpp-value-semantics-ownership-and-raii.html)到[《并发、内存模型、TLS 与守卫》](/cpp-concurrency-memory-model-tls-and-guards.html)五篇约定的头文件的最小版本 + 本篇的两个测试文件）都用 `clang++ -std=c++17 -Wall -Wextra` 实际编译并运行过；gtest 用一个 40 行的桩头文件（只提供 `TEST`/`EXPECT_*`/`ASSERT_*`/`EXPECT_THROW` 宏和一个最简 `main`）代替，以验证测试文件的语法和逻辑，两个测试文件共 21 个测试全部通过；`CMakeLists.txt` **未经 cmake 实际配置**，它只用了本文第二章和第九章从 `c10/CMakeLists.txt`、`c10/test/CMakeLists.txt` 里读到的命令，逐条对照过；`.clang-format` 内容取自 PyTorch 的同名文件的子集。lldb 部分的限制在 6.5 节说明过。
+**关于验证的说明。** 验证在 macOS arm64、Apple clang 21 上做。所有 C++ 文件（从[《值、引用与所有权》](/cpp-value-semantics-ownership-and-raii.html)到[《并发、内存模型、TLS 与守卫》](/cpp-concurrency-memory-model-tls-and-guards.html)五篇约定的头文件的最小版本 + 本篇的两个测试文件）都用 `clang++ -std=c++17 -Wall -Wextra` 实际编译并运行过；gtest 用一个 40 行的桩头文件（只提供 `TEST`/`EXPECT_*`/`ASSERT_*`/`EXPECT_THROW` 宏和一个最简 `main`）代替，以验证测试文件的语法和逻辑，两个测试文件共 21 个测试全部通过；`CMakeLists.txt` **未经 cmake 实际配置**，它只用了本文第二章和第九章从 `c10/CMakeLists.txt`、`c10/test/CMakeLists.txt` 里读到的命令，逐条对照过；`.clang-format` 内容取自 PyTorch 的同名文件的子集。lldb 会话只执行到设断点这一步（13.4 节）。
 
 ### 1. `CMakeLists.txt`
 
@@ -2570,7 +2570,7 @@ if(BUILD_TEST)
       GIT_REPOSITORY https://github.com/google/googletest.git
       GIT_TAG        v1.14.0)
   set(INSTALL_GTEST OFF CACHE BOOL "" FORCE)   # 与 cmake/Dependencies.cmake 一致：gtest 只嵌进测试二进制
-  FetchContent_MakeAvailable(googletest)      # 未经实际验证（验证环境无网络、无 cmake）；PyTorch 用 third_party/ submodule
+  FetchContent_MakeAvailable(googletest)      # 未经实际验证；PyTorch 用 third_party/ submodule
 
   enable_testing()
   file(GLOB MINIC10_TEST_FILES CONFIGURE_DEPENDS test/*_test.cpp)
@@ -2979,7 +2979,7 @@ MINI_LIBRARY_IMPL(minic10, CPU, m) { m.impl("add", minic10::add_cpu); }
 MINI_LIBRARY_IMPL(minic10, Meta, m) { m.impl("add", minic10::add_meta); }
 ```
 
-会话的命令如下（`$` 是 shell，`(lldb)` 是调试器）。只有第一条 `breakpoint set` 实际执行过（输出见 6.5 节：解析到 `add.cpp:11:3`）；`process launch` 之后的步骤被验证环境的调试授权拦住、没有实际运行，所以这里**不贴会话输出**，只在注释里写每条命令该看到什么——这是示意，不是运行记录：
+会话的命令如下（`$` 是 shell，`(lldb)` 是调试器）。只有第一条 `breakpoint set` 实际执行过（输出见 6.5 节：解析到 `add.cpp:11:3`）；从 `process launch` 起的步骤没有运行，所以这里**不贴会话输出**，注释里写的是按源码推出的、每条命令该看到什么：
 
 ```text title="lldb 会话：从 add_cpu 断点到 kernel 的命令与各步该看到的内容（示意）"
 $ lldb ./build/hello
