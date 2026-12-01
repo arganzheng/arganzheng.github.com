@@ -313,7 +313,7 @@ MTP 的接受率高于 EAGLE 的第 1 个草稿（0.85–0.9 vs 约 0.8），因
 
 [《现代 LLM 结构》的投机解码篇](/speculative-decoding-draft-verify-and-payoff.html) 的结论：$$B(\gamma + 1) \gtrsim \text{ridge}$$ 时验证进入 compute-bound，加速比下降甚至低于 1。树把 $$\gamma + 1$$ 换成 $$N_{tree}$$，约束更紧。对高吞吐、大 batch 的服务负载，投机解码要么关掉，要么缩小到 $$\gamma = 1$$–$$2$$ 的链式草稿。这是投机解码在**延迟优化**（batch 小、单请求快）上有用、在**吞吐优化**（batch 大、总 token/s 高）上用处有限的原因——两个目标用不同的工具。
 
-折中办法是**动态投机**——按当前 batch 大小调整 $$\gamma$$ 或关闭投机（vLLM 的 `speculative_disable_by_batch_size`）。
+折中办法是**动态投机**——按当前 batch 大小调整 $$\gamma$$ 或关闭投机。
 
 ### 2. 短输出
 
