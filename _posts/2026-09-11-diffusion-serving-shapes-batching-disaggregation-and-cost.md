@@ -38,6 +38,7 @@ POST /v1/videos（异步 job）" --> API["<b>API 层</b><br/>• 参数校验<br
         TE["<b>文本编码器</b><br/>• 可共享 / CPU / 独立 stage<br/>• + embedding 缓存"] --> DIT["<b>DiT × T</b><br/>+ 附件：LoRA / ControlNet"] --> VAE["<b>VAE 解码</b><br/>（独立 stage / Parallel VAE）"]
     end
     POOL1 --> STAGES
+    POOL2 --> STAGES
     STAGES --> STORE["<b>对象存储</b><br/>• 图片 / 视频文件<br/>• 进度<br/>• 预览"]
     STORE -- "b64 / URL / 轮询" --> CLIENT
     METER["计量：GPU·秒 → 价格"] -.-> API
