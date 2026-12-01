@@ -1538,6 +1538,14 @@ payload 是一个嵌套 union（类定义末尾）：
 
 一个 `IValue` 是 16 字节：8 字节 payload、4 字节 tag、4 字节对齐填充。没有堆分配（除非装的类型本身在堆上）。
 
+![IValue 的 16 字节布局与装入三种值时的内存](/img/in-post/cpp-polymorphism-ivalue-layout.svg)
+
+**说明**：
+
+- `payload` 的六个成员都从偏移 0 开始，占的字节数不同；哪一个有效由偏移 8 处的 `tag` 决定。
+- 装 `int64_t` 时值直接放在 `payload` 里，没有堆对象。
+- 装 `Tensor` 和装 `String` 时，`payload` 里都是一个 8 字节指针，指向带 `combined_refcount_` 的堆对象。`Tensor` 走 `as_tensor`，`String` 走 `as_intrusive_ptr`。
+
 `IValue` 的类型集合是**封闭的**：能装什么由 `TORCH_FORALL_TAGS` 这张表写死，加一种类型要改这张表和一批 `isX` / `toX`；用户自定义类只能走 `Object`、`Capsule` 这两个通用 tag。算子 schema 里能出现的类型也因此只有固定的一组。
 
 > [!NOTE] 与 Java 对照：Object 与 IValue
