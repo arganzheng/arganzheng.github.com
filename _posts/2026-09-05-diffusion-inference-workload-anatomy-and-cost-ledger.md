@@ -29,24 +29,14 @@ updated: 2026-11-14
 一次文生图 / 文生视频的生成是下面这条流水线：
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：一次文生图的三段流水线：文本编码器一次前向，DiT 去噪网络迭代几十步，VAE 解码器一次前向
 flowchart TB
-    P["prompt"] --> TE["`**① 文本编码器**
-T5-XXL / CLIP / LLM
-一次前向，几百 token
-FLUX：4.7B，512 token，~5 TFLOPs，~20 ms`"]
+    P["prompt"] --> TE["<b>① 文本编码器</b><br/>• T5-XXL / CLIP / LLM<br/>• 一次前向，几百 token<br/>• FLUX：4.7B，512 token，~5 TFLOPs，~20 ms"]
     TE -- "条件 c（$$[N_\text{txt}, d_\text{txt}]$$ 与池化向量）" --> DIT
-    Z["噪声 latent $$x_T$$
-FLUX 1024²：128×128×16"] --> DIT["`**② 去噪网络 DiT**
-每步：整张 latent 切成 N 个 token，一次完整前向
-FLUX：N = 4096 + 512 = 4608，74 TFLOPs / 步
-× 步数（28）× CFG 分支（1 或 2）
-2.1 PFLOPs，~4.7 s`"]
+    Z["<b>噪声 latent $$x_T$$</b><br/>FLUX 1024²：128×128×16"] --> DIT["<b>② 去噪网络 DiT</b><br/>• 每步：整张 latent 切成 N 个 token，一次完整前向<br/>• FLUX：N = 4096 + 512 = 4608，74 TFLOPs / 步 × 步数（28）× CFG 分支（1 或 2）<br/>• 2.1 PFLOPs，~4.7 s"]
     DIT -- "$$x_{t-1}$$" --> DIT
-    DIT -- "$$x_0$$ latent" --> VAE["`**③ VAE 解码器**
-卷积，一次前向
-FLUX：~5 TFLOPs，~0.1 s
-但全分辨率 fp32 特征图：2 GiB 峰值`"]
+    DIT -- "$$x_0$$ latent" --> VAE["<b>③ VAE 解码器</b><br/>• 卷积，一次前向<br/>• FLUX：~5 TFLOPs，~0.1 s<br/>• 但全分辨率 fp32 特征图：2 GiB 峰值"]
     VAE --> IMG["1024² 图像"]
 
     classDef text fill:#eefaf0,stroke:#4d9a5c,color:#222
@@ -68,7 +58,7 @@ FLUX：~5 TFLOPs，~0.1 s
 
 Table: FLUX.1-dev 一次生成三段的账
 
-三个结论：
+**结论**：
 
 - **算力全在 DiT**。文本编码器与 VAE 加起来不到 1% 的 FLOPs、3% 的时间。后面八篇的所有"加速"都是在加速 DiT 的那 28 次前向；文本编码器与 VAE 只在显存（它们的权重要不要常驻）与 VAE 解码的激活峰值上出现。
 - **一次 DiT 前向就是 compute-bound**。74 TFLOPs 除以读一遍 22 GiB 权重，算术强度 3,100 FLOP/字节，H100 的拐点是 295。不需要 batch，单请求就在算力屋顶上——这是与 LLM decode（强度 ≈ 1，batch 到约 300 才到拐点）最根本的差别。
@@ -125,7 +115,7 @@ Table: 记账符号与 FLUX.1-dev 的取值
 
 Table: FLUX 1024² 一步里经手的十样东西
 
-四条读法：
+**说明**：
 
 1. **跨步活下来的只有第 1 行和第 3 行。**第 3 行是文本编码器的输出，一次生成只算一遍；其余每一行每步从头重算。这就是"没有 KV cache"的准确含义：不是忘了做缓存，是**没有可以当键的东西**——每步的输入 $$x_t$$ 都是刚算出来的新值。
 2. **"同时活着"的峰值不在最大的那一行上。**第 4 行的残差流 24 MiB 整个前向都在，第 6、8 行各只在一层里活着。按一层里同时存活约十份 $$[N, d]$$ 张量估，峰值 270 MiB——[第五章](#五字节账权重激活与没有-kv-cache)那个数就是这么来的。
@@ -247,12 +237,12 @@ Table: FLUX.1-dev 1024² 28 步的 σ 序列（节选）
 ### 4. 一步的时间线
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：一个去噪步的时间线：时间步 embedding → 57 个 block 的 attention + MLP → 预测 ε / v → 采样器 → x_{t-1}
 flowchart TB
     subgraph STEP["一个去噪步（FLUX，无 CFG）"]
         direction TB
-        IN["$$x_t, t, c$$"] --> EMB["时间步 embedding + adaLN 调制向量
-（1 个 token 的 MLP，忽略）"]
+        IN["$$x_t, t, c$$"] --> EMB["<b>时间步 embedding + adaLN 调制向量</b><br/>（1 个 token 的 MLP，忽略）"]
         EMB --> B1["block 1：attention + MLP（4 个 GEMM + 1 个 attention + 十几个小算子）"]
         B1 --> B2["block 2 … block 57：同上，共 57 层"]
         B2 --> OUT["预测 $$\epsilon$$ / v：[N, c·p²]"]
@@ -334,6 +324,7 @@ for i in range(N):
 $$P_\text{tok}$$ 要从 block 的结构里数出来。FLUX.1-dev 的 transformer（diffusers `FluxTransformer2DModel`）由 19 个**双流块**（`FluxTransformerBlock`）接 38 个**单流块**（`FluxSingleTransformerBlock`）组成：
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：FLUX 的两种 block：双流块里图像与文本各走一套权重、只在 attention 里拼接，单流块里两种 token 拼成一个序列共用一套权重
 flowchart TB
     subgraph DS["双流块 × 19"]
@@ -342,8 +333,8 @@ flowchart TB
         TXT["文本 token [512, d]"] --> NT["<b>norm1_context（adaLN）</b>"] --> QT["<b>add_q / k / v_proj</b><br/>$$3d^2$$"]
         QI --> JA["联合 attention：两段拼成 4608 个 token"]
         QT --> JA
-        JA --> OI["<b>图像流</b><br/>to_out $$d^2$$ → gate → 残差<br/>ff：d → 4d → d，$$8d^2$$ → gate → 残差"]
-        JA --> OT["<b>文本流</b><br/>to_add_out $$d^2$$ → gate → 残差<br/>ff_context $$8d^2$$ → gate → 残差"]
+        JA --> OI["<b>图像流</b><br/>• to_out $$d^2$$ → gate → 残差<br/>• ff：d → 4d → d，$$8d^2$$ → gate → 残差"]
+        JA --> OT["<b>文本流</b><br/>• to_add_out $$d^2$$ → gate → 残差<br/>• ff_context $$8d^2$$ → gate → 残差"]
     end
     subgraph SS["单流块 × 38"]
         direction TB
@@ -381,7 +372,7 @@ Table: FLUX 一个 token 在一个 block 里经过的参数
 
 ### 3. $$P_\text{tok} \ne P$$
 
-这里有一个容易算错的地方：**FLOPs 用的不是参数量 $$P$$，而是一个 token 真正经过的参数量 $$P_\text{tok}$$**。FLUX.1-dev 有 11.9B 参数，但：
+**FLOPs 用的不是参数量 $$P$$，而是一个 token 真正经过的参数量 $$P_\text{tok}$$**，这里容易算错。FLUX.1-dev 有 11.9B 参数，但：
 
 - 19 个双流块里，图像 token 只过图像流的权重（$$12 d^2$$：QKV 与输出投影 $$4d^2$$、MLP $$8d^2$$），文本 token 只过文本流的；两条流各 $$12 d^2$$，一个 token 只走一条；
 - adaLN 调制的线性层（每个双流块两条流各 $$6 d^2$$、每个单流块 $$3 d^2$$，合计 3.2B）只处理**一个**条件向量（时间步 + 池化文本），不随 $$N$$ 放大，FLOPs 可忽略——但权重字节数照算。
@@ -429,7 +420,7 @@ Table: 五个模型的 P 与 P_tok
 
 Table: 五个模型的每步账
 
-两点：
+**说明**：
 
 - **图像模型的 attention 占 20–30%**，是 GEMM 负载。SD3 的占比比 FLUX 高，因为它的 $$d$$ 小（1536）——线性项 $$\propto P_\text{tok} \propto L d^2$$，attention 项 $$\propto L d$$，$$d$$ 越小 attention 相对越大。
 - **视频模型的 attention 占 70–90%**。Wan 一步 6.5 PFLOPs 里 4.7 P 是 attention；HunyuanVideo 129 帧的 attention 是线性项的 6.5 倍。按 $$4 L N^2 d$$ 算：$$4 \times 60 \times 119{,}056^2 \times 3072 = 10.5$$ P，一步 12.1 P，50 步 604 P（算法地图 《[多模态（08）：Latent diffusion、DiT 与文生图配方](/latent-diffusion-dit-and-text-to-image-recipes.html)》的成本一节给出的就是这笔账的粗略版本）。视频生成的 attention 比直觉更重——早期的粗估常把它当作"与线性项相当"，差了一个 6 倍。
@@ -512,16 +503,14 @@ $$
 H100 的拐点是 $$989 \text{ TFLOPS} / 3.35 \text{ TB/s} = 295$$。3,100 在拐点右边十倍——**算力屋顶**。对照 LLM decode：每生成一个 token 读一遍权重、做 $$2P$$ FLOPs、读 $$2P$$ 字节（BF16 每参数 2 字节），强度 $$= 1 \cdot (\text{batch})$$，batch 1 时是 1，要到 batch 约 295 才到拐点。
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：H100 roofline 上的位置：LLM decode 在带宽屋顶，DiT 一次前向强度 3,100 在算力屋顶，视频 DiT 更深
 flowchart TB
     subgraph ROOF["H100 roofline 上的位置（算术强度从低到高）"]
         direction TB
-        A["LLM decode，batch 1：强度 1
-带宽屋顶：读 14 GB 权重 = 4 ms / token"] --- K["拐点 295 FLOP/字节（989 T / 3.35 TB/s）"]
-        K --- B["DiT 一次前向，batch 1：强度 3,100（FLUX）
-算力屋顶：74 T / 989 T = 75 ms（100% MFU）"]
-        B --- C["视频 DiT 一次前向：强度 240,000（Wan）
-attention 主导，更深地在算力屋顶上"]
+        A["<b>LLM decode，batch 1</b><br/>• 强度 1<br/>• 带宽屋顶：读 14 GB 权重 = 4 ms / token"] --- K["拐点 295 FLOP/字节（989 T / 3.35 TB/s）"]
+        K --- B["<b>DiT 一次前向，batch 1</b><br/>• 强度 3,100（FLUX）<br/>• 算力屋顶：74 T / 989 T = 75 ms（100% MFU）"]
+        B --- C["<b>视频 DiT 一次前向</b><br/>• 强度 240,000（Wan）<br/>• attention 主导，更深地在算力屋顶上"]
     end
     classDef mem fill:#eef6ff,stroke:#5b8fd6,color:#222
     classDef comp fill:#fff7e0,stroke:#c98a00,color:#222
@@ -583,7 +572,9 @@ Table: 五个模型的每步时间与 DiT 段时间
 
 Table: 五个模型三段的时间
 
-文本编码器按 MFU 0.22（小 batch prefill）、VAE 按 0.05（fp32 卷积、memory-bound）估。两点值得记：
+文本编码器按 MFU 0.22（小 batch prefill）、VAE 按 0.05（fp32 卷积、memory-bound）估。
+
+**说明**：
 
 - **VAE 解码 100 ms 不可忽视**——当 DiT 段被蒸馏到 4 步（[《少步与自回归》](/few-step-and-autoregressive-video-generation-systems.html)：FLUX-schnell 0.67 s）时，VAE 的 0.1 s 变成 13%，文本编码器的 22 ms 变成 3%。少步模型的优化对象会移到这两段。
 - **视频的 VAE 解码是秒级**：Wan 7 s、HunyuanVideo 12 s，且要分块。在多卡把 DiT 段压到几分钟之后，VAE 解码的几秒与它的分块 / 并行开始进入账（[《多卡并行》](/multi-gpu-diffusion-parallelism-usp-cfg-pipefusion.html)的 Parallel VAE、[《serving 形态》](/diffusion-serving-shapes-batching-disaggregation-and-cost.html)的 VAE stage 分离）。
@@ -718,7 +709,7 @@ FLUX 默认账的输出（节选）：
   本次生成 = LLM 的 149× FLOPs，0.8× 时间
 ```
 
-脚本里有四个经验常数，值得知道来源：
+脚本里有四个经验常数：
 
 1. DiT 的 MFU 默认 0.45（xDiT 实测反推：eager 0.31、compile 0.49）；
 2. VAE 解码 4.8 MFLOP / 像素、MFU 0.05；
