@@ -245,7 +245,7 @@ Table: Volcano 的 action 列表
 
 plugin 是"按什么规则"，`volcano pkg/scheduler/plugins/` 下每个目录一个，通过在 `OnSessionOpen` 里向 Session 注册回调来参与决定。tiers 是优先级层：第一层的 plugin 先表态，有明确结论就不再问第二层。
 
-`allocate` 的骨架在 `volcano pkg/scheduler/actions/allocate/allocate.go` 的 `Action.Execute` 注释里写得很清楚（"1. pick a queue … 5. use ssn.NodeOrderFn to judge the best node"）。关键的 gang 语义在 `allocateResourcesForTasks`：它为 Job 新建一个 `framework.Statement`（`volcano pkg/scheduler/framework/statement.go`），逐个 task 调用 `Statement.Allocate`（在快照上扣资源、记录操作但不真正绑定），每放下一个 task 就检查一次 ready，达到就停。循环结束后有三个出口：`ssn.JobReady(job)` 满足就 `Statement.Commit`（真正发出绑定，没处理完的 task 随 Job 放回队列）；没 ready 但 `ssn.JobPipelined(job)` 满足，Statement 既不提交也不回滚，预占只在本 Session 内有效；两者都不满足就 `Statement.Discard`（回滚快照，什么都没发生）。这就是 gang 的实现：**模拟分配 + 整组达到阈值才提交**。`JobReady` 与 `JobPipelined` 的区别是，pipelined 允许 task 排到正在释放资源的节点上等（`Statement.Pipeline`），为 preempt/reclaim 之后的分配留位置。
+`allocate` 的骨架在 `volcano pkg/scheduler/actions/allocate/allocate.go` 的 `Action.Execute` 注释里写得很清楚（"1. pick a queue … 5. use ssn.NodeOrderFn to judge the best node"）。关键的 gang 语义在 `allocateResourcesForTasks`：它为 Job 新建一个 `framework.Statement`（`volcano pkg/scheduler/framework/statement.go`），逐个 task 调用 `Statement.Allocate`（在快照上扣资源、记录操作但不真正绑定），每放下一个 task 就检查一次 ready，达到就停；有 task 过滤后没有节点、缺它已凑不够时也停（`NeedContinueAllocating`，`minMember` 等于全部 task 数时第一次失败就停）。循环结束后有三个出口：`ssn.JobReady(job)` 满足就 `Statement.Commit`（真正发出绑定，没处理完的 task 随 Job 放回队列）；没 ready 但 `ssn.JobPipelined(job)` 满足，Statement 既不提交也不回滚，预占只在本 Session 内有效；两者都不满足就 `Statement.Discard`（回滚快照，什么都没发生）。这就是 gang 的实现：**模拟分配 + 整组达到阈值才提交**。`JobReady` 与 `JobPipelined` 的区别是，pipelined 允许 task 排到正在释放资源的节点上等（`Statement.Pipeline`），为 preempt/reclaim 之后的分配留位置。
 
 ![Session 快照、Statement 与 SchedulerCache 在 Allocate、Commit、Discard 前后的内容](/img/in-post/ai-job-scheduling-statement-states.svg)
 
@@ -266,7 +266,7 @@ flowchart TB
     HasNode -->|"是"| Alloc["<b>Statement.Allocate</b><br/>快照上扣资源、记一笔操作"]
     HasNode -->|"否，但有节点正在释放"| Pipe["<b>Statement.Pipeline</b><br/>记为 pipelined，等资源释放"]
     HasNode -->|"否"| Skip["该 task 本轮无处可放"]
-    Alloc --> More{"还没 ready<br/>且还有 task？"}
+    Alloc --> More{"还没 ready、<br/>还有 task<br/>且仍可能凑够？"}
     Pipe --> More
     Skip --> More
     More -->|"是"| NextTask
