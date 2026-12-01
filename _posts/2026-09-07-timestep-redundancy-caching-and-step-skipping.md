@@ -310,7 +310,7 @@ SGLang 的 **CFG gating**（`--cfg-gate-step 0.5`）是另一种利用冗余的�
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
-%% 图：跨步缓存 hook 的结构：pre-forward 算信号并决策，全算则保存残差，复用则输出 = 输入 + 缓存残差，状态在请求边界 reset
+%% 图：跨步缓存 hook 的结构：pre-forward 算信号并决策，全算则保存残差，复用则输出 = 输入 + 缓存残差，状态在请求边界 reset（xDiT 除外）
 flowchart TB
     subgraph HOOK["transformer.forward 的外层 hook"]
         direction TB
@@ -320,7 +320,7 @@ flowchart TB
     end
     STATE["<b>状态</b><br/>• 缓存残差（每 CFG 分支一份）<br/>• 上次信号值<br/>• 累积量<br/>• 步计数（首末步保护）"] <--> PRE
     STATE <--> SAVE
-    RESET["<b>请求边界：reset</b><br/>• SGLang、vLLM-Omni：请求开始<br/>• diffusers：pipeline 结束"] --> STATE
+    RESET["<b>请求边界：reset</b><br/>• SGLang、vLLM-Omni：请求开始<br/>• diffusers：pipeline 结束<br/>• xDiT：没有按请求的 reset"] --> STATE
 
     classDef st fill:#eef6ff,stroke:#5b8fd6,color:#222
     class STATE,RESET st
