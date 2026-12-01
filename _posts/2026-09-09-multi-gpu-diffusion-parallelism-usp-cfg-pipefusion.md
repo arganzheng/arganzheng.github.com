@@ -343,6 +343,15 @@ flowchart LR
 
 流水线的气泡 $$\frac{p-1}{M+p-1}$$ 在单步内不小，但扩散有几十步、步与步之间可以**连续流水**（下一步的第一个 patch 紧接着本步的最后一个 patch 进入 stage 1，因为它用的是 stale K / V、不必等本步全部完成）——气泡只在整个生成的首尾出现一次。这是 PipeFusion 比 LLM 的流水线并行更好用的原因：LLM 的 decode 每步只有一个 token、流水线填不满；扩散每步有 $$M$$ 个 patch、几十步连续。
 
+![PipeFusion 的 K / V 槽位：本步与上一步](/img/in-post/multi-gpu-diffusion-pipefusion-kv-slots.svg)
+
+**说明**：
+
+- 例子是 FLUX 1024²：4096 个图像 token 切成 4 个 patch，每段 1024；文本 token 的 K / V 不进这个缓存，按 xDiT 的 `CacheManager` 画（不叠加序列并行）。
+- 每层先把当前 patch 的 K / V 写进自己的槽位，再把整段交给 attention：图像侧的 Q 只有一个 patch，K / V 是全部 4096 个图像 token。
+- 排在当前 patch 之前的槽位是本步刚写的，排在之后的才是上一步的值；所以 P1 的 K / V 里有 3/4 是 stale，P4 的全是本步的。
+- 四个 stage 各存各的层，同一时刻槽位的新旧不同：时刻 4，S1 已全部换成本步，S4 只换了 P1。
+
 PipeFusion 的适用面：**弱互联**——PCIe、以太网、跨节点。xDiT 的两台 8×L40 实验：1024² 上 Ulysses 4 × PipeFusion 4 让 16 卡比 8 卡再快 1.16 倍（Ulysses 在节点内、PipeFusion 跨节点）；4096² 上 Ulysses 2 × Ring 2 × PipeFusion 4 快 1.9 倍。NVLink 上不用它（USP 更好，PipeFusion 有气泡与 stale 误差）。**少步模型不用它**（[《少步与自回归》](/few-step-and-autoregressive-video-generation-systems.html)：4 步之间无相似性，stale K / V 误差大；xDiT 对 FLUX-schnell 不用 PipeFusion）。
 
 ## 七、Parallel VAE 与 FSDP
