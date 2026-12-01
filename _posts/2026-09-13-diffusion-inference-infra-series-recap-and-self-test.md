@@ -400,7 +400,7 @@ Table: 常见误区与正确说法
 
    <details markdown="1"><summary>答案</summary>
 
-   每层 $$4 \times \frac{7}{64} \times 774 \text{ MB} = 339$$ MB，40 层 13.5 GB；300 GB/s 下约 45 ms，占 3.6 s 的 1% 左右——视频上 SP 接近线性的原因。对比 TP 8：$$4 \times \frac{7}{8} \times 774 = 2.7$$ GB / 层，108 GB / 步，0.4–0.6 s，10–15% 且在关键路径。
+   每层 $$4 \times \frac{7}{64} \times 774 \text{ MB} = 339$$ MB，40 层 13.5 GB；300 GB/s 下约 45 ms，占 3.6 s 的 1% 左右——视频上 SP 接近线性的原因。对比 TP 8：$$4 \times \frac{7}{8} \times 774 = 2.7$$ GB / 层，108 GB / 步，约 0.4 s，约 10% 且在关键路径。
 
    </details>
 

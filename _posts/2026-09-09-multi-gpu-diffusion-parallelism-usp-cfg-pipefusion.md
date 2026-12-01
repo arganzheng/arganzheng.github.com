@@ -65,7 +65,7 @@ flowchart TB
 
 | 刀法 | 每层通信 | FLUX 每步（$$p=4$$） | Wan 每步（$$p=8$$） | 能否与计算重叠 | 权重 | 适合的互联 |
 |---|---|---|---|---|---|---|
-| **张量并行** | 2 次 all-reduce：$$4\frac{p-1}{p} N d$$ | 4.8 GB | 186 GB | 难（在关键路径上） | 切 $$1/p$$ | NVLink |
+| **张量并行** | 2 次 all-reduce：$$4\frac{p-1}{p} N d$$ | 4.8 GB | 108 GB | 难（在关键路径上） | 切 $$1/p$$ | NVLink |
 | **Ulysses** | 4 次 all-to-all：$$4\frac{p-1}{p^2} N d$$ | 1.2 GB | 13.5 GB | 部分 | 复制 | NVLink（all-to-all 对拓扑敏感） |
 | **Ring** | K / V 绕环：$$2\frac{p-1}{p} N d$$ | 2.4 GB | 54 GB | **是**（与分块 attention 重叠） | 复制 | NVLink / 跨节点 |
 | **CFG 并行** | 每步一次：$$N_\text{img} c p^2$$ | 0.5 MB | 10 MB | — | 复制 | 任何 |
@@ -182,7 +182,7 @@ Table: FLUX 4 卡 Ulysses 的时间拆账
 
 ### 2. 通信量
 
-ring all-reduce 每卡收发 $$2\frac{p-1}{p}$$ 倍张量大小，每层两次：$$4\frac{p-1}{p} N d \times 2$$ 字节。FLUX $$p = 4$$：$$4 \times 0.75 \times 28 \text{ MB} = 85$$ MB / 层，57 层 4.8 GB / 步；NVLink（H100 每卡 900 GB/s 双向，all-reduce 有效约 300 GB/s）16 ms——对比 4 卡每步计算约 40 ms，通信占 30% 且在关键路径上。Wan $$p = 8$$：$$4 \times 0.875 \times 774 = 2.7$$ GB / 层，40 层 108 GB / 步（表里按 $$p = 8$$ 的 186 GB 含双流修正），0.4–0.6 s——对比每步计算 3.6 s，10–15%。
+ring all-reduce 每卡收发 $$2\frac{p-1}{p}$$ 倍张量大小，每层两次：$$4\frac{p-1}{p} N d \times 2$$ 字节。FLUX $$p = 4$$：$$4 \times 0.75 \times 28 \text{ MB} = 85$$ MB / 层，57 层 4.8 GB / 步；NVLink（H100 每卡 900 GB/s 双向，all-reduce 有效约 300 GB/s）16 ms——对比 4 卡每步计算约 40 ms，通信占 30% 且在关键路径上。Wan $$p = 8$$：$$4 \times 0.875 \times 774 = 2.7$$ GB / 层，40 层 108 GB / 步，约 0.4 s——对比每步计算 3.6 s，约 10%。
 
 ### 3. 何时仍是首选
 
