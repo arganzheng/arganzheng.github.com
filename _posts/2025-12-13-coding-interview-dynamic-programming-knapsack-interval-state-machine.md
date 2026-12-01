@@ -57,6 +57,7 @@ for (int x : items) for (int c = x; c <= cap; c++) f[c] = op(f[c], f[c - x]);
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 330}}}%%
+%% 图：0/1 背包与完全背包的依赖方向和一维遍历顺序
 flowchart TB
     A["二维 f[i][c]：前 i 个物品、容量 c"] --> B["<b>0/1</b><br/>• f[i][c] = f[i−1][c] ∘ f[i−1][c−x]<br/>• 依赖上一行"]
     A --> C["<b>完全</b><br/>• f[i][c] = f[i−1][c] ∘ f[i][c−x]<br/>• 依赖本行左侧（已含物品 i）"]
@@ -163,6 +164,7 @@ static boolean canPartition(int[] nums) {
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：LC 518 逐种硬币更新 f 数组的过程
 flowchart TB
     A["amount=5，coins=[1,2,5]，f=[1,0,0,0,0,0]"] --> B["<b>硬币 1</b><br/>• f[a] += f[a−1] 正序<br/>• f=[1,1,1,1,1,1]（只用 1 元，每个金额一种）"]
     B --> C["<b>硬币 2</b><br/>• f[2]+=f[0]=2 f[3]+=f[1]=2 f[4]+=f[2]=3 f[5]+=f[3]=3<br/>• f=[1,1,2,2,3,3]"]
@@ -204,6 +206,7 @@ $$
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：LC 312 枚举最后戳破的气球的取值比较
 flowchart TB
     A["<b>输入与目标</b><br/>• a = [1, 3, 1, 5, 8, 1]（补哨兵），求 f[0][5]<br/>• 枚举 (0,5) 里最后戳的 k"] --> B["k=1 (3)：f[0][1] + f[1][5] + 1·3·1"]
     B --> C["k=2 (1)：f[0][2] + f[2][5] + 1·1·1"]
@@ -257,6 +260,7 @@ static int maxCoins(int[] nums) {
 $$j$$ 倒序更新可以复用一维数组。$$k \ge n/2$$ 时交易次数不受限，退化成 LC 122（所有上坡都吃）。
 
 ```mermaid
+%% 图：LC 188 最多两笔交易时 hold 与 free 的状态转移
 flowchart TB
     F0["<b>free[0] = 0</b><br/>还没交易"] -->|买 −p| H1["hold[1]"]
     H1 -->|卖 +p| F1["<b>free[1]</b><br>完成 1 笔"]

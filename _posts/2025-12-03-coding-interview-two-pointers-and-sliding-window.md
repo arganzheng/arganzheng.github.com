@@ -174,6 +174,7 @@ static int lengthOfLongestSubstring(String s) {
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：LC 76 窗口扩张、收缩与主动破坏的循环
 flowchart TB
     A["<b>right 进一个字符 c</b><br/>• need[c] > 0 ? missing-- : 无<br/>• need[c]--"] --> B{"missing == 0 ?"}
     B -- 否 --> A
@@ -275,6 +276,7 @@ static int characterReplacement(String s, int k) {
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：LC 15 在排好序的六个数上的对撞与去重过程
 flowchart TB
     A["排序：[-4, -1, -1, 0, 1, 2]"] --> B["<b>i=0 (-4)</b><br/>• lo=1, hi=5<br/>• -4-1+2=-3 &lt; 0 → lo++ … 全部 &lt; 0，无解"]
     B --> C["<b>i=1 (-1)</b><br/>• lo=2, hi=5<br/>• -1-1+2=0 ✓ 记录 [-1,-1,2]；lo→3, hi→4<br/>• -1+0+1=0 ✓ 记录 [-1,0,1]"]
@@ -347,6 +349,7 @@ static List<List<Integer>> threeSum(int[] nums) {
 **为什么双指针成立**：维护 `left_max`（`lo` 左侧含自身的最大）和 `right_max`。当 `height[lo] < height[hi]` 时，`right_max >= height[hi] > height[lo]`，且 `right_max` 只会更大，所以位置 `lo` 的水位由 `left_max` 决定——**右侧的具体情况已经不影响它**，可以放心结算 `lo`。对称地处理另一侧。
 
 ```mermaid
+%% 图：LC 42 对撞指针结算每格水量的过程
 flowchart TB
     A["height = [0,1,0,2,1,0,1,3,2,1,2,1]，lo=0, hi=11"] --> B["h[lo]=0 &lt; h[hi]=1：left_max=0，水 0，lo→1"]
     B --> C["h[1]=1 ≥ h[11]=1：处理右侧 right_max=1，水 0，hi→10"]

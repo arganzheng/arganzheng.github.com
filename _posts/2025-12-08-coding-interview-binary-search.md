@@ -83,6 +83,7 @@ static int upperBound(int[] a, int x) {
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：first_true 模板的区间收缩规则
 flowchart TB
     A["[lo, hi)：假 假 假 假 真 真 真"] --> B["mid 为假 → 答案在右：lo = mid + 1"]
     A --> C["mid 为真 → 答案在左（含 mid）：hi = mid"]
@@ -125,6 +126,7 @@ static int[] searchRange(int[] nums, int target) {
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：LC 33 在旋转数组上查找 0 的二分过程
 flowchart TB
     A["<b>初始状态</b><br/>• [4,5,6,7,0,1,2]，target=0<br/>• lo=0 hi=6 mid=3 (7)"] --> B{"nums[lo]=4 ≤ nums[mid]=7？<br>是 → 左段 [4,5,6,7] 有序"}
     B --> C{"4 ≤ 0 &lt; 7？否 → target 不在左段 → lo = mid+1 = 4"}
@@ -206,6 +208,7 @@ static int findMinRotated(int[] nums) {
 **答案二分**：直接求"最小的 $$k$$"不好算，但给定 $$k$$ 判断"能否在 $$h$$ 小时内吃完"很容易：$$\sum_i \lceil p_i / k \rceil \le h$$。$$k$$ 越大越容易——谓词单调。于是在 $$[1, \max p]$$ 上找第一个可行的 $$k$$。
 
 ```mermaid
+%% 图：LC 875 从最优化到判定再到二分的转化
 flowchart TB
     A["最优化：最小的 k 使得能吃完"] --> B["<b>判定：给定 k，能吃完吗？</b><br>sum(ceil(p/k)) ≤ h"]
     B --> C["k 越大越容易 → 谓词单调 假…假真…真"]
@@ -295,6 +298,7 @@ static int splitArray(int[] nums, int k) {
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：LC 378 值域二分的四次判定
 flowchart TB
     A["<b>输入</b><br/>• 矩阵 [1,5,9 / 10,11,13 / 12,13,15]，k=8<br/>• 值域 [1, 15]"] --> B["x=8：count_le=2 &lt; 8 → lo=9"]
     B --> C["x=12：count_le=6 &lt; 8 → lo=13"]
@@ -351,10 +355,13 @@ static int kthSmallestMatrix(int[][] matrix, int k) {
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：LC 4 在短数组上二分切分点的两轮过程
 flowchart TB
-    A["<b>初始状态</b><br/>• a = [1,3], b = [2]，m+n=3，half=2<br/>• lo=0 hi=2"] --> B["<b>i=1, j=1</b><br/>aLeft=1 aRight=3 bLeft=2 bRight=+∞"]
-    B --> C{"aLeft ≤ bRight ✓ 且 bLeft ≤ aRight ✓ → 合法"}
-    C --> D["总数奇 → 中位数 = max(aLeft, bLeft) = 2"]
+    A["<b>初始状态</b><br/>• a = [1,3], b = [2]，a 更长 → 交换成 a = [2], b = [1,3]<br/>• m=1, n=2，half=2<br/>• lo=0 hi=1"] --> B["<b>i=0, j=2</b><br/>aLeft=−∞ aRight=2 bLeft=3 bRight=+∞"]
+    B --> C{"bLeft=3 > aRight=2 → a 左边取少了"}
+    C -- "lo = i+1 = 1" --> E["<b>i=1, j=1</b><br/>aLeft=2 aRight=+∞ bLeft=1 bRight=3"]
+    E --> F{"aLeft ≤ bRight ✓ 且 bLeft ≤ aRight ✓ → 合法"}
+    F --> D["总数奇 → 中位数 = max(aLeft, bLeft) = 2"]
 ```
 
 <div class="code-tabs" markdown="1">

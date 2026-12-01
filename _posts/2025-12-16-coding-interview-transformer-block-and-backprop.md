@@ -34,6 +34,7 @@ Table: Transformer block 的出题方式、考点与追问
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：pre-LN Transformer block 的子层与残差连接
 flowchart TB
     X["x：(B, T, D)"] --> LN1["LayerNorm<sub>1</sub>"]
     LN1 --> ATT["<b>Multi-Head Attention</b><br/>• $$W_{qkv}$$ (D, 3D)<br/>• $$W_o$$ (D, D)"]
@@ -187,6 +188,7 @@ def layer_norm_backward(x, gamma, dout, eps=1e-5):
 ```
 
 ```mermaid
+%% 图：LayerNorm 反向公式中两个修正项的来源
 flowchart TB
     A["<b>$$d\hat{x} = \mathrm{dout} \odot \gamma$$</b><br>（如果 $$\mu$$、$$\sigma$$ 是常数，$$dx$$ 就是 $$d\hat{x} / \sigma$$）"] --> B["<b>但 $$\mu$$ 依赖每个 $$x_i$$：$$\partial \mu / \partial x_i = 1/N$$</b><br>→ 修正项 $$-\text{mean}(d\hat{x})$$：把'平移'方向的梯度扣掉"]
     B --> C["<b>$$\sigma$$ 也依赖每个 $$x_i$$：$$\partial \sigma / \partial x_i = \hat{x}_i / N$$</b><br>→ 修正项 $$-\hat{x} \cdot \text{mean}(d\hat{x} \odot \hat{x})$$：把'缩放'方向的梯度扣掉"]

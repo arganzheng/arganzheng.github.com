@@ -197,11 +197,11 @@ flowchart LR
 
 ## 要点
 
-**`get_type_hints()` 比 `__annotations__` 多做三件事**
+**`get_type_hints()` 比 `__annotations__` 多做四件事（补 `Optional` 限 3.10 及之前）**
 
 | 要点 | 细节 |
 |---|---|
-| 版本：`Protocol` 3.8、`X &#124; Y` 3.10、`ParamSpec` 3.10、`Self` 3.11 | `get_type_hints()` 比 `__annotations__` 多做三件事（解析字符串、合并 MRO、去 Optional） |
+| 版本：`Protocol` 3.8、`X &#124; Y` 3.10、`ParamSpec` 3.10、`Self` 3.11 | `get_type_hints()` 比 `__annotations__` 多做四件事（解析字符串、合并 MRO、去 `Annotated` 元数据、3.10 及之前补 `Optional`） |
 | `@runtime_checkable` 只查方法存在，不查签名 | |
 
 <!-- v -->

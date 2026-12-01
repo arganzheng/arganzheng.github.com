@@ -40,6 +40,7 @@ Table: 题面线索、对应做法与遍历顺序
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：二叉树递归的前序位置与后序位置
 flowchart TB
     A["dfs(node)"] --> B{"node 为空？"}
     B -- 是 --> C["返回基例：0 / True / None"]
@@ -186,6 +187,7 @@ static List<List<Integer>> levelOrder(TreeNode root) {
 **后序**：`dfs(node)` 返回"在 `node` 子树里找到的 `p` 或 `q`（或 LCA）"。如果左右都非空，说明 `p`、`q` 分居两侧，`node` 就是 LCA；只有一侧非空就返回那一侧；`node` 本身是 `p` 或 `q` 时直接返回自己（另一个一定在它子树里或另一侧，都不影响答案）。
 
 ```mermaid
+%% 图：LC 236 查询所用的示例二叉树
 flowchart TB
     R["root=3"] --> L5["5"]
     R --> R1["1"]
@@ -235,6 +237,7 @@ static TreeNode lowestCommonAncestor(TreeNode root, TreeNode p, TreeNode q) {
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：LC 105 前序指针与中序区间的递归拆分
 flowchart TB
     A["<b>输入与哈希表</b><br/>• pre = [3,9,20,15,7]<br/>• in = [9,3,15,20,7]<br/>• pos = {9:0, 3:1, 15:2, 20:3, 7:4}"] --> B["<b>rec(0,5)</b><br/>• 根 = pre[0]=3，mid = pos[3]=1<br/>• 左 = rec(0,1)，右 = rec(2,5)"]
     B --> C["<b>rec(0,1)</b><br/>• 根 = pre[1]=9，mid=0<br/>• 左 rec(0,0) 空，右 rec(1,1) 空"]
@@ -291,6 +294,7 @@ private static TreeNode rec(int[] pre, Map<Integer, Integer> pos, int lo, int hi
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：LC 124 各节点的返回值与全局最优的更新
 flowchart TB
     A["gain(15) = 15，gain(7) = 7"] --> B["<b>节点 20</b><br/>• l=15, r=7<br/>• 更新 best = 20+15+7 = 42<br/>• 返回 20 + max(15,7) = 35"]
     C["gain(9) = 9（best 候选 9）"] --> D["<b>节点 -10</b><br/>• l=9, r=35<br/>• 候选 -10+9+35 = 34 &lt; 42<br/>• 返回 -10+35 = 25"]

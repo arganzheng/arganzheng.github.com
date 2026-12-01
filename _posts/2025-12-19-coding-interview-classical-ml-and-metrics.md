@@ -54,6 +54,7 @@ def kmeans(X, k, iters, rng):
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：k-means 分配步与更新步的单调下降循环
 flowchart TB
     A["目标：$$J = \sum_i \lVert x_i - c_{\text{label}_i} \rVert^2$$"] --> B["<b>分配步</b><br/>• 固定中心，每个点选最近的中心<br/>• 对每个 i 单独最小化 → J 不增"]
     B --> C["<b>更新步</b><br/>• 固定分配，每簇中心 = 簇内均值<br/>• 均值是 $$\sum \lVert x - c \rVert^2$$ 的唯一最小点 → J 不增"]
@@ -147,6 +148,7 @@ def roc_auc(y_true, scores):
 **AUC = 随机一个正样本得分高于随机一个负样本的概率**（ROC 曲线下面积的另一种解释，Mann–Whitney U 统计量）。定义式是 $$O(n_+ n_-)$$ 双重循环；**秩法**：按分数排序后，每个正样本的秩减去它前面的正样本数就是"排在它下面的负样本数"，$$\sum_{\text{pos}} \text{rank} - \frac{n_+(n_+ + 1)}{2}$$ 是所有"正 > 负"对的个数，除以 $$n_+ n_-$$。并列分数算 0.5，对应取平均秩。配套脚本 20 组含大量并列的随机数据，秩法与 $$O(n^2)$$ 定义式误差 $$10^{-12}$$。
 
 ```mermaid
+%% 图：AUC 秩公式的推导步骤
 flowchart TB
     A["按 score 升序排列，给秩 1..n（并列取平均）"] --> B["正样本的秩之和 $$R_+$$"]
     B --> C["若所有正样本都排最前（最低分），$$R_+ = 1 + 2 + \dots + n_+ = n_+(n_+ + 1)/2$$"]
@@ -205,6 +207,7 @@ def conv2d(x, w, b=None, stride=1, pad=0):                       # w: (C_out, C_
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 360}}}%%
+%% 图：im2col 把卷积化为矩阵乘法的形状变化
 flowchart TB
     X["x：(N, C_in, H, W)"] -->|"pad、按 stride 取每个感受野"| COLS["<b>cols：(N·H_out·W_out, C_in·kh·kw)</b><br/>每行 = 一个输出位置的感受野展平"]
     W["w：(C_out, C_in, kh, kw)"] -->|"reshape"| WM["w_mat：(C_out, C_in·kh·kw)"]

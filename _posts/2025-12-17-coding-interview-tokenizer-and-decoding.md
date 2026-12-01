@@ -64,6 +64,7 @@ def _merge(sym, pair):                                           # 把元组里�
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：BPE 训练语料上的逐次合并过程
 flowchart TB
     A["<b>语料</b><br/>• low×5 lower×2 newest×6 widest×3<br/>• 拆成字符 + </w>"] --> B["统计相邻对：(t, </w>) 出现 9 次最多 → 合并 t</w>"]
     B --> C["(s, t</w>) 9 次 → st</w>；(e, st</w>) 9 次 → est</w>"]
@@ -104,6 +105,7 @@ logits 到 token 的流水线：
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：从 logits 到采样 token 的处理流水线
 flowchart TB
     L["logits (V,)"] --> R["repetition penalty：已出现 token 的 logit 往'更不可能'推"]
     R --> T["<b>temperature：logits / T</b><br/>T→0 贪心，T=1 原分布，T&gt;1 更平"]

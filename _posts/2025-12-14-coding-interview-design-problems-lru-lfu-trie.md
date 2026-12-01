@@ -46,6 +46,7 @@ Table: 题面线索、结构组合与每个操作的做法
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 260}}}%%
+%% 图：LRU 缓存的哈希表、双向链表与两个操作
 flowchart TB
     subgraph M["map：key → 节点"]
         K3["3"] ; K1["1"] ; K2["2"]
@@ -189,6 +190,7 @@ static class LRUCache {
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：LFU 缓存的频次桶与 min_freq 随操作的变化
 flowchart TB
     A["put(1) put(2)：buckets = {1: [1, 2]}，min_freq=1"] --> B["<b>get(1)：1 从桶 1 移到桶 2</b><br>buckets = {1: [2], 2: [1]}，min_freq 仍 1"]
     B --> C["<b>put(3)（满）：淘汰 buckets[1] 头部 = 2</b><br/>buckets = {1: [3], 2: [1]}，min_freq=1"]
@@ -382,6 +384,7 @@ static class Trie {
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 320}}}%%
+%% 图：LC 212 沿 Trie 剪枝的网格 DFS 流程
 flowchart TB
     A["<b>words = [oath, pea, eat, rain]</b><br/>建成一棵 Trie<br/>root 下四条链：o-a-t-h · p-e-a · e-a-t · r-a-i-n"] --> B["从每个格子 DFS(i, j, node=root)"]
     B --> C["board[i][j] 不在 node.children → 返回（整条分支剪掉）"]
@@ -475,6 +478,7 @@ private static void dfs(char[][] b, int i, int j, TrieNode parent, List<String> 
 **结构**：动态数组存元素（`getRandom` 就是随机下标），哈希表存 `值 → 下标`（`insert` / `remove` 定位 $$O(1)$$）。**删除**是关键：数组中间删除是 $$O(n)$$，所以把**末尾元素换到被删位置**，再弹掉末尾——顺序不重要，随机性不受影响。
 
 ```mermaid
+%% 图：LC 380 删除元素时 vals 与 pos 的变化
 flowchart TB
     A["vals = [a, b, c, d]，pos = {a:0, b:1, c:2, d:3}"] --> B["remove(b)：i = pos[b] = 1，last = d"]
     B --> C["vals[1] = d，pos[d] = 1 → vals = [a, d, c, d]"]
@@ -552,6 +556,7 @@ static class RandomizedSet {
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：prefix(7) 与 add(3, d) 的下标跳转
 flowchart TB
     A["<b>tree[i] 覆盖 (i − lowbit(i), i]</b><br/>• tree[1]=(0,1] tree[2]=(0,2] tree[3]=(2,3] tree[4]=(0,4]<br/>• tree[5]=(4,5] tree[6]=(4,6] tree[7]=(6,7] tree[8]=(0,8]"] --> B["<b>prefix(7)</b><br/>• 7 → tree[7] (6,7]<br/>• 7−1=6 → tree[6] (4,6]<br/>• 6−2=4 → tree[4] (0,4]<br/>• 4−4=0 停；三段不重叠拼成 (0,7]"]
     B --> C["<b>add(3, d)</b><br/>• 3 → tree[3]<br/>• 3+1=4 → tree[4]<br/>• 4+4=8 → tree[8]<br/>• 8+8 &gt; n 停；所有覆盖位置 3 的区间都更新了"]
