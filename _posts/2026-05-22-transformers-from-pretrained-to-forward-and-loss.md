@@ -240,7 +240,7 @@ def apply_rotary_pos_emb(q, k, cos, sin, unsqueeze_dim=1):
     return q_embed, k_embed
 ```
 
-对一对 $$(x_1, x_2)$$，$$(x_1 \cos - x_2 \sin,\; x_2 \cos + x_1 \sin)$$ 正是二维旋转矩阵作用的结果——《[算法工程师的数学（03）：正交与旋转、特征值与 SVD——从 RoPE 到 LoRA](/orthogonal-rotation-svd-and-low-rank.html)》的 $$R_\theta$$ 用逐元素乘写出来了，没有任何矩阵乘。`LlamaModel.forward` 里 `position_embeddings = self.rotary_emb(hidden_states, position_ids)` **只算一次**，然后传给全部 24 层——cos / sin 与层无关。`rope_type != "default"` 时（Llama 3 的 `llama3`、长上下文的 `yarn`、`dynamic`）换的只是 `inv_freq` 的算法（`modeling_rope_utils.ROPE_INIT_FUNCTIONS`）和 `attention_scaling`，《[现代 LLM 结构（04）：Attention 变体与 KV cache](/attention-variants-and-kv-cache.html)》讨论的那些外推方法在代码里就是这张表的一项。
+对一对 $$(x_1, x_2)$$，$$(x_1 \cos - x_2 \sin,\; x_2 \cos + x_1 \sin)$$ 正是二维旋转矩阵作用的结果——《[算法工程师的数学（03）：正交与旋转、特征值与 SVD——从 RoPE 到 LoRA](/orthogonal-rotation-svd-and-low-rank.html)》的 $$R_\theta$$ 用逐元素乘写出来了，没有任何矩阵乘。`LlamaModel.forward` 里 `position_embeddings = self.rotary_emb(hidden_states, position_ids)` **只算一次**，然后传给全部 24 层——cos / sin 与层无关。`rope_type != "default"` 时（Llama 3 的 `llama3`、长上下文的 `yarn`、`dynamic`）换的只是 `inv_freq` 的算法（`modeling_rope_utils.ROPE_INIT_FUNCTIONS`）和 `attention_scaling`，《[现代 LLM 结构（03）：位置编码与外推](/positional-encoding-and-long-context.html)》讨论的那些外推方法在代码里就是这张表的一项。
 
 ### 4. MLP：一行
 
