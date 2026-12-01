@@ -302,7 +302,7 @@ flowchart TB
 | 训练第一步 loss 越低越好 | 随机模型只能给均匀分布，loss 应是 $$\ln V$$ | 远低于 $$\ln V$$ 是数据泄漏或 loss 算错 | [《从最大似然到交叉熵》](/from-maximum-likelihood-to-cross-entropy.html) |
 | 温度不影响模型之间的比较 | 同一个模型不同温度是不同的分布 | 比较必须固定采样设置；带温度要多跑几次报方差 | [《从最大似然到交叉熵》](/from-maximum-likelihood-to-cross-entropy.html) |
 | KL 是距离，方向无所谓 | KL 不对称，$$q$$ 表达能力不够时 forward 覆盖、reverse 收窄 | RLHF 用 reverse；"对齐降低多样性"要奖励形状配合，有熵上升的反例 | [《熵、交叉熵与 KL》](/entropy-cross-entropy-and-kl-to-dpo.html) |
-| 策略梯度减 baseline 会引入偏差 | $$\mathbb{E}_{\pi_\theta}[\nabla\log\pi_\theta] = 0$$ | 期望不变、方差降低；GRPO 减组均值同理 | [《导数、梯度与链式法则》](/derivatives-gradients-chain-rule-and-policy-gradient.html) |
+| 策略梯度减 baseline 会引入偏差 | $$\mathbb{E}_{\pi_\theta}[\nabla\log\pi_\theta] = 0$$ | $$b$$ 不依赖 $$y$$ 时期望不变；GRPO 的组均值含 $$y$$ 自己，估计缩 $$(1 - 1/G)$$ 倍 | [《导数、梯度与链式法则》](/derivatives-gradients-chain-rule-and-policy-gradient.html) |
 | HumanEval 差 3 个点是提升 | 164 题、80% 附近区间半宽 ±6.1%，独立比较要 8.7 个点 | 在噪声里；配对更灵敏但量级不变 | [《统计推断与拟合》](/statistical-inference-and-fitting-scaling-laws.html) |
 
 Table: 常见误区与正确说法
