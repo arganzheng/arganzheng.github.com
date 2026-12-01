@@ -24,9 +24,9 @@ catalog: true
 %% 图：四个 harness 与 harness 的五个组件
 flowchart TB
     H["一个 harness 的五个组件：循环（一）· 工具协议（二）· 运行时（三）· 上下文管理（四）· 权限与沙箱（五）"]
-    H --> C1["<b>Codex（Rust，开源）</b><br/>单核大工作区 · 状态在对象 · 专用策略语言 · 三平台原生沙箱"]
-    H --> C2["<b>DeepSeek Harness（TS，MIT）</b><br/>一切都是插件 · 日志即状态 · 可读事件 · 沙箱是接缝"]
-    C1 --> C3["<b>Claude Code（TS，产品闭源）</b><br/>Agent SDK 对外 · 规则 + 模式审批 · auto-compact"]
+    H --> C1["<b>Codex（Rust，开源）</b><br/>• 单核大工作区<br/>• 状态在对象<br/>• 专用策略语言<br/>• 三平台原生沙箱"]
+    H --> C2["<b>DeepSeek Harness（TS，MIT）</b><br/>• 一切都是插件<br/>• 日志即状态<br/>• 可读事件<br/>• 沙箱是接缝"]
+    C1 --> C3["<b>Claude Code（TS，产品闭源）</b><br/>• Agent SDK 对外<br/>• 规则 + 模式审批<br/>• auto-compact"]
     C2 --> C4["<b>OpenHarness</b><br/>对 Claude Code 的开源复刻，读它看结构"]
 
 ```
@@ -67,11 +67,12 @@ Table: 本文的章节安排
 **Codex** 选 Rust 与一个大工作区：性能、单二进制分发、三平台沙箱的系统编程都受益；代价是 `core` 膨胀——仓库规范里专门写了"抵制往 `codex-core` 加代码"、"考虑新建 crate"，说明这是他们在对抗的重力。**DeepSeek Harness** 选"一切皆插件"：没有特权核心，模型适配器、工具、会话、沙箱、审批、压缩、循环都是 Cordis 插件，从 `cordis.yml` 组合；profile（命名的组合）叠 bundle（配置行 + 代码）叠 patch（用户覆盖）。换到的是极致的可替换性——换一个沙箱后端、卸掉一个卫士、加一个模式都不改源码；付出的是学习曲线（要懂 Cordis 的服务 / 事件 / 效果模型）与"预稳定 API，每个消费者都要更新"的迭代成本。**Claude Code** 把产品闭源、把基座以 SDK 开放：用户拿到同一套循环、权限、hooks、子 agent，但不能改内部；换到产品迭代速度与一致性，付出可审计性。**OpenHarness** 选 Python 与轻量：面向研究者与个人 agent（ohmo），复用别家的订阅与 CLI 作为底层。
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 300}}}%%
 %% 图：三种架构形状——Codex 是一个大工作区里的单核 core（循环、配置、模型客户端、沙箱管理器都在里面，规范要「抵制往 core 加代码」）；DeepSeek Harness 没有特权核心，循环、工具、沙箱、审批、压缩都是 Cordis 插件，从 profile → bundle → patch 三层配置组合；Claude Code 产品闭源、把同一基座以 Agent SDK 开放，hooks 是开口
 flowchart LR
     subgraph CX["Codex：单核大工作区（Rust）"]
         direction TB
-        CORE["<b>codex-core</b><br/>循环 · 配置 · 模型客户端 · 沙箱管理器"]
+        CORE["<b>codex-core</b><br/>• 循环<br/>• 配置<br/>• 模型客户端<br/>• 沙箱管理器"]
         CORE --- X1["execpolicy"] --- X2["sandboxing"] --- X3["rollout"] --- X4["codex-mcp"]
     end
     subgraph DS["DeepSeek Harness：一切皆插件（TS）"]
@@ -116,15 +117,16 @@ Codex 的 `execpolicy` 是四家里唯一的**专用策略语言**（Starlark、
 Codex 在四家里对沙箱投入最重：三个平台各一套原生实现（Seatbelt 的 SBPL 文件、bubblewrap + Landlock + seccomp、Windows 受限令牌 + ACL + Job Objects）加网络代理——因为它是本地 CLI，沙箱是它唯一的强制层。DeepSeek Harness 把沙箱做成接缝加本地后端，可以换容器 / 云沙箱。Claude Code 本地的限制较轻，重的隔离交给云端产品。选择反映了各自的部署假设：本地 CLI 必须自己做沙箱，服务端产品可以靠基础设施。
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 300}}}%%
 %% 图：五个主轴上四家的位置——状态在对象（Codex、Claude Code）还是在日志（DeepSeek Harness）；压缩摘要加密（Codex）还是可读（DeepSeek Harness、Claude Code）；权限用策略语言（Codex execpolicy）、规则 + 模式（Claude Code）还是插件（DeepSeek Harness）；沙箱原生三平台（Codex）、接缝（DeepSeek Harness）还是靠环境（Claude Code）；模型耦合一家（Codex、Claude Code）还是多家（DeepSeek Harness、OpenHarness）
 flowchart TB
     subgraph A1["状态在哪"]
         direction LR
-        A1a["<b>对象持有历史</b><br/>Codex · Claude Code"] ~~~ A1b["<b>日志即状态</b><br/>DeepSeek Harness"]
+        A1a["<b>对象持有历史</b><br/>• Codex<br/>• Claude Code"] ~~~ A1b["<b>日志即状态</b><br/>DeepSeek Harness"]
     end
     subgraph A2["压缩摘要"]
         direction LR
-        A2a["<b>加密 blob，绑供应商</b><br/>Codex 服务端"] ~~~ A2b["<b>可读事件，可审计</b><br/>DeepSeek Harness · Claude Code"]
+        A2a["<b>加密 blob，绑供应商</b><br/>Codex 服务端"] ~~~ A2b["<b>可读事件，可审计</b><br/>• DeepSeek Harness<br/>• Claude Code"]
     end
     subgraph A3["权限表达"]
         direction LR
@@ -136,7 +138,7 @@ flowchart TB
     end
     subgraph A5["模型耦合"]
         direction LR
-        A5a["<b>一家：深集成</b><br/>Codex · Claude Code"] ~~~ A5b["<b>多家：不锁定</b><br/>DeepSeek Harness · OpenHarness"]
+        A5a["<b>一家：深集成</b><br/>• Codex<br/>• Claude Code"] ~~~ A5b["<b>多家：不锁定</b><br/>• DeepSeek Harness<br/>• OpenHarness"]
     end
     A1 ~~~ A2 ~~~ A3 ~~~ A4 ~~~ A5
     classDef n fill:#fff7e0,stroke:#c98a00,color:#222
@@ -163,13 +165,14 @@ Codex 把"从已有 rollout 恢复会话"列为与 app-server API、CLI 参数�
 DeepSeek Harness 的四种模式是"一切皆插件"最好的展示：Standard（全部工具）、Code（工具经 Code Mode SDK 暴露、模型写 TypeScript 程序组合多步——[《工具调用与 MCP》](/tool-calling-mcp-tool-search-and-programmatic-tool-calling.html)里的 PTC）、Minimal（只留一个持久 shell）、Creator（检视运行时、内存里测插件、组合新模式）。同一个核心，四种 agent。Codex 与 Claude Code 的扩展点是 plugins / hooks / skills / MCP——加东西容易、换核心行为难。
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 340}}}%%
 %% 图：DeepSeek Harness 的四种模式是同一组插件的四种组合——Standard 装全部工具；Code 把工具经 Code Mode SDK 暴露、模型写 TypeScript 程序组合多步（PTC）；Minimal 只留一个持久 shell，为公平比较模型；Creator 能检视运行时、在内存里测插件、组合出新模式；卸掉 guard 卫士或换沙箱后端都不改源码
 flowchart TB
     CORE["同一个核心：session · system-prompt · tools · agent · agent-loop · scope"]
-    CORE --> M1["<b>Standard</b><br/>fs · shell · web · browser · lsp · mcp · subagent · guard…"]
-    CORE --> M2["<b>Code</b><br/>工具经 Code Mode SDK 暴露<br/>+ ptc-runtime：模型写 TS 程序组合多步"]
-    CORE --> M3["<b>Minimal</b><br/>只留一个持久 shell<br/>在最小环境里公平比较模型"]
-    CORE --> M4["<b>Creator</b><br/>检视运行时 · 内存里测插件 · 组合新模式"]
+    CORE --> M1["<b>Standard</b><br/>• fs<br/>• shell<br/>• web<br/>• browser<br/>• lsp<br/>• mcp<br/>• subagent<br/>• guard…"]
+    CORE --> M2["<b>Code</b><br/>• 工具经 Code Mode SDK 暴露<br/>• 加 ptc-runtime：模型写 TS 程序组合多步"]
+    CORE --> M3["<b>Minimal</b><br/>• 只留一个持久 shell<br/>• 在最小环境里公平比较模型"]
+    CORE --> M4["<b>Creator</b><br/>• 检视运行时<br/>• 内存里测插件<br/>• 组合新模式"]
     M1 -.->|"卸掉 guard/repeat-tool-reminder<br/>或换 sandbox 后端：改配置，不改源码"| M1
     classDef core fill:#eef6ff,stroke:#5b8fd6,color:#222
     classDef m fill:#eefaf0,stroke:#4d9a5c,color:#222
@@ -192,7 +195,7 @@ flowchart TB
 
 ### 12. 基准：Minimal 模式
 
-DeepSeek Harness 的 Minimal 模式值得单独说：只留一个持久 shell，"为在最小环境里对模型做基准"——它承认 harness 会影响模型的表现，所以比较模型时要把 harness 降到最小。《模型作为组件》的[《选型》](/model-selection-beyond-leaderboards.html)讲的"供应商自报分数条件不一"里的"脚手架"变量，在这里被显式控制。
+DeepSeek Harness 的 Minimal 模式只留一个持久 shell，"为在最小环境里对模型做基准"——它承认 harness 会影响模型的表现，所以比较模型时要把 harness 降到最小。《模型作为组件》的[《选型》](/model-selection-beyond-leaderboards.html)讲的"供应商自报分数条件不一"里的"脚手架"变量，在这里被显式控制。
 
 ## 三、三种交付形态
 
