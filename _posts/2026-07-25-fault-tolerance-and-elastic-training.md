@@ -519,7 +519,7 @@ Table: inprocess.Wrapper 的组件清单
 
 一次重启的流程：某 rank 抛异常或超时 → `MonitorThread` 通知 store → 其他 rank 的 `MonitorThread` 收到、向主线程注入 `RankShouldRestart` → 所有 rank 执行 `abort`（解开卡住的集合通信）→ `finalize` 清理 → `health_check` → 通过 store 的 barrier 会合 → `rank_assignment` 算出新的 rank 与 world size（不健康的 rank 变为 inactive，返回 None）→ `initialize` → 重新调用训练函数。整个过程进程不退出、CUDA context 不重建、Python 模块不重新 import。
 
-这个循环连同它的三个分支（不健康 rank 被剔除、健康 rank 不够时交给外层 `ft_launcher`、hard timeout 直接杀）：
+下图是这个循环和它的三个分支（不健康 rank 被剔除、健康 rank 不够时交给外层 `ft_launcher`、hard timeout 直接杀）：
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 230}}}%%

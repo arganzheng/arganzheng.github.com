@@ -476,7 +476,7 @@ D 侧逐层接收流水还受到首 token 协议的约束：如果 D 要处理�
 
 **5.1 总览：三层功能抽象**
 
-要把这些能力接入推理引擎，可以先按职责把 KV Transfer 理解为**三层功能抽象**：
+要把 KV 传输接入推理引擎，可以先按职责把 KV Transfer 理解为**三层功能抽象**：
 
 1. Serving 语义层
 2. 请求是否需要外部 KV？何时可以执行？何时可以回收？
@@ -705,7 +705,7 @@ flowchart TB
         P4 --> P5["<b>解除交接保留引用</b><br/>块可复用为本地缓存或回收"]
     end
     subgraph DSIDE["D 侧：请求与目标块状态"]
-        D1["<b>收到带 do_remote_prefill 的请求</b><br/>• get_num_new_matched_tokens()<br/>• 报告外部可提供范围"] --> D2["<b>分配目标块</b><br/>• update_state_after_alloc()<br/>• 可寻址、不可读"]
+        D1["<b>收到带 do_remote_prefill 的请求</b><br/>get_num_new_matched_tokens()<br/>报告外部可提供范围"] --> D2["<b>分配目标块</b><br/>• update_state_after_alloc()<br/>• 可寻址、不可读"]
         D2 --> D3["<b>WAITING_FOR_REMOTE_KVS</b><br/>• Worker 握手<br/>• 提交 READ"]
         D3 -->|"finished_recving<br/>且无错误块"| D4["<b>更新有效范围</b><br/>解除阻塞，回到可调度"]
         D3 -->|"finished_recving<br/>带错误块"| D5{"kv_load_failure_policy"}

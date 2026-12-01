@@ -939,7 +939,7 @@ flowchart TB
     RESTART["<b>自动重启中</b><br/>• TrainingRestarting 活跃<br/>• 抑制同 job 的 StepStalled"]
     RESUME["<b>从 checkpoint 恢复</b><br/>• 加载 + 回退重算<br/>• 数据位置校验"]
     ESC["<b>升级到二线</b><br/>人工介入：排除节点 / 修代码 / 回退数据"]
-    STOP["<b>停任务</b><br/>• 连续 K 次重启失败（page）<br/>• 或 checkpoint 无法保存"]
+    STOP["<b>停任务</b><br/>连续 K 次重启失败（page）<br/>或 checkpoint 无法保存"]
 
     RUN -->|"step N 分钟未前进"| STALL
     RUN -->|"loss NaN / Inf"| NAN

@@ -552,6 +552,7 @@ slime 的赌注是：**"少一层抽象"在这类系统里是优点**——Megat
 1. 换 FSDP 或 vLLM 要重写；
 2. 异步的形态由用户的 rollout 函数决定，框架不提供 staleness 的统一控制；
 3. 多后端组合（FSDP 训练 + SGLang 推理）不存在。
+
 对一个只用 Megatron + SGLang、模型是自家的团队，这个赌注是合理的；verl 的抽象层服务的是"任意组合"的需求，代价是每层抽象都要跟着上游演进（0.9 的 breaking changes 里一半是这类）。
 
 ### 2. AReaL：异步是主线

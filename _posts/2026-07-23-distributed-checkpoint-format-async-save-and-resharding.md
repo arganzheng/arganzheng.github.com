@@ -457,7 +457,7 @@ rank 2 发两个读请求，从 `__0_0.distcp` 读 408 行、从 `__1_0.distcp` 
 %% 图：重分片的三个条件：FQN 在 .metadata 里、全局形状一致、磁盘块带全局坐标，哪一步不满足就落到哪种额外工作
 flowchart TB
     S["加载：state_dict 里的一个本地张量"] --> Q1{"FQN 在 .metadata 里？"}
-    Q1 -- "否" --> K["<b>key 不一致</b><br/>• PP 虚拟 stage 的 model0 / model1 前缀<br/>• → planner 展平 key（MCoreSavePlanner / ModelWrapper）<br/>• 或 allow_partial_load / strictness 放行"]
+    Q1 -- "否" --> K["<b>key 不一致</b><br/>PP 虚拟 stage 的 model0 / model1 前缀<br/>→ planner 展平 key（MCoreSavePlanner / ModelWrapper）<br/>或 allow_partial_load / strictness 放行"]
     Q1 -- "是" --> Q2{"全局形状一致？"}
     Q2 -- "否" --> M["<b>Size mismatch</b><br/>• 张量定义随并行度变（grouped GEMM 的 #91;E_local, …#93; 随 EP 度变）<br/>• → ShardedTensorFactory 保存时按专家拆开"]
     Q2 -- "是" --> Q3{"磁盘上的块带全局坐标？"}

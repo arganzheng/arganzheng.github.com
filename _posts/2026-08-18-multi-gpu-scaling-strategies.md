@@ -53,7 +53,7 @@ flowchart TB
 
 ### 2. 多卡部署里的几个对象：谁创建、活在哪一侧、活多久、谁能看见
 
-多卡只增加了几样东西，但它们的寿命和可见范围差别很大。后面各章的通信就只是在这些对象之间搬数据：
+多卡只增加了几样东西，但它们的寿命和可见范围差别很大。后面各章的通信都是在下表这些对象之间搬数据：
 
 | 对象 | 谁创建 | 活在哪一侧 | 活多久 | 谁能看见 | 本篇章节 |
 |---|---|---|---|---|---|
@@ -485,7 +485,7 @@ PP的基本思路是：模型沿层的方向切开多个连续的stage，并将�
 %% 图：PP 的数据流向：每个 GPU 负责一段层，边界激活经 P2P send 传给下一个 stage
 graph LR
     A["<b>GPU 0</b><br/>Layers 0–19"] -->|"P2P send<br/>hidden_states"| B["<b>GPU 1</b><br/>Layers 20–39"]
-    B -->|"P2P send<br/>hidden_states"| C["<b>GPU 2</b><br/>• Layers 40–59<br/>• → logits"]
+    B -->|"P2P send<br/>hidden_states"| C["<b>GPU 2</b><br/>Layers 40–59 → logits"]
 ```
 
 对于一个 batch，输入首先经过 GPU 0 的层；GPU 0 产生边界激活后，将其发送给 GPU 1，依此类推。每个 stage 只保存自己负责的模型层，以及这些层对应的中间状态和 KV cache。

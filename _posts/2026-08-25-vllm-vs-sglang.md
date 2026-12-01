@@ -78,8 +78,6 @@ Table: 同一批对象在两套系统里的位置、寿命与可见范围
 
 ### 3. 同一个请求，vLLM 与 SGLang 各怎么走
 
-**说明**：
-
 1. **出发点不同，功能面已经重叠。** vLLM 从 PagedAttention 出发——问题是 KV cache 的显存碎片，答案是分块；SGLang 从 RadixAttention 出发——问题是 LM 程序里大量共享前缀的重复计算，答案是用基数树管理 KV 的复用。今天 vLLM 默认开 prefix caching，SGLang 也有分页 allocator，两边都有 chunked prefill、投机解码、结构化输出、PD 分离、多模态。差别不在"有没有"，而在"状态放在哪、谁调谁"。
 2. **结构上，vLLM 是一个调度器指挥 N 个 worker，SGLang 是每个 TP rank 各跑一份调度器。** vLLM 把 Scheduler 和 KVCacheManager 放在一个 EngineCore 进程里，调度结果（`SchedulerOutput`）跨进程发给 worker；SGLang 的 Scheduler 与 ModelRunner 在同一个进程里，每个 TP rank 都收到同样的请求、做同样的决策，调度结果不用传。这一个选择决定了两边 tokenize / detokenize 的位置、overlap 的做法、以及把调度"做成确定性"的必要性。
 3. **分叉点在生态的外延。** SGLang 为 DeepSeek 式的大规模 MoE 部署集成了一整套（DP attention、DeepEP、EPLB、两 batch 重叠、PD 分离、HiCache 三级缓存、Rust 写的 model gateway）；vLLM 的外延在硬件插件、`KVConnector` 抽象下的第三方 KV 存储、更长的模型与量化清单，以及一个由多个外部项目组成的部署生态。
@@ -281,7 +279,7 @@ flowchart TB
     subgraph SG["SGLang Scheduler.get_next_batch_to_run()"]
         direction TB
         SA["合并上一轮 prefill batch 进 running_batch"] --> SB{"waiting 有请求？"}
-        SB -->|是| SC["<b>PrefillAdder</b><br/>• 按 schedule_policy 排序<br/>• 预算 = max_prefill_tokens · chunked_prefill_size · max_running_requests<br/>• 减去 new_token_ratio 预估的未来 KV"]
+        SB -->|是| SC["<b>PrefillAdder</b><br/>• 按 schedule_policy 排序<br/>• 预算 = max_prefill_tokens · chunked_prefill_size · max_running_requests，减去 new_token_ratio 预估的未来 KV"]
         SC --> SE["prefill / extend batch → run_batch"]
         SB -->|否| SD["<b>update_running_batch</b><br/>• check_decode_mem<br/>• 不够 → retract_decode，调高 new_token_ratio"]
         SD --> SF["decode batch → run_batch"]

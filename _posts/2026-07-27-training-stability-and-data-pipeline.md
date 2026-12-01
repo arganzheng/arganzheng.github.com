@@ -577,7 +577,7 @@ flowchart TB
         CACHE["<b>path_to_cache/*.npy</b><br/>文件名含全部配置的哈希"]
     end
     subgraph ALL["每个 rank，启动时"]
-        MM["<b>映射索引与 .bin</b><br/>• numpy.load(mmap_mode=r) 索引<br/>• memmap .bin，只读访问到的页"]
+        MM["<b>映射索引与 .bin</b><br/>• numpy.load(mmap_mode=r) 索引<br/>• memmap .bin<br/>• 两者都只读访问到的页"]
         SMP["<b>MegatronPretrainingSampler</b><br/>• 从 consumed_train_samples 起数<br/>• 切 #91;dp_rank×mbs, (dp_rank+1)×mbs) 给本 rank"]
     end
     subgraph WK["DataLoader worker（每 rank 2–8 个进程）"]

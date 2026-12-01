@@ -11,7 +11,7 @@ date: 2026-09-03 20:00:00
 
 八篇正文回答了一个问题：**一个 RL 后训练任务同时是一个推理服务和一个训练任务，这两样东西怎样共享一组 GPU，而不让任何一方在等另一方**。[《负载画像》](/rl-step-anatomy-rollout-reward-train.html)把一步 RL 拆成三个作业加两次同步、算清 FLOP / 字节 / 秒三本账；[《系统形态》](/rl-system-topologies-colocate-disaggregate-async.html)把共置、分离、异步三种形态放在同一张账上比较；中间四篇（《共置》《权重同步》《异步与 off-policy》[《Agentic rollout》](/agentic-rollout-multi-turn-tools-sandboxes-and-environment-services.html)）各解决形态带来的一个问题——共置要切显存、任何形态都要同步权重、异步要补 off-policy 的修正、Agent 要调度环境；[《verl 源码导读》](/verl-source-walkthrough-from-a-grpo-config-to-every-worker.html)把每个机制落到 verl 的函数与进程上，[《配置、可观测与排障》](/rl-post-training-configuration-observability-and-troubleshooting.html)把前七篇变成配置推导、指标面板与故障表。八篇反复回到同一个场景算账：Llama-3-8B、$$B = 512$$、$$G = 16$$、$$\bar L = 8\text{K}$$、64 × H100，一步 810 秒、全步 MFU 13%。
 
-本文不讲新内容，做三件事：把八篇压成一张表与八段回顾，把贯穿八篇的几条线拎出来，然后给一套三段式的通关自测——判断与计算、跨篇综合、面试题。各篇末尾的自测检验的是"这一篇读懂了没有"，这里检验的是"八篇能不能连起来用"。《配置、可观测与排障》末尾那节系列总结的内容（八篇回顾、三种能力、趋势与边界）也并入本文。
+本文不讲新内容，做三件事：把八篇压成一张表与八段回顾，把贯穿八篇的几条线拎出来，然后给一套三段式的通关自测——判断与计算、跨篇综合、面试题。各篇末尾的自测检验的是"这一篇读懂了没有"，这里检验的是"八篇能不能连起来用"。
 
 > **读完这八篇，你应该能回答哪些问题？[^q0] 哪些数字与结论必须能脱口而出？[^q1] 怎么判断自己是"读过"还是"掌握"了？[^q2]**
 

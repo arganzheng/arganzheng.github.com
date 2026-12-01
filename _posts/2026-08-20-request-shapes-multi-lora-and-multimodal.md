@@ -667,7 +667,7 @@ Table: EncoderCacheManager 的字段
 flowchart TB
   none["<b>不在 cache</b><br/>（未编码，或已被 worker pop）"]
   none -- "can_allocate() 通过 → allocate()<br/>扣 num_free_slots，引用 +1" --> sched["<b>本步 scheduled_encoder_inputs</b><br/>worker _execute_mm_encoder() 写入 dict"]
-  sched --> cached["<b>cached#91;mm_hash#93;</b><br/>• = 引用它的 request_id 集合<br/>• 引用数 > 0，不可驱逐"]
+  sched --> cached["<b>cached#91;mm_hash#93;</b><br/>• 值：引用它的 request_id 集合<br/>• 引用数 > 0，不可驱逐"]
   cached -- "另一请求 check_and_update_cache()<br/>命中：引用 +1，不再调度 encoder" --> cached
   cached -- "占位区间 prefill 完 /<br/>请求结束或被抢占<br/>free_encoder_input()，引用归零" --> freeable["<b>freeable（FIFO）</b><br/>可被驱逐，但输出仍在 dict 里"]
   freeable -- "新请求引用同一张图<br/>从 freeable 摘出，引用 +1" --> cached

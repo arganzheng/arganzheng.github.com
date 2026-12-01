@@ -281,6 +281,7 @@ verl 0.9 的 **uni-agent** 走到了这一步：
 1. 一个网关（Uni-Agent Gateway）站在推理引擎前面，对外是 OpenAI / Anthropic 兼容的 endpoint；
 2. Claude Code、mini-SWE-agent 或任何说这两种协议的 harness 直接把它当模型用，不用为 RL 改一行；
 3. 网关记录每个会话里每次请求的 token 序列、采样的 logprob、版本号，会话结束后拼成一条训练轨迹进样本缓冲。
+
 release note 的数字是 **1000+ 个并发有状态会话**。
 
 它解决的是"训练用的 agent 与部署用的 agent 是同一个"——训练时的 prompt 组织、工具定义、重试逻辑与线上一致，训练分布不漂移。代价在网关：
@@ -411,7 +412,7 @@ $$\frac{\text{rollout 卡数}}{\text{训练卡数}} = \frac{T_{gen+prefill}}{T_{
 
 Table: Agent rollout 各组件在 verl 源码中的落点
 
-`BaseTool` 有四个方法：`create`（为一条轨迹建实例——这里起沙箱）、`execute`（一次调用）、`calc_reward`（工具侧的 reward，如测试通过数）、`release`（轨迹结束回收）。沙箱的生命周期正好对应这四个点。
+`BaseTool` 里与轨迹生命周期对应的四个方法：`create`（为一条轨迹建实例——这里起沙箱）、`execute`（一次调用）、`calc_reward`（工具侧的 reward，如测试通过数）、`release`（轨迹结束回收）。沙箱的生命周期正好对应这四个点。
 
 ### 2. 一条轨迹在 v1 里的路
 

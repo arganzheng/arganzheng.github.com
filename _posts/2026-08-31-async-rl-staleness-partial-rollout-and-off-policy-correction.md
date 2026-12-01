@@ -319,6 +319,7 @@ Table: 训推不一致的来源与逐 token logprob 差
 1. **路由回放**（router replay）：推理时记录每个 token 选中的专家，训练时强制走同样的专家——verl 0.9 的 CI 里有 "router-replay" 的测试项；
 2. **推理侧确定性**：消掉并列翻转的随机部分（[《配置、可观测与排障》](/rl-post-training-configuration-observability-and-troubleshooting.html)）；
 3. **屏蔽**：MIS 把翻转的 token 去掉，代价是丢 1–5% 的 token。
+
 这也是[《负载画像》](/rl-step-anatomy-rollout-reward-train.html) MoE 场景表里那行"MoE 的 decode 效率问题在别处"的另一半：MoE 在 RL 里的麻烦不只是 all-to-all，还有这层路由不一致。
 
 ## 六、样本缓冲
