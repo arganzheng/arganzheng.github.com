@@ -271,7 +271,7 @@ Table: 后面各层对四个数学分支的依赖矩阵
 - 熵：不确定程度；nat 与 bit；困惑度 $$e^{\text{loss}}$$ 的直觉，loss 1.8 对应 PPL 6.05；
 - 交叉熵 = 熵 + KL；训练时 $$p$$ 是 one-hot 所以交叉熵就是负对数似然；蒸馏时 $$p$$ 是软分布；
 - 数据本身有熵，loss 降不到 0：Chinchilla 的 $$E = 1.69$$；
-- KL 的方向：forward 覆盖模式、reverse 寻找模式；RLHF 的 KL 项是 reverse——"对齐降低多样性"的数学根源；
+- KL 的方向：forward 覆盖模式、reverse 寻找模式；RLHF 的 KL 项是 reverse——"对齐降低多样性"的机制之一；
 - Bradley-Terry：偏好如何变成概率，奖励模型的 loss 是逻辑回归；
 - KL 约束下的最优策略有闭式解；反解奖励、代入 Bradley-Terry、$$Z(x)$$ 抵消——得到 DPO；
 - 总变差距离与投机解码的接受率；互信息与对比学习。
@@ -416,7 +416,7 @@ Table: 读完数学系列后应能回答的问题
 [^q11]: $$q$$、$$k$$ 各分量独立、零均值、方差 $$\sigma^2$$ 时，每个乘积 $$q_i k_i$$ 的方差是 $$\sigma^4$$，$$D = d_k$$ 个相加得 $$d_k \sigma^4$$（单位方差时是 $$d_k$$）；除以 $$\sqrt{d_k}$$ 把方差拉回 $$\sigma^4$$（单位方差时回到 1），softmax 才不会一开始就饱和成 one-hot。[《概率入门》](/probability-basics-language-model-as-conditional-distribution.html)。
 [^q12]: 每 token 的负对数似然 $$-\frac{1}{T}\sum_t \log p_\theta(x_t \mid x_{<t})$$，单位 nat，从 MLE 取负对数、除以 token 数三步得到。开始时模型近似均匀，loss $$\approx \ln V$$——Llama-3 的词表 128256 给 **11.8**；远大于它是初始化太大，远小于它是数据泄漏或算错。[《从最大似然到交叉熵》](/from-maximum-likelihood-to-cross-entropy.html)。
 [^q13]: PPL $$= e^{\text{loss}}$$：loss 1.8 nat 对应 PPL $$e^{1.8} = 6.05$$，含义是模型平均每步在约 6 个等可能的候选里犹豫。[《熵、交叉熵与 KL》](/entropy-cross-entropy-and-kl-to-dpo.html)。
-[^q14]: RLHF 的约束项 $$\text{KL}(\pi \,\Vert\, \pi_{\text{ref}})$$ 期望在 $$\pi$$ 上取，是 **reverse** 方向（mode-seeking）：策略可以放弃参考模型的部分模式（惩罚小），但不能去参考模型认为不可能的地方（惩罚巨大）——所以分布收窄、多样性下降。[《熵、交叉熵与 KL》](/entropy-cross-entropy-and-kl-to-dpo.html)。
+[^q14]: RLHF 的约束项 $$\text{KL}(\pi \,\Vert\, \pi_{\text{ref}})$$ 期望在 $$\pi$$ 上取，是 **reverse** 方向（mode-seeking）：策略可以放弃参考模型的部分模式（惩罚小），但不能去参考模型认为不可能的地方（惩罚巨大）；奖励模型又偏好某一类回答时，分布收窄、多样性下降——降不降取决于奖励的形状，不是 reverse KL 的定义行为。[《熵、交叉熵与 KL》](/entropy-cross-entropy-and-kl-to-dpo.html)。
 [^q15]: 四步：KL 约束下的最优策略有闭式解 $$\pi^* \propto \pi_{\text{ref}}\, e^{r/\beta}$$；反解出 $$r = \beta \log(\pi^*/\pi_{\text{ref}}) + \beta \log Z$$；代入 Bradley-Terry 的 $$\sigma(r_w - r_l)$$；同一 prompt 的 $$\log Z$$ 抵消，剩下只含策略与参考模型的 loss——就是 DPO。[《熵、交叉熵与 KL》](/entropy-cross-entropy-and-kl-to-dpo.html)。
 [^q16]: 策略梯度 $$\mathbb{E}[R(y)\nabla \log \pi_\theta(y)]$$ 里减去一个与 $$y$$ 无关的 baseline，期望不变（$$\mathbb{E}[\nabla \log \pi] = 0$$）、方差降低；GRPO 用同一 prompt 的组内均值当 baseline——但组均值含自身，不满足"与 $$y$$ 无关"，估计有 $$(1-1/G)$$ 的缩放偏差，$$G$$ 大时可忽略；减均值后的 $$R - \bar R$$ 就是优势。[《导数、梯度与链式法则》](/derivatives-gradients-chain-rule-and-policy-gradient.html)。
 [^q17]: 每步跨过谷底，loss 震荡或发散（爆成 NaN）；太小则几乎不动。随机梯度的噪声方差 $$\propto 1/B$$ 决定学习率上限，所以训练初期要 warmup。[《导数、梯度与链式法则》](/derivatives-gradients-chain-rule-and-policy-gradient.html)。
