@@ -255,7 +255,7 @@ flowchart TB
 | Wanda | $$\lvert w_{ij}\rvert \cdot \lVert X_j\rVert$$——与 AWQ 同一个一阶观察 |
 | 非结构化 50% | Tensor Core 不识别零，**不变快** |
 | 2:4 | GEMM 1.3–1.8×，只在 compute-bound 有效；decode 字节只到 5/8 |
-| Minitron 15B → 8B | 94B token 蒸馏 vs 从头 8T，省 **40×**；比继续预训练高 3–4 MMLU 点 |
+| Minitron 15B → 8B | 94B token 蒸馏 vs 从头 8T，省 **85×**（论文口径至多 40×）；比继续预训练高 3–4 MMLU 点 |
 
 <!-- v -->
 
@@ -305,7 +305,7 @@ flowchart TB
 | 03 | $$\Delta^2/12$$；$$\text{tr}(EHE^\top)$$；Hadamard 1000 → 17 |
 | 04 | STE $$\hat w = w + \text{sg}(Q(w) - w)$$；PPL +0.36 ↔ needle −10 |
 | 05 | 70B 128K：40 → 20 → 12.5 → 3.1 GB；sink 吃 30–50% |
-| 06 | $$w_q^2/[H^{-1}]_{qq}$$；2:4 1.3–1.8×；Minitron 省 40× |
+| 06 | $$w_q^2/[H^{-1}]_{qq}$$；2:4 1.3–1.8×；Minitron 省 85× |
 
 ---
 
