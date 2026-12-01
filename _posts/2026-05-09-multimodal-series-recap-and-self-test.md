@@ -158,7 +158,7 @@ Table: 本文的章节安排
 
 **必记**：
 
-- DDPM：$$T = 1000$$，$$\beta_t$$ 从 $$10^{-4}$$ 线性到 0.02；$$\bar\alpha_T \approx 0.0047 \ne 0$$ 是零终端 SNR 要修的问题。
+- DDPM：$$T = 1000$$，$$\beta_t$$ 从 $$10^{-4}$$ 线性到 0.02；$$\bar\alpha_T \approx 4 \times 10^{-5}$$；Stable Diffusion 的 scaled-linear 调度是 $$\bar\alpha_T \approx 0.0047 \ne 0$$，这是零终端 SNR 要修的问题。
 - $$t = 300$$ 处 $$\bar\alpha = 0.394$$；反向一步 $$\tilde\mu_t \approx 0.006\, x_0 + 0.993\, x_t$$——每步只挪 0.6%。
 - toy：$$t = 990$$ 的噪声预测 MSE 为 0、$$t = 50$$ 为 0.66——学到数据的是小 $$t$$。
 - $$v = \sqrt{\bar\alpha_t}\, \epsilon - \sqrt{1 - \bar\alpha_t}\, x_0$$；DDIM 50 步 ≈ DDPM 1000 步，20 步可用，5 步散掉；DPM-Solver 10–20 步。
