@@ -184,7 +184,7 @@ Table: 回答长度与 staleness 的关系
   - `training/off_policy/evicted_samples`
   - `training/off_policy/evicted_samples_staleness/{mean,max,min}`
 
-最后一项只统计**因过期被淘汰的组**，不是训练 batch 的 staleness 分布。verl v0.9.0 的 `ReplayBuffer._evict_terminal_groups` 按 `当前 global_steps − prompt global_steps + 1` 记跨度，比本文的纯版本差多 1；对阈值前先统一口径。
+这两项只统计**因过期被淘汰的组**，不是训练 batch 的 staleness 分布。verl v0.9.0 的 `ReplayBuffer._evict_terminal_groups` 按 `当前 global_steps − prompt global_steps + 1` 记跨度，比本文的纯版本差多 1；对阈值前先统一口径。
 
 版本号的来源是[《权重同步》](/weight-sync-from-training-shards-to-inference-shards.html)末尾的 `set_global_steps`——权重同步成功后推理实例记下版本，agent loop 把它写进每条轨迹的元数据。**版本号错一步，所有 staleness 统计都错一步**。
 
