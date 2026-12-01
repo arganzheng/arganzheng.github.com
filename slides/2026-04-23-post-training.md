@@ -337,7 +337,7 @@ flowchart LR
 | 量 | 数 |
 |---|---|
 | 软标签 vs 硬标签 | 每 token **几到几十 bit** vs < 1 bit |
-| 128K 词表 BF16 完整 logits | 每 token 256 KB；top-64 约 256 B |
+| 128K 词表 BF16 完整 logits | 每 token 256 KB；top-64 约 384 B |
 | on-policy 蒸馏成本 | ≈ RL 的 1/10 |
 | 序列级 = 拒绝采样 = R1 阶段 3 | 同一件事的三个名字 |
 
