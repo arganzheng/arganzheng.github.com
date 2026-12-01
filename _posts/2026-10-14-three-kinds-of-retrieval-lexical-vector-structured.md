@@ -20,17 +20,17 @@ catalog: true
 ### 1. 三类检索
 
 ```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 180}}}%%
+%%{init: {"flowchart": {"wrappingWidth": 340}}}%%
 %% 图：三类检索各自的前提、买到的与付出的
 flowchart TB
     Q["一条查询"] --> L & V & S
     subgraph L["词法 / 精确：grep、BM25"]
         direction TB
-        L1["<b>前提：语料里有精确标识符</b><br/>函数名、错误码、条款编号"] --> L2["买到：零过期、不出机器、可解释"] --> L3["<b>付出：词汇不匹配</b><br/>问「支付失败」找不到 handleDeclined"]
+        L1["<b>前提：语料里有精确标识符</b><br/>• 函数名<br/>• 错误码<br/>• 条款编号"] --> L2["买到：零过期、不出机器、可解释"] --> L3["<b>付出：词汇不匹配</b><br/>问「支付失败」找不到 handleDeclined"]
     end
     subgraph V["向量 / 语义：embedding + ANN"]
         direction TB
-        V1["<b>前提：问法与写法不同</b><br/>同义、改述、跨语言"] --> V2["买到：语义相近也能召回"] --> V3["<b>付出：索引会过期、要维护</b><br/>X-200 与 X-2000 分不清"]
+        V1["<b>前提：问法与写法不同</b><br/>• 同义<br/>• 改述<br/>• 跨语言"] --> V2["买到：语义相近也能召回"] --> V3["<b>付出：索引会过期、要维护</b><br/>X-200 与 X-2000 分不清"]
     end
     subgraph S["结构化：SQL、API、图谱"]
         direction TB
@@ -80,6 +80,7 @@ Table: 本文的章节安排
 代码同时满足三个前提，所以 coding agent 天然倾向词法。
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：词法检索的三个前提——语料有精确标识符、范围可枚举、能多轮迭代；代码三个都满足（函数名 · 一个仓库 · agent 换词再搜），企业文档三个都不满足（没有编号 · 千万级 · 用户只问一次）
 flowchart TB
     Q["这份语料适合词法检索吗？"] --> P1{"① 有精确标识符？<br/>函数名 · 错误码 · 条款编号"}
@@ -88,7 +89,7 @@ flowchart TB
     P2 -->|"否：千万级文档"| V
     P2 -->|"是"| P3{"③ 能多轮迭代？<br/>没找到换词再搜"}
     P3 -->|"否：用户只问一次就要答案"| V
-    P3 -->|"是"| L["<b>词法：grep / BM25</b><br/>零过期 · 不出机器 · 透明 · 无基础设施"]
+    P3 -->|"是"| L["<b>词法：grep / BM25</b><br/>• 零过期<br/>• 不出机器<br/>• 透明<br/>• 无基础设施"]
     C["代码：函数名 ✓ 一个仓库 ✓ agent 迭代 ✓"] -.-> L
     D["企业 FAQ：无编号 ✗ 量大 ✗ 单次问答 ✗"] -.-> V
     classDef dec fill:#eef6ff,stroke:#5b8fd6,color:#222
@@ -142,6 +143,7 @@ Anthropic 在 2025 年 9 月的 Agent SDK 文章里给了一句可以直接引�
 > 向量索引是从源文件派生出来的一份副本，和物化视图一样：读得快，代价是源一变就要刷新，Merkle 树找出变了的块，相当于只刷新受影响的行；agentic grep 则是每次直接查源表。建不建索引看读写比，和决定建不建物化视图是同一笔账。对不上的是：物化视图刷新后与源表一致，embedding 是有损的相似度表示，刷新了也只能回答"像不像"，回答不了"是不是同一个"。
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：过期税由谁付——索引阵营付在写路径：每次文件变化触发 Merkle 树比对、重算变了的块、同步远端，换来读路径一次查询毫秒级；agentic 阵营付在读路径：每次查询多轮 grep / read、多 token、秒级，换来写路径为零；哪个便宜看读写比
 flowchart TB
     subgraph IDX["索引阵营：Cursor · Windsurf"]
@@ -150,7 +152,7 @@ flowchart TB
     end
     subgraph AGT["agentic 阵营：Claude Code · Codex · Cline"]
         direction LR
-        R1["文件变化：什么都不用做"] --> R2["读：grep → 看线索 → 换词 grep → read<br/>多轮 · 多 token · 秒级"]
+        R1["文件变化：什么都不用做"] --> R2["<b>读</b><br/>• grep → 看线索 → 换词 grep → read<br/>• 多轮、多 token、秒级"]
     end
     IDX ~~~ AGT
     IDX -.- N1["<b>写路径贵、读路径便宜</b><br/>适合：每天改几百次、查几千次"]
@@ -164,7 +166,7 @@ flowchart TB
     class N1,N2 n
 ```
 
-### 3. 一个数字
+### 3. 索引不等于省 token：一份 5.5 倍的对比
 
 一份公开的对比称 Claude Code 在同等自主任务上比 Cursor 少用约 5.5 倍 token——这与"agentic 搜索每次查询更多 token"看似矛盾，其实不矛盾：索引方案的检索结果（一批语义相近的块）作为上下文进入每一轮请求，占的是《Prompt 与上下文工程》的[《上下文的解剖》](/anatomy-of-the-context-window.html)里 ⑤ 检索结果那一层，且相关性不精确时噪声多；agentic 搜索读的是精确定位到的文件。谁更省 token 取决于检索的精确度，不取决于检索的形式。这个数字来自第三方对比，不同任务上会不同，但它提醒：**索引不等于省 token**。
 
@@ -197,14 +199,15 @@ flowchart TB
 代码里的关系由 LSP（语言服务器）提供：定义、引用、实现——Claude Code 的工具列表里有 LSP，正是为了这一类查询。业务数据里的关系由 schema 提供：SQL 的 join、本体的对象—关系、图谱的边（[《结构化知识》](/structured-knowledge-sql-ontology-and-graphrag.html)）。**关系查询是结构化检索的专属领地**，词法与向量都做不了。一个成熟的 coding agent 三类齐备：grep 找字面、LSP 找关系、（可选）向量找词汇不匹配的语义。
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：embedding 是点不是边——问「谁调用了 chargeCard」，向量索引返回向量空间里离它近的点（billCustomer、chargeCardV2、一段注释），grep 返回字面出现 chargeCard( 的行但分不清定义、调用、注释，只有 LSP 顺着「引用」这条边给出真正的调用者
 flowchart LR
     Q["谁调用了 chargeCard？"] --> V["<b>向量索引</b><br/>返回「长得像」的点"]
     Q --> G["<b>grep chargeCard(</b><br/>返回字面出现的行"]
     Q --> L["<b>LSP：find references</b><br/>顺着「引用」边走"]
-    V --> VO["billCustomer · chargeCardV2 · 一段讲扣款的注释<br/>没有一个是调用者"]
-    G --> GO["定义 · 3 处调用 · 2 处注释 · 1 个字符串<br/>混在一起，要自己分"]
-    L --> LO["3 个调用者，精确<br/>还能继续问：改签名影响谁"]
+    V --> VO["<b>没有一个是调用者</b><br/>• billCustomer<br/>• chargeCardV2<br/>• 一段讲扣款的注释"]
+    G --> GO["<b>混在一起，要自己分</b><br/>• 定义<br/>• 3 处调用<br/>• 2 处注释<br/>• 1 个字符串"]
+    L --> LO["<b>3 个调用者，精确</b><br/>还能继续问：改签名影响谁"]
     classDef q fill:#eef6ff,stroke:#5b8fd6,color:#222
     classDef bad fill:#fdecea,stroke:#c0392b,color:#222
     classDef mid fill:#fff7e0,stroke:#c98a00,color:#222
@@ -220,13 +223,14 @@ flowchart LR
 "这个客户去年的所有投诉涉及哪些产品"是关系查询，把工单文档切块 embedding 后问它，得到的是"提到这个客户与投诉的段落"，不是关系的答案。正确做法是先用结构化查询（客户 → 工单 → 产品）拿到对象集合，再对每个对象的非结构化内容做向量检索。本体与图谱怎样把这个模式做成系统，见[《结构化知识》](/structured-knowledge-sql-ontology-and-graphrag.html)。
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：混合语料上的两段式检索——「这个客户去年的所有投诉涉及哪些产品」先用结构化查询顺着客户 → 工单 → 产品拿到对象集合，再对每个对象的非结构化内容（工单正文、附件）做向量 / 词法检索；直接对工单文档切块 embedding 只会得到「提到这个客户与投诉的段落」
 flowchart TB
     Q["<b>这个客户去年的所有投诉</b><br/>涉及哪些产品？"] --> S["<b>① 结构化：SQL / 本体</b><br/>客户 → 工单（type = 投诉，year = 去年）→ 产品"]
     S --> O["对象集合：17 张工单 · 4 个产品"]
     O --> R["<b>② 在对象内做向量 / 词法检索</b><br/>每张工单的正文与附件里找「问题描述」"]
     R --> A["答案：4 个产品 + 每个的典型投诉（带工单号）"]
-    X["✗ 直接把工单文档切块 embedding 后问<br/>→ 「提到这个客户与投诉的段落」，不是关系的答案"] -.-> Q
+    X["<b>✗ 直接把工单文档切块 embedding 后问</b><br/>→ 「提到这个客户与投诉的段落」，不是关系的答案"] -.-> Q
     classDef q fill:#eef6ff,stroke:#5b8fd6,color:#222
     classDef st fill:#fff7e0,stroke:#c98a00,color:#222
     classDef ok fill:#eefaf0,stroke:#4d9a5c,color:#222
