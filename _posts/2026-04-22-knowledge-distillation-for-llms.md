@@ -282,7 +282,7 @@ Table: 三种蒸馏形态的成本对照
 
 ### 1. 剪枝 + 蒸馏
 
-从一个大模型**剪**出一个小模型（删层、删 attention head、缩 FFN 宽度、缩 embedding 维度），再用蒸馏恢复。Minitron（Muralidharan 等 2024，NVIDIA）：从 Nemotron-4 15B 剪到 8B 与 4B，用 logits 级蒸馏恢复，只需 940 亿 token——比从头训少 **40 倍**，效果超过同规模从头训的模型。Llama 3.2 的 1B 与 3B 同样从 8B 剪枝后蒸馏（logits 级，用 8B 与 70B 的输出作教师）。剪枝给了学生一个比随机初始化好得多的起点（保留了教师的大部分表示），蒸馏用少量 token 把它调回去；特征级蒸馏在这里有用——学生的层就是教师的层的子集。
+从一个大模型**剪**出一个小模型（删层、删 attention head、缩 FFN 宽度、缩 embedding 维度），再用蒸馏恢复。Minitron（Muralidharan 等 2024，NVIDIA）：从 Nemotron-4 15B 剪到 8B 与 4B，用 logits 级蒸馏恢复，只需 940 亿 token——论文口径每个模型比从头训少**至多 40 倍**，效果超过同规模从头训的模型。Llama 3.2 的 1B 与 3B 同样从 8B 剪枝后蒸馏（logits 级，用 8B 与 70B 的输出作教师）。剪枝给了学生一个比随机初始化好得多的起点（保留了教师的大部分表示），蒸馏用少量 token 把它调回去；特征级蒸馏在这里有用——学生的层就是教师的层的子集。
 
 ### 2. 量化 + 蒸馏
 
@@ -318,7 +318,7 @@ R1 论文说蒸馏出的模型如果再做 RL 会进一步提升，但没做。�
 | Qwen3 小模型（2025） | Qwen3-235B / 32B → 0.6B–14B | off-policy 序列级 → **on-policy logits 级** | — | 两阶段；报告 1/10 的 GPU 小时优于 RL |
 | Gemma 2 / 3（2024–25） | 大教师 → 2B / 9B（Gemma 3 全系） | **预训练阶段** logits 级（top-k） | 2B：2T token | 蒸馏当预训练；远超 Chinchilla 的 token 量 |
 | Llama 3.2 1B / 3B（2024） | Llama 3.1 8B / 70B → 剪枝后的 1B / 3B | 剪枝 + logits 级；QAT + LoRA | — | 边端部署 |
-| Minitron（2024） | Nemotron-4 15B → 8B / 4B | 剪枝 + logits 级 | 940 亿 token | 比从头训少 40 倍 token |
+| Minitron（2024） | Nemotron-4 15B → 8B / 4B | 剪枝 + logits 级 | 940 亿 token | 比从头训少至多 40 倍 token（论文口径） |
 | MiniLLM（2023） | GPT-2 / OPT / Llama 大 → 小 | 反向 KL，策略梯度 | 指令数据 | 反向 KL 优于前向的系统证据 |
 | GKD（2023） | T5 大 → 小 | on-policy，JSD | 摘要、翻译、算术 | on-policy 蒸馏的提出 |
 | OpenThoughts / Sky-T1 / s1（2025） | R1 / QwQ / Gemini → Qwen2.5 | 序列级 | 1K 到 120 万条公开推理轨迹 | 开源蒸馏数据集；OpenThoughts3 系统消融了数据来源与过滤 |
@@ -364,7 +364,7 @@ trainer.train()
 | 两类分类轴 | 形态：logits 级 / 序列级 / on-policy；粒度：logits / token 序列 / 隐藏特征 | 形态看序列来源与监督目标；粒度看教师传递的信息 |
 | 词表 | logits 级要求 id 与位置对齐 | 序列级绕开；ULD 用排序后的最优传输 |
 | 成本 | 序列级：教师生成 + 学生 SFT；on-policy：每步教师前向 $$2N_T$$ | R1-Distill 32B 约 1–2K GPU 小时，RL 几万；on-policy ≈ RL 的 1/10 |
-| 组合 | 剪枝 + 蒸馏（Minitron 40 倍省 token）<br/>QAT + 蒸馏（教师是自己）<br/>预训练蒸馏（Gemma 2） |  |
+| 组合 | 剪枝 + 蒸馏（Minitron 至多 40 倍省 token）<br/>QAT + 蒸馏（教师是自己）<br/>预训练蒸馏（Gemma 2） |  |
 | 极限 | 容量（1.5B 29% / 32B 72.6%）<br/>泛化窄<br/>先蒸馏后 RL 最好<br/>分布坍缩 |  |
 
 Table: 知识蒸馏的公式与规则小结

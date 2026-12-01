@@ -327,7 +327,7 @@ flowchart LR
 ![同一目标分布上前向 KL 与反向 KL 拟合的形状差异](/img/in-post/knowledge-distillation-for-llms-forward-reverse-kl.svg){: style="max-height: 380px"}
 
 <aside class="notes" markdown="1">
-原文 /knowledge-distillation-for-llms.html。R1-Distill 一两千 GPU 小时 vs RL 几万；1.5B 29% / 7B 55% / 32B 72.6%（AIME）；Minitron 940 亿 token、少 40 倍。
+原文 /knowledge-distillation-for-llms.html。R1-Distill 一两千 GPU 小时 vs RL 几万；1.5B 29% / 7B 55% / 32B 72.6%（AIME）；Minitron 940 亿 token、少至多 40 倍。
 </aside>
 
 <!-- v -->
