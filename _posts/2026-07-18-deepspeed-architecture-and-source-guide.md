@@ -352,13 +352,13 @@ flowchart TB
 
 **问题**：Stage 1/2 不切参数本身，参数在每张卡上仍是整份——怎么让「优化器状态切 1/N_d」又不破坏参数的完整地址？
 
-**直觉**：把一个 param group 里所有参数先拍平成一段连续内存，每段切成 $$N_d$$ 份，每个 rank 拿自己那份的 fp32 拷贝去更新；参数的 `.data` 仍是扁平张量里的视图，更新后 all-gather 拼回整段。下面这张扁平分区图用三个参数 A（5 个元素）、B（4 个）、C（2 个）走一遍：总数 11，pad 到 12，DP=4 时每段 3 个元素——分片边界落在参数内部，rank 1 那段前两个元素是 A3、A4，第三个是 B0。
+**直觉**：把一个 param group 里所有参数先拍平成一段连续内存，每段切成 $$N_d$$ 份，每个 rank 拿自己那份的 fp32 拷贝去更新；参数的 `.data` 仍是扁平张量里的视图，更新后 all-gather 拼回整段。下面这张扁平分区图用三个参数 A（5 个元素）、B（4 个）、C（5 个）走一遍：总数 14，DP=4 时 pad 到 $$2N_d=8$$ 的倍数 16，每段 4 个元素——分片边界落在参数内部，rank 1 那段第一个元素是 A4，后三个是 B0、B1、B2。
 
-![param group 拍平拼接成 bit16_groups_flat，pad 到 N_d 倍数后切成 N_d 段，每个 rank 克隆自己那段的 fp32 副本](/img/in-post/deepspeed-f3-flat-partition.svg)
+![param group 拍平拼接成 bit16_groups_flat，pad 到 2N_d 的倍数后切成 N_d 段，每个 rank 克隆自己那段的 fp32 副本](/img/in-post/deepspeed-f3-flat-partition.svg)
 
 `stage_1_and_2.py` 的 `DeepSpeedZeroOptimizer` 构造时，对每个 param group：
 
-1. 把组内所有 bf16 参数**拍平拼接**成一个一维张量 `bit16_groups_flat[i]`（`flatten_dense_tensors_aligned()`，pad 到 `dp_size` 的倍数），然后把每个参数的 `.data` 重新指向这个扁平张量里的视图——与 Megatron 的 `param_data` buffer 同一个思路，只是以 param group 而不是 dtype 为单位。
+1. 把组内所有 bf16 参数**拍平拼接**成一个一维张量 `bit16_groups_flat[i]`（`flatten_dense_tensors_aligned()`，pad 到 `2 × dp_size` 的倍数，2 是 `nccl_start_alignment_factor`，让 bf16 下每段的起点落在 4 字节边界上），然后把每个参数的 `.data` 重新指向这个扁平张量里的视图——与 Megatron 的 `param_data` buffer 同一个思路，只是以 param group 而不是 dtype 为单位。
 2. `get_data_parallel_partitions()` 把扁平张量均分成 `dp_size` 段，得到 `parallel_partitioned_bit16_groups[i]`。
 3. `single_partition_of_fp32_groups[i]` = 本 rank 那一段的 fp32 克隆（`.detach().clone().float()`）——**fp32 主参数**，$$1/N_d$$。用户优化器的 `param_groups[i]['params']` 被替换成这一个 fp32 张量。
 
