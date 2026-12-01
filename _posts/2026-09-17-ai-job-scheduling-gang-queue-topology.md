@@ -252,9 +252,9 @@ plugin 是"按什么规则"，`volcano pkg/scheduler/plugins/` 下每个目录�
 **说明**：
 
 - A 到 D 是第二章那 4 台空机器，p0 到 p3 各要 8 卡，格子里的数字是空闲卡数；
-- ② 只改 Session 里的节点与 task，外加 `operations` 里的 4 条记录，`SchedulerCache` 没有变化；
+- ② 只改 Session 里的节点与 task，外加 `operations` 里的 4 条记录，图中 `SchedulerCache` 的字段没有变化；
 - ③ 逐条取出记录调 `AddBindTask`：`SchedulerCache` 的节点扣资源，task 进 `BindFlowChannel` 等待绑定；
-- ④ 从最后一条往前撤销，Session 回到 ① 的样子，`SchedulerCache` 始终没有变化。
+- ④ 从最后一条往前撤销，图中 Session 的字段回到 ① 的值，`SchedulerCache` 的字段始终没有变化。
 
 ```mermaid
 %% 图：allocate action 的骨架：选队列、选 Job，逐 task 过滤打分，在 Session 快照上 Allocate / Pipeline，凑齐 minMember 才 Commit
