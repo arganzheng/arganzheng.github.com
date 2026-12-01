@@ -193,7 +193,7 @@ $$
 %% 图：LoRA 一层线性层的前向与反向：∂L/∂x 仍要算穿过每一层，∂L/∂W 被省掉
 flowchart TB
     x["<b>输入 x</b><br/>• 仍需保存供反向<br/>• 激活值不省"] --> W["<b>冻结 W  $$d_{out} \times d_{in}$$</b><br/>• BF16 一份<br/>• 无梯度<br/>• 无主权重<br/>• 无 Adam"]
-    x --> A["<b>A  $$r \times d_{in}$$</b><br/>• 可训练<br/>• Kaiming 均匀初始化"]
+    x --> A["<b>A  $$r \times d_{in}$$</b><br/>• 可训练<br/>• 随机初始化"]
     A --> B["<b>B  $$d_{out} \times r$$</b><br/>• 可训练<br/>• 初始为 0"]
     W --> y["<b>$$y = Wx + \frac{\alpha}{r} BAx$$</b><br/>额外 FLOPs ≈ $$r(d_{in} + d_{out}) / (d_{in} d_{out})$$，8B 上不到 1%"]
     B --> y
