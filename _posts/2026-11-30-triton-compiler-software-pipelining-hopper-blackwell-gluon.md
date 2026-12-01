@@ -353,6 +353,15 @@ ttng.wait_barrier %acc_2, %c0_i32                               // ④ 默认区
 - 两个分区之间是经典的**生产者 / 消费者环形缓冲**：3 个缓冲、每个缓冲两个 mbarrier（"满"由 TMA 到达、MMA 等待；"空"由 MMA 完成到达、TMA 等待），phase 位区分轮次。分区是 `IsolatedFromAbove` 的——它们的 `num_warps` 与外部不同，layout 的含义（`warpsPerCTA`）也不同，所以所有用到的值必须显式作为参数传入（那一长串 `%b_14, %a_15, …`）。
 - `requestedRegisters = [24, 24]`：两个分区各自只需要 24 个寄存器——它们不持有累加器、不做算术。lowering 时用 `setmaxnreg` 指令**把寄存器从分区 warp 让给默认区**（默认区做 epilogue 需要多）。`metadata["num_warps"] = 8`：4 + 1 + 2 = 7，按 warp group 对齐到 8，kernel 启动时的 block 大小是 256 线程。
 
+![warp specialization 的三个区、三个缓冲与两组 mbarrier](/img/in-post/software-pipelining-warp-specialize-barriers.svg)
+
+**说明**：
+
+- 绿色箭头是 arrive，同一行的另一条深色箭头是 wait：`full[s]` 由 TMA 引擎 arrive、partition0 等；`empty[s]` 由 MMA 引擎 arrive、partition1 等。
+- 三个 `s` 各有一份 A、B 缓冲和一对 mbarrier；`s` 每次迭代加 1，到 3 归零。
+- 归零时 phase 翻转：partition1 第 0 轮等 `empty[s]` 的 phase 1，缓冲一开始就是空的，这次等待立刻返回；partition0 第 0 轮等 `full[s]` 的 phase 0，要等第一次 TMA 写完。
+- 默认区不碰 A、B 缓冲，循环结束后等 commit 的 mbarrier，再用 `tmem_load` 读累加器。
+
 > [!NOTE] Java 经验参照：这是编译器自动做出来的生产者 / 消费者
 > 把一个 for 循环拆成「一组只取数、一组只算」，中间用固定容量的缓冲握手——这就是 `ArrayBlockingQueue(3)` 接起来的生产者 / 消费者，连计数都对得上：3 个缓冲对应队列容量 3，「满」「空」两个 mbarrier 对应 `notFull` / `notEmpty` 两个条件变量，phase 位对应轮次。写 Java 的人都知道容量定小了生产者空等、定大了占内存，这里 `num_stages` 调的是同一个旋钮。
 > 不同有三处，每一处都更极端。线程不是你开的，是编译器从一个循环里切出来的；队列容量在编译期定死，没有运行时扩容这一说；握手不走锁与 park / unpark，是硬件 mbarrier，代价低到可以每次迭代做两回。还有一条 Java 里不存在的约束：分区是 `IsolatedFromAbove` 的，外面的值必须显式当参数传进去——因为各分区的 warp 数不同，同一个 layout 在里外的含义都不一样。
