@@ -351,7 +351,7 @@ $$
 
 ### 7. 与 CuTe 对照
 
-`LinearLayout.h` 的注释专门比较了 NVIDIA CUTLASS 3 的 CuTe（《GPU Kernel 工程》的《Tensor Core、CUTLASS 与 CuTe》）：两者都是"可编程、可组合的 layout 代数"，都取代了各自前身的手写特例。差别：LL 的维有名字（CuTe 编号）；CuTe 支持嵌套与非 2 的幂 shape（LL 不支持——所以 LL 不能表示 padding，Triton 的 `#padded_shared` 是 LL 之外的补充）；CuTe 的 swizzle 是 layout 之后的独立一步，LL 里 swizzle 就是 layout；**LL 可以被程序搜索**——"找一个读入某寄存器 layout 时无 bank conflict 的 shared layout"是一个可以在 LL 上求解的问题（`chooseShemLayoutForRegToRegConversion`、`GenericSwizzling.cpp`），CuTe 靠人选；LL 在编译器里运行、不在 GPU 关键路径上，不需要 CuTe 那样的 C++ 模板技巧。
+`LinearLayout.h` 的注释专门比较了 NVIDIA CUTLASS 3 的 CuTe（《GPU Kernel 工程》的《Tensor Core、CUTLASS 与 CuTe》）：两者都是"可编程、可组合的 layout 代数"，都取代了各自前身的手写特例。差别：LL 的维有名字（CuTe 编号）；CuTe 支持嵌套与非 2 的幂 shape（LL 不支持——所以 LL 不能表示 padding，Triton 的 `#padded_shared` 是 LL 之外的补充）；CuTe 的 swizzle 是 layout 之后的独立一步，LL 里 swizzle 就是 layout；**LL 可以被程序搜索**——"找一个读入某寄存器 layout 时无 bank conflict 的 shared layout"是一个可以在 LL 上求解的问题（`GenericSwizzling.cpp` 的 `optimalSwizzling`），CuTe 靠人选；LL 在编译器里运行、不在 GPU 关键路径上，不需要 CuTe 那样的 C++ 模板技巧。
 
 ## 五、初始 layout：`ConvertTritonToTritonGPU`
 

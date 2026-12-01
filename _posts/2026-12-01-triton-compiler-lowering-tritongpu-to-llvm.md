@@ -296,7 +296,7 @@ Hopper 的 `ttng.warp_group_dot` 在 `DotOpToLLVM/WGMMA.cpp`：操作数是 `mem
 |---|---|
 | `cvtReordersRegisters` | 纯 SSA 重排：新 struct 的第 r 个元素 = 旧 struct 的第 σ(r) 个，零指令（`llvm.extractvalue` / `insertvalue` 被 LLVM 折掉） |
 | `cvtNeedsWarpShuffle` | `transferWithinWarp`：把 `dst⁻¹ ∘ src` 在 lane 维的部分分解成若干轮 `shfl.sync.idx`（每轮每个 lane 发一个值、收一个值）加寄存器 `select`；`getWarpLayoutConvertDecomposition` 算最少几轮 |
-| 否则 | `transferWithinBlock`：算一个中间 shared memory 布局（`chooseShemLayoutForRegToRegConversion`——**在 LL 上搜索一个让写和读都无 bank conflict 的 swizzle**）；每线程 `st.shared` 自己的元素 → barrier → 按目标 layout `ld.shared` → 源和目标都放在寄存器位上、又不在同一条访存里的下标位按轮切开（`reps`），scratch 只要一轮的大小，每轮之间再 barrier，共 `2 × reps − 1` 个 |
+| 否则 | `transferWithinBlockSwizzling`：算一个中间 shared memory 布局（`optimalSwizzling`——**在 LL 上求一个让写和读的 bank conflict 最少的 swizzle**）；每线程 `st.shared` 自己的元素 → barrier → 按目标 layout `ld.shared` → 源和目标都放在寄存器位上、又不在同一条访存里的下标位按轮切开（`reps`），scratch 只要一轮的大小，每轮之间再 barrier，共 `2 × reps − 1` 个 |
 
 Table: convert_layout 的三条下降路径
 
@@ -459,7 +459,7 @@ Table: matmul 里 10 个 barrier 的来源
 5. `convert_layout` 走 shared memory 时，中间布局为什么要"搜索"，直接用行优先放不行吗？
 
    <details markdown="1"><summary>答案</summary>
-   行优先的中间布局在写或读的一侧几乎必然有 bank conflict：源 layout 下同一时刻 32 个 lane 写的元素若落在同一列（如 `#mma` 的 lane 高 3 位管行），行优先存放让它们的地址相差整行、落在同一个 bank，写被串行化 8 倍；目标 layout 的读同理。`chooseShemLayoutForRegToRegConversion` 在 LL 上求一个 swizzle（本质是在 GF(2) 上找一个线性变换，使源的 lane 位与目标的 lane 位映到的 bank 位都是满秩的），让写和读两侧 32 个 lane 各落在 32 个不同 bank——[《layout 系统与 Linear Layout》](/triton-compiler-layouts-and-linear-layout.html) §四.7 说的"LL 可以被程序搜索、CuTe 靠人选"的具体例子。
+   行优先的中间布局在写或读的一侧几乎必然有 bank conflict：源 layout 下同一时刻 32 个 lane 写的元素若落在同一列（如 `#mma` 的 lane 高 3 位管行），行优先存放让它们的地址相差整行、落在同一个 bank，写被串行化 8 倍；目标 layout 的读同理。`optimalSwizzling` 在 LL 上求一个 swizzle（本质是在 GF(2) 上找一个线性变换，使源的 lane 位与目标的 lane 位映到的 bank 位都是满秩的），让写和读两侧 32 个 lane 各落在 32 个不同 bank——[《layout 系统与 Linear Layout》](/triton-compiler-layouts-and-linear-layout.html) §四.7 说的"LL 可以被程序搜索、CuTe 靠人选"的具体例子。
    </details>
 
 ## 下一篇
