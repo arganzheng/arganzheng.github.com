@@ -15,18 +15,18 @@ updated: 2026-11-23
 
 > **读完这九篇，你应该能回答哪些问题？[^q0] 哪些数字与结论必须能脱口而出？[^q1] 怎么判断自己是"读过"还是"掌握"了？[^q2]**
 
-先把整个系列放在一张图上——箭头是**推导或前置上的依赖**（箭头尾端的结论被箭头头端当作前提），不是阅读顺序：
+下图是整个系列，箭头是**推导或前置上的依赖**（箭头尾端的结论被箭头头端当作前提），不是阅读顺序：
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 160}}}%%
 %% 图：Agent 与 harness 全景：循环之外的一切都是 harness
 flowchart TB
-    A1["<b>01 最小循环</b><br/>40 行 + 四个卫士 + 出口"] --> A2["<b>02 工具与 MCP</b><br/>工具从哪来、怎么被发现"]
-    A1 --> A3["<b>03 运行时</b><br/>会话日志、durable execution"]
+    A1["<b>01 最小循环</b><br/>• 40 行<br/>• 四个卫士<br/>• 出口"] --> A2["<b>02 工具与 MCP</b><br/>• 工具从哪来<br/>• 怎么被发现"]
+    A1 --> A3["<b>03 运行时</b><br/>• 会话日志<br/>• durable execution"]
     A1 --> A4["04 长任务的上下文与子 agent"]
     A2 & A3 --> A5["<b>05 权限与沙箱</b><br/>权限范围是错误的上限"]
-    A1 & A2 & A3 & A4 & A5 --> A6["<b>06 源码对照</b><br/>Codex / DeepSeek Harness / Claude Code / OpenHarness"]
-    A4 --> A7["<b>07 多 agent</b><br/>编排、handoff、A2A"]
+    A1 & A2 & A3 & A4 & A5 --> A6["<b>06 源码对照</b><br/>• Codex<br/>• DeepSeek Harness<br/>• Claude Code<br/>• OpenHarness"]
+    A4 --> A7["<b>07 多 agent</b><br/>• 编排<br/>• handoff<br/>• A2A"]
     A3 & A5 --> A8["08 记忆与 human-in-the-loop"]
     A5 & A7 & A8 --> A9["09 可靠性、评测与运营"]
 
@@ -34,7 +34,7 @@ flowchart TB
 
 ## 一、总览：系列回答的问题与主线
 
-系列的一句话主张是：**循环之外的一切都是 harness；权限范围是错误的上限；能自动验证到什么程度就能自主到什么程度**。
+系列的主张是：**循环之外的一切都是 harness；权限范围是错误的上限；能自动验证到什么程度就能自主到什么程度**。
 
 | 篇 | 回答的问题 | 一句话结论 | 必记的数字 / 结论 |
 |---|---|---|---|
@@ -171,7 +171,7 @@ flowchart TB
         A4["四 上下文：卸载 · 清理 · 压缩 · 复述 · 子 agent"] ~~~ A5["五 权限档 · 审批策略 · 执行策略 · 沙箱"] ~~~ A6["七 协调：orchestrator · handoff · 层级"]
         A7["八 记忆的写取忘 · 人的六级 · 本体"] ~~~ A8["九 幂等 · 预算 · 轨迹评测 · trace · 面板"] ~~~ A9["六 十二维表：Codex · DeepSeek Harness · Claude Code · OpenHarness"]
     end
-    M["<b>模型：只做两件事</b><br/>① 决定下一步（返回 tool_call 或回答）<br/>② 读结果"]
+    M["<b>模型：只做两件事</b><br/>1. 决定下一步（返回 tool_call 或回答）<br/>2. 读结果"]
     H --> M --> H
     classDef m fill:#eef6ff,stroke:#5b8fd6,color:#222
     classDef h fill:#fff7e0,stroke:#c98a00,color:#222
