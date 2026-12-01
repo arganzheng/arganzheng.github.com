@@ -2225,6 +2225,15 @@ flowchart TB
 
 调用路径从头到尾只碰 `dispatchTable_`；`kernels_` 只出现在注册路径上。同一个 key 重复注册时 `kernels_` 的链表变长，`dispatchTable_` 的槽位数不变，只是内容换成新的 `front()`。
 
+![registerKernel 前后的 kernels_ 与 dispatchTable_](/img/in-post/cpp-polymorphism-operator-entry-two-tables.svg)
+
+**说明**：
+
+- `dispatchTable_` 的槽位里存的是 `KernelFunction` 的副本，不是指向链表节点的指针；槽位和节点的 `functor_` 指向堆上的同一个 kernel 对象（`intrusive_ptr`，共享引用计数）。图中只画类型擦除用到的三个字段。
+- 再注册一次之后，新节点在链表最前面，`[CPU]` 槽位换成 v2 的副本。
+- v1 的节点和 kernel 对象都还在，只是没有槽位引用它；v2 注销时从链表删掉，重算 `[CPU]` 又得到 v1。
+- 注册到后端 key（图中的 CPU）时，`updateDispatchTable_` 连同对应的 Autograd 槽位一起重算，因为 Autograd 槽位选哪个 kernel 可能取决于后端 key 有没有直接注册。
+
 ### 4. 从 `KernelFunction::call` 到 kernel 函数体
 
 CPU kernel 是怎么注册进去的？torchgen 生成的 `build/aten/src/ATen/RegisterCPU.cpp`（生成文件，模板在 `torchgen/dest/register_dispatch_key.py`）里，每个算子有一个包装函数和一行注册：
