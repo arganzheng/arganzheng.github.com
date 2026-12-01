@@ -31,7 +31,7 @@ comments_path: /decoding-extensions-sampling-speculative-and-structured-output.h
 
 ### 1. 本篇的主线：两类变化在三个进程里各被吸收一段
 
-两类输出变化看起来都发生在最后那一步采样，实际上它们沿请求路径向上游捅了很深——一个 JSON schema 的代价全部落在调度器进程和 TTFT 上，一个 `repetition_penalty` 的代价全部落在 Worker 每一步的显存与带宽上。本篇按这条路径组织，所以先给出全图：
+两类输出变化看起来都发生在最后那一步采样，实际上它们沿请求路径向上游捅了很深——一个 JSON schema 的代价全部落在调度器进程和 TTFT 上，一个 `repetition_penalty` 的代价全部落在 Worker 每一步的显存与带宽上。本篇按这条路径组织：
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 460}}}%%
@@ -47,7 +47,7 @@ flowchart TB
     class RUN,SMP gpu;
 ```
 
-逐节点要点：
+**说明**：
 
 - **API 进程先校验再选后端**（[第三章第 1 节](#1-约束在哪里生效四个位置)）：这一层拦掉的是参数本身不合法的请求；它也是 `tool_choice` 变成结构化输出约束的地方，所以第六章的解析和第三章的约束在这里就已经相遇。
 - **调度器进程编译一次、每步一张掩码**（[第三章](#三输出约束把-grammar-变成每步一张掩码)）：结构化输出的代价几乎全在这里——编译是几十到几百毫秒、直接加在 TTFT 上，每步填掩码是调度器进程的 CPU 工作。GPU 侧只多一个打掩码的 kernel。
@@ -72,11 +72,14 @@ flowchart TB
 
 Table: 输出语义带来的对象及其生命周期
 
-两件事值得先记住：**三样东西住在三个不同的进程里**——grammar 和掩码在调度器进程，采样参数和直方图在 Worker，解析状态在 API 进程；所以「结构化输出贵不贵」这个问题要分开看：它贵在调度器的 CPU 和 TTFT，不贵在 GPU。**只有参数张量一行是按行号索引的**，这解释了本篇最绕的那个接口为什么必须把「哪几行被加、被删、被换」告诉每一个处理器。
+**说明**：
+
+1. **三样东西住在三个不同的进程里**——grammar 和掩码在调度器进程，采样参数和直方图在 Worker，解析状态在 API 进程；所以「结构化输出贵不贵」这个问题要分开看：它贵在调度器的 CPU 和 TTFT，不贵在 GPU。
+2. **只有参数张量一行是按行号索引的**，这解释了本篇最绕的那个接口为什么必须把「哪几行被加、被删、被换」告诉每一个处理器。
 
 ### 3. 输出契约：从 hidden_states 到 token
 
-先把"最后一步"画清楚。[《GPU 执行》](/gpu-execution-kernels-and-graphs.html)的 forward 结束在 `hidden_states`；接下来是：
+[《GPU 执行》](/gpu-execution-kernels-and-graphs.html)的 forward 结束在 `hidden_states`；接下来是：
 
 ![从 hidden_states 到采样的最后一步](/img/in-post/decoding-extensions-sampling-chain.svg)
 
@@ -122,7 +125,7 @@ KV Cache 一行是空的，这本身就是一个结论：**输出语义的变化
 
 **回到前面的例子**（Llama-3-70B、8×H100、TP=8、2050 token prompt、生成 300 token）。Llama-3 的词表是 128256，一行 fp32 logits 是 `128256 × 4 B ≈ 513 KB`；batch=64 时整个 logits 张量约 33 MB，按 3.35 TB/s 算读一遍只要 0.01 ms。和[《GPU 执行》](/gpu-execution-kernels-and-graphs.html)里"一步 decode 约 10 ms"相比，**Sampler 本身的成本是可以忽略的**——这正是能在这里塞进那么多花样的原因。
 
-但有三个东西不便宜，本篇会逐个点名：
+但有三个东西不便宜：
 
 1. **排序**：top-p 的朴素实现要对每行 128256 个数排序；
 2. **计数**：penalties 要为每个请求在 GPU 上建一张 `[vocab+1]` 的 int64 直方图，batch=64 就是 66 MB，而且每步重建；
@@ -152,11 +155,11 @@ Table: 本文的章节安排
 2. **持久 batch**：请求进入 model runner 时，`InputBatch.add_request()`（`vllm/v1/worker/gpu_input_batch.py`）把参数写进按下标索引的 CPU 数组——`temperature_cpu[req_index]`、`top_p_cpu[req_index]`、`frequency_penalties_cpu[req_index]`……（greedy 请求的温度记成 0），带 `seed` 的请求在 `generators[req_index]` 里放一个自己的 `torch.Generator`；同时记下集合（`frequency_penalties_reqs` 等），用来判断整个 batch 是否 `no_penalties`、`all_greedy`。
 3. **每步的 `SamplingMetadata`**：`InputBatch.refresh_metadata()` 只在 batch 有增删移动时重建 `SamplingMetadata`——`_make_sampling_metadata()` 用 `copy_slice()` 把前 `num_reqs` 个 CPU 值拷到 GPU 镜像；`all_greedy` 时连温度都不拷，`no_penalties` 时三种 penalty 和 prompt token 都不拷（注释："syncing these tensors is expensive"）。
 
-所以"每个请求有自己的参数"在 vLLM 里的落点是**持久 batch 的一个下标**：请求在 batch 里占一行，参数跟着这一行走。后面几节都从这里展开。
+所以"每个请求有自己的参数"在 vLLM 里的落点是**持久 batch 的一个下标**：请求在 batch 里占一行，参数跟着这一行走。
 
 ### 2. Sampler 的流水线
 
-`Sampler`（`vllm/v1/sample/sampler.py`）的 docstring 把顺序写得很清楚，这里按它的编号照抄骨架：
+`Sampler`（`vllm/v1/sample/sampler.py`）的 docstring 写明了顺序，骨架按它的编号抄下来是：
 
 ```python title="sampler.py：Sampler 的流水线顺序"
 # vllm/v1/sample/sampler.py（docstring 顺序，代码略去分支）
@@ -182,23 +185,24 @@ class Sampler(nn.Module):
 
 这个顺序不是随意的。**第 5 步与第 7c 步的区分——"会不会改变 argmax"——是整个流水线的组织原则**：`min_tokens` 把 EOS 置 `-inf`、`logit_bias` 直接加偏置，这两个会改变最大值在哪里，所以必须在 greedy 分支之前做；而 `min_p` 只是把低于阈值的 token 砍掉，最大值永远留着，greedy 请求做不做都一样，所以放到温度之后、只对随机采样的行做。这样一个 batch 里 greedy 与 random 的请求可以走同一条流水线，最后一行 `torch.where` 分流，不需要拆 batch。
 
-把这个"先共用、再分叉、最后按行合流"的结构画出来（整张 `[num_reqs, V]` 的 logits 从头到尾没有被拆成两个 batch）：
+这个"先共用、再分叉、最后按行合流"的结构如下（整张 `[num_reqs, V]` 的 logits 从头到尾没有被拆成两个 batch）：
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 400}}}%%
 %% 图：Sampler 的流水线：先共用会改变 argmax 的处理，再分 greedy 与随机采样两路，最后按行 torch.where 合流
 flowchart TB
-    L["logits #91;num_reqs, V#93; → float32<br/>（若要 logprobs，先留一份原始 logits）"]
+    L["<b>logits #91;num_reqs, V#93; → float32</b><br/>（若要 logprobs，先留一份原始 logits）"]
     PRE["<b>会改变 argmax 的处理</b><br/>allowed_token_ids → bad_words<br/>→ min_tokens / logit_bias → penalties"]
     L --> PRE
     PRE --> GR["<b>greedy 分支</b><br/>argmax(logits)，整张一起算"]
     PRE --> TEMP["<b>温度：logits / temperature</b><br/>（greedy 行的温度先换成 1）"]
     TEMP --> MINP["<b>argmax-invariant 处理器</b><br/>默认只有 min_p"]
-    MINP --> TKP["<b>top_k / top_p</b><br/>Triton / FlashInfer / 逐行 sort"]
-    TKP --> RND["<b>随机采样</b><br/>argmax(probs / Exp(1) 噪声)<br/>带 seed 的行单独覆盖噪声"]
+    MINP --> TKP["<b>top_k / top_p</b><br/>• Triton<br/>• FlashInfer<br/>• 逐行 sort"]
+    TKP --> RND["<b>随机采样</b><br/>• argmax(probs / Exp(1) 噪声)<br/>• 带 seed 的行单独覆盖噪声"]
     GR --> ALLG["all_greedy？直接返回 greedy"]
-    GR --> WH["torch.where(temperature < eps, greedy, random)<br/>逐行选择，不拆 batch"]
+    GR --> WH["<b>按行合流</b><br/>• torch.where(temperature < eps, greedy, random)<br/>• 逐行选择，不拆 batch"]
     RND --> WH
-    WH --> OUT["sampled_token_ids #91;num_reqs, 1#93;<br/>+ top-k logprobs（按 logprobs_mode 取哪份分布）"]
+    WH --> OUT["<b>输出</b><br/>• sampled_token_ids #91;num_reqs, 1#93;<br/>• top-k logprobs（按 logprobs_mode 取哪份分布）"]
     classDef shared fill:#eef3fb,stroke:#3b6ea5;
     classDef greedy fill:#e8f5e9,stroke:#2e7d32;
     classDef random fill:#fff3e0,stroke:#ef6c00;
@@ -209,7 +213,7 @@ flowchart TB
 
 蓝色是全 batch 共用的段，绿色只对 greedy 有意义、橙色只对随机采样有意义，但两条支路都在整张张量上跑——greedy 请求也会被除以 1、被 top-k 过一遍，只是结果最后被 `torch.where` 丢掉。这是"向量化优先于省算"的取舍：多算几行远比拆 batch、多发 kernel 便宜。
 
-还有一个容易漏看的点：**logprobs 默认取的是"原始" logits 的 log-softmax**（`logprobs_mode="raw_logprobs"`），也就是第 1 步那份、还没经过 penalties 和温度的。源码注释明说这与 V0 不同——V0 返回的是采样用的 processed 分布。如果你的评测依赖 logprobs，这个差别要知道。
+**logprobs 默认取的是"原始" logits 的 log-softmax**（`logprobs_mode="raw_logprobs"`），也就是第 1 步那份、还没经过 penalties 和温度的。源码注释明说这与 V0 不同——V0 返回的是采样用的 processed 分布。如果你的评测依赖 logprobs，这个差别要知道。
 
 ### 3. 每请求不同参数：向量化，而不是循环
 
@@ -276,11 +280,11 @@ Table: 内置三个 LogitsProcessor 的状态组织
 
 两者都要求是 `LogitsProcessor` 子类，并在引擎启动时实例化一次——**V1 不再支持请求级传入 callable**。如果你有一个老式的 `def f(output_ids, logits)`，用 `AdapterLogitsProcessor` 包一层：实现 `new_req_logits_processor(params)` 按请求参数决定要不要给这个请求装一个，`apply()` 会逐行调用。逐行调用意味着一个 Python 循环，这是兼容的代价。
 
-两条硬限制值得记住：pooling 模型拒绝任何自定义处理器；**开启投机解码时拒绝自定义处理器，`min_p` 和 `logit_bias` 也不可用**——前端拒绝带这两个参数的请求，引擎侧 `build_logitsprocs()` 只保留 `MinTokensLogitsProcessor` 并打一条 warning。原因在本章第 6 节。
+两条硬限制：pooling 模型拒绝任何自定义处理器；**开启投机解码时拒绝自定义处理器，`min_p` 和 `logit_bias` 也不可用**——前端拒绝带这两个参数的请求，引擎侧 `build_logitsprocs()` 只保留 `MinTokensLogitsProcessor` 并打一条 warning。原因在本章第 6 节。
 
 ### 5. penalties 的真实代价
 
-penalties 不是 `LogitsProcessor`，而是流水线里一段硬编码的步骤（`Sampler.apply_penalties()` → `apply_all_penalties()`，`vllm/v1/sample/ops/penalties.py` → `apply_penalties()`，`vllm/model_executor/layers/utils.py`）。它做的事很直白：
+penalties 不是 `LogitsProcessor`，而是流水线里一段硬编码的步骤（`Sampler.apply_penalties()` → `apply_all_penalties()`，`vllm/v1/sample/ops/penalties.py` → `apply_penalties()`，`vllm/model_executor/layers/utils.py`）。
 
 ```python title="utils.py：apply_penalties 的实现"
 # vllm/model_executor/layers/utils.py（简化）
@@ -306,7 +310,7 @@ Table: penalties 每步的直方图开销
 
 几十 MB、几百微秒的量级，和 10 ms 的 decode 比仍然是小数——但它是**每一步、只要 batch 里有任何一个请求开了 penalty 就要全 batch 付**的固定成本，而且随 batch 和词表线性增长。源码里 `NOTE(nick)` 直言 "The penalties implementation is currently quite inefficient and will be reworked anyhow"。更隐蔽的成本在 CPU 侧：`no_penalties` 为 False 时 model runner 必须每步维护并上传 `output_token_ids`，异步调度下这个列表甚至可能含有 `-1` 占位（`apply_all_penalties()` 里专门有一行把 `-1` 换成 `vocab_size`）。
 
-**对比一下不同采样参数的成本形态**：
+**不同采样参数的成本形态**：
 
 | 参数 | 每步额外工作 | 成本形态 |
 |---|---|---|
@@ -344,7 +348,7 @@ Table: 不同采样参数的成本形态
 
 第 ② 步的**异步**是关键设计：JSON schema 编译成 grammar 可能要几十到几百毫秒，甚至更久，如果在调度循环里同步做，整个引擎会为一个请求停摆。所以编译进线程池，请求进一个专门的等待状态（[《Scheduler》第六章第 2 节](/scheduler-batch-and-fairness.html#2-kv-cache-不够preemption)状态机里的 `WAITING_FOR_STRUCTURED_OUTPUT_GRAMMAR` 就是它）。调度器每步在 `_try_promote_blocked_waiting_request()` 里看一眼 `structured_output_req.grammar`——这个 property（`StructuredOutputRequest.grammar`，`vllm/v1/structured_output/request.py`）会以 **100 微秒**的超时去 poll Future，好了就把请求放回 `WAITING`，编译抛异常的请求记入 `grammar_compile_error_reqs` 单独失败。代价是这个请求的 TTFT 多了一段编译时间；收益是其他请求完全不受影响。`external_launcher` 模式是例外——各 TP rank 各有调度器，异步编译会让状态转换在不同 rank 上时序不一致，于是退回同步（见第四章第 3 节）。
 
-第 ③ 步里有一个时序细节值得看 `EngineCore.step()`（`vllm/v1/engine/core.py`）：
+第 ③ 步里有一个时序细节，见 `EngineCore.step()`（`vllm/v1/engine/core.py`）：
 
 ```python title="EngineCore.step()：forward 与 bitmask 重叠"
 scheduler_output = self.scheduler.schedule(...)
@@ -402,7 +406,7 @@ class StructuredOutputGrammar(ABC):                 # 请求级，一个请求�
 1. **重排**。调度器给的 bitmask 行序是 `structured_output_request_ids` 的顺序，worker 的 logits 行序是 `input_batch.req_ids` 的顺序，而且投机解码下每个请求占 `1 + num_drafts` 行。函数先按 `input_batch.req_ids` 算出每个结构化请求的 logits 起始行（累加前面请求的 draft 数），再把 bitmask 搬到一张 `[logits.shape[0], 4008]` 的 pinned 张量里对应的行上，其余行全 `-1`；
 2. **打掩码**。`xgr.apply_token_bitmask_inplace(logits, bitmask, indices)`——一个 kernel，对 `indices` 指定的行把 bit 为 0 的 token 置 `-inf`。所有行都要打时 `indices=None`。
 
-重排这一步用一个三请求的 batch 画出来。A 不用结构化输出但带 1 个 draft，B 用 JSON 约束、没有 draft，C 用 JSON 约束、带 2 个 draft；调度器按 `structured_output_request_ids = [C, B]` 的顺序填，worker 的 logits 却按 `req_ids = [A, B, C]` 排：
+**例子**：三请求 batch 的重排。A 不用结构化输出但带 1 个 draft，B 用 JSON 约束、没有 draft，C 用 JSON 约束、带 2 个 draft；调度器按 `structured_output_request_ids = [C, B]` 的顺序填，worker 的 logits 却按 `req_ids = [A, B, C]` 排：
 
 ![三请求 batch 的 bitmask 重排](/img/in-post/decoding-extensions-bitmask-reorder.svg)
 
@@ -420,7 +424,7 @@ class StructuredOutputGrammar(ABC):                 # 请求级，一个请求�
 
 **② bitmask 每个位置一行。** 第 i 个 draft 位置的合法 token 集合取决于前 i-1 个 draft 都被接受时 FSM 的状态。`grammar_bitmask()` 的循环因此对每个请求：填第 0 行（当前状态）→ `accept_tokens([d₁])` 推进 → 填第 1 行 → `accept_tokens([d₂])` → … → 填 bonus 行 → **`rollback(state_advancements)` 全部回退**。遇到 `-1`（无效 draft）就停止推进、后续行不再约束。于是 FSM 每步被推进 K 次再回退 K 次——结构化输出的 CPU 成本随 K 线性增长，这也是并行填充路径要求 `max_num_spec_tokens == 0` 的原因（推进/回退是有状态的，不好切成独立任务）。
 
-用一个最小的例子把"FSM 状态 ↔ 掩码行"的对应画出来。grammar 是 `{"n": <整数>}`，请求已经输出了 `{"n":`，draft 是 `[4, 2, }]`（K=3）：
+**例子**："FSM 状态 ↔ 掩码行"的对应。grammar 是 `{"n": <整数>}`，请求已经输出了 `{"n":`，draft 是 `[4, 2, }]`（K=3）：
 
 ![FSM 状态与掩码行的对应（K=3）](/img/in-post/decoding-extensions-fsm-bitmask-rows.svg)
 
@@ -503,9 +507,12 @@ PP 下 logits 只在最后一个 stage 产生。[《Multi-GPU》讲 PP 里请求
 2. **D 侧再编译一次，并且排在 KV 拉取之前。** D 的 `EngineCore` 收到请求时 `grammar_init()` 提交编译；D 发起 KV 拉取是在 `Scheduler.schedule()` 把请求从 waiting 队列取出、调 `connector.get_num_new_matched_tokens()` 的时候，而 grammar 未就绪的请求走不到这一步。所以 D 上的编译和 KV 传输是串行的，不是并行的。
 3. **TTFT 多两段编译时间。** 对照[《PD 分离》](/prefill-decode-disaggregation.html)的 TTFT 分解 $$T_{\text{front}}+Q_P+T_P+T_{\text{handoff}}+Q_{D,\text{ready}}+T_{D,\text{first}}+T_{\text{return}}$$：P 上的编译落在 $$Q_P$$ 里（请求在 P 上等着被调度），D 上的编译串在 $$T_{\text{handoff}}$$ 前面。首 token 由 D 产生、受 D 的掩码约束，P 上那次编译只是为了让 P 能调度这个请求。
 
-两点缓解：重复的 schema 在各实例的 xgrammar 缓存里命中，第二次之后编译几乎免费；P 那次编译可以由 proxy 省掉：像处理 `min_tokens` 一样，在发往 P 的请求里去掉结构化输出参数，P 采出的那个 token 反正会被丢弃。
+两点缓解：
 
-PD 下 penalties 的历史也值得看一眼：toy proxy 丢弃 P 的输出 token，D 从空的输出历史开始生成，`output_token_ids` 与不分离时一致。若改成 P 流式返回首 token，D 的历史就要从 1 开始，`min_tokens`、penalties、grammar 的 FSM 都要把这个 token 计入。故障恢复时同理：[《PD 分离》说的流式续接](/prefill-decode-disaggregation.html#5-失败与状态恢复交接失败节点故障与流式续接)要遵守约束解码，换一个实例意味着用已提交的输出把 grammar 重新推进一遍。
+1. 重复的 schema 在各实例的 xgrammar 缓存里命中，第二次之后编译几乎免费；
+2. P 那次编译可以由 proxy 省掉：像处理 `min_tokens` 一样，在发往 P 的请求里去掉结构化输出参数，P 采出的那个 token 反正会被丢弃。
+
+PD 下 penalties 的历史：toy proxy 丢弃 P 的输出 token，D 从空的输出历史开始生成，`output_token_ids` 与不分离时一致。若改成 P 流式返回首 token，D 的历史就要从 1 开始，`min_tokens`、penalties、grammar 的 FSM 都要把这个 token 计入。故障恢复时同理：[《PD 分离》说的流式续接](/prefill-decode-disaggregation.html#5-失败与状态恢复交接失败节点故障与流式续接)要遵守约束解码，换一个实例意味着用已提交的输出把 grammar 重新推进一遍。
 
 ## 五、一步之内的顺序
 
@@ -522,7 +529,7 @@ PD 下 penalties 的历史也值得看一眼：toy proxy 丢弃 P 的输出 toke
 
 （开投机时 `min_p` / `logit_bias` 在前端就被拒，所以 bonus 链里的 `logit_bias` 与 `min_p` 实际上是空的。）
 
-三点值得再说一次：
+**说明**：
 
 1. 掩码在最前（③ 的第一步），所以后面所有处理器和拒绝采样看到的都是已经挖过的分布；
 2. draft 在采样之后立刻产生（③ 的最后一步），但要等调度器在 ④ 里用 `validate_tokens` 过滤后才成为下一步的输入；
@@ -693,7 +700,7 @@ Table: 几个常用工具解析器与它们认的格式
 
 **解析器必须和模板配对**：它认的是模板在 prompt 里教给模型的那种格式（[《请求形态的扩展》第二章第 4 节](/request-shapes-multi-lora-and-multimodal.html#4-实例两轮对话加一个工具渲染出来是什么)的例子里，Qwen2.5 的模板写明了用 `<tool_call>` 包 JSON）。
 
-`hermes`（`Hermes2ProToolParser`）的非流式解析很直接：用正则 `<tool_call>(.*?)</tool_call>|<tool_call>(.*)` 找出每段，`json.loads`，把 `arguments` 再 `json.dumps(ensure_ascii=False)` 成字符串（OpenAI 协议里它是字符串），第一个 `<tool_call>` 之前的文本作为 `content`。值得记住的是它的失败方式：**任何一段 JSON 解析失败，整段输出原样作为 `content` 返回，`tool_calls` 为空**——不报错、HTTP 200。模型少写一个引号、或者干脆没包 `<tool_call>`，客户端看到的就是"模型回了一段 JSON 文本"。这是 `tool_choice="auto"` 不加约束时的常态风险，第 6 节说怎么用约束解码堵上。
+`hermes`（`Hermes2ProToolParser`）的非流式解析很直接：用正则 `<tool_call>(.*?)</tool_call>|<tool_call>(.*)` 找出每段，`json.loads`，把 `arguments` 再 `json.dumps(ensure_ascii=False)` 成字符串（OpenAI 协议里它是字符串），第一个 `<tool_call>` 之前的文本作为 `content`。它的失败方式是：**任何一段 JSON 解析失败，整段输出原样作为 `content` 返回，`tool_calls` 为空**——不报错、HTTP 200。模型少写一个引号、或者干脆没包 `<tool_call>`，客户端看到的就是"模型回了一段 JSON 文本"。这是 `tool_choice="auto"` 不加约束时的常态风险，第 6 节说怎么用约束解码堵上。
 
 ### 5. 实例：流式输出一个工具调用
 
@@ -724,7 +731,9 @@ Table: 几个常用工具解析器与它们认的格式
 
 Table: 一个 hermes 工具调用的流式解析过程
 
-客户端收到的 SSE 依次是：一块 `{"role": "assistant", "content": ""}`（每个流的第一块），第 9 步一块带函数名和调用 id（`chatcmpl-tool-` 加随机串，`make_tool_call_id()`），第 13–18 步六块参数片段，第 20 步一块结束。把六段 `arguments` 拼起来是 `{"city": "广州"}`。几处细节：
+客户端收到的 SSE 依次是：一块 `{"role": "assistant", "content": ""}`（每个流的第一块），第 9 步一块带函数名和调用 id（`chatcmpl-tool-` 加随机串，`make_tool_call_id()`），第 13–18 步六块参数片段，第 20 步一块结束。把六段 `arguments` 拼起来是 `{"city": "广州"}`。
+
+**说明**：
 
 1. **名字整块发，参数按文本差分发。** 名字要等右引号出现（正则 `"name"\s*:\s*"([^"]+)"` 匹配上）才发，保证客户端拿到的名字完整；参数则不等 JSON 完整，`_compute_args_diff()` 把这次的参数文本减去上次已发的部分直接发出——客户端必须自己拼接，拼完才是合法 JSON。
 2. **第 18 步的 token 跨了三层。** `"}}\n` 一个 token 同时收尾了参数对象、外层对象和换行。在 JSON 完整之前，解析器分不清最后一个 `}` 属于谁；这一步累计片段能被 `json.loads` 解析了，`_extract_tool_args()` 才剥掉外层的 `}`，只发出 `"}`。
