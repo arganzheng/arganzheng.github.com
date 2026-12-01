@@ -911,6 +911,15 @@ flowchart TB
     LAST --> OUT["写最终输出"]:::r
 ```
 
+![Reduce.cuh 跨 block 一级的 staging buffer 与 semaphores：最后到达的 block 写入前、写入后与读回](/img/in-post/shared-memory-reduction-and-softmax-reduce-staging.svg)
+
+**说明**：
+
+- `cta_buf` 就是 staging buffer，图里是做 `block_x_reduce` 的情形，每个 block 只写自己那一格；`semaphores` 每个输出一个 `int`，只记到达了几个 block。
+- 只做 `block_y_reduce` 时，下标是 `threadIdx.x + offset * blockDim.x`，每个 block 写 `blockDim.x` 格。
+- 谁最后到达不固定，图里是 `(0, 2)`；但线程 `i` 总是读第 `i` 格，所以归约的结合顺序与到达顺序无关。
+- 部分和比线程多时，线程 `i` 每隔 `blockDim.x * blockDim.y` 格再读一个，先在寄存器里合并，再做 block 内归约。
+
 读这三处源码可以看到同一个模式的三种规模：softmax 的 warp 版本是"一级"（只有 shuffle），block 版本和 vLLM 的 RMSNorm 是"两级"（shuffle + shared），`Reduce.cuh` 是"三级"（shuffle + shared + global semaphore）。
 
 ## 十、实践：RMSNorm 与 online softmax
