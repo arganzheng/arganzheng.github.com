@@ -72,7 +72,7 @@ Table: nn.Module 的四个机制
 
 | 章 | 主题 | 内容 |
 |---|---|---|
-| 二 | 实例里有什么 | `Module.__init__` 建的三张表<br/>`Net` 实例的内存图<br/>Parameter、Buffer、普通属性的区别 |
+| 二 | 实例里有什么 | `Module.__init__` 建的三张表<br/>`Net` 实例的内存图<br/>Parameter、Buffer、普通属性的区别<br/>一个模型对象包含什么 |
 | 三 | 登记与取值 | `__setattr__` 的判断顺序<br/>`__getattr__` 去哪里找<br/>漏登记的两种写法和症状<br/>三种容器 |
 | 四 | 遍历 | `named_modules` 的递归和名字的由来<br/>`parameters()` 怎样去重<br/>`.to()` 对 Parameter 和 Buffer 的不同做法<br/>`train()` / `eval()` 改了什么、谁读它 |
 | 五 | `state_dict` | 怎样把树拍平成字典<br/>返回的是引用<br/>`load_state_dict` 怎样对齐<br/>它不包含什么 |
@@ -192,6 +192,31 @@ torch.float32 torch.float64 torch.float64 torch.float64
 ```
 
 `mask` 是 Buffer 但不进 `state_dict`；`scale` 是普通属性，`m.double()` 之后仍是 `float32`。
+
+### 4. 一个模型对象包含什么
+
+`Net` 这个对象由下面几部分组成：
+
+| 组成部分 | 在 `Net` 里是什么 | 放在哪里 | 哪里讲 |
+|---|---|---|---|
+| 子模块，组成一棵树 | `embed`、`blocks`、`drop`、`head`，连同里面的共 11 个 Module | 各实例的 `_modules` | 本章、[第四章](#四遍历所有自动的事是同一个递归) |
+| 要训练的 Tensor | 12 个 Parameter，243 个数 | `Linear`、`BatchNorm1d` 实例的 `_parameters` | 本章、[第三章](#三登记与取值) |
+| 不训练但属于模型的 Tensor | 6 个 Buffer：两个 BatchNorm 的统计量 | `BatchNorm1d` 实例的 `_buffers` | 本章 |
+| 普通属性 | `n_blocks`，以及各层的超参数如 `in_features`、`p` | 各实例的 `__dict__` | 本章 |
+| 训练 / 评估状态 | 11 个 `training` 布尔值 | 各实例的 `__dict__` | [第四章第 4 节](#4-train-与-eval递归改一个布尔值) |
+| hook | 十一张 hook 表，默认都是空的 | 各实例的 `__dict__` | [第六章](#六调用netx-到-forward-之间) |
+| 前向的计算 | 每个类的 `forward` 方法，自己写的有 `Net.forward`、`Block.forward` | 类上的方法，不在实例里 | [第六章](#六调用netx-到-forward-之间) |
+
+Table: Net 对象的组成部分和它们放在哪里
+
+**说明**：
+
+- **结构是静态的，数据流是动态的**。前六行是 `__init__` 执行完就定下来的，存在实例里，可以遍历、保存、迁移。最后一行是代码：数据按什么顺序经过哪些子模块，要到 `forward` 被调用时才决定，每次调用可以不同。
+- **`forward` 里用到的不全在 Module 树上**。`Block.forward` 里的 `torch.relu` 和残差的 `x + ...` 是直接调用的 Tensor 运算，没有参数，也不是子模块，树上没有它们。`print(net)` 和 `named_modules()` 列出的是结构，看不出这条旁路。
+- **Module 树不是计算图**。梯度记录开着时，每次前向 Autograd 另外记一张计算图，记的是这一次实际执行了哪些运算；它在 `backward()` 之后释放，下一次前向重新建（[《自动求导与动态计算图》](/pytorch-autograd-and-dynamic-computation-graph.html)）。Module 树从构造到销毁一直在。
+- **device 和 dtype 不是 Module 的属性**。它们是每个 Tensor 自己的属性，Module 上没有一个字段记着「我在哪个设备上」。`.to()` 是把树上登记过的每个 Tensor 逐个转过去（[第四章第 3 节](#3-tohalfdouble_apply-对两张表的不同做法)）。
+- **`state_dict` 不是另存的一份东西**。它是调用时从第二、三行现收集出来的字典（[第五章](#五state_dict把树拍平成一个字典)）。
+- 优化器的状态、数据管线、训练进度都不在这个对象里，见[《训练系统》](/pytorch-training-system-optimizer-dataloader-and-checkpoint.html)。
 
 ## 三、登记与取值
 
