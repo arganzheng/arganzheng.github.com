@@ -342,6 +342,15 @@ void allocate(buffers, interference) {
 
 matmul 的 `ttg.shared = 32768`：流水线的两个缓冲 `2 × 128 × 32 × 2 + 2 × 32 × 128 × 2 = 32768` 字节在循环内活跃；epilogue 的 `convert_layout` scratch `128 × 128 × 2 / 2 = 16384` 字节（两轮，每轮一半）在循环后活跃；A、B 的活跃区间相交，`calculateStarts` 给它们 0 和 16384；scratch 与两者的活跃区间都不相交，也从 0 起；没有干涉边，`allocate` 不用挪——**总量是 32 KB 而不是 48 KB**。[《layout 优化与 Tensor Core 路径》](/triton-compiler-layout-optimization-and-tensor-cores.html) §五.1 说的"复用同一段地址"就是这里。`rowsum` 的 16 字节是跨 warp 规约的 4 个 f32 部分结果。
 
+![matmul 的三块缓冲：地址与活跃区间](/img/in-post/lowering-shared-memory-offsets.svg)
+
+**说明**：
+
+- 横向是 op 的程序顺序，纵向是 shared memory 的字节地址；矩形的宽是活跃区间，高是占用的字节数。横向长度只表示先后，不表示时间。
+- A 与 B 的活跃区间重叠，地址错开：`offset` 分别是 0 和 16384。
+- scratch 的地址 `[0, 16384)` 与 A 重合，活跃区间与 A、B 都不重叠，所以 `offset` 也是 0。
+- 三块共 49152 字节，图的高度只有 32768，这就是 `ttg.shared`。
+
 ### 3. 谁在读这些偏移
 
 `TritonGPUToLLVM` 的每个 pattern 通过 `getSharedMemoryBase(loc, rewriter, targetInfo, op)` 拿 `@global_smem + allocation.offset`，之后的地址算术全在这个基址上。Blackwell 的 Tensor Memory 有一个平行的 `AllocateTensorMemory`（列而不是字节，`metadata["tmem_size"]`）。
