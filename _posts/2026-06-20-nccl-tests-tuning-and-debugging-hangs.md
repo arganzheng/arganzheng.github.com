@@ -24,7 +24,7 @@ updated: 2026-11-20
 
 ### 1. 两半、三种现象、一张层级图
 
-本篇分两半：**性能**这一半（第二到五章）回答"慢"——用 nccl-tests 测、用日志看决策、用参数调；**正确性**这一半（第六到八章）回答"卡"与"错"——hang 的分类与定位、timeout 的语义、数值问题。两半面对的是同样的一条路径，所以先把这条路径放在这里。
+本篇分两半：**性能**这一半（第二到五章）回答"慢"——用 nccl-tests 测、用日志看决策、用参数调；**正确性**这一半（第六到八章）回答"卡"与"错"——hang 的分类与定位、timeout 的语义、数值问题。两半面对的是同样的一条路径。
 
 一次 `dist.all_reduce` 从 Python 到线路要穿过六层，上一层决定下一层能做什么，而三种现象进入这条路径的位置不同：
 
@@ -36,7 +36,7 @@ flowchart TB
     FW["<b>框架：c10d</b><br/>• 建好 WorkNCCL 就返回，CPU 不等 GPU<br/>• watchdog 是整条路径上唯一的计时器（第七章）"]
     DEC["<b>NCCL 决策层</b><br/>按消息大小在算法、协议、channel 数里挑一组（第四章）"]
     TR["<b>NCCL transport</b><br/>节点内 P2P 还是 SHM，跨机 GDR 开没开（第四、五章）"]
-    LINK["<b>链路</b><br/>NVLink · PCIe · IB / RoCE，α 与 β 在这里定下（第二、三章）"]
+    LINK["<b>链路（第二、三章）</b><br/>• NVLink、PCIe、IB / RoCE<br/>• α 与 β 在这里定下"]
     KER["<b>对端的 NCCL kernel</b><br/>在 device flag 上自旋等数据，自己没有任何超时（第六章）"]
     SYM -->|"卡 / 错：从上往下"| FW
     SYM -->|"慢：从下往上"| LINK
@@ -89,7 +89,7 @@ Table: 排障时手里的几样东西：谁创建、活在哪、活多久、谁�
 
 ### 2. 四段法在本篇的落法
 
-总纲规定的"算一算、看一看、测一测、比一比"在本篇是主线而不是点缀：
+总纲规定的"算一算、看一看、测一测、比一比"是本篇的主线：
 
 - **算一算**：用[《集合通信原语与代价模型》的「ring all_reduce 的推导」一节](/collective-communication-primitives-and-cost-model.html#五ring-all_reduce-的推导)里的 ring 公式预测 busbw 曲线的形状与拐点，算出"这条曲线应该长什么样"；
 - **看一看**：读 `NCCL_DEBUG=INFO` 日志里 transport、算法、协议、channel 的决策，读 `src/misc/param.cc` 和 `src/debug.cc` 弄清环境变量与日志的机制；
@@ -254,7 +254,7 @@ $$
 
 ### 2. 用 α-β 模型预测拐点
 
-代入典型值（非实测）。两个输入的口径要先说清，否则代进去的数会差一个量级：
+代入典型值（非实测）。两个输入的口径不分清，代进去的数会差一个量级：
 
 - **α 是"每一步/每一跳"的有效延迟**，含 kernel 内同步与协议握手，不是整次 all_reduce 的固定开销。NCCL 的成本模型也是这么分的：`src/graph/tuning.cc` 里 `hwLatencies` 是**每步**的量（NVLink 上 LL 0.6 µs、LL128 1.25–1.9 µs、Simple 3.4–4.0 µs；网络上 LL 2.7–5.0 µs、LL128 4.0–8.5 µs、Simple 14 µs），整次调用的固定开销另有一项 `baseLatencies`（Tree 6.8 / Ring 6.6 µs 起）。所以这里的 α ≈ 3 µs 与上一小节 8 B 那一行的 16–22 µs 不矛盾：后者是整次调用，等于 `baseLatencies` 加上若干步的 `hwLatencies`。
 - **β 是"每条链路、每 GPU 单向可达"的带宽**，不是上一小节那张表里的 busbw 平台。节点内两者恰好接近（每卡的出向链路就是瓶颈）；跨机时差得很远——每 GPU 过网卡只有 45 GB/s，而 busbw 平台在 330–470 GB/s，因为分层算法让节点间只搬 1/8 的数据。代模型时用 45，读 nccl-tests 输出时用 330–470。
@@ -301,7 +301,7 @@ Table: α-β 模型预测的几种场景的拐点
 
 Table: 三种典型环境的 all_reduce 参考线
 
-四点说明：
+**说明**：
 
 - 8 B 那一列是这套系统的 α 下限，**随算法与 NCCL 版本变化很大**：默认算法、NCCL 2.2x 一代的 8 卡 H100 上，Ring 约 16 µs、NVLS 约 22 µs（NVLS 的固定开销更高，小消息上并不划算）。NCCL 2.27 起的 symmetric-memory kernel 是按"延迟优先"设计的，1 KB 以内可以低到 8 µs 以下——所以看到远小于 16 µs 的 8 B 时间，先确认走的是不是这条路径，而不是怀疑测错了。
 - H100 NVSwitch 上 busbw 可以**超过** 450 GB/s 的单向标称值。原因是 busbw 的校正系数 $$\frac{2(n-1)}{n}$$ 假设的是 ring 的流量模式；开启 NVLS 后归约在 NVSwitch 内完成，步数从 $$2(n-1)$$ 降到常数，完成时间比 ring 模型预估的短（每卡发 S 收 S，字节量并不比 ring 少），按 ring 系数从时间反算 busbw 就会"超标"。看到 busbw 高于单向链路上限不是测错了，而是说明 NVLS 生效了；反过来如果 H100 节点上平台只有 300 GB/s 上下，先查 `NCCL_NVLS_ENABLE` 与 `NCCL_DEBUG=INFO` 里 "NVLS multicast support is available" 那一行。
@@ -369,7 +369,7 @@ NCCL 的环境变量绝大多数经 `NCCL_PARAM` 宏定义（`src/include/param.
   }
 ```
 
-这个宏带来三个后果，都值得记住。
+这个宏带来三个后果：
 
 **1、值是整数，而且只读一次。** 解析用 `strtoll`（支持 `0x` 前缀），结果缓存在函数内的静态变量里。所以进程启动之后再改环境变量无效，同一进程内的两个 communicator 也不可能用不同的 `NCCL_BUFFSIZE`——要换参数只能重启进程。
 
@@ -471,7 +471,7 @@ Table: 参数分类：该动、少动、几乎不动
 - `ABORT`：在第一个 WARN 处 abort 进程，得到 core dump。
 - `TRACE`：每一次 API 调用与内部步骤。注意 `src/include/debug.h` 里 `TRACE(...)` 宏只在编译时带 `-DENABLE_TRACE`（`make TRACE=1`）才有实体，发行版二进制里 `NCCL_DEBUG=TRACE` 只多出 `TRACE_CALL` 那一类 `NCCL CALL ncclAllReduce(...)` 的 API 调用记录，其余与 INFO 相同。
 
-`NCCL_WARN_ENABLE_DEBUG_INFO=1` 是一个有用的组合：平时按 WARN 运行，一旦出现 WARN 就把级别提到 INFO，之后的日志会带上更多上下文。
+`NCCL_WARN_ENABLE_DEBUG_INFO=1` 可以与 WARN 组合使用：平时按 WARN 运行，一旦出现 WARN 就把级别提到 INFO，之后的日志会带上更多上下文。
 
 每行日志的格式（`ncclDebugLog`）：`<hostname>:<pid>:<tid> [<cudaDev>] NCCL INFO ...`，WARN 行多出 `<file>:<line>`。多机排障时用 `<hostname>:<pid>` 定位到 rank，用 `[<cudaDev>]` 定位到卡。
 
@@ -627,7 +627,7 @@ Flight Recorder 是 ProcessGroupNCCL 里的一个环形缓冲（`torch/csrc/dist
 - **retired_**：已从 workMetaList_ 移出；retired 但未 completed = 超时了
 - **thread_id / thread_name**：发起调用的线程
 
-关键的一点：它记录的是**每一次调用**，不只是失败的那一次。所以 dump 出来的是"最近 N 次集合通信的完整账本"，包括每次的形状、每次的 Python 栈、每次是否完成。把 64 份账本按 `collective_seq_id` 对齐，就能看到在哪个序号上谁的记录与别人不同。
+它记录的是**每一次调用**，不只是失败的那一次。所以 dump 出来的是"最近 N 次集合通信的完整账本"，包括每次的形状、每次的 Python 栈、每次是否完成。把 64 份账本按 `collective_seq_id` 对齐，就能看到在哪个序号上谁的记录与别人不同。
 
 开关与默认值（PyTorch 2.12 的 `ProcessGroupNCCL.cpp`、`FlightRecorder.hpp` 与 `FlightRecorder.cpp`；其他版本不同，注意核对）：
 
@@ -731,7 +731,7 @@ Table: ② 类 E-卡住（环境）：rank 5 比别人少一条，且它的最�
 
 Table: ③ 类 F（网络 / 硬件）：全部 rank 完全一致，都停在 seq 6、都是 S
 
-对类 B 有一个细节：如果每一步的 all_reduce 大小完全相同，跳过一次的 rank 在后续每个序号上的形状都与别人一致，匹配会一路 `FULLY_MATCHED`，直到最后一个序号上别人有条目、它没有——这时报的是 `COLLECTIVE_STATE_MISMATCH` 或缺失条目，指向同一个 rank，只是不能告诉你它是在哪一步跳过的。真实训练里 DDP bucket、FSDP 各层参数的形状各不相同，所以这个歧义很少出现；第十章 `hang_lab/` 的脚本故意让每步大小不同，就是为了让匹配结果无歧义。
+类 B 有一种歧义：如果每一步的 all_reduce 大小完全相同，跳过一次的 rank 在后续每个序号上的形状都与别人一致，匹配会一路 `FULLY_MATCHED`，直到最后一个序号上别人有条目、它没有——这时报的是 `COLLECTIVE_STATE_MISMATCH` 或缺失条目，指向同一个 rank，只是不能告诉你它是在哪一步跳过的。真实训练里 DDP bucket、FSDP 各层参数的形状各不相同，所以这个歧义很少出现；第十章 `hang_lab/` 的脚本故意让每步大小不同，就是为了让匹配结果无歧义。
 
 ### 6. `TORCH_NCCL_DESYNC_DEBUG`
 
@@ -745,11 +745,11 @@ Flight Recorder 之前的机制，仍然可用。开启后（`ProcessGroupNCCL.c
 
 `torch/distributed/distributed_c10d.py` 的 `init_process_group(timeout=None)`：NCCL 后端默认 `default_pg_nccl_timeout` = 10 分钟（`ProcessGroupNCCL.hpp` 的 `kProcessGroupNCCLDefaultTimeout` = 10 × 60 × 1000 ms；其他后端 `kProcessGroupDefaultTimeout` = 30 分钟）。这个值成为每个 `WorkNCCL` 的 `opTimeout_`，也可以在 `new_group(timeout=)` 里按 PG 覆盖。
 
-它约束的是：**从 `WorkNCCL` 对象创建（即 CPU 线程调用 `dist.all_reduce` 的那一刻，`workStartTime_ = steady_clock::now()`）到 watchdog 观察到它的结束 event 完成之间的墙钟时间**。把 CPU 线程、计算 stream、NCCL stream 与 watchdog 的时间线并排，这个区间覆盖了什么、不覆盖什么就清楚了：
+它约束的是：**从 `WorkNCCL` 对象创建（即 CPU 线程调用 `dist.all_reduce` 的那一刻，`workStartTime_ = steady_clock::now()`）到 watchdog 观察到它的结束 event 完成之间的墙钟时间**。下图把 CPU 线程、计算 stream、NCCL stream 与 watchdog 的时间线并排，标出这个区间：
 
 ![timeout 覆盖的区间：t0 时 CPU 调用 dist.all_reduce、workStartTime_ 起算；NCCL stream 先等计算 stream 上 30 s 的 GEMM，再跑自旋等对端的 NCCL kernel；watchdog 每 100 ms 检查一次；opTimeout_ 从 t0 计到 end event 完成（时间轴示意，不按比例）](/img/in-post/nccl-tests-tuning-and-debugging-hangs-timeout-window.svg)
 
-注意三点：
+**说明**：
 
 - 时钟从 CPU enqueue 开始，不是从 kernel 开始执行。如果 NCCL stream 前面排着一个 30 秒的 GEMM（stream 依赖见[《PyTorch 的通信栈》的「stream 语义」一节](/pytorch-communication-stack-processgroupnccl-and-streams.html#四stream-语义一次-all_reduce-的-streamevent-之舞)），这 30 秒也算在里面；
 - 它不约束 CPU 侧的任何等待。`work.wait()` 默认是 stream 级等待不阻塞 CPU（《PyTorch 的通信栈》），Python 线程卡在别处与这个 timeout 无关——除非 `TORCH_NCCL_BLOCKING_WAIT=1`，那时 `wait()` 会在 CPU 上轮询 `isCompleted()` 并在同一个 timeout 后抛异常（这个模式下 2.12 不再创建 watchdog 线程，日志里会有 "TORCH_NCCL_BLOCKING_WAIT is enabled, NO watchdog thread is created"）；
@@ -806,7 +806,7 @@ Table: watchdog 与 heartbeat monitor 合起来的时间线
 
 watchdog 日志里的 `PG status: last enqueued work: N, last completed work: K` 也给出同样的序号信息（FR dump 的 `pg_status` 里还有 `last_started_collective`），粒度粗一点。没有 Flight Recorder 时，`NCCL_DEBUG_SUBSYS=COLL` 的 `opCount` 是同一个东西的 NCCL 侧编号（每个 communicator 独立计数），配合 `count` 与 `datatype` 也能反推出是哪个 bucket。
 
-"第 3000 步"这个信息本身也有用：如果 hang 稳定出现在同一步，几乎肯定是代码路径（第 3000 步做了 checkpoint / eval / 学习率调整 / 数据集切换）而不是网络；如果每次 hang 的步数不同，优先怀疑环境。
+"第 3000 步"这个信息可以这么用：如果 hang 稳定出现在同一步，几乎肯定是代码路径（第 3000 步做了 checkpoint / eval / 学习率调整 / 数据集切换）而不是网络；如果每次 hang 的步数不同，优先怀疑环境。
 
 ## 八、正确性问题
 
@@ -830,7 +830,7 @@ LL 和 LL128 协议在传输时把数据与 flag 打包（LL 8 字节数据 + 8 
 
 一个 rank 的梯度里出现 NaN，all_reduce 之后所有 rank 的梯度都是 NaN——归约把 NaN 传染给所有人，事后无法知道源头是谁。`TORCH_NCCL_NAN_CHECK=1`（`ProcessGroupNCCL.cpp` 的 `enableNanCheck_`）让 ProcessGroupNCCL 在每次集合通信与 send **之前**在 NCCL stream 上跑一个 `checkForNan` kernel（`torch/csrc/distributed/c10d/NanCheck.cu`）检查输入；发现 NaN 就在**发送方**报错，错误里带 rank 与操作名。它有开销（每次通信多一个扫描 kernel，约等于多读一遍输入），只在追 NaN 时开。
 
-它检查的是输入不是输出，所以能区分"本 rank 产生了 NaN"与"别的 rank 传来的 NaN"：前者本 rank 报错，后者本 rank 不报、别的 rank 报。NaN 的来源通常在计算侧（溢出、除零、坏数据），通信层只是传播者；但有一类通信层引入的 NaN 值得知道——第 4 小节的数据竞争让 all_reduce 读到了尚未写完的 buffer，读到的垃圾恰好是 NaN 模式。
+它检查的是输入不是输出，所以能区分"本 rank 产生了 NaN"与"别的 rank 传来的 NaN"：前者本 rank 报错，后者本 rank 不报、别的 rank 报。NaN 的来源通常在计算侧（溢出、除零、坏数据），通信层只是传播者；但有一类 NaN 是通信层引入的——第 4 小节的数据竞争让 all_reduce 读到了尚未写完的 buffer，读到的垃圾恰好是 NaN 模式。
 
 ### 4. 多 communicator 与多 stream 的数据竞争
 
@@ -893,7 +893,7 @@ hang 指 watchdog 报 timeout，或没有 watchdog 时进程不动。整棵树�
 %%{init: {"flowchart": {"wrappingWidth": 300}}}%%
 %% 图：hang 的判别树——先数进程数，再看各 rank 的 Flight Recorder 记录一致不一致
 flowchart TB
-    START["<b>watchdog 报 timeout 或进程不动</b><br/>先收齐：进程数、全体 py-spy dump、FR dump、NCCL WARN、dmesg"]
+    START["<b>watchdog 报 timeout 或进程不动</b><br/>先收齐：<br/>• 进程数<br/>• 全体 py-spy dump<br/>• FR dump<br/>• NCCL WARN<br/>• dmesg"]
     START --> Q1{"进程数够吗？"}
     Q1 -->|"少了"| E1["<b>类 E-崩溃</b><br/>看缺失 rank 的 stderr 与 dmesg"]
     Q1 -->|"都在"| Q2{"各 rank 的 FR 记录一致吗？"}
@@ -1172,7 +1172,7 @@ python -m torch.distributed.flight_recorder.fr_trace fr/ -p trace_
 
 Table: 三种情形下 fr_trace.py 的预期输出与判读
 
-每个脚本都在 60 秒 timeout 后自动 dump 并退出，剧本第 4 步只是为了不等。跑完三个脚本，读者应当对"各 rank 最后一次操作一致还是不一致"这个判据、以及 py-spy 与 Flight Recorder 各自能回答什么问题有肌肉记忆——这是第九章决策树 hang 分支的全部基础。
+每个脚本都在 60 秒 timeout 后自动 dump 并退出，剧本第 4 步只是为了不等。这三个脚本练的是"各 rank 最后一次操作一致还是不一致"这个判据、以及 py-spy 与 Flight Recorder 各自能回答什么问题——这是第九章决策树 hang 分支的全部基础。
 
 到这里，训练侧的通信从理论到测量到排障已经闭环。下一篇[《推理侧的通信：custom all-reduce 与 KV 传输》](/inference-communication-custom-all-reduce-and-kv-transfer.html)转向推理：decode 阶段每层一次几十 KB 的 TP all_reduce，纯延迟主导，NCCL 的固定开销成了主要成本；PD 分离的 KV 传输是点对点大块搬运，不需要归约也不需要 NCCL。两个场景都要用本篇的方法测、用《集合通信原语与代价模型》的模型算，但答案会不一样。
 
