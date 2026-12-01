@@ -409,7 +409,7 @@ RL 一步的学习率小（$$10^{-6}$$ 量级），一步之后**多数参数的
 
 ### 2. 机制
 
-`delta_sharded` 后端（`verl/checkpoint_engine/delta_checkpoint_engine.py` + `verl/workers/engine/utils/hf_delta_export.py`）把 diff 放到 **all-gather 之下**：
+`delta_sharded` 后端（`verl/checkpoint_engine/delta_checkpoint_engine.py` + `verl/workers/engine/utils.py` 的 `hf_delta_export`）把 diff 放到 **all-gather 之下**：
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 300, "padding": 8}}}%%
@@ -425,9 +425,9 @@ flowchart LR
     W --> E["<b>应用 delta</b><br/>• 校验 → 稀疏 → NaN 掩码稠密 delta<br/>• 原地覆盖变化位置"]
 ```
 
-- **每个 rank 只管自己的分片**：在 pinned CPU 内存里存一份自己分片的快照，每步导出时按整数位比较（bit-exact，无阈值），得到变化的 `(position, value)`；位置换算成参数在 HF 完整张量里的绝对坐标（从 DTensor 的 spec 本地算出，不需要通信）。
+- **每个 rank 只管自己的分片**：在 CPU 内存里存一份自己分片的快照（有 CUDA 且后端的 `delta_pin_snapshots` 为真时放 pinned 内存，默认为真；否则放普通内存），每步导出时按整数位比较（bit-exact，无阈值），得到变化的 `(position, value)`；位置换算成参数在 HF 完整张量里的绝对坐标（从 DTensor 的 spec 本地算出，不需要通信）。
 - **稀疏 gather 到 rank 0**：只传变化对，量按稀疏比缩；rank 0 只做拼接与分桶，不知道布局；`counts[K]` 对齐保证 gather 在各 rank 间步调一致。
-- **首次是全量种子**：第一次同步走普通的全量路径（values-only），同时建立快照；之后每步都是稀疏的。
+- **首次是全量种子**：第一次同步走普通的全量路径（values-only），发完之后再由 `prime_delta_snapshots()` 用各 rank 的当前分片建立快照；之后每步都是稀疏的。
 - **推理侧原地覆盖**：SGLang 的 `--custom-weight-loader` 钩子挂一个 verl 提供的 loader（`verl.workers.rollout.sglang_rollout.delta_loader.apply_delta`），校验每个 bucket 的校验和、把稀疏 delta 变成 NaN 掩码的稠密张量、只覆盖非 NaN 位置；接收侧峰值是一个 bucket，与模型大小无关。
 
 **没有任何 rank 持有完整模型**——全量 all-gather 与 rank 0 物化都消失了。这就是它在 0.5B 上也比全量快（1.3 倍）的原因：省的不只是字节。
