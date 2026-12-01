@@ -28,7 +28,7 @@ updated: 2026-11-24
 
 这样可以分清谁保存请求状态、谁决定这一步跑什么，以及 token 和调度结果怎样跨进程移动。
 
-五个视图不是五张独立的图，而是同一批东西被四次重新分组、最后由第五个视图验收：组件按调用关系分组是逻辑视图，同一批组件按进程边界重新分组是进程视图，按源码目录分组是开发视图，按物理设备分组是部署视图；场景视图不引入新东西，它沿时间轴走一遍请求，前四个视图分出的组在这条线上必须对得上。本篇按这条线组织，所以先给出全图：
+五个视图不是五张独立的图，而是同一批东西被四次重新分组、最后由第五个视图验收：组件按调用关系分组是逻辑视图，同一批组件按进程边界重新分组是进程视图，按源码目录分组是开发视图，按物理设备分组是部署视图；场景视图不引入新东西，它沿时间轴走一遍请求，前四个视图分出的组在这条线上必须对得上。本篇按这条线组织：
 
 ```mermaid
 %% 图：本篇主线：同一个系统被四次重新分组，再由场景视图验收
@@ -165,7 +165,7 @@ vLLM 把系统分成**控制面**和**数据面**两半：控制面在 CPU 上�
 2. **迭代速度。** 调度算法是 vLLM 改动最频繁的模块，Python 的开发效率远高于 C++。
 3. **控制面开销可被摊薄。** 只要调度、序列化和输入准备的时间显著小于 GPU 执行时间，Python 控制面的影响就会被流水线化和批处理摊薄；具体是否成为瓶颈取决于 batch、模型和硬件。
 
-第 3 条用数字看。下图以一个较大模型的 decode 步为例（forward 约 15 ms 量级，例如 70B 级别多卡部署；Llama-2-7B 在 A100 单卡上 batch=1 的一步约 8–12 ms，量级相同）：只要 GPU 侧是十毫秒量级，Python 侧的零点几毫秒就淹没在里面。下半部分是上面第 1 条收益说的流水线化：GPU 跑第 N 步的 forward 时，CPU 已经在准备第 N+1 步。
+第 3 条的量级如下，下图以一个较大模型的 decode 步为例（forward 约 15 ms 量级，例如 70B 级别多卡部署；Llama-2-7B 在 A100 单卡上 batch=1 的一步约 8–12 ms，量级相同）：只要 GPU 侧是十毫秒量级，Python 侧的零点几毫秒就淹没在里面。下半部分是上面第 1 条收益说的流水线化：GPU 跑第 N 步的 forward 时，CPU 已经在准备第 N+1 步。
 
 ![单次 Decode 迭代：Python 控制面与 GPU 数据面](/img/in-post/source-code-request-walkthrough-decode-iteration-timeline.svg)
 
@@ -337,7 +337,7 @@ Worker 管“这张卡上有什么”，ModelRunner 管“这一轮怎么算”�
 
 ### 3. 核心数据对象：四个域
 
-上一节按模块讲；换一个角度，按“数据对象归谁管”来分，vLLM V1 的核心对象落在四个域里：
+按“数据对象归谁管”来分，vLLM V1 的核心对象落在四个域里：
 
 - **请求域**：`Request` 是调度器内部对请求的完整表示，包含 token ids、采样参数、状态机状态、块哈希等。
 - **调度域**：`SchedulerOutput` 封装每一轮的调度决策，`ModelRunnerOutput` 封装 GPU 执行结果。
@@ -353,7 +353,7 @@ Worker 管“这张卡上有什么”，ModelRunner 管“这一轮怎么算”�
 - **`EngineCoreRequest` → `Request` 是一次跨进程翻译。** 前者是能被 msgspec 序列化、走 ZMQ 的扁平数据；后者是带状态机、会被反复修改的活对象。这条边界就是第三章进程视图里 API Server 与 EngineCoreProc 之间的 API 边界。
 - **显存域是唯一“跨请求共享”的域。** 请求域、调度域、模型域的对象都属于某一次请求或某一轮迭代，而 `KVCacheBlock` 会被多个请求通过 `ref_cnt` 共享——Prefix Cache 的全部魔法都发生在这一个字段上。
 
-全景图按域列出了字段，但没有回答“这些对象之间靠什么串起来”。答案是两把钥匙——`request_id` 和 `block_id`——以及一次跨进程的复制。下面分两侧看：调度器一侧用 `request_id` 找到块对象，跨进程时只剩整数 `block_id`；Worker 一侧再用这些整数一路派生出 kernel 读写 KV 张量要的槽位。
+全景图按域列出了字段；把这些对象串起来的是两把钥匙——`request_id` 和 `block_id`——以及一次跨进程的复制：调度器一侧用 `request_id` 找到块对象，跨进程时只剩整数 `block_id`；Worker 一侧再用这些整数一路派生出 kernel 读写 KV 张量要的槽位。
 
 **1、调度器一侧：`request_id` 找到块，块号是显存的下标。**
 
@@ -582,7 +582,7 @@ Table: Python 与 C++ 的核心分工
 
 ## 五、部署/物理视图：进程怎样落到 GPU 和节点上
 
-第三章说了有哪几类进程，第四章说了源码编译出哪些制品；部署视图把进程落到硬件上。先看决定进程图的规则，再看五种常见部署。
+第三章说了有哪几类进程，第四章说了源码编译出哪些制品；部署视图把进程落到硬件上。
 
 ### 1. 部署的总体规则
 
@@ -623,7 +623,7 @@ EP 复用 DP × TP 的已有 rank，MoE 权重按 EP 组切分在已有的 Worke
 
 Table: 部署方式到进程、GPU、节点的映射
 
-下面每种配置一张部署图。外框是一台节点，蓝色是只用 CPU 的进程，橙色是占 GPU 的进程。
+下面五张部署图里，外框是一台节点，蓝色是只用 CPU 的进程，橙色是占 GPU 的进程。
 
 **1、单卡：两个进程，没有 WorkerProc。**
 
@@ -852,7 +852,7 @@ sequenceDiagram
 
 ![从 HTTP 请求到 GPU kernel 的时间顺序链](/img/in-post/source-code-request-walkthrough-request-to-kernel-chain.svg)
 
-图里标出了三道边界，它们恰好把这条链切成四段，位置也不是随意的：
+图里标出了三道边界，它们恰好把这条链切成四段：
 
 1. **③ 是进程边界。** API 层与引擎核心分离，为的是不让 HTTP 处理和 tokenize / detokenize 阻塞调度循环（第三章第 1、2 节）。
 2. **⑤ 也是进程边界，同时是控制面与数据面的边界。** 上游全是决策，下游全是计算（第二章第 1 节）。EngineCore 只把 `SchedulerOutput` 经共享内存广播给 WorkerProc；单卡时 Executor 与 Worker 同进程，这道边界退化为普通函数调用。
@@ -866,7 +866,7 @@ sequenceDiagram
 
 #### 放大：一个 token 的回程（流式输出）
 
-第 1 节的时序图把 EngineCore 和 AsyncLLM 之间画成了同步的请求-应答，实际上它们跨进程、各自有独立的循环。下面把 decode 循环中**一个 token 的回程**放大，重点看两件事：detokenize 发生在哪个进程，以及引擎循环为什么不需要等它。
+第 1 节的时序图把 EngineCore 和 AsyncLLM 之间画成了同步的请求-应答，实际上它们跨进程、各自有独立的循环。下图放大 decode 循环中**一个 token 的回程**：detokenize 发生在哪个进程，以及引擎循环为什么不需要等它。
 
 ![一个 token 的回程：ModelRunner 采样 D2H 后 EngineCore 主线程立刻回到 schedule()；序列化在输出线程，detokenize 与 stop 检查在 API Server 进程](/img/in-post/vllm-request-lifecycle-token-return.svg)
 
@@ -892,7 +892,11 @@ sequenceDiagram
 
 Table: 一个请求在各层的对象
 
-表里有三条规律。第零，**「谁能看见」这一列的分界线就是进程边界**：同一个请求的信息在每一道边界上都被削掉一部分——过第一道边界丢掉文本，过第二道边界丢掉块的引用计数和哈希，只剩整数。第一，**状态只在 EngineCoreProc 和 WorkerProc 各有一份**：`Request` 是权威，`CachedRequestState` 是靠每步增量同步的镜像；所有跨进程的载荷（`EngineCoreRequest`、`SchedulerOutput`、`ModelRunnerOutput`、`EngineCoreOutputs`）都是无状态的一次性消息，读完即弃，也因此可以随意序列化、走任何 IPC 通道。第二，**文本只在 API Server 进程出现**：从 `EngineCoreRequest` 到 `EngineCoreOutputs` 全程都是 token ids，EngineCoreProc 和 WorkerProc 完全不需要 tokenizer。
+表里有三条规律：
+
+1. **「谁能看见」这一列的分界线就是进程边界**：同一个请求的信息在每一道边界上都被削掉一部分——过第一道边界丢掉文本，过第二道边界丢掉块的引用计数和哈希，只剩整数。
+2. **状态只在 EngineCoreProc 和 WorkerProc 各有一份**：`Request` 是权威，`CachedRequestState` 是靠每步增量同步的镜像；所有跨进程的载荷（`EngineCoreRequest`、`SchedulerOutput`、`ModelRunnerOutput`、`EngineCoreOutputs`）都是无状态的一次性消息，读完即弃，也因此可以随意序列化、走任何 IPC 通道。
+3. **文本只在 API Server 进程出现**：从 `EngineCoreRequest` 到 `EngineCoreOutputs` 全程都是 token ids，EngineCoreProc 和 WorkerProc 完全不需要 tokenizer。
 
 ## 七、本文小结
 
