@@ -28,8 +28,8 @@ updated: 2026-11-24
 flowchart TB
     C[客户端] --> R[入口 / 副本路由]
     subgraph I[同一个 vLLM 实例，可跨多卡]
-        E[API / AsyncLLM / EngineCore] --> S[Scheduler<br/>统一安排 Prefill 与 Decode]
-        S --> K[KVCacheManager / BlockPool<br/>本地逻辑块与引用管理]
+        E[API / AsyncLLM / EngineCore] --> S["<b>Scheduler</b><br/>统一安排 Prefill 与 Decode"]
+        S --> K["<b>KVCacheManager / BlockPool</b><br/>本地逻辑块与引用管理"]
         S --> X[Executor / Worker / ModelRunner]
         X --> G[模型计算与本地 KV Cache 张量]
         K -.->|块分配元数据| X
@@ -42,24 +42,25 @@ flowchart TB
 **PD 分离**将 Prefill 与 Decode 放到独立的实例或实例池里。两侧仍然是完整的推理运行时，但承担不同的主要工作：
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 180}}}%%
 %% 图：PD 分离：外部 Proxy 选择 P、D 实例，两侧各有 Scheduler-side 与 Worker-side Connector，KV 从 P 流向 D
 flowchart TB
-    C[客户端] --> R[外部 Proxy / Router<br/>选择 P、D，编排交接与输出]
+    C[客户端] --> R["<b>外部 Proxy / Router</b><br/>• 选择 P、D<br/>• 编排交接与输出"]
     R --> PE
     R --> DE
     subgraph P[Prefill 实例 / 池]
-        PE[API / EngineCore] --> PS[P Scheduler<br/>安排 Prompt 计算]
-        PS --> PK[P KVCacheManager<br/>分配、缓存、保留待交接块]
-        PS --> PW[P Worker / ModelRunner<br/>生成 KV]
+        PE[API / EngineCore] --> PS["<b>P Scheduler</b><br/>安排 Prompt 计算"]
+        PS --> PK["<b>P KVCacheManager</b><br/>分配、缓存、保留待交接块"]
+        PS --> PW["<b>P Worker / ModelRunner</b><br/>生成 KV"]
         PS -.-> PC[Scheduler-side Connector]
         PC -.-> PX[Worker-side Connector]
         PW --> PG[P GPU KV Cache]
         PX --- PG
     end
     subgraph D[Decode 实例 / 池]
-        DE[API / EngineCore] --> DS[D Scheduler<br/>接纳、等待 KV、安排生成]
-        DS --> DK[D KVCacheManager<br/>目标块预分配、复用与回收]
-        DS --> DW[D Worker / ModelRunner<br/>读取 KV 并持续生成]
+        DE[API / EngineCore] --> DS["<b>D Scheduler</b><br/>• 接纳<br/>• 等待 KV<br/>• 安排生成"]
+        DS --> DK["<b>D KVCacheManager</b><br/>目标块预分配、复用与回收"]
+        DS --> DW["<b>D Worker / ModelRunner</b><br/>读取 KV 并持续生成"]
         DS -.-> DC[Scheduler-side Connector]
         DC -.-> DX[Worker-side Connector]
         DW --> DG[D GPU KV Cache]
@@ -84,15 +85,13 @@ flowchart TB
 
 Table: PD 共置与 PD 分离后各对象的职责变化
 
-这里有两个不能混淆的结论：
-
 > **PD 分离不会自动把两个 KVCacheManager 变成一个分布式缓存管理器，也不会自动产生一个全局调度器。**
 
 原来的本地管理器没有消失。新增的是跨实例交接契约，以及把本地状态变化连接起来的控制机制。共享 KV 索引、生产级路由和弹性控制可以由外围系统提供，但它们决定 PD 系统能否有效运行，仍然属于本章需要讨论的内容。
 
 ### 2. 分离之后多出来的那条链
 
-共置时一次请求只在一个实例里走完；分离之后，同一份 KV 要跨两个实例、还要有人决定谁配谁。本篇讲的全部机制都挂在这条新链上，而且它末端有一条反馈边——交接排不开会反过来卡住入口。先给出全图：
+共置时一次请求只在一个实例里走完；分离之后，同一份 KV 要跨两个实例、还要有人决定谁配谁。本篇讲的全部机制都挂在这条新链上，而且它末端有一条反馈边——交接排不开会反过来卡住入口：
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 460}}}%%
@@ -111,10 +110,10 @@ flowchart TB
     class T net;
 ```
 
-逐节点要点：
+**说明**：
 
 - **Proxy 联合选 P 与 D**（[第四章第 1](#1-请求路由为什么需要联合选择-p-与-d)、[2 节](#2-kv-affinity缓存收益与负载均衡的冲突)）：这是分离引入的第一个新决定。它不在 vLLM 里——vLLM 两侧各自只做本地调度，谁配谁由外部编排层决定。
-- **P 算完 prompt，并保留源块**（[第三章第 1 节](#1-一次请求的交接契约传什么何时可用何时释放)）：本篇最反直觉的一条——P 侧的请求结束了，它的显存却还不能收，这是后面容量模型里「待交接 KV」那一项的来源。
+- **P 算完 prompt，并保留源块**（[第三章第 1 节](#1-一次请求的交接契约传什么何时可用何时释放)）：P 侧的请求结束了，它的显存却还不能收，这是后面容量模型里「待交接 KV」那一项的来源。
 - **KV 从 P 搬到 D**（[第三章第 3](#3-传输代价kv-数据量布局与异构-tp-映射)、[4 节](#4-传输优化拓扑粒度与计算通信重叠)）：搬多少是算得出来的，搬得多快取决于拓扑；两端的本地块号没有全局含义，所以必须有一份描述两端字节片段对应关系的元数据。
 - **D 先分配目标块，再接收、再接管生成**（[第三章第 6 节](#6-抽象如何落地scheduler-与-worker-的交接流程)）：顺序是「先分配再收」，不是「等搬过来再分配」；收齐之前这个请求占着 D 的显存却不能算，这是容量模型里「接收预留」那一项。
 - **两侧各自释放**（[第三章第 1 节](#1-一次请求的交接契约传什么何时可用何时释放)）：释放的触发点在对端——这是跨实例所有权，不是本地引用计数能表达的。
@@ -123,7 +122,7 @@ flowchart TB
 
 ### 3. 交接里的几个对象：谁创建、活在哪一侧、活多久、谁能看见
 
-共置时所有对象都在一个实例里，寿命由本地引用计数说了算。分离之后「哪一侧」和「谁说了算」都变了，这张表是本篇最该先看清的东西：
+共置时所有对象都在一个实例里，寿命由本地引用计数说了算。分离之后「哪一侧」和「谁说了算」都变了：
 
 | 对象 | 谁创建 | 活在哪一侧 | 活多久 | 谁能看见 | 本篇章节 |
 |---|---|---|---|---|---|
@@ -137,7 +136,10 @@ flowchart TB
 
 Table: 一次交接涉及的对象及其生命周期
 
-两件事值得先记住：**只有源块这一行的「活多久」由对端决定**，本地引用计数表达不了「等别人读完」，所以需要一个保留机制加一个完成通知；**「活在哪一侧」这一列解释了容量模型里的两项额外开销**——源块在 P 侧多留一段，目标块在 D 侧提前占一段，两段重叠的时间里同一份 KV 占着两边的显存。
+**说明**：
+
+1. **只有源块这一行的「活多久」由对端决定**，本地引用计数表达不了「等别人读完」，所以需要一个保留机制加一个完成通知；
+2. **「活在哪一侧」这一列解释了容量模型里的两项额外开销**——源块在 P 侧多留一段，目标块在 D 侧提前占一段，两段重叠的时间里同一份 KV 占着两边的显存。
 
 ### 4. 三个设计问题与两种观察尺度
 
@@ -231,7 +233,7 @@ chunk 的选择体现一个真实矛盾：
 - chunk 大：Prefill 更容易形成高效 GEMM，但一次执行对 Decode 的延迟影响更大；
 - chunk 小：更容易限制每步干扰，却可能增加 Prefill 的步数与调度开销，损失矩阵运算效率。
 
-把三种做法放到同一条时间轴上，可以看清它们各自把干扰放在了哪里（图中 d 为一步 Decode，c1～c4 为长 Prompt 的四个 chunk，步长只示意先后，不等长）：
+三种做法放到同一条时间轴上，各自把干扰放在不同的位置（图中 d 为一步 Decode，c1～c4 为长 Prompt 的四个 chunk，步长只示意先后，不等长）：
 
 ![三种做法在同一时间轴上的干扰位置](/img/in-post/prefill-decode-disaggregation-interference-timeline.svg)
 
@@ -264,7 +266,7 @@ v0.27.1 的 `docs/features/disagg_prefill.md` 强调分别调节 TTFT / ITL、�
 
 这条提醒不能被扩大成“任何 PD 系统在任何负载下都不可能提高吞吐”。更合理的工程含义是：**不要把打开 PD 分离当成直接增加 token/s 的开关。** 分离没有自动减少模型计算，反而增加了传输与协调；整个系统的结果取决于配置、负载与评价口径。
 
-至少要区分三个数：
+评价口径至少有三个：
 
 1. **Raw throughput**：不考虑延迟是否达标，单位时间完成多少请求或 token；
 2. **Goodput**：满足指定 SLO 的请求数除以观测时长；
@@ -474,7 +476,7 @@ D 侧逐层接收流水还受到首 token 协议的约束：如果 D 要处理�
 
 **5.1 总览：三层功能抽象**
 
-前面讨论了 KV 传输的条件与代价。要把这些能力接入推理引擎，可以先按职责把 KV Transfer 理解为**三层功能抽象**：
+要把这些能力接入推理引擎，可以先按职责把 KV Transfer 理解为**三层功能抽象**：
 
 1. Serving 语义层
 2. 请求是否需要外部 KV？何时可以执行？何时可以回收？
@@ -483,7 +485,7 @@ D 侧逐层接收流水还受到首 token 协议的约束：如果 D 要处理�
 5. 数据传输与存储层
 6. 对应的字节如何搬运、保存，并在目标端变得可用？
 
-从上往下，是从**请求语义**到**内容与位置**，再到**实际数据操作**。下层把可用范围、完成或失败的结果反馈给上层，上层据此推进请求。后面的 5.2～5.4 就按图中的顺序，逐层解释这三个问题。
+从上往下，是从**请求语义**到**内容与位置**，再到**实际数据操作**。下层把可用范围、完成或失败的结果反馈给上层，上层据此推进请求。
 
 这里画的是职责的分层关系，不是规定每次传输必须经过三个独立模块：显式地址交接可以不查全局缓存目录，一个实现也可能同时覆盖多层。但无论采用哪种实现，都应分清“请求能否运行”“内容是否存在”和“字节是否已到达”这三件事。
 
@@ -543,7 +545,7 @@ Table: KV Transfer 的职责层次
 
 **这三类职责是功能划分，不代表三个固定的类、进程或必经调用步骤。** 一个 Connector 可以直接调用传输库，也可以通过缓存系统间接访问多个存储后端；一个项目也可能同时覆盖其中多层。第五部分再用这套划分对照具体生态组件。
 
-至此，三层分别回答了**请求如何使用外部状态、内容如何定位与管理、字节如何搬运与保存**。接下来换到实现视角，看这些职责在 vLLM 中由谁承担，以及它们如何通过接口与状态变化协作。
+至此，三层分别回答了**请求如何使用外部状态、内容如何定位与管理、字节如何搬运与保存**。
 
 ### 6. 抽象如何落地：Scheduler 与 Worker 的交接流程
 
@@ -570,12 +572,12 @@ Table: kv_role 与 KVConnectorRole 的含义
 %% 图：两侧 Connector 的协作：Scheduler-side 持有请求与块分配决策，Worker-side 访问 KV 张量，经元数据与执行结果闭环
 flowchart TB
     subgraph CTRL[控制面：Scheduler 进程]
-        S[Scheduler<br/>接纳、token 预算、请求状态] <-->|匹配与生命周期契约| CS[Scheduler-side Connector]
+        S["<b>Scheduler</b><br/>• 接纳<br/>• token 预算<br/>• 请求状态"] <-->|匹配与生命周期契约| CS[Scheduler-side Connector]
         S <-->|本地块分配与引用管理| K[KVCacheManager / BlockPool]
         K -.->|分配结果经 Scheduler 交给 Connector| CS
     end
     subgraph DATA[数据面：Worker 进程]
-        CW[Worker-side Connector] <-->|张量与执行钩子| W[Worker / ModelRunner<br/>本地 GPU KV Cache]
+        CW[Worker-side Connector] <-->|张量与执行钩子| W["<b>Worker / ModelRunner</b><br/>本地 GPU KV Cache"]
     end
     CS -->|SchedulerOutput 中的 Connector 元数据| CW
     CW -->|KVConnectorOutput：完成与错误反馈| CS
@@ -591,7 +593,7 @@ Scheduler 侧持有请求和本地块分配决策，Worker 侧能访问实际 KV
 
 **6.2 职责边界：Connector、KVCacheManager 与 Router**
 
-明确执行位置后，还要说明谁拥有哪一类决策，避免把 Connector 理解成新的全局调度或显存管理器：
+各组件拥有的决策不同，不要把 Connector 理解成新的全局调度或显存管理器：
 
 | 组件 | 负责什么 | 不替代什么 |
 |---|---|---|
@@ -602,7 +604,7 @@ Scheduler 侧持有请求和本地块分配决策，Worker 侧能访问实际 KV
 
 Table: PD 分离中各组件负责什么、不替代什么
 
-Connector 报告有远端命中，并不代表 D 的本地容量一定足够；Router 已选择某个 D，也不代表它立即获得执行预算。这些局部约束仍由本地 Scheduler 与 KV 管理器检查。下面沿实际交接流程说明它们如何配合。
+Connector 报告有远端命中，并不代表 D 的本地容量一定足够；Router 已选择某个 D，也不代表它立即获得执行预算。这些局部约束仍由本地 Scheduler 与 KV 管理器检查。
 
 **6.3 外部匹配与本地块预分配**
 
@@ -703,8 +705,8 @@ flowchart TB
         P4 --> P5["<b>解除交接保留引用</b><br/>块可复用为本地缓存或回收"]
     end
     subgraph DSIDE["D 侧：请求与目标块状态"]
-        D1["收到带 do_remote_prefill 的请求<br/>get_num_new_matched_tokens()<br/>报告外部可提供范围"] --> D2["<b>分配目标块</b><br/>update_state_after_alloc()<br/>可寻址、不可读"]
-        D2 --> D3["<b>WAITING_FOR_REMOTE_KVS</b><br/>Worker 握手、提交 READ"]
+        D1["<b>收到带 do_remote_prefill 的请求</b><br/>• get_num_new_matched_tokens()<br/>• 报告外部可提供范围"] --> D2["<b>分配目标块</b><br/>• update_state_after_alloc()<br/>• 可寻址、不可读"]
+        D2 --> D3["<b>WAITING_FOR_REMOTE_KVS</b><br/>• Worker 握手<br/>• 提交 READ"]
         D3 -->|"finished_recving<br/>且无错误块"| D4["<b>更新有效范围</b><br/>解除阻塞，回到可调度"]
         D3 -->|"finished_recving<br/>带错误块"| D5{"kv_load_failure_policy"}
         D5 -->|"fail"| D6["<b>请求失败</b><br/>交由上层重试"]
@@ -764,7 +766,7 @@ TTFT_{PD}\approx T_{\text{front}}+Q_P+T_P
 +T_{\text{handoff}}+Q_{D,\text{ready}}+T_{D,\text{first}}+T_{\text{return}}
 $$
 
-其中交接项包含目标分配与传输相关等待，$$Q_{D,\text{ready}}$$ 只计就绪后等待执行的时间，避免重复计数。和共置相比，不能只看到新增的交接项，也要比较 $$Q_P$$、计算时间以及 Decode 干扰是否下降。这正是下一部分要从集群角度讨论的问题。
+其中交接项包含目标分配与传输相关等待，$$Q_{D,\text{ready}}$$ 只计就绪后等待执行的时间，避免重复计数。和共置相比，不能只看到新增的交接项，也要比较 $$Q_P$$、计算时间以及 Decode 干扰是否下降。
 
 ## 四、系统如何协同：从单请求正确到集群高效
 
@@ -943,7 +945,7 @@ Table: 不同故障位置的丢失内容与处理重点
 
 **5.3 KV 可重建，不代表生成会话无状态**
 
-需要区分三个恢复目标：
+恢复目标有三个：
 
 1. **恢复 Prompt KV**：避免重复处理原输入；
 2. **恢复完整生成上下文**：需要已生成 token 的精确序列及相关模型状态，可通过重放这些 token 构造 KV，或从足够新的快照恢复；
@@ -974,10 +976,10 @@ Table: 三类恢复策略的优势与成本
 ```mermaid
 %% 图：PD 分离外围组件的三类职责：请求编排、vLLM 本地调度与执行、KV Connector 接入点对点传输或 KV 缓存与索引
 flowchart TB
-    R[请求编排与池级控制<br/>路由、SLO、容量、取消与恢复] --> V[vLLM 本地调度与执行<br/>Scheduler / KVCacheManager / Worker]
-    V --> C[KV Connector<br/>把外部状态接入引擎生命周期]
-    C --> T[点对点传输<br/>位置已知，直接交接]
-    C --> K[KV 缓存与索引<br/>查找、复用、分层与驱逐]
+    R["<b>请求编排与池级控制</b><br/>• 路由<br/>• SLO<br/>• 容量<br/>• 取消与恢复"] --> V["<b>vLLM 本地调度与执行</b><br/>• Scheduler<br/>• KVCacheManager<br/>• Worker"]
+    V --> C["<b>KV Connector</b><br/>把外部状态接入引擎生命周期"]
+    C --> T["<b>点对点传输</b><br/>位置已知，直接交接"]
+    C --> K["<b>KV 缓存与索引</b><br/>• 查找<br/>• 复用<br/>• 分层与驱逐"]
     K --> T
     K --> S[CPU / GPU / 远端内存 / 文件存储]
 ```
@@ -1068,7 +1070,7 @@ Table: 按观测现象定位 PD 分离的瓶颈
 
 v0.27.1 的 NIXL 文档和 `nixl/stats.py` 给出了传输时间、提交时间、字节数、描述符数、失败与过期请求等观测入口，例如 `vllm:nixl_xfer_time_seconds`、`vllm:nixl_num_descriptors`。它们需要和引擎、Proxy 的排队及端到端指标一起看：某个传输 histogram 不是完整请求的 TTFT。
 
-如果准备调整“传输更快”“命中更多”“P 更强”中的任何一个参数，先问：**它缩短了哪一段关键路径，还是只把等待和内存占用转移到了别处？** 这比只记住某个 Connector 的函数名更有迁移价值。
+如果准备调整“传输更快”“命中更多”“P 更强”中的任何一个参数，先问：**它缩短了哪一段关键路径，还是只把等待和内存占用转移到了别处？** 
 
 ## 六、本文小结
 
