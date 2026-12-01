@@ -363,6 +363,15 @@ scf.for %k = %c0 to %K step %c32 iter_args(%acc = %acc0, %a_ptrs = %a_ptrs0, %b_
 
 `%a_ptrs`（block 参数）的 lattice = `join(初值 %a_ptrs0, yield 值 %a_ptrs_next)`。第一轮：只有初值到达，`%a_ptrs = info(%a_ptrs0)`；据此算出 `%a_ptrs_next = addptr(%a_ptrs, 32 元素 = 64 字节)`——加一个 divisibility 64、constancy 全长的常量，contiguity 不变、divisibility 取 gcd 仍是 16；第二轮 join 结果与第一轮相同，不动点到达。所以**循环里的指针保持了循环外的对齐信息**，前提是每轮的增量本身对齐（`BLOCK_K * stride` 是 16 字节的倍数）。如果增量是 `n * stride`、`n` 是运行时值，`%a_ptrs_next` 的 divisibility 掉到 1（或元素大小），join 之后 `%a_ptrs` 也掉到 1——循环体里所有的 load 都失去向量化。
 
+![iter_arg 的 AxisInfo 在各轮 join 前后的值](/img/in-post/axisinfo-loop-join-lattices.svg)
+
+**说明**：
+
+- 方括号里依次是第 0 维（M）和第 1 维（K）的值；`[ ]` 是 rank 0 的 ⊥，join 时直接取另一边。初值 `%a_ptrs0` 是 `[1, 32]`、`[2, 16]`、`[1, 1]`。
+- 上栏：增量是 32 个 bf16，第 1 维的 divisibility 仍是 16，第二轮 join 没有变化，分析停止。
+- 下栏：增量含运行时值 `n`，第一轮的 `%a_ptrs_next` 掉到 `[2, 2]`，绿色箭头把它带回 block 参数，第二轮 `%a_ptrs` 也是 `[2, 2]`。
+- 两栏的 contiguity 都是 `[1, 32]`，差别只在 divisibility；bf16 占 2 字节，上栏的 alignment 是 min(16 / 2, 32) = 8，下栏是 min(2 / 2, 32) = 1。
+
 归纳变量 `%k` 的 divisibility 是 gcd(div(0), div(32)) = 32；如果用户用 `k` 做地址运算（`a_ptr + k`），这个信息就有用。
 
 ### 4. 分支
