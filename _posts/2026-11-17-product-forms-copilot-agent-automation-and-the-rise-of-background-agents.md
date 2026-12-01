@@ -9,8 +9,6 @@ catalog: true
 
 同一个能力可以做成不同的形态：一个代码模型可以是 Tab 补全（人写、AI 提示下一行）、对话框（人问、AI 答、人复制粘贴）、编辑器内的 agent（AI 改多个文件、人看 diff 接受）、后台 agent（人提任务、走开、回来审 PR）。2021 年只有第一种，2026 年四种并存，且 coding 领域的重心已经移到最后一种。形态决定了**人在哪一步看结果**——这是"组件会出错"（《模型作为组件》的[《失效模式》](/llm-failure-modes-nondeterminism-hallucination-and-context.html)）前提下最重要的产品决策。
 
-这一篇讲 copilot → agent → 自动化的梯子与它和《工具、Agent 与 harness》的[《memory 与 human-in-the-loop》](/agent-memory-and-human-in-the-loop.html)六级人机分工的对应，2024–2026 年形态演进的四步与后台 agent 成为主流的四个原因，按任务选形态的决策表，以及同一产品里多形态并存。
-
 本篇要回答的核心问题是：
 
 > **copilot、agent、自动化三种形态各是什么，与六级人机分工怎么对应？[^q0] 形态怎么演进的，后台 agent 为什么成了主流？[^q1] 按任务怎么选形态，多形态怎么并存？[^q2]**
@@ -125,11 +123,12 @@ Table: 产品形态的演进：2021–2026
 形态的演进是 L1–L4 的能力在产品侧的投影。
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 230}}}%%
 %% 图：2021–2026 形态的演进，每一步 = 模型能力 + 一个 harness 机制——补全需要代码模型能续写 + 建议可便宜拒绝；对话需要指令遵循 + 对话框这个最低成本集成；编辑器内同步 agent 需要工具调用协议成熟 + 能跑几十步 + diff 审阅；后台 agent 需要运行时（持久化 · 挂起 · 沙箱）+ 上下文管理 + PR 作为交付物 + 成本可接受
 flowchart LR
-    S1["<b>2021–2023</b><br/>补全（copilot）<br/>GitHub Copilot"] --> S2["<b>2023–2024</b><br/>对话（copilot）<br/>ChatGPT 形态进各产品"]
-    S2 --> S3["<b>2024–2025</b><br/>编辑器内同步 agent<br/>Cursor Composer · Claude Code · Codex CLI"]
-    S3 --> S4["<b>2025–2026</b><br/>后台 agent<br/>Codex cloud · Claude Code on the web · Devin · Agents API"]
+    S1["<b>2021–2023</b><br/>• 补全（copilot）<br/>• GitHub Copilot"] --> S2["<b>2023–2024</b><br/>• 对话（copilot）<br/>• ChatGPT 形态进各产品"]
+    S2 --> S3["<b>2024–2025</b><br/>• 编辑器内同步 agent<br/>• Cursor Composer<br/>• Claude Code<br/>• Codex CLI"]
+    S3 --> S4["<b>2025–2026</b><br/>• 后台 agent<br/>• Codex cloud<br/>• Claude Code on the web<br/>• Devin<br/>• Agents API"]
     S1 -.- M1["<b>模型：代码续写</b><br/>harness：建议可便宜拒绝"]
     S2 -.- M2["<b>模型：指令遵循</b><br/>harness：对话框（最低成本集成）"]
     S3 -.- M3["<b>模型：能跑几十步</b><br/>harness：工具调用协议（L1 二）· diff 审阅"]
@@ -218,6 +217,7 @@ Cursor：Tab 补全（copilot）、对话（copilot）、Composer / Agent（同�
 新用户先 copilot、建立信任后开 agent、稳定后开自动化——个人层面的六级爬梯（[《人机分工与信任校准》](/human-ai-division-of-labor-and-trust-calibration.html)）。产品要支持这条路径：默认保守、按用户与任务类型逐步放开、每一级有退回的路。
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：一个产品里的四种形态与切换点——Tab 补全 → 用户开始问问题 → 对话 → 用户说「帮我改」→ 同步 agent → 任务超过几分钟或用户说「去做吧」→ 后台 agent → 评测集与在线指标证明某类任务稳定 → 自动化；每次切换用户可控可见，每一级有退回的路；新用户从左边起步，建立信任后逐级放开
 flowchart TB
     F1["<b>Tab 补全</b><br/>copilot"] -->|"用户开始问问题"| F2["<b>对话</b><br/>copilot"]
@@ -226,7 +226,7 @@ flowchart TB
     F4 -->|"评测集 + 在线指标：<br/>某类任务稳定"| F5["<b>自动化</b><br/>auto 标签直接合并"]
     F5 -.->|"完成率掉 · 成本涨 · 卫士频发"| F4
     F4 -.->|"用户想看过程"| F3
-    N["<b>新用户从这里起步</b><br/>默认保守 · 按用户与任务类型逐级放开"] -.-> F1
+    N["<b>新用户从这里起步</b><br/>• 默认保守<br/>• 按用户与任务类型逐级放开"] -.-> F1
     classDef f fill:#fff7e0,stroke:#c98a00,color:#222
     classDef a fill:#eefaf0,stroke:#4d9a5c,color:#222
     classDef n fill:#eef6ff,stroke:#5b8fd6,color:#222
