@@ -202,7 +202,7 @@ Table: 本文的章节安排
 
 **核心问题**：AR 生成图像与扩散各赢在哪？理解与生成的表示能不能共享？
 
-**结论**：图像离散化靠 VQ-VAE：最近邻查码字、STE 传梯度、EMA 更新码本、commitment loss；顽疾是码本坍缩（利用率 10–30%），对策是 k-means 初始化、死码重置、低维归一化（LlamaGen 16384 码本利用率 97%），或干脆用无码本的 FSQ / LFQ（隐式码本 $$L^{d'}$$ / $$2^{d'}$$，Infinity 位级 $$2^{32}$$）。tokenizer 有重建与生成两个客户，要求相反——重建要细节、生成要可预测——语义化 tokenizer 用 CLIP / DINOv2 特征对齐 VQ 表示来调和。栅格 AR（LlamaGen 纯 Llama 结构，FID 2.18 超过 DiT-XL/2 的 2.27）有三个内在缺陷：单向上下文、长距依赖被打散、串行——$$1024^2$$ 图 4096 步 decode、7B 模型约 100 秒。MaskGIT 用双向并行 mask 预测 8–12 步；VAR 把"下一个"定义成下一个尺度——多尺度残差 VQ 是 RVQ 的空间版——10 个尺度 10 步、FID 1.73、scaling 幂律 $$R^2 \approx 0.998$$，让 AR 变回 compute-bound 的多步并行。AR 赢在与 LLM 完全共享结构、基础设施、scaling 经验与"一切皆 token"的统一；扩散赢在质量（连续空间无 VQ 瓶颈、CFG 在噪声空间更有效）、效率与编辑生态；ImageNet 上 AR 已平手或领先，文生图上仍落后一档。统一模型三条路线：纯 token（Chameleon、Emu3——最统一，理解妥协、训练不稳定）、双编码器（Janus——理解 SigLIP、生成 VQ，两侧不妥协但不共享）、AR + 扩散混合（Transfusion、BAGEL——生成最好，MoT 共享 attention、分开 FFN，能力随规模涌现）。2025 年的答案是**部分共享、方向收敛**。
+**结论**：图像离散化靠 VQ-VAE：最近邻查码字、STE 传梯度、EMA 更新码本、commitment loss；顽疾是码本坍缩（利用率 10–30%），对策是 k-means 初始化、死码重置、低维归一化（LlamaGen 16384 码本利用率 97%），或干脆用无码本的 FSQ / LFQ（隐式码本 $$L^{d'}$$ / $$2^{d'}$$，Infinity 位级 $$2^{32}$$）。tokenizer 有重建与生成两个客户，要求相反——重建要细节、生成要可预测——语义化 tokenizer 用 CLIP / DINOv2 特征对齐 VQ 表示来调和。栅格 AR（LlamaGen 纯 Llama 结构，FID 2.18 超过 DiT-XL/2 的 2.27）有三个内在缺陷：单向上下文、长距依赖被打散、串行——$$1024^2$$ 图 4096 步 decode、7B 模型约 100 秒。MaskGIT 用双向并行 mask 预测 8–12 步；VAR 把"下一个"定义成下一个尺度——多尺度残差 VQ 是 RVQ 的空间版——10 个尺度 10 步、FID 1.73、scaling 幂律 $$R^2 \approx 0.998$$，让 AR 变回 compute-bound 的多步并行。AR 赢在与 LLM 完全共享结构、基础设施、scaling 经验与"一切皆 token"的统一；扩散赢在质量（连续空间无 VQ 瓶颈、CFG 在噪声空间更有效）、效率与编辑生态；ImageNet 上 AR 已大致平手，文生图上仍落后一档。统一模型三条路线：纯 token（Chameleon、Emu3——最统一，理解妥协、训练不稳定）、双编码器（Janus——理解 SigLIP、生成 VQ，两侧不妥协但不共享）、AR + 扩散混合（Transfusion、BAGEL——生成最好，MoT 共享 attention、分开 FFN，能力随规模涌现）。2025 年的答案是**部分共享、方向收敛**。
 
 **必记**：
 
@@ -276,7 +276,7 @@ Table: 贯穿九篇的概念及其关系
 | flow matching 是不同于扩散的新方法 | 三者学的是同一个分数的线性参数化，损失只差噪声水平的权重 | 全部是加权 ELBO；直线路径让步数少、调度直观 | [《扩散模型（下）》](/score-matching-flow-matching-and-classifier-free-guidance.html) |
 | guidance scale 越大越好、可跨模型比较 | $$w$$ 是逐噪声层对 $$p_t(c \mid x)$$ 的 $$w$$ 次幂锐化（终点非幂分布），大了过饱和、多样性坍缩；且与模型、调度、是否蒸馏耦合 | SD 1.x 7.5、SD3 3.5–7、FLUX.1-dev 3.5；配动态阈值 / rescale / 区间 guidance | [《扩散模型（上）》](/diffusion-models-ddpm-score-matching-and-flow-matching.html)、[《扩散模型（下）》](/score-matching-flow-matching-and-classifier-free-guidance.html) |
 | 扩散模型的推理优化照搬 LLM | 扩散无自回归 KV cache、compute-bound、每步形状相同（文本 cross-attn K/V 可缓存） | 加速靠步数蒸馏与求解器，服务按步数 / 分辨率组 batch | [《Latent diffusion、DiT 与文生图配方》](/latent-diffusion-dit-and-text-to-image-recipes.html) |
-| AR 图像生成已被扩散淘汰 | VAR FID 1.73 优于 DiT-XL/2 2.27，且 AR 是统一模型的基础 | ImageNet 上平手或领先，文生图上仍落后一档；最优形式可能是混合 | [《自回归图像生成与统一模型》](/autoregressive-image-generation-and-unified-models.html) |
+| AR 图像生成已被扩散淘汰 | VAR FID 1.73 优于 DiT-XL/2 2.27，且 AR 是统一模型的基础 | ImageNet 上大致平手，文生图上仍落后一档；最优形式可能是混合 | [《自回归图像生成与统一模型》](/autoregressive-image-generation-and-unified-models.html) |
 
 Table: 常见误区与正确说法
 
