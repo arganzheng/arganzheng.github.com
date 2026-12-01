@@ -15,7 +15,7 @@ date: 2026-09-13 20:00:00
 
 > **读完这九篇，你应该能回答哪些问题？[^q0] 哪些数字与结论必须能脱口而出？[^q1] 怎么判断自己是"读过"还是"掌握"了？[^q2]**
 
-先把整个系列放在一张图上——箭头是**推导或前置上的依赖**（箭头尾端的结论被箭头头端当作前提），不是阅读顺序：
+整个系列放在一张图上，箭头是**推导或前置上的依赖**（箭头尾端的结论被箭头头端当作前提），不是阅读顺序：
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 210}}}%%
@@ -33,7 +33,7 @@ flowchart TB
 
 ## 一、总览：系列回答的问题与主线
 
-系列的一句话主张是：**先算清一次生成的三本账（FLOPs、字节、秒），再看每一类优化在账上的哪一项做交换**。一切从一个数字出发——一次 DiT 前向的算术强度是 3,100 FLOP/字节，LLM decode 是 2：前者单请求就在算力屋顶上，所以优化的是 FLOPs 与 MFU 而不是字节，多卡是为了切短一个请求的墙钟而不是装下权重，调度面对的是时长完全可预测的批任务而不是不可预测的流。九篇的每一篇把新引入的机制记回《负载画像》的那张账：
+系列的主张是：**先算清一次生成的三本账（FLOPs、字节、秒），再看每一类优化在账上的哪一项做交换**。一切从一个数字出发——一次 DiT 前向的算术强度是 3,100 FLOP/字节，LLM decode 是 2：前者单请求就在算力屋顶上，所以优化的是 FLOPs 与 MFU 而不是字节，多卡是为了切短一个请求的墙钟而不是装下权重，调度面对的是时长完全可预测的批任务而不是不可预测的流。九篇的每一篇把新引入的机制记回《负载画像》的那张账：
 
 $$
 t = t_\text{txt} + g \cdot T_\text{eff} \cdot \frac{2 P_\text{tok} N + 4 L N^2 d \cdot s^{-1}}{\text{峰值} \cdot \eta \cdot p \cdot e(p)} + t_\text{VAE}, \qquad \text{卡数} = \text{QPS} \times \text{GPU·秒}
@@ -193,7 +193,7 @@ Table: 本文的章节安排
 
 **核心问题**：一个 `/v1/images/generations` 请求从进 HTTP 到返回 base64，在 SGLang Diffusion、vLLM-Omni、xDiT 里各经过哪些函数？它们在进程模型、pipeline 抽象、并行组、调度上各做了什么不同的选择，为什么？
 
-**结论**：三条路径走完，三种取向就清楚了。SGLang Diffusion 把扩散塞进 LLM serving 的结构：HTTP server → `Scheduler` 进程（合批准入、warmup）→ `GPUWorker` 组 → `ComposedPipelineBase` 的 stage 列表 → `runtime/models` 原生重写的 DiT 与 `USPAttention`，scheduler、kernel 栈、CUDA graph、多平台全部复用。vLLM-Omni 为全模态模型设计 stage 流水线：stage 0 是 API + orchestrator，diffusion stage 里 `DiffusionEngine` 带 `RequestScheduler` / `StepScheduler`，经 `MultiprocDiffusionExecutor` → `DiffusionWorker` → `DiffusionModelRunner` → 原生 pipeline；扩散只是一种 stage，三段分离只是改 yaml。xDiT 只做并行：torchrun SPMD、`xFuserPipelineBaseWrapper` 包装 diffusers pipeline、替换 attention processor、建并行组，没有服务层，是 USP / PipeFusion / CFG 并行 / Parallel VAE 的源头。三个共同点：并行组的 `parallel_state` / `GroupCoordinator` 都从 vLLM 演化、几乎可互换；缓存与 offload 都不改单个模型的代码、在模型外包一层（diffusers `hooks/` 的思路；vLLM-Omni 直接用 hook，xDiT 换成带缓存的 block 包装，SGLang 放进 DiT 基类）；有调度器的两个都按兼容键同构批，默认整批开始整批结束，只有 vLLM-Omni 的 `--step-execution` 让兼容请求在步边界进出。diffusers 是共同底座——模型、pipeline、调度器、hook 的接口都从它来，原生重写的代价是维护权重名映射。
+**结论**：三个引擎有三种取向。SGLang Diffusion 把扩散塞进 LLM serving 的结构：HTTP server → `Scheduler` 进程（合批准入、warmup）→ `GPUWorker` 组 → `ComposedPipelineBase` 的 stage 列表 → `runtime/models` 原生重写的 DiT 与 `USPAttention`，scheduler、kernel 栈、CUDA graph、多平台全部复用。vLLM-Omni 为全模态模型设计 stage 流水线：stage 0 是 API + orchestrator，diffusion stage 里 `DiffusionEngine` 带 `RequestScheduler` / `StepScheduler`，经 `MultiprocDiffusionExecutor` → `DiffusionWorker` → `DiffusionModelRunner` → 原生 pipeline；扩散只是一种 stage，三段分离只是改 yaml。xDiT 只做并行：torchrun SPMD、`xFuserPipelineBaseWrapper` 包装 diffusers pipeline、替换 attention processor、建并行组，没有服务层，是 USP / PipeFusion / CFG 并行 / Parallel VAE 的源头。三个共同点：并行组的 `parallel_state` / `GroupCoordinator` 都从 vLLM 演化、几乎可互换；缓存与 offload 都不改单个模型的代码、在模型外包一层（diffusers `hooks/` 的思路；vLLM-Omni 直接用 hook，xDiT 换成带缓存的 block 包装，SGLang 放进 DiT 基类）；有调度器的两个都按兼容键同构批，默认整批开始整批结束，只有 vLLM-Omni 的 `--step-execution` 让兼容请求在步边界进出。diffusers 是共同底座——模型、pipeline、调度器、hook 的接口都从它来，原生重写的代价是维护权重名映射。
 
 **必记**：
 
@@ -325,7 +325,7 @@ Table: 贯穿九篇的概念及其关系
 
 Table: 全系列十七样对象，按寿命排
 
-四条只有合起来才看得见的结论：
+**结论**：
 
 1. **寿命只有四档：一次前向、一步、整次生成、跨请求常驻。**而跨请求那一档里，除了权重和编译产物这些"属于实例"的东西，真正属于某个用户的只有一行——自回归视频会话的 K / V。这就是"扩散没有 KV cache"的全部含义，也是[《少步与自回归》](/few-step-and-autoregressive-video-generation-systems.html)成为整个系列转折点的原因：它把那一行加了进来，于是会话、滑动窗口、流式输出、硬粘性路由一起回来了。
 2. **真正跨步复用的只有三行，其中两行是机制造出来的。**文本 embedding 是模型自带的，免费且无损；缓存残差和 stale K / V 是[《跨步冗余》](/timestep-redundancy-caching-and-step-skipping.html)和[《多卡并行》](/multi-gpu-diffusion-parallelism-usp-cfg-pipefusion.html)各自造出来的，都要拿图片质量去换。所以听到"扩散也能缓存"时，第一个问题是：说的是哪一行。
