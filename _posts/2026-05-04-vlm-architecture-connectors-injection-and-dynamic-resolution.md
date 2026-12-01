@@ -535,7 +535,7 @@ VLM 训练的显存主要由 LLM 决定（与文本 SFT 相同），图片 token
 |---|---|---|
 | MLP projector | 逐 patch 映射，不压缩，保留空间结构 | LLaVA-1.5 凭它超过 BLIP-2；参数可忽略 |
 | 空间压缩 | 2×2 merge / pixel shuffle（拼接这一步不丢数，其后 $$4d_v \to d$$ 的 MLP 是否降维看模型）；池化（有损） | 4× 经验上几乎无损<br/>16× 需补偿<br/>$$28 \times 28$$ 像素/token 是文字甜点 |
-| resampler | 固定 $$K$$ 个 query 的 cross-attention | 固定预算、内容无关、丢空间结构；退出主流，仅视频与 cross-attn 注入 |
+| resampler | 固定 $$K$$ 个 query 的 cross-attention | 预算固定、丢空间结构；退出主流，仅视频与 cross-attn 注入 |
 | connector 大小 | 类型影响远小于分辨率与 token 数（MM1） | 不丢信息即可 |
 | 序列注入 | 图片 token 进序列，LLM 零改动，复用生态 | 占上下文；每层全算 |
 | cross-attn 注入 | 每 $$k$$ 层插 gated cross-attention，图片不进序列（视觉 K/V 另存可复用） | 冻结原层则文本能力严格不变<br/>+20B 参数（含每层 FFN）<br/>引擎需特殊支持<br/>Llama 3.2 唯一主流 |
@@ -552,7 +552,7 @@ Table: VLM 结构的规则小结
 
    <details markdown="1"><summary>答案</summary>
 
-   576；144（拼接四个相邻 patch，信息不丢、空间结构保留）；32（内容无关的固定 query，细节与空间结构丢失）。
+   576；144（拼接四个相邻 patch，信息不丢、空间结构保留）；32（个数固定的 query，读什么随图变，但细节与空间结构丢失）。
 
    </details>
 

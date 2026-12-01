@@ -42,7 +42,7 @@ flowchart TB
 | 篇 | 回答的问题 | 一句话结论 | 必记的数字 / 公式 |
 |---|---|---|---|
 | [第一篇：视觉编码器](/vision-encoders-clip-siglip-and-self-supervised-vit.html) | 为什么几乎所有 VLM 用 CLIP / SigLIP 而不用 ImageNet ViT？编码器看不到什么？ | 对比学习把图像投到已与文本对齐的语义空间，connector 只需小映射；但它只保留"文本能描述且需要区分图文对"的信息，计数、空间、绑定、小字是结构性盲点 | $$I \ge \log B - \mathcal{L}$$，CLIP 32K batch<br/>温度学到 0.01（×100）<br/>CLIP 训练 $$6.4 \times 10^{21}$$ FLOPs ≈ 7B LLM 150B token<br/>ViT-L/14-336 → 576 token、SigLIP-SO400M-384 → 729<br/>分辨率 > 参数量 > 数据 |
-| [第二篇：VLM 的结构](/vlm-architecture-connectors-injection-and-dynamic-resolution.html) | LLaVA 的 MLP 与 BLIP-2 的 Q-Former 差什么？Qwen2-VL 为什么要原生分辨率？ | 差在信息瓶颈：MLP 无损保空间、Q-Former 32 个内容无关的 query 装不下细节；原生分辨率让 token ∝ 像素、全图一个 attention，解决 tile 的边界、失真、效率三问题 | 2×2 merge 4× 无损，$$28 \times 28$$ 像素/token 是文字甜点<br/>Qwen2-VL token $$= HW / 28^2$$<br/>LLaVA-NeXT 2880、InternVL ≤ 40 tile ≈ 10K<br/>Llama 3.2 cross-attn +20B 参数<br/>576 token 在 7B 里 prefill 8 TFLOPs、KV 72 MB |
+| [第二篇：VLM 的结构](/vlm-architecture-connectors-injection-and-dynamic-resolution.html) | LLaVA 的 MLP 与 BLIP-2 的 Q-Former 差什么？Qwen2-VL 为什么要原生分辨率？ | 差在信息瓶颈：MLP 无损保空间、Q-Former 固定 32 个 query 装不下细节；原生分辨率让 token ∝ 像素、全图一个 attention，解决 tile 的边界、失真、效率三问题 | 2×2 merge 4× 无损，$$28 \times 28$$ 像素/token 是文字甜点<br/>Qwen2-VL token $$= HW / 28^2$$<br/>LLaVA-NeXT 2880、InternVL ≤ 40 tile ≈ 10K<br/>Llama 3.2 cross-attn +20B 参数<br/>576 token 在 7B 里 prefill 8 TFLOPs、KV 72 MB |
 | [第三篇：VLM 的训练](/vlm-training-recipe-data-stages-and-evaluation.html) | 为什么先冻结 LLM 只训 connector？幻觉从哪来、怎么减少？ | 随机 connector 的噪声梯度会让 LLM 学会忽略视觉 token；幻觉来自数据共现、编码器缺失、解码惯性三处，各有对应手段 | LLaVA-1.5 558K + 665K<br/>MM1 配比 45 / 45 / 10<br/>文本混入 10–50%，退化 1–3 点<br/>POPE 共现 85 → 90<br/>阶段 2 主导，Qwen2-VL 1.4T token ≈ 一次 8B 预训练 |
 | [第四篇：语音（上）](/speech-and-omni-models-audio-encoders-codecs-and-duplex.html) | 一秒声音在模型眼里是什么？语音为什么比图片更需要离散 token？ | 波形 → log-mel（100 帧/秒 × 80）→ 编码器特征；语音要生成，主流让 LLM 生成短的离散序列再由 codec 还原波形（flow matching 生成连续 mel 是另一条可行路），RVQ 用几个小码本得到巨大的等效码本 | log-mel 25 ms / 10 ms<br/>RVQ $$1024^8 = 2^{80}$$<br/>EnCodec 6 kbps<br/>三层 token 一分钟 3.6 万 / 3000 / 200 |
 | [第五篇：语音（下）](/speech-understanding-generation-and-full-duplex.html) | 直接生成语音 token 为什么伤文本能力？全双工的时延由什么决定？ | 模态竞争 → 把说与想分开（内心独白 / Thinker-Talker）；时延 = 分帧 + 首 token + 解码 + 语义决策，全双工把串联四段压成一个模型的一步 | 一分钟：声学 3.6 万 / 语义 3000 / 文本 200<br/>RVQ $$8 \times 1024 = 2^{80}$$，6 kbps<br/>Whisper 30 s → 1500 位置<br/>Moshi 80 ms 帧、160 / 200 ms<br/>半双工 1–3 s<br/>每路持续运行，同拍可 batch |
@@ -88,7 +88,7 @@ Table: 本文的章节安排
 
 **核心问题**：LLaVA 的一个 MLP 与 BLIP-2 的 Q-Former 相差什么？为什么 Qwen2-VL 要让 ViT 接受原生分辨率？
 
-**结论**：三个设计决定——connector、注入方式、分辨率策略——合起来回答"一张图占多少 token、保留多少信息、花多少算力"。MLP 对每个 patch 独立映射（参数 $$d_v d + d^2 \approx 21$$M），无损、保空间结构，把"看哪里"交给 LLM 的 attention；Q-Former 用 32 个与内容无关的 query 把整张图压成 32 个 token，固定预算、丢空间结构、多一个要单独训的模块，LLaVA-1.5 凭 MLP + 558K + 665K 数据在 12 个 benchmark 上超过用 129M 数据的 BLIP-2，之后 resampler 只剩视频与 cross-attention 注入两种用法。2024 年的折中是 MLP + 2×2 merge：拼接四个相邻 patch，压缩 4 倍而无损；4×4 平均池化（Gemma 3，16×）在 OCR 上开始掉，要 pan & scan 补偿。注入方式几乎全部收敛到序列注入；Llama 3.2 Vision 的 cross-attention 换来文本能力严格不变，代价是 +20B 参数、单独训练、引擎特殊支持，NVLM 的直接对照显示序列注入在 OCR 与推理上更好。分辨率：tile（AnyRes）编码器不变、工程简单，但切断跨 tile 的物体与文字行、pad 失真、小图浪费；Qwen2-VL 的原生动态用 2D RoPE、可变 patch 数、2×2 merge、M-RoPE，token 数 $$= HW / 28^2$$ 与像素成正比，代价是 ViT 的 $$O(N^2)$$ attention（Qwen2.5-VL 用 $$112 \times 112$$ 的窗口 attention 缓解）。任务敏感性：自然图片对 token 数不敏感，文档 / 图表 / 文字极敏感，空间 / 计数受益于原生动态。
+**结论**：三个设计决定——connector、注入方式、分辨率策略——合起来回答"一张图占多少 token、保留多少信息、花多少算力"。MLP 对每个 patch 独立映射（参数 $$d_v d + d^2 \approx 21$$M），无损、保空间结构，把"看哪里"交给 LLM 的 attention；Q-Former 用固定 32 个 query 把整张图压成 32 个 token，固定预算、丢空间结构、多一个要单独训的模块，LLaVA-1.5 凭 MLP + 558K + 665K 数据在 12 个 benchmark 上超过用 129M 数据的 BLIP-2，之后 resampler 只剩视频与 cross-attention 注入两种用法。2024 年的折中是 MLP + 2×2 merge：拼接四个相邻 patch，压缩 4 倍而无损；4×4 平均池化（Gemma 3，16×）在 OCR 上开始掉，要 pan & scan 补偿。注入方式几乎全部收敛到序列注入；Llama 3.2 Vision 的 cross-attention 换来文本能力严格不变，代价是 +20B 参数、单独训练、引擎特殊支持，NVLM 的直接对照显示序列注入在 OCR 与推理上更好。分辨率：tile（AnyRes）编码器不变、工程简单，但切断跨 tile 的物体与文字行、pad 失真、小图浪费；Qwen2-VL 的原生动态用 2D RoPE、可变 patch 数、2×2 merge、M-RoPE，token 数 $$= HW / 28^2$$ 与像素成正比，代价是 ViT 的 $$O(N^2)$$ attention（Qwen2.5-VL 用 $$112 \times 112$$ 的窗口 attention 缓解）。任务敏感性：自然图片对 token 数不敏感，文档 / 图表 / 文字极敏感，空间 / 计数受益于原生动态。
 
 **必记**：
 
@@ -219,7 +219,7 @@ Table: 本文的章节安排
 
 ### 1. 目标函数决定表示保留什么
 
-[《VLM 的结构（上）》](/vision-encoders-clip-siglip-and-self-supervised-vit.html)建立的原理贯穿全系列：一个表示保留的信息，是训练目标要求它回答的问题所需要的信息，多一点都没有。对比目标只问"这张图配哪条文本"，于是计数、位置、绑定被丢掉；caption 目标要求特征支撑每个词，AIMv2 要求预测每个 patch，SigLIP 2 把三种目标叠加，各补一类盲点。[《VLM 的结构（下）》](/vlm-architecture-connectors-injection-and-dynamic-resolution.html)的 connector 是同一原理的下一站：Q-Former 的 32 个 query 学的是"平均而言什么重要"，与内容无关，所以装不下细节；MLP 什么都不选，把选择权留给 LLM 的 attention。[《VLM 的训练》](/vlm-training-recipe-data-stages-and-evaluation.html)把它接到失效模式上——编码器没保留的信息 LLM 只能靠语言先验补，补的就是幻觉，所以解冻编码器、提高分辨率能降幻觉。
+[《VLM 的结构（上）》](/vision-encoders-clip-siglip-and-self-supervised-vit.html)建立的原理贯穿全系列：一个表示保留的信息，是训练目标要求它回答的问题所需要的信息，多一点都没有。对比目标只问"这张图配哪条文本"，于是计数、位置、绑定被丢掉；caption 目标要求特征支撑每个词，AIMv2 要求预测每个 patch，SigLIP 2 把三种目标叠加，各补一类盲点。[《VLM 的结构（下）》](/vlm-architecture-connectors-injection-and-dynamic-resolution.html)的 connector 是同一原理的下一站：Q-Former 的 32 个 query 读什么随图变，但预算固定，所以装不下细节；MLP 什么都不选，把选择权留给 LLM 的 attention。[《VLM 的训练》](/vlm-training-recipe-data-stages-and-evaluation.html)把它接到失效模式上——编码器没保留的信息 LLM 只能靠语言先验补，补的就是幻觉，所以解冻编码器、提高分辨率能降幻觉。
 
 [《语音（上）》](/speech-and-omni-models-audio-encoders-codecs-and-duplex.html)在音频上重演：语义 token（HuBERT 聚类）只保留音素内容、丢音色，声学 token 保留一切但序列长而"内容"埋在细节里，Mimi 把第一码本蒸馏成语义 token 让一个 codec 两者兼得。[《Latent diffusion、DiT 与文生图配方》](/latent-diffusion-dit-and-text-to-image-recipes.html)的 VAE 是生成侧的同一个问题：4 通道 latent 重建不出小文字与手指，扩散模型也就生成不出，SD3 增到 16 通道；REPA 发现让 DiT 的中间表示对齐 DINOv2 特征训练快 17 倍——latent 的语义结构影响学习效率。[《自回归图像生成与统一模型》](/autoregressive-image-generation-and-unified-models.html)把它推到极致：tokenizer 的重建客户要细节、生成客户要可预测，Janus 的论点"理解要高层语义、生成要低层细节、一个编码器难两全"正是同一张力；语义化 tokenizer（VILA-U、TokenFlow、UniTok）与 BAGEL 的 MoT 是两种调和。
 
@@ -267,7 +267,7 @@ Table: 贯穿九篇的概念及其关系
 |---|---|---|---|
 | 编码器越大 VLM 越好 | MM1 消融里 ViT-H 比 ViT-L 不到 1 点，$$336^2$$ 比 $$224^2$$ 约 3 点 | 分辨率 > 编码器参数量 > 训练数据；300M–700M 不是瓶颈 | [《VLM 的结构（上）》](/vision-encoders-clip-siglip-and-self-supervised-vit.html) |
 | DINOv2 特征更好，直接拿来做 VLM 编码器 | 没有语言对齐，connector 要学的映射太大 | 与 CLIP 类拼接（Cambrian-1）或用 SigLIP 2 这类加了自监督目标的对比编码器 | [《VLM 的结构（上）》](/vision-encoders-clip-siglip-and-self-supervised-vit.html) |
-| Q-Former 把 576 压到 32 是免费的 | 32 个内容无关的 query 装不下细节、丢空间结构 | 4× 空间压缩（2×2 merge）几乎无损，更高压缩在 OCR 上掉 | [《VLM 的结构（下）》](/vlm-architecture-connectors-injection-and-dynamic-resolution.html) |
+| Q-Former 把 576 压到 32 是免费的 | 固定 32 个 query 装不下细节、丢空间结构 | 4× 空间压缩（2×2 merge）几乎无损，更高压缩在 OCR 上掉 | [《VLM 的结构（下）》](/vlm-architecture-connectors-injection-and-dynamic-resolution.html) |
 | cross-attention 注入不占上下文所以更优 | +20B 参数、单独训练、引擎特殊支持；NVLM-D 在 OCR 与推理上优于 NVLM-X | 序列注入是主流，cross-attention 换的是文本能力严格不变 | [《VLM 的结构（下）》](/vlm-architecture-connectors-injection-and-dynamic-resolution.html) |
 | connector 类型决定 VLM 效果 | MM1：connector 类型的影响远小于分辨率与 token 数 | 不丢信息即可；效果由进 LLM 的 token 承载多少信息决定 | [《VLM 的结构（下）》](/vlm-architecture-connectors-injection-and-dynamic-resolution.html) |
 | 幻觉是数据问题，清洗就能消除 | POPE 顽固的约 10% 来自编码器缺失与解码惯性 | 三源三治：数据 / 编码器 / 解码各有手段 | [《VLM 的训练》](/vlm-training-recipe-data-stages-and-evaluation.html) |
@@ -472,7 +472,7 @@ Table: 常见误区与正确说法
 
    <details markdown="1"><summary>答案</summary>
 
-   **答案要点**：(1) Q-Former 的 32 个 query 与内容无关、固定预算、丢空间结构、多一个要单独训的模块；LLaVA-1.5 凭 MLP + 558K + 665K 在 12 个 benchmark 上超过用 129M 数据的 BLIP-2——LLM 的 attention 比小 resampler 更会挑信息；(2) token 多的问题用空间压缩解决：2×2 merge 4× 无损，$$28 \times 28$$ 像素/token 是甜点；(3) MM1 说明 connector 类型影响远小于分辨率与 token 数；(4) Llama 3.2 的动机是产品承诺——文本能力与 Llama 3.1 完全一致，cross-attention 层 gate 关掉就是原 LLM，代价 +20B 参数、单独训练、引擎特殊支持；(5) NVLM 的对照：序列注入在 OCR 与推理上更好，混合结构（缩略图进序列、tile 走 cross-attention）是折中。
+   **答案要点**：(1) Q-Former 的 32 个 query 固定预算、丢空间结构、多一个要单独训的模块；LLaVA-1.5 凭 MLP + 558K + 665K 在 12 个 benchmark 上超过用 129M 数据的 BLIP-2——LLM 的 attention 比小 resampler 更会挑信息；(2) token 多的问题用空间压缩解决：2×2 merge 4× 无损，$$28 \times 28$$ 像素/token 是甜点；(3) MM1 说明 connector 类型影响远小于分辨率与 token 数；(4) Llama 3.2 的动机是产品承诺——文本能力与 Llama 3.1 完全一致，cross-attention 层 gate 关掉就是原 LLM，代价 +20B 参数、单独训练、引擎特殊支持；(5) NVLM 的对照：序列注入在 OCR 与推理上更好，混合结构（缩略图进序列、tile 走 cross-attention）是折中。
    **追问方向**：resampler 还剩哪两种用法（视频、cross-attention 注入）；PaliGemma 的图片 token 双向 attention；序列注入的文本退化怎么控制在 1–3 点。
    **好答案与一般答案的区别**：一般答案说"MLP 效果更好"；好答案说出信息瓶颈的位置与 LLM attention 的角色，并把 Llama 3.2 的选择解释为约束不同而非技术更优。
 

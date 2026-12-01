@@ -88,7 +88,7 @@ flowchart TB
 
 <aside class="notes" markdown="1">
 原文 /vlm-architecture-connectors-injection-and-dynamic-resolution.html。576 token 在 7B 里 prefill 8 TFLOPs、KV 72 MB。MM1：connector 类型的影响远小于分辨率与 token 数。
-结论原文：LLaVA 的 MLP **无损保空间**、Q-Former 32 个内容无关的 query 装不下细节；2×2 merge 4× 几乎无损，28 × 28 像素/token 是文字甜点；**原生分辨率让 token ∝ 像素**，解决 tile 的边界、失真、效率三问题。
+结论原文：LLaVA 的 MLP **无损保空间**、Q-Former 固定 32 个 query 装不下细节；2×2 merge 4× 几乎无损，28 × 28 像素/token 是文字甜点；**原生分辨率让 token ∝ 像素**，解决 tile 的边界、失真、效率三问题。
 </aside>
 
 <!-- v -->
@@ -399,7 +399,7 @@ $$
 ## 常见误区（一）
 
 - 「编码器越大 VLM 越好」——ViT-H 比 ViT-L 不到 1 点，分辨率影响 3 点
-- 「Q-Former 把 576 压到 32 是免费的」——32 个内容无关的 query 装不下细节
+- 「Q-Former 把 576 压到 32 是免费的」——固定 32 个 query 装不下细节
 - 「cross-attention 注入不占上下文所以更优」——+20B 参数、单独训练、引擎特殊支持
 - 「幻觉是数据问题」——顽固的 10% 来自编码器缺失与解码惯性
 - 「多模态微调不影响文本能力」——MMLU 掉几个点，代码数学掉更多
