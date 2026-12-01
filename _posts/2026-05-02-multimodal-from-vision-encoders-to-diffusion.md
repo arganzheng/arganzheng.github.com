@@ -10,7 +10,7 @@ updated: 2026-11-11
 
 ## 内容简介
 
-《多模态：从视觉编码器到扩散模型》是一组共九篇正文加一篇总结的系列文章，对应[《AI 算法工程师学习地图》](/ai-algorithm-engineer-learning-roadmap.html)的第 L7 层。它面向已经理解《Transformer 原理与实现》与《现代 LLM 结构》（L4）、做过后训练（L5）的读者，回答两个问题：**图片、视频、语音怎么进入一个语言模型**，以及**图像与视频的生成为什么是另一套数学**。
+《多模态：从视觉编码器到扩散模型》是一组共九篇正文加一篇总结的系列文章，对应[《AI 算法工程师学习地图》](/ai-algorithm-engineer-learning-roadmap.html)的第 L7 层。它面向已经理解《Transformer 原理与实现》与《现代 LLM 结构》（L4）、做过后训练（L5）的读者，回答两个问题：**图片、视频、语音怎么进入一个语言模型[^q0]**，以及**图像与视频的生成为什么是另一套数学[^q1]**。
 
 "多模态"下面有两条几乎独立的线。**理解线**把其他模态编码成 token 送进 LLM：一个视觉编码器（ViT）把图片变成几百个向量，一个 connector 把它们对齐到 LLM 的输入空间，LLM 像处理文本一样处理它们——这条线是 LLM 的扩展，用的是 L4、L5 的全部方法，新增的是编码器、connector 与对齐训练。**生成线**从噪声出发逐步去噪得到图片：扩散模型有自己的目标函数（去噪 / score matching / flow matching）、自己的结构（U-Net → DiT）、自己的采样过程（几十步迭代）与成本结构（无 KV cache、compute-bound）——这条线与 LLM 共享 Transformer 与 scaling 的经验，但数学是新的。两条线在 2025 年开始交汇：自回归图像生成用 LLM 的方式生成图像 token；统一模型让一个 Transformer 既理解又生成。
 
@@ -143,7 +143,7 @@ VLM 的第一步是把图片变成向量序列，做这件事的几乎总是一�
 
 **核心内容**：ViT 回顾（回指 《[深度学习基础（08）：CNN——从 LeNet 到 ResNet，再到 ViT](/cnn-from-lenet-to-resnet-and-vit.html)》与 [《现代 LLM 结构》的多模态成本篇](/multimodal-vision-encoder-cost-and-image-token-kv.html)）；对比学习——InfoNCE 的推导、它为什么等价于估计互信息的下界、为什么需要大 batch（负样本数）、温度的作用；CLIP 的 4 亿图文对与训练算力账；SigLIP 用 sigmoid 损失把每对的判定解耦、为什么它对 batch 大小不敏感且更省；自监督（DINOv2）学到的与对比学习不同的东西（局部、几何、密集特征），以及为什么 VLM 里 CLIP 类编码器仍是主流但开始混用；编码器的"盲点"——计数、空间关系、文字、细粒度差别——它们的来源（对比学习的目标只要求区分图文对，不要求精细结构）；分辨率与 patch 大小对 token 数与信息量的影响；编码器选型对照（CLIP ViT-L/14、SigLIP-SO400M、InternViT-6B、DINOv2）。
 
-**要回答的问题**：为什么几乎所有 VLM 都用 CLIP / SigLIP 而不用 ImageNet 分类预训练的 ViT？编码器看不到什么？
+**要回答的问题**：为什么几乎所有 VLM 都用 CLIP / SigLIP 而不用 ImageNet 分类预训练的 ViT？[^q2]编码器看不到什么？[^q3]
 
 ### 2. VLM 的结构（下）：connector、注入方式与分辨率策略
 
@@ -151,7 +151,7 @@ VLM 的第一步是把图片变成向量序列，做这件事的几乎总是一�
 
 **核心内容**：三类 connector——MLP projector（LLaVA：信息全保留、token 数 = patch 数）、pixel-shuffle / 2×2 merge（Qwen2-VL、InternVL：空间压缩 4 倍、信息略损）、Q-Former / Perceiver resampler（BLIP-2、Flamingo、早期 Qwen-VL：固定 token 数、信息瓶颈）——各自的参数量、压缩率与信息损失，以及为什么 2024 年后主流从 Q-Former 回到 MLP + 空间压缩；decoder-only 注入（图片 token 进序列）vs cross-attention 注入（Flamingo、Llama 3.2 Vision：LLM 层间插 cross-attention 层，图片特征不进序列）的取舍——前者简单、复用一切、图片 token 占上下文；后者不占上下文、LLM 文本能力不受影响、但要新增参数与训练；分辨率的三种做法——固定（224 / 336）、AnyRes tile（LLaVA-NeXT、InternVL：切成若干 tile 各编码再拼）、原生动态（Qwen2-VL：ViT 接受任意分辨率，2D RoPE，token 数随图片大小变）——各自的 token 预算与对 OCR / 细节任务的影响；视频——帧采样率、时间维的合并（Qwen2-VL 的 2 帧合并）、M-RoPE 的三维位置、token 预算的分配；多图与交错。
 
-**要回答的问题**：LLaVA 的一个 MLP 与 BLIP-2 的 Q-Former 相差什么？为什么 Qwen2-VL 要让 ViT 接受原生分辨率？
+**要回答的问题**：LLaVA 的一个 MLP 与 BLIP-2 的 Q-Former 相差什么？[^q4]为什么 Qwen2-VL 要让 ViT 接受原生分辨率？[^q5]
 
 ### 3. VLM 的训练：数据、阶段与评测
 
@@ -159,7 +159,7 @@ VLM 的训练不是一步到位的：先让 connector 学会对齐、再让 LLM 
 
 **核心内容**：训练阶段的标准形态（connector 预对齐 → 多模态预训练 / 继续预训练 → 多模态 SFT → 偏好对齐 / RL）与各阶段的冻结策略、数据量级、lr；数据的类型——caption（LAION、CC12M、合成 recaption）、交错图文（MMC4、OBELICS）、OCR 与文档（PDF、图表、网页截图）、grounding（框、点）、视频字幕、指令数据（LLaVA-Instruct 的 GPT-4 合成、ShareGPT4V）——各自教会模型什么；对照 LLaVA-1.5 / LLaVA-NeXT / Qwen2.5-VL / InternVL 2.5 / Molmo / Llama 3.2 Vision / Idefics 的公开配方（阶段数、每阶段数据量、冻结策略、分辨率）；文本能力的保持——多模态训练会不会伤 LLM 的文本能力、怎么用文本数据混合防止；评测——MMMU、MMBench、MMStar、DocVQA、ChartQA、TextVQA、MathVista、Video-MME 各测什么；多模态幻觉——来源（语言先验、编码器盲点、训练数据里的共现偏差）、度量（POPE、HallusionBench）与缓解（数据、RLHF-V 一类的偏好对齐、解码侧的对比）。
 
-**要回答的问题**：为什么先冻结 LLM 只训 connector？多模态幻觉从哪来、怎么减少？
+**要回答的问题**：为什么先冻结 LLM 只训 connector？[^q6]多模态幻觉从哪来、怎么减少？[^q7]
 
 ### 4. 语音（上）：从波形到 token——mel 谱、Whisper 与神经 codec
 
@@ -167,7 +167,7 @@ VLM 的训练不是一步到位的：先让 connector 学会对齐、再让 LLM 
 
 **核心内容**：波形（16 kHz 一秒 16000 个数）；分帧、FFT、mel 滤波器——用 40 行 NumPy 从一段合成语音算出 log-mel 谱并画出来；Whisper 的 encoder-decoder（回指 [《现代 LLM 结构》的多模态成本篇](/multimodal-vision-encoder-cost-and-image-token-kv.html) 的 1500 个位置）；CTC 与 attention 解码的对比；自监督（HuBERT、w2v-BERT）与语义 token；神经 codec——SoundStream / EnCodec 的结构、向量量化就是 K-Means、残差向量量化（RVQ）的推导与一个 2 维手算例子、2000 个向量上 8 级 RVQ 每级误差约减半的实验、训练 RVQ 的四个技巧、语义 token 与声学 token 的分层。
 
-**要回答的问题**：一秒钟的声音在模型眼里是什么？语音为什么比图片更需要离散 token，RVQ 怎么用几个小码本表示高保真音频？
+**要回答的问题**：一秒钟的声音在模型眼里是什么？[^q8]语音为什么比图片更需要离散 token，RVQ 怎么用几个小码本表示高保真音频？[^q9]
 
 ### 5. 语音（下）：语音理解、语音生成与全双工
 
@@ -175,7 +175,7 @@ VLM 的训练不是一步到位的：先让 connector 学会对齐、再让 LLM 
 
 **核心内容**：语音理解——音频编码器 + connector + LLM（Qwen2-Audio，VLM 的翻版）与离散 token 路线，音频的 token 预算；语音生成——TTS 的三条路（VALL-E 的 AR 第一码本 + NAR 其余，直接来自 RVQ 的层次；语义→声学两级；F5-TTS 的流匹配）；LLM 直接说与**模态竞争**（Moshi 的内心独白、Qwen2.5-Omni 的 Thinker-Talker，一张三种做法的结构图）；全模态（TMRoPE 对齐音视频时间轴）；全双工——半双工与全双工的时间线对比图、Moshi 的多流与 RQ-Transformer、时延的四段账；评测与成本。
 
-**要回答的问题**：让 LLM 直接生成语音 token 会伤它的文本能力，怎么办？全双工的时延由什么决定？
+**要回答的问题**：让 LLM 直接生成语音 token 会伤它的文本能力，怎么办？[^q10]全双工的时延由什么决定？[^q11]
 
 ### 6. 扩散模型（上）：DDPM——加噪、去噪与「预测噪声」
 
@@ -183,7 +183,7 @@ VLM 的训练不是一步到位的：先让 connector 学会对齐、再让 LLM 
 
 **核心内容**：前向加噪的一步定义、两步合并的推导（两个数验算）与闭式解 $$x_t = \sqrt{\bar\alpha_t} x_0 + \sqrt{1 - \bar\alpha_t}\, \epsilon$$；toy 上 $$t = 0 \ldots 999$$ 的点云与"1000 步 vs 一步"的数值验算；反向过程——为什么真实的反向算不出、给定 $$x_0$$ 的算得出，后验均值代一组数字（每步只挪 0.6%）；变分下界是什么、逐项读、两个高斯的 KL、化简成噪声预测、$$L_{simple}$$；训练算法四行代码与 toy 的损失曲线（按 $$t$$ 分桶看哪里学到了数据）；采样公式与代码，toy 上从噪声到两个月牙的六帧；三种预测目标；DDIM——非马尔可夫前向、确定性更新、跳步（toy 上 1000 / 50 / 20 / 10 / 5 步）。
 
-**要回答的问题**："扩散模型学的是去噪"——去掉噪声为什么等于学会了生成？训练目标从一个复杂的变分下界怎么变成了一行 MSE？DDIM 为什么能 1000 步跳到 50 步？
+**要回答的问题**："扩散模型学的是去噪"——去掉噪声为什么等于学会了生成？[^q12]训练目标从一个复杂的变分下界怎么变成了一行 MSE？[^q13]DDIM 为什么能 1000 步跳到 50 步？[^q14]
 
 ### 7. 扩散模型（下）：score matching、flow matching 与 classifier-free guidance
 
@@ -191,7 +191,7 @@ VLM 的训练不是一步到位的：先让 connector 学会对齐、再让 LLM 
 
 **核心内容**：分数——把上篇训好的模型画成箭头图；Tweedie 公式（toy 验算）；去噪分数匹配等价于噪声预测；SDE 与概率流 ODE；flow matching——直线路径、速度场、toy 上从零训一个；与 DDPM 的换算；轨迹为什么弯（随机配对，toy 直线度 0.49）、reflow 怎么拉直（1.00，一步采样）；1 / 2 / 5 / 20 步下 DDIM vs flow matching vs reflow 的对比图；噪声调度（linear、cosine、零终端 SNR、logit-normal、分辨率平移）；classifier-free guidance——条件 dropout、从贝叶斯到 $$\tilde\epsilon = \epsilon_\emptyset + w(\epsilon_c - \epsilon_\emptyset)$$、toy 上 $$w = 0 / 1 / 2 / 4 / 8$$ 的样本图、它在采样什么分布、副作用与修正。
 
-**要回答的问题**：DDPM、score matching、flow matching 为什么是同一件事？CFG 的 $$w = 7.5$$ 在数学上意味着什么？
+**要回答的问题**：DDPM、score matching、flow matching 为什么是同一件事？[^q15]CFG 的 $$w = 7.5$$ 在数学上意味着什么？[^q16]
 
 ### 8. Latent diffusion、DiT 与文生图配方
 
@@ -199,15 +199,15 @@ VLM 的训练不是一步到位的：先让 connector 学会对齐、再让 LLM 
 
 **核心内容**：像素空间扩散的成本与 latent diffusion 的解法（一张账：像素 vs latent 的数的个数与 DiT 序列长度）；用 PCA 当"VAE"、在 16 维 latent 里跑上篇的 DDPM、生成手写数字（toy）；VAE 把 $$1024^2 \times 3$$ 压到 $$128^2 \times 4$$（或 16 通道），扩散在 latent 上做，4 通道 48 倍、16 通道 12 倍的压缩；VAE 的训练（重建 + KL + 感知 + 对抗）与它的瓶颈（细节、文字）；U-Net（SD 1.x / SDXL）→ DiT（Peebles & Xie 2023：把 latent patch 化送进 Transformer，adaLN 注入时间步与条件）→ MMDiT（SD3：文本与图像 token 在同一个 Transformer 里双流交互）；文本编码器的选择（CLIP 文本塔、T5-XXL、LLM）与它对 prompt 理解的影响；配方对照——SD 1.5 / SDXL / SD3 / FLUX.1 / Imagen / DALL-E 3 的参数量、latent 通道数、预测目标、调度、文本编码器、训练数据与 recaption；扩散模型的成本结构——一张 $$1024^2$$ 图 = 一个 4096 token 的序列前向 × 步数、无 KV cache、compute-bound——与 LLM 的对比，以及它对服务系统的含义；采样加速——步数蒸馏（progressive distillation）、一致性模型（consistency models / LCM）、对抗蒸馏（SDXL-Turbo / ADD）、rectified flow 的直线优势——从 50 步到 1–4 步；视频生成——时空 patch（Sora 的"patch 是视频的 token"）、3D VAE、DiT 的时空 attention、Wan / HunyuanVideo / CogVideoX 的配方；扩散的后训练一瞥（DPO for diffusion、奖励微调）。
 
-**要回答的问题**：为什么在 latent 空间做？DiT 相比 U-Net 赢在哪？一张图的生成成本与一次 LLM 推理怎么比？
+**要回答的问题**：为什么在 latent 空间做？[^q17]DiT 相比 U-Net 赢在哪？[^q18]一张图的生成成本与一次 LLM 推理怎么比？[^q19]
 
 ### 9. 自回归图像生成与统一模型
 
-两条线的交汇。图片能不能像文本一样被 token 化、然后自回归地生成？理解与生成能不能用一个模型？
+两条线的交汇。图片能不能像文本一样被 token 化、然后自回归地生成？理解与生成能不能用一个模型？[^q20]
 
 **核心内容**：用 K-Means 码本把手写数字变成 16 个 token、再用一个计数版的 next-token 模型生成数字（toy）；VQ-VAE / VQGAN——把图片编码成离散 token 网格的推导（最近邻码本、commitment loss、STE 传梯度）、码本坍缩与对策（EMA 更新、码本重置、FSQ / LFQ 的无码本量化）、重建质量与 token 数的权衡；AR 图像生成——Parti、LlamaGen 用 LLM 结构逐 token 生成图像 token 的效果与成本（一张 $$256^2$$ 图 256–1024 个 token，与扩散的对比），栅格顺序的问题；VAR（next-scale prediction）——从粗到细逐尺度生成，把顺序问题变成尺度问题，效果与速度都超过栅格 AR；MaskGIT 一类的并行解码；统一模型的三条路线——纯 token（Chameleon、Emu3：一个词表同时有文本与图像 token，一个 Transformer 全做）、双编码器（Janus：理解用 SigLIP 特征、生成用 VQ token，共享 LLM）、AR + 扩散混合（Transfusion、BAGEL：文本用 AR、图像用扩散 loss，同一个 Transformer）——各自的取舍、公开结果与 GPT-4o 原生图像生成的启示；两条线的成本对照；系列总结。
 
-**要回答的问题**：AR 生成图像与扩散各赢在哪？理解与生成的表示能不能共享？
+**要回答的问题**：AR 生成图像与扩散各赢在哪？[^q21]理解与生成的表示能不能共享？[^q22]
 
 ### 10. 系列总结与通关自测
 
@@ -292,3 +292,27 @@ Table: 各篇的 toy 实验脚本与跑通什么
 Table: 读完多模态系列后应能回答的追问
 
 多模态的模型每年都在换结构。不变的是两条线的数学、"一张图值多少 token"这个账、以及"模型看到了什么、没看到什么"这个问题。
+
+[^q0]: 都先编码成向量序列，再对齐到 LLM 的输入空间。图片：ViT 切 patch（$$336^2$$ 的图、patch 14 得 576 个），connector 映射到 LLM 维度后拼进序列，或经 cross-attention 层读取。视频：按帧采样，token 数 = 帧数 × 每帧 token。语音：波形算成 log-mel 谱，过 Whisper 一类的编码器与投影进 LLM（Qwen2-Audio 一分钟 1500 个 token），也可以先量化成离散 token。详见[《VLM 的结构（上）》](/vision-encoders-clip-siglip-and-self-supervised-vit.html)、[《VLM 的结构（下）》](/vlm-architecture-connectors-injection-and-dynamic-resolution.html)、[《语音（上）》](/speech-and-omni-models-audio-encoders-codecs-and-duplex.html)、[《语音（下）》](/speech-understanding-generation-and-full-duplex.html)。
+[^q1]: 语言模型的目标是下一个 token 的交叉熵，逐 token 串行采样；扩散模型的目标是在随机抽取的噪声水平上预测噪声（MSE）或速度，采样是从纯噪声解反向 SDE / 概率流 ODE，几十步、每步整张图并行。视频只是把 patch 换成时空 patch。成本形态因此不同：扩散是 compute-bound、没有自回归 KV cache。这不是生成图像的唯一办法，离散 token + 自回归是另一条路。详见[《扩散模型（上）》](/diffusion-models-ddpm-score-matching-and-flow-matching.html)、[《扩散模型（下）》](/score-matching-flow-matching-and-classifier-free-guidance.html)、[《Latent diffusion、DiT 与文生图配方》](/latent-diffusion-dit-and-text-to-image-recipes.html)、[《自回归图像生成与统一模型》](/autoregressive-image-generation-and-unified-models.html)。
+[^q2]: 三个原因：对比学习的图像特征已与文本对齐，connector 只需一个小映射（LLaVA-1.5 用两层 MLP）；4 亿到 100 亿图文对覆盖 1000 类（或 21K 类）标签之外的文字、图表、截图；图文对从网上抓取，不需要人工标类别。详见[《VLM 的结构（上）》](/vision-encoders-clip-siglip-and-self-supervised-vit.html)。
+[^q3]: 五类盲点：计数（4 以上接近随机）、空间关系（50–60%，接近随机）、属性绑定（Winoground 接近随机）、小字（$$224^2$$ 下几乎读不出）、细粒度差别与否定。原因是对比目标只要求把配对的图文与同一个 batch 里的其他对区分开，用不到的信息没有动力保留；小字还受分辨率限制。详见[《VLM 的结构（上）》](/vision-encoders-clip-siglip-and-self-supervised-vit.html)。
+[^q4]: 差在信息瓶颈。MLP 对每个 patch 独立映射，576 个 patch 出 576 个 token，保留空间结构；Q-Former 用 32 个可学习的 query 读全部 patch，读出的内容随图变，但预算固定为 32 个 token，装不下细节、丢掉空间对应，还要先用 129M 图文对单独训练。LLaVA-1.5 用 MLP 在 12 个 benchmark 上超过了 BLIP-2 与 InstructBLIP。详见[《VLM 的结构（下）》](/vlm-architecture-connectors-injection-and-dynamic-resolution.html)。
+[^q5]: 为了解决 tile 的三个问题：跨 tile 的物体与文字行被切断；pad 与拉伸造成失真或浪费；小图也要占满一个 tile 的 token。原生分辨率让全图在同一个 ViT 的 attention 里，token 数约为缩放后像素数除以 $$28^2$$（受上下限约束），DocVQA 达 94.5。代价是位置编码要换成 2D RoPE、ViT 的 attention 是 $$O(N^2)$$，Qwen2.5-VL 改用窗口 attention 缓解。详见[《VLM 的结构（下）》](/vlm-architecture-connectors-injection-and-dynamic-resolution.html)。
+[^q6]: 随机初始化的 connector 输出的是噪声，LLM 若同时训练，会学会忽略视觉 token，文本能力也被噪声梯度损伤：缩小实验里同一学习率一起训，文本准确率从 0.978 掉到 0.870，冻结则不变。冻结后 connector 在固定的目标空间里学映射，几十万条 caption 就够（LLaVA-1.5 用 558K）。两阶段是稳妥的默认，不是必需：connector 的学习率合适时单阶段效果相当（Prismatic）。详见[《VLM 的训练》](/vlm-training-recipe-data-stages-and-evaluation.html)。
+[^q7]: 来自三处：数据（物体共现统计、合成指令数据自带的幻觉）、编码器（没保留的信息由语言先验补上）、解码（文本惯性，长描述后半段的幻觉率是前半段的两倍以上）。对应的办法：清洗数据、加负样本、用人写描述；提高分辨率、解冻编码器、多编码器拼接；片段级修正的 DPO、对比解码，以及混入 grounding 数据。POPE 共现子集的准确率可从约 85% 提到 88–90%，不能完全消除。详见[《VLM 的训练》](/vlm-training-recipe-data-stages-and-evaluation.html)。
+[^q8]: 16 kHz 下一秒是 16000 个数，按 25 ms 窗、10 ms 步分帧，每帧 FFT、合并成 80 个 mel 频带、取对数，得到约 100 个 80 维向量（log-mel 谱）；Whisper encoder 再把它变成每 20 ms 一个特征，即每秒 50 个。详见[《语音（上）》](/speech-and-omni-models-audio-encoders-codecs-and-duplex.html)。
+[^q9]: 语音更需要离散 token，是因为它要生成：VLM 一般只做理解，连续特征就够；语音模型还要说话，让 LLM 输出短的离散序列、再由 codec 还原波形，能直接复用 LLM 的训练与推理栈（flow matching 生成连续 mel 谱也可行，离散不是唯一办法）。RVQ 逐级量化上一级的残差，重建是各级码字之和：8 个 1024 项的码本有 $$1024^8 = 2^{80}$$ 种组合，每级只需比较 1024 次；toy 实验里每多一级误差约减半。详见[《语音（上）》](/speech-and-omni-models-audio-encoders-codecs-and-duplex.html)。
+[^q10]: 这是模态竞争：语音 token 序列长、语言内容稀疏，同一组参数一起学会压低文本能力。解法是把说与想分开：Moshi 的内心独白先出文本 token 再出语音 token；Qwen2.5-Omni 的 Thinker 只出文本，由较小的 Talker 根据 Thinker 的隐状态与文本流式生成语音 token；或者外接 TTS，代价是时延叠加、语气不可控。详见[《语音（下）》](/speech-understanding-generation-and-full-duplex.html)。
+[^q11]: 四段相加：分帧（Mimi 一帧 80 ms）、首 token（7B 一步约 40 ms）、codec 解码（流式几 ms）、语义决策（判断该不该说，取决于模型能力，不是计算量；全双工每帧都在判断，没有额外等待）。Moshi 理论 160 ms、实测约 200 ms；半双工串联 VAD、ASR、LLM、TTS，是 1–3 秒。详见[《语音（下）》](/speech-understanding-generation-and-full-duplex.html)。
+[^q12]: 因为能在每个噪声水平猜出噪声的网络，知道从任意带噪点看数据在哪个方向：预测的噪声 $$\epsilon_\theta$$ 与反向一步的均值 $$\mu_\theta$$ 线性对应。从纯噪声出发逐步走 1000 步，就落到数据分布上；toy 上 2000 个生成点到最近真实点的平均距离 0.021，与真实点间距 0.014 同量级。详见[《扩散模型（上）》](/diffusion-models-ddpm-score-matching-and-flow-matching.html)。
+[^q13]: 变分下界拆开后，中间各项都是两个高斯的 KL；方差固定，只剩均值之差的平方。用 $$x_t = \sqrt{\bar\alpha_t}\, x_0 + \sqrt{1 - \bar\alpha_t}\, \epsilon$$ 把均值改用噪声表示，得到 $$\lVert \epsilon - \epsilon_\theta \rVert^2$$ 乘一个只与 $$t$$ 有关的权重；去掉权重就是 $$L_{\text{simple}}$$。详见[《扩散模型（上）》](/diffusion-models-ddpm-score-matching-and-flow-matching.html)。
+[^q14]: 训练目标只依赖每个 $$t$$ 的边缘分布 $$q(x_t \mid x_0)$$，不依赖前向链是马尔可夫的，所以同一个网络可以配一族边缘分布相同的过程。取其中 $$\eta = 0$$ 的确定性更新（一个 ODE 的离散化），就能在时间步的子序列上大步走，不用重训；toy 上 1000 步 DDPM 的距离是 0.022，50 步 DDIM 是 0.026、5 步是 0.097。详见[《扩散模型（上）》](/diffusion-models-ddpm-score-matching-and-flow-matching.html)。
+[^q15]: 在高斯路径 $$x_t = a_t x_0 + b_t \epsilon$$ 且噪声与数据独立配对的前提下，三者学的都是每个噪声水平的分数 $$s = \nabla_x \log p_t(x)$$，只是参数化不同：DDPM 的 $$\epsilon = -\sigma_t s$$；直线路径上 flow matching 的 $$v = \epsilon - x_0$$，与 $$\epsilon$$、$$s$$ 由 $$x_t$$ 线性换算。训练损失只差一个与 $$t$$ 有关的权重，采样都可以写成解概率流 ODE（或对应的反向 SDE）。详见[《扩散模型（下）》](/score-matching-flow-matching-and-classifier-free-guidance.html)。
+[^q16]: 每个噪声层上，用的是 $$p_t(x)\, p_t(c \mid x)^{7.5}$$（归一化后）的分数，条件似然被升到 7.5 次幂：条件下比无条件下可能 2 倍的区域被放大 $$2^{7.5} \approx 180$$ 倍。一致性上升、多样性下降，过大会过饱和。它只逐层成立，终点分布不是干净分布的这个幂：一维高斯取 $$w = 2$$ 的反例里，终点方差是 $$1/4$$ 而不是 $$4/7$$。详见[《扩散模型（下）》](/score-matching-flow-matching-and-classifier-free-guidance.html)。
+[^q17]: 像素空间的扩散把大部分算力花在人眼几乎不分辨的高频细节上。VAE 用一次确定性的解码重建细节，扩散只在小 48 倍（f8、4 通道）的 latent 上学语义与结构，用约 1/10 的训练算力达到像素扩散的 FID。代价是 VAE 重建不出的小文字、精细纹理、手指，扩散也生成不出；SD3 用 16 通道（12 倍压缩）放宽。详见[《Latent diffusion、DiT 与文生图配方》](/latent-diffusion-dit-and-text-to-image-recipes.html)。
+[^q18]: 赢在 scaling：FID 随前向 GFLOPs 平滑下降，同样的 GFLOPs 无论分给深度、宽度还是更小的 patch，FID 都接近；U-Net 没有这样简单的规律，难以系统地放大。DiT-XL/2（675M、119 GFLOPs）在 ImageNet $$256^2$$ 上 FID 2.27。另外，MMDiT 让文本与图像 token 进同一个 self-attention，交互比 cross-attention 更深。详见[《Latent diffusion、DiT 与文生图配方》](/latent-diffusion-dit-and-text-to-image-recipes.html)。
+[^q19]: FLOPs 多得多，时间相近或更短。SD 1.5 一张 $$512^2$$ 图（50 步、CFG）80 TFLOPs、A100 上 2–3 秒；FLUX.1-dev 一张 $$1024^2$$ 图（28 步）2.8 PFLOPs、H100 上 10–15 秒；7B LLM 生成 1000 个 token 是 14 TFLOPs、batch 1 时 20–30 秒。FLUX 是 LLM 的 200 倍 FLOPs，因为扩散每步并行算几千个 token（compute-bound，MFU 可到 50% 以上），LLM 每步算 1 个（memory-bound，MFU 约 1%）。详见[《Latent diffusion、DiT 与文生图配方》](/latent-diffusion-dit-and-text-to-image-recipes.html)。
+[^q20]: 都能。图片：VQ 类 tokenizer 把 $$256^2$$ 的图（$$f = 16$$）变成 256 个 token，按语言模型的 next-token 方式生成，LlamaGen 在 ImageNet $$256^2$$ 上 FID 2.18，好于 DiT-XL/2 的 2.27。一个模型：有纯 token（Chameleon、Emu3）、双编码器（Janus）、AR + 扩散混合（Transfusion、BAGEL）三条路线，各有取舍，其中混合路线的生成质量最好。详见[《自回归图像生成与统一模型》](/autoregressive-image-generation-and-unified-models.html)。
+[^q21]: AR 赢在与 LLM 共享结构、训练基础设施与 scaling 经验，以及文本、图、视频都是 token 的统一；扩散赢在文生图质量（连续空间没有 VQ 的信息瓶颈）、效率（20–50 步并行，而栅格 AR 一张 $$1024^2$$ 图要 4096 步串行）与可控编辑的生态。VAR 用 10 步、MaskGIT 用 8–12 步补上步数；ImageNet $$256^2$$ 上的 FID，VAR 1.73、MAR 1.55 好于 DiT-XL/2 的 2.27，REPA 等改进后的扩散到 1.35，两边大致平手；文生图上 AR 仍落后一档。详见[《自回归图像生成与统一模型》](/autoregressive-image-generation-and-unified-models.html)。
+[^q22]: 能部分共享。完全共用 VQ token（Chameleon），理解变弱；完全分开（Janus：理解用 SigLIP、生成用 VQ），两侧都好但没有共享的视觉空间；共享 attention、分开 FFN（BAGEL）得到了互相促进与编辑能力的涌现。tokenizer 层面正在走向一套语义化的表示（UniTok、TokenFlow），最终答案可能要更大规模才显现。详见[《自回归图像生成与统一模型》](/autoregressive-image-generation-and-unified-models.html)。
