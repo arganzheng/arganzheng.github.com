@@ -23,15 +23,15 @@ updated: 2026-11-14
 ## 一、总览
 
 ```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 330}}}%%
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：读懂一个百万行代码库的七步：地图、入口、生成代码、构建、测试、历史、定位
 flowchart TB
-    I["一个 issue：torch.logaddexp 在 complex128 上 CPU 与 CUDA 不一致"] --> MAP["<b>先画地图</b>（第二章）：顶层目录各管什么——aten / c10 / torch / test / tools"]
-    MAP --> E["<b>找入口</b>（第三章）：从符号、报错信息、Python 名字反查——<br/>rg logaddexp 出来 200 处，哪一处是定义？"]
-    E --> GEN["<b>生成代码</b>（第四章）：native_functions.yaml → 代码生成 → 「找不到定义」的原因"]
-    GEN --> B["<b>构建一次</b>（第五章）：能编才能改；增量构建怎么省时间"]
-    B --> T["<b>用测试当文档</b>（第六章）：test_*.py 里写着这个算子该有什么行为"]
-    T --> H["<b>读历史</b>（第七章）：git blame / log 找到为什么这样写、谁在维护"]
+    I["一个 issue：torch.logaddexp 在 complex128 上 CPU 与 CUDA 不一致"] --> MAP["<b>先画地图（第二章）</b><br/>顶层目录各管什么——aten / c10 / torch / test / tools"]
+    MAP --> E["<b>找入口（第三章）</b><br/>• 从符号、报错信息、Python 名字反查<br/>• rg logaddexp 出来 200 处，哪一处是定义？"]
+    E --> GEN["<b>生成代码（第四章）</b><br/>native_functions.yaml → 代码生成 → 「找不到定义」的原因"]
+    GEN --> B["<b>构建一次（第五章）</b><br/>• 能编才能改<br/>• 增量构建怎么省时间"]
+    B --> T["<b>用测试当文档（第六章）</b><br/>test_*.py 里写着这个算子该有什么行为"]
+    T --> H["<b>读历史（第七章）</b><br/>git blame / log 找到为什么这样写、谁在维护"]
     H --> R["两小时定位流程（第八章）：从 issue 到「改哪个文件的哪一行」"]
 
 ```
@@ -89,7 +89,7 @@ Table: 同一步骤在 PyTorch 与 vLLM 里的辅助
 
 ### 4. 六步查出的答案，各自多久会变
 
-六个步骤查出的东西不是一类：有的按年才变一次，有的每天都在变，有的只活一次构建。这件事决定了项目地图那一页该怎么记——按年的值得背下来，按版本的记那条命令，每天变的只记一个量级。下表按「多久会变」从短到长排：
+六个步骤查出的东西不是一类：有的按年才变一次，有的每天都在变，有的只活一次构建。这件事决定了项目地图那一页该怎么记——按年的值得背下来，按版本的记那条命令，每天变的只记一个量级。
 
 | 查出的答案 | 具体是什么 | 多久会变 | 变了怎么重新查 |
 |---|---|---|---|
@@ -106,7 +106,7 @@ Table: 同一步骤在 PyTorch 与 vLLM 里的辅助
 
 Table: 六步查出的答案按保鲜期排
 
-四处值得记住的读法：
+**说明**：
 
 1. **最稳的一格是历史**。git 历史只追加不修改，所以「这一行为什么是这样」查一次就永久有效——这是把 `git log` 当注释读的真正理由：它比代码里的注释更不容易过期，因为没人会去改一条已经推上去的 commit message。
 2. **唯一「只活一次构建」的是生成代码**，而它正是引言那位工程师卡住两小时的地方。clangd 报「找不到头文件」不是环境坏了，是还没付构建那一次的代价；但第一次追踪的正确做法恰恰是不构建——回 yaml 读登记表，四五条 `rg` 就能走完。
@@ -149,7 +149,7 @@ Table: 本文的章节安排
 
 Table: PyTorch v2.14.0 的目录地图
 
-这张表里有一条需要立刻记住的分层关系：**`c10/` → `aten/` → `torch/csrc/` → `torch/`**，从底到顶，下层不依赖上层。一个符号如果是 Tensor 的基本属性（dtype、device、stride），在 `c10/`；如果是一个算子，在 `aten/`；如果是 Python 能看到的东西的 C++ 那一半，在 `torch/csrc/`；纯 Python 的模块，在 `torch/` 其他目录。
+分层关系是 **`c10/` → `aten/` → `torch/csrc/` → `torch/`**，从底到顶，下层不依赖上层。一个符号如果是 Tensor 的基本属性（dtype、device、stride），在 `c10/`；如果是一个算子，在 `aten/`；如果是 Python 能看到的东西的 C++ 那一半，在 `torch/csrc/`；纯 Python 的模块，在 `torch/` 其他目录。
 
 ### 2. vLLM 的目录
 
@@ -174,7 +174,7 @@ vLLM 的分层比 PyTorch 简单：**`csrc/`（kernel）→ `vllm/`（一切其�
 
 两个项目都提供了自己的地图，只是形态不同。
 
-**PyTorch**：`pytorch CONTRIBUTING.md` 的 "Codebase structure" 一节是一份带链接的目录树，逐条解释 `c10`、`aten`（到 `native/` 下 `cpu/`、`cuda/`、`mps/`、`sparse/`、`quantized/` 各子目录）、`torch`（`csrc/` 下 `jit/`、`autograd/`、`api/`、`distributed/`）、`tools`、`torchgen`、`test`（列出 `test_torch.py`、`test_autograd.py`、`test_nn.py`、`test_jit.py`、`cpp/`、`expect/`、`onnx/`）、`caffe2`。它对 `aten/src/ATen/native/` 的注释值得原文记住："If you want to write a new operator, here is where it should go"。这一节还指向多个子目录自己的 README：`aten/src/README.md`、`aten/src/ATen/native/README.md`（讲 `native_functions.yaml` 每个字段的含义，"Registering a function in `native_functions.yaml`" 一节）、`torch/csrc/README.md`、`torch/csrc/autograd/README.md`、`torch/csrc/jit/README.md`、`tools/README.md`。
+**PyTorch**：`pytorch CONTRIBUTING.md` 的 "Codebase structure" 一节是一份带链接的目录树，逐条解释 `c10`、`aten`（到 `native/` 下 `cpu/`、`cuda/`、`mps/`、`sparse/`、`quantized/` 各子目录）、`torch`（`csrc/` 下 `jit/`、`autograd/`、`api/`、`distributed/`）、`tools`、`torchgen`、`test`（列出 `test_torch.py`、`test_autograd.py`、`test_nn.py`、`test_jit.py`、`cpp/`、`expect/`、`onnx/`）、`caffe2`。它对 `aten/src/ATen/native/` 的注释是："If you want to write a new operator, here is where it should go"。这一节还指向多个子目录自己的 README：`aten/src/README.md`、`aten/src/ATen/native/README.md`（讲 `native_functions.yaml` 每个字段的含义，"Registering a function in `native_functions.yaml`" 一节）、`torch/csrc/README.md`、`torch/csrc/autograd/README.md`、`torch/csrc/jit/README.md`、`tools/README.md`。
 
 `docs/source/community/` 下的 `contribution_guide.md` 在 v2.14.0 中开头就标注 "This page has been deprecated"，指向 GitHub wiki 上的 "The Ultimate Guide to PyTorch Contributions"；同目录的 `governance.md` 与 `persons_of_interest.md` 仍然有效，后者列出每个模块的维护者，是找 reviewer 时的参考。
 
@@ -213,7 +213,7 @@ rg -n -A6 '^- func: logaddexp' aten/src/ATen/native/native_functions.yaml
   tags: pointwise
 ```
 
-这十行说明四件事：
+这十行说明：
 
 1. `logaddexp` 是一个 structured kernel（`structured: True`）；
 2. 它的实现委托给 `logaddexp.out`（`structured_delegate`）；
@@ -255,14 +255,14 @@ aten/src/ATen/native/cuda/LogAddExpKernel.cu
 
 CPU kernel 是 `aten/src/ATen/native/cpu/BinaryOpsKernel.cpp` 里的 `logaddexp_kernel(TensorIteratorBase& iter)`，文件末尾 `ALSO_REGISTER_AVX512_DISPATCH(logaddexp_stub, &logaddexp_kernel)` 把它注册到 stub；CUDA kernel 是 `aten/src/ATen/native/cuda/LogAddExpKernel.cu`。**这就是要改的文件。**整个过程四条命令，不需要构建，不需要 IDE。
 
-把这条链写成一行，它对任何 `torch.<op>` 都适用：
+这条链对任何 `torch.<op>` 都适用：
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 520}}}%%
 %% 图：torch.&lt;op&gt; 到 kernel 的一行链
 flowchart TB
     A["<b>torch.&lt;op&gt;</b>"] --> B["<b>torch/__init__.py</b><br/>从 torch._C._VariableFunctions 导入"]
-    B --> C["<b>native_functions.yaml</b> 的 #quot;- func: &lt;op&gt;#quot; 条目<br/>看 dispatch: 与 structured_delegate:"]
+    B --> C["<b>native_functions.yaml 的 #quot;- func: &lt;op&gt;#quot; 条目</b><br/>看 dispatch: 与 structured_delegate:"]
     C --> D["<b>aten/src/ATen/native/&lt;Something&gt;.cpp</b><br/>TORCH_IMPL_FUNC / 普通函数（常经过宏与 DEFINE_DISPATCH）"]
     D --> E["<b>aten/src/ATen/native/{cpu,cuda,mps,...}/&lt;Kernel&gt;.{cpp,cu,mm}</b><br/>里的 kernel，用 REGISTER_DISPATCH 注册"]
 ```
@@ -321,8 +321,6 @@ async_llm = AsyncLLM.from_vllm_config(...)
 
 **第五步：引擎。** `vllm/v1/engine/async_llm.py` 的 `AsyncLLM(EngineClient)` 是前端进程里的引擎对象；它的 `__init__` 里 `self.engine_core = EngineCoreClient.make_async_mp_client(...)` 创建一个到引擎核心进程的客户端。引擎核心本身是 `vllm/v1/engine/core.py` 的 `EngineCore`（单进程版）与 `EngineCoreProc`（独立进程版，多进程时用）；调度器在 `vllm/v1/core/sched/`，KV cache 管理在 `vllm/v1/core/kv_cache_manager.py`。
 
-写成一行：
-
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 520}}}%%
 %% 图：vllm serve 到引擎的一行链
@@ -330,10 +328,10 @@ flowchart TB
     A["<b>vllm serve</b>"] --> B["<b>pyproject.toml</b><br/>[project.scripts]"]
     B --> C["<b>vllm/entrypoints/cli/main.py</b><br/>main()"]
     C --> D["<b>vllm/entrypoints/cli/serve.py</b><br/>ServeSubcommand.cmd()"]
-    D --> E["<b>vllm/entrypoints/openai/api_server.py</b><br/>run_server() / build_async_engine_client_from_engine_args()"]
+    D --> E["<b>vllm/entrypoints/openai/api_server.py</b><br/>• run_server()<br/>• build_async_engine_client_from_engine_args()"]
     E --> F["<b>vllm/v1/engine/async_llm.py</b><br/>AsyncLLM"]
     F --> G["<b>vllm/v1/engine/core_client.py</b><br/>EngineCoreClient"]
-    G --> H["<b>vllm/v1/engine/core.py</b><br/>EngineCore / EngineCoreProc"]
+    G --> H["<b>vllm/v1/engine/core.py</b><br/>• EngineCore<br/>• EngineCoreProc"]
     H --> I["<b>vllm/v1/core/sched/</b><br/>调度器"]
 ```
 
@@ -370,8 +368,6 @@ Table: torchgen 生成物的位置
 
 ### 2. 怎么处理
 
-三条规则：
-
 **规则一：看到 `ATen/ops/` 头文件，回到 yaml。** `ATen/ops/logaddexp_native.h` 里是 `at::native::logaddexp_out` 等声明，内容完全由 yaml 里 `logaddexp` 条目的 `dispatch:` 决定。要知道它声明了什么，读 yaml 比读生成的头文件快。
 
 **规则二：改 `.pyi.in`，不改 `.pyi`。** `torch/_C/_VariableFunctions.pyi.in`、`torch/_C/__init__.pyi.in`、`torch/_C/_nn.pyi.in`、`torch/_C/return_types.pyi.in` 是模板，`tools/pyi/gen_pyi.py` 的 `gen_pyi()` 把 yaml 里的签名填进去生成 `.pyi`。`.pyi` 在 `.gitignore` 里，改了也提交不上去。PyTorch 的 `AGENTS.md` 把这条写成了给 AI 助手的硬规则："Many `.pyi` files are generated from corresponding `.pyi.in` templates. Always edit the `.pyi.in` file, not the generated `.pyi`."
@@ -400,15 +396,13 @@ rg -ln 'void rms_norm\(' csrc
 
 扩展模块的名字在 `vllm/platforms/cuda.py` 里：`import vllm._C_stable_libtorch  # noqa`，注释写着 "import custom ops, trigger op registration"；`CudaPlatform.import_kernels()` 还会尝试导入 `vllm._moe_C_stable_libtorch` 等。这些 `.so` 由 `CMakeLists.txt` 定义（v0.28.0 的注释说明 CUDA 算子已从旧的 `_C` 迁到 `_C_stable_libtorch`，`_C` 仅 ROCm 保留），`*.so` 在 `.gitignore` 里。
 
-vLLM 版的一行链：
-
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 520}}}%%
 %% 图：vLLM 版的一行链：_custom_ops 到 .cu
 flowchart TB
     A["<b>vllm/model_executor/layers/&lt;layer&gt;.py</b>"] --> B["<b>vllm/_custom_ops.py（或 vllm/kernels/vllm_c.py 的 IR 实现）</b><br/>def &lt;name&gt;()：torch.ops._C.&lt;name&gt;(...)"]
-    B -->|CUDA| C["<b>csrc/libtorch_stable/torch_bindings.cpp</b><br/>ops.def(#quot;&lt;name&gt;(...)#quot;) / ops.impl(...)"]
-    B -->|CPU| D["<b>csrc/cpu/torch_bindings.cpp</b><br/>ops.def(#quot;&lt;name&gt;(...)#quot;) / ops.impl(..., torch::kCPU, ...)"]
+    B -->|CUDA| C["<b>csrc/libtorch_stable/torch_bindings.cpp</b><br/>• ops.def(#quot;&lt;name&gt;(...)#quot;)<br/>• ops.impl(...)"]
+    B -->|CPU| D["<b>csrc/cpu/torch_bindings.cpp</b><br/>• ops.def(#quot;&lt;name&gt;(...)#quot;)<br/>• ops.impl(..., torch::kCPU, ...)"]
     C --> E["<b>csrc/libtorch_stable/&lt;kernel&gt;.cu</b>"]
     D --> F["<b>csrc/cpu/&lt;kernel&gt;.cpp</b>"]
 ```
@@ -529,7 +523,7 @@ test/test_mps.py
 
 ### 2. PyTorch：测试框架的三样东西
 
-PyTorch 的测试建立在 `torch/testing/_internal/` 上，有三个必须认识的名字。
+PyTorch 的测试建立在 `torch/testing/_internal/` 上。
 
 **`common_utils.py` 的 `TestCase` 与 `run_tests`。** `class TestCase(expecttest.TestCase)` 是所有测试类的基类，提供 `assertEqual`（对 Tensor 做带容差的比较）等断言；`run_tests()` 是每个测试文件末尾 `if __name__ == "__main__": run_tests()` 调用的入口，处理命令行参数、并行、重试等。`AGENTS.md` 的 "Testing" 一节给的骨架就是这四行：
 
@@ -575,7 +569,7 @@ BinaryUfuncInfo('logaddexp',
 
 ### 3. vLLM：`tests/` 的组织
 
-`vllm docs/contributing/README.md` 的 "Testing" 一节：vLLM 用 pytest，`pytest tests/` 跑全部，`pytest -s -v tests/test_logger.py` 跑单个文件；`AGENTS.md` 给的是 `.venv/bin/python -m pytest tests/path/to/test_file.py -v`。README 同一节的警告值得注意："Currently, not all unit tests pass when run on CPU platforms"——没有 GPU 的贡献者要依赖 CI。
+`vllm docs/contributing/README.md` 的 "Testing" 一节：vLLM 用 pytest，`pytest tests/` 跑全部，`pytest -s -v tests/test_logger.py` 跑单个文件；`AGENTS.md` 给的是 `.venv/bin/python -m pytest tests/path/to/test_file.py -v`。README 同一节警告："Currently, not all unit tests pass when run on CPU platforms"——没有 GPU 的贡献者要依赖 CI。
 
 在 v0.28.0 检出上，`tests/` 有 40 个子目录、顶层 26 个 `test_*.py`。子目录与 `vllm/` 的子系统大致一一对应：
 
@@ -595,7 +589,7 @@ Table: vLLM tests/ 子目录与子系统的对应
 
 其余还有 `tests/basic_correctness/`、`tests/compile/`、`tests/multimodal/`、`tests/tool_use/`、`tests/weight_loading/` ……
 
-找一个改动对应的测试目录的规则很简单：`vllm/v1/engine/` 的改动看 `tests/v1/engine/`，`csrc/` 的 kernel 看 `tests/kernels/`，`vllm/entrypoints/openai/` 看 `tests/entrypoints/openai/`。第七章那个 vLLM commit 改了 `vllm/entrypoints/cli/serve.py`、`vllm/v1/engine/core_client.py` 与 `vllm/v1/engine/utils.py`，配套测试新加在 `tests/v1/engine/test_startup_watch_processes.py`（同时调整了同目录的 `test_core_engine_actor_manager.py`）。
+找一个改动对应的测试目录的规则是：`vllm/v1/engine/` 的改动看 `tests/v1/engine/`，`csrc/` 的 kernel 看 `tests/kernels/`，`vllm/entrypoints/openai/` 看 `tests/entrypoints/openai/`。第七章那个 vLLM commit 改了 `vllm/entrypoints/cli/serve.py`、`vllm/v1/engine/core_client.py` 与 `vllm/v1/engine/utils.py`，配套测试新加在 `tests/v1/engine/test_startup_watch_processes.py`（同时调整了同目录的 `test_core_engine_actor_manager.py`）。
 
 vLLM 没有 PyTorch 那样厚的测试框架层，`tests/conftest.py` 与各子目录的 `conftest.py` 提供 fixture（模型加载、`VllmRunner`、`HfRunner` 等）。`AGENTS.md` 的 "Tests" 一节对新测试提了四个问题（模块做什么、I/O 契约、防的是什么失败、最便宜的层级）和几条原则（复用已有文件、一个测试一个行为、不在 `tests/` 里放一次性 kernel benchmark），[《做出一个能被合入的改动》](/landing-a-mergeable-change.html)展开。
 
@@ -719,8 +713,6 @@ Co-authored-by: Nick Hill <nickhill123@gmail.com>
 
 正文里只有 trailer：`Signed-off-by`（DCO 签名，vLLM 每个 commit 必须有）、`Co-authored-by`（这里包括一个 AI 助手——`AGENTS.md` 要求 AI 辅助的提交用这个 trailer 声明）。**"为什么改"不在 commit 里，在 PR 页面上。**所以读 vLLM 历史的第二步永远是 `gh pr view <PR 号> --repo vllm-project/vllm`。截至 2026-09 查询，#43417 的描述以 "## Purpose" 开头："Fail promptly when a frontend process exits while engine cores are still initializing"，接着解释了 `launch_core_engines` 的启动屏障原来只监视本地引擎核心与 DP coordinator，API server 进程在这个窗口内退出会让父进程一直等；标签是 `frontend`、`ready`、`v1`、`rust`。改动涉及 `vllm/entrypoints/cli/serve.py`、`vllm/v1/engine/core_client.py`、`vllm/v1/engine/utils.py`，测试在 `tests/v1/engine/test_startup_watch_processes.py`。`git tag --contains 7b9f2dad89 | grep '^v'` 列出的最早的版本 tag 是 `v0.28.0rc1`（2026-08-20），然后是 `v0.28.0`——它是 v0.28.0 的新改动，v0.27.x 里没有。
 
-两个项目的对比：
-
 | 环节 | PyTorch | vLLM |
 |---|---|---|
 | commit 正文 | PR 描述全文 + `Fixes #` + `Pull Request resolved:` + `Approved by:` | 通常只有 `Signed-off-by` / `Co-authored-by` trailer |
@@ -760,19 +752,18 @@ Table: PyTorch RELEASE.md 的 Release Cadence（v2.14.0，近几行）
 
 按文档，vLLM 合入 main 的改动最多等两周就在下一个 minor 版本里，branch cut 到发布只有一两天。实际的 v0.28.0 不是这样：`releases/v0.28.0` 分支以 08-17 合入 main 的 #52570 为基点，08-20 到 08-24 又收了 13 个 commit（多数带 `(cherry picked from commit …)`），08-26 发布——基点比发布早 9 天，cherry-pick 窗口约一周。所以对贡献者的含义是：想进某个版本，要在那个版本的分支基点之前合入，而基点只能事后从 tag 查（`git merge-base vX.Y.Z origin/main`），不能从文档推算；[《两个真实 PR 的完整走读》](/two-real-prs-pytorch-and-vllm.html)的 #47272 就是 08-20 合入 main、却不在 08-26 发布的 v0.28.0 里。
 
-把两份 `RELEASE.md` 合成一张判断：一个改动合入 main 之后，进哪一版取决于两件事——合入时目标版本的 release branch 切了没有，以及它够不够 cherry-pick 的准则。
+按两份 `RELEASE.md`，一个改动合入 main 之后，进哪一版取决于两件事——合入时目标版本的 release branch 切了没有，以及它够不够 cherry-pick 的准则。
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 250}}}%%
 %% 图：合入 main 的改动进入哪个版本：branch cut 与 cherry-pick 的分叉
 flowchart TB
     M["改动合入 main"] --> Q1{"合入时，目标版本的<br/>release branch 切了吗？"}
-    Q1 -->|"还没切"| N["<b>进入这一版</b><br/>PyTorch：cut 后经 RC → final RC，约 3–4 周发布<br/>vLLM：文档写 cut 后 1–2 天发布，<br/>v0.28.0 实际分支基点早于发布 9 天"]
+    Q1 -->|"还没切"| N["<b>进入这一版</b><br/>• PyTorch：cut 后经 RC → final RC，约 3–4 周发布<br/>• vLLM：文档写 cut 后 1–2 天发布，v0.28.0 实际分支基点早于发布 9 天"]
     Q1 -->|"已经切了"| Q2{"符合 cherry-pick 准则吗？<br/>regression / critical fix 等，新功能一律不收"}
-    Q2 -->|"符合"| CP["<b>cherry-pick 进 release 分支</b><br/>PyTorch：在 release tracker issue 提名，<br/>@pytorchbot cherry-pick -c &lt;类别&gt;，进 RC 或 patch 版<br/>vLLM：按 Cherry-Pick Criteria 收；<br/>v0.28.0 在发布前一周收了 13 个 commit"]
-    Q2 -->|"不符合（新功能）"| NX["<b>等下一版</b><br/>PyTorch：约 2 个月后（8 月 10 日后合入的 feature 等 10 月 28 日的 2.15）<br/>vLLM：约 2 周后"]
+    Q2 -->|"符合"| CP["<b>cherry-pick 进 release 分支</b><br/>• PyTorch：在 release tracker issue 提名，@pytorchbot cherry-pick -c &lt;类别&gt;，进 RC 或 patch 版<br/>• vLLM：按 Cherry-Pick Criteria 收；v0.28.0 在发布前一周收了 13 个 commit"]
+    Q2 -->|"不符合（新功能）"| NX["<b>等下一版</b><br/>• PyTorch：约 2 个月后（8 月 10 日后合入的 feature 等 10 月 28 日的 2.15）<br/>• vLLM：约 2 周后"]
 ```
-
-两个节奏放在一起：
 
 | 环节 | PyTorch | vLLM |
 |---|---|---|
@@ -786,7 +777,7 @@ Table: 两个项目的发布节奏
 
 ## 八、核心问题：两小时定位流程
 
-回到本篇的核心问题：**给你一个从未见过的百万行仓库和一个报错信息，两小时之内你能把它定位到一个文件的一个函数吗？靠什么？**答案是靠一套固定的流程，而不是靠对这个项目的熟悉。下面是这套流程，每步给出时间预算与两个项目的具体做法。
+回到本篇的核心问题：**给你一个从未见过的百万行仓库和一个报错信息，两小时之内你能把它定位到一个文件的一个函数吗？靠什么？**答案是靠一套固定的流程，而不是靠对这个项目的熟悉。
 
 ### 1. 流程清单
 
