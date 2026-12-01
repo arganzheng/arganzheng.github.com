@@ -176,18 +176,14 @@ sequenceDiagram
 stateDiagram-v2
     direction LR
     [*] --> Running: 领取任务
-    Running --> Suspended: 需要审批 / 等 webhook / 等定时器
-（写日志 · 释放 worker · 推 UI）
-    Suspended --> Running: 批准 / 事件到达 / 定时器
-（新 worker 从日志加载）
-    Suspended --> Degraded: 等太久（几小时 / 一天）
-取消或按「未批准」继续
+    Running --> Suspended: 需要审批 / 等 webhook / 等定时器<br/>（写日志、释放 worker、推 UI）
+    Suspended --> Running: 批准 / 事件到达 / 定时器<br/>（新 worker 从日志加载）
+    Suspended --> Degraded: 等太久（几小时 / 一天）<br/>取消或按「未批准」继续
     Running --> Running: 每步：追加事件
     Running --> Interrupted: 用户「停」（步骤边界）
     Interrupted --> Running: 新指令进日志
     Running --> Done: 最终回答
-    Running --> Partial: 预算耗尽 / 卫士触发
-交付部分结果
+    Running --> Partial: 预算耗尽 / 卫士触发<br/>交付部分结果
     Done --> [*]
     Partial --> [*]
     Degraded --> [*]

@@ -65,7 +65,7 @@ flowchart TB
     S --> G["<b>上下文无关文法 CFG</b><br/>• XGrammar 2024<br/>• llguidance"] --> P["<b>下推自动机 + 栈</b><br/>预计算「与栈无关」的部分，运行时只算「依赖栈」的部分"]
     F -.->|"限制：递归结构只能展开到有限深度"| X1["嵌套任意深的对象 / 数组 ✗"]
     P -.->|"处理递归"| X2["嵌套任意深 ✓，每步微秒级"]
-    F & P --> B["<b>字节层 ↔ token 表的对齐</b><br/>• 一个 token 可能是半个字符串、跨引号<br/>• → 同一 schema 换 tokenizer 要重编译"]
+    F & P --> B["<b>字节层 ↔ token 表的对齐</b><br/>一个 token 可能是半个字符串、跨引号<br/>→ 同一 schema 换 tokenizer 要重编译"]
     B --> D["每步采样：不合法 token 的 logit 置 −∞"]
     classDef step fill:#fff7e0,stroke:#c98a00,color:#222
     classDef bad fill:#fdecea,stroke:#c0392b,color:#222
@@ -96,7 +96,7 @@ flowchart TB
 %% 图：strict 模式三条限制背后的自动机原因——可选字段让状态数按 2 的字段数次方增长，所以要求全部 required；additionalProperties: true 意味着任意键名、状态空间失控，所以必须显式 false；minLength / 复杂 pattern 要在自动机里数字符并与 JSON 转义规则复合，实现成本高
 flowchart LR
     L1["<b>限制①：所有字段 required</b><br/>可选用 type: [string, null]"] --- R1["<b>原因</b><br/>• n 个可选字段 = 2ⁿ 条分支<br/>• 全部 required 压成一条线"]
-    L2["<b>限制②：additionalProperties: false</b><br/>必须显式写"] --- R2["<b>原因</b><br/>• 允许任意键名 = 自动机要接受任意字符串作键<br/>• 状态空间失控"]
+    L2["<b>限制②：additionalProperties: false</b><br/>必须显式写"] --- R2["<b>原因</b><br/>允许任意键名 = 自动机要接受任意字符串作键，<br/>状态空间失控"]
     L3["<b>限制③：minLength · 复杂 pattern</b><br/>不支持或有条件支持"] --- R3["<b>原因</b><br/>• 要在自动机里数字符<br/>• 还要与 JSON 字符串的转义规则复合"]
     classDef lim fill:#fdecea,stroke:#c0392b,color:#222
     classDef why fill:#eef6ff,stroke:#5b8fd6,color:#222

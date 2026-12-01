@@ -193,7 +193,7 @@ Table: 本文的章节安排
 读后面六个系列时，每一种手段都应该能回答"它在对付[《失效模式》](/llm-failure-modes-nondeterminism-hallucination-and-context.html)的哪一条"。
 
 ```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 300, "rankSpacing": 335}}}%%
+%%{init: {"flowchart": {"wrappingWidth": 300, "rankSpacing": 200}}}%%
 %% 图：七条失效模式各由后面哪一层对付——这张图是整个应用地图的索引：左列是第一篇的七条失效，右列是 L2–L7 六个系列，每条边是一种具体手段
 flowchart LR
     F1["① 非确定性"] --> L5["<b>L5 评测与可观测</b><br/>• 按分布评<br/>• 录制回放<br/>• 回归门禁<br/>• guardrails"]

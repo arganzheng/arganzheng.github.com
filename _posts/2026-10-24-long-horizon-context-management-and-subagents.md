@@ -108,7 +108,7 @@ DeepSeek Harness 的 `compaction-tool-result-pruner` 在压缩之前先修剪超
 flowchart LR
     subgraph CX["Codex"]
         direction TB
-        C1["<b>会话记忆压缩</b><br/>结构化任务状态替代摘要，多数不调模型"] --> C2["<b>摘要</b><br/>• compact.rs 本地摘要<br/>• 或 compact_remote_v2：服务端加密 item"] --> C3["<b>compact_model_fallback</b><br/>压缩模型不可用时回退"]
+        C1["<b>会话记忆压缩</b><br/>结构化任务状态替代摘要，多数不调模型"] --> C2["<b>摘要</b><br/>compact.rs 本地摘要，<br/>或 compact_remote_v2：服务端加密 item"] --> C3["<b>compact_model_fallback</b><br/>压缩模型不可用时回退"]
     end
     subgraph DS["DeepSeek Harness"]
         direction TB

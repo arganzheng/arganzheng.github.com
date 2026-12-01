@@ -459,7 +459,7 @@ flowchart TB
 
     occ{"Occupancy 够吗？"}
     lat --> occ
-    occlo["<b>occupancy 低 → 看限制因素</b><br/>• 寄存器 → 减每线程工作量、__launch_bounds__、<br/>　-maxrregcount（盯住 spill）<br/>• shared → 减 tile、swizzle 代替 padding<br/>• grid 太小（waves < 1）→ split-K、更小 tile<br/>• tail（waves 非整数）→ 调 tile 让 wave 满"]
+    occlo["<b>occupancy 低 → 看限制因素</b><br/>• 寄存器 → 减每线程工作量、__launch_bounds__、-maxrregcount（盯住 spill）<br/>• shared → 减 tile、swizzle 代替 padding<br/>• grid 太小（waves < 1）→ split-K、更小 tile<br/>• tail（waves 非整数）→ 调 tile 让 wave 满"]
     stall{"occupancy 够 →<br/>看主导 stall"}
     occ -- "低" --> occlo
     occ -- "够" --> stall
