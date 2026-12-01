@@ -264,11 +264,12 @@ Table: 托管、库与自托管 harness 的选择判据
 [《源码级对照》](/coding-agent-harness-comparison-codex-deepseek-harness-claude-code.html)把三种形态与四个 harness 的十二个维度放在一起。
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 200}}}%%
 %% 图：三种交付形态各把哪些层交给谁——托管（Agents API）：OpenAI 维护 harness 与会话日志，你选沙箱、接工具，绑 OpenAI 模型；库（SDK）：SDK 给原语，循环 / 持久化 / 挂起 / 事件流由你搭，日志在你这里；自托管 harness：整个产品级 harness 的源码在你的基础设施上跑，每层都是可换的插件，多模型
 flowchart LR
     subgraph H["托管：Agents API"]
         direction TB
-        H1["模型：OpenAI（绑定）"] ~~~ H2["<b>harness：OpenAI 维护</b><br/>压缩 · 权限 · 子 agent · 恢复"] ~~~ H3["会话日志：OpenAI 侧"] ~~~ H4["沙箱：你选（托管 / 九家 / 自有）"] ~~~ H5["工具：你接"]
+        H1["模型：OpenAI（绑定）"] ~~~ H2["<b>harness：OpenAI 维护</b><br/>• 压缩<br/>• 权限<br/>• 子 agent<br/>• 恢复"] ~~~ H3["会话日志：OpenAI 侧"] ~~~ H4["沙箱：你选（托管 / 九家 / 自有）"] ~~~ H5["工具：你接"]
     end
     subgraph S["库：Agents SDK · Claude Agent SDK · LangGraph"]
         direction TB
@@ -289,7 +290,7 @@ flowchart LR
 
 ## 六、实践建议
 
-**先跑一段：意图、执行、结果三步，加一次崩溃。** 「崩溃后从日志继续」里最容易出错的是这种情况：工具已经执行了，结果还没写进日志，进程就没了。下面用内存里的 SQLite 当日志、一个列表当「真正发出去的邮件」：
+**意图、执行、结果三步，加一次崩溃。** 「崩溃后从日志继续」里最容易出错的是这种情况：工具已经执行了，结果还没写进日志，进程就没了。下面用内存里的 SQLite 当日志、一个列表当「真正发出去的邮件」：
 
 ```python title="append-only 事件日志与幂等键：崩溃在「执行之后、记结果之前」"
 import json
