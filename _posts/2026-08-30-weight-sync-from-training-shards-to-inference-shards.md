@@ -237,7 +237,7 @@ per_tensor_param = unfuse_moe_params(per_tensor_param, model_type)   # 融合的
 2. FSDP1 要先 `load_fsdp_model_to_gpu` 把整个分片搬上卡再 unshard（0.9 为 FSDP2 跳过了这一步，release note 里的 "skips the whole-shard staging round trip"）；
 3. LoRA 有两条路——`merge=True` 时先把 adapter 合进 base 再导出完整权重，`merge=False` 时只导 adapter、推理侧当 LoRA 加载（每步传的字节从 2N 降到 adapter 的几十 MB，第七章）。
 
-FSDP 的分片是"每个参数沿第 0 维切 $$n$$ 份"，与 HF 形状只差一次 concat，**没有 Megatron 那种融合 / 交错问题**——这是 FSDP 后端在权重同步上简单得多的原因，也是 `delta_sharded` 先只支持 FSDP 的原因（第七章）。
+FSDP 的分片是"每个参数沿第 0 维切 $$n$$ 份"，与 HF 形状只差一次 concat，**没有 Megatron 那种融合 / 交错问题**——这是 FSDP 后端在权重同步上简单得多的原因，也是 `delta_sharded` 的文档范围先只列 FSDP 的原因（第七章）。
 
 ### 3. Megatron 的导出
 
@@ -269,7 +269,7 @@ verl 的 checkpoint engine 把传输抽象成三个接口——`send_weights`（
 | nixl | NIXL（<span class="inline-tip" data-tip="Unified Communication X，统一的高性能通信框架">UCX</span> / UCCL / Mooncake 后端） | all_gather + 环形点对点 | 分离、弹性 rollout、异构硬件 | 高：环拓扑可动态调 |
 | mooncake | Mooncake Transfer Engine | all_gather + 环形点对点 | 分离、固定集群 | 高 |
 | kimi_ckpt_engine | Mooncake P2P + NCCL 广播 | 先 offload 到 CPU，P2P 到一个推理 worker，再组内广播 | 分离、顺带落 checkpoint | 低 |
-| delta_sharded | NCCL（稀疏负载） | 分片 diff + 稀疏 gather + 广播 | 分离异步、FSDP 训练侧 | 低 |
+| delta_sharded | NCCL（稀疏负载） | 分片 diff + 稀疏 gather + 广播 | 分离异步；FSDP / VeOmni / Megatron-Bridge 训练侧 | 低 |
 
 Table: verl checkpoint engine 的七个后端与它们走的链路
 
@@ -465,7 +465,7 @@ Table: verl 文档中 delta_sharded 与全量 NCCL 的同步耗时
 
 ### 4. 边界
 
-当前范围：分离形态（`hybrid_engine=False`）、FSDP1 / FSDP2 训练侧（需要 `Shard(0)` 的 DTensor）、SGLang 推理侧 bf16。Megatron 训练侧在路线图上（mcore → HF 的转换器要改写成"按块可分"的形式，交错 QKV 与 gate/up 拼接是行 / 块置换、能改；TP 列切用 `BlockPlacement` 的 dim-1 偏移表达）；量化推理侧（对量化后的字节做 diff）也在路线图上。VeOmni 的 FSDP2 + EP 已支持（"EP-aware sharded delta export"）。
+文档列出的范围：分离形态（`hybrid_engine=False`）、FSDP1 / FSDP2 训练侧（需要 `Shard(0)` 的 DTensor）、SGLang 推理侧 bf16。Megatron 训练侧的文档仍写在路线图上，v0.9.0 的代码已经实现（`MegatronEngine.get_per_tensor_param_delta_shard`，要求 Megatron-Bridge，不支持 LoRA）；量化推理侧（对量化后的字节做 diff）在路线图上。VeOmni 的 FSDP2 + EP 已支持（"EP-aware sharded delta export"）。
 
 增量同步与 decoupled PPO 有一个巧合的协同：后者本来就要保留上一步的权重（[《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)），diff 可以直接对着它做、省掉专用快照。
 
