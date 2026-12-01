@@ -320,7 +320,7 @@ cudagraph_capture_sizes = [1, 2, 4] + list(range(8, 256, 8)) + list(range(256, m
 
 本质上这是查字典：启动时按 key 把图录好存进去，运行时拼出同样的 key 查表、replay。
 
-**启动时录图。** key 是 `BatchDescriptor(num_tokens, num_reqs, uniform, has_lora, num_active_loras)`。`CudagraphDispatcher.initialize_cudagraph_keys()` 对每个 capture size 生成 key：默认的 `FULL_AND_PIECEWISE` 下每个 size 两个——一个 FULL 给纯 decode batch（`uniform=True`，`num_reqs = size / (1 + 投机 token 数)`），一个 PIECEWISE 给混合 batch（`num_reqs=None`，任意请求数都能用）；开了 LoRA 再按 `num_active_loras` 的取值翻倍。然后对每个 key 跑一次捕获，`CUDAGraphWrapper` 把图存进自己的 `concrete_cudagraph_entries: dict[BatchDescriptor, CUDAGraphEntry]`，FULL 图归包住整个模型的那个 wrapper。PIECEWISE 的"一张"其实是一组：模型按 attention 切成若干段，每段一个 wrapper、各录一张、存进各自的字典，replay 时逐段重放。
+**启动时录图。** key 是 `BatchDescriptor(num_tokens, num_reqs, uniform, has_lora, num_active_loras)`。`CudagraphDispatcher.initialize_cudagraph_keys()` 对每个 capture size 生成 key：默认的 `FULL_AND_PIECEWISE` 下每个 size 至多两个——一个 FULL 给纯 decode batch（`uniform=True`，`num_reqs = size / (1 + 投机 token 数)`，只录 `num_reqs` 在 1 到 `max_num_seqs` 之间的 size），一个 PIECEWISE 给混合 batch（`num_reqs=None`，任意请求数都能用）；开了 LoRA 再按 `num_active_loras` 的取值翻倍。然后对每个 key 跑一次捕获，`CUDAGraphWrapper` 把图存进自己的 `concrete_cudagraph_entries: dict[BatchDescriptor, CUDAGraphEntry]`，FULL 图归包住整个模型的那个 wrapper。PIECEWISE 的"一张"其实是一组：模型按 attention 切成若干段，每段一个 wrapper、各录一张、存进各自的字典，replay 时逐段重放。
 
 **运行时查表。** 每一步 `CudagraphDispatcher.dispatch(num_tokens, uniform_decode, ...)`：
 
@@ -336,9 +336,9 @@ cudagraph_capture_sizes = [1, 2, 4] + list(range(8, 256, 8)) + list(range(256, m
 
 **说明**：
 
-- 键的五个位置依次是 `num_tokens`、`num_reqs`、`uniform`、`has_lora`、`num_active_loras`，图里是 FULL 模式的两个键；
+- 图以纯文本、普通位置编码的模型为例；键的五个位置依次是 `num_tokens`、`num_reqs`、`uniform`、`has_lora`、`num_active_loras`，图里是 FULL 模式的两个键（无投机、无 LoRA）；
 - 各档的图共用同一组 buffer：`input_ids.gpu[:8]` 与 `[:16]` 是同一段显存的切片，首地址相同，只是长度不同；
-- 每一步只改 buffer 的内容，不换地址，图里录下的参数指针因此一直有效；
+- 每一步只改 buffer 的内容，不换地址，图里录下的输入指针因此一直有效；
 - 5 个请求用 8 档时，第 5–7 格是 pad：`positions` 和 `seq_lens` 填 0，`slot_mapping` 填 −1；
 - `input_addresses` 只收捕获时按位置传入的张量地址：`GPUModelRunner` 用关键字参数调模型，FULL 的 entry 里是空列表；PIECEWISE 各段按位置传参，里面才有地址，`VLLM_LOGGING_LEVEL` 为 DEBUG 时在 replay 前核对。
 
