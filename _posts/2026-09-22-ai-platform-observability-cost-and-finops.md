@@ -10,7 +10,7 @@ updated: 2026-11-14
 
 月初，财务把上个月的 GPU 账单转给平台组：64 张 H100，按云上的小时价折下来是一个七位数。附带一个问题：这些钱花得值不值？平台组打开 Grafana，能给出的数字是两个——DCGM 报的平均"GPU 利用率"78%，节点上 `nvidia.com/gpu` 的平均分配率 85%。看起来不错。但换一个指标，`DCGM_FI_PROF_SM_ACTIVE` 的集群平均只有 35%。三个数字之间差了几十个百分点，而没有一张看板能说清这几十个点分别去了哪里、归哪个团队、对应前七篇里的哪个机制。
 
-这就是本篇要处理的问题。前七篇搭起来的东西——GPU Operator、Kueue、MIG 与 HAMi、RDMA 与 checkpoint 存储、Serving 平台、推理网关——每一层都在做一个取舍：隔离换利用率、排队换碎片、冷启动换常驻成本。取舍做得对不对，只有两种办法知道：看运行状态，算成本。看不见就无法改进，算不清就无法说服任何人改配额、改切分、改扩缩容参数。可观测与 FinOps 是平台的反馈回路，没有它，前七篇的机制只是一次性的配置。
+前七篇搭起来的东西——GPU Operator、Kueue、MIG 与 HAMi、RDMA 与 checkpoint 存储、Serving 平台、推理网关——每一层都在做一个取舍：隔离换利用率、排队换碎片、冷启动换常驻成本。取舍做得对不对，只有两种办法知道：看运行状态，算成本。看不见就无法改进，算不清就无法说服任何人改配额、改切分、改扩缩容参数。可观测与 FinOps 是平台的反馈回路，没有它，前七篇的机制只是一次性的配置。
 
 这一层的难点不在于工具——Prometheus、Grafana、OpenTelemetry 都是现成的——而在于 AI 负载把每一个环节都扭曲了。"利用率"这个词在 GPU 上至少有三个互不相等的定义；一张卡的指标要归到一个 Pod、一个队列、一个租户，需要穿过 kubelet 的设备分配记录；推理请求的成本按 token 计而不是按次计，成本模型要从 GPU 小时换算到每百万 token；训练任务的"空转"藏在通信等待里，DCGM 的 `GPU_UTIL` 把它报成 100%。通用的云成本工具对 GPU 的支持也刚起步——OpenCost 到 v1.121 才有 `GPUAllocation` 这样的结构，且用的是 `GR_ENGINE_ACTIVE` 而不是 `SM_ACTIVE`。
 
@@ -65,14 +65,15 @@ Table: 填补空缺的采集组件与数据流
 四层采出来之后汇到同一条管线：
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 300}}}%%
 %% 图：四层采集汇到同一条管线：Prometheus 出指标与告警，OpenTelemetry 出 trace 与日志，成本引擎按 label 分摊后回流到配置
 flowchart TB
-    L["四层采集：DCGM Exporter · kube-state-metrics / cAdvisor · vLLM / 训练进程 · EPP / 网关日志"]
-    P["<b>Prometheus</b><br/>agent 模式采集 → 中心存储；recording rules 算三个数"]
-    O["<b>OpenTelemetry Collector</b><br/>trace：网关 → EPP → 引擎；日志：NCCL / XID 模式匹配"]
+    L["<b>四层采集</b><br/>• DCGM Exporter<br/>• kube-state-metrics / cAdvisor<br/>• vLLM / 训练进程<br/>• EPP / 网关日志"]
+    P["<b>Prometheus</b><br/>• agent 模式采集 → 中心存储<br/>• recording rules 算三个数"]
+    O["<b>OpenTelemetry Collector</b><br/>• trace：网关 → EPP → 引擎<br/>• 日志：NCCL / XID 模式匹配"]
     G["<b>Grafana 看板</b><br/>四层同屏"]
-    A["<b>Alertmanager 告警</b><br/>XID · 队列 · TTFT p95"]
-    C["成本引擎（OpenCost / allocate.py）<br/>GPU 小时 × 单价 → 按 label / 队列分摊<br/>→ 每百万 token 成本 → 回流到配额 / 切分 / 扩缩容"]
+    A["<b>Alertmanager 告警</b><br/>• XID<br/>• 队列<br/>• TTFT p95"]
+    C["<b>成本引擎（OpenCost / allocate.py）</b><br/>GPU 小时 × 单价 → 按 label / 队列分摊 → 每百万 token 成本 → 回流到配额 / 切分 / 扩缩容"]
     L --> P
     L --> O
     P --> G
@@ -102,7 +103,7 @@ flowchart TB
 
 Table: 这一层的信号，按事后能不能补排
 
-四条读法：
+**说明**：
 
 **1、整张表只有最后两行是事后能算的，其余全是"当时不记就没有"。**所以这一层的建设顺序不是先做看板——是先确认这些短命的数有没有被收下来，再谈怎么画。看板随时能补，数据补不回来。
 
@@ -173,7 +174,10 @@ Table: 本文的章节安排
 
 Table: 四层指标表
 
-表里的名字全部在对应版本检出中 grep 到；DCGM 的"默认表"指 `dcgm-exporter etc/default-counters.csv`（与 `etc/dcp-metrics-included.csv` 的启用项相同）。两点先说明：**vLLM 的 Counter 在 Prometheus 暴露时带 `_total` 后缀**（源码里 `name="vllm:prompt_tokens"`，抓到的是 `vllm:prompt_tokens_total`，`docs/design/metrics.md` 里两种写法并存）；**EPP 的 `inference_objective_*` 与 `inference_pool_*` 前缀在 llm-d-router v0.10.0 已标 Deprecated**，`pkg/epp/metrics/metrics.go` 的注释指向 `llm_d_epp_*` 替代（`llm_d_router_metrics.go`），本篇用新名。
+表里的名字全部在对应版本检出中 grep 到；DCGM 的"默认表"指 `dcgm-exporter etc/default-counters.csv`（与 `etc/dcp-metrics-included.csv` 的启用项相同）。**说明**：
+
+1. **vLLM 的 Counter 在 Prometheus 暴露时带 `_total` 后缀**（源码里 `name="vllm:prompt_tokens"`，抓到的是 `vllm:prompt_tokens_total`，`docs/design/metrics.md` 里两种写法并存）；
+2. **EPP 的 `inference_objective_*` 与 `inference_pool_*` 前缀在 llm-d-router v0.10.0 已标 Deprecated**，`pkg/epp/metrics/metrics.go` 的注释指向 `llm_d_epp_*` 替代（`llm_d_router_metrics.go`），本篇用新名。
 
 ### 2. 硬件层：DCGM Exporter 的字段与标签
 
@@ -186,19 +190,20 @@ DCGM Exporter 以 DaemonSet 跑在每个 GPU 节点上，通过 DCGM host engine
 把上面两段合起来，PodMapper 做的是一个三路 join——设备指标、设备到 Pod 的分配记录、Pod 的 label 分别来自三个只有各自才知道的地方：
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 290}}}%%
 %% 图：PodMapper 的三路 join：DCGM 的设备指标、kubelet pod-resources 的设备到 Pod 分配、API server 的 Pod label
 flowchart TB
     subgraph src["同一节点上的三个数据源"]
-        DCGM["<b>DCGM host engine</b><br/>gpu=3 · UUID=GPU-… · SM_ACTIVE=0.41<br/>只知道卡，不知道给了谁"]
-        KUBELET["<b>kubelet pod-resources API</b><br/>/var/lib/kubelet/pod-resources 的 socket<br/>List(): pod → container → 设备 ID 列表"]
+        DCGM["<b>DCGM host engine</b><br/>• gpu=3<br/>• UUID=GPU-…<br/>• SM_ACTIVE=0.41<br/>• 只知道卡，不知道给了谁"]
+        KUBELET["<b>kubelet pod-resources API</b><br/>• /var/lib/kubelet/pod-resources 的 socket<br/>• List(): pod → container → 设备 ID 列表"]
         API["<b>kube-apiserver</b><br/>Pod 对象的 labels：team=a、queue-name=…"]
     end
-    PM["<b>PodMapper（--kubernetes）</b><br/>按 --kubernetes-gpu-id-type（uid / device-name）<br/>把 DCGM 的设备与 kubelet 的设备 ID 对上"]
+    PM["<b>PodMapper（--kubernetes）</b><br/>按 --kubernetes-gpu-id-type（uid / device-name）把 DCGM 的设备与 kubelet 的设备 ID 对上"]
     DCGM --> PM
     KUBELET -->|"设备 ID → pod / namespace / container"| PM
     API -->|"--kubernetes-enable-pod-labels<br/>经 podLabelAllowlistRegex 过滤、SanitizeLabelName 改名"| PM
     OUT["DCGM_FI_PROF_SM_ACTIVE#123;gpu=3, UUID=…, hostname=node-7,<br/>pod=train-ddp-0, namespace=team-a,<br/>container=pytorch, team=a#125; 0.41"]
-    NOPOD["<b>pod-resources 里没有这张卡</b><br/>→ 指标不带 pod 标签（PromQL 里按空值匹配）：未分配<br/>（第三章分配率的分母 − 分子）"]
+    NOPOD["<b>pod-resources 里没有这张卡</b><br/>→ 指标不带 pod 标签（PromQL 里按空值匹配）：未分配（第三章分配率的分母 − 分子）"]
     PM --> OUT
     PM -.-> NOPOD
     classDef srcs fill:#eef5ff,stroke:#4a78b5;
@@ -237,7 +242,7 @@ Table: DCGM_FI_PROF_* 字段的含义
 
 第一段差距（`GPU_UTIL` 到 100%）是"卡上什么都没跑"，第三章的分配率与第十章的低峰空转、开发环境占用都落在这里；第二段差距是本篇最关心的——**卡看起来在忙（`GPU_UTIL` 高）但 SM 大多空着**，训练的通信等待与推理的小批量 decode 都藏在这一段；第三段差距对训练是正常开销，对 decode 则要换 `DRAM_ACTIVE` 来看（memory-bound 负载吃满 HBM 带宽时 `TENSOR_ACTIVE` 本来就低，不是浪费）。
 
-哪一个是"利用率"取决于负载：训练与 prefill 看 `TENSOR_ACTIVE`，decode 看 `DRAM_ACTIVE`，跨负载比较用 `SM_ACTIVE`——它对两类负载都有意义，也是总纲核心问题里用的那个。本篇第三章的三个数字用 `SM_ACTIVE`；OpenCost 用的是 `GR_ENGINE_ACTIVE`（第七章），两者数值不同，做对账时要知道各自看的是什么。一个实用的经验：**`GPU_UTIL` 高而 `SM_ACTIVE` 低，是"分配了但没算满"的最直接证据**，多数情况下是通信等待（训练）或小批量 decode（推理）。
+哪一个是"利用率"取决于负载：训练与 prefill 看 `TENSOR_ACTIVE`，decode 看 `DRAM_ACTIVE`，跨负载比较用 `SM_ACTIVE`——它对两类负载都有意义，也是总纲核心问题里用的那个。本篇第三章的三个数字用 `SM_ACTIVE`；OpenCost 用的是 `GR_ENGINE_ACTIVE`（第七章），两者数值不同，做对账时要知道各自看的是什么。经验上，**`GPU_UTIL` 高而 `SM_ACTIVE` 低，是"分配了但没算满"的最直接证据**，多数情况下是通信等待（训练）或小批量 decode（推理）。
 
 ### 4. 容器与 Pod 层
 
@@ -265,7 +270,11 @@ vLLM 的指标在 `vllm/v1/metrics/loggers.py` 的 `PrometheusStatLogger` 里定
 
 Table: vllm:* 指标分组
 
-三点使用上的提醒。**分位数从 `_bucket` 算**：`histogram_quantile(0.95, sum(rate(vllm:time_to_first_token_seconds_bucket[5m])) by (le, model_name))`，桶边界在 `loggers.py` 里硬编码（TTFT 从 0.001 s 起），超出最大桶的值会被截到最大桶，长上下文 prefill 的 p99 可能因此失真。**`_sum / _count` 给平均值**，对 SLO 没用但对成本有用——`rate(vllm:request_generation_tokens_sum[1h]) / rate(vllm:request_generation_tokens_count[1h])` 是平均输出长度。**`engine` 标签在单引擎时恒为 `0`**，聚合时记得 `sum by (model_name)`。
+使用时注意三点：
+
+1. **分位数从 `_bucket` 算**：`histogram_quantile(0.95, sum(rate(vllm:time_to_first_token_seconds_bucket[5m])) by (le, model_name))`，桶边界在 `loggers.py` 里硬编码（TTFT 从 0.001 s 起），超出最大桶的值会被截到最大桶，长上下文 prefill 的 p99 可能因此失真。
+2. **`_sum / _count` 给平均值**，对 SLO 没用但对成本有用——`rate(vllm:request_generation_tokens_sum[1h]) / rate(vllm:request_generation_tokens_count[1h])` 是平均输出长度。
+3. **`engine` 标签在单引擎时恒为 `0`**，聚合时记得 `sum by (model_name)`。
 
 训练框架没有统一的指标规范。平台侧的做法是**把训练进程当黑盒，只约定一组它必须暴露的指标名**，由训练脚本用 `prometheus_client` 暴露，或写本地 JSONL 由节点上的 sidecar 转换。本系列练手项目约定的最小集合（名字是本系列自定的，不是任何框架的原生名）：`train_step_seconds{job,rank}`（gauge，最近一步耗时）、`train_step_total{job,rank}`（counter）、`train_last_step_timestamp_seconds{job}`（hang 检测）、`train_loss{job}`、`train_tokens_per_second{job}`、`train_ckpt_seconds{job,phase}`（save / load）。第五章据此讲训练侧的可观测。
 
@@ -374,7 +383,7 @@ trace 的采样率要低（1%–5%）——每个请求一个 span 树的存储�
 
 **NCCL** 的错误在训练进程的 stderr 里：`NCCL WARN` 后接 `Cuda failure` / `unhandled system error` / `Socket ... connect failed`，以及 PyTorch watchdog 的 `Watchdog caught collective operation timeout`。它们在指标上表现为 `train_last_step_timestamp_seconds` 停止前进（hang）或任务重启计数增加，但日志里的那行才说明**哪个 rank、哪条链路**。采集方式同上，正则匹配 `NCCL WARN` 与 `Watchdog caught`，标签带 `job`、`pod`（即 rank 的位置），告警按 job 聚合抑制——一次 hang 会让全部 rank 同时报超时，不要发 256 条。
 
-日志管线还承担一件本篇关心的事：**按租户的精确计费**。当租户数超过 EPP 指标的基数上限、或者需要按请求逐条对账时，网关的访问日志（每请求一行，含租户、模型、输入 / 输出 token 数、状态、耗时）进对象存储，成本核算从日志聚合而不是从 Prometheus 拉。指标算趟数，日志算账。
+日志管线还承担**按租户的精确计费**。当租户数超过 EPP 指标的基数上限、或者需要按请求逐条对账时，网关的访问日志（每请求一行，含租户、模型、输入 / 输出 token 数、状态、耗时）进对象存储，成本核算从日志聚合而不是从 Prometheus 拉。指标算趟数，日志算账。
 
 ## 五、训练任务的可观测
 
@@ -459,16 +468,17 @@ Table: 成本分摊的维度
 一条卡的 GPU 小时先按 `pod` 归到 Pod，再按 Pod 的 label 归到团队；一个推理副本的 GPU 小时归到模型，再按该模型各租户的 token 占比**二次分摊**到租户。共享成本（DCGM Exporter、Prometheus、网关自己占的资源）按各团队 GPU 小时的比例分摊，或者作为平台成本单列——OpenCost 的 `SharedCost` / `shareIdle` 参数就是这两种选择。整条分摊链路如下，实线是钱的归属，虚线是两种可选的"摊回去"：
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 270}}}%%
 %% 图：GPU 成本的分摊链路：资产成本分成已分配与未分配，已分配按 Pod label 归到团队或模型，模型再按 token 占比二次分摊到租户
 flowchart TB
-    ASSET["集群全部 GPU 小时 × 单价 = 资产成本<br/>（64 卡 × 720 h，按卡型 / MIG profile 取价）"]
+    ASSET["<b>集群全部 GPU 小时 × 单价 = 资产成本</b><br/>（64 卡 × 720 h，按卡型 / MIG profile 取价）"]
     ASSET --> ALLOC["<b>已分配：DCGM 指标带 pod 标签</b><br/>按 UUID + pod 积分 → 每段分配的 GPU 小时"]
     ASSET --> UNALLOC["<b>未分配：pod 标签为空</b><br/>1 − A：碎片 · 坏节点 · 配额过紧"]
-    UNALLOC --> IDLE["<b>平台闲置成本</b><br/>OpenCost 的 gpuIdleCost<br/>shareIdle 时按 GPU 小时比例摊给各团队"]
-    ALLOC --> TRAINPOD["<b>训练 Pod</b><br/>label: team · kueue queue-name"]
-    ALLOC --> SERVEPOD["<b>推理副本 Pod</b><br/>label: app · model_name"]
+    UNALLOC --> IDLE["<b>平台闲置成本</b><br/>• OpenCost 的 gpuIdleCost<br/>• shareIdle 时按 GPU 小时比例摊给各团队"]
+    ALLOC --> TRAINPOD["<b>训练 Pod</b><br/>• label: team<br/>• label: kueue queue-name"]
+    ALLOC --> SERVEPOD["<b>推理副本 Pod</b><br/>• label: app<br/>• label: model_name"]
     ALLOC --> SHAREDPOD["<b>平台自身的 GPU Pod</b><br/>（若有）"]
-    TRAINPOD --> TEAM["<b>团队 / 队列账单</b><br/>按分配计费；闲置 (1 − U) 只作展示列"]
+    TRAINPOD --> TEAM["<b>团队 / 队列账单</b><br/>• 按分配计费<br/>• 闲置 (1 − U) 只作展示列"]
     SERVEPOD --> MODEL["<b>模型账单</b><br/>GPU 小时 → 每百万 token 成本（第八章）"]
     MODEL -->|"按 fairness_id 的 token 占比二次分摊<br/>数据源：EPP 指标或网关日志"| TENANT["<b>租户账单</b><br/>只有 token 数，没有 GPU 小时"]
     SHAREDPOD --> SHARED["<b>共享成本 SharedCost</b><br/>按各团队 GPU 小时比例摊，或单列"]
@@ -522,7 +532,11 @@ OpenCost v1.121.2 的分配模型（`core/pkg/opencost/allocation.go` 的 `Alloc
 
 Table: 64 卡集群一个月的分配账单与闲置成本
 
-三点读法。账单一列的合计是 97,920 而不是 115,200：未分配的 17,280 美元没有主，要么按 `shareIdle` 摊回各团队，要么作为平台成本单列——两种做法都会让某个人对这 15 个点负责。闲置成本一列合计 74,948 美元，是全部账单的 65%，正是 `1 − E`；其中 dev 的 12,000 美元几乎全是闲置，用 4% 的 U 对着 12,500 美元的账单，比任何说教都有效。serving 一行还能往下算：12,000 GPU 小时是 3,000 个 TP=4 副本小时，若副本平均负载为满载的 40%（第八章的 $$U$$，注意它不是 `SM_ACTIVE`），输出约 8,640 M token，每百万 token 3.47 美元——就是第八章算例里那个数。
+**说明**：
+
+1. 账单一列的合计是 97,920 而不是 115,200：未分配的 17,280 美元没有主，要么按 `shareIdle` 摊回各团队，要么作为平台成本单列——两种做法都会让某个人对这 15 个点负责。
+2. 闲置成本一列合计 74,948 美元，是全部账单的 65%，正是 `1 − E`；其中 dev 的 12,000 美元几乎全是闲置，用 4% 的 U 对着 12,500 美元的账单，比任何说教都有效。
+3. serving 一行还能往下算：12,000 GPU 小时是 3,000 个 TP=4 副本小时，若副本平均负载为满载的 40%（第八章的 $$U$$，注意它不是 `SM_ACTIVE`），输出约 8,640 M token，每百万 token 3.47 美元——就是第八章算例里那个数。
 
 ## 八、每百万 token 的成本
 
@@ -568,21 +582,22 @@ Table: 成本回流到配置的观察与动作
 每一行的左边是一条 recording rule 或一个看板面板，右边是一个 PR。回路的周期按月：月初出账单与分解表，月中改配置，月末看三个数字的变化。闭合起来是这样一个环——它与"出报表"的区别只在最后一条边：
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：成本回流到配置的月度闭环：四层指标 → recording rules → 账单与分解表 → 对账 → 改配额、切分、扩缩容或采购
 flowchart TB
-    M["<b>四层指标</b><br/>DCGM · kube-state-metrics · Kueue · vllm:* · llm_d_epp_*"]
-    M --> R["<b>recording rules</b><br/>A / U / E · 按团队 / 队列 · TTFT p95 · token 速率"]
-    R --> BILL["<b>月初：账单 + 分解表</b><br/>allocate.py / OpenCost：GPU 小时 × 单价<br/>按团队 / 模型 / 租户；50 个点去了哪里"]
-    BILL --> REVIEW["<b>月初：与各团队对账</b><br/>闲置列 · 排队成本 · 每百万 token 成本"]
-    REVIEW --> KQ["<b>改配额（《AI 任务调度》）</b><br/>ClusterQueue nominalQuota · cohort 借用"]
-    REVIEW --> KS["<b>改切分（《GPU 共享与切分》）</b><br/>MIG profile · HAMi 份额 · 时间片"]
-    REVIEW --> KA["<b>改扩缩容（《Serving 平台》）</b><br/>KEDA 阈值 · minReplica · 缩零"]
-    REVIEW --> KP["<b>改采购</b><br/>A 的 p95 → 预留；峰值 − p95 → 按需"]
+    M["<b>四层指标</b><br/>• DCGM<br/>• kube-state-metrics<br/>• Kueue<br/>• vllm:*<br/>• llm_d_epp_*"]
+    M --> R["<b>recording rules</b><br/>• A / U / E<br/>• 按团队 / 队列<br/>• TTFT p95<br/>• token 速率"]
+    R --> BILL["<b>月初：账单 + 分解表</b><br/>• allocate.py / OpenCost：GPU 小时 × 单价<br/>• 按团队 / 模型 / 租户<br/>• 50 个点去了哪里"]
+    BILL --> REVIEW["<b>月初：与各团队对账</b><br/>• 闲置列<br/>• 排队成本<br/>• 每百万 token 成本"]
+    REVIEW --> KQ["<b>改配额（《AI 任务调度》）</b><br/>• ClusterQueue nominalQuota<br/>• cohort 借用"]
+    REVIEW --> KS["<b>改切分（《GPU 共享与切分》）</b><br/>• MIG profile<br/>• HAMi 份额<br/>• 时间片"]
+    REVIEW --> KA["<b>改扩缩容（《Serving 平台》）</b><br/>• KEDA 阈值<br/>• minReplica<br/>• 缩零"]
+    REVIEW --> KP["<b>改采购</b><br/>• A 的 p95 → 预留<br/>• 峰值 − p95 → 按需"]
     KQ --> APPLY["月中：PR 合并生效"]
     KS --> APPLY
     KA --> APPLY
     KP --> APPLY
-    APPLY --> CHECK["月末：A / U / E 与 SLO 变了多少<br/>同一组 recording rules，同一张看板"]
+    APPLY --> CHECK["<b>月末：A / U / E 与 SLO 变了多少</b><br/>• 同一组 recording rules<br/>• 同一张看板"]
     CHECK -->|"下一个月"| M
     classDef knob fill:#fff4e0,stroke:#c98a1a;
     class KQ,KS,KA,KP knob;
@@ -596,7 +611,7 @@ flowchart TB
 
 ## 十、核心问题：50 个百分点去了哪里
 
-回到总纲的问题：64 卡、A = 85%、E = 35%。先把两个数的关系说清：15 个点没分配出去（`1 − A`），50 个点分配了但没算（`A − E`）。下面的分解是**一种典型的构成**，每个团队的比例不同，但每一项都有一个可以测量的指标——分解的意义在于每一项都能被单独观察、单独归到一篇：
+回到总纲的问题：64 卡、A = 85%、E = 35%。15 个点没分配出去（`1 − A`），50 个点分配了但没算（`A − E`）。下面的分解是**一种典型的构成**，每个团队的比例不同，但每一项都有一个可以测量的指标——分解的意义在于每一项都能被单独观察、单独归到一篇：
 
 | 去向 | 典型占比 | 怎么测（Prometheus） | 对应篇 / 机制 |
 |---|---|---|---|
@@ -615,7 +630,7 @@ flowchart TB
 
 Table: 50 个百分点的去向与测法
 
-四个观察。
+**说明**：
 
 **1、推理低峰与开发环境合起来占了一半。**它们也是最容易回收的——参数级的改动（KEDA 阈值、时间片、空闲超时），不需要改架构。
 
