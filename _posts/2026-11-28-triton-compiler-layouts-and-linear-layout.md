@@ -81,7 +81,7 @@ Triton 的 layout 分两族：**分布式**（distributed，张量在寄存器�
 
 四个参数描述一个**三层嵌套的 tile**：每个线程持有一个 `sizePerThread` 的小块（连续元素），`threadsPerWarp` 个线程排成一个 warp 的块，`warpsPerCTA` 个 warp 排成整个 CTA 的块；`order` 说明哪一维变化最快（`[1, 0]`：第 1 维最快，行优先）。这个 layout 一趟覆盖 `[1×8×4, 8×4×1] = [32, 32]` 个元素。
 
-用 `triton-tensor-layout` 看一个小例子（`T<线程号>:<寄存器号>`）：
+**例子**：用 `triton-tensor-layout` 打印（`T<线程号>:<寄存器号>`）。
 
 ```bash title="用 triton-tensor-layout 看小例子"
 triton-tensor-layout -l "#ttg.blocked<{sizePerThread=[1,2], threadsPerWarp=[4,8], warpsPerCTA=[2,1], order=[1,0]}>" -t "tensor<8x16xf32>"
@@ -98,7 +98,7 @@ triton-tensor-layout -l "#ttg.blocked<{sizePerThread=[1,2], threadsPerWarp=[4,8]
 [ T56:0, T56:1, T57:0, T57:1, T58:0, T58:1, T59:0, T59:1, T60:0, T60:1, T61:0, T61:1, T62:0, T62:1, T63:0, T63:1]]
 ```
 
-读法：每个线程 2 个连续元素（`T0:0, T0:1`）；一个 warp 的 32 个线程排成 4 行 × 8 个线程 = 4 行 × 16 列；第二个 warp（T32 起）接着排下 4 行。`--use-hw-view` 从硬件角度打印同一个 layout——每个 warp 每个寄存器一行，32 个 lane 各持有的下标：
+**说明**：每个线程 2 个连续元素（`T0:0, T0:1`）；一个 warp 的 32 个线程排成 4 行 × 8 个线程 = 4 行 × 16 列；第二个 warp（T32 起）接着排下 4 行。`--use-hw-view` 从硬件角度打印同一个 layout——每个 warp 每个寄存器一行，32 个 lane 各持有的下标：
 
 ```text title="--use-hw-view 的输出"
 Warp0:
@@ -130,7 +130,7 @@ threadsPerWarp[order[rank - 1]] = numThreadsPerWarp / prevLanes;
 warpsPerCTA[order[rank - 1]] = numWarps / prevWarps;
 ```
 
-对 matmul 的 A tile（`[128, 32]`、`sizePerThread = [1, 8]`、`order = [1, 0]`）：第 1 维需要 32 / 8 = 4 个线程 → `threadsPerWarp[1] = 4`、`warpsPerCTA[1] = 1`；剩下 8 个 lane、4 个 warp 全给第 0 维 → `threadsPerWarp[0] = 8`、`warpsPerCTA[0] = 4`。结果正是 TTGIR 里的 `#blocked<{sizePerThread = [1, 8], threadsPerWarp = [8, 4], warpsPerCTA = [4, 1], order = [1, 0]}>`：一个 warp 一趟覆盖 8 行 × 32 列——**每一行正好 4 个线程 × 8 个元素 = 32 列 = 64 字节连续**，没有浪费。对 B tile（`[32, 128]`）同样的规则给出 `threadsPerWarp = [2, 16]`：一行 128 列要 16 个线程。这个算法的目标很朴素：**让最快的维被尽量少的线程刚好铺满，剩下的线程堆到慢的维上去**。
+对 matmul 的 A tile（`[128, 32]`、`sizePerThread = [1, 8]`、`order = [1, 0]`）：第 1 维需要 32 / 8 = 4 个线程 → `threadsPerWarp[1] = 4`、`warpsPerCTA[1] = 1`；剩下 8 个 lane、4 个 warp 全给第 0 维 → `threadsPerWarp[0] = 8`、`warpsPerCTA[0] = 4`。结果正是 TTGIR 里的 `#blocked<{sizePerThread = [1, 8], threadsPerWarp = [8, 4], warpsPerCTA = [4, 1], order = [1, 0]}>`：一个 warp 一趟覆盖 8 行 × 32 列——**每一行正好 4 个线程 × 8 个元素 = 32 列 = 64 字节连续**，没有浪费。对 B tile（`[32, 128]`）同样的规则给出 `threadsPerWarp = [2, 16]`：一行 128 列要 16 个线程。这个算法的目标是：**让最快的维被尽量少的线程刚好铺满，剩下的线程堆到慢的维上去**。
 
 ### 3. 回绕与复制
 
@@ -260,7 +260,7 @@ LinearLayout BlockedEncodingAttr::toLinearLayout(ArrayRef<int64_t> shape) const 
 }
 ```
 
-三行。`identityStandardND(dim, sizes, order)` 构造一个"该输入维按 `order` 行优先地铺 `sizes` 这个小块"的恒等映射；`*` 是 LL 的**乘积**——把两个 LL 拼起来，后者的输出接在前者之后（tile 里再嵌 tile）。`combineCtaCgaWithShape` 做两件事：`ensureLayoutNotSmallerThan`——tile 比 shape 小时给 `register` 维补基向量，一趟一趟铺满（这就是 32 个寄存器的来源）；`ensureLayoutNotLargerThan`——tile 比 shape 大时把超出的基向量置零（回绕：那些位不再改变下标，即复制）。`#nvidia_mma`、`#dot_op`、AMD 的 `#mfma`、shared layout 各有自己的 `toLinearLayout`，产出同一种对象。`TritonGPUDialect::toLinearLayout(shape, layout)` 是统一入口。
+`identityStandardND(dim, sizes, order)` 构造一个"该输入维按 `order` 行优先地铺 `sizes` 这个小块"的恒等映射；`*` 是 LL 的**乘积**——把两个 LL 拼起来，后者的输出接在前者之后（tile 里再嵌 tile）。`combineCtaCgaWithShape` 做两件事：`ensureLayoutNotSmallerThan`——tile 比 shape 小时给 `register` 维补基向量，一趟一趟铺满（这就是 32 个寄存器的来源）；`ensureLayoutNotLargerThan`——tile 比 shape 大时把超出的基向量置零（回绕：那些位不再改变下标，即复制）。`#nvidia_mma`、`#dot_op`、AMD 的 `#mfma`、shared layout 各有自己的 `toLinearLayout`，产出同一种对象。`TritonGPUDialect::toLinearLayout(shape, layout)` 是统一入口。
 
 LL 也有自己的属性写法 `#ttg.linear`，就是把基向量表直接写出来。lit 测试 `test/TritonGPU/combine.mlir` 里的一个：
 
@@ -312,7 +312,7 @@ bool cvtNeedsSharedMemory(src, dst) { 两者都不是 }                    // �
 
 ① 算出"源 layout 里 (reg, lane, warp) 位置上的元素，在目标 layout 里位于哪个 (reg, lane, warp)"。② 从最慢的维开始试 `quotient`：如果 `warp` 维上这个复合映射是恒等（源的 warp w 的数据全部还在目标的 warp w，且 warp 位不与别的位纠缠），就把 `warp` 剥掉——转换不需要跨 warp。然后试 `lane`。③ ④ ⑤ 看剥完剩什么：只剩 `register` → 每个线程自己重排寄存器；剩 `{register, lane}` → warp 内用 `shfl.sync`；`warp` 剥不掉 → 数据要跨 warp，只有 shared memory 能做。
 
-**先在一个能手算的玩具上走一遍。** 下面这个例子是为了能在纸上算完而缩小的，不是 Triton 的真实 layout：一个 `[2, 4]` 的张量，2 个 warp、每个 warp 2 个 lane、每线程 2 个寄存器，一共 $$2 \times 2 \times 2 = 8$$ 个位置放 8 个元素。硬件位置是 3 位 `(register, lane, warp)`，张量下标也是 3 位：列号的低位、列号的高位、行号。
+**手算例子**（为了能在纸上算完而缩小，不是 Triton 的真实 layout）：一个 `[2, 4]` 的张量，2 个 warp、每个 warp 2 个 lane、每线程 2 个寄存器，一共 $$2 \times 2 \times 2 = 8$$ 个位置放 8 个元素。硬件位置是 3 位 `(register, lane, warp)`，张量下标也是 3 位：列号的低位、列号的高位、行号。
 
 源 layout A 让 lane 管列的低位、register 管列的高位、warp 管行；目标 layout B 让 register 管列的低位、warp 管列的高位、lane 管行。两个 layout 各自把谁放在哪（`Tt:r` 是线程 t 的第 r 个寄存器，线程号 = warp × 2 + lane）：
 
@@ -345,7 +345,7 @@ $$
 
 换一个目标 layout C：register 管列的低位、lane 管列的高位、warp 管行（只把 A 里 register 与 lane 的角色对调）。$$C$$ 是单位矩阵，$$C^{-1} A = A$$，第三行是 $$(0, 0, 1)$$，第三列也只有这一个 1：warp 剥得掉，剩下 register 与 lane 互换，数据只在同一个 warp 的两个线程之间移动，对应 ④ 的 warp 内 shuffle。真实的 layout 只是位数更多（12 位），判定的方式与这两个 3 × 3 矩阵相同。
 
-回答核心问题第二问。看两张表里**行号的低位**由谁决定：`#blocked` 里行 1 是 **warp 位 2**，行 2、4 是**寄存器位** 1、2；`#mma` 里行 1、2、4 是 **lane 位** 4、8、16。所以 `dst⁻¹ ∘ src` 把源的 warp 位 2 映到目标的 lane 位 4——**源 warp 2 的数据要进目标的另一个 lane**，跨了 warp；同时源的寄存器位映到目标的 lane 位（第 2、4 行要从寄存器进 lane）。`quotient(warp)` 在第一步就失败（warp 位不是恒等），`outDims` 含 `warp`，`cvtNeedsSharedMemory` 为真。这个转换是 `[128, 128]` 累加器写回前经历的那一次 shared memory 往返（《GPU Kernel 工程》提到的 epilogue 固有开销）——[《layout 优化与 Tensor Core 路径》](/triton-compiler-layout-optimization-and-tensor-cores.html)讨论它为什么消不掉。
+**核心问题第二问**：看两张表里**行号的低位**由谁决定：`#blocked` 里行 1 是 **warp 位 2**，行 2、4 是**寄存器位** 1、2；`#mma` 里行 1、2、4 是 **lane 位** 4、8、16。所以 `dst⁻¹ ∘ src` 把源的 warp 位 2 映到目标的 lane 位 4——**源 warp 2 的数据要进目标的另一个 lane**，跨了 warp；同时源的寄存器位映到目标的 lane 位（第 2、4 行要从寄存器进 lane）。`quotient(warp)` 在第一步就失败（warp 位不是恒等），`outDims` 含 `warp`，`cvtNeedsSharedMemory` 为真。这个转换是 `[128, 128]` 累加器写回前经历的那一次 shared memory 往返（《GPU Kernel 工程》提到的 epilogue 固有开销）——[《layout 优化与 Tensor Core 路径》](/triton-compiler-layout-optimization-and-tensor-cores.html)讨论它为什么消不掉。
 
 反例：`#blocked<{[1, 8], [8, 4], [4, 1]}>` → `#blocked<{[1, 4], [8, 4], [4, 1]}>`（只改每线程元素数，行列分配不变）的复合映射在 `warp` 和 `lane` 上都是恒等，剥完只剩 `register`——零成本，每个线程把 8 个寄存器看成两组 4 个而已。
 
@@ -400,16 +400,17 @@ Table: matmul 各 shape 的默认 layout
 `Coalesce.cpp` 只有 125 行，核心在 `CoalesceUtils.cpp` 的 `buildCoalescedEncoding`。对每个操作 `tensor<… x !tt.ptr<T>>` 的 load / store / atomic：
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 560}}}%%
 %% 图：buildCoalescedEncoding 的算法：查 AxisInfo 定 order，找同切片的访存 op，取每线程元素数的最大值再用总数与 store 上限截断，构造 sizePerThread
 flowchart TB
     ptr["取指针操作数 ptr，查 AxisInfo（《AxisInfo》那一篇）"]
-    order["order = 按 contiguity 从大到小排各维<br/>（getOrderFromContiguity）"]
-    slice["找出与本 op 在同一 def-use 切片里、同 shape、同 order 的其他访存 op<br/>（同一批指针算术喂出来的 load / store 应共享 layout）"]
-    per["perThread = max over 这些 op 的 getNumElementsPerThread<br/>= min(divisibility / 元素字节数, contiguity, 该 op 每线程上限)"]
+    order["<b>定 order</b><br/>order = 按 contiguity 从大到小排各维（getOrderFromContiguity）"]
+    slice["<b>找同切片的访存 op</b><br/>• 找出与本 op 在同一 def-use 切片里、同 shape、同 order 的其他访存 op<br/>• 同一批指针算术喂出来的 load / store 应共享 layout"]
+    per["<b>算 perThread</b><br/>perThread = max over 这些 op 的 getNumElementsPerThread<br/>= min(divisibility / 元素字节数, contiguity, 该 op 每线程上限)"]
     cap["perThread = min(perThread, 元素总数 / 线程数)"]
-    store["非 load（store / atomic）：再取 min 自己的值<br/>—— store 每线程最多 128 bit，否则 warp 级写有空洞"]
-    build["sizePerThread = 全 1，sizePerThread#91;order#91;0#93;#93; = perThread<br/>BlockedEncodingAttr::get(shape, sizePerThread, order, numWarps, …) 智能构造"]
-    rewrite["convertDistributedOpEncoding：<br/>操作数 convert_layout 到新 layout → 建新 op → 结果 convert_layout 回原 layout → 替换"]
+    store["<b>非 load（store / atomic）</b><br/>再取 min 自己的值 —— store 每线程最多 128 bit，否则 warp 级写有空洞"]
+    build["<b>智能构造新 layout</b><br/>• sizePerThread = 全 1，sizePerThread#91;order#91;0#93;#93; = perThread<br/>• BlockedEncodingAttr::get(shape, sizePerThread, order, numWarps, …)"]
+    rewrite["<b>convertDistributedOpEncoding</b><br/>操作数 convert_layout 到新 layout → 建新 op → 结果 convert_layout 回原 layout → 替换"]
     ptr --> order --> slice --> per --> cap --> store --> build --> rewrite
 ```
 
