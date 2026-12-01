@@ -73,7 +73,7 @@ Table: 本文的章节安排
 
 ![\\(T\\) 轮轨迹与第 \\(t\\) 轮开始时的上下文布局](/img/in-post/agentic-rl-tool-use-environments-and-trajectories-context-layout.svg)
 
-底行的 mask 就是第六章的全部内容：**只有 $$a_t$$ 是策略的输出**，loss 与对数概率只在它们上面算。
+底行是 mask（第六章）：**只有 $$a_t$$ 是策略的输出**，loss 与对数概率只在它们上面算。
 
 ### 2. 策略的对数概率
 
@@ -144,7 +144,7 @@ The sum is 1060.<|im_end|>
 
 Table: Agent 环境的五类
 
-τ-bench 这一类值得注意：环境里有**另一个 LLM**（模拟用户），它的行为有随机性，同一策略跑两次结果不同——评测要多次取平均（pass^k：$$k$$ 次全过才算过，衡量一致性），训练时奖励有噪声。
+τ-bench 这一类的环境里有**另一个 LLM**（模拟用户），它的行为有随机性，同一策略跑两次结果不同——评测要多次取平均（pass^k：$$k$$ 次全过才算过，衡量一致性），训练时奖励有噪声。
 
 ### 2. 轨迹数据的三种来源
 
@@ -158,7 +158,7 @@ Table: 轨迹数据的三种来源
 
 第三条是 2025 年的转折。Kimi K2 报告的流水线：从真实工具规范（MCP 协议的工具库）与生成的领域工具出发得到**两万多个工具**；为每个工具组合生成 agent 与任务，任务附带 rubric；用一个模拟用户与模型交互产生多轮轨迹；用 judge 按 rubric 过滤成功的轨迹进入 SFT；可验证的任务（代码）用真实沙箱。它把"轨迹数据比对话数据难得多"的问题用**造环境**解决了——环境是合成的，但轨迹是真的跑出来的。
 
-### 3. 为什么难
+### 3. 轨迹数据为什么难得
 
 对话 SFT 的一条样本是一段文本，生成它只要一次推理调用；Agent 的一条轨迹要**真的跑过环境**——每一轮生成后要执行、等待、拼回，失败的轨迹（多数）白跑。一条 20 轮的代码修复轨迹是 20 次生成 + 20 次沙箱操作，几分钟到几十分钟，成功率可能只有 20–40%；得到一万条成功轨迹要跑三到五万条，环境时间几千到几万小时。**数据成本从"推理 FLOPs"变成"环境时间"**——这是第七章的账的来源，也是为什么每个做 Agent 的团队都在建自己的环境基础设施。
 
@@ -270,7 +270,10 @@ Search-R1 的消融把第一条做成了对照：mask 掉检索到的文档 toke
 
 Table: 20 轮轨迹的上下文增长账
 
-两个结论。第一，**轨迹里八成的 token 是环境的**——训练时它们要过前向（作为上下文），它们的位置上没有 policy loss，但梯度仍会**穿过**它们（后面的动作 token 通过 attention 依赖它们的表示，反向照样回传到这些位置的激活与参数），所以反向的算力按全部 token 算（《[现代 LLM 结构（07）：MTP——改训练目标而不改主干的多 token 预测](/multi-token-prediction-mtp.html)》），所以 Agent RL 每个"有效"训练 token 的代价是单轮的 5 倍。第二，rollout 时**前缀缓存**（推理引擎的 prefix caching）把累计 prefill 从二次降到线性，是 Agent rollout 引擎的必备功能；每轮工具返回的 token 要经过一次 prefill 追加进 KV cache，这部分是 compute-bound 的（《[现代 LLM 结构（07）：MTP——改训练目标而不改主干的多 token 预测](/multi-token-prediction-mtp.html)》），比生成便宜。
+**说明**：
+
+- **轨迹里八成的 token 是环境的**——训练时它们要过前向（作为上下文），它们的位置上没有 policy loss，但梯度仍会**穿过**它们（后面的动作 token 通过 attention 依赖它们的表示，反向照样回传到这些位置的激活与参数），所以反向的算力按全部 token 算（《[现代 LLM 结构（07）：MTP——改训练目标而不改主干的多 token 预测](/multi-token-prediction-mtp.html)》），所以 Agent RL 每个"有效"训练 token 的代价是单轮的 5 倍。
+- rollout 时**前缀缓存**（推理引擎的 prefix caching）把累计 prefill 从二次降到线性，是 Agent rollout 引擎的必备功能；每轮工具返回的 token 要经过一次 prefill 追加进 KV cache，这部分是 compute-bound 的（《[现代 LLM 结构（07）：MTP——改训练目标而不改主干的多 token 预测](/multi-token-prediction-mtp.html)》），比生成便宜。
 
 上下文上限（32K–128K）决定了轨迹的最大长度，超过要截断——丢掉早期的工具输出（保留摘要）、或让模型自己总结。截断改变了状态，是训练与推理都要一致处理的又一个模板问题。
 
@@ -278,14 +281,13 @@ Table: 20 轮轨迹的上下文增长账
 
 ### 1. agent loop
 
-一条轨迹的 rollout 是一个循环：
-
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：agent loop 的一条轨迹：生成、解析工具调用、环境执行、渲染观察拼回上下文，直到最终回答交给验证器
 flowchart TB
-    S["<b>构造 $$s_0$$</b><br/>system + schema + 任务"] --> G["推理引擎生成 $$a_t$$"]
+    S["<b>构造 $$s_0$$</b><br/>• system<br/>• schema<br/>• 任务"] --> G["推理引擎生成 $$a_t$$"]
     G --> P{"解析：<br/>工具调用？"}
-    P -- 是 --> E["<b>环境执行</b><br/>沙箱 / 检索 / 模拟用户"]
+    P -- 是 --> E["<b>环境执行</b><br/>• 沙箱<br/>• 检索<br/>• 模拟用户"]
     E --> O["<b>渲染 $$o_t$$，拼回上下文</b><br/>标记 mask=0"]
     O --> C{"超长 / 超步数？"}
     C -- 否 --> G
@@ -384,7 +386,7 @@ Table: 公开 Agent RL 配方
 
 ## 九、评测预告
 
-[《评测》](/evaluating-llms-benchmarks-judges-and-contamination.html)展开，这里只列 Agent 一类各测什么，因为它们与训练环境直接对应：
+Agent 类 benchmark 与训练环境直接对应，其余各类见[《评测》](/evaluating-llms-benchmarks-judges-and-contamination.html)。
 
 | benchmark | 测什么 | 形态 | 方差 |
 |---|---|---|---|
@@ -435,7 +437,12 @@ def rollout(policy, tok, task, max_turns=6):
     return ids, mask, reward, status
 ```
 
-几处实现细节是这个循环能否正确训练的关键，也是评审时最容易被忽略的：`generate` 返回的是 prompt + 新生成，要**切掉前缀**只留 $$a_t$$；工具结果不能 `encode(obs)` 直接拼——要以 `tool` 角色放回 `msgs`，让模板去渲染，再用"重渲染后的 token 比上一轮多出来的那段"作为 mask = 0 的环境段（模板加的 header、分隔符也属于环境，不是模型生成的）；每轮都要 **assert 前缀不变**，否则 BPE 边界一挪，mask 就整体错位；超过 `max_turns` 时最后一条消息是工具输出而非回答，直接拿它比对答案会给出错误奖励，所以要显式记录结束原因。
+**说明**（下面几处写错，这个循环就不能正确训练）：
+
+- `generate` 返回的是 prompt + 新生成，要**切掉前缀**只留 $$a_t$$。
+- 工具结果不能 `encode(obs)` 直接拼——要以 `tool` 角色放回 `msgs`，让模板去渲染，再用"重渲染后的 token 比上一轮多出来的那段"作为 mask = 0 的环境段（模板加的 header、分隔符也属于环境，不是模型生成的）。
+- 每轮都要 **assert 前缀不变**，否则 BPE 边界一挪，mask 就整体错位。
+- 超过 `max_turns` 时最后一条消息是工具输出而非回答，直接拿它比对答案会给出错误奖励，所以要显式记录结束原因。
 
 `ids` / `mask` 就是第六章的序列与 $$\mathcal{M}_i$$，训练时直接用，不必再按边界"铺开"。同一任务采 $$G$$ 条、组内归一化奖励、按[《在线 RL》](/online-rl-ppo-grpo-and-the-rlhf-trio.html)的 GRPO 更新——`trl` 新版的 `GRPOTrainer` 支持自定义 rollout 函数接入这样的循环，verl 的 agent loop 是它的生产版本。
 
