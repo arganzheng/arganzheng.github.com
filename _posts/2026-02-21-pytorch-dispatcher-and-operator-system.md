@@ -701,6 +701,15 @@ Table: no_grad 与 inference_mode 关掉求导的不同做法
 
 如果每次都先调到一个什么也不做的函数再分发一次，就白走一跳。所以 Dispatcher 为每个算子预先算好一个「非 fallthrough 的 Key」掩码，合并时 AND 一下，这些 Key 就不会被选中。换成 `x.add_(y)`，ADInplaceOrView 上有真正的实现，就不会被掩掉。
 
+![DispatchKeySet 的位图、三步位运算与 dispatchTable_ 下标的计算](/img/in-post/pytorch-dispatcher-keyset-bits.svg)
+
+**说明**：
+
+- **一个后端 Key 占两类位**：`CUDA` = Dense 位 + CUDABit，`AutogradCUDA` = Autograd 位（源码名 `AutogradFunctionality`）+ CUDABit。所以 `{AutogradCUDA, ADInplaceOrView, CUDA}` 一共只有 4 个 1，CUDABit 由两个 Key 共用。
+- **BackendSelect 来自 TLS**：它和 ADInplaceOrView 一样在默认的 included 集合里，在 `add` 上也是 fallthrough，第 ③ 步一起被掩掉。
+- **excluded 只减功能位**：默认的 excluded 是 Autocast 一族，这次调用里没有，第 ② 步减完不变。
+- **下标 = offset + 后端下标**：Dense、Autograd 这类分后端的功能在数组里占连续 16 格，其余功能各占 1 格；`offset` 是这个功能的第一格。后端下标 CPU 为 0、CUDA 为 1。
+
 | 来源 | 情形 | KeySet / TLS |
 |---|---|---|
 | 输入 | `x`：CUDA Tensor，`requires_grad=True` | `{AutogradCUDA, ADInplaceOrView, CUDA}` |
