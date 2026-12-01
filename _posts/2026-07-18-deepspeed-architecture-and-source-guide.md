@@ -402,6 +402,15 @@ rank0: b:  param.data=(0,), ds_tensor=(1,)，参数原形状=(2,)，numel=2
 
 **取回与释放（`parameter_offload.py` + `partitioned_param_coordinator.py`）**。`DeepSpeedZeRoOffload.setup_zero_stage3_hooks()` 遍历模型的每个子 module，`_register_deepspeed_module()` 给它注册四个 hook：`_pre_forward_module_hook`、`_post_forward_module_hook`、`_pre_backward_module_hook`、`_post_backward_module_hook`。它们分别调用 `pre_sub_module_forward_function()` → `PartitionedParameterCoordinator.fetch_sub_module(sub_module, forward=True)`（把该 module 直接持有的参数 all-gather 回来，`ds_status` 变 `AVAILABLE`，`param.data` 指向拼好的完整张量）、`post_sub_module_forward_function()` → `release_sub_module()`（对不再被任何活跃 module 使用、且非 `ds_persist` 的参数调用 `__release_param()` → `param.partition()`，完整张量释放）；反向对称。
 
+![Stage 3 的参数、协调器与扁平分区里的对象](/img/in-post/deepspeed-stage3-ds-tensor-states.svg)
+
+**说明**：
+
+- 例子沿用上面的 toy：4 个 rank 中的 rank 0，三个参数 W1、W2、b 属于同一个 sub-group；黄格是在三个时刻之间变化的字段。
+- 「inflight 登记表」是协调器的 `__inflight_param_registry`，「available 元素数」是 `__n_available_params`。后者在发起 all-gather 时就加上 `ds_numel`，不等数据到齐。
+- ③ 的 `data` 是 `torch.cat` 出来的新张量，与 `ds_tensor` 不共用内存，所以 `free_param()` 丢掉它时 `ds_tensor` 不受影响。
+- 不 offload 参数时，优化器构造阶段的 `defragment()` 把各 `ds_tensor` 搬进一段连续的 `lp_param_buffer`，`ds_tensor.data` 改成它的切片；step 写回 `fp16_partitioned_groups_flat[0]`，就等于更新了所有 `ds_tensor`。
+
 `PartitionedParameterCoordinator` 里有两个提高效率的机制。**trace**：第一个 step 记录 module 的执行顺序（`record_module()`），之后按这个顺序**预取**——`fetch_sub_module()` 在取回当前 module 的参数时，顺带发起后面几个 module 的 all-gather（总量由 `stage3_prefetch_bucket_size` 控制），`stage3_max_live_parameters` 限制同时活着的完整参数总数、`stage3_max_reuse_distance` 决定「很快又要用」的参数不释放。**coalesced all-gather**：`all_gather_coalesced()`（`partition_parameters.py` 里的 `_all_gather_coalesced()`）把一个 module 的多个参数拼成一次 `all_gather_into_tensor` 调用，返回 `AllGatherCoalescedHandle`，`wait()` 时再拆回各参数。
 
 预取换的是显存。toy 的 `memory` 子实验在每个 hook 事件后记录活着的完整参数字节数：不预取时峰值是一层的 48 B，预取一层时峰值是两层的 88 B。下面这张参数驻留曲线图用 toy 事件序列画出锯齿形状，再把每个 live layer 按真实 bf16 层大小 121.6 MB 缩放；图上是模型量级，不是 toy 的 48 / 88 B。原始 toy 数字仍列在下面。
