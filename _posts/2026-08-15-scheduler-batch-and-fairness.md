@@ -14,8 +14,6 @@ updated: 2026-11-24
 
 > **GPU 这一轮到底给谁用？[^q0] 每个请求这一轮应该推进多少？[^q1]**
 
-这正是 Scheduler 要解决的问题。
-
 传统深度学习推理通常以固定 Batch 为基本调度单位：
 
 ```mermaid
@@ -53,7 +51,7 @@ flowchart TB
 
 ### 1. 一轮调度的主线
 
-五个问题并不是五个独立的机制，而是同一轮调度里先后要做的几件事：先定这一轮的计算额度，再按「已经在跑的优先、新来的用剩下的额度」分配，分配不到显存时才动抢占，最后把结果打成一份订单交给执行层。本篇按这条线组织，所以先给出全图：
+五个问题并不是五个独立的机制，而是同一轮调度里先后要做的几件事：先定这一轮的计算额度，再按「已经在跑的优先、新来的用剩下的额度」分配，分配不到显存时才动抢占，最后把结果打成一份订单交给执行层。本篇按这条线组织：
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 460}}}%%
@@ -91,7 +89,7 @@ flowchart TB
 
 ### 2. 调度里的几个对象：谁创建、活在哪一侧、活多久、谁能看见
 
-上图每个方框背后都有一个具体对象。它们的寿命差别很大——有的跟实例一样长，有的只活一轮——看清这张表，后面各章就只是在这些对象上加操作：
+上图每个方框背后都有一个具体对象。它们的寿命差别很大——有的跟实例一样长，有的只活一轮；后面各章就只是在这些对象上加操作：
 
 | 对象 | 谁创建 | 活在哪一侧 | 活多久 | 谁能看见 | 本篇章节 |
 |---|---|---|---|---|---|
@@ -244,8 +242,6 @@ Table: 长 Prompt 切与不切的两条后果
 
 > **Chunked Prefill 将一个巨大的 Prefill 工作量拆成多个可调度的 token 额度，使 Scheduler 可以在长 Prompt 与 Decode 请求之间重新分配 GPU 计算资源。**
 
-这里已经出现了 **Token Budget** 这个概念。
-
 
 ### 3. `long_prefill_token_threshold`
 
@@ -350,8 +346,6 @@ Scheduler 需要知道：
 - num_tokens_with_spec
 - num_computed_tokens
 
-它们可以帮助理解 Scheduler 的工作方式。
-
 
 **`num_computed_tokens`**
 
@@ -424,8 +418,6 @@ flowchart TB
     class L memory
 ```
 
-这就是 Scheduler 最核心的工作。
-
 
 ### 5. 用一个完整例子看懂 `schedule()`
 
@@ -476,8 +468,6 @@ Table: 一轮 512 预算在 A、B、C、D 间的分配
 - D → 110
 
 ### 6. Decode 为什么也是同一个调度模型？
-
-现在看普通 Decode。
 
 假设 Request B 的 `num_computed_tokens = 100`、`num_tokens_with_spec = 101`，那么 `remaining_tokens = 101 - 100 = 1`，B 本轮推进 1 个 token——这就是普通 Decode。
 
@@ -587,7 +577,7 @@ def schedule(self, throttle_prefills=False):
     return SchedulerOutput(...)
 ```
 
-把上面两个循环的分支画出来，可以更清楚地看到 Token Budget 递减、KV Cache 分配失败时的抢占循环，以及 waiting 队列在什么条件下根本不会被看一眼（本轮发生过抢占、running 已达 `max_num_seqs`、预算已耗尽）：
+下图是上面两个循环的分支，包括 Token Budget 递减、KV Cache 分配失败时的抢占循环，以及 waiting 队列在什么条件下根本不会被看一眼（本轮发生过抢占、running 已达 `max_num_seqs`、预算已耗尽）：
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 230}}}%%
@@ -628,7 +618,7 @@ flowchart TB
     class OUT done;
 ```
 
-这段代码里有两点对理解"公平性"很关键：
+这段代码里有两点关系到"公平性"：
 
 1. **running 优先于 waiting**。已经在跑的 Decode 请求先拿预算和 KV，新请求只能吃剩下的——这是保证 TPOT 平稳的前提；
 2. **本轮一旦发生抢占，waiting 队列直接跳过**（`if not preempted_reqs` 才进入第二个循环）。因为抢占说明 KV Cache 已经紧张，再接纳新请求只会立刻触发下一次抢占。
@@ -837,8 +827,6 @@ Table: 一轮 512 预算里 Prefill、Decode、Speculative 共存
 
 > **Scheduler 只有一套统一的 token 分配逻辑，而 Prefill、Decode、Speculative 只是不同 Request 在这一轮产生了不同的 token 推进需求。**
 
-这也是为什么 Token Budget 是理解 Mixed Batch 的关键。
-
 
 ### 3. Speculative Decoding 为什么可以自然融入？
 
@@ -934,7 +922,7 @@ EngineCoreProc                               vllm/v1/engine/core.py
 └─ process_output_sockets() 输出线程         → ZMQ 发 EngineCoreOutputs ↑
 ```
 
-`step()` 里的顺序有讲究：
+`step()` 里的顺序：
 
 1. `schedule()` 产出 `SchedulerOutput`。
 2. `execute_model(scheduler_output, non_block=True)` 把它广播给每个 Worker，拿到一个 future 就返回，不等前向结束。
@@ -1014,7 +1002,7 @@ vLLM V1 当前主要使用 **Recomputation** 思路：抢占一个请求时，�
 
 > **抢占并不是把 Request 本身删除，而是释放它占用的 KV Cache，之后再重新计算。**
 
-把状态放到一起看，一个 Request 在 Scheduler 眼里的生命周期是一个很小的状态机（`vllm/v1/request.py` 的 `RequestStatus`）。注意 PREEMPTED 并不是一个独立的队列——它只是 waiting 队列里一种特殊的状态：被 `prepend_request` 放到队头，恢复时 `num_computed_tokens` 从 0（或 Prefix Cache 命中数）重新开始：
+一个 Request 在 Scheduler 眼里的生命周期是一个很小的状态机（`vllm/v1/request.py` 的 `RequestStatus`）。注意 PREEMPTED 并不是一个独立的队列——它只是 waiting 队列里一种特殊的状态：被 `prepend_request` 放到队头，恢复时 `num_computed_tokens` 从 0（或 Prefix Cache 命中数）重新开始：
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 180}}}%%
@@ -1165,11 +1153,7 @@ request.num_computed_tokens = 0
 
 ### 4. 为什么 Recomputation 不一定像想象中那么昂贵？
 
-乍看之下这笔账很亏：抢占一次就释放全部 KV Cache，恢复时要把整条 Prompt 重新 Prefill 一遍——不是白算了吗？
-
-理论上确实如此。
-
-但 Prefix Cache 会改变实际成本。
+抢占一次就释放全部 KV Cache，恢复时要把整条 Prompt 重新 Prefill 一遍。理论上确实是白算了，但 Prefix Cache 会改变实际成本。
 
 如果 Request 的大量前缀仍然命中 Prefix Cache：
 
@@ -1212,7 +1196,7 @@ request.num_computed_tokens = 0
 
 这样可以避免被抢占的 Request 长时间得不到恢复。
 
-把前面几节串起来，用一个具体的 step 序列看抢占、重新入队和 Recomputation 在时间上是怎样交错的（Block = 16 token，KV Cache 初始空闲 7 块，watermark = 0；A/B/C 已在 Decode，D 是新到请求，Prompt = 60 token）：
+下面用一个具体的 step 序列说明抢占、重新入队和 Recomputation 在时间上怎样交错（Block = 16 token，KV Cache 初始空闲 7 块，watermark = 0；A/B/C 已在 Decode，D 是新到请求，Prompt = 60 token）：
 
 图例：P(n) = Prefill n token；D = Decode 1 token；× = 已被抢占，不在 running。
 
@@ -1271,8 +1255,6 @@ required_blocks = (
 
 ## 七、本文小结：Scheduler：从“Batch 调度”到“资源调度”
 
-到这里，可以把 vLLM Scheduler 的整个设计串起来。
-
 传统推理系统更像一条直线：请求进来、凑成固定 Batch、执行一次、整个 Batch 一起完成。而 vLLM 更接近：
 
 ```mermaid
@@ -1322,8 +1304,6 @@ flowchart TB
 > **vLLM Scheduler 并不是简单地维护一个“当前 Batch”。它实际上是在每一个 iteration 中，结合 Token Budget、Request 状态和 KV Cache 可用空间，动态决定哪些 Request 可以执行，以及每个 Request 本轮可以推进多少 token。**
 
 而 Continuous Batching、Chunked Prefill 和 Mixed Batch，实际上都可以从这个统一的资源调度模型中自然推导出来：一份预算同时分给 prefill 的一块、decode 的一个和投机解码的 1+K 个，三者在调度器眼里没有类型差别，只有「本轮推进几个 token」的差别。
-
-抽象成一句话：
 
 > **LLM Serving 的 Scheduler，本质上不是在调度“Batch”，而是在动态调度一组具有不同计算需求和不同 KV Cache 状态的 Request，并通过 Token Budget 将有限的 GPU 计算能力分配给它们。**
 
