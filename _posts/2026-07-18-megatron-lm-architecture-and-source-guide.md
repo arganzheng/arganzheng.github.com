@@ -328,6 +328,15 @@ Megatron 的 `distributed/distributed_data_parallel.py` 的 `DistributedDataPara
 - `_build_gbuf_range_map()` 把每个 bucket 的 `[0, numel)` 均分成 `dp_size` 段，本 rank 负责第 `dp_rank` 段。这一段的边界不对齐参数边界——一个参数可能一半在本 rank、一半在邻居。`_build_model_gbuf_param_range_map()` 算出每个参数落在本 rank 段里的那一部分（`Range` 对象）。
 - `_build_model_and_main_param_groups()` 据此建五组张量：`model_float16_groups`（原 bf16 参数）、`shard_float16_groups`（bf16 参数在本 rank 段内的视图 `model_param.detach().view(-1)[start:end]`）、`shard_fp32_from_float16_groups`（**fp32 主参数**：由上一组的视图 `shard_model_param.clone().float()` 得到的独立 fp32 拷贝，只有本 rank 负责的那一段）、以及 fp32 参数的对应两组。内部优化器（Adam）的 `param_groups` 被替换成 `shard_fp32_from_float16_groups`——它只看到 $$1/N_d$$ 的 fp32 分片，一阶矩、二阶矩自然也只有 $$1/N_d$$。
 
+![DistributedOptimizer 的张量组与 Adam param_groups 的引用关系](/img/in-post/megatron-distributed-optimizer-param-groups.svg)
+
+**说明**：
+
+- 图里是 DP=2 的 rank 1：一个 bucket 有 W_L（12 个元素）和 b_L（4 个），只有一个 param group，省略了参数之间的对齐 pad。rank 1 负责 [8, 16)，拿到 W_L 的后 4 个和整个 b_L。
+- `shard_float16_groups` 与 `param_data` 是同一块内存；`shard_fp32_from_float16_groups` 是新分配的显存，只有本 rank 负责的 8 个元素。
+- `grad_data` 是 fp32 时，`shard_model_grad.float()` 不产生拷贝，主参数分片的 `.grad` 直接落在 `grad_data` 的 [8:12]、[12:16] 上。
+- `param_groups` 与 `shard_fp32_from_float16_groups` 引用的是同一批张量，Adam 的 `exp_avg`、`exp_avg_sq` 按这些分片建，所以每份也只有 8 个元素。
+
 DistributedOptimizer 一个 step 的优化器部分，按先后是四步：
 
 1. `_copy_model_grads_to_main_grads()`：grad_data 里本 rank 那一段（reduce-scatter 的结果，fp32）→ 主参数分片的 `.grad`。
