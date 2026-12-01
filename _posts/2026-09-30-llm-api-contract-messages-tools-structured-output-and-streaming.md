@@ -37,7 +37,12 @@ catalog: true
 
 Table: 四家 API 的对照
 
-表里每一行都对应本文一章。看这张表要抓两点：**形状趋同**（都是"列表进、列表出"，都把工具调用、结构化输出、流式做成一等公民）；**默认值分歧**（谁存状态、缓存要不要显式声明、参数字符串还是对象）——坑都在默认值里。
+表里每一行都对应本文一章。
+
+**说明**：
+
+1. **形状趋同**：都是"列表进、列表出"，都把工具调用、结构化输出、流式做成一等公民。
+2. **默认值分歧**：谁存状态、缓存要不要显式声明、参数字符串还是对象——坑都在默认值里。
 
 ### 2. 本文的章节安排
 
@@ -71,11 +76,12 @@ Table: 本文的章节安排
 Anthropic 的 `system` 也是块列表，这是它的 `cache_control` 能精确放在某个块上的原因（[《成本与延迟的账》](/token-cost-and-latency-ledger-for-llm-applications.html)）。
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 250}}}%%
 %% 图：一条消息的 content 是块的列表——输入侧可以混放文本、图片、文件块，输出侧一条 assistant 消息可以同时含文本、多个工具调用块和思考块；四家只是块的名字不同
 flowchart LR
     subgraph IN["一条 user 消息"]
         direction TB
-        I1["<b>文本块</b><br/>「这张发票的总额是多少？」"] ~~~ I2["<b>图片块</b><br/>base64 / URL，折成几百到一千多 token"] ~~~ I3["<b>文件块</b><br/>PDF"]
+        I1["<b>文本块</b><br/>「这张发票的总额是多少？」"] ~~~ I2["<b>图片块</b><br/>• base64 / URL<br/>• 折成几百到一千多 token"] ~~~ I3["<b>文件块</b><br/>PDF"]
     end
     subgraph OUT["一条 assistant 消息"]
         direction TB
@@ -162,13 +168,14 @@ Table: 结构化输出的三个层次
 第三层的机制是**约束解码**：把 schema 编译成一个自动机，采样时把不合法的 token 概率置零。所以它的保证是硬的——不是"模型很少出错"，而是"不可能生成不合法的 JSON"。代价是 schema 有限制（OpenAI 的 strict 模式要求所有字段 `required`、`additionalProperties: false`、不支持部分 JSON schema 特性）、首次使用一个 schema 有编译延迟、以及 schema 本身要占 token（Anthropic 把 schema 注入为一段额外的 system 文本，实测约 50–200 token 的固定开销加上 schema 自身；它落在缓存前缀里）。
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 300}}}%%
 %% 图：约束解码怎么工作，以及它的保证边界——schema 编译成自动机，每一步采样前把不合法的 token 概率置零，所以形状是硬保证；但填进字段里的值仍是模型的续写，语义、拒答、推理质量都在保证之外
 flowchart TB
-    S["<b>JSON schema</b><br/>refund_eligible: bool<br/>reason: string"] --> A["<b>编译成自动机</b><br/>（首次使用有编译延迟）"]
+    S["<b>JSON schema</b><br/>• refund_eligible: bool<br/>• reason: string"] --> A["<b>编译成自动机</b><br/>（首次使用有编译延迟）"]
     A --> D["<b>每一步采样：</b><br/>自动机不允许的 token 概率置零"]
     D --> O["<b>输出一定符合 schema</b><br/>{ refund_eligible: true,<br/>  reason: 购买 90 天内 }"]
     O --> G1["保证了：字段齐 · 类型对 · 枚举在范围内"]
-    O --> G2["<b>没保证：true 是不是对的？</b><br/>「90 天」是不是编的？<br/>该拒答时会不会填个默认值？"]
+    O --> G2["<b>没保证：true 是不是对的？</b><br/>• 「90 天」是不是编的？<br/>• 该拒答时会不会填个默认值？"]
     classDef ok fill:#eefaf0,stroke:#4d9a5c,color:#222
     classDef bad fill:#fdecea,stroke:#c0392b,color:#222
     classDef step fill:#fff7e0,stroke:#c98a00,color:#222
@@ -215,9 +222,10 @@ Table: 四家流式接口的事件类型
 流式连接会断：网络、供应商过载、你自己的网关超时。断了不能"从第 137 个 token 续上"——只能重发整个请求，接受再花一次钱（幂等与重试在[《客户端工程》](/llm-client-engineering-retries-timeouts-streaming-and-rate-limits.html)）。超时要分层：连接超时、**首事件超时**（TTFT 异常长通常是排队或长 prefill，见[《成本与延迟的账》](/token-cost-and-latency-ledger-for-llm-applications.html)）、事件间超时（生成卡住）、总超时。只设一个总超时的客户端会在 TTFT 正常但生成很长的情况下误杀请求。
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 240}}}%%
 %% 图：一次流式响应的事件时间线与四层超时——连接超时管到连上、首事件超时管到第一个事件（TTFT）、事件间超时管生成卡住、总超时兜底；工具参数分片要等 done 事件再解析，用量只在末尾出现
 flowchart TB
-    C["建连接"] --> E0["<b>开始事件</b><br/>message_start /<br/>response.created"]
+    C["建连接"] --> E0["<b>开始事件</b><br/>• message_start<br/>• response.created"]
     E0 --> E1["<b>文本增量 × n</b><br/>按增量拼接"]
     E1 --> E2["<b>工具参数增量 × m</b><br/>分片字符串，先攒着"]
     E2 --> E3["<b>工具参数 done</b><br/>此时才 json.loads"]
@@ -242,6 +250,7 @@ flowchart TB
 **服务端状态**（Responses 的 `previous_response_id` 与 Conversations、Interactions 的 `previous_interaction_id`）：你只送新内容，服务端拼历史。优点是简单、推理模型的内部状态（[《API 契约（二）》](/reasoning-models-as-components-thinking-effort-and-state.html)）能被服务端保留；缺点在下面。
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 400}}}%%
 %% 图：客户端状态与服务端状态——前者每轮送全部历史、你可控可移植；后者只送新内容加上一轮的 id，服务端拼历史并默认存储 30 天；两种模式下模型都读完整上下文，输入 token 照样计费
 flowchart TB
     subgraph CS["客户端状态：Messages · Chat Completions · generateContent"]
@@ -253,7 +262,7 @@ flowchart TB
         S1["只送新内容 + previous_response_id"] --> S2["<b>服务端拼历史</b><br/>默认 store: true，保留 30 天"] --> S3["模型读完整上下文"]
     end
     CS ~~~ SS
-    SS -.- X["都要付完整输入的钱（缓存命中部分打折）<br/>差别只在谁传历史、谁存历史、能不能换供应商"]
+    SS -.- X["<b>共同点与差别</b><br/>• 都要付完整输入的钱（缓存命中部分打折）<br/>• 差别只在谁传历史、谁存历史、能不能换供应商"]
     classDef c fill:#eefaf0,stroke:#4d9a5c,color:#222
     classDef s fill:#fdecea,stroke:#c0392b,color:#222
     classDef n fill:#eef6ff,stroke:#5b8fd6,color:#222
@@ -297,7 +306,7 @@ flowchart TB
 
 Table: 2026 年 API 契约的变更清单
 
-模式很清楚：**新入口做加法，旧入口先冻结再移除，行为默认值随模型代际变**。应对不是追每一次变更，而是让变更只影响一处——下一章。
+规律是：**新入口做加法，旧入口先冻结再移除，行为默认值随模型代际变**。应对不是追每一次变更，而是让变更只影响一处——下一章。
 
 ## 八、一个中间层的最小设计
 
@@ -325,15 +334,16 @@ Table: 适配层的五个职责
 > 业务代码只认内部的 Message / ToolCall / StreamEvent / Usage、每家供应商一个适配器，和 JDBC 让业务代码只认 Connection / ResultSet、每种数据库一个驱动是同一种隔离，在 DDD 里叫防腐层。对不上的有两处。第一，SQL 方言差的主要是语法，这里差的还有默认值：存不存状态、参数是字符串还是对象、缓存要不要显式声明，只翻译字段名不够，适配器要把 `store` 这类默认值显式设上。第二，换数据库驱动，同一条 SQL 的结果不变；换一家模型是换了一个行为不同的组件，所以换适配器之后要跑评测集（实践建议第 6 条）。
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 260}}}%%
 %% 图：中间层的位置——业务代码只看到一种内部的消息、工具调用、流式事件和用量表示；四家适配器各一个文件，契约变更只改对应文件；原始请求与响应从这里记进 trace
 flowchart TB
-    B["<b>业务代码 / agent 循环</b><br/>只认内部表示：Message · ToolCall · StreamEvent · Usage"] --> M
+    B["<b>业务代码 / agent 循环</b><br/>只认内部表示：<br/>• Message<br/>• ToolCall<br/>• StreamEvent<br/>• Usage"] --> M
     subgraph M["中间层：五个职责"]
         direction LR
         M1["归一化消息"] ~~~ M2["<b>归一化工具协议</b><br/>字符串 ↔ 对象"] ~~~ M3["归一化流式事件"] ~~~ M4["<b>归一化用量</b><br/>四类 token 分开记"] ~~~ M5["记录原始请求 / 响应 → trace"]
     end
     M --> A1["<b>OpenAI 适配器</b><br/>Responses"] & A2["<b>Anthropic 适配器</b><br/>Messages"] & A3["<b>Google 适配器</b><br/>Interactions"] & A4["<b>DeepSeek 适配器</b><br/>OpenAI 格式"]
-    CH["<b>2026 年的契约变更：</b><br/>outputs → steps · Assistants 关闭 · 强制工具调用报错"] -.->|"只改这一层"| A1 & A2 & A3
+    CH["<b>2026 年的契约变更：</b><br/>• outputs → steps<br/>• Assistants 关闭<br/>• 强制工具调用报错"] -.->|"只改这一层"| A1 & A2 & A3
     classDef biz fill:#eef6ff,stroke:#5b8fd6,color:#222
     classDef mid fill:#fff7e0,stroke:#c98a00,color:#222
     classDef ad fill:#eefaf0,stroke:#4d9a5c,color:#222
