@@ -485,7 +485,7 @@ Table: Llama-3-8B：HF 权重到 vLLM 融合层的映射（HF key 省去 `model.
 - 普通参数调用 `param.weight_loader`，没有的用 `default_weight_loader` 整块拷贝
 - 对不上任何模块 / 参数的名字，要么命中 `skip_prefixes` / `ignore_unexpected_*` 规则被忽略（`rotary_emb.inv_freq` 一类默认忽略），要么直接抛 `ValueError` 并列出可用参数名
 
-并不是所有模型都用 `AutoWeightsLoader` 这一套。`deepseek_v2.py` 的 `load_weights` 是手写循环：一张 `stacked_params_mapping` 列表（`(参数名, checkpoint 名, shard_id)`），MLA 时加上 `("fused_qkv_a_proj", "q_a_proj", 0)`、`("fused_qkv_a_proj", "kv_a_proj_with_mqa", 1)`，再用 `fused_moe_make_expert_params_mapping` 生成 `(参数名, checkpoint 名, expert_id, shard_id)` 四元组，把每个专家的 gate / up / down 权重写进融合的专家参数。两种写法殊途同归：都是"checkpoint 名 → 融合参数 + 分片编号 → 参数自己的 `weight_loader` 切本 rank 的片"。
+并不是所有模型都用 `AutoWeightsLoader` 这一套。`deepseek_v2.py` 的 `load_weights` 是手写循环：一张 `stacked_params_mapping` 列表（`(参数名, checkpoint 名, shard_id)`），MLA 时加上 `("fused_qkv_a_proj", "q_a_proj", 0)`、`("fused_qkv_a_proj", "kv_a_proj_with_mqa", 1)`，再用 `fused_moe_make_expert_params_mapping` 生成 `(参数名, checkpoint 名, expert_id, shard_id)` 四元组，把每个专家的 gate / up / down 权重写进融合的专家参数。两种写法都是"checkpoint 名 → 融合参数 + 分片编号 → 参数自己的 `weight_loader` 切本 rank 的片"。
 
 许多表面上像"推理错误"的问题其实是权重装配错误。把加载隔离出来，排障时就能把问题分成四类：
 
@@ -664,11 +664,7 @@ class LlamaModel(nn.Module, EagleModelMixin):
 
 ### 9. 新模型接入出错时先查哪一层？
 
-这套抽象的工程价值最终落到一个具体问题上：
-
 > **当新模型接入失败时，应该首先修改哪一层？[^q4]**
-
-按变化来源对层：
 
 | 现象 | 优先检查的层 | 典型的报错或线索 |
 |---|---|---|
@@ -808,7 +804,7 @@ def rms_norm(
     return output
 ```
 
-[`register_impl`](#ir-impl) 的两个参数把"能不能用"拆成两问：`supported` 问平台（这里是 CUDA 类或 XPU），`supports_args` 问这一次调用的参数（这里要求没有 `variance_size` 覆盖、权重与输入同 dtype）。同一个 op 还有 `aiter`、`oink` 等提供者。选择顺序来自 `KernelConfig.ir_op_priority`，用户不指定时取 `current_platform.get_default_ir_op_priority`。三层分派连起来是这样：
+[`register_impl`](#ir-impl) 的两个参数把"能不能用"拆成两问：`supported` 问平台（这里是 CUDA 类或 XPU），`supports_args` 问这一次调用的参数（这里要求没有 `variance_size` 覆盖、权重与输入同 dtype）。同一个 op 还有 `aiter`、`oink` 等提供者。选择顺序来自 `KernelConfig.ir_op_priority`，用户不指定时取 `current_platform.get_default_ir_op_priority`。
 
 ```mermaid
 %% 图：RMSNorm 的分派：CustomOp 按平台选 forward_*，IR op 按优先级选实现，编译时由 lowering pass 在图上做同样的选择
@@ -875,7 +871,7 @@ flowchart TB
 
 这时特化 Kernel 不是"为了极限性能过度优化"，而是模型语义变化后的必然结果。第七章的 MLA 就是这种情况：vLLM 为它单独写了 `MLAAttention` 层、`MLAAttentionSpec` 和一族 MLA 后端。
 
-### 3. 通用算子与特化算子的永恒博弈
+### 3. 通用算子与特化算子的取舍
 
 | 维度 | 通用实现 | 特化实现 |
 |---|---|---|
@@ -1099,7 +1095,7 @@ Attention 并不总是第一瓶颈。小 batch decode 时，系统常常受限�
 
 ## 七、实际案例分析：DeepSeek 架构的工程适配
 
-DeepSeek V2 / V3 的接入不是增加一个模型类、补几条权重映射、给某个算子写特化 kernel 那么简单。它在注意力、专家路由和多 token 预测三处同时引入了新的状态组织方式，是对推理引擎既有协议的一次压力测试：
+DeepSeek V2 / V3 的接入不是增加一个模型类、补几条权重映射、给某个算子写特化 kernel 那么简单。它在注意力、专家路由和多 token 预测三处同时引入了新的状态组织方式。
 
 > **DeepSeek 的 MLA、MoE、MTP 分别落在哪一层，vLLM 用哪些抽象接住了它们？[^q7]**
 
@@ -1183,7 +1179,7 @@ DeepSeek V3 的配置是 256 个路由专家、1 个共享专家、每个 token 
 
 **2、运行时层：调度器不知道路由结果。**
 
-调度器管的是请求、序列和 token 级的批处理；路由器按当前 token 的 hidden state 选专家。所以调度器在路由器真正算出来之前，不可能知道每个 token 的专家归属。准确的说法是：**MoE 要求执行编排层容纳动态的路由结果，而不是要求调度器预测专家负载。** 在 vLLM 里，`SchedulerOutput` 没有任何 MoE 字段；专家并行由 `ParallelConfig` 的 `enable_expert_parallel` 打开，专家怎样分布到卡上在 MoE 层构造时就定了（`n_physical_experts = n_logical_experts + n_redundant_experts`，每卡 `n_physical_experts // ep_size` 个），dispatch buffer、通信与计算的重叠都在 fused MoE 层内部。
+调度器管的是请求、序列和 token 级的批处理；路由器按当前 token 的 hidden state 选专家。所以调度器在路由器真正算出来之前，不可能知道每个 token 的专家归属。**MoE 要求执行编排层容纳动态的路由结果，而不是要求调度器预测专家负载。** 在 vLLM 里，`SchedulerOutput` 没有任何 MoE 字段；专家并行由 `ParallelConfig` 的 `enable_expert_parallel` 打开，专家怎样分布到卡上在 MoE 层构造时就定了（`n_physical_experts = n_logical_experts + n_redundant_experts`，每卡 `n_physical_experts // ep_size` 个），dispatch buffer、通信与计算的重叠都在 fused MoE 层内部。
 
 根据历史统计、容量限制或拓扑预估专家负载是另一回事，属于优化而不是路由语义。vLLM 里做这件事的是 EPLB（Expert Parallel Load Balancer）：模型声明 `MixtureOfExperts` 协议（`DeepseekV2MixtureOfExperts` 实现了它），Worker 加载后 `EplbState.add_model` 接管，按统计到的负载在冗余的物理专家槽位之间重新分配逻辑专家。
 
