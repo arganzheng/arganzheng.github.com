@@ -287,7 +287,7 @@ $$
 
 | | SGLang Diffusion | vLLM-Omni | xDiT |
 |---|---|---|---|
-| 进程模型 | HTTP / Scheduler / GPUWorker 三类 | stage 0 + stage N | torchrun SPMD |
+| 进程模型 | HTTP 进程 + 每卡一个 worker | API 进程 + 各 stage | torchrun SPMD |
 | pipeline 抽象 | `ComposedPipelineBase`（四 stage） | `DiffusionEngine` | `xFuserPipelineBaseWrapper` |
 | 调度 | 同构静态批 | 同构批，step 模式可步边界进出 | 无 |
 | 并行 | USP、CFG | 同 | USP、CFG、PipeFusion |
