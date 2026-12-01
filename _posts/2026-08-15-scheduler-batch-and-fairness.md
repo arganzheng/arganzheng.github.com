@@ -1192,11 +1192,11 @@ request.num_computed_tokens = 0
 如果 D 被抢占，它不是回到等待队列的尾部，而是插到**队头**。恢复时：
 
 - **Waiting**
-  - D → E → F → ...
+  - D → E → ...
 
 这样可以避免被抢占的 Request 长时间得不到恢复。
 
-下面用一个具体的 step 序列说明抢占、重新入队和 Recomputation 在时间上怎样交错（Block = 16 token，KV Cache 初始空闲 5 块，watermark = 0；A/B/C 已在 Decode，其中 A 只占 1 块、step 3 生成最后一个 token；D 是新到请求，Prompt = 60 token）：
+下面用一个具体的 step 序列说明抢占、重新入队和 Recomputation 在时间上怎样交错（Block = 16 token，KV Cache 初始空闲 5 块，watermark = 0，关闭异步调度；A/B/C 已在 Decode，其中 A 只占 1 块、step 3 生成最后一个 token；D 是新到请求，Prompt = 60 token）：
 
 图例：P(n) = Prefill n token；D = Decode 1 token；× = 已被抢占，不在 running；– = 已完成。
 
