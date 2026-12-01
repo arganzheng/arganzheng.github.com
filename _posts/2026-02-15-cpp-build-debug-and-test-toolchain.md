@@ -1090,7 +1090,7 @@ Table: pytorch-gdb.py 的命令与背后的 C++ 函数
 
 ### 5. `-O2` 下变量为什么消失：mini-c10 实测
 
-4.1 节说 `-O2 -g` 能调试但看不清。用 mini-c10 的 `add_cpu` kernel（第十三章的代码）实际对比。验证环境是 macOS（arm64，Apple clang 21），只有 lldb，且 lldb 的 `process launch` 在验证用的沙箱里被系统的调试授权拦住了（`task_for_pid` 无法完成），所以下面**只用不需要运行进程的静态命令**——它们对回答"调试信息里有什么"已经足够。
+4.1 节说 `-O2 -g` 能调试但看不清。用 mini-c10 的 `add_cpu` kernel（第十三章的代码）实际对比。下面的输出来自 macOS（arm64，Apple clang 21）上的 clang++、nm 与 lldb，**只用不需要运行进程的静态命令**——它们对回答"调试信息里有什么"已经足够。
 
 先用 Debug 选项编译，看符号表：
 
