@@ -497,7 +497,7 @@ for x in loader:                                       # loader 用 DistributedS
 
 ### 2. Reducer：把 all_reduce 藏进反向
 
-DDP 的核心组件是 C++ 实现的 **Reducer**。它在构造时给每个参数注册一个 autograd hook（`Tensor.register_post_accumulate_grad_hook`，挂在[《自动求导与动态计算图》](/pytorch-autograd-and-dynamic-computation-graph.html)里计算图末端那个把梯度累积进 `.grad` 的节点上），当某个参数的梯度在反向中算完，hook 通知 Reducer。
+DDP 的核心组件是 C++ 实现的 **Reducer**。它在构造时给每个参数注册一个 autograd hook（`grad_accumulator->add_post_hook`，挂在[《自动求导与动态计算图》](/pytorch-autograd-and-dynamic-computation-graph.html)里计算图末端那个把梯度累积进 `.grad` 的节点 `AccumulateGrad` 上，节点执行完后调用），当某个参数的梯度在反向中算完，hook 通知 Reducer。
 
 如果每个参数算完就单独 all_reduce，会有几百到几千次小消息，被第二章 §4 的 α 项吃掉。Reducer 把参数分成**桶（Bucket）**，默认每桶 25 MB（`bucket_cap_mb`），一个桶内所有参数的梯度都就位后，对整个桶发起一次异步 all_reduce。从"参数 → hook → 桶 → all_reduce"的结构看：
 
@@ -506,12 +506,12 @@ DDP 的核心组件是 C++ 实现的 **Reducer**。它在构造时给每个参�
 %% 图：Reducer 把 all_reduce 藏进反向：梯度 hook 通知 Reducer，桶满即对整个桶发起一次异步 all_reduce
 flowchart TB
     subgraph grads["反向传播：梯度按 layer 4 → 1 的顺序陆续就位"]
-        G4["<b>grad(layer 4)</b><br/>post_accumulate_grad_hook"]
-        G3["<b>grad(layer 3)</b><br/>post_accumulate_grad_hook"]
-        G2["<b>grad(layer 2)</b><br/>post_accumulate_grad_hook"]
-        G1["<b>grad(layer 1)</b><br/>post_accumulate_grad_hook"]
+        G4["<b>grad(layer 4)</b><br/>AccumulateGrad post hook"]
+        G3["<b>grad(layer 3)</b><br/>AccumulateGrad post hook"]
+        G2["<b>grad(layer 2)</b><br/>AccumulateGrad post hook"]
+        G1["<b>grad(layer 1)</b><br/>AccumulateGrad post hook"]
     end
-    subgraph buckets["Reducer 的桶：按注册顺序逆序划分，每桶 ≈ 25 MB"]
+    subgraph buckets["Reducer 的桶：按梯度就位顺序划分，每桶 ≈ 25 MB"]
         B0["<b>bucket 0</b><br/>layer 4 + layer 3 的梯度（连续内存）"]
         B1["<b>bucket 1</b><br/>layer 2 + layer 1 的梯度（连续内存）"]
     end
@@ -533,7 +533,7 @@ flowchart TB
 
 ![Reducer 的时间轴：桶就位即发起 all_reduce](/img/in-post/pytorch-distributed-training-reducer-timeline.svg)
 
-反向是从最后一层往前算的，所以桶按参数注册顺序的**逆序**划分，让最先算完梯度的参数落在第一个桶。第一次迭代 Reducer 会记录实际的梯度就位顺序，据此重建桶的划分。
+反向是从最后一层往前算的，所以桶按梯度就位的顺序划分，让最先算完梯度的参数落在第一个桶。默认配置下第一次迭代不切分：桶的上限是 `sys.maxsize`（`_ddp_init_helper`），同 dtype、同设备的参数都在一个桶里，全部就位才归约。这一次迭代 Reducer 记录实际的梯度就位顺序，下一次前向前据此按 `bucket_cap_mb` 重建桶（`rebuild_buckets`；没有显式传 `bucket_cap_mb` 时首桶上限是 1 MiB）。`find_unused_parameters=True` 且没开 `static_graph` 时，从构造起就按参数注册顺序的**逆序**分桶，之后不重建。
 
 这就是 DDP 的"通信与计算重叠"：除最后一个桶外，所有通信都隐藏在反向计算之后。反向越长、桶越多，隐藏得越好；模型很小时反向本身很短，通信藏不住，加速比下降。桶大小是权衡：桶越大，α 项越少，但第一个桶就位得越晚、最后一个桶暴露得越多。
 
