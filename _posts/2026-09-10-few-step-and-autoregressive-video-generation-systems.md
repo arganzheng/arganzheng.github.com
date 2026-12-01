@@ -21,21 +21,11 @@ updated: 2026-11-14
 ### 1. 少步生成与自回归：两次形态变化
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：两次形态变化：多步双向 → 少步双向（步数与 guidance 蒸馏）→ 少步自回归（因果化 + chunk 生成）
 flowchart TB
-    A["`**多步双向**（第一至五篇）
-FLUX.1-dev 28 步 · Wan 50 步
-每步：整段序列一次前向
-优化：$$\eta$$、跨步缓存、稀疏、SP`"] -- "步数蒸馏 + guidance 蒸馏" --> B["`**少步双向**
-FLUX.1-schnell 4 步 · FastWan 3 步
-每步仍是整段序列
-失效：跨步缓存、PipeFusion、CFG 并行
-新增：固定开销占比大、VAE 15%、批处理有意义`"]
-    B -- "因果化 + chunk 生成" --> C["`**少步自回归**（视频）
-CausVid · Self-Forcing
-每 chunk：几帧的 token，4 步，看前面 chunk 的 KV
-回归：KV cache · 滑动窗口 · 流式输出 · 会话
-单卡实时（4090 / H100 十几 fps）`"]
+    A["<b>多步双向（第一至五篇）</b><br/>• FLUX.1-dev 28 步、Wan 50 步<br/>• 每步：整段序列一次前向<br/>• 优化：$$\eta$$、跨步缓存、稀疏、SP"] -- "步数蒸馏 + guidance 蒸馏" --> B["<b>少步双向</b><br/>• FLUX.1-schnell 4 步、FastWan 3 步<br/>• 每步仍是整段序列<br/>• 失效：跨步缓存、PipeFusion、CFG 并行<br/>• 新增：固定开销占比大、VAE 15%、批处理有意义"]
+    B -- "因果化 + chunk 生成" --> C["<b>少步自回归（视频）</b><br/>• CausVid、Self-Forcing<br/>• 每 chunk：几帧的 token，4 步，看前面 chunk 的 KV<br/>• 回归：KV cache、滑动窗口、流式输出、会话<br/>• 单卡实时（4090 / H100 十几 fps）"]
 
     classDef a fill:#eef6ff,stroke:#5b8fd6,color:#222
     classDef b fill:#fff7e0,stroke:#c98a00,color:#222
@@ -67,7 +57,7 @@ Table: FLUX.1-dev 与 schnell 的账
 >
 > 两处不一样。一是**这件事不归你做**：换算法在 Java 里是写代码，这里是重新训练一个模型（几万 GPU 小时），系统工程师只能决定用不用、怎么用。二是**换了算法之后，此前的调优会作废**：跨步缓存、PipeFusion、CFG 并行同时失效（[第三章](#三失效与不变)逐项复核）。Java 里换个排序算法不会让连接池配置失效，这里却会——因为那些优化吃的不是"代码跑得快"，而是"步数多、相邻步像、有两个分支"这三个前提，蒸馏把三个前提一起拿掉了。
 
-三个结论：
+**结论**：
 
 - **步数蒸馏是本系列里最大的一项加速，但它不是系统做的**：7× 来自算法侧重训一个模型；系统侧的全部工作（编译 1.5×、缓存 1.8×、稀疏 2×、多卡 2.6×）加起来与它同量级。系统工程师要知道的是：它之后账的结构变了。
 - **利用"相邻步相似"的优化全部失效**：跨步缓存、PipeFusion、DistriFusion 的前提是几十步里中段平缓，4 步的每一步都是转折点。CFG 并行随 guidance 蒸馏一起消失。剩下的是不依赖步数的那些：attention 后端、编译、量化、序列并行。
@@ -118,7 +108,7 @@ Table: 三种改步数的方式
 
 FLUX.1-dev 是 guidance 蒸馏（$$g = 1$$、28 步），FLUX.1-schnell 是两者都做（4 步、$$g = 1$$）；SD3-Turbo、SDXL-Turbo、LCM-LoRA、Z-Image-Turbo（9 步、无 CFG）、FLUX.2-klein（步数蒸馏）、FastWan（DMD 3 步）都是这一类。
 
-### 2. 账
+### 2. 步数蒸馏前后的账
 
 $$
 \text{FLOPs}_\text{DiT} = g \cdot T \cdot \text{FLOPs}_\text{fwd}: \quad \text{FLUX 28 步} \to \text{4 步} = \frac{1}{7}; \quad \text{Wan 50 步 CFG} \to \text{FastWan 3 步无 CFG} = \frac{1}{33}
@@ -133,7 +123,7 @@ $$
 
 Table: 步数蒸馏前后的账
 
-### 3. 另两段浮出来
+### 3. 文本编码器与 VAE 浮出来
 
 FLUX 的文本编码器 22 ms + VAE 102 ms 在 dev 上是 2.6%，在 schnell 上是 15.6%；SD3-Turbo 上是 47%。少步模型的优化对象转移：
 
@@ -142,8 +132,6 @@ FLUX 的文本编码器 22 ms + VAE 102 ms 在 dev 上是 2.6%，在 schnell 上
 - **采样器与 Python 开销**：4 步里每步的 Python 调度、采样器的逐元素运算、kernel launch 从"每步 150 ms 里的几毫秒"变成"每步 170 ms 里的几毫秒"再变成"每步 40 ms（SD3-Turbo）里的几毫秒"——10% 以上，CUDA graph 的理由。
 
 ## 三、失效与不变
-
-逐项复核前五篇：
 
 | 优化 | 依赖的性质 | 少步模型上 | 说明 |
 |---|---|---|---|
@@ -194,6 +182,7 @@ Table: dev 与 schnell 的延迟结构
 交互式生成（画板实时上色、摄像头实时风格化）要的是**每帧几十毫秒**，即使 1 步模型（SD-Turbo 512² 单步约 20 ms 计算）也要把整条流水线的开销压掉。StreamDiffusion（Kodaira 等 2023）是这类系统的原型，它的几个设计都是"把串行变并行、把开销摊掉"：
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：StreamDiffusion 的 Stream Batch：不同帧处于不同去噪步拼成一个 batch，每次前向完成一帧，延迟仍是 T 步
 flowchart TB
     subgraph NAIVE["朴素：每帧串行走完 T 步 —— 吞吐 = 1 帧 / (T 次前向)"]
@@ -202,9 +191,7 @@ flowchart TB
     end
     subgraph SB["Stream Batch：不同帧处于不同步，拼成一个 batch —— 吞吐 = 1 帧 / (1 次前向)，延迟仍是 T 步"]
         direction TB
-        T1["时刻 k 的一次前向（batch 4）：
-帧 k 在步 1 · 帧 k−1 在步 2 · 帧 k−2 在步 3 · 帧 k−3 在步 4 → 帧 k−3 完成"] --> T2["时刻 k+1 的一次前向（batch 4）：
-帧 k+1 步 1 · 帧 k 步 2 · 帧 k−1 步 3 · 帧 k−2 步 4 → 帧 k−2 完成"]
+        T1["<b>时刻 k 的一次前向（batch 4）</b><br/>• 帧 k 在步 1<br/>• 帧 k−1 在步 2<br/>• 帧 k−2 在步 3<br/>• 帧 k−3 在步 4 → 帧 k−3 完成"] --> T2["<b>时刻 k+1 的一次前向（batch 4）</b><br/>• 帧 k+1 步 1<br/>• 帧 k 步 2<br/>• 帧 k−1 步 3<br/>• 帧 k−2 步 4 → 帧 k−2 完成"]
     end
     NAIVE ~~~ SB
 ```
@@ -256,20 +243,16 @@ Table: 自回归视频生成的代表工作
 ### 3. 一个 chunk 的前向
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 200, "padding": 12}}}%%
 %% 图：一个 chunk 的前向：3 个 latent 帧的 token 走 4 步，attention 看前面 chunk 的 KV cache，算完把自己的 K / V 追加进去
 flowchart LR
-    KV["KV cache：
-chunk 1 … k−1 的 K / V
-（每层、每 head）"] --> ATT
+    KV["<b>KV cache</b><br/>• chunk 1 … k−1 的 K / V<br/>• 每层、每 head"] --> ATT
     subgraph CHUNK["第 k 个 chunk（3 个 latent 帧 = 4,680 token）× 4 步"]
         direction TB
-        IN["噪声 chunk + 条件"] --> ATT["attention：
-Q = 本 chunk
-K/V = 本 chunk ∪ 缓存"] --> OUT["去噪 4 步 → clean chunk"]
+        IN["噪声 chunk + 条件"] --> ATT["<b>attention</b><br/>• Q = 本 chunk<br/>• K/V = 本 chunk ∪ 缓存"] --> OUT["去噪 4 步 → clean chunk"]
     end
     OUT -- "算一次 clean chunk 的 K/V，追加" --> KV
-    OUT --> VAE["3D VAE 因果解码
-→ 12 帧像素，立即输出"]
+    OUT --> VAE["<b>3D VAE 因果解码</b><br/>→ 12 帧像素，立即输出"]
     KV -. "滑动窗口：只留最近 W 个 latent 帧，旧的丢弃" .-> KV
 
     classDef kv fill:#eef6ff,stroke:#5b8fd6,stroke-width:2px,color:#222
@@ -326,7 +309,7 @@ Table: 自回归视频的 KV 字节数
 
 ### 1. 一个会话里住着什么
 
-"从批任务到会话"具体变了什么，把一个会话持有的东西列出来最清楚（Self-Forcing、Wan2.1-1.3B 底座、480p、窗口 21 个 latent 帧）：
+一个会话持有的东西（Self-Forcing、Wan2.1-1.3B 底座、480p、窗口 21 个 latent 帧）：
 
 | 对象 | 字节 | 住在哪 | 活多久 | 会话被换出或迁移时 |
 |---|---|---|---|---|
@@ -341,14 +324,14 @@ Table: 自回归视频的 KV 字节数
 
 Table: 一个自回归视频会话里住着的八样东西
 
-四条读法：
+**说明**：
 
 1. **贵的只有第 2 行。**6.0 GB 是 1.3B 权重的两倍多；换出一个会话就是把它搬过 PCIe，约 0.24 秒，相当于生成一个 chunk（12 帧、约 0.7 秒）的三分之一。抢占因此比双向扩散贵得多——后者抢占只要丢掉当前这一步的激活。
 2. **第 4 行是唯一一个"不搬、重算更便宜"的。**几十毫秒的文本编码换掉几 MiB 的搬运，这与 LLM serving 里 recompute 和 swap 的权衡是同一个判断，只是这里重算的对象是文本编码器而不是 prefill。
 3. **第 8 行是这类系统独有的代价。**LLM 丢掉窗口外的 KV 只是"记不住前文"，这里丢掉的是画面内容的锚点，表现为颜色漂移与主体变形，而且会被不可逆地写进之后的每一帧。
 4. **和[《负载画像》](/diffusion-inference-workload-anatomy-and-cost-ledger.html)那张一步的表相比，多出来的行全都挂在"会话"而不是"请求"上**（第 2、5、7 行）。扩散推理第一次有了跨请求的状态——这就是调度从批任务队列变成有状态会话的全部原因。
 
-### 2. 什么回来了
+### 2. vLLM 系列的哪些概念回来了
 
 | vLLM 系列的概念 | 双向多步扩散 | 自回归少步视频 |
 |---|---|---|
