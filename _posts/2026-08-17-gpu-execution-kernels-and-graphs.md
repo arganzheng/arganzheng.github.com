@@ -340,7 +340,7 @@ cudagraph_capture_sizes = [1, 2, 4] + list(range(8, 256, 8)) + list(range(256, m
 - 各档的图共用同一组 buffer：`input_ids.gpu[:8]` 与 `[:16]` 是同一段显存的切片，首地址相同，只是长度不同；
 - 每一步只改 buffer 的内容，不换地址，图里录下的参数指针因此一直有效；
 - 5 个请求用 8 档时，第 5–7 格是 pad：`positions` 和 `seq_lens` 填 0，`slot_mapping` 填 −1；
-- `input_addresses` 记录捕获时按位置传入的张量地址，只有 `VLLM_LOGGING_LEVEL` 为 DEBUG 时才在 replay 前核对。
+- `input_addresses` 只收捕获时按位置传入的张量地址：`GPUModelRunner` 用关键字参数调模型，FULL 的 entry 里是空列表；PIECEWISE 各段按位置传参，里面才有地址，`VLLM_LOGGING_LEVEL` 为 DEBUG 时在 replay 前核对。
 
 被 pad 出来的行喂的是占位 token，算完直接丢弃；换来的是任意 batch 大小都能命中一张已录好的图。桶在 8 以上按 8 步进、256 以上按 16 步进，正是因为 batch 越大，多算几行的相对开销越可以忽略；而 1、2、4 单独成桶，是因为小 batch 下 pad 一行就是 25%~100% 的浪费。`dispatch()` 最终返回的 `BatchDescriptor(num_tokens, num_reqs, uniform)` 就是查图用的 key——decode batch 带 `uniform=True` 去查 FULL 图，查不到就退化为去掉 `num_reqs` 和 `uniform` 的宽松 key 查 PIECEWISE 图，再查不到才走 eager。
 
