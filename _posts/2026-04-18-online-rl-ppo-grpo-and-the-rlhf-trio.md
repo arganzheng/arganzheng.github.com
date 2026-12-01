@@ -42,25 +42,19 @@ Table: 在线 RL 方法的模型数、baseline 与采样数
 一步在线 RL 里四个模型各站的位置——虚线框里的价值模型只有 PPO 有，GRPO 用同一 prompt 的 $$G$$ 条回答的组内均值代替它：
 
 ```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 210}}}%%
+%%{init: {"flowchart": {"wrappingWidth": 270}}}%%
 %% 图：一步在线 RL 里四个模型的位置：策略 rollout，奖励模型与参考模型整形奖励，价值模型仅 PPO 有
 flowchart TB
-    X["一批 prompt x"] --> POL["`**策略 $$\pi_\theta$$**（推理引擎里的副本）
-rollout：每个 prompt 生成 1 条（PPO）或 G 条（GRPO）`"]
-    POL -- "回答 y" --> RM["`**奖励模型 r**
-每条回答一个标量`"]
-    POL -- "回答 y" --> REF["`**参考模型 $$\pi_{ref}$$**
-每 token 的 $$\log \pi_{ref}$$`"]
-    POL -- "回答 y" --> V["`**价值模型 V**（仅 PPO）
-每 token 预测还能拿多少奖励`"]
-    RM --> SH["奖励整形
-$$r_T$$ = RM 分，每 token $$-\beta \cdot \text{KL}(\pi_\theta \Vert \pi_{ref})$$"]
+    X["一批 prompt x"] --> POL["<b>策略 $$\pi_\theta$$（推理引擎里的副本）</b><br/>rollout：每个 prompt 生成 1 条（PPO）或 G 条（GRPO）"]
+    POL -- "回答 y" --> RM["<b>奖励模型 r</b><br/>每条回答一个标量"]
+    POL -- "回答 y" --> REF["<b>参考模型 $$\pi_{ref}$$</b><br/>每 token 的 $$\log \pi_{ref}$$"]
+    POL -- "回答 y" --> V["<b>价值模型 V（仅 PPO）</b><br/>每 token 预测还能拿多少奖励"]
+    RM --> SH["<b>奖励整形</b><br/>• $$r_T$$ = RM 分<br/>• 每 token $$-\beta \cdot \text{KL}(\pi_\theta \Vert \pi_{ref})$$"]
     REF --> SH
     SH --> ADV{"优势 $$\hat A$$"}
     V -- "GAE：逐 token" --> ADV
     SH -. "GRPO：组内 $$(r_i - \text{mean}) / \text{std}$$，整条回答共享" .-> ADV
-    ADV --> UPD["`**更新策略 $$\pi_\theta$$**（训练器里的副本）
-clip 目标 + KL 项，K 个 epoch`"]
+    ADV --> UPD["<b>更新策略 $$\pi_\theta$$（训练器里的副本）</b><br/>• clip 目标 + KL 项<br/>• K 个 epoch"]
     UPD -- "新权重同步回推理引擎" --> POL
 
     classDef model fill:#fff7e0,stroke:#c98a00,stroke-width:2px,color:#222
@@ -127,7 +121,7 @@ $$\text{KL}(\pi_\theta \Vert \pi_{ref}) = \mathbb{E}_{y \sim \pi_\theta}[\log \p
 
 Table: 三种 KL 估计量
 
-$$k_3$$ 是 $$k_1$$ 加上一个期望为零的控制变量 $$\rho - 1$$（因为 $$\mathbb{E}_{\pi_\theta}[\pi_{ref} / \pi_\theta] = 1$$），恒为非负、单样本上就是一个有意义的距离。GRPO 用它有一个实现上的理由：$$k_3$$ 对 $$\theta$$ 可微且梯度形式简单，能作为 loss 的一项直接反传，不必像 PPO 那样先折进奖励再经过价值网络。要说清一点：表里的"无偏"说的是 **KL 值**的估计（样本从当前 $$\pi_\theta$$ 采）；把 $$k_3$$ 对固定样本直接求梯度、拿它当 $$\nabla_\theta \text{KL}$$ 却**不是**无偏的——真正的 KL 梯度还含采样分布随 $$\theta$$ 变化那一项（CPU 小例：Bernoulli $$p = 0.8$$、$$q = 0.5$$，对 logit 的真实 $$\partial\text{KL} = 0.222$$，$$\mathbb{E}[\partial k_3]$$ = 0.300）。GRPO 用的是一个方便的替代目标（surrogate），效果上起 KL 正则的作用，不等于精确的 KL 梯度；rollout 来自旧策略、多个 epoch 复用时离得更远。两种做法的效果不同——PPO 的 KL 惩罚通过优势影响每个 token 的权重，GRPO 的 KL 是一个独立的正则项——但目标相同。
+$$k_3$$ 是 $$k_1$$ 加上一个期望为零的控制变量 $$\rho - 1$$（因为 $$\mathbb{E}_{\pi_\theta}[\pi_{ref} / \pi_\theta] = 1$$），恒为非负、单样本上就是一个有意义的距离。GRPO 用它有一个实现上的理由：$$k_3$$ 对 $$\theta$$ 可微且梯度形式简单，能作为 loss 的一项直接反传，不必像 PPO 那样先折进奖励再经过价值网络。表里的"无偏"说的是 **KL 值**的估计（样本从当前 $$\pi_\theta$$ 采）；把 $$k_3$$ 对固定样本直接求梯度、拿它当 $$\nabla_\theta \text{KL}$$ 却**不是**无偏的——真正的 KL 梯度还含采样分布随 $$\theta$$ 变化那一项（CPU 小例：Bernoulli $$p = 0.8$$、$$q = 0.5$$，对 logit 的真实 $$\partial\text{KL} = 0.222$$，$$\mathbb{E}[\partial k_3]$$ = 0.300）。GRPO 用的是一个方便的替代目标（surrogate），效果上起 KL 正则的作用，不等于精确的 KL 梯度；rollout 来自旧策略、多个 epoch 复用时离得更远。两种做法的效果不同——PPO 的 KL 惩罚通过优势影响每个 token 的权重，GRPO 的 KL 是一个独立的正则项——但目标相同。
 
 ### 4. token 级与序列级
 
@@ -149,7 +143,10 @@ $$
 
 ### 2. 方差
 
-这个估计量无偏但方差极大。原因有二。第一，$$R(y)$$ 的绝对值：如果所有序列的奖励都在 100 附近，每个采到的序列都被推高，只是推的力度略有不同——梯度里大部分是"把采到的东西都推高"的公共成分，有用的差异信号被淹没。第二，序列长：$$\nabla \log \pi_\theta(y)$$ 是几百个 token 梯度之和，每个 token 都对整条序列的奖励负责，而其中大多数 token 对奖励并无影响——**信用分配**问题。
+这个估计量无偏但方差极大。原因有二：
+
+1. $$R(y)$$ 的绝对值：如果所有序列的奖励都在 100 附近，每个采到的序列都被推高，只是推的力度略有不同——梯度里大部分是"把采到的东西都推高"的公共成分，有用的差异信号被淹没。
+2. 序列长：$$\nabla \log \pi_\theta(y)$$ 是几百个 token 梯度之和，每个 token 都对整条序列的奖励负责，而其中大多数 token 对奖励并无影响——**信用分配**问题。
 
 ### 3. baseline 不改变期望
 
@@ -193,7 +190,7 @@ PPO（Schulman 等 2017）在 LLM 上的形态来自 InstructGPT。它取 token 
 
 ### 2. GAE
 
-先看一个能在纸上算完的例子。一条回答只有 3 个 token，只有最后一个 token 拿到奖励 1（先不管 KL 惩罚），不折扣（$$\gamma = 1$$）。价值网络在三个位置上的预测是 0.5、0.6、0.9，回答结束之后的价值记为 0：
+**例子**：一条回答只有 3 个 token，只有最后一个 token 拿到奖励 1（先不管 KL 惩罚），不折扣（$$\gamma = 1$$）。价值网络在三个位置上的预测是 0.5、0.6、0.9，回答结束之后的价值记为 0：
 
 | 位置 $$t$$ | 即时奖励 $$r_t$$ | 预测 $$V(s_t)$$ | 下一个位置的预测 $$V(s_{t+1})$$ | $$\delta_t = r_t + V(s_{t+1}) - V(s_t)$$ |
 |---|---:|---:|---:|---:|
@@ -239,7 +236,7 @@ $$
 \mathcal{L}^{CLIP}(\theta) = \mathbb{E}_t\Big[\min\big(\rho_t A_t,\ \text{clip}(\rho_t, 1 - \epsilon, 1 + \epsilon)\, A_t\big)\Big],\qquad \epsilon = 0.2
 $$
 
-代五组数看它在做什么（$$\epsilon = 0.2$$，裁剪区间是 $$[0.8, 1.2]$$）：
+**例子**（$$\epsilon = 0.2$$，裁剪区间是 $$[0.8, 1.2]$$）：
 
 | $$\rho_t$$ | $$A_t$$ | 不裁剪 $$\rho_t A_t$$ | 裁剪后 $$\text{clip}(\rho_t) A_t$$ | 取 $$\min$$ | 这一项还有梯度吗 |
 |---:|---:|---:|---:|---:|---|
@@ -251,9 +248,9 @@ $$
 
 Table: PPO 裁剪目标在五组 ρ 与 A 上的取值
 
-$$\min$$ 选中"裁剪后"那一列时，这一项对参数是常数（裁剪值不随 $$\theta$$ 变），梯度为零；选中"不裁剪"那一列时梯度照常。五行合起来就是一句话：**方向对而且已经走够了就停，方向错了不管走多远都要纠正**。
+$$\min$$ 选中"裁剪后"那一列时，这一项对参数是常数（裁剪值不随 $$\theta$$ 变），梯度为零；选中"不裁剪"那一列时梯度照常。五行合起来：**方向对而且已经走够了就停，方向错了不管走多远都要纠正**。
 
-读法：$$A_t > 0$$（这一步走得好，想提高 $$\pi_\theta(a_t)$$）时，比值涨到 $$1 + \epsilon$$ 之后目标不再增加——继续提高没有收益，梯度为零；$$A_t < 0$$ 时，比值降到 $$1 - \epsilon$$ 之后停止。直觉上是"每个 token 的概率一次最多变 20%"，但这不是硬界：clip 只让**这一项**在越界后梯度归零，参数是共享的，同一 batch 里其他 token、其他样本的梯度仍可能把这个 token 的概率推过 $$1 \pm \epsilon$$，多步之后更是如此——PPO 论文自己也报告实际比值会越界。取 $$\min$$ 让裁剪只在"对目标有利"的方向起作用（悲观下界）。这就是 PPO 名字里的"proximal"。
+**说明**：$$A_t > 0$$（这一步走得好，想提高 $$\pi_\theta(a_t)$$）时，比值涨到 $$1 + \epsilon$$ 之后目标不再增加——继续提高没有收益，梯度为零；$$A_t < 0$$ 时，比值降到 $$1 - \epsilon$$ 之后停止。直觉上是"每个 token 的概率一次最多变 20%"，但这不是硬界：clip 只让**这一项**在越界后梯度归零，参数是共享的，同一 batch 里其他 token、其他样本的梯度仍可能把这个 token 的概率推过 $$1 \pm \epsilon$$，多步之后更是如此——PPO 论文自己也报告实际比值会越界。取 $$\min$$ 让裁剪只在"对目标有利"的方向起作用（悲观下界）。这就是 PPO 名字里的"proximal"。
 
 ### 4. 一步 PPO 的全部动作
 
@@ -305,7 +302,7 @@ $$
 \hat A_i = \frac{r_i - \text{mean}(r_1, \dots, r_G)}{\text{std}(r_1, \dots, r_G)}
 $$
 
-代数看一下，一个 prompt 采 $$G = 4$$ 条回答，奖励只有对（1）和错（0）：
+**例子**：一个 prompt 采 $$G = 4$$ 条回答，奖励只有对（1）和错（0）：
 
 | 四条回答的奖励 | 均值 | 标准差 | 四条的优势 $$\hat A_i$$ | 读法 |
 |---|---:|---:|---|---|
@@ -323,7 +320,13 @@ $$
 \mathcal{L}_{GRPO} = \frac{1}{G} \sum_{i=1}^{G} \frac{1}{|y_i|} \sum_{t=1}^{|y_i|} \Big[ \min\big(\rho_{i,t} \hat A_i,\ \text{clip}(\rho_{i,t}, 1 - \epsilon, 1 + \epsilon) \hat A_i\big) - \beta\, k_3\big(\pi_\theta, \pi_{ref}\big)_{i,t} \Big]
 $$
 
-它做了三件事：**去掉价值模型**（baseline 来自采样而非学习）、**按 prompt 归一化**（[《偏好数据与奖励模型》](/preference-data-and-reward-models.html)说过奖励只在同一 prompt 下可比，组内归一化正好只比同 prompt 的）、**KL 从奖励移到 loss**。代价：每个 prompt 生成 $$G$$ 条（DeepSeekMath 用 64，R1 与多数复现用 8–16），rollout 的 token 数是 PPO 的 $$G$$ 倍——但 PPO 为了同样的 batch 大小也要生成同样多的序列，差别在于 GRPO 把它们集中在更少的 prompt 上。
+它做了三件事：
+
+1. **去掉价值模型**（baseline 来自采样而非学习）；
+2. **按 prompt 归一化**（[《偏好数据与奖励模型》](/preference-data-and-reward-models.html)说过奖励只在同一 prompt 下可比，组内归一化正好只比同 prompt 的）；
+3. **KL 从奖励移到 loss**。
+
+代价：每个 prompt 生成 $$G$$ 条（DeepSeekMath 用 64，R1 与多数复现用 8–16），rollout 的 token 数是 PPO 的 $$G$$ 倍——但 PPO 为了同样的 batch 大小也要生成同样多的序列，差别在于 GRPO 把它们集中在更少的 prompt 上。
 
 组内归一化有一个副作用：当一组 $$G$$ 条回答奖励全相同（全对或全错，规则奖励下常见），std 为零、优势全为零，这个 prompt 对这一步没有贡献——DAPO 的动态采样（第 4 节）就是针对它。
 

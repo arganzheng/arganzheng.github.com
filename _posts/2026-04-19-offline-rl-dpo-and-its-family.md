@@ -12,7 +12,7 @@ updated: 2026-09-14
 
 答案是能，而且推导只有几行——RLHF 的目标在 KL 约束下有闭式最优解，把它反解成奖励、代入 Bradley-Terry，奖励模型就消失了，剩下策略与参考的对数比。这一篇先把这几行推清楚，再看它付出了什么代价（隐式奖励只在数据分布上有定义），再把 2024 年冒出来的十几个变体——IPO、KTO、ORPO、SimPO、cDPO——放回三件套的表上，每个各改了一项。
 
-先说清"离线"这个词。本篇的"离线"指**不与当前策略交互、只用一份事先收集好的偏好数据**训练，即文献里的 offline preference optimization / direct alignment algorithms；它与 RL 文献的 offline RL 共享"不与环境交互"这层含义，但没有价值函数，偏好数据也不必来自参考策略。介于在线与离线之间的半在线形态——迭代 DPO、在线 DPO、拒绝采样 + SFT——也在本篇。
+本篇的"离线"指**不与当前策略交互、只用一份事先收集好的偏好数据**训练，即文献里的 offline preference optimization / direct alignment algorithms；它与 RL 文献的 offline RL 共享"不与环境交互"这层含义，但没有价值函数，偏好数据也不必来自参考策略。介于在线与离线之间的半在线形态——迭代 DPO、在线 DPO、拒绝采样 + SFT——也在本篇。
 
 本篇要回答的核心问题是：
 
@@ -37,20 +37,13 @@ $$
 推导只有四步，奖励模型在第三步消失：
 
 ```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 260}}}%%
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：DPO 推导的四步：闭式解 → 反解奖励 → 代入 Bradley-Terry → DPO loss，奖励模型在第三步消失
 flowchart TB
-    A["`**RLHF 目标**（《在线 RL》）
-$$\max \mathbb{E}[r(x,y)] - \beta \cdot \text{KL}(\pi \Vert \pi_{ref})$$`"] --> B["`**① 闭式解**
-$$\pi^*(y \mid x) = \pi_{ref}(y \mid x) \cdot \exp(r/\beta) / Z(x)$$`"]
-    B --> C["`**② 反解奖励**
-$$r(x,y) = \beta \log(\pi^*/\pi_{ref}) + \beta \log Z(x)$$`"]
-    C --> D["`**③ 代入 Bradley-Terry**（《偏好数据与奖励模型》）
-$$P(y_w \succ y_l) = \sigma(r_w - r_l)$$
-同一 prompt 的两项相减，$$\beta \log Z(x)$$ 抵消`"]
-    D --> E["`**④ DPO loss**
-$$-\log \sigma\left(\beta \log \frac{\pi_\theta(y_w)}{\pi_{ref}(y_w)} - \beta \log \frac{\pi_\theta(y_l)}{\pi_{ref}(y_l)}\right)$$
-只剩策略与参考，r 不再出现`"]
+    A["<b>RLHF 目标（《在线 RL》）</b><br/>$$\max \mathbb{E}[r(x,y)] - \beta \cdot \text{KL}(\pi \Vert \pi_{ref})$$"] --> B["<b>① 闭式解</b><br/>$$\pi^*(y \mid x) = \pi_{ref}(y \mid x) \cdot \exp(r/\beta) / Z(x)$$"]
+    B --> C["<b>② 反解奖励</b><br/>$$r(x,y) = \beta \log(\pi^*/\pi_{ref}) + \beta \log Z(x)$$"]
+    C --> D["<b>③ 代入 Bradley-Terry（《偏好数据与奖励模型》）</b><br/>$$P(y_w \succ y_l) = \sigma(r_w - r_l)$$<br/>• 同一 prompt 的两项相减，$$\beta \log Z(x)$$ 抵消"]
+    D --> E["<b>④ DPO loss</b><br/>$$-\log \sigma\left(\beta \log \frac{\pi_\theta(y_w)}{\pi_{ref}(y_w)} - \beta \log \frac{\pi_\theta(y_l)}{\pi_{ref}(y_l)}\right)$$<br/>• 只剩策略与参考，r 不再出现"]
     RM["显式奖励模型 r"] -. "被 $$\beta \log(\pi_\theta/\pi_{ref})$$ 替代" .-> E
 
     classDef step fill:#fff7e0,stroke:#c98a00,stroke-width:1px,color:#222
@@ -121,7 +114,7 @@ $$
 \pi^*(y \mid x) = \frac{\pi_{ref}(y \mid x) \exp(r(x, y) / \beta)}{Z(x)},\qquad Z(x) = \sum_y \pi_{ref}(y \mid x) \exp\!\left(\frac{r(x, y)}{\beta}\right)
 $$
 
-这个解有一个直观读法：**最优策略 = 参考策略按 $$e^{r / \beta}$$ 重新加权**。$$\beta \to \infty$$ 时权重趋于 1，$$\pi^* = \pi_{ref}$$（不敢动）；$$\beta \to 0$$ 时权重集中到奖励最高的 $$y$$（贪心）。它在统计物理里是 Gibbs 分布，$$\beta$$ 是温度，$$Z$$ 是配分函数——$$Z(x)$$ 对整个序列空间求和，算不出来，这是它不能直接用的原因，也是 DPO 要绕的东西。
+可以这么理解：**最优策略 = 参考策略按 $$e^{r / \beta}$$ 重新加权**。$$\beta \to \infty$$ 时权重趋于 1，$$\pi^* = \pi_{ref}$$（不敢动）；$$\beta \to 0$$ 时权重集中到奖励最高的 $$y$$（贪心）。它在统计物理里是 Gibbs 分布，$$\beta$$ 是温度，$$Z$$ 是配分函数——$$Z(x)$$ 对整个序列空间求和，算不出来，这是它不能直接用的原因，也是 DPO 要绕的东西。
 
 ### 2. 反解奖励
 
@@ -153,11 +146,21 @@ $$
 \nabla_\theta \mathcal{L}_{DPO} = -\beta\, \mathbb{E}\Big[ \underbrace{\sigma\big(\hat r_\theta(x, y_l) - \hat r_\theta(x, y_w)\big)}_{\text{权重：隐式奖励排错的程度}} \Big( \underbrace{\nabla_\theta \log \pi_\theta(y_w \mid x)}_{\text{提高 chosen}} - \underbrace{\nabla_\theta \log \pi_\theta(y_l \mid x)}_{\text{压低 rejected}} \Big) \Big]
 $$
 
-三个部分各有含义。**方向**：提高 chosen 的对数概率、压低 rejected 的——与[《在线 RL》](/online-rl-ppo-grpo-and-the-rlhf-trio.html)里 REINFORCE 的"按奖励加权的 SFT / 反 SFT"同形。**权重**：$$\sigma(\hat r_l - \hat r_w)$$ 是隐式奖励目前认为 rejected 更好的概率，与[《偏好数据与奖励模型》](/preference-data-and-reward-models.html)里 RM 梯度的权重 $$\sigma(-\Delta)$$ 完全对应——排对且差距大的对不再产生梯度，排错的对权重接近 1。**$$\beta$$**：既是整体的梯度尺度，又在权重的 $$\sigma$$ 里决定"多大的对数比差距算排好了"：$$\beta$$ 小时 $$\sigma$$ 的输入小、权重长期接近 0.5、策略可以走得远；$$\beta$$ 大时对数比稍有差距权重就归零，策略被钉在参考附近。默认 0.1；Zephyr 用 0.01，Llama 3 用 0.1。
+**说明**：
+
+- **方向**：提高 chosen 的对数概率、压低 rejected 的——与[《在线 RL》](/online-rl-ppo-grpo-and-the-rlhf-trio.html)里 REINFORCE 的"按奖励加权的 SFT / 反 SFT"同形。
+- **权重**：$$\sigma(\hat r_l - \hat r_w)$$ 是隐式奖励目前认为 rejected 更好的概率，与[《偏好数据与奖励模型》](/preference-data-and-reward-models.html)里 RM 梯度的权重 $$\sigma(-\Delta)$$ 完全对应——排对且差距大的对不再产生梯度，排错的对权重接近 1。
+- **$$\beta$$**：既是整体的梯度尺度，又在权重的 $$\sigma$$ 里决定"多大的对数比差距算排好了"：$$\beta$$ 小时 $$\sigma$$ 的输入小、权重长期接近 0.5、策略可以走得远；$$\beta$$ 大时对数比稍有差距权重就归零，策略被钉在参考附近。默认 0.1；Zephyr 用 0.01，Llama 3 用 0.1。
 
 ### 5. DPO 是什么
 
-综合起来，DPO 的一步做三件事：算 chosen 与 rejected 在策略与参考下的对数概率（四次前向，其中参考的两次可以预计算）、算隐式奖励的差、按 $$\sigma$$ 加权做一步"提高 chosen 压低 rejected"。它没有采样、没有价值函数、没有重要性比、没有 clip。**它把 RL 变成了一个分类问题**——这既是它便宜的原因，也是下一章问题的原因。
+综合起来，DPO 的一步做三件事：
+
+1. 算 chosen 与 rejected 在策略与参考下的对数概率（四次前向，其中参考的两次可以预计算）；
+2. 算隐式奖励的差；
+3. 按 $$\sigma$$ 加权做一步"提高 chosen 压低 rejected"。
+
+它没有采样、没有价值函数、没有重要性比、没有 clip。**它把 RL 变成了一个分类问题**——这既是它便宜的原因，也是下一章问题的原因。
 
 ## 三、隐式奖励的失效
 
@@ -167,7 +170,11 @@ DPO 训练中最常被观察到的现象：**chosen 与 rejected 的对数概率
 
 原因在梯度里：DPO 的目标只约束**差**，loss 只要差距拉开就满意，不管两者绝对值。至于概率为什么会往下跑，要小心一个直觉上的错误解释："chosen 与 rejected 共享前缀，压 rejected 顺带压了 chosen"——对**完全相同**的前缀 token（同一 prompt 下同一位置同一 token），两条序列的 logprob 项与梯度是精确抵消的，差里根本没有它们。真正起作用的是参数耦合：模型学的是表征，chosen 与 rejected 的 embedding 越相似，压低后者的参数更新就越会连带压低前者；被挤出去的概率质量流向偏好数据里没出现的序列——Razin 等 2024 把它命名为 likelihood displacement，并证明当 chosen 与 rejected 在 embedding 上相似时最严重（Pal 等 2024 也在数学推理数据上观察到同样现象，那里 chosen 与 rejected 常只差一步）。后果可以很实际：安全对齐时 chosen 是"礼貌拒绝"、rejected 是"照做"，两者相似，训练后概率流向"不礼貌地照做"。
 
-对策有三类：给 loss 加一项 chosen 的 SFT 项（下一章的 RPO），让 chosen 的绝对概率有梯度维持；挑数据，去掉 chosen 与 rejected 过于相似的对；或换用不只约束差的 loss（IPO、KTO）。
+对策有三类：
+
+1. 给 loss 加一项 chosen 的 SFT 项（下一章的 RPO），让 chosen 的绝对概率有梯度维持；
+2. 挑数据，去掉 chosen 与 rejected 过于相似的对；
+3. 换用不只约束差的 loss（IPO、KTO）。
 
 ### 2. 过优化：与 PPO 同一条曲线
 
@@ -183,13 +190,20 @@ DPO 与 PPO 一样会拉长回答，机制略不同：偏好数据里 chosen 平
 
 $$\pi_{ref}$$ 通常是 SFT 模型。DPO 的推导本身不要求偏好数据从 $$\pi_{ref}$$ 采样（第二章说过它是离线方法），要求的是 $$\pi_{ref}$$ 在这些回答上有非零概率、且数据覆盖了要区分的区域；论文用 SFT 模型作参考、并建议偏好对来自它附近，是为了让对数比有意义、噪声可控。实践里偏好数据常来自别的模型（UltraFeedback 的四个模型），参考在这些回答上的概率很低、对数比噪声大。两个补救：先用偏好数据的 chosen 做一轮 SFT 再当参考（DPO 论文自己的做法），或直接用当前策略采样重造偏好数据（第五章）。参考也可以在训练中更新（每隔若干步把参考换成当前策略），这让策略走得更远，也更容易过优化。
 
-### 5. 分布外的一句话
+### 5. 四个问题的共同根源
 
-以上四个问题的共同根源：**DPO 的一切约束都在偏好对上，对上没有的地方由参考策略说了算**。这不是缺陷而是设计——它就是用这个换掉了采样与 RM。理解了这一句，下一章每个变体在改什么就清楚了。
+以上四个问题的共同根源：**DPO 的一切约束都在偏好对上，对上没有的地方由参考策略说了算**。这不是缺陷而是设计——它就是用这个换掉了采样与 RM。
 
 ## 四、一族变体：各改了哪一项
 
-把 DPO 的 loss 拆成四个部件：（一）**隐式奖励**怎么定义（对数比 / 不带参考 / 长度归一化），（二）**成对还是单样本**，（三）**loss 的形状**（$$-\log\sigma$$ / 平方 / hinge / 效用函数），（四）**要不要参考模型**。每个变体改其中一到两项：
+把 DPO 的 loss 拆成四个部件：
+
+1. **隐式奖励**怎么定义（对数比 / 不带参考 / 长度归一化）；
+2. **成对还是单样本**；
+3. **loss 的形状**（$$-\log\sigma$$ / 平方 / hinge / 效用函数）；
+4. **要不要参考模型**。
+
+每个变体改其中一到两项：
 
 | 方法 | 改了什么 | loss | 解决的问题 |
 |---|---|---|---|
@@ -206,7 +220,7 @@ $$\pi_{ref}$$ 通常是 SFT 模型。DPO 的推导本身不要求偏好数据从
 
 Table: DPO 一族变体各改了哪一项
 
-几个观察：
+**说明**：
 
 - **去掉参考模型的方法（ORPO、SimPO）都用了长度归一化**——没有参考做锚，绝对对数概率对长度极敏感，不归一化就全是长度偏差。
 - **加 SFT 项的方法（ORPO、RPO、SLiC）都在防似然同降**——给 chosen 的绝对概率一个正梯度。Llama 3 与 Nemotron 都选了这条，说明它在大规模数据上是真实问题。
@@ -343,7 +357,7 @@ DPO 用每对数据一次（几个 epoch），PPO 用每个 prompt 生成新样�
 
 Table: 三件套对照表（第二版）
 
-读这张表的方法：从右往左，模型数与采样方式决定成本；从左往右，奖励与参考的形态决定上限与失效方式。
+这张表从右往左看，模型数与采样方式决定成本；从左往右看，奖励与参考的形态决定上限与失效方式。
 
 ## 九、公开配方
 
@@ -360,7 +374,7 @@ Table: 三件套对照表（第二版）
 
 Table: 公开 DPO 配方
 
-Llama 3 那条"mask 掉特殊 token"值得单独记：模板的 `<|eot_id|>` 等 token 在 chosen 与 rejected 里都出现，它们的对数比差是纯噪声，却因为每条都有而占了不小的梯度；去掉之后 DPO 更稳。这是[《SFT》](/sft-data-chat-template-loss-mask-and-peft.html)的模板问题在 DPO 里的形态。
+Llama 3 那条"mask 掉特殊 token"的原因：模板的 `<|eot_id|>` 等 token 在 chosen 与 rejected 里都出现，它们的对数比差是纯噪声，却因为每条都有而占了不小的梯度；去掉之后 DPO 更稳。这是[《SFT》](/sft-data-chat-template-loss-mask-and-peft.html)的模板问题在 DPO 里的形态。
 
 ## 十、动手：`DPOTrainer` 的骨架与该看的曲线
 
