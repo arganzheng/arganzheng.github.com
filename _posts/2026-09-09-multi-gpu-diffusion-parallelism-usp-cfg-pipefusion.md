@@ -126,7 +126,7 @@ Table: 4 卡 Ulysses 下每张卡持有的十样东西
 | 五 | CFG 并行与 data parallel | 恒为 2 的免费并行<br/>8 卡 CFG 2 × Ulysses 4 的编组<br/>与 SP 的组合 |
 | 六 | PipeFusion 与 DistriFusion | 时间冗余换通信<br/>patch 流水线<br/>stale K/V 的显存<br/>DistriFusion 的异步 all-gather |
 | 七 | Parallel VAE 与 FSDP | 107 GiB 的解码峰值怎么切；权重分片作为显存策略 |
-| 八 | 混合并行与选型 | 乘积 = 卡数<br/>NVLink / PCIe / 以太网三张表<br/>视频的必需 |
+| 八 | 混合并行与选型 | 乘积 = 卡数<br/>NVLink / PCIe / 跨节点的选型<br/>视频的必需 |
 | 九 | 实现对照与实践 | 三个引擎的并行组；实践建议 |
 | 十 | 本文小结 |  |
 | 十一 | 自测 | 6 道题 |
@@ -374,7 +374,7 @@ $$
 
 xDiT 的命令行就是这五个度数（另有 `--tensor_parallel_degree`，乘进同一个积）；SGLang 的是 `--num-gpus`、`--enable-cfg-parallel`、`--ulysses-degree`、`--ring-degree`（加 `--tp-size`）；vLLM-Omni 的是 `--usp`、`--ring`、`--tensor-parallel-size`、`--cfg-parallel-size`（加 `--use-hsdp` 与 `--vae-patch-parallel-size`）。约束：Ulysses 度整除 head 数；SP 度整除 $$N$$（否则 padding——SGLang 对 Wan 等视频管线默认开 `enable_sequence_shard`，按 token 而不是按帧切以减少 padding）。
 
-### 2. 三张选型表
+### 2. 三种互联的选型
 
 **单节点 NVLink（8×H100）**：
 
