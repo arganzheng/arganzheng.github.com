@@ -8,7 +8,7 @@ catalog: true
 updated: 2026-10-18
 ---
 
-《现代 LLM 结构》的[《Attention 变体与 KV cache》](/attention-variants-and-kv-cache.html)算过 KV cache 的账：Llama-3.1-70B 在 128K 上下文下每个请求的 KV 是 40 GiB，约为 141 GB 权重体积的三成，也接近 80 GB 显存的一半。decode 每步都要读取上下文里的 KV；batch 到 4 时，KV 读取量已接近权重读取。长上下文和并发会让 KV 成为 decode 的主要流量。GQA 将 KV head 数降到八分之一；MLA 每层每 token 只存 576 个数。这些是训练时确定的结构，训好之后不能改。
+《现代 LLM 结构》的[《Attention 变体与 KV cache》](/attention-variants-and-kv-cache.html)算过 KV cache 的账：Llama-3.1-70B 在 128K 上下文下每个请求的 KV 是 40 GiB，约为 141 GB 权重体积的三成，也超过 80 GB 显存的一半。decode 每步都要读取上下文里的 KV；batch 到 4 时，KV 读取量已接近权重读取。长上下文和并发会让 KV 成为 decode 的主要流量。GQA 将 KV head 数降到八分之一；MLA 每层每 token 只存 576 个数。这些是训练时确定的结构，训好之后不能改。
 
 这一篇讲**训好之后**还能对 KV 做什么。三条路：**量化**（每个元素的字节从 2 降到 1 或 0.5 甚至 0.25）、**驱逐**（丢掉一部分 token 的 KV，只留"重要"的）、**稀疏 attention**（每步只读一部分 KV——如果模型训练时就这样，推理时可以精确地这样做）。三条路对输出分布的影响从小到大：量化是可控的噪声；驱逐是有损的、任务依赖的近似；训练时就稀疏的 attention 在推理时是精确的（但需要重新训练）。
 
