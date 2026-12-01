@@ -142,7 +142,7 @@ Table: 本文的章节安排
 
 **核心问题**：8 张 H100 生成一张 FLUX 1024²，CFG 2 × Ulysses 4 与 TP 8 各通信多少字节、几秒？两台以太网互联的 8×L40 该选什么组合，为什么 PipeFusion 在这里赢？为什么视频模型上序列并行是必需而不是可选？
 
-**结论**：扩散多卡的目的与 LLM 不同：权重放得下、单请求已 compute-bound，切一个请求是为了延迟；只要吞吐，DP 永远最优（4 卡各跑一个请求 4× vs 切一个请求 2.63×）。四种刀法：切序列（Ulysses all-to-all 换 head、Ring P2P 传 K/V、USP 二维组合——节点内 Ulysses、跨节点 Ring）、切 CFG 分支（两组卡，每步末交换一次 0.5 MB 的预测，恒为 2、几乎零通信）、切层加 patch（PipeFusion：层切 stage、latent 切 patch、用上一步的 stale K/V 让流水线不等，通信与层数无关）、切权重（TP / FSDP，只在装不下时是首选）。通信量：TP $$4\frac{p-1}{p}Nd$$、Ulysses 是它的 $$1/p$$、PipeFusion 是它的 $$1/L$$。NVLink 上用 USP，PCIe / 以太网加 PipeFusion；Ring 跨以太网每步 1.6 GB → 0.5 s 不可行，PipeFusion 28 MB → 10 ms。scaling 不到线性（GEMM 变小、通信不全重叠、固定开销），视频上接近线性。视频上 SP 是必需：激活 14–49 GiB 与单卡 24 分钟都是硬约束。
+**结论**：扩散多卡的目的与 LLM 不同：权重放得下、单请求已 compute-bound，切一个请求是为了延迟；只要吞吐，DP 永远最优（4 卡各跑一个请求 4× vs 切一个请求 2.63×）。四种刀法：切序列（Ulysses all-to-all 换 head、Ring P2P 传 K/V、USP 二维组合——节点内 Ulysses、跨节点 Ring）、切 CFG 分支（两组卡，每步末交换一次 0.5 MB 的预测，恒为 2、几乎零通信）、切层加 patch（PipeFusion：层切 stage、latent 切 patch、还没算到的 patch 用上一步的 stale K/V 让流水线不等，通信与层数无关）、切权重（TP / FSDP，只在装不下时是首选）。通信量：TP $$4\frac{p-1}{p}Nd$$、Ulysses 是它的 $$1/p$$、PipeFusion 是它的 $$1/L$$。NVLink 上用 USP，PCIe / 以太网加 PipeFusion；Ring 跨以太网每步 1.6 GB → 0.5 s 不可行，PipeFusion 28 MB → 10 ms。scaling 不到线性（GEMM 变小、通信不全重叠、固定开销），视频上接近线性。视频上 SP 是必需：激活 14–49 GiB 与单卡 24 分钟都是硬约束。
 
 **必记**：
 
@@ -246,7 +246,7 @@ Table: 本文的章节安排
 
 ### 3. 相邻步相似：一种冗余、四处利用、一处失效
 
-扩散采样沿平滑轨迹走，相邻步的输出在中段只差 5–10%。[《跨步冗余》](/timestep-redundancy-caching-and-step-skipping.html)用它做跨步缓存；[《多卡并行》](/multi-gpu-diffusion-parallelism-usp-cfg-pipefusion.html)用它做 PipeFusion 与 DistriFusion——attention 需要的其他卡的 K/V 用上一步的 stale 值代替，让流水线不等、让 all-gather 不在关键路径上；[《单卡执行》](/single-gpu-diffusion-execution-attention-compile-quantization-offload.html)用它的另一面——每步的误差被后续去噪吸收——解释扩散为什么容忍 8-bit attention，[《视频：长序列 attention》](/video-diffusion-long-sequence-attention-and-sparsity.html)的稀疏 attention 同理；[《serving 形态》](/diffusion-serving-shapes-batching-disaggregation-and-cost.html)用"前几步在定构图、LoRA 影响的是风格与细节"做 bounded async loading。
+扩散采样沿平滑轨迹走，相邻步的输出在中段只差 5–10%。[《跨步冗余》](/timestep-redundancy-caching-and-step-skipping.html)用它做跨步缓存；[《多卡并行》](/multi-gpu-diffusion-parallelism-usp-cfg-pipefusion.html)用它做 PipeFusion 与 DistriFusion——attention 需要而本步还没有的 K/V 用上一步的 stale 值代替，让流水线不等、让 all-gather 不在关键路径上；[《单卡执行》](/single-gpu-diffusion-execution-attention-compile-quantization-offload.html)用它的另一面——每步的误差被后续去噪吸收——解释扩散为什么容忍 8-bit attention，[《视频：长序列 attention》](/video-diffusion-long-sequence-attention-and-sparsity.html)的稀疏 attention 同理；[《serving 形态》](/diffusion-serving-shapes-batching-disaggregation-and-cost.html)用"前几步在定构图、LoRA 影响的是风格与细节"做 bounded async loading。
 
 [《少步与自回归》](/few-step-and-autoregressive-video-generation-systems.html)是这条线的终点：步数蒸馏把"几十步里大半是保守余量"拿走，4 步的每一步都在转折点，相邻步相对差 50% 以上——跨步缓存零命中、PipeFusion 的 stale 误差大到不可用、CFG 并行随 guidance 蒸馏一起消失。[《配置、评测与排障》](/diffusion-inference-configuration-evaluation-and-troubleshooting.html)因此有一条规则：蒸馏模型跳过缓存。判断一项优化在少步模型上是否失效，只要问它依赖的是不是这条性质。
 

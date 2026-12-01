@@ -465,7 +465,7 @@ Table: 多卡扩散并行的规则与数字小结
    条件与无条件分支的网络前向完全独立，只在步末合成 $$\hat\epsilon$$ 时需要对方的预测 $$[N_\text{img}, c p^2]$$（FLUX 形状 0.5 MB），每步一次。FLUX.1-dev 与 HunyuanVideo 是 guidance 蒸馏模型，每步只有一次前向（$$g = 1$$），没有第二个分支可切。详见[第五章](#五cfg-并行与-data-parallel)。
    </details>
 
-4. PipeFusion 与 DistriFusion 都用上一步的 K / V（stale）。为什么在 FLUX.1-schnell（4 步）上不能用？两者在显存上的差别是什么？
+4. PipeFusion 与 DistriFusion 都用到上一步的 K / V（stale；PipeFusion 只对还没算到的 patch 用）。为什么在 FLUX.1-schnell（4 步）上不能用？两者在显存上的差别是什么？
 
    <details markdown="1">
    <summary>答案</summary>
