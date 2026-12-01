@@ -652,7 +652,7 @@ Pydantic v2 中元类的核心流程：
 关键在于**时机**：验证树是在类定义时一次性构建好的，实例化时只是执行它。把两条路线按"类定义时"和"实例化时"两个时刻对齐，差别就在第二行：
 
 ```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 300}}}%%
+%%{init: {"flowchart": {"wrappingWidth": 290}}}%%
 %% 图：@dataclass 与 Pydantic 在类定义时与实例化时各做了什么
 flowchart LR
     subgraph DC["@dataclass"]

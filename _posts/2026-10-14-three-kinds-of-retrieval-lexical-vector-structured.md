@@ -20,7 +20,7 @@ catalog: true
 ### 1. 三类检索
 
 ```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 340}}}%%
+%%{init: {"flowchart": {"wrappingWidth": 180}}}%%
 %% 图：三类检索各自的前提、买到的与付出的
 flowchart TB
     Q["一条查询"] --> L & V & S
@@ -80,7 +80,7 @@ Table: 本文的章节安排
 代码同时满足三个前提，所以 coding agent 天然倾向词法。
 
 ```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%%{init: {"flowchart": {"wrappingWidth": 260}}}%%
 %% 图：词法检索的三个前提——语料有精确标识符、范围可枚举、能多轮迭代；代码三个都满足（函数名 · 一个仓库 · agent 换词再搜），企业文档三个都不满足（没有编号 · 千万级 · 用户只问一次）
 flowchart TB
     Q["这份语料适合词法检索吗？"] --> P1{"① 有精确标识符？<br/>函数名 · 错误码 · 条款编号"}

@@ -145,7 +145,7 @@ Table: 操作系统虚拟内存与 PagedAttention 的对应
 映射关系如下图，物理块号完全不需要连续：
 
 ```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%%{init: {"flowchart": {"wrappingWidth": 160}}}%%
 %% 图：页表思想的映射：逻辑块连续，Block Table 把它们映到不连续的物理 KV 块
 graph LR
     subgraph LOG["逻辑视图（连续）"]
@@ -183,7 +183,7 @@ key_cache, value_cache = kv_cache.split(head_size, dim=-1)
 先看对象之间的关系：谁持有谁、分配结果以什么形式交给 Scheduler。
 
 ```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 420}}}%%
+%%{init: {"flowchart": {"wrappingWidth": 320}}}%%
 %% 图：KV Cache 的核心对象：Request 只记进度，KVCacheManager 按请求记块，BlockPool 持有全部块的元数据
 flowchart TB
     REQ["<b>Request（逻辑层，不碰显存）</b><br/>• request_id<br/>• num_computed_tokens<br/>• block_hashes"]

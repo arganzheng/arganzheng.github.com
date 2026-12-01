@@ -22,7 +22,7 @@ date: 2026-04-05 10:00:00
 一个 token 过一层 MoE 走五步：router 打分、取 top-$$k$$、把隐状态送到选中的专家、专家各算一遍 FFN、把结果送回来加权求和。下图画的是多卡部署下的这条路径，并标出三个"参数量"各落在图上哪一块、两次 all-to-all 出现在哪两条边、各部分在哪一章展开：
 
 ```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%%{init: {"flowchart": {"wrappingWidth": 260}}}%%
 %% 图：一个 token 过 MoE 层的路径，以及总参数量、激活参数量、每步读取量各对应哪一部分
 flowchart TB
     X["<b>输入 x</b><br/>token 所在卡上的 d 维隐状态"]

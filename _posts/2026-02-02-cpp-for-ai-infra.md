@@ -15,7 +15,7 @@ updated: 2026-11-17
 以 Python 里的一次 `z = x + y` 为例。Python 只负责把调用送到边界，之后选哪个实现、怎么算、内存何时释放，全部发生在 C++ 层；而这些 C++ 代码在 `import torch` 的那一刻就已经被加载并登记好了：
 
 ```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%%{init: {"flowchart": {"wrappingWidth": 400}}}%%
 %% 图：import torch 时的加载与注册，以及一次 x + y 在 C++ 层走过的路径
 flowchart TB
     SRC["<b>源码变成可加载的库</b><br/>01：编译、链接成 libc10、libtorch_cpu、_C 等 .so"]

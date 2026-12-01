@@ -378,7 +378,7 @@ Table: "参数量"在各篇里被拆成的几个数
 把这四条线合在一张依赖图上，就是本系列共用的成本模型——结构与数值决定三组量，运行点决定工作点，相除后与 ridge 比较：
 
 ```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%%{init: {"flowchart": {"wrappingWidth": 230}}}%%
 %% 图：本系列共用的成本模型：结构与数值决定参数量、权重字节与 KV cache，运行点决定工作点，算术强度与 ridge 比较
 flowchart TB
     S["<b>结构：L、d、$$d_{ff}$$、$$n_{kv}$$、专家数与 top-k</b><br/>（参数量、KV cache、MoE 三篇）"]

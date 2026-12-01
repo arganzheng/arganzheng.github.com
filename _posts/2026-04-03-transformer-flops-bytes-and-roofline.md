@@ -34,7 +34,7 @@ $$
 全篇是一条推导链：权重形状定下每个 GEMM 的 $$k$$、$$n$$，运行时再给出 $$m$$，由此算出 FLOPs 和字节数，两者相除得到算术强度，与硬件的 ridge point 一比，就知道时间由带宽还是由算力决定。prefill 与 decode 用的是同一组权重，只因为 $$m$$ 不同，在最后一步走向两边：
 
 ```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 300}}}%%
+%%{init: {"flowchart": {"wrappingWidth": 290}}}%%
 %% 图：从参数表到时间下界的推导链，prefill 与 decode 在算术强度处分开
 flowchart TB
     P["<b>权重形状</b><br/>每个矩阵 #91;k, n#93;，参与 GEMM 的参数 $$N_{gemm} \approx 7.5\text{B}$$"]

@@ -25,7 +25,7 @@ $$
 一个 vector add 从源码到跑完，要经过编译、分配、发射、执行、同步五步。下图按这条路径画出本篇讲的每个机制，并标出它在哪一章展开：
 
 ```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%%{init: {"flowchart": {"wrappingWidth": 260}}}%%
 %% 图：一个 kernel 从源码到跑完：nvcc 编译、CPU 发射进 stream、block 落到 SM、warp 带 mask 执行、在同步点取回结果与错误
 flowchart TB
     classDef h fill:#fef3c7,stroke:#b45309
@@ -102,7 +102,7 @@ Table: 本文的章节安排
 控制流始终在 host 上。CPU 负责分配显存、拷贝数据、发起 GPU 上的计算、等待结果。GPU 上运行的每一段代码都是被 CPU"发射"（launch）出去的一个函数，这个函数叫 **kernel**：
 
 ```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%%{init: {"flowchart": {"wrappingWidth": 180}}}%%
 %% 图：两个处理器、两个地址空间：host 内存与显存之间只有显式拷贝，CPU 只传 device 指针发射 kernel
 flowchart LR
     classDef h fill:#fef3c7,stroke:#b45309

@@ -19,7 +19,7 @@ updated: 2026-11-18
 一个 kernel 跑多快，由两条路径中更慢的那条决定：指令从 launch 一路落到执行单元，数据从 HBM 一级级搬到寄存器。下图把 A100 上这两条路径画在一起，最后交给 Roofline 判定瓶颈：
 
 ```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%%{init: {"flowchart": {"wrappingWidth": 320}}}%%
 %% 图：一次 kernel launch 在 A100 上的执行路径与数据路径，以及 Roofline 怎样判定瓶颈
 flowchart TB
     L["<b>一次 kernel launch</b><br/>提交一批 thread block（grid）"]
@@ -324,7 +324,7 @@ block 落到 SM 之后，它的线程被按 32 个连续编号一组切成 warp�
 把本章和上一章拼起来，硬件一侧从整卡到一个执行 lane 有四层；CUDA 编程模型给其中每一层起了一个名字。[《CUDA 编程模型与第一个 kernel》](/cuda-programming-model-and-first-kernel.html)会从这些名字出发写代码，这里先把对应关系画出来：
 
 ```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%%{init: {"flowchart": {"wrappingWidth": 230}}}%%
 %% 硬件四层（GPU → SM → warp → lane）与 CUDA 编程模型名字（grid → block → — → thread）的对应
 flowchart TB
     classDef sw fill:#dbeafe,stroke:#1d4ed8
@@ -785,7 +785,7 @@ FlashAttention-3、CUTLASS 3.x 的 Hopper GEMM、DeepGEMM 都建立在 TMA + wgm
 写 kernel 会接触到一串工具。先看源码变成机器码、再跑起来的路径，每个工具都挂在这条路径的某一站上：
 
 ```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%%{init: {"flowchart": {"wrappingWidth": 290}}}%%
 %% 工具链地图：nvcc、PTX、SASS、Nsight Systems、Nsight Compute 各看什么
 flowchart TB
     classDef tool fill:#f3f4f6,stroke:#6b7280,stroke-dasharray:4 3
@@ -838,7 +838,7 @@ Table: CUDA 工具链：各工具看什么
 把第六章的 Roofline、两个利用率、实际流量与理论流量之比，和上面的三类情况串起来，就是本系列的方法论：
 
 ```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%%{init: {"flowchart": {"wrappingWidth": 160}}}%%
 %% 诊断决策图：从 Roofline 位置到该查哪个指标
 flowchart TD
     classDef mb fill:#dbeafe,stroke:#1d4ed8

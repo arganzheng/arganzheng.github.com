@@ -189,7 +189,7 @@ $$
 图中实线是前向、虚线是反向。
 
 ```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%%{init: {"flowchart": {"wrappingWidth": 400}}}%%
 %% 图：LoRA 一层线性层的前向与反向：∂L/∂x 仍要算穿过每一层，∂L/∂W 被省掉
 flowchart TB
     x["<b>输入 x</b><br/>• 仍需保存供反向<br/>• 激活值不省"] --> W["<b>冻结 W  $$d_{out} \times d_{in}$$</b><br/>• BF16 一份<br/>• 无梯度<br/>• 无主权重<br/>• 无 Adam"]

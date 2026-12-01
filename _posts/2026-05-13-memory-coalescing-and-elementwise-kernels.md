@@ -35,7 +35,7 @@ AI 负载里除 GEMM 与 attention 之外的绝大多数算子——激活函数
 一个 elementwise kernel 的时间几乎全花在一条路径上：warp 发出加载指令，32 个地址被归并成 sector，经 L1、L2 到 HBM 取回，算完再原路写回。下图是这条路径，以及决定它能否跑满带宽的几个环节在哪一章展开：
 
 ```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%%{init: {"flowchart": {"wrappingWidth": 260}}}%%
 %% 图：elementwise kernel 的访存路径：warp 的 32 个地址 → sector → L1 / L2 → HBM，以及决定带宽利用率的环节
 flowchart TB
     HOST["<b>host 侧：TensorIterator 与 launch</b><br/>• 广播、合并维度<br/>• 判断连续与对齐<br/>• 选出 kernel（第五、六章）"]
@@ -305,7 +305,7 @@ $$
 $$
 
 ```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%%{init: {"flowchart": {"wrappingWidth": 260}}}%%
 %% 图：Little's law 算占用率：在飞字节 = 带宽 × 延迟，每 warp 加载宽度决定需要多少 warp / SM
 flowchart LR
     classDef k fill:#dbeafe,stroke:#1d4ed8
@@ -447,7 +447,7 @@ void gpu_kernel_impl_nocast(TensorIteratorBase& iter, const func_t& f) {
 从 `gpu_kernel` 到最终落地的三个 kernel，一共经过两次判断；后面 2–4 节逐个读它们，这里先把整条决策链画出来：
 
 ```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%%{init: {"flowchart": {"wrappingWidth": 260}}}%%
 %% 图：gpu_kernel 的路径选择：是否连续、能否向量化两次判断，落到 vectorized / unrolled / 带 offset 计算的三个 kernel
 flowchart TB
     classDef host fill:#f1f5f9,stroke:#475569

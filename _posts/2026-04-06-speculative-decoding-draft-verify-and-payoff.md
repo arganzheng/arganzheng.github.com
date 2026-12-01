@@ -25,7 +25,7 @@ comments_path: /speculative-decoding-and-lora.html
 投机解码的一轮分两段花时间：草稿模型连出 $$\gamma$$ 个 token，目标模型用一次前向把它们全部验证掉；判定本身不做前向。下图把一轮的两段耗时、一轮的产出和加速比连在一起，并标出决定加速比的三个量——接受率 $$\alpha$$、草稿代价 $$c$$、验证行数 $$B(\gamma + 1)$$ 与 ridge 的关系——各自从哪里进来：
 
 ```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 520}}}%%
+%%{init: {"flowchart": {"wrappingWidth": 400}}}%%
 %% 图：投机解码的时间模型：一轮的两段耗时、期望产出与决定加速比的三个量
 flowchart TB
     SRC["<b>草稿来源（第二章第 5 节）</b><br/>• 独立小模型、Medusa、EAGLE、n-gram、MTP 模块<br/>• 决定接受率 $$\alpha$$ 与单次代价 $$c$$"]

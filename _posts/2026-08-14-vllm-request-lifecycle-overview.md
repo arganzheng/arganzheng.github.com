@@ -80,7 +80,7 @@ Table: 本文的章节安排
 逻辑视图回答“系统由哪些模块组成、谁调用谁”。先看总图，再分三节：第 1 节看总图里最重要的一条分界——控制面与数据面；第 2 节自顶向下走一遍四类核心组件；第 3 节换成数据对象的角度，看这些组件持有和传递的东西落在哪四个域里。
 
 ```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%%{init: {"flowchart": {"wrappingWidth": 290}}}%%
 %% 图：vLLM 的逻辑视图：CPU 上的控制面只处理元数据，GPU 上的数据面只处理张量，两者只经 SchedulerOutput / ModelRunnerOutput 交互
 flowchart TB
     Client["Client / OpenAI SDK"]
@@ -249,7 +249,7 @@ class EngineCore:
 3. **`cached_block_hash_to_block`**：block hash → 块。`get_computed_blocks` 按请求 token 逐块算出的哈希在这里查最长命中；`allocate_slots` 落实命中时调 `touch`，`ref_cnt` 加 1，块若正躺在空闲队列里就先摘出来。多个请求共享同一段前缀，就是同一组块的 `ref_cnt` 大于 1。
 
 ```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%%{init: {"flowchart": {"wrappingWidth": 260}}}%%
 %% 图：一次 schedule() 里 Scheduler、KVCacheManager 与 BlockPool 的交互：先排 running、块不够就抢占，再接纳 waiting
 flowchart TB
     S["<b>Scheduler.schedule()</b><br/>token_budget = max_num_scheduled_tokens"]
@@ -288,7 +288,7 @@ flowchart TB
 EngineCore 下面的执行层分三层，从外到内：**Executor** 决定一轮 batch 交给哪些 Worker、怎么交；**Worker** 管一个设备（一张 GPU、一个 TP / PP rank）；**ModelRunner** 在这个设备上真正把一轮 batch 跑完。
 
 ```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%%{init: {"flowchart": {"wrappingWidth": 160}}}%%
 %% 图：Executor 与 Worker：一次 execute_model() 分发给多个 GPU Worker，各自的 ModelRunner 持有分片权重与 KV Cache
 graph TB
     EX["<b>Executor</b><br/><i>执行抽象：单设备或多设备模型调用</i>"]
@@ -646,7 +646,7 @@ flowchart TB
 **2、单机 TP=4：一个 EngineCoreProc 广播给 4 个 WorkerProc。**
 
 ```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%%{init: {"flowchart": {"wrappingWidth": 200}}}%%
 %% 图：单机 TP=4：EngineCoreProc 把 SchedulerOutput 写进共享内存 MessageQueue，4 个 WorkerProc 各读一份，每个 WorkerProc 占一张 GPU
 flowchart TB
     subgraph N0["节点 · 4 × GPU · TP=4 的 all-reduce 走机内 NVLink"]
@@ -672,7 +672,7 @@ flowchart TB
 **3、两机 TP=8 × PP=2：节点 0 有完整的控制面，节点 1 只有 WorkerProc。**
 
 ```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%%{init: {"flowchart": {"wrappingWidth": 260}}}%%
 %% 图：两机 TP=8 × PP=2：节点 0 跑 API Server、EngineCoreProc 和 PP stage 0，节点 1 以 --headless 只拉起 PP stage 1 的 8 个 WorkerProc
 flowchart TB
     subgraph N0["节点 0 · 8 × GPU · vllm serve --nnodes 2 --node-rank 0"]

@@ -21,7 +21,7 @@ updated: 2026-11-18
 RMSNorm、softmax、LayerNorm 的 kernel 走的是同一条数据路径：一行从 HBM 读进寄存器，在寄存器里先各自累加，再在 warp 内、block 内两级汇总成一个整行标量，广播回每个线程，最后第二遍写出。下图是这条路径，以及每一步在哪一章展开：
 
 ```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%%{init: {"flowchart": {"wrappingWidth": 320}}}%%
 %% 图：一个按行归约的 kernel 的数据路径：HBM → 寄存器 → warp shuffle → shared memory → 广播 → 写回
 flowchart TB
     HBM["<b>HBM 上的一行 x</b><br/>• d = 4096 的 BF16 行是 8 KiB<br/>• 读一次、写一次就是全部流量（第二章）"]
@@ -811,7 +811,7 @@ if (dim_size <= 2048 && dim_size*sizeof(scalar_t) <= 8192) {
 这段 host 代码本质是一棵按行长度分派的决策树，四个叶子对应四种"行放在哪里"的策略：
 
 ```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%%{init: {"flowchart": {"wrappingWidth": 260}}}%%
 %% 图：SoftMax.cu 按行长度分派的决策树：warp-per-row、寄存器版、shared 版、全局版四个叶子
 flowchart TB
     classDef q fill:#fef9c3,stroke:#a16207
