@@ -51,7 +51,6 @@ flowchart TB
     class GO stop
 ```
 
-
 | 手段 | 代价 | 损失 | 可恢复？ |
 |---|---|---|---|
 | 隔离（子 agent） | 一次额外的 agent 运行；摘要的质量 | 主窗口看不到过程细节 | 子 agent 的完整轨迹在 trace 里 |
