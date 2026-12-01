@@ -21,13 +21,13 @@ date: 2026-07-18 10:00:00
 
 Megatron-LM 是 NVIDIA 面向大规模 Transformer 训练的框架。它最显眼的做法是顺着模型结构切：层内用 TP，层间用 PP，副本之间用 DP。再加上 sequence parallel 和 distributed optimizer，单卡装不下的模型也能训练。
 
-先看 8 张卡如何分工。每个 stage 有 8 层；TP 把每层的矩阵切成两半，DP 再复制一份。stage 0 带输入 embedding，stage 1 带输出层。下面这张进程组网格图画的是每张卡负责的那一块，以及 TP、DP、PP 三种组分别连哪些卡。
+8 张卡的分工：每个 stage 有 8 层；TP 把每层的矩阵切成两半，DP 再复制一份。stage 0 带输入 embedding，stage 1 带输出层。下面这张进程组网格图画的是每张卡负责的那一块，以及 TP、DP、PP 三种组分别连哪些卡。
 
 ![8 张 GPU 上的 TP、DP、PP 进程组与每卡持有的模型分片](/img/in-post/megatron-f1-8-gpus.svg)
 
 这张图的 8 张卡按 `rank = tp + 2 × dp + 4 × pp` 排号。横向相邻的是 TP 组，两个 stage 里各有两份 DP 副本；上下两排通过 PP 传激活。02《并行策略全景》解释了这些维度为什么这样组合，本文第五章会把 rank 列表算出来。
 
-这 8 张卡上的一个 step 可以按六步读：
+这 8 张卡上的一个 step 分六步：
 
 1. 每个 DP 副本收到 8 个 micro-batch；每个 micro-batch 是 1 条样本。
 2. PP=2 的 stage 0 计算前向，把激活发给 stage 1；1F1B 调度见第七章。
@@ -38,7 +38,7 @@ Megatron-LM 是 NVIDIA 面向大规模 Transformer 训练的框架。它最显�
 
 第三步里「每卡只拿一半」具体是多少，按 Llama 3.2 1B 的形状算：train-ledger 的配置是层数 $$L=16$$、隐藏宽度 $$h=2048$$、FFN 宽度 $$f=8192$$、查询头数 $$n_q=32$$、K/V 头数 $$n_{kv}=8$$、每头宽度 $$d_h=64$$、词表大小 $$v=128256$$；其中 $$n_qd_h=h$$，embedding 和输出层不共享参数。这个练习配置的参数总量因此约 1.50B，不等于模型名里的 1B。
 
-一层里有八块权重，形状和参数数可以一行一行算出来：
+一层里有八块权重，形状和参数数如下：
 
 | 矩阵 | 形状 | 参数数 |
 |---|---|---:|
@@ -77,7 +77,7 @@ flowchart TB
     H -.->|"下一 step 才等这次 all-gather"| F
 ```
 
-逐节点要点：
+**说明**：
 
 - **`pretrain()`**（[第四章](#四最小任务怎么跑起来)）：`megatron/training/training.py` 的入口函数，依次做环境初始化、建模型与优化器、建数据迭代器、进 `train()`。
 - **`initialize_model_parallel()`**（[第五章](#五进程组)）：`megatron/core/parallel_state.py` 里把世界大小按 `order` 拆成多维网格，建出 TP / DP / PP 等几十个进程组并存进模块级全局变量。
@@ -137,7 +137,10 @@ Megatron Core 的对象可以按从下到上的依赖关系读。下面这张依
 
 Table: Megatron 核心对象的创建者、所在侧、生命周期与可见范围
 
-表里有两处值得先记住。第一，常驻的四项（`param_data`、`grad_data`、主参数分片、Adam 状态）就是第一章那笔 12 字节 / 参数的账，它们在整个训练期间不还给分配器，所以 Megatron 的显存曲线很平。第二，`param.grad` 和激活队列才是随 step 起落的部分，显存峰值在它们身上。
+**说明**：
+
+1. 常驻的四项（`param_data`、`grad_data`、主参数分片、Adam 状态）就是第一章那笔 12 字节 / 参数的账，它们在整个训练期间不还给分配器，所以 Megatron 的显存曲线很平。
+2. `param.grad` 和激活队列才是随 step 起落的部分，显存峰值在它们身上。
 
 > [!NOTE] Java 经验参照：一大块内存加若干视图
 >
@@ -171,7 +174,7 @@ torchrun --nproc_per_node 8 pretrain_gpt.py \
   --distributed-timeout-minutes 30
 ```
 
-脚本参数分三组看：
+脚本参数分三组：
 
 - **模型形状**：`--num-layers`、`--hidden-size`、`--ffn-hidden-size`、注意力头数与 K/V 头数，决定每层矩阵尺寸；`--swiglu`、RMSNorm、RoPE 和无 bias 指定模型结构。
 - **并行与批次**：TP=2、PP=2、`--sequence-parallel`；`--use-distributed-optimizer` 打开 ZeRO-1，两个 `--overlap-*` 让梯度 reduce-scatter / 参数 all-gather 与计算重叠。`--global-batch-size 16`、micro-batch=1、DP=2 决定每个 DP 副本每 step 有 8 个 micro-batch。
@@ -186,7 +189,7 @@ torchrun --nproc_per_node 8 pretrain_gpt.py \
 
 ## 五、进程组
 
-TP、DP、PP 是三种不同的组，同一张卡会同时属于这三个组。真正的 rank 列表由并行度与 rank 顺序一起决定。先看玩具里的 8 卡例子：
+TP、DP、PP 是三种不同的组，同一张卡会同时属于这三个组。真正的 rank 列表由并行度与 rank 顺序一起决定。玩具里的 8 卡例子：
 
 ```text title="groups toy：world=8, TP=2, DP=2, PP=2"
 TP: [[0, 1], [2, 3], [4, 5], [6, 7]]
@@ -220,8 +223,6 @@ PP: [[0, 4], [1, 5], [2, 6], [3, 7]]
 </details>
 
 ## 六、源码导读
-
-导读从模型层、buffer、优化器再走到训练循环。目录地图先给出每个对象所在的位置。
 
 ### 1. 目录地图
 
@@ -257,11 +258,11 @@ Table: Megatron Core 的目录地图：文件、主要对象与本文对应位�
 **直觉**：Megatron 把列切、行切和它们的反向通信写成 `autograd.Function`。02《并行策略全景》的[列切 / 行切图](/parallelism-strategies-which-state-to-shard.html#三张量并行与序列并行)和 [f / g 共轭图](/parallelism-strategies-which-state-to-shard.html#三张量并行与序列并行)先把矩阵形状画出来。这里看参数如何带着切分信息进入优化器。
 
 
-这里 $$N_t$$ 表示 TP 组的卡数。列切、行切和矩阵形状的推导见 02《并行策略全景》。`tensor_parallel/layers.py` 的 `ColumnParallelLinear`（权重按输出维切、`gather_output` 控制是否 all-gather 输出）与 `RowParallelLinear`（权重按输入维切、`input_is_parallel` 表示输入已分布、输出 all-reduce 或 reduce-scatter），以及 `mappings.py` 里每种通信作为一个 `autograd.Function` 出现、前向与反向互为共轭。这里补两点与"参数的一生"有关的细节。
+这里 $$N_t$$ 表示 TP 组的卡数。列切、行切和矩阵形状的推导见 02《并行策略全景》。`tensor_parallel/layers.py` 的 `ColumnParallelLinear`（权重按输出维切、`gather_output` 控制是否 all-gather 输出）与 `RowParallelLinear`（权重按输入维切、`input_is_parallel` 表示输入已分布、输出 all-reduce 或 reduce-scatter），以及 `mappings.py` 里每种通信作为一个 `autograd.Function` 出现、前向与反向互为共轭。与"参数的一生"有关的细节有两点。
 
-第一，TP 分片的参数是**普通的 `nn.Parameter`**，形状就是切开后的形状（`ColumnParallelLinear.weight` 是 `[out/N_t, in]`），只是多了几个属性：`set_tensor_model_parallel_attributes()` 在参数上标 `tensor_model_parallel=True`、`partition_dim`、`partition_stride`。checkpoint、优化器、梯度裁剪靠这些属性知道哪些参数是切开的（裁剪时只算一次）、哪些是 TP 组内复制的（LayerNorm、bias 等，`param_is_not_tensor_parallel_duplicate()` 判断）。这和 DTensor 用 placement 携带同样信息形成对照。
+1、TP 分片的参数是**普通的 `nn.Parameter`**，形状就是切开后的形状（`ColumnParallelLinear.weight` 是 `[out/N_t, in]`），只是多了几个属性：`set_tensor_model_parallel_attributes()` 在参数上标 `tensor_model_parallel=True`、`partition_dim`、`partition_stride`。checkpoint、优化器、梯度裁剪靠这些属性知道哪些参数是切开的（裁剪时只算一次）、哪些是 TP 组内复制的（LayerNorm、bias 等，`param_is_not_tensor_parallel_duplicate()` 判断）。这和 DTensor 用 placement 携带同样信息形成对照。
 
-第二，`LinearWithGradAccumulationAndAsyncCommunication` 这个 `autograd.Function` 的名字点出了 Megatron 的两个优化：**梯度累积融合**（`gradient_accumulation_fusion`，权重梯度直接累加进一个外部 fp32 buffer `weight.main_grad`，而不是先生成 `weight.grad` 再加）和**异步通信**（反向里对输入的梯度 all-reduce 与对权重的梯度 GEMM 重叠）。`main_grad` 这个属性是下一节 DDP 与 buffer 的接口：它是 `_ParamAndGradBuffer` 里一段 fp32 内存的视图。
+2、`LinearWithGradAccumulationAndAsyncCommunication` 这个 `autograd.Function` 的名字点出了 Megatron 的两个优化：**梯度累积融合**（`gradient_accumulation_fusion`，权重梯度直接累加进一个外部 fp32 buffer `weight.main_grad`，而不是先生成 `weight.grad` 再加）和**异步通信**（反向里对输入的梯度 all-reduce 与对权重的梯度 GEMM 重叠）。`main_grad` 这个属性是下一节 DDP 与 buffer 的接口：它是 `_ParamAndGradBuffer` 里一段 fp32 内存的视图。
 
 
 
@@ -382,7 +383,7 @@ Table: 一个 bf16 参数的一生：Megatron
 
 **直觉**：`pretrain()` 建模型与优化器；`train()` 设回调；每个 `train_step()` 先清梯度、执行调度、更新参数，再调度学习率。
 
-训练循环里这三个阶段的职责可以这样记：
+训练循环里这三个阶段的职责：
 
 - `pretrain()`：初始化并行组、模型、优化器、数据迭代器。
 - `train()`：把 DDP 的同步回调交给调度函数，循环调用 `train_step()`。
@@ -413,7 +414,11 @@ pretrain()
       post_training_step_callbacks() / checkpoint_and_decide_exit()
 ```
 
-三点值得注意。第一，`train_step()` 被 `rerun_state_machine.should_run_forward_backward()` 的 while 循环包着——这是 09《容错与弹性》[「SDC 与确定性」](/fault-tolerance-and-elastic-training.html#九sdc-与确定性)一节讲的重跑机制的入口，正常情况下只跑一次。第二，调度函数不知道 DDP 的存在，它通过 `config` 上的四个回调（`no_sync_func`、`grad_sync_func`、`param_sync_func`、`finalize_model_grads_func`）与 DDP 交互，所以 `schedules.py` 能在没有 DDP 的场合（推理、测试）复用。第三，`training_log()` 在 `--log-memory-to-tensorboard` 时直接读 `torch.cuda.memory_stats()` 的 `reserved_bytes.all.current`、`allocated_bytes.all.current`、`allocated_bytes.all.peak` 写 TensorBoard——本篇练手项目的 `probe_memory.py` 读的是同一组键。
+**说明**：
+
+1. `train_step()` 被 `rerun_state_machine.should_run_forward_backward()` 的 while 循环包着——这是 09《容错与弹性》[「SDC 与确定性」](/fault-tolerance-and-elastic-training.html#九sdc-与确定性)一节讲的重跑机制的入口，正常情况下只跑一次。
+2. 调度函数不知道 DDP 的存在，它通过 `config` 上的四个回调（`no_sync_func`、`grad_sync_func`、`param_sync_func`、`finalize_model_grads_func`）与 DDP 交互，所以 `schedules.py` 能在没有 DDP 的场合（推理、测试）复用。
+3. `training_log()` 在 `--log-memory-to-tensorboard` 时直接读 `torch.cuda.memory_stats()` 的 `reserved_bytes.all.current`、`allocated_bytes.all.current`、`allocated_bytes.all.peak` 写 TensorBoard——本篇练手项目的 `probe_memory.py` 读的是同一组键。
 
 把第二点画成时序，重点看两处异步：reduce-scatter 在最后一个 micro-batch 的反向里发出、在 `finalize_model_grads` 里等；all-gather 在 `optimizer.step()` 里发出、在**下一个** step 的前向 pre-hook 里等。调度函数与 DDP 之间没有直接引用，只有四个回调和两个 hook：
 
@@ -463,7 +468,7 @@ sequenceDiagram
 
 **2、PyTorch 的 FSDP2，`--use-torch-fsdp2` 打开。** `distributed/torch_fully_sharded_data_parallel.py` 直接用 PyTorch 的 `fully_shard`，但 `arguments.py` 里列了一串不兼容项：不支持 PP、EP、分布式优化器、梯度累积融合。
 
-两条路径合起来说明一件事：Megatron 长期"只做 ZeRO-1，其余靠 TP/PP"的立场在松动——当模型能用 FSDP 放下时，FSDP 比 PP 少一个气泡问题、比 TP 少一个 NVLink 约束，Megatron 也需要这个选项。这与 torchtitan 从 FSDP2 出发是同一个方向的两端。
+两条路径合起来说明：Megatron 长期"只做 ZeRO-1，其余靠 TP/PP"的立场在松动——当模型能用 FSDP 放下时，FSDP 比 PP 少一个气泡问题、比 TP 少一个 NVLink 约束，Megatron 也需要这个选项。这与 torchtitan 从 FSDP2 出发是同一个方向的两端。
 
 
 
@@ -498,7 +503,7 @@ cooldown: for i in range(num_warmup_microbatches):
 
 点对点在 `p2p_communication.py` 的 `P2PCommunicator` 类：`_communicate()` 把"发给 next / 发给 prev / 从 next 收 / 从 prev 收"四种需求打包成一次 `batch_isend_irecv`（`_batched_p2p_ops()`，或 `_p2p_ops()` 逐个发），所以 `send_forward_recv_backward()` 是**一次**通信调用而不是两次——这是 1F1B 稳态里每步只有一次同步点的关键。
 
-还有两个辅助函数值得记住：
+另外还有两个辅助函数：
 
 1. `deallocate_output_tensor()` 在 output 发出后把它的 storage 释放，只留一个空壳给 autograd 图——下游 stage 已经拿到数据，本地只需要在反向时接收梯度。这一步由 `ModelParallelConfig.deallocate_pipeline_outputs` 控制，默认关闭，`schedules.py` 里每次调用都带上这个开关。
 2. `custom_backward()` 绕过 `torch.autograd.backward` 对 output 形状的检查，直接调 `Variable._execution_engine.run_backward`，这样上面那个空壳才能作为反向的起点。

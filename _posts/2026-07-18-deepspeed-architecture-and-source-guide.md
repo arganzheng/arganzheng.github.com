@@ -47,7 +47,7 @@ flowchart TB
     STEP -- "下一个 step 的前向 hook 按需再取回" --> FWD
 ```
 
-逐个节点：
+**说明**：
 
 - **`deepspeed.zero.Init`**（[第六章第 4 节](#4-stage-3ds_tensor-与-hook)）：上下文管理器，在每个 `nn.Module` 构造结束时拦截，把参数切成 $$N_d$$ 段，本 rank 只留 `ds_tensor`，完整模型从不在一张卡上出现。
 - **进程组**（[第五章](#五进程组groupspy-的委托与自建)）：`deepspeed.initialize(mpu=...)` 传进来的对象接管模型并行的分组，没传时 DP 组就是整个 world 的克隆——ZeRO 切的 $$N_d$$ 就是这一组的大小。
@@ -59,13 +59,13 @@ flowchart TB
 - **`engine.backward(loss)`**（[第六章第 3 节](#3-stage-1--2扁平分区)、[第 4 节](#4-stage-3ds_tensor-与-hook)）：反向再取回一次参数，梯度攒进 bucket 后 reduce-scatter，每个 rank 只留自己那一段。
 - **`engine.step()`**（[第六章第 6 节](#6-训练循环forward--backward--step)）：只在梯度累积边界真的更新；更新后不把参数拼回来，留给下一个 step 的前向 hook。
 
-先看 train-ledger 的 8 卡配置：ZeRO-3、DP=8，模型形状沿用[《Megatron-LM》](/megatron-lm-architecture-and-source-guide.html#一总览)的 Llama 3.2 1B（$$L=16$$、$$h=2048$$、$$f=8192$$、$$v=128256$$，总计约 1,498,482,688 个参数）。下面这张 ZeRO-3 分片图画的是每卡常驻什么，以及算到某一层 k 时完整参数从哪里来。
+train-ledger 的 8 卡配置：ZeRO-3、DP=8，模型形状沿用[《Megatron-LM》](/megatron-lm-architecture-and-source-guide.html#一总览)的 Llama 3.2 1B（$$L=16$$、$$h=2048$$、$$f=8192$$、$$v=128256$$，总计约 1,498,482,688 个参数）。下面这张 ZeRO-3 分片图画的是每卡常驻什么，以及算到某一层 k 时完整参数从哪里来。
 
 ![上排是 W_k 的 8 个常驻分片；下排是前向 pre-hook all-gather 后，每卡临时持有的完整 bf16 W_k](/img/in-post/deepspeed-f1-8-gpus-zero3.svg)
 
 上排每个 rank 的色条是同一个权重 $$W_k$$ 的 1/8 切片；下面三行分别是 bf16 `ds_tensor`、bf16 梯度分区、fp32 主参数与 Adam 的 $$m,v$$，每份也各占 1/8。前向 pre-hook 把 8 片拼成完整 $$W_k$$，所以下排 8 张卡暂时都有一整份 bf16 权重；算完即 release，回到上排状态。
 
-这 8 张卡上的一个 step 可以按六步读：
+这 8 张卡上的一个 step 分六步：
 
 1. `zero.Init` 在构造时把每个参数切成 $$N_d$$ 段，本 rank 只留一段进 `ds_tensor`，`param.data` 换为空壳。
 2. 前向到某一层时，pre-forward hook 把该层参数 all-gather 回完整 bf16 权重。
@@ -144,7 +144,7 @@ DeepSpeed 的对象按从下到上的依赖关系读。下面这张依赖关系�
 
 Table: DeepSpeed 的核心对象：谁创建、活在哪一侧、活多久、谁能看见
 
-对着表看三级的差别：
+从表里看三级的差别：
 
 1. **Stage 1 只切 `single_partition_of_fp32_groups` 那一行。** 参数（`bit16_groups_flat`）和梯度在每张卡上都是整份，归约是 all-reduce，`grads_in_partition` 里只是顺便把本 rank 分区的梯度拷成连续内存。
 2. **Stage 2 多切梯度。** bucket 归约后只保留本 rank 分区的那一段，其余 `param.grad` 立即释放。
@@ -184,7 +184,7 @@ train-ledger 里的练手配置是 ZeRO-3、DP 8，模型形状沿用同一个 L
 }
 ```
 
-JSON 键分四组看：
+JSON 键分四组：
 
 - **批次**：`train_micro_batch_size_per_gpu` × `gradient_accumulation_steps` × DP 数推出 `train_batch_size`（这里 1 × 2 × 8 = 16），`train_batch_size` 本身省略不写。
 - **精度与优化器**：`bf16.enabled` 决定模型 dtype，也连带决定默认的梯度累积 dtype（本文第一章的字节账）；`optimizer` 段建 AdamW，`gradient_clipping` 在 step 里做裁剪。
@@ -305,13 +305,14 @@ flowchart TB
 所以 DeepSpeed 的「ZeRO 优化器」是一个**优化器包装类**：它接管用户优化器的 `param_groups`，把里面的参数替换成分片；ZeRO 的一切——分片、hook、通信——都在这个包装类里，engine 只在 `backward()` 与 `step()` 里调用它。这与 Megatron（DDP 负责梯度通信、优化器负责参数分片与 all-gather，两个类）和 torchtitan（FSDP 负责一切通信、优化器是普通的）都不同。三种「谁持有分片、谁发起通信」的归属画在一起（黄色 = 分片与集合通信所在的类）：
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 215}}}%%
 %% 图：三个框架的分工：Megatron 是 DDP + DistributedOptimizer 两个类，DeepSpeed 是 ZeRO 优化器包装类，torchtitan 是 FSDP 负责一切通信
 flowchart TB
     subgraph MG["Megatron Core"]
         direction TB
         MG_S["<b>schedules.py</b><br/>经 4 个回调驱动 DDP"]
-        MG_D["<b>DistributedDataParallel</b><br/>_ParamAndGradBuffer<br/>梯度 hook / reduce-scatter<br/>执行参数 all-gather"]
-        MG_O["<b>DistributedOptimizer</b><br/>fp32 主参数 $$1/N_d$$ 分片<br/>Adam 后发起 all-gather"]
+        MG_D["<b>DistributedDataParallel</b><br/>• _ParamAndGradBuffer<br/>• 梯度 hook<br/>• reduce-scatter<br/>• 执行参数 all-gather"]
+        MG_O["<b>DistributedOptimizer</b><br/>• fp32 主参数 $$1/N_d$$ 分片<br/>• Adam 后发起 all-gather"]
         MG_M["<b>模型层：core/transformer</b><br/>必须用它的层写"]
         MG_S --> MG_D
         MG_D <--> MG_O
@@ -320,8 +321,8 @@ flowchart TB
     end
     subgraph DS["DeepSpeed"]
         direction TB
-        DS_E["<b>DeepSpeedEngine</b><br/>forward / backward / step<br/>判断梯度累积边界"]
-        DS_Z["<b>ZeRO 优化器包装类</b><br/>stage_1_and_2 / stage3<br/>分片 + hook + 全部通信"]
+        DS_E["<b>DeepSpeedEngine</b><br/>• forward<br/>• backward<br/>• step<br/>• 判断梯度累积边界"]
+        DS_Z["<b>ZeRO 优化器包装类</b><br/>• stage_1_and_2 / stage3<br/>• 分片<br/>• hook<br/>• 全部通信"]
         DS_U["<b>用户 optimizer</b><br/>只看到 fp32 分区"]
         DS_M["<b>任意 nn.Module，零侵入</b><br/>Stage 3 下参数是空壳"]
         DS_E --> DS_Z
@@ -332,8 +333,8 @@ flowchart TB
     subgraph TT["torchtitan"]
         direction TB
         TT_T["<b>Trainer.train_step</b><br/>无显式集合通信"]
-        TT_F["<b>fully_shard（FSDP2）</b><br/>hook 内 unshard / reshard<br/>reduce-scatter，全部通信"]
-        TT_O["<b>torch.optim.AdamW</b><br/>普通优化器，更新 fp32 分片"]
+        TT_F["<b>fully_shard（FSDP2）</b><br/>• hook 内 unshard / reshard<br/>• reduce-scatter，全部通信"]
+        TT_O["<b>torch.optim.AdamW</b><br/>• 普通优化器<br/>• 更新 fp32 分片"]
         TT_M["<b>Module 协议 + ShardingConfig</b><br/>参数是 DTensor"]
         TT_T --> TT_F
         TT_T --> TT_O

@@ -34,13 +34,13 @@ updated: 2026-09-20
 
 ### 1. 四种状态与一张卡
 
-先把问题摆出来：Llama 3 的 8B，最小的那一档，bf16 混合精度加 Adam、按 Megatron 默认的 fp32 累加梯度，四种状态加上一层一层算出来的激活，再放一点非张量开销，是多少？
+Llama 3 的 8B，最小的那一档，bf16 混合精度加 Adam、按 Megatron 默认的 fp32 累加梯度，四种状态加上一层一层算出来的激活，再放一点非张量开销，是多少？
 
 ![Llama 3 8B 的显存账放进一张 80 GB H100：bf16 参数 2N、fp32 梯度 4N、fp32 主参数 4N、Adam m 4N、Adam v 4N 合计 18N = 144.5 GB，加上激活与 logits 42.8 GB、非张量开销约 10 GiB，堆叠条约 198 GB，超出 80 GB 容量线约 118 GB](/img/in-post/training-state-budget-overview.svg)
 
 图中每段数字的单位是 GB（10^9 字节）。「8B」是取整的叫法，Llama 3 8B 实际有 8,030,261,248 个参数，约 8.03B，所以 bf16 参数是 2 字节 × 8.03B = 16.06 GB，四舍五入就是 16.1；fp32 的四段同理，4 × 8.03 = 32.1 GB。
 
-常驻状态 144.5 GB、激活 42.8 GB、非张量开销约 10 GiB，合计约 198 GB——一张 80 GB 的卡装它的三分之一都勉强。所以"一张卡装不下"不是比喻，是这一根堆叠条超出容量线两倍多的字面事实。后面每一篇做的事都可以在这张图上标出来：ZeRO 是把右边四段按 DP 切到别的卡上，TP/PP 是把每一段按张量或按层切开，重计算是把激活那一段换成再算一次，offload 是把它们暂时挪到内存。在展开这些之前，先把这根条上每一块是什么讲清楚。
+常驻状态 144.5 GB、激活 42.8 GB、非张量开销约 10 GiB，合计约 198 GB——一张 80 GB 的卡装它的三分之一都勉强。所以"一张卡装不下"不是比喻，是这一根堆叠条超出容量线两倍多的字面事实。后面每一篇做的事都可以在这张图上标出来：ZeRO 是把右边四段按 DP 切到别的卡上，TP/PP 是把每一段按张量或按层切开，重计算是把激活那一段换成再算一次，offload 是把它们暂时挪到内存。
 
 训练引擎围绕状态组织。一个训练任务在任一时刻持有的全部数据可以归成四类：
 
@@ -73,8 +73,6 @@ Table: 训练的四种状态及其字节数
 | FLOP 的账 | step 时间下限 = tokens/step × FLOP/token ÷ (卡数 × 峰值 FLOPS)<br/>MFU = step 时间下限 ÷ 实测 step 时间 |
 
 Table: 字节的账与 FLOP 的账
-
-把两本账各画成一句话，就是下面这张图：
 
 ![两本账：左边字节账（状态 + 激活 + 开销 ≤ 每卡可用显存约 70 GiB，8B 的 16N = 128.5 GB 单卡放不下）；右边 FLOP 账（tokens/step × FLOP/token ÷ 卡数 × 峰值 = step 下限，70B 4M token 1024 卡下限 1.86 s，实测 4.5 s 即 MFU 41.3%）](/img/in-post/training-state-two-ledgers.svg)
 
@@ -123,7 +121,7 @@ $$N$$ 由第八章的 `ledger/model.py` 按每层 $$2h^2 + 2h\cdot h_{kv} + 3hf 
 
 ### 4. 本文的章节安排
 
-章节顺序就是这两本账的计算顺序。字节一侧先认清对象（有哪几样、各活多久），再逐项算字节（常驻、激活、张量之外的开销），最后与每卡可用显存比大小；FLOP 一侧先定出每 token 的运算量，除以卡数与峰值得到 step 时间的下限，再用下限与实测之比得到 MFU。一张图就是这条主线：
+章节顺序就是这两本账的计算顺序。字节一侧先认清对象（有哪几样、各活多久），再逐项算字节（常驻、激活、张量之外的开销），最后与每卡可用显存比大小；FLOP 一侧先定出每 token 的运算量，除以卡数与峰值得到 step 时间的下限，再用下限与实测之比得到 MFU。
 
 ```mermaid
 %% 图：从模型规格与硬件两个数字到显存结论与 MFU 的记账主线
@@ -155,7 +153,7 @@ flowchart TB
     NEXT -. "改变激活与通信，回到同一笔账" .-> ST
 ```
 
-逐个节点：
+**说明**：
 
 - **输入：模型规格与一张卡的两个数字**（[第一章](#一总览)）：七个形状参数加两个硬件数，本篇所有结论都只从它们推。
 - **状态清单与生命周期**（[第二章](#二四种状态与它们在一个-step-内的生命周期)）：十几个有名字的对象，哪几样常驻、哪几样瞬态、峰值各在一个 step 的哪一刻。
@@ -184,7 +182,7 @@ Table: 本文的章节安排
 
 ### 1. 每种状态是什么
 
-先看全景：四种状态按"常驻还是瞬态"分成两列，一个 step 里的前向、反向、优化器更新和 cast 把它们串成一个循环。
+四种状态按"常驻还是瞬态"分成两列，一个 step 里的前向、反向、优化器更新和 cast 把它们串成一个循环。
 
 ![四种状态的全景](/img/in-post/training-state-four-states-overview.svg)
 
@@ -223,9 +221,12 @@ Table: 本文的章节安排
 
 Table: 本篇涉及的对象：谁创建、活在哪一侧、活多久、谁能看见
 
-表里有两件事值得先记住。第一，**同一类状态可能有多个对象**：梯度就有瞬态的 bf16 `param.grad` 与常驻的 fp32 `main_grad` 两个，字节账算的是后者。第二，**"活在 GPU 上"不等于"在 PyTorch 分配器里"**：CUDA context 与 NCCL buffer 都是直接 `cudaMalloc` 的，`torch.cuda.memory_reserved()` 看不到它们，这是[第五章](#五显存之外为什么-80-gb-只有-70-多-gb-可用)那十来个 GiB 的来源。
+**说明**：
 
-拿一个最小的例子看「谁用谁」。一个两层网络，批次里的样本按行排：
+1. **同一类状态可能有多个对象**：梯度就有瞬态的 bf16 `param.grad` 与常驻的 fp32 `main_grad` 两个，字节账算的是后者。
+2. **"活在 GPU 上"不等于"在 PyTorch 分配器里"**：CUDA context 与 NCCL buffer 都是直接 `cudaMalloc` 的，`torch.cuda.memory_reserved()` 看不到它们，这是[第五章](#五显存之外为什么-80-gb-只有-70-多-gb-可用)那十来个 GiB 的来源。
+
+「谁用谁」的一个最小**例子**：一个两层网络，批次里的样本按行排：
 
 $$H = XW_1 + b_1,\qquad A = \mathrm{ReLU}(H),\qquad Z = AW_2 + b_2$$
 
@@ -253,7 +254,7 @@ Table: 反向每一步需要的量与必须从前向存下的中间结果
 
 本系列说「激活」都指第③种；常见说法「激活 = a = f(z)」只是第②种狭义口径，按它算会漏掉约 8 成显存。
 
-把激活和梯度按层拆开，就能看清这种互补是怎么来的。下图以 4 层为例，每一行是一层，横轴是一个 step 的时间槽：
+激活和梯度的互补可以按层拆开来看。下图以 4 层为例，每一行是一层，横轴是一个 step 的时间槽：
 
 ![激活与梯度逐层的生命周期](/img/in-post/training-state-activation-grad-lifecycle.svg)
 
@@ -263,15 +264,17 @@ Table: 反向每一步需要的量与必须从前向存下的中间结果
 
 ### 2. 一个 step 的时间线
 
-把四种状态在一个 step 内的占用画出来（单卡、无并行、$$m = 1$$；曲线的形状由 `01_state_toys.py timeline` 在一个 L=8 的小模型上真量出来——`saved_tensors_hooks` 记激活进出、`post-accumulate` hook 记每块梯度到账，纵轴再按 8B 的表格数字线性换算）：
+下图是四种状态在一个 step 内的占用（单卡、无并行、$$m = 1$$；曲线的形状由 `01_state_toys.py timeline` 在一个 L=8 的小模型上真量出来——`saved_tensors_hooks` 记激活进出、`post-accumulate` hook 记每块梯度到账，纵轴再按 8B 的表格数字线性换算）：
 
 ![四种状态在一个 step 内的显存占用随时间的变化：bf16 参数 2N 与 fp32 主参数加 Adam m、v 12N 是两条常驻的水平带；激活在前向阶段逐层堆高、在反向阶段逐层释放，峰在前向末；梯度在反向阶段逐层填满、在 optimizer.step() 后清零，峰在反向末。曲线形状来自 toy 的 saved_tensors_hooks 与梯度 hook，纵轴按 8B 尺寸换算](/img/in-post/training-state-step-timeline.svg)
 
-三点值得注意。第一，**峰值不在同一时刻**：激活的峰值在前向结束处，梯度的峰值在反向结束处，两者不同时达到最大。所以"参数 + 梯度 + 优化器状态 + 激活"简单相加是一个**保守的**上界；精确的峰值是 $$\max(\text{前向末}, \text{反向末})$$，取决于激活总量与梯度总量谁大。对大模型、小 micro-batch，激活往往比梯度小（70B、$$b = 1$$、有 FlashAttention 时 180 GB 激活对 141 GB 梯度——差不多），所以上界通常不算太保守。
+**说明**：
 
-第二，**优化器步骤自己有临时显存**：Adam 更新时要读 $$m$$、$$v$$、梯度、主参数，写回 $$m$$、$$v$$、主参数，再把 fp32 主参数 cast 成 bf16 覆盖计算参数。融合的 Adam kernel（`apex` / `torch._fused_adamw_`）几乎不需要额外空间；非融合的 foreach 实现可能为一组参数分配一份临时值。这是 Megatron 的 `compute_activation_memory_without_sp()` 最后乘 1.05 的那 5% 的一部分（第四章）。
+**1、峰值不在同一时刻**：激活的峰值在前向结束处，梯度的峰值在反向结束处，两者不同时达到最大。所以"参数 + 梯度 + 优化器状态 + 激活"简单相加是一个**保守的**上界；精确的峰值是 $$\max(\text{前向末}, \text{反向末})$$，取决于激活总量与梯度总量谁大。对大模型、小 micro-batch，激活往往比梯度小（70B、$$b = 1$$、有 FlashAttention 时 180 GB 激活对 141 GB 梯度——差不多），所以上界通常不算太保守。
 
-第三，**梯度累积不改变峰值**：$$m > 1$$ 时前 $$m - 1$$ 个 micro-batch 的反向把梯度累加进同一块 buffer，激活在每个 micro-batch 的反向后释放，所以每个 micro-batch 的峰值形状与上图相同，只是梯度那一层从第二个 micro-batch 起一直是满的。这就是为什么**激活的账按一个 micro-batch 算**（本篇的 $$b$$ 都是 micro-batch 大小），而 global batch 只影响 step 时间不影响显存——直到流水线并行让多个 micro-batch 同时在途（[《并行策略全景》](/parallelism-strategies-which-state-to-shard.html)的[「流水线并行」](/parallelism-strategies-which-state-to-shard.html#五流水线并行)一章）。
+**2、优化器步骤自己有临时显存**：Adam 更新时要读 $$m$$、$$v$$、梯度、主参数，写回 $$m$$、$$v$$、主参数，再把 fp32 主参数 cast 成 bf16 覆盖计算参数。融合的 Adam kernel（`apex` / `torch._fused_adamw_`）几乎不需要额外空间；非融合的 foreach 实现可能为一组参数分配一份临时值。这是 Megatron 的 `compute_activation_memory_without_sp()` 最后乘 1.05 的那 5% 的一部分（第四章）。
+
+**3、梯度累积不改变峰值**：$$m > 1$$ 时前 $$m - 1$$ 个 micro-batch 的反向把梯度累加进同一块 buffer，激活在每个 micro-batch 的反向后释放，所以每个 micro-batch 的峰值形状与上图相同，只是梯度那一层从第二个 micro-batch 起一直是满的。这就是为什么**激活的账按一个 micro-batch 算**（本篇的 $$b$$ 都是 micro-batch 大小），而 global batch 只影响 step 时间不影响显存——直到流水线并行让多个 micro-batch 同时在途（[《并行策略全景》](/parallelism-strategies-which-state-to-shard.html)的[「流水线并行」](/parallelism-strategies-which-state-to-shard.html#五流水线并行)一章）。
 
 ### 3. 三框架里每种状态存在哪
 
@@ -285,7 +288,7 @@ Table: 反向每一步需要的量与必须从前向存下的中间结果
 
 Table: 三框架里每种状态存在哪
 
-三者的每参数字节在 16–18 之间，差别只在**梯度用 bf16 还是 fp32**，以及**fp32 主参数是"另一份"还是"参数本身"**。torchtitan 的做法值得单独说一句：FSDP2 的分片参数就是 fp32 的，`MixedPrecisionPolicy(param_dtype=bfloat16)` 让 all-gather 出来的完整参数是 bf16 临时副本，前向后释放；所以它没有"两份常驻参数"，bf16 那 2 字节只在当前层存在。三种安排的常驻字节数不同，但**全部落在 16N 到 18N 的区间**（再除以各自的分片度），这就是下一章要推导的数。
+三者的每参数字节在 16–18 之间，差别只在**梯度用 bf16 还是 fp32**，以及**fp32 主参数是"另一份"还是"参数本身"**。torchtitan 里，FSDP2 的分片参数就是 fp32 的，`MixedPrecisionPolicy(param_dtype=bfloat16)` 让 all-gather 出来的完整参数是 bf16 临时副本，前向后释放；所以它没有"两份常驻参数"，bf16 那 2 字节只在当前层存在。三种安排的常驻字节数不同，但**全部落在 16N 到 18N 的区间**（再除以各自的分片度），这就是下一章要推导的数。
 
 ## 三、混合精度的字节账：16 与 18
 
@@ -297,7 +300,7 @@ bf16 有 8 位指数、7 位尾数，能表示的相对精度约 $$2^{-8} \appro
 
 ### 2. 16 字节的推导
 
-先拿一个具体的矩阵把这笔账走一遍，数字小到可以用纸笔核对。一个 $$1024 \times 1024$$ 的线性层权重有 $$2^{20} = 1{,}048{,}576$$ 个参数，bf16 混合精度 + Adam 下它在显存里有五份：
+**例子**：一个 $$1024 \times 1024$$ 的线性层权重有 $$2^{20} = 1{,}048{,}576$$ 个参数，bf16 混合精度 + Adam 下它在显存里有五份：
 
 | 这一份是什么 | 精度 | 每参数字节 | 这个矩阵占多少 |
 |---|---|---:|---:|
@@ -397,7 +400,11 @@ def num_bytes_per_parameter(data_parallel_size):
 
 Table: 三档模型的常驻状态
 
-三个结论。第一，**8B 在一张 80 GB 的卡上也放不下**——128 GB 的常驻状态，还没算激活；"单卡训 8B"只能靠 ZeRO/FSDP 把它切到至少两张卡，或者把优化器状态 offload 到 CPU。第二，70B 的 1.13 TB 是 14 张 H100 的显存总和，即便切得毫无浪费也至少要 15 张卡起步。第三，405B 的 6.49 TB 就是[《分布式 checkpoint》](/distributed-checkpoint-format-async-save-and-resharding.html)里 checkpoint 的大小量级——checkpoint 里存参数与优化器状态（bf16 参数其实可以从 fp32 主参数恢复，所以严格说是 $$12N$$ 到 $$14N$$），一次要落盘 5–6 TB。
+**结论**：
+
+1. **8B 在一张 80 GB 的卡上也放不下**——128 GB 的常驻状态，还没算激活；"单卡训 8B"只能靠 ZeRO/FSDP 把它切到至少两张卡，或者把优化器状态 offload 到 CPU。
+2. 70B 的 1.13 TB 是 14 张 H100 的显存总和，即便切得毫无浪费也至少要 15 张卡起步。
+3. 405B 的 6.49 TB 就是[《分布式 checkpoint》](/distributed-checkpoint-format-async-save-and-resharding.html)里 checkpoint 的大小量级——checkpoint 里存参数与优化器状态（bf16 参数其实可以从 fp32 主参数恢复，所以严格说是 $$12N$$ 到 $$14N$$），一次要落盘 5–6 TB。
 
 这张表是[《并行策略全景》](/parallelism-strategies-which-state-to-shard.html)的起点：所有并行策略都在回答"这几 TB 放到哪里"。
 
@@ -432,7 +439,7 @@ $$
 
 Table: 每层为反向保留的张量与每 token 字节
 
-这张表里的每一项都是"面积"：按每 token 字节数把一层的激活画成比例条，就能看出大头在哪：
+这张表里的每一项都是"面积"，下图按每 token 字节数把一层的激活画成比例条：
 
 ![一层 Transformer 激活的逐项面积：34sbh 部分（注意力、MLP、LayerNorm 各项）只占小头，5as²b 的注意力分数矩阵占大头并以灰色斜线标出——FlashAttention 不物化它](/img/in-post/training-state-activation-breakdown.svg)
 
@@ -472,21 +479,22 @@ Table: 每层为反向保留的张量与每 token 字节
 34 这个系数里，**24 是可以被张量并行切开的**（Q、K、V、PV 输出、GELU 前后的 MLP 中间态——按头或按列分布在 TP 卡上），**10 是切不开的**（两个 LayerNorm 的输入 4h、注意力与 MLP 的输入各 2h、两个 dropout mask 各 1h——每张 TP 卡上都是完整的），这是[《并行策略全景》](/parallelism-strategies-which-state-to-shard.html)的[「张量并行与序列并行」](/parallelism-strategies-which-state-to-shard.html#三张量并行与序列并行)一章里 "10 + 24/t" 的来源。把这些被保留的张量标在一层的数据通路上（每个节点标的是**该算子为反向保留的输入/输出**，蓝色可被 TP 切开、橙色每张 TP 卡都完整保留）：
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：一层为反向保留的激活：橙色六项 10h 切不开，蓝色四个节点 24h 可按 TP 切开，softmax 一项是 5as
 flowchart TB
     subgraph attn["LayerNorm 1 + 注意力块：保留 13h + 5as"]
         LN1["<b>LayerNorm 1</b><br/>保留输入 2h"]
         QKV["<b>Q/K/V 投影</b><br/>保留输入 2h"]
         SC["<b>$$QK^T$$</b><br/>保留 Q、K 共 4h"]
-        SM["<b>softmax + attn dropout</b><br/>保留 softmax 输出 2as、mask 1as、dropout 输出 2as"]
-        PV["<b>PV → 输出投影</b><br/>保留 V 2h、输出投影的输入 2h"]
+        SM["<b>softmax + attn dropout</b><br/>• 保留 softmax 输出 2as<br/>• 保留 mask 1as<br/>• 保留 dropout 输出 2as"]
+        PV["<b>PV → 输出投影</b><br/>• 保留 V 2h<br/>• 保留输出投影的输入 2h"]
         DO1["<b>输出 dropout</b><br/>保留 mask 1h"]
         LN1 --> QKV --> SC --> SM --> PV --> DO1
     end
     subgraph mlp["LayerNorm 2 + MLP 块：保留 21h"]
         LN2["<b>LayerNorm 2</b><br/>保留输入 2h"]
         FC1["<b>第一个线性层 h→4h</b><br/>保留输入 2h"]
-        GE["<b>GELU → 第二个线性层 4h→h</b><br/>保留 GELU 输入 8h、第二个线性层的输入 8h"]
+        GE["<b>GELU → 第二个线性层 4h→h</b><br/>• 保留 GELU 输入 8h<br/>• 保留第二个线性层的输入 8h"]
         DO2["<b>dropout</b><br/>保留 mask 1h"]
         LN2 --> FC1 --> GE --> DO2
     end
@@ -587,7 +595,7 @@ PyTorch 不为每个张量调用 `cudaMalloc`——那太慢，而且会与 NCCL
 
 Table: caching allocator 的三个数
 
-三个数是层层包含的关系，哪些东西落在哪一层、哪些根本不经过 allocator，画出来是这样：
+三个数是层层包含的关系，哪些东西落在哪一层、哪些根本不经过 allocator，见下图：
 
 ![三个数的包含关系与每一块的典型大小：最外层是驱动看到的本进程占用（上限约 79.6 GiB）；其中 CUDA context + 库 kernel（0.5–1 GiB）与 NCCL buffer（1–3 GiB）由 cudaMalloc 直接分配、不在 reserved 里；reserved 是 allocator 持有的全部 segment，内含 allocated（bf16 参数 2N、梯度 2N/4N、优化器状态 12N、激活约 34sbhL 加 logits、库 workspace 0.2–0.5 GiB）以及缓存的空闲 block 与碎片（reserved 的 5–15%）；另留 2–4 GiB 的 OOM 安全边际](/img/in-post/training-state-memory-nesting.svg)
 
@@ -657,22 +665,23 @@ $$
 \text{FLOP/token} \approx 6N
 $$
 
-三个 GEMM 各自读什么、写什么，画出来也顺带解释了第四章"为什么每个线性层的输入要保留到反向"——wgrad 要用它：
+三个 GEMM 各自读什么、写什么，见下图；它也解释了第四章"为什么每个线性层的输入要保留到反向"——wgrad 要用它：
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：每参数每 token 6 FLOP：前向一个 GEMM 2 FLOP，反向 dgrad 与 wgrad 各 2 FLOP，wgrad 要读保留的 x
 flowchart TB
     subgraph fwd["前向：1 个 GEMM，每参数 2 FLOP"]
-        Xin["输入 x #91;tokens, n#93;<br/>保留到反向（这就是激活）"]
-        W["权重 W #91;n, k#93;<br/>bf16 计算参数"]
-        Y["输出 y = x W #91;tokens, k#93;<br/>2nk FLOP / token"]
+        Xin["<b>输入 x #91;tokens, n#93;</b><br/>保留到反向（这就是激活）"]
+        W["<b>权重 W #91;n, k#93;</b><br/>bf16 计算参数"]
+        Y["<b>输出 y = x W #91;tokens, k#93;</b><br/>2nk FLOP / token"]
         Xin --> Y
         W --> Y
     end
     subgraph bwd["反向：2 个 GEMM，每参数 4 FLOP"]
         dY["上游梯度 $$\partial y$$ #91;tokens, k#93;"]
-        dX["<b>dgrad：$$\partial x = \partial y \, W^T$$</b><br/>2nk FLOP / token，传给前一层"]
-        dW["<b>wgrad：$$\partial W = x^T \partial y$$</b><br/>2nk FLOP / token，累加进梯度 buffer"]
+        dX["<b>dgrad：$$\partial x = \partial y \, W^T$$</b><br/>• 2nk FLOP / token<br/>• 传给前一层"]
+        dW["<b>wgrad：$$\partial W = x^T \partial y$$</b><br/>• 2nk FLOP / token<br/>• 累加进梯度 buffer"]
         dY --> dX
         dY --> dW
     end
@@ -685,7 +694,7 @@ flowchart TB
     class W,dW wt;
 ```
 
-把这一段画成数据流更直观：wgrad 要读前向保留的 x，这正是第四章"激活为什么留到反向"的原因。
+同一段画成数据流：wgrad 要读前向保留的 x，这正是第四章"激活为什么留到反向"的原因。
 
 ![6N 的来历：前向一个 GEMM 每参数 2 FLOP；反向 dgrad 与 wgrad 各一个 GEMM 各 2 FLOP；注意力另有 QK^T 与 PV 的 s^2 项](/img/in-post/training-state-flops-per-parameter.svg)
 
@@ -703,7 +712,10 @@ flowchart TB
 
 </details>
 
-两个读数各说明一件事：实测 / 6N = 0.90，差在输入 embedding 查表不是 GEMM、以及因果 mask 下分数矩阵只做一半；实测 / (6·N_gemm + 全 mask 注意力项) = 0.999——6N 的口径只要补上 $$N_{\text{GEMM}}$$ 与注意力项，和硬件真实执行的 GEMM 工作量在小模型尺度上精确对应。
+两个读数各说明一件事：
+
+1. 实测 / 6N = 0.90，差在输入 embedding 查表不是 GEMM、以及因果 mask 下分数矩阵只做一半。
+2. 实测 / (6·N_gemm + 全 mask 注意力项) = 0.999——6N 的口径只要补上 $$N_{\text{GEMM}}$$ 与注意力项，和硬件真实执行的 GEMM 工作量在小模型尺度上精确对应。
 
 严格地说，这里的参数数应是**参与 GEMM 的参数数** $$N_{\text{GEMM}}$$。三类参数分别这样处理：
 
@@ -789,7 +801,10 @@ $$
 
 PaLM 同时定义了 **Hardware FLOPs Utilization（HFU）**：硬件实际执行的 FLOP（含重计算）与峰值之比。两者的分子只差重计算那一项。PaLM 选 MFU 作为报告口径的理由是：HFU 依赖实现——开了全量重计算，硬件多执行 1/3 的 FLOP，HFU 就"好看"了 1/3，但训练一个 token 的**时间**没有变快——而 MFU 只依赖模型与硬件，是可以跨系统、跨实现比较的数。
 
-这个定义有两个容易忽略的约定。第一，"峰值 FLOPS"用**dense** 的标称值（H100 bf16 989 TFLOPS，不是带结构化稀疏的 1979）。第二，模型 FLOP 是否包含注意力的 $$s^2$$ 项没有统一惯例：PaLM 附录 B 的公式包含它，很多工程报告直接用 $$6N$$。$$s = 8192$$ 时两者差 6%（70B），报告 MFU 时应注明口径。本系列一律用带因果注意力项的精确值，与 Megatron 的 `num_floating_point_operations()` 一致。
+这个定义有两个约定：
+
+1. "峰值 FLOPS"用**dense** 的标称值（H100 bf16 989 TFLOPS，不是带结构化稀疏的 1979）。
+2. 模型 FLOP 是否包含注意力的 $$s^2$$ 项没有统一惯例：PaLM 附录 B 的公式包含它，很多工程报告直接用 $$6N$$。$$s = 8192$$ 时两者差 6%（70B），报告 MFU 时应注明口径。本系列一律用带因果注意力项的精确值，与 Megatron 的 `num_floating_point_operations()` 一致。
 
 ### 2. 重计算：HFU 上升，MFU 不变
 
@@ -817,7 +832,7 @@ Table: MFU 与 HFU 的差别
 
 ### 3. 同一个例子算两遍
 
-70B、1024 张 H100、global batch 4M token，实测 step 时间 4.5 s。先把两个口径的分子画出来——同一个 step，MFU 与 HFU 只在"算不算重计算"上不同：
+70B、1024 张 H100、global batch 4M token，实测 step 时间 4.5 s。下图是两个口径的分子——同一个 step，MFU 与 HFU 只在"算不算重计算"上不同：
 
 ![MFU 与 HFU 的分子：模型需要的计算（MFU 分子）加选择性重计算的一小块，或全量重计算的一整段（HFU 分子）；同一例子 MFU 41.3%、HFU 42.3% 或 55.1%](/img/in-post/training-state-mfu-vs-hfu.svg)
 
@@ -853,7 +868,7 @@ Table: 选择性重计算下的额外 FLOP
 
 ### 4. 参考水平
 
-有了定义，可以给出几个公开的锚点（全部为论文报告值）：
+几个公开的锚点（全部为论文报告值）：
 
 | 来源 | 硬件 | 利用率 | 口径说明 |
 |---|---|---|---|
@@ -867,7 +882,7 @@ Table: 公开报告的 MFU 参考水平
 
 从这几个数得到本系列反复使用的判断标准：**千卡 H100 上 dense 模型做到 40% 以上是好成绩；做不到 30% 说明有明确的问题**（气泡、通信未重叠、重计算过度、数据等待、straggler 之一或几个）。[《千卡配置实战》](/thousand-gpu-configuration-and-mfu-tuning.html)的[「MFU 损失的七项拆解」](/thousand-gpu-configuration-and-mfu-tuning.html#六mfu-损失的七项拆解)就是把 41% 与 30% 之间的差逐项归因。
 
-一个附带的观察：Llama 3 的 405B 从 8K 卡到 16K 卡 MFU 只掉了 2 个点（43% → 41%），说明 DP 的通信在 16K 卡上仍然基本被反向藏住了——这是[《并行策略全景》](/parallelism-strategies-which-state-to-shard.html)里"DP 通信量与 $$N_d$$ 无关"的一个实证。
+Llama 3 的 405B 从 8K 卡到 16K 卡 MFU 只掉了 2 个点（43% → 41%），说明 DP 的通信在 16K 卡上仍然基本被反向藏住了——这是[《并行策略全景》](/parallelism-strategies-which-state-to-shard.html)里"DP 通信量与 $$N_d$$ 无关"的一个实证。
 
 ### 5. Megatron 的 TFLOP/s/GPU 日志
 
@@ -1262,7 +1277,13 @@ $ python cli.py --model 70b --precision bf16-fp32grad
   params  141.11 GB  grads  282.21 GB  optim  846.64 GB  resident    1.27 TB
 ```
 
-几点说明。`ModelSpec.params` 按 Llama 结构（GQA、SwiGLU、RMSNorm、不共享的输入输出 embedding）计，与 Megatron `compute_weight_and_optimizer_memory()` 的结构公式是同一套算法的简化版（没有 MoE / MLA / MTP 分支）。`state_bytes()` 的 `precision` 字符串对应第三章的四种组合，`"bf16"` 是 16 字节，`"bf16-fp32grad"` 是 Megatron 默认的 18 字节。`activation_bytes_per_layer()` 用的是论文的 34 而不是 Megatron 的 $$18 + 4f/h$$——两者对 $$f = 4h$$ 相同，对 Llama 3 的 $$f = 3.5h$$ 差 6%，本系列统一用 34 以便与论文对照。`flops_per_token()` 的 `causal=True` 与 Megatron 一致；`recompute_factor()` 的 `"selective"` 只算注意力分数的重算，与 FlashAttention 内建的重算是同一项。这个脚本没有并行维度：它算的是"整个模型放在一张无限大的卡上"的账。[《并行策略全景》](/parallelism-strategies-which-state-to-shard.html)给它加上 TP/PP/DP/CP/EP 与 ZeRO 级别，回答这 1.13 TB 怎么切、切了之后每 step 要搬多少字节。
+**说明**：
+
+- `ModelSpec.params` 按 Llama 结构（GQA、SwiGLU、RMSNorm、不共享的输入输出 embedding）计，与 Megatron `compute_weight_and_optimizer_memory()` 的结构公式是同一套算法的简化版（没有 MoE / MLA / MTP 分支）。
+- `state_bytes()` 的 `precision` 字符串对应第三章的四种组合，`"bf16"` 是 16 字节，`"bf16-fp32grad"` 是 Megatron 默认的 18 字节。
+- `activation_bytes_per_layer()` 用的是论文的 34 而不是 Megatron 的 $$18 + 4f/h$$——两者对 $$f = 4h$$ 相同，对 Llama 3 的 $$f = 3.5h$$ 差 6%，本系列统一用 34 以便与论文对照。
+- `flops_per_token()` 的 `causal=True` 与 Megatron 一致；`recompute_factor()` 的 `"selective"` 只算注意力分数的重算，与 FlashAttention 内建的重算是同一项。
+- 这个脚本没有并行维度：它算的是"整个模型放在一张无限大的卡上"的账。[《并行策略全景》](/parallelism-strategies-which-state-to-shard.html)给它加上 TP/PP/DP/CP/EP 与 ZeRO 级别，回答这 1.13 TB 怎么切、切了之后每 step 要搬多少字节。
 
 > **每种并行都在"复制"和"切分"之间做交换：复制多占显存，切分多花通信。给定一个模型和一个集群的拓扑，每个维度的通信量是多少、走哪条链路、和计算能不能重叠？**
 

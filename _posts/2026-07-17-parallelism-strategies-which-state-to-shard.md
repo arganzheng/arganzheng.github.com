@@ -59,8 +59,6 @@ Table: 五个原语的每卡通信量
 
 ### 2. 并行是状态的放置方案
 
-把四种状态、六种并行放在同一张图上：
-
 | 系 | 策略 | 参数 | 梯度 | 优化器状态 | 激活 | 主要通信（每卡每 step） |
 |---|---|---|---|---|---|---|
 | <span style="white-space:nowrap">数据并行系</span> | DP (DDP) | 复制 | 复制→归约 | 复制 | 按 batch 切（天然） | 梯度 all-reduce ≈ 2N |
@@ -75,9 +73,9 @@ Table: 五个原语的每卡通信量
 
 Table: 六种并行各切哪种状态
 
-读这张表的方式：**每一行"切"的格子越多，显存越省；每一个"切"都对应一种通信**。
+**每一行"切"的格子越多，显存越省；每一个"切"都对应一种通信**。
 
-把表格画成图：每个格子是这一行对这一种状态的处理——实心圆是切分、空心圆是复制、橙色是"部分切分或临时拼全"；列底是这种并行的主要通信与链路。
+下图是同一张表：每个格子是这一行对这一种状态的处理——实心圆是切分、空心圆是复制、橙色是"部分切分或临时拼全"；列底是这种并行的主要通信与链路。
 
 ![四种训练状态在六种并行下的切分与主通信](/img/in-post/parallelism-states-grid.svg)
 
@@ -90,7 +88,7 @@ Table: 六种并行各切哪种状态
 - **PP**（[第五章](#五流水线并行)）：三个状态按层切，同样不产生通信，代价是 stage 之间传激活和**气泡**。
 - **EP**（[第六章](#六专家并行)）：只切专家那部分参数，通信形态换成 all-to-all，量随路由结果和负载不均浮动。
 
-这张图还揭示了另一件事：**数据并行系（DP/ZeRO/FSDP）与模型并行系（TP/SP/PP/CP/EP）是正交的**，表里第一列就是这个分组：
+从这张图还能看出，**数据并行系（DP/ZeRO/FSDP）与模型并行系（TP/SP/PP/CP/EP）是正交的**，表里第一列就是这个分组：
 
 - 数据并行系决定"同一个参数的几份副本之间如何分工"：副本之间切的是数据，ZeRO 再把副本之间重复的状态分掉。
 - 模型并行系决定"一份模型如何被切开"：按矩阵的列 / 行（TP）、按层（PP）、按序列（CP）、按专家（EP）。
@@ -98,7 +96,7 @@ Table: 六种并行各切哪种状态
 
 SP 不单独占一维：它复用 TP 的进程组，参数、梯度、优化器状态都跟着 TP 切，只是把 TP 在层边界处仍然完整的那部分激活也按序列切开，所以放在模型并行系、紧跟 TP。CP 和 EP 的卡数也不另乘：CP 对参数来说是副本（梯度在 DP × CP 上归约），EP 的卡从 DP 里划出。
 
-同一套切法在推理侧也用（[《Multi-GPU：一张卡不够时如何扩展？》](/multi-gpu-scaling-strategies.html)里的 TP / PP / EP / DP），但账完全不同，因为**推理只有两种状态**——权重与 KV cache——没有梯度、没有优化器状态、没有为反向保存的激活。把两边放在一张表里对照，能看清每种并行在训练里多出来的那部分是什么：
+同一套切法在推理侧也用（[《Multi-GPU：一张卡不够时如何扩展？》](/multi-gpu-scaling-strategies.html)里的 TP / PP / EP / DP），但账完全不同，因为**推理只有两种状态**——权重与 KV cache——没有梯度、没有优化器状态、没有为反向保存的激活。下表对照两边，看每种并行在训练里多出来的那部分是什么：
 
 | 策略 | 训练侧切什么、代价是什么（本篇） | 推理侧切什么、代价是什么 | 差别的来源 |
 |---|---|---|---|
@@ -111,7 +109,7 @@ SP 不单独占一维：它复用 TP 的进程组，参数、梯度、优化器�
 
 Table: 训练侧与推理侧并行策略的对照
 
-一句话概括：**推理侧的并行是本篇的子集**——去掉所有与梯度、优化器状态有关的行和列，剩下的就是《Multi-GPU：一张卡不够时如何扩展？》讨论的东西；反过来，推理侧对延迟的极端敏感（decode 每步只算一个 token）是本篇用不上的约束。两篇都需要理解的读者，建议先读本篇把"四种状态"看全，再看那一篇里哪两种消失了。本篇专注训练侧，即"状态有四种、每一种怎么切"。
+**推理侧的并行是本篇的子集**——去掉所有与梯度、优化器状态有关的行和列，剩下的就是《Multi-GPU：一张卡不够时如何扩展？》讨论的东西；反过来，推理侧对延迟的极端敏感（decode 每步只算一个 token）是本篇用不上的约束。两篇都需要理解的读者，建议先读本篇把"四种状态"看全，再看那一篇里哪两种消失了。本篇专注训练侧，即"状态有四种、每一种怎么切"。
 
 **能亲手跑的部分**：本篇二到六章各有一段"亲手验证"，用 `torch.distributed` 的 gloo 后端在**一台笔记本的 4 个 CPU 进程**之间真的做 all-reduce / reduce-scatter / all-gather / all-to-all / send-recv——语义与 NCCL 在 GPU 之间完全一样，只是慢——把并行版的结果与单进程算一遍的参考值逐格对数。脚本是 [`ai-learning-labs/large-scale-training/02_parallelism_toys.py`](https://github.com/arganzheng/ai-learning-labs/blob/main/large-scale-training/02_parallelism_toys.py)，全部跑完十秒，不需要 GPU。文中贴的输出都是它跑出来的。
 
@@ -258,7 +256,7 @@ ZeRO-3    2    2     4      0     24     48   3.0  0.0e+00
 
 Table: ZeRO-3 通信量从 2N 到 3N 的逐项
 
-把四级放到同一条 step 时间轴上，通信落在哪个阶段一眼可见：
+下图把四级放到同一条 step 时间轴上，标出通信落在哪个阶段：
 
 ![四级 ZeRO 在一个 step 里的通信](/img/in-post/parallelism-zero-step-comm.svg)
 
@@ -269,9 +267,9 @@ Table: ZeRO-3 通信量从 2N 到 3N 的逐项
 
 所以这次 all-gather 并没有消失，而是从 ZeRO-1/2 的"step 之后"挪到了 ZeRO-3 的"下一步前向"；ZeRO-3 净增的只有反向前的再一次 all-gather。如果前向后**不释放**参数（FSDP 的 `reshard_after_forward=False`），反向那次 all-gather 也省掉，通信回到 $$2N$$，代价是完整的 bf16 参数 $$2N$$ 常驻——这时它的显存是 $$2N + 14N/N_d$$，与 ZeRO-2 相同。**ZeRO-3 的 $$3N$$ 是用 $$1N$$ 的通信换 $$2N(1 - 1/N_d)$$ 的显存**。
 
-另一点：这 $$3N$$ 的每一份都能重叠。前向的 all-gather 可以预取（算第 $$i$$ 层时 all-gather 第 $$i+1$$ 层），反向同样；reduce-scatter 与 DP 一样跟着反向走。所以 ZeRO-3 在带宽充足时 step 时间接近 DP，只是"带宽充足"的门槛比 DP 高 50%。
+这 $$3N$$ 的每一份都能重叠。前向的 all-gather 可以预取（算第 $$i$$ 层时 all-gather 第 $$i+1$$ 层），反向同样；reduce-scatter 与 DP 一样跟着反向走。所以 ZeRO-3 在带宽充足时 step 时间接近 DP，只是"带宽充足"的门槛比 DP 高 50%。
 
-把四级放到 4 张卡上画出来，哪一级切了哪种状态一眼可见：
+下图把四级放到 4 张卡上，标出哪一级切了哪种状态：
 
 ![四级 ZeRO 下每张卡持有的参数、梯度与优化器状态](/img/in-post/parallelism-zero-stages.svg)
 
@@ -314,7 +312,7 @@ Table: 70B、N_d = 64 下各 ZeRO 级别的每卡显存与通信
 
 ### 5. FSDP1 与 FSDP2：FlatParameter 与 per-parameter DTensor
 
-FSDP 是 ZeRO-3 在 PyTorch 里的原生实现，有两代。两代的差别在"按什么切"，先看一个例子：一个 wrap 单元里只有两个参数，W 形状 [4, 4]、b 形状 [4]，切到 2 张卡上。
+FSDP 是 ZeRO-3 在 PyTorch 里的原生实现，有两代。两代的差别在"按什么切"。**例子**：一个 wrap 单元里只有两个参数，W 形状 [4, 4]、b 形状 [4]，切到 2 张卡上。
 
 ![FSDP1 的 FlatParameter 切分与 FSDP2 的逐参数 Shard(0) 切分](/img/in-post/parallelism-fsdp1-vs-fsdp2.svg)
 
@@ -370,7 +368,7 @@ ZeRO-3 的 $$3N$$ 通信全在 DP 组上；当 $$N_d$$ 跨越几十个节点时�
 
 Table: HSDP 的显存、通信与链路
 
-它的取舍很直接：把大头 $$3N$$ 挪到快链路上，跨节点只剩 $$2N/N_s$$，代价是显存只省 $$N_s$$ 倍。70B 用 $$N_s = 8$$ 每卡要 141 GB，放不下；$$N_s = 64$$ 才是 17.6 GB。所以 HSDP 的 $$N_s$$ 是"刚好放得下"的最小值，不是越小越好。FSDP2 里 HSDP 由传入的 2D `DeviceMesh` 决定：`fully_shard(module, mesh=mesh_2d)` 时参数 placement 为 `(Replicate(), Shard(0))`，`_fsdp_common.py` 的 `HSDPMeshInfo` 同时持有 shard 与 replicate 两个进程组；`_fsdp_api.py` 的 `DataParallelMeshDims` 则允许在一个更高维的 SPMD mesh 上指定哪些维是 shard、哪些是 replicate。
+它的取舍是：把大头 $$3N$$ 挪到快链路上，跨节点只剩 $$2N/N_s$$，代价是显存只省 $$N_s$$ 倍。70B 用 $$N_s = 8$$ 每卡要 141 GB，放不下；$$N_s = 64$$ 才是 17.6 GB。所以 HSDP 的 $$N_s$$ 是"刚好放得下"的最小值，不是越小越好。FSDP2 里 HSDP 由传入的 2D `DeviceMesh` 决定：`fully_shard(module, mesh=mesh_2d)` 时参数 placement 为 `(Replicate(), Shard(0))`，`_fsdp_common.py` 的 `HSDPMeshInfo` 同时持有 shard 与 replicate 两个进程组；`_fsdp_api.py` 的 `DataParallelMeshDims` 则允许在一个更高维的 SPMD mesh 上指定哪些维是 shard、哪些是 replicate。
 
 ## 三、张量并行与序列并行
 
@@ -387,7 +385,7 @@ Table: HSDP 的显存、通信与链路
 
 Table: 列切与行切的对比
 
-用一个能在纸上算完的例子把两种切法走一遍。$$N_t = 2$$，输入 $$X = [1, 2]$$（1 个 token、$$h = 2$$），两个权重矩阵
+两种切法的**例子**：$$N_t = 2$$，输入 $$X = [1, 2]$$（1 个 token、$$h = 2$$），两个权重矩阵
 
 $$
 A = \begin{pmatrix} 1 & 2 \\ 3 & 4 \end{pmatrix},\qquad
@@ -404,7 +402,12 @@ $$
 
 Table: 2×2 例子里列切与行切的每卡计算
 
-两点在数字里看得很清楚：列切的输出 $$Y_i$$ 就是行切需要的输入——**中间不用任何通信就接上了**；行切各卡算出的是**部分和**（$$[7, 0]$$ 和 $$[0, 20]$$ 单独看都不对），必须相加才是答案，这就是 all-reduce 的来源。如果 A 和 B 之间有一个逐元素的激活函数（ReLU、GELU），它作用在 $$Y_i$$ 上与作用在完整 $$Y$$ 上结果相同，所以不影响这个结论。
+从数字里能看到两点：
+
+1. 列切的输出 $$Y_i$$ 就是行切需要的输入——**中间不用任何通信就接上了**。
+2. 行切各卡算出的是**部分和**（$$[7, 0]$$ 和 $$[0, 20]$$ 单独看都不对），必须相加才是答案，这就是 all-reduce 的来源。
+
+如果 A 和 B 之间有一个逐元素的激活函数（ReLU、GELU），它作用在 $$Y_i$$ 上与作用在完整 $$Y$$ 上结果相同，所以不影响这个结论。
 
 Megatron-LM（Shoeybi et al. 2019）的洞见是把两者**配对**：MLP 的第一个线性层列切、第二个行切。列切的输出 $$Y_i$$ 正好是行切需要的按列分布的输入 $$X_i$$，中间的 GELU 是逐元素的、不需要完整向量——于是整个 MLP 只在末尾做一次 all-reduce。注意力同理：Q/K/V 投影列切（每卡持 $$a/N_t$$ 个头，头之间的计算天然独立），输出投影行切，末尾一次 all-reduce。
 
@@ -697,7 +700,7 @@ Step 8: 0REDUCE_GRAD 1REDUCE_GRAD 2REDUCE_GRAD 3REDUCE_GRAD
 
 </details>
 
-表里的三组数在正文各处用到：$$p = 16, m = 16$$ 的 48% 与 $$m = 135$$ 的 10% 是上一段的结论；$$p = 16, m = 32, v = 8$$ 的 5.5% 是第七章长上下文档用的数字。下半张表值得逐行看：stage 3 在第 0 步做的是 F1 而不是 F0——1F1B 的调度表不是手工排的规律，是 `Schedule1F1B` 按"warm-up 发多少个前向"的规则生成的，生成完交给运行时逐格执行。
+表里的三组数在正文各处用到：$$p = 16, m = 16$$ 的 48% 与 $$m = 135$$ 的 10% 是上一段的结论；$$p = 16, m = 32, v = 8$$ 的 5.5% 是第七章长上下文档用的数字。下半张表里，stage 3 在第 0 步做的是 F1 而不是 F0——1F1B 的调度表不是手工排的规律，是 `Schedule1F1B` 按"warm-up 发多少个前向"的规则生成的，生成完交给运行时逐格执行。
 
 ### 3. 1F1B：不减气泡，减显存
 
@@ -764,7 +767,7 @@ MoE 把每层的 FFN 换成 $$E$$ 个专家，每个 token 由路由器选 $$k$$
 
 ### 2. 一个 token 的旅程：路由 → dispatch → 专家 → combine
 
-先把一个 MoE 层在 EP 下的完整流程走一遍，再算通信量。用最小的例子：$$N_e = 2$$ 张卡、$$E = 4$$ 个专家（卡 0 持 E0、E1，卡 1 持 E2、E3）、每卡 3 个 token、$$k = 1$$（每个 token 只去一个专家，便于看清；$$k = 2$$ 时每个 token 复制两份，其余不变）。
+一个 MoE 层在 EP 下的完整流程，用最小的例子走一遍：$$N_e = 2$$ 张卡、$$E = 4$$ 个专家（卡 0 持 E0、E1，卡 1 持 E2、E3）、每卡 3 个 token、$$k = 1$$（每个 token 只去一个专家，便于看清；$$k = 2$$ 时每个 token 复制两份，其余不变）。
 
 ![EP 的 dispatch 与 combine：token 送到专家所在的卡再送回](/img/in-post/parallelism-ep-dispatch-combine.svg)
 
@@ -779,7 +782,7 @@ MoE 把每层的 FFN 换成 $$E$$ 个专家，每个 token 由路由器选 $$k$$
 
 Table: 一个 token 在 MoE 层的旅程
 
-④ 里每个专家的 GEMM 都很小（例子里 1–2 个 token；真实训练里每专家几十到几千个 token），所以实现上把一张卡上所有专家的 GEMM 打包成一个 **grouped GEMM**（一次 kernel 启动、按段处理），而不是逐个专家发 kernel——这是 MoE 的算力效率问题，本篇只记住它存在。
+④ 里每个专家的 GEMM 都很小（例子里 1–2 个 token；真实训练里每专家几十到几千个 token），所以实现上把一张卡上所有专家的 GEMM 打包成一个 **grouped GEMM**（一次 kernel 启动、按段处理），而不是逐个专家发 kernel——这是 MoE 的算力效率问题，本篇不展开。
 
 **反向**走完全相同的路、方向相反：损失对 $$y$$ 的梯度经过 ⑥ 的加权 → 经 ⑤ 的反向（一个 dispatch 形状的 all-to-all）回到专家所在的卡 → 专家的两个 GEMM 反向，得到**专家权重的梯度**（只在持有它的卡上，不需要任何归约——与 TP 一样"免费"）与对输入的梯度 → 经 ③ 的反向（一个 combine 形状的 all-to-all）回到 token 原来的卡。所以每层前向 2 次、反向 2 次 all-to-all，与 TP 的 2 + 2 次 all-reduce 对称。all-to-all 的反向是"split 互换的 all-to-all"这件事，本章第 7 节的代码里就是十行。
 
@@ -897,7 +900,7 @@ EP 前向与「每个 token 自己算」的最大误差（各进程）: ['0.0e+0
 EP 本地专家梯度与完整梯度的最大误差（各进程）  : ['9.5e-07', '4.8e-07', '4.8e-07', '4.8e-07']
 ```
 
-三件事在输出里同时看到：
+输出里能看到三件事：
 
 1. 每个进程**发出**的都是 32 个（16 token × 2），**收到**的却从 13 到 42——这就是 $$\rho$$。
 2. dispatch 矩阵的每一列之和就是每个进程收到的数，第 2 列最小，因为进程 2 的两个专家（E4、E5）冷门。
@@ -927,7 +930,10 @@ EP 本地专家梯度与完整梯度的最大误差（各进程）  : ['9.5e-07'
 
 Table: 并行策略五元组大表
 
-看这张表的两个维度。**按通信量**：TP 最大、DP/ZeRO 次之（但只与 $$N_{\text{local}}$$ 成正比、与 $$N_d$$ 无关）、CP 与 EP 视模型而定、PP 最小。**按链路要求**：TP 与 EP 在关键路径上必须快链路；CP（Ring）、PP、DP 都能重叠，可以跨节点。
+从两个维度看这张表：
+
+- **按通信量**：TP 最大、DP/ZeRO 次之（但只与 $$N_{\text{local}}$$ 成正比、与 $$N_d$$ 无关）、CP 与 EP 视模型而定、PP 最小。
+- **按链路要求**：TP 与 EP 在关键路径上必须快链路；CP（Ring）、PP、DP 都能重叠，可以跨节点。
 
 ### 2. 组合顺序：TP → CP → PP → DP 及原因
 
@@ -945,10 +951,11 @@ Table: 多维并行的组合顺序
 每一步都是一个"放得下吗"的判断，放不下就在当前维度上加，直到 PP 的气泡不可接受时才改用 ZeRO-3/FSDP 兜底：
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：并行组合顺序 TP → CP → PP → DP：每步都是「放得下吗」的判断，PP 气泡不可接受时改用 ZeRO-3 / FSDP
 flowchart TB
     S["给定模型 N、序列 s、集群 N 卡（节点内 8 卡 NVLink）"] --> Q1{"一层的参数 + 层内激活<br/>放得进一张卡？"}
-    Q1 -->|"否"| T["TP = 2..8，锁在节点内，SP 随手打开<br/>上限：8 卡 与 $$h/N_t$$ 的 GEMM 效率"]
+    Q1 -->|"否"| T["<b>TP = 2..8</b><br/>• 锁在节点内<br/>• SP 随手打开<br/>• 上限：8 卡 与 $$h/N_t$$ 的 GEMM 效率"]
     Q1 -->|"是"| T1["TP = 1"]
     T --> Q2{"TP/SP 切完后一层激活<br/>仍放不下（s 很长）？"}
     T1 --> Q2
@@ -958,8 +965,8 @@ flowchart TB
     C1 --> Q3
     Q3 -->|"否，且 m 仍远大于 p"| P["<b>PP 加一档</b><br/>气泡 (p-1)/(vm) 随之上升"]
     P --> Q3
-    Q3 -->|"否，且气泡已不可接受"| Z["改用 ZeRO-3 / FSDP（或 HSDP）<br/>代替一部分 PP"]
-    Q3 -->|"是"| D["DP = $$N / (N_t N_c N_p)$$ 用满剩余的卡<br/>ZeRO-1 几乎总是打开（不花通信）"]
+    Q3 -->|"否，且气泡已不可接受"| Z["<b>改用 ZeRO-3 / FSDP（或 HSDP）</b><br/>代替一部分 PP"]
+    Q3 -->|"是"| D["<b>DP = $$N / (N_t N_c N_p)$$</b><br/>• 用满剩余的卡<br/>• ZeRO-1 几乎总是打开（不花通信）"]
     Z --> D
     classDef q fill:#fff3d6,stroke:#b58a1a;
     classDef act fill:#e3eefc,stroke:#3a6fb0;
@@ -971,9 +978,9 @@ flowchart TB
 
 为什么是这个顺序？TP 必须最内层，因为它的通信不可重叠、必须走 NVLink，节点内 8 张卡是唯一的候选。CP 其次：Ring 的 K/V 块流动可以跨节点，但它与 TP 组的相互作用最紧（K/V 块要除以 $$N_t$$），且它决定每卡的序列长度、进而决定后面所有维度的激活大小。PP 再外：它的通信量最小、可重叠、点对点，能放在最慢的链路上；它是**确定每卡显存能否放下参数**的最后一道闸。DP 最外：它不切模型，只是把整个模型（已被 TP/CP/PP 切好的一份）复制 $$N_d$$ 次；从状态的角度看，一个 DP 副本 = 一份完整模型，所以它逻辑上包着其他所有维度。
 
-要区分两件事：**逻辑嵌套**与**物理 rank 排布**。逻辑上 DP 最外，但在把 rank 映射到物理卡时，框架把**通信量最大、最不能等的维度放在编号最相邻（同节点）的卡上**，通信量最小、最能等的维度放在最远的卡上——Megatron `parallel_state.py` 的 `initialize_model_parallel()` 默认 rank 顺序是 `"tp-cp-ep-dp-pp"`（`RankGenerator` 按它生成各进程组）：TP 变化最快（同节点），PP 变化最慢（最远），DP 在两者之间。用一个小例子把这个顺序落到 rank 编号上：
+要区分两件事：**逻辑嵌套**与**物理 rank 排布**。逻辑上 DP 最外，但在把 rank 映射到物理卡时，框架把**通信量最大、最不能等的维度放在编号最相邻（同节点）的卡上**，通信量最小、最能等的维度放在最远的卡上——Megatron `parallel_state.py` 的 `initialize_model_parallel()` 默认 rank 顺序是 `"tp-cp-ep-dp-pp"`（`RankGenerator` 按它生成各进程组）：TP 变化最快（同节点），PP 变化最慢（最远），DP 在两者之间。
 
-TP = 4、DP = 2、PP = 2（CP = EP = 1），16 卡 = 2 节点 × 8，order `tp-cp-ep-dp-pp`，rank = tp + 4·dp + 8·pp——tp 变化最快、拿到相邻的 rank，pp 变化最慢、拿到最远的卡：
+**例子**：TP = 4、DP = 2、PP = 2（CP = EP = 1），16 卡 = 2 节点 × 8，order `tp-cp-ep-dp-pp`，rank = tp + 4·dp + 8·pp——tp 变化最快、拿到相邻的 rank，pp 变化最慢、拿到最远的卡：
 
 | 节点（链路） | pp | dp | tp = 0 | tp = 1 | tp = 2 | tp = 3 | 组 |
 |---|---|---|---|---|---|---|---|
@@ -1004,7 +1011,10 @@ Llama 3 论文（Dubey et al. 2024）给出的 405B 训练配置有三档（Tabl
 
 Table: Llama 3 405B 的状态放置
 
-最后一行说明了两件事：常驻状态只有 13 GB，80 GB 显存的大头是**在途激活**；以及为什么 405B 需要选择性重计算或更小的 $$v$$ 才能把激活压进 80 GB（[《千卡配置实战》](/thousand-gpu-configuration-and-mfu-tuning.html)）。
+最后一行说明了两件事：
+
+1. 常驻状态只有 13 GB，80 GB 显存的大头是**在途激活**；
+2. 为什么 405B 需要选择性重计算或更小的 $$v$$ 才能把激活压进 80 GB（[《千卡配置实战》](/thousand-gpu-configuration-and-mfu-tuning.html)）。
 
 **通信量**（global batch 16M token → 每 step 2048 个序列，每个 DP 副本 16 个，$$b = 1$$ 则 $$m = 16$$；6N 算力 $$3.9 \times 10^{22}$$ FLOP，16384 × 989 TFLOPS 标称 × 41% MFU 下 step 约 5.9 s）：
 
@@ -1056,7 +1066,7 @@ Table: 三框架对并行策略的覆盖
 
 ### 5. 原语 ↔ 并行对应表
 
-最后把通信原语与并行策略的对应关系收成一张表，本系列只用到这五个原语的语义与通信量：
+通信原语与并行策略的对应关系见下表，本系列只用到这五个原语的语义与通信量：
 
 | 原语 | 语义 | 每卡通信量 | 服务于 |
 |---|---|---|---|
@@ -1068,7 +1078,7 @@ Table: 三框架对并行策略的覆盖
 
 Table: 通信原语与并行策略的对应
 
-一个记法：**all-reduce 给复制的状态用，all-gather / reduce-scatter 给分片的状态用，all-to-all 给按路由或按维度转置的激活用，send/recv 给流水和环用**。看到一个训练任务的通信 profile 里各原语的占比，就能反推它的并行配置。
+可以这么记：**all-reduce 给复制的状态用，all-gather / reduce-scatter 给分片的状态用，all-to-all 给按路由或按维度转置的激活用，send/recv 给流水和环用**。看到一个训练任务的通信 profile 里各原语的占比，就能反推它的并行配置。
 
 ## 八、本文小结
 
@@ -1369,7 +1379,15 @@ if __name__ == "__main__":
         report(llama3_70b(), cfg)
 ```
 
-几点实现说明。通信量按第一章的口径计算：`coll_bytes` 返回每卡**发出**的字节数，all-reduce 用 $$2(n-1)/n$$、其余三个集合原语用 $$(n-1)/n$$。TP 的 all-gather + reduce-scatter 对与一次 all-reduce 等价，所以 SP 打开时只是把同一份量拆成两行记。CP 的 K/V 块用 `kv_heads`（GQA）并除以 TP；`ModelSpec` 若没有 `kv_heads` 字段则退化为 MHA。DP 一段用的是本卡的 $$N_{\text{local}}$$——TP/PP 切了之后 DP 组内交换的只是本卡那一份；`grad_replicas` 是 $$N_d \times N_c$$，因为 CP 各卡持有同一份参数。HSDP 通过 `hsdp_shard` 打开，多出一行组间 all-reduce。气泡率返回的是占总时间的份额 $$\frac{(p-1)/v}{m + (p-1)/v}$$。这里的激活估算只给一层、一个 micro-batch 的数，在途 micro-batch 数与重计算策略是 [《千卡配置实战》](/thousand-gpu-configuration-and-mfu-tuning.html) 的内容。
+**说明**：
+
+- 通信量按第一章的口径计算：`coll_bytes` 返回每卡**发出**的字节数，all-reduce 用 $$2(n-1)/n$$、其余三个集合原语用 $$(n-1)/n$$。
+- TP 的 all-gather + reduce-scatter 对与一次 all-reduce 等价，所以 SP 打开时只是把同一份量拆成两行记。
+- CP 的 K/V 块用 `kv_heads`（GQA）并除以 TP；`ModelSpec` 若没有 `kv_heads` 字段则退化为 MHA。
+- DP 一段用的是本卡的 $$N_{\text{local}}$$——TP/PP 切了之后 DP 组内交换的只是本卡那一份；`grad_replicas` 是 $$N_d \times N_c$$，因为 CP 各卡持有同一份参数。
+- HSDP 通过 `hsdp_shard` 打开，多出一行组间 all-reduce。
+- 气泡率返回的是占总时间的份额 $$\frac{(p-1)/v}{m + (p-1)/v}$$。
+- 这里的激活估算只给一层、一个 micro-batch 的数，在途 micro-batch 数与重计算策略是 [《千卡配置实战》](/thousand-gpu-configuration-and-mfu-tuning.html) 的内容。
 
 运行输出（`python -m ledger.parallel`，`ledger/model.py` 里的 `llama3_405b()` / `llama3_70b()` 是 [《训练任务的状态解剖》](/training-state-anatomy-memory-and-mfu.html) 定义的模型规格，`kv_heads=8`；字节数为二进制单位）：
 
