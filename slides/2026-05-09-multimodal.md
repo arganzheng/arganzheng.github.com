@@ -335,7 +335,7 @@ $$
 | FLOPs | **2.8 PFLOPs** | 14 TFLOPs |
 | 比值 | 200× | 1 |
 | 墙钟 | 相近——compute-bound 多步并行 | memory-bound 串行 decode |
-| 5 s 720p 视频 | ≈ 115K token、600 PFLOPs | |
+| 5 s 720p 视频 | ≈ 119K token、600 PFLOPs | |
 
 <!-- v -->
 
