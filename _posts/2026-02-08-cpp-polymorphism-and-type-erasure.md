@@ -2236,26 +2236,30 @@ flowchart TB
 
 ### 4. 从 `KernelFunction::call` 到 kernel 函数体
 
-CPU kernel 是怎么注册进去的？torchgen 生成的 `build/aten/src/ATen/RegisterCPU.cpp`（生成文件，模板在 `torchgen/dest/register_dispatch_key.py`）里，每个算子有一个包装函数和一行注册：
+CPU kernel 是怎么注册进去的？torchgen 生成的 `build/aten/src/ATen/RegisterCPU.cpp`（生成文件，模板在 `torchgen/dest/register_dispatch_key.py`）里，每个算子有一个包装函数和一行注册，`add` 的 CPU 版：
 
 ```cpp title="RegisterCPU.cpp 里的包装函数与 m.impl 注册"
 namespace {
 
 at::Tensor wrapper_CPU_add_Tensor(const at::Tensor & self, const at::Tensor & other, const at::Scalar & alpha) {
-  // ... 结构化 kernel 的 out 分配、TensorIterator 构建
-  return at::native::add(self, other, alpha);   // 概念上如此；结构化算子的实际展开更复杂
+  structured_ufunc_add_CPU_functional op;
+  op.meta(self, other, alpha);
+  op.impl(self, other, alpha, op.outputs_[0]);
+  return std::move(op.outputs_[0]);
 }
 
 } // anonymous namespace
 
 TORCH_LIBRARY_IMPL(aten, CPU, m) {
   m.impl("add.Tensor", TORCH_FN(wrapper_CPU_add_Tensor));
+  m.impl("add.out", TORCH_FN(wrapper_CPU_add_out_out));
+  m.impl("add_.Tensor", TORCH_FN(wrapper_CPU_add__Tensor));
 }
 ```
 
-（上面是按生成模板整理的示意，不是从构建目录里摘出的实际生成物；`m.impl("...", TORCH_FN(...))` 这一行的形式来自 `torchgen/dest/register_dispatch_key.py` 里 3.2 节引过的那段模板。）
+（摘自对 v2.10.0 源码树实际运行 `python -m torchgen.gen` 的输出，省略了 `structured_ufunc_add_CPU_functional` 的定义与另外两个包装函数，缩进有调整；`m.impl("...", TORCH_FN(...))` 这一行的形式来自 `torchgen/dest/register_dispatch_key.py` 里 3.2 节引过的那段模板。）
 
-顺着 6.5 节的 `CppFunction` 构造函数、6.3 节的 `makeFromUnboxedFunctor`，这一行注册产生的 `KernelFunction` 是：
+顺着 6.5 节的 `CppFunction` 构造函数、6.3 节的 `makeFromUnboxedFunctor`，`add.Tensor` 这一行注册产生的 `KernelFunction` 是：
 
 - `functor_` → 一个空的 `WrapFunctionIntoFunctor_<TORCH_FN_TYPE(wrapper_CPU_add_Tensor), ...>` 对象
 - `boxed_kernel_func_` → `&make_boxed_from_unboxed_functor<那个 functor 类型>::call`
