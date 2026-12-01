@@ -200,7 +200,7 @@ Table: 本文的章节安排
 它能扩展的另一个原因是**重叠**：反向传播是从最后一层往前算的，某一层的梯度算完就可以开始 all-reduce，不必等整个反向结束。DDP 把参数按反向顺序分成若干 bucket（默认 25 MiB 一桶，PyTorch 2.13.0 `torch/csrc/distributed/c10d/reducer.hpp` 的 `kDefaultBucketBytesCap`），一个桶内的梯度都就位就发出去。只要每层的通信时间小于该层的反向计算时间，DP 的通信就被完全藏住，step 时间与单卡一样。这个条件在 $$N_d$$ 增大时不会变差（通信量不随 $$N_d$$ 变），只在**计算变少**时变差——micro-batch 太小、或者模型被 TP/PP 切得太碎，每层的反向时间就盖不住它的梯度通信了。
 
 > [!NOTE] Java 经验参照：梯度 bucket 与批量刷盘
-> `BufferedOutputStream` 把零散的小写入攒在一个定长数组里，满了才真正落盘，用一次大 I/O 摊薄每次的固定开销。DDP 的梯度 bucket 是同一个结构：默认 25 MiB 一桶，装满即发，而攒的同时反向还在往前算，正好把通信叠在计算上。不一样的地方在"刷"这个动作——它是一次集合通信，组内每张卡都要对同一个桶一起发起，顺序也必须一致，所以 `DistributedDataParallel` 的文档要求各进程的参数注册顺序完全相同，归约按注册顺序的逆序进行（`torch/nn/parallel/distributed.py` 的类文档）；`BufferedOutputStream` 只有本地一方，什么时候 flush 没有对端在等。
+> `BufferedOutputStream` 把零散的小写入攒在一个定长数组里，满了才真正落盘，用一次大 I/O 摊薄每次的固定开销。DDP 的梯度 bucket 是同一个结构：默认 25 MiB 一桶，装满即发，而攒的同时反向还在往前算，正好把通信叠在计算上。不一样的地方在"刷"这个动作——它是一次集合通信，组内每张卡都要对同一个桶一起发起，顺序也必须一致，所以 `DistributedDataParallel` 的文档要求各进程的参数注册顺序完全相同（`torch/nn/parallel/distributed.py` 的类文档），默认配置下第一次迭代后还会按 rank 0 的梯度就位顺序重建桶（`Reducer::rebuild_buckets`）；`BufferedOutputStream` 只有本地一方，什么时候 flush 没有对端在等。
 
 ### 2. ZeRO-1 / ZeRO-2：切优化器状态与梯度，通信量不变
 
