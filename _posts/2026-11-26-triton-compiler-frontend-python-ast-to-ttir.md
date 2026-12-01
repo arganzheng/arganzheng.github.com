@@ -89,12 +89,13 @@ Table: 本文的章节安排
 原始的 Python 函数对象 `fn` 也保存着，但只用来取源码、全局变量和闭包变量。`JITFunction.__call__` 直接抛异常：`Cannot call @triton.jit'd outside of the scope of a kernel`——**它不可调用**。`matmul_kernel[grid]` 走的是 `__getitem__`，返回一个记住了 `grid` 的 lambda，lambda 调 `self.run(...)`。
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：JITFunction 保存什么：源码文本、KernelParam、cache_key、按设备的缓存；kernel[grid] 走 __getitem__ 到 run，直接调用抛异常
 flowchart LR
     src["<b>Python 源码文本</b><br/>（def 开始，无装饰器）"]
-    params["<b>KernelParam × 15</b><br/>名字 · 位置 · is_constexpr · do_not_specialize"]
+    params["<b>KernelParam × 15</b><br/>• 名字<br/>• 位置<br/>• is_constexpr<br/>• do_not_specialize"]
     hash["<b>cache_key</b><br/>源码 + 依赖的哈希"]
-    caches["device_caches#91;device#93;<br/>kernel_cache · binder · backend"]
+    caches["<b>device_caches#91;device#93;</b><br/>• kernel_cache<br/>• binder<br/>• backend"]
     jf["JITFunction"]
     jf --> src
     jf --> params
@@ -128,15 +129,16 @@ Table: 运行时参数与 constexpr 参数
 `JITFunction.run` 是每次 `kernel[grid](...)` 走的路：
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：JITFunction.run 的流程：binder 算出每个参数的 (type_str, spec_key) → 缓存 key 命中则直接 launch，否则打包成 ASTSource 交给 triton.compile
 flowchart TB
     args["实参：a, b, c, 1024, 2048, 512, strides…, BLOCK_M=128, …, num_warps=4, num_stages=3"]
-    binder["<b>binder(*args, **kwargs)</b><br/>对每个参数：(type_str, spec_key)<br/>constexpr 参数：(&quot;constexpr&quot;, 值)"]
+    binder["<b>binder(*args, **kwargs)</b><br/>• 对每个参数：(type_str, spec_key)<br/>• constexpr 参数：(&quot;constexpr&quot;, 值)"]
     key["compute_cache_key(specialization, options)"]
     hit{"kernel_cache#91;key#93; 命中？"}
     pack["_pack_args → signature · constexprs · attrs"]
     src["ASTSource(fn, signature, constexprs, attrs)"]
-    compile["triton.compile(src, target, options)<br/>（磁盘缓存再查一次，见《缓存、运行时与 AMD 对照》）"]
+    compile["<b>triton.compile(src, target, options)</b><br/>（磁盘缓存再查一次，见《缓存、运行时与 AMD 对照》）"]
     launch["kernel.run(grid, stream, …实参)"]
     args --> binder --> key --> hit
     hit -- "否" --> pack --> src --> compile --> launch
@@ -183,7 +185,7 @@ Table: binder 从实参算特化的规则
 
 Table: 一次调用的 specialization 列表
 
-三件事值得停一下：
+**说明**：
 
 1. **等于 1 的整数被提升为 `constexpr`**。`stride_ak = 1` 意味着 A 是行优先、K 方向连续。如果它只是一个 `i32` 参数，编译器无法知道 `offs_k * stride_ak` 是连续的，[《AxisInfo》](/triton-compiler-ttir-analysis-axisinfo.html)的 AxisInfo 会把 contiguity 算成 1，[《layout 系统与 Linear Layout》](/triton-compiler-layouts-and-linear-layout.html)的 Coalesce 就选不出向量化的 layout。把 1 烧进 IR 之后，`offs_k * 1` 被折叠成 `offs_k`，连续性一路可见。代价是：传 stride 为 1 和不为 1 的张量会编出两个 kernel。这是 Triton 前端最重要的一个"特化即优化"的决定。
 2. **16 的倍数只是一个标记**。`"D"` 不会改变参数类型，它变成函数参数上的属性 `tt.divisibility = 16`（`BaseBackend.parse_attr`），供 AxisInfo 使用。为什么是 16？因为 16 字节是 GPU 一条向量访存指令的宽度（`ld.global.v4.b32`），指针对齐到 16 是向量化的前提。
@@ -202,7 +204,7 @@ Table: 一次调用的 specialization 列表
 
 Table: ASTSource 的字段
 
-`ASTSource.hash()` 把这四样哈希在一起（`fn.cache_key`、`attrs`、排序后的 `signature`、`constants`），是磁盘缓存 key 的一部分（[《缓存、运行时与 AMD 对照》](/triton-compiler-ptx-cubin-cache-runtime-and-amd.html)）。注意这里**没有实参的值**——`M = 1024` 这个数不在 `ASTSource` 里，只有"`M` 是 `i32` 且是 16 的倍数"这两个事实在。编译器看到的世界就是这么多。
+`ASTSource.hash()` 把这四样哈希在一起（`fn.cache_key`、`attrs`、排序后的 `signature`、`constants`），是磁盘缓存 key 的一部分（[《缓存、运行时与 AMD 对照》](/triton-compiler-ptx-cubin-cache-runtime-and-amd.html)）。注意这里**没有实参的值**——`M = 1024` 这个数不在 `ASTSource` 里，只有"`M` 是 `i32` 且是 16 的倍数"这两个事实在。编译器能看到的只有这些。
 
 `triton.compile(src, target, options)` 之后的事在 `compile()` 函数里：先查磁盘缓存，未命中则 `src.make_ir(...)` 调 `ast_to_ttir` 得到 TTIR 模块，然后按后端 `add_stages` 给出的顺序（`ttir → ttgir → llir → ptx → cubin`）依次运行，每一步的产物写进缓存目录。本文只走到 `ttir` 这一格。
 
@@ -261,13 +263,14 @@ Table: CodeGenerator visit 方法的返回值类型
 `a_ptr + offs_m[:, None] * stride_am` 的翻译路径：
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 560}}}%%
 %% 图：一个 + 怎么变成 tt.addptr：visit_BinOp → _apply_binary_method → tensor.__add__ → semantic.add → 类型检查与 broadcast → 按标量类型分派
 flowchart TB
     ast["ast.BinOp(left=Name a_ptr, op=Add, right=BinOp(…))"]
-    vb["visit_BinOp：lhs = visit(left) → tl.tensor(!tt.ptr&lt;bf16&gt;)<br/>rhs = visit(right) → tl.tensor(tensor&lt;128x1xi32&gt;)"]
-    method["_apply_binary_method：lhs 是 tl.tensor →<br/>lhs.__add__(rhs, _semantic=self.semantic)"]
+    vb["<b>visit_BinOp</b><br/>• lhs = visit(left) → tl.tensor(!tt.ptr&lt;bf16&gt;)<br/>• rhs = visit(right) → tl.tensor(tensor&lt;128x1xi32&gt;)"]
+    method["<b>_apply_binary_method</b><br/>lhs 是 tl.tensor → lhs.__add__(rhs, _semantic=self.semantic)"]
     core["language/core.py tensor.__add__ → semantic.add(self, other)"]
-    check["binary_op_type_checking_impl：<br/>检查指针只能与整数相加；<br/>broadcast_impl_value：标量 ptr → splat 成 tensor&lt;128x1x!tt.ptr&lt;bf16&gt;&gt;"]
+    check["<b>binary_op_type_checking_impl</b><br/>• 检查指针只能与整数相加<br/>• broadcast_impl_value：标量 ptr → splat 成 tensor&lt;128x1x!tt.ptr&lt;bf16&gt;&gt;"]
     dispatch{"input 的标量类型是？"}
     addptr["builder.create_addptr(ptr, offset)<br/>→ tt.addptr"]
     addi["builder.create_add → arith.addi"]
@@ -277,8 +280,6 @@ flowchart TB
     dispatch -- "整数" --> addi
     dispatch -- "浮点" --> addf
 ```
-
-`semantic.add` 的分派：
 
 ```python title="semantic.add 的分派"
 def add(self, input, other, sanitize_overflow):
@@ -317,7 +318,7 @@ if (hasattr(fn, '__self__') and _is_triton_value(fn.__self__)) or language.core.
     ret = fn(*args, **extra_kwargs, **kws)
 ```
 
-`tl.load(a_ptrs)` 于是变成 `core.load(pointer, mask=None, other=None, ..., _semantic)` → `semantic.load(...)`：检查 `ptr` 是指针类型、`other` 必须与 `mask` 同时出现、把 `mask` / `other` 广播到 `ptr` 的 shape、把 `cache_modifier` 字符串（`".cg"`）变成枚举，最后 `builder.create_load(...)` 生成一个 `tt.load`。**内建函数是"生成 IR 的函数"，不是"计算数据的函数"**——这是理解 Triton 的关键：`a = tl.load(a_ptrs)` 之后，`a` 是一个类型为 `tensor<128x32xbf16>` 的 IR 值的句柄，任何"看看 `a` 里是什么"的操作在编译期都没有意义。
+`tl.load(a_ptrs)` 于是变成 `core.load(pointer, mask=None, other=None, ..., _semantic)` → `semantic.load(...)`：检查 `ptr` 是指针类型、`other` 必须与 `mask` 同时出现、把 `mask` / `other` 广播到 `ptr` 的 shape、把 `cache_modifier` 字符串（`".cg"`）变成枚举，最后 `builder.create_load(...)` 生成一个 `tt.load`。**内建函数是"生成 IR 的函数"，不是"计算数据的函数"**：`a = tl.load(a_ptrs)` 之后，`a` 是一个类型为 `tensor<128x32xbf16>` 的 IR 值的句柄，任何"看看 `a` 里是什么"的操作在编译期都没有意义。
 
 `tl.static_assert`、`tl.static_print` 是另一类：它们在 `statically_implemented_functions` 表里，由 `CodeGenerator` 直接实现，操作的是 `constexpr` 值，不生成 IR。
 
@@ -349,11 +350,12 @@ if (hasattr(fn, '__self__') and _is_triton_value(fn.__self__)) or language.core.
 7. 循环结束后，`lscope["acc"]` 等指向 `scf.for` 的结果。
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 560}}}%%
 %% 图：for 到 scf.for：先空跑循环体找出携带变量，删临时 block，建 scf.for 并把 lscope 指向 block 参数，真正遍历后 scf.yield
 flowchart TB
     dry["<b>空跑循环体到临时 block</b><br/>lscope 变化的名字 = 携带变量：acc, a_ptrs, b_ptrs"]
     erase["删临时 block，恢复 lscope"]
-    forop["create_for_op(lb, ub, step, init_args=#91;acc₀, a_ptrs₀, b_ptrs₀#93;)<br/>body block 参数：%k, %acc, %a_ptrs, %b_ptrs"]
+    forop["<b>建 scf.for</b><br/>• create_for_op(lb, ub, step, init_args=#91;acc₀, a_ptrs₀, b_ptrs₀#93;)<br/>• body block 参数：%k, %acc, %a_ptrs, %b_ptrs"]
     real["<b>第二次遍历循环体（真的）</b><br/>lscope#91;acc#93; = %acc（block 参数）"]
     yield_["scf.yield %acc_new, %a_ptrs_new, %b_ptrs_new"]
     after["lscope#91;acc#93; = for_op.result(0)"]
@@ -372,7 +374,11 @@ flowchart TB
 
 ### 8. 位置信息
 
-每条生成的 op 都带 `loc(...)`：`builder.set_loc(file, line, col)` 在遍历每个 AST 节点时更新（`CodeGenerator.visit` 的包装），赋值语句还会给结果值加一层 `NameLoc`（`_maybe_set_loc_to_name`），让 IR 里能看到 `loc("acc"(...))`。三个用途：编译错误能指回 Python 源码行；`TRITON_KERNEL_DUMP` 出来的 IR 里能对照变量名；`-lineinfo` 传到 PTX 之后，Nsight Compute 能把 SASS 指令映射回 Python 行。
+每条生成的 op 都带 `loc(...)`：`builder.set_loc(file, line, col)` 在遍历每个 AST 节点时更新（`CodeGenerator.visit` 的包装），赋值语句还会给结果值加一层 `NameLoc`（`_maybe_set_loc_to_name`），让 IR 里能看到 `loc("acc"(...))`。位置信息有三个用途：
+
+1. 编译错误能指回 Python 源码行；
+2. `TRITON_KERNEL_DUMP` 出来的 IR 里能对照变量名；
+3. `-lineinfo` 传到 PTX 之后，Nsight Compute 能把 SASS 指令映射回 Python 行。
 
 ## 五、TTIR：`tt` 方言长什么样
 
@@ -507,7 +513,7 @@ module {
 }
 ```
 
-逐处对照 Python 源码（SSA 值的名字来自前端挂的 `NameLoc`——打印器用它给值命名，所以能直接看出每个值对应哪个 Python 变量；同名的多个值加 `_N` 后缀）：
+**与 Python 源码的对照**（SSA 值的名字来自前端挂的 `NameLoc`——打印器用它给值命名，所以能直接看出每个值对应哪个 Python 变量；同名的多个值加 `_N` 后缀）：
 
 1. ① 函数签名：15 个 Python 参数只剩 9 个——`stride_ak`、`stride_bn`、`stride_cn`（等于 1 被提升）和三个 `BLOCK_*` 都是 `constexpr`，不进签名。9 个参数每个都有 `tt.divisibility = 16`（本次调用的实参都对齐）。`noinline = false` 是 Triton 加在 `tt.func` 上的属性。
 2. ② `tl.zeros((128, 128), tl.float32)` 是一个 `arith.constant dense<0.0>`——常量被 canonicalize 提到了函数开头（MLIR 的常量物化位置）。`%cst = dense<32>` 是 `BLOCK_K * stride_ak = 32 * 1` 在 Python 层折叠后再物化的结果（用在 ⑩）。
@@ -541,7 +547,7 @@ module {
 
 Table: make_ttir 的 pass 列表
 
-`Combine` 值得多看两眼，它是[《MLIR（下）》](/mlir-passes-pattern-rewriting-and-dialect-conversion.html)两种 pattern 写法的实例。DRR 那一条（`Combine.td`）：
+`Combine` 是[《MLIR（下）》](/mlir-passes-pattern-rewriting-and-dialect-conversion.html)两种 pattern 写法的实例。DRR 那一条（`Combine.td`）：
 
 ```text title="Combine.td 的 CombineAddPtrPattern"
 def CombineAddPtrPattern : Pat<
@@ -551,7 +557,7 @@ def CombineAddPtrPattern : Pat<
         [(CopyDiscardableAttrs $src, $dest)]>;
 ```
 
-读法：匹配"一个 `addptr`，它的指针操作数又是一个 `addptr`"，改写成一个 `addptr`，偏移是两个偏移的 `arith.addi`；约束是两个偏移的类型可组合（`isAddPtrOffsetCombinable` 检查位宽）；改写后把 `tt.divisibility` 等可丢弃属性从旧 op 复制到新 op。它命中的是 `ptr + X + Y` 三者同 shape 的写法：Python 的结合律是 `(ptr + X) + Y`，前端生成两个直接嵌套的 `addptr`，`Combine` 合成一个 `addptr(ptr, X + Y)`。本例的 `a_ptrs` 构造**没有**被它合并（§五.3 的 TTIR 里 ⑥ ⑦ 两个 `addptr` 仍在）：第一个 `addptr` 的结果是 `[128, 1]`，第二个作用在 `[128, 32]` 上，中间隔着一个 `tt.broadcast`，模式的"直接嵌套"不满足。这是读 pattern 时的一个基本功：**模式匹配的是 IR 的精确形状，不是语义等价类**——语义上完全可以合并，但没有一条模式认得"隔着 broadcast 的两个 addptr"。
+**说明**：匹配"一个 `addptr`，它的指针操作数又是一个 `addptr`"，改写成一个 `addptr`，偏移是两个偏移的 `arith.addi`；约束是两个偏移的类型可组合（`isAddPtrOffsetCombinable` 检查位宽）；改写后把 `tt.divisibility` 等可丢弃属性从旧 op 复制到新 op。它命中的是 `ptr + X + Y` 三者同 shape 的写法：Python 的结合律是 `(ptr + X) + Y`，前端生成两个直接嵌套的 `addptr`，`Combine` 合成一个 `addptr(ptr, X + Y)`。本例的 `a_ptrs` 构造**没有**被它合并（§五.3 的 TTIR 里 ⑥ ⑦ 两个 `addptr` 仍在）：第一个 `addptr` 的结果是 `[128, 1]`，第二个作用在 `[128, 32]` 上，中间隔着一个 `tt.broadcast`，模式的"直接嵌套"不满足。**模式匹配的是 IR 的精确形状，不是语义等价类**——语义上完全可以合并，但没有一条模式认得"隔着 broadcast 的两个 addptr"。
 
 C++ 那几条（`Combine.cpp` 的 `runOnOperation` 里注册的）：
 
