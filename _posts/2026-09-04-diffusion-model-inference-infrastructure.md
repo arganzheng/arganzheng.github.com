@@ -120,19 +120,19 @@ flowchart TB
     ACC --> G1
     subgraph G1["四类机制，各改公式里的一项"]
         direction TB
-        M1["<b>改分母：MFU（《单卡执行》）</b><br/>FA3 / SageAttention、torch.compile 与 CUDA graph、FP8 / SVDQuant INT4<br/>FLUX 单卡 6.71 → 4.30 s（MFU 0.31 → 0.49）"]
-        M2["<b>改步数的有效值（《跨步冗余》）</b><br/>相邻步的输出很像 → 过阈值才全算<br/>28 步里复用 12 步，1.75×"]
-        M3["<b>改 attention 项的系数（《视频：长序列 attention》）</b><br/>$$N$$ 从 4.6K 到 75.6K，attention 从两成涨到七成<br/>稀疏掉 80%，端到端最多 2.2×（Amdahl）"]
-        M4["<b>把一次生成切到多卡（《多卡并行》）</b><br/>序列并行、CFG 并行、PipeFusion——不是张量并行<br/>FLUX 4×H100 编译后 1.63 s（2.63×）"]
+        M1["<b>改分母：MFU（《单卡执行》）</b><br/>• FA3 / SageAttention<br/>• torch.compile 与 CUDA graph<br/>• FP8 / SVDQuant INT4<br/>• FLUX 单卡 6.71 → 4.30 s（MFU 0.31 → 0.49）"]
+        M2["<b>改步数的有效值（《跨步冗余》）</b><br/>• 相邻步的输出很像 → 过阈值才全算<br/>• 28 步里复用 12 步，1.75×"]
+        M3["<b>改 attention 项的系数（《视频：长序列 attention》）</b><br/>• $$N$$ 从 4.6K 到 75.6K，attention 从两成涨到七成<br/>• 稀疏掉 80%，端到端最多 2.2×（Amdahl）"]
+        M4["<b>把一次生成切到多卡（《多卡并行》）</b><br/>• 序列并行、CFG 并行、PipeFusion——不是张量并行<br/>• FLUX 4×H100 编译后 1.63 s（2.63×）"]
         M1 ~~~ M2 ~~~ M3 ~~~ M4
     end
     G1 --> STEP["<b>最外层那个乘数被算法侧改掉（《少步与自回归》）</b><br/>28 步 → 4 步，FLOPs 直接除以 7<br/>• 跨步冗余失效：4 步之间没有相似性<br/>• PipeFusion / CFG 并行失效：没有 stale 可用、也没有 CFG 了<br/>• 自回归视频换回会话与 KV cache"]
-    STEP --> SRV["<b>serving 在剩下的组合上排队（《serving 形态》）</b><br/>时长可预测 → 最短作业优先、按分辨率与步数分池<br/>batch 几乎不提吞吐；三段的资源需求不同 → 三段分离"]
-    SRV --> ENG["<b>三个引擎各把这些放在哪（《三个引擎的对照》）</b><br/>SGLang Diffusion 塞进 LLM serving 的结构，vLLM-Omni 做 stage 流水线，xDiT 只做并行"]
-    ENG --> OPS["<b>落成决策与运维（《配置、评测与排障》）</b><br/>配置推导顺序、对基线图的 PSNR / LPIPS、确定性、四类故障的排查路径"]
+    STEP --> SRV["<b>serving 在剩下的组合上排队（《serving 形态》）</b><br/>• 时长可预测 → 最短作业优先、按分辨率与步数分池<br/>• batch 几乎不提吞吐<br/>• 三段的资源需求不同 → 三段分离"]
+    SRV --> ENG["<b>三个引擎各把这些放在哪（《三个引擎的对照》）</b><br/>• SGLang Diffusion 塞进 LLM serving 的结构<br/>• vLLM-Omni 做 stage 流水线<br/>• xDiT 只做并行"]
+    ENG --> OPS["<b>落成决策与运维（《配置、评测与排障》）</b><br/>• 配置推导顺序<br/>• 对基线图的 PSNR / LPIPS<br/>• 确定性<br/>• 四类故障的排查路径"]
 ```
 
-这张图能读出三件正文分散在各篇里说的事：
+**说明**（这三件事在正文里分散在各篇）：
 
 1. **四类机制各改一项，所以它们大体能叠加——但叠加不是相乘。**每一项都受自己那部分占比的限制：attention 稀疏掉 80%，端到端最多 2.2×，因为线性项还在；缓存命中一半只换 1.75×，因为首末步必须全算。要预估叠加后的总收益，得回到公式里看每项各占多少，而不是把各篇的加速比乘起来。
 2. **只有最外层那个乘数会让别的机制失效。**[《少步与自回归》](/few-step-and-autoregressive-video-generation-systems.html)不是"又一种加速"：它改的是前面几篇成立的前提——跨步冗余、PipeFusion、CFG 并行都建立在"步数多、相邻步像、有两个分支"上，这三件事在 4 步模型上同时不成立。
@@ -179,7 +179,7 @@ flowchart TB
 
 Table: 一次 FLUX 1024² 生成跑起来时，卡上与它周边的十三样东西
 
-四条只有合起来才看得见的结论：
+**结论**（四条，只有合起来才看得见）：
 
 1. **「活多久」只有四档**：一次前向（第 6 行）、相邻几步（第 7、8 行）、整次生成（第 2、3、5、9、10、13 行）、跨请求常驻（第 1、4、11、12 行）。LLM 推理里体量最大的那一档——跨请求的 KV cache——在这张表里只出现在第 12 行，而那一行是[《少步与自回归》](/few-step-and-autoregressive-video-generation-systems.html)里的自回归视频。
 2. **真正跨步复用的只有三行，其中两行是机制造出来的**：文本 embedding 是模型自带的，缓存残差是[《跨步冗余》](/timestep-redundancy-caching-and-step-skipping.html)造的，stale K / V 是[《多卡并行》](/multi-gpu-diffusion-parallelism-usp-cfg-pipefusion.html)造的。所以"扩散没有 KV cache"更准确的说法是：**没有天然可复用的中间状态，想要就得自己造，而造出来的都是有损的近似**——这也解释了为什么这两项都带着一个质量预算，而 KV cache 不带。
