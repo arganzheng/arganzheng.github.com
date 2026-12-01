@@ -226,7 +226,7 @@ flowchart TB
 
 | 要点 | 细节 |
 |---|---|
-| AutocastCUDA → AutogradCUDA → CUDA：autocast 先 cast，autograd 记图，最后 kernel | 「Dispatcher 是按 device 的 if/else」是误区 |
+| 开 autocast 调 `mm`（有 autocast 实现）：AutocastCUDA → AutogradCUDA → CUDA，autocast 先 cast，autograd 记图，最后 kernel | 「Dispatcher 是按 device 的 if/else」是误区 |
 
 ---
 

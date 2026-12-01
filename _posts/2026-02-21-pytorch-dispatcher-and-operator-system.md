@@ -1051,11 +1051,11 @@ Table: 本篇涉及的源码位置
 
    </details>
 
-2. 一个 Tensor 同时带 CUDA 与 AutogradCUDA 两个 key，开了 autocast，调用时 Dispatcher 依次命中哪些 key？
+2. 一个 Tensor 同时带 CUDA 与 AutogradCUDA 两个 key，开了 autocast，调用 `mm` 时 Dispatcher 依次命中哪些 key？
 
    <details markdown="1"><summary>答案</summary>
 
-   按优先级：AutocastCUDA（转换 dtype 后重新分发）→ AutogradCUDA（记录 `grad_fn`，排除自己重新分发）→ CUDA（真实 kernel）。每层在重新分发前把自己排除：Autocast 用 `ExcludeDispatchKeyGuard`，Autograd 的生成代码用 `ks & c10::after_autograd_keyset` 调 redispatch。
+   `mm` 有 autocast 实现，按优先级：AutocastCUDA（转换 dtype 后重新分发）→ AutogradCUDA（记录 `grad_fn`，排除自己重新分发）→ CUDA（真实 kernel）。每层在重新分发前把自己排除：Autocast 用 `ExcludeDispatchKeyGuard`，Autograd 的生成代码用 `ks & c10::after_autograd_keyset` 调 redispatch。
 
    </details>
 
