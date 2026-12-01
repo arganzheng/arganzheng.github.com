@@ -51,7 +51,7 @@ Table: 本文的章节安排
 
 ## 二、一个会话的时间线
 
-Claude Code 的文档有一条交互式时间线，展示一个会话的上下文怎样填满。把它按七层重新标注：
+Claude Code 的文档有一条交互式时间线，展示一个会话的上下文怎样填满；下表「层」一列是按七层重新标注的。
 
 | 时刻 | 进入上下文的东西 | 层 | 量级 | 备注 |
 |---|---|---|---|---|
@@ -68,26 +68,27 @@ Claude Code 的文档有一条交互式时间线，展示一个会话的上下�
 
 Table: 一个 Claude Code 会话按七层标注的时间线
 
-这条时间线说明三件事：
+从这条时间线可以看出：
 
 1. **你敲第一个字之前已经花了几千到上万 token**——①②③ 是常驻成本，每一轮都在传（缓存让它便宜，见[《prompt caching 与上下文的排列》](/prompt-caching-and-context-layout.html)）。
 2. **增长的主体是 ⑥**：几十次文件读取与命令输出，每一次几千 token，几十步之后占到窗口的大半。
 3. **压缩对各层不平等**：① 完全不受影响，③ 的一部分靠"从磁盘重读"存活，④⑥ 被摘要替代，③ 的按需部分直接丢失——[《上下文预算与压缩》](/context-budgeting-offloading-and-compaction.html)会把这张"压缩后的命运"表展开。
 
-Claude Code 的两个硬数字值得记：自动记忆上限 200 行 / 25 KB，是对 ③ 的预算；auto-compact 在窗口约 83.5% 处触发、预留约 33K 给摘要生成，是对整体的预算（一个 200K 窗口的 16.5%）。这些不是随手选的——它们是"留多少给模型回答"与"多久压缩一次"的权衡结果，[《上下文预算与压缩》](/context-budgeting-offloading-and-compaction.html)讨论。
+Claude Code 有两个硬数字：自动记忆上限 200 行 / 25 KB，是对 ③ 的预算；auto-compact 在窗口约 83.5% 处触发、预留约 33K 给摘要生成，是对整体的预算（一个 200K 窗口的 16.5%）。这些不是随手选的——它们是"留多少给模型回答"与"多久压缩一次"的权衡结果，[《上下文预算与压缩》](/context-budgeting-offloading-and-compaction.html)讨论。
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：一个 Claude Code 会话的上下文怎样填满——启动时 ①②③ 已占几千到上万 token；每读一个文件 ⑥ 加 2–5K；子 agent 的大量读取在另一个窗口里、主窗口只收摘要；到约 83.5% 处 auto-compact 把 ④⑥ 换成一段摘要，① 不动、③ 的根目录部分重注入、按需部分丢失
 flowchart TB
-    S0["<b>启动：还没敲字</b><br/>① system 几千 · ② 工具名与技能描述行 · ③ CLAUDE.md + 自动记忆（≤ 25 KB）<br/>≈ 5–15K token"]
+    S0["<b>启动：还没敲字</b><br/>≈ 5–15K token<br/>• ① system 几千<br/>• ② 工具名与技能描述行<br/>• ③ CLAUDE.md + 自动记忆（≤ 25 KB）"]
     S0 --> S1["<b>第一个 prompt</b><br/>⑦ 几十 token"]
-    S1 --> S2["<b>工作中：每读一个文件</b><br/>⑥ +2–5K；十个文件就是几万"]
-    S2 --> S3["<b>需要研究一个问题</b><br/>子 agent 在自己的窗口里读几十个文件<br/>主窗口只收到一段摘要"]
+    S1 --> S2["<b>工作中：每读一个文件</b><br/>• ⑥ +2–5K<br/>• 十个文件就是几万"]
+    S2 --> S3["<b>需要研究一个问题</b><br/>• 子 agent 在自己的窗口里读几十个文件<br/>• 主窗口只收到一段摘要"]
     S3 --> S2
     S2 --> S4{"窗口到 83.5%？<br/>（200K 窗口预留 33K 给摘要）"}
     S4 -->|"否"| S2
     S4 -->|"是"| S5["<b>auto-compact</b><br/>④⑥ → 一段摘要"]
-    S5 --> S6["<b>压缩后的命运</b><br/>① 不变 · ③ 根目录 CLAUDE.md 从磁盘重注入 · ③ 带 paths: 的规则丢失 · ④⑥ 只剩摘要"]
+    S5 --> S6["<b>压缩后的命运</b><br/>• ① 不变<br/>• ③ 根目录 CLAUDE.md 从磁盘重注入<br/>• ③ 带 paths: 的规则丢失<br/>• ④⑥ 只剩摘要"]
     S6 --> S2
     classDef res fill:#eefaf0,stroke:#4d9a5c,color:#222
     classDef grow fill:#fff7e0,stroke:#c98a00,color:#222
@@ -103,7 +104,7 @@ flowchart TB
 
 ### 1. 系统指令
 
-开发者写的常驻文本：角色、任务、规则、输出格式、安全约束。性质：**最稳定**（随发布变）、**最靠前**（缓存前缀的头）、**不可压缩**（压缩不碰它）、**每轮全量传**（所以要精炼——不是短，是每一句都有用）。它是 prompt 工程传统意义上的对象，怎么写见[《prompt 设计》](/prompt-design-patterns-vs-wording.html)。一个常被忽略的事实：它在模型眼里只是上下文的一段，与 ⑥ 里的一句注入文字在同一个注意力空间里竞争（《模型作为组件》的[《失效模式》](/llm-failure-modes-nondeterminism-hallucination-and-context.html)的「四、指令遵循与 prompt 敏感：指令是数据，不是控制流」一节）。
+开发者写的常驻文本：角色、任务、规则、输出格式、安全约束。性质：**最稳定**（随发布变）、**最靠前**（缓存前缀的头）、**不可压缩**（压缩不碰它）、**每轮全量传**（所以要精炼——不是短，是每一句都有用）。它是 prompt 工程传统意义上的对象，怎么写见[《prompt 设计》](/prompt-design-patterns-vs-wording.html)。它在模型眼里只是上下文的一段，与 ⑥ 里的一句注入文字在同一个注意力空间里竞争（《模型作为组件》的[《失效模式》](/llm-failure-modes-nondeterminism-hallucination-and-context.html)的「四、指令遵循与 prompt 敏感：指令是数据，不是控制流」一节）。
 
 ### 2. 工具与技能定义
 
@@ -209,7 +210,7 @@ flowchart TB
     end
     subgraph K30R["第 30 步：每步复述"]
         direction LR
-        C1["①②③ 常驻 15K"] --> C2["原始目标（位置未变）"] --> C3["29 步的工具返回…"] --> C4["todo.md：目标 + 已完成 / 待做<br/>目标副本重写到末尾"]
+        C1["①②③ 常驻 15K"] --> C2["原始目标（位置未变）"] --> C3["29 步的工具返回…"] --> C4["<b>todo.md</b><br/>• 目标 + 已完成 / 待做<br/>• 目标副本重写到末尾"]
     end
     K1 ~~~ K30 ~~~ K30R
     classDef res fill:#eefaf0,stroke:#4d9a5c,color:#222
