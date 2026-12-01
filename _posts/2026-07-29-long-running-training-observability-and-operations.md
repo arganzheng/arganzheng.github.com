@@ -369,7 +369,7 @@ Flight Recorder 解决的正是第二个问题：在每个 rank 上持续记录�
 | `collective_seq_id_` / `p2p_seq_id_` / `op_id_` | `collective_seq_id` / `p2p_seq_id` / `op_id` | 集合通信序号（每个 kernel launch +1）/ p2p 序号 / 逻辑 op 序号（coalesced 组内每 op +1） |
 | `profiling_name_` | `profiling_name` | "nccl:all_reduce"、"nccl:_allgather_base" 一类的名字 |
 | `traceback_` | `frames` | 发起时的 Python 栈（C++ 栈需 TORCH_FR_CPP_STACK） |
-| `start_` / `end_` | `state` | 两个 CUDA event；查询后得 scheduled / started / completed |
+| `start_` / `end_` | `state` | 两个 CUDA event；查询后得 scheduled / started / completed，没开计时没有 start event，不会出现 started |
 | `time_created_` | `time_created_ns` | 入队时间 |
 | `time_discovered_started_` / `_completed_` | `time_discovered_started_ns` / `_completed_ns` | `update_state()` 查到 kernel 已开始 / 已结束的时间（晚于实际）；没有 start event 时前者为空 |
 | `timeout_ms_` | `timeout_ms` | 该 work 的超时 |
@@ -582,7 +582,7 @@ collective stack trace:
   ...
 ```
 
-读法：序号 2891 这次 all-gather，7 个 rank 发起了、都停在 `scheduled`（kernel 已入队但没开始——NCCL 的 kernel 在等最后一个参与者），**rank 5 没有发起它**。栈说明这是 FSDP 某个参数组的前向 unshard。第三步，看 rank 5 在干什么——用 `-j --selected-ranks 5` 只打它的记录：
+读法：序号 2891 这次 all-gather，7 个 rank 发起了、都停在 `scheduled`（已入队、没有完成；没开计时看不出 kernel 是否已开始，这里是 NCCL 的 kernel 在等最后一个参与者），**rank 5 没有发起它**。栈说明这是 FSDP 某个参数组的前向 unshard。第三步，看 rank 5 在干什么——用 `-j --selected-ranks 5` 只打它的记录：
 
 ```text title="只看 rank 5 的记录"
 $ torchfrtrace /work/run42/comm_traces -p rank_ -j --selected-ranks 5 --print_stack_trace | tail -8

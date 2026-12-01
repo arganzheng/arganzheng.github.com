@@ -621,7 +621,7 @@ Flight Recorder 是 ProcessGroupNCCL 里的一个环形缓冲（`torch/csrc/dist
 - **traceback_**：调用时的 Python 栈（CapturedTraceback::gather；TORCH_NCCL_TRACE_CPP_STACK=1 加 C++ 栈）
 - **time_created_ns**：enqueue 时间
 - **timeout_ms**：这条 work 的 timeout
-- **start_ / end_ event**：用于查询状态：scheduled / started / completed
+- **start_ / end_ event**：用于查询状态：scheduled / started / completed。start event 只在开计时（`TORCH_NCCL_ENABLE_TIMING`、`TORCH_NCCL_DESYNC_DEBUG`、`TORCH_DISTRIBUTED_DEBUG=DETAIL` 任一）时才有，默认只会出现 scheduled / completed
 - **time_discovered_started**：watchdog 把 work 移出列表时或 dump 时，查到 kernel 已开始的时间
 - **time_discovered_completed**：watchdog 把 work 移出列表时或 dump 时，查到 kernel 已完成的时间
 - **retired_**：已从 workMetaList_ 移出；retired 但未 completed = 超时了
@@ -698,7 +698,7 @@ Table: MatchState 的六种结果与对应 hang 类别
 
 输出里第一处非 `FULLY_MATCHED` 的序号和 `culprit` rank 就是答案。把 64 份账本按序号排成一张表，三大类 hang 各有一眼可辨的签名——这正是第九章决策树 hang 分支第一层"一致还是不一致"的判据：
 
-下面三张表是 `fr_trace.py` 的视角：一行一个 rank，一格一条 entry；格内是 input_sizes（元素数）与状态：C = completed，S = started（kernel 已启动、在等对端）。
+下面三张表是 `fr_trace.py` 的视角：一行一个 rank，一格一条 entry；格内是 input_sizes（元素数）与状态：C = completed，S = scheduled（已入队、未完成；默认没开计时，看不出 kernel 是否已启动）。
 
 | rank | seq 4 | seq 5 | seq 6 | 说明 |
 |---|---|---|---|---|
@@ -737,7 +737,7 @@ Table: ③ 类 F（网络 / 硬件）：全部 rank 完全一致，都停在 seq
 
 Flight Recorder 之前的机制，仍然可用。开启后（`ProcessGroupNCCL.cpp` 的 `DesyncDebugger`；同时会强制 `enableTiming_`），每个 work 开始和结束时把 `(seq, 原语名)` 写到 TCPStore 上的 per-rank key（`TraceUtils.h` 的 `getTraceStartKey/getTraceEndKey`）。timeout 时 `retrieveDesyncReport` 读所有 rank 的 key，输出：本 rank 停在哪个序号、哪些 rank 没有记录（missing）、哪些 rank 落后（lagging）、以及一张 seq → rank → start/end 的快照。它比 Flight Recorder 轻（只记最后一次，写 TCPStore）、也粗（没有形状、没有栈、只在 timeout 的那个 rank 上报告）。TCPStore 在几千 rank 时会成为热点，所以新版本更推荐 Flight Recorder；两者可以同时开。
 
-类 E 的两个子类在这些工具下的签名不同："崩了"的 rank 没有 dump 文件（`fr_trace.py` 加 `--allow-incomplete-ranks`），答案在它的 stderr 与 dmesg 里，`TORCH_NCCL_PROPAGATE_ERROR=1` 可让 watchdog 把错误经 TCPStore 广播给同 PG 的其他 rank 提前退出；"活着但卡在别处"的 rank 有 dump，但比别人**少一条**且最后一条是 `completed`，其他 rank 的最后一条是 `started`——这是"卡在通信之外"的签名，下一章用它解释 checkpoint 卡住为什么变成 NCCL timeout。
+类 E 的两个子类在这些工具下的签名不同："崩了"的 rank 没有 dump 文件（`fr_trace.py` 加 `--allow-incomplete-ranks`），答案在它的 stderr 与 dmesg 里，`TORCH_NCCL_PROPAGATE_ERROR=1` 可让 watchdog 把错误经 TCPStore 广播给同 PG 的其他 rank 提前退出；"活着但卡在别处"的 rank 有 dump，但比别人**少一条**且最后一条是 `completed`，其他 rank 的最后一条未完成——这是"卡在通信之外"的签名，下一章用它解释 checkpoint 卡住为什么变成 NCCL timeout。
 
 ## 七、timeout 的语义
 
@@ -794,7 +794,7 @@ Table: watchdog 与 heartbeat monitor 合起来的时间线
 
 - 报出某个序号上的 `SIZE_OR_SYNTAX_MISMATCH` / `COLLECTIVE_TYPE_MISMATCH` 并给出 culprit：代码问题（类 A/B），culprit 就是掉队者——去看它那条 entry 的 Python 栈，通常是一个只在特定 rank 或特定数据上走的分支。
 - 某个 rank 比别人少一条、且它的最后一条是 `completed`：它卡在通信之外（类 E-卡住），对它 `py-spy dump`。
-- 64 份记录**完全一致**，都停在同一序号且都是 `started`：不是任何 rank 的代码问题，是网络或硬件（类 F）——查每个节点的 `dmesg`（Xid、mlx5 错误）、`ibstat`（State/Rate）、NCCL WARN 日志（`Got completion … with error`），交换机侧看端口计数。
+- 64 份记录**完全一致**，都停在同一序号且都未完成：不是任何 rank 的代码问题，是网络或硬件（类 F）——查每个节点的 `dmesg`（Xid、mlx5 错误）、`ibstat`（State/Rate）、NCCL WARN 日志（`Got completion … with error`），交换机侧看端口计数。
 
 **第三步、没有 Flight Recorder 时退一步。** 如果它被关掉了（`TORCH_NCCL_TRACE_BUFFER_SIZE=0`），用 `py-spy dump` 全体比栈，或者事后在复现时开 `NCCL_DEBUG=INFO NCCL_DEBUG_SUBSYS=COLL` 比各 rank 最后一行的 `opCount`。
 
@@ -804,7 +804,7 @@ Table: watchdog 与 heartbeat monitor 合起来的时间线
 - 形状与 PG 名告诉你它是 DDP 的哪个 bucket、FSDP 的哪一层的 reduce_scatter、还是 TP 组的某次 all_reduce；
 - Python 栈直接给出文件与行号。
 
-watchdog 日志里的 `PG status: last enqueued work: N, last completed work: K` 也给出同样的序号信息（FR dump 的 `pg_status` 里还有 `last_started_collective`），粒度粗一点。没有 Flight Recorder 时，`NCCL_DEBUG_SUBSYS=COLL` 的 `opCount` 是同一个东西的 NCCL 侧编号（每个 communicator 独立计数），配合 `count` 与 `datatype` 也能反推出是哪个 bucket。
+watchdog 日志里的 `PG status: last enqueued work: N, last completed work: K` 也给出同样的序号信息（FR dump 的 `pg_status` 里还有 `last_started_collective`，没开计时它不更新），粒度粗一点。没有 Flight Recorder 时，`NCCL_DEBUG_SUBSYS=COLL` 的 `opCount` 是同一个东西的 NCCL 侧编号（每个 communicator 独立计数），配合 `count` 与 `datatype` 也能反推出是哪个 bucket。
 
 "第 3000 步"这个信息可以这么用：如果 hang 稳定出现在同一步，几乎肯定是代码路径（第 3000 步做了 checkpoint / eval / 学习率调整 / 数据集切换）而不是网络；如果每次 hang 的步数不同，优先怀疑环境。
 
@@ -897,7 +897,7 @@ flowchart TB
     START --> Q1{"进程数够吗？"}
     Q1 -->|"少了"| E1["<b>类 E-崩溃</b><br/>看缺失 rank 的 stderr 与 dmesg"]
     Q1 -->|"都在"| Q2{"各 rank 的 FR 记录一致吗？"}
-    Q2 -->|"完全一致：同序号、同为 started"| Q3{"有 NCCL WARN 吗？"}
+    Q2 -->|"完全一致：同序号、未完成"| Q3{"有 NCCL WARN 吗？"}
     Q3 -->|"有"| F1["<b>类 F</b><br/>网络或 GPU 硬件"]
     Q3 -->|"没有"| F2["<b>类 F 的静默版，或 NCCL bug</b><br/>cuda-gdb 确认 kernel 在自旋"]
     Q2 -->|"某序号报 MISMATCH 并给出 culprit"| AB["<b>类 A / B</b><br/>形状或调用次数不一致"]
@@ -911,7 +911,7 @@ flowchart TB
 - **先做**：数进程数；收集全体 py-spy dump；收集 Flight Recorder dump；grep 全体 NCCL WARN；看 dmesg
 - **进程数少了** → 类 E-崩溃：看缺失 rank 的 stderr（OOM/异常）、dmesg（Killed process / Xid）
   - 处理：修根因；开 `TORCH_NCCL_PROPAGATE_ERROR` 让其他 rank 早退
-- **所有 rank 的 FR 记录一致（同序号、同状态 started）**
+- **所有 rank 的 FR 记录一致（同序号、都未完成）**
   - 有 NCCL WARN（completion error / Cuda failure / socket closed）→ 类 F：网络或 GPU 硬件
     - ibstat（State/Rate）· dmesg（mlx5、Xid）· `nvidia-smi -q`（Xid、ECC）· 交换机
   - 无 WARN → 也可能是类 F 的静默丢失，或 NCCL bug；cuda-gdb 确认 kernel 在自旋；换 NCCL 版本对照
