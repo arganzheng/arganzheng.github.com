@@ -541,7 +541,7 @@ r1 的前缀全命中、adapter 也已加载，但 KV 0.95 与队列 6 让它在
 
 **精确**（`precise-prefix-cache-producer` + `pkg/kvcache` + `pkg/kvevents`）：vLLM 以 `--kv-events-config '{"enable_kv_cache_events":true,"publisher":"zmq","endpoint":"tcp://*:5556",...,"topic":"kv@<podIP>:<port>@<model>"}'` 启动（llm-d `guides/precise-prefix-cache-routing/modelserver/gpu/vllm/base/patch-vllm.yaml`），EPP 的 `kvevents.Pool` 订阅每个 Pod 的 ZMQ 流，把 block-stored / block-removed / all-cleared 事件写进 `kvblock.Index`；`kvcache.Indexer.ScoreTokens` 把请求 token 切块、算哈希、查索引，`LongestPrefixScorer` 按"从第 0 块开始连续命中的最长前缀"给每个 Pod 打分。这要求 EPP 拿到**与引擎相同的 token 序列**——所以要配 `token-producer`，llm-d 的 guide 让它调 vLLM 的 `/v1/chat/completions/render` 端点（`dataproducer/tokenizer/vllm_http.go` 的 `chatRenderPath`）做分词，或在 EPP 里内置 tokenizer。精确方案的代价是每个 Pod 一条 ZMQ 订阅、EPP 内存里一份全局索引、以及分词的延迟；收益是命中率不再靠猜，多轮长上下文（agentic）负载下差别明显。
 
-两者都要求引擎的 `block_size` 与 EPP 的 `blockSizeTokens` 对齐，否则块边界错位，哈希全部对不上。
+两者都不要求 EPP 的块大小等于引擎的 `block_size`。近似方案的切块与哈希只在 EPP 内部使用，小于 64 的块大小一律按 64 算（`GetBlockSize`）。精确方案收到事件后用 EPP 自己的 `blockSizeTokens` 对事件里的 token 重算哈希，引擎上报的块哈希只用来换算（`preciseprefixcache/README.md`："`blockSize`/`hashSeed` need not match the engine"）；但一个事件里凑不满 EPP 一块的尾部 token 会被丢弃（`chunkTokens`），llm-d 的 guide 把两边都设成 64。
 
 ### 5. PD 分离的 profile 与 sidecar
 
@@ -1014,7 +1014,7 @@ Table: 网关与 EPP 的容量参考
 | 引擎需求 | K8s 空缺 | 平台机制 | 代价 |
 |---|---|---|---|
 | 请求到达时按每副本 KV / 队列状态选副本 | `Service` 与 `HTTPRoute` 后端只能轮询 / 随机 / 按权重 | `InferencePool` 作为 `HTTPRoute` 后端 + EPP 经 ext_proc 每请求选 endpoint | 每个请求多一次 gRPC 往返（EPP 延迟直接进 TTFT）<br/>EPP 是新的单点与容量上限<br/>`FailClose` 下 EPP 挂了流量全断 |
-| 同一前缀去同一副本 | 亲和只有 ClientIP | `approx-prefix-cache-producer`（EPP 记账）或 `precise-prefix-cache-producer`（引擎 KV 事件） | 近似方案会猜错<br/>精确方案要每 Pod 一条 ZMQ 订阅、EPP 内全局索引、与引擎对齐的分词与 block size<br/>EPP 多副本时近似索引分裂 |
+| 同一前缀去同一副本 | 亲和只有 ClientIP | `approx-prefix-cache-producer`（EPP 记账）或 `precise-prefix-cache-producer`（引擎 KV 事件） | 近似方案会猜错<br/>精确方案要每 Pod 一条 ZMQ 订阅、EPP 内全局索引、与引擎一致的分词<br/>EPP 多副本时近似索引分裂 |
 | 不把请求送到过载副本 | 健康检查只知道活着 | `utilization-filter`、`queue-scorer`、`kv-cache-utilization-scorer`；flow control 的饱和检测 | 依赖 50 ms 一次的指标抓取，有滞后（`utilization-detector` 的问题）；阈值需要按模型与硬件调 |
 | 多租户下高优先级先服务、同级公平 | 没有请求排队的概念 | `InferenceObjective.spec.priority` + flow control 的 band / fairness / ordering | 排队在 EPP 内存里<br/>无按权重的公平<br/>状态每副本独立<br/>打开后改变饱和时的行为，要重新调 TTL 与 band 上限 |
 | 按 token 而不是请求限流与计费 | 限流按请求 / 字节 | 外层认证层的 TPM 令牌桶 + 预扣 / 结算；网关强制 `stream_options.include_usage` | 预扣值不准导致配额抖动<br/>断开时的计数是近似的<br/>需要一个开源栈里没有的组件 |
