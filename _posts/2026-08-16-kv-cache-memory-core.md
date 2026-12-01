@@ -22,7 +22,7 @@ PagedAttention 的核心思想：
 
 > **别给请求整块连续空间。把 KV Cache 切成固定大小的小块，用多少申请多少，块与块之间不要求相邻。**
 
-这样"预留"就消失了——因为不再需要预判总长度，只需要在写满当前块时再要一块。这个思路你大概率见过：**它就是操作系统的虚拟内存分页**。
+这样"预留"就消失了——因为不再需要预判总长度，只需要在写满当前块时再要一块。这个思路**就是操作系统的虚拟内存分页**。
 
 本篇的核心问题是：
 
@@ -32,7 +32,7 @@ PagedAttention 的核心思想：
 
 ### 1. 本篇的主线：一张卡能同时装多少请求
 
-本篇所有机制最终都落在同一个数上——一张卡能同时装多少请求。它只有一个算法：KV 池容量除以单请求实际占的字节，而后者等于「实际要存的 token 数 × 每 token 的字节数」。分页、复用、分组、瘦身四件事各自在压缩这个乘积里的一项。本篇按这条线组织，所以先给出全图：
+本篇所有机制最终都落在同一个数上——一张卡能同时装多少请求。它只有一个算法：KV 池容量除以单请求实际占的字节，而后者等于「实际要存的 token 数 × 每 token 的字节数」。分页、复用、分组、瘦身四件事各自在压缩这个乘积里的一项。本篇按这条线组织：
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 460}}}%%
@@ -63,7 +63,7 @@ flowchart TB
 
 ### 2. 显存域里的几个对象：谁创建、活在哪一侧、活多久、谁能看见
 
-本篇全程在显存域里打转，参与的对象不多，但寿命差别很大——有的跟实例一样长，有的随一次 `allocate_slots()` 生灭。先把这张表放在前面，后面各章就只是在这些对象上加操作：
+本篇全程在显存域里打转，参与的对象不多，但寿命差别很大——有的跟实例一样长，有的随一次 `allocate_slots()` 生灭；后面各章就只是在这些对象上加操作：
 
 | 对象 | 谁创建 | 活在哪一侧 | 活多久 | 谁能看见 | 本篇章节 |
 |---|---|---|---|---|---|
@@ -91,7 +91,7 @@ Table: 显存域里的核心对象及其生命周期
 2. **一个模型里的 KV 不止一种**：Gemma-3、gpt-oss 这类模型一部分层是全注意力、一部分是滑窗注意力，Mamba 混合模型还有固定大小的递归状态。各层要存的 token 数和存活时间都不同，一张块表管不了，vLLM 用「KV cache group」把它们分开管理、共用一个块池。
 3. **每个 token 本身要占多少字节**：GQA / MLA 从模型结构上减少要存的量，KV 量化（FP8 等）把每个元素压小。
 
-本文按这个顺序展开：先讲分页本身和一个块的生命周期，再讲 Prefix Cache 的命中与驱逐，然后是多种注意力层共存的混合 KV，最后是结构和数值两层瘦身。对象之间的总体关系（请求域、调度域、显存域、模型域，以及串起它们的 `request_id` / `block_id`）在[《鸟瞰 vLLM》的「核心数据对象：四个域」](/vllm-request-lifecycle-overview.html#3-核心数据对象四个域)已经讲过，这里只下钻显存域。
+对象之间的总体关系（请求域、调度域、显存域、模型域，以及串起它们的 `request_id` / `block_id`）在[《鸟瞰 vLLM》的「核心数据对象：四个域」](/vllm-request-lifecycle-overview.html#3-核心数据对象四个域)已经讲过，这里只下钻显存域。
 
 ### 4. 本文的章节安排
 
@@ -122,7 +122,7 @@ Table: 本文的章节安排
 
 Table: 传统显存分配的两类碎片
 
-总浪费率有多大？PagedAttention 论文（SOSP'23）测得当时的 SOTA 系统中，**真正存放有效 KV 的显存只占 20.4% ~ 38.2%**——也就是约 60% ~ 80% 被碎片和预留吃掉了。
+PagedAttention 论文（SOSP'23）测得当时的 SOTA 系统中，**真正存放有效 KV 的显存只占 20.4% ~ 38.2%**——也就是约 60% ~ 80% 被碎片和预留吃掉了。
 
 ### 2. 页表思想的映射：操作系统虚拟内存在推理系统中的重现
 
@@ -179,8 +179,6 @@ key_cache, value_cache = kv_cache.split(head_size, dim=-1)
 
 ### 3. 源码解密：核心数据结构
 
-先看对象之间的关系：谁持有谁、分配结果以什么形式交给 Scheduler。
-
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 320}}}%%
 %% 图：KV Cache 的核心对象：Request 只记进度，KVCacheManager 按请求记块，BlockPool 持有全部块的元数据
@@ -212,7 +210,7 @@ Request 是逻辑层，只记 token 和进度，不直接碰显存。Scheduler �
 
 所有 KVCacheBlock 对象由全局唯一的 BlockPool 持有，它们只是元数据：`block_id`、`ref_cnt`、写满并缓存之后才有的 `block_hash`，以及一对前后指针。块被持有时（`ref_cnt > 0`）只出现在请求的块序列里；`ref_cnt` 归零后靠这对指针串进 `free_block_queue`，等着被重新分配或被 Prefix Cache 命中（第三章第 4 节）。
 
-再看块和显存的关系：
+块和显存的关系：
 
 ![block_id 直接当 kv_cache 的下标](/img/in-post/kv-cache-memory-core-block-id-to-hbm.svg)
 
@@ -220,17 +218,17 @@ Request 是逻辑层，只记 token 和进度，不直接碰显存。Scheduler �
 
 > **回到前面的例子**：2050 个 prompt token，`block_size=16`，于是需要 `⌈2050/16⌉ = 129` 个块（前 128 块装满 2048 个 token，第 129 块只装 2 个）。生成完 300 个 token 后，序列长 2350，共占 **147 个块**。
 >
-> 注意一个巧合般的细节：**2000 个 token 的 system prompt 恰好是 125 个整块**。这不是偶然设计，但它揭示了 Prefix Cache 的一个硬约束——只有**装满**的块才会被缓存，所以可复用的边界永远对齐到 `block_size`。第四章就用这一点算账。
+> 注意 **2000 个 token 的 system prompt 恰好是 125 个整块**，这里涉及 Prefix Cache 的一个硬约束——只有**装满**的块才会被缓存，所以可复用的边界永远对齐到 `block_size`。第四章就用这一点算账。
 
 ## 三、一个 KV 块的完整生命周期：分配、写入、读取、归还
 
-这一章跟着一个块走完一生：从 BlockPool 里分配出来，被 Prefill 或 Decode 写入，被 attention kernel 读取，最后在请求完成或被抢占时归还，留在空闲队列里等待复用或被驱逐。写入、读取、归还三步的全景如下：
+一个块的一生：从 BlockPool 里分配出来，被 Prefill 或 Decode 写入，被 attention kernel 读取，最后在请求完成或被抢占时归还，留在空闲队列里等待复用或被驱逐。写入、读取、归还三步的全景如下：
 
 ![KV Cache 生命周期全景](/img/in-post/kv-cache-memory-core-kv-cache-lifecycle.svg)
 
 ### 1. 分配：BlockPool 与 `allocate_slots()`
 
-`BlockPool`（`vllm/v1/core/block_pool.py`）管理所有物理块的分配和回收。它的设计有一个容易看漏的关键点：**没有单独的"缓存块"集合**。所有 `ref_cnt == 0` 的块——无论是从未用过的空块，还是刚被请求释放、但仍带着 block hash 的"缓存块"——都挂在同一条 `free_block_queue` 双向链表上，按释放时间排序。带 hash 的块同时还被 `cached_block_hash_to_block` 索引着，供 Prefix Cache 查找。
+`BlockPool`（`vllm/v1/core/block_pool.py`）管理所有物理块的分配和回收，**没有单独的"缓存块"集合**。所有 `ref_cnt == 0` 的块——无论是从未用过的空块，还是刚被请求释放、但仍带着 block hash 的"缓存块"——都挂在同一条 `free_block_queue` 双向链表上，按释放时间排序。带 hash 的块同时还被 `cached_block_hash_to_block` 索引着，供 Prefix Cache 查找。
 
 ```python title="block_pool.py：BlockPool 的数据结构"
 # vllm/v1/core/block_pool.py (简化)
@@ -341,11 +339,11 @@ Table: KV 块归还的触发与后果
 
 LRU 驱逐也不是一个显式步骤，而是分配的副作用：空闲链表头部的块就是最久没被访问的块，把它分出去时顺手摘掉它的 hash，这块缓存就"被驱逐"了。反过来，Prefix Cache 命中一个 `ref_cnt == 0` 的块时，`touch()` 把它从链表中摘出——命中即续命。这套设计让"空闲块"和"缓存块"共享同一份容量：缓存永远填满所有当前没在用的显存，且不需要任何后台淘汰线程。
 
-用一个 6 块的小池子把这四个动作（`get_new_blocks` / `free_blocks` / 驱逐 / `touch`）在链表上走一遍，就能看清"空闲"和"缓存"是怎么共享同一条队列的：
+下图在一个 6 块的小池子上走一遍这四个动作（`get_new_blocks` / `free_blocks` / 驱逐 / `touch`），"空闲"和"缓存"共享同一条队列：
 
 ![6 块小池子上的 free_block_queue 演变](/img/in-post/kv-cache-memory-core-free-block-queue.svg)
 
-T2 里有个容易忽略的细节：`KVCacheManager.free()` 是把请求的块**反序**交给 `free_blocks()` 的，于是同一个请求里越靠后的块越靠近 head、越先被淘汰，而前缀块尽量留到最后——这和 Prefix Cache "命中总是从前缀开始"的访问模式是配套的。块 3 也排在 head，原因却不同：它没写满、没有 hash，`free_blocks()` 把这类块直接插到 head，让它们最先被分走。
+T2 里 `KVCacheManager.free()` 是把请求的块**反序**交给 `free_blocks()` 的，于是同一个请求里越靠后的块越靠近 head、越先被淘汰，而前缀块尽量留到最后——这和 Prefix Cache "命中总是从前缀开始"的访问模式是配套的。块 3 也排在 head，原因却不同：它没写满、没有 hash，`free_blocks()` 把这类块直接插到 head，让它们最先被分走。
 
 T4 则说明「命中」不等于「能用」：命中的块 1 还躺在空闲队列里，把它摘走和分配一个新块一样要占用空闲容量，容量不够时整个请求等待，块 1 不会被 touch，下一轮可能已经被别人驱逐（第四章第 2 节）。
 
@@ -435,13 +433,13 @@ for block_hash in block_hashes[: max_length // block_size]:
 hit_length = len(computed_blocks) * block_size
 ```
 
-从链头往后逐块查哈希表，[第一块未命中就停](#stop)——链式哈希保证后面的块不可能再命中，所以这是 O(命中块数) 的扫描。[扫描上限](#scan) `max_length` 来自调用方，这里藏着第一条规则：
+从链头往后逐块查哈希表，[第一块未命中就停](#stop)——链式哈希保证后面的块不可能再命中，所以这是 O(命中块数) 的扫描。[扫描上限](#scan) `max_length` 来自调用方。查找还有两条规则：
 
 **1、命中最多到 `num_tokens - 1`。** `get_computed_blocks()` 传入的上限是 `request.num_tokens - 1`：哪怕整个 prompt 都在缓存里，最后一个 token 也必须重新算一遍，因为采样下一个 token 要它的 logits。又因为命中长度必须对齐到块，实际要重算的是最后一整块。2048 token 的 prompt 和缓存完全一致时，上限是 2047，只能命中 `2047 // 16 = 127` 块，最后一块 16 个 token 重算。
 
 **2、命中的块如果还在空闲队列里，也要算进本次分配的容量。** 命中只是查表，`touch()`（把块从空闲队列摘出、`ref_cnt += 1`）发生在 `allocate_slots()` 确认容量够之后。`SingleTypeKVCacheManager.get_num_blocks_to_allocate()` 返回的是「新块数 + 命中块里 `ref_cnt == 0` 的块数」：后者此刻还算空闲块，摘走它们和分配新块一样会让空闲数减少。容量不够时 `allocate_slots()` 返回 `None`，请求留在 waiting 队列，命中的块一个都不 touch，继续留在空闲队列里——下一轮可能已经被别人驱逐。
 
-第三章那张 6 块小池子图里的 T4 就是这种情况；下面用一个稍大的例子把 Prefix Cache 的完整状态走一遍。
+第三章那张 6 块小池子图里的 T4 就是这种情况。
 
 ### 3. 一个走完的例子：五个请求与一段 system prompt
 
@@ -539,7 +537,7 @@ Table: 各类注意力层的 KV 形状、寿命与 v0.27.1 的规格类
 2. 类型相同、只是 head 数不同（比如全是全注意力但各层 KV 头数不同）：仍是一个组，用 `UniformTypeKVCacheSpecs` 按层分别算大小。
 3. 类型不同（Gemma-3 的全注意力 + 滑窗）：先把每层的页大小统一，再交给 `_get_kv_cache_groups_uniform_page_size()` 按「每组层数相同」切组。
 
-第 3 种情况是混合 KV 的核心。先看分组函数的做法（它的注释里拿 Gemma-3 的 5:1 举例），再用 Gemma-3-27B 走一遍：
+第 3 种情况是混合 KV 的核心。分组函数的注释里拿 Gemma-3 的 5:1 举例，这里用 Gemma-3-27B 走一遍它的做法：
 
 1. **按规格分桶**：62 层里，第 5、11、…、59 层是全注意力（10 层），其余 52 层是窗口 1024 的滑窗。两种规格合并不了，分成两个桶。
 2. **定组大小**：取最小桶的层数 10 作为每组的层数（如果最大桶不到最小桶的 1.5 倍，就取最大桶的层数，以减少填充）。
@@ -605,7 +603,7 @@ Table: Gemma-3-27B 一个 32K 请求的 KV 占用，不区分窗口与窗口感�
 
 窗口感知把这个请求的 KV 缩到 1/5.2。省下来的几乎全是滑窗层：52 层只为最近 1024 个 token 存 KV，上下文越长，省得越多（4K 上下文时只省 2.5 倍左右）。
 
-还有一个峰值要注意。上面是 decode 的稳态；chunked prefill 一步要写 8192 个 token，这一步里滑窗组同时持有「上一个窗口 + 本步的 8192 个 token」：`⌈(1023 + 8192) / 16⌉ + 1 = 577` 块，6 个滑窗组共 3,462 块，是稳态的 9 倍。新请求准入时（`scheduler_reserve_full_isl` 默认开启）按这个上限检查空闲块，所以长 prompt 的准入门槛比它 decode 时的实际占用高得多。
+上面是 decode 的稳态。峰值在 chunked prefill：它一步要写 8192 个 token，这一步里滑窗组同时持有「上一个窗口 + 本步的 8192 个 token」：`⌈(1023 + 8192) / 16⌉ + 1 = 577` 块，6 个滑窗组共 3,462 块，是稳态的 9 倍。新请求准入时（`scheduler_reserve_full_isl` 默认开启）按这个上限检查空闲块，所以长 prompt 的准入门槛比它 decode 时的实际占用高得多。
 
 gpt-oss-120b 是另一种比例：36 层里 18 层全注意力、18 层滑窗，窗口只有 128，每 token 每层 `2 × 8 × 64 × 2 B = 2 KiB`。长上下文下滑窗层几乎不占显存，每 token 的 KV 从 72 KiB 降到约 36 KiB，正好一半。
 
