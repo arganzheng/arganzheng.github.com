@@ -78,7 +78,7 @@ Table: 本文的章节安排
 
 - $$p_T \propto \exp(z/T)$$；$$p_T(i)/p_T(j) = (p_1(i)/p_1(j))^{1/T}$$——低温放大头部但不置零。
 - 尾部总质量：$$10^5$$ 个 $$10^{-6}$$ 的 token 合起来 0.1；$$T = 0.7$$ 也许只降到 0.02，仍不是零。
-- 多数库的顺序：temperature → top-k → top-p → min-p；不要同时开多个截断。
+- 顺序由框架定：HF 是 temperature → top-k → top-p → min-p，vLLM 是 temperature → min-p → top-k / top-p；不要同时开多个截断。
 - pass@1 最优温度约 0.2、pass@100 约 0.8（Codex 经验）；两者不能用同一组参数报告。
 - 推理模型：$$T = 0.6$$、top-p 0.95、无重复惩罚、不用 greedy（R1 / Qwen3 模型卡）。
 - self-consistency：GSM8K 56.5% → 74.4%（PaLM 540B，$$n = 40$$）；pass@k 无偏估计 $$1 - \binom{n-c}{k}/\binom{n}{k}$$；RLVR 提高 pass@1 不提高 pass@k。

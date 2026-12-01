@@ -36,7 +36,7 @@ updated: 2026-10-18
 
 Table: 解码策略的分类表
 
-前七行在**单步**上操作，最后两行涉及**多步**。单步策略的组合顺序也重要——先 temperature 再 top-p，与先 top-p 再 temperature，结果不同（第三章第五节）。
+beam search 与"多次采样 + 选择"涉及**多步**，其余七行在**单步**上操作。单步策略的组合顺序也重要——先 temperature 再 top-p，与先 top-p 再 temperature，结果不同（第三章第六节）。
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 420}}}%%
