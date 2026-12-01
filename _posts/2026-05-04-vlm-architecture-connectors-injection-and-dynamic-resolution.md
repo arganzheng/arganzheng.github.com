@@ -12,7 +12,7 @@ VLM 由四个部件组成：分辨率策略 → 视觉编码器 → connector �
 
 编码器把一张图变成了几百个 $$d_v$$ 维向量（CLIP-L 是 1024 维）。LLM 的输入是 $$d$$ 维向量（7B 模型是 4096 维）——两边维度不同、"语言"也不同，中间要有一个转接头。这一步有三个设计选择：**connector**——用什么把编码器的 $$d_v$$ 维特征映射到 LLM 的 $$d$$ 维输入空间，顺便要不要压缩 token 数；**注入方式**——图片 token 是像文本一样进入 LLM 的输入序列（decoder-only 注入），还是通过额外的 cross-attention 层被 LLM "看"（cross-attention 注入）；**分辨率策略**——固定尺寸、切 tile、还是让编码器接受原生分辨率。三个选择合起来回答一个问题：一张图在 LLM 里占多少 token、保留了多少信息、花了多少算力。
 
-《[现代 LLM 结构（09）：多模态：vision encoder 的算量与 image token 的 KV 代价](/multimodal-vision-encoder-cost-and-image-token-kv.html)》已经算过这三个设计选择的**成本**：三类 connector 的 token 数表、两种注入的 FLOPs 与 KV 对照、M-RoPE 的三维位置、视频与音频的 token 数。这一篇讲成本背后的**动机与效果**：为什么 2024 年后主流从 Q-Former 回到 MLP、cross-attention 注入为什么被 Llama 3.2 选中又被多数人放弃、原生分辨率解决了 tile 的什么问题。每个选择都是一次"信息 vs token"的交换，这一篇把交换的两边都说清楚。
+《[现代 LLM 结构（09）：多模态：vision encoder 的算量与 image token 的 KV 代价](/multimodal-vision-encoder-cost-and-image-token-kv.html)》已经算过这三个设计选择的**成本**：三类 connector 的 token 数表、两种注入的 FLOPs 与 KV 对照、M-RoPE 的三维位置、视频与音频的 token 数。这一篇讲成本背后的**动机与效果**：为什么 2024 年后主流从 Q-Former 回到 MLP、cross-attention 注入为什么被 Llama 3.2 选中又被多数人放弃、原生分辨率解决了 tile 的什么问题。每个选择都是一次"信息 vs token"的交换。
 
 本篇要回答的核心问题是：
 
@@ -39,30 +39,17 @@ VLM 由四个部件组成：分辨率策略 → 视觉编码器 → connector �
 
 Table: 主流 VLM 的结构选择
 
-上面这张表（表 1）把 12 个主流 VLM 按四个部件摆在一起看。列的顺序就是一张图走过的顺序：先按分辨率策略缩放或切块，再进编码器，经 connector 映射，最后注入 LLM。编码器在上篇讲过，本篇讲每一行剩下的三列：connector、注入方式、分辨率策略。下面这张结构图（图 1）把四个部件与两条注入路径画在一起：
+表 1 的列按四个部件排，列的顺序就是一张图走过的顺序：先按分辨率策略缩放或切块，再进编码器，经 connector 映射，最后注入 LLM。编码器在上篇讲过，本篇讲每一行剩下的三列：connector、注入方式、分辨率策略。四个部件与两条注入路径的连接见图 1：
 
 ```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 260}}}%%
+%%{init: {"flowchart": {"wrappingWidth": 400}}}%%
 %% 图：VLM 的四个部件：分辨率策略 → 视觉编码器 → connector → 注入 LLM decoder，注入方式有拼进序列与 cross-attention 两种
 flowchart TB
-    IMG["图像（任意尺寸、任意宽高比）"] --> RES["`**⓪ 分辨率策略**
-固定分辨率（缩放到 224 / 336）· tile（切成固定大小的块 + 缩略图）
-· 原生动态（按原图尺寸切 patch）
-决定 $$N_{patch}$$`"]
-    RES --> ENC["`**① 视觉编码器**（ViT）（上篇）
-每个 patch 一个特征
-$$N_{patch} \times d_v$$`"]
-    ENC --> CON["`**② connector**
-MLP（不压缩）· 2×2 merge / pixel shuffle（4×）
-· resampler / Q-Former（固定 32–256 个 query）
-$$N_{img} \times d_{LLM}$$`"]
-    CON -- "③ 注入方式 A：当作 token 拼进序列" --> SEQ["`**LLM decoder**
-[文本 token | $$N_{img}$$ 个 image token | 文本 token]
-image token 与文本同价：同样的 attention、同样的 KV`"]
-    CON -. "③ 注入方式 B：cross-attention（Flamingo、Llama 3.2 Vision）" .-> XA["`**LLM decoder**
-文本序列不变，每隔几层插一层 cross-attention 去读图像特征
-图像不占文本序列长度与自注意力 KV
-（视觉 K/V 另存、可跨步复用）`"]
+    IMG["图像（任意尺寸、任意宽高比）"] --> RES["<b>⓪ 分辨率策略</b><br/>• 固定分辨率（缩放到 224 / 336）<br/>• tile（切成固定大小的块 + 缩略图）<br/>• 原生动态（按原图尺寸切 patch）<br/>• 决定 $$N_{patch}$$"]
+    RES --> ENC["<b>① 视觉编码器（ViT）（上篇）</b><br/>• 每个 patch 一个特征<br/>• $$N_{patch} \times d_v$$"]
+    ENC --> CON["<b>② connector</b><br/>• MLP（不压缩）<br/>• 2×2 merge / pixel shuffle（4×）<br/>• resampler / Q-Former（固定 32–256 个 query）<br/>• $$N_{img} \times d_{LLM}$$"]
+    CON -- "③ 注入方式 A：当作 token 拼进序列" --> SEQ["<b>LLM decoder</b><br/>• #91;文本 token | $$N_{img}$$ 个 image token | 文本 token#93;<br/>• image token 与文本同价<br/>• 同样的 attention、同样的 KV"]
+    CON -. "③ 注入方式 B：cross-attention（Flamingo、Llama 3.2 Vision）" .-> XA["<b>LLM decoder</b><br/>• 文本序列不变<br/>• 每隔几层插一层 cross-attention<br/>• cross-attention 去读图像特征<br/>• 图像不占文本序列长度与自注意力 KV<br/>• 视觉 K/V 另存、可跨步复用"]
 
     classDef enc fill:#eef6ff,stroke:#5b8fd6,color:#222
     classDef llm fill:#fff7e0,stroke:#c98a00,stroke-width:2px,color:#222
@@ -73,7 +60,7 @@ image token 与文本同价：同样的 attention、同样的 KV`"]
 > [!NOTE]
 > cross-attention 在本篇出现在两个地方，容易混。一处在 connector 里面：resampler / Q-Former 用一组 query 对全部 patch 做 cross-attention，把几百个 patch 压成几十个 token。另一处是注入方式 B：LLM 每隔几层插一层 cross-attention，去读图像特征。所以 cross-attention 不是 connector 的替代品，走 cross-attention 注入的模型也有 connector——表 1 里 Flamingo 用的是 Perceiver resampler，Llama 3.2 Vision 用的是投影。
 
-从上表可以看出三个趋势：
+表 1 里有三个趋势：
 
 1. 注入方式几乎全部收敛到 decoder 序列；
 2. connector 从「固定 query 的 resampler」（Flamingo、BLIP-2、Qwen-VL）转向「MLP + 空间压缩」（2×2 merge / pixel shuffle / pooling）；
@@ -81,19 +68,19 @@ image token 与文本同价：同样的 attention、同样的 KV`"]
 
 ### 2. LLaVA 的 MLP 与 BLIP-2 的 Q-Former 相差什么
 
-先回答上面的第一个问题：LLaVA 的一个 MLP 与 BLIP-2 的 Q-Former 相差什么？两者差在**信息瓶颈的位置**。
+LLaVA 的一个 MLP 与 BLIP-2 的 Q-Former 差在**信息瓶颈的位置**。
 
 MLP（多层感知机——两层线性变换夹一个非线性激活的小网络）对每个 patch 特征独立做一个映射：576 个 patch 进去、576 个 token 出来，空间结构与全部信息保留，代价是 token 多。
 
 Q-Former（BLIP-2 提出的 connector，用一组可学习的 query 向量通过 cross-attention 从图像特征里抽取信息）用 32 个可学习的 query 对全部 patch 做 cross-attention，把任意数量的 patch 压成 32 个 token：token 少，但 32 个向量装不下一张图的细节——尤其是 OCR、小物体、精确位置。
 
-常见的说法「query 与内容无关、没有自适应」要说准：固定的是 query 的**个数与初始向量**，attention 权重 $$QK^\top$$ 随每张图的 key 变化，读出的内容当然随图变——在第二章的 toy 代码里，同一个 query 把两个 patch 的 key 对调，输出从 3.48 变成 6.52。它的真正限制是**预算固定**（32 个槽位分给整张图）与**空间结构丢失**。
+常见的说法「query 与内容无关、没有自适应」不准确：固定的是 query 的**个数与初始向量**，attention 权重 $$QK^\top$$ 随每张图的 key 变化，读出的内容当然随图变——在第二章的 toy 代码里，同一个 query 把两个 patch 的 key 对调，输出从 3.48 变成 6.52。它的真正限制是**预算固定**（32 个槽位分给整张图）与**空间结构丢失**。
 
 实证上，LLaVA-1.5 用 MLP 在 12 个 benchmark 上超过了用 Q-Former 的 BLIP-2 与 InstructBLIP，之后 Q-Former 基本退出主流。
 
 2024 年的折中是 MLP + **空间压缩**（2×2 merge）：压缩 4 倍但保持空间结构，每个输出 token 对应一个确定的 2×2 patch 区域。
 
-第二个问题：Qwen2-VL 为什么让 ViT 接受原生分辨率？是为了解决 tile 方案的三个问题：
+Qwen2-VL 让 ViT 接受原生分辨率，是为了解决 tile 方案的三个问题：
 
 1. **边界**：tile 之间没有 attention，一个跨 tile 的物体或一行文字被切断；
 2. **失真**：把任意宽高比的图 resize 或 pad 到正方形 tile 会拉伸或浪费；
@@ -120,7 +107,7 @@ Table: 本文的章节安排
 
 ## 二、connector：从编码器空间到 LLM 空间
 
-编码器说自己的语言（视觉特征），LLM 只认词表里的 embedding——connector 就是中间的翻译。本章的问题是：翻译要不要附带压缩、要不要做选择，四种做法的差别就在这两点。
+编码器说自己的语言（视觉特征），LLM 只认词表里的 embedding——connector 就是中间的翻译。四种做法的差别在于翻译要不要附带压缩、要不要做选择。
 
 ### 1. MLP projector
 
@@ -170,7 +157,7 @@ MLP projector：(16, 8) → (16, 12)；参数 264（d_v·d + d² 量级）
 
 ### 3. resampler：Q-Former 与 Perceiver
 
-第三类不按位置映射，而是"提问"。先回忆 attention 的三步（《[LLM 时代的经典机器学习（09）：去重——MinHash 与 LSH 的概率](/deduplication-minhash-and-lsh-probabilities.html)》的核回归 = attention）：一个 **query** 向量与每个 **key** 向量算相似度、softmax 成权重、按权重加权平均对应的 **value** 向量。自注意力里 query、key、value 都来自同一串 token；**cross-attention** 里 query 来自一边、key / value 来自另一边——"用 A 去查 B"。
+第三类不按位置映射，而是"提问"。attention 分三步（《[LLM 时代的经典机器学习（09）：去重——MinHash 与 LSH 的概率](/deduplication-minhash-and-lsh-probabilities.html)》的核回归 = attention）：一个 **query** 向量与每个 **key** 向量算相似度、softmax 成权重、按权重加权平均对应的 **value** 向量。自注意力里 query、key、value 都来自同一串 token；**cross-attention** 里 query 来自一边、key / value 来自另一边——"用 A 去查 B"。
 
 **Perceiver resampler**（Flamingo，Alayrac 等 2022）：$$K$$ 个**可学习的** query 向量（$$K = 64$$，是模型参数，与输入图片无关）对编码器的全部 patch 特征做若干层 cross-attention（key / value 是 patch 特征），输出 $$K$$ 个向量。任意数量的 patch → 固定 $$K$$ 个 token。toy 上 $$K = 3$$：
 
@@ -203,31 +190,32 @@ LLaVA-1.5 之后的实证（Cambrian-1 的系统对照、MM1 的消融）一致�
 
 ### 4. connector 需要多大
 
-MM1（McKinzie 等 2024）的消融：connector 的类型（MLP / 池化 / C-Abstractor）对最终效果的影响**远小于**分辨率与 token 数的影响。connector 只要不丢信息、不引入瓶颈就够了；真正决定效果的是进 LLM 的 token 承载了多少信息（分辨率）与 LLM 有多少 token 可以看（token 数）。这是本篇后半的主题。
+MM1（McKinzie 等 2024）的消融：connector 的类型（MLP / 池化 / C-Abstractor）对最终效果的影响**远小于**分辨率与 token 数的影响。connector 只要不丢信息、不引入瓶颈就够了；真正决定效果的是进 LLM 的 token 承载了多少信息（分辨率）与 LLM 有多少 token 可以看（token 数）。
 
 ## 三、注入方式
 
 connector 解决的是「翻译成 LLM 的向量」，注入方式解决的是「翻译好的向量放在哪里」：塞进文本序列里当普通 token，还是不进序列、让文本 token 隔着层来 attend。前者什么都不用改，后者不占上下文但要动 LLM。
 
-两种注入的差别落在 LLM 的每一层上，下面这张图把一张图片在两条路径里经过的地方画出来：
+两种注入的差别落在 LLM 的每一层上：
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 266}}}%%
 %% 图：序列注入与 cross-attention 注入：图片特征在 LLM 各层里经过哪里、KV 存在哪里
 flowchart LR
     subgraph A["A. 序列注入（LLaVA、Qwen2-VL）"]
         direction TB
-        A1["<b>输入序列</b><br/>文本、N 个 image token、文本<br/>序列长度 T + N"] --> A2["<b>第 1 层</b><br/>self-attention + FFN<br/>image token 与文本 token 一起算"]
-        A2 --> A3["<b>第 2 … L 层</b><br/>与第 1 层相同<br/>image token 每层都过 FFN"]
+        A1["<b>输入序列</b><br/>• 文本、N 个 image token、文本<br/>• 序列长度 T + N"] --> A2["<b>第 1 层</b><br/>• self-attention + FFN<br/>• image token 与文本 token 一起算"]
+        A2 --> A3["<b>第 2 … L 层</b><br/>• 与第 1 层相同<br/>• image token 每层都过 FFN"]
         A3 --> A4["<b>KV cache</b><br/>每层存 T + N 个位置"]
     end
     subgraph B["B. cross-attention 注入（Llama 3.2 Vision）"]
         direction TB
-        V["<b>视觉特征</b><br/>N 个向量，不进序列"]
-        B1["<b>输入序列</b><br/>只有文本 token + 1 个图片占位符<br/>序列长度 T + 1"] --> B2["<b>原有的自注意力层 ×3–4</b><br/>只看文本，权重冻结"]
-        B2 --> B3["<b>gated cross-attention 层</b><br/>Q = 文本，K / V = 视觉特征<br/>输出 × tanh(α)，α 从 0 开始"]
+        V["<b>视觉特征</b><br/>• N 个向量<br/>• 不进序列"]
+        B1["<b>输入序列</b><br/>• 只有文本 token + 1 个图片占位符<br/>• 序列长度 T + 1"] --> B2["<b>原有的自注意力层 ×3–4</b><br/>• 只看文本<br/>• 权重冻结"]
+        B2 --> B3["<b>gated cross-attention 层</b><br/>• Q = 文本，K / V = 视觉特征<br/>• 输出 × tanh(α)，α 从 0 开始"]
         V --> B3
-        B3 --> B4["<b>重复</b><br/>11B：40 层里第 3、8、13 … 38 层是 cross 层，共 8 层"]
-        B4 --> B5["<b>两份 KV cache</b><br/>自注意力：T + 1 个位置 × 32 层<br/>cross：N 个视觉 K / V × 8 层，prefill 算一次、decode 复用"]
+        B3 --> B4["<b>重复（11B）</b><br/>• 40 层里共 8 层是 cross 层<br/>• 第 3、8、13 … 38 层"]
+        B4 --> B5["<b>两份 KV cache</b><br/>• 自注意力：T + 1 个位置 × 32 层<br/>• cross：N 个视觉 K / V × 8 层<br/>• cross 的 KV：prefill 算一次<br/>• cross 的 KV：decode 复用"]
     end
     A ~~~ B
 
@@ -251,7 +239,7 @@ Flamingo 与 Llama 3.2 Vision：图片特征**不进**序列。LLM 的每 $$k$$ 
 
 ### 3. 为什么主流是序列注入
 
-拿一个具体模型算一次账。Llama 3.2 11B Vision 的文本部分就是 Llama 3.1 8B（32 层、hidden 4096、8 个 KV head × 128 维），另插 8 个 cross-attention 层；一张切满 4 个 $$560 \times 560$$ tile 的图片，编码器输出 $$4 \times (40^2 + 1) = 6404$$ 个视觉特征（数字取自 Hugging Face 上 `Llama-3.2-11B-Vision-Instruct` 的 `config.json`，2024-09 发布）。右列是假设：把同样 6404 个特征按序列注入塞进同一个 8B 文本模型。
+以 Llama 3.2 11B Vision 为例，它的文本部分就是 Llama 3.1 8B（32 层、hidden 4096、8 个 KV head × 128 维），另插 8 个 cross-attention 层；一张切满 4 个 $$560 \times 560$$ tile 的图片，编码器输出 $$4 \times (40^2 + 1) = 6404$$ 个视觉特征（数字取自 Hugging Face 上 `Llama-3.2-11B-Vision-Instruct` 的 `config.json`，2024-09 发布）。右列是假设：把同样 6404 个特征按序列注入塞进同一个 8B 文本模型。
 
 | 一张 4-tile 图片 | cross-attention 注入（实际） | 同样 6404 个特征走序列注入（假设） |
 |---|---:|---:|
@@ -265,14 +253,14 @@ Table: Llama 3.2 11B Vision 一张图片的两种注入成本
 
 表里的 6.98B 是 8B 模型每层线性层参数（$$2 \times 4096^2 + 2 \times 4096 \times 1024 + 3 \times 4096 \times 14336 \approx 218$$M）乘 32 层，不含词表；218M 也正是一个 cross 层的参数量——它带着一整套 Q、K、V、O 与 SwiGLU FFN。表里没算两边都有的部分：视觉编码器本身，以及 attention 里与序列长度平方相关的项。
 
-读这张表要注意两点：
+**说明**：
 
 1. cross-attention 注入省的是**每个视觉特征的成本**，约 100 倍——视觉特征不过 FFN、只在 8 层出现。所以它敢每张图给 6404 个特征，序列注入的模型通常要先压到 1–3K（LLaVA-NeXT 约 2.3K、Qwen2-VL 推荐配置 ≤ 1280）。
 2. 省下来的成本换成了 1.7B 要从零训练的参数，以及一套推理引擎里单独的 attention 路径；90B 版本里这部分约 20B，第 2 节拆开过这个数。
 
 Llama 3.2 Vision 是 2024 年唯一的主流 cross-attention 模型，它的选择有明确的动机：Meta 要保证视觉版本的文本能力**与 Llama 3.1 完全一致**（产品承诺），且愿意为此付出 20B 参数与单独的训练。多数团队没有这个约束，序列注入的简单性与生态兼容性胜出。NVLM（NVIDIA 2024）做了直接对照：同数据下 decoder 序列注入（NVLM-D）在 OCR 与推理任务上优于 cross-attention（NVLM-X），后者训练更快；他们的折中是混合结构（NVLM-H：缩略图进序列、高分辨率 tile 走 cross-attention）。
 
-一个中间形态值得知道：**序列注入 + 图片 token 不产生 loss、用双向 attention**。PaliGemma 让图片 token 之间用双向 attention（prefix 部分非因果），文本部分因果——图片内部的 patch 本来就没有先后顺序，双向让每个 patch token 看到全图。这不改变注入方式，只改 mask。
+还有一个中间形态：**序列注入 + 图片 token 不产生 loss、用双向 attention**。PaliGemma 让图片 token 之间用双向 attention（prefix 部分非因果），文本部分因果——图片内部的 patch 本来就没有先后顺序，双向让每个 patch token 看到全图。这不改变注入方式，只改 mask。
 
 ## 四、固定分辨率与 tile
 
@@ -320,7 +308,7 @@ def tokens_anyres(h, w, side=336, patch=14):
     return fh * fw + fh + n * n
 ```
 
-拿一张 $$768 \times 1024$$（宽 × 高）的竖版照片走一遍。先对 5 个候选网格各算一次[缩放](#scale)、[有效像素](#eff)与[浪费](#waste)：
+**例子**：一张 $$768 \times 1024$$（宽 × 高）的竖版照片。先对 5 个候选网格各算一次[缩放](#scale)、[有效像素](#eff)与[浪费](#waste)：
 
 | 网格（行 × 列） | 网格像素（宽 × 高） | 缩放 | 缩放后 | 有效像素 | 浪费 |
 |---|---|---:|---|---:|---:|
@@ -350,7 +338,12 @@ Table: 768 × 1024 照片在 LLaVA-NeXT 里的 token 数
 
 进 LLM 的顺序是缩略图的 576 个在前，tile 特征按行展开在后。常被引用的「$$2 \times 2$$ + 缩略图 = 2880」是 $$5 \times 576$$ 的上限，只有正方形图（没有补边）才接近，而且还要加 48 个换行 token：一张 $$1024 \times 1024$$ 的图是 2928。
 
-再看两个极端：一张 $$1080 \times 2400$$ 的手机截图选 $$3 \times 1$$（3 行 1 列，宽 336 × 高 1008），特征网格 $$72 \times 24$$，上下裁掉 18 行补边后是 $$54 \times 24$$，加 54 个换行和 576 个缩略图 token，共 1926；一张 $$64 \times 64$$ 的小图标所有网格都要放大，有效像素都是 4096，于是选浪费最少的 $$1 \times 2$$，放大 5 倍后裁成 $$24 \times 24$$，共 $$576 + 24 + 576 = 1176$$ 个 token——全是放大出来的冗余。token 预算随 tile 数线性增长，一张 $$4000 \times 3000$$ 的文档照片在 InternVL 里可能用掉 25 个 tile = 6400 token。
+**两个极端的例子**：
+
+1. 一张 $$1080 \times 2400$$ 的手机截图选 $$3 \times 1$$（3 行 1 列，宽 336 × 高 1008），特征网格 $$72 \times 24$$，上下裁掉 18 行补边后是 $$54 \times 24$$，加 54 个换行和 576 个缩略图 token，共 1926。
+2. 一张 $$64 \times 64$$ 的小图标所有网格都要放大，有效像素都是 4096，于是选浪费最少的 $$1 \times 2$$，放大 5 倍后裁成 $$24 \times 24$$，共 $$576 + 24 + 576 = 1176$$ 个 token——全是放大出来的冗余。
+
+token 预算随 tile 数线性增长，一张 $$4000 \times 3000$$ 的文档照片在 InternVL 里可能用掉 25 个 tile = 6400 token。
 
 tile 方案的优点是编码器**完全不变**（每个 tile 是标准的 $$336^2$$ 或 $$448^2$$ 输入，位置编码不需要插值），可以直接用任何现成的 CLIP / SigLIP。这是它在 2024 年流行的工程原因。
 
@@ -364,8 +357,6 @@ Qwen2-VL（Wang 等 2024）让 ViT 直接处理任意大小的图：
 2. **2D RoPE**：ViT 的位置编码从可学习的绝对位置换成 2D [RoPE](# "tip: rotary position embedding，旋转位置编码：不给每个位置一个可学习向量，而是把 query / key 向量按位置旋转一个角度，两个 token 的注意力分数只依赖它们的相对位置。位置可以是任意整数，所以不需要为新分辨率「插值」出新的位置向量")（[《现代 LLM 结构》的多模态成本篇](/multimodal-vision-encoder-cost-and-image-token-kv.html)第六章），head_dim 的一半编码行号、一半编码列号，任意 $$H \times W$$ 无需插值。
 3. **2×2 merge**：ViT 输出后相邻 $$2 \times 2$$ 的 patch 特征拼接过 MLP，token 数变为 $$N / 4 = HW / 28^2$$。
 4. **M-RoPE**：进入 LLM 后，图片 token 的位置用三维（时间、高、宽）编码，文本 token 三维相同——让 LLM 知道每个图片 token 的二维位置。
-
-算法是三行：
 
 ```python title="tokens_native：Qwen2-VL 的原生分辨率 token 数"
 def tokens_native(h, w, unit=28, lo=256, hi=1280):
@@ -386,7 +377,7 @@ def tokens_native(h, w, unit=28, lo=256, hi=1280):
 
 Table: Qwen2-VL 原生分辨率下四张图的 patch 网格与 token 数
 
-表里能读出三点：
+**说明**：
 
 1. resize 只把边长调到 28 的倍数，宽高比基本不变（$$768 \times 1024$$ → $$756 \times 1036$$）；超上限时两条边按同一比例缩、再向下取整到 28 的倍数，所以文档落在 1247 而不是正好 1280。
 2. ViT 看到的是 merge 之前的 patch 网格（几千个），LLM 看到的是 merge 之后的四分之一。第 3 节说的 ViT attention 成本按前者算。
@@ -394,9 +385,15 @@ Table: Qwen2-VL 原生分辨率下四张图的 patch 网格与 token 数
 
 每张图在序列里还要多两个文本 token：前面的 `<|vision_start|>` 与后面的 `<|vision_end|>`。
 
-### 2. 它解决了什么
+### 2. 原生分辨率解决了什么
 
-对照 tile 的三个问题：**边界**——全图在一个 ViT 的 attention 里，跨区域的物体与文字行完整；**失真**——不 pad 不拉伸（只 resize 到 28 的倍数，误差 < 14 像素）；**效率**——一张 $$224 \times 224$$ 的小图在默认配置下 64 个 token 而不是 576，一张宽的横幅按实际比例给 token。Qwen2-VL 在 DocVQA（94.5）、InfoVQA、OCRBench 等文档任务上相比 tile 方案有明显优势，且 token 用得更少。
+对照 tile 的三个问题：
+
+1. **边界**：全图在一个 ViT 的 attention 里，跨区域的物体与文字行完整。
+2. **失真**：不 pad 不拉伸（只 resize 到 28 的倍数，误差 < 14 像素）。
+3. **效率**：一张 $$224 \times 224$$ 的小图在默认配置下 64 个 token 而不是 576，一张宽的横幅按实际比例给 token。
+
+Qwen2-VL 在 DocVQA（94.5）、InfoVQA、OCRBench 等文档任务上相比 tile 方案有明显优势，且 token 用得更少。
 
 ### 3. 代价与 Qwen2.5-VL 的窗口 attention
 
@@ -424,7 +421,7 @@ Qwen2.5-VL 用**绝对时间**的 M-RoPE（时间维的位置 id 与真实秒数
 
 [《现代 LLM 结构》的多模态成本篇](/multimodal-vision-encoder-cost-and-image-token-kv.html)第六章讲了 M-RoPE 的结构：head_dim 分成三段，分别编码时间、高、宽。文本 token 三个 id 相同（退化为 1D RoPE）；图片 token 时间 id 固定、高宽 id 是二维网格位置；视频 token 时间 id 随帧递增。它让 LLM 用同一套位置编码处理三种模态，且图片内部的相对位置（"左边的物体"）在 RoPE 的相对性下有意义。后续 token 的位置 id 从图片占据的最大 id + 1 开始，所以一张 $$32 \times 32$$ token 的图只"消耗"32 个位置而不是 1024 个——对长上下文外推有利。
 
-具体看一个小例子：两个文本 token，接一张 merge 后只有 $$2 \times 3$$ 个 token 的小图，再接两个文本 token。按 Hugging Face `Qwen2VLForConditionalGeneration.get_rope_index` 的规则，每个 token 的三个位置 id 是：
+**例子**：两个文本 token，接一张 merge 后只有 $$2 \times 3$$ 个 token 的小图，再接两个文本 token。按 Hugging Face `Qwen2VLForConditionalGeneration.get_rope_index` 的规则，每个 token 的三个位置 id 是：
 
 | token | 时间 t | 高 h | 宽 w |
 |---|---:|---:|---:|
@@ -443,7 +440,7 @@ Qwen2.5-VL 用**绝对时间**的 M-RoPE（时间维的位置 id 与真实秒数
 
 Table: M-RoPE 的位置 id：两段文本夹一张 2 × 3 token 的图
 
-规则就三条：
+**规则**：
 
 1. 文本 token 三个 id 相同，逐个加 1——与普通 1D RoPE 完全一样。
 2. 图片 token 的三个 id 都从「前一个 token 的 id + 1」（这里是 3）起算：t 对整张图固定，h 加行号，w 加列号。所以同一行的 token h 相同、同一列的 w 相同，「左边的物体」「上面一行字」在 RoPE 的相对位置里有意义。
@@ -468,7 +465,7 @@ decoder 序列注入下多图是自然的：每张图的 token 出现在它在�
 
 ## 七、信息 vs token 的交换
 
-### 1. 五张图、三种策略
+### 1. 五张图在三种分辨率策略下的 token 数
 
 把固定分辨率、第四章的 `tokens_anyres` 与第五章的 `smart_resize` 对几张常见的图各算一遍：
 
@@ -486,9 +483,9 @@ Table: 几张常见图片在三种分辨率策略下的 token 数
 
 固定策略对什么图都是 576——小图浪费、大图糊；AnyRes 是台阶，一张 400 像素的图就要 2880；原生动态让 token 数跟着像素走。同样一张普通照片，三种策略给 LLM 的 token 数是 576 : 2352 : 999，prefill 的算力与 KV 也按这个比例。图里的 AnyRes 台阶用的是简化算法（tile 数 × 576 + 576）；正方形图没有补边可裁，与实际 processor 只差每行一个换行 token（1152 对 1176、2880 对 2928）。
 
-### 2. 一张效果矩阵
+### 2. 分辨率策略在各类任务上的效果
 
-把公开报告里的数字放在一起（不同模型的 LLM 不同，只看趋势）：
+下表的数字来自公开报告，不同模型的 LLM 不同，只看趋势：
 
 | 任务 | 需要的信息 | 固定 336 / 576 token | tile ≤ 5 / ~2.9K token | 原生动态 / 可变 | 16× 压缩 / 256 token |
 |---|---|---|---|---|---|
@@ -505,7 +502,7 @@ Table: 分辨率策略与任务需求的效果矩阵
 
 ### 3. 每 token 的信息密度
 
-另一个看法：一个 LLM token 该对应多少像素？LLaVA-1.5：$$336^2 / 576 = 196$$ 像素/token（$$14 \times 14$$）；Qwen2-VL：$$28 \times 28 = 784$$；Gemma 3：$$896^2 / 256 = 3136$$（$$56 \times 56$$）。经验上 $$28 \times 28$$（一个汉字或两三个英文字母的大小）是文字任务的甜点；$$56 \times 56$$ 对自然图片够、对文字勉强；$$14 \times 14$$ 浪费——相邻 patch 的信息高度冗余，2×2 merge 几乎无损正是因此。
+一个 LLM token 该对应多少像素？LLaVA-1.5：$$336^2 / 576 = 196$$ 像素/token（$$14 \times 14$$）；Qwen2-VL：$$28 \times 28 = 784$$；Gemma 3：$$896^2 / 256 = 3136$$（$$56 \times 56$$）。经验上 $$28 \times 28$$（一个汉字或两三个英文字母的大小）是文字任务的甜点；$$56 \times 56$$ 对自然图片够、对文字勉强；$$14 \times 14$$ 浪费——相邻 patch 的信息高度冗余，2×2 merge 几乎无损正是因此。
 
 ## 八、成本
 

@@ -93,44 +93,29 @@ VLM 的材料多是各家的技术报告（各说各的选择，没有横向比�
 系列的主线是**两条线、一个交汇点**：
 
 ```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 240}}}%%
+%%{init: {"flowchart": {"wrappingWidth": 340}}}%%
 %% 图：多模态系列的主线：理解线把模态送进 LLM，生成线从噪声到图片，两条线在统一模型交汇
 flowchart TB
     subgraph U["理解线：把模态送进 LLM"]
         direction TB
         subgraph VLM["VLM 的结构"]
             direction TB
-            ENC["`**一 · VLM 的结构（上）**
-视觉编码器：ViT · CLIP / SigLIP · DINOv2
-一张图 → 几百个向量`"]
-            ARCH["`**二 · VLM 的结构（下）**
-connector · 注入方式
-分辨率策略 · 视频`"]
+            ENC["<b>一 · VLM 的结构（上）</b><br/>• 视觉编码器：ViT、CLIP / SigLIP、DINOv2<br/>• 一张图 → 几百个向量"]
+            ARCH["<b>二 · VLM 的结构（下）</b><br/>• connector<br/>• 注入方式<br/>• 分辨率策略<br/>• 视频"]
         end
-        TRAIN["`**三 · VLM 训练**
-阶段 · 数据 · 评测 · 幻觉`"]
-        AUDIO["`**四 · 语音（上）**
-mel 谱 · Whisper
-codec · RVQ`"]
-        AUDIO2["`**五 · 语音（下）**
-语音理解 · TTS
-全模态 · 全双工`"]
+        TRAIN["<b>三 · VLM 训练</b><br/>• 阶段<br/>• 数据<br/>• 评测<br/>• 幻觉"]
+        AUDIO["<b>四 · 语音（上）</b><br/>• mel 谱<br/>• Whisper<br/>• codec<br/>• RVQ"]
+        AUDIO2["<b>五 · 语音（下）</b><br/>• 语音理解<br/>• TTS<br/>• 全模态<br/>• 全双工"]
         ENC --> ARCH --> TRAIN --> AUDIO --> AUDIO2
     end
     subgraph G["生成线：从噪声到图片"]
         direction TB
-        DIFF["`**六 · 扩散（上）**
-DDPM · ELBO → MSE · DDIM`"]
-        DIFF2["`**七 · 扩散（下）**
-score · flow matching · CFG`"]
-        LDM["`**八 · Latent diffusion 与 DiT**
-VAE · DiT · 文生图配方
-采样加速 · 视频`"]
+        DIFF["<b>六 · 扩散（上）</b><br/>• DDPM<br/>• ELBO → MSE<br/>• DDIM"]
+        DIFF2["<b>七 · 扩散（下）</b><br/>• score<br/>• flow matching<br/>• CFG"]
+        LDM["<b>八 · Latent diffusion 与 DiT</b><br/>• VAE<br/>• DiT<br/>• 文生图配方<br/>• 采样加速<br/>• 视频"]
         DIFF --> DIFF2 --> LDM
     end
-    UNI["`**九 · 自回归生成与统一模型**
-VQ · AR 图像生成
-理解 + 生成的三种路线`"]
+    UNI["<b>九 · 自回归生成与统一模型</b><br/>• VQ<br/>• AR 图像生成<br/>• 理解 + 生成的三种路线"]
     AUDIO2 --> UNI
     LDM --> UNI
 

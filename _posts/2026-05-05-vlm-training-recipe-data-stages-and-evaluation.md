@@ -32,30 +32,27 @@ updated: 2026-09-14
 
 Table: VLM 训练的标准阶段
 
-画成流程，每个阶段谁在学、谁被冻住（雪花 = 冻结，火焰 = 训练）：
+图中雪花 = 冻结，火焰 = 训练：
 
 ```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 220}}}%%
+%%{init: {"flowchart": {"wrappingWidth": 250}}}%%
 %% 图：VLM 的四阶段训练：对齐、多模态预训练、指令微调、偏好对齐，每阶段谁在学、谁被冻住
 flowchart LR
-    S1["`**阶段 1 对齐**
-    ViT ❄ · connector 🔥 · LLM ❄
-    几十万条 caption`"]
-    S2["`**阶段 2 多模态预训练**
-    ViT 🔥(小 lr) · connector 🔥 · LLM 🔥
-    千万到亿级：caption / 交错 / OCR / grounding / 纯文本`"]
-    S3["`**阶段 3 指令微调**
-    ViT ❄ · connector 🔥 · LLM 🔥
-    几十万到几百万条问答 + 文本指令`"]
-    S4["`**阶段 4 偏好对齐**
-    LLM 🔥
-    几万对「有幻觉 / 无幻觉」`"]
+    S1["<b>阶段 1 对齐</b><br/>• ViT ❄<br/>• connector 🔥<br/>• LLM ❄<br/>• 几十万条 caption"]
+    S2["<b>阶段 2 多模态预训练</b><br/>• ViT 🔥(小 lr)<br/>• connector 🔥<br/>• LLM 🔥<br/>• 千万到亿级<br/>• caption / 交错 / OCR<br/>• grounding / 纯文本"]
+    S3["<b>阶段 3 指令微调</b><br/>• ViT ❄<br/>• connector 🔥<br/>• LLM 🔥<br/>• 几十万到几百万条问答<br/>• 文本指令"]
+    S4["<b>阶段 4 偏好对齐</b><br/>• LLM 🔥<br/>• 几万对「有幻觉 / 无幻觉」"]
     S1 --> S2 --> S3 --> S4
     classDef st fill:#eef6ff,stroke:#5b8fd6,color:#222
     class S1,S2,S3,S4 st
 ```
 
-几个词先说清：**冻结**（freeze）= 这部分参数不更新，只做前向；**lr** = [学习率](# "tip: learning rate：每一步参数沿梯度走多远。《[LLM 时代的经典机器学习（03）：逻辑回归与奖励模型——每个分类头的原型](/linear-and-logistic-regression-the-skeleton-of-reward-models.html)》：太大发散、太小慢。这里的关键是新参数（connector）与旧参数（LLM）该用不同的学习率")；**SFT** = 监督微调（supervised fine-tuning），用"问题 → 标准回答"的数据训模型；**epoch** = 把全部训练数据过一遍。
+**术语**：
+
+- **冻结**（freeze）= 这部分参数不更新，只做前向。
+- **lr** = [学习率](# "tip: learning rate：每一步参数沿梯度走多远。《[LLM 时代的经典机器学习（03）：逻辑回归与奖励模型——每个分类头的原型](/linear-and-logistic-regression-the-skeleton-of-reward-models.html)》：太大发散、太小慢。这里的关键是新参数（connector）与旧参数（LLM）该用不同的学习率")。
+- **SFT** = 监督微调（supervised fine-tuning），用"问题 → 标准回答"的数据训模型。
+- **epoch** = 把全部训练数据过一遍。
 
 早期（LLaVA-1.5）只有 1 + 3 两阶段；2024 年后主流是 1 + 2 + 3（+ 4）。阶段 2 是变化最大的一步——它的数据量从 LLaVA 的零到 Qwen2-VL 的 1.4T token、InternVL 2.5 的数亿样本。
 
@@ -63,7 +60,19 @@ flowchart LR
 
 **先冻结 LLM 只训 connector**，因为 connector 是随机初始化的：它的输出一开始是噪声，如果此时 LLM 也在训练，LLM 会收到"视觉 token 是噪声"的梯度，为了降低 loss 它学会**忽略**视觉 token（或者更糟——它的文本表示被噪声梯度破坏）。冻结 LLM 让 connector 在一个固定的目标空间里学习映射——"让 LLM 用现有的能力读懂这些向量"——几十万条 caption、几千步就够。之后解冻 LLM 时，connector 已经给出有意义的输入，LLM 学的是"怎么用"而不是"要不要用"。这与 《[后训练（01）：SFT：指令数据、chat template、loss mask 与参数高效微调](/sft-data-chat-template-loss-mask-and-peft.html)》里讨论的"新增的 embedding 与 LoRA 更新不到 embedding"是同一类问题：**新参数与旧参数不能用同一个学习率、同一个阶段训**。后续研究（Prismatic VLMs、MM1）发现如果 connector 用合理的初始化与更小的 lr，单阶段也可以，但两阶段仍是稳妥的默认。
 
-**幻觉的来源**有三处。**数据**：训练 caption 里物体的共现统计——"厨房"的图 90% 有"冰箱"，模型学到看到厨房就说冰箱，不管这张图里有没有；以及指令数据（GPT-4 合成的 LLaVA-Instruct）本身包含幻觉——GPT-4 只看了文本描述与框，生成的对话里有不存在的细节，模型学到了它们。**编码器**：上一篇讲的盲点——编码器没有保留的信息（计数、小物体、空间关系），LLM 只能靠语言先验补全，补全的就是幻觉。**解码**：LLM 是一个强大的语言模型，视觉 token 只是上下文的一部分；生成越长，对视觉 token 的注意力越弱、对已生成文本的依赖越强（"文本惯性"），长描述的后半段幻觉率显著高于前半段。三处对应三类缓解：清洗与平衡数据、加负样本（"图里没有冰箱"）；提高分辨率、解冻编码器、多编码器；偏好对齐（RLHF-V、DPO 用幻觉 / 无幻觉的对）与解码侧的对比（VCD：用加噪图的输出做对比）。第六章展开。
+**幻觉的来源**有三处。
+
+**1、数据。** 训练 caption 里物体的共现统计——"厨房"的图 90% 有"冰箱"，模型学到看到厨房就说冰箱，不管这张图里有没有；以及指令数据（GPT-4 合成的 LLaVA-Instruct）本身包含幻觉——GPT-4 只看了文本描述与框，生成的对话里有不存在的细节，模型学到了它们。
+
+**2、编码器。** 上一篇讲的盲点——编码器没有保留的信息（计数、小物体、空间关系），LLM 只能靠语言先验补全，补全的就是幻觉。
+
+**3、解码。** LLM 是一个强大的语言模型，视觉 token 只是上下文的一部分；生成越长，对视觉 token 的注意力越弱、对已生成文本的依赖越强（"文本惯性"），长描述的后半段幻觉率显著高于前半段。
+
+三处对应三类缓解，第六章展开：
+
+1. 清洗与平衡数据、加负样本（"图里没有冰箱"）。
+2. 提高分辨率、解冻编码器、多编码器。
+3. 偏好对齐（RLHF-V、DPO 用幻觉 / 无幻觉的对）与解码侧的对比（VCD：用加噪图的输出做对比）。
 
 ### 3. 本文的章节安排
 
@@ -86,7 +95,7 @@ Table: 本文的章节安排
 
 ### 1. 冻结 LLM 的理由
 
-上一节给了直觉，这里给一个更具体的图景。阶段 1 的 loss 是 caption 的交叉熵：输入是 `<image tokens> 描述这张图：`，目标是 caption。梯度从 caption 的 loss 反传，经过 LLM 到视觉 token 的位置，再经 connector（到编码器）。如果 LLM 冻结，梯度只更新 connector——connector 学的是"输出什么向量能让 LLM 生成正确的 caption"，即在 LLM **现有的**输入 embedding 空间里找到与图片语义对应的位置。这是一个"翻译"任务，目标空间固定，几十万样本足够。
+阶段 1 的 loss 是 caption 的交叉熵：输入是 `<image tokens> 描述这张图：`，目标是 caption。梯度从 caption 的 loss 反传，经过 LLM 到视觉 token 的位置，再经 connector（到编码器）。如果 LLM 冻结，梯度只更新 connector——connector 学的是"输出什么向量能让 LLM 生成正确的 caption"，即在 LLM **现有的**输入 embedding 空间里找到与图片语义对应的位置。这是一个"翻译"任务，目标空间固定，几十万样本足够。
 
 如果 LLM 不冻结，LLM 的参数也在按这个 loss 更新。早期 connector 的输出接近随机，LLM 降低 loss 的最快方式是**学会在 caption 任务里忽略视觉 token、靠语言先验生成通用的 caption**（"一张图片，里面有一些物体"）——这是一个坏的局部最优，之后即使 connector 变好，LLM 已经学会忽略它。同时 LLM 的文本能力被这些噪声梯度损伤。
 
@@ -98,9 +107,9 @@ LLaVA-1.5 阶段 1：558K 条 caption（LAION / CC / SBU 的子集经 BLIP 重�
 
 阶段 1 是否同时训编码器，各家分歧：LLaVA 系列一直冻结 CLIP（理由：保护预训练的表示、省显存）；Qwen-VL / Qwen2-VL 在阶段 1 就训 ViT——Qwen2-VL 的阶段 1 甚至**只**训 ViT、LLM 冻结（理由：编码器要为 LLM 的任务调整，且他们的数据量大到不怕破坏）；InternVL 解冻（编码器是自己训的，本来就要与 LLM 联训）。经验规律：**数据少（< 几百万）冻结，数据多解冻；用现成 CLIP 且数据一般时冻结更稳**。解冻时编码器的 lr 要比 connector 小一到两个量级（$$2 \times 10^{-5}$$ 一类），且常配 layer-wise lr decay（浅层更小）。
 
-### 4. 把这件事缩小到能亲眼看见
+### 4. 缩小实验：冻结、一起训与两阶段
 
-上面是文字论证，可以用一个 CPU 上 10 秒跑完的缩小版验证。"LLM"是一个在 16 维"文本 embedding"上预训练好的两层网络（10 类分类，准确率 0.978）；"视觉输入"来自另一个 24 维空间，与文本空间毫无关系；connector 是一个随机初始化的 $$24 \to 16$$ 线性层。三种训法各 400 步：
+冻结 LLM 的理由可以用一个 CPU 上 10 秒跑完的缩小版验证。"LLM"是一个在 16 维"文本 embedding"上预训练好的两层网络（10 类分类，准确率 0.978）；"视觉输入"来自另一个 24 维空间，与文本空间毫无关系；connector 是一个随机初始化的 $$24 \to 16$$ 线性层。三种训法各 400 步：
 
 ```python title="冻结 / 一起训 / 两阶段的缩小版实验"
 llm = torch.nn.Sequential(torch.nn.Linear(16, 64), torch.nn.ReLU(), torch.nn.Linear(64, 10))   # 「LLM」，先在文本数据上训好
@@ -127,7 +136,7 @@ Prismatic VLMs（Karamcheti 等 2024）的系统消融：在 LLaVA 规模的数�
 
 ### 1. 数据类型与它们教会什么
 
-阶段 2 是 VLM 能力的主要来源。数据类型与各自的作用：
+阶段 2 是 VLM 能力的主要来源。
 
 | 数据类型 | 代表来源 | 教会什么 | 缺了会怎样 |
 |---|---|---|---|
@@ -147,7 +156,7 @@ Table: 阶段 2 的数据类型与它们教会什么
 
 ### 2. 配比
 
-阶段 2 的配比决定能力的形状。几个公开的例子：
+阶段 2 的配比决定能力的形状。公开的例子：
 
 - **Qwen2-VL**：论文 2.2 节的三阶段——阶段 1 **只训 ViT**（约 600B token，图文对 / OCR / 交错）；阶段 2 **全部解冻**（再 800B token，加 VQA、grounding、视频等混合数据）；阶段 3 **锁定 ViT、只对 LLM 做指令微调**。合计约 1.4T token（含图像与文本 token，只算文本 loss）。
 - **InternVL 2.5**：阶段 2 数据按任务分桶（caption、通用 QA、数学、图表、OCR、知识、文档、grounding、对话、多图、视频），公布了各桶的数据集列表；强调"数据质量过滤"（去掉重复模式、异常长度的样本）比数据量重要，报告过滤后训练更稳、幻觉更少。
@@ -185,7 +194,7 @@ LLaVA-OneVision（2024）的 SFT 数据 3.2M 条，分为单图、多图、视�
 - **合成偏好**：用一个 VLM 生成多条描述，用检测器或强模型判断哪条幻觉少，构造对。
 - **RL with verifiable rewards**（2025）：对可验证的多模态任务（数学图形题、图表数值、计数）用规则奖励做 GRPO——Vision-R1、VLM-R1 等工作把 《[后训练（05）：推理模型与可验证奖励：R1 的配方、PRM 与 test-time compute](/reasoning-models-and-verifiable-rewards.html)》的方法搬到多模态，报告在 MathVista 一类上有提升。
 
-### 4. 文本能力的保持（再说一次）
+### 4. 文本能力的保持
 
 阶段 3 混入文本指令数据（LLaVA-1.5 的 665K 里有 40K 的 ShareGPT 文本对话；LLaVA-OneVision 混更多），并在训练后做文本 benchmark 的回归。InternVL 2.5 报告他们的 78B 模型在纯文本 benchmark 上与底座 Qwen2.5-72B 相比"基本持平"——这是靠数据混合与较小的 lr 做到的。
 
@@ -205,7 +214,12 @@ LLaVA-OneVision（2024）的 SFT 数据 3.2M 条，分为单图、多图、视�
 
 Table: 公开 VLM 训练配方对照
 
-趋势：（1）阶段 2 从无到有到主导；（2）编码器从冻结到解冻到自训；（3）数据从 GPT-4 合成到 recaption 到人工（Molmo）与合成的混合；（4）2025 年开始把多模态**并入 LLM 预训练**（Gemma 3、Kimi-VL）而不是事后对齐——这让"阶段"的划分逐渐模糊。
+**趋势**：
+
+1. 阶段 2 从无到有到主导。
+2. 编码器从冻结到解冻到自训。
+3. 数据从 GPT-4 合成到 recaption 到人工（Molmo）与合成的混合。
+4. 2025 年开始把多模态**并入 LLM 预训练**（Gemma 3、Kimi-VL）而不是事后对齐——这让"阶段"的划分逐渐模糊。
 
 ## 六、幻觉
 
@@ -249,7 +263,7 @@ LLaVA-1.5 在 POPE 的共现子集上准确率约 85%；经过 RLHF-V 或高质�
 
 Table: 幻觉的来源与缓解
 
-grounding 数据的作用值得单独说：要求模型在描述物体时给出坐标，它就不能"凭空说"——一个不存在的物体没有坐标可给。Molmo 的 pointing 数据与 Qwen2-VL 的 bbox 数据都被报告对减少幻觉有帮助。
+grounding 数据的作用在于：要求模型在描述物体时给出坐标，它就不能"凭空说"——一个不存在的物体没有坐标可给。Molmo 的 pointing 数据与 Qwen2-VL 的 bbox 数据都被报告对减少幻觉有帮助。
 
 ### 4. 幻觉与文本模型幻觉的关系
 
