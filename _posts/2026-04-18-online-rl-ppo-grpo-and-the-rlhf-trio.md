@@ -326,7 +326,7 @@ $$
 2. **按 prompt 归一化**（[《偏好数据与奖励模型》](/preference-data-and-reward-models.html)说过奖励只在同一 prompt 下可比，组内归一化正好只比同 prompt 的）；
 3. **KL 从奖励移到 loss**。
 
-代价：每个 prompt 生成 $$G$$ 条（DeepSeekMath 用 64，R1 与多数复现用 8–16），rollout 的 token 数是 PPO 的 $$G$$ 倍——但 PPO 为了同样的 batch 大小也要生成同样多的序列，差别在于 GRPO 把它们集中在更少的 prompt 上。
+代价：每个 prompt 生成 $$G$$ 条（DeepSeekMath 用 64，R1 与多数复现用 8–16），prompt 数相同时 rollout 的 token 数是 PPO 的 $$G$$ 倍；batch 大小（序列数）相同时两者生成的一样多，差别在于 GRPO 把它们集中在更少的 prompt 上。
 
 组内归一化有一个副作用：当一组 $$G$$ 条回答奖励全相同（全对或全错，规则奖励下常见），std 为零、优势全为零，这个 prompt 对这一步没有贡献——DAPO 的动态采样（第 4 节）就是针对它。
 
@@ -412,7 +412,7 @@ GRPO 一步：$$B$$ 个 prompt × $$G$$ 条回答 × 平均长度 $$\bar L$$。�
 | RM 前向 | $$2N_{RM}$$ | $$6.6 \times 10^{16}$$ |
 | 旧策略前向（算 $$\log \pi_{old}$$；可与生成合并） | $$2N$$ | $$0$$ 或 $$6.6 \times 10^{16}$$ |
 | 策略训练（前向 + 反向） | $$6N$$ | $$2.0 \times 10^{17}$$ |
-| 合计 | $$\approx 12N$$ | $$\approx 4 \times 10^{17}$$ |
+| 合计（旧策略前向与生成合并） | $$\approx 12N$$ | $$\approx 4 \times 10^{17}$$ |
 
 Table: 一步 RL 的 FLOPs 拆分
 

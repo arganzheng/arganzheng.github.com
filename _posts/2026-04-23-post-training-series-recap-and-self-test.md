@@ -98,7 +98,7 @@ Table: 本文的章节安排
 
 **核心问题**：PPO 为什么要四个模型？GRPO 去掉价值模型之后，用什么代替它、代价是什么？一次 GRPO 训练的算力里推理与反向各占多少？
 
-**结论**：所有在线方法都在解 $$\max \mathbb{E}[r] - \beta\,\text{KL}(\pi_\theta \Vert \pi_{ref})$$，区别只在怎么估梯度。log-derivative 技巧给出 REINFORCE——一步等于按奖励加权的 SFT；方差来自奖励的公共成分与信用分配，减去任何不依赖当前样本的 baseline 都不改变期望（$$\nabla \sum_y \pi(y) = 0$$）。PPO 取 token 级 MDP 视角，训一个价值网络逐 token 做 baseline（GAE），用 clip 限制重要性比——四个模型里两个要训，显存主体是它们的 16 字节/参数。GRPO 用同一 prompt $$G$$ 条回答的组内均值与标准差代替价值网络，代价是 $$G$$ 倍 rollout、优势降到序列级、两个归一化各带一个偏差（Dr. GRPO、DAPO 修的就是它们）。FLOPs 上训练占一半、三个前向各六分之一，但 decode 是 memory-bound 的且有长尾，墙钟生成占 50–80%——RL 后训练的系统问题本质是训练循环里的推理引擎。
+**结论**：所有在线方法都在解 $$\max \mathbb{E}[r] - \beta\,\text{KL}(\pi_\theta \Vert \pi_{ref})$$，区别只在怎么估梯度。log-derivative 技巧给出 REINFORCE——一步等于按奖励加权的 SFT；方差来自奖励的公共成分与信用分配，减去任何不依赖当前样本的 baseline 都不改变期望（$$\nabla \sum_y \pi(y) = 0$$）。PPO 取 token 级 MDP 视角，训一个价值网络逐 token 做 baseline（GAE），用 clip 限制重要性比——四个模型里两个要训，显存主体是它们的 16 字节/参数。GRPO 用同一 prompt $$G$$ 条回答的组内均值与标准差代替价值网络，代价是每个 prompt 生成 $$G$$ 条、优势降到序列级、两个归一化各带一个偏差（Dr. GRPO、DAPO 修的就是它们）。FLOPs 上训练占一半、三个前向各六分之一，但 decode 是 memory-bound 的且有长尾，墙钟生成占 50–80%——RL 后训练的系统问题本质是训练循环里的推理引擎。
 
 **必记**：
 
