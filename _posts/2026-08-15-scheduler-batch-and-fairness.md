@@ -1192,21 +1192,21 @@ request.num_computed_tokens = 0
 如果 D 被抢占，它不是回到等待队列的尾部，而是插到**队头**。恢复时：
 
 - **Waiting**
-  - D → A → B → ...
+  - D → E → F → ...
 
 这样可以避免被抢占的 Request 长时间得不到恢复。
 
-下面用一个具体的 step 序列说明抢占、重新入队和 Recomputation 在时间上怎样交错（Block = 16 token，KV Cache 初始空闲 7 块，watermark = 0；A/B/C 已在 Decode，D 是新到请求，Prompt = 60 token）：
+下面用一个具体的 step 序列说明抢占、重新入队和 Recomputation 在时间上怎样交错（Block = 16 token，KV Cache 初始空闲 5 块，watermark = 0；A/B/C 已在 Decode，其中 A 只占 1 块、step 3 生成最后一个 token；D 是新到请求，Prompt = 60 token）：
 
-图例：P(n) = Prefill n token；D = Decode 1 token；× = 已被抢占，不在 running。
+图例：P(n) = Prefill n token；D = Decode 1 token；× = 已被抢占，不在 running；– = 已完成。
 
 | step | A | B | C | D | 空闲块 | 这一轮发生了什么 |
 | --- | --- | --- | --- | --- | --- | --- |
-| 1 | D | D | D | P(60) | 7→3 | waiting 循环接纳 D，一次 Prefill 完<br>占 4 块（60 token 落在第 4 块内） |
-| 2 | D | D | D | D | 3→2 | A 生成的 token 跨入新块，再占 1 块 |
-| 3 | D | D | D | × | 2→4 | B 跨块（2→1）；C 跨块时 allocate 失败 → 牺牲 running 队尾的 D（LIFO）<br>D 释放 4 块（1→5），C 拿 1 块（→4）<br>本轮有抢占，waiting 队列不再接纳 |
-| 4 | D | D | D | P(14) | 4→0 | D 在 waiting 队头被重新接纳：<br>62 token 中前 48 命中 Prefix Cache<br>（3 个整块还在池里），只重算 14 个 |
-| 5 | D | D | D | D | 0→0 | 四个请求都在 Decode；空闲为 0，<br>下一个跨块就会再次触发抢占 |
+| 1 | D | D | D | P(60) | 5→1 | waiting 循环接纳 D，一次 Prefill 完<br>占 4 块（60 token 落在第 4 块内） |
+| 2 | D | D | D | D | 1→0 | B 生成的 token 跨入新块，再占 1 块 |
+| 3 | D | D | D | × | 0→4 | C 跨块时 allocate 失败 → 牺牲 running 队尾的 D（LIFO）<br>D 释放 4 块（0→4），C 拿 1 块（→3）<br>本轮有抢占，waiting 队列不再接纳<br>A 完成，释放 1 块（→4） |
+| 4 | – | D | D | P(14) | 4→0 | D 在 waiting 队头被重新接纳：<br>62 token 中前 48 命中 Prefix Cache<br>（3 个整块还在池里），只重算 14 个 |
+| 5 | – | D | D | D | 0→0 | B、C、D 都在 Decode；空闲为 0，<br>下一个跨块就会再次触发抢占 |
 
 Table: A、B、C、D 四个请求的抢占与恢复逐步表
 
