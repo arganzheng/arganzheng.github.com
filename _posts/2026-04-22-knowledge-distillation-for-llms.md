@@ -78,7 +78,7 @@ flowchart TB
 |---|---|---|
 | 二 | 三种粒度 | logits 软标签与温度示例<br/>序列级 = 在教师输出上 SFT<br/>特征级为什么在 LLM 上少用 |
 | 三 | 前向 KL 与反向 KL | 期望与梯度<br/>mode-covering / mode-seeking 的数值例子<br/>JSD 与 skew KL |
-| 四 | on-policy 蒸馏 | 暴露偏差<br/>GKD 的目标<br/>它就是 token 级稠密奖励的 RL<br/>Qwen3 与 Thinking Machines 的实践 |
+| 四 | on-policy 蒸馏 | 暴露偏差<br/>GKD 的目标<br/>它哪里像 RL、哪里不像<br/>Qwen3 与 Thinking Machines 的实践 |
 | 五 | 词表不同怎么办 | 为什么 logits 级需要同一 tokenizer<br/>对齐与最优传输的办法<br/>序列级的普适性 |
 | 六 | 成本 | 序列级的教师推理<br/>logits 级的 $$V$$ 个数与 top-k<br/>on-policy 的每步教师前向<br/>与 RL 的对比 |
 | 七 | 与剪枝、量化、预训练的组合 | Minitron<br/>Llama 3.2<br/>QAT + 蒸馏<br/>Gemma 2 的预训练蒸馏 |
