@@ -45,12 +45,13 @@ Halide（2012，图像处理 DSL）提出：把**算法**（每个像素是什�
 ### 2. TVM 的分层
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：TVM 的分层：前端导入 → Relax 图层 IR → legalize 成 TensorIR PrimFunc → 调度改写 → lowering → 多后端代码生成，Relax VM 按图执行
 flowchart TB
     fe["前端：PyTorch / ONNX 导入，或 relax.frontend.nn 直接写模型"]
     relax["Relax（图层 IR）：R.matmul、R.nn.relu……算子、shape、dataflow 块"]
     leg["legalize：每个算子变成一个 TensorIR PrimFunc（fused_matmul_add_relu……）"]
-    stir["TensorIR（s_tir，可调度）：带 SBlock 的循环程序<br/>调度原语 / DLight 规则 / MetaSchedule 在这一层改写"]
+    stir["<b>TensorIR（s_tir，可调度）</b><br/>• 带 SBlock 的循环程序<br/>• 调度原语 / DLight 规则 / MetaSchedule 在这一层改写"]
     lower["tirx lowering pipeline：LowerInitBlock、FlattenBuffer、ThreadSync、VectorizeLoop、SplitHostDevice……"]
     cg["代码生成：LLVM（CPU）、CUDA C（→ nvcc / NVRTC）、Metal、OpenCL、Vulkan SPIR-V、ROCm……"]
     vm["Relax VM：按图执行各 PrimFunc，管理内存与设备"]
@@ -435,7 +436,7 @@ MLC-LLM 就是这条路的产品：LLM 的每一层用 `relax.frontend.nn` 描�
 
 ## 九、设计空间对照
 
-回答核心问题。把本系列出现过的编译器放在一张表里：
+回答核心问题，范围是本系列出现过的编译器。
 
 | 系统 | 用户决定 | 编译器 / 工具决定 | 搜索空间（GEMM） | 做错的风险在哪 |
 |---|---|---|---|---|
@@ -451,7 +452,7 @@ MLC-LLM 就是这条路的产品：LLM 的每一层用 `relax.frontend.nn` 描�
 
 Table: 各编译器的设计空间对照
 
-两个观察：
+**说明**：
 
 1. **"用户定 tile、编译器定 layout"（Triton）与"用户定一切、编译器忠实执行"（TVM 调度、CUTLASS、Gluon）是同一个轴的两端，中间是 XLA / IREE / Inductor 的"用户什么都不定"**。轴的位置决定了风险的位置：越靠左（编译器决定多），错误的启发式越致命且越难绕开；越靠右，性能越依赖作者、可移植性越差。Triton 加 Gluon、IREE 加 Transform dialect、TVM 加 DLight / MetaSchedule，都是在**同一个系统里提供两个位置**——这条轴上没有单点最优。
 2. **搜索空间的大小与"谁保证正确性"绑在一起**。Triton 的 autotune 空间小（几十个），因为每个 config 都要编译器走一遍全部启发式、每个都可能触发不同的 bug——空间大了测不过来；TVM 的 MetaSchedule 空间可以到 10⁶，因为每条 trace 由原语保证正确，搜索只关心速度，编译失败（超时、资源超限）只是"这一点不可行"。**把正确性放进原语的形式化检查，是 TVM 能做大规模搜索的前提**；Triton 把正确性放进 pass 的不变量与 verifier，就只能在小空间里由用户列举。
