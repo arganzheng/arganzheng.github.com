@@ -82,7 +82,7 @@ Table: 本文的章节安排
 
 ### 2. 代表：Anthropic 的多 agent 研究系统
 
-Anthropic 2025 年 6 月公开了他们研究功能的架构：一个 lead agent 规划、把研究问题拆成多个方向、并行派出 subagent 各自搜索与阅读、lead 综合并引用。他们给的经验值得抄：
+Anthropic 2025 年 6 月公开了他们研究功能的架构：一个 lead agent 规划、把研究问题拆成多个方向、并行派出 subagent 各自搜索与阅读、lead 综合并引用。他们给出的经验：
 
 - **派发指令要具体**：目标、输出格式、工具与来源的指引、任务边界——模糊的指令让 subagent 重复劳动或跑偏；
 - **按复杂度定 agent 数与工具调用数**：简单事实一个 agent 几次调用，复杂对比多个 agent 各十几次；
@@ -95,12 +95,13 @@ Anthropic 2025 年 6 月公开了他们研究功能的架构：一个 lead agent
 任务可以分解成**互相独立**的子任务、子任务的结果可以**用摘要综合**、且**并行有价值**（子任务各自耗时）。典型：多方向研究、对多个仓库 / 文档做同样的分析、批量评审。
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 220, "nodeSpacing": 80}}}%%
 %% 图：Anthropic 多 agent 研究系统的一次运行——lead agent 先思考再把问题拆成三个方向，写具体的派发指令（目标 · 输出格式 · 来源指引 · 边界），三个 subagent 并行各自搜索阅读十几次，返回带引用的摘要，lead 综合并引用；墙钟时间从几十分钟到几分钟，token 约 15 倍
 flowchart TB
     Q["研究问题：2026 年三家推理模型的 effort 定价怎么比"] --> L["<b>lead：先思考再规划</b><br/>拆成三个独立方向"]
-    L -->|"派发指令：目标 · 格式 · 来源 · 边界"| S1["<b>subagent A</b><br/>OpenAI 定价页 · 12 次搜索阅读"]
-    L -->|"派发指令"| S2["<b>subagent B</b><br/>Anthropic 定价页 · 9 次"]
-    L -->|"派发指令"| S3["<b>subagent C</b><br/>Google 定价页 · 11 次"]
+    L -->|"派发指令：目标 · 格式 · 来源 · 边界"| S1["<b>subagent A</b><br/>• OpenAI 定价页<br/>• 12 次搜索阅读"]
+    L -->|"派发指令"| S2["<b>subagent B</b><br/>• Anthropic 定价页<br/>• 9 次"]
+    L -->|"派发指令"| S3["<b>subagent C</b><br/>• Google 定价页<br/>• 11 次"]
     S1 & S2 & S3 -->|"各返回：结构化摘要 + 引用（不贴原文）"| C["lead：校验 · 综合 · 引用"]
     C --> R["报告"]
     S1 -.- N["<b>三个并行 → 墙钟几分钟</b><br/>三份系统提示 + 工具定义 + 读取内容 → token ≈ 15 倍聊天"]
@@ -171,7 +172,7 @@ Agent2Agent 是 Google 2025 年 4 月发布、6 月捐给 Linux 基金会（AWS�
 
 ### 2. 与 MCP 的分工
 
-一句话：**MCP 是 agent 到工具，A2A 是 agent 到 agent**。MCP 让一个 agent 调用一个确定性的能力（读文件、查数据库）并得到结果；A2A 让一个 agent 把一个**任务**交给另一个有自己判断的 agent，任务可能持续很久、中途要输入、结果是开放的。两者互补：一个企业里的采购 agent 通过 A2A 把"比价"任务交给供应商的 agent，供应商的 agent 通过 MCP 查自己的价格系统。MCP 2026-07-28 的 Tasks 扩展（长操作、轮询、持久句柄）与 A2A 的任务生命周期有重叠，边界在演进。
+**MCP 是 agent 到工具，A2A 是 agent 到 agent**。MCP 让一个 agent 调用一个确定性的能力（读文件、查数据库）并得到结果；A2A 让一个 agent 把一个**任务**交给另一个有自己判断的 agent，任务可能持续很久、中途要输入、结果是开放的。两者互补：一个企业里的采购 agent 通过 A2A 把"比价"任务交给供应商的 agent，供应商的 agent 通过 MCP 查自己的价格系统。MCP 2026-07-28 的 Tasks 扩展（长操作、轮询、持久句柄）与 A2A 的任务生命周期有重叠，边界在演进。
 
 ### 3. 现状
 
@@ -236,10 +237,11 @@ trace 从一条链变成一棵树（甚至图）：主会话 → 子会话 → �
 多 agent 系统的评测比单 agent 更贵：每次评测跑分是 15 倍的 token；轨迹更长更难标注。做法：先在单 agent 上评测每个角色的能力（worker 单独能不能完成子任务），再评测协调（分解是否合理、综合是否忠实），最后端到端——三层分开，与《检索与知识接入》的[《检索评测与运营》](/retrieval-evaluation-and-operations.html)"检索与生成分开评"同一思路。
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：多 agent 的三层评测——先单独评每个角色（worker 给定子任务能不能完成，便宜、可复用单 agent 评测集），再评协调（lead 的分解是否合理、综合是否忠实于 worker 的返回），最后端到端；一次退化先看哪一层掉了，与 L3「检索与生成分开评」同一思路
 flowchart TB
-    E1["<b>① 角色能力</b><br/>每个 worker 单独跑子任务评测集<br/>便宜 · 单 agent 方法"] --> E2["<b>② 协调</b><br/>给定同一任务：分解是否合理（覆盖 · 独立 · 粒度）<br/>给定同一批 worker 返回：综合是否忠实"]
-    E2 --> E3["<b>③ 端到端</b><br/>全系统跑真实任务<br/>15 倍 token，少跑、按分布看"]
+    E1["<b>① 角色能力</b><br/>• 每个 worker 单独跑子任务评测集<br/>• 便宜<br/>• 单 agent 方法"] --> E2["<b>② 协调</b><br/>• 给定同一任务：分解是否合理（覆盖、独立、粒度）<br/>• 给定同一批 worker 返回：综合是否忠实"]
+    E2 --> E3["<b>③ 端到端</b><br/>• 全系统跑真实任务<br/>• 15 倍 token，少跑、按分布看"]
     E3 -.->|"退化了？先看 ①，再看 ②"| E1
     classDef a fill:#eefaf0,stroke:#4d9a5c,color:#222
     classDef b fill:#fff7e0,stroke:#c98a00,color:#222
