@@ -95,7 +95,7 @@ NCCL 的 `src/`、PyTorch 的 `torch/csrc/distributed/c10d/`、vLLM 的 `vllm/di
 
 ## 系列的整体主线
 
-一次 all_reduce 的数据从显存出发，要穿过 Python、NCCL 的 host 侧与设备侧、节点内的 NVLink、节点间的 PCIe 与网卡，到对端再反向走一遍回来。下图把这条路径画出来，每一段标出由哪一篇负责；路径走完之后，时间到底花在哪里，取决于消息大小落在 α-β 拐点的哪一侧——这就是贯穿全系列的「带宽的账」与「延迟的账」。
+一次 all_reduce 的数据从显存出发，要穿过 Python、NCCL 的 host 侧与设备侧、节点内的 NVLink、节点间的 PCIe 与网卡，到对端再反向走一遍回来。这条路径的每一段由哪一篇负责，见下图；路径走完之后，时间到底花在哪里，取决于消息大小落在 α-β 拐点的哪一侧——这就是贯穿全系列的「带宽的账」与「延迟的账」。
 
 ```mermaid
 %% 图：一次 all_reduce 的数据路径、各篇的分工与两本账的分界
@@ -128,7 +128,7 @@ flowchart TB
     LAT --> BYPASS --> TOOL
 ```
 
-图里每一段对应的篇目与要点：
+**说明**：
 
 - **`dist.all_reduce(t)`**：这一行返回得很快，真正的工作排在 ProcessGroupNCCL 自己的 stream 上，与计算 stream 之间只有 event 的顺序约束。「异步到底指什么」「`wait()` 之后能不能改这个 tensor」是框架层的语义问题，与 NCCL 无关。见[《PyTorch 的通信栈》的「stream 语义」一节](/pytorch-communication-stack-processgroupnccl-and-streams.html#四stream-语义一次-all_reduce-的-streamevent-之舞)。
 - **NCCL host 侧**：算法、协议、channel 数这三件事在 `ncclCommInitRank` 时就按拓扑算好、填成一张调优表，`ncclAllReduce` 只是按消息大小查表。这是整条路径上最关键的一次决策，也是同一份代码在不同机器上快慢差几倍的原因。见[《NCCL 架构：拓扑探测、channel、算法与协议》的「调优模型」一节](/nccl-architecture-topology-channels-algorithms-and-protocols.html#八调优模型nccl-如何估算时间)。
@@ -353,8 +353,6 @@ Table: 一次 ncclAllReduce 的完整路径与对应源码文件
 - timeout 的语义：`init_process_group(timeout=...)` 到底约束什么、为什么 checkpoint 保存或数据加载卡住会表现为 NCCL timeout；
 - 正确性问题：结果不一致（浮点归约顺序、`NCCL_ALGO` 不同导致数值不同）、NaN 的来源与 `TORCH_NCCL_NAN_CHECK`、多 communicator 与多 stream 下的数据竞争；
 - 一棵决策树：从现象（慢 / hang / 错）到检查项到处理方式。
-
-决策树大致是这个形状：
 
 | 现象 | 具体形状 | 先查什么 |
 |---|---|---|

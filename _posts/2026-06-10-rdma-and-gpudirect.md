@@ -12,7 +12,7 @@ updated: 2026-11-20
 
 TCP/IP 的路径上有内核协议栈、至少两次内存拷贝和一个必须参与每个包收发的 CPU。这条路径在 10 Gb/s 时代设计得很合理，到 400 Gb/s 时代它的每一段都成了瓶颈：拷贝吃掉内存带宽，协议处理吃掉 CPU 核，中断和上下文切换吃掉延迟。RDMA（Remote Direct Memory Access）把这三件事全部从路径上拿掉：网卡直接读写应用的内存，内核不参与数据面，CPU 只负责下发请求和收完成通知。GPUDirect RDMA 再进一步，让"应用的内存"可以是显存——网卡的 DMA 引擎直接读写 GPU 的 HBM，主机内存彻底退出数据面。
 
-这一篇讲这两件事怎么工作、怎么用、怎么坏。它是系列里离硬件最近的一篇软件文章：verbs 接口是 C，NCCL 的 `src/transport/net_ib.cc` 是它唯一的网络传输实现（Socket 传输是回退路径），后面[《NCCL 架构：拓扑探测、channel、算法与协议》](/nccl-architecture-topology-channels-algorithms-and-protocols.html)的 proxy 线程、[《nccl-tests、调优与排障》](/nccl-tests-tuning-and-debugging-hangs.html)的 `NCCL_IB_*` 环境变量、[《推理侧的通信：custom all-reduce 与 KV 传输》](/inference-communication-custom-all-reduce-and-kv-transfer.html)的 KV 传输，都建立在本篇的概念上。读完本篇，`NCCL_DEBUG=INFO` 日志里 `GPU Direct RDMA Enabled for GPU 0 / HCA 0` 和 `NET/IB : Got completion ... status=12` 这两行应该都能读懂。
+这一篇讲这两件事怎么工作、怎么用、怎么坏。verbs 接口是 C，NCCL 的 `src/transport/net_ib.cc` 是它唯一的网络传输实现（Socket 传输是回退路径），后面[《NCCL 架构：拓扑探测、channel、算法与协议》](/nccl-architecture-topology-channels-algorithms-and-protocols.html)的 proxy 线程、[《nccl-tests、调优与排障》](/nccl-tests-tuning-and-debugging-hangs.html)的 `NCCL_IB_*` 环境变量、[《推理侧的通信：custom all-reduce 与 KV 传输》](/inference-communication-custom-all-reduce-and-kv-transfer.html)的 KV 传输，都建立在本篇的概念上。读完本篇，`NCCL_DEBUG=INFO` 日志里 `GPU Direct RDMA Enabled for GPU 0 / HCA 0` 和 `NET/IB : Got completion ... status=12` 这两行应该都能读懂。
 
 本篇要回答总纲提出的核心问题：
 
@@ -24,11 +24,11 @@ TCP/IP 的路径上有内核协议栈、至少两次内存拷贝和一个必须�
 
 ### 1. 从显存到对端显存的三条路径
 
-把"一段显存发到另一台机器的显存"这件事画出来，三条路径的差别一目了然：
+一段显存发到另一台机器的显存，有三条路径：
 
 ![显存到对端显存的三条路径：TCP、RDMA、RDMA + GDR](/img/in-post/rdma-and-gpudirect-three-paths.svg)
 
-上面的箭头链只说了"经过谁"，没说"在哪条 PCIe 链路上"。把一台 8 卡机器里一对 GPU + NIC 所在的那一小片 PCIe 拓扑画出来，三条路径落在物理链路上的差别才看得清：A 和 B 都要上行穿过 root complex 进主机内存再下来，C 在 PCIe switch 内部就折返了。
+上图是每条路径"经过谁"，下图是它们"在哪条 PCIe 链路上"（取一台 8 卡机器里一对 GPU + NIC 所在的那一小片 PCIe 拓扑）：A 和 B 都要上行穿过 root complex 进主机内存再下来，C 在 PCIe switch 内部就折返了。
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 340}}}%%
@@ -39,10 +39,10 @@ flowchart TB
     MEM["<b>主机内存</b><br/>• 路径 A：staging + 内核 socket buffer<br/>• 路径 B：pinned staging<br/>• 路径 C：不在数据面上"]
     CTRL["<b>CPU：控制面</b><br/>• 初始化：开设备、分配 PD、注册 MR、建 QP 与 CQ（第三、五、七章）<br/>• 每个消息：post 一个 WR、poll 一个完成（第四章）"]
   end
-  RC["<b>root complex</b><br/>CPU 的 PCIe 控制器；要经过它的 GPU–NIC 路径，NCCL 默认不开 GDR（第八章）"]
+  RC["<b>root complex（第八章）</b><br/>• CPU 的 PCIe 控制器<br/>• 要经过它的 GPU–NIC 路径，NCCL 默认不开 GDR"]
   subgraph sw["PCIe switch（GPU 与 NIC 同挂其下）"]
     GPU["<b>GPU HBM</b><br/>数据的起点与终点，经 BAR1 映射进 PCIe 地址空间（第八章）"]
-    NIC["<b>NIC 的 DMA 引擎</b><br/>按 MR 的翻译表读写内存；分段、重传、ACK 都在网卡里（第三、六章）"]
+    NIC["<b>NIC 的 DMA 引擎（第三、六章）</b><br/>• 按 MR 的翻译表读写内存<br/>• 分段、重传、ACK 都在网卡里"]
   end
   NET["<b>网线</b><br/>InfiniBand 或 RoCE v2，NDR 单向 50 GB/s（第六章）"]
   CPU <--> MEM
@@ -70,7 +70,7 @@ flowchart TB
 
 三条路径的**数据面**差别是拷贝次数和 PCIe 跳数，**控制面**差别是 CPU 参与的深度。RDMA 把 CPU 参与的控制面从"每个包"降到"每个 Work Request"——对 NCCL 这种一次 RDMA WRITE 搬几十 KB 到几 MB 的用法，就是每个消息一次（分段、重传、ACK 都由网卡在协议层完成），GPUDirect 把数据面从"两跳 PCIe 加一次主机内存往返"降到"PCIe switch 内部一跳"。[第二章](#4-三条路径的对照表)会给每条路径算出带宽上限，那张表是本篇核心问题的答案。
 
-图里是硬件；verbs 在它之上还有一层对象，读源码和看日志时最容易混的是"这东西谁建的、在哪一侧、活多久、对端看不看得见"：
+图里是硬件；verbs 在它之上还有一层对象：
 
 | 对象 | 谁创建 | 活在哪 | 活多久 | 谁能看见 |
 |---|---|---|---|---|
@@ -95,7 +95,7 @@ Table: verbs 与 GPUDirect 的关键对象：谁创建、活在哪、活多久�
 - 路径 B 的最小值是 GPU 的 PCIe 链路，因为同一条链路既要承担 GPU 到主机的拷贝、又要和网卡 DMA 争抢主机内存带宽。
 - 路径 C 的最小值是 min(网卡, PCIe x16)——A100 配 PCIe 4.0 x16 单向 32 GB/s，配 HDR 25 GB/s 正好塞得下；H100 配 PCIe 5.0 x16 单向 64 GB/s，配 NDR 50 GB/s 也塞得下。
 
-这不是巧合，是每一代"GPU + 网卡"的搭配都按 PCIe 不成为瓶颈来配的。
+每一代"GPU + 网卡"的搭配都是按 PCIe 不成为瓶颈来配的。
 
 **延迟的账**：一次 RDMA WRITE 的单向延迟在同一交换机下通常 1–2 µs——InfiniBand 与配置正确的 RoCE v2 在这个口径下并无差别（OSU 在同一平台、同一张 ConnectX-4 100 Gbps 上测得 IB 单向 1.05 µs、RoCE 单向 1.03 µs）；TCP 同机房 RTT 约 20–50 µs。差一个数量级，来源是内核协议栈、中断、上下文切换和拷贝。但 RDMA 的延迟里还有两项 TCP 没有的固定开销：**连接建立**（QP 状态机要走三步、带外交换连接信息）和**内存注册**（pin 页、建翻译表，GB 级 buffer 要几十到几百 ms）。这两项决定了 RDMA 程序的结构：连接与注册在初始化时一次做完，数据面只做 post 与 poll。NCCL 的 MR cache、`ncclCommRegister`，[《推理侧的通信：custom all-reduce 与 KV 传输》](/inference-communication-custom-all-reduce-and-kv-transfer.html)里 KV 传输层预注册整个 KV pool，都是这本账的产物。
 
@@ -121,7 +121,7 @@ Table: 本文的章节安排
 
 ### 1. TCP 发送一段显存的完整路径
 
-先把路径 A 每一步的成本列出来。假设应用要把 GPU 上 1 GB 的数据经 TCP 发出去：
+假设应用要把 GPU 上 1 GB 的数据经 TCP 发出去：
 
 | 步骤 | 做什么 | 执行者 | 经过的总线 | 内存流量（读+写） |
 |---|---|---|---|---|
@@ -140,7 +140,7 @@ Table: TCP 发送 1 GB 显存：每一步的执行者、总线与内存流量
 
 400 Gb/s 是 50 GB/s 单向。只看步骤 2 的拷贝：一个核的 `memcpy` 在 10 GB/s 量级，喂 50 GB/s 要好几个核**只做拷贝**，加上协议处理——开满卸载（TSO/GRO、jumbo frame、packet steering）后一个核约能驱动 **42 Gb/s**，这是 Linux 协议栈在单条长流上的最好情况；长短流混跑时降到约 24 Gb/s（《Understanding Host Network Stack Overheads》，SIGCOMM 2021）——把一张 400 Gb/s 网卡跑满需要 **10–25 个核**。一台 8 卡服务器有 8 张这样的网卡，光通信就要 80–200 个核，两个 CPU socket 合计通常 96–192 个核，全拿来做通信也未必够，而这些核本来该做数据加载和 Python 侧调度。
 
-再看内存带宽。一个 socket 8 通道 DDR5-4800 的理论带宽约 300 GB/s。单张网卡满速收发时，步骤 1 到 4 加起来在主机内存上产生 4 × 50 = 200 GB/s 的流量（收发各 100 GB/s），8 张网卡是 1.6 TB/s——超出两个 socket 内存带宽的两倍以上。结论是硬的：**TCP 路径在 400 Gb/s 上不是"慢一点"，而是原理上跑不满**，因为它让主机内存和 CPU 成为每个字节都要经过的中转站。
+再看内存带宽。一个 socket 8 通道 DDR5-4800 的理论带宽约 300 GB/s。单张网卡满速收发时，步骤 1 到 4 加起来在主机内存上产生 4 × 50 = 200 GB/s 的流量（收发各 100 GB/s），8 张网卡是 1.6 TB/s——超出两个 socket 内存带宽的两倍以上。结论：**TCP 路径在 400 Gb/s 上不是"慢一点"，而是原理上跑不满**，因为它让主机内存和 CPU 成为每个字节都要经过的中转站。
 
 延迟的账也一样。TCP 单向延迟里，中断、软中断、拷贝、系统调用、协议处理各占几微秒，一次 RTT 在同机房通常 20–50 µs：机架内的小消息在空载时约 23 µs、改用 busy-polling 能压到 18 µs（Google Snap，SOSP 2019），有负载时中位数回到约 47 µs（Homa，USENIX ATC 2021）。对一次 decode 阶段几十 KB 的 all_reduce，α 项就是全部。
 
@@ -173,13 +173,11 @@ RDMA 通过三个设计把上面每一项成本移走：
 
 Table: TCP、RDMA 与 GPUDirect RDMA 三条路径的对照
 
-三点解读：
+**说明**：
 
 - **路径 B 在 PCIe 4.0 上是不够的**。A100 的 PCIe 4.0 x16 单向 32 GB/s，如果 GPU 到主机的拷贝与网卡从主机的 DMA 都要走主机内存，两条 PCIe 链路都在用，但主机内存成了汇聚点；再加上 NCCL 非 GDR 路径下是 GPU kernel 直接往主机 buffer 写（[《NCCL 架构：拓扑探测、channel、算法与协议》](/nccl-architecture-topology-channels-algorithms-and-protocols.html)会讲 proxy 与 staging buffer），实际能到网线上的带宽通常明显低于 HDR 的 25 GB/s。这就是 GPUDirect RDMA 不是"锦上添花"而是"必需"的原因。
 - **路径 C 的上限被 PCIe 而不是网卡限制**。H100 + NDR 是 min(50, 64)，PCIe 有 14 GB/s 余量；如果把 NDR 网卡插到 PCIe 4.0 的机器上，上限立刻降到 32 GB/s，网卡浪费三分之一。
 - **路径 C 要求 GPU 和网卡在同一 PCIe switch 下**。跨 root complex 时 DMA 要穿过 CPU 的 PCIe 控制器和 socket 间互联（UPI / Infinity Fabric），带宽可能掉到 1 GB/s 量级甚至更低，有的平台干脆不支持 P2P 事务，NCCL 会因为 `NCCL_NET_GDR_LEVEL` 默认值而拒绝开 GDR（第八章）。
-
-后面的章节按"怎么用（三、四、五章）→ 怎么配（六章）→ 代价在哪（七章）→ GPU 怎么接进来（八、九章）→ 怎么测（十章）"展开。
 
 ## 三、verbs 编程模型
 
@@ -239,7 +237,7 @@ RC 是唯一同时提供可靠性和单边操作的类型，NCCL 只用 RC：`nc
 
 `ibv_wc` 的关键字段：`wr_id`、`status`（`IBV_WC_SUCCESS` 或错误码，`12` 是 `IBV_WC_RETRY_EXC_ERR`，NCCL 日志里最常见的那个）、`opcode`（`IBV_WC_RDMA_WRITE`、`IBV_WC_RECV`、`IBV_WC_RECV_RDMA_WITH_IMM`）、`byte_len`、`imm_data`、`qp_num`。
 
-两个必须知道的规则：
+**规则**：
 
 - **接收要先 post**。对端的 SEND（以及 RDMA_WRITE_WITH_IMM）到达时，本地 Receive Queue 里必须已有一个 recv WR 等着，否则网卡回 RNR NAK（Receiver Not Ready），发送方按 `rnr_retry` 重试，重试用尽即 `IBV_WC_RNR_RETRY_EXC_ERR`。NCCL 的 `ncclIbIrecv` 在每个 QP 上 `wrap_ibv_post_recv` 一个 0 SGE 的 recv WR，就是为了接对端的 WITH_IMM。
 - **不 signaled 的 send 也占队列**。Send Queue 里的 WR 直到某个它之后的 signaled WR 完成被 poll 出来才算释放。全部用 unsignaled 会把队列填满且永远清不掉。`net_ib.cc` 的 `ncclIbPostFifo` 里那段长注释讲的就是这个坑：它周期性地给 FIFO 写请求加 `IBV_SEND_SIGNALED`，保证队列会被排空。
@@ -314,7 +312,7 @@ RDMA READ 在 NCCL 里只用于一个特殊目的：GDR 接收后的 **flush**�
 4. 发送方校验 tag，`ncclIbMultiSend`：RDMA WRITE 数据到 `slots[r].addr` / `rkeys`。
 5. 接收方 `ncclIbTest` 轮询 CQ，收到 `RECV_RDMA_WITH_IMM`，记录 `imm_data` 为大小。
 
-把两侧 proxy 与两侧网卡放在一条时间轴上，谁等谁就清楚了：接收方先动（post recv、写 FIFO），发送方在 FIFO 元素到达前只能自旋；数据 WRITE 本身不产生对端完成，是最后那个 WITH_IMM 让接收方的 CQ 里冒出一个 CQE。
+两侧 proxy 与两侧网卡之间谁等谁：接收方先动（post recv、写 FIFO），发送方在 FIFO 元素到达前只能自旋；数据 WRITE 本身不产生对端完成，是最后那个 WITH_IMM 让接收方的 CQ 里冒出一个 CQE。
 
 ```mermaid
 %% 图：接收方告诉发送方往哪写：先 post recv 并用 RDMA WRITE 送 FIFO 元素，发送方自旋等到后再发数据，末尾 WITH_IMM 产生对端完成
@@ -366,7 +364,7 @@ RTR 需要对端的信息，所以在 INIT 和 RTR 之间必须有一次**带外
 - **PSN**：起始包序号（可以都用 0）
 - **rkey + 地址**：如果对端要做单边操作，还要告诉它自己的 buffer 地址和 rkey
 
-状态机的三步和这次带外交换是交错的，哪一步必须等对端、哪一步可以先做，用时间轴看更直观——尤其是"为什么 recv WR 要在交换之前就 post 好"：
+状态机的三步和这次带外交换是交错的：哪一步必须等对端、哪一步可以先做、为什么 recv WR 要在交换之前就 post 好，见下图。
 
 ```mermaid
 %% 图：QP 建连的时序：本地独立完成 INIT 并先 post recv，再经 TCP 交换 ncclIbConnectionMetadata，才能把 QP 推到 RTR / RTS
@@ -561,7 +559,7 @@ NCCL 2.19 起提供 `ncclCommRegister(comm, buff, size, &handle)` / `ncclCommDer
 
 实现是两级：`ncclRegister` 维护 communicator 级的 `ncclRegCache`（结构与 `ncclIbMrCache` 几乎相同：按地址排序、区间包含即命中、引用计数），真正到网络层的注册发生在第一次使用时，由 `src/transport/net.cc` 的 `ncclNetLocalRegisterBuffer` / `ncclNetGraphRegisterBuffer` 通过 proxy 调用网络插件的 `regMrDmaBuf`（DMA-BUF 可用时）或 `regMr`（回退到 peermem）。开关是 `NCCL_LOCAL_REGISTER`（默认 1）与 `NCCL_GRAPH_REGISTER`（CUDA Graph 捕获时自动注册，默认 1）。PyTorch 侧对应 `TORCH_NCCL_USE_TENSOR_REGISTER_ALLOCATOR_HOOK` 之类的机制把 Caching Allocator 分出的大块自动注册——[《PyTorch 的通信栈》](/pytorch-communication-stack-processgroupnccl-and-streams.html)再讲。
 
-延迟的账提醒一句：注册是同步的、慢的，`ncclCommRegister` 应该在训练循环之前调用；在第一次集合通信时才触发的注册会让那一次通信明显变慢，profiler 里会看到一个孤立的长通信。
+延迟的账：注册是同步的、慢的，`ncclCommRegister` 应该在训练循环之前调用；在第一次集合通信时才触发的注册会让那一次通信明显变慢，profiler 里会看到一个孤立的长通信。
 
 ## 八、GPUDirect RDMA
 
@@ -577,21 +575,22 @@ PCIe 上任何设备都可以向另一个设备的 BAR（Base Address Register�
 两条路从同一个显存指针出发，在不同层分叉，最后汇合到同一张网卡翻译表；NCCL 的选择顺序是先试 DMA-BUF、失败再落到 peermem：
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 360}}}%%
 %% 图：网卡怎么 DMA 到显存：先试 DMA-BUF 导出 fd 再 ibv_reg_dmabuf_mr，失败则落到 nv_peermem 的 ibv_reg_mr
 flowchart TB
-  APP["显存指针（cudaMalloc 返回的设备地址）<br/>NCCL channel buffer 或用户 buffer"]
+  APP["<b>显存指针</b><br/>• cudaMalloc 返回的设备地址<br/>• NCCL channel buffer 或用户 buffer"]
   Q1{"DMA-BUF 可用？<br/>ncclIbDmaBufSupport 且 dmaBufSupported"}
   APP --> Q1
-  Q1 -- "是" --> CUH["cuMemGetHandleForAddressRange<br/>NVIDIA 驱动为这段显存导出 dma-buf fd"]
+  Q1 -- "是" --> CUH["<b>cuMemGetHandleForAddressRange</b><br/>NVIDIA 驱动为这段显存导出 dma-buf fd"]
   CUH --> REGD["ibv_reg_dmabuf_mr(pd, offset, len, iova = addr, fd)"]
-  REGD --> ATT["ib_core / mlx5：dma_buf_attach + map<br/>拿到 BAR1 总线地址的 sg 表（内核主线 API）"]
-  Q1 -- "否：FALL-THROUGH to nv_peermem" --> REGM["ibv_reg_mr(pd, 显存指针, len)<br/>与注册主机内存的调用完全一样"]
+  REGD --> ATT["<b>ib_core / mlx5</b><br/>• dma_buf_attach + map<br/>• 拿到 BAR1 总线地址的 sg 表（内核主线 API）"]
+  Q1 -- "否：FALL-THROUGH to nv_peermem" --> REGM["<b>ibv_reg_mr(pd, 显存指针, len)</b><br/>与注册主机内存的调用完全一样"]
   REGM --> IBC["<b>ib_core：普通 pin 页失败</b><br/>查询已注册的 peer memory client"]
-  IBC --> PM["nvidia-peermem（out-of-tree 模块）<br/>nvidia_p2p_get_pages，2 MB 页粒度"]
+  IBC --> PM["<b>nvidia-peermem（out-of-tree 模块）</b><br/>nvidia_p2p_get_pages，2 MB 页粒度"]
   PM --> ATT2["BAR1 里的物理页列表"]
   ATT --> MTT["<b>写进 NIC 的 MPT / MTT</b><br/>返回 lkey / rkey"]
   ATT2 --> MTT
-  MTT --> DMA["之后 NIC DMA 直接对 BAR1 地址发 PCIe 读写<br/>不经 root complex，主机内存不在数据面"]
+  MTT --> DMA["<b>之后的 NIC DMA</b><br/>• 直接对 BAR1 地址发 PCIe 读写<br/>• 不经 root complex，主机内存不在数据面"]
   classDef dmabuf fill:#e8f4fd,stroke:#3a7bd5;
   classDef peer fill:#fff3e0,stroke:#e08a1e;
   classDef common fill:#e9f7ef,stroke:#2e8b57;
@@ -631,7 +630,7 @@ if (distance > netGdrLevel) {
 INFO(NCCL_GRAPH|NCCL_NET,"GPU Direct RDMA Enabled for GPU %d / HCA %lx (distance %d <= %d), read %d mode %s", ...);
 ```
 
-`distance` 是上一篇[《硬件互联：PCIe、NVLink、NVSwitch 与网络拓扑》](/hardware-interconnect-pcie-nvlink-and-topology.html)里 `nvidia-smi topo -m` 的那套等级（NCCL 2.28 的 `topo.h` 里从近到远是 `LOC` 0 < `NVL` 1 < `NVB` 2 < `C2C` 3 < `PIX` 4 < `PXB` 5 < `P2C` 6 < `PXN` 7 < `PHB` 8 < `SYS` 9，[《NCCL 架构：拓扑探测、channel、算法与协议》](/nccl-architecture-topology-channels-algorithms-and-protocols.html)讲 `paths.cc` 怎么算出来），默认阈值 `PATH_PXB`：GPU 与网卡在同一 PCIe switch 下（`PIX`）或经过多层 switch 但不经过 CPU（`PXB`）才开 GDR；要经过 CPU root complex（`PHB`）或跨 socket（`SYS`）就不开，退回主机内存 staging。原因是[第二章对照表后的第三条解读](#4-三条路径的对照表)：跨 root complex 的 P2P 事务在很多平台上带宽只有几 GB/s，甚至比走主机内存还慢，或者干脆不工作（IOMMU / ACS 配置）。`NCCL_NET_GDR_LEVEL=SYS` 可以强制开，只应在确认硬件路径可用（用 `ib_write_bw --use_cuda` 测过）后使用。
+`distance` 是上一篇[《硬件互联：PCIe、NVLink、NVSwitch 与网络拓扑》](/hardware-interconnect-pcie-nvlink-and-topology.html)里 `nvidia-smi topo -m` 的那套等级（NCCL 2.28 的 `topo.h` 里从近到远是 `LOC` 0 < `NVL` 1 < `NVB` 2 < `C2C` 3 < `PIX` 4 < `PXB` 5 < `P2C` 6 < `PXN` 7 < `PHB` 8 < `SYS` 9，[《NCCL 架构：拓扑探测、channel、算法与协议》](/nccl-architecture-topology-channels-algorithms-and-protocols.html)讲 `paths.cc` 怎么算出来），默认阈值 `PATH_PXB`：GPU 与网卡在同一 PCIe switch 下（`PIX`）或经过多层 switch 但不经过 CPU（`PXB`）才开 GDR；要经过 CPU root complex（`PHB`）或跨 socket（`SYS`）就不开，退回主机内存 staging。原因是[第二章对照表后的第三条说明](#4-三条路径的对照表)：跨 root complex 的 P2P 事务在很多平台上带宽只有几 GB/s，甚至比走主机内存还慢，或者干脆不工作（IOMMU / ACS 配置）。`NCCL_NET_GDR_LEVEL=SYS` 可以强制开，只应在确认硬件路径可用（用 `ib_write_bw --use_cuda` 测过）后使用。
 
 日志里那一行 `GPU Direct RDMA Enabled for GPU 0 / HCA 0 (distance 4 <= 5)` 就是这个函数打的；看到 `Disabled ... (distance 8 > 5)` 说明 GPU 与网卡的亲和不对，去看 `nvidia-smi topo -mp`。
 
@@ -649,7 +648,7 @@ GDR 有两个方向：接收（网卡**写**显存）和发送（网卡**读**�
 
 网卡把数据 DMA 写进显存后，向 CPU（proxy 线程）写完成；proxy 更新 flag，GPU kernel 看到 flag 去读数据。PCIe 上"数据写到 GPU"与"完成写到 CPU"是两条不同的路径，PCIe 的顺序模型不保证 GPU 看到 flag 时数据已经全部落在 HBM 里（可能还在 GPU 的 PCIe 入口 buffer 里）。解决办法是 proxy 在通知 GPU 之前对刚收到的 buffer 做一次 **RDMA READ**（本地 loopback QP，读回几个字节）：READ 的响应必须等之前所有到达该地址的写都可见，这样 READ 完成即意味着数据已就位。
 
-这个竞争关系画成时间轴如下——关键是"数据到 HBM"与"CQE 到 CPU"是两条互不保序的 PCIe 路径，flush 用一次 non-posted 读把它们串起来：
+竞争的双方是"数据到 HBM"与"CQE 到 CPU"这两条互不保序的 PCIe 路径，flush 用一次 non-posted 读把它们串起来：
 
 ```mermaid
 %% 图：flush 为什么收完还要读一次：数据到 HBM 与 CQE 到 CPU 是两条互不保序的 PCIe 路径，一次 RDMA READ 把它们串起来
@@ -674,9 +673,9 @@ sequenceDiagram
 
 延迟的账：一次 loopback RDMA READ 约 1–2 µs，在每个接收的关键路径上。这是 Ampere 上跨机小消息比 Hopper 多出一两微秒的原因之一。
 
-### 5. PCIe 拓扑对 GDR 的限制，再说一遍
+### 5. PCIe 拓扑对 GDR 的限制
 
-把上一篇的拓扑知识和本章合起来，GDR 路径可用且高效的条件是：
+GDR 路径可用且高效的条件是：
 
 - GPU 与网卡在同一 PCIe switch 下（`PIX`），或经多层 switch 但不过 CPU（`PXB`）；这是 8 卡 8 网卡机器的标准设计，每对 GPU + NIC 挂在一个 switch 上；
 - 主板 BIOS 关闭了 ACS（Access Control Services）在 switch 下行口上的 P2P 重定向，或 IOMMU 配置允许 P2P；ACS 开着时 P2P 事务被强制送到 root complex 做检查，带宽骤降——这是"topo 显示 PIX 但 GDR 很慢"的最常见原因；
@@ -721,7 +720,7 @@ GPUDirect 是一个品牌，下面是一族"让 X 直接访问显存、绕开主
 
 Table: GPUDirect 家族：P2P、RDMA、Storage、Async
 
-GPUDirect P2P 与 RDMA 的底层机制是同一个：PCIe 事务直达 GPU 的 BAR1（NVLink 是 NVIDIA 私有链路，另有一套地址翻译）。GDRCopy 也是 BAR1 映射的应用。理解了"显存可以映射到 PCIe 地址空间、任何设备都能对它发事务"这一件事，整个家族就清楚了。
+GPUDirect P2P 与 RDMA 的底层机制是同一个：PCIe 事务直达 GPU 的 BAR1（NVLink 是 NVIDIA 私有链路，另有一套地址翻译）。GDRCopy 也是 BAR1 映射的应用。整个家族的共同点是：显存可以映射到 PCIe 地址空间，任何设备都能对它发事务。
 
 ## 十、测一测与比一比：诊断工具
 
@@ -747,7 +746,7 @@ rdma dev                     # 设备列表与 node_guid
 
 ### 3. 带宽与延迟：perftest 的 `ib_write_bw` 与 `--use_cuda`
 
-perftest 是 RDMA 层的 nccl-tests。三个最有用的测试：
+perftest 是 RDMA 层的 nccl-tests。三个常用的测试：
 
 ```bash title='perftest 的 ib_write_bw：主机内存版与 --use_cuda 版'
 # 服务端与客户端各跑一条，-d 指定网卡，-x 指定 GID 索引（RoCE 必需），-F 忽略 CPU 频率警告

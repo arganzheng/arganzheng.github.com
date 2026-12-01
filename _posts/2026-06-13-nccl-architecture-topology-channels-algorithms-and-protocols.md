@@ -32,26 +32,26 @@ NCCL 对大多数使用者是一个黑盒：`ncclCommInitRank` 之后它就"能�
 flowchart TB
   subgraph INIT["初始化期 ncclCommInitRank：与消息无关，只做一次"]
     direction TB
-    B["<b>bootstrap</b><br/>uniqueId 里是 rank 0 的监听地址，TCP 环上两次 AllGather（第二章）"]
-    X["<b>拓扑探测 → ncclTopoSystem</b><br/>/sys 的 PCIe 树、NVML 的 NVLink、net 插件的 NIC（第三章）"]
-    P["<b>路径计算</b><br/>BFS 给每对设备一个类型与带宽，类型取沿途最差的一段（第四章）"]
-    G["<b>图搜索 → ncclTopoGraph</b><br/>在节点内找 nChannels 条 ring / tree，每条一份带宽配额（第五章）"]
-    C["<b>connect 与 channel</b><br/>局部图拼成全局 ring 与 double binary tree，channel 复制一倍（第六章）"]
-    T["<b>调优表 latencies / bandwidths</b><br/>每个组合一对 lat 与 bw（第七章、第八章）"]
+    B["<b>bootstrap（第二章）</b><br/>• uniqueId 里是 rank 0 的监听地址<br/>• TCP 环上两次 AllGather"]
+    X["<b>拓扑探测 → ncclTopoSystem（第三章）</b><br/>• /sys 的 PCIe 树<br/>• NVML 的 NVLink<br/>• net 插件的 NIC"]
+    P["<b>路径计算（第四章）</b><br/>• BFS 给每对设备一个类型与带宽<br/>• 类型取沿途最差的一段"]
+    G["<b>图搜索 → ncclTopoGraph（第五章）</b><br/>• 在节点内找 nChannels 条 ring / tree<br/>• 每条一份带宽配额"]
+    C["<b>connect 与 channel（第六章）</b><br/>• 局部图拼成全局 ring 与 double binary tree<br/>• channel 复制一倍"]
+    T["<b>调优表 latencies / bandwidths（第七章、第八章）</b><br/>每个组合一对 lat 与 bw"]
     B --> X --> P --> G --> C --> T
   end
   subgraph RUN["执行期 ncclAllReduce：每次调用，只查表不搜索"]
     direction TB
-    E["<b>enqueue 与 plan</b><br/>任务入队、聚合、查表选算法 × 协议，按消息大小缩 channel 数（第九章）"]
-    K["<b>一个 kernel，nChannels 个 block</b><br/>每 block 一条 ring / tree，用 primitives 收发（第九章）"]
+    E["<b>enqueue 与 plan（第九章）</b><br/>• 任务入队、聚合<br/>• 查表选算法 × 协议<br/>• 按消息大小缩 channel 数"]
+    K["<b>一个 kernel，nChannels 个 block（第九章）</b><br/>• 每 block 一条 ring / tree<br/>• 用 primitives 收发"]
     E --> K
   end
   T -. "查表取最小" .-> E
   C -. "channel、连接、buffer" .-> K
-  K -- "节点内：直接写对端显存" --> NVL["<b>NVLink / PCIe P2P</b><br/>P2P 不可用时经主机共享内存 SHM 中转（第六章）"]
-  K -- "跨机：写满一个 slot，tail 加一" --> PX["<b>proxy 线程</b><br/>GPU 不能提交 RDMA，CPU 线程替它 isend / test，只靠 head / tail 同步（第九章）"]
+  K -- "节点内：直接写对端显存" --> NVL["<b>NVLink / PCIe P2P（第六章）</b><br/>P2P 不可用时经主机共享内存 SHM 中转"]
+  K -- "跨机：写满一个 slot，tail 加一" --> PX["<b>proxy 线程（第九章）</b><br/>• GPU 不能提交 RDMA，CPU 线程替它 isend / test<br/>• 只靠 head / tail 同步"]
   PX --> NIC["<b>网卡</b><br/>开了 GPUDirect RDMA 就直接读显存"]
-  NVL --> PEER["<b>对端 GPU 显存</b><br/>两本账在这条路径上相加（第八章）"]
+  NVL --> PEER["<b>对端 GPU 显存（第八章）</b><br/>两本账在这条路径上相加"]
   NIC --> PEER
   classDef init fill:#e8f0fe,stroke:#3367d6;
   classDef run fill:#e8f5e9,stroke:#2e7d32;
@@ -73,7 +73,7 @@ flowchart TB
 - **proxy 线程与网卡**：跨机的每一步都要 CPU 线程推进，而它是一个线程为整张卡的所有 channel 轮询，被抢占就是小消息抖动加大消息掉带宽（[「proxy 线程：GPU 不能驱动网卡」一节](#5-proxy-线程gpu-不能驱动网卡)）。
 - **对端 GPU 显存**：一次集合通信的时间就是这条路径上的两本账相加，NCCL 的调优模型是这个加法的参数化版本（[第八章](#八调优模型nccl-如何估算时间)）。
 
-图里的对象寿命差别很大，而且它们分布在四个地方：host 内存、显存、另一个线程、另一个进程的共享内存。下表按「谁创建、活在哪、活多久、谁能看见」列出本篇出现的关键对象：
+图里的对象寿命差别很大，而且它们分布在四个地方：host 内存、显存、另一个线程、另一个进程的共享内存。
 
 | 对象 | 谁创建 | 活在哪 | 活多久 | 谁能看见 |
 |---|---|---|---|---|
@@ -95,8 +95,6 @@ flowchart TB
 Table: NCCL 关键对象的创建者、存放位置、寿命与可见范围
 
 ### 1. 初始化期与执行期
-
-把总纲里的那张图展开一层，标上本篇要读的函数：
 
 **初始化期：`ncclCommInitRank`**（`src/init.cc: ncclCommInitRankDev → initTransportsRank`）
 
@@ -176,7 +174,7 @@ Table: 本文的章节安排
 2. root 收齐所有 rank 的地址后，把 rank $$r+1$$ 的地址发给 rank $$r$$。于是每个 rank 只知道自己的下一跳，形成一个 TCP **环**。
 3. 之后所有 `bootstrapAllGather` 都在这个环上做：每个 rank 把数据发给 next、从 prev 收，转 $$n-1$$ 圈。这是 $$O(n)$$ 步的朴素实现，只在初始化用，不追求性能。
 
-四个 rank 时三步长这样——注意 root 只在第 1、2 步出现，第 3 步起它和别人一样只跟自己的 prev / next 说话：
+四个 rank 时的三步如下图。root 只在第 1、2 步出现，第 3 步起它和别人一样只跟自己的 prev / next 说话：
 
 ```mermaid
 %% 图：bootstrap 建环的三步：各 rank 把监听地址报给 root，root 回给每个 rank 下一跳的地址，之后所有 AllGather 都在这个环上转 n−1 圈
@@ -263,7 +261,7 @@ Table: NCCL 拓扑图的路径类型、字符串与同号的链路类型
 6. 如果设置了 `NCCL_TOPO_DUMP_FILE` 且本 rank 是 `NCCL_TOPO_DUMP_FILE_RANK`（默认 0），把融合后的 XML 写到文件。
 7. `ncclTopoGetSystemFromXml` 把 XML 转成 `ncclTopoSystem` 图结构。
 
-注意第 6 步：`initTransportsRank` 里 dump 是单独调了一次 `ncclTopoGetSystem(comm, NULL, dumpXmlFile)`，与真正建图那次分开。所以 dump 出来的是 **NCCL 看到的原始拓扑**，不含后面 trim 掉的不可达 GPU。
+第 6 步的 dump 是 `initTransportsRank` 单独调了一次 `ncclTopoGetSystem(comm, NULL, dumpXmlFile)`，与真正建图那次分开。所以 dump 出来的是 **NCCL 看到的原始拓扑**，不含后面 trim 掉的不可达 GPU。
 
 ### 3. 一个精简的 topo XML 样例
 
@@ -293,7 +291,7 @@ Table: NCCL 拓扑图的路径类型、字符串与同号的链路类型
 </system>
 ```
 
-读它的要点：
+**说明**：
 
 - GPU 和 NIC 挂在同一个 `<pci>`（PCIe switch）下，所以它们之间的路径是 `PIX`；
 - 两个 `<cpu>` 是两个 NUMA 域，跨域的路径是 `SYS`；
@@ -413,19 +411,17 @@ float sm90SpeedArrayInter[] = { 48.0, 45.0, 42.0, 40.0, 30.0, 24.0, 22.0, 20.0, 
 4. 有解后进入**第二个 pass**：`ncclTopoDupChannels` 在带宽够高时（`bwIntra >= 25`）把 channel 复制一倍、每条带宽减半；然后尝试升一档速度看能不能保持同样的 channel 数。
 5. 完全找不到时退化为"按 GPU 编号顺序的 1 条 ring，带宽 0.1"，并打 `Could not find a path for pattern %d, falling back to simple order`。
 
-把这个"搜—不完美—放宽一项—重搜"的循环和两个出口画出来：
-
 ```mermaid
 %% 图：拓扑搜索的循环：DFS 找 channel，不完美就按顺序放宽一项重搜，两个出口是完美解与用尽放宽项后的最优解
 flowchart TB
-  S0["从 speedArray 取第一个 ≤ maxBw 的速度<br/>bwIntra = bwInter = speed，sameChannels = 1"]
-  S1["<b>ncclTopoSearchRec：DFS 回溯</b><br/>沿 type ≤ typeIntra 且余量 ≥ speed 的链路走遍所有 GPU<br/>每找到一条就从链路上扣带宽、记一个 channel"]
+  S0["<b>起点</b><br/>• 从 speedArray 取第一个 ≤ maxBw 的速度<br/>• bwIntra = bwInter = speed，sameChannels = 1"]
+  S1["<b>ncclTopoSearchRec：DFS 回溯</b><br/>• 沿 type ≤ typeIntra 且余量 ≥ speed 的链路走遍所有 GPU<br/>• 每找到一条就从链路上扣带宽、记一个 channel"]
   Q1{"nChannels × speed ≥ totalBw?<br/>(完美解，time == -1)"}
-  RL["第一个 pass：按顺序只放宽一项<br/>1 允许各 channel 不同 (sameChannels = 0)<br/>2 换更简单的 tree pattern<br/>3 放宽 typeIntra / typeInter<br/>4 允许 crossNic (进出不同 NIC)<br/>5 speed 降一档"]
+  RL["<b>第一个 pass：按顺序只放宽一项</b><br/>1. 允许各 channel 不同 (sameChannels = 0)<br/>2. 换更简单的 tree pattern<br/>3. 放宽 typeIntra / typeInter<br/>4. 允许 crossNic (进出不同 NIC)<br/>5. speed 降一档"]
   QANY{"放宽项用尽：<br/>有过任何解?"}
-  P2["<b>第二个 pass</b><br/>bwIntra ≥ 25 时 ncclTopoDupChannels：channel ×2、带宽 ÷2<br/>再试升一档速度，能保持 channel 数就采用"]
-  FB["退化：按 GPU 编号 1 条 ring，bw 0.1<br/>falling back to simple order"]
-  OUT["ncclTopoGraph：nChannels、bwIntra/bwInter<br/>typeIntra/typeInter、intra#91;#93; GPU 顺序、inter#91;#93; NIC"]
+  P2["<b>第二个 pass</b><br/>• bwIntra ≥ 25 时 ncclTopoDupChannels：channel ×2、带宽 ÷2<br/>• 再试升一档速度，能保持 channel 数就采用"]
+  FB["<b>退化</b><br/>• 按 GPU 编号 1 条 ring，bw 0.1<br/>• falling back to simple order"]
+  OUT["<b>ncclTopoGraph</b><br/>• nChannels<br/>• bwIntra/bwInter<br/>• typeIntra/typeInter<br/>• intra#91;#93; GPU 顺序<br/>• inter#91;#93; NIC"]
   S0 --> S1 --> Q1
   Q1 -->|"是"| P2
   Q1 -->|"否，还有可放宽项"| RL
@@ -474,7 +470,7 @@ Ring 01 : 5 -> 0 -> 3                      prev=5 在另一台机器，next=3 �
 
 ### 4. double binary tree
 
-`src/graph/trees.cc` 只有一百多行，值得读一遍。`ncclGetBtree` 用位运算建一棵"叶节点和内部节点交替"的二叉树：rank 的最低置位比特决定它在第几层，父节点是把该比特清零再置高一位，两个子节点是加减半个比特。`ncclGetDtree` 用它建两棵树：偶数个节点时第二棵是第一棵的**镜像**（rank $$r$$ 映射到 $$n-1-r$$），奇数时是**平移一位**。效果是：在第一棵树里是叶子的节点，在第二棵里是内部节点，反之亦然。[《集合通信原语与代价模型》的「tree all_reduce 与 double binary tree」一节](/collective-communication-primitives-and-cost-model.html#六tree-all_reduce-与-double-binary-tree)讲过朴素二叉树的带宽只有一半（叶子只发不收或只收不发），两棵互补的树各承担一半数据，把带宽补回来——这里就是它的实现。
+`src/graph/trees.cc` 只有一百多行。`ncclGetBtree` 用位运算建一棵"叶节点和内部节点交替"的二叉树：rank 的最低置位比特决定它在第几层，父节点是把该比特清零再置高一位，两个子节点是加减半个比特。`ncclGetDtree` 用它建两棵树：偶数个节点时第二棵是第一棵的**镜像**（rank $$r$$ 映射到 $$n-1-r$$），奇数时是**平移一位**。效果是：在第一棵树里是叶子的节点，在第二棵里是内部节点，反之亦然。[《集合通信原语与代价模型》的「tree all_reduce 与 double binary tree」一节](/collective-communication-primitives-and-cost-model.html#六tree-all_reduce-与-double-binary-tree)讲过朴素二叉树的带宽只有一半（叶子只发不收或只收不发），两棵互补的树各承担一半数据，把带宽补回来——这里就是它的实现。
 
 8 个节点时两棵树长这样（顶点是**节点**而不是 GPU；节点内 GPU 挂成链）：
 
@@ -605,7 +601,7 @@ send/recv 的连接则一直是按需的：`ncclSend/ncclRecv` 第一次碰到�
 
 **延迟的账**：每个 channel 是一个 block，多一个 block 就多一份 shared memory 加载、多一份 `head/tail` 握手、多占一个 SM（与计算 kernel 抢）；跨机时每个 channel 是一份独立的 proxy 工作、一组独立的 QP。消息小到每 channel 分不到几十 KB 时，切分本身的固定开销超过并行收益。所以 `topoGetAlgoInfo` 按大小缩 channel。`NCCL_MIN_NCHANNELS` 抬高下限的常见后果是小消息延迟变差、以及 SM 占用增加打断计算通信重叠（[《PyTorch 的通信栈》的「async_op=True 与计算通信重叠」一节](/pytorch-communication-stack-processgroupnccl-and-streams.html#六async_optrue-与计算通信重叠)）。
 
-一个可操作的判断：如果 nccl-tests 曲线大消息端上不去而拓扑正确，看日志里 `coll channels` 是不是被 `NCCL_MAX_NCHANNELS` 或 `maxCTAs` 压低了；如果小消息延迟异常高，看 `channel{Lo..Hi}` 是不是被 `NCCL_MIN_NCHANNELS` 撑大了。
+排查时：如果 nccl-tests 曲线大消息端上不去而拓扑正确，看日志里 `coll channels` 是不是被 `NCCL_MAX_NCHANNELS` 或 `maxCTAs` 压低了；如果小消息延迟异常高，看 `channel{Lo..Hi}` 是不是被 `NCCL_MIN_NCHANNELS` 撑大了。
 
 ## 七、算法与协议
 
@@ -698,15 +694,16 @@ Table: 三种协议的有效载荷、同步方式、延迟与带宽
 把这些判定按 all_reduce 串起来，就是"初始化的拓扑输入 → 执行期候选集"的决策链（第八章的手算只在候选集里比大小）：
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 560}}}%%
 %% 图：算法 / 协议候选集的决策链：Ring、Tree、LL、Simple 总是可用，三道门决定 LL128、NVLS、CollNet 能不能加
 flowchart TB
-  IN["输入：typeIntra / typeInter、有无 NVS、nNodes、collnet 插件、计算能力<br/>Ring、Tree、LL、Simple 总是可用，三道门决定还能加什么"]
-  Q128["门 1  typeIntra ≤ NVB 且 typeInter ≤ PXB (Hopper 起 PXN/P2C)<br/>且各 GPU 计算能力相同且 ≥ 7.0 ?"]
+  IN["<b>输入</b><br/>• typeIntra / typeInter<br/>• 有无 NVS<br/>• nNodes<br/>• collnet 插件<br/>• 计算能力<br/>• Ring、Tree、LL、Simple 总是可用，三道门决定还能加什么"]
+  Q128["<b>门 1</b><br/>• typeIntra ≤ NVB 且 typeInter ≤ PXB (Hopper 起 PXN/P2C)<br/>• 且各 GPU 计算能力相同且 ≥ 7.0 ?"]
   QNVS["门 2  有 NVSwitch、Hopper 起、驱动支持 cuMulticast ?"]
   QN1["nNodes == 1 ?"]
   QCN["门 3  有 collnet 插件且 nNodes ≥ NCCL_COLLNET_NODE_THRESHOLD ?"]
   ENV["NCCL_ALGO / NCCL_PROTO 再清零一部分，rank 0 打印 Enabled Func/Proto/Algo Matrix"]
-  SEL["bandwidths#91;coll#93;#91;algo#93;#91;proto#93; ≠ 0 的组合 = 执行期候选集<br/>ncclTopoGetAlgoTime 对每个候选算 T = lat × latCount + S / (1000 × bw)，取最小"]
+  SEL["<b>执行期候选集</b><br/>• bandwidths#91;coll#93;#91;algo#93;#91;proto#93; ≠ 0 的组合<br/>• ncclTopoGetAlgoTime 对每个候选算 T = lat × latCount + S / (1000 × bw)<br/>• 取最小"]
   IN --> Q128
   Q128 -->|"是：+ Ring/Tree 的 LL128"| QNVS
   Q128 -->|"否：LL128 全为 0 (纯 PCIe、混卡)"| QNVS
@@ -1078,7 +1075,7 @@ GPU 侧的等待全部是自旋（`waitPeer`），proxy 侧的等待是 `test` �
 
 `src/debug.cc` 决定每行的前缀。`NCCL_DEBUG` 取 `VERSION`/`WARN`/`INFO`/`ABORT`/`TRACE`；`NCCL_DEBUG_SUBSYS` 是逗号分隔的子系统列表，可用值 `INIT COLL P2P SHM NET GRAPH TUNING ENV ALLOC CALL PROXY NVLS BOOTSTRAP REG PROFILE RAS ALL`，前缀 `^` 表示排除；默认掩码是 `INIT|BOOTSTRAP|ENV`。每个环境变量被 `NCCL_PARAM` 宏（`src/include/param.h` → `src/misc/param.cc: ncclLoadParam`）第一次读取时都会打一行 `%s set by environment to %lld`（子系统 ENV），所以 `NCCL_DEBUG_SUBSYS=ENV` 是"设的变量到底生效了没"的直接答案。`NCCL_DEBUG_FILE` 可以按 `%h`（hostname）、`%p`（pid）分文件。`~/.nccl.conf` 与 `/etc/nccl.conf`（`NCCL_CONF_FILE`）里的键值会被当成环境变量读入。
 
-INFO 行的格式是 `hostname:pid:tid [cudaDev] NCCL INFO <消息>`。`tid` 值得留意：主线程、proxy service 线程、progress 线程、异步连接线程的 tid 不同，`Connected all rings` 常由另一个 tid 打出（异步预连接线程）。
+INFO 行的格式是 `hostname:pid:tid [cudaDev] NCCL INFO <消息>`。看 `tid` 能区分是谁打的：主线程、proxy service 线程、progress 线程、异步连接线程的 tid 不同，`Connected all rings` 常由另一个 tid 打出（异步预连接线程）。
 
 ### 2. 逐行解读
 
@@ -1125,7 +1122,7 @@ hostA:12345:12345 [0] NCCL INFO AllReduce: 26214400 Bytes -> Algo Tree proto LL1
 hostA:12345:12345 [0] NCCL INFO AllReduce: 65536 Bytes -> Algo Tree proto LL channel{Lo..Hi}={0..1}
 ```
 
-逐段解释：
+**说明**：
 
 - **Bootstrap 与网络**：`Bootstrap: Using eth0:…` 是 bootstrap 走的接口（第二章）；`NET/IB : Using [0]mlx5_0:1/IB …` 列出 IB 插件看到的所有设备（`[序号]设备名:端口/链路层`，`[RO]` 是 relaxed ordering）；`Using network IB` 是最终选定的 net 插件——如果这里是 `Socket`，跨机性能会差一个数量级，先查 IB 插件为什么没加载。
 - **拓扑打印**（`ncclTopoPrint`）：`maxBw/totalBw` 是 GPU 出口的最大/总带宽；缩进的树就是第三章的图，`PCI[24.0]` 是 Gen4 x16、`NVL[240.0]` 是 12 link × 20、`NET[25.0]` 是 HDR。GPU 后括号里是 rank，NET 后括号是 `(collSupport/asic/port/bw)`。
@@ -1327,7 +1324,11 @@ if __name__ == '__main__':
     else: report(r, a.alpha_us, a.beta_gbps)
 ```
 
-三个对照列的含义：`nccl-model` 是 NCCL 用自己的调优表对**它选的**组合算出的时间；`table-min` 是同一张表里的最小值及其组合——两者不同就说明有 `NCCL_ALGO`/`NCCL_PROTO` 或 tuner 插件在干预；`alpha-beta ring` 是《集合通信原语与代价模型》的模型用《硬件互联》实测的 α、β 算的 ring 理论时间——它与 `nccl-model` 的差距是"NCCL 的经验常数 vs 你机器的实际链路"，与《nccl-tests、调优与排障》里 nccl-tests 实测的差距是"模型 vs 现实"。三列摆在一起，哪一层出了问题一眼可见。
+**说明**：
+
+- `nccl-model` 是 NCCL 用自己的调优表对**它选的**组合算出的时间；
+- `table-min` 是同一张表里的最小值及其组合——两者不同就说明有 `NCCL_ALGO`/`NCCL_PROTO` 或 tuner 插件在干预；
+- `alpha-beta ring` 是《集合通信原语与代价模型》的模型用《硬件互联》实测的 α、β 算的 ring 理论时间——它与 `nccl-model` 的差距是"NCCL 的经验常数 vs 你机器的实际链路"，与《nccl-tests、调优与排障》里 nccl-tests 实测的差距是"模型 vs 现实"。
 
 下一篇往上走一层：PyTorch 是如何使用 NCCL 的。本篇讲清了 `ncclAllReduce` 返回时 kernel 只是被放进了 stream，那么框架侧的"异步"、"重叠"、"wait"到底各自意味着什么？
 
