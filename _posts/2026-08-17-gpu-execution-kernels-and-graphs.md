@@ -332,6 +332,16 @@ cudagraph_capture_sizes = [1, 2, 4] + list(range(8, 256, 8)) + list(range(256, m
 
 ![cudagraph_capture_sizes 的分桶、录图与 dispatch](/img/in-post/gpu-execution-kernels-and-graphs-cudagraph-buckets.svg)
 
+![CUDAGraphEntry 与固定输入 buffer 的关系](/img/in-post/gpu-execution-kernels-and-graphs-cudagraph-entry-buffers.svg)
+
+**说明**：
+
+- 键的五个位置依次是 `num_tokens`、`num_reqs`、`uniform`、`has_lora`、`num_active_loras`，图里是 FULL 模式的两个键；
+- 各档的图共用同一组 buffer：`input_ids.gpu[:8]` 与 `[:16]` 是同一段显存的切片，首地址相同，只是长度不同；
+- 每一步只改 buffer 的内容，不换地址，图里录下的参数指针因此一直有效；
+- 5 个请求用 8 档时，第 5–7 格是 pad：`positions` 和 `seq_lens` 填 0，`slot_mapping` 填 −1；
+- `input_addresses` 记录捕获时按位置传入的张量地址，只有 `VLLM_LOGGING_LEVEL` 为 DEBUG 时才在 replay 前核对。
+
 被 pad 出来的行喂的是占位 token，算完直接丢弃；换来的是任意 batch 大小都能命中一张已录好的图。桶在 8 以上按 8 步进、256 以上按 16 步进，正是因为 batch 越大，多算几行的相对开销越可以忽略；而 1、2、4 单独成桶，是因为小 batch 下 pad 一行就是 25%~100% 的浪费。`dispatch()` 最终返回的 `BatchDescriptor(num_tokens, num_reqs, uniform)` 就是查图用的 key——decode batch 带 `uniform=True` 去查 FULL 图，查不到就退化为去掉 `num_reqs` 和 `uniform` 的宽松 key 查 PIECEWISE 图，再查不到才走 eager。
 
 | 模式 | 机制 | 适用场景（引自 `CompilationConfig.cudagraph_mode` 的 docstring） | 说明 |
