@@ -9,7 +9,7 @@ catalog: true
 
 [《文档解析与分块》](/document-parsing-and-chunking-for-retrieval.html)与[《索引、混合检索与 rerank》](/indexing-hybrid-search-and-reranking.html)讲的是一条**流水线**：query → embedding → 混合召回 → rerank → top-k → 放进 prompt → 生成。它是 2023 年以来 RAG 的标准形态，优点是每一步确定、延迟可控、成本固定。它的弱点也来自"确定"：一次检索没找到就没找到，查询与文档不匹配时没有第二次机会，多跳问题（"A 的供应商的母公司在哪"）要先查 A 再查供应商再查母公司，流水线做不到。
 
-2025 年之后另一种形态成为主流：**检索是 agent 的一个工具**。模型看到问题，决定查什么（改写、拆分）、用哪类检索（grep 还是向量还是 SQL）、查几轮、结果够不够、要不要换个词再来——[《三类检索》](/three-kinds-of-retrieval-lexical-vector-structured.html)讲的 coding agent 用 grep 多轮搜索就是它；深度研究类产品是它的极端形态。它把检索的召回压力变小（一次没找到可以再来），把对工具描述、上下文预算、循环控制的要求变大。两种形态不是替代关系，本篇讲各自适合什么、中间的改进手段、以及供应商内置的 file search 在协议上是什么。
+2025 年之后另一种形态成为主流：**检索是 agent 的一个工具**。模型看到问题，决定查什么（改写、拆分）、用哪类检索（grep 还是向量还是 SQL）、查几轮、结果够不够、要不要换个词再来——[《三类检索》](/three-kinds-of-retrieval-lexical-vector-structured.html)讲的 coding agent 用 grep 多轮搜索就是它；深度研究类产品是它的极端形态。它把检索的召回压力变小（一次没找到可以再来），把对工具描述、上下文预算、循环控制的要求变大。两种形态不是替代关系。
 
 本篇要回答的核心问题是：
 
@@ -58,13 +58,14 @@ Table: 流水线 RAG 与 agentic retrieval 的对照
 两者之间有一条渐进的路：流水线加 **query 改写**（模型先改写查询再检索一次）、加**多查询**（拆成几个查询并行检索再合并）、加**自检**（生成后判断"检索结果够不够"，不够再来一轮，上限两轮）——每加一步就更接近 agentic 一点、延迟与成本也涨一点。多数生产系统停在这条路的中段。
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：从流水线到 agentic 的渐进路——每往右加一步（query 改写 → 多查询 → 元数据路由 → 自检 + 有限重试 → 模型自主的工具循环），决策权从代码多交给模型一点、延迟与成本也涨一点；多数生产系统停在中段
 flowchart TB
-    P0["<b>流水线</b><br/>用户问题 = 查询<br/>1 次检索 · 1 次生成"] --> P1["<b>+ query 改写</b><br/>小模型补指代、抽关键词<br/>+ 几百毫秒"]
-    P1 --> P2["<b>+ 多查询 / HyDE</b><br/>拆成几个并行检索，RRF 合并<br/>检索次数 × 几"]
+    P0["<b>流水线</b><br/>• 用户问题 = 查询<br/>• 1 次检索<br/>• 1 次生成"] --> P1["<b>+ query 改写</b><br/>• 小模型补指代、抽关键词<br/>• + 几百毫秒"]
+    P1 --> P2["<b>+ 多查询 / HyDE</b><br/>• 拆成几个并行检索，RRF 合并<br/>• 检索次数 × 几"]
     P2 --> P3["<b>+ 元数据路由</b><br/>抽「2025 年」「华东区」成过滤条件"]
-    P3 --> P4["<b>+ 自检 + 有限重试</b><br/>sufficient 字段不够 → 再一轮<br/>代码控制，上限 1–2 轮"]
-    P4 --> P5["<b>agentic retrieval</b><br/>模型决定查什么、用哪类、查几轮<br/>1 到几十轮"]
+    P3 --> P4["<b>+ 自检 + 有限重试</b><br/>• sufficient 字段不够 → 再一轮<br/>• 代码控制，上限 1–2 轮"]
+    P4 --> P5["<b>agentic retrieval</b><br/>• 模型决定查什么、用哪类、查几轮<br/>• 1 到几十轮"]
     P0 -.- N1["代码决定一切 · 延迟可控 · 召回压力高"]
     P5 -.- N2["模型决定 · 延迟成本不定 · 召回压力低 · 多跳"]
     classDef a fill:#eefaf0,stroke:#4d9a5c,color:#222
@@ -100,15 +101,16 @@ Table: 本文的章节安排
 Hypothetical Document Embeddings：让模型先对问题写一段**假想的答案**（不管对不对），用这段答案去做向量检索。原理是答案与文档在同一"回答"的语义空间里，比问题与文档的距离更近——问题"退货要多久"与文档"逆向流程通常在七个工作日内完成"词汇不同，但假想答案"退货一般需要 7 个工作日"与文档很近。代价是一次生成；风险是假想答案跑偏时检索跟着偏。对词汇不匹配严重的语料有效。
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：HyDE 为什么有效——问题「退货要多久」是提问句式，文档「逆向流程通常在七个工作日内完成」是陈述句式，两者在向量空间里离得远；让模型先写一段假想答案「退货一般需要 7 个工作日」，它与文档同是陈述、词汇更接近，用它去检索距离更近；风险是假想答案跑偏时检索跟着偏
 flowchart TB
     Q["问题：退货要多久？"] -->|"直接 embedding"| QV["<b>提问空间里的一个点</b><br/>与文档距离远（词汇：退货 / 多久）"]
     Q -->|"先让模型写假想答案"| H["<b>假想答案：</b><br/>「退货一般需要 7 个工作日」"]
     H -->|"embedding"| HV["<b>陈述空间里的一个点</b><br/>与文档距离近（工作日 · 7 · 完成）"]
-    D["<b>文档：「逆向流程通常在</b><br/>七个工作日内完成」"]
+    D["<b>文档</b><br/>「逆向流程通常在七个工作日内完成」"]
     QV -.->|"召回：✗"| D
     HV -->|"召回：✓"| D
-    R["风险：假想答案写成「退货需要 30 天」<br/>→ 检索跟着偏"] -.-> H
+    R["<b>风险</b><br/>假想答案写成「退货需要 30 天」→ 检索跟着偏"] -.-> H
     classDef q fill:#eef6ff,stroke:#5b8fd6,color:#222
     classDef bad fill:#fdecea,stroke:#c0392b,color:#222
     classDef ok fill:#eefaf0,stroke:#4d9a5c,color:#222
@@ -152,11 +154,12 @@ flowchart TB
 - **循环控制**：步数上限、token 预算、循环检测、"没有进展"的判断——L4 运行时的责任。没有上限的 agentic 检索会在找不到答案时无限换词。
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 360}}}%%
 %% 图：一次 agentic 检索的真实轨迹（coding agent 找「支付失败怎么处理」）——grep payment 无结果 → 换词 grep charge 找到 3 处 → read 其中一个文件发现 handleDeclined → LSP 找它的引用 → 读到重试逻辑 → 回答；每一轮的结果进上下文，大结果要卸载；步数上限与循环检测在外面兜着
 flowchart TB
     Q["任务：支付失败在哪里处理？"] --> S1["① grep 'payment' → 无结果"]
     S1 --> S2["② 换词：grep 'charge' → 3 个文件"]
-    S2 --> S3["③ read billing/charge.py（4K token → 超阈值，卸载留路径 + 预览）<br/>发现 handleDeclined()"]
+    S2 --> S3["<b>③ read billing/charge.py</b><br/>• 4K token → 超阈值，卸载留路径 + 预览<br/>• 发现 handleDeclined()"]
     S3 --> S4["④ LSP：find references handleDeclined → 2 个调用者"]
     S4 --> S5["⑤ read retry/policy.py → 找到重试与降级逻辑"]
     S5 --> A["回答：在 retry/policy.py 的 on_declined，带文件路径与行号"]
@@ -205,7 +208,7 @@ OpenAI Responses 的 file search、Gemini 的 file search、Anthropic 的 files 
 
 Table: 供应商内置 file search 的得与失
 
-适合：单用户或小团队的文档问答、原型、语料小且权限简单的场景。不适合：企业级权限、需要调解析与分块、多供应商策略。一个务实的路径是用它做原型验证价值，需要控制时再换自建流水线——两者对模型的接口（工具调用）相同，切换成本主要在索引侧。
+适合：单用户或小团队的文档问答、原型、语料小且权限简单的场景。不适合：企业级权限、需要调解析与分块、多供应商策略。务实的做法是用它做原型验证价值，需要控制时再换自建流水线——两者对模型的接口（工具调用）相同，切换成本主要在索引侧。
 
 ## 五、决策
 
@@ -219,7 +222,7 @@ Table: 供应商内置 file search 的得与失
 
 Table: 选流水线还是 agentic 的三问
 
-三问的答案有三种组合：
+按三问的答案选：
 
 - 三问都倾向流水线，就用流水线加第二章的改进；
 - 都倾向 agentic，就做工具；
@@ -228,12 +231,13 @@ Table: 选流水线还是 agentic 的三问
 这与《模型作为组件》的[《选型》](/model-selection-beyond-leaderboards.html)的级联分流是同一个思路。
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：级联——流水线做默认路径（一次改写 + 混合检索 + rerank + 生成，结构化输出里带 sufficient 字段），自检够了直接返回；不够才升级到 agent 循环（有步数上限、卸载、清理），把不定的成本只花在难题上；大多数请求走上面那条便宜可预测的路
 flowchart TB
-    Q["用户问题"] --> P["流水线：改写 → 混合召回 → RRF → rerank → 生成<br/>输出含 sufficient 字段"]
+    Q["用户问题"] --> P["<b>流水线</b><br/>• 改写 → 混合召回 → RRF → rerank → 生成<br/>• 输出含 sufficient 字段"]
     P --> C{"sufficient？"}
     C -->|"是（多数请求）"| A1["返回：延迟几百毫秒 + 一次生成，成本固定"]
-    C -->|"否（难题）"| AG["<b>agent 循环：三类检索工具</b><br/>步数上限 · 每轮返回上限 · 卸载 · 清理"]
+    C -->|"否（难题）"| AG["<b>agent 循环：三类检索工具</b><br/>• 步数上限<br/>• 每轮返回上限<br/>• 卸载<br/>• 清理"]
     AG --> A2["返回：延迟与成本不定，只花在这部分"]
     classDef step fill:#fff7e0,stroke:#c98a00,color:#222
     classDef dec fill:#eef6ff,stroke:#5b8fd6,color:#222
