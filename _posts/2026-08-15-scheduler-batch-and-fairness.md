@@ -78,7 +78,7 @@ flowchart TB
     class OUT,UPD out
 ```
 
-逐节点要点：
+**说明**：
 
 - **定这一轮的 token 预算**（[第四章第 2 节](#2-每一轮首先确定-token-budget)）：预算是一个每轮重置的局部额度，边分边减；它管「这一步算多少」，不管「能不能装下」。
 - **先推进 running 里的请求**（[第二章](#二continuous-batching为什么-batch-必须动态变化)）：顺序是固定的——已经接纳的请求先拿额度，所以它们不会被后来的新请求饿死；这就是 Continuous Batching 的全部内容。
@@ -105,7 +105,10 @@ flowchart TB
 
 Table: 调度里的核心对象及其生命周期
 
-两件事值得先记住：**只有队列、`Request` 和块是跨轮存在的**，预算与订单都只活一轮，所以调度不是一次性的准入决定，而是每轮重做一次；**「谁能看见」这一列把对象分成两半**——引用计数、块哈希、队列顺序这些判断依据全部留在调度器一侧，过了进程边界只剩整数，所以 Worker 既不知道前缀是否命中，也不知道某个请求是不是刚被抢占过。
+**说明**：
+
+1. **只有队列、`Request` 和块是跨轮存在的**，预算与订单都只活一轮，所以调度不是一次性的准入决定，而是每轮重做一次。
+2. **「谁能看见」这一列把对象分成两半**——引用计数、块哈希、队列顺序这些判断依据全部留在调度器一侧，过了进程边界只剩整数，所以 Worker 既不知道前缀是否命中，也不知道某个请求是不是刚被抢占过。
 
 ### 3. 从五个问题到一句话定义
 
@@ -179,21 +182,13 @@ LLM 的生成过程天然是迭代式的：一轮一个 token，一个请求要�
 
 Table: Static Batching 与 Continuous Batching 的对比
 
-因此，Continuous Batching 的核心不是简单地：
-
-> “把更多 Request 放进 Batch。”
-
-而是：
+因此，Continuous Batching 的核心不是“把更多 Request 放进 Batch”，而是：
 
 > **每一次迭代，都重新决定 GPU 这一轮应该服务哪些 Request。**
 
 ## 三、Chunked Prefill：为什么一个 Request 也不能一次吃完？
 
-Continuous Batching 解决了：
-
-> **不同 Request 之间如何动态加入和退出。**
-
-但还有一个问题：
+Continuous Batching 解决的是不同 Request 之间如何动态加入和退出。还有一个问题：
 
 > **如果某一个 Request 自己就非常大怎么办？[^q2]**
 
@@ -228,11 +223,7 @@ Continuous Batching 解决了：
 
 ### 2. Chunked Prefill 的代价
 
-Chunked Prefill 并不是免费优化。
-
-它实际上是在做一个典型的：
-
-> **TTFT ↔ TPOT trade-off**
+Chunked Prefill 并不是免费优化，它是一次 **TTFT ↔ TPOT trade-off**。
 
 同一条长 Prompt，切与不切的两条后果正好反向：
 
@@ -249,15 +240,11 @@ Table: 长 Prompt 切与不切的两条后果
 >
 > Chunked Prefill 的形状就是协作式的时间片轮转：一个长任务不许一次占满一轮，切成几片、每轮只跑一片，让短任务也能往前走。两处不一样。第一，切的不是时间而是 token 数——所以片的大小是可预测的（预算里分到多少就算多少），不像时间片那样要靠抢占计时器。第二，也是更重要的一点：**片之间的中间结果必须留在显存里**。时间片轮转里一个任务让出 CPU，占用的是它自己那点栈；这里一条长 Prompt 让出这一轮，已经算完的那几块 KV 要一直占着 KV 池等下一轮，所以切得越细、这条请求压在显存上的时间越长，极端情况下还会把自己或别人挤到抢占。这是上表「TTFT 上升」之外第二笔代价。
 
-因此，Chunked Prefill 的本质不是简单的“把 Prompt 切小”。
-
-更准确地说：
+因此，Chunked Prefill 不是简单的“把 Prompt 切小”：
 
 > **Chunked Prefill 将一个巨大的 Prefill 工作量拆成多个可调度的 token 额度，使 Scheduler 可以在长 Prompt 与 Decode 请求之间重新分配 GPU 计算资源。**
 
-这里已经出现了一个非常关键的概念：
-
-> **Token Budget。**
+这里已经出现了 **Token Budget** 这个概念。
 
 
 ### 3. `long_prefill_token_threshold`
@@ -287,40 +274,22 @@ num_new_tokens = min(
 
 > **Chunked Prefill 实际上是在调度层把“长请求”变成多个可以跨 iteration 分配的工作单元。**
 
-而接下来真正需要回答的问题是：
+接下来要回答的问题是：
 
 > **Scheduler 每一轮到底有多少工作额度可以分配？又应该如何在不同 Request 之间分配？[^q3]**
 
 ## 四、Token Budget：Scheduler 每一轮到底怎么分配？
 
-这一节是整个 Scheduler 的核心。
-
-前面的 Continuous Batching 解决了：
-
-> Request 可以动态加入和退出。
-
-Chunked Prefill 又解决了：
-
-> 一个 Request 也可以被拆成多个部分逐步推进。
-
-于是 Scheduler 每一轮都面临一个非常具体的问题：
+Continuous Batching 让 Request 可以动态加入和退出，Chunked Prefill 让一个 Request 也可以被拆成多个部分逐步推进。于是 Scheduler 每一轮都面临一个具体的问题：
 
 > **这一轮 GPU 最多处理多少 token？这些 token 应该分给哪些 Request？**
 
 
 ### 1. Request 是调度对象，Token 是调度资源
 
-这里需要先纠正一个非常容易产生误解的说法。
-
-不要简单理解成：
-
-> Scheduler 调度的不是 Request，而是 Token。
-
-更准确的说法是：
+「Scheduler 调度的不是 Request，而是 Token」这个说法不准确。准确的说法是：
 
 > **Request 是 Scheduler 的调度对象，Token 是 Scheduler 分配计算资源的基本单位。**
-
-也就是说：
 
 ```mermaid
 %% 图：Scheduler 调度 Request、分配 Token
@@ -376,7 +345,7 @@ Scheduler 需要知道：
 
 > **这个 Request 到底还差多少 token？**
 
-vLLM 中有两个非常关键的量：
+这要用到 vLLM 中的两个量：
 
 - num_tokens_with_spec
 - num_computed_tokens
@@ -429,13 +398,11 @@ num_new_tokens = min(
 )
 ```
 
-然后：
+然后从预算里扣除：
 
 ```python title='从预算里扣除 num_new_tokens'
 token_budget -= num_new_tokens
 ```
-
-于是：
 
 ```mermaid
 %% 图：Token Budget 在请求间分配的示意
@@ -501,13 +468,7 @@ Scheduler 不需要等待 A、B、C 全部完成。
 
 Table: 一轮 512 预算在 A、B、C、D 间的分配
 
-这就是一个典型的 Mixed Batch。
-
-但注意：
-
-> **此时 Scheduler 根本不需要创建三个不同的 Batch。**
-
-它只是在一个统一的 Token Budget 下：
+这就是一个典型的 Mixed Batch。**此时 Scheduler 根本不需要创建三个不同的 Batch**，它只是在一个统一的 Token Budget 下分配：
 
 - A → 400
 - B → 1
@@ -534,7 +495,7 @@ Table: 一轮 512 预算在 A、B、C、D 间的分配
 - **Speculative Decode**
   - remaining_tokens 可能大于 1
 
-所以可以得到一个非常重要的结论：
+所以：
 
 > **从 Scheduler 的角度，Prefill、Decode 并不是两套完全独立的调度算法，而只是不同 Request 在当前 iteration 中具有不同的 token 推进需求。**
 
@@ -629,14 +590,15 @@ def schedule(self, throttle_prefills=False):
 把上面两个循环的分支画出来，可以更清楚地看到 Token Budget 递减、KV Cache 分配失败时的抢占循环，以及 waiting 队列在什么条件下根本不会被看一眼（本轮发生过抢占、running 已达 `max_num_seqs`、预算已耗尽）：
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：Scheduler.schedule() 的两个循环：先遍历 running 递减 token budget、分配失败则抢占，再在条件允许时看 waiting 队列
 flowchart TB
     S0["token_budget = max_num_scheduled_tokens"] --> R0
     subgraph RunLoop["1. 遍历 running 队列（Decode / 未完成的 Prefill）"]
         R0["取下一个 running 请求"] --> R1["num_new_tokens = min(remaining,<br/>token_budget, long_prefill_threshold)"]
         R1 --> R2["allocate_slots() 分配 KV block"]
-        R2 -->|"成功"| R3["token_budget -= num_new_tokens<br/>加入 scheduled_running_reqs"]
-        R2 -->|"失败"| R4["选牺牲者：FCFS 取 running 队尾<br/>PRIORITY 取 (priority, arrival) 最大者"]
+        R2 -->|"成功"| R3["<b>记入本轮</b><br/>• token_budget -= num_new_tokens<br/>• 加入 scheduled_running_reqs"]
+        R2 -->|"失败"| R4["<b>选牺牲者</b><br/>• FCFS 取 running 队尾<br/>• PRIORITY 取 (priority, arrival) 最大者"]
         R4 --> R5["<b>_preempt_request(victim)</b><br/>释放 KV，进入 waiting 队头"]
         R5 --> R6{"victim 就是<br/>当前请求？"}
         R6 -->|"否"| R2
@@ -649,9 +611,9 @@ flowchart TB
     W0 -->|"都不成立"| W1
     subgraph WaitLoop["2. 遍历 waiting 队列（新请求 / 被抢占请求）"]
         W1["<b>peek 队头请求</b><br/>get_computed_blocks() 查 Prefix Cache"] --> W2["num_new_tokens = min(prompt - 已命中,<br/>token_budget, long_prefill_threshold)"]
-        W2 --> W3["allocate_slots() 分配 KV block<br/>需额外满足 watermark 余量"]
+        W2 --> W3["<b>allocate_slots() 分配 KV block</b><br/>需额外满足 watermark 余量"]
         W3 -->|"失败：KV 不够"| OUT
-        W3 -->|"成功"| W4["status = RUNNING<br/>token_budget -= num_new_tokens<br/>移入 running"]
+        W3 -->|"成功"| W4["<b>接纳这个请求</b><br/>• status = RUNNING<br/>• token_budget -= num_new_tokens<br/>• 移入 running"]
         W4 --> W5{"waiting 非空 且<br/>预算 > 0 且 未达 max_num_seqs？"}
         W5 -->|"是"| W1
     end
@@ -666,12 +628,12 @@ flowchart TB
     class OUT done;
 ```
 
-两点在源码里容易被忽略、但对理解"公平性"很关键：
+这段代码里有两点决定了"公平性"：
 
-* **running 优先于 waiting**。已经在跑的 Decode 请求先拿预算和 KV，新请求只能吃剩下的——这是保证 TPOT 平稳的前提；
-* **本轮一旦发生抢占，waiting 队列直接跳过**（`if not preempted_reqs` 才进入第二个循环）。因为抢占说明 KV Cache 已经紧张，再接纳新请求只会立刻触发下一次抢占。
+1. **running 优先于 waiting**。已经在跑的 Decode 请求先拿预算和 KV，新请求只能吃剩下的——这是保证 TPOT 平稳的前提；
+2. **本轮一旦发生抢占，waiting 队列直接跳过**（`if not preempted_reqs` 才进入第二个循环）。因为抢占说明 KV Cache 已经紧张，再接纳新请求只会立刻触发下一次抢占。
 
-这里最值得注意的是：
+核心是下面两段，一段算 `num_new_tokens`：
 
 ```python title='schedule() 里 num_new_tokens 的计算'
 num_new_tokens = (
@@ -681,7 +643,7 @@ num_new_tokens = (
 )
 ```
 
-以及：
+一段从预算里扣除：
 
 ```python title='schedule() 里预算的扣除'
 token_budget -= num_new_tokens
@@ -694,8 +656,8 @@ token_budget -= num_new_tokens
 %% 图：从 remaining_tokens 到 num_new_tokens 的判断链（running 队列的一轮循环）
 flowchart TB
     L{"还有 running 请求，<br/>且 token_budget > 0？"}
-    R["<b>remaining_tokens</b><br/>num_tokens_with_spec − num_computed_tokens<br/>这个请求还差多少 token 没算"]
-    N["<b>num_new_tokens</b><br/>min(remaining, long_prefill 阈值, token_budget)<br/>本轮实际给它算多少"]
+    R["<b>remaining_tokens</b><br/>num_tokens_with_spec − num_computed_tokens<br/>• 这个请求还差多少 token 没算"]
+    N["<b>num_new_tokens</b><br/>min(remaining, long_prefill 阈值, token_budget)<br/>• 本轮实际给它算多少"]
     Z{"num_new_tokens == 0？"}
     A{"allocate_slots()<br/>分到 KV 块？"}
     P["<b>抢占</b><br/>running 队尾的请求让出 KV 块"]
@@ -721,18 +683,12 @@ flowchart TB
     class FIN card
 ```
 
-需要特别注意：
-
-> 上面的两个 `for` 循环并不是“Decode 循环”和“Prefill 循环”。
-
-它们更准确地表示的是两个集合：正在跑的请求（running）和还在等的请求（waiting）。在这两个集合中，Scheduler 都是在做同一件事情：
+上面的两个 `for` 循环并不是“Decode 循环”和“Prefill 循环”。它们表示的是两个集合：正在跑的请求（running）和还在等的请求（waiting）。在这两个集合中，Scheduler 都是在做同一件事情：
 
 > **计算 Request 当前需要推进多少 token，并在本轮剩余 Token Budget 和其他资源约束下决定实际推进多少。**
 
 
 ### 8. Token Budget 与 KV Cache 是两个不同维度的约束
-
-到这里还需要区分一个非常重要的概念。
 
 Scheduler 同时受到两类资源约束：
 
@@ -875,13 +831,9 @@ Table: 一轮 512 预算里 Prefill、Decode、Speculative 共存
 
 ### 2. Mixed Batch 并不是三种 Batch 拼起来
 
-这里非常容易产生误解。
-
 不要理解成「先各自组出 Prefill Batch、Decode Batch、Speculative Batch，再把三者拼成一个 Mixed Batch」。更准确的理解是：
 
 ![Mixed Batch 是同一份预算下的统一分配](/img/in-post/scheduler-mixed-batch-one-budget.svg)
-
-也就是说：
 
 > **Scheduler 只有一套统一的 token 分配逻辑，而 Prefill、Decode、Speculative 只是不同 Request 在这一轮产生了不同的 token 推进需求。**
 
@@ -914,7 +866,7 @@ Table: 一轮 512 预算里 Prefill、Decode、Speculative 共存
 
 所以 Scheduler 不需要重新设计一套“Speculative Scheduler”，而是使用同一个 Token Budget 模型处理。
 
-这也是一个非常重要的架构思想：
+这背后的架构思想是：
 
 > **上层优化可以改变一个 Request 一轮希望推进的 token 数量，但不需要改变 Scheduler 的基本资源分配抽象。**
 
@@ -996,17 +948,11 @@ EngineCoreProc                               vllm/v1/engine/core.py
 
 ## 六、Admission Control 与 Preemption：KV Cache 不够怎么办？
 
-到这里，Scheduler 已经解决了：
-
-> **计算资源怎么分？**
-
-但还存在另外一个问题：
+到这里，Scheduler 已经解决了计算资源怎么分。还有另外一个问题：
 
 > **如果 KV Cache 已经没有足够空间了怎么办？[^q4]**
 
-这是 LLM Serving 中非常现实的问题。
-
-因为每推进一个 token，都可能需要增加对应的 KV Cache。
+每推进一个 token，都可能需要增加对应的 KV Cache。
 
 于是 Scheduler 同时受到：
 
@@ -1031,9 +977,7 @@ EngineCoreProc                               vllm/v1/engine/core.py
 
 因此 Scheduler 在接纳 Waiting Request 时，需要同时考虑 KV Cache 是否能够满足需求。
 
-这就是 Admission Control。
-
-可以简单理解成：
+这就是 Admission Control：
 
 > **先判断“GPU 有没有能力接纳这个 Request”，再决定是否让它进入 Running。**
 
@@ -1073,12 +1017,13 @@ vLLM V1 当前主要使用 **Recomputation** 思路：抢占一个请求时，�
 把状态放到一起看，一个 Request 在 Scheduler 眼里的生命周期是一个很小的状态机（`vllm/v1/request.py` 的 `RequestStatus`）。注意 PREEMPTED 并不是一个独立的队列——它只是 waiting 队列里一种特殊的状态：被 `prepend_request` 放到队头，恢复时 `num_computed_tokens` 从 0（或 Prefix Cache 命中数）重新开始：
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：Request 在 Scheduler 眼里的状态机：WAITING → RUNNING → PREEMPTED 回到 waiting 队头，终态都排在 PREEMPTED 之后
 flowchart TB
-    NEW(("add_request()")) --> WAITING["<b>WAITING</b><br/>在 waiting 队列排队<br/>num_computed_tokens = 0"]
-    WAITING -->|"waiting 循环：allocate_slots() 成功<br/>且未达 max_num_seqs"| RUNNING["<b>RUNNING</b><br/>在 running 列表<br/>每轮拿 num_new_tokens"]
+    NEW(("add_request()")) --> WAITING["<b>WAITING</b><br/>• 在 waiting 队列排队<br/>• num_computed_tokens = 0"]
+    WAITING -->|"waiting 循环：allocate_slots() 成功<br/>且未达 max_num_seqs"| RUNNING["<b>RUNNING</b><br/>• 在 running 列表<br/>• 每轮拿 num_new_tokens"]
     WAITING -->|"KV 不够 / 预算耗尽 / 名额已满"| WAITING
-    RUNNING -->|"running 循环：allocate_slots() 失败<br/>被选为牺牲者 _preempt_request()"| PREEMPTED["<b>PREEMPTED</b><br/>KV block 已释放<br/>num_computed_tokens = 0<br/>放回 waiting 队头"]
+    RUNNING -->|"running 循环：allocate_slots() 失败<br/>被选为牺牲者 _preempt_request()"| PREEMPTED["<b>PREEMPTED</b><br/>• KV block 已释放<br/>• num_computed_tokens = 0<br/>• 放回 waiting 队头"]
     PREEMPTED -->|"下一轮 waiting 循环重新接纳<br/>Prefix Cache 命中部分可跳过"| RUNNING
     RUNNING -->|"生成 EOS / stop token"| FS["FINISHED_STOPPED"]
     RUNNING -->|"达到 max_tokens 或 max_model_len"| FL["FINISHED_LENGTH_CAPPED"]
@@ -1142,9 +1087,9 @@ flowchart TB
     G["<b>WAITING_FOR_STRUCTURED_OUTPUT_GRAMMAR</b><br/>带结构化输出约束，语法还在后台编译"]
     W["<b>WAITING</b><br/>普通 waiting 队列"]
     P["<b>PREEMPTED</b><br/>waiting 队头"]
-    RK["<b>WAITING_FOR_REMOTE_KVS</b><br/>已为外部 KV 分好本地块<br/>等 KV Connector 收完"]
+    RK["<b>WAITING_FOR_REMOTE_KVS</b><br/>• 已为外部 KV 分好本地块<br/>• 等 KV Connector 收完"]
     RUN["<b>RUNNING</b>"]
-    S["<b>WAITING_FOR_STREAMING_REQ</b><br/>可续写的流式会话停下<br/>仍占一个 running 名额"]
+    S["<b>WAITING_FOR_STREAMING_REQ</b><br/>• 可续写的流式会话停下<br/>• 仍占一个 running 名额"]
     ERR["FINISHED_ERROR"]
     ADD -->|"带 structured output"| G
     ADD -->|"普通请求"| W
@@ -1207,7 +1152,7 @@ def _preempt_request(request, ...):
     self.waiting.prepend_request(request)
 ```
 
-其中最关键的是：
+其中最关键的是这一行：
 
 ```python title='抢占后 num_computed_tokens 归零'
 request.num_computed_tokens = 0
@@ -1241,9 +1186,7 @@ request.num_computed_tokens = 0
 
 ### 5. LIFO Preemption 与重新入队
 
-在当前实现中，抢占选择和重新入队还涉及队列策略。
-
-一个重要原则是：
+抢占选择和重新入队遵循一个原则：
 
 > **尽量避免已经运行很久的 Request 被反复抢占。**
 
@@ -1283,7 +1226,7 @@ request.num_computed_tokens = 0
 
 Table: A、B、C、D 四个请求的抢占与恢复逐步表
 
-几个值得注意的细节：
+**说明**：
 
 * step 3 中真正"缺块"的是 C，但牺牲者是 D——FCFS 下 `self.running.pop()` 取的是最晚进入 running 的请求，与谁触发了失败无关；
 * step 3 抢占发生后，即使预算还剩很多、waiting 里还有别的新请求，第二个循环也不会执行（`if not preempted_reqs`）；
@@ -1374,13 +1317,13 @@ flowchart TB
     class GPU,DONE memory
 ```
 
-因此，本章最重要的结论可以概括为：
+因此，本章的结论是：
 
 > **vLLM Scheduler 并不是简单地维护一个“当前 Batch”。它实际上是在每一个 iteration 中，结合 Token Budget、Request 状态和 KV Cache 可用空间，动态决定哪些 Request 可以执行，以及每个 Request 本轮可以推进多少 token。**
 
 而 Continuous Batching、Chunked Prefill 和 Mixed Batch，实际上都可以从这个统一的资源调度模型中自然推导出来：一份预算同时分给 prefill 的一块、decode 的一个和投机解码的 1+K 个，三者在调度器眼里没有类型差别，只有「本轮推进几个 token」的差别。
 
-最终形成一个非常重要的抽象：
+抽象成一句话：
 
 > **LLM Serving 的 Scheduler，本质上不是在调度“Batch”，而是在动态调度一组具有不同计算需求和不同 KV Cache 状态的 Request，并通过 Token Budget 将有限的 GPU 计算能力分配给它们。**
 

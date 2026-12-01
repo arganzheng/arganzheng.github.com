@@ -31,6 +31,7 @@ updated: 2026-11-24
 五个视图不是五张独立的图，而是同一批东西被四次重新分组、最后由第五个视图验收：组件按调用关系分组是逻辑视图，同一批组件按进程边界重新分组是进程视图，按源码目录分组是开发视图，按物理设备分组是部署视图；场景视图不引入新东西，它沿时间轴走一遍请求，前四个视图分出的组在这条线上必须对得上。本篇按这条线组织，所以先给出全图：
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 360}}}%%
 %% 图：本篇主线：同一个系统被四次重新分组，再由场景视图验收
 flowchart TB
     SYS["<b>同一个系统：vLLM v0.27.1</b><br/>• 一批 Python 对象、一批 kernel、一组进程<br/>• 换四种分组方式看，就是四个视图"]
@@ -53,9 +54,9 @@ flowchart TB
     class SC sc;
 ```
 
-逐节点要点：
+**说明**：
 
-- **逻辑视图**（[第二章](#二逻辑视图静态系统拓扑自顶向下)）：控制面与数据面的分界是本篇最该先记住的一条线——跨这条线的只有整数和列表，权重、激活和 KV 张量从不越界，所以调度器用 Python 写也不拖慢 GPU。组件自顶向下分四类：接请求出文本、驱动每一轮、决定给谁算和 KV 放哪、把决定落到 GPU；换成对象的角度是四个域：请求域、调度域、显存域、模型域。
+- **逻辑视图**（[第二章](#二逻辑视图静态系统拓扑自顶向下)）：控制面与数据面之间有一条分界线——跨这条线的只有整数和列表，权重、激活和 KV 张量从不越界，所以调度器用 Python 写也不拖慢 GPU。组件自顶向下分四类：接请求出文本、驱动每一轮、决定给谁算和 KV 放哪、把决定落到 GPU；换成对象的角度是四个域：请求域、调度域、显存域、模型域。
 - **进程视图**（[第三章](#三进程视图谁在什么进程里如何交互)）：三类进程是 API Server、EngineCoreProc 和 WorkerProc，两道边界分别是「文本变成 token id」和「控制面交给数据面」。进程边界同时也是可见性边界：调度器看得见块的引用计数和哈希，Worker 只看得见整数块号；文本只在 API Server 进程里存在。
 - **开发视图**（[第四章](#四开发视图模块在源码树的哪里)）：这一章的用处是「去哪读代码」——给出模块到目录的对照，以及哪些依赖方向是主干、哪些是旁路。
 - **部署视图**（[第五章](#五部署物理视图进程怎样落到-gpu-和节点上)）：同一套代码在单卡、同机多卡、多节点、数据并行和 PD 分离五种部署下进程数与 GPU 的对应关系不同，但变的只是中间那个 Executor。
@@ -80,28 +81,29 @@ Table: 本文的章节安排
 逻辑视图回答“系统由哪些模块组成、谁调用谁”。先看总图，再分三节：第 1 节看总图里最重要的一条分界——控制面与数据面；第 2 节自顶向下走一遍四类核心组件；第 3 节换成数据对象的角度，看这些组件持有和传递的东西落在哪四个域里。
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：vLLM 的逻辑视图：CPU 上的控制面只处理元数据，GPU 上的数据面只处理张量，两者只经 SchedulerOutput / ModelRunnerOutput 交互
 flowchart TB
     Client["Client / OpenAI SDK"]
 
     subgraph CP["控制面 · CPU · 只处理元数据"]
         direction TB
-        API["<b>API Server</b><br/>FastAPI + uvicorn"]
-        AsyncLLM["<b>AsyncLLM</b><br/>tokenize / detokenize、流式输出"]
+        API["<b>API Server</b><br/>• FastAPI<br/>• uvicorn"]
+        AsyncLLM["<b>AsyncLLM</b><br/>• tokenize / detokenize<br/>• 流式输出"]
         EngineCore["<b>EngineCore</b><br/>step() 主循环"]
-        Scheduler["<b>Scheduler</b><br/>请求状态、每轮给谁几个 token"]
+        Scheduler["<b>Scheduler</b><br/>• 请求状态<br/>• 每轮给谁几个 token"]
         SOManager["<b>StructuredOutputManager</b><br/>语法约束 bitmask"]
         KVCacheManager["<b>KVCacheManager</b><br/>请求 → block id 列表"]
-        BlockPool["<b>BlockPool</b><br/>空闲块队列、引用计数、前缀哈希表"]
+        BlockPool["<b>BlockPool</b><br/>• 空闲块队列<br/>• 引用计数<br/>• 前缀哈希表"]
     end
 
-    EX["Executor（EngineCore 进程内的投递对象）<br/>共享内存 MessageQueue 广播 / 收回"]
+    EX["<b>Executor</b><br/>• EngineCore 进程内的投递对象<br/>• 共享内存 MessageQueue 广播 / 收回"]
 
     subgraph DP["数据面 · GPU · 只处理张量"]
         direction TB
-        Worker["GPU Worker × N（每个 TP / PP rank 一个）<br/>GPUModelRunner：block id → 输入张量、前向、采样"]
-        Attn["<b>Attention backend</b><br/>FlashAttention / FlashInfer"]
-        Mem["<b>GPU 显存</b><br/>权重分片 · KV Cache · 激活"]
+        Worker["<b>GPU Worker × N</b><br/>• 每个 TP / PP rank 一个<br/>• GPUModelRunner：block id → 输入张量、前向、采样"]
+        Attn["<b>Attention backend</b><br/>• FlashAttention<br/>• FlashInfer"]
+        Mem["<b>GPU 显存</b><br/>• 权重分片<br/>• KV Cache<br/>• 激活"]
         NCCL["<b>NCCL</b><br/>rank 之间 all-reduce / P2P 传激活"]
     end
 
@@ -132,7 +134,7 @@ flowchart TB
 
 vLLM 把系统分成**控制面**和**数据面**两半：控制面在 CPU 上，只处理元数据——请求 id、token id、block id、每轮的调度决策；数据面在 GPU 上，只处理张量——模型权重、前向激活和 KV Cache。两半之间只有一个接口：EngineCore 把 `SchedulerOutput` 交给 Executor 下发，Worker 把 `ModelRunnerOutput` 交回来。
 
-图中粗箭头就是这条边界。越过边界的东西如下：
+图中粗箭头就是这条边界。越过边界的东西：
 
 **1、向下：`SchedulerOutput`，全是整数和列表。**
 
@@ -248,16 +250,17 @@ class EngineCore:
 3. **`cached_block_hash_to_block`**：block hash → 块。`get_computed_blocks` 按请求 token 逐块算出的哈希在这里查最长命中；`allocate_slots` 落实命中时调 `touch`，`ref_cnt` 加 1，块若正躺在空闲队列里就先摘出来。多个请求共享同一段前缀，就是同一组块的 `ref_cnt` 大于 1。
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：一次 schedule() 里 Scheduler、KVCacheManager 与 BlockPool 的交互：先排 running、块不够就抢占，再接纳 waiting
 flowchart TB
     S["<b>Scheduler.schedule()</b><br/>token_budget = max_num_scheduled_tokens"]
     R["<b>取 running 队列下一个请求</b><br/>num_new_tokens 截到剩余预算"]
-    A["KVCacheManager.allocate_slots()<br/>BlockPool.get_new_blocks()：空闲块够吗？"]
-    P["<b>Scheduler._preempt_request()</b><br/>KVCacheManager.free() → BlockPool.free_blocks()<br/>ref_cnt − 1，请求放回 waiting 队首"]
+    A["<b>KVCacheManager.allocate_slots()</b><br/>BlockPool.get_new_blocks()：空闲块够吗？"]
+    P["<b>Scheduler._preempt_request()</b><br/>• KVCacheManager.free() → BlockPool.free_blocks()<br/>• ref_cnt − 1<br/>• 请求放回 waiting 队首"]
     OK["<b>记入本轮</b><br/>token_budget −= num_new_tokens"]
     W["<b>取 waiting 队首请求</b><br/>running 数未到 max_num_running_reqs"]
-    G["KVCacheManager.get_computed_blocks()<br/>查 BlockPool 的 hash → block 表，得到命中的块"]
-    A2["KVCacheManager.allocate_slots()<br/>命中块 touch：ref_cnt + 1<br/>其余 token 要新块：够吗？"]
+    G["<b>KVCacheManager.get_computed_blocks()</b><br/>查 BlockPool 的 hash → block 表，得到命中的块"]
+    A2["<b>KVCacheManager.allocate_slots()</b><br/>• 命中块 touch：ref_cnt + 1<br/>• 其余 token 要新块：够吗？"]
     OUT["<b>打包 SchedulerOutput</b><br/>交给 Executor"]
 
     S --> R
@@ -286,21 +289,22 @@ flowchart TB
 EngineCore 下面的执行层分三层，从外到内：**Executor** 决定一轮 batch 交给哪些 Worker、怎么交；**Worker** 管一个设备（一张 GPU、一个 TP / PP rank）；**ModelRunner** 在这个设备上真正把一轮 batch 跑完。
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：Executor 与 Worker：一次 execute_model() 分发给多个 GPU Worker，各自的 ModelRunner 持有分片权重与 KV Cache
 graph TB
     EX["<b>Executor</b><br/><i>执行抽象：单设备或多设备模型调用</i>"]
     EX --> W0 & W1 & WN
     subgraph W0["Worker 0 (GPU 0)"]
         direction TB
-        M0["ModelRunner"] --- S0["Model Weights（分片）<br/>KV Cache"]
+        M0["ModelRunner"] --- S0["<b>GPU 显存</b><br/>• Model Weights（分片）<br/>• KV Cache"]
     end
     subgraph W1["Worker 1 (GPU 1)"]
         direction TB
-        M1["ModelRunner"] --- S1["Model Weights（分片）<br/>KV Cache"]
+        M1["ModelRunner"] --- S1["<b>GPU 显存</b><br/>• Model Weights（分片）<br/>• KV Cache"]
     end
     subgraph WN["Worker N (GPU N)"]
         direction TB
-        MN["ModelRunner"] --- SN["Model Weights（分片）<br/>KV Cache"]
+        MN["ModelRunner"] --- SN["<b>GPU 显存</b><br/>• Model Weights（分片）<br/>• KV Cache"]
     end
     NC["NCCL：TP all-reduce / PP 激活收发"]
     W0 & W1 & WN <-.-> NC
@@ -315,7 +319,7 @@ graph TB
 - `RayExecutorV2`：Ray 分布式的新实现（`distributed_executor_backend="ray"` 时默认用它，`VLLM_USE_RAY_V2_EXECUTOR_BACKEND=0` 才退回 `RayDistributedExecutor`），注意它继承的是 `MultiprocExecutor` 而非 `Executor`——即复用同一套 worker 进程管理逻辑，只把进程的**拉起方式**换成 Ray（`RayWorkerProc(WorkerProc)`）
 - `ExecutorWithExternalLauncher`：外部 launcher 场景（继承 `UniProcExecutor`）
 
-这条继承链本身就说明了一件事：**"用不用 Ray"是部署方式的差异，不是执行模型的差异。** Executor 这层抽象的价值就在于把"进程怎么起、卡怎么分"和"一轮 batch 怎么执行"彻底分开，所以 `RayExecutorV2` 才能靠换掉进程拉起方式来复用同机多进程的全部逻辑。
+这条继承链说明：**"用不用 Ray"是部署方式的差异，不是执行模型的差异。** Executor 这层抽象的价值就在于把"进程怎么起、卡怎么分"和"一轮 batch 怎么执行"彻底分开，所以 `RayExecutorV2` 才能靠换掉进程拉起方式来复用同机多进程的全部逻辑。
 
 **Worker。** `Worker` 是一个设备的管家，通常负责：
 - 初始化设备和本 rank 的分布式环境（TP / PP 通信组）；
@@ -345,7 +349,7 @@ Worker 管“这张卡上有什么”，ModelRunner 管“这一轮怎么算”�
 
 ![核心数据对象全景图：四个域](/img/in-post/source-code-request-walkthrough-four-domains.svg)
 
-两条边界值得留意：
+图里有两条边界：
 
 - **`EngineCoreRequest` → `Request` 是一次跨进程翻译。** 前者是能被 msgspec 序列化、走 ZMQ 的扁平数据；后者是带状态机、会被反复修改的活对象。这条边界就是第三章进程视图里 API Server 与 EngineCoreProc 之间的 API 边界。
 - **显存域是唯一“跨请求共享”的域。** 请求域、调度域、模型域的对象都属于某一次请求或某一轮迭代，而 `KVCacheBlock` 会被多个请求通过 `ref_cnt` 共享——Prefix Cache 的全部魔法都发生在这一个字段上。
@@ -362,7 +366,7 @@ flowchart TB
         direction TB
         REQ["<b>Request</b><br/>• request_id、status、num_computed_tokens<br/>• output_token_ids、block_hashes"]
         R2B["<b>req_to_blocks</b><br/>request_id → list#91;KVCacheBlock#93;"]
-        BLK["<b>KVCacheBlock</b><br/>block_id、ref_cnt、block_hash"]
+        BLK["<b>KVCacheBlock</b><br/>• block_id<br/>• ref_cnt<br/>• block_hash"]
         POOL["<b>BlockPool</b><br/>• blocks#91;block_id#93;：全部块<br/>• block hash → 块：前缀缓存表"]
     end
     SO["<b>SchedulerOutput</b><br/>• 每步一份，广播给每个 Worker<br/>• 只带 block_id 整数，不带 KVCacheBlock 对象"]
@@ -385,7 +389,7 @@ flowchart TB
 Worker 里常驻一张 `InputBatch` 表，每个在跑的请求占一行；每个 KV cache group 还有一张 `BlockTable`，按同样的行号记着这个请求占了哪些块。每步收到 `SchedulerOutput` 的增量后，新块号追加到对应行，整张表拷到 GPU，再由一个 Triton kernel 在 GPU 上把块号换算成每个 token 在 KV Cache 里的槽位（`slot_mapping`）：
 
 ```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 380}}}%%
+%%{init: {"flowchart": {"wrappingWidth": 460}}}%%
 %% 图：Worker 一侧：block_id 落到 InputBatch 的行与 BlockTable，派生出 slot_mapping
 flowchart TB
     SO2["<b>SchedulerOutput</b><br/>• 新请求：prompt token ids + block_ids<br/>• 已有请求：new_block_ids 增量"]
@@ -411,7 +415,7 @@ flowchart TB
     class SM,KV mem;
 ```
 
-读这两张图要抓住三处“断开”：
+这两张图里有三处“断开”：
 
 1. **`KVCacheBlock` 对象不出进程。** `ref_cnt`、`block_hash` 只在 Scheduler 侧有意义（决定能否复用、何时释放），Worker 侧看到的只是一个整数 `block_id`。所以 Prefix Cache 命中与否，Worker 完全不知情——它只是少收到几个要写的 token。
 2. **`CachedRequestState` 是 `Request` 的只读镜像。** 两者字段高度重合（`num_computed_tokens`、`output_token_ids`、`block_ids`），但前者靠每步 `CachedRequestData` 的增量维护，从不反向同步；`Request` 才是权威。
@@ -493,7 +497,7 @@ EngineCore 收到请求后，主线程调度出这一轮的 `SchedulerOutput`，
 
 Table: 模块、源码位置与进程的映射（vLLM v0.27.1）
 
-一个值得记住的边界：`vllm/v1/engine/` 下的文件分属两个进程——`async_llm` / `input_processor` / `output_processor` 在 API Server 进程，`core` / `core_client` 的服务端在 EngineCoreProc，目录按功能分不按进程分。单卡时 Worker 在 EngineCoreProc 里，上表的 WorkerProc 一列都落在 EngineCoreProc（第五章）。
+`vllm/v1/engine/` 下的文件分属两个进程——`async_llm` / `input_processor` / `output_processor` 在 API Server 进程，`core` / `core_client` 的服务端在 EngineCoreProc，目录按功能分不按进程分。单卡时 Worker 在 EngineCoreProc 里，上表的 WorkerProc 一列都落在 EngineCoreProc（第五章）。
 
 ### 1. 子系统划分与包图
 
@@ -531,9 +535,9 @@ Table: v0.27.1 里调用主干之外 import 最多的方向（按 import 语句�
 %% 图：vLLM v0.27.1（CUDA）的源码与 wheel 制品：Python 源码原样打包，csrc 与 FlashAttention 经 CMake 编译成扩展模块
 flowchart LR
     subgraph SRC["源码（vllm 仓库 + CMake 拉取的依赖）"]
-        PY["<b>vllm/ 下的 .py</b><br/>entrypoints · v1 · model_executor · distributed"]
-        CS["<b>csrc/libtorch_stable/</b><br/>layernorm · 量化 · cache · sampler · custom all-reduce"]
-        CM["<b>csrc/libtorch_stable/moe/</b><br/>moe_align_sum · topk_softmax"]
+        PY["<b>vllm/ 下的 .py</b><br/>• entrypoints<br/>• v1<br/>• model_executor<br/>• distributed"]
+        CS["<b>csrc/libtorch_stable/</b><br/>• layernorm<br/>• 量化<br/>• cache<br/>• sampler<br/>• custom all-reduce"]
+        CM["<b>csrc/libtorch_stable/moe/</b><br/>• moe_align_sum<br/>• topk_softmax"]
         CA["<b>csrc/cumem_allocator.cpp</b><br/>sleep mode 的显存分配器"]
         FA["<b>vllm-project/flash-attention</b><br/>CMake FetchContent，固定 commit"]
     end
@@ -542,7 +546,7 @@ flowchart LR
         W2["<b>vllm/_C_stable_libtorch.abi3.so</b><br/>注册 torch 自定义算子"]
         W3["vllm/_moe_C_stable_libtorch.abi3.so"]
         W4["vllm/cumem_allocator.abi3.so"]
-        W5["<b>vllm/vllm_flash_attn/</b><br/>_vllm_fa2_C · _vllm_fa3_C"]
+        W5["<b>vllm/vllm_flash_attn/</b><br/>• _vllm_fa2_C<br/>• _vllm_fa3_C"]
     end
     PY -->|"setup.py 收集"| W1
     CS -->|"CMake · nvcc"| W2
@@ -631,7 +635,7 @@ flowchart TB
     subgraph N0["节点 · 1 × GPU"]
         direction TB
         API["<b>API Server 进程</b><br/>vllm serve：FastAPI + AsyncLLM"]
-        ECP["<b>EngineCoreProc</b><br/>Scheduler · UniProcExecutor<br/>Worker / GPUModelRunner 在本进程内<br/>GPU 0：全部权重 + KV Cache"]
+        ECP["<b>EngineCoreProc</b><br/>• Scheduler、UniProcExecutor<br/>• Worker / GPUModelRunner 在本进程内<br/>• GPU 0：全部权重 + KV Cache"]
     end
     API <-->|"ZMQ：EngineCoreRequest / EngineCoreOutputs"| ECP
     classDef cp fill:#eaf2fb,stroke:#5b8fd6,color:#1d3557
@@ -643,17 +647,18 @@ flowchart TB
 **2、单机 TP=4：一个 EngineCoreProc 广播给 4 个 WorkerProc。**
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：单机 TP=4：EngineCoreProc 把 SchedulerOutput 写进共享内存 MessageQueue，4 个 WorkerProc 各读一份，每个 WorkerProc 占一张 GPU
 flowchart TB
     subgraph N0["节点 · 4 × GPU · TP=4 的 all-reduce 走机内 NVLink"]
         direction TB
         API["<b>API Server 进程</b>"]
-        ECP["<b>EngineCoreProc</b><br/>Scheduler · MultiprocExecutor"]
+        ECP["<b>EngineCoreProc</b><br/>• Scheduler<br/>• MultiprocExecutor"]
         MQ["<b>rpc_broadcast_mq</b><br/>共享内存 MessageQueue：写一次，4 个 rank 各读一份"]
-        W0["<b>WorkerProc rank 0</b><br/>GPU 0<br/>权重分片 + KV Cache"]
-        W1["<b>WorkerProc rank 1</b><br/>GPU 1<br/>权重分片 + KV Cache"]
-        W2["<b>WorkerProc rank 2</b><br/>GPU 2<br/>权重分片 + KV Cache"]
-        W3["<b>WorkerProc rank 3</b><br/>GPU 3<br/>权重分片 + KV Cache"]
+        W0["<b>WorkerProc rank 0</b><br/>• GPU 0<br/>• 权重分片 + KV Cache"]
+        W1["<b>WorkerProc rank 1</b><br/>• GPU 1<br/>• 权重分片 + KV Cache"]
+        W2["<b>WorkerProc rank 2</b><br/>• GPU 2<br/>• 权重分片 + KV Cache"]
+        W3["<b>WorkerProc rank 3</b><br/>• GPU 3<br/>• 权重分片 + KV Cache"]
     end
     API <-->|"ZMQ"| ECP
     ECP -->|"SchedulerOutput"| MQ
@@ -668,18 +673,19 @@ flowchart TB
 **3、两机 TP=8 × PP=2：节点 0 有完整的控制面，节点 1 只有 WorkerProc。**
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：两机 TP=8 × PP=2：节点 0 跑 API Server、EngineCoreProc 和 PP stage 0，节点 1 以 --headless 只拉起 PP stage 1 的 8 个 WorkerProc
 flowchart TB
     subgraph N0["节点 0 · 8 × GPU · vllm serve --nnodes 2 --node-rank 0"]
         direction TB
         API["<b>API Server 进程</b>"]
-        ECP["<b>EngineCoreProc</b><br/>Scheduler · MultiprocExecutor<br/>持有 rpc_broadcast_mq 的写端"]
-        S0["<b>WorkerProc rank 0–7</b><br/>PP stage 0 · 一个 TP=8 组<br/>GPU 0–7，TP all-reduce 走 NVLink"]
+        ECP["<b>EngineCoreProc</b><br/>• Scheduler、MultiprocExecutor<br/>• 持有 rpc_broadcast_mq 的写端"]
+        S0["<b>WorkerProc rank 0–7</b><br/>• PP stage 0<br/>• 一个 TP=8 组<br/>• GPU 0–7，TP all-reduce 走 NVLink"]
     end
     subgraph N1["节点 1 · 8 × GPU · vllm serve --nnodes 2 --node-rank 1 --headless"]
         direction TB
-        HL["<b>headless 启动进程</b><br/>MultiprocExecutor：只拉起并监控本机 Worker<br/>不起 API Server，也不起 EngineCore"]
-        S1["<b>WorkerProc rank 8–15</b><br/>PP stage 1 · 一个 TP=8 组<br/>GPU 0–7"]
+        HL["<b>headless 启动进程</b><br/>• MultiprocExecutor：只拉起并监控本机 Worker<br/>• 不起 API Server，也不起 EngineCore"]
+        S1["<b>WorkerProc rank 8–15</b><br/>• PP stage 1<br/>• 一个 TP=8 组<br/>• GPU 0–7"]
     end
     API <-->|"ZMQ"| ECP
     ECP -->|"SchedulerOutput：本机读共享内存"| S0
@@ -699,6 +705,7 @@ rank 按 TP 最内层编号（`vllm/distributed/parallel_state.py` 的 `initiali
 **4、单机 DP=2 × TP=2：两套互不共享 KV 的引擎，前面多了负载均衡。**
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：单机 DP=2 × TP=2：默认两个 API Server、一个 DPCoordinator、两个 EngineCoreProc，每个 EngineCoreProc 带 2 个 WorkerProc
 flowchart TB
     subgraph N0["节点 · 4 × GPU · vllm serve --data-parallel-size 2 --tensor-parallel-size 2"]
@@ -707,17 +714,17 @@ flowchart TB
             direction LR
             A0["<b>API Server 0</b>"]
             A1["<b>API Server 1</b>"]
-            CO["<b>DPCoordinator 进程</b><br/>收各 rank 的队列统计<br/>发布给 API Server"]
+            CO["<b>DPCoordinator 进程</b><br/>• 收各 rank 的队列统计<br/>• 发布给 API Server"]
         end
         subgraph R1["DP rank 1"]
             direction TB
             E1["<b>EngineCoreProc</b><br/>自己的 Scheduler + KV Cache"]
-            W1["<b>WorkerProc × 2</b><br/>GPU 2–3 · TP 组"]
+            W1["<b>WorkerProc × 2</b><br/>• GPU 2–3<br/>• TP 组"]
         end
         subgraph R0["DP rank 0"]
             direction TB
             E0["<b>EngineCoreProc</b><br/>自己的 Scheduler + KV Cache"]
-            W0["<b>WorkerProc × 2</b><br/>GPU 0–1 · TP 组"]
+            W0["<b>WorkerProc × 2</b><br/>• GPU 0–1<br/>• TP 组"]
         end
     end
     FE -->|"请求按负载发给任一 rank"| R0 & R1
@@ -743,7 +750,7 @@ flowchart TB
         A1["<b>API Server 1</b>"]
         A2["<b>API Server 2</b>"]
         A3["<b>API Server 3</b>"]
-        ECP["<b>EngineCoreProc</b><br/>每个 API Server 一对 ZMQ 输入 / 输出 socket<br/>Worker 在本进程内（UniProcExecutor）"]
+        ECP["<b>EngineCoreProc</b><br/>• 每个 API Server 一对 ZMQ 输入 / 输出 socket<br/>• Worker 在本进程内（UniProcExecutor）"]
     end
     A0 & A1 & A2 & A3 <-->|"ZMQ"| ECP
     classDef cp fill:#eaf2fb,stroke:#5b8fd6,color:#1d3557

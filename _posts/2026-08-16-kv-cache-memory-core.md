@@ -18,7 +18,7 @@ updated: 2026-11-24
 
 > **显存不是被模型吃掉的，是被"不确定性"浪费掉的。**
 
-PagedAttention 的核心思想，用一句话就能说完：
+PagedAttention 的核心思想：
 
 > **别给请求整块连续空间。把 KV Cache 切成固定大小的小块，用多少申请多少，块与块之间不要求相邻。**
 
@@ -52,7 +52,7 @@ flowchart TB
     class OUT o;
 ```
 
-逐节点要点：
+**说明**：
 
 - **能同时装多少请求**：这个数决定了吞吐的上限，也决定了调度器会不会频繁抢占——[《Scheduler》](/scheduler-batch-and-fairness.html)里「预算有余而块不够」的那个分叉，根源就在这里。
 - **不再按最坏情况预留**（[第二](#二pagedattention-的数学本质与源码实现)、[三章](#三一个-kv-块的完整生命周期分配写入读取归还)）：分页把「要存多少」从「可能最长多少」变成「已经有多少」，这是四件事里收益最大的一件，因为它消掉的是一个几十倍的系数。
@@ -78,7 +78,10 @@ flowchart TB
 
 Table: 显存域里的核心对象及其生命周期
 
-两件事值得先记住：**真正的 KV 张量一经分配就再不变动**，本篇讲的全部机制——分配、复用、驱逐、抢占——都只是在改 CPU 侧那些块对象的字段和块号列表，没有一次显存拷贝；**引用计数和块哈希从不过进程边界**，所以 Worker 既不知道哪些块是命中来的，也不知道某个块现在被几个请求共用。
+**说明**：
+
+1. **真正的 KV 张量一经分配就再不变动**，本篇讲的全部机制——分配、复用、驱逐、抢占——都只是在改 CPU 侧那些块对象的字段和块号列表，没有一次显存拷贝。
+2. **引用计数和块哈希从不过进程边界**，所以 Worker 既不知道哪些块是命中来的，也不知道某个块现在被几个请求共用。
 
 ### 3. 四个层面的问题
 
@@ -139,16 +142,17 @@ Table: 操作系统虚拟内存与 PagedAttention 的对应
 >
 > 「把一大块内存切成固定大小的小块、按需分配」这件事，在 JVM 里也做过——G1 把堆切成大小相同的 region，分配和回收都以 region 为单位。差别在最关键的一步：G1 会**移动对象**，靠复制存活对象来消除碎片，所以应用必须容忍停顿和引用更新。这里的块一旦分出去就永不移动——块号直接是显存大张量的下标，kernel 按块号寻址，移动一个块等于改掉所有引用它的块表，收益为零。代价是碎片不能被整理，只能被避免：所以块切得小（默认 16 个 token），浪费被限制在「每个请求最后一块没写满」这一处，与请求长度无关。换句话说，这里不是「可整理的分块堆」，而是「页大小选得足够小、因此不需要整理的分页」。
 
-映射关系是这样的——注意物理块号完全不需要连续：
+映射关系如下图，物理块号完全不需要连续：
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：页表思想的映射：逻辑块连续，Block Table 把它们映到不连续的物理 KV 块
 graph LR
     subgraph LOG["逻辑视图（连续）"]
         B0["<b>Blk 0</b><br/>$$t_1$$–$$t_{16}$$"] --- B1["<b>Blk 1</b><br/>$$t_{17}$$–$$t_{32}$$"] --- B2["<b>Blk 2</b><br/>$$t_{33}$$–$$t_{48}$$"]
     end
     subgraph BT["Block Table"]
-        T["<b>VB0 → PB7</b><br/>VB1 → PB13<br/>VB2 → PB21"]
+        T["<b>逻辑块 → 物理块</b><br/>• VB0 → PB7<br/>• VB1 → PB13<br/>• VB2 → PB21"]
     end
     subgraph PHY["物理 KV 块（不连续）"]
         P7["PB 7"]
@@ -179,7 +183,7 @@ key_cache, value_cache = kv_cache.split(head_size, dim=-1)
 先看对象之间的关系：谁持有谁、分配结果以什么形式交给 Scheduler。
 
 ```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 330}}}%%
+%%{init: {"flowchart": {"wrappingWidth": 420}}}%%
 %% 图：KV Cache 的核心对象：Request 只记进度，KVCacheManager 按请求记块，BlockPool 持有全部块的元数据
 flowchart TB
     REQ["<b>Request（逻辑层，不碰显存）</b><br/>• request_id<br/>• num_computed_tokens<br/>• block_hashes"]
@@ -407,11 +411,11 @@ def hash_block_tokens(
     )
 ```
 
-这个签名里有三个细节值得留意，它们不是实现噪音：
+这个签名里有三个细节：
 
-- **哈希函数是注入进来的，不是 Python 内建的 `hash()`**，返回值也是 bytes 而非 int。`CacheConfig.prefix_caching_hash_algo` 默认 `sha256`（pickle 序列化后取 SHA-256），可选 `sha256_cbor`、`xxhash`、`xxhash_cbor`；CBOR 两种是可跨进程、跨语言复现的序列化，xxhash 更快但不是密码学哈希，在多租户场景下碰撞的风险要自己权衡。块哈希要在多个 worker、甚至跨节点（PD 分离、LMCache）之间对得上，必须可控且可复现。
-- **链条起点 `NONE_HASH` 默认是随机的。** `init_none_hash()` 在未设置 `PYTHONHASHSEED` 时取 `os.urandom(32)`，即每个进程一个随机起点；只有显式设置 `PYTHONHASHSEED` 才会变成确定值。这是一个刻意的安全默认：随机起点让块哈希无法被外部预测，避免跨租户的缓存探测；而想让多进程/多节点共享同一份 prefix cache，就必须放弃这个默认。**可复现性和不可预测性在这里是一对取舍**，vLLM 默认选了后者。
-- **`extra_keys` 是隔离用的。** 同一串 token 在不同 LoRA adapter、不同多模态输入、不同 `cache_salt`、不同 prompt embeds 下不能复用同一份 KV，这些维度都由 `generate_block_hash_extra_keys()` 收集进 `extra_keys`：LoRA 是 adapter 名，多模态是「图片等输入的哈希 + 它在本块里的起始偏移」，prompt embeds 是本块 embedding 的 SHA-256。`cache_salt` 只进**第一块**的 `extra_keys`——链式哈希会把它带到后面每一块，所以加一次就够把整条链和别的租户隔开。也就是说，"前缀相同"的判定比"token 序列相同"严格——这是 prefix cache 的正确性边界。
+1. **哈希函数是注入进来的，不是 Python 内建的 `hash()`**，返回值也是 bytes 而非 int。`CacheConfig.prefix_caching_hash_algo` 默认 `sha256`（pickle 序列化后取 SHA-256），可选 `sha256_cbor`、`xxhash`、`xxhash_cbor`；CBOR 两种是可跨进程、跨语言复现的序列化，xxhash 更快但不是密码学哈希，在多租户场景下碰撞的风险要自己权衡。块哈希要在多个 worker、甚至跨节点（PD 分离、LMCache）之间对得上，必须可控且可复现。
+2. **链条起点 `NONE_HASH` 默认是随机的。** `init_none_hash()` 在未设置 `PYTHONHASHSEED` 时取 `os.urandom(32)`，即每个进程一个随机起点；只有显式设置 `PYTHONHASHSEED` 才会变成确定值。这是一个刻意的安全默认：随机起点让块哈希无法被外部预测，避免跨租户的缓存探测；而想让多进程/多节点共享同一份 prefix cache，就必须放弃这个默认。**可复现性和不可预测性在这里是一对取舍**，vLLM 默认选了后者。
+3. **`extra_keys` 是隔离用的。** 同一串 token 在不同 LoRA adapter、不同多模态输入、不同 `cache_salt`、不同 prompt embeds 下不能复用同一份 KV，这些维度都由 `generate_block_hash_extra_keys()` 收集进 `extra_keys`：LoRA 是 adapter 名，多模态是「图片等输入的哈希 + 它在本块里的起始偏移」，prompt embeds 是本块 embedding 的 SHA-256。`cache_salt` 只进**第一块**的 `extra_keys`——链式哈希会把它带到后面每一块，所以加一次就够把整条链和别的租户隔开。也就是说，"前缀相同"的判定比"token 序列相同"严格——这是 prefix cache 的正确性边界。
 
 哈希在请求侧算好：`get_request_block_hasher()` 返回的函数在请求创建和每次追加 token 时被调用，只为**写满**的块追加哈希到 `request.block_hashes`。真正把块登记进哈希表的是 `allocate_slots()` 末尾的 `cache_blocks()`：它在**调度时**就把本轮算完后会写满的块登记进 `cached_block_hash_to_block`（数量截到 `request.num_tokens`，未验证的 draft token 不登记），所以后到的请求不必等 A 跑完就能命中。登记时不去重：同一个 hash 已经有块了，新写满的块照样登记，`BlockHashToBlockMap` 的一个键可以挂多个块——源码注释给的理由是要保证已分配的 block_id 不变、块表只追加。
 
@@ -458,7 +462,7 @@ hit_length = len(computed_blocks) * block_size
 
 Table: block_size 为 4 的块池上，五个请求的 Prefix Cache 状态
 
-这张表把 Prefix Cache 的几个机制放到了一起：
+**说明**：
 
 1. **共享靠 `ref_cnt`，不复制**：t3 之后块 1、2 被 A、B 同时持有，t5 之后被 B、C 同时持有，物理上始终只有一份。
 2. **多轮对话天然命中**：C 是 A 那段对话的下一轮，它的前缀就是 A 的 prompt 加 A 的输出，A 的输出块（块 3）在 A 完成后仍挂着 hash，于是 C 只算 1 个 token。

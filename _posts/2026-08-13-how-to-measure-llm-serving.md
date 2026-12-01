@@ -28,9 +28,9 @@ LLM Serving 的性能不能只看单一指标：延迟、吞吐、效率与服�
 %%{init: {"flowchart": {"wrappingWidth": 460}}}%%
 %% 图：本篇主线：指标从定义、口径、定位、调参、代价到验收的闭环
 flowchart TB
-    D["<b>定义：四个维度（第二章）</b><br/>• 延迟 · 吞吐<br/>• 资源效率 · 服务质量"] --> M["<b>口径：一个名字两个数（第三、四章）</b><br/>• 均值掩盖尾部<br/>• TTFT 不等于 prefill<br/>• 压测的 TPOT 不含首 token"]
+    D["<b>定义：四个维度（第二章）</b><br/>• 延迟<br/>• 吞吐<br/>• 资源效率<br/>• 服务质量"] --> M["<b>口径：一个名字两个数（第三、四章）</b><br/>• 均值掩盖尾部<br/>• TTFT 不等于 prefill<br/>• 压测的 TPOT 不含首 token"]
     M --> L["<b>定位：落在哪一段（第五章第 3 节）</b><br/>• TTFT 拆排队与 prefill<br/>• ITL 分均值与 P99"]
-    L --> K["<b>调参：动一个旋钮（第五章第 1、2 节）</b><br/>• token 预算 · 并发上限<br/>• KV 容量与 dtype<br/>• 前缀复用 · 投机解码"]
+    L --> K["<b>调参：动一个旋钮（第五章第 1、2 节）</b><br/>• token 预算<br/>• 并发上限<br/>• KV 容量与 dtype<br/>• 前缀复用<br/>• 投机解码"]
     K --> C["<b>代价：落在另一个指标上（第五章第 4 节）</b><br/>• 并发 ↑ → 吞吐 ↑、TPOT ↑<br/>• 预算 ↓ → ITL 的 P99 ↓、TTFT ↑"]
     C --> V["<b>验收与长期监控（第六章）</b><br/>• Goodput 与 SLO 达标率<br/>• 线上口径与压测差四处"]
     V -.->|"负载与前缀命中率天天变"| L
@@ -42,7 +42,7 @@ flowchart TB
     class C,V out;
 ```
 
-逐节点要点：
+**说明**：
 
 - **定义：四个维度**（[第二章](#二llm-serving-指标总览)）：延迟是 TTFT、TPOT、ITL、E2E 与排队时间，吞吐是 Output / Total Tokens/s、Requests/s 与 Goodput，资源效率是 MFU、GPU 利用率、显存利用率与每 token 成本，服务质量是 P50 / P95 / P99 与 SLO 达标率。四组不是四个备选，而是必须同时看的四个面——只报吞吐的系统可能大批请求违反 SLO，只报平均延迟的系统可能尾部已经崩了。
 - **口径：同一个名字可能是两个数**（[第三](#三指标常见误区与优化方向)、[四章](#四在-vllm-里怎么测vllm-bench)）：先把口径钉死再比数字，否则后面所有结论都不可比；压测工具的源码就是最准的口径说明。
@@ -223,7 +223,7 @@ Table: 指标与优化方向的对应关系
 
 ### 3. 使用原则
 
-指标分析应遵循以下顺序：
+指标分析的顺序：
 
 1. 先确认指标口径
 2. 区分 Prefill、Decode、排队和网络因素
@@ -350,23 +350,24 @@ Table: 症状、指标与参数的对照（指标名省略 `vllm:` 前缀）
 表是按症状查的；实际排查时更常见的情况是“延迟变差了”，得先判断落在哪一段。vLLM 的服务端直方图已经把一个请求拆成排队、prefill、decode 三段（第六章），下图就是按这几个指标往下分的顺序，每片叶子是第一个值得试的参数：
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：延迟变差时的排查顺序与第一个要试的参数
 flowchart LR
     S{"哪个指标先变差？"}
     S -->|TTFT| T{"queue_time 与 prefill_time<br/>谁占大头？"}
     T -->|queue_time| Q{"waiting_by_reason<br/>与 KV 用量、running 数"}
-    Q -->|"capacity，KV 用量 ≈ 1"| Q1["<b>KV 池不够</b><br/>kv_cache_dtype=fp8<br/>或扩副本"]
-    Q -->|"capacity，running = max_num_seqs"| Q2["<b>并发上限</b><br/>max_num_seqs ↑<br/>（先看 TPOT 余量）"]
+    Q -->|"capacity，KV 用量 ≈ 1"| Q1["<b>KV 池不够</b><br/>• kv_cache_dtype=fp8<br/>• 或扩副本"]
+    Q -->|"capacity，running = max_num_seqs"| Q2["<b>并发上限</b><br/>• max_num_seqs ↑<br/>• 先看 TPOT 余量"]
     Q -->|"capacity，KV 与 running 都有余量"| Q4["<b>预算被长 prompt 吃光</b><br/>long_prefill_token_threshold"]
     Q -->|deferred| Q3["<b>LoRA 预算</b><br/>max_loras ↑"]
     T -->|prefill_time| P{"前缀命中率下降了？"}
-    P -->|是| P1["<b>前缀没复用上</b><br/>固定前缀、KV 容量 ↑"]
-    P -->|否| P2["<b>prefill 算量本身</b><br/>预算 ↑、TP ↑、PD 分离"]
+    P -->|是| P1["<b>前缀没复用上</b><br/>• 固定前缀<br/>• KV 容量 ↑"]
+    P -->|否| P2["<b>prefill 算量本身</b><br/>• 预算 ↑<br/>• TP ↑<br/>• PD 分离"]
     S -->|ITL / TPOT| I{"均值高，还是只有 P99 高？"}
-    I -->|均值| I1["<b>每步太重</b><br/>max_num_seqs ↓<br/>KV fp8、TP ↑"]
+    I -->|均值| I1["<b>每步太重</b><br/>• max_num_seqs ↓<br/>• KV fp8<br/>• TP ↑"]
     I -->|P99| R{"抢占速率 > 0？"}
-    R -->|是| R1["<b>重算式抢占</b><br/>KV 容量 ↑、watermark"]
-    R -->|否| R2["<b>大 prefill 块混进 decode 步</b><br/>max_num_batched_tokens ↓<br/>或 PD 分离"]
+    R -->|是| R1["<b>重算式抢占</b><br/>• KV 容量 ↑<br/>• watermark"]
+    R -->|否| R2["<b>大 prefill 块混进 decode 步</b><br/>• max_num_batched_tokens ↓<br/>• 或 PD 分离"]
 ```
 
 两个分叉点是这张图比症状表多出来的东西：TTFT 先拆成排队和 prefill，因为两段的原因不重叠——排队长说明请求连第一次被调度的机会都没拿到，卡在容量（KV 池、并发上限）或者每步的预算被别人用光；prefill 长说明已经开始算了、但要算的 token 多或者算得慢；ITL 先分均值和 P99，因为均值高是每一步都重（batch 和上下文的问题），只有 P99 高是个别步突然变重（prefill 块或抢占的问题）。
