@@ -45,7 +45,7 @@ flowchart TB
 | [第二篇：VLM 的结构](/vlm-architecture-connectors-injection-and-dynamic-resolution.html) | LLaVA 的 MLP 与 BLIP-2 的 Q-Former 差什么？Qwen2-VL 为什么要原生分辨率？ | 差在信息瓶颈：MLP 无损保空间、Q-Former 32 个内容无关的 query 装不下细节；原生分辨率让 token ∝ 像素、全图一个 attention，解决 tile 的边界、失真、效率三问题 | 2×2 merge 4× 无损，$$28 \times 28$$ 像素/token 是文字甜点<br/>Qwen2-VL token $$= HW / 28^2$$<br/>LLaVA-NeXT 2880、InternVL ≤ 40 tile ≈ 10K<br/>Llama 3.2 cross-attn +20B 参数<br/>576 token 在 7B 里 prefill 8 TFLOPs、KV 72 MB |
 | [第三篇：VLM 的训练](/vlm-training-recipe-data-stages-and-evaluation.html) | 为什么先冻结 LLM 只训 connector？幻觉从哪来、怎么减少？ | 随机 connector 的噪声梯度会让 LLM 学会忽略视觉 token；幻觉来自数据共现、编码器缺失、解码惯性三处，各有对应手段 | LLaVA-1.5 558K + 665K<br/>MM1 配比 45 / 45 / 10<br/>文本混入 10–50%，退化 1–3 点<br/>POPE 共现 85 → 90<br/>阶段 2 主导，Qwen2-VL 1.4T token ≈ 一次 8B 预训练 |
 | [第四篇：语音（上）](/speech-and-omni-models-audio-encoders-codecs-and-duplex.html) | 一秒声音在模型眼里是什么？语音为什么比图片更需要离散 token？ | 波形 → log-mel（100 帧/秒 × 80）→ 编码器特征；语音要生成，主流让 LLM 生成短的离散序列再由 codec 还原波形（flow matching 生成连续 mel 是另一条可行路），RVQ 用几个小码本得到巨大的等效码本 | log-mel 25 ms / 10 ms<br/>RVQ $$1024^8 = 2^{80}$$<br/>EnCodec 6 kbps<br/>三层 token 一分钟 3.6 万 / 3000 / 200 |
-| [第五篇：语音（下）](/speech-understanding-generation-and-full-duplex.html) | 直接生成语音 token 为什么伤文本能力？全双工的时延由什么决定？ | 模态竞争 → 把说与想分开（内心独白 / Thinker-Talker）；时延 = 分帧 + 首 token + 解码 + 语义决策，全双工把串联四段压成一个模型的一步 | 一分钟：声学 3.6 万 / 语义 3000 / 文本 200<br/>RVQ $$8 \times 1024 = 2^{80}$$，6 kbps<br/>Whisper 30 s → 1500 位置<br/>Moshi 80 ms 帧、160 / 200 ms<br/>半双工 1–3 s<br/>每路半张 H100 |
+| [第五篇：语音（下）](/speech-understanding-generation-and-full-duplex.html) | 直接生成语音 token 为什么伤文本能力？全双工的时延由什么决定？ | 模态竞争 → 把说与想分开（内心独白 / Thinker-Talker）；时延 = 分帧 + 首 token + 解码 + 语义决策，全双工把串联四段压成一个模型的一步 | 一分钟：声学 3.6 万 / 语义 3000 / 文本 200<br/>RVQ $$8 \times 1024 = 2^{80}$$，6 kbps<br/>Whisper 30 s → 1500 位置<br/>Moshi 80 ms 帧、160 / 200 ms<br/>半双工 1–3 s<br/>每路持续运行，同拍可 batch |
 | [第六篇：扩散模型（上）](/diffusion-models-ddpm-score-matching-and-flow-matching.html) | 去噪为什么等于学会生成？ELBO 怎么变成一行 MSE？DDIM 为什么能跳步？ | 猜噪声的网络知道每个带噪点"数据在哪个方向"<br/>ELBO 的高斯 KL 只剩均值差，用噪声表示后就是 MSE<br/>DDIM 取确定性的反向路径（ODE）可大步走 | 闭式 $$x_t = \sqrt{\bar\alpha_t} x_0 + \sqrt{1 - \bar\alpha_t}\, \epsilon$$<br/>$$\beta$$ 1e-4 → 0.02<br/>DDIM 20 步 ≈ 1000 步 |
 | [第七篇：扩散模型（下）](/score-matching-flow-matching-and-classifier-free-guidance.html) | DDPM、score matching、flow matching 为什么是同一件事？CFG 的 $$w = 7.5$$ 是什么？ | 在高斯路径 $$x_t = a_t x_0 + b_t\epsilon$$ 下三者是同一个分数 $$\nabla_x \log p_t$$ 的线性参数化，损失差一个 $$t$$ 权重，采样解同一个概率流 ODE<br/>reflow 拉直轨迹一步采样<br/>CFG 逐噪声层把 $$p_t(c \mid x)$$ 升到 $$w$$ 次幂（终点不是干净分布的幂） | $$\epsilon = -\sigma s$$<br/>$$v = \epsilon - x_0$$<br/>$$2^{7.5} \approx 180$$<br/>toy reflow 直线度 0.49 → 1.00 |
 | [第八篇：Latent diffusion 与 DiT](/latent-diffusion-dit-and-text-to-image-recipes.html) | 为什么在 latent 空间做？DiT 赢在哪？一张图与一次 LLM 推理怎么比？ | VAE 接管感知压缩，扩散只做语义（1/10 算力）<br/>DiT 的 FID 随 GFLOPs 平滑下降、与分配无关<br/>扩散 compute-bound 多步并行，LLM memory-bound 串行，加速手段是步数蒸馏 | f8 4ch 48×、16ch 12×<br/>DiT-XL/2 FID 2.27<br/>FLUX 12B、28 步、2.8 PFLOPs vs 7B LLM 1000 token 14 TFLOPs，200× 而时间相近<br/>LCM 4 步、Turbo 1–4 步<br/>5 s 720p 视频 ≈ 119K token、600 PFLOPs |
@@ -146,7 +146,7 @@ Table: 本文的章节安排
 - Moshi：Mimi 12.5 Hz、8 码本、1.1 kbps；每帧 8 + 8 + 1 = 17 token；理论 160 ms、实测约 200 ms；GPT-4o 320 ms；人类换手约 200 ms。
 - 半双工串联：VAD 300–700 ms + ASR + LLM 首 token + TTS 首帧 = 1–3 s。
 - 语音输入比文本输入低 5–15 点（VoiceBench）；F5-TTS 32 步 DiT、RTF 0.15。
-- 全双工每路对话持续占约半张 H100，不能 batch 摊薄。
+- 全双工每路持续消耗，7B 一步 40 ms / 80 ms 是单路墙钟占比；多路同拍可 batch 摊薄，限制在 KV 显存与尾延迟。
 
 **常见误解**："全双工的低时延靠更快的硬件"——四段里帧长与语义决策不是算力问题，串联管线的 1–3 秒主要耗在 VAD 等待与三个模型的首 token 叠加。
 
@@ -272,7 +272,7 @@ Table: 贯穿九篇的概念及其关系
 | connector 类型决定 VLM 效果 | MM1：connector 类型的影响远小于分辨率与 token 数 | 不丢信息即可；效果由进 LLM 的 token 承载多少信息决定 | [《VLM 的结构（下）》](/vlm-architecture-connectors-injection-and-dynamic-resolution.html) |
 | 幻觉是数据问题，清洗就能消除 | POPE 顽固的约 10% 来自编码器缺失与解码惯性 | 三源三治：数据 / 编码器 / 解码各有手段 | [《VLM 的训练》](/vlm-training-recipe-data-stages-and-evaluation.html) |
 | 多模态微调不影响文本能力 | 只用多模态数据训会让 MMLU 掉几个点、代码与数学掉更多 | 混入 10–50% 文本数据并回归 MMLU / GSM8K；退化 > 2–3 点要查 | [《VLM 的训练》](/vlm-training-recipe-data-stages-and-evaluation.html) |
-| 全双工的低时延靠更快的硬件 | 四段里帧长与语义决策不是算力；半双工 1–3 s 主要耗在 VAD 与三个模型的首 token 叠加 | 全双工把串联变成一个模型的一步，代价是持续运行、每路半张卡 | [《语音（下）》](/speech-understanding-generation-and-full-duplex.html) |
+| 全双工的低时延靠更快的硬件 | 四段里帧长与语义决策不是算力；半双工 1–3 s 主要耗在 VAD 与三个模型的首 token 叠加 | 全双工把串联变成一个模型的一步，代价是每路持续运行（多路同拍可 batch） | [《语音（下）》](/speech-understanding-generation-and-full-duplex.html) |
 | flow matching 是不同于扩散的新方法 | 三者学的是同一个分数的线性参数化，损失只差噪声水平的权重 | 全部是加权 ELBO；直线路径让步数少、调度直观 | [《扩散模型（下）》](/score-matching-flow-matching-and-classifier-free-guidance.html) |
 | guidance scale 越大越好、可跨模型比较 | $$w$$ 是逐噪声层对 $$p_t(c \mid x)$$ 的 $$w$$ 次幂锐化（终点非幂分布），大了过饱和、多样性坍缩；且与模型、调度、是否蒸馏耦合 | SD 1.x 7.5、SD3 3.5–7、FLUX.1-dev 3.5；配动态阈值 / rescale / 区间 guidance | [《扩散模型（上）》](/diffusion-models-ddpm-score-matching-and-flow-matching.html)、[《扩散模型（下）》](/score-matching-flow-matching-and-classifier-free-guidance.html) |
 | 扩散模型的推理优化照搬 LLM | 扩散无自回归 KV cache、compute-bound、每步形状相同（文本 cross-attn K/V 可缓存） | 加速靠步数蒸馏与求解器，服务按步数 / 分辨率组 batch | [《Latent diffusion、DiT 与文生图配方》](/latent-diffusion-dit-and-text-to-image-recipes.html) |
@@ -324,11 +324,11 @@ Table: 常见误区与正确说法
 
    </details>
 
-6. Moshi 一小时对话主模型要 decode 多少步？若一步 7B decode 约 40 ms，一路对话占一张 H100 的多少？为什么不能靠 batch 摊薄？
+6. Moshi 一小时对话主模型要 decode 多少步？若一步 7B decode 约 40 ms，单路墙钟占比是多少？能不能靠 batch 摊薄？
 
    <details markdown="1"><summary>答案</summary>
 
-   帧 80 ms → $$3600 / 0.08 = 45000$$ 步；40 ms in 80 ms ≈ 1/2 张卡；每路对话的节拍是实时的，用户不说话时模型也每帧输出静音 token，batch 只能在多路之间做，不能像文本服务那样排队攒 batch。
+   帧 80 ms → $$3600 / 0.08 = 45000$$ 步；40 ms / 80 ms = 1/2，这是单路的墙钟占比，不等于半张卡的算力（$$B = 1$$ 的 decode 是 memory-bound）；能，几十路同拍可以 batch 在一起，限制在每路的 KV 显存与尾延迟。但节拍是实时的，用户不说话时模型也每帧输出静音 token，不能像文本服务那样排队攒 batch。
 
    </details>
 
@@ -452,7 +452,7 @@ Table: 常见误区与正确说法
 
    <details markdown="1"><summary>答案</summary>
 
-   **答案要点**：(1) 只理解用连续特征（Whisper encoder → 25 Hz → LLM，一分钟 1500 token）；要说话必须有离散 token 或外接 TTS——混合方案（Qwen2.5-Omni：Thinker 出文本与隐状态，Talker 生成 codec token）两边各取；(2) 半双工串联 VAD + ASR + LLM + TTS 是 1–3 秒，主要耗在 VAD 300–700 ms 与三个首 token 叠加；(3) 全双工（Moshi）三流每 80 ms 一帧、理论 160 ms、实测 200 ms，接近人类换手；时延四段：分帧 + 首 token + 流式解码 + 语义决策，最后一项是能力不是算力；(4) 成本：全双工持续 decode，每路约半张 H100，不能 batch 摊薄；(5) 直接说会伤文本能力（模态竞争），用内心独白或 Thinker-Talker 隔离。
+   **答案要点**：(1) 只理解用连续特征（Whisper encoder → 25 Hz → LLM，一分钟 1500 token）；要说话必须有离散 token 或外接 TTS——混合方案（Qwen2.5-Omni：Thinker 出文本与隐状态，Talker 生成 codec token）两边各取；(2) 半双工串联 VAD + ASR + LLM + TTS 是 1–3 秒，主要耗在 VAD 300–700 ms 与三个首 token 叠加；(3) 全双工（Moshi）三流每 80 ms 一帧、理论 160 ms、实测 200 ms，接近人类换手；时延四段：分帧 + 首 token + 流式解码 + 语义决策，最后一项是能力不是算力；(4) 成本：全双工每路持续 decode，多路同拍可 batch 摊薄，限制在 KV 显存与尾延迟；(5) 直接说会伤文本能力（模态竞争），用内心独白或 Thinker-Talker 隔离。
    **追问方向**：RVQ 为什么 8 个 1024 码本够（$$2^{80}$$）；语音输入比文本掉 5–15 点怎么办；全双工训练数据从哪来。
    **好答案与一般答案的区别**：一般答案说"用端到端模型降时延"；好答案把时延拆成四段、说出每段的量级，并算出全双工的持续成本。
 

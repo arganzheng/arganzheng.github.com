@@ -193,7 +193,7 @@ flowchart TB
 ![上：半双工——用户说完后依次是 VAD 等待静音、ASR、LLM 首 token、TTS 首帧四段等待，模型的语音 1–3 秒后才开始；下：全双工——模型持续听、持续决定说不说，160–200 ms](/img/in-post/multimodal-05-duplex-timeline.svg){: style="max-height: 340px"}
 
 <aside class="notes" markdown="1">
-原文 /speech-understanding-generation-and-full-duplex.html。Moshi 80 ms 帧、160 / 200 ms；半双工 1–3 s；每路半张 H100——代价是持续运行。
+原文 /speech-understanding-generation-and-full-duplex.html。Moshi 80 ms 帧、160 / 200 ms；半双工 1–3 s；代价是每路持续运行，多路同拍可 batch。
 结论原文：直接生成语音 token 伤文本能力（**模态竞争**）→ 内心独白 / Thinker-Talker 把说与想分开；时延 = 分帧 + 首 token + 解码 + 语义决策，**全双工把串联四段压成一个模型的一步**。
 </aside>
 
@@ -207,7 +207,7 @@ flowchart TB
 | RVQ | 8 × 1024 = 2⁸⁰，6 kbps |
 | 半双工时延 | 1–3 s，主要在 VAD 与三个模型的首 token 叠加 |
 | 全双工（Moshi） | 80 ms 帧，160–200 ms |
-| 成本 | 每路半张 H100，持续运行 |
+| 成本 | 每路持续运行；多路同拍可 batch |
 
 <!-- v -->
 
