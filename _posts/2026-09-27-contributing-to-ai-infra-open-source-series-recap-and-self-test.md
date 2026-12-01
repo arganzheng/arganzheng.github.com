@@ -11,7 +11,7 @@ updated: 2026-11-23
 
 四篇正文回答了一个问题：**面对一个百万行的开源项目，如何找到切入点、做出一个能被合入的改动**。[《读懂一个百万行的代码库》](/reading-a-million-line-codebase.html)讲怎么读——从符号、报错、issue 出发有目标地检索；[《找到切入点》](/finding-your-entry-point-in-open-source.html)讲怎么选——maintainer 已经写出了"想要什么"，选题是去读它们再查一次重；[《做出一个能被合入的改动》](/landing-a-mergeable-change.html)讲怎么交——每条规则都还原成"reviewer 的十分钟"的一个侧面；[《两个真实 PR 的完整走读》](/two-real-prs-pytorch-and-vllm.html)把前三篇放到两个真实 PR 的时间线上，量出时间花在哪里。样本始终是 PyTorch v2.14.0 与 vLLM v0.28.0，GitHub 上的动态信息截至 2026-09 用 `gh` 查询。
 
-本文不讲新内容，做三件事：把四篇压成一张表与四段回顾，把贯穿四篇的几条线拎出来，然后给一套三段式的通关自测——判断与计算、跨篇综合、面试题。各篇末尾的自测检验的是"这一篇读懂了没有"，这里检验的是"四篇能不能连起来用"。《两个真实 PR 的完整走读》末尾「系列总结」讲的三样东西（贡献日志、两套流程的对照、看 PR 的眼光）与三种能力，本文第三章完整覆盖。
+本文不讲新内容，做三件事：把四篇压成一张表与四段回顾，把贯穿四篇的几条线拎出来，然后给一套三段式的通关自测——判断与计算、跨篇综合、面试题。各篇末尾的自测检验的是"这一篇读懂了没有"，这里检验的是"四篇能不能连起来用"。总纲[「最终目标」](/contributing-to-ai-infra-open-source.html#最终目标)一节讲的三种能力，本文第三章完整覆盖。
 
 > **读完这四篇，你应该能回答哪些问题？[^q0] 哪些数字与结论必须能脱口而出？[^q1] 怎么判断自己是"读过"还是"掌握"了？[^q2]**
 
@@ -126,7 +126,7 @@ Table: 本文的章节安排
 
 工具线是递进的：[《读懂一个百万行的代码库》](/reading-a-million-line-codebase.html) `rg` / clangd / `git log -S` / `git blame -w -C`，[《找到切入点》](/finding-your-entry-point-in-open-source.html) `gh label list` / `gh issue view --comments` / `gh pr list --search`，[《做出一个能被合入的改动》](/landing-a-mergeable-change.html) `spin lint` / `pre-commit run` / `gh pr checks --json` / `ci-fetch-log.sh`，[《两个真实 PR 的完整走读》](/two-real-prs-pytorch-and-vllm.html) `gh pr view` / `gh pr diff` / `gh api …/reviews /comments /commits /events /actions/runs` / `git tag --contains`。工具在变，原则不变：每个结论都要有一条能重复执行的命令作为出处，没有一条引用来自记忆。
 
-这条线在《两个真实 PR 的完整走读》收束为"走读七阶段"，也就是总纲说的"一种看 PR 的眼光"：打开任何一个已合入的 PR，用同样的七条命令走一遍，一小时内就能学到这个项目的 reviewer 在守什么、CI 在拦什么、时间通常花在哪。《读懂一个百万行的代码库》的"两小时定位流程"与《两个真实 PR 的完整走读》的"七阶段走读"是同一种方法的两个方向：一个从报错追到代码，一个从 PR 追到时间线。
+这条线在《两个真实 PR 的完整走读》收束为"走读七阶段"：打开任何一个已合入的 PR，用同样的七条命令走一遍，一小时内就能学到这个项目的 reviewer 在守什么、CI 在拦什么、时间通常花在哪。《读懂一个百万行的代码库》的"两小时定位流程"与《两个真实 PR 的完整走读》的"七阶段走读"是同一种方法的两个方向：一个从报错追到代码，一个从 PR 追到时间线。
 
 ### 3. 两种项目风格：厚重而自动 vs 轻快而按需
 
