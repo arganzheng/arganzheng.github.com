@@ -11,11 +11,17 @@ updated: 2026-11-24
 
 十四篇正文回答了一个问题：**一个文本生成请求，为什么会演化成一个涉及计算、显存、调度、通信与状态管理的复杂系统——vLLM 又是怎样把它组织起来的**。前三篇定义问题、立尺子、画全景（[《鸟瞰 vLLM》](/vllm-request-lifecycle-overview.html)同时把对象分到四个域、把一次请求的生命周期放大到组件和关键方法，函数级的调用栈落在[《Scheduler》](/scheduler-batch-and-fairness.html)、[《GPU 执行》](/gpu-execution-kernels-and-graphs.html)、[《输出在变》](/output-changes-sampling-and-structured-output.html)）；《Scheduler》、[《KV Cache》](/kv-cache-memory-core.html)、《GPU 执行》是单机上的三个战场（调度、KV Cache、GPU 执行，《GPU 执行》先讲调度结果怎样被翻译成 GPU 张量，让 forward 轮数变少的投机解码也归在执行）；[《Multi-GPU》](/multi-gpu-scaling-strategies.html)、[《PD 分离》](/prefill-decode-disaggregation.html)沿规模线扩到多卡与多实例；[《请求形态的扩展》](/request-shapes-multi-lora-and-multimodal.html)、《输出在变》、[《模型适配》](/model-adaptation-architecture.html)、[《硬件解耦》](/hardware-abstraction-and-portability.html)看四种变化各停在哪一层——先是请求级的输入（multi-LoRA 与多模态）与输出（采样参数与结构化输出），再是部署级的模型与硬件；[《Serving Infra 的下一站》](/future-of-serving-infra.html)望向集群级的系统，[《vLLM 与 SGLang》](/vllm-vs-sglang.html)用同一套框架对照 SGLang。十四篇反复回到同一个请求算账：Llama-3-70B、8×H100、TP=8、2050 token prompt、生成 300 token。
 
-本文不讲新内容，做三件事：把十四篇压成一张表与十四段回顾，把贯穿全系列的几条线拎出来，然后给一套三段式的通关自测——判断与计算、跨篇综合、面试题。各篇末尾的自测检验的是"这一篇读懂了没有"，这里检验的是"十四篇能不能连起来用"。各篇分头算的账——同一个请求的五笔账，以及一张各环节耗时量级的表——并排放在第三章第 1 节。
+本文不讲新内容，做三件事：
+
+1. 把十四篇压成一张表与十四段回顾；
+2. 把贯穿全系列的几条线拎出来；
+3. 给一套三段式的通关自测——判断与计算、跨篇综合、面试题。
+
+各篇末尾的自测检验的是"这一篇读懂了没有"，这里检验的是"十四篇能不能连起来用"。各篇分头算的账——同一个请求的五笔账，以及一张各环节耗时量级的表——并排放在第三章第 1 节。
 
 > **读完这十四篇，你应该能回答哪些问题？[^q0] 哪些数字与结论必须能脱口而出？[^q1] 怎么判断自己是"读过"还是"掌握"了？[^q2]**
 
-先把整个系列放在一张图上——箭头是**推导或前置上的依赖**（箭头尾端的结论被箭头头端当作前提），不是阅读顺序：
+下图是整个系列的全景，箭头是**推导或前置上的依赖**（箭头尾端的结论被箭头头端当作前提），不是阅读顺序：
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 150}}}%%
@@ -24,7 +30,7 @@ flowchart TB
     V1["01 为什么 LLM Serving 难"] --> V2["02 怎么衡量：TTFT / TPOT / 吞吐"] --> V3["03 鸟瞰 vLLM：一个请求的路径"]
     subgraph ONE["单机三个战场"]
         direction LR
-        V4["<b>04 Scheduler</b><br/>这一轮给谁用"] --- V5["<b>05 KV Cache</b><br/>一切约束的源头"] --- V6["<b>06 GPU 执行</b><br/>每个 token 算得更快、投机解码"]
+        V4["<b>04 Scheduler</b><br/>这一轮给谁用"] --- V5["<b>05 KV Cache</b><br/>一切约束的源头"] --- V6["<b>06 GPU 执行</b><br/>• 每个 token 算得更快<br/>• 投机解码"]
     end
     V3 --> ONE
     subgraph SCALE["多卡与集群"]
@@ -285,7 +291,7 @@ forward 之前先过一层翻译：`GPUModelRunner.execute_model()` 的前半段
 
 [《为什么 LLM Serving 难》](/why-llm-serving-is-hard.html)定下的例子（Llama-3-70B、8×H100、TP=8、2050 + 300 token）是全系列的度量衡。《为什么 LLM Serving 难》算出每 token 320 KB、请求 734 MB、权重每卡 17.6 GB、Prefill 算力下界 37 ms、Decode 带宽下界 5.3 ms；[《Scheduler》](/scheduler-batch-and-fairness.html)把 2050 按 512 切成 5 段；[《KV Cache》](/kv-cache-memory-core.html)把 734 MB 切成 147 个 640 KB 的块，其中 125 个 system prompt 块可共享；[《GPU 执行》](/gpu-execution-kernels-and-graphs.html)把时间账算成 92 ms + 3000 ms，解释了为什么优化都在 Decode 侧，并在这条账上加投机解码（120 步 ≈ 1450 ms、2.1×）；[《Multi-GPU》](/multi-gpu-scaling-strategies.html)加通信（每步 160 次 all-reduce，约 2.5 MB）；[《PD 分离》](/prefill-decode-disaggregation.html)算 KV 跨节点搬一次（2048 token 640 MiB、13.42 ms）；[《请求形态的扩展》](/request-shapes-multi-lora-and-multimodal.html)加 LoRA 槽位（1.44 GB / 卡 = 15 个这样的请求）与一张图（KV 184–438 MB）；[《输出在变》](/output-changes-sampling-and-structured-output.html)加 logits（513 KB 一行）。
 
-其中五笔账并排放是这样：
+其中五笔账并排放在下表：
 
 | 篇 | 这个请求在这一篇遭遇了什么 | 数字 |
 |---|---|---|
@@ -297,9 +303,9 @@ forward 之前先过一层翻译：`GPUModelRunner.execute_model()` 的前半段
 
 Table: 贯穿全系列的请求在各篇遭遇了什么
 
-最后一行按整个请求的 2050 token × 320 KB ≈ 641 MiB 算；[《PD 分离》](/prefill-decode-disaggregation.html)按 2048 token 算是 640 MiB、共享一条 400 Gb/s 链路 13.42 ms。**同一个请求，五个视角，五笔完全不同的账。** 这正是 Serving Infra 的日常——没有哪一个数字能单独说明问题，但它们合在一起就是系统的全貌。
+最后一行按整个请求的 2050 token × 320 KB ≈ 641 MiB 算；[《PD 分离》](/prefill-decode-disaggregation.html)按 2048 token 算是 640 MiB、共享一条 400 Gb/s 链路 13.42 ms。**同一个请求，五个视角，五笔完全不同的账。** 没有哪一个数字能单独说明问题，但它们合在一起就是系统的全貌。
 
-上面的账都按贯穿全系列的 70B / 8×H100 口径。换一个最常见的单卡口径，把一次请求的每个环节都标上量级，能看清时间到底花在哪：
+上面的账都按贯穿全系列的 70B / 8×H100 口径。换一个最常见的单卡口径，一次请求每个环节的量级如下。
 
 **测试口径**（不写清口径的耗时表没有意义）：Llama-2-7B、FP16、A100 80GB 单卡（HBM 带宽约 2.0 TB/s）、TP=1、prompt 512 tokens、无 prefix cache 命中、CUDA Graph 开启。**换任何一个条件，下面的数字都会变。**
 
@@ -330,7 +336,7 @@ Table: 各环节的典型耗时量级（Llama-2-7B / A100 单卡）
 
 Table: 派生指标在 batch=1 与 batch=32 下的量级
 
-这张表里最值得盯住的是**加粗的那两行**。batch 从 1 涨到 32，单步耗时只从 ~10 ms 涨到 ~15 ms，**远不是 32 倍**——因为那 13.5 GB 权重无论 batch 多大都只需要从 HBM 读一遍，32 个请求把这笔固定成本摊薄了。
+看环节耗时表里**加粗的那两行 decode**：batch 从 1 涨到 32，单步耗时只从 ~10 ms 涨到 ~15 ms，**远不是 32 倍**——因为那 13.5 GB 权重无论 batch 多大都只需要从 HBM 读一遍，32 个请求把这笔固定成本摊薄了。
 
 这正是[《为什么 LLM Serving 难》](/why-llm-serving-is-hard.html)那条吞吐-延迟权衡曲线的微观解释，也是 Continuous Batching 全部收益的来源：**在 memory-bound 区间，增大 batch 几乎是免费的吞吐。** 直到 batch 大到让 KV Cache 读取或计算本身成为新瓶颈为止——那时曲线才会掉头。
 
@@ -340,7 +346,7 @@ Table: 派生指标在 batch=1 与 batch=32 下的量级
 
 ### 2. 全系列的对象总表：谁创建、活在哪一侧、活多久、谁能看见
 
-十四篇各有一张对象表，合起来就是下面这一张。它是这个系列最该记住的东西——绝大多数「为什么会这样」的问题，答案都在某一行的「活在哪一侧」或「谁能看见」里：
+十四篇各有一张对象表，合起来就是下面这一张。绝大多数「为什么会这样」的问题，答案都在某一行的「活在哪一侧」或「谁能看见」里：
 
 | 对象 | 谁创建 | 活在哪一侧 | 活多久 | 谁能看见 | 哪几篇讲它 |
 |---|---|---|---|---|---|
