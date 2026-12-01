@@ -610,6 +610,15 @@ flowchart TB
 
 `reset_not_null_` 开头有一条快速路径：先用 acquire **读**一次，如果强、弱计数都是 1（`is_uniquely_owned`），说明当前线程是唯一持有者，直接 `store(0, relaxed)` 然后 `delete`，省掉一条带 lock 前缀的读-改-写指令。这是安全的，因为既然只有自己持有，就不可能有另一个线程并发地 +1（要 +1 必须先持有一个拷贝）。acquire 读是为了和之前其他线程的 release 减（它们把计数降到 1）同步——和 4.3 节的推理一致。
 
+![reset_() 各分支前后 combined_refcount_ 的取值](/img/in-post/cpp-ownership-combined-refcount-word.svg)
+
+**说明**：
+
+- 第一种情形是快速路径：一次 acquire 读加一次 relaxed 的 `store(0)`，没有原子减。
+- 第二种情形对应 4.3 节的例子：T1、T2 各做一次 acq_rel 的 `fetch_sub`，减完后读到 S = 0、W = 1 的 T2 执行 `delete`。
+- 第三种情形有两次 `fetch_sub`，先减强计数、再减弱计数，两次都是 acq_rel（`atomic_weakcount_decrement` 内部调用的也是 `atomic_combined_refcount_decrement`）。
+- 强、弱计数和第 63 位在同一个字里，一次 `fetch_sub` 的返回值同时给出三者。
+
 `use_count()` 用 relaxed 读：
 
 ```cpp title="use_count()：relaxed 读"

@@ -1720,6 +1720,15 @@ flowchart TB
 
 图里有三处 `delete target`：快速路径、原子减之后没有弱引用、以及弱引用随后也全部消失；玩具版只有“没有弱引用”这一处。`delete target` 通过虚析构调到 `~TensorImpl`，第七章那条析构链由此开始。还有弱引用的那个分支里，对象暂时不能删，`release_resources()` 先把数据归还（9.3 节）。
 
+![combined_refcount_ 的位布局与 reset_() 各分支前后的取值](/img/in-post/cpp-ownership-combined-refcount-word.svg)
+
+**说明**：
+
+- 三格一组就是同一个 64 位字在某一时刻的取值，红字是这一步改动的部分；`fetch_sub` 的 1 减在强计数上，`1 << 32`（`kWeakReferenceCountOne`）减在弱计数上。
+- 只要 S > 0，W 就比 `weak_intrusive_ptr` 的个数多 1：没有弱引用时 W = 1，有一个弱引用时 W = 2。
+- 有弱引用时，第二次 `fetch_sub` 去掉的正是多出来的这个 1；剩下的 W = 1 由最后一个 `weak_intrusive_ptr` 放掉，那时才 `delete`。
+- 第 63 位只标记有没有 Python 包装，`fetch_sub` 不改它（快速路径的 `store(0)` 把整个字清零）；强计数从 2 减到 1 且这一位是 1 时，才调用 `decref_pyobject()`。
+
 `NullType::singleton()` 是"空值是什么"，玩具版里就是 `nullptr`，真实版本允许指定别的东西，9.8 节解释。
 
 ### 5. Python 对象钩子（进阶，可先跳过）
