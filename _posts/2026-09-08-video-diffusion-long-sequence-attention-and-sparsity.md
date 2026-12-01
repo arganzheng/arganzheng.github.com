@@ -21,23 +21,16 @@ updated: 2026-11-14
 ### 1. 视频的账为什么由 $$N^2$$ 主导
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：视频的账由 N² 主导：720p 81 帧经 3D VAE 与 patchify 变成 75,600 token，attention 占一步 FLOPs 的 72%
 flowchart TB
-    V["视频 720×1280×81 帧"] --> VAE["3D VAE
-时间 4× · 空间 8× · 16 通道
-因果：首帧单独"]
+    V["视频 720×1280×81 帧"] --> VAE["<b>3D VAE</b><br/>• 时间 4×<br/>• 空间 8×<br/>• 16 通道<br/>• 因果：首帧单独"]
     VAE --> LAT["latent 90×160×21"]
     LAT --> PATCH["patchify 1×2×2"]
     PATCH --> TOK["N = 45 × 80 × 21 = 75,600 token"]
-    TOK --> LIN["线性项 $$2 P_\text{tok} N$$
-= 2 × 12B × 75,600
-= 1.8 PFLOPs（28%）"]
-    TOK --> ATT["attention $$4 L N^2 d$$
-= 4 × 40 × 75,600² × 5120
-= 4.7 PFLOPs（72%）"]
-    LIN --> STEP["一步 6.5 PFLOPs × CFG 2
-H100 $$\eta = 0.45$$：29 s
-50 步：24 min"]
+    TOK --> LIN["<b>线性项 $$2 P_\text{tok} N$$</b><br/>= 2 × 12B × 75,600<br/>= 1.8 PFLOPs（28%）"]
+    TOK --> ATT["<b>attention $$4 L N^2 d$$</b><br/>= 4 × 40 × 75,600² × 5120<br/>= 4.7 PFLOPs（72%）"]
+    LIN --> STEP["<b>一步 6.5 PFLOPs × CFG 2</b><br/>• H100 $$\eta = 0.45$$：29 s<br/>• 50 步：24 min"]
     ATT --> STEP
 
     classDef tok fill:#eef6ff,stroke:#5b8fd6,color:#222
@@ -80,7 +73,7 @@ Table: Wan2.1-14B 720p 不同帧数的账
 
 Table: Amdahl 定律下稀疏 attention 的端到端加速
 
-三个结论：
+**结论**：
 
 - **视频上 attention 后端与稀疏化是主项**，编译 / 量化 / 跨步缓存是次项——与图像相反。
 - **稀疏必须落到 kernel 的 block 粒度**：任何"算出注意力分数再置零"的做法在 $$N = 10^5$$ 上都不成立（分数矩阵 425 GiB）；稀疏要在 FlashAttention 的分块循环里**跳过整块**，所以稀疏模式的设计与 token 的排布方式（layout）是同一个问题。
@@ -102,7 +95,7 @@ Table: Amdahl 定律下稀疏 attention 的端到端加速
 
 Table: 四类稀疏 attention 在运行时额外持有的状态
 
-四条读法：
+**说明**：
 
 1. **掩码本身小到可以忽略**：350 KB 对着 14.4 GiB 的激活。稀疏 attention 的运行时成本不在掩码上，在第 2 到 5 行——**决定稀疏模式**的那部分开销。静态方法的这几行是空的，所以它们被称作"零开销"。
 2. **最后一列正好把四类方法分成两半**，而且这一列决定了它们在服务里的位置：静态掩码可以按"分辨率 × 帧数"预生成并缓存，在线 profiling 不行，每一步都要重新付。自适应换来的是对快速大运动的鲁棒，代价就记在这一列上。
@@ -249,7 +242,7 @@ FlashAttention 把 $$Q$$ 与 $$K / V$$ 各切成 $$B_q \times B_k$$ 的块（FA2
 
 视频 token 的自然顺序是 $$(t, h, w)$$ 展平——同一帧的 token 连续。spatial head 的对角块掩码在这个顺序下天然对齐；**temporal head 的斜线掩码不对齐**（同一空间位置的 token 相隔 $$N_\text{frame}$$ 个位置，散在 $$F_\text{lat}$$ 个块里）。SVG 的解法是**置换**：对 temporal head 把 token 按 $$(h, w, t)$$ 重排——同一位置跨帧的 token 变成连续——斜线掩码变成对角块，再调 block-sparse kernel；算完置换回来。置换是一次 $$[N, d]$$ 的 gather，成本小于它省下的 attention。SVG2 把这个思路推广成按语义聚类的置换（k-means 的簇作为块）。
 
-用一个能手数的例子看置换做了什么：3 个 latent 帧、每帧 4 个空间位置，共 12 个 token；kernel 的块大小取 3。temporal head 只让同一空间位置的 token 互相看（每个 token 看 3 个，共 $$12 \times 3 = 36$$ 个非零分数，占 $$12 \times 12 = 144$$ 的 25%）。
+**置换的例子**：3 个 latent 帧、每帧 4 个空间位置，共 12 个 token；kernel 的块大小取 3。temporal head 只让同一空间位置的 token 互相看（每个 token 看 3 个，共 $$12 \times 3 = 36$$ 个非零分数，占 $$12 \times 12 = 144$$ 的 25%）。
 
 | 空间位置 | 按 $$(t, h, w)$$ 排的下标（帧 0 / 1 / 2） | 落在哪几个块 | 按 $$(h, w, t)$$ 排的下标 | 落在哪几个块 |
 |---|---|---|---|---|
