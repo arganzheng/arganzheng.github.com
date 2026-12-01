@@ -401,7 +401,7 @@ Llama 2 到 Llama 3 的 7B/8B 规格，骨架几乎一样（都是 32 层、$$d 
 
 embedding 是查表，不算 FLOPs；lm_head 是每个 token 一次 $$[1, d] \times [d, V]$$ 的矩阵乘，$$2Vd$$ FLOPs。Llama-3-8B 每 token 1.05 GFLOPs，占 15.0 GFLOPs 的 7%；这是一层 Transformer 的两倍多（每层 $$2 \times 218\text{M} = 0.44$$ GFLOPs）——**lm_head 是模型里最贵的单个矩阵**。
 
-在小模型里它的占比失控：Qwen2.5-0.5B 的 lm_head 占每 token FLOPs 的 27.6%，Gemma-2-2B 占 22.6%。这两个模型都 tie 了 embedding，参数上只算一份，但 FLOPs 上 lm_head 一分不少——算 FLOPs 分母时那张共享表要**作为 lm_head 算进去**（早期版本这里把它从分母里扣掉了，得到 38%，是算错）。tied 模型的"词表参数占比"与"lm_head FLOPs 占比"恰好相等，不是巧合：分子都是 $$Vd$$、分母都是含一张表的总量。小模型选大词表，是为了和同系列的大模型共用 tokenizer（数据只需 tokenize 一次、蒸馏时 logits 可对齐——[《Scaling law》](/scaling-laws-and-compute-optimal-training.html)与[《后训练》](/post-training-from-sft-to-verifiable-rewards.html)系列会用到），代价是三分之一的算力花在输出层。
+在小模型里它的占比失控：Qwen2.5-0.5B 的 lm_head 占每 token FLOPs 的 27.6%，Gemma-2-2B 占 22.6%。这两个模型都 tie 了 embedding，参数上只算一份，但 FLOPs 上 lm_head 一分不少——算 FLOPs 分母时那张共享表要**作为 lm_head 算进去**。tied 模型的"词表参数占比"与"lm_head FLOPs 占比"恰好相等，不是巧合：分子都是 $$Vd$$、分母都是含一张表的总量。小模型选大词表，是为了和同系列的大模型共用 tokenizer（数据只需 tokenize 一次、蒸馏时 logits 可对齐——[《Scaling law》](/scaling-laws-and-compute-optimal-training.html)与[《后训练》](/post-training-from-sft-to-verifiable-rewards.html)系列会用到），代价是三分之一的算力花在输出层。
 
 训练时这一项更重。反向传播对 lm_head 要算两个梯度（对权重、对输入），《现代 LLM 结构》的《前向的算量与访存量》的"训练 = 3 × 前向"对它同样成立：Llama-3-8B 每 token 训练 FLOPs 约 $$6N = 48$$ GFLOPs，其中 lm_head 贡献 $$6 \times 0.525\text{B} = 3.15$$ GFLOPs，仍是 7%。但 15T token 乘下来，Llama-3-8B 全部预训练里有约 $$4.7 \times 10^{22}$$ FLOPs 花在输出层——按 H100 40% MFU 算约 33 000 GPU·小时。
 
