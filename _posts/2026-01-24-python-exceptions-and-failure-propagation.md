@@ -98,7 +98,7 @@ flowchart TB
     IF -- "沿 f_back 到上一帧" --> M["<b>middle 的帧</b><br/>with 块里出错"]
     M -- "调用 __exit__，返回 False" --> MX["Ctx.__exit__：不抑制"]
     MX -- "沿 f_back 到上一帧" --> T["<b>top 的帧</b><br/>except ValueError 匹配"]
-    T --> STOP["传播停止<br/>__traceback__ 记着 top → middle → inner"]
+    T --> STOP["<b>传播停止</b><br/>__traceback__ 记着 top → middle → inner"]
 
     classDef pass fill:#fff7e0,stroke:#c98a00,color:#222
     classDef stop fill:#eefaf0,stroke:#4d9a5c,color:#222

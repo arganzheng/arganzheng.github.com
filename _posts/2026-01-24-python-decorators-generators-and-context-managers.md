@@ -46,7 +46,7 @@ Table: 本文的章节安排
 
 ## 二、装饰器：用闭包和描述符改写调用路径
 
-`runner.py` 里的 `@registered("runner")` 让 `Runner` 在被定义的同时进入注册表。装饰器的全部机制在前面已经准备好了：函数是对象（[《代码如何被执行》](/python-execution-model-code-objects-functions-and-frames.html)），闭包能记住参数（[《作用域与闭包》](/python-scopes-and-closures.html)），类属性上的函数是描述符（[《对象模型与协议》的「描述符协议：属性查找的可编程点」一节](/python-object-model-and-protocols.html#4-描述符协议属性查找的可编程点)）。这一章把它们组装起来。
+`runner.py` 里的 `@registered("runner")` 让 `Runner` 在被定义的同时进入注册表。装饰器的全部机制在前面已经准备好了：函数是对象（[《代码如何被执行》](/python-execution-model-code-objects-functions-and-frames.html)），闭包能记住参数（[《作用域与闭包》](/python-scopes-and-closures.html)），类属性上的函数是描述符（[《对象模型与协议》的「描述符协议：属性查找的可编程点」一节](/python-object-model-and-protocols.html#4-描述符协议属性查找的可编程点)）。
 
 ### 1. 基本机制
 
@@ -149,17 +149,18 @@ Table: retry 的三层：配置层、装饰层、运行层
 `max_attempts` 和 `exceptions` 经由两层闭包到达 `wrapper`。重试装饰器应只捕获明确可重试的异常，让其余异常原样传播——`except Exception` 会把断言失败、类型错误和 CUDA OOM 一起重试。
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：参数化装饰器的定义阶段与调用阶段
 flowchart TB
     subgraph DEF["定义阶段：执行这条 def 时"]
-        EXPR["<b>求值 retry(3)</b><br/>返回 decorator，记住 max_attempts = 3"]
+        EXPR["<b>求值 retry(3)</b><br/>• 返回 decorator<br/>• 记住 max_attempts = 3"]
         FUNC["<b>创建原函数对象 f</b><br/>函数体此时不运行"]
-        WRAP["<b>应用 decorator(f)</b><br/>返回 wrapper，把名称 predict 绑定到它"]
+        WRAP["<b>应用 decorator(f)</b><br/>• 返回 wrapper<br/>• 把名称 predict 绑定到它"]
         EXPR --> FUNC --> WRAP
     end
     subgraph RUN["调用阶段：执行 predict(5) 时"]
         WC["<b>wrapper 的执行帧</b><br/>从闭包取 func、max_attempts、exceptions"]
-        FC["<b>原函数 f 的执行帧</b><br/>计算结果；超时则由 wrapper 决定重试"]
+        FC["<b>原函数 f 的执行帧</b><br/>• 计算结果<br/>• 超时则由 wrapper 决定重试"]
         WC --> FC
     end
     WRAP -- "每次调用" --> WC
@@ -169,7 +170,7 @@ flowchart TB
 
 ### 5. 装饰类：注册表
 
-先说清装饰器**接收什么**：紧贴 `def` 的装饰器收到函数对象，紧贴 `class` 的收到类对象；`async def` 也产生函数对象。多层叠放时，外层收到的是**内层装饰器的返回值**，不一定仍是函数（§6 的 `property` / `staticmethod` 就会改变它）。装饰器语法只能写在函数或类定义前，但其**返回值**可以是任何对象：`@property` 返回描述符；`@functools.lru_cache` 返回带 `cache_info()` 的可调用对象；默认的 `@dataclass` 原地改造并返回原类，`slots=True` 则返回新类。
+装饰器**接收什么**：紧贴 `def` 的装饰器收到函数对象，紧贴 `class` 的收到类对象；`async def` 也产生函数对象。多层叠放时，外层收到的是**内层装饰器的返回值**，不一定仍是函数（§6 的 `property` / `staticmethod` 就会改变它）。装饰器语法只能写在函数或类定义前，但其**返回值**可以是任何对象：`@property` 返回描述符；`@functools.lru_cache` 返回带 `cache_info()` 的可调用对象；默认的 `@dataclass` 原地改造并返回原类，`slots=True` 则返回新类。
 
 装饰器的参数可以是类，返回原类不变、只做登记，就是第一章的 `registered`：
 
@@ -187,7 +188,7 @@ def registered(name):
 
 ### 6. 装饰方法时的叠放顺序：与描述符的交互
 
-装饰器应用在**类体执行时**，此时 `def` 产生的还是普通函数（[《对象模型与协议》的「类也是对象：`type` 创建类」一节](/python-object-model-and-protocols.html#1-类也是对象type-创建类)），描述符协议要等到属性访问时才起作用。这决定了几件事：
+装饰器应用在**类体执行时**，此时 `def` 产生的还是普通函数（[《对象模型与协议》的「类也是对象：`type` 创建类」一节](/python-object-model-and-protocols.html#1-类也是对象type-创建类)），描述符协议要等到属性访问时才起作用。
 
 ```python title='@classmethod 与 @log_call 的叠放顺序'
 class Runner:
@@ -195,6 +196,8 @@ class Runner:
     @log_call                  # 先应用：包装的是普通函数，wrapper 还是普通函数
     def create(cls): ...       # 再应用 classmethod：把 wrapper 包成 classmethod 对象
 ```
+
+**说明**：
 
 - 对这种只会调用 `func(*args)` 的通用包装器，`log_call` 放在 `classmethod`/`staticmethod`/`property` **下面**最稳妥，让它先拿到普通函数。反过来包 `classmethod` 或 `property`，包装器拿到不可直接调用的描述符，会报错。`staticmethod` 从 Python 3.10 起可直接调用，所以反序在某些类访问中能跑，但包装结果变成普通函数后，实例访问又会多绑定一个 `self`，不再保留静态方法的语义。
 - `wrapper(*args, **kwargs)` 的 `args[0]` 是 `self`/`cls`——因为 `wrapper` 作为普通函数放在类上，本身就是非数据描述符，绑定后 `self` 会正常传入。这是函数式装饰器能"透明"用于方法的原因。
@@ -223,7 +226,7 @@ def async_log_call(func):
 
 [《代码如何被执行》](/python-execution-model-code-objects-functions-and-frames.html)说普通函数调用创建一次执行，返回时退出活动调用栈。生成器则可以在 `yield` 处**挂起**，下次 `next()` 时从原地恢复。
 
-先把两个词说白：**帧**就是一次执行的“活动记录”——这次执行的局部变量、以及执行到了哪一条指令；**挂起**是指函数走到 `yield` 处停下来，把值交给调用方，但这份活动记录保留，下次 `next()` 从暂停点继续，局部变量还是刚才的值。普通帧退出调用栈后，如果仍被 traceback 或调试器引用，也不一定立即释放；生成器的不同在于它保留了**可继续执行**的状态。`runner.py` 的 `Runner.stream` 用它实现流式输出。
+**帧**就是一次执行的“活动记录”——这次执行的局部变量、以及执行到了哪一条指令；**挂起**是指函数走到 `yield` 处停下来，把值交给调用方，但这份活动记录保留，下次 `next()` 从暂停点继续，局部变量还是刚才的值。普通帧退出调用栈后，如果仍被 traceback 或调试器引用，也不一定立即释放；生成器的不同在于它保留了**可继续执行**的状态。`runner.py` 的 `Runner.stream` 用它实现流式输出。
 
 > [!NOTE] 与 Java 对照：yield 与惰性迭代
 > Java 的 `Iterator`、`Stream` 也能惰性地产生值，但没有 Python 这种生成器函数语法；手写迭代器通常把进度保存在对象字段，Python 则替开发者保留暂停的帧。Java `switch` 表达式中的 `yield` 是提交分支结果，不是暂停函数。两边的惰性数据源都可能持有文件等资源，不能把消费结束当成自动关闭的保证。
@@ -250,17 +253,18 @@ print(next(g))                                  #   resume / 2
 next(g)                                         #   end → StopIteration；状态变为 GEN_CLOSED
 ```
 
-把这段执行画成状态变化，关键不在于“函数被调用了几次”，而在于**同一份执行状态被恢复了几次**：
+这段执行要看的不是“函数被调用了几次”，而是**同一份执行状态被恢复了几次**：
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：stream 生成器的创建、两次挂起与耗尽
 flowchart TB
     C["<b>g = stream()</b><br/>GEN_CREATED：函数体尚未运行"]
-    C -- "第一次 next(g)" --> R1["GEN_RUNNING<br/>打印 start，执行到 yield 1"]
+    C -- "第一次 next(g)" --> R1["<b>GEN_RUNNING</b><br/>打印 start，执行到 yield 1"]
     R1 -- "向调用方交出 1" --> S1["<b>GEN_SUSPENDED</b><br/>保留帧状态，停在第一个 yield"]
-    S1 -- "第二次 next(g)" --> R2["GEN_RUNNING<br/>从暂停点继续，打印 resume"]
+    S1 -- "第二次 next(g)" --> R2["<b>GEN_RUNNING</b><br/>从暂停点继续，打印 resume"]
     R2 -- "yield 2，交出 2" --> S2["<b>GEN_SUSPENDED</b><br/>同一份帧状态，停在第二个 yield"]
-    S2 -- "第三次 next(g)" --> END["打印 end，函数体结束<br/>向调用方抛 StopIteration"]
+    S2 -- "第三次 next(g)" --> END["<b>函数体结束</b><br/>• 打印 end<br/>• 向调用方抛 StopIteration"]
     END --> CLOSED["<b>GEN_CLOSED</b><br/>g.gi_frame 为 None"]
 ```
 
@@ -354,7 +358,7 @@ del r                     #   close file   —— 引用计数归零时，生成
 %% 图：生成器正常耗尽、提前 break 与显式关闭的资源路径
 flowchart TB
     OPEN["<b>next(r) 后进入 reader</b><br/>资源已获取，停在 yield"]
-    OPEN -- "继续消费直到结束" --> FIN["执行 finally<br/>释放资源"]
+    OPEN -- "继续消费直到结束" --> FIN["<b>执行 finally</b><br/>释放资源"]
     OPEN -- "break，且 r 仍被引用" --> HOLD["<b>只退出消费循环</b><br/>生成器仍挂起，资源仍被持有"]
     HOLD -- "r.close()" --> EXIT["在暂停点注入 GeneratorExit"]
     EXIT --> FIN
@@ -397,19 +401,20 @@ finally:
 
 这里展示控制流，省略了特殊方法查找细节：真实的 `with` 在管理器的**类型**上取 `__enter__`、`__exit__`，并在进入块体前保存退出方法，而不是走实例字典里的同名属性。PEP 343 的展开采用 try / except / finally；若把 `finally` 错换成 `else`，块内 `return` 或 `break` 时就会漏掉退出动作。
 
-把这段展开按"块怎么结束"分成几条路径，`__exit__` 被调用几次、收到什么参数、异常最后去了哪里就一目了然：
+按"块怎么结束"分，这段展开有几条路径，区别在 `__exit__` 被调用几次、收到什么参数、异常最后去了哪里：
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：with 语句的执行路径：__enter__、块的四种结束方式与 __exit__ 的返回值
 flowchart TB
     S["manager = resource()"] --> EN{"manager.__enter__() 抛异常？"}
-    EN -- "是" --> P0["异常直接向外传播<br/>__exit__ 不被调用"]
+    EN -- "是" --> P0["<b>进入失败</b><br/>• 异常直接向外传播<br/>• __exit__ 不被调用"]
     EN -- "否" --> BODY["执行块体 use(value)"]
     BODY -- "正常结束、return、break、continue" --> X0["__exit__(None, None, None)"]
-    X0 --> C0["按原来的方式继续：<br/>执行下一句或完成 return / break"]
+    X0 --> C0["<b>按原来的方式继续</b><br/>执行下一句或完成 return / break"]
     BODY -- "块内抛异常 exc" --> X1["__exit__(type(exc), exc, tb)"]
     X1 --> T{"__exit__ 返回真值？"}
-    T -- "是" --> SUP["异常被抑制<br/>块后的代码照常执行"]
+    T -- "是" --> SUP["<b>异常被抑制</b><br/>块后的代码照常执行"]
     T -- "否（False / None）" --> RE["异常继续向外传播"]
 ```
 
@@ -518,8 +523,6 @@ class Runner:
         yield from self.model.generate(batch)
 ```
 
-现在可以按时间顺序，用前六篇的机制精确描述它的每一步——导入、帧、异常传播、对象创建、属性查找、协议、生成器与上下文管理器。
-
 ### 1. 导入阶段
 
 某个模块执行 `import runner`（或 `from runner import Runner`）：
@@ -590,8 +593,6 @@ class Runner:
 
    记录完整 traceback 后原样重抛（[《异常处理与失败传播》的「记录并重抛：`raise` 与 `raise exc` 的区别」一章](/python-exceptions-and-failure-propagation.html#六记录并重抛raise-与-raise-exc-的区别)）；再向上由 Worker 主循环决定重试、降级还是退出。
 
-五个阶段对应的机制：
-
 | 阶段 | 机制 | 章节 |
 | :--- | :--- | :--- |
 | 导入 | finder/loader、`sys.modules`、顶层代码执行、装饰器注册 | 上篇四、四 |
@@ -603,8 +604,6 @@ class Runner:
 Table: 五个阶段对应的机制
 
 ### 6. 从追踪到工程建议
-
-上面的追踪也解释了为什么下面这些常见建议是对的：
 
 - **减少导入副作用**。顶层代码在 `import` 时执行，时机由导入顺序决定。把"定义类、注册名字"留在顶层，把"加载模型、初始化 CUDA、建立连接"放进显式调用的函数。
 - **入口文件要薄**。被当作脚本运行的文件不要包含会被别处导入的定义，否则会出现 `__main__`/模块名双重导入。
@@ -624,8 +623,6 @@ Table: 五个阶段对应的机制
 | <span style="white-space:nowrap">上下文管理器</span> | `__enter__` / `__exit__` 绑定到代码块；`@contextmanager` 把异常 `throw` 进 `yield` |
 
 Table: 装饰器、生成器与上下文管理器的要点
-
-回到开头那三行代码：
 
 | 开头的写法 | 背后的机制 | 在哪一节 |
 |---|---|---|

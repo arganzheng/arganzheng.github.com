@@ -37,8 +37,6 @@ Table: 本文的章节安排
 
 ## 二、模块是对象，包是带 `__path__` 的模块
 
-先说两个词：
-
 - **模块（module）**：一个 `.py` 文件。
 - **包（package）**：一个装着若干模块的目录，目录里放一个 `__init__.py`。包的用处是给模块分层起名——`mypackage.model` 读作"`mypackage` 目录下的 `model.py`"。
 
@@ -121,6 +119,7 @@ print(list(json.__dict__)[:6])
 把这七步画成流程，能看清两处分支：缓存命中时直接跳到第 7 步，第 3 步全部落空时抛错；还有一条列表里没写的失败路径——顶层代码执行时抛异常，导入系统会把第 5 步登记的模块从 `sys.modules` 删掉，下次 `import` 会重新执行一遍，而不是拿到一个半成品：
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：import mypackage.model 的执行流程：查缓存、导入父包、查找、先登记后执行
 flowchart TB
     S["import mypackage.model"] --> C{"1. sys.modules 里<br/>有 mypackage.model？"}
@@ -133,10 +132,10 @@ flowchart TB
     MK --> REG["5. sys.modules#91;name#93; = module<br/>此时模块的 __dict__ 几乎是空的"]
     REG --> EX["6. loader.exec_module：执行顶层代码"]
     EX -- "执行完毕" --> BIND
-    EX -- "顶层代码抛异常" --> DEL["从 sys.modules 删除该模块<br/>异常传给执行 import 的那一行"]
+    EX -- "顶层代码抛异常" --> DEL["<b>导入失败</b><br/>• 从 sys.modules 删除该模块<br/>• 异常传给执行 import 的那一行"]
 ```
 
-有三点决定了后面几节的全部内容：
+**说明**：
 
 - **第 1 步**说明同一个模块名在一个进程里只执行一次。注册表、单例、模块级缓存都依赖这一点（第七章）。
 - **第 5 步在第 6 步之前**。模块在顶层代码执行完之前就已经在 `sys.modules` 里了，此时它是一个"部分初始化"的模块。循环导入之所以表现为 `AttributeError`/`ImportError: cannot import name`，就是有人在这个窗口期拿到了它（第八章）。
@@ -182,7 +181,7 @@ ModuleSpec(name='json',
 
 四个字段依次是：模块叫什么、由谁加载（`loader`）、从哪来（`origin`）、如果是包则子模块去哪找（`submodule_search_locations`，也就是 `__path__` 的来源）。
 
-查找分三层，每一层都是"问一圈，谁认领归谁"。下图是全貌，后面按层展开：
+查找分三层，每一层都是"问一圈，谁认领归谁"：
 
 ```mermaid
 %% 图：一条 import 语句经过的三层查找，以及每条路径最后由哪个 loader 加载
@@ -269,7 +268,7 @@ print(m.BYTECODE_SUFFIXES)     # ['.pyc']                                    →
 print(m.EXTENSION_SUFFIXES)    # ['.cpython-312-darwin.so', '.abi3.so', '.so'] → ExtensionFileLoader
 ```
 
-这张表说明了一件初学者容易漏掉的事：**`import` 能导入的不只是 `.py` 文件。** 同一条 `import foo`，目录里是 `foo.py` 就编译执行它；是 `foo.cpython-312-darwin.so`（Linux 上是 `foo.cpython-312-x86_64-linux-gnu.so`）就把它当作**扩展模块**（extension module）加载——一个用 C / C++ 编译出来的共享库。
+从这张表可以看出，**`import` 能导入的不只是 `.py` 文件。** 同一条 `import foo`，目录里是 `foo.py` 就编译执行它；是 `foo.cpython-312-darwin.so`（Linux 上是 `foo.cpython-312-x86_64-linux-gnu.so`）就把它当作**扩展模块**（extension module）加载——一个用 C / C++ 编译出来的共享库。
 
 亲手做一个最小的扩展模块。`foo.c` 只提供一个返回 42 的函数 `bar`：
 
@@ -490,7 +489,7 @@ foo                            ExtensionFileLoader  /tmp/ext/foo.cpython-312-dar
 
 Table: sys.path 的五个组成部分
 
-真正制造差异的是 `sys.path[0]`。规则是：
+真正制造差异的是 `sys.path[0]`：
 
 | 启动方式 | `sys.path[0]` | `__name__` | `__package__` |
 | :--- | :--- | :--- | :--- |
@@ -534,12 +533,12 @@ sys.path[0] = '/.../proj'
 relative import ok
 ```
 
-差别的机制：
+**说明**：
 
 - **相对导入依赖 `__package__`**。`from .core import x` 被解析成 `__package__ + ".core"`。作为脚本运行时 `__package__` 是 `None`，解释器不知道"当前包"是谁，于是报错。`python -m` 则是先把 `myproject.cli` 当作一个**模块**找到（走第四章的全部流程，因此需要 `myproject` 可导入），再把它当作 `__main__` 执行，`__package__` 由此得到正确的值。
 - **`sys.path[0]` 是脚本目录，会制造"意外可导入"**。在 `cli.py` 里写 `import core`（绝对导入一个叫 `core` 的顶层模块）用第一种方式能成功——因为 `src/myproject/` 恰好在 `sys.path[0]`。但这个模块的名字是 `core` 而不是 `myproject.core`；一旦别处以 `myproject.core` 导入同一个文件，它会被**第二次执行**，得到两个互不相认的模块。
 
-第二点值得单独演示，因为它是"注册表里出现重复项"和"`isinstance` 莫名其妙为 False"的常见根源。一个脚本 `app.py` 通过装饰器注册 `Runner`，同时它又被别的模块按模块名导入：
+第二点是"注册表里出现重复项"和"`isinstance` 莫名其妙为 False"的常见根源。一个脚本 `app.py` 通过装饰器注册 `Runner`，同时它又被别的模块按模块名导入：
 
 ```python title='app.py 既作脚本运行又被按模块名导入'
 # app.py

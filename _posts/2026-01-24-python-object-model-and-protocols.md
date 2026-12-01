@@ -73,19 +73,20 @@ class Runner:
 [《模块与导入系统》](/python-modules-and-the-import-system.html)解释了它被 `import` 时发生了什么，[《异常处理与失败传播》](/python-exceptions-and-failure-propagation.html)解释了异常怎么传播；本篇解释对象这一侧：`Runner(model)` 创建实例、`runner.model` 读取属性、`runner(batch)` 触发 `__call__`。`with` 和 `runner.stream(batch)` 的生成器留给[《装饰器、生成器与上下文管理器》](/python-decorators-generators-and-context-managers.html)。
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：Runner 从定义到调用：哪些发生在导入时，哪些发生在使用时
 flowchart TB
     subgraph DEFINE["定义阶段：首次导入执行模块代码时"]
-        BODY["<b>执行 class Runner 的类体</b><br/>def 创建函数对象，写进类命名空间"]
+        BODY["<b>执行 class Runner 的类体</b><br/>• def 创建函数对象<br/>• 写进类命名空间"]
         CLS["<b>元类创建类对象</b><br/>默认由 type 处理方法与描述符"]
-        REG["<b>应用 registered 装饰器</b><br/>登记类对象，再把结果绑定到 Runner"]
+        REG["<b>应用 registered 装饰器</b><br/>• 登记类对象<br/>• 再把结果绑定到 Runner"]
         BODY --> CLS --> REG
     end
     subgraph USE["使用阶段：每次创建或调用时"]
-        OBJ["<b>Runner(model)</b><br/>__new__ 创建实例，__init__ 写入状态"]
+        OBJ["<b>Runner(model)</b><br/>• __new__ 创建实例<br/>• __init__ 写入状态"]
         CALL["<b>runner(batch)</b><br/>类型上的 __call__ → with → model(batch)"]
-        GEN["<b>runner.stream(batch)</b><br/>绑定方法，调用后只创建生成器"]
-        NEXT["<b>next(g) / for</b><br/>恢复帧，运行到 yield，再次挂起"]
+        GEN["<b>runner.stream(batch)</b><br/>• 绑定方法<br/>• 调用后只创建生成器"]
+        NEXT["<b>next(g) / for</b><br/>• 恢复帧<br/>• 运行到 yield<br/>• 再次挂起"]
         OBJ --> CALL
         OBJ --> GEN --> NEXT
     end
@@ -94,7 +95,7 @@ flowchart TB
 
 图从**模块代码已经开始执行**的地方接[《模块与导入系统》](/python-modules-and-the-import-system.html)。源码和函数体的编译发生在此前；执行 `class`、应用装饰器、调用 `Runner(model)` 都不是重新编译。装饰器表达式 `registered("runner")` 在类体执行前求值，得到的装饰器在类对象创建后应用，[《装饰器、生成器与上下文管理器》的「装饰器」一章](/python-decorators-generators-and-context-managers.html#二装饰器用闭包和描述符改写调用路径)会把这两个时机分开。
 
-先区分链路上的对象，再看它们如何协作。下表说的是运行中的对象；除了 code object 可写入 `.pyc`，它们不是磁盘上的另一份代码文件。
+下表列的是链路上运行中的对象；除了 code object 可写入 `.pyc`，它们不是磁盘上的另一份代码文件。
 
 | 对象 | 什么时候产生 | 保存在哪里 | Java 对照 |
 | :--- | :--- | :--- | :--- |
@@ -150,7 +151,12 @@ print(type(Runner.__dict__["run"]))       # <class 'function'>       类里存�
 Runner = type("Runner", (object,), {"run": lambda self, batch: batch})
 ```
 
-两个事实值得记住：**类的 `__dict__` 里存的方法就是普通函数对象**（后面 §5 解释它如何变成"方法"）；**类由 `type` 创建**，所以替换 `type` 为自定义元类就能干预类的创建——`nn.Module` 没有用元类，但许多 ORM、配置框架和 `abc.ABC` 用了。元类的用法在[《Python 的动态机制及工程实践》](/python-reflection-metaprogramming-and-plugin-architecture.html)展开，这里只需知道它是 `class` 语句的第 2 步。
+由这两段代码得到两个事实：
+
+1. **类的 `__dict__` 里存的方法就是普通函数对象**（后面 §5 解释它如何变成"方法"）。
+2. **类由 `type` 创建**，所以替换 `type` 为自定义元类就能干预类的创建——`nn.Module` 没有用元类，但许多 ORM、配置框架和 `abc.ABC` 用了。
+
+元类的用法在[《Python 的动态机制及工程实践》](/python-reflection-metaprogramming-and-plugin-architecture.html)展开，这里只需知道它是 `class` 语句的第 2 步。
 
 > [!NOTE] 与 Java 对照：类对象与实例
 > Java 的 `Runner.class` 得到 `Class<Runner>`，`new Runner(...)` 创建实例；Python 的 `Runner` 本身就是可调用的类对象，默认由 `type` 创建。两边都有类的运行时信息，但 Python 的类体是会执行的代码：里面的赋值、`def` 和装饰器会在执行类定义时产生对象，而不是每次创建实例时重做。
@@ -173,7 +179,7 @@ print(Demo.__dict__["value"], Demo.value, obj.value)   # 10 10 20
 
 这里的 `value` 是普通类属性，所以赋值 `obj.value = 20` 写的是实例字典，类属性不受影响；遇到 `property` 等数据描述符或自定义 `__setattr__` 时，写入会被接管。反过来，可变的类属性会被所有实例共享——`class Bad: items = []` 之后 `a.items.append(1)` 会让 `b.items` 也变成 `[1]`，因为没有任何赋值发生在实例上，`a.items` 读到的是类字典里的同一个列表。需要每实例独立的可变状态，在 `__init__` 里创建。
 
-把前一个例子里的引用画出来，`obj.value = 20` 并不是把类里的 `10` 改成了 `20`：
+`obj.value = 20` 并不是把类里的 `10` 改成了 `20`，前一个例子里的引用关系是：
 
 ```mermaid
 %% 图：普通同名属性分别存放在实例字典和类字典
@@ -190,7 +196,7 @@ flowchart TB
 
 ### 3. 属性查找算法：`object.__getattribute__`
 
-先补一个马上要用到的词：**MRO（Method Resolution Order，方法解析顺序）就是查找类属性时依次检查哪些类**，不只用于找方法。单继承时很好理解：
+**MRO（Method Resolution Order，方法解析顺序）就是查找类属性时依次检查哪些类**，不只用于找方法。单继承时很好理解：
 
 ```python title='先看单继承的 MRO：当前类、父类、object'
 class Base:
@@ -207,7 +213,7 @@ print(Child().value)                           # 10：Child 没有，再找 Base
 
 这里先按 `Child → Base → object` 的顺序逐个查类的 `__dict__` 就够了；多继承时如何排出这个顺序，以及 `super()` 怎么沿它继续找，放在本章 §8 展开。**MRO 决定类之间的先后，下面的算法决定类属性和实例属性谁优先。**
 
-现在可以给出核心算法。`obj.attr` 默认调用 `type(obj).__getattribute__(obj, "attr")`，对普通对象它的逻辑是：
+`obj.attr` 默认调用 `type(obj).__getattribute__(obj, "attr")`，对普通对象它的逻辑是：
 
 ```python title='object.__getattribute__ 的等价伪代码：六步查找顺序'
 MISSING = object()                              # 与合法的类属性值 None 区分
@@ -356,13 +362,14 @@ print(Runner3.__dict__["run"].__get__(r3, Runner3))                    # 手工�
 绑定方法是一个小对象，持有实例（`__self__`）和原函数（`__func__`），调用时把 `__self__` 塞到第一个参数位置。`self` 不是关键字，只是这个协议约定的第一个参数。
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：同一函数通过两个实例读取时，绑定方法分别持有谁
 flowchart TB
-    F["<b>类字典中的 run 函数</b><br/>Runner3.__dict__#91;'run'#93;，只有一份"]
-    A["<b>a = Runner3()</b><br/>读取 a.run，触发函数的 __get__"]
-    B["<b>b = Runner3()</b><br/>读取 b.run，触发函数的 __get__"]
-    MA["<b>绑定方法 a.run</b><br/>__self__ → a，__func__ → run"]
-    MB["<b>绑定方法 b.run</b><br/>__self__ → b，__func__ → run"]
+    F["<b>类字典中的 run 函数</b><br/>• Runner3.__dict__#91;'run'#93;<br/>• 只有一份"]
+    A["<b>a = Runner3()</b><br/>• 读取 a.run<br/>• 触发函数的 __get__"]
+    B["<b>b = Runner3()</b><br/>• 读取 b.run<br/>• 触发函数的 __get__"]
+    MA["<b>绑定方法 a.run</b><br/>• __self__ → a<br/>• __func__ → run"]
+    MB["<b>绑定方法 b.run</b><br/>• __self__ → b<br/>• __func__ → run"]
     A --> MA
     B --> MB
     MA -- "__func__" --> F
@@ -401,7 +408,7 @@ print(hasattr(classmethod, "__set__"), hasattr(staticmethod, "__set__"), hasattr
 
 Table: 函数、classmethod、staticmethod、property 的 __get__ 行为
 
-从这张表能直接推出三者的用法：
+**说明**：
 
 - **`classmethod` 的价值在于 `cls` 是"实际被调用的那个类"**。`Sub.c()` 和 `Sub().c()` 都返回 `Sub`，不是 `K`。这让它成为替代构造函数的标准写法：
 
@@ -501,7 +508,7 @@ def __getattr__(self, name):
 flowchart TB
     W["<b>self.linear = nn.Linear(4, 4)</b>"] --> SET["__setattr__ 识别 Module"]
     SET -- "登记 linear" --> STORE["<b>self.__dict__['_modules']</b><br/>linear → Linear 子模块"]
-    R["<b>读取 self.linear</b>"] --> LOOK["默认属性查找<br/>类和实例字典没有 linear"]
+    R["<b>读取 self.linear</b>"] --> LOOK["<b>默认属性查找</b><br/>类和实例字典没有 linear"]
     LOOK -- "AttributeError 后兜底" --> GET["__getattr__('linear')"]
     GET -- "查注册表" --> STORE
     STORE --> RESULT["返回同一个 Linear 子模块"]
@@ -526,14 +533,15 @@ def __call__(cls, *args, **kwargs):          # 说明创建顺序，不是底层
 如果 `__new__` 返回的不是 `cls` 的实例，`__init__` 不会被调用——这是"工厂类"模式的机制基础。
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：类调用与实例调用的两条不同路径
 flowchart TB
     C["<b>Runner(model)</b><br/>调用类对象"] --> T["元类 type.__call__"]
-    T --> N["Runner.__new__<br/>分配并返回对象 obj"]
+    T --> N["<b>Runner.__new__</b><br/>分配并返回对象 obj"]
     N --> CHECK{"obj 是 Runner 的实例？"}
-    CHECK -- "是" --> INIT["按 obj 的实际类型调用 __init__<br/>初始化后返回 obj"]
-    CHECK -- "否" --> RET["直接返回 obj<br/>不调用 __init__"]
-    O["<b>runner(batch)</b><br/>调用已有实例"] --> CALL["类型上的 Runner.__call__<br/>执行业务逻辑，不是创建 Runner"]
+    CHECK -- "是" --> INIT["<b>调用 __init__</b><br/>• 按 obj 的实际类型调用<br/>• 初始化后返回 obj"]
+    CHECK -- "否" --> RET["<b>直接返回 obj</b><br/>不调用 __init__"]
+    O["<b>runner(batch)</b><br/>调用已有实例"] --> CALL["<b>类型上的 Runner.__call__</b><br/>• 执行业务逻辑<br/>• 不是创建 Runner"]
 ```
 
 两条路径里都有 `__call__`，但接收者不同：前者由元类负责造实例，后者由实例的类型负责执行模型调用。
@@ -574,7 +582,7 @@ print([k.__name__ for k in Run.__mro__])   # ['Run', 'Logging', 'Metrics', 'Base
 print(Run().run())                         # ['base', 'metrics', 'logging']
 ```
 
-把这次调用按时间画出来：调用沿 MRO 往下走到 `Base`，返回值再沿原路往回传，每一层在**拿到下一层的结果之后**才 `append`，所以最先追加的是离 `Base` 最近的 `Metrics`：
+调用沿 MRO 往下走到 `Base`，返回值再沿原路往回传，每一层在**拿到下一层的结果之后**才 `append`，所以最先追加的是离 `Base` 最近的 `Metrics`：
 
 ```mermaid
 %% 图：协作式 super() 的调用链：沿 MRO 向下调用，结果向上返回
@@ -623,7 +631,7 @@ class InferenceRunner:
         self.tokenizer = tokenizer
 ```
 
-组合的依赖是显式的（构造参数），可以注入替身，不依赖 MRO 和 `super()` 协议。选择规则：
+组合的依赖是显式的（构造参数），可以注入替身，不依赖 MRO 和 `super()` 协议。
 
 | 关系 | 方式 |
 | :--- | :--- |
@@ -654,7 +662,7 @@ Table: 继承与组合的选择规则
 
 Table: 语法到特殊方法的映射
 
-有一个规则与第二章的属性查找不同：**特殊方法由解释器直接在类型上查找，跳过实例字典**。
+与第二章的属性查找不同，**特殊方法由解释器直接在类型上查找，跳过实例字典**。
 
 ```python title='特殊方法在类型上查找：实例上的 __call__ 被跳过'
 class C:
@@ -765,8 +773,6 @@ print(User.__hash__)     # None
 | 对象协议 | 语法交给类型上的特殊方法；特殊方法跳过实例字典 |
 
 Table: 对象模型与对象协议的要点
-
-回到开头那三行代码：
 
 | 开头的写法 | 背后的机制 | 在哪一节 |
 |---|---|---|

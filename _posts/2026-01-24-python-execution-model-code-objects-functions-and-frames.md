@@ -49,7 +49,7 @@ flowchart TB
     CO -- "执行 def" --> FN["函数对象"]
     FN -- "每次调用" --> FR["执行帧（frame）"]
     FR -- "读一个名字（作用域与闭包）" --> LEGB["名称解析与闭包"]
-    FR -- "import torch（模块与导入系统）" --> IMP["finder / loader<br/>查找并加载模块"]
+    FR -- "import torch（模块与导入系统）" --> IMP["<b>finder / loader</b><br/>查找并加载模块"]
     IMP -- "执行顶层代码" --> EFFECT["注册表、类定义生效"]
     FR -- "出错（异常处理与失败传播）" --> EXC["异常沿帧链向上传播"]
 ```
@@ -124,8 +124,6 @@ class Runner:
 4. `for out in runner.stream(batch)` 创建生成器，逐步暂停与恢复；
 5. 任何一步抛出异常，异常沿执行帧向上传播，途经 `__exit__` 和调用方的 `try/except`。
 
-五步分别在哪一篇讲：
-
 | 步骤 | 讲它的那一篇 |
 | :--- | :--- |
 | 编译成字节码、执行顶层代码、调用时创建帧 | 本篇 |
@@ -145,11 +143,11 @@ Python 源码在运行前会先被编译成字节码，解释器执行的是字�
 以一个定义了 `add(x, y)`、随后调用 `add(1, 2)` 的脚本为例，CPython 在进程启动后分两步处理：先编译，再执行。
 
 ```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 220, "rankSpacing": 30, "curve": "linear"}}}%%
+%%{init: {"flowchart": {"wrappingWidth": 440, "rankSpacing": 30, "curve": "linear"}}}%%
 %% 图：CPython 从源码编译到函数调用的执行链路
 flowchart TB
     subgraph COMPILE["编译：脚本启动 / 首次导入源码模块时"]
-        SRC["<b>源码 .py</b><br/>def add(x, y): …<br/>add(1, 2)"]
+        SRC["<b>源码 .py</b><br/>• def add(x, y): …<br/>• add(1, 2)"]
         AST["<b>抽象语法树 AST</b>"]
         CO["<b>模块 code object</b><br/>常量表里包含 add 的 code object"]
         SRC -- "parser：解析" --> AST
@@ -157,8 +155,8 @@ flowchart TB
     end
     subgraph EXEC["解释器：在帧中执行字节码，维护调用栈"]
         MOD["<b>模块执行帧</b><br/>开始执行顶层代码"]
-        FN["<b>add 函数对象</b><br/>__code__ 指向已编译的函数体<br/>__globals__ 指向模块字典"]
-        FR["<b>add 的执行帧</b><br/>局部变量 x = 1、y = 2<br/>执行函数体，返回 3"]
+        FN["<b>add 函数对象</b><br/>• __code__ 指向已编译的函数体<br/>• __globals__ 指向模块字典"]
+        FR["<b>add 的执行帧</b><br/>• 局部变量 x = 1、y = 2<br/>• 执行函数体，返回 3"]
         MOD -- "执行 def：创建函数对象，绑定 add" --> FN
         FN -- "执行 add(1, 2)：每次调用创建新帧" --> FR
     end
@@ -240,7 +238,7 @@ print(type(c))                                    # <class 'code'>
 print(c.co_varnames, c.co_argcount, c.co_consts)  # ('x', 'y') 2 (None,)
 ```
 
-这里需要分清几个概念，后面每一章都会用到：
+源代码、code object、函数对象、执行帧是四种不同的形态，后面每一章都会用到：
 
 | 形态 | 是什么 | 什么时候产生 | 保存在哪里 | Java 对照 |
 | :--- | :--- | :--- | :--- | :--- |
@@ -403,9 +401,8 @@ print("  取了两个值之后停在：第", gen.gi_frame.f_lineno, "行，局�
   取了两个值之后停在：第 32 行，局部变量 {'n': 2}
 ```
 
-两段输出各画成一张图。
-
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：装饰器让调用栈多一层：左边不加装饰器，右边加了 @logged，handle 与模块顶层之间多出 wrapper 的帧
 flowchart LR
     subgraph PLAIN["不加装饰器"]
@@ -414,7 +411,7 @@ flowchart LR
     end
     subgraph DECO["加了 @logged"]
         direction TB
-        D1["<b>handle 原函数的帧</b><br/>request_id = 42"] -- "f_back" --> D2["<b>wrapper 的帧</b><br/>args = (42,)<br/>fn = 原来的 handle"] -- "f_back" --> D3["模块顶层的帧"]
+        D1["<b>handle 原函数的帧</b><br/>request_id = 42"] -- "f_back" --> D2["<b>wrapper 的帧</b><br/>• args = (42,)<br/>• fn = 原来的 handle"] -- "f_back" --> D3["模块顶层的帧"]
     end
     PLAIN ~~~ DECO
 
@@ -425,11 +422,12 @@ flowchart LR
 装饰之后，名字 `handle` 指向的其实是 `wrapper`，调用要先进 `wrapper` 的帧，再由它调原函数。报错时 traceback 里多出来的那一行 `wrapper` 就是黄色这一帧（[《装饰器、生成器与上下文管理器》的「装饰器」一章](/python-decorators-generators-and-context-managers.html#二装饰器用闭包和描述符改写调用路径)）。
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：生成器的帧不随返回销毁：每次 next() 让同一帧从上次的 yield 继续，跑到下一个 yield 再停住
 flowchart TB
-    G0["<b>gen = countdown(3)</b><br/>造出生成器对象和它的帧，函数体一行都没执行<br/>帧里：n = 3"]
-    G0 -- "next(gen)" --> G1["<b>跑到 yield 停住，交出 3</b><br/>帧里：n = 3，停在 yield 那一行"]
-    G1 -- "next(gen)" --> G2["<b>从 yield 接着跑，n -= 1，再到 yield 停住，交出 2</b><br/>帧里：n = 2，停在 yield 那一行"]
+    G0["<b>gen = countdown(3)</b><br/>• 造出生成器对象和它的帧，函数体一行都没执行<br/>• 帧里：n = 3"]
+    G0 -- "next(gen)" --> G1["<b>跑到 yield 停住，交出 3</b><br/>• 帧里：n = 3<br/>• 停在 yield 那一行"]
+    G1 -- "next(gen)" --> G2["<b>从 yield 接着跑，n -= 1，再到 yield 停住，交出 2</b><br/>• 帧里：n = 2<br/>• 停在 yield 那一行"]
     G2 -- "继续 next(gen) …" --> G3["<b>循环结束，函数体跑完</b><br/>抛出 StopIteration，帧销毁"]
 ```
 
