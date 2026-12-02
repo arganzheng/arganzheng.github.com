@@ -5,7 +5,7 @@ title: "Transformer 原理与实现（02）：一个 token 的旅程——训练
 subtitle: "The Dynamic View: What Happens to a Token During Training and During Inference"
 tags: [Transformer, LLM, AI, AI-Infra]
 catalog: true
-updated: 2026-12-01
+updated: 2026-12-02
 ---
 
 > **本篇在系列中的位置。** 《Transformer 原理与实现》系列的第二篇。[《Transformer 长什么样》](/transformer-architecture-from-a-sentence-to-the-next-token.html)给了静态结构，本篇讲 token 怎么流过它：训练侧的 teacher forcing 与反向，推理侧的 prefill、decode 与 KV cache；[《手搓 GPT（上）：nanoGPT model.py 逐行解析》](/nanogpt-model-py-line-by-line.html)把这两条动态线对应到 nanoGPT 的代码。完整地图见[总纲](/transformer-and-llm-structure-implementation-and-evolution.html)。
@@ -240,6 +240,57 @@ if pos + B * T + 1 > len(data):
 Table: 取 batch 的两种方式对比
 
 语料小、要反复训练很多遍时，随机起点写起来最省事，每次切出的段也不一样。语料大到只过一遍左右时，顺序切段能保证每个 token 都用到一次、不重复。本文和[《手搓 GPT（下）》](/nanogpt-train-py-and-training-a-model-that-writes.html)用的都是随机起点。
+
+### 5. 语料的准备、段的边界与 B、T 的大小
+
+**语料在训练前已经编码成 token 编号。** 整份语料先用 tokenizer 编码一次，存成一个整数数组；训练循环只从这个数组里切段，不再接触文字，所以本章的图里画的都是编号。nanoGPT 的 `prepare.py` 把编码结果写成 `train.bin`（一个 `uint16` 数组），`get_batch` 每次从这个文件里切（[《手搓 GPT（下）》的「数据：`prepare.py` 把文本变成整数」一章](/nanogpt-train-py-and-training-a-model-that-writes.html#二数据preparepy-把文本变成整数)）。
+
+语料有多篇文档时，各篇编码后首尾相接，每篇末尾加一个分隔 token。用 GPT-2 的 tokenizer（tiktoken 的 `gpt2` 编码）处理两篇只有一句话的文档 `The cat sat on the mat.` 和 `The dog chased the cat.`，得到 15 个编号：
+
+| 数组下标 | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| token | The | cat | sat | on | the | mat | . | 分隔 | The | dog | chased | the | cat | . | 分隔 |
+| 编号 | 464 | 3797 | 3332 | 319 | 262 | 2603 | 13 | 50256 | 464 | 3290 | 26172 | 262 | 3797 | 13 | 50256 |
+
+Table: 两篇文档编码后接成一个数组
+
+**说明**：
+
+- 分隔 token 是 GPT-2 词表的最后一个，编号 50256，nanoGPT 处理 OpenWebText 的 `prepare.py` 在每篇文档后面加一个。
+- 同一个词是同一个编号：两个 `cat` 都是 3797，句首的 `The` 都是 464；`the` 和 `The` 是两个 token（262 和 464）。
+
+**段的边界不看句子，也不看文档。** 在上面的数组里取 $$T = 5$$、起点是下标 4 的一段，切出下标 4～9 的 6 个 token：
+
+| 这一段里的第几个 token | 0 | 1 | 2 | 3 | 4 | 5 |
+|---|---:|---:|---:|---:|---:|---:|
+| 切出来的 6 个 token | the | mat | . | 分隔 | The | dog |
+| 输入：前 5 个 | the | mat | . | 分隔 | The | |
+| 目标：后 5 个 | | mat | . | 分隔 | The | dog |
+
+Table: 一段数据从句子中间开始，跨过两篇文档的边界
+
+**说明**：
+
+- 这一段从第一句的中间开始，到第二句的中间结束，还跨过了文档边界。随机起点和顺序切段都是按下标切，切到哪里算哪里。
+- 这样做不影响训练：每个位置的任务都是「根据这一段里它前面的 token 预测下一个」，这个任务不要求前文是完整的句子。段开头的位置前文短，预测得差一些、loss 高一些，这就是[本章第 2 节](#2-teacher-forcing一次前向t-个训练信号)那张表里前文长度为 1、2 的样本。
+- 跨文档的位置同理：分隔 token 之后的 `The`，前文与它无关，相当于一篇新文档的开头。位置 2 的目标是分隔 token，模型从这类样本里学到一篇文档在哪里结束。
+- 要求样本完整的是微调：对话、指令数据一条就是一个样本，按样本组 batch，短的样本补 padding，padding 的位置不算 loss。
+
+**B 和 T 的大小由显存和算力决定，没有固定的公式。** 两个数各自影响的东西：
+
+- **$$T$$**：上限是模型的上下文长度，预训练通常取满（[本章第 3 节](#3-训练时的-t-与推理时的上下文长度)）。$$T$$ 越大，一段里前文长的样本越多；attention 的算量按 $$T^2$$ 增长。
+- **$$B$$**：一步处理 $$B \times T$$ 个位置，loss 和梯度是这些位置的平均。$$B$$ 越大，梯度里的随机波动越小，一步占的显存和时间也越多（[本文「为反向保存的东西：激活值」一节](#3-为反向保存的东西激活值)：激活值的占用正比于 $$B \times T$$）。
+- **显存放不下想要的 $$B$$ 时用梯度累积**：连续算几个小 batch，梯度加在一起再更新一次，效果相当于一个大 batch（[《手搓 GPT（下）》的「训练循环：逐行」一章](/nanogpt-train-py-and-training-a-model-that-writes.html#九训练循环逐行)）。
+
+| 配置 | $$B$$ | $$T$$ | 一次更新用到的 token 数 |
+|---|---:|---:|---:|
+| 本文的玩具模型 | 2 | 5 | 10 |
+| nanoGPT 莎士比亚字符级（`config/train_shakespeare_char.py`） | 64 | 256 | 16,384 |
+| nanoGPT 复现 GPT-2 small（`config/train_gpt2.py`，8 张卡） | 12，累积 5 × 8 = 40 个 batch | 1024 | 491,520 |
+
+Table: 三种配置的 B、T 与一次更新用到的 token 数
+
+复现 GPT-2 small 时，一张卡放不下更大的 $$B$$，每个 batch 只有 12 段；靠 8 张卡各累积 5 个 batch，一次更新用到约 49 万个 token。
 
 ## 三、loss 与反向
 

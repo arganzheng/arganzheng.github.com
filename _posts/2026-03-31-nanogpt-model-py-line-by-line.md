@@ -6,7 +6,7 @@ subtitle: "Building GPT by Hand, Part 1: Every Line of nanoGPT's model.py"
 tags: [Transformer, LLM, AI, AI-Infra, PyTorch]
 catalog: true
 date: 2026-03-31 12:00:00
-updated: 2026-11-18
+updated: 2026-12-02
 ---
 
 > **本篇在系列中的位置。** 《Transformer 原理与实现》系列里，[《Transformer 长什么样》](/transformer-architecture-from-a-sentence-to-the-next-token.html)的结构图与[《一个 token 的旅程》](/transformer-token-journey-training-and-inference.html)的两条动态线，在这里落成 nanoGPT `model.py` 的 330 行；[《手搓 GPT（下）：nanoGPT train.py 与训一个会续写的模型》](/nanogpt-train-py-and-training-a-model-that-writes.html)写训练循环并真正训一个模型，文末的 GPT-2 / Llama 对照表是[《现代 LLM 结构（01）：从 GPT-2 到 Llama——五处改动与参数量》](/gpt2-to-llama-five-changes-and-parameter-count.html)的起点。完整地图见[总纲](/transformer-and-llm-structure-implementation-and-evolution.html)。
@@ -131,6 +131,50 @@ class LayerNorm(nn.Module):
 
 [`forward`](#ln-fwd) 直接调 `F.layer_norm`：对最后一维（`self.weight.shape` = `(ndim,)`）归一化，$$\epsilon = 10^{-5}$$ 防止除零。注意归一化是**每个 token 自己**做——输入 `[B, T, d]`，沿 `d` 那一维算均值和方差，`B × T` 个 token 各算各的。
 
+这个类自己不做归一化的计算。它只保存两组参数 `weight`、`bias`，[`forward`](#ln-fwd) 把输入和参数交给 PyTorch 的函数 `F.layer_norm`，计算在那个函数里完成（PyTorch 内部用 C++ 实现）。调用时传了五个参数：
+
+| 参数 | 传入的值 | 含义 |
+|---|---|---|
+| `input` | `[B, T, d]` 的张量 | 要归一化的数据 |
+| `normalized_shape` | `self.weight.shape`，即 `(ndim,)` | 在最后一维的 `ndim` 个数上求均值和方差 |
+| `weight` | `self.weight` | $$\gamma$$，归一化之后逐元素相乘 |
+| `bias` | `self.bias`，可以是 `None` | $$\beta$$，最后加上；`None` 就不加 |
+| `eps` | `1e-5` | $$\epsilon$$，加在方差上防止除零 |
+
+Table: forward 传给 F.layer_norm 的五个参数
+
+`F.layer_norm` 里面做的计算，用 PyTorch 写出来是三行。下面用《Transformer 长什么样》手算过的 $$x = (2, 4, 4, 6)$$ 对照：
+
+```python title="F.layer_norm 做的计算：手写三行与它对照"
+import torch
+from torch.nn import functional as F
+
+x = torch.tensor([2., 4., 4., 6.])
+weight = torch.ones(4)
+bias = torch.zeros(4)
+
+# !ref lnh-mean
+mean = x.mean(-1, keepdim=True)
+# !ref lnh-var
+var = x.var(-1, keepdim=True, unbiased=False)
+# !ref lnh-y
+y = (x - mean) / torch.sqrt(var + 1e-5) * weight + bias
+
+print(y)
+print(F.layer_norm(x, weight.shape, weight, bias, 1e-5))
+```
+
+```text title="输出（PyTorch 2.2.2，CPU）：两行相同"
+tensor([-1.4142,  0.0000,  0.0000,  1.4142])
+tensor([-1.4142,  0.0000,  0.0000,  1.4142])
+```
+
+**说明**：
+
+- [`mean`](#lnh-mean)：沿最后一维求均值，这里是 4。
+- [`var`](#lnh-var)：沿最后一维求方差，这里是 2。`unbiased=False` 表示除以 $$d$$，不是 $$d - 1$$。
+- [`y`](#lnh-y)：减均值、除以标准差、乘 `weight`、加 `bias`，得到 $$(-1.41, 0, 0, 1.41)$$，和 `F.layer_norm` 的结果一致。
+
 ## 三、`CausalSelfAttention`：48 行装下一整个 Attention 子层
 
 ```python title='CausalSelfAttention 全文'
@@ -249,6 +293,52 @@ Table: 手写 attention 的五行与六步手算的对应
 Table: CausalSelfAttention.forward 每一行之后的形状（GPT-2 small）
 
 形状只在中间一段变成四维：进来是 `[B, T, 768]`，出去还是 `[B, T, 768]`。$$T = 1024$$ 时那张 `[B, 12, T, T]` 的分数表每个序列有 1260 万个数，手写路径要把它真的造出来，Flash 路径不造。
+
+### 6. Dropout：三处，默认关闭
+
+`__init__` 里 `# regularization` 下面的两行建了两个 `nn.Dropout`。Dropout 是一种正则化手段：训练时把输入里的每个数以概率 $$p$$ 置成 0，没被置 0 的乘以 $$1 / (1 - p)$$；`eval()` 模式下输入原样通过。
+
+```python title="nn.Dropout 在训练模式和 eval 模式下的输出"
+import torch
+import torch.nn as nn
+
+torch.manual_seed(0)
+drop = nn.Dropout(0.5)
+x = torch.ones(8)
+
+drop.train()
+print(drop(x))
+
+drop.eval()
+print(drop(x))
+```
+
+```text title="输出（PyTorch 2.2.2，CPU）"
+tensor([2., 0., 0., 2., 2., 0., 0., 2.])
+tensor([1., 1., 1., 1., 1., 1., 1., 1.])
+```
+
+**说明**：
+
+- 训练模式下 8 个数里有 4 个被置 0，剩下的 4 个从 1 变成 2（乘 $$1 / (1 - 0.5)$$），总和仍是 8。放大是为了让输出的平均大小和不做 dropout 时一样，`eval()` 时就不用再调整。
+- 每次前向置 0 的位置都重新随机抽。模型不能依赖某几个固定的数，过拟合因此减轻（[《深度学习基础（07）：正则化与泛化——为什么参数比样本多却不过拟合》](/regularization-and-generalization.html)）。
+- `eval()` 模式下输出和输入相同，所以推理时 dropout 不起作用。
+
+`model.py` 里 dropout 一共出现在三处，用的是同一个概率 `config.dropout`：
+
+| 位置 | 代码 | 被随机置 0 的是什么 |
+|---|---|---|
+| embedding 之后 | `GPT` 里的 `transformer.drop` | token 向量加位置向量得到的 `[B, T, d]` |
+| attention 的权重 | 手写路径的 `attn_dropout`<br/>Flash 路径的 `dropout_p` 参数 | softmax 之后的权重表 `[B, nh, T, T]` |
+| 子层输出加回残差流之前 | attention 子层的 `resid_dropout`<br/>`MLP` 的 `dropout` | `c_proj` 的输出 `[B, T, d]` |
+
+Table: model.py 里 dropout 出现的三处
+
+Dropout 不是必须的：
+
+- `GPTConfig.dropout` 的默认值是 0.0。$$p = 0$$ 时 `nn.Dropout` 原样返回输入，上面三处都不起作用。
+- `train.py` 里这个配置项的注释是 `for pretraining 0 is good, for finetuning try 0.1+`。预训练的语料很大，每段数据只见到一两遍，不容易过拟合；语料小、同一批数据反复训练很多遍时才需要它。`config/train_shakespeare_char.py` 训练的语料只有约 100 万个字符，用的是 0.2。
+- GPT-2 原版在这三处用的都是 0.1。Llama 系列预训练不用 dropout，Hugging Face 的 `LlamaConfig` 里 `attention_dropout` 默认是 0.0。
 
 ## 四、`MLP` 与 `Block`
 
