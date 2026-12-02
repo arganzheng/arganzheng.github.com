@@ -102,25 +102,38 @@ super().__setattr__("_modules", {})
 `Net()` 构造完之后，打印实例的 `__dict__` 有哪些键：
 
 ```python title='Net 实例的 __dict__ 里有什么'
-from pprint import pprint
-
-pprint([key for key in vars(net) if "hook" not in key], width=80, compact=True)
-print(sum("hook" in key for key in vars(net)))
+for key in vars(net):
+    print(key)
 print(list(net._modules.keys()), list(net._parameters.keys()), list(net._buffers.keys()))
 print('embed' in vars(net), 'n_blocks' in vars(net))
 ```
 
 ```text title='输出'
-['training', '_parameters', '_buffers', '_non_persistent_buffers_set',
- '_modules', 'n_blocks']
-12
+training
+_parameters
+_buffers
+_non_persistent_buffers_set
+_backward_pre_hooks
+_backward_hooks
+_is_full_backward_hook
+_forward_hooks
+_forward_hooks_with_kwargs
+_forward_hooks_always_called
+_forward_pre_hooks
+_forward_pre_hooks_with_kwargs
+_state_dict_hooks
+_state_dict_pre_hooks
+_load_state_dict_pre_hooks
+_load_state_dict_post_hooks
+_modules
+n_blocks
 ['embed', 'blocks', 'drop', 'head'] [] []
 False True
 ```
 
 **说明**：
 
-- `__dict__` 一共 18 个键。名字里带 `hook` 的 12 个（十一张 hook 表加一个标志位）第六章再讲，这里只列其余 6 个。
+- `__dict__` 一共 18 个键。名字里带 `hook` 的 12 个是十一张 hook 表加一个标志位，第六章讲。
 - `__dict__` 里没有 `embed`、`blocks`、`drop`、`head` 这四个键。它们被放进了 `_modules` 这张表。
 - `n_blocks` 是一个整数，留在 `__dict__` 里，是普通属性。
 - `Net` 自己的 `_parameters` 和 `_buffers` 是空的。它的 243 个参数都在子模块的表里。
