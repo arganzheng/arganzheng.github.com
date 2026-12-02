@@ -481,7 +481,7 @@ class GPT(nn.Module):
 
 ### 3. 两种初始化
 
-[`self.apply(self._init_weights)`](#gpt-init) 对每个子模块调一次 [`_init_weights`](#initweights)：所有 `Linear` 与 `Embedding` 的权重从 $$\mathcal{N}(0, 0.02^2)$$ 采样，bias 置 0。0.02 是 GPT-2 论文的数（$$1/\sqrt{d}$$ 量级，《[深度学习基础（05）：训练为什么不稳定——初始化、归一化与残差](/initialization-normalization-and-residual.html)》讲初始化的方差怎么定）。[《一个 token 的旅程》的「形状从头到尾」一节](/transformer-token-journey-training-and-inference.html#5-前向形状从头到尾)里那个"随机初始化 loss ≈ $$\ln V$$"就靠它——初始化太大 logits 就会很极端。
+[`self.apply(self._init_weights)`](#gpt-init) 对每个子模块调一次 [`_init_weights`](#initweights)：所有 `Linear` 与 `Embedding` 的权重从 $$\mathcal{N}(0, 0.02^2)$$ 采样，bias 置 0。0.02 是 GPT-2 论文的数（$$1/\sqrt{d}$$ 量级，《[深度学习基础（05）：训练为什么不稳定——初始化、归一化与残差](/initialization-normalization-and-residual.html)》讲初始化的方差怎么定）。[《一个 token 的旅程》的「前向：batch → logits」一节](/transformer-token-journey-training-and-inference.html#3-前向batch--logits)里那个"随机初始化 loss ≈ $$\ln V$$"就靠它——初始化太大 logits 就会很极端。
 
 然后[对所有 `c_proj.weight` 再来一次](#gpt-scaled)，标准差改成 $$0.02 / \sqrt{2L}$$。为什么？`c_proj` 是每个子层**写回残差流**的那个矩阵（attention 的 $$W_O$$ 与 FFN 的第二个矩阵）。$$L$$ 层有 $$2L$$ 个子层往残差流里加东西。独立的随机量相加，方差相加：如果每份写回的量方差都是 $$\sigma^2$$，$$2L$$ 份加完方差是 $$2L\sigma^2$$，标准差放大 $$\sqrt{2L}$$ 倍。把写回矩阵的标准差除以 $$\sqrt{2L}$$，每份方差变成 $$\sigma^2 / 2L$$，$$2L$$ 份加起来回到 $$\sigma^2$$，与只加一份时相同。GPT-2 small 的 $$L = 12$$，$$2L = 24$$，`c_proj` 的标准差是 $$0.02 / \sqrt{24} = 0.0041$$；不缩放的话，24 份加完残差流的标准差会是一份的 $$\sqrt{24} \approx 4.9$$ 倍。这是 GPT-2 论文里的一句话，nanoGPT 忠实实现了它；[「残差流」一节](/transformer-architecture-from-a-sentence-to-the-next-token.html#1-残差流)说残差流上"每次修正量都比主干小得多"，这就是保证它的手段。
 
