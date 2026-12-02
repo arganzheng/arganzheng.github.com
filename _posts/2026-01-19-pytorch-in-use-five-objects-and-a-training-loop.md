@@ -5,7 +5,7 @@ title: "算法工程师的工具箱（03）：PyTorch 使用层（上）——�
 subtitle: "PyTorch in Use, Part 1: Five Objects and a Twenty-Line Training Loop"
 tags: [AI, LLM, PyTorch, Python]
 catalog: true
-updated: 2026-09-20
+updated: 2026-12-02
 ---
 
 PyTorch 的使用层只需要掌握五个对象：
@@ -140,22 +140,23 @@ loss.backward()                 # 报错：图已释放。要再算得重新前�
 下图是前向时 Autograd 记下的图：矩形是 Tensor，圆角是记下的反向节点；实线是前向数据流，虚线是 `backward()` 走的路。
 
 ```mermaid
-%% 图：loss = (w·x − 1)² 的计算图——矩形是 Tensor，圆角是反向节点，虚线是 backward 走的路
+%% 图：\(L = (wx - 1)^2\) 的计算图——矩形是 Tensor，圆角是反向节点，虚线是 backward 走的路
 flowchart TB
-    W["w = 3（leaf，requires_grad=True）"]
-    X["x = 2（不求导，不入图）"]
-    mul(["MulBackward：∂/∂w = x = 2"])
-    sub(["SubBackward：∂/∂u = 1"])
-    pw(["PowBackward：∂/∂v = 2v = 10"])
-    acc(["AccumulateGrad → w.grad += 20"])
-    U["u = w·x = 6"]
-    V["v = u − 1 = 5"]
-    L["loss = v² = 25"]
+    W["$$w = 3$$（leaf，requires_grad=True）"]
+    X["$$x = 2$$（不求导，不入图）"]
+    mul(["MulBackward：$$\partial u/\partial w = x = 2$$"])
+    sub(["SubBackward：$$\partial v/\partial u = 1$$"])
+    pw(["PowBackward：$$\partial L/\partial v = 2v = 10$$"])
+    acc(["AccumulateGrad：w.grad += 20"])
+    U["$$u = wx = 6$$"]
+    V["$$v = u - 1 = 5$$"]
+    L["$$L = v^2 = 25$$（代码里的 loss）"]
     W --> mul
     X --> mul
     mul --> U --> sub --> V --> pw --> L
-    pw -.->|"grad = 1 × 10"| sub
-    sub -.->|"10 × 1"| mul
+    L -.->|"起点：$$\partial L/\partial L = 1$$"| pw
+    pw -.->|"1 × 10 = 10"| sub
+    sub -.->|"10 × 1 = 10"| mul
     mul -.->|"10 × 2 = 20"| acc
     acc -.-> W
     classDef tensor fill:#e3f2fd,stroke:#1565c0,color:#222
@@ -166,7 +167,7 @@ flowchart TB
     class X const
 ```
 
-`loss = (w·x − 1)²` 的计算图。前向从上往下算出 25，同时每个运算记下自己的反向节点；`backward()` 从 loss 沿虚线往回走，每经过一个节点乘上它的局部导数。
+前向从上往下算出 25，同时每个运算记下自己的反向节点；`backward()` 从 loss 沿虚线往回走，每经过一个节点乘上它的局部导数。
 
 `w.grad = 20` 是链式法则（《[算法工程师的数学（07）：导数、梯度与链式法则——softmax 的梯度与策略梯度](/derivatives-gradients-chain-rule-and-policy-gradient.html)》）一步步乘出来的。把 $$L = (wx - 1)^2$$ 看成三层函数的复合：$$u = wx$$，$$v = u - 1$$，$$L = v^2$$。每一层对自己输入的导数：
 
@@ -182,7 +183,14 @@ $$
 \frac{\partial L}{\partial w} = \frac{\partial L}{\partial v} \cdot \frac{\partial v}{\partial u} \cdot \frac{\partial u}{\partial w} = 10 \times 1 \times 2 = 20
 $$
 
-图 3 虚线上的数字就是这三次相乘：从 loss 出发带着 1，过 `PowBackward` 乘 10，过 `SubBackward` 乘 1，过 `MulBackward` 乘 2，到 `w` 时是 20，`AccumulateGrad` 把它加进 `w.grad`。第二次 `backward` 报错是因为默认反向后释放图以省显存——每次前向建一张新图，这就是"动态图"的含义。Autograd 引擎怎么实现、每个算子的 backward 函数在哪，属于《PyTorch 深度实践》的[《自动求导与动态计算图》](/pytorch-autograd-and-dynamic-computation-graph.html)。
+图 3 虚线上的数字就是这三次相乘，再加一个起点：
+
+1. 起点是 1。这个 1 是 $$\partial L / \partial L$$，loss 对它自己的导数，任何量对自己的导数都是 1。它不表示 loss 是常数：常数的导数是 0，loss 随 $$w$$ 变化才有后面的梯度。`loss.backward()` 不带参数时用的就是这个 1，等价于 `loss.backward(torch.tensor(1.0))`。
+2. 过 `PowBackward` 乘 10，得到 $$\partial L / \partial v = 10$$。
+3. 过 `SubBackward` 乘 1，得到 $$\partial L / \partial u = 10$$。
+4. 过 `MulBackward` 乘 2，得到 $$\partial L / \partial w = 20$$，`AccumulateGrad` 把它加进 `w.grad`。
+
+第二次 `backward` 报错是因为默认反向后释放图以省显存——每次前向建一张新图，这就是"动态图"的含义。Autograd 引擎怎么实现、每个算子的 backward 函数在哪，属于《PyTorch 深度实践》的[《自动求导与动态计算图》](/pytorch-autograd-and-dynamic-computation-graph.html)。
 
 ## 四、nn.Module
 

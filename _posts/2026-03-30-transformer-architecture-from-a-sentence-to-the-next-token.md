@@ -409,7 +409,7 @@ GPT-2 的 `n_positions = 1024`，所以表有 1024 行；行数和上下文长�
 
 位置表只覆盖训练过的行数，RoPE 按位置现算旋转角度，没有表行数这道硬上限。但用 RoPE 的模型上下文也不能无限长，限制来自另外三处：
 
-1. **训练时见过多长。** 训练数据是一段一段送进模型的，每段的 token 数有一个上限，这个上限就是训练长度（[《一个 token 的旅程》的「训练时的 T 与推理时的上下文长度」一节](/transformer-token-journey-training-and-inference.html#3-训练时的-t-与推理时的上下文长度)）。模型只见过训练长度以内的位置差。Llama-3-8B 用 8K 上下文训练，直接拿去处理 32K 的输入，程序能跑，效果没有保证。模型标称的上下文长度（8K、128K）指的是训练覆盖到的长度。
+1. **训练时见过多长。** 训练数据是一段一段送进模型的，每段的 token 数有一个上限，这个上限就是训练长度（[《一个 token 的旅程》的「训练时的 T 与推理时的上下文长度」一节](/transformer-token-journey-training-and-inference.html#7-训练时的-t-与推理时的上下文长度)）。模型只见过训练长度以内的位置差。Llama-3-8B 用 8K 上下文训练，直接拿去处理 32K 的输入，程序能跑，效果没有保证。模型标称的上下文长度（8K、128K）指的是训练覆盖到的长度。
 2. **算量。** attention 的算量和 $$T \times T$$ 权重表随 $$T^2$$ 增长（第六章第 6 节）。
 3. **显存。** 推理时每个处理过的 token 都要留着它的 K、V（[《一个 token 的旅程》的「KV cache」一章](/transformer-token-journey-training-and-inference.html#六kv-cache为什么旧-token-不用重算)），占用随 $$T$$ 线性增长。
 
@@ -607,7 +607,7 @@ Table: 随机 q、k 的点积标准差随 d 按 √d 增长；除以 √d 后回
 
 mask 把"看未来的 token"的分数设成 $$-\infty$$，softmax 后权重为 0。为什么要禁止看未来？因为模型的任务是**预测下一个 token**：如果算第 3 个位置的输出时允许看到第 4 个 token，模型直接把它抄过来就是标准答案，什么都学不到。
 
-原因在训练方式（[《一个 token 的旅程》的「Teacher forcing」一节](/transformer-token-journey-training-and-inference.html#2-teacher-forcing一次前向t-个训练信号)）：训练时一句话的 $$T$$ 个位置**同时**各预测自己的下一个 token（一次前向算 $$T$$ 个 loss），mask 保证第 $$i$$ 个位置只用了前 $$i$$ 个 token 的信息，这样训练时的每个位置和推理时"只有前文"的情形完全一致。这也是它叫 **causal**（因果）attention、模型叫 decoder-only 的原因：只往一个方向看。第五章那个"换序实验"里去掉了 mask，所以输出严格只是换位置；加上 mask 之后，位置就有了"先后"的意义——但 mask 只告诉模型"谁在左边"，不告诉它"谁在左边第几个"，位置编码仍然不可少。
+原因在训练方式（[《一个 token 的旅程》的「Teacher forcing」一节](/transformer-token-journey-training-and-inference.html#6-teacher-forcing一次前向t-个训练信号)）：训练时一句话的 $$T$$ 个位置**同时**各预测自己的下一个 token（一次前向算 $$T$$ 个 loss），mask 保证第 $$i$$ 个位置只用了前 $$i$$ 个 token 的信息，这样训练时的每个位置和推理时"只有前文"的情形完全一致。这也是它叫 **causal**（因果）attention、模型叫 decoder-only 的原因：只往一个方向看。第五章那个"换序实验"里去掉了 mask，所以输出严格只是换位置；加上 mask 之后，位置就有了"先后"的意义——但 mask 只告诉模型"谁在左边"，不告诉它"谁在左边第几个"，位置编码仍然不可少。
 
 ### 6. 多头：12 个头各看各的
 
