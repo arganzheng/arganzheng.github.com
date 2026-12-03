@@ -1126,7 +1126,7 @@ y = torch.ones(3)
 z = x + y
 ```
 
-`at::native::add` 构造 TensorIterator：对齐 `(2,3)` 与 `(3)`，让 `y` 以 stride 为 0 的方式参与遍历（不复制数据，与[《Tensor 与内存布局》第十一章「Broadcasting：不复制数据的逻辑扩展」](/pytorch-tensor-and-memory-layout.html#十一broadcasting不复制数据的逻辑扩展)里的 `expand()` 同机制）；检查 dtype 提升；检测输入是否连续，选择快速路径或通用 stride 路径；按块划分后调用 CPU 向量化 Kernel 或 launch CUDA Kernel。
+meta 函数配置 TensorIterator 时，把 `(2,3)` 与 `(3)` 对齐，让 `y` 以 stride 为 0 的方式参与遍历（不复制数据，与[《Tensor 与内存布局》第十一章「Broadcasting：不复制数据的逻辑扩展」](/pytorch-tensor-and-memory-layout.html#十一broadcasting不复制数据的逻辑扩展)里的 `expand()` 同机制）。
 
 广播后 `y` 的元数据变为 `shape=(2,3) stride=(0,1)`，于是每个输出位置读到的 `x` / `y` 存储偏移如下：
 
