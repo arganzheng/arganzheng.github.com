@@ -1,0 +1,362 @@
+# Series: registry and mechanics
+
+Read when: adding, moving, splitting, renumbering or re-dating a series post; creating a series;
+writing a recap (「系列总结与通关自测」); touching a roadmap post's 系列总览 table; or needing a
+per-series convention (labs, pins, numbering) that the front matter does not show.
+
+Facts that live in the repo are not repeated here. Read them there:
+
+- Key, name, overview URL, `roadmap`, `number`, `shared_with`, `slides`, `level`:
+  `_data/series.yml` (field meanings in its header). Maps: `_data/roadmaps.yml`.
+- Members, order, dates, counts: `series:` / `date:` front matter of `_posts/*.md`.
+- Derived data (`count`, `planned`, `body_planned`, `hours`, `status`, `posts`, `maps`,
+  `site.data.series_index`, `/series.html`, `/series-map.json`): header of
+  `_plugins/series_pages.rb`.
+
+## Membership and titles
+
+- Membership is front matter, never prose: `series: <key>`, `<key>` an entry of
+  `_data/series.yml`. New series: add the key to `_data/series.yml` first.
+- Members are ordered by date. The overview post is not a member: no `series:` key.
+- Title form: `系列名（NN）：副标题`. Nav / TOC show the part after `）：`.
+- Do not hand-write a series nav quote or a 「系列目录」 (also not in the recap / 收尾篇): the
+  layouts generate them from `series:` (`series-nav.html` top box, `series-toc.html` bottom
+  box, `series-side.html` 「本系列」 list, `post-pager.html`).
+- The top box keeps class `.series-nav`: the WeChat export and annotations exclude by it.
+- The bottom box keeps its 上一篇 / 下一篇 line although the pager repeats it: the two boxes
+  must look alike.
+
+## Roadmaps and `/series.html`
+
+- `/series.html` is one plain tree (learning map → series → posts, native `<details>`). Keep it
+  plain: no cards, no per-series pages, no badges on list pages.
+- `number:` in `series.yml` is pure metadata (ordinal inside the map). The L0–L7 layers stay in
+  the roadmap posts as content.
+- The three roadmap posts' 系列总览 tables are rendered from data: each row is
+  `{% include series-row.html key=… layer=… [note=…] [cols=…] %}`. Never hand-write 篇数 / 时长
+  (or the Infra map's 「合计约 N 小时」 sentence, which is Liquid too).
+- 篇数 / 时长 count body posts only (recap excluded; 450 字/min over CJK chars + ASCII words,
+  code included). The maps say so.
+- A map's reading order = the order of the `series-row.html key="…"` rows in its roadmap post
+  (fallback: own `number`, then shared). To reorder series, reorder the rows.
+- `status` 完结 = the last post by date is the `-series-recap-and-self-test` one. Only then does
+  the last post's 下一篇 become 下一个系列.
+- A series whose overview is unpublished renders as grey 即将发布 text; never link a future
+  post by hand. Roadmaps do link forward to series published later (established convention).
+- Python / PyTorch / Transformer / 现代 LLM 结构 live in the Infra map and are `shared_with`
+  the algorithm map (listed there unnumbered).
+- `coding-interview` is on no map on purpose; only its overview's last paragraph points to the
+  maps. 开源贡献 is 横切 (贡献者路径), not 选修; the only 选修 is `ml-compilers`.
+
+## Dates
+
+- Post dates encode the reading order of the three maps. Permalinks are `/:title.html`, so
+  dates are free to move. Publication order = reading order.
+- Order: 全栈地图 (01-01, pinned) → 算法地图 → Infra 地图 → 应用地图 → the series, with the two
+  maps' series interleaved only at the shared ones: algorithm L0, L1 → Infra Python → C++ →
+  PyTorch → L2, L3 → Transformer + 现代 LLM 结构 → 预训练 → 后训练 → 实验方法论 (one 导读) →
+  L6 → L7 → GPU Kernel → HF 源码 → LoRA → 通信 → 大规模训练 → vLLM → RL → 扩散 → 平台 → 开源贡献
+  → the seven application series (L1 → L7) → `ml-compilers`. `coding-interview` sits in
+  2025-12, before the maps, so the 2026 timeline is untouched.
+- Keep a series contiguous (daily posts are fine): overview, then body posts, then the recap on
+  the last body day. Do not interleave two series.
+- Inserting a series means re-dating (and renumbering in `series.yml`) every later series so
+  the order holds; already-live posts then go offline until their new date (the author
+  accepted up to 12 days for 平台 / 开源贡献).
+- A series cannot start before its version pin's tag date (vLLM series: v0.27.1 tagged
+  2026-08-11, so the series is daily from 08-11).
+- Several posts on one day: order them with `date: YYYY-MM-DD HH:MM:SS` (no offset needed:
+  `_plugins/local_dates.rb` reads a zero-offset `date:` / `updated:` as `site.timezone` wall
+  clock). A filename-only date is 00:00 local.
+- When the next series' overview shares the day with the previous series' last post, give the
+  overview `date: … 22:00:00` (pretraining overview).
+- A post that links forward to later-dated series carries `updated:` (coding-interview overview
+  and posts 14–19).
+
+## Adding, moving, splitting, renaming posts
+
+- Adding a body post to a series: renumber later titles, the recap's NN, add a row to the
+  recap's tables, and fix in-text 「第 X 篇」 references, the overview (主线 figure, tables,
+  reading guide, 分章导读), the deck and pointers from other series.
+- Title / URL / content must agree. A slug follows its title; no slug is untouchable.
+- Renaming a post that has engagement: add `redirect_from: <old url>` and
+  `comments_path: <old url>`. `comments_path` is the data key for the Discussion (划线评论
+  included), D1 views / 点赞 / 分享 / reactions and the dashboard (read as
+  `page.comments_path | default: page.url`).
+- Deleted / merged posts so far: the merged 量化 post's URL is a `redirect_from` on the PTQ
+  post (`efficient-inference` 03); the dissolved vLLM 14 and the old Python 01 上 / 下 URLs
+  have no redirect, on the author's instruction. Either way, rewrite every link to the old
+  URL to the new location.
+- Splitting a post is a pure move: body text untouched, chapters renumbered, each part gets
+  its own 总览 / 小结 / 自测, 「第X章」 references across parts become
+  `[上篇第N章](/slug.html#anchor)`. kramdown ids: strip backticks and punctuation, spaces →
+  `-`, lowercase. The 下 / 中 part is a new file on the same date with a later time (12:00 /
+  20:00); old slugs go to `redirect_from:` on the 上篇.
+- Split rule: one post answers one question a reader arrives with; mechanisms that cannot be
+  explained apart stay together; dependencies point only to earlier posts; length is a
+  result, not a criterion.
+- Companion script names / numbers in the labs repo do not change when posts are split or
+  renumbered.
+- Several agents push to master in parallel; after a renumbering, check a post's 「第 N 篇」
+  set against origin/master before pushing.
+
+## Recap post: 「系列总结与通关自测」
+
+- Every series ends with one. File
+  `_posts/<last-post-date>-<series-key>-series-recap-and-self-test.md`, `date: <same day>
+  20:00:00`. The file-name suffix is what marks a series 完结 and excludes the post from 篇数 /
+  时长.
+- Title `系列名（NN）：系列总结与通关自测`, NN = body posts + 1. Tags copied from the overview.
+- Fixed structure:
+  1. intro with three `[^q0–2]` questions;
+  2. `## 一、总览`: one table 篇 | 问题 | 一句话结论 | 必记, + 章节安排;
+  3. `## 二、逐篇回顾`: per post 核心问题 / 结论 / 必记 / 常见误解;
+  4. `## 三、贯穿全系列的几条线` + concept table; at most one Mermaid, only for real
+     dependencies between quantities;
+  5. `## 四、常见误区` table;
+  6. `## 五、通关自测`: A 判断与计算 10 · B 跨篇综合 5 · C 面试题 6–8 (答案要点 / 追问方向 /
+     好答案与一般答案的区别) · D 掌握判据;
+  7. `## 六、下一步`;
+  8. footnotes.
+- 「二、逐篇回顾」 must answer, per post, the questions the overview's 分章导读 raises for that
+  post: copy the questions into the 核心问题 cell and give the checkable answer.
+- 「六、下一步」 is one section (no separate 七、延伸阅读): an opening paragraph naming the layer
+  the series covers; one bullet per adjacent topic deliberately left out (what it is, what this
+  series does with it instead, a link to the series that owns it, or no link when none does);
+  the 「本系列在整张地图上的位置（Lx）」 bullet last; closing line `回到总纲：[《…》](…)。`.
+- No 本文小结, no 下一篇, no lab. Every number comes from the series' own posts.
+- The last body post has no 「系列总结」 section (its 本文小结 stays).
+- Every overview has a 分章导读 subsection and a 章节目录 row for the recap.
+
+## Drafting and previewing a series
+
+- Whole series drafted in `_drafts/`: give each draft a provisional `date:` (drafts have no
+  filename date; the nav would order by mtime). Preview with
+  `jekyll build --drafts --future -d /tmp/_site_drafts` + a static server +
+  `SITE=… node tools/check-render.cjs`. Remove `date:` on publish.
+- Future-dated posts: `jekyll serve --future --port 4001 -d /tmp/_site4001`, then
+  `SITE=http://localhost:4001 node tools/check-render.cjs <slug>`.
+- An overview that links future-dated posts fails lychee until those dates; check with a local
+  `--future` build.
+
+## Companion code: `../ai-learning-labs`
+
+- Git repo next to this one, pushed by the user. Directory per series key. Posts refer to it as
+  `ai-learning-labs/<series>/…`.
+- `.venv/` is gitignored (Python 3.12 via `~/.local/bin/python3.12`, torch CPU, numpy,
+  tiktoken, tokenizers). Recreate:
+  `python3.12 -m venv .venv && .venv/bin/pip install -r requirements.txt`.
+- Every script writes its full run to `<series>/expected/<script>.txt`; posts quote those
+  numbers. When a script changes, re-run and refresh `expected/` and the post.
+- Python stdout is block-buffered when redirected: `expected/*.txt` appears only at exit.
+- Hugging Face models: run with `HF_HUB_OFFLINE=1` after the first download (anonymous Hub
+  requests have hung for minutes).
+- Never cite a number that was not run. A post without a run lab has a 「动手（建议）」 section
+  (skeleton + the curves to watch) and takes numbers from papers / tech reports only.
+- The author asked to stop writing companion experiments (RL posts 2–8, application series):
+  such posts end with a prose 实践建议 instead.
+- Honest toy results are kept as teaching points (flow-matching trajectories curvier than DDIM
+  before reflow; a count-based next-token model giving half-recognizable digits).
+- Communication / parallelism toys without a GPU: `torch.distributed` with the `gloo` backend
+  + `mp.spawn(…, nprocs=4)` (real all-reduce / reduce-scatter / all-gather / all-to-all /
+  isend-recv between 4 CPU processes, ~1–2 s a spawn), each checked against a single-process
+  reference; the post's 「亲手验证」 blocks quote `expected/`. Pattern:
+  `large-scale-training/02_parallelism_toys.py`. Use it instead of pseudo-code.
+- Plots: matplotlib SVG via the series' `_plot.py` (Heiti SC, `svg.fonttype none`, 7.6 in
+  wide, constrained layout), copied to `img/in-post/<series>-NN-*.svg`. Subsample or rasterize
+  scatter / quiver so an SVG stays under ~150 KB.
+
+## References between series
+
+- Infra series are independent of each other. Algorithm-map series cite each other through
+  the map's layer structure. Application series link to other series via overviews and maps
+  only.
+- Cite the L0–L2 layers as 「L0 数学系列第 N 篇」 etc., never 「L0 导读第 N 章」 (those chapters
+  no longer exist). Naming rule for pointers: `docs/agents/writing.md`.
+- 现代 LLM 结构 by its current numbers: 02 = Roofline (算量 / 访存, the cost toolbox the later
+  posts share), 04 = Attention / KV, 08 = 投机解码, 09 = 多模态, 10 = 浮点格式. 「04-07」 for
+  量化 is stale: point at 高效推理 03.
+- Quantization lives in `efficient-inference` 03 (and KV 量化 numbers in 05); LoRA lives in the
+  `lora` series. Older LoRA passages elsewhere (L0 03, 工具箱 05, 现代 LLM 结构 投机解码篇,
+  后训练 01, HF 源码 04, vLLM 输入篇) open with a one-line pointer to it: keep them as
+  summaries, do not grow them.
+- L6 `efficient-inference` builds on 现代 LLM 结构 Roofline / 投机解码 / KV and must not
+  re-derive them; L7 `multimodal` builds on its 多模态 post and L3-05 (ViT).
+- vLLM: speculative decoding → 06 §六
+  (`/gpu-execution-kernels-and-graphs.html#六能不能少跑几轮模型-投机解码`); multi-LoRA / 多模态
+  input → 09; sampling / structured output → 10; Multi-GPU → 07; PD 分离 → 08.
+
+## Per-series notes
+
+Only what the repo does not show. Series are named by key.
+
+### `transformer-and-llm`, `modern-llm-architecture`, `pretraining`
+
+- One former series, split in three. Overviews are not members and keep their overview URLs.
+- Recap file names do not match the keys: `…-transformer-principles-series-recap-and-self-test`
+  belongs to `transformer-and-llm`, `…-transformer-and-llm-series-recap-and-self-test` to
+  `modern-llm-architecture`.
+- Every numbered member opens with 「本篇在系列中的位置」.
+- `pretraining` is on the algorithm map only (not shared with Infra). Its cross-references to
+  the cost table name 《现代 LLM 结构》 with the 01–10 numbering.
+- Scripts for all three stay in `ai-learning-labs/transformer-and-llm` (`llm_cost_NN_*.py`,
+  old numbering, e.g. `llm_cost_07_quant_specdec_lora.py`, `llm_cost_09` … `_12` for
+  pretraining).
+
+### Algorithm map: `math-for-ai`, `algorithm-tooling`, `classical-ml`
+
+- Audience: can program, has forgotten university maths. Every concept defined, every claim
+  gets a number from a real model, each post ends with 自测. Depth standard:
+  `docs/agents/writing.md`.
+- L1 does not teach Python itself: Infra Python / PyTorch are its 深入篇.
+- L1 / L2: one CPU script per post in `algorithm-tooling/`, `classical-ml/`; every number and
+  figure comes from them. `classical-ml` 07 / 08 / 09 use a 78-sentence corpus embedded with
+  the locally cached Qwen2.5-0.5B (`_sentences.py`).
+- Slugs with giscus discussions were not renamed when L2 was expanded.
+
+### `post-training`, `efficient-inference`, `multimodal`
+
+- Depth baseline for all L4 / L5 posts (~35K+ chars): every section has a derivation with
+  intermediate steps, a real-model account, the common misconception and the public-recipe form.
+- `post-training`: organised around the RLHF 三件套 (策略 / 奖励 / 参考). Only post 1 has a run
+  lab; posts 2–8 are 推导 → 算账 → 公开配方 with 「动手（建议）」 (a `trl` skeleton). Keep it
+  that way unless a lab is actually run. Labs use `trl` on Qwen2.5-0.5B / 1.5B on MPS
+  (`ptlab.device()`), ~5 s per 4×512 step for a 0.5B full fine-tune.
+- `efficient-inference`: no labs. Time anchors for L6 / L7: nothing later than 2025; model
+  refs up to Qwen2.5-VL / Gemma 3 / BAGEL / gpt-oss.
+- `multimodal`: every body post has a CPU toy `multimodal/NN_*.py`; numbers / figures come
+  from `expected/` and `out/`. The 「动手（建议）」 sections stay for real-model reproduction on
+  a GPU. 06 / 07 / 08 share `_diffusion_toy.py`; 07 / 08 load `out/06_ddpm_model.pt` saved by
+  06 (run 06 first).
+
+### `hf-source-reading`, `lora`
+
+- Their library versions post-date the post dates, so the overview and every body post open
+  with `> **更新 @2026-09-30**：本文对着 …` instead of a 版本说明. Keep that form when
+  refreshing.
+- `lora`: every number comes from `ai-learning-labs/lora/{01_low_rank,02_knobs,03_deploy}.py`
+  (8-thread CPU, Qwen2.5-0.5B + no_robots, the 80-step recipe of `post-training/01_sft.py`).
+  `02_knobs` writes `out/knobs.json`; `img/in-post/lora-*.svg` are plotted from it.
+
+### `python-for-ai-infra`, `cpp-for-ai-infra`
+
+- Python: numbered continuously (no 上 / 下 in titles for 01–06, no 「讲」); overview / recap /
+  deck group the posts into seven 部分. The two former 01 上 / 下 URLs have no `redirect_from` /
+  `comments_path`, on the author's instruction; do not add them.
+- C++: post 1 is split into 「01 上 / 01 下」; 讲 numbering is otherwise unchanged and the
+  recap still says 第一篇 and links both parts.
+
+### `deep-dive-into-vllm`
+
+- Body order follows the overview's 主线. Segment rule: does it change the output? Lossless
+  techniques (speculative decoding) are performance; sampling params and structured output
+  change what is output and sit in the 变化 segment.
+- 变化 segment order is by granularity: request-level first (09 input, 10 output), then
+  deployment-level (11 model, 12 hardware). 09 uses `SupportsLoRA` / `SupportsMultiModal`,
+  explained in place with a forward pointer to 11.
+- If posts move again, sync the overview (主线 Mermaid, 段表, 问题 → 篇 reading guide, 分章导读,
+  q-footnotes), 01's 横切约束 table, the recap, the deck and other series' pointers.
+- 03 是鸟瞰: function-level source detail goes in the mechanism posts; 03 keeps only a folded
+  源码导航 at its end. Posts carry per-post 「本章源码导航」 tables; there is no standalone
+  source walkthrough.
+- Never link `/source-code-request-walkthrough.html`: the post was dissolved and deliberately
+  has no redirect.
+- Anchors into 03: `#3-核心数据对象四个域`,
+  `#24-executorworker-与-modelrunner模型执行的设备抽象`, `#放大同一条生命周期落到组件和关键方法上`.
+- Version plan: stay on v0.27.1. Posts 03 / 06 / 10 carry a `> **版本提示 @2026-11-12**` line
+  under the NOTE; the overview's 版本与硬件基线 lists relevant changes up to v0.32.0. Upgrade
+  the whole series in one pass once Model Runner V1 (`gpu_model_runner.py`) is actually removed
+  (03's ModelRunner section and request-flow zoom, 04 §五.5, 06 §二 and 10 rewritten on V2,
+  light edits elsewhere); each post then gets the `> **更新 @…**` note.
+
+### `rl-post-training-infra`, `diffusion-inference-infra`
+
+- RL: verl is the single deep-dive framework (源码线 + 8 卡实践); slime / AReaL appear only as
+  对照 in post 7. Only post 1 has a companion script (`rl_ledger.py`); posts 2–8 deliberately
+  have none and end with a prose 实践建议.
+- Diffusion: no single deep-dive framework. Mechanisms first; each post ends with an
+  「实现对照」 table over SGLang Diffusion v0.5.19
+  (`../sglang-v0.5.19/python/sglang/multimodal_gen/`), vLLM-Omni v0.28.0
+  (`../vllm-omni-v0.28.0/vllm_omni/diffusion/`), xDiT commit `07572e7` (`../xDiT`; no tags,
+  last commit before the overview's date) and diffusers v0.40.0 (`../diffusers-v0.40.0`).
+  Post 8 walks one request through all three. Only post 1 has a lab (`diffusion_ledger.py`,
+  stdlib). FLOPs use `P_tok` (parameters a token actually passes); MFU default 0.45.
+
+### `coding-interview`
+
+- 01–13 LeetCode-medium pattern posts, structure 识别信号 → 模板 → 3–5 主讲题逐题推演 →
+  变式追问 → 两种语言的坑 → 题单 → 自测 (DP 11 / 12 marked 可选); 14–19 AI-role 手撕.
+- Problem statements are paraphrased, never copied. Selection scores are in
+  `ai-learning-labs/coding-interview/README.md`.
+- Every algorithm snippet is Python and Java in one `<div class="code-tabs" markdown="1">`
+  (Infra post: Python + C++). Code is copied verbatim from the labs, which all have tests
+  (`python/` unittest, `java/` `make test` with `-ea`, `ai/*.py --check` against torch,
+  `infra/` `make run`).
+- Java, in labs files and every `java` fence: google-java-format `--aosp` (4-space indent,
+  one statement per line, blank line between members). For a fence: wrap in
+  `class __W { … }`, format, unwrap, dedent 4; a fence with `...` pseudo-code is hand-formatted
+  the same way. Never write `{ a; b; }` one-liners.
+- Version rule for the 2025-12 date: Python 3.12 / Java 21 syntax / NumPy 2 / PyTorch 2.5 only.
+
+### Application-map series (`model-as-component` … `product-and-experience`)
+
+- One series per layer L1 → L7. Rules that differ from the Infra series:
+  - No labs. Every body post ends with a prose `## 实践建议` before 本文小结.
+  - Numbers come from vendor docs / pricing pages, papers, court records and news reports,
+    each dated.
+  - The version rule covers API fields, model names and prices: cite only what was public
+    before the post's date; label prices 「2026 年 9 月价目页」.
+  - Body posts run 10–16k chars (tables and worked examples, no padding).
+- `model-as-component` is the template: intro with `[^q0–3]` → `## 一、总览` (table + one
+  Mermaid where the structure is real) → body chapters, each with 机制 / 证据 / 检测 /
+  应对所在的层 → `## 实践建议` → 本文小结 → 自测 (5) → footnotes.
+- `agent-and-harness` 06 compares Codex `codex-rs` / DeepSeek Harness `dsh` / Claude Code /
+  OpenHarness at source level. Clones: `/Users/argan/Code/codex`,
+  `/Users/argan/Code/deepseek-harness`. Cite crate / package / module names, never line
+  numbers. Do not `cd` into them from a blog shell: they ship their own AGENTS.md and its
+  rules leak in.
+- The 应用地图 has a 「这一层已写成系列…」 pointer under each L1–L7 heading plus the
+  已有的文章与系列 table; keep both in step with the series.
+
+## Pinned source checkouts
+
+- Pinned checkouts live next to the blog repo (git worktrees of `../pytorch` / `../vllm`):
+  `../nccl` (v2.28.9-1), `../nccl-tests` (v2.18.3), `../pytorch-v2.12.0`, `../vllm-v0.23.0`.
+- `large-scale-training`: `../pytorch-v2.13.0`, `../Megatron-LM` (core_v0.18.0), `../DeepSpeed` (v0.19.2),
+  `../torchtitan` (v0.3.0), `../torchft` (v0.2.0), `../nvidia-resiliency-ext` (v0.6.0).
+- `communication-and-interconnect` (MoE post): `../DeepEP` (v1.2.1). `deep-dive-into-vllm`: `../vllm-v0.27.1`.
+- `ai-platform-engineering` and `contributing-to-ai-infra-open-source`: `../vllm-v0.28.0`; the platform series uses it only for CLI flags /
+  metric names / OpenAI protocol fields. The contributing series also uses `../pytorch-v2.14.0`.
+- `ai-platform-engineering` components (tags released before the overview's 2026-09-14, stated once in
+  the overview's 组件与版本基线): Kubernetes v1.37.0, GPU Operator v26.7.0, k8s-device-plugin
+  v0.20.0, Container Toolkit v1.20.0, DCGM Exporter 4.6.0-4.8.3, k8s-dra-driver-gpu v0.5.0,
+  mig-parted v0.15.0, Network Operator v26.7.0, k8s-rdma-shared-dev-plugin v1.5.4, Multus
+  v4.3.1, Kueue v0.19.4, Volcano v1.15.2, Kubeflow Trainer v2.3.0, KubeRay v1.7.0, Slinky
+  slurm-operator v1.2.2, JobSet v0.12.0, HAMi v2.10.0, KServe v0.20.0, LWS v0.10.0, GIE v1.6.1,
+  llm-d v0.9.0, llm-d-router v0.10.0, Triton v2.72.0, KEDA v2.20.2, OpenCost v1.121.2. Shallow
+  clones at `~/Code/<repo>-<tag>` (e.g. `~/Code/kueue-v0.19.4`, `~/Code/triton-server-v2.72.0`).
+- `rl-post-training-infra`: will pin verl v0.9.0; reuses `../vllm-v0.27.1` /
+  `../pytorch-v2.13.0` / `../Megatron-LM`.
+- `cpp-for-ai-infra` pins PyTorch v2.10.0 / vLLM v0.15.0, `gpu-kernel-engineering` pins vLLM v0.20.0; neither has a local
+  worktree. Add one before re-verifying source citations:
+  `git -C ../vllm worktree add ../vllm-v0.20.0 v0.20.0`.
+- `ml-compilers` (选修《ML 编译器内部》, dates 2026-11-21 … 12-04):
+  - Triton v3.8.0: `../triton-v3.8.0`, detached at the tag; `.venv` = python3.12 with
+    `pip install -e .` built on macOS. `triton-opt`, `triton-tensor-layout` and the gtest
+    binaries are under `build/cmake.macosx-11.0-arm64-cpython-3.12/`; the LLVM pin is
+    auto-downloaded to `~/.triton/llvm/`. `lit` must be `< 20` in the Triton venv (Homebrew's
+    lit 23 rejects Triton's `lit.cfg.py`).
+  - LLVM/MLIR 23.1.1: Homebrew `llvm` (`mlir-opt`, `mlir-tblgen`, `mlir-runner`, `opt`, `llc`
+    with `nvptx64` / `amdgcn` targets).
+  - TVM v0.26.0: `../tvm-v0.26.0`, built in `build/` with Apple clang + Homebrew LLVM; use
+    `PYTHONPATH=python`, never `pip install -e`.
+  - All IR in the posts was generated locally without a GPU. NVIDIA compiles run with
+    `TRITON_PTXAS_PATH=/tmp/mlc/fakebin/ptxas` (a script answering `--version` with
+    `release 12.9, V12.9.86` and touching the `-o` file): real ttir / ttgir / llir / ptx, 0-byte
+    cubin. The AMD path (`GPUTarget("hip", "gfx942", 64)`) needs nothing.
+  - Scratch scripts and dumps: `/tmp/mlc/` (`triton/compile_matmul.py`, `compile_tma.py`,
+    `compile_amd.py`, `compile_small.py`, `plugin/MulToShift.cpp`). Rebuild the fake ptxas if
+    `/tmp` was wiped.
+- Do not `cd` into `../tvm-v0.26.0`, `../pytorch-*` or `/opt/homebrew` from the blog shell: they
+  ship their own AGENTS.md whose rules leak into the session. Run their commands with `workdir`
+  or absolute paths.
