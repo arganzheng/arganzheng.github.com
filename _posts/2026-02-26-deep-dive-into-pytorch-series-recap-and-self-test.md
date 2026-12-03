@@ -159,15 +159,15 @@ Table: 本文的章节安排
 
 **核心问题**：写下 `z = x + y` 时，谁决定这个操作对应哪个算子、位于哪个设备、是否需要 Autograd、最终调用哪个 Kernel？
 
-**结论**：算子系统有两个时间轴。开发态三步：定义 Schema（`native_functions.yaml` 或 `torch.library`，含 overload 名、mutability 与 alias 标注）→ 注册实现到 DispatchKey（`dispatch` 字段或 `TORCH_LIBRARY_IMPL`）→ 编写实现；Codegen 横向生成 Binding、`at::` 入口、注册代码与 Autograd 函数。运行态三步：入口（`torch.add` → Binding → `at::add`）→ 分发 → 执行。两者交汇于 Operator Table——每个算子一个 `OperatorEntry`，按 DispatchKey 存实现。分发是位运算：各输入的 KeySet 做 OR，加上 TLS 的 include、减去 exclude，取最高优先级 Key 查表；功能 Key（Autograd、Autocast、Functionalize、Python）优先级高于后端 Key，做完自己的事后把自己排除再次分发，所以一次 `add` 两次经过 Dispatcher；`requires_grad` 与 `no_grad()` 都不改 KeySet——普通 Tensor 的 KeySet 总含 Autograd Key，`no_grad()` 只翻转 GradMode 标志让包装层不记录；`inference_mode()` 才把 Autograd Key 加入 TLS excluded、真正跳过那一跳。实现内部有五种模式：TensorIterator 路径（逐元素 / 归约，Kernel 只写 `a + alpha * b`）、直接 Kernel、厂商库（cuBLAS / cuDNN）、Composite（组合其他 `at::` 算子并重新进入 Dispatcher）、Meta（只推断元数据）。TensorIterator 消费[《Tensor 与内存布局》](/pytorch-tensor-and-memory-layout.html)的 shape / stride / dtype，不是所有算子的必经之路。
+**结论**：算子系统有两个时间轴。开发态三步：定义 Schema（`native_functions.yaml` 或 `torch.library`，含 overload 名、mutability 与 alias 标注）→ 注册实现到 DispatchKey（`dispatch` 字段或 `TORCH_LIBRARY_IMPL`）→ 编写实现；Codegen 横向生成 Binding、`at::` 入口、注册代码与 Autograd 函数。运行态三步：入口（`torch.add` → Binding → `at::add`）→ 分发 → 执行。两者交汇于 Operator Table——每个算子一个 `OperatorEntry`，按 DispatchKey 存实现。分发是位运算：各输入的 KeySet 做 OR，加上 TLS 的 include、减去 exclude，取最高优先级 Key 查表；功能 Key（Autograd、Autocast、Functionalize、Python）优先级高于后端 Key，做完自己的事后把自己排除再次分发，所以一次 `add` 两次经过 Dispatcher；`requires_grad` 与 `no_grad()` 都不改 KeySet——普通 Tensor 的 KeySet 总含 Autograd Key，`no_grad()` 只翻转 GradMode 标志让包装层不记录；`inference_mode()` 才把 Autograd Key 加入 TLS excluded、真正跳过那一跳。实现函数有五种写法：TensorIterator（逐元素 / 归约，Kernel 只写 `a + alpha * b`）、直接 Kernel、厂商库（cuBLAS / cuDNN）、Composite（组合其他 `at::` 算子并重新进入 Dispatcher）、Meta（只推断元数据）。TensorIterator 消费[《Tensor 与内存布局》](/pytorch-tensor-and-memory-layout.html)的 shape / stride / dtype，不是所有算子的必经之路。
 
 **必记**：
 
 - `torch.add` 是 Python 绑定入口，`at::add` 是 Codegen 生成的 C++ 入口，`at::native::add`（`add_cpu` 等）是被注册的实现主体：开发者写第三个，用户调第一个。
 - `add.Tensor`、`add.Scalar`、`add.out` 是同名不同 Schema 的 overload，各是独立的 `OperatorEntry`。
 - 普通 CUDA Tensor 开 autocast，算子是 `mm` 这类有 autocast 实现的：AutocastCUDA → AutogradCUDA → CUDA；Autocast 用 `ExcludeDispatchKeyGuard` 去掉自己，Autograd 用 `ks & c10::after_autograd_keyset` 再分发。
-- 反向来自 `derivatives.yaml`：Codegen 据此生成 `VariableType` 包装 Kernel 注册到 Autograd Key；Schema、后端实现、导数公式是三处声明。
-- 源码阅读顺序：yaml 找 Schema 与 dispatch → `ATen/native/` 找函数主体 → 判断五种模式 → `derivatives.yaml` 找反向 → Meta 验证 shape → Profiler 看实际 launch。
+- 反向来自 `derivatives.yaml`：Codegen 据此生成 `VariableType` 里的 Autograd 包装，注册到 Autograd Key；Schema、后端实现、导数公式是三处声明。
+- 源码阅读顺序：yaml 找 Schema 与 dispatch → `ATen/native/` 找函数主体 → 判断是五种写法里的哪一种 → `derivatives.yaml` 找反向 → Meta 验证 shape → Profiler 看实际 launch。
 
 **常见误解**："Dispatcher 是按 device 的 if/else"——它是多维、可多次的运行时分发系统，Key 由元数据与执行上下文合成。另一个："Schema、Dispatcher、ATen、TensorIterator 是一条直线"——它们分属开发态与运行态两个维度。
 

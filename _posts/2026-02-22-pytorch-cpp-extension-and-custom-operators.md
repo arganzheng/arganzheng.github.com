@@ -238,7 +238,7 @@ Python:  def scale_shift(x: torch.Tensor, alpha: float, beta: float) -> torch.Te
 C++:     at::Tensor scale_shift(const at::Tensor& x, double alpha, double beta)
 ```
 
-实现函数内部要处理的事情，就是[《Dispatcher 与算子系统》第四章「编写实现」](/pytorch-dispatcher-and-operator-system.html#四开发态3编写实现)的“五种实现模式”中的某一种：直接循环、TensorIterator、调用厂商库、组合其他算子、只推断元数据。第六至八章会分别演示。
+实现函数内部要处理的事情，就是[《Dispatcher 与算子系统》第四章「编写实现」](/pytorch-dispatcher-and-operator-system.html#四开发态3编写实现)的五种写法中的某一种：直接循环、TensorIterator、调用厂商库、组合其他算子、只推断元数据。第六至八章会分别演示。
 
 ### 4. 三步的关系
 
@@ -841,7 +841,7 @@ auto iter = at::TensorIteratorConfig()
     .build();
 ```
 
-TensorIterator 处理广播、stride 和并行划分，Kernel 只写单元素计算。这是[《Dispatcher 与算子系统》](/pytorch-dispatcher-and-operator-system.html)讲的原生算子最常用的实现模式。
+TensorIterator 处理广播、stride 和并行划分，Kernel 只写单元素计算。这是[《Dispatcher 与算子系统》](/pytorch-dispatcher-and-operator-system.html)讲的原生算子最常用的写法。
 
 两种选择的差别，用同一个逻辑 shape=(2,3) 的两种 stride 看得最清楚——逻辑格子相同，落在 storage 上的位置却不同：
 

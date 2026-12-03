@@ -219,7 +219,7 @@ flowchart TB
 ```
 
 <aside class="notes" markdown="1">
-原文 /pytorch-dispatcher-and-operator-system.html。五种实现模式；Autograd 只是优先级更高的一个 Key（呼应《PyTorch 整体介绍》）。
+原文 /pytorch-dispatcher-and-operator-system.html。实现函数的五种写法；Autograd 只是优先级更高的一个 Key（呼应《PyTorch 整体介绍》）。
 </aside>
 
 <!-- v -->
