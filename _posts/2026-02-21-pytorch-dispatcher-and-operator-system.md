@@ -1002,6 +1002,16 @@ cunn_SoftMaxForward(outscalar_t *output, const scalar_t *input, int classes)
 - [求指数和](#smk-sum)：同样两步，每个元素以 `max_k` 为基准取指数后求和，得到 `sumAll`。
 - [写出结果](#smk-write)：`Epilogue` 拿着 `max_k` 和 `sumAll`，把每个元素的 softmax 值写进 `output`。
 
+把 `host_softmax` 的划分和 Kernel 里的三步画在一起：
+
+![host_softmax 的并行划分：输入的每一行对应 grid 里的一个 block，block 内的线程轮流分摊这一行的元素，两次归约后写出](/img/in-post/pytorch-dispatcher-softmax-grid-blocks.svg)
+
+**说明**：
+
+- **一行一个 block**：输入和输出都是连续内存，第 r 个 block 用 `blockIdx.x` 算出自己那一行的起点，只读写这一行，block 之间互不相干。
+- **block 内按步长分摊**：线程 t 从第 t 个元素开始，每次跳过 `blockDim.x` 个，所以一行的元素被 B 个线程轮流分走。写出结果的循环就是 `for (offset = threadIdx.x; offset < classes; offset += blockDim.x)`；两次归约用的 `ilpReduce` 分法相同，只是每次读相邻的 ILP 个元素。
+- **归约发生在 block 内**：每个线程先在寄存器里攒出自己的 `threadMax` / `threadExp`，`blockReduceWarp` 借 block 的共享内存 `sdata` 把 B 个值合成一个。launch 时传的 `smem_reduction_sz` 就是给这一步用的。
+
 和 TensorIterator 写法对比：
 
 | 对比项 | TensorIterator（`add`） | 直接 Kernel（`_softmax`） |
