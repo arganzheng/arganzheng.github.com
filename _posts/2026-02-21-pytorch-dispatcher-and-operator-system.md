@@ -21,6 +21,7 @@ z = x + y
 这些问题属于 PyTorch 的**算子系统（Operator System）**。本文不会一开始分析复杂的 Attention，而是选择最简单的 `add` 算子，从两个视角把算子系统拆开：**算子开发者在构建时做了什么**，以及**算子使用者在调用时发生了什么**。
 
 > **Dispatcher 解决的不是“调用哪个 Python 函数”，而是“在当前运行时上下文中，如何为一个抽象算子选择正确的实现路径”。**
+
 ## 一、总览：两个维度与一张注册表
 
 `z = x + y` 看起来是一次普通的函数调用，但同一个加法要按输入和上下文落到不同的实现（[下面第 1 节](#1-tensor-操作不是普通函数调用)）。算子系统用一张表解决这个问题：开发态把实现填进去，运行态按 Tensor 和上下文从里面查出来。下图是这条链，括号里是展开它的章节。
@@ -114,6 +115,7 @@ Table: 分发与实现在两个维度里的含义
 
 - 业务注册表：key 是一个字符串（`"torch"` / `"tensorrt"`），启动时选定一个实现；
 - Operator Table：key 是「算子 × DispatchKey」，其中 DispatchKey 要从多个 Tensor 的元数据和执行上下文合并出的 DispatchKeySet 里现取。
+
 ### 4. 本文的章节安排
 
 | 章 | 主题 | 内容 |
@@ -144,6 +146,7 @@ add.Tensor(Tensor self, Tensor other, *, Scalar alpha=1) -> Tensor
 - 输入和输出之间是否存在 alias 关系。
 
 Schema 不是某个 Kernel 的实现，而是所有实现共同遵守的接口契约。
+
 ### 2. 原生算子：`native_functions.yaml`
 
 PyTorch 的原生算子集中声明在 `aten/src/ATen/native/native_functions.yaml`，每个算子一条。`add.Tensor` 那一条简化后是：
@@ -173,6 +176,7 @@ PyTorch 的原生算子集中声明在 `aten/src/ATen/native/native_functions.ya
 | ^^ | （不写） | Autograd 槽位由 Codegen 另行生成 | ^^ |
 
 Table: 逐段拆开 add.Tensor 的声明：Schema、variants、dispatch
+
 ### 3. `add`、`add_` 和 `add.out`
 
 「两个 Tensor 相加」这一个语义，在 `native_functions.yaml` 里不是一条声明，而是三条，各有自己的 Schema：
@@ -199,6 +203,7 @@ Table: Tensor 加法的三种形式：functional、in-place、out
 
 - **三种形式**是三条不同的 Schema，在 Operator Table 里是三行，各自注册实现。
 - **`variants:` 字段**写在每一条声明内部，说的是这一条 Schema 生成哪些 Python 入口：`function` 生成 `torch.add(x, y)`，`method` 生成 `x.add(y)`。上面 `add.Tensor` 写了两个，所以两种写法都有；`add_.Tensor` 只写 `method`，所以只有 `x.add_(y)`，没有 `torch.add_`；`add.out` 没写这个字段，默认是 `function`。
+
 ### 4. 为什么 alias 和 mutability 语义重要？
 
 如果一个算子会修改输入，Autograd、编译器和调用者都必须知道哪个输入被修改、哪个输出与哪个输入共享存储：
@@ -209,6 +214,7 @@ z = x + y     # 不修改 x，分配新 Storage
 ```
 
 Schema 中的 alias 标注（如 `Tensor(a!)`）是 Autograd 版本检查、编译器安全重排和内存复用的共同基础。
+
 ### 5. 导数声明：`derivatives.yaml`
 
 原生算子的反向公式声明在 `tools/autograd/derivatives.yaml`：
@@ -240,6 +246,7 @@ print(y.grad)                  # [2, 2, 2]：other: maybe_multiply(grad, alpha)
 真实文件里这两行的表达式外面还包了一层处理复数的 `handle_r_to_c`，另有一行 `result:` 给前向模式自动微分用，这里略去。
 
 这份声明也是定义的一部分：它定义的不是前向语义，而是 Autograd 应该如何为这个算子建立反向节点。Codegen 据此生成反向函数 `AddBackward0`，它的 `apply()` 里执行的就是上面两个表达式。
+
 ### 6. 自定义算子：`torch.library`
 
 以上都是原生算子。原生算子之外，开发者可以通过 `torch.library`（Python）或 `TORCH_LIBRARY`（C++）定义新算子：
@@ -253,6 +260,7 @@ lib.define("scale(Tensor x, float alpha) -> Tensor")
 
 它与 YAML 声明进入同一个 Operator Table，遵守同一套 Schema 语法。因此“定义层 = YAML”是不完整的说法：YAML 是原生算子的定义入口，`torch.library` 是扩展算子的定义入口，二者定义的算子在运行态没有区别。这是[《C++ 扩展与自定义算子》](/pytorch-cpp-extension-and-custom-operators.html)的起点。
 定义完成后，开发者还需要告诉 Dispatcher：在哪个 Key 下，用哪个函数实现这个 Schema。这是下一步：注册。
+
 ## 三、开发态（2）：注册实现到 DispatchKey
 
 ### 1. DispatchKey：实现被挂在哪个槽位上
@@ -379,6 +387,7 @@ NotImplementedError: Could not run 'myops::scale' with arguments from the 'CUDA'
 ```
 
 或者落到该 Key 的 fallback（例如某些后端配置的 CPU fallback）。这是自定义算子和新后端适配中最常见的一类错误，根因在开发态的注册，而不在运行态的调用。
+
 ## 四、开发态（3）：编写实现
 
 ### 1. 实现入口：被注册的那个函数
@@ -542,6 +551,7 @@ Table: scaled_dot_product_attention 的 Composite 写法与融合 Kernel 写法
 Meta 实现不计算数值，只推断输出元数据。它服务于大模型结构分析、shape 传播检查、编译器图捕获和内存规划。因此每个算子最好都有 Meta 实现（Structured Kernel 的 `meta` 函数天然提供了这一点）；如果 Meta 实现与真实实现的 shape 规则不一致，编译器就会在后续阶段失败。
 
 到这里，开发者的三步——定义、注册、实现——已经完整。把三步粘在一起的样板代码从哪里来？这是横向机制 Codegen。
+
 ## 五、开发态横向机制：Codegen
 
 ### 1. 为什么需要代码生成？
@@ -602,6 +612,7 @@ Codegen 减少了重复，但增加了源码阅读成本：调用栈中很多函
 阅读源码的原则：**先找 YAML 声明，再找 `dispatch` 字段指向的实现函数**，中间的生成代码只在需要时展开。
 
 以上是开发态。接下来切换视角：用户调用 `torch.add(x, y)` 时，运行时发生了什么。
+
 ## 六、运行态（1）：入口
 
 ### 1. 三种 Python 写法，同一个算子
@@ -633,6 +644,7 @@ at::Tensor z = at::add(x, y);
 因此 `at::add` 不是实现。被注册进 Operator Table 的 `at::native::add` 才是实现（它是本文的示意名，对应的真实代码见[第四章「实现入口」](#1-实现入口被注册的那个函数)）。前者是入口，位于 Dispatcher 之前；后者是被注册的函数，位于 Dispatcher 之后。名字相近，位置相反。
 
 调用顺序是 `at::add(x, y)`（入口：调用 Dispatcher）→ Dispatcher → `at::native::add(x, y)`（实现：被 Dispatcher 调用）。
+
 ## 七、运行态（2）：分发
 
 `at::add` 调用的 `Dispatcher::call`（`aten/src/ATen/core/dispatch/Dispatcher.h`）只做三件事：
@@ -859,6 +871,7 @@ Dispatcher 管的是「调用谁」，不是计算本身。一次算子调用里
 - **编译器**：可能在调用前后重写计算路径（[《编译执行与图优化》](/pytorch-compilation-and-graph-optimization.html)）。
 
 因此分发开销只是执行时间的一部分。[《性能优化与调试》](/pytorch-performance-optimization-and-debugging.html)用 Profiler 区分 Python 开销、分发开销、Kernel 开销和同步开销。
+
 ## 八、运行态（3）：执行
 
 Dispatcher 选中后端实现后，接下来发生什么取决于这个实现用的是[第四章的五种写法](#2-实现函数的五种写法)里的哪一种。`add` 用的是 TensorIterator。
@@ -920,6 +933,7 @@ print(z.shape)         # torch.Size([2, 3])
 ### 3. 结果 Tensor 的构造
 
 无论哪种写法，执行结束时都要产出一个元数据正确的结果 Tensor：shape、stride、dtype、device、Storage；如果经过了 Autograd 包装，还带有 `grad_fn`。[《Tensor 与内存布局》](/pytorch-tensor-and-memory-layout.html)和[《自动求导与动态计算图》](/pytorch-autograd-and-dynamic-computation-graph.html)建立的 Tensor 与 Autograd 模型，在这里汇合。
+
 ## 九、串起来：`add` 的完整路径
 
 ### 1. 开发者在构建时做了什么
@@ -988,6 +1002,7 @@ Table: 不同上下文下的 DispatchKeySet 与路径
 上面的流程用于建立心智模型。真实调用栈还可能包含 Functionalization、Python Dispatch、boxed fallback、编译模式下的图捕获等。但两个维度的职责边界是稳定的：
 
 > **开发者定义契约、注册实现、编写 Kernel，Codegen 粘合；用户从入口进入，Dispatcher 查表选路，选中的实现执行。Operator Table 是两者的交汇点。**
+
 ## 十、本文小结
 
 ### 1. 两个维度
