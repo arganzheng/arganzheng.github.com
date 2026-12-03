@@ -421,7 +421,7 @@ C. 位置表可训练，训练 T = 8
 - **模型 A 是第 1 种情况。** 训练过的位置 1～4 全对。位置 5 的 loss 是 5.031，比乱猜的 2.77 还高，只猜对 39.6%；位置 7 猜对 60.4%；位置 6 碰巧全对。`wpe` 第 5～7 行的范数约 0.1，还是初始值的大小，训练过的 5 行是 0.35～0.62。「没有保证」就是这个样子：有的位置能用，有的不能，事先不知道是哪些。
 - **模型 C 和 A 只差训练长度。** 结构相同、上限相同，训练时每段取满 8，8 个位置全对。
 - **模型 B 是第 2 种情况，这个任务上没有出问题。** 位置向量有确定的值，$$T = 5$$ 训练，位置 5～7 也全对。这个任务的规律「答案是前一个位置的 token」在每个位置都一样，模型学到的东西正好能用到更长的前文上。所以第 2 种情况是「没有保证」，不是「一定不行」。
-- **真实的 LLM 上，第 2 种情况通常不行。** 自然语言里要学的规律比「看前一个位置」复杂得多。论文《Extending Context Window of Large Language Models via Positional Interpolation》（Chen 等，2023）报告：用 RoPE、训练长度 2048 的 LLaMA 直接用在更长的窗口上，困惑度大幅上升，要经过微调才能用更长的窗口。RoPE 怎样编码位置、为什么超过训练长度会出问题，见[《现代 LLM 结构（03）：位置编码与外推》](/positional-encoding-and-long-context.html)。
+- **真实的 LLM 上，第 2 种情况通常不行。** 自然语言里要学的规律比「看前一个位置」复杂得多。论文《Extending Context Window of Large Language Models via Positional Interpolation》（Chen 等，2023）报告：用 RoPE、训练长度 2048 的 LLaMA 7B，在 PG19 上窗口 2048 时困惑度是 7.20，直接用到 4096 及更长的窗口上困惑度超过 1000，与没训练过的模型相当（论文表 1）。论文的做法是把位置编号按比例缩回训练过的范围，再微调 1000 步，窗口 8192 时困惑度是 6.95（论文表 3）。RoPE 怎样编码位置、为什么超过训练长度会出问题，见[《现代 LLM 结构（03）：位置编码与外推》](/positional-encoding-and-long-context.html)。
 
 ## 三、loss 与反向
 
@@ -828,7 +828,11 @@ Table: 裁掉最左边 1 个 token 之后，留下的每个 token 的位置编�
 - cache 里存的是按旧位置算出的 K、V，一个都不能再用。到上限之后，每生成一个 token 都要把 8 个 token 重新前向一遍，相当于每步做一次 prefill。
 - 不用绝对位置编号也躲不开重算。被裁掉的 token 3 之前被它右边的每个 token 看过，从第 1 层起，留下的每个 token 的输入里都有它的信息；把它拿掉，这些层的 K、V 也要变。
 - nanoGPT 的 `generate` 本来就不用 cache，每步都重算整段，所以裁左边对它没有额外的代价。
-- 推理服务一般不在生成中途这样滑动。vLLM 在请求进来时检查 prompt 的 token 数，超过模型的上下文长度就返回错误；生成到上限就停止。
+- 推理服务不在生成中途这样滑动。以 vLLM v0.27.1 为例，上下文长度上限是 `max_model_len`：
+  - 请求进来时检查 prompt 的 token 数加上请求的输出 token 数，超过 `max_model_len` 就返回错误 `This model's maximum context length is …`（`vllm/renderers/params.py` 的 `TokenizeParams._token_len_check`）。
+  - 请求里带了 `truncate_prompt_tokens` 时不报错，按这个数截断 prompt 再处理。
+  - 没有指定 `max_tokens` 时，取 `max_model_len` 减去 prompt 长度（`vllm/v1/engine/input_processor.py`）。
+  - 生成过程中序列长到 `max_model_len`，这个请求就结束，状态是 `FINISHED_LENGTH_CAPPED`（`vllm/v1/core/sched/utils.py` 的 `check_stop`）。
 
 ## 七、同一张结构图的三种走法
 
