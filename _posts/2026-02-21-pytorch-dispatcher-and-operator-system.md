@@ -525,11 +525,210 @@ TensorIterator 把“如何遍历多维 Tensor”抽象出来，让逐元素 Ker
 2. TensorIterator 构造迭代空间，检测连续布局，划分并行块
 3. 逐元素 Kernel 处理每个块
 
-它不是所有算子的必经之路：矩阵乘法走厂商库，卷积有专用实现，Attention 用融合 Kernel（下一节说明）。
+它不是所有算子的必经之路：矩阵乘法走厂商库，卷积有专用实现，Attention 用融合 Kernel（[第 6 节](#6-composite用组合代替重写)）。
 
-### 4. Composite：用组合代替重写
+一次调用里遍历方案怎样定出来、Kernel 怎样启动，见[第八章](#八运行态3执行)。
+
+### 4. 直接 Kernel：`_softmax` 在 CUDA 上
+
+softmax 的每个输出都依赖整行的最大值和指数和，不是「每个元素独立算」，套不进 TensorIterator。它在 CUDA 上的实现自己决定怎样划分线程、launch 哪个 Kernel。
+
+```python title='对一个 (4, 50257) 的 logits 做 softmax'
+x = torch.randn(4, 50257, device="cuda", requires_grad=True)   # 4 行，每行一个词表大小的 logits
+p = torch.softmax(x, dim=-1)
+```
+
+`torch.softmax` 先经过一层 Composite 实现（[第 6 节](#6-composite用组合代替重写)），最后落到 `_softmax` 这个算子。`_softmax.out` 在 CUDA 槽位上登记的实现是 `softmax_cuda_out`，它把工作交给同一个文件里的 `host_softmax`：
+
+```cpp title='aten/src/ATen/native/cuda/SoftMax.cu 里的 host_softmax（节选并折行，只留 dim 是最后一维的一条分支）'
+Tensor host_softmax(const Tensor & input_, const int64_t dim_,
+                    const bool half_to_float, const Tensor& output){
+  // !ref sm-contig
+  auto input = input_.contiguous();
+  int64_t dim = maybe_wrap_dim(dim_, input.dim());
+  int64_t outer_size = 1;
+  int64_t dim_size = input.size(dim);
+  // ...
+    int64_t inner_size = 1;
+    // !ref sm-stream
+    cudaStream_t stream = at::cuda::getCurrentCUDAStream();
+    // !ref sm-sizes +3
+    for (int64_t i = 0; i < dim; ++i)
+      outer_size *= input.size(i);
+    for (int64_t i = dim + 1; i < input.dim(); ++i)
+      inner_size *= input.size(i);
+    if (inner_size == 1) {
+      // !ref sm-grid
+      dim3 grid(outer_size);
+      // ...
+          auto output_ptr = output.mutable_data_ptr<scalar_t>();
+          auto input_ptr = input.const_data_ptr<scalar_t>();
+          // ...
+              // !ref sm-block
+              dim3 block = SoftMaxForward_getBlockSize(dim_size);
+              size_t smem_reduction_sz =
+                  block.x / at::cuda::warp_size() * sizeof(accscalar_t);
+              // ...
+                // !ref sm-launch +2
+                cunn_SoftMaxForward<ILP, scalar_t, accscalar_t, scalar_t, Epilogue>
+                  <<<grid, block, smem_reduction_sz, stream>>>(
+                      output_ptr, input_ptr, dim_size);
+```
+
+**说明**：
+
+- [`contiguous()`](#sm-contig)：输入先转成连续布局。后面的 Kernel 用「行号 × 每行元素数」直接算指针，不处理 stride；TensorIterator 的写法不需要这一步。
+- [`stream`](#sm-stream)：取当前线程的 CUDA Stream，Kernel 排进这个 Stream。
+- [`outer_size` / `inner_size`](#sm-sizes)：把 shape 按 `dim` 拆成三段——`dim` 之前各维的乘积、`dim` 这一维、`dim` 之后各维的乘积。例子里 shape 是 (4, 50257)、`dim` 是最后一维，所以 `outer_size` = 4，`dim_size` = 50257，`inner_size` = 1。
+- [`grid`](#sm-grid)：一行一个 block。例子里 grid 有 4 个 block。
+- [`block`](#sm-block)：每个 block 开多少线程，由 `SoftMaxForward_getBlockSize` 按 `dim_size` 决定（warp 大小的整数倍，不超过上限）。
+- [`<<<…>>>`](#sm-launch)：CUDA 的 Kernel launch。尖括号里依次是 grid、block、每个 block 的共享内存字节数、Stream。
+
+`host_softmax` 里这样的 launch 有十几处：`dim_size` 很小时走 `dispatch_softmax_forward`，行能放进共享内存时用 `cunn_SoftMaxForwardSmem`，`dim` 不是最后一维（`inner_size` 不为 1）时用 `cunn_SpatialSoftMaxForward`。它们算的是同一件事，上面留的是最一般的一个。Kernel 本身也在这个文件里：
+
+```cpp title='aten/src/ATen/native/cuda/SoftMax.cu 里的 Kernel cunn_SoftMaxForward（节选并折行）'
+__global__ void
+cunn_SoftMaxForward(outscalar_t *output, const scalar_t *input, int classes)
+{
+  extern __shared__ unsigned char smem[];
+  auto sdata = reinterpret_cast<accscalar_t*>(smem);
+
+  // !ref smk-row +1
+  input += static_cast<int64_t>(blockIdx.x) * classes;
+  output += static_cast<int64_t>(blockIdx.x) * classes;
+  // ...
+  // !ref smk-max +4
+  accscalar_t threadMax = ilpReduce<MaxFloat, ILP, scalar_t, accscalar_t>(
+    shift, input, classes, MaxFloat<scalar_t, accscalar_t>(),
+    -at::numeric_limits<accscalar_t>::max());
+  accscalar_t max_k = blockReduceWarp<Max, accscalar_t>(sdata, threadMax,
+    Max<accscalar_t>(), -at::numeric_limits<accscalar_t>::max());
+
+  // !ref smk-sum +4
+  accscalar_t threadExp = ilpReduce<SumExpFloat, ILP, scalar_t, accscalar_t>(
+    shift, input, classes, SumExpFloat<scalar_t, accscalar_t>(max_k),
+    static_cast<accscalar_t>(0));
+  accscalar_t sumAll = blockReduceWarp<Add, accscalar_t>(sdata, threadExp,
+    Add<accscalar_t>(), static_cast<accscalar_t>(0));
+
+  // !ref smk-write
+  Epilogue<scalar_t, accscalar_t, outscalar_t> epilogue(max_k, sumAll);
+  // ...写出结果
+}
+```
+
+**说明**：
+
+- [定位到自己那一行](#smk-row)：`blockIdx.x` 是 block 的编号，第 `blockIdx.x` 个 block 处理第 `blockIdx.x` 行，`classes` 就是 `dim_size`。
+- [求这一行的最大值](#smk-max)：`ilpReduce` 让每个线程扫这一行里分给自己的那部分元素，得到线程内的最大值；`blockReduceWarp` 再把 block 内所有线程的结果归约成一个值 `max_k`。
+- [求指数和](#smk-sum)：同样两步，每个元素以 `max_k` 为基准取指数后求和，得到 `sumAll`。
+- [写出结果](#smk-write)：`Epilogue` 拿着 `max_k` 和 `sumAll`，把每个元素的 softmax 值写进 `output`。
+
+![host_softmax 的并行划分：输入的每一行对应 grid 里的一个 block，block 内的线程轮流分摊这一行的元素，两次归约后写出](/img/in-post/pytorch-dispatcher-softmax-grid-blocks.svg)
+
+**说明**：
+
+- **一行一个 block**：输入和输出都是连续内存，第 r 个 block 用 `blockIdx.x` 算出自己那一行的起点，只读写这一行，block 之间互不相干。
+- **block 内按步长分摊**：线程 t 从第 t 个元素开始，每次跳过 `blockDim.x` 个，所以一行的元素被 B 个线程轮流分走。写出结果的循环就是 `for (offset = threadIdx.x; offset < classes; offset += blockDim.x)`；两次归约用的 `ilpReduce` 分法相同，只是每次读相邻的 ILP 个元素。
+- **归约发生在 block 内**：每个线程先在寄存器里攒出自己的 `threadMax` / `threadExp`，`blockReduceWarp` 借 block 的共享内存 `sdata` 把 B 个值合成一个。launch 时传的 `smem_reduction_sz` 就是给这一步用的。
+
+和 TensorIterator 写法对比：
+
+| 对比项 | TensorIterator（`add`） | 直接 Kernel（`_softmax`） |
+|---|---|---|
+| 谁决定遍历和并行划分 | TensorIterator | 实现函数自己：一行一个 block |
+| 输入的内存布局 | 任意 stride，直接遍历 | 先 `contiguous()`，Kernel 按连续内存算指针 |
+| Kernel 里写什么 | 一个元素怎么算 | 一个 block 的线程怎样协作算完一行：两次归约加一次写出 |
+| launch 写在哪里 | Codegen 生成的循环模板里 | 实现函数里手写的 `<<<…>>>` |
+
+Table: TensorIterator 写法与直接 Kernel 写法的差别
+
+### 5. 厂商库：`mm` 调用 cuBLAS
+
+```python title='两个 CUDA 矩阵相乘'
+a = torch.randn(512, 256, device="cuda")
+b = torch.randn(256, 128, device="cuda")
+c = torch.mm(a, b)
+```
+
+`mm.out` 在 CUDA 槽位上登记的实现是 `mm_out_cuda`（`aten/src/ATen/native/cuda/Blas.cpp`）。这个实现里没有任何 Kernel，PyTorch 一侧做的全是准备参数：
+
+1. `mm_out_cuda` 只有一行，转给 `addmm_out_cuda_impl(result, result, self, mat2, 0, 1)`：`mm` 被当成 `beta` = 0、`alpha` = 1 的 `addmm`（`beta × self + alpha × mat1 × mat2`）。
+2. `addmm_out_cuda_impl` 检查两个输入都是二维、dtype 相同、所有 Tensor 在同一块 GPU 上（`checkAllSameGPU`），并把输出调整成 `(512, 128)`。
+3. 构造 `cublasCommonArgs args(mat1, mat2, result)`（`cuBlasCommonArgs.h`），算出 cuBLAS 需要的全部参数：
+   - cuBLAS 按列主序解释内存，PyTorch 的 Tensor 默认是行主序。这里用 (A × B)ᵀ = Bᵀ × Aᵀ 把两个矩阵交换顺序、各打上转置标记，让 cuBLAS 直接读原来的内存，写出的结果按行主序读正好是 A × B。
+   - `transa` / `transb`：两个矩阵的转置标记，由各自的 stride 推出。
+   - `m`、`n`、`k`：三个维度。
+   - `lda`、`ldb`、`result_ld`：leading dimension，取自 Tensor 的 stride。
+   - 布局既不是行连续也不是列连续的输入，先 `clone` 成连续的再传。
+4. 条件满足时走 cuBLASLt 的接口（`launchGemmAndBiasCublasLt`），否则走 `launchGemmCublas`：
+
+```cpp title='从 PyTorch 到 cuBLAS 的最后两层（aten/src/ATen/native/cuda/Blas.cpp、aten/src/ATen/cuda/CUDABlas.cpp，节选）'
+// Blas.cpp
+bool launchGemmCublas(cublasCommonArgs& args, const Scalar& alpha, const Scalar& beta) {
+  at::cuda::blas::gemm<scalar_t, res_scalar_t>(
+    args.transa,
+    args.transb,
+    args.m,
+    args.n,
+    args.k,
+    alpha.to<at::opmath_type<scalar_t>>(),
+    args.mata->const_data_ptr<scalar_t>(),
+    args.lda,
+    args.matb->const_data_ptr<scalar_t>(),
+    args.ldb,
+    beta.to<at::opmath_type<scalar_t>>(),
+    args.result->data_ptr<res_scalar_t>(),
+    args.result_ld
+  );
+  return true; // success!
+}
+
+// CUDABlas.cpp：float 的特化
+void gemm_internal_cublas<float>(CUDABLAS_GEMM_ARGTYPES(float)) {
+  cublasHandle_t handle = at::cuda::getCurrentCUDABlasHandle();
+  cublasOperation_t opa = _cublasOpFromChar(transa);
+  cublasOperation_t opb = _cublasOpFromChar(transb);
+  _cublasAdjustLdLevel3(transa, transb, m, n, k, &lda, &ldb, &ldc);
+  GEMM_CHECK_ARGVALUES(float);
+  // !ref mm-sgemm +1
+  TORCH_CUDABLAS_CHECK(cublasSgemm(
+      handle, opa, opb, m, n, k, &alpha, a, lda, b, ldb, &beta, c, ldc));
+}
+```
+
+PyTorch 的源码到 [`cublasSgemm`](#mm-sgemm) 为止。矩阵乘的 Kernel 在 `libcublas` 里，由库自己 launch，PyTorch 源码里搜不到。例子里三个 Tensor 都是连续布局，传给它的 `a`、`b`、`c` 就是它们的数据指针，没有经过拷贝。
+
+`x @ w` 和 `torch.matmul` 最后也到这里：`matmul` 是 Composite 实现，两个输入都是二维时它调的就是 `tensor1.mm(tensor2)`（`aten/src/ATen/native/LinearAlgebra.cpp` 的 `_matmul_impl`）。
+
+### 6. Composite：用组合代替重写
 
 Composite 实现用已有算子表达新算子的语义。它的收益是所有后端自动获得支持、Autograd 自动可用（因为子算子都可导）；代价是额外的中间 Tensor、更多 Kernel launch、编译器融合机会变化。
+
+[第 4 节](#4-直接-kernel_softmax-在-cuda-上)的 `torch.softmax(x, dim=-1)` 对应的算子是 `softmax.int`。它在 `native_functions.yaml` 里没有写 `dispatch`，这种情况下实现被注册到别名 Key `CompositeImplicitAutograd`。实现本身不碰数据：
+
+```cpp title='aten/src/ATen/native/SoftMax.cpp 里 softmax 的 Composite 实现（长行已折行）'
+Tensor softmax(const Tensor& input_, const int64_t dim_,
+               std::optional<ScalarType> dtype) {
+  auto result = [&]() {
+    NoNamesGuard guard;
+    if (input_.is_cuda() && input_.scalar_type() == ScalarType::Half
+        && dtype == ScalarType::Float){
+        return at::_softmax(input_, dim_, true);
+    } else {
+        Tensor converted = dtype.has_value() ? input_.toType(dtype.value()) : input_;
+        // !ref cs-call
+        return at::_softmax(converted, dim_, false);
+    }
+  }();
+  namedinference::propagate_names(result, input_);
+  return result;
+}
+```
+
+它做的事是：调用者指定了 `dtype` 就先转换，然后[调 `at::_softmax`](#cs-call)。`at::_softmax` 和 `at::add` 一样是入口函数，所以这里又进了一次 Dispatcher。Composite 实现调用子算子，**每个子算子都是一次完整的 `at::xxx → Dispatcher → 实现` 流程**；这一次 `torch.softmax` 在运行时怎样三次进入 Dispatcher，见[第八章「其他写法在运行时的差别」](#5-其他写法在运行时的差别)。
+
+`CompositeExplicitAutograd` 是另一个别名 Key，区别是只填后端 Key，不填 Autograd Key。`embedding` 用的是它：实现是 `weight.index_select(0, indices.reshape(-1))` 再 `view` 成输出形状（`aten/src/ATen/native/Embedding.cpp`），子算子同样重入 Dispatcher；因为 Autograd Key 没有被填，`derivatives.yaml` 里要给 `embedding` 自己写一条反向公式。
 
 与 Composite 方向相反的写法是**融合（fused）Kernel**：把原本要拆成几个子算子的计算写进一个 Kernel，子算子之间的中间结果不再落成 Tensor，执行时也不再逐个经过 Dispatcher。它属于前面五种写法里的直接 Kernel 或厂商库，只是这个 Kernel 覆盖了几个算子的工作量。
 
@@ -546,7 +745,7 @@ Table: scaled_dot_product_attention 的 Composite 写法与融合 Kernel 写法
 
 一个算子可以同时有 Composite 实现和某些后端的专用实现：CUDA 下走专用 Kernel，其他后端走 Composite。这正是 Operator Table 按 Key 分槽位的价值。
 
-### 5. Meta 实现：为什么也要写
+### 7. Meta 实现：为什么也要写
 
 Meta 实现不计算数值，只推断输出元数据。它服务于大模型结构分析、shape 传播检查、编译器图捕获和内存规划。因此每个算子最好都有 Meta 实现（Structured Kernel 的 `meta` 函数天然提供了这一点）；如果 Meta 实现与真实实现的 shape 规则不一致，编译器就会在后续阶段失败。
 
@@ -874,9 +1073,50 @@ Dispatcher 管的是「调用谁」，不是计算本身。一次算子调用里
 
 ## 八、运行态（3）：执行
 
-Dispatcher 选中后端实现后，接下来发生什么取决于这个实现用的是[第四章的五种写法](#2-实现函数的五种写法)里的哪一种。本章每种写法看一个真实的算子：`add`（TensorIterator）、`_softmax`（直接 Kernel）、`mm`（厂商库）、`softmax`（Composite）、meta device 上的 `add`（Meta）。
+Dispatcher 调用选中的后端实现，分发到此结束，后面是这个函数自己的工作。`add` 的后端实现由 Codegen 生成，先后调两个函数：meta 定出输出和遍历方案，impl 启动 Kernel；然后结果 Tensor 沿着调用栈返回。
 
-### 1. TensorIterator：广播加法的遍历
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 520}}}%%
+%% 图：add 的后端实现被调用之后：meta 配置 TensorIterator 并分配输出，impl 启动 Kernel，结果沿包装返回
+flowchart TB
+    D["<b>Dispatcher</b><br/>取到后端 Key（CPU / CUDA）"] --> M
+    subgraph BE["后端实现（Codegen 生成）"]
+        direction TB
+        M["<b>① meta 函数</b><br/>• 广播出输出 shape<br/>• 提升 dtype<br/>• 检查设备一致<br/>• 算出每个操作数的 stride<br/>• 分配输出 Tensor"]
+        I["<b>② impl 函数</b><br/>• CPU：当前线程或线程池里跑循环<br/>• CUDA：launch Kernel 到 Stream"]
+        M -- "配置好的 TensorIterator" --> I
+    end
+    I --> R["<b>③ 返回结果 Tensor</b><br/>shape / stride / dtype / device / Storage"]
+    R --> W["<b>④ Autograd 包装</b><br/>set_history 挂上 grad_fn"]
+    W --> PY["<b>⑤ Python Binding</b><br/>包成 Python 的 Tensor 对象"]
+    classDef kernel fill:#e3f2fd,stroke:#1565c0;
+    class M,I kernel;
+```
+
+其他四种写法的实现在运行时有什么不同，放在[本章最后一节](#5-其他写法在运行时的差别)。
+
+### 1. 后端实现的骨架：meta、impl、返回
+
+[第四章「实现入口」](#1-实现入口被注册的那个函数)说过，CPU / CUDA 槽位上登记的是「meta + impl」拼成的函数。拼接的代码由 Codegen 生成（`torchgen/dest/register_dispatch_key.py` 的 `StructuredRegisterDispatchKey`），函数体的骨架是三句：
+
+```cpp title='Codegen 为 Structured Kernel 生成的后端实现的骨架（示意，op 是 Codegen 为这个算子生成的类的对象）'
+// !ref be-meta
+op.meta(self, other, alpha);
+// !ref be-impl
+op.impl(self, other, alpha, op.outputs_[0]);
+// !ref be-ret
+return std::move(op.outputs_[0]);
+```
+
+**说明**：
+
+- [`op.meta`](#be-meta)：跑手写的 `TORCH_META_FUNC2(add, Tensor)`。它不读写数据，但把后面要用的东西都定好了，包括分配输出 Tensor，存在 `op.outputs_[0]` 里。
+- [`op.impl`](#be-impl)：在 meta 配置好的遍历方案上启动 Kernel，把结果写进 `op.outputs_[0]`。
+- [`return`](#be-ret)：把输出 Tensor 移出来返回。
+
+Meta 槽位上登记的函数没有 `op.impl` 这一句，其余相同。
+
+### 2. meta：TensorIterator 定出遍历方案
 
 上一章的例子两个输入 shape 相同，看不出遍历方案的作用。这里换成 CPU 上的广播加法：
 
@@ -905,204 +1145,66 @@ Table: 广播后每个输出位置读到的 x / y 存储偏移
 
 对非连续输入（如 `x.transpose(0, 1) + 1`），TensorIterator 直接按任意 stride 遍历，不强制 `contiguous()`。何时复制、何时直接遍历，是[《性能优化与调试》](/pytorch-performance-optimization-and-debugging.html)的话题之一。
 
+`build_borrowing_binary_op` 最后调到 `TensorIteratorBase::build`（`aten/src/ATen/TensorIterator.cpp`），上面这些事在里面按固定顺序完成：
+
+| 顺序 | 函数 | 做什么 | 例子里的结果 |
+|---|---|---|---|
+| 1 | `compute_shape` | 按广播规则算出迭代空间的 shape | `(2, 3)` |
+| 2 | `compute_types` | 算出提升后的 dtype 和公共设备，设备不一致在这里报错 | `float32`，CPU |
+| 3 | `compute_strides` | 算出每个操作数在迭代空间里的 stride，被广播的维度取 0 | 按元素数写是 `x`：`(3, 1)`，`y`：`(0, 1)`；内部存的是字节数 |
+| 4 | `reorder_dimensions` | 按 stride 从小到大重排维度，stride 最小的维度放在最内层循环 | 最内层是 j 这一维 |
+| 5 | `allocate_or_resize_outputs` | 输出没有提供时按算出的 shape、dtype、设备分配 | 分配能放 6 个 `float32` 的 Storage |
+| 6 | `coalesce_dimensions` | 相邻维度能合并时合成一维，减少循环层数 | 不能合并：`y` 在第 0 维的 stride 是 0 |
+
+Table: TensorIteratorBase::build 的主要步骤
+
+所有操作数 shape 相同且都是连续布局时，第 3 到 6 步由 `fast_set_up` 代替：分配一个连续的输出，把整个迭代空间当成一个一维数组。[第七章的例子](#七运行态2分发)两个输入都是连续的 `(2, 3)`，走的就是这条快速路径。
+
 输入不在同一设备时，报错也出在这一步，而不是出在分发时：`add` 的声明里写着 `device_check: NoCheck   # TensorIterator`，设备一致性由 TensorIterator 在配置遍历方案时检查（`aten/src/ATen/TensorIterator.cpp`，「Expected all tensors to be on the same device」）。没有写 `NoCheck` 的算子（如 `dot`），由 Codegen 在注册的后端实现外面生成一段检查。两种情况都发生在选中后端实现之后。
 
-### 2. 直接 Kernel：`_softmax` 在 CUDA 上
+### 3. impl：启动 Kernel
 
-softmax 的每个输出都依赖整行的最大值和指数和，不是「每个元素独立算」，套不进 TensorIterator。它在 CUDA 上的实现自己决定怎样划分线程、launch 哪个 Kernel。
+impl 函数是 Codegen 按 `ufunc_inner_loop` 字段生成的（`torchgen/dest/ufunc.py`）。它拿到 meta 配置好的 TensorIterator，把「一个元素怎么算」的 `ufunc::add` 包成 lambda 或仿函数，交给对应设备的循环模板：
 
-```python title='对一个 (4, 50257) 的 logits 做 softmax'
-x = torch.randn(4, 50257, device="cuda", requires_grad=True)   # 4 行，每行一个词表大小的 logits
-p = torch.softmax(x, dim=-1)
-```
-
-`torch.softmax` 先经过一层 Composite 实现（[本章第 4 节](#4-compositesoftmax-重入分发)），最后落到 `_softmax` 这个算子。`_softmax.out` 在 CUDA 槽位上登记的实现是 `softmax_cuda_out`，它把工作交给同一个文件里的 `host_softmax`：
-
-```cpp title='aten/src/ATen/native/cuda/SoftMax.cu 里的 host_softmax（节选并折行，只留 dim 是最后一维的一条分支）'
-Tensor host_softmax(const Tensor & input_, const int64_t dim_,
-                    const bool half_to_float, const Tensor& output){
-  // !ref sm-contig
-  auto input = input_.contiguous();
-  int64_t dim = maybe_wrap_dim(dim_, input.dim());
-  int64_t outer_size = 1;
-  int64_t dim_size = input.size(dim);
-  // ...
-    int64_t inner_size = 1;
-    // !ref sm-stream
-    cudaStream_t stream = at::cuda::getCurrentCUDAStream();
-    // !ref sm-sizes +3
-    for (int64_t i = 0; i < dim; ++i)
-      outer_size *= input.size(i);
-    for (int64_t i = dim + 1; i < input.dim(); ++i)
-      inner_size *= input.size(i);
-    if (inner_size == 1) {
-      // !ref sm-grid
-      dim3 grid(outer_size);
-      // ...
-          auto output_ptr = output.mutable_data_ptr<scalar_t>();
-          auto input_ptr = input.const_data_ptr<scalar_t>();
-          // ...
-              // !ref sm-block
-              dim3 block = SoftMaxForward_getBlockSize(dim_size);
-              size_t smem_reduction_sz =
-                  block.x / at::cuda::warp_size() * sizeof(accscalar_t);
-              // ...
-                // !ref sm-launch +2
-                cunn_SoftMaxForward<ILP, scalar_t, accscalar_t, scalar_t, Epilogue>
-                  <<<grid, block, smem_reduction_sz, stream>>>(
-                      output_ptr, input_ptr, dim_size);
-```
-
-**说明**：
-
-- [`contiguous()`](#sm-contig)：输入先转成连续布局。后面的 Kernel 用「行号 × 每行元素数」直接算指针，不处理 stride；TensorIterator 的写法不需要这一步。
-- [`stream`](#sm-stream)：取当前线程的 CUDA Stream，Kernel 排进这个 Stream。
-- [`outer_size` / `inner_size`](#sm-sizes)：把 shape 按 `dim` 拆成三段——`dim` 之前各维的乘积、`dim` 这一维、`dim` 之后各维的乘积。例子里 shape 是 (4, 50257)、`dim` 是最后一维，所以 `outer_size` = 4，`dim_size` = 50257，`inner_size` = 1。
-- [`grid`](#sm-grid)：一行一个 block。例子里 grid 有 4 个 block。
-- [`block`](#sm-block)：每个 block 开多少线程，由 `SoftMaxForward_getBlockSize` 按 `dim_size` 决定（warp 大小的整数倍，不超过上限）。
-- [`<<<…>>>`](#sm-launch)：CUDA 的 Kernel launch。尖括号里依次是 grid、block、每个 block 的共享内存字节数、Stream。
-
-`host_softmax` 里这样的 launch 有十几处：`dim_size` 很小时走 `dispatch_softmax_forward`，行能放进共享内存时用 `cunn_SoftMaxForwardSmem`，`dim` 不是最后一维（`inner_size` 不为 1）时用 `cunn_SpatialSoftMaxForward`。它们算的是同一件事，上面留的是最一般的一个。Kernel 本身也在这个文件里：
-
-```cpp title='aten/src/ATen/native/cuda/SoftMax.cu 里的 Kernel cunn_SoftMaxForward（节选并折行）'
-__global__ void
-cunn_SoftMaxForward(outscalar_t *output, const scalar_t *input, int classes)
-{
-  extern __shared__ unsigned char smem[];
-  auto sdata = reinterpret_cast<accscalar_t*>(smem);
-
-  // !ref smk-row +1
-  input += static_cast<int64_t>(blockIdx.x) * classes;
-  output += static_cast<int64_t>(blockIdx.x) * classes;
-  // ...
-  // !ref smk-max +4
-  accscalar_t threadMax = ilpReduce<MaxFloat, ILP, scalar_t, accscalar_t>(
-    shift, input, classes, MaxFloat<scalar_t, accscalar_t>(),
-    -at::numeric_limits<accscalar_t>::max());
-  accscalar_t max_k = blockReduceWarp<Max, accscalar_t>(sdata, threadMax,
-    Max<accscalar_t>(), -at::numeric_limits<accscalar_t>::max());
-
-  // !ref smk-sum +4
-  accscalar_t threadExp = ilpReduce<SumExpFloat, ILP, scalar_t, accscalar_t>(
-    shift, input, classes, SumExpFloat<scalar_t, accscalar_t>(max_k),
-    static_cast<accscalar_t>(0));
-  accscalar_t sumAll = blockReduceWarp<Add, accscalar_t>(sdata, threadExp,
-    Add<accscalar_t>(), static_cast<accscalar_t>(0));
-
-  // !ref smk-write
-  Epilogue<scalar_t, accscalar_t, outscalar_t> epilogue(max_k, sumAll);
-  // ...写出结果
-}
-```
-
-**说明**：
-
-- [定位到自己那一行](#smk-row)：`blockIdx.x` 是 block 的编号，第 `blockIdx.x` 个 block 处理第 `blockIdx.x` 行，`classes` 就是 `dim_size`。
-- [求这一行的最大值](#smk-max)：`ilpReduce` 让每个线程扫这一行里分给自己的那部分元素，得到线程内的最大值；`blockReduceWarp` 再把 block 内所有线程的结果归约成一个值 `max_k`。
-- [求指数和](#smk-sum)：同样两步，每个元素以 `max_k` 为基准取指数后求和，得到 `sumAll`。
-- [写出结果](#smk-write)：`Epilogue` 拿着 `max_k` 和 `sumAll`，把每个元素的 softmax 值写进 `output`。
-
-![host_softmax 的并行划分：输入的每一行对应 grid 里的一个 block，block 内的线程轮流分摊这一行的元素，两次归约后写出](/img/in-post/pytorch-dispatcher-softmax-grid-blocks.svg)
-
-**说明**：
-
-- **一行一个 block**：输入和输出都是连续内存，第 r 个 block 用 `blockIdx.x` 算出自己那一行的起点，只读写这一行，block 之间互不相干。
-- **block 内按步长分摊**：线程 t 从第 t 个元素开始，每次跳过 `blockDim.x` 个，所以一行的元素被 B 个线程轮流分走。写出结果的循环就是 `for (offset = threadIdx.x; offset < classes; offset += blockDim.x)`；两次归约用的 `ilpReduce` 分法相同，只是每次读相邻的 ILP 个元素。
-- **归约发生在 block 内**：每个线程先在寄存器里攒出自己的 `threadMax` / `threadExp`，`blockReduceWarp` 借 block 的共享内存 `sdata` 把 B 个值合成一个。launch 时传的 `smem_reduction_sz` 就是给这一步用的。
-
-和 TensorIterator 写法对比：
-
-| 对比项 | TensorIterator（`add`） | 直接 Kernel（`_softmax`） |
+| 对比项 | CPU | CUDA |
 |---|---|---|
-| 谁决定遍历和并行划分 | TensorIterator | 实现函数自己：一行一个 block |
-| 输入的内存布局 | 任意 stride，直接遍历 | 先 `contiguous()`，Kernel 按连续内存算指针 |
-| Kernel 里写什么 | 一个元素怎么算 | 一个 block 的线程怎样协作算完一行：两次归约加一次写出 |
-| launch 写在哪里 | Codegen 生成的循环模板里 | 实现函数里手写的 `<<<…>>>` |
+| impl 调用的循环模板 | `cpu_kernel_vec`（`aten/src/ATen/native/cpu/Loops.h`） | `gpu_kernel`（`aten/src/ATen/native/cuda/Loops.cuh`） |
+| 传进去的计算 | 两个 lambda：一个算单个元素，一个算一段 SIMD 向量 | 一个仿函数，编译进 CUDA Kernel |
+| 怎样划分工作 | `TensorIteratorBase::for_each`：元素数小于 `GRAIN_SIZE`（32768）或只有一个线程时在当前线程跑完，否则 `at::parallel_for` 按 32768 个元素一段分给线程池 | 布局连续时 `launch_vectorized_kernel`，否则 `launch_legacy_kernel`，后者在 Kernel 里按 stride 算每个元素的地址（都在 `aten/src/ATen/native/cuda/CUDALoops.cuh`） |
+| 函数返回时 | 结果已经算完 | Kernel 已排进当前 CUDA Stream，不保证已经执行 |
 
-Table: TensorIterator 写法与直接 Kernel 写法在运行时的差别
+Table: add 的 impl 函数在 CPU 与 CUDA 上启动 Kernel 的方式
 
-### 3. 厂商库：`mm` 调用 cuBLAS
+**说明**：
 
-```python title='两个 CUDA 矩阵相乘'
-a = torch.randn(512, 256, device="cuda")
-b = torch.randn(256, 128, device="cuda")
-c = torch.mm(a, b)
-```
+- 上一节广播加法的例子只有 6 个元素，小于 32768，在调用线程里直接算完，不进线程池。
+- CUDA 上的 launch 是把 Kernel 排进 Stream 后立即返回。`z = x + y` 这一行执行完时，`z` 的 shape、dtype、Storage 都已确定，但 Storage 里的数可能还没写完。之后读 `z` 的值（`z.item()`、`z.cpu()`、`print(z)`）会等这个 Stream 上排在前面的 Kernel 全部完成。所以给 CUDA 上的算子计时要先 `torch.cuda.synchronize()`，否则量到的只是入队的时间（[《性能优化与调试》](/pytorch-performance-optimization-and-debugging.html)）。
+- 元素数超过 32 位下标能表示的范围时，`gpu_kernel` 先把迭代空间切成几段，每段 launch 一次。
 
-`mm.out` 在 CUDA 槽位上登记的实现是 `mm_out_cuda`（`aten/src/ATen/native/cuda/Blas.cpp`）。这个实现里没有任何 Kernel，PyTorch 一侧做的全是准备参数：
+### 4. 结果 Tensor 的构造与返回
 
-1. `mm_out_cuda` 只有一行，转给 `addmm_out_cuda_impl(result, result, self, mat2, 0, 1)`：`mm` 被当成 `beta` = 0、`alpha` = 1 的 `addmm`（`beta × self + alpha × mat1 × mat2`）。
-2. `addmm_out_cuda_impl` 检查两个输入都是二维、dtype 相同、所有 Tensor 在同一块 GPU 上（`checkAllSameGPU`），并把输出调整成 `(512, 128)`。
-3. 构造 `cublasCommonArgs args(mat1, mat2, result)`（`cuBlasCommonArgs.h`），算出 cuBLAS 需要的全部参数：
-   - cuBLAS 按列主序解释内存，PyTorch 的 Tensor 默认是行主序。这里用 (A × B)ᵀ = Bᵀ × Aᵀ 把两个矩阵交换顺序、各打上转置标记，让 cuBLAS 直接读原来的内存，写出的结果按行主序读正好是 A × B。
-   - `transa` / `transb`：两个矩阵的转置标记，由各自的 stride 推出。
-   - `m`、`n`、`k`：三个维度。
-   - `lda`、`ldb`、`result_ld`：leading dimension，取自 Tensor 的 stride。
-   - 布局既不是行连续也不是列连续的输入，先 `clone` 成连续的再传。
-4. 条件满足时走 cuBLASLt 的接口（`launchGemmAndBiasCublasLt`），否则走 `launchGemmCublas`：
+无论哪种写法，执行结束时都要产出一个元数据正确的结果 Tensor：shape、stride、dtype、device、Storage；如果经过了 Autograd 包装，还带有 `grad_fn`。[《Tensor 与内存布局》](/pytorch-tensor-and-memory-layout.html)和[《自动求导与动态计算图》](/pytorch-autograd-and-dynamic-computation-graph.html)建立的 Tensor 与 Autograd 模型，在这里汇合。
 
-```cpp title='从 PyTorch 到 cuBLAS 的最后两层（aten/src/ATen/native/cuda/Blas.cpp、aten/src/ATen/cuda/CUDABlas.cpp，节选）'
-// Blas.cpp
-bool launchGemmCublas(cublasCommonArgs& args, const Scalar& alpha, const Scalar& beta) {
-  at::cuda::blas::gemm<scalar_t, res_scalar_t>(
-    args.transa,
-    args.transb,
-    args.m,
-    args.n,
-    args.k,
-    alpha.to<at::opmath_type<scalar_t>>(),
-    args.mata->const_data_ptr<scalar_t>(),
-    args.lda,
-    args.matb->const_data_ptr<scalar_t>(),
-    args.ldb,
-    beta.to<at::opmath_type<scalar_t>>(),
-    args.result->data_ptr<res_scalar_t>(),
-    args.result_ld
-  );
-  return true; // success!
-}
+返回的路径是进来时的逆序：
 
-// CUDABlas.cpp：float 的特化
-void gemm_internal_cublas<float>(CUDABLAS_GEMM_ARGTYPES(float)) {
-  cublasHandle_t handle = at::cuda::getCurrentCUDABlasHandle();
-  cublasOperation_t opa = _cublasOpFromChar(transa);
-  cublasOperation_t opb = _cublasOpFromChar(transb);
-  _cublasAdjustLdLevel3(transa, transb, m, n, k, &lda, &ldb, &ldc);
-  GEMM_CHECK_ARGVALUES(float);
-  // !ref mm-sgemm +1
-  TORCH_CUDABLAS_CHECK(cublasSgemm(
-      handle, opa, opb, m, n, k, &alpha, a, lda, b, ldb, &beta, c, ldc));
-}
-```
+1. 后端实现把 meta 阶段分配、impl 阶段写入的输出 Tensor 返回给 Dispatcher 的调用者。
+2. 调用者是 Autograd 包装（[第七章「功能 Key 与再次分发」](#4-功能-key-与再次分发)）：再次分发的那一行返回后，它用 `set_history` 把 `AddBackward0` 挂到结果上。
+3. Autograd 包装返回到 `at::add`，再返回到 Python Binding。Binding 把 C++ 的 Tensor 包成 Python 对象，也就是 `z`。
 
-PyTorch 的源码到 [`cublasSgemm`](#mm-sgemm) 为止。矩阵乘的 Kernel 在 `libcublas` 里，由库自己 launch，PyTorch 源码里搜不到。例子里三个 Tensor 都是连续布局，传给它的 `a`、`b`、`c` 就是它们的数据指针，没有经过拷贝。
+### 5. 其他写法在运行时的差别
 
-`x @ w` 和 `torch.matmul` 最后也到这里：`matmul` 是 Composite 实现，两个输入都是二维时它调的就是 `tensor1.mm(tensor2)`（`aten/src/ATen/native/LinearAlgebra.cpp` 的 `_matmul_impl`）。
+前四节是 TensorIterator 写法。另外四种写法，被 Dispatcher 调用之后的过程不同：
 
-### 4. Composite：`softmax` 重入分发
+| 写法 | 实现函数被调用后做什么 | 会不会再进 Dispatcher | 函数体怎么写 |
+|---|---|---|---|
+| 直接 Kernel | 自己划分 grid 和 block，手写 launch；同样是排进 Stream 后返回 | 不会 | [第四章「直接 Kernel」](#4-直接-kernel_softmax-在-cuda-上) |
+| 厂商库 | 准备好参数调库函数，Kernel 由库 launch | 不会 | [第四章「厂商库」](#5-厂商库mm-调用-cublas) |
+| Composite | 调用子算子 | 会，每个子算子至少一次 | [第四章「Composite」](#6-composite用组合代替重写) |
+| Meta | 只跑 meta 函数，返回只有元数据的 Tensor | 不会 | [第四章「Meta 实现」](#7-meta-实现为什么也要写) |
 
-第 2 节的 `torch.softmax(x, dim=-1)` 对应的算子是 `softmax.int`。它在 `native_functions.yaml` 里没有写 `dispatch`，这种情况下实现被注册到别名 Key `CompositeImplicitAutograd`。实现本身不碰数据：
+Table: 另外四种写法的实现在运行时的行为
 
-```cpp title='aten/src/ATen/native/SoftMax.cpp 里 softmax 的 Composite 实现（长行已折行）'
-Tensor softmax(const Tensor& input_, const int64_t dim_,
-               std::optional<ScalarType> dtype) {
-  auto result = [&]() {
-    NoNamesGuard guard;
-    if (input_.is_cuda() && input_.scalar_type() == ScalarType::Half
-        && dtype == ScalarType::Float){
-        return at::_softmax(input_, dim_, true);
-    } else {
-        Tensor converted = dtype.has_value() ? input_.toType(dtype.value()) : input_;
-        // !ref cs-call
-        return at::_softmax(converted, dim_, false);
-    }
-  }();
-  namedinference::propagate_names(result, input_);
-  return result;
-}
-```
-
-它做的事是：调用者指定了 `dtype` 就先转换，然后[调 `at::_softmax`](#cs-call)。`at::_softmax` 和 `at::add` 一样是入口函数，所以这里又进了一次 Dispatcher。Composite 实现调用子算子，**每个子算子都是一次完整的 `at::xxx → Dispatcher → 实现` 流程**。这一次 `torch.softmax` 一共三次进入 Dispatcher：
+**Composite：`torch.softmax` 一次调用三次进入 Dispatcher。** 例子是[第四章「直接 Kernel」](#4-直接-kernel_softmax-在-cuda-上)里那次调用：`x` 是 CUDA 上需要梯度的 `(4, 50257)` Tensor，`p = torch.softmax(x, dim=-1)`。
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 520}}}%%
@@ -1124,17 +1226,16 @@ flowchart TB
 |---|---|---|---|
 | 1 | `softmax.int` | AutogradCUDA | Composite 实现 `softmax` 本身。`CompositeImplicitAutograd` 展开时，把同一个函数填进各后端 Key 和各 Autograd Key 的空槽位（`c10/core/DispatchKeySet.cpp` 的 `math_dispatch_keyset`） |
 | 2 | `_softmax` | AutogradCUDA | Codegen 生成的 Autograd 包装：记录 `SoftmaxBackward0`，去掉 Autograd 后再次分发 |
-| 3 | `_softmax` | CUDA | `softmax_cuda_out`，第 2 节的直接 Kernel 实现 |
+| 3 | `_softmax` | CUDA | `softmax_cuda_out`，[第四章](#4-直接-kernel_softmax-在-cuda-上)的直接 Kernel 实现 |
 
 Table: torch.softmax 一次调用里三次查表各取到什么
 
 **说明**：
 
-- 反向节点记在子算子 `_softmax` 上，不在 `softmax.int` 上。`derivatives.yaml` 里只有 `_softmax` 的公式，没有 `softmax.int` 的。这就是[第四章](#4-composite用组合代替重写)说的「Autograd 自动可用」：Composite 实现不用写反向，子算子各自记录。
+- 反向节点记在子算子 `_softmax` 上，不在 `softmax.int` 上。`derivatives.yaml` 里只有 `_softmax` 的公式，没有 `softmax.int` 的。这就是[第四章](#6-composite用组合代替重写)说的「Autograd 自动可用」：Composite 实现不用写反向，子算子各自记录。
 - 一次用户可见的算子调用，在 Profiler 中可能表现为多个子算子和多个 Kernel。这里是 `aten::softmax` 下面套一个 `aten::_softmax`。
-- `CompositeExplicitAutograd` 是另一个别名 Key，区别是只填后端 Key，不填 Autograd Key。`embedding` 用的是它：实现是 `weight.index_select(0, indices.reshape(-1))` 再 `view` 成输出形状（`aten/src/ATen/native/Embedding.cpp`），子算子同样重入 Dispatcher；因为 Autograd Key 没有被填，`derivatives.yaml` 里要给 `embedding` 自己写一条反向公式。
 
-### 5. Meta：不启动任何 Kernel
+**Meta：不启动任何 Kernel。**
 
 ```python title='meta device 上做加法：只算 shape，不启动 Kernel'
 with torch.device("meta"):
@@ -1147,10 +1248,6 @@ print(z.shape)         # torch.Size([2, 3])
 这次调用最后落到 Meta 槽位。`add.Tensor` 在这一格登记的是只跑 meta 函数的实现（[第四章「实现入口」](#1-实现入口被注册的那个函数)的 `TORCH_META_FUNC2(add, Tensor)`）：它按两个输入的 shape 和 dtype 算出广播后的输出 shape `(2, 3)` 和 dtype，构造一个只有元数据、没有数据的 Tensor 返回。不进入 TensorIterator 的遍历，不 launch Kernel。
 
 这是大模型结构分析和编译器图捕获能在没有 GPU 的机器上进行的原因：几十 GB 的模型在 meta device 上只占元数据的内存，每个算子仍然走完整的分发路径，shape 推断的结果和真实执行一致。
-
-### 6. 结果 Tensor 的构造
-
-无论哪种写法，执行结束时都要产出一个元数据正确的结果 Tensor：shape、stride、dtype、device、Storage；如果经过了 Autograd 包装，还带有 `grad_fn`。[《Tensor 与内存布局》](/pytorch-tensor-and-memory-layout.html)和[《自动求导与动态计算图》](/pytorch-autograd-and-dynamic-computation-graph.html)建立的 Tensor 与 Autograd 模型，在这里汇合。
 
 ## 九、串起来：`add` 的完整路径
 
@@ -1168,26 +1265,27 @@ print(z.shape)         # torch.Size([2, 3])
 
 ### 2. 用户调用时发生了什么
 
-```python title='一次 CUDA 上带梯度的 torch.add'
+```python title='第七章的例子：两个 CUDA Tensor 相加，x 需要梯度'
 x = torch.randn(2, 3, device="cuda", requires_grad=True)
 y = torch.randn(2, 3, device="cuda")
-z = torch.add(x, y)
+z = x + y
 ```
 
-1. **入口**：`torch.add` → Python Binding 解析参数 → `at::add(x, y)`
+1. **入口**：`x + y` → Python Binding 解析参数 → `at::add(x, y)`
 2. **分发**：Dispatcher 算出 DispatchKeySet，按优先级取 Key 查表
    - DispatchKeySet = {AutogradCUDA, CUDA}（ADInplaceOrView 和 BackendSelect 是 fallthrough，已掩掉）
    - 取 AutogradCUDA → Autograd 包装：记录 AddBackward0，去掉 Autograd Key，再次分发
    - 取 CUDA → `at::native::add`
-3. **执行**：TensorIterator 对齐 shape / dtype / stride，划分迭代空间
-   - launch CUDA Kernel：逐元素 `a + alpha * b`
-   - 构造结果 Tensor，挂上 `grad_fn`
+3. **执行**：后端实现先后调 meta 和 impl
+   - meta：TensorIterator 对齐 shape / dtype / stride，检查设备，分配输出
+   - impl：launch CUDA Kernel，逐元素 `a + alpha * b`
+   - 结果 Tensor 返回到 Autograd 包装，挂上 `grad_fn`
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
-%% 图：用户调用时的路径：torch.add → Binding → at::add → Dispatcher → Autograd 包装 → 再次分发 → TensorIterator → CUDA Kernel
+%% 图：用户调用时的路径：x + y → Binding → at::add → Dispatcher → Autograd 包装 → 再次分发 → TensorIterator → CUDA Kernel
 flowchart TB
-    P[torch.add] --> B[Python Binding] --> API[at::add]
+    P["x + y"] --> B[Python Binding] --> API[at::add]
     API --> D[Dispatcher]
     D -->|AutogradCUDA| AG["<b>Autograd 包装</b><br/>记录 AddBackward0"]
     AG -->|再次分发| D
@@ -1233,7 +1331,7 @@ Table: 不同上下文下的 DispatchKeySet 与路径
 - **运行态**
   1. 入口（`torch.add` → Binding → `at::add`）；
   2. 分发（合并 DispatchKeySet，功能 Key 再次分发，后端 Key 查表）；
-  3. 执行（TensorIterator / 直接 Kernel / 厂商库 / Composite 重入 / Meta）。
+  3. 执行（meta 定遍历方案并分配输出，impl 启动 Kernel，结果沿包装返回）。
 
 ### 2. 几个容易混淆的名字
 
