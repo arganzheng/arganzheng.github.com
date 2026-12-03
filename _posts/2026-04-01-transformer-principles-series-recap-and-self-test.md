@@ -83,7 +83,7 @@ encoder-only（BERT）、decoder-only（GPT）、encoder-decoder（T5 / BART）�
 - 随机初始化 loss $$\approx \ln V$$：16 词 2.78（实测 2.7805）、GPT-2 词表 10.8、65 字符 4.17。
 - 三种形态：训练 $$[B, T]$$ 全位置有用、有反向、存激活值；prefill $$[B, T]$$ 只用最后位置、存 K/V；decode $$[B, 1]$$ 无 mask 矩阵、追加 K/V、访存瓶颈。
 - GPT-2 small 在 A100 上：decode 一个 token 算 249 MFLOPs 要 0.0008 ms、读 249 MB 权重要 0.12 ms（读是算的 150 倍）；prefill 1024 个 token 算 255 GFLOPs 要 0.82 ms，读仍是 0.12 ms。
-- 有 / 无 KV cache 输出逐 token 一致；$$d = 64$$、4 层、prompt 256 生成 256，快 7.9 倍；代价 Llama-3-8B 128 KiB / token（32 层 × 2 × 8 头 × 128 × 2 B），8K 上下文 1 GiB。
+- 有 / 无 KV cache 输出逐 token 一致；$$d = 64$$、4 层、prompt 256 生成 256，快约 4 倍；代价 Llama-3-8B 128 KiB / token（32 层 × 2 × 8 头 × 128 × 2 B），8K 上下文 1 GiB。
 - Llama-3-8B、$$B = 1$$、$$T = 8192$$ 训练时，每层要为反向保存约 1.28 GiB 随 $$T$$ 线性增长的激活值（32 层 41 GiB，FFN 占 28 GiB），朴素 attention 的 $$[h, T, T]$$ 权重表每层再加 4 GiB（32 层 128 GiB，随 $$T^2$$ 增长）；参数只有 16 GB。
 - `targets` 若是 `idx[:, 1:]` 这样的切片要用 `.reshape(-1)`，`.view(-1)` 会因不连续报错。
 
