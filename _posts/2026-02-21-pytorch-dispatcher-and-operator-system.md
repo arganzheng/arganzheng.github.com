@@ -23,14 +23,7 @@ z = x + y
 > **Dispatcher 解决的不是“调用哪个 Python 函数”，而是“在当前运行时上下文中，如何为一个抽象算子选择正确的实现路径”。**
 ## 一、总览：两个维度与一张注册表
 
-`z = x + y` 看起来是一次普通的函数调用，但同一个加法要按输入和上下文落到不同的实现：
-
-- CPU Tensor + CPU Tensor → CPU 上的实现；
-- CUDA Tensor + CUDA Tensor → CUDA 上的实现；
-- 有输入需要梯度 → 先记录反向关系，再进入后端实现；
-- Meta Tensor → 只推断 shape、dtype 等元数据，不计算数值。
-
-如果每种组合都由 Python 代码手动判断，系统会迅速变成大量条件分支。算子系统的做法是维护一张表：开发态把实现填进去，运行态按 Tensor 和上下文从里面查出来。下图是这条链，括号里是展开它的章节。
+`z = x + y` 看起来是一次普通的函数调用，但同一个加法要按输入和上下文落到不同的实现（[下面第 1 节](#1-tensor-操作不是普通函数调用)）。算子系统用一张表解决这个问题：开发态把实现填进去，运行态按 Tensor 和上下文从里面查出来。下图是这条链，括号里是展开它的章节。
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 540}}}%%
@@ -66,13 +59,34 @@ flowchart TB
     class OE table;
 ```
 
-图分三块：
+- **声明**：`aten/src/ATen/native/native_functions.yaml` 里每个算子一条，写明 Schema（名字、参数、返回值、alias）、暴露成函数还是方法、哪个 DispatchKey 用哪个实现函数；反向公式在 `tools/autograd/derivatives.yaml`。它们是源码树里的文本，只在构建时被读取。自定义算子不写 YAML，用 `torch.library` / `TORCH_LIBRARY` 在代码里声明。
+- **torchgen**：源码树里的 Python 包，构建时读两份 YAML：`torchgen/gen.py` 生成 C++ 入口 `at::add` 和各后端的注册文件，`tools/autograd/` 下的脚本用它生成 Python 绑定与 Autograd 包装。产物是 C++ 源文件，随后编进 `libtorch`。
+- **手写实现**：`at::native::add` 这类函数，放在 `aten/src/ATen/native/`，是开发者真正写计算逻辑的地方。
+- **注册**：`TORCH_LIBRARY_IMPL` 展开成一个静态对象，共享库加载时它的构造函数运行，把「算子名、DispatchKey、函数」登记进 Dispatcher。所以表是在进程启动、`import torch`（或加载扩展库）时填好的，不是编译期的常量。
+- **OperatorEntry**：Dispatcher 单例为每个算子（含 overload，如 `add.Tensor`）保存的一个条目，里面有 Schema 和 `dispatchTable_`——一个按 DispatchKey 下标的定长数组，每个槽位是一个 `KernelFunction`（对实现函数指针的封装）。全部 OperatorEntry 合起来就是本文说的 Operator Table。
+- **OperatorHandle**：指向某个 OperatorEntry 的句柄。`at::add` 第一次被调用时按名字查到它并缓存，之后每次调用直接用，不再查哈希表。
+- **DispatchKey 与 DispatchKeySet**：DispatchKey 是表里的列——后端（CPU、CUDA、Meta）或一种横切能力（Autograd、Functionalize）；DispatchKeySet 是一次调用里「可能适用的 Key」的位集合，由输入 Tensor 自带的 Key 和线程局部状态合并得到，每次调用现算。
+- **功能 Key 与后端 Key 的 KernelFunction**：优先级高的功能 Key 先被取到，它的实现做完自己的事（Autograd 记录 `AddBackward0`）后把自己从集合里去掉、再查一次表；最后落到后端 Key，那里才是计算数值的实现。
 
-- **开发态**（第二至五章）：开发者声明算子、手写实现，torchgen 生成入口、注册代码和 Autograd 包装；注册代码在共享库加载时执行，把实现填进表里。
-- **Operator Table**（第三章）：Dispatcher 为每个算子保存一个 `OperatorEntry`，里面按 DispatchKey 存这个算子的各个实现。
-- **运行态**（第六至八章）：每次调用从入口进入 Dispatcher，现算一个 DispatchKeySet，取最高优先级的 Key 查表；功能 Key 上的实现做完自己的事后再查一次，最后落到后端 Key 上计算数值的实现。
+### 1. Tensor 操作不是普通函数调用
 
-### 1. 两个维度
+从 Python 代码看，`z = x + y` 很像一次普通的函数调用。但 PyTorch 还需要处理：
+
+- x 的 dtype / device / layout / 是否需要梯度
+- y 的 dtype / device / layout
+- 当前的 Autograd 状态
+- 当前的编译 / tracing 状态
+
+同一个加法语义，可能需要对应不同的底层实现：
+
+- CPU Tensor + CPU Tensor → CPU 上的实现
+- CUDA Tensor + CUDA Tensor → CUDA 上的实现
+- 需要 Autograd 的 Tensor 运算 → 先记录反向关系，再进入后端实现
+- Meta Tensor → 只推断 shape、dtype 等元数据
+
+如果每种组合都由 Python 代码手动判断，系统会迅速变成大量条件分支。算子系统的作用，就是把**统一的算子语义**与**具体的执行后端**解耦。
+
+### 2. 两个维度
 
 理解算子系统最容易犯的错误，是把所有名词——Schema、Dispatcher、ATen、Native Functions、TensorIterator、Kernel——排成一条直线。它们其实属于两个不同的时间轴：
 
@@ -92,21 +106,21 @@ Table: 算子系统的两个维度：开发态与运行态
 
 Table: 分发与实现在两个维度里的含义
 
-### 2. Operator Table：两个维度的交汇点
+### 3. Operator Table：两个维度的交汇点
 
-两个维度通过同一个数据结构连接：开发者往 Operator Table 里填，用户调用时从里面查。它的逻辑结构和内存布局在[第三章「Operator Table 长什么样」](#4-operator-table-长什么样)展开。
+两个维度通过同一个数据结构连接：**Operator Table**——Dispatcher 内部为每个算子维护的一张 `DispatchKey → 实现` 表。开发者往里填，用户调用时从里查，也就是本章开头总览图中间的那一格。它的逻辑结构和内存布局在[第三章「Operator Table 长什么样」](#4-operator-table-长什么样)展开。
 
 这与[《Python的动态机制及工程实践》第七章「应用一：组件注册与插件化管理」](/python-reflection-metaprogramming-and-plugin-architecture.html#七应用一组件注册与插件化管理)里的**注册表模式**是同一个骨架：稳定的接口契约，动态注册的实现，运行时按 key 查找。区别在 key 的维度：
 
 - 业务注册表：key 是一个字符串（`"torch"` / `"tensorrt"`），启动时选定一个实现；
 - Operator Table：key 是「算子 × DispatchKey」，其中 DispatchKey 要从多个 Tensor 的元数据和执行上下文合并出的 DispatchKeySet 里现取。
-### 3. 本文的章节安排
+### 4. 本文的章节安排
 
 | 章 | 主题 | 内容 |
 |---|---|---|
 | 二 ~ 五 | 开发态 | 定义 → 注册 → 实现 → Codegen（横向粘合） |
 | 六 ~ 八 | 运行态 | 入口 → 分发 → 执行 |
-| 九 | 串起来 | `add` 的完整路径，以及换一个上下文后路径怎么变 |
+| 九 | 串起来 | `add` 的完整路径：开发者做了什么、用户调用时发生了什么、换一个上下文 |
 | 十 | 小结 | 两个维度、容易混淆的名字、源码位置 |
 
 Table: 本文的章节安排
@@ -145,7 +159,7 @@ PyTorch 的原生算子集中声明在 `aten/src/ATen/native/native_functions.ya
 > [!NOTE] dispatch 两行是简化写法
 > `func` 和 `variants` 两行与 v2.10.0 的真实文件一致。`dispatch` 下的两行是为了讲清结构而简化的，`add`、`add_meta` 是示意的函数名；真实声明怎么写、对应哪些代码，见[第四章「实现入口」](#1-实现入口被注册的那个函数)。
 
-这条声明有三个字段，各自决定系统的一部分：
+一条声明至少包含三类信息：`func` 是 Schema 本身（本章），`variants` 决定入口层生成什么（第五章），`dispatch` 是各 DispatchKey 对应的实现函数名（下一章：注册）。把这条声明逐段拆开，可以看到每一段各自决定了系统的哪一部分：
 
 | 部分 | 片段 | 含义 | 决定什么 |
 |---|---|---|---|
@@ -616,7 +630,7 @@ at::Tensor z = at::add(x, y);
 
 `at::add` 是统一的 C++ 入口：Python Binding 调用它，C++ 用户也直接调用它。它内部做的事只有一件：**拿着 `add.Tensor` 的 `OperatorHandle` 和参数进入 Dispatcher**。
 
-因此 `at::add` 不是实现。被注册进 Operator Table 的 `at::native::add` 才是实现（[第四章「实现入口」](#1-实现入口被注册的那个函数)）。前者是入口，位于 Dispatcher 之前；后者是被注册的函数，位于 Dispatcher 之后。名字相近，位置相反。
+因此 `at::add` 不是实现。被注册进 Operator Table 的 `at::native::add` 才是实现（它是本文的示意名，对应的真实代码见[第四章「实现入口」](#1-实现入口被注册的那个函数)）。前者是入口，位于 Dispatcher 之前；后者是被注册的函数，位于 Dispatcher 之后。名字相近，位置相反。
 
 调用顺序是 `at::add(x, y)`（入口：调用 Dispatcher）→ Dispatcher → `at::native::add(x, y)`（实现：被 Dispatcher 调用）。
 ## 七、运行态（2）：分发
@@ -656,7 +670,7 @@ ADInplaceOrView 里的 AD 是 automatic differentiation（自动微分）的缩�
 
 ### 2. 合并 DispatchKeySet
 
-本次调用的 DispatchKeySet 由四个集合经三步位运算得到（`DispatchKeyExtractor.h` 的 `computeDispatchKeySet`）：
+Dispatcher 收集所有输入 Tensor 的 DispatchKey，并合并当前线程的全局状态（是否在 tracing、是否有 Python Dispatch 模式、是否在 `inference_mode` 中），得到本次调用的 **DispatchKeySet**。它由四个集合经三步位运算得到（`DispatchKeyExtractor.h` 的 `computeDispatchKeySet`）：
 
 ```text title='computeDispatchKeySet 的三步'
 本次调用的 DispatchKeySet
@@ -671,7 +685,35 @@ ADInplaceOrView 里的 AD 是 automatic differentiation（自动微分）的缩�
 
 如果每次都先调到一个什么也不做的函数再分发一次，就白走一跳。所以 Dispatcher 为每个算子预先算好一个「非 fallthrough 的 Key」掩码，合并时 AND 一下，这些 Key 就不会被选中。换成 `x.add_(y)`，ADInplaceOrView 上有真正的实现，就不会被掩掉。
 
-**代入例子**：
+整个过程画成图（`inference_mode` 那一支在[第 4 节](#4-功能-key-与再次分发)展开）：
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 620}}}%%
+%% 图：合并 DispatchKeySet：各输入 KeySet 做 OR，叠加 TLS 的 include、减去 exclude，再掩掉 fallthrough Key
+flowchart TB
+    TX["<b>输入 x</b><br/>• CUDA Tensor，requires_grad=True<br/>• KeySet 有四个 Key，见上一节"]
+    TY["<b>输入 y</b><br/>• CUDA Tensor，requires_grad=False<br/>• KeySet 与 x 相同"]
+    TLS["<b>线程局部状态 TLS</b><br/>• 普通状态：included 含 ADInplaceOrView 和 BackendSelect<br/>• 默认 excluded 是 Autocast 一族<br/>• inference_mode：excluded 加入 Autograd 一族，included 去掉 ADInplaceOrView<br/>• torch.func / tracing：included 加入相应 Key<br/>• no_grad 不改这里，它只改 GradMode 标志"]
+    OR["<b>① OR 合并所有输入的 KeySet</b><br/>#123;AutocastCUDA, AutogradCUDA,<br/>ADInplaceOrView, CUDA#125;"]
+    MERGE["<b>② 加上 TLS included，减去 TLS excluded</b><br/>• 普通 / no_grad：#123;AutogradCUDA, ADInplaceOrView, BackendSelect, CUDA#125;<br/>• inference_mode：#123;ADInplaceOrView, BackendSelect, CUDA#125;"]
+    MASK["<b>③ 掩掉 add 上的 fallthrough Key</b><br/>• ADInplaceOrView<br/>• BackendSelect"]
+    KS["<b>本次调用的 DispatchKeySet</b><br/>• 普通 / no_grad：#123;AutogradCUDA, CUDA#125;<br/>• inference_mode：#123;CUDA#125;"]
+    TOP["<b>取最高优先级 Key</b><br/>• 普通 / no_grad：AutogradCUDA<br/>• inference_mode：CUDA"]
+    TX --> OR
+    TY --> OR
+    OR --> MERGE
+    TLS --> MERGE
+    MERGE --> MASK --> KS --> TOP
+    classDef input fill:#e3f2fd,stroke:#1565c0;
+    classDef ctx fill:#fff3e0,stroke:#ef6c00;
+    classDef result fill:#e8f5e9,stroke:#2e7d32;
+    class TX,TY input;
+    class TLS ctx;
+    class KS,TOP result;
+    class MASK ctx;
+```
+
+**代入例子**（普通状态）：
 
 | 步骤 | 运算 | 结果 |
 |---|---|---|
@@ -769,11 +811,26 @@ at::Tensor add_Tensor(c10::DispatchKeySet ks, const at::Tensor& self,
 
 Table: no_grad 与 inference_mode 关掉求导的不同做法
 
-`no_grad` 省的是建图的工作，不是分发的那一跳。`inference_mode` 下三步合并的结果直接是 `{CUDA}`，连进 Autograd 包装的那一跳也省掉，所以比 `no_grad` 快一点；代价是它产出的 Tensor 不能再参与求导。
+三种状态下三步合并的中间结果：
+
+| 来源 | 情形 | KeySet / TLS |
+|---|---|---|
+| 输入 | `x`：CUDA Tensor，`requires_grad=True` | `{AutocastCUDA, AutogradCUDA, ADInplaceOrView, CUDA}` |
+| ^^ | `y`：CUDA Tensor，`requires_grad=False` | `{AutocastCUDA, AutogradCUDA, ADInplaceOrView, CUDA}`，和 `x` 一样 |
+| TLS | 普通状态 / `no_grad` | included 含 ADInplaceOrView 和 BackendSelect；excluded 是 Autocast 一族，没有 Autograd（`no_grad` 只改 GradMode 标志） |
+| ^^ | `inference_mode` | excluded 加入 Autograd 一族；ADInplaceOrView 不进 excluded，只从 included 里拿掉 |
+| 合并结果 | 普通 / `no_grad` | `{AutogradCUDA, ADInplaceOrView, BackendSelect, CUDA}` |
+| ^^ | `inference_mode` | `{ADInplaceOrView, BackendSelect, CUDA}`（ADInplaceOrView 是输入 Tensor 自带的，BackendSelect 来自 TLS included） |
+| 掩掉 fallthrough | 普通 / `no_grad` | ADInplaceOrView 和 BackendSelect 在 `add` 上是 fallthrough，去掉后 `{AutogradCUDA, CUDA}` → 最高优先级 AutogradCUDA |
+| ^^ | `inference_mode` | 去掉 ADInplaceOrView 和 BackendSelect 后 `{CUDA}` → 直接 CUDA |
+
+Table: no_grad 与 inference_mode 下 DispatchKeySet 的合并结果
+
+在 `torch.no_grad()` 中，Autograd 包装**仍然被命中**——它读到 GradMode 关闭，跳过记录 `grad_fn` 那一步，直接再分发到 CUDA；省的是建图的工作，不是分发的那一跳。`inference_mode` 下三步合并的结果直接是 `{CUDA}`，连进 Autograd 包装的那一跳也省掉，所以比 `no_grad` 快一点；代价是它产出的 Tensor 不能再参与求导。
 
 ### 5. boxed / unboxed 调用约定
 
-第 3 步「调用它」有两种传参约定：
+boxed / unboxed 调用约定说的是 Dispatcher 调用一个实现时参数怎么传：
 
 | 调用约定 | 参数怎么传 | 实现函数的签名 | 谁在用 |
 |---|---|---|---|
@@ -789,7 +846,7 @@ Table: unboxed 与 boxed 两种调用约定
 
 ### 6. Dispatcher 的职责边界
 
-Dispatcher 不是按 device 的 if/else：它的 Key 来自全部输入和线程局部状态，一次调用可以查多次表，还要处理 fallthrough、fallback 和两种调用约定。
+Dispatcher 不是简单的 if/else。概念上它是一张表的查找，但真实系统还要处理多个 Key 的合并与优先级、功能 Key 的再次分发、fallback、boxed / unboxed 调用约定、Python 级自定义分发。它是一个**多维、可多次的运行时分发系统**。
 
 > [!NOTE] Java 经验参照：重载与虚方法分发
 > Java 的重载在编译期按参数的静态类型决定，虚方法调用按**一个**接收者对象的运行时类型选实现，一次调用选一次。Dispatcher 的 key 来自**全部** Tensor 参数的 KeySet 加线程局部状态，而且一次调用可以查多次表（功能 Key → 后端 Key）。所以同一行 `x + y`，输入换成 Meta Tensor 或者外面套一层 `inference_mode`，走的实现就不同，代码一个字不用改。`add.Tensor` 与 `add.Scalar` 之间的 overload 选择发生在更早的 Python 绑定里，那一步对应 Java 的重载决议，只是在运行时按实参类型做。
@@ -865,9 +922,34 @@ print(z.shape)         # torch.Size([2, 3])
 无论哪种写法，执行结束时都要产出一个元数据正确的结果 Tensor：shape、stride、dtype、device、Storage；如果经过了 Autograd 包装，还带有 `grad_fn`。[《Tensor 与内存布局》](/pytorch-tensor-and-memory-layout.html)和[《自动求导与动态计算图》](/pytorch-autograd-and-dynamic-computation-graph.html)建立的 Tensor 与 Autograd 模型，在这里汇合。
 ## 九、串起来：`add` 的完整路径
 
-### 1. 一次调用的完整路径
+### 1. 开发者在构建时做了什么
 
-把第六至八章连起来，[第七章的例子](#七运行态2分发) `z = x + y`（两个 CUDA Tensor，`x` 需要梯度）走的是：
+1. **定义**
+   - `native_functions.yaml`：`add.Tensor(...) -> Tensor`，`variants: function, method`
+   - `derivatives.yaml`：`self: grad, other: maybe_multiply(grad, alpha)`
+2. **注册**：`dispatch: CPU, CUDA: add；Meta: add_meta`
+   - → Codegen 生成 `TORCH_LIBRARY_IMPL`，填入 Operator Table
+   - → Codegen 根据 `derivatives.yaml` 生成 Autograd 包装，填入 Autograd Key
+3. **实现**：`aten/src/ATen/native/`：`at::native::add`
+   - 内部使用 TensorIterator，调用 CPU / CUDA 逐元素 Kernel
+4. Codegen 另生成 Python Binding 与 `at::add` 入口
+
+### 2. 用户调用时发生了什么
+
+```python title='一次 CUDA 上带梯度的 torch.add'
+x = torch.randn(2, 3, device="cuda", requires_grad=True)
+y = torch.randn(2, 3, device="cuda")
+z = torch.add(x, y)
+```
+
+1. **入口**：`torch.add` → Python Binding 解析参数 → `at::add(x, y)`
+2. **分发**：Dispatcher 算出 DispatchKeySet，按优先级取 Key 查表
+   - DispatchKeySet = {AutogradCUDA, CUDA}（ADInplaceOrView 和 BackendSelect 是 fallthrough，已掩掉）
+   - 取 AutogradCUDA → Autograd 包装：记录 AddBackward0，去掉 Autograd Key，再次分发
+   - 取 CUDA → `at::native::add`
+3. **执行**：TensorIterator 对齐 shape / dtype / stride，划分迭代空间
+   - launch CUDA Kernel：逐元素 `a + alpha * b`
+   - 构造结果 Tensor，挂上 `grad_fn`
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
@@ -883,7 +965,7 @@ flowchart TB
     K --> R["<b>结果 Tensor</b><br/>带 grad_fn"]
 ```
 
-### 2. 换一个上下文
+### 3. 换一个上下文
 
 同一行 `x + y`，输入或上下文不同，查到的槽位就不同：
 
@@ -897,11 +979,11 @@ flowchart TB
 
 Table: 不同上下文下的 DispatchKeySet 与路径
 
-表里的 DispatchKeySet 是三步合并之后真正用来查表的集合（[第七章「合并 DispatchKeySet」](#2-合并-dispatchkeyset)）。
+表里写的是掩掉 fallthrough 之后真正用来查表的集合：每个普通 Tensor 自带的 ADInplaceOrView 和 TLS 加进来的 BackendSelect 对 `add` 都是 fallthrough，所以都不出现。
 
 开发态填好的表不变，变化的只是运行态查到的槽位。
 
-### 3. 这是一条概念路径
+### 4. 这是一条概念路径
 
 上面的流程用于建立心智模型。真实调用栈还可能包含 Functionalization、Python Dispatch、boxed fallback、编译模式下的图捕获等。但两个维度的职责边界是稳定的：
 
