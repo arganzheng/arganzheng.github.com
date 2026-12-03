@@ -107,7 +107,7 @@ encoder 双向读源句、decoder causal 生成、cross-attention 读 encoder �
 
 ---
 
-## 02 · 一个 token 的旅程：训练侧与推理侧
+## 02 · 一个 token 的旅程：训练线与推理线
 
 **训练 / prefill / decode 是三种形态——KV cache = 算一次存下来**
 

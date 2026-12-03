@@ -90,7 +90,7 @@ flowchart TB
 
 实践：用 `attention_by_hand.py` 手算 attention 并与 PyTorch 对拍。
 
-### 02. 一个 token 的旅程：训练侧与推理侧
+### 02. 一个 token 的旅程：训练线与推理线
 
 沿着一个 token 走过训练、prefill 与 decode：为什么一次训练前向能得到 $$T$$ 个训练信号，反向需要保存哪些激活值，推理时 KV cache 又省了什么、花了什么。用带 cache 的极小 GPT 验证有无 cache 的输出逐 token 一致，并测量生成速度。
 
@@ -128,7 +128,7 @@ flowchart TB
 ## 章节目录
 
 1. [Transformer 长什么样——从一句话到下一个 token](/transformer-architecture-from-a-sentence-to-the-next-token.html)
-2. [一个 token 的旅程——训练侧与推理侧](/transformer-token-journey-training-and-inference.html)
+2. [一个 token 的旅程——训练线与推理线](/transformer-token-journey-training-and-inference.html)
 3. [手搓 GPT（上）——nanoGPT model.py 逐行解析](/nanogpt-model-py-line-by-line.html)
 4. [手搓 GPT（下）——nanoGPT train.py 与训一个会续写的模型](/nanogpt-train-py-and-training-a-model-that-writes.html)
 
