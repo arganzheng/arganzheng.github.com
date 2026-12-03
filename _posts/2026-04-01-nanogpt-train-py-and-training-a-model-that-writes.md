@@ -444,7 +444,7 @@ def get_lr(it):
     return min_lr + coeff * (learning_rate - min_lr)
 ```
 
-[`estimate_loss`](#el-fn)：训练日志里每步的 loss 只来自一个 batch，抖得厉害；评估时在训练集和验证集上各取 `eval_iters` 个 batch 求平均，得到一个稳定的数。`model.eval()` / `model.train()` 切换 dropout（[《一个 token 的旅程》的「同一张结构图的三种走法」一章](/transformer-token-journey-training-and-inference.html#七同一张结构图的三种走法)里的对照表）；`@torch.no_grad()` 不建图。**train loss 与 val loss 的差**就是过拟合的信号（《[LLM 时代的经典机器学习（01）：什么是学习——划分、泛化、过拟合与偏差-方差](/what-is-learning-splits-generalization-and-bias-variance.html)》）——第十章的实跑里能看到它逐渐拉开。
+[`estimate_loss`](#el-fn)：训练日志里每步的 loss 只来自一个 batch，抖得厉害；评估时在训练集和验证集上各取 `eval_iters` 个 batch 求平均，得到一个稳定的数。`model.eval()` / `model.train()` 切换 dropout（[《一个 token 的旅程》的「同一张结构图的三种走法」一章](/transformer-token-journey-training-and-inference.html#四同一张结构图的三种走法)里的对照表）；`@torch.no_grad()` 不建图。**train loss 与 val loss 的差**就是过拟合的信号（《[LLM 时代的经典机器学习（01）：什么是学习——划分、泛化、过拟合与偏差-方差](/what-is-learning-splits-generalization-and-bias-variance.html)》）——第十章的实跑里能看到它逐渐拉开。
 
 [`get_lr`](#lr-fn)：[《工具箱（03）》](/pytorch-in-use-five-objects-and-a-training-loop.html)画过的那条曲线——前 `warmup_iters` 步从 0 线性升到 `learning_rate`，之后 cosine 衰减到 `min_lr`，超过 `lr_decay_iters` 后保持 `min_lr`。注意它是一个纯函数，每步算一个数再写进 `optimizer.param_groups`（下一章第一行），没有用 PyTorch 的 `LRScheduler`——效果一样，代码更直白。
 
@@ -563,7 +563,7 @@ if ddp:
 （删去了 wandb 的几行。）这就是[《工具箱（03）》](/pytorch-in-use-five-objects-and-a-training-loop.html)那二十行的"生产版"。按执行顺序：
 
 1. [取第一个 batch](#loop-first)，之后每次迭代内部预取下一个（第 5 步）。`raw_model` 是剥掉 DDP 包装的原始模型——`estimate_mfu`、`state_dict` 都要在它上面调。
-2. [设学习率](#loop-lr)：每步算 `get_lr(iter_num)`，写进每个参数组——[《一个 token 的旅程》第四章「AdamW 走一步」](/transformer-token-journey-training-and-inference.html#四更新adamw-走一步)里的 $$\eta$$ 就是它。
+2. [设学习率](#loop-lr)：每步算 `get_lr(iter_num)`，写进每个参数组——[《一个 token 的旅程》的「更新：.grad → 新的参数」一节](/transformer-token-journey-training-and-inference.html#6-更新grad--新的参数)里的 $$\eta$$ 就是它。
 3. [评估与 checkpoint](#loop-eval)：每 `eval_interval` 步在 rank 0 上跑 `estimate_loss`；验证 loss 创新低（或 `always_save_checkpoint`）就存一份 checkpoint（第 0 步只评估不存）——**模型、优化器状态、结构超参、步数、当时的最低验证 loss、配置**六样。续训要读回前五样；`config` 是留作记录的配置快照。第六章的 `resume` 读的就是这个字典。
 4. [梯度累积](#loop-accum)：想要每步 49 万 token 但显存放不下那么大的 batch，就分 `gradient_accumulation_steps` 个 micro-batch，每个[前向 + 反向](#loop-fwd)但**不更新**，梯度在 `.grad` 里累加（`.grad` 默认累加而不是覆盖，正是为此），最后一起 `step`。[loss 除以累积步数](#loop-fwd)让累加后的梯度等于大 batch 的平均梯度。`with ctx` 是第四章的 autocast。
 5. [预取](#loop-prefetch)：前向刚提交给 GPU（异步，[《PyTorch 深度实践（09）：性能优化与调试》](/pytorch-performance-optimization-and-debugging.html)），CPU 立刻去取下一个 batch——两件事重叠。第五章的 pinned memory 在这里派上用场。

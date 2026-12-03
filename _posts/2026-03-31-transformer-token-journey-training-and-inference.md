@@ -28,17 +28,17 @@ updated: 2026-12-03
 
 - **batch**：从语料里取 $$B$$ 段，每段 $$T + 1$$ 个连续 token。输入是这一段的前 $$T$$ 个，目标是后 $$T$$ 个，两者错开一位，中间 $$T - 1$$ 个重叠，所以一共是 $$T + 1$$ 个而不是 $$2T$$ 个。每步换一批（第二章）。
 - **logits**：一次前向的输出，形状 $$[B, T, V]$$，每个位置一行词表分数；$$T$$ 个位置同时各预测自己的下一个 token（第二章）。
-- **激活值**：前向每一站的中间结果。反向要用，所以由 Autograd 的计算图持有到反向结束；大小与 $$B \times T$$ 成正比（第三章）。
-- **loss**：$$B \times T$$ 个交叉熵的平均，一个标量，也是反向的起点（第三章）。
-- **`.grad`**：`loss.backward()` 给每个参数算出的梯度，与参数同形状，挂在参数自己的 `.grad` 属性上（第三章）。
-- **AdamW 更新**：优化器读 `.grad`、更新自己为每个参数保存的两份动量（m、v），再原地改写参数；`zero_grad` 之后回到取 batch（第四章）。
+- **激活值**：前向每一站的中间结果。反向要用，所以由 Autograd 的计算图持有到反向结束；大小与 $$B \times T$$ 成正比（第二章第 5 节）。
+- **loss**：$$B \times T$$ 个交叉熵的平均，一个标量，也是反向的起点（第二章第 5 节）。
+- **`.grad`**：`loss.backward()` 给每个参数算出的梯度，与参数同形状，挂在参数自己的 `.grad` 属性上（第二章第 5 节）。
+- **AdamW 更新**：优化器读 `.grad`、更新自己为每个参数保存的两份动量（m、v），再原地改写参数；`zero_grad` 之后回到取 batch（第二章第 6 节）。
 
 右半边，一次推理请求：
 
-- **prefill**：prompt 的 $$T$$ 个 token 做一次前向，与训练的前向相同，但只用最后一个位置的分布；同时把每层的 K、V 写进 cache（第五章）。
-- **采样**：从最后位置的词表分布里抽出一个 token，接到序列末尾（第五章）。
-- **decode**：只喂刚抽出的 1 个 token 做前向，得到下一个分布；与采样交替循环，直到抽到结束符 EOS（end of sequence）或达到长度上限（第五章）。
-- **KV cache**：每层、每个已处理 token 的 K 和 V。prefill 写入，decode 每步读全部、追加 1 个 token 的份；请求结束才释放（第六章）。
+- **prefill**：prompt 的 $$T$$ 个 token 做一次前向，与训练的前向相同，但只用最后一个位置的分布；同时把每层的 K、V 写进 cache（第三章）。
+- **采样**：从最后位置的词表分布里抽出一个 token，接到序列末尾（第三章）。
+- **decode**：只喂刚抽出的 1 个 token 做前向，得到下一个分布；与采样交替循环，直到抽到结束符 EOS（end of sequence）或达到长度上限（第三章）。
+- **KV cache**：每层、每个已处理 token 的 K 和 V。prefill 写入，decode 每步读全部、追加 1 个 token 的份；请求结束才释放（第三章第 5 节）。
 
 两条线上一共有六种中间量与状态，产生的时机、存放的位置和存活的时间各不相同，显存账和「什么能丢、什么不能丢」都由这三项决定：
 
@@ -53,38 +53,37 @@ updated: 2026-12-03
 
 Table: 两条动态线上的六种中间量与状态：何时产生、存在哪里、活多久
 
-两条线共用[《Transformer 长什么样》](/transformer-architecture-from-a-sentence-to-the-next-token.html)的全部结构，区别只在"进什么、算几次、留什么"。下面先走训练线（第二至四章），再走推理线（第五、六章），最后把训练的前向、prefill、decode 三种走法放回那张结构图上，逐个方框对照（第七章）。
+两条线共用[《Transformer 长什么样》](/transformer-architecture-from-a-sentence-to-the-next-token.html)的全部结构，区别只在"进什么、算几次、留什么"。下面按这张图走：第二章走左半边的训练线，第三章走右半边的推理线，第四章把训练的前向、prefill、decode 三种走法放回那张结构图上，逐个方框对照。
 
 本文的章节安排：
 
-| 章 | 主题 | 内容 |
+| 章 | 主题 | 节 |
 |---|---|---|
-| 二 | 训练侧：从语料到一次前向 | 语料的准备：语料 → 一个整数数组<br/>取 batch：整数数组 → 一个 batch（一段切几个 token，从哪里切，$$B$$ 和 $$T$$ 取多大）<br/>前向：batch → logits<br/>teacher forcing：logits → $$T$$ 个 loss<br/>上下文长度：训练的 $$T$$ → 推理能用的长度 |
-| 三 | loss 与反向 | 交叉熵<br/>反向沿哪条路走：梯度怎样按注意力权重回传<br/>为反向保存的激活值有多大：Llama-3-8B 的一笔粗账 |
-| 四 | 更新 | 一个参数的一步：梯度、m、v 与改动<br/>`zero_grad`：梯度是累加的<br/>更新前后的 loss 与一步的完整清单 |
-| 五 | 推理侧：prefill 与 decode | 生成是一个循环<br/>生成的前两步：送进什么、抽出什么<br/>prefill 与 decode：计算密集与访存密集<br/>采样：从分布里抽一个 token |
-| 六 | KV cache | 朴素做法在浪费什么<br/>旧 token 的 K、V 不随新 token 改变<br/>cache 的读写：prefill 写入，decode 追加<br/>decode 一步在 attention 里读写了什么<br/>实测：一致，且快 8 倍<br/>代价：显存<br/>序列长到上下文上限：裁掉左边，cache 作废 |
-| 七 | 同一张结构图的三种走法 | 训练的前向、prefill、decode 在每个方框上的形状和做法<br/>前向次数、mask、dropout、显存、瓶颈的对照表 |
-| 八 | 本文小结 |  |
-| 九 | 自测 | 十道题 |
+| 二 | 训练线：从语料到一次参数更新（图 1 左半边） | 1. 语料的准备：语料 → 一个整数数组<br/>2. 取 batch：整数数组 → 一个 batch<br/>3. 前向：batch → logits<br/>4. teacher forcing：logits → $$T$$ 个 loss<br/>5. loss 与反向：loss → 每个参数的 `.grad`<br/>6. 更新：`.grad` → 新的参数<br/>7. 上下文长度：训练的 $$T$$ → 推理能用的长度 |
+| 三 | 推理线：从 prompt 到逐个 token（图 1 右半边） | 1. 生成是一个循环<br/>2. 生成的前两步：送进什么、抽出什么<br/>3. prefill 与 decode：计算密集与访存密集<br/>4. 采样：从分布里抽一个 token<br/>5. KV cache：为什么旧 token 不用重算 |
+| 四 | 同一张结构图的三种走法 | 训练的前向、prefill、decode 在每个方框上的形状和做法<br/>前向次数、mask、dropout、显存、瓶颈的对照表 |
+| 五 | 本文小结 |  |
+| 六 | 自测 | 十道题 |
 
 Table: 本文的章节安排
 
 玩具模型：$$V = 16$$ 个词、$$d = 8$$、2 层、每层 2 个头、上下文上限 8。结构与 nanoGPT 完全一致（`wte` / `wpe` / `Block` / `ln_f` / `lm_head`），只多了一个可选的 KV cache——配套脚本 `token_journey.py` 就是本文全部数字的来源。下文所有形状、loss、梯度和计时都是这个玩具模型的实际输出，不是运行 nanoGPT 得到的；nanoGPT 的 GPT-2 small 换成 $$V = 50257$$、$$d = 768$$、12 层、上下文 1024，每一站的形状规律完全相同，只是数字变大。
 
-## 二、训练侧：从语料到一次前向
+## 二、训练线：从语料到一次参数更新
 
-训练的一步，在前向之前还有两件事：语料编码成 token 编号，再从里面切出一个 batch。本章按数据流动的顺序走：
+本章沿[图 1](#一总览同一台机器的两种运转方式) 的左半边走完训练的一步。前 6 节各对应数据往前走的一段，第 7 节讲训练时每段的长度与推理能用的长度之间的关系：
 
-| 节 | 数据走到哪 | 回答的问题 |
-|---|---|---|
-| 1 | 语料 → 一个整数数组 | 训练读的是什么 |
-| 2 | 整数数组 → 一个 batch | 2.1 一段切几个 token<br/>2.2 从哪里切<br/>2.3 $$B$$ 和 $$T$$ 取多大 |
-| 3 | batch → logits | 每一站的形状 |
-| 4 | logits → $$T$$ 个 loss | 一次前向为什么有 $$T$$ 个训练信号<br/>每个位置的概率和 loss 怎么算 |
-| 5 | 训练的 $$T$$ → 推理能用的长度 | $$T$$ 小于上下文长度上限时会怎样 |
+| 节 | 数据走到哪 | 图 1 里的方框 | 回答的问题 |
+|---|---|---|---|
+| 1 | 语料 → 一个整数数组 | 取 batch 之前的准备 | 训练读的是什么 |
+| 2 | 整数数组 → 一个 batch | batch | 2.1 一段切几个 token<br/>2.2 从哪里切<br/>2.3 $$B$$ 和 $$T$$ 取多大 |
+| 3 | batch → logits | 前向、logits | 每一站的形状 |
+| 4 | logits → $$T$$ 个 loss | loss | 一次前向为什么有 $$T$$ 个训练信号<br/>每个位置的概率和 loss 怎么算 |
+| 5 | loss → 每个参数的 `.grad` | 激活值、反向、`.grad` | 5.1 交叉熵<br/>5.2 反向沿哪条路<br/>5.3 为反向保存的激活值有多大 |
+| 6 | `.grad` → 新的参数 | AdamW 更新 | 6.1 一个参数的一步<br/>6.2 `zero_grad`<br/>6.3 一步的完整清单 |
+| 7 | 训练的 $$T$$ → 推理能用的长度 | 不在图上 | $$T$$ 小于上下文长度上限时会怎样 |
 
-Table: 第二章的顺序：从语料到一次前向
+Table: 第二章的顺序：沿图 1 左半边走完训练的一步
 
 ### 1. 语料的准备：语料 → 一个整数数组
 
@@ -213,8 +212,8 @@ Table: 取 batch 的两种方式对比
 
 $$B$$ 和 $$T$$ 的大小由显存和算力决定，没有固定的公式。两个数各自影响的东西：
 
-- **$$T$$**：上限是模型的上下文长度，预训练通常取满（[本章第 5 节](#5-上下文长度训练的-t--推理能用的长度)）。$$T$$ 越大，一段里前文长的样本越多；attention 的算量按 $$T^2$$ 增长。
-- **$$B$$**：一步处理 $$B \times T$$ 个位置，loss 和梯度是这些位置的平均。$$B$$ 越大，梯度里的随机波动越小，一步占的显存和时间也越多（[本文「为反向保存的东西：激活值」一节](#3-为反向保存的东西激活值)：激活值的占用正比于 $$B \times T$$）。
+- **$$T$$**：上限是模型的上下文长度，预训练通常取满（[本章第 7 节](#7-上下文长度训练的-t--推理能用的长度)）。$$T$$ 越大，一段里前文长的样本越多；attention 的算量按 $$T^2$$ 增长。
+- **$$B$$**：一步处理 $$B \times T$$ 个位置，loss 和梯度是这些位置的平均。$$B$$ 越大，梯度里的随机波动越小，一步占的显存和时间也越多（[本文「为反向保存的东西：激活值」一节](#53-为反向保存的东西激活值)：激活值的占用正比于 $$B \times T$$）。
 - **显存放不下想要的 $$B$$ 时用梯度累积**：连续算几个小 batch，梯度加在一起再更新一次，效果相当于一个大 batch（[《手搓 GPT（下）》的「训练循环：逐行」一章](/nanogpt-train-py-and-training-a-model-that-writes.html#九训练循环逐行)）。
 
 | 配置 | $$B$$ | $$T$$ | 一次更新用到的 token 数 |
@@ -303,9 +302,9 @@ loss = -torch.log(p)
 
 - 其余 4 行的算法相同，换成各自位置的 16 个概率和各自的正确答案。
 - 模型还没训练，参数是随机初始值，16 个分数都接近 0，16 个概率都在 $$1/16 = 0.0625$$ 附近，所以 5 个 loss 都在 $$\ln 16 = 2.77$$ 附近。
-- 正确答案的概率越接近 1，loss 越接近 0。为什么用负对数见[第三章第 1 节](#1-交叉熵)。
+- 正确答案的概率越接近 1，loss 越接近 0。为什么用负对数见[第二章第 5.1 小节](#51-交叉熵)。
 
-**训练怎样改变这个概率。** 概率由参数算出，训练改的是参数：反向算出每个参数的梯度（[第三章](#三loss-与反向)），优化器按梯度把参数改一点（[第四章](#四更新adamw-走一步)）。下一次前向，同样的输入算出的 16 个分数就不一样了，概率也跟着变。配套脚本在同一个 batch 上连续更新 100 步，每步之后重新前向一次：
+**训练怎样改变这个概率。** 概率由参数算出，训练改的是参数：反向算出每个参数的梯度（[第二章第 5 节](#5-loss-与反向loss--每个参数的-grad)），优化器按梯度把参数改一点（[第二章第 6 节](#6-更新grad--新的参数)）。下一次前向，同样的输入算出的 16 个分数就不一样了，概率也跟着变。配套脚本在同一个 batch 上连续更新 100 步，每步之后重新前向一次：
 
 ```text title='同一个 batch 连续更新，位置 0 上正确答案 3 的分数、概率和 loss（token_journey.py 的输出）'
 同一个 batch 连续更新：位置 0（看到 [5]，正确答案 3）的 logit、概率和 loss
@@ -336,7 +335,173 @@ loss = -torch.log(p)
 
 于是一段 $$T$$ 个 token 的输入提供 $$T$$ 个训练样本，成本只是一次前向。这 $$T$$ 个样本的前文长度各不相同，依次是 1、2、……、$$T$$ 个 token，就是本节开头那张表的「看到」那一列。这是 decoder-only 训练效率高的根本原因（《Transformer 长什么样》的「为什么 mask：只能看左边」一节提过这一点）。代价是训练时模型的前文全是真实文本，从没见过自己生成的前文；推理时前文是它自己生成的，错一个 token，后面就可能越错越远（exposure bias）。强化学习让模型在自己生成的文本上拿到反馈，见[《后训练（03）：在线 RL：PPO、GRPO 与 RLHF 三件套》](/online-rl-ppo-grpo-and-the-rlhf-trio.html)。
 
-### 5. 上下文长度：训练的 T → 推理能用的长度
+### 5. loss 与反向：loss → 每个参数的 .grad
+
+#### 5.1 交叉熵
+
+每个位置的 loss 是 $$-\log p_i(y_i)$$（《[算法工程师的数学（05）：从最大似然到交叉熵——第一个要会推的 loss](/from-maximum-likelihood-to-cross-entropy.html)》讲了它为什么是这个形状）：
+
+- $$p_i$$ 是位置 $$i$$ 的词表分布，玩具模型里是 16 个概率。它是这个位置的 16 个 logits 过 softmax 得到的，每次前向用当前的参数现算。
+- $$y_i$$ 是位置 $$i$$ 的正确答案，一个 token 编号，来自目标 `y`。
+- $$p_i(y_i)$$ 是从 16 个概率里取出正确答案对应的那一个。
+
+[第二章第 4 节](#4-teacher-forcinglogits--t-个-loss)算过位置 0：16 个概率里编号 3 的那个是 0.0677，loss 是 $$-\ln 0.0677 = 2.693$$；那一节还量了它怎样随训练升到 0.981。$$B \times T$$ 个 loss 取平均，得到一个标量——训练日志里那个数。
+
+代码上就是一行：
+
+```python title='交叉熵一行：F.cross_entropy'
+loss = F.cross_entropy(logits.view(-1, V), targets.reshape(-1))   # [B·T, V] 对 [B·T]
+```
+
+`logits` 从 $$[2, 5, 16]$$ 拍平成 $$[10, 16]$$，`targets` 拍平成 $$[10]$$，10 个位置一起算。
+
+> [!WARNING] 一个真实的坑：切片得到的 targets 不能用 view
+> 这里 `targets` 是 `idx[:, 1:]` 切出来的，在内存里不连续，用 `.view(-1)` 会报错，要用 `.reshape(-1)`。[《PyTorch 深度实践（02）：Tensor 与内存布局》](/pytorch-tensor-and-memory-layout.html)讲的 stride 问题在训练代码里长这样。
+
+#### 5.2 反向沿哪条路
+
+`loss.backward()` 从这个标量出发，沿前向的每一步反着走一遍（《[深度学习基础（03）：反向传播——手推一个两层网络](/backpropagation-by-hand.html)》的链式法则、[《PyTorch 深度实践（03）：自动求导与动态计算图》](/pytorch-autograd-and-dynamic-computation-graph.html)的 Autograd）：lm_head → `ln_f` → block1 的 FFN → block1 的 attention → block0 …… → `wpe`、`wte`。每个参数拿到一份和自己同形状的梯度：
+
+```text title='backward 后每个参数拿到同形状的梯度'
+  wte.weight                   参数 (16, 8)      梯度范数 1.0940
+  wpe.weight                   参数 (8, 8)       梯度范数 0.6659
+  blocks.0.ln_1.weight         参数 (8,)         梯度范数 0.0009
+  blocks.0.attn.c_attn.weight  参数 (24, 8)      梯度范数 0.0493
+  ……共 28 个参数张量、1,952 个数，每个都有 .grad
+```
+
+反向过 attention 时，梯度会**沿着注意力权重流回被关注的 token**：位置 4 的 loss 会通过 attention 权重影响 token 0 的表示。梯度从位置 4 到 token 0 只过一次 attention，中间不经过位置 1～3。RNN 的梯度也能传到远处的 token，但要沿时间一步一步往回乘，每过一步都可能变小（《[深度学习基础（10）：RNN——从 LSTM 到 attention 的诞生](/rnn-lstm-and-the-birth-of-attention.html)》）。
+
+用[《Transformer 长什么样》的「六步手算：d = 4、T = 3」一节](/transformer-architecture-from-a-sentence-to-the-next-token.html#3-六步手算d--4t--3)看这条路。那里 t2 的输出是 $$\text{out}_2 = 0.27\,v_0 + 0.27\,v_1 + 0.45\,v_2$$。设 loss 对 $$\text{out}_2$$ 的梯度是 $$g = (1, 0, 0, 0)$$（反向从上游传下来的一个向量），按链式法则，每个 $$v_j$$ 拿到的梯度就是它的权重乘 $$g$$：
+
+$$
+\frac{\partial L}{\partial v_j} = P_{2j}\, g \quad\Rightarrow\quad v_0: (0.27, 0, 0, 0),\;\; v_1: (0.27, 0, 0, 0),\;\; v_2: (0.45, 0, 0, 0)
+$$
+
+正向时谁被关注得多，反向时谁拿到的梯度就多。一个 token 的 value 会被它右边**所有**位置看，所以它的梯度是所有这些位置的贡献之和。写成循环：
+
+```python title='attention 反向：value 的梯度是各 query 位置按权重回传之和'
+for j in range(T):                       # 被看的 token
+    for c in range(d):
+        dV[j][c] = sum(P[i][j] * dOut[i][c] for i in range(T))   # 沿 query 维求和
+```
+
+如果三个位置的输出都收到 $$g = (1, 0, 0, 0)$$，t0 的 value 拿到的第一维梯度是 $$1 + 0.12 + 0.27 = 1.39$$（t0、t1、t2 三行在第 0 列的权重之和），t1 是 $$0.88 + 0.27 = 1.15$$，t2 只有 $$0.45$$：越靠前的 token 被越多的位置看，收到的训练信号也越多。梯度同样会经过 $$P$$ 流回 $$Q$$ 和 $$K$$（改变"该看谁"），推导步骤多一些，这里只看 $$V$$ 这一支。
+
+#### 5.3 为反向保存的东西：激活值
+
+链式法则要用到前向的中间结果——算 $$W_1$$ 的梯度要有 FFN 的输入、算 $$V$$ 投影的梯度要有 attention 权重。所以前向时这些中间量不能丢，要一直留到反向用完。它们统称**激活值**（activations），每层要留：LayerNorm 的输入、Q / K / V、attention 权重 $$[B, h, T, T]$$、FFN 的 $$4d$$ 维中间量、各处的残差流……
+
+激活值的大小与 $$B \times T$$ **成正比**，参数的大小与 $$B$$、$$T$$ 无关。玩具模型看不出来，换成 Llama-3-8B、$$B = 1$$、$$T = 8192$$、bf16（每个数 2 字节）粗算一遍。它的形状：32 层，$$d = 4096$$，32 个 query 头，K、V 各 1024 维（GQA，8 个 KV 头 × 128），FFN 中间层 14336 维、三个矩阵（gate、up、down）。只数反向一定要用到的大块，不数 LayerNorm 的均值方差、mask 这些小东西：
+
+| 每层要留的东西 | 每个 token 多少个数 | 每层（8192 个 token） | 32 层 |
+|---|---:|---:|---:|
+| 两个 LayerNorm 各自的输入与输出 | $$4 \times 4096 = 16{,}384$$ | 0.25 GiB | 8 GiB |
+| Q、K、V | $$4096 + 1024 + 1024 = 6{,}144$$ | 0.09 GiB | 3 GiB |
+| attention 输出（$$W_O$$ 的输入） | 4,096 | 0.06 GiB | 2 GiB |
+| FFN：gate、up 的输出，SiLU 的输出，相乘的结果 | $$4 \times 14336 = 57{,}344$$ | 0.88 GiB | 28 GiB |
+| 小计（随 $$T$$ 线性增长） | 83,968 | 1.28 GiB | **41 GiB** |
+| attention 权重 $$P$$：$$[h, T, T]$$ | $$32 \times 8192 = 262{,}144$$ | 4 GiB | **128 GiB** |
+
+Table: Llama-3-8B、B = 1、T = 8192 训练时每层为反向保存的激活值（bf16 粗算）
+
+参数只有 16 GB，而光是线性增长的那部分就有 41 GiB；朴素实现还要再存每层一张 $$[h, T, T]$$ 的权重表，每层 4 GiB（$$32 \times 8192^2 \times 2$$ 字节），32 层 128 GiB，而且随 $$T^2$$ 增长。FlashAttention 不存这张表，反向时重算，于是只剩那 41 GiB 左右（另加最后一层 $$[T, V]$$ 的 logits：$$8192 \times 128256$$ 个数，fp32 时 3.9 GiB）。推理时同一条 8K 的请求，KV cache 只要 1 GiB（第三章第 5.3 小节）。
+
+同样的上下文长度，训练占的显存比推理多几十倍，所以有"激活值重算"（activation checkpointing：前向只留每层的输入，反向时把这一层再算一遍，用时间换显存）这类技术。[《大规模训练工程（01）：训练任务的状态解剖——显存账与 MFU》](/training-state-anatomy-memory-and-mfu.html)把参数、梯度、优化器状态、激活值四块放在一起算，[《大规模训练工程（07）：千卡配置实战——并行搭配、micro-batch、激活重计算与 MFU 调优》](/thousand-gpu-configuration-and-mfu-tuning.html)讲怎么在重算与显存之间取舍。
+
+![前向与反向的配合：第一行是前向，从 wte + wpe 经 block0、block1、ln_f、lm_head 走到 loss；第二行是每一站在前向时存下的激活值（token 编号和位置编号、LayerNorm 的输入、Q/K/V、attention 权重、FFN 中间量、ln_f 的输出、logits 和目标）；第三行是反向，从交叉熵的反向出发，依次经过 lm_head、ln_f、block1、block0，最后到查表的反向，每一站读本站存下的激活值、收到右边一站传来的梯度，算出本站参数的 .grad，再把梯度传给左边一站](/img/in-post/transformer-02-forward-backward-activations.svg)
+
+**说明**：
+
+- 反向是一站一站往回走的：loss → `lm_head` → `ln_f` → block1 → block0 → `wte` / `wpe`。loss 不直接连到任何一站的 `.grad`，最左边的 `wte`、`wpe` 要等梯度穿过前面所有站才拿到自己的 `.grad`。
+- 每一站做两件事：用右边传来的梯度和本站存下的激活值，算出本站参数的 `.grad`；再算出对本站输入的梯度，传给左边一站。
+- 一站的反向算完，这一站存下的激活值就可以释放。
+- loss 这一站没有参数，它只把反向的起点（loss 对自己的导数 1）变成对 logits 的梯度。
+- 玩具模型和 nanoGPT 的 `lm_head` 与 `wte` 共用一个权重矩阵，图里这两站的 `.grad` 是同一个张量：`lm_head` 的反向先加进一份，查表的反向再加进一份。
+
+### 6. 更新：.grad → 新的参数
+
+有了每个参数的 `.grad`，优化器把参数沿梯度的反方向改一点（[《深度学习基础（06）：优化器——从 SGD 到 AdamW 与学习率调度》](/optimizers-from-sgd-to-adamw.html)推导了 AdamW）。这一节取一个参数，把这一步里读写的每个数列出来。
+
+#### 6.1 一个参数的一步：梯度、m、v 与改动
+
+AdamW 不是直接从参数里减去「学习率 × 梯度」。它为每个参数另存两个同形状的张量：
+
+- **m**（PyTorch 里叫 `exp_avg`）：梯度的滑动平均，记的是这个参数最近一直往哪边改。
+- **v**（PyTorch 里叫 `exp_avg_sq`）：梯度平方的滑动平均，记的是这个参数的梯度最近有多大。
+
+每一步对每个参数 $$w$$ 做四件事。$$g$$ 是它的 `.grad`，$$t$$ 是第几步；配套脚本取学习率 $$\text{lr} = 0.01$$，其余用 PyTorch 的默认值：$$\beta_1 = 0.9$$、$$\beta_2 = 0.999$$、$$\epsilon = 10^{-8}$$、权重衰减系数 $$\lambda = 0.01$$。
+
+1. 权重衰减：$$w \leftarrow w - \text{lr} \cdot \lambda \cdot w$$
+2. 更新两个滑动平均：$$m \leftarrow \beta_1 m + (1 - \beta_1)\, g$$，$$v \leftarrow \beta_2 v + (1 - \beta_2)\, g^2$$
+3. 修正：$$\hat m = m / (1 - \beta_1^t)$$，$$\hat v = v / (1 - \beta_2^t)$$
+4. 改参数：$$w \leftarrow w - \text{lr} \cdot \hat m / (\sqrt{\hat v} + \epsilon)$$
+
+配套脚本取 `wte.weight` 第 3 行（token 3 的向量）的前 4 个数，打印它们在第 1 步里的每个量，再按上面四件事手算一遍，与优化器写回的结果对比：
+
+```text title='wte.weight 第 3 行前 4 个数在 AdamW 第 1 步里的每个量（token_journey.py 的输出）'
+wte.weight[3, 0:4]（token 3 的向量的前 4 个数）在这一步里：
+  更新前的参数 w            +0.01330  -0.01570  +0.02719  -0.00781
+  梯度 g = .grad            +0.14148  +0.07757  -0.12892  -0.07406
+  m = exp_avg    = 0.1 g    +0.014148  +0.007757  -0.012892  -0.007406
+  v = exp_avg_sq = 0.001 g² 2.002e-05  6.018e-06  1.662e-05  5.485e-06
+  修正后 m̂ = m / 0.1        +0.14148  +0.07757  -0.12892  -0.07406
+  修正后 √v̂ = √(v / 0.001)  0.14148  0.07757  0.12892  0.07406
+  Adam 的一步 lr·m̂/(√v̂+eps) +0.01000  +0.01000  -0.01000  -0.01000
+  权重衰减 lr·wd·w          +0.0000013  -0.0000016  +0.0000027  -0.0000008
+  手算的新参数              +0.00329  -0.02570  +0.03719  +0.00219
+  优化器写回的新参数        +0.00329  -0.02570  +0.03719  +0.00219
+梯度很小的参数 blocks.0.ln_1.weight[0]：梯度 -0.000170，参数 1.00000 → 1.00990，变化 +0.00990
+```
+
+![AdamW 走一步读写的对象：上面是模型里的参数 wte.weight，有更新前的 .data 和这一步的 .grad；中间是优化器为它保存的状态 exp_avg、exp_avg_sq 和 step；优化器先读 .grad 更新这两个张量，再用它们算出这一步的改动，原地改写同一个参数的 .data。4 个数的改动大小都约等于学习率 0.01，方向与梯度相反](/img/in-post/transformer-02-adamw-step.svg)
+
+**说明**：
+
+- **m、v 存在优化器里，不在模型里。** `optimizer.state` 是一个以参数为键的字典，第一次 `step()` 时为每个参数创建 `exp_avg`、`exp_avg_sq`，初值全是 0。续训要接着用它们，所以 checkpoint 里除了参数还要存优化器状态。
+- **第 1 步的改动大小等于学习率。** m、v 从 0 开始平均，第 1 步分别只有 $$0.1\,g$$ 和 $$0.001\,g^2$$；第 3 件事除以 0.1 和 0.001，把它们修正回 $$g$$ 和 $$g^2$$。第 4 件事于是变成 $$\text{lr} \cdot g / \lvert g \rvert$$：大小是 lr，方向与梯度相反。4 个数的梯度从 0.074 到 0.141 不等，改动都是 0.01000。
+- **改动的大小与梯度的大小无关。** `blocks.0.ln_1.weight[0]` 的梯度只有 0.00017，是上面那几个的几百分之一，第 4 件事照样改了 0.01。SGD 的改动是 $$\text{lr} \cdot g$$，它只会改 0.0000017。
+- **之后的步里，m、v 是多步梯度的平均。** 一个参数的梯度连续几步方向相同，m 接近梯度本身，改动接近 lr；方向来回变，m 里正负相抵，改动变小。
+- **权重衰减在第 1 件事里起作用**，只按参数自己的大小缩小它，与梯度无关。`wte.weight` 这 4 个数在 0.01～0.03 之间，衰减量是 0.000001 量级，比 0.01 的改动小四个数量级。`ln_1.weight[0]` 是 1.0，衰减量是 $$0.01 \times 0.01 \times 1.0 = 0.0001$$，所以它的变化是 $$+0.01 - 0.0001 = +0.0099$$。
+- **梯度一直是 0 的参数只剩权重衰减。** [第二章第 7 节](#7-上下文长度训练的-t--推理能用的长度)里 `wpe` 的第 5～7 行，m、v 一直是 0，第 4 件事的改动是 0，每一步只被第 1 件事按比例缩小一点。
+- nanoGPT 只对矩阵和 embedding 做权重衰减，偏置和 LayerNorm 的参数不做（[《手搓 GPT（上）》的「configure_optimizers 与 estimate_mfu」一章](/nanogpt-model-py-line-by-line.html#十configure_optimizers-与-estimate_mfu)）；玩具脚本用的是 PyTorch 的默认设置，所有参数都衰减。
+
+#### 6.2 zero_grad：梯度是累加的
+
+`loss.backward()` 不是把梯度写进 `.grad`，而是**加**到 `.grad` 上。配套脚本在参数不变的情况下，对同一个 batch 连着反向两次，中间不清零：
+
+```text title='不调 zero_grad 连续反向两次：.grad 翻倍（token_journey.py 的输出）'
+不调 zero_grad，同一个 batch 再反向一次（参数没变）：
+  第 1 次反向之后的 .grad   +0.14148  +0.07757  -0.12892  -0.07406
+  第 2 次反向之后的 .grad   +0.28296  +0.15515  -0.25784  -0.14812   是第 1 次的 2.0 倍
+```
+
+**说明**：
+
+- 训练循环每一步都要调 `optimizer.zero_grad()`。漏掉的话，这一步的 `.grad` 里混着之前所有步的梯度，更新方向就不对了。
+- 累加本身是有用的：梯度累积就是连续几次 `backward()` 不清零，攒够了再 `step()` 一次（[第二章第 2.3 小节](#23-b-和-t-取多大)）。
+- 一个张量在计算图里被用了两次，两份梯度也是这样加在一起的。`lm_head` 与 `wte` 共用的那个权重矩阵就是这种情况（[第二章第 5.3 小节](#53-为反向保存的东西激活值)的图）。
+
+#### 6.3 更新前后的 loss 与一步的完整清单
+
+1,952 个参数都按上面的四件事改了一遍。同一个 batch 再前向一次：
+
+```text title='AdamW 走一步：同一 batch 更新前后的 loss'
+  更新前 2.7805 → 更新后 2.6832（同一 batch；真实训练每步换一个新 batch）
+```
+
+loss 降了 0.1。这是在**同一个 batch** 上量的，只说明更新方向对；模型有没有进步要看没训练过的数据上的 loss（[《LLM 时代的经典机器学习（01）：什么是学习——划分、泛化、过拟合与偏差-方差》](/what-is-learning-splits-generalization-and-bias-variance.html)讲训练集与验证集）。
+
+到这里训练的一步走完了，也就是[《算法工程师的工具箱（03）：PyTorch 使用层（上）——五个对象与二十行训练循环》](/pytorch-in-use-five-objects-and-a-training-loop.html)那二十行的每一行在模型内部对应的事：
+
+1. 取一个 batch：$$T + 1$$ 个连续 token → 输入 $$x$$ 与目标 $$y$$（右移一位）；
+2. 前向：$$[B, T] \to [B, T, d] \to \cdots \to [B, T, V]$$，沿路保存激活值；
+3. loss：$$B \times T$$ 个交叉熵取平均；
+4. 反向：沿原路算出每个参数的 `.grad`，用完释放激活值；
+5. 更新：AdamW 用 `.grad` 更新 m、v，再改参数；`zero_grad` 把 `.grad` 清零；
+6. 换下一个 batch，回到 1。几十万步之后就是一个语言模型（[《手搓 GPT（下）：nanoGPT train.py 与训一个会续写的模型》的「实跑：0.8M 参数、2000 步、7 分钟」一章](/nanogpt-train-py-and-training-a-model-that-writes.html#十实跑08m-参数2000-步7-分钟)实训一个）。
+
+### 7. 上下文长度：训练的 T → 推理能用的长度
 
 模型的上下文长度是写在配置里的一个上限，nanoGPT 叫 `block_size`。训练时每段的输入长度 $$T$$ 不能超过它，推理时 prompt 加上已生成的 token 也不能超过它：
 
@@ -351,7 +516,7 @@ Table: 训练时每段的长度 T 与模型的上下文长度上限
 
 推理时的序列长度受两个限制：
 
-1. **不能超过上下文长度上限**。这是硬限制：GPT-2 的位置表 `wpe` 只有 `block_size` 行，超过就查不到。生成到上限之后还要继续时怎么办，见[第六章第 7 节](#7-序列长到上下文上限裁掉左边cache-作废)。
+1. **不能超过上下文长度上限**。这是硬限制：GPT-2 的位置表 `wpe` 只有 `block_size` 行，超过就查不到。生成到上限之后还要继续时怎么办，见[第三章第 5.7 小节](#57-序列长到上下文上限裁掉左边cache-作废)。
 2. **不超过训练时用过的最大 $$T$$，效果才有保证**。这是软限制：超过了也能算，不报错，但模型没在这么长的序列上训练过。
 
 $$T$$ 不会超过上限，所以有保证的长度是 1 到训练用过的最大 $$T$$。nanoGPT 把 $$T$$ 取满，训练的 $$T$$ 和上限是同一个数 `block_size`，两个限制合成一个。
@@ -368,7 +533,7 @@ wpe.weight.grad 各行的范数（T = 5，前向只查了第 0～4 行）:
 
 **说明**：
 
-- 梯度说的是「这个数变一点，loss 变多少」。第 5～7 行没有进入这次前向的计算，改它们不影响 loss，所以梯度是 0（反向见[第三章](#三loss-与反向)）。
+- 梯度说的是「这个数变一点，loss 变多少」。第 5～7 行没有进入这次前向的计算，改它们不影响 loss，所以梯度是 0（反向见[第二章第 5 节](#5-loss-与反向loss--每个参数的-grad)）。
 - 每一步都取 $$T = 5$$，这三行每一步的梯度都是 0。优化器不会把它们往有用的方向改，它们一直是随机初始化的值，权重衰减只会把它们按比例缩小。
 - 推理时序列长到 6 个 token，第 6 个 token 的位置编号是 5，加到它的词向量上的是 `wpe` 的第 5 行，一个没训练过的随机向量。程序不报错，但这个位置的输出没有保证；它后面的 token 做 attention 时会读到它，也跟着受影响。
 - 反过来，比 $$T$$ 短的长度都有保证：一段长 $$T$$ 的训练数据包含前文长度 1～$$T$$ 的全部情形（[本章第 4 节](#4-teacher-forcinglogits--t-个-loss)），所以推理时 prompt 不必凑满上下文长度。
@@ -423,177 +588,53 @@ C. 位置表可训练，训练 T = 8
 - **模型 B 是第 2 种情况，这个任务上没有出问题。** 位置向量有确定的值，$$T = 5$$ 训练，位置 5～7 也全对。这个任务的规律「答案是前一个位置的 token」在每个位置都一样，模型学到的东西正好能用到更长的前文上。所以第 2 种情况是「没有保证」，不是「一定不行」。
 - **真实的 LLM 上，第 2 种情况通常不行。** 自然语言里要学的规律比「看前一个位置」复杂得多。论文《Extending Context Window of Large Language Models via Positional Interpolation》（Chen 等，2023）报告：用 RoPE、训练长度 2048 的 LLaMA 7B，在 PG19 上窗口 2048 时困惑度是 7.20，直接用到 4096 及更长的窗口上困惑度超过 1000，与没训练过的模型相当（论文表 1）。论文的做法是把位置编号按比例缩回训练过的范围，再微调 1000 步，窗口 8192 时困惑度是 6.95（论文表 3）。RoPE 怎样编码位置、为什么超过训练长度会出问题，见[《现代 LLM 结构（03）：位置编码与外推》](/positional-encoding-and-long-context.html)。
 
-## 三、loss 与反向
+## 三、推理线：从 prompt 到逐个 token
 
-### 1. 交叉熵
+本章沿[图 1](#一总览同一台机器的两种运转方式) 的右半边走一次推理请求：
 
-每个位置的 loss 是 $$-\log p_i(y_i)$$（《[算法工程师的数学（05）：从最大似然到交叉熵——第一个要会推的 loss](/from-maximum-likelihood-to-cross-entropy.html)》讲了它为什么是这个形状）：
+| 节 | 内容 | 图 1 里的方框 |
+|---|---|---|
+| 1 | 生成是一个循环：序列每步变长 1 个 token | 整个右半边 |
+| 2 | 生成的前两步：送进什么、抽出什么 | prefill、decode |
+| 3 | prefill 与 decode：计算密集与访存密集 | prefill、decode |
+| 4 | 采样：从分布里抽一个 token | 采样 |
+| 5 | KV cache：为什么旧 token 不用重算 | KV cache |
 
-- $$p_i$$ 是位置 $$i$$ 的词表分布，玩具模型里是 16 个概率。它是这个位置的 16 个 logits 过 softmax 得到的，每次前向用当前的参数现算。
-- $$y_i$$ 是位置 $$i$$ 的正确答案，一个 token 编号，来自目标 `y`。
-- $$p_i(y_i)$$ 是从 16 个概率里取出正确答案对应的那一个。
-
-[第二章第 4 节](#4-teacher-forcinglogits--t-个-loss)算过位置 0：16 个概率里编号 3 的那个是 0.0677，loss 是 $$-\ln 0.0677 = 2.693$$；那一节还量了它怎样随训练升到 0.981。$$B \times T$$ 个 loss 取平均，得到一个标量——训练日志里那个数。
-
-代码上就是一行：
-
-```python title='交叉熵一行：F.cross_entropy'
-loss = F.cross_entropy(logits.view(-1, V), targets.reshape(-1))   # [B·T, V] 对 [B·T]
-```
-
-`logits` 从 $$[2, 5, 16]$$ 拍平成 $$[10, 16]$$，`targets` 拍平成 $$[10]$$，10 个位置一起算。
-
-> [!WARNING] 一个真实的坑：切片得到的 targets 不能用 view
-> 这里 `targets` 是 `idx[:, 1:]` 切出来的，在内存里不连续，用 `.view(-1)` 会报错，要用 `.reshape(-1)`。[《PyTorch 深度实践（02）：Tensor 与内存布局》](/pytorch-tensor-and-memory-layout.html)讲的 stride 问题在训练代码里长这样。
-
-### 2. 反向沿哪条路
-
-`loss.backward()` 从这个标量出发，沿前向的每一步反着走一遍（《[深度学习基础（03）：反向传播——手推一个两层网络](/backpropagation-by-hand.html)》的链式法则、[《PyTorch 深度实践（03）：自动求导与动态计算图》](/pytorch-autograd-and-dynamic-computation-graph.html)的 Autograd）：lm_head → `ln_f` → block1 的 FFN → block1 的 attention → block0 …… → `wpe`、`wte`。每个参数拿到一份和自己同形状的梯度：
-
-```text title='backward 后每个参数拿到同形状的梯度'
-  wte.weight                   参数 (16, 8)      梯度范数 1.0940
-  wpe.weight                   参数 (8, 8)       梯度范数 0.6659
-  blocks.0.ln_1.weight         参数 (8,)         梯度范数 0.0009
-  blocks.0.attn.c_attn.weight  参数 (24, 8)      梯度范数 0.0493
-  ……共 28 个参数张量、1,952 个数，每个都有 .grad
-```
-
-反向过 attention 时，梯度会**沿着注意力权重流回被关注的 token**：位置 4 的 loss 会通过 attention 权重影响 token 0 的表示。梯度从位置 4 到 token 0 只过一次 attention，中间不经过位置 1～3。RNN 的梯度也能传到远处的 token，但要沿时间一步一步往回乘，每过一步都可能变小（《[深度学习基础（10）：RNN——从 LSTM 到 attention 的诞生](/rnn-lstm-and-the-birth-of-attention.html)》）。
-
-用[《Transformer 长什么样》的「六步手算：d = 4、T = 3」一节](/transformer-architecture-from-a-sentence-to-the-next-token.html#3-六步手算d--4t--3)看这条路。那里 t2 的输出是 $$\text{out}_2 = 0.27\,v_0 + 0.27\,v_1 + 0.45\,v_2$$。设 loss 对 $$\text{out}_2$$ 的梯度是 $$g = (1, 0, 0, 0)$$（反向从上游传下来的一个向量），按链式法则，每个 $$v_j$$ 拿到的梯度就是它的权重乘 $$g$$：
-
-$$
-\frac{\partial L}{\partial v_j} = P_{2j}\, g \quad\Rightarrow\quad v_0: (0.27, 0, 0, 0),\;\; v_1: (0.27, 0, 0, 0),\;\; v_2: (0.45, 0, 0, 0)
-$$
-
-正向时谁被关注得多，反向时谁拿到的梯度就多。一个 token 的 value 会被它右边**所有**位置看，所以它的梯度是所有这些位置的贡献之和。写成循环：
-
-```python title='attention 反向：value 的梯度是各 query 位置按权重回传之和'
-for j in range(T):                       # 被看的 token
-    for c in range(d):
-        dV[j][c] = sum(P[i][j] * dOut[i][c] for i in range(T))   # 沿 query 维求和
-```
-
-如果三个位置的输出都收到 $$g = (1, 0, 0, 0)$$，t0 的 value 拿到的第一维梯度是 $$1 + 0.12 + 0.27 = 1.39$$（t0、t1、t2 三行在第 0 列的权重之和），t1 是 $$0.88 + 0.27 = 1.15$$，t2 只有 $$0.45$$：越靠前的 token 被越多的位置看，收到的训练信号也越多。梯度同样会经过 $$P$$ 流回 $$Q$$ 和 $$K$$（改变"该看谁"），推导步骤多一些，这里只看 $$V$$ 这一支。
-
-### 3. 为反向保存的东西：激活值
-
-链式法则要用到前向的中间结果——算 $$W_1$$ 的梯度要有 FFN 的输入、算 $$V$$ 投影的梯度要有 attention 权重。所以前向时这些中间量不能丢，要一直留到反向用完。它们统称**激活值**（activations），每层要留：LayerNorm 的输入、Q / K / V、attention 权重 $$[B, h, T, T]$$、FFN 的 $$4d$$ 维中间量、各处的残差流……
-
-激活值的大小与 $$B \times T$$ **成正比**，参数的大小与 $$B$$、$$T$$ 无关。玩具模型看不出来，换成 Llama-3-8B、$$B = 1$$、$$T = 8192$$、bf16（每个数 2 字节）粗算一遍。它的形状：32 层，$$d = 4096$$，32 个 query 头，K、V 各 1024 维（GQA，8 个 KV 头 × 128），FFN 中间层 14336 维、三个矩阵（gate、up、down）。只数反向一定要用到的大块，不数 LayerNorm 的均值方差、mask 这些小东西：
-
-| 每层要留的东西 | 每个 token 多少个数 | 每层（8192 个 token） | 32 层 |
-|---|---:|---:|---:|
-| 两个 LayerNorm 各自的输入与输出 | $$4 \times 4096 = 16{,}384$$ | 0.25 GiB | 8 GiB |
-| Q、K、V | $$4096 + 1024 + 1024 = 6{,}144$$ | 0.09 GiB | 3 GiB |
-| attention 输出（$$W_O$$ 的输入） | 4,096 | 0.06 GiB | 2 GiB |
-| FFN：gate、up 的输出，SiLU 的输出，相乘的结果 | $$4 \times 14336 = 57{,}344$$ | 0.88 GiB | 28 GiB |
-| 小计（随 $$T$$ 线性增长） | 83,968 | 1.28 GiB | **41 GiB** |
-| attention 权重 $$P$$：$$[h, T, T]$$ | $$32 \times 8192 = 262{,}144$$ | 4 GiB | **128 GiB** |
-
-Table: Llama-3-8B、B = 1、T = 8192 训练时每层为反向保存的激活值（bf16 粗算）
-
-参数只有 16 GB，而光是线性增长的那部分就有 41 GiB；朴素实现还要再存每层一张 $$[h, T, T]$$ 的权重表，每层 4 GiB（$$32 \times 8192^2 \times 2$$ 字节），32 层 128 GiB，而且随 $$T^2$$ 增长。FlashAttention 不存这张表，反向时重算，于是只剩那 41 GiB 左右（另加最后一层 $$[T, V]$$ 的 logits：$$8192 \times 128256$$ 个数，fp32 时 3.9 GiB）。推理时同一条 8K 的请求，KV cache 只要 1 GiB（第六章第 3 节）。
-
-同样的上下文长度，训练占的显存比推理多几十倍，所以有"激活值重算"（activation checkpointing：前向只留每层的输入，反向时把这一层再算一遍，用时间换显存）这类技术。[《大规模训练工程（01）：训练任务的状态解剖——显存账与 MFU》](/training-state-anatomy-memory-and-mfu.html)把参数、梯度、优化器状态、激活值四块放在一起算，[《大规模训练工程（07）：千卡配置实战——并行搭配、micro-batch、激活重计算与 MFU 调优》](/thousand-gpu-configuration-and-mfu-tuning.html)讲怎么在重算与显存之间取舍。
-
-![前向与反向的配合：第一行是前向，从 wte + wpe 经 block0、block1、ln_f、lm_head 走到 loss；第二行是每一站在前向时存下的激活值（token 编号和位置编号、LayerNorm 的输入、Q/K/V、attention 权重、FFN 中间量、ln_f 的输出、logits 和目标）；第三行是反向，从交叉熵的反向出发，依次经过 lm_head、ln_f、block1、block0，最后到查表的反向，每一站读本站存下的激活值、收到右边一站传来的梯度，算出本站参数的 .grad，再把梯度传给左边一站](/img/in-post/transformer-02-forward-backward-activations.svg)
-
-**说明**：
-
-- 反向是一站一站往回走的：loss → `lm_head` → `ln_f` → block1 → block0 → `wte` / `wpe`。loss 不直接连到任何一站的 `.grad`，最左边的 `wte`、`wpe` 要等梯度穿过前面所有站才拿到自己的 `.grad`。
-- 每一站做两件事：用右边传来的梯度和本站存下的激活值，算出本站参数的 `.grad`；再算出对本站输入的梯度，传给左边一站。
-- 一站的反向算完，这一站存下的激活值就可以释放。
-- loss 这一站没有参数，它只把反向的起点（loss 对自己的导数 1）变成对 logits 的梯度。
-- 玩具模型和 nanoGPT 的 `lm_head` 与 `wte` 共用一个权重矩阵，图里这两站的 `.grad` 是同一个张量：`lm_head` 的反向先加进一份，查表的反向再加进一份。
-
-## 四、更新：AdamW 走一步
-
-有了每个参数的 `.grad`，优化器把参数沿梯度的反方向改一点（[《深度学习基础（06）：优化器——从 SGD 到 AdamW 与学习率调度》](/optimizers-from-sgd-to-adamw.html)推导了 AdamW）。本章取一个参数，把这一步里读写的每个数列出来。
-
-### 1. 一个参数的一步：梯度、m、v 与改动
-
-AdamW 不是直接从参数里减去「学习率 × 梯度」。它为每个参数另存两个同形状的张量：
-
-- **m**（PyTorch 里叫 `exp_avg`）：梯度的滑动平均，记的是这个参数最近一直往哪边改。
-- **v**（PyTorch 里叫 `exp_avg_sq`）：梯度平方的滑动平均，记的是这个参数的梯度最近有多大。
-
-每一步对每个参数 $$w$$ 做四件事。$$g$$ 是它的 `.grad`，$$t$$ 是第几步；配套脚本取学习率 $$\text{lr} = 0.01$$，其余用 PyTorch 的默认值：$$\beta_1 = 0.9$$、$$\beta_2 = 0.999$$、$$\epsilon = 10^{-8}$$、权重衰减系数 $$\lambda = 0.01$$。
-
-1. 权重衰减：$$w \leftarrow w - \text{lr} \cdot \lambda \cdot w$$
-2. 更新两个滑动平均：$$m \leftarrow \beta_1 m + (1 - \beta_1)\, g$$，$$v \leftarrow \beta_2 v + (1 - \beta_2)\, g^2$$
-3. 修正：$$\hat m = m / (1 - \beta_1^t)$$，$$\hat v = v / (1 - \beta_2^t)$$
-4. 改参数：$$w \leftarrow w - \text{lr} \cdot \hat m / (\sqrt{\hat v} + \epsilon)$$
-
-配套脚本取 `wte.weight` 第 3 行（token 3 的向量）的前 4 个数，打印它们在第 1 步里的每个量，再按上面四件事手算一遍，与优化器写回的结果对比：
-
-```text title='wte.weight 第 3 行前 4 个数在 AdamW 第 1 步里的每个量（token_journey.py 的输出）'
-wte.weight[3, 0:4]（token 3 的向量的前 4 个数）在这一步里：
-  更新前的参数 w            +0.01330  -0.01570  +0.02719  -0.00781
-  梯度 g = .grad            +0.14148  +0.07757  -0.12892  -0.07406
-  m = exp_avg    = 0.1 g    +0.014148  +0.007757  -0.012892  -0.007406
-  v = exp_avg_sq = 0.001 g² 2.002e-05  6.018e-06  1.662e-05  5.485e-06
-  修正后 m̂ = m / 0.1        +0.14148  +0.07757  -0.12892  -0.07406
-  修正后 √v̂ = √(v / 0.001)  0.14148  0.07757  0.12892  0.07406
-  Adam 的一步 lr·m̂/(√v̂+eps) +0.01000  +0.01000  -0.01000  -0.01000
-  权重衰减 lr·wd·w          +0.0000013  -0.0000016  +0.0000027  -0.0000008
-  手算的新参数              +0.00329  -0.02570  +0.03719  +0.00219
-  优化器写回的新参数        +0.00329  -0.02570  +0.03719  +0.00219
-梯度很小的参数 blocks.0.ln_1.weight[0]：梯度 -0.000170，参数 1.00000 → 1.00990，变化 +0.00990
-```
-
-![AdamW 走一步读写的对象：上面是模型里的参数 wte.weight，有更新前的 .data 和这一步的 .grad；中间是优化器为它保存的状态 exp_avg、exp_avg_sq 和 step；优化器先读 .grad 更新这两个张量，再用它们算出这一步的改动，原地改写同一个参数的 .data。4 个数的改动大小都约等于学习率 0.01，方向与梯度相反](/img/in-post/transformer-02-adamw-step.svg)
-
-**说明**：
-
-- **m、v 存在优化器里，不在模型里。** `optimizer.state` 是一个以参数为键的字典，第一次 `step()` 时为每个参数创建 `exp_avg`、`exp_avg_sq`，初值全是 0。续训要接着用它们，所以 checkpoint 里除了参数还要存优化器状态。
-- **第 1 步的改动大小等于学习率。** m、v 从 0 开始平均，第 1 步分别只有 $$0.1\,g$$ 和 $$0.001\,g^2$$；第 3 件事除以 0.1 和 0.001，把它们修正回 $$g$$ 和 $$g^2$$。第 4 件事于是变成 $$\text{lr} \cdot g / \lvert g \rvert$$：大小是 lr，方向与梯度相反。4 个数的梯度从 0.074 到 0.141 不等，改动都是 0.01000。
-- **改动的大小与梯度的大小无关。** `blocks.0.ln_1.weight[0]` 的梯度只有 0.00017，是上面那几个的几百分之一，第 4 件事照样改了 0.01。SGD 的改动是 $$\text{lr} \cdot g$$，它只会改 0.0000017。
-- **之后的步里，m、v 是多步梯度的平均。** 一个参数的梯度连续几步方向相同，m 接近梯度本身，改动接近 lr；方向来回变，m 里正负相抵，改动变小。
-- **权重衰减在第 1 件事里起作用**，只按参数自己的大小缩小它，与梯度无关。`wte.weight` 这 4 个数在 0.01～0.03 之间，衰减量是 0.000001 量级，比 0.01 的改动小四个数量级。`ln_1.weight[0]` 是 1.0，衰减量是 $$0.01 \times 0.01 \times 1.0 = 0.0001$$，所以它的变化是 $$+0.01 - 0.0001 = +0.0099$$。
-- **梯度一直是 0 的参数只剩权重衰减。** [第二章第 5 节](#5-上下文长度训练的-t--推理能用的长度)里 `wpe` 的第 5～7 行，m、v 一直是 0，第 4 件事的改动是 0，每一步只被第 1 件事按比例缩小一点。
-- nanoGPT 只对矩阵和 embedding 做权重衰减，偏置和 LayerNorm 的参数不做（[《手搓 GPT（上）》的「configure_optimizers 与 estimate_mfu」一章](/nanogpt-model-py-line-by-line.html#十configure_optimizers-与-estimate_mfu)）；玩具脚本用的是 PyTorch 的默认设置，所有参数都衰减。
-
-### 2. zero_grad：梯度是累加的
-
-`loss.backward()` 不是把梯度写进 `.grad`，而是**加**到 `.grad` 上。配套脚本在参数不变的情况下，对同一个 batch 连着反向两次，中间不清零：
-
-```text title='不调 zero_grad 连续反向两次：.grad 翻倍（token_journey.py 的输出）'
-不调 zero_grad，同一个 batch 再反向一次（参数没变）：
-  第 1 次反向之后的 .grad   +0.14148  +0.07757  -0.12892  -0.07406
-  第 2 次反向之后的 .grad   +0.28296  +0.15515  -0.25784  -0.14812   是第 1 次的 2.0 倍
-```
-
-**说明**：
-
-- 训练循环每一步都要调 `optimizer.zero_grad()`。漏掉的话，这一步的 `.grad` 里混着之前所有步的梯度，更新方向就不对了。
-- 累加本身是有用的：梯度累积就是连续几次 `backward()` 不清零，攒够了再 `step()` 一次（[第二章第 2.3 小节](#23-b-和-t-取多大)）。
-- 一个张量在计算图里被用了两次，两份梯度也是这样加在一起的。`lm_head` 与 `wte` 共用的那个权重矩阵就是这种情况（[第三章第 3 节](#3-为反向保存的东西激活值)的图）。
-
-### 3. 更新前后的 loss 与一步的完整清单
-
-1,952 个参数都按上面的四件事改了一遍。同一个 batch 再前向一次：
-
-```text title='AdamW 走一步：同一 batch 更新前后的 loss'
-  更新前 2.7805 → 更新后 2.6832（同一 batch；真实训练每步换一个新 batch）
-```
-
-loss 降了 0.1。这是在**同一个 batch** 上量的，只说明更新方向对；模型有没有进步要看没训练过的数据上的 loss（[《LLM 时代的经典机器学习（01）：什么是学习——划分、泛化、过拟合与偏差-方差》](/what-is-learning-splits-generalization-and-bias-variance.html)讲训练集与验证集）。
-
-到这里训练的一步走完了，也就是[《算法工程师的工具箱（03）：PyTorch 使用层（上）——五个对象与二十行训练循环》](/pytorch-in-use-five-objects-and-a-training-loop.html)那二十行的每一行在模型内部对应的事：
-
-1. 取一个 batch：$$T + 1$$ 个连续 token → 输入 $$x$$ 与目标 $$y$$（右移一位）；
-2. 前向：$$[B, T] \to [B, T, d] \to \cdots \to [B, T, V]$$，沿路保存激活值；
-3. loss：$$B \times T$$ 个交叉熵取平均；
-4. 反向：沿原路算出每个参数的 `.grad`，用完释放激活值；
-5. 更新：AdamW 用 `.grad` 更新 m、v，再改参数；`zero_grad` 把 `.grad` 清零；
-6. 换下一个 batch，回到 1。几十万步之后就是一个语言模型（[《手搓 GPT（下）：nanoGPT train.py 与训一个会续写的模型》的「实跑：0.8M 参数、2000 步、7 分钟」一章](/nanogpt-train-py-and-training-a-model-that-writes.html#十实跑08m-参数2000-步7-分钟)实训一个）。
-
-## 五、推理侧：prefill 与 decode
+Table: 第三章的顺序：沿图 1 右半边走一次推理请求
 
 ### 1. 生成是一个循环
 
-推理时参数冻结，模型只做前向，而且是**一个 token 一个 token**地生成：给 prompt，算出下一个 token 的分布，从中抽一个，接到 prompt 后面，再算、再抽……直到抽到结束符（EOS）或达到长度上限。用玩具模型走 5 步（贪心：每步取概率最大的）：
+推理时参数冻结，模型只做前向，而且是**一个 token 一个 token**地生成：
+
+1. 把 prompt 当作初始的序列；
+2. 用序列算出下一个 token 的分布；
+3. 从分布里抽一个 token，接到序列末尾；
+4. 回到第 2 步，直到抽到结束符（EOS）或达到长度上限。
+
+**例子**：nanoGPT 载入 GPT-2 small 的权重，prompt 是 `The meaning of life is`（5 个 token），每步取概率最大的 token，生成的前 5 步：
+
+| 步骤 | 这一步之前的序列 | 抽出的 token | 之后的序列 |
+|---|---|---|---|
+| 1 | The meaning of life is | not | The meaning of life is not |
+| 2 | The meaning of life is not | the | The meaning of life is not the |
+| 3 | The meaning of life is not the | same | The meaning of life is not the same |
+| 4 | The meaning of life is not the same | as | The meaning of life is not the same as |
+| 5 | The meaning of life is not the same as | the | The meaning of life is not the same as the |
+
+Table: GPT-2 small 续写 The meaning of life is 的前 5 步：每步抽出 1 个 token，接到序列末尾
+
+生成 12 个 token 之后的序列是 `The meaning of life is not the same as the meaning of death.\n\nThe`（输出取自[《手搓 GPT（上）》的「generate：温度、top-k、采样」一章](/nanogpt-model-py-line-by-line.html#八generate温度top-k采样)）。
+
+**序列和送进模型的东西是两回事。** 序列一直在变长，新 token 总是接在它的末尾。每一步送进模型的是什么，有两种做法：
+
+| 做法 | 每一步送进模型的 | 前面的 token 怎样起作用 |
+|---|---|---|
+| 不用 KV cache（nanoGPT 的 `generate`） | 整段序列：prompt 加上已生成的全部 token | 每一步都重新算一遍 |
+| 用 KV cache（本文的玩具脚本、推理引擎） | 第 1 步是整个 prompt，之后每步只有刚抽出的 1 个 token | 它们的 K、V 已经存在 cache 里，新 token 做 attention 时去读 |
+
+Table: 序列每步变长 1 个 token；送进模型的是整段还是 1 个 token，取决于用不用 KV cache
+
+两种做法生成的序列完全相同（[第三章第 5.5 小节](#55-实测一致且快-8-倍)），差别只在算了多少。用 KV cache 时，第 1 步叫 prefill，之后的每一步叫 decode。玩具模型用这种做法走 5 步，prompt 是 `[3, 7, 1]`，每步取概率最大的：
 
 ```text title='玩具模型贪心生成 5 步：prefill 与 decode 的形状'
   prefill：输入 (1, 3)，每层 cache 里 K 的形状 (1, 2, 3, 4)  [B, h, 已有 token 数, d_h]
@@ -604,7 +645,11 @@ loss 降了 0.1。这是在**同一个 batch** 上量的，只说明更新方向
   生成: [3, 7, 1, 14, 0, 0, 0, 0]
 ```
 
-（未训练的模型生成的是无意义的 token，这里只看形状；[《手搓 GPT（下）》](/nanogpt-train-py-and-training-a-model-that-writes.html)训完的模型会续写出像莎士比亚的句子。）
+**说明**：
+
+- 最后一行的「生成」是序列：prompt 的 3 个 token 加上 5 个新 token。
+- 每次 decode 的输入形状都是 (1, 1)，送进模型的只有 1 个 token；cache 里 K 的第三维从 3 长到 8，就是序列的长度。
+- 玩具模型没有训练过，生成的 token 没有意义，这里看的是形状。
 
 ### 2. 生成的前两步：送进什么、抽出什么
 
@@ -620,7 +665,7 @@ Table: 玩具模型生成的前两步：送进什么、抽出什么
 **说明**：
 
 - prefill 算出 3 行 logits，前 2 行没有用到。它们预测的是第 1、2 个位置上的 token，而这两个 token 就在 prompt 里，是已知的。
-- decode 第 1 步送进模型的只有刚抽出的 14，前面的 3、7、1 不再送。14 通过 cache 里的 K、V 读到它们的信息（第六章）。
+- 抽出的 14 接在序列末尾，序列变成 `[3, 7, 1, 14]`。decode 第 1 步送进模型的只有 14 这 1 个 token，前面的 3、7、1 不再送：它们在 prefill 时算出的 K、V 已经存在 cache 里，14 做 attention 时去读（第三章第 5 节）。
 - 模型没有训练过，16 个 token 的概率都在 $$1/16 = 0.0625$$ 附近，抽出哪个没有意义，这里看的是流程。
 
 ### 3. prefill 与 decode：计算密集与访存密集
@@ -689,13 +734,23 @@ Table: 同一组 logits 上五种定出 token 的做法
 - nanoGPT 的 `generate` 就是"温度、top-k、按概率抽"三行，[《手搓 GPT（上）》的「generate：温度、top-k、采样」一章](/nanogpt-model-py-line-by-line.html#八generate温度top-k采样)用 5 个 logits 手算了一遍。更多采样策略见[《高效推理与压缩（01）：解码策略、采样与约束生成》](/decoding-strategies-sampling-and-constrained-generation.html)。
 - 采样时同一个 prompt 每次生成的结果不同。评测要能复现，就固定随机种子，或者用贪心。
 
-## 六、KV cache：为什么旧 token 不用重算
+GPT-2 small 上同一个 prompt `The meaning of life is` 用三种设置各生成 12 个 token（输出同样取自《手搓 GPT（上）》的那一章）：
 
-### 1. 朴素做法在浪费什么
+| 设置 | 生成的序列 |
+|---|---|
+| 温度 0.0001（相当于贪心） | The meaning of life is not the same as the meaning of death. |
+| 温度 1.0，top-k = 50 | The meaning of life is as much in the beginning as it is in the end, |
+| 温度 1.5，top-k = 50 | The meaning of life is far different of late times: A person who is going through |
+
+Table: GPT-2 small 上同一个 prompt 在三种采样设置下的续写
+
+### 5. KV cache：为什么旧 token 不用重算
+
+#### 5.1 朴素做法在浪费什么
 
 最朴素的 decode：每生成一个 token，把**整段序列**（prompt + 已生成的）重新前向一遍，取最后一个位置。生成第 100 个 token 时要算 $$T + 100$$ 个位置，其中 $$T + 99$$ 个上一步刚算过。总计算量随生成长度平方增长。nanoGPT 的 `generate` 就是这种写法：循环里每步执行 `logits, _ = self(idx_cond)`，把当前整段序列送进模型，没有 KV cache。
 
-### 2. 旧 token 的 K、V 不随新 token 改变
+#### 5.2 旧 token 的 K、V 不随新 token 改变
 
 哪些能省？回头看[《Transformer 长什么样》里 attention 的六步手算](/transformer-architecture-from-a-sentence-to-the-next-token.html#3-六步手算d--4t--3)：位置 $$i$$ 的 **K 和 V** 只由 token $$i$$ 自己的向量算出（$$k_i = x_i W_K$$），而 causal mask 保证 $$x_i$$ 本身只依赖 token $$0..i$$——**后面来了新 token，前面所有位置的 K、V 一个数都不会变**（《[算法工程师的数学（04）：概率入门——语言模型是一个条件分布](/probability-basics-language-model-as-conditional-distribution.html)》用图讲过这条因果性）。既然不变，算一次存下来就行。至于 Q：只有新 token 需要 Q（只有它要做预测），旧 token 的 Q 用过就没用了。
 
@@ -712,7 +767,7 @@ Table: 追加一个 token：有 causal mask 时前三行输出一个数都不变
 
 有 mask 时，前三行逐位相同，因为 t0、t1、t2 根本不看 t3；没有 mask（encoder 那种双向 attention）时，每个旧 token 都会去看新来的 t3，三行全变。这一层的输出就是下一层的输入，所以下一层旧 token 的 $$x$$ 也不变，它们的 K、V 也不变；一层一层推上去，**所有层**的旧 K、V 都不变。这条性质只对 causal 模型成立：双向模型每来一个新 token 都得把整段重算，没法这样缓存。
 
-### 3. cache 的读写：prefill 写入，decode 追加
+#### 5.3 cache 的读写：prefill 写入，decode 追加
 
 旧 token 的 K、V 不变，算一次存下来就行：
 
@@ -731,9 +786,9 @@ cache["k"], cache["v"] = k, v                            # 存回去，下一步
 att = (q @ k.transpose(-2, -1)) / math.sqrt(d_h)         # q 只有 1 行，k 有全部历史
 ```
 
-### 4. decode 一步在 attention 里读写了什么
+#### 5.4 decode 一步在 attention 里读写了什么
 
-下图是 decode 第 1 步在第 0 层第 0 个头里读写的东西。prompt 是第五章的 `[3, 7, 1]`，新 token 是 14：
+下图是 decode 第 1 步在第 0 层第 0 个头里读写的东西。prompt 是第三章的 `[3, 7, 1]`，新 token 是 14：
 
 ![decode 第 1 步在 attention 里读写了什么（第 0 层第 0 个头）：cache 里已有 prefill 写入的 3 行 K、3 行 V；新 token 14 只算自己的 q、k、v，k、v 追加成第 4 行，q 与 4 行 K 打分得到 4 个权重，权重乘 V 的 4 行相加得到这个头的输出](/img/in-post/transformer-02-decode-step-attention.svg)
 
@@ -746,7 +801,7 @@ att = (q @ k.transpose(-2, -1)) / math.sqrt(d_h)         # q 只有 1 行，k �
 - 4 个权重是 0.250、0.250、0.251、0.249，接近平均，因为模型没有训练过。
 - q 用完就丢，后面没有哪一步会再以 token 14 为 query。
 
-### 5. 实测：一致，且快 8 倍
+#### 5.5 实测：一致，且快 8 倍
 
 有 cache 和没 cache 必须给出**完全相同**的结果，否则就是实现错了：
 
@@ -788,14 +843,14 @@ Table: 生成长度与 KV cache 的加速比（prompt 256 个 token，Intel i7-4
 - 加速比跟机器有关。同样是 256 + 256，这台机器是 5.3 倍，前面那次运行是 7.9 倍。
 - 模型越大，一次前向里真正花在计算上的比例越高，加速比越接近位置数之比。真实的 LLM 上每步重算整段的代价与序列长度成正比，所以推理引擎的 decode 都用 KV cache。
 
-### 6. 代价：显存
+#### 5.6 代价：显存
 
 省下的是计算，花掉的是显存：每层、每个 token 都要存一份 K 和一份 V。Llama-3-8B：32 层 × 2（K、V）× 8 个 KV 头 × 128 维 × 2 字节（bf16）= **128 KiB / token**；一个 8K 上下文的请求 1 GiB，一张 80 GB 的卡除掉 16 GB 权重只能同时服务几十个这样的请求。[《现代 LLM 结构（04）：Attention 变体与 KV cache》](/attention-variants-and-kv-cache.html)整篇讲的是怎么把 K、V 做小：GQA 把 KV 头从 32 减到 8，已经省了 4 倍；DeepSeek-V2 的 MLA（Multi-head Latent Attention）把每个 token 的 K、V 压成一个低维向量再存。推理引擎这一侧要管理的是这块显存怎么分配给各个请求，vLLM 的 PagedAttention 做的就是这件事（[《大模型推理系统揭秘（05）：KV Cache：LLM Serving 的第一号内存问题》](/kv-cache-memory-core.html)）。
 
 > [!NOTE] Java 经验参照：KV cache 是 memoization，不是可淘汰的缓存
 > KV cache 的做法与 memoization 相同：结果只由输入决定，算一次存下来，以空间换时间。它与 Caffeine、Redis 这类缓存的差别在于条目不能随意淘汰——之后每一步 decode 都要读**全部**历史 token 的 K、V，缺一个 token 的份，新 token 的输出就是错的。显存不够时只能把整条请求的 cache 释放掉，之后从 prompt 重新 prefill。
 
-### 7. 序列长到上下文上限：裁掉左边，cache 作废
+#### 5.7 序列长到上下文上限：裁掉左边，cache 作废
 
 序列长到上下文长度上限之后还要继续生成，nanoGPT 的 `generate` 每步先裁掉最左边的 token，只把最后 `block_size` 个送进模型：
 
@@ -803,7 +858,7 @@ Table: 生成长度与 KV cache 的加速比（prompt 256 个 token，Intel i7-4
 idx_cond = idx if idx.size(1) <= self.config.block_size else idx[:, -self.config.block_size:]
 ```
 
-玩具模型的上限是 8。第五章生成的 `[3, 7, 1, 14, 0, 0, 0, 0]` 正好 8 个 token，配套脚本接着生成第 9 个：
+玩具模型的上限是 8。第三章生成的 `[3, 7, 1, 14, 0, 0, 0, 0]` 正好 8 个 token，配套脚本接着生成第 9 个：
 
 ```text title='序列长到上限 8 之后裁掉最左边的 token（token_journey.py 的输出）'
 直接送进 9 个 token：IndexError（wpe 只有 8 行，位置 8 查不到）
@@ -834,7 +889,7 @@ Table: 裁掉最左边 1 个 token 之后，留下的每个 token 的位置编�
   - 没有指定 `max_tokens` 时，取 `max_model_len` 减去 prompt 长度（`vllm/v1/engine/input_processor.py`）。
   - 生成过程中序列长到 `max_model_len`，这个请求就结束，状态是 `FINISHED_LENGTH_CAPPED`（`vllm/v1/core/sched/utils.py` 的 `check_stop`）。
 
-## 七、同一张结构图的三种走法
+## 四、同一张结构图的三种走法
 
 [《Transformer 长什么样》的整体结构图](/transformer-architecture-from-a-sentence-to-the-next-token.html#一总览从一句话到下一个-token)里的每个方框，训练的前向、prefill、decode 都要经过，用的也是同一份参数。下图把三种走法并排放在结构旁边，每一格是玩具模型在这个方框上实际跑出的形状：
 
@@ -867,7 +922,7 @@ Table: 训练、prefill、decode 三种运转方式的差别
 
 一个常见的误解是"推理就是训练的前向"。对 prefill 大致成立；decode 完全是另一种形态——$$[B, 1]$$ 的输入、没有 mask 矩阵、靠 cache 而不是靠重算、瓶颈在访存而不在计算。推理引擎（vLLM、TensorRT-LLM）的大部分工程都在优化 decode 这一形态，[《大模型推理系统揭秘（01）：为什么 LLM Serving 比传统 DL 推理难？》](/why-llm-serving-is-hard.html)从这里讲起。
 
-## 八、本文小结
+## 五、本文小结
 
 - **训练侧**：$$T + 1$$ 个连续 token → 输入与右移一位的目标 → 一次前向得到 $$[B, T, V]$$ 的 logits → $$B \times T$$ 个交叉熵取平均 → 反向沿原路给每个参数一份梯度 → AdamW 用梯度更新 m、v 再改参数（第 1 步每个参数的改动大小都约等于学习率）→ `zero_grad` 清掉累加的梯度。
 - 一次前向能同时得到 $$T$$ 个训练信号，靠两件事：**causal mask** 让每个位置的预测只用前文（与推理一致），**teacher forcing** 让每个位置的输入用真实文本，不等模型自己预测（位置间可并行）。
@@ -876,9 +931,9 @@ Table: 训练、prefill、decode 三种运转方式的差别
 - **KV cache**：causal 结构下旧 token 的 K、V 不随新 token 改变，算一次存下来；实测有 / 无 cache 输出完全一致、生成 256 个 token 快 7.9 倍，生成越长加速比越大；代价是每层每 token 一份 K、V（Llama-3-8B 128 KiB / token）。序列长到上下文上限后裁掉最左边的 token，留下的 token 位置全变，cache 整体作废。
 - 训练、prefill、decode 是三种不同的运转形态，走的是同一张结构图、同一份参数。逐个方框看，差别集中在两处：位置 embedding 取第几行，attention 里 K、V 从哪里来、存到哪里去。此外还有 dropout、保存什么、瓶颈在哪的不同。
 
-配套脚本 `token_journey.py`（[ai-learning-labs/transformer-and-llm](https://github.com/arganzheng/ai-learning-labs/tree/main/transformer-and-llm)）实现了带 KV cache 的极小 GPT，打印本文的形状、逐位置 loss、梯度、AdamW 一步里的每个量、采样、有 / 无 cache 的一致性与计时、裁掉左边 token 前后的 K；`token_journey_decode_step.py` 复用同一个模型，打印 prefill 与 decode 第 1 步在 attention 里的形状、权重和抽出的 token；`token_journey_train_length.py` 是第二章第 5 节三个模型的实验。
+配套脚本 `token_journey.py`（[ai-learning-labs/transformer-and-llm](https://github.com/arganzheng/ai-learning-labs/tree/main/transformer-and-llm)）实现了带 KV cache 的极小 GPT，打印本文的形状、逐位置 loss、梯度、AdamW 一步里的每个量、采样、有 / 无 cache 的一致性与计时、裁掉左边 token 前后的 K；`token_journey_decode_step.py` 复用同一个模型，打印 prefill 与 decode 第 1 步在 attention 里的形状、权重和抽出的 token；`token_journey_train_length.py` 是第二章第 7 节三个模型的实验。
 
-## 九、自测
+## 六、自测
 
 1. 一段 $$T = 2048$$ 的训练数据，一次前向为模型提供了多少个"预测下一个 token"的训练信号？靠什么保证这些信号没有偷看答案？
 
@@ -898,60 +953,60 @@ Table: 训练、prefill、decode 三种运转方式的差别
 
    <details markdown="1"><summary>答案</summary>
 
-   反向传播要用前向的中间量（每层的输入、Q/K/V、attention 权重、FFN 中间量），它们必须保存到反向结束，大小与 $$B \times T$$ 成正比。推理没有反向，中间量用完即弃，只需要留每层的 K、V（KV cache）。见[第三章第 3 节](#3-为反向保存的东西激活值)、[第六章第 6 节](#6-代价显存)。
+   反向传播要用前向的中间量（每层的输入、Q/K/V、attention 权重、FFN 中间量），它们必须保存到反向结束，大小与 $$B \times T$$ 成正比。推理没有反向，中间量用完即弃，只需要留每层的 K、V（KV cache）。见[第二章第 5.3 小节](#53-为反向保存的东西激活值)、[第三章第 5.6 小节](#56-代价显存)。
    </details>
 
 4. KV cache 为什么只存 K 和 V、不存 Q？
 
    <details markdown="1"><summary>答案</summary>
 
-   Q 只在"做预测的那个位置"用一次：新 token 的 Q 去看所有 K。旧 token 的 Q 在它自己那一步用完就没用了——之后没有人再以它为 query。而旧 token 的 K、V 每一步都被新 token 看，所以要存。见[第六章第 2 节](#2-旧-token-的-kv-不随新-token-改变)。
+   Q 只在"做预测的那个位置"用一次：新 token 的 Q 去看所有 K。旧 token 的 Q 在它自己那一步用完就没用了——之后没有人再以它为 query。而旧 token 的 K、V 每一步都被新 token 看，所以要存。见[第三章第 5.2 小节](#52-旧-token-的-kv-不随新-token-改变)。
    </details>
 
 5. 一个请求 prompt 256 个 token、生成 256 个 token。无 KV cache 时一共前向了多少个 token 位置？有 cache 时呢？实测的加速比为什么远小于两者之比？
 
    <details markdown="1"><summary>答案</summary>
 
-   无 cache：生成第 $$k$$ 个 token 时前向 $$256 + k - 1$$ 个位置，$$\sum_{k=1}^{256}(255 + k) = 98{,}176$$ 个。有 cache：prefill 256 个，之后每次 decode 1 个；配套脚本做了 256 次 decode，共 512 个（第一个新 token 由 prefill 给出，严格说只需要 255 次）。两者相差 192 倍，实测是 7.9 倍：模型很小，一次前向的耗时大部分是每次调用的固定开销，算 1 个位置和算几百个位置差不了多少。见[第六章第 5 节](#5-实测一致且快-8-倍)。
+   无 cache：生成第 $$k$$ 个 token 时前向 $$256 + k - 1$$ 个位置，$$\sum_{k=1}^{256}(255 + k) = 98{,}176$$ 个。有 cache：prefill 256 个，之后每次 decode 1 个；配套脚本做了 256 次 decode，共 512 个（第一个新 token 由 prefill 给出，严格说只需要 255 次）。两者相差 192 倍，实测是 7.9 倍：模型很小，一次前向的耗时大部分是每次调用的固定开销，算 1 个位置和算几百个位置差不了多少。见[第三章第 5.5 小节](#55-实测一致且快-8-倍)。
    </details>
 
 6. decode 每步的输入形状是 $$[B, 1]$$，为什么说它是"访存密集"而 prefill 是"计算密集"？
 
    <details markdown="1"><summary>答案</summary>
 
-   每步不管算几个 token，全部参数都要从显存读一遍；prefill 一次读参数算 $$T$$ 个 token，平均每个 token 摊到的读取量小、计算多；decode 一次读参数只算 1 个 token，读的时间远大于算的时间：GPT-2 small 在 A100 上 decode 一步读 249 MB 要 0.12 ms，算 249 MFLOPs 只要 0.0008 ms。见[第五章第 3 节](#3-prefill-与-decode计算密集与访存密集)、[第七章](#七同一张结构图的三种走法)。
+   每步不管算几个 token，全部参数都要从显存读一遍；prefill 一次读参数算 $$T$$ 个 token，平均每个 token 摊到的读取量小、计算多；decode 一次读参数只算 1 个 token，读的时间远大于算的时间：GPT-2 small 在 A100 上 decode 一步读 249 MB 要 0.12 ms，算 249 MFLOPs 只要 0.0008 ms。见[第三章第 3 节](#3-prefill-与-decode计算密集与访存密集)、[第四章](#四同一张结构图的三种走法)。
    </details>
 
 7. 玩具模型的上下文长度上限是 8，训练时每段取 $$T = 5$$。一次反向之后 `wpe.weight.grad` 第 6 行（行号 5）的范数是多少？推理时序列长到第 6 个 token 会不会报错？
 
    <details markdown="1"><summary>答案</summary>
 
-   范数是 0：前向的位置编号是 0～4，行号 5 没有被查到，改它不影响 loss。不会报错，上限是 8；但第 6 个 token 查到的是一行没训练过的随机向量，这个位置的输出没有保证。见[第二章第 5 节](#5-上下文长度训练的-t--推理能用的长度)。
+   范数是 0：前向的位置编号是 0～4，行号 5 没有被查到，改它不影响 loss。不会报错，上限是 8；但第 6 个 token 查到的是一行没训练过的随机向量，这个位置的输出没有保证。见[第二章第 7 节](#7-上下文长度训练的-t--推理能用的长度)。
    </details>
 
 8. 一个双向 attention 的 encoder（不加 causal mask）能不能像 GPT 那样用 KV cache 逐 token 处理输入？
 
    <details markdown="1"><summary>答案</summary>
 
-   不能。没有 mask 时每个旧 token 都会看新来的 token，追加一个 token 后旧 token 这一层的输出全变（玩具例子里 t0 从 $$(0.92, 0.43, 0.57, 0.08)$$ 变成 $$(0.82, 0.38, 0.62, 0.18)$$），下一层的 K、V 随之全变，缓存失效。见[第六章第 2 节](#2-旧-token-的-kv-不随新-token-改变)。
+   不能。没有 mask 时每个旧 token 都会看新来的 token，追加一个 token 后旧 token 这一层的输出全变（玩具例子里 t0 从 $$(0.92, 0.43, 0.57, 0.08)$$ 变成 $$(0.82, 0.38, 0.62, 0.18)$$），下一层的 K、V 随之全变，缓存失效。见[第三章第 5.2 小节](#52-旧-token-的-kv-不随新-token-改变)。
    </details>
 
 9. 玩具模型的 prompt 有 3 个 token，prefill 之后做 decode 第 1 步。这一步位置 embedding 取 `wpe` 的第几行？第 0 层 attention 的打分表是什么形状？
 
    <details markdown="1"><summary>答案</summary>
 
-   取第 3 行：新 token 是整段序列的第 4 个，前面已有 3 个 token 在 cache 里。打分表是 $$[1, 2, 1, 4]$$：1 个请求、2 个头、Q 只有新 token 这 1 行、K 有 cache 里的 3 行加新追加的 1 行。见[第七章](#七同一张结构图的三种走法)、[第六章第 4 节](#4-decode-一步在-attention-里读写了什么)。
+   取第 3 行：新 token 是整段序列的第 4 个，前面已有 3 个 token 在 cache 里。打分表是 $$[1, 2, 1, 4]$$：1 个请求、2 个头、Q 只有新 token 这 1 行、K 有 cache 里的 3 行加新追加的 1 行。见[第四章](#四同一张结构图的三种走法)、[第三章第 5.4 小节](#54-decode-一步在-attention-里读写了什么)。
    </details>
 
 10. AdamW 第 1 步，学习率 0.01。参数甲的梯度是 0.14，参数乙的梯度是 −0.00017，不计权重衰减，两个参数各改动多少？
 
     <details markdown="1"><summary>答案</summary>
 
-    甲 −0.01，乙 +0.01。第 1 步修正之后 $$\hat m = g$$、$$\sqrt{\hat v} = \lvert g \rvert$$，改动是 $$-\text{lr} \cdot g / \lvert g \rvert$$：大小等于学习率，方向与梯度相反，与梯度的大小无关。见[第四章第 1 节](#1-一个参数的一步梯度mv-与改动)。
+    甲 −0.01，乙 +0.01。第 1 步修正之后 $$\hat m = g$$、$$\sqrt{\hat v} = \lvert g \rvert$$，改动是 $$-\text{lr} \cdot g / \lvert g \rvert$$：大小等于学习率，方向与梯度相反，与梯度的大小无关。见[第二章第 6.1 小节](#61-一个参数的一步梯度mv-与改动)。
     </details>
 
 ## 下一篇
 
 到这里，两篇的图都画完了：[《Transformer 长什么样》](/transformer-architecture-from-a-sentence-to-the-next-token.html)画的是静态结构（每个方框是什么、形状怎么变），这一篇画的是动态线（训练的「teacher forcing → T 个 loss → 反向 → 更新」，推理的「prefill → decode → KV cache」）。[《手搓 GPT（上）：nanoGPT model.py 逐行解析》](/nanogpt-model-py-line-by-line.html)把它们变成代码：330 行、6 个类，每一行对应到这两篇的哪个方框、哪一步。
 
-[^q0]: **训练**：目标是输入右移一位，causal mask 保证位置 $$i$$ 只用前文，teacher forcing 把真实文本当作每个位置的输入，于是 $$T$$ 个位置互不依赖、一次前向同时得到 $$T$$ 个交叉熵；反向沿原路给每个参数梯度，为此要保存与 $$B \times T$$ 成正比的激活值。**推理**：causal 结构下旧 token 的 K、V 不随新 token 改变，prefill 算一次存进 KV cache，decode 每步只算新 token 的 Q、K、V 并追加——省的是每步重算整段的计算（实测 7.9 倍），花的是每层每 token 一份 K、V 的显存（Llama-3-8B 128 KiB / token）。详见[第二](#二训练侧从语料到一次前向)、[三](#三loss-与反向)、[六章](#六kv-cache为什么旧-token-不用重算)。
+[^q0]: **训练**：目标是输入右移一位，causal mask 保证位置 $$i$$ 只用前文，teacher forcing 把真实文本当作每个位置的输入，于是 $$T$$ 个位置互不依赖、一次前向同时得到 $$T$$ 个交叉熵；反向沿原路给每个参数梯度，为此要保存与 $$B \times T$$ 成正比的激活值。**推理**：causal 结构下旧 token 的 K、V 不随新 token 改变，prefill 算一次存进 KV cache，decode 每步只算新 token 的 Q、K、V 并追加——省的是每步重算整段的计算（实测 7.9 倍），花的是每层每 token 一份 K、V 的显存（Llama-3-8B 128 KiB / token）。详见[第二章](#二训练线从语料到一次参数更新)、[第三章第 5 节](#5-kv-cache为什么旧-token-不用重算)。

@@ -102,7 +102,7 @@ Table: attention 子层的四个矩阵与权重文件里两个线性层的对应
 表里有两类东西，存放的位置和存活的时间不同：
 
 - **参数**：「参数存在哪」一列列出的张量，`{i}` 是 block 的序号 0–11，block 里的每个 `nn.Linear` 与 LayerNorm 下面各有 `.weight`、`.bias` 两个张量。模型建好时分配，训练时被更新，存盘时按这些键写进权重文件；模型有多大，说的就是它们。
-- **每次前向的输出**（激活值）：最后一列的 $$[T, d]$$ 张量，每次前向按输入现算，输入换了就全部重算。推理时算完下一层就可以丢；训练时要留到反向传播结束，占多少内存见[《一个 token 的旅程》的「loss 与反向」一章](/transformer-token-journey-training-and-inference.html#三loss-与反向)。
+- **每次前向的输出**（激活值）：最后一列的 $$[T, d]$$ 张量，每次前向按输入现算，输入换了就全部重算。推理时算完下一层就可以丢；训练时要留到反向传播结束，占多少内存见[《一个 token 的旅程》的「loss 与反向」一节](/transformer-token-journey-training-and-inference.html#5-loss-与反向loss--每个参数的-grad)。
 
 六种部件里，attention 是**唯一让 token 之间交流**的地方，其他五种都是"每个 token 各自算"——两次查表、FFN、残差 + LayerNorm、lm_head 都只看自己这一行。可以把 Transformer 想成 $$T$$ 条平行的流水线，只在 attention 那一站互相传递信息。
 
@@ -409,9 +409,9 @@ GPT-2 的 `n_positions = 1024`，所以表有 1024 行；行数和上下文长�
 
 位置表只覆盖训练过的行数，RoPE 按位置现算旋转角度，没有表行数这道硬上限。但用 RoPE 的模型上下文也不能无限长，限制来自另外三处：
 
-1. **训练时见过多长。** 训练数据是一段一段送进模型的，每段的 token 数有一个上限，这个上限就是训练长度（[《一个 token 的旅程》的「上下文长度：训练的 T → 推理能用的长度」一节](/transformer-token-journey-training-and-inference.html#5-上下文长度训练的-t--推理能用的长度)）。模型只见过训练长度以内的位置差。Llama-3-8B 用 8K 上下文训练，直接拿去处理 32K 的输入，程序能跑，效果没有保证。模型标称的上下文长度（8K、128K）指的是训练覆盖到的长度。
+1. **训练时见过多长。** 训练数据是一段一段送进模型的，每段的 token 数有一个上限，这个上限就是训练长度（[《一个 token 的旅程》的「上下文长度：训练的 T → 推理能用的长度」一节](/transformer-token-journey-training-and-inference.html#7-上下文长度训练的-t--推理能用的长度)）。模型只见过训练长度以内的位置差。Llama-3-8B 用 8K 上下文训练，直接拿去处理 32K 的输入，程序能跑，效果没有保证。模型标称的上下文长度（8K、128K）指的是训练覆盖到的长度。
 2. **算量。** attention 的算量和 $$T \times T$$ 权重表随 $$T^2$$ 增长（第六章第 6 节）。
-3. **显存。** 推理时每个处理过的 token 都要留着它的 K、V（[《一个 token 的旅程》的「KV cache」一章](/transformer-token-journey-training-and-inference.html#六kv-cache为什么旧-token-不用重算)），占用随 $$T$$ 线性增长。
+3. **显存。** 推理时每个处理过的 token 都要留着它的 K、V（[《一个 token 的旅程》的「KV cache」一节](/transformer-token-journey-training-and-inference.html#5-kv-cache为什么旧-token-不用重算)），占用随 $$T$$ 线性增长。
 
 | 限制 | GPT-2（位置表） | Llama-3-8B（RoPE） |
 |---|---|---|
