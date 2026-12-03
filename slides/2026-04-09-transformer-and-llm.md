@@ -149,6 +149,30 @@ AdamW：优化器为每个参数存 m（exp_avg）、v（exp_avg_sq）；第 1 �
 
 <!-- v -->
 
+### attention 里各算了哪些格子
+
+**KV cache 省掉的是旧 token 的 Q、K、V 和打分表里它们的行**
+
+![训练的前向、prefill、有 KV cache 的 decode、没有 KV cache 的 decode 在 attention 里各算了哪些格子](/img/in-post/transformer-02-attention-cells-four-passes.svg){: style="max-height: 500px"}
+
+<aside class="notes" markdown="1">
+玩具模型第 0 层第 0 个头。训练 5 × 5 遮 10 格，全部留作激活值；prefill 3 × 3 遮 3 格，K、V 写进 cache；有 cache 的 decode 只算 1 行，打分表 1 × 4；没有 cache 时 4 个 token 全部重算，其中 3 行 prefill 已经算过。生成 k 个 token 累计前向的位置数：没有 cache 是 kT + k(k − 1)/2，有 cache 是 T + k；T = 256、k = 768 时是 491,136 对 1,024。
+</aside>
+
+<!-- v -->
+
+### 显存：训练每步涨落，推理只涨不落
+
+**训练看一步里的峰值，推理看同时在生成的 token 总数**
+
+![显存随时间的变化（示意）：训练连续三步的锯齿，一次请求里 KV cache 一级级上涨](/img/in-post/transformer-02-memory-over-time.svg){: style="max-height: 500px"}
+
+<aside class="notes" markdown="1">
+示意图，不按比例。Llama-3-8B、上下文 8K：训练的一步（B = 1）参数 16 GB、梯度 32 GB、优化器状态 96 GB、激活值 41 GiB，合计约 188 GB；推理一个 8K 的请求 KV cache 1 GiB，48 个这样的请求 48 GiB。
+</aside>
+
+<!-- v -->
+
 ### 数字
 
 - 有 / 无 KV cache 输出逐 token **一致**；prompt 256 生成 256 快约 **4 倍**
