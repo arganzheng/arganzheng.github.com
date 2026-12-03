@@ -139,7 +139,8 @@ at all, and titles / alt text: `docs/agents/writing.md`.
   `svg-collide` allows). Inside a list item use 「、」 between names, not 「·」.
 - Sibling boxes share one text alignment (left).
 - Separate things inside one box (Request A / B / C in a batch) get their own small boxes.
-- Multi-line or hierarchical text inside a box becomes a (nested) list under the figure instead.
+- Multi-line or hierarchical text inside a box is a (nested) left-aligned list inside the box,
+  not a list under the figure.
 - Arrows start and end on element edges (arrowhead tip on the border, ≤ 4 px) and run straight;
   visible shaft ≥ 16 px.
 - A table inside an SVG is one continuous grid with shared borders, not a stack of one-row boxes.

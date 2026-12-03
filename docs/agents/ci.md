@@ -99,7 +99,7 @@ Notes:
 
 - `img/in-post/` is WebP. For new large images run `tools/webp-images.py` (`--apply` to write); it
   rewrites references and sniffs the real format.
-- Screenshots wider than ~1600 px: `cwebp -resize 1600 0` (the article column is 750 px).
+- Screenshots wider than ~1600 px: `cwebp -resize 1600 0` (the article column is 835 px).
 - Site-level `img/*.jpg` stay JPEG (og:image targets).
 
 ## Other tools
