@@ -123,7 +123,7 @@ Table: 分发与实现在两个维度里的含义
 | 二 ~ 五 | 开发态 | 定义 → 注册 → 实现 → Codegen（横向粘合） |
 | 六 ~ 八 | 运行态 | 入口 → 分发 → 执行 |
 | 九 | 串起来 | `add` 的完整路径：开发者做了什么、用户调用时发生了什么、换一个上下文 |
-| 十 | 小结 | 两个维度、容易混淆的名字、源码位置 |
+| 十 | 小结 | 容易混淆的名字、源码阅读的顺序、源码位置 |
 
 Table: 本文的章节安排
 
@@ -1321,19 +1321,7 @@ Table: 不同上下文下的 DispatchKeySet 与路径
 
 ## 十、本文小结
 
-### 1. 两个维度
-
-- **开发态**
-  1. 定义 Schema（YAML / `torch.library`）；
-  2. 注册实现到 DispatchKey（`dispatch` 字段 / `TORCH_LIBRARY_IMPL`）；
-  3. 编写实现（Native Function / 自定义函数；五种写法）；
-  4. Codegen 横向生成 Binding、`at::` API、注册代码、Autograd 包装与反向函数。
-- **运行态**
-  1. 入口（`torch.add` → Binding → `at::add`）；
-  2. 分发（合并 DispatchKeySet，功能 Key 再次分发，后端 Key 查表）；
-  3. 执行（meta 定遍历方案并分配输出，impl 启动 Kernel，结果沿包装返回）。
-
-### 2. 几个容易混淆的名字
+### 1. 几个容易混淆的名字
 
 | 名字 | 属于 | 说明 | 何时产生、在哪里 |
 |---|---|---|---|
@@ -1349,7 +1337,7 @@ Table: 不同上下文下的 DispatchKeySet 与路径
 
 Table: 几个容易混淆的名字
 
-### 3. 源码阅读的顺序
+### 2. 源码阅读的顺序
 
 - **native_functions.yaml 找到 Schema 与 dispatch 字段**
   - → aten/src/ATen/native/ 找 dispatch 指向的函数主体
@@ -1358,7 +1346,7 @@ Table: 几个容易混淆的名字
   - → 用 Meta Tensor 验证 shape 推断
   - → 用 Profiler 看实际 launch 了哪些 Kernel
 
-### 4. 本篇涉及的源码位置
+### 3. 本篇涉及的源码位置
 
 本篇讨论的机制在源码中的位置（对应[《PyTorch 整体介绍》第七章「代码视角——源码目录与库的分层」](/pytorch-overall-introduction.html#七第三张地图代码视角源码目录与库的分层)的代码地图）：
 
