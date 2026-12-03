@@ -74,7 +74,7 @@ encoder-only（BERT）、decoder-only（GPT）、encoder-decoder（T5 / BART）�
 
 **核心问题**：训练时一句话的 $$T$$ 个 token 进入模型，为什么一次前向就能得到 $$T$$ 个训练信号？推理时为什么前面的 token 不用重算——KV cache 里存的是什么、省了什么、花了什么？
 
-**结论**：训练侧：$$T + 1$$ 个连续 token → 输入与右移一位的目标 → 一次前向 $$[B, T, V]$$ → $$B \times T$$ 个交叉熵取平均 → 反向沿原路 → AdamW。**causal mask** 让位置 $$i$$ 只用前文（与推理时只有前文的情形一致），**teacher forcing** 用真实 token 当目标（位置之间不互相等待，可并行），所以一句话 = $$T$$ 个样本，成本只是一次前向；代价是模型训练时没见过自己的错误（exposure bias）。反向过 attention 时，梯度沿注意力权重回传到被关注的 token：正向被关注得多，反向拿到的梯度就多。反向要用前向的中间量，所以激活值必须保存到反向结束，大小与 $$B \times T$$ 成正比。
+**结论**：训练侧：$$T + 1$$ 个连续 token → 输入与右移一位的目标 → 一次前向 $$[B, T, V]$$ → $$B \times T$$ 个交叉熵取平均 → 反向沿原路 → AdamW。**causal mask** 让位置 $$i$$ 只用前文（与推理时只有前文的情形一致），**teacher forcing** 让每个位置的输入用真实文本、不用模型自己上一步的预测（位置之间不互相等待，可并行），所以一段 $$T$$ 个 token = $$T$$ 个样本，成本只是一次前向；代价是模型训练时没见过自己的错误（exposure bias）。反向过 attention 时，梯度沿注意力权重回传到被关注的 token：正向被关注得多，反向拿到的梯度就多。反向要用前向的中间量，所以激活值必须保存到反向结束，大小与 $$B \times T$$ 成正比。
 
 推理侧：prefill 同训练前向、只用最后位置（决定 TTFT），decode 每步一个 token（决定 TPOT）。decode 读一遍全部权重只算 1 个 token，所以是访存密集；prefill 读同样多的权重算 $$T$$ 个 token，是计算密集。causal 结构下旧 token 的 K、V 不随新 token 改变——追加一个 token 后，有 mask 时前三行输出一个数都不变，无 mask 时全变——所以算一次存进 KV cache，每步只算新 token 的 Q、K、V 并追加。省的是计算，花的是显存。
 
@@ -237,7 +237,7 @@ Table: 常见误区与正确说法
 
    <details markdown="1"><summary>答案</summary>
 
-   无 cache：第 $$k$$ 步算 $$500 + k$$ 个位置，$$\sum_{k=1}^{500}(500 + k) = 250{,}000 + 125{,}250 = 375{,}250$$。有 cache：prefill 500 + decode 500 = 1000。差 375 倍；只比 decode 阶段则是 375,250 对 500。[《一个 token 的旅程》](/transformer-token-journey-training-and-inference.html)实测的倍数（7.9 倍）小于此：每步还要读 cache，小矩阵乘的效率也低。
+   无 cache：第 $$k$$ 步算 $$500 + k$$ 个位置，$$\sum_{k=1}^{500}(500 + k) = 250{,}000 + 125{,}250 = 375{,}250$$。有 cache：prefill 500 + decode 500 = 1000。差 375 倍；只比 decode 阶段则是 375,250 对 500。[《一个 token 的旅程》](/transformer-token-journey-training-and-inference.html)实测用的是 prompt 256、生成 256，位置数相差 192 倍，只快 7.9 倍：模型很小，一次前向的耗时大部分是每次调用的固定开销。
 
    </details>
 

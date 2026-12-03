@@ -117,7 +117,10 @@ encoder 双向读源句、decoder causal 生成、cross-attention 读 encoder �
 原文 /transformer-token-journey-training-and-inference.html。随机初始化 loss ≈ ln V：16 词 2.78、GPT-2 词表 10.8、65 字符 4.17。反向要用前向中间量，激活与 B × T 成正比。
 取 batch：切 B 段、每段 T + 1 个连续 token，前 T 个是输入、后 T 个是目标，共 B × T 个预测，前文长度 1～T 都有。T 不超过上下文长度上限；nanoGPT 两者同为 block_size。
 取法两种：随机起点（nanoGPT，每步独立抽 B 个起点，段可重叠，没有 epoch）和顺序切段（不重叠，约 N / (B × T) 步一遍，通常切好后打乱）；段相不相邻对模型的计算没有区别。
-结论原文：causal mask + teacher forcing 让一句话 = T 个训练样本；推理时旧 token 的 K、V 不变，**算一次存下来就是 KV cache**——训练 / prefill / decode 是三种形态。
+上下文长度：上限是硬限制（wpe 只有 block_size 行），训练用过的最大 T 是软限制。玩具实验（上限 8）：可训练位置表、T = 5 训练，位置 5 只猜对 39.6%；同样结构 T = 8 训练全对；固定正弦位置、T = 5 训练在这个任务上也全对——超过训练长度是「没有保证」，不是「一定不行」。
+teacher forcing 指的是每个位置的输入用真实文本，不用模型自己上一步的预测。
+AdamW：优化器为每个参数存 m（exp_avg）、v（exp_avg_sq）；第 1 步修正后改动 = lr × g / 绝对值 g，大小都约等于 lr = 0.01，梯度 0.14 和 0.00017 的参数都改 0.01；backward 是往 .grad 上累加，所以每步要 zero_grad。
+结论原文：causal mask + teacher forcing 让一段 T 个 token = T 个训练样本；推理时旧 token 的 K、V 不变，**算一次存下来就是 KV cache**——训练 / prefill / decode 是三种形态。
 </aside>
 
 <!-- v -->
@@ -149,7 +152,15 @@ encoder 双向读源句、decoder causal 生成、cross-attention 读 encoder �
 - 有 / 无 KV cache 输出逐 token **一致**；prompt 256 生成 256 快 **7.9 倍**
 - 代价：Llama-3-8B **128 KiB / token** = 32 层 × 2 × 8 个 KV 头 × 128 × 2 B
 - KV cache 不存 Q——旧 token 的 Q 用过即弃
+- 序列到上下文上限后裁掉最左边的 token：位置全变，KV cache 整体作废
+- AdamW 第 1 步：每个参数的改动 ≈ lr，与梯度大小无关
 - 训练 Llama-3-8B、T = 8192：激活约 **41 GiB**（朴素 attention 表再 +128 GiB），参数才 16 GB
+
+<aside class="notes" markdown="1">
+加速比：256 + 256 时无 cache 前向 98,176 个位置、有 cache 512 个，差 192 倍，实测 7.9 倍——模型小，每次调用的固定开销占大头。另一台机器（Intel i7-4770HQ）上生成 16 / 64 / 256 / 768 个是 2.3 / 2.7 / 5.3 / 10.3 倍：生成越长越大，也跟机器有关。
+裁左边：玩具模型上限 8，第 9 个 token 进来时留下的 7 个 token 位置各减 1，第 0 层 K 最大相差 0.1633，和 K 本身一样大；之后每步都要重算 8 个 token。
+decode 拼 batch：GPT-2 small 在 A100 上读权重 0.12 ms，B = 1 时计算 0.0008 ms，B = 32 时 0.026 ms。
+</aside>
 
 ---
 

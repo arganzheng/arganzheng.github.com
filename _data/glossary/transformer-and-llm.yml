@@ -69,3 +69,28 @@
   zh: 均方根归一化
   say: "「RMS-Norm」"
   desc: 只除均方根、不减均值的 LayerNorm 简化版
+- term: TTFT
+  full: time to first token
+  zh: 首 token 延迟
+  say: 逐字母 T-T-F-T
+  desc: 从请求到达到吐出第一个 token 的时间，主要由 prefill 决定
+- term: TPOT
+  full: time per output token
+  zh: 每个输出 token 的平均耗时
+  say: "/ˈtiː.pɒt/「T-pot」"
+  desc: decode 阶段平均每生成一个 token 的时间
+- term: ITL
+  full: inter-token latency
+  zh: token 间延迟
+  say: 逐字母 I-T-L
+  desc: 相邻两个输出 token 之间的间隔
+- term: EOS
+  full: end of sequence
+  zh: 结束符
+  say: 逐字母 E-O-S
+  desc: 表示生成结束的特殊 token
+- term: MLA
+  full: multi-head latent attention
+  zh: 多头潜变量注意力
+  say: 逐字母 M-L-A
+  desc: DeepSeek-V2 的 attention 变体，把每个 token 的 K、V 压成低维向量再存
