@@ -1002,8 +1002,6 @@ cunn_SoftMaxForward(outscalar_t *output, const scalar_t *input, int classes)
 - [求指数和](#smk-sum)：同样两步，每个元素以 `max_k` 为基准取指数后求和，得到 `sumAll`。
 - [写出结果](#smk-write)：`Epilogue` 拿着 `max_k` 和 `sumAll`，把每个元素的 softmax 值写进 `output`。
 
-把 `host_softmax` 的划分和 Kernel 里的三步画在一起：
-
 ![host_softmax 的并行划分：输入的每一行对应 grid 里的一个 block，block 内的线程轮流分摊这一行的元素，两次归约后写出](/img/in-post/pytorch-dispatcher-softmax-grid-blocks.svg)
 
 **说明**：
