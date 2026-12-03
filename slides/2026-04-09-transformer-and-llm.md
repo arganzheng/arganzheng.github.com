@@ -119,6 +119,8 @@ encoder 双向读源句、decoder causal 生成、cross-attention 读 encoder �
 取法两种：随机起点（nanoGPT，每步独立抽 B 个起点，段可重叠，没有 epoch）和顺序切段（不重叠，约 N / (B × T) 步一遍，通常切好后打乱）；段相不相邻对模型的计算没有区别。
 上下文长度：上限是硬限制（wpe 只有 block_size 行），训练用过的最大 T 是软限制。玩具实验（上限 8）：可训练位置表、T = 5 训练，位置 5 只猜对 39.6%；同样结构 T = 8 训练全对；固定正弦位置、T = 5 训练在这个任务上也全对——超过训练长度是「没有保证」，不是「一定不行」。
 teacher forcing 指的是每个位置的输入用真实文本，不用模型自己上一步的预测。
+算交叉熵前把 logits 拍平成 [B·T, V]、targets 拍平成 [B·T]：F.cross_entropy 按一行一个样本收输入，各位置的 loss 互不相干。微调的样本长短不一：右边补 pad，目标写 −100，不算 loss；预训练每段切满，不用补。
+训练不需要 KV cache：一段数据只前向一次，K、V 当场用完；下一步换了 batch、参数也变了，存下来也对不上。
 AdamW：优化器为每个参数存 m（exp_avg）、v（exp_avg_sq）；第 1 步修正后改动 = lr × g / 绝对值 g，大小都约等于 lr = 0.01，梯度 0.14 和 0.00017 的参数都改 0.01；backward 是往 .grad 上累加，所以每步要 zero_grad。
 结论原文：causal mask + teacher forcing 让一段 T 个 token = T 个训练样本；推理时旧 token 的 K、V 不变，**算一次存下来就是 KV cache**——训练 / prefill / decode 是三种形态。
 </aside>
