@@ -56,30 +56,16 @@ Table: 模型网关需要什么、原生路径缺什么
 
 ### 3. 平台的机制
 
-整条链路从外到内：
+![一次请求走过模型网关：Envoy 在数据路径上，EPP 在旁路](/img/in-post/model-gateway-request-path.svg)
 
-```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 600}}}%%
-%% 图：模型网关链路：从客户端到引擎
-flowchart TB
-    C["<b>客户端</b><br/>• POST /v1/chat/completions<br/>• #123;&quot;model&quot;: &quot;llama-70b&quot;, &quot;stream&quot;: true, ...#125;"]
-    AUTH["<b>API 网关 / 认证层</b><br/>• API key 或 JWT → 租户身份<br/>• 剥掉客户端自带的 x-llm-d-* 头<br/>• 注入 x-llm-d-inference-fairness-id / x-llm-d-inference-objective<br/>• 按租户 × 模型的 RPM / TPM / 并发预扣（本篇第五、六章的设计部分）"]
-    GW["<b>Gateway API 网关</b><br/>• Gateway（Istio / agentgateway / Envoy AI Gateway / GKE Gateway …）<br/>• HTTPRoute：按 header（模型名，由 body-based router 从请求体提出）匹配<br/>• backendRefs → InferencePool（inference.networking.k8s.io/v1）<br/>• 或按 weight 分到两个 InferencePool（版本灰度）"]
-    EPP["<b>ext_proc → EPP</b><br/>• Endpoint Picker（llm-d-router）：解析 OpenAI 请求体<br/>• 模型名重写（InferenceModelRewrite）→ 查 InferenceObjective 得优先级<br/>• flow control 排队 / 准入 → 调度 profile：filter → scorer（加权）→ picker<br/>• 返回 x-gateway-destination-endpoint: #60;podIP:port#62;"]
-    FWD["<b>数据面转发</b><br/>• 网关把请求原样（或重写了 model 字段后）发到那个 Pod<br/>• 流式响应经 EPP 的 response 处理路径，从 usage 里读 prompt_tokens / completion_tokens"]
-    POD["<b>vLLM Pod</b><br/>• InferencePool.spec.selector 选中的 Pod<br/>• /metrics 被 EPP 每 50 ms 抓一次<br/>• 可选：ZMQ 发布 KV 事件给 EPP 的精确前缀索引"]
-    C --> AUTH --> GW --> EPP --> FWD --> POD
-    classDef auth fill:#fde3c3,stroke:#d79a45
-    classDef gw fill:#dbe8fb,stroke:#5880b4
-    classDef epp fill:#ece4f7,stroke:#8a6fb5
-    classDef fwd fill:#e3f1e8,stroke:#70a582
-    classDef pod fill:#f8dada,stroke:#c26b6b
-    class AUTH auth
-    class GW gw
-    class EPP epp
-    class FWD fwd
-    class POD pod
-```
+**说明**：
+
+- ① 客户端发 `POST /v1/chat/completions`，请求体里有 `"model": "llama-70b"` 与 `"stream": true`。请求先到认证层：由 API key 或 JWT 得到租户身份，剥掉客户端自带的 `x-llm-d-*` 头，注入 `x-llm-d-inference-fairness-id` 与 `x-llm-d-inference-objective`，按租户 × 模型预扣 TPM、RPM、并发（第五、六章的设计部分）。余量不够就在这里返回 429。
+- ② 到 Gateway API 网关（Istio、agentgateway、Envoy AI Gateway、GKE Gateway 等实现）：模型名由 body-based router 从请求体提到 header，`HTTPRoute` 按它匹配，`backendRefs` 指向 InferencePool（`inference.networking.k8s.io/v1`），也可以按 weight 分到两个 InferencePool。
+- ③④ Envoy 经 `ext_proc` 把请求头与请求体发给 EPP（llm-d-router）。EPP 解析 OpenAI 请求体、按 `InferenceModelRewrite` 改写模型名、查 `InferenceObjective` 得到优先级，经 flow control 排队或拒绝，再走调度 profile 的 filter → scorer → picker，把选中的 Pod 写进 `x-gateway-destination-endpoint` 返回。EPP 不转发流量。
+- ⑤ Envoy 把请求原样（或改写了 `model` 字段后）转发给选中的 Pod。图里 r1 的 KV 已到 0.95 被淘汰，选中的是 r3。
+- ⑥⑦ 流式响应经 Envoy 返回，EPP 在响应处理路径上从 `usage` 读 `prompt_tokens` 与 `completion_tokens`；认证层按 `usage` 结算，退还多扣的。
+- 虚线不是请求路径：EPP 每 50 ms 抓一次 InferencePool 的 selector 选中的各 Pod 的 `/metrics`；Pod 还可以经 ZMQ 把 KV 事件发给 EPP 的精确前缀索引。
 
 三层各管一件事：
 
@@ -89,7 +75,7 @@ flowchart TB
 
 ### 4. 一个请求走一遍网关，各处留下什么
 
-上面那张链路图是空间顺序。换成时间顺序看同一条链路：一个请求从进门到计费，会在四个地方留下东西，而它们的寿命从 50 毫秒到永久，跨了八九个数量级。
+上面那张图是空间顺序。换成时间顺序看同一条链路：一个请求从进门到计费，会在四个地方留下东西，而它们的寿命从 50 毫秒到永久，跨了八九个数量级。
 
 | 对象 | 谁创建 | 住在哪里 | 活多久 |
 |---|---|---|---|
@@ -107,6 +93,8 @@ flowchart TB
 | 账单行 | 结算 | 数据库 | 永久 |
 
 Table: 一个请求走一遍网关，沿途留下的东西
+
+![一个请求沿途留下的状态：各存在哪个进程、活多久](/img/in-post/model-gateway-state-locations.svg)
 
 **说明**：
 
@@ -661,6 +649,14 @@ spec:
 
 flow control（`pkg/epp/flowcontrol/`，`featureGates: ["flowControl"]` 打开，默认关）在 `Admit` 处生效：饱和检测器（`concurrency-detector` 按在途请求数，`utilization-detector` 按抓到的 KV / 队列指标；后者受指标滞后影响，`guides/flow-control/README.md` 建议生产用前者）判断池是否饱和；未饱和直接放行（work-conserving，不会在 GPU 有余量时人为限流）；饱和时请求进入按 `priority` 分的 band，band 内按 `fairnessPolicyRef` 在流之间选（`round-robin-fairness-policy` 轮转各 fairness ID；`global-strict-fairness-policy` 忽略流、全局排序），流内按 `orderingPolicyRef` 选（`fcfs-ordering-policy` 先到先服务；`edf` / `slo-deadline` 按截止时间）。每个 band 有 `maxRequests` / `maxBytes` 上限，超过直接 429；排队超过 `defaultRequestTTL`（默认 60 s）也 429。429 响应带 `x-llm-d-request-dropped-reason` 头（`rejected-saturated`、`rejected-ttl-expired`、`rejected-context-cancelled`、`evicted-*`），前缀 `rejected-*` 表示没消耗 GPU、可放心重试，`evicted-*` 表示已经算了一部分（`docs/api-reference/epp-http-headers.md`）。`enableEviction: true` 时高优先级请求被饱和挡住可以把在途的负优先级请求杀掉腾位。
 
+![flow control 的队列结构：按优先级分 band，band 内每个租户一条队列](/img/in-post/model-gateway-flow-control-queues.svg)
+
+**说明**：
+
+- 队列是两级的：先按 `priority` 分 band，band 内每个 fairness ID 一条队列。图里画的是下表 tick 0 的状态。
+- ①②③ 是出队时的三层选择：band 之间严格优先，band 内在各条流之间轮转，流内先到先出。
+- 队列全在 EPP 的进程内存里，所以公平与优先级只在一个 EPP 进程看到的流量内成立。
+
 下表是这几条规则叠在一起、在一次过载里的表现。假设池已饱和、每个 tick 恰好释放 1 个在途槽位；A 是 `premium-traffic`（band 100），B、C 是 `standard-traffic`（band 0，两个 fairness ID），D 是 `best-effort-traffic`（band -10，`maxRequests` 缩成 2 便于演示）；TTL 缩成 8 tick。记法 `B3` = fairness ID B 有 3 个请求在排队；每行是该 tick 处理完到达与出队后的队列状态：
 
 | tick | 到达 | band100（A） | band0：B | band0：C | band-10（D，上限 2） | 出队 | 说明 |
@@ -813,6 +809,14 @@ Table: 预扣与结算的两步
 | 7 | r3 结束 usage 620+1,024 | +1,524 −1,644 = −120 | 7,796 | 0 | 估低，补扣 |
 
 Table: 租户 B 的桶：连续几个请求的余量与并发
+
+![租户 B 的 TPM 桶：预扣、结算与两种 429](/img/in-post/model-gateway-quota-bucket-timeline.svg)
+
+**说明**：
+
+- 每根柱子是那一步之后的余量；红色虚线块是这一步扣掉的，绿色虚线块是这一步退还的。
+- t=1 的预扣 10,096 里有 4,096 是还没生成的输出，t=5 断开时按实际的 7,250 结算，退回 2,846。
+- 两根底色发红的柱子没有变化：请求被 429 拒绝，桶和并发都不动，请求也没有进 EPP。
 
 t=2 与 t=6 是两种不同的拒绝：前者余量足够但 KV 占用（并发）到顶，后者并发有空但速率额度不够——只限一个维度就会漏掉另一种。t=5 依赖 `continuous_usage_stats`，否则只能按已转发的 chunk 数估 completion；t=7 的补扣说明预扣只是估算，账本以 `usage` 为准。按 `max_completion_tokens` 全额预扣最安全，但客户端常填一个很大的默认值（4096、8192），会让 TPM 配额看起来瞬间用完；按历史平均输出预扣更平滑，但突发的长输出可以短时超配额。`maxCompletionTokensDefault` 与 `maxCompletionTokensCap` 是这个取舍的两个旋钮。
 

@@ -46,11 +46,21 @@ updated: 2026-12-04
 
 ### 3. 平台的机制（全局图）
 
-填这些空缺的组件自下而上分四层，每一层对应一个"谁把什么放进容器"的问题：
+填这些空缺的组件都装在 GPU 节点上。下图是一台 8 卡节点，一个请求 `nvidia.com/gpu: 1` 的 Pod 从调度到用上 GPU 经过的七步：
 
-![平台机制全局图：四层](/img/in-post/gpu-in-containers-platform-four-layers.svg)
+![平台机制全局图：一次 nvidia.com/gpu: 1 请求在一台 GPU 节点上经过的组件](/img/in-post/gpu-in-containers-platform-four-layers.svg)
 
-镜像是这张图的第五个参与者：它带 CUDA Runtime 和上层库，不带驱动；它的体积决定 Pod 从 `Scheduled` 到 `Running` 的时间。
+**说明**：
+
+1. device plugin 启动后向 kubelet 注册，用 `ListAndWatch` 把 8 个设备的 ID 和健康状态推给 kubelet。
+2. kubelet 把数量写进节点对象：`allocatable` 里出现 `nvidia.com/gpu: 8`。
+3. 调度器按这个整数做减法，把 Pod 绑到这台节点。
+4. kubelet 的 device manager 选一个设备 ID（图中是 3 号卡），调 device plugin 的 `Allocate`，拿回注入指令：环境变量 `NVIDIA_VISIBLE_DEVICES` 或一个 CDI 设备名。
+5. kubelet 让 containerd 创建容器，注入指令随容器配置一起下发。
+6. Container Toolkit 改写 OCI spec：把 3 号卡的设备节点和宿主机的 `libcuda.so` 挂进容器。虚线以上的两层随镜像来，虚线以下的两层从宿主机挂入，这条虚线就是第二章的注入边界。
+7. 容器里的 CUDA Runtime 经 `libcuda.so` 调用宿主机内核里的 `nvidia.ko`，再到 GPU。
+
+右上角的虚线框是 DRA 路径：同样是上报、调度、分配三个位置，换成了带属性的对象（第五章）。镜像不在节点组件之列，但它决定虚线以上放什么：带 CUDA Runtime 和上层库，不带驱动；它的体积决定 Pod 从 `Scheduled` 到 `Running` 的时间。
 
 ### 4. 这一层在节点上留下了什么，各活多久
 
@@ -104,7 +114,7 @@ Table: 本文的章节安排
 
 ### 1. 四层栈：哪层在宿主机、哪层在容器
 
-![四层栈：哪层在宿主机、哪层在容器](/img/in-post/gpu-in-containers-four-layer-stack.svg)
+![四层栈：每层的文件从哪来，相邻两层之间是什么版本关系](/img/in-post/gpu-in-containers-four-layer-stack.svg)
 
 边界划在第 2 层和第 3 层之间，原因有三个：
 
@@ -213,6 +223,16 @@ flowchart TB
 | 驱动 570 + CUDA 13.x 的 PyTorch | 规则二不适用（570 < 580.65.06，跨大版本）；只剩规则三 | **数据中心 GPU + 镜像含 `cuda-compat-13-x` + 570 是受支持分支**：能跑，容器内 `ldconfig -p` 看到 `libcuda.so` 来自 `/usr/local/cuda/compat/`。**其他情况**：容器启动阶段被 Toolkit 的 `NVIDIA_REQUIRE_CUDA` 检查拒绝（`unsatisfied condition: cuda>=13.1`），或绕过检查后 `cudaErrorInsufficientDriver`（35）、`torch.cuda.is_available()` 为 `False` |
 
 Table: 核心问题三个组合的兼容结果
+
+三个组合的差别落在一个地方：容器里最终生效的是哪一份 `libcuda.so`。第三行按有没有可用的 compat 库分成两列画：
+
+![核心问题的四种情形：容器里生效的是哪一份 libcuda，决定能不能跑](/img/in-post/gpu-in-containers-three-combinations.svg)
+
+**说明**：
+
+- **前两列是同一套栈。**`libcudart` 13.1 调用的是宿主机挂入的 `libcuda.so.580.x`。580 满足 13.x 的基线，常规调用都能跑；13.1 新增的驱动侧入口在 580 的库里不存在，只有那一处返回 36。
+- **第三列换掉的是中间那一格。**镜像里的 `cuda-compat-13-1` 带一份 590 的 `libcuda.so`，它取代宿主机挂入的 570 那份，再去配 570 的内核驱动。这只在数据中心 GPU、受支持的驱动分支上成立。
+- **第四列的链在中间断开。**570 的 `libcuda.so` 不满足 13.x 的基线，又没有 compat 库可换：Toolkit 在创建容器时拒绝，绕过检查则运行时返回 35。
 
 第三行不是假设的边角情况，而是 2026 年最常见的坑：PyTorch 从 2.11 起 PyPI 默认 wheel 切到 CUDA 13.0，驱动停在 5xx 且 < 580 的集群（570、550、535 都一样）只要 `pip install torch` 就直接落到规则三——不是数据中心 GPU、或镜像里没有 `cuda-compat-13-x`，就是上面那两个报错。第九章练手项目的 `mismatch/Dockerfile` 就用这个组合复现两种报错。
 
@@ -401,6 +421,13 @@ Table: device plugin 的相关 flags
 - `volume-mounts`：把设备列表编码成挂载路径（`/var/run/nvidia-container-devices/<id>`），配合 Toolkit 的 `accept-nvidia-visible-devices-as-volume-mounts`，用于禁用了环境变量方式的安全加固场景；
 - `cdi-annotations`：`Annotations["cdi.k8s.io/nvidia-device-plugin_<响应 uuid>"] = "k8s.device-plugin.nvidia.com/gpu=GPU-uuid1,…"`，由 nvidia-container-runtime 的 CDI 模式解析；
 - `cdi-cri`：填 `CdiDevices`，即 `api.proto` 里 `ContainerAllocateResponse.cdi_devices`，kubelet 通过 CRI 直接传给支持 CDI 的 containerd / CRI-O，不再需要 nvidia-container-runtime。
+
+![Allocate 响应的五个字段：各由哪种策略填、谁读、容器里多出什么](/img/in-post/gpu-in-containers-allocate-response.svg)
+
+**说明**：
+
+- **一次响应只用一种方式传设备列表**，由 `deviceListStrategy` 决定；`devices` 是另一个开关 `passDeviceSpecs`，可以和前四种叠加。
+- **越往下，Toolkit 参与得越少。**`envs` 和 `mounts` 要靠 Toolkit 的 hook 去解释；`annotations` 仍要 nvidia-container-runtime；`cdi_devices` 由容器运行时自己处理。
 
 另有 `passDeviceSpecs=true` 时填 `Devices`（`DeviceSpec` 的 host_path / container_path / permissions），让 kubelet 直接创建设备节点——这对 CPU Manager 静态策略或 `hostPID` 等场景有用。GDRCopy、GDS、MOFED 开关分别加 `NVIDIA_GDRCOPY=enabled` 等环境变量，Toolkit 据此多挂对应的库（[《RDMA 进容器》](/rdma-networking-in-containers.html)再见）。
 

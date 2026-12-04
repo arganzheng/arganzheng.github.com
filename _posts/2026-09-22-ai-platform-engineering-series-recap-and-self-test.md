@@ -15,11 +15,39 @@ updated: 2026-12-04
 
 > **读完这九篇，你应该能回答哪些问题？[^q0] 哪些数字与结论必须能脱口而出？[^q1] 怎么判断自己是"读过"还是"掌握"了？[^q2]**
 
-下图是整个系列，箭头是**推导或前置上的依赖**（箭头尾端的结论被箭头头端当作前提），不是阅读顺序：
+九篇讲的组件都落在总纲的系列底图上：左列是一个训练作业从提交到写 checkpoint 的六步，右列是一个推理请求和一次扩容的六步。
+
+![训练作业与推理请求两条路径：各经过哪些组件，落在哪块硬件上](/img/in-post/ai-platform-engineering-two-paths.svg)
+
+**说明**：
+
+- **训练作业只走左列**：排队与 gang（[《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)）、设备进容器（[《容器里的 GPU》](/gpu-in-containers-driver-cuda-device-plugin.html)）、RDMA 网卡（[《RDMA 进容器》](/rdma-networking-in-containers.html)）、checkpoint 写入（[《存储与 checkpoint I/O》](/storage-and-checkpoint-io.html)）。
+- **推理请求走右列**：网关选副本并记账（[《模型网关与多租户》](/model-gateway-multi-tenancy-and-quota.html)）、副本的形态与扩缩容（[《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html)）、一张卡切给几个小服务（[《GPU 共享与切分》](/gpu-sharing-and-partitioning-mig-mps-hami.html)）、加载权重（[《存储与 checkpoint I/O》](/storage-and-checkpoint-io.html)）。
+- **两列共用最下面一栏**：[《可观测、成本与 FinOps》](/ai-platform-observability-cost-and-finops.html)读两层的数，出利用率和账单。
+
+每一步对应哪一篇的完整对照，见[总纲的两张步骤表](/ai-platform-engineering.html#系列的整体主线)。
+
+## 一、总览：系列回答的问题与主线
+
+系列的一句话主张是：**平台的每一个设计决定都是被引擎的某个需求推出来的，而每个决定都有代价**。每篇同一个骨架——引擎的需求 → K8s 的空缺 → 平台的机制 → 代价与边界；同一条主线：训练作业与推理请求两条路径，各经过一串组件，落在同一组 GPU 上。Kubernetes 的四个假设（Pod 独立、资源可细分、一张 overlay 网卡、HPA 看 CPU）在这两条路上被逐条违背，于是有了 device plugin、MIG / HAMi、Kueue / Volcano、Multus、LeaderWorkerSet、InferencePool、DCGM 映射这些扩展；每一个都填一个洞，也都挖一个新的。
+
+| 篇 | 回答的问题 | 一句话结论 | 必记的数字 / 公式 |
+|---|---|---|---|
+| [《引擎的需求清单与平台的整体架构》](/ai-platform-engine-requirements-and-architecture.html) | 32 卡训练任务与 TP=2 推理服务各列一张需求表，哪几条原生 Kubernetes 满足不了？ | 空缺分缺插件、缺概念、缺信号三种<br/>训练卡在调度与网络，推理卡在扩缩容与路由，唯一共同的空缺是"GPU 是不透明整数"<br/>平台分资源层与交付层，分界线是"Pod 能跑了" | 训练 15 条原生满足 1 条、推理 15 条满足 2 条<br/>80 GB 卡 × 0.92：7B 权重 14 GB → KV 约 60 GB，30B 权重 60 GB → KV 约 14 GB<br/>扩容一个副本 5–10 分钟 |
+| [《容器里的 GPU》](/gpu-in-containers-driver-cuda-device-plugin.html) | 驱动 580 + CUDA 13.1 镜像 + 调用 13.1 新 API 能跑吗？驱动 570 呢？ | 四层栈、三条规则：向后兼容无条件<br/>minor version 同大版本内旧驱动跑新 Toolkit（新驱动 API 与 PTX JIT 除外）<br/>forward 跨大版本只有数据中心 GPU + cuda-compat 包 | 基线 12.x ≥ 525.60.13、13.x ≥ 580.65.06<br/>错误码 35 / 36 / 222<br/>device plugin 只计数、无属性、不跨 Pod 共享<br/>DRA `resource.k8s.io/v1` 是 GA<br/>10 GB 镜像冷拉 1–2 分钟 |
+| [《GPU 共享与切分》](/gpu-sharing-and-partitioning-mig-mps-hami.html) | 同一张 A100 40 GB 跑三个小模型：MIG `3g.20gb × 2`、HAMi 切三份、时间片三副本——隔离、吞吐、故障域各怎样？ | 四层共享（不隔离、时间片、MPS、MIG）加 HAMi，K8s 侧都是让一张卡上报成 N 个逻辑设备<br/>时间片无隔离、HAMi 软件隔离但故障域整卡、MIG 连 Xid 都隔离但几何刚性<br/>训练不切 | A100 7 个计算 slice、8 个显存 slice，`3g.20gb × 2` 只能放两个服务<br/>`3g.20gb` = 3/7 算力 + 4/8 带宽<br/>HAMi `deviceSplitCount` 默认 10<br/>时间片下 OOM 会蔓延 |
+| [《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html) | A、B 各 16 卡配额，A 提交 32 卡任务，B 空闲——Volcano、Kueue、Slurm 里各会怎样？ | Volcano 在 Pod 之后做节点级 gang，Kueue 在 Pod 之前做配额级 gang；默认值下 Volcano 与 Kueue 借了不还、Slurm 不借 | `guarantee ≤ deserved ≤ capability`<br/>`nominalQuota` / `borrowingLimit` / `lendingLimit` + 三个抢占开关<br/>抢占代价 $$N_{gpu} \times (T_{since\_ckpt} + T_{restart})$$<br/>4 个 Pod 起了 3 个就是死锁，占着 24 张卡 |
+| [《RDMA 进容器》](/rdma-networking-in-containers.html) | 容器里 `nccl-tests` 只有裸机三分之一——Pod 网络、device plugin、NCCL 环境变量三层各可能错在哪？ | NCCL 找不到 RDMA 就静默回落 Socket，缺任何一项都不报错；Multus 给第二张网卡、RDMA device plugin 给 `/dev/infiniband`、`IPC_LOCK` 与 peermem / DMA-BUF 给 GDR | `NCCL_NET_GDR_LEVEL` 默认 `PXB`<br/>日志 `NET/IB : No device found.` → `Using network Socket`<br/>`distance N > 5` 时 GDR 被关掉 |
+| [《存储与 checkpoint I/O》](/storage-and-checkpoint-io.html) | 64 卡任务状态约 1 TB、30 分钟写一次、停顿不超过 1 分钟——要多少聚合写带宽？分片与异步各改变哪个数字、代价是什么？ | 同步写按峰值要聚合带宽；分片让每个 rank 写自己那份，异步把停顿变成 D2H 拷贝、把带宽需求从 16.7 降到 0.56 GB/s（留余量取 2–3 GB/s）<br/>数据集、checkpoint、权重三类负载画像不同，CSI 只是接口 | 14 字节/参数 → 70B ≈ 1 TB<br/>30 分钟一次、1 分钟写完 → 16.7 GB/s 聚合、2.1 GB/s 每节点、260 MB/s 每 rank<br/>异步 → 0.56 GB/s，代价每节点约 125 GB pinned 内存 |
+| [《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html) | TP=4 的 70B 服务晚高峰 2 → 6 副本、就绪 8 分钟——指标、阈值、提前多久？ | CPU 无意义<br/>领先指标 `num_requests_running` / `kv_cache_usage_perc`，`waiting` 只兜底<br/>纯反应式阈值 = 峰值过配<br/>可预测的高峰用 cron 提前 | 阈值 36/副本（饱和点 64 的 56%）→ 平时 3 副本而非 2、峰值 10 副本而非 6<br/>cron 提前 12 分钟 + running 56 + waiting 4 + 缩容 15 分钟窗口 ≈ 8 卡时/天，对比常驻 328 卡时/天<br/>信号延迟约 1 分钟 |
+| [《模型网关与多租户》](/model-gateway-multi-tenancy-and-quota.html) | 两租户共用 4 个副本、A 配额是 B 三倍、同时打满——按什么规则排队、排在哪个副本？"配额"是什么？ | 外层按 RPM / TPM / 并发 429，内层 EPP 按 priority 严格优先、同级 round-robin，无按权重公平<br/>选副本与租户无关<br/>配额是 token + 并发 + RPM，GPU 时间只做内部成本 | 64 会话 × 8k 对 4 副本 × 160k：前缀亲和让 TTFT 从 0.5 s 级到几十 ms<br/>预扣 = 输入估算 + min(max_completion_tokens, 上限)<br/>打分权重前缀 3、队列 2、KV 2、LoRA 1<br/>EPP 每 50 ms 抓一次 `/metrics` |
+| [《可观测、成本与 FinOps》](/ai-platform-observability-cost-and-finops.html) | 分配率 85%、`SM_ACTIVE` 35%，50 个点去了哪里？各对应哪篇？ | 四层指标靠 `pod` / `namespace` join<br/>`GPU_UTIL` 只表示"有 kernel 在跑"<br/>$$E \approx A \times U$$<br/>按分配计费让闲置有主 | 50 个点：推理低峰 ~15、dev ~10、通信等待 ~10、排队占位 ~5、checkpoint ~3、冷启动 ~2、测量上限 ~5；每百万 token 成本 U 从 100% 到 40% 贵 2.5 倍（1.39 → 3.47 美元） |
+
+Table: 九篇的核心问题、结论与必记公式
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 280}}}%%
-%% 图：AI 平台工程系列全景：需求清单分出资源层与交付层，可观测读两层的数
+%% 图：九篇之间的前置依赖：箭头尾端的结论被箭头头端当作前提
 flowchart TB
     P1["<b>01 引擎的需求清单与整体架构</b><br/>K8s 的四个假设被 AI 负载逐条违背"]
     subgraph RES["资源层：引擎之下"]
@@ -46,23 +74,11 @@ flowchart TB
     DEL -. "引擎与网关的数" .-> P9
 ```
 
-## 一、总览：系列回答的问题与主线
+**说明**：
 
-系列的一句话主张是：**平台的每一个设计决定都是被引擎的某个需求推出来的，而每个决定都有代价**。每篇同一个骨架——引擎的需求 → K8s 的空缺 → 平台的机制 → 代价与边界；同一条主线：训练作业与推理请求两条路径，各经过一串组件，落在同一组 GPU 上。Kubernetes 的四个假设（Pod 独立、资源可细分、一张 overlay 网卡、HPA 看 CPU）在这两条路上被逐条违背，于是有了 device plugin、MIG / HAMi、Kueue / Volcano、Multus、LeaderWorkerSet、InferencePool、DCGM 映射这些扩展；每一个都填一个洞，也都挖一个新的。
-
-| 篇 | 回答的问题 | 一句话结论 | 必记的数字 / 公式 |
-|---|---|---|---|
-| [《引擎的需求清单与平台的整体架构》](/ai-platform-engine-requirements-and-architecture.html) | 32 卡训练任务与 TP=2 推理服务各列一张需求表，哪几条原生 Kubernetes 满足不了？ | 空缺分缺插件、缺概念、缺信号三种<br/>训练卡在调度与网络，推理卡在扩缩容与路由，唯一共同的空缺是"GPU 是不透明整数"<br/>平台分资源层与交付层，分界线是"Pod 能跑了" | 训练 15 条原生满足 1 条、推理 15 条满足 2 条<br/>80 GB 卡 × 0.92：7B 权重 14 GB → KV 约 60 GB，30B 权重 60 GB → KV 约 14 GB<br/>扩容一个副本 5–10 分钟 |
-| [《容器里的 GPU》](/gpu-in-containers-driver-cuda-device-plugin.html) | 驱动 580 + CUDA 13.1 镜像 + 调用 13.1 新 API 能跑吗？驱动 570 呢？ | 四层栈、三条规则：向后兼容无条件<br/>minor version 同大版本内旧驱动跑新 Toolkit（新驱动 API 与 PTX JIT 除外）<br/>forward 跨大版本只有数据中心 GPU + cuda-compat 包 | 基线 12.x ≥ 525.60.13、13.x ≥ 580.65.06<br/>错误码 35 / 36 / 222<br/>device plugin 只计数、无属性、不跨 Pod 共享<br/>DRA `resource.k8s.io/v1` 是 GA<br/>10 GB 镜像冷拉 1–2 分钟 |
-| [《GPU 共享与切分》](/gpu-sharing-and-partitioning-mig-mps-hami.html) | 同一张 A100 40 GB 跑三个小模型：MIG `3g.20gb × 2`、HAMi 切三份、时间片三副本——隔离、吞吐、故障域各怎样？ | 四层共享（不隔离、时间片、MPS、MIG）加 HAMi，K8s 侧都是让一张卡上报成 N 个逻辑设备<br/>时间片无隔离、HAMi 软件隔离但故障域整卡、MIG 连 Xid 都隔离但几何刚性<br/>训练不切 | A100 7 个计算 slice、8 个显存 slice，`3g.20gb × 2` 只能放两个服务<br/>`3g.20gb` = 3/7 算力 + 4/8 带宽<br/>HAMi `deviceSplitCount` 默认 10<br/>时间片下 OOM 会蔓延 |
-| [《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html) | A、B 各 16 卡配额，A 提交 32 卡任务，B 空闲——Volcano、Kueue、Slurm 里各会怎样？ | Volcano 在 Pod 之后做节点级 gang，Kueue 在 Pod 之前做配额级 gang；默认值下 Volcano 与 Kueue 借了不还、Slurm 不借 | `guarantee ≤ deserved ≤ capability`<br/>`nominalQuota` / `borrowingLimit` / `lendingLimit` + 三个抢占开关<br/>抢占代价 $$N_{gpu} \times (T_{since\_ckpt} + T_{restart})$$<br/>4 个 Pod 起了 3 个就是死锁，占着 24 张卡 |
-| [《RDMA 进容器》](/rdma-networking-in-containers.html) | 容器里 `nccl-tests` 只有裸机三分之一——Pod 网络、device plugin、NCCL 环境变量三层各可能错在哪？ | NCCL 找不到 RDMA 就静默回落 Socket，缺任何一项都不报错；Multus 给第二张网卡、RDMA device plugin 给 `/dev/infiniband`、`IPC_LOCK` 与 peermem / DMA-BUF 给 GDR | `NCCL_NET_GDR_LEVEL` 默认 `PXB`<br/>日志 `NET/IB : No device found.` → `Using network Socket`<br/>`distance N > 5` 时 GDR 被关掉 |
-| [《存储与 checkpoint I/O》](/storage-and-checkpoint-io.html) | 64 卡任务状态约 1 TB、30 分钟写一次、停顿不超过 1 分钟——要多少聚合写带宽？分片与异步各改变哪个数字、代价是什么？ | 同步写按峰值要聚合带宽；分片让每个 rank 写自己那份，异步把停顿变成 D2H 拷贝、把带宽需求从 16.7 降到 0.56 GB/s（留余量取 2–3 GB/s）<br/>数据集、checkpoint、权重三类负载画像不同，CSI 只是接口 | 14 字节/参数 → 70B ≈ 1 TB<br/>30 分钟一次、1 分钟写完 → 16.7 GB/s 聚合、2.1 GB/s 每节点、260 MB/s 每 rank<br/>异步 → 0.56 GB/s，代价每节点约 125 GB pinned 内存 |
-| [《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html) | TP=4 的 70B 服务晚高峰 2 → 6 副本、就绪 8 分钟——指标、阈值、提前多久？ | CPU 无意义<br/>领先指标 `num_requests_running` / `kv_cache_usage_perc`，`waiting` 只兜底<br/>纯反应式阈值 = 峰值过配<br/>可预测的高峰用 cron 提前 | 阈值 36/副本（饱和点 64 的 56%）→ 平时 3 副本而非 2、峰值 10 副本而非 6<br/>cron 提前 12 分钟 + running 56 + waiting 4 + 缩容 15 分钟窗口 ≈ 8 卡时/天，对比常驻 328 卡时/天<br/>信号延迟约 1 分钟 |
-| [《模型网关与多租户》](/model-gateway-multi-tenancy-and-quota.html) | 两租户共用 4 个副本、A 配额是 B 三倍、同时打满——按什么规则排队、排在哪个副本？"配额"是什么？ | 外层按 RPM / TPM / 并发 429，内层 EPP 按 priority 严格优先、同级 round-robin，无按权重公平<br/>选副本与租户无关<br/>配额是 token + 并发 + RPM，GPU 时间只做内部成本 | 64 会话 × 8k 对 4 副本 × 160k：前缀亲和让 TTFT 从 0.5 s 级到几十 ms<br/>预扣 = 输入估算 + min(max_completion_tokens, 上限)<br/>打分权重前缀 3、队列 2、KV 2、LoRA 1<br/>EPP 每 50 ms 抓一次 `/metrics` |
-| [《可观测、成本与 FinOps》](/ai-platform-observability-cost-and-finops.html) | 分配率 85%、`SM_ACTIVE` 35%，50 个点去了哪里？各对应哪篇？ | 四层指标靠 `pod` / `namespace` join<br/>`GPU_UTIL` 只表示"有 kernel 在跑"<br/>$$E \approx A \times U$$<br/>按分配计费让闲置有主 | 50 个点：推理低峰 ~15、dev ~10、通信等待 ~10、排队占位 ~5、checkpoint ~3、冷启动 ~2、测量上限 ~5；每百万 token 成本 U 从 100% 到 40% 贵 2.5 倍（1.39 → 3.47 美元） |
-
-Table: 九篇的核心问题、结论与必记公式
+- **箭头是前置依赖，不是阅读顺序。**箭头尾端那篇的结论，被箭头头端那篇当作前提。
+- **资源层的四篇都只依赖《容器里的 GPU》。**切分、调度、RDMA、存储互不为前提，可以按需要挑着读。
+- **虚线是跨层的关系。**推理副本也跑在切分出来的卡上、也从存储加载权重；可观测读资源层的分配与排队、交付层的引擎与网关两组数。
 
 ### 1. 本文的章节安排
 

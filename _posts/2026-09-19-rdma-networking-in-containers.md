@@ -55,7 +55,23 @@ Table: RDMA 网络的引擎需求
 
 ### 3. 平台的机制（全局图）
 
-![平台机制全局图：网络与存储](/img/in-post/rdma-networking-storage-and-checkpoint-io-platform-overview.svg)
+![RDMA 进容器的全局图：Pod 里的两张网卡和 uverbs 设备各接到节点的哪块硬件](/img/in-post/rdma-networking-in-containers-platform-overview.svg)
+
+**说明**：
+
+- ① `uverbs0–7` 是 RDMA device plugin 挂进容器的设备文件。rank 通过它直接向 RDMA 网卡下发收发请求，不经过内核协议栈。
+- ② 数据面：网卡直接读写 GPU 显存（GPUDirect RDMA，靠 `nvidia_peermem` 或 DMA-BUF），经 leaf / spine 到对端网卡，再写进对端显存。
+- ③ `net1` 是 Multus 给 Pod 加的第二张网卡，建在 RDMA 网卡上。NCCL 用它的 IP 做带外握手。
+- ④ `eth0` 是默认 CNI 的 veth，走管理网卡和 overlay。NCCL 回落 Socket 时，数据走的是这条路。
+
+![Pod 里的四样东西各由谁给、这些组件各由谁装](/img/in-post/rdma-networking-in-containers-who-provides-who-installs.svg)
+
+**说明**：
+
+- 第一行是 Pod spec 里要写的三样和容器里出现的四样。`eth0` 之外的三样都要有人给：`net1` 由 Multus 调 delegate CNI 建出来（[第三章](#三第二张网卡multus-与-networkattachmentdefinition)），`/dev/infiniband/*` 由 RDMA device plugin 在 kubelet `Allocate` 时挂入（[第四章](#四把-rdma-设备给容器)），`/dev/nvidia*` 由 GPU device plugin 挂入。
+- 「谁装的」一行是两个 Operator 各自的 CRD 字段（[第五章](#五network-operator-与-gpu-operator-的配合)）。`NicClusterPolicy` 的 `secondaryNetwork` 部署 Multus 和 delegate CNI 的二进制，`rdmaSharedDevicePlugin` / `sriovDevicePlugin` 部署 RDMA device plugin，`ofedDriver` 加载网卡一侧的内核模块；`ClusterPolicy` 的 `driver.rdma.enabled` 加载 `nvidia_peermem`，`gds` 与 `gdrcopy` 是另外两个可选的驱动容器。默认 CNI 是集群自带的，不归这两个 Operator。
+- 最下面一行是节点内核。`nvidia_peermem` 针对 OFED 的 `ib_core` 编译，所以 Network Operator 的驱动要先就位；不装 `nvidia_peermem` 时，GPUDirect RDMA 还可以走 DMA-BUF。RDMA netns 模式是全节点一个开关，决定用哪种 RDMA device plugin。
+- host-device 和 sriov 两种接法里，delegate CNI 要知道 RDMA device plugin 分到了哪张网卡，靠 NAD 上的 `k8s.v1.cni.cncf.io/resourceName` 注解把两列连起来；图里没有画这条线。
 
 ### 4. 这一层在内核和进程里各留下什么
 
@@ -99,7 +115,7 @@ Table: 本文的章节安排
 
 默认 CNI（Calico、Cilium、Flannel 等）给每个 Pod 创建一对 veth，一端在 Pod 的网络命名空间里叫 `eth0`，另一端接在宿主机的网桥或路由表上；跨节点流量再经 VXLAN/IPIP 封装或 BGP 路由。这条路径的每个环节都是内核 TCP/IP 协议栈：
 
-![默认路径：veth + overlay 的数据流](/img/in-post/rdma-networking-storage-and-checkpoint-io-default-path.svg)
+![默认路径：veth 加 overlay 的数据流](/img/in-post/rdma-networking-in-containers-default-path.svg)
 
 对 NCCL 的 socket transport 来说，这条路径的带宽上限由 CPU 拷贝和协议栈决定，通常远低于网卡线速；延迟在几十微秒量级。一张 400 Gb/s 的网卡走这条路，能用到的带宽可能只有几分之一，而且要消耗大量 CPU 核。整条路径完全回落到这里时，busbw 通常比裸机的三分之一还低得多，而且 CPU 打满；"三分之一"更常见的来源是 IB 通了但少了 GPUDirect RDMA 或少了几张网卡（[第六章第 5 节](#5-回答核心问题三层排查表)）。
 
@@ -107,7 +123,7 @@ Table: 本文的章节安排
 
 NCCL 的 IB transport 需要的是另一条路：
 
-![NCCL 想走的路：GPUDirect RDMA](/img/in-post/rdma-networking-storage-and-checkpoint-io-gpudirect-rdma-path.svg)
+![NCCL 想走的路：GPUDirect RDMA](/img/in-post/rdma-networking-in-containers-gpudirect-rdma-path.svg)
 
 内核协议栈完全不参与数据搬运，CPU 只负责下发工作请求。要走这条路，容器里必须有三样东西：
 
@@ -303,6 +319,14 @@ Network Operator 的例子（`example/crs/mellanox.com_v1alpha1_nicclusterpolicy
 `isRdma: true` 让插件在分配 VF 时一并挂入该 VF 的 RDMA 字符设备。VF 的创建本身不在这个插件里——由 SR-IOV Network Operator 的 `SriovNetworkNodePolicy`（`numVfs`、`nicSelector`、`isRdma`，`example/sriov-network/`）或节点脚本完成；SR-IOV network device plugin 与 SR-IOV Network Operator 不在本篇的检出范围内，字段以 Network Operator v26.7.0 的示例为准。
 
 ### 3. 两种插件的对照
+
+![共享插件与 SR-IOV 插件：资源计数对应什么，Pod 里看到什么](/img/in-post/rdma-networking-in-containers-shared-vs-sriov.svg)
+
+**说明**：
+
+- 共享插件的资源只是一个计数：容量 63 表示最多 63 个 Pod 来领，每个 Pod 领到的都是全部 8 张网卡的设备文件。
+- SR-IOV 插件的一个资源单位就是一个 VF：Pod A 的容器里只有 VF0 的设备文件和网卡，看不到 VF1。
+- 共享插件要求 RDMA netns 为 shared，SR-IOV 通常配 exclusive；这个模式是全节点一个开关，所以一台节点通常只用其中一种。
 
 | 项目 | `rdma-shared-dev-plugin` | SR-IOV device plugin（+ VF） |
 |---|---|---|
@@ -654,6 +678,14 @@ Table: 常见的坑：现象、原因、定位
 Table: 三层排查表
 
 "三分之一"这个数字能缩小范围：如果是 socket 回落，通常比三分之一还差得多（而且 CPU 打满）；如果是三分之一到一半，更像是 IB 通了但没有 GDRDMA（数据多经一次 host 内存），或者 8 张网卡只用上了 2～3 张（selector 只选了部分、或 `NCCL_IB_HCA` 写漏了）。先看 `Using network` 那一行，再数 `NET/IB : Using` 列出的设备，两个信息就能把范围缩到一层。
+
+![带宽只有裸机三分之一时 NCCL 走的是哪条路](/img/in-post/rdma-networking-in-containers-one-third-bandwidth.svg)
+
+**说明**：
+
+- 横轴是容器里 `all_reduce` 的带宽与裸机的比值，红色虚线是题目里的三分之一。
+- 落在三分之一到一半的两行都已经走上 IB，差的是[全局图](#3-平台的机制全局图)里的 ② 这一段：要么数据多绕一次主机内存，要么 8 张网卡只用上两三张。
+- 回落 Socket 对应全局图里的 ④，带宽远低于三分之一，没有固定的数。
 
 ## 七、代价与边界
 

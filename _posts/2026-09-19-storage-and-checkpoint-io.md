@@ -39,7 +39,13 @@ Table: 存储层的引擎需求
 
 ### 3. 平台的机制（全局图）
 
-![平台机制全局图：网络与存储](/img/in-post/rdma-networking-storage-and-checkpoint-io-platform-overview.svg)
+![存储这一层的全局图：数据集读、checkpoint 写、权重读三条路径](/img/in-post/storage-and-checkpoint-io-platform-overview.svg)
+
+**说明**：
+
+- ① 数据集读：dataloader 读缓存层 PVC，FUSE 客户端先查节点 NVMe 缓存，未命中才从对象存储拉，拉回后回填缓存。
+- ② checkpoint 写：每个 rank 把自己的状态经 checkpoint 卷和并行文件系统客户端写成一个文件，64 个 rank 文件加一个 `.metadata`。图里画的是异步模式（`dcp.async_save`），状态先从显存拷到主机内存副本，训练继续，后台再写；同步模式（`dcp.save`）没有主机内存这一步。
+- ③ 权重读有两种挂法：权重已经在并行文件系统上时只读直挂；源在对象存储时走缓存层，路径与 ① 相同。
 
 ### 4. 这一层在节点、内存和持久存储上各留下什么
 
@@ -222,6 +228,14 @@ $$
 
 分片 checkpoint 不改变总量（还是 1 TB），但把写压力从一个进程摊到 64 个进程、从一个节点摊到 8 个节点，让"每 rank 260 MB/s"成为一个每个进程都能轻松做到的数字，瓶颈回到存储系统的聚合吞吐上。它还带来一个平台层的后果：**恢复时 rank 数可以变**——DCP 按元数据重新分片（`resharding.py`），16 节点存的 checkpoint 可以用 8 节点恢复。这对[《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)讲的抢占与恢复很重要。
 
+![1 TB 训练状态的构成，以及分片后一个 rank 文件里是什么](/img/in-post/storage-and-checkpoint-io-rank-shard-layout.svg)
+
+**说明**：
+
+- 上面两条是总量：每个参数 14 字节，70B 参数约 1 TB，其中 140 GB 是 BF16 参数，其余 840 GB 是 FP32 主参数和 Adam 的两份动量。
+- 中间一行是 `dcp.save` 写出的目录：`FileSystemWriter` 默认每个 rank 一个 `__<rank>_0.distcp`，外加一个全局的 `.metadata`。
+- 最下面是一个 rank 文件，约 15.6 GB。后面两节的两个数都从它来：同步写 1 分钟写完是每 rank 约 260 MB/s，异步写要每节点约 125 GB 主机内存。
+
 ### 4. 异步 checkpoint：把 1 分钟变成 1 秒
 
 同步写的 1 分钟里 GPU 是空转的。异步 checkpoint 把"写"拆成两步：先把状态从显存拷到 host 内存（stage），训练立刻继续；再由后台线程/进程把 host 内存里的副本写到存储（upload）。
@@ -252,6 +266,13 @@ Table: 同步与异步 checkpoint 的算术
 > 于是它改变的不只是时序，还有三样容量规划里的东西：训练 Pod 的 `requests.memory` 要算上这一份；后台上传会和训练抢 CPU 和网卡（所以存储网最好与 RDMA 网分开）；多了一个"最新一份还没落盘"的故障窗口。这不是 fire-and-forget，是拿内存和一致性换时间。
 
 异步 checkpoint 把存储带宽需求从 16.7 GB/s 降到 0.56 GB/s，约 30 倍；按留余量后的 2～3 GB/s 算是 6～8 倍。代价是每节点上百 GB 的 host 内存和"最新一份可能还没落盘"的语义。平台要做的是：给训练 Pod 留够 host 内存（`resources.requests.memory` 要算上这一份）、存储网与 RDMA 网分开（否则后台写会和 all_reduce 抢带宽）、并监控 upload 的完成时间是否一直小于 checkpoint 间隔——一旦超过就会积压。
+
+![checkpoint 的聚合写带宽，以及分片把它摊给谁](/img/in-post/storage-and-checkpoint-io-write-bandwidth.svg)
+
+**说明**：
+
+- 上半是存储要提供的聚合写带宽：同步写 16.7 GB/s，异步写的下限 0.56 GB/s，留余量后 2～3 GB/s。
+- 下半是同步写的 16.7 GB/s 由谁来写：不分片时压在 rank 0 一个进程上，还要 1 TB 主机内存；分片后每个节点 2.1 GB/s、每个 rank 约 260 MB/s，总量不变。
 
 把同一套算术（14 字节/参数、30 分钟一次、同步要求 1 分钟写完）推到别的规模上，能看出哪一项随什么变化。下面全是推算，不是实测：
 

@@ -53,9 +53,17 @@ updated: 2026-12-04
 
 ### 3. 平台的机制
 
-![平台机制：交付层](/img/in-post/serving-platforms-delivery-layer.svg)
+![交付层的控制面、副本形态与扩缩容回路](/img/in-post/serving-platforms-delivery-layer.svg)
 
-四个层次：
+**说明**：
+
+- ①②③ 是创建一个副本：KServe 控制器把 `LLMInferenceService` 展开成 LWS（或 Deployment）与 InferencePool，LWS 控制器按 group 建 Pod，Pod 起来后从存储加载权重。
+- ④⑤⑥ 是扩缩容回路：Prometheus 抓 Pod 的 `/metrics`，KEDA 查询后经它生成的 HPA 改 LWS 的副本数。三段各有延迟，合起来约 1 分钟，就是第八章的 T\_signal。
+- 副本 A 是一个 Pod 占 4 张卡。副本 B 的两个 Pod 是一个 group：请求只进 leader，任一 Pod 重启整组重建，扩缩容按 group 计数。
+- 网关在这张图里只是入口，它怎么选副本在[《模型网关与多租户》](/model-gateway-multi-tenancy-and-quota.html)。
+- 最下面一行是同位的选项：控制面可以换成 llm-d 的配方或 KubeRay 的 `RayService`，副本形态除了 LWS 还有 Deployment 与 DisaggregatedSet，引擎可以换成 Triton 或 SGLang；HPA 与 KEDA 只要求对象有 `/scale` 子资源，读的是右下角那几个指标。
+
+图里的机制分四个层次：
 
 1. **副本形态**：一个副本是几个 Pod、怎么起、怎么重启、怎么滚动；
 2. **Serving 控制面**：用户声明什么、控制器生成什么；
@@ -566,14 +574,14 @@ flowchart TB
         Sscaling["<b>scaling /</b><br/>prefill.scaling（可选）"]
     end
     HR["<b>HTTPRoute</b><br/>• parentRef → 默认 Gateway<br/>• backendRef → InferencePool"]
-    IP["<b>InferencePool llama-70b</b><br/>• selector: llm-d 标签<br/>• extensionRef → EPP"]
+    IP["<b>InferencePool llama-70b</b><br/>• selector: llm-d 标签<br/>• endpointPickerRef → EPP"]
     EPP["<b>Deployment EPP</b><br/>• llm-d-router-endpoint-picker<br/>• --pool-name llama-70b"]
     PRE["<b>Deployment prefill（有 worker 时为 LWS）</b><br/>• 4 × 2 GPU<br/>• kv_producer<br/>• pvc 直挂 /mnt/models"]
     DEC["<b>Deployment decode（有 worker 时为 LWS）</b><br/>• 2 × 4 GPU<br/>• kv_consumer<br/>• pvc 直挂 /mnt/models"]
     SO["<b>HPA / KEDA ScaledObject</b><br/>decode 与 prefill 各一个"]
     Srouter --> HR
     HR -- "backendRef" --> IP
-    IP -- "extensionRef" --> EPP
+    IP -- "endpointPickerRef" --> EPP
     Swork --> PRE
     Swork --> DEC
     Sscaling --> SO
@@ -934,6 +942,14 @@ prefill 与 decode 的饱和信号不同：prefill 是算力受限，合适的�
 
 Table: 一个 70B TP=4 副本扩容时间的分解
 
+![一个 70B TP=4 副本从扩容决策到就绪的时间构成](/img/in-post/serving-platforms-scaleup-time-breakdown.svg)
+
+**说明**：
+
+- 每段取上表区间的中值。第一条是镜像未缓存、权重从对象存储拉：1.5 + 2.5 + 2 + 2 = 8 分钟就绪，加上 1 分钟信号链路，从决策算起 9 分钟，就是第八章用的 T\_ready 与 T\_signal。
+- 第二、三条把平台能缩短的两段压掉：镜像预拉、权重放并行文件系统或节点本地缓存，就绪时间降到 4.5 和 4 分钟。
+- 加载到显存和预热共 4 分钟由引擎决定，平台再怎么优化也是这个下限。
+
 五段加起来正是题设的 8 分钟量级。前三段是平台能优化的（本系列前几篇的内容），后两段是引擎的。**扩缩容策略的所有"提前多久"都是这个总时间加上信号链路的延迟**：Prometheus 抓取间隔（15–30 秒）+ KEDA `pollingInterval`（15 秒）+ HPA 同步周期（15 秒），约 1 分钟。
 
 ## 八、核心问题的数值推演
@@ -986,11 +1002,14 @@ Table: 三种扩缩容策略的卡时账（每天一个 3.5 小时的高峰）
 - **`num_requests_running` 触发器**仍然保留，负责 cron 没覆盖的意外流量，但阈值不能沿用 36：它在正常高峰里算出的 desired 是 ceil(350 / 36) = 10——**这会覆盖 cron 的 6**（HPA 取最大值）。所以在有 cron 的方案里，反应式阈值抬到接近饱和：取 **56**（88%），此时它在预期高峰内不动（350 / (6 × 56) ≈ 1.04，落在 HPA 默认 10% 的容忍度内，保持 6 个副本），只在流量超出预测 10% 以上时介入；预测失败时（只有 2 个副本、没有 cron），触发后 (2 × 64 − 2 × 56) / 6.25 ≈ 2.6 分钟负载穿过饱和点，新副本还要 9 − 2.6 ≈ 6.4 分钟才就绪，这 6.4 分钟在排队；作为"预测失败时的代价"可以接受，也可以再加一层 `num_requests_waiting` 兜底。
 - **缩容慢**：`scaleDown.stabilizationWindowSeconds: 900` 加每 5 分钟缩 1 个。稳定窗口取过去 15 分钟里最大的期望副本数，所以每一档都比负载晚 15 分钟：23:30 之后负载用 30 分钟回落，6 → 2 约在 00:14 走完，比紧跟负载缩容多留约 1.2 副本·时，即约 5 卡时/天，换来的是回落期一次二次高峰不需要再等 8 分钟。
 
-三种方案放到同一条时间轴上，图中 `D` 是并发（第 1 节的假设曲线），`N` 是就绪副本数：
-
 ![三种扩缩方案在同一时间轴上的对照](/img/in-post/serving-platforms-scaling-timeline.svg)
 
-（▲ 表示扩容决策、▼ 表示缩容开始；`N` 是**就绪**副本数，决策与就绪之间隔 9 分钟。）
+**说明**：
+
+- 时间轴只画爬升（19:40–20:50）和回落（23:25–00:20）两段，中间 350 并发的平台期省略。最上面一条是第 1 节假设的并发 D。
+- 每行的虚线是按饱和点算的需要副本数 ceil(D / 64)，实线是**就绪**副本数，两者之间的色块就是多占的副本；色块面积乘 4 张卡就是那一行的卡时。
+- 反应式一行：就绪副本数跟的是 9 分钟前的 ceil(D / 36)，▲ 是 20:01 的第一次扩容决策；回落段按 HPA 默认的 5 分钟缩容稳定窗口画。
+- 组合方案一行：19:48 的 ▲ 是 cron 触发，19:57 就绪；23:53 的 ▼ 是第一档缩容，之后 00:00、00:07、00:14 各缩一个。
 
 cron 提前量与慢缩容两项合计每天约 8 卡时的额外开销（抬高的 running 阈值在预期高峰内不增加副本），对比反应式的 138 卡时与常驻的 328 卡时。剩下的不确定性在预测本身：高峰提前、周末形态不同、营销活动——这些由[《可观测、成本与 FinOps》](/ai-platform-observability-cost-and-finops.html)的容量规划回路去修正 cron 的时间与 `desiredReplicas`。
 

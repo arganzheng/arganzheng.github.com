@@ -59,7 +59,13 @@ kube-scheduler 的调度单元是 Pod。它从队列里取出一个 Pod，跑一
 
 ### 3. 平台的机制（全局图）
 
-![Kueue 路线与 Volcano 路线的位置](/img/in-post/ai-job-scheduling-gang-queue-topology-two-routes.svg)
+![Kueue 路线与 Volcano 路线：同一个作业在控制面里先后经过谁](/img/in-post/ai-job-scheduling-gang-queue-topology-two-routes.svg)
+
+**说明**：
+
+- 图里是开头那个作业：4 个 Pod，每个 8 卡。一个作业只走其中一条路线，编号是它在那条路线上经过的顺序。
+- 红色虚线是 Pod 被创建的时刻。Kueue 路线上它在准入之后，排队期间控制面里只有 `Workload`；Volcano 路线上它在 `PodGroup` 变成 `Inqueue` 之后，Pod 已经存在，但 allocate 凑齐之前一个都不绑定。
+- 做 Bind 的组件不同：Kueue 路线仍是 kube-scheduler 逐个绑定，Kueue 只保证配额放得下 32 卡，不保证有 4 台整机；Volcano 路线由 volcano-scheduler 在快照里凑齐 4 个再一次绑定。
 
 Kueue 不碰 Pod 的节点选择，它只决定"这个任务现在能不能开始"；决定了之后把 Job 的 `suspend` 翻成 `false`，Pod 被创建出来，交给 kube-scheduler（或任何别的调度器）逐个绑定。Volcano 自己就是调度器：它把一组 Pod 当作一个 Job 整体做 allocate，凑不齐 `minMember` 就不提交任何一个绑定。两者的差别不在功能多少，而在**介入的时机**：Kueue 在 Pod 存在之前，Volcano 在 Pod 存在之后。
 
@@ -68,6 +74,15 @@ Kueue 不碰 Pod 的节点选择，它只决定"这个任务现在能不能开�
 ### 4. 一个作业排队时，控制面里住着什么
 
 训练作业和在线服务最大的差别是：它**在拿到卡之前就已经存在很久了**。这段时间它不占 GPU，但在控制面里是一串对象。把这些对象按寿命排一遍，调度这一层的排障顺序就出来了。
+
+![一个作业排队时控制面里的对象：Kueue 与 Volcano 两条路线各靠哪个字段互相指](/img/in-post/ai-job-scheduling-gang-queue-topology-control-plane-objects.svg)
+
+**说明**：
+
+- 灰底是管理员建的长期对象，白底随作业生灭；箭头旁的小字是承载这条引用的字段。
+- Kueue 路线上，作业到配额要过三跳：`queue-name` 标签（完整键是 `kueue.x-k8s.io/queue-name`）→ `LocalQueue` → `ClusterQueue`。`cohort` 不是一个必须创建的对象，两个 `ClusterQueue` 写同一个 `cohortName` 就在一组。
+- Volcano 路线只有两跳：`PodGroup` → `Queue`。Pod 靠 `scheduling.k8s.io/group-name` 注解认自己的 `PodGroup`。
+- 各对象谁创建、住在哪、活多久见下表。
 
 | 对象 | 谁创建 | 住在哪里 | 活多久 |
 |---|---|---|---|
@@ -252,8 +267,8 @@ plugin 是"按什么规则"，`volcano pkg/scheduler/plugins/` 下每个目录�
 
 **说明**：
 
-- A 到 D 是 4 台空机器，p0 到 p3 各要 8 卡，格子里的数字是空闲卡数；③ 是一个 4 节点任务（`minMember` = 4），④ 是一个 5 节点任务（`minMember` = 5），第 5 个 task 没有节点可放；
-- ② 只改 Session 里的节点与 task，外加 `operations` 里的 4 条记录，图中 `SchedulerCache` 的字段没有变化；
+- A 到 C 是第二章那 3 台空机器，p0 到 p2 各要 8 卡，格子里的数字是空闲卡数；③ 是一个 3 节点任务（`minMember` = 3），④ 是第二章的任务 J（`minMember` = 4），第 4 个 task 没有节点可放；
+- ② 只改 Session 里的节点与 task，外加 `operations` 里的 3 条记录，图中 `SchedulerCache` 的字段没有变化；
 - ③ 逐条取出记录调 `AddBindTask`：`SchedulerCache` 的节点扣资源，task 进 `BindFlowChannel` 等待绑定；
 - ④ 从最后一条往前撤销，图中 Session 的字段回到 ① 的值，`SchedulerCache` 的字段始终没有变化。
 
@@ -726,6 +741,15 @@ KubeRay 和本篇两条路线的接口：`--batch-scheduler` 启动参数（`kub
 ## 十、回答核心问题：借用、抢占、等待
 
 两个团队 A、B，各 16 卡配额，集群共 32 卡。A 提交一个 32 卡任务 T，此时 B 空闲。T 的三种可能结局——借到 B 的 16 卡跑起来（借用）、等 B 有任务时被收回（抢占/回收）、或一直等到 A 自己有 32 卡（等待，即永远不跑）——在三个系统里分别由什么配置决定：
+
+![A、B 各 16 卡配额时 32 卡任务 T 的借用与回收：Volcano、Kueue、Slurm](/img/in-post/ai-job-scheduling-gang-queue-topology-borrow-reclaim.svg)
+
+**说明**：
+
+- 每格是集群的 32 张卡，虚线是两队配额的分界。① 是 T 提交的时刻，② ③ 是 B 随后提交一个 16 卡任务的两种配置。
+- 默认配置下，Volcano 和 Kueue 都让 T 借到 B 的 16 卡，B 来了任务也不收回；Slurm 不借，T 一直 Pending。
+- 打开回收后，T 是整个被驱逐而不是只让出 16 卡：T 的 4 个 Pod 是一组，少一个就跑不了。
+- 每个结果由哪些字段决定，见下表。
 
 | | Volcano v1.15.2（capacity 插件） | Kueue v0.19.4 | Slurm |
 |---|---|---|---|

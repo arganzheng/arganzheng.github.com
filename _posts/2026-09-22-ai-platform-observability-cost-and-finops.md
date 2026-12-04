@@ -237,11 +237,11 @@ flowchart TB
 
 Table: DCGM_FI_PROF_* 字段的含义
 
-三个"活跃"指标在同一张卡上是逐级包含的：有 Tensor core 在算就一定有 SM 有 warp，有 SM 有 warp 就一定有 kernel 在跑，反过来都不成立。把开头那个集群的 50%（`GPU_UTIL`）与 35%（`SM_ACTIVE`）放到一个采样窗口里看，每一级的差距各有一类来源：
+三个"活跃"指标在同一张卡上是逐级包含的：有 Tensor core 在算就一定有 SM 有 warp，有 SM 有 warp 就一定有 kernel 在跑，反过来都不成立。把开头那个集群的 85%（分配率）、50%（`GPU_UTIL`）与 35%（`SM_ACTIVE`）画成逐级变短的条，每一级的差距各有一类来源：
 
-![GPU_UTIL、SM_ACTIVE、TENSOR_ACTIVE 的逐级差距](/img/in-post/ai-platform-observability-cost-and-finops-utilization-levels.svg)
+![分配率、GPU_UTIL、SM_ACTIVE、TENSOR_ACTIVE 的逐级差距](/img/in-post/ai-platform-observability-cost-and-finops-utilization-levels.svg)
 
-第一段差距（`GPU_UTIL` 到 100%）是"卡上什么都没跑"，第三章的分配率与第十章的低峰空转、开发环境占用都落在这里；第二段差距是本篇最关心的——**卡看起来在忙（`GPU_UTIL` 高）但 SM 大多空着**，训练的通信等待与推理的小批量 decode 都藏在这一段；第三段差距对训练是正常开销，对 decode 则要换 `DRAM_ACTIVE` 来看（memory-bound 负载吃满 HBM 带宽时 `TENSOR_ACTIVE` 本来就低，不是浪费）。
+第一段差距（分配率到 100）是没分配出去的卡，第三章的分配率量的就是它；第二段差距（`GPU_UTIL` 到分配率）是"分配了但卡上什么都没跑"，第十章的低峰空转、开发环境占用都落在这里，任务在跑时 kernel 之间等 CPU 的空隙（launch 开销、dataloader 供不上数据）也在这一段，第十章把它和通信等待合计为 10 个点，图上记在下一级；第三段差距是本篇最关心的——**卡看起来在忙（`GPU_UTIL` 高）但 SM 大多空着**，训练的通信等待与推理的小批量 decode 都藏在这一段，kernel 末尾最后一波 CTA 填不满全部 SM 也算在这里；第四段差距对训练是正常开销，对 decode 则要换 `DRAM_ACTIVE` 来看（memory-bound 负载吃满 HBM 带宽时 `TENSOR_ACTIVE` 本来就低，不是浪费）。
 
 哪一个是"利用率"取决于负载：训练与 prefill 看 `TENSOR_ACTIVE`，decode 看 `DRAM_ACTIVE`，跨负载比较用 `SM_ACTIVE`——它对两类负载都有意义，也是总纲核心问题里用的那个。本篇第三章的三个数字用 `SM_ACTIVE`；OpenCost 用的是 `GR_ENGINE_ACTIVE`（第七章），两者数值不同，做对账时要知道各自看的是什么。经验上，**`GPU_UTIL` 高而 `SM_ACTIVE` 低，是"分配了但没算满"的最直接证据**，多数情况下是通信等待（训练）或小批量 decode（推理）。
 
@@ -351,6 +351,14 @@ platform:gpu_sm_active:avg_all       = avg(DCGM_FI_PROF_SM_ACTIVE)              
 ### 1. 采集、联邦与 agent 模式
 
 一个 64 卡的集群，DCGM Exporter 默认每 30 秒（`DCGM_EXPORTER_INTERVAL` 默认 30000 ms）暴露每张卡二三十个字段，加上每个 vLLM 副本上百条时序（直方图每个桶一条）、kube-state-metrics 与 Kueue，总量在几万条时序的量级，单个 Prometheus 轻松承受。规模上去以后（几百节点、几千副本）两条路：**联邦**——每个集群或每个区一个 Prometheus，中心 Prometheus 通过 `/federate` 只拉聚合过的 recording rules（三个数字、按团队的 GPU 小时），原始时序留在边缘；**agent 模式**——边缘 Prometheus 以 `--agent` 运行，不存储、只抓取并通过 remote write 推到中心的长期存储（Thanos、Mimir、VictoriaMetrics 一类）。成本核算需要**至少 13 个月**的保留期（同比对账），这是长期存储的理由；而告警只需要几小时的窗口，放在边缘就近评估。
+
+![采集器的位置：一台 GPU 节点内、集群级组件、Prometheus agent 与中心存储](/img/in-post/ai-platform-observability-cost-and-finops-collector-locations.svg)
+
+**说明**：
+
+- **①** 是 Prometheus 主动去抓。被抓的端点分在三处：Pod 里（vLLM、训练进程）、每台 GPU 节点上（DCGM Exporter 的 `:9400/metrics`、kubelet 的 cAdvisor）、集群级组件上（kube-state-metrics、Kueue 控制器、EPP）。
+- **②** 和 **③** 都发生在节点内部。DCGM Exporter 一边读驱动与硬件计数器，一边向 kubelet 的 pod-resources socket 查每张卡分给了哪个 Pod；这个 socket 只在节点本地能访问，所以硬件指标的 `pod` 标签必须在节点内补上，出了节点就补不了。
+- **④** 是 agent 模式的写法：集群内只抓不存，13 个月的保留期、成本引擎和看板的查询都落在中心存储上。
 
 Prometheus 的 ServiceMonitor（dcgm-exporter Helm 的 `serviceMonitor.enabled`、`interval`、`relabelings`）是接入点。一个常用的 relabel：把 `__meta_kubernetes_pod_node_name` 写进 `nodename`，这样 DCGM 的 `hostname` 与 kube-state-metrics 的 `node` 能 join。
 
@@ -540,6 +548,15 @@ Table: 64 卡集群一个月的分配账单与闲置成本
 2. 闲置成本一列合计 74,948 美元，是全部账单的 65%，正是 `1 − E`；其中 dev 的 12,000 美元几乎全是闲置，用 4% 的 U 对着 12,500 美元的账单，比任何说教都有效。
 3. serving 一行还能往下算：12,000 GPU 小时是 3,000 个 TP=4 副本小时，若副本平均负载为满载的 40%（第八章的 $$U$$，注意它不是 `SM_ACTIVE`），输出约 8,640 M token，每百万 token 3.47 美元——就是第八章算例里那个数。
 
+![allocate.py 的输入记录与账单行的对应](/img/in-post/ai-platform-observability-cost-and-finops-allocate-records.svg)
+
+**说明**：
+
+- ① 和 ② 是两组时序，键都是 `(UUID, namespace, pod)`：一张卡先后给两个 Pod 时是两条时序，各算各的那一段。① 的值是 1 或 0，积分得分配 GPU 小时；② 的值是 `SM_ACTIVE`，积分得忙的 GPU 小时。
+- 团队、队列这些归属维度是 ① 上的标签（`team`、`kueue_x_k8s_io_queue_name`），按标签求和就得到表里的一行；Pod 上没有这个 label，这段卡时就进 `unlabeled`。
+- ③ 的单价按 ① 的 `modelName` 取，带 `GPU_I_PROFILE` 的 MIG 实例按 profile 取；账单 = 分配 GPU 小时 × 单价，与 ② 无关。
+- ④ 是集群全部卡的卡时，减去已分配合计就是没有主的那 6,912 卡时。
+
 ## 八、每百万 token 的成本
 
 ### 1. 公式
@@ -631,6 +648,8 @@ flowchart TB
 | 预留与配额过紧 | ~6 | `kueue_cluster_queue_nominal_quota − resource_usage` 的和大于 0 且 pending 非零 | [《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)：配额与 cohort 借用 |
 
 Table: 50 个百分点的去向与测法
+
+![50 个百分点的去向：从有效利用率 35 到 100 的瀑布](/img/in-post/ai-platform-observability-cost-and-finops-fifty-points.svg)
 
 **说明**：
 
