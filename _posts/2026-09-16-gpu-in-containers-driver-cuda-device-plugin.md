@@ -8,7 +8,7 @@ catalog: true
 updated: 2026-12-04
 ---
 
-[《引擎的需求清单与平台的整体架构》](/ai-platform-engine-requirements-and-architecture.html)结束在一个 Pending 的 Pod 上：`resources.limits` 里写了 `nvidia.com/gpu: 1`，`kubectl describe` 里是 `0/3 nodes are available: 3 Insufficient nvidia.com/gpu`。原因很直接——没有任何组件告诉 kubelet 这台机器上有 GPU。但把 device plugin 装上、Pod 调度成功之后，故障并没有结束，只是换了地方，变成三种：
+[《引擎的需求清单与平台的整体架构》](/ai-platform-engine-requirements-and-architecture.html)结束在一个 Pending 的 Pod 上：`resources.limits` 里写了 `nvidia.com/gpu: 1`，`kubectl describe` 里是 `0/4 nodes are available: 1 node(s) had untolerated taint {node-role.kubernetes.io/control-plane: }, 3 Insufficient nvidia.com/gpu`。原因很直接——没有任何组件告诉 kubelet 这台机器上有 GPU。但把 device plugin 装上、Pod 调度成功之后，故障并没有结束，只是换了地方，变成三种：
 
 1. Pod `Running`，但 `torch.cuda.is_available()` 返回 `False`，日志里一行 `CUDA driver version is insufficient for CUDA runtime version`；
 2. 容器根本起不来，`kubectl describe` 里是 `nvidia-container-cli: requirement error: unsatisfied condition: cuda>=13.1`；
@@ -60,7 +60,7 @@ updated: 2026-12-04
 6. Container Toolkit 改写 OCI spec：把 3 号卡的设备节点和宿主机的 `libcuda.so` 挂进容器。虚线以上的两层随镜像来，虚线以下的两层从宿主机挂入，这条虚线就是第二章的注入边界。
 7. 容器里的 CUDA Runtime 经 `libcuda.so` 调用宿主机内核里的 `nvidia.ko`，再到 GPU。
 
-右上角的虚线框是 DRA 路径：同样是上报、调度、分配三个位置，换成了带属性的对象（第五章）。镜像不在节点组件之列，但它决定虚线以上放什么：带 CUDA Runtime 和上层库，不带驱动；它的体积决定 Pod 从 `Scheduled` 到 `Running` 的时间。
+右上角的虚线框是 DRA 路径：上报、调度、分配、注入这几处都在，换成了带属性的对象（第五章）。镜像不在节点组件之列，但它决定虚线以上放什么：带 CUDA Runtime 和上层库，不带驱动；它的体积决定 Pod 从 `Scheduled` 到 `Running` 的时间。
 
 ### 4. 这一层在节点上留下了什么，各活多久
 
@@ -85,7 +85,7 @@ Table: 让容器用上 GPU 之后，节点上多出来的东西
 
 **说明**：
 
-**1、这张表只有三段寿命，而故障都发生在段的边界。**内核段（驱动）、节点段（CDI spec、插件进程、节点标签）、容器段（CUDA Runtime、注入结果、分配记录）。本篇的三章正好各管一条边界：第二章的三条兼容规则是内核段与容器段之间的版本契约，第三章的 Toolkit / CDI 是内核段的东西怎么进容器段，第四章的 device plugin 是节点段怎么把内核段的卡数告诉 K8s。
+**1、这张表只有三段寿命，而故障都发生在段的边界。**内核段（驱动）、节点段（CDI spec、插件进程、节点标签）、容器段（CUDA Runtime、注入结果、分配记录）。本篇的三章正好各管一条边界：第二章的三条兼容规则是内核段与容器段之间的版本契约，第三章的 Toolkit / CDI 是内核段的东西怎么进容器段，第四章的 device plugin 是节点段怎么把内核段的卡数告诉 K8s。放到[《AI 平台工程：资源层与交付层》](/ai-platform-engineering.html#一个作业跑起来时集群里多了哪些东西各活多久)全系列的寿命五档里，内核段和节点段都属于"节点"档，容器段属于"Pod"档；本篇把节点档再拆成两段，是因为驱动和 CDI spec 虽然都随节点，却不会一起更新。
 
 **2、唯一会"过期"的是 CDI spec。**它是驱动状态的一份快照，驱动升级了它不知道，于是容器里挂进去的还是旧库的路径。v1.20.0 默认的 `jit-cdi` 正是针对这一点：不读磁盘上的文件，每次创建容器时即时算一份等价的编辑——等于把这份 spec 的寿命从"节点段"缩到"容器段"，整类"驱动升完没重新 generate"的故障就不存在了。
 
@@ -310,6 +310,14 @@ nvidia-ctk cdi list                          # 列出可用设备名
 
 生成的 spec 里每个设备包含 `/dev/nvidia<N>` 的 deviceNodes、`containerEdits` 里的库文件 mounts，以及 `nvidia-cdi-hook` 的 `update-ldcache`、`create-symlinks`、`enable-cuda-compat` 等 hook（hook 名列表在 `internal/discover/hooks.go`）。之后容器请求设备只需在 CRI 层给出 `nvidia.com/gpu=0`——device plugin 的 `cdi-cri` 策略正是这样做的（第四章第 3 节；它另行生成一份 vendor 为 `k8s.device-plugin.nvidia.com` 的 spec，设备名形如 `k8s.device-plugin.nvidia.com/gpu=GPU-<uuid>`，见插件的 `internal/cdi/cdi.go`）。
 
+![一份 CDI spec 怎样并进容器的 OCI spec](/img/in-post/gpu-in-containers-cdi-spec.svg)
+
+**说明**：
+
+- spec 分两层：`devices[]` 里每个设备名有自己的 `containerEdits`，3 号卡那份只有 `/dev/nvidia3`；顶层的 `containerEdits` 是选中任何设备都会带上的控制设备、驱动库挂载和 hook。
+- 运行时按 CRI 请求里的设备名 `nvidia.com/gpu=3` 找到这两份，把 `deviceNodes` 并进 `linux.devices[]`、`mounts` 并进 `mounts[]`、`hooks` 按 `hookName` 并进 `hooks.createContainer[]`。
+- 驱动库的挂载路径里带着驱动版本（`libcuda.so.580.x`）。驱动升级后不重新生成 spec，挂进容器的就是一个已经不存在的文件，这就是本篇开头那张寿命表里"会过期"的那一行。
+
 Toolkit 自身也能消费 CDI：`nvidia-container-runtime.mode = "cdi"` 时，`internal/modifier/cdi.go` 按 `modes.cdi.spec-dirs`（`cdiModeConfig.SpecDirs`）读 spec 并修改 OCI spec，注解前缀 `modes.cdi.annotation-prefixes` 默认 `cdi.k8s.io/`。v1.20.0 的 `mode = "auto"` 在有 NVML 的平台上解析为 `jit-cdi`（`internal/info/auto.go` 的 `modeResolver.ResolveRuntimeMode`，默认 `JitCDIRuntimeMode`）：不读磁盘上的 spec 文件，而是在每次容器创建时**即时生成**等价的 CDI 编辑并应用——行为与 CDI 一致，但不依赖 `nvidia-ctk cdi generate` 的产物是否过期。
 
 ### 4. hook 与 CDI 的对照
@@ -439,8 +447,8 @@ Table: device plugin 的相关 flags
 
 | 事件 | 原因与排查 |
 |---|---|
-| `0/3 nodes are available: 3 Insufficient nvidia.com/gpu` | 没有节点上报过这个资源（插件没装、没注册、`failOnInitError` 退出）<br/>或 `allocatable` 都被占满 / 被健康检查扣光。看 `kubectl describe node` 的 `Capacity` vs `Allocatable` |
-| `0/3 nodes are available: 1 Insufficient nvidia.com/gpu, 2 ...` | 资源存在但数量不够；配合 `kubectl get pods -A -o wide` 看谁占着 |
+| `0/4 nodes are available: 1 node(s) had untolerated taint …, 3 Insufficient nvidia.com/gpu` | 没有节点上报过这个资源（插件没装、没注册、`failOnInitError` 退出）<br/>或 `allocatable` 都被占满 / 被健康检查扣光。看 `kubectl describe node` 的 `Capacity` vs `Allocatable` |
+| `0/4 nodes are available: 1 node(s) had untolerated taint …, 1 Insufficient nvidia.com/gpu, 2 ...` | 资源存在但数量不够；配合 `kubectl get pods -A -o wide` 看谁占着 |
 | Pod `Running` 但容器内 `nvidia-smi` 报 `No devices were found` | 分配成功、注入失败：Toolkit 没装 / `RuntimeClass` 没指到 `nvidia` / `NVIDIA_VISIBLE_DEVICES` 被 Pod 自己覆盖 |
 
 Table: Pending 事件的三种读法
@@ -524,7 +532,7 @@ sequenceDiagram
     Note over D,K: Pod 结束后 kubelet 调 NodeUnprepareResources 清理
 ```
 
-与 device plugin 相比，kubelet 的角色从"分配者"退成"执行者"；调度器从"减法器"升为"求解器"。代价是调度器要读的对象多了一个数量级（每节点一到多个 `ResourceSlice`，每 Pod 一个 `ResourceClaim`），v1.37 changelog 里一半以上的 DRA 条目是调度性能与 informer 缓存的修复。
+与 device plugin 相比，kubelet 的角色从"分配者"退成"执行者"；调度器从"减法器"升为"求解器"。代价是调度器要读的对象多了一个数量级（每节点一到多个 `ResourceSlice`，每 Pod 一个 `ResourceClaim`），调度器的 DRA 插件要为每个候选节点解一次 CEL 约束，调度延迟和 informer 缓存的内存都随之上涨。
 
 ### 4. 完整示例：按显存选一张卡
 
@@ -660,7 +668,7 @@ Operator 的 reconcile（`controllers/`）按固定顺序推进各组件的 Daem
 
 **第一组：NFD 的 PCI 标签。** GPU Operator 依赖 Node Feature Discovery（Helm 值 `nfd.enabled: true` 时一并安装），NFD 扫 PCI 总线，给有 NVIDIA 设备（vendor id `10de`）的节点打 `feature.node.kubernetes.io/pci-10de.present=true`。这是"这个节点有 NVIDIA 卡"的唯一硬件级来源。
 
-**第二组：Operator 自己的部署控制标签。** `controllers/state_manager.go` 里，Operator 看到 `pci-10de.present` 后给节点打 `nvidia.com/gpu.present=true`（`commonGPULabelKey`），再打一组 `nvidia.com/gpu.deploy.*=true`：`gpu.deploy.driver`、`gpu.deploy.container-toolkit`、`gpu.deploy.device-plugin`、`gpu.deploy.gpu-feature-discovery`、`gpu.deploy.dcgm-exporter`、`gpu.deploy.mig-manager`、`gpu.deploy.operator-validator` 等（v26.7.0 还有 `gpu.deploy.dra-driver`，见第六章第 5 节）。每个 operand DaemonSet 的 `nodeSelector` 就是对应的 `gpu.deploy.<name>=true`。把某个节点的 `nvidia.com/gpu.deploy.driver` 改成 `false`，驱动容器就从它上面撤走——这是节点级排除和灰度升级的开关。
+**第二组：Operator 自己的部署控制标签。** `controllers/state_manager.go` 里，Operator 看到 `pci-10de.present` 后给节点打 `nvidia.com/gpu.present=true`（`commonGPULabelKey`），再打一组 `nvidia.com/gpu.deploy.*=true`：`gpu.deploy.driver`、`gpu.deploy.container-toolkit`、`gpu.deploy.device-plugin`、`gpu.deploy.gpu-feature-discovery`、`gpu.deploy.dcgm-exporter`、`gpu.deploy.mig-manager`、`gpu.deploy.operator-validator` 等（v26.7.0 还有 `gpu.deploy.dra-driver`，见第五章第 5 节）。每个 operand DaemonSet 的 `nodeSelector` 就是对应的 `gpu.deploy.<name>=true`。把某个节点的 `nvidia.com/gpu.deploy.driver` 改成 `false`，驱动容器就从它上面撤走——这是节点级排除和灰度升级的开关。
 
 **第三组：GFD 的属性标签。** GPU Feature Discovery（k8s-device-plugin 仓库 `cmd/gpu-feature-discovery`，标签生成在 `internal/lm/`）用 NVML 读每张卡的属性写成节点标签。`internal/lm/resource.go` 的 `baseLabeler` 与 `NewGPUResourceLabeler` 生成，键名是 `<资源名>.<后缀>`：
 
@@ -690,21 +698,21 @@ MIG 策略为 `mixed` 时资源名变成 `nvidia.com/mig-1g.5gb` 之类，标签
 %% 图：节点标签的三个来源是一条因果链：NFD 的硬件标签触发 Operator 打部署标签，operand 起来后 GFD 才给出设备属性标签
 flowchart TB
     subgraph src1["来源一：NFD（硬件事实）"]
-        NFD["NFD 扫 PCI 总线，vendor 10de"] --> L1["feature.node.kubernetes.io/pci-10de.present=true"]
+        NFD["<b>NFD</b><br/>• 扫 PCI 总线，vendor 10de"] --> L1["<b>硬件标签</b><br/>• feature.node.kubernetes.io/pci-10de.present=true"]
     end
     subgraph src2["来源二：GPU Operator（部署控制）"]
-        OP["controllers/state_manager.go"] --> L2["nvidia.com/gpu.present=true"]
+        OP["<b>GPU Operator</b><br/>• controllers/state_manager.go"] --> L2["<b>存在标签</b><br/>• nvidia.com/gpu.present=true"]
         OP --> L3["<b>nvidia.com/gpu.deploy.* = true</b><br/>• driver / container-toolkit / device-plugin<br/>• gpu-feature-discovery / dcgm-exporter / mig-manager / operator-validator"]
     end
     subgraph src3["来源三：GFD（设备属性）"]
-        GFD["GFD DaemonSet（NVML 读卡）"] --> L4["<b>设备属性标签（nvidia.com/）</b><br/>• gpu.product / gpu.memory / gpu.count / gpu.family<br/>• cuda.driver.major / cuda.runtime.major / mig.capable …"]
+        GFD["<b>GFD DaemonSet</b><br/>• 用 NVML 读每张卡"] --> L4["<b>设备属性标签（nvidia.com/）</b><br/>• gpu.product / gpu.memory / gpu.count / gpu.family<br/>• cuda.driver.major / cuda.runtime.major / mig.capable …"]
     end
     L1 --> OP
     L3 -->|"作为 operand DaemonSet 的 nodeSelector"| DS["<b>operand DaemonSet</b><br/>• driver → toolkit → device plugin → GFD → DCGM Exporter<br/>• 每步等 validator 通过"]
     DS --> GFD
     L3 -.->|"某项改为 false = 该组件从此节点撤走"| DS
     L4 --> USE1["<b>Pod nodeSelector / nodeAffinity</b><br/>按型号、显存、驱动大版本选节点"]
-    L4 --> USE2["Kueue ResourceFlavor 分池（《AI 任务调度》）"]
+    L4 --> USE2["<b>Kueue ResourceFlavor</b><br/>• 按标签分池（《AI 任务调度》）"]
     classDef lbl fill:#fff8e1,stroke:#f9a825;
     classDef comp fill:#e3f2fd,stroke:#1565c0;
     classDef use fill:#e6f4ea,stroke:#2e7d32;
@@ -825,7 +833,7 @@ Table: 引擎需求、K8s 空缺、平台机制与代价
 
 ## 九、实践：`mini-platform/gpu/`
 
-[《引擎的需求清单与平台的整体架构》](/ai-platform-engine-requirements-and-architecture.html)留下的是一个三到四节点、每节点至少一张 GPU、没装任何 GPU 组件的集群和一个 Pending 的 Pod。本篇加三样东西：
+[《引擎的需求清单与平台的整体架构》](/ai-platform-engine-requirements-and-architecture.html)留下的是一个 1 台控制面加 3 台单卡 GPU worker、没装任何 GPU 组件的集群和一个 Pending 的 Pod。本篇加三样东西：
 
 ```text title="mini-platform/gpu/ 目录"
 mini-platform/

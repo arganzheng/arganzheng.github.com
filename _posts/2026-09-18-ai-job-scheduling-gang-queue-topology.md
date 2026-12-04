@@ -102,7 +102,7 @@ Table: 一个作业排队到跑起来，控制面里先后出现的对象
 
 **说明**：
 
-**1、排队的作业不占卡，但占着一串对象。**顺序是 `Workload` → `PodGroup` → JobSet / Job → Pod，而 Pod 是最后才出现的。所以这一层的排障要**从 Workload 的 conditions 读起**（`WaitingForQuota`、`NoMatchingFlavor`、`ExceedsMaxQuota`、`TopologyPlacementFailed`……），而不是从 `kubectl describe pod` 读起——排队的时候根本没有 Pod 可 describe。
+**1、排队的作业不占卡，但占着一串对象。**Kueue 路线的顺序是 `Workload` → JobSet / Job → Pod，Volcano 路线是 `PodGroup` → Pod，两条路线上 Pod 都是最后才出现的。所以这一层的排障要**从 Workload 的 conditions 读起**（`WaitingForQuota`、`NoMatchingFlavor`、`ExceedsMaxQuota`、`TopologyPlacementFailed`……），而不是从 `kubectl describe pod` 读起——排队的时候根本没有 Pod 可 describe。
 
 **2、最短的两行寿命是一秒。**Volcano 的 Session 和它里面做出的抢占决定，每个周期重新来过：重新快照、重新排序、重新决定。调度是一个**无记忆**的循环，"上一秒能调上、这一秒不行"不是 bug 而是模型。要让行为稳定，只能靠写进对象里的约束（gang 的 `minMember`、TAS 的注解、优先级），不能指望调度器记得上次。
 
@@ -114,7 +114,7 @@ Table: 一个作业排队到跑起来，控制面里先后出现的对象
 
 | 章 | 主题 | 内容 |
 |---|---|---|
-| 二 | 为什么会死锁 | 逐 Pod 调度的时序<br/>gang 的定义与 minMember<br/>为什么必须在调度器层面做<br/>`v1.37` WAS 的位置 |
+| 二 | 为什么会死锁 | 逐 Pod 调度的时序<br/>gang 的定义与 minMember<br/>为什么必须在调度器层面做 |
 | 三 | Volcano | 对象模型 Job → PodGroup → Queue<br/>Session 与 action/plugin 流水线<br/>gang 插件<br/>capability/deserved/guarantee |
 | 四 | Kueue | Workload → LocalQueue → ClusterQueue<br/>ResourceFlavor<br/>cohort 借用与 lendingLimit<br/>suspend<br/>抢占策略<br/>AdmissionCheck |
 | 五 | 两种哲学 | 对比表<br/>选型<br/>能否叠加 |
@@ -203,14 +203,14 @@ Job controller（`volcano pkg/controllers/job/job_controller_actions.go` 的 `cr
 ```mermaid
 %% 图：PodGroup 的五个 Phase：Pending 卡住看队列配额，Inqueue 卡住看节点资源，Unknown 是部分运行的僵尸态
 flowchart TB
-    Create["Job controller 创建 PodGroup"] --> Pending["<b>Pending</b><br/>队列还没接受"]
-    Pending -->|"enqueue action：JobEnqueueable<br/>队列配额放得下 minResources"| Inqueue["<b>Inqueue</b><br/>配额已占，Job controller 此时才创建 Pod"]
+    Create["<b>创建</b><br/>• Job controller 建 PodGroup"] --> Pending["<b>Pending</b><br/>• 队列还没接受"]
+    Pending -->|"enqueue action：JobEnqueueable<br/>队列配额放得下 minResources"| Inqueue["<b>Inqueue</b><br/>• 配额已占<br/>• Job controller 此时才创建 Pod"]
     Inqueue -->|"allocate 模拟分配不足 minMember<br/>Discard，写 Unschedulable condition"| Inqueue
-    Inqueue -->|"allocate 凑齐 ≥ minMember<br/>Statement.Commit 一次性绑定"| Running["<b>Running</b><br/>≥ minMember 个 Pod 在跑"]
-    Running -->|"部分 Pod 失败 / 被 task 级抢占<br/>运行数掉到 minMember 以下"| Unknown["<b>Unknown</b><br/>部分运行、部分调不上（僵尸态）"]
+    Inqueue -->|"allocate 凑齐 ≥ minMember<br/>Statement.Commit 一次性绑定"| Running["<b>Running</b><br/>• ≥ minMember 个 Pod 在跑"]
+    Running -->|"部分 Pod 失败 / 被 task 级抢占<br/>运行数掉到 minMember 以下"| Unknown["<b>Unknown</b><br/>• 部分运行、部分调不上<br/>• 僵尸态"]
     Unknown -->|"重建的 Pod 再次被分配"| Running
     Running -->|"gangpreempt / gangreclaim<br/>整组驱逐"| Pending
-    Running -->|"policies 触发或全部 task 退出"| Completed["Completed"]
+    Running -->|"policies 触发或全部 task 退出"| Completed["<b>Completed</b><br/>• 不再调度"]
     classDef bad fill:#fde2e2,stroke:#c0392b;
     classDef ok fill:#e3f5e1,stroke:#2e7d32;
     classDef wait fill:#fff4d6,stroke:#b7791f;
@@ -275,23 +275,23 @@ plugin 是"按什么规则"，`volcano pkg/scheduler/plugins/` 下每个目录�
 ```mermaid
 %% 图：allocate action 的骨架：选队列、选 Job，逐 task 过滤打分，在 Session 快照上 Allocate / Pipeline，凑齐 minMember 才 Commit
 flowchart TB
-    Pick["allocate：QueueOrderFn 选队列 → JobOrderFn 选 Job"] --> NewStmt["<b>为该 Job 新建 Statement</b><br/>（在 Session 快照上操作，不碰 API server）"]
-    NewStmt --> NextTask["TaskOrderFn 取下一个待调度 task"]
-    NextTask --> Pred["<b>PredicateFn 过滤节点</b><br/>NodeOrderFn 打分"]
+    Pick["<b>选 Job</b><br/>• QueueOrderFn 选队列<br/>• JobOrderFn 选 Job"] --> NewStmt["<b>为该 Job 新建 Statement</b><br/>• 在 Session 快照上操作<br/>• 不碰 API server"]
+    NewStmt --> NextTask["<b>取下一个 task</b><br/>• TaskOrderFn 排序"]
+    NextTask --> Pred["<b>选节点</b><br/>• PredicateFn 过滤<br/>• NodeOrderFn 打分"]
     Pred --> HasNode{"有可用节点？"}
-    HasNode -->|"是"| Alloc["<b>Statement.Allocate</b><br/>快照上扣资源、记一笔操作"]
-    HasNode -->|"否，但有节点正在释放"| Pipe["<b>Statement.Pipeline</b><br/>记为 pipelined，等资源释放"]
-    HasNode -->|"否"| Skip["该 task 本轮无处可放"]
+    HasNode -->|"是"| Alloc["<b>Statement.Allocate</b><br/>• 快照上扣资源<br/>• 记一笔操作"]
+    HasNode -->|"否，但有节点正在释放"| Pipe["<b>Statement.Pipeline</b><br/>• 记为 pipelined<br/>• 等资源释放"]
+    HasNode -->|"否"| Skip["<b>跳过</b><br/>• 该 task 本轮无处可放"]
     Alloc --> More{"还没 ready、<br/>还有 task<br/>且仍可能凑够？"}
     Pipe --> More
     Skip --> More
     More -->|"是"| NextTask
     More -->|"否"| Ready{"ssn.JobReady(job)？<br/>已分配数 ≥ minMember<br/>且各 task / subGroup 达阈值"}
-    Ready -->|"是"| Commit["<b>Statement.Commit</b><br/>一次性发出全部绑定"]
+    Ready -->|"是"| Commit["<b>Statement.Commit</b><br/>• 一次性发出全部绑定"]
     Ready -->|"否"| Piped{"ssn.JobPipelined(job)？<br/>算上 pipelined 的 task"}
-    Piped -->|"是"| Hold["<b>保留 Statement</b><br/>不提交，只在<br/>本 Session 内占位"]
-    Piped -->|"否"| Discard["<b>Statement.Discard</b><br/>回滚快照，集群状态<br/>如同什么都没发生"]
-    Commit --> Next["处理下一个 Job"]
+    Piped -->|"是"| Hold["<b>保留 Statement</b><br/>• 不提交<br/>• 只在本 Session 内占位"]
+    Piped -->|"否"| Discard["<b>Statement.Discard</b><br/>• 回滚快照<br/>• 集群状态如同什么都没发生"]
+    Commit --> Next["<b>下一个 Job</b><br/>• 回到选 Job"]
     Hold --> Next
     Discard --> Next
     classDef good fill:#e3f5e1,stroke:#2e7d32;
@@ -418,6 +418,29 @@ Table: Kueue 的五个对象
 全部在 `kueue apis/kueue/v1beta2/` 下对应的 `*_types.go`。
 
 **ResourceFlavor 是 Kueue 表达异构的方式。** `ResourceFlavorSpec.NodeLabels` 是一组标签，比如 `nvidia.com/gpu.product: NVIDIA-H100-80GB-HBM3`（[《容器里的 GPU》](/gpu-in-containers-driver-cuda-device-plugin.html)讲过这个标签由 GPU Feature Discovery 打上）。ClusterQueue 里每个 flavor 单独给配额：H100 flavor 16 张、A100 flavor 32 张。Workload 准入时 Kueue 按 flavor 在 ClusterQueue 里的**顺序**尝试（`FlavorFungibility` 控制"当前 flavor 要借用/抢占才能放下时，是先试下一个 flavor 还是就地借"），选中后把该 flavor 的 `nodeLabels` 作为 `nodeSelector` 写进 Pod——这是 Kueue 影响 Pod 落点的唯一方式（TAS 之前）。
+
+切开的卡用同样的方式记配额：MIG 的每种 profile 是一个独立的资源名，HAMi 的显存是另一个资源名（切分方式见[《GPU 共享与切分》](/gpu-sharing-and-partitioning-mig-mps-hami.html)）。ClusterQueue 里各放一个 resourceGroup：
+
+```yaml title="ClusterQueue 片段：MIG profile 与 HAMi 显存分开给配额"
+spec:
+  resourceGroups:
+  - coveredResources: ["nvidia.com/mig-3g.20gb"]
+    flavors:
+    - name: a100-mig                 # nodeLabels 选 mig.config=all-3g.20gb 的节点池
+      resources:
+      - name: nvidia.com/mig-3g.20gb
+        nominalQuota: 8              # 4 张 A100 × 每卡 2 个实例
+  - coveredResources: ["nvidia.com/gpu", "nvidia.com/gpumem"]
+    flavors:
+    - name: hami-pool                # nodeLabels 选装了 HAMi 的节点池
+      resources:
+      - name: nvidia.com/gpu
+        nominalQuota: 40             # vGPU 个数：4 张卡 × deviceSplitCount 10
+      - name: nvidia.com/gpumem
+        nominalQuota: 327680         # 显存 MB：4 张 80 GB 卡 × 81920
+```
+
+Kueue 只按 Pod 请求里的资源名做加法，不关心这个资源在节点上由谁解释（`mig-3g.20gb` 由 device plugin 上报，`gpumem` 由 HAMi 的调度器扩展解释）。两个池记的是不同的资源名，`mig-3g.20gb` 用完了，HAMi 池剩下的显存也补不上。
 
 **cohort 是借用的边界。** `ClusterQueueSpec.CohortName` 只是一个名字，同名的 ClusterQueue 组成一个 cohort，彼此可以借用未使用的 `nominalQuota`。每个 `ResourceQuota` 上有两个限制借用的字段：`BorrowingLimit`（最多从别人那里借多少；null = 不限）和 `LendingLimit`（最多借给别人多少，等价于"我为自己保留 `nominalQuota - lendingLimit`"；null = 全部可借）。对照 Volcano：`nominalQuota` ≈ `deserved`，`nominalQuota + borrowingLimit` ≈ `capability`，`nominalQuota - lendingLimit` ≈ `guarantee`。如果创建了显式的 `Cohort` 对象，还可以用 `CohortSpec.ParentName` 组成树、在 cohort 层持有不属于任何 ClusterQueue 的公共配额。
 
@@ -637,7 +660,7 @@ Volcano 则直接用 `PodGroupSpec.PriorityClassName` / `JobSpec.PriorityClassNa
 - **Volcano**
   - 生产 Queue `guarantee` = `deserved`（不借出）；实验 Queue `guarantee` 0、`capability` 放大、`reclaimable: true`
   - actions 加 `reclaim`（跨队列回收）；是否加 `preempt` / `gangpreempt` 视是否接受任务级抢占
-- **两边**：`terminationGracePeriodSeconds` ≥ 一次 checkpoint 写入时间 + 余量；训练脚本处理 SIGTERM
+- **两边**：`terminationGracePeriodSeconds` ≥ 一次 checkpoint 写入时间 + 余量（写入时间的算法见[《存储与 checkpoint I/O》](/storage-and-checkpoint-io.html)）；训练脚本处理 SIGTERM
 
 ## 八、训练任务的 K8s 表达：Kubeflow Trainer
 
@@ -675,6 +698,14 @@ Table: Torch.EnforceMLPolicy 注入的 PET_* 环境变量
 
 `PET_MASTER_ADDR` 里那个 `<trainjob>-node-0-0.<trainjob>` 是 rendezvous 在 K8s 里落地的关键。它是 JobSet 的命名规则：`<jobset>-<replicatedJob>-<replicaIdx>-<podIdx>` 是 Pod 的 hostname，`<jobset>` 是 JobSet 为自己创建的 headless Service 的名字（也是 Pod 的 subdomain；`trainer pkg/runtime/framework/plugins/jobset/jobset.go` 的 `JobSet.IdentifyPodNetwork` 按 `spec.Network.Subdomain` 或 JobSet 名生成每个 Pod 的 endpoint）。headless Service 加上 Pod 的 `hostname` / `subdomain`，让 `ddp-2node-node-0-0.ddp-2node.<ns>.svc` 这个名字在 Pod 创建之前就是确定的，且能被同命名空间的其他 Pod 解析——这就是"稳定的 DNS 名"。rank 0 的 Pod 在这个名字上监听 29500，其他 Pod 用 c10d 后端连过去交换 rank 与地址，之后 NCCL 的 bootstrap 走同一套地址。如果 rank 0 的 Pod 重启，名字不变，只是 IP 变了，DNS 会更新——这比把 IP 写进环境变量健壮得多。
 
+![rendezvous 的落地：TrainJob 展开成 JobSet、Job、两个带序号的 Pod 和一个 headless Service](/img/in-post/ai-job-scheduling-gang-queue-topology-rendezvous.svg)
+
+**说明**：
+
+- 例子是第十二章实践里的 `ddp-2node`（2 个节点，每节点 1 个进程）。①② 用户只写 TrainJob；JobSet、Indexed Job 和 headless Service 都由 Trainer 与 JobSet 生成，名字可以提前算出来。
+- ③ 两个 Pod 的环境变量只有 `PET_NODE_RANK` 不同，它取自 Indexed Job 给每个 Pod 的序号注解。
+- ④ Pod 1 不需要知道 Pod 0 的 IP：`PET_MASTER_ADDR` 是 DNS 名，由 headless Service 解析；Pod 0 重建后名字不变。
+
 Volcano 的 `pytorch` 插件（`volcano pkg/controllers/job/plugins/distributed-framework/pytorch/pytorch.go`）做的是同一件事，注入的是另一套变量： `MASTER_ADDR`（`<job>-<master task>-0.<job>`，由 `svc` 插件的 headless Service 与 `hostname` / `subdomain` 提供）、`MASTER_PORT`（默认 23456）、`WORLD_SIZE`、`RANK`——这套变量对应 `torch.distributed.launch` 的 env 初始化方式，不是 `torchrun` 的 `PET_*`。用 vcjob 跑 `torchrun` 时需要自己把这些变量映射成 `--rdzv-endpoint`。
 
 ### 3. 与 Volcano 的对接：podGroupPolicy
@@ -698,7 +729,7 @@ Kueue 侧只需要 TrainJob 带 `kueue.x-k8s.io/queue-name` 标签，并在 Kueu
 
 ## 九、对照：Slurm 与 Ray
 
-### 1. Slurm 早就做完了什么
+### 1. Slurm 内建的调度能力
 
 | K8s 生态 | Slurm | 说明 |
 |---|---|---|
@@ -1060,6 +1091,8 @@ spec:
       nvidia.com/gpu: "8"
 ```
 
+这里把 `guarantee: 8` 设在 team-b 上，是[第三章第 4 节](#4-queue-的三个配额语义)那个例子的另一侧：B 一个任务都没有时也留 8 卡不借，team-a 最多用到 `32 - 8 = 24` 卡。
+
 `deserved` / `capability` / `guarantee` 需要调度器配置启用 `capacity` 插件（替换默认的 `proportion`）并加上 `reclaim` action，否则 `deserved` 无人解释。`sched/volcano/vcjob.yaml`：
 
 ```yaml title="sched/volcano/vcjob.yaml"
@@ -1248,7 +1281,7 @@ Table: 本篇涉及的源码与 CRD 位置
 
    <details markdown="1"><summary>答案</summary>
 
-   Volcano 替换调度器，看到 Pod 后在节点资源上模拟整组能否放下；Kueue 不换调度器，在 Pod 进入调度前按配额决定是否放行（unsuspend）。Volcano 的盲区是配额与多集群，Kueue 的盲区是节点级放置（配额够但节点凑不齐）——TAS（拓扑感知调度）补这一块。
+   Volcano 替换调度器，看到 Pod 后在节点资源上模拟整组能否放下；Kueue 不换调度器，在 Pod 进入调度前按配额决定是否放行（unsuspend）。Volcano 的盲区在调度器之外：要所有 Pod（包括推理与系统 Pod）改走 `schedulerName: volcano` 或按名字分流，也没有「先扩容再准入」的 AdmissionCheck；Kueue 的盲区是节点级放置（配额够但节点凑不齐）——TAS（拓扑感知调度）补这一块。
 
    </details>
 

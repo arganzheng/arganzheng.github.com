@@ -8,7 +8,7 @@ catalog: true
 updated: 2026-12-04
 ---
 
-一个常见的事故是这样的：某个 70B 模型的推理服务用 Deployment 部署了 2 个副本，每个副本 TP=4 占一台 4 卡机器，HPA 按 CPU 利用率 70% 扩容。晚高峰到来，用户侧 TTFT 从 1 秒涨到 20 秒，`kubectl get hpa` 却显示 CPU 只有 12%——vLLM 的 CPU 几乎全在等 GPU，KV cache 早已占满、几百个请求在引擎内部的等待队列里排队，而 K8s 对此一无所知。值班同学手动把副本改成 6，新 Pod 调度、拉镜像、从对象存储拉 140 GB 权重、加载到显存、做 CUDA graph 捕获，8 分钟后第一个新副本才开始接流量，此时高峰已经过去一半。第二天有人把副本常驻改成 6，于是 16 张 H100 在白天的 20 个小时里几乎空转。
+一个常见的事故是这样的：某个 70B 模型的推理服务用 Deployment 部署了 2 个副本，每个副本 TP=4 占一台 4 卡机器，HPA 按 CPU 利用率 70% 扩容。晚高峰到来，用户侧 TTFT 从 1 秒涨到 20 秒，`kubectl get hpa` 却显示 CPU 只有 12%——vLLM 的 CPU 几乎全在等 GPU，KV cache 早已占满、几百个请求在引擎内部的等待队列里排队，而 K8s 对此一无所知。值班同学手动把副本改成 6，新 Pod 调度、拉镜像、从对象存储拉 140 GB 权重、加载到显存、做 CUDA graph 捕获，8 分钟后第一个新副本才开始接流量，此时高峰已经过去一半。第二天有人把副本常驻改成 6，于是 16 张 H100 在高峰之外的 20 多个小时里几乎空转。
 
 这个故事里的每一个环节都是 Serving 平台要解决的问题：一个副本是几个 Pod、副本的就绪要等多久、用什么指标判断"满了"、多久之前触发扩容、扩多少、空闲时缩到几个。资源层把 GPU、网络、存储组织成了可调度的池子，从本篇起进入交付层——把一个能跑的引擎进程包装成一个有形态、能扩缩、能升级的**服务**。
 
@@ -110,7 +110,7 @@ Table: 一个推理副本就位时，各处出现的东西
 
 **1、"一个副本"在这一层不是一个 Pod。**LeaderWorkerSet 下它是一组 Pod，PD 分离下它是两组角色不同的 Pod。于是所有按 Pod 设计的 K8s 动作——滚动升级、驱逐、HPA 改 `replicas`——都要换成"按组"做。这就是 LeaderWorkerSet 和 `DisaggregatedSet` 存在的全部理由：给"副本"这个单位找一个对象。
 
-**2、冷启动就是四样 Pod 档的东西要重建。**节点上的权重副本（没缓存的话）、显存里的权重、编译产物、空的 KV block 池——加起来正是那 8 分钟。能跨 Pod 保住的只有两样：节点磁盘上的缓存，和挂到卷上的 compile cache。所以**"缩短冷启动"翻译过来就是：把尽量多的东西从 Pod 档搬到节点档**。第七章那些手段（预拉镜像、`LocalModelCache`、持久化编译缓存）全是这一件事的不同做法。
+**2、冷启动就是 Pod 档的东西要重建，节点档没缓存的也要现拉。**Pod 档三样：显存里的权重、编译产物、空的 KV block 池；节点没缓存时还要现拉两样节点档的：镜像和权重——再加上调度，正是那 8 分钟。能跨 Pod 保住的只有两样：节点磁盘上的缓存，和挂到卷上的 compile cache。所以**"缩短冷启动"翻译过来就是：把尽量多的东西从 Pod 档搬到节点档**。第七章那些手段（预拉镜像、`LocalModelCache`、持久化编译缓存）全是这一件事的不同做法。
 
 **3、最短的两行决定了扩缩容的质量上限。**扩容的提前量不能小于"信号链路约 1 分钟加上冷启动 8 分钟"，缩容的 grace period 不能小于最长的在途请求。两头都远大于 K8s 的默认值，这也是为什么第七、八章讲的不是"怎么配 HPA"，而是"怎么比需求早 9 分钟以上知道"。
 
@@ -176,24 +176,24 @@ LWS 的类型定义在 `lws api/leaderworkerset/v1/leaderworkerset_types.go`。`
 %% 图：LeaderWorkerSet 的对象模型：leader 由一个 StatefulSet 统一管理，每个 group 的 worker 各有自己的 StatefulSet，HPA 与 Service 只看见 leader
 flowchart TB
     LWS["<b>LeaderWorkerSet vllm</b><br/>• replicas: 2<br/>• size: 3"]
-    LSTS["<b>leader StatefulSet vllm</b><br/>(replicas = 2)"]
-    SVC["<b>headless Service vllm</b><br/>subdomainPolicy: Shared"]
+    LSTS["<b>leader StatefulSet vllm</b><br/>• replicas = 2"]
+    SVC["<b>headless Service vllm</b><br/>• subdomainPolicy: Shared"]
     LWS --> LSTS
     LWS --> SVC
     subgraph g0["group 0（一个副本）"]
         L0["<b>leader Pod vllm-0</b><br/>• worker-index=0<br/>• API server + rank 0"]
-        WS0["worker StatefulSet vllm-0"]
-        W01["<b>Pod vllm-0-1</b><br/>--node-rank 1"]
-        W02["<b>Pod vllm-0-2</b><br/>--node-rank 2"]
+        WS0["<b>worker StatefulSet vllm-0</b><br/>• replicas = 2"]
+        W01["<b>Pod vllm-0-1</b><br/>• --node-rank 1"]
+        W02["<b>Pod vllm-0-2</b><br/>• --node-rank 2"]
         L0 --> WS0
         WS0 --> W01
         WS0 --> W02
     end
     subgraph g1["group 1（另一个副本）"]
-        L1["leader Pod vllm-1"]
-        WS1["worker StatefulSet vllm-1"]
-        W11["Pod vllm-1-1"]
-        W12["Pod vllm-1-2"]
+        L1["<b>leader Pod vllm-1</b><br/>• worker-index=0<br/>• API server + rank 0"]
+        WS1["<b>worker StatefulSet vllm-1</b><br/>• replicas = 2"]
+        W11["<b>Pod vllm-1-1</b><br/>• --node-rank 1"]
+        W12["<b>Pod vllm-1-2</b><br/>• --node-rank 2"]
         L1 --> WS1
         WS1 --> W11
         WS1 --> W12
@@ -566,19 +566,20 @@ vllm serve /mnt/models
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
-%% 图：LLMInferenceService 的生成物与请求路径：spec 的三块字段生成 HTTPRoute、InferencePool、EPP 与 prefill / decode 的 LWS，实线是生成、虚线是请求流
+%% 图：LLMInferenceService 的生成物与请求路径：spec 的三块字段生成 HTTPRoute、InferencePool、EPP 与 prefill / decode 的 LWS，实线是生成或引用、虚线是请求流
 flowchart TB
     subgraph spec["LLMInferenceService llama-70b（用户写的）"]
         Srouter["<b>router:</b><br/>• gateway #123;#125;<br/>• route #123;#125;<br/>• scheduler #123;#125;"]
         Swork["<b>model.uri pvc://…</b><br/>• template(TP=4, replicas 2)<br/>• prefill(TP=2, replicas 4)"]
-        Sscaling["<b>scaling /</b><br/>prefill.scaling（可选）"]
+        Sscaling["<b>scaling</b><br/>• 顶层 scaling：decode<br/>• prefill.scaling：prefill（可选）"]
     end
+    GW["<b>Envoy（Gateway 的数据面）</b><br/>• 请求与响应都经过它"]
     HR["<b>HTTPRoute</b><br/>• parentRef → 默认 Gateway<br/>• backendRef → InferencePool"]
     IP["<b>InferencePool llama-70b</b><br/>• selector: llm-d 标签<br/>• endpointPickerRef → EPP"]
     EPP["<b>Deployment EPP</b><br/>• llm-d-router-endpoint-picker<br/>• --pool-name llama-70b"]
     PRE["<b>Deployment prefill（有 worker 时为 LWS）</b><br/>• 4 × 2 GPU<br/>• kv_producer<br/>• pvc 直挂 /mnt/models"]
-    DEC["<b>Deployment decode（有 worker 时为 LWS）</b><br/>• 2 × 4 GPU<br/>• kv_consumer<br/>• pvc 直挂 /mnt/models"]
-    SO["<b>HPA / KEDA ScaledObject</b><br/>decode 与 prefill 各一个"]
+    DEC["<b>Deployment decode（有 worker 时为 LWS）</b><br/>• 2 × 4 GPU<br/>• kv_consumer<br/>• PD sidecar + vLLM<br/>• pvc 直挂 /mnt/models"]
+    SO["<b>HPA / KEDA ScaledObject</b><br/>• decode 与 prefill 各一个"]
     Srouter --> HR
     HR -- "backendRef" --> IP
     IP -- "endpointPickerRef" --> EPP
@@ -587,15 +588,18 @@ flowchart TB
     Sscaling --> SO
     SO -- "/scale" --> PRE
     SO -- "/scale" --> DEC
-    HR -. "1. Gateway 匹配路由，backend 是 pool 而非 Service" .-> IP
-    IP -. "2. Gateway 以 ext-proc 咨询 EPP" .-> EPP
-    EPP -. "3. 选出 prefill + decode Pod，Gateway 转发" .-> PRE
-    PRE -. "4. KV 经 NIXL / RDMA 直传" .-> DEC
+    HR -- "parentRef" --> GW
+    GW -. "1. 按 HTTPRoute 匹配，backend 是 pool 而非 Service" .-> IP
+    GW -. "2. ext_proc 问 EPP 发给谁" .-> EPP
+    EPP -. "3. 回 decode Pod + x-prefiller-host-port" .-> GW
+    GW -. "4. 转发到 decode Pod" .-> DEC
+    DEC -. "5. sidecar 先把请求转给 prefill" .-> PRE
+    PRE -. "6. KV 经 NIXL / RDMA 直传" .-> DEC
     classDef user fill:#fef3c7,stroke:#b45309;
     classDef obj fill:#dbeafe,stroke:#1d4ed8;
     classDef eng fill:#dcfce7,stroke:#15803d;
     class Srouter,Swork,Sscaling user;
-    class HR,IP,EPP,SO obj;
+    class GW,HR,IP,EPP,SO obj;
     class PRE,DEC eng;
 ```
 
@@ -611,9 +615,11 @@ flowchart TB
 
 - **`pvc://<claim>[/path]`**：`CommonStorageInitialization` 把 PVC URI 单独分出来，"直接作为卷挂载，不需要 init 容器"，卷名 `kserve-pvc-source`，挂到 `/mnt/models`（默认只读，注解可改）。这是最快的路径——权重已在并行文件系统上，就绪时间只剩读到显存。
 - **`s3://`、`gs://`、`hf://`、`https://`**：注入名为 `storage-initializer` 的 initContainer（镜像 `kserve/storage-initializer`），下载到 emptyDir 卷 `kserve-provision-location`，主容器再从 `/mnt/models` 读。下载由 `ClusterStorageContainer`（`pkg/apis/serving/v1alpha1/storage_container_types.go`）按 URI 前缀匹配容器镜像与凭据，`predictor.storageContainerName` 可指定。代价是每个副本都要完整下一遍，140 GB 在对象存储上的下载时间直接计入扩容时间。
-- **`oci://`**：模型打成 OCI 镜像。`InjectModelcar` 有两种模式：默认的 **modelcar** 是一个 sidecar 容器，与主容器共享进程命名空间，主容器通过 `/proc/<pid>/root` 的符号链接读它的文件系统；`oci+native://` 走 K8s 的 `ImageVolumeSource`（image volume），把镜像直接作为卷挂载。两者都把权重分发交给镜像仓库与节点的镜像缓存——[《存储与 checkpoint I/O》](/storage-and-checkpoint-io.html)"权重分发三方案"里的镜像内嵌方案在这里落地。
+- **`oci://`**：模型打成 OCI 镜像。`InjectModelcar` 有两种模式：默认的 **modelcar** 是一个 sidecar 容器，与主容器共享进程命名空间，主容器通过 `/proc/<pid>/root` 的符号链接读它的文件系统；`oci+native://` 走 K8s 的 `ImageVolumeSource`（image volume），把镜像直接作为卷挂载。两者都把权重分发交给镜像仓库与节点的镜像缓存——[《存储与 checkpoint I/O》](/storage-and-checkpoint-io.html#四推理侧的权重分发)里"权重进镜像"的方案在这里落地。
 
 `LLMInferenceServiceSpec.storageInitializer.enabled: false` 关掉注入，用于权重已经由别的机制放好的场景。KServe 还有一组 `LocalModelCache` / `LocalModelNodeGroup` / `LocalModelNode` CRD（`pkg/apis/serving/v1alpha1/local_model_cache_types.go`，`sourceModelUri`、`modelSize`、`nodeGroups`），把模型预先拉到一组节点的本地盘上，Pod 调度到这些节点时直接用——这是把"拉权重"从扩容路径上移走的平台级做法。
+
+这几条路径各要读多久、并发扩容时源上的热点怎么办、该按什么顺序选，见[《存储与 checkpoint I/O》](/storage-and-checkpoint-io.html#四推理侧的权重分发)。
 
 ## 五、Triton 与 Ray Serve：另两种组织方式
 
@@ -705,12 +711,12 @@ RayService 适合的场景：Python 逻辑重、多阶段、需要在阶段之�
 `llm-d docs/architecture/README.md` 把架构建立在三个概念上：
 
 - **llm-d Router**：请求的入口，做 LLM 感知的负载均衡、排队与策略执行。它由两部分组成——**Proxy**（`core/router/proxy.md`）是一个符合 GIE 规范的 L7 代理，接收请求后通过 `ext-proc` 协议咨询 EPP；**EPP（Endpoint Picker）**（`core/router/epp/`）是路由引擎，按实时指标、KV cache 亲和与配置的策略给模型服务器 Pod 打分并选出目标。EPP 的代码在 llm-d-router 仓库的 `pkg/epp/` 目录（v0.10.0）。
-- **InferencePool**：来自 GIE 的 API（`inference.networking.k8s.io/v1`，v1.6.1 的 GIE 仓库只保留 InferencePool API、`apix/v1alpha1` 扩展 API、轻量参考 EPP `pkg/lwepp` 与 conformance），用标签选择器把服务同一基础模型的 Pod 归为一组，文档称之为 "LLM-optimized Service"。**Variant** 是 pool 内通过 Pod 标签区分的子集——prefill 与 decode、不同成本或性能档位。
-- **Model Server**：vLLM 或 SGLang。`core/model-servers.md` 列出 EPP 默认抓取的指标及各引擎的对应名：TotalQueuedRequests ↔ `vllm:num_requests_waiting`，TotalRunningRequests ↔ `vllm:num_requests_running`，KVCacheUtilization ↔ `vllm:kv_cache_usage_perc`，以及可选的 `vllm:cache_config_info` 标签 `block_size` / `num_gpu_blocks`（给前缀缓存打分器用）。这张表是"引擎需要暴露什么才能被正确路由"的接口清单。
+- **InferencePool**：来自 GIE 的 API（`inference.networking.k8s.io/v1`，v1.6.1 的 GIE 仓库只保留 InferencePool API、`apix/v1alpha1` 扩展 API、轻量参考 EPP `pkg/lwepp` 与 conformance），用标签选择器把服务同一基础模型的 Pod 归为一组，文档称之为 "LLM-optimized Service"。pool 内可以再按 Pod 标签区分角色（`llm-d.ai/role` 区分 prefill 与 decode）；不同精度或成本档位（如 BF16 与 FP8）则是两个独立的 pool，用 `HTTPRoute` 权重在池间切流（[《模型网关与多租户》](/model-gateway-multi-tenancy-and-quota.html#1-池间灰度httproute-权重)）。
+- **Model Server**：vLLM 或 SGLang。引擎要按 model server protocol 暴露排队数、运行数、KV 使用率等指标，EPP 才能打分；这份接口清单与各引擎的指标对应名见[《模型网关与多租户》](/model-gateway-multi-tenancy-and-quota.html#3-引擎给了什么model-server-protocol)。
 
-三个概念在一条请求上怎样协作——EPP 的请求控制流水线、filter / scorer / picker 的插件链、PD 分离时一次选出 prefill 与 decode 两个 Pod 的时序——属于路由，在[《模型网关与多租户》](/model-gateway-multi-tenancy-and-quota.html#四eppllm-d-router-的调度框架)展开。部署这一侧只需要记住一点：**EPP 的所有评分输入都来自 Model Server 的指标约定**——引擎不导出 `vllm:kv_cache_usage_perc` 或不发 KV 事件，对应打分器就退化成随机。
+三个概念在一条请求上怎样协作——EPP 的请求控制流水线、filter / scorer / picker 的插件链、PD 分离时一次选出 prefill 与 decode 两个 Pod 的时序——属于路由，在[《模型网关与多租户》](/model-gateway-multi-tenancy-and-quota.html#四eppllm-d-router-的调度框架)展开。部署这一侧只需要记住一点：**EPP 的所有评分输入都来自 Model Server 的指标约定**——引擎不导出 `vllm:kv_cache_usage_perc` 或不发 KV 事件，对应的打分器就给所有副本同分，选择只由其余打分器决定。
 
-高级模式在此之上叠加：KV cache 管理（前缀感知路由的近似与精确两种、`KVEvents` 驱动的 KV-Cache Indexer、CPU/SSD 分层卸载、P2P 前缀共享）、PD 分离（Router 同时选 prefill 与 decode 端点并协调 KV 传输，decode Pod 上有一个 sidecar：容器名 `routing-proxy`，镜像 `llm-d-router-disagg-sidecar`，程序是 llm-d-router 的 `cmd/pd-sidecar`）、预测延迟路由（XGBoost 在线训练的 latency predictor sidecar）、批处理、自动扩缩容。
+高级模式在此之上叠加：KV cache 管理（前缀感知路由的近似与精确两种、`KVEvents` 驱动的 KV-Cache Indexer、CPU/SSD 分层卸载、P2P 前缀共享）、PD 分离（Router 同时选 prefill 与 decode 端点，decode Pod 上的 sidecar 协调 KV 传输，见[《模型网关与多租户》](/model-gateway-multi-tenancy-and-quota.html#5-pd-分离的-profile-与-sidecar)）、预测延迟路由（XGBoost 在线训练的 latency predictor sidecar）、批处理、自动扩缩容。
 
 ### 2. 交付物
 
@@ -719,14 +725,14 @@ RayService 适合的场景：Python 逻辑重、多阶段、需要在阶段之�
 | 类别 | 内容 |
 |---|---|
 | CRD | InferencePool（GIE）；InferenceObjective、InferenceModelRewrite（llm-d-router） |
-| Router Helm | `oci://ghcr.io/llm-d/charts/llm-d-router-standalone`：InferencePool + EPP + 同 Pod 的 Envoy sidecar，不需要 K8s Gateway<br/>`oci://ghcr.io/llm-d/charts/llm-d-router-gateway`：EPP + InferencePool，接已有 Gateway（Istio、kgateway、GKE…）<br/>（chart 当前由 GIE 仓库发布，未来迁到 llm-d） |
+| Router Helm | `oci://ghcr.io/llm-d/charts/llm-d-router-standalone`：InferencePool + EPP + 同 Pod 的 Envoy sidecar，不需要 K8s Gateway<br/>`oci://ghcr.io/llm-d/charts/llm-d-router-gateway`：EPP + InferencePool，接已有 Gateway（Istio、AgentGateway、Envoy AI Gateway、GKE 等）<br/>（chart 当前由 GIE 仓库发布，未来迁到 llm-d） |
 | 镜像 | `ghcr.io/llm-d/llm-d-router-endpoint-picker`（EPP）、`llm-d-router-disagg-sidecar`、`latency-training/prediction-server` |
 | Model Server | 推荐上游镜像 `vllm/vllm-openai`；llm-d 自建 `llm-d-cuda` / `llm-d-aws` / `llm-d-rocm` 等含未合入补丁（EFA、DeepEP…） |
 | 部署方式 | Kustomize：`guides/recipes/modelserver/` 的 base（single-host/default、pd、e-pd）+ components（镜像、sidecar）<br/>+ 各 guide 的 overlay（`patch-decode.yaml` / `patch-prefill.yaml`） |
 
 Table: llm-d v0.9.0 的交付物
 
-**v0.9.0 的模型服务器用 Kustomize（`guides/recipes/`）部署，不用 `llm-d-modelservice` Helm chart**：`proposals/modelservice.md` 顶部标注 "Status: Superseded"，该 chart 只留给 helmfile 指南。guide 里的模型服务器就是普通的 `Deployment`（单机形态）或 `LeaderWorkerSet` / `DisaggregatedSet`（多节点、wide-EP），加上 llm-d 需要的标签（`llm-d.ai/model`、`llm-d.ai/role`、`llm-d.ai/inference-serving`）与 vLLM 参数。
+**v0.9.0 的模型服务器用 Kustomize（`guides/recipes/`）部署**；`llm-d-modelservice` Helm chart 只用于 helmfile 指南。guide 里的模型服务器就是普通的 `Deployment`（单机形态）或 `LeaderWorkerSet` / `DisaggregatedSet`（多节点、wide-EP），加上 llm-d 需要的标签（`llm-d.ai/model`、`llm-d.ai/role`、`llm-d.ai/inference-serving`）与 vLLM 参数。
 
 ### 3. well-lit paths
 
@@ -768,7 +774,7 @@ vLLM 进程的 CPU 做三件事：HTTP 与 tokenizer、调度器每步的簿记�
 - **vllm:prefix_cache_queries / vllm:prefix_cache_hits**：前缀缓存命中计数
 - **vllm:num_preemptions**：因 KV 不足被抢占的请求数
 
-选哪个作为扩缩容信号，要看它是**领先**还是**滞后**：`num_requests_waiting` 只在副本已经满了之后才非零，是滞后指标——适合做"必须扩"的兜底；`num_requests_running` 与 `kv_cache_usage_perc` 随负载线性上升，可以在饱和之前触发，是领先指标；TTFT 直方图是用户体验本身，但它是结果而不是原因，并且直方图分位数在低流量时噪声很大。llm-d 的 EPP 在 Router 侧也导出汇总指标 `llm_d_epp_flow_control_queue_size`（Flow Control 队列里等待后端容量的请求数）与 `llm_d_epp_request_running`（`docs/architecture/advanced/autoscaling/hpa-epp.md`），好处是不依赖每个 Pod 的 `/metrics` 被抓取。
+选哪个作为扩缩容信号，要看它是**领先**还是**滞后**：`num_requests_waiting` 只在副本已经满了之后才非零，是滞后指标——适合做"必须扩"的兜底；`num_requests_running` 与 `kv_cache_usage_perc` 随负载线性上升，可以在饱和之前触发，是领先指标；TTFT 直方图是用户体验本身，但它是结果而不是原因，并且直方图分位数在低流量时噪声很大。llm-d 的 EPP 在 Router 侧也导出汇总指标 `llm_d_epp_flow_control_queue_size`（Flow Control 队列里等待后端容量的请求数）与 `llm_d_epp_request_running`（`docs/architecture/advanced/autoscaling/hpa-epp.md`），好处是不依赖 Prometheus 逐 Pod 抓取（EPP 自己每 50 ms 读一次各 Pod 的 `/metrics`，见[《模型网关与多租户》](/model-gateway-multi-tenancy-and-quota.html)）。其中 flow control 队列只在开了 flow control、且池已饱和时才有请求，是池级信号，不分 prefill 与 decode。
 
 > [!NOTE] Java 经验参照：扩容看 CPU 利用率
 >
@@ -840,7 +846,7 @@ KServe 与 llm-d 都选择了 KEDA 作为 LLM 扩缩容的执行器：KServe `In
 
 ### 3. 完整的 ScaledObject
 
-目标是第三章那样一个 LWS（这里换成核心问题的 70B TP=4 单节点服务，`size: 1`，名字 `vllm-70b`）。三个触发器：领先指标 `num_requests_running`、滞后兜底 `num_requests_waiting`、以及一个按预测高峰的 cron。阈值的推导在第八章。
+目标是第三章那样一个 LWS（这里换成核心问题的 70B TP=4 单节点服务，`size: 1`，名字 `vllm-70b`，命名空间 `serve`；Pod 模板带 `app: vllm-llama-70b`、`variant: bf16` 两个标签，[《模型网关与多租户》](/model-gateway-multi-tenancy-and-quota.html)的 `InferencePool` 用它们选 Pod）。三个触发器：领先指标 `num_requests_running`、滞后兜底 `num_requests_waiting`、以及一个按预测高峰的 cron。阈值的推导在第八章。
 
 ```yaml title="serve/keda-scaledobject.yaml：三个触发器"
 # mini-platform/serve/keda-scaledobject.yaml
@@ -887,7 +893,7 @@ spec:
     metadata:
       serverAddress: http://prometheus-k8s.monitoring.svc:9090
       query: sum(vllm:num_requests_running{namespace="serve", model_name="llama-70b"})
-      threshold: "56"                    # 每副本 56 个在途请求 ≈ 饱和点 64 的 88%；没有 cron 触发器时取 36，见第八章
+      threshold: "56"                    # 每副本 56 个在途请求 ≈ 饱和点 64 的 88%；没有 cron 触发器时取 41，见第八章
       activationThreshold: "1"
   - type: prometheus
     name: waiting
@@ -924,7 +930,7 @@ spec:
 
 ### 5. PD 分离下的独立扩缩
 
-prefill 与 decode 的饱和信号不同：prefill 是算力受限，合适的指标是等待队列与输入 token 到达率（EPP 侧 `llm_d_epp_flow_control_queue_size`，或 prefill 副本的 `vllm:num_requests_waiting`）；decode 是并发与 KV 受限，指标是 `vllm:num_requests_running` 或 `vllm:kv_cache_usage_perc`。对象层需要两个独立的 `/scale` 目标：两个 Deployment / LWS 各挂一个 ScaledObject；`DisaggregatedSet` 用 `scaling.mode: External` 为每个角色生成 `DisaggregatedSetRoleScaler`；`LLMInferenceService` 的 `prefill.scaling` 与顶层 `scaling` 各自生成 actuator——类型注释明说"每个工作负载（decode 与 prefill）可以有自己独立的 scaling 配置，产生独立的自动扩缩容资源"。
+prefill 与 decode 的饱和信号不同：prefill 是算力受限，合适的指标是 prefill 副本自己的 `vllm:num_requests_waiting` 与输入 token 到达率（EPP 侧的 `llm_d_epp_flow_control_queue_size` 是池级的，不分角色，只能做整体需求信号）；decode 是并发与 KV 受限，指标是 `vllm:num_requests_running` 或 `vllm:kv_cache_usage_perc`。对象层需要两个独立的 `/scale` 目标：两个 Deployment / LWS 各挂一个 ScaledObject；`DisaggregatedSet` 用 `scaling.mode: External` 为每个角色生成 `DisaggregatedSetRoleScaler`；`LLMInferenceService` 的 `prefill.scaling` 与顶层 `scaling` 各自生成 actuator——类型注释明说"每个工作负载（decode 与 prefill）可以有自己独立的 scaling 配置，产生独立的自动扩缩容资源"。
 
 一个约束：xPyD 的比例不是任意的。prefill 副本产生的 KV 要能被 decode 副本吸收，NixlConnector 对 TP 比例方向有已知限制（llm-d PD guide 的警告）。实践中通常固定比例、按同一比例扩缩，或者只让一侧弹性、另一侧按容量上限配死。
 
@@ -970,27 +976,32 @@ Table: 扩缩容算例的假设
 
 ### 2. 反应式：从提前量倒推阈值
 
-扩容决策在 t 时刻做出，新副本在 t + T_signal + T_ready = t + 9 分钟就绪。这 9 分钟里并发增加 Δ = r × 9 ≈ 56。要在新副本就绪前不出现排队，触发时刻现有副本必须还有 56 个并发的余量：
+扩容决策在 t 时刻做出，新副本在 t + T_signal + T_ready = t + 9 分钟就绪。这 9 分钟里并发增加 Δ = r × 9 ≈ 56。要在新副本就绪前不出现排队，触发时刻现有副本必须还有 56 个并发的余量。HPA 什么时候触发，由阈值 τ 和默认 10% 的容忍度一起决定：每副本在途请求超过 1.1τ，也就是 D > 1.1·N·τ 时才动。两件事合起来：
 
 $$
-N \cdot C - D(t) \ge r \,(T_{\text{signal}} + T_{\text{ready}})
+N \cdot C - 1.1\,N\tau \ge r \,(T_{\text{signal}} + T_{\text{ready}})
 $$
 
-N = 2 时，`2 × 64 − D ≥ 56` → `D ≤ 72` → 每副本在途请求 ≤ 36。所以 **`vllm:num_requests_running` 的 AverageValue 阈值取 36**，约为饱和点的 56%。这个阈值下平时的 D = 100 已经算出 ceil(100 / 36) = 3 个副本，纯反应式的基线是 3 个副本而不是 2 个。用 `kv_cache_usage_perc` 表达是同一个数除以显存能放的并发：36 / 110 ≈ 0.33——注意这个换算依赖平均上下文长度，长上下文流量下 KV 会先于算力饱和，两个指标应该都挂上取大者。
+式子里的 N 是第一次触发时的副本数，也就是平时的副本数；而平时的副本数又由阈值决定：N = ceil(100 / τ)。两者要同时成立：
 
-`num_requests_waiting` 不能做主指标：它非零的时刻就是 D 已经到 128 的时刻，此后 9 分钟里每分钟多 6 个请求进队列，TTFT 直线上升。它的正确位置是兜底：阈值 4 意味着"任一副本持续有几个请求在排队"，触发后 HPA 会按比例再加副本。
+- **N = 2 不可能**：两个副本要在 D ≤ 72 时就触发，可平时的 D 就是 100。平时只留 2 个副本的纯反应式，爬升期一定排队。
+- **N = 3**：3 × 64 − 3.3τ ≥ 56 → τ ≤ 41；而 ceil(100 / 41) = 3，自洽。之后每多一个副本余量只会更大（N = 4 时在 D ≈ 180 触发，余量 76）。
+
+所以 **`vllm:num_requests_running` 的 AverageValue 阈值取 41**，约为饱和点的 64%，纯反应式的基线是 3 个副本而不是 2 个。按这个阈值逐分钟推演（第 4 节的时间轴图），3 → 8 的五次扩容分别在 20:06、20:13、20:20、20:27、20:35 做出决策，爬升期没有一分钟排队；阈值取 42 起开始出现排队。用 `kv_cache_usage_perc` 表达是同一个数除以显存能放的并发：41 / 110 ≈ 0.37——注意这个换算依赖平均上下文长度，长上下文流量下 KV 会先于算力饱和，两个指标应该都挂上取大者。
+
+`num_requests_waiting` 不能做主指标：它非零的时刻就是现有副本已经满了的时刻，此后 9 分钟里每分钟多 6 个请求进队列，TTFT 直线上升。它的正确位置是兜底：阈值 4 意味着"任一副本持续有几个请求在排队"，触发后 HPA 会按比例再加副本。
 
 ### 3. 代价：领先阈值等于峰值过配
 
-阈值 36 有个直接后果。HPA 的比例公式在峰值 D = 350 时给出 desired = ceil(350 / 36) = **10** 个副本、40 张卡，而不是 6 个副本、24 张卡。这不是参数没调好，而是反应式扩缩容的结构性代价：**为 9 分钟的就绪时间预留的 44% headroom，在稳态高峰时也被保留下来**。两个可选的缓解都不完美——把阈值抬到 58（90%）则触发时余量只剩 12 个并发、2 分钟就穿透；用 `scaleUp.policies` 限制每步最多加 4 个副本只能约束速度、不能改变 HPA 算出的目标值。
+阈值 41 有个直接后果。峰值 D = 350 时 HPA 停在 **8** 个副本（350 / (8 × 41) ≈ 1.07，落在容忍度内）、32 张卡，而不是 6 个副本、24 张卡。这不是参数没调好，而是反应式扩缩容的结构性代价：**为 9 分钟的就绪时间预留的 36% headroom，在稳态高峰时也被保留下来**。两个可选的缓解都不完美——把阈值抬到 58（90%），平时回到 2 个副本、高峰 6 个，但爬升期 20:04–20:44 之间累计约 35 分钟在排队；用 `scaleUp.policies` 限制每步最多加几个副本只能约束速度、不能改变 HPA 算出的目标值。
 
-用卡时算这笔账（每天一个 3.5 小时的高峰）：
+下面的卡时账全部用同一个口径：**多占的卡时 = (占卡副本数 − ceil(D / 64)) × 4 张卡，对时间积分**。Pod 从创建起就占着卡，所以 8 分钟的启动期也算在内。表里的数是按第 1 节的假设逐分钟推演的结果，不是实测：
 
 | 策略 | 卡时账 |
 |---|---|
-| 反应式，阈值 36 | 高峰期 10 副本而不是 6 → 多 16 张卡 × 3.5 h = 56 卡时/天<br/>平时 3 副本而不是 2 → 多 4 张卡 × 20.5 h = 82 卡时/天<br/>合计 138 卡时/天 |
-| 反应式，阈值 58 | 高峰期约 7 副本；但爬升期有约 7 分钟 waiting > 0，TTFT 劣化 |
-| 常驻 6 副本 | 高峰之外多 16 张卡 × 20.5 h = 328 卡时/天——总纲说的"浪费 16 张卡" |
+| 反应式，阈值 41 | 平时 3 副本而不是 2 → 约 77 卡时/天<br/>高峰 8 副本而不是 6 → 约 23 卡时/天<br/>爬升与回落段 → 约 12 卡时/天<br/>合计约 112 卡时/天 |
+| 反应式，阈值 58 | 平时 2 副本、高峰 6 副本，几乎不多占（约 2 卡时/天）；但爬升期累计约 35 分钟在排队，TTFT 劣化 |
+| 常驻 6 副本 | 高峰之外多 4 个副本（16 张卡 × 约 20.5 h），合计约 329 卡时/天——总纲说的"浪费 16 张卡" |
 
 Table: 三种扩缩容策略的卡时账（每天一个 3.5 小时的高峰）
 
@@ -998,8 +1009,9 @@ Table: 三种扩缩容策略的卡时账（每天一个 3.5 小时的高峰）
 
 每天固定时间的高峰是**可预测**的，可预测的负载不应该用反应式指标去追。第七章第 3 节 YAML 里的组合：
 
-- **cron 触发器**在 19:48 把期望副本抬到 6：20:00 开始爬升、20:40 到峰值，而 6 个副本在 19:48 + 9 分钟 = 19:57 就绪，比第一个额外副本被需要的时刻（D 超过 128，约 20:04）早 7 分钟。多花的是 4 个副本 × 4 张卡 × 0.2 h = 3.2 卡时/天。cron 的 `end: 23:30` 之后地板回到 `minReplicaCount: 2`，但实际缩容由 HPA 的 `scaleDown` behavior 控制。
-- **`num_requests_running` 触发器**仍然保留，负责 cron 没覆盖的意外流量，但阈值不能沿用 36：它在正常高峰里算出的 desired 是 ceil(350 / 36) = 10——**这会覆盖 cron 的 6**（HPA 取最大值）。所以在有 cron 的方案里，反应式阈值抬到接近饱和：取 **56**（88%），此时它在预期高峰内不动（350 / (6 × 56) ≈ 1.04，落在 HPA 默认 10% 的容忍度内，保持 6 个副本），只在流量超出预测 10% 以上时介入；预测失败时（只有 2 个副本、没有 cron），触发后 (2 × 64 − 2 × 56) / 6.25 ≈ 2.6 分钟负载穿过饱和点，新副本还要 9 − 2.6 ≈ 6.4 分钟才就绪，这 6.4 分钟在排队；作为"预测失败时的代价"可以接受，也可以再加一层 `num_requests_waiting` 兜底。
+- **cron 触发器**在 19:48 把期望副本抬到 6：20:00 开始爬升、20:40 到峰值。新 Pod 19:49 创建、19:57 就绪，比第一个额外副本被需要的时刻（D 超过 128，约 20:04）早 7 分钟。代价是从 19:49 起 6 个副本就占着卡，而需要的副本数要到 20:35 才涨到 6：这段多占约 8 卡时/天。cron 的 `end: 23:30` 之后地板回到 `minReplicaCount: 2`，但实际缩容由 HPA 的 `scaleDown` behavior 控制。
+- **`num_requests_running` 触发器**仍然保留，负责 cron 没覆盖的意外流量，但阈值不能沿用 41：它在正常高峰里算出的 desired 是 ceil(350 / 41) = 9——**这会覆盖 cron 的 6**（HPA 取最大值）。所以在有 cron 的方案里，反应式阈值抬到接近饱和：取 **56**（88%），此时它在预期高峰内不动（350 / (6 × 56) ≈ 1.04，落在容忍度内，保持 6 个副本），只在 D 超过 1.1 × 6 × 56 ≈ 370、即比预测高出约 6% 时介入。
+- **预测失败时**（那天 cron 没覆盖，只有 2 个副本，running 56、waiting 4、`maxReplicaCount: 6`）：running 在 D ≈ 123 时触发；新副本 9 分钟后才就绪，这期间排队一直在涨，waiting 触发器在 20:08 前就把副本抬到上限 6。之后 waiting 归零，HPA 按 running 56 在爬升途中又缩掉一个、20:33 再扩回来，又排了几分钟。整个爬升期累计约 16 分钟在排队。作为"预测失败时的代价"可以接受，但它说明 running 阈值贴近饱和时只能当兜底，不能单独承担爬升。
 - **缩容慢**：`scaleDown.stabilizationWindowSeconds: 900` 加每 5 分钟缩 1 个。稳定窗口取过去 15 分钟里最大的期望副本数，所以每一档都比负载晚 15 分钟：23:30 之后负载用 30 分钟回落，6 → 2 约在 00:14 走完，比紧跟负载缩容多留约 1.2 副本·时，即约 5 卡时/天，换来的是回落期一次二次高峰不需要再等 8 分钟。
 
 ![三种扩缩方案在同一时间轴上的对照](/img/in-post/serving-platforms-scaling-timeline.svg)
@@ -1007,18 +1019,18 @@ Table: 三种扩缩容策略的卡时账（每天一个 3.5 小时的高峰）
 **说明**：
 
 - 时间轴只画爬升（19:40–20:50）和回落（23:25–00:20）两段，中间 350 并发的平台期省略。最上面一条是第 1 节假设的并发 D。
-- 每行的虚线是按饱和点算的需要副本数 ceil(D / 64)，实线是**就绪**副本数，两者之间的色块就是多占的副本；色块面积乘 4 张卡就是那一行的卡时。
-- 反应式一行：就绪副本数跟的是 9 分钟前的 ceil(D / 36)，▲ 是 20:01 的第一次扩容决策；回落段按 HPA 默认的 5 分钟缩容稳定窗口画。
+- 每行的虚线是按饱和点算的需要副本数 ceil(D / 64)，实线是**占卡**副本数（Pod 创建起算），点线是**就绪**副本数。实线与虚线之间的色块就是多占的副本，面积乘 4 张卡就是那一行的卡时；点线始终不低于虚线，就是不排队。
+- 反应式一行：▲ 是 20:06 的第一次扩容决策，之后每 7 分钟左右加一个，到 8 个停住；回落段按 HPA 默认的 5 分钟缩容稳定窗口画。
 - 组合方案一行：19:48 的 ▲ 是 cron 触发，19:57 就绪；23:53 的 ▼ 是第一档缩容，之后 00:00、00:07、00:14 各缩一个。
 
-cron 提前量与慢缩容两项合计每天约 8 卡时的额外开销（抬高的 running 阈值在预期高峰内不增加副本），对比反应式的 138 卡时与常驻的 328 卡时。剩下的不确定性在预测本身：高峰提前、周末形态不同、营销活动——这些由[《可观测、成本与 FinOps》](/ai-platform-observability-cost-and-finops.html)的容量规划回路去修正 cron 的时间与 `desiredReplicas`。
+组合方案的两项合计每天约 13 卡时的额外开销（抬高的 running 阈值在预期高峰内不增加副本），对比纯反应式的 112 卡时与常驻的 329 卡时。剩下的不确定性在预测本身：高峰提前、周末形态不同、营销活动——这些由[《可观测、成本与 FinOps》](/ai-platform-observability-cost-and-finops.html)的容量规划回路去修正 cron 的时间与 `desiredReplicas`。
 
 ### 5. 结论
 
 | 项 | 结论 |
 |---|---|
 | 指标 | 主：cron（可预测的日高峰）<br/>辅：`vllm:num_requests_running` AverageValue（领先，意外流量）<br/>兜底：`vllm:num_requests_waiting` AverageValue（滞后，任何排队都扩）<br/>长上下文流量再挂 `vllm:kv_cache_usage_perc` |
-| 阈值 | 无 cron 的纯反应式：running ≤ C × (1 − r·(T\_signal + T\_ready) / (N·C))，本例 36/副本，代价是平时 3 副本、峰值过配到 10 副本<br/>有 cron：running 抬到 ~0.9 C（本例 56），waiting 取 4 |
+| 阈值 | 无 cron 的纯反应式：τ ≤ (N·C − r·(T\_signal + T\_ready)) / (1.1·N)，N 是平时的副本数，且要满足 N = ceil(D\_平时 / τ)；本例 N = 3、τ = 41/副本，代价是平时 3 副本、峰值 8 副本<br/>有 cron：running 抬到 ~0.9 C（本例 56），waiting 取 4 |
 | 提前多久 | cron 提前 T\_signal + T\_ready + 余量 ≈ 12 分钟；反应式的"提前"就是阈值与饱和点之间的差 ÷ 爬升速率 |
 | 不浪费 | 缩容 15 分钟稳定窗口 + 每 5 分钟 1 个；idle 时段 minReplicaCount 2 而不是 0（8 分钟冷启动不能对用户暴露） |
 
@@ -1037,7 +1049,7 @@ Table: 扩缩容结论：指标、阈值、提前多久
 | 声明式的"一个模型服务"，含路由与调度器 | 只有 Deployment + Service | KServe `InferenceService` / `LLMInferenceService` + well-known config；生成 LWS、InferencePool、EPP、HTTPRoute | 控制器与模板隐藏细节，排障要读生成物<br/>API 仍是 alpha（v1alpha1 → v1alpha2），升级有迁移成本<br/>依赖 Gateway API 与 GIE |
 | 多模型、DAG、异构后端一个进程服务 | 无 | Triton model repository、`config.pbtxt`、dynamic batching、ensemble、vLLM backend | 张量协议对 LLM 不自然<br/>vLLM 作为 backend 少一层原生能力（多节点、指标）<br/>ensemble 内阶段不能独立扩缩 |
 | Python 逻辑重、多阶段、进程间传大对象 | 无 | Ray Serve deployment 图 + `RayService`（`serveConfigV2`、`rayClusterConfig`、`upgradeStrategy`） | 多一个 Ray 控制面（head、GCS、autoscaler）<br/>升级是整集群切换<br/>三层扩缩容延迟叠加 |
-| 按引擎内部状态扩缩 | HPA 只认 CPU/内存；缩零到 v1.37 才是 beta | KEDA `ScaledObject`：prometheus / cron 触发、`AverageValue`、behavior、fallback；EPP 汇总指标 | 领先阈值 = 峰值过配<br/>滞后阈值 = 排队<br/>缩零 = 冷启动暴露给用户<br/>多一个 KEDA 与 Prometheus 依赖 |
+| 按引擎内部状态扩缩 | HPA 只认 CPU/内存；缩零在 v1.37 是 beta | KEDA `ScaledObject`：prometheus / cron 触发、`AverageValue`、behavior、fallback；EPP 汇总指标 | 领先阈值 = 峰值过配<br/>滞后阈值 = 排队<br/>缩零 = 冷启动暴露给用户<br/>多一个 KEDA 与 Prometheus 依赖 |
 | 140 GB 权重在 Pod 起来前到位 | 镜像不含权重；无原生预取 | storage-initializer（`s3://` `hf://`）、`pvc://` 直挂、`oci://` modelcar / image volume、`LocalModelCache` | 下载路径每副本重复拉<br/>PVC 依赖并行文件系统<br/>OCI 镜像巨大、版本管理复杂<br/>预热占用节点盘 |
 | 按副本组滚动升级、不中断 | Deployment 滚动按 Pod | LWS `rolloutStrategy`（`partition`、`maxSurge`）<br/>RayService `NewCluster*`<br/>KServe `canary` / `router.route.group+weight` | `maxSurge` 期间双倍 GPU<br/>`partition` 需要人工推进<br/>canary 需要网关分流 |
 
@@ -1162,10 +1174,10 @@ if __name__ == "__main__":
 - **权重路径**：pvc:// 直挂；s3:// hf:// → storage-initializer init 容器到 /mnt/models；oci:// modelcar 或 image volume；LocalModelCache 预热
 - **Triton**：model repository 目录树；config.pbtxt：platform/backend、`max_batch_size`、`instance_group`、`dynamic_batching`、`ensemble_scheduling`、`sequence_batching.iterative_sequence`、decoupled；vLLM backend 把引擎放进通用服务器
 - **Ray Serve / RayService**：deployment 图 + `autoscaling_config`；serveConfigV2 + rayClusterConfig；NewCluster / NewClusterWithIncrementalUpgrade
-- **llm-d v0.9.0**：Router = Proxy + EPP（llm-d-router）；InferencePool（GIE）；Model Server 指标约定；Kustomize recipes（不用 modelservice chart）；well-lit paths；KServe 把它包成一个 CRD
+- **llm-d v0.9.0**：Router = Proxy + EPP（llm-d-router）；InferencePool（GIE）；Model Server 指标约定；模型服务器用 Kustomize recipes 部署；well-lit paths；KServe 把它包成一个 CRD
 - **扩缩容**：CPU 无意义；领先指标 running / `kv_cache_usage_perc`，滞后指标 waiting；KEDA 生成并拥有 HPA；AverageValue 阈值按副本；缩零 = 冷启动暴露；PD 两侧各自 /scale
 - **扩容时间**：调度 + 拉镜像 + 拉权重 + 加载到显存 + 预热 ≈ 8 分钟；再加约 1 分钟信号延迟
-- **核心问题**：纯反应式阈值 36/副本（56%）→ 平时 3 副本、峰值过配到 10 副本；组合方案 cron 提前 12 分钟到 6 + running 56 + waiting 4 + 缩容慢，每天约 8 卡时额外开销 vs 纯反应式的 138 卡时与常驻的 328 卡时
+- **核心问题**：纯反应式阈值 41/副本（64%）→ 平时 3 副本、峰值过配到 8 副本；组合方案 cron 提前 12 分钟到 6 + running 56 + waiting 4 + 缩容慢，每天约 13 卡时额外开销 vs 纯反应式的 112 卡时与常驻的 329 卡时
 
 ### 2. 本篇涉及的 CRD 与源码位置
 
@@ -1206,11 +1218,11 @@ Table: 本篇涉及的 CRD 与源码位置
 
    </details>
 
-3. 就绪 8 分钟的副本，纯反应式的 running 阈值为什么只能取到饱和点的 56%？这个阈值的代价是什么，缩容侧怎么配？
+3. 就绪 8 分钟的副本，纯反应式的 running 阈值为什么只能取到饱和点的 64% 左右？这个阈值的代价是什么，缩容侧怎么配？
 
    <details markdown="1"><summary>答案</summary>
 
-   从决策到新副本就绪要 9 分钟（信号 1 分钟 + 就绪 8 分钟），这期间并发再涨 6.25 × 9 ≈ 56；2 个副本的容量是 128，触发时 D 不能超过 72，即每副本 36（饱和点 64 的 56%）。代价是这份余量在稳态也留着：平时 3 个副本而不是 2 个，高峰 ceil(350 / 36) = 10 个而不是 6 个。缩容侧用 15 分钟稳定窗口加每 5 分钟缩 1 个，因为缩错一次要再等 8 分钟。
+   从决策到新副本就绪要 9 分钟（信号 1 分钟 + 就绪 8 分钟），这期间并发再涨 6.25 × 9 ≈ 56。平时 2 个副本做不到：容量 128，要在 D ≤ 72 时就触发，可平时的 D 就是 100。平时 3 个副本时，HPA 在 D > 3.3τ 才触发（含 10% 容忍度），192 − 3.3τ ≥ 56 → τ ≤ 41，约饱和点 64 的 64%，而 ceil(100 / 41) = 3 正好自洽。代价是这份余量在稳态也留着：平时 3 个副本而不是 2 个，高峰停在 8 个而不是 6 个，按占卡口径每天多约 112 卡时。缩容侧用 15 分钟稳定窗口加每 5 分钟缩 1 个，因为缩错一次要再等 8 分钟。
 
    </details>
 
@@ -1233,4 +1245,4 @@ Table: 本篇涉及的 CRD 与源码位置
 
    </details>
 
-[^q0]: **指标**：不选 CPU（与负载几乎解耦）和 GPU 利用率（一个请求就能到 100%，不代表满载）。可预测的日高峰用定时（KEDA cron scaler）做主；意外流量用领先指标 `vllm:num_requests_running`（长上下文流量再挂 `vllm:kv_cache_usage_perc`）；`vllm:num_requests_waiting` 只在副本满了之后才非零，是滞后指标，只做兜底。这些指标经 Prometheus 由 KEDA 生成的 HPA 驱动副本对象的 `/scale`：70B TP=4 是单 Pod 4 卡，用 Deployment 或 `size: 1` 的 LeaderWorkerSet，也可以交给 KServe 的 `LLMInferenceService`（[第三章](#三leaderworkerset多-pod-一副本)、[第四章](#四kserveinferenceservice-与-llminferenceservice)、[第七章](#七扩缩容)）。**阈值**：从提前量倒推——决策到就绪共 9 分钟，这期间并发涨约 56，纯反应式的 running 阈值只能取每副本 36（饱和点 64 的 56%），代价是平时 3 个副本、高峰过配到 10 个；有 cron 时把 running 抬到 56（约 0.9 倍饱和点），waiting 取 4。**提前多久**：cron 在高峰前 12 分钟（信号 1 分钟 + 就绪 8 分钟 + 余量）把副本从 2 抬到 6；再把 8 分钟本身压短：权重用 `pvc://` 直挂或 `oci://` modelcar、`LocalModelCache` 预热到节点本地盘。**不浪费 16 张卡**：高峰过后用 15 分钟稳定窗口、每 5 分钟缩 1 个回到 2 副本，全部额外开销每天约 8 卡时，对比常驻 6 副本的 328 卡时。详见[第七章](#七扩缩容)、[第八章](#八核心问题的数值推演)。
+[^q0]: **指标**：不选 CPU（与负载几乎解耦）和 GPU 利用率（一个请求就能到 100%，不代表满载）。可预测的日高峰用定时（KEDA cron scaler）做主；意外流量用领先指标 `vllm:num_requests_running`（长上下文流量再挂 `vllm:kv_cache_usage_perc`）；`vllm:num_requests_waiting` 只在副本满了之后才非零，是滞后指标，只做兜底。这些指标经 Prometheus 由 KEDA 生成的 HPA 驱动副本对象的 `/scale`：70B TP=4 是单 Pod 4 卡，用 Deployment 或 `size: 1` 的 LeaderWorkerSet，也可以交给 KServe 的 `LLMInferenceService`（[第三章](#三leaderworkerset多-pod-一副本)、[第四章](#四kserveinferenceservice-与-llminferenceservice)、[第七章](#七扩缩容)）。**阈值**：从提前量倒推——决策到就绪共 9 分钟，这期间并发涨约 56，平时 2 个副本做不到不排队；平时 3 个副本、计入 HPA 10% 容忍度时，纯反应式的 running 阈值只能取每副本 41（饱和点 64 的 64%），代价是高峰过配到 8 个；有 cron 时把 running 抬到 56（约 0.9 倍饱和点），waiting 取 4。**提前多久**：cron 在高峰前 12 分钟（信号 1 分钟 + 就绪 8 分钟 + 余量）把副本从 2 抬到 6；再把 8 分钟本身压短：权重用 `pvc://` 直挂或 `oci://` modelcar、`LocalModelCache` 预热到节点本地盘。**不浪费 16 张卡**：高峰过后用 15 分钟稳定窗口、每 5 分钟缩 1 个回到 2 副本，全部额外开销每天约 13 卡时，对比纯反应式的 112 卡时与常驻 6 副本的 329 卡时。详见[第七章](#七扩缩容)、[第八章](#八核心问题的数值推演)。

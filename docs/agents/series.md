@@ -111,8 +111,7 @@ Facts that live in the repo are not repeated here. Read them there:
   1. intro with three `[^q0–2]` questions;
   2. `## 一、总览`: one table 篇 | 问题 | 一句话结论 | 必记, + 章节安排;
   3. `## 二、逐篇回顾`: per post 核心问题 / 结论 / 必记 / 常见误解;
-  4. `## 三、贯穿全系列的几条线` + concept table; at most one Mermaid, only for real
-     dependencies between quantities;
+  4. `## 三、贯穿全系列的几条线` + concept table;
   5. `## 四、常见误区` table;
   6. `## 五、通关自测`: A 判断与计算 10 · B 跨篇综合 5 · C 面试题 6–8 (答案要点 / 追问方向 /
      好答案与一般答案的区别) · D 掌握判据;

@@ -8,9 +8,9 @@ catalog: true
 updated: 2026-12-04
 ---
 
-月初，财务把上个月的 GPU 账单转给平台组：64 张 H100，按每卡每小时 2.5 美元折下来是 115,200 美元。附带一个问题：这些钱花得值不值？平台组打开 Grafana，能给出的数字是两个——DCGM 报的平均"GPU 利用率"50%，节点上 `nvidia.com/gpu` 的平均分配率 85%。再换一个指标，`DCGM_FI_PROF_SM_ACTIVE` 的集群平均只有 35%。三个数字之间差了几十个百分点，而没有一张看板能说清这几十个点分别去了哪里、归哪个团队、对应前八篇里的哪个机制。
+月初，财务把上个月的 GPU 账单转给平台组：64 张 H100，按每卡每小时 2.5 美元折下来是 115,200 美元。附带一个问题：这些钱花得值不值？平台组打开 Grafana，能给出的数字是两个——DCGM 报的平均"GPU 利用率"50%，节点上 `nvidia.com/gpu` 的平均分配率 85%。再换一个指标，`DCGM_FI_PROF_SM_ACTIVE` 的集群平均只有 35%。三个数字之间差了几十个百分点，而没有一张看板能说清这几十个点分别去了哪里、归哪个团队、对应前面哪一层的哪个机制。
 
-前八篇搭起来的东西——GPU Operator、Kueue、MIG 与 HAMi、RDMA 与 checkpoint 存储、Serving 平台、推理网关——每一层都在做一个取舍：隔离换利用率、排队换碎片、冷启动换常驻成本。取舍做得对不对，只有两种办法知道：看运行状态，算成本。看不见就无法改进，算不清就无法说服任何人改配额、改切分、改扩缩容参数。可观测与 FinOps 是平台的反馈回路，没有它，前八篇的机制只是一次性的配置。
+资源层与交付层搭起来的东西——GPU Operator、Kueue、MIG 与 HAMi、RDMA 与 checkpoint 存储、Serving 平台、推理网关——每一层都在做一个取舍：隔离换利用率、排队换碎片、冷启动换常驻成本。取舍做得对不对，只有两种办法知道：看运行状态，算成本。看不见就无法改进，算不清就无法说服任何人改配额、改切分、改扩缩容参数。可观测与 FinOps 是平台的反馈回路，没有它，前面各层的机制只是一次性的配置。
 
 这一层的难点不在于工具——Prometheus、Grafana、OpenTelemetry 都是现成的——而在于 AI 负载把每一个环节都扭曲了。"利用率"这个词在 GPU 上至少有三个互不相等的定义；一张卡的指标要归到一个 Pod、一个队列、一个租户，需要穿过 kubelet 的设备分配记录；推理请求的成本按 token 计而不是按次计，成本模型要从 GPU 小时换算到每百万 token；训练任务的"空转"藏在通信等待里，DCGM 的 `GPU_UTIL` 把它报成 100%。通用的云成本工具对 GPU 的支持还很薄——OpenCost v1.121.2 有 `GPUAllocation` 结构，但使用率用的是 `GR_ENGINE_ACTIVE` 而不是 `SM_ACTIVE`。
 
@@ -18,7 +18,7 @@ updated: 2026-12-04
 
 本篇要回答总纲提出的核心问题：
 
-> **一个 64 卡集群上月账单 X 元，DCGM 显示平均分配率 85%、平均 `SM_ACTIVE` 35%。这 50 个百分点的差距分别来自哪里——排队等 gang、训练的通信等待、推理的低峰空转、开发环境的长期占用？[^q0] 每一项对应本系列哪一篇的机制？[^q1]**
+> **一个 64 卡集群上月账单 X 元，监控显示平均分配率 85%、平均 `SM_ACTIVE` 35%。这 50 个百分点的差距分别来自哪里——排队等 gang、训练的通信等待、推理的低峰空转、开发环境的长期占用？[^q0] 每一项对应本系列哪一篇的机制？[^q1]**
 
 版本以 NVIDIA DCGM Exporter 4.6.0-4.8.3、vLLM v0.28.0（只用指标名）、Kueue v0.19.4、OpenCost v1.121.2、llm-d-router v0.10.0（Endpoint Picker 的指标）、Kubernetes v1.37.0 为准。kube-state-metrics、cAdvisor、Prometheus 与 OpenTelemetry 只用通行的指标名与概念，不引用其源码。GPU 单价与吞吐数字全部是标注为假设的算例，不是任何供应商的报价或实测。本篇不引用其他系列的文章；训练框架与推理引擎的内部只作为指标来源，不展开。
 
@@ -68,12 +68,12 @@ Table: 填补空缺的采集组件与数据流
 %%{init: {"flowchart": {"wrappingWidth": 300}}}%%
 %% 图：四层采集汇到同一条管线：Prometheus 出指标与告警，OpenTelemetry 出 trace 与日志，成本引擎按 label 分摊后回流到配置
 flowchart TB
-    L["<b>四层采集</b><br/>DCGM Exporter · kube-state-metrics / cAdvisor · vLLM / 训练进程 · EPP / 网关日志"]
+    L["<b>四层采集</b><br/>• 硬件：DCGM Exporter<br/>• 容器：kube-state-metrics / cAdvisor<br/>• 引擎：vLLM / 训练进程<br/>• 请求：EPP / 网关日志"]
     P["<b>Prometheus</b><br/>• agent 模式采集 → 中心存储<br/>• recording rules 算三个数"]
     O["<b>OpenTelemetry Collector</b><br/>• trace：网关 → EPP → 引擎<br/>• 日志：NCCL / XID 模式匹配"]
     G["<b>Grafana 看板</b><br/>四层同屏"]
     A["<b>Alertmanager 告警</b><br/>• XID<br/>• 队列<br/>• TTFT p95"]
-    C["<b>成本引擎（OpenCost / allocate.py）</b><br/>GPU 小时 × 单价 → 按 label / 队列分摊 → 每百万 token 成本 → 回流到配额 / 切分 / 扩缩容"]
+    C["<b>成本引擎（OpenCost / allocate.py）</b><br/>• GPU 小时 × 单价<br/>• 按 label / 队列分摊<br/>• 每百万 token 成本<br/>• 回流到配额 / 切分 / 扩缩容"]
     L --> P
     L --> O
     P --> G
@@ -82,11 +82,11 @@ flowchart TB
     O --> G
 ```
 
-四层的边界是**谁能采**：硬件层只有 DCGM 能采（它读驱动），容器层只有 kubelet 与 kube-state-metrics 能采（它们读 K8s 对象），引擎层只有引擎自己能采（队列长度、KV cache 在进程内），请求层只有网关能采（租户身份在 HTTP 头里）。任何一层都替代不了另一层，四层指标要在 Prometheus 里靠 `pod` / `namespace` 这组公共标签 join 起来——这是 DCGM Exporter 的 `--kubernetes` 映射为什么是整条链的关键一环。
+四层的边界是**谁能采**：硬件层只有 DCGM 能采（它读驱动），容器层只有 kubelet 与 kube-state-metrics 能采（它们读 K8s 对象），引擎层只有引擎自己能采（队列长度、KV cache 在进程内），请求层只有网关能采（租户身份在 HTTP 头里）。任何一层都替代不了另一层。前三层在 Prometheus 里靠 `pod` / `namespace` 这组公共标签 join 起来——这是 DCGM Exporter 的 `--kubernetes` 映射为什么是整条链的关键一环；请求层的指标不带业务 Pod 的 `pod` 标签，靠 `model_name` 接到引擎层，再按租户的 token 占比二次分摊。
 
 ### 4. 哪些数只有当时才有
 
-这一篇和前八篇有个区别：前面各层留下的是**对象**，可以 `kubectl get` 出来慢慢看；这一层处理的是**数**，而数有保质期。下面这张表按"事后还能不能补"排，它决定了可观测体系的建设顺序。
+这一篇和前面各篇有个区别：前面各层留下的是**对象**，可以 `kubectl get` 出来慢慢看；这一层处理的是**数**，而数有保质期。下面这张表按"事后还能不能补"排，它决定了可观测体系的建设顺序。
 
 | 信号 | 从哪采 | 频率与保留 | 事后还能不能补 |
 |---|---|---|---|
@@ -383,6 +383,34 @@ Prometheus 的 ServiceMonitor（dcgm-exporter Helm 的 `serviceMonitor.enabled`�
 
 指标回答"总体怎样"，trace 回答"这一个请求为什么慢"。一个推理请求的路径是网关（Envoy）→ `ext_proc` 调 EPP → EPP 选副本 → Envoy 转发到引擎 → 引擎排队、prefill、decode、流式返回。每一跳都可能是延迟的来源：网关限流排队、EPP 的调度插件耗时（`llm_d_epp_plugin_duration_seconds{extension_point,plugin_type,plugin_name}` 与 `llm_d_epp_scheduler_e2e_duration_seconds` 是它的指标面）、引擎的 `request_queue_time_seconds`。把它们对齐需要一个跨进程的 trace context：Envoy 与 EPP 支持 W3C `traceparent` 头的传播，vLLM 有 OpenTelemetry 导出（以 v0.28.0 文档为准，启动参数决定是否开启）。OpenTelemetry Collector 收三方的 span，送到 Tempo / Jaeger 一类后端，一个请求的瓦片图上就能看到三跳各占多少。
 
+```mermaid
+%% 图：一个推理请求的三跳：traceparent 把 Envoy、EPP、vLLM 的 span 串起来，每一段由哪个指标量
+sequenceDiagram
+    participant C as 客户端
+    participant E as Envoy（网关）
+    participant P as EPP（llm-d-router）
+    participant V as vLLM 副本
+    C->>E: POST /v1/chat/completions
+    Note over E: 生成或沿用 traceparent
+    E->>P: ext_proc：请求头与请求体，带 traceparent
+    Note over P: filter → scorer → picker<br/>整次调度：llm_d_epp_scheduler_e2e_duration_seconds<br/>每个插件：llm_d_epp_plugin_duration_seconds
+    P-->>E: 选中的副本地址
+    E->>V: 转发，带 traceparent
+    Note over V: 排队：vllm:request_queue_time_seconds<br/>prefill：vllm:request_prefill_time_seconds
+    V-->>E: 第一个 token
+    Note over V: TTFT：vllm:time_to_first_token_seconds<br/>从请求到达引擎算起，含排队与 prefill
+    Note over V: decode：vllm:request_decode_time_seconds<br/>逐 token 间隔：vllm:inter_token_latency_seconds
+    V-->>E: 流式返回其余 token
+    E-->>C: 流式返回
+    Note over V: 引擎内端到端：vllm:e2e_request_latency_seconds
+```
+
+**说明**：
+
+- 三方各自导出 span，靠同一个 `traceparent` 在 Collector 里拼成一棵树；指标只给每一段的分布，trace 给出某一个请求在哪一段慢。
+- vLLM 的几个时间都从请求到达引擎算起，不含网关与 EPP 那两跳；网关侧的总耗时要看 Envoy 的访问日志或它自己的 span。
+- EPP 的两个指标量的是「选副本花了多久」，不是请求在池里排队的时间；flow control 排队见[《模型网关与多租户》](/model-gateway-multi-tenancy-and-quota.html)。
+
 trace 的采样率要低（1%–5%）——每个请求一个 span 树的存储成本远高于指标；但**慢请求要全采**：tail-based sampling 在 Collector 里按"端到端超过 SLO"的条件保留。trace 与指标的关系是：指标发现 TTFT p95 越线 → trace 找到越线请求都卡在哪一跳 → 回到那一跳的指标看原因。
 
 ### 4. 日志：NCCL 与 XID 的告警
@@ -409,6 +437,14 @@ trace 的采样率要低（1%–5%）——每个请求一个 span 树的存储�
 | 全体亮度均匀但只有 40% | 通信 / 计算比高，或 kernel 小 | 引擎内部（并行策略 / 批大小），平台层只能提供 RDMA |
 
 Table: 任务级 GPU 时间线的几种形态
+
+![任务级 GPU 时间线的四种形态：rank × 时间的 SM_ACTIVE 热力图示意](/img/in-post/ai-platform-observability-cost-and-finops-timeline-shapes.svg)
+
+**说明**：
+
+- 横向看一行是一个 rank 的一生，纵向看一列是同一时刻全体 rank：前三种形态是「列」或「行」上的异常，第四种是整张图一样亮但亮度不够。
+- 竖条是全体同时停，原因在共享的东西上（存储、启动）；横条是一个 rank 拖住全体，原因在那一个节点上（链路、降频、XID）。
+- 第四种平台能做的只有确认 RDMA 生效，剩下的是并行策略与批大小，归引擎。
 
 这张图的价值是把"任务 MFU 只有 30%"从一个数字变成一种形状；形状决定该找平台还是找算法。
 
@@ -440,14 +476,14 @@ Table: 任务级 GPU 时间线的几种形态
 
 一个副本的负载—延迟曲线有一个拐点：在拐点之前加请求，TTFT 与 TPOT 几乎不变、吞吐线性上升；过了拐点，`vllm:num_requests_waiting` 开始非零、`vllm:kv_cache_usage_perc` 接近 1、TTFT 陡增。**饱和点就是拐点处的并发数或 token/s**，它是这个模型、这种硬件、这组引擎参数下的常数，用压测测一次，之后用来做两件事：
 
-- **扩缩容阈值**（[《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html)）：让 KEDA 按 `vllm:num_requests_running`（长上下文流量再挂 `kv_cache_usage_perc`）扩容，`vllm:num_requests_waiting` 只做兜底；每副本阈值由副本就绪时间内的并发涨幅倒推，例中纯反应式取饱和点 64 的 56%（36），有定时触发时抬到约九成（56）；
+- **扩缩容阈值**（[《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html)）：让 KEDA 按 `vllm:num_requests_running`（长上下文流量再挂 `kv_cache_usage_perc`）扩容，`vllm:num_requests_waiting` 只做兜底；每副本阈值由副本就绪时间内的并发涨幅倒推，例中纯反应式平时 3 个副本、阈值取饱和点 64 的 64%（41），有定时触发时抬到约九成（56）；
 - **容量规划**：需要的副本数 = 峰值 goodput 需求 / 单副本饱和点 goodput，向上取整再加冗余。
 
 饱和点随三件事变：量化（FP8 的 KV cache 更小、饱和点更高）、PD 分离（prefill 与 decode 各自的饱和点独立，第八章）、prefix cache 命中率（`vllm:prefix_cache_hits_total / queries_total` 高时 prefill 负担轻）。任何一项变了都要重测。
 
 ### 3. 从 SLO 反推容量
 
-把上面两节合起来就是容量规划的算术。以[《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html)核心问题的 70B / TP=4 服务为例（数字是假设）：单副本饱和点是 64 个在途请求（TPOT p95 触到 SLO 时的并发），晚高峰并发 350 → ceil(350 / 64) = 6 副本 → 24 张卡；平时并发 100 → 2 副本 → 8 张卡。差额 16 张卡 × 每天 20.5 小时的非高峰时段 = 328 GPU 小时/天，这就是缩容能省的钱（第七章第 4 节）；而每次扩容要 8 分钟，其间新增流量会越线——所以要提前 12 分钟触发，提前的代价是 16 张卡 × 12 分钟 ≈ 3.2 GPU 小时/天。SLO、饱和点、扩容时间、单价四个数决定了扩缩容参数，没有一个是拍脑袋的。
+把上面两节合起来就是容量规划的算术。以[《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html)核心问题的 70B / TP=4 服务为例（数字是假设）：单副本饱和点是 64 个在途请求（TPOT p95 触到 SLO 时的并发），晚高峰并发 350 → ceil(350 / 64) = 6 副本 → 24 张卡；平时并发 100 → 2 副本 → 8 张卡。差额 16 张卡 × 每天约 20.5 小时的非高峰时段 ≈ 329 GPU 小时/天，这就是缩容能省的钱（第七章第 4 节）；而每次扩容要 8 分钟，其间新增流量会越线——所以要提前 12 分钟触发；提前的代价是从 19:49 起 6 个副本就占着卡，而需要的副本数要到 20:35 才涨到 6，约 8 GPU 小时/天。SLO、饱和点、扩容时间、单价四个数决定了扩缩容参数，没有一个是拍脑袋的。
 
 ## 七、成本模型
 
@@ -585,7 +621,7 @@ $$P_{\text{GPU}}$$ 是每卡每小时单价，$$N_{\text{GPU}}$$ 是一个副本
 
 ### 1. 成本回流到配置
 
-FinOps 的"回路"指成本数据改变前八篇的参数，而不是只出一张报表：
+FinOps 的"回路"指成本数据改变前面各层的参数，而不是只出一张报表：
 
 | 观察（第三、七章的数字） | 动作 | 改的是哪篇的机制 |
 |---|---|---|
@@ -626,7 +662,7 @@ flowchart TB
 
 采购或预留的决策来自历史负载曲线的三个统计量：**A 的 p95**（多少卡在 95% 的时间里是分配出去的——这是"基础容量"，适合预留 / 自建）、**A 的峰值与 p95 的差**（突发部分，适合按需）、**`kueue_pending_workloads` 的积分**（被压抑的需求——容量不够时排队会把真实需求藏起来，规划时要把它加回去）。
 
-训练与推理的错峰是 GPU 平台特有的机会：推理的低峰（夜间）正是训练可以借卡的时段。Kueue 的 cohort 借用与抢占（[《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)）能把推理队列夜间释放的配额借给训练队列，前提是训练任务能被抢占并从 checkpoint 恢复（[《存储与 checkpoint I/O》](/storage-and-checkpoint-io.html)），且推理的扩缩容真的在夜间缩了副本（[《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html)）。做到这一步，E 的日夜周期会被填平，A 与 E 的差距缩小——这是前八篇的机制全部到位后才能出现的形状。
+训练与推理的错峰是 GPU 平台特有的机会：推理的低峰（夜间）正是训练可以借卡的时段。Kueue 的 cohort 借用与抢占（[《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)）能把推理队列夜间释放的配额借给训练队列，前提是训练任务能被抢占并从 checkpoint 恢复（[《存储与 checkpoint I/O》](/storage-and-checkpoint-io.html)），且推理的扩缩容真的在夜间缩了副本（[《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html)）。做到这一步，E 的日夜周期会被填平，A 与 E 的差距缩小——这是资源层与交付层的机制全部到位后才能出现的形状。
 
 ## 十、核心问题：50 个百分点去了哪里
 
@@ -644,7 +680,7 @@ flowchart TB
 | 测量上限（不可回收） | ~5 | memory-bound 的 decode 与小 batch 下 `SM_ACTIVE` 本来到不了 100%；`DRAM_ACTIVE` 高而 `SM_ACTIVE` 低 | 不属于任何一篇：换 `DRAM_ACTIVE` 看 decode，这部分不是浪费 |
 | **1 − A = 15 个点（没分配出去）** |  |  |  |
 | 碎片 | ~6 | 节点上 allocatable − requests 的余量之和，且这些余量凑不出任何 pending 任务的需求 | [《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)：binpack · 拓扑感知 · 队列的 flavor 划分 |
-| 隔离的坏节点 | ~3 | cordoned / tainted 节点上的 GPU 数；XID 告警后未恢复的节点 | [《容器里的 GPU》](/gpu-in-containers-driver-cuda-device-plugin.html)：驱动 · 第四章第 4 节的隔离动作 |
+| 隔离的坏节点 | ~3 | cordoned / tainted 节点上的 GPU 数；XID 告警后未恢复的节点 | [《容器里的 GPU》](/gpu-in-containers-driver-cuda-device-plugin.html)：驱动；本篇[第四章第 4 节](#4-日志nccl-与-xid-的告警)的隔离动作 |
 | 预留与配额过紧 | ~6 | `kueue_cluster_queue_nominal_quota − resource_usage` 的和大于 0 且 pending 非零 | [《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)：配额与 cohort 借用 |
 
 Table: 50 个百分点的去向与测法
@@ -661,7 +697,7 @@ Table: 50 个百分点的去向与测法
 
 **4、`1 − A` 那 15 个点里有 6 个是配额设置，不是硬件。**配额过紧的队列在账单上表现为"闲置"，在 Kueue 上表现为别的队列在排队——这两个信号要放在同一张看板上，才会被同时看到。
 
-分解完之后，每一项都成了前面某一篇的一个待办。这就是可观测层的作用：它自己不省一张卡，但它决定了前八篇的哪个开关该动。
+分解完之后，每一项都成了前面某一篇的一个待办。这就是可观测层的作用：它自己不省一张卡，但它决定了前面各层的哪个开关该动。
 
 ## 十一、代价与边界
 
@@ -1070,7 +1106,7 @@ if __name__ == "__main__":
 
 | 主题 | 要点 |
 |---|---|
-| 四层指标 | 硬件（`DCGM_FI_DEV_*` / `PROF_*`，每卡一份）· 容器 Pod（`kube_pod_*` / `kueue_*`）· 引擎（`vllm:*` / 训练约定集）· 请求（`llm_d_epp_*`，按 `fairness_id`）。四层靠 `pod` / `namespace` 标签 join；DCGM 的 `--kubernetes` 映射（kubelet pod-resources）是链条的关键一环 |
+| 四层指标 | 硬件（`DCGM_FI_DEV_*` / `PROF_*`，每卡一份）· 容器 Pod（`kube_pod_*` / `kueue_*`）· 引擎（`vllm:*` / 训练约定集）· 请求（`llm_d_epp_*`，按 `fairness_id`）。前三层靠 `pod` / `namespace` 标签 join，DCGM 的 `--kubernetes` 映射（kubelet pod-resources）是链条的关键一环；请求层靠 `model_name` 接到引擎层 |
 | `GPU_UTIL` | 只表示"有 kernel 在跑"；`SM_ACTIVE`（通用）· `TENSOR_ACTIVE`（训练 / prefill）· `DRAM_ACTIVE`（decode）才接近负载。`SM_ACTIVE` / `SM_OCCUPANCY` 在默认 CSV 中被注释，要用 `customMetrics` 全量覆盖 |
 | 三个数字 | A 分配率（kube-state-metrics 或 `count(DCGM{pod!=""})`）· U 已分配卡的 `SM_ACTIVE` 均值 · E 全部卡的均值 ≈ A × U。1 − A 是没给出去的，A − E 是给出去没算的；日夜周期 / 阶梯 / 恒定各指向一篇 |
 | 管线 | agent 模式 + 中心长期存储（成本要 13 个月）<br/>基数：Pod label allowlist、请求级标签禁止、EPP 的 1000 上限折叠为 `other`<br/>OTel trace 网关 → EPP → 引擎，tail-based 保留慢请求<br/>XID / NCCL 走日志正则 → 告警 → 自动隔离 |
@@ -1156,19 +1192,19 @@ Table: 本篇涉及的源码位置
 
    </details>
 
-4. 推理服务夜间 KV 占用 10%、`SM_ACTIVE` 20%，但 6 张卡一直分着——这类浪费归哪篇的机制？改什么？
+4. 推理服务夜间 KV 占用 10%、`SM_ACTIVE` 20%，但 6 个副本（24 张卡）一直分着——这类浪费归哪篇的机制？改什么？
 
    <details markdown="1"><summary>答案</summary>
 
-   [《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html)的扩缩容：缩容阈值与 `minReplicas` 定得太保守、或没有配缩容；改：KV < 30% 持续 15 分钟缩到 2 副本，或用定时 scaler 按日夜曲线设 minReplicas，或 PD 分离让 decode 池单独缩。
+   [《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html)的扩缩容：缩容阈值与 `minReplicas` 定得太保守、或没有配缩容；改：按 `num_requests_running` 的阈值配缩容，15 分钟稳定窗口后缩到 2 副本（8 张卡），或用 cron 触发器按日夜曲线设 minReplicas，或 PD 分离让 decode 池单独缩。
 
    </details>
 
-5. FinOps 的“可见 → 归因 → 激励”三步各需要什么数据？为什么只报总账单没用？
+5. FinOps 回路一个月走一圈：月初出什么、对账看什么、改什么、月末看什么？为什么只报总账单没用？
 
    <details markdown="1"><summary>答案</summary>
 
-   可见：每张卡每小时归到 namespace / team / model（pod label + DCGM）；归因：每笔 GPU 时间属于哪类浪费（排队、通信、空转、开发占用）；激励：按分配时间计费（让人释放）、按 `SM_ACTIVE` 出报告（让人优化）。总账单分不到人、分不到原因，没人能行动。
+   月初出账单（GPU 小时 × 单价，按团队 / 模型 / 租户分摊，靠 Pod label 与 DCGM 的 `pod` 标签）和分解表（50 个点去了哪里）；对账看闲置列、排队成本、每百万 token 成本；改的是配额（《AI 任务调度》）、切分（《GPU 共享与切分》）、扩缩容（《Serving 平台》），或采购；月末看分配率、使用率、有效利用率三个数的变化。总账单分不到人、分不到原因，没人能对应到要改的那个配置。
 
    </details>
 

@@ -1,7 +1,7 @@
 ---
 layout: slides
 title: "AI 平台工程：资源层与交付层"
-subtitle: "系列精华 · 九篇正文每篇一页：引擎的需求 → K8s 的空缺 → 平台的机制 → 代价"
+subtitle: "系列精华 · 九篇正文每篇一页图：引擎的需求 → K8s 的空缺 → 平台的机制 → 代价"
 permalink: /slides/ai-platform-engineering.html
 series: ai-platform-engineering
 date: 2026-09-22 23:30:00 +0800
@@ -11,16 +11,28 @@ theme: white
 transition: slide
 ---
 
+## 系列回答的问题
+
+> **一个 GPU 集群如何被切分、调度和喂饱？一个训好的模型如何变成一个可运维的服务？**
+
+![训练作业与推理请求两条路径：各经过哪些组件，落在哪块硬件上](/img/in-post/ai-platform-engineering-two-paths.svg){: style="max-height: 380px"}
+
+<aside class="notes" markdown="1">
+总纲的核心问题。底图：左列一个训练作业（4 Pod × 8 卡）从提交到写 checkpoint 的六步，右列一个推理请求与一次扩容的六步；下面是共用的存储，最底下是读两层指标的可观测与成本。点击图可放大。
+</aside>
+
+---
+
 ## 这个系列的一句话主张
 
 > 平台的每一个设计决定都是**被引擎的某个需求推出来的**，而**每个决定都有代价**。
 
-| Kubernetes 的假设 | AI 负载怎样违背 | 于是有了 |
+| Kubernetes 的假设 | AI 负载的现实 | 于是有了 |
 |---|---|---|
-| Pod 独立 | 32 卡训练要么全起要么都不起 | Kueue / Volcano 的 gang |
-| 资源可细分 | GPU 是不透明整数 | device plugin、MIG / HAMi、DRA |
-| 一张 overlay 网卡 | NCCL 要 RDMA | Multus、RDMA device plugin、GDR |
-| HPA 看 CPU | 推理看 KV 占用与队列 | LeaderWorkerSet、InferencePool、DCGM 映射 |
+| Pod 之间独立，逐个调度 | 训练是 W 个 Pod 强耦合 | Kueue / Volcano 的 gang、队列与配额 |
+| 资源可细分 | GPU 是整数个、有型号、有拓扑 | device plugin、DRA；MIG、时间片、HAMi |
+| 一张 overlay 网卡 | NCCL 要直接打开 RDMA 设备 | Multus、RDMA device plugin、GDR |
+| Service 轮询 + HPA 看 CPU | 副本状态在引擎内部 | LWS、KEDA 读 `vllm:*`、InferencePool 与 EPP |
 
 每篇同一个骨架：**引擎的需求 → K8s 的空缺 → 平台的机制 → 代价与边界**；每一层都填一个洞，也都挖一个新的。
 
@@ -59,24 +71,33 @@ flowchart LR
 
 ## 01 · 需求清单：原生 K8s 满足不了哪几条
 
-**训练 15 条满足 1 条、推理满足 2 条——GPU 是不透明整数**
+**训练 15 条满足 1 条、推理满足 2 条；差别在要多久**
 
-| 80 GB 卡 × 0.92 可用 | 权重 | 留给 KV |
-|---|---|---|
-| 7B | 14 GB | 约 60 GB |
-| 30B | 60 GB | 约 14 GB |
+![训练与推理要多久：32 卡训练整段占用，推理副本随负载升降](/img/in-post/ai-platform-engine-requirements-and-architecture-how-long.svg){: style="max-height: 440px"}
 
 <aside class="notes" markdown="1">
 原文 /ai-platform-engine-requirements-and-architecture.html。
-结论原文：训练 15 条原生满足 **1 条**、推理 15 条满足 **2 条**；空缺分**缺插件、缺概念、缺信号**三种；训练卡在调度与网络，推理卡在扩缩容与路由，唯一共同的空缺是「**GPU 是不透明整数**」；平台分资源层与交付层，分界线是「Pod 能跑了」。
+结论原文：训练 15 条原生满足 **1 条**、推理 15 条满足 **2 条**；空缺分**缺插件、缺概念、缺信号**三种；训练卡在调度与网络，推理卡在扩缩容与路由，共同的空缺有三组：**GPU 是不透明整数**、存储只有接口、交付与成本信号；平台分资源层与交付层，分界线是「Pod 能跑了」。
 </aside>
+
+<!-- v -->
+
+
+### 组件装在哪、属于哪一层
+
+![平台机制全局图：组件装在哪、属于哪一层](/img/in-post/ai-platform-engine-requirements-and-architecture-two-layers.svg){: style="max-height: 480px"}
 
 <!-- v -->
 
 
 ### 要点
 
-- 扩容一个副本 5–10 分钟（拉镜像 + 加载权重 + 预热；《Serving 平台》的例子取 8 分钟）——《Serving 平台》扩缩容的全部难点
+扩容一个副本 5–10 分钟（拉镜像 + 加载权重 + 预热；《Serving 平台》的例子取 8 分钟）。
+
+| 80 GB 卡 × 0.92 可用 | 权重 | 留给 KV |
+|---|---|---|
+| 7B | 14 GB | 约 60 GB |
+| 30B | 60 GB | 约 14 GB |
 
 <!-- v -->
 
@@ -104,12 +125,7 @@ flowchart LR
 
 **向后兼容无条件；forward 只有数据中心 GPU + cuda-compat**
 
-| 问题 | 答案 |
-|---|---|
-| 驱动 580 + CUDA 13.1 镜像 + 调用 13.1 新 API | 能跑（minor version 规则），新 API 那一处报 36 |
-| 驱动 570 + CUDA 13.1 镜像 | 13.x 基线是 580.65.06——不行，除非数据中心卡 + cuda-compat |
-| 基线 | 12.x ≥ 525.60.13；13.x ≥ 580.65.06 |
-| 错误码 | 35 驱动太旧 / 36 API 不支持 / 222 PTX 版本 |
+![核心问题的四种情形：容器里生效的是哪一份 libcuda，决定能不能跑](/img/in-post/gpu-in-containers-three-combinations.svg){: style="max-height: 440px"}
 
 <aside class="notes" markdown="1">
 原文 /gpu-in-containers-driver-cuda-device-plugin.html。
@@ -119,10 +135,29 @@ flowchart LR
 <!-- v -->
 
 
+### 三种组合与基线
+
+| 问题 | 答案 |
+|---|---|
+| 驱动 580 + CUDA 13.1 镜像 + 调用 13.1 新 API | 能跑（minor version 规则），新 API 那一处报 36 |
+| 驱动 570 + CUDA 13.1 镜像 | 13.x 基线是 580.65.06——不行，除非数据中心卡 + cuda-compat |
+| 基线 | 12.x ≥ 525.60.13；13.x ≥ 580.65.06 |
+| 错误码 | 35 驱动太旧 / 36 API 不支持 / 222 PTX 版本 |
+
+<!-- v -->
+
+
 ### 要点
 
 - device plugin **只计数、无属性、不跨 Pod 共享**；DRA（`resource.k8s.io/v1`，GA）才有属性与共享
 - 10 GB 镜像冷拉 1–2 分钟
+
+<!-- v -->
+
+
+### 一次 `nvidia.com/gpu: 1` 请求经过的组件
+
+![平台机制全局图：一次 nvidia.com/gpu: 1 请求在一台 GPU 节点上经过的组件](/img/in-post/gpu-in-containers-platform-four-layers.svg){: style="max-height: 480px"}
 
 <!-- v -->
 
@@ -137,6 +172,18 @@ flowchart LR
 
 **时间片无隔离、HAMi 故障域整卡、MIG 硬隔离但刚性——训练不切**
 
+![同一张 A100 40 GB 上的四种共享做法：时间片、MPS、MIG、HAMi 各把什么切开](/img/in-post/gpu-sharing-and-partitioning-mig-mps-hami-four-schemes.svg){: style="max-height: 440px"}
+
+<aside class="notes" markdown="1">
+原文 /gpu-sharing-and-partitioning-mig-mps-hami.html。
+结论原文：K8s 侧都是让一张卡上报成 N 个逻辑设备（时间片与 MPS 上报 N 个，MIG 每个 GI 一个），HAMi 在时间片之上加显存与算力配额——**时间片无隔离、HAMi 软件隔离但故障域整卡、MIG 连 Xid 都隔离但几何刚性**；训练不切。
+</aside>
+
+<!-- v -->
+
+
+### 四种方式对照
+
 | 方式 | 算力隔离 | 显存隔离 | 故障域 | 弹性 |
 |---|---|---|---|---|
 | 时间片 | 无 | 无（OOM 蔓延） | 整卡 | 任意 N |
@@ -144,29 +191,22 @@ flowchart LR
 | HAMi | 软（拦截 kernel） | 软（拦截 `cudaMalloc`，不切带宽与 L2） | 整卡 | `deviceSplitCount` 默认 10 |
 | MIG | 硬 | 硬 | slice（Xid 隔离） | 几何刚性 |
 
-<aside class="notes" markdown="1">
-原文 /gpu-sharing-and-partitioning-mig-mps-hami.html。
-结论原文：K8s 侧都是让一张卡上报成 N 个逻辑设备（时间片与 MPS 复制 N 份，MIG 每个 GI 一个），HAMi 在时间片之上加显存与算力配额——**时间片无隔离、HAMi 软件隔离但故障域整卡、MIG 连 Xid 都隔离但几何刚性**；训练不切。
-</aside>
-
 <!-- v -->
 
 
 ### 要点
 
-- A100：7 个计算 slice、8 个显存 slice；`3g.20gb` = 3/7 算力 + 4/8 带宽；`3g.20gb × 2` 已用尽 8 个显存 slice——**塞不进 `1g.5gb`**，浪费 1 个计算 slice
+- A100：7 个计算 slice、8 个显存 slice；`3g.20gb` = 3/7 算力 + 4/8 带宽；`3g.20gb × 2` 已用尽 8 个显存 slice——**塞不进 `1g.5gb`**，位置 3 的计算 slice 浪费
+
+![A100 40 GB 的 MIG 几何](/img/in-post/gpu-sharing-and-partitioning-mig-mps-hami-mig-geometry.svg){: style="max-height: 380px"}
 
 ---
 
 ## 04 · AI 任务调度：gang、队列与借用
 
-**gang 只能在调度 / 准入层做——已起的 Pod 占卡等同伴**
+**默认值下 Volcano 与 Kueue 借了不还、Slurm 不借**
 
-| A、B 各 16 卡配额，A 提交 32 卡，B 空闲 | 结果 |
-|---|---|
-| Volcano | 借 B 的 16 卡起；B 回来时默认 actions 不含 `reclaim`——不还 |
-| Kueue | cohort 借用起；默认 `reclaimWithinCohort: Never`——不还 |
-| Slurm | 排队等 A 自己的配额 |
+![A、B 各 16 卡配额时 32 卡任务 T 的借用与回收：Volcano、Kueue、Slurm](/img/in-post/ai-job-scheduling-gang-queue-topology-borrow-reclaim.svg){: style="max-height: 440px"}
 
 <aside class="notes" markdown="1">
 原文 /ai-job-scheduling-gang-queue-topology.html。
@@ -176,10 +216,28 @@ flowchart LR
 <!-- v -->
 
 
+### 三个系统对照
+
+| A、B 各 16 卡配额，A 提交 32 卡，B 空闲 | 结果 |
+|---|---|
+| Volcano | 借 B 的 16 卡起；B 回来时默认 actions 不含 `reclaim`——不还 |
+| Kueue | cohort 借用起；默认 `reclaimWithinCohort: Never`——不还 |
+| Slurm | 不借：`GrpTRES` 是硬配额，32 > 16，T 一直 Pending |
+
+<!-- v -->
+
+
+### 两条路线在控制面里先后经过谁
+
+![Kueue 路线与 Volcano 路线：同一个作业在控制面里先后经过谁](/img/in-post/ai-job-scheduling-gang-queue-topology-two-routes.svg){: style="max-height: 480px"}
+
+<!-- v -->
+
+
 ### 要点
 
 - Volcano：`guarantee ≤ deserved ≤ capability`；Kueue：`nominalQuota` / `borrowingLimit` / `lendingLimit` + 三个抢占开关
-- 抢占代价 $$N_{gpu} \times (T_{since\_ckpt} + T_{restart})$$；3/4 死锁：两个任务各占几台整机等对方
+- 抢占代价 $$N_{gpu} \times (T_{since\_ckpt} + T_{restart})$$；4 个 Pod 起了 3 个就占着 24 张卡等同伴，两个这样的任务就是死锁
 
 ---
 
@@ -187,16 +245,26 @@ flowchart LR
 
 **容器 nccl-tests 只有裸机 1/3——三层任一缺项都不报错**
 
-| 谁 | 给容器什么 |
-|---|---|
-| Multus | 第二张网卡 |
-| RDMA device plugin | `/dev/infiniband` |
-| `IPC_LOCK` + peermem / DMA-BUF | GPUDirect RDMA |
+![带宽只有裸机三分之一时 NCCL 走的是哪条路](/img/in-post/rdma-networking-in-containers-one-third-bandwidth.svg){: style="max-height: 440px"}
 
 <aside class="notes" markdown="1">
 原文 /rdma-networking-in-containers.html。
 结论原文：容器里 `nccl-tests` 只有裸机三分之一——Pod 网络、device plugin、NCCL 环境变量三层任一缺项都**不报错**；Multus 给第二张网卡、RDMA device plugin 给 `/dev/infiniband`、`IPC_LOCK` 与 peermem / DMA-BUF 给 GDR。
 </aside>
+
+<!-- v -->
+
+
+### 谁给的、谁装的
+
+![Pod 里的四样东西各由谁给、这些组件各由谁装](/img/in-post/rdma-networking-in-containers-who-provides-who-installs.svg){: style="max-height: 480px"}
+
+<!-- v -->
+
+
+### 物理视图：两张网卡各接到哪
+
+![RDMA 进容器的全局图：Pod 里的两张网卡和 uverbs 设备各接到节点的哪块硬件](/img/in-post/rdma-networking-in-containers-platform-overview.svg){: style="max-height: 480px"}
 
 <!-- v -->
 
@@ -218,10 +286,7 @@ flowchart LR
 
 **分片 + 异步把写带宽需求从 16.7 降到 0.56 GB/s**
 
-| checkpoint I/O：70B、14 字节 / 参数 ≈ 1 TB | 带宽 |
-|---|---|
-| 30 分钟一次、同步 1 分钟写完 | 聚合 **16.7 GB/s**、每节点 2.1、每 rank 260 MB/s |
-| 异步 | **0.56 GB/s**；代价每节点约 125 GB pinned 内存 |
+![checkpoint 的聚合写带宽，以及分片把它摊给谁](/img/in-post/storage-and-checkpoint-io-write-bandwidth.svg){: style="max-height: 440px"}
 
 <aside class="notes" markdown="1">
 原文 /storage-and-checkpoint-io.html。
@@ -231,9 +296,26 @@ flowchart LR
 <!-- v -->
 
 
+### 带宽的算术
+
+| checkpoint I/O：70B、14 字节 / 参数 ≈ 1 TB | 带宽 |
+|---|---|
+| 30 分钟一次、同步 1 分钟写完 | 聚合 **16.7 GB/s**、每节点 2.1、每 rank 260 MB/s |
+| 异步 | **0.56 GB/s**；代价每节点约 125 GB pinned 内存 |
+
+<!-- v -->
+
+
 ### 要点
 
 - 70B BF16 权重 140 GB：1 GB/s 两分多钟；分发顺序本地 NVMe 缓存 → P2P → 权重进镜像
+
+<!-- v -->
+
+
+### 三条路径：数据集读、checkpoint 写、权重读
+
+![存储这一层的全局图：数据集读、checkpoint 写、权重读三条路径](/img/in-post/storage-and-checkpoint-io-platform-overview.svg){: style="max-height: 480px"}
 
 <!-- v -->
 
@@ -248,17 +330,24 @@ flowchart LR
 
 **领先指标是 running 与 KV 占用；反应式阈值 = 峰值过配**
 
-| TP=4 的 70B，晚高峰 2 → 6 副本，就绪 8 分钟 | 结果 |
-|---|---|
-| 反应式阈值 36 / 副本（饱和点 64 的 56%） | 平时 3 副本而非 2、峰值 **10 副本**而非 6，多 138 卡时 / 天 |
-| cron 提前 12 分钟 + running 56 + waiting 4 + 缩容 15 分钟窗口 | ≈ **8 卡时 / 天** |
-| 常驻 6 副本 | 328 卡时 / 天 |
-| 信号延迟 | 约 1 分钟 |
+![三种扩缩方案在同一时间轴上的对照](/img/in-post/serving-platforms-scaling-timeline.svg){: style="max-height: 440px"}
 
 <aside class="notes" markdown="1">
 原文 /serving-platforms-kserve-triton-ray-serve-llm-d.html。
-结论原文：CPU 无意义；**领先指标 `num_requests_running` / `kv_cache_usage_perc`**，`waiting` 只兜底；**纯反应式阈值 = 峰值过配**（为 9 分钟就绪预留的 headroom 在稳态也被保留）；可预测的高峰用 cron 提前。
+结论原文：CPU 无意义；**领先指标 `num_requests_running` / `kv_cache_usage_perc`**，`waiting` 只兜底；**纯反应式阈值 = 峰值过配**（为 9 分钟就绪预留的 36% headroom 在稳态也被保留）；可预测的高峰用 cron 提前。
 </aside>
+
+<!-- v -->
+
+
+### 三种方案的代价
+
+| TP=4 的 70B，晚高峰 2 → 6 副本，就绪 8 分钟 | 结果 |
+|---|---|
+| 纯反应式阈值 41 / 副本（饱和点 64 的 64%） | 平时 3 副本而非 2、峰值 **8 副本**而非 6，多约 112 卡时 / 天 |
+| cron 提前 12 分钟 + running 56 + waiting 4 + 缩容 15 分钟窗口 | ≈ **13 卡时 / 天** |
+| 常驻 6 副本 | 约 329 卡时 / 天 |
+| 信号延迟 | 约 1 分钟 |
 
 <!-- v -->
 
@@ -266,6 +355,8 @@ flowchart LR
 ### 要点
 
 - 从 InferenceService（KServe）到 LeaderWorkerSet（多卡一个副本）到 llm-d（InferencePool + EPP）
+
+![交付层的控制面、副本形态与扩缩容回路](/img/in-post/serving-platforms-delivery-layer.svg){: style="max-height: 420px"}
 
 <!-- v -->
 
@@ -280,16 +371,30 @@ flowchart LR
 
 **EPP 严格优先、同级轮询、无权重公平**
 
-| 量 | 数 |
-|---|---|
-| EPP 打分权重（本篇配置） | 前缀亲和 3、队列 2、KV 2、LoRA 1；每 50 ms 抓一次 `/metrics` |
-| 64 会话 × 8k 对 4 副本 × 160k | 前缀亲和让 TTFT 从 0.5 s 级到几十 ms |
-| TPM 预扣 | 输入估算 + min(max_completion_tokens, 上限) |
+![两个租户同时打满：能不能进、先服务谁、排到哪个副本](/img/in-post/model-gateway-two-tenants.svg){: style="max-height: 440px"}
 
 <aside class="notes" markdown="1">
 原文 /model-gateway-multi-tenancy-and-quota.html。
-结论原文：外层按 RPM / TPM / 并发 429，内层 EPP 按 priority **严格优先、同级 round-robin，无按权重公平**；选副本与租户无关；配额是 token + 并发 + RPM，GPU 时间只做内部成本。
+结论原文：外层认证层按 RPM / TPM / 并发 429，内层 EPP 按 priority **严格优先、同级 round-robin，无按权重公平**；选副本与租户无关；配额是 token + 并发 + RPM，GPU 时间只做内部成本。
 </aside>
+
+<!-- v -->
+
+
+### 关键数字
+
+| 量 | 数 |
+|---|---|
+| EPP 打分权重（本篇配置） | 前缀亲和 3、队列 2、KV 2、LoRA 1；每 50 ms 抓一次 `/metrics` |
+| 64 会话 × 8k 对 4 副本 × 约 46 万 | 前缀亲和让 TTFT 从 0.5 s 级到几十 ms |
+| TPM 预扣 | 输入估算 + min(max_completion_tokens, 上限) |
+
+<!-- v -->
+
+
+### 一次请求走过网关
+
+![一次请求走过模型网关：Envoy 在数据路径上，EPP 在旁路](/img/in-post/model-gateway-request-path.svg){: style="max-height: 480px"}
 
 <!-- v -->
 
@@ -304,6 +409,18 @@ flowchart LR
 
 **`GPU_UTIL` 只表示「有 kernel 在跑」——自旋也算 100%**
 
+![50 个百分点的去向：从有效利用率 35 到 100 的瀑布](/img/in-post/ai-platform-observability-cost-and-finops-fifty-points.svg){: style="max-height: 440px"}
+
+<aside class="notes" markdown="1">
+原文 /ai-platform-observability-cost-and-finops.html。
+结论原文：分配率 A = 85%、有效利用率 E = 35%（已分配卡上的 `SM_ACTIVE` U ≈ 41%），$$E \approx A \times U$$；前三层指标靠 `pod` / `namespace` join，请求层靠 `model_name` 接到引擎层；**`GPU_UTIL` 只表示「有 kernel 在跑」**（NCCL 自旋也是 100%）；**按分配计费让闲置有主**。
+</aside>
+
+<!-- v -->
+
+
+### 50 个点的去向
+
 | 50 个点 | 去向 | 对应篇 |
 |---|---|---|
 | ~15 | 推理低峰 | 07 · 03 |
@@ -314,17 +431,20 @@ flowchart LR
 | ~2 | 冷启动 | 02 · 06 · 07 |
 | ~5 | 测量上限 | — |
 
-<aside class="notes" markdown="1">
-原文 /ai-platform-observability-cost-and-finops.html。
-结论原文：分配率 A = 85%、有效利用率 E = 35%（已分配卡上的 `SM_ACTIVE` U ≈ 41%），$$E \approx A \times U$$；四层指标靠 `pod` / `namespace` join；**`GPU_UTIL` 只表示「有 kernel 在跑」**（NCCL 自旋也是 100%）；**按分配计费让闲置有主**。
-</aside>
-
 <!-- v -->
 
 
 ### 要点
 
 - 每百万 token 成本：U 从 100% 到 40% 贵 2.5 倍（1.39 → 3.47 美元）
+
+![分配率、GPU_UTIL、SM_ACTIVE、TENSOR_ACTIVE 的逐级差距](/img/in-post/ai-platform-observability-cost-and-finops-utilization-levels.svg){: style="max-height: 400px"}
+
+---
+
+## 贯穿线：GPU 是不透明整数，同一个洞贯穿五篇
+
+![GPU 是不透明整数：节点对象里的一个整数，五篇各自的补法](/img/in-post/ai-platform-engineering-series-recap-opaque-integer.svg){: style="max-height: 480px"}
 
 ---
 
@@ -334,7 +454,7 @@ flowchart LR
 |---|---|---|
 | GPU 是不透明整数 | device plugin | 无属性、不共享 → DRA |
 | 一张卡太大 | MIG / HAMi / 时间片 | 几何刚性 / 故障域整卡 / OOM 蔓延 |
-| Pod 独立 | gang（Kueue / Volcano） | 借了不还、3/4 死锁 |
+| Pod 独立 | gang（Kueue / Volcano） | 借了不还；3/4 起来就占卡等同伴 |
 | overlay 网卡 | Multus + RDMA plugin | 三层任一缺项静默回落 |
 | HPA 看 CPU | KV / running 指标 + cron | 反应式过配 |
 | 一个模型一个服务 | 网关 + EPP | 无加权公平 |
@@ -349,7 +469,7 @@ flowchart LR
 | 永久 | 账单 | 对账要 13 个月，告警只要几小时 |
 | 跨节点 | etcd 里的队列与服务定义、共享存储上的权重与 checkpoint | — |
 | 节点 | 驱动、MIG 几何、CDI spec、MPS daemon | 驱动升级打断训练；改 MIG 要先清空卡 |
-| Pod | 容器里的库、显存里的权重与 KV、NCCL 选的路 | 冷启动就是这四样要重建 |
+| Pod | 容器里的库、显存里的权重与 KV、NCCL 选的路 | 冷启动要重建显存里的权重、编译产物、空 KV 池；节点没缓存还要现拉镜像和权重 |
 | 请求 | 路由决定、配额预扣、一次采样 | 不在当场记下就永远没有 |
 
 **排障第一问：这两样东西在不在同一档？**
@@ -396,7 +516,7 @@ flowchart LR
 | 04 | guarantee ≤ deserved ≤ capability；默认借了不还 |
 | 05 | `NCCL_DEBUG=INFO`；`NCCL_NET_GDR_LEVEL` 默认 `PXB` |
 | 06 | 同步 16.7 GB/s vs 异步 0.56 |
-| 07 | 阈值 36 → 10 副本；cron 8 卡时 vs 常驻 328 |
+| 07 | 阈值 41 → 8 副本、约 112 卡时；组合 13 卡时 vs 常驻约 329 |
 | 08 | 打分 3 / 2 / 2 / 1；每 50 ms |
 | 09 | E ≈ A × U；U 40% 贵 2.5 倍 |
 
@@ -404,7 +524,8 @@ flowchart LR
 
 ## 下一步
 
-- **往下**：《大规模训练》——32 卡任务在 Pod 里跑的是什么；《通信与互联》——RDMA 进容器之后的 NCCL
-- **往旁**：《vLLM 源码》——被扩缩容的那个副本内部；《Python 在 AI-Infra》的《类型系统（上）》——镜像怎么分层
-- **应用侧**：《生产与运维》——网关之上的应用层限流与降级
-- 原文总纲：`/ai-platform-engineering.html`；通关自测在系列总结
+- **引擎内部**：《大规模训练工程》——并行策略与 checkpoint 格式；《大模型推理系统揭秘》——请求调度、KV cache、PD 分离在引擎内
+- **通信与网络协议**：《通信与互联》——NCCL 的算法与 channel、RDMA verbs、IB 与 RoCE
+- **GPU 硬件与 kernel**：《GPU Kernel 工程》——SM、显存层次、kernel 性能
+- **应用层**：RAG、Agent、prompt 管理在网关之上，见《AI 应用工程师学习地图》
+- 本系列在《AI-Infra 工程师学习地图》上是 L5；通关自测在系列总结
