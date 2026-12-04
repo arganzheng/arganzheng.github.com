@@ -95,7 +95,7 @@ flowchart LR
 
 <aside class="notes" markdown="1">
 原文 /rl-programming-model-and-sample-path.html。
-要点：单控制器只写算法，worker 组各自 SPMD，形态只是 worker 组到资源池的映射，换形态不改算法代码。样本以键值存在 TransferQueue，键是 `{uid}_{session_id}_{index}`；`ReplayBuffer` 以 GRPO 组为单位取样，组状态 pending → running → finished / failure。分发模式 `ONE_TO_ALL` / `DP_COMPUTE` / `RANK_ZERO`。driver 只读回结果列，用来改名、算优势和指标；模型输入由 worker 自己取。
+要点分两半。前半（谁指挥）：单控制器只写算法，worker 组各自 SPMD，形态只是 worker 组到资源池的映射，换形态不改算法代码；代价是每次调用的参数和返回值经过控制器，样本随调用走就要在控制器上进出好几遍。后半（数据怎么走）接这个代价：样本以键值存在 TransferQueue，键是 `{uid}_{session_id}_{index}`；`ReplayBuffer` 以 GRPO 组为单位取样，组状态 pending → running → finished / failure。分发模式 `ONE_TO_ALL` / `DP_COMPUTE` / `RANK_ZERO`。driver 只读回结果列，用来改名、算优势和指标；模型输入由 worker 自己取。
 8B 推理场景：8192 条 × 8K token，每条 token id 32 KB；同步 ① 字节少（几百 MB 到几 GB），但它是控制流的同步点——两道同步的墙里的第一道。
 </aside>
 
