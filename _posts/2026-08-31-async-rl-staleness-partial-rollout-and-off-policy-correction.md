@@ -375,7 +375,7 @@ wait 策略不在这里丢组，而是在取样时检查在飞的组：有组的
 
 ### 2. 补发与预热
 
-淘汰一个组就要补发一个 prompt 让生成侧补上，否则缓冲会空。verl 的 `refill_fn` 由训练器注入、按需从流式 dataloader（`data.gen_batch_size`）取 prompt 提交给 agent loop。开训前先投 `num_warmup_batches` 个 batch 的 prompt（默认 1）让缓冲有存货——预热的量决定第一步的等待与初始 staleness：投得多，训练器第一步不用等，但这些样本都是版本 0 生成的、会被后面几步陆续用掉、staleness 逐步升到 warmup 的批数。
+淘汰一个组就要补发一个 prompt 让生成侧补上，否则缓冲会空。verl 的 `refill_fn` 由训练器注入、按需从流式 dataloader 取 prompt（`data.gen_batch_size`，异步模式下固定为 1，补几个取几个） 提交给 agent loop。开训前先投 `num_warmup_batches` 个 batch 的 prompt（默认 1）让缓冲有存货——预热的量决定第一步的等待与初始 staleness：投得多，训练器第一步不用等，但这些样本都是版本 0 生成的、会被后面几步陆续用掉、staleness 逐步升到 warmup 的批数。
 
 ### 3. 顺序效应
 

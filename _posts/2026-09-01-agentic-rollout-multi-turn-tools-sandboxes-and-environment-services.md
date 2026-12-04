@@ -419,40 +419,25 @@ Table: Agent rollout 各组件在 verl 源码中的落点
 ```mermaid
 %% 图：一条轨迹在 verl v1 里的路：中间的循环是 Agent 特有的部分
 flowchart TB
-    subgraph D1["driver 进程：提交 prompt"]
-        direction TB
-        T["trainer._add_batch_to_generate"] --> M["AgentLoopManagerTQ 取 prompt"]
-    end
+    T["driver：trainer._add_batch_to_generate"] --> M["driver：AgentLoopManagerTQ 取 prompt"] --> G
     subgraph W["AgentLoopWorkerTQ（CPU 侧 Ray actor）：每条轨迹一个 AgentLoopBase.run() 协程"]
         direction TB
         G["轮 i：llm_client.generate(prompt_ids)"]
         P["tool_parser 解析"]
         A["追加 token（continuous token builder）"]
         R["结束：tool.calc_reward / reward loop → AgentLoopOutput（带每段的版本、logprob）"]
+        Q["写 TransferQueue：key {uid}_{session}_{index}，tag status=success"]
     end
-    subgraph V["GPU 侧：推理实例（含 KV 池）"]
-        direction TB
-        S["AsyncLLMServer"] --> E["vLLM engine（前缀缓存命中与否）"]
-    end
-    subgraph SB["沙箱 / 工具服务（CPU 集群）"]
-        X["tool.execute（沙箱服务 HTTP）"]
-    end
-    subgraph TQ["TransferQueue"]
-        direction TB
-        Q["写 TransferQueue：key {uid}_{session}_{index}，tag status=success"] --> F["组内 G 条都结束：组 uid 的 tag 置 status=finished"]
-    end
-    subgraph D2["driver 进程：取样与训练"]
-        direction TB
-        B["ReplayBuffer 看到组终态"] --> TR["trainer 取 batch → 训练"]
-    end
-    M --> G
+    S["GPU 侧推理实例：AsyncLLMServer → vLLM engine（前缀缓存命中与否）"]
+    X["沙箱 / 工具服务（CPU 集群）：tool.execute 经 HTTP 调用"]
     G -->|粘性| S
-    E --> P
-    P -->|有工具调用| X --> A
+    S --> P
+    P -->|有工具调用| X
+    X --> A
     A -->|下一轮| G
     P -->|无工具调用 / 到轮数上限| R
     R --> Q
-    F --> B
+    Q --> F["组内 G 条都结束：组 uid 的 tag 置 status=finished"] --> B["driver：ReplayBuffer 看到组终态"] --> TR["driver：trainer 取 batch → 训练"]
 ```
 
 与单轮 RL 唯一不同的是图中间那个循环——推理引擎、缓冲、训练器都不知道这是 Agent 轨迹。这是 agent loop 抽象的价值：**Agent RL 对基础设施的新要求全部落在 rollout 一侧**，形态（[《系统形态》](/rl-system-topologies-colocate-disaggregate-async.html)）、显存（[《共置》](/colocated-trainer-and-rollout-engine-memory-handoff.html)）、同步（[《权重同步》](/weight-sync-from-training-shards-to-inference-shards.html)）、异步（[《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)）的机制原样适用。

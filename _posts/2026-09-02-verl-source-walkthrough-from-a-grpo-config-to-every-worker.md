@@ -504,7 +504,7 @@ ReplayBuffer.sample(global_steps, partition_id, batch_size)
 ReplayBufferAsync 覆盖：_stale_terminal_keys（drop）· _has_enough_samples（wait 策略：有在飞组到阈值就阻塞）
 ```
 
-`refill_fn` 是 trainer 注入的 `_add_prompts_to_generate(n)`：`_next_train_batch(n)` 从流式 dataloader（`data.gen_batch_size` 一批）取够 n 个 prompt → `_submit_batch_to_rollout(batch)` 在 TransferQueue 登记 `pending` 标签 → `agent_loop_manager.generate_sequences(batch)`。`_add_batch_to_generate()` 走同一条路，在每个 `step()` 开头投一整批（`train_batch_size` 个 prompt）：sync 模式下 `sample` 等它们全部终态；async 模式下 `on_train_begin` 还先投 `num_warmup_batches` 批，被淘汰的组靠 `refill_fn` 补发——**同一份 `sample()`，两种节律**。
+`refill_fn` 是 trainer 注入的 `_add_prompts_to_generate(n)`：`_next_train_batch(n)` 从流式 dataloader 取够 n 个 prompt（`data.gen_batch_size` 在非 sync 模式下被 `_create_dataloader` 改成 1） → `_submit_batch_to_rollout(batch)` 在 TransferQueue 登记 `pending` 标签 → `agent_loop_manager.generate_sequences(batch)`。`_add_batch_to_generate()` 走同一条路，在每个 `step()` 开头投一整批（`train_batch_size` 个 prompt）：sync 模式下 `sample` 等它们全部终态；async 模式下 `on_train_begin` 还先投 `num_warmup_batches` 批，被淘汰的组靠 `refill_fn` 补发——**同一份 `sample()`，两种节律**。
 
 ### 3. agent loop 在 v1 里
 

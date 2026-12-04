@@ -8,7 +8,7 @@ catalog: true
 updated: 2026-12-04
 ---
 
-[《负载画像》](/rl-step-anatomy-rollout-reward-train.html)算出的三段时间——生成 602 秒（其中长尾 196 秒）、前向 72 秒、训练 136 秒——是在"64 张卡先全部做生成、再全部做训练"的前提下算的。这只是三种可能之一。同样 64 张卡，也可以 46 张只做生成、18 张只做训练，两边同时跑；还可以更进一步，让训练不等生成、生成不等训练，各自按自己的节奏走。三种安排下，一步的墙钟分别是 **810 秒、约 750 秒、约 610 秒**，全步 MFU 分别是 **13%、14%、17%**——差别看起来不大，但那是因为《负载画像》的长尾假设（$$L_{max} / \bar L = 4$$）相当温和。把长尾放到推理模型训练里常见的程度，或者把 Agent 环境的等待加进来，第三种安排会比第一种快两到三倍，而 verl 的公开实验里正是这个数字。
+[《负载画像》](/rl-step-anatomy-rollout-reward-train.html)算出的三段时间——生成 602 秒（其中长尾 196 秒）、前向 72 秒、训练 136 秒——是在"64 张卡先全部做生成、再全部做训练"的前提下算的。这只是三种可能之一。同样 64 张卡，也可以 46 张只做生成、18 张只做训练，两边同时跑；还可以更进一步，让训练不等生成、生成不等训练，各自按自己的节奏走。三种安排下，一步的墙钟分别是 **810 秒、约 760 秒、约 610 秒**，全步 MFU 分别是 **13%、14%、17%**——差别看起来不大，但那是因为《负载画像》的长尾假设（$$L_{max} / \bar L = 4$$）相当温和。把长尾放到推理模型训练里常见的程度，或者把 Agent 环境的等待加进来，第三种安排会比第一种快两到三倍，而 verl 的公开实验里正是这个数字。
 
 这三种安排就是 RL 后训练系统的三种**形态**：**共置**（colocate，所有角色在同一组卡上时分复用）、**分离**（disaggregate，rollout 与训练各占一个 GPU 池，空分复用）、**异步**（async，在分离之上拆掉每步的同步墙）。它们不是三个框架的三个默认值，而是在同一张账上做的三种交换：共置用切换换来"每个阶段都用满全部卡"，分离用固定配比换来"两类负载各用合适的配置、可以重叠"，异步用样本过期换来"没有任何一方在等"。这一篇的内容：
 
@@ -409,7 +409,7 @@ class PPOTrainerSeparateAsync(PPOTrainer):
 | ^^ | `actor_rollout_ref.rollout.tensor_model_parallel_size` | 推理实例 TP |
 | 异步节奏 | `trainer.v1.separate_async.parameter_sync_step` | 几次 mini-batch 更新同步一次权重 |
 | ^^ | `trainer.v1.*.num_warmup_batches` | 开训前预热几个 batch 的生成 |
-| ^^ | `data.gen_batch_size` | 流式 dataloader 每次投多少 prompt |
+| ^^ | `data.gen_batch_size` | 流式 dataloader 一次取几个 prompt；非 sync 模式下固定为 `1` |
 | staleness | `trainer.v1.sampler.max_off_policy_threshold` | 一个组从 prompt 提交到取样最多跨几个版本（默认 `8`） |
 | ^^ | `trainer.v1.sampler.max_off_policy_strategy` | `drop` \| `wait` |
 | 权重同步 | `actor_rollout_ref.rollout.checkpoint_engine.backend` | `naive`（共置）\| `nccl` \| `nixl` \| `mooncake` \| `delta_sharded` |

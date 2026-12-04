@@ -179,7 +179,7 @@ Table: 从账推配置的六步：输入、输出与依据
    nccl 后端（固定集群），bucket 用默认 2048 MB（双缓冲占 4 GB / 卡）；66 GB 全量跨机 ~15 s（实测量级）；若 T_sync / (k T_mb) 太大再上 delta_sharded（需换 SGLang）
 6  异步
    T_mb ≈ 1170 / 4 ≈ 290 s；parameter_sync_step = 2 → 同步间隔 580 s，rollout 空转 15 / 595 ≈ 2.5%
-   max_off_policy_threshold = 4，策略 wait（保长回答）；num_warmup_batches = 1；gen_batch_size = 32
+   max_off_policy_threshold = 4，策略 wait（保长回答）；num_warmup_batches = 1；gen_batch_size 不设（异步下固定为 1）
    rollout_correction：bypass_mode = false（decoupled，3 份 logprob）；rollout_is = token，threshold 2.0；开 rollout_probs_diff 监控
 预期全步 MFU：29 EFLOP / (128 × 989e12 × 1170) ≈ 20%
 ```
