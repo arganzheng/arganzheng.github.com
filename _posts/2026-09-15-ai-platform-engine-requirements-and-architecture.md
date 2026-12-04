@@ -12,7 +12,7 @@ updated: 2026-11-14
 
 这一行事件是本系列的起点，因为它精确地暴露了原生 Kubernetes 与 AI 负载之间的第一道缝：**调度器不知道什么是 GPU**。它只知道节点的 `status.allocatable` 里有没有一个叫 `nvidia.com/gpu` 的键、值是几；没人往里写这个键，值就是零，零小于一，所以 Insufficient。要让这行事件消失，得装 device plugin——这是[《容器里的 GPU》](/gpu-in-containers-driver-cuda-device-plugin.html)的事。但装完之后，缝并没有合上，只是换了位置，变成四道新的：
 
-1. 32 个 Pod 的训练任务调度了 30 个就卡住；
+1. 4 个 Pod（32 卡）的训练任务调度了 3 个就卡住；
 2. 两张卡在同一台机器上，通信却走了 PCIe；
 3. 推理服务的 HPA 盯着 CPU 利用率，永远不扩容；
 4. 一张 80 GB 的卡跑一个 7B 模型，剩下 60 GB 没人能用。
@@ -25,7 +25,7 @@ updated: 2026-11-14
 
 > **一个 4 节点 32 卡的训练任务和一个 TP=2、副本数动态变化的推理服务，各自对平台提出的需求列成一张表，哪几条是原生 Kubernetes 满足不了的？[^q0]**
 
-全文的版本锚点：Kubernetes v1.37.0；引擎侧只引用 PyTorch 2.13.0 的 `torchrun` 环境变量与 rendezvous 语义、vLLM v0.28.0 的指标名与启动参数，不进入任何引擎内部实现。平台组件的版本随全景图逐一标注，全部发布于本文日期之前。
+全文的版本锚点：Kubernetes v1.37.0；引擎侧只引用 PyTorch 2.13.0 的 `torchrun` 环境变量与 rendezvous 语义、vLLM v0.28.0 的指标名、启动参数与进程结构，NCCL 2.28.9 判断两个进程是否同机的逻辑，不进入任何引擎内部实现。平台组件的版本随全景图逐一标注，全部发布于本文日期之前。
 
 ## 一、总览
 
@@ -79,7 +79,7 @@ Table: K8s 的四个假设与 AI 负载的四类空缺
 
 | 引擎要的东西 | 谁要 | 最窄的形式 | 平台要保证它活多久 | 不满足时看到的现象 |
 |---|---|---|---|---|
-| $$W$$ 张卡同时可用 | 训练 | $$W$$ 个 Pod，每个恰好 8 张同节点的卡 | 从 rendezvous 到作业结束，中途少一张就全停 | $$W-1$$ 个 Pod 在 rendezvous 里占着卡空等 |
+| $$W$$ 张卡同时可用 | 训练 | $$W/8$$ 个 Pod，每个恰好 8 张同节点的卡 | 从 rendezvous 到作业结束，中途少一张就全停 | 已起的 Pod 在 rendezvous 里占着卡空等 |
 | 稳定的地址与稳定的序号 | 训练 | `MASTER_ADDR` 与 `RANK` 的映射不变 | 一次 rendezvous 的一生；改 $$W$$ 要重新 rendezvous | `MASTER_ADDR` 解析不到，进程组起不来 |
 | 能直接打开 RDMA 设备、注册显存 | 训练 | 容器里的第二张网卡 | Pod 的一生 | NCCL 退回 TCP，一步 all-reduce 从几秒变几十秒 |
 | 突发写带宽 | 训练 | 1 TB / 1 分钟 ≈ 17 GB/s 聚合写 | 一次 checkpoint 的几十秒到几分钟 | checkpoint 写不完，训练停在那里等 |
@@ -105,7 +105,7 @@ Table: 引擎要的每样东西，以及平台要保证它活多久
 
 | 章 | 主题 | 内容 |
 |---|---|---|
-| 二 | 训练任务的形态与需求 | torchrun 的进程组与 rendezvous<br/>`MASTER_ADDR` / `WORLD_SIZE` / RANK<br/>一个进程挂掉为什么全停<br/>四条资源需求 |
+| 二 | 训练任务的形态与需求 | torchrun 的进程组与 rendezvous<br/>`MASTER_ADDR` / `WORLD_SIZE` / RANK<br/>一个进程挂掉为什么全停<br/>四条资源需求<br/>一个 Pod 装几个进程 |
 | 三 | 推理服务的形态与需求 | 副本的三种形态<br/>prefill 与 decode<br/>显存硬约束<br/>扩容时间<br/>负载信号在引擎内部 |
 | 四 | 两组矛盾的需求 | 独占 vs 共享、拓扑 vs 弹性、批处理 vs 长驻<br/>混部为什么难<br/>两者的共同点 |
 | 五 | 原生 Kubernetes 的空缺 | kube-scheduler 的逐 Pod 模型<br/>device plugin 的计数模型<br/>一张网卡<br/>Service 与 HPA 的假设 |
@@ -174,7 +174,7 @@ flowchart TB
 
 **对平台的推论**：
 
-- **全员到齐才算开始**。$$W$$ 个 Pod 里只起了 $$W-1$$ 个，起来的那些在 rendezvous 里等着，占着 GPU 不干活。等待的时间越长浪费越大，如果最后一个 Pod 永远等不到资源，就是死锁的开端（[《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)）。
+- **全员到齐才算开始**。每节点一个 Pod，只要有一个 Pod 没起来，起来的那些在 rendezvous 里等着，占着 GPU 不干活。等待的时间越长浪费越大，如果最后一个 Pod 永远等不到资源，就是死锁的开端（[《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)）。
 - **失败的单位是任务，不是 Pod**。Kubernetes Job 的 `backoffLimit` 数的是单个 Pod 的重启次数；训练任务需要的是"任何一个 Pod 失败 → 整组 Pod 一起重建"。
 - **重启后要能从 checkpoint 继续**。`--max-restarts` 之内的重启由 `torchrun` 处理，但重启后的进程是全新的，它们的状态来自上一次 checkpoint。checkpoint 多久写一次，决定一次故障丢多少进度，也决定平台抢占它的代价。
 
@@ -188,13 +188,59 @@ flowchart TB
 
 **整数个 GPU，且每个进程一张**。训练进程的显存占用（参数、梯度、优化器状态、激活）是按整卡规划的，没有"半张卡"的用法；也没有两个训练进程共享一张卡的用法——NCCL 的通信假定每个 rank 独占它的设备。对 4 节点 32 卡任务，需求是"4 个 Pod，每个 Pod 恰好 8 张卡，且这 8 张卡在同一节点上"。
 
+这里的"进程"指 `torchrun` 起的 worker 进程，不是 Pod。本文的训练任务按每节点一个 Pod 部署，4 节点 32 卡的对应关系是：
+
+| 层级 | 数量 | 说明 |
+| --- | ---: | --- |
+| 节点 | 4 | 每台 8 张卡，NVLink 全连接 |
+| Pod | 4 | 每节点一个，`nvidia.com/gpu: 8` |
+| `torchrun` agent | 4 | 每个 Pod 里一个，`--nproc-per-node=8` |
+| worker 进程 | 32 | 每个 agent 起 8 个，即 $$W = 4 \times 8$$ |
+| GPU | 32 | 每个 worker 一张，按 `LOCAL_RANK` 选卡 |
+
+Table: 4 节点 32 卡训练任务里节点、Pod、进程与卡的数量
+
+`RANK` 是按进程编的（0..31），调度器看到的是 Pod（4 个）。下文说"4 个 Pod"时指调度对象，说"32 个进程 / rank"时指进程组成员。
+
 **节点间高带宽、低延迟网络**。数据并行的 all-reduce 每步要在节点间交换与梯度同量级的数据，一个 70B 模型的 bf16 梯度是 140 GB 量级，按 ring all-reduce 每个节点收发约 $$2 \times$$ 这个量的 $$(N-1)/N$$。走 TCP overlay 的几十 Gbps 与走 RDMA 的几百 Gbps，差的是这一步要几秒还是几十秒——直接反映在 MFU 上。此外节点间的**拓扑**有区别：同一机柜或同一 spine 下的节点之间带宽高、跨 spine 要争抢上行链路。这两条构成[《网络与存储》](/rdma-networking-storage-and-checkpoint-io.html)（RDMA 进容器）和[《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)（拓扑感知调度）的需求来源。
 
 **周期性的大块顺序写（checkpoint）**。一个训练任务每隔十几到几十分钟把完整状态写一遍，量级从几十 GB（小模型）到 1 TB 级（70B 加 Adam 状态）。写的时候训练暂停或降速，所以要求的是**突发写带宽**：1 TB 在 1 分钟内写完是约 17 GB/s 的聚合写入。平均带宽很低——大部分时间不写——这与按平均带宽选型的存储直觉相反。
 
 **持续的小块随机读（数据集）**。训练数据是海量小文件或大文件内的随机偏移读，每步读一个 batch，量不大但持续、随机、并发（每个 rank 各自读）。它要的是 IOPS 与元数据性能，与 checkpoint 要的吞吐是两种存储画像，[《网络与存储》](/rdma-networking-storage-and-checkpoint-io.html)会讨论它们能不能用同一套存储。
 
-### 5. 训练任务的生命周期
+### 5. 一个 Pod 装几个进程
+
+"每个进程一张卡"由引擎决定；进程怎么装进 Pod 由平台决定。有两种装法：
+
+- **每节点一个 Pod**：Pod 申请整机的卡，Pod 里一个 `torchrun` agent 按 `--nproc-per-node` 起同样数目的 worker 进程；
+- **每进程一个 Pod**：每个 Pod 申请 1 张卡、跑 1 个进程（`--nproc-per-node=1`），同一台机器上会落多个 Pod。
+
+![一台 8 卡节点上的两种 Pod 划分](/img/in-post/ai-platform-engine-requirements-and-architecture-pod-per-node-vs-per-process.svg)
+
+**说明**：
+
+- 两种装法都满足"每个进程独占一张卡"，`WORLD_SIZE` 都是 32，差别在节点内的 8 个进程是否在同一个容器里；
+- NCCL 2.28.9 用 hostHash 判断两个进程是否同机：`src/misc/utils.cc` 的 `getHostHash()` 由 hostname 加 `/proc/sys/kernel/random/boot_id` 算出，`src/transport/p2p.cc` 的 `p2pCanConnect()` 与 `src/transport/shm.cc` 的 `shmCanConnect()` 都先比较它，不同就不用这两种传输；
+- 同一节点上的 8 个 Pod 各有自己的 hostname，NCCL 把它们当成 8 台机器，节点内的 all-reduce 也走网卡。可以给同节点的 Pod 设相同的 `NCCL_HOSTID`，但还要让容器共享 `/dev/shm`、看得见彼此的卡，任何一项没配好，NCCL 都退回 NET 而不报错。
+
+| 维度 | 每节点一个 Pod | 每进程一个 Pod |
+| --- | --- | --- |
+| 节点内通信 | 同一容器，P2P（NVLink）与 SHM 直接可用 | hostHash 不同，默认走 NET；要额外配置才能用 NVLink |
+| 拓扑 | 整机的卡天然在一起 | 32 个 Pod 可能散到很多节点，要靠亲和性规则凑 |
+| 调度对象数（千卡任务） | 约 125 个 Pod | 1000 个 Pod，调度、DNS、gang 的规模大一个数量级 |
+| 一个进程挂掉 | `torchrun` 在 Pod 内整组重启，Pod 不动 | 进程退出即 Pod 失败，由平台重建 |
+| 碎卡 | 要整机空闲才放得下 | 能用上零散的空卡，代价是跨节点通信更多 |
+
+Table: 每节点一个 Pod 与每进程一个 Pod 的对比
+
+业界训练与多机推理的默认做法是每节点一个 Pod：
+
+- Kubeflow Trainer v2.3.0 的 `TrainJob` 用 `numNodes` 与 `numProcPerNode` 两个字段描述规模（`pkg/apis/trainer/v1alpha1/trainjob_types.go`），Torch runtime 下 `numProcPerNode` 默认 `auto`，按 Pod 里的卡数起进程（`pkg/runtime/framework/plugins/torch/torch.go` 的 `EnforceMLPolicy`）；MPI runtime 给每个 Pod 写一行 `slots=numProcPerNode` 的 hostfile（`plugins/mpi/mpi.go`）；
+- LeaderWorkerSet v0.10.0 跑多机 vLLM 的示例（`docs/examples/vllm/GPU/lws.yaml`）每个 Pod 申请 8 张卡，vLLM 在 Pod 内每张卡起一个 `WorkerProc`。
+
+每进程一个 Pod 主要用于单卡任务，或进程之间不需要节点内高速通信的场景。多卡任务装不满一台机器时（比如 2 卡任务）仍是一个 Pod 申请 2 张卡。本系列后文的训练任务都按每节点一个 Pod 计。
+
+### 6. 训练任务的生命周期
 
 训练任务是**有限时长的批处理**：提交、排队、被调度、运行数小时到数周、结束或失败、释放全部资源。它的运行时间由数据量和算力决定，与外部请求无关；它在排队时不占资源，在运行时独占资源，中间没有"部分运行"的状态（弹性训练是例外，但改变 $$W$$ 要重新 rendezvous，是重启而非平滑扩缩）。
 
@@ -221,12 +267,12 @@ flowchart TB
 
 ### 1. 一个副本的三种形态
 
-推理服务的基本单位是**副本**（replica）：一个能独立服务完整请求的引擎实例。副本的物理形态取决于模型放不放得进一张卡：
+推理服务的基本单位是**副本**（replica）：一个能独立服务完整请求的引擎实例。副本的物理形态取决于模型放不放得进一张卡。推理也是每个进程一张卡：vLLM v0.28.0 在 TP=N 时由 `vllm/v1/executor/multiproc_executor.py` 的 `MultiprocExecutor` 为每张卡起一个 `WorkerProc` 进程，所以下表按 Pod 与卡的数目划分：
 
 | 形态 | 模型规模（bf16 权重） | K8s 对象 | 备注 |
 | --- | --- | --- | --- |
-| 一个进程，一张卡 | ≲ 60 GB（7B–30B） | Pod × 1 | 最简单；一张 80 GB 卡放权重 + KV cache |
-| 一个进程，一节点多卡 | 60 GB–600 GB（70B–405B） | Pod × 1，多 GPU | TP 在节点内走 NVLink；`--tensor-parallel-size=N` |
+| 一个 Pod，一张卡 | ≲ 60 GB（7B–30B） | Pod × 1 | 最简单；一张 80 GB 卡放权重 + KV cache |
+| 一个 Pod，一节点多卡 | 60 GB–600 GB（70B–405B） | Pod × 1，多 GPU | TP 在节点内走 NVLink；`--tensor-parallel-size=N`，Pod 里 N 个 `WorkerProc` 进程 |
 | 多个 Pod，一个副本 | 单节点放不下 | Pod × M（一组） | TP / PP 跨节点；M 个 Pod 是一个整体，缺一不可 |
 
 Table: 一个副本的三种形态
@@ -351,7 +397,7 @@ Table: 训练任务与推理服务的对照表
 
 矛盾之下有三个共同点，它们是平台设计能统一的部分：
 
-- **两者都要"多 Pod 一个单位"**。训练的 $$W$$ 个 Pod、跨节点推理副本的 $$M$$ 个 Pod，都需要同时调度、同时销毁、稳定的组内寻址。这是 gang 语义与 LeaderWorkerSet / JobSet 这类"Pod 组"抽象共用的基础。
+- **两者都要"多 Pod 一个单位"**。训练任务每节点一个的那组 Pod、跨节点推理副本的 $$M$$ 个 Pod，都需要同时调度、同时销毁、稳定的组内寻址。这是 gang 语义与 LeaderWorkerSet / JobSet 这类"Pod 组"抽象共用的基础。
 - **两者都要 GPU 有属性**。训练要同型号同拓扑，推理要按显存大小选卡。device plugin 的"计数"模型对两者都不够，DRA 的属性选择对两者都有用。
 - **两者的成本都要落到 GPU 时间上**。训练按任务算、推理按 token 算，最后都要分摊到"哪张卡在哪段时间归谁"。可观测与成本的底层是同一份数据。
 
@@ -361,11 +407,11 @@ Table: 训练任务与推理服务的对照表
 
 ### 1. kube-scheduler：一个 Pod 一个 Pod 地调度
 
-kube-scheduler 的工作单位是**单个 Pod**。它从队列里取一个 Pod，跑一遍 Filter（哪些节点放得下）与 Score（放哪个最好），选一个节点绑定，然后取下一个。它不知道这个 Pod 与另外 31 个 Pod 是一组，也不会因为第 31 个 Pod 放不下就撤回前 30 个的绑定。
+kube-scheduler 的工作单位是**单个 Pod**。它从队列里取一个 Pod，跑一遍 Filter（哪些节点放得下）与 Score（放哪个最好），选一个节点绑定，然后取下一个。它不知道这个 Pod 与另外 3 个 Pod 是一组，也不会因为第 4 个 Pod 放不下就撤回前 3 个的绑定。
 
 Filter 阶段对 GPU 的判断在 `pkg/scheduler/framework/plugins/noderesources/fit.go`（Kubernetes v1.37.0）的 `Fits()` 与 `fitsRequest()`：把 Pod 请求的每种资源与节点 `allocatable` 减去已分配量比较，任一不足就返回一个 `InsufficientResource`，`Reason` 字段对扩展资源就是 `Insufficient <资源名>`。开头那行 `Insufficient nvidia.com/gpu` 就是这里生成的。对调度器来说，`nvidia.com/gpu` 只是一个字符串键加一个整数——与 `example.com/foo` 没有任何区别。
 
-这个模型对训练任务的后果是：32 个 Pod 逐个调度，前 30 个成功、后 2 个 Pending，前 30 个占着 240 张卡等待；另一个任务的 Pod 恰好拿走了剩下的卡，两个任务都凑不齐、都不释放——死锁。用一个更小的池把这个状态画出来：
+这个模型对训练任务的后果是：4 个 Pod 逐个调度，前 3 个成功、第 4 个 Pending，前 3 个占着 24 张卡等待；另一个任务的 Pod 恰好拿走了剩下的整机，两个任务都凑不齐、都不释放——死锁。两个这样的任务共用一个 6 台 8 卡机的池子时，状态如下：
 
 ![逐 Pod 调度导致的死锁：48 卡池](/img/in-post/ai-platform-engine-requirements-and-architecture-per-pod-deadlock.svg)
 
@@ -538,7 +584,7 @@ Slurm 与 Ray 经常被问到"它们在这张图上哪里"。它们不是图上�
 | 1 | 4 个 Pod，每个恰好 8 张卡，全在一个节点上 | 部分：`resources.limits` 能表达 8，但 `nvidia.com/gpu` 要先由插件上报 | 2 |
 | 2 | 32 张卡型号一致（都是 H100，不能混 A100） | 部分：靠 `nodeSelector` 按节点标签选；标签要 GFD 打；设备本身无属性 | 2 |
 | 3 | 8 张卡之间 NVLink 全连接（整节点独占即可保证） | 是（整节点独占时）；非整节点时插件不保证给出拓扑最优的 8 张 | 2、4 |
-| 4 | 4 个 Pod 同时调度，凑不齐就一个也不占 | 否：`kube-scheduler` 逐 Pod 调度，会出现 30/32 占着等 | 3 |
+| 4 | 4 个 Pod 同时调度，凑不齐就一个也不占 | 否：`kube-scheduler` 逐 Pod 调度，会出现 3/4 占着等 | 3 |
 | 5 | 4 个节点在同一机柜 / 同一 spine 下 | 否：`podAffinity` 不能表达"任意一个同域"，也不为整组回退 | 3 |
 | 6 | 团队配额 32 卡；对方空闲时可借用、对方要用时归还 | 否：`ResourceQuota` 是硬上限，没有队列、借用与归还 | 3 |
 | 7 | Pod 与 RANK 的稳定映射；`MASTER_ADDR` 在 worker 起来前可解析 | 是：Indexed Job + headless Service；但需要控制器注入变量 | 3 |
@@ -711,6 +757,7 @@ Table: 自建与托管方案各层的分工
   4. 持续小块随机读（数据集）。
 
   它是有限时长的批处理，排队是常态，被打断的代价是上次 checkpoint 之后的进度。
+- 训练任务按每节点一个 Pod 部署：4 节点 32 卡是 4 个 Pod、32 个 worker 进程。每进程一个 Pod 时同节点的 Pod hostname 不同，NCCL 的 `getHostHash()` 把它们当成不同机器，节点内也走网卡。Kubeflow Trainer 的 `numNodes` / `numProcPerNode` 就是这种划分。
 - 推理副本有三种形态（单卡、单 Pod 多卡、多 Pod 一副本），prefill 计算密集、decode 显存带宽密集。显存是硬约束——权重加 KV cache 不能超卖；扩容以分钟计，主项是权重加载；负载信号在引擎内部：`vllm:num_requests_waiting`、`vllm:kv_cache_usage_perc`、`vllm:time_to_first_token_seconds`、`vllm:inter_token_latency_seconds`。
 - 两类负载的需求在独占 vs 共享、拓扑 vs 弹性、批处理 vs 长驻三处直接冲突；共同点是都要"多 Pod 一个单位"、都要 GPU 有属性、成本都落到 GPU 时间。
 - 原生 Kubernetes 的空缺分三种：缺一个插件（GPU 与 RDMA 设备不被识别）、缺一个概念（一组 Pod、设备属性、队列与配额、多 Pod 副本）、缺一个信号（引擎指标驱动的扩缩容、路由、成本）。kube-scheduler 逐 Pod 调度，`noderesources/fit.go` 的 `Fits()` 只把 `nvidia.com/gpu` 当整数比较；device plugin 的 `ListAndWatch` / `Allocate` 只能上报计数。
@@ -892,4 +939,12 @@ kubectl delete -f probes/pending-gpu-pod.yaml
 
    </details>
 
-[^q0]: **训练任务（4 节点 32 卡）**约 15 条需求：整数个 GPU 且每进程一张；32 个 Pod 要么同时起、要么都不起（gang）——`torchrun` 的 rendezvous 等不齐就超时重建、活锁；节点间 RDMA 且拓扑相近；组级重启；队列与配额、抢占策略；周期性突发顺序写（checkpoint）与持续小块随机读。原生 Kubernetes 完全满足的只有 1 条——kube-scheduler 逐 Pod 决策，`Fits()` 只把 `nvidia.com/gpu` 当整数比较，device plugin 只能上报计数，没有 Pod 组、没有设备属性、没有队列、RDMA 设备不被识别（[第二章](#二训练任务的形态与需求)、[第五章](#五原生-kubernetes-的假设与空缺)）。**推理服务（TP=2、副本数动态）**：多 Pod 一副本的副本抽象；显存是硬约束不能超卖；扩容以分钟计、要按引擎内部指标提前扩（`vllm:num_requests_waiting`、`vllm:kv_cache_usage_perc`、TTFT、ITL）；按副本状态与 model 字段路由、租户配额、缩到零；原生满足 2 条，缺失集中在扩缩容信号与路由（[第三章](#三推理服务的形态与需求)）。**空缺分三种**：缺插件（GPU / RDMA 设备）、缺概念（Pod 组、设备属性、队列配额、多 Pod 副本）、缺信号（引擎指标驱动的扩缩容、路由、成本）；唯一共同的空缺是「GPU 是不透明整数」。平台由此分两层——资源层把裸节点变成能跑的 Pod，交付层把 Pod 变成有 SLA 与账单的服务；训练只走资源层，推理两层都走（[第四章](#四两组矛盾的需求)、[第六章](#六平台的两层拆分)、[第七章](#七核心问题两张需求表)）。
+6. 4 节点 32 卡的训练任务按每节点一个 Pod 部署，有几个 Pod、几个 worker 进程？如果改成每进程一个 Pod，同一节点上 8 个进程之间的 all-reduce 走什么路径，为什么？
+
+   <details markdown="1"><summary>答案</summary>
+
+   4 个 Pod（每个 `nvidia.com/gpu: 8`，Pod 里一个 `torchrun` agent 起 8 个 worker），32 个 worker 进程。改成每进程一个 Pod 后，同节点的 8 个 Pod hostname 各不相同，NCCL `getHostHash()` 算出的 hostHash 不同，`p2pCanConnect()` / `shmCanConnect()` 都判为不同机器，节点内也走 NET（网卡），用不上 NVLink。
+
+   </details>
+
+[^q0]: **训练任务（4 节点 32 卡）**约 15 条需求：整数个 GPU 且每进程一张，按每节点一个 Pod 部署；4 个 Pod（32 个进程）要么同时起、要么都不起（gang）——`torchrun` 的 rendezvous 等不齐就超时重建、活锁；节点间 RDMA 且拓扑相近；组级重启；队列与配额、抢占策略；周期性突发顺序写（checkpoint）与持续小块随机读。原生 Kubernetes 完全满足的只有 1 条——kube-scheduler 逐 Pod 决策，`Fits()` 只把 `nvidia.com/gpu` 当整数比较，device plugin 只能上报计数，没有 Pod 组、没有设备属性、没有队列、RDMA 设备不被识别（[第二章](#二训练任务的形态与需求)、[第五章](#五原生-kubernetes-的假设与空缺)）。**推理服务（TP=2、副本数动态）**：多 Pod 一副本的副本抽象；显存是硬约束不能超卖；扩容以分钟计、要按引擎内部指标提前扩（`vllm:num_requests_waiting`、`vllm:kv_cache_usage_perc`、TTFT、ITL）；按副本状态与 model 字段路由、租户配额、缩到零；原生满足 2 条，缺失集中在扩缩容信号与路由（[第三章](#三推理服务的形态与需求)）。**空缺分三种**：缺插件（GPU / RDMA 设备）、缺概念（Pod 组、设备属性、队列配额、多 Pod 副本）、缺信号（引擎指标驱动的扩缩容、路由、成本）；唯一共同的空缺是「GPU 是不透明整数」。平台由此分两层——资源层把裸节点变成能跑的 Pod，交付层把 Pod 变成有 SLA 与账单的服务；训练只走资源层，推理两层都走（[第四章](#四两组矛盾的需求)、[第六章](#六平台的两层拆分)、[第七章](#七核心问题两张需求表)）。

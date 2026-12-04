@@ -79,6 +79,19 @@ flowchart LR
 
 - 「`Insufficient nvidia.com/gpu` 说明卡不够」——调度器把「键不存在」与「等于 0」当同一回事；是没有组件把 GPU 上报给 kubelet
 
+<!-- v -->
+
+
+### 一个 Pod 装几个进程
+
+**每节点一个 Pod：4 节点 32 卡是 4 个 Pod、32 个进程**
+
+![一台 8 卡节点上的两种 Pod 划分](/img/in-post/ai-platform-engine-requirements-and-architecture-pod-per-node-vs-per-process.svg){: style="max-height: 440px"}
+
+<aside class="notes" markdown="1">
+每进程一张卡是引擎定的，进程怎么装进 Pod 是平台定的。每进程一个 Pod 时，同节点的 Pod hostname 不同，NCCL 的 `getHostHash()`（hostname + boot_id）算出的 hostHash 不同，`p2pCanConnect()` / `shmCanConnect()` 判为不同机器，节点内也走网卡。Kubeflow Trainer 的 `numNodes` / `numProcPerNode`、LeaderWorkerSet 的多机 vLLM 示例都是每节点一个 Pod。
+</aside>
+
 ---
 
 ## 02 · 容器里的 GPU：四层栈、三条规则
@@ -135,7 +148,7 @@ flowchart LR
 ### 要点
 
 - Volcano：`guarantee ≤ deserved ≤ capability`；Kueue：`nominalQuota` / `borrowingLimit` / `lendingLimit` + 三个抢占开关
-- 抢占代价 $$N_{gpu} \times (T_{since\_ckpt} + T_{restart})$$；30/32 死锁：两个任务各占一半卡等对方
+- 抢占代价 $$N_{gpu} \times (T_{since\_ckpt} + T_{restart})$$；3/4 死锁：两个任务各占几台整机等对方
 
 ---
 
@@ -283,7 +296,7 @@ flowchart LR
 | 空缺 | 机制 | 新的洞 |
 |---|---|---|
 | GPU 是不透明整数 | device plugin | 无属性、不共享 → DRA |
-| Pod 独立 | gang（Kueue / Volcano） | 借了不还、30/32 死锁 |
+| Pod 独立 | gang（Kueue / Volcano） | 借了不还、3/4 死锁 |
 | 一张卡太大 | MIG / HAMi / 时间片 | 几何刚性 / 故障域整卡 / OOM 蔓延 |
 | overlay 网卡 | Multus + RDMA plugin | 三层任一缺项静默回落 |
 | HPA 看 CPU | KV / running 指标 + cron | 反应式过配 |

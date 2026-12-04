@@ -95,7 +95,7 @@ Table: 本文的章节安排
 - minor version 基线：11.x ≥ 450.80.02、12.x ≥ 525.60.13、13.x ≥ 580.65.06；错误码 35 `InsufficientDriver`、36 `CallRequiresNewerDriver`、222 PTX 工具链不支持。
 - Toolkit v1.20.0 默认 `auto` → jit-cdi；`deviceListStrategy` 四种：`envvar` / `volume-mounts` / `cdi-annotations` / `cdi-cri`。
 - 节点标签三个来源：NFD `pci-10de.present` → Operator `gpu.present` / `gpu.deploy.*` → GFD `gpu.product` / `gpu.memory` / `cuda.driver.major`；标签是字符串，只能 `In` 枚举不能比大小。
-- 10 GB 镜像冷拉 2–3 分钟；多阶段构建 devel → base 去掉 5 GB 以上；32 个 Pod 同时拉 12 GB 镜像是 registry 瞬时 400 GB 出口。
+- 10 GB 镜像冷拉 2–3 分钟；多阶段构建 devel → base 去掉 5 GB 以上；千卡任务 125 个节点同时拉 12 GB 镜像是 registry 瞬时约 1.5 TB 出口。
 - v1.37 的 `DRAExtendedResource` GA 让 `nvidia.com/gpu: 1` 可由 DRA 满足；同节点 device plugin 与 DRA driver 同时上报会重复计数。
 
 **常见误解**："镜像里带上 `libcuda.so` 就不用管节点驱动了"——用户态驱动库必须与内核驱动同版本，`nvidia/cuda` 的 base / runtime / devel 都不含它。另一个："驱动升级是节点级小事"——它要卸载内核模块，节点上所有 GPU 进程先停，对 30 天的训练任务是一次 checkpoint 恢复。
