@@ -41,6 +41,8 @@ Mirrors `.github/workflows/check.yml`, ~20 s. Steps:
 
 - `tools/liquid-scan.py`: unescaped `{{` / `{%` inside fenced or inline code in any post / draft /
   slide.
+- `tools/deck-lint.py --notes-only slides/*.md`: every speaker-note `<aside>` closes on its own
+  slide.
 - `css/` and `js/blog.min.js` up to date with their sources.
 - `jekyll build --future --unpublished --strict_front_matter -d _site-check` must print `done in`
   (`_site-check/` is gitignored and separate from the `jekyll serve` `_site/`; unpublished posts are
