@@ -66,7 +66,7 @@ Table: FLUX.1-dev 一次生成三段的账
 
 ### 2. 三本账：FLOP、字节、秒
 
-与[《RL 后训练基础设施》的《负载画像》](/rl-step-anatomy-rollout-reward-train.html)一样，全系列用三本账记每个机制：
+与[《RL 后训练基础设施》的《负载画像》](/rl-step-ledger-flops-bytes-seconds.html)一样，全系列用三本账记每个机制：
 
 | 账 | 记什么 | 本篇给出 | 后面各篇在上面做的交换 |
 |---|---|---|---|

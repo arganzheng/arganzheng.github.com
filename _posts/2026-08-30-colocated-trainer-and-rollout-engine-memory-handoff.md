@@ -1,7 +1,7 @@
 ---
 layout: post
 series: rl-post-training-infra
-title: "RL 后训练基础设施（05）：共置——训练器与推理引擎在同一组 GPU 上共存"
+title: "RL 后训练基础设施（06）：共置——训练器与推理引擎在同一组 GPU 上共存"
 subtitle: "Colocation: Handing GPU Memory Back and Forth Between Trainer and Rollout Engine"
 tags: [RL, verl, vLLM, FSDP, CUDA, AI, AI-Infra]
 catalog: true
@@ -180,7 +180,7 @@ Table: 共置形态下一张卡在训练时与生成时各要放下的东西（3
 
 vLLM 启动时做一次 profiling：以 `gpu_memory_utilization × 总显存` 为预算，减去权重、减去一次最大 batch 前向的激活峰值，剩下的全部切成 KV 块。**块数从此固定**——sleep 是把这些块的物理页摘掉、wake 是挂回同样多的块，不会因为训练器让出了显存而变多。所以共置下 KV 池的大小由这个比例一次定死：0.5 意味着 KV 池最多 40 GB 减权重；训练侧 offload 得越干净，这个比例就能开得越高。
 
-用[《负载画像》](/rl-step-anatomy-rollout-reward-train.html)的并发公式算它对生成的影响（8B、TP = 1、$$P + \bar L / 2 = 4.6\text{K}$$、$$k_{kv} = 128$$ KiB）：
+用[《负载画像》](/rl-step-ledger-flops-bytes-seconds.html)的并发公式算它对生成的影响（8B、TP = 1、$$P + \bar L / 2 = 4.6\text{K}$$、$$k_{kv} = 128$$ KiB）：
 
 | gpu_memory_utilization | KV 池 | 并发 c | decode 步 | 每卡 token/s | 8B 推理场景生成时间 |
 |---|---|---|---|---|---|
@@ -496,7 +496,7 @@ vLLM 在启动时按 `cudagraph_capture_sizes`（默认从 1 到 `max_num_seqs` 
 
 权重换了，KV 里的内容全部作废，`reset_prefix_cache()` 是必须的。它的代价在两处：
 
-- **同一 prompt 的 $$G$$ 条回答共享 prompt 的 KV**——这是 GRPO 里 prefix cache 的主要用处（[《负载画像》](/rl-step-anatomy-rollout-reward-train.html)算过它省显存不省 FLOP）。一步之内不受影响，因为 reset 只在步边界。
+- **同一 prompt 的 $$G$$ 条回答共享 prompt 的 KV**——这是 GRPO 里 prefix cache 的主要用处（[《负载画像》](/rl-step-ledger-flops-bytes-seconds.html)算过它省显存不省 FLOP）。一步之内不受影响，因为 reset 只在步边界。
 - **部分 rollout**（`colocate_async` 模式）：被中断的序列在新权重下续接时，已生成的前半段必须**重新 prefill**——它的 KV 是旧权重算的，不能用。一条 8K 长的序列被中断，续接时先付 8K token 的 prefill（$$2N \times 8\text{K}$$）；一步里有几百条被中断就是几个 PFLOP（peta floating point operations，10^15 次浮点运算），不大，但它是部分 rollout 的固有开销，[《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)再算。
 
 ### 4. 两个 allocator、一块 HBM

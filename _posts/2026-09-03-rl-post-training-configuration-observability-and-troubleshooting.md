@@ -1,7 +1,7 @@
 ---
 layout: post
 series: rl-post-training-infra
-title: "RL 后训练基础设施（09）：配置、可观测与排障——从一张卡的比例到一条 hang 的排查"
+title: "RL 后训练基础设施（10）：配置、可观测与排障——从一张卡的比例到一条 hang 的排查"
 subtitle: "Configuration, Observability and Troubleshooting for RL Post-Training Systems"
 tags: [RL, verl, vLLM, Observability, Distributed Training, AI, AI-Infra]
 catalog: true
@@ -26,7 +26,7 @@ updated: 2026-12-04
 
 它们在 reward 曲线上长得一样。十分钟内区分它们，靠的不是这十分钟里的机智，是开训前采集了哪些信号。
 
-前八篇讲了一步的结构（[《负载画像》](/rl-step-anatomy-rollout-reward-train.html)的账、[《编程模型与样本通路》](/rl-programming-model-and-sample-path.html)、[《权重同步》](/weight-sync-from-training-shards-to-inference-shards.html)）、把这一步放到卡上的三种形态（[《系统形态》](/rl-system-topologies-colocate-disaggregate-async.html)、[《共置》](/colocated-trainer-and-rollout-engine-memory-handoff.html)、[《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)）、多了环境的生成作业（[《Agentic rollout》](/agentic-rollout-multi-turn-tools-sandboxes-and-environment-services.html)）和代码（[《verl 源码导读》](/verl-source-walkthrough-from-a-grpo-config-to-every-worker.html)）。这一篇把它们变成两件可以照着做的事：**开训前**——给定模型、GPU 数、任务形态，按固定顺序推出系统形态、配比、两套并行配置、同步方式与异步参数，算出全步 MFU 的预期值并逐项拆解损失，为 RL 特有的状态设计 checkpoint，决定要不要为确定性付吞吐的代价，列出必须采集的指标；**开训后**——一张故障表，每一类只有 RL 系统才有的故障（跨引擎的 NCCL hang、同步中途的 OOM、sleep 之后的静默错误、训推差异导致的 reward 崩塌、沙箱泄漏、Ray 对象存储溢出）的信号与排查路径，以及回到开头那十分钟的决策树。末尾是引擎对平台的要求，和全系列的总结。
+前九篇讲了一步的结构（[《一步 RL 的结构》](/rl-step-anatomy-rollout-reward-train.html)、[《负载画像》](/rl-step-ledger-flops-bytes-seconds.html)的账、[《编程模型与样本通路》](/rl-programming-model-and-sample-path.html)、[《权重同步》](/weight-sync-from-training-shards-to-inference-shards.html)）、把这一步放到卡上的三种形态（[《系统形态》](/rl-system-topologies-colocate-disaggregate-async.html)、[《共置》](/colocated-trainer-and-rollout-engine-memory-handoff.html)、[《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)）、多了环境的生成作业（[《Agentic rollout》](/agentic-rollout-multi-turn-tools-sandboxes-and-environment-services.html)）和代码（[《verl 源码导读》](/verl-source-walkthrough-from-a-grpo-config-to-every-worker.html)）。这一篇把它们变成两件可以照着做的事：**开训前**——给定模型、GPU 数、任务形态，按固定顺序推出系统形态、配比、两套并行配置、同步方式与异步参数，算出全步 MFU 的预期值并逐项拆解损失，为 RL 特有的状态设计 checkpoint，决定要不要为确定性付吞吐的代价，列出必须采集的指标；**开训后**——一张故障表，每一类只有 RL 系统才有的故障（跨引擎的 NCCL hang、同步中途的 OOM、sleep 之后的静默错误、训推差异导致的 reward 崩塌、沙箱泄漏、Ray 对象存储溢出）的信号与排查路径，以及回到开头那十分钟的决策树。末尾是引擎对平台的要求，和全系列的总结。
 
 本篇的核心问题：
 
@@ -142,7 +142,7 @@ Table: 本文的章节安排
 
 | 步 | 输入 | 输出 | 依据 |
 |---|---|---|---|
-| 1 | 模型规格 · B / G / P / L̄ / L_max · 卡数 · 任务形态 | 三段时间 T_thr / T_tail / T_fwd / T_train · KV 与并发 · 长尾占比 f | [《负载画像》](/rl-step-anatomy-rollout-reward-train.html)的账 |
+| 1 | 模型规格 · B / G / P / L̄ / L_max · 卡数 · 任务形态 | 三段时间 T_thr / T_tail / T_fwd / T_train · KV 与并发 · 长尾占比 f | [《负载画像》](/rl-step-ledger-flops-bytes-seconds.html)的账 |
 | 2 | f · 卡数 · 模型大小 · 是否 Agent | 形态（sync / colocate_async / separate_async）· 配比 n_r : n_t · 沙箱数 | [《系统形态》](/rl-system-topologies-colocate-disaggregate-async.html) + [《Agentic rollout》](/agentic-rollout-multi-turn-tools-sandboxes-and-environment-services.html) |
 | 3 | 模型大小 · n_t · 序列长度 | 训练侧：FSDP 或 Megatron<br/>TP / PP / EP / CP<br/>offload<br/>动态 token batch | [《大规模训练工程》](/large-scale-training-from-parallelism-to-fault-tolerance.html) + [《共置》](/colocated-trainer-and-rollout-engine-memory-handoff.html) |
 | 4 | 模型大小 · n_r · L_max · 并发目标 | 推理侧：TP / EP / DP 实例数<br/>gpu_memory_utilization<br/>max_num_seqs<br/>CUDA graph 尺寸<br/>dtype | [《大模型推理系统揭秘》](/deep-dive-into-vllm.html) + [《共置》](/colocated-trainer-and-rollout-engine-memory-handoff.html) |
@@ -258,7 +258,7 @@ Table: 训练侧与推理侧并行配置的选法
 
 $$U = \frac{\sum_{\text{三段}} \text{FLOP}}{n_{\text{全部 GPU}} \cdot F_{peak} \cdot T_{step}}$$
 
-分子是一步的全部有用 FLOP（生成 + 前向 + 训练，[《负载画像》](/rl-step-anatomy-rollout-reward-train.html)的 12N × token 数），分母是**全部** GPU（rollout 池 + 训练池 + RM 池）× 峰值 × 墙钟。它是整个 RL 步的利用率，与训练侧的 MFU（40% 上下）、decode 的 MFU（个位数）都不是一回事——**它才是要优化的数字**，而且它的理论上限本来就低（[《负载画像》](/rl-step-anatomy-rollout-reward-train.html)：13% 上限的配置很常见），所以看它的绝对值意义不大，看**它与预期值的差**、以及**差拆到哪几项**才有意义。
+分子是一步的全部有用 FLOP（生成 + 前向 + 训练，[《负载画像》](/rl-step-ledger-flops-bytes-seconds.html)的 12N × token 数），分母是**全部** GPU（rollout 池 + 训练池 + RM 池）× 峰值 × 墙钟。它是整个 RL 步的利用率，与训练侧的 MFU（40% 上下）、decode 的 MFU（个位数）都不是一回事——**它才是要优化的数字**，而且它的理论上限本来就低（[《负载画像》](/rl-step-ledger-flops-bytes-seconds.html)：13% 上限的配置很常见），所以看它的绝对值意义不大，看**它与预期值的差**、以及**差拆到哪几项**才有意义。
 
 verl 的 `perf/throughput`（token / 秒 / GPU）与 `perf/time_per_step` 是它的原料；`separate_async` 的 `_get_n_gpus_for_throughput` 把 standalone rollout 卡数也算进分母（否则会高估）。
 
@@ -266,7 +266,7 @@ verl 的 `perf/throughput`（token / 秒 / GPU）与 `perf/time_per_step` 是它
 
 从 100% 到实际值，8B 推理场景（64 卡、共置同步、810 秒）：
 
-这里扣的是**全步 MFU 的百分点**，每项都除以同一个 810 s。生成 602 s = 吞吐部分 406 s + 长尾 196 s；4% 是吞吐部分的 MFU，不是整个生成段的 MFU（[《负载画像》第五章「秒的账」](/rl-step-anatomy-rollout-reward-train.html#五秒的账为什么生成占四分之三)、[《系统形态》第二章「共置：时分复用」](/rl-system-topologies-colocate-disaggregate-async.html#二共置时分复用)）。长尾按近似空转计，避免把它的损失又算进 decode 一次。
+这里扣的是**全步 MFU 的百分点**，每项都除以同一个 810 s。生成 602 s = 吞吐部分 406 s + 长尾 196 s；4% 是吞吐部分的 MFU，不是整个生成段的 MFU（[《负载画像》第四章「秒的账」](/rl-step-ledger-flops-bytes-seconds.html#四秒的账为什么生成占四分之三)、[《系统形态》第二章「共置：时分复用」](/rl-system-topologies-colocate-disaggregate-async.html#二共置时分复用)）。长尾按近似空转计，避免把它的损失又算进 decode 一次。
 
 | 项 | 全步 MFU 的变化 | 计算口径 | 能动什么 |
 |---|---|---|---|
@@ -384,7 +384,7 @@ trainer.use_v1: false     # 必须：v1 按完成顺序收样本，跨运行不�
 
 按前面各篇的顺序，一篇一组；括号里是 verl 现成的名字，没有的要自己加：
 
-- **[《负载画像》](/rl-step-anatomy-rollout-reward-train.html) · 三段时间与吞吐**
+- **[《负载画像》](/rl-step-ledger-flops-bytes-seconds.html) · 三段时间与吞吐**
   - timing_s/{gen, reward, old_log_prob, ref, adv, update_actor, update_weights, save_checkpoint, testing}
   - perf/total_num_tokens · perf/time_per_step · perf/throughput（含全部 GPU 的分母）· 全步 MFU（自算）
   - response_length/{mean, max, min, clip_ratio}（打满 L_max 的比例）· prompt_length/*
@@ -413,7 +413,7 @@ trainer.use_v1: false     # 必须：v1 按完成顺序收样本，跨运行不�
   - 按数据源分组的 reward（自加，最重要的一个）· reward 为 0 的比例按源
   - 前缀缓存命中率（vllm:prefix_cache_hits / queries）
   - → 告警：某源 reward 全零；活跃容器接近上限；超时率 > 5%
-- **MoE（[《负载画像》](/rl-step-anatomy-rollout-reward-train.html)、[《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)）**
+- **MoE（[《负载画像》](/rl-step-ledger-flops-bytes-seconds.html)、[《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)）**
   - rollout/moe/{max_vio, avg_vio}/{max, avg} 与逐层（专家负载不均：max_vio = 最忙专家的负载 / 均值 − 1）· routed_expert_assignments
   - → 告警：max_vio/max > 2（一个专家的负载是均值三倍）
 

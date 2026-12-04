@@ -1,7 +1,7 @@
 ---
 layout: post
 series: rl-post-training-infra
-title: "RL 后训练基础设施（06）：异步与 off-policy——把同步的墙拆掉之后要补什么"
+title: "RL 后训练基础设施（07）：异步与 off-policy——把同步的墙拆掉之后要补什么"
 subtitle: "Asynchrony and Off-Policy: What You Owe After Tearing Down the Synchronization Wall"
 tags: [RL, verl, AReaL, GRPO, Distributed Training, AI, AI-Infra]
 catalog: true
@@ -34,7 +34,7 @@ updated: 2026-12-04
 
 **说明**：
 
-- 底图是[《负载画像》](/rl-step-anatomy-rollout-reward-train.html)的三个作业加两次同步；异步形态下同步 ① 多了样本缓冲。
+- 底图是[《一步 RL 的结构》](/rl-step-anatomy-rollout-reward-train.html)的三个作业加两次同步；异步形态下同步 ① 多了样本缓冲。
 - 偏离 1（时间）：推理引擎的权重副本是 $$\theta_{t-k}$$，训练器已经是 $$\theta_t$$。
 - 偏离 2（实现）：推理引擎的 $$\log \pi_{rollout}$$ 与训练器重算的 $$\log \pi_{train}$$ 不同，同步形态下也存在。
 - 偏离 3（筛选）：过期 drop、DAPO 过滤、失败组淘汰改变了进入训练的样本分布。
@@ -60,7 +60,7 @@ reward 曲线本身分不出这三个原因。要靠各自的信号，再选重�
 
 Table: 异步系统里训练样本偏离当前策略的三处来源
 
-第二个来源在同步形态下**也存在**——这是[《负载画像》](/rl-step-anatomy-rollout-reward-train.html)说"多数框架默认重算旧策略 logprob"的原因；异步把它放大是因为异步系统更倾向于**不重算**（省下 2N 的前向、且 π_old 在部分 rollout 下本来就是分段的），直接用推理侧的 $$\log \pi$$ 当 $$\pi_{old}$$，于是不一致直接进了重要性比。
+第二个来源在同步形态下**也存在**——这是[《负载画像》](/rl-step-ledger-flops-bytes-seconds.html)说"多数框架默认重算旧策略 logprob"的原因；异步把它放大是因为异步系统更倾向于**不重算**（省下 2N 的前向、且 π_old 在部分 rollout 下本来就是分段的），直接用推理侧的 $$\log \pi$$ 当 $$\pi_{old}$$，于是不一致直接进了重要性比。
 
 ### 2. 三处偏离各自要记的信号与处理
 
@@ -280,7 +280,7 @@ verl 的 `separate_async` trainer 实现了它，用的手段很直接（`traine
 
 ### 3. 重算还是不重算
 
-[《负载画像》](/rl-step-anatomy-rollout-reward-train.html)算过重算旧策略 logprob 是一步 FLOP 的六分之一、时间的 8%。异步下的三个选项：
+[《负载画像》](/rl-step-ledger-flops-bytes-seconds.html)算过重算旧策略 logprob 是一步 FLOP 的六分之一、时间的 8%。异步下的三个选项：
 
 {: .async-rl-table}
 | 选项 | π_old 来自 | 多付的前向 | 修正了什么 | 没修正什么 |
@@ -315,7 +315,7 @@ Table: 训推不一致的来源与逐 token logprob 差
 
 ### 2. 为什么它在同步形态下也在
 
-[《负载画像》第三章](/rl-step-anatomy-rollout-reward-train.html#4-旧策略要不要重算)的问题"旧策略要不要重算"就是这个：不重算，$$\rho = \pi_{train} / \pi_{rollout}$$ 在第一轮更新（$$\theta = \theta_{old}$$）时就不是 1，PPO 的 clip 在同步形态下也会因为不一致触发。重算把它藏起来了——$$\pi_{old}$$ 与 $$\pi_\theta$$ 同一实现，比值从 1 开始——但**采样分布仍然是推理引擎的**，训练在优化一个它没有真正采样过的分布，这是一种静默的 off-policy。同步形态下它小到可以忽略（dense、bf16）；FP8 推理、MoE、长序列三者叠加时不能。
+[《负载画像》第二章](/rl-step-ledger-flops-bytes-seconds.html#4-旧策略要不要重算)的问题"旧策略要不要重算"就是这个：不重算，$$\rho = \pi_{train} / \pi_{rollout}$$ 在第一轮更新（$$\theta = \theta_{old}$$）时就不是 1，PPO 的 clip 在同步形态下也会因为不一致触发。重算把它藏起来了——$$\pi_{old}$$ 与 $$\pi_\theta$$ 同一实现，比值从 1 开始——但**采样分布仍然是推理引擎的**，训练在优化一个它没有真正采样过的分布，这是一种静默的 off-policy。同步形态下它小到可以忽略（dense、bf16）；FP8 推理、MoE、长序列三者叠加时不能。
 
 ### 3. 修正：TIS 与 MIS
 
@@ -340,7 +340,7 @@ verl 在 `bypass_mode=false` 下算 $$w_t$$ 用的两列，就是「一条跨版
 2. **推理侧确定性**：消掉并列翻转的随机部分（[《配置、可观测与排障》](/rl-post-training-configuration-observability-and-troubleshooting.html)）；
 3. **屏蔽**：MIS 把翻转的 token 去掉，代价是丢 1–5% 的 token。
 
-这也是[《负载画像》](/rl-step-anatomy-rollout-reward-train.html) MoE 场景表里那行"MoE 的 decode 效率问题在别处"的另一半：MoE 在 RL 里的麻烦不只是 all-to-all，还有这层路由不一致。
+这也是[《负载画像》](/rl-step-ledger-flops-bytes-seconds.html) MoE 场景表里那行"MoE 的 decode 效率问题在别处"的另一半：MoE 在 RL 里的麻烦不只是 all-to-all，还有这层路由不一致。
 
 ## 六、样本缓冲
 

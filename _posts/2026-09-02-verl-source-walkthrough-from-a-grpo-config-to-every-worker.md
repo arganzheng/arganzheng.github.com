@@ -1,14 +1,14 @@
 ---
 layout: post
 series: rl-post-training-infra
-title: "RL 后训练基础设施（08）：verl 源码导读——从一个 GRPO 配置追到每个 worker"
+title: "RL 后训练基础设施（09）：verl 源码导读——从一个 GRPO 配置追到每个 worker"
 subtitle: "Reading verl: From One GRPO Config to Every Worker"
 tags: [RL, verl, Ray, vLLM, FSDP, Source Code, AI, AI-Infra]
 catalog: true
 updated: 2026-12-04
 ---
 
-前七篇每讲一个机制都给了 verl 里的落点：一个目录、一个类、一个函数名。这一篇把落点串成线。线的起点是一条命令——`python -m verl.trainer.main_ppo algorithm.adv_estimator=grpo trainer.nnodes=1 trainer.n_gpus_per_node=8 ...`——终点是 8 张卡上各自的进程在做什么、一步怎样在它们之间走完一整圈：一条样本从推理引擎进训练器经过哪些函数，一个 bf16 参数从优化器更新完成到推理引擎用它生成下一个 token 又经过哪些函数。追完这条线，前七篇的"账"与"机制"就都有了代码的锚点；再看 slime 与 AReaL 在同一条线的哪几段做了不同的选择，就能分清哪些是这类系统的必然、哪些是 verl 的取舍。
+前八篇每讲一个机制都给了 verl 里的落点：一个目录、一个类、一个函数名。这一篇把落点串成线。线的起点是一条命令——`python -m verl.trainer.main_ppo algorithm.adv_estimator=grpo trainer.nnodes=1 trainer.n_gpus_per_node=8 ...`——终点是 8 张卡上各自的进程在做什么、一步怎样在它们之间走完一整圈：一条样本从推理引擎进训练器经过哪些函数，一个 bf16 参数从优化器更新完成到推理引擎用它生成下一个 token 又经过哪些函数。追完这条线，前七篇的"账"与"机制"就都有了代码的锚点；再看 slime 与 AReaL 在同一条线的哪几段做了不同的选择，就能分清哪些是这类系统的必然、哪些是 verl 的取舍。
 
 verl v0.9.0 的代码量不小（`verl/` 下十几万行），这一篇只走一条主路：**v1 trainer + FSDP 后端 + vLLM server 模式 + 共置 `sync`**，然后在每个分叉口指一下另一条路（Megatron、SGLang、`separate_async`）在哪。读法上建议开着源码对照——文中引用的都是 v0.9.0 tag 的路径与函数名，不引行号。
 
@@ -108,7 +108,7 @@ flowchart TB
 
 ### 3. verl 里的对象：住在哪个进程、谁创建、谁能看见
 
-进程地图画的是「有哪几类进程」，下面这张表是「每类进程里住着什么」。读源码时最容易迷路的不是函数调用关系，而是**手上这个对象属于哪个进程、能看见什么**——前七篇的每个机制都对应这张表里的一到两行：
+进程地图画的是「有哪几类进程」，下面这张表是「每类进程里住着什么」。读源码时最容易迷路的不是函数调用关系，而是**手上这个对象属于哪个进程、能看见什么**——前八篇的每个机制都对应这张表里的一到两行：
 
 | 对象 | 住在哪个进程 | 谁创建 | 活多久 | 谁能看见它 |
 |---|---|---|---|---|
@@ -147,7 +147,7 @@ Table: verl 里的十三类对象：住在哪个进程、谁创建、活多久�
 | 四 | 资源池与共置：worker 怎样落到卡上 | [《系统形态》](/rl-system-topologies-colocate-disaggregate-async.html)、[《共置》](/colocated-trainer-and-rollout-engine-memory-handoff.html) |
 | 五 | hybrid worker：`ActorRolloutRefWorker` 与 model engine | [《共置》](/colocated-trainer-and-rollout-engine-memory-handoff.html) |
 | 六 | rollout server：实例、负载均衡、sleep / wake | [《共置》](/colocated-trainer-and-rollout-engine-memory-handoff.html)、[《Agentic rollout》](/agentic-rollout-multi-turn-tools-sandboxes-and-environment-services.html) |
-| 七 | 一步的数据流：`_step_once` 的九个阶段 | [《负载画像》](/rl-step-anatomy-rollout-reward-train.html)、[《编程模型与样本通路》](/rl-programming-model-and-sample-path.html) |
+| 七 | 一步的数据流：`_step_once` 的九个阶段 | [《一步 RL 的结构》](/rl-step-anatomy-rollout-reward-train.html)、[《编程模型与样本通路》](/rl-programming-model-and-sample-path.html) |
 | 八 | 权重同步：checkpoint engine 的三条路 | [《权重同步》](/weight-sync-from-training-shards-to-inference-shards.html) |
 | 九 | 样本通路与异步：TransferQueue、replay buffer、agent loop | [《编程模型与样本通路》](/rl-programming-model-and-sample-path.html)、[《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)、[《Agentic rollout》](/agentic-rollout-multi-turn-tools-sandboxes-and-environment-services.html) |
 | 十 | 对照：slime 与 AReaL 在哪里分道 | — |
@@ -307,7 +307,7 @@ for resource_pool, class_dict in self.resource_pool_to_cls.items():
     spawn_wg = wg_dict.spawn(prefix_set=class_dict.keys())                # 按前缀拆回几个"虚拟"组
 ```
 
-`WorkerDict` 在一个进程里持有 `{"actor_rollout_ref": ActorRolloutRefWorker(...), "critic": TrainingWorker(...)}`，方法名加前缀（`actor_rollout_ref_update_actor`）；`spawn` 生成的每个虚拟组把前缀去掉、重新绑定，控制器看到的仍是 `self.actor_rollout_wg.update_actor(...)` 与 `self.critic_wg.update_critic(...)`——**同一批进程、两个句柄**。这就是"共置"在代码里的形状：不是两个进程共享一张卡，是一个进程里两个对象轮流用显存。PPO 的 critic 与 actor 在同一进程里，[《负载画像》](/rl-step-anatomy-rollout-reward-train.html)算的"两套 16N"就在同一个 CUDA context 里。
+`WorkerDict` 在一个进程里持有 `{"actor_rollout_ref": ActorRolloutRefWorker(...), "critic": TrainingWorker(...)}`，方法名加前缀（`actor_rollout_ref_update_actor`）；`spawn` 生成的每个虚拟组把前缀去掉、重新绑定，控制器看到的仍是 `self.actor_rollout_wg.update_actor(...)` 与 `self.critic_wg.update_critic(...)`——**同一批进程、两个句柄**。这就是"共置"在代码里的形状：不是两个进程共享一张卡，是一个进程里两个对象轮流用显存。PPO 的 critic 与 actor 在同一进程里，[《负载画像》](/rl-step-ledger-flops-bytes-seconds.html)算的"两套 16N"就在同一个 CUDA context 里。
 
 ## 五、hybrid worker：`ActorRolloutRefWorker` 与 model engine
 
@@ -329,18 +329,18 @@ ActorRolloutRefWorker（verl/workers/engine_workers.py）        —— 角色�
 
 `ActorRolloutRefWorker.init_model()`（`@register(ONE_TO_ALL)`，每个 worker 并行执行）：先建 ref（若有，配置从 actor 派生、MTP 强制关）、再建 actor（`TrainingWorker(config)` → `engine.initialize()` 建 FSDP 模型与优化器）、最后建 rollout 句柄——**server 模式下这里不启动 vLLM**，只是 `ServerAdapter`（`vllm_rollout/vllm_rollout.py`）对象记下 `replica_rank / rollout_rank`，真正的 server 由 `LLMServerManager` 在 `_setup` 的后半段起（第六章），起好后 `_ensure_server_handle()` 按名字（`vllm_<replica>` 前缀）找到它。
 
-### 3. `@register` 方法与前七篇的对应
+### 3. `@register` 方法与前八篇的对应
 
 | 方法 | 分发 | 做什么 | 对应 |
 |---|---|---|---|
-| compute_log_prob(data) | nd_compute("actor") | actor.infer_batch → 旧策略 log π | [《负载画像》](/rl-step-anatomy-rollout-reward-train.html)：重算 2N；[《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)：bypass 时跳过 |
+| compute_log_prob(data) | nd_compute("actor") | actor.infer_batch → 旧策略 log π | [《负载画像》](/rl-step-ledger-flops-bytes-seconds.html)：重算 2N；[《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)：bypass 时跳过 |
 | compute_ref_log_prob(data) | nd_compute("ref") | ref.to(cuda) → infer → ref.to(cpu)（若 offload） | [《共置》](/colocated-trainer-and-rollout-engine-memory-handoff.html)：ref 的 8 GB 往返 |
-| update_actor(data) | nd_compute("actor") | actor.train_mini_batch：train_mode() 里按 offload 配置把参数 / 优化器搬上 GPU → 逐 mini-batch train_batch → 退出时搬回 CPU | [《负载画像》](/rl-step-anatomy-rollout-reward-train.html)：6N；[《共置》](/colocated-trainer-and-rollout-engine-memory-handoff.html)：优化器状态往返 |
+| update_actor(data) | nd_compute("actor") | actor.train_mini_batch：train_mode() 里按 offload 配置把参数 / 优化器搬上 GPU → 逐 mini-batch train_batch → 退出时搬回 CPU | [《负载画像》](/rl-step-ledger-flops-bytes-seconds.html)：6N；[《共置》](/colocated-trainer-and-rollout-engine-memory-handoff.html)：优化器状态往返 |
 | update_weights(global_steps, mode) | ONE_TO_ALL（async） | 第一章权重一程表的 #4–#9 | [《权重同步》](/weight-sync-from-training-shards-to-inference-shards.html)、[《共置》](/colocated-trainer-and-rollout-engine-memory-handoff.html) |
 | save_model_to_cpu / restore_model_from_cpu（DetachActorWorker） | ONE_TO_ALL | decoupled PPO 的 π_prox 快照 | [《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html) |
 | execute_checkpoint_engine(method) | DP_COMPUTE | 转发给 checkpoint engine（prepare / init_process_group / finalize） | [《权重同步》](/weight-sync-from-training-shards-to-inference-shards.html) |
 
-Table: @register 方法的分发方式与前七篇的对应
+Table: @register 方法的分发方式与前八篇的对应
 
 「分发」一列的 `ONE_TO_ALL`、`nd_compute` 是[《编程模型与样本通路》](/rl-programming-model-and-sample-path.html)里单控制器的分发方式；`data` 参数在 v1 里是 `KVBatchMeta`，张量由 worker 按键自取。
 
@@ -420,7 +420,7 @@ def _step_once(self, metrics, timing_raw, sample_batch_size):
     return batch
 ```
 
-然后 `fit()` 里：`_save_checkpoint`（按 `save_freq`）→ `on_step_end()`（sync：`update_weights`）→ `_validate`（按 `test_freq`）→ `_compute_metrics` → `tq.kv_clear(batch.keys)` 清掉这一步的样本。`marked_timer` 的名字就是日志里的 `timing_s/gen`、`timing_s/old_log_prob`、`timing_s/update_actor`、`timing_s/update_weights`——[《负载画像》](/rl-step-anatomy-rollout-reward-train.html)算的三段时间在这里各有一个计时器；`perf/throughput` 是 token 数 / (步时间 × GPU 数)。
+然后 `fit()` 里：`_save_checkpoint`（按 `save_freq`）→ `on_step_end()`（sync：`update_weights`）→ `_validate`（按 `test_freq`）→ `_compute_metrics` → `tq.kv_clear(batch.keys)` 清掉这一步的样本。`marked_timer` 的名字就是日志里的 `timing_s/gen`、`timing_s/old_log_prob`、`timing_s/update_actor`、`timing_s/update_weights`——[《负载画像》](/rl-step-ledger-flops-bytes-seconds.html)算的三段时间在这里各有一个计时器；`perf/throughput` 是 token 数 / (步时间 × GPU 数)。
 
 ### 2. `_compute_old_log_prob` 与 `_update_actor`
 
@@ -621,7 +621,7 @@ Table: verl 源码索引
 
 ### 3. 下一篇
 
-代码追完，剩下的是把前八篇变成决策与运维，五个问题：
+代码追完，剩下的是把前九篇变成决策与运维，五个问题：
 
 1. 给定模型、GPU 数与任务形态，按什么顺序推出系统形态、配比、两套并行配置、同步方式；
 2. 跑起来后全步 MFU 怎么算、损失拆到哪几项；

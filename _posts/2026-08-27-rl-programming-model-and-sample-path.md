@@ -1,13 +1,13 @@
 ---
 layout: post
 series: rl-post-training-infra
-title: "RL 后训练基础设施（02）：编程模型与样本通路——单控制器、worker 组与同步 ①"
+title: "RL 后训练基础设施（03）：编程模型与样本通路——单控制器、worker 组与同步 ①"
 subtitle: "The Programming Model and the Sample Path: Single Controller, Worker Groups and the First Sync"
 tags: [RL, verl, Ray, Distributed Training, AI, AI-Infra]
 catalog: true
 ---
 
-[《负载画像》](/rl-step-anatomy-rollout-reward-train.html)把一步 RL 拆成三个作业加两次同步，算了每个作业的 FLOP、字节和秒。那一篇里三个作业是并排摆着的，没有说谁来指挥它们：生成由谁发起，打分的结果交给谁，训练器怎么知道样本齐了。也没有说**同步 ①**——样本从推理引擎进训练器——具体走哪条路。8B 推理场景的一步有 8192 条回答、6700 万个 token，加上每个 token 的 logprob、mask 和每条回答的 reward，几百 MB 到几 GB；它们由 64 个推理实例产生，被训练器的 64 个 rank 消费，中间还要经过两到三次前向，每次都往样本上添一列。
+[《一步 RL 的结构》](/rl-step-anatomy-rollout-reward-train.html)把一步 RL 拆成三个作业加两次同步，[《负载画像》](/rl-step-ledger-flops-bytes-seconds.html)算了每个作业的 FLOP、字节和秒。这两篇里三个作业是并排摆着的，没有说谁来指挥它们：生成由谁发起，打分的结果交给谁，训练器怎么知道样本齐了。也没有说**同步 ①**——样本从推理引擎进训练器——具体走哪条路。8B 推理场景的一步有 8192 条回答、6700 万个 token，加上每个 token 的 logprob、mask 和每条回答的 reward，几百 MB 到几 GB；它们由 64 个推理实例产生，被训练器的 64 个 rank 消费，中间还要经过两到三次前向，每次都往样本上添一列。
 
 这一篇分前后两半，后一半回答前一半留下的问题：
 
@@ -20,7 +20,7 @@ catalog: true
 
 > **8B 推理场景的一步里，8192 条回答、6700 万个 token 的样本，从 64 个推理实例到训练器的各个 rank，要经过哪些进程？[^q0] 控制器上流过多少字节？[^q1]**
 
-本篇沿用[《负载画像》](/rl-step-anatomy-rollout-reward-train.html)的符号与 8B 推理场景（$$B = 512$$、$$G = 16$$、$$\bar L = 8\text{K}$$、64 × H100）。源码引用以 verl v0.9.0 为准。
+本篇沿用[《负载画像》](/rl-step-ledger-flops-bytes-seconds.html)的符号与 8B 推理场景（$$B = 512$$、$$G = 16$$、$$\bar L = 8\text{K}$$、64 × H100）。源码引用以 verl v0.9.0 为准。
 
 ## 一、总览
 

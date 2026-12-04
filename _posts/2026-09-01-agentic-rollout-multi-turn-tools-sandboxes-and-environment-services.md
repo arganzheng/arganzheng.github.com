@@ -1,16 +1,16 @@
 ---
 layout: post
 series: rl-post-training-infra
-title: "RL 后训练基础设施（07）：Agentic rollout——多轮、工具、沙箱与环境服务"
+title: "RL 后训练基础设施（08）：Agentic rollout——多轮、工具、沙箱与环境服务"
 subtitle: "Agentic Rollout: Multi-Turn Trajectories, Tools, Sandboxes and Environment Services"
 tags: [RL, verl, Agent, vLLM, Kubernetes, AI, AI-Infra]
 catalog: true
 updated: 2026-12-04
 ---
 
-前六篇的 rollout 是一件事：推理引擎批量生成。Agent 训练里它变成了一个分布式系统：模型生成一段，解析出工具调用，某个容器里跑一次测试（几十秒），结果追加进上下文，再生成——重复二十轮；同一时刻几千条这样的轨迹在跑，每条占着一个有状态的沙箱；reward 不是一个规则函数，是"测试通过了几个"。500 个代码任务 × $$G = 8$$ × 20 轮是 **8 万次容器执行**，每次 30 秒就是 **670 个 CPU·小时**——与模型侧这一步的十几个 GPU·小时按价格算是同一量级；要在 30 分钟内跑完，需要 **1300 到 1800 个并发沙箱**，取决于沙箱能否在两轮之间释放。
+前七篇的 rollout 是一件事：推理引擎批量生成。Agent 训练里它变成了一个分布式系统：模型生成一段，解析出工具调用，某个容器里跑一次测试（几十秒），结果追加进上下文，再生成——重复二十轮；同一时刻几千条这样的轨迹在跑，每条占着一个有状态的沙箱；reward 不是一个规则函数，是"测试通过了几个"。500 个代码任务 × $$G = 8$$ × 20 轮是 **8 万次容器执行**，每次 30 秒就是 **670 个 CPU·小时**——与模型侧这一步的十几个 GPU·小时按价格算是同一量级；要在 30 分钟内跑完，需要 **1300 到 1800 个并发沙箱**，取决于沙箱能否在两轮之间释放。
 
-GPU 这一侧在这 30 分钟里，decode 大约 500 秒，其余时间在等环境；同一时刻在生成的请求只有几百条、摊到每张卡几十条，decode 的带宽利用率比单轮 RL 还低；而 **prefill 可能比 decode 更贵**——一条轨迹二十轮、上下文涨到 40K，如果每轮都把整个上下文重新 prefill，8B 模型这一步的 prefill 是 26 EFLOP、1600 秒，与整个窗口一样长；有完美的前缀缓存它是 160 秒。两者之间差十倍，决定因素是**几千条轨迹的 KV 有多少能在两轮之间留在显存里**——而按[《负载画像》](/rl-step-anatomy-rollout-reward-train.html)的账，留不下多少。
+GPU 这一侧在这 30 分钟里，decode 大约 500 秒，其余时间在等环境；同一时刻在生成的请求只有几百条、摊到每张卡几十条，decode 的带宽利用率比单轮 RL 还低；而 **prefill 可能比 decode 更贵**——一条轨迹二十轮、上下文涨到 40K，如果每轮都把整个上下文重新 prefill，8B 模型这一步的 prefill 是 26 EFLOP、1600 秒，与整个窗口一样长；有完美的前缀缓存它是 160 秒。两者之间差十倍，决定因素是**几千条轨迹的 KV 有多少能在两轮之间留在显存里**——而按[《负载画像》](/rl-step-ledger-flops-bytes-seconds.html)的账，留不下多少。
 
 这一篇讨论 rollout 变成"模型与环境交替"之后系统的变化：
 
@@ -19,7 +19,7 @@ GPU 这一侧在这 30 分钟里，decode 大约 500 秒，其余时间在等环
 3. 沙箱集群——容器的启动、状态、并发、隔离，以及它与 GPU 集群的配比；
 4. 环境与 reward 的服务化（把 Claude Code、mini-SWE-agent 一类现成的 harness 直接接进 RL）；
 5. 环境耗时方差带来的长尾与调度；
-6. 最后把环境的账加进前六篇的 GPU 账。
+6. 最后把环境的账加进前七篇的 GPU 账。
 
 它是[《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)的最强动机：环境耗时的方差比生成长度的方差大一个量级，同步形态在这里基本不可用。
 
@@ -148,7 +148,7 @@ Table: 一条 20 轮的轨迹
 
 reward 在轨迹结束后算：最后一次测试通过的比例 / 是否全部通过 → 0 或 1（或分数）。
 
-轨迹是**一条样本**：`prompt_ids`（首轮的 prompt）、`response_ids`（之后全部 token，模型生成的与环境返回的交错）、`response_mask`（1 = 模型生成、0 = 环境返回）。训练时 loss 只算 mask = 1 的位置，但前向与反向要过全部位置——[《负载画像》](/rl-step-anatomy-rollout-reward-train.html)算过，每个有效训练 token 的代价是单轮的约 5 倍。GRPO 的组是同一任务的 $$G$$ 条轨迹，优势按组内归一化，与单轮相同。
+轨迹是**一条样本**：`prompt_ids`（首轮的 prompt）、`response_ids`（之后全部 token，模型生成的与环境返回的交错）、`response_mask`（1 = 模型生成、0 = 环境返回）。训练时 loss 只算 mask = 1 的位置，但前向与反向要过全部位置——[《负载画像》](/rl-step-ledger-flops-bytes-seconds.html)算过，每个有效训练 token 的代价是单轮的约 5 倍。GRPO 的组是同一任务的 $$G$$ 条轨迹，优势按组内归一化，与单轮相同。
 
 ### 2. token 连续性
 
@@ -172,7 +172,7 @@ verl 的实现形状（`docs/advance/agent_loop.rst`）：`AgentLoopManager` 把
 
 第 $$i$$ 轮的上下文 = 前 $$i - 1$$ 轮的全部 + 本轮新增。没有前缀缓存，每轮 prefill 整个上下文：一条轨迹的总 prefill token 是 $$\sum_i C_i \approx$$ 轮数 × 平均上下文 = $$20 \times 20\text{K} = 400\text{K}$$；有前缀缓存（前 $$i - 1$$ 轮的 KV 还在），只 prefill 新增：总量 = 最终上下文 $$40\text{K}$$。**十倍**。
 
-[《负载画像》](/rl-step-anatomy-rollout-reward-train.html)说过单轮 RL 里前缀缓存"省显存不省 FLOP"，Agent RL 里它是 FLOP 的决定因素：4000 条轨迹 × 400K = 1.6B token 的 prefill = 26 EFLOP（8B），32 卡 MFU 0.5 下 1600 秒；线性时 160 秒。
+[《负载画像》](/rl-step-ledger-flops-bytes-seconds.html)说过单轮 RL 里前缀缓存"省显存不省 FLOP"，Agent RL 里它是 FLOP 的决定因素：4000 条轨迹 × 400K = 1.6B token 的 prefill = 26 EFLOP（8B），32 卡 MFU 0.5 下 1600 秒；线性时 160 秒。
 
 ### 2. KV 驻留：缓存能命中多少
 
@@ -201,7 +201,7 @@ Table: 改善 KV 驻留的四个方向与代价
 
 ### 4. 低并发的 decode
 
-同一时刻只有约四分之一的轨迹在生成（10 秒生成 / 40 秒一轮），32 张卡上 1000 条并发请求、每卡 31 条。回到[《负载画像》](/rl-step-anatomy-rollout-reward-train.html)的 decode 模型：每步读 16 GB 权重 + 31 × 20K × 128 KiB ≈ 80 GB 的 KV，共 96 GB / 2 TB/s ≈ 48 毫秒，出 31 个 token → **每卡 650 token/s**，是单轮 RL（2600）的四分之一。KV 读取占了每步的 80%——长上下文让 Agent RL 的 decode 是"KV 带宽受限"而不是"权重带宽受限"。MLA 或 KV 量化在这里的收益比单轮 RL 大得多。
+同一时刻只有约四分之一的轨迹在生成（10 秒生成 / 40 秒一轮），32 张卡上 1000 条并发请求、每卡 31 条。回到[《负载画像》](/rl-step-ledger-flops-bytes-seconds.html)的 decode 模型：每步读 16 GB 权重 + 31 × 20K × 128 KiB ≈ 80 GB 的 KV，共 96 GB / 2 TB/s ≈ 48 毫秒，出 31 个 token → **每卡 650 token/s**，是单轮 RL（2600）的四分之一。KV 读取占了每步的 80%——长上下文让 Agent RL 的 decode 是"KV 带宽受限"而不是"权重带宽受限"。MLA 或 KV 量化在这里的收益比单轮 RL 大得多。
 
 ### 5. 接口形态
 
@@ -356,7 +356,7 @@ agent loop 的调度器同时要满足：**沙箱利用率**（不让容器闲�
 
 ### 1. 把环境加进账本
 
-[《负载画像》](/rl-step-anatomy-rollout-reward-train.html)的三本账加一本：
+[《负载画像》](/rl-step-ledger-flops-bytes-seconds.html)的三本账加一本：
 
 | 账 | 项 | 公式 | 本例 / 说明 |
 |---|---|---|---|
@@ -471,7 +471,7 @@ VLM（vision-language model，视觉语言模型） 的 Agent（GUI 操作、网
 
 ### 3. 下一篇
 
-前七篇把机制讲完了：账、编程模型与样本通路、权重同步、形态、显存换手、异步、环境。每一个机制在 verl 里都有实现，但到现在为止只是"落点"——一个文件名、一个函数名。下一篇从 `main_ppo` 的入口开始，按"一个配置文件怎样变成一组 Ray worker、一步训练怎样在它们之间流动"的顺序把这些落点串成一条线：单控制器、worker 组与分发装饰器、资源池与共置、rollout server、checkpoint engine、replay buffer、agent loop；末尾用一节看 slime（少一层抽象）与 AReaL（异步优先）在这条线的哪几段做了不同的选择：
+前八篇把机制讲完了：结构、账、编程模型与样本通路、权重同步、形态、显存换手、异步、环境。每一个机制在 verl 里都有实现，但到现在为止只是"落点"——一个文件名、一个函数名。下一篇从 `main_ppo` 的入口开始，按"一个配置文件怎样变成一组 Ray worker、一步训练怎样在它们之间流动"的顺序把这些落点串成一条线：单控制器、worker 组与分发装饰器、资源池与共置、rollout server、checkpoint engine、replay buffer、agent loop；末尾用一节看 slime（少一层抽象）与 AReaL（异步优先）在这条线的哪几段做了不同的选择：
 
 > **一步在 verl 里走一整圈：一条样本从推理引擎进训练器，一个 bf16 参数从优化器更新完成到推理引擎用它生成下一个 token，各经过哪些函数、哪些进程、哪条链路？slime 和 AReaL 在这一圈的哪一段做了不同的选择？**
 
