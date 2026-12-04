@@ -42,7 +42,7 @@ verl v0.9.0 的代码量不小（`verl/` 下十几万行），这一篇只走一
 
 Table: 一条样本的一程：从 agent loop 到 update_actor
 
-样本一程经过五类进程（driver、AgentLoopWorker、vLLM server / EngineCore、TransferQueue 的元数据服务与存储单元、hybrid worker）、两条链路（Ray RPC 走控制命令与 `KVBatchMeta`，TransferQueue 走张量）。各阶段读写哪些列、driver 自己读回多少字节，在[《编程模型与样本通路》](/rl-programming-model-and-sample-path.html)。
+样本一程经过五类进程（driver、AgentLoopWorker、vLLM server / EngineCore、TransferQueue 的元数据服务与存储单元、hybrid worker）、两条链路（Ray RPC 走控制命令与 `KVBatchMeta`，TransferQueue 走张量）。各阶段读写哪些列、driver 自己读回多少字节，在[《样本通路》](/rl-sample-path-transferqueue-and-replay-buffer.html)。
 
 **权重一程**：第 $$t$$ 步的 `update_actor` 结束后，某一层 `q_proj.weight` 的一个 bf16 分片：
 
@@ -142,14 +142,14 @@ Table: verl 里的十三类对象：住在哪个进程、谁创建、活多久�
 
 | 章 | 内容 | 对应前文 |
 |---|---|---|
-| 二 | 入口：配置到 trainer | [《编程模型与样本通路》](/rl-programming-model-and-sample-path.html)的编程模型 |
-| 三 | 单控制器：`RayWorkerGroup` 与 `@register` | [《编程模型与样本通路》](/rl-programming-model-and-sample-path.html) |
+| 二 | 入口：配置到 trainer | [《一步 RL 的结构》](/rl-step-anatomy-rollout-reward-train.html#四编程模型单控制器与-worker-组)的编程模型 |
+| 三 | 单控制器：`RayWorkerGroup` 与 `@register` | [《一步 RL 的结构》](/rl-step-anatomy-rollout-reward-train.html#四编程模型单控制器与-worker-组) |
 | 四 | 资源池与共置：worker 怎样落到卡上 | [《系统形态》](/rl-system-topologies-colocate-disaggregate-async.html)、[《共置》](/colocated-trainer-and-rollout-engine-memory-handoff.html) |
 | 五 | hybrid worker：`ActorRolloutRefWorker` 与 model engine | [《共置》](/colocated-trainer-and-rollout-engine-memory-handoff.html) |
 | 六 | rollout server：实例、负载均衡、sleep / wake | [《共置》](/colocated-trainer-and-rollout-engine-memory-handoff.html)、[《Agentic rollout》](/agentic-rollout-multi-turn-tools-sandboxes-and-environment-services.html) |
-| 七 | 一步的数据流：`_step_once` 的九个阶段 | [《一步 RL 的结构》](/rl-step-anatomy-rollout-reward-train.html)、[《编程模型与样本通路》](/rl-programming-model-and-sample-path.html) |
+| 七 | 一步的数据流：`_step_once` 的九个阶段 | [《一步 RL 的结构》](/rl-step-anatomy-rollout-reward-train.html)、[《样本通路》](/rl-sample-path-transferqueue-and-replay-buffer.html) |
 | 八 | 权重同步：checkpoint engine 的三条路 | [《权重同步》](/weight-sync-from-training-shards-to-inference-shards.html) |
-| 九 | 样本通路与异步：TransferQueue、replay buffer、agent loop | [《编程模型与样本通路》](/rl-programming-model-and-sample-path.html)、[《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)、[《Agentic rollout》](/agentic-rollout-multi-turn-tools-sandboxes-and-environment-services.html) |
+| 九 | 样本通路与异步：TransferQueue、replay buffer、agent loop | [《样本通路》](/rl-sample-path-transferqueue-and-replay-buffer.html)、[《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)、[《Agentic rollout》](/agentic-rollout-multi-turn-tools-sandboxes-and-environment-services.html) |
 | 十 | 对照：slime 与 AReaL 在哪里分道 | — |
 | 十一 | 小结 | — |
 
@@ -201,7 +201,7 @@ main_ppo.main(config)
 
 ### 1. 三个类
 
-`verl/single_controller/` 只有几个文件，是 HybridFlow 编程模型（[《编程模型与样本通路》](/rl-programming-model-and-sample-path.html)）的全部实现：
+`verl/single_controller/` 只有几个文件，是 HybridFlow 编程模型（[《一步 RL 的结构》](/rl-step-anatomy-rollout-reward-train.html#四编程模型单控制器与-worker-组)）的全部实现：
 
 | 文件 | 内容 |
 |---|---|
@@ -342,7 +342,7 @@ ActorRolloutRefWorker（verl/workers/engine_workers.py）        —— 角色�
 
 Table: @register 方法的分发方式与前八篇的对应
 
-「分发」一列的 `ONE_TO_ALL`、`nd_compute` 是[《编程模型与样本通路》](/rl-programming-model-and-sample-path.html)里单控制器的分发方式；`data` 参数在 v1 里是 `KVBatchMeta`，张量由 worker 按键自取。
+「分发」一列的 `ONE_TO_ALL`、`nd_compute` 是[《一步 RL 的结构》](/rl-step-anatomy-rollout-reward-train.html#四编程模型单控制器与-worker-组)里单控制器的分发方式；`data` 参数在 v1 里是 `KVBatchMeta`，张量由 worker 按键自取。
 
 ### 4. 引擎的边界
 
@@ -439,7 +439,7 @@ worker 侧的 `train_batch` 在 `TrainingWorker` 里；loss 函数 `verl/trainer
 
 ### 3. 数据在哪
 
-v1 里 `batch` 是 `KVBatchMeta`（`ReplayBuffer.sample()` 返回，`verl/trainer/ppo/v1/replay_buffer.py`）：`partition_id`（"train" / "val"）、`keys`（`{uid}_{session}_{index}` 列表）、`tags`（每条的元数据），另有 `fields`（这批数据的列名）和 `extra_info`（随调用带的开关，如采样温度）。张量在 TransferQueue 的存储单元里；worker 收到 `KVBatchMeta` 后按键 `tq.kv_batch_get(...)` 取自己那份、算完 `kv_batch_put` 新列（`log_probs`、`ref_log_prob`、`advantages`）——worker 侧的取与写由 `@register` 套上的 `tqbridge` 装饰器（`verl/utils/transferqueue_utils.py`）代做。driver 自己也用 `tq.kv_batch_get` 读列，但读的是 worker 算出的结果：`_compute_old_log_prob`、`_compute_ref_log_prob` 把 `log_probs` 读回来改名写回，`_compute_advantage` 读 `rm_scores`、`response_mask` 和几份 logprob 算 GRPO 的组内归一化，`_compute_metrics` 再读一次（都在 `trainer_base.py`）。调用的参数和返回值里始终只有 `KVBatchMeta`。一步里各阶段读写哪些列的表在[《编程模型与样本通路》](/rl-programming-model-and-sample-path.html)。
+v1 里 `batch` 是 `KVBatchMeta`（`ReplayBuffer.sample()` 返回，`verl/trainer/ppo/v1/replay_buffer.py`）：`partition_id`（"train" / "val"）、`keys`（`{uid}_{session}_{index}` 列表）、`tags`（每条的元数据），另有 `fields`（这批数据的列名）和 `extra_info`（随调用带的开关，如采样温度）。张量在 TransferQueue 的存储单元里；worker 收到 `KVBatchMeta` 后按键 `tq.kv_batch_get(...)` 取自己那份、算完 `kv_batch_put` 新列（`log_probs`、`ref_log_prob`、`advantages`）——worker 侧的取与写由 `@register` 套上的 `tqbridge` 装饰器（`verl/utils/transferqueue_utils.py`）代做。driver 自己也用 `tq.kv_batch_get` 读列，但读的是 worker 算出的结果：`_compute_old_log_prob`、`_compute_ref_log_prob` 把 `log_probs` 读回来改名写回，`_compute_advantage` 读 `rm_scores`、`response_mask` 和几份 logprob 算 GRPO 的组内归一化，`_compute_metrics` 再读一次（都在 `trainer_base.py`）。调用的参数和返回值里始终只有 `KVBatchMeta`。一步里各阶段读写哪些列的表在[《样本通路》](/rl-sample-path-transferqueue-and-replay-buffer.html)。
 
 ## 八、权重同步：checkpoint engine 的三条路
 
@@ -482,7 +482,7 @@ v1 里 `batch` 是 `KVBatchMeta`（`ReplayBuffer.sample()` 返回，`verl/traine
 
 ### 1. TransferQueue
 
-v1 的样本存储是外部包 `transfer_queue`（Ascend 开源）：一个元数据服务加若干存储单元，都是 Ray actor；它的机制、一步里被用到的五次，以及"异步的本质是样本的生产与消费解耦"，在[《编程模型与样本通路》](/rl-programming-model-and-sample-path.html)。verl 里的调用点：
+v1 的样本存储是外部包 `transfer_queue`（Ascend 开源）：一个元数据服务加若干存储单元，都是 Ray actor；它的机制、一步里被用到的五次，以及"异步的本质是样本的生产与消费解耦"，在[《样本通路》](/rl-sample-path-transferqueue-and-replay-buffer.html)。verl 里的调用点：
 
 - `tq.init(config.transfer_queue)`：`verl/trainer/main_ppo.py`，建 trainer 之前；
 - 写入：`trainer/ppo/v1/agent_loop_tq.py`，轨迹结束时 `tq.async_kv_batch_put` 写轨迹、`tq.async_kv_put` 写组的状态标签；

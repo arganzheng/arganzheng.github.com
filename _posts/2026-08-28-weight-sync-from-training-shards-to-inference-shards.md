@@ -1,14 +1,14 @@
 ---
 layout: post
 series: rl-post-training-infra
-title: "RL 后训练基础设施（04）：权重同步——从训练分片到推理分片"
+title: "RL 后训练基础设施（03）：权重同步——从训练分片到推理分片"
 subtitle: "Weight Synchronization: From Training Shards to Inference Shards"
 tags: [RL, verl, vLLM, Megatron, NCCL, AI, AI-Infra]
 catalog: true
 updated: 2026-12-04
 ---
 
-一步 RL 有两次同步：样本从推理引擎进训练器（[《编程模型与样本通路》](/rl-programming-model-and-sample-path.html)），新权重从训练器回推理引擎。这一篇讲后一次。每一步训练结束，优化器改完了参数，推理引擎里的那份权重就旧了。把新权重送过去听起来是一次拷贝——8B 模型 16 GB，NVLink 一秒、InfiniBand 几秒。但两边的权重**不是同一个形状的东西**：训练器里它是 FSDP 按第 0 维切成 64 份的 DTensor，或者 Megatron 的 TP = 4 × PP = 2 × EP = 8 分片，QKV 三个矩阵融合成一个、专家堆叠成一个大张量、名字是 `decoder.layers.3.self_attention.linear_qkv.weight`；推理引擎里它是 vLLM 按 TP = 8 切的列、专家按 EP = 4 分组、可能是 FP8 加一组 128 × 128 的块缩放、名字是 `model.layers.3.self_attn.qkv_proj.weight`。所以"同步"是两件事：**布局**（怎样从一种切法映射到另一种）和**传输**（字节从哪张卡到哪张卡、走哪条链路）。前者决定要不要在中间过一遍"完整张量"、由谁过；后者决定秒数。
+一步 RL 有两次同步：样本从推理引擎进训练器（[《样本通路》](/rl-sample-path-transferqueue-and-replay-buffer.html)），新权重从训练器回推理引擎。这一篇讲后一次。每一步训练结束，优化器改完了参数，推理引擎里的那份权重就旧了。把新权重送过去听起来是一次拷贝——8B 模型 16 GB，NVLink 一秒、InfiniBand 几秒。但两边的权重**不是同一个形状的东西**：训练器里它是 FSDP 按第 0 维切成 64 份的 DTensor，或者 Megatron 的 TP = 4 × PP = 2 × EP = 8 分片，QKV 三个矩阵融合成一个、专家堆叠成一个大张量、名字是 `decoder.layers.3.self_attention.linear_qkv.weight`；推理引擎里它是 vLLM 按 TP = 8 切的列、专家按 EP = 4 分组、可能是 FP8 加一组 128 × 128 的块缩放、名字是 `model.layers.3.self_attn.qkv_proj.weight`。所以"同步"是两件事：**布局**（怎样从一种切法映射到另一种）和**传输**（字节从哪张卡到哪张卡、走哪条链路）。前者决定要不要在中间过一遍"完整张量"、由谁过；后者决定秒数。
 
 秒数的量级：8B 在 NVLink 内不到一秒、跨机几秒；32B 跨机十几秒；235B 的 MoE 用最朴素的做法——每个参数 all-gather 成完整张量、rank 0 广播——要**四分多钟**，而用 verl 0.9 的增量同步（每个训练 rank 只对自己那片分片做字节 diff、只传变化的位置）是 **12–15 秒**，且从 32B 到 235B 几乎不随模型变大而变长。差二十倍的不是链路带宽，是"谁持有完整张量"这个设计决定。
 
@@ -613,11 +613,11 @@ Table: 权重同步的速查表
 
 ### 3. 下一篇
 
-到这里一步的结构讲完了：三个作业、两次同步（样本进训练器、新权重回推理引擎），都和卡怎么分无关。本篇算秒数时反复出现的两个条件——训练器和推理引擎在不在同一张卡上、同步期间推理引擎等不等——取决于这一步怎样放到卡上。下一篇把三种放法的时间模型建出来：
+到这里一步怎么跑讲完了：三个作业、谁来指挥、两次同步（样本进训练器、新权重回推理引擎），都和卡怎么分无关。本篇算秒数时反复出现的两个条件——训练器和推理引擎在不在同一张卡上、同步期间推理引擎等不等——取决于这一步怎样放到卡上。决定怎么放之前，先要把一步里每一段的量算出来：
 
-> **同样 64 张卡、同样的 GRPO 配置，共置、分离（48 : 16）与异步三种形态下，一步的墙钟时间与 GPU 利用率各是多少？回答长度的方差从小变大时，哪种形态先撑不住？**
+> **一个 8B 策略模型，$$B = 512$$、$$G = 16$$、$$\bar L = 8\text{K}$$，在 64 张 H100 上做 GRPO。一步生成多少 token、多少 KV、要分几波？三段各要多少 GPU·秒？GPU 平均利用率的理论上限是多少？**
 
-下一篇：系统形态——共置、分离与异步。
+下一篇：[《负载画像》](/rl-step-ledger-flops-bytes-seconds.html)。
 
 **实践建议**：不依赖框架，用 100 行写一个最小的 FSDP2 → vLLM 同步：两个进程组（训练 2 卡、vLLM TP=2 两卡），训练侧 `state_dict()` 逐参数 `full_tensor()`、装 512 MB bucket、`dist.broadcast` 到 vLLM 的 rank，vLLM 侧 `collective_rpc("load_weights", ...)`；用 `torch.cuda.Event` 量三段（gather / 广播 / 加载）各自的时间，与本篇第五章的流水模型对一遍；然后把 bucket 改成 64 MB 与 2 GB 各跑一次，看曲线。
 

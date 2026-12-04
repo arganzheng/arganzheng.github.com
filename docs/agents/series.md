@@ -271,13 +271,16 @@ Only what the repo does not show. Series are named by key.
 ### `rl-post-training-infra`, `diffusion-inference-infra`
 
 - RL: verl is the single deep-dive framework (源码线 + 8 卡实践); slime / AReaL appear only as
-  对照 in post 9. Only post 2 has a companion script (`rl_ledger.py`); the other posts deliberately
-  have none and end with a prose 实践建议.
-- RL order: 一步的结构 (01 结构 = 三个作业、两次同步、两道墙; 02 负载画像 = FLOP / 字节 / 秒三本账 and
-  `rl_ledger.py`; 03 编程模型与样本通路 = 同步 ①; 04 权重同步 = 同步 ②) → 放到卡上 (05 系统形态, 06 共置,
-  07 异步) → 08 Agentic → 09 verl 源码, 10 配置与排障. 分离 has no post of its own. Links about numbers go to
-  02 (《负载画像》), links about the step's structure to 01 (《一步 RL 的结构》).
-  The sample path lives in 03 (TransferQueue, ReplayBuffer structure), eviction in 07, code in 09.
+  对照 in post 9. Only post 4 (《负载画像》) has a companion script (`rl_ledger.py`); the other posts
+  deliberately have none and end with a prose 实践建议.
+- RL order: 一步怎么跑 (01 一步 RL 的结构 = 三个作业、两次同步、两道墙 + 编程模型: 单控制器 / worker 组 /
+  资源池 and its two costs; 02 样本通路 = 同步 ① (TransferQueue, ReplayBuffer, server 模式); 03 权重同步 =
+  同步 ②) → 放到卡上 (04 负载画像 = FLOP / 字节 / 秒三本账 and `rl_ledger.py`, 05 系统形态, 06 共置, 07 异步)
+  → 08 Agentic → 09 verl 源码, 10 配置与排障. 分离 has no post of its own. Links about numbers go to
+  04 (《负载画像》); links about the step's structure or the programming model to 01 (《一步 RL 的结构》);
+  links about samples / TransferQueue / ReplayBuffer to 02 (《样本通路》). Basic symbols (B, G, S, P, L̄)
+  and logprob / π_old / π_ref are defined in 01; the full symbol table is in 04. Eviction lives in 07,
+  code in 09.
 - RL: in verl v0.9.0 the driver passes only `KVBatchMeta` in calls but reads result columns back
   itself (`_compute_old_log_prob`, `_compute_ref_log_prob`, `_compute_advantage`,
   `_compute_metrics`): never write 「控制器只拿元数据 / 只取两小列」.

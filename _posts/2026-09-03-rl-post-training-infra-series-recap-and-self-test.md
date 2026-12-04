@@ -9,7 +9,7 @@ updated: 2026-12-04
 date: 2026-09-03 20:00:00
 ---
 
-十篇正文回答了一个问题：**一个 RL 后训练任务同时是一个推理服务和一个训练任务，这两样东西怎样共享一组 GPU，而不让任何一方在等另一方**。前四篇讲一步的结构，和选哪种形态无关：[《一步 RL 的结构》](/rl-step-anatomy-rollout-reward-train.html)把一步 RL 拆成三个作业加两次同步、指出两道墙在哪、谁等谁，[《负载画像》](/rl-step-ledger-flops-bytes-seconds.html)算清 FLOP / 字节 / 秒三本账，[《编程模型与样本通路》](/rl-programming-model-and-sample-path.html)讲谁指挥这三个作业、样本怎样从推理引擎进训练器（同步 ①），[《权重同步》](/weight-sync-from-training-shards-to-inference-shards.html)讲新权重怎样从训练器回推理引擎（同步 ②）。中间三篇讲把这一步放到卡上的三种形态：[《系统形态》](/rl-system-topologies-colocate-disaggregate-async.html)把共置、分离、异步放在同一张账上比较时间模型、长尾与配比，[《共置》](/colocated-trainer-and-rollout-engine-memory-handoff.html)讲只有共置才有的显存换手，[《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)讲只有异步才有的样本过期。[《Agentic rollout》](/agentic-rollout-multi-turn-tools-sandboxes-and-environment-services.html)是负载变了——生成作业里多了环境。最后两篇落地：[《verl 源码导读》](/verl-source-walkthrough-from-a-grpo-config-to-every-worker.html)让一步在 verl 的函数与进程上走一整圈，[《配置、可观测与排障》](/rl-post-training-configuration-observability-and-troubleshooting.html)把前九篇变成配置推导、指标面板与故障表。十篇反复回到同一个场景算账：Llama-3-8B、$$B = 512$$、$$G = 16$$、$$\bar L = 8\text{K}$$、64 × H100，一步 810 秒、全步 MFU 13%。
+十篇正文回答了一个问题：**一个 RL 后训练任务同时是一个推理服务和一个训练任务，这两样东西怎样共享一组 GPU，而不让任何一方在等另一方**。前三篇讲一步怎么跑，和选哪种形态无关：[《一步 RL 的结构》](/rl-step-anatomy-rollout-reward-train.html)把一步 RL 拆成三个作业加两次同步、指出两道墙在哪、谁等谁，并讲清谁指挥这三个作业（单控制器 + worker 组），[《样本通路》](/rl-sample-path-transferqueue-and-replay-buffer.html)讲样本怎样从推理引擎进训练器（同步 ①），[《权重同步》](/weight-sync-from-training-shards-to-inference-shards.html)讲新权重怎样从训练器回推理引擎（同步 ②）。中间四篇讲把这一步放到卡上：[《负载画像》](/rl-step-ledger-flops-bytes-seconds.html)先算清 FLOP / 字节 / 秒三本账，[《系统形态》](/rl-system-topologies-colocate-disaggregate-async.html)把共置、分离、异步放在同一张账上比较时间模型、长尾与配比，[《共置》](/colocated-trainer-and-rollout-engine-memory-handoff.html)讲只有共置才有的显存换手，[《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)讲只有异步才有的样本过期。[《Agentic rollout》](/agentic-rollout-multi-turn-tools-sandboxes-and-environment-services.html)是负载变了——生成作业里多了环境。最后两篇落地：[《verl 源码导读》](/verl-source-walkthrough-from-a-grpo-config-to-every-worker.html)让一步在 verl 的函数与进程上走一整圈，[《配置、可观测与排障》](/rl-post-training-configuration-observability-and-troubleshooting.html)把前九篇变成配置推导、指标面板与故障表。十篇反复回到同一个场景算账：Llama-3-8B、$$B = 512$$、$$G = 16$$、$$\bar L = 8\text{K}$$、64 × H100，一步 810 秒、全步 MFU 13%。
 
 本文不讲新内容，做三件事：把十篇压成一张表与十段回顾，把贯穿十篇的几条线拎出来，然后给一套三段式的通关自测——判断与计算、跨篇综合、面试题。各篇末尾的自测检验的是"这一篇读懂了没有"，这里检验的是"十篇能不能连起来用"。
 
@@ -19,23 +19,23 @@ date: 2026-09-03 20:00:00
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 170}}}%%
-%% 图：RL 后训练基础设施全景：一步的结构（01–04）、放到卡上（05–07）、负载升级（08）、落地（09–10）
+%% 图：RL 后训练基础设施全景：一步怎么跑（01–03）、放到卡上（04–07）、负载升级（08）、落地（09–10）
 flowchart TB
-    subgraph P1["一、一步的结构（和形态无关）"]
+    subgraph P1["一、一步怎么跑（和形态无关）"]
         direction LR
-        R1["<b>01 一步 RL 的结构</b><br/>• 三个作业 + 两次同步<br/>• 两道墙：t2、t3"]
-        R2["<b>02 负载画像</b><br/>• 三本账：FLOP、字节、秒<br/>• 全步 MFU 13%"]
-        R3["<b>03 编程模型与样本通路</b><br/>• 单控制器 + worker 组<br/>• 同步 ①：样本进训练器"]
-        R4["<b>04 权重同步</b><br/>• 同步 ②：新权重回推理引擎<br/>• 训练分片 → 推理分片"]
+        R1["<b>01 一步 RL 的结构</b><br/>• 三个作业 + 两次同步<br/>• 两道墙：t2、t3<br/>• 单控制器 + worker 组"]
+        R2["<b>02 样本通路</b><br/>• 同步 ①：样本进训练器<br/>• 调用里只传键与标签"]
+        R3["<b>03 权重同步</b><br/>• 同步 ②：新权重回推理引擎<br/>• 训练分片 → 推理分片"]
         R1 --> R2
         R1 --> R3
-        R1 --> R4
     end
     subgraph P2["二、放到卡上"]
         direction LR
+        R4["<b>04 负载画像</b><br/>• 三本账：FLOP、字节、秒<br/>• 全步 MFU 13%"]
         R5["<b>05 系统形态</b><br/>共置 / 分离 / 异步"]
         R6["<b>06 共置</b><br/>训练状态与 KV 池怎么共存"]
         R7["<b>07 异步与 off-policy</b><br/>拆掉墙之后要补什么"]
+        R4 --> R5
         R5 --> R6
         R5 --> R7
     end
@@ -56,14 +56,14 @@ flowchart TB
 
 ## 一、总览：系列回答的问题与主线
 
-系列的主张是：**RL 训练的一步是三个形态不同的作业加两次同步，把它们的算力、显存、时间与两次同步的字节数追踪清楚，系统形态、权重同步、异步、环境调度都是在这张账上做交换**。生成是 memory-bound 的 decode、训练是 compute-bound 的 GEMM，两者对 GPU 的用法相反、对显存的要求互斥，中间还隔着两道同步的墙——公开报告里 rollout 占墙钟的 60–80%、GPU 利用率常在 30% 以下，全部来自这个结构。十篇分四个部分。第一部分讲一步的结构，和选哪种形态无关：三个作业与两次同步、三个作业的账、谁指挥三个作业与同步 ①（样本从推理引擎进训练器）、同步 ②（新权重从训练器回推理引擎）。第二部分讲把这一步放到卡上的三种形态：三种形态的时间模型、长尾与配比，只有共置才有的显存换手，只有异步才有的样本过期。第三部分是负载变了，生成作业里多了环境。第四部分是源码与运维。账本线（FLOP · 字节 · 秒）、形态线（共置 / 分离 / 异步）、框架线（verl，末尾对照 slime 与 AReaL）三条线索交织。
+系列的主张是：**RL 训练的一步是三个形态不同的作业加两次同步，把它们的算力、显存、时间与两次同步的字节数追踪清楚，系统形态、权重同步、异步、环境调度都是在这张账上做交换**。生成是 memory-bound 的 decode、训练是 compute-bound 的 GEMM，两者对 GPU 的用法相反、对显存的要求互斥，中间还隔着两道同步的墙——公开报告里 rollout 占墙钟的 60–80%、GPU 利用率常在 30% 以下，全部来自这个结构。十篇分四个部分。第一部分讲一步怎么跑，和选哪种形态无关：三个作业与两次同步、谁指挥三个作业，同步 ①（样本从推理引擎进训练器），同步 ②（新权重从训练器回推理引擎）。第二部分讲把这一步放到卡上：先算三个作业的账，再看三种形态的时间模型、长尾与配比，只有共置才有的显存换手，只有异步才有的样本过期。第三部分是负载变了，生成作业里多了环境。第四部分是源码与运维。账本线（FLOP · 字节 · 秒）、形态线（共置 / 分离 / 异步）、框架线（verl，末尾对照 slime 与 AReaL）三条线索交织。
 
 | 篇 | 回答的问题 | 一句话结论 | 必记的数字 / 公式 |
 |---|---|---|---|
-| [第一篇：一步 RL 的结构](/rl-step-anatomy-rollout-reward-train.html) | 一步 GRPO 里有哪几个作业、各在什么时候跑、谁等谁？一步里产生了哪些东西，谁产生、谁消费、活多久？生成和训练为什么不能简单地放在同一组卡上一起跑？ | 一步 = 三个作业 + 两次同步<br/>墙 ① 在 t2：训练器等生成加打分；墙 ② 在 t3：推理引擎等新权重<br/>瓶颈、显存主体、并行配置三处不同，所以三个作业不能同时跑在一组卡上 | 十样东西里只有优化器状态活整个作业<br/>同一批 token 上三份 logprob<br/>全部序列的 KV 约 8 TiB，必须分波<br/>同步 ① 几百 MB、同步 ② $$2N$$ = 16 GB<br/>PPO 每 token 约 $$12N$$ → $$20N$$ |
-| [第二篇：负载画像](/rl-step-ledger-flops-bytes-seconds.html) | 8B、$$B = 512$$、$$G = 16$$、$$\bar L = 8\text{K}$$、64 张 H100 做 GRPO：生成多少 token、多少 KV、分几波？三段各多少 GPU·秒？利用率上限？ | 三本账：FLOP 上训练占一半、生成六分之一，时间上生成占四分之三——decode 每步把整块 HBM 读一遍 | 每 token 约 $$12N_a$$<br/>一步 6.8 EFLOP<br/>KV 9.3 TB、分 1.4 波<br/>decode 步 ≈ 36 ms<br/>生成 602 s（长尾 196）+ 前向 72 + 训练 136 = 810 s<br/>全步 MFU 13%（对话场景 29%） |
-| [第三篇：编程模型与样本通路](/rl-programming-model-and-sample-path.html) | 8B 推理场景的一步里，8192 条回答、6700 万个 token 的样本，从 64 个推理实例到训练器的各个 rank，要经过哪些进程？控制器上流过多少字节？ | 单控制器只写算法、worker 组各自 SPMD，形态只是 worker 组到资源池的映射<br/>样本以键值存在 TransferQueue，调用里只传 `KVBatchMeta`（键与标签），worker 按键自取<br/>`ReplayBuffer` 以 GRPO 组为单位取样<br/>同步 ① 字节少（几百 MB 到几 GB），但它是控制流的同步点 | 8192 条 × 8K token，每条 token id 32 KB<br/>键 `{uid}_{session_id}_{index}`<br/>组状态 `pending → running → finished / failure`<br/>分发模式 `ONE_TO_ALL` / `DP_COMPUTE` / `RANK_ZERO`<br/>driver 只读回结果列：改名、优势、指标 |
-| [第四篇：权重同步](/weight-sync-from-training-shards-to-inference-shards.html) | Megatron TP4 / PP2 / EP8 的 671B → vLLM TP8 / EP4 的 FP8 副本，跨机一次同步做哪几步、传多少、几秒？增量省多少？ | 同步 = 布局 + 传输两半，中间是 HF 名字的 `(name, tensor)` 流<br/>"谁持有完整模型"比链路快慢重要<br/>增量让没有人持有完整模型 | FP8 传 $$N$$ = 671 GB<br/>朴素经 rank 0 60–80 s（理论下界 13 s）、多源 12–20 s<br/>235B 全量 246–266 s vs delta 11–15 s（21×）<br/>dense 每步 1–3% 变化、MoE 0.02–0.05%<br/>bucket 默认 2048 MB、峰值 2 bucket<br/>bubble $$= T_{sync} / (k T_{mb} + T_{sync})$$ |
+| [第一篇：一步 RL 的结构](/rl-step-anatomy-rollout-reward-train.html) | 一步 GRPO 里有哪几个作业、各在什么时候跑、谁等谁？一步里产生了哪些东西，谁产生、谁消费、活多久？生成和训练为什么不能简单地放在同一组卡上一起跑？这一步写成程序时由谁指挥三个作业，代价是什么？ | 一步 = 三个作业 + 两次同步<br/>墙 ① 在 t2：训练器等生成加打分；墙 ② 在 t3：推理引擎等新权重<br/>瓶颈、显存主体、并行配置三处不同，所以三个作业不能同时跑在一组卡上<br/>单控制器只写算法、worker 组各自 SPMD，形态只是 worker 组到资源池的映射；代价是数据经过控制器、每次调用是一个同步点 | 十样东西里只有优化器状态活整个作业<br/>同一批 token 上三份 logprob<br/>全部序列的 KV 约 8 TiB，必须分波<br/>同步 ① 几百 MB、同步 ② $$2N$$ = 16 GB<br/>PPO 每 token 约 $$12N$$ → $$20N$$<br/>分发模式 `ONE_TO_ALL` / `DP_COMPUTE` / `RANK_ZERO` |
+| [第二篇：样本通路](/rl-sample-path-transferqueue-and-replay-buffer.html) | 8B 推理场景的一步里，8192 条回答、6700 万个 token 的样本，从 64 个推理实例到训练器的各个 rank，要经过哪些进程？控制器上流过多少字节？ | 样本以键值存在 TransferQueue，调用里只传 `KVBatchMeta`（键与标签），worker 按键自取<br/>`ReplayBuffer` 以 GRPO 组为单位取样<br/>同步 ① 字节少（几百 MB 到几 GB），但它是控制流的同步点 | 8192 条 × 8K token，每条 token id 32 KB<br/>键 `{uid}_{session_id}_{index}`<br/>组状态 `pending → running → finished / failure`<br/>driver 只读回结果列：改名、优势、指标 |
+| [第三篇：权重同步](/weight-sync-from-training-shards-to-inference-shards.html) | Megatron TP4 / PP2 / EP8 的 671B → vLLM TP8 / EP4 的 FP8 副本，跨机一次同步做哪几步、传多少、几秒？增量省多少？ | 同步 = 布局 + 传输两半，中间是 HF 名字的 `(name, tensor)` 流<br/>"谁持有完整模型"比链路快慢重要<br/>增量让没有人持有完整模型 | FP8 传 $$N$$ = 671 GB<br/>朴素经 rank 0 60–80 s（理论下界 13 s）、多源 12–20 s<br/>235B 全量 246–266 s vs delta 11–15 s（21×）<br/>dense 每步 1–3% 变化、MoE 0.02–0.05%<br/>bucket 默认 2048 MB、峰值 2 bucket<br/>bubble $$= T_{sync} / (k T_{mb} + T_{sync})$$ |
+| [第四篇：负载画像](/rl-step-ledger-flops-bytes-seconds.html) | 8B、$$B = 512$$、$$G = 16$$、$$\bar L = 8\text{K}$$、64 张 H100 做 GRPO：生成多少 token、多少 KV、分几波？三段各多少 GPU·秒？利用率上限？ | 三本账：FLOP 上训练占一半、生成六分之一，时间上生成占四分之三——decode 每步把整块 HBM 读一遍 | 每 token 约 $$12N_a$$<br/>一步 6.8 EFLOP<br/>KV 9.3 TB、分 1.4 波<br/>decode 步 ≈ 36 ms<br/>生成 602 s（长尾 196）+ 前向 72 + 训练 136 = 810 s<br/>全步 MFU 13%（对话场景 29%） |
 | [第五篇：系统形态](/rl-system-topologies-colocate-disaggregate-async.html) | 同样 64 卡，共置、分离、异步各是多少墙钟与利用率？长尾变大时哪种先撑不住？ | 三种形态是同一张账上的三种交换<br/>同步分离比共置更差<br/>异步 ≈ 共置 − 长尾<br/>共置对长尾线性敏感、异步不敏感 | 共置 810 s / 13%，同步分离 1501 s / 7%，一步流水 764 s / 14%，异步 619 s / 17%<br/>$$f$$ 从 10% 到 70%，异步 / 共置 1.07× → 2.55×<br/>verl 实验 2.35–2.67×<br/>配比 $$n_r / n_t = T_{gen}^{(n)} / T_{train}^{(n)}$$，异步 2 : 1（42 : 22） |
 | [第六篇：共置](/colocated-trainer-and-rollout-engine-memory-handoff.html) | 32B 在 8 卡共置，每步两次显存换手搬多少字节、走哪条链路、几秒？是 2% 还是 20%？ | 让渡有搬 / 丢 / 不动三种<br/>`CuMemAllocator` 摘物理页保虚拟地址<br/>切换 < 2%，真实代价是常驻部分挤掉的 KV 池 | 每步约 146 GB、7 s（4 s 是优化器状态往返）<br/>`gpu_memory_utilization` 0.5 → 0.85 让 8B 生成 745 → 610 s<br/>pinned 内存 32B/8 卡 520 GB<br/>边界 $$16N / n \le 70$$ GB |
 | [第七篇：异步与 off-policy](/async-rl-staleness-partial-rollout-and-off-policy-correction.html) | 同步的墙拆掉之后，进入训练的样本在哪几处偏离了当前策略？为了量出并修正每一处，系统要多记什么、多算什么，各付多少代价？ | "样本过期"是三处偏离：staleness、训推不一致、缓冲淘汰<br/>要多记每 token 的推理侧 logprob 与生成版本号<br/>修正的系统要求是 logprob 的份数 | $$s \approx \lfloor (\text{生成用时} + \text{等待}) / T_{sync} \rfloor$$，长回答 $$s$$ 更大<br/>阈值默认 8<br/>$$s \le 2$$–4 配修正无损<br/>不一致 dense $$10^{-3}$$、FP8 $$10^{-2}$$、MoE 路由翻转单 token > 1<br/>TIS $$\min(w, 2)$$<br/>部分 rollout 重 prefill ≈ 一步 FLOP 的 6%<br/>decoupled PPO 3 份 logprob |
@@ -87,11 +87,11 @@ Table: 本文的章节安排
 
 ## 二、逐篇回顾
 
-### 1. 第一篇：一步 RL 的结构——三个作业与两次同步
+### 1. 第一篇：一步 RL 的结构——三个作业、两次同步与单控制器
 
-**核心问题**：一步 GRPO 里有哪几个作业、各在什么时候跑、谁等谁？一步里产生了哪些东西，谁产生、谁消费、活多久？生成和训练为什么不能简单地放在同一组卡上一起跑？
+**核心问题**：一步 GRPO 里有哪几个作业、各在什么时候跑、谁等谁？一步里产生了哪些东西，谁产生、谁消费、活多久？生成和训练为什么不能简单地放在同一组卡上一起跑？这一步写成程序时由谁指挥三个作业，这样写有什么代价？
 
-**结论**：在线 RL 的一步是三个形态不同的作业加两次同步——生成是 serving 作业（decode 为主，受 HBM 带宽限制，按序列数扩展），打分是一次前向或一个外部服务，训练是常规分布式训练步（受算力限制，按 token 数扩展）；同步 ① 是样本从推理引擎进训练器，同步 ② 是新权重从训练器回推理引擎。按时间展开：t0 推理引擎持有 $$\theta_t$$，先 prefill 再 decode，直到最后一条回答结束；t1 样本交给打分；t2 样本与 reward 交给训练器（同步 ①），做参考前向、旧策略前向、优势与更新；t3 $$\theta_{t+1}$$ 发回推理引擎（同步 ②）。两道墙就在 t2 和 t3：墙 ① 是训练器从 t0 空到 t2，严格 on-policy 下要等这一步的样本全部生成（等最后一条回答）并打完分；墙 ② 是推理引擎从 t1 空到下一步的 t0，要等新权重训完并同步回来。共置、分离、异步付的都是这两道墙的钱，只是付在不同的地方。一步里产生十样东西：只活一步的有 prompt、回答 token、推理侧与重算的 $$\log \pi_{old}$$、$$\log \pi_{ref}$$、reward 与 advantage、新权重；在飞序列的 KV（一条写完即释放）和梯度（更新完即释放）活得更短；活整个作业的只有优化器状态。三个作业不能简单放在同一组卡上一起跑，原因有三处：瓶颈不同（带宽对算力）、显存主体不同（KV 池对 $$16N$$ 训练状态）、并行配置不同（两边分片布局不一样，所以同步 ② 不是简单的拷贝）。在线 RL 是唯一把 serving 作业放进训练循环的负载；本系列不重讲训练器与推理引擎的内部，只讲两者之间的两条线，以及两者要暴露的接口：推理引擎的批量生成、让渡显存、加载权重，训练器的按并行配置跑一步、导出分片权重。
+**结论**：在线 RL 的一步是三个形态不同的作业加两次同步——生成是 serving 作业（decode 为主，受 HBM 带宽限制，按序列数扩展），打分是一次前向或一个外部服务，训练是常规分布式训练步（受算力限制，按 token 数扩展）；同步 ① 是样本从推理引擎进训练器，同步 ② 是新权重从训练器回推理引擎。按时间展开：t0 推理引擎持有 $$\theta_t$$，先 prefill 再 decode，直到最后一条回答结束；t1 样本交给打分；t2 样本与 reward 交给训练器（同步 ①），做参考前向、旧策略前向、优势与更新；t3 $$\theta_{t+1}$$ 发回推理引擎（同步 ②）。两道墙就在 t2 和 t3：墙 ① 是训练器从 t0 空到 t2，严格 on-policy 下要等这一步的样本全部生成（等最后一条回答）并打完分；墙 ② 是推理引擎从 t1 空到下一步的 t0，要等新权重训完并同步回来。共置、分离、异步付的都是这两道墙的钱，只是付在不同的地方。一步里产生十样东西：只活一步的有 prompt、回答 token、推理侧与重算的 $$\log \pi_{old}$$、$$\log \pi_{ref}$$、reward 与 advantage、新权重；在飞序列的 KV（一条写完即释放）和梯度（更新完即释放）活得更短；活整个作业的只有优化器状态。三个作业不能简单放在同一组卡上一起跑，原因有三处：瓶颈不同（带宽对算力）、显存主体不同（KV 池对 $$16N$$ 训练状态）、并行配置不同（两边分片布局不一样，所以同步 ② 不是简单的拷贝）。在线 RL 是唯一把 serving 作业放进训练循环的负载；本系列不重讲训练器与推理引擎的内部，只讲两者之间的两条线，以及两者要暴露的接口：推理引擎的批量生成、让渡显存、加载权重，训练器的按并行配置跑一步、导出分片权重。这一步写成程序时，HybridFlow 的单控制器 + worker 组把算法数据流与分布式计算分开：控制器只写算法（一步里谁先谁后、样本怎么流），各个 worker 组各自用 SPMD 跑自己的分布式计算，形态的差别只在 worker 组到资源池的映射，换形态不改算法代码。代价有两个：每次调用的参数和返回值经过控制器，每次调用是一个同步点。
 
 **必记**：
 
@@ -101,44 +101,28 @@ Table: 本文的章节安排
 - 同步 ①：每条 token id 32 KB，8192 条合计几百 MB，难在经过哪些进程；同步 ②：$$2N$$ 字节（FP8 推理则 $$N$$），难在两边切法不同。
 - 三个作业对照：生成 MFU 个位数到 10% 出头、前向 40–50%、训练 40% 上下；生成的时间由最长的序列决定，前向与训练由 token 总数决定。
 - PPO 多一个同规模的价值模型：每 token FLOP 约 $$12N$$ → $$20N$$，显存多一整套 $$16N$$ 训练状态；$$\mu$$ 轮更新只让训练 FLOP 乘 $$\mu$$，常见配方 $$\mu = 1$$。
+- 编程模型三层：控制器（driver）、worker 组（`RayWorkerGroup`）、资源池（`RayResourcePool`）；分发模式 `ONE_TO_ALL` / `DP_COMPUTE` / `RANK_ZERO`；共置是 `create_colocated_worker_cls` 把几个角色合进同一组进程。
+- 单控制器的两个代价：数据经过控制器（TransferQueue 让调用里只传键与标签）、每次调用是一个同步点（server 模式绕开）。
 
-**常见误解**："RL 就是在训练循环里多调一次 generate"——生成是一个完整的 serving 作业（请求、批、KV 池、独立的权重副本），瓶颈、显存主体、并行配置都与训练不同。另一个："墙 ① 只是在等生成"——训练器等的是生成加打分，打分走代码沙箱时要几十秒到几分钟。
+**常见误解**："RL 就是在训练循环里多调一次 generate"——生成是一个完整的 serving 作业（请求、批、KV 池、独立的权重副本），瓶颈、显存主体、并行配置都与训练不同。另一个："墙 ① 只是在等生成"——训练器等的是生成加打分，打分走代码沙箱时要几十秒到几分钟。还有一个："换形态要改算法代码"——形态只是 worker 组到资源池的映射，控制器里的算法不动。
 
-### 2. 第二篇：负载画像——FLOP、字节、秒三本账
-
-**核心问题**：一个 8B 策略模型，$$B = 512$$、$$G = 16$$、$$\bar L = 8\text{K}$$，在 64 张 H100 上做 GRPO：一步生成多少 token、多少 KV、要分几波？三段各要多少 GPU·秒？GPU 平均利用率的理论上限是多少？
-
-**结论**：三个作业各有一本 FLOP 账和一本字节账，加起来再算一本秒的账。FLOP 账每 token 约 $$12N_a$$：生成 $$2N_a$$、旧策略重算 / 参考 / RM 三个前向各 $$2N_a$$、训练 $$6N_a$$——训练占一半、生成只占六分之一。但时间不按 FLOP 分：KV 池填满后一个 decode 步就是把整块 HBM 读一遍，$$t_{step} \approx 0.9M / (BW \cdot \eta_{bw}) \approx 36$$ ms，与模型大小和序列长度无关，长思维链下 decode MFU 只有个位数；加上长尾——最后一波里最长的回答多走 $$L_{max} - \bar L$$ 步——生成占了一步的四分之三。字节账上训练状态 $$16N$$ 均分后不是问题，KV cache（$$T_{all} \times k_{kv}$$）是集群显存的近两倍，rollout 必须分波。8B 推理场景一步 810 秒，全步 MFU 上限 13%；回答越长比例越极端。账是动态的：回答长度随训练变长，配比不能一次定死。
-
-**必记**：
-
-- 8B 推理场景：$$S = 8192$$ 条序列、回答 6710 万 token；FLOP 6.8 EFLOP（生成 15.9%、两个前向各 16.8%、训练 50.5%）；PPO 再加 $$8N_a$$。
-- KV 9.33 TB 对 64 卡 5.1 TB 显存；单实例并发 $$c = \lfloor (0.9tM - \text{权重副本}) / ((P + \bar L/2) k_{kv}) \rfloor \approx 92$$，分 1.4 波。
-- 时间：生成 602 s（吞吐 406 + 长尾 196）、前向 72 s、训练 136 s、切换 0.2 s、同步 0.3 s；一步 810 s；生成 74%、训练 17%、前向 9%。
-- 全步 MFU $$= F / (n \cdot F_{peak} \cdot T_{step}) = 13\%$$；对话场景 29%、32B 推理 18%、DeepSeek-V3 规格 19%。
-- 前缀缓存对单轮 RL 省 KV 不省 FLOP；旧策略重算是六分之一 FLOP、8% 时间，为训推不一致而付。
-- 卡数翻倍墙钟只降 35%（810 → 523 s）：长尾 196 s 不随卡数缩短。
-
-**常见误解**："训练 FLOP 占一半，所以训练是瓶颈"——时间上生成占四分之三，RL 系统的效率由 rollout 决定，FLOP 一侧几乎没有杠杆。另一个："全步 MFU 越高越好"——PPO 加价值模型让 MFU 从 13.3% 升到 18.1%，墙钟却多 22%；看效率要看墙钟。
-
-### 3. 第三篇：编程模型与样本通路——单控制器、worker 组与同步 ①
+### 2. 第二篇：样本通路——TransferQueue、ReplayBuffer 与同步 ①
 
 **核心问题**：8B 推理场景的一步里，8192 条回答、6700 万个 token 的样本，从 64 个推理实例到训练器的各个 rank，要经过哪些进程？控制器上流过多少字节？
 
-**结论**：HybridFlow 的单控制器 + worker 组把算法数据流与分布式计算分开：控制器只写算法（一步里谁先谁后、样本怎么流），各个 worker 组各自用 SPMD 跑自己的分布式计算，形态的差别只在 worker 组到资源池的映射，换形态不改算法代码。样本不随调用走：它们以键值存在 TransferQueue 的存储单元里，控制器调用 worker 组时只传 `KVBatchMeta`（键与标签），各阶段的 worker 凭键去读、去写；`ReplayBuffer` 以 GRPO 组为单位取样，一组的状态记在元数据里。driver 自己只读回结果列，用来改名 `old_log_probs` / `ref_log_prob`、算优势和指标。同步 ①（样本从推理引擎进训练器）的字节很少——几百 MB 到几 GB——但它是控制流的同步点，是一步里两道同步的墙中的第一道。
+**结论**：单控制器的第一个代价（数据经过控制器）由 TransferQueue 处理。样本不随调用走：它们以键值存在 TransferQueue 的存储单元里，控制器调用 worker 组时只传 `KVBatchMeta`（键与标签），各阶段的 worker 凭键去读、去写；`ReplayBuffer` 以 GRPO 组为单位取样，一组的状态记在元数据里。driver 自己只读回结果列，用来改名 `old_log_probs` / `ref_log_prob`、算优势和指标。第二个代价（每次调用是一个同步点）由 server 模式处理：生成做成常驻服务，样本完成一条进一条，这是异步形态能成立的前提；三种 trainer 模式共用同一条样本通路。同步 ①（样本从推理引擎进训练器）的字节很少——几百 MB 到几 GB——但它是控制流的同步点，是一步里两道同步的墙中的第一道。
 
 **必记**：
 
 - 8B 推理场景的样本：8192 条 × 8K token；每条 token id 32 KB；同步 ① 合计几百 MB 到几 GB。
 - 键 `{uid}_{session_id}_{index}`；调用里只传 `KVBatchMeta`（键与标签）。
 - 组状态 `pending → running → finished / failure`；`ReplayBuffer` 以 GRPO 组为单位取样。
-- 分发模式 `ONE_TO_ALL` / `DP_COMPUTE` / `RANK_ZERO`。
 - driver 只读回结果列（改名、优势、指标），模型输入由 worker 自己取。
-- 单控制器的代价：数据经控制器（v1 用 TransferQueue 只传元数据）、每次调用的同步点（server 模式绕开）。
+- server 模式：推理引擎常驻，agent loop 经 HTTP 提交请求，样本完成一条进一条 TransferQueue。
 
-**常见误解**："样本张量随调用在控制器与 worker 之间来回"——调用里只有键与标签，张量留在存储单元里，谁用谁取。另一个："换形态要改算法代码"——形态只是 worker 组到资源池的映射，控制器里的算法不动。还有一个："同步 ① 字节少，所以不重要"——它是控制流的同步点，是一步里的第一道墙。
+**常见误解**："样本张量随调用在控制器与 worker 之间来回"——调用里只有键与标签，张量留在存储单元里，谁用谁取。另一个："同步 ① 字节少，所以不重要"——它是控制流的同步点，是一步里的第一道墙。
 
-### 4. 第四篇：权重同步——从训练分片到推理分片
+### 3. 第三篇：权重同步——从训练分片到推理分片
 
 **核心问题**：训练器是 Megatron TP=4、PP=2、EP=8 的 671B MoE，推理引擎是 vLLM TP=8、EP=4 的 FP8 副本，两边在不同机器。一次同步要做哪几步映射、传多少字节、走哪条链路、至少几秒？增量同步能省多少？
 
@@ -154,6 +138,23 @@ Table: 本文的章节安排
 - 权重之外的权重：量化 scale、MTP 草稿、LoRA 合并态、`named_buffers`、tied embeddings、MLA 吸收后的张量、KV / prefix cache；版本号只在同步成功后推进。
 
 **常见误解**："同步慢是因为网络慢"——换更快的网只快一张卡，瓶颈是谁持有完整张量。另一个："增量同步只在大模型上有意义"——0.5B 上也快 1.3 倍，因为全量 all-gather 与 rank 0 物化这两项固定开销消失了。
+
+### 4. 第四篇：负载画像——FLOP、字节、秒三本账
+
+**核心问题**：一个 8B 策略模型，$$B = 512$$、$$G = 16$$、$$\bar L = 8\text{K}$$，在 64 张 H100 上做 GRPO：一步生成多少 token、多少 KV、要分几波？三段各要多少 GPU·秒？GPU 平均利用率的理论上限是多少？
+
+**结论**：三个作业各有一本 FLOP 账和一本字节账，加起来再算一本秒的账。FLOP 账每 token 约 $$12N_a$$：生成 $$2N_a$$、旧策略重算 / 参考 / RM 三个前向各 $$2N_a$$、训练 $$6N_a$$——训练占一半、生成只占六分之一。但时间不按 FLOP 分：KV 池填满后一个 decode 步就是把整块 HBM 读一遍，$$t_{step} \approx 0.9M / (BW \cdot \eta_{bw}) \approx 36$$ ms，与模型大小和序列长度无关，长思维链下 decode MFU 只有个位数；加上长尾——最后一波里最长的回答多走 $$L_{max} - \bar L$$ 步——生成占了一步的四分之三。字节账上训练状态 $$16N$$ 均分后不是问题，KV cache（$$T_{all} \times k_{kv}$$）是集群显存的近两倍，rollout 必须分波。8B 推理场景一步 810 秒，全步 MFU 上限 13%；回答越长比例越极端。账是动态的：回答长度随训练变长，配比不能一次定死。
+
+**必记**：
+
+- 8B 推理场景：$$S = 8192$$ 条序列、回答 6710 万 token；FLOP 6.8 EFLOP（生成 15.9%、两个前向各 16.8%、训练 50.5%）；PPO 再加 $$8N_a$$。
+- KV 9.33 TB 对 64 卡 5.1 TB 显存；单实例并发 $$c = \lfloor (0.9tM - \text{权重副本}) / ((P + \bar L/2) k_{kv}) \rfloor \approx 92$$，分 1.4 波。
+- 时间：生成 602 s（吞吐 406 + 长尾 196）、前向 72 s、训练 136 s、切换 0.2 s、同步 0.3 s；一步 810 s；生成 74%、训练 17%、前向 9%。
+- 全步 MFU $$= F / (n \cdot F_{peak} \cdot T_{step}) = 13\%$$；对话场景 29%、32B 推理 18%、DeepSeek-V3 规格 19%。
+- 前缀缓存对单轮 RL 省 KV 不省 FLOP；旧策略重算是六分之一 FLOP、8% 时间，为训推不一致而付。
+- 卡数翻倍墙钟只降 35%（810 → 523 s）：长尾 196 s 不随卡数缩短。
+
+**常见误解**："训练 FLOP 占一半，所以训练是瓶颈"——时间上生成占四分之三，RL 系统的效率由 rollout 决定，FLOP 一侧几乎没有杠杆。另一个："全步 MFU 越高越好"——PPO 加价值模型让 MFU 从 13.3% 升到 18.1%，墙钟却多 22%；看效率要看墙钟。
 
 ### 5. 第五篇：系统形态——共置、分离与异步
 
@@ -272,7 +273,7 @@ Table: 本文的章节安排
 
 ### 3. 版本号与 logprob 的份数：正确性的两根线
 
-[《负载画像》](/rl-step-ledger-flops-bytes-seconds.html)留下一个伏笔：多数框架默认重算旧策略 logprob，付 $$2N_a$$、8% 的时间，为的是训推不一致——推理引擎算出的 $$\log \pi$$ 与训练器的不同。[《权重同步》](/weight-sync-from-training-shards-to-inference-shards.html)在同步的末尾加上 `set_global_steps`：同步是版本号唯一的推进点，同步失败一半而版本号推进了比同步慢危险得多。[《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)把两根线接起来：staleness 按版本数算（$$s = \lfloor (\tau + w) / T_{sync} \rfloor$$），版本号错一步全部统计错一步；修正的系统要求是 logprob 的份数——重算 2 份修不一致、不重算 2 份修 staleness、decoupled 3 份两者都修——而部分 rollout 下重算是错的（分段的 behave 策略只有推理侧逐 token 记录的 logprob 才对），所以异步系统默认不重算、不一致直接进重要性比。
+[《负载画像》](/rl-step-ledger-flops-bytes-seconds.html)记下一笔：多数框架默认重算旧策略 logprob，付 $$2N_a$$、8% 的时间，为的是训推不一致——推理引擎算出的 $$\log \pi$$ 与训练器的不同。[《权重同步》](/weight-sync-from-training-shards-to-inference-shards.html)在同步的末尾加上 `set_global_steps`：同步是版本号唯一的推进点，同步失败一半而版本号推进了比同步慢危险得多。[《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)把两根线接起来：staleness 按版本数算（$$s = \lfloor (\tau + w) / T_{sync} \rfloor$$），版本号错一步全部统计错一步；修正的系统要求是 logprob 的份数——重算 2 份修不一致、不重算 2 份修 staleness、decoupled 3 份两者都修——而部分 rollout 下重算是错的（分段的 behave 策略只有推理侧逐 token 记录的 logprob 才对），所以异步系统默认不重算、不一致直接进重要性比。
 
 [《Agentic rollout》](/agentic-rollout-multi-turn-tools-sandboxes-and-environment-services.html)让轨迹跨的版本数更多（≈ 5），decoupled 接近必需，并加了一种不是数值的不一致——token 序列本身不一致（重新 tokenize 不幂等、chat template 轮边界）。[《verl 源码导读》](/verl-source-walkthrough-from-a-grpo-config-to-every-worker.html)把版本号一路带到 TransferQueue 的 tag，让 trainer 能算 staleness；AReaL 的分歧点正在这里——版本对齐是 API 的一部分、三份 logprob 是默认。[《配置、可观测与排障》](/rl-post-training-configuration-observability-and-troubleshooting.html)的十分钟决策树里，"每实例版本"是第二步，`rollout_probs_diff` 是第三步，`full_determinism` 下它应接近纯精度差 $$10^{-3}$$；故障表里"实例版本漂移"与"sleep / wake 后静默错误"都是这两根线的断点。
 
@@ -284,7 +285,7 @@ Table: 本文的章节安排
 
 ### 5. 推理引擎的三个接口
 
-[《一步 RL 的结构》](/rl-step-anatomy-rollout-reward-train.html)划定边界：本系列只用推理引擎的三个接口——批量生成、让渡显存、加载权重——与它的吞吐特性。[《编程模型与样本通路》](/rl-programming-model-and-sample-path.html)让"批量生成"变成 server 模式的持续服务，绕开单控制器的同步点。[《共置》](/colocated-trainer-and-rollout-engine-memory-handoff.html)是"让渡显存"：sleep / wake_up 按 `weights` / `kv_cache` 标签分区，`CuMemAllocator` 保虚拟地址，SGLang 的 `torch_memory_saver` 同一机制。[《权重同步》](/weight-sync-from-training-shards-to-inference-shards.html)是"加载权重"：`load_weights` 接 HF 名字的张量流、按自己的 TP / EP 切出分片，加上 `reset_prefix_cache` 与版本号。[《Agentic rollout》](/agentic-rollout-multi-turn-tools-sandboxes-and-environment-services.html)让"批量生成"再长出 OpenAI / Anthropic 兼容的一面，现成 harness 接进来，网关重建 token 序列。[《verl 源码导读》](/verl-source-walkthrough-from-a-grpo-config-to-every-worker.html)的结论是这三个接口在三家框架里写法趋同——是必然，不是 verl 的选择；[《配置、可观测与排障》](/rl-post-training-configuration-observability-and-troubleshooting.html)说趋势是 vLLM 与 SGLang 把它们做成一等 API，训练框架的适配层会变薄。
+[《一步 RL 的结构》](/rl-step-anatomy-rollout-reward-train.html)划定边界：本系列只用推理引擎的三个接口——批量生成、让渡显存、加载权重——与它的吞吐特性。[《样本通路》](/rl-sample-path-transferqueue-and-replay-buffer.html#五从一次调用到常驻服务rollout-的-server-模式)让"批量生成"变成 server 模式的持续服务，绕开单控制器的同步点。[《共置》](/colocated-trainer-and-rollout-engine-memory-handoff.html)是"让渡显存"：sleep / wake_up 按 `weights` / `kv_cache` 标签分区，`CuMemAllocator` 保虚拟地址，SGLang 的 `torch_memory_saver` 同一机制。[《权重同步》](/weight-sync-from-training-shards-to-inference-shards.html)是"加载权重"：`load_weights` 接 HF 名字的张量流、按自己的 TP / EP 切出分片，加上 `reset_prefix_cache` 与版本号。[《Agentic rollout》](/agentic-rollout-multi-turn-tools-sandboxes-and-environment-services.html)让"批量生成"再长出 OpenAI / Anthropic 兼容的一面，现成 harness 接进来，网关重建 token 序列。[《verl 源码导读》](/verl-source-walkthrough-from-a-grpo-config-to-every-worker.html)的结论是这三个接口在三家框架里写法趋同——是必然，不是 verl 的选择；[《配置、可观测与排障》](/rl-post-training-configuration-observability-and-troubleshooting.html)说趋势是 vLLM 与 SGLang 把它们做成一等 API，训练框架的适配层会变薄。
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 460}}}%%
@@ -305,17 +306,17 @@ flowchart TB
 
 | 概念 | 出现的篇 | 关系 |
 |---|---|---|
-| 两次同步与两道墙（t2、t3） | 一、三、四、五、七 | 一给时间线与谁等谁<br/>三是墙 ① 所在的同步 ①<br/>四是墙 ② 所在的同步 ②<br/>五是三种形态各把墙的钱付在哪<br/>七是拆掉墙之后要补什么 |
-| 长尾 $$L_{max} - \bar L$$、$$f$$ | 二、五、六、七、八、十 | 二定义与量<br/>五变成形态判据<br/>六给换挡阈值<br/>七给吞掉它的代价<br/>八换成环境方差<br/>十进 MFU 瀑布 |
-| decode 步 ≈ 36 ms、并发 $$c$$ | 二、六、八、十 | 二建带宽模型<br/>六说 `gpu_memory_utilization` 决定 $$c$$<br/>八说长上下文让 KV 主导每步<br/>十给推理侧并行配置的原则 |
-| $$16N$$ 训练状态、KV 池、主机内存 | 二、四、六、十 | 二算四份显存<br/>四算 bucket 峰值与 rank 0 物化<br/>六算换手与常驻<br/>十用显存校验配比、合算主机内存 |
-| HF 张量流 `(name, tensor)` | 四、六、九 | 四给布局映射与跨机传输<br/>六在共置下 all-gather + IPC<br/>九落到 `get_per_tensor_param` 与 checkpoint engine |
-| 版本号 `global_steps` | 四、七、八、九、十 | 四说只在同步成功后推进<br/>七按它算 staleness<br/>八说轨迹跨约 5 个版本<br/>九带到 tag<br/>十是十分钟的第二步 |
-| logprob 份数与 `rollout_probs_diff` | 一、二、四、七、九、十 | 一说同一批 token 上挂三份 logprob<br/>二说重算为不一致而付<br/>四说 FP8 量化是来源<br/>七给 2 / 3 份与 TIS / MIS<br/>九在 `_compute_old_log_prob` 算差<br/>十是十分钟的第三步 |
-| 配比 $$n_r : n_t$$ | 二、四、五、八、十 | 二说账动态<br/>四给 $$T_{sync}$$ 对 $$k$$ 的约束<br/>五给时间比与动态调<br/>八加沙箱与 RM<br/>十给六步与两个常错 |
-| 部分 rollout（abort → update → resume） | 四、五、六、七、八、九 | 四说同步时必须 abort 或 drain<br/>五是异步的最后一档<br/>六说续接要重 prefill<br/>七算代价与分段 $$\pi_{old}$$<br/>八说边界只能在轮间<br/>九是 checkpoint engine 的七步 |
-| 单控制器 + worker 组、TransferQueue | 三、九 | 三给编程模型与代价；九给 `@register`、`_bind_worker_method`、`KVBatchMeta` 的实现 |
-| 沙箱与环境服务 | 二、八、十 | 二说八成 token 来自环境、加一列 CPU·小时<br/>八算环境账与配比<br/>十进 checkpoint、故障表与平台要求 |
+| 两次同步与两道墙（t2、t3） | 一、二、三、五、七 | 一给时间线与谁等谁<br/>二是墙 ① 所在的同步 ①<br/>三是墙 ② 所在的同步 ②<br/>五是三种形态各把墙的钱付在哪<br/>七是拆掉墙之后要补什么 |
+| 长尾 $$L_{max} - \bar L$$、$$f$$ | 四、五、六、七、八、十 | 四定义与量<br/>五变成形态判据<br/>六给换挡阈值<br/>七给吞掉它的代价<br/>八换成环境方差<br/>十进 MFU 瀑布 |
+| decode 步 ≈ 36 ms、并发 $$c$$ | 四、六、八、十 | 四建带宽模型<br/>六说 `gpu_memory_utilization` 决定 $$c$$<br/>八说长上下文让 KV 主导每步<br/>十给推理侧并行配置的原则 |
+| $$16N$$ 训练状态、KV 池、主机内存 | 三、四、六、十 | 三算 bucket 峰值与 rank 0 物化<br/>四算四份显存<br/>六算换手与常驻<br/>十用显存校验配比、合算主机内存 |
+| HF 张量流 `(name, tensor)` | 三、六、九 | 三给布局映射与跨机传输<br/>六在共置下 all-gather + IPC<br/>九落到 `get_per_tensor_param` 与 checkpoint engine |
+| 版本号 `global_steps` | 三、七、八、九、十 | 三说只在同步成功后推进<br/>七按它算 staleness<br/>八说轨迹跨约 5 个版本<br/>九带到 tag<br/>十是十分钟的第二步 |
+| logprob 份数与 `rollout_probs_diff` | 一、三、四、七、九、十 | 一说同一批 token 上挂三份 logprob<br/>三说 FP8 量化是来源<br/>四说重算为不一致而付<br/>七给 2 / 3 份与 TIS / MIS<br/>九在 `_compute_old_log_prob` 算差<br/>十是十分钟的第三步 |
+| 配比 $$n_r : n_t$$ | 三、四、五、八、十 | 三给 $$T_{sync}$$ 对 $$k$$ 的约束<br/>四说账动态<br/>五给时间比与动态调<br/>八加沙箱与 RM<br/>十给六步与两个常错 |
+| 部分 rollout（abort → update → resume） | 三、五、六、七、八、九 | 三说同步时必须 abort 或 drain<br/>五是异步的最后一档<br/>六说续接要重 prefill<br/>七算代价与分段 $$\pi_{old}$$<br/>八说边界只能在轮间<br/>九是 checkpoint engine 的七步 |
+| 单控制器 + worker 组、TransferQueue | 一、二、九 | 一给编程模型与两个代价<br/>二给 TransferQueue、`ReplayBuffer` 与 server 模式<br/>九给 `@register`、`_bind_worker_method`、`KVBatchMeta` 的实现 |
+| 沙箱与环境服务 | 四、八、十 | 四说八成 token 来自环境、加一列 CPU·小时<br/>八算环境账与配比<br/>十进 checkpoint、故障表与平台要求 |
 
 Table: 贯穿十篇的概念及其关系
 
@@ -332,12 +333,12 @@ Table: 贯穿十篇的概念及其关系
 | CUDA Graph 池、两套 NCCL 缓冲、CUDA context | 两套引擎各一份 | 卡上，谁也让不出去 | 整个作业 | [《共置》](/colocated-trainer-and-rollout-engine-memory-handoff.html)（第三层代价） |
 | 主机内存里的训练状态副本（可换页） | FSDP / Megatron 的 offload | CPU 内存 | 整个作业 | [《共置》](/colocated-trainer-and-rollout-engine-memory-handoff.html)；[《配置、可观测与排障》](/rl-post-training-configuration-observability-and-troubleshooting.html) 要和 checkpoint 缓冲、decoupled 快照合算 |
 | 一波 rollout 的在飞请求与它们的 KV | 推理引擎的调度器 | 推理侧 | 一波生成；部分 rollout 下跨步存活 | [《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html) |
-| 回答 token + 采样时的 logprob + 生成版本号 | 推理引擎产生，存进样本 | CPU 内存（TransferQueue） | 一步；异步下进缓冲可活 $$k$$ 步 | [《编程模型与样本通路》](/rl-programming-model-and-sample-path.html)、[《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)、[《verl 源码导读》](/verl-source-walkthrough-from-a-grpo-config-to-every-worker.html) |
+| 回答 token + 采样时的 logprob + 生成版本号 | 推理引擎产生，存进样本 | CPU 内存（TransferQueue） | 一步；异步下进缓冲可活 $$k$$ 步 | [《样本通路》](/rl-sample-path-transferqueue-and-replay-buffer.html)、[《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)、[《verl 源码导读》](/verl-source-walkthrough-from-a-grpo-config-to-every-worker.html) |
 | 重算的 logprob、参考 logprob、decoupled 的第三份 | 训练器的前向 | 训练侧 | 一步 | [《一步 RL 的结构》](/rl-step-anatomy-rollout-reward-train.html)、[《负载画像》](/rl-step-ledger-flops-bytes-seconds.html)、[《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html) |
 | 上一版权重的 CPU 快照 | `DetachActorWorker` | CPU 内存 | 一步到整个作业 | [《权重同步》](/weight-sync-from-training-shards-to-inference-shards.html)（增量 diff）、[《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)（decoupled） |
 | 一次同步的中间对象（完整张量、bucket、量化 scale、IPC handle） | checkpoint engine | 两侧 | **一次同步之内** | [《权重同步》](/weight-sync-from-training-shards-to-inference-shards.html) |
 | 沙箱容器与它的会话 | 沙箱网关 | CPU 集群，几千个 | 一条轨迹 | [《Agentic rollout》](/agentic-rollout-multi-turn-tools-sandboxes-and-environment-services.html) |
-| replay buffer 里的组、三类淘汰计数 | driver 的 `ReplayBuffer` | driver | 组：入队到取出或淘汰<br/>计数：整个作业 | [《编程模型与样本通路》](/rl-programming-model-and-sample-path.html)、[《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)、[《配置、可观测与排障》](/rl-post-training-configuration-observability-and-troubleshooting.html) |
+| replay buffer 里的组、三类淘汰计数 | driver 的 `ReplayBuffer` | driver | 组：入队到取出或淘汰<br/>计数：整个作业 | [《样本通路》](/rl-sample-path-transferqueue-and-replay-buffer.html)、[《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)、[《配置、可观测与排障》](/rl-post-training-configuration-observability-and-troubleshooting.html) |
 | 权重版本号 `global_steps` | 推理 server | 推理 server，并随样本走 | 整个作业，每步加一 | [《权重同步》](/weight-sync-from-training-shards-to-inference-shards.html)、[《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)、[《配置、可观测与排障》](/rl-post-training-configuration-observability-and-troubleshooting.html) |
 | checkpoint（训练状态 + 数据进度 + 样本缓冲 + 在飞 prompt + 版本号） | 训练器与 driver | 持久存储 | 跨作业 | [《配置、可观测与排障》](/rl-post-training-configuration-observability-and-troubleshooting.html) |
 
@@ -355,11 +356,11 @@ Table: 全系列的十五类对象：谁持有、在哪一侧、活多久、哪�
 | 误区 | 为什么错 | 正确的说法 | 出处 |
 |---|---|---|---|
 | RL 就是在训练循环里多调一次 generate | 生成是完整的 serving 作业：请求、批、KV 池、独立的权重副本 | 三个作业的瓶颈、显存主体、并行配置都不同，不能简单放在一组卡上一起跑；中间隔着两道墙 | [《一步 RL 的结构》](/rl-step-anatomy-rollout-reward-train.html) |
+| 权重同步慢是网络带宽不够 | 朴素路径让全模型经 rank 0 一张网卡并在它上面物化 | 235B 全量 246–266 s 大部分与网络无关；多源 / 增量才是解 | [《权重同步》](/weight-sync-from-training-shards-to-inference-shards.html) |
+| 增量同步省的是传输字节 | 0.5B 上也快 1.3 倍，字节比例解释不了 | 省的是"没有人持有完整模型"——全量 all-gather 与 rank 0 物化消失 | [《权重同步》](/weight-sync-from-training-shards-to-inference-shards.html) |
 | 训练 FLOP 占一半，所以 RL 的瓶颈在训练 | decode 是 memory-bound、MFU 个位数，时间不按 FLOP 分 | 时间上生成占四分之三，效率由 rollout 决定 | [《负载画像》](/rl-step-ledger-flops-bytes-seconds.html) |
 | 加卡就能按比例缩短 rollout | 长尾取决于最长那条序列，不取决于卡数 | 64 → 128 卡墙钟只降 35%，长尾 196 s 一秒不少 | [《负载画像》](/rl-step-ledger-flops-bytes-seconds.html) |
 | 全步 MFU 越高系统越好 | PPO 多出的价值模型 FLOP 是"好算的活"，MFU 升、墙钟也升 | 看墙钟，MFU 只是分母的注脚（13.3% → 18.1%，墙钟 +22%） | [《负载画像》](/rl-step-ledger-flops-bytes-seconds.html) |
-| 权重同步慢是网络带宽不够 | 朴素路径让全模型经 rank 0 一张网卡并在它上面物化 | 235B 全量 246–266 s 大部分与网络无关；多源 / 增量才是解 | [《权重同步》](/weight-sync-from-training-shards-to-inference-shards.html) |
-| 增量同步省的是传输字节 | 0.5B 上也快 1.3 倍，字节比例解释不了 | 省的是"没有人持有完整模型"——全量 all-gather 与 rank 0 物化消失 | [《权重同步》](/weight-sync-from-training-shards-to-inference-shards.html) |
 | 分离比共置省时间 | 两池同步地轮流，任一时刻只有一个池在干活 | 同步分离 1501 s 比共置 810 s 更差；分离的价值只在重叠 | [《系统形态》](/rl-system-topologies-colocate-disaggregate-async.html) |
 | rollout : train 按 FLOP 配 | FLOP 上训练是生成的 3 倍，时间上生成是训练的 2 倍 | 按时间配，异步 2 : 1；且随回答变长而漂 | [《系统形态》](/rl-system-topologies-colocate-disaggregate-async.html) |
 | 共置的代价是显存切换的秒数 | 任何合理配置下切换 < 2% | 真实代价是 KV 池只有半张卡：0.5 让 8B 生成 602 → 745 s | [《共置》](/colocated-trainer-and-rollout-engine-memory-handoff.html) |
@@ -589,7 +590,7 @@ Table: 常见误区与正确说法
 
 Table: 掌握程度的判据
 
-通关标准：A 组至少 8 题、B 组至少 4 题、C 组每题能说出一半以上要点。这对应总纲的三种能力——算账（《负载画像》《系统形态》《配置、可观测与排障》）、实现（《一步 RL 的结构》《编程模型与样本通路》《权重同步》，以及《共置》到《verl 源码导读》）、运维（《异步与 off-policy》《配置、可观测与排障》）。没过的部分回到[第二章](#二逐篇回顾)对应那一篇的"必记"，再回该篇正文。
+通关标准：A 组至少 8 题、B 组至少 4 题、C 组每题能说出一半以上要点。这对应总纲的三种能力——算账（《负载画像》《系统形态》《配置、可观测与排障》）、实现（[《一步 RL 的结构》](/rl-step-anatomy-rollout-reward-train.html#四编程模型单控制器与-worker-组)、《样本通路》《权重同步》，以及《共置》到《verl 源码导读》）、运维（《异步与 off-policy》《配置、可观测与排障》）。没过的部分回到[第二章](#二逐篇回顾)对应那一篇的"必记"，再回该篇正文。
 
 ## 六、下一步
 
@@ -616,6 +617,6 @@ Table: 掌握程度的判据
 
 回到总纲：[《RL 后训练基础设施：rollout 与训练如何共享一组 GPU》](/rl-post-training-infrastructure.html)。
 
-[^q0]: 十个，与总纲的"最终目标"一一对应：一步由哪几个作业和几次同步组成、各在什么时候跑、谁等谁（三个作业与两道墙）；一步里生成、打分、训练各花多少 GPU·秒、上限是多少（三段的账）；一步由谁指挥、样本怎样从推理引擎进训练器（单控制器与样本通路）；新权重怎么进推理引擎、传多少、走哪条链路、几秒（布局映射与传输）；该共置、分离还是异步、GPU 怎么分（三种形态的交换）；每步的显存切换搬多少字节、要几秒（让渡接口与切换代价）；异步之后 reward 曲线变了是 staleness 还是训推不一致（off-policy 的信号）；Agent 训练的沙箱要多少并发、GPU 在等什么（环境账与长尾调度）；verl 把权重同步与样本通路实现在哪（源码导读）；利用率差在哪一项、坏了从哪查（全步 MFU 与排障）。详见[第二章](#二逐篇回顾)。
+[^q0]: 十个，与总纲的"最终目标"一一对应：一步由哪几个作业和几次同步组成、各在什么时候跑、谁等谁、由谁指挥（三个作业、两道墙与单控制器）；样本怎样从推理引擎进训练器、控制器上流过多少字节（样本通路）；新权重怎么进推理引擎、传多少、走哪条链路、几秒（布局映射与传输）；一步里生成、打分、训练各花多少 GPU·秒、上限是多少（三段的账）；该共置、分离还是异步、GPU 怎么分（三种形态的交换）；每步的显存切换搬多少字节、要几秒（让渡接口与切换代价）；异步之后 reward 曲线变了是 staleness 还是训推不一致（off-policy 的信号）；Agent 训练的沙箱要多少并发、GPU 在等什么（环境账与长尾调度）；verl 把权重同步与样本通路实现在哪（源码导读）；利用率差在哪一项、坏了从哪查（全步 MFU 与排障）。详见[第二章](#二逐篇回顾)。
 [^q1]: 一步 = 三个作业 + 两次同步，墙 ① 在 t2（训练器等生成加打分）、墙 ② 在 t3（推理引擎等新权重）；每 token 约 $$12N_a$$、训练占一半生成六分之一；decode 步 ≈ 36 ms 与模型无关；8B 推理场景一步 810 s（生成 602、长尾 196、前向 72、训练 136）、全步 MFU 13%；共置 810 / 同步分离 1501 / 一步流水 764 / 异步 619 s，异步 ≈ 共置 − 长尾，$$f$$ 70% 时 2.55×；配比 $$n_r / n_t = T_{gen} / T_{train}$$ 按时间不按 FLOP；32B/8 卡切换 7 s < 2%，`gpu_memory_utilization` 0.5 → 0.85 让生成 745 → 610 s；671B FP8 同步经 rank 0 60–80 s、多源 12–20 s，235B 全量 246–266 s vs 增量 11–15 s；dense 每步 1–3%、MoE 0.02–0.05% 参数变化；bubble $$= T_{sync} / (k T_{mb} + T_{sync})$$；$$s \le 2$$–4 配修正无损，不一致 $$10^{-3}$$ / $$10^{-2}$$ / MoE > 1；Agent 8 万次执行、667–1300 CPU·h、1300–1800 沙箱、prefill 160–1600 s；MFU 瀑布 100 − 48.1 − 24.2 − 14.5 − 0.1 ≈ 13%。详见[第一章](#一总览系列回答的问题与主线)、[第三章](#三贯穿全系列的几条线)。
 [^q2]: 用第五章的三段自测：A 组 10 题判断与计算（至少 8 题）、B 组 5 题跨篇综合（至少 4 题）、C 组 8 道面试题（每题说出一半以上要点）；D 组的表给出"读过 / 掌握 / 能教人"三级的表现。详见[第五章](#五通关自测)。

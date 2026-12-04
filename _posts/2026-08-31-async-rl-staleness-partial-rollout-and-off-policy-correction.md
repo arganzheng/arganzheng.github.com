@@ -344,7 +344,7 @@ verl 在 `bypass_mode=false` 下算 $$w_t$$ 用的两列，就是「一条跨版
 
 ## 六、样本缓冲
 
-异步系统的中心是一个样本缓冲（replay buffer / message queue）：推理侧完成一条进一条，训练侧取满一个 batch 训一次。verl v1 的 `ReplayBuffer` 建在 TransferQueue 上，它的键、标签、组状态与 GRPO 的组约束，[《编程模型与样本通路》](/rl-programming-model-and-sample-path.html)讲过。这一章用到其中一条：缓冲以**组**为单位，一个组的完成时间由它最慢的那条决定——**组内的长尾**是异步吞不掉的（它比批的长尾小得多：$$G = 16$$ 条里最长的 vs 8192 条里最长的）。
+异步系统的中心是一个样本缓冲（replay buffer / message queue）：推理侧完成一条进一条，训练侧取满一个 batch 训一次。verl v1 的 `ReplayBuffer` 建在 TransferQueue 上，它的键、标签、组状态与 GRPO 的组约束，[《样本通路》](/rl-sample-path-transferqueue-and-replay-buffer.html)讲过。这一章用到其中一条：缓冲以**组**为单位，一个组的完成时间由它最慢的那条决定——**组内的长尾**是异步吞不掉的（它比批的长尾小得多：$$G = 16$$ 条里最长的 vs 8192 条里最长的）。
 
 ### 1. 淘汰矩阵
 

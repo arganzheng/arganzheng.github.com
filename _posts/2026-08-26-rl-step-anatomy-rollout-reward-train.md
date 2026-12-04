@@ -1,8 +1,8 @@
 ---
 layout: post
 series: rl-post-training-infra
-title: "RL 后训练基础设施（01）：一步 RL 的结构——三个作业与两次同步"
-subtitle: "Anatomy of an RL Step: Three Jobs and Two Syncs"
+title: "RL 后训练基础设施（01）：一步 RL 的结构——三个作业、两次同步与单控制器"
+subtitle: "Anatomy of an RL Step: Three Jobs, Two Syncs and a Single Controller"
 tags: [RL, verl, vLLM, GRPO, Distributed Training, AI, AI-Infra]
 catalog: true
 updated: 2026-12-04
@@ -17,14 +17,14 @@ updated: 2026-12-04
 - 三张卡片是三个作业：白底框是逻辑组件，蓝底块是显存里的东西，右边是字节数（$$N$$ 是参数量）。
 - 生成是推理引擎：显存里是一份权重副本（$$2N$$）和尽可能大的 KV 池，受 HBM 带宽限制。
 - 训练是训练器：显存里是 $$16N$$ 的训练状态和 $$2N$$ 的参考模型，受算力限制。
-- 同步 ①：token id 与采样时的 $$\log \pi_{old}$$ 来自推理引擎，reward 来自打分，合计几百 MB 到几 GB。
+- 同步 ①：token id 与采样时的 $$\log \pi_{old}$$（每个 token 的对数概率，[第一章第 2 节](#2-符号与三份-logprob)解释）来自推理引擎，reward 来自打分，合计几百 MB 到几 GB。
 - 同步 ②：训练器的 bf16 参数覆写推理引擎的权重副本，$$2N$$ 字节。
 
-这一篇只讲结构：三个作业与两次同步各在什么时候发生、谁等谁，一步里产生哪些东西、各活多久，三个作业对 GPU 的用法为什么互斥。每一段要多少 FLOP、字节和秒，在下一篇[《负载画像》](/rl-step-ledger-flops-bytes-seconds.html)里算。
+这一篇讲结构：三个作业与两次同步各在什么时候发生、谁等谁，一步里产生哪些东西、各活多久，三个作业对 GPU 的用法为什么互斥，以及这一步写成程序时由谁指挥三个作业。每一段要多少 FLOP、字节和秒，在[《负载画像》](/rl-step-ledger-flops-bytes-seconds.html)里算。源码引用以 verl v0.9.0 为准。
 
 本篇的核心问题：
 
-> **一步 GRPO 里有哪几个作业、各在什么时候跑、谁等谁？[^q0] 一步里产生了哪些东西，谁产生、谁消费、活多久？[^q1] 生成和训练为什么不能简单地放在同一组卡上一起跑？[^q2]**
+> **一步 GRPO 里有哪几个作业、各在什么时候跑、谁等谁？[^q0] 一步里产生了哪些东西，谁产生、谁消费、活多久？[^q1] 生成和训练为什么不能简单地放在同一组卡上一起跑？[^q2] 这一步写成程序时由谁指挥三个作业，这样写有什么代价？[^q3]**
 
 ## 一、总览
 
@@ -38,11 +38,47 @@ updated: 2026-12-04
 
 它们对显存的要求也互斥：生成要尽可能大的 KV 池，训练要放下参数、梯度、优化器状态（每参数 16 字节）与激活。两次同步是两道墙：训练要等这一步的样本全部生成并打完分（严格 on-policy 下），下一步生成要等新权重到位。
 
-预训练里只有第三个作业；SFT 与 DPO 也只有第三个。**在线 RL 是唯一把一个 serving 作业放进训练循环的负载**，本系列全部的系统问题都从这里来。
+预训练、SFT 和 DPO 都只有训练这一个作业：样本是现成的数据，不需要当场生成，也不需要在线打分。**在线 RL 是唯一把一个 serving 作业放进训练循环的负载**，本系列全部的系统问题都从这里来。
 
-### 2. 一步里产生的东西：谁产生、谁消费、活多久
+### 2. 符号与三份 logprob
 
-一步里产生了哪些东西、它们各活多久，决定了后面每个系统问题落在哪里。下面这张表按 8B 推理场景（Llama-3-8B，$$B = 512$$、$$G = 16$$、$$\bar L = 8\text{K}$$、64 张 H100）填数字：
+本系列的数字都按同一个场景算，叫 **8B 推理场景**：用 Llama-3-8B 做 GRPO，训练数学、代码这类长思维链的推理任务（「推理」指 reasoning，不是推理服务），64 张 H100。用到的符号：
+
+| 符号 | 含义 | 8B 推理场景的取值 |
+|---|---|---|
+| $$N$$ | 策略模型的参数量 | 8.0 B |
+| $$B$$ | 一步取多少个 prompt | 512 |
+| $$G$$ | 每个 prompt 采几条回答。GRPO 在这 $$G$$ 条之间做组内归一化，所以也叫组大小 | 16 |
+| $$S = B \cdot G$$ | 一步的回答（序列）条数 | 8192 |
+| $$P$$ | prompt 的平均长度（token） | 500 |
+| $$\bar L$$ | 回答的平均长度（token），横线表示平均 | 8K（8192） |
+| $$\theta_t$$ | 第 $$t$$ 步的策略权重 | — |
+| $$\mu$$ | 同一批样本更新几轮 | 1 |
+
+Table: 本系列的基本符号与 8B 推理场景的取值
+
+算 FLOP、显存和时间还要几个符号（每 token 的 KV 字节数、MFU 假设等），在[《负载画像》](/rl-step-ledger-flops-bytes-seconds.html)里补全。
+
+**logprob** 是模型给一个 token 打的对数概率。生成每个位置时，模型先输出整张词表上的概率分布，采样器从中抽一个 token；这个 token 的概率取对数，就是它在这个位置上的 logprob。例如 prompt 是「1+1=」，模型给「2」的概率是 0.9，采样器抽到了「2」，这个位置的 logprob 就是 $$\log 0.9 \approx -0.105$$。一条 8K token 的回答有 8K 个 logprob，每个按 fp32 存 4 字节。
+
+同一条回答换一份权重去算，每个位置的 logprob 就不一样。一步里用到三份权重：
+
+| 记号 | 是哪份权重 | 谁算这一份 logprob | 用在哪 |
+|---|---|---|---|
+| $$\pi_\theta$$ | 正在训练的策略，每个 mini-batch 更新一次 | 训练器，在训练的前向里 | 损失 |
+| $$\pi_{old}$$ | 生成这批回答时的策略，即 $$\theta_t$$ | 推理引擎采样时顺手记一份；训练器开训前用 $$\theta_t$$ 再算一份（重算） | 重要性比 $$\pi_\theta / \pi_{old} = \exp(\log \pi_\theta - \log \pi_{old})$$，PPO / GRPO 的 clip 作用在它上面 |
+| $$\pi_{ref}$$ | 参考模型，通常是 RL 开始前的 SFT 模型，整个训练中不更新 | ref worker 的一次前向 | KL 项，防止策略离参考模型太远 |
+
+Table: 一步里用到的三份权重与各自的 logprob
+
+**说明**：
+
+- 采样时记下的和训练器重算的都是 $$\log \pi_{old}$$，理论上相等。实际上推理引擎和训练器的 kernel、数值精度不同，两份会有偏差，所以多数框架默认重算一份（[《负载画像》第二章第 4 节](/rl-step-ledger-flops-bytes-seconds.html#4-旧策略要不要重算)）。
+- 目标函数、重要性比与 KL 估计的推导见[《在线 RL》](/online-rl-ppo-grpo-and-the-rlhf-trio.html)。
+
+### 3. 一步里产生的东西：谁产生、谁消费、活多久
+
+一步里产生了哪些东西、它们各活多久，决定了后面每个系统问题落在哪里。下面这张表按上一节的 8B 推理场景填数字：
 
 | 对象 | 谁产生 | 谁消费 | 活多久 | 8B 推理场景下多大 |
 |---|---|---|---|---|
@@ -63,17 +99,18 @@ Table: 一步 RL 里产生的十样东西：谁产生、谁消费、活多久、
 
 1. **同一批 token 上挂着三份 logprob**（采样时的、重算的、参考模型的），PPO 还要再加一份价值估计。RL 比 SFT 多出来的前向次数与显存，一多半就在这几行上——而这几份数之间的差值，正是[《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)要盯的信号。
 2. **唯一按 token 数线性增长、又放不下的是 KV**：8 TiB 对 64 张 H100 的 5 TB 总显存，差一个数量级还多。所以「分几波」不是调优选项而是前提，[《共置》](/colocated-trainer-and-rollout-engine-memory-handoff.html)讨论的也正是这块显存归谁。
-3. **两次同步的字节数差一个数量级，各有各的难处**：样本（几百 MB）字节数小，要讲清的是它经过哪些进程、控制器上流过多少，在[《编程模型与样本通路》](/rl-programming-model-and-sample-path.html)；新权重（16 GB）字节数大十倍，真正难的是两边切法不同，[《权重同步》](/weight-sync-from-training-shards-to-inference-shards.html)用一整篇讲它。
+3. **两次同步的字节数差一个数量级，各有各的难处**：样本（几百 MB）字节数小，要讲清的是它经过哪些进程、控制器上流过多少，在[《样本通路》](/rl-sample-path-transferqueue-and-replay-buffer.html)；新权重（16 GB）字节数大十倍，真正难的是两边切法不同，[《权重同步》](/weight-sync-from-training-shards-to-inference-shards.html)用一整篇讲它。
 
-### 3. 本文的章节安排
+### 4. 本文的章节安排
 
-先按时间把一步展开，看三个作业与两次同步谁等谁（第二章）；再横着比较三个作业，看它们为什么不能放在一起跑（第三章）。
+先按时间把一步展开，看三个作业与两次同步谁等谁（第二章）；再横着比较三个作业，看它们为什么不能放在一起跑（第三章）；最后看这一步写成程序时由谁指挥（第四章）。
 
 | 章 | 内容 | 回答的问题 |
 |---|---|---|
 | 二 | 一步的时间线 | 三个作业与两次同步各在什么时候发生，谁等谁；PPO 和多轮更新多了什么 |
 | 三 | 三个作业的形态 | 为什么它们对 GPU 的用法互斥，两次同步搬什么，RL 与预训练、推理服务怎么分工 |
-| 四 | 小结 | 要点、算法侧结论、下一篇 |
+| 四 | 编程模型 | 单控制器 + worker 组是什么，为什么换算法、换形态都不用改另一层，这样写的代价是什么 |
+| 五 | 小结 | 要点、源码位置、算法侧结论、下一篇 |
 
 Table: 本文的章节安排
 
@@ -150,15 +187,91 @@ Table: 生成、前向与训练三个作业的特征对照
 
 ### 2. 两次同步搬什么
 
-**同步 ①**（样本进训练器）：每条序列的 token id（8K token × 4 字节 = 32 KB）、推理引擎的 $$\log \pi_{old}$$（若不重算，8K × 4 字节）、reward、长度与结束原因。8192 条序列共几百 MB——**小到可以忽略**，但它是控制流的同步点：严格 on-policy 下训练器要等最后一条。这些字节经过哪些进程、控制器上流过多少，在[《编程模型与样本通路》](/rl-programming-model-and-sample-path.html)里讲。
+**同步 ①**（样本进训练器）：每条序列的 token id（8K token × 4 字节 = 32 KB）、推理引擎的 $$\log \pi_{old}$$（若不重算，8K × 4 字节）、reward、长度与结束原因。8192 条序列共几百 MB——**小到可以忽略**，但它是控制流的同步点：严格 on-policy 下训练器要等最后一条。这些字节经过哪些进程、控制器上流过多少，在[《样本通路》](/rl-sample-path-transferqueue-and-replay-buffer.html)里讲。
 
 **同步 ②**（权重回推理引擎）：$$2N$$ 字节（FP8 推理则 $$N$$），要从训练器的分片布局映射到推理引擎的分片布局、可能要量化、要在不打断生成的前提下加载。它的字节数不大，但机制复杂——[《权重同步》](/weight-sync-from-training-shards-to-inference-shards.html)整篇讨论。
 
 ### 3. RL 与预训练、推理服务的分工
 
-用架构视图说：预训练只有右半（训练器），推理服务只有左半（推理引擎），两条主线在[《大规模训练工程》](/large-scale-training-from-parallelism-to-fault-tolerance.html)与[《大模型推理系统揭秘》](/deep-dive-into-vllm.html)里各自讲完。RL 后训练是第一个**同时需要两半、并且两半之间有每步一次的数据与权重交换**的负载。本系列不重讲任何一半的内部，只讲它们之间的两条线：样本怎样过去（[《编程模型与样本通路》](/rl-programming-model-and-sample-path.html)）、权重怎样回来（[《权重同步》](/weight-sync-from-training-shards-to-inference-shards.html)）——以及为了这两条线，两半各自要暴露什么接口（推理引擎的批量生成、让渡显存、加载权重；训练器的按并行配置跑一步、导出分片权重）。
+用架构视图说：预训练只有右半（训练器），推理服务只有左半（推理引擎），两条主线在[《大规模训练工程》](/large-scale-training-from-parallelism-to-fault-tolerance.html)与[《大模型推理系统揭秘》](/deep-dive-into-vllm.html)里各自讲完。RL 后训练是第一个**同时需要两半、并且两半之间有每步一次的数据与权重交换**的负载。本系列不重讲任何一半的内部，只讲它们之间的两条线：样本怎样过去（[《样本通路》](/rl-sample-path-transferqueue-and-replay-buffer.html)）、权重怎样回来（[《权重同步》](/weight-sync-from-training-shards-to-inference-shards.html)）——以及为了这两条线，两半各自要暴露什么接口（推理引擎的批量生成、让渡显存、加载权重；训练器的按并行配置跑一步、导出分片权重）。
 
-## 四、本文小结
+## 四、编程模型：单控制器与 worker 组
+
+### 1. 两种写法
+
+把 RL 一步的数据流写成程序，有两种做法。**多控制器**（multi-controller，也叫 SPMD 全程）：每个 GPU 进程跑同一份代码，代码里既有生成又有训练，靠 rank 判断自己该做什么，进程之间用集合通信交换数据——预训练就是这样写的，DeepSpeed-Chat 的 RLHF 实现也是。**单控制器**（single-controller）：一个中心进程持有 RL 算法的数据流（先生成、再打分、再算优势、再更新），把每一段派给一组 worker 执行，worker 组内部仍是 SPMD 的分布式计算。
+
+多控制器的问题在 RL 里特别突出：生成、参考前向、训练三段的并行配置不同（推理引擎 TP = 1 或 2，训练器 FSDP 或 TP × PP），同一份 SPMD 代码要在三种并行布局之间切换，每加一个角色（价值模型、奖励模型）或换一种算法（PPO → GRPO → 加蒸馏 teacher），rank 逻辑就要重写。HybridFlow（Sheng 等 2024，verl 的论文）的贡献是把两层分开：**算法的数据流在单控制器里、每个作业的分布式计算在各自的 worker 组里**，中间用一层"分发 / 收集"装饰器接起来。
+
+### 2. HybridFlow 的三层
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 200, "nodeSpacing": 16}}}%%
+%% 图：HybridFlow 的三层：单控制器写算法流程，worker 组各自 SPMD，资源池决定共置与分离
+flowchart TB
+    subgraph C[单控制器（driver 进程）]
+        direction LR
+        S1[生成] --> S2[打分] --> S3[old / ref logprob] --> S4[优势] --> S5[更新] --> S6[同步权重]
+    end
+    subgraph WG[worker 组（各自 SPMD）]
+        direction LR
+        R["<b>rollout 组</b><br/>• vLLM / SGLang<br/>• TP × DP 实例"]
+        A["<b>actor 组</b><br/>• FSDP / Megatron<br/>• TP × PP × DP"]
+        F["<b>ref 组</b><br/>只前向"]
+        M["<b>critic / RM 组</b><br/>若有"]
+    end
+    subgraph P[资源池（Ray placement group）]
+        direction LR
+        G1["<b>训练池</b><br/>共置时是全部 64 张卡"]
+        G2["<b>rollout 池</b><br/>分离时才有"]
+    end
+    S1 -.派发.-> R
+    S3 -.-> A
+    S3 -.-> F
+    S5 -.-> A
+    S5 -.-> M
+    S6 -.-> A
+    S6 -.-> R
+    A -.-> G1
+    F -.-> G1
+    M -.-> G1
+    R -. 共置：与 actor 同一池 .-> G1
+    R -. 分离：单独一池 .-> G2
+```
+
+**说明**：
+
+- **控制器**只写算法：`generate → reward → old_log_prob → ref_log_prob → advantage → update_actor → update_weights`，每一步是对某个 worker 组的一次调用。verl v0.9 的 v1 trainer 里就是 `PPOTrainer._step_once()` 这十来行，三种 trainer 模式**共享这一份**。
+- **worker 组**（`RayWorkerGroup`）是一组 Ray actor，每个 actor 是一个 GPU 进程；组内按 SPMD 跑 FSDP / Megatron 或推理引擎。控制器对组的一次调用被 `@register(dispatch_mode=...)` 装饰器展开：`ONE_TO_ALL` 把同一份参数广播给全组（比如"更新权重"），`DP_COMPUTE` 把一个 batch 按数据并行切给各 rank 再收回来（比如"算这批的 logprob"），`RANK_ZERO` 只发给一个 rank。算法代码不知道组里有几张卡、什么并行。
+- **资源池**（`RayResourcePool`，底下是 Ray placement group）决定 worker 组落在哪些 GPU 上。**共置**就是几个角色映射到同一个资源池——verl 用 `create_colocated_worker_cls` 把 actor、rollout、ref 合成一个 worker 类放进同一组进程；**分离**就是给 rollout 单开一个池。三种形态的差别全部在这一层，[《系统形态》](/rl-system-topologies-colocate-disaggregate-async.html)从这里接着讲。
+
+### 3. 角色与组的映射
+
+verl 里的角色（`Role`）与它们默认落在哪个组：
+
+| 角色 | 做什么 | 默认组 | 共置 / 分离 |
+|---|---|---|---|
+| ActorRolloutRef | actor 训练 + rollout 引擎 + ref | 同一个 hybrid worker | 共置：三者一组进程 |
+| Critic | 价值模型（PPO） | 独立 worker 组 | 与 actor 同池 |
+| RewardModel | 奖励模型（若有） | 独立池或共置 | separate_async 下必须独立池 |
+| Rollout（standalone） | 分离形态的推理实例 | 独立池，rollout.nnodes 指定 | 分离 / 异步 |
+
+Table: verl 的角色与默认所在的组
+
+`ActorRolloutRef` 是共置形态的具体形状：**一个进程里既有 FSDP 的 actor、又有 vLLM 引擎、还有 ref 模型**，三者轮流占显存，[《共置》](/colocated-trainer-and-rollout-engine-memory-handoff.html)讲这一块显存怎么换手。分离形态多出的是独立池上的 standalone rollout 实例，通过 checkpoint engine 跨机接收权重，这是[《权重同步》](/weight-sync-from-training-shards-to-inference-shards.html)的内容。
+
+### 4. 单控制器的两个代价
+
+算法流程集中写在一个进程里，换来的是换算法、换形态互不干扰；付出的是控制器成了每次调用的必经之处。
+
+| 代价 | 从哪来 | 在哪里处理 |
+|---|---|---|
+| 数据经过控制器 | 对 worker 组的一次调用，参数由控制器切分后发给各 rank，返回值收回控制器再拼起来。样本如果作为参数和返回值，生成、old logprob、ref logprob、更新每调一次就在控制器上进出一遍 | [《样本通路》](/rl-sample-path-transferqueue-and-replay-buffer.html)的 TransferQueue 与 ReplayBuffer：样本多大、存在哪、怎么取 |
+| 每次调用是一个同步点 | 控制器发出一次调用，要等全组返回才发下一次 | [《样本通路》](/rl-sample-path-transferqueue-and-replay-buffer.html#五从一次调用到常驻服务rollout-的-server-模式)的 server 模式 |
+
+Table: 单控制器的两个代价，以及在哪里处理
+
+## 五、本文小结
 
 ### 1. 要点回顾
 
@@ -166,21 +279,35 @@ Table: 生成、前向与训练三个作业的特征对照
 - **两道墙**：墙 ① 在 t2，严格 on-policy 下训练器要等这一步的样本全部生成并打完分；墙 ② 在 t3，推理引擎要等新权重训完并同步回来。共置、分离、异步付的都是这两道墙的钱，只是付在不同的地方。
 - **一步里产生的东西**：同一批 token 上挂着三份 logprob（采样时的、重算的、参考模型的）；唯一按 token 数线性增长、又放不下的是 KV；两次同步的字节数差一个数量级，样本难在经过哪些进程，权重难在两边切法不同。
 - **三个作业不能简单放在一起跑**：瓶颈不同（带宽对算力）、显存主体不同（KV 池对 $$16N$$ 训练状态）、并行配置不同（所以同步 ② 不是简单的拷贝）。
+- **编程模型**：单控制器 + worker 组（HybridFlow）把一步分成两层：算法的数据流写在一个 driver 进程里，每个作业的分布式计算在各自的 worker 组里，资源池决定 worker 组落在哪些卡上。换算法只改上层，换并行配置只改下层，换形态只改 worker 组到资源池的映射。代价有两个：每次调用的参数和返回值经过控制器，每次调用是一个同步点。
 - RL 后训练是第一个同时需要训练器和推理引擎、两者之间每步交换一次数据与权重的负载。本系列不重讲任何一半的内部，只讲两半之间的两条线，以及两半各自要暴露的接口。
 
-### 2. 本篇涉及的算法侧结论
+### 2. verl 源码位置
+
+| 内容 | 位置 |
+|---|---|
+| `@register`、分发与收集模式 | `verl/single_controller/base/decorator.py` |
+| worker 组的句柄、组方法的绑定 | `verl/single_controller/base/worker_group.py` |
+| 资源池、Ray 上的 worker 组、角色合并 | `verl/single_controller/ray/base.py`（`RayResourcePool`、`RayWorkerGroup`、`create_colocated_worker_cls`） |
+| 一步的控制流 | `verl/trainer/ppo/v1/trainer_base.py` 的 `PPOTrainer._step_once` |
+
+Table: 编程模型在 verl v0.9.0 里的位置
+
+### 3. 本篇涉及的算法侧结论
 
 本篇只用了[《后训练》](/post-training-from-sft-to-verifiable-rewards.html)的三个结论：GRPO 一步的采样结构（$$B$$、$$G$$、组内归一化）、需要参考模型与旧策略的对数概率、$$\mu = 1$$ 是常见配方。方法本身（目标函数、优势、clip、KL 估计）见那个系列的[《在线 RL》](/online-rl-ppo-grpo-and-the-rlhf-trio.html)、[《推理模型与可验证奖励》](/reasoning-models-and-verifiable-rewards.html)与[《Agent 与工具调用的 RL》](/agentic-rl-tool-use-environments-and-trajectories.html)。
 
-### 3. 下一篇
+### 4. 下一篇
 
-结构只说了谁等谁，没说各等多久。8B 推理场景下，按 FLOP 算训练占一半、生成只占六分之一；按时间算却是生成占四分之三，整步 64 张卡的算力只用到 13%。这个反差从哪来，回答变长、换成 MoE 时又怎样变：
+两次同步里，样本这一次字节数小，却正好撞上单控制器的第一个代价：8192 条回答散在 64 个推理实例上，要交到训练器的各个 rank 手里，中间隔着一个控制器，还要经过两到三次前向，每次往样本上添一列：
 
-> **一个 8B 策略模型，$$B = 512$$、$$G = 16$$、$$\bar L = 8\text{K}$$，在 64 张 H100 上做 GRPO。一步生成多少 token、多少 KV、要分几波？三段各要多少 GPU·秒？GPU 平均利用率的理论上限是多少？**
+> **8B 推理场景的一步里，8192 条回答、6700 万个 token 的样本，从 64 个推理实例到训练器的各个 rank，要经过哪些进程？控制器上流过多少字节？**
 
-下一篇：[《负载画像》](/rl-step-ledger-flops-bytes-seconds.html)。
+下一篇：[《样本通路》](/rl-sample-path-transferqueue-and-replay-buffer.html)。
 
-## 五、自测
+**实践建议**：读 `verl/single_controller/` 下的 `base/decorator.py`、`base/worker_group.py`、`ray/base.py`，找出 `update_actor`、`compute_log_prob`、`update_weights` 各用的是哪种分发模式；再对照 `PPOTrainer._step_once`，看控制器一步里对 worker 组发了几次调用。
+
+## 六、自测
 
 1. 严格 on-policy 的一步里有哪两道墙？各在哪个时刻、谁在等什么？
 
@@ -222,6 +349,23 @@ Table: 生成、前向与训练三个作业的特征对照
 
    </details>
 
+6. 单控制器的写法里，换一种 RL 算法（PPO 换成 GRPO）和换一种并行配置（训练器 TP 从 1 改成 2）各改哪一层？
+
+   <details markdown="1"><summary>答案</summary>
+
+   换算法只改控制器里的数据流（哪几步、什么顺序）；换并行配置只改对应 worker 组内部，控制器对组的调用不变。多控制器写法下两者都要改同一份带 rank 判断的 SPMD 代码。
+
+   </details>
+
+7. 共置和分离在编程模型的哪一层有区别？
+
+   <details markdown="1"><summary>答案</summary>
+
+   资源池这一层。共置是几个角色映射到同一个资源池（verl 用 `create_colocated_worker_cls` 把 actor、rollout、ref 合成一个 worker 类，放进同一组进程）；分离是给 rollout 单开一个池。控制器里的算法流程、worker 组内部的分布式计算都不变。
+
+   </details>
+
 [^q0]: 三个作业加两次同步，按时间是：t0 推理引擎持有 $$\theta_t$$，先 prefill 再 decode，直到最后一条回答结束；t1 样本交给打分（规则 / 验证器几乎不占时间，代码沙箱几十秒到几分钟，奖励模型是一次前向）；t2 样本与 reward 交给训练器（同步 ①），做参考前向、旧策略前向、优势和更新；t3 新权重发回推理引擎（同步 ②）。两道墙：t2 之前训练器无事可做，t3 之前推理引擎无事可做。详见[第二章](#二一步的时间线)。
-[^q1]: 十样东西。只活一步的：prompt、回答 token、推理侧与重算的 $$\log \pi_{old}$$、$$\log \pi_{ref}$$、reward 与 advantage、新权重；活得更短的：在飞序列的 KV（一条写完即释放）、梯度（更新完即释放）；活整个作业的只有优化器状态。8B 推理场景下回答 token 几百 MB、每份 logprob 约 270 MB、新权重 16 GB，全部序列的 KV 约 8 TiB，放不下，所以必须分波。详见[第一章第 2 节](#2-一步里产生的东西谁产生谁消费活多久)。
+[^q1]: 十样东西。只活一步的：prompt、回答 token、推理侧与重算的 $$\log \pi_{old}$$、$$\log \pi_{ref}$$、reward 与 advantage、新权重；活得更短的：在飞序列的 KV（一条写完即释放）、梯度（更新完即释放）；活整个作业的只有优化器状态。8B 推理场景下回答 token 几百 MB、每份 logprob 约 270 MB、新权重 16 GB，全部序列的 KV 约 8 TiB，放不下，所以必须分波。详见[第一章第 3 节](#3-一步里产生的东西谁产生谁消费活多久)。
 [^q2]: 三点不同。瓶颈：decode 受 HBM 带宽限制，训练受算力限制；显存主体：生成要尽量大的 KV 池，训练要放下 $$16N$$ 训练状态与激活；并行配置：推理引擎与训练器的分片布局不一样，所以同步 ② 不是简单的拷贝。共置、分离、异步是三种不同的应对。详见[第三章](#三三个作业的形态)。
+[^q3]: 单控制器加 worker 组（HybridFlow）。一个 driver 进程写算法流程，每一步是对某个 worker 组的一次调用；worker 组内部按 SPMD 跑分布式计算；资源池决定 worker 组落在哪些卡上，共置和分离的差别只在这一层。代价有两个：每次调用的参数和返回值经过控制器，每次调用是一个同步点。详见[第四章](#四编程模型单控制器与-worker-组)。

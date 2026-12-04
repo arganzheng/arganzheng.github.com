@@ -16,7 +16,7 @@ updated: 2026-12-04
 2. 讨论 rollout : train 的 GPU 配比怎么定、为什么它在训练过程中会变；
 3. 落到 verl 的三种 trainer 模式——`sync`、`colocate_async`、`separate_async`——看同一套控制流怎样只靠换配置切换形态。
 
-三个作业由谁指挥，[《编程模型与样本通路》](/rl-programming-model-and-sample-path.html)讲过：单控制器写算法流程，多个 worker 组各自执行。三种形态的差别全部在"worker 组怎样映射到 GPU"这一层，控制流不变。
+三个作业由谁指挥，[《一步 RL 的结构》](/rl-step-anatomy-rollout-reward-train.html#四编程模型单控制器与-worker-组)讲过：单控制器写算法流程，多个 worker 组各自执行。三种形态的差别全部在"worker 组怎样映射到 GPU"这一层，控制流不变。
 
 本篇的核心问题：
 
@@ -89,7 +89,7 @@ Table: 共置、分离、异步三种形态的逐项对照
 
 ### 4. 换形态时，哪些东西会变
 
-这一篇的另一半结论是：**换形态并不需要改算法代码**。下表把一个 RL 作业里的东西按「谁创建、活多久、谁能看见、换形态时变不变」列出来，最后一列全是「不变」的那几行，就是[《编程模型与样本通路》](/rl-programming-model-and-sample-path.html)那套编程模型的价值所在：
+这一篇的另一半结论是：**换形态并不需要改算法代码**。下表把一个 RL 作业里的东西按「谁创建、活多久、谁能看见、换形态时变不变」列出来，最后一列全是「不变」的那几行，就是[《一步 RL 的结构》](/rl-step-anatomy-rollout-reward-train.html#四编程模型单控制器与-worker-组)那套编程模型的价值所在：
 
 | 对象 | 谁创建 | 活多久 | 谁能看见 | 换形态时变不变 |
 |---|---|---|---|---|
@@ -356,7 +356,7 @@ verl v0.9 的 v1 trainer（`verl/trainer/ppo/v1/`，本版本起默认启用）�
 
 Table: verl v1 trainer 的三种 trainer_mode
 
-三个子类共享 `fit()` 与 `_step_once()`（[《编程模型与样本通路》](/rl-programming-model-and-sample-path.html)里那十来行），差别只在几个**钩子**：
+三个子类共享 `fit()` 与 `_step_once()`（[《一步 RL 的结构》](/rl-step-anatomy-rollout-reward-train.html#四编程模型单控制器与-worker-组)里那十来行），差别只在几个**钩子**：
 
 ```python title="verl 三种 trainer_mode 的钩子"
 # trainer_sync.py —— 共置同步：生成完 sleep，训练完 update_weights
@@ -395,7 +395,7 @@ class PPOTrainerSeparateAsync(PPOTrainer):
 
 ### 2. 共享的样本通路
 
-三种模式共用一个 `ReplayBuffer`（`verl/trainer/ppo/v1/replay_buffer.py`），底下是 TransferQueue。它的结构与取样见[《编程模型与样本通路》](/rl-programming-model-and-sample-path.html)；淘汰规则在[《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)里展开，其中过期这一条在 `sync` 模式下是 NO-OP。
+三种模式共用一个 `ReplayBuffer`（`verl/trainer/ppo/v1/replay_buffer.py`），底下是 TransferQueue。它的结构与取样见[《样本通路》](/rl-sample-path-transferqueue-and-replay-buffer.html)；淘汰规则在[《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)里展开，其中过期这一条在 `sync` 模式下是 NO-OP。
 
 也就是说，**样本通路不区分形态**——共置同步的"整批"只是"缓冲里恰好有 $$B$$ 个组、全部来自当前版本"的特例。这是 v1 统一 trainer 的核心设计：形态是资源池与钩子的事，控制流与样本通路一份。
 
@@ -461,7 +461,7 @@ Table: RL 系统形态的决策表
 ### 1. 要点回顾
 
 - RL 系统的三种形态是**同一张账上的三种交换**：共置用显存切换换"每阶段用满全部卡"，分离用固定配比换"两侧各用合适配置、可重叠"，异步用样本过期换"没有人等"。
-- 三种形态共用[《编程模型与样本通路》](/rl-programming-model-and-sample-path.html)的**单控制器 + worker 组**，差别只在 worker 组到资源池的映射。
+- 三种形态共用[《一步 RL 的结构》](/rl-step-anatomy-rollout-reward-train.html#四编程模型单控制器与-worker-组)的**单控制器 + worker 组**，差别只在 worker 组到资源池的映射。
 - **同步分离比共置更差**（两池轮流，任一时刻只有一个在干活）；分离的价值只在重叠，而重叠至少引入一步 off-policy。
 - **异步 ≈ 共置 − 长尾**：拆掉同步墙的收益几乎全部来自长尾，吞吐部分并不变快。长尾占比 $$f$$ 从 10% 到 70%，异步 / 共置从 1.07× 到 2.5×；verl 公开实验的 2.35–2.67× 对应 7B、28K 上限、DAPO 的重尾场景。
 - **共置对长尾线性敏感，一步流水几乎同样敏感，异步不敏感**——这是"哪种形态先撑不住"的答案。卡越多，共置的长尾浪费越大：64 → 128 卡几乎不提速。
@@ -522,7 +522,7 @@ Table: 三种形态的墙钟、MFU 与配比公式速查
 
    <details markdown="1"><summary>答案</summary>
 
-   算法数据流写在一个 driver 上，worker 组（actor、rollout、ref、critic）到资源池的映射决定形态——同一池是共置、不同池是分离、加缓冲与版本就是异步；代价是数据经过控制器（verl v1 用 TransferQueue 只传元数据）与每次调用的同步点（server 模式 rollout 绕开）。单控制器、worker 组与 TransferQueue 的展开见[《编程模型与样本通路》](/rl-programming-model-and-sample-path.html)。
+   算法数据流写在一个 driver 上，worker 组（actor、rollout、ref、critic）到资源池的映射决定形态——同一池是共置、不同池是分离、加缓冲与版本就是异步；代价是数据经过控制器（verl v1 用 TransferQueue 只传元数据）与每次调用的同步点（server 模式 rollout 绕开）。单控制器与 worker 组的展开见[《一步 RL 的结构》](/rl-step-anatomy-rollout-reward-train.html#四编程模型单控制器与-worker-组)，TransferQueue 见[《样本通路》](/rl-sample-path-transferqueue-and-replay-buffer.html)。
 
    </details>
 
