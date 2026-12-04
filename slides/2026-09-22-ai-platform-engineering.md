@@ -1,12 +1,12 @@
 ---
 layout: slides
 title: "AI 平台工程：资源层与交付层"
-subtitle: "系列精华 · 八篇正文每篇一页：引擎的需求 → K8s 的空缺 → 平台的机制 → 代价"
+subtitle: "系列精华 · 九篇正文每篇一页：引擎的需求 → K8s 的空缺 → 平台的机制 → 代价"
 permalink: /slides/ai-platform-engineering.html
 series: ai-platform-engineering
 date: 2026-09-22 23:30:00 +0800
 author: arganzheng
-description: "《AI 平台工程：资源层与交付层》系列的分享用幻灯片：K8s 的四个假设怎样被 AI 负载违背、容器里的 GPU 与 CUDA 兼容规则、gang 调度与配额借用、MIG / 时间片 / HAMi 的取舍、RDMA 进容器与 checkpoint I/O、Serving 平台的扩缩容、模型网关的配额与路由、可观测与 FinOps。"
+description: "《AI 平台工程：资源层与交付层》系列的分享用幻灯片：K8s 的四个假设怎样被 AI 负载违背、容器里的 GPU 与 CUDA 兼容规则、MIG / 时间片 / HAMi 的取舍、gang 调度与配额借用、RDMA 进容器、checkpoint I/O 与权重分发、Serving 平台的扩缩容、模型网关的配额与路由、可观测与 FinOps。"
 theme: white
 transition: slide
 ---
@@ -30,7 +30,7 @@ transition: slide
 
 ---
 
-## 八篇怎么连起来：资源层与交付层
+## 九篇怎么连起来：资源层与交付层
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 160}}}%%
@@ -38,15 +38,21 @@ flowchart LR
     P1["01 需求与架构"]
     subgraph RES["资源层"]
         direction LR
-        P2["02 GPU·容器"] --> P3["03 调度"] --> P4["04 共享"] --> P5["05 网络·存储"]
+        P2["02 GPU·容器"] --> P3["03 共享"]
+        P2 --> P4["04 调度"]
+        P2 --> P5["05 RDMA"]
+        P2 --> P6["06 存储"]
     end
     subgraph DEL["交付层"]
         direction LR
-        P6["06 Serving"] --> P7["07 网关"] --> P8["08 观测"]
+        P7["07 Serving"] --> P8["08 网关"]
     end
+    P9["09 观测"]
     P1 --> P2
-    P1 --> P6
-    P4 & P5 -.-> P6
+    P1 --> P7
+    P3 & P6 -.-> P7
+    P4 -.-> P9
+    P8 -.-> P9
 ```
 
 ---
@@ -70,7 +76,7 @@ flowchart LR
 
 ### 要点
 
-- 扩容一个副本 5–10 分钟（拉镜像 + 加载权重 + 预热）——第六篇扩缩容的全部难点
+- 扩容一个副本 5–10 分钟（拉镜像 + 加载权重 + 预热）——《Serving 平台》扩缩容的全部难点
 
 <!-- v -->
 
@@ -127,32 +133,7 @@ flowchart LR
 
 ---
 
-## 03 · AI 任务调度：gang、队列与借用
-
-**gang 只能在调度 / 准入层做——已起的 Pod 占卡等同伴**
-
-| A、B 各 16 卡配额，A 提交 32 卡，B 空闲 | 结果 |
-|---|---|
-| Volcano | 借 B 的 16 卡起；B 回来时默认 actions 不含 `reclaim`——不还 |
-| Kueue | cohort 借用起；默认 `reclaimWithinCohort: Never`——不还 |
-| Slurm | 排队等 A 自己的配额 |
-
-<aside class="notes" markdown="1">
-原文 /ai-job-scheduling-gang-queue-topology.html。
-结论原文：Volcano 在 Pod **之后**做节点级 gang，Kueue 在 Pod **之前**做配额级 gang；**默认值下 Volcano 与 Kueue 借了不还、Slurm 不借**；「Pod 起不来靠应用层重试」——已起的 Pod 占着卡等同伴，gang 只能在调度 / 准入层做。
-</aside>
-
-<!-- v -->
-
-
-### 要点
-
-- Volcano：`guarantee ≤ deserved ≤ capability`；Kueue：`nominalQuota` / `borrowingLimit` / `lendingLimit` + 三个抢占开关
-- 抢占代价 $$N_{gpu} \times (T_{since\_ckpt} + T_{restart})$$；3/4 死锁：两个任务各占几台整机等对方
-
----
-
-## 04 · GPU 共享与切分：四档取舍
+## 03 · GPU 共享与切分：四档取舍
 
 **时间片无隔离、HAMi 故障域整卡、MIG 硬隔离但刚性——训练不切**
 
@@ -177,17 +158,43 @@ flowchart LR
 
 ---
 
-## 05 · 网络与存储：NCCL 找不到 RDMA 就静默回落
+## 04 · AI 任务调度：gang、队列与借用
+
+**gang 只能在调度 / 准入层做——已起的 Pod 占卡等同伴**
+
+| A、B 各 16 卡配额，A 提交 32 卡，B 空闲 | 结果 |
+|---|---|
+| Volcano | 借 B 的 16 卡起；B 回来时默认 actions 不含 `reclaim`——不还 |
+| Kueue | cohort 借用起；默认 `reclaimWithinCohort: Never`——不还 |
+| Slurm | 排队等 A 自己的配额 |
+
+<aside class="notes" markdown="1">
+原文 /ai-job-scheduling-gang-queue-topology.html。
+结论原文：Volcano 在 Pod **之后**做节点级 gang，Kueue 在 Pod **之前**做配额级 gang；**默认值下 Volcano 与 Kueue 借了不还、Slurm 不借**；「Pod 起不来靠应用层重试」——已起的 Pod 占着卡等同伴，gang 只能在调度 / 准入层做。
+</aside>
+
+<!-- v -->
+
+
+### 要点
+
+- Volcano：`guarantee ≤ deserved ≤ capability`；Kueue：`nominalQuota` / `borrowingLimit` / `lendingLimit` + 三个抢占开关
+- 抢占代价 $$N_{gpu} \times (T_{since\_ckpt} + T_{restart})$$；3/4 死锁：两个任务各占几台整机等对方
+
+---
+
+## 05 · RDMA 进容器：NCCL 找不到 RDMA 就静默回落
 
 **容器 nccl-tests 只有裸机 1/3——三层任一缺项都不报错**
 
-| checkpoint I/O：70B、14 字节 / 参数 ≈ 1 TB | 带宽 |
+| 谁 | 给容器什么 |
 |---|---|
-| 30 分钟一次、同步 1 分钟写完 | 聚合 **16.7 GB/s**、每节点 2.1、每 rank 260 MB/s |
-| 异步 | **0.56 GB/s**；代价每节点约 125 GB pinned 内存 |
+| Multus | 第二张网卡 |
+| RDMA device plugin | `/dev/infiniband` |
+| `IPC_LOCK` + peermem / DMA-BUF | GPUDirect RDMA |
 
 <aside class="notes" markdown="1">
-原文 /rdma-networking-storage-and-checkpoint-io.html。
+原文 /rdma-networking-in-containers.html。
 结论原文：容器里 `nccl-tests` 只有裸机三分之一——Pod 网络、device plugin、NCCL 环境变量三层任一缺项都**不报错**；Multus 给第二张网卡、RDMA device plugin 给 `/dev/infiniband`、`IPC_LOCK` 与 peermem / DMA-BUF 给 GDR。
 </aside>
 
@@ -203,11 +210,41 @@ flowchart LR
 
 ### 常见误区
 
+- 「多机训练慢但没报错，不是网络问题」——NCCL 找不到 RDMA 设备就静默回落 Socket
+
+---
+
+## 06 · 存储与 checkpoint I/O：先改形态再买带宽
+
+**分片 + 异步把写带宽需求降一个量级**
+
+| checkpoint I/O：70B、14 字节 / 参数 ≈ 1 TB | 带宽 |
+|---|---|
+| 30 分钟一次、同步 1 分钟写完 | 聚合 **16.7 GB/s**、每节点 2.1、每 rank 260 MB/s |
+| 异步 | **0.56 GB/s**；代价每节点约 125 GB pinned 内存 |
+
+<aside class="notes" markdown="1">
+原文 /storage-and-checkpoint-io.html。
+结论原文：三类负载画像不同——数据集小文件随机读靠缓存层，checkpoint 大块顺序写靠并行文件系统的聚合吞吐，权重一写多读靠本地 NVMe 缓存；CSI 只是接口。分片让每个 rank 写自己那份，异步把停顿变成 D2H 拷贝、把带宽需求降一个量级。
+</aside>
+
+<!-- v -->
+
+
+### 要点
+
+- 70B BF16 权重 140 GB：1 GB/s 两分多钟；分发顺序本地 NVMe 缓存 → P2P → 权重进镜像
+
+<!-- v -->
+
+
+### 常见误区
+
 - 「checkpoint 写不完只能买更快的存储」——先改形态：分片 + `dcp.async_save`
 
 ---
 
-## 06 · Serving 平台：扩缩容看什么、提前多久
+## 07 · Serving 平台：扩缩容看什么、提前多久
 
 **领先指标是 running 与 KV 占用；反应式阈值 = 峰值过配**
 
@@ -239,7 +276,7 @@ flowchart LR
 
 ---
 
-## 07 · 模型网关与多租户：「配额」是什么
+## 08 · 模型网关与多租户：「配额」是什么
 
 **EPP 严格优先、同级轮询、无权重公平**
 
@@ -263,17 +300,17 @@ flowchart LR
 
 ---
 
-## 08 · 可观测、成本与 FinOps：50 个点去了哪里
+## 09 · 可观测、成本与 FinOps：50 个点去了哪里
 
 **`GPU_UTIL` 只表示「有 kernel 在跑」——自旋也算 100%**
 
 | 50 个点 | 去向 | 对应篇 |
 |---|---|---|
-| ~15 | 推理低峰 | 06 |
-| ~10 | dev 环境占着不用 | 04 |
+| ~15 | 推理低峰 | 07 |
+| ~10 | dev 环境占着不用 | 03 |
 | ~10 | 通信等待 | 05 |
-| ~5 | 排队占位（gang 半起） | 03 |
-| ~3 | checkpoint | 05 |
+| ~5 | 排队占位（gang 半起） | 04 |
+| ~3 | checkpoint | 06 |
 | ~2 | 冷启动 | 02 |
 | ~5 | 测量上限 | — |
 
@@ -296,8 +333,8 @@ flowchart LR
 | 空缺 | 机制 | 新的洞 |
 |---|---|---|
 | GPU 是不透明整数 | device plugin | 无属性、不共享 → DRA |
-| Pod 独立 | gang（Kueue / Volcano） | 借了不还、3/4 死锁 |
 | 一张卡太大 | MIG / HAMi / 时间片 | 几何刚性 / 故障域整卡 / OOM 蔓延 |
+| Pod 独立 | gang（Kueue / Volcano） | 借了不还、3/4 死锁 |
 | overlay 网卡 | Multus + RDMA plugin | 三层任一缺项静默回落 |
 | HPA 看 CPU | KV / running 指标 + cron | 反应式过配 |
 | 一个模型一个服务 | 网关 + EPP | 无加权公平 |
@@ -318,7 +355,7 @@ flowchart LR
 **排障第一问：这两样东西在不在同一档？**
 
 <aside class="notes" markdown="1">
-八篇各有一张「这一层多出什么对象、各活多久」的表，合起来只有五档。两条推论：缩短冷启动 = 把东西从 Pod 档搬到节点档（预拉镜像、LocalModelCache、持久化编译缓存）；让组件能多副本 = 把状态从进程档搬到更长的档。EPP 的精确前缀索引能多副本（订阅同一个事实流，会收敛），近似索引不能（各自记账，会分叉）。
+各篇各有一张「这一层多出什么对象、各活多久」的表，合起来只有五档。两条推论：缩短冷启动 = 把东西从 Pod 档搬到节点档（预拉镜像、LocalModelCache、持久化编译缓存）；让组件能多副本 = 把状态从进程档搬到更长的档。EPP 的精确前缀索引能多副本（订阅同一个事实流，会收敛），近似索引不能（各自记账，会分叉）。
 
 只有三样东西比创建它的进程活得长：checkpoint 让作业可以死，权重让副本可以重建，账单让集群可以被审计。
 </aside>
@@ -330,16 +367,16 @@ flowchart LR
 - 「`Insufficient nvidia.com/gpu` 说明卡不够」——没装 device plugin
 - 「`nvidia-smi` 与 `torch.version.cuda` 不一致就有问题」——驱动上限 vs Toolkit 版本
 - 「旧驱动跑新 CUDA 装 cuda-compat 就行」——仅数据中心卡
-- 「Pod 起不来靠重试解决 gang」——反复占卡释放
-- 「借出去的卡自然会收回」——默认不还
 - 「MIG 3g.20gb × 2 还能塞 1g.5gb」——显存 slice 用尽
+- 「HAMi 有显存配额所以互不影响」——故障域整卡
+- 「Pod 起不来靠重试解决 gang」——反复占卡释放
 {: .fragments}
 
 ---
 
 ## 常见误区（二）
 
-- 「HAMi 有显存配额所以互不影响」——故障域整卡
+- 「借出去的卡自然会收回」——默认不还
 - 「多机训练慢但没报错，不是网络问题」——静默回落 Socket
 - 「checkpoint 写不完只能买存储」——先改异步
 - 「扩缩容阈值调准了就不过配」——反应式的结构性代价
@@ -349,18 +386,19 @@ flowchart LR
 
 ---
 
-## 八个出口
+## 九个出口
 
 | 篇 | 一个数 / 一个判据 |
 |---|---|
 | 01 | 15 条满足 1 / 2 条；扩容 5–10 分钟 |
 | 02 | 12.x ≥ 525.60.13、13.x ≥ 580.65.06；错误码 35 / 36 / 222 |
-| 03 | guarantee ≤ deserved ≤ capability；默认借了不还 |
-| 04 | 7 计算 / 8 显存 slice；3g.20gb × 2 只放两个 |
-| 05 | 同步 16.7 GB/s vs 异步 0.56；`NCCL_DEBUG=INFO` |
-| 06 | 阈值 36 → 10 副本；cron 5 卡时 vs 常驻 328 |
-| 07 | 打分 3 / 2 / 2 / 1；每 50 ms |
-| 08 | E ≈ A × U；U 40% 贵 2.5 倍 |
+| 03 | 7 计算 / 8 显存 slice；3g.20gb × 2 只放两个 |
+| 04 | guarantee ≤ deserved ≤ capability；默认借了不还 |
+| 05 | `NCCL_DEBUG=INFO`；`NCCL_NET_GDR_LEVEL` 默认 `PXB` |
+| 06 | 同步 16.7 GB/s vs 异步 0.56 |
+| 07 | 阈值 36 → 10 副本；cron 5 卡时 vs 常驻 328 |
+| 08 | 打分 3 / 2 / 2 / 1；每 50 ms |
+| 09 | E ≈ A × U；U 40% 贵 2.5 倍 |
 
 ---
 

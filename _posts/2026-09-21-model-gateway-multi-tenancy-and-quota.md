@@ -1,14 +1,14 @@
 ---
 layout: post
 series: ai-platform-engineering
-title: "AI 平台工程（07）：模型网关与多租户——路由、配额与灰度"
+title: "AI 平台工程（08）：模型网关与多租户——路由、配额与灰度"
 subtitle: "The Model Gateway: KV-Aware Routing, Multi-Tenancy, Quotas and Canaries"
 tags: [Kubernetes, GPU, Gateway API, llm-d, Multi-Tenancy, AI, AI-Infra]
 catalog: true
-updated: 2026-11-14
+updated: 2026-12-04
 ---
 
-上一篇结束时，一个 70B 模型的 4 个副本已经跑在集群里，KEDA 会按 `vllm:num_requests_waiting` 把它扩到 6 个。把它们暴露出去最省事的做法是一个 `Service` 加一个 Ingress：`kube-proxy` 在 4 个 Pod 之间轮询，客户端拿到一个 URL，`POST /v1/chat/completions`，完事。这套东西跑起来没有任何报错，但第一周的监控会出现一组反直觉的图形：
+[《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html)结束时，一个 70B 模型的 4 个副本已经跑在集群里，KEDA 会按 `vllm:num_requests_waiting` 把它扩到 6 个。把它们暴露出去最省事的做法是一个 `Service` 加一个 Ingress：`kube-proxy` 在 4 个 Pod 之间轮询，客户端拿到一个 URL，`POST /v1/chat/completions`，完事。这套东西跑起来没有任何报错，但第一周的监控会出现一组反直觉的图形：
 
 - 4 个副本的 `vllm:kv_cache_usage_perc` 长期不齐——一个在 95% 上下抖、两个在 60%、一个 30%；
 - TTFT 的 p50 在 400 ms，p99 却到了 6 s；
@@ -130,8 +130,9 @@ Table: 一个请求走一遍网关，沿途留下的东西
 | 七 | 版本灰度与 LoRA | 池间 HTTPRoute 权重<br/>池内 InferenceModelRewrite<br/>按 header / 租户定向与回滚<br/>LoRA 的动态加载与亲和 |
 | 八 | 多集群与网关容量 | InferencePoolImport 的状态<br/>multicluster-* 插件<br/>网关与 EPP 自身的容量 |
 | 九 | 代价与边界 | 四栏表；什么时候不该上这一层 |
-| 十 | 本文小结 | 要点、源码位置、mini-platform/gateway/ 增量与 `ttft-compare.py` |
-| 十一 | 自测 | 5 道题 |
+| 十 | 实践：mini-platform/gateway/ | 目录与前置条件、`ttft-compare.py`、两租户 TPM 配额的验证 |
+| 十一 | 本文小结 | 要点、源码位置 |
+| 十二 | 自测 | 5 道题 |
 
 Table: 本文的章节安排
 
@@ -581,7 +582,9 @@ sequenceDiagram
     D-->>GW: SSE 流
 ```
 
-网关只认识第一个 header，把请求发到 decode Pod。decode Pod 里跑着 `pd-sidecar`（`pkg/sidecar/proxy/`）：看到 `x-prefiller-host-port` 就先把请求转给 prefill Pod 做 prefill（KV 通过 NIXL（NVIDIA Inference Xfer Library，NVIDIA 的推理数据传输库）、shared-storage、SGLang、Mooncake 等 connector 传输，`pkg/sidecar/constants/constants.go`），再在本地 decode；没有这个 header 就本地做完两段。所以 PD 分离对网关是透明的——这是 llm-d 把"选两个 Pod"塞进单目标 ext_proc 协议的方式。v0.9.0 还有一个实验性的 **Coordinator** 形态（`docs/coordinator_architecture.md`、`guides/coord-disaggregation`）：一个独立服务把 encode / prefill / decode 作为流水线步骤，每步再通过网关 + EPP 选 Pod，不再需要每 Pod 一个 sidecar。
+llm-d v0.9.0 的 PD 路径配方 `router/pd-disaggregation.values.yaml` 给出一条具体的插件链：`prefill-filter` / `decode-filter` 按角色过滤，`prefix-cache-affinity-filter` 与 `token-load-scorer` 给 prefill 打分（前缀命中多、排队 token 少者高分），`active-request-scorer` 给 decode 打分（EPP 自己记账的在途请求少者高分），两个 `schedulingProfiles` 分别选出 prefill 与 decode 端点。如果不做 PD 分离（Optimized Baseline 路径），只剩一个 profile：`prefix-cache-affinity-filter` 先把请求收拢到前缀缓存可能命中的 Pod，`token-load-scorer` 再按排队 token 少者打分（`router/optimized-baseline.values.yaml`），选出一个 Pod 后 Proxy 直接转发，Pod 上也没有 sidecar。
+
+网关只认识第一个 header，把请求发到 decode Pod。decode Pod 里跑着 `pd-sidecar`（`pkg/sidecar/proxy/`）：看到 `x-prefiller-host-port` 就先把请求转给 prefill Pod 做 prefill（请求带 `max_tokens=1` 与 `kv_transfer_params`；KV 通过 NIXL（NVIDIA Inference Xfer Library，NVIDIA 的推理数据传输库）、shared-storage、SGLang、Mooncake 等 connector 传输，`pkg/sidecar/constants/constants.go`），再在本地 decode；没有这个 header 就本地做完两段。所以 PD 分离对网关是透明的——这是 llm-d 把"选两个 Pod"塞进单目标 ext_proc 协议的方式。v0.9.0 还有一个实验性的 **Coordinator** 形态（`docs/coordinator_architecture.md`、`guides/coord-disaggregation`）：一个独立服务把 encode / prefill / decode 作为流水线步骤，每步再通过网关 + EPP 选 Pod，不再需要每 Pod 一个 sidecar。
 
 ### 6. EPP 自身的部署形态
 
@@ -759,7 +762,7 @@ spec:
 
 "三倍"落在 `tpm` 与 `concurrency` 上；"谁先服务"落在 `objective` 上。如果两个租户应当**同等优先、只是额度不同**，就让两者都用 `standard-traffic`，靠 `round-robin-fairness-policy` 在饱和时轮转两条流，而三倍的差别只由外层的 TPM 体现。
 
-这些限制是**每租户每模型**的，而不是每租户总量的。两个模型的池是两组 GPU，一个租户在 7B 池上的用量不应吃掉它在 70B 池上的额度；反过来，总量配额（一个租户一个月花多少钱）是 FinOps 的事，下一篇讨论。
+这些限制是**每租户每模型**的，而不是每租户总量的。两个模型的池是两组 GPU，一个租户在 7B 池上的用量不应吃掉它在 70B 池上的额度；反过来，总量配额（一个租户一个月花多少钱）是 FinOps 的事，在[《可观测、成本与 FinOps》](/ai-platform-observability-cost-and-finops.html)讨论。
 
 ## 六、token 记账：预扣、结算与流式
 
@@ -825,7 +828,7 @@ t=2 与 t=6 是两种不同的拒绝：前者余量足够但 KV 占用（并发�
 |---|---|---|
 | 排队中断开 | 请求还在 EPP 的 flow control 队列里，未到引擎 | EPP 返回 `rejected-context-cancelled`；不计费、退还全部预扣 |
 | 生成中客户端断开 | 网关关闭上游连接，vLLM 收到断开后中止该请求（释放 KV）；已生成的 token 已经花了 GPU | 按已生成计费：`continuous_usage_stats` 下用最后一个 usage<br/>否则按已转发的 SSE chunk 数（vLLM 默认每 chunk 一个 token 的增量，近似）<br/>输入按 prompt 全额 |
-| 生成中上游断开（Pod 重启） | 引擎没了，客户端收到半截流 | 输入是否计费是策略问题；建议只记不扣，并对这类事件告警——它对应下一篇的 goodput |
+| 生成中上游断开（Pod 重启） | 引擎没了，客户端收到半截流 | 输入是否计费是策略问题；建议只记不扣，并对这类事件告警——它对应[《可观测、成本与 FinOps》](/ai-platform-observability-cost-and-finops.html)的 goodput |
 
 Table: 流式断开的三种情形与记账
 
@@ -1044,61 +1047,7 @@ Table: 引擎需求、K8s 空缺、平台机制与代价
 
 本篇所有机制都建立在**引擎按 model server protocol 暴露指标和 OpenAI 接口**这个前提上。一个不给 `KVCacheUtilization` 的引擎，EPP 只能按队列长度选；一个不实现 `usage` 的引擎，token 计费只剩 chunk 计数。引擎开发者的接口清单在第二章 3 节，它不长。
 
-## 十、本文小结
-
-### 1. 要点回顾
-
-- **为什么**：轮询不看 KV 满不满、不看缓存在哪；64 会话 × 8k 的例子里前缀亲和把 TTFT 从 0.5 s 级降到几十 ms 级
-- **分工**：
-  - GIE v1.6.1：InferencePool（api/v1）、InferencePoolImport（apix/v1alpha1）、ext_proc 协议、lwepp、conformance
-  - llm-d-router v0.10.0：EPP 实现、EndpointPickerConfig、InferenceObjective / InferenceModelRewrite（llm-d.ai/v1alpha2）
-- **数据路径**：Gateway → HTTPRoute（header 匹配模型名）→ InferencePool → ext_proc → EPP → x-gateway-destination-endpoint → Pod
-- **InferencePool**：selector（只有 matchLabels）/ targetPorts（1~8）/ appProtocol / `endpointPickerRef{name, port, failureMode=FailClose}`
-- **EPP 流水线**：parse → 模型名重写 → InferenceObjective 取 priority → fairness ID → flow control Admit → screener → data producer → admitter → 每 profile：filter → Σ w·clamp(score) → picker → prepareRequest
-- **插件**：prefix-cache-affinity-filter / utilization-filter；prefix-cache-scorer / queue-scorer / kv-cache-utilization-scorer / lora-affinity-scorer / token-load-scorer；max-score-picker；disagg-profile-handler + prefix-based-pd-decider
-- **前缀两法**：approx-prefix-cache-producer（EPP 记账，猜）vs precise-prefix-cache-producer（vLLM `--kv-events-config` ZMQ 事件，准）
-- **PD**：两个 profile，两个 header（x-gateway-destination-endpoint 给 decode，x-prefiller-host-port 给 sidecar）
-- **租户**：
-  - 外层：API key / JWT → 剥 `x-llm-d-*` → 注入 fairness-id / objective；每租户每模型 RPM / TPM / 并发
-  - 内层：priority 严格优先，同 priority 内 round-robin 公平；无按权重公平；429 带 x-llm-d-request-dropped-reason
-- **记账**：预扣 = 输入估算 + min(`max_completion_tokens`, 上限)；usage 结算；流式必须强制 `include_usage`；断开按已生成
-- **核心问题**：
-  - 能否进：TPM 桶（A 三倍）
-  - 先服务谁：priority band → round-robin
-  - 哪个副本：与租户无关，看前缀与负载
-  - 配额 = token（区分输入/输出/命中）+ 并发 + RPM；GPU 时间只做内部成本
-- **灰度**：池间 HTTPRoute weight / header 定向（打散缓存）；池内 InferenceModelRewrite（LoRA 版本，缓存不受影响）
-- **多集群**：InferencePoolImport alpha、status-only、提案 Draft；尚无稳定 API
-- **容量**：Envoy CPU ∝ req/s；EPP 内存 ∝ 在途 × 输出长度；EPP 空闲 CPU ∝ Pod 数；EPP 单活为主
-
-### 2. 本篇涉及的源码与 CRD 位置
-
-| 主题 | 项目 / 路径 | 符号 |
-|---|---|---|
-| InferencePool | GIE `api/v1/inferencepool_types.go` | `InferencePoolSpec.Selector` / `TargetPorts` / `AppProtocol` / `EndpointPickerRef`<br/>`EndpointPickerRef.Group` / `Kind` / `Name` / `Port` / `FailureMode`<br/>`EndpointPickerFailOpen` / `EndpointPickerFailClose`<br/>`InferencePoolStatus.Parents`<br/>`InferencePoolConditionAccepted` / `ResolvedRefs` / `Exported`<br/>`InferencePoolReasonEndpointPickerRefMissing` |
-| 共享类型 | GIE `api/v1/shared_types.go`、`api/v1/doc.go` | `LabelSelector.MatchLabels`、`AppProtocolHTTP` / `AppProtocolH2C`；`+groupName=inference.networking.k8s.io` |
-| InferencePoolImport | GIE `apix/v1alpha1/inferencepoolimport_types.go`、`doc.go` | `InferencePoolImportStatus.Controllers`、`ImportController.Name` / `ExportingClusters` / `Parents` / `Conditions`；`+groupName=inference.networking.x-k8s.io` |
-| EPP 协议 | GIE `docs/proposals/004-endpoint-picker-protocol/README.md` | `x-gateway-destination-endpoint`、`x-gateway-destination-endpoint-subset`、`x-gateway-destination-endpoint-served`、`envoy.lb`、`envoy.lb.subset_hint`、503 / 429 ImmediateResponse |
-| 引擎协议 | GIE `docs/proposals/003-model-server-protocol/README.md` | `TotalQueuedRequests` / `TotalRunningRequests` / `KVCacheUtilization`、`vllm:lora_requests_info{max_lora,running_lora_adapters,waiting_lora_adapters}` |
-| 提案 | GIE `docs/proposals/1199-inferencemodel-api-evolution`、`1374-multi-cluster-inference`、`1816-inferenceomodelrewrite`、`1964-pluggable-bbr-framework` | `InferenceObjectives`（Phase 1）<br/>`inference.networking.x-k8s.io/export` 注解、Endpoint / Parent Mode<br/>`InferenceModelRewrite`<br/>`X-Gateway-Model-Name` |
-| 参考 EPP 与 conformance | GIE `pkg/lwepp/README.md`、`conformance/conformance.go`、`conformance/tests/*.yaml`、`conformance/resources/base.yaml`、`site-src/implementations/gateways.md` | `GatewayLayerProfileName`；`gateway_weighted_two_pools`、`epp_unavailable_fail_open`、`gateway_following_epp_routing_dp`、`httproute_invalid_inferencepool_ref` |
-| EPP 配置 schema | llm-d-router `apix/config/v1alpha1/endpointpickerconfig_types.go` | `EndpointPickerConfig.FeatureGates` / `Plugins` / `SchedulingProfiles` / `DataLayer` / `FlowControl` / `RequestHandler`<br/>`PluginSpec.Name` / `Type` / `Parameters`<br/>`SchedulingPlugin.PluginRef` / `Weight`<br/>`FlowControlConfig.MaxBytes` / `MaxRequests` / `DefaultRequestTTL` / `PriorityBands` / `SaturationDetector` / `EnableEviction`<br/>`PriorityBandConfig.Priority` / `FairnessPolicyRef` / `OrderingPolicyRef` |
-| InferenceObjective / ModelRewrite | llm-d-router `apix/v1alpha2/inferenceobjective_types.go`、`inferencemodelrewrite_types.go`、`shared_types.go`、`doc.go` | `InferenceObjectiveSpec.Priority` / `PoolRef`<br/>`InferenceModelRewriteSpec.PoolRef` / `Rules`<br/>`InferenceModelRewriteRule.Matches` / `Targets`<br/>`TargetModel.Weight` / `ModelRewrite`<br/>`ModelMatch.Type` / `Value`<br/>`MatchExact`<br/>`+groupName=llm-d.ai` |
-| 请求控制 | llm-d-router `pkg/epp/requestcontrol/director.go` | `Director.HandleRequest`、`getInferenceObjective`、`modelRewriteIfNeeded`、`repackage`；`admissionController.Admit` |
-| 调度 | llm-d-router `pkg/epp/scheduling/scheduler_profile.go`、`scheduler.go` | `SchedulerProfile.Run` / `runFilterPlugins` / `runScorerPlugins` / `runPickerPlugin`、`enforceScoreRange`、`WeightedScorer`；`Scheduler.Schedule` |
-| 控制头 | llm-d-router `pkg/epp/metadata/consts.go` | `ObjectiveKey`、`FlowFairnessIDKey`、`ModelNameRewriteKey`、`TTFTSLOHeaderKey`、`TPOTSLOHeaderKey`、`DefaultFairnessID`、`DestinationEndpointKey`、`DestinationEndpointServedKey`、`SubsetFilterNamespace` |
-| 插件类型名 | llm-d-router `pkg/epp/framework/plugins/scheduling/{filter,scorer,picker,profilehandler}/…`、`requestcontrol/dataproducer/…`、`flowcontrol/…`、`requesthandling/parsers/…` | 第四章 2 节表中的全部类型常量（`PrefixCacheScorerPluginType`、`QueueScorerType`、`KvCacheUtilizationScorerType`、`LoraAffinityScorerType`、`MaxScorePickerType`、`DisaggProfileHandlerType`、`PdProfileHandlerType`、`PrefixBasedPDDeciderPluginType`、`UtilizationFilterType`、`OpenAIParserType` 等） |
-| 前缀索引 | llm-d-router `pkg/kvcache/README.md`、`indexer.go`；`pkg/kvevents/README.md`、`pool.go`、`zmq_subscriber.go` | `Indexer.ScoreTokens` / `ComputeBlockKeysFromTokens`、`LongestPrefixScorer`；`Pool`、`SubscriberManager` |
-| 响应与指标 | llm-d-router `pkg/epp/handlers/response.go`、`pkg/epp/metrics/llm_d_router_metrics.go`、`parsers/openai/openai.go` | `HandleResponseBody`、`RecordInputTokens` / `RecordOutputTokens` / `RecordPromptCachedTokens`<br/>`llm_d_epp_request_input_tokens` / `request_output_tokens` / `request_cached_tokens`、`modelLabelsWithFairnessPriority`<br/>`extractUsage`、`streamingEndMsg` |
-| PD sidecar | llm-d-router `pkg/sidecar/proxy/`、`pkg/sidecar/constants/constants.go`、`docs/disaggregation.md` | `KVConnectorNIXLV2` / `KVConnectorSharedStorage` / `KVConnectorSGLang` / `KVConnectorMooncake`；`x-prefiller-host-port`、`llm-d.ai/role` |
-| 运维 | llm-d-router `docs/operations.md`、`docs/architecture.md` | Active-Active / Active-Passive<br/>Default plugins<br/>`--config-file` / `--config-text` / `--refresh-metrics-interval` / `--allow-experimental-plugins` |
-| llm-d guides | llm-d `guides/optimized-baseline/router/*.values.yaml`、`guides/flow-control/{objectives.yaml,router/*.values.yaml,README.md}`、`guides/precise-prefix-cache-routing/`、`guides/multi-model-routing/manifests/`、`guides/rollouts/{blue-green-update,adapter-rollout}.md`、`docs/infrastructure/gateway/README.md`、`docs/architecture/core/router/proxy.md`、`docs/api-reference/epp-http-headers.md` | `peakPrefillThroughput`<br/>`X-Gateway-Base-Model-Name`、`inference.llm-d.ai/ipp-managed`<br/>`x-llm-d-request-dropped-reason` 取值<br/>Standalone / Gateway 模式 |
-| vLLM v0.28.0 | `vllm/entrypoints/openai/chat_completion/protocol.py`、`openai/engine/protocol.py`、`openai/cli_args.py`、`openai/models/protocol.py`、`serve/lora/api_router.py`、`vllm/envs.py`、`vllm/engine/arg_utils.py`、`vllm/v1/metrics/loggers.py` | `ChatCompletionRequest.model` / `stream` / `stream_options` / `max_completion_tokens`<br/>`StreamOptions.include_usage` / `continuous_usage_stats`<br/>`UsageInfo.prompt_tokens` / `completion_tokens` / `total_tokens` / `prompt_tokens_details`<br/>`PromptTokenUsageInfo.cached_tokens`<br/>`--lora-modules`、`LoRAModulePath`<br/>`/v1/load_lora_adapter` / `/v1/unload_lora_adapter`<br/>`VLLM_ALLOW_RUNTIME_LORA_UPDATING`、`VLLM_LORA_RESOLVER_CACHE_DIR`<br/>`--enable-lora` / `--max-loras` / `--enable-prefix-caching` / `--kv-events-config`<br/>`vllm:num_requests_waiting` / `num_requests_running` / `kv_cache_usage_perc` / `prefix_cache_hits` / `lora_requests_info` / `cache_config_info` |
-| KServe v0.20.0 对照 | `pkg/apis/serving/v1alpha1/llm_inference_service_types.go` | `LLMInferenceServiceSpec.Router`<br/>`RouterSpec.Route` / `Gateway` / `Scheduler`<br/>`SchedulerSpec.Pool` / `Config` / `Template` / `Replicas`<br/>`SchedulerConfigSpec.Inline` / `Ref` |
-
-Table: 本篇涉及的源码与 CRD 位置
-
-### 3. mini-platform 本篇增量：`gateway/`
+## 十、实践：mini-platform/gateway/
 
 ```text title="mini-platform/gateway/ 目录"
 mini-platform/gateway/
@@ -1112,7 +1061,7 @@ mini-platform/gateway/
 └── ttft-compare.py           下面
 ```
 
-前置条件是上一篇的多副本 vLLM（Pod 带 `app=vllm-llama-70b, variant=bf16` 标签、`--enable-prefix-caching`、端口 8000）、一个支持 GIE 的 Gateway 实现（按 llm-d `docs/infrastructure/gateway/` 任选一家）、GIE 的 CRD（`kubectl apply -f https://github.com/kubernetes-sigs/gateway-api-inference-extension/releases/download/v1.6.1/manifests.yaml`，文件名以 v1.6.1 release 页为准）、llm-d-router 的 EPP Deployment 与 Service（用 llm-d 的 router Helm chart 或手写，挂载 `epp-config.yaml`，`--config-file` 指向它，`--pool-name llama-70b-bf16`）。为了做对照，同时保留一个普通的 `Service` 指向同一组 Pod，通过网关的另一条 `HTTPRoute`（path `/rr/v1`，`backendRefs` 指向该 `Service`）暴露——这就是"轮询"那一侧。
+前置条件是[《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html)的多副本 vLLM（Pod 带 `app=vllm-llama-70b, variant=bf16` 标签、`--enable-prefix-caching`、端口 8000）、一个支持 GIE 的 Gateway 实现（按 llm-d `docs/infrastructure/gateway/` 任选一家）、GIE 的 CRD（`kubectl apply -f https://github.com/kubernetes-sigs/gateway-api-inference-extension/releases/download/v1.6.1/manifests.yaml`，文件名以 v1.6.1 release 页为准）、llm-d-router 的 EPP Deployment 与 Service（用 llm-d 的 router Helm chart 或手写，挂载 `epp-config.yaml`，`--config-file` 指向它，`--pool-name llama-70b-bf16`）。为了做对照，同时保留一个普通的 `Service` 指向同一组 Pod，通过网关的另一条 `HTTPRoute`（path `/rr/v1`，`backendRefs` 指向该 `Service`）暴露——这就是"轮询"那一侧。
 
 **`ttft-compare.py` 做什么。** 模拟 N 个多轮对话（每个对话一个固定的长 system prompt + 逐轮追加的历史），把同样的请求序列分别打到轮询入口和 InferencePool 入口，流式接收，记录每个请求的 TTFT（发出请求到收到第一个带 `content` 的 SSE chunk），输出两侧的 p50 / p90 / p99 与均值；同时从 `usage` 里读 `prompt_tokens_details.cached_tokens` 算命中率。只用标准库。
 
@@ -1284,11 +1233,63 @@ python3 mini-platform/gateway/ttft-compare.py \
 
 **两租户 TPM 配额的验证**（依赖认证层已按 `tenants/*.yaml` 配置）：用 `--api-key sk-tenant-b` 再跑一遍，把 `--max-tokens` 调大让每分钟 token 数超过 B 的 `tpm: 1000000`，应看到 B 侧出现 429 而 A 侧同样负载不出现；同时在 EPP 的 `/metrics` 上 `llm_d_epp_request_input_tokens_count{fairness_id="tenant-b"}` 的增速在 429 出现后趋平。这一步验证的是外层配额；再把两侧同时打满、A 用 `premium-traffic`、B 用 `standard-traffic`，看 `llm_d_epp_flow_control_request_queue_duration_seconds` 按 `priority` 标签分开的分布——B 的排队时长应明显长于 A，这是内层优先级。
 
-到这里 mini-platform 有了一个能按模型路由、按副本状态选目标、按租户限额和排队的入口。它记下的每一个 token 数、每一次 429、每一个 `cached_tokens`，都是下一篇要变成账单和看板的原料。下一篇的核心问题：
+到这里 mini-platform 有了一个能按模型路由、按副本状态选目标、按租户限额和排队的入口。它记下的每一个 token 数、每一次 429、每一个 `cached_tokens`，都是[《可观测、成本与 FinOps》](/ai-platform-observability-cost-and-finops.html)要变成账单和看板的原料。
 
-> **一个 64 卡集群上月账单 X 元，DCGM 显示平均分配率 85%、平均 `SM_ACTIVE` 35%。这 50 个百分点的差距分别来自哪里——排队等 gang、训练的通信等待、推理的低峰空转、开发环境的长期占用？每一项对应本系列哪一篇的机制？**
+## 十一、本文小结
 
-## 十一、自测
+### 1. 要点回顾
+
+- **为什么**：轮询不看 KV 满不满、不看缓存在哪；64 会话 × 8k 的例子里前缀亲和把 TTFT 从 0.5 s 级降到几十 ms 级
+- **分工**：
+  - GIE v1.6.1：InferencePool（api/v1）、InferencePoolImport（apix/v1alpha1）、ext_proc 协议、lwepp、conformance
+  - llm-d-router v0.10.0：EPP 实现、EndpointPickerConfig、InferenceObjective / InferenceModelRewrite（llm-d.ai/v1alpha2）
+- **数据路径**：Gateway → HTTPRoute（header 匹配模型名）→ InferencePool → ext_proc → EPP → x-gateway-destination-endpoint → Pod
+- **InferencePool**：selector（只有 matchLabels）/ targetPorts（1~8）/ appProtocol / `endpointPickerRef{name, port, failureMode=FailClose}`
+- **EPP 流水线**：parse → 模型名重写 → InferenceObjective 取 priority → fairness ID → flow control Admit → screener → data producer → admitter → 每 profile：filter → Σ w·clamp(score) → picker → prepareRequest
+- **插件**：prefix-cache-affinity-filter / utilization-filter；prefix-cache-scorer / queue-scorer / kv-cache-utilization-scorer / lora-affinity-scorer / token-load-scorer；max-score-picker；disagg-profile-handler + prefix-based-pd-decider
+- **前缀两法**：approx-prefix-cache-producer（EPP 记账，猜）vs precise-prefix-cache-producer（vLLM `--kv-events-config` ZMQ 事件，准）
+- **PD**：两个 profile，两个 header（x-gateway-destination-endpoint 给 decode，x-prefiller-host-port 给 sidecar）
+- **租户**：
+  - 外层：API key / JWT → 剥 `x-llm-d-*` → 注入 fairness-id / objective；每租户每模型 RPM / TPM / 并发
+  - 内层：priority 严格优先，同 priority 内 round-robin 公平；无按权重公平；429 带 x-llm-d-request-dropped-reason
+- **记账**：预扣 = 输入估算 + min(`max_completion_tokens`, 上限)；usage 结算；流式必须强制 `include_usage`；断开按已生成
+- **核心问题**：
+  - 能否进：TPM 桶（A 三倍）
+  - 先服务谁：priority band → round-robin
+  - 哪个副本：与租户无关，看前缀与负载
+  - 配额 = token（区分输入/输出/命中）+ 并发 + RPM；GPU 时间只做内部成本
+- **灰度**：池间 HTTPRoute weight / header 定向（打散缓存）；池内 InferenceModelRewrite（LoRA 版本，缓存不受影响）
+- **多集群**：InferencePoolImport alpha、status-only、提案 Draft；尚无稳定 API
+- **容量**：Envoy CPU ∝ req/s；EPP 内存 ∝ 在途 × 输出长度；EPP 空闲 CPU ∝ Pod 数；EPP 单活为主
+
+### 2. 本篇涉及的源码与 CRD 位置
+
+| 主题 | 项目 / 路径 | 符号 |
+|---|---|---|
+| InferencePool | GIE `api/v1/inferencepool_types.go` | `InferencePoolSpec.Selector` / `TargetPorts` / `AppProtocol` / `EndpointPickerRef`<br/>`EndpointPickerRef.Group` / `Kind` / `Name` / `Port` / `FailureMode`<br/>`EndpointPickerFailOpen` / `EndpointPickerFailClose`<br/>`InferencePoolStatus.Parents`<br/>`InferencePoolConditionAccepted` / `ResolvedRefs` / `Exported`<br/>`InferencePoolReasonEndpointPickerRefMissing` |
+| 共享类型 | GIE `api/v1/shared_types.go`、`api/v1/doc.go` | `LabelSelector.MatchLabels`、`AppProtocolHTTP` / `AppProtocolH2C`；`+groupName=inference.networking.k8s.io` |
+| InferencePoolImport | GIE `apix/v1alpha1/inferencepoolimport_types.go`、`doc.go` | `InferencePoolImportStatus.Controllers`、`ImportController.Name` / `ExportingClusters` / `Parents` / `Conditions`；`+groupName=inference.networking.x-k8s.io` |
+| EPP 协议 | GIE `docs/proposals/004-endpoint-picker-protocol/README.md` | `x-gateway-destination-endpoint`、`x-gateway-destination-endpoint-subset`、`x-gateway-destination-endpoint-served`、`envoy.lb`、`envoy.lb.subset_hint`、503 / 429 ImmediateResponse |
+| 引擎协议 | GIE `docs/proposals/003-model-server-protocol/README.md` | `TotalQueuedRequests` / `TotalRunningRequests` / `KVCacheUtilization`、`vllm:lora_requests_info{max_lora,running_lora_adapters,waiting_lora_adapters}` |
+| 提案 | GIE `docs/proposals/1199-inferencemodel-api-evolution`、`1374-multi-cluster-inference`、`1816-inferenceomodelrewrite`、`1964-pluggable-bbr-framework` | `InferenceObjectives`（Phase 1）<br/>`inference.networking.x-k8s.io/export` 注解、Endpoint / Parent Mode<br/>`InferenceModelRewrite`<br/>`X-Gateway-Model-Name` |
+| 参考 EPP 与 conformance | GIE `pkg/lwepp/README.md`、`conformance/conformance.go`、`conformance/tests/*.yaml`、`conformance/resources/base.yaml`、`site-src/implementations/gateways.md` | `GatewayLayerProfileName`；`gateway_weighted_two_pools`、`epp_unavailable_fail_open`、`gateway_following_epp_routing_dp`、`httproute_invalid_inferencepool_ref` |
+| EPP 配置 schema | llm-d-router `apix/config/v1alpha1/endpointpickerconfig_types.go` | `EndpointPickerConfig.FeatureGates` / `Plugins` / `SchedulingProfiles` / `DataLayer` / `FlowControl` / `RequestHandler`<br/>`PluginSpec.Name` / `Type` / `Parameters`<br/>`SchedulingPlugin.PluginRef` / `Weight`<br/>`FlowControlConfig.MaxBytes` / `MaxRequests` / `DefaultRequestTTL` / `PriorityBands` / `SaturationDetector` / `EnableEviction`<br/>`PriorityBandConfig.Priority` / `FairnessPolicyRef` / `OrderingPolicyRef` |
+| InferenceObjective / ModelRewrite | llm-d-router `apix/v1alpha2/inferenceobjective_types.go`、`inferencemodelrewrite_types.go`、`shared_types.go`、`doc.go` | `InferenceObjectiveSpec.Priority` / `PoolRef`<br/>`InferenceModelRewriteSpec.PoolRef` / `Rules`<br/>`InferenceModelRewriteRule.Matches` / `Targets`<br/>`TargetModel.Weight` / `ModelRewrite`<br/>`ModelMatch.Type` / `Value`<br/>`MatchExact`<br/>`+groupName=llm-d.ai` |
+| 请求控制 | llm-d-router `pkg/epp/requestcontrol/director.go` | `Director.HandleRequest`、`getInferenceObjective`、`modelRewriteIfNeeded`、`repackage`；`admissionController.Admit` |
+| 调度 | llm-d-router `pkg/epp/scheduling/scheduler_profile.go`、`scheduler.go` | `SchedulerProfile.Run` / `runFilterPlugins` / `runScorerPlugins` / `runPickerPlugin`、`enforceScoreRange`、`WeightedScorer`；`Scheduler.Schedule` |
+| 控制头 | llm-d-router `pkg/epp/metadata/consts.go` | `ObjectiveKey`、`FlowFairnessIDKey`、`ModelNameRewriteKey`、`TTFTSLOHeaderKey`、`TPOTSLOHeaderKey`、`DefaultFairnessID`、`DestinationEndpointKey`、`DestinationEndpointServedKey`、`SubsetFilterNamespace` |
+| 插件类型名 | llm-d-router `pkg/epp/framework/plugins/scheduling/{filter,scorer,picker,profilehandler}/…`、`requestcontrol/dataproducer/…`、`flowcontrol/…`、`requesthandling/parsers/…` | 第四章 2 节表中的全部类型常量（`PrefixCacheScorerPluginType`、`QueueScorerType`、`KvCacheUtilizationScorerType`、`LoraAffinityScorerType`、`MaxScorePickerType`、`DisaggProfileHandlerType`、`PdProfileHandlerType`、`PrefixBasedPDDeciderPluginType`、`UtilizationFilterType`、`OpenAIParserType` 等） |
+| 前缀索引 | llm-d-router `pkg/kvcache/README.md`、`indexer.go`；`pkg/kvevents/README.md`、`pool.go`、`zmq_subscriber.go` | `Indexer.ScoreTokens` / `ComputeBlockKeysFromTokens`、`LongestPrefixScorer`；`Pool`、`SubscriberManager` |
+| 响应与指标 | llm-d-router `pkg/epp/handlers/response.go`、`pkg/epp/metrics/llm_d_router_metrics.go`、`parsers/openai/openai.go` | `HandleResponseBody`、`RecordInputTokens` / `RecordOutputTokens` / `RecordPromptCachedTokens`<br/>`llm_d_epp_request_input_tokens` / `request_output_tokens` / `request_cached_tokens`、`modelLabelsWithFairnessPriority`<br/>`extractUsage`、`streamingEndMsg` |
+| PD sidecar | llm-d-router `pkg/sidecar/proxy/`、`pkg/sidecar/constants/constants.go`、`docs/disaggregation.md` | `KVConnectorNIXLV2` / `KVConnectorSharedStorage` / `KVConnectorSGLang` / `KVConnectorMooncake`；`x-prefiller-host-port`、`llm-d.ai/role` |
+| 运维 | llm-d-router `docs/operations.md`、`docs/architecture.md` | Active-Active / Active-Passive<br/>Default plugins<br/>`--config-file` / `--config-text` / `--refresh-metrics-interval` / `--allow-experimental-plugins` |
+| llm-d guides | llm-d `guides/optimized-baseline/router/*.values.yaml`、`guides/flow-control/{objectives.yaml,router/*.values.yaml,README.md}`、`guides/precise-prefix-cache-routing/`、`guides/multi-model-routing/manifests/`、`guides/rollouts/{blue-green-update,adapter-rollout}.md`、`docs/infrastructure/gateway/README.md`、`docs/architecture/core/router/proxy.md`、`docs/api-reference/epp-http-headers.md` | `peakPrefillThroughput`<br/>`X-Gateway-Base-Model-Name`、`inference.llm-d.ai/ipp-managed`<br/>`x-llm-d-request-dropped-reason` 取值<br/>Standalone / Gateway 模式 |
+| vLLM v0.28.0 | `vllm/entrypoints/openai/chat_completion/protocol.py`、`openai/engine/protocol.py`、`openai/cli_args.py`、`openai/models/protocol.py`、`serve/lora/api_router.py`、`vllm/envs.py`、`vllm/engine/arg_utils.py`、`vllm/v1/metrics/loggers.py` | `ChatCompletionRequest.model` / `stream` / `stream_options` / `max_completion_tokens`<br/>`StreamOptions.include_usage` / `continuous_usage_stats`<br/>`UsageInfo.prompt_tokens` / `completion_tokens` / `total_tokens` / `prompt_tokens_details`<br/>`PromptTokenUsageInfo.cached_tokens`<br/>`--lora-modules`、`LoRAModulePath`<br/>`/v1/load_lora_adapter` / `/v1/unload_lora_adapter`<br/>`VLLM_ALLOW_RUNTIME_LORA_UPDATING`、`VLLM_LORA_RESOLVER_CACHE_DIR`<br/>`--enable-lora` / `--max-loras` / `--enable-prefix-caching` / `--kv-events-config`<br/>`vllm:num_requests_waiting` / `num_requests_running` / `kv_cache_usage_perc` / `prefix_cache_hits` / `lora_requests_info` / `cache_config_info` |
+| KServe v0.20.0 对照 | `pkg/apis/serving/v1alpha1/llm_inference_service_types.go` | `LLMInferenceServiceSpec.Router`<br/>`RouterSpec.Route` / `Gateway` / `Scheduler`<br/>`SchedulerSpec.Pool` / `Config` / `Template` / `Replicas`<br/>`SchedulerConfigSpec.Inline` / `Ref` |
+
+Table: 本篇涉及的源码与 CRD 位置
+
+## 十二、自测
 
 1. 网关的“配额”能是 GPU 时间吗？三种能配的配额各防什么？
 
@@ -1331,4 +1332,4 @@ python3 mini-platform/gateway/ttft-compare.py \
    </details>
 
 [^q0]: 分两层。**外层**（API 网关 / 认证）按 API key / JWT 识别租户，剥掉客户端伪造的 `x-llm-d-*` 头，注入 `fairness-id` 与 `objective`，对每租户每模型做 RPM / TPM / 并发限流——超配额的直接 429，不进队列；A 的「三倍」只能靠这一层的配额体现。**内层**（GIE 的 EPP，endpoint picker）对通过限流的请求做流控与路由：`InferenceObjective` 给 priority，flow control 按 priority 严格优先、同 priority 内按 `fairness-id` round-robin——llm-d-router v0.10 没有按权重（3 : 1）的公平。**排在哪个副本**：EPP 的流水线 parse → 模型名重写 → priority → fairness → Admit → filter → 加权打分 → picker：`prefix-cache-scorer`（同一会话去 KV 已在的副本——64 会话 × 8K 的例子里 TTFT 从 0.5 s 级降到几十 ms）、`queue-scorer`、`kv-cache-utilization-scorer`、`lora-affinity-scorer`，`max-score-picker` 选最高分。轮询为什么不够：它不看 KV 满不满、不看缓存在哪。详见[第二](#二为什么轮询是错的)至[五章](#五协议与租户openai-协议模型名与身份)。
-[^q1]: 网关层面是**请求数**（RPM）、**token 数**（TPM，输入输出分开）与**并发数**三种，按租户 × 模型配置——不是 GPU 时间，因为网关看不见 GPU；GPU 时间是平台层用 DCGM 与 pod label 事后归因的账（下一篇）。token 记账要预扣（按 `max_tokens` 或估计）、结算（按实际用量）、流式时随 chunk 更新。详见[第五章](#五协议与租户openai-协议模型名与身份)、[第六章](#六token-记账预扣结算与流式)。
+[^q1]: 网关层面是**请求数**（RPM）、**token 数**（TPM，输入输出分开）与**并发数**三种，按租户 × 模型配置——不是 GPU 时间，因为网关看不见 GPU；GPU 时间是平台层用 DCGM 与 pod label 事后归因的账（[《可观测、成本与 FinOps》](/ai-platform-observability-cost-and-finops.html)）。token 记账要预扣（按 `max_tokens` 或估计）、结算（按实际用量）、流式时随 chunk 更新。详见[第五章](#五协议与租户openai-协议模型名与身份)、[第六章](#六token-记账预扣结算与流式)。

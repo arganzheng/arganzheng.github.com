@@ -288,6 +288,22 @@ Only what the repo does not show. Series are named by key.
   Post 8 walks one request through all three. Only post 1 has a lab (`diffusion_ledger.py`,
   stdlib). FLOPs use `P_tok` (parameters a token actually passes); MFU default 0.45.
 
+### `ai-platform-engineering`
+
+- Order: 01 需求 → 一张卡 (02 容器里的 GPU, 03 GPU 共享与切分) → 一组卡 (04 AI 任务调度, 05 RDMA
+  进容器, 06 存储与 checkpoint I/O) → 交付层 (07 Serving 平台, 08 模型网关与多租户) → 09 可观测.
+  05 and 06 share a day (06 at 12:00).
+- The overview's 主线 is two paths (训练作业 / 推理请求) drawn on the base map
+  `img/in-post/ai-platform-engineering-two-paths.svg` (generator
+  `~/Desktop/blog-compare/_tools/svg-gen/ai-platform-engineering-two-paths.py`); never describe
+  it as 「训练作业自下而上穿过四层」: a training job does not use GPU sharing.
+- Ownership: the PD request sequence and the EPP plugin chain live in 08, 07 keeps deployment
+  shapes and a one-line definition of InferencePool / EPP; 推理侧的权重分发 lives in 06 and 07
+  links to it.
+- 05 carries `redirect_from` / `comments_path` for `/rdma-networking-storage-and-checkpoint-io.html`.
+- If posts move again, sync the overview (base map, two step tables, ordered list, 分章导读,
+  实践线, 源码表, 章节目录, q-footnotes), the recap, the deck.
+
 ### `coding-interview`
 
 - 01–13 LeetCode-medium pattern posts, structure 识别信号 → 模板 → 3–5 主讲题逐题推演 →

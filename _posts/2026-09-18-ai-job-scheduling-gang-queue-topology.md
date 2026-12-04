@@ -1,11 +1,11 @@
 ---
 layout: post
 series: ai-platform-engineering
-title: "AI 平台工程（03）：AI 任务调度——gang scheduling、队列与拓扑感知"
+title: "AI 平台工程（04）：AI 任务调度——gang scheduling、队列与拓扑感知"
 subtitle: "Scheduling AI Jobs: Gang Scheduling, Queues, Quotas and Topology Awareness"
 tags: [Kubernetes, GPU, Kueue, Volcano, Scheduling, AI, AI-Infra]
 catalog: true
-updated: 2026-11-14
+updated: 2026-12-04
 ---
 
 周一早上，集群里有 40 张空闲的 GPU。算法团队提交了一个 4 节点 32 卡的预训练任务，每节点一个 Pod、每个 Pod 8 张卡，`kubectl get pods` 显示 3 个 Pod `Running`、1 个 `Pending`。`describe` 那个 Pending 的 Pod，事件是 `0/12 nodes are available: 12 Insufficient nvidia.com/gpu`——剩下的 16 张卡分散在八台机器上，每台两张，而这个任务的每个 Pod 要 8 张。3 个已经起来的 Pod 在 `torchrun` 的 rendezvous 里等那个永远不会来的同伴，占着 24 张卡什么也不算。另一个团队的 8 卡任务也在 Pending：它要的整台空机本来有，现在被这 3 个 Pod 占了。集群分配率 83%，J 占着的 24 张卡利用率为零，而且没有任何一方会自己退让。
@@ -110,7 +110,8 @@ Table: 一个作业排队到跑起来，控制面里先后出现的对象
 | 十 | 回答核心问题 | 借用 / 抢占 / 等待 × Volcano / Kueue / Slurm 的行为与配置项 |
 | 十一 | 代价与边界 | 四栏表；每个机制引入的新问题 |
 | 十二 | 实践 | mini-platform/sched/：Kueue 两队列 cohort、TrainJob、Volcano Job、从 suspended 到 admitted |
-| 十三 | 小结 | 要点、源码位置、练手项目增量 |
+| 十三 | 小结 | 要点、源码位置 |
+| 十四 | 自测 | 5 道题 |
 
 Table: 本文的章节安排
 
@@ -593,7 +594,7 @@ Volcano 用一个专门的 CRD 描述网络拓扑：`topology.volcano.sh/v1alpha
 于是抢占的账这么算：让一个高优先级任务提前 $$T_{\text{wait}}$$ 开始，代价是被抢任务丢掉的 $$N_{\text{gpu}} \times (T_{\text{since\_ckpt}} + T_{\text{restart}})$$。只有当前者的价值明显大于后者时抢占才划算。这给出三条推论：
 
 - **抢占应该以整个任务为单位**。抢掉一个 gang 任务的 1 个 Pod，剩下的 3 个 Pod 会一直等到 rendezvous 超时，损失更大——这正是 Volcano gang 插件禁止把 Job 打到 `minMember` 以下的原因；Kueue 的抢占天然是 Workload 级的。
-- **抢占前应该给被抢者存 checkpoint 的机会**。K8s 的 `terminationGracePeriodSeconds` 加上训练框架对 SIGTERM 的处理（收到信号先存一次 checkpoint 再退出）能把损失压到 $$T_{\text{restart}}$$；这要求 grace period 至少覆盖一次 checkpoint 写入的时间（[《网络与存储》](/rdma-networking-storage-and-checkpoint-io.html)会算这个时间），几十秒到几分钟。
+- **抢占前应该给被抢者存 checkpoint 的机会**。K8s 的 `terminationGracePeriodSeconds` 加上训练框架对 SIGTERM 的处理（收到信号先存一次 checkpoint 再退出）能把损失压到 $$T_{\text{restart}}$$；这要求 grace period 至少覆盖一次 checkpoint 写入的时间（[《存储与 checkpoint I/O》](/storage-and-checkpoint-io.html)会算这个时间），几十秒到几分钟。
 - **checkpoint 间隔应该和抢占频率匹配**。集群上抢占越频繁，checkpoint 就该越密；反过来，如果平台承诺某个队列的任务不会被抢（Kueue 的 `lendingLimit` 保住 nominal、Volcano 的 `guarantee`），那个队列里的任务可以把 checkpoint 间隔拉长。
 
 ### 2. 三层优先级的交互
@@ -775,7 +776,7 @@ Table: 机制线上的这一段：调度
 
 **抢占与 checkpoint 的耦合。** 平台开启抢占之后，训练脚本必须处理 SIGTERM、checkpoint 间隔必须适配、`terminationGracePeriodSeconds` 必须够长——这三件事分属训练代码、训练配置和平台配置三个地方，任何一个没跟上，抢占就从"提高集群利用率"变成"浪费 GPU 时"。
 
-**这一层不该做的事。** 调度器不负责 GPU 的切分（[《GPU 共享与切分》](/gpu-sharing-and-partitioning-mig-mps-hami.html)）、不负责 RDMA 网卡的分配（[《网络与存储》](/rdma-networking-storage-and-checkpoint-io.html)，那是 device plugin 和 Multus 的事，调度器只看资源计数）、不负责推理服务的扩缩容（[《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html)，那是 HPA/KEDA）。把这些塞进调度器插件是常见的过度设计。
+**这一层不该做的事。** 调度器不负责 GPU 的切分（[《GPU 共享与切分》](/gpu-sharing-and-partitioning-mig-mps-hami.html)）、不负责 RDMA 网卡的分配（[《RDMA 进容器》](/rdma-networking-in-containers.html)，那是 device plugin 和 Multus 的事，调度器只看资源计数）、不负责推理服务的扩缩容（[《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html)，那是 HPA/KEDA）。把这些塞进调度器插件是常见的过度设计。
 
 ## 十二、实践：mini-platform/sched/
 
@@ -1151,22 +1152,7 @@ Running
   - 回收：Volcano reclaim（gang 保护→gangreclaim）/ Kueue reclaimWithinCohort / Slurm PreemptType=preempt/qos
   - 默认值：Volcano 借了不还、Kueue 借了不还、Slurm 不借
 
-### 2. 代价与边界
-
-| 机制 | 换来 | 付出 |
-|---|---|---|
-| gang | 不再死锁 | 凑齐前集群空转<br/>无时限估计 → 无真 backfill<br/>大小任务饥饿二选一 |
-| Kueue 准入 | 不换调度器、任意 Job 类型、配额弹性 | 配额加法 ≠ 节点实况；需 TAS 或 waitForPodsReady 补 |
-| Volcano 调度器 | 节点级 gang、binpack、NUMA、tier | 换调度器；混合集群里两调度器缓存冲突 |
-| cohort / deserved 借用 | 闲置配额被用起来 | 收回 = 抢占 = 丢进度；默认值多为"借了不还" |
-| 拓扑 hard 约束 | 通信带宽可预期 | 等待时间显著变长；标签错误比没有更糟 |
-| Workload 级抢占 | 抢占以任务为单位、可见配额 | Pod PriorityClass 仍能绕过；三处优先级要对齐 |
-| ProvisioningRequest | 云上先扩容再启动，避免部分启动 | 多一次往返，扩容期间配额被占 |
-| TAS | 准入即确定节点，节点级 gang | Kueue 跟踪全部 Pod/节点，内存与延迟上升 |
-
-Table: 代价与边界
-
-### 3. 本篇涉及的源码与 CRD 位置
+### 2. 本篇涉及的源码与 CRD 位置
 
 | 项目（版本） | 路径 | 类型 / 字段 / 函数 |
 |---|---|---|
@@ -1207,24 +1193,6 @@ Table: 代价与边界
 | k8s-device-plugin v0.20.0 | `internal/lm/imex.go` | `nvidia.com/gpu.clique` 标签 |
 
 Table: 本篇涉及的源码与 CRD 位置
-
-### 4. 练手项目本篇增量
-
-```text title="练手项目本篇增量：sched/"
-mini-platform/sched/
-  kueue/flavor.yaml             ResourceFlavor gpu-default（nodeLabels + GPU toleration）
-  kueue/clusterqueue-a.yaml     team-a：nominal 16 / borrowingLimit 16 / lendingLimit 16；reclaimWithinCohort Any
-  kueue/clusterqueue-b.yaml     team-b：nominal 16 / borrowingLimit 0 / lendingLimit 16；StrictFIFO
-  kueue/localqueue.yaml         team-a、team-b 命名空间 + 各一个 LocalQueue gpu
-  trainjob-ddp.yaml             2 节点 × 1 GPU 的 TrainJob，kueue.x-k8s.io/queue-name: gpu
-  volcano/vcjob.yaml            同一任务的 batch.volcano.sh/v1alpha1 Job，minAvailable 2，pytorch 插件
-```
-
-要验证的三件事：（1）TrainJob 提交后 `spec.suspend` 为 `true`、Workload 出现且 `RESERVED IN` 为空，几秒后变为 `team-a`、`ADMITTED True`、`suspend` 变 `false`、两个 Pod 打出 `all_reduce -> 1.0`；（2）先用 team-a 占满 16 卡再提交，`describe workload` 出现 `insufficient unused quota` 消息，释放后自动准入；（3）Volcano 版本在只有一张空闲 GPU 时 PodGroup 停在 `Inqueue`/`Pending` 且**零个** Pod 被创建，两张都空时 `MINMEMBER 2 / RUNNINGS 2`。
-
-下一篇回到单张卡内部：一个任务拿到了整张 80 GB 的卡却只用 20 GB，剩下的怎么给别人？
-
-> **同一张 A100 上跑三个小模型的推理服务，用 MIG、用 HAMi 按显存切、用时间片开三个副本——三种方案在隔离性、总吞吐、故障影响范围上各自怎样？哪种方案下一个服务的 OOM 会拖垮另外两个？**
 
 ## 十四、自测
 

@@ -1,11 +1,11 @@
 ---
 layout: post
 series: ai-platform-engineering
-title: "AI 平台工程（04）：GPU 共享与切分——MIG、时间片、MPS 与 HAMi"
+title: "AI 平台工程（03）：GPU 共享与切分——MIG、时间片、MPS 与 HAMi"
 subtitle: "Sharing and Partitioning GPUs: MIG, Time-Slicing, MPS and HAMi"
 tags: [Kubernetes, GPU, MIG, HAMi, AI, AI-Infra]
 catalog: true
-updated: 2026-11-14
+updated: 2026-12-04
 ---
 
 月底看账单，推理平台上一张 80 GB 的 H100 每小时几美元，一个月跑满是四位数。再看 DCGM 的曲线：这张卡上唯一的服务是一个 7B 模型的 vLLM 副本，`DCGM_FI_DEV_FB_USED` 常年 22 GB 左右，`DCGM_FI_PROF_SM_ACTIVE`（dcgm-exporter 4.6.0-4.8.3 默认的 `etc/default-counters.csv` 里这一行是注释掉的，这个集群的监控已经在 counters CSV 里把它打开，做法见[《可观测、成本与 FinOps》](/ai-platform-observability-cost-and-finops.html)）白天峰值不到 30%，夜里几乎是零。也就是说，这张卡四分之三的显存和七成以上的算力在付费但没有产出。集群里这样的卡有几十张：每个团队的每个小模型都要"一张卡"，因为 `nvidia.com/gpu: 1` 是 device plugin 唯一听得懂的请求。
@@ -38,7 +38,7 @@ Kubernetes 用 device plugin 把 GPU 表达为**整数个扩展资源**：节点
 
 1. **不可分割**：扩展资源只能是整数，请求 `0.5` 会被 API server 拒绝。没有"半张卡"。
 2. **不可超卖**：一个设备 ID 同时只属于一个容器。kubelet 不知道 GPU 可以时间片共享，也无法表达"给这个容器 20 GB 显存"。
-3. **没有属性**：device plugin 上报的只有 ID 与健康状态，调度器看不到显存大小、已用显存、SM 数量，无法按"剩余显存 ≥ 20 GB"选卡。上一篇的 DRA 在 v1.37 上补了属性与部分切分语义（本篇第五章第 5 节），但 NVIDIA 官方栈的主流路径仍是 device plugin。
+3. **没有属性**：device plugin 上报的只有 ID 与健康状态，调度器看不到显存大小、已用显存、SM 数量，无法按"剩余显存 ≥ 20 GB"选卡。[《容器里的 GPU》](/gpu-in-containers-driver-cuda-device-plugin.html)讲的 DRA 在 v1.37 上补了属性与部分切分语义（本篇第五章第 5 节），但 NVIDIA 官方栈的主流路径仍是 device plugin。
 
 所以所有共享方案在 K8s 侧的做法都是同一个技巧的变体：**把一张物理卡在 device plugin 里"复制"成 N 个逻辑设备**，让整数计数模型继续工作，再在底层用某种机制（驱动时间片、MPS、软件拦截、硬件分区）决定这 N 个逻辑设备如何分享物理卡。差别在于底层机制提供多强的隔离。
 
@@ -102,7 +102,8 @@ Table: 四种切分各自留下的配置对象，以及改一次要付什么
 | 八 | 核心问题 | 三方案对照表；哪种方案下一个 OOM 会拖垮另外两个 |
 | 九 | 代价与边界 | 每种机制引入的新问题；什么场景不该用 |
 | 十 | 实践 | mini-platform/share/：MIG 配置、HAMi 两服务共卡、时间片 ConfigMap、压测与 OOM 演练 |
-| 十一 | 小结 | 要点、四栏表、源码位置、练手项目增量 |
+| 十一 | 小结 | 要点、四栏表、源码位置 |
+| 十二 | 自测 | 5 道题 |
 
 Table: 本文的章节安排
 
@@ -273,7 +274,7 @@ device plugin 侧（`k8s-device-plugin v0.20.0`）把 GI 变成 K8s 资源的逻
 
 NVIDIA MIG 用户指南写明 MIG 实例之间**不支持 GPU 到 GPU 的 P2P**（无论 PCIe 还是 NVLink），也不支持跨 GI 的 CUDA IPC；因此 NCCL 不能在同一张卡的多个 GI 之间、也不能跨卡的 GI 之间建立通信。结论是：一个 MIG 实例只能承载单进程的工作负载——单 GI 内的多 CI 也不例外。数据并行、张量并行、流水并行都依赖 NCCL，所以训练任务不会用 MIG；即使一个实验只需要 5 GB 显存，它要么拿整卡，要么单进程跑在一个 GI 里而放弃分布式。
 
-这也解释了为什么 MIG 节点池与训练节点池必须分开：一张开了 MIG 的卡从 NCCL 的视角是"不存在"的，混在训练池里只会让 gang scheduling 凑不齐卡。
+这也解释了为什么 MIG 节点池与训练节点池必须分开：一张开了 MIG 的卡从 NCCL 的视角是"不存在"的，混在训练池里只会让 gang scheduling（[《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)）凑不齐卡。
 
 ## 四、时间片与 MPS：device plugin 的 `sharing` 配置
 
@@ -604,7 +605,7 @@ flowchart TB
     Q5 -- "否" --> A6["HAMi（按 gpumem 差异化分配）"]
 ```
 
-一条横切的原则：**共享节点池与独占节点池分开**。时间片和 MPS 是节点级配置，MIG 是节点池级规划，HAMi 的 device plugin 与官方插件互斥——这三个事实都指向同一个结论：一台节点只能有一种共享策略，把策略绑在节点池标签上，让调度器（上一篇的 Kueue `ResourceFlavor` 或 Volcano 队列）按池分派。
+一条横切的原则：**共享节点池与独占节点池分开**。时间片和 MPS 是节点级配置，MIG 是节点池级规划，HAMi 的 device plugin 与官方插件互斥——这三个事实都指向同一个结论：一台节点只能有一种共享策略，把策略绑在节点池标签上，让调度器（[《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)的 Kueue `ResourceFlavor` 或 Volcano 队列）按池分派。
 
 ## 八、回答核心问题：三个小模型与一张 A100
 
@@ -907,6 +908,8 @@ echo "== phase 4: A after drill";             bench "$A" a-after 16
 
 把 `results/{mig,hami,ts}/*.json` 里的 `p99_ttft_ms`、`p99_tpot_ms`、`output_throughput` 三列并排，就是第八章那张表的实测版本。
 
+跑完三种方案后，读者手上有三组 TTFT / TPOT / 吞吐分位数与三次 OOM 演练的结果，可以直接填进第八章的对照表。
+
 ## 十一、本文小结
 
 ### 1. 要点回顾
@@ -965,25 +968,6 @@ Table: 引擎需求、K8s 空缺、平台机制与代价
 | NVIDIA 文档（非检出） | MIG 用户指南、MPS 文档 | profile 表与合法 placement<br/>改配置的空闲要求<br/>MIG 实例间无 P2P / CUDA IPC<br/>MPS 的 pinned memory limit / active thread percentage 与 Volta 起的故障隔离范围 |
 
 Table: 本篇涉及的源码与配置位置
-
-### 4. 练手项目本篇增量
-
-`mini-platform/share/` 新增：
-
-```text title="练手项目本篇增量：share/"
-share/
-├── mig-config.yaml          自定义 mig-parted ConfigMap（two-services、gpu0-only 两种几何）
-│                            + ClusterPolicy 片段（mig.strategy=mixed、migManager.config）
-├── hami/
-│   ├── values.yaml          节点 binpack / 卡 spread；deviceSplitCount=10；nodeSelector gpu=on
-│   └── pod.yaml             svc-a（gpumem 24000 / gpucores 40）与 svc-b（40000 / 60）共卡 + 两个 Service
-├── timeslicing-config.yaml  device plugin ConfigMap（default 与 time-slicing-4）+ ClusterPolicy 片段
-└── bench.sh                 四阶段：A 单跑 → A+B 并跑 → B 的 OOM 演练并检查 A → A 恢复
-```
-
-跑完三种方案后，读者手上有三组 TTFT / TPOT / 吞吐分位数与三次 OOM 演练的结果，可以直接填进第八章的对照表。下一篇离开单卡，进入多机：训练任务的速度上限由节点间网络决定，能否长期运行由 checkpoint 能否按时写完决定。
-
-> **一个 8 节点 64 卡的训练任务，`nccl-tests` 在容器里测出的 all_reduce 带宽只有裸机的三分之一。从 Pod 的网络配置、device plugin 的资源分配、NCCL 的环境变量三个层面，各自可能出了什么问题？**
 
 ## 十二、自测
 
