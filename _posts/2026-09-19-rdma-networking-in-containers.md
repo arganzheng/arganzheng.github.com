@@ -13,9 +13,9 @@ comments_path: /rdma-networking-storage-and-checkpoint-io.html
 
 一个 8 节点 64 卡的训练任务在裸机上跑通了，`all_reduce_perf` 的大消息 busbw 接近网卡的标称值。同一个镜像、同一套 NCCL 环境变量搬到 Kubernetes 上，Pod 全部 Running，任务也在正常推进，只是 step time 慢了两倍多。再跑一次 `all_reduce_perf`，busbw 只剩裸机的三分之一。日志里没有报错，`nvidia-smi` 显示八张卡都在，`ibstat` 在宿主机上也一切正常。
 
-这种"没有错误、只是慢"的故障在平台层非常典型，因为它不是某个组件坏了，而是**引擎想走的那条路平台没有铺**。NCCL 需要直接打开 `/dev/infiniband/uverbs*`、在网卡上注册显存、通过 RDMA 网卡的 IP 完成握手；而 Kubernetes 默认给每个 Pod 的只有一张 veth 网卡和一个 overlay 地址。NCCL 发现没有 RDMA 设备，就安静地退回 TCP socket，用那张 veth 把几十 GB 的梯度搬来搬去——它做了它该做的事，慢是唯一的症状。
+这种"没有错误、只是慢"的故障在平台层非常典型，因为它不是某个组件坏了，而是**引擎想走的那条路平台没有铺**。NCCL 需要直接打开 `/dev/infiniband/uverbs*`、在网卡上注册显存、通过 RDMA 网卡的 IP 完成握手；而 Kubernetes 默认给每个 Pod 的只有一张 veth 网卡和一个 overlay 地址。NCCL 发现没有 RDMA 设备，就安静地退回 TCP socket，用那张 veth 把几十 GB 的梯度搬来搬去；找到了设备但网卡不能直接读写显存，就经主机内存中转；只找到一部分网卡，就只用这一部分。三种情况它都照常工作，慢是唯一的症状。
 
-本篇讲节点之间这条管道在 Kubernetes 上怎么铺：让 RDMA 设备和 GPUDirect RDMA 在容器里可用、可验证。本篇要回答总纲提出的核心问题：
+本篇讲节点之间这条管道在 Kubernetes 上怎么铺：让 RDMA 设备和 GPUDirect RDMA 在容器里可用、可验证。
 
 > **一个 8 节点 64 卡的训练任务，`nccl-tests` 在容器里测出的 all_reduce 带宽只有裸机的三分之一。从 Pod 的网络配置、device plugin 的资源分配、NCCL 的环境变量三个层面，各自可能出了什么问题？[^q0]**
 
@@ -101,7 +101,7 @@ Table: 本文的章节安排
 
 ![默认路径：veth + overlay 的数据流](/img/in-post/rdma-networking-storage-and-checkpoint-io-default-path.svg)
 
-对 NCCL 的 socket transport 来说，这条路径的带宽上限由 CPU 拷贝和协议栈决定，通常远低于网卡线速；延迟在几十微秒量级。一张 400 Gb/s 的网卡走这条路，能用到的带宽可能只有几分之一，而且要消耗大量 CPU 核。这就是开头那个"三分之一"的来源之一。
+对 NCCL 的 socket transport 来说，这条路径的带宽上限由 CPU 拷贝和协议栈决定，通常远低于网卡线速；延迟在几十微秒量级。一张 400 Gb/s 的网卡走这条路，能用到的带宽可能只有几分之一，而且要消耗大量 CPU 核。整条路径完全回落到这里时，busbw 通常比裸机的三分之一还低得多，而且 CPU 打满；"三分之一"更常见的来源是 IB 通了但少了 GPUDirect RDMA 或少了几张网卡（[第六章第 5 节](#5-回答核心问题三层排查表)）。
 
 ### 2. NCCL 想走的路：`/dev/infiniband` + GPUDirect RDMA
 
@@ -112,10 +112,10 @@ NCCL 的 IB transport 需要的是另一条路：
 内核协议栈完全不参与数据搬运，CPU 只负责下发工作请求。要走这条路，容器里必须有三样东西：
 
 1. **设备文件**：`/dev/infiniband/uverbsN`（对应某个 HCA 端口）、`/dev/infiniband/rdma_cm`，以及 `umadN`/`issmN` 这类管理设备。NCCL 2.28.9 的 `src/transport/net_ib.cc` 在 `ncclIbInit` 里调 `ibv_get_device_list` 枚举设备；容器里没有这些文件，就是 `NET/IB : No device found.`，然后按 `src/plugin/net.cc` 里内部插件的顺序（IB 之后是 Socket）回落到 `NET/Socket`。
-2. **GPUDirect RDMA 的内核支持**：`ibGdrSupportInitOnce`（同文件）检查 `/sys/module/nvidia_peermem/version` 或旧的 `nv_mem` 路径；`ncclIbDmaBufSupport` 试探 `ibv_reg_dmabuf_mr` 是否可用。两者都没有，网卡就只能读写 host 内存，数据要在 GPU 与 host 之间多拷一次。
+2. **GPUDirect RDMA 的内核支持**：`ibGdrSupportInitOnce`（同文件）检查三个路径中是否有一个存在：`/sys/module/nvidia_peermem/version`、`/sys/kernel/mm/memory_peers/nv_mem/version`、`/sys/kernel/mm/memory_peers/nv_mem_nc/version`；`ncclIbDmaBufSupport` 试探 `ibv_reg_dmabuf_mr` 是否可用。两者都没有，网卡就只能读写 host 内存，数据要在 GPU 与 host 之间多拷一次。
 3. **一个 RDMA 侧的 IP**：NCCL 的 IB transport 用一个 IP 接口做带外（OOB）握手（`ncclFindInterfaces`，受 `NCCL_SOCKET_IFNAME` 影响）；RoCE 还要用网卡的 IP 决定 GID（`ncclIbGetGidIndex`）。这个 IP 通常来自 IPoIB 子接口或 RoCE 网卡本身，而不是 overlay。
 
-### 3. 两条路径的对照图
+### 3. 两条路径的对照
 
 | 项目 | overlay（默认 CNI） | RDMA 直通（Multus + device plugin） |
 |---|---|---|
@@ -156,13 +156,13 @@ Multus 的配置选项（`docs/configuration.md`）里和本篇相关的有三�
 
 `networks` 注解跨 namespace 引用写成 `<namespace>/<name>`；`resourceName` 把 NAD 与第四章的 device plugin 关联起来——Pod 请求了 `nvidia.com/hostdev: 1`，kubelet 分配了某个 PCI 设备，Multus 从 kubelet 的设备分配记录（checkpoint 文件或 PodResources API）读到结果，再以 `deviceID` 传给 `host-device` 或 `sriov` CNI，让 CNI 知道要把哪张网卡搬进 Pod。
 
-网卡也可以不经 device plugin、改由 DRA 分配（[《容器里的 GPU》](/gpu-in-containers-driver-cuda-device-plugin.html)讲过 DRA 的 `ResourceClaim` 与 `ResourceSlice`）。Multus v4.3.1 起接上了这条路（`pkg/draclient/draclient.go`，用法见 `docs/how-to-use.md` 的 DRA 一节，要求 Kubernetes 1.34+ 与 `resource.k8s.io/v1`）：NAD 上照样写 `resourceName` 注解；Multus 读完 kubelet 的设备分配后，再按 Pod 的 `status.resourceClaimStatuses` 取每个 `ResourceClaim` 的分配结果，到本节点的 `ResourceSlice` 里查被分到的设备，设备属性 `k8s.cni.cncf.io/resourceName` 与 NAD 注解相等时，把同一设备的 `k8s.cni.cncf.io/deviceID` 属性当作 `deviceID` 传给 CNI。落到部署上有三点：
+网卡也可以不经 device plugin、改由 DRA 分配（[《容器里的 GPU》](/gpu-in-containers-driver-cuda-device-plugin.html)讲过 DRA 的 `ResourceClaim` 与 `ResourceSlice`）。Multus v4.3.1 支持这条路（`pkg/draclient/draclient.go`，用法见 `docs/how-to-use.md` 的 DRA 一节，要求 Kubernetes 1.34+ 与 `resource.k8s.io/v1`）：NAD 上照样写 `resourceName` 注解；Multus 读完 kubelet 的设备分配后，再按 Pod 的 `status.resourceClaimStatuses` 取每个 `ResourceClaim` 的分配结果，到本节点的 `ResourceSlice` 里查被分到的设备，设备属性 `k8s.cni.cncf.io/resourceName` 与 NAD 注解相等时，把同一设备的 `k8s.cni.cncf.io/deviceID` 属性当作 `deviceID` 传给 CNI。落到部署上有三点：
 
 1. DRA 网卡驱动必须在 `ResourceSlice` 上为每个网络设备发布这两个属性；
 2. 没有这两个属性的设备（例如同一个 Pod 里的 GPU claim）被跳过，device plugin 那条路的分配结果不受影响；
-3. Multus 的 ClusterRole 要能 get / list `resource.k8s.io` 下的 `resourceclaims` 与 `resourceslices`（v4.3.1 的 `deployments/*.yml` 已加上）。
+3. Multus 的 ClusterRole 要能 get / list `resource.k8s.io` 下的 `resourceclaims` 与 `resourceslices`（v4.3.1 的 `deployments/*.yml` 里有这两条规则）。
 
-v4.3.0 的 DRA 支持基于 Kubernetes 1.26–1.30 的 alpha API，与 1.31 起改版的 DRA API 不兼容；本篇的 RDMA 网卡仍走 device plugin。
+本篇的 RDMA 网卡走 device plugin。
 
 ### 3. 四种接入方式
 
@@ -357,7 +357,7 @@ spec.docaTelemetryService        DOCATelemetryServiceSpec
 spec.nodeAffinity / tolerations  DaemonSet 的调度约束
 ```
 
-注意 v26.7.0 **没有** `docaDriver` 字段：DOCA-OFED 驱动容器仍由 `ofedDriver` 配置（类型注释写的是 "DOCA-OFED Driver Container"），示例镜像是 `nvcr.io/nvidia/mellanox/doca-driver:doca3.5.0-26.07-0.7.7.0-0`。`ofedDriver` 的 `Env` 可以传 `docs/mofed-container-env-vars.md` 列出的变量，例如 `UNLOAD_THIRD_PARTY_RDMA_MODULES`。`OFEDDriverSpec` 里的 `upgradePolicy`（`autoUpgrade`、`maxParallelUpgrades`、`drain`、`safeLoad`、`waitForCompletion`）决定驱动升级时怎么排空节点——驱动升级要重载 `mlx5_core`，所有用着网卡的 Pod 都会断，这是训练集群最需要谨慎的运维动作之一（`docs/host-ofed.md` 与 `docs/automatic-ofed-upgrade.md`）。
+DOCA-OFED 驱动容器由 `ofedDriver` 字段配置（类型注释写的是 "DOCA-OFED Driver Container"），示例镜像是 `nvcr.io/nvidia/mellanox/doca-driver:doca3.5.0-26.07-0.7.7.0-0`。`ofedDriver` 的 `Env` 可以传 `docs/mofed-container-env-vars.md` 列出的变量，例如 `UNLOAD_THIRD_PARTY_RDMA_MODULES`。`OFEDDriverSpec` 里的 `upgradePolicy`（`autoUpgrade`、`maxParallelUpgrades`、`drain`、`safeLoad`、`waitForCompletion`）决定驱动升级时怎么排空节点——驱动升级要重载 `mlx5_core`，所有用着网卡的 Pod 都会断，这是训练集群最需要谨慎的运维动作之一（`docs/host-ofed.md` 与 `docs/automatic-ofed-upgrade.md`）。
 
 一份最小的 `NicClusterPolicy`（mini-platform 的 `net/nicclusterpolicy.yaml`）：
 
@@ -583,7 +583,7 @@ mpirun -np 16 -N 8 -H nccl-tests-0.nccl-tests:8,nccl-tests-1.nccl-tests:8 \
 
 Table: NCCL_DEBUG=INFO 里要看的几行
 
-只要第一行列出了正确数量的 HCA、`Using network IB`、每个 channel 都有 `GDRDMA`，网络这一层就是通的；再慢就不是平台的问题，而是第三章之外的调优范围。按固定顺序读这几行，就是一棵四层决策树，每一层的"否"分支都对应一个明确的修法：
+只要最终选择是 `Using network IB`、`NET/IB : Using` 列出了正确数量的 HCA、OOB 接口是 `net1`、每个 channel 都有 `GDRDMA`，网络这一层就是通的；再慢就不是平台层的问题，而是 NCCL 调优或硬件的范围。按这个顺序读，就是一棵四层决策树，每一层的"否"分支都对应一个明确的修法：
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 260}}}%%
@@ -635,7 +635,7 @@ Table: 常见的坑：现象、原因、定位
 
 ### 5. 回答核心问题：三层排查表
 
-回到开头：8 节点 64 卡，容器里 all_reduce 带宽只有裸机的三分之一。按总纲的三个层面：
+8 节点 64 卡，容器里 all_reduce 带宽只有裸机的三分之一，按 Pod 的网络配置、device plugin 的资源分配、NCCL 的环境变量三个层面排查：
 
 | 层面 | 可能的问题 | 证据在哪 | 修在哪 |
 |---|---|---|---|
@@ -653,7 +653,7 @@ Table: 常见的坑：现象、原因、定位
 
 Table: 三层排查表
 
-"三分之一"这个数字本身也有信息量：如果是 socket 回落，通常比三分之一还差得多（而且 CPU 打满）；如果是三分之一到一半，更像是 IB 通了但没有 GDRDMA（数据多经一次 host 内存），或者 8 张网卡只用上了 2～3 张（selector 只选了部分、或 NCCL_IB_HCA 写漏了）。先看 `Using network` 那一行，再数 `NET/IB : Using` 列出的设备，两个信息就能把范围缩到一层。
+"三分之一"这个数字能缩小范围：如果是 socket 回落，通常比三分之一还差得多（而且 CPU 打满）；如果是三分之一到一半，更像是 IB 通了但没有 GDRDMA（数据多经一次 host 内存），或者 8 张网卡只用上了 2～3 张（selector 只选了部分、或 `NCCL_IB_HCA` 写漏了）。先看 `Using network` 那一行，再数 `NET/IB : Using` 列出的设备，两个信息就能把范围缩到一层。
 
 ## 七、代价与边界
 
@@ -703,7 +703,7 @@ mini-platform/
 - **为什么不够**
   - 默认 CNI 给 Pod 一张 veth 走 overlay，数据经 host 内存与内核协议栈
   - NCCL 需要三样：`/dev/infiniband` 设备文件、peermem/DMA-BUF 注册显存、一个 RDMA 侧 IP 做握手
-  - 缺任何一项都不报错，只是回落：`"NET/IB : No device found."` → `"Using network Socket"`
+  - 缺任何一项都不报错，只是降级：没有设备文件就回落（`"NET/IB : No device found."` → `"Using network Socket"`），没有 peermem/DMA-BUF 就经 host 内存中转
 - **第二张网卡**
   - Multus（thin 或 thick）当元插件；`NetworkAttachmentDefinition`（`k8s.cni.cncf.io/v1`）装 CNI 配置
   - Pod 注解 `k8s.v1.cni.cncf.io/networks` 引用 NAD；NAD 注解 `k8s.v1.cni.cncf.io/resourceName` 关联 device plugin；Multus 写回 `network-status`
@@ -720,7 +720,7 @@ mini-platform/
   - `rdma system set netns shared|exclusive` 是节点级全局开关
 - **两个 Operator**
   - `NicClusterPolicy`（`mellanox.com/v1alpha1`）：
-    - `ofedDriver`：DOCA-OFED 容器，没有 `docaDriver` 字段
+    - `ofedDriver`：DOCA-OFED 容器
     - `rdmaSharedDevicePlugin` / `sriovDevicePlugin`：config 原样透传
     - `secondaryNetwork.{multus,cniPlugins,ipoib}`、`nvIpam`
   - `ClusterPolicy` 的 `spec.driver.rdma.{enabled,useHostMofed}` 管 nvidia-peermem sidecar
@@ -801,7 +801,7 @@ Table: 本篇涉及的源码与 CRD 位置
 
    <details markdown="1"><summary>答案</summary>
 
-   把这个网络附着与 device plugin 的资源名（如 `rdma/hca_shared` 或 SR-IOV 的 VF 资源）关联，让 Multus 知道给 Pod 的第二张网卡对应哪个已分配的设备；漏了则网卡与 RDMA 设备可能不是同一张，或 VF 分配与网络附着对不上。
+   把这个 NAD 与 device plugin 的资源名（如 `nvidia.com/hostdev` 或 SR-IOV 的 VF 资源）关联：Multus 从 kubelet 的设备分配记录里取出分到的设备，以 `deviceID` 传给 `host-device` 或 `sriov` CNI。只有这两种接法需要它；漏了，CNI 不知道该把哪张网卡搬进 Pod。macvlan / ipoib 配 RDMA shared device plugin 时不需要这个注解：IP 接口与 `/dev/infiniband` 设备文件是两条独立的链。
 
    </details>
 
@@ -829,4 +829,4 @@ Table: 本篇涉及的源码与 CRD 位置
 
    </details>
 
-[^q0]: 带宽只有裸机三分之一，几乎一定是 NCCL 回落到了 Socket 或 GDR 没开——缺任何一项都不报错，只是日志里 `NET/IB : No device found.` → `Using network Socket`。**Pod 网络**：默认 CNI 只给 Pod 一张 veth 走 overlay；RDMA 需要第二张网卡——Multus 当元插件、`NetworkAttachmentDefinition` 装 CNI 配置、Pod 注解 `k8s.v1.cni.cncf.io/networks` 引用（host-device / macvlan / ipoib / sriov）；漏了注解、NAD 没关联 device plugin 的 `resourceName`、或 RDMA 侧没有 IP 做握手，NCCL 就找不到 IB 设备（[第二章](#二为什么-cni-overlay-不够)、[第三章](#三第二张网卡multus-与-networkattachmentdefinition)）。**device plugin 分配**：`/dev/infiniband` 的 uverbs / umad / rdma_cm 设备要进容器——rdma-shared-dev-plugin 按 `configList[].selectors` 上报 `rdma/<name>` 资源（要求 `rdma system set netns shared`，无 GPU 亲和），或 SR-IOV plugin 一 VF 一 Pod；Pod 要 `IPC_LOCK` capability 否则注册显存失败；显存注册需要 peermem 或 DMA-BUF 在宿主机可用（[第四章](#四把-rdma-设备给容器)）。**NCCL 环境变量**：`NCCL_IB_HCA` 是否把网卡排除了、`NCCL_SOCKET_IFNAME` 是否指到 RDMA 侧接口、`NCCL_IB_GID_INDEX` / `NCCL_IB_TC`（RoCE 要选对 v2 GID 与无损 TC）、`NCCL_NET_GDR_LEVEL`（GPU 与网卡 PCIe 路径超过 `PXB` 时 GDR 被关——容器里 GPU 与 NIC 的分配没有亲和时常见）、`NCCL_IB_DISABLE` 没被误设（[第六章](#六容器内验证与排障)）。诊断顺序：`NCCL_DEBUG=INFO` 看 `Using network` 与是否 `/GDRDMA` → 容器里 `ibstat` / `ibv_devinfo` → `ib_write_bw --use_cuda` 在两个 Pod 间测裸带宽 → 才到 nccl-tests。
+[^q0]: 这三个层面缺任何一项 NCCL 都不报错，只是降级。三分之一到一半更像是 IB 通了但没有 GDRDMA（数据多经一次主机内存），或 8 张网卡只用上了 2～3 张；完全回落 Socket 通常比三分之一还差得多，而且 CPU 打满。**Pod 的网络配置**：没有第二张网卡（忘了 `k8s.v1.cni.cncf.io/networks` 注解，或 NAD 不在 Pod 的 namespace），容器里 `ip addr` 只有 `eth0`；第二张网卡在但不通（IPAM 冲突、子网不同、交换机 VLAN）；NCCL 的带外握手走了 overlay，日志是 `OOB eth0:10.244…`（[第三章](#三第二张网卡multus-与-networkattachmentdefinition)）。**device plugin 的资源分配**：Pod 没请求 `rdma/…` 资源或节点上报 0，容器里 `ls /dev/infiniband` 为空，日志 `NET/IB : No device found.` → `Using network Socket`；selector 只选了部分网卡，`NET/IB : Using` 列出的 HCA 少于 8；缺 `IPC_LOCK`，报 `Call to ibv_reg_mr failed`；节点是 exclusive netns 模式却用了 shared plugin（[第四章](#四把-rdma-设备给容器)）。**NCCL 的环境变量**：`NCCL_IB_HCA` 名字写错或 `^` 排除反了；`NCCL_SOCKET_IFNAME` 写成宿主机的接口名，报 `No IP interface found`；`NCCL_NET_GDR_LEVEL` 太严或宿主机没加载 `nvidia_peermem`，channel 行没有 `/GDRDMA`；RoCE 的 GID 自动选择不对，用 `NCCL_IB_GID_INDEX` 固定。排查按验证清单的顺序：`ls /dev/infiniband` → `ibv_devinfo` → `rdma link` → `ip -d addr` → `ulimit -l` → 两个 Pod 之间 `ib_write_bw` → 最后 `all_reduce_perf` 加 `NCCL_DEBUG=INFO`，看 `Using network` 那一行，再数 `NET/IB : Using` 列出的设备（[第六章](#六容器内验证与排障)）。

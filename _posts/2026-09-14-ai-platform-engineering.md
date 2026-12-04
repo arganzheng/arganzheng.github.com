@@ -20,7 +20,7 @@ updated: 2026-12-04
 
 - 训练框架要求 `WORLD_SIZE` 个进程**同时**起来，缺一个就全部等着——所以有 gang scheduling；
 - NCCL 要求进程能直接打开 RDMA 设备、注册 GPU 显存——所以有 device plugin、SR-IOV、GPUDirect RDMA 的一整套配置；
-- 推理引擎的 KV cache 占满显存后请求就排队——所以扩缩容不能看 CPU 利用率，要看 `vllm:num_requests_waiting` 这类引擎指标；
+- 推理引擎的 KV cache 占满显存后请求就排队——所以扩缩容不能看 CPU 利用率，要看 `vllm:num_requests_running`、`vllm:num_requests_waiting` 这类引擎指标；
 - 一个 7B 模型的推理服务只用了一张 80 GB 卡四分之一的显存、不到三成的算力——所以有 MIG、时间片和 HAMi 这类切分方案；
 - 训练每半小时写一次几百 GB 的 checkpoint——所以存储要按突发写带宽而不是平均带宽选型。
 
@@ -288,7 +288,7 @@ Table: 各篇的主要对象，按寿命从长到短
 
 核心问题是：
 
-> **同一张 A100 上跑三个小模型的推理服务，用 MIG `3g.20gb` + `3g.20gb`、用 HAMi 按显存切三份、用时间片开三个副本——三种方案在隔离性、总吞吐、故障影响范围上各自怎样？哪种方案下一个服务的 OOM 会拖垮另外两个？[^q3]**
+> **同一张 A100 40 GB 上跑三个小模型的推理服务，用 MIG `3g.20gb` + `3g.20gb`、用 HAMi 按显存切三份、用时间片开三个副本——三种方案在隔离性、总吞吐、故障影响范围上各自怎样？哪种方案下一个服务的 OOM 会拖垮另外两个？[^q3]**
 
 实践：在一张 GPU 上分别配置 MIG（若硬件支持）和 HAMi，各部署两个推理服务，用压测对比总吞吐和尾延迟；故意让其中一个服务 OOM，观察另一个是否受影响。
 
@@ -361,14 +361,14 @@ Table: 各篇的主要对象，按寿命从长到短
 - Triton Inference Server：model repository 与 `config.pbtxt`，多后端（TensorRT、ONNX、PyTorch、Python、vLLM、TensorRT-LLM），dynamic batching 与 ensemble；它作为"通用推理服务器"与 vLLM 这类"LLM 引擎"的关系——Triton 可以把 vLLM 作为后端；
 - Ray Serve：以 Python 代码而非 YAML 描述服务拓扑，deployment 的副本与自动扩缩容，多模型组合；KubeRay 的 `RayService` 如何把它放到 K8s 上；适合什么场景（多阶段流水线、Python 逻辑重）；
 - llm-d：vLLM 社区与 K8s 社区共同推动的 LLM Serving 栈——基于 Gateway API Inference Extension 的推理网关、KV cache 感知的路由、PD 分离部署、多节点推理；它与 KServe 的关系；
-- 扩缩容：为什么 CPU 利用率对推理服务没有意义；HPA 接自定义指标（`vllm:num_requests_waiting`、`vllm:kv_cache_usage_perc`）；KEDA 的 `ScaledObject`；缩容到零与冷启动时间的矛盾；PD 分离下 prefill 和 decode 按不同指标独立扩缩；
+- 扩缩容：为什么 CPU 利用率对推理服务没有意义；HPA 接自定义指标（`vllm:num_requests_running`、`vllm:kv_cache_usage_perc` 领先，`vllm:num_requests_waiting` 只做兜底）；KEDA 的 `ScaledObject`；缩容到零与冷启动时间的矛盾；PD 分离下 prefill 和 decode 按不同指标独立扩缩；
 - 模型权重的加载：`storageInitializer` 从 S3 / PVC / HuggingFace 拉取权重，初始化容器与主容器的分工，扩容时间的分解（调度 + 拉镜像 + 拉权重 + 加载到显存 + 预热）。
 
 核心问题是：
 
 > **一个 TP=4 的 70B 模型服务，晚高峰要从 2 副本扩到 6 副本，每个副本从调度到能接流量要 8 分钟。扩缩容指标选什么、阈值定多少、提前多久触发，才能在高峰到来前就绪而不在平时浪费 16 张卡？[^q7]**
 
-实践：用 KServe 的 `LLMInferenceService`（或 LeaderWorkerSet + 自建 Service）部署一个多副本 vLLM 服务，接 KEDA 按 `vllm:num_requests_waiting` 扩缩容，压测观察扩容延迟；若资源允许，部署一个 PD 分离的形态并对比 TTFT。
+实践：用 KServe 的 `LLMInferenceService`（或 LeaderWorkerSet + 自建 Service）部署一个多副本 vLLM 服务，接 KEDA 按 `vllm:num_requests_running` 扩缩容（`vllm:num_requests_waiting` 兜底），压测观察扩容延迟；若资源允许，部署一个 PD 分离的形态并对比 TTFT。
 
 ### 8. 模型网关与多租户：路由、配额与灰度
 

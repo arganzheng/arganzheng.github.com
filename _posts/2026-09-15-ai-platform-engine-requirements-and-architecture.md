@@ -13,7 +13,7 @@ updated: 2026-12-04
 这一行事件是本系列的起点，因为它精确地暴露了原生 Kubernetes 与 AI 负载之间的第一道缝：**调度器不知道什么是 GPU**。它只知道节点的 `status.allocatable` 里有没有一个叫 `nvidia.com/gpu` 的键、值是几；没人往里写这个键，值就是零，零小于一，所以 Insufficient。要让这行事件消失，得装 device plugin——这是[《容器里的 GPU》](/gpu-in-containers-driver-cuda-device-plugin.html)的事。但装完之后，缝并没有合上，只是换了位置，变成四道新的：
 
 1. 4 个 Pod（32 卡）的训练任务调度了 3 个就卡住；
-2. 两张卡在同一台机器上，通信却走了 PCIe；
+2. 多机训练的 NCCL 打不开 RDMA 设备，退回了 TCP；
 3. 推理服务的 HPA 盯着 CPU 利用率，永远不扩容；
 4. 一张 80 GB 的卡跑一个 7B 模型，剩下 60 GB 没人能用。
 
@@ -329,8 +329,8 @@ Kubernetes 原生的 HPA 以 CPU 与内存利用率为默认信号。对推理�
 
 | 指标 | 含义 | 与扩缩容 / 路由的关系 |
 |---|---|---|
-| `vllm:num_requests_running` | 在执行批次里（prefill 或 decode）的请求数 |  |
-| `vllm:num_requests_waiting` | 在等待队列里的请求数 | 扩容的主信号 |
+| `vllm:num_requests_running` | 在执行批次里（prefill 或 decode）的请求数 | 扩容的领先信号 |
+| `vllm:num_requests_waiting` | 在等待队列里的请求数 | 非零时副本已经饱和，扩容的兜底信号 |
 | `vllm:kv_cache_usage_perc` | KV cache 使用比例 0–1 | 饱和度；路由的副本选择依据 |
 | `vllm:prefix_cache_hits / _queries` | prefix cache 命中与查询次数 | 同前缀请求去同副本的收益 |
 | `vllm:num_preemptions` | 因显存不足被抢占（重算）的请求数 |  |
@@ -437,7 +437,7 @@ DRA（`resource.k8s.io/v1`，Kubernetes v1.37.0 的 `staging/src/k8s.io/api/reso
 
 CNI 给每个 Pod 一张 veth 网卡，接到 overlay 或 underlay 网络。NCCL 要的不是这张网卡：它要打开 `/dev/infiniband/*` 下的 RDMA 设备、注册 GPU 显存做 GPUDirect RDMA、绕过内核网络栈。这两件事默认的 Pod 都做不到——设备文件不在容器里，RDMA 设备的网络命名空间归属也要配置。给 Pod 第二张网卡（Multus）、把 RDMA 设备作为扩展资源分配给 Pod（RDMA device plugin）、在宿主机上装对的驱动（Network Operator），三件事缺一个 NCCL 就回退到 TCP，带宽掉一个数量级而**不报错**。[《RDMA 进容器》](/rdma-networking-in-containers.html)处理这条链。
 
-存储侧原生的 PVC 与 CSI 抽象足够：checkpoint 写到 PVC、数据集从 PVC 读。缺的不是接口而是**容量规划**：Kubernetes 不知道这个卷要在 1 分钟内吃下 1 TB 的突发写，也不知道扩容 6 个副本时会有 6 个 Pod 同时读同一份 140 GB 的权重。这是存储选型的问题，[《存储与 checkpoint I/O》](/storage-and-checkpoint-io.html)给算术。
+存储侧原生的 PVC 与 CSI 抽象足够：checkpoint 写到 PVC、数据集从 PVC 读。缺的不是接口而是**容量规划**：Kubernetes 不知道这个卷要在 1 分钟内吃下 1 TB 的突发写，也不知道推理服务扩容时会有几个新 Pod 同时读同一份几十到上百 GB 的权重。这是存储选型的问题，[《存储与 checkpoint I/O》](/storage-and-checkpoint-io.html)给算术。
 
 ### 4. Deployment、Service 与 HPA
 
@@ -447,7 +447,7 @@ CNI 给每个 Pod 一张 veth 网卡，接到 overlay 或 underlay 网络。NCCL
 
 **Service** 假设后端可互换，kube-proxy 按轮询或随机分发。推理副本不可互换：一个副本 KV cache 已满、另一个空着，轮询会把请求送到满的那个排队；同一前缀的请求去同一副本能命中 prefix cache，轮询完全不管。请求还是流式长连接，时长差百倍，连接数均衡不等于负载均衡。Gateway API 的 `HTTPRoute` 能按路径与 header 路由、能按权重分流，但选哪个后端 Pod 还是 Service 的事——除非把后端换成 `InferencePool`（[《模型网关与多租户》](/model-gateway-multi-tenancy-and-quota.html)）。
 
-**HPA** 假设信号是 CPU / 内存，或通过 metrics API 接入的自定义指标。前者对推理无意义；后者要一条从引擎 `/metrics` 到 Prometheus 到 metrics adapter 的管线，HPA 自身不提供。HPA 缩到零要 `HPAScaleToZero` 特性门（Kubernetes v1.37.0 升为 beta、默认开启），而且只在配置了 Object / External 指标时才允许 `minReplicas: 0`——又回到那条外部指标管线。KEDA 补的正是这条管线，并自己处理 0 ↔ 1 的激活（[《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html)）。
+**HPA** 假设信号是 CPU / 内存，或通过 metrics API 接入的自定义指标。前者对推理无意义；后者要一条从引擎 `/metrics` 到 Prometheus 到 metrics adapter 的管线，HPA 自身不提供。HPA 缩到零要 `HPAScaleToZero` 特性门（Kubernetes v1.37.0 里是 beta、默认开启），而且只在配置了 Object / External 指标时才允许 `minReplicas: 0`——又回到那条外部指标管线。KEDA 补的正是这条管线，并自己处理 0 ↔ 1 的激活（[《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html)）。
 
 ### 5. 空缺清单
 
@@ -487,11 +487,12 @@ Table: 原生 Kubernetes 的三种空缺
 - **输入**：资源层交出的引擎 Pod（或声明式的"要 N 个这样的副本"）；请求流量；租户与配额策略
 - **输出**：一个稳定的服务端点：按模型名路由、按租户限流、副本随负载伸缩、有 TTFT/TPOT 的 SLO、有按 token 的账单
 
-三个子层自内向外对应三篇（[《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html)、[《模型网关与多租户》](/model-gateway-multi-tenancy-and-quota.html)、[《可观测、成本与 FinOps》](/ai-platform-observability-cost-and-finops.html)）：
+两个子层自内向外对应两篇（[《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html)、[《模型网关与多租户》](/model-gateway-multi-tenancy-and-quota.html)）：
 
 - **Serving 层**（[《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html)）：副本的生命周期。LeaderWorkerSet v0.10.0 的 `LeaderWorkerSet`（`api/leaderworkerset/v1/leaderworkerset_types.go` 的 `LeaderWorkerSetSpec.LeaderWorkerTemplate`）表达多 Pod 副本；KServe v0.20.0 的 `InferenceService`（`serving.kserve.io/v1beta1`）面向传统模型、`LLMInferenceService`（`serving.kserve.io/v1alpha1` 与 `v1alpha2`，后者是存储版本，`pkg/apis/serving/v1alpha2/llm_inference_service_types.go`）面向 LLM 并内置 llm-d 的架构；llm-d v0.9.0 是 vLLM 与 Kubernetes 社区共同推动的 LLM Serving 栈；KubeRay 的 `RayService` 把 Ray Serve 放到 Kubernetes 上；KEDA v2.20.2 的 `ScaledObject`（`apis/keda/v1alpha1/scaledobject_types.go`，`triggers` 字段接 Prometheus scaler）按引擎指标扩缩容。
-- **网关层**（[《模型网关与多租户》](/model-gateway-multi-tenancy-and-quota.html)）：请求的路由与治理。Gateway API Inference Extension v1.6.1 的 `InferencePool`（`inference.networking.k8s.io/v1`，`api/v1/inferencepool_types.go`，`EndpointPickerRef` 字段指向 EPP）替代 Service 作为 `HTTPRoute` 的后端；Endpoint Picker（EPP）在 v1.6.0 已迁出到 llm-d-router v0.10.0（`cmd/epp`、`pkg/epp`），按每个副本的队列、KV cache 使用率与已加载的 LoRA 选目标；`InferenceObjective` 在 llm-d-router 的 `apix/v1alpha2` 表达请求优先级。多租户、配额、灰度建立在这个网关之上。
-- **可观测与成本层**（[《可观测、成本与 FinOps》](/ai-platform-observability-cost-and-finops.html)）：DCGM Exporter 4.6.0-4.8.3 的硬件指标（`etc/default-counters.csv` 里的 `DCGM_FI_DEV_GPU_UTIL`、`DCGM_FI_DEV_FB_USED`；`DCGM_FI_PROF_SM_ACTIVE` 在同一文件中默认注释掉，需要打开）、引擎的 `vllm:*` 指标、网关的 token 计数，三层拼成从硬件到请求的链条；OpenCost v1.121.2（`pkg/costmodel` 的 allocation 逻辑含 GPU 字段）按 label 把 GPU 成本分摊到团队与模型。
+- **网关层**（[《模型网关与多租户》](/model-gateway-multi-tenancy-and-quota.html)）：请求的路由与治理。Gateway API Inference Extension v1.6.1 的 `InferencePool`（`inference.networking.k8s.io/v1`，`api/v1/inferencepool_types.go`，`EndpointPickerRef` 字段指向 EPP）替代 Service 作为 `HTTPRoute` 的后端；Endpoint Picker（EPP）的实现在 llm-d-router v0.10.0（`cmd/epp`、`pkg/epp`），按每个副本的队列、KV cache 使用率与已加载的 LoRA 选目标；`InferenceObjective` 在 llm-d-router 的 `apix/v1alpha2` 表达请求优先级。多租户、配额、灰度建立在这个网关之上。
+
+可观测与成本不属于其中任何一层，它读两层的数（[《可观测、成本与 FinOps》](/ai-platform-observability-cost-and-finops.html)）：DCGM Exporter 4.6.0-4.8.3 的硬件指标（`etc/default-counters.csv` 里的 `DCGM_FI_DEV_GPU_UTIL`、`DCGM_FI_DEV_FB_USED`；`DCGM_FI_PROF_SM_ACTIVE` 在同一文件中默认注释掉，需要打开）、引擎的 `vllm:*` 指标、网关的 token 计数，三处拼成从硬件到请求的链条；OpenCost v1.121.2（`pkg/costmodel` 的 allocation 逻辑含 GPU 字段）按 label 把 GPU 成本分摊到团队与模型。
 
 ### 3. 两层之间的接口
 
@@ -499,7 +500,7 @@ Table: 原生 Kubernetes 的三种空缺
 
 - **资源请求**：交付层用 K8s 的资源语言（nvidia.com/gpu: 2、nodeSelector、ResourceClaim）向资源层要卡；资源层不解释用途
 - **Pod 组抽象**：LeaderWorkerSet / JobSet 定义"哪些 Pod 是一组"，调度层（Kueue / Volcano）据此做 gang；两层共用这个概念
-- **指标**：DCGM（资源层产出）与 vllm:*（引擎产出）在可观测层汇合；成本分摊要同时用到"谁占了卡"与"谁发了请求"
+- **指标**：DCGM（资源层产出）与 vllm:*（引擎产出）在可观测与成本这一处汇合；成本分摊要同时用到"谁占了卡"与"谁发了请求"
 
 训练任务只走资源层：`TrainJob` 提交、Kueue 准入、Pod 起来、跑完释放，交付层的[《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html)和[《模型网关与多租户》](/model-gateway-multi-tenancy-and-quota.html)对它几乎没有内容，与它有关的只有[《可观测、成本与 FinOps》](/ai-platform-observability-cost-and-finops.html)的任务级可观测与成本。推理服务两层都走：先由资源层给出 Pod，再由交付层包装成服务。这也是总纲把全系列画成两条路径的原因：一条是训练作业从提交到跑起来，一条是推理请求从进门到计费。
 
@@ -552,7 +553,7 @@ sequenceDiagram
 | Serving | LeaderWorkerSet v0.10.0 | 缺概念：多 Pod 一副本 | 跨节点 TP / PP 副本；PD 分离 | [《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html) |
 | ^^ | KServe v0.20.0 | 缺概念：推理服务对象 | InferenceService / LLMInferenceService | [《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html) |
 | ^^ | llm-d v0.9.0 | 缺概念：LLM Serving 栈 | PD 分离、KV 感知路由的整体方案 | [《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html)<br/>[《模型网关与多租户》](/model-gateway-multi-tenancy-and-quota.html) |
-| ^^ | KEDA v2.20.2 | 缺信号：按引擎指标扩缩 | `vllm:num_requests_waiting` 驱动扩容 | [《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html) |
+| ^^ | KEDA v2.20.2 | 缺信号：按引擎指标扩缩 | `vllm:num_requests_running` 等引擎指标驱动扩容 | [《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html) |
 | 网关 | Gateway API Inference Extension v1.6.1 | 缺概念：InferencePool | 副本不可互换的后端集合 | [《模型网关与多租户》](/model-gateway-multi-tenancy-and-quota.html) |
 | ^^ | llm-d-router v0.10.0（EPP） | 缺信号：按副本状态选后端 | KV cache / 队列 / LoRA 感知路由 | [《模型网关与多租户》](/model-gateway-multi-tenancy-and-quota.html) |
 | 可观测 | DCGM Exporter 4.6.0-4.8.3 | 缺信号：硬件指标 | 分配率 vs 使用率 | [《可观测、成本与 FinOps》](/ai-platform-observability-cost-and-finops.html) |
@@ -566,7 +567,7 @@ Table: 组件全景图按层落位
 
 Slurm 与 Ray 经常被问到"它们在这张图上哪里"。它们不是图上的一层，而是**资源层调度部分的替代实现**——所以叫同位替代。
 
-**Slurm** 是 HPC 集群二十年的标准答案。`sbatch` 提交、partition 是队列、GRES 表达 GPU、`--exclusive` 独占节点、backfill 调度填空隙、拓扑插件按交换机层级放任务——第二章训练任务的全部需求它都原生满足，gang 是它的默认语义而非扩展。它的短板恰好是推理侧：没有 Service、没有滚动升级、没有自动扩缩容、容器化是后来加的。HPC 出身的训练团队选 Slurm 是自然的，问题出在同一个集群还要跑推理服务的时候。Slinky 项目的 slurm-operator v1.2.2（`api/v1beta1` 的 `Controller`、`NodeSet`、`LoginSet` 等 CRD）把 Slurm 的控制面与计算节点作为 Kubernetes 对象来运行，是两个世界的一种桥接方式；[《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)会把它与 Kueue、Volcano 放在同一个核心问题下对照。
+**Slurm** 是 HPC 集群二十年的标准答案。`sbatch` 提交、partition 是队列、GRES 表达 GPU、`--exclusive` 独占节点、backfill 调度填空隙、拓扑插件按交换机层级放任务——第二章训练任务的全部需求它都原生满足，gang 是它的默认语义而非扩展。它的短板恰好是推理侧：没有 Service、没有滚动升级、没有自动扩缩容，容器也不是它的原生单位。HPC 出身的训练团队选 Slurm 是自然的，问题出在同一个集群还要跑推理服务的时候。Slinky 项目的 slurm-operator v1.2.2（`api/v1beta1` 的 `Controller`、`NodeSet`、`LoginSet` 等 CRD）把 Slurm 的控制面与计算节点作为 Kubernetes 对象来运行，是两个世界的一种桥接方式；[《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)会把它与 Kueue、Volcano 放在同一个核心问题下对照。
 
 **Ray** 是另一个方向：它自己有调度器（placement group、资源标签、actor），自己管进程组，自己做弹性。Ray Train 跑训练、Ray Serve 跑推理，都在 Ray 的抽象里。放到 Kubernetes 上，KubeRay v1.7.0 的 `RayCluster` / `RayJob` / `RayService`（`ray-operator/apis/ray/v1` 的 `RayClusterSpec` 等）申请节点级资源，Ray 在拿到的节点里再做细粒度调度——**两层调度器**。它适合 Python 逻辑重、多阶段流水线的场景；代价是 Ray 拿到的资源在 Kubernetes 看来已经"用掉了"，两层之间的利用率信息不通。
 
@@ -602,13 +603,13 @@ Slurm 与 Ray 经常被问到"它们在这张图上哪里"。它们不是图上�
 
 Table: 训练任务的需求与原生 K8s 能否满足
 
-15 条里原生完全满足的只有第 13 条。第 1、2、3、7、11、12 条是"接口有、能力缺"——Kubernetes 提供了字段，但字段背后的东西（设备上报、节点标签、存储带宽）要平台补。其余 8 条是模型层面的缺失，集中在调度（4–9）与网络（10）。
+15 条里原生完全满足的只有第 13 条。第 1、2、3、7、11、12 条是"接口有、能力缺"——Kubernetes 提供了字段，但字段背后的东西（设备上报、节点标签、存储带宽）要平台补。其余 8 条是模型层面的缺失，集中在调度（4–6、8、9）与网络（10）。
 
 ### 2. TP=2、副本数动态变化的推理服务
 
 设定：
 
-- 一个 30B 级模型，bf16 权重约 60 GB，TP=2 放在两张 80 GB 卡上；
+- 一个 30B 级模型，bf16 权重约 60 GB，TP=2 放在两张 80 GB 卡上（单卡放下权重后 KV cache 只剩十几 GB）；
 - 白天 6 个副本、夜间 1 个；
 - 同一模型名下要灰度一个 FP8 版本；
 - 两个租户各有 TPM 配额。
@@ -618,11 +619,11 @@ Table: 训练任务的需求与原生 K8s 能否满足
 | 1 | 每副本一个 Pod、2 张卡、同节点、最好 NVLink 相连 | 部分：2 张卡能请求；是否 NVLink 相连取决于插件的分配策略 | [《容器里的 GPU》](/gpu-in-containers-driver-cuda-device-plugin.html)<br/>[《GPU 共享与切分》](/gpu-sharing-and-partitioning-mig-mps-hami.html) |
 | 2 | 显存独占：这 2 张卡上不能有别的进程 | 是（整卡分配时）；一旦切分共享，隔离由切分方案决定 | [《GPU 共享与切分》](/gpu-sharing-and-partitioning-mig-mps-hami.html) |
 | 3 | 小流量时段该模型用不满 2 张 80 GB 卡，想让别人用剩余部分 | 否：device plugin 不能把一张卡的一部分给别人 | [《GPU 共享与切分》](/gpu-sharing-and-partitioning-mig-mps-hami.html) |
-| 4 | 副本数按 `vllm:num_requests_waiting` 扩缩 | 否：HPA 默认只看 CPU / 内存；自定义指标要自建管线 | [《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html) |
+| 4 | 副本数按引擎指标（`vllm:num_requests_running`、`vllm:num_requests_waiting`）扩缩 | 否：HPA 默认只看 CPU / 内存；自定义指标要自建管线 | [《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html) |
 | 5 | 高峰前提前扩容（一个副本就绪要 5 分钟以上） | 否：HPA 是反应式的；需要预测或低阈值策略 | [《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html) |
 | 6 | 夜间缩到 1 甚至 0，且第一个请求能接受几分钟冷启动 | 部分：缩到 1 可以；缩到 0 要 `HPAScaleToZero`（v1.37 beta）且只认 Object / External 指标，管线仍要自建 | [《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html) |
 | 7 | 就绪探针等到权重加载与预热完成 | 是：`readinessProbe` 打引擎的 `/health` | [《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html) |
-| 8 | 扩容时 6 个 Pod 并发读同一份 60 GB 权重 | 接口是；带宽否 | [《存储与 checkpoint I/O》](/storage-and-checkpoint-io.html) |
+| 8 | 从 1 个副本扩到 6 个时，5 个新 Pod 并发读同一份 60 GB 权重 | 接口是；带宽否 | [《存储与 checkpoint I/O》](/storage-and-checkpoint-io.html) |
 | 9 | 滚动升级时等在途流式请求完成再终止旧副本 | 部分：`terminationGracePeriodSeconds` + `preStop`；引擎要配合 drain | [《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html) |
 | 10 | 请求不轮询：按每副本的 KV cache 使用率与队列长度选副本 | 否：Service 是轮询 / 随机；不知道副本状态 | [《模型网关与多租户》](/model-gateway-multi-tenancy-and-quota.html) |
 | 11 | 同前缀请求去同一副本（prefix cache 命中） | 否：Service 无会话亲和到内容 | [《模型网关与多租户》](/model-gateway-multi-tenancy-and-quota.html) |
@@ -633,11 +634,11 @@ Table: 训练任务的需求与原生 K8s 能否满足
 
 Table: 推理服务的需求与原生 K8s 能否满足
 
-15 条里原生满足的是第 2（整卡时）、第 7 两条，"接口有、能力缺"的是第 1、6、8、9、13 条，其余 8 条是模型层面的缺失，集中在扩缩容（4–6）与路由（10–14）。
+15 条里原生满足的是第 2（整卡时）、第 7 两条，"接口有、能力缺"的是第 1、6、8、9、13 条，其余 8 条是模型层面的缺失，集中在扩缩容（4、5）与路由（10–12、14）。
 
 ### 3. 哪几条是原生满足不了的
 
-两张表合起来，原生 Kubernetes **模型层面**满足不了的需求可以归为五组，最后一列是补缺的篇：
+两张表合起来，原生 Kubernetes 不能完全满足的需求（"接口有、能力缺"的和模型层面缺失的都算）可以归为五组，最后一列是补缺的篇：
 
 | 组 | 训练表 | 推理表 | 机制 | 篇 |
 | --- | --- | --- | --- | --- |
@@ -645,7 +646,7 @@ Table: 推理服务的需求与原生 K8s 能否满足
 | 没有"一组 Pod"：无 gang、无组级重启 | 4、7、8 | — | Kueue / Volcano<br/>TrainJob<br/>LWS | [《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)<br/>[《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html) |
 | 没有队列、配额借用、拓扑与抢占策略 | 5、6、9 | — | ClusterQueue / cohort / TAS；PodGroup | [《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html) |
 | 一张网卡；存储只有接口没有规划 | 10、11、12 | 8 | Multus + RDMA plugin；CSI 与存储选型 | [《RDMA 进容器》](/rdma-networking-in-containers.html)<br/>[《存储与 checkpoint I/O》](/storage-and-checkpoint-io.html) |
-| 交付信号缺失：扩缩容、路由、租户、成本 | 14、15 | 4–6、10–15 | KEDA<br/>InferencePool + EPP<br/>DCGM + OpenCost | [《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html)<br/>[《模型网关与多租户》](/model-gateway-multi-tenancy-and-quota.html)<br/>[《可观测、成本与 FinOps》](/ai-platform-observability-cost-and-finops.html) |
+| 交付信号缺失：扩缩容、升级、路由、租户、成本 | 14、15 | 4–6、9–15 | KEDA<br/>InferencePool + EPP<br/>DCGM + OpenCost | [《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html)<br/>[《模型网关与多租户》](/model-gateway-multi-tenancy-and-quota.html)<br/>[《可观测、成本与 FinOps》](/ai-platform-observability-cost-and-finops.html) |
 
 Table: 原生满足不了的五组需求
 
@@ -655,7 +656,7 @@ Table: 原生满足不了的五组需求
 
 ## 八、全系列术语表
 
-后续八篇会反复使用下面这些词，各篇的总览会复述用到的部分：
+后续八篇会反复使用下面这些平台对象和度量的名字，各篇的总览会复述用到的部分。TP、NCCL、RDMA、DCGM 这类缩写的全称与读法在[总纲的缩写表](/ai-platform-engineering.html#glossary)里：
 
 | 术语 | 含义 | 首次展开 |
 | --- | --- | --- |
@@ -767,7 +768,7 @@ gpu-worker       3    每台 1 张 NVIDIA GPU（云上单卡按需实例即可�
 - 《GPU 共享与切分》的 MIG 部分：需要 A100 或 H100；没有则只做 HAMi 与时间片
 - 《RDMA 进容器》：需要 IB 或 RoCE 网卡的实例；没有则用 host network 做配置走读
 
-Kubernetes 版本：v1.37.0（DRA 的 resource.k8s.io/v1 已 GA；《容器里的 GPU》会用到）
+Kubernetes 版本：v1.37.0（DRA 的 resource.k8s.io/v1 是 GA 版本；《容器里的 GPU》会用到）
 容器运行时：containerd（《容器里的 GPU》里 Container Toolkit 与 CDI 的配置以它为准）
 CNI：任意（Calico / Cilium / Flannel）；《RDMA 进容器》加 Multus 时保留它作为默认网络
 
@@ -868,7 +869,7 @@ kubectl delete -f probes/pending-gpu-pod.yaml
 - 推理副本有三种形态（单卡、单 Pod 多卡、多 Pod 一副本），prefill 计算密集、decode 显存带宽密集。显存是硬约束——权重加 KV cache 不能超卖；扩容以分钟计，主项是权重加载；负载信号在引擎内部：`vllm:num_requests_waiting`、`vllm:kv_cache_usage_perc`、`vllm:time_to_first_token_seconds`、`vllm:inter_token_latency_seconds`。
 - 两类负载的需求在独占 vs 共享、拓扑 vs 弹性、批处理 vs 长驻三处直接冲突；共同点是都要"多 Pod 一个单位"、都要 GPU 有属性、成本都落到 GPU 时间。
 - 原生 Kubernetes 的空缺分三种：缺一个插件（GPU 与 RDMA 设备不被识别）、缺一个概念（一组 Pod、设备属性、队列与配额、多 Pod 副本）、缺一个信号（引擎指标驱动的扩缩容、路由、成本）。kube-scheduler 逐 Pod 调度，`noderesources/fit.go` 的 `Fits()` 只把 `nvidia.com/gpu` 当整数比较；device plugin 的 `ListAndWatch` / `Allocate` 只能上报计数。
-- 平台分两层：资源层（设备、切分、调度、网络、存储）把裸节点变成能跑的 Pod；交付层（Serving、网关、可观测）把 Pod 变成有 SLA 与账单的服务。分界线是"Pod 能跑了"；两层通过资源请求、Pod 组抽象、指标三样东西耦合。训练只走资源层，推理两层都走。
+- 平台分两层：资源层（设备、切分、调度、网络、存储）把裸节点变成能跑的 Pod；交付层（Serving、网关）把 Pod 变成有 SLA 与配额的服务；可观测与成本读两层的数，出利用率和账单。分界线是"Pod 能跑了"；两层通过资源请求、Pod 组抽象、指标三样东西耦合。训练只走资源层，推理两层都走。
 - Slurm 与 Ray 是资源层调度部分的同位替代：Slurm 原生满足训练的全部需求但缺推理侧；Ray 自带调度器与 Serve，放到 Kubernetes 上是两层调度。
 - 核心问题的两张表：32 卡训练任务 15 条需求中原生完全满足 1 条，模型层面缺失集中在调度（gang、拓扑、配额、组级重启、抢占策略）与网络（RDMA）；TP=2 推理服务 15 条中原生满足 2 条，缺失集中在扩缩容（指标、提前、缩零）与路由（副本状态、model 字段、租户配额）。两者唯一共同的空缺是"GPU 是不透明整数"。
 - 平台每叠一层的代价：版本契约的层数、对象模型翻倍、信号延迟叠加。单团队固定负载、只有小模型固定副本、或能接受托管黑盒时，不该上这一层。
@@ -906,15 +907,15 @@ Table: 本篇涉及的源码与 CRD 位置
 
    <details markdown="1"><summary>答案</summary>
 
-   凑不齐 32 卡时已起的 Pod 空转等 rendezvous、超时后重建、再等——活锁；两个大任务各占一半互相卡死。因为决定“要么全起要么都不起”只能在调度 / 准入层做，Pod 已经起了再重试只是重复占卡。
+   凑不齐 4 个节点时，已起的 Pod 占着卡在 rendezvous 里等；两个大任务各占一部分节点，都不释放、都凑不齐——死锁。因为决定“要么全起要么都不起”只能在调度 / 准入层做，Pod 已经起了再重试只是重复占卡。
 
    </details>
 
-2. `torchrun` 给每个进程注入哪四个环境变量？agent 发现一个 worker 失败时默认做什么？
+2. `torchrun` 给每个进程注入的环境变量里，平台关心哪五个？agent 发现一个 worker 失败时默认做什么？
 
    <details markdown="1"><summary>答案</summary>
 
-   `MASTER_ADDR` / `MASTER_PORT` / `WORLD_SIZE` / `RANK`（加 `LOCAL_RANK`）；`SimpleElasticAgent._invoke_run()` 让整组 worker 重启（任一失败其余在集合通信上卡住，单独重启一个没用）；agent 本身或节点消失则交给平台决定是任务失败还是补节点。
+   `MASTER_ADDR` / `MASTER_PORT` / `WORLD_SIZE` / `RANK` / `LOCAL_RANK`；`SimpleElasticAgent._invoke_run()` 让整组 worker 重启（任一失败其余在集合通信上卡住，单独重启一个没用）；agent 本身或节点消失则交给平台决定是任务失败还是补节点。
 
    </details>
 
@@ -922,7 +923,7 @@ Table: 本篇涉及的源码与 CRD 位置
 
    <details markdown="1"><summary>答案</summary>
 
-   调度 + 拉镜像 + 从对象存储加载几十 GB 权重 + 引擎初始化（profile、CUDA graph 捕获），8 分钟量级；所以不能等 GPU 利用率高了再扩——要用引擎内部的领先指标（`num_requests_waiting`、`kv_cache_usage_perc`、TTFT）并提前触发。
+   调度 + 拉镜像 + 把权重读进显存（70B 约 140 GB）+ 引擎初始化（profile、CUDA graph 捕获），常见 5–10 分钟；所以不能等 GPU 利用率高了再扩——要用引擎内部的领先指标（`num_requests_running`、`kv_cache_usage_perc`）并提前触发，`num_requests_waiting` 只做兜底。
 
    </details>
 
@@ -938,7 +939,7 @@ Table: 本篇涉及的源码与 CRD 位置
 
    <details markdown="1"><summary>答案</summary>
 
-   分界线是“Pod 能跑了”：资源层管设备、调度、切分、网络存储；交付层管 Serving、网关、可观测与账单。训练只走资源层，推理两层都走。单团队固定负载、只有小模型固定副本、或能接受托管黑盒时，多叠一层的版本契约与信号延迟不值。
+   分界线是“Pod 能跑了”：资源层管设备、切分、调度、网络、存储；交付层管 Serving 与网关；可观测与成本读两层的数。训练只走资源层，推理两层都走。单团队固定负载、只有小模型固定副本、或能接受托管黑盒时，多叠一层的版本契约与信号延迟不值。
 
    </details>
 
@@ -950,4 +951,4 @@ Table: 本篇涉及的源码与 CRD 位置
 
    </details>
 
-[^q0]: **训练任务（4 节点 32 卡）**约 15 条需求：整数个 GPU 且每进程一张，按每节点一个 Pod 部署；4 个 Pod（32 个进程）要么同时起、要么都不起（gang）——`torchrun` 的 rendezvous 等不齐就超时重建、活锁；节点间 RDMA 且拓扑相近；组级重启；队列与配额、抢占策略；周期性突发顺序写（checkpoint）与持续小块随机读。原生 Kubernetes 完全满足的只有 1 条——kube-scheduler 逐 Pod 决策，`Fits()` 只把 `nvidia.com/gpu` 当整数比较，device plugin 只能上报计数，没有 Pod 组、没有设备属性、没有队列、RDMA 设备不被识别（[第二章](#二训练任务的形态与需求)、[第五章](#五原生-kubernetes-的假设与空缺)）。**推理服务（TP=2、副本数动态）**：多 Pod 一副本的副本抽象；显存是硬约束不能超卖；扩容以分钟计、要按引擎内部指标提前扩（`vllm:num_requests_waiting`、`vllm:kv_cache_usage_perc`、TTFT、ITL）；按副本状态与 model 字段路由、租户配额、缩到零；原生满足 2 条，缺失集中在扩缩容信号与路由（[第三章](#三推理服务的形态与需求)）。**空缺分三种**：缺插件（GPU / RDMA 设备）、缺概念（Pod 组、设备属性、队列配额、多 Pod 副本）、缺信号（引擎指标驱动的扩缩容、路由、成本）；唯一共同的空缺是「GPU 是不透明整数」。平台由此分两层——资源层把裸节点变成能跑的 Pod，交付层把 Pod 变成有 SLA 与账单的服务；训练只走资源层，推理两层都走（[第四章](#四两组矛盾的需求)、[第六章](#六平台的两层拆分)、[第七章](#七核心问题两张需求表)）。
+[^q0]: **训练任务（4 节点 32 卡）**约 15 条需求：整数个 GPU 且每进程一张，按每节点一个 Pod 部署；4 个 Pod（32 个进程）要么同时起、要么都不起（gang）——`torchrun` 的 rendezvous 等不齐，已起的 Pod 就占着卡等，两个这样的任务互相卡住就是死锁；节点间 RDMA 且拓扑相近；组级重启；队列与配额、抢占策略；周期性突发顺序写（checkpoint）与持续小块随机读。原生 Kubernetes 完全满足的只有 1 条——kube-scheduler 逐 Pod 决策，`Fits()` 只把 `nvidia.com/gpu` 当整数比较，device plugin 只能上报计数，没有 Pod 组、没有设备属性、没有队列、RDMA 设备不被识别（[第二章](#二训练任务的形态与需求)、[第五章](#五原生-kubernetes-的假设与空缺)）。**推理服务（TP=2、副本数动态）**：每个副本一个 Pod、2 张卡，最好在 NVLink 相连的一对上；显存是硬约束不能超卖；扩容以分钟计、要按引擎内部指标提前扩（`vllm:num_requests_running`、`vllm:kv_cache_usage_perc` 领先，`vllm:num_requests_waiting` 兜底）；按副本状态与 model 字段路由、租户配额、缩到零；原生满足 2 条，缺失集中在扩缩容信号与路由（[第三章](#三推理服务的形态与需求)）。**空缺分三种**：缺插件（GPU / RDMA 设备）、缺概念（Pod 组、设备属性、队列配额、多 Pod 副本）、缺信号（引擎指标驱动的扩缩容、路由、成本）；唯一共同的空缺是「GPU 是不透明整数」。平台由此分两层——资源层把裸节点变成能跑的 Pod，交付层把 Pod 变成有 SLA 与账单的服务；训练只走资源层，推理两层都走（[第四章](#四两组矛盾的需求)、[第六章](#六平台的两层拆分)、[第七章](#七核心问题两张需求表)）。

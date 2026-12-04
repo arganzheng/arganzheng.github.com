@@ -24,22 +24,26 @@ flowchart TB
     P1["<b>01 引擎的需求清单与整体架构</b><br/>K8s 的四个假设被 AI 负载逐条违背"]
     subgraph RES["资源层：引擎之下"]
         direction TB
-        P2["<b>02 容器里的 GPU</b><br/>• 驱动<br/>• CUDA<br/>• device plugin"] --> P3["<b>03 GPU 共享与切分</b><br/>• MIG<br/>• 时间片<br/>• HAMi"]
-        P2 --> P4["<b>04 AI 任务调度</b><br/>• gang<br/>• 队列<br/>• 拓扑感知"]
-        P2 --> P5["<b>05 RDMA 进容器</b><br/>• 第二张网卡<br/>• GPUDirect RDMA"]
-        P2 --> P6["<b>06 存储与 checkpoint I/O</b><br/>• 写入带宽<br/>• 权重分发"]
+        P2["<b>02 容器里的 GPU</b><br/>• 驱动<br/>• CUDA<br/>• device plugin"]
+        P3["<b>03 GPU 共享与切分</b><br/>• MIG<br/>• 时间片<br/>• HAMi"]
+        P4["<b>04 AI 任务调度</b><br/>• gang<br/>• 队列<br/>• 拓扑感知"]
+        P5["<b>05 RDMA 进容器</b><br/>• 第二张网卡<br/>• GPUDirect RDMA"]
+        P6["<b>06 存储与 checkpoint I/O</b><br/>• 写入带宽<br/>• 权重分发"]
+        P2 --> P3
+        P2 --> P4
+        P2 --> P5
+        P2 --> P6
     end
     subgraph DEL["交付层：引擎之外"]
         direction TB
-        P7["<b>07 Serving 平台</b><br/>InferenceService → llm-d"] --> P8["08 模型网关与多租户"]
+        P7["<b>07 Serving 平台</b><br/>• InferenceService<br/>• LWS<br/>• 扩缩容"] --> P8["<b>08 模型网关与多租户</b><br/>• 路由<br/>• 配额<br/>• 灰度"]
     end
-    P9["<b>09 可观测、成本与 FinOps</b><br/>读两层的数，算两层的账"]
+    P9["<b>09 可观测、成本与 FinOps</b><br/>• 四层指标<br/>• 分配率与有效利用率<br/>• 账单"]
     P1 --> P2
     P1 --> P7
     P3 & P6 -. "推理服务也跑在这些资源上" .-> P7
-    P4 -. "分配与排队的数" .-> P9
-    P8 -. "引擎与网关的数" .-> P9
-
+    RES -. "分配与排队的数" .-> P9
+    DEL -. "引擎与网关的数" .-> P9
 ```
 
 ## 一、总览：系列回答的问题与主线
@@ -49,12 +53,12 @@ flowchart TB
 | 篇 | 回答的问题 | 一句话结论 | 必记的数字 / 公式 |
 |---|---|---|---|
 | [《引擎的需求清单与平台的整体架构》](/ai-platform-engine-requirements-and-architecture.html) | 32 卡训练任务与 TP=2 推理服务各列一张需求表，哪几条原生 Kubernetes 满足不了？ | 空缺分缺插件、缺概念、缺信号三种<br/>训练卡在调度与网络，推理卡在扩缩容与路由，唯一共同的空缺是"GPU 是不透明整数"<br/>平台分资源层与交付层，分界线是"Pod 能跑了" | 训练 15 条原生满足 1 条、推理 15 条满足 2 条<br/>80 GB 卡 × 0.92：7B 权重 14 GB → KV 约 60 GB，30B 权重 60 GB → KV 约 14 GB<br/>扩容一个副本 5–10 分钟 |
-| [《容器里的 GPU》](/gpu-in-containers-driver-cuda-device-plugin.html) | 驱动 580 + CUDA 13.1 镜像 + 调用 13.1 新 API 能跑吗？驱动 570 呢？ | 四层栈、三条规则：向后兼容无条件<br/>minor version 同大版本内旧驱动跑新 Toolkit（新驱动 API 与 PTX JIT 除外）<br/>forward 跨大版本只有数据中心 GPU + cuda-compat 包 | 基线 12.x ≥ 525.60.13、13.x ≥ 580.65.06<br/>错误码 35 / 36 / 222<br/>device plugin 只计数、无属性、不跨 Pod 共享<br/>DRA `resource.k8s.io/v1` 自 1.34 GA<br/>10 GB 镜像冷拉 2–3 分钟 |
-| [《GPU 共享与切分》](/gpu-sharing-and-partitioning-mig-mps-hami.html) | 同一张 A100 跑三个小模型：MIG `3g.20gb × 2`、HAMi 切三份、时间片三副本——隔离、吞吐、故障域各怎样？ | 四档取舍都是"device plugin 把一张卡复制成 N 个逻辑设备"的不同底座<br/>时间片无隔离、HAMi 软件隔离但故障域整卡、MIG 连 Xid 都隔离但几何刚性<br/>训练不切 | A100 7 个计算 slice、8 个显存 slice，`3g.20gb × 2` 只能放两个服务<br/>`3g.20gb` = 3/7 算力 + 4/8 带宽<br/>HAMi `deviceSplitCount` 默认 10<br/>时间片下 OOM 会蔓延 |
-| [《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html) | A、B 各 16 卡配额，A 提交 32 卡任务，B 空闲——Volcano、Kueue、Slurm 里各会怎样？ | Volcano 在 Pod 之后做节点级 gang，Kueue 在 Pod 之前做配额级 gang；默认值下 Volcano 与 Kueue 借了不还、Slurm 不借 | `guarantee ≤ deserved ≤ capability`<br/>`nominalQuota` / `borrowingLimit` / `lendingLimit` + 三个抢占开关<br/>抢占代价 $$N_{gpu} \times (T_{since\_ckpt} + T_{restart})$$<br/>30/32 死锁 |
+| [《容器里的 GPU》](/gpu-in-containers-driver-cuda-device-plugin.html) | 驱动 580 + CUDA 13.1 镜像 + 调用 13.1 新 API 能跑吗？驱动 570 呢？ | 四层栈、三条规则：向后兼容无条件<br/>minor version 同大版本内旧驱动跑新 Toolkit（新驱动 API 与 PTX JIT 除外）<br/>forward 跨大版本只有数据中心 GPU + cuda-compat 包 | 基线 12.x ≥ 525.60.13、13.x ≥ 580.65.06<br/>错误码 35 / 36 / 222<br/>device plugin 只计数、无属性、不跨 Pod 共享<br/>DRA `resource.k8s.io/v1` 是 GA<br/>10 GB 镜像冷拉 1–2 分钟 |
+| [《GPU 共享与切分》](/gpu-sharing-and-partitioning-mig-mps-hami.html) | 同一张 A100 40 GB 跑三个小模型：MIG `3g.20gb × 2`、HAMi 切三份、时间片三副本——隔离、吞吐、故障域各怎样？ | 四层共享（不隔离、时间片、MPS、MIG）加 HAMi，K8s 侧都是让一张卡上报成 N 个逻辑设备<br/>时间片无隔离、HAMi 软件隔离但故障域整卡、MIG 连 Xid 都隔离但几何刚性<br/>训练不切 | A100 7 个计算 slice、8 个显存 slice，`3g.20gb × 2` 只能放两个服务<br/>`3g.20gb` = 3/7 算力 + 4/8 带宽<br/>HAMi `deviceSplitCount` 默认 10<br/>时间片下 OOM 会蔓延 |
+| [《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html) | A、B 各 16 卡配额，A 提交 32 卡任务，B 空闲——Volcano、Kueue、Slurm 里各会怎样？ | Volcano 在 Pod 之后做节点级 gang，Kueue 在 Pod 之前做配额级 gang；默认值下 Volcano 与 Kueue 借了不还、Slurm 不借 | `guarantee ≤ deserved ≤ capability`<br/>`nominalQuota` / `borrowingLimit` / `lendingLimit` + 三个抢占开关<br/>抢占代价 $$N_{gpu} \times (T_{since\_ckpt} + T_{restart})$$<br/>4 个 Pod 起了 3 个就是死锁，占着 24 张卡 |
 | [《RDMA 进容器》](/rdma-networking-in-containers.html) | 容器里 `nccl-tests` 只有裸机三分之一——Pod 网络、device plugin、NCCL 环境变量三层各可能错在哪？ | NCCL 找不到 RDMA 就静默回落 Socket，缺任何一项都不报错；Multus 给第二张网卡、RDMA device plugin 给 `/dev/infiniband`、`IPC_LOCK` 与 peermem / DMA-BUF 给 GDR | `NCCL_NET_GDR_LEVEL` 默认 `PXB`<br/>日志 `NET/IB : No device found.` → `Using network Socket`<br/>`distance N > 5` 时 GDR 被关掉 |
-| [《存储与 checkpoint I/O》](/storage-and-checkpoint-io.html) | 64 卡任务状态约 1 TB、30 分钟写一次、停顿不超过 1 分钟——要多少聚合写带宽？分片与异步各改变哪个数字、代价是什么？ | 同步写按峰值要聚合带宽；分片让每个 rank 写自己那份，异步把停顿变成 D2H 拷贝、把带宽需求降一个量级<br/>数据集、checkpoint、权重三类负载画像不同，CSI 只是接口 | 14 字节/参数 → 70B ≈ 1 TB<br/>30 分钟一次、1 分钟写完 → 16.7 GB/s 聚合、2.1 GB/s 每节点、260 MB/s 每 rank<br/>异步 → 0.56 GB/s，代价每节点约 125 GB pinned 内存 |
-| [《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html) | TP=4 的 70B 服务晚高峰 2 → 6 副本、就绪 8 分钟——指标、阈值、提前多久？ | CPU 无意义<br/>领先指标 `num_requests_running` / `kv_cache_usage_perc`，`waiting` 只兜底<br/>纯反应式阈值 = 峰值过配<br/>可预测的高峰用 cron 提前 | 阈值 36/副本（饱和点 64 的 56%）→ 峰值 10 副本而非 6<br/>cron 提前 12 分钟 + running 56 + waiting 4 + 缩容 15 分钟窗口 ≈ 5 卡时/天，对比常驻 328 卡时/天<br/>信号延迟约 1 分钟 |
+| [《存储与 checkpoint I/O》](/storage-and-checkpoint-io.html) | 64 卡任务状态约 1 TB、30 分钟写一次、停顿不超过 1 分钟——要多少聚合写带宽？分片与异步各改变哪个数字、代价是什么？ | 同步写按峰值要聚合带宽；分片让每个 rank 写自己那份，异步把停顿变成 D2H 拷贝、把带宽需求从 16.7 降到 0.56 GB/s（留余量取 2–3 GB/s）<br/>数据集、checkpoint、权重三类负载画像不同，CSI 只是接口 | 14 字节/参数 → 70B ≈ 1 TB<br/>30 分钟一次、1 分钟写完 → 16.7 GB/s 聚合、2.1 GB/s 每节点、260 MB/s 每 rank<br/>异步 → 0.56 GB/s，代价每节点约 125 GB pinned 内存 |
+| [《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html) | TP=4 的 70B 服务晚高峰 2 → 6 副本、就绪 8 分钟——指标、阈值、提前多久？ | CPU 无意义<br/>领先指标 `num_requests_running` / `kv_cache_usage_perc`，`waiting` 只兜底<br/>纯反应式阈值 = 峰值过配<br/>可预测的高峰用 cron 提前 | 阈值 36/副本（饱和点 64 的 56%）→ 平时 3 副本而非 2、峰值 10 副本而非 6<br/>cron 提前 12 分钟 + running 56 + waiting 4 + 缩容 15 分钟窗口 ≈ 8 卡时/天，对比常驻 328 卡时/天<br/>信号延迟约 1 分钟 |
 | [《模型网关与多租户》](/model-gateway-multi-tenancy-and-quota.html) | 两租户共用 4 个副本、A 配额是 B 三倍、同时打满——按什么规则排队、排在哪个副本？"配额"是什么？ | 外层按 RPM / TPM / 并发 429，内层 EPP 按 priority 严格优先、同级 round-robin，无按权重公平<br/>选副本与租户无关<br/>配额是 token + 并发 + RPM，GPU 时间只做内部成本 | 64 会话 × 8k 对 4 副本 × 160k：前缀亲和让 TTFT 从 0.5 s 级到几十 ms<br/>预扣 = 输入估算 + min(max_completion_tokens, 上限)<br/>打分权重前缀 3、队列 2、KV 2、LoRA 1<br/>EPP 每 50 ms 抓一次 `/metrics` |
 | [《可观测、成本与 FinOps》](/ai-platform-observability-cost-and-finops.html) | 分配率 85%、`SM_ACTIVE` 35%，50 个点去了哪里？各对应哪篇？ | 四层指标靠 `pod` / `namespace` join<br/>`GPU_UTIL` 只表示"有 kernel 在跑"<br/>$$E \approx A \times U$$<br/>按分配计费让闲置有主 | 50 个点：推理低峰 ~15、dev ~10、通信等待 ~10、排队占位 ~5、checkpoint ~3、冷启动 ~2、测量上限 ~5；每百万 token 成本 U 从 100% 到 40% 贵 2.5 倍（1.39 → 3.47 美元） |
 
@@ -84,7 +88,7 @@ Table: 本文的章节安排
 
 - 训练 15 条需求原生完全满足 1 条（任务结束整体释放）；推理 15 条满足 2 条（整卡时显存独占、readinessProbe）。
 - 80 GB 卡按 0.92 预留 73.6 GB：7B bf16 权重 14 GB → KV 约 60 GB；30B 权重 60 GB → KV 约 14 GB。
-- 扩容一个 70B 副本 5–10 分钟：调度 + 拉镜像（10 GB 级）+ 加载权重（140 GB）+ 初始化 + 预热。
+- 扩容一个 70B 副本 5–10 分钟（《Serving 平台》的例子取 8 分钟）：调度 + 拉镜像（10 GB 级）+ 加载权重（140 GB）+ 初始化 + 预热。
 - 三对矛盾：独占 vs 共享、拓扑 vs 弹性、批处理 vs 长驻；三个共同点：多 Pod 一个单位、GPU 要有属性、成本落到 GPU 时间。
 - 每叠一层的代价：版本契约的层数、对象模型翻倍（一个 `TrainJob` 背后是 JobSet、Job、Pod）、信号延迟叠加。
 
@@ -101,16 +105,16 @@ Table: 本文的章节安排
 - minor version 基线：11.x ≥ 450.80.02、12.x ≥ 525.60.13、13.x ≥ 580.65.06；错误码 35 `InsufficientDriver`、36 `CallRequiresNewerDriver`、222 PTX 工具链不支持。
 - Toolkit v1.20.0 默认 `auto` → jit-cdi；`deviceListStrategy` 四种：`envvar` / `volume-mounts` / `cdi-annotations` / `cdi-cri`。
 - 节点标签三个来源：NFD `pci-10de.present` → Operator `gpu.present` / `gpu.deploy.*` → GFD `gpu.product` / `gpu.memory` / `cuda.driver.major`；标签是字符串，只能 `In` 枚举不能比大小。
-- 10 GB 镜像冷拉 2–3 分钟；多阶段构建 devel → base 去掉 5 GB 以上；千卡任务 125 个节点同时拉 12 GB 镜像是 registry 瞬时约 1.5 TB 出口。
+- 10 GB 镜像冷拉 1–2 分钟，registry 带宽被几十个同时扩容的 Pod 分摊时十分钟也不罕见；对策是统一基底、多阶段构建（devel 编译、base 运行）、预热、P2P 分发。
 - v1.37 的 `DRAExtendedResource` GA 让 `nvidia.com/gpu: 1` 可由 DRA 满足；同节点 device plugin 与 DRA driver 同时上报会重复计数。
 
 **常见误解**："镜像里带上 `libcuda.so` 就不用管节点驱动了"——用户态驱动库必须与内核驱动同版本，`nvidia/cuda` 的 base / runtime / devel 都不含它。另一个："驱动升级是节点级小事"——它要卸载内核模块，节点上所有 GPU 进程先停，对 30 天的训练任务是一次 checkpoint 恢复。
 
 ### 3. GPU 共享与切分：MIG、时间片、MPS 与 HAMi
 
-**核心问题**：同一张 A100 上跑三个小模型的推理服务，用 MIG `3g.20gb` + `3g.20gb`、用 HAMi 按显存切三份、用时间片开三个副本——隔离性、总吞吐、故障影响范围各怎样？哪种方案下一个服务的 OOM 会拖垮另外两个？
+**核心问题**：同一张 A100 40 GB 上跑三个小模型的推理服务，用 MIG `3g.20gb` + `3g.20gb`、用 HAMi 按显存切三份、用时间片开三个副本——隔离性、总吞吐、故障影响范围各怎样？哪种方案下一个服务的 OOM 会拖垮另外两个？
 
-**结论**："安全"有三个含义——显存、算力、故障隔离——四层机制做到的程度完全不同：时间片是驱动层轮转，无任何隔离；MPS 合并 CUDA context，有软显存上限与 SM 比例但只能 1/N 均分、server 是单点、仍标实验性；HAMi 用 `libvgpu.so` 拦截 CUDA 驱动 API，按 MB 的 `gpumem` 与 `gpucores` 节流，OOM 被限制在越界容器内，但不切带宽与 L2、故障域仍是整卡；MIG 是硬件分区，Xid 都隔离在单个 GI 内，代价是几何枚举、改配置要清空 GPU、实例间无 NCCL。K8s 侧全是同一个技巧：device plugin 把一张卡复制成 N 个逻辑设备。切分对引擎的影响由瓶颈决定：decode memory-bound 看显存 slice 比例，prefill compute-bound 看计算 slice 比例；HAMi / MPS 不切带宽，总吞吐通常更高但延迟随邻居波动。时间片下一个服务的 OOM 会拖垮另外两个；题设 `3g.20gb × 2` 用尽 8 个显存 slice，只能放两个服务。决策树：训练不切；有 SLA 的推理用 MIG、要弹性用 HAMi；开发环境用时间片；一个节点池一种策略。
+**结论**："安全"有三个含义——显存、算力、故障隔离——四层机制（不隔离、时间片、MPS、MIG）加上 HAMi 做到的程度完全不同：不隔离与时间片是驱动层轮转，无任何隔离；MPS 合并 CUDA context，有软显存上限与 SM 比例但只能 1/N 均分、server 是单点、仍标实验性；HAMi 在时间片之上用 `libvgpu.so` 拦截 CUDA 驱动 API，按 MB 的 `gpumem` 与 `gpucores` 节流，OOM 被限制在越界容器内，但不切带宽与 L2、故障域仍是整卡；MIG 是硬件分区，Xid 都隔离在单个 GI 内，代价是几何枚举、改配置要清空 GPU、实例间无 NCCL。K8s 侧全是同一个技巧：让一张卡上报成 N 个逻辑设备（时间片与 MPS 由 device plugin 复制 N 份，MIG 每个 GI 上报一个）。切分对引擎的影响由瓶颈决定：decode memory-bound 看显存 slice 比例，prefill compute-bound 看计算 slice 比例；HAMi / MPS 不切带宽，总吞吐通常更高但延迟随邻居波动。时间片下一个服务的 OOM 会拖垮另外两个；题设 `3g.20gb × 2` 用尽 8 个显存 slice，只能放两个服务。决策树：训练不切；有 SLA 的推理用 MIG、要弹性用 HAMi；开发环境用时间片；一个节点池一种策略。
 
 **必记**：
 
@@ -126,7 +130,7 @@ Table: 本文的章节安排
 
 **核心问题**：两个团队各有 16 卡配额，A 提交了一个 32 卡任务，B 的卡空着。Volcano、Kueue、Slurm 里这个任务分别会怎样？借用、抢占、等待各自的配置是什么？
 
-**结论**：kube-scheduler 逐 Pod 决定，32 卡任务调度了 30 个就卡住——已起的 Pod 占着卡等 rendezvous 超时、重建、再等，两个大任务互相卡成活锁；"要么全起要么都不起"只能在调度 / 准入层做。Volcano 换掉调度器：Job → PodGroup（`minMember`）→ Queue，`allocate` 逐个模拟 task、`JobReady` 才 Commit；`guarantee ≤ deserved ≤ capability` 表达保底 / 可借可收 / 上限，`reclaim` 收回超出 `deserved` 的部分，但 gang 插件不允许把 Job 打到 `minMember` 以下，满 gang 任务要靠 v1.15 的 `gangreclaim` 才收得回。Kueue 不换调度器：webhook 置 `suspend=true`，Workload → LocalQueue → ClusterQueue，cohort 内按 `borrowingLimit` / `lendingLimit` 借用，`reclaimWithinCohort` 把整个 Workload 驱逐回队列。差别在介入时机：Volcano 在 Pod 之后做节点级 gang，Kueue 在 Pod 之前做配额级 gang，后者的盲区是节点级放置，TAS 补这一块。拓扑 `hard` 约束换可预期的带宽，代价是等更久。Slurm 默认 `GrpTRES` 硬配额根本不借。
+**结论**：kube-scheduler 逐 Pod 决定，4 个 Pod 的 32 卡任务起了 3 个就卡住——已起的 3 个 Pod 占着 24 张卡等同伴，两个这样的任务各占一部分就是死锁，靠应用重试只是把死锁变成活锁；"要么全起要么都不起"只能在调度 / 准入层做。Volcano 换掉调度器：Job → PodGroup（`minMember`）→ Queue，`allocate` 逐个模拟 task、`JobReady` 才 Commit；`guarantee ≤ deserved ≤ capability` 表达保底 / 可借可收 / 上限，`reclaim` 收回超出 `deserved` 的部分，但 gang 插件不允许把 Job 打到 `minMember` 以下，满 gang 任务要靠 `gangreclaim` action 才收得回。Kueue 不换调度器：webhook 置 `suspend=true`，Workload → LocalQueue → ClusterQueue，cohort 内按 `borrowingLimit` / `lendingLimit` 借用，`reclaimWithinCohort` 把整个 Workload 驱逐回队列。差别在介入时机：Volcano 在 Pod 之后做节点级 gang，Kueue 在 Pod 之前做配额级 gang，后者的盲区是节点级放置，TAS 补这一块。拓扑 `hard` 约束换可预期的带宽，代价是等更久。Slurm 默认 `GrpTRES` 硬配额根本不借。
 
 **必记**：
 
@@ -142,7 +146,7 @@ Table: 本文的章节安排
 
 **核心问题**：一个 8 节点 64 卡的训练任务，`nccl-tests` 在容器里测出的 all_reduce 带宽只有裸机的三分之一。从 Pod 的网络配置、device plugin 的资源分配、NCCL 的环境变量三个层面，各自可能出了什么问题？
 
-**结论**：带宽只剩三分之一几乎一定是 NCCL 回落到了 Socket 或 GDR 没开——引擎自己检测能力、自己降级，缺任何一项都不报错，日志里只有 `NET/IB : No device found.` → `Using network Socket`。默认 CNI 只给 Pod 一张 veth 走 overlay，RDMA 要作为第二张网卡进 Pod：Multus 当元插件、`NetworkAttachmentDefinition` 装 CNI 配置、Pod 注解引用，host-device / macvlan / ipoib 三种接入。`/dev/infiniband` 要经 device plugin 进容器：rdma-shared-dev-plugin 上报 `rdma/<name>`（要求 netns shared，无隔离、无 GPU 亲和）或 SR-IOV 一 VF 一 Pod；容器要 `IPC_LOCK`；GDR 需要 nvidia-peermem 或 DMA-BUF。NCCL 侧 `NCCL_IB_HCA`、`NCCL_SOCKET_IFNAME`、RoCE 的 `GID_INDEX`、`NCCL_NET_GDR_LEVEL` 任一错了都是同一症状。
+**结论**：带宽只剩三分之一到一半，更像是 IB 通了但没有 GDRDMA，或 8 张网卡只用上两三张；完全回落 Socket 通常比这差得多。引擎自己检测能力、自己降级，缺任何一项都不报错，回落时日志里只有 `NET/IB : No device found.` → `Using network Socket`。默认 CNI 只给 Pod 一张 veth 走 overlay，RDMA 要作为第二张网卡进 Pod：Multus 当元插件、`NetworkAttachmentDefinition` 装 CNI 配置、Pod 注解引用，host-device / macvlan / ipoib 三种接入。`/dev/infiniband` 要经 device plugin 进容器：rdma-shared-dev-plugin 上报 `rdma/<name>`（要求 netns shared，无隔离、无 GPU 亲和）或 SR-IOV 一 VF 一 Pod；容器要 `IPC_LOCK`；GDR 需要 nvidia-peermem 或 DMA-BUF。NCCL 侧 `NCCL_IB_HCA`、`NCCL_SOCKET_IFNAME`、RoCE 的 `GID_INDEX`、`NCCL_NET_GDR_LEVEL` 任一错了都是同一症状。
 
 **必记**：
 
@@ -156,7 +160,7 @@ Table: 本文的章节安排
 
 **核心问题**：一个 8 节点 64 卡的训练任务，训练状态约 1 TB，每 30 分钟写一次 checkpoint，要求训练为此停顿不超过 1 分钟。存储要提供多少聚合写带宽？每个 rank 各写自己的分片、先拷到主机内存再后台写，这两种做法各自改变了哪个数字，代价是什么？
 
-**结论**：同步写要在 1 分钟内写完 1 TB，聚合写带宽 16.7 GB/s。三类负载画像不同：数据集小文件随机读靠缓存层，checkpoint 大块顺序写靠并行文件系统的聚合吞吐，权重一写多读靠本地 NVMe 缓存；CSI 只是接口。checkpoint I/O 是算术题：分片让每个 rank 写自己那份（总量不变，每个 rank 260 MB/s），异步把停顿变成 D2H 拷贝、把带宽需求降一个量级（0.56 GB/s），代价是每节点约 125 GB pinned 内存。
+**结论**：同步写要在 1 分钟内写完 1 TB，聚合写带宽 16.7 GB/s。三类负载画像不同：数据集小文件随机读靠缓存层，checkpoint 大块顺序写靠并行文件系统的聚合吞吐，权重一写多读靠本地 NVMe 缓存；CSI 只是接口。checkpoint I/O 是算术题：分片让每个 rank 写自己那份（总量不变，每个 rank 260 MB/s），异步把停顿变成 D2H 拷贝、把带宽需求从 16.7 GB/s 降到 0.56 GB/s（约 30 倍；按留余量后的 2–3 GB/s 是 6–8 倍），代价是每节点约 125 GB pinned 内存。
 
 **必记**：
 
@@ -171,12 +175,12 @@ Table: 本文的章节安排
 
 **核心问题**：一个 TP=4 的 70B 模型服务，晚高峰要从 2 副本扩到 6 副本，每个副本从调度到能接流量要 8 分钟。扩缩容指标选什么、阈值定多少、提前多久触发，才能在高峰到来前就绪而不在平时浪费 16 张卡？
 
-**结论**：一个副本是"一份完整权重加服务它的进程组"；Pod 数为 1 用 Deployment，多 Pod 一副本用 LeaderWorkerSet（`RecreateGroupOnPodRestart`，注入 `LWS_LEADER_ADDRESS`，scale 子资源只看 leader），PD 分离用两组对象或 `DisaggregatedSet`。KServe 的 `LLMInferenceService` 按形状生成 Deployment / LWS + InferencePool + EPP + HTTPRoute，把 llm-d 包成一个 CRD。扩缩容的核心是 CPU 无意义：领先指标是 `vllm:num_requests_running` 与 `kv_cache_usage_perc`，`waiting` 非零时已经饱和，只能兜底。扩容时间分五段——调度、拉镜像、拉权重、加载到显存、预热——正是 8 分钟，再加约 1 分钟信号延迟；决策时刻现有副本必须还有 $$r \times (T_{signal} + T_{ready})$$ 的余量，倒推出每副本阈值 36。但领先阈值等于峰值过配：HPA 在 350 并发时算出 10 副本而非 6。可预测的高峰用 cron 提前 12 分钟抬地板，反应式阈值抬到 56 只管意外流量，缩容 15 分钟窗口 + 每 5 分钟 1 个，合计每天约 5 卡时。缩零对 70B 是把 8 分钟冷启动暴露给用户，只适合冷启动 30 秒以内的小模型。
+**结论**：一个副本是"一份完整权重加服务它的进程组"；Pod 数为 1 用 Deployment，多 Pod 一副本用 LeaderWorkerSet（`RecreateGroupOnPodRestart`，注入 `LWS_LEADER_ADDRESS`，scale 子资源只看 leader），PD 分离用两组对象或 `DisaggregatedSet`。KServe 的 `LLMInferenceService` 按形状生成 Deployment / LWS + InferencePool + EPP + HTTPRoute，把 llm-d 包成一个 CRD。扩缩容的核心是 CPU 无意义：领先指标是 `vllm:num_requests_running` 与 `kv_cache_usage_perc`，`waiting` 非零时已经饱和，只能兜底。扩容时间分五段——调度、拉镜像、拉权重、加载到显存、预热——正是 8 分钟，再加约 1 分钟信号延迟；决策时刻现有副本必须还有 $$r \times (T_{signal} + T_{ready})$$ 的余量，倒推出每副本阈值 36。但领先阈值等于过配：平时 100 并发算出 3 副本而非 2，350 并发时算出 10 副本而非 6。可预测的高峰用 cron 提前 12 分钟抬地板，反应式阈值抬到 56 只管意外流量，缩容 15 分钟窗口 + 每 5 分钟 1 个，合计每天约 8 卡时。缩零对 70B 是把 8 分钟冷启动暴露给用户，只适合冷启动 30 秒以内的小模型。
 
 **必记**：
 
 - 阈值公式 $$N \cdot C - D(t) \ge r (T_{signal} + T_{ready})$$：N = 2、C = 64、r = 6.25/分钟、9 分钟 → D ≤ 72 → 每副本 36（56%）；换成 KV 是 36 / 110 ≈ 0.33（依赖平均上下文 4k）。
-- 三种方案的代价：反应式阈值 36 → 峰值 10 副本、多 16 卡 × 3.5 h ≈ 56 卡时/天；常驻 6 → 328 卡时/天；cron + 阈值 56 + 慢缩容 ≈ 5 卡时/天。
+- 三种方案的代价：反应式阈值 36 → 峰值 10 副本多 16 卡 × 3.5 h = 56 卡时，平时 3 副本多 4 卡 × 20.5 h = 82 卡时，合计 138 卡时/天；常驻 6 → 328 卡时/天；cron 提前 3.2 + 慢缩容约 5 ≈ 8 卡时/天。
 - 信号延迟 ≈ Prometheus 抓取 30 s + KEDA `pollingInterval` 15 s + HPA 同步 15 s ≈ 1 分钟。
 - 五段量级：云上加节点 3–10 分钟；未缓存镜像 1–2 分钟；权重对象存储 1 GB/s 2–3 分钟 / 并行文件系统 30 秒 / 本地缓存 ≈ 0；加载 1–3 分钟；预热 1–3 分钟。
 - `startupProbe` 60 × 30 s——大模型加载以半小时为上限配探针；HPA 缩零要 `HPAScaleToZero`（v1.37 升为 beta、默认开启）且必须带 Object / External 指标，管线仍要自建，所以缩零一般交给 KEDA `minReplicaCount: 0`；权重四条路径 `pvc://`、`s3://` / `hf://`、`oci://`、`LocalModelCache`。
@@ -187,7 +191,7 @@ Table: 本文的章节安排
 
 **核心问题**：两个租户共用一个 70B 模型的 4 个副本，A 租户的配额是 B 的三倍。当两者同时打满时，网关应该按什么规则决定哪个请求排队、排在哪个副本上？"配额"在这里指的是 GPU 时间、token 数还是请求数？
 
-**结论**：轮询错在两处：不看 KV 满不满——请求一旦送到副本就迁不走；不看缓存在哪——prefix cache 在副本本地，同一会话落到另一个副本就是一次全量 prefill。GIE v1.6.1 只定义 `InferencePool`（替代 Service 作 `HTTPRoute` 后端）与 ext_proc 协议，选副本的逻辑在 llm-d-router 的 EPP：parse → 模型名重写 → `InferenceObjective` 取 priority → fairness ID → flow control → filter → 加权打分 → picker，用 `x-gateway-destination-endpoint` 告诉网关选了哪个 Pod。租户分两层：外层认证层识别租户、剥掉伪造的 `x-llm-d-*` 头、按租户 × 模型做 RPM / TPM / 并发限流，超配额直接 429；内层按 priority 严格优先、同级 round-robin——v0.10 没有按权重的公平，A 的"三倍"只能靠外层的桶体现。排在哪个副本与租户无关：前缀亲和 → `utilization-filter` 丢掉 KV > 0.9 或队列 > 4 的 → 加权分。"配额"对租户是 token（输入 / 输出 / 命中分开）+ 并发 + RPM，GPU 时间到达时不可知、只做内部成本。要在空间上隔离两个租户就得拆两个池——隔离 vs 利用率在网关层的形态。
+**结论**：轮询错在两处：不看 KV 满不满——请求一旦送到副本就迁不走；不看缓存在哪——prefix cache 在副本本地，同一会话落到另一个副本就是一次全量 prefill。GIE v1.6.1 只定义 `InferencePool`（替代 Service 作 `HTTPRoute` 后端）与 ext_proc 协议，选副本的逻辑在 llm-d-router 的 EPP：parse → 模型名重写 → `InferenceObjective` 取 priority → fairness ID → flow control → filter → 加权打分 → picker，用 `x-gateway-destination-endpoint` 告诉网关选了哪个 Pod。租户分两层：外层认证层识别租户、剥掉伪造的 `x-llm-d-*` 头、按租户 × 模型做 RPM / TPM / 并发限流，超配额直接 429；内层按 priority 严格优先、同级 round-robin——v0.10 没有按权重的公平，A 的"三倍"只能靠外层的桶体现。排在哪个副本与租户无关：前缀亲和 → `utilization-filter` 丢掉 KV > 0.9 或队列 > 4 的 → 加权分。"配额"对租户是 token（一个 TPM 桶，输入 + 输出合计，计价时再分输入与输出）+ 并发 + RPM，GPU 时间到达时不可知、只做内部成本。要在空间上隔离两个租户就得拆两个池——隔离 vs 利用率在网关层的形态。
 
 **必记**：
 
@@ -213,7 +217,7 @@ Table: 本文的章节安排
 - OpenCost v1.121.2：`GPUHours = request × hours`，使用率用 `GR_ENGINE_ACTIVE` 而非 `SM_ACTIVE`，`gpuIdleCost = 资产 − 分配`（只算 `1 − A`）；无队列、无 token、MIG 资源名不匹配。
 - DCGM Exporter 默认 30 秒采样；成本核算要 13 个月保留；`fairness_id` 超过 1000 折叠为 `other`；共卡时 DCGM 不能按进程拆 `SM_ACTIVE` 等 `PROF_*` 活跃度（只有 `GPU_UTIL`、`FB_USED` 能按进程拆），MIG 的 `GPU_I_ID` 归因准确。
 
-**常见误解**："GPU 利用率 78% 说明集群用得不错"——`GPU_UTIL` 把通信等待报成 100%，换 `SM_ACTIVE` 只有 35%。另一个："按使用率计费更公平"——它让闲置成为没人负责的公共成本；按分配计费才让 dev 团队看到 4% 的 U 对着 12,500 美元的账单。
+**常见误解**："DCGM 报的 GPU 利用率就是卡用了多少"——`GPU_UTIL` 只表示有 kernel 在跑，NCCL 自旋等待也算；同一个集群它报 50%，换 `SM_ACTIVE` 只有 35%。另一个："按使用率计费更公平"——它让闲置成为没人负责的公共成本；按分配计费才让 dev 团队看到 4% 的 U 对着 12,500 美元的账单。
 
 ## 三、贯穿全系列的几条线
 
@@ -223,7 +227,7 @@ Table: 本文的章节安排
 
 这条线在《模型网关与多租户》与《可观测、成本与 FinOps》里有了回头的方向：平台对引擎提出"暴露哪些指标"的需求。GIE 的 model server protocol 要求引擎给出 `TotalQueuedRequests`、`TotalRunningRequests`、`KVCacheUtilization` 三个 gauge 与 OpenAI 接口，满足它就能被 EPP 正确路由；《可观测、成本与 FinOps》要求训练框架暴露每 rank 的 step 时间、checkpoint 耗时等约定指标，否则 straggler 的根因查不到硬件层。《引擎的需求清单与平台的整体架构》说"每篇的引擎的需求一节也是引擎开发者的接口清单"，到《可观测、成本与 FinOps》这份清单闭合成双向的接口。
 
-### 2. "GPU 是不透明整数"：一个洞被填了四次
+### 2. "GPU 是不透明整数"：同一个洞贯穿五篇
 
 两张需求表唯一共同的空缺，贯穿了资源层除存储之外的四篇与[《可观测、成本与 FinOps》](/ai-platform-observability-cost-and-finops.html)。[《容器里的 GPU》](/gpu-in-containers-driver-cuda-device-plugin.html)给出它的零值形态：`allocatable` 里没有 `nvidia.com/gpu` 与等于 0 是同一回事；device plugin 填上一个整数，但只计数、无属性、不跨 Pod 共享，DRA 用 `ResourceSlice` 与 CEL 让这个整数重新有属性。[《GPU 共享与切分》](/gpu-sharing-and-partitioning-mig-mps-hami.html)把同一个洞变成技巧：所有共享方案在 K8s 侧都是 device plugin 把一张卡复制成 N 个逻辑设备，隔离强度由底座决定；HAMi 的 `gpumem` 是对"不能表达 20 GB"的正面回答。[《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)的调度器仍只对这个整数做减法，`Fits()` 不知道 8 张卡要在同一台机器，拓扑要靠 HyperNode 或 TAS 的标签体系外加。[《RDMA 进容器》](/rdma-networking-in-containers.html)把技巧用到网卡上：`rdma/<name>` 也是一个 device plugin 上报的整数，同样没有 GPU 亲和，所以 `NCCL_NET_GDR_LEVEL` 会在 GPU 与网卡跨 PCIe root complex 时把 GDR 关掉。《可观测、成本与 FinOps》要把这个整数还原成"哪张卡在哪段时间归谁"：DCGM 的 `--kubernetes` 映射经 pod-resources API 把 UUID 对到 Pod，共卡时归因不准、MIG 的 `GPU_I_ID` 准确——切分方式（《GPU 共享与切分》）直接决定账单（《可观测、成本与 FinOps》）的粒度。
 
@@ -233,20 +237,20 @@ Table: 本文的章节安排
 
 ### 4. "8 分钟"：扩容时间的分解与压缩
 
-[《引擎的需求清单与平台的整体架构》](/ai-platform-engine-requirements-and-architecture.html)给出量级：一个 70B 副本从决定扩容到能接流量 5–10 分钟，主项是权重加载，所以扩缩容必须提前、缩零很贵。[《容器里的 GPU》](/gpu-in-containers-driver-cuda-device-plugin.html)负责其中一段：10 GB 镜像冷拉 2–3 分钟，几十个 Pod 同时拉时十分钟也不罕见，对策是统一基底、多阶段构建、预热、P2P。[《存储与 checkpoint I/O》](/storage-and-checkpoint-io.html)负责另一段：140 GB 权重从对象存储 1 GB/s 要两分多钟，本地 NVMe 缓存、权重进镜像、P2P 各有适用场景。[《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html)把五段列成表并算出后果：调度 + 拉镜像 + 拉权重 + 加载到显存 + 预热 ≈ 8 分钟，再加约 1 分钟信号延迟，倒推出阈值 36、峰值过配到 10 副本、cron 提前 12 分钟；前三段是平台能优化的，后两段是引擎的。[《可观测、成本与 FinOps》](/ai-platform-observability-cost-and-finops.html)把它记成冷启动成本：(就绪 − 调度) × 卡数 × 单价 × 次数，在 50 个点里占约 2 个点，并把"缩零省的常驻成本"与"每次冷启动的代价"的比值作为该不该缩零的判据。
+[《引擎的需求清单与平台的整体架构》](/ai-platform-engine-requirements-and-architecture.html)给出量级：一个 70B 副本从决定扩容到能接流量 5–10 分钟，主项是权重加载，所以扩缩容必须提前、缩零很贵。[《容器里的 GPU》](/gpu-in-containers-driver-cuda-device-plugin.html)负责其中一段：10 GB 镜像冷拉 1–2 分钟，几十个 Pod 同时拉时十分钟也不罕见，对策是统一基底、多阶段构建、预热、P2P。[《存储与 checkpoint I/O》](/storage-and-checkpoint-io.html)负责另一段：140 GB 权重从对象存储 1 GB/s 要两分多钟，本地 NVMe 缓存、权重进镜像、P2P 各有适用场景。[《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html)把五段列成表并算出后果：调度 + 拉镜像 + 拉权重 + 加载到显存 + 预热 ≈ 8 分钟，再加约 1 分钟信号延迟，倒推出阈值 36、峰值过配到 10 副本、cron 提前 12 分钟；前三段是平台能优化的，后两段是引擎的。[《可观测、成本与 FinOps》](/ai-platform-observability-cost-and-finops.html)把它记成冷启动成本：(就绪 − 调度) × 卡数 × 单价 × 次数，在 50 个点里占约 2 个点，并把"缩零省的常驻成本"与"每次冷启动的代价"的比值作为该不该缩零的判据。
 
-### 5. 隔离 vs 利用率：同一个取舍出现在四层
+### 5. 隔离 vs 利用率：同一个取舍出现在五篇
 
-这是总纲取舍线的第一项。[《GPU 共享与切分》](/gpu-sharing-and-partitioning-mig-mps-hami.html)是它最直接的形态：从时间片到 MIG 隔离越强、总利用率越低，`3g.20gb × 2` 浪费一个计算 slice 且只能放两个服务，HAMi 总吞吐更高但故障域整卡。[《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)：gang 让集群更空——32 卡任务凑齐之前空出来的 20 张卡不能给别的大任务，`StrictFIFO` 与 `BestEffortFIFO` 是大任务饥饿与小任务插队的二选一；拓扑 `hard` 约束换可预期的带宽，代价是等几小时。[《RDMA 进容器》](/rdma-networking-in-containers.html)：rdma-shared-dev-plugin 多 Pod 共享一个 HCA 无隔离，SR-IOV 一 VF 一 Pod 隔离强但 VF 数受固件限制。[《模型网关与多租户》](/model-gateway-multi-tenancy-and-quota.html)把它搬到网关层：两个租户共用 4 个副本时租户隔离在时间（排队顺序）上而不在空间上；要 B 的突发不影响 A 的 TTFT 就得拆成两个池，代价是 A 空闲时 B 用不上那 3 个副本。[《可观测、成本与 FinOps》](/ai-platform-observability-cost-and-finops.html)给了它一个统一的单位：每一段隔离付出的利用率都出现在 `1 − A`（MIG 几何浪费、碎片）或 `A − E`（低峰空转）里，并被换算成钱。
+这是总纲取舍线的第一项。[《GPU 共享与切分》](/gpu-sharing-and-partitioning-mig-mps-hami.html)是它最直接的形态：从时间片到 MIG 隔离越强、总利用率越低，`3g.20gb × 2` 浪费一个计算 slice 且只能放两个服务，HAMi 总吞吐更高但故障域整卡。[《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)：gang 让集群更空——32 卡任务凑齐之前，已经空出来的 3 台整机 24 张卡不能给别的大任务，`StrictFIFO` 与 `BestEffortFIFO` 是大任务饥饿与小任务插队的二选一；拓扑 `hard` 约束换可预期的带宽，代价是等几小时。[《RDMA 进容器》](/rdma-networking-in-containers.html)：rdma-shared-dev-plugin 多 Pod 共享一个 HCA 无隔离，SR-IOV 一 VF 一 Pod 隔离强但 VF 数受固件限制。[《模型网关与多租户》](/model-gateway-multi-tenancy-and-quota.html)把它搬到网关层：两个租户共用 4 个副本时租户隔离在时间（排队顺序）上而不在空间上；要 B 的突发不影响 A 的 TTFT 就得拆成两个池，代价是 A 空闲时 B 用不上那 3 个副本。[《可观测、成本与 FinOps》](/ai-platform-observability-cost-and-finops.html)给了它一个统一的单位：每一段隔离付出的利用率都出现在 `1 − A`（MIG 几何浪费、碎片）或 `A − E`（低峰空转）里，并被换算成钱。
 
 | 概念 | 出现的篇 | 关系 |
 |---|---|---|
 | 引擎的需求 → 平台的机制 | 全部九篇 | 需求清单：列清单<br/>调度、RDMA、存储：满足训练<br/>切分、Serving、网关：满足推理<br/>网关、可观测：反过来对引擎提出指标接口 |
-| `nvidia.com/gpu` 不透明整数 | 需求清单、容器里的 GPU、切分、调度、RDMA、可观测 | 需求清单：发现<br/>容器里的 GPU：填计数、DRA 加属性<br/>切分：复制成 N 份<br/>调度：只做减法<br/>RDMA：用同一技巧给网卡<br/>可观测：还原成归属 |
+| `nvidia.com/gpu` 不透明整数 | 需求清单、容器里的 GPU、切分、调度、RDMA、可观测 | 需求清单：发现<br/>容器里的 GPU：填计数、DRA 加属性<br/>切分：上报成 N 个逻辑设备<br/>调度：只做减法<br/>RDMA：用同一技巧给网卡<br/>可观测：还原成归属 |
 | checkpoint | 需求清单、调度、存储、可观测 | 需求清单：需求<br/>调度：抢占代价与 grace period<br/>存储：14 字节/参数与带宽算术<br/>可观测：竖条与 ~3 个点 |
 | 扩容时间 8 分钟 | 需求清单、容器里的 GPU、存储、Serving、可观测 | 需求清单：量级<br/>容器里的 GPU：镜像段<br/>存储：权重段<br/>Serving：五段分解与阈值<br/>可观测：冷启动成本 |
 | `vllm:*` 引擎指标 | 需求清单、Serving、网关、可观测 | 需求清单：列为需求<br/>Serving：扩缩容信号<br/>网关：路由与 model server protocol<br/>可观测：四层指标的引擎层 |
-| 隔离 vs 利用率 | 切分、调度、RDMA、网关、可观测 | 切分：四档共享<br/>调度：gang 与拓扑<br/>RDMA：shared 与 SR-IOV<br/>网关：两个池<br/>可观测：换成 `1 − A` 与 `A − E` |
+| 隔离 vs 利用率 | 切分、调度、RDMA、网关、可观测 | 切分：四层共享加 HAMi<br/>调度：gang 与拓扑<br/>RDMA：shared 与 SR-IOV<br/>网关：两个池<br/>可观测：换成 `1 − A` 与 `A − E` |
 | 三个数字 A / U / E | 切分、调度、Serving、可观测 | 可观测：定义<br/>切分：管低峰切分与开发环境<br/>调度：管 `1 − A` 的碎片与配额<br/>Serving：管推理低峰空转 |
 
 Table: 贯穿九篇的概念及其关系
@@ -286,9 +290,9 @@ Table: 九篇里的主要对象，按寿命从长到短
 
 **1、寿命只有五档，档与档之间没有中间态。**永久（账单）、跨节点（etcd 里的对象与共享存储上的文件）、节点（内核模块、MIG 几何、CDI spec、节点上的进程与缓存）、Pod（容器里的东西、显存里的东西、进程内存里的东西）、请求与采样（路由决定、预扣、一次抓取）。一样东西要么属于某一档，要么需要一个外部存储把它搬到更长的档——没有"大概能活久一点"这种状态。
 
-**2、平台的多数故障是寿命错配。**各篇里的例子逐条对得上：驱动升级是节点档的动作，它打断的是 Pod 档的训练作业；MIG 几何是硬件档的，改它要先驱逐卡上所有 Pod；CDI spec 是文件档的，驱动变了它不会跟着变（jit-cdi 把它改成每次创建容器时即时生成，等于把寿命缩到容器档，整类故障随之消失）；MPS 的 control daemon 是节点档的单点，服务的却是 Pod 档的客户端；EPP 的状态是进程档的，所以它加副本不加吞吐。**遇到一个解释不了的平台故障，第一个问题是"这两样东西在不在同一档"。**
+**2、平台的多数故障是寿命错配。**各篇里的例子逐条对得上：驱动升级是节点档的动作，它打断的是 Pod 档的训练作业；MIG 几何是硬件档的，改它要先驱逐卡上所有 Pod；CDI spec 是文件档的，驱动变了它不会跟着变（jit-cdi 把它改成每次创建容器时即时生成，等于把寿命缩到容器档，整类故障随之消失）；MPS 的 control daemon 是节点档的单点，服务的却是 Pod 档的客户端；EPP 的状态是进程档的，每个副本各有一份，互不共享。**遇到一个解释不了的平台故障，第一个问题是"这两样东西在不在同一档"。**
 
-**3、只有三样东西比创建它的进程活得长：checkpoint、权重、账单。**它们各自解决一件事——让作业可以死、让副本可以重建、让集群可以被审计。反过来看，整个资源层的工作是在为前两样的读写路径服务（聚合写带宽、分片、异步、缓存、预热），整个交付层的工作是在为第三样的准确性服务（按 token 记账、分摊维度、label 基数）。
+**3、只有两样东西比它的创建者活得长：checkpoint 和账单。**前者让作业可以死，后者让集群可以被审计；权重与数据集是用户带来的源，不是平台创建的。资源层有相当一部分工作是在为 checkpoint 与权重的读写路径服务（聚合写带宽、分片、异步、缓存、预热），交付层与可观测的记账是在为账单的准确性服务（按 token 记账、分摊维度、label 基数）。
 
 **4、两条看起来不相干的优化路线，其实是同一个动作。**"缩短冷启动"就是把东西从 Pod 档搬到节点档（预拉镜像、`LocalModelCache`、持久化编译缓存）；"让组件能多副本"就是把状态从进程档搬到更长的档。后者也给出了什么时候搬不动的判据：[《模型网关与多租户》](/model-gateway-multi-tenancy-and-quota.html) 的精确前缀索引能多副本，因为它订阅的是同一个事实流，各副本会收敛；近似索引不能，因为它是各自记的账，会分叉。
 
@@ -308,7 +312,7 @@ Table: 九篇里的主要对象，按寿命从长到短
 | checkpoint 写不完只能买更快的存储 | 同步 1 分钟写完要 16.7 GB/s，异步只要 0.56 GB/s | 先改形态：分片 + `dcp.async_save`，代价是每节点约 125 GB pinned 内存 | [《存储与 checkpoint I/O》](/storage-and-checkpoint-io.html) |
 | 推理服务的扩缩容阈值调准了就不会过配 | 为 9 分钟就绪预留的 headroom 在稳态高峰也被保留 | 反应式的结构性代价；可预测的高峰用 cron 提前，阈值抬到接近饱和 | [《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html) |
 | 给 A 更高 priority 就是 3:1 的配额 | flow control 是严格优先 + 同级 round-robin，无加权公平 | 比例只能在外层 TPM / 并发桶上体现；饱和时 B 先撞 429 | [《模型网关与多租户》](/model-gateway-multi-tenancy-and-quota.html) |
-| DCGM 报 GPU 利用率 78%，集群用得不错 | `GPU_UTIL` 只表示有 kernel 在跑，NCCL 自旋也是 100% | 看 `SM_ACTIVE`<br/>三个数字 A、U、E 分开算<br/>按分配而非使用率计费 | [《可观测、成本与 FinOps》](/ai-platform-observability-cost-and-finops.html) |
+| DCGM 报的 GPU 利用率就是卡用了多少 | `GPU_UTIL` 只表示有 kernel 在跑，NCCL 自旋也是 100% | 看 `SM_ACTIVE`<br/>三个数字 A、U、E 分开算<br/>按分配而非使用率计费 | [《可观测、成本与 FinOps》](/ai-platform-observability-cost-and-finops.html) |
 
 Table: 常见误区与正确说法
 
@@ -426,7 +430,7 @@ Table: 常见误区与正确说法
 
    <details markdown="1"><summary>答案</summary>
 
-   《容器里的 GPU》：10 GB 镜像冷拉 2–3 分钟 → 节点预拉、多阶段构建瘦身、P2P，压到 0；《存储与 checkpoint I/O》：140 GB 权重从对象存储 1 GB/s 2–3 分钟 → 本地 NVMe 缓存或并行文件系统（5 GB/s 30 秒）；[《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html)：`pvc://` 直挂、`LocalModelCache`、`oci://` modelcar 把拉权重拿掉，持久化 compile cache 缩短预热，llm-d 的 Fast Model Actuation 用 sleep / wake 做秒级 hot start；剩下加载到显存 1–3 分钟与 CUDA graph 捕获是引擎侧的；《可观测、成本与 FinOps》：冷启动成本 = (就绪 − 调度) × 卡数 × 单价 × 次数，压短它同时改变缩零的判据。
+   《容器里的 GPU》：10 GB 镜像冷拉 1–2 分钟 → 节点预拉、多阶段构建瘦身、P2P，压到 0；《存储与 checkpoint I/O》：140 GB 权重从对象存储 1 GB/s 2–3 分钟 → 本地 NVMe 缓存或并行文件系统（5 GB/s 30 秒）；[《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html)：`pvc://` 直挂、`LocalModelCache`、`oci://` modelcar 把拉权重拿掉，持久化 compile cache 缩短预热，llm-d 的 Fast Model Actuation 用 sleep / wake 做秒级 hot start；剩下加载到显存 1–3 分钟与 CUDA graph 捕获是引擎侧的；《可观测、成本与 FinOps》：冷启动成本 = (就绪 − 调度) × 卡数 × 单价 × 次数，压短它同时改变缩零的判据。
 
    </details>
 
@@ -464,7 +468,7 @@ Table: 常见误区与正确说法
 
    <details markdown="1"><summary>答案</summary>
 
-   **答案要点**：(1) 先假设 NCCL 回落 Socket 或 GDR 没开——引擎自己降级不报错；(2) `NCCL_DEBUG=INFO` 看 `Using network IB` 还是 `Socket`、连接行有没有 `/GDRDMA`、有没有 `GPU Direct RDMA Disabled ... (distance N > 5)`；(3) 容器里 `ls /dev/infiniband`、`ibv_devinfo`、`ulimit -l`、`ib_write_bw --use_cuda` 两 Pod 间测裸带宽，再到 nccl-tests；(4) 三层归因：Pod 网络（Multus 注解、NAD 的 `resourceName`、`NCCL_SOCKET_IFNAME`）、device plugin（没请求 `rdma/<name>`、selectors、netns 模式、`IPC_LOCK`、peermem / DMA-BUF）、NCCL 环境变量（`NCCL_IB_HCA`、RoCE 的 `GID_INDEX`、`NET_GDR_LEVEL`）；(5) GPU 与网卡分配没有 PCIe 亲和是容器场景特有的坑，修分配而不是放宽 `GDR_LEVEL`；(6) 网络没问题再看拓扑（[《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)是否跨 spine）与 checkpoint 停顿（[《存储与 checkpoint I/O》](/storage-and-checkpoint-io.html)的同步写）。
+   **答案要点**：(1) 先假设 NCCL 降级了——没有 GDRDMA、只用上部分网卡，或完全回落 Socket（那通常比三分之一差得多）；引擎自己降级不报错；(2) `NCCL_DEBUG=INFO` 看 `Using network IB` 还是 `Socket`、连接行有没有 `/GDRDMA`、有没有 `GPU Direct RDMA Disabled ... (distance N > 5)`；(3) 容器里 `ls /dev/infiniband`、`ibv_devinfo`、`ulimit -l`、`ib_write_bw --use_cuda` 两 Pod 间测裸带宽，再到 nccl-tests；(4) 三层归因：Pod 网络（Multus 注解、NAD 的 `resourceName`、`NCCL_SOCKET_IFNAME`）、device plugin（没请求 `rdma/<name>`、selectors、netns 模式、`IPC_LOCK`、peermem / DMA-BUF）、NCCL 环境变量（`NCCL_IB_HCA`、RoCE 的 `GID_INDEX`、`NET_GDR_LEVEL`）；(5) GPU 与网卡分配没有 PCIe 亲和是容器场景特有的坑，修分配而不是放宽 `GDR_LEVEL`；(6) 网络没问题再看拓扑（[《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)是否跨 spine）与 checkpoint 停顿（[《存储与 checkpoint I/O》](/storage-and-checkpoint-io.html)的同步写）。
    **追问方向**：shared 与 SR-IOV plugin 怎么选；Network Operator 与 GPU Operator 的部署顺序；为什么 NetworkPolicy 管不到 RDMA 流量。
    **好答案与一般答案的区别**：一般答案说"检查网络配置"；好答案先从日志行判定回落到了哪一层，再按三层逐项对照，并知道每一项不满足时的具体症状。
 
@@ -537,6 +541,6 @@ Table: 掌握程度的判据
 
 回到总纲：[《AI 平台工程：资源层与交付层》](/ai-platform-engineering.html)。
 
-[^q0]: 九个：训练框架与推理引擎各对平台要什么、原生 Kubernetes 缺什么（两张 15 条的需求表、三种空缺、两层拆分）；一个容器怎样用上 GPU、版本契约怎么查（四层栈、三条规则、device plugin 与 DRA、镜像）；一张卡怎样安全地给多个负载（四档隔离、MIG 几何、HAMi、决策树）；一组 Pod 怎样一起拿到一组 GPU、多团队怎么借与还（gang、Volcano 与 Kueue 的介入时机、借用 / 回收 / 等待的配置、拓扑、抢占代价）；NCCL 为什么在容器里变慢（Multus、RDMA plugin、GDR、三层排查）；checkpoint 要多少写带宽、权重怎么分发（三类负载、14 字节/参数的算术、分片与异步）；一个副本是几个 Pod、按什么扩缩、提前多久（LWS、KServe / llm-d、阈值公式、cron）；请求怎么路由、配额是什么量纲（InferencePool + EPP、token 记账、3:1 落在哪层）；利用率的差距去了哪里、钱怎么分（四层指标、三个数字、50 个点的分解、按分配计费、每百万 token 成本）。详见[第二章](#二逐篇回顾)。
+[^q0]: 九个：训练框架与推理引擎各对平台要什么、原生 Kubernetes 缺什么（两张 15 条的需求表、三种空缺、两层拆分）；一个容器怎样用上 GPU、版本契约怎么查（四层栈、三条规则、device plugin 与 DRA、镜像）；一张卡怎样安全地给多个负载（四层共享、MIG 几何、HAMi、决策树）；一组 Pod 怎样一起拿到一组 GPU、多团队怎么借与还（gang、Volcano 与 Kueue 的介入时机、借用 / 回收 / 等待的配置、拓扑、抢占代价）；NCCL 为什么在容器里变慢（Multus、RDMA plugin、GDR、三层排查）；checkpoint 要多少写带宽、权重怎么分发（三类负载、14 字节/参数的算术、分片与异步）；一个副本是几个 Pod、按什么扩缩、提前多久（LWS、KServe / llm-d、阈值公式、cron）；请求怎么路由、配额是什么量纲（InferencePool + EPP、token 记账、3:1 落在哪层）；利用率的差距去了哪里、钱怎么分（四层指标、三个数字、50 个点的分解、按分配计费、每百万 token 成本）。详见[第二章](#二逐篇回顾)。
 [^q1]: 训练 15 条原生满足 1 条、推理满足 2 条；minor version 基线 12.x ≥ 525.60.13、13.x ≥ 580.65.06，错误码 35 / 36 / 222；`guarantee ≤ deserved ≤ capability`，默认值下 Volcano 与 Kueue 借了不还、Slurm 不借；抢占代价 $$N_{gpu} \times (T_{since\_ckpt} + T_{restart})$$；A100 7 个计算 slice、8 个显存 slice，`3g.20gb` = 3/7 算力 + 4/8 带宽；14 字节/参数 → 70B ≈ 1 TB → 16.7 GB/s 同步、0.56 GB/s 异步、每节点约 125 GB pinned；扩容 8 分钟 + 1 分钟信号，阈值 36 → 峰值 10 副本，cron 提前 12 分钟 ≈ 5 卡时/天 vs 常驻 328；64 会话 × 8k 对 4 × 160k，未命中 0.5 s；打分权重 3 / 2 / 2 / 1；$$E \approx A \times U$$，85% / 35% → 50 个点的分解；$$C_{1M}$$ 从 1.39 到 3.47 美元。详见[第一章](#一总览系列回答的问题与主线)、[第三章](#三贯穿全系列的几条线)。
 [^q2]: 用第五章的三段自测：A 组 10 题判断与计算（至少 8 题）、B 组 5 题跨篇综合（至少 4 题）、C 组 7 道面试题（每题说出一半以上要点）；D 组的表给出"读过 / 掌握 / 能教人"三级的表现。详见[第五章](#五通关自测)。
