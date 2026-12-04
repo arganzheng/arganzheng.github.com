@@ -33,6 +33,8 @@ changing a series post that has a deck (the deck must be updated in the same cha
 - `{: .fragments}` on a list reveals it one item at a time; `{: .fragment}` reveals any single
   element.
 - Speaker notes: `<aside class="notes" markdown="1">...</aside>`, shown with `S`.
+  Close it before the next `---` / `<!-- v -->`: an unclosed `<aside>` blanks the landing page's
+  player (`check.sh` fails on it via `deck-lint.py --notes-only`).
 - `slides/2026-08-01-reveal-demo.md` is a live demo of all of the above.
 
 ## Slide content and density (1280×720 canvas, base font 36 px)

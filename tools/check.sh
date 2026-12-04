@@ -30,6 +30,9 @@ bad()  { printf '\033[31mFAIL\033[0m %s\n' "$1"; fail=1; }
 step "Liquid in code blocks"
 python3 tools/liquid-scan.py && ok "no unescaped {{ / {% in code blocks" || bad "wrap the block in {% raw %} … {% endraw %}"
 
+step "Slide speaker notes (<aside> closed on its own slide)"
+python3 tools/deck-lint.py --notes-only slides/*.md >/dev/null && ok "every deck's <aside> notes open and close on one slide" || { python3 tools/deck-lint.py --notes-only slides/*.md | tail -20; bad "unclosed / stray <aside> in a deck — see above"; }
+
 step "Q&A footnotes ([^qN] ↔ [^qN]:)"
 python3 tools/qfootnotes.py --check >/dev/null && ok "every [^qN] has one definition, numbered in reading order" || { python3 tools/qfootnotes.py --check | tail -20; bad "q footnotes inconsistent — see above (tools/qfootnotes.py --fix renumbers)"; }
 
