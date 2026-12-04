@@ -1,28 +1,50 @@
 ---
 layout: post
 series: rl-post-training-infra
-title: "RL 后训练基础设施（07）：verl 源码导读——从一个 GRPO 配置追到每个 worker"
+title: "RL 后训练基础设施（08）：verl 源码导读——从一个 GRPO 配置追到每个 worker"
 subtitle: "Reading verl: From One GRPO Config to Every Worker"
 tags: [RL, verl, Ray, vLLM, FSDP, Source Code, AI, AI-Infra]
 catalog: true
-updated: 2026-11-14
+updated: 2026-12-04
 ---
 
-前六篇每讲一个机制都给了 verl 里的落点：一个目录、一个类、一个函数名。这一篇把落点串成线。线的起点是一条命令——`python -m verl.trainer.main_ppo algorithm.adv_estimator=grpo trainer.nnodes=1 trainer.n_gpus_per_node=8 ...`——终点是 8 张卡上各自的进程在做什么、一个训练步的数据怎样在它们之间流动、一个 bf16 参数从优化器更新完成到推理引擎用它生成下一个 token 经过哪些函数。追完这条线，前六篇的"账"与"机制"就都有了代码的锚点；再看 slime 与 AReaL 在同一条线的哪几段做了不同的选择，就能分清哪些是这类系统的必然、哪些是 verl 的取舍。
+前七篇每讲一个机制都给了 verl 里的落点：一个目录、一个类、一个函数名。这一篇把落点串成线。线的起点是一条命令——`python -m verl.trainer.main_ppo algorithm.adv_estimator=grpo trainer.nnodes=1 trainer.n_gpus_per_node=8 ...`——终点是 8 张卡上各自的进程在做什么、一步怎样在它们之间走完一整圈：一条样本从推理引擎进训练器经过哪些函数，一个 bf16 参数从优化器更新完成到推理引擎用它生成下一个 token 又经过哪些函数。追完这条线，前七篇的"账"与"机制"就都有了代码的锚点；再看 slime 与 AReaL 在同一条线的哪几段做了不同的选择，就能分清哪些是这类系统的必然、哪些是 verl 的取舍。
 
 verl v0.9.0 的代码量不小（`verl/` 下十几万行），这一篇只走一条主路：**v1 trainer + FSDP 后端 + vLLM server 模式 + 共置 `sync`**，然后在每个分叉口指一下另一条路（Megatron、SGLang、`separate_async`）在哪。读法上建议开着源码对照——文中引用的都是 v0.9.0 tag 的路径与函数名，不引行号。
 
 本篇的核心问题：
 
-> **一个 bf16 参数从优化器更新完成，到推理引擎用它生成下一个 token，在 verl 里经过哪些函数、哪些进程、哪条链路？[^q0] 把这条链追清楚，前六篇的机制就全部落到了代码上；再问 slime 和 AReaL 在这条链的哪一段做了不同的选择，就知道哪些是必然、哪些是取舍。**
+> **一步在 verl 里走一整圈：一条样本从推理引擎进训练器，一个 bf16 参数从优化器更新完成到推理引擎用它生成下一个 token，各经过哪些函数、哪些进程、哪条链路？[^q0] slime 和 AReaL 在这一圈的哪一段做了不同的选择？[^q1]**
 
 版本：verl v0.9.0（tag `483b8a0`，2026-08-14）；对照 slime v0.3.0、AReaL 当前主分支与论文。
 
 ## 一、总览
 
-### 1. 一个参数从优化器到推理引擎的旅程
+### 1. 一步在 verl 里走一圈：样本一程与权重一程
 
-8 卡共置、FSDP、vLLM TP = 2（4 个实例）、`sync` 模式。第 $$t$$ 步的 `update_actor` 结束后，某一层 `q_proj.weight` 的一个 bf16 分片：
+8 卡共置、FSDP、vLLM TP = 2（4 个实例）、`sync` 模式、GRPO。一步的一圈分两程：样本从推理引擎进训练器，新权重从训练器回推理引擎。
+
+**样本一程**（阶段编号是[第七章](#七一步的数据流_step_once-的九个阶段) `_step_once` 的编号；第 6、8 阶段是 PPO 的 critic，GRPO 没有）：
+
+| 阶段 | 谁在做 | 经过的进程 / 链路 | 对应函数 |
+|---|---|---|---|
+| 步前：提交 prompt | driver | driver → AgentLoopWorker | `_add_batch_to_generate()` → `agent_loop_manager.submit` |
+| 步前：生成 | AgentLoopWorker 的协程 | AgentLoopWorker → vLLM server（Ray RPC）→ EngineCore | `AgentLoopBase.run` → <code>LLMServerClient.<wbr>generate</code> → <code>vLLMHttpServer.<wbr>generate</code> |
+| 步前：入库 | AgentLoopWorker（异步打分时加 RewardWorker） | AgentLoopWorker → TransferQueue 存储单元：token id、推理侧 logprob、mask、reward；标签 `finished` / `failure`、`global_steps` | `tq.async_kv_batch_put`（轨迹）、`tq.async_kv_put`（状态标签） |
+| 1 取样 | driver（`ReplayBuffer`） | driver ↔ TransferQueue 元数据服务：只读标签，拿回 `KVBatchMeta`（键 + 标签） | `replay_buffer.sample` |
+| 2 [可选] 共置 RM 打分 | driver 发起（没有独立的 RewardWorker 时） | 读 token id，写 reward | `_compute_reward_colocate` |
+| 3 均衡 | driver | — | `_balance_batch` |
+| 4 old_log_prob | hybrid worker | driver → hybrid worker（Ray RPC，只传 `KVBatchMeta`）；worker ↔ 存储单元：读 token id、mask，写 `log_probs`、`entropy`；随后 driver 读回这两列与 `response_mask`，写 `old_log_probs` | `_compute_old_log_prob` → `actor_rollout_wg.compute_log_prob` |
+| 5 ref | hybrid worker | 同上：worker 写 `log_probs`，driver 读回后写 `ref_log_prob` | `_compute_ref_log_prob` → `compute_ref_log_prob` |
+| 7 优势 | driver | driver ↔ 存储单元：读 `rm_scores`、`response_mask` 和几份 logprob，写 `advantages`、`returns` | `_compute_advantage` |
+| 9 update_actor | hybrid worker | driver → hybrid worker（Ray RPC，只传 `KVBatchMeta`）；worker ← 存储单元：读 token id、mask、`log_probs`、`ref_log_prob`、`advantages` | `_update_actor` → `actor_rollout_wg.update_actor` → `train_mini_batch` |
+| 步末 | driver | driver → TransferQueue：删掉这一步的全部键 | `tq.kv_clear(batch.keys)` |
+
+Table: 一条样本的一程：从 agent loop 到 update_actor
+
+样本一程经过五类进程（driver、AgentLoopWorker、vLLM server / EngineCore、TransferQueue 的元数据服务与存储单元、hybrid worker）、两条链路（Ray RPC 走控制命令与 `KVBatchMeta`，TransferQueue 走张量）。各阶段读写哪些列、driver 自己读回多少字节，在[《编程模型与样本通路》](/rl-programming-model-and-sample-path.html)。
+
+**权重一程**：第 $$t$$ 步的 `update_actor` 结束后，某一层 `q_proj.weight` 的一个 bf16 分片：
 
 | # | 在哪个进程 | 函数 | 做什么 |
 |---|---|---|---|
@@ -41,7 +63,7 @@ verl v0.9.0 的代码量不小（`verl/` 下十几万行），这一篇只走一
 
 Table: 一个 bf16 分片的旅程：从 update_actor 到推理引擎
 
-十二步、四类进程（driver、hybrid worker、vLLM server / EngineCore、AgentLoopWorker）、三条链路（Ray RPC、NVLink all-gather、CUDA IPC + ZMQ）。分离形态下第 2 步走 `nccl` / `nixl` / `delta_sharded` 后端，第 6–8 步换成 checkpoint engine 的 `send_weights` / `receive_weights`（[《权重同步》](/weight-sync-from-training-shards-to-inference-shards.html)），其余不变。
+权重一程十二步、四类进程（driver、hybrid worker、vLLM server / EngineCore、AgentLoopWorker）、三条链路（Ray RPC、NVLink all-gather、CUDA IPC + ZMQ）；它的 #10–#11 就是下一步样本一程的开头，两程首尾相接成一圈。分离形态下第 2 步走 `nccl` / `nixl` / `delta_sharded` 后端，第 6–8 步换成 checkpoint engine 的 `send_weights` / `receive_weights`（[《权重同步》](/weight-sync-from-training-shards-to-inference-shards.html)），其余不变。
 
 ### 2. 进程地图
 
@@ -85,7 +107,7 @@ flowchart TB
 
 ### 3. verl 里的对象：住在哪个进程、谁创建、谁能看见
 
-进程地图画的是「有哪几类进程」，下面这张表是「每类进程里住着什么」。读源码时最容易迷路的不是函数调用关系，而是**手上这个对象属于哪个进程、能看见什么**——前六篇的每个机制都对应这张表里的一到两行：
+进程地图画的是「有哪几类进程」，下面这张表是「每类进程里住着什么」。读源码时最容易迷路的不是函数调用关系，而是**手上这个对象属于哪个进程、能看见什么**——前七篇的每个机制都对应这张表里的一到两行：
 
 | 对象 | 住在哪个进程 | 谁创建 | 活多久 | 谁能看见它 |
 |---|---|---|---|---|
@@ -99,7 +121,7 @@ flowchart TB
 | `AgentLoopWorker` 与它的几千个协程 | CPU 侧 Ray actor | `AgentLoopManager` | 整个作业；协程一条轨迹 | 只有本进程 |
 | `RewardWorker` | CPU 侧 Ray actor | `RewardLoopManager` | 整个作业 | 只有本进程 |
 | TransferQueue 的元数据服务与存储单元 | CPU 侧 Ray actor | `tq.init()` | 整个作业；键在一步内 | 所有进程都能按键访问——**这是跨进程唯一的数据通路** |
-| `KVBatchMeta`（键与状态标签） | driver 内存 | `ReplayBuffer` 查元数据服务得到 | 一步 | 只有 driver——**控制器上流过的只有它，没有张量** |
+| `KVBatchMeta`（键与状态标签） | driver 内存 | `ReplayBuffer` 查元数据服务得到 | 一步 | 只有 driver——**调用的参数和返回值里只有它，没有张量** |
 | `ReplayBuffer` | driver | trainer 初始化时 | 整个作业；组在里面活到被取出或淘汰 | 只有 driver |
 | `CheckpointEngineManager` | driver 持有，两侧各有 engine | trainer 初始化时 | 整个作业 | driver 发起，两侧 worker 执行 |
 
@@ -119,14 +141,14 @@ Table: verl 里的十三类对象：住在哪个进程、谁创建、活多久�
 
 | 章 | 内容 | 对应前文 |
 |---|---|---|
-| 二 | 入口：配置到 trainer | [《系统形态》](/rl-system-topologies-colocate-disaggregate-async.html)的编程模型 |
-| 三 | 单控制器：`RayWorkerGroup` 与 `@register` | [《系统形态》](/rl-system-topologies-colocate-disaggregate-async.html) |
+| 二 | 入口：配置到 trainer | [《编程模型与样本通路》](/rl-programming-model-and-sample-path.html)的编程模型 |
+| 三 | 单控制器：`RayWorkerGroup` 与 `@register` | [《编程模型与样本通路》](/rl-programming-model-and-sample-path.html) |
 | 四 | 资源池与共置：worker 怎样落到卡上 | [《系统形态》](/rl-system-topologies-colocate-disaggregate-async.html)、[《共置》](/colocated-trainer-and-rollout-engine-memory-handoff.html) |
 | 五 | hybrid worker：`ActorRolloutRefWorker` 与 model engine | [《共置》](/colocated-trainer-and-rollout-engine-memory-handoff.html) |
 | 六 | rollout server：实例、负载均衡、sleep / wake | [《共置》](/colocated-trainer-and-rollout-engine-memory-handoff.html)、[《Agentic rollout》](/agentic-rollout-multi-turn-tools-sandboxes-and-environment-services.html) |
-| 七 | 一步的数据流：`_step_once` 的九个阶段 | [《负载画像》](/rl-step-anatomy-rollout-reward-train.html) |
+| 七 | 一步的数据流：`_step_once` 的九个阶段 | [《负载画像》](/rl-step-anatomy-rollout-reward-train.html)、[《编程模型与样本通路》](/rl-programming-model-and-sample-path.html) |
 | 八 | 权重同步：checkpoint engine 的三条路 | [《权重同步》](/weight-sync-from-training-shards-to-inference-shards.html) |
-| 九 | 样本通路与异步：TransferQueue、replay buffer、agent loop | [《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)、[《Agentic rollout》](/agentic-rollout-multi-turn-tools-sandboxes-and-environment-services.html) |
+| 九 | 样本通路与异步：TransferQueue、replay buffer、agent loop | [《编程模型与样本通路》](/rl-programming-model-and-sample-path.html)、[《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)、[《Agentic rollout》](/agentic-rollout-multi-turn-tools-sandboxes-and-environment-services.html) |
 | 十 | 对照：slime 与 AReaL 在哪里分道 | — |
 | 十一 | 小结 | — |
 
@@ -168,7 +190,7 @@ main_ppo.main(config)
             └─ trainer.fit(agent_loop_manager)         # 训练循环
 ```
 
-`get_trainer_cls` 查的是 `@register_trainer("sync")` 注册表——`trainer_sync.py` / `trainer_colocate_async.py` / `trainer_separate_async.py` 三个文件各注册一个（[《系统形态》第八章「verl 的三种 trainer 模式」](/rl-system-topologies-colocate-disaggregate-async.html#八verl-的三种-trainer-模式)）。`TaskRunner` 自己也是 Ray actor，是为了让 driver 逻辑不占用启动命令所在的机器。
+`get_trainer_cls` 查的是 `@register_trainer("sync")` 注册表——`trainer_sync.py` / `trainer_colocate_async.py` / `trainer_separate_async.py` 三个文件各注册一个（[《系统形态》的「verl 的三种 trainer 模式」一章](/rl-system-topologies-colocate-disaggregate-async.html#七verl-的三种-trainer-模式)）。`TaskRunner` 自己也是 Ray actor，是为了让 driver 逻辑不占用启动命令所在的机器。
 
 ### 3. `PPOTrainer.__init__` 与 `init()`
 
@@ -178,7 +200,7 @@ main_ppo.main(config)
 
 ### 1. 三个类
 
-`verl/single_controller/` 只有几个文件，是 HybridFlow 编程模型的全部实现：
+`verl/single_controller/` 只有几个文件，是 HybridFlow 编程模型（[《编程模型与样本通路》](/rl-programming-model-and-sample-path.html)）的全部实现：
 
 | 文件 | 内容 |
 |---|---|
@@ -306,18 +328,20 @@ ActorRolloutRefWorker（verl/workers/engine_workers.py）        —— 角色�
 
 `ActorRolloutRefWorker.init_model()`（`@register(ONE_TO_ALL)`，每个 worker 并行执行）：先建 ref（若有，配置从 actor 派生、MTP 强制关）、再建 actor（`TrainingWorker(config)` → `engine.initialize()` 建 FSDP 模型与优化器）、最后建 rollout 句柄——**server 模式下这里不启动 vLLM**，只是 `ServerAdapter`（`vllm_rollout/vllm_rollout.py`）对象记下 `replica_rank / rollout_rank`，真正的 server 由 `LLMServerManager` 在 `_setup` 的后半段起（第六章），起好后 `_ensure_server_handle()` 按名字（`vllm_<replica>` 前缀）找到它。
 
-### 3. `@register` 方法与前六篇的对应
+### 3. `@register` 方法与前七篇的对应
 
 | 方法 | 分发 | 做什么 | 对应 |
 |---|---|---|---|
 | compute_log_prob(data) | nd_compute("actor") | actor.infer_batch → 旧策略 log π | [《负载画像》](/rl-step-anatomy-rollout-reward-train.html)：重算 2N；[《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)：bypass 时跳过 |
 | compute_ref_log_prob(data) | nd_compute("ref") | ref.to(cuda) → infer → ref.to(cpu)（若 offload） | [《共置》](/colocated-trainer-and-rollout-engine-memory-handoff.html)：ref 的 8 GB 往返 |
 | update_actor(data) | nd_compute("actor") | actor.train_mini_batch：train_mode() 里按 offload 配置把参数 / 优化器搬上 GPU → 逐 mini-batch train_batch → 退出时搬回 CPU | [《负载画像》](/rl-step-anatomy-rollout-reward-train.html)：6N；[《共置》](/colocated-trainer-and-rollout-engine-memory-handoff.html)：优化器状态往返 |
-| update_weights(global_steps, mode) | ONE_TO_ALL（async） | 第一章表的 #4–#9 | 第三、四篇 |
+| update_weights(global_steps, mode) | ONE_TO_ALL（async） | 第一章权重一程表的 #4–#9 | [《权重同步》](/weight-sync-from-training-shards-to-inference-shards.html)、[《共置》](/colocated-trainer-and-rollout-engine-memory-handoff.html) |
 | save_model_to_cpu / restore_model_from_cpu（DetachActorWorker） | ONE_TO_ALL | decoupled PPO 的 π_prox 快照 | [《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html) |
 | execute_checkpoint_engine(method) | DP_COMPUTE | 转发给 checkpoint engine（prepare / init_process_group / finalize） | [《权重同步》](/weight-sync-from-training-shards-to-inference-shards.html) |
 
-Table: @register 方法的分发方式与前六篇的对应
+Table: @register 方法的分发方式与前七篇的对应
+
+「分发」一列的 `ONE_TO_ALL`、`nd_compute` 是[《编程模型与样本通路》](/rl-programming-model-and-sample-path.html)里单控制器的分发方式；`data` 参数在 v1 里是 `KVBatchMeta`，张量由 worker 按键自取。
 
 ### 4. 引擎的边界
 
@@ -387,7 +411,7 @@ def _step_once(self, metrics, timing_raw, sample_batch_size):
         with marked_timer("ref", ...): batch = self._compute_ref_log_prob(batch)       # 5. ref 前向
     if self.use_critic:
         with marked_timer("values", ...): batch = self._compute_values(batch)           # 6. [PPO] 价值前向
-    with marked_timer("adv", ...): batch = self._compute_advantage(batch)              # 7. 优势（GRPO 组内归一化；driver 上算，只碰标量列）
+    with marked_timer("adv", ...): batch = self._compute_advantage(batch)              # 7. 优势（GRPO 组内归一化；driver 上算，读回 reward、mask 与几份 logprob）
     if self.use_critic:
         with marked_timer("update_critic", ...): batch = self._update_critic(batch)     # 8. [PPO]
     if self.config.trainer.critic_warmup <= self.global_steps:
@@ -414,24 +438,7 @@ worker 侧的 `train_batch` 在 `TrainingWorker` 里；loss 函数 `verl/trainer
 
 ### 3. 数据在哪
 
-v1 里 `batch` 是 `KVBatchMeta`：`partition_id`（"train" / "val"）、`keys`（`{uid}_{session}_{index}` 列表）、`tags`（每条的元数据）。张量在 TransferQueue 的存储单元里；worker 收到 `KVBatchMeta` 后按键 `tq.kv_batch_get(...)` 取自己那份、算完 `kv_batch_put` 新列（`log_probs`、`ref_log_prob`、`advantages`）。driver 上只有 `_compute_advantage` 会真的取张量（reward 与 mask 这几列，小），算 GRPO 的组内归一化后写回。[《系统形态》](/rl-system-topologies-colocate-disaggregate-async.html)说的"控制器只拿元数据"就是这个。
-
-一步里各阶段读写哪些列（`_step_once` 的编号）：
-
-| 阶段 | 谁在读写 | 读 | 写 |
-|---|---|---|---|
-| rollout（步前） | AgentLoopWorker | — | prompt / response 的 token id、推理侧 logprob、mask；reward（RewardWorker 异步打分时）；标签 `finished` / `failure`、`global_steps` |
-| 2 [可选] 共置 RM 打分 | `_compute_reward_colocate` | token id | reward |
-| 1 取样 | driver（`ReplayBuffer`） | 只读标签 | 返回 `KVBatchMeta`：键 + 标签 |
-| 4 old_log_prob | hybrid worker | token id、mask | `log_probs` |
-| 5 ref | hybrid worker | token id、mask | `ref_log_prob` |
-| 7 优势 | driver | reward、mask 两列 | `advantages` |
-| 9 update_actor | hybrid worker | token id、mask、`log_probs`、`ref_log_prob`、`advantages` | —（只更新参数） |
-| 步末 | driver | — | `kv_clear` 删掉这一步的全部键 |
-
-Table: 一步里各阶段对 TransferQueue 列的读写
-
-driver 一直只持有键和标签；张量只在第 7 阶段经过 driver，而且只有两个小列。
+v1 里 `batch` 是 `KVBatchMeta`（`ReplayBuffer.sample()` 返回，`verl/trainer/ppo/v1/replay_buffer.py`）：`partition_id`（"train" / "val"）、`keys`（`{uid}_{session}_{index}` 列表）、`tags`（每条的元数据）。张量在 TransferQueue 的存储单元里；worker 收到 `KVBatchMeta` 后按键 `tq.kv_batch_get(...)` 取自己那份、算完 `kv_batch_put` 新列（`log_probs`、`ref_log_prob`、`advantages`）——worker 侧的取与写由 `@register` 套上的 `tqbridge` 装饰器（`verl/utils/transferqueue_utils.py`）代做。driver 自己也用 `tq.kv_batch_get` 读列，但读的是 worker 算出的结果：`_compute_old_log_prob`、`_compute_ref_log_prob` 把 `log_probs` 读回来改名写回，`_compute_advantage` 读 `rm_scores`、`response_mask` 和几份 logprob 算 GRPO 的组内归一化，`_compute_metrics` 再读一次（都在 `trainer_base.py`）。调用的参数和返回值里始终只有 `KVBatchMeta`。一步里各阶段读写哪些列的表在[《编程模型与样本通路》](/rl-programming-model-and-sample-path.html)。
 
 ## 八、权重同步：checkpoint engine 的三条路
 
@@ -474,19 +481,12 @@ driver 一直只持有键和标签；张量只在第 7 阶段经过 driver，而
 
 ### 1. TransferQueue
 
-v1 的样本存储（外部包 `transfer_queue`，Ascend 开源）：一个**元数据服务**（键 → 标签、状态）加若干**存储单元**（键 → 张量字典），都是 Ray actor。一步里它被用到五次：
+v1 的样本存储是外部包 `transfer_queue`（Ascend 开源）：一个元数据服务加若干存储单元，都是 Ray actor；它的机制、一步里被用到的五次，以及"异步的本质是样本的生产与消费解耦"，在[《编程模型与样本通路》](/rl-programming-model-and-sample-path.html)。verl 里的调用点：
 
-1. `tq.init(config.transfer_queue)` 起这些 actor；
-2. `AgentLoopManagerTQ` 把每条轨迹 `kv_put` 进存储单元；
-3. `ReplayBuffer` 只查元数据服务，选出这一步要训练的键；
-4. 各 worker 按键 `kv_batch_get` 自己那一片；
-5. 步末 `kv_clear`。
-
-> [!NOTE] Java 经验参照：消息里只带 id，不带数据
->
-> 控制器上只流过 `KVBatchMeta`（键与状态标签），张量留在存储单元里由 worker 按键自取——这就是把大对象放进共享存储、消息里只带一个 id 的老做法，目的一样：别让编排层变成数据瓶颈。不成立的地方在取的那一端。Java 里 `get(id)` 是一对一的，拿到的就是那个对象，失败就重试或报错；这里「按键自取」是几十个 GPU 进程同时去取**同一个键的不同切片**，键的分配必须和并行布局对得上——算错了不是找不到数据，是取到了别人该拿的那一片，静默地训错。所以这一层的接口不是 `get(id)`，而是「给我这个键里属于我这个 dp rank 的那一段」。
-
-它替代了 v0 里"DataProto 在 driver 与 worker 之间来回"的路径，是 v1 能把 sync 与 async 统一的前提——**异步的本质是样本的生产与消费解耦，解耦点就是这个 KV 存储**。
+- `tq.init(config.transfer_queue)`：`verl/trainer/main_ppo.py`，建 trainer 之前；
+- 写入：`trainer/ppo/v1/agent_loop_tq.py`，轨迹结束时 `tq.async_kv_batch_put` 写轨迹、`tq.async_kv_put` 写组的状态标签；
+- `kv_batch_get` / `kv_batch_put`：worker 侧在 `verl/utils/transferqueue_utils.py` 的 `tqbridge` 里，driver 侧在 `trainer_base.py` 的 `_compute_*`；
+- `kv_clear`：`trainer_base.py` 的 `fit()` 步末，以及 `replay_buffer.py` 淘汰组的时候。
 
 ### 2. `ReplayBuffer` 的取样
 
@@ -591,11 +591,12 @@ OpenRLHF（2023–2024）是最早把 Ray + vLLM 用于 RLHF 的开源实现：a
 
 ### 1. 要点回顾
 
-- 一个参数从优化器到下一个 token 的十二步：`train_batch` 更新分片 → `on_step_end` → `CheckpointEngineManager.update_weights`（naive）→ `ActorRolloutRefWorker.update_weights` → `wake_up(["weights"])` → `get_per_tensor_param`（all-gather）→ `BucketedWeightSender`（IPC + ZMQ）→ `update_weights_from_ipc` → `load_weights` → `wake_up(["kv_cache"])` + `reset_prefix_cache` + `set_global_steps` → agent loop 请求 → EngineCore decode（CUDA graph 地址未变）。四类进程、三条链路。
+- 一步走一圈。样本一程：agent loop 协程生成 → 轨迹写进 TransferQueue 存储单元 → `ReplayBuffer.sample()` 只拿回 `KVBatchMeta` → hybrid worker 按键取张量、写回 `log_probs` → driver 读回改名成 `old_log_probs` / `ref_log_prob` → driver 的 `_compute_advantage` 写回 `advantages` → `update_actor` → 步末 `kv_clear`。
+- 权重一程，一个参数从优化器到下一个 token 的十二步：`train_batch` 更新分片 → `on_step_end` → `CheckpointEngineManager.update_weights`（naive）→ `ActorRolloutRefWorker.update_weights` → `wake_up(["weights"])` → `get_per_tensor_param`（all-gather）→ `BucketedWeightSender`（IPC + ZMQ）→ `update_weights_from_ipc` → `load_weights` → `wake_up(["kv_cache"])` + `reset_prefix_cache` + `set_global_steps` → agent loop 请求 → EngineCore decode（CUDA graph 地址未变）。四类进程、三条链路。
 - `@register(dispatch_mode)` 只挂属性；`RayWorkerGroup._bind_worker_method` 把它变成"切 / 发 / 收"的组方法；`nd_compute(mesh_name)` 让 FSDP 与 Megatron 共用分发。v1 用 TransferQueue 让分发只传 `KVBatchMeta`。
 - 共置在代码里是 `create_colocated_worker_cls`：一个进程持有多个角色对象、`spawn` 拆成多个句柄；`ActorRolloutRefWorker` 三层（角色 / `TrainingWorker` / `BaseEngine`），RL 侧只调引擎的六七个方法。
 - rollout 是 `RolloutReplica`（等价一条 `vllm serve`）+ `vLLMHttpServer`（Ray actor 包 `AsyncLLM`）+ `LLMServerClient`（最空实例 + 粘性）；共置下 `vLLMColocateWorkerExtension` 在同卡的 vLLM 进程里接 IPC。
-- `_step_once` 九个阶段各一个 `marked_timer`；RL 算法全部在 `core_algos.py`；`_compute_advantage` 是 driver 上唯一碰张量的阶段。
+- `_step_once` 九个阶段各一个 `marked_timer`；RL 算法全部在 `core_algos.py`；组方法的调用里只有 `KVBatchMeta`，driver 只读回结果列（改名、优势、指标）。
 - checkpoint engine：naive 直接进程内；其他后端七步（abort → 建组 → send ∥ receive → finalize → 恢复 → resume）；三种引擎形状（NCCL 双缓冲广播、NIXL / Mooncake 环、delta 稀疏 gather）。
 - 样本通路：TransferQueue（元数据 + 存储）是同步与异步统一的解耦点；`ReplayBuffer.sample` 同一份代码两种节律；`refill_fn` 补发；`_reissue_inflight_prompts` 恢复。
 - 对照：slime 赌"少一层抽象"（只绑 Megatron + SGLang、参数透传），AReaL 赌"异步是主线"（准入控制 + decoupled PPO 默认）；三家趋同的段落（服务化推理引擎、HF 张量流、缓冲、agent 函数）是必然，不同的（抽象厚度、默认形态、控制点、修正默认、组合自由度）是取舍。
@@ -619,7 +620,7 @@ Table: verl 源码索引
 
 ### 3. 下一篇
 
-代码追完，剩下的是把前七篇变成决策与运维，五个问题：
+代码追完，剩下的是把前八篇变成决策与运维，五个问题：
 
 1. 给定模型、GPU 数与任务形态，按什么顺序推出系统形态、配比、两套并行配置、同步方式；
 2. 跑起来后全步 MFU 怎么算、损失拆到哪几项；
@@ -677,4 +678,5 @@ Table: verl 源码索引
 
    </details>
 
-[^q0]: 十二步：`train_batch` 更新本 rank 的分片 → `on_step_end` → `CheckpointEngineManager.update_weights`（naive 后端）→ `ActorRolloutRefWorker.update_weights` → 推理引擎 `wake_up(["weights"])`（只挂权重区）→ `get_per_tensor_param`（FSDP / Megatron 逐参数 all-gather 成 HF 名字与形状的张量流）→ `BucketedWeightSender`（桶默认 2048 MB，CUDA IPC 句柄 + ZMQ 元数据）→ 同卡 vLLM 进程里的 `vLLMColocateWorkerExtension.update_weights_from_ipc`（打开句柄、取自己的 TP 分片、`load_weights`）→ 全部桶完成后 `wake_up(["kv_cache"])` → `reset_prefix_cache` → `resume` 调度 → 下一步 `generate` 的第一个 token。**进程**：driver（单控制器）、hybrid worker 进程（一个进程持有 actor / ref / rollout 多个角色对象，`create_colocated_worker_cls` 拼、`spawn` 拆句柄）、同卡的 vLLM 进程（`RolloutReplica` + `vLLMHttpServer` 包 `AsyncLLM`）。**链路**：进程内 all-gather 走 NCCL、跨进程走 CUDA IPC（共置）、非 naive 后端走 NCCL 双缓冲广播 / NIXL、Mooncake 环 / delta 稀疏 gather。详见[第三](#三单控制器rayworkergroup-与-register)至[六章](#六rollout-server实例负载均衡sleep--wake)、[第八章](#八权重同步checkpoint-engine-的三条路)。
+[^q0]: **样本一程**：AgentLoopWorker 的协程向 vLLM server 发 `generate`，轨迹结束后写进 TransferQueue 的存储单元 → driver 的 `ReplayBuffer.sample()` 只查元数据服务、拿回 `KVBatchMeta`（键与标签）→ 组方法把 `KVBatchMeta` 经 Ray RPC 分发给 hybrid worker，worker 经 `tqbridge` 按键取张量、写回 `log_probs`，driver 读回改名成 `old_log_probs` / `ref_log_prob` → driver 的 `_compute_advantage` 读 `rm_scores`、`response_mask` 和几份 logprob、写回 `advantages` → `update_actor` 里 worker 按键取齐各列做训练 → 步末 `kv_clear`。链路两条：Ray RPC 走控制命令与 `KVBatchMeta`，TransferQueue 走张量。**权重一程**十二步：`train_batch` 更新本 rank 的分片 → `on_step_end` → `CheckpointEngineManager.update_weights`（naive 后端）→ `ActorRolloutRefWorker.update_weights` → 推理引擎 `wake_up(["weights"])`（只挂权重区）→ `get_per_tensor_param`（FSDP / Megatron 逐参数 all-gather 成 HF 名字与形状的张量流）→ `BucketedWeightSender`（桶默认 2048 MB，CUDA IPC 句柄 + ZMQ 元数据）→ 同卡 vLLM 进程里的 `vLLMColocateWorkerExtension.update_weights_from_ipc`（打开句柄、取自己的 TP 分片、`load_weights`）→ 全部桶完成后 `wake_up(["kv_cache"])` → `reset_prefix_cache` → `resume` 调度 → 下一步 `generate` 的第一个 token。**进程**四类：driver（单控制器）、hybrid worker 进程（一个进程持有 actor / ref / rollout 多个角色对象，`create_colocated_worker_cls` 拼、`spawn` 拆句柄）、同卡的 vLLM 进程（`RolloutReplica` + `vLLMHttpServer` 包 `AsyncLLM`）、发请求的 AgentLoopWorker。**链路**三条：Ray RPC、rank 间 all-gather（NCCL，走 NVLink）、跨进程 CUDA IPC + ZMQ（共置）；非 naive 后端把最后一条换成 NCCL 双缓冲广播 / NIXL、Mooncake 环 / delta 稀疏 gather。详见[第一章](#一总览)、[第三](#三单控制器rayworkergroup-与-register)至[九章](#九样本通路与异步)。
+[^q1]: slime 在抽象层上不同：训练只绑 Megatron、推理只绑 SGLang，参数透传；没有 `@register` 分发，driver 顺序调几个 Ray actor 的方法，样本经 Data Buffer（一个 Ray actor）；权重同步直接用 SGLang 的 `update_weights_from_tensor`（共置，CUDA IPC）/ `update_weights_from_distributed`（分离，NCCL 广播）；异步形态由用户的 rollout 函数决定。AReaL 在默认形态与控制点上不同：默认异步分离；staleness 在准入端控制（rollout controller 按版本落后量放行 / 阻塞），verl 在消费端（replay buffer 取样时 drop / wait）；interruptible generation 是引擎的一等能力；`WeightUpdateMeta` 让版本对齐成为 API 的一部分；decoupled PPO 默认开。三家趋同的段落（服务化推理引擎、HF 命名的张量流、样本缓冲、agent 函数）是必然。详见[第十章](#十对照slime-与-areal-在哪里分道)。

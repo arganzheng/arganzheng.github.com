@@ -1,12 +1,21 @@
 ---
 layout: post
 series: rl-post-training-infra
-title: "RL 后训练基础设施（08）：配置、可观测与排障——从一张卡的比例到一条 hang 的排查"
+title: "RL 后训练基础设施（09）：配置、可观测与排障——从一张卡的比例到一条 hang 的排查"
 subtitle: "Configuration, Observability and Troubleshooting for RL Post-Training Systems"
 tags: [RL, verl, vLLM, Observability, Distributed Training, AI, AI-Infra]
 catalog: true
-updated: 2026-11-13
+updated: 2026-12-04
 ---
+
+<style>
+.post-container .table-responsive .async-rl-table th,
+.post-container .table-responsive .async-rl-table td { white-space: normal; overflow-wrap: anywhere; }
+.post-container #async-rl-diagnostic { min-width: 640px; }
+.post-container .table-tools-anchor:has(> .async-rl-table) > .table-tools {
+  position: static; width: max-content; margin: 0 0 16px auto; opacity: 1;
+}
+</style>
 
 凌晨两点，告警：reward 曲线从上升变成平台，步时间没变，日志里没有报错。这一步是训到第 400 步的 32B 推理模型 GRPO，128 张卡，`separate_async`。可能的原因至少四个：
 
@@ -17,13 +26,13 @@ updated: 2026-11-13
 
 它们在 reward 曲线上长得一样。十分钟内区分它们，靠的不是这十分钟里的机智，是开训前采集了哪些信号。
 
-前七篇建立了账（[《负载画像》](/rl-step-anatomy-rollout-reward-train.html)）、形态（[《系统形态》](/rl-system-topologies-colocate-disaggregate-async.html)）、四个机制（[《共置》](/colocated-trainer-and-rollout-engine-memory-handoff.html)到[《Agentic rollout》](/agentic-rollout-multi-turn-tools-sandboxes-and-environment-services.html)）、代码（[《verl 源码导读》](/verl-source-walkthrough-from-a-grpo-config-to-every-worker.html)）。这一篇把它们变成两件可以照着做的事：**开训前**——给定模型、GPU 数、任务形态，按固定顺序推出系统形态、配比、两套并行配置、同步方式与异步参数，算出全步 MFU 的预期值并逐项拆解损失，为 RL 特有的状态设计 checkpoint，决定要不要为确定性付吞吐的代价，列出必须采集的指标；**开训后**——一张故障表，每一类只有 RL 系统才有的故障（跨引擎的 NCCL hang、同步中途的 OOM、sleep 之后的静默错误、训推差异导致的 reward 崩塌、沙箱泄漏、Ray 对象存储溢出）的信号与排查路径，以及回到开头那十分钟的决策树。末尾是引擎对平台的要求，和全系列的总结。
+前八篇讲了一步的结构（[《负载画像》](/rl-step-anatomy-rollout-reward-train.html)的账、[《编程模型与样本通路》](/rl-programming-model-and-sample-path.html)、[《权重同步》](/weight-sync-from-training-shards-to-inference-shards.html)）、把这一步放到卡上的三种形态（[《系统形态》](/rl-system-topologies-colocate-disaggregate-async.html)、[《共置》](/colocated-trainer-and-rollout-engine-memory-handoff.html)、[《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)）、多了环境的生成作业（[《Agentic rollout》](/agentic-rollout-multi-turn-tools-sandboxes-and-environment-services.html)）和代码（[《verl 源码导读》](/verl-source-walkthrough-from-a-grpo-config-to-every-worker.html)）。这一篇把它们变成两件可以照着做的事：**开训前**——给定模型、GPU 数、任务形态，按固定顺序推出系统形态、配比、两套并行配置、同步方式与异步参数，算出全步 MFU 的预期值并逐项拆解损失，为 RL 特有的状态设计 checkpoint，决定要不要为确定性付吞吐的代价，列出必须采集的指标；**开训后**——一张故障表，每一类只有 RL 系统才有的故障（跨引擎的 NCCL hang、同步中途的 OOM、sleep 之后的静默错误、训推差异导致的 reward 崩塌、沙箱泄漏、Ray 对象存储溢出）的信号与排查路径，以及回到开头那十分钟的决策树。末尾是引擎对平台的要求，和全系列的总结。
 
 本篇的核心问题：
 
 > **凌晨两点告警：reward 曲线从上升变成平台，步时间没变，没有报错。十分钟内你要判断是 staleness 涨了、是训推不一致、是某个沙箱池挂了导致 reward 全为零、还是权重同步漏了一部分参数。你需要的每一个信号，在开训前有没有采集？[^q0]**
 
-版本：verl v0.9.0（`docs/advance/determinism.md`、`rl_insight.md`、`grafana_prometheus.md`、`checkpoint.rst`；`trainer/ppo/metric_utils.py`）、vLLM v0.27.1。数字沿用前七篇的场景。
+版本：verl v0.9.0（`docs/advance/determinism.md`、`rl_insight.md`、`grafana_prometheus.md`、`checkpoint.rst`；`trainer/ppo/metric_utils.py`）、vLLM v0.27.1。数字沿用前八篇的场景。
 
 ## 一、总览
 
@@ -35,7 +44,7 @@ flowchart TB
     Q --> S1["staleness 分布：版本差涨了？→ 回答变长、同步没跟上（《异步与 off-policy》）"]
     S1 --> S2["训推 logprob 差：涨了？→ 引擎与训练器的数值不一致（《异步与 off-policy》）"]
     S2 --> S3["reward 分布：全对或全错的 prompt 比例？→ 组内没有梯度（GRPO 的方差为零）"]
-    S3 --> S4["长尾：最长回答 / 平均回答？→ 一步的墙钟被几条轨迹拖着（第一、六篇）"]
+    S3 --> S4["长尾：最长回答 / 平均回答？→ 一步的墙钟被几条轨迹拖着（《负载画像》《Agentic rollout》）"]
     S4 --> D["这些指标要<b>提前</b>记：出事时才想加就晚了——第六章列全步 MFU 之外该看的每个数"]
 ```
 
@@ -65,6 +74,8 @@ Table: 那十分钟：四个原因、四个信号、四个动作
 4. ④ 需要 staleness 与长度分布逐步记录。
 
 缺任何一条，那十分钟就变成一个小时。
+
+从同步换成异步之后 reward 变缓，有一张专门的诊断表，在[第七章「同步换成异步后 reward 变缓」](#3-同步换成异步后-reward-变缓)。
 
 ### 2. 配置与运维的分工
 
@@ -113,7 +124,7 @@ Table: 要看的十一个数：谁产生、在哪一侧、能不能事后补、�
 | 四 | RL 状态的 checkpoint：训练状态之外还有什么 |
 | 五 | 确定性：来源、verl 的 `full_determinism`、代价 |
 | 六 | 可观测：必采指标与告警 |
-| 七 | 常见故障：信号、原因、排查 |
+| 七 | 常见故障：信号、原因、排查；同步换成异步后 reward 变缓的诊断表 |
 | 八 | 那十分钟：决策树 |
 | 九 | 引擎对平台的要求 |
 | 十 | 自测：5 道题 |
@@ -127,7 +138,7 @@ Table: 本文的章节安排
 | 步 | 输入 | 输出 | 依据 |
 |---|---|---|---|
 | 1 | 模型规格 · B / G / P / L̄ / L_max · 卡数 · 任务形态 | 三段时间 T_thr / T_tail / T_fwd / T_train · KV 与并发 · 长尾占比 f | [《负载画像》](/rl-step-anatomy-rollout-reward-train.html)的账 |
-| 2 | f · 卡数 · 模型大小 · 是否 Agent | 形态（sync / colocate_async / separate_async）· 配比 n_r : n_t · 沙箱数 | 第二、六篇 |
+| 2 | f · 卡数 · 模型大小 · 是否 Agent | 形态（sync / colocate_async / separate_async）· 配比 n_r : n_t · 沙箱数 | [《系统形态》](/rl-system-topologies-colocate-disaggregate-async.html) + [《Agentic rollout》](/agentic-rollout-multi-turn-tools-sandboxes-and-environment-services.html) |
 | 3 | 模型大小 · n_t · 序列长度 | 训练侧：FSDP 或 Megatron<br/>TP / PP / EP / CP<br/>offload<br/>动态 token batch | [《大规模训练工程》](/large-scale-training-from-parallelism-to-fault-tolerance.html) + [《共置》](/colocated-trainer-and-rollout-engine-memory-handoff.html) |
 | 4 | 模型大小 · n_r · L_max · 并发目标 | 推理侧：TP / EP / DP 实例数<br/>gpu_memory_utilization<br/>max_num_seqs<br/>CUDA graph 尺寸<br/>dtype | [《大模型推理系统揭秘》](/deep-dive-into-vllm.html) + [《共置》](/colocated-trainer-and-rollout-engine-memory-handoff.html) |
 | 5 | 形态 · 模型大小 · 训练后端 | 同步后端：naive / nccl / nixl / delta_sharded<br/>bucket<br/>量化传输<br/>LoRA 只传 adapter | [《权重同步》](/weight-sync-from-training-shards-to-inference-shards.html) |
@@ -250,15 +261,15 @@ verl 的 `perf/throughput`（token / 秒 / GPU）与 `perf/time_per_step` 是它
 
 从 100% 到实际值，8B 推理场景（64 卡、共置同步、810 秒）：
 
-这里扣的是**全步 MFU 的百分点**，每项都除以同一个 810 s。生成 602 s = 吞吐部分 406 s + 长尾 196 s；4% 是吞吐部分的 MFU，不是整个生成段的 MFU（[《负载画像》第五章「秒的账」](/rl-step-anatomy-rollout-reward-train.html#五秒的账为什么生成占四分之三)、[《系统形态》第三章「共置：时分复用」](/rl-system-topologies-colocate-disaggregate-async.html#三共置时分复用)）。长尾按近似空转计，避免把它的损失又算进 decode 一次。
+这里扣的是**全步 MFU 的百分点**，每项都除以同一个 810 s。生成 602 s = 吞吐部分 406 s + 长尾 196 s；4% 是吞吐部分的 MFU，不是整个生成段的 MFU（[《负载画像》第五章「秒的账」](/rl-step-anatomy-rollout-reward-train.html#五秒的账为什么生成占四分之三)、[《系统形态》第二章「共置：时分复用」](/rl-system-topologies-colocate-disaggregate-async.html#二共置时分复用)）。长尾按近似空转计，避免把它的损失又算进 decode 一次。
 
 | 项 | 全步 MFU 的变化 | 计算口径 | 能动什么 |
 |---|---|---|---|
 | 峰值起点 | 100% | 全部卡全程按峰值算 | — |
 | decode 是 memory-bound | −48.1 个百分点 | `406 × (1 − 0.04) / 810` | 结构性，只能靠更大的 c / 更好的 kernel / MLA / FP8 缩短这段 |
-| 长尾 | −24.2 个百分点 | `196 / 810`：几条序列占着 64 张卡，近似空转 | 第二、五篇：`colocate_async` / `separate_async` / 部分 rollout |
+| 长尾 | −24.2 个百分点 | `196 / 810`：几条序列占着 64 张卡，近似空转 | [《系统形态》](/rl-system-topologies-colocate-disaggregate-async.html)、[《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)：`colocate_async` / `separate_async` / 部分 rollout |
 | 前向与训练未达峰值 | −14.5 个百分点 | `[72 × (1 − 0.5) + 136 × (1 − 0.4)] / 810` | [《大规模训练工程》](/large-scale-training-from-parallelism-to-fault-tolerance.html)的调优 |
-| 切换 + 同步 | 约 −0.1 个百分点 | 第三、四篇的亚秒级开销；810 s 已取整，这里只记量级 | 几乎不值得优化 |
+| 切换 + 同步 | 约 −0.1 个百分点 | [《共置》](/colocated-trainer-and-rollout-engine-memory-handoff.html)、[《权重同步》](/weight-sync-from-training-shards-to-inference-shards.html)的亚秒级开销；810 s 已取整，这里只记量级 | 几乎不值得优化 |
 | 模型估算的上限 | ≈ 13% | `100 − 48.1 − 24.2 − 14.5 − 0.1 ≈ 13.1` | 再减实际运行的开销 |
 
 Table: 8B 推理场景的 MFU 损失分解
@@ -366,13 +377,17 @@ trainer.use_v1: false     # 必须：v1 按完成顺序收样本，跨运行不�
 
 ### 1. 必采指标
 
-按前七篇的顺序，每篇一组；括号里是 verl 现成的名字，没有的要自己加：
+按前面各篇的顺序，一篇一组；括号里是 verl 现成的名字，没有的要自己加：
 
 - **[《负载画像》](/rl-step-anatomy-rollout-reward-train.html) · 三段时间与吞吐**
   - timing_s/{gen, reward, old_log_prob, ref, adv, update_actor, update_weights, save_checkpoint, testing}
   - perf/total_num_tokens · perf/time_per_step · perf/throughput（含全部 GPU 的分母）· 全步 MFU（自算）
   - response_length/{mean, max, min, clip_ratio}（打满 L_max 的比例）· prompt_length/*
   - → 告警：response_length/mean 单步涨 > 20%；clip_ratio > 0.2（大量打满：L_max 设小了或模型在刷长度）
+- **[《权重同步》](/weight-sync-from-training-shards-to-inference-shards.html) · 同步**
+  - timing_s/update_weights · 传输字节 · 每实例 global_steps（版本）· delta 的 changed_ratio 与校验失败数
+  - 每次同步中断的请求数与已生成 token 数（自加）
+  - → 告警：任一实例版本落后 ≥ 1；同步耗时 > 步时间 10%
 - **[《系统形态》](/rl-system-topologies-colocate-disaggregate-async.html) · 形态与配比**
   - trainer/idle_ratio · rollouter/idle_ratio（fully_async 的名字；v1 里用 gen 段等待时间 / 步时间近似）
   - 每个 rollout 实例的在飞请求数 · 每实例 token/s
@@ -381,21 +396,19 @@ trainer.use_v1: false     # 必须：v1 按完成顺序收样本，跨运行不�
   - 每卡 memory_allocated / reserved 在 "Before resume weights / After update_weights / After resume kv_cache" 三点
   - vLLM 的 kv_cache_usage_perc · num_preemptions（KV 池不够时的抢占）
   - → 告警：reserved − allocated 持续增长（碎片）；preemption > 0
-- **[《权重同步》](/weight-sync-from-training-shards-to-inference-shards.html) · 同步**
-  - timing_s/update_weights · 传输字节 · 每实例 global_steps（版本）· delta 的 changed_ratio 与校验失败数
-  - → 告警：任一实例版本落后 ≥ 1；同步耗时 > 步时间 10%
 - **[《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html) · off-policy**
   - training/off_policy/evicted_samples · evicted_samples_staleness/{mean, max} · trajectory_staleness/{mean, max} · staleness 直方图（自加）
   - training/rollout_probs_diff_{mean, max, std}
   - actor/pg_clipfrac · actor/ppo_kl · rollout_correction 的 IS 权重统计与 mask 比例
-  - 被训练样本长度 vs 生成样本长度（自加）· DAPO filtered 计数 · failure 组计数
+  - 被训练样本长度 vs 生成样本长度（自加）· 被淘汰组的长度分布（自加）· DAPO filtered 计数 · failure 组计数
+  - 随每条轨迹存：每段的生成版本 · 推理侧逐 token logprob · 完成时间 · 进缓冲时间 · 被训练版本 · 淘汰原因（若有）
   - → 告警：probs_diff_max 出现 > 1 的尖峰；staleness mean 超阈值一半；clipfrac 比基线翻倍
 - **[《Agentic rollout》](/agentic-rollout-multi-turn-tools-sandboxes-and-environment-services.html) · 环境**
   - 每轮环境耗时分布（p50 / p99）· 轨迹轮数分布 · 沙箱队列深度 · 容器启动时间 · 执行超时率 · 失败率 · 活跃容器数 vs 上限
   - 按数据源分组的 reward（自加，最重要的一个）· reward 为 0 的比例按源
   - 前缀缓存命中率（vllm:prefix_cache_hits / queries）
   - → 告警：某源 reward 全零；活跃容器接近上限；超时率 > 5%
-- **MoE（第一、五篇）**
+- **MoE（[《负载画像》](/rl-step-anatomy-rollout-reward-train.html)、[《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)）**
   - rollout/moe/{max_vio, avg_vio}/{max, avg} 与逐层（专家负载不均：max_vio = 最忙专家的负载 / 均值 − 1）· routed_expert_assignments
   - → 告警：max_vio/max > 2（一个专家的负载是均值三倍）
 
@@ -448,6 +461,38 @@ Table: RL 系统特有的故障：信号、原因与排查
 - **4**：最后才是"实现的问题"：py-spy · NCCL 日志 · 显存日志 · rollout trace 抽样
 
 前三步都是看面板，各两分钟；第四步才要登机器。这个顺序反过来（先 py-spy）是最常见的浪费时间的方式。
+
+### 3. 同步换成异步后 reward 变缓
+
+staleness、训推不一致、缓冲淘汰三处偏离各自的机制在[《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)里。同步 → 异步（$$k \le 2$$）后 reward 斜率变缓，按下面的顺序看信号：
+
+{: .async-rl-table #async-rl-diagnostic}
+| 顺序 | 信号 | 判读与处理 |
+|---|---|---|
+| 第一步：不一致有没有变？<br/>与异步无关的基线 | `training/rollout_probs_diff_{mean,max}`<br/>同时检查 `rollout_probs_diff_valid = 1` | 这是概率差，不是 logprob 差。先做同权重对照；若比同步基线高，检查是否同时换了 FP8 / 引擎版本 / MoE 路由。 |
+| ^^ | 序列级 $$\sum\lvert\Delta\log\pi\rvert$$ 的分布（另记） | 看长回答的累计差；MoE 看专家命中一致率。确认同权重下不一致涨了，先统一精度、确定性或开 TIS / MIS，再看异步。 |
+| 第二步：staleness 的分布与偏置 | `trajectory_staleness/{mean,max}`（训练样本）<br/>训练样本的 staleness 直方图（另记）<br/>`evicted_samples_staleness/{mean,max}`（仅过期淘汰组，按[《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)的换算口径） | 训练样本均值 > 2 或最大 > 阈值一半，可先作告警线，具体阈值要用本任务验证。查生成用时、缓冲等待和参数漂移；不要把淘汰组的统计当成训练样本的分布，也不能据此断定同步频率 k 太大。 |
+| ^^ | 被 drop 的组数<br/>被 drop 组的平均长度 vs 全体 | 前者高且后者长：drop 在筛长回答，换 `wait` 或部分 rollout。 |
+| ^^ | 被训练样本的长度分布 vs 生成侧的长度分布 | 两者分离：缓冲在偏置数据，查 drop 或超时。 |
+| ^^ | PPO clip 触发比例<br/>ρ 的分布 | 比同步基线高一倍以上：有效梯度可能在减少；先排除不一致，再结合版本差确认是不是 staleness。 |
+| 第三步：淘汰规则 | DAPO filtered 计数 / 步<br/>失败组计数 / 步 | 随训练上升：过滤损耗、生成负担在涨。补发跟得上时训练 batch 不一定缩小。 |
+| ^^ | 缓冲深度（终态组数）<br/>trainer / rollouter `idle_ratio` | 深度接近 0 且 trainer idle 高：生成跟不上，训练器在等；深度过大：检查等待时间与 staleness 是否同涨。 |
+| ^^ | `require_batches` / 取样顺序 | 看流式下先短后长的周期性。 |
+| 第四步：同步本身 | `update_weights` 耗时<br/>每实例的 `global_steps` | 某实例版本落后：同步漏了；耗时占比 > 10%：考虑增量 / 多源。 |
+| ^^ | 续接的重 prefill token 数 | 同步过频时重 prefill 开销会上升。 |
+
+Table: 诊断表：同步 → 异步后 reward 变缓
+
+**没有第一步的基线，后面都没法比**：`rollout_probs_diff` 在同步形态下就要开着。
+
+{: .async-rl-table}
+| 模式 | 最像的原因 | 确认方式 |
+|---|---|---|
+| reward 斜率缓、clip 比例翻倍、staleness 均值 3+ | staleness | 缩短生成 / 缓冲等待，或用 `wait` / 部分 rollout 控制过期；固定其它条件对照 reward 斜率，不把频率 k 减半等同于版本差减半 |
+| reward 斜率缓、另记的逐 token logprob 差出现 > 1 的尖峰、MoE | 不一致（路由翻转） | 同权重的同步形态下复现同样的尖峰，结合专家命中一致率确认；再对照 MIS 屏蔽前后效果。`probs_diff_max` 是概率差，不会 > 1 |
+| reward 斜率缓、训练样本平均长度比生成短 30% | drop 偏置 | 换 wait，长度分布应对齐（训练器会变慢——那是收益的一部分还回去） |
+
+Table: 三个典型模式
 
 ## 八、那十分钟
 

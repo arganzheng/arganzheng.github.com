@@ -153,7 +153,7 @@ Facts that live in the repo are not repeated here. Read them there:
   requests have hung for minutes).
 - Never cite a number that was not run. A post without a run lab has a 「动手（建议）」 section
   (skeleton + the curves to watch) and takes numbers from papers / tech reports only.
-- The author asked to stop writing companion experiments (RL posts 2–8, application series):
+- The author asked to stop writing companion experiments (RL posts 2–9, application series):
   such posts end with a prose 实践建议 instead.
 - Honest toy results are kept as teaching points (flow-matching trajectories curvier than DDIM
   before reflow; a count-based next-token model giving half-recognizable digits).
@@ -272,8 +272,14 @@ Only what the repo does not show. Series are named by key.
 ### `rl-post-training-infra`, `diffusion-inference-infra`
 
 - RL: verl is the single deep-dive framework (源码线 + 8 卡实践); slime / AReaL appear only as
-  对照 in post 7. Only post 1 has a companion script (`rl_ledger.py`); posts 2–8 deliberately
+  对照 in post 8. Only post 1 has a companion script (`rl_ledger.py`); posts 2–9 deliberately
   have none and end with a prose 实践建议.
+- RL order: 一步的结构 (01 负载画像, 02 编程模型与样本通路 = 同步 ①, 03 权重同步 = 同步 ②) → 放到卡上
+  (04 系统形态, 05 共置, 06 异步) → 07 Agentic → 08 verl 源码, 09 配置与排障. 分离 has no post of its own.
+  The sample path lives in 02 (TransferQueue, ReplayBuffer structure), eviction in 06, code in 08.
+- RL: in verl v0.9.0 the driver passes only `KVBatchMeta` in calls but reads result columns back
+  itself (`_compute_old_log_prob`, `_compute_ref_log_prob`, `_compute_advantage`,
+  `_compute_metrics`): never write 「控制器只拿元数据 / 只取两小列」.
 - Diffusion: no single deep-dive framework. Mechanisms first; each post ends with an
   「实现对照」 table over SGLang Diffusion v0.5.19
   (`../sglang-v0.5.19/python/sglang/multimodal_gen/`), vLLM-Omni v0.28.0

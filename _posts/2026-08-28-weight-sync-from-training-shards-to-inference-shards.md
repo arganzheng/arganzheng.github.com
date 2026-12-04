@@ -1,16 +1,18 @@
 ---
 layout: post
 series: rl-post-training-infra
-title: "RL 后训练基础设施（04）：权重同步——从训练分片到推理分片"
+title: "RL 后训练基础设施（03）：权重同步——从训练分片到推理分片"
 subtitle: "Weight Synchronization: From Training Shards to Inference Shards"
 tags: [RL, verl, vLLM, Megatron, NCCL, AI, AI-Infra]
 catalog: true
-updated: 2026-11-14
+updated: 2026-12-04
 ---
 
-每一步训练结束，优化器改完了参数，推理引擎里的那份权重就旧了。把新权重送过去听起来是一次拷贝——8B 模型 16 GB，NVLink 一秒、InfiniBand 几秒。但两边的权重**不是同一个形状的东西**：训练器里它是 FSDP 按第 0 维切成 64 份的 DTensor，或者 Megatron 的 TP = 4 × PP = 2 × EP = 8 分片，QKV 三个矩阵融合成一个、专家堆叠成一个大张量、名字是 `decoder.layers.3.self_attention.linear_qkv.weight`；推理引擎里它是 vLLM 按 TP = 8 切的列、专家按 EP = 4 分组、可能是 FP8 加一组 128 × 128 的块缩放、名字是 `model.layers.3.self_attn.qkv_proj.weight`。所以"同步"是两件事：**布局**（怎样从一种切法映射到另一种）和**传输**（字节从哪张卡到哪张卡、走哪条链路）。前者决定要不要在中间过一遍"完整张量"、由谁过；后者决定秒数。
+一步 RL 有两次同步：样本从推理引擎进训练器（[《编程模型与样本通路》](/rl-programming-model-and-sample-path.html)），新权重从训练器回推理引擎。这一篇讲后一次。每一步训练结束，优化器改完了参数，推理引擎里的那份权重就旧了。把新权重送过去听起来是一次拷贝——8B 模型 16 GB，NVLink 一秒、InfiniBand 几秒。但两边的权重**不是同一个形状的东西**：训练器里它是 FSDP 按第 0 维切成 64 份的 DTensor，或者 Megatron 的 TP = 4 × PP = 2 × EP = 8 分片，QKV 三个矩阵融合成一个、专家堆叠成一个大张量、名字是 `decoder.layers.3.self_attention.linear_qkv.weight`；推理引擎里它是 vLLM 按 TP = 8 切的列、专家按 EP = 4 分组、可能是 FP8 加一组 128 × 128 的块缩放、名字是 `model.layers.3.self_attn.qkv_proj.weight`。所以"同步"是两件事：**布局**（怎样从一种切法映射到另一种）和**传输**（字节从哪张卡到哪张卡、走哪条链路）。前者决定要不要在中间过一遍"完整张量"、由谁过；后者决定秒数。
 
 秒数的量级：8B 在 NVLink 内不到一秒、跨机几秒；32B 跨机十几秒；235B 的 MoE 用最朴素的做法——每个参数 all-gather 成完整张量、rank 0 广播——要**四分多钟**，而用 verl 0.9 的增量同步（每个训练 rank 只对自己那片分片做字节 diff、只传变化的位置）是 **12–15 秒**，且从 32B 到 235B 几乎不随模型变大而变长。差二十倍的不是链路带宽，是"谁持有完整张量"这个设计决定。
+
+传输走哪条链路，先看训练器和推理引擎在不在同一张卡上：在同一张卡上（共置）走 CUDA IPC，不在同一台机器上（分离）走网络。两种本篇都讲，秒数的账以跨机为主；共置、分离、异步三种形态各用哪条路径见[《系统形态》](/rl-system-topologies-colocate-disaggregate-async.html)。
 
 这一篇把同步拆成布局与传输两半，各自把步骤、字节数、时间算清楚：
 
@@ -212,7 +214,7 @@ flowchart TB
 
 ### 1. 为什么中间要过一遍"完整"
 
-训练侧的切法（FSDP 的 `Shard(0)`、Megatron 的 TP 列 / 行）与推理侧的切法（vLLM 的 TP 按头 / 列）不一致，且中间要拆融合、要重排；最简单的做法是训练侧 gather 成完整 HF 张量，推理侧按自己的规则切。**"完整"只是逐参数的**——一次只有一个参数是完整的，流式处理——但它决定了两件事：
+训练侧的切法（FSDP 的 `Shard(0)`、Megatron 的 TP 列 / 行）与推理侧的切法（vLLM 的 TP 按头 / 列）不一致，dtype 可能不同（训练 bf16 权重、推理可能 FP8），参数名也不同，且中间要拆融合、要重排——所以即使两边在同一张卡上，也不能让推理引擎直接共享训练器的那块显存；最简单的做法是训练侧 gather 成完整 HF 张量，推理侧按自己的规则切。**"完整"只是逐参数的**——一次只有一个参数是完整的，流式处理——但它决定了两件事：
 
 - 通信量：训练侧 all-gather 每个参数一次，总量 = 全模型字节（每 rank 接收 $$(1 - 1/tp)$$ 份）。8B 16 GB 在 NVLink 内可忽略；671B bf16 1.34 TB 是 3 秒以上的纯 NVLink 时间，且 TP 组跨节点时走 IB 更慢。
 - 谁持有它：如果所有训练 rank 都 gather（FSDP 的 `full_tensor()` 就是这样：每个 rank 都得到完整张量），然后只有 rank 0 发送，其余 rank 的 gather 白做；如果只有 rank 0 gather，其他 rank 要把分片发给它——都是"全模型经过一个点"。
@@ -322,7 +324,22 @@ NCCL 与 NIXL 在 verl 的基准里打平，原因就是都被这一个出口限
 
 ### 2. CUDA IPC（同卡）
 
-共置的路径，[《共置》](/colocated-trainer-and-rollout-engine-memory-handoff.html)讲过：完整张量装进 512 MB 的 bucket，bucket 的 CUDA IPC handle 经 ZMQ 发给同一张卡上的推理 worker 进程，worker 打开 handle、切出张量、`load_weights`。不经网络、不经 CPU，带宽是显存带宽；峰值是两个 bucket。它也是**所有跨机方式的最后一跳**：跨机传到推理节点上的某个 rank 后，同节点其他推理 rank 拿数据仍走 IPC 或 NVLink。
+共置下训练器与推理引擎在同一台机器、（server 模式下）不同进程但同一张卡。新权重不走网络，走两步（数字按 32B 模型、8 卡、FSDP 训练、vLLM TP = 8 算）：
+
+- **训练器侧 all-gather**：FSDP 的参数是分片的 DTensor，`get_per_tensor_param()` 返回一个生成器，逐参数 `.full_tensor()`——每个参数在 8 卡间 all-gather 成完整张量。全模型 66 GB 逐个流过每张卡（每卡接收其中 7/8），NVLink 450 GB/s 下约 0.15 秒的通信；生成器是懒的，同一时刻卡上只有一个参数的完整张量。
+- **CUDA IPC 分桶**：完整张量拷进一个固定大小的 bucket（`update_weights_bucket_megabytes`，默认 512 MB），bucket 的 CUDA IPC handle 经 ZMQ 发给同一张卡上的 vLLM worker 进程；worker 用 `rebuild_ipc` 打开 handle、按 `bucket_meta` 里的 offset / shape / dtype 切出每个张量、调 `model.load_weights()` 写入自己的 TP 分片；回 ACK，训练器填下一个 bucket。
+
+![进程内权重同步：训练器与 vLLM worker](/img/in-post/colocated-trainer-rollout-weight-sync.svg)
+
+1. 训练器在卡上分配一块 bucket，把它的 CUDA IPC handle 经 ZMQ 发给同卡的 vLLM worker——只在开始时发一次。
+2. worker `rebuild_ipc(handle)` 把这块显存映射进自己的进程，回 ACK。
+3. 训练器 `for name, param in get_per_tensor_param()`：`full = param.full_tensor()`（NVLink all-gather），`bucket[offset:] = full` 装桶；下一个参数装不下了，就 `synchronize()`，经 ZMQ 发 `bucket_meta`（每个张量的 name / shape / dtype / offset）。
+4. worker 按 meta 从映射的 bucket 里切出张量，逐张量 `load_weights`（取自己的 TP 分片），回 ACK。
+5. 训练器收到 ACK，从 offset 0 装下一个 bucket；最后一桶带 `is_last=True`。
+
+66 GB 经 512 MB 的桶是 130 轮往返，每轮的 IPC 打开与拷贝在同卡内几乎是显存带宽速度，整体约 1 秒。峰值显存是**两个 bucket**（发送侧一个、接收侧映射一个）加一个完整参数——与模型大小无关，这是分桶的意义。
+
+这条路径不经网络、不经 CPU。它也是**所有跨机方式的最后一跳**：跨机传到推理节点上的某个 rank 后，同节点其他推理 rank 拿数据仍走 IPC 或 NVLink。
 
 ### 3. NCCL 广播（一对多）
 
@@ -376,7 +393,7 @@ bucket 大小是一个两头都有代价的旋钮：
 
 > [!NOTE] Java 经验参照：分块缓冲 + 双缓冲，但预算是和别人共用的
 >
-> 用固定大小的缓冲把一个大对象分块送出去，并让「读 / 拷 / 写」三步重叠——这就是 NIO 里 direct buffer 分块加双缓冲的写法，`bucket` 对应 buffer 大小。不成立的地方在于这块缓冲的钱是谁出的：Java 里调大 buffer 基本只换吞吐，上限是你自己设的一个数，和别的模块无关。这里 bucket 同时决定两件事——能不能重叠，和峰值显存占多少；而那块显存是从同一张卡的 `gpu_memory_utilization` 余量里扣的，扣多了 KV 池就小、decode 并发就降。所以它不是「越大越好」的参数，而是和 KV 池在同一个预算里争钱的一项（[《共置》](/colocated-trainer-and-rollout-engine-memory-handoff.html)的第二层代价）。
+> 用固定大小的缓冲把一个大对象分块送出去，并让「读 / 拷 / 写」三步重叠——这就是 NIO 里 direct buffer 分块加双缓冲的写法，`bucket` 对应 buffer 大小。不成立的地方在于这块缓冲的钱是谁出的：Java 里调大 buffer 基本只换吞吐，上限是你自己设的一个数，和别的模块无关。这里 bucket 同时决定两件事——能不能重叠，和峰值显存占多少；而那块显存是从同一张卡的 `gpu_memory_utilization` 余量里扣的，扣多了 KV 池就小、decode 并发就降。所以它不是「越大越好」的参数，而是和 KV 池在同一个预算里争钱的一项（[《共置》](/colocated-trainer-and-rollout-engine-memory-handoff.html)把它算作共置的第二层代价）。
 
 ## 六、量化传输
 
@@ -499,7 +516,7 @@ $$T_{mb}$$ 是一个 mini-batch 的训练时间。$$k$$ 大同步少、staleness
 
 ### 3. 与显存切换的对比
 
-[《共置》](/colocated-trainer-and-rollout-engine-memory-handoff.html)算过共置的显存切换是每步几秒、< 2%；本篇的跨机同步在大模型上是几十秒、10% 以上。**分离形态用跨机同步换掉了共置的显存切换，大模型上前者更贵**——这是[《系统形态》](/rl-system-topologies-colocate-disaggregate-async.html)决策表里"MoE 要分离异步 + 增量 / 量化同步"那一行的原因：分离是为了并行配置与长尾，而它带来的同步开销必须靠增量与重叠压回去。
+训练器和推理引擎在同一张卡上时，每步要把显存换手两次，这项切换是每步几秒、< 2%（[《共置》](/colocated-trainer-and-rollout-engine-memory-handoff.html)逐项算）；本篇的跨机同步在大模型上是几十秒、10% 以上。**分离形态用跨机同步换掉了共置的显存切换，大模型上前者更贵**——[《系统形态》](/rl-system-topologies-colocate-disaggregate-async.html)的决策表里有一行"MoE 要分离异步 + 增量 / 量化同步"，原因在这里：分离是为了并行配置与长尾，而它带来的同步开销必须靠增量与重叠压回去。
 
 ## 九、正确性
 
@@ -535,6 +552,8 @@ Table: 权重之外的权重
 
 推理引擎要知道自己在用哪个版本的权重——异步形态下样本要带"由第几步的权重生成"的标签（[《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)的 staleness 就按它算），部分 rollout 下一条序列的不同段来自不同版本。verl 在 `update_weights` 末尾 `set_global_steps(global_steps)`，agent loop 把它记进每条轨迹。**同步是版本号唯一的推进点**：同步失败一半（某个实例没收到）而版本号推进了，比同步慢得多危险。
 
+版本号怎样用——staleness 的上限与 `drop` / `wait` 策略、部分 rollout 的代价、重要性比与 decoupled PPO 的修正、样本缓冲的淘汰规则——在[《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)里讲。
+
 ## 十、本文小结
 
 ### 1. 要点回顾
@@ -565,11 +584,11 @@ Table: 权重同步的速查表
 
 ### 3. 下一篇
 
-分离形态要重叠、异步形态要拆墙，都意味着训练用的样本不再来自当前权重。本篇末尾的版本号就是为此准备的：每条样本带着"第几步的权重生成"、部分 rollout 下每一段带着各自的版本。下一篇讨论拆掉同步墙之后要补的东西——staleness 的上限与 `drop` / `wait` 策略、部分 rollout 的代价、重要性比与 decoupled PPO 的修正、训推不一致（推理引擎的 $$\log \pi$$ 与训练器的不同——本篇的 FP8 量化就是一个来源）、样本缓冲的淘汰规则，以及怎样从信号里区分它们：
+到这里一步的结构讲完了：三个作业、两次同步（样本进训练器、新权重回推理引擎），都和卡怎么分无关。本篇算秒数时反复出现的两个条件——训练器和推理引擎在不在同一张卡上、同步期间推理引擎等不等——取决于这一步怎样放到卡上。下一篇把三种放法的时间模型建出来：
 
-> **从同步换成 $$k \le 2$$ 的异步，一步的墙钟从 12 分钟降到 5 分钟，但 reward 曲线的斜率变缓了。是 staleness、是训推不一致、还是缓冲区淘汰规则？要区分这三个原因，需要事前记录哪些信号？**
+> **同样 64 张卡、同样的 GRPO 配置，共置、分离（48 : 16）与异步三种形态下，一步的墙钟时间与 GPU 利用率各是多少？回答长度的方差从小变大时，哪种形态先撑不住？**
 
-下一篇：异步与 off-policy——把同步的墙拆掉之后要补什么。
+下一篇：系统形态——共置、分离与异步。
 
 **实践建议**：不依赖框架，用 100 行写一个最小的 FSDP2 → vLLM 同步：两个进程组（训练 2 卡、vLLM TP=2 两卡），训练侧 `state_dict()` 逐参数 `full_tensor()`、装 512 MB bucket、`dist.broadcast` 到 vLLM 的 rank，vLLM 侧 `collective_rpc("load_weights", ...)`；用 `torch.cuda.Event` 量三段（gather / 广播 / 加载）各自的时间，与本篇第五章的流水模型对一遍；然后把 bucket 改成 64 MB 与 2 GB 各跑一次，看曲线。
 

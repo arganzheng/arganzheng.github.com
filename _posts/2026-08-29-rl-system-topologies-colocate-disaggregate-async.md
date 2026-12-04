@@ -1,14 +1,14 @@
 ---
 layout: post
 series: rl-post-training-infra
-title: "RL 后训练基础设施（02）：系统形态——共置、分离与异步"
+title: "RL 后训练基础设施（04）：系统形态——共置、分离与异步"
 subtitle: "RL System Topologies: Colocated, Disaggregated and Asynchronous"
 tags: [RL, verl, vLLM, Ray, Distributed Training, AI, AI-Infra]
 catalog: true
-updated: 2026-11-13
+updated: 2026-12-04
 ---
 
-上一篇算出的三段时间——生成 602 秒（其中长尾 196 秒）、前向 72 秒、训练 136 秒——是在"64 张卡先全部做生成、再全部做训练"的前提下算的。这只是三种可能之一。同样 64 张卡，也可以 46 张只做生成、18 张只做训练，两边同时跑；还可以更进一步，让训练不等生成、生成不等训练，各自按自己的节奏走。三种安排下，一步的墙钟分别是 **810 秒、约 750 秒、约 610 秒**，全步 MFU 分别是 **13%、14%、17%**——差别看起来不大，但那是因为上一篇的长尾假设（$$L_{max} / \bar L = 4$$）相当温和。把长尾放到推理模型训练里常见的程度，或者把 Agent 环境的等待加进来，第三种安排会比第一种快两到三倍，而 verl 的公开实验里正是这个数字。
+[《负载画像》](/rl-step-anatomy-rollout-reward-train.html)算出的三段时间——生成 602 秒（其中长尾 196 秒）、前向 72 秒、训练 136 秒——是在"64 张卡先全部做生成、再全部做训练"的前提下算的。这只是三种可能之一。同样 64 张卡，也可以 46 张只做生成、18 张只做训练，两边同时跑；还可以更进一步，让训练不等生成、生成不等训练，各自按自己的节奏走。三种安排下，一步的墙钟分别是 **810 秒、约 750 秒、约 610 秒**，全步 MFU 分别是 **13%、14%、17%**——差别看起来不大，但那是因为《负载画像》的长尾假设（$$L_{max} / \bar L = 4$$）相当温和。把长尾放到推理模型训练里常见的程度，或者把 Agent 环境的等待加进来，第三种安排会比第一种快两到三倍，而 verl 的公开实验里正是这个数字。
 
 这三种安排就是 RL 后训练系统的三种**形态**：**共置**（colocate，所有角色在同一组卡上时分复用）、**分离**（disaggregate，rollout 与训练各占一个 GPU 池，空分复用）、**异步**（async，在分离之上拆掉每步的同步墙）。它们不是三个框架的三个默认值，而是在同一张账上做的三种交换：共置用切换换来"每个阶段都用满全部卡"，分离用固定配比换来"两类负载各用合适的配置、可以重叠"，异步用样本过期换来"没有任何一方在等"。这一篇的内容：
 
@@ -16,13 +16,13 @@ updated: 2026-11-13
 2. 讨论 rollout : train 的 GPU 配比怎么定、为什么它在训练过程中会变；
 3. 落到 verl 的三种 trainer 模式——`sync`、`colocate_async`、`separate_async`——看同一套控制流怎样只靠换配置切换形态。
 
-要讨论形态，先要有一个把三个作业组织起来的编程模型。HybridFlow（verl 的论文）的**单控制器 + 多 worker 组**是这个领域的共同形态，本篇第二章先讲它，因为三种形态的差别全部在"worker 组怎样映射到 GPU"这一层，而控制流不变。
+三个作业由谁指挥，[《编程模型与样本通路》](/rl-programming-model-and-sample-path.html)讲过：单控制器写算法流程，多个 worker 组各自执行。三种形态的差别全部在"worker 组怎样映射到 GPU"这一层，控制流不变。
 
 本篇的核心问题：
 
 > **同样 64 张卡、同样的 GRPO 配置，共置、分离（48 : 16）与异步三种形态下，一步的墙钟时间与 GPU 利用率各是多少？[^q0] 回答长度的方差从小变大时，哪种形态先撑不住？[^q1]**
 
-本篇沿用上一篇的符号与 8B 推理场景（$$B = 512$$、$$G = 16$$、$$\bar L = 8\text{K}$$、$$L_{max} = 32\text{K}$$、64 × H100）。所有时间都是模型估算，公开实验数字注明出处。
+本篇沿用《负载画像》的符号与 8B 推理场景（$$B = 512$$、$$G = 16$$、$$\bar L = 8\text{K}$$、$$L_{max} = 32\text{K}$$、64 × H100）。所有时间都是模型估算，公开实验数字注明出处。
 
 ## 一、总览
 
@@ -65,10 +65,10 @@ flowchart TB
 
 **说明**：
 
-- **分离本身不省时间**。把 64 张卡切成两池、两边仍然一步一步同步地轮流跑，是最差的安排：每一时刻只有一个池在工作。分离的价值只在**重叠**，而重叠一定引入 off-policy，哪怕只有一步，详见[第四章](#四分离空分复用)。
+- **分离本身不省时间**。把 64 张卡切成两池、两边仍然一步一步同步地轮流跑，是最差的安排：每一时刻只有一个池在工作。分离的价值只在**重叠**，而重叠一定引入 off-policy，哪怕只有一步，详见[第三章](#三分离空分复用)。
 - **off-policy 的账在动作二就记下了**。很多人把 off-policy 当成「异步的代价」，其实只要让两池重叠，样本就已经不是当前策略生成的了。异步做的是把过期量从固定的 1 步变成可调的 $$k$$ 步，并把它控制住（[《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)）。
-- **共置到异步的收益，几乎全部来自长尾**。生成的 602 秒里 406 秒是吞吐部分、196 秒是等最长的几条回答；异步把这 196 秒吃掉了（训练器不等最后一条，序列跨版本继续生成），吞吐部分则按卡数比例摊在 42 张卡上。长尾占比越高，收益越大：上一篇的假设下是 1.3 倍，verl 文档里 7B、28K 回答上限的实验是 **2.35–2.67 倍**，为什么差这么多见[第六章](#六长尾敏感性哪种形态先撑不住)。
-- **配比是从时间比推出来的，而时间比会变**。46 : 18 或 42 : 22 是让两边的时间相等；回答长度随训练涨一倍，生成时间涨一倍多而训练时间只涨一倍，配比就要往 rollout 一侧挪。生产系统里配比是运行时可调的量，[第七章](#七配比怎么定为什么会变)给公式。
+- **共置到异步的收益，几乎全部来自长尾**。生成的 602 秒里 406 秒是吞吐部分、196 秒是等最长的几条回答；异步把这 196 秒吃掉了（训练器不等最后一条，序列跨版本继续生成），吞吐部分则按卡数比例摊在 42 张卡上。长尾占比越高，收益越大：《负载画像》的假设下是 1.3 倍，verl 文档里 7B、28K 回答上限的实验是 **2.35–2.67 倍**，为什么差这么多见[第五章](#五长尾敏感性哪种形态先撑不住)。
+- **配比是从时间比推出来的，而时间比会变**。46 : 18 或 42 : 22 是让两边的时间相等；回答长度随训练涨一倍，生成时间涨一倍多而训练时间只涨一倍，配比就要往 rollout 一侧挪。生产系统里配比是运行时可调的量，[第六章](#六配比怎么定为什么会变)给公式。
 
 ### 3. 三种形态是同一张账上的三种交换
 
@@ -85,11 +85,11 @@ flowchart TB
 
 Table: 共置、分离、异步三种形态的逐项对照
 
-后面三篇各解决一种形态带来的新问题；本篇只把三种形态的时间与利用率算清楚。
+共置独有的显存换手在[《共置》](/colocated-trainer-and-rollout-engine-memory-handoff.html)展开，异步独有的样本过期在[《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)展开，分离要的跨机同步[《权重同步》](/weight-sync-from-training-shards-to-inference-shards.html)讲过；本篇只把三种形态的时间与利用率算清楚。
 
 ### 4. 换形态时，哪些东西会变
 
-这一篇的另一半结论是：**换形态并不需要改算法代码**。下表把一个 RL 作业里的东西按「谁创建、活多久、谁能看见、换形态时变不变」列出来，最后一列全是「不变」的那几行，就是[第二章](#二编程模型单控制器与-worker-组)那套编程模型的价值所在：
+这一篇的另一半结论是：**换形态并不需要改算法代码**。下表把一个 RL 作业里的东西按「谁创建、活多久、谁能看见、换形态时变不变」列出来，最后一列全是「不变」的那几行，就是[《编程模型与样本通路》](/rl-programming-model-and-sample-path.html)那套编程模型的价值所在：
 
 | 对象 | 谁创建 | 活多久 | 谁能看见 | 换形态时变不变 |
 |---|---|---|---|---|
@@ -99,7 +99,7 @@ Table: 共置、分离、异步三种形态的逐项对照
 | 资源池（Ray placement group） | driver 按配置创建 | 整个作业 | Ray 调度器 | **会变**——而且只有它会变：共置是几个角色映射到同一个池，分离是给 rollout 单开一个池 |
 | 训练状态与 KV 池在卡上的共存关系 | 各 worker 自己 | 整个作业 | 只有本进程 | **会变**：共置下两者轮流占同一张卡，分离下各占各的（[《共置》](/colocated-trainer-and-rollout-engine-memory-handoff.html)） |
 | 权重同步走的链路 | checkpoint engine | 每步一次 | 两侧的 worker | **会变**：共置走卡内 CUDA IPC，分离与异步走跨机 NCCL / RDMA（[《权重同步》](/weight-sync-from-training-shards-to-inference-shards.html)） |
-| 一步的样本 batch | 推理引擎产生，存进样本队列 | 一步；异步下可跨步滞留 | driver 只拿元数据，worker 按键自取 | **会变**：同步形态下是「一次调用的返回值」，异步形态下是「从缓冲里取满一个 batch」（[《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)） |
+| 一步的样本 batch | 推理引擎产生，存进样本队列 | 一步；异步下可跨步滞留 | 调用里只传键与标签，worker 按键自取 | **会变**：同步形态下是「一次调用的返回值」，异步形态下是「从缓冲里取满一个 batch」（[《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)） |
 | 「一步」这个边界本身 | 控制器 | 一步 | driver | **会变**：异步下训练器不再有自然的步边界，checkpoint 要多存缓冲与在飞请求 |
 
 Table: 一个 RL 作业里的八样东西：谁创建、活多久、谁能看见、换形态时变不变
@@ -117,87 +117,18 @@ Table: 一个 RL 作业里的八样东西：谁创建、活多久、谁能看见
 
 | 章 | 内容 | 回答的问题 |
 |---|---|---|
-| 二 | 编程模型 | 单控制器 + worker 组是什么，为什么换形态不用改算法 |
-| 三 | 共置 | 时分复用的时间线、利用率、代价 |
-| 四 | 分离 | 空分复用为什么不省时间，一步流水省多少 |
-| 五 | 异步 | 拆掉同步墙后时间怎么算，代价是什么 |
-| 六 | 长尾敏感性 | 长度方差从小到大，三种形态的墙钟怎么变 |
-| 七 | 配比 | rollout : train 怎么定，为什么会变，怎样动态调 |
-| 八 | verl 的三种 trainer 模式 | `sync` / `colocate_async` / `separate_async` 与三种形态的对应 |
-| 九 | 决策表 | 给定模型、任务与卡数，选哪种 |
-| 十 | 小结 | 要点、速查表、下一篇 |
+| 二 | 共置 | 时分复用的时间线、利用率、代价 |
+| 三 | 分离 | 空分复用为什么不省时间，一步流水省多少 |
+| 四 | 异步 | 拆掉同步墙后时间怎么算，代价是什么 |
+| 五 | 长尾敏感性 | 长度方差从小到大，三种形态的墙钟怎么变 |
+| 六 | 配比 | rollout : train 怎么定，为什么会变，怎样动态调 |
+| 七 | verl 的三种 trainer 模式 | `sync` / `colocate_async` / `separate_async` 与三种形态的对应 |
+| 八 | 决策表 | 给定模型、任务与卡数，选哪种 |
+| 九 | 小结 | 要点、速查表、下一篇 |
 
 Table: 本文的章节安排
 
-## 二、编程模型：单控制器与 worker 组
-
-### 1. 两种写法
-
-把 RL 一步的数据流写成程序，有两种做法。**多控制器**（multi-controller，也叫 SPMD 全程）：每个 GPU 进程跑同一份代码，代码里既有生成又有训练，靠 rank 判断自己该做什么，进程之间用集合通信交换数据——预训练就是这样写的，早期的 RLHF 实现（DeepSpeed-Chat）也是。**单控制器**（single-controller）：一个中心进程持有 RL 算法的数据流（先生成、再打分、再算优势、再更新），把每一段派给一组 worker 执行，worker 组内部仍是 SPMD 的分布式计算。
-
-多控制器的问题在 RL 里特别突出：生成、参考前向、训练三段的并行配置不同（推理引擎 TP = 1 或 2，训练器 FSDP 或 TP × PP），同一份 SPMD 代码要在三种并行布局之间切换，每加一个角色（价值模型、奖励模型）或换一种算法（PPO → GRPO → 加蒸馏 teacher），rank 逻辑就要重写。HybridFlow（Sheng 等 2024，verl 的论文）的贡献是把两层分开：**算法的数据流在单控制器里、每个作业的分布式计算在各自的 worker 组里**，中间用一层"分发 / 收集"装饰器接起来。
-
-### 2. HybridFlow 的三层
-
-```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 200, "nodeSpacing": 16}}}%%
-%% 图：HybridFlow 的三层：单控制器写算法流程，worker 组各自 SPMD，资源池决定共置与分离
-flowchart TB
-    subgraph C[单控制器（driver 进程）]
-        direction LR
-        S1[生成] --> S2[打分] --> S3[old / ref logprob] --> S4[优势] --> S5[更新] --> S6[同步权重]
-    end
-    subgraph WG[worker 组（各自 SPMD）]
-        direction LR
-        R["<b>rollout 组</b><br/>• vLLM / SGLang<br/>• TP × DP 实例"]
-        A["<b>actor 组</b><br/>• FSDP / Megatron<br/>• TP × PP × DP"]
-        F["<b>ref 组</b><br/>只前向"]
-        M["<b>critic / RM 组</b><br/>若有"]
-    end
-    subgraph P[资源池（Ray placement group）]
-        direction LR
-        G1[GPU 0–63]
-        G2[GPU 64–79]
-    end
-    S1 -.派发.-> R
-    S3 -.-> A
-    S3 -.-> F
-    S5 -.-> A
-    S5 -.-> M
-    R -. 共置：同一池 .-> G1
-    A -.-> G1
-    F -.-> G1
-    M -. 分离：另一池 .-> G2
-```
-
-**说明**：
-
-- **控制器**只写算法：`generate → reward → old_log_prob → ref_log_prob → advantage → update_actor → update_weights`，每一步是对某个 worker 组的一次调用。verl v0.9 的 v1 trainer 里就是 `PPOTrainer._step_once()` 这十来行，三种 trainer 模式**共享这一份**。
-- **worker 组**（`RayWorkerGroup`）是一组 Ray actor，每个 actor 是一个 GPU 进程；组内按 SPMD 跑 FSDP / Megatron 或推理引擎。控制器对组的一次调用被 `@register(dispatch_mode=...)` 装饰器展开：`ONE_TO_ALL` 把同一份参数广播给全组（比如"更新权重"），`DP_COMPUTE` 把一个 batch 按数据并行切给各 rank 再收回来（比如"算这批的 logprob"），`RANK_ZERO` 只发给一个 rank。算法代码不知道组里有几张卡、什么并行。
-- **资源池**（`RayResourcePool`，底下是 Ray placement group）决定 worker 组落在哪些 GPU 上。**共置**就是几个角色映射到同一个资源池——verl 用 `create_colocated_worker_cls` 把 actor、rollout、ref 合成一个 worker 类放进同一组进程；**分离**就是给 rollout 单开一个池。三种形态的差别全部在这一层。
-
-### 3. 代价：数据经过控制器
-
-单控制器的代价是数据要在控制器与 worker 组之间搬运。一步的样本（8192 条 × 8K token 的 id、logprob、mask、reward）几百 MB 到几 GB，如果每一段都收回控制器再发出去，控制器成了瓶颈，Ray 的对象存储也会溢出（[《配置、可观测与排障》](/rl-post-training-configuration-observability-and-troubleshooting.html)的常见故障之一）。HybridFlow 论文里这部分用 Ray 对象存储的引用传递缓解；verl v1 换成了 **TransferQueue**：样本以 key-value 形式存在分布式存储单元里，控制器只拿 `KVBatchMeta`——键与状态标签——worker 组按键自己去取。控制器上流过的只有元数据。
-
-第二个代价是**同步点**：控制器发出一次调用要等全组返回，才发下一次。共置形态下这正好是它需要的（三段本来就要轮流）；异步形态下它是障碍——生成不能是"一次调用"，得是持续运行的服务。verl 的解法是把 rollout 做成 **server 模式**：推理引擎作为独立服务常驻，agent loop 通过 HTTP 提交请求、样本完成一条进一条 TransferQueue，控制器从 replay buffer 取满一个 batch 就训练——第五章与第八章回到这里。
-
-### 4. 角色与组的映射
-
-verl 里的角色（`Role`）与它们默认落在哪个组：
-
-| 角色 | 做什么 | 默认组 | 共置 / 分离 |
-|---|---|---|---|
-| ActorRolloutRef | actor 训练 + rollout 引擎 + ref | 同一个 hybrid worker | 共置：三者一组进程 |
-| Critic | 价值模型（PPO） | 独立 worker 组 | 与 actor 同池 |
-| RewardModel | 奖励模型（若有） | 独立池或共置 | separate_async 下必须独立池 |
-| Rollout（standalone） | 分离形态的推理实例 | 独立池，rollout.nnodes 指定 | 分离 / 异步 |
-
-Table: verl 的角色与默认所在的组
-
-`ActorRolloutRef` 是共置形态的具体形状：**一个进程里既有 FSDP 的 actor、又有 vLLM 引擎、还有 ref 模型**，三者轮流占显存——[《共置》](/colocated-trainer-and-rollout-engine-memory-handoff.html)的主题。分离形态多出的是独立池上的 standalone rollout 实例，通过 checkpoint engine 跨机接收权重——[《权重同步》](/weight-sync-from-training-shards-to-inference-shards.html)的主题。
-
-## 三、共置：时分复用
+## 二、共置：时分复用
 
 ### 1. 时间线
 
@@ -207,7 +138,7 @@ Table: verl 的角色与默认所在的组
 
 横轴按秒成比例。切 0.2 秒、同步 0.3 秒太短，只画成两条竖线。
 
-一步 810 秒，全步 MFU 13%——这是上一篇的数字，也是共置形态的账。
+一步 810 秒，全步 MFU 13%——这是《负载画像》的数字，也是共置形态的账。
 
 ### 2. 利用率模型
 
@@ -233,7 +164,7 @@ $$U_{colocate} = \frac{\sum_i F_i}{n \cdot F_{peak} \cdot \sum_i T_i} = \frac{T_
 
 共置适合的是：模型不大（训练状态 + 推理权重 + KV 池在一张卡上放得下、切换便宜）、回答长度分布不太宽、需要严格 on-policy 或者追求实现简单。7B–32B 的推理模型 GRPO，多数团队从共置开始。
 
-## 四、分离：空分复用
+## 三、分离：空分复用
 
 ### 1. 同步分离为什么更差
 
@@ -266,12 +197,12 @@ $$T_{step} = \max\big(T_{gen}(n_r),\ T_{train}(n_t)\big) + T_{sync}$$
 
 ### 4. 分离付出的
 
-- **配比要事先定**：$$n_r : n_t$$ 定错一边就闲着。46 : 18 是让两边时间相等的解，而"相等"随训练推进会变（第七章）。
+- **配比要事先定**：$$n_r : n_t$$ 定错一边就闲着。46 : 18 是让两边时间相等的解，而"相等"随训练推进会变（第六章）。
 - **权重同步跨机**：16 GB 从训练池广播到 46 张 rollout 卡，400 Gb/s IB 下几秒；671B MoE 是分钟级——[《权重同步》](/weight-sync-from-training-shards-to-inference-shards.html)。
 - **两个池的显存都不能借给对方**：训练池的 18 张卡在训练时显存紧、生成时全空；rollout 池反过来。
 - **至少一步 off-policy**（若要重叠）。
 
-## 五、异步：拆掉同步墙
+## 四、异步：拆掉同步墙
 
 ### 1. 流式生成与训练
 
@@ -287,7 +218,7 @@ $$T_{step} = \max\big(T_{gen}(n_r),\ T_{train}(n_t)\big) + T_{sync}$$
 
 ### 2. 收益的来源
 
-从共置的 810 到异步的 619，省下的 191 秒几乎等于长尾的 196 秒。**异步的全部收益就是把长尾吞掉**；吞吐部分并没有变快，只是摊在了更少的卡上。所以异步的收益取决于长尾占生成时间的比例——第六章专门算。上一篇的 $$L_{max} / \bar L = 4$$ 下长尾占三分之一，收益 1.3 倍；推理模型训练里常见的 $$L_{max} = 28\text{K}$$–$$32\text{K}$$、$$\bar L$$ 几 K、分布重尾，长尾占一半以上，收益到两倍以上。
+从共置的 810 到异步的 619，省下的 191 秒几乎等于长尾的 196 秒。**异步的全部收益就是把长尾吞掉**；吞吐部分并没有变快，只是摊在了更少的卡上。所以异步的收益取决于长尾占生成时间的比例——第五章专门算。《负载画像》的 $$L_{max} / \bar L = 4$$ 下长尾占三分之一，收益 1.3 倍；推理模型训练里常见的 $$L_{max} = 28\text{K}$$–$$32\text{K}$$、$$\bar L$$ 几 K、分布重尾，长尾占一半以上，收益到两倍以上。
 
 verl 的 `fully_async_policy` 文档（美团搜索团队）给了一组公开实验，Qwen2.5-Math-7B、DAPO、回答上限 28K、H20：
 
@@ -326,7 +257,7 @@ verl 的 `fully_async` 文档把它们叫做 mode a–d，同一实验里从"流
 - **训练器不再有"一步"的自然边界**：batch 是从缓冲里取的，样本来源的版本、长度、完成时间都是混合的；checkpoint 要保存缓冲区与在飞请求的状态（[《配置、可观测与排障》](/rl-post-training-configuration-observability-and-troubleshooting.html)）。
 - **可观测更难**：reward 曲线的横轴是"训练器更新次数"还是"消耗的样本数"要说清楚；staleness、缓冲深度、两侧的 idle 比例是新增的必看指标。
 
-## 六、长尾敏感性：哪种形态先撑不住
+## 五、长尾敏感性：哪种形态先撑不住
 
 ### 1. 参数化
 
@@ -349,7 +280,7 @@ Table: 三种形态的一步墙钟（最优配比、忽略同步）
 | 长尾 $$T_{tail}$$ | $$f$$ | 共置 | 分离 + 一步流水 | 异步 | 异步 / 共置 | 对应的场景 |
 |---:|---:|---:|---:|---:|---:|---|
 | 45 s | 10% | 659 s | 645 s | 614 s | 1.07× | 对话 RL，$$L_{max} / \bar L \approx 2$$ |
-| 196 s | 33% | 810 s | 764 s | 614 s | 1.32× | 上一篇的基线，$$L_{max} / \bar L = 4$$ |
+| 196 s | 33% | 810 s | 764 s | 614 s | 1.32× | 《负载画像》的基线，$$L_{max} / \bar L = 4$$ |
 | 406 s | 50% | 1020 s | 940 s | 614 s | 1.66× | 推理模型，$$L_{max} / \bar L \approx 8$$ |
 | 950 s | 70% | 1564 s | 1440 s | 614 s | 2.55× | 重尾分布，或 Agent 环境的等待 |
 | 2400 s | 85% | 3014 s | 2840 s | 614 s | 4.9× | Agent：几条轨迹卡在十分钟的测试上 |
@@ -373,7 +304,7 @@ $$f$$ 由三样东西决定，各对应一种放大器（[《负载画像》第�
 - **$$G$$ 与 $$B$$**：一步的序列数越多，最长的那条越长（极值统计），$$f$$ 越大；同时吞吐部分也更长，$$f$$ 的变化取决于分布尾部。
 - **环境**：Agent 训练里一条轨迹的墙钟由环境耗时决定（几十秒的测试 × 几十轮），方差比生成长度的方差大一个量级，$$f$$ 轻易到 0.8 以上——所以 Agent 训练几乎只能异步（[《Agentic rollout》](/agentic-rollout-multi-turn-tools-sandboxes-and-environment-services.html)）。
 
-## 七、配比：怎么定，为什么会变
+## 六、配比：怎么定，为什么会变
 
 ### 1. 静态解
 
@@ -408,10 +339,10 @@ $$\frac{n_r}{n_t} = \frac{T_{gen}^{(64)}}{T_{train}^{(64)}} = \frac{\text{生成
 
 ### 4. 配比之外的两个自由度
 
-- **推理侧的并发与 TP**：$$n_r$$ 张卡可以是 $$n_r$$ 个 TP = 1 实例（并发最大、每卡吞吐最高，8B 可行），也可以是 $$n_r / 2$$ 个 TP = 2 实例（32B 必须）。TP 度提高一倍，权重副本每卡减半、KV 空间增加，但 TP 通信进入 decode 每步——上一篇的带宽模型里没算这项，实际会让每卡吞吐降 10–30%。
+- **推理侧的并发与 TP**：$$n_r$$ 张卡可以是 $$n_r$$ 个 TP = 1 实例（并发最大、每卡吞吐最高，8B 可行），也可以是 $$n_r / 2$$ 个 TP = 2 实例（32B 必须）。TP 度提高一倍，权重副本每卡减半、KV 空间增加，但 TP 通信进入 decode 每步——《负载画像》的带宽模型里没算这项，实际会让每卡吞吐降 10–30%。
 - **训练侧的 mini-batch 数**：异步下训练器每取一个 mini-batch 更新一次、每 $$k$$ 次同步权重（verl 的 `parameter_sync_step`）。$$k$$ 大，同步少、训练 MFU 高，但 staleness 大；$$k$$ 小反之。它与配比一起决定训练侧的有效吞吐。
 
-## 八、verl 的三种 trainer 模式
+## 七、verl 的三种 trainer 模式
 
 ### 1. 一套控制流
 
@@ -425,7 +356,7 @@ verl v0.9 的 v1 trainer（`verl/trainer/ppo/v1/`，本版本起默认启用）�
 
 Table: verl v1 trainer 的三种 trainer_mode
 
-三个子类共享 `fit()` 与 `_step_once()`（第二章第 2 节那十来行），差别只在几个**钩子**：
+三个子类共享 `fit()` 与 `_step_once()`（[《编程模型与样本通路》](/rl-programming-model-and-sample-path.html)里那十来行），差别只在几个**钩子**：
 
 ```python title="verl 三种 trainer_mode 的钩子"
 # trainer_sync.py —— 共置同步：生成完 sleep，训练完 update_weights
@@ -464,11 +395,7 @@ class PPOTrainerSeparateAsync(PPOTrainer):
 
 ### 2. 共享的样本通路
 
-三种模式共用一个 `ReplayBuffer`（`verl/trainer/ppo/v1/replay_buffer.py`），底下是 TransferQueue：
-
-- agent loop 每完成一条轨迹，以 `{uid}_{session_id}_{index}` 为键写入，标签里的 `status` 是 `success`；同一 prompt 的 $$G$$ 条构成一个组，组的状态记在 prompt 键 `{uid}` 的标签上：`pending → running → finished / failure`；
-- 训练器 `sample(global_steps, batch_size)` 取 $$B$$ 个**终态的组**（异步模式下 `failure` 组直接淘汰，只取 `finished` 的）；`sync` 模式下 staleness 策略是 NO-OP（严格 on-policy），异步模式下按 `max_off_policy_threshold`（默认 8 个版本）用 `drop`（丢弃跨度超过阈值的 `finished` 组、补发新 prompt）或 `wait`（阻塞到跨度已达阈值的在飞组完成、训练它而不丢）处理；
-- DAPO 过滤（组内 reward 全同的组淘汰并补发）、失败组的处理都在同一个淘汰 / 补发矩阵里。
+三种模式共用一个 `ReplayBuffer`（`verl/trainer/ppo/v1/replay_buffer.py`），底下是 TransferQueue。它的结构与取样见[《编程模型与样本通路》](/rl-programming-model-and-sample-path.html)；淘汰规则在[《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)里展开，其中过期这一条在 `sync` 模式下是 NO-OP。
 
 也就是说，**样本通路不区分形态**——共置同步的"整批"只是"缓冲里恰好有 $$B$$ 个组、全部来自当前版本"的特例。这是 v1 统一 trainer 的核心设计：形态是资源池与钩子的事，控制流与样本通路一份。
 
@@ -490,7 +417,7 @@ class PPOTrainerSeparateAsync(PPOTrainer):
 
 Table: verl v1 配置项速查
 
-（`verl/experimental/fully_async_policy/` 是美团团队更早的独立实现，第五章的公开实验来自它；它的 `staleness_threshold`、`trigger_parameter_sync_step`、`partial_rollout`、动态资源调度在 v0.9 里逐步并入 v1 的 `separate_async`。读那份文档时注意参数名不同。）
+（`verl/experimental/fully_async_policy/` 是美团团队更早的独立实现，第四章的公开实验来自它；它的 `staleness_threshold`、`trigger_parameter_sync_step`、`partial_rollout`、动态资源调度在 v0.9 里逐步并入 v1 的 `separate_async`。读那份文档时注意参数名不同。）
 
 ### 4. 三种模式的一步时间线
 
@@ -507,7 +434,7 @@ Table: verl v1 配置项速查
 
 `colocate_async` 是一个容易被忽略的中间态：它**没有分离**，rollout 与训练还是在同一组卡上轮流，收益只来自"训练器不等长尾"——生成阶段的时长由缓冲取够 $$B$$ 个组决定，最长的几条序列被中断、下一步续接。它适合卡数不多、模型放得下、但长尾严重的场景：不用定配比、不用跨机同步，就拿到异步的大部分收益。
 
-## 九、决策表
+## 八、决策表
 
 前面的模型收成的决策表：
 
@@ -529,12 +456,12 @@ Table: RL 系统形态的决策表
 - **从共置同步开始，加异步的每一档都要拿 reward 曲线对照**。形态是系统决定，但它改变样本分布；[《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)的 off-policy 指标是判断"这一档能不能加"的依据。
 - **卡越多，越该分离**。共置的长尾浪费是"全部卡 × 长尾时间"，随卡数线性增长；分离的配比与同步开销基本不随卡数变。verl 那组实验里共置 64 → 128 卡几乎没提速，而异步 64 → 128 从 189 降到 151 秒。
 
-## 十、本文小结
+## 九、本文小结
 
 ### 1. 要点回顾
 
 - RL 系统的三种形态是**同一张账上的三种交换**：共置用显存切换换"每阶段用满全部卡"，分离用固定配比换"两侧各用合适配置、可重叠"，异步用样本过期换"没有人等"。
-- **单控制器 + worker 组**（HybridFlow）把算法数据流与分布式计算分开，形态的差别只在 worker 组到资源池的映射；代价是数据经过控制器（verl v1 用 TransferQueue 让控制器只拿元数据）与调用的同步点（server 模式的 rollout 绕开它）。
+- 三种形态共用[《编程模型与样本通路》](/rl-programming-model-and-sample-path.html)的**单控制器 + worker 组**，差别只在 worker 组到资源池的映射。
 - **同步分离比共置更差**（两池轮流，任一时刻只有一个在干活）；分离的价值只在重叠，而重叠至少引入一步 off-policy。
 - **异步 ≈ 共置 − 长尾**：拆掉同步墙的收益几乎全部来自长尾，吞吐部分并不变快。长尾占比 $$f$$ 从 10% 到 70%，异步 / 共置从 1.07× 到 2.5×；verl 公开实验的 2.35–2.67× 对应 7B、28K 上限、DAPO 的重尾场景。
 - **共置对长尾线性敏感，一步流水几乎同样敏感，异步不敏感**——这是"哪种形态先撑不住"的答案。卡越多，共置的长尾浪费越大：64 → 128 卡几乎不提速。
@@ -557,15 +484,15 @@ Table: 三种形态的墙钟、MFU 与配比公式速查
 
 ### 3. 下一篇
 
-三种形态里有两种（共置，以及分离形态的训练池兼职 rollout）要在同一张卡上让训练状态与 KV 池轮流占据显存。上一篇算过搬的字节数（8B 每卡 2.3 GB、32B 9 GB、DeepSeek-V3 规格 47 GB），但没有算它带的隐性代价：推理引擎的 KV 池要重新分配、CUDA graph 要不要重捕获、prefix cache 全部失效、训练器的 allocator 与推理引擎的 allocator 在同一块显存上交替留下的碎片。下一篇进入 vLLM 的 sleep mode 与 `CuMemAllocator`、FSDP 的 offload 路径，把一次切换的每个动作、每条链路、每一秒算出来：
+三种形态里有两种（共置，以及分离形态的训练池兼职 rollout）要在同一张卡上让训练状态与 KV 池轮流占据显存。[《负载画像》](/rl-step-anatomy-rollout-reward-train.html)算过搬的字节数（8B 每卡 2.3 GB、32B 9 GB、DeepSeek-V3 规格 47 GB），但没有算它带的隐性代价：推理引擎的 KV 池要重新分配、CUDA graph 要不要重捕获、prefix cache 全部失效、训练器的 allocator 与推理引擎的 allocator 在同一块显存上交替留下的碎片。下一篇进入 vLLM 的 sleep mode 与 `CuMemAllocator`、FSDP 的 offload 路径，把一次切换的每个动作、每条链路、每一秒算出来：
 
 > **一个 32B 模型在 8 卡共置。每步开始生成前要把 16 字节/参数的训练状态搬走、把 KV 池建起来，训练前再反过来。每个动作搬多少字节、走哪条链路、要几秒？步时间 5 分钟时这是 2% 还是 20%？**
 
 下一篇：共置——训练器与推理引擎在同一组 GPU 上共存。
 
-**实践建议**：用上一篇的 `rl_ledger.py` 算出你的任务在全部卡上的 $$T_{thr}$$、$$T_{tail}$$、$$T_{train}$$，代进本篇第六章的三个公式，得到三种形态的墙钟与最优配比；再在 8 卡上分别用 `sync` 与 `colocate_async` 各跑 20 步，对比 `timing_s/gen` 与 reward 曲线——前者的差就是你的长尾，后者的差就是异步的代价。
+**实践建议**：用《负载画像》的 `rl_ledger.py` 算出你的任务在全部卡上的 $$T_{thr}$$、$$T_{tail}$$、$$T_{train}$$，代进本篇第五章的三个公式，得到三种形态的墙钟与最优配比；再在 8 卡上分别用 `sync` 与 `colocate_async` 各跑 20 步，对比 `timing_s/gen` 与 reward 曲线——前者的差就是你的长尾，后者的差就是异步的代价。
 
-## 十一、自测
+## 十、自测
 
 1. 为什么“同步分离比共置更差”？给出一个数字直觉。
 
@@ -595,7 +522,7 @@ Table: 三种形态的墙钟、MFU 与配比公式速查
 
    <details markdown="1"><summary>答案</summary>
 
-   算法数据流写在一个 driver 上，worker 组（actor、rollout、ref、critic）到资源池的映射决定形态——同一池是共置、不同池是分离、加缓冲与版本就是异步；代价是数据经过控制器（verl v1 用 TransferQueue 只传元数据）与每次调用的同步点（server 模式 rollout 绕开）。
+   算法数据流写在一个 driver 上，worker 组（actor、rollout、ref、critic）到资源池的映射决定形态——同一池是共置、不同池是分离、加缓冲与版本就是异步；代价是数据经过控制器（verl v1 用 TransferQueue 只传元数据）与每次调用的同步点（server 模式 rollout 绕开）。单控制器、worker 组与 TransferQueue 的展开见[《编程模型与样本通路》](/rl-programming-model-and-sample-path.html)。
 
    </details>
 
@@ -607,5 +534,5 @@ Table: 三种形态的墙钟、MFU 与配比公式速查
 
    </details>
 
-[^q0]: **共置**（64 卡先全部生成、再全部训练，中间显存换手）：墙钟 $$T_{gen} + T_{fwd} + T_{train} + T_{switch} + T_{sync}$$，每阶段用满全部卡，但生成的长尾期间训练器闲着——8B 推理场景约 810 秒、全步 MFU 13%（[第三章](#三共置时分复用)）。**同步分离**（48 : 16 轮流）比共置更差——任一时刻只有一个池在干活；分离的价值只在**重叠**：一步流水让第 $$t$$ 步的生成与第 $$t-1$$ 步的训练并行，墙钟 $$\max(T_{thr} \cdot 64/48 + T_{tail}, T_{train} \cdot 64/16) + T_{sync}$$，代价是至少一步 off-policy（[第四章](#四分离空分复用)）。**异步**（rollout 池不停生成、训练池样本够了就训、权重按版本更新）：最优配比下墙钟 $$\approx T_{thr} + T_{train}$$——异步 ≈ 共置 − 长尾，收益几乎全部来自长尾；长尾占比 $$f$$ 从 10% 到 70%，异步 / 共置从 1.07× 到 2.5×，verl 公开的 2.35–2.67× 对应 7B、28K 上限、DAPO 的重尾场景（[第五章](#五异步拆掉同步墙)）。
-[^q1]: **共置先撑不住**：它对长尾线性敏感、一步流水几乎同样敏感、异步不敏感；且卡越多共置的长尾浪费越大（64 → 128 卡几乎不提速）。配比按时间不按 FLOP（方向相反）且随回答变长而漂移，生产系统按 `idle_ratio` 动态调——弹性 rollout 实例或训练池兼职 rollout（verl `HybridEngineMode`）。详见[第六章](#六长尾敏感性哪种形态先撑不住)、[第七章](#七配比怎么定为什么会变)、[第九章](#九决策表)的决策表。
+[^q0]: **共置**（64 卡先全部生成、再全部训练，中间显存换手）：墙钟 $$T_{gen} + T_{fwd} + T_{train} + T_{switch} + T_{sync}$$，每阶段用满全部卡，但生成的长尾期间训练器闲着——8B 推理场景约 810 秒、全步 MFU 13%（[第二章](#二共置时分复用)）。**同步分离**（48 : 16 轮流）比共置更差——任一时刻只有一个池在干活；分离的价值只在**重叠**：一步流水让第 $$t$$ 步的生成与第 $$t-1$$ 步的训练并行，墙钟 $$\max(T_{thr} \cdot 64/48 + T_{tail}, T_{train} \cdot 64/16) + T_{sync}$$，代价是至少一步 off-policy（[第三章](#三分离空分复用)）。**异步**（rollout 池不停生成、训练池样本够了就训、权重按版本更新）：最优配比下墙钟 $$\approx T_{thr} + T_{train}$$——异步 ≈ 共置 − 长尾，收益几乎全部来自长尾；长尾占比 $$f$$ 从 10% 到 70%，异步 / 共置从 1.07× 到 2.5×，verl 公开的 2.35–2.67× 对应 7B、28K 上限、DAPO 的重尾场景（[第四章](#四异步拆掉同步墙)）。
+[^q1]: **共置先撑不住**：它对长尾线性敏感、一步流水几乎同样敏感、异步不敏感；且卡越多共置的长尾浪费越大（64 → 128 卡几乎不提速）。配比按时间不按 FLOP（方向相反）且随回答变长而漂移，生产系统按 `idle_ratio` 动态调——弹性 rollout 实例或训练池兼职 rollout（verl `HybridEngineMode`）。详见[第五章](#五长尾敏感性哪种形态先撑不住)、[第六章](#六配比怎么定为什么会变)、[第八章](#八决策表)的决策表。

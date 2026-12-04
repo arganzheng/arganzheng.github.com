@@ -5,12 +5,12 @@ title: "RL 后训练基础设施（01）：负载画像——一步 RL 里发生
 subtitle: "Anatomy of an RL Step: Rollout, Reward and Train"
 tags: [RL, verl, vLLM, GRPO, Distributed Training, AI, AI-Infra]
 catalog: true
-updated: 2026-11-14
+updated: 2026-12-04
 ---
 
 一个 8B 的策略模型做 GRPO：512 个 prompt、每个采 16 条回答、回答平均 8K token。这一步要生成 6700 万个 token，参考模型与旧策略要再各过一遍 7100 万个 token 的前向，训练要对同样多的 token 做前向加反向。合计 6.8×10¹⁸ FLOP，其中训练占一半、生成只占六分之一。但在 64 张 H100 上，生成要 600 秒、训练 135 秒——**按时间生成占四分之三**。整步下来，64 张卡的算力只用到了 13%。
 
-这几个数字是本系列后面七篇的全部起点。系统形态（共置 / 分离 / 异步）要解决的是"生成的 600 秒里训练器在做什么、训练的 135 秒里推理引擎在做什么"；显存切换要解决的是"同一张卡上训练状态与 KV cache 怎么轮流占"；权重同步要解决的是"每步 16 GB 新权重怎么进推理引擎"；异步要解决的是"600 秒里有 196 秒是等最长的几条回答，能不能不等"；Agent 篇要解决的是"当 rollout 还要等几千个容器跑测试时，这张账再放大多少"。不先把这些数字算出来，后面每一个决定都只能靠试。
+这几个数字是本系列后面八篇的全部起点。样本通路要解决的是"6700 万个 token 的样本怎么从推理引擎进训练器"；权重同步要解决的是"每步 16 GB 新权重怎么进推理引擎"；系统形态（共置 / 分离 / 异步）要解决的是"生成的 600 秒里训练器在做什么、训练的 135 秒里推理引擎在做什么"；显存切换要解决的是"同一张卡上训练状态与 KV cache 怎么轮流占"；异步要解决的是"600 秒里有 196 秒是等最长的几条回答，能不能不等"；Agent 篇要解决的是"当 rollout 还要等几千个容器跑测试时，这张账再放大多少"。不先把这些数字算出来，后面每一个决定都只能靠试。
 
 算这些数字不需要 GPU，需要的是一套一致的记账方法：一步 RL 是**三个形态不同的作业加两次同步**——生成是 serving 作业、打分是一次或几次前向（或一个外部服务）、训练是常规的分布式训练步；两次同步是样本从推理引擎进训练器、新权重从训练器回推理引擎。每个作业有明确的 FLOPs 公式、显存公式与时间模型；把它们与硬件的三个数字（峰值算力、HBM 容量、HBM 带宽）放在一起，就得到三段各花多少秒、整步的 GPU 利用率上限是多少这两个答案。
 
@@ -64,7 +64,7 @@ flowchart TB
 
 Table: 三本账：FLOP、字节、秒各怎么算、各决定什么
 
-FLOP 账在算法侧已经算过（[《后训练》的《在线 RL：PPO、GRPO 与 RLHF 三件套》](/online-rl-ppo-grpo-and-the-rlhf-trio.html)第六章），本篇复述并补上 prompt、前缀缓存与"旧策略要不要重算"三个细节。字节账与秒的账是本篇的主体：前者决定什么放得下、什么必须让路，后者决定三段的时间比例——而这个比例就是第二篇选系统形态、定 GPU 配比的依据。
+FLOP 账在算法侧已经算过（[《后训练》的《在线 RL：PPO、GRPO 与 RLHF 三件套》](/online-rl-ppo-grpo-and-the-rlhf-trio.html)第六章），本篇复述并补上 prompt、前缀缓存与"旧策略要不要重算"三个细节。字节账与秒的账是本篇的主体：前者决定什么放得下、什么必须让路，后者决定三段的时间比例——而这个比例就是[《系统形态》](/rl-system-topologies-colocate-disaggregate-async.html)选系统形态、定 GPU 配比的依据。
 
 ### 3. 记账符号
 
@@ -114,11 +114,11 @@ Table: 四个场景的模型：参数量、层数、KV 与推理侧权重格式
 
 Table: 一步 RL 里产生的十样东西：谁产生、谁消费、活多久、8B 推理场景下多大
 
-从表里读出的三点，解释了后面七篇为什么是那个顺序：
+从表里读出的三点，后面各有一到两篇展开：
 
 1. **同一批 token 上挂着三份 logprob**（采样时的、重算的、参考模型的），PPO 还要再加一份价值估计。RL 比 SFT 多出来的前向次数与显存，一多半就在这几行上——而这几份数之间的差值，正是[《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)要盯的信号。
 2. **唯一按 token 数线性增长、又放不下的是 KV**：8 TiB 对 64 张 H100 的 5 TB 总显存，差一个数量级还多。所以「分几波」不是调优选项而是前提，[《共置》](/colocated-trainer-and-rollout-engine-memory-handoff.html)讨论的也正是这块显存归谁。
-3. **两次同步的字节数差一个数量级，难度却相反**：样本（几百 MB）走 CPU 内存、机制简单；新权重（16 GB）字节数大十倍，但真正难的是两边切法不同，所以[《权重同步》](/weight-sync-from-training-shards-to-inference-shards.html)要用一整篇讲它。
+3. **两次同步的字节数差一个数量级，各有各的难处**：样本（几百 MB）字节数小，要讲清的是它经过哪些进程、控制器上流过多少，在[《编程模型与样本通路》](/rl-programming-model-and-sample-path.html)；新权重（16 GB）字节数大十倍，真正难的是两边切法不同，[《权重同步》](/weight-sync-from-training-shards-to-inference-shards.html)用一整篇讲它。
 
 > [!NOTE] Java 经验参照：工作量和墙钟不成比例
 >
@@ -329,9 +329,9 @@ Table: 四个场景的墙钟与全步 MFU
 
 ### 6. 三个杠杆
 
-从时间模型能直接读出三个能压缩生成时间的杠杆，它们分别对应后面的三篇：
+从时间模型能直接读出三个能压缩生成时间的杠杆：
 
-- **让训练器在生成时不闲着**——生成的 602 秒里训练器没有工作；分离 / 异步形态把它填上（第二、五篇）；
+- **让训练器在生成时不闲着**——生成的 602 秒里训练器没有工作；分离 / 异步形态把它填上（[《系统形态》](/rl-system-topologies-colocate-disaggregate-async.html)、[《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)）；
 - **砍掉长尾**——196 秒在等几条序列；部分 rollout、异步（[《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)）；
 - **提高 decode 的带宽效率**——更大的并发（更多显存给 KV：FP8 权重、MLA、KV 量化）、更高的 $$\eta_{bw}$$（更好的 kernel）；这是推理引擎自己的事（[《大模型推理系统揭秘》](/deep-dive-into-vllm.html)），本系列只用它的结果。
 
@@ -361,13 +361,13 @@ Table: 生成、前向与训练三个作业的特征对照
 
 ### 2. 两次同步搬什么
 
-**同步 ①**（样本进训练器）：每条序列的 token id（8K token × 4 字节 = 32 KB）、推理引擎的 $$\log \pi_{old}$$（若不重算，8K × 4 字节）、reward、长度与结束原因。8192 条序列共几百 MB——**小到可以忽略**，但它是控制流的同步点：严格 on-policy 下训练器要等最后一条。
+**同步 ①**（样本进训练器）：每条序列的 token id（8K token × 4 字节 = 32 KB）、推理引擎的 $$\log \pi_{old}$$（若不重算，8K × 4 字节）、reward、长度与结束原因。8192 条序列共几百 MB——**小到可以忽略**，但它是控制流的同步点：严格 on-policy 下训练器要等最后一条。这些字节经过哪些进程、控制器上流过多少，在[《编程模型与样本通路》](/rl-programming-model-and-sample-path.html)里讲。
 
 **同步 ②**（权重回推理引擎）：$$2N$$ 字节（FP8 推理则 $$N$$），要从训练器的分片布局映射到推理引擎的分片布局、可能要量化、要在不打断生成的前提下加载。它的字节数不大，但机制复杂——[《权重同步》](/weight-sync-from-training-shards-to-inference-shards.html)整篇讨论。
 
 ### 3. RL 与预训练、推理服务的分工
 
-用架构视图说：预训练只有右半（训练器），推理服务只有左半（推理引擎），两条主线在[《大规模训练工程》](/large-scale-training-from-parallelism-to-fault-tolerance.html)与[《大模型推理系统揭秘》](/deep-dive-into-vllm.html)里各自讲完。RL 后训练是第一个**同时需要两半、并且两半之间有每步一次的数据与权重交换**的负载。本系列不重讲任何一半的内部，只讲它们之间的那条线——以及为了这条线，两半各自要暴露什么接口（推理引擎的批量生成、让渡显存、加载权重；训练器的按并行配置跑一步、导出分片权重）。
+用架构视图说：预训练只有右半（训练器），推理服务只有左半（推理引擎），两条主线在[《大规模训练工程》](/large-scale-training-from-parallelism-to-fault-tolerance.html)与[《大模型推理系统揭秘》](/deep-dive-into-vllm.html)里各自讲完。RL 后训练是第一个**同时需要两半、并且两半之间有每步一次的数据与权重交换**的负载。本系列不重讲任何一半的内部，只讲它们之间的两条线：样本怎样过去（[《编程模型与样本通路》](/rl-programming-model-and-sample-path.html)）、权重怎样回来（[《权重同步》](/weight-sync-from-training-shards-to-inference-shards.html)）——以及为了这两条线，两半各自要暴露什么接口（推理引擎的批量生成、让渡显存、加载权重；训练器的按并行配置跑一步、导出分片权重）。
 
 ## 七、放大器：长思维链、Agent 与 MoE
 
@@ -535,7 +535,7 @@ Table: rl_ledger.py 改一个参数看账怎么变
 
 - 输出里的 decode MFU（2.8%）把长尾的 196 秒也算进了分母，第五章第 1 节的 4% 只算吞吐部分。
 - decode 的时间模型是**带宽模型**：每步读权重加在飞 KV，除以带宽乘利用率；它忽略了 kernel 启动、采样、调度这些 CPU 侧开销，也忽略了 TP 通信——这两项在 [《大模型推理系统揭秘》](/deep-dive-into-vllm.html)里讨论，在这里都会让实际比估算慢。
-- 长尾模型是**最简单的一种**：多走 $$L_{max} - \bar L$$ 步、每步只读权重；实际的长尾取决于长度分布的形状，第五篇会用分布代替 $$L_{max}$$。
+- 长尾模型是**最简单的一种**：多走 $$L_{max} - \bar L$$ 步、每步只读权重；实际的长尾取决于长度分布的形状，[《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)会用分布代替 $$L_{max}$$。
 - 训练 MFU 0.4、前向 0.5、带宽利用率 0.6 是三个假设，都写在 `RLConfig` 里可以改；结论（生成占大半、全步 MFU 十几个点）对这些假设在合理范围内的变化不敏感。
 - MoE 的 decode 按"读全部专家"算，只在并发大到几乎命中全部专家时成立；小并发下每步读的专家更少、更快，但 EP 的 all-to-all 又会加进来，本篇不建这个模型。
 
@@ -574,11 +574,13 @@ Table: 本篇公式速查
 
 ### 4. 下一篇
 
-有了三段的时间——生成 602 秒、前向 72 秒、训练 136 秒——下一个问题就是**怎样把它们放到 64 张卡上**：全部卡轮流做三件事（共置），还是 48 张生成、16 张训练同时跑（分离），还是训练不等生成（异步）？三种形态各把 GPU 用到几成、代价是什么、配比怎么定？
+三本账算的是三个作业各自的量，还没有说它们由谁指挥、样本怎样从一个作业交到下一个。同步 ① 的字节数只有几百 MB，但 8192 条回答散在 64 个推理实例上，要交到训练器的各个 rank 手里，中间隔着一个控制器：
 
-> **同样 64 张卡、同样的 GRPO 配置，共置、分离与异步三种形态下，一步的墙钟时间与 GPU 利用率各是多少？回答长度的方差从小变大时，哪种形态先撑不住？**
+> **8B 推理场景的一步里，8192 条回答、6700 万个 token 的样本，从 64 个推理实例到训练器的各个 rank，要经过哪些进程？控制器上流过多少字节？**
 
-下一篇：系统形态——共置、分离与异步。配套代码：[`rl-post-training-infra/rl_ledger.py`](https://github.com/arganzheng/ai-learning-labs/blob/main/rl-post-training-infra/rl_ledger.py)。
+三段时间——生成 602 秒、前向 72 秒、训练 136 秒——**怎样放到 64 张卡上**：全部卡轮流做三件事（共置），还是 48 张生成、16 张训练同时跑（分离），还是训练不等生成（异步），三种形态各把 GPU 用到几成、代价是什么、配比怎么定，在[《系统形态》](/rl-system-topologies-colocate-disaggregate-async.html)里讲。
+
+下一篇：[《编程模型与样本通路》](/rl-programming-model-and-sample-path.html)。配套代码：[`rl-post-training-infra/rl_ledger.py`](https://github.com/arganzheng/ai-learning-labs/blob/main/rl-post-training-infra/rl_ledger.py)。
 
 ## 十一、自测
 

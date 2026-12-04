@@ -1,14 +1,14 @@
 ---
 layout: post
 series: rl-post-training-infra
-title: "RL 后训练基础设施（03）：共置——训练器与推理引擎在同一组 GPU 上共存"
+title: "RL 后训练基础设施（05）：共置——训练器与推理引擎在同一组 GPU 上共存"
 subtitle: "Colocation: Handing GPU Memory Back and Forth Between Trainer and Rollout Engine"
 tags: [RL, verl, vLLM, FSDP, CUDA, AI, AI-Infra]
 catalog: true
-updated: 2026-11-14
+updated: 2026-12-04
 ---
 
-一个 32B 的模型在 8 张 H100 上做共置的 GRPO。训练时每张卡上要有 66 GB 的训练状态（16 字节 / 参数均分到 8 卡），还要跑参考模型的前向；生成时每张卡上要有 8 GB 的推理权重副本（TP = 8）加尽量大的 KV 池。两样东西加起来 150 GB，卡只有 80 GB——所以每一步里显存要**换两次主人**：生成前训练状态搬到 CPU、推理引擎的权重与 KV 池挂回 GPU；训练前反过来。按 PCIe 的带宽算，一步两次切换搬 146 GB 左右、约 7 秒；步时间 5 分钟时是 2%。
+[《系统形态》](/rl-system-topologies-colocate-disaggregate-async.html)的三种形态里，只有共置让训练器和推理引擎轮流用同一组卡，显存换手是它独有的问题。一个 32B 的模型在 8 张 H100 上做共置的 GRPO。训练时每张卡上要有 66 GB 的训练状态（16 字节 / 参数均分到 8 卡），还要跑参考模型的前向；生成时每张卡上要有 8 GB 的推理权重副本（TP = 8）加尽量大的 KV 池。两样东西加起来 150 GB，卡只有 80 GB——所以每一步里显存要**换两次主人**：生成前训练状态搬到 CPU、推理引擎的权重与 KV 池挂回 GPU；训练前反过来。按 PCIe 的带宽算，一步两次切换搬 146 GB 左右、约 7 秒；步时间 5 分钟时是 2%。
 
 2% 不值得写一篇。值得写的是这 7 秒之外的东西：推理引擎的 KV 池释放再建回来，里面的 prefix cache 全部作废；CUDA graph 捕获的是显存地址，地址变了图就废了——vLLM 的 sleep mode 用 CUDA 虚拟内存 API 把物理页摘下来而**保留虚拟地址**，正是为了不重捕获；训练器的 PyTorch caching allocator 与推理引擎的 `CuMemAllocator` 在同一块 HBM 上交替，一方保留着没释放的段另一方就挂不回来，所以切换前后要 `empty_cache`、要开关 `expandable_segments`；vLLM 启动时按 `gpu_memory_utilization` 定下的 KV 池大小是一次性的，共置下这个数字通常只有 0.5，**推理引擎在共置形态下只拿到半张卡的 KV 池，decode 吞吐比独占一张卡低 10–30%**——这才是共置真正的税，而它不出现在"切换耗时"这个指标里。
 
@@ -140,7 +140,7 @@ Table: 共置下一张卡上的十样东西：谁管它、换手时怎么处理�
 | 四 | 训练器的让渡 | FSDP / Megatron 的 offload 路径，pinned 内存，谁先谁后 |
 | 五 | 一次切换的时间线 | verl hybrid worker 的动作序列与每步的秒数 |
 | 六 | 隐性代价 | KV 池上限、CUDA graph、prefix cache、碎片与两个 allocator |
-| 七 | 共置下的权重同步 | 进程内的 all-gather + CUDA IPC 分桶 |
+| 七 | 共置下的权重同步 | 同卡同步在各个模型尺寸下要几秒 |
 | 八 | 适用边界 | 模型多大、回答多长、卡多少时该换分离 |
 | 九 | 小结 | 要点、速查表、下一篇 |
 
@@ -180,7 +180,7 @@ Table: 共置形态下一张卡在训练时与生成时各要放下的东西（3
 
 vLLM 启动时做一次 profiling：以 `gpu_memory_utilization × 总显存` 为预算，减去权重、减去一次最大 batch 前向的激活峰值，剩下的全部切成 KV 块。**块数从此固定**——sleep 是把这些块的物理页摘掉、wake 是挂回同样多的块，不会因为训练器让出了显存而变多。所以共置下 KV 池的大小由这个比例一次定死：0.5 意味着 KV 池最多 40 GB 减权重；训练侧 offload 得越干净，这个比例就能开得越高。
 
-用上一篇的并发公式算它对生成的影响（8B、TP = 1、$$P + \bar L / 2 = 4.6\text{K}$$、$$k_{kv} = 128$$ KiB）：
+用[《负载画像》](/rl-step-anatomy-rollout-reward-train.html)的并发公式算它对生成的影响（8B、TP = 1、$$P + \bar L / 2 = 4.6\text{K}$$、$$k_{kv} = 128$$ KiB）：
 
 | gpu_memory_utilization | KV 池 | 并发 c | decode 步 | 每卡 token/s | 8B 推理场景生成时间 |
 |---|---|---|---|---|---|
@@ -359,7 +359,7 @@ async def update_weights(self, global_steps=None, mode="auto"):
         await self.rollout.resume(tags=["weights"])
     # 2. 训练器逐参数 all-gather，生成器按需产出完整张量
     per_tensor_param, peft_config = self.actor.engine.get_per_tensor_param(layered_summon=...)
-    # 3. 分桶经 CUDA IPC 送进推理引擎（第七章）
+    # 3. 分桶经 CUDA IPC 送进推理引擎（《权重同步》的「CUDA IPC（同卡）」一节）
     await self.rollout.update_weights(per_tensor_param, peft_config=peft_config, global_steps=global_steps)
     # 4. 训练器的 bf16 参数让出去
     if self.actor.engine.is_param_offload_enabled:
@@ -461,7 +461,7 @@ vLLM 在启动时按 `cudagraph_capture_sizes`（默认从 1 到 `max_num_seqs` 
 
 权重换了，KV 里的内容全部作废，`reset_prefix_cache()` 是必须的。它的代价在两处：
 
-- **同一 prompt 的 $$G$$ 条回答共享 prompt 的 KV**——这是 GRPO 里 prefix cache 的主要用处（上一篇算过它省显存不省 FLOP）。一步之内不受影响，因为 reset 只在步边界。
+- **同一 prompt 的 $$G$$ 条回答共享 prompt 的 KV**——这是 GRPO 里 prefix cache 的主要用处（[《负载画像》](/rl-step-anatomy-rollout-reward-train.html)算过它省显存不省 FLOP）。一步之内不受影响，因为 reset 只在步边界。
 - **部分 rollout**（`colocate_async` 模式）：被中断的序列在新权重下续接时，已生成的前半段必须**重新 prefill**——它的 KV 是旧权重算的，不能用。一条 8K 长的序列被中断，续接时先付 8K token 的 prefill（$$2N \times 8\text{K}$$）；一步里有几百条被中断就是几个 PFLOP（peta floating point operations，10^15 次浮点运算），不大，但它是部分 rollout 的固有开销，[《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)再算。
 
 ### 4. 两个 allocator、一块 HBM
@@ -489,30 +489,9 @@ Table: 隐性代价的合计
 
 ## 七、共置下的权重同步
 
-### 1. 进程内的路径
+共置下训练器与推理引擎在同一张卡上，新权重不走网络：训练器逐参数 all-gather 成完整张量，装进 512 MB 的 bucket，经 CUDA IPC 交给同卡的推理 worker。这条进程内的路径（all-gather + CUDA IPC 分桶）见[《权重同步》](/weight-sync-from-training-shards-to-inference-shards.html#2-cuda-ipc同卡)的「CUDA IPC（同卡）」一节，这里只算它在共置下的代价。
 
-共置下训练器与推理引擎在同一台机器、（server 模式下）不同进程但同一张卡。新权重不走网络，走两步：
-
-- **训练器侧 all-gather**：FSDP 的参数是分片的 DTensor，`get_per_tensor_param()` 返回一个生成器，逐参数 `.full_tensor()`——每个参数在 8 卡间 all-gather 成完整张量。全模型 66 GB 逐个流过每张卡（每卡接收其中 7/8），NVLink 450 GB/s 下约 0.15 秒的通信；生成器是懒的，同一时刻卡上只有一个参数的完整张量。
-- **CUDA IPC 分桶**：完整张量拷进一个固定大小的 bucket（`update_weights_bucket_megabytes`，默认 512 MB），bucket 的 CUDA IPC handle 经 ZMQ 发给同一张卡上的 vLLM worker 进程；worker 用 `rebuild_ipc` 打开 handle、按 `bucket_meta` 里的 offset / shape / dtype 切出每个张量、调 `model.load_weights()` 写入自己的 TP 分片；回 ACK，训练器填下一个 bucket。
-
-![进程内权重同步：训练器与 vLLM worker](/img/in-post/colocated-trainer-rollout-weight-sync.svg)
-
-1. 训练器在卡上分配一块 bucket，把它的 CUDA IPC handle 经 ZMQ 发给同卡的 vLLM worker——只在开始时发一次。
-2. worker `rebuild_ipc(handle)` 把这块显存映射进自己的进程，回 ACK。
-3. 训练器 `for name, param in get_per_tensor_param()`：`full = param.full_tensor()`（NVLink all-gather），`bucket[offset:] = full` 装桶；下一个参数装不下了，就 `synchronize()`，经 ZMQ 发 `bucket_meta`（每个张量的 name / shape / dtype / offset）。
-4. worker 按 meta 从映射的 bucket 里切出张量，逐张量 `load_weights`（取自己的 TP 分片），回 ACK。
-5. 训练器收到 ACK，从 offset 0 装下一个 bucket；最后一桶带 `is_last=True`。
-
-66 GB 经 512 MB 的桶是 130 轮往返，每轮的 IPC 打开与拷贝在同卡内几乎是显存带宽速度，整体约 1 秒。峰值显存是**两个 bucket**（发送侧一个、接收侧映射一个）加一个完整参数——与模型大小无关，这是分桶的意义。
-
-### 2. 为什么不直接共享
-
-训练器的分片与推理引擎的分片布局不同（FSDP 按参数的第 0 维切成 8 份，vLLM TP = 8 按注意力头 / 列切），dtype 可能不同（训练 bf16 权重、推理可能 FP8），参数名不同（HF 命名 vs 融合的 QKV）。所以中间必须有一次"完整张量"的形态——all-gather 到完整、再由接收方切出自己的分片。[《权重同步》](/weight-sync-from-training-shards-to-inference-shards.html)把这层布局映射与跨机的传输方式展开。
-
-### 3. 共置下同步的代价
-
-8B 场景全模型 16 GB，all-gather + IPC 约 0.3 秒；32B 约 1 秒；DeepSeek-V3 规格 1.34 TB bf16 要几十秒——这时 all-gather 本身成了瓶颈（每卡接收 1.3 TB 的 31/32），MoE 的专家权重要再按 EP 布局 gather 再重切，[《权重同步》](/weight-sync-from-training-shards-to-inference-shards.html)专门讨论。共置的"同步在卡内"这个优点，在几百 B 的 MoE 上打了折扣。
+8B 场景全模型 16 GB，all-gather + IPC 约 0.3 秒；32B 约 1 秒；DeepSeek-V3 规格 1.34 TB bf16 要几十秒——这时 all-gather 本身成了瓶颈（每卡接收 1.3 TB 的 31/32），MoE 的专家权重要再按 EP 布局 gather 再重切（这层布局映射[《权重同步》](/weight-sync-from-training-shards-to-inference-shards.html)讲过）。共置的"同步在卡内"这个优点，在几百 B 的 MoE 上打了折扣。
 
 ## 八、适用边界
 
@@ -520,7 +499,7 @@ Table: 隐性代价的合计
 
 - **放得下**：训练侧的峰值（bf16 参数 + 优化器状态 + 激活）与推理侧的常驻部分同时在一张卡上时不能超过 80 GB，训练状态可以 offload 但 pinned 内存要放得下。经验公式：$$16N / n_{train} + \text{激活} \le 70$$ GB，且 $$16N \le$$ 主机内存的一半。70B 要 ≥ 16 卡（每卡 70 GB）实际 ≥ 32 卡；DeepSeek-V3 规格 671B 要 ≥ 256 卡且训练侧 FP8。
 - **两侧的并行配置能共存**：推理引擎的 TP 度与训练器的 TP × PP 在同一组卡上各建进程组，卡数必须相同；推理侧想用 EP × DP 而训练侧是 TP × PP × EP 时，EP 度不同要在权重同步里重切——可以做，但每一步都做。
-- **长尾占比**：共置的长尾浪费是全部卡 × 长尾时间（上一篇），$$f > 0.4$$ 时应至少换 `colocate_async`。
+- **长尾占比**：共置的长尾浪费是全部卡 × 长尾时间（[《系统形态》](/rl-system-topologies-colocate-disaggregate-async.html)），$$f > 0.4$$ 时应至少换 `colocate_async`。
 
 ### 2. 一张决策表
 
@@ -577,11 +556,11 @@ Table: 共置形态的速查表
 
 ### 3. 下一篇
 
-本篇的权重同步是最简单的情形：同一张卡、同一种 dtype、FSDP 到 TP 只要"all-gather 成完整再切"。分离形态下训练器与推理引擎在不同机器，训练侧可能是 Megatron 的 TP × PP × EP、推理侧是 vLLM 的 TP × EP（度不同）、还要在线量化成 FP8；每步 16 GB 到 1.3 TB 的字节要走 NCCL 广播、RDMA 点对点或增量传输。下一篇把"从训练分片到推理分片"这一步的**布局映射**与**传输方式**拆开算：
+显存换手只有共置才有；只有异步才有的问题是样本过期。本篇的边界里有一条"长尾占比超过四成就换 `colocate_async`"：训练器不再等最长的那条回答，被中断的序列在新权重下续接，进入训练的样本就不全是当前权重生成的了。下一篇讨论这件事：
 
-> **训练器是 Megatron TP=4、PP=2、EP=8 的 671B MoE，推理引擎是 vLLM TP=8、EP=4 的 FP8 副本，两边在不同机器。一次同步要做哪几步映射、传多少字节、走哪条链路、至少几秒？增量同步能省多少？**
+> **同步的墙拆掉之后，进入训练的样本在哪几处偏离了当前策略？为了量出并修正每一处，系统要多记什么、多算什么，各付多少代价？**
 
-下一篇：权重同步——从训练分片到推理分片。
+下一篇：异步与 off-policy——把同步的墙拆掉之后要补什么。
 
 **实践建议**：在 8 卡上用 verl 的 `sync` 模式跑一个 7B–32B 的 GRPO，打开 `VERL_LOGGING_LEVEL=DEBUG` 看 `log_gpu_memory_usage` 在 "Before resume weights / After update_weights / After resume kv_cache" 三个点的输出，与第二章的账对一遍；然后把 `gpu_memory_utilization` 从 0.5 逐档提到 OOM 的边界，记录每档的 `timing_s/gen`——这条曲线就是你这个配置下共置的真实代价。
 
