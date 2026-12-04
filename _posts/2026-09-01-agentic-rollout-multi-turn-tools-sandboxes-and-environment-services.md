@@ -32,15 +32,15 @@ GPU 这一侧在这 30 分钟里，decode 大约 500 秒，其余时间在等环
 ## 一、总览
 
 ```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 380}}}%%
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：一条 agent 轨迹：推理引擎与沙箱交替，GPU 与 CPU 互相等待
 flowchart TB
     subgraph LOOP["一条 agent 轨迹（重复 20 轮）"]
         direction TB
-        L1["推理引擎（GPU）：生成一段，含 tool_call"] --> L2["解析工具调用"] --> L3["沙箱容器（CPU）：跑测试 / 执行命令——几十秒，占着一个有状态的环境"] --> L4["结果追加进上下文"] --> L1
+        L1["<b>推理引擎（GPU）</b><br/>生成一段，含 tool_call"] --> L2["解析工具调用"] --> L3["<b>沙箱容器（CPU）</b><br/>• 跑测试 / 执行命令<br/>• 几十秒，占着一个有状态的环境"] --> L4["结果追加进上下文"] --> L1
     end
-    LOOP --> RW["环境服务：判分（跑测试 / 比对）→ reward → 训练器"]
-    N["几千条轨迹同时在跑：GPU 在等沙箱时空着，沙箱在等 GPU 时空着；最慢的那条决定这一步何时结束（第六章）"] -.-> LOOP
+    LOOP --> RW["<b>环境服务</b><br/>判分（跑测试 / 比对）→ reward → 训练器"]
+    N["<b>几千条轨迹同时在跑</b><br/>• GPU 在等沙箱时空着，沙箱在等 GPU 时空着<br/>• 最慢的那条决定这一步何时结束（第六章）"] -.-> LOOP
 ```
 
 
@@ -189,7 +189,7 @@ verl 的实现形状（`docs/advance/agent_loop.rst`）：`AgentLoopManager` 把
 
 Table: 改善 KV 驻留的四个方向与代价
 
-第二条是这两年推理服务侧的主流方向（[《大模型推理系统揭秘》](/deep-dive-into-vllm.html)讨论过 KV 的分层存储），verl 的 `reset_prefix_cache(reset_connector=True)` 里的 `connector` 就是为外挂 KV 存储留的口——权重换了，外挂存储里的 KV 也要清。
+第二条是推理服务侧的主流做法（[《大模型推理系统揭秘》](/deep-dive-into-vllm.html)讨论过 KV 的分层存储），verl 的 `reset_prefix_cache(reset_connector=True)` 里的 `connector` 就是为外挂 KV 存储留的口——权重换了，外挂存储里的 KV 也要清。
 
 ### 3. 粘性路由
 
@@ -276,7 +276,7 @@ agent loop 需要环境，训练器需要 reward，推理引擎需要都不知�
 
 ### 2. 黑盒 agent 与网关
 
-verl 0.9 的 **uni-agent** 走到了这一步：
+verl v0.9 的 **uni-agent** 是这样做的：
 
 1. 一个网关（Uni-Agent Gateway）站在推理引擎前面，对外是 OpenAI / Anthropic 兼容的 endpoint；
 2. Claude Code、mini-SWE-agent 或任何说这两种协议的 harness 直接把它当模型用，不用为 RL 改一行；
@@ -419,17 +419,40 @@ Table: Agent rollout 各组件在 verl 源码中的落点
 ```mermaid
 %% 图：一条轨迹在 verl v1 里的路：中间的循环是 Agent 特有的部分
 flowchart TB
-    T["trainer._add_batch_to_generate"] --> M["AgentLoopManagerTQ 取 prompt"] --> G
-    subgraph W["AgentLoopWorkerTQ：每条轨迹一个 AgentLoopBase.run() 协程"]
+    subgraph D1["driver 进程：提交 prompt"]
         direction TB
-        G["轮 i：llm_client.generate(prompt_ids)"] -->|粘性| S["AsyncLLMServer"] --> E["vLLM engine（前缀缓存命中与否）"]
-        E --> P["tool_parser 解析"]
-        P -->|有工具调用| X["tool.execute（沙箱服务 HTTP）"] --> A["追加 token（continuous token builder）"]
-        A -->|下一轮| G
-        P -->|无工具调用 / 到轮数上限| R["结束：tool.calc_reward / reward loop → AgentLoopOutput（带每段的版本、logprob）"]
-        R --> Q["写 TransferQueue：key {uid}_{session}_{index}，tag status=success"]
+        T["trainer._add_batch_to_generate"] --> M["AgentLoopManagerTQ 取 prompt"]
     end
-    Q --> F["组内 G 条都结束：组 uid 的 tag 置 status=finished"] --> B["ReplayBuffer 看到组终态"] --> TR["trainer 取 batch → 训练"]
+    subgraph W["AgentLoopWorkerTQ（CPU 侧 Ray actor）：每条轨迹一个 AgentLoopBase.run() 协程"]
+        direction TB
+        G["轮 i：llm_client.generate(prompt_ids)"]
+        P["tool_parser 解析"]
+        A["追加 token（continuous token builder）"]
+        R["结束：tool.calc_reward / reward loop → AgentLoopOutput（带每段的版本、logprob）"]
+    end
+    subgraph V["GPU 侧：推理实例（含 KV 池）"]
+        direction TB
+        S["AsyncLLMServer"] --> E["vLLM engine（前缀缓存命中与否）"]
+    end
+    subgraph SB["沙箱 / 工具服务（CPU 集群）"]
+        X["tool.execute（沙箱服务 HTTP）"]
+    end
+    subgraph TQ["TransferQueue"]
+        direction TB
+        Q["写 TransferQueue：key {uid}_{session}_{index}，tag status=success"] --> F["组内 G 条都结束：组 uid 的 tag 置 status=finished"]
+    end
+    subgraph D2["driver 进程：取样与训练"]
+        direction TB
+        B["ReplayBuffer 看到组终态"] --> TR["trainer 取 batch → 训练"]
+    end
+    M --> G
+    G -->|粘性| S
+    E --> P
+    P -->|有工具调用| X --> A
+    A -->|下一轮| G
+    P -->|无工具调用 / 到轮数上限| R
+    R --> Q
+    F --> B
 ```
 
 与单轮 RL 唯一不同的是图中间那个循环——推理引擎、缓冲、训练器都不知道这是 Agent 轨迹。这是 agent loop 抽象的价值：**Agent RL 对基础设施的新要求全部落在 rollout 一侧**，形态（[《系统形态》](/rl-system-topologies-colocate-disaggregate-async.html)）、显存（[《共置》](/colocated-trainer-and-rollout-engine-memory-handoff.html)）、同步（[《权重同步》](/weight-sync-from-training-shards-to-inference-shards.html)）、异步（[《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)）的机制原样适用。

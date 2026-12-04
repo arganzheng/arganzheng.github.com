@@ -156,7 +156,7 @@ Table: verl 的角色与默认所在的组
 | prompt 与回答的 token id | 推理引擎的采样器 | 8K × 4 字节 = 32 KB | 6700 万个 token id，几百 MB |
 | 推理侧逐 token logprob | 推理引擎，算 logits 时顺手得到 | 8K × 4 字节 | 约 270 MB |
 | mask、长度、结束原因 | `AgentLoopWorker` | 随 token 数 | — |
-| reward（`rm_scores`） | 验证器 / 奖励服务 | 每条回答一个分数 | 8192 个分数 |
+| reward（`rm_scores`） | 验证器 / 奖励服务算分，`AgentLoopWorker` 随轨迹写入 | 每条回答一个分数 | 8192 个分数 |
 | `old_log_probs` | 训练器的一次前向算出，driver 改名写回 | 8K × 4 字节 | 约 270 MB |
 | `ref_log_prob` | ref 的一次前向算出，driver 改名写回 | 8K × 4 字节 | 约 270 MB |
 | `advantages`、`returns` | driver，组内归一化 | 由 reward 与 mask 算出 | — |
@@ -180,7 +180,7 @@ Table: 8B 推理场景下一条样本上的列：谁写的、多大
 TransferQueue 是一个外部包（`transfer_queue`，Ascend 开源）：一个**元数据服务**（键 → 标签、状态）加若干**存储单元**（键 → 张量字典），都是 Ray actor。一步里它被用到六次：
 
 1. `tq.init(config.transfer_queue)` 起这些 actor；
-2. `AgentLoopManagerTQ` 把每条轨迹写进存储单元（`tq.async_kv_batch_put`），把组的状态标签写进元数据服务（`tq.async_kv_put`）；
+2. `AgentLoopWorkerTQ` 把每条轨迹写进存储单元（`tq.async_kv_batch_put`），把组的状态标签写进元数据服务（`tq.async_kv_put`）；
 3. `ReplayBuffer` 只查元数据服务，选出这一步要训练的键；
 4. worker 组的方法被 `tqbridge` 装饰器（`verl/utils/transferqueue_utils.py`，由 `@register` 套上）包了一层：进函数前按键取出自己那一片张量，出函数后把输出写回；
 5. driver 在自己要算东西的地方 `tq.kv_batch_get` 读回几列，算完 `tq.kv_batch_put` 写回（下一节的表）；
@@ -194,20 +194,29 @@ TransferQueue 是一个外部包（`transfer_queue`，Ascend 开源）：一个*
 
 ### 3. 调用里传的 KVBatchMeta，以及谁读写哪一列
 
-控制器调用 worker 组时传的 `batch` 是 `KVBatchMeta`：`partition_id`（"train" / "val"）、`keys`（`{uid}_{session}_{index}` 列表）、`tags`（每条的元数据）。张量在 TransferQueue 的存储单元里。worker 的方法进来时由 `tqbridge` 按键取出自己那一片，算完把新的列写回，返回给控制器的仍是 `KVBatchMeta`。
+控制器调用 worker 组时传的 `batch` 是 `KVBatchMeta`：`partition_id`（"train" / "val"）、`keys`（`{uid}_{session}_{index}` 列表）、`tags`（每条的元数据）。张量在 TransferQueue 的存储单元里。worker 的方法进来时由 `tqbridge` 按键取出自己那一片，算完把新的列写回；`compute_log_prob` 这类逐条样本出结果的方法，返回给控制器的仍是 `KVBatchMeta`，`update_actor` 返回的是训练指标。
 
 driver 自己也读列，但不是替 worker 转手：它读的是 worker 算出来的结果，用来改名、算优势、算指标。
+
+![KVBatchMeta 与 TransferQueue 存储单元里的「键 × 列」表：谁在哪个阶段写哪一列](/img/in-post/rl-sample-path-record-columns.svg)
+
+**说明**：
+
+- driver 调用 worker 组时传的只有 `KVBatchMeta`：键、标签和几个开关。`keys` 里的每个键指向存储单元里的一行，张量都在那张表里。
+- worker 的方法由 `tqbridge` 包着，进方法时按键取出要用的列，出方法时把输出的列写回。
+- 表里的列分三拨写入：`AgentLoopWorker` 在 rollout 时写轨迹列和 `rm_scores`；hybrid worker 在第 4、5 阶段写 `log_probs`、`entropy`；driver 把结果读回来，写 `old_log_probs`、`ref_log_prob`、`advantages`、`returns`。
+- `log_probs` 是暂存的一列：第 4 阶段写入的是当前策略的结果，覆盖 prompt 加回答整段，driver 截出回答段另存为 `old_log_probs`；第 5 阶段同一列被 ref 的结果覆盖，再另存为 `ref_log_prob`。
 
 一步里各阶段读写哪些列（阶段编号是 `PPOTrainer._step_once` 的，列名是 verl v0.9.0 的字段名）：
 
 | 阶段 | 谁在读写 | 读 | 写 |
 |---|---|---|---|
-| rollout（步前） | `AgentLoopWorker` | — | `prompts`、`responses`、`response_mask`、`rollout_log_probs` 等轨迹列；组的状态标签 |
+| rollout（步前） | `AgentLoopWorker` | — | `prompts`、`responses`、`response_mask`、`rollout_log_probs` 等轨迹列；有奖励 worker 时连 `rm_scores` 一起写；组的状态标签 |
 | 1 取样 | driver（`ReplayBuffer`） | 只读标签 | 返回 `KVBatchMeta` |
-| 2 [可选] 共置 RM 打分 | driver（`_compute_reward_colocate`） | `prompts`、`responses`、`raw_prompt` | `rm_scores` |
+| 2 [可选] 共置 RM 打分（没有奖励 worker 时） | driver（`_compute_reward_colocate`） | `prompts`、`responses`、`raw_prompt` | `rm_scores` |
 | 4 old_log_prob | hybrid worker（`compute_log_prob`） | 模型输入的各列 | `log_probs`、`entropy` |
 | ^^ | driver | `log_probs`、`entropy`、`response_mask` | `old_log_probs`、`entropy` |
-| 5 [可选] ref | hybrid worker 或 ref 组 | 模型输入的各列 | `log_probs` |
+| 5 [可选] ref | hybrid worker 或 ref 组 | 模型输入的各列 | `log_probs`（覆盖第 4 阶段那一列） |
 | ^^ | driver | `log_probs`、`response_mask` | `ref_log_prob` |
 | 7 优势 | driver（`_compute_advantage`） | `uid`、`response_mask`、`rm_scores`、`rollout_log_probs`、`old_log_probs`、`ref_log_prob`、`values` | `advantages`、`returns` |
 | 9 update_actor | hybrid worker（`update_actor`） | 训练要用的各列 | —（只更新参数） |
@@ -285,7 +294,7 @@ Table: 两次同步在字节、机制与等待上的对照
 | 资源池、Ray 上的 worker 组、角色合并 | `verl/single_controller/ray/base.py`（`RayResourcePool`、`RayWorkerGroup`、`create_colocated_worker_cls`） |
 | 一步的控制流 | `verl/trainer/ppo/v1/trainer_base.py` 的 `PPOTrainer._step_once` |
 | 取样、淘汰与补发 | `verl/trainer/ppo/v1/replay_buffer.py` |
-| 轨迹写入 | `verl/trainer/ppo/v1/agent_loop_tq.py` 的 `AgentLoopManagerTQ` |
+| 轨迹写入 | `verl/trainer/ppo/v1/agent_loop_tq.py` 的 `AgentLoopWorkerTQ` |
 | 样本存储 | 外部包 `transfer_queue` |
 
 Table: 编程模型与样本通路在 verl v0.9.0 里的位置

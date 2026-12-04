@@ -16,11 +16,11 @@ updated: 2026-12-04
 }
 </style>
 
-[《系统形态》](/rl-system-topologies-colocate-disaggregate-async.html)的结论是异步把长尾吞掉、把一步的墙钟从 12 分钟压到 5 分钟。代价写得很轻："样本过期"。这个代价其实是三处不同的偏离：进入训练的样本不再来自当前策略，而偏离的机制、量它要记的东西、修正它要多算的东西各不相同。
+[《系统形态》](/rl-system-topologies-colocate-disaggregate-async.html)的结论是异步把长尾吞掉、把一步的墙钟从 12 分钟压到 5 分钟。代价是"样本过期"，它其实是三处不同的偏离：进入训练的样本不再来自当前策略，而偏离的机制、量它要记的东西、修正它要多算的东西各不相同。
 
 第一个是 **staleness**：训练用第 $$t$$ 步的权重更新，样本由第 $$t - k$$ 步的权重生成，重要性比 $$\pi_\theta / \pi_{old}$$ 偏离 1，PPO 的 clip 开始大量触发；更隐蔽的是，**过期程度与回答长度相关**——长回答生成得慢、更容易过期——所以"丢弃过期样本"这个看似中性的策略会系统性地丢掉长回答，改变训练数据的长度分布。第二个是**训推不一致**：推理引擎（vLLM，可能 FP8，FlashInfer 的 attention，TP 的 all-reduce 顺序）算出的 $$\log \pi$$ 与训练器（FSDP，bf16，FlashAttention）算出的**本来就不同**，哪怕权重逐位相同；这个差在 dense 模型上每 token $$10^{-3}$$ 量级，在 MoE 上因为路由的不连续可以大一个数量级，8K token 的序列级比值会爆——它是一种与异步无关、但在异步里被放大的 off-policy。第三个是**缓冲区的淘汰规则**：DAPO 过滤掉全对 / 全错的组、失败的 rollout 被丢、过期的被 drop——每一条规则都在改变进入训练的样本分布，而它们的效果与前两者纠缠在一起。
 
-墙钟从 12 分钟降到 5 分钟之后 reward 曲线的斜率变缓，是换成异步后最常见的情形，而三处偏离在 reward 曲线上长得一样。要把它们分开，靠的不是事后分析而是**事前记录**：每条样本的生成版本与训练版本的差（staleness 分布）、推理侧与训练侧 $$\log \pi$$ 的逐 token 差（不一致的量）、每一类淘汰的计数与被淘汰样本的长度分布（缓冲的偏置）。拿这些信号排查的顺序在[《配置、可观测与排障》的「同步换成异步后 reward 变缓」一节](/rl-post-training-configuration-observability-and-troubleshooting.html#3-同步换成异步后-reward-变缓)；这一篇讲三处偏离各自的机制、要记的东西、修正与代价，然后落到 verl 的 `colocate_async` / `separate_async` 里它们实现在哪，末尾用 AReaL 的设计作对照——它从第一天起就是异步的，把这些问题当主线而不是补丁。
+墙钟从 12 分钟降到 5 分钟之后 reward 曲线的斜率变缓，是换成异步后最常见的情形，而三处偏离在 reward 曲线上长得一样。要把它们分开，靠的不是事后分析而是**事前记录**：每条样本的生成版本与训练版本的差（staleness 分布）、推理侧与训练侧 $$\log \pi$$ 的逐 token 差（不一致的量）、每一类淘汰的计数与被淘汰样本的长度分布（缓冲的偏置）。拿这些信号排查的顺序在[《配置、可观测与排障》的「同步换成异步后 reward 变缓」一节](/rl-post-training-configuration-observability-and-troubleshooting.html#3-同步换成异步后-reward-变缓)；这一篇讲三处偏离各自的机制、要记的东西、修正与代价，然后落到 verl 的 `colocate_async` / `separate_async` 里它们实现在哪，末尾用 AReaL 的设计作对照——AReaL 只有异步一种形态，把这些问题当主线而不是补丁。
 
 本篇的核心问题：
 
@@ -30,16 +30,16 @@ updated: 2026-12-04
 
 ## 一、总览
 
-```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 330}}}%%
-%% 图：异步训练的三个 off-policy 来源
-flowchart TB
-    S["<b>同步</b><br/>• 所有 rollout 用同一版权重<br/>• 训练等最长的那条回答"] -- "拆掉墙：生成与训练同时跑" --> A["<b>异步</b><br/>训练器消费上一版或更早权重生成的样本"]
-    A --> C1["staleness（第二章）"]
-    A --> C2["训推不一致（第五章）"]
-    A --> C3["缓冲淘汰（第六章）"]
-    C1 & C2 & C3 --> F["reward 曲线：斜率变缓"]
-```
+![异步形态下三处偏离出在哪：两份权重的版本差、两份 logprob、样本缓冲的淘汰](/img/in-post/async-rl-three-offpolicy-sources.svg)
+
+**说明**：
+
+- 底图是[《负载画像》](/rl-step-anatomy-rollout-reward-train.html)的三个作业加两次同步；异步形态下同步 ① 多了样本缓冲。
+- 偏离 1（时间）：推理引擎的权重副本是 $$\theta_{t-k}$$，训练器已经是 $$\theta_t$$。
+- 偏离 2（实现）：推理引擎的 $$\log \pi_{rollout}$$ 与训练器重算的 $$\log \pi_{train}$$ 不同，同步形态下也存在。
+- 偏离 3（筛选）：过期 drop、DAPO 过滤、失败组淘汰改变了进入训练的样本分布。
+
+三处偏离各在哪一章展开：
 
 - **staleness**：样本是几版之前的策略生成的？先看版本差的分布。部分 rollout（第三章）让一条回答跨版本续接：生成到一半换了权重，前半段和后半段由不同策略生成；它是控制长回答过期的办法，不是第三个独立来源。
 - **训推不一致**：推理引擎的 logprob ≠ 训练器的 logprob，kernel、精度、采样实现都可能不同；同步形态下也存在。
@@ -47,7 +47,22 @@ flowchart TB
 
 reward 曲线本身分不出这三个原因。要靠各自的信号，再选重要性采样、裁剪、丢弃等处理。
 
-### 1. 三处偏离：机制、要记的信号与处理
+### 1. 三处偏离：方向、大小与是否可控
+
+在线 RL 假设训练的样本来自当前策略。异步系统里有三处偏离：
+
+{: .async-rl-table}
+| 来源 | 偏离的方向 | 大小 | 是否可控 |
+|---|---|---|---|
+| 时间（staleness） | π_old = π_{θ_{t−k}}，与 π_θ 差 k 步更新 | 随 k、学习率、步内更新次数增长 | 可控：k 上限、同步频率 |
+| 实现（训推不一致） | π_rollout ≠ π_train，同一权重不同实现 | dense 每 token 1e-3 量级；MoE 1e-2 起 | 部分可控：精度、kernel、确定性 |
+| 筛选（淘汰规则） | 训练分布 ≠ 生成分布 | 取决于过滤比例 | 可控：规则与阈值 |
+
+Table: 异步系统里训练样本偏离当前策略的三处来源
+
+第二个来源在同步形态下**也存在**——这是[《负载画像》](/rl-step-anatomy-rollout-reward-train.html)说"多数框架默认重算旧策略 logprob"的原因；异步把它放大是因为异步系统更倾向于**不重算**（省下 2N 的前向、且 π_old 在部分 rollout 下本来就是分段的），直接用推理侧的 $$\log \pi$$ 当 $$\pi_{old}$$，于是不一致直接进了重要性比。
+
+### 2. 三处偏离各自要记的信号与处理
 
 {: .async-rl-table}
 | 原因 | 机制 | 事前要记的信号 | 处理 |
@@ -65,21 +80,6 @@ Table: off-policy 的三个原因、要记的信号与处理
 3. **淘汰计数涨、被训练样本变短**——是规则在筛数据，不是系统在过期。
 
 这里别把样本落后的版本数与[第七章](#七异步下的权重同步)的同步频率 $$k$$ 混用：后者越大，同样用时跨越的版本数反而越少。**没有事前记录，这三者事后无法区分**，因为它们都表现为"重要性比偏离 1 + reward 斜率变缓"。按这些信号逐步排查的诊断表在[《配置、可观测与排障》的「同步换成异步后 reward 变缓」一节](/rl-post-training-configuration-observability-and-troubleshooting.html#3-同步换成异步后-reward-变缓)。
-
-### 2. off-policy 的三个来源
-
-在线 RL 假设训练的样本来自当前策略。异步系统里有三处偏离：
-
-{: .async-rl-table}
-| 来源 | 偏离的方向 | 大小 | 是否可控 |
-|---|---|---|---|
-| 时间（staleness） | π_old = π_{θ_{t−k}}，与 π_θ 差 k 步更新 | 随 k、学习率、步内更新次数增长 | 可控：k 上限、同步频率 |
-| 实现（训推不一致） | π_rollout ≠ π_train，同一权重不同实现 | dense 每 token 1e-3 量级；MoE 1e-2 起 | 部分可控：精度、kernel、确定性 |
-| 筛选（淘汰规则） | 训练分布 ≠ 生成分布 | 取决于过滤比例 | 可控：规则与阈值 |
-
-Table: 异步系统里训练样本偏离当前策略的三处来源
-
-第二个来源在同步形态下**也存在**——这是[《负载画像》](/rl-step-anatomy-rollout-reward-train.html)说"多数框架默认重算旧策略 logprob"的原因；异步把它放大是因为异步系统更倾向于**不重算**（省下 2N 的前向、且 π_old 在部分 rollout 下本来就是分段的），直接用推理侧的 $$\log \pi$$ 当 $$\pi_{old}$$，于是不一致直接进了重要性比。
 
 ### 3. 一条样本身上要带着什么
 
@@ -190,7 +190,7 @@ Table: 回答长度与 staleness 的关系
 
 ### 1. 机制
 
-Kimi k1.5 的报告（Kimi Team 2025）最早把它写清楚：每一轮 rollout 给一个 token 预算，超预算的序列**暂停**、下一轮用新权重**继续**，一条长轨迹可能跨三四个版本才完成。AReaL 叫它 interruptible generation；verl 的实现是 `abort → update_weights → resume`：权重同步前中断所有在飞请求，保存已生成的 token，同步后作为新请求（prompt = 原 prompt + 已生成部分）重新提交。
+Kimi k1.5 的报告（Kimi Team 2025）给出了机制：每一轮 rollout 给一个 token 预算，超预算的序列**暂停**、下一轮用新权重**继续**，一条长轨迹可能跨三四个版本才完成。AReaL 叫它 interruptible generation；verl 的实现是 `abort → update_weights → resume`：权重同步前中断所有在飞请求，保存已生成的 token，同步后作为新请求（prompt = 原 prompt + 已生成部分）重新提交。
 
 它解决的是第二章的长度偏置：32K 的回答不再是"一个版本生成 600 秒"，而是"每 150 秒换一次权重，四段各 8K"：每一段都由当时最新的权重生成、只跨一个同步间隔，不会因为整条太长而被 drop。长尾从"等一条序列"变成"一条序列分四次算"，而且训练器随时有样本——这是 meituan 实验里从 1.6 倍到 2.35 倍那最后一档的来源。
 
@@ -441,16 +441,16 @@ Table: 异步机制在 verl 源码中的落点与配置
 
 ### 2. AReaL：准入控制而不是消费淘汰
 
-AReaL 从第一天就是异步的（论文标题里的 "Large-Scale Asynchronous RL"），它的设计与 verl 有一个结构性分歧：**staleness 在哪里控制**。
+AReaL 只有异步一种形态（论文标题里的 "Large-Scale Asynchronous RL"），它的设计与 verl 有一个结构性分歧：**staleness 在哪里控制**。
 
 - verl 在**消费端**控制：请求一律提交给推理实例，样本完成后进缓冲，训练器取样时检查跨越的版本数，超了就 drop 或 wait。生成侧不知道 staleness 这回事。
 - AReaL 在**准入端**控制：rollout controller 维护当前训练版本，`max_head_offpolicyness` 限制"一个新请求开始时最多落后几个版本"，落后太多就不让开始（阻塞提交），配合 interruptible generation 让在飞的请求随版本推进续接。缓冲里的样本 staleness 由此被**上界**住，不需要事后 drop——也就没有第二章的长度偏置。
 
-两种做法的交换：准入控制让生成侧的并发随训练进度起伏（版本落后时新请求被卡住，推理实例可能空转），消费淘汰让生成侧满负荷但会浪费被 drop 的算力并引入偏置。AReaL 的另一半是 decoupled PPO 从一开始就是默认（`use_decoupled_loss: true` 要求 `recompute_logprobs: true`，即三份 logprob），而 verl 是 opt-in。[《verl 源码导读》](/verl-source-walkthrough-from-a-grpo-config-to-every-worker.html)对照两个框架时会回到这一点：**AReaL 把异步的正确性当作主线设计，verl 把它当作 v1 trainer 的一种模式**——前者在异步上更干净，后者在同步 / 共置 / 分离之间切换更自由。
+两种做法的交换：准入控制让生成侧的并发随训练进度起伏（版本落后时新请求被卡住，推理实例可能空转），消费淘汰让生成侧满负荷但会浪费被 drop 的算力并引入偏置。AReaL 的另一半是 decoupled PPO 默认开启（`use_decoupled_loss: true` 要求 `recompute_logprobs: true`，即三份 logprob），而 verl 是 opt-in。[《verl 源码导读》](/verl-source-walkthrough-from-a-grpo-config-to-every-worker.html)对照两个框架时会回到这一点：**AReaL 把异步的正确性当作主线设计，verl 把它当作 v1 trainer 的一种模式**——前者在异步上更干净，后者在同步 / 共置 / 分离之间切换更自由。
 
 ### 3. slime 与 meituan 实现的位置
 
-slime 的 `train_async.py` 与 `fully_async_rollout.py` 是"一步流水 + 流式"的形态，staleness 控制较简单（依赖 SGLang 的 `abort` 与 Data Buffer 的批边界）；meituan 的 `verl/experimental/fully_async_policy/` 是 verl v1 `separate_async` 的前身，它的 `staleness_threshold`（比例）与 `partial_rollout` 开关、`trigger_parameter_sync_step` 在 v1 里对应为 `max_off_policy_threshold`（版本数）、内置部分 rollout、`parameter_sync_step`。读那份文档的实验数字时对上参数名即可。
+slime 的 `train_async.py` 与 `fully_async_rollout.py` 是"一步流水 + 流式"的形态，staleness 控制较简单（依赖 SGLang 的 `abort` 与 Data Buffer 的批边界）；meituan 的 `verl/experimental/fully_async_policy/` 里，`staleness_threshold`（比例）与 `partial_rollout` 开关、`trigger_parameter_sync_step` 在 v1 里对应为 `max_off_policy_threshold`（版本数）、内置部分 rollout、`parameter_sync_step`。读那份文档的实验数字时对上参数名即可。
 
 ## 九、本文小结
 

@@ -67,7 +67,7 @@ flowchart LR
 
 **FLOP 训练占一半、时间上生成占四分之三；全步 MFU 13%**
 
-![一步 RL：生成 rollout、打分、训练三段，生成 602 s、打分 72 s、训练 136 s](/img/in-post/rl-step-anatomy-three-jobs.svg){: style="max-height: 420px"}
+![一步 RL 的三个作业与两次同步：推理引擎、打分组件、训练器各自的组件和显存](/img/in-post/rl-step-anatomy-three-jobs.svg){: style="max-height: 420px"}
 
 <aside class="notes" markdown="1">
 原文 /rl-step-anatomy-rollout-reward-train.html。每 token 约 12N_a；一步 6.8 EFLOP；KV 9.3 TB、分 1.4 波；decode 步 ≈ 36 ms。
@@ -141,7 +141,7 @@ flowchart LR
 
 ### 要点
 
-- bucket 512 MB、峰值 2 bucket；bubble = $$T_{sync} / (kT_{mb} + T_{sync})$$
+- bucket 默认 2048 MB、峰值 2 bucket；bubble = $$T_{sync} / (kT_{mb} + T_{sync})$$
 
 <!-- v -->
 
@@ -216,7 +216,7 @@ update_actor 贴着 80 GB；生成时空着三十多 GB——KV 池被 0.5 定�
 
 ---
 
-## 06 · 异步与 off-policy：「样本过期」是三个东西
+## 06 · 异步：样本在三处偏离当前策略
 
 **样本在三处偏离当前策略；修正要的是 logprob 的份数**
 
@@ -418,7 +418,7 @@ flowchart TB
 |---|---|
 | 01 | 602 + 72 + 136 = 810 s；MFU 13%；每 token 12N_a |
 | 02 | 8192 条 × 8K token；每条 token id 32 KB；调用里只传 `KVBatchMeta` |
-| 03 | 671B FP8 60–80 → 12–20 s；delta 21×；bucket 512 MB |
+| 03 | 671B FP8 60–80 → 12–20 s；delta 21×；bucket 2048 MB |
 | 04 | 共置 810 / 分离 1501 / 异步 619 s；配比按时间 2 : 1 |
 | 05 | 换手 146 GB、7 s、< 2%；0.5 → 745 s；16N/n ≤ 70 GB |
 | 06 | $$s \approx \lfloor(\text{gen} + \text{wait})/T_{sync}\rfloor$$；TIS min(w, 2)；3 份 logprob |

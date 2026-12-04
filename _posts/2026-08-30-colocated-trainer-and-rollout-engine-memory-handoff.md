@@ -10,7 +10,7 @@ updated: 2026-12-04
 
 [《系统形态》](/rl-system-topologies-colocate-disaggregate-async.html)的三种形态里，只有共置让训练器和推理引擎轮流用同一组卡，显存换手是它独有的问题。一个 32B 的模型在 8 张 H100 上做共置的 GRPO。训练时每张卡上要有 66 GB 的训练状态（16 字节 / 参数均分到 8 卡），还要跑参考模型的前向；生成时每张卡上要有 8 GB 的推理权重副本（TP = 8）加尽量大的 KV 池。两样东西加起来 150 GB，卡只有 80 GB——所以每一步里显存要**换两次主人**：生成前训练状态搬到 CPU、推理引擎的权重与 KV 池挂回 GPU；训练前反过来。按 PCIe 的带宽算，一步两次切换搬 146 GB 左右、约 7 秒；步时间 5 分钟时是 2%。
 
-2% 不值得写一篇。值得写的是这 7 秒之外的东西：推理引擎的 KV 池释放再建回来，里面的 prefix cache 全部作废；CUDA graph 捕获的是显存地址，地址变了图就废了——vLLM 的 sleep mode 用 CUDA 虚拟内存 API 把物理页摘下来而**保留虚拟地址**，正是为了不重捕获；训练器的 PyTorch caching allocator 与推理引擎的 `CuMemAllocator` 在同一块 HBM 上交替，一方保留着没释放的段另一方就挂不回来，所以切换前后要 `empty_cache`、要开关 `expandable_segments`；vLLM 启动时按 `gpu_memory_utilization` 定下的 KV 池大小是一次性的，共置下这个数字通常只有 0.5，**推理引擎在共置形态下只拿到半张卡的 KV 池，decode 吞吐比独占一张卡低 10–30%**——这才是共置真正的税，而它不出现在"切换耗时"这个指标里。
+切换只占 2%，代价在这 7 秒之外：推理引擎的 KV 池释放再建回来，里面的 prefix cache 全部作废；CUDA graph 捕获的是显存地址，地址变了图就废了——vLLM 的 sleep mode 用 CUDA 虚拟内存 API 把物理页摘下来而**保留虚拟地址**，正是为了不重捕获；训练器的 PyTorch caching allocator 与推理引擎的 `CuMemAllocator` 在同一块 HBM 上交替，一方保留着没释放的段另一方就挂不回来，所以切换前后要 `empty_cache`、要开关 `expandable_segments`；vLLM 启动时按 `gpu_memory_utilization` 定下的 KV 池大小是一次性的，共置下这个数字通常只有 0.5，**推理引擎在共置形态下只拿到半张卡的 KV 池，decode 吞吐比独占一张卡低 10–30%**——这才是共置真正的税，而它不出现在"切换耗时"这个指标里。
 
 这一篇的内容：
 
@@ -49,7 +49,7 @@ Table: 32B 共置一步里显存的两次换手（verl v0.9.0 默认行为，每
 
 真正的账在别处：
 
-- **KV 池只有半张卡**：vLLM 按 `gpu_memory_utilization`（verl 共置默认 0.5）在启动时一次性划定 KV 块数，之后 sleep / wake 只是同一批块的摘下挂回。8B 场景 KV 池从 56 GB 缩到 20 GB，并发从 92 降到 33，每卡 decode 吞吐从 2600 降到 1900 token/s——**生成时间多四分之一**，远超切换的秒数。开了训练侧的 param / optimizer offload 后可以把它提到 0.7–0.85，但要给训练侧的常驻部分（CUDA context、NCCL 缓冲、CUDA graph 池、碎片）留出余量。
+- **KV 池只有半张卡**：vLLM 按 `gpu_memory_utilization`（verl 共置默认 0.5）在启动时一次性划定 KV 块数，之后 sleep / wake 只是同一批块的摘下挂回。8B 场景 KV 池从 56 GB 缩到 22 GB，并发从 92 降到 36，每卡 decode 吞吐从 2600 降到 1900 token/s——**生成时间多四分之一**，远超切换的秒数。开了训练侧的 param / optimizer offload 后可以把它提到 0.7–0.85，但要给训练侧的常驻部分（CUDA context、NCCL 缓冲、CUDA graph 池、碎片）留出余量。
 - **常驻的东西**：CUDA graph 的显存池不能 offload（verl 配置里明说了这一点，给了 `cudagraph_capture_sizes` 让你缩小它），两套 NCCL 通信器（训练器的、推理引擎的）各有缓冲，两个 allocator 各自保留的段——加起来几 GB 到十几 GB，两种形态都要让出。
 - **主机内存**：FSDP 的 offload 与 vLLM level 1 的 sleep 都要 pinned 主机内存——8 卡 32B 每卡 65 GB 训练状态就是 520 GB pinned，一台机器 1–2 TB 的内存被吃掉一半；level 2 的 sleep 不留 CPU 副本正是为省这一块。
 
@@ -79,7 +79,7 @@ flowchart TB
     SW --> G1
     subgraph G1["三层代价"]
         direction TB
-        C1["<b>第一层：看得见的 7 秒</b><br/>• 一步两次切换搬 146 GB，主要走 PCIe<br/>• 步时间 5 分钟时占 2%；8B 可忽略，671B 也只有 4 秒<br/>• <b>搬运时间几乎从来不是放弃共置的理由</b>"] ~~~ C2["<b>第二层：看不见的四分之一</b><br/>• KV 池按启动时的 gpu_memory_utilization 一次性划定，共置默认 0.5<br/>• 8B 场景 KV 池 56 → 20 GB，并发 92 → 33，decode 吞吐 2600 → 1900 token/s<br/>• <b>生成时间多四分之一，远超切换的秒数——而它不出现在「切换耗时」里</b>"] ~~~ C3["<b>第三层：永久占着的那十几 GB</b><br/>• CUDA Graph 池、两套 NCCL 缓冲、两个 allocator 保留的段都没法让<br/>• 主机内存：8 卡 32B 要 520 GB pinned，一台机器的内存被吃掉一半"]
+        C1["<b>第一层：看得见的 7 秒</b><br/>• 一步两次切换搬 146 GB，主要走 PCIe<br/>• 步时间 5 分钟时占 2%；8B 可忽略，671B 也只有 4 秒<br/>• <b>搬运时间几乎从来不是放弃共置的理由</b>"] ~~~ C2["<b>第二层：看不见的四分之一</b><br/>• KV 池按启动时的 gpu_memory_utilization 一次性划定，共置默认 0.5<br/>• 8B 场景 KV 池 56 → 22 GB，并发 92 → 36，decode 吞吐 2600 → 1900 token/s<br/>• <b>生成时间多四分之一，远超切换的秒数——而它不出现在「切换耗时」里</b>"] ~~~ C3["<b>第三层：永久占着的那十几 GB</b><br/>• CUDA Graph 池、两套 NCCL 缓冲、两个 allocator 保留的段都没法让<br/>• 主机内存：8 卡 32B 要 520 GB pinned，一台机器的内存被吃掉一半"]
     end
     G1 --> EDGE["<b>所以边界画在这里</b><br/>• 该不该共置，看的是第二、三层还剩多少余量<br/>• 模型越大、回答越长，这两层涨得越快"]
     classDef base fill:#f5f5f5,stroke:#616161;
@@ -270,7 +270,7 @@ flowchart TB
 1. 把 level 2 前保存的 `named_buffers()`（RoPE 的 cos/sin 表、归一化层的 running 统计一类不属于 `state_dict` 权重同步的缓冲）拷回去；
 2. 若 KV 用 fp8，`post_kv_cache_wake_up()` 把 KV 块**清零**并把 `k_scale / v_scale` 重置为 1——新映射的物理页内容是随机的，fp8 的 scale 若留在 0 会让整个 KV 变成零。
 
-这两处是"丢弃再重建"的代价：**任何不经权重同步的状态都要显式恢复**，漏一个就是难查的静默错误（[《配置、可观测与排障》](/rl-post-training-configuration-observability-and-troubleshooting.html)会回到"权重之外的权重"）。
+这两处是"丢弃再重建"的代价：**任何不经权重同步的状态都要显式恢复**，漏一个就是难查的静默错误（见[《权重同步》](/weight-sync-from-training-shards-to-inference-shards.html#2-权重之外的权重)的「权重之外的权重」一节）。
 
 ### 4. SGLang：`torch_memory_saver`
 
@@ -286,7 +286,7 @@ SGLang 走同一条路，实现方式不同：`torch_memory_saver` 是一个 `LD
 - **offload_fsdp_optimizer / load_fsdp_optimizer**：fp32 主参数 + Adam 状态
 - **offload_fsdp_grad / load_fsdp_grad**：梯度（一般不搬：optimizer step 后直接释放）
 
-对应配置 `actor.fsdp_config.param_offload` / `optimizer_offload`（默认 `false`；共置的大模型配方几乎都开）。`TrainingWorker.to(device, model, optimizer, grad)` 是统一入口。v0.9.0 里不是控制器调它，是 `train_mode()` / `eval_mode()` 两个上下文进出时自动调（`BaseEngineCtx._context_switch`）；调用方不传 `disable_auto_offload`，每次进出都搬：
+对应配置 `actor.fsdp_config.param_offload` / `optimizer_offload`（默认 `false`；共置的大模型配方几乎都开）。`TrainingWorker.to(device, model, optimizer, grad)` 是统一入口。v0.9.0 里它由 `train_mode()` / `eval_mode()` 两个上下文进出时自动调（`BaseEngineCtx._context_switch`）；调用方不传 `disable_auto_offload`，每次进出都搬：
 
 - **old_log_prob**：actor 进 `eval_mode` 时参数 H2D 8 GB，出来时 D2H 8 GB
 - **ref 前向**：ref 是 `forward_only`，固定走 FSDP2 `CPUOffloadPolicy`，前向时逐层 H2D，共 8 GB，用完就丢；它的 `to()` 直接返回，不回搬
@@ -489,7 +489,7 @@ Table: 隐性代价的合计
 
 ## 七、共置下的权重同步
 
-共置下训练器与推理引擎在同一张卡上，新权重不走网络：训练器逐参数 all-gather 成完整张量，装进 512 MB 的 bucket，经 CUDA IPC 交给同卡的推理 worker。这条进程内的路径（all-gather + CUDA IPC 分桶）见[《权重同步》](/weight-sync-from-training-shards-to-inference-shards.html#2-cuda-ipc同卡)的「CUDA IPC（同卡）」一节，这里只算它在共置下的代价。
+共置下训练器与推理引擎在同一张卡上，新权重不走网络：训练器逐参数 all-gather 成完整张量，装进 bucket（默认 2048 MB），经 CUDA IPC 交给同卡的推理 worker。这条进程内的路径（all-gather + CUDA IPC 分桶）见[《权重同步》](/weight-sync-from-training-shards-to-inference-shards.html#2-cuda-ipc同卡)的「CUDA IPC（同卡）」一节，这里只算它在共置下的代价。
 
 8B 场景全模型 16 GB，all-gather + IPC 约 0.3 秒；32B 约 1 秒；DeepSeek-V3 规格 1.34 TB bf16 要几十秒——这时 all-gather 本身成了瓶颈（每卡接收 1.3 TB 的 31/32），MoE 的专家权重要再按 EP 布局 gather 再重切（这层布局映射[《权重同步》](/weight-sync-from-training-shards-to-inference-shards.html)讲过）。共置的"同步在卡内"这个优点，在几百 B 的 MoE 上打了折扣。
 
@@ -536,7 +536,7 @@ Table: 一张决策表
 - 切换的搬运时间在任何合理配置下 **< 2%**（32B/8 卡约 7 秒，其中 4 秒是优化器状态往返），不是共置的真实代价。
 - 真实代价是**常驻部分挤掉的 KV 池**：`gpu_memory_utilization` 0.5 让 8B 的生成时间多四分之一；训练侧 offload 干净、CUDA graph 只捕获小 batch，可以开到 0.8–0.85——这是共置最值得调的旋钮。
 - 其余隐性代价：prefix cache 每步重置（部分 rollout 要重 prefill 已生成部分）、两个 allocator 的保留段与 `expandable_segments` 冲突（`aggressive_empty_cache`、开关切换）、pinned 主机内存（32B/8 卡 520 GB）。
-- 共置下权重同步走进程内：逐参数 all-gather → 512 MB bucket → CUDA IPC → 推理 worker 取 TP 分片；峰值两个 bucket，8B 0.3 秒、32B 1 秒、几百 B 的 MoE 几十秒。
+- 共置下权重同步走进程内：逐参数 all-gather → 2048 MB bucket → CUDA IPC → 推理 worker 取 TP 分片；峰值一个 bucket 加一个完整参数，8B 0.3 秒、32B 1 秒、几百 B 的 MoE 几十秒。
 - 边界：放得下（$$16N / n \le 70$$ GB 且 pinned 内存够）、两侧并行配置能共存、长尾占比 < 0.4；卡数上百后共置的长尾浪费按卡数放大，该分离。
 
 ### 2. 速查表
@@ -549,7 +549,7 @@ Table: 一张决策表
 | 并发 c | KV 池 / ((P + L̄/2) k_kv) | 0.5 → 0.85 让 8B 生成时间 745 → 610 s |
 | sleep level | 2（权重丢弃，RL 默认）· 1（权重备份到 CPU：LoRA、MTP）· 0（只停调度） |  |
 | wake 顺序 | 训练器在 update_actor 退出时已全部 offload → weights → 同步权重 → kv_cache → reset_prefix_cache | `disable_auto_offload=True` 时：同步完再 offload 训练器参数 |
-| 同步（共置） | all-gather（NVLink）+ 512 MB bucket × CUDA IPC；峰值 2 bucket | 2N / 卡内带宽 ≈ 8B 0.3 s |
+| 同步（共置） | all-gather（NVLink）+ 2048 MB bucket × CUDA IPC；峰值 1 bucket + 一个完整参数 | 2N / 卡内带宽 ≈ 8B 0.3 s |
 | pinned 内存 | n_卡 × 每卡 offload 字节 | 32B/8 卡 520 GB |
 
 Table: 共置形态的速查表

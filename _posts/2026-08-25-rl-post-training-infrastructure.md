@@ -21,7 +21,9 @@ updated: 2026-12-04
 
 系列的组织原则来自这个负载自身的结构：**RL 训练的一步是三个形态不同的作业加两次同步**。生成是一个 serving 作业，打分是一次或几次前向（或一个外部服务），训练是一个常规的分布式训练步；两次同步是"样本从推理引擎到训练器"与"权重从训练器到推理引擎"。把三个作业的算力、显存、时间和两次同步的字节数与耗时追踪清楚，就是理解 RL 基础设施的全部；系统形态（共置 / 分离 / 异步）、权重同步的传输方式、Agent 环境的调度，都是在这张账上做交换。
 
-系列以一个框架为源码阅读对象：**verl**（ByteDance Seed 发起、社区维护，HybridFlow 论文的开源实现）。选它不是因为它唯一，而是因为它是当前的事实标准，且**一套代码覆盖了本系列要讲的全部形态**——共置 / 分离 / 异步三种 trainer 模式、FSDP 与 Megatron 两种训练后端、vLLM 与 SGLang 两种推理后端、NCCL / NIXL / 增量三种权重同步方式、agent loop 与沙箱网关。每一篇的机制都能在 verl 里找到对应的实现，8 卡实践也全部用它。[《verl 源码导读》](/verl-source-walkthrough-from-a-grpo-config-to-every-worker.html)末尾用一节对照两个取向相反的框架——**slime**（智谱，只绑 Megatron + SGLang、参数原样透传、刻意不做抽象，GLM 系列的 RL 框架）与 **AReaL**（蚂蚁，从第一天起就是完全异步的设计，论文把异步的算法修正写得最清楚）——看同一个问题上它们与 verl 的分歧点在哪，以此分清哪些是这类负载的必然，哪些是 verl 的选择。OpenRLHF 作为最早的 Ray + vLLM 开源实现只在历史脉络里提及。
+![一步 RL 的三个作业与两次同步：推理引擎、打分组件、训练器各自的组件和显存](/img/in-post/rl-step-anatomy-three-jobs.svg)
+
+系列以一个框架为源码阅读对象：**verl**（ByteDance Seed 发起、社区维护，HybridFlow 论文的开源实现）。选它不是因为它唯一，而是因为它是当前的事实标准，且**一套代码覆盖了本系列要讲的全部形态**——共置 / 分离 / 异步三种 trainer 模式、FSDP 与 Megatron 两种训练后端、vLLM 与 SGLang 两种推理后端、NCCL / NIXL / 增量三种权重同步方式、agent loop 与沙箱网关。每一篇的机制都能在 verl 里找到对应的实现，8 卡实践也全部用它。[《verl 源码导读》](/verl-source-walkthrough-from-a-grpo-config-to-every-worker.html)末尾用一节对照两个取向相反的框架——**slime**（智谱，只绑 Megatron + SGLang、参数原样透传、刻意不做抽象，GLM 系列的 RL 框架）与 **AReaL**（蚂蚁，只有完全异步一种形态，论文把异步的算法修正写得最清楚）——看同一个问题上它们与 verl 的分歧点在哪，以此分清哪些是这类负载的必然，哪些是 verl 的选择。OpenRLHF 只引论文里的数字，不引源码。
 
 
 ## 缩写
@@ -32,7 +34,7 @@ updated: 2026-12-04
 
 ### RL 后训练是当前增长最快的一类 AI-Infra 负载
 
-2025 年以后，前沿模型的能力增量主要来自后训练里的强化学习：可验证奖励的推理模型（DeepSeek-R1 一族）、多轮工具调用的 Agent 训练、以及在此之上的蒸馏。它们的算力开销已经不是"预训练之后的一点微调"：一个推理模型的 RL 训练，一步 rollout 几千万到几亿 token，总算力到 $$10^{22}$$–$$10^{23}$$ FLOPs，与一个小模型的预训练相当；Agent 训练每一步还要驱动几千个沙箱容器跑测试。集群里为 RL 预留的 GPU 份额在快速上升，而它的系统问题——推理引擎与训练框架的共存、权重同步、异步、环境调度——在预训练和推理服务两条主线里都没有对应物。
+前沿模型的能力增量主要来自后训练里的强化学习：可验证奖励的推理模型（DeepSeek-R1 一族）、多轮工具调用的 Agent 训练、以及在此之上的蒸馏。它们的算力开销已经不是"预训练之后的一点微调"：一个推理模型的 RL 训练，一步 rollout 几千万到几亿 token，总算力到 $$10^{22}$$–$$10^{23}$$ FLOPs，与一个小模型的预训练相当；Agent 训练每一步还要驱动几千个沙箱容器跑测试。集群里为 RL 预留的 GPU 份额在快速上升，而它的系统问题——推理引擎与训练框架的共存、权重同步、异步、环境调度——在预训练和推理服务两条主线里都没有对应物。
 
 ### 它是两条主线的组合，但组合本身是新问题
 
@@ -50,9 +52,9 @@ Table: 把组件放进 RL 循环之后才出现的五个问题
 
 这些问题的答案决定了一个 RL 集群的利用率是 30% 还是 70%。它们是编排问题，但编排不等于简单。
 
-### 框架已经收敛到可以写"机制"而不是"实现"
+### 框架的现状：机制稳定，实现仍在变
 
-2024 年这个领域的框架各自为战、接口每月都变。到本系列写作时（2026 年 9 月初），情况已经不同：verl 的 HybridFlow 编程模型（单控制器 + 多 worker 组）成了多数框架的共同形态；"共置 / 分离 / 异步"三种系统形态都有了生产实现并且可以在同一个框架里切换；权重同步的传输方式（NCCL 广播、CUDA IPC、NIXL / Mooncake、增量同步）与推理引擎的显存让渡接口（vLLM 的 sleep / wake_up、SGLang 的 memory saver）已经稳定；异步训练的算法修正（重要性比、staleness 上限、部分 rollout）在 AReaL、verl、slime 里的写法基本一致。机制稳定、实现仍在变——正是适合写系列的时候：正文以机制为主，源码只在必要处引用，版本随文标注。
+这个领域的机制是稳定的：verl 的 HybridFlow 编程模型（单控制器 + 多 worker 组）是多数框架的共同形态；"共置 / 分离 / 异步"三种系统形态都有生产实现，并且可以在同一个框架里切换；权重同步的传输方式（NCCL 广播、CUDA IPC、NIXL / Mooncake、增量同步）与推理引擎的显存让渡接口（vLLM 的 sleep / wake_up、SGLang 的 memory saver）都已定型；异步训练的算法修正（重要性比、staleness 上限、部分 rollout）在 AReaL、verl、slime 里的写法基本一致。机制稳定、实现仍在变，所以正文以机制为主，源码只在必要处引用，版本随文标注。
 
 ### 现有材料的断层
 
@@ -61,7 +63,7 @@ Table: 把组件放进 RL 循环之后才出现的五个问题
 - **博客与教程**大多停在"用 verl 跑通一个 GSM8K 的 GRPO"，很少触及权重同步的字节数、显存切换的耗时、异步的 staleness 边界、沙箱集群的调度；
 - **一线团队的经验**散落在各框架的 release note、issue 与内部文档里。
 
-本系列想填补的是从"能跑通一个 7B 的 GRPO"到"能为一个几百卡的 RL 任务做出系统形态与资源配比的决策、并解释它的利用率为什么是这个数"之间的那段路。
+本系列讲的是从"能跑通一个 7B 的 GRPO"到"能为一个几百卡的 RL 任务做出系统形态与资源配比的决策、并解释它的利用率为什么是这个数"之间的那段路。
 
 
 ## 适合哪些读者？
@@ -328,7 +330,7 @@ Table: 一个 RL 作业跑起来后，一组 GPU 与它周边住着的九样东�
 - **训推不一致**（training-inference mismatch）：推理引擎（vLLM / SGLang，可能 FP8、不同的 kernel 与 reduce 顺序）算出的 $$\log \pi$$ 与训练器（FSDP / Megatron，bf16）算出的不同，本身就是一种 off-policy；TIS（truncated importance sampling）等修正；
 - 样本通路：rollout 完成一条就进**样本缓冲**（replay buffer），训练器取够一个 batch 就更新；缓冲的淘汰规则（过期、DAPO 式过滤掉全对 / 全错的组、失败的 rollout）；流式数据加载与"变长 global batch"；
 - 异步下的权重同步频率与方式：不再是"每步一次、全员停下"，而是推理引擎在请求之间换权重、或多个推理实例轮流更新；正在生成的请求怎么办——中断重来、还是记下版本继续；
-- verl 的 `colocate_async` / `separate_async` 里这些机制的实现：replay buffer、staleness 策略、流式 dataloader、异步 checkpoint 恢复；AReaL 的完全异步设计（rollout controller + 样本缓冲 + 版本管理）作为原型在[《verl 源码导读》](/verl-source-walkthrough-from-a-grpo-config-to-every-worker.html)对照。
+- verl 的 `colocate_async` / `separate_async` 里这些机制的实现：replay buffer、staleness 策略、流式 dataloader、异步 checkpoint 恢复；AReaL 的完全异步设计（rollout controller + 样本缓冲 + 版本管理）在[《verl 源码导读》](/verl-source-walkthrough-from-a-grpo-config-to-every-worker.html)对照。
 
 核心问题是：
 
@@ -368,7 +370,7 @@ Table: 一个 RL 作业跑起来后，一组 GPU 与它周边住着的九样东�
 - **权重同步**：checkpoint engine 的三条路（NCCL 广播、NIXL / Mooncake、`delta_sharded`）在代码里怎样被选择、分桶与流水在哪一层、量化传输的 scale 在哪算；Megatron-Bridge 的参数名映射怎样被调用；
 - **样本通路与异步**：replay buffer 的入队 / 淘汰 / 取 batch、staleness 的 `drop` / `wait`、流式 dataloader、异步 checkpoint 恢复——[《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)的机制各落在哪个类；
 - **agent loop**：多轮 rollout 的循环、工具调用的解析、continuous token 的边界处理、uni-agent 网关的会话；
-- **对照一节**：**slime** 与 verl 的分歧点——不做后端抽象、只绑 Megatron + SGLang 并原样透传参数（`--sglang-*`），训练 / rollout / Data Buffer 三段通路；为什么"少一层抽象"在这类系统里可以是优点，代价是什么。**AReaL** 与 verl 的分歧点——从第一天就是完全异步：rollout controller、样本缓冲、`generate` / `update_weights` 两类请求交错、部分 rollout 与版本管理是核心而不是可选项；它的 decoupled PPO loss 为什么必须与系统一起设计。OpenRLHF 作为最早的 Ray + vLLM 实现在脉络里提一句：哪些设计被 verl 继承。
+- **对照一节**：**slime** 与 verl 的分歧点——不做后端抽象、只绑 Megatron + SGLang 并原样透传参数（`--sglang-*`），训练 / rollout / Data Buffer 三段通路；为什么"少一层抽象"在这类系统里可以是优点，代价是什么。**AReaL** 与 verl 的分歧点——只有完全异步一种形态：rollout controller、样本缓冲、`generate` / `update_weights` 两类请求交错、部分 rollout 与版本管理是核心而不是可选项；它的 decoupled PPO loss 为什么必须与系统一起设计。
 
 核心问题是：
 
@@ -463,7 +465,7 @@ Table: 与实践线平行的源码阅读线
 ### 框架与版本基线
 
 - **verl v0.9.0**（2026-08-14）为全系列的源码对象：统一的 v1 trainer（`sync` / `colocate_async` / `separate_async`）、model engine（FSDP / Megatron / VeOmni）、rollout server 模式、checkpoint engine（含 `delta_sharded`）、agent loop 与 uni-agent；它 pin 的 vLLM 与 SGLang 版本随文标注；
-- 对照框架只在[《verl 源码导读》](/verl-source-walkthrough-from-a-grpo-config-to-every-worker.html)末节与个别机制处出现：**slime v0.3.0**（2026-05-31）；**AReaL** 以其论文（Fu 等 2025，arXiv 2505.24298）与当前文档的异步机制为准；OpenRLHF 只提脉络，不引源码；
+- 对照框架只在[《verl 源码导读》](/verl-source-walkthrough-from-a-grpo-config-to-every-worker.html)末节与个别机制处出现：**slime v0.3.0**（2026-05-31）；**AReaL** 以其论文（Fu 等 2025，arXiv 2505.24298）与当前文档的异步机制为准；OpenRLHF 不引源码；
 - 推理引擎以 **vLLM v0.27.1** 为主（与《大模型推理系统揭秘》一致），SGLang 作为对照；训练器以 **PyTorch 2.13.0** 的 FSDP2 与 **Megatron Core 0.18.0** 为准（与《大规模训练工程》一致）；
 - 硬件以 **H100 SXM**（80 GB HBM3，BF16 dense 约 989 TFLOPS）为默认分析对象，节点内 8 卡 NVLink、节点间 InfiniBand；模型以 **Llama-3-8B / Qwen3-32B** 规格的 dense 模型与 **DeepSeek-V3** 规格的 MoE 为主要算例；给出的公开数字均注明来源（HybridFlow、AReaL、DeepSeek-R1、Kimi k1.5、各框架的 release note），实测会因集群与版本而异。
 

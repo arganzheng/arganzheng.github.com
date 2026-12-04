@@ -28,12 +28,12 @@ verl v0.9.0 的代码量不小（`verl/` 下十几万行），这一篇只走一
 
 | 阶段 | 谁在做 | 经过的进程 / 链路 | 对应函数 |
 |---|---|---|---|
-| 步前：提交 prompt | driver | driver → AgentLoopWorker | `_add_batch_to_generate()` → `agent_loop_manager.submit` |
+| 步前：提交 prompt | driver | driver → AgentLoopWorker | `_add_batch_to_generate()` → `_submit_batch_to_rollout` → `agent_loop_manager.generate_sequences` |
 | 步前：生成 | AgentLoopWorker 的协程 | AgentLoopWorker → vLLM server（Ray RPC）→ EngineCore | `AgentLoopBase.run` → <code>LLMServerClient.<wbr>generate</code> → <code>vLLMHttpServer.<wbr>generate</code> |
 | 步前：入库 | AgentLoopWorker（异步打分时加 RewardWorker） | AgentLoopWorker → TransferQueue 存储单元：token id、推理侧 logprob、mask、reward；标签 `finished` / `failure`、`global_steps` | `tq.async_kv_batch_put`（轨迹）、`tq.async_kv_put`（状态标签） |
 | 1 取样 | driver（`ReplayBuffer`） | driver ↔ TransferQueue 元数据服务：只读标签，拿回 `KVBatchMeta`（键 + 标签） | `replay_buffer.sample` |
 | 2 [可选] 共置 RM 打分 | driver 发起（没有独立的 RewardWorker 时） | 读 token id，写 reward | `_compute_reward_colocate` |
-| 3 均衡 | driver | — | `_balance_batch` |
+| 3 均衡 | driver | 通常不碰张量：按标签里的 `seq_len` 给 `KVBatchMeta` 的键重排；只有样本数不是所需倍数时，driver ↔ 存储单元：读一条样本作模板，写入补齐用的 padding 样本 | `_balance_batch` |
 | 4 old_log_prob | hybrid worker | driver → hybrid worker（Ray RPC，只传 `KVBatchMeta`）；worker ↔ 存储单元：读 token id、mask，写 `log_probs`、`entropy`；随后 driver 读回这两列与 `response_mask`，写 `old_log_probs` | `_compute_old_log_prob` → `actor_rollout_wg.compute_log_prob` |
 | 5 ref | hybrid worker | 同上：worker 写 `log_probs`，driver 读回后写 `ref_log_prob` | `_compute_ref_log_prob` → `compute_ref_log_prob` |
 | 7 优势 | driver | driver ↔ 存储单元：读 `rm_scores`、`response_mask` 和几份 logprob，写 `advantages`、`returns` | `_compute_advantage` |
@@ -68,7 +68,7 @@ Table: 一个 bf16 分片的旅程：从 update_actor 到推理引擎
 ### 2. 进程地图
 
 ```mermaid
-%%{init: {"flowchart": {"nodeSpacing": 20}}}%%
+%%{init: {"flowchart": {"nodeSpacing": 20, "wrappingWidth": 260}}}%%
 %% 图：verl 的进程地图：driver 进程是单控制器，每张卡上 hybrid worker 与 vLLM EngineCore 共置，CPU 侧是 Ray 与奖励服务
 flowchart TB
     subgraph D[driver 进程：单控制器]
@@ -84,7 +84,7 @@ flowchart TB
             V0["<b>vLLM server + EngineCore</b><br/>TP rank 0 of 实例 0"]
         end
         subgraph W1[卡 1]
-            H1[hybrid worker]
+            H1["<b>hybrid worker</b><br/>• ActorRolloutRefWorker<br/>• FSDP actor + ref"]
             V1["<b>vLLM EngineCore</b><br/>TP rank 1 of 实例 0"]
         end
         Wn[卡 2–7：同样 3 个实例]
@@ -98,6 +98,7 @@ flowchart TB
     TR -.-> H1
     CM -. sleep / wake / update .-> V0
     H0 -. CUDA IPC + ZMQ .-> V0
+    H1 -. CUDA IPC + ZMQ .-> V1
     H0 <-. NVLink all-gather · FSDP 集合通信 .-> H1
     AL -. Ray RPC · generate .-> V0
     AL --> TQ
@@ -175,7 +176,7 @@ python3 -m verl.trainer.main_ppo \
     trainer.nnodes=1  trainer.n_gpus_per_node=8
 ```
 
-配置是 Hydra：`verl/trainer/config/ppo_trainer.yaml` 是根，通过 `defaults` 组合 `actor/`、`rollout/`、`engine/`、`algorithm/` 等子配置；命令行覆盖任意叶子。三个与系统形态直接相关的默认值：`trainer.use_v1: true`（v1 trainer）、`trainer.v1.trainer_mode: sync`、`actor_rollout_ref.hybrid_engine: true`（共置）。`rollout.mode` 在 0.9 里只有 server 模式——SPMD 的 rollout 已退役（PR #4411；`vllm_rollout.py` 的 `generate_sequences` 直接 `raise NotImplementedError`）。
+配置是 Hydra：`verl/trainer/config/ppo_trainer.yaml` 是根，通过 `defaults` 组合 `actor/`、`rollout/`、`engine/`、`algorithm/` 等子配置；命令行覆盖任意叶子。三个与系统形态直接相关的默认值：`trainer.use_v1: true`（v1 trainer）、`trainer.v1.trainer_mode: sync`、`actor_rollout_ref.hybrid_engine: true`（共置）。`rollout.mode` 在 v0.9.0 里只有 server 模式（`vllm_rollout.py` 的 `generate_sequences` 直接 `raise NotImplementedError`）。
 
 ### 2. `main_ppo`
 
@@ -399,7 +400,7 @@ PPOTrainerSync.on_step_end → CheckpointEngineManager.update_weights(global_ste
 
 ```python title="PPOTrainer._step_once()"
 def _step_once(self, metrics, timing_raw, sample_batch_size):
-    with marked_timer("gen", ...):                                   # 1. 从缓冲取样（sync：等到 B 个组终态；缓冲空时先 _add_batch_to_generate）
+    with marked_timer("gen", ...):                                   # 1. 从缓冲取样（sync：等到 B 个组终态；这一步的 prompt 已在 step() 开头由 _add_batch_to_generate 投出）
         self.on_sample_begin()
         batch, off_policy_metrics = self.replay_buffer.sample(global_steps, "train", sample_batch_size)
         self.on_sample_end()                                         #    sync：sleep_replicas —— 推理引擎让出显存
@@ -503,11 +504,11 @@ ReplayBuffer.sample(global_steps, partition_id, batch_size)
 ReplayBufferAsync 覆盖：_stale_terminal_keys（drop）· _has_enough_samples（wait 策略：有在飞组到阈值就阻塞）
 ```
 
-`refill_fn` 是 trainer 注入的 `_add_prompts_to_generate(n)`：从流式 dataloader（`data.gen_batch_size` 一批）取 prompt → `agent_loop_manager.submit(...)`。sync 模式下 `_add_batch_to_generate()` 在 `step()` 开头投一整批（`train_batch_size` 个 prompt），然后 `sample` 等它们全部终态；async 模式下 `on_train_begin` 先投 `num_warmup_batches` 批，之后靠淘汰触发补发——**同一份 `sample()`，两种节律**。
+`refill_fn` 是 trainer 注入的 `_add_prompts_to_generate(n)`：`_next_train_batch(n)` 从流式 dataloader（`data.gen_batch_size` 一批）取够 n 个 prompt → `_submit_batch_to_rollout(batch)` 在 TransferQueue 登记 `pending` 标签 → `agent_loop_manager.generate_sequences(batch)`。`_add_batch_to_generate()` 走同一条路，在每个 `step()` 开头投一整批（`train_batch_size` 个 prompt）：sync 模式下 `sample` 等它们全部终态；async 模式下 `on_train_begin` 还先投 `num_warmup_batches` 批，被淘汰的组靠 `refill_fn` 补发——**同一份 `sample()`，两种节律**。
 
 ### 3. agent loop 在 v1 里
 
-`trainer/ppo/v1/agent_loop_tq.py` 的 `AgentLoopManagerTQ`：`create(config, llm_client, teacher_client, reward_loop_worker_handles)` 起 `AgentLoopWorker`（CPU Ray actor，数量 `rollout.agent.num_workers`）；`submit(batch)` 把 prompt 按 uid 分给 worker；worker 为每个 prompt 的每条 session 起协程跑用户的 `AgentLoopBase.run()`（`verl/experimental/agent_loop/`：`single_turn_agent_loop.py` 是单轮、`tool_agent_loop.py` 是多轮工具调用）；协程结束 → reward（`reward_loop_worker_handles` 非空时异步发给 RewardWorker，否则留给 trainer 的 `_compute_reward_colocate`）→ `kv_put` 进 TransferQueue、tag 置 `finished`。**生成侧不知道 trainer 在等什么**，它只往存储里放；trainer 也不知道生成侧在跑什么，它只从存储里取。
+`trainer/ppo/v1/agent_loop_tq.py` 的 `AgentLoopManagerTQ`：`create(config, llm_client, teacher_client, reward_loop_worker_handles)` 起 `AgentLoopWorker`（CPU Ray actor，数量 `rollout.agent.num_workers`）；`generate_sequences(prompts)` 把这批 prompt 按 worker 数切块（`prompts.chunk`）分给各 worker，不等生成结果就返回；worker 为每个 prompt 的每条 session 起协程跑用户的 `AgentLoopBase.run()`（`verl/experimental/agent_loop/`：`single_turn_agent_loop.py` 是单轮、`tool_agent_loop.py` 是多轮工具调用）；协程结束 → reward（`reward_loop_worker_handles` 非空时异步发给 RewardWorker，否则留给 trainer 的 `_compute_reward_colocate`）→ `kv_put` 进 TransferQueue、tag 置 `finished`。**生成侧不知道 trainer 在等什么**，它只往存储里放；trainer 也不知道生成侧在跑什么，它只从存储里取。
 
 ### 4. 异步 checkpoint 恢复
 
@@ -553,7 +554,7 @@ slime 的赌注是：**"少一层抽象"在这类系统里是优点**——Megat
 2. 异步的形态由用户的 rollout 函数决定，框架不提供 staleness 的统一控制；
 3. 多后端组合（FSDP 训练 + SGLang 推理）不存在。
 
-对一个只用 Megatron + SGLang、模型是自家的团队，这个赌注是合理的；verl 的抽象层服务的是"任意组合"的需求，代价是每层抽象都要跟着上游演进（0.9 的 breaking changes 里一半是这类）。
+对一个只用 Megatron + SGLang、模型是自家的团队，这个赌注是合理的；verl 的抽象层服务的是"任意组合"的需求，代价是每层抽象都要跟着上游演进。
 
 ### 2. AReaL：异步是主线
 
@@ -574,7 +575,7 @@ AReaL 的论点是：一旦接受异步，**系统与算法必须一起设计**�
 
 ### 3. OpenRLHF 的位置
 
-OpenRLHF（2023–2024）是最早把 Ray + vLLM 用于 RLHF 的开源实现：actor / critic / ref / RM 各一组 Ray actor，vLLM 引擎独立、用 NCCL 广播同步权重——verl 的角色划分、"vLLM 作为独立引擎 + 广播权重"的路径都能在它身上找到原型。它没有走到的是单控制器的分发抽象、共置的显存切换、异步的样本通路；2025 年后活跃度下降，v0.11 仍在维护但已不是新任务的默认选择。
+OpenRLHF 也是 Ray + vLLM 的开源 RLHF 实现：actor / critic / ref / RM 各一组 Ray actor，vLLM 引擎独立、用 NCCL 广播同步权重——角色划分与"vLLM 作为独立引擎 + 广播权重"的路径和 verl 相同。它没有的是单控制器的分发抽象、共置的显存切换、异步的样本通路。
 
 ### 4. 哪些是必然、哪些是取舍
 
@@ -614,7 +615,7 @@ OpenRLHF（2023–2024）是最早把 Ray + vLLM 用于 RLHF 的开源实现：a
 | 算法 | verl/trainer/ppo/core_algos.py · verl/trainer/config/algorithm/rollout_correction.yaml · docs/algo/rollout_corr.md |
 | agent | verl/experimental/agent_loop/ · verl/tools/base_tool.py · verl/utils/tokenizer/continuous_token_wiring.py |
 | reward | verl/workers/reward_manager/ · docs/advance/reward_loop.rst |
-| 前身 / 参考 | verl/experimental/fully_async_policy/（meituan）· docs/advance/{fully_async,one_step_off,dynamic_schedule,determinism}.md |
+| 参考实现 | verl/experimental/fully_async_policy/（meituan）· docs/advance/{fully_async,one_step_off,dynamic_schedule,determinism}.md |
 
 Table: verl 源码索引
 

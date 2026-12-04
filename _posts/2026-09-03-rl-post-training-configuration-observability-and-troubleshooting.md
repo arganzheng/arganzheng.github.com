@@ -37,15 +37,20 @@ updated: 2026-12-04
 ## 一、总览
 
 ```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 400}}}%%
+%%{init: {"flowchart": {"wrappingWidth": 520}}}%%
 %% 图：reward 曲线变平台时先看的四个信号
 flowchart TB
-    A["凌晨两点：reward 曲线变平台，步时间没变，日志没报错"] --> Q{"先看哪个信号？"}
-    Q --> S1["staleness 分布：版本差涨了？→ 回答变长、同步没跟上（《异步与 off-policy》）"]
-    S1 --> S2["训推 logprob 差：涨了？→ 引擎与训练器的数值不一致（《异步与 off-policy》）"]
-    S2 --> S3["reward 分布：全对或全错的 prompt 比例？→ 组内没有梯度（GRPO 的方差为零）"]
-    S3 --> S4["长尾：最长回答 / 平均回答？→ 一步的墙钟被几条轨迹拖着（《负载画像》《Agentic rollout》）"]
-    S4 --> D["这些指标要<b>提前</b>记：出事时才想加就晚了——第六章列全步 MFU 之外该看的每个数"]
+    A["凌晨两点：reward 曲线变平台，步时间没变，日志没报错"]
+    subgraph SIG["四个信号，最便宜的先看"]
+        direction TB
+        S1["<b>① reward 按数据源 / 任务池分组的曲线</b><br/>• 某一个池整体掉到 0，其余正常 → 沙箱池 / 验证服务故障<br/>• 隔离该池、补沙箱，必要时回滚到 checkpoint"]
+        S2["<b>② 每个推理实例的 global_steps（版本号）</b><br/>• 有实例落后于应到达的同步版本 → 同步漏了<br/>• 对该实例强制全量同步，查 update_weights 超时日志"]
+        S3["<b>③ rollout_probs_diff_mean / max</b><br/>• 阶跃上升且与 ② 同时 → 先查版本<br/>• 与 ② 无关 → 查引擎 / 精度变化与参数是否漏传，开 TIS / MIS"]
+        S4["<b>④ trajectory_staleness、回答长度、update_weights 耗时</b><br/>• 长度涨、同步耗时涨、staleness 均值 > 阈值一半 → 样本变旧<br/>• 调 parameter_sync_step、换 wait、加 rollout 卡"]
+        S1 ~~~ S2 ~~~ S3 ~~~ S4
+    end
+    A --> SIG
+    SIG --> D["这些指标要<b>提前</b>记：出事时才想加就晚了——第六章列全步 MFU 之外该看的每个数"]
 ```
 
 
@@ -171,7 +176,7 @@ Table: 从账推配置的六步：输入、输出与依据
    TP = 2（33 GB 权重每卡，KV 池 78 GB）→ 40 实例；gpu_memory_utilization = 0.9（独占）；max_num_seqs = 128；bf16（FP8 可把 KV 池提到 110 GB、c 到 85，值得试）
    cudagraph_capture_sizes 默认（独占不用省）；enable_chunked_prefill 开
 5  同步
-   nccl 后端（固定集群），bucket 512 MB–2 GB；66 GB 全量跨机 ~15 s（实测量级）；若 T_sync / (k T_mb) 太大再上 delta_sharded（需换 SGLang）
+   nccl 后端（固定集群），bucket 用默认 2048 MB（双缓冲占 4 GB / 卡）；66 GB 全量跨机 ~15 s（实测量级）；若 T_sync / (k T_mb) 太大再上 delta_sharded（需换 SGLang）
 6  异步
    T_mb ≈ 1170 / 4 ≈ 290 s；parameter_sync_step = 2 → 同步间隔 580 s，rollout 空转 15 / 595 ≈ 2.5%
    max_off_policy_threshold = 4，策略 wait（保长回答）；num_warmup_batches = 1；gen_batch_size = 32
@@ -179,7 +184,7 @@ Table: 从账推配置的六步：输入、输出与依据
 预期全步 MFU：29 EFLOP / (128 × 989e12 × 1170) ≈ 20%
 ```
 
-（第 2 步里那句"不对"是刻意留下的：配比算出来之后要**用每侧自己的卡数重算两侧的时间**，一步的墙钟是两侧的最大值，不是按比例缩短的总时间。这是最常见的算错。）
+（第 2 步里 390 s 那个算法不对：配比算出来之后要**用每侧自己的卡数重算两侧的时间**，一步的墙钟是两侧的最大值，不是按比例缩短的总时间。这是最常见的算错。）
 
 ### 3. 算例二：671B MoE，512 × H100
 
@@ -226,7 +231,7 @@ DeepSeek-V3 规格，$$B = 512$$、$$G = 16$$、$$P = 1\text{K}$$、$$\bar L = 8
 
 训练分组口径见 Megatron-Core [core_v0.18.0 的 `initialize_model_parallel`](https://github.com/NVIDIA/Megatron-LM/blob/core_v0.18.0/megatron/core/parallel_state.py)：普通 DP 和专家 EDP 是两套计数，EP 不能在普通 DP 之外再乘一次。verl v0.9.0 的 [`_check_dcp_unsupported_features`](https://github.com/volcengine/verl/blob/v0.9.0/verl/workers/engine/megatron/transformer_impl.py) 明确拒绝 dynamic CP 与 FP8 训练同时启用；[delta sync 的当前支持范围](https://github.com/volcengine/verl/blob/v0.9.0/docs/advance/delta_weight_sync.md) 也不包含 Megatron → vLLM FP8。
 
-这个算例保留那个“放不下”：**按时间分卡之后，还得用每卡实际显存校验**。但 256 : 256 只是下一个候选，不是从 `16N / 256` 就能证明可运行的答案。
+**按时间分卡之后，还得用每卡实际显存校验**：384 : 128 的初分在训练卡上放不下。但 256 : 256 只是下一个候选，不是从 `16N / 256` 就能证明可运行的答案。
 
 ### 4. 两套并行配置的原则
 
@@ -316,7 +321,7 @@ verl 的做法（`_save_checkpoint` / `_load_checkpoint` / `_reissue_inflight_pr
 
 Table: 频率与代价
 
-大模型的 checkpoint 要**异步**（先拷到 CPU pinned 内存、后台写盘，训练继续）——verl 的 checkpoint 管理器（0.9 重写，YAML 配置）支持；`save_lora_only` 让 LoRA 训练只存 adapter。异步保存与[《共置》](/colocated-trainer-and-rollout-engine-memory-handoff.html)的 offload、[《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)的 decoupled 快照三者都要 pinned 内存，要一起算。
+大模型的 checkpoint 要**异步**（先拷到 CPU pinned 内存、后台写盘，训练继续）——verl 的 checkpoint 管理器（YAML 配置）支持；`save_lora_only` 让 LoRA 训练只存 adapter。异步保存与[《共置》](/colocated-trainer-and-rollout-engine-memory-handoff.html)的 offload、[《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)的 decoupled 快照三者都要 pinned 内存，要一起算。
 
 ### 3. 恢复语义
 
@@ -340,7 +345,7 @@ Table: 四种模式的恢复语义
 | 来源 | 在哪 | 消除办法 | 代价 |
 |---|---|---|---|
 | 采样 | 推理引擎 | 固定 seed（每实例 replica_rank + seed） | 无 |
-| batch 组成 / 完成顺序 | TransferQueue 按完成顺序收 | 按提交顺序收（v0 的 asyncio.gather）；v1 目前做不到 | verl 的 full_determinism 要求 use_v1=false |
+| batch 组成 / 完成顺序 | TransferQueue 按完成顺序收 | 按提交顺序收（v0 的 asyncio.gather）；v1 按完成顺序收，做不到 | verl 的 full_determinism 要求 use_v1=false |
 | kernel 非确定性（atomics、split-K、reduce 顺序） | 训练器 + 推理引擎 | torch.use_deterministic_algorithms；确定性的 attention / GEMM 选择 | 训练慢 10–30% |
 | batch 不变性（同一序列在不同 batch 里算出不同 logits） | 推理引擎 | vLLM 的 batch-invariant kernel（0.27 覆盖主流模型）；不覆盖的模型 max_num_seqs=1 | 后者吞吐掉一个量级 |
 | MoE 路由的并列翻转 | 两侧 | 确定性 top-k + 上面两项 | — |
@@ -371,7 +376,7 @@ trainer.use_v1: false     # 必须：v1 按完成顺序收样本，跨运行不�
 
 ### 4. 部分确定性
 
-生产上退一步也有价值：固定采样种子 + 确定性训练算法（不管完成顺序）不能 bitwise 对齐，但能让两次运行的差异缩到"只来自 batch 组成"——足以区分"配置的作用"与"运气"的大部分情形。`rollout_probs_diff` 在确定性开启时应接近纯精度差（$$10^{-3}$$），它同时是训推不一致的基线（[《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)）。
+生产上退一步也有价值：固定采样种子 + 确定性训练算法（不管完成顺序）不能 bitwise 对齐，但能让两次运行的差异缩到"只来自 batch 组成"——足以区分"配置的作用"与"运气"的大部分情形。`rollout_probs_diff` 在确定性开启时应只剩纯精度差（它是概率差，不超过逐 token logprob 差的 $$10^{-3}$$ 量级），它同时是训推不一致的基线（[《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)）。
 
 ## 六、可观测
 
@@ -398,11 +403,11 @@ trainer.use_v1: false     # 必须：v1 按完成顺序收样本，跨运行不�
   - → 告警：reserved − allocated 持续增长（碎片）；preemption > 0
 - **[《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html) · off-policy**
   - training/off_policy/evicted_samples · evicted_samples_staleness/{mean, max} · trajectory_staleness/{mean, max} · staleness 直方图（自加）
-  - training/rollout_probs_diff_{mean, max, std}
+  - training/rollout_probs_diff_{mean, max, std}（概率差，范围 0–1）· 逐 token logprob 差（自加）
   - actor/pg_clipfrac · actor/ppo_kl · rollout_correction 的 IS 权重统计与 mask 比例
   - 被训练样本长度 vs 生成样本长度（自加）· 被淘汰组的长度分布（自加）· DAPO filtered 计数 · failure 组计数
   - 随每条轨迹存：每段的生成版本 · 推理侧逐 token logprob · 完成时间 · 进缓冲时间 · 被训练版本 · 淘汰原因（若有）
-  - → 告警：probs_diff_max 出现 > 1 的尖峰；staleness mean 超阈值一半；clipfrac 比基线翻倍
+  - → 告警：rollout_probs_diff_max 相对同步基线阶跃上升；另记的逐 token logprob 差出现 > 1 的尖峰（MoE 路由翻转）；staleness mean 超阈值一半；clipfrac 比基线翻倍
 - **[《Agentic rollout》](/agentic-rollout-multi-turn-tools-sandboxes-and-environment-services.html) · 环境**
   - 每轮环境耗时分布（p50 / p99）· 轨迹轮数分布 · 沙箱队列深度 · 容器启动时间 · 执行超时率 · 失败率 · 活跃容器数 vs 上限
   - 按数据源分组的 reward（自加，最重要的一个）· reward 为 0 的比例按源
@@ -497,17 +502,17 @@ Table: 三个典型模式
 ## 八、那十分钟
 
 ```mermaid
-%%{init: {"flowchart": {"curve": "linear", "rankSpacing": 24, "nodeSpacing": 24}}}%%
+%%{init: {"flowchart": {"curve": "linear", "rankSpacing": 24, "nodeSpacing": 24, "wrappingWidth": 380}}}%%
 %% 图：那十分钟的诊断流程
 flowchart TB
     A["<b>告警：reward 平台</b><br/>步时间不变，无报错"] --> R{"看 reward 按源<br/>某源 → 0，其余正常？"}
-    R -->|是| RF["① ⑪ 沙箱池 / 验证服务"]
+    R -->|是| RF["<b>① ⑪ 沙箱池 / 验证服务</b><br/>隔离该源、补池，必要时回滚 checkpoint"]
     R -->|否| V{"看每实例版本<br/>有实例落后于同步目标？"}
-    V -->|是| VF["② ⑨ 同步漏了"]
+    V -->|是| VF["<b>② ⑨ 同步漏了</b><br/>查 update_weights 日志，强制全量重同步"]
     V -->|否| P{"看 probs_diff<br/>阶跃上升？"}
-    P -->|是| PF["③ ⑤ 训推不一致"]
+    P -->|是| PF["<b>③ ⑤ 训推不一致</b><br/>查引擎 / 精度变更与同步漏参，开 TIS / MIS"]
     P -->|否| S{"看 staleness / 长度 / 同步耗时<br/>三者都涨？"}
-    S -->|是| SF["④ staleness"]
+    S -->|是| SF["<b>④ staleness</b><br/>parameter_sync_step 减半或换 wait，配比往 rollout 侧挪"]
     S -->|否| N["<b>⑤ 未命中这四类常见系统故障</b><br/>转查算法 / 数据 / 学习率 / 课程"]
     RF ~~~ VF ~~~ PF ~~~ SF
 ```
@@ -558,7 +563,7 @@ Table: 引擎对平台的要求
 
    <details markdown="1"><summary>答案</summary>
 
-   它量的是训推不一致，同步形态下也存在（bf16 约 $$10^{-3}$$），有了基线才知道异步后的增量是 staleness 还是不一致；跳升：推理引擎升级 / 换 kernel、开了 FP8 或量化、MoE 路由翻转增多——或者权重同步漏了部分参数（持续偏大而非跳变）。
+   它量的是训推不一致，同步形态下也存在（bf16 的逐 token logprob 差约 $$10^{-3}$$，概率差不超过这个量级），有了基线才知道异步后的增量是 staleness 还是不一致；跳升：推理引擎升级 / 换 kernel、开了 FP8 或量化、MoE 路由翻转增多——或者权重同步漏了部分参数（持续偏大而非跳变）。
 
    </details>
 
@@ -586,4 +591,4 @@ Table: 引擎对平台的要求
 
    </details>
 
-[^q0]: 靠开训前就采集好的信号，每个嫌疑一个决定性指标。**staleness 涨了**：每个 mini-batch 的 staleness 分布与 `drop` / `wait` 比例——分布右移、被丢样本偏长 → 是它，检查 rollout 池是否变慢。**训推不一致**：`rollout_probs_diff` 的均值与 P99——在同步形态下就开着作基线，跳升说明推理引擎版本、量化、MoE 路由出了变化。**沙箱池挂了**：按 reward 来源（规则 / 沙箱 / 生成式 RM）分开的 reward 分布与失败率、沙箱执行的成功 / 超时 / 错误计数——reward 全零而 loss 正常、`response_length` 正常，是环境侧；步时间没变是因为 GPU 照常跑。**权重同步漏了**：同步后推理侧与训练侧的参数校验和（按 bucket 或按层的哈希）、同步的桶数与字节数是否与预期一致，`rollout_probs_diff` 会持续偏大。**十分钟决策树**：先看 reward 按来源拆分 → 全零走环境路径；再看 `rollout_probs_diff` → 跳升走不一致 / 同步校验；再看 staleness 分布与淘汰比例 → 走异步配置；都正常才是算法问题。详见[第六章](#六可观测)、[第七章](#七常见故障)、[第八章](#八那十分钟)。
+[^q0]: 靠开训前就采集好的信号，每个嫌疑一个决定性指标。**staleness 涨了**：每个 mini-batch 的 staleness 分布与 `drop` / `wait` 比例——分布右移、被丢样本偏长 → 是它，检查 rollout 池是否变慢。**训推不一致**：`rollout_probs_diff` 的均值与最大值——在同步形态下就开着作基线，跳升说明推理引擎版本、量化、MoE 路由出了变化。**沙箱池挂了**：按 reward 来源（规则 / 沙箱 / 生成式 RM）分开的 reward 分布与失败率、沙箱执行的成功 / 超时 / 错误计数——reward 全零而 loss 正常、`response_length` 正常，是环境侧；步时间没变是因为 GPU 照常跑。**权重同步漏了**：同步后推理侧与训练侧的参数校验和（按 bucket 或按层的哈希）、同步的桶数与字节数是否与预期一致，`rollout_probs_diff` 会持续偏大。**十分钟决策树**：先看 reward 按来源拆分 → 全零走环境路径；再看 `rollout_probs_diff` → 跳升走不一致 / 同步校验；再看 staleness 分布与淘汰比例 → 走异步配置；都正常才是算法问题。详见[第六章](#六可观测)、[第七章](#七常见故障)、[第八章](#八那十分钟)。

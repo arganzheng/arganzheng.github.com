@@ -39,7 +39,7 @@ updated: 2026-12-04
 | ② 训练侧：TP=4 的分片 all-gather 成完整参数 | NVLink（节点内） | 1.34 TB bf16 流过 | 注意力 / dense 层；专家在 EP rank 上本来就是完整的 |
 | ③ 名字与形状映射：mcore → HF | CPU 元数据 + 视图 | 0 | 拆 QKV、拆 gate/up、专家堆叠 → 逐专家、MLA 的低秩投影 |
 | ④ 在线量化：bf16 → FP8（块 128×128 + scale） | GPU kernel | 1.34 TB → 0.67 TB | 与推理侧的量化格式对齐；scale 也是要传的权重 |
-| ⑤ 分桶（512 MB）+ 传输到推理实例 | IB / RDMA | 0.67 TB / 实例 | NCCL 广播 或 NIXL 点对点；多个实例共享一次广播 |
+| ⑤ 分桶（2048 MB）+ 传输到推理实例 | IB / RDMA | 0.67 TB / 实例 | NCCL 广播 或 NIXL 点对点；多个实例共享一次广播 |
 | ⑥ 推理侧：每个 rank 取自己的 TP 切片 + EP 专家子集 | GPU | 每卡写入 21 GB | vLLM load_weights 按名字找到目标张量 |
 | ⑦ 缓存失效 + 版本号 | 推理引擎 | — | reset_prefix_cache；记下 global_steps |
 
@@ -76,8 +76,8 @@ Table: 权重同步的两半问题：布局与传输
 %% 图：一次权重同步的两半：布局管「对不对」，传输管「几秒」，中间是一个 (name, tensor) 流
 flowchart TB
     SRC["<b>起点：训练器里的权重</b><br/>• Megatron TP=4 × PP=2 × EP=8 的分片，或 FSDP 的 DTensor<br/>• QKV 融合成一个 GEMM、本地专家堆成一个大张量<br/>• 名字形如 decoder.layers.3.self_attention.linear_qkv.weight"] --> LAY["<b>第一半：布局（第二、三章）</b><br/>• 按 PP 找到每层的所有者，TP 分片 all-gather 成完整参数<br/>• 名字与形状映射：拆交错的 QKV、拆 gate/up、专家逐个拆开、MLA 的低秩投影<br/>• 它决定的是「要不要物化完整张量、由谁物化」——也就是那二十倍差距的来源"]
-    LAY --> IFACE["两半之间的接口：一个 (name, tensor) 生成器——HF 命名、完整形状、推理侧要的 dtype"]
-    IFACE --> TRANS["<b>第二半：传输（第四、五章）</b><br/>• CUDA IPC（共置）、NCCL 广播、NIXL / Mooncake 的 RDMA 点对点、CPU 或磁盘中转<br/>• 分桶 512 MB，gather / 装桶 / 发送三步重叠<br/>• 它决定的是「几秒」和「峰值显存」"]
+    LAY --> IFACE["<b>两半之间的接口</b><br/>一个 (name, tensor) 生成器——HF 命名、完整形状、推理侧要的 dtype"]
+    IFACE --> TRANS["<b>第二半：传输（第四、五章）</b><br/>• CUDA IPC（共置）、NCCL 广播、NIXL / Mooncake 的 RDMA 点对点、CPU 或磁盘中转<br/>• 分桶 2048 MB，gather / 装桶 / 发送三步重叠<br/>• 它决定的是「几秒」和「峰值显存」"]
     TRANS --> DST["<b>终点：推理引擎里的权重</b><br/>• vLLM TP=8 × EP=4 的 FP8 副本，每卡写入 21 GB<br/>• load_weights 按名字找到目标张量，取自己那片<br/>• 收尾两件事：prefix cache 失效、记下权重版本号"]
     classDef side fill:#f5f5f5,stroke:#616161;
     classDef half fill:#e3f2fd,stroke:#1565c0;
@@ -101,7 +101,7 @@ flowchart TB
 | 对象 | 谁创建 | 活多久 | 占多少 | 哪些做法才有它 |
 |---|---|---|---|---|
 | 单个参数的完整张量 | 训练侧的 all-gather | 一个 bucket 的时间，发走即释放 | 最大那个张量的大小（671B 的 embedding / lm_head 是几 GB） | 除增量同步外都有 |
-| 发送侧 bucket 缓冲 | checkpoint engine | 一次同步，循环复用 | bucket 大小 × 流水深度（verl 默认 512 MB，可配到 2048 MB） | 所有做法 |
+| 发送侧 bucket 缓冲 | checkpoint engine | 一次同步，循环复用 | bucket 大小 × 流水深度（verl 默认 2048 MB，可调） | 所有做法 |
 | 接收侧 bucket 缓冲 | 推理 worker | 同上 | 同上 | 所有做法 |
 | FP8 的块缩放 `weight_scale_inv` | 量化 kernel | 和权重一样长 | 每 128 × 128 块一个 fp32，约权重的万分之一 | 只有量化传输；**它是训练侧没有的张量，必须一起传** |
 | CUDA IPC handle | 发送侧导出，接收侧 rebuild | 一个 bucket | 0——只是个句柄，字节没动 | 只有共置 |
@@ -162,7 +162,7 @@ Table: 同一层在 HF、Megatron Core、vLLM 里的三套命名
 
 ### 2. Megatron-Bridge
 
-这半程在 verl 里由 **Megatron-Bridge**（NVIDIA 维护，v0.9 起为默认；早期是 verl 自己的 mbridge）完成：每个模型家族一张映射表，每条是"一个（或一组）mcore 参数 → 一个（或一组）HF 参数"加一个转换函数：
+这半程在 verl 里由 **Megatron-Bridge**（NVIDIA 维护，v0.9 起为默认）完成：每个模型家族一张映射表，每条是"一个（或一组）mcore 参数 → 一个（或一组）HF 参数"加一个转换函数：
 
 | 映射类型 | 例子 | 转换 |
 |---|---|---|
@@ -177,7 +177,7 @@ Table: Megatron-Bridge 映射表的映射类型
 
 最后一行是布局问题里最容易错的地方：Megatron 的 TP 切法与 HF 的拆法**维度不同**——QKV 融合矩阵按 TP 切的是"每个 rank 拿几个注意力组"，HF 拆的是"Q / K / V 三块"，两种切法交叉，必须先 gather 成完整再拆。所以 Megatron 一侧导出完整 HF 张量的最小单位是"一个参数在 TP 组内 all-gather 一次"。
 
-verl 0.9 的 release note 里有一项"Megatron-Bridge param mappings covering TP+EP and hybrid-Mamba"——映射表要覆盖到 TP 与 EP 的组合与新的层类型，每种新模型都要补这张表，这是接一个新模型进 RL 训练时最常见的工作量。
+verl v0.9.0 的映射表覆盖 TP 与 EP 的组合和 hybrid-Mamba 这样的新层类型（"Megatron-Bridge param mappings covering TP+EP and hybrid-Mamba"），每种新模型都要补这张表，这是接一个新模型进 RL 训练时最常见的工作量。
 
 ### 3. MoE 与 MLA 的特殊之处
 
@@ -204,7 +204,7 @@ flowchart TB
         E --> M2["<b>改编号、拆堆叠</b><br/>• 本地编号 → 全局编号<br/>• 拆堆叠张量 → 逐专家的 HF 张量"]
     end
     M1 & M2 --> Q["<b>在线量化 bf16 → FP8</b><br/>块 128 × 128 + weight_scale_inv"]
-    Q --> T["<b>分桶 512 MB → 传输</b><br/>NCCL 广播 / NIXL 点对点（第四章）"]
+    Q --> T["<b>分桶 2048 MB → 传输</b><br/>NCCL 广播 / NIXL 点对点（第四章）"]
     T --> V["<b>vLLM TP = 8 × EP = 4 的每个 rank</b><br/>• load_weights 按 HF 名字找目标张量<br/>• 注意力：q / k / v 拼进 qkv_proj，取自己的 TP 切片<br/>• 专家：收自己那 64 个——来自两个训练 EP rank"]
 ```
 
@@ -236,14 +236,14 @@ per_tensor_param = unfuse_moe_params(per_tensor_param, model_type)   # 融合的
 **说明**：
 
 1. FSDP2 的 `state_dict()` 只拿引用，`full_tensor()` 时才 all-gather，所以峰值是一个参数；
-2. FSDP1 要先 `load_fsdp_model_to_gpu` 把整个分片搬上卡再 unshard（0.9 为 FSDP2 跳过了这一步，release note 里的 "skips the whole-shard staging round trip"）；
+2. FSDP1 要先 `load_fsdp_model_to_gpu` 把整个分片搬上卡再 unshard（FSDP2 没有这一步）；
 3. LoRA 有两条路——`merge=True` 时先把 adapter 合进 base 再导出完整权重，`merge=False` 时只导 adapter、推理侧当 LoRA 加载（每步传的字节从 2N 降到 adapter 的几十 MB，第七章）。
 
-FSDP 的分片是"每个参数沿第 0 维切 $$n$$ 份"，与 HF 形状只差一次 concat，**没有 Megatron 那种融合 / 交错问题**——这是 FSDP 后端在权重同步上简单得多的原因，也是 `delta_sharded` 的文档范围先只列 FSDP 的原因（第七章）。
+FSDP 的分片是"每个参数沿第 0 维切 $$n$$ 份"，与 HF 形状只差一次 concat，**没有 Megatron 那种融合 / 交错问题**——这是 FSDP 后端在权重同步上简单得多的原因，也是 `delta_sharded` 的文档只把 FSDP 列为训练侧的原因（第七章）。
 
 ### 3. Megatron 的导出
 
-Megatron 一侧多两层：PP 让每个 rank 只有部分层，TP 让每层的参数按列或行切。`get_per_tensor_param()` 经 Megatron-Bridge：对每个 HF 参数，找到持有它的 PP stage，在 TP 组内 all-gather 对应的 mcore 参数，做转换（拆 QKV、重排），产出 HF 张量。**只有持有该层的 PP stage 有数据**，其他 stage 在这一步产出空——所以 Megatron 的导出天然是多源的：PP = 2 时两个 stage 各产出一半的层。verl 0.9 的 "PP/VPP steady delta export" 就是把这个多源结构也接进了增量同步。
+Megatron 一侧多两层：PP 让每个 rank 只有部分层，TP 让每层的参数按列或行切。`get_per_tensor_param()` 经 Megatron-Bridge：对每个 HF 参数，找到持有它的 PP stage，在 TP 组内 all-gather 对应的 mcore 参数，做转换（拆 QKV、重排），产出 HF 张量。**只有持有该层的 PP stage 有数据**，其他 stage 在这一步产出空——所以 Megatron 的导出天然是多源的：PP = 2 时两个 stage 各产出一半的层。verl v0.9.0 的增量同步也接在这个多源结构上（"PP/VPP steady delta export"）。
 
 EP 一侧：专家本地完整，导出只需改名重排；expert TP > 1 时再多一次 TP 内 gather。
 
@@ -293,7 +293,7 @@ flowchart TB
     end
     subgraph R["环形点对点（nixl / mooncake）"]
         direction LR
-        R0["<b>训练 rank 0</b><br/>gather 出 bucket"]
+        R0["<b>训练 rank 0</b><br/>• gather 出 bucket"]
         R1["推理 rank 1"]
         R2["推理 rank 2"]
         R3["推理 rank …"]
@@ -301,7 +301,7 @@ flowchart TB
     end
     subgraph K["CPU 中转（kimi_ckpt_engine）"]
         direction LR
-        K0["<b>训练侧</b><br/>先 offload 到 CPU pinned"]
+        K0["<b>训练侧</b><br/>• 先 offload 到 CPU pinned"]
         K1["节点 1 的一个推理 worker"]
         K2["节点 2 的一个推理 worker"]
         K3["节点内其余推理 rank"]
@@ -327,7 +327,7 @@ NCCL 与 NIXL 在 verl 的基准里打平，原因就是都被这一个出口限
 共置下训练器与推理引擎在同一台机器、（server 模式下）不同进程但同一张卡。新权重不走网络，走两步（数字按 32B 模型、8 卡、FSDP 训练、vLLM TP = 8 算）：
 
 - **训练器侧 all-gather**：FSDP 的参数是分片的 DTensor，`get_per_tensor_param()` 返回一个生成器，逐参数 `.full_tensor()`——每个参数在 8 卡间 all-gather 成完整张量。全模型 66 GB 逐个流过每张卡（每卡接收其中 7/8），NVLink 450 GB/s 下约 0.15 秒的通信；生成器是懒的，同一时刻卡上只有一个参数的完整张量。
-- **CUDA IPC 分桶**：完整张量拷进一个固定大小的 bucket（`update_weights_bucket_megabytes`，默认 512 MB），bucket 的 CUDA IPC handle 经 ZMQ 发给同一张卡上的 vLLM worker 进程；worker 用 `rebuild_ipc` 打开 handle、按 `bucket_meta` 里的 offset / shape / dtype 切出每个张量、调 `model.load_weights()` 写入自己的 TP 分片；回 ACK，训练器填下一个 bucket。
+- **CUDA IPC 分桶**：完整张量拷进一个固定大小的 bucket（`update_weights_bucket_megabytes`，默认 2048 MB），bucket 的 CUDA IPC handle 经 ZMQ 发给同一张卡上的 vLLM worker 进程；worker 用 `rebuild_ipc` 打开 handle、按 `bucket_meta` 里的 offset / shape / dtype 切出每个张量、调 `model.load_weights()` 写入自己的 TP 分片；回 ACK，训练器填下一个 bucket。
 
 ![进程内权重同步：训练器与 vLLM worker](/img/in-post/colocated-trainer-rollout-weight-sync.svg)
 
@@ -337,7 +337,7 @@ NCCL 与 NIXL 在 verl 的基准里打平，原因就是都被这一个出口限
 4. worker 按 meta 从映射的 bucket 里切出张量，逐张量 `load_weights`（取自己的 TP 分片），回 ACK。
 5. 训练器收到 ACK，从 offset 0 装下一个 bucket；最后一桶带 `is_last=True`。
 
-66 GB 经 512 MB 的桶是 130 轮往返，每轮的 IPC 打开与拷贝在同卡内几乎是显存带宽速度，整体约 1 秒。峰值显存是**两个 bucket**（发送侧一个、接收侧映射一个）加一个完整参数——与模型大小无关，这是分桶的意义。
+66 GB 经 2048 MB 的桶是 33 轮往返，每轮的 IPC 打开与拷贝在同卡内几乎是显存带宽速度，整体约 1 秒。峰值显存是**一个 bucket** 加一个完整参数：接收侧 `rebuild_ipc` 映射的是发送侧那同一块显存，不另占一份。它与模型大小无关，这是分桶的意义。
 
 这条路径不经网络、不经 CPU。它也是**所有跨机方式的最后一跳**：跨机传到推理节点上的某个 rank 后，同节点其他推理 rank 拿数据仍走 IPC 或 NVLink。
 
@@ -348,7 +348,7 @@ NCCL 与 NIXL 在 verl 的基准里打平，原因就是都被这一个出口限
 - **进程组是临时的**：每次同步 `init_process_group` → 广播 → `finalize`；因为推理实例集合变了（弹性、故障）就要重建，NCCL 建组是秒级的固定开销；
 - **与训练 / 推理各自的 NCCL 通信不能撞**：训练器的 FSDP 进程组、推理引擎的 TP 进程组、同步用的广播组，三套通信器共存于同一批卡；同步时训练器空闲（它刚更新完）、推理侧被 abort（第九章），所以不会同时发 collective——但如果异步形态下推理引擎正在 decode（TP all-reduce 在跑）又收到广播，两套通信器在同一张卡上争 SM（streaming multiprocessor，GPU 的流式多处理器） 与网卡，轻则慢、重则死锁（[《配置、可观测与排障》](/rl-post-training-configuration-observability-and-troubleshooting.html)的 hang 一类）；
 - **元数据走 ZMQ**：bucket 里有哪些张量、各自的 offset / shape / dtype，用 ZMQ pub-sub 单独发（`MasterMetadata`），NCCL 只传字节；
-- **`magic_recv` 缓冲**：0.9 修了一个"广播缓冲被复用导致权重损坏"的问题，加了独立的接收缓冲与广播完成后的 stream 同步——bucket 复用与异步 NCCL 之间的竞争是这条路径的典型 bug。
+- **`magic_recv` 缓冲**：接收侧用独立的 `magic_recv` 缓冲，广播完成后做一次 stream 同步，防止广播缓冲被复用导致权重损坏——bucket 复用与异步 NCCL 之间的竞争是这条路径的典型 bug。
 
 ### 4. NIXL / Mooncake（点对点 + 环）
 
@@ -362,13 +362,13 @@ MoonshotAI 的 **checkpoint-engine**（Kimi K2 的权重同步组件，verl 的 
 
 ### 5. 经 checkpoint 中转
 
-最古老的路径：训练器存一个 checkpoint（safetensors）到共享存储，推理引擎重新加载。字节数 2N 写一遍、每个实例读一遍；对象存储 / 并行文件系统的带宽通常几 GB/s 到几十 GB/s，8B 一两分钟、几百 B 十几分钟。它慢，但**完全解耦**：推理实例可以在任何地方、任何时间加载；没有进程组、没有 RDMA 要求；顺带就是 checkpoint。适合同步频率低的场景（几十步一次的评测实例、离线蒸馏的 teacher），不适合每步同步。slime 的 `update_weights_from_disk` 与 verl 的 `load_format: safetensors` 都保留了这条路。
+耦合最松的路径：训练器存一个 checkpoint（safetensors）到共享存储，推理引擎重新加载。字节数 2N 写一遍、每个实例读一遍；对象存储 / 并行文件系统的带宽通常几 GB/s 到几十 GB/s，8B 一两分钟、几百 B 十几分钟。它慢，但**完全解耦**：推理实例可以在任何地方、任何时间加载；没有进程组、没有 RDMA 要求；顺带就是 checkpoint。适合同步频率低的场景（几十步一次的评测实例、离线蒸馏的 teacher），不适合每步同步。slime 的 `update_weights_from_disk` 与 verl 的 `load_format: safetensors` 都支持这条路。
 
 ## 五、分桶与流水
 
 ### 1. 为什么分桶
 
-模型有几百到几千个参数张量，大小从几 KB（layernorm）到几 GB（专家堆叠）。逐张量发有两个问题：小张量的每次通信有固定开销（NCCL 一次 collective 几十微秒起，几千个就是几百毫秒）；大张量要一次性的完整缓冲。分桶把张量按顺序装进固定大小的缓冲（verl 默认 `update_weights_bucket_megabytes: 512`），满了就发——每次发送的字节数恒定，通信次数 = 模型字节 / bucket 大小（16 GB 是 32 次，671 GB 是 1300 次），峰值显存 = bucket 大小的常数倍。
+模型有几百到几千个参数张量，大小从几 KB（layernorm）到几 GB（专家堆叠）。逐张量发有两个问题：小张量的每次通信有固定开销（NCCL 一次 collective 几十微秒起，几千个就是几百毫秒）；大张量要一次性的完整缓冲。分桶把张量按顺序装进固定大小的缓冲（verl 默认 `update_weights_bucket_megabytes: 2048`），满了就发——每次发送的字节数恒定，通信次数 = 模型字节 / bucket 大小（16 GB 是 8 次，671 GB 约 330 次），峰值显存 = bucket 大小的常数倍。
 
 比 bucket 还大的单个张量（MoE 的专家堆叠可能几 GB）单独走：`_direct_send_large_weight`，或者在 `split_weight_chunks` 里切成多块、接收侧 `merge_weight_chunks` 拼回（`TensorMeta` 里的 `chunk_offset / chunk_size` 就是为此）。
 
@@ -389,7 +389,7 @@ bucket 大小是一个两头都有代价的旋钮：
 - **大 bucket**：通信次数少、每次的带宽利用率高，但峰值显存大、流水粒度粗（第一个 bucket 填满之前传输不能开始）；
 - **小 bucket**：峰值显存小、能更早开始传，但固定开销占比上升、填充率更低。
 
-512 MB 是个平衡：IB 上 512 MB 的一次传输约 10 ms 量级，固定开销可忽略；峰值两个 bucket 共 1 GB，对训练卡与推理卡都不算负担。0.9 的 "NCCL broadcast bucket sizing" 修的是 bucket 与张量边界的对齐问题：一个张量不能跨 bucket（否则接收侧要拼），所以 bucket 的实际填充率低于 100%，小 bucket 下浪费更多。
+verl 默认 2048 MB（`update_weights_bucket_megabytes` 可调）：按 400 Gb/s 的 IB 线速（50 GB/s），一个 bucket 传一次约 40 ms，是几十微秒固定开销的上千倍，固定开销可忽略；峰值两个 bucket 共 4 GB，占一张 80 GB 卡的 5%。调小到 1024 MB，峰值降到 2 GB，通信次数翻倍；调大到 4096 MB，次数减半，峰值升到 8 GB，第一个 bucket 填满前的等待也加倍。bucket 要与张量边界对齐：一个张量不能跨 bucket（否则接收侧要拼），所以 bucket 的实际填充率低于 100%，小 bucket 下浪费更多。
 
 > [!NOTE] Java 经验参照：分块缓冲 + 双缓冲，但预算是和别人共用的
 >
@@ -408,7 +408,7 @@ DeepSeek-V3 的官方部署是 FP8（块 128 × 128 的 e4m3 权重 + fp32 的�
 
 Table: 推理侧是 FP8 时
 
-verl 0.9 为 DeepSeek-V4 做的 "FP8/MXFP4 weight transfer" 是前者：训练侧按推理侧的 scheme 量化后再装桶，release note 里 "quantized weight-sync paths split per scheme"——每种量化格式一条路径，因为 FP8 块量化、MXFP4 的 microscaling、per-channel FP8 的 scale 算法各不相同，量化后的张量与 scale 张量都要按推理侧的名字发出去。**scale 是权重的一部分**：漏传 scale 或用错块大小，推理引擎不报错、只是全部输出变成噪声（第九章）。
+verl v0.9.0 面向 DeepSeek-V4 的 FP8 / MXFP4 权重传输是前者：训练侧按推理侧的 scheme 量化后再装桶，每种量化格式一条路径，因为 FP8 块量化、MXFP4 的 microscaling、per-channel FP8 的 scale 算法各不相同，量化后的张量与 scale 张量都要按推理侧的名字发出去。**scale 是权重的一部分**：漏传 scale 或用错块大小，推理引擎不报错、只是全部输出变成噪声（第九章）。
 
 ### 2. 与训练精度的交互
 
@@ -433,8 +433,8 @@ RL 一步的学习率小（$$10^{-6}$$ 量级），一步之后**多数参数的
 %% 图：delta_sharded 权重同步：每个训练 rank 与 CPU 快照逐字节比较，只 gather 变化对，广播给推理 worker 原地覆盖
 flowchart LR
     subgraph T[每个训练 rank（FSDP Shard0）]
-        A["<b>本 rank 的分片</b><br/>bf16"] --> B[与 CPU 快照<br/>逐字节比较]
-        B --> C[变化的 position, value<br/>换算成 HF 完整坐标]
+        A["<b>本 rank 的分片</b><br/>bf16"] --> B["与 CPU 快照逐字节比较"]
+        B --> C["<b>变化的 position, value</b><br/>换算成 HF 完整坐标"]
         B --> D[刷新快照]
     end
     C -->|稀疏 gather：只传变化对| R0["<b>rank 0</b><br/>按 slot 拼接 → 分桶"]
@@ -482,7 +482,7 @@ Table: verl 文档中 delta_sharded 与全量 NCCL 的同步耗时
 
 ### 4. 边界
 
-文档列出的范围：分离形态（`hybrid_engine=False`）、FSDP1 / FSDP2 训练侧（需要 `Shard(0)` 的 DTensor）、SGLang 推理侧 bf16。Megatron 训练侧的文档仍写在路线图上，v0.9.0 的代码已经实现（`MegatronEngine.get_per_tensor_param_delta_shard`，要求 Megatron-Bridge，不支持 LoRA）；量化推理侧（对量化后的字节做 diff）在路线图上。VeOmni 的 FSDP2 + EP 已支持（"EP-aware sharded delta export"）。
+文档列出的范围：分离形态（`hybrid_engine=False`）、FSDP1 / FSDP2 训练侧（需要 `Shard(0)` 的 DTensor）、SGLang 推理侧 bf16。文档之外，v0.9.0 的代码还支持 Megatron 训练侧（`MegatronEngine.get_per_tensor_param_delta_shard`，要求 Megatron-Bridge，不支持 LoRA）和 VeOmni 的 FSDP2 + EP（"EP-aware sharded delta export"）；不支持量化推理侧（对量化后的字节做 diff）。
 
 增量同步与 decoupled PPO 有一个巧合的协同：后者本来就要保留上一步的权重（[《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)），diff 可以直接对着它做、省掉专用快照。
 
@@ -537,8 +537,8 @@ verl 的 `CheckpointEngineManager.update_weights()` 的完整顺序：abort 全�
 | 东西 | 为什么会漏 | 后果 |
 |---|---|---|
 | 量化 scale | 训练侧没有；在线量化时要一起发 | 输出变噪声，不报错 |
-| MTP 草稿模型 | vLLM 自己初始化、不属于 actor | level 2 sleep 后丢失 → 0.9 特别处理 "MTP drafter weights preserved across hybrid sleep" |
-| LoRA 合并状态 | merge 前后 base 不同 | merge=True 时 SGLang 要确保自己是 LoRA-free（0.9 修了一处） |
+| MTP 草稿模型 | vLLM 自己初始化、不属于 actor | level 2 sleep 后丢失；verl 带 MTP 时退回 level 1 保留它 |
+| LoRA 合并状态 | merge 前后 base 不同 | merge=True 时 SGLang 要确保自己是 LoRA-free |
 | named_buffers（RoPE 表等） | 不在 state_dict | level 2 sleep 后由 Worker 从 CPU 副本恢复 |
 | tied embeddings | HF 里 lm_head 与 embed 共享一个张量 | 映射表要知道只传一次、两处都更新 |
 | MLA 吸收后的张量 | 推理侧派生，不在 HF 名字里 | 每次同步后 vLLM 要重新吸收 |
@@ -546,7 +546,7 @@ verl 的 `CheckpointEngineManager.update_weights()` 的完整顺序：abort 全�
 
 Table: 权重之外的权重
 
-0.9 的 release note 里 "reset all caches after weight updates"、"MTP drafter weights preserved"、"SGLang stays LoRA-free when merge=True" 三条 fix 都属于这一类。**同步的正确性检查**：slime 的 `--check-weight-update-equal` 在同步后把推理引擎的权重与训练器比一遍；verl 的 delta 引擎每个 bucket 带校验和；最朴素也最可靠的是同步后用固定 prompt 贪心生成几条、与训练器前向的 argmax 对比。
+**同步的正确性检查**：slime 的 `--check-weight-update-equal` 在同步后把推理引擎的权重与训练器比一遍；verl 的 delta 引擎每个 bucket 带校验和；最朴素也最可靠的是同步后用固定 prompt 贪心生成几条、与训练器前向的 argmax 对比。
 
 ### 3. 版本
 
@@ -561,7 +561,7 @@ Table: 权重之外的权重
 - 权重同步是**布局 + 传输**两半：布局把训练分片翻译成 HF 名字与形状的张量流（Megatron-Bridge 做 mcore → HF：拆交错的 QKV、拆 gate/up、专家本地编号 → 全局；FSDP 只需 concat），传输把流送到每张推理卡。中间接口是 `(name, tensor)` 生成器，让 3 种训练后端 × 3 种推理后端共用一套传输。
 - 朴素路径"逐参数 all-gather → rank 0 广播"的代价是**全模型经过一个点**：rank 0 的一张网卡 + 全模型物化，235B 要四分多钟；这项开销与网络快慢无关。
 - 传输的五条链路：CUDA IPC（同卡，共置）、NCCL 广播（固定集群、临时进程组、与训练 / 推理的通信器要错开）、NIXL / Mooncake 的 RDMA 点对点 + 环（弹性、异构、多源）、经 CPU 的 P2P + 节点内广播（MoonshotAI checkpoint-engine：1T 模型千卡约 20 秒）、经 checkpoint 中转（慢但完全解耦）。
-- **分桶**（512 MB）让通信次数与峰值显存都与模型大小无关；双缓冲让填 / 传 / 装三步重叠。
+- **分桶**（默认 2048 MB）让通信次数与峰值显存都与模型大小无关；双缓冲让填 / 传 / 装三步重叠。
 - **量化传输**：训练侧按推理侧的 scheme 在线量化，字节减半，scale 是必须一起传的权重；LoRA 只传 adapter，字节降两个量级。
 - **增量同步**（`delta_sharded`）：每 rank 对自己的分片做 bit-exact diff、稀疏 gather、原地覆盖；dense 每步 1–3% 变化、MoE 0.02–0.05%；32B 到 235B 同步时间持平在 12–15 秒，235B 上比全量快 21 倍——省的不只是字节，是"没有人持有完整模型"。
 - 671B FP8 跨机一次同步：映射几秒、全量经 rank 0 60–80 秒、多源 / 增量 12–20 秒；同步形态下占步时间 10% 以上是上增量的理由；异步形态下 $$T_{sync} / (k T_{mb} + T_{sync})$$ 决定 rollout 池的空转，同步越快 $$k$$ 能越小。
@@ -576,7 +576,7 @@ Table: 权重之外的权重
 | 朴素全量 | T ≈ 2N / (单网卡有效带宽) + 全模型 all-gather + rank 0 物化 | 235B: 250 s |
 | 多源 / P2P | T ≈ 2N / (Σ 发送方网卡) | 1T 千卡 ~20 s |
 | 增量 | T ≈ diff + 稀疏 gather + 固定开销，几乎不随 N 变 | 32B–235B: 12–15 s |
-| bucket | 512 MB<br/>峰值 2 bucket<br/>次数 = 2N / bucket |  |
+| bucket | 默认 2048 MB<br/>峰值 2 bucket<br/>次数 = 2N / bucket |  |
 | 异步空转 | bubble = T_sync / (k·T_mb + T_sync) |  |
 | 同步顺序 | abort → (释放 KV) → 建组 → send ∥ receive → finalize → 恢复 KV → resume → reset_prefix_cache → set_global_steps |  |
 
@@ -610,11 +610,11 @@ Table: 权重同步的速查表
 
    </details>
 
-3. 分桶 512 MB、双缓冲各解决什么？为什么峰值显存与模型大小无关？
+3. 分桶（默认 2048 MB）、双缓冲各解决什么？为什么峰值显存与模型大小无关？
 
    <details markdown="1"><summary>答案</summary>
 
-   分桶让每次传输的消息大小固定、次数 = $$2N$$ / 512 MB，NCCL / RDMA 效率稳定；双缓冲让“填桶（all-gather）/ 传桶 / 装桶（推理侧加载）”三步在两个桶上流水；任何时刻只有两个桶在飞，峰值 1 GB，与 $$N$$ 无关。
+   分桶让每次传输的消息大小固定、次数 = $$2N$$ / 2048 MB，NCCL / RDMA 效率稳定；双缓冲让“填桶（all-gather）/ 传桶 / 装桶（推理侧加载）”三步在两个桶上流水；任何时刻只有两个桶在飞，峰值 4 GB，与 $$N$$ 无关。
 
    </details>
 
@@ -634,5 +634,5 @@ Table: 权重同步的速查表
 
    </details>
 
-[^q0]: **映射**是布局 + 传输两半：布局把 Megatron TP4 / PP2 / EP8 的分片翻译成 HF 名字与形状的张量流（拆交错的 QKV、拆 gate / up、专家本地编号 → 全局编号、PP 的层号偏移），再由推理侧按 vLLM TP8 / EP4 的布局取自己那份并在线量化到 FP8（scale 是必须一起传的权重）；中间接口是 `(name, tensor)` 生成器，让 3 种训练后端 × 3 种推理后端共用一套传输（[第二章](#二布局之一名字与形状)、[第三章](#三布局之二从分片到完整再到分片)、[第六章](#六量化传输)）。**字节**：671B FP8 是 $$N$$ 字节 ≈ 671 GB（bf16 传是 $$2N$$）。**链路与时间**：朴素路径「逐参数 all-gather → rank 0 广播」让全模型经过一张网卡且要在 rank 0 物化，671B 经 rank 0 60–80 秒——瓶颈是「谁持有完整模型」而非网络快慢；多源 / P2P（NIXL / Mooncake 的 RDMA 环、checkpoint-engine 经 CPU 的 P2P + 节点内广播）让每张网卡各发一份，$$T \approx 2N / \sum$$ 发送方网卡，671B 约 **12–20 秒**；分桶 512 MB 让通信次数与峰值显存与模型大小无关，双缓冲让填 / 传 / 装重叠（[第四章](#四传输方式)、[第五章](#五分桶与流水)、[第八章](#八一次同步多少秒)）。
+[^q0]: **映射**是布局 + 传输两半：布局把 Megatron TP4 / PP2 / EP8 的分片翻译成 HF 名字与形状的张量流（拆交错的 QKV、拆 gate / up、专家本地编号 → 全局编号、PP 的层号偏移），再由推理侧按 vLLM TP8 / EP4 的布局取自己那份并在线量化到 FP8（scale 是必须一起传的权重）；中间接口是 `(name, tensor)` 生成器，让 3 种训练后端 × 3 种推理后端共用一套传输（[第二章](#二布局之一名字与形状)、[第三章](#三布局之二从分片到完整再到分片)、[第六章](#六量化传输)）。**字节**：671B FP8 是 $$N$$ 字节 ≈ 671 GB（bf16 传是 $$2N$$）。**链路与时间**：朴素路径「逐参数 all-gather → rank 0 广播」让全模型经过一张网卡且要在 rank 0 物化，671B 经 rank 0 60–80 秒——瓶颈是「谁持有完整模型」而非网络快慢；多源 / P2P（NIXL / Mooncake 的 RDMA 环、checkpoint-engine 经 CPU 的 P2P + 节点内广播）让每张网卡各发一份，$$T \approx 2N / \sum$$ 发送方网卡，671B 约 **12–20 秒**；分桶（默认 2048 MB）让通信次数与峰值显存与模型大小无关，双缓冲让填 / 传 / 装重叠（[第四章](#四传输方式)、[第五章](#五分桶与流水)、[第八章](#八一次同步多少秒)）。
 [^q1]: MoE 每步只有 0.02–0.05% 的参数变化，增量只传几百 MB；`delta_sharded` 每 rank 对自己分片做 bit-exact diff、稀疏 gather、原地覆盖，几乎不随 $$N$$ 变——32B 到 235B 持平 12–15 秒，235B 上比全量快 21 倍。省的不只是字节，是「没有人持有完整模型」。同步形态下同步占步时间 10% 以上就该上增量；异步形态下 $$T_{sync} / (kT_{mb} + T_{sync})$$ 决定 rollout 池的空转。详见[第七章](#七增量同步delta_sharded)、[第八章](#八一次同步多少秒)。
