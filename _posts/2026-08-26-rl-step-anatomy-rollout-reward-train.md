@@ -225,7 +225,7 @@ Table: 8B 推理场景的 FLOP 分项
 
 ### 4. 旧策略要不要重算
 
-PPO 的重要性比需要 $$\log \pi_{old}$$——采样时策略的对数概率。推理引擎在生成时顺手就能算出它（采样本来就要算 logits），原则上不必再过一遍前向。但多数框架默认在训练器上**重算**（verl 的 `recompute_log_prob`），原因是**训推不一致**：推理引擎（可能是 FP8 权重、不同的 attention kernel、不同的 reduce 顺序）算出的概率与训练器（bf16、FSDP / Megatron）算出的不完全相同，直接混用会让重要性比在 $$\rho = 1$$ 附近有系统偏差。重算的代价是 $$2N_a T_{all}$$——一步 FLOP 的六分之一，时间上约 8%（第五章）。[《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)会讨论这个偏差本身，以及用推理引擎的 $$\log \pi$$ 做修正而不重算的做法（TIS 一类）。
+PPO 的重要性比需要 $$\log \pi_{old}$$——采样时策略的对数概率。推理引擎在生成时顺手就能算出它（采样本来就要算 logits），原则上不必再过一遍前向。但多数框架默认在训练器上**重算**（verl 里是 `rollout_correction.bypass_mode = false`，默认值），原因是**训推不一致**：推理引擎（可能是 FP8 权重、不同的 attention kernel、不同的 reduce 顺序）算出的概率与训练器（bf16、FSDP / Megatron）算出的不完全相同，直接混用会让重要性比在 $$\rho = 1$$ 附近有系统偏差。重算的代价是 $$2N_a T_{all}$$——一步 FLOP 的六分之一，时间上约 8%（第五章）。[《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)会讨论这个偏差本身，以及用推理引擎的 $$\log \pi$$ 做修正而不重算的做法（TIS 一类）。
 
 ### 5. 与 SFT、预训练的量级对比
 

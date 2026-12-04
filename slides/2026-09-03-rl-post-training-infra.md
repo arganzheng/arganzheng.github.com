@@ -146,6 +146,13 @@ flowchart LR
 <!-- v -->
 
 
+### 一个参数的三种样子
+
+![同一个权重参数的三种样子：FSDP2 的行分片、完整张量、vLLM 的列分片](/img/in-post/weight-sync-one-param-three-forms.svg){: style="max-height: 400px"}
+
+<!-- v -->
+
+
 ### 常见误区
 
 - 「权重同步慢是网络带宽不够」——大部分与网络无关；「增量省的是传输字节」——0.5B 上也快 1.3 倍，省的是全量 all-gather 与 rank 0 物化
@@ -185,8 +192,8 @@ flowchart LR
 
 | 32B、8 卡 | 数 |
 |---|---|
-| 每步换手 | 约 146 GB、7 s（4 s 是优化器状态往返） |
-| pinned 内存 | 520 GB |
+| 每步换手 | 约 146 GB、至少 7 s（4 s 是优化器状态往返） |
+| 主机内存 | 520 GB，其中锁页 64 GB |
 | `gpu_memory_utilization` 0.85 → 0.5 | 8B 生成 610 → **745 s**——KV 池只有半张卡 |
 | 边界 | $$16N / n \le 70$$ GB 才能共置 |
 
@@ -210,6 +217,13 @@ update_actor 贴着 80 GB；生成时空着三十多 GB——KV 池被 0.5 定�
 
 <!-- v -->
 
+### `gpu_memory_utilization` 怎么切一张卡
+
+![gpu_memory_utilization 取 0.5 与 0.85 时一张 80 GB 卡的划分（8B、TP = 1）](/img/in-post/colocated-gpu-memory-utilization-split.svg){: style="max-height: 330px"}
+
+<!-- v -->
+
+
 ### 常见误区
 
 - 「sleep 之后 CUDA graph 要重捕获、块表要重建」——只摘物理页；要补的是 `named_buffers`、fp8 KV scale、prefix cache
@@ -226,7 +240,7 @@ update_actor 贴着 80 GB；生成时空着三十多 GB——KV 池被 0.5 定�
 | 训推不一致（logprob 差） | dense $$10^{-3}$$、FP8 $$10^{-2}$$、MoE 路由翻转单 token > 1 |
 | TIS 修正 | $$\min(w, 2)$$ |
 | 部分 rollout 重 prefill | ≈ 一步 FLOP 的 6% |
-| decoupled PPO | 3 份 logprob（生成时、参考、当前） |
+| decoupled PPO | 3 份 logprob（推理引擎记的、训练器重算的、当前的） |
 
 <aside class="notes" markdown="1">
 原文 /async-rl-staleness-partial-rollout-and-off-policy-correction.html。
@@ -247,6 +261,13 @@ update_actor 贴着 80 GB；生成时空着三十多 GB——KV 池被 0.5 定�
 </aside>
 
 <!-- v -->
+
+### 三份 logprob 与三种比值
+
+![一条跨版本轨迹上每个 token 带的三份 logprob，与三种比值各用哪两列](/img/in-post/async-rl-per-token-logprob-columns.svg){: style="max-height: 440px"}
+
+<!-- v -->
+
 
 ### 常见误区
 
@@ -355,7 +376,7 @@ update_actor 贴着 80 GB；生成时空着三十多 GB——KV 池被 0.5 定�
 
 | 寿命 | 住着什么 |
 |---|---|
-| 整个作业 | 训练状态、两份权重副本、参考模型、KV 池、常驻的 CUDA Graph 与 NCCL 缓冲、pinned 副本 |
+| 整个作业 | 训练状态、两份权重副本、参考模型、KV 池、常驻的 CUDA Graph 与 NCCL 缓冲、主机内存里的副本 |
 | 一波 rollout | 在飞请求与它们的 KV |
 | 一步 | 回答 token、三到四份 logprob、样本 batch |
 | 一次同步之内 | 完整张量、bucket、量化 scale、IPC handle |

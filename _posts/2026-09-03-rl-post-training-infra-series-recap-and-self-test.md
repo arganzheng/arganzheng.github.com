@@ -159,12 +159,12 @@ Table: 本文的章节安排
 
 **必记**：
 
-- 32B / 8 卡：优化器状态 + fp32 主参数 49 GB、bf16 分片 8 GB、参考模型 8 GB 每卡，PCIe pinned 25 GB/s，一步约 146 GB、7 s，其中 4 s 是优化器状态往返；步时间 5 分钟时 2%。
+- 32B / 8 卡：优化器状态 + fp32 主参数 49 GB、bf16 分片 8 GB、参考模型 8 GB 每卡，按锁页内存的 25 GB/s 算，一步约 146 GB、至少 7 s，其中 4 s 是优化器状态往返；步时间 5 分钟时约 2%。actor 的 offload 落在可换页内存，实际更慢，这些秒数是下限。
 - 8B / 64 卡 2.3 GB × 2、0.2 s；DeepSeek-V3 规格 / 256 卡 47 GB × 2、3.8 s——没有一行超过 2%。
 - `gpu_memory_utilization` 1.0 / 0.85 / 0.7 / 0.5：8B 生成 602 / 610 / 645 / 745 s；训练侧两个 offload 都开、CUDA graph 只捕获小 batch，可开到 0.8–0.85。
 - sleep level：0 只停调度、1 权重备份到 CPU、2 全丢（RL 默认；LoRA、MTP 草稿、NPU 退回 1）。
-- pinned 内存：8 卡 × (8 + 49 + 8) GB = 520 GB；70B 在 8 卡上 $$16N = 1.1$$ TB 放不下。
-- 共置同步走进程内：逐参数 all-gather → 2048 MB bucket → CUDA IPC，峰值一个 bucket 加一个完整参数；8B 0.3 s、32B 1 s、几百 B 的 MoE 几十秒。
+- 主机内存：8 卡 × (8 + 49 + 8) GB = 520 GB，其中锁页的只有参考模型的 64 GB；70B 在 8 卡上 $$16N = 1.1$$ TB 放不下。
+- 共置同步走同卡 CUDA IPC：逐参数 all-gather → 2048 MB bucket → CUDA IPC，峰值一个 bucket 加一个完整参数；8B 0.3 s、32B 1 s、几百 B 的 MoE 几十秒。
 
 **常见误解**："共置的代价是切换耗时"——它排在隐性代价的最后一位，第一位是 KV 池上限。另一个："sleep 之后 CUDA graph 要重捕获"——虚拟地址不变，图仍有效，这正是每步只花几秒而不是几分钟的前提。
 
@@ -217,7 +217,7 @@ Table: 本文的章节安排
 - `_compute_advantage` 是 driver 上唯一真的取张量的阶段。
 - slime：只绑 Megatron + SGLang、参数透传、`train.py` 不到 200 行；AReaL：异步分离默认、准入端控制、decoupled PPO 默认。
 
-**常见误解**："共置是两个进程共享一张卡"——是一个进程里两个对象轮流用显存（vLLM 的 EngineCore 是另一个进程，但训练器与推理引擎句柄在同一个 hybrid worker 里）。另一个："选框架是选哪个更快"——三家在各自默认场景上吞吐接近，选的是取舍。
+**常见误解**："共置是训练器和推理引擎在同一个进程里"——是同一张卡上的两个进程轮流用显存：hybrid worker 进程持有训练器、参考模型和推理引擎的句柄，推理权重与 KV 池在 vLLM 的 worker 进程里。另一个："选框架是选哪个更快"——三家在各自默认场景上吞吐接近，选的是取舍。
 
 ### 9. 第九篇：配置、可观测与排障——从一张卡的比例到一条 hang 的排查
 
@@ -287,7 +287,7 @@ flowchart TB
 |---|---|---|
 | 长尾 $$L_{max} - \bar L$$、$$f$$ | 一、四、五、六、七、九 | 一定义与量<br/>四变成形态判据<br/>五给换挡阈值<br/>六给吞掉它的代价<br/>七换成环境方差<br/>九进 MFU 瀑布 |
 | decode 步 ≈ 36 ms、并发 $$c$$ | 一、五、七、九 | 一建带宽模型<br/>五说 `gpu_memory_utilization` 决定 $$c$$<br/>七说长上下文让 KV 主导每步<br/>九给推理侧并行配置的原则 |
-| $$16N$$ 训练状态、KV 池、pinned 内存 | 一、三、五、九 | 一算四份显存<br/>三算 bucket 峰值与 rank 0 物化<br/>五算换手与常驻<br/>九用显存校验配比、合算 pinned |
+| $$16N$$ 训练状态、KV 池、主机内存 | 一、三、五、九 | 一算四份显存<br/>三算 bucket 峰值与 rank 0 物化<br/>五算换手与常驻<br/>九用显存校验配比、合算主机内存 |
 | HF 张量流 `(name, tensor)` | 三、五、八 | 三给布局映射与跨机传输<br/>五在共置下 all-gather + IPC<br/>八落到 `get_per_tensor_param` 与 checkpoint engine |
 | 版本号 `global_steps` | 三、六、七、八、九 | 三说只在同步成功后推进<br/>六按它算 staleness<br/>七说轨迹跨约 5 个版本<br/>八带到 tag<br/>九是十分钟的第二步 |
 | logprob 份数与 `rollout_probs_diff` | 一、三、六、八、九 | 一说重算为不一致而付<br/>三说 FP8 量化是来源<br/>六给 2 / 3 份与 TIS / MIS<br/>八在 `_compute_old_log_prob` 算差<br/>九是十分钟的第三步 |
@@ -309,7 +309,7 @@ Table: 贯穿九篇的概念及其关系
 | KV 池 | 推理引擎的块管理器 | 推理侧 | 整个作业；共置下每步释放再重建 | [《共置》](/colocated-trainer-and-rollout-engine-memory-handoff.html) 的换手<br/>[《Agentic rollout》](/agentic-rollout-multi-turn-tools-sandboxes-and-environment-services.html) 的跨轮驻留 |
 | 参考模型权重 | ref worker | 常驻 CPU，算 KL 时搬上卡 | 整个作业 | [《负载画像》](/rl-step-anatomy-rollout-reward-train.html)、[《共置》](/colocated-trainer-and-rollout-engine-memory-handoff.html) |
 | CUDA Graph 池、两套 NCCL 缓冲、CUDA context | 两套引擎各一份 | 卡上，谁也让不出去 | 整个作业 | [《共置》](/colocated-trainer-and-rollout-engine-memory-handoff.html)（第三层代价） |
-| pinned 主机内存里的训练状态副本 | FSDP / Megatron 的 offload | CPU 内存 | 整个作业 | [《共置》](/colocated-trainer-and-rollout-engine-memory-handoff.html)；[《配置、可观测与排障》](/rl-post-training-configuration-observability-and-troubleshooting.html) 要和 checkpoint 缓冲、decoupled 快照合算 |
+| 主机内存里的训练状态副本（可换页） | FSDP / Megatron 的 offload | CPU 内存 | 整个作业 | [《共置》](/colocated-trainer-and-rollout-engine-memory-handoff.html)；[《配置、可观测与排障》](/rl-post-training-configuration-observability-and-troubleshooting.html) 要和 checkpoint 缓冲、decoupled 快照合算 |
 | 一波 rollout 的在飞请求与它们的 KV | 推理引擎的调度器 | 推理侧 | 一波生成；部分 rollout 下跨步存活 | [《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html) |
 | 回答 token + 采样时的 logprob + 生成版本号 | 推理引擎产生，存进样本 | CPU 内存（TransferQueue） | 一步；异步下进缓冲可活 $$k$$ 步 | [《编程模型与样本通路》](/rl-programming-model-and-sample-path.html)、[《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)、[《verl 源码导读》](/verl-source-walkthrough-from-a-grpo-config-to-every-worker.html) |
 | 重算的 logprob、参考 logprob、decoupled 的第三份 | 训练器的前向 | 训练侧 | 一步 | [《负载画像》](/rl-step-anatomy-rollout-reward-train.html)、[《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html) |
@@ -397,7 +397,7 @@ Table: 常见误区与正确说法
 
    <details markdown="1"><summary>答案</summary>
 
-   $$16N = 1.13$$ TB：8 卡 141 GB / 卡——放不下，pinned 内存也放不下；16 卡 70 GB——贴着 $$16N / n \le 70$$ GB 的边界，加激活就超；32 卡 35 GB——可行，《共置》的决策表写的是 70B 要 32–64 卡、开 param offload、TP 度两侧都 ≥ 2。
+   $$16N = 1.13$$ TB：8 卡 141 GB / 卡——放不下，主机内存也放不下；16 卡 70 GB——贴着 $$16N / n \le 70$$ GB 的边界，加激活就超；32 卡 35 GB——可行，《共置》的决策表写的是 70B 要 32–64 卡、开 param offload、TP 度两侧都 ≥ 2。
 
    </details>
 

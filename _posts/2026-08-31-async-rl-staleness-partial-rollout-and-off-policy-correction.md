@@ -145,6 +145,16 @@ Table: 三个框架对 staleness 上限的定义
 
 verl 的是**按组**的版本跨度（从 prompt 提交到取样）、在消费时检查；AReaL 的是**准入**时检查（版本落后太多的请求不让开始）；meituan 的是**按比例**（一个周期里最多生成 $$(1 + \text{threshold}) \times$$ 需要量的样本，多出来的是"预生成的过期样本"）。三者控制的是同一个量的不同侧面，第八章对照。
 
+![权重版本时间线：训练器的 global_steps、三个推理实例的版本与长短回答的落后](/img/in-post/async-rl-weight-version-timeline.svg)
+
+**说明**：
+
+- 训练器每结束一步发起一次同步，推理实例记下的版本号就是那一步的 `global_steps`：第 3 步里权重从 v2 更新到 v3，这一步结束后实例才换成 v3。
+- 长回答用时 600 s，跨过四次同步，四段分别由 v0–v3 生成，在 v4 时被取样：最旧的一段落后 4，最新的一段落后 1，verl 分别记成 `trajectory_staleness_worst` 与 `trajectory_staleness`。
+- 这条长回答的 prompt 在 `global_steps = 1` 提交、在 5 取样，verl 拿去和 `max_off_policy_threshold` 比的跨度是 5 − 1 + 1 = 5，比最旧一段的落后多 1。
+- 两条短回答同时提交、都只用 40 s：实例 1 已经换成 v2，落后 0；实例 3 还没轮到，用 v1 生成，落后 1。
+- 落后 0 只出现在样本生成完、下一次同步之前就被取走的时候。
+
 ### 2. staleness 与长度相关
 
 $$s_i$$ 里的 $$\tau_i$$ 是生成用时，与回答长度成正比。同步间隔 $$T_{sync}$$ 固定时，**长回答的 staleness 系统性地更大**：
@@ -258,6 +268,16 @@ Table: 同一个陈旧 token 在普通 PPO 与 decoupled PPO 下的处理
 
 verl 的 `separate_async` trainer 实现了它，用的手段很直接（`trainer_separate_async.py` 的 `_compute_old_log_prob`）：一个同步周期有 $$k$$ 个 mini-batch，第一个 mini-batch 时把当前权重存到 CPU（`save_model_to_cpu(0)`）作为 $$\pi_{prox}$$；之后每个 mini-batch 先存当前权重、恢复快照 0、算 old_log_prob、再恢复当前——**每个 mini-batch 多两次权重的 CPU 往返**（32B 每次 66 GB，PCIe 几秒），换来周期内所有 mini-batch 用同一个 $$\pi_{prox}$$。`DetachActorWorker` 是为这个 CPU 快照能力换的 worker 类。[《权重同步》](/weight-sync-from-training-shards-to-inference-shards.html)提过增量同步可以直接对着这个快照做 diff，两个机制共用一份 CPU 副本。
 
+![一条跨版本轨迹上每个 token 带的三份 logprob，与三种比值各用哪两列](/img/in-post/async-rl-per-token-logprob-columns.svg)
+
+**说明**：
+
+- 每行一个 token。`rollout_log_probs` 是推理引擎采样时记下的，三段各由 v0、v1、v2 算出；`old_log_probs` 是训练器用 v3 的快照对整条重算的；`log_prob` 是当前参数的前向，每次更新都变。
+- 粗框那一行是上面例子里的 token，三列依次是 $$\ln 0.20$$、$$\ln 0.30$$、$$\ln 0.33$$；比值都是两列相减再取 $$\exp$$。
+- decoupled PPO 用相邻的两对列：`old_log_probs` 与 `rollout_log_probs` 得权重 1.5，`log_prob` 与 `old_log_probs` 得比值 1.1；裁剪围着 `old_log_probs`，这一列整条出自同一份权重。
+- 普通 PPO 把 `old_log_probs` 直接取成 `rollout_log_probs`（`bypass_mode=true`），比值 1.65 = 1.5 × 1.1 把两段并在一起，裁剪中心随 token 所在的段换版本。
+- verl 不按 token 存版本，轨迹的标签里只有 `min_global_steps` 与 `max_global_steps`。
+
 ### 3. 重算还是不重算
 
 [《负载画像》](/rl-step-anatomy-rollout-reward-train.html)算过重算旧策略 logprob 是一步 FLOP 的六分之一、时间的 8%。异步下的三个选项：
@@ -265,7 +285,7 @@ verl 的 `separate_async` trainer 实现了它，用的手段很直接（`traine
 {: .async-rl-table}
 | 选项 | π_old 来自 | 多付的前向 | 修正了什么 | 没修正什么 |
 |---|---|---|---|---|
-| 重算（verl 默认 recompute_log_prob） | 训练器当前版本前向 | 2N | 训推不一致（π_old 与 π_θ 同一实现） | staleness（π_old 不是采样分布） |
+| 重算（verl 默认，`bypass_mode = false`） | 训练器当前版本前向 | 2N | 训推不一致（π_old 与 π_θ 同一实现） | staleness（π_old 不是采样分布） |
 | 不重算（bypass_mode / use_rollout_log_probs） | 推理引擎记录 | 0 | staleness（π_old 就是采样分布） | 训推不一致（直接进比值） |
 | decoupled（3 份 logprob） | 推理侧 + 快照前向 | 2N + 快照往返 | 两者都修正 | 快照往返的时间 |
 
@@ -303,6 +323,8 @@ Table: 训推不一致的来源与逐 token logprob 差
 
 - **TIS**（truncated IS）：$$\min(w_t, C)$$，$$C \approx 2$$；过大的权重截掉，保留小的。verl 的 `rollout_correction.rollout_is=token`、`rollout_is_threshold=2.0`。
 - **MIS / 拒绝采样**（masked IS，verl 叫 `rollout_rs`）：$$w_t$$ 超出区间的 token **直接屏蔽**（梯度为零），而不是截断权重。Liu、Li 等的分析主张拒绝优于截断：截断保留了一个方向错误的梯度，屏蔽把它去掉。verl 支持 token 级与序列级（`seq_mean_k3` 一类按序列的几何均值判断）的拒绝。
+
+verl 在 `bypass_mode=false` 下算 $$w_t$$ 用的两列，就是「一条跨版本轨迹上每个 token 带的三份 logprob」一图里 decoupled PPO 权重的那一对：`old_log_probs` 与 `rollout_log_probs`（`rollout_corr_helper.py` 的 `compute_rollout_correction_and_rejection_mask`）。
 
 系统要求相同：推理侧**每 token 的 logprob 必须返回并存下**（vLLM 的 `logprobs` 参数；注意要的是采样 token 的 logprob、且是温度处理后的），训练侧每次前向算出 $$\log \pi_{train}$$ 后与它逐 token 比较。注意 verl v0.9.0 的调试指标 `training/rollout_probs_diff_{mean,max,std}` **不是 logprob 差**：`verl/utils/debug/metrics.py` 的 `calculate_debug_metrics` 先对两份 logprob 取 `exp`，再统计 $$\lvert\pi_{train} - \pi_{rollout}\rvert$$，范围在 0–1。上表的 logprob 差量级不能直接套到它上面，需要另记逐 token 的 $$\lvert\Delta\log\pi\rvert$$。**两种差都应在同步形态下记录基线**；异步时直接比较不同版本还会混入参数漂移，要判断实现不一致，得补一次同权重对照。
 
@@ -416,6 +438,8 @@ Table: 频率
 
 滚动更新或部分实例更新失败时，同一时刻不同实例持有不同版本——样本的 staleness 不再只由时间决定，还由"落在哪个实例上"决定。verl 的动态资源调度（[《系统形态》](/rl-system-topologies-colocate-disaggregate-async.html)）里 hybrid 实例激活时要先同步权重，就是为了不让它们带着旧版本加入。**每个实例的当前版本**应该是一个可观测量（`set_global_steps` 落在每个 server 上），[《配置、可观测与排障》](/rl-post-training-configuration-observability-and-troubleshooting.html)的排障表里"权重同步漏了一部分"就是从这里看出来的。
 
+第二章「权重版本时间线」一图里的两条短回答就是这种情形：同一时刻提交，落在已经换完权重的实例 1 上落后 0，落在还没轮到的实例 3 上落后 1。
+
 ## 八、verl 与 AReaL 的实现
 
 ### 1. verl 的落点
@@ -428,7 +452,7 @@ Table: 频率
 | 部分 rollout | CheckpointEngineManager.update_weights：abort → … → resume；agent loop 续接 | colocate_async / separate_async 内置 |
 | decoupled PPO | PPOTrainerSeparateAsync._compute_old_log_prob：save/restore_model_from_cpu | algorithm.rollout_correction.bypass_mode=false |
 | 不重算 / 用推理侧 logprob | 同上 bypass 分支；actor.use_rollout_log_probs | bypass_mode=true |
-| TIS / MIS | core_algos 的 rollout_correction 权重与 mask | rollout_correction.rollout_is / rollout_is_threshold / rollout_rs |
+| TIS / MIS | rollout_corr_helper.py 的 compute_rollout_correction_weights / compute_rollout_rejection_mask；core_algos 的 policy loss 乘上 rollout_is_weights | rollout_correction.rollout_is / rollout_is_threshold / rollout_rs |
 | 不一致监控 | verl/utils/debug/metrics.py | training/rollout_probs_diff_\* |
 | 缓冲淘汰矩阵 | ReplayBuffer._evict_terminal_groups / _dapo_filtered_keys | algorithm.filter_groups.\*；sync_refill_failed_groups |
 | 流式补发 | ReplayBuffer.refill_fn ← trainer._add_prompts_to_generate | data.gen_batch_size；num_warmup_batches |
@@ -447,6 +471,15 @@ AReaL 只有异步一种形态（论文标题里的 "Large-Scale Asynchronous RL
 - AReaL 在**准入端**控制：rollout controller 维护当前训练版本，`max_head_offpolicyness` 限制"一个新请求开始时最多落后几个版本"，落后太多就不让开始（阻塞提交），配合 interruptible generation 让在飞的请求随版本推进续接。缓冲里的样本 staleness 由此被**上界**住，不需要事后 drop——也就没有第二章的长度偏置。
 
 两种做法的交换：准入控制让生成侧的并发随训练进度起伏（版本落后时新请求被卡住，推理实例可能空转），消费淘汰让生成侧满负荷但会浪费被 drop 的算力并引入偏置。AReaL 的另一半是 decoupled PPO 默认开启（`use_decoupled_loss: true` 要求 `recompute_logprobs: true`，即三份 logprob），而 verl 是 opt-in。[《verl 源码导读》](/verl-source-walkthrough-from-a-grpo-config-to-every-worker.html)对照两个框架时会回到这一点：**AReaL 把异步的正确性当作主线设计，verl 把它当作 v1 trainer 的一种模式**——前者在异步上更干净，后者在同步 / 共置 / 分离之间切换更自由。
+
+![staleness 在样本通路的哪个位置拦：verl 在消费侧，AReaL 在生成侧](/img/in-post/async-rl-evict-vs-admission.svg)
+
+**说明**：
+
+- 两半是同一条通路：prompt 队列、推理实例、样本缓冲、训练器；红框是拦截点。
+- verl：prompt 一律提交，过期的组照样生成完、进了缓冲，到 `ReplayBuffer.sample` 取样时才被淘汰，`refill_fn` 再按淘汰的组数补发新 prompt。浪费的是已经算完的回答，被丢的多是长回答。
+- AReaL：rollout controller 在提交时拿新请求与当前训练版本比，落后超过 `max_head_offpolicyness` 就不放行。被拦的请求留在队列里，没有东西被丢；浪费的是推理实例空着的并发。
+- 进了缓冲的样本，verl 一侧要到取样时才知道过没过期，AReaL 一侧的落后已有上界。
 
 ### 3. slime 与 meituan 实现的位置
 

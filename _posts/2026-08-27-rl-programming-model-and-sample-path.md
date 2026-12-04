@@ -194,7 +194,7 @@ TransferQueue 是一个外部包（`transfer_queue`，Ascend 开源）：一个*
 
 ### 3. 调用里传的 KVBatchMeta，以及谁读写哪一列
 
-控制器调用 worker 组时传的 `batch` 是 `KVBatchMeta`：`partition_id`（"train" / "val"）、`keys`（`{uid}_{session}_{index}` 列表）、`tags`（每条的元数据）。张量在 TransferQueue 的存储单元里。worker 的方法进来时由 `tqbridge` 按键取出自己那一片，算完把新的列写回；`compute_log_prob` 这类逐条样本出结果的方法，返回给控制器的仍是 `KVBatchMeta`，`update_actor` 返回的是训练指标。
+控制器调用 worker 组时传的 `batch` 是 `KVBatchMeta`：`partition_id`（"train" / "val"）、`keys`（`{uid}_{session}_{index}` 列表）、`tags`（每条的元数据），另有 `fields`（这批数据的列名）和 `extra_info`（随调用带的开关，如采样温度）。张量在 TransferQueue 的存储单元里。worker 的方法进来时由 `tqbridge` 按键取出自己那一片，算完把新的列写回；`compute_log_prob` 这类逐条样本出结果的方法，返回给控制器的仍是 `KVBatchMeta`，`update_actor` 返回的是训练指标。
 
 driver 自己也读列，但不是替 worker 转手：它读的是 worker 算出来的结果，用来改名、算优势、算指标。
 

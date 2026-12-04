@@ -356,7 +356,7 @@ Table: @register 方法的分发方式与前七篇的对应
 
 ```python title="_setup 后半段：LLMServerManager 与 CheckpointEngineManager"
 self.llm_server_manager = LLMServerManager.create(config, worker_group=self.actor_rollout_wg, rollout_resource_pool=...)
-checkpoint_engine_config.backend = "naive"                         # 共置：强制进程内
+checkpoint_engine_config.backend = "naive"                         # 共置：强制 naive（同卡 CUDA IPC）
 self.checkpoint_manager = CheckpointEngineManager(config=..., actor_wg=self.actor_rollout_wg, replicas=self.llm_server_manager.get_replicas())
 ```
 
@@ -439,7 +439,7 @@ worker 侧的 `train_batch` 在 `TrainingWorker` 里；loss 函数 `verl/trainer
 
 ### 3. 数据在哪
 
-v1 里 `batch` 是 `KVBatchMeta`（`ReplayBuffer.sample()` 返回，`verl/trainer/ppo/v1/replay_buffer.py`）：`partition_id`（"train" / "val"）、`keys`（`{uid}_{session}_{index}` 列表）、`tags`（每条的元数据）。张量在 TransferQueue 的存储单元里；worker 收到 `KVBatchMeta` 后按键 `tq.kv_batch_get(...)` 取自己那份、算完 `kv_batch_put` 新列（`log_probs`、`ref_log_prob`、`advantages`）——worker 侧的取与写由 `@register` 套上的 `tqbridge` 装饰器（`verl/utils/transferqueue_utils.py`）代做。driver 自己也用 `tq.kv_batch_get` 读列，但读的是 worker 算出的结果：`_compute_old_log_prob`、`_compute_ref_log_prob` 把 `log_probs` 读回来改名写回，`_compute_advantage` 读 `rm_scores`、`response_mask` 和几份 logprob 算 GRPO 的组内归一化，`_compute_metrics` 再读一次（都在 `trainer_base.py`）。调用的参数和返回值里始终只有 `KVBatchMeta`。一步里各阶段读写哪些列的表在[《编程模型与样本通路》](/rl-programming-model-and-sample-path.html)。
+v1 里 `batch` 是 `KVBatchMeta`（`ReplayBuffer.sample()` 返回，`verl/trainer/ppo/v1/replay_buffer.py`）：`partition_id`（"train" / "val"）、`keys`（`{uid}_{session}_{index}` 列表）、`tags`（每条的元数据），另有 `fields`（这批数据的列名）和 `extra_info`（随调用带的开关，如采样温度）。张量在 TransferQueue 的存储单元里；worker 收到 `KVBatchMeta` 后按键 `tq.kv_batch_get(...)` 取自己那份、算完 `kv_batch_put` 新列（`log_probs`、`ref_log_prob`、`advantages`）——worker 侧的取与写由 `@register` 套上的 `tqbridge` 装饰器（`verl/utils/transferqueue_utils.py`）代做。driver 自己也用 `tq.kv_batch_get` 读列，但读的是 worker 算出的结果：`_compute_old_log_prob`、`_compute_ref_log_prob` 把 `log_probs` 读回来改名写回，`_compute_advantage` 读 `rm_scores`、`response_mask` 和几份 logprob 算 GRPO 的组内归一化，`_compute_metrics` 再读一次（都在 `trainer_base.py`）。调用的参数和返回值里始终只有 `KVBatchMeta`。一步里各阶段读写哪些列的表在[《编程模型与样本通路》](/rl-programming-model-and-sample-path.html)。
 
 ## 八、权重同步：checkpoint engine 的三条路
 
@@ -448,7 +448,7 @@ v1 里 `batch` 是 `KVBatchMeta`（`ReplayBuffer.sample()` 返回，`verl/traine
 `CheckpointEngineManager`（`verl/checkpoint_engine/base.py`）在构造时按 `config.rollout.checkpoint_engine.backend` 选引擎类（`CheckpointEngineRegistry`），`update_weights()` 分两条：
 
 - `backend == "naive"`（共置 sync / colocate_async）
-  - → `actor_wg.update_weights(mode="naive")`：第一章表 #4–#9，进程内 IPC；manager 不做别的
+  - → `actor_wg.update_weights(mode="naive")`：第一章表 #4–#9，同卡 CUDA IPC；manager 不做别的
 - 其他（nccl / nixl / mooncake / kimi / hccl / delta_sharded；分离）
   1. `abort_replicas()`：中断在飞请求（部分 rollout）
   2. 临时组一个 `RayWorkerGroup` 包住所有 replica 的 workers
@@ -598,7 +598,7 @@ OpenRLHF 也是 Ray + vLLM 的开源 RLHF 实现：actor / critic / ref / RM 各
 - 共置在代码里是 `create_colocated_worker_cls`：一个进程持有多个角色对象、`spawn` 拆成多个句柄；`ActorRolloutRefWorker` 三层（角色 / `TrainingWorker` / `BaseEngine`），RL 侧只调引擎的六七个方法。
 - rollout 是 `RolloutReplica`（等价一条 `vllm serve`）+ `vLLMHttpServer`（Ray actor 包 `AsyncLLM`）+ `LLMServerClient`（最空实例 + 粘性）；共置下 `vLLMColocateWorkerExtension` 在同卡的 vLLM 进程里接 IPC。
 - `_step_once` 九个阶段各一个 `marked_timer`；RL 算法全部在 `core_algos.py`；组方法的调用里只有 `KVBatchMeta`，driver 只读回结果列（改名、优势、指标）。
-- checkpoint engine：naive 直接进程内；其他后端七步（abort → 建组 → send ∥ receive → finalize → 恢复 → resume）；三种引擎形状（NCCL 双缓冲广播、NIXL / Mooncake 环、delta 稀疏 gather）。
+- checkpoint engine：naive 走同卡 CUDA IPC；其他后端七步（abort → 建组 → send ∥ receive → finalize → 恢复 → resume）；三种引擎形状（NCCL 双缓冲广播、NIXL / Mooncake 环、delta 稀疏 gather）。
 - 样本通路：TransferQueue（元数据 + 存储）是同步与异步统一的解耦点；`ReplayBuffer.sample` 同一份代码两种节律；`refill_fn` 补发；`_reissue_inflight_prompts` 恢复。
 - 对照：slime 赌"少一层抽象"（只绑 Megatron + SGLang、参数透传），AReaL 赌"异步是主线"（准入控制 + decoupled PPO 默认）；三家趋同的段落（服务化推理引擎、HF 张量流、缓冲、agent 函数）是必然，不同的（抽象厚度、默认形态、控制点、修正默认、组合自由度）是取舍。
 

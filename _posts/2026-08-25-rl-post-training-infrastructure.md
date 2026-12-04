@@ -175,7 +175,7 @@ flowchart TB
 
 - **三个作业**：全系列的记账单位。三个作业的 FLOPs、显存与秒数，加上两次同步的字节数与耗时，就是这个系统的全部开销，推导在[《负载画像》](/rl-step-anatomy-rollout-reward-train.html)。生成与训练的矛盾只有三条：用法相反（一个吃带宽，一个吃算力）、显存互斥（一个要 KV 池，一个要优化器状态）、中间有墙（不生成完就不能开始训练）。其中「显存互斥」是硬的——不是变慢，是装不下。
 - **同步 ①**：样本的字节数小，难点在谁来指挥。单控制器决定一步里谁先谁后，样本本身存进 TransferQueue，由各 worker 按键自取，控制器上只流过键与标签，详见[《编程模型与样本通路》](/rl-programming-model-and-sample-path.html)。
-- **同步 ②**：三种形态都绕不开，因为训练器和推理引擎对同一份权重的切法不同。共置下它走进程内的 IPC，分离下它走跨机的 RDMA，异步下它还要带一个版本号，详见[《权重同步》](/weight-sync-from-training-shards-to-inference-shards.html)。
+- **同步 ②**：三种形态都绕不开，因为训练器和推理引擎对同一份权重的切法不同。共置下它走同卡的 CUDA IPC，分离下它走跨机的 RDMA，异步下它还要带一个版本号，详见[《权重同步》](/weight-sync-from-training-shards-to-inference-shards.html)。
 - **三种形态**：全系列唯一一个真正的选择点，[《系统形态》](/rl-system-topologies-colocate-disaggregate-async.html)把它写成一张决策表。
 - **显存换手**：只有共置形态需要，是一笔「做了选择才有」的纯开销——分离形态根本不存在这个问题，详见[《共置》](/colocated-trainer-and-rollout-engine-memory-handoff.html)。
 - **样本过期**：只有异步形态需要，而且它是全系列唯一一个**算法上的**代价——别的机制只影响一步要多久，这一个影响训出来的模型，详见[《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)。
@@ -306,9 +306,9 @@ Table: 一个 RL 作业跑起来后，一组 GPU 与它周边住着的九样东�
 
 - 显存归属的问题：训练器需要每参数 16 字节加激活，推理引擎需要权重副本加尽可能大的 KV 池；两者加起来远超 80 GB，所以生成时训练状态要让出去、训练时 KV 池要让出去；
 - 推理引擎的让渡接口：vLLM 的 **sleep mode**——level 1 把权重拷到 CPU、释放 KV 池，level 2 连权重也丢弃（下次 wake_up 后重新同步）；它建立在 vLLM 的 `CuMemAllocator`（用 CUDA 虚拟内存 API 把物理页从虚拟地址上摘下再挂回）之上；SGLang 的 `torch_memory_saver` 走同一条路；
-- 训练器一侧的让渡：FSDP 的参数与优化器状态 offload 到 CPU、`torch.cuda.empty_cache`、Megatron 的 offload 路径；两侧让渡的顺序与 pinned memory 的用量；
+- 训练器一侧的让渡：FSDP 的参数与优化器状态 offload 到 CPU、`torch.cuda.empty_cache`、Megatron 的 offload 路径；两侧让渡的顺序与主机内存的用量；
 - 切换的代价：一次 sleep + wake_up 要搬多少字节（8B 的 16 GB 权重 PCIe 往返约 1 秒；70B 的 140 GB 是十几秒），CUDA graph 是否要重新捕获、KV 池是否要重新分配与预热、prefix cache 是否失效；每步两次切换在步时间里占多少；
-- 共置下的权重同步：训练器与推理引擎在同一进程或同一台机器——`update_weights` 走 CUDA IPC 或进程内张量传递，不走网络；verl 的 `ActorRolloutRefWorker`——同一个 worker 同时持有训练器与推理引擎——与 hybrid engine 的实现；
+- 共置下的权重同步：训练器与推理引擎在同一张卡上——`update_weights` 走 CUDA IPC，不走网络；verl 的 `ActorRolloutRefWorker`——同一个 worker 同时持有训练器与推理引擎的句柄——与 hybrid engine 的实现；
 - 显存碎片与 allocator：训练与推理两套 allocator 在同一块显存上交替，`expandable_segments`、mem pool 的用法与坑；
 - 共置形态的适用边界：模型多大、$$\bar L$$ 多长时切换代价开始不可忽视，何时应换分离。
 

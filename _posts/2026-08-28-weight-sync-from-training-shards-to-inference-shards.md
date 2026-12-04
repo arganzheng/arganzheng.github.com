@@ -160,6 +160,15 @@ Table: 同一层在 HF、Megatron Core、vLLM 里的三套命名
 
 所有映射都以 **HF 命名 + HF 形状**为中间语言：训练侧把自己的分片翻译成 HF 张量流，推理侧的 `load_weights()` 本来就会读 HF checkpoint、自带 HF → 内部的映射（vLLM 每个模型类里的 `stacked_params_mapping`）。于是训练侧只需要做"mcore → HF"这半程。
 
+![同一层的参数在 Megatron Core、HF、vLLM 里的名字、形状与映射](/img/in-post/weight-sync-three-naming-schemes.svg)
+
+**说明**：
+
+- 形状取 Qwen2.5-32B 的第 3 层：隐藏维 5120，40 个 q 头、8 个 query group、头宽 128，所以 `linear_qkv` 的第 0 维是 5120 + 2 × 1024 = 7168。图里都是未按 TP 切分的完整形状。
+- `linear_qkv` 的行按 query group 交错：每组 5 个 q 头、1 个 k 头、1 个 v 头，共 8 组。vLLM 的 `qkv_proj` 是 Q、K、V 三整块顺序拼接。两者形状相同、行序不同。
+- 左半段由 Megatron-Bridge 的映射表在训练侧做：拆 QKV 的是 `QKVMapping`，拆 gate / up 的是 `GatedMLPMapping`，改名的是 `AutoMapping`。
+- 右半段由 vLLM 的 `load_weights()` 在推理侧做：`stacked_params_mapping` 把 `q_proj` / `k_proj` / `v_proj` 写进 `qkv_proj` 的三段，把 `gate_proj` / `up_proj` 写进 `gate_up_proj` 的两段。
+
 ### 2. Megatron-Bridge
 
 这半程在 verl 里由 **Megatron-Bridge**（NVIDIA 维护，v0.9 起为默认）完成：每个模型家族一张映射表，每条是"一个（或一组）mcore 参数 → 一个（或一组）HF 参数"加一个转换函数：
@@ -219,6 +228,16 @@ flowchart TB
 - 通信量：训练侧 all-gather 每个参数一次，总量 = 全模型字节（每 rank 接收 $$(1 - 1/tp)$$ 份）。8B 16 GB 在 NVLink 内可忽略；671B bf16 1.34 TB 是 3 秒以上的纯 NVLink 时间，且 TP 组跨节点时走 IB 更慢。
 - 谁持有它：如果所有训练 rank 都 gather（FSDP 的 `full_tensor()` 就是这样：每个 rank 都得到完整张量），然后只有 rank 0 发送，其余 rank 的 gather 白做；如果只有 rank 0 gather，其他 rank 要把分片发给它——都是"全模型经过一个点"。
 
+![同一个权重参数的三种样子：FSDP2 的行分片、完整张量、vLLM 的列分片](/img/in-post/weight-sync-one-param-three-forms.svg)
+
+**说明**：
+
+- 例子是 Qwen2.5-32B 的 `o_proj.weight`：`[5120, 5120]`、bf16，5120 × 5120 × 2 字节 = 52.4 MB，8 等分后每片 6.55 MB。
+- FSDP2 的 `Shard(0)` 沿第 0 维切，每个训练 rank 持有连续的 640 行；vLLM 里 `o_proj` 是 `RowParallelLinear`，沿第 1 维切，每个 TP rank 要 640 列。
+- 推理 rank 6 要的 640 列（橙色）在 8 个训练 rank 手里各有一块 `[640, 640]`，没有哪个训练 rank 能单独给出，所以先 all-gather。
+- 完整张量逐个出现：`full_tensor()` 让 8 个训练 rank 各得一份，装桶发走后释放；推理 rank 收到完整张量，`load_weights()` 用 `narrow` 只拷自己那一条。
+- `q_proj` 在 vLLM 里按头切，也是第 0 维，但要和 k、v 一起装进 `qkv_proj`，同样先经过完整的 HF 张量。
+
 ### 2. FSDP 的导出
 
 verl 的 FSDP 引擎 `get_per_tensor_param()`（`verl/workers/engine/fsdp/transformer_impl.py`）：
@@ -265,7 +284,7 @@ verl 的 checkpoint engine 把传输抽象成三个接口——`send_weights`（
 
 | 后端 | 通信库 | 拓扑 | 适用 | 弹性 |
 |---|---|---|---|---|
-| naive | torch.distributed | 进程内 / 同卡 CUDA IPC | 共置同步（[《共置》](/colocated-trainer-and-rollout-engine-memory-handoff.html)） | — |
+| naive | torch.distributed | 同卡 CUDA IPC | 共置同步（[《共置》](/colocated-trainer-and-rollout-engine-memory-handoff.html)） | — |
 | nccl | NCCL | all_gather + 广播 | 分离、固定集群 | 低：换实例要重建 NCCL 组 |
 | hccl | <span class="inline-tip" data-tip="Huawei Collective Communication Library，华为昇腾的集合通信库">HCCL</span> | 同上 | Ascend | 低 |
 | nixl | NIXL（<span class="inline-tip" data-tip="Unified Communication X，统一的高性能通信框架">UCX</span> / UCCL / Mooncake 后端） | all_gather + 环形点对点 | 分离、弹性 rollout、异构硬件 | 高：环拓扑可动态调 |
@@ -293,7 +312,7 @@ flowchart TB
     end
     subgraph R["环形点对点（nixl / mooncake）"]
         direction LR
-        R0["<b>训练 rank 0</b><br/>• gather 出 bucket"]
+        R0["<b>训练 rank 0</b><br/>gather 出 bucket"]
         R1["推理 rank 1"]
         R2["推理 rank 2"]
         R3["推理 rank …"]
@@ -301,7 +320,7 @@ flowchart TB
     end
     subgraph K["CPU 中转（kimi_ckpt_engine）"]
         direction LR
-        K0["<b>训练侧</b><br/>• 先 offload 到 CPU pinned"]
+        K0["<b>训练侧</b><br/>先 offload 到 CPU pinned"]
         K1["节点 1 的一个推理 worker"]
         K2["节点 2 的一个推理 worker"]
         K3["节点内其余推理 rank"]
@@ -329,7 +348,7 @@ NCCL 与 NIXL 在 verl 的基准里打平，原因就是都被这一个出口限
 - **训练器侧 all-gather**：FSDP 的参数是分片的 DTensor，`get_per_tensor_param()` 返回一个生成器，逐参数 `.full_tensor()`——每个参数在 8 卡间 all-gather 成完整张量。全模型 66 GB 逐个流过每张卡（每卡接收其中 7/8），NVLink 450 GB/s 下约 0.15 秒的通信；生成器是懒的，同一时刻卡上只有一个参数的完整张量。
 - **CUDA IPC 分桶**：完整张量拷进一个固定大小的 bucket（`update_weights_bucket_megabytes`，默认 2048 MB），bucket 的 CUDA IPC handle 经 ZMQ 发给同一张卡上的 vLLM worker 进程；worker 用 `rebuild_ipc` 打开 handle、按 `bucket_meta` 里的 offset / shape / dtype 切出每个张量、调 `model.load_weights()` 写入自己的 TP 分片；回 ACK，训练器填下一个 bucket。
 
-![进程内权重同步：训练器与 vLLM worker](/img/in-post/colocated-trainer-rollout-weight-sync.svg)
+![同卡权重同步：训练器进程与 vLLM worker 进程](/img/in-post/colocated-trainer-rollout-weight-sync.svg)
 
 1. 训练器在卡上分配一块 bucket，把它的 CUDA IPC handle 经 ZMQ 发给同卡的 vLLM worker——只在开始时发一次。
 2. worker `rebuild_ipc(handle)` 把这块显存映射进自己的进程，回 ACK。
@@ -530,6 +549,16 @@ $$T_{mb}$$ 是一个 mini-batch 的训练时间。$$k$$ 大同步少、staleness
 
 verl 的 `CheckpointEngineManager.update_weights()` 的完整顺序：abort 全部实例 → （可选）释放 KV 池 → 建进程组 → 训练侧 `send` 与推理侧 `receive` 并行 → finalize → 恢复 KV 池 → resume 被中断的请求。中间还有 `reset_prefix_cache(reset_connector=True)`——连外挂的 KV 存储（Mooncake store 一类 connector）也要清，因为里面的 KV 是旧权重算的。
 
+![一次权重同步里推理引擎的状态（示意，不按比例）](/img/in-post/weight-sync-engine-states-during-update.svg)
+
+**说明**：
+
+1. `abort_replicas()`：每个 server 调 vLLM 的 `pause_generation(wait_for_inflight_requests=False, clear_cache=True)`。在飞请求以 `FINISHED_ABORTED` 结束，调度器进 `PAUSED_NEW`，引擎空闲后清一次 prefix cache。
+2. `release_kv_cache_replicas()` 等请求排空（vLLM 后端只做 `wait_for_requests_to_drain`），`build_process_group()` 建临时进程组。
+3. 训练侧 `send_weights` 与推理侧 `receive_weights` 并行，worker 里 `update_weights_from_ipc` 逐 bucket 调 `load_weights`。这一段权重新旧混合，调度器暂停着，没有请求用到它。
+4. 权重写完后 `clear_kv_cache()`（`reset_prefix_cache(reset_connector=True)`、`reset_mm_cache`、`reset_encoder_cache`），紧接着 `set_global_steps(global_steps)`：版本号在这里翻转。
+5. `finalize`、`resume_kv_cache_replicas()`、`resume_generation_replicas()`：调度器回到 `UNPAUSED`，排队的请求带着已生成的前缀重新 prefill。被中断过的序列，前后两段的版本记在 `min_global_steps` / `max_global_steps`。
+
 ### 2. 权重之外的权重
 
 `state_dict` 里的参数同步了，还有几样东西**不在里面**、或不由训练器产生，漏一个就是静默错误：
@@ -578,7 +607,7 @@ Table: 权重之外的权重
 | 增量 | T ≈ diff + 稀疏 gather + 固定开销，几乎不随 N 变 | 32B–235B: 12–15 s |
 | bucket | 默认 2048 MB<br/>峰值 2 bucket<br/>次数 = 2N / bucket |  |
 | 异步空转 | bubble = T_sync / (k·T_mb + T_sync) |  |
-| 同步顺序 | abort → (释放 KV) → 建组 → send ∥ receive → finalize → 恢复 KV → resume → reset_prefix_cache → set_global_steps |  |
+| 同步顺序 | abort → (释放 KV) → 建组 → send ∥ receive → reset_prefix_cache → set_global_steps → finalize → 恢复 KV → resume |  |
 
 Table: 权重同步的速查表
 

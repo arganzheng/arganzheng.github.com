@@ -151,9 +151,9 @@ $$U_{colocate} = \frac{\sum_i F_i}{n \cdot F_{peak} \cdot \sum_i T_i} = \frac{T_
 ### 3. 共置换来的
 
 - **每个阶段用满全部卡**：训练用 64 张卡的算力，生成用 64 张卡的显存放 KV。没有配比问题——不存在"一边闲着"。
-- **权重同步在卡内**：训练器与推理引擎在同一进程，新权重经 CUDA IPC 或进程内张量传递进推理引擎，不走网络（8B 一步 0.3 秒以内）。
+- **权重同步在卡内**：训练器与推理引擎是同一张卡上的两个进程，新权重经 CUDA IPC 交给推理进程，不走网络（8B 一步 0.3 秒以内）。
 - **严格 on-policy**：每一步用的样本都是当前权重生成的，算法上最干净，reward 曲线最容易解释。
-- **实现最简单**：一个进程、一组卡、控制器顺序调用；verl 的默认模式 `sync` 就是它。
+- **实现最简单**：一组卡、一组 worker、控制器顺序调用；verl 的默认模式 `sync` 就是它。
 
 ### 4. 共置付出的
 
@@ -350,7 +350,7 @@ verl v0.9 的 v1 trainer（`verl/trainer/ppo/v1/`，本版本起默认启用）�
 
 | 模式 | 形态 | rollout 实例在哪 | 权重同步 | 样本 |
 |---|---|---|---|---|
-| `sync` | 共置同步 | 与 actor 同一组进程 | naive（进程内） | 整批，严格 on-policy |
+| `sync` | 共置同步 | 与 actor 同一组进程 | naive（同卡 CUDA IPC） | 整批，严格 on-policy |
 | `colocate_async` | 共置 + 流式 + 部分 rollout | 同上 | naive | 流式缓冲，staleness ≤ 阈值 |
 | `separate_async` | 分离 + 流式 + 部分 rollout + 训练池兼职 rollout（hybrid） | 独立池（standalone），训练池上另有 hybrid | nccl / nixl / mooncake / delta | 同上 |
 
