@@ -17,7 +17,7 @@ updated: 2026-12-04
 
 九篇讲的组件都落在总纲的系列底图上：左列是一个训练作业从提交到写 checkpoint 的六步，右列是一个推理请求和一次扩容的六步。
 
-![训练作业与推理请求两条路径：各经过哪些组件，落在哪块硬件上](/img/in-post/ai-platform-engineering-two-paths.svg)
+![训练作业与推理请求两条路径：各经过哪些组件、由谁触发，落在哪块硬件上](/img/in-post/ai-platform-engineering-two-paths.svg)
 
 **说明**：
 

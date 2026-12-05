@@ -15,7 +15,7 @@ transition: slide
 
 > **一个 GPU 集群如何被切分、调度和喂饱？一个训好的模型如何变成一个可运维的服务？**
 
-![训练作业与推理请求两条路径：各经过哪些组件，落在哪块硬件上](/img/in-post/ai-platform-engineering-two-paths.svg){: style="max-height: 380px"}
+![训练作业与推理请求两条路径：各经过哪些组件、由谁触发，落在哪块硬件上](/img/in-post/ai-platform-engineering-two-paths.svg){: style="max-height: 380px"}
 
 <aside class="notes" markdown="1">
 总纲的核心问题。底图：左列一个训练作业（4 Pod × 8 卡）从提交到写 checkpoint 的六步，右列一个推理请求与一次扩容的六步；下面是共用的存储，最底下是读两层指标的可观测与成本。点击图可放大。

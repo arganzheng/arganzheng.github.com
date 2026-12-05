@@ -131,13 +131,13 @@ Kubernetes 的核心假设是：工作负载是长驻的、无状态的、单 Po
 
 平台上跑着两样东西：训练作业和推理请求。它们经过的组件不同，最后落在同一组 GPU 上。系列里的每一篇，讲的都是这两条路上的某一段。
 
-![训练作业与推理请求两条路径：各经过哪些组件，落在哪块硬件上](/img/in-post/ai-platform-engineering-two-paths.svg)
+![训练作业与推理请求两条路径：各经过哪些组件、由谁触发，落在哪块硬件上](/img/in-post/ai-platform-engineering-two-paths.svg)
 
 | 图上编号 | 发生了什么 | 哪一篇讲 |
 |---|---|---|
 | 训练 1 | 用户提交 `TrainJob`，它的 Workload 进 `ClusterQueue` 排队 | [《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html) |
-| 训练 2 | 4 个 Pod 凑齐才放行，绑定到同一组交换机下的 4 台节点 | ^^ |
-| 训练 3 | 节点组件把东西放进容器：device plugin / DRA 给 8 张卡，Multus 与 RDMA device plugin 给第二张网卡，CSI 挂卷 | [《容器里的 GPU》](/gpu-in-containers-driver-cuda-device-plugin.html)<br/>[《RDMA 进容器》](/rdma-networking-in-containers.html)<br/>[《存储与 checkpoint I/O》](/storage-and-checkpoint-io.html) |
+| 训练 2 | 4 个 Pod 凑齐才放行，调度器把它们绑定到同一组交换机下的 4 台节点（写 Pod 的 `spec.nodeName`） | ^^ |
+| 训练 3 | 每台节点上的 kubelet 发现绑到本机的 Pod，依次调用：GPU device plugin / DRA 分 8 张卡，RDMA device plugin 分 RDMA 网卡，CSI 挂卷；再经 CRI 让 containerd 建沙箱（这时 Multus 把第二张网卡接进来）、建容器 | [《容器里的 GPU》](/gpu-in-containers-driver-cuda-device-plugin.html)<br/>[《RDMA 进容器》](/rdma-networking-in-containers.html)<br/>[《存储与 checkpoint I/O》](/storage-and-checkpoint-io.html) |
 | 训练 4 | 32 个 rank 各占一张整卡计算；容器里的 CUDA Runtime 要与宿主机驱动兼容 | [《容器里的 GPU》](/gpu-in-containers-driver-cuda-device-plugin.html) |
 | 训练 5 | rank 之间的 all_reduce 经 RDMA 网卡到另外 3 台节点 | [《RDMA 进容器》](/rdma-networking-in-containers.html) |
 | 训练 6 | 周期性地把训练状态写成 checkpoint | [《存储与 checkpoint I/O》](/storage-and-checkpoint-io.html) |
@@ -149,8 +149,8 @@ Table: 训练作业的六步与对应的篇
 | 推理 1 | 请求带着租户身份和模型名到网关 | [《模型网关与多租户》](/model-gateway-multi-tenancy-and-quota.html) |
 | 推理 2 | 认证层扣这个租户的 token 配额，EPP 按 KV cache 命中与排队长度选一个副本 | ^^ |
 | 推理 3 | 副本在 GPU 上做 prefill 与 decode；这块 GPU 可以是整卡，也可以是一张卡切出来的一份 | [《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html)<br/>[《GPU 共享与切分》](/gpu-sharing-and-partitioning-mig-mps-hami.html) |
-| 推理 4 | KEDA 读引擎指标，副本不够时由控制器再生成一个 Pod | [《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html) |
-| 推理 5 | 新 Pod 落到节点上，节点组件把卡放进容器 | [《容器里的 GPU》](/gpu-in-containers-driver-cuda-device-plugin.html) |
+| 推理 4 | KEDA 读引擎指标，副本不够时由控制器再生成一个 Pod，调度器把它绑定到一台节点 | [《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html) |
+| 推理 5 | 那台节点上的 kubelet 发现这个 Pod，调用 device plugin / DRA（或 HAMi）分一张整卡或切出来的一份，CSI 挂权重卷，再让 containerd 建容器 | [《容器里的 GPU》](/gpu-in-containers-driver-cuda-device-plugin.html) |
 | 推理 6 | 新副本从存储加载模型权重，加载完才能接流量 | [《存储与 checkpoint I/O》](/storage-and-checkpoint-io.html)<br/>[《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html) |
 
 Table: 推理请求与一次扩容的六步与对应的篇
