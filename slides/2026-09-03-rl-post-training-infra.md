@@ -103,21 +103,21 @@ t0 推理引擎先 prefill 再 decode，直到最后一条回答结束；t1 打�
 
 <!-- v -->
 
-### 单控制器与 worker 组
+### 编程模型：单控制器与 worker 组
 
 **控制器只写算法，换形态只改 worker 组到资源池的映射**
 
 | 层 | 是什么 | 只有它要改的时候 |
 |---|---|---|
-| 控制器 | driver 进程，`_step_once` 写一步的数据流 | 换算法（PPO → GRPO） |
+| 控制器 | driver 进程，`_step_once` 写一步的作业流 | 换算法（PPO → GRPO） |
 | worker 组 | `RayWorkerGroup`，组内 SPMD | 换并行配置 |
 | 资源池 | `RayResourcePool`（Ray placement group） | 换形态（共置 / 分离） |
 
 代价两个：数据经过控制器、每次调用是一个同步点
 
 <aside class="notes" markdown="1">
-原文 /rl-step-anatomy-rollout-reward-train.html#四编程模型单控制器与-worker-组。
-HybridFlow：多控制器（每个 GPU 进程跑同一份 SPMD 代码、靠 rank 判断角色）在 RL 里每加一个角色、换一种算法都要重写 rank 逻辑；单控制器把算法的数据流放在 driver 里，每个作业的分布式计算留在各自的 worker 组里。对组的一次调用由 `@register(dispatch_mode=...)` 展开：`ONE_TO_ALL` 广播、`DP_COMPUTE` 按数据并行切再收回、`RANK_ZERO` 只发一个 rank。共置是 `create_colocated_worker_cls` 把 actor、rollout、ref 合进同一组进程；分离是给 rollout 单开一个池。两个代价由下一篇的样本通路处理：TransferQueue 让调用里只传键与标签，server 模式让生成常驻。
+原文 /rl-step-anatomy-rollout-reward-train.html#三编程模型单控制器与-worker-组。
+HybridFlow：多控制器（每个 GPU 进程跑同一份 SPMD 代码、靠 rank 判断角色）在 RL 里每加一个角色、换一种算法都要重写 rank 逻辑；单控制器把作业流放在 driver 里，每个作业的分布式计算留在各自的 worker 组里。对组的一次调用由 `@register(dispatch_mode=...)` 展开：`ONE_TO_ALL` 广播、`DP_COMPUTE` 按数据并行切再收回、`RANK_ZERO` 只发一个 rank。共置是 `create_colocated_worker_cls` 把 actor、rollout、ref 合进同一组进程；分离是给 rollout 单开一个池。两个代价由下一篇的样本通路处理：TransferQueue 让调用里只传键与标签，server 模式让生成常驻。
 </aside>
 
 ---

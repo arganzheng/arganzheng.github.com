@@ -142,8 +142,8 @@ Table: verl 里的十三类对象：住在哪个进程、谁创建、活多久�
 
 | 章 | 内容 | 对应前文 |
 |---|---|---|
-| 二 | 入口：配置到 trainer | [《一步 RL 的结构》](/rl-step-anatomy-rollout-reward-train.html#四编程模型单控制器与-worker-组)的编程模型 |
-| 三 | 单控制器：`RayWorkerGroup` 与 `@register` | [《一步 RL 的结构》](/rl-step-anatomy-rollout-reward-train.html#四编程模型单控制器与-worker-组) |
+| 二 | 入口：配置到 trainer | [《一步 RL 的结构》](/rl-step-anatomy-rollout-reward-train.html#三编程模型单控制器与-worker-组)的编程模型 |
+| 三 | 单控制器：`RayWorkerGroup` 与 `@register` | [《一步 RL 的结构》](/rl-step-anatomy-rollout-reward-train.html#三编程模型单控制器与-worker-组) |
 | 四 | 资源池与共置：worker 怎样落到卡上 | [《系统形态》](/rl-system-topologies-colocate-disaggregate-async.html)、[《共置》](/colocated-trainer-and-rollout-engine-memory-handoff.html) |
 | 五 | hybrid worker：`ActorRolloutRefWorker` 与 model engine | [《共置》](/colocated-trainer-and-rollout-engine-memory-handoff.html) |
 | 六 | rollout server：实例、负载均衡、sleep / wake | [《共置》](/colocated-trainer-and-rollout-engine-memory-handoff.html)、[《Agentic rollout》](/agentic-rollout-multi-turn-tools-sandboxes-and-environment-services.html) |
@@ -201,7 +201,7 @@ main_ppo.main(config)
 
 ### 1. 三个类
 
-`verl/single_controller/` 只有几个文件，是 HybridFlow 编程模型（[《一步 RL 的结构》](/rl-step-anatomy-rollout-reward-train.html#四编程模型单控制器与-worker-组)）的全部实现：
+`verl/single_controller/` 只有几个文件，是 HybridFlow 编程模型（[《一步 RL 的结构》](/rl-step-anatomy-rollout-reward-train.html#三编程模型单控制器与-worker-组)）的全部实现：
 
 | 文件 | 内容 |
 |---|---|
@@ -342,7 +342,7 @@ ActorRolloutRefWorker（verl/workers/engine_workers.py）        —— 角色�
 
 Table: @register 方法的分发方式与前八篇的对应
 
-「分发」一列的 `ONE_TO_ALL`、`nd_compute` 是[《一步 RL 的结构》](/rl-step-anatomy-rollout-reward-train.html#四编程模型单控制器与-worker-组)里单控制器的分发方式；`data` 参数在 v1 里是 `KVBatchMeta`，张量由 worker 按键自取。
+「分发」一列的 `ONE_TO_ALL`、`nd_compute` 是[《一步 RL 的结构》](/rl-step-anatomy-rollout-reward-train.html#三编程模型单控制器与-worker-组)里单控制器的分发方式；`data` 参数在 v1 里是 `KVBatchMeta`，张量由 worker 按键自取。
 
 ### 4. 引擎的边界
 
