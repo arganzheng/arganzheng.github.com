@@ -134,8 +134,37 @@ HybridFlow：多控制器（每个 GPU 进程跑同一份 SPMD 代码、靠 rank
 
 <aside class="notes" markdown="1">
 原文 /rl-sample-path-transferqueue-and-replay-buffer.html。
-这一篇处理单控制器的两个代价。数据经过控制器：样本以键值存在 TransferQueue，调用里只传 `KVBatchMeta`（键与标签），键是 `{uid}_{session_id}_{index}`；`ReplayBuffer` 以 GRPO 组为单位取样，组状态 pending → running → finished / failure。driver 只读回结果列，用来改名、算优势和指标；模型输入由 worker 自己取。每次调用是一个同步点：rollout 做成 server 模式，推理引擎常驻，样本完成一条进一条，这是异步形态的前提；三种 trainer 模式共用同一条样本通路。
+这一篇处理单控制器的两个代价。数据经过控制器：样本以键值存在 TransferQueue，调用里只传 `KVBatchMeta`（键与标签），键是 `{uid}_{session_id}_{index}`；`ReplayBuffer` 以 GRPO 组为单位取样，组状态 pending → running → finished / failure。driver 只读回结果列，用来改名、算优势和指标；模型输入由 worker 自己取。每次调用是一个同步点：rollout 做成 server 模式，driver 提交即返回、等待挪到 ReplayBuffer.sample，agent loop 经 Ray actor 调用请求推理服务，推理引擎常驻，样本完成一条进一条，这是异步形态的前提；三种 trainer 模式共用同一条样本通路。
 8B 推理场景：8192 条 × 8K token，每条 token id 32 KB；同步 ① 字节少（几百 MB 到几 GB），但它是控制流的同步点——两道同步的墙里的第一道。
+</aside>
+
+<!-- v -->
+
+### 旧通路与 v1：一步经过 driver 的字节
+
+**字节只少一半多，变化在模型输入不经过 driver、生成不必整批收回**
+
+| | 旧通路（`RayPPOTrainer`） | v1（TransferQueue） |
+|---|---|---|
+| 调用里带什么 | 整批 `TensorDict` | `KVBatchMeta`（键与标签） |
+| 一步经过 driver | 约 14 GB | 约 6 GB，只有结果列 |
+| 走哪条路 | Ray 对象存储 | ZMQ 直连存储单元 |
+| 生成 | 整批写完才返回 | 完成一条写一条 |
+
+<aside class="notes" markdown="1">
+原文 /rl-sample-path-transferqueue-and-replay-buffer.html#三张量不随调用走transferqueue。
+8B 推理场景估算：旧通路生成收回整批约 3.1 GB，old logprob、ref、更新三次调用各发出整批约 3 GB 起，再收回结果列；v1 里 driver 只读回、写回 logprob、mask、优势等结果列。存储单元一步的样本写入时约 3.1 GB、步末约 4.7 GB，默认最多 10 万条（约 11 步）。
+</aside>
+
+<!-- v -->
+
+### 一条 prompt 在 server 模式下的一程
+
+![一条 prompt 在 server 模式下的一程：driver 提交即返回，G 个 session 各自请求推理服务、各自写进 TransferQueue](/img/in-post/rl-sample-path-one-prompt-server-mode.svg){: style="max-height: 440px"}
+
+<aside class="notes" markdown="1">
+原文 /rl-sample-path-transferqueue-and-replay-buffer.html#五从一次调用到常驻服务rollout-的-server-模式。
+① driver 写 pending；② 派出任务，调用立即返回；③ AgentLoopWorkerTQ 写 running，起 G 个 session；④ 每个 session 结束写一个轨迹键；⑤ G 个都结束写 finished（有一个出错写 failure）；⑥ ReplayBuffer.sample 每 2 秒读标签，读到 finished 取走。请求是对 vLLMHttpServer 的 Ray actor 调用，不走 HTTP。
 </aside>
 
 ---

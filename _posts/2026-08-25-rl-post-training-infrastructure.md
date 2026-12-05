@@ -250,10 +250,11 @@ Table: 一个 RL 作业跑起来后，一组 GPU 与它周边住着的九样东�
 这一篇会覆盖：
 
 - 一条样本的字段与字节数：token id、推理引擎算的 $$\log \pi_{old}$$、reward、长度与结束原因，以及训练前几次前向往上添的列，8192 条 × 8K token 合计多少；
+- 旧通路对照：verl 的旧 trainer 把整批张量作为调用的参数和返回值，一步经过 driver 约 14 GB；
 - TransferQueue：样本以键值存进存储单元，控制器调用 worker 组时只传键与标签，张量由各 worker 按键自取；一步里谁读写哪一列；
-- ReplayBuffer 按组取样：同一个 prompt 的 $$G$$ 条回答怎样作为一组进入训练，为什么样本通路不区分形态；
-- rollout 的 server 模式：推理引擎作为独立服务启动，生成请求经 HTTP 进出，样本完成一条进一条；
-- 同步 ① 的账：字节多少、走哪里，它贵在等最后一条回答。
+- ReplayBuffer 按组取样：两种键上存什么，一个组的状态由谁改，同一个 prompt 的 $$G$$ 条回答怎样作为一组进入训练，为什么样本通路不区分形态；
+- rollout 的 server 模式：推理引擎作为独立服务常驻，driver 提交 prompt 后立即返回，agent loop 经负载均衡器以 Ray actor 调用请求推理服务，样本完成一条进一条；driver 的等待挪到取样上；
+- 同步 ① 的账：字节多少、走哪里，它贵在等最后一条回答；TransferQueue 要放多少主机内存。
 
 核心问题是：
 
@@ -388,7 +389,7 @@ Table: 一个 RL 作业跑起来后，一组 GPU 与它周边住着的九样东�
 
 - **控制流**：`verl/trainer/ppo/` 的单控制器训练循环——v1 统一 trainer 下 `sync` / `colocate_async` / `separate_async` 共享一套控制流、replay buffer 与指标；从 `main_ppo` 的入口读到一步里 generate → reward → old logprob / ref → advantage → update 的每个阶段各由哪个 worker 组执行、数据以什么形态（tensordict）在控制器与 worker 之间搬运；
 - **worker 组织**：`verl/single_controller/` 的 `RayWorkerGroup` 与 `@register` 分发装饰器（单控制器怎样把一次调用广播到一组 SPMD 进程并收回结果）；`verl/workers/` 的角色（actor / rollout / ref / critic / RM）与 model engine 抽象（FSDP、Megatron、VeOmni 后端在同一个 `TrainingWorker` 接口后面）；Ray 的资源池与 placement group 怎样表达共置与分离；
-- **rollout 的接入**：server 模式——vLLM / SGLang 作为独立服务启动，agent loop 与 reward 通过 HTTP 调它；`sleep` / `wake_up` 在哪里被调用、CUDA graph 与 KV 池的重建发生在哪一步；
+- **rollout 的接入**：server 模式——vLLM / SGLang 作为独立服务启动，agent loop 经 Ray actor 调用它的 `generate`（OpenAI 兼容的 HTTP 接口也起着）；`sleep` / `wake_up` 在哪里被调用、CUDA graph 与 KV 池的重建发生在哪一步；
 - **权重同步**：checkpoint engine 的三条路（NCCL 广播、NIXL / Mooncake、`delta_sharded`）在代码里怎样被选择、分桶与流水在哪一层、量化传输的 scale 在哪算；Megatron-Bridge 的参数名映射怎样被调用；
 - **样本通路与异步**：replay buffer 的入队 / 淘汰 / 取 batch、staleness 的 `drop` / `wait`、流式 dataloader、异步 checkpoint 恢复——[《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)的机制各落在哪个类；
 - **agent loop**：多轮 rollout 的循环、工具调用的解析、continuous token 的边界处理、uni-agent 网关的会话；

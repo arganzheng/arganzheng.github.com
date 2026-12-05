@@ -118,7 +118,9 @@ Table: 本文的章节安排
 - 键 `{uid}_{session_id}_{index}`；调用里只传 `KVBatchMeta`（键与标签）。
 - 组状态 `pending → running → finished / failure`；`ReplayBuffer` 以 GRPO 组为单位取样。
 - driver 只读回结果列（改名、优势、指标），模型输入由 worker 自己取。
-- server 模式：推理引擎常驻，agent loop 经 HTTP 提交请求，样本完成一条进一条 TransferQueue。
+- server 模式：推理引擎常驻，driver 提交即返回，agent loop 经 Ray actor 调用（不是 HTTP）请求推理服务，样本完成一条进一条 TransferQueue；driver 的等待在 `ReplayBuffer.sample`。
+- 旧通路（`RayPPOTrainer`）一步经过 driver 约 14 GB，走 Ray 对象存储；v1 约 6 GB 结果列，走 ZMQ，模型输入不经过 driver。
+- TransferQueue 一步的样本：写入时约 3.1 GB，步末约 4.7 GB；默认最多 10 万条，约 11 步。
 
 **常见误解**："样本张量随调用在控制器与 worker 之间来回"——调用里只有键与标签，张量留在存储单元里，谁用谁取。另一个："同步 ① 字节少，所以不重要"——它是控制流的同步点，是一步里的第一道墙。
 
