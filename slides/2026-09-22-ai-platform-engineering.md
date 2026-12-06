@@ -107,6 +107,25 @@ flowchart LR
 <!-- v -->
 
 
+### 九个问题：出在哪一步，填在哪一层
+
+| 现象 | 出在哪一步 | 填在哪一层 |
+|---|---|---|
+| GPU Pod 一直 Pending | 第一个 GPU Pod | 设备层：device plugin |
+| 4 个 Pod 只调上 3 个 | 训练：调度 | 调度层：gang、队列、配额 |
+| all-reduce 慢了一个数量级 | 训练：运行 | 网络层：第二张网卡 + RDMA |
+| checkpoint 写不完、GPU 等数据 | 训练：运行 | 存储层：按突发写与 IOPS 选型 |
+| 一个进程挂掉，32 张卡一起停 | 训练：出错 | 调度层：组级重启、按 checkpoint 抢占 |
+| 80 GB 的卡跑 7B，60 GB 空着 | 推理：部署 | 切分层：MIG / 时间片 / HAMi |
+| HPA 盯着 CPU，扩容总是晚 | 推理：扩缩 | Serving 层：引擎指标 + 提前扩 |
+| 排到满的副本、升级切断回复 | 推理：接流量与升级 | Serving 层 + 网关层：LWS、EPP |
+| 说不清谁用了多少 | 结算 | 可观测与成本：DCGM + OpenCost |
+
+表：九个问题出在哪一步、填在哪一层
+
+<!-- v -->
+
+
 ### 组件装在哪、属于哪一层
 
 ![平台机制全局图：组件装在哪、属于哪一层](/img/in-post/ai-platform-engine-requirements-and-architecture-two-layers.svg){: style="max-height: 480px"}
