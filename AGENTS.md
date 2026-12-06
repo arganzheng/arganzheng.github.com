@@ -61,7 +61,7 @@ Writing:
   `表：…` in a paragraph right after the table. Never hand-write the number.
 - Figures are Mermaid or hand-written SVG, not ASCII art.
 - A post cites only software versions released before its front-matter date, pinned to an
-  explicit tag; source is cited as path + function / class name, never line numbers. No invented
+  explicit tag. Source code: 有助于理解的源码要补上，对文章内容没有帮助、只会增加读者负担的删除。 No invented
   output, no revision history in the prose (「旧文章…」, 「本文原来…」).
 - No AI / lecturer phrasing (list in `writing.md`). Headings name their subject.
 - Pointers to other posts are `[《标题》](url)`, never 「第四篇」 or a chapter coordinate.

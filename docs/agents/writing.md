@@ -315,8 +315,7 @@ Series members / dates / pinned checkouts: `docs/agents/series.md`.
 
 ## Source citations
 
-- Cite source as path + function / class name (crate / package / module name), never line
-  numbers.
+- 有助于理解的源码要补上，对文章内容没有帮助、只会增加读者负担的删除。
 - Do not `cd` into a checkout that ships its own AGENTS.md (`/Users/argan/Code/codex`,
   `/Users/argan/Code/deepseek-harness`, and the ones in the version-rule block): its rules leak
   into the session.
