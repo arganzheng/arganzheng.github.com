@@ -17,6 +17,11 @@ Series members / dates / pinned checkouts: `docs/agents/series.md`.
   overview material there: no 「本文的读者与读法」, no 「语言标准与版本基线」.
 - A heading names its subject (「它在一层里占了三分之二」 → 「FFN 占一层参数的三分之二」).
 - A chapter too thin to stand alone becomes a subsection of its neighbour.
+- Alternatives are 方案一 / 方案二 / …, each stating what it solves and what it does not; never
+  「近似」.
+- A chapter's 小结 is its own last subsection (`### N. 小结`), never a bold line inside another.
+- No 「源码与字段」 `<details>` folds: what explains a figure, a field the reader writes, how to
+  configure a component or how a mechanism works goes in the main text.
 - 配套代码: the lab path appears once, in a 「配套代码」 paragraph after 本文小结, nowhere earlier.
 - Hardware honesty: each map's 配套代码 section (and the labs README) states what runs on a
   laptop CPU / MPS and what truly needs an NVIDIA card (05 CUDA, 06 NCCL) or many cards (07,

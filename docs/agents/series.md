@@ -304,37 +304,11 @@ Only what the repo does not show. Series are named by key.
 - Ownership: the PD request sequence and the EPP plugin chain live in 08, 07 keeps deployment
   shapes and a one-line definition of InferencePool / EPP; 推理侧的权重分发 lives in 06 and 07
   links to it.
-- Body posts 02–09 are organised **by problem, not by mechanism** (reference: 02
-  `gpu-in-containers-driver-cuda-device-plugin`). Not for 00 (primer), the overview, the recap,
-  or 01: 01 is the requirements inventory (what training and inference engines need → which
-  needs native Kubernetes cannot meet → which layer and component fills each, linking to the
-  post that explains it); it does not explain mechanisms or give 怎么查、怎么修.
-  - Intro: the symptoms the reader hits + the core question `[^q0]`…
-  - `## 一、总览`: the problems in the order a reader meets them (lifecycle / occurrence order,
-    never bent to fit the mechanism order), each a bold question with its own q-footnote; one
-    figure placing them on that lifecycle (stages + symptoms, no mechanism names); what the
-    platform / baseline lacks, per symptom; 章节安排 table 章 | 问题 | 在这一章出场的机制 |
-    副作用与应对. Write problems out, never 「问题 3」.
-  - One chapter per problem, heading 「<symptom or question>：<mechanisms>」. It opens with
-    **现象** / **原因** / **做法** / **例子** and introduces only the mechanisms this problem
-    needs, in concept-dependency order. A mechanism is explained where it is first needed;
-    later chapters link back and add only the new facet. Keep forward references to one clause.
-  - Each problem chapter ends with 怎么查、怎么修, the side effects its mechanisms bring and
-    their remedies, then its own last subsection `### N. 小结`, never a bold line under the
-    side-effects subsection. No separate 代价与边界 chapter.
-  - Alternatives are 方案一 / 方案二 / …, each stating what it solves and what it does not;
-    never 「近似」. Present them in the order the industry adopted them, then the limits that
-    led to the next one (a dated evolution table when versions are checkable).
-  - Keep a chapter to about six `###`; one mechanism's internals go under one `###` as
-    `#### N.1 …` subsections.
-  - A cross-cutting side effect (e.g. too many node components → an Operator) gets its own
-    chapter after the problem chapters.
-  - `## 回顾`: the end-to-end figure (each step names its symptom and chapter), a 问题、机制与代价
-    table, 什么场景不该用. Then 实践 / 实践建议 → 本文小结 → 自测 → footnotes.
-  - No 「源码与字段」 folds in the body. Anything that explains a figure, a field the reader
-    writes (CR / YAML / config), how to configure a component, or how a mechanism is
-    implemented goes in the main text, merged with the prose around it. Bare source paths and
-    function names go only in the 「本篇涉及的源码与 CRD 位置」 table after 本文小结.
+- 01 is the requirements inventory (what training and inference engines need → which needs
+  native Kubernetes cannot meet → which layer and component fills each, linking to the post
+  that explains it); it does not explain mechanisms or give 怎么查、怎么修.
+- No fixed chapter template for 02–09: each post keeps the narrative that suits it (03 goes
+  from no isolation to hardware partitioning). Do not restructure a post to match another.
 - 05 carries `redirect_from` / `comments_path` for `/rdma-networking-storage-and-checkpoint-io.html`.
 - If posts move again, sync the overview (base map, two step tables, ordered list, 分章导读,
   实践线, 源码表, 章节目录, q-footnotes), the recap, the deck.
