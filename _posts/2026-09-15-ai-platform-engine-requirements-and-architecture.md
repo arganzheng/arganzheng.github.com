@@ -21,7 +21,7 @@ updated: 2026-12-06
 
 本篇的核心问题：
 
-> **一个 4 节点 32 卡的训练任务和一个 TP=2、副本数动态变化的推理服务，各自对平台提出的需求列成一张表，哪几条是原生 Kubernetes 满足不了的？[^q0]**
+> **一个 4 节点 32 卡的训练任务和一个 [TP](# "tip: Tensor Parallelism，张量并行：把每一层的矩阵切到多张卡上一起算。TP=2 就是每层切到 2 张卡上。")=2、副本数动态变化的推理服务，各自对平台提出的需求列成一张表，哪几条是原生 Kubernetes 满足不了的？[^q0]**
 
 全文的版本锚点：Kubernetes v1.37.0；引擎侧只引用 PyTorch 2.13.0 的 `torchrun` 环境变量与 rendezvous 语义、vLLM v0.28.0 的指标名、启动参数与进程结构，NCCL 2.28.9 判断两个进程是否同机的逻辑，不进入任何引擎内部实现。平台组件的版本随[组件全景表](#4-组件全景表)逐一标注，全部发布于本文日期之前。
 
@@ -32,9 +32,9 @@ updated: 2026-12-06
 全文围绕两个具体负载：
 
 - **训练任务**：一个 70B 级模型的预训练，4 台 8 卡节点，节点内 [TP](# "tip: Tensor Parallelism，张量并行：把每一层的矩阵切到多张卡上一起算，每层都要在卡之间交换中间结果，所以要放在 NVLink 相连的卡上。")=8、节点间 [DP](# "tip: Data Parallelism，数据并行：每份模型副本处理不同的数据，每一步结束时用 all-reduce 把各副本的梯度求平均。")=4，共 32 张卡；每 30 分钟写一次 checkpoint；所属团队配额 32 卡，另一团队也是 32 卡，共用一个 64 卡池。
-- **推理服务**：一个 30B 级模型，bf16 权重约 60 GB，TP=2 放在两张 80 GB 卡上；白天 6 个副本、夜间 1 个；同一模型名下要灰度一个 FP8 版本；两个租户各有每分钟 token 配额。
+- **推理服务**：一个 30B 级模型，bf16（bfloat16，16 位浮点，每个参数 2 字节）权重约 60 GB，TP=2 放在两张 80 GB 卡上；白天 6 个副本、夜间 1 个；同一模型名下要灰度一个 FP8（8 位浮点，权重体积减半）版本；两个租户各有每分钟 token 配额。
 
-训练框架对平台的要求可以压缩成一句话：给它 $$W$$ 个进程，每个进程一张卡，让它们**同时**起来、能互相找到、之间有高带宽网络，再给它一个能周期性写几百 GB 的地方，然后别打断它。推理引擎的要求是：给它一张（或几张）显存够放权重加 KV cache 的卡，让它把权重加载完再接流量，副本多少按**它内部的**队列长度来定，请求别用轮询发给同一副本。
+训练框架对平台的要求可以压缩成一句话：给它 $$W$$ 个进程，每个进程一张卡，让它们**同时**起来、能互相找到、之间有高带宽网络，再给它一个能周期性写几百 GB 的地方，然后别打断它。推理引擎的要求是：给它一张（或几张）显存够放权重加 [KV cache](# "tip: 推理时为每个在处理的 token 缓存的 key / value 向量，生成下一个 token 时直接复用，不用重算。随并发和上下文长度增长。") 的卡，让它把权重加载完再接流量，副本多少按**它内部的**队列长度来定，请求别用轮询发给同一副本。
 
 ### 2. 九个问题
 
@@ -71,7 +71,7 @@ flowchart LR
 1. **GPU Pod 为什么一直 Pending——调度器眼里的 GPU 是什么？**[^q1] 三张卡在宿主机上看得见，调度器说 `Insufficient nvidia.com/gpu`。
 2. **4 个 Pod 为什么只调上 3 个，还占着 24 张卡不放？**[^q2] 两个这样的训练任务共用一个池子，可以互相卡死。
 3. **多机训练的 all-reduce 为什么慢了一个数量级？**[^q3] NCCL 没有报错，只是悄悄走了 TCP。
-4. **checkpoint 为什么写不完，GPU 为什么在等数据？**[^q4] PVC 挂上了，带宽不够。
+4. **checkpoint 为什么写不完，GPU 为什么在等数据？**[^q4] [PVC](# "tip: PersistentVolumeClaim：Pod 申请存储卷的 K8s 对象，由 CSI 插件把对应的卷挂进 Pod。") 挂上了，带宽不够。
 5. **一个进程挂掉，为什么 32 张卡一起停？**[^q5] Kubernetes 只会重启挂掉的那一个 Pod。
 6. **一张 80 GB 的卡跑 7B 模型，剩下的 60 GB 为什么没人能用？**[^q6] 显存不能像 CPU 那样超卖。
 7. **HPA 为什么盯着 CPU 不扩容，扩了又为什么总是晚？**[^q7] 负载信号在引擎里，一个副本就绪要几分钟。
@@ -142,22 +142,15 @@ device plugin 和 kubelet 之间是两个 gRPC 调用：`ListAndWatch` 把设备
 
 Pod 侧也只能说"要 2 个"，不能说"要 2 个有 NVLink 直连的"或"要 1 个显存 ≥ 40 GB 的"。它也不能共享：一个设备 ID 只能分配给一个容器。
 
-<details markdown="1"><summary>源码与字段：调度器的 Fits 与 device plugin 接口</summary>
-
-- Kubernetes v1.37.0 `pkg/scheduler/framework/plugins/noderesources/fit.go`：`Fits()`、`fitsRequest()`，不足时返回 `InsufficientResource`，`Reason` 为 `Insufficient <资源名>`。
-- Kubernetes v1.37.0 `staging/src/k8s.io/kubelet/pkg/apis/deviceplugin/v1beta1/api.proto`：`ListAndWatch`、`GetPreferredAllocation`、`Allocate` 等 rpc。
-- kubelet 侧 `pkg/kubelet/cm/devicemanager/manager.go` 的 `ManagerImpl` 维护每个资源名的设备集合与已分配映射（`Allocate()`、`GetCapacity()`）。
-- DRA：`staging/src/k8s.io/api/resource/v1/types.go` 的 `ResourceSlice`、`ResourceClaim`、`ResourceClaimTemplate`、`DeviceClass`。
-
-</details>
-
 ### 3. 怎么查、怎么修，以及副作用
 
 - **怎么查**：`kubectl get nodes -o custom-columns='NAME:.metadata.name,GPU:.status.allocatable.nvidia\.com/gpu'`，GPU 列为 `<none>` 就是没有组件上报。完整的复现与事件逐行解读在[「实践」](#十三实践mini-platformcluster-与-probes)一章。
 - **怎么修**：装 device plugin。生产集群通常用 GPU Operator 把驱动、[Container Toolkit](# "tip: NVIDIA 的容器工具集：创建容器时把分到的 GPU 设备文件和宿主机上的驱动库挂进容器。") 和 device plugin 一起装到每台节点（[《容器里的 GPU》](/gpu-in-containers-driver-cuda-device-plugin.html)）。
 - **副作用**：装上之后 GPU 在 Kubernetes 里仍是一个**不透明的整数**。要区分型号只能靠节点标签加 `nodeSelector`，前提是节点内的卡同构；要按显存、拓扑选卡，得换成 [DRA](# "tip: Dynamic Resource Allocation，动态资源分配：驱动把每个设备的属性发布成 ResourceSlice 对象，Pod 用 ResourceClaim 里的表达式按属性选设备。")（`resource.k8s.io/v1`）；要让多个 Pod 用同一张卡，得靠切分（第七章）。
 
-**小结**：Pending 是因为没人告诉 kubelet 节点上有 GPU；device plugin 装上后能调度了，但调度器只会做整数减法。这是两条负载都要先过的一关，所以[《容器里的 GPU》](/gpu-in-containers-driver-cuda-device-plugin.html)是两条阅读路径共同的第一站。
+### 4. 小结
+
+Pending 是因为没人告诉 kubelet 节点上有 GPU；device plugin 装上后能调度了，但调度器只会做整数减法。这是两条负载都要先过的一关，所以[《容器里的 GPU》](/gpu-in-containers-driver-cuda-device-plugin.html)是两条阅读路径共同的第一站。
 
 ## 三、4 个 Pod 只调上 3 个：训练是一组进程，调度器一个一个放
 
@@ -175,7 +168,7 @@ Pod 侧也只能说"要 2 个"，不能说"要 2 个有 NVLink 直连的"或"要
 
 ![torchrun 在 4 个节点上起的进程组](/img/in-post/ai-platform-engine-requirements-and-architecture-torchrun-process-group.svg)
 
-rendezvous 是"$$W$$ 个进程如何互相找到并达成一致编号"的协议。所有节点的 agent 连到同一个 endpoint、报同一个任务 ID，等到参与者数量达到 `--nnodes`，关闭这一轮 rendezvous，给每个节点分配编号。之后每个 agent 为它的 worker 注入一组环境变量，平台关心的是这五个：
+rendezvous 是"$$W$$ 个进程如何互相找到并达成一致编号"的协议。`torchrun` 用三个参数定位它：`--rdzv-backend`（推荐 `c10d`，即 PyTorch 自带的 TCP store）、`--rdzv-endpoint`（store 所在的地址与端口）、`--rdzv-id`（本任务的唯一 ID）。所有节点的 agent 连到同一个 endpoint、报同一个任务 ID，等到参与者数量达到 `--nnodes`，关闭这一轮 rendezvous，给每个节点分配编号。之后每个 agent 为它的 worker 注入一组环境变量，平台关心的是这五个：
 
 - **MASTER_ADDR**：RANK 0 所在节点的地址；进程组用它初始化 c10d TCP store（后续 NCCL 的通信也从这个 store 起步）
 - **MASTER_PORT**：MASTER_ADDR 上的端口
@@ -183,19 +176,11 @@ rendezvous 是"$$W$$ 个进程如何互相找到并达成一致编号"的协议�
 - **RANK**：本进程在 0..W-1 中的全局编号
 - **LOCAL_RANK**：本进程在本节点上的编号（0..nproc_per_node-1），代码里 `device_ids=[int(os.environ["LOCAL_RANK"])]`
 
-这五个变量是训练框架与平台之间**最窄的接口**。任何把训练任务搬进 Kubernetes 的方案——Kubeflow Trainer 的 `TrainJob`、Volcano 的 `vcjob`、手写的 Indexed Job——都在做同一件事：让每个 Pod 起来时能算出自己的 `RANK`，能解析出 `MASTER_ADDR` 指向的那个 Pod。这要求平台提供**稳定的 DNS 名**（Pod 重启后地址不变）与**稳定的序号**（Pod 与 `RANK` 的映射不变）。原生 Kubernetes 用 headless Service 加 Indexed Job 可以做到，但这只是必要条件。
-
-<details markdown="1"><summary>源码与字段：torchrun 的进程组与 rendezvous</summary>
-
-- PyTorch 2.13.0 `torch/distributed/run.py` 的模块文档把结构定义为三层：`Worker` 是训练进程，`LocalWorkerGroup` 是一台机器上的 worker 集合，`WorkerGroup` 是全部节点 worker 的并集；文档列出十几个注入的环境变量。
-- rendezvous 由 `--rdzv-backend`（推荐 `c10d`，PyTorch 自带的 TCP store）、`--rdzv-endpoint`、`--rdzv-id` 三个参数定位。`torch/distributed/elastic/rendezvous/dynamic_rendezvous.py` 的 `_DistributedRendezvousOpExecutor` 等到参与者数达到 `RendezvousSettings.min_nodes`（默认等于 `--nnodes`），关闭这一轮并分配 `group_rank`。
-- Kubeflow Trainer v2.3.0 `pkg/constants/constants.go` 里的 `PET_NNODES`、`PET_MASTER_ADDR` 等常量是这些参数的 `torchrun` 别名（`PET_` 前缀由 `torchrun` 识别为参数）。
-
-</details>
+这五个变量是训练框架与平台之间**最窄的接口**。任何把训练任务搬进 Kubernetes 的方案——Kubeflow Trainer 的 `TrainJob`、Volcano 的 `vcjob`、手写的 Indexed Job——都在做同一件事：让每个 Pod 起来时能算出自己的 `RANK`，能解析出 `MASTER_ADDR` 指向的那个 Pod。这要求平台提供**稳定的 DNS 名**（Pod 重启后地址不变）与**稳定的序号**（Pod 与 `RANK` 的映射不变）。原生 Kubernetes 用 headless Service 加 Indexed Job 可以做到，但这只是必要条件。Kubeflow Trainer 不直接写这五个变量，而是给每个 Pod 设 `PET_NNODES`、`PET_MASTER_ADDR` 这类环境变量：`torchrun` 把 `PET_` 开头的环境变量当作同名命令行参数，由它自己算出并注入上面五个。
 
 ### 2. 4 节点 32 卡是 4 个 Pod
 
-"每个进程一张卡"由引擎决定：训练进程的显存（参数、梯度、优化器状态、激活）按整卡规划，NCCL 的通信也假定每个 rank 独占它的设备。进程怎么装进 Pod 由平台决定，业界训练与多机推理的默认做法是**每节点一个 Pod**：Pod 申请整机的卡，Pod 里一个 `torchrun` agent 起同样数目的 worker 进程。4 节点 32 卡的对应关系是：
+"每个进程一张卡"由引擎决定：训练进程的显存（参数、梯度、优化器状态、激活）按整卡规划，NCCL 的通信也假定每个 rank 独占它的设备。进程怎么装进 Pod 由平台决定，业界训练与多机推理的默认做法是**每节点一个 Pod**：Pod 申请整机的卡，Pod 里一个 `torchrun` agent 起同样数目的 worker 进程。Kubeflow Trainer 的 `TrainJob` 用 `numNodes`（几个 Pod）和 `numProcPerNode`（每个 Pod 几个进程）两个字段描述规模，`numProcPerNode` 默认 `auto`，按 Pod 里的卡数起进程；LeaderWorkerSet 跑多机 vLLM 的官方示例也是每个 Pod 8 张卡、vLLM 在 Pod 内每张卡起一个 `WorkerProc`。4 节点 32 卡的对应关系是：
 
 | 层级 | 数量 | 说明 |
 | --- | ---: | --- |
@@ -265,7 +250,9 @@ sequenceDiagram
   - 借来的配额可能被收回，被收回就是被抢占，抢占的代价要按 checkpoint 算（第六章）。
   - 多一套对象模型：Kueue 的 `Workload` 与 `ClusterQueue`，或 Volcano 的 `PodGroup` 与 `Queue`。
 
-**小结**：训练任务是 $$W$$ 个缺一不可的进程，kube-scheduler 一次放一个 Pod，凑不齐时已起的 Pod 占着卡在 rendezvous 里空等，两个任务就能互相卡死。gang、队列、配额与拓扑都要在调度层补上。
+### 7. 小结
+
+训练任务是 $$W$$ 个缺一不可的进程，kube-scheduler 一次放一个 Pod，凑不齐时已起的 Pod 占着卡在 rendezvous 里空等，两个任务就能互相卡死。gang、队列、配额与拓扑都要在调度层补上。
 
 ## 四、all-reduce 慢了一个数量级：NCCL 没走上 RDMA
 
@@ -298,12 +285,12 @@ sequenceDiagram
 **说明**：
 
 - 两种装法都满足"每个进程独占一张卡"，`WORLD_SIZE` 都是 32，差别在节点内的 8 个进程是否在同一个容器里；
-- NCCL 用 hostHash 判断两个进程是否同机，hostHash 由 hostname 加 `/proc/sys/kernel/random/boot_id` 算出；不同就不用节点内的 P2P（NVLink）与共享内存两种传输；
+- NCCL 用 hostHash 判断两个进程是否同机，hostHash 由 hostname 加 `/proc/sys/kernel/random/boot_id` 算出；不同就不用节点内的 P2P（点对点直连，走 NVLink）与共享内存（SHM）两种传输；
 - 同一节点上的 8 个 Pod 各有自己的 hostname，NCCL 把它们当成 8 台机器，节点内的 all-reduce 也走网卡。可以给同节点的 Pod 设相同的 `NCCL_HOSTID`，但还要让容器共享 `/dev/shm`、看得见彼此的卡，任何一项没配好，NCCL 都退回网卡而不报错。
 
 | 维度 | 每节点一个 Pod | 每进程一个 Pod |
 | --- | --- | --- |
-| 节点内通信 | 同一容器，P2P（NVLink）与 SHM 直接可用 | hostHash 不同，默认走 NET；要额外配置才能用 NVLink |
+| 节点内通信 | 同一容器，P2P（NVLink）与 SHM 直接可用 | hostHash 不同，默认走网卡（NET）；要额外配置才能用 NVLink |
 | 拓扑 | 整机的卡天然在一起 | 32 个 Pod 可能散到很多节点，要靠亲和性规则凑 |
 | 调度对象数（千卡任务） | 约 125 个 Pod | 1000 个 Pod，调度、DNS、gang 的规模大一个数量级 |
 | 一个进程挂掉 | `torchrun` 在 Pod 内整组重启，Pod 不动 | 进程退出即 Pod 失败，由平台重建 |
@@ -313,21 +300,15 @@ Table: 每节点一个 Pod 与每进程一个 Pod 的对比
 
 每进程一个 Pod 主要用于单卡任务，或进程之间不需要节点内高速通信的场景。多卡任务装不满一台机器时（比如 2 卡任务）仍是一个 Pod 申请 2 张卡。本系列后文的训练任务都按每节点一个 Pod 计。
 
-<details markdown="1"><summary>源码与字段：NCCL 的同机判断与各项目的每节点一个 Pod</summary>
-
-- NCCL 2.28.9：`src/misc/utils.cc` 的 `getHostHash()` 由 hostname 加 `boot_id` 算 hostHash；`src/transport/p2p.cc` 的 `p2pCanConnect()` 与 `src/transport/shm.cc` 的 `shmCanConnect()` 都先比较它。
-- Kubeflow Trainer v2.3.0 的 `TrainJob` 用 `numNodes` 与 `numProcPerNode` 描述规模（`pkg/apis/trainer/v1alpha1/trainjob_types.go`）；Torch runtime 下 `numProcPerNode` 默认 `auto`，按 Pod 里的卡数起进程（`pkg/runtime/framework/plugins/torch/torch.go` 的 `EnforceMLPolicy`）；MPI runtime 给每个 Pod 写一行 `slots=numProcPerNode` 的 hostfile（`plugins/mpi/mpi.go`）。
-- LeaderWorkerSet v0.10.0 跑多机 vLLM 的示例（`docs/examples/vllm/GPU/lws.yaml`）每个 Pod 申请 8 张卡，vLLM 在 Pod 内每张卡起一个 `WorkerProc`。
-
-</details>
-
 ### 4. 怎么查、怎么修，以及副作用
 
 - **怎么查**：训练进程加 `NCCL_DEBUG=INFO`，看初始化日志里选的是 `NET/IB` 还是 `NET/Socket`；同节点的卡之间是否用上了 P2P。三层排查（宿主机、容器、NCCL）见[《RDMA 进容器》](/rdma-networking-in-containers.html)。
 - **怎么修**：NVIDIA Network Operator 装 RDMA 驱动栈，Multus 给 Pod 第二张网卡，RDMA device plugin 把 `/dev/infiniband` 放进容器（[《RDMA 进容器》](/rdma-networking-in-containers.html)）；同一机柜的拓扑由调度层负责（第三章）。
 - **副作用**：多一套网络配置与驱动栈；回退到 TCP 不报错，要靠日志或带宽测试主动发现。
 
-**小结**：NCCL 没打开 RDMA 设备就静默回退 TCP，每进程一个 Pod 还会让节点内通信也走网卡。第二张网卡、RDMA 设备和驱动栈要由网络层补齐，并且要有办法确认真的走上了。
+### 5. 小结
+
+NCCL 没打开 RDMA 设备就静默回退 TCP，每进程一个 Pod 还会让节点内通信也走网卡。第二张网卡、RDMA 设备和驱动栈要由网络层补齐，并且要有办法确认真的走上了。
 
 ## 五、checkpoint 写不完、GPU 等数据：存储只有接口，没有带宽
 
@@ -335,7 +316,7 @@ Table: 每节点一个 Pod 与每进程一个 Pod 的对比
 
 **原因**：训练对存储有两种截然不同的要求——周期性的大块突发写、持续的小块随机读。Kubernetes 的 PVC 与 [CSI](# "tip: Container Storage Interface，容器存储接口：存储厂商实现的插件规范，kubelet 通过它把卷挂进 Pod。PVC 是 Pod 申请卷的对象。") 只管把卷挂进 Pod，不知道这个卷要在 1 分钟内吃下 1 TB。
 
-**做法**：按两种画像分别规划存储：checkpoint 按突发写带宽选型或改成异步写，数据集按 IOPS 与元数据性能选型，必要时加缓存层。
+**做法**：按两种画像分别规划存储：checkpoint 按突发写带宽选型或改成异步写，数据集按 [IOPS](# "tip: Input/Output Operations Per Second，每秒读写次数，衡量小块随机读写的能力。") 与元数据性能选型，必要时加缓存层。
 
 **例子**：70B 模型加 Adam 状态的 checkpoint 约 1 TB，要在 1 分钟内写完，聚合写入约 17 GB/s；平均下来带宽很低，因为大部分时间不写。
 
@@ -352,7 +333,9 @@ Table: 每节点一个 Pod 与每进程一个 Pod 的对比
 - **怎么修**：并行文件系统、对象存储加缓存层，通过 CSI 接进来；checkpoint 分片与异步写把同步写的带宽需求降一到两个数量级（[《存储与 checkpoint I/O》](/storage-and-checkpoint-io.html)）。
 - **副作用**：按峰值带宽买存储；缓存层带来一致性问题；异步写要占每节点上百 GB 的主机内存。
 
-**小结**：PVC 抽象够用，缺的是容量规划。checkpoint 要突发写带宽，数据集要 IOPS，推理权重要并发读，三者分开算。
+### 3. 小结
+
+PVC 抽象够用，缺的是容量规划。checkpoint 要突发写带宽，数据集要 IOPS，推理权重要并发读，三者分开算。
 
 ## 六、一个进程挂掉，32 张卡一起停：失败的单位是整组
 
@@ -397,13 +380,6 @@ flowchart TB
 >
 > 后端服务的失败单位就是进程：一个实例挂了，K8s 重启它，负载均衡在这期间把它摘掉，其余实例照常服务，`backoffLimit` 数的也是单个 Pod 的重启次数。分布式训练把这条经验整条推翻——**失败单位是整组**，因为每一步都以集合通信结束，一个 rank 没了，其余 $$W-1$$ 个会卡在下一次 all-reduce 上直到超时，占着 GPU 什么都不做。这不是实现选择，是算法上的同步点。所以平台要的不是"重启挂掉的那个 Pod"，而是"任一 Pod 失败 → 整组停掉重建 → 全员重新 rendezvous → 一起从上次 checkpoint 继续"，而原生 Job 没有这个语义。
 
-<details markdown="1"><summary>源码与字段：torchrun 的故障处理</summary>
-
-- PyTorch 2.13.0 `torch/distributed/run.py` 文档的 "Failure Modes" 与 "Membership Changes" 两节。
-- `torch/distributed/elastic/agent/server/api.py` 的 `SimpleElasticAgent._invoke_run()` 每隔 `monitor_interval` 调用 `_monitor_workers()`，返回 `WorkerState.FAILED` 或 `UNHEALTHY` 时调用 `_restart_workers()`；`SUCCEEDED` 时走 `_exit_barrier()`。`local_elastic_agent.py` 的 `LocalElasticAgent` 是本机实现。
-
-</details>
-
 ### 2. 训练任务的生命周期与被打断的代价
 
 训练任务是**有限时长的批处理**：提交、排队、被调度、运行数小时到数周、结束或失败、释放全部资源。它在排队时不占资源，在运行时独占资源，中间没有"部分运行"的状态（弹性训练是例外，但改变 $$W$$ 要重新 rendezvous，是重启而非平滑扩缩）。
@@ -433,11 +409,13 @@ flowchart TB
 - **怎么修**：`TrainJob` 底层的 JobSet 支持"任一子 Job 失败则整组重建"的失败策略；抢占以整任务为单位，`terminationGracePeriodSeconds` 至少覆盖一次 checkpoint 写入（[《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)）。
 - **副作用**：每次组级重启都是一次完整的重新调度和 rendezvous，又要经过第三章的三个等待点；checkpoint 间隔是故障损失与写入开销之间的取舍，存储侧的算术在第五章。
 
-**小结**：一个进程挂掉，其余进程卡在集合通信上，所以失败的单位是整组。`torchrun` 能在 Pod 内整组重启 worker，节点或 Pod 没了只能由平台决定整组重建还是补节点，抢占也要按 checkpoint 算代价。
+### 4. 小结
+
+一个进程挂掉，其余进程卡在集合通信上，所以失败的单位是整组。`torchrun` 能在 Pod 内整组重启 worker，节点或 Pod 没了只能由平台决定整组重建还是补节点，抢占也要按 checkpoint 算代价。
 
 ## 七、80 GB 的卡跑 7B，60 GB 空着：显存是硬约束
 
-**现象**：一个 7B 模型的推理服务独占一张 80 GB 的卡，流量不高时显存和算力大部分空着；想在同一张卡上再放一个服务，第二个引擎进程一启动就 OOM。
+**现象**：一个 7B 模型的推理服务独占一张 80 GB 的卡，流量不高时显存和算力大部分空着；想在同一张卡上再放一个服务，第二个引擎进程一启动就 OOM（Out Of Memory，显存不够）。
 
 **原因**：推理引擎启动时按比例预留显存，权重之外**剩下的全部划给 KV cache**。显存不像 CPU 可以时间片轮转，也不像内存可以 swap，两个进程各自按比例预留，第二个必然不够。device plugin 又只能整卡分配（第二章）。
 
@@ -471,20 +449,15 @@ Table: 一个副本的三种形态
 - **模型越大，权重占比越高，能服务的并发越低**。同样的卡，30B 的副本数要比 7B 多好几倍才能撑住同样的并发，容量规划不能只数卡。
 - **小模型浪费大**。7B 模型流量不高时，KV cache 用不到 60 GB，这张卡的大部分显存与算力空着。这是切分的需求来源，但切分与"不能超卖"直接冲突。
 
-<details markdown="1"><summary>源码与字段：vLLM 的显存预留与进程结构</summary>
-
-- vLLM v0.28.0 `vllm/config/cache.py` 的 `CacheConfig.gpu_memory_utilization`，默认 0.92。
-- `vllm/config/parallel.py` 的 `ParallelConfig.tensor_parallel_size`；`vllm/v1/executor/multiproc_executor.py` 的 `MultiprocExecutor` 为每张卡起一个 `WorkerProc`。
-
-</details>
-
 ### 3. 怎么查、怎么修，以及副作用
 
 - **怎么查**：分配率与使用率对比（第十章）：一张卡被整卡分配，[DCGM](# "tip: Data Center GPU Manager，NVIDIA 的数据中心 GPU 管理工具；DCGM Exporter 把它采到的 GPU 指标暴露给 Prometheus。") 的显存占用指标 `DCGM_FI_DEV_FB_USED` 却长期远低于卡的显存。
 - **怎么修**：[MIG](# "tip: Multi-Instance GPU：A100 / H100 等卡在硬件上把一张 GPU 切成几个实例，每个实例有自己的 SM 与显存。") 硬件切分、device plugin 的时间片与 [MPS](# "tip: Multi-Process Service：NVIDIA 让多个进程的 CUDA 工作合并到一个上下文里并发执行的服务。") 共享、[HAMi](# "tip: 一个开源的 GPU 虚拟化中间件，在软件层限制每个容器能用的显存和算力比例。") 的软件限制，在隔离与利用率之间各占一个位置（[《GPU 共享与切分》](/gpu-sharing-and-partitioning-mig-mps-hami.html)）。
 - **副作用**：时间片没有隔离；MIG 改配置要清空整卡上的进程；NCCL 不能跨 MIG 实例通信；软件切分的隔离靠拦截 CUDA 调用，不是硬件保证。
 
-**小结**：推理的显存 = 权重 + KV cache，引擎把剩余显存全部预留给 KV cache，所以不能超卖。小模型独占整卡浪费，共享又要隔离，切分层在这两者之间找位置。
+### 4. 小结
+
+推理的显存 = 权重 + KV cache，引擎把剩余显存全部预留给 KV cache，所以不能超卖。小模型独占整卡浪费，共享又要隔离，切分层在这两者之间找位置。
 
 ## 八、HPA 盯着 CPU，扩容总是晚：负载信号在引擎里，扩容要几分钟
 
@@ -518,19 +491,13 @@ HPA 的默认信号是 CPU 与内存利用率，对推理服务都无意义。GP
 | `vllm:kv_cache_usage_perc` | KV cache 使用比例 0–1 | 饱和度；路由的副本选择依据 |
 | `vllm:prefix_cache_hits / _queries` | prefix cache 命中与查询次数 | 同前缀请求去同副本的收益 |
 | `vllm:num_preemptions` | 因显存不足被抢占（重算）的请求数 | 显存压力 |
-| `vllm:time_to_first_token_seconds` | TTFT 直方图 | SLO |
+| `vllm:time_to_first_token_seconds` | TTFT 直方图 | [SLO](# "tip: Service Level Objective，服务等级目标：内部定的延迟、可用性目标值，如 TTFT P99 不超过 2 秒。") |
 | `vllm:inter_token_latency_seconds` | TPOT 直方图 | SLO |
 | `vllm:request_queue_time_seconds` | 请求在队列里等了多久 | 排队时长 |
 
 Table: vLLM 与扩缩容和路由直接相关的 Prometheus 指标
 
 平台要做的是把这些指标从每个副本采出来、聚合、接到扩缩容控制器和路由器。指标由引擎定义、由平台消费，是引擎与交付层之间的接口。
-
-<details markdown="1"><summary>源码与字段：vLLM 的指标定义</summary>
-
-- vLLM v0.28.0 `vllm/v1/metrics/loggers.py` 的 `PrometheusStatLogger` 定义上表全部指标，TTFT 与 TPOT 是 `vllm:time_to_first_token_seconds` 和 `vllm:inter_token_latency_seconds` 两个直方图。
-
-</details>
 
 ### 3. 扩容一个副本要多久
 
@@ -547,7 +514,9 @@ Table: vLLM 与扩缩容和路由直接相关的 Prometheus 指标
 - **怎么修**：[KEDA](# "tip: Kubernetes Event-driven Autoscaling：按外部事件或指标（如 Prometheus 查询）驱动扩缩容，并自己处理 0 和 1 之间的激活。") 的 Prometheus scaler 按引擎指标扩缩，自己处理 0 ↔ 1 的激活；阈值按扩容时间倒推，加定时预扩容（[《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html)）。权重分发的带宽在[《存储与 checkpoint I/O》](/storage-and-checkpoint-io.html)。
 - **副作用**：信号延迟叠加在冷启动上——引擎指标每 N 秒被 Prometheus 抓一次 → KEDA 每 M 秒查一次 → HPA 决定 → 调度 → 拉镜像 → 加载权重 → 就绪，平台每加一个环节，这个数字就多一项；阈值要调参。
 
-**小结**：推理的负载信号只在引擎里，CPU 与 GPU 利用率都不能用；扩容以分钟计，主项是权重加载，所以要按领先指标提前扩，缩到零要算冷启动的账。
+### 5. 小结
+
+推理的负载信号只在引擎里，CPU 与 GPU 利用率都不能用；扩容以分钟计，主项是权重加载，所以要按领先指标提前扩，缩到零要算冷启动的账。
 
 ## 九、请求排到满的副本上，升级切断回复：Service 与 Deployment 的假设
 
@@ -598,14 +567,16 @@ flowchart TB
 
 - **怎么查**：各副本的 `vllm:kv_cache_usage_perc` 与 `vllm:num_requests_waiting` 差别很大，说明路由没看副本状态；`vllm:prefix_cache_hits` 与 `_queries` 之比偏低，说明同前缀请求没去同一副本。
 - **怎么修**：
-  - 多 Pod 副本用 [LeaderWorkerSet](# "tip: K8s 社区的工作负载对象：一个 leader Pod 加 N 个 worker Pod 作为一个副本单元，整组创建、整组重启、整组滚动升级。")；推理服务对象用 KServe 或 llm-d；优雅停机靠 `terminationGracePeriodSeconds` 加 `preStop`，引擎配合 drain（[《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html)）。
+  - 多 Pod 副本用 [LeaderWorkerSet](# "tip: K8s 社区的工作负载对象：一个 leader Pod 加 N 个 worker Pod 作为一个副本单元，整组创建、整组重启、整组滚动升级。")（LWS）；推理服务对象用 KServe 或 llm-d；优雅停机靠 `terminationGracePeriodSeconds` 加 `preStop`，引擎配合 drain（[《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html)）。
   - 路由把 Service 换成 Gateway API Inference Extension 的 `InferencePool`，由 [EPP](# "tip: Endpoint Picker：网关的外部处理器，按每个副本的队列长度、KV cache 使用率和已加载的 LoRA 挑选目标 Pod。") 按副本状态选 Pod；租户与 token 配额建在这个网关上（[《模型网关与多租户》](/model-gateway-multi-tenancy-and-quota.html)）。
 - **副作用**：
   - 请求多一跳外部处理，EPP 自身要高可用，抓每个副本的指标有开销；
   - 滚动升级以组为单位，一次替换 M 个 Pod；
   - 按 token 计费有预扣与结算的复杂性，流式中途断开时算多少有争议。
 
-**小结**：Service 轮询不看副本状态，Deployment 的副本只有一个 Pod，30 秒的优雅停机装不下一个流式请求。多 Pod 副本、状态感知路由、租户配额与长时间 drain 分别由 Serving 层和网关层补上。
+### 5. 小结
+
+Service 轮询不看副本状态，Deployment 的副本只有一个 Pod，30 秒的优雅停机装不下一个流式请求。多 Pod 副本、状态感知路由、租户配额与长时间 drain 分别由 Serving 层和网关层补上。
 
 ## 十、卡都分出去了，说不清谁用了多少：分配率、使用率与成本
 
@@ -632,7 +603,9 @@ flowchart TB
 - **怎么修**：DCGM Exporter 采硬件指标（profiling 指标默认不开，要打开），引擎的 `vllm:*` 指标与网关的 token 计数补上请求侧，OpenCost 按标签把 GPU 成本分摊到团队与模型（[《可观测、成本与 FinOps》](/ai-platform-observability-cost-and-finops.html)）。
 - **副作用**：高基数指标的存储成本；分摊规则本身会有争议（空闲的卡算谁的）。
 
-**小结**：分配率说的是卡被谁占着，使用率说的是卡在干什么，两者的差距要靠硬件、引擎、网关三处指标拼出来；成本要分摊到"哪张卡在哪段时间归谁"。
+### 3. 小结
+
+分配率说的是卡被谁占着，使用率说的是卡在干什么，两者的差距要靠硬件、引擎、网关三处指标拼出来；成本要分摊到"哪张卡在哪段时间归谁"。
 
 ## 十一、训练和推理放进同一个集群：三对矛盾与共同点
 
@@ -701,7 +674,9 @@ Table: 引擎要的每样东西，以及平台要保证它活多久
 
 所以本系列把两者放在同一个平台里讨论：资源层的大部分机制对两者通用，差别集中在调度策略与交付层。
 
-**小结**：训练要一段不可中断的整块资源，推理要一条随时增减、每段都不能断的流水；独占与共享、拓扑与弹性、批处理与长驻三处直接冲突，共同点是 Pod 组、GPU 属性和按 GPU 时间记账。
+### 5. 小结
+
+训练要一段不可中断的整块资源，推理要一条随时增减、每段都不能断的流水；独占与共享、拓扑与弹性、批处理与长驻三处直接冲突，共同点是 Pod 组、GPU 属性和按 GPU 时间记账。
 
 ## 十二、回顾：两张需求表与平台的两层
 
@@ -750,7 +725,7 @@ Table: 引擎要的每样东西，以及平台要保证它活多久
 | # | 需求 | 原生 Kubernetes 能否满足 | 补缺篇 |
 | --- | --- | --- | --- |
 | 1 | 4 个 Pod，每个恰好 8 张卡，全在一个节点上 | 部分：`resources.limits` 能表达 8，但 `nvidia.com/gpu` 要先由插件上报 | [《容器里的 GPU》](/gpu-in-containers-driver-cuda-device-plugin.html) |
-| 2 | 32 张卡型号一致（都是 H100，不能混 A100） | 部分：靠 `nodeSelector` 按节点标签选；标签要 GFD 打；设备本身无属性 | [《容器里的 GPU》](/gpu-in-containers-driver-cuda-device-plugin.html) |
+| 2 | 32 张卡型号一致（都是 H100，不能混 A100） | 部分：靠 `nodeSelector` 按节点标签选；标签要 [GFD](# "tip: GPU Feature Discovery：NVIDIA 的 DaemonSet，读每张卡的型号、显存写成节点标签。") 打；设备本身无属性 | [《容器里的 GPU》](/gpu-in-containers-driver-cuda-device-plugin.html) |
 | 3 | 8 张卡之间 NVLink 全连接（整节点独占即可保证） | 是（整节点独占时）；非整节点时插件不保证给出拓扑最优的 8 张 | [《容器里的 GPU》](/gpu-in-containers-driver-cuda-device-plugin.html)<br/>[《GPU 共享与切分》](/gpu-sharing-and-partitioning-mig-mps-hami.html) |
 | 4 | 4 个 Pod 同时调度，凑不齐就一个也不占 | 否：`kube-scheduler` 逐 Pod 调度，会出现 3/4 占着等 | [《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html) |
 | 5 | 4 个节点在同一机柜 / 同一 spine 下 | 否：`podAffinity` 不能表达"任意一个同域"，也不为整组回退 | [《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html) |
@@ -811,7 +786,7 @@ Table: 原生 Kubernetes 的三种空缺
 | --- | --- | --- | --- | --- |
 | GPU 是不透明整数：无属性、无拓扑、不可分 | 1、2、3 | 1、3 | device plugin 上报 + GFD 标签<br/>DRA<br/>切分 | [《容器里的 GPU》](/gpu-in-containers-driver-cuda-device-plugin.html)<br/>[《GPU 共享与切分》](/gpu-sharing-and-partitioning-mig-mps-hami.html) |
 | 没有"一组 Pod"：无 gang、无组级重启 | 4、7、8 | — | Kueue / Volcano<br/>TrainJob<br/>LWS | [《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)<br/>[《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html) |
-| 没有队列、配额借用、拓扑与抢占策略 | 5、6、9 | — | ClusterQueue / cohort / TAS；PodGroup | [《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html) |
+| 没有队列、配额借用、拓扑与抢占策略 | 5、6、9 | — | ClusterQueue / cohort / TAS（拓扑感知调度）；PodGroup | [《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html) |
 | 一张网卡；存储只有接口没有规划 | 10、11、12 | 8 | Multus + RDMA plugin；CSI 与存储选型 | [《RDMA 进容器》](/rdma-networking-in-containers.html)<br/>[《存储与 checkpoint I/O》](/storage-and-checkpoint-io.html) |
 | 交付信号缺失：扩缩容、升级、路由、租户、成本 | 14、15 | 4–6、9–15 | KEDA<br/>InferencePool + EPP<br/>DCGM + OpenCost | [《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html)<br/>[《模型网关与多租户》](/model-gateway-multi-tenancy-and-quota.html)<br/>[《可观测、成本与 FinOps》](/ai-platform-observability-cost-and-finops.html) |
 
@@ -841,7 +816,7 @@ Table: 原生满足不了的五组需求
 | 网络 | NVIDIA Network Operator v26.7.0 | 缺插件：RDMA 驱动栈 | all-reduce 慢 | [《RDMA 进容器》](/rdma-networking-in-containers.html) |
 | ^^ | Multus CNI v4.3.1 | 缺概念：第二张网卡 | RDMA 网卡进 Pod | [《RDMA 进容器》](/rdma-networking-in-containers.html) |
 | ^^ | k8s-rdma-shared-dev-plugin v1.5.4 | 缺插件：RDMA 设备作为资源 | `/dev/infiniband` 进容器 | [《RDMA 进容器》](/rdma-networking-in-containers.html) |
-| 存储 | CSI（PFS / 对象存储 / 缓存层） | 缺规划：突发写与并发读带宽 | checkpoint 写不完；权重分发 | [《存储与 checkpoint I/O》](/storage-and-checkpoint-io.html) |
+| 存储 | CSI（并行文件系统 PFS / 对象存储 / 缓存层） | 缺规划：突发写与并发读带宽 | checkpoint 写不完；权重分发 | [《存储与 checkpoint I/O》](/storage-and-checkpoint-io.html) |
 | Serving | LeaderWorkerSet v0.10.0 | 缺概念：多 Pod 一副本 | 跨节点 TP / PP 副本；PD 分离 | [《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html) |
 | ^^ | KServe v0.20.0 | 缺概念：推理服务对象 | InferenceService / LLMInferenceService | [《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html) |
 | ^^ | llm-d v0.9.0 | 缺概念：LLM Serving 栈 | PD 分离、KV 感知路由的整体方案 | [《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html)<br/>[《模型网关与多租户》](/model-gateway-multi-tenancy-and-quota.html) |
@@ -853,26 +828,11 @@ Table: 原生满足不了的五组需求
 
 Table: 组件全景表
 
-<details markdown="1"><summary>源码与字段：各组件的核心对象</summary>
-
-- GPU Operator v26.7.0 `api/nvidia/v1/clusterpolicy_types.go` 的 `ClusterPolicySpec` 是设备层的总开关；MIG Manager 按 `nvidia.com/mig.config` 节点标签配置；时间片与 MPS 是 k8s-device-plugin v0.20.0 `api/config/v1` 的 `sharing` 配置。
-- Kueue v0.19.4 `apis/kueue/v1beta2/clusterqueue_types.go` 的 `ClusterQueueSpec.CohortName`，`ReclaimWithinCohort` / `BorrowWithinCohort`；`resourceflavor_types.go` 的 `ResourceFlavorSpec.NodeLabels`；`topology_types.go` 的 `Topology` CRD。
-- Volcano v1.15.2 `staging/src/volcano.sh/apis/pkg/apis/scheduling/v1beta1/types.go` 的 `PodGroupSpec.MinMember`、`QueueSpec.Capability` / `Deserved` / `Guarantee`；`pkg/scheduler/plugins/gang/gang.go`。
-- Kubeflow Trainer v2.3.0 `pkg/apis/trainer/v1alpha1/trainjob_types.go`、`trainingruntime_types.go`：`TrainJobSpec.RuntimeRef`，`Trainer.NumNodes`、`Trainer.NumProcPerNode`，基于 JobSet。KubeRay v1.7.0 `ray-operator/apis/ray/v1` 的 `RayClusterSpec`、`RayJobSpec`、`RayServiceSpec`。
-- Network Operator v26.7.0 的 `NicClusterPolicy` 装 RDMA 驱动栈。
-- LeaderWorkerSet v0.10.0 `api/leaderworkerset/v1/leaderworkerset_types.go` 的 `LeaderWorkerSetSpec.LeaderWorkerTemplate`，`api/disaggregatedset/v1/` 为 PD 分离的独立 API group。
-- KServe v0.20.0：`InferenceService`（`serving.kserve.io/v1beta1`）面向传统模型；`LLMInferenceService`（`pkg/apis/serving/v1alpha2/llm_inference_service_types.go`，`v1alpha2` 为存储版本，`v1alpha1` 仍可用）面向 LLM 并内置 llm-d 的架构。
-- KEDA v2.20.2 `apis/keda/v1alpha1/scaledobject_types.go` 的 `ScaledObjectSpec.Triggers`，`pkg/scalers/prometheus_scaler.go`。
-- Gateway API Inference Extension v1.6.1 `api/v1/inferencepool_types.go`：`InferencePool`（`inference.networking.k8s.io/v1`）、`EndpointPickerRef`；EPP 实现在 llm-d-router v0.10.0 `cmd/epp`、`pkg/epp`；`InferenceObjective` 在 llm-d-router `apix/v1alpha2`。
-- DCGM Exporter 4.6.0-4.8.3 `etc/default-counters.csv`：`DCGM_FI_DEV_GPU_UTIL`、`DCGM_FI_DEV_FB_USED` 默认开启，`DCGM_FI_PROF_SM_ACTIVE` 默认注释。OpenCost v1.121.2 `pkg/costmodel/allocation.go` 的 allocation 逻辑含 GPU 字段。
-
-</details>
-
 ### 5. 同位替代：Slurm 与 Ray
 
 Slurm 与 Ray 不是两层图上的一层，而是**资源层调度部分的替代实现**，所以叫同位替代。
 
-**Slurm** 是 HPC 集群二十年的标准答案。`sbatch` 提交、partition 是队列、GRES 表达 GPU、`--exclusive` 独占节点、backfill 调度填空隙、拓扑插件按交换机层级放任务：训练任务的全部需求它都原生满足，gang 是它的默认语义而非扩展。它的短板恰好是推理侧：没有 Service、没有滚动升级、没有自动扩缩容，容器也不是它的原生单位。Slinky 项目的 slurm-operator v1.2.2（`api/v1beta1` 的 `Controller`、`NodeSet`、`LoginSet` 等 CRD）把 Slurm 的控制面与计算节点作为 Kubernetes 对象来运行，是两个世界的一种桥接方式。
+**Slurm** 是 HPC（高性能计算）集群二十年的标准答案。`sbatch` 提交、partition 是队列、GRES（Slurm 的通用资源）表达 GPU、`--exclusive` 独占节点、backfill 调度填空隙、拓扑插件按交换机层级放任务：训练任务的全部需求它都原生满足，gang 是它的默认语义而非扩展。它的短板恰好是推理侧：没有 Service、没有滚动升级、没有自动扩缩容，容器也不是它的原生单位。Slinky 项目的 slurm-operator v1.2.2（`api/v1beta1` 的 `Controller`、`NodeSet`、`LoginSet` 等 CRD）把 Slurm 的控制面与计算节点作为 Kubernetes 对象来运行，是两个世界的一种桥接方式。
 
 **Ray** 自己有调度器（placement group、资源标签、actor），自己管进程组，自己做弹性。Ray Train 跑训练、Ray Serve 跑推理，都在 Ray 的抽象里。放到 Kubernetes 上，KubeRay 的 `RayCluster` / `RayJob` / `RayService` 申请节点级资源，Ray 在拿到的节点里再做细粒度调度，形成**两层调度器**。它适合 Python 逻辑重、多阶段流水线的场景；代价是 Ray 拿到的资源在 Kubernetes 看来已经"用掉了"，两层之间的利用率信息不通。
 
@@ -1080,6 +1040,10 @@ kubectl delete -f probes/pending-gpu-pod.yaml
 | Kubernetes v1.37.0 `staging/src/k8s.io/kubelet/pkg/apis/deviceplugin/v1beta1/api.proto` | `ListAndWatch`、`GetPreferredAllocation`、`Allocate` 等 rpc；`pkg/kubelet/cm/devicemanager/manager.go` 的 `ManagerImpl.Allocate()` / `GetCapacity()` |
 | Kubernetes v1.37.0 `staging/src/k8s.io/api/resource/v1/types.go` | DRA 的 `ResourceSlice`、`ResourceClaim`、`ResourceClaimTemplate`、`DeviceClass`（[《容器里的 GPU》](/gpu-in-containers-driver-cuda-device-plugin.html)展开） |
 | GPU Operator v26.7.0 `api/nvidia/v1/clusterpolicy_types.go` | `ClusterPolicySpec` |
+| NCCL 2.28.9 `src/misc/utils.cc`、`src/transport/p2p.cc`、`src/transport/shm.cc` | `getHostHash()`（hostname + `boot_id`）；`p2pCanConnect()`、`shmCanConnect()` 先比较 hostHash |
+| Kubeflow Trainer v2.3.0 `pkg/runtime/framework/plugins/torch/torch.go`、`plugins/mpi/mpi.go` | `EnforceMLPolicy`：`numProcPerNode` 默认 `auto`；MPI runtime 每 Pod 写一行 `slots=numProcPerNode` 的 hostfile |
+| LeaderWorkerSet v0.10.0 `docs/examples/vllm/GPU/lws.yaml` | 多机 vLLM 示例：每 Pod 8 张卡 |
+| Network Operator v26.7.0 | `NicClusterPolicy`：RDMA 驱动栈 |
 | Kueue v0.19.4 `apis/kueue/v1beta2/clusterqueue_types.go`、`resourceflavor_types.go`、`topology_types.go` | `ClusterQueueSpec.CohortName`、`ReclaimWithinCohort` / `BorrowWithinCohort`<br/>`ResourceFlavorSpec.NodeLabels`<br/>`Topology` CRD |
 | Volcano v1.15.2 `staging/src/volcano.sh/apis/pkg/apis/scheduling/v1beta1/types.go`、`pkg/scheduler/plugins/gang/gang.go` | `PodGroupSpec.MinMember`<br/>`QueueSpec.Capability` / `Deserved` / `Guarantee`<br/>gang 插件 |
 | Kubeflow Trainer v2.3.0 `pkg/apis/trainer/v1alpha1/trainjob_types.go`、`trainingruntime_types.go`、`pkg/constants/constants.go` | `TrainJobSpec.RuntimeRef`<br/>TrainJob 侧 `Trainer.NumNodes`、`Trainer.NumProcPerNode`；Runtime 侧 `MLPolicy.NumNodes`<br/>`TorchEnvNumNodes = "PET_NNODES"` 等 torchrun 环境变量常量 |

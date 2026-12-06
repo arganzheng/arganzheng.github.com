@@ -28,15 +28,22 @@ Series members / dates / pinned checkouts: `docs/agents/series.md`.
     needs, in concept-dependency order. A mechanism is explained where it is first needed;
     later chapters link back and add only the new facet. Keep forward references to one clause.
   - Each problem chapter ends with 怎么查、怎么修 (or the series' equivalent, e.g. 检测 / 应对),
-    the side effects its mechanisms bring and their remedies, then a **小结** line. No separate
-    代价与边界 chapter.
+    the side effects its mechanisms bring and their remedies, then its own last subsection
+    `### N. 小结`, never a bold line under the side-effects subsection. No separate 代价与边界
+    chapter.
+  - Alternatives are 方案一 / 方案二 / …, each stating what it solves and what it does not;
+    never 「近似」. Present them in the order the industry adopted them, then the limits that
+    led to the next one (a dated evolution table when versions are checkable).
+  - Keep a chapter to about six `###`; one mechanism's internals go under one `###` as
+    `#### N.1 …` subsections.
   - A cross-cutting side effect (e.g. too many node components → an Operator) gets its own
     chapter after the problem chapters.
   - `## 回顾`: the end-to-end figure (each step names its symptom and chapter), a 问题、机制与代价
     table, 什么场景不该用. Then 实践 / 实践建议 → 本文小结 → 自测 → footnotes.
-  - Source paths, field lists and version tables go in end-of-section
-    `<details markdown="1"><summary>源码与字段：…</summary>` folds; the main line keeps only
-    what is needed to follow the mechanism.
+  - No 「源码与字段」 folds in the body. Anything that explains a figure, a field the reader
+    writes (CR / YAML / config), how to configure a component, or how a mechanism is
+    implemented goes in the main text, merged with the prose around it. Bare source paths and
+    function names go only in the 「本篇涉及的源码与 CRD 位置」 table after 本文小结.
   - Series-specific layouts in `series.md` (application-map 机制 / 证据 / 检测 / 应对, …) live
     inside the problem chapters. Overviews, recaps and `coding-interview` keep their own
     templates.
@@ -125,7 +132,9 @@ Series members / dates / pinned checkouts: `docs/agents/series.md`.
 - No invented letter codes for components: write API Server / EngineCoreProc / WorkerProc every
   time, not 进程 A / B / C, 「A 侧」, 「B → C」, in prose, tables, figures and slides. Letters only
   for interchangeable examples (Request A / B / C).
-- Abbreviations get full name + Chinese on first use:
+- Abbreviations get full name + Chinese (or an inline tip) at their first occurrence in the
+  running text; a tip in an overview table or inside another tip does not count. Later
+  occurrences carry no expansion. Example:
   `peft（Parameter-Efficient Fine-Tuning，参数高效微调）`.
 - Key derivations get the loop next to the formula: when a formula hides a summed index (a `∑`
   is an inner `for`; `2mnk`; `∂L/∂W = XᵀG`; `softmax(QKᵀ)V`), add 3–8 lines of plain Python

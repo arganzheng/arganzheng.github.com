@@ -16,7 +16,7 @@ updated: 2026-12-04
 
 这些报错都不是 Kubernetes 的问题，也不是引擎的问题。它们的来源是：一个容器要用上 GPU，必须让四层软件——内核态驱动、用户态驱动库、CUDA Runtime、上层库——在版本上互相接受，而这四层分别由四个不同的角色控制：内核驱动由节点管理员（或 [GPU Operator](# "tip: NVIDIA 提供的 K8s Operator：把驱动、Container Toolkit、device plugin 等组件作为一套，装到每台 GPU 节点上并负责升级。第七章。") 的驱动容器）装，用户态驱动库由 Container Toolkit 从宿主机挂进容器，CUDA Runtime 随镜像（或 pip wheel）走，上层库由训练框架和推理引擎自己带。这四个角色互不知情，只靠 NVIDIA 定义的三条兼容规则维系。
 
-再往上，K8s 要回答的问题是"这台节点有几张卡、给哪个 Pod"。device plugin 用一个 gRPC 接口回答了"几张"，但它只能计数：调度器不知道这是 A100 还是 H100、显存是 40 GB 还是 80 GB、两张卡之间有没有 NVLink。Dynamic Resource Allocation（DRA，API 是 GA 的 `resource.k8s.io/v1`）用 `ResourceSlice` 把设备的属性发布出来、用 [CEL](# "tip: Common Expression Language，一种只能求值、不能循环的小型表达式语言，K8s 用它写校验规则和选择条件。第三章第 3 节。") 表达式按属性选设备，是对 device plugin 局限的正面回答。最后还有一个常被低估的维度：一个带 CUDA 和 PyTorch 的镜像动辄 10 GB，拉取时间直接决定训练任务的启动时间和推理服务的扩容时间。
+再往上，K8s 要回答的问题是"这台节点有几张卡、给哪个 Pod"。device plugin 用一个 gRPC 接口回答了"几张"，但它只能计数：调度器不知道这是 A100 还是 H100、显存是 40 GB 还是 80 GB、两张卡之间有没有 [NVLink](# "tip: NVIDIA GPU 之间的高速直连，带宽比 PCIe 高一个数量级。同一 NVLink 域里的卡互相通信最快。")。Dynamic Resource Allocation（DRA，API 是 [GA](# "tip: General Availability，正式可用：K8s 特性从 Alpha、Beta 走到 GA 后默认开启、API 不再变。") 的 `resource.k8s.io/v1`）用 `ResourceSlice` 把设备的属性发布出来、用 [CEL](# "tip: Common Expression Language，一种只能求值、不能循环的小型表达式语言，K8s 用它写校验规则和选择条件。第三章 4.2 节。") 表达式按属性选设备，是对 device plugin 局限的正面回答。最后还有一个常被低估的维度：一个带 CUDA 和 PyTorch 的镜像动辄 10 GB，拉取时间直接决定训练任务的启动时间和推理服务的扩容时间。
 
 本篇要回答总纲提出的核心问题：
 
@@ -45,7 +45,7 @@ flowchart LR
 ```
 
 1. **Pod 为什么一直 Pending——K8s 怎么知道一台节点有几张卡？**[^q2] `resources.limits` 里写了 `nvidia.com/gpu: 1`，调度器却说没有一台节点有这种资源。分卡时还要保证两个 Pod 不会拿到同一张卡。
-2. **要 80 GB 的卡，怎么不被分到 24 GB 的卡上？**[^q3] 70B 模型 BF16 权重 140 GB，TP=2（[张量并行](# "tip: 把模型每一层的矩阵切到多张卡上一起算，每层都要在卡之间交换中间结果，所以卡之间的带宽很关键。")，每层切到 2 张卡上）需要每张卡的显存不低于 80 GB，两张卡最好还在同一 [NVLink](# "tip: NVIDIA GPU 之间的高速直连，带宽比 PCIe 高一个数量级。同一 NVLink 域里的卡互相通信最快。") 域；一个 7B 模型给它 80 GB 的卡又是浪费。
+2. **要 80 GB 的卡，怎么不被分到 24 GB 的卡上？**[^q3] 70B 模型 [BF16](# "tip: bfloat16，一种 16 位浮点格式，每个参数 2 字节，训练和推理最常用的权重精度。") 权重 140 GB，TP=2（[张量并行](# "tip: 把模型每一层的矩阵切到多张卡上一起算，每层都要在卡之间交换中间结果，所以卡之间的带宽很关键。")，每层切到 2 张卡上）需要每张卡的显存不低于 80 GB，两张卡最好还在同一 NVLink 域；一个 7B 模型给它 80 GB 的卡又是浪费。
 3. **容器为什么起不来——GPU 和驱动库怎么进容器？**[^q4] 进程要能打开 `/dev/nvidia0`、`/dev/nvidiactl`、`/dev/nvidia-uvm`，[cgroup](# "tip: Linux 的 control group，限制一组进程能用的资源；其中 devices 控制器决定容器能打开哪些设备文件。") 的设备白名单要放行；还要用到与内核驱动 `nvidia.ko` 同一版本的 `libcuda.so`。镜像预知不了节点装的是哪个驱动，所以这两样都不能放进镜像。镜像对驱动又有版本要求，不满足时容器直接起不来。
 4. **容器起来了，CUDA 为什么还报错——镜像里的 CUDA 和节点驱动差多少还能跑？**[^q5] PyTorch、vLLM、TensorRT-LLM 各自绑定一个 CUDA 版本，平台管不了它们选哪个；节点驱动又不能说升就升。开篇的核心问题就属于这一类。
 5. **Pod 分到节点后为什么迟迟不运行——10 GB 的镜像怎么拉得快？**[^q6] 冷节点上拉一次要一两分钟，训练任务启动、推理服务扩容都在等它。
@@ -105,7 +105,7 @@ Table: 本文的章节安排
   - `GetDevicePluginOptions`：告诉 kubelet 插件支持哪些可选方法（是否要调 `PreStartContainer`、是否提供 `GetPreferredAllocation`）
   - `ListAndWatch`：一条常驻的流，推送设备列表，每个设备有 ID、健康状态（`Healthy` / `Unhealthy`）和所在的 [NUMA](# "tip: Non-Uniform Memory Access：多路服务器上每颗 CPU 有自己就近的内存和 PCIe 设备，跨到另一颗 CPU 那边访问更慢。") 节点；状态一变就重发整个列表
   - `GetPreferredAllocation`：kubelet 分配前问"可用的卡里选 N 张，你偏好哪几张？"，回答只是建议
-  - `Allocate`：每个容器创建时调用一次，给定设备 ID，返回注入指令。指令有五种：环境变量（`envs`）、挂载（`mounts`）、设备文件（`devices`）、容器注解（`annotations`）、CDI 设备名（`cdi_devices`），各在什么情况下用见第四章第 8 节
+  - `Allocate`：每个容器创建时调用一次，给定设备 ID，返回注入指令。指令有五种：环境变量（`envs`）、挂载（`mounts`）、设备文件（`devices`）、容器注解（`annotations`）、[CDI](# "tip: Container Device Interface，容器设备接口：一份声明文件，写明某个设备名对应要挂进容器的设备文件、库和 hook，容器运行时按名字照做。第四章第 6 节。") 设备名（`cdi_devices`），各在什么情况下用见第四章第 8 节
   - `PreStartContainer`：可选，容器启动前做设备初始化（比如重置）
 
 kubelet 里管这件事的模块叫 device manager。下图是一张卡转为 Unhealthy 前后，device manager 里的几个集合、节点对象上的两个数，以及磁盘上的 checkpoint 文件：
@@ -188,7 +188,7 @@ sharing:
 
 | 字段 | 取值 / 默认 | 作用 |
 |---|---|---|
-| `flags.migStrategy` | `none`（默认）、`single`、`mixed` | MIG 设备怎么上报：`single` 时 MIG 实例仍叫 `nvidia.com/gpu`；`mixed` 时每种规格一个资源名，如 `nvidia.com/mig-1g.5gb`（[《GPU 共享与切分》](/gpu-sharing-and-partitioning-mig-mps-hami.html)展开） |
+| `flags.migStrategy` | `none`（默认）、`single`、`mixed` | [MIG](# "tip: Multi-Instance GPU：A100、H100 等卡在硬件上切成最多 7 个独立实例，各有自己的显存和算力。见《GPU 共享与切分》。") 设备怎么上报：`single` 时 MIG 实例仍叫 `nvidia.com/gpu`；`mixed` 时每种规格一个资源名，如 `nvidia.com/mig-1g.5gb`（[《GPU 共享与切分》](/gpu-sharing-and-partitioning-mig-mps-hami.html)展开） |
 | `flags.failOnInitError` | 默认 `true` | 节点没驱动时插件直接退出；设为 `false` 则打印错误后一直阻塞，用于把插件盲铺到所有节点（包括没有 GPU 的） |
 | `flags.nvidiaDriverRoot` | `"/"` 或 `"/run/nvidia/driver"` | 驱动在宿主机的根；驱动装在系统里用 `/`，GPU Operator 的驱动容器用后者（第七章第 3 节） |
 | `flags.plugin.deviceListStrategy` | `envvar`（默认）、`volume-mounts`、`cdi-annotations`、`cdi-cri`，可多选 | `Allocate` 用什么方式传设备列表（第四章第 8 节） |
@@ -266,14 +266,14 @@ flowchart TB
 device plugin 模型有三条边界：
 
 - **只能计数，不能表达属性**。`nvidia.com/gpu: 2` 无法说"要 80 GB 的"或"要 H100"。
-- **调度器看不见拓扑**。`GetPreferredAllocation` 只在节点内、在 kubelet 已经选定节点后生效。要 8 张卡全在一个 NVLink 域、要 GPU 与 RDMA 网卡同 PCIe switch，调度器无法保证——它甚至不知道一个节点的 8 张卡是不是"凑得齐"。
+- **调度器看不见拓扑**。`GetPreferredAllocation` 只在节点内、在 kubelet 已经选定节点后生效。要 8 张卡全在一个 NVLink 域、要 GPU 与 [RDMA](# "tip: Remote Direct Memory Access，远程直接内存访问：网卡直接读写对端机器的内存，不经过对端 CPU 和内核网络栈。") 网卡同 PCIe switch，调度器无法保证——它甚至不知道一个节点的 8 张卡是不是"凑得齐"。
 - **不能跨 Pod 共享**。一个设备 ID 一旦分给某容器就从可用集合里消失。要让两个 Pod 共用一张卡，只能由插件把一张卡上报成 N 个假设备（`sharing.timeSlicing` 的副本），kubelet 层面看到的仍是 N 个不相关的整数，没有显存或算力的账。
 
 第一条的解决方案在第三章：两种不改模型的方案，以及换掉整个模型的 DRA。第二、三条在 device plugin 路径上分别由调度器扩展（[《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)）和共享切分方案（[《GPU 共享与切分》](/gpu-sharing-and-partitioning-mig-mps-hami.html)）绕过去。
 
 > [!NOTE] Java 经验参照：接口定好了，实现可以随便换
 >
-> device plugin 看着就是一个标准的 SPI：实现 gRPC 接口、注册、由宿主调用，厂商各自提供实现——和 JDBC 驱动或 `ServiceLoader` 是同一个形状。不同的地方在数据模型：这个接口能表达的全部信息是**资源名、设备 ID 字符串、健康与否**。换成 Java 的说法，相当于一个资源池接口只有 `register(String name, int count)`，没有属性、没有容量，调用方想说"要 80 GB 显存的那一种"根本无从说起。在自己的代码里遇到这种接口，加个重载或者换个库就完了；这里它是 kubelet 与所有硬件厂商之间的公共契约，改它要走 [KEP](# "tip: Kubernetes Enhancement Proposal，K8s 的功能提案流程，从 Alpha 到 GA 一般要好几个版本。")、要全生态跟进。于是生态里各自绕路——打节点标签、拆资源名、调度器插件、API 拦截；DRA 的做法是把接口整个换掉。
+> device plugin 看着就是一个标准的 SPI（Service Provider Interface，由厂商提供实现的插件接口）：实现 gRPC 接口、注册、由宿主调用，厂商各自提供实现——和 JDBC 驱动或 `ServiceLoader` 是同一个形状。不同的地方在数据模型：这个接口能表达的全部信息是**资源名、设备 ID 字符串、健康与否**。换成 Java 的说法，相当于一个资源池接口只有 `register(String name, int count)`，没有属性、没有容量，调用方想说"要 80 GB 显存的那一种"根本无从说起。在自己的代码里遇到这种接口，加个重载或者换个库就完了；这里它是 kubelet 与所有硬件厂商之间的公共契约，改它要走 [KEP](# "tip: Kubernetes Enhancement Proposal，K8s 的功能提案流程，从 Alpha 到 GA 一般要好几个版本。")、要全生态跟进。于是生态里各自绕路——打节点标签、拆资源名、调度器插件、API 拦截；DRA 的做法是把接口整个换掉。
 
 ### 5. 怎么查、怎么修，以及副作用
 
@@ -298,7 +298,7 @@ Table: Pending 事件的两种读法
 
 ## 三、卡分错了：节点标签、按规格拆资源名与 DRA
 
-**现象**：一台节点上有三张 24 GB 的卡和一张 80 GB 的卡，或者集群里 A100 节点和 H100 节点混在一起。Pod 写 `nvidia.com/gpu: 1`，拿到哪张全凭运气；70B 模型分到 24 GB 的卡，启动时就 OOM。
+**现象**：一台节点上有三张 24 GB 的卡和一张 80 GB 的卡，或者集群里 A100 节点和 H100 节点混在一起。Pod 写 `nvidia.com/gpu: 1`，拿到哪张全凭运气；70B 模型分到 24 GB 的卡，启动时就 OOM（Out Of Memory，显存不够）。
 
 **原因**：上一章的 device plugin 只上报个数，调度器不知道每张卡是什么。
 
@@ -620,7 +620,7 @@ Table: Kubernetes v1.37.0 的 DRA 特性状态
 
 - **第 1、2 层必须同版本**。`libcuda.so` 通过 ioctl 与 `nvidia.ko` 通信，接口不对外公开、随版本变化。两者由同一个驱动包安装，容器镜像不可能预知节点的驱动版本，所以 `libcuda.so` 只能来自宿主机。
 - **第 3 层对第 2 层的要求是"不低于某个基线"而不是"相等"**。这就是 CUDA 兼容规则存在的意义：它让镜像可以独立于节点驱动构建和分发。
-- **第 4 层对第 3 层是编译期绑定**。cuDNN 9 for CUDA 12 只能配 cudart 12；NCCL 的 `libnccl.so.2` 按 CUDA 大版本分包。这层由框架决定，平台不干预。
+- **第 4 层对第 3 层是编译期绑定**。cuDNN 9 for CUDA 12 只能配 cudart 12；[NCCL](# "tip: NVIDIA Collective Communications Library，多卡之间 all-reduce 等集合通信用的库。") 的 `libnccl.so.2` 按 CUDA 大版本分包。这层由框架决定，平台不干预。
 
 `nvidia-smi` 右上角显示的 `CUDA Version: 13.0` 是第 2 层的属性——这个驱动**最高**原生支持到哪个 CUDA 版本，不代表机器上装了 CUDA Toolkit。`torch.version.cuda` 是第 3 层的属性——PyTorch 编译时用的 Toolkit 版本。两者不同是常态，能不能一起工作由三条兼容规则决定：规则一在第 3 节，规则二、三在第五章。
 
@@ -642,7 +642,7 @@ Table: Kubernetes v1.37.0 的 DRA 特性状态
 
 以下规则与数字以 NVIDIA CUDA 兼容性文档（CUDA Compatibility）为准。
 
-**规则一：向后兼容（backward compatibility）——新驱动跑旧 Toolkit，无条件成立。** 驱动 580 上跑 CUDA 11.8、12.4、13.0 编译的程序都可以。这是 NVIDIA 对驱动 ABI 的承诺，也是平台侧最省心的状态：节点驱动尽量新，镜像随便选。
+**规则一：向后兼容（backward compatibility）——新驱动跑旧 Toolkit，无条件成立。** 驱动 580 上跑 CUDA 11.8、12.4、13.0 编译的程序都可以。这是 NVIDIA 对驱动 [ABI](# "tip: Application Binary Interface，二进制接口：编译好的程序调用库时依赖的函数签名与数据布局。ABI 不变，旧程序不用重新编译就能用新库。") 的承诺，也是平台侧最省心的状态：节点驱动尽量新，镜像随便选。
 
 **例子**：节点驱动 570（原生支持到 CUDA 12.8），镜像是 CUDA 12.1 的 PyTorch 2.1，直接跑。
 
@@ -650,12 +650,14 @@ Table: Kubernetes v1.37.0 的 DRA 特性状态
 
 ### 4. Container Toolkit 的 legacy 路径：prestart hook
 
+NVIDIA Container Toolkit（v1.20.0）装到节点上是四个可执行文件：`nvidia-container-runtime`（包在 runc 外面的运行时）、`nvidia-container-runtime-hook`（prestart hook）、`nvidia-cdi-hook`（CDI 声明里引用的 hook）和命令行工具 `nvidia-ctk`（生成 CDI 文件、改 containerd 配置）；配置文件是 `/etc/nvidia-container-runtime/config.toml`。本节讲前两个组成的 legacy 路径，第 6 节讲 CDI。
+
 先补三个概念。[OCI spec](# "tip: 一个容器的启动配置（config.json）：根文件系统、挂载、设备、环境变量，以及启动前后要跑的 hook。containerd 生成它，runc 照它把容器建出来。") 是容器的启动配置，containerd 生成它，[runc](# "tip: OCI runtime 的参考实现：读 OCI spec，用 namespace 和 cgroup 把容器进程建起来。containerd 默认用它。")按它建容器；prestart hook 是写在 OCI spec 里的一条命令，runc 建好容器的隔离环境、还没启动容器进程时执行它。
 
 `nvidia-container-runtime` 不是一个完整的容器运行时，它包在 `runc` 外面：接到创建容器的请求，先往 OCI spec 里加一条 prestart hook，再交给 `runc`。到了 prestart 阶段，hook 读容器的环境变量（下一节的三个），调用 `nvidia-container-cli` 进入容器的文件系统，做四件事：
 
 1. 创建 `/dev/nvidia0`…`/dev/nvidiactl`、`/dev/nvidia-uvm`、`/dev/nvidia-uvm-tools` 设备节点，并在 cgroup 的设备白名单里放行；
-2. 把宿主机驱动包里的用户态库挑出来挂进容器：`libcuda.so`、`libnvidia-ptxjitcompiler.so`、`nvidia-smi`、`libnvidia-ml.so` 等；
+2. 把宿主机驱动包里的用户态库挑出来挂进容器。挑哪些由下一节的 `NVIDIA_DRIVER_CAPABILITIES` 决定：`compute` 对应 `libcuda.so`、`libnvidia-ptxjitcompiler.so`，`utility` 对应 `nvidia-smi`、`libnvidia-ml.so`；
 3. 检查镜像声明的版本要求（`NVIDIA_REQUIRE_CUDA`，第 3 节）；
 4. 在容器里运行 `ldconfig`，让程序找 `libcuda.so.1` 时找到刚挂进来的那份。
 
@@ -689,40 +691,32 @@ sequenceDiagram
 
 1. OCI spec 只在 `create` 之前被改过一次，而且只加了一条 hook。真正的注入发生在 `runc` 已经建好 namespace、还没启动容器进程的 prestart 窗口里。
 2. 本章开头的 `unsatisfied condition` 表现为"容器起不来"而不是 CUDA 报错，因为第 3 件事在 hook 里就失败了，hook 返回非零退出码，容器创建失败。
-3. 第 4 件事也是第五章规则三（forward compatibility）在容器里生效的地方：镜像里带了更新的 compat 库时，`ldconfig` 让程序用镜像里那份，而不是宿主机挂进来的那份。
-
-<details markdown="1"><summary>源码与字段：hook 路径</summary>
-
-- 以 NVIDIA Container Toolkit v1.20.0 为准，`cmd/` 下与本篇相关的四个可执行文件：`nvidia-container-runtime`（OCI runtime 包装器）、`nvidia-container-runtime-hook`（prestart hook）、`nvidia-cdi-hook`（CDI spec 里引用的 hook）、`nvidia-ctk`（命令行工具，含 `cdi generate`、`runtime configure`）；另有 `nvidia-ctk-installer` 等。配置文件 `/etc/nvidia-container-runtime/config.toml`，结构是 `api/config/v1/config.go` 的 `Config`。
-- `internal/runtime/runtime_factory.go` 的 `newSpecModifier` 按 `nvidia-container-runtime.mode` 决定怎么改 spec；legacy 模式的改法在 `internal/modifier/stable.go` 的 `stableRuntimeModifier.Modify`：往 `spec.Hooks.Prestart` 追加一条 `nvidia-container-runtime-hook prestart`。
-- hook 入口是 `cmd/nvidia-container-runtime-hook/main.go` 的 `doPrestart`，拼出的命令是 `nvidia-container-cli configure`，参数：`--device=<NVIDIA_VISIBLE_DEVICES 解析结果>`、`--compute` / `--utility` 等能力开关、`--require=<NVIDIA_REQUIRE_* 的每一条>`、`--pid=<容器 init 进程 pid>`、`--ldconfig=@/sbin/ldconfig`。`nvidia-container-cli` 来自 libnvidia-container（C 实现，不在本仓库），它用 `setns` 进入容器的 mount namespace 再动手。
-- 按能力集挑库：`compute` 对应 `libcuda.so`、`libnvidia-ptxjitcompiler.so` 等，`utility` 对应 `nvidia-smi`、`libnvidia-ml.so`。
-- 第四步是 forward compatibility 在容器里生效的地方：`api/config/v1/runtime.go` 的 `legacyModeConfig.CUDACompatMode`（`cuda-compat-mode`）默认 `ldconfig`，把 `/usr/local/cuda/compat` 加进 `ldconfig` 的搜索路径；如果镜像的 compat 目录里 `libcuda.so` 比宿主机的新，ld cache 就指向它。其余取值：`mount`（由 `nvidia-container-cli` 直接挂载 compat 库）、`hook`（由 nvidia-container-runtime 加一条 `enable-cuda-compat` hook，`internal/discover/hooks.go` 的 `EnableCudaCompatHook`，CDI 路径用的也是这条 hook）与 `disabled`（关闭）；见 `cmd/nvidia-container-runtime-hook/hook_config.go` 的 `nvidiaContainerCliCUDACompatModeFlags` 与 `internal/modifier/gated.go`。
-
-</details>
+3. 第 4 件事也是第五章规则三（forward compatibility）在容器里生效的地方：镜像里带了更新的 compat 库时，`ldconfig` 让程序用镜像里那份，而不是宿主机挂进来的那份。这一步由 Toolkit 配置里的 `cuda-compat-mode` 控制：默认 `ldconfig`，把镜像里的 `/usr/local/cuda/compat` 加进搜索路径，那里的 `libcuda.so` 比宿主机的新就用它；另外三个取值是 `mount`（由 `nvidia-container-cli` 直接挂载 compat 库）、`hook`（加一条 `enable-cuda-compat` hook，CDI 路径用的也是它）和 `disabled`。
 
 ### 5. 三个环境变量
 
 hook 路径的全部输入都是容器的环境变量：
 
-- **`NVIDIA_VISIBLE_DEVICES`**：给这个容器哪些 GPU，取值是 GPU 索引（`0,1`）、UUID（`GPU-fef8089b-…`）、`all` 或 `none`（以及 [MIG](# "tip: Multi-Instance GPU：A100、H100 等卡在硬件上切成最多 7 个独立实例，各有自己的显存和算力。见《GPU 共享与切分》。") 设备 `MIG-GPU-…`）。device plugin 默认就用这个变量把分配结果交给 Toolkit（第 8 节）。它有一个安全隐患：Pod 自己也能写 `NVIDIA_VISIBLE_DEVICES=all`，绕过分配拿到整台机器的卡，所以要在 Toolkit 配置里把 `accept-nvidia-visible-devices-envvar-when-unprivileged` 设为 `false`，关掉"非特权容器自设这个变量"，改用 CDI 等方式传设备列表。
-- **`NVIDIA_DRIVER_CAPABILITIES`**：挂哪些驱动库，默认 `utility,compute`，训练和推理用默认值就够；要用 GPU 的视频编解码（NVENC / NVDEC）处理视频数据集就加 `video`。
-- **`NVIDIA_REQUIRE_CUDA`**：镜像对宿主机驱动的要求，`nvidia/cuda` 官方镜像都设了它。检查不通过时报 `requirement error: unsatisfied condition: cuda>=13.1`，容器创建失败，`kubectl describe pod` 里是 `CreateContainerError` 或 `RunContainerError`，这就是本章开头的现象。排障时可以给容器设 `NVIDIA_DISABLE_REQUIRE=1` 跳过这项检查，把报错推迟到 CUDA 初始化，看清 Runtime 返回的错误码（第九章的练手项目就这么用）；这只是诊断手段，不是修复。
-
-<details markdown="1"><summary>源码与字段：三个环境变量</summary>
-
-- 定义在 `internal/config/image/envvars.go`。
-- `NVIDIA_VISIBLE_DEVICES` 的安全阀 `accept-nvidia-visible-devices-envvar-when-unprivileged` 在 config.toml 里，对应 `Config.AcceptEnvvarUnprivileged`：设为 `false` 后，非特权 Pod 自设的这个变量不再生效，device plugin 也必须改用 volume-mounts 或 CDI 策略传设备列表。
-- `NVIDIA_DRIVER_CAPABILITIES` 的全部取值在 `internal/config/image/capabilities.go`：`compute`、`utility`、`graphics`、`video`、`display`、`ngx`、`compat32`、`all`；默认值 `DefaultDriverCapabilities` 是 `utility,compute`。`nvidia/cuda` 官方镜像在 Dockerfile 里设了 `NVIDIA_DRIVER_CAPABILITIES=compute,utility`。
-- 所有 `NVIDIA_REQUIRE_*` 由 `internal/config/image/cuda_image.go` 的 `CUDA.GetRequirements` 收集，传给 `--require`。`nvidia/cuda:13.1.2-*` 镜像里的值形如 `cuda>=13.1 brand=unknown,driver>=535,driver<536 brand=tesla,driver>=535,driver<536 … brand=tesla,driver>=570,driver<571 … brand=tesla,driver>=580,driver<581`：第一段要求驱动原生支持 13.1，后面每段是"品牌 X 且驱动在 forward-compat 支持的分支内"的例外，570 节点就是靠 `driver>=570,driver<571` 这一段放行的。报错文本 `unsatisfied condition` 对应的 Go 侧实现是 `internal/requirements/constraints/binary.go` 的 `binary.Assert`。
-
-</details>
+- **`NVIDIA_VISIBLE_DEVICES`**：给这个容器哪些 GPU，取值是 GPU 索引（`0,1`）、UUID（`GPU-fef8089b-…`）、`all` 或 `none`（以及 [MIG](# "tip: Multi-Instance GPU：A100、H100 等卡在硬件上切成最多 7 个独立实例，各有自己的显存和算力。见《GPU 共享与切分》。") 设备 `MIG-GPU-…`）。device plugin 默认就用这个变量把分配结果交给 Toolkit（第 8 节）。它有一个安全隐患：Pod 自己也能写 `NVIDIA_VISIBLE_DEVICES=all`，绕过分配拿到整台机器的卡，所以要在 Toolkit 配置里把 `accept-nvidia-visible-devices-envvar-when-unprivileged` 设为 `false`，关掉"非特权容器自设这个变量"。关掉之后 device plugin 也不能再用这个变量交设备列表，要改用挂载路径或 CDI（第 8 节）。
+- **`NVIDIA_DRIVER_CAPABILITIES`**：挂哪些驱动库。可选 `compute`（CUDA）、`utility`（`nvidia-smi` 与 NVML）、`video`（视频编解码 NVENC / NVDEC）、`graphics`、`display`、`ngx`、`compat32`，或 `all`。默认 `utility,compute`，`nvidia/cuda` 官方镜像也设成这两个，训练和推理用默认值就够；要用 GPU 处理视频数据集就加 `video`。
+- **`NVIDIA_REQUIRE_CUDA`**：镜像对宿主机驱动的要求，`nvidia/cuda` 官方镜像都设了它。`nvidia/cuda:13.1.2-*` 镜像里的值形如 `cuda>=13.1 brand=tesla,driver>=535,driver<536 … brand=tesla,driver>=570,driver<571 … brand=tesla,driver>=580,driver<581`：第一段要求驱动原生支持 13.1，后面每段是"这个品牌的卡、驱动在这个分支内"的例外，驱动 570 的数据中心卡就是靠 `driver>=570,driver<571` 这一段放行的（第五章规则三）。所有 `NVIDIA_REQUIRE_*` 变量都会被收集起来一起检查。检查不通过时报 `requirement error: unsatisfied condition: cuda>=13.1`，容器创建失败，`kubectl describe pod` 里是 `CreateContainerError` 或 `RunContainerError`，这就是本章开头的现象。排障时可以给容器设 `NVIDIA_DISABLE_REQUIRE=1` 跳过这项检查，把报错推迟到 CUDA 初始化，看清 Runtime 返回的错误码（第九章的练手项目就这么用）；这只是诊断手段，不是修复。
 
 ### 6. CDI：把注入变成一份声明
 
 hook 路径的问题是"挂什么"藏在 `nvidia-container-cli` 的代码里，看不见、也改不了。CDI（Container Device Interface，容器设备接口）把它写成一份文件：每个设备名对应哪些设备文件、哪些库要挂进来、要跑哪些 hook。容器运行时创建容器时，按请求里的设备名把这些内容并进 OCI spec，**不需要 NVIDIA 的运行时包装器**。containerd 1.7 起支持、2.0 起默认开启，CRI-O 1.28 起支持。
 
-这份文件由 `nvidia-ctk cdi generate` 扫描宿主机驱动生成，默认放在 `/etc/cdi/nvidia.yaml`，每张卡有一个索引名（`nvidia.com/gpu=0`）和一个 UUID 名。之后容器要哪张卡，只要在请求里写设备名。
+这份文件由 `nvidia-ctk cdi generate` 扫描宿主机驱动生成，放在 `/etc/cdi/` 或 `/var/run/cdi/` 下，JSON 或 YAML 都行：
+
+```bash title="生成 CDI 文件并列出设备名"
+sudo nvidia-ctk cdi generate --output=/etc/cdi/nvidia.yaml
+# v1.20.0 的默认参数：
+#   --vendor nvidia.com --class gpu    → 设备名形如 nvidia.com/gpu=0、nvidia.com/gpu=GPU-<uuid>、nvidia.com/gpu=all
+#   --device-name-strategy index,uuid  → 每张卡同时生成索引名和 UUID 名
+#   --mode auto                        → 按平台自动选：普通服务器用 NVML，Jetson 用 csv，WSL 用 wsl
+nvidia-ctk cdi list                    # 列出可用设备名
+```
+
+之后容器要哪张卡，只要在请求里写设备名。
 
 ![一份 CDI spec 怎样并进容器的 OCI spec](/img/in-post/gpu-in-containers-cdi-spec.svg)
 
@@ -730,31 +724,10 @@ hook 路径的问题是"挂什么"藏在 `nvidia-container-cli` 的代码里，�
 
 - spec 分两层：`devices[]` 里每个设备名有自己的 `containerEdits`，3 号卡那份只有 `/dev/nvidia3`；顶层的 `containerEdits` 是选中任何设备都会带上的控制设备、驱动库挂载和 hook。
 - 运行时按 CRI 请求里的设备名 `nvidia.com/gpu=3` 找到这两份，把 `deviceNodes` 并进 `linux.devices[]`、`mounts` 并进 `mounts[]`、`hooks` 按 `hookName` 并进 `hooks.createContainer[]`。
+- 顶层的 hook 是 `nvidia-cdi-hook` 的几个子命令：`update-ldcache`（在容器里跑 `ldconfig`）、`create-symlinks`（建 `libcuda.so.1` 之类的软链接）、`enable-cuda-compat`（第 4 节的 compat 库）。
 - 驱动库的挂载路径里带着驱动版本（`libcuda.so.580.x`）。驱动升级后不重新生成 spec，挂进容器的就是一个已经不存在的文件，这就是第七章那张寿命表里"会过期"的那一行。
 
-CDI 文件过期的问题，Toolkit v1.20.0 用 jit-cdi 解决：Toolkit 默认的 `auto` 模式在有 NVML 的机器上就是 jit-cdi，它不读磁盘上的文件，每次创建容器时按当前驱动现算一份同样内容的编辑，所以不会过期。
-
-<details markdown="1"><summary>源码与字段：CDI</summary>
-
-- CDI 是 CNCF 下的规范，spec 文件放在 `/etc/cdi/` 或 `/var/run/cdi/`，JSON 或 YAML。
-- 生成命令在 `cmd/nvidia-ctk/cdi/generate/generate.go`：
-
-```bash title="nvidia-ctk cdi generate 及关键参数"
-sudo nvidia-ctk cdi generate --output=/etc/cdi/nvidia.yaml
-# 关键参数（v1.20.0 默认值）：
-#   --vendor nvidia.com  --class gpu          → 设备名 nvidia.com/gpu=0、nvidia.com/gpu=GPU-<uuid>、nvidia.com/gpu=all
-#   --device-name-strategy index,uuid         → 每张卡同时生成索引名和 UUID 名
-#   --mode auto                               → nvml / csv（Tegra）/ wsl 自动判断
-#   --nvidia-cdi-hook-path                    → 不指定时在 PATH 里找 nvidia-cdi-hook
-nvidia-ctk cdi list                          # 列出可用设备名
-```
-
-- 生成的 spec 里每个设备包含 `/dev/nvidia<N>` 的 deviceNodes、`containerEdits` 里的库文件 mounts，以及 `nvidia-cdi-hook` 的 `update-ldcache`、`create-symlinks`、`enable-cuda-compat` 等 hook（hook 名列表在 `internal/discover/hooks.go`）。
-- device plugin 的 `cdi-cri` 策略（第 8 节）另行生成一份 vendor 为 `k8s.device-plugin.nvidia.com` 的 spec，设备名形如 `k8s.device-plugin.nvidia.com/gpu=GPU-<uuid>`，见插件的 `internal/cdi/cdi.go`。
-- Toolkit 自身也能消费 CDI：`nvidia-container-runtime.mode = "cdi"` 时，`internal/modifier/cdi.go` 按 `modes.cdi.spec-dirs`（`cdiModeConfig.SpecDirs`）读 spec 并修改 OCI spec，注解前缀 `modes.cdi.annotation-prefixes` 默认 `cdi.k8s.io/`。
-- `mode = "auto"` 的解析在 `internal/info/auto.go` 的 `modeResolver.ResolveRuntimeMode`，有 NVML 的平台默认 `JitCDIRuntimeMode`。
-
-</details>
+CDI 文件过期的问题，Toolkit v1.20.0 用 jit-cdi 解决。Toolkit 的工作模式由 `config.toml` 的 `nvidia-container-runtime.mode` 决定，有 `legacy`（第 4 节的 hook）、`cdi`（读 `/etc/cdi/` 下的文件）、`jit-cdi` 等几种；默认的 `auto` 在有 NVML 的机器上就选 jit-cdi。jit-cdi 不读磁盘上的文件，每次创建容器时按当前驱动现算一份同样内容的编辑，所以不会过期。
 
 ### 7. hook 与 CDI 的对照
 
@@ -769,42 +742,26 @@ nvidia-ctk cdi list                          # 列出可用设备名
 
 Table: legacy hook 与 CDI 的对照
 
-GPU Operator 默认走 CDI：它把 Toolkit 配成 CDI 模式，把 device plugin 配成用 CDI 设备名传分配结果。DRA（第三章）只走 CDI。
-
-<details markdown="1"><summary>源码与字段：GPU Operator 的 CDI 开关</summary>
-
-- GPU Operator v26.7.0 的 `cdi.enabled` 默认 `true`（`api/nvidia/v1/clusterpolicy_types.go` 的 `CDIConfigSpec.Enabled`），它把 Toolkit 配成 CDI 模式、把 device plugin 的 `deviceListStrategy` 配成 `cdi-annotations,cdi-cri`（`controllers/object_controls.go` 的 `transformDevicePluginCtrForCDI`）。Operator 默认走 CDI，DRA 只走 CDI。
-
-</details>
+GPU Operator 默认走 CDI：`ClusterPolicy` 的 `cdi.enabled` 默认 `true`，Operator 据此把 Toolkit 配成 CDI 模式，把 device plugin 的 `deviceListStrategy` 配成 `cdi-annotations,cdi-cri`（下一节）。DRA（第三章）只走 CDI。
 
 ### 8. device plugin 的 Allocate：分配结果怎么交给 Toolkit
 
 第二章的 device plugin 选好卡之后，要把"给了哪几张"告诉本章的 Toolkit。插件用哪种方式交接，由配置项 `deviceListStrategy` 决定，有四种：
 
 - `envvar`（默认）：加环境变量 `NVIDIA_VISIBLE_DEVICES=GPU-uuid1,GPU-uuid2`，由第 4 节的 hook 路径解释；
-- `volume-mounts`：把设备列表编码成几个特殊的挂载路径，用在关掉了环境变量方式的安全加固集群；
-- `cdi-annotations`：在容器注解里写 CDI 设备名，由 nvidia-container-runtime 的 CDI 模式解析；
-- `cdi-cri`：把 CDI 设备名放进 CRI 请求里的专门字段，containerd / CRI-O 自己就能注入，不再需要 nvidia-container-runtime。
+- `volume-mounts`：把每个设备编码成一个挂载路径 `/var/run/nvidia-container-devices/<设备 ID>`，Toolkit 打开 `accept-nvidia-visible-devices-as-volume-mounts` 后从挂载路径读设备列表；用在关掉了环境变量方式的安全加固集群（第 5 节）；
+- `cdi-annotations`：在容器注解里写 CDI 设备名，键形如 `cdi.k8s.io/nvidia-device-plugin_<编号>`，值形如 `k8s.device-plugin.nvidia.com/gpu=GPU-uuid1`，由 nvidia-container-runtime 的 CDI 模式解析；
+- `cdi-cri`：把同样的 CDI 设备名放进 CRI 请求里的专门字段（`Allocate` 响应的 `cdi_devices`），containerd / CRI-O 自己就能注入，不再需要 nvidia-container-runtime。
+
+后两种用的 CDI 设备名前缀是 `k8s.device-plugin.nvidia.com`，不是第 6 节的 `nvidia.com`：插件会自己生成一份对应的 CDI 文件，和 `nvidia-ctk` 生成的那份互不干扰。
 
 ![Allocate 响应的五个字段：各由哪种策略填、谁读、容器里多出什么](/img/in-post/gpu-in-containers-allocate-response.svg)
 
 **说明**：
 
-- **一次响应只用一种方式传设备列表**，由 `deviceListStrategy` 决定；`devices` 是另一个开关 `passDeviceSpecs`，可以和前四种叠加。
+- **一次响应只用一种方式传设备列表**，由 `deviceListStrategy` 决定；`devices` 是另一个开关 `passDeviceSpecs`，可以和前四种叠加：打开后插件直接返回 `/dev/nvidia*` 的路径和权限，由 kubelet 自己建设备节点，CPU Manager 静态策略这类会重建容器 cgroup 的场景需要它。
+- 插件配置里打开 GDRCopy（CPU 直接读写显存的小块拷贝库）、GDS（GPUDirect Storage，存储直接读写显存）、MOFED（Mellanox 的 RDMA 驱动栈）时，响应里还会多几个环境变量（如 `NVIDIA_GDRCOPY=enabled`），Toolkit 据此多挂对应的库（[《RDMA 进容器》](/rdma-networking-in-containers.html)再见）。
 - **越往下，Toolkit 参与得越少。**`envs` 和 `mounts` 要靠 Toolkit 的 hook 去解释；`annotations` 仍要 nvidia-container-runtime；`cdi_devices` 由容器运行时自己处理。
-
-<details markdown="1"><summary>源码与字段：Allocate 响应</summary>
-
-`internal/plugin/server.go` 的 `getAllocateResponse` 按 `deviceListStrategy` 组装响应：
-
-- `envvar`（默认）：`Envs["NVIDIA_VISIBLE_DEVICES"] = "GPU-uuid1,GPU-uuid2"`，交给 Container Toolkit 的 hook 路径；
-- `volume-mounts`：把设备列表编码成挂载路径（`/var/run/nvidia-container-devices/<id>`），配合 Toolkit 的 `accept-nvidia-visible-devices-as-volume-mounts`，用于禁用了环境变量方式的安全加固场景；
-- `cdi-annotations`：`Annotations["cdi.k8s.io/nvidia-device-plugin_<响应 uuid>"] = "k8s.device-plugin.nvidia.com/gpu=GPU-uuid1,…"`，由 nvidia-container-runtime 的 CDI 模式解析；
-- `cdi-cri`：填 `CdiDevices`，即 `api.proto` 里 `ContainerAllocateResponse.cdi_devices`，kubelet 通过 CRI 直接传给支持 CDI 的 containerd / CRI-O，不再需要 nvidia-container-runtime。
-
-另有 `passDeviceSpecs=true` 时填 `Devices`（`DeviceSpec` 的 host_path / container_path / permissions），让 kubelet 直接创建设备节点——这对 CPU Manager 静态策略或 `hostPID` 等场景有用。GDRCopy、GDS、MOFED 开关分别加 `NVIDIA_GDRCOPY=enabled` 等环境变量，Toolkit 据此多挂对应的库（[《RDMA 进容器》](/rdma-networking-in-containers.html)再见）。
-
-</details>
 
 ### 9. 怎么查、怎么修，以及副作用
 
@@ -821,7 +778,9 @@ Table: 容器起不来与看不到卡：原因与修法
 - **CDI 文件会过期。**驱动升级后不重新生成，挂进容器的就是已经不存在的旧库。应对是 jit-cdi，每次创建容器时现算（第 6 节）。
 - **Toolkit 的三种模式并存。** v1.20.0 同时支持 legacy、cdi、jit-cdi 三种模式，device plugin 支持四种 `deviceListStrategy`，GPU Operator 用 `cdi.enabled` 统一切换。但三者的默认值不同（Toolkit 单独安装默认 `auto` → jit-cdi；device plugin 单独安装默认 `envvar`；Operator 默认 CDI），手工混装时出现"插件给了环境变量、运行时只认 CDI 注解"的组合，症状是 Pod Running 但容器内没有设备。一个集群只选一条路径，并用 `kubectl debug node` 检查 `/etc/nvidia-container-runtime/config.toml` 的 `mode` 与插件的启动参数一致。
 
-**小结**：`unsatisfied condition` 是 Toolkit 在建容器时按规则一做的版本检查没通过；看不到卡是注入没发生。规则一不成立时，镜像能不能跑还要看规则二、三，那是下一章的事。
+### 10. 小结
+
+`unsatisfied condition` 是 Toolkit 在建容器时按规则一做的版本检查没通过；看不到卡是注入没发生。规则一不成立时，镜像能不能跑还要看规则二、三，那是下一章的事。
 
 ## 五、CUDA 报错：兼容规则与核心问题
 
@@ -847,7 +806,7 @@ Table: 各 CUDA 大版本的最低驱动基线
 
 所以驱动 580（原生对应 CUDA 13.0，正是 13.x 的基线）可以运行 CUDA 13.1 及之后 13.x 编译的程序；同理驱动 535（原生对应 CUDA 12.2）可以运行 CUDA 12.4、12.8 编译的程序。但有两个限制：
 
-- **PTX JIT 不在此列**。新 Toolkit 生成的 PTX 用新的 PTX ISA 版本，旧驱动里的 `libnvidia-ptxjitcompiler.so` 不认识它，报 `cudaErrorUnsupportedPtxVersion`（222，"the provided PTX was compiled with an unsupported toolchain"）。程序必须带目标 GPU 的 [SASS](# "tip: 某一代 GPU 的真实机器码，编译时就生成好，驱动直接加载。与之相对的 PTX 是虚拟指令集，要由驱动在运行时 JIT 编译成 SASS。")（`-gencode arch=compute_90,code=sm_90`），只带 PTX 靠 JIT 的路径在 minor version compatibility 下不工作。PyTorch 的 wheel 为每个支持的架构都编了 SASS，所以一般没问题；只有当 GPU 架构比 wheel 编译时支持的最新架构还新、只能靠 PTX 时才会撞上。
+- **[PTX](# "tip: Parallel Thread Execution，NVIDIA 的虚拟指令集。程序可以只带 PTX，由驱动在运行时 JIT（即时编译）成当前 GPU 的机器码。") JIT 不在此列**。新 Toolkit 生成的 PTX 用新的 PTX ISA 版本，旧驱动里的 `libnvidia-ptxjitcompiler.so` 不认识它，报 `cudaErrorUnsupportedPtxVersion`（222，"the provided PTX was compiled with an unsupported toolchain"）。程序必须带目标 GPU 的 [SASS](# "tip: 某一代 GPU 的真实机器码，编译时就生成好，驱动直接加载。与之相对的 PTX 是虚拟指令集，要由驱动在运行时 JIT 编译成 SASS。")（`-gencode arch=compute_90,code=sm_90`），只带 PTX 靠 JIT 的路径在 minor version compatibility 下不工作。PyTorch 的 wheel 为每个支持的架构都编了 SASS，所以一般没问题；只有当 GPU 架构比 wheel 编译时支持的最新架构还新、只能靠 PTX 时才会撞上。
 - **新 Toolkit 里依赖新驱动的 API 不可用**。CUDA Runtime 通过 `cuGetProcAddress` 向驱动查询入口点，13.1 新增而 580 驱动没有的入口，调用时返回 `cudaErrorCallRequiresNewerDriver`（36，"the API call requires a newer CUDA driver than the one currently installed"）。这是核心问题里"调用了 13.1 新增 API"那一半的答案。
 
 **例子**：驱动 580 + CUDA 13.1 编译的 PyTorch——能 import、能算矩阵乘、能训练，因为 SASS 都在；如果代码直接调了 13.1 才有的驱动侧入口（例如某些 graph 或 memory pool 的新接口），那一处返回 36。
@@ -944,7 +903,9 @@ Table: CUDA 报错：原因与修法
 - **规则三只在数据中心卡上成立。**开发机、边缘节点上的消费级卡没有 forward compatibility，跨大版本的 CUDA 镜像只能靠升驱动；选镜像时以节点驱动为上限。
 - **把检查提前到调度期。**第三章的 GFD 标签里有 `nvidia.com/cuda.driver.major`，可以用它把 CUDA 13 的镜像只调度到驱动 ≥ 580 的节点上。这很粗糙，但比容器起来了才报错好。
 
-**小结**：开篇的 `CUDA driver version is insufficient` 是三条规则都不满足；`unsupported toolchain` 是规则二的 PTX 例外。核心问题的三个组合，差别全在容器里最终生效的是哪一份 `libcuda.so`。
+### 6. 小结
+
+开篇的 `CUDA driver version is insufficient` 是三条规则都不满足；`unsupported toolchain` 是规则二的 PTX 例外。核心问题的三个组合，差别全在容器里最终生效的是哪一份 `libcuda.so`。
 
 ## 六、Pod 迟迟不运行：镜像的分层、体积与拉取时间
 
@@ -1016,14 +977,16 @@ devel 到 base 通常能去掉 5 GB 以上；`--no-cache-dir` 与清理 apt 列�
 
 - **减体积**：多阶段构建、统一基底、不在镜像里放模型权重（权重走[《存储与 checkpoint I/O》](/storage-and-checkpoint-io.html)的存储路径）。
 - **预热**：GPU 节点池加入集群时用一个 DaemonSet 把常用镜像拉一遍（`initContainers` 引用目标镜像并立刻退出，主容器是 `pause`）；或用 kube-fledged 这类控制器按 CRD 维护"每个节点该有哪些镜像"。节点自动扩缩容场景下，把镜像烤进节点系统盘镜像（云厂商的自定义 OS image）是最彻底的预热。
-- **P2P 分发**：Dragonfly、Kraken 这类工具让节点之间互相传层，registry 只出一份；适合几十节点同时拉同一镜像的训练任务启动。
-- **按需加载**：stargz / Nydus / SOCI 让容器在层未完全下载时就启动，按访问懒加载文件。对 CUDA 镜像效果有限——`import torch` 就会触碰大部分 `.so`，但对"镜像里有 devel 层但运行时用不到"的场景有用。
+- **P2P 分发**（peer-to-peer，节点之间点对点互传）：Dragonfly、Kraken 这类工具让节点之间互相传层，registry 只出一份；适合几十节点同时拉同一镜像的训练任务启动。
+- **按需加载**：stargz / Nydus / SOCI（三种按需拉取镜像层的格式与工具）让容器在层未完全下载时就启动，按访问懒加载文件。对 CUDA 镜像效果有限——`import torch` 就会触碰大部分 `.so`，但对"镜像里有 devel 层但运行时用不到"的场景有用。
 
 还有镜像的 `imagePullPolicy`：`Always` 会在每次 Pod 创建时向 registry 校验 digest，即使本地有缓存；用 digest 引用（`image@sha256:…`）并设 `IfNotPresent`，既可复现又不多请求。
 
-**预热的代价是磁盘。**一个节点缓存 5 个版本的 PyTorch 镜像加 3 个版本的 vLLM 镜像，轻松占掉 80 GB 系统盘。kubelet 的镜像 GC 按磁盘水位（`imageGCHighThresholdPercent`）清理，预热的镜像可能刚拉完就被回收。预热要配合更大的系统盘或单独的 containerd 数据盘。
+**预热的代价是磁盘。**一个节点缓存 5 个版本的 PyTorch 镜像加 3 个版本的 vLLM 镜像，轻松占掉 80 GB 系统盘。kubelet 的镜像垃圾回收（GC）按磁盘水位（`imageGCHighThresholdPercent`）清理，预热的镜像可能刚拉完就被回收。预热要配合更大的系统盘或单独的 containerd 数据盘。
 
-**小结**：拉镜像在冷节点上是 Pod 启动的第一或第二大项。最便宜的优化是统一基底和多阶段构建，最彻底的是把镜像烤进节点的系统盘。
+### 5. 小结
+
+拉镜像在冷节点上是 Pod 启动的第一或第二大项。最便宜的优化是统一基底和多阶段构建，最彻底的是把镜像烤进节点的系统盘。
 
 ## 七、每台节点都要装一遍：GPU Operator
 
@@ -1044,9 +1007,7 @@ devel 到 base 通常能去掉 5 GB 以上；`--no-cache-dir` 与清理 apt 列�
 
 Operator 的控制器（`controllers/`）按固定顺序推进各组件的 DaemonSet，每一步等上一步的 validator 通过：驱动容器就绪 → Toolkit 配置好 containerd 并重启它 → device plugin 注册 → GFD 打标签 → [DCGM Exporter](# "tip: DCGM 是 Data Center GPU Manager，NVIDIA 的 GPU 监控组件；DCGM Exporter 把它采到的利用率、显存、温度、错误等指标暴露给 Prometheus。")。任何一步失败，ClusterPolicy 的 `status.state` 停在 `notReady`，`kubectl get clusterpolicy` 一眼可见。
 
-<details markdown="1"><summary>源码与字段：ClusterPolicySpec</summary>
-
-`ClusterPolicy` 是 `nvidia.com/v1` 的 CRD，类型在 `api/nvidia/v1/clusterpolicy_types.go` 的 `ClusterPolicySpec`。与本篇相关的字段：
+`ClusterPolicy` 是 `nvidia.com/v1` 的 CRD。与本篇相关的字段：
 
 | 字段 | 类型 | 内容 |
 |---|---|---|
@@ -1067,23 +1028,15 @@ Operator 的控制器（`controllers/`）按固定顺序推进各组件的 Daemo
 
 Table: ClusterPolicySpec 的相关字段
 
-</details>
-
 ### 2. 节点标签的三个来源
 
 `kubectl get node -o yaml` 里 GPU 节点会有三组标签，来源不同：
 
 **第一组：NFD 的硬件标签。** GPU Operator 依赖 NFD（Node Feature Discovery，节点特性发现；Helm 值 `nfd.enabled: true` 时一并安装），NFD 扫 PCI 总线，给有 NVIDIA 设备（vendor id `10de`）的节点打 `feature.node.kubernetes.io/pci-10de.present=true`。这是"这个节点有 NVIDIA 卡"的唯一硬件级来源。
 
-**第二组：Operator 的部署开关。** Operator 看到第一组标签后，给节点打 `nvidia.com/gpu.present=true`，再给每个组件打一个开关标签 `nvidia.com/gpu.deploy.<组件>=true`（`driver`、`container-toolkit`、`device-plugin` 等）。每个组件的 DaemonSet 只在开关为 `true` 的节点上跑。把某台节点的 `nvidia.com/gpu.deploy.driver` 改成 `false`，驱动容器就从它上面撤走，这是节点级排除和灰度升级的开关。
+**第二组：Operator 的部署开关。** Operator 看到第一组标签后，给节点打 `nvidia.com/gpu.present=true`，再给每个组件打一个开关标签 `nvidia.com/gpu.deploy.<组件>=true`：`driver`、`container-toolkit`、`device-plugin`、`gpu-feature-discovery`、`dcgm-exporter`、`mig-manager`、`operator-validator` 等，v26.7.0 还有给 DRA 路径用的 `dra-driver`（第三章 4.5 节）。每个组件的 DaemonSet 只在开关为 `true` 的节点上跑。把某台节点的 `nvidia.com/gpu.deploy.driver` 改成 `false`，驱动容器就从它上面撤走，这是节点级排除和灰度升级的开关。
 
 **第三组：GFD 的设备属性标签。** 就是第三章第 1 节用来选节点的 `nvidia.com/gpu.product`、`nvidia.com/gpu.memory` 等。
-
-<details markdown="1"><summary>源码与字段：部署开关标签</summary>
-
-`controllers/state_manager.go` 里，Operator 看到 `pci-10de.present` 后给节点打 `nvidia.com/gpu.present=true`（`commonGPULabelKey`），再打一组 `nvidia.com/gpu.deploy.*=true`：`gpu.deploy.driver`、`gpu.deploy.container-toolkit`、`gpu.deploy.device-plugin`、`gpu.deploy.gpu-feature-discovery`、`gpu.deploy.dcgm-exporter`、`gpu.deploy.mig-manager`、`gpu.deploy.operator-validator` 等（v26.7.0 还有 `gpu.deploy.dra-driver`，见第三章 4.5 节）。每个 operand DaemonSet 的 `nodeSelector` 就是对应的 `gpu.deploy.<name>=true`。把某个节点的 `nvidia.com/gpu.deploy.driver` 改成 `false`，驱动容器就从它上面撤走——这是节点级排除和灰度升级的开关。
-
-</details>
 
 三组标签不是并列的，而是一条因果链：NFD 的硬件标签触发 Operator 打部署标签，部署标签是各 operand DaemonSet 的 `nodeSelector`，GFD 作为其中一个 operand 跑起来之后才有第三组属性标签；三组里只有第三组是给 Pod 和上层调度器消费的：
 
@@ -1121,7 +1074,7 @@ flowchart TB
 
 ### 4. Helm 安装与 values
 
-GPU Operator 用 Helm 安装，chart 的 `values.yaml`（`deployments/gpu-operator/values.yaml`）顶层键与 `ClusterPolicySpec` 一一对应，`clusterPolicy.deployCR: true`（默认）时由 `templates/clusterpolicy.yaml` 渲染出 `ClusterPolicy`。练手项目的最小 values 与安装命令见第九章。三个节点级前提在装之前就要确认：容器运行时是 containerd 或 CRI-O（Operator 自动探测，`operator.defaultRuntime` 字段已废弃）；节点内核有对应的驱动容器镜像（或改 `driver.enabled: false` 自装驱动）；没有其他 device plugin 在同一节点上报 `nvidia.com/gpu`（HAMi、云厂商自带插件都会冲突，[《GPU 共享与切分》](/gpu-sharing-and-partitioning-mig-mps-hami.html)再谈）。
+GPU Operator 用 Helm 安装，chart 的 `values.yaml`（`deployments/gpu-operator/values.yaml`）顶层键与 `ClusterPolicySpec` 一一对应，`clusterPolicy.deployCR: true`（默认）时由 `templates/clusterpolicy.yaml` 渲染出 `ClusterPolicy`。练手项目的最小 values 与安装命令见第九章。三个节点级前提在装之前就要确认：容器运行时是 containerd 或 CRI-O（Operator 自动探测，`operator.defaultRuntime` 字段已废弃）；节点内核有对应的驱动容器镜像（或改 `driver.enabled: false` 自装驱动）；没有其他 device plugin 在同一节点上报 `nvidia.com/gpu`（[HAMi](# "tip: 一个开源的 GPU 虚拟化中间件，在软件层限制每个容器能用的显存和算力。见《GPU 共享与切分》。")、云厂商自带插件都会冲突，[《GPU 共享与切分》](/gpu-sharing-and-partitioning-mig-mps-hami.html)再谈）。
 
 ### 5. 装完之后节点上多了什么，各活多久
 
@@ -1154,13 +1107,15 @@ Table: 让容器用上 GPU 之后，节点上多出来的东西
 
 **4、DRA 换掉的是其中两行。**`ResourceSlice` 顶替"`allocatable` 里的一个整数"，`ResourceClaim` 顶替"kubelet checkpoint 里的一笔分配"。换掉之后，推上来的是属性而不是计数，分配结果有了自己的 API 对象——可以被 `kubectl get`、被调度器按 CEL 选择、被审计。这就是第三章讲的内容。
 
-### 6. Operator 自己的代价
+### 6. 副作用
 
 - **驱动容器与节点内核绑在一起。**内核一升级，驱动容器就要重新编译，失败时整台节点的 GPU 不可用（第 3 节）。
 - **集群级单例。**`ClusterPolicy` 只有一个，异构节点组要靠 `NVIDIADriver` CRD 或部署开关标签排除。
 - **多一个要升级的组件。**Operator 自己的版本决定了驱动、Toolkit、插件的默认版本。
 
-**小结**：GPU Operator 把前面各章的组件装成一套、按顺序验证，代价是驱动和节点内核绑在一起。单租户、卡型单一的小集群不一定需要它（第八章第 3 节）。
+### 7. 小结
+
+GPU Operator 把前面各章的组件装成一套、按顺序验证，代价是驱动和节点内核绑在一起。单租户、卡型单一的小集群不一定需要它（第八章第 3 节）。
 
 ## 八、回顾：一个 Pod 从 Pending 到用上 GPU
 
