@@ -9,7 +9,7 @@ updated: 2026-12-04
 date: 2026-09-03 20:00:00
 ---
 
-十篇正文回答了一个问题：**一个 RL 后训练任务同时是一个推理服务和一个训练任务，这两样东西怎样共享一组 GPU，而不让任何一方在等另一方**。前三篇讲一步怎么跑，和选哪种形态无关：[《一步 RL 的结构》](/rl-step-anatomy-rollout-reward-train.html)把一步 RL 拆成三个作业加两次同步、指出两道墙在哪、谁等谁，并讲清谁指挥这三个作业（单控制器 + worker 组），[《样本通路》](/rl-sample-path-transferqueue-and-replay-buffer.html)讲样本怎样从推理引擎进训练器（同步 ①），[《权重同步》](/weight-sync-from-training-shards-to-inference-shards.html)讲新权重怎样从训练器回推理引擎（同步 ②）。中间四篇讲把这一步放到卡上：[《负载画像》](/rl-step-ledger-flops-bytes-seconds.html)先算清 FLOP / 字节 / 秒三本账，[《系统形态》](/rl-system-topologies-colocate-disaggregate-async.html)把共置、分离、异步放在同一张账上比较时间模型、长尾与配比，[《共置》](/colocated-trainer-and-rollout-engine-memory-handoff.html)讲只有共置才有的显存换手，[《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)讲只有异步才有的样本过期。[《Agentic rollout》](/agentic-rollout-multi-turn-tools-sandboxes-and-environment-services.html)是负载变了——生成作业里多了环境。最后两篇落地：[《verl 源码导读》](/verl-source-walkthrough-from-a-grpo-config-to-every-worker.html)让一步在 verl 的函数与进程上走一整圈，[《配置、可观测与排障》](/rl-post-training-configuration-observability-and-troubleshooting.html)把前九篇变成配置推导、指标面板与故障表。十篇反复回到同一个场景算账：Llama-3-8B、$$B = 512$$、$$G = 16$$、$$\bar L = 8\text{K}$$、64 × H100，一步 810 秒、全步 MFU 13%。
+十篇正文回答了一个问题：**一个 RL 后训练任务同时是一个推理服务和一个训练任务，这两样东西怎样共享一组 GPU，而不让任何一方在等另一方**。前三篇讲一步怎么跑，和选哪种形态无关：[《一步 RL 的结构》](/rl-step-anatomy-rollout-reward-train.html)把一步 RL 拆成三个作业加两次同步、指出两道墙在哪、谁等谁，并讲清谁指挥这三个作业（编程模型从多控制器到控制面与数据面分离），[《样本通路》](/rl-sample-path-transferqueue-and-replay-buffer.html)讲样本怎样从推理引擎进训练器（同步 ①），[《权重同步》](/weight-sync-from-training-shards-to-inference-shards.html)讲新权重怎样从训练器回推理引擎（同步 ②）。中间四篇讲把这一步放到卡上：[《负载画像》](/rl-step-ledger-flops-bytes-seconds.html)先算清 FLOP / 字节 / 秒三本账，[《系统形态》](/rl-system-topologies-colocate-disaggregate-async.html)把共置、分离、异步放在同一张账上比较时间模型、长尾与配比，[《共置》](/colocated-trainer-and-rollout-engine-memory-handoff.html)讲只有共置才有的显存换手，[《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)讲只有异步才有的样本过期。[《Agentic rollout》](/agentic-rollout-multi-turn-tools-sandboxes-and-environment-services.html)是负载变了——生成作业里多了环境。最后两篇落地：[《verl 源码导读》](/verl-source-walkthrough-from-a-grpo-config-to-every-worker.html)让一步在 verl 的函数与进程上走一整圈，[《配置、可观测与排障》](/rl-post-training-configuration-observability-and-troubleshooting.html)把前九篇变成配置推导、指标面板与故障表。十篇反复回到同一个场景算账：Llama-3-8B、$$B = 512$$、$$G = 16$$、$$\bar L = 8\text{K}$$、64 × H100，一步 810 秒、全步 MFU 13%。
 
 本文不讲新内容，做三件事：把十篇压成一张表与十段回顾，把贯穿十篇的几条线拎出来，然后给一套三段式的通关自测——判断与计算、跨篇综合、面试题。各篇末尾的自测检验的是"这一篇读懂了没有"，这里检验的是"十篇能不能连起来用"。
 
@@ -23,7 +23,7 @@ date: 2026-09-03 20:00:00
 flowchart TB
     subgraph P1["一、一步怎么跑（和形态无关）"]
         direction LR
-        R1["<b>01 一步 RL 的结构</b><br/>• 三个作业 + 两次同步<br/>• 两道墙：t2、t3<br/>• 单控制器 + worker 组"]
+        R1["<b>01 一步 RL 的结构</b><br/>• 三个作业 + 两次同步<br/>• 两道墙：t2、t3<br/>• 控制面与数据面逐步分离"]
         R2["<b>02 样本通路</b><br/>• 同步 ①：样本进训练器<br/>• 调用里只传键与标签"]
         R3["<b>03 权重同步</b><br/>• 同步 ②：新权重回推理引擎<br/>• 训练分片 → 推理分片"]
         R1 --> R2
@@ -60,7 +60,7 @@ flowchart TB
 
 | 篇 | 回答的问题 | 一句话结论 | 必记的数字 / 公式 |
 |---|---|---|---|
-| [第一篇：一步 RL 的结构](/rl-step-anatomy-rollout-reward-train.html) | 一步 GRPO 里有哪几个作业、各在什么时候跑、谁等谁？一步里产生了哪些东西，谁产生、谁消费、活多久？生成和训练为什么不能简单地放在同一组卡上一起跑？这一步写成程序时由谁指挥三个作业，代价是什么？ | 一步 = 三个作业 + 两次同步<br/>墙 ① 在 t2：训练器等生成加打分；墙 ② 在 t3：推理引擎等新权重<br/>瓶颈、显存主体、并行配置三处不同，所以三个作业不能同时跑在一组卡上<br/>单控制器只写算法、worker 组各自 SPMD，形态只是 worker 组到资源池的映射；代价是数据经过控制器、每次调用是一个同步点 | 十样东西里只有优化器状态活整个作业<br/>同一批 token 上三份 logprob<br/>全部序列的 KV 约 8 TiB，必须分波<br/>同步 ① 几百 MB、同步 ② $$2N$$ = 16 GB<br/>PPO 每 token 约 $$12N$$ → $$20N$$<br/>分发模式 `ONE_TO_ALL` / `DP_COMPUTE` / `RANK_ZERO` |
+| [第一篇：一步 RL 的结构](/rl-step-anatomy-rollout-reward-train.html) | 一步 GRPO 里有哪几个作业、各在什么时候跑、谁等谁？一步里产生了哪些东西，谁产生、谁消费、活多久？生成和训练为什么不能简单地放在同一组卡上一起跑？这一步写成程序时，控制和数据各放在哪些进程里，主流框架为什么要把两者分开？ | 一步 = 三个作业 + 两次同步<br/>墙 ① 在 t2：训练器等生成加打分；墙 ② 在 t3：推理引擎等新权重<br/>瓶颈、显存主体、并行配置三处不同，所以三个作业不能同时跑在一组卡上<br/>单控制器只写算法、worker 组各自 SPMD，形态只是 worker 组到资源池的映射；代价是数据经过控制器、每次调用是一个同步点 | 十样东西里只有优化器状态活整个作业<br/>同一批 token 上三份 logprob<br/>全部序列的 KV 约 8 TiB，必须分波<br/>同步 ① 几百 MB、同步 ② $$2N$$ = 16 GB<br/>PPO 每 token 约 $$12N$$ → $$20N$$<br/>分发模式 `ONE_TO_ALL` / `DP_COMPUTE` / `RANK_ZERO` |
 | [第二篇：样本通路](/rl-sample-path-transferqueue-and-replay-buffer.html) | 8B 推理场景的一步里，8192 条回答、6700 万个 token 的样本，从 64 个推理实例到训练器的各个 rank，要经过哪些进程？控制器上流过多少字节？ | 样本以键值存在 TransferQueue，调用里只传 `KVBatchMeta`（键与标签），worker 按键自取<br/>`ReplayBuffer` 以 GRPO 组为单位取样<br/>同步 ① 字节少（几百 MB 到几 GB），但它是控制流的同步点 | 8192 条 × 8K token，每条 token id 32 KB<br/>键 `{uid}_{session_id}_{index}`<br/>组状态 `pending → running → finished / failure`<br/>driver 只读回结果列：改名、优势、指标 |
 | [第三篇：权重同步](/weight-sync-from-training-shards-to-inference-shards.html) | Megatron TP4 / PP2 / EP8 的 671B → vLLM TP8 / EP4 的 FP8 副本，跨机一次同步做哪几步、传多少、几秒？增量省多少？ | 同步 = 布局 + 传输两半，中间是 HF 名字的 `(name, tensor)` 流<br/>"谁持有完整模型"比链路快慢重要<br/>增量让没有人持有完整模型 | FP8 传 $$N$$ = 671 GB<br/>朴素经 rank 0 60–80 s（理论下界 13 s）、多源 12–20 s<br/>235B 全量 246–266 s vs delta 11–15 s（21×）<br/>dense 每步 1–3% 变化、MoE 0.02–0.05%<br/>bucket 默认 2048 MB、峰值 2 bucket<br/>bubble $$= T_{sync} / (k T_{mb} + T_{sync})$$ |
 | [第四篇：负载画像](/rl-step-ledger-flops-bytes-seconds.html) | 8B、$$B = 512$$、$$G = 16$$、$$\bar L = 8\text{K}$$、64 张 H100 做 GRPO：生成多少 token、多少 KV、分几波？三段各多少 GPU·秒？利用率上限？ | 三本账：FLOP 上训练占一半、生成六分之一，时间上生成占四分之三——decode 每步把整块 HBM 读一遍 | 每 token 约 $$12N_a$$<br/>一步 6.8 EFLOP<br/>KV 9.3 TB、分 1.4 波<br/>decode 步 ≈ 36 ms<br/>生成 602 s（长尾 196）+ 前向 72 + 训练 136 = 810 s<br/>全步 MFU 13%（对话场景 29%） |
@@ -103,6 +103,7 @@ Table: 本文的章节安排
 - PPO 多一个同规模的价值模型：每 token FLOP 约 $$12N$$ → $$20N$$，显存多一整套 $$16N$$ 训练状态；$$\mu$$ 轮更新只让训练 FLOP 乘 $$\mu$$，常见配方 $$\mu = 1$$。
 - 编程模型三层：控制器（driver）、worker 组（`RayWorkerGroup`）、资源池（`RayResourcePool`）；分发模式 `ONE_TO_ALL` / `DP_COMPUTE` / `RANK_ZERO`；共置是 `create_colocated_worker_cls` 把几个角色合进同一组进程。
 - 单控制器的两个代价：数据经过控制器（TransferQueue 让调用里只传键与标签）、每次调用是一个同步点（server 模式绕开）。
+- 编程模型的四个阶段：多控制器（DeepSpeed-Chat、TRL）→ 单控制器（verl 旧 trainer、OpenRLHF、NeMo RL）→ 样本离开 driver（verl v1、slime、AReaL）→ 生成离开逐步驱动（verl 异步模式、AReaL）；权重从单控制器起就在 worker 组之间直连。
 
 **常见误解**："RL 就是在训练循环里多调一次 generate"——生成是一个完整的 serving 作业（请求、批、KV 池、独立的权重副本），瓶颈、显存主体、并行配置都与训练不同。另一个："墙 ① 只是在等生成"——训练器等的是生成加打分，打分走代码沙箱时要几十秒到几分钟。还有一个："换形态要改算法代码"——形态只是 worker 组到资源池的映射，控制器里的算法不动。
 
@@ -592,7 +593,7 @@ Table: 常见误区与正确说法
 
 Table: 掌握程度的判据
 
-通关标准：A 组至少 8 题、B 组至少 4 题、C 组每题能说出一半以上要点。这对应总纲的三种能力——算账（《负载画像》《系统形态》《配置、可观测与排障》）、实现（[《一步 RL 的结构》](/rl-step-anatomy-rollout-reward-train.html#三编程模型单控制器与-worker-组)、《样本通路》《权重同步》，以及《共置》到《verl 源码导读》）、运维（《异步与 off-policy》《配置、可观测与排障》）。没过的部分回到[第二章](#二逐篇回顾)对应那一篇的"必记"，再回该篇正文。
+通关标准：A 组至少 8 题、B 组至少 4 题、C 组每题能说出一半以上要点。这对应总纲的三种能力——算账（《负载画像》《系统形态》《配置、可观测与排障》）、实现（[《一步 RL 的结构》](/rl-step-anatomy-rollout-reward-train.html#三编程模型从多控制器到控制面与数据面分离)、《样本通路》《权重同步》，以及《共置》到《verl 源码导读》）、运维（《异步与 off-policy》《配置、可观测与排障》）。没过的部分回到[第二章](#二逐篇回顾)对应那一篇的"必记"，再回该篇正文。
 
 ## 六、下一步
 

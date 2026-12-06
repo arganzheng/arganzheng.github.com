@@ -54,7 +54,7 @@ Table: 把组件放进 RL 循环之后才出现的五个问题
 
 ### 框架的现状：机制稳定，实现仍在变
 
-这个领域的机制是稳定的：verl 的 HybridFlow 编程模型（单控制器 + 多 worker 组）是多数框架的共同形态；"共置 / 分离 / 异步"三种系统形态都有生产实现，并且可以在同一个框架里切换；权重同步的传输方式（NCCL 广播、CUDA IPC、NIXL / Mooncake、增量同步）与推理引擎的显存让渡接口（vLLM 的 sleep / wake_up、SGLang 的 memory saver）都已定型；异步训练的算法修正（重要性比、staleness 上限、部分 rollout）在 AReaL、verl、slime 里的写法基本一致。机制稳定、实现仍在变，所以正文以机制为主，源码只在必要处引用，版本随文标注。
+这个领域的机制是稳定的：verl 的 HybridFlow 编程模型（单控制器 + 多 worker 组）是多数框架的共同形态，各框架正沿着控制面与数据面分离的方向演进；"共置 / 分离 / 异步"三种系统形态都有生产实现，并且可以在同一个框架里切换；权重同步的传输方式（NCCL 广播、CUDA IPC、NIXL / Mooncake、增量同步）与推理引擎的显存让渡接口（vLLM 的 sleep / wake_up、SGLang 的 memory saver）都已定型；异步训练的算法修正（重要性比、staleness 上限、部分 rollout）在 AReaL、verl、slime 里的写法基本一致。机制稳定、实现仍在变，所以正文以机制为主，源码只在必要处引用，版本随文标注。
 
 ### 现有材料的断层
 
@@ -91,7 +91,7 @@ verl 的核心目录是本系列的源码阅读线。读完后你应该能在 `v
 
 | 部分 | 篇 | 回答什么 |
 |---|---|---|
-| 一、一步怎么跑 | [《一步 RL 的结构》](/rl-step-anatomy-rollout-reward-train.html) | 三个作业与两次同步各在什么时候发生、谁等谁，谁来指挥它们（一步的时间线与两道墙 · 一步里产生的十样东西 · 三个作业为什么互斥 · 从多控制器到单控制器 + worker 组 · slime、AReaL、OpenRLHF 的写法） |
+| 一、一步怎么跑 | [《一步 RL 的结构》](/rl-step-anatomy-rollout-reward-train.html) | 三个作业与两次同步各在什么时候发生、谁等谁，谁来指挥它们（一步的时间线与两道墙 · 一步里产生的十样东西 · 三个作业为什么互斥 · 编程模型的演进：多控制器 → 单控制器 → 控制面与数据面分离 · 主流框架走到了哪一步） |
 | ^^ | [《样本通路》](/rl-sample-path-transferqueue-and-replay-buffer.html) | 样本怎样进训练器，即同步 ①（一条样本的字段与字节数 · TransferQueue 与 ReplayBuffer · rollout 的 server 模式） |
 | ^^ | [《权重同步》](/weight-sync-from-training-shards-to-inference-shards.html) | 新权重怎样回推理引擎，即同步 ②（布局映射与重分片 · NCCL 广播 / CUDA IPC / NIXL · 量化传输与增量同步 · 一次同步多少秒） |
 | 二、放到卡上 | [《负载画像》](/rl-step-ledger-flops-bytes-seconds.html) | 三个作业各做多少 FLOP、占多少显存、花多少秒（FLOP、字节、秒三本账 · KV 放不下与分波 · 为什么生成占四分之三 · 全步 MFU） |
@@ -177,7 +177,7 @@ flowchart TB
 
 **说明**：
 
-- **三个作业与两次同步**：生成与训练的矛盾只有三条：用法相反（一个吃带宽，一个吃算力）、显存互斥（一个要 KV 池，一个要优化器状态）、中间有墙（训练器等样本生成并打完分，推理引擎等新权重）。其中「显存互斥」是硬的——不是变慢，是装不下。三个作业由一个单控制器指挥，每个作业交给一组 worker；slime、AReaL、OpenRLHF 也这样写，分歧在调用切多细、样本是否经过控制器。时间线、两道墙与编程模型详见[《一步 RL 的结构》](/rl-step-anatomy-rollout-reward-train.html)。
+- **三个作业与两次同步**：生成与训练的矛盾只有三条：用法相反（一个吃带宽，一个吃算力）、显存互斥（一个要 KV 池，一个要优化器状态）、中间有墙（训练器等样本生成并打完分，推理引擎等新权重）。其中「显存互斥」是硬的——不是变慢，是装不下。三个作业由一个单控制器指挥，每个作业交给一组 worker；编程模型的演进方向是控制面与数据面分离：先把样本、再把生成的逐步驱动从 driver 上拿掉，各框架走到了不同的阶段。时间线、两道墙与编程模型详见[《一步 RL 的结构》](/rl-step-anatomy-rollout-reward-train.html)。
 - **同步 ①**：样本的字节数小，难点在它经过哪些进程。单控制器对 worker 组的调用如果带着样本走，一步里样本要在控制器上进出好几遍；所以样本存进 TransferQueue，由各 worker 按键自取，控制器上只流过键与标签，详见[《样本通路》](/rl-sample-path-transferqueue-and-replay-buffer.html)。
 - **同步 ②**：三种形态都绕不开，因为训练器和推理引擎对同一份权重的切法不同。共置下它走同卡的 CUDA IPC，分离下它走跨机的 RDMA，异步下它还要带一个版本号，详见[《权重同步》](/weight-sync-from-training-shards-to-inference-shards.html)。
 - **三本账**：全系列的记账单位。三个作业的 FLOPs、显存与秒数，加上两次同步的字节数与耗时，就是这个系统的全部开销，推导在[《负载画像》](/rl-step-ledger-flops-bytes-seconds.html)。
@@ -235,7 +235,7 @@ Table: 一个 RL 作业跑起来后，一组 GPU 与它周边住着的九样东�
 - 每段需要 GPU 的什么：prefill、decode、打分、前向、训练、同步 ② 各自的瓶颈与显存；decode 是唯一受带宽限制、按序列数而不是 token 数扩展的段；PPO 的价值模型与 $$\mu$$ 轮更新多了什么；
 - 三个作业为什么互斥：瓶颈不同（带宽对算力）、显存主体不同（KV 池对 $$16N$$ 训练状态）、并行配置不同（所以同步 ② 不是简单的拷贝）；两次同步各搬什么；
 - RL 与预训练、推理服务的分工：它是第一个同时需要训练器与推理引擎、两者之间每步交换一次数据与权重的负载，两半各自要暴露哪些接口；
-- 编程模型：HybridFlow（verl 的论文）的**单控制器**负责作业流（一步里谁先谁后），**多个 worker 组**（actor、rollout、ref、critic、RM）各自用 SPMD 方式跑分布式计算，资源池决定 worker 组落在哪些卡上；控制器上的一次调用怎样经 `@register` 装饰器分发到组内各进程；这样写让「换算法」与「换形态」互不干扰，代价是两个：数据经过控制器，每次调用是一个同步点。
+- 编程模型：HybridFlow（verl 的论文）的**单控制器**负责作业流（一步里谁先谁后），**多个 worker 组**（actor、rollout、ref、critic、RM）各自用 SPMD 方式跑分布式计算，资源池决定 worker 组落在哪些卡上；控制器上的一次调用怎样经 `@register` 装饰器分发到组内各进程；这样写让「换算法」与「换形态」互不干扰，代价是两个：数据经过控制器，每次调用是一个同步点；按演进讲：多控制器 → 单控制器 → 样本离开 driver → 生成离开逐步驱动，对照 verl、slime、AReaL、OpenRLHF、NeMo RL、TRL 各走到了哪一步。
 
 核心问题是：
 
@@ -489,7 +489,7 @@ Table: 与实践线平行的源码阅读线
 ### 框架与版本基线
 
 - **verl v0.9.0**（2026-08-14）为全系列的源码对象：统一的 v1 trainer（`sync` / `colocate_async` / `separate_async`）、model engine（FSDP / Megatron / VeOmni）、rollout server 模式、checkpoint engine（含 `delta_sharded`）、agent loop 与 uni-agent；它 pin 的 vLLM 与 SGLang 版本随文标注；
-- 对照框架出现在三处：[《一步 RL 的结构》](/rl-step-anatomy-rollout-reward-train.html)的编程模型一章对照四个框架怎么写一步，[《verl 源码导读》](/verl-source-walkthrough-from-a-grpo-config-to-every-worker.html)末节对照实现，个别机制处点到为止。版本：**slime v0.3.0**（2026-05-31）；**AReaL v2.1.0**（2026-08-25），异步机制另以其论文（Fu 等 2025，arXiv 2505.24298）为准；**OpenRLHF v0.11.0**（2026-08-13），只在编程模型的对照里出现；
+- 对照框架出现在三处：[《一步 RL 的结构》](/rl-step-anatomy-rollout-reward-train.html)的编程模型一章按演进对照各框架走到了哪一步，[《verl 源码导读》](/verl-source-walkthrough-from-a-grpo-config-to-every-worker.html)末节对照实现，个别机制处点到为止。版本：**slime v0.3.0**（2026-05-31）；**AReaL v2.1.0**（2026-08-25），异步机制另以其论文（Fu 等 2025，arXiv 2505.24298）为准；**OpenRLHF v0.11.0**（2026-08-13）、**NeMo RL v0.7.0**（2026-07-29）、**TRL v1.10.0**（2026-08-13）、NeMo-Aligner v0.7.0 与 DeepSpeed-Chat（DeepSpeedExamples 2025-07 的提交），只在编程模型一章出现；
 - 推理引擎以 **vLLM v0.27.1** 为主（与《大模型推理系统揭秘》一致），SGLang 作为对照；训练器以 **PyTorch 2.13.0** 的 FSDP2 与 **Megatron Core 0.18.0** 为准（与《大规模训练工程》一致）；
 - 硬件以 **H100 SXM**（80 GB HBM3，BF16 dense 约 989 TFLOPS）为默认分析对象，节点内 8 卡 NVLink、节点间 InfiniBand；模型以 **Llama-3-8B / Qwen3-32B** 规格的 dense 模型与 **DeepSeek-V3** 规格的 MoE 为主要算例；给出的公开数字均注明来源（HybridFlow、AReaL、DeepSeek-R1、Kimi k1.5、各框架的 release note），实测会因集群与版本而异。
 
@@ -502,7 +502,7 @@ Table: 与实践线平行的源码阅读线
 
 ## 章节目录
 
-1. [一步 RL 的结构：作业流与编程模型——三个作业、两次同步、两道墙，单控制器与 worker 组](/rl-step-anatomy-rollout-reward-train.html)
+1. [一步 RL 的结构：作业流与编程模型——三个作业、两次同步、两道墙，从多控制器到控制面与数据面分离](/rl-step-anatomy-rollout-reward-train.html)
 2. [样本通路：TransferQueue、ReplayBuffer 与同步 ①](/rl-sample-path-transferqueue-and-replay-buffer.html)
 3. [权重同步：从训练分片到推理分片——布局映射、传输方式、量化与增量同步](/weight-sync-from-training-shards-to-inference-shards.html)
 4. [负载画像：FLOP、字节、秒三本账——生成、打分、训练的算力、显存与时间](/rl-step-ledger-flops-bytes-seconds.html)
@@ -521,7 +521,7 @@ Table: 与实践线平行的源码阅读线
 
 | 读者带着的问题 | 去哪一篇 | 那一篇给的答案 |
 |---|---|---|
-| 一步里有哪几个作业、谁等谁、谁来指挥？生成和训练为什么不能放在一组卡上一起跑？ | [《一步 RL 的结构》](/rl-step-anatomy-rollout-reward-train.html) | 一步的时间线与两道墙，三个作业在瓶颈、显存、并行配置上的三点不同，单控制器与 worker 组的分工 |
+| 一步里有哪几个作业、谁等谁、谁来指挥？生成和训练为什么不能放在一组卡上一起跑？ | [《一步 RL 的结构》](/rl-step-anatomy-rollout-reward-train.html) | 一步的时间线与两道墙，三个作业在瓶颈、显存、并行配置上的三点不同，编程模型从多控制器到控制面与数据面分离的四个阶段 |
 | 一步的样本从推理引擎到训练器经过哪些进程？控制器上流过多少字节？ | [《样本通路》](/rl-sample-path-transferqueue-and-replay-buffer.html) | 样本存进 TransferQueue，只以键与标签经过控制器 |
 | 新权重怎么进推理引擎？传多少、走哪条链路、几秒？ | [《权重同步》](/weight-sync-from-training-shards-to-inference-shards.html) | 布局映射的三套命名，与四类传输方式的耗时 |
 | 一步里生成、打分、训练各花多少 GPU·秒？上限是多少？ | [《负载画像》](/rl-step-ledger-flops-bytes-seconds.html) | 三段的 FLOPs、显存与秒数，和它们之间的比例 |
@@ -546,7 +546,7 @@ Table: 读者带着的十个问题各去哪一篇
 [^q1]: 三个作业加两次同步，按时间是：t0 推理引擎持有 $$\theta_t$$，先 prefill 再 decode，直到最后一条回答结束；t1 样本交给打分（规则 / 验证器几乎不占时间，代码沙箱几十秒到几分钟，奖励模型是一次前向）；t2 样本与 reward 交给训练器（同步 ①），做参考前向、旧策略前向、优势和更新；t3 新权重发回推理引擎（同步 ②）。两道墙：训练器从 t0 空到 t2，等这一步的样本全部生成并打完分；推理引擎从 t1 空到下一步的 t0，等新权重训完并同步回来。详见[《一步 RL 的结构》](/rl-step-anatomy-rollout-reward-train.html#3-一步的时间线与两道墙)。
 [^q2]: 十样东西。只活一步的：prompt、回答 token、推理侧与重算的 $$\log \pi_{old}$$、$$\log \pi_{ref}$$、reward 与 advantage、新权重；活得更短的：在飞序列的 KV（一条写完即释放）、梯度（更新完即释放）；活整个作业的只有优化器状态。回答 token 由推理引擎的采样器产生，供打分、三个前向和训练消费；新权重由训练器的优化器更新产生，供推理引擎消费。8B 推理场景下回答 token 几百 MB、每份 logprob 约 270 MB、新权重 16 GB，全部序列的 KV 放不下，所以必须分波。详见[《一步 RL 的结构》](/rl-step-anatomy-rollout-reward-train.html#2-一步里产生的东西谁产生谁消费活多久)。
 [^q3]: 三点不同。瓶颈：decode 受 HBM 带宽限制，训练受算力限制，同一张卡同一时刻只能被一种用法用满；显存主体：生成要尽量大的 KV 池，训练要放下 $$16N$$ 训练状态与激活，两者争同一块显存；并行配置：推理引擎与训练器的分片布局不一样，所以同步 ② 不是简单的拷贝。共置、分离、异步是三种不同的应对。详见[《一步 RL 的结构》](/rl-step-anatomy-rollout-reward-train.html#6-三个作业为什么互斥)。
-[^q4]: 单控制器加 worker 组（HybridFlow）。一个 driver 进程写算法流程，每一步是对某个 worker 组的一次调用；worker 组内部按 SPMD 跑分布式计算；资源池决定 worker 组落在哪些卡上，共置和分离的差别只在这一层。代价有两个：每次调用的参数和返回值经过控制器，每次调用是一个同步点。详见[《一步 RL 的结构》](/rl-step-anatomy-rollout-reward-train.html#三编程模型单控制器与-worker-组)。
+[^q4]: 单控制器加 worker 组（HybridFlow）。一个 driver 进程写算法流程，每一步是对某个 worker 组的一次调用；worker 组内部按 SPMD 跑分布式计算；资源池决定 worker 组落在哪些卡上，共置和分离的差别只在这一层。代价有两个：每次调用的参数和返回值经过控制器，每次调用是一个同步点。演进方向是控制面与数据面分离：样本离开 driver（verl v1 只传键），生成离开逐步驱动（server 模式与异步）。详见[《一步 RL 的结构》](/rl-step-anatomy-rollout-reward-train.html#三编程模型从多控制器到控制面与数据面分离)。
 [^q5]: 推理实例生成的样本以键值存进 TransferQueue 的存储单元；控制器调用 worker 组时只传 `KVBatchMeta`（键与标签），训练器的各个 rank、ref worker 等按键自取张量。8192 条 × 8K token 的样本是几百 MB 到几 GB，不随调用走；driver 自己只读回结果列，用来改名、算优势和指标。详见[《样本通路》](/rl-sample-path-transferqueue-and-replay-buffer.html)。
 [^q6]: 生成 $$B \times G \times \bar L = 512 \times 16 \times 8\text{K}$$，约 6700 万 token；KV 每 token 128 KiB、每条序列 prompt + 回答约 8.7K token，全部序列的 KV 是 9.33 TB，而 64 张 H100 的全部显存只有 5.1 TB，所以 rollout 必须分波：单实例并发约 92 条，64 个实例共 5900 条并发，8192 条序列分 1.4 波。详见[《负载画像》](/rl-step-ledger-flops-bytes-seconds.html#三字节账四份显存与放不下的-kv)。
 [^q7]: 按 64 张卡轮流做每一段算：生成 602 秒（吞吐 406 秒 + 长尾 196 秒）、参考与旧策略前向 72 秒、训练 136 秒，一步墙钟 810 秒，**生成 74%、训练 17%、前向 9%**。FLOP 上训练占一半、生成只占六分之一，时间却反过来，因为 decode 每步把整块 HBM 读一遍（约 36 毫秒），MFU 只有个位数，还有长尾。详见[《负载画像》](/rl-step-ledger-flops-bytes-seconds.html#四秒的账为什么生成占四分之三)。

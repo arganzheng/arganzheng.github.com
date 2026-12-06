@@ -10,7 +10,7 @@ tags: [RL, verl, Ray, Distributed Training, AI, AI-Infra]
 catalog: true
 ---
 
-[《一步 RL 的结构》](/rl-step-anatomy-rollout-reward-train.html)把一步 RL 拆成三个作业加两次同步，并给出了谁来指挥它们：单控制器写算法流程，每个作业交给一组 worker 去算。那一篇结尾留下了[单控制器的两个代价](/rl-step-anatomy-rollout-reward-train.html#4-单控制器的两个代价)：
+[《一步 RL 的结构》](/rl-step-anatomy-rollout-reward-train.html)把一步 RL 拆成三个作业加两次同步，并给出了谁来指挥它们：单控制器写算法流程，每个作业交给一组 worker 去算。那一篇结尾留下了[单控制器的两个代价](/rl-step-anatomy-rollout-reward-train.html#2-单控制器控制面集中到-driver)：
 
 1. **数据经过控制器**：控制器对 worker 组的每次调用，参数由控制器发出，返回值收回控制器。一步里生成、几次前向、更新各是一次调用，样本如果作为参数和返回值，就要在控制器上进出好几遍。
 2. **每次调用是一个同步点**：控制器要等全组返回才发下一次调用，生成没法一直跑下去。
@@ -385,7 +385,7 @@ Table: 三种形态下 TransferQueue 要放多少样本、多少主机内存（�
 
 ### 1. 要点回顾
 
-- 单控制器的写法有两个代价：每次调用的参数和返回值经过控制器，每次调用是一个同步点（[《一步 RL 的结构》](/rl-step-anatomy-rollout-reward-train.html#4-单控制器的两个代价)）。样本通路就是为绕开这两个代价设计的。
+- 单控制器的写法有两个代价：每次调用的参数和返回值经过控制器，每次调用是一个同步点（[《一步 RL 的结构》](/rl-step-anatomy-rollout-reward-train.html#2-单控制器控制面集中到-driver)）。样本通路就是为绕开这两个代价设计的。
 - 一条样本上的列由不同进程先后写入：推理引擎写 token 与推理侧 logprob，奖励服务写 reward，训练器与 ref 各写一份 logprob，driver 写优势。8B 推理场景合计几百 MB 到几 GB。
 - 旧通路（`RayPPOTrainer`）每次调用把整批张量作为参数发出、把结果收回 driver，走 Ray 的对象存储；8B 推理场景一步经过 driver 约 14 GB（估算）。
 - 第一个代价由 **TransferQueue** 处理：元数据服务存键 → 标签，存储单元存键 → 张量，读写走 ZMQ，不经过 Ray 的对象存储。控制器调用 worker 组时只传 `KVBatchMeta`，worker 按键自取模型输入；driver 只读回结果列，用来改名、算优势和指标，约 6 GB（估算）。字节数只少一半多，更大的变化是模型输入不再经过 driver、生成不必整批收回。

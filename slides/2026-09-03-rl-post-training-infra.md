@@ -103,6 +103,30 @@ t0 推理引擎先 prefill 再 decode，直到最后一条回答结束；t1 打�
 
 <!-- v -->
 
+### 编程模型的四个阶段
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 230, "nodeSpacing": 14}}}%%
+%% 图：编程模型的四个阶段：控制面与数据面逐步分离
+flowchart LR
+    S1["<b>① 多控制器</b><br/>• 控制：每个 rank 各一份<br/>• 样本：rank 间集合通信<br/>• DeepSpeed-Chat、TRL"]
+    S2["<b>② 单控制器</b><br/>• 控制：集中到 driver<br/>• 样本：随调用经过 driver<br/>• 权重：组间直连"]
+    S3["<b>③ 样本离开 driver</b><br/>• 调用里只传键或引用<br/>• verl v1、slime、AReaL"]
+    S4["<b>④ 生成离开逐步驱动</b><br/>• 推理服务常驻，样本进缓冲<br/>• verl 异步模式、AReaL"]
+    S1 -- "三处问题" --> S2
+    S2 -- "代价一" --> S3
+    S3 -- "代价二" --> S4
+```
+
+控制面与数据面逐步分离：先集中控制，再拿掉样本，最后拿掉逐步驱动
+
+<aside class="notes" markdown="1">
+原文 /rl-step-anatomy-rollout-reward-train.html#三编程模型从多控制器到控制面与数据面分离。
+控制面：谁决定下一步做什么；数据面：张量走哪条路。多控制器里每个 rank 两者兼任。单控制器把控制集中到 driver，但样本仍随调用经过 driver（verl 旧 trainer 一步约 14 GB），每次调用还是一个同步点。之后两步依次拆掉这两个代价。权重从单控制器起就不经过 driver。到 ④ 时 driver 接近控制面，但仍是命令式、按步推进的，不像 SDN、Kubernetes 那样下发一次期望状态就不管。
+</aside>
+
+<!-- v -->
+
 ### 从多控制器到单控制器
 
 **预训练的写法放进 RL 有三处问题，混合写法各交给一层**
@@ -114,7 +138,7 @@ t0 推理引擎先 prefill 再 decode，直到最后一条回答结束；t1 打�
 | 改流程 | 改每个 rank 的代码 | 控制器：只改作业流 |
 
 <aside class="notes" markdown="1">
-原文 /rl-step-anatomy-rollout-reward-train.html#1-多控制器预训练的写法放进-rl。
+原文 /rl-step-anatomy-rollout-reward-train.html#1-多控制器控制面与数据面合一。
 多控制器是预训练的写法：torchrun 每卡一个进程，跑同一份脚本，靠 rank 分工、集合通信交换数据。DeepSpeed-Chat 在每个 rank 上建 `DeepSpeedRLHFEngine`（actor、ref、critic、reward），用 Hybrid Engine 每步把 actor 在 ZeRO-3 训练布局与推理布局之间切换。多控制器没有退出：TRL v1.10.0 的 `GRPOTrainer` 仍是这种写法，适合单机、只训 actor 的场景。大规模 RL 框架（verl、OpenRLHF、NeMo RL、slime、AReaL）都是单控制器管作业流、组内保留 SPMD。
 </aside>
 
@@ -133,26 +157,27 @@ t0 推理引擎先 prefill 再 decode，直到最后一条回答结束；t1 打�
 代价两个：数据经过控制器、每次调用是一个同步点
 
 <aside class="notes" markdown="1">
-原文 /rl-step-anatomy-rollout-reward-train.html#2-单控制器--组内多控制器hybridflow-的三层。
+原文 /rl-step-anatomy-rollout-reward-train.html#2-单控制器控制面集中到-driver。
 HybridFlow：多控制器（每个 GPU 进程跑同一份 SPMD 代码、靠 rank 判断角色）在 RL 里每加一个角色、换一种算法都要重写 rank 逻辑；单控制器把作业流放在 driver 里，每个作业的分布式计算留在各自的 worker 组里。对组的一次调用由 `@register(dispatch_mode=...)` 展开：`ONE_TO_ALL` 广播、`DP_COMPUTE` 按数据并行切再收回、`RANK_ZERO` 只发一个 rank。共置是 `create_colocated_worker_cls` 把 actor、rollout、ref 合进同一组进程；分离是给 rollout 单开一个池。两个代价由下一篇的样本通路处理：TransferQueue 让调用里只传键与标签，server 模式让生成常驻。
 </aside>
 
 <!-- v -->
 
-### 四个框架怎么写一步
+### 主流框架走到了哪一步
 
-**都是单控制器 + worker 组，分歧在调用切多细、样本经不经过控制器**
+**控制都已集中；样本、生成离开 driver 的进度不同**
 
-|  | 一步几次调用 | 样本怎么到训练组 |
+|  | 样本 | 生成 |
 |---|---|---|
-| verl v0.9.0 | 每段一次 | TransferQueue，只传键 |
-| slime v0.3.0 | 三次：`generate` · `train` · `update_weights` | 按 DP 切好 `ray.put`，只传 `ObjectRef` |
-| AReaL v2.1.0 | 每段一次，经 HTTP `/call` | `RTensor`，用时经 HTTP 取 |
-| OpenRLHF v0.11.0 | 生成 · 前向 · 训练 · 广播 | 经过控制器 |
+| verl v0.9.0 | TransferQueue，只传键 | server 模式；两种异步模式 |
+| slime v0.3.0 | 只传 `ObjectRef` | driver 逐步发起，可提前一步 |
+| AReaL v2.1.0 | 只传 `RTensor` | 默认异步 |
+| OpenRLHF v0.11.0 | 经过控制器 | 同步，或 `PPOTrainerAsync` |
+| NeMo RL v0.7.0 | 经过控制器 | 同步，或 `async_grpo_train` |
 
 <aside class="notes" markdown="1">
-原文 /rl-step-anatomy-rollout-reward-train.html#5-单控制器框架之间的差别slimearealopenrlhf。
-四家都由一个进程握着作业流：verl 是 driver 里的 `PPOTrainer._step_once`，slime 是 `train.py` 主循环，AReaL 是 `PPOTrainer.train`（多控制器的 torchrun 写法已标为 legacy），OpenRLHF 是一个 Ray actor `PPOTrainer`。slime 把 ref / old logprob、优势、更新都放进 Megatron actor 的 `train`，控制器最薄，换算法要改 actor。只有 OpenRLHF 让样本经过控制器（各组前向结果 `ray.get` 回控制器再切发）；其余三家只传引用。生成逻辑：verl 在 agent loop worker，slime 在 `RolloutManager` 的 rollout 函数，AReaL 在 rollout worker 的 `arun_episode`，OpenRLHF 在控制器的 `SamplesGenerator`。
+原文 /rl-step-anatomy-rollout-reward-train.html#5-主流框架走到了哪一步。
+权重各家都在 worker 组之间直连。verl 的时间线：v0.5.0 引入 AgentLoop 与 server 化的异步 rollout，v0.7.0 起 rollout 默认 server 模式，v0.8.0 引入带 TransferQueue 的 sync trainer（发布说明原话 "decouple control flow and data flow in the single controller"），v0.9.0 的 V1 trainer 设为默认。AReaL：v0.5.0 从 SPMD 改为单控制器，v0.5.1 加入 `RTensor`。NVIDIA：NeMo-Aligner（多控制器 actor + PyTriton 服务）停止维护，改用 Ray 上的单控制器 NeMo RL。slime 一步只有 `generate`、`train`、`update_weights` 三次调用，控制器最薄。
 </aside>
 
 ---
