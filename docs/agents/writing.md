@@ -15,6 +15,31 @@ Series members / dates / pinned checkouts: `docs/agents/series.md`.
 - Body-post 「一、总览」: keep the 本文的章节安排 table; open with a short paragraph on why the post
   is organised this way (the organising axis, e.g. 「按类型信息的流动：表达 → 分发 → 消费」). No
   overview material there: no 「本文的读者与读法」, no 「语言标准与版本基线」.
+- Body posts that pose problems and explain mechanisms are organised **by problem, not by
+  mechanism** (reference: `gpu-in-containers-driver-cuda-device-plugin`):
+  - Intro: the symptoms the reader hits + the core question `[^q0]`…
+  - `## 一、总览`: the problems in the order a reader meets them (lifecycle / occurrence order,
+    never bent to fit the mechanism order), each a bold question with its own q-footnote; one
+    figure placing them on that lifecycle (stages + symptoms, no mechanism names); what the
+    platform / baseline lacks, per symptom; 章节安排 table 章 | 问题 | 在这一章出场的机制 |
+    副作用与应对. Write problems out, never 「问题 3」.
+  - One chapter per problem, heading 「<symptom or question>：<mechanisms>」. It opens with
+    **现象** / **原因** / **做法** / **例子** and introduces only the mechanisms this problem
+    needs, in concept-dependency order. A mechanism is explained where it is first needed;
+    later chapters link back and add only the new facet. Keep forward references to one clause.
+  - Each problem chapter ends with 怎么查、怎么修 (or the series' equivalent, e.g. 检测 / 应对),
+    the side effects its mechanisms bring and their remedies, then a **小结** line. No separate
+    代价与边界 chapter.
+  - A cross-cutting side effect (e.g. too many node components → an Operator) gets its own
+    chapter after the problem chapters.
+  - `## 回顾`: the end-to-end figure (each step names its symptom and chapter), a 问题、机制与代价
+    table, 什么场景不该用. Then 实践 / 实践建议 → 本文小结 → 自测 → footnotes.
+  - Source paths, field lists and version tables go in end-of-section
+    `<details markdown="1"><summary>源码与字段：…</summary>` folds; the main line keeps only
+    what is needed to follow the mechanism.
+  - Series-specific layouts in `series.md` (application-map 机制 / 证据 / 检测 / 应对, …) live
+    inside the problem chapters. Overviews, recaps and `coding-interview` keep their own
+    templates.
 - A heading names its subject (「它在一层里占了三分之二」 → 「FFN 占一层参数的三分之二」).
 - A chapter too thin to stand alone becomes a subsection of its neighbour.
 - 配套代码: the lab path appears once, in a 「配套代码」 paragraph after 本文小结, nowhere earlier.

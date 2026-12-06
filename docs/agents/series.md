@@ -304,27 +304,8 @@ Only what the repo does not show. Series are named by key.
 - Ownership: the PD request sequence and the EPP plugin chain live in 08, 07 keeps deployment
   shapes and a one-line definition of InferencePool / EPP; 推理侧的权重分发 lives in 06 and 07
   links to it.
-- Body-post structure (template: 02 `gpu-in-containers-driver-cuda-device-plugin`), organised by
-  problem, not by mechanism:
-  - Intro: the symptoms the reader hits + the core question `[^q0–1]`.
-  - `## 一、总览`: the problems in the order a team meets them (Pod lifecycle / occurrence order,
-    never bent to fit the mechanism order), each a bold question with its own q-footnote; one
-    figure placing them on the lifecycle (stages + symptoms, no mechanism names); K8s 的空缺 per
-    symptom; 章节安排 table 章 | 问题 | 在这一章出场的机制 | 副作用与应对. Write problems out,
-    never 「问题 3」.
-  - One chapter per problem, heading 「<symptom>：<mechanisms>」. Opens with **现象** /
-    **原因** / **做法** / **例子**; introduces only the mechanisms this problem needs, in
-    concept-dependency order. A mechanism is explained where it is first needed; later chapters
-    link back and add only the new facet. Keep forward references to one clause.
-  - Each problem chapter ends with 怎么查、怎么修 (table: 现象 | 原因 | 怎么查、怎么修), the
-    side effects the mechanisms bring and their remedies, then a **小结** line. No separate
-    代价与边界 chapter.
-  - A cross-cutting side effect (e.g. too many node components → GPU Operator) gets its own
-    chapter after the problem chapters.
-  - `## 回顾`: the end-to-end figure (each step names its symptom and chapter), the 问题、机制与代价
-    table, 什么场景不该用. Then 实践 → 本文小结 → 自测 → footnotes.
-  - Source paths and field lists go in end-of-section `<details markdown="1"><summary>源码与字段：…`
-    folds; the main line keeps only what is needed to follow the mechanism.
+- Body posts follow the problem-driven structure in `writing.md`; the reference post is 02
+  `gpu-in-containers-driver-cuda-device-plugin`.
 - 05 carries `redirect_from` / `comments_path` for `/rdma-networking-storage-and-checkpoint-io.html`.
 - If posts move again, sync the overview (base map, two step tables, ordered list, 分章导读,
   实践线, 源码表, 章节目录, q-footnotes), the recap, the deck.
@@ -354,9 +335,8 @@ Only what the repo does not show. Series are named by key.
   - The version rule covers API fields, model names and prices: cite only what was public
     before the post's date; label prices 「2026 年 9 月价目页」.
   - Body posts run 10–16k chars (tables and worked examples, no padding).
-- `model-as-component` is the template: intro with `[^q0–3]` → `## 一、总览` (table + one
-  Mermaid where the structure is real) → body chapters, each with 机制 / 证据 / 检测 /
-  应对所在的层 → `## 实践建议` → 本文小结 → 自测 (5) → footnotes.
+- Problem-driven structure from `writing.md`; each problem chapter covers 机制 / 证据 / 检测 /
+  应对所在的层, and the post ends `## 实践建议` → 本文小结 → 自测 (5) → footnotes.
 - `agent-and-harness` 06 compares Codex `codex-rs` / DeepSeek Harness `dsh` / Claude Code /
   OpenHarness at source level. Clones: `/Users/argan/Code/codex`,
   `/Users/argan/Code/deepseek-harness`. Cite crate / package / module names, never line
