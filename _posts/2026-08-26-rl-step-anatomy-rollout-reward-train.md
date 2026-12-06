@@ -5,7 +5,7 @@ title: "RL 后训练基础设施（01）：一步 RL 的结构——作业流与
 subtitle: "Anatomy of an RL Step: Job Flow and Programming Model"
 tags: [RL, verl, vLLM, GRPO, Distributed Training, AI, AI-Infra]
 catalog: true
-updated: 2026-12-04
+updated: 2026-12-06
 ---
 
 在线 RL 后训练（PPO、GRPO 及其一族）的一步要做三件事：用当前策略生成回答，给回答打分，用打过分的回答更新策略。放到系统里，这是**三个形态不同的作业加两次同步**——生成是 serving 作业、打分是一次或几次前向（或一个外部服务）、训练是常规的分布式训练步；两次同步是样本从推理引擎进训练器、新权重从训练器回推理引擎。本系列后面每一篇讨论的，都是这五样东西中的某一样，或者它们怎样放到同一组 GPU 上。
@@ -33,7 +33,7 @@ updated: 2026-12-04
 | 部分 | 讲什么 | 与实现的关系 |
 |---|---|---|
 | 作业流 | 一步里有哪几个作业、各做什么、按什么顺序跑、谁等谁，作业之间交接什么（两次同步） | 无关。由算法和硬件决定，换一个框架也是这三个作业、两次同步 |
-| 编程模型 | 作业流写成程序时，流程写在哪个进程里，每个作业的分布式计算在哪里跑、落在哪些卡上 | 是框架的选择。本文讲 verl 的做法：单控制器 + worker 组（HybridFlow） |
+| 编程模型 | 作业流写成程序时，流程写在哪个进程里，每个作业的分布式计算在哪里跑、落在哪些卡上 | 是框架的选择。本文以 verl 为主讲单控制器 + worker 组（HybridFlow），再对照 slime、AReaL、OpenRLHF 的写法 |
 
 Table: 一步 RL 的两个部分：作业流与编程模型
 
@@ -80,7 +80,7 @@ Table: 一步里用到的三份权重与各自的 logprob
 | 章 | 内容 | 回答的问题 |
 |---|---|---|
 | 二 | 作业流：三个作业与两次同步 | 一步里有哪几个作业、产生哪些东西；各在什么时候发生、谁等谁；为什么它们对 GPU 的用法互斥；两次同步搬什么 |
-| 三 | 编程模型：单控制器与 worker 组 | 单控制器 + worker 组是什么，为什么换算法、换形态都不用改另一层，这样写的代价是什么 |
+| 三 | 编程模型：单控制器与 worker 组 | 多控制器（预训练的写法）放进 RL 有哪三处问题；单控制器 + worker 组怎样分层解决，代价是什么；slime、AReaL、OpenRLHF 在哪里写法不同 |
 | 四 | 小结 | 要点、源码位置、算法侧结论、下一篇 |
 
 Table: 本文的章节安排
@@ -201,13 +201,57 @@ Table: 生成、前向与训练三个作业的特征对照
 
 ## 三、编程模型：单控制器与 worker 组
 
-### 1. 两种写法
+### 1. 多控制器：预训练的写法放进 RL
 
-把一步的作业流写成程序，有两种做法。**多控制器**（multi-controller，也叫 SPMD 全程）：每个 GPU 进程跑同一份代码，代码里既有生成又有训练，靠 rank 判断自己该做什么，进程之间用集合通信交换数据——预训练就是这样写的，DeepSpeed-Chat 的 RLHF 实现也是。**单控制器**（single-controller）：一个中心进程持有作业流（先生成、再打分、再算优势、再更新），把每一段派给一组 worker 执行，worker 组内部仍是 SPMD 的分布式计算。
+预训练用的是**多控制器**（multi-controller，也叫 SPMD）写法：`torchrun` 在每张卡上起一个进程，每个进程跑同一份脚本，靠 rank 判断自己负责哪一片，进程之间用集合通信交换数据，没有哪个进程指挥别人。把 RL 的一步照这个写法搬过来，就是 DeepSpeed-Chat（2023）的做法。
 
-多控制器的问题在 RL 里特别突出：生成、参考前向、训练三段的并行配置不同（推理引擎 TP = 1 或 2，训练器 FSDP 或 TP × PP），同一份 SPMD 代码要在三种并行布局之间切换，每加一个角色（价值模型、奖励模型）或换一种算法（PPO → GRPO → 加蒸馏 teacher），rank 逻辑就要重写。HybridFlow（Sheng 等 2024，verl 的论文）的贡献是把两层分开：**作业流写在单控制器里、每个作业的分布式计算在各自的 worker 组里**，中间用一层"分发 / 收集"装饰器接起来。
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 260, "nodeSpacing": 18}}}%%
+%% 图：多控制器写一步 RL：每个 GPU 进程跑同一份脚本，四个模型和整条作业流都在里面
+flowchart LR
+    subgraph P0[GPU 0 进程（rank 0）]
+        direction TB
+        A0["<b>同一份脚本</b><br/>• 作业流：生成 → 前向 → 训练<br/>• actor：训练、生成两种布局<br/>• ref / critic / reward"]
+    end
+    subgraph P1[GPU 1 进程（rank 1）]
+        direction TB
+        A1["<b>同一份脚本</b><br/>• 作业流：生成 → 前向 → 训练<br/>• actor：训练、生成两种布局<br/>• ref / critic / reward"]
+    end
+    subgraph PN[GPU n 进程（rank n）]
+        direction TB
+        AN["<b>同一份脚本</b><br/>• 作业流：生成 → 前向 → 训练<br/>• actor：训练、生成两种布局<br/>• ref / critic / reward"]
+    end
+    A0 <-- 集合通信 --> A1
+    A1 <-- 集合通信 --> AN
+```
 
-### 2. HybridFlow 的三层
+DeepSpeed-Chat 的第三阶段（`training/step3_rlhf_finetuning/main.py`）在每个 rank 上建一个 `DeepSpeedRLHFEngine`，actor、ref、critic、reward 四个模型都在里面。`DeepSpeedPPOTrainer.generate_experience` 先让 actor 生成，再让另外三个模型前向，然后同一批进程接着训练 actor 和 critic。生成和训练要的并行布局不同，它用 Hybrid Engine（`enable_hybrid_engine`）每步把 actor 从 ZeRO-3 的训练布局切到推理布局，生成完再切回来。
+
+放到 RL 里，这种写法有三处吃力：
+
+| 问题 | 多控制器下是什么样 |
+|---|---|
+| 资源绑死 | 所有角色在同一组进程里，用同样的卡。不能给生成单开一组卡，也不能按负载给生成和训练分不同的卡数 |
+| 布局切换写进同一份代码 | 生成要推理的 TP 布局，训练要 ZeRO-3 / FSDP 或 TP × PP。两种布局之间搬权重的集合通信和算法写在同一份脚本里，换一个训练或推理后端就要重写 |
+| 改流程要改每个 rank 的代码 | 加一个角色（critic、奖励模型、蒸馏 teacher）或换一种算法，改的是每个 rank 都跑的那份带 rank 判断的代码；样本也靠集合通信在 rank 之间收发 |
+
+Table: 多控制器写一步 RL 的三处问题
+
+多控制器并没有退出。TRL v1.10.0 的 `GRPOTrainer` 仍是这种写法：经 accelerate 每卡一个进程，默认 `vllm_mode="colocate"`，vLLM 就在训练进程里；`"server"` 模式下，rank 0 用 `gather_object` 收齐各 rank 的 prompt，请求独立的 vLLM server，再用 `broadcast_object_list` 把结果发回各 rank（`trl/generation/vllm_generation.py`）。单机几张卡、只训练 actor 一个模型时，这种写法没有中心进程，启动最简单。DeepSpeed-Chat 的 RLHF 代码在 2025 年 7 月以后没有再更新。
+
+### 2. 单控制器 + 组内多控制器：HybridFlow 的三层
+
+HybridFlow（Sheng 等 2024，verl 的论文）把一步拆成两层：**作业流写在一个单控制器里**（single-controller，一个 driver 进程持有「先生成、再打分、再算优势、再更新」），**每个作业的分布式计算留在各自的 worker 组里**。组内仍是多控制器 SPMD，跑 FSDP / Megatron 或推理引擎。论文名里的 hybrid 指的就是这两种控制方式的组合：控制流集中，计算分布。上面三处问题各落到一层：
+
+| 问题 | 在哪一层解决 |
+|---|---|
+| 资源绑死 | 资源池：每个 worker 组落在哪些卡上单独决定，共置是同一个池，分离是两个池 |
+| 布局切换 | worker 组：每组用自己的并行布局，两组之间只在同步权重时换布局，见[《权重同步》](/weight-sync-from-training-shards-to-inference-shards.html) |
+| 改流程 | 控制器：加角色、换算法只改 driver 里的作业流，worker 组不动 |
+
+Table: 多控制器的三处问题在混合写法里由哪一层解决
+
+专门做大规模 RL 后训练的框架基本都是这种写法：verl、OpenRLHF、NeMo RL（v0.7.0 的设计文档写作 "single-process head controller"）、slime、AReaL。它们之间的差别见第 5 节。
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 200, "nodeSpacing": 16}}}%%
@@ -275,6 +319,29 @@ Table: verl 的角色与默认所在的组
 
 Table: 单控制器的两个代价，以及在哪里处理
 
+### 5. 单控制器框架之间的差别：slime、AReaL、OpenRLHF
+
+这三个框架写一步 RL 也是单控制器 + worker 组：一个进程握着作业流，训练和推理各是一组 GPU 进程，组内 SPMD。AReaL 还保留着多控制器的写法（经 `torchrun` 起进程，每张卡跑整份训练脚本），文档把它标为 legacy，推荐的是单控制器。四家的分歧在三处：控制器一步对 worker 组发几次调用，样本怎么到训练组，生成的逻辑在哪个进程里跑。
+
+|  | verl v0.9.0 | slime v0.3.0 | AReaL v2.1.0 | OpenRLHF v0.11.0 |
+|---|---|---|---|---|
+| 作业流写在哪 | driver 进程 | driver 进程 | driver 进程 | 一个 Ray actor |
+| 一步几次调用 | 每段一次 | 三次：生成、训练、同步权重 | 每段一次 | 按段：生成、前向、训练、同步权重 |
+| 调用怎么分到组里 | `@register` 分发 | 对组里每个 actor 调同一方法 | 按 DP 切，经 HTTP `/call` | 先切，再 `ray.put` |
+| 样本怎么到训练组 | TransferQueue，只传键 | `ray.put`，只传 `ObjectRef` | `RTensor`，用时经 HTTP 取 | 经过控制器 |
+| 生成逻辑在哪跑 | agent loop worker | `RolloutManager` 的 rollout 函数 | rollout worker | 控制器里 |
+| 进程由谁起 | Ray | Ray | 本机进程 / Ray / Slurm | Ray |
+
+Table: 四个框架怎么写一步 RL
+
+**说明**：
+
+- **作业流的位置**：verl 是 `PPOTrainer._step_once`，slime 是 `train.py` 的主循环，AReaL 是 `areal/trainer/rl_trainer.py` 的 `PPOTrainer.train`，OpenRLHF 是 `openrlhf/trainer/ppo_trainer.py` 里加了 `@ray.remote` 的 `PPOTrainer`。
+- **调用切多细**：slime 一步只有 `generate`、`train`、`update_weights` 三次调用，ref / old logprob、优势、更新都在 Megatron actor 的 `train` 里，ref 靠在同一个模型上换权重来算。控制器因此最薄，代价是换算法要改 actor。AReaL 每段一次：`prepare_batch`（生成 + 打分）、`compute_logp`、`compute_advantages`、`ppo_update`、`update_weights`，由 `TrainController` 只发给每个 DP 组的首 rank。verl 和 AReaL 换算法改控制器，和第 2 节说的分层一致。
+- **样本怎么到训练组**对应[第 4 节](#4-单控制器的两个代价)的第一个代价。四家里只有 OpenRLHF 让样本经过控制器：各组前向的结果 `ray.get` 回控制器，组成 experience 后再切开发出；verl（v1）、slime、AReaL 都让样本留在产生它的进程里，控制器只拿引用（键、`ObjectRef`、`RTensor`），用的一方自己去取。
+- **生成逻辑**：verl 的 agent loop worker 请求 vLLM / SGLang 推理服务；slime 的 rollout 函数可用 `--rollout-function-path` 换，请求 SGLang router；AReaL 在 rollout worker 上跑 `RolloutWorkflow.arun_episode`，`RolloutController` 派发时按版本落后量放行；OpenRLHF 由控制器里的 `SamplesGenerator` 请求 vLLM 引擎。
+- 权重同步、异步与后端绑定上的分歧，见[《verl 源码导读》](/verl-source-walkthrough-from-a-grpo-config-to-every-worker.html#十对照slime-与-areal-在哪里分道)的对照一章。
+
 ## 四、本文小结
 
 ### 1. 要点回顾
@@ -287,10 +354,12 @@ Table: 单控制器的两个代价，以及在哪里处理
 - **三个作业不能简单放在一起跑**：瓶颈不同（带宽对算力）、显存主体不同（KV 池对 $$16N$$ 训练状态）、并行配置不同（所以同步 ② 不是简单的拷贝）。
 - RL 后训练是第一个同时需要训练器和推理引擎、两者之间每步交换一次数据与权重的负载。本系列不重讲任何一半的内部，只讲两半之间的两条线，以及两半各自要暴露的接口。
 
-**编程模型**（verl 的做法）：
+**编程模型**：
 
+- **从多控制器到混合写法**：预训练的多控制器写法（每卡跑同一份脚本，DeepSpeed-Chat、TRL `GRPOTrainer`）放进 RL 有三处问题：资源绑死、布局切换写进同一份代码、改流程要改每个 rank 的代码。大规模 RL 框架改用单控制器管作业流、组内保留多控制器跑计算。
 - **两层**：单控制器 + worker 组（HybridFlow）把一步分成两层：作业流写在一个 driver 进程里，每个作业的分布式计算在各自的 worker 组里，资源池决定 worker 组落在哪些卡上。换算法只改上层，换并行配置只改下层，换形态只改 worker 组到资源池的映射。
 - **两个代价**：每次调用的参数和返回值经过控制器，每次调用是一个同步点。
+- **其他框架**：slime、AReaL、OpenRLHF 也是单控制器 + worker 组。分歧在调用切多细（slime 一步三次调用，verl、AReaL 每段一次）、样本怎么到训练组（只有 OpenRLHF 让样本经过控制器，其余三家只传引用）、生成逻辑在哪个进程里跑。
 
 ### 2. verl 源码位置
 
@@ -372,6 +441,22 @@ Table: 编程模型在 verl v0.9.0 里的位置
    <details markdown="1"><summary>答案</summary>
 
    资源池这一层。共置是几个角色映射到同一个资源池（verl 用 `create_colocated_worker_cls` 把 actor、rollout、ref 合成一个 worker 类，放进同一组进程）；分离是给 rollout 单开一个池。控制器里的算法流程、worker 组内部的分布式计算都不变。
+
+   </details>
+
+8. slime、AReaL、OpenRLHF 的编程模型和 verl 一样吗？不同在哪？
+
+   <details markdown="1"><summary>答案</summary>
+
+   都是单控制器 + worker 组：一个进程握着作业流，训练和推理各是一组 GPU 进程。不同在三处：一步发几次调用（slime 只有 `generate`、`train`、`update_weights` 三次，verl、AReaL 每段一次）；样本怎么到训练组（OpenRLHF 经过控制器，verl v1、slime、AReaL 只传引用）；生成逻辑在哪跑（verl 在 agent loop worker，slime 在 `RolloutManager`，AReaL 在 rollout worker，OpenRLHF 在控制器里）。
+
+   </details>
+
+9. DeepSpeed-Chat 这样的多控制器写法放到 RL 里有哪三处问题？单控制器 + worker 组各在哪一层解决？
+
+   <details markdown="1"><summary>答案</summary>
+
+   资源绑死：所有角色在同一组进程、同样的卡上，不能给生成单开卡。由资源池解决，每个 worker 组落在哪些卡上单独决定。布局切换写进同一份代码：生成和训练的并行布局不同，搬权重的通信和算法混在一份脚本里。由 worker 组解决，每组用自己的布局，只在同步权重时换布局。改流程要改每个 rank 的代码：加角色、换算法都动那份带 rank 判断的 SPMD 代码。由控制器解决，只改 driver 里的作业流。
 
    </details>
 

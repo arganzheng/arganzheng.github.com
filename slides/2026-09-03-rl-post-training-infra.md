@@ -103,6 +103,23 @@ t0 推理引擎先 prefill 再 decode，直到最后一条回答结束；t1 打�
 
 <!-- v -->
 
+### 从多控制器到单控制器
+
+**预训练的写法放进 RL 有三处问题，混合写法各交给一层**
+
+| 问题 | 多控制器（DeepSpeed-Chat） | 单控制器 + 组内多控制器 |
+|---|---|---|
+| 资源绑死 | 所有角色同一组卡 | 资源池：每组单独落卡 |
+| 布局切换 | 训推两种布局写在同一份脚本 | worker 组：各用各的布局 |
+| 改流程 | 改每个 rank 的代码 | 控制器：只改作业流 |
+
+<aside class="notes" markdown="1">
+原文 /rl-step-anatomy-rollout-reward-train.html#1-多控制器预训练的写法放进-rl。
+多控制器是预训练的写法：torchrun 每卡一个进程，跑同一份脚本，靠 rank 分工、集合通信交换数据。DeepSpeed-Chat 在每个 rank 上建 `DeepSpeedRLHFEngine`（actor、ref、critic、reward），用 Hybrid Engine 每步把 actor 在 ZeRO-3 训练布局与推理布局之间切换。多控制器没有退出：TRL v1.10.0 的 `GRPOTrainer` 仍是这种写法，适合单机、只训 actor 的场景。大规模 RL 框架（verl、OpenRLHF、NeMo RL、slime、AReaL）都是单控制器管作业流、组内保留 SPMD。
+</aside>
+
+<!-- v -->
+
 ### 编程模型：单控制器与 worker 组
 
 **控制器只写算法，换形态只改 worker 组到资源池的映射**
@@ -116,8 +133,26 @@ t0 推理引擎先 prefill 再 decode，直到最后一条回答结束；t1 打�
 代价两个：数据经过控制器、每次调用是一个同步点
 
 <aside class="notes" markdown="1">
-原文 /rl-step-anatomy-rollout-reward-train.html#三编程模型单控制器与-worker-组。
+原文 /rl-step-anatomy-rollout-reward-train.html#2-单控制器--组内多控制器hybridflow-的三层。
 HybridFlow：多控制器（每个 GPU 进程跑同一份 SPMD 代码、靠 rank 判断角色）在 RL 里每加一个角色、换一种算法都要重写 rank 逻辑；单控制器把作业流放在 driver 里，每个作业的分布式计算留在各自的 worker 组里。对组的一次调用由 `@register(dispatch_mode=...)` 展开：`ONE_TO_ALL` 广播、`DP_COMPUTE` 按数据并行切再收回、`RANK_ZERO` 只发一个 rank。共置是 `create_colocated_worker_cls` 把 actor、rollout、ref 合进同一组进程；分离是给 rollout 单开一个池。两个代价由下一篇的样本通路处理：TransferQueue 让调用里只传键与标签，server 模式让生成常驻。
+</aside>
+
+<!-- v -->
+
+### 四个框架怎么写一步
+
+**都是单控制器 + worker 组，分歧在调用切多细、样本经不经过控制器**
+
+|  | 一步几次调用 | 样本怎么到训练组 |
+|---|---|---|
+| verl v0.9.0 | 每段一次 | TransferQueue，只传键 |
+| slime v0.3.0 | 三次：`generate` · `train` · `update_weights` | 按 DP 切好 `ray.put`，只传 `ObjectRef` |
+| AReaL v2.1.0 | 每段一次，经 HTTP `/call` | `RTensor`，用时经 HTTP 取 |
+| OpenRLHF v0.11.0 | 生成 · 前向 · 训练 · 广播 | 经过控制器 |
+
+<aside class="notes" markdown="1">
+原文 /rl-step-anatomy-rollout-reward-train.html#5-单控制器框架之间的差别slimearealopenrlhf。
+四家都由一个进程握着作业流：verl 是 driver 里的 `PPOTrainer._step_once`，slime 是 `train.py` 主循环，AReaL 是 `PPOTrainer.train`（多控制器的 torchrun 写法已标为 legacy），OpenRLHF 是一个 Ray actor `PPOTrainer`。slime 把 ref / old logprob、优势、更新都放进 Megatron actor 的 `train`，控制器最薄，换算法要改 actor。只有 OpenRLHF 让样本经过控制器（各组前向结果 `ray.get` 回控制器再切发）；其余三家只传引用。生成逻辑：verl 在 agent loop worker，slime 在 `RolloutManager` 的 rollout 函数，AReaL 在 rollout worker 的 `arun_episode`，OpenRLHF 在控制器的 `SamplesGenerator`。
 </aside>
 
 ---
