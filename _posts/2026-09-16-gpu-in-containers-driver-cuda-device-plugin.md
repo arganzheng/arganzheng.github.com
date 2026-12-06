@@ -65,8 +65,8 @@ flowchart LR
 
 | 章 | 问题 | 在这一章出场的机制 | 副作用与应对 |
 |---|---|---|---|
-| 二 | Pod 一直 Pending | kubelet 的扩展资源<br/>device plugin：上报、分配、健康检查 | 只能按个数要卡，引出第三章<br/>卡坏了不驱逐已在用它的 Pod |
-| 三 | 卡分错了 | [GFD](# "tip: GPU Feature Discovery，NVIDIA 的一个 DaemonSet：读每张卡的型号、显存、驱动版本，写成节点标签，如 nvidia.com/gpu.product。") 节点标签 + `nodeSelector`<br/>DRA：按属性选卡 | 标签是节点级的，混卡节点无能为力<br/>DRA 让调度器更重；NVIDIA 的 DRA driver 还是实验性的 |
+| 二 | Pod 一直 Pending | kubelet 的扩展资源<br/>device plugin：上报、分配、配置、健康检查 | 只能按个数要卡，引出第三章<br/>卡坏了不驱逐已在用它的 Pod，标坏后不自动恢复 |
+| 三 | 卡分错了 | [GFD](# "tip: GPU Feature Discovery，NVIDIA 的一个 DaemonSet：读每张卡的型号、显存、驱动版本，写成节点标签，如 nvidia.com/gpu.product。") 节点标签 + `nodeSelector`<br/>按规格拆资源名<br/>DRA：按属性选卡 | 前两种方案解决不了混卡节点和比大小<br/>DRA 让调度器更重；NVIDIA 的 DRA driver 还是实验性的 |
 | 四 | 容器起不来 | 四层栈<br/>规则一与 `NVIDIA_REQUIRE_CUDA`<br/>Container Toolkit：hook 与 CDI<br/>device plugin 的分配结果怎么交给 Toolkit | 环境变量能被 Pod 自己设置 → CDI<br/>CDI 文件会过期 → jit-cdi<br/>三种注入方式混装 |
 | 五 | CUDA 报错 | 规则二、规则三与 compat 包<br/>核心问题的三个组合 | compat 只在数据中心卡上有效<br/>驱动升级的爆炸半径 |
 | 六 | 迟迟不运行 | 镜像分层、多阶段构建<br/>预热、P2P 分发、按需加载 | 预热占节点磁盘 |
@@ -100,19 +100,25 @@ Table: 本文的章节安排
 插件和 kubelet 之间用 gRPC 通信，各自在 `/var/lib/kubelet/device-plugins/` 下开一个 Unix socket。接口一共六个方法，按谁调谁分两组：
 
 - `service Registration`：kubelet 提供，socket 是 `kubelet.sock`
-  - `Register`：插件启动后调用，报上接口版本、自己的 socket 名、资源名（如 `nvidia.com/gpu`）
+  - `Register`：插件启动后调用，报上接口版本（`v1beta1`）、自己的 socket 名、资源名（如 `nvidia.com/gpu`）
 - `service DevicePlugin`：插件提供，socket 名是插件注册时报的那个
-  - `GetDevicePluginOptions`：告诉 kubelet 插件支持哪些可选方法
+  - `GetDevicePluginOptions`：告诉 kubelet 插件支持哪些可选方法（是否要调 `PreStartContainer`、是否提供 `GetPreferredAllocation`）
   - `ListAndWatch`：一条常驻的流，推送设备列表，每个设备有 ID、健康状态（`Healthy` / `Unhealthy`）和所在的 [NUMA](# "tip: Non-Uniform Memory Access：多路服务器上每颗 CPU 有自己就近的内存和 PCIe 设备，跨到另一颗 CPU 那边访问更慢。") 节点；状态一变就重发整个列表
   - `GetPreferredAllocation`：kubelet 分配前问"可用的卡里选 N 张，你偏好哪几张？"，回答只是建议
-  - `Allocate`：每个容器创建时调用一次，给定设备 ID，返回注入指令（环境变量、挂载、设备文件、注解或 CDI 设备名）
+  - `Allocate`：每个容器创建时调用一次，给定设备 ID，返回注入指令。指令有五种：环境变量（`envs`）、挂载（`mounts`）、设备文件（`devices`）、容器注解（`annotations`）、CDI 设备名（`cdi_devices`），各在什么情况下用见第四章第 8 节
   - `PreStartContainer`：可选，容器启动前做设备初始化（比如重置）
 
-kubelet 里管这件事的模块叫 device manager。它维护健康和不健康两个设备集合，按健康集合的大小上报 `allocatable`，分配结果写进一个 checkpoint 文件，kubelet 重启后还认得哪张卡给了谁。下图是一张卡转为 Unhealthy 前后这几样东西的样子：
+kubelet 里管这件事的模块叫 device manager。下图是一张卡转为 Unhealthy 前后，device manager 里的几个集合、节点对象上的两个数，以及磁盘上的 checkpoint 文件：
 
 ![一张卡转 Unhealthy 前后的设备集合、节点状态与 checkpoint](/img/in-post/gpu-in-containers-device-manager-state.svg)
 
-**说明**：一张卡转为 Unhealthy 后，`capacity` 还是 8，`allocatable` 从 8 变 7；已经分给 Pod P 的那张卡仍然记在分配集合和 checkpoint 里，Pod P 不受影响。
+**说明**：
+
+- device manager 为每个资源名维护两个集合：健康的设备（`healthyDevices`）和不健康的设备（`unhealthyDevices`），内容来自 `ListAndWatch` 推来的列表。
+- 节点对象上的两个数由这两个集合算出：`capacity` 是两个集合之和，`allocatable` 只数健康集合。所以一张卡转为 Unhealthy 后，`capacity` 还是 8，`allocatable` 从 8 变 7。
+- 图中的"可分配"一栏不是存下来的数据，而是每次分配时现算的：健康集合减去已分配的设备。
+- 分配结果（哪张卡给了哪个 Pod 的哪个容器）写进 checkpoint 文件的 `PodDeviceEntries`。kubelet 重启后靠它还认得这笔分配；已经分给 Pod P 的那张卡即使转为 Unhealthy，也仍然记在这里，Pod P 不受影响。
+- checkpoint 里还有一项 `RegisteredDevices`，记的是健康设备的 ID；但 kubelet 重启时只用到其中的资源名：两个集合先置空，等插件重新注册、重新推送列表再填满。在这之间，节点的 `allocatable` 是 0。
 
 插件侧和 kubelet 侧合起来是一次完整的生命周期：
 
@@ -150,54 +156,128 @@ sequenceDiagram
     end
 ```
 
+**说明**：
+
+- kubelet 分配时按顺序做三件事：从健康集合减去已分配的设备，得到可用设备；如果开了 Topology Manager，按 NUMA 亲和过滤掉离 Pod 的 CPU 远的卡；再问插件的 `GetPreferredAllocation`，最后调 `Allocate` 拿注入指令。
+- 创建容器时，kubelet 把注入指令并进发给 containerd 的 [CRI](# "tip: Container Runtime Interface，容器运行时接口：kubelet 调用 containerd、CRI-O 建容器的 gRPC 接口。") 请求。
+
 这个模型里 kubelet 只知道三件事：**资源名、每个设备的 ID 字符串、健康与否**。调度器知道的更少：只有 `status.allocatable` 里的一个整数。
 
-<details markdown="1"><summary>源码与字段：device plugin 接口与 kubelet device manager</summary>
+### 2. NVIDIA 插件怎么上报，怎么改上报方式
 
-- 接口定义在 Kubernetes v1.37.0 的 `staging/src/k8s.io/kubelet/pkg/apis/deviceplugin/v1beta1/api.proto`，版本号见同目录 `constants.go` 的 `Version = "v1beta1"`。
-- `Register(RegisterRequest)` 的字段：`version`、`endpoint`（插件 socket 名）、`resource_name`、`options`。
-- `GetDevicePluginOptions` 返回 `DevicePluginOptions`：`pre_start_required`、`get_preferred_allocation_available`。
-- `Allocate(AllocateRequest)` 给定 `devices_ids`，返回 `ContainerAllocateResponse`：`envs`、`mounts`、`devices`、`annotations`、`cdi_devices`。
-- kubelet 侧的实现在 `pkg/kubelet/cm/devicemanager/manager.go` 的 `ManagerImpl`：`PluginConnected` 处理注册，`PluginListAndWatchReceiver` → `genericDeviceUpdateCallback` 维护 `healthyDevices` / `unhealthyDevices` 两个集合并生成 `GetCapacity` 上报给节点状态；Pod 准入时 `Allocate` → `allocateContainerResources` → `devicesToAllocate` 从健康集合里挑设备，先经 Topology Manager 的 NUMA 亲和过滤（`filterByAffinity`），再调 `callGetPreferredAllocationIfAvailable` 征求插件意见，最后调插件的 `Allocate` 拿注入指令；`GetDeviceRunContainerOptions` 在创建容器时把这些指令并入 CRI 请求。分配结果写入 checkpoint 文件（`checkpointFile`）以便 kubelet 重启后恢复。
-- 图中的字段：`available` 不是 `ManagerImpl` 的字段，是 `devicesToAllocate` 现算的 `healthyDevices` − `allocatedDevices`；`capacity` 是健康与不健康两个集合之和；`allocatable` 只数 `healthyDevices`；checkpoint 的 `PodDeviceEntries` 记分配结果；`RegisteredDevices` 只存健康设备的 ID，kubelet 重启时只用到它的资源名：两个集合先置空，等插件重新注册。
+NVIDIA 的插件（k8s-device-plugin v0.20.0）启动时用 [NVML](# "tip: NVIDIA Management Library，驱动自带的管理库：枚举 GPU、读型号、显存、温度、错误事件。nvidia-smi 就是基于它的命令行工具。") 枚举本机的 GPU，按配置决定上报几个资源名，每个资源名起一个插件服务、各自向 kubelet 注册。默认配置下只有一个资源名 `nvidia.com/gpu`，每张完整的卡是一个设备，设备 ID 是卡的 UUID。
 
-</details>
+上报方式可以通过插件的配置文件修改。配置文件长这样（各字段的取值见下表）：
 
-### 2. NVIDIA 插件怎么上报 `nvidia.com/gpu`
-
-NVIDIA 的插件（k8s-device-plugin v0.20.0）启动时用 [NVML](# "tip: NVIDIA Management Library，驱动自带的管理库：枚举 GPU、读型号、显存、温度、错误事件。nvidia-smi 就是基于它的命令行工具。") 枚举本机的 GPU，每种资源名起一个插件服务，默认只有一个 `nvidia.com/gpu`。它的配置可以改上报方式：MIG 怎么报、一张卡要不要拆成几份共享（[《GPU 共享与切分》](/gpu-sharing-and-partitioning-mig-mps-hami.html)）、不同型号要不要报成不同的资源名（如 `nvidia.com/a100` 和 `nvidia.com/h100` 分开）、`Allocate` 用哪种方式传设备列表（第四章第 8 节）。
-
-`GetPreferredAllocation` 是插件唯一能表达拓扑的地方：要 2 张卡时，它按 NVLink / PCIe 的连接挑一组互连最好的卡。但这只发生在**节点内**、**分配时**，而且只是**建议**：kubelet 已经选定节点之后才问它，调度器选节点时对此一无所知。
-
-<details markdown="1"><summary>源码与字段：NVIDIA 插件的配置与上报</summary>
-
-入口在 `cmd/nvidia-device-plugin/main.go`，配置结构是 `api/config/v1/config.go` 的 `Config`（`version` / `flags` / `resources` / `sharing` / `imex`），可以由命令行、环境变量或 `--config-file` 指定的 ConfigMap 提供。与本篇相关的字段（`api/config/v1/flags.go`）：
+```yaml title="device plugin 配置文件：MIG 策略、设备列表的传法、时间片共享"
+version: v1
+flags:
+  migStrategy: none            # MIG 设备怎么上报：none / single / mixed
+  failOnInitError: true        # 节点上没有驱动时直接退出，而不是空转
+  nvidiaDriverRoot: "/"        # 驱动装在宿主机的哪个根目录下
+  plugin:
+    deviceListStrategy: envvar # Allocate 用什么方式把设备列表交给 Toolkit
+    deviceIDStrategy: uuid     # 设备列表里写 UUID 还是索引
+    passDeviceSpecs: false     # Allocate 是否直接返回 /dev/nvidia* 设备文件
+sharing:
+  timeSlicing:                 # 一张卡上报成 4 个副本，给 4 个 Pod 轮流用
+    resources:
+    - name: nvidia.com/gpu
+      replicas: 4
+```
 
 | 字段 | 取值 / 默认 | 作用 |
 |---|---|---|
-| `flags.migStrategy` | `none` \| `single` \| `mixed` | MIG 设备怎么上报（[《GPU 共享与切分》](/gpu-sharing-and-partitioning-mig-mps-hami.html)展开）；默认 `none` |
-| `flags.failOnInitError` | 默认 `true` | 节点没驱动时插件直接退出而不是空转 |
-| `flags.nvidiaDriverRoot` | `"/"` 或 `"/run/nvidia/driver"` | 驱动在宿主机的根，GPU Operator 驱动容器用后者 |
-| `flags.plugin.deviceListStrategy` | `envvar` \| `volume-mounts` \| `cdi-annotations` \| `cdi-cri`（可多选） | `Allocate` 用什么方式传设备列表；默认 `envvar` |
-| `flags.plugin.deviceIDStrategy` | `uuid` \| `index` | `NVIDIA_VISIBLE_DEVICES` 里放 UUID 还是索引；默认 `uuid` |
-| `flags.plugin.passDeviceSpecs` | 默认 `false` | `Allocate` 是否直接返回 `/dev/nvidia*` 的 `DeviceSpec` |
-| `flags.plugin.sharedDevicesAllocationPolicy` | `distributed` \| `packed` | 共享/MIG 设备的偏好分配策略 |
-| `sharing.timeSlicing` / `sharing.mps` |  | 把一张卡上报为 N 个副本（[《GPU 共享与切分》](/gpu-sharing-and-partitioning-mig-mps-hami.html)） |
-| `resources.gpus[]` / `resources.mig[]` |  | 按型号模式改资源名（如 `nvidia.com/a100` 与 `nvidia.com/h100` 分开上报） |
+| `flags.migStrategy` | `none`（默认）、`single`、`mixed` | MIG 设备怎么上报：`single` 时 MIG 实例仍叫 `nvidia.com/gpu`；`mixed` 时每种规格一个资源名，如 `nvidia.com/mig-1g.5gb`（[《GPU 共享与切分》](/gpu-sharing-and-partitioning-mig-mps-hami.html)展开） |
+| `flags.failOnInitError` | 默认 `true` | 节点没驱动时插件直接退出；设为 `false` 则打印错误后一直阻塞，用于把插件盲铺到所有节点（包括没有 GPU 的） |
+| `flags.nvidiaDriverRoot` | `"/"` 或 `"/run/nvidia/driver"` | 驱动在宿主机的根；驱动装在系统里用 `/`，GPU Operator 的驱动容器用后者（第七章第 3 节） |
+| `flags.plugin.deviceListStrategy` | `envvar`（默认）、`volume-mounts`、`cdi-annotations`、`cdi-cri`，可多选 | `Allocate` 用什么方式传设备列表（第四章第 8 节） |
+| `flags.plugin.deviceIDStrategy` | `uuid`（默认）、`index` | 设备列表里放 UUID 还是索引 |
+| `flags.plugin.passDeviceSpecs` | 默认 `false` | `Allocate` 是否直接返回 `/dev/nvidia*` 设备文件，让 kubelet 自己建设备节点 |
+| `flags.plugin.sharedDevicesAllocationPolicy` | `distributed`、`packed` | 共享副本和 MIG 设备之间怎么挑：尽量分散到不同的卡，还是尽量挤在同一张卡 |
+| `sharing.timeSlicing` / `sharing.mps` | `resources[].name` + `replicas` | 把一张卡上报为 N 个副本（[《GPU 共享与切分》](/gpu-sharing-and-partitioning-mig-mps-hami.html)） |
+| `resources.gpus[]` / `resources.mig[]` | `pattern` + `name` | 按型号把卡报成不同的资源名。字段和匹配代码都在，但 v0.20.0 启动时会忽略它，只打一行"not yet supported"的警告（第三章第 2 节） |
 
-Table: device plugin 的相关 flags
+Table: device plugin 配置文件的字段
 
-资源名的前缀 `nvidia.com` 定义在 `api/config/v1/consts.go` 的 `ResourceNamePrefix`，默认资源 `nvidia.com/gpu`。`internal/rm/nvml_manager.go` 的 `NewNVMLResourceManagers` 用 NVML 枚举设备，按 `migStrategy` 与 `sharing` 配置生成一个或多个 `ResourceManager`，每个对应一个资源名；`internal/plugin/server.go` 为每个资源起一个 `nvidiaDevicePlugin`，`Register` 时声明 `GetPreferredAllocationAvailable: true`，`ListAndWatch` 首次发送全部设备，之后在健康状态变化时重发。
+这些选项也可以用命令行参数或环境变量设置（`--mig-strategy` / `MIG_STRATEGY`、`--device-list-strategy` / `DEVICE_LIST_STRATEGY` 等），配置文件里的 `plugin` 一节只对插件生效，其余字段 GFD（第三章第 1 节）也读。用 Helm 部署时，配置文件放进 ConfigMap：
 
-`GetPreferredAllocation` 的实现（`internal/rm/nvml_manager.go` 的 `getPreferredAllocation`）：如果可用设备都是完整 GPU、没有副本，走 `alignedAlloc`——调用 `gpuallocator` 库按 NVLink / PCIe 拓扑挑一组互连最好的卡（`NewBestEffortPolicy`）；否则按 `sharedDevicesAllocationPolicy` 用 `internal/rm/allocate.go` 的 `greedyAlloc` 在副本之间做 distributed 或 packed 分配。这是 device plugin 模型下唯一的"拓扑感知"——**节点内**、**分配时**、**建议性**的。调度器选节点时对此一无所知。
+```bash title="用 Helm 把配置文件交给 device plugin"
+# 单份配置：chart 生成 ConfigMap，键名 config
+helm upgrade -i nvdp nvdp/nvidia-device-plugin \
+  --namespace nvidia-device-plugin --create-namespace \
+  --set-file config.map.config=/tmp/dp-config.yaml
 
-</details>
+# 多份配置：config0 是默认，节点打标签就换成另一份
+helm upgrade -i nvdp nvdp/nvidia-device-plugin \
+  --namespace nvidia-device-plugin --create-namespace \
+  --set config.default=config0 \
+  --set-file config.map.config0=/tmp/dp-config0.yaml \
+  --set-file config.map.config1=/tmp/dp-config1.yaml
+kubectl label node gpu-node-7 --overwrite nvidia.com/device-plugin.config=config1
+```
 
-### 3. 健康检查与 Pending 的读法
+多份配置的用法是按节点组区分：比如 T4 节点开时间片、H100 节点开 MIG。节点标签 `nvidia.com/device-plugin.config` 一改，插件立即换成那份配置重新上报；标签去掉就回到默认那份。用 GPU Operator 部署时，这个 ConfigMap 由 `ClusterPolicy` 的 `devicePlugin.config` 指定（第七章）。
 
-插件订阅 NVML 的错误事件。一张卡报了严重的 [Xid](# "tip: NVIDIA 驱动报告 GPU 错误时带的编号，写在内核日志里，如 Xid 79 表示 GPU 从总线上掉了。有的编号是硬件故障，有的只是某个应用出错。") 错误或 ECC 错误，插件把它标成 `Unhealthy` 并重发 `ListAndWatch` 列表，kubelet 把它移出健康集合，节点的 `allocatable` 减一。已经在用这张卡的 Pod 不会被驱逐，只是之后不再分给新 Pod。
+`GetPreferredAllocation` 是插件唯一能表达拓扑的地方。kubelet 问"在这些可用的卡里选 2 张"时，插件这样回答：
 
-于是开篇那个 Pending 事件有两种读法：
+- 可用设备都是完整的卡：调用 NVIDIA 的 `gpuallocator` 库，按卡之间的 NVLink / PCIe 连接挑一组互连最好的卡；
+- 有共享副本或 MIG 设备：按上表的 `sharedDevicesAllocationPolicy` 在 distributed 和 packed 之间选。
+
+但这只发生在**节点内**、**分配时**，而且只是**建议**：kubelet 已经选定节点之后才问它，调度器选节点时对此一无所知。
+
+### 3. 健康检查：插件怎么判定一张卡坏了
+
+卡坏了不是 kubelet 发现的，是插件告诉它的。插件里有一个后台循环专门做这件事：
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 300}}}%%
+%% 图：NVIDIA device plugin 的健康检查：只有未被忽略的关键 Xid 会把一张卡标成 Unhealthy，而且标了就不再恢复
+flowchart TB
+    REG["<b>启动时为每张卡注册 NVML 事件</b><br/>• 关键 Xid、双比特 ECC、单比特 ECC<br/>• 注册失败的卡直接标 Unhealthy<br/>• 太老、不支持事件的卡不做检查"]
+    WAIT["<b>等事件</b><br/>• 每次最多等 5 秒，超时就再等"]
+    TYPE{"是关键 Xid 吗？"}
+    IGN{"这个 Xid 在忽略名单里吗？"}
+    WHO["<b>找到出错的卡</b><br/>• 按事件里的 UUID 对应到设备<br/>• MIG 设备再按 GPU 实例、计算实例对应"]
+    MARK["<b>标成 Unhealthy</b><br/>• 重发整个 ListAndWatch 列表<br/>• kubelet 把它移出健康集合，allocatable 减一<br/>• 然后回去等下一个事件"]
+    ERR["<b>读事件出错，或拿不到 UUID</b><br/>• 本节点所有卡标 Unhealthy"]
+    SKIP["<b>跳过</b><br/>• 回去等下一个事件"]
+    REG --> WAIT --> TYPE
+    TYPE -- "否（ECC 事件也走这里）" --> SKIP
+    TYPE -- "是" --> IGN
+    IGN -- "是" --> SKIP
+    IGN -- "否" --> WHO --> MARK
+    WAIT -. "出错" .-> ERR
+    classDef step fill:#e3f2fd,stroke:#1565c0;
+    classDef skip fill:#f5f5f5,stroke:#9e9e9e;
+    class REG,WAIT,WHO,MARK,ERR step;
+    class SKIP skip;
+```
+
+**说明**：
+
+- **只有关键 Xid 会触发。**[Xid](# "tip: NVIDIA 驱动报告 GPU 错误时带的编号，写在内核日志里，如 Xid 79 表示 GPU 从总线上掉了。有的编号是硬件故障，有的只是某个应用出错。") 是驱动给 GPU 错误编的号。插件同时订阅了 [ECC](# "tip: Error-Correcting Code，显存的纠错码。单比特错误能自动纠正，双比特错误只能检测、不能纠正。") 事件，但 v0.20.0 收到 ECC 事件后直接跳过，只处理关键 Xid。
+- **有些 Xid 默认忽略。**13（图形引擎异常）、31（显存页错误）、43（GPU 停止处理）、45（前序错误后的清理）、68（视频处理器异常）、109（上下文切换超时）通常是某个应用的程序出了错，卡本身还是好的，插件内置忽略它们。环境变量 `DP_DISABLE_HEALTHCHECKS` 可以再加几个要忽略的编号（设为 `all` 就关掉整个健康检查），`DP_ENABLE_HEALTHCHECKS` 可以把内置忽略的编号重新打开。
+- **标了就不恢复。**`ListAndWatch` 只有"标成 Unhealthy"这一个方向，代码里留着一句 FIXME：没有办法从 Unhealthy 恢复。卡修好之后，要重启这台节点上的插件 Pod，它重新注册、重新推送全部设备，这张卡才会回到健康集合。
+- **已经在用这张卡的 Pod 不会被驱逐。**kubelet 只是不再把它分给新 Pod。正在训练的进程会在下一次 CUDA 调用时报错，要由任务自己的重启逻辑处理。
+
+### 4. 只能计数：device plugin 的三个局限
+
+device plugin 模型有三条边界：
+
+- **只能计数，不能表达属性**。`nvidia.com/gpu: 2` 无法说"要 80 GB 的"或"要 H100"。
+- **调度器看不见拓扑**。`GetPreferredAllocation` 只在节点内、在 kubelet 已经选定节点后生效。要 8 张卡全在一个 NVLink 域、要 GPU 与 RDMA 网卡同 PCIe switch，调度器无法保证——它甚至不知道一个节点的 8 张卡是不是"凑得齐"。
+- **不能跨 Pod 共享**。一个设备 ID 一旦分给某容器就从可用集合里消失。要让两个 Pod 共用一张卡，只能由插件把一张卡上报成 N 个假设备（`sharing.timeSlicing` 的副本），kubelet 层面看到的仍是 N 个不相关的整数，没有显存或算力的账。
+
+第一条的解决方案在第三章：两种不改模型的方案，以及换掉整个模型的 DRA。第二、三条在 device plugin 路径上分别由调度器扩展（[《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)）和共享切分方案（[《GPU 共享与切分》](/gpu-sharing-and-partitioning-mig-mps-hami.html)）绕过去。
+
+> [!NOTE] Java 经验参照：接口定好了，实现可以随便换
+>
+> device plugin 看着就是一个标准的 SPI：实现 gRPC 接口、注册、由宿主调用，厂商各自提供实现——和 JDBC 驱动或 `ServiceLoader` 是同一个形状。不同的地方在数据模型：这个接口能表达的全部信息是**资源名、设备 ID 字符串、健康与否**。换成 Java 的说法，相当于一个资源池接口只有 `register(String name, int count)`，没有属性、没有容量，调用方想说"要 80 GB 显存的那一种"根本无从说起。在自己的代码里遇到这种接口，加个重载或者换个库就完了；这里它是 kubelet 与所有硬件厂商之间的公共契约，改它要走 [KEP](# "tip: Kubernetes Enhancement Proposal，K8s 的功能提案流程，从 Alpha 到 GA 一般要好几个版本。")、要全生态跟进。于是生态里各自绕路——打节点标签、拆资源名、调度器插件、API 拦截；DRA 的做法是把接口整个换掉。
+
+### 5. 怎么查、怎么修，以及副作用
+
+开篇那个 Pending 事件有两种读法：
 
 | 事件 | 原因与排查 |
 |---|---|
@@ -206,134 +286,149 @@ Table: device plugin 的相关 flags
 
 Table: Pending 事件的两种读法
 
-修法：没有插件就装上 device plugin，或者用第七章的 GPU Operator 连同其他组件一起装；数量不够就扩节点或等别的 Pod 释放。
+- **怎么查**：`Capacity` 比 `Allocatable` 大，说明有卡被健康检查标了 Unhealthy；插件日志里搜 `marking device as unhealthy` 能看到是哪张卡、哪个 Xid。
+- **怎么修**：没有插件就装上 device plugin，或者用第七章的 GPU Operator 连同其他组件一起装；数量不够就扩节点或等别的 Pod 释放；卡修好后重启插件 Pod，让它重新上报。
+- **副作用**：
+  - 只能按个数要卡，"要那张 80 GB 的"说不出来，这是下一章的问题；
+  - 卡坏了不驱逐已在用它的 Pod，而且 Unhealthy 不会自动恢复。
 
-<details markdown="1"><summary>源码与字段：健康检查</summary>
+### 6. 小结
 
-`internal/rm/health.go` 的 `checkHealth` 用 NVML 事件订阅 `XidCriticalError`、`DoubleBitEccError`、`SingleBitEccError`：一张卡报了关键 Xid（可通过 `DP_DISABLE_HEALTHCHECKS` 环境变量按 Xid 号忽略，因为有些 Xid 是应用错误而不是硬件故障），插件把它标 `Unhealthy` 并重发 `ListAndWatch`，kubelet 的 `genericDeviceUpdateCallback` 把它从 `healthyDevices` 移走，节点的 `allocatable` 减一。已经在用这张卡的 Pod 不会被驱逐——只是之后不再分给新 Pod。
+开篇的 Pod 一直 Pending，是因为节点上没有 device plugin，`allocatable` 里没有 `nvidia.com/gpu` 这一行。装上插件它就能调度，插件的配置决定怎么上报，健康检查只认关键 Xid、标了不恢复。但调度器仍只会按个数要卡。
 
-</details>
-
-### 4. 只能计数：device plugin 的三个局限
-
-device plugin 模型有三条边界：
-
-- **只能计数，不能表达属性**。`nvidia.com/gpu: 2` 无法说"要 80 GB 的"或"要 H100"。变通办法是 GFD 打节点标签 + `nodeSelector`（第三章第 1 节），或按型号上报不同资源名（`resources.gpus[]` 的 pattern 重命名）。前者是节点级的，混卡节点无能为力；后者让每种卡型都成为独立配额，碎片化。
-- **调度器看不见拓扑**。`GetPreferredAllocation` 只在节点内、在 kubelet 已经选定节点后生效。要 8 张卡全在一个 NVLink 域、要 GPU 与 RDMA 网卡同 PCIe switch，调度器无法保证——它甚至不知道一个节点的 8 张卡是不是"凑得齐"。
-- **不能跨 Pod 共享**。一个设备 ID 一旦分给某容器就从可用集合里消失。要让两个 Pod 共用一张卡，只能由插件把一张卡上报成 N 个假设备（`sharing.timeSlicing` 的副本），kubelet 层面看到的仍是 N 个不相关的整数；没有显存或算力的账。
-
-这三条正是 DRA 的设计目标（第三章）。在 device plugin 路径上，GFD 标签（第三章第 1 节）、Volcano / Kueue 的调度扩展（[《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)）、HAMi 的 API 拦截（[《GPU 共享与切分》](/gpu-sharing-and-partitioning-mig-mps-hami.html)）各绕过其中一条。
-
-**小结**：开篇的 Pod 一直 Pending，是因为节点上没有 device plugin，`allocatable` 里没有 `nvidia.com/gpu` 这一行。装上插件它就能调度，但只能按个数要卡，"要那张 80 GB 的"说不出来，这是下一章的问题。
-
-> [!NOTE] Java 经验参照：接口定好了，实现可以随便换
->
-> device plugin 看着就是一个标准的 SPI：实现 gRPC 接口、注册、由宿主调用，厂商各自提供实现——和 JDBC 驱动或 `ServiceLoader` 是同一个形状。不同的地方在数据模型：这个接口能表达的全部信息是**资源名、设备 ID 字符串、健康与否**。换成 Java 的说法，相当于一个资源池接口只有 `register(String name, int count)`，没有属性、没有容量，调用方想说"要 80 GB 显存的那一种"根本无从说起。在自己的代码里遇到这种接口，加个重载或者换个库就完了；这里它是 kubelet 与所有硬件厂商之间的公共契约，改它要走 [KEP](# "tip: Kubernetes Enhancement Proposal，K8s 的功能提案流程，从 Alpha 到 GA 一般要好几个版本。")、要全生态跟进。于是生态里各自绕路——GFD 打标签、调度器插件、API 拦截；DRA 的做法是把接口整个换掉。
-
-## 三、卡分错了：GFD 节点标签与 DRA
+## 三、卡分错了：节点标签、按规格拆资源名与 DRA
 
 **现象**：一台节点上有三张 24 GB 的卡和一张 80 GB 的卡，或者集群里 A100 节点和 H100 节点混在一起。Pod 写 `nvidia.com/gpu: 1`，拿到哪张全凭运气；70B 模型分到 24 GB 的卡，启动时就 OOM。
 
 **原因**：上一章的 device plugin 只上报个数，调度器不知道每张卡是什么。
 
-**做法**：有两条路。device plugin 路径上，GFD 把每张卡的型号、显存写成节点标签，Pod 用 `nodeSelector` 选节点，这是近似（第 1 节）；DRA（Dynamic Resource Allocation，动态资源分配）让驱动把每张卡的属性（型号、显存、计算能力）发布成 API 对象，Pod 不再写"要 1 张"，而是写"要 1 张显存不小于 40Gi 的"，调度器读每张卡的属性，自己挑卡（第 2 节起）。
+**做法**：有三种方案。方案一和方案二不改 device plugin 模型：把卡的属性写成节点标签、Pod 按标签选节点（第 1 节）；把不同规格的卡报成不同的资源名、Pod 直接请求那个名字（第 2 节）。它们能解决"整台节点都是同一种卡"的情况，解决不了混卡节点和比大小（第 3 节）。方案三是 Kubernetes 换掉计数模型的做法 DRA（Dynamic Resource Allocation，动态资源分配）：驱动把每张卡的属性发布成 API 对象，Pod 写"要 1 张显存不小于 40Gi 的"，调度器读每张卡的属性自己挑（第 4 节）。
 
-**例子**：一台节点上有三张 24Gi 的卡（`gpu-0` 到 `gpu-2`）和一张 80Gi 的卡（`gpu-3`）。第 5 节的示例 Pod 申请"一张显存不小于 40Gi 的卡"，调度器把 `gpu-3` 分给它。分配结果记在一个 `ResourceClaim` 对象里，`kubectl get resourceclaim` 就能看到分到了哪张卡；在 device plugin 模型里，这条记录只在 kubelet 的 checkpoint 文件里。
+**例子**：一台节点上有三张 24Gi 的卡（`gpu-0` 到 `gpu-2`）和一张 80Gi 的卡（`gpu-3`）。按标签选节点，这台节点的标签说不清哪张是哪张；用 DRA，4.4 节的示例 Pod 申请"一张显存不小于 40Gi 的卡"，调度器把 `gpu-3` 分给它，分配结果记在一个 `ResourceClaim` 对象里，`kubectl get resourceclaim` 就能看到。
 
-### 1. device plugin 路径上的近似：GFD 节点标签
+### 1. 方案一：GFD 节点标签 + nodeSelector
 
-GFD（GPU Feature Discovery）和 device plugin 在同一个仓库，以 DaemonSet 的形式跑在每台 GPU 节点上（第七章的 GPU Operator 会一并装上它）。它用 NVML 读每张卡的属性，写成节点标签，常用的几个：`nvidia.com/gpu.product`（型号，如 `NVIDIA-H100-80GB-HBM3`）、`nvidia.com/gpu.memory`（显存，单位 MiB）、`nvidia.com/gpu.count`、`nvidia.com/cuda.driver.major`（驱动大版本，如 `580`）。
-
-<details markdown="1"><summary>源码与字段：GFD 标签全表</summary>
-
-GPU Feature Discovery（k8s-device-plugin 仓库 `cmd/gpu-feature-discovery`，标签生成在 `internal/lm/`）用 NVML 读每张卡的属性写成节点标签。`internal/lm/resource.go` 的 `baseLabeler` 与 `NewGPUResourceLabeler` 生成，键名是 `<资源名>.<后缀>`：
+[GFD](# "tip: GPU Feature Discovery：NVIDIA 的一个 DaemonSet，读每张卡的型号、显存、驱动版本，写成节点标签。") 是 GPU Feature Discovery（GPU 特性发现）的缩写，和 device plugin 在同一个仓库，以 DaemonSet 的形式跑在每台 GPU 节点上（第七章的 GPU Operator 会一并装上它）。它用 NVML 读每张卡的属性，写成节点标签，键名是"资源名 + 后缀"：
 
 | 标签 | 示例值 | 说明 |
 |---|---|---|
-| `nvidia.com/gpu.product` | `NVIDIA-H100-80GB-HBM3` | 型号，空格替换为 `-`；共享时后缀 `-SHARED` |
-| `nvidia.com/gpu.count` | `8` |  |
-| `nvidia.com/gpu.memory` | `81559` | MiB |
-| `nvidia.com/gpu.family` | `hopper` |  |
-| `nvidia.com/gpu.compute.major` / `.minor` | `9` / `0` |  |
+| `nvidia.com/gpu.product` | `NVIDIA-H100-80GB-HBM3` | 型号，空格替换为 `-`；开了共享时后缀 `-SHARED` |
+| `nvidia.com/gpu.memory` | `81559` | 每张卡的显存，单位 MiB |
+| `nvidia.com/gpu.count` | `8` | 卡数 |
+| `nvidia.com/gpu.family` | `hopper` | 架构 |
+| `nvidia.com/gpu.compute.major` / `.minor` | `9` / `0` | 计算能力 |
 | `nvidia.com/gpu.replicas` | `1` | 时间片副本数 |
-| `nvidia.com/gpu.sharing-strategy` | `none` \| `time-slicing` \| `mps` |  |
-| `nvidia.com/cuda.driver.major/.minor/.rev` | `580` / `65` / `06` | `internal/lm/nvml.go`；另有 `cuda.driver-version.*` 全称版 |
-| `nvidia.com/cuda.runtime.major/.minor` | `13` / `0` | 驱动原生支持的 CUDA 上限，与 `nvidia-smi` 右上角一致 |
-| `nvidia.com/mig.capable`<br/>`nvidia.com/mig.strategy`<br/>`nvidia.com/mps.capable`<br/>`nvidia.com/gpu.mode` |  |  |
-| `nvidia.com/gpu.machine` |  | 机型（`internal/lm/machine-type.go`） |
-| `nvidia.com/gfd.timestamp` |  | 本次标签时间 |
+| `nvidia.com/gpu.sharing-strategy` | `none`、`time-slicing`、`mps` | 共享方式 |
+| `nvidia.com/cuda.driver.major` / `.minor` / `.rev` | `580` / `65` / `06` | 驱动版本 |
+| `nvidia.com/cuda.runtime.major` / `.minor` | `13` / `0` | 驱动原生支持的 CUDA 上限，与 `nvidia-smi` 右上角一致 |
+| `nvidia.com/mig.capable`、`nvidia.com/mig.strategy` | `true`、`single` | 是否支持 MIG、当前 MIG 策略 |
+| `nvidia.com/gpu.machine` | 机型名 | 读自主板信息（DMI） |
 
-Table: GFD 生成的节点标签
+Table: GFD 生成的常用节点标签
 
-MIG 策略为 `mixed` 时资源名变成 `nvidia.com/mig-1g.5gb` 之类，标签前缀随之变为 `nvidia.com/mig-1g.5gb.product` 等（`internal/lm/mig-strategy.go`）。
+MIG 策略为 `mixed` 时，每种 MIG 规格有自己的资源名，标签前缀也跟着变，如 `nvidia.com/mig-1g.5gb.product`。
 
-</details>
+Pod 用这些标签选节点。等值匹配用 [`nodeSelector`](# "tip: Pod 上的节点筛选条件：只调度到带有指定标签的节点。")，比大小用 `nodeAffinity` 的 `Gt` / `Lt`（把标签值当整数比较，只接受一个值）：
 
-Pod 用这些标签选节点：写 [`nodeSelector`](# "tip: Pod 上的节点筛选条件：只调度到带有指定标签的节点。")`: {nvidia.com/gpu.product: NVIDIA-H100-80GB-HBM3}`，或用 `nodeAffinity` 的 `Gt` / `Lt` 表达"`nvidia.com/gpu.memory` 大于某值"（`nodeSelector` 只能等值匹配；`Gt` / `Lt` 把标签值当整数比较，只接受一个值）。[《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html) Kueue 的 `ResourceFlavor` 也靠这些标签把"H100 池"和"A100 池"分开。
+```yaml title="按 GFD 标签选节点：型号等于 H100，或显存大于 40 GiB"
+# 写法一：型号等值匹配
+spec:
+  nodeSelector:
+    nvidia.com/gpu.product: NVIDIA-H100-80GB-HBM3
+---
+# 写法二：显存大于 40960 MiB
+spec:
+  affinity:
+    nodeAffinity:
+      requiredDuringSchedulingIgnoredDuringExecution:
+        nodeSelectorTerms:
+        - matchExpressions:
+          - key: nvidia.com/gpu.memory
+            operator: Gt
+            values: ["40960"]
+```
 
-另一种近似是让 device plugin 按型号上报不同的资源名（`resources.gpus[]` 的 pattern 重命名，如 `nvidia.com/a100` 与 `nvidia.com/h100` 分开），Pod 直接请求对应的资源名。
+[《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)里 Kueue 的 `ResourceFlavor` 也靠这些标签把"H100 池"和"A100 池"分开。
 
-两种都有边界：标签是**节点级**的，一台节点上混插 24 GB 和 80 GB 的卡时，标签说不清哪张是哪张；按型号拆资源名则让每种卡型成为独立配额，碎片化。要按卡选，得换掉"只上报一个整数"这个模型本身，这就是 DRA。
+### 2. 方案二：按规格报成不同的资源名
 
-### 2. DRA 的四个对象
+资源名在 Kubernetes 里只是一个字符串，调度器不关心它叫什么。所以方案二是让插件把不同的卡报成不同的资源名，Pod 直接请求那个名字：A100 报成 `nvidia.com/a100`、H100 报成 `nvidia.com/h100`，Pod 写 `nvidia.com/h100: 1`，调度器做减法时自然只会选有 H100 的节点。
 
-DRA 的 API 是 `resource.k8s.io/v1`，在 Kubernetes v1.37.0 里是 GA。它用四个对象替换"扩展资源整数"：
+在 NVIDIA 插件 v0.20.0 里，这种做法只有一处真正可用：MIG 的 `mixed` 策略。每种 MIG 规格是一个资源名，Pod 写 `nvidia.com/mig-3g.40gb: 1` 就是在按"规格"要卡。完整的卡按型号改名，配置文件里有 `resources.gpus[]` 字段（`pattern` 匹配型号、`name` 给新资源名），插件里也有匹配的代码，但 v0.20.0 启动时会把这个字段清空、打一行警告，并没有开放。
 
-| 对象 | 谁创建 | 是什么 |
+### 3. 方案一、二的边界与资源模型的演进
+
+方案一、二能解决"整台节点都是同一种卡"的情况：A100 节点和 H100 节点分开，按标签或资源名就能选对。剩下三种情况它们解决不了：
+
+- **节点标签是节点级的**：一台节点上混插 24 GB 和 80 GB 的卡时，`nvidia.com/gpu.memory` 只有一个值，说不清哪张是哪张；Pod 选中了这台节点，kubelet 照样可能给它 24 GB 的卡。
+- **按名字拆资源会碎片化**：每种卡型成为一个独立的资源名、独立的配额，Pod spec 和卡型绑死，"H100 或 A100 都行"写不出来；"显存不小于 40 GB"这种比大小的条件也写不出来。
+- **两种都表达不了拓扑**：标签和资源名都描述单张卡或单台节点，"这两张卡之间有 NVLink"无处可写。
+
+要按卡选，就得换掉"只上报一个整数"这个模型本身。Kubernetes 走到这一步花了十年：
+
+| 时间 | 做法 | 调度器知道什么 |
 |---|---|---|
-| `ResourceSlice` | 驱动 | 设备清单：这台节点有哪些设备，每个设备有什么属性、多大容量 |
-| `DeviceClass` | 管理员 | 一类设备，比如"NVIDIA 的完整 GPU，不含 MIG 切片"；请求时先按类粗筛 |
-| `ResourceClaim` | 用户 | 一次申请：要几个、哪一类、满足什么条件；分配之后记下分到了哪个设备、哪个 Pod 在用 |
-| `ResourceClaimTemplate` | 用户 | 申请的模板：每个 Pod 按模板自动生成一个自己的 `ResourceClaim`，Pod 删了它也删 |
+| v1.10 以前 | kubelet 内置 NVIDIA GPU 支持（`alpha.kubernetes.io/nvidia-gpu`），v1.10 弃用、v1.11 移除 | 卡数；只支持 NVIDIA |
+| v1.8 Alpha、v1.10 Beta、v1.26 GA | device plugin：厂商无关的插件接口 | 卡数（本文第二章） |
+| device plugin 时代的补丁 | 节点标签、按规格拆资源名、调度器扩展 | 卡数 + 节点级属性 |
+| v1.26 Alpha | 第一版 DRA："经典 DRA"，由驱动自己的控制器决定分配 | 调度器仍然看不懂，要和驱动来回协商，慢；v1.32 移除 |
+| v1.30 Alpha、v1.32 Beta、v1.34 GA | DRA 结构化参数：驱动发布每张卡的属性，调度器自己按条件挑卡 | 每张卡的属性与容量（第 4 节） |
+
+Table: Kubernetes 里 GPU 资源模型的演进
+
+本文用的 v1.37.0 里，DRA 的核心 API（`resource.k8s.io/v1`）已经 GA 三个版本。
+
+### 4. 方案三：DRA
+
+DRA 换掉的是第二章那个"只上报一个整数"的模型。下面先讲它的四个对象和选卡条件的写法，再讲调度器与 kubelet 怎么配合，然后是一个完整示例和 NVIDIA 这边的现状。
+
+#### 4.1 四个对象
+
+DRA 用四个对象替换"扩展资源整数"。下表是每个对象写什么，以及示例里用到的字段：
+
+| 对象 | 谁创建 | 是什么 | 关键字段 |
+|---|---|---|---|
+| `ResourceSlice` | 驱动 | 设备清单：这台节点有哪些设备，每个设备有什么属性、多大容量 | `spec.driver`（如 `gpu.nvidia.com`）、`spec.pool`、`spec.nodeName`<br/>`spec.devices[]`：`name`、`attributes`（整数、布尔、字符串或版本号）、`capacity`（数量，如显存） |
+| `DeviceClass` | 管理员 | 一类设备，比如"NVIDIA 的完整 GPU，不含 MIG 切片"；请求时先按类粗筛 | `spec.selectors[].cel.expression`<br/>`spec.extendedResourceName`：让老写法 `nvidia.com/gpu: 1` 也由这一类满足 |
+| `ResourceClaim` | 用户 | 一次申请：要几个、哪一类、满足什么条件；分配之后记下分到了哪个设备、哪个 Pod 在用 | `spec.devices.requests[].exactly`：`deviceClassName`、`selectors`、`count`<br/>`spec.devices.constraints[]`：`matchAttribute`（几张卡的某属性必须相同）<br/>`status.allocation.devices.results[]`：分到了哪张卡<br/>`status.reservedFor`：哪个 Pod 在用 |
+| `ResourceClaimTemplate` | 用户 | 申请的模板：每个 Pod 按模板自动生成一个自己的 `ResourceClaim`，Pod 删了它也删 | `spec.spec`：一份 `ResourceClaim` 的 `spec` |
 
 Table: DRA 的四个对象
 
-Pod 这边改两处：在 `spec.resourceClaims[]` 里声明用哪个 claim 或模板，再在容器的 `resources.claims[]` 里引用它。
+`ResourceClaim` 的请求除了 `exactly`（"恰好要这样的"），还可以写 `firstAvailable`：按优先顺序列几种要法，取第一个能满足的，比如"先要一张 H100，没有就要两张 A100"。
+
+Pod 这边改两处：在 `spec.resourceClaims[]` 里声明用哪个 claim 或模板（`name` 加 `resourceClaimName` 或 `resourceClaimTemplateName`），再在容器的 `resources.claims[]` 里按 `name` 引用它。
 
 ![DRA 四个对象与 Pod 的字段和互相引用](/img/in-post/gpu-in-containers-dra-objects.svg)
 
 **说明**：
 
-- 取值用的是第 5 节的示例，`gpu-0` 到 `gpu-2` 的 24Gi 与 `gpu-3` 的 80Gi 是假设值；
+- 取值用的是 4.4 节的示例，`gpu-0` 到 `gpu-2` 的 24Gi 与 `gpu-3` 的 80Gi 是假设值；
 - `ResourceClaim` 不直接指向 `ResourceSlice` 对象，`results[0]` 用 `driver`、`pool`、`device` 三个值定位到 `devices[]` 里的一项；
 - `status.allocation` 记分到了哪张卡，`status.reservedFor` 记哪个 Pod 在用，后者带 Pod 的 `uid`；
 - 用模板时，Pod 的 `spec` 只写模板名，生成出来的 claim 名在 `status.resourceClaimStatuses` 里；
-- 容器的 `claims[0].name` 引用的是本 Pod `spec.resourceClaims[0].name`，不是 claim 对象的名字。
+- 容器的 `claims[0].name` 引用的是本 Pod `spec.resourceClaims[0].name`，不是 claim 对象的名字。kubelet 也是按这个名字，从容器的 `resources.claims` 找到要注入哪些设备。
 
-<details markdown="1"><summary>源码与字段：DRA 的四个对象</summary>
+#### 4.2 CEL 选择器与 capacity
 
-类型定义在 `staging/src/k8s.io/api/resource/v1/types.go`，各类型标注 `introduced=1.34`。
-
-| 对象 | 谁创建 | 字段 |
-|---|---|---|
-| `ResourceSlice` | 驱动发布 | "这个节点/池里有哪些设备，每个设备有什么属性和容量"<br/>`spec.driver`（如 `gpu.nvidia.com`）、`spec.pool`、`spec.nodeName` / `nodeSelector` / `allNodes`、<br/>`spec.devices[]`：`name`、`attributes{}`（`DeviceAttribute`：`int` / `bool` / `string` / `version` 之一）、`capacity{}`（`DeviceCapacity`：`Quantity`）<br/>可选：`sharedCounters` / `consumesCounters`（可分区设备）、`taints`、`allowMultipleAllocations`（可共享设备） |
-| `DeviceClass` | 管理员定义 | "一类设备"：`spec.selectors[].cel.expression` 预筛选（如"驱动是 `gpu.nvidia.com` 且 `type` 是 `gpu`"）、<br/>`spec.config[]` 给驱动的默认参数；`spec.extendedResourceName` 让传统 `nvidia.com/gpu` 请求映射到这个类（v1.37 GA） |
-| `ResourceClaim` | 用户申请 | `spec.devices.requests[]`：每个请求 `exactly`{`deviceClassName`, `selectors[]`, `allocationMode`（`ExactCount` \| `All`）, `count`, `capacity`}<br/>或 `firstAvailable[]`（按优先顺序列出多个子请求，取第一个能满足的）<br/>`spec.devices.constraints[]`：`matchAttribute`（多设备的某属性必须相同，如同一 NVLink 域）/ `distinctAttribute`<br/>`status.allocation.devices.results[]`：`driver` / `pool` / `device`，即分到了哪张卡<br/>`status.reservedFor`：哪个 Pod 在用 |
-| `ResourceClaimTemplate` | Pod 模板 | `spec.spec` 是一个 `ResourceClaimSpec`；Pod 引用模板时，每个 Pod 实例自动生成一个 `ResourceClaim`，Pod 删除时随之删除 |
-
-Table: DRA 四个对象的字段
-
-Pod 侧的接法是两处：`spec.resourceClaims[]` 声明（`name` + `resourceClaimName` 或 `resourceClaimTemplateName`），`containers[].resources.claims[]` 引用其中的 `name`——kubelet 的 `pkg/kubelet/cm/dra/manager.go` 的 `Manager.GetResources` 正是遍历 `container.Resources.Claims` 找到该容器要注入的设备。
-
-</details>
-
-### 3. CEL 选择器与 capacity
-
-"显存不小于 40Gi"这样的条件用 CEL 表达式写，对每个候选设备求一次值，为真就算符合：
+"显存不小于 40Gi"这样的条件用 [CEL](# "tip: Common Expression Language，一种只能求值、不能循环的小型表达式语言，K8s 用它写校验规则和选择条件。") 表达式写，对每个候选设备求一次值，为真就算符合：
 
 ```text title="按显存选卡的 CEL 表达式"
 device.capacity['gpu.nvidia.com'].memory.compareTo(quantity('40Gi')) >= 0
 ```
 
-`device.attributes[...]` 读属性（型号、计算能力），`device.capacity[...]` 读容量（显存），方括号里是驱动的名字。`DeviceClass` 的条件和 `ResourceClaim` 的条件要同时满足：类做粗筛（"是 NVIDIA 的完整 GPU"），请求做细筛（"显存 ≥ 40Gi"）。
+表达式里的 `device` 有四个字段：
 
-<details markdown="1"><summary>源码与字段：CEL 选择器</summary>
+- `device.driver`：驱动名，字符串；
+- `device.attributes['<域>'].<名>`：属性，如型号 `device.attributes['gpu.nvidia.com'].productName`；
+- `device.capacity['<域>'].<名>`：容量，如显存，是一个带单位的数量，所以用 `compareTo(quantity('40Gi'))` 比较，不能直接写 `>=`；
+- `device.allowMultipleAllocations`：这个设备能不能被多个申请分用。
 
-`CELDeviceSelector.Expression`（`types.go` 注释里有完整说明）在每个候选设备上求值，输入对象 `device` 有四个字段：`device.driver`（字符串）、`device.attributes["<域>"].<名>`、`device.capacity["<域>"].<名>`（Quantity）、`device.allowMultipleAllocations`。属性按域前缀分组，所以 NVIDIA 驱动发布的 `gpu.nvidia.com/productName` 写成 `device.attributes['gpu.nvidia.com'].productName`。Quantity 用 `compareTo(quantity('40Gi')) >= 0` 比较——`types.go` 里 `CapacityRequirements` 的注释直接给出了这个写法，并说明 `exactly.capacity.requests` 字段在语义上等价于这样一条 CEL。健壮的表达式应先用 `has()` 或 `.?` 检查属性存在，否则未知字段导致求值错误、整个分配中止。表达式长度上限 10 KiB，求值代价有上限。
+方括号里的"域"是驱动发布属性时用的前缀，NVIDIA 驱动是 `gpu.nvidia.com`。驱动没发布的属性，直接读会让求值出错、整个分配中止，所以健壮的写法先用 `has()` 检查属性存在。
 
-</details>
+`DeviceClass` 的条件和 `ResourceClaim` 的条件要同时满足：类做粗筛（"是 NVIDIA 的完整 GPU"），请求做细筛（"显存 ≥ 40Gi"）。
 
-### 4. DRA 的调度器与 kubelet 侧
+#### 4.3 调度器与 kubelet 侧
 
 DRA 的核心变化是**分配由调度器决定**：调度器读所有 `ResourceSlice`，对每个候选节点试着满足 Pod 的全部申请，选定后把结果写回 `ResourceClaim`。驱动**不参与调度**，只做两件事：发布 `ResourceSlice`；Pod 到了节点上，按分配结果把设备准备好，返回 CDI 设备名。**DRA 的注入手段就是 [CDI](# "tip: Container Device Interface，容器设备接口：一份声明文件，写明某个设备名对应要挂进容器的设备文件、库和 hook，容器运行时按名字照做。第四章第 6 节。")**：kubelet 把这些设备名交给 containerd，containerd 按设备名查一份声明文件，把对应的设备文件和驱动库挂进容器（第四章第 6 节）。
 
@@ -363,18 +458,21 @@ sequenceDiagram
     Note over D,K: Pod 结束后 kubelet 调 NodeUnprepareResources 清理
 ```
 
-与 device plugin 相比，kubelet 的角色从"分配者"退成"执行者"；调度器从"减法器"升为"求解器"。代价是调度器要读的对象多了一个数量级（每节点一到多个 `ResourceSlice`，每 Pod 一个 `ResourceClaim`），调度器的 DRA 插件要为每个候选节点解一次 CEL 约束，调度延迟和 [informer](# "tip: K8s 客户端在本地缓存一份对象、并监听其变更的机制，调度器靠它读集群状态。")缓存的内存都随之上涨。
+**说明**：
 
-<details markdown="1"><summary>源码与字段：调度器插件与 kubelet DRA manager</summary>
+- 调度器侧是 `DynamicResources` 插件，在调度框架的四个阶段各做一件事：`PreFilter` 收集 Pod 的申请、检查 `DeviceClass` 存在；`Filter` 对每个候选节点跑一遍分配算法；`Reserve` 在内存里暂定结果；`PreBind` 把结果写进 `ResourceClaim` 的 `status`。这种由调度器按驱动发布的数据做分配的方式，就是第 3 节演进表里的"结构化参数"。
+- 节点侧是 kubelet 的 DRA manager：Pod 启动前通过 gRPC 调驱动的 `NodePrepareResources`，驱动返回每个设备的 CDI 设备名；Pod 结束后调 `NodeUnprepareResources` 清理。
 
-- 调度器侧：`pkg/scheduler/framework/plugins/dynamicresources/dynamicresources.go` 的 `DynamicResources` 插件。`PreFilter` 收集 Pod 的 claims 并检查 DeviceClass 存在（`validateDeviceClass`），`Filter` 对每个节点跑分配算法看能否满足全部请求，`Reserve` 暂定结果，`PreBind` 把 `status.allocation` 写回 `ResourceClaim`（`bindClaim`）并把 Pod 加进 `reservedFor`。这种由调度器按驱动发布的数据做分配的方式叫结构化参数（structured parameters）。
-- 节点侧：kubelet 的 DRA manager（`pkg/kubelet/cm/dra/manager.go`）在 Pod 启动前调 `PrepareResources`，经 kubelet plugin gRPC（`staging/src/k8s.io/kubelet/pkg/apis/dra/v1/api.proto` 的 `NodePrepareResources` / `NodeUnprepareResources`）让驱动做节点侧准备，驱动返回每个设备的 `cdi_device_ids`，containerd 按驱动为该 claim 写下的 CDI spec 注入。Pod 结束后 `UnprepareResources` 清理。`Manager.GetResources` 遍历 `container.Resources.Claims` 找到该容器要注入的设备。
+与 device plugin 相比，kubelet 的角色从"分配者"退成"执行者"；调度器从"减法器"升为"求解器"。代价是调度器要读的对象多了一个数量级（每节点一到多个 `ResourceSlice`，每 Pod 一个 `ResourceClaim`），调度器的 DRA 插件要为每个候选节点解一次 CEL 约束，调度延迟和 [informer](# "tip: K8s 客户端在本地缓存一份对象、并监听其变更的机制，调度器靠它读集群状态。") 缓存的内存都随之上涨。
 
-</details>
+#### 4.4 完整示例：按显存选一张卡
 
-### 5. 完整示例：按显存选一张卡
+下面三个对象假设集群已部署 NVIDIA 的 DRA 驱动 k8s-dra-driver-gpu v0.5.0（驱动名 `gpu.nvidia.com`）。它为每张完整 GPU 发布一个设备，名字形如 `gpu-0`，带这些属性和容量：
 
-下面三个对象假设集群已部署 NVIDIA 的 DRA 驱动（驱动名 `gpu.nvidia.com`）。它为每张完整 GPU 发布一个设备（名字形如 `gpu-0`），带 `productName`、`architecture`、`cudaComputeCapability` 等属性和 `memory` 容量。
+- 属性：`type`（完整的卡是 `gpu`，MIG 实例是另外的值）、`uuid`、`productName`、`architecture`、`cudaComputeCapability`、`driverVersion`；
+- 容量：`memory`，即显存。
+
+GPU Operator v26.7.0 的 DRA 路径会自带一个名为 `gpu.nvidia.com` 的 `DeviceClass`，选择器和下面这个一样；这里另建一个，是为了把类的写法摆出来。
 
 ```yaml title="gpu/dra/deviceclass.yaml"
 # mini-platform/gpu/dra/deviceclass.yaml —— 一个只匹配完整 GPU（不含 MIG 实例）的类
@@ -427,6 +525,11 @@ spec:
       - name: gpu
 ```
 
+**说明**：
+
+- `allocationMode: ExactCount` 加 `count: 1` 是"恰好一张"；另一个取值 `All` 表示"这一类的设备全要"。
+- 模板里的请求名 `gpu`、Pod 里 `resourceClaims` 的名字 `gpu`、容器 `claims` 里的名字 `gpu` 是三处不同的名字，这里取成一样只是为了好读；容器引用的是 Pod 里那一处。
+
 ```bash title="提交 DRA 探针并查看分配结果"
 kubectl apply -f gpu/dra/deviceclass.yaml -f gpu/dra/claim.yaml
 kubectl -n mini-platform get resourceclaim                      # 自动生成的 claim，名字以 dra-probe-gpu- 开头
@@ -436,71 +539,62 @@ kubectl -n mini-platform logs dra-probe                          # nvidia-smi �
 kubectl get resourceslice -o yaml | grep -A3 "memory:"          # 看驱动发布的容量，与选择器对照
 ```
 
-要两张卡且在同一 NVLink 域，把 `count` 改成 2，再加一条 `constraints`，用 `matchAttribute` 要求两张卡的 NVLink 域属性相同（写法见下面的折叠块）。这一句在 device plugin 模型里没有任何对应物。
+要两张卡且在同一 NVLink 域，把 `count` 改成 2，再在 `spec.devices` 下加一条约束：
 
-<details markdown="1"><summary>源码与字段：示例用到的驱动属性</summary>
+```yaml title="两张卡必须在同一 NVLink 域"
+constraints:
+- requests: ["gpu"]
+  matchAttribute: "gpu.nvidia.com/<NVLink 域属性名>"
+```
 
-以下三个对象假设集群已部署 NVIDIA DRA driver（驱动名 `gpu.nvidia.com`，GPU Operator v26.7.0 的 `manifests/state-dra-driver/0400_deviceclass-gpu.yaml` 会同时创建名为 `gpu.nvidia.com` 的 DeviceClass，选择器为 `device.driver == 'gpu.nvidia.com' && device.attributes['gpu.nvidia.com'].type == 'gpu'`）。设备的属性名与容量名由驱动定义：k8s-dra-driver-gpu v0.5.0 的 `cmd/gpu-kubelet-plugin/deviceinfo.go` 中 `GpuInfo.Attributes` 发布 `type`、`uuid`、`productName`、`architecture`、`cudaComputeCapability`、`driverVersion` 等属性，`partitions.go` 的 `fullGpuCapacity` 发布容量 `memory`（字节数的 Quantity），完整 GPU 的设备名形如 `gpu-0`。
+`matchAttribute` 要求被选中的几张卡在这个属性上取值相同。这一句在 device plugin 模型里没有任何对应物。但驱动得先发布这个属性：v0.5.0 的完整 GPU 设备默认不发布 NVLink 域属性，要打开驱动的 `FabricManagerPartitioning` 特性门才有，属性名以驱动文档为准。
 
-同一 NVLink 域的约束写成 `constraints: [{requests: [gpu], matchAttribute: gpu.nvidia.com/<域属性名>}]`。v0.5.0 的完整 GPU 设备默认不发布 NVLink 域属性（`FabricManagerPartitioning` 特性门打开时才有 `partition<N>`），属性名以驱动文档为准。
-
-</details>
-
-### 6. DRA 对三个局限的回应与 NVIDIA 这边的状态
+#### 4.5 对三个局限的回应与 NVIDIA 这边的状态
 
 对照第二章第 4 节的三个局限：
 
-- **属性**：每张卡的型号、显存、计算能力、驱动版本都在 `ResourceSlice` 里，用 CEL 条件直接选，不再靠节点标签近似。
-- **拓扑**：申请里可以要求"这几张卡的某个属性相同"（`matchAttribute`），比如同一个 NVLink 域，调度器必须满足；GPU 与 RDMA 网卡在同一 NUMA 节点这类跨驱动的对齐，在 v1.37 还是 Alpha。
-- **共享**：一张卡可以声明"允许多个申请各取一部分容量"；MIG 这类从同一块物理资源切出的分区也能正确记账，[《GPU 共享与切分》](/gpu-sharing-and-partitioning-mig-mps-hami.html)会回到这里。
+- **属性**：每张卡的型号、显存、计算能力、驱动版本都在 `ResourceSlice` 里，用 CEL 条件直接选，不再靠节点标签。
+- **拓扑**：`matchAttribute` 让"几张卡的某个属性相同"成为硬约束，比如同一个 NVLink 域。GPU 与 RDMA 网卡在同一 NUMA 节点这类跨驱动的对齐，要靠"派生属性"（用 CEL 从别的属性算出来的虚拟属性），在 v1.37 还是 Alpha。
+- **共享**：一个设备可以声明 `allowMultipleAllocations`，让多个申请各取一部分容量；MIG 这类从同一块物理资源切出的分区，用共享计数器正确记账，[《GPU 共享与切分》](/gpu-sharing-and-partitioning-mig-mps-hami.html)会回到这里。
 
-DRA 在 Kubernetes 这边已经可用：按属性选卡、`matchAttribute` 约束、让 DRA 接管 `nvidia.com/gpu: 1` 这类老写法，在 v1.37.0 都是 GA；一张卡给多个 Pod 分用、MIG 分区记账是 Beta、默认开启。NVIDIA 这边还没跟上：在 GPU Operator v26.7.0 里，DRA 驱动是实验性组件，而且和默认的 device plugin 路径不能同时启用。
-
-结论：**device plugin 路径是 v26.7.0 的默认与生产路径，DRA 路径是同一 Operator 内的实验性替代。**生产集群用 device plugin + GFD 标签，DRA 先在测试集群上验证。
-
-<details markdown="1"><summary>源码与字段：v1.37 的特性门与 NVIDIA DRA driver 的状态</summary>
-
-对三个局限的回应，字段层面：
-
-- **属性**：`ResourceSlice.spec.devices[].attributes / capacity` + CEL 选择器。按显存、型号、计算能力、驱动版本选卡成为调度期语义，不再靠节点标签近似。
-- **拓扑**：`constraints.matchAttribute` 让"多个设备的某属性相同"成为硬约束；`derivedAttributes`（`DeviceDerivedAttribute`，CEL 计算的虚拟属性，v1.37 里是 Alpha）允许跨驱动对齐——例如 GPU 与 RDMA 网卡的 NUMA 节点，changelog 里明确以此为例；`resource.kubernetes.io/numaNode` 成为标准属性名（KEP-6072）。
-- **共享**：`allowMultipleAllocations` + `capacity.requestPolicy`（consumable capacity，`DRAConsumableCapacity`）让一个设备被多个 claim 各取一部分容量；`sharedCounters` / `consumesCounters`（`DRAPartitionableDevices`）让 MIG 这类"从同一块物理资源切出的分区"被正确记账——见《GPU 共享与切分》。
-
-Kubernetes v1.37.0 里 DRA 各特性的状态（特性门定义在 `pkg/features/kube_features.go`，变更说明在 `CHANGELOG/CHANGELOG-1.37.md`）：
+DRA 在 Kubernetes v1.37.0 里各特性的状态：
 
 | 特性 | 特性门 | v1.37.0 状态 |
 |---|---|---|
 | 核心 API（四个对象、CEL 选择器、`matchAttribute`） | `DynamicResourceAllocation` | GA |
-| DRA 接管 `nvidia.com/gpu: 1` 这类传统请求（`DeviceClass.extendedResourceName`，kubelet devicemanager 的 `isDRAExtendedResource` 据此放行） | `DRAExtendedResource` | GA |
+| DRA 接管 `nvidia.com/gpu: 1` 这类老写法（`DeviceClass.extendedResourceName`） | `DRAExtendedResource` | GA |
 | 设备污点与容忍 | `DRADeviceTaints` | GA |
 | claim 里的设备状态 | `DRAResourceClaimDeviceStatus` | GA |
-| 按优先顺序列多个子请求（`firstAvailable`） | `DRAPrioritizedList` | GA |
+| 按优先顺序列多种要法（`firstAvailable`） | `DRAPrioritizedList` | GA |
 | 一个设备被多个 claim 各取一部分容量 | `DRAConsumableCapacity` | Beta，默认开启 |
 | 分区设备的计数器记账 | `DRAPartitionableDevices` | Beta，默认开启 |
 | PodGroup 级 claim（与 gang scheduling 相关） | `DRAWorkloadResourceClaims` | Beta，默认关闭 |
 | 派生属性 | `DRADerivedAttributes` | Alpha |
 | 兼容性组（`compatibilityGroups`） | `DRADeviceCompatibilityGroups` | Alpha |
 | 资源池状态查询 | `DRAResourcePoolStatus` | Alpha |
-| 跳过节点侧的准备与清理（`SkipNodeOperations` 字段） | `DRAOptionalNodeOperations` | Alpha |
+| 跳过节点侧的准备与清理 | `DRAOptionalNodeOperations` | Alpha |
 
 Table: Kubernetes v1.37.0 的 DRA 特性状态
 
-**说明**：
+这张表只说 Kubernetes 这一侧。NVIDIA 这边还没跟上：
 
-- 这张表只说 Kubernetes API。按属性选卡、`matchAttribute` 约束、DRA 接管 `nvidia.com/gpu` 请求都是 GA；共享与分区的两个特性是 Beta、默认开启。
-- 驱动发布哪些属性是另一回事：k8s-dra-driver-gpu v0.5.0 的完整 GPU 设备默认不发布 NVLink 域属性（第 5 节），"按 NVLink 域约束"要等驱动侧打开对应特性门。
-- DRA 设备健康的 gRPC 接口是 v1。
+- GPU Operator v26.7.0 里，DRA 驱动由一个单独的 `GPUCluster` 对象（`nvidia.com/v1alpha1`）部署，它的 `spec.draDriver` 配驱动镜像、特性门和多节点 NVLink 的 compute domain；Helm 值 `gpuCluster.deployCR` 默认 `false`，注释写着 experimental。
+- `GPUCluster` 和默认路径的 `ClusterPolicy`（第七章）互斥，两条路径不能同时开。
+- 驱动版本默认 v0.5.0，前面说过它默认不发布 NVLink 域属性。
 
-NVIDIA 的 DRA driver（`k8s-dra-driver-gpu`）在 GPU Operator v26.7.0（第七章）里的位置：仓库 `README.md` 的 Roadmap 写着"Integrate NVIDIA's DRA Driver for GPUs as a managed component"；`api/nvidia/v1alpha1/gpucluster_types.go` 定义了 `GPUCluster` CRD（`nvidia.com/v1alpha1`），其 `spec.draDriver`（`DRADriverSpec`）配置 DRA driver 的镜像、`featureGates`、`gpus.kubeletPlugin` 与 `computeDomains`（多节点 NVLink 的 compute domain）；`deployments/gpu-operator/values.yaml` 的 `gpuCluster.deployCR` 默认 `false`、注释标明"experimental"，且与 `clusterPolicy.deployCR` 互斥；`draDriver.version` 默认 `v0.5.0`；`manifests/state-dra-driver/` 会创建 `gpu.nvidia.com`、`mig.nvidia.com`、`vfio.gpu.nvidia.com` 与两个 compute-domain 的 DeviceClass；节点标签多了 `nvidia.com/gpu.deploy.dra-driver`。结论：**device plugin 路径是 v26.7.0 的默认与生产路径，DRA 路径是同一 Operator 内的实验性替代**，两者不能同时启用。生产集群用 device plugin + GFD 标签，DRA 用 `GPUCluster` 在测试集群上验证。
+结论：**device plugin 路径是 v26.7.0 的默认与生产路径，DRA 路径是同一 Operator 内的实验性替代。**生产集群用 device plugin + GFD 标签，DRA 先在测试集群上验证。
 
-</details>
+### 5. 怎么查、怎么修，以及副作用
 
-### 7. 代价：调度器更重，两条路径不能同时开
+- **怎么查**：`kubectl get nodes -L nvidia.com/gpu.product,nvidia.com/gpu.memory` 看每台节点的卡型；节点内混卡时，进容器跑 `nvidia-smi` 看实际拿到的是哪张。DRA 路径上，`kubectl get resourceclaim -o yaml` 的 `status.allocation` 直接写着分到了哪张卡。
+- **怎么修**：卡型按节点分开的集群，用 GFD 标签 + `nodeSelector` / `nodeAffinity`；要在混卡节点上按显存选，或要多卡同 NVLink 域的硬约束，只能用 DRA。
+- **副作用**：
+  - **调度器更重**。调度器要读的对象多了一个数量级，每个候选节点都要解一次 CEL 约束（4.3 节）。
+  - **两条路径会重复计数**。v1.37 的 `DRAExtendedResource` 是 GA，只写 `nvidia.com/gpu: 1` 的 Pod spec 不改也能由 DRA 满足。但同一个节点上 device plugin 与 DRA 驱动同时上报同一批 GPU 会重复计数——GPU Operator 用 `ClusterPolicy` 与 `GPUCluster` 互斥来防止这件事，自建的集群要自己保证。
 
-- **调度器更重**。调度器要读的对象多了一个数量级，每个候选节点都要解一次 CEL 约束（第 4 节）。
-- **两条路径会重复计数**。v1.37 的 `DRAExtendedResource` 是 GA，只写 `nvidia.com/gpu: 1` 的 Pod spec 不改也能由 DRA 满足。但同一个节点上 device plugin 与 DRA driver 同时上报同一批 GPU 会重复计数——GPU Operator 用 `ClusterPolicy` 与 `GPUCluster` 互斥来防止这件事，自建的集群要自己保证。
+### 6. 小结
 
-**小结**：要 80 GB 的卡，device plugin 路径上靠 GFD 标签选节点，混卡节点无能为力；DRA 让调度器直接按显存挑卡，但 NVIDIA 这边还是实验性的，生产集群目前用前者。
+要 80 GB 的卡，方案一用 GFD 标签选节点，方案二按规格报成不同的资源名（v0.20.0 里只有 MIG 可用），两者都只能解决整台节点同一种卡的情况。DRA 让调度器直接按每张卡的属性挑卡，Kubernetes 这边已经 GA，但 NVIDIA 的驱动还是实验性的，生产集群目前用前者。
 
 ## 四、容器起不来：四层栈与 Container Toolkit
 
@@ -671,7 +765,7 @@ nvidia-ctk cdi list                          # 列出可用设备名
 | 是否需要 vendor runtime | 需要 `nvidia-container-runtime` 作为 containerd 的 runtime handler | 原生 CDI 不需要；jit-cdi 仍走 nvidia-container-runtime |
 | 安全性 | 环境变量可被 Pod 自己设置，需 `accept-nvidia-visible-devices-envvar-when-unprivileged=false` 配合 | 设备名由 kubelet 传，Pod 无法自设 |
 | 可审计性 | 注入内容隐含在 `nvidia-container-cli` 的逻辑里 | spec 文件可读、可 diff、可版本化 |
-| 与 DRA 的关系 | DRA 不用它 | DRA 的 `NodePrepareResources` 返回的就是 CDI 设备名（第三章第 4 节） |
+| 与 DRA 的关系 | DRA 不用它 | DRA 的 `NodePrepareResources` 返回的就是 CDI 设备名（第三章 4.3 节） |
 
 Table: legacy hook 与 CDI 的对照
 
@@ -987,7 +1081,7 @@ Table: ClusterPolicySpec 的相关字段
 
 <details markdown="1"><summary>源码与字段：部署开关标签</summary>
 
-`controllers/state_manager.go` 里，Operator 看到 `pci-10de.present` 后给节点打 `nvidia.com/gpu.present=true`（`commonGPULabelKey`），再打一组 `nvidia.com/gpu.deploy.*=true`：`gpu.deploy.driver`、`gpu.deploy.container-toolkit`、`gpu.deploy.device-plugin`、`gpu.deploy.gpu-feature-discovery`、`gpu.deploy.dcgm-exporter`、`gpu.deploy.mig-manager`、`gpu.deploy.operator-validator` 等（v26.7.0 还有 `gpu.deploy.dra-driver`，见第三章第 6 节）。每个 operand DaemonSet 的 `nodeSelector` 就是对应的 `gpu.deploy.<name>=true`。把某个节点的 `nvidia.com/gpu.deploy.driver` 改成 `false`，驱动容器就从它上面撤走——这是节点级排除和灰度升级的开关。
+`controllers/state_manager.go` 里，Operator 看到 `pci-10de.present` 后给节点打 `nvidia.com/gpu.present=true`（`commonGPULabelKey`），再打一组 `nvidia.com/gpu.deploy.*=true`：`gpu.deploy.driver`、`gpu.deploy.container-toolkit`、`gpu.deploy.device-plugin`、`gpu.deploy.gpu-feature-discovery`、`gpu.deploy.dcgm-exporter`、`gpu.deploy.mig-manager`、`gpu.deploy.operator-validator` 等（v26.7.0 还有 `gpu.deploy.dra-driver`，见第三章 4.5 节）。每个 operand DaemonSet 的 `nodeSelector` 就是对应的 `gpu.deploy.<name>=true`。把某个节点的 `nvidia.com/gpu.deploy.driver` 改成 `false`，驱动容器就从它上面撤走——这是节点级排除和灰度升级的开关。
 
 </details>
 
@@ -1120,7 +1214,7 @@ mini-platform/
     ├── values.yaml            GPU Operator v26.7.0 的 Helm values（最小覆盖）
     ├── clusterpolicy.yaml     Helm 渲染出的 ClusterPolicy 的关键字段（对照阅读；实际由 Helm 创建）
     ├── dra/
-    │   ├── deviceclass.yaml   第三章第 5 节的 DeviceClass
+    │   ├── deviceclass.yaml   第三章 4.4 节的 DeviceClass
     │   └── claim.yaml         ResourceClaimTemplate + 使用它的 Pod
     └── mismatch/
         ├── Dockerfile         故意用 CUDA 13.0 镜像配 570/535 驱动节点
@@ -1314,7 +1408,7 @@ C. 驱动 570 + 数据中心 GPU + 570 在 CUDA 13.0 forward-compat 支持的分
 
 把 A、B、C 三个结果对回第五章第 4 节的表：A 与 B 是"570 跑 13.x"那一格的两种表现，C 是唯一能跑的分支。
 
-**（3）DRA 初试。** 需要 Kubernetes ≥ 1.34 与 NVIDIA DRA driver。在 GPU Operator v26.7.0 上这意味着换到实验性的 `GPUCluster` 路径（`helm install … --set clusterPolicy.deployCR=false --set gpuCluster.deployCR=true`，与 ClusterPolicy 互斥——**在另一个测试集群上做，不要在刚装好的主集群上切**），或者按 `k8s-dra-driver-gpu` 文档单独安装驱动。之后 `kubectl apply -f gpu/dra/deviceclass.yaml -f gpu/dra/claim.yaml`，按第三章第 5 节的命令看 `ResourceClaim.status.allocation` 里分到的设备名，再把 `quantity('40Gi')` 改成 `quantity('200Gi')` 重新提交——Pod 会 Pending，`kubectl describe pod dra-probe` 的事件里能看到 DynamicResources 插件给出的原因：没有任何设备满足选择器。这是 device plugin 模型下不可能出现的一条信息——它只会说 `Insufficient nvidia.com/gpu`。
+**（3）DRA 初试。** 需要 Kubernetes ≥ 1.34 与 NVIDIA DRA driver。在 GPU Operator v26.7.0 上这意味着换到实验性的 `GPUCluster` 路径（`helm install … --set clusterPolicy.deployCR=false --set gpuCluster.deployCR=true`，与 ClusterPolicy 互斥——**在另一个测试集群上做，不要在刚装好的主集群上切**），或者按 `k8s-dra-driver-gpu` 文档单独安装驱动。之后 `kubectl apply -f gpu/dra/deviceclass.yaml -f gpu/dra/claim.yaml`，按第三章 4.4 节的命令看 `ResourceClaim.status.allocation` 里分到的设备名，再把 `quantity('40Gi')` 改成 `quantity('200Gi')` 重新提交——Pod 会 Pending，`kubectl describe pod dra-probe` 的事件里能看到 DynamicResources 插件给出的原因：没有任何设备满足选择器。这是 device plugin 模型下不可能出现的一条信息——它只会说 `Insufficient nvidia.com/gpu`。
 
 ## 十、本文小结
 
@@ -1360,10 +1454,10 @@ C. 驱动 570 + 数据中心 GPU + 570 在 CUDA 13.0 forward-compat 支持的分
 | kubernetes `pkg/scheduler/framework/plugins/dynamicresources/dynamicresources.go` `DynamicResources` | `PreFilter` / `validateDeviceClass` / `Filter` / `Reserve` / `PreBind` / `bindClaim` |
 | kubernetes `CHANGELOG/CHANGELOG-1.37.md` | DRA 各特性门在 1.37 的状态：`DRAExtendedResource` GA、Device Taints GA、`DRAResourceClaimDeviceStatus` GA、`DRAWorkloadResourceClaims` Beta（默认关）、派生属性 / 兼容性组 / `DRAResourcePoolStatus` / `DRAOptionalNodeOperations` Alpha；特性门定义在 `pkg/features/kube_features.go` |
 | k8s-device-plugin `api/config/v1/config.go` `Config`<br/>`flags.go` `Flags` / `PluginCommandLineFlags`<br/>`consts.go` | `migStrategy`、`failOnInitError`、`nvidiaDriverRoot`、`deviceListStrategy`（`envvar` / `volume-mounts` / `cdi-annotations` / `cdi-cri`）、`deviceIDStrategy`、`passDeviceSpecs`、`sharedDevicesAllocationPolicy`；`ResourceNamePrefix = "nvidia.com"` |
-| k8s-device-plugin `api/config/v1/sharing.go` / `replicas.go` / `resources.go` | `sharing.timeSlicing` / `sharing.mps`（`ReplicatedResources`）、`resources.gpus[]` / `resources.mig[]` 的 pattern 重命名 |
+| k8s-device-plugin `api/config/v1/sharing.go` / `replicas.go` / `resources.go` | `sharing.timeSlicing` / `sharing.mps`（`ReplicatedResources`）、`resources.gpus[]` / `resources.mig[]` 的 pattern 重命名（v0.20.0 的 `config.go` `DisableResourceNamingInConfig` 启动时忽略） |
 | k8s-device-plugin `cmd/nvidia-device-plugin/main.go` | 命令行与环境变量（`MIG_STRATEGY`、`DEVICE_LIST_STRATEGY`、`NVIDIA_DRIVER_ROOT`、`PASS_DEVICE_SPECS` …）与默认值 |
 | k8s-device-plugin `internal/plugin/server.go` `nvidiaDevicePlugin` | `Register`（声明 `GetPreferredAllocationAvailable`）、`ListAndWatch`、`GetPreferredAllocation`、`Allocate` → `getAllocateResponse` → `updateResponseForCDI` / `updateResponseForDeviceListEnvVar` / `updateResponseForDeviceMounts` |
-| k8s-device-plugin `internal/rm/nvml_manager.go` / `allocate.go` / `health.go` | `NewNVMLResourceManagers`、`getPreferredAllocation` → `alignedAlloc`（gpuallocator 按 NVLink 拓扑）/ `greedyAlloc`（distributed / packed）；`checkHealth`（Xid / ECC 事件，`DP_DISABLE_HEALTHCHECKS`） |
+| k8s-device-plugin `internal/rm/nvml_manager.go` / `allocate.go` / `health.go` | `NewNVMLResourceManagers`、`getPreferredAllocation` → `alignedAlloc`（gpuallocator 按 NVLink 拓扑）/ `greedyAlloc`（distributed / packed）；`checkHealth`（注册 Xid / ECC 事件，只处理关键 Xid；`server.go` 的 `ListAndWatch` 只有标 Unhealthy 一个方向；`DP_DISABLE_HEALTHCHECKS`） |
 | k8s-device-plugin `internal/lm/resource.go` / `nvml.go` / `mig-strategy.go` / `machine-type.go` | GFD 标签：`baseLabeler`（`product` / `count` / `replicas` / `sharing-strategy`）、`memory`、`family` / `compute.major` / `compute.minor`、`nvidia.com/cuda.driver.*` / `cuda.runtime.*`、`mig.capable` / `mig.strategy` / `mps.capable` / `gpu.mode`、`gpu.machine` |
 | nvidia-container-toolkit `api/config/v1/config.go` `Config`；`runtime.go` `RuntimeConfig` / `modesConfig` / `legacyModeConfig` | `config.toml`：`accept-nvidia-visible-devices-envvar-when-unprivileged`、`nvidia-container-runtime.mode` / `modes.cdi.spec-dirs` / `modes.cdi.annotation-prefixes` / `modes.legacy.cuda-compat-mode`（`disabled` / `hook` / `ldconfig` / `mount`） |
 | nvidia-container-toolkit `internal/config/image/envvars.go` / `capabilities.go` / `cuda_image.go` | `NVIDIA_VISIBLE_DEVICES`、`NVIDIA_DRIVER_CAPABILITIES`（默认 `utility,compute`）、`NVIDIA_REQUIRE_*` / `NVIDIA_DISABLE_REQUIRE`；`CUDA.GetRequirements` |
@@ -1422,7 +1516,7 @@ Table: 本篇涉及的源码与 CRD 位置
 [^q0]: **能跑，除了那一处新 API**。四层栈：内核驱动与用户态驱动库在宿主机，CUDA Runtime 与库在容器里随 wheel——`nvidia-smi` 显示的 CUDA Version 是驱动支持的上限，`torch.version.cuda` 是 Toolkit 版本，两者不同是常态。驱动 580（原生 13.0）+ 镜像 CUDA 13.1：同大版本、驱动 ≥ 580.65.06，**minor version compatibility** 适用，常规调用能跑；代码里那一处调用 13.1 新增的驱动 API 会返回 `cudaErrorCallRequiresNewerDriver`（36）——只有那一处。详见[第四章](#四容器起不来四层栈与-container-toolkit)、[第五章](#五cuda-报错兼容规则与核心问题)。
 [^q1]: 跨大版本，minor version compatibility 不适用；只有数据中心 GPU 且驱动分支受支持时，装 cuda-compat 包走 **forward compatibility**（容器里靠 Container Toolkit 的 cuda-compat-mode 生效）才能跑，否则容器启动就报 `unsatisfied condition: cuda>=13.1` 或运行时 `cudaErrorInsufficientDriver`（35）。Kubernetes 侧：Container Toolkit 读 `NVIDIA_VISIBLE_DEVICES` / `NVIDIA_REQUIRE_CUDA` 或 CDI 注入设备；device plugin 按 NVML 上报 `nvidia.com/gpu`；GPU Operator 用 `ClusterPolicy` 装驱动、Toolkit、plugin、GFD（打 `cuda.driver.major` 标签）。详见[第五章](#五cuda-报错兼容规则与核心问题)、[第四章](#四容器起不来四层栈与-container-toolkit)、[第七章](#七每台节点都要装一遍gpu-operator)。
 [^q2]: 靠 device plugin：它向 kubelet 上报 `nvidia.com/gpu: 8` 和每张卡的 ID，kubelet 写进节点的 `allocatable`，调度器按这个整数做减法选节点；kubelet 在节点上挑具体的卡，一张卡只分给一个容器。没有插件，节点上就没有这个资源，Pod 一直 Pending。详见[第二章](#二pod-一直-pendingdevice-plugin-让-kubelet-数得清-gpu)。
-[^q3]: device plugin 路径上只能靠 GFD 打的节点标签（`nvidia.com/gpu.product`、`nvidia.com/gpu.memory`）加 `nodeSelector` / `nodeAffinity` 近似，一台节点混插不同的卡时无能为力；DRA 让驱动发布每张卡的属性，Pod 用 CEL 条件（如显存 ≥ 40Gi）申请，调度器直接按属性挑卡，还能用 `matchAttribute` 要求两张卡在同一 NVLink 域。详见[第三章](#三卡分错了gfd-节点标签与-dra)。
+[^q3]: device plugin 路径上只能靠 GFD 打的节点标签（`nvidia.com/gpu.product`、`nvidia.com/gpu.memory`）加 `nodeSelector` / `nodeAffinity` 近似，一台节点混插不同的卡时无能为力；DRA 让驱动发布每张卡的属性，Pod 用 CEL 条件（如显存 ≥ 40Gi）申请，调度器直接按属性挑卡，还能用 `matchAttribute` 要求两张卡在同一 NVLink 域。详见[第三章](#三卡分错了节点标签按规格拆资源名与-dra)。
 [^q4]: 由 Container Toolkit 在创建容器时从宿主机补进去：设备文件 `/dev/nvidia<N>` 加控制设备，以及与内核驱动同版本的 `libcuda.so`。老的 hook 路径读 `NVIDIA_VISIBLE_DEVICES`，新的 CDI 路径按设备名照声明文件注入。补之前它按镜像的 `NVIDIA_REQUIRE_CUDA` 检查驱动版本，不满足就拒绝创建容器，报 `unsatisfied condition`。详见[第四章](#四容器起不来四层栈与-container-toolkit)。
 [^q5]: 看三条规则：驱动原生支持的 CUDA ≥ 镜像的 CUDA，无条件能跑；同一大版本且驱动不低于该大版本基线（13.x 是 580.65.06），能跑，但 PTX JIT 和新增的驱动侧 API 除外；跨大版本只能在数据中心 GPU、受支持分支上靠 cuda-compat 包。详见[第五章](#五cuda-报错兼容规则与核心问题)。
 [^q6]: 先减体积：统一 `nvidia/cuda` 基底、多阶段构建（devel 编译、base 运行）；再提前到节点上：预热 DaemonSet、把镜像烤进节点系统盘、P2P 分发；按需加载对 CUDA 镜像收益有限。详见[第六章](#六pod-迟迟不运行镜像的分层体积与拉取时间)。
