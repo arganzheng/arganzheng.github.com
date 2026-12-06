@@ -640,14 +640,24 @@
     url.searchParams.delete('giscus'); history.replaceState(null, '', url.toString());
   })();
 
-  // Every top-level comment of the 30 most recently active threads, with its
-  // isMinimized flag: a thread is 已处理 once the author minimizes it as
-  // RESOLVED on GitHub (js/annotations.js hides minimized comments from the
-  // article page too), so 「未处理」 is simply the non-minimized ones.
+  // Every top-level comment of the 30 most recently active threads. A comment
+  // is 已处理 when the owner has the last word (the newest reply is the owner's;
+  // a reader follow-up reopens it), when the article page counts it fixed
+  // (🎉 or an owner reply matching RESOLVED_RE, as in js/annotations.js), or
+  // when it is minimized as RESOLVED on GitHub (the 已处理 button; this also
+  // hides it from the article page).
   var QUERY = 'query($owner: String!, $name: String!, $cat: ID!) { repository(owner: $owner, name: $name) {' +
     ' discussions(first: 30, categoryId: $cat, orderBy: {field: UPDATED_AT, direction: DESC}) { nodes {' +
     ' title url updatedAt comments { totalCount } reactionGroups { content reactors { totalCount } }' +
-    ' recent: comments(last: 60) { nodes { id url createdAt bodyText isMinimized author { login } replies(last: 3) { nodes { url createdAt bodyText author { login } } } } } } } } }';
+    ' recent: comments(last: 60) { nodes { id url createdAt bodyText isMinimized author { login } reactionGroups { content reactors { totalCount } } replies(last: 20) { nodes { url createdAt bodyText authorAssociation author { login } } } } } } } } }';
+  var RESOLVED_RE = /已修正|已修复|已更正|已改正|已订正|已采纳/;
+  function isDone(c) {
+    if (c.isMinimized) return true;
+    if ((c.reactionGroups || []).some(function (g) { return g.content === 'HOORAY' && g.reactors.totalCount > 0; })) return true;
+    var replies = c.replies.nodes || [], last = replies[replies.length - 1];
+    if (last && last.authorAssociation === 'OWNER') return true;
+    return replies.some(function (r) { return r.authorAssociation === 'OWNER' && RESOLVED_RE.test(r.bodyText); });
+  }
   var MINIMIZE = 'mutation($id: ID!) { minimizeComment(input: {subjectId: $id, classifier: RESOLVED}) { minimizedComment { isMinimized } } }';
 
   var modeLinks = document.querySelectorAll('#dash-comments [data-mode]');
@@ -666,11 +676,11 @@
   function renderComments() {
     if (!threads) return;
     var openTotal = threads.reduce(function (n, d) {
-      return n + d.recent.nodes.filter(function (c) { return !c.isMinimized; }).length;
+      return n + d.recent.nodes.filter(function (c) { return !isDone(c); }).length;
     }, 0);
     setKpi('comments', openTotal, 'count');
     var shown = threads.map(function (d) {
-      var open = d.recent.nodes.filter(function (c) { return !c.isMinimized; });
+      var open = d.recent.nodes.filter(function (c) { return !isDone(c); });
       return { d: d, comments: mode === 'open' ? open : d.recent.nodes.slice(), open: open.length };
     }).filter(function (t) { return t.comments.length; });
     var total = shown.reduce(function (n, t) { return n + t.comments.length; }, 0);
@@ -687,8 +697,8 @@
         ' <a class="dash-more" target="_blank" rel="noopener" href="' + h(d.url) + '">GitHub ↗</a></div>' +
         items.map(function (c) {
           var last = (c.replies.nodes || []).slice(-1)[0];
-          return '<div class="dash-comment' + (c.isMinimized ? ' is-done' : '') + '" data-id="' + h(c.id) + '"><b>' + h(c.author ? c.author.login : 'ghost') + '</b> <span class="dash-muted">' + ago(c.createdAt) + '</span>' +
-            (c.isMinimized ? ' <span class="dash-muted"><i class="fa fa-check-circle"></i> 已处理</span>' : ' <span class="dash-resolve"><button type="button" data-action="done" title="改好了：在 GitHub 上折叠为 resolved，文章页不再显示"><i class="fa fa-check"></i> 已处理</button></span>') +
+          return '<div class="dash-comment' + (isDone(c) ? ' is-done' : '') + '" data-id="' + h(c.id) + '"><b>' + h(c.author ? c.author.login : 'ghost') + '</b> <span class="dash-muted">' + ago(c.createdAt) + '</span>' +
+            (isDone(c) ? ' <span class="dash-muted"><i class="fa fa-check-circle"></i> 已处理</span>' : ' <span class="dash-resolve"><button type="button" data-action="done" title="改好了：在 GitHub 上折叠为 resolved，文章页不再显示"><i class="fa fa-check"></i> 已处理</button></span>') +
             '<a target="_blank" rel="noopener" href="' + h(c.url) + '"> ' + h(c.bodyText.replace(/\s+/g, ' ').slice(0, 140)) + (c.bodyText.length > 140 ? '…' : '') + '</a>' +
             (last ? '<div class="dash-muted">↳ ' + h(last.author ? last.author.login : 'ghost') + '：' + h(last.bodyText.replace(/\s+/g, ' ').slice(0, 100)) + (last.bodyText.length > 100 ? '…' : '') + '</div>' : '') +
             '</div>';
