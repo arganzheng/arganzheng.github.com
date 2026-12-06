@@ -221,6 +221,15 @@ flowchart LR
 <!-- v -->
 
 
+### 共享的对象：每个进程一个 CUDA context
+
+**页表隔开数据、不限显存；SM 在 context 之间轮流用——四种方式各改其中一项**
+
+![一张 GPU 上三个进程各一个 CUDA context：context 里挂着什么、显存页归谁、SM 此刻在跑谁](/img/in-post/gpu-sharing-and-partitioning-mig-mps-hami-cuda-contexts.svg){: style="max-height: 440px"}
+
+<!-- v -->
+
+
 ### 四种方式对照
 
 | 方式 | 算力隔离 | 显存隔离 | 故障域 | 弹性 |
@@ -277,6 +286,7 @@ flowchart LR
 
 - Volcano：`guarantee ≤ deserved ≤ capability`；Kueue：`nominalQuota` / `borrowingLimit` / `lendingLimit` + 三个抢占开关
 - 抢占代价 $$N_{gpu} \times (T_{since\_ckpt} + T_{restart})$$；4 个 Pod 起了 3 个就占着 24 张卡等同伴，两个这样的任务就是死锁
+- 选型现状：GKE 官方文档走 Kueue + kube-scheduler；Volcano 登记的 19 家生产用户里 15 家是国内自建 AI 平台
 
 ---
 

@@ -59,6 +59,17 @@ kube-scheduler 的调度单元是 Pod。它从队列里取出一个 Pod，跑一
 
 ### 3. 平台的机制（全局图）
 
+下图和后面几章都建立在四个 K8s 机制上，[《Kubernetes 的扩展点》](/kubernetes-extension-points-controllers-scheduler-kubelet.html)各用一章讲过：
+
+| 机制 | 在一个训练作业上做什么 | 改的字段 | 详见 |
+|---|---|---|---|
+| 控制器 | Trainer 把 `TrainJob` 翻成 JobSet（把几组 Job 当成一个整体来建、重启和删除的对象），JobSet 控制器建 Job，Job 控制器建 Pod | 新建的 Pod 的 `spec.nodeName` 为空 | [「K8s 里没有训练作业：CRD 与控制器」](/kubernetes-extension-points-controllers-scheduler-kubelet.html#二k8s-里没有训练作业crd-与控制器) |
+| 准入 webhook | Kueue 在作业写进 etcd 之前把它挂起；控制器看到挂起就不建下游的 JobSet、Job 和 Pod | 作业的 `spec.suspend: true` | [「一提交就开跑：准入 webhook 与准入策略」](/kubernetes-extension-points-controllers-scheduler-kubelet.html#三一提交就开跑准入-webhook-与准入策略) |
+| 调度器 | 只处理 `spec.schedulerName` 指向自己、`nodeName` 还空着的 Pod；选好节点后在 Bind 一步把节点名写进去，这一步就是"绑定" | Pod 的 `spec.schedulerName`<br/>Pod 的 `spec.nodeName` | [「4 个 Pod 只调上 3 个：调度框架与第二调度器」](/kubernetes-extension-points-controllers-scheduler-kubelet.html#四4-个-pod-只调上-3-个调度框架与第二调度器) |
+| kubelet | 每台节点上的 kubelet 只管 `nodeName` 是本机的 Pod：看到一个就分 GPU、挂卷、建容器 | Pod 的 `status.phase` 从 `Pending` 到 `Running` | [「卡在 ContainerCreating：kubelet、CRI 与 CNI、CSI、CDI」](/kubernetes-extension-points-controllers-scheduler-kubelet.html#六卡在-containercreatingkubeletcri-与-cnicsicdi) |
+
+Table: 调度这一层用到的四个 K8s 机制
+
 ![Kueue 路线与 Volcano 路线：同一个作业在控制面里先后经过谁](/img/in-post/ai-job-scheduling-gang-queue-topology-two-routes.svg)
 
 **说明**：
@@ -67,7 +78,7 @@ kube-scheduler 的调度单元是 Pod。它从队列里取出一个 Pod，跑一
 - 红色虚线是 Pod 被创建的时刻。Kueue 路线上它在准入之后，排队期间控制面里只有 `Workload`；Volcano 路线上它在 `PodGroup` 变成 `Inqueue` 之后，Pod 已经存在，但 allocate 凑齐之前一个都不绑定。
 - 做 Bind 的组件不同：Kueue 路线仍是 kube-scheduler 逐个绑定，Kueue 只保证配额放得下 32 卡，不保证有 4 台整机；Volcano 路线由 volcano-scheduler 在快照里凑齐 4 个再一次绑定。
 
-Kueue 不碰 Pod 的节点选择，它只决定"这个任务现在能不能开始"；决定了之后把 Job 的 `suspend` 翻成 `false`，Pod 被创建出来，交给 kube-scheduler（或任何别的调度器）逐个绑定。Volcano 自己就是调度器：它把一组 Pod 当作一个 Job 整体做 allocate，凑不齐 `minMember` 就不提交任何一个绑定。两者的差别不在功能多少，而在**介入的时机**：Kueue 在 Pod 存在之前，Volcano 在 Pod 存在之后。
+Kueue 不碰 Pod 的节点选择，它只决定"这个任务现在能不能开始"。排队期间作业的 `suspend` 是 `true`，控制器不建 Pod；准入后 Kueue 把它改成 `false`，JobSet、Job、Pod 依次建出来，再由 kube-scheduler（或 Pod 的 `schedulerName` 指定的别的调度器）逐个绑定。Volcano 自己就是调度器：Pod 写着 `schedulerName: volcano`，建出来以后 `nodeName` 一直空着，直到 Volcano 把这一组 Pod 当作整体做 allocate，凑齐 `minMember` 才把它们的 `nodeName` 一起写进去，凑不齐就一个也不写。两者的差别不在功能多少，而在**介入的时机**：Kueue 拦在 Pod 存在之前（`suspend`），Volcano 拦在 Pod 存在之后、`nodeName` 写入之前。
 
 在两条路线之上是任务的表达层：Kubeflow Trainer 的 `TrainJob` 把 `torchrun` 的参数翻译成 JobSet，并按 `TrainingRuntime` 里的 `podGroupPolicy` 生成 Volcano 的 PodGroup 或让 Kueue 接管；KubeRay 的 `RayJob` / `RayCluster` 对 Ray 做同样的事。Slurm 作为对照贯穿全文：gang、partition、backfill、GRES 和拓扑在它那里都是内建的，K8s 生态里这些能力分散在几个组件里。
 
@@ -542,6 +553,21 @@ Table: Volcano v1.15.2 与 Kueue v0.19.4 对比
 - 在云上需要和 Cluster Autoscaler 配合先扩容再启动。
 
 **能不能一起用？**机制上不冲突：Kueue 管准入（`suspend`），Volcano 管调度（`schedulerName: volcano`），一个在 Pod 之前一个在 Pod 之后。但两边各有一套配额，重复定义会互相打架（Kueue 准入了、Volcano 的 Queue 又把它挡住），实际部署里很少同时启用，两个项目的文档也都没有把对方作为推荐组合。更常见的组合是 Kueue + kube-scheduler（+ TAS 补拓扑），或 Volcano 单独。
+
+| 来源 | 选择 | 依据 |
+|---|---|---|
+| Google GKE | Kueue + kube-scheduler | [Best practices for running batch workloads on GKE](https://cloud.google.com/kubernetes-engine/docs/best-practices/batch-platform-on-gke) 把 "Use Kueue" 列为一条最佳实践，用它管配额与排队<br/>[AI/ML 工作负载优先级的最佳实践](https://cloud.google.com/kubernetes-engine/docs/best-practices/optimize-ai-utilization)同样用 Kueue 定义队列和优先级<br/>两篇都没有提 Volcano |
+| 华为云 CCE | Volcano | [Volcano 调度器插件](https://support.huaweicloud.com/intl/en-us/usermanual-cce/cce_10_0193.html)装好后可以选为集群的默认调度器；文档要求选了就让它调度集群里的全部工作负载，避免两个调度器争节点 |
+| Kueue 的[用户列表](https://kueue.sigs.k8s.io/community/adopters/) | Kueue | 22 家<br/>云厂商两家：Google Cloud、CoreWeave（CKS 原生支持 Kueue）<br/>其余是自建平台：Netflix、Red Hat、IBM Research、Canva、Wayve、Preferred Networks、LY Corporation、DaoCloud 等 |
+| Volcano 的[用户列表](https://github.com/volcano-sh/community/blob/master/adopters.md) | Volcano | 标为生产环境的 19 家，15 家是国内公司：华为云、腾讯、百度、爱奇艺、滴滴、小红书、科大讯飞、金山云等<br/>海外有 Pinterest、Zoom |
+
+Table: 云厂商与两个项目用户列表里的选择（截至 2026 年 9 月）
+
+**说明**：
+
+- 托管云的官方文档走 Kueue + kube-scheduler：Kueue 是 Kubernetes SIG Scheduling 的子项目，不换调度器，托管集群的控制面不用动。
+- Volcano 的生产用户集中在国内自建的 AI 平台；华为云 CCE 把它做成可选的默认调度器。
+- 两份用户列表都是用户自己登记的，只能看出各自用在哪类平台，不代表市场份额。
 
 **Kubeflow Trainer 两边都支持**，第八章讲：`TrainingRuntime.spec.podGroupPolicy.volcano` 生成 Volcano PodGroup；`kueue.x-k8s.io/queue-name` 标签让 Kueue 接管。这让选型可以推迟到平台层，训练任务的定义不用改。
 
