@@ -1,7 +1,7 @@
 ---
 layout: slides
 title: "AI 平台工程：资源层与交付层"
-subtitle: "系列精华 · 九篇正文每篇一页图：引擎的需求 → K8s 的空缺 → 平台的机制 → 代价"
+subtitle: "系列精华 · 十篇正文每篇一页图：引擎的需求 → K8s 的空缺 → 平台的机制 → 代价"
 permalink: /slides/ai-platform-engineering.html
 series: ai-platform-engineering
 date: 2026-09-22 23:30:00 +0800
@@ -42,11 +42,12 @@ transition: slide
 
 ---
 
-## 九篇怎么连起来：资源层与交付层
+## 各篇怎么连起来：资源层与交付层
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 160}}}%%
 flowchart LR
+    P0["00 K8s 扩展点"]
     P1["01 需求与架构"]
     subgraph RES["资源层"]
         direction LR
@@ -60,12 +61,35 @@ flowchart LR
         P7["07 Serving"] --> P8["08 网关"]
     end
     P9["09 观测"]
+    P0 --> P1
     P1 --> P2
     P1 --> P7
     P3 & P6 -.-> P7
     RES -.-> P9
     DEL -.-> P9
 ```
+
+---
+
+## 00 · Kubernetes 的扩展点：一个训练作业经过的六站
+
+**AI 平台的组件都挂在 K8s 留出的扩展点上**
+
+| 站 | 扩展点 | 本系列的例子 |
+|---|---|---|
+| API server | CRD、准入 webhook | TrainJob、ClusterPolicy；Kueue 挂起作业 |
+| 控制器 | Reconcile | Trainer、Kueue、GPU Operator |
+| 调度器 | 插件、`schedulerName` | DynamicResources、Volcano |
+| kubelet | device plugin、DRA、CSI | NVIDIA device plugin |
+| containerd | CRI、CNI、CDI | Multus、Container Toolkit |
+| 每台节点 | DaemonSet + 标签 + 污点 | GPU Operator 的各组件 |
+
+表：一个训练作业经过的六站与扩展点
+
+<aside class="notes" markdown="1">
+原文 /kubernetes-extension-points-controllers-scheduler-kubelet.html。
+结论原文：CRD 加控制器就是 Operator；准入先改后验、都在写 etcd 之前；控制器的队列只存键、Reconcile 水平触发；改变调度三条路：加插件、换调度器、调度前排队；扩展资源只是名字 + 整数；kubelet 建 Pod 依次调 CSI、CRI，containerd 调 CNI、CDI。
+</aside>
 
 ---
 

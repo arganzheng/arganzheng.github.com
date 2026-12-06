@@ -294,7 +294,7 @@ Only what the repo does not show. Series are named by key.
 
 ### `ai-platform-engineering`
 
-- Order: 01 需求 → 一张卡 (02 容器里的 GPU, 03 GPU 共享与切分) → 一组卡 (04 AI 任务调度, 05 RDMA
+- Order: 00 Kubernetes 的扩展点 (primer, 2026-09-14 12:00, no lab) → 01 需求 → 一张卡 (02 容器里的 GPU, 03 GPU 共享与切分) → 一组卡 (04 AI 任务调度, 05 RDMA
   进容器, 06 存储与 checkpoint I/O) → 交付层 (07 Serving 平台, 08 模型网关与多租户) → 09 可观测.
   05 and 06 share a day (06 at 12:00).
 - The overview's 主线 is two paths (训练作业 / 推理请求) drawn on the base map

@@ -9,13 +9,13 @@ date: 2026-09-22 20:00:00
 updated: 2026-12-04
 ---
 
-九篇正文回答了一个问题：**一个 GPU 集群如何被切分、调度和喂饱，一个训好的模型如何变成一个可运维的服务**。[《引擎的需求清单与平台的整体架构》](/ai-platform-engine-requirements-and-architecture.html)从一个 Pending 的 GPU Pod 出发列出引擎对平台的需求清单；接下来五篇是资源层，先讲一张卡——[《容器里的 GPU》](/gpu-in-containers-driver-cuda-device-plugin.html)、[《GPU 共享与切分》](/gpu-sharing-and-partitioning-mig-mps-hami.html)，再讲一组卡——[《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)、[《RDMA 进容器》](/rdma-networking-in-containers.html)、[《存储与 checkpoint I/O》](/storage-and-checkpoint-io.html)；然后两篇是交付层——[《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html)、[《模型网关与多租户》](/model-gateway-multi-tenancy-and-quota.html)；最后[《可观测、成本与 FinOps》](/ai-platform-observability-cost-and-finops.html)读两层的数、算两层的账。
+正文九篇回答了一个问题：**一个 GPU 集群如何被切分、调度和喂饱，一个训好的模型如何变成一个可运维的服务**。[《引擎的需求清单与平台的整体架构》](/ai-platform-engine-requirements-and-architecture.html)从一个 Pending 的 GPU Pod 出发列出引擎对平台的需求清单；接下来五篇是资源层，先讲一张卡——[《容器里的 GPU》](/gpu-in-containers-driver-cuda-device-plugin.html)、[《GPU 共享与切分》](/gpu-sharing-and-partitioning-mig-mps-hami.html)，再讲一组卡——[《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)、[《RDMA 进容器》](/rdma-networking-in-containers.html)、[《存储与 checkpoint I/O》](/storage-and-checkpoint-io.html)；然后两篇是交付层——[《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html)、[《模型网关与多租户》](/model-gateway-multi-tenancy-and-quota.html)；最后[《可观测、成本与 FinOps》](/ai-platform-observability-cost-and-finops.html)读两层的数、算两层的账。在它们之前，[《Kubernetes 的扩展点》](/kubernetes-extension-points-controllers-scheduler-kubelet.html)铺垫了各篇反复用到的扩展机制：CRD 与控制器、准入、调度器扩展、device plugin 与 DRA、CRI / CNI / CSI / CDI、DaemonSet。
 
-本文不讲新内容，做三件事：把九篇压成一张表与九段回顾，把贯穿九篇的几条线拎出来，然后给一套三段式的通关自测——判断与计算、跨篇综合、面试题。各篇末尾的自测检验的是"这一篇读懂了没有"，这里检验的是"九篇能不能连起来用"：面对一个 Pending、一次变慢、一份超支的账单，能不能沿着层次追问下去。
+本文不讲新内容，做三件事：把十篇压成一张表与十段回顾，把贯穿各篇的几条线拎出来，然后给一套三段式的通关自测——判断与计算、跨篇综合、面试题。各篇末尾的自测检验的是"这一篇读懂了没有"，这里检验的是"各篇能不能连起来用"：面对一个 Pending、一次变慢、一份超支的账单，能不能沿着层次追问下去。
 
-> **读完这九篇，你应该能回答哪些问题？[^q0] 哪些数字与结论必须能脱口而出？[^q1] 怎么判断自己是"读过"还是"掌握"了？[^q2]**
+> **读完这十篇，你应该能回答哪些问题？[^q0] 哪些数字与结论必须能脱口而出？[^q1] 怎么判断自己是"读过"还是"掌握"了？[^q2]**
 
-九篇讲的组件都落在总纲的系列底图上：左列是一个训练作业从提交到写 checkpoint 的六步，右列是一个推理请求和一次扩容的六步。
+正文九篇讲的组件都落在总纲的系列底图上：左列是一个训练作业从提交到写 checkpoint 的六步，右列是一个推理请求和一次扩容的六步。
 
 ![训练作业与推理请求两条路径：各经过哪些组件、由谁触发，落在哪块硬件上](/img/in-post/ai-platform-engineering-two-paths.svg)
 
@@ -42,6 +42,7 @@ Table: Kubernetes 的四个假设、AI 负载怎样违背，以及因此多出�
 
 | 篇 | 回答的问题 | 一句话结论 | 必记的数字 / 公式 |
 |---|---|---|---|
+| [《Kubernetes 的扩展点》](/kubernetes-extension-points-controllers-scheduler-kubelet.html) | 一个 4 节点训练作业从 `kubectl apply` 到容器跑起来，经过哪几处扩展点、各由谁接管？ | 六站：API server（CRD、准入）→ 控制器 → 调度器 → kubelet → containerd，加上每台节点的 DaemonSet<br/>CRD 加控制器就是 Operator；控制器靠 informer 缓存和只存键的工作队列做水平触发的 Reconcile<br/>改变调度有三条路：加插件、换调度器、调度前排队 | 准入先改后验，写 etcd 之前<br/>扩展资源只是名字 + 整数，不能超卖<br/>kubelet 建 Pod：CSI 挂卷 → RunPodSandbox（CNI）→ PullImage → CreateContainer（CDI）→ StartContainer |
 | [《引擎的需求清单与平台的整体架构》](/ai-platform-engine-requirements-and-architecture.html) | 32 卡训练任务与 TP=2 推理服务各列一张需求表，哪几条原生 Kubernetes 满足不了？ | 空缺分缺插件、缺概念、缺信号三种<br/>训练卡在调度与网络，推理卡在扩缩容与路由；共同的空缺有三组：GPU 是不透明整数、存储只有接口、交付与成本信号<br/>平台分资源层与交付层，分界线是"Pod 能跑了" | 训练 15 条原生满足 1 条、推理 15 条满足 2 条<br/>80 GB 卡 × 0.92：7B 权重 14 GB → KV 约 60 GB，30B 权重 60 GB → KV 约 14 GB<br/>扩容一个副本 5–10 分钟 |
 | [《容器里的 GPU》](/gpu-in-containers-driver-cuda-device-plugin.html) | 驱动 580 + CUDA 13.1 镜像 + 调用 13.1 新 API 能跑吗？驱动 570 呢？ | 四层栈、三条规则：向后兼容无条件<br/>minor version 同大版本内旧驱动跑新 Toolkit（新驱动 API 与 PTX JIT 除外）<br/>forward 跨大版本只有数据中心 GPU + cuda-compat 包 | 基线 12.x ≥ 525.60.13、13.x ≥ 580.65.06<br/>错误码 35 / 36 / 222<br/>device plugin 只计数、无属性、不跨 Pod 共享<br/>DRA `resource.k8s.io/v1` 是 GA<br/>10 GB 镜像冷拉 1–2 分钟 |
 | [《GPU 共享与切分》](/gpu-sharing-and-partitioning-mig-mps-hami.html) | 同一张 A100 40 GB 跑三个小模型：MIG `3g.20gb × 2`、HAMi 切三份、时间片三副本——隔离、吞吐、故障域各怎样？ | 四层共享（不隔离、时间片、MPS、MIG）加 HAMi，K8s 侧都是让一张卡上报成 N 个逻辑设备<br/>时间片无隔离、HAMi 软件隔离但故障域整卡、MIG 连 Xid 都隔离但几何刚性<br/>训练不切 | A100 7 个计算 slice、8 个显存 slice，`3g.20gb × 2` 只能放两个服务<br/>`3g.20gb` = 3/7 算力 + 4/8 带宽<br/>HAMi `deviceSplitCount` 默认 10<br/>时间片下 OOM 会蔓延 |
@@ -52,12 +53,13 @@ Table: Kubernetes 的四个假设、AI 负载怎样违背，以及因此多出�
 | [《模型网关与多租户》](/model-gateway-multi-tenancy-and-quota.html) | 两租户共用 4 个副本、A 配额是 B 三倍、同时打满——按什么规则排队、排在哪个副本？"配额"是什么？ | 外层按 RPM / TPM / 并发 429，内层 EPP 按 priority 严格优先、同级 round-robin，无按权重公平<br/>选副本与租户无关<br/>配额是 token + 并发 + RPM，GPU 时间只做内部成本 | 64 会话 × 8k 对 4 副本 × 约 46 万：前缀亲和让 TTFT 从 0.5 s 级到几十 ms<br/>预扣 = 输入估算 + min(max_completion_tokens, 上限)<br/>打分权重前缀 3、队列 2、KV 2、LoRA 1<br/>EPP 每 50 ms 抓一次 `/metrics` |
 | [《可观测、成本与 FinOps》](/ai-platform-observability-cost-and-finops.html) | 分配率 85%、`SM_ACTIVE` 35%，50 个点去了哪里？各对应哪篇？ | 四层指标靠 `pod` / `namespace` join<br/>`GPU_UTIL` 只表示"有 kernel 在跑"<br/>$$E \approx A \times U$$<br/>按分配计费让闲置有主 | 50 个点：推理低峰 ~15、dev ~10、通信等待 ~10、排队占位 ~5、checkpoint ~3、冷启动 ~2、测量上限 ~5；每百万 token 成本 U 从 100% 到 40% 贵 2.5 倍（1.39 → 3.47 美元） |
 
-Table: 九篇的核心问题、结论与必记公式
+Table: 各篇的核心问题、结论与必记公式
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 280}}}%%
-%% 图：九篇之间的前置依赖：箭头尾端的结论被箭头头端当作前提
+%% 图：各篇之间的前置依赖：箭头尾端的结论被箭头头端当作前提
 flowchart TB
+    P0["<b>00 Kubernetes 的扩展点</b><br/>• CRD 与控制器<br/>• 准入与调度器扩展<br/>• device plugin、CRI"]
     P1["<b>01 引擎的需求清单与整体架构</b><br/>K8s 的四个假设被 AI 负载逐条违背"]
     subgraph RES["资源层：引擎之下"]
         direction TB
@@ -77,6 +79,7 @@ flowchart TB
         P7["<b>07 Serving 平台</b><br/>• InferenceService<br/>• LWS<br/>• 扩缩容"] --> P8["<b>08 模型网关与多租户</b><br/>• 路由<br/>• 配额<br/>• 灰度"]
     end
     P9["<b>09 可观测、成本与 FinOps</b><br/>• 四层指标<br/>• 分配率与有效利用率<br/>• 账单"]
+    P0 --> P1
     P1 --> P2
     P1 --> P7
     P3 & P6 -. "推理服务也跑在这些资源上" .-> P7
@@ -95,7 +98,7 @@ flowchart TB
 | 章 | 内容 |
 |---|---|
 | 二 | 逐篇回顾：核心问题、结论、必记、常见误解 |
-| 三 | 贯穿九篇的几条线：引擎需求驱动机制、"不透明整数"与 device plugin 技巧、checkpoint、扩容时间、隔离 vs 利用率，以及五档寿命 |
+| 三 | 贯穿各篇的几条线：引擎需求驱动机制、"不透明整数"与 device plugin 技巧、checkpoint、扩容时间、隔离 vs 利用率，以及五档寿命 |
 | 四 | 常见误区表 |
 | 五 | 通关自测：A 判断与计算 10 题、B 跨篇综合 5 题、C 面试题 7 题、D 掌握判据 |
 | 六 | 下一步 |
@@ -103,6 +106,21 @@ flowchart TB
 Table: 本文的章节安排
 
 ## 二、逐篇回顾
+
+### 0. Kubernetes 的扩展点：控制器、调度器与 kubelet
+
+**核心问题**：一个 4 节点、每节点 8 卡的训练作业，从 `kubectl apply` 到容器里的进程开始训练，中间要经过哪几处扩展点？每一处由本系列的哪个组件接管？
+
+**结论**：作业依次经过六站。API server 上，CRD 让 `TrainJob` 能被存下，Kueue 的 mutating webhook 在写入前把它设成 suspend；控制器（Kueue、Trainer）从 informer 缓存读 spec、比对实际、补齐差距，最终建出 JobSet、Job 和 Pod；调度器的每一步都是插件接口，成组调度要么加插件、要么换调度器（Volcano）、要么在调度前排队（Kueue）；kubelet 只认节点状态里写着的资源，GPU 靠 device plugin 上报和分配，或靠 DRA 把属性交给调度器；kubelet 建 Pod 时依次调 CSI、CRI，containerd 在建沙箱时调 CNI、在建容器时经 CDI 放设备；节点代理靠 DaemonSet、节点标签和污点装到每台节点上。
+
+**必记**：
+
+- 准入先改后验，都在写 etcd 之前；能用 CEL 准入策略写的规则不写 webhook。
+- 控制器的队列只存键，Reconcile 读全貌不读事件（水平触发），写操作都发给 API server。
+- 扩展资源是名字 + 整数，不能超卖；CPU 可以 `500m`，GPU 没有半张卡。
+- 两个调度器争同一批节点、两个插件报同一批设备、几个控制器管同一个对象，账都会算错。
+
+**常见误解**："控制器监听到事件就按事件内容去改"——Reconcile 不看事件内容，只比较当前的期望与实际，漏掉事件也会在下一轮补上。另一个："Pod 的网卡是 kubelet 配的"——CNI 由 containerd 在建沙箱时调用，kubelet 只调 CRI。
 
 ### 1. 引擎的需求清单与平台的整体架构
 
@@ -249,7 +267,7 @@ Table: 本文的章节安排
 
 ### 1. 引擎的需求推出平台的机制
 
-这是总纲的第一句话，也是九篇共同的骨架。[《引擎的需求清单与平台的整体架构》](/ai-platform-engine-requirements-and-architecture.html)把它写成两张表：`torchrun` 的 rendezvous 等不齐就超时 → [《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)的 gang；NCCL 要直接打开 `/dev/infiniband` 并注册显存 → [《RDMA 进容器》](/rdma-networking-in-containers.html)的 Multus 与 RDMA device plugin；vLLM 的 KV cache 满了请求就排队、负载信号只在 `/metrics` 上 → [《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html)按 `num_requests_running` 扩缩、[《模型网关与多租户》](/model-gateway-multi-tenancy-and-quota.html)按 `kv_cache_usage_perc` 与前缀选副本、[《可观测、成本与 FinOps》](/ai-platform-observability-cost-and-finops.html)把 `vllm:*` 作为四层指标里引擎那一层；一个 7B 服务只用整卡的三分之一 → [《GPU 共享与切分》](/gpu-sharing-and-partitioning-mig-mps-hami.html)的切分；每半小时写一次几百 GB → [《存储与 checkpoint I/O》](/storage-and-checkpoint-io.html)按突发写带宽选存储。
+这是总纲的第一句话，也是正文九篇共同的骨架。[《引擎的需求清单与平台的整体架构》](/ai-platform-engine-requirements-and-architecture.html)把它写成两张表：`torchrun` 的 rendezvous 等不齐就超时 → [《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)的 gang；NCCL 要直接打开 `/dev/infiniband` 并注册显存 → [《RDMA 进容器》](/rdma-networking-in-containers.html)的 Multus 与 RDMA device plugin；vLLM 的 KV cache 满了请求就排队、负载信号只在 `/metrics` 上 → [《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html)按 `num_requests_running` 扩缩、[《模型网关与多租户》](/model-gateway-multi-tenancy-and-quota.html)按 `kv_cache_usage_perc` 与前缀选副本、[《可观测、成本与 FinOps》](/ai-platform-observability-cost-and-finops.html)把 `vllm:*` 作为四层指标里引擎那一层；一个 7B 服务只用整卡的三分之一 → [《GPU 共享与切分》](/gpu-sharing-and-partitioning-mig-mps-hami.html)的切分；每半小时写一次几百 GB → [《存储与 checkpoint I/O》](/storage-and-checkpoint-io.html)按突发写带宽选存储。
 
 这条线在《模型网关与多租户》与《可观测、成本与 FinOps》里有了回头的方向：平台对引擎提出"暴露哪些指标"的需求。GIE 的 model server protocol 要求引擎给出 `TotalQueuedRequests`、`TotalRunningRequests`、`KVCacheUtilization` 三个 gauge 与 OpenAI 接口，满足它就能被 EPP 正确路由；《可观测、成本与 FinOps》要求训练框架暴露每 rank 的 step 时间、checkpoint 耗时等约定指标，否则 straggler 的根因查不到硬件层。《引擎的需求清单与平台的整体架构》说"每篇的引擎的需求一节也是引擎开发者的接口清单"，到《可观测、成本与 FinOps》这份清单闭合成双向的接口。
 
@@ -278,7 +296,7 @@ Table: 本文的章节安排
 
 | 概念 | 出现的篇 | 关系 |
 |---|---|---|
-| 引擎的需求 → 平台的机制 | 全部九篇 | 需求清单：列清单<br/>调度、RDMA、存储：满足训练<br/>切分、Serving、网关：满足推理<br/>网关、可观测：反过来对引擎提出指标接口 |
+| 引擎的需求 → 平台的机制 | 正文九篇 | 需求清单：列清单<br/>调度、RDMA、存储：满足训练<br/>切分、Serving、网关：满足推理<br/>网关、可观测：反过来对引擎提出指标接口 |
 | `nvidia.com/gpu` 不透明整数 | 需求清单、容器里的 GPU、切分、调度、RDMA、可观测 | 需求清单：发现<br/>容器里的 GPU：填计数、DRA 加属性<br/>切分：上报成 N 个逻辑设备<br/>调度：只做减法<br/>RDMA：用同一技巧给网卡<br/>可观测：还原成归属 |
 | checkpoint | 需求清单、调度、存储、可观测 | 需求清单：需求<br/>调度：抢占代价与 grace period<br/>存储：14 字节/参数与带宽算术<br/>可观测：竖条与 ~3 个点 |
 | 扩容时间 8 分钟 | 需求清单、容器里的 GPU、存储、Serving、可观测 | 需求清单：量级<br/>容器里的 GPU：镜像段<br/>存储：权重段<br/>Serving：五段分解与阈值<br/>可观测：冷启动成本 |
@@ -286,7 +304,7 @@ Table: 本文的章节安排
 | 隔离 vs 利用率 | 切分、调度、RDMA、网关、可观测 | 切分：四层共享加 HAMi<br/>调度：gang 与拓扑<br/>RDMA：shared 与 SR-IOV<br/>网关：两个池<br/>可观测：换成 `1 − A` 与 `A − E` |
 | 三个数字 A / U / E | 切分、调度、Serving、可观测 | 可观测：定义<br/>切分：管低峰切分与开发环境<br/>调度：管 `1 − A` 的碎片与配额<br/>Serving：管推理低峰空转 |
 
-Table: 贯穿九篇的概念及其关系
+Table: 贯穿各篇的概念及其关系
 
 ### 6. 五档寿命
 
@@ -516,9 +534,9 @@ Table: 常见误区与正确说法
 
 | 水平 | 表现 |
 |---|---|
-| 读过 | 能说出九篇各讲什么；知道 gang、cohort、MIG profile、Multus、LeaderWorkerSet、InferencePool、EPP、`SM_ACTIVE` 这些名词 |
+| 读过 | 能说出各篇各讲什么；知道 gang、cohort、MIG profile、Multus、LeaderWorkerSet、InferencePool、EPP、`SM_ACTIVE` 这些名词 |
 | 掌握 | A 组能不翻书算出 8 题以上<br/>B 组能说出每题用了哪几篇的什么<br/>面对一个 Pending、一次变慢、一份账单，能说出它卡在哪一层、查哪个指标、改哪篇的旋钮 |
-| 能教人 | C 组每题能给出全部要点并预判追问；能解释九篇里每个反直觉结论（默认值下借了不还、1/7 的实例不是 1/7 的吞吐、领先阈值等于峰值过配、按分配计费才公平）为什么成立，并能说出每个机制的代价 |
+| 能教人 | C 组每题能给出全部要点并预判追问；能解释各篇里每个反直觉结论（默认值下借了不还、1/7 的实例不是 1/7 的吞吐、领先阈值等于峰值过配、按分配计费才公平）为什么成立，并能说出每个机制的代价 |
 
 Table: 掌握程度的判据
 
@@ -526,7 +544,7 @@ Table: 掌握程度的判据
 
 ## 六、下一步
 
-九篇讨论的是引擎之下的资源层与引擎之外的交付层。以下方向与它紧邻，但不在范围内：
+正文九篇讨论的是引擎之下的资源层与引擎之外的交付层。以下方向与它紧邻，但不在范围内：
 
 - **引擎内部的机制**：训练框架的并行策略与状态切分、checkpoint 的格式，在[《大规模训练工程：从并行策略到容错恢复》](/large-scale-training-from-parallelism-to-fault-tolerance.html)；推理引擎的请求调度与 KV cache 管理、PD 分离在引擎内的实现，在[《大模型推理系统揭秘：从 vLLM 看 LLM Serving Infra 核心技术》](/deep-dive-into-vllm.html)。本系列把它们当作已知的需求来源——例如"TP 需要节点内高带宽"、"KV cache 满了请求会排队"——只讨论平台如何响应这些需求。
 - **通信与网络协议的内部**：NCCL 的算法与 channel、RDMA 的 verbs 编程、InfiniBand 与 RoCE 的协议差异，在[《通信与互联：从 NCCL 到 RDMA》](/communication-and-interconnect-for-ai-infra.html)。[《RDMA 进容器》](/rdma-networking-in-containers.html)只讨论如何让 RDMA 设备在容器里可用、如何验证 NCCL 走了正确的路径，不解释 NCCL 为什么选了这条路径。
