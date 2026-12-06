@@ -158,7 +158,7 @@ Table: 本文的章节安排
 
 **核心问题**：同一张 A100 40 GB 上跑三个小模型的推理服务，用 MIG `3g.20gb` + `3g.20gb`、用 HAMi 按显存切三份、用时间片开三个副本——隔离性、总吞吐、故障影响范围各怎样？哪种方案下一个服务的 OOM 会拖垮另外两个？
 
-**结论**："安全"有三个含义——显存、算力、故障隔离——四层机制（不隔离、时间片、MPS、MIG）加上 HAMi 做到的程度完全不同：不隔离与时间片是驱动层轮转，无任何隔离；MPS 合并 CUDA context，有软显存上限与 SM 比例但只能 1/N 均分、server 是单点、仍标实验性；HAMi 在时间片之上用 `libvgpu.so` 拦截 CUDA 驱动 API，按 MB 的 `gpumem` 与 `gpucores` 节流，OOM 被限制在越界容器内，但不切带宽与 L2、故障域仍是整卡；MIG 是硬件分区，Xid 都隔离在单个 GI 内，代价是几何枚举、改配置要清空 GPU、实例间无 NCCL。K8s 侧全是同一个技巧：让一张卡上报成 N 个逻辑设备（时间片与 MPS 由 device plugin 复制 N 份，MIG 每个 GI 上报一个）。切分对引擎的影响由瓶颈决定：decode memory-bound 看显存 slice 比例，prefill compute-bound 看计算 slice 比例；HAMi / MPS 不切带宽，总吞吐通常更高但延迟随邻居波动。时间片下一个服务的 OOM 会拖垮另外两个；题设 `3g.20gb × 2` 用尽 8 个显存 slice，只能放两个服务。决策树：训练不切；有 SLA 的推理用 MIG、要弹性用 HAMi；开发环境用时间片；一个节点池一种策略。
+**结论**："安全"有三个含义——显存、算力、故障隔离——四层机制（不隔离、时间片、MPS、MIG）加上 HAMi 做到的程度完全不同：不隔离与时间片是驱动层轮转，无任何隔离；MPS 合并 CUDA context，有软显存上限与 SM 比例但只能 1/N 均分、server 是单点、仍标实验性；HAMi 在时间片之上用 `libvgpu.so` 拦截 CUDA 驱动 API，按 MB 的 `gpumem` 设显存上限、按 `gpucores` 节流（默认只在同卡有其他活跃任务时节流），OOM 被限制在越界容器内，但不切带宽与 L2、故障域仍是整卡；MIG 是硬件分区，Xid 都隔离在单个 GI 内，代价是几何枚举、改配置要清空 GPU、实例间无 NCCL。K8s 侧全是同一个技巧：让一张卡上报成 N 个逻辑设备（时间片与 MPS 由 device plugin 复制 N 份，MIG 每个 GI 上报一个）。切分对引擎的影响由瓶颈决定：decode memory-bound 看显存 slice 比例，prefill compute-bound 看计算 slice 比例；HAMi / MPS 不切带宽，总吞吐通常更高但延迟随邻居波动。时间片下一个服务的 OOM 会拖垮另外两个；题设 `3g.20gb × 2` 用尽 8 个显存 slice，只能放两个服务。决策树：训练不切；有 SLA 的推理用 MIG、要弹性用 HAMi；开发环境用时间片；一个节点池一种策略。
 
 **必记**：
 

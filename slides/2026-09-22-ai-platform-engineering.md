@@ -227,7 +227,7 @@ flowchart LR
 |---|---|---|---|---|
 | 时间片 | 无 | 无（OOM 蔓延） | 整卡 | 任意 N |
 | MPS | 软 | 软 | 整卡 | 任意 |
-| HAMi | 软（拦截 kernel） | 软（拦截 `cudaMalloc`，不切带宽与 L2） | 整卡 | `deviceSplitCount` 默认 10 |
+| HAMi | 软（`gpucores` 节流，默认只在邻居活跃时） | 软（拦截 `cudaMalloc`，不切带宽与 L2） | 整卡 | `deviceSplitCount` 默认 10 |
 | MIG | 硬 | 硬 | slice（Xid 隔离） | 几何刚性 |
 
 <!-- v -->
