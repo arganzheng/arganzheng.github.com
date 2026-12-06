@@ -135,6 +135,21 @@ flowchart LR
 <!-- v -->
 
 
+### 五种现象：出在哪一步，靠什么解决
+
+| 现象 | 出在哪一步 | 靠什么解决 |
+|---|---|---|
+| 一直 Pending，`Insufficient nvidia.com/gpu` | 调度 | device plugin 上报卡数 |
+| 要 80 GB 的卡，拿到 24 GB 的 | 分卡 | GFD 节点标签近似；DRA 按属性选卡 |
+| 迟迟不运行，`Pulling image` | 拉镜像 | 统一基底、多阶段构建、预热、P2P |
+| 容器起不来，`unsatisfied condition` | 建容器 | 规则一 + Container Toolkit 的版本检查与注入 |
+| `driver version is insufficient`、PTX 报错 | 运行 | 规则二、三与 cuda-compat |
+
+表：五种现象出在哪一步、靠什么解决
+
+<!-- v -->
+
+
 ### 三种组合与基线
 
 | 问题 | 答案 |

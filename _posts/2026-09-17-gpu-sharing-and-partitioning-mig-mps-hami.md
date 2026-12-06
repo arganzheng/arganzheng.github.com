@@ -36,7 +36,7 @@ NVIDIA 与开源社区给出了四层答案：不隔离的裸共享、驱动层�
 
 Kubernetes 用 device plugin 把 GPU 表达为**整数个扩展资源**：节点上报 `nvidia.com/gpu: 8`，Pod 请求 `nvidia.com/gpu: 1`，kubelet 从空闲列表里挑一个设备 ID 交给容器。这套模型有三个洞：
 
-1. **不可分割**：扩展资源只能是整数，请求 `0.5` 会被 API server 拒绝。没有"半张卡"。
+1. **不可分割**：扩展资源只能是整数，请求 `0.5` 会被 API server 拒绝。没有"半张卡"。CPU 不受这个限制：它是 kubelet 原生管理的资源，按千分之一核计量，`cpu: 500m` 就是半核，多个容器靠 [CFS](# "tip: Linux 的完全公平调度器。cgroup 给每个容器每 100 ms 一段可用的 CPU 时间，500m 就是每 100 ms 用 50 ms。") 的时间配额分着用一颗核；GPU 走的是扩展资源这条路，K8s 不知道怎么把一张卡分给两个容器，只能整张给。
 2. **不可超卖**：一个设备 ID 同时只属于一个容器。kubelet 不知道 GPU 可以时间片共享，也无法表达"给这个容器 20 GB 显存"。
 3. **没有属性**：device plugin 上报的只有 ID 与健康状态，调度器看不到显存大小、已用显存、SM 数量，无法按"剩余显存 ≥ 20 GB"选卡。[《容器里的 GPU》](/gpu-in-containers-driver-cuda-device-plugin.html)讲的 DRA 在 v1.37 上补了属性与部分切分语义（本篇第五章第 5 节），但 NVIDIA 官方栈的主流路径仍是 device plugin。
 
