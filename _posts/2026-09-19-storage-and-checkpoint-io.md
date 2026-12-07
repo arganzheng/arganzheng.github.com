@@ -477,7 +477,7 @@ mini-platform/
 
 1. `kubectl apply -f storage/juicefs-pvc.yaml`；把 PVC 挂到一个 torchrun Job 的 `/ckpt`；`torchrun … dcp-bench.py --path /ckpt/bench --gb-per-rank <真实每 rank 状态 GB>`；同步的 agg 与第三章的 16.7 GB/s 比，异步的 stage 与训练 step time 比
 
-`net/` 目录与 nccl-tests 的验证剧本见[《RDMA 进容器》](/rdma-networking-in-containers.html#八实践mini-platformnet)。
+`net/` 目录与 nccl-tests 的验证剧本见[《RDMA 进容器》](/rdma-networking-in-containers.html#九实践mini-platformnet)。
 
 ## 七、本文小结
 

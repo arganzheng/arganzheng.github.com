@@ -347,6 +347,17 @@ Operator 是把领域运维动作写进 Controller 调和逻辑的模式，不�
 <!-- v -->
 
 
+### RDMA 怎样绕过内核
+
+![一次 RDMA WRITE：控制路径经内核，数据路径绕过内核](/img/in-post/rdma-networking-in-containers-verbs-paths.svg){: style="max-height: 440px"}
+
+<aside class="notes" markdown="1">
+控制路径（建 MR、QP、CQ，映射门铃页）经 `/dev/infiniband/uverbsN` 进内核，只做一次；数据路径上进程写 WQE、敲门铃，网卡按 lkey 读本地 MR、按 rkey 写对端 MR，对端进程不被唤醒。容器因此要设备文件、`IPC_LOCK`、RDMA 网卡上的 IP。
+</aside>
+
+<!-- v -->
+
+
 ### 谁给的、谁装的
 
 ![Pod 里的四样东西各由谁给、这些组件各由谁装](/img/in-post/rdma-networking-in-containers-who-provides-who-installs.svg){: style="max-height: 480px"}
