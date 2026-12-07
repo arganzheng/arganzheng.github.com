@@ -67,13 +67,13 @@ flowchart LR
 
 ## 00 · Ray 的进程与资源
 
-**两张空卡分居两台节点，不能给需要同机的两个 Worker。**
+**集群调度作业，Ray 调度作业内的调用。**
 {: .concl}
 
 ![两张空卡的组预留](/img/in-post/ray-actors-placement-groups-and-kuberay-two-nodes.svg)
 
 <aside class="notes" markdown="1">
-Task 是一次执行，Actor 留住进程状态；ObjectRef 不要求 Driver 中转数据。Placement group 预留 bundle，vLLM 和 verl 再把 Actor 绑定进去。Kubernetes 放置 Worker Pod，Ray 把 Actor 放进这些 Pod。原文：[《Ray 的进程与资源》](/ray-actors-placement-groups-and-kuberay.html)。
+固定训练 rank 用 torchrun 就能启动。一个程序要动态分派 CPU/GPU 工作、复用常驻模型时才考虑 Ray。Task 是一次执行，Actor 留住进程状态；ObjectRef 不要求 Driver 中转数据。图中两张空卡分居两台节点，不能给需要同机的两个 Worker；placement group 先预留，vLLM 和 verl 再绑定 Actor。原文：[《Ray 的进程与资源》](/ray-actors-placement-groups-and-kuberay.html)。
 </aside>
 
 ---

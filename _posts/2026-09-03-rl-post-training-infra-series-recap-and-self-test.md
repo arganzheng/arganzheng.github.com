@@ -62,7 +62,7 @@ flowchart TB
 
 | 篇 | 回答的问题 | 一句话结论 | 必记的数字 / 公式 |
 |---|---|---|---|
-| [《Ray 的进程与资源》](/ray-actors-placement-groups-and-kuberay.html) | 有两张空卡，两个 Worker 一定能同机吗？ | Actor 保留进程状态；placement group 按 bundle 预留；Kubernetes 放 Pod，Ray 放 Actor | 两节点各一张卡：STRICT_SPREAD 可放，STRICT_PACK 不可放 |
+| [《Ray 的进程与资源》](/ray-actors-placement-groups-and-kuberay.html) | 什么工作值得引入 Ray？ | Ray 调度程序里的 Task 与 Actor；placement group 按 bundle 预留；Kubernetes 放 Pod，Ray 放 Actor | 两节点各一张卡：STRICT_SPREAD 可放，STRICT_PACK 不可放 |
 | [第一篇：一步 RL 的结构](/rl-step-anatomy-rollout-reward-train.html) | 一步 GRPO 里有哪几个作业、各在什么时候跑、谁等谁？一步里产生了哪些东西，谁产生、谁消费、活多久？生成和训练为什么不能简单地放在同一组卡上一起跑？这一步写成程序时，控制和数据各放在哪些进程里，主流框架为什么要把两者分开？ | 一步 = 三个作业 + 两次同步<br/>墙 ① 在 t2：训练器等生成加打分；墙 ② 在 t3：推理引擎等新权重<br/>瓶颈、显存主体、并行配置三处不同，所以三个作业不能同时跑在一组卡上<br/>单控制器只写算法、worker 组各自 SPMD，形态只是 worker 组到资源池的映射；代价是数据经过控制器、每次调用是一个同步点 | 十样东西里只有优化器状态活整个作业<br/>同一批 token 上三份 logprob<br/>全部序列的 KV 约 8 TiB，必须分波<br/>同步 ① 几百 MB、同步 ② $$2N$$ = 16 GB<br/>PPO 每 token 约 $$12N$$ → $$20N$$<br/>分发模式 `ONE_TO_ALL` / `DP_COMPUTE` / `RANK_ZERO` |
 | [第二篇：样本通路](/rl-sample-path-transferqueue-and-replay-buffer.html) | 8B 推理场景的一步里，8192 条回答、6700 万个 token 的样本，从 64 个推理实例到训练器的各个 rank，要经过哪些进程？控制器上流过多少字节？ | 样本以键值存在 TransferQueue，调用里只传 `KVBatchMeta`（键与标签），worker 按键自取<br/>`ReplayBuffer` 以 GRPO 组为单位取样<br/>同步 ① 字节少（几百 MB 到几 GB），但它是控制流的同步点 | 8192 条 × 8K token，每条 token id 32 KB<br/>键 `{uid}_{session_id}_{index}`<br/>组状态 `pending → running → finished / failure`<br/>driver 只读回结果列：改名、优势、指标 |
 | [第三篇：权重同步](/weight-sync-from-training-shards-to-inference-shards.html) | Megatron TP4 / PP2 / EP8 的 671B → vLLM TP8 / EP4 的 FP8 副本，跨机一次同步做哪几步、传多少、几秒？增量省多少？ | 同步 = 布局 + 传输两半，中间是 HF 名字的 `(name, tensor)` 流<br/>"谁持有完整模型"比链路快慢重要<br/>增量让没有人持有完整模型 | FP8 传 $$N$$ = 671 GB<br/>朴素经 rank 0 60–80 s（理论下界 13 s）、多源 12–20 s<br/>235B 全量 246–266 s vs delta 11–15 s（21×）<br/>dense 每步 1–3% 变化、MoE 0.02–0.05%<br/>bucket 默认 2048 MB、峰值 2 bucket<br/>bubble $$= T_{sync} / (k T_{mb} + T_{sync})$$ |
@@ -92,8 +92,8 @@ Table: 本文的章节安排
 
 ### 0. Ray 的进程与资源
 
-- **核心问题**：Task 和 Actor 怎样执行并传递结果；有两张空卡，为什么同机的组还在等；Kubernetes 和 Ray 各调度什么。
-- **结论**：ObjectRef 不需要 Driver 中转结果；placement group 预留整组 bundle，Worker 是否就绪是另一件事。
+- **核心问题**：什么时候需要在作业内另加一层分布式调度；Task 和 Actor 怎样执行并传递结果。
+- **结论**：不同资源要求的动态调用和常驻服务可以交给 Ray；固定训练 rank 用 `torchrun` 就能启动。ObjectRef 不要求 Driver 中转结果；placement group 预留整组 bundle，Worker 是否就绪是另一件事。
 - **必记**：两个节点各一张卡，两个单卡 bundle 能分散，不能严格同机。Kubernetes 先放 Worker Pod，Ray 再把 Actor 放到 Worker。
 - **常见误解**：Actor 重启不能恢复上一训练步；资源预留不会替框架切换显存。
 

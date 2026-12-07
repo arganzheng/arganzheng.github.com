@@ -8,7 +8,12 @@
   full: Ray node manager
   zh: Ray 节点管理进程
   say: ray-let
-  desc: 管理单个 Ray 节点上的 Worker 进程与本地调度资源
+  desc: 管理单个 Ray 节点上的 Worker 进程、调度资源与对象传输
+- term: Object Spilling
+  full: object spilling
+  zh: 对象溢写
+  say: Object Spilling
+  desc: 共享对象存储吃紧时将对象移到磁盘，用时再读回
 - term: ObjectRef
   full: object reference
   zh: 对象引用
