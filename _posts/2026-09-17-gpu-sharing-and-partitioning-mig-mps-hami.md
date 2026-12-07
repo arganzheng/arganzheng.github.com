@@ -1,7 +1,7 @@
 ---
 layout: post
 series: ai-platform-engineering
-title: "AI 平台工程（04）：GPU 共享与切分——MIG、时间片、MPS 与 HAMi"
+title: "AI 平台工程（03）：GPU 共享与切分——MIG、时间片、MPS 与 HAMi"
 subtitle: "Sharing and Partitioning GPUs: MIG, Time-Slicing, MPS and HAMi"
 tags: [Kubernetes, GPU, MIG, HAMi, AI, AI-Infra]
 catalog: true

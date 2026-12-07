@@ -1,7 +1,7 @@
 ---
 layout: post
 series: ai-platform-engineering
-title: "AI 平台工程（05）：AI 任务调度——gang scheduling、队列与拓扑感知"
+title: "AI 平台工程（04）：AI 任务调度——gang scheduling、队列与拓扑感知"
 subtitle: "Scheduling AI Jobs: Gang Scheduling, Queues, Quotas and Topology Awareness"
 tags: [Kubernetes, GPU, Kueue, Volcano, Scheduling, AI, AI-Infra]
 catalog: true

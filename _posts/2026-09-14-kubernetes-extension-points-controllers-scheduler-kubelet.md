@@ -1,14 +1,14 @@
 ---
 layout: post
 series: ai-platform-engineering
-title: "AI 平台工程（01）：Kubernetes 的扩展点——控制器、调度器与 kubelet"
+title: "AI 平台工程（00·中）：Kubernetes 的扩展点——控制器、调度器与 kubelet"
 subtitle: "Kubernetes Extension Points: Controllers, the Scheduler and the Kubelet"
 tags: [Kubernetes, MLOps, AI-Infra]
 catalog: true
 date: 2026-09-14 12:00:00
 ---
 
-[《读本系列需要的 Kubernetes 最小集》](/kubernetes-native-baseline-for-ai-workloads.html)讲了原生对象怎么用。本系列后面的组件，Kubeflow Trainer、Kueue、Volcano、HAMi、GPU Operator、Multus，都不改 Kubernetes 的代码，而是挂在它留出来的**扩展点**上。本文先讲一个 Pod 从提交到运行经过哪些组件，再沿着这条路，逐个讲每一站的扩展点是什么、怎么工作、本系列的哪个组件用了它。
+[《读本系列需要的 Kubernetes 最小集》](/kubernetes-native-baseline-for-ai-workloads.html)讲了原生对象怎么用。本系列后面的组件，Kubeflow Trainer、Kueue、Volcano、HAMi、GPU Operator、Multus，都不改 Kubernetes 的代码，而是挂在它留出来的**扩展点**上。本文先讲一个 Pod 从提交到运行经过哪些组件，再沿着这条路，逐个讲每一站的扩展点是什么、怎么工作、本系列的哪个组件用了它。Pod 停在某一站时怎么查，见[《Kubernetes 常规排障》](/kubernetes-troubleshooting-where-a-pod-stops.html)。
 
 > **一个 Pod 从 `kubectl apply` 到容器跑起来，要经过哪几个组件，各写了 Pod 的哪些字段？[^q0] 这条路上有哪些扩展点，本系列的组件各挂在哪一处？[^q1]**
 

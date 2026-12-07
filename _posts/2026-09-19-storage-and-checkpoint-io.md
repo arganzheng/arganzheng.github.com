@@ -1,7 +1,7 @@
 ---
 layout: post
 series: ai-platform-engineering
-title: "AI 平台工程（07）：存储与 checkpoint I/O——三类需求、写入带宽与权重分发"
+title: "AI 平台工程（06）：存储与 checkpoint I/O——三类需求、写入带宽与权重分发"
 subtitle: "Storage and Checkpoint I/O: Three Workloads, Write Bandwidth and Weight Distribution"
 tags: [Kubernetes, GPU, 存储, AI, AI-Infra]
 catalog: true

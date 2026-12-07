@@ -613,7 +613,7 @@ Table: 两个单卡 bundle 的组预留策略
 
 ### 4. Kubernetes 层的成组调度与 Placement Group
 
-上一节互相等卡的问题，在 Kubernetes 层还有一份：两个作业各要一个 RayCluster（1 个 Head Pod 加 2 个 8 卡 Worker Pod），同时提交后各起来一个 Worker Pod，各占 8 张卡等第二个，谁也凑不齐。Kubernetes 生态用 Volcano、Kueue 这类组件解决这个问题，原理见[《AI 平台工程（05）：AI 任务调度——gang scheduling、队列与拓扑感知》](/ai-job-scheduling-gang-queue-topology.html)。KubeRay v1.7.0 和它们的对接方式如下：
+上一节互相等卡的问题，在 Kubernetes 层还有一份：两个作业各要一个 RayCluster（1 个 Head Pod 加 2 个 8 卡 Worker Pod），同时提交后各起来一个 Worker Pod，各占 8 张卡等第二个，谁也凑不齐。Kubernetes 生态用 Volcano、Kueue 这类组件解决这个问题，原理见[《AI 平台工程（04）：AI 任务调度——gang scheduling、队列与拓扑感知》](/ai-job-scheduling-gang-queue-topology.html)。KubeRay v1.7.0 和它们的对接方式如下：
 
 - **Volcano**：Operator 用 `--batch-scheduler=volcano` 启动。KubeRay 为每个 RayCluster 或 RayJob 建一个 Volcano PodGroup，`minMember` 是 1 个 Head 加上 Worker 的期望副本数（开了自动扩缩容时取最小副本数），整组 Pod 都放得下，Volcano 才一起调度（[`volcano_scheduler.go`](https://github.com/ray-project/kuberay/blob/v1.7.0/ray-operator/controllers/ray/batchscheduler/volcano/volcano_scheduler.go)）。
 - **YuniKorn、scheduler-plugins**：同样用 `--batch-scheduler` 选定，再给 RayCluster 加标签 `ray.io/gang-scheduling-enabled`，才开启整组调度。KubeRay 还支持 KAI Scheduler。

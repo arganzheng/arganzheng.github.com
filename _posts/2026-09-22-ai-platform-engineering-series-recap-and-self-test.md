@@ -1,7 +1,7 @@
 ---
 layout: post
 series: ai-platform-engineering
-title: "AI 平台工程（11）：系列总结与通关自测"
+title: "AI 平台工程（10）：系列总结与通关自测"
 subtitle: "AI Platform Engineering: Series Recap and Final Self-Test"
 tags: [Kubernetes, MLOps, GPU, AI, AI-Infra]
 catalog: true
@@ -9,7 +9,7 @@ date: 2026-09-22 20:00:00
 updated: 2026-12-04
 ---
 
-平台主线回答了一个问题：**一个 GPU 集群如何被切分、调度和喂饱，一个训好的模型如何变成一个可运维的服务**。[《引擎的需求清单与平台的整体架构》](/ai-platform-engine-requirements-and-architecture.html)从一个 Pending 的 GPU Pod 出发列出引擎对平台的需求清单；接下来五篇是资源层，先讲一张卡——[《容器里的 GPU》](/gpu-in-containers-driver-cuda-device-plugin.html)、[《GPU 共享与切分》](/gpu-sharing-and-partitioning-mig-mps-hami.html)，再讲一组卡——[《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)、[《RDMA 进容器》](/rdma-networking-in-containers.html)、[《存储与 checkpoint I/O》](/storage-and-checkpoint-io.html)；然后两篇是交付层——[《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html)、[《模型网关与多租户》](/model-gateway-multi-tenancy-and-quota.html)；最后[《可观测、成本与 FinOps》](/ai-platform-observability-cost-and-finops.html)读两层的数、算两层的账。在它们之前，[《Kubernetes 的扩展点》](/kubernetes-extension-points-controllers-scheduler-kubelet.html)铺垫了各篇反复用到的扩展机制：CRD 与控制器、准入、调度器扩展、device plugin 与 DRA、CRI / CNI / CSI / CDI、DaemonSet。
+平台主线回答了一个问题：**一个 GPU 集群如何被切分、调度和喂饱，一个训好的模型如何变成一个可运维的服务**。[《引擎的需求清单与平台的整体架构》](/ai-platform-engine-requirements-and-architecture.html)从一个 Pending 的 GPU Pod 出发列出引擎对平台的需求清单；接下来五篇是资源层，先讲一张卡——[《容器里的 GPU》](/gpu-in-containers-driver-cuda-device-plugin.html)、[《GPU 共享与切分》](/gpu-sharing-and-partitioning-mig-mps-hami.html)，再讲一组卡——[《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)、[《RDMA 进容器》](/rdma-networking-in-containers.html)、[《存储与 checkpoint I/O》](/storage-and-checkpoint-io.html)；然后两篇是交付层——[《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html)、[《模型网关与多租户》](/model-gateway-multi-tenancy-and-quota.html)；最后[《可观测、成本与 FinOps》](/ai-platform-observability-cost-and-finops.html)读两层的数、算两层的账。在它们之前，第 0 部分的三篇铺垫 Kubernetes 本身：[《读本系列需要的 Kubernetes 最小集》](/kubernetes-native-baseline-for-ai-workloads.html)讲原生对象，[《Kubernetes 的扩展点》](/kubernetes-extension-points-controllers-scheduler-kubelet.html)讲各篇反复用到的扩展机制（CRD 与控制器、准入、调度器扩展、device plugin 与 DRA、CRI / CNI / CSI / CDI、DaemonSet），[《Kubernetes 常规排障》](/kubernetes-troubleshooting-where-a-pod-stops.html)讲 Pod 停在哪一站、看哪条消息。
 
 本文不讲新内容，做三件事：把各篇压成一张表并逐篇回顾，把贯穿各篇的几条线拎出来，然后给一套三段式的通关自测——判断与计算、跨篇综合、面试题。各篇末尾的自测检验的是"这一篇读懂了没有"，这里检验的是"各篇能不能连起来用"：面对一个 Pending、一次变慢、一份超支的账单，能不能沿着层次追问下去。
 
@@ -42,8 +42,9 @@ Table: Kubernetes 的四个假设、AI 负载怎样违背，以及因此多出�
 
 | 篇 | 回答的问题 | 一句话结论 | 必记的数字 / 公式 |
 |---|---|---|---|
-| [《读本系列需要的 Kubernetes 最小集》](/kubernetes-native-baseline-for-ai-workloads.html) | Running 为什么还不接流量？两个编号是否保证一起启动？ | Service 选就绪后端；Indexed Job 不做组调度 | 配额、落位与就绪是三关 |
-| [《Kubernetes 的扩展点》](/kubernetes-extension-points-controllers-scheduler-kubelet.html) | 一个 4 节点训练作业从 `kubectl apply` 到容器跑起来，经过哪几处扩展点、各由谁接管？ | 六站：API server（CRD、准入）→ 控制器 → 调度器 → kubelet → containerd，加上每台节点的 DaemonSet<br/>Operator 在 Controller 中自动化领域运维；Controller 靠 informer 缓存和只存键的工作队列做水平触发的 Reconcile<br/>改变调度有三条路：加插件、换调度器、调度前排队 | 准入先改后验，写 etcd 之前<br/>扩展资源只是名字 + 整数，不能超卖<br/>kubelet 建 Pod：CSI 挂卷 → DRA 准备（如有 Claim）→ RunPodSandbox（CNI）→ PullImage → CreateContainer（CDI）→ StartContainer |
+| [《读本系列需要的 Kubernetes 最小集》](/kubernetes-native-baseline-for-ai-workloads.html) | 一份 YAML 怎样变成节点上的进程？Running 为什么还不接流量？两个编号是否保证一起启动？ | 组件只通过 API server 里的对象接力；Service 选就绪后端；Indexed Job 只编号，调度器逐个放 Pod | Pod 状态三层：phase、conditions、容器状态<br/>配额、落位与就绪是三关 |
+| [《Kubernetes 的扩展点》](/kubernetes-extension-points-controllers-scheduler-kubelet.html) | 一个 4 节点训练作业从 `kubectl apply` 到容器跑起来，经过哪几处扩展点、各由谁接管？ | 五个组件接力：API server（CRD、准入）→ 控制器 → 调度器（Binding 写 `nodeName`）→ kubelet → containerd，加上每台节点的 DaemonSet<br/>Operator 在 Controller 中自动化领域运维；Controller 靠 informer 缓存和只存键的工作队列做水平触发的 Reconcile<br/>改变调度有三条路：加插件、换调度器、调度前排队（`suspend`、调度门） | 准入先改后验，写 etcd 之前<br/>绑定前检查：没在删除、`nodeName` 为空、调度门为空<br/>扩展资源只是名字 + 整数，不能超卖<br/>kubelet 建 Pod：CSI 挂卷 → DRA 准备（如有 Claim）→ RunPodSandbox（CNI）→ PullImage → CreateContainer（CDI）→ StartContainer |
+| [《Kubernetes 常规排障》](/kubernetes-troubleshooting-where-a-pod-stops.html) | Pod 不正常时信息存在哪几处？怎样从 `STATUS` 判断它停在哪一站？ | `STATUS` 指出 Pod 停在哪个组件，去那一站的事件里找原因；看不到 Pod 就看上一层对象的 `FailedCreate` | 事件默认留 1 小时<br/>FailedScheduling 里的数字是节点数<br/>退出码 137 = SIGKILL，`OOMKilled` 不是显存<br/>节点失联后 Pod 默认再留 300 秒 |
 | [《引擎的需求清单与平台的整体架构》](/ai-platform-engine-requirements-and-architecture.html) | 32 卡训练任务与 TP=2 推理服务各列一张需求表，哪几条原生 Kubernetes 满足不了？ | 空缺分缺插件、缺概念、缺信号三种<br/>训练卡在调度与网络，推理卡在扩缩容与路由；共同的空缺有三组：GPU 是不透明整数、存储只有接口、交付与成本信号<br/>平台分资源层与交付层，分界线是"Pod 能跑了" | 训练 15 条原生满足 1 条、推理 15 条满足 2 条<br/>80 GB 卡 × 0.92：7B 权重 14 GB → KV 约 60 GB，30B 权重 60 GB → KV 约 14 GB<br/>扩容一个副本 5–10 分钟 |
 | [《容器里的 GPU》](/gpu-in-containers-driver-cuda-device-plugin.html) | 驱动 580 + CUDA 13.1 镜像 + 调用 13.1 新 API 能跑吗？驱动 570 呢？ | 四层栈、三条规则：向后兼容无条件<br/>minor version 同大版本内旧驱动跑新 Toolkit（新驱动 API 与 PTX JIT 除外）<br/>forward 跨大版本只有数据中心 GPU + cuda-compat 包 | 基线 12.x ≥ 525.60.13、13.x ≥ 580.65.06<br/>错误码 35 / 36 / 222<br/>device plugin 只计数、无属性、不跨 Pod 共享<br/>DRA `resource.k8s.io/v1` 是 GA<br/>10 GB 镜像冷拉 1–2 分钟 |
 | [《GPU 共享与切分》](/gpu-sharing-and-partitioning-mig-mps-hami.html) | 同一张 A100 40 GB 跑三个小模型：MIG `3g.20gb × 2`、HAMi 切三份、时间片三副本——隔离、吞吐、故障域各怎样？ | 四层共享（不隔离、时间片、MPS、MIG）加 HAMi，K8s 侧都是让一张卡上报成 N 个逻辑设备<br/>时间片无隔离、HAMi 软件隔离但故障域整卡、MIG 连 Xid 都隔离但几何刚性<br/>训练不切 | A100 7 个计算 slice、8 个显存 slice，`3g.20gb × 2` 只能放两个服务<br/>`3g.20gb` = 3/7 算力 + 4/8 带宽<br/>HAMi `deviceSplitCount` 默认 10<br/>时间片下 OOM 会蔓延 |
@@ -60,15 +61,15 @@ Table: 各篇的核心问题、结论与必记公式
 %%{init: {"flowchart": {"wrappingWidth": 280}}}%%
 %% 图：各篇之间的前置依赖：箭头尾端的结论被箭头头端当作前提
 flowchart TB
-    P0["<b>01 Kubernetes 的扩展点</b><br/>• CRD 与控制器<br/>• 准入与调度器扩展<br/>• device plugin、CRI"]
-    P1["<b>02 引擎的需求清单与整体架构</b><br/>K8s 的四个假设被 AI 负载逐条违背"]
+    P0["<b>00·中 Kubernetes 的扩展点</b><br/>• CRD 与控制器<br/>• 准入与调度器扩展<br/>• device plugin、CRI"]
+    P1["<b>01 引擎的需求清单与整体架构</b><br/>K8s 的四个假设被 AI 负载逐条违背"]
     subgraph RES["资源层：引擎之下"]
         direction TB
-        P2["<b>03 容器里的 GPU</b><br/>• 驱动<br/>• CUDA<br/>• device plugin"]
-        P3["<b>04 GPU 共享与切分</b><br/>• MIG<br/>• 时间片<br/>• HAMi"]
-        P4["<b>05 AI 任务调度</b><br/>• gang<br/>• 队列<br/>• 拓扑感知"]
-        P5["<b>06 RDMA 进容器</b><br/>• 第二张网卡<br/>• GPUDirect RDMA"]
-        P6["<b>07 存储与 checkpoint I/O</b><br/>• 写入带宽<br/>• 权重分发"]
+        P2["<b>02 容器里的 GPU</b><br/>• 驱动<br/>• CUDA<br/>• device plugin"]
+        P3["<b>03 GPU 共享与切分</b><br/>• MIG<br/>• 时间片<br/>• HAMi"]
+        P4["<b>04 AI 任务调度</b><br/>• gang<br/>• 队列<br/>• 拓扑感知"]
+        P5["<b>05 RDMA 进容器</b><br/>• 第二张网卡<br/>• GPUDirect RDMA"]
+        P6["<b>06 存储与 checkpoint I/O</b><br/>• 写入带宽<br/>• 权重分发"]
         P2 --> P3
         P2 --> P4
         P2 --> P5
@@ -77,10 +78,11 @@ flowchart TB
     end
     subgraph DEL["交付层：引擎之外"]
         direction TB
-        P7["<b>08 Serving 平台</b><br/>• InferenceService<br/>• LWS<br/>• 扩缩容"] --> P8["<b>09 模型网关与多租户</b><br/>• 路由<br/>• 配额<br/>• 灰度"]
+        P7["<b>07 Serving 平台</b><br/>• InferenceService<br/>• LWS<br/>• 扩缩容"] --> P8["<b>08 模型网关与多租户</b><br/>• 路由<br/>• 配额<br/>• 灰度"]
     end
-    P9["<b>10 可观测、成本与 FinOps</b><br/>• 四层指标<br/>• 分配率与有效利用率<br/>• 账单"]
-    B["00 Kubernetes 最小集"] --> P0
+    P9["<b>09 可观测、成本与 FinOps</b><br/>• 四层指标<br/>• 分配率与有效利用率<br/>• 账单"]
+    B["00·上 Kubernetes 最小集"] --> P0
+    P0 --> T["00·下 Kubernetes 常规排障"]
     P0 --> P1
     P1 --> P2
     P1 --> P7
@@ -109,30 +111,53 @@ Table: 本文的章节安排
 
 ## 二、逐篇回顾
 
-### 0. 读本系列需要的 Kubernetes 最小集
+### （00·上）读本系列需要的 Kubernetes 最小集
 
-**核心问题**：Pod 在跑，为什么不能接流量？两个编号的 Pod 为什么不能保证一起启动？
+**核心问题**：Kubernetes 怎样把一份 YAML 变成节点上运行的进程？Pod 在跑，为什么不接流量？两个有编号的 Pod 为什么不一定同时启动？换一个 Pod，原来的数据还在吗？
 
-**结论**：Service 选就绪后端，Indexed Job 记录完成编号，调度器按 Pod 选节点。配额是否接受、节点是否放得下、服务是否 Ready，各查各的状态。
+**结论**：组件只和 API server 通信，控制器反复比较 spec 与实际、补齐差额；Pod 的状态分 phase、conditions、容器状态三层，Running 不等于 Ready，Service 只选 Ready 的后端。Deployment → ReplicaSet → Pod，Indexed Job 只给 Pod 编号，调度器按 requests 和单台节点的剩余量逐个装箱，不为整组预留。`emptyDir` 跟 Pod、`hostPath` 跟节点、PVC 跟后端。
+
+**必记**：
+
+- 配额（创建时）、落位（调度时）、就绪（probe）是三关，各查各的状态。
+- 三种 probe：startup 失败重启、readiness 失败只摘流量、liveness 失败重启。
+- 终止：preStop → SIGTERM → 等 `terminationGracePeriodSeconds`（默认 30 秒）→ SIGKILL。
+
+**常见误解**："Running 了就能接流量"——要看 `Ready`。另一个："Indexed Job 的 Pod 会一起启动"——编号不是组调度。
 
 原文：[《读本系列需要的 Kubernetes 最小集》](/kubernetes-native-baseline-for-ai-workloads.html)。
 
-### 1. Kubernetes 的扩展点：控制器、调度器与 kubelet
+### （00·中）Kubernetes 的扩展点：控制器、调度器与 kubelet
 
 **核心问题**：一个 4 节点、每节点 8 卡的训练作业，从 `kubectl apply` 到容器里的进程开始训练，中间要经过哪几处扩展点？每一处由本系列的哪个组件接管？
 
-**结论**：作业依次经过六站。API server 上，CRD 让 `TrainJob` 能被存下，Kueue 的 mutating webhook 在写入前把它设成 suspend；控制器（Kueue、Trainer）从 informer 缓存读 spec、比对实际、补齐差距，Trainer 创建 JobSet，再由 JobSet Controller 创建 Job、Job Controller 创建 Pod；调度器的每一步都是插件接口，成组落位由调度器或插件处理；Kueue 配额准入不保证成组落位；kubelet 只认节点状态里写着的资源，GPU 靠 device plugin 上报和分配，或靠 DRA 把属性交给调度器；kubelet 建 Pod 时依次调 CSI、CRI，containerd 在建沙箱时调 CNI、在建容器时经 CDI 放设备；节点代理靠 DaemonSet、节点标签和污点装到每台节点上。
+**结论**：一个 Pod 依次经过五个组件，它们只通过 API server 里的对象接力：API server 存对象，控制器建 Pod，调度器提交 Binding、由 API server 写入 `nodeName`，kubelet 经 CRI 建容器，再回写状态。每一站都有扩展点：API server 上，CRD 让 `TrainJob` 能被存下，Kueue 的 mutating webhook 在写入前把它设成 suspend；控制器（Kueue、Trainer）从 informer 缓存读 spec、比对实际、补齐差距，Trainer 创建 JobSet，再由 JobSet Controller 创建 Job、Job Controller 创建 Pod；调度器的每一步都是插件接口，也可以换调度器，或在调度前排队；kubelet 只认节点状态里写着的资源，GPU 靠 device plugin 上报和分配，或靠 DRA 把属性交给调度器；kubelet 建 Pod 时依次调 CSI、CRI，containerd 在建沙箱时调 CNI、在建容器时经 CDI 放设备；节点代理靠 DaemonSet、节点标签和污点装到每台节点上。
 
 **必记**：
 
 - 准入先改后验，都在写 etcd 之前；能用 CEL 准入策略写的规则不写 webhook。
+- 绑定时 API server 检查：Pod 没在删除、`nodeName` 为空、`schedulingGates` 为空。
 - 控制器的队列只存键，Reconcile 读全貌不读事件（水平触发），写操作都发给 API server。
 - 扩展资源是名字 + 整数，不能超卖；CPU 可以 `500m`，GPU 没有半张卡。
 - 两个调度器争同一批节点、两条独立路径分配同一批设备、几个控制器管同一个对象，账都会算错。
 
 **常见误解**："控制器监听到事件就按事件内容去改"——Reconcile 不看事件内容，只比较当前的期望与实际，漏掉事件也会在下一轮补上。另一个："Pod 的网卡是 kubelet 配的"——CNI 由 containerd 在建沙箱时调用，kubelet 只调 CRI。
 
-### 2. 引擎的需求清单与平台的整体架构
+### （00·下）Kubernetes 常规排障：Pod 停在哪一站，看哪条消息
+
+**核心问题**：一个 Pod 不正常时，信息存在哪几处，各用什么命令读？怎样从 `kubectl get pods` 的 `STATUS` 判断它停在哪一站？
+
+**结论**：信息在四处：Pod 的 status（现在与上一次）、事件（单独的对象，默认留 1 小时）、节点上的容器日志、组件日志。`STATUS` 指出 Pod 停在哪一站：看不到 Pod 是 API server 或控制器，看上一层对象的 `FailedCreate`；`Pending` 读 FailedScheduling，没有事件就查调度门和 `schedulerName`；`ContainerCreating` 按 kubelet 的准入、挂卷、建沙箱、拉镜像、建容器、启动依次各有报错；`CrashLoopBackOff` 看 `lastState.terminated` 和 `logs --previous`。
+
+**必记**：
+
+- FailedScheduling：`0/N nodes are available:` 后面每条原因前的数字是节点数，`preemption:` 一段是抢占的结果。
+- 退出码大于 128 减去 128 是信号：137 = SIGKILL，143 = SIGTERM。
+- 强制删除不保证节点上的进程已停；节点失联后，Pod 默认还要等 300 秒才被驱逐。
+
+**常见误解**："`OOMKilled` 说明显存不够"——它只表示容器的主机内存超过 limit；显存不够是 CUDA 在进程里抛异常，以普通错误退出。另一个："`CrashLoopBackOff` 是一种错误"——它只是在等重启，原因在上一次退出的记录里。
+
+### （01）引擎的需求清单与平台的整体架构
 
 **核心问题**：一个 4 节点 32 卡的训练任务和一个 TP=2、副本数动态变化的推理服务，各自对平台提出的需求列成一张表，哪几条是原生 Kubernetes 满足不了的？
 
@@ -148,7 +173,7 @@ Table: 本文的章节安排
 
 **常见误解**："`Insufficient nvidia.com/gpu` 说明卡不够"——对调度器来说 `allocatable` 里没有这个键与等于 0 是同一回事，三张卡在那里但没人上报。另一个："HPA 看 GPU 利用率就行"——`DCGM_FI_DEV_GPU_UTIL` 一个 decode 请求就能推到接近 100%，与还能接多少请求无关。
 
-### 3. 容器里的 GPU：驱动、CUDA、device plugin 与镜像
+### （02）容器里的 GPU：驱动、CUDA、device plugin 与镜像
 
 **核心问题**：宿主机驱动 580（原生 CUDA 13.0）、镜像里 CUDA 13.1 编译的 PyTorch、代码调用了 13.1 新增的 API——能跑吗？宿主机驱动是 570 呢？
 
@@ -164,7 +189,7 @@ Table: 本文的章节安排
 
 **常见误解**："镜像里带上 `libcuda.so` 就不用管节点驱动了"——用户态驱动库必须与内核驱动同版本，`nvidia/cuda` 的 base / runtime / devel 都不含它。另一个："驱动升级是节点级小事"——它要卸载内核模块，节点上所有 GPU 进程先停，对 30 天的训练任务是一次 checkpoint 恢复。
 
-### 4. GPU 共享与切分：MIG、时间片、MPS 与 HAMi
+### （03）GPU 共享与切分：MIG、时间片、MPS 与 HAMi
 
 **核心问题**：同一张 A100 40 GB 上跑三个小模型的推理服务，用 MIG `3g.20gb` + `3g.20gb`、用 HAMi 按显存切三份、用时间片开三个副本——隔离性、总吞吐、故障影响范围各怎样？哪种方案下一个服务的 OOM 会拖垮另外两个？
 
@@ -180,7 +205,7 @@ Table: 本文的章节安排
 
 **常见误解**："1/7 的 MIG 实例就是 1/7 的吞吐"——小 batch 下整卡也没用满带宽，7 个 `1g` 实例各跑一个小 batch 服务总吞吐可以接近甚至高于整卡，代价是每请求延迟高得多。另一个："HAMi 有显存隔离所以两个服务互不影响"——它防"邻居多分了显存"，不防"邻居把 GPU 弄挂了"。
 
-### 5. AI 任务调度：gang scheduling、队列与拓扑感知
+### （04）AI 任务调度：gang scheduling、队列与拓扑感知
 
 **核心问题**：两个团队各有 16 卡配额，A 提交了一个 32 卡任务，B 的卡空着。Volcano、Kueue、Slurm 里这个任务分别会怎样？借用、抢占、等待各自的配置是什么？
 
@@ -196,7 +221,7 @@ Table: 本文的章节安排
 
 **常见误解**："配额就是硬上限"——配额系统能表达保底、可借、可收回，把它当硬上限用是最常见的浪费来源；32 卡任务是常态时"两个 16 卡队列"本身就是错的设计。另一个："Kueue 准入了就一定能跑"——准入是配额加法，节点实况可能放不下（碎片、taint、非 Kueue 的 Pod），要 TAS 或 `waitForPodsReady`。
 
-### 6. RDMA 进容器：第二张网卡、设备注入与 NCCL 验证
+### （05）RDMA 进容器：第二张网卡、设备注入与 NCCL 验证
 
 **核心问题**：一个 8 节点 64 卡的训练任务，`nccl-tests` 在容器里测出的 all_reduce 带宽只有裸机的三分之一。从 Pod 的网络配置、device plugin 的资源分配、NCCL 的环境变量三个层面，各自可能出了什么问题？
 
@@ -210,7 +235,7 @@ Table: 本文的章节安排
 
 **常见误解**："Pod 全 Running、训练在推进，说明网络没问题"——NCCL 回落 TCP 不报错，慢是唯一症状，平台必须主动验证。
 
-### 7. 存储与 checkpoint I/O：三类需求、写入带宽与权重分发
+### （06）存储与 checkpoint I/O：三类需求、写入带宽与权重分发
 
 **核心问题**：一个 8 节点 64 卡的训练任务，训练状态约 1 TB，每 30 分钟写一次 checkpoint，要求训练为此停顿不超过 1 分钟。存储要提供多少聚合写带宽？每个 rank 各写自己的分片、先拷到主机内存再后台写，这两种做法各自改变了哪个数字，代价是什么？
 
@@ -225,7 +250,7 @@ Table: 本文的章节安排
 
 **常见误解**："checkpoint 写不完是存储太慢"——同步要 16.7 GB/s，异步只要 0.56 GB/s，问题往往是形态而不是带宽。
 
-### 8. Serving 平台：从 InferenceService 到 llm-d
+### （07）Serving 平台：从 InferenceService 到 llm-d
 
 **核心问题**：一个 TP=4 的 70B 模型服务，晚高峰要从 2 副本扩到 6 副本，每个副本从调度到能接流量要 8 分钟。扩缩容指标选什么、阈值定多少、提前多久触发，才能在高峰到来前就绪而不在平时浪费 16 张卡？
 
@@ -241,7 +266,7 @@ Table: 本文的章节安排
 
 **常见误解**："阈值没调好才过配"——为 9 分钟就绪预留的 36% headroom 在稳态高峰也被保留，是反应式扩缩容的结构性代价。另一个："缩容阈值接近扩容阈值更灵敏"——新副本刚就绪负载就落回去、被缩掉、再涨再扩，抖动 8 分钟一周期。
 
-### 9. 模型网关与多租户：路由、配额与灰度
+### （08）模型网关与多租户：路由、配额与灰度
 
 **核心问题**：两个租户共用一个 70B 模型的 4 个副本，A 租户的配额是 B 的三倍。当两者同时打满时，网关应该按什么规则决定哪个请求排队、排在哪个副本上？"配额"在这里指的是 GPU 时间、token 数还是请求数？
 
@@ -257,7 +282,7 @@ Table: 本文的章节安排
 
 **常见误解**："给 A 更高 priority 就实现了 3:1"——那是严格优先，不是 3:1；比例只能在外层配额上落地。另一个："`sessionAffinity: ClientIP` 能代替前缀亲和"——亲和的键应该是请求内容的前缀哈希，一个 NAT 后面的几千个用户会全落到一个副本。
 
-### 10. 可观测、成本与 FinOps
+### （09）可观测、成本与 FinOps
 
 **核心问题**：一个 64 卡集群上月账单 X 元，监控显示平均分配率 85%、平均 `SM_ACTIVE` 35%。这 50 个百分点的差距分别来自哪里？每一项对应本系列哪一篇的机制？
 
@@ -328,6 +353,7 @@ Table: 贯穿各篇的概念及其关系
 | 误区 | 为什么错 | 正确的说法 | 出处 |
 |---|---|---|---|
 | `Insufficient nvidia.com/gpu` 说明卡不够 | 调度器把"键不存在"与"等于 0"当同一回事 | 没有组件把 GPU 上报给 kubelet；装 device plugin | [《引擎的需求清单与平台的整体架构》](/ai-platform-engine-requirements-and-architecture.html) |
+| `OOMKilled` 说明显存不够 | 它只表示容器的主机内存超过 cgroup 的 limit | 显存不够是 CUDA 在进程里抛异常，以普通错误退出，要看日志 | [《Kubernetes 常规排障》](/kubernetes-troubleshooting-where-a-pod-stops.html) |
 | `nvidia-smi` 与 `torch.version.cuda` 的版本不一致就有问题 | 前者是驱动支持的上限，后者是 Toolkit 版本 | 新驱动跑旧 Toolkit 是规则一，无条件成立 | [《容器里的 GPU》](/gpu-in-containers-driver-cuda-device-plugin.html) |
 | 旧驱动跑新 CUDA 装个 cuda-compat 包就行 | forward compat 仅数据中心 GPU 与受支持驱动分支 | 同大版本内靠 minor version（12.x ≥ 525.60.13）；消费级卡跨大版本只能升驱动 | [《容器里的 GPU》](/gpu-in-containers-driver-cuda-device-plugin.html) |
 | MIG `3g.20gb × 2` 还能塞一个 `1g.5gb` | 两个 `3g.20gb` 已用尽 8 个显存 slice | 只能放两个服务；浪费的是 1 个计算 slice | [《GPU 共享与切分》](/gpu-sharing-and-partitioning-mig-mps-hami.html) |

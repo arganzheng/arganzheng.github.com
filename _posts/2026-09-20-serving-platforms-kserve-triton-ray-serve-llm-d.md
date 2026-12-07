@@ -1,7 +1,7 @@
 ---
 layout: post
 series: ai-platform-engineering
-title: "AI 平台工程（08）：Serving 平台——从 InferenceService 到 llm-d"
+title: "AI 平台工程（07）：Serving 平台——从 InferenceService 到 llm-d"
 subtitle: "Serving Platforms: KServe, Triton, Ray Serve, LeaderWorkerSet and llm-d"
 tags: [Kubernetes, GPU, KServe, llm-d, vLLM, AI, AI-Infra]
 catalog: true

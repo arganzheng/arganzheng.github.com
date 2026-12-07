@@ -1,7 +1,7 @@
 ---
 layout: slides
 title: "AI 平台工程：资源层与交付层"
-subtitle: "系列精华 · K8s 前置与平台主线：引擎的需求 → K8s 的空缺 → 平台的机制 → 代价"
+subtitle: "系列精华 · K8s 筑基与平台主线：引擎的需求 → K8s 的空缺 → 平台的机制 → 代价"
 permalink: /slides/ai-platform-engineering.html
 series: ai-platform-engineering
 date: 2026-09-22 23:30:00 +0800
@@ -48,20 +48,20 @@ transition: slide
 %%{init: {"flowchart": {"wrappingWidth": 160}}}%%
 %% 图：扩展点、资源层与交付层的依赖
 flowchart LR
-    P0["01 K8s 扩展点"]
-    P1["02 需求与架构"]
+    P0["00 K8s 筑基"]
+    P1["01 需求与架构"]
     subgraph RES["资源层"]
         direction LR
-        P2["03 GPU·容器"] --> P3["04 共享"]
-        P2 --> P4["05 调度"]
-        P2 --> P5["06 RDMA"]
-        P2 --> P6["07 存储"]
+        P2["02 GPU·容器"] --> P3["03 共享"]
+        P2 --> P4["04 调度"]
+        P2 --> P5["05 RDMA"]
+        P2 --> P6["06 存储"]
     end
     subgraph DEL["交付层"]
         direction LR
-        P7["08 Serving"] --> P8["09 网关"]
+        P7["07 Serving"] --> P8["08 网关"]
     end
-    P9["10 观测"]
+    P9["09 观测"]
     P0 --> P1
     P1 --> P2
     P1 --> P7
@@ -72,25 +72,21 @@ flowchart LR
 
 ---
 
-## 00 · 读本系列需要的 Kubernetes 最小集
+## 00·上 · 读本系列需要的 Kubernetes 最小集
 
 **Pod 能运行、能接流量和作业已完成，是三个状态。**
 {: .concl}
 
-| 例子 | 谁做什么 | 看哪里 |
-|---|---|---|
-| Deployment + Service | Controller 补 Pod；Service 用就绪后端 | Ready、EndpointSlice |
-| 两个 index 的 Job | Job Controller 记编号；调度器逐 Pod 放置 | Completed indexes、Pending 事件 |
-
-Table: 原生 Kubernetes 的两个最小例子
+![web Pod 从创建到 Ready：五个时刻的关键字段](/img/in-post/kubernetes-native-baseline-pod-lifecycle.svg){: style="max-height: 440px"}
 
 <aside class="notes" markdown="1">
-两个例子都不需要 GPU。读懂请求、落位和就绪，再看 Kubernetes 的扩展点。原文：[《读本系列需要的 Kubernetes 最小集》](/kubernetes-native-baseline-for-ai-workloads.html)。
+原文：[《读本系列需要的 Kubernetes 最小集》](/kubernetes-native-baseline-for-ai-workloads.html)。按概念讲：对象与控制器、Pod、工作负载、Service、调度、存储、权限、扩缩容，每个概念一张图一个例子，不需要 GPU。
+图：创建 → 调度（绑定、PodScheduled）→ 建沙箱（PodReadyToStartContainers）→ 容器启动（Running 但未 Ready）→ readinessProbe 通过（Ready）。Running 不等于 Ready；Indexed Job 只编号，调度器逐个放 Pod；配额、落位与就绪是三关。
 </aside>
 
 ---
 
-## 01 · Kubernetes 的扩展点：一个训练作业经过的六站
+## 00·中 · Kubernetes 的扩展点：一个 Pod 经过的各站
 
 **AI 平台的组件都挂在 K8s 留出的扩展点上**
 
@@ -103,16 +99,44 @@ Table: 原生 Kubernetes 的两个最小例子
 | containerd | CRI、CNI、CDI | Multus、Container Toolkit |
 | 每台节点 | DaemonSet + 标签 + 污点 | GPU Operator 的各组件 |
 
-表：一个训练作业经过的六站与扩展点
+表：一个 Pod 经过的各站与扩展点
 
 <aside class="notes" markdown="1">
 原文 /kubernetes-extension-points-controllers-scheduler-kubelet.html。
+一个 Pod 依次经过 API server → 控制器 → 调度器（提交 Binding，API server 检查没在删除、nodeName 为空、调度门为空后写入 nodeName）→ kubelet → containerd，组件只通过对象接力；每一站都有扩展点。
 Operator 是把领域运维动作写进 Controller 调和逻辑的模式，不是 API 对象类型；准入先改后验、都在写 etcd 之前；控制器的队列只存键、Reconcile 水平触发；改变调度三条路：加插件、换调度器、调度前排队；扩展资源只是名字 + 整数；kubelet 建 Pod 依次调 CSI、CRI，containerd 调 CNI、CDI。
 </aside>
 
 ---
 
-## 02 · 需求清单：原生 K8s 满足不了哪几条
+## 00·下 · Kubernetes 常规排障：Pod 停在哪一站
+
+**`STATUS` 指出 Pod 停在哪一站，原因在那一站的事件里**
+
+| STATUS | 停在哪一站 | 先看什么 |
+|---|---|---|
+| 看不到 Pod | API server / 控制器 | 上一层对象的 `FailedCreate` 事件 |
+| `Pending`、`SchedulingGated` | 调度器 / 调度前 | FailedScheduling；调度门、`schedulerName` |
+| `ContainerCreating`、`ErrImagePull` | kubelet | 挂卷、建沙箱、拉镜像、建容器各自的事件 |
+| `CrashLoopBackOff`、`OOMKilled` | 容器 | `lastState.terminated`、`logs --previous` |
+| `Terminating` 很久、`Evicted` | 删除 / 节点 | `finalizers`、节点 Conditions |
+
+Table: 从 STATUS 到第一条命令
+
+<aside class="notes" markdown="1">
+原文 /kubernetes-troubleshooting-where-a-pod-stops.html。
+信息在四处：Pod 的 status、事件（默认留 1 小时）、节点上的容器日志、组件日志。FailedScheduling 里每条原因前的数字是节点数；退出码 137 = SIGKILL，`OOMKilled` 只是主机内存、不是显存；强制删除不保证节点上的进程已停；节点失联后 Pod 默认再留 300 秒。GPU 掉卡、NCCL hang 这类问题在后面对应的篇里讲。
+</aside>
+
+<!-- v -->
+
+### 一条 FailedScheduling 消息怎么读
+
+![一条 FailedScheduling 消息怎么读：每段对应调度的哪一步、哪几个节点](/img/in-post/kubernetes-troubleshooting-failedscheduling.svg){: style="max-height: 440px"}
+
+---
+
+## 01 · 需求清单：原生 K8s 满足不了哪几条
 
 **训练 15 条满足 1 条、推理满足 2 条；差别在要多久**
 
@@ -164,7 +188,7 @@ Operator 是把领域运维动作写进 Controller 调和逻辑的模式，不�
 
 ---
 
-## 03 · 容器里的 GPU：四层栈、三条规则
+## 02 · 容器里的 GPU：四层栈、三条规则
 
 **向后兼容无条件；forward 只有数据中心 GPU + cuda-compat**
 
@@ -226,7 +250,7 @@ Operator 是把领域运维动作写进 Controller 调和逻辑的模式，不�
 
 ---
 
-## 04 · GPU 共享与切分：四种方式的取舍
+## 03 · GPU 共享与切分：四种方式的取舍
 
 **时间片无隔离、HAMi 故障域整卡、MIG 硬隔离但刚性——训练不切**
 
@@ -269,7 +293,7 @@ Operator 是把领域运维动作写进 Controller 调和逻辑的模式，不�
 
 ---
 
-## 05 · AI 任务调度：gang、队列与借用
+## 04 · AI 任务调度：gang、队列与借用
 
 **默认值下 Volcano 与 Kueue 借了不还、Slurm 不借**
 
@@ -309,7 +333,7 @@ Operator 是把领域运维动作写进 Controller 调和逻辑的模式，不�
 
 ---
 
-## 06 · RDMA 进容器：NCCL 找不到 RDMA 就静默回落
+## 05 · RDMA 进容器：NCCL 找不到 RDMA 就静默回落
 
 **容器 nccl-tests 只有裸机 1/3——三层任一缺项都不报错**
 
@@ -350,7 +374,7 @@ Operator 是把领域运维动作写进 Controller 调和逻辑的模式，不�
 
 ---
 
-## 07 · 存储与 checkpoint I/O：先改形态再买带宽
+## 06 · 存储与 checkpoint I/O：先改形态再买带宽
 
 **分片 + 异步把写带宽需求从 16.7 降到 0.56 GB/s**
 
@@ -394,7 +418,7 @@ Operator 是把领域运维动作写进 Controller 调和逻辑的模式，不�
 
 ---
 
-## 08 · Serving 平台：扩缩容看什么、提前多久
+## 07 · Serving 平台：扩缩容看什么、提前多久
 
 **领先指标是 running 与 KV 占用；反应式阈值 = 峰值过配**
 
@@ -435,7 +459,7 @@ Operator 是把领域运维动作写进 Controller 调和逻辑的模式，不�
 
 ---
 
-## 09 · 模型网关与多租户：「配额」是什么
+## 08 · 模型网关与多租户：「配额」是什么
 
 **EPP 严格优先、同级轮询、无权重公平**
 
@@ -473,7 +497,7 @@ Operator 是把领域运维动作写进 Controller 调和逻辑的模式，不�
 
 ---
 
-## 10 · 可观测、成本与 FinOps：50 个点去了哪里
+## 09 · 可观测、成本与 FinOps：50 个点去了哪里
 
 **`GPU_UTIL` 只表示「有 kernel 在跑」——自旋也算 100%**
 
@@ -578,15 +602,15 @@ Operator 是把领域运维动作写进 Controller 调和逻辑的模式，不�
 
 | 篇 | 一个数 / 一个判据 |
 |---|---|
-| 02 | 15 条满足 1 / 2 条；扩容 5–10 分钟 |
-| 03 | 12.x ≥ 525.60.13、13.x ≥ 580.65.06；错误码 35 / 36 / 222 |
-| 04 | 7 计算 / 8 显存 slice；3g.20gb × 2 只放两个 |
-| 05 | guarantee ≤ deserved ≤ capability；默认借了不还 |
-| 06 | `NCCL_DEBUG=INFO`；`NCCL_NET_GDR_LEVEL` 默认 `PXB` |
-| 07 | 同步 16.7 GB/s vs 异步 0.56 |
-| 08 | 阈值 41 → 8 副本、约 112 卡时；组合 13 卡时 vs 常驻约 329 |
-| 09 | 打分 3 / 2 / 2 / 1；每 50 ms |
-| 10 | E ≈ A × U；U 40% 贵 2.5 倍 |
+| 01 | 15 条满足 1 / 2 条；扩容 5–10 分钟 |
+| 02 | 12.x ≥ 525.60.13、13.x ≥ 580.65.06；错误码 35 / 36 / 222 |
+| 03 | 7 计算 / 8 显存 slice；3g.20gb × 2 只放两个 |
+| 04 | guarantee ≤ deserved ≤ capability；默认借了不还 |
+| 05 | `NCCL_DEBUG=INFO`；`NCCL_NET_GDR_LEVEL` 默认 `PXB` |
+| 06 | 同步 16.7 GB/s vs 异步 0.56 |
+| 07 | 阈值 41 → 8 副本、约 112 卡时；组合 13 卡时 vs 常驻约 329 |
+| 08 | 打分 3 / 2 / 2 / 1；每 50 ms |
+| 09 | E ≈ A × U；U 40% 贵 2.5 倍 |
 
 ---
 
