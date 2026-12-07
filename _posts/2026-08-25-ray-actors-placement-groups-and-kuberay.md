@@ -1,7 +1,7 @@
 ---
 layout: post
 series: rl-post-training-infra
-title: "RL 后训练基础设施（00）：Ray 的进程与资源——从 Actor 到 Placement Group"
+title: "RL 后训练基础设施（00）：Kubernetes 上的 Ray——编程模型、两级调度与 KubeRay"
 subtitle: "Ray for AI Infrastructure: Actors, Placement Groups and KubeRay"
 tags: [RL, Ray, vLLM, Kubernetes, AI-Infra]
 catalog: true

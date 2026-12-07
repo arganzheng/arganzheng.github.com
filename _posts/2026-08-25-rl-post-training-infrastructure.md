@@ -87,11 +87,11 @@ verl 的核心目录是本系列的源码阅读线。读完后你应该能在 `v
 
 ## 系列的整体主线
 
-全系列只有一个核心模型：**一步 RL = 三个作业（生成、打分、训练）+ 两次同步**——同步 ① 是样本从推理引擎进训练器，同步 ② 是新权重从训练器回推理引擎。前置篇[《Ray 的进程与资源》](/ray-actors-placement-groups-and-kuberay.html)讲 worker 从哪来、怎样分卡；RL 主线按这个模型分成四个部分：
+全系列只有一个核心模型：**一步 RL = 三个作业（生成、打分、训练）+ 两次同步**——同步 ① 是样本从推理引擎进训练器，同步 ② 是新权重从训练器回推理引擎。前置篇[《Kubernetes 上的 Ray》](/ray-actors-placement-groups-and-kuberay.html)讲 worker 从哪来、怎样分卡；RL 主线按这个模型分成四个部分：
 
 | 部分 | 篇 | 回答什么 |
 |---|---|---|
-| 前置 | [《Ray 的进程与资源》](/ray-actors-placement-groups-and-kuberay.html) | Task、Actor 与对象存储；整组预留 GPU；Kubernetes 放 Pod、Ray 放 Actor |
+| 前置 | [《Kubernetes 上的 Ray》](/ray-actors-placement-groups-and-kuberay.html) | Task、Actor 与对象存储；整组预留 GPU；Kubernetes 放 Pod、Ray 放 Actor |
 | 一、一步怎么跑 | [《一步 RL 的结构》](/rl-step-anatomy-rollout-reward-train.html) | 三个作业与两次同步各在什么时候发生、谁等谁，谁来指挥它们（一步的时间线与两道墙 · 一步里产生的十样东西 · 三个作业为什么互斥 · 编程模型的演进：多控制器 → 单控制器 → 控制面与数据面分离 · 主流框架走到了哪一步） |
 | ^^ | [《样本通路》](/rl-sample-path-transferqueue-and-replay-buffer.html) | 样本怎样进训练器，即同步 ①（一条样本的字段与字节数 · TransferQueue 与 ReplayBuffer · rollout 的 server 模式） |
 | ^^ | [《权重同步》](/weight-sync-from-training-shards-to-inference-shards.html) | 新权重怎样回推理引擎，即同步 ②（布局映射与重分片 · NCCL 广播 / CUDA IPC / NIXL · 量化传输与增量同步 · 一次同步多少秒） |
@@ -126,7 +126,7 @@ RL 机制之间的依赖不是一条链。三个作业和两次同步在任何�
 %%{init: {"flowchart": {"wrappingWidth": 460}}}%%
 %% 图：Ray 前置篇与 RL 正文之间的依赖：一步怎么跑、放到卡上、负载升级与落地
 flowchart TB
-    RAY["<b>Ray 的进程与资源</b><br/>• Task 与 Actor<br/>• Placement group 先预留再启动"]
+    RAY["<b>Kubernetes 上的 Ray</b><br/>• Task 与 Actor<br/>• Placement group 先预留再启动"]
     subgraph P1["第一部分：一步怎么跑，与形态无关"]
         direction TB
         JOB["<b>三个作业与两次同步（《一步 RL 的结构》）</b><br/>• 生成：memory-bound 的 decode，要 KV 池<br/>• 打分：几次前向，或一个外部服务<br/>• 训练：compute-bound 的 GEMM，要参数、梯度与优化器状态<br/>• 生成与训练用法相反、显存互斥，中间两道墙<br/>• 单控制器写算法流程，每个作业交给一组 worker"]
@@ -226,9 +226,9 @@ Table: 一个 RL 作业跑起来后，一组 GPU 与它周边住着的九样东�
 
 ## 章节结构与分章导读
 
-### 0. Ray 的进程与资源：从 Actor 到 Placement Group
+### 0. Kubernetes 上的 Ray：编程模型、两级调度与 KubeRay
 
-[《Ray 的进程与资源》](/ray-actors-placement-groups-and-kuberay.html)用两个单卡 bundle 说明整组预留为什么不能只看全局空卡数。Task、Actor、对象存储与 raylet 各管什么，vLLM 和 verl 怎样把 worker 放到卡上，以及 KubeRay 为什么不替 Ray 调度 Actor，都在这一篇。
+[《Kubernetes 上的 Ray》](/ray-actors-placement-groups-and-kuberay.html)用两个单卡 bundle 说明整组预留为什么不能只看全局空卡数。Task、Actor、对象存储与 raylet 各管什么，vLLM 和 verl 怎样把 worker 放到卡上，以及 KubeRay 为什么不替 Ray 调度 Actor，都在这一篇。
 
 ### 1. 一步 RL 的结构：作业流与编程模型
 
@@ -439,7 +439,7 @@ Table: 一个 RL 作业跑起来后，一组 GPU 与它周边住着的九样东�
 
 | 篇 | 练手内容 | 要点 |
 |---|---|---|
-| [《Ray 的进程与资源》](/ray-actors-placement-groups-and-kuberay.html) | 在 CPU 上运行 Task 与 Actor 的调用例子 | 传 ObjectRef，只在最后取结果 |
+| [《Kubernetes 上的 Ray》](/ray-actors-placement-groups-and-kuberay.html) | 在 CPU 上运行 Task 与 Actor 的调用例子 | 传 ObjectRef，只在最后取结果 |
 | [第一篇：一步 RL 的结构](/rl-step-anatomy-rollout-reward-train.html) | 读 verl 一步的阶段划分与单控制器（无配套脚本） | `verl/trainer/ppo/` 的一步控制流 · 各阶段对上 t0–t3 · `verl/single_controller/` 的分发模式 |
 | [第二篇：样本通路](/rl-sample-path-transferqueue-and-replay-buffer.html) | 读 verl 的样本通路（无配套脚本） | 一步里 TransferQueue 的几次调用 · 谁存、谁取 |
 | [第三篇：权重同步](/weight-sync-from-training-shards-to-inference-shards.html) | 最小的 FSDP2 → vLLM 权重同步 | gather · 映射 · NCCL 广播 · collective_rpc · 各段耗时 |
@@ -463,7 +463,7 @@ Table: 各篇末尾「实践」对应的动手内容
 
 | 篇 | 项目 | 源码位置与看点 |
 |---|---|---|
-| [《Ray 的进程与资源》](/ray-actors-placement-groups-and-kuberay.html) | Ray · KubeRay | Task／Actor 提交接口 · placement group · RayCluster、RayJob、RayService 的类型定义 |
+| [《Kubernetes 上的 Ray》](/ray-actors-placement-groups-and-kuberay.html) | Ray · KubeRay | Task／Actor 提交接口 · placement group · RayCluster、RayJob、RayService 的类型定义 |
 | [第一篇：一步 RL 的结构](/rl-step-anatomy-rollout-reward-train.html) | verl | `verl/trainer/ppo/` 的一步控制流（只看阶段划分）· `verl/single_controller/base/decorator.py` 的 `@register` |
 | [第二篇：样本通路](/rl-sample-path-transferqueue-and-replay-buffer.html) | verl | `verl/trainer/ppo/v1/replay_buffer.py` · `verl/utils/transferqueue_utils.py` 的 `tqbridge` · 外部包 `transfer_queue` |
 | [第三篇：权重同步](/weight-sync-from-training-shards-to-inference-shards.html) | verl | checkpoint engine（NCCL / NIXL / delta_sharded）· 权重名映射；Megatron-Bridge |
