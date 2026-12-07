@@ -99,6 +99,19 @@ Table: 三种框架与 Kubernetes 的搭配
 
 <!-- v -->
 
+## 00 · KubeRay：从 YAML 到 Pod
+
+**你写 RayCluster，KubeRay 建 Pod 并在里面执行 `ray start`。**
+{: .concl}
+
+![一份 RayCluster 经 KubeRay 调和成 Head Pod、Service 和 Worker Pod](/img/in-post/ray-actors-placement-groups-and-kuberay-raycluster.svg){: style="max-height: 440px"}
+
+<aside class="notes" markdown="1">
+KubeRay 是 Kubernetes Operator：headGroupSpec 变成 Head Pod（ray start --head，开了 enableInTreeAutoscaling 时多一个 autoscaler sidecar），workerGroupSpecs 变成 Worker Pod（init 容器 wait-gcs-ready 等 GCS 就绪，再 ray start --address=<集群名>-head-svc:6379）。rayStartParams 没写的项按容器 limits 补，所以 8 卡 Worker Pod 向 Ray 申报 {"CPU": 64, "GPU": 8}。RayJob、RayService 在 RayCluster 之上再管一次作业或一个在线服务。原文：[《Kubernetes 上的 Ray》](/ray-actors-placement-groups-and-kuberay.html#五kuberay在-kubernetes-上建-ray-集群)。
+</aside>
+
+<!-- v -->
+
 ## 00 · 一个 Ray 程序的运行视图
 
 **Driver 只传引用，数据在 Worker 之间流动。**
