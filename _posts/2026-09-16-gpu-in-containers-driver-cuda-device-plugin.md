@@ -1,7 +1,7 @@
 ---
 layout: post
 series: ai-platform-engineering
-title: "AI 平台工程（02）：容器里的 GPU——驱动、CUDA、device plugin 与镜像"
+title: "AI 平台工程（03）：容器里的 GPU——驱动、CUDA、device plugin 与镜像"
 subtitle: "GPUs in Containers: Driver, CUDA, Device Plugin, DRA and Images"
 tags: [Kubernetes, GPU, CUDA, DRA, AI, AI-Infra]
 catalog: true

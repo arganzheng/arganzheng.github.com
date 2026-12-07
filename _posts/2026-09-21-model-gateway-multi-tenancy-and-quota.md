@@ -1,7 +1,7 @@
 ---
 layout: post
 series: ai-platform-engineering
-title: "AI 平台工程（08）：模型网关与多租户——路由、配额与灰度"
+title: "AI 平台工程（09）：模型网关与多租户——路由、配额与灰度"
 subtitle: "The Model Gateway: KV-Aware Routing, Multi-Tenancy, Quotas and Canaries"
 tags: [Kubernetes, GPU, Gateway API, llm-d, Multi-Tenancy, AI, AI-Infra]
 catalog: true

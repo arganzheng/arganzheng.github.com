@@ -163,20 +163,6 @@ Table: 推理请求与一次扩容的六步与对应的篇
 4. **资源层的每个决定都会在交付层收到账单。**[《GPU 共享与切分》](/gpu-sharing-and-partitioning-mig-mps-hami.html)把一张 H100 切成七份，分配率立刻上去，但[《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html)的副本从此只有 1/7 的算力份额，[《可观测、成本与 FinOps》](/ai-platform-observability-cost-and-finops.html)看到的 TTFT 和每百万 token 成本是这两个决定的合成结果。这三篇记的是同一笔账。
 5. **可观测与成本不属于哪一层。**它读的数来自图上所有地方：每张卡的 DCGM 指标、Pod 与队列的分配状态、引擎的 `vllm:*` 指标、网关的 token 计数；它改的配置也在两层里：队列配额、切分方式、扩缩容阈值。
 
-各篇按阅读顺序：
-
-0. [《Kubernetes 的扩展点》](/kubernetes-extension-points-controllers-scheduler-kubelet.html) —— CRD 与控制器、准入 webhook、调度器扩展、device plugin 与 DRA、CRI / CNI / CSI / CDI、DaemonSet；熟悉这些机制的读者可以跳过
-1. [《引擎的需求清单与平台的整体架构》](/ai-platform-engine-requirements-and-architecture.html) —— 两类负载各要什么、原生 K8s 缺什么
-2. [《容器里的 GPU》](/gpu-in-containers-driver-cuda-device-plugin.html) —— 驱动、CUDA、device plugin、DRA、镜像
-3. [《GPU 共享与切分》](/gpu-sharing-and-partitioning-mig-mps-hami.html) —— MIG、时间片、MPS、HAMi
-4. [《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html) —— gang scheduling、队列与配额、拓扑感知；Volcano / Kueue / Slurm / Ray
-5. [《RDMA 进容器》](/rdma-networking-in-containers.html) —— 第二张网卡、RDMA 设备、GPUDirect RDMA、容器内验证
-6. [《存储与 checkpoint I/O》](/storage-and-checkpoint-io.html) —— 并行文件系统与对象存储、checkpoint I/O、权重分发
-7. [《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html) —— KServe / Triton / Ray Serve / llm-d，LLM 服务的形态与扩缩容
-8. [《模型网关与多租户》](/model-gateway-multi-tenancy-and-quota.html) —— 路由、配额、限流、灰度
-9. [《可观测、成本与 FinOps》](/ai-platform-observability-cost-and-finops.html) —— 从 DCGM 到 token 账单
-{: start="0"}
-
 三条交织的线索：
 
 - 引擎线：训练框架的进程组与 checkpoint → 推理引擎的显存与请求队列 → 两者对平台接口的要求
@@ -239,9 +225,13 @@ Table: 各篇的主要对象，按寿命从长到短
 
 ## 章节结构与分章导读
 
-### 0. Kubernetes 的扩展点：控制器、调度器与 kubelet
+### 0. 读本系列需要的 Kubernetes 最小集
 
-[《Kubernetes 的扩展点》](/kubernetes-extension-points-controllers-scheduler-kubelet.html)是正文之前的铺垫，写给熟悉 Pod、Deployment、Service、Job，但没接触过 K8s 扩展机制的读者。后面各篇反复出现的 CRD、Operator、准入 webhook、调度器插件、device plugin、DRA、CRI、CDI、CNI、CSI、DaemonSet，都是 Kubernetes 留出来的扩展点，AI 平台的组件就挂在这些点上。
+[《读本系列需要的 Kubernetes 最小集》](/kubernetes-native-baseline-for-ai-workloads.html)用一个 HTTP 副本和两个有编号的 Pod，区分 Service 就绪、节点容量与作业完成；再补上卷、身份和扩容的读法。不需要 GPU。
+
+### 1. Kubernetes 的扩展点：控制器、调度器与 kubelet
+
+[《Kubernetes 的扩展点》](/kubernetes-extension-points-controllers-scheduler-kubelet.html)接在原生对象之后，写给熟悉 Pod、Deployment、Service、Job，但没接触过 K8s 扩展机制的读者。后面各篇反复出现的 CRD、Operator、准入 webhook、调度器插件、device plugin、DRA、CRI、CDI、CNI、CSI、DaemonSet，都是 Kubernetes 留出来的扩展点，AI 平台的组件就挂在这些点上。
 
 这一篇会讨论：
 
@@ -258,7 +248,7 @@ Table: 各篇的主要对象，按寿命从长到短
 
 这一篇不装组件、没有实践，每个扩展点只配一个本系列里的例子，细节留给后面的正文。
 
-### 1. 引擎的需求清单与平台的整体架构
+### 2. 引擎的需求清单与平台的整体架构
 
 [《引擎的需求清单与平台的整体架构》](/ai-platform-engine-requirements-and-architecture.html)建立整个系列的组织视角。它不装任何组件，只回答一个问题：**训练框架和推理引擎到底对平台提出了哪些要求？**
 
@@ -281,7 +271,7 @@ Table: 各篇的主要对象，按寿命从长到短
 
 实践：搭起系列贯穿使用的最小集群（1 台控制面加 3 台单卡 GPU worker，可以是云上按需实例），装好 K8s，先不装任何 GPU 相关组件，提交一个请求 GPU 的 Pod 观察它为什么 Pending。
 
-### 2. 容器里的 GPU：驱动、CUDA、device plugin 与镜像
+### 3. 容器里的 GPU：驱动、CUDA、device plugin 与镜像
 
 [《容器里的 GPU》](/gpu-in-containers-driver-cuda-device-plugin.html)解决最基础的问题：一个容器怎样才能用上 GPU。这个问题看起来只是"装个插件"，实际上涉及内核驱动、用户态库、容器运行时和 K8s 四层之间的版本契约。
 
@@ -302,7 +292,7 @@ Table: 各篇的主要对象，按寿命从长到短
 
 实践：在集群上装 GPU Operator，验证 Pod 能看到 GPU；故意构造一个驱动与 CUDA 版本不匹配的镜像，读懂报错；用 DRA 的 `ResourceClaim` 按显存大小选一张卡。
 
-### 3. GPU 共享与切分：MIG、时间片、MPS 与 HAMi
+### 4. GPU 共享与切分：MIG、时间片、MPS 与 HAMi
 
 [《GPU 共享与切分》](/gpu-sharing-and-partitioning-mig-mps-hami.html)处理利用率问题。一张 80 GB 的 H100 跑一个 7B 模型的推理服务，显存用了 20 GB、算力峰值不到 30%——剩下的部分怎么给别人用？这个问题在推理和开发环境里非常普遍，而 device plugin 的默认答案是"不能"。
 
@@ -323,7 +313,7 @@ Table: 各篇的主要对象，按寿命从长到短
 
 实践：在一张 GPU 上分别配置 MIG（若硬件支持）和 HAMi，各部署两个推理服务，用压测对比总吞吐和尾延迟；故意让其中一个服务 OOM，观察另一个是否受影响。
 
-### 4. AI 任务调度：gang scheduling、队列与拓扑感知
+### 5. AI 任务调度：gang scheduling、队列与拓扑感知
 
 [《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)从一张卡转到一组卡。默认的 kube-scheduler 一个 Pod 一个 Pod 地调度，对训练任务来说这是致命的：一个作业的 4 个 8 卡 Pod 调度了 3 个，第 4 个等不到一台空机，前 3 个占着 24 张卡空转，其他任务也进不来——死锁。
 
@@ -345,7 +335,7 @@ Table: 各篇的主要对象，按寿命从长到短
 
 实践：装 Kueue，建两个 `ClusterQueue` 组成 cohort，用 Kubeflow Trainer 提交一个 2 节点 PyTorch DDP 任务，观察它从 suspended 到 admitted 的全过程；再用 Volcano 跑同一个任务，对比两者的对象模型。
 
-### 5. RDMA 进容器：第二张网卡、设备注入与 NCCL 验证
+### 6. RDMA 进容器：第二张网卡、设备注入与 NCCL 验证
 
 [《RDMA 进容器》](/rdma-networking-in-containers.html)讲节点之间的管道。多机训练的速度上限由节点间网络决定：NCCL 要直接打开 RDMA 设备、让网卡直接读写显存，而 K8s 默认只给每个 Pod 一张走 overlay 的虚拟网卡。配错了任务照样能跑，只是慢，所以这一篇有一半篇幅在讲怎么验证。
 
@@ -363,7 +353,7 @@ Table: 各篇的主要对象，按寿命从长到短
 
 实践：为集群配置 Multus + RDMA device plugin（若有 RDMA 网卡；否则用 host network 模拟），在容器内跑 `nccl-tests` 并与裸机对照。
 
-### 6. 存储与 checkpoint I/O：三类需求、写入带宽与权重分发
+### 7. 存储与 checkpoint I/O：三类需求、写入带宽与权重分发
 
 [《存储与 checkpoint I/O》](/storage-and-checkpoint-io.html)讲数据进出 GPU 的管道。训练能否长期运行由 checkpoint 能否按时写完决定，推理副本多久能接流量由权重多久读得进来决定。这两件事在单机上都不是问题，上了集群就成为主要瓶颈。
 
@@ -380,7 +370,7 @@ Table: 各篇的主要对象，按寿命从长到短
 
 实践：挂一个 JuiceFS 或 S3 CSI 卷，测 PyTorch 分布式 checkpoint 的写入吞吐，对比同步与异步保存。
 
-### 7. Serving 平台：从 InferenceService 到 llm-d
+### 8. Serving 平台：从 InferenceService 到 llm-d
 
 [《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html)转入交付层。一个 vLLM 进程加一个 Service 就是最简单的推理服务，但它没有扩缩容、没有多节点副本、没有灰度、没有 PD 分离。Serving 平台把这些补上。
 
@@ -401,7 +391,7 @@ Table: 各篇的主要对象，按寿命从长到短
 
 实践：用 KServe 的 `LLMInferenceService`（或 LeaderWorkerSet + 自建 Service）部署一个多副本 vLLM 服务，接 KEDA 按 `vllm:num_requests_running` 扩缩容（`vllm:num_requests_waiting` 兜底），压测观察扩容延迟；若资源允许，部署一个 PD 分离的形态并对比 TTFT。
 
-### 8. 模型网关与多租户：路由、配额与灰度
+### 9. 模型网关与多租户：路由、配额与灰度
 
 [《模型网关与多租户》](/model-gateway-multi-tenancy-and-quota.html)讲请求进入平台后的第一站。一个模型网关在传统 API 网关的基础上，要多做几件 LLM 特有的事：按模型名路由到不同后端、按 KV cache 状态选副本、按 token 而不是按请求限流、对流式响应计费。
 
@@ -422,7 +412,7 @@ Table: 各篇的主要对象，按寿命从长到短
 
 实践：在[《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html)的服务前面部署一个实现了 Gateway API Inference Extension 的网关，配 `InferencePool` 和 Endpoint Picker，对比轮询与 KV cache 感知路由下的 TTFT 分布；为两个 API key 配不同的 TPM 配额并验证限流行为。
 
-### 9. 可观测、成本与 FinOps
+### 10. 可观测、成本与 FinOps
 
 [《可观测、成本与 FinOps》](/ai-platform-observability-cost-and-finops.html)讲平台的反馈回路。前面各篇建的东西如果看不见运行状态、算不清成本，就无法改进。这一篇把从硬件到请求的指标串成一条线，再把指标变成账单。
 
@@ -444,7 +434,7 @@ Table: 各篇的主要对象，按寿命从长到短
 
 实践：为集群部署 DCGM Exporter + Prometheus + Grafana，做一张同时显示分配率、`SM_ACTIVE`、任务队列长度和推理 TTFT 的看板；用 label 给前面各篇部署的任务和服务分摊成本，算出每百万 token 的成本。
 
-### 10. 系列总结与通关自测
+### 11. 系列总结与通关自测
 
 [《系列总结与通关自测》](/ai-platform-engineering-series-recap-and-self-test.html)不讲新内容：把各篇正文压成一张「问题 → 结论 → 必记数字」的表并逐篇回顾，拎出贯穿全系列的几条线与常见误区，然后给一套三段式通关自测——十道判断与计算、五道跨篇综合、若干道面试题，答案各自折叠，附「读过 / 掌握 / 能教人」的判据。各篇末尾的自测检验的是一篇读懂了没有，这一篇检验的是各篇能不能连起来用；读完正文再做。
 
@@ -472,6 +462,7 @@ Table: 各篇的主要对象，按寿命从长到短
 
 | 篇 | 源码与文档 |
 |---|---|
+| [《读本系列需要的 Kubernetes 最小集》](/kubernetes-native-baseline-for-ai-workloads.html) | Kubernetes `batch/v1` 的 `JobSpec.completionMode`：记录编号，不负责成组调度 |
 | [《Kubernetes 的扩展点》](/kubernetes-extension-points-controllers-scheduler-kubelet.html) | kubernetes `staging/src/k8s.io/client-go/tools/cache`（informer）<br/>`staging/src/k8s.io/kube-scheduler/framework`（调度插件接口）<br/>`staging/src/k8s.io/cri-api`（CRI） |
 | [《容器里的 GPU》](/gpu-in-containers-driver-cuda-device-plugin.html) | k8s-device-plugin `cmd/nvidia-device-plugin` · `api/config/v1`；kubernetes KEP-4381（DRA structured parameters） |
 | [《GPU 共享与切分》](/gpu-sharing-and-partitioning-mig-mps-hami.html) | k8s-device-plugin `internal/rm`（MIG 与 sharing 的资源上报）；HAMi `pkg/scheduler` · libvgpu 的拦截点 |
@@ -489,7 +480,7 @@ Table: 与实践线平行的源码与文档阅读线
 
 ### 前置要求
 
-- 了解 Kubernetes 的基本对象：Pod、Deployment、StatefulSet、Job、Service、ConfigMap、PVC；用过 Helm。CRD、Operator、准入 webhook、调度器扩展这些扩展机制在[《Kubernetes 的扩展点》](/kubernetes-extension-points-controllers-scheduler-kubelet.html)里铺垫；
+- 知道 Pod、Deployment，用过 `kubectl`。其他原生对象与排障读法见[《读本系列需要的 Kubernetes 最小集》](/kubernetes-native-baseline-for-ai-workloads.html)；CRD 与扩展机制见[《Kubernetes 的扩展点》](/kubernetes-extension-points-controllers-scheduler-kubelet.html)。
 - 跑过至少一个训练任务或推理服务：知道 `torchrun` 或 `torch.distributed` 的启动方式和 `WORLD_SIZE` / `RANK` 的含义，或者部署过 vLLM 这类引擎并调用过它的 OpenAI 兼容接口；
 - 知道 GPU 显存是硬约束、多机训练靠 NCCL 通信、模型权重是几十到几百 GB 的文件——不需要理解这些东西的内部；
 - 基本的 Linux 网络与存储概念：网卡、网络命名空间、块设备与文件系统、NFS；
@@ -522,22 +513,6 @@ Table: 与实践线平行的源码与文档阅读线
 本系列以自建 K8s 集群为主线，因为托管服务（各云的 K8s GPU 节点池、托管推理服务）把本系列要讨论的大部分机制封装掉了。正文会在相关位置说明托管服务替你做了哪一步、代价是什么。AMD GPU 有对应的 device plugin 和 Operator，机制与 NVIDIA 侧高度对应，会在[《容器里的 GPU》](/gpu-in-containers-driver-cuda-device-plugin.html)和[《GPU 共享与切分》](/gpu-sharing-and-partitioning-mig-mps-hami.html)提及差异；国产加速器不在范围内。
 
 
-## 章节目录
-
-0. [Kubernetes 的扩展点：控制器、调度器与 kubelet](/kubernetes-extension-points-controllers-scheduler-kubelet.html)
-1. [引擎的需求清单与平台的整体架构](/ai-platform-engine-requirements-and-architecture.html)
-2. [容器里的 GPU：驱动、CUDA、device plugin 与镜像](/gpu-in-containers-driver-cuda-device-plugin.html)
-3. [GPU 共享与切分：MIG、时间片、MPS 与 HAMi](/gpu-sharing-and-partitioning-mig-mps-hami.html)
-4. [AI 任务调度：gang scheduling、队列与拓扑感知](/ai-job-scheduling-gang-queue-topology.html)
-5. [RDMA 进容器：第二张网卡、设备注入与 NCCL 验证](/rdma-networking-in-containers.html)
-6. [存储与 checkpoint I/O：三类需求、写入带宽与权重分发](/storage-and-checkpoint-io.html)
-7. [Serving 平台：从 InferenceService 到 llm-d](/serving-platforms-kserve-triton-ray-serve-llm-d.html)
-8. [模型网关与多租户：路由、配额与灰度](/model-gateway-multi-tenancy-and-quota.html)
-9. [可观测、成本与 FinOps](/ai-platform-observability-cost-and-finops.html)
-10. [系列总结与通关自测](/ai-platform-engineering-series-recap-and-self-test.html)
-{: start="0"}
-
-
 ## 最终目标
 
 读完这套系列之后，面对一个 GPU 集群上的任何异常——任务 Pending、训练变慢、服务超时、账单超支——读者应该能够沿着平台的层次追问下去：
@@ -564,7 +539,7 @@ Table: 从症状到篇目的查法
 这是把引擎变成可共享的资源池和可交付的服务的那一层——引擎再快，没有它也到不了用户手里。
 
 [^q0]: **切分**：节点上用 device plugin / DRA 把 GPU 暴露为可调度资源，一张卡用 MIG / 时间片 / MPS / HAMi 分给几个小负载。**调度**：训练作业要 gang scheduling（一个作业的全部 Pod 同时放行，否则先起来的占着卡空等）、队列与配额（Volcano / Kueue）、拓扑感知（一组节点落在同一组交换机下）。**喂饱**：节点之间配好 RDMA 与 GPUDirect RDMA，checkpoint 的写带宽、数据集与权重的读路径按算出来的数选存储。**变成可运维的服务**：引擎按副本形态包成 Deployment / LeaderWorkerSet，扩缩容看引擎指标而不是 CPU 利用率，网关做路由、租户配额与灰度，可观测把分配率、有效利用率和每百万 token 的成本算出来。平台的每个设计决定都是被引擎的某个需求推出来的，系列按这条线分篇。
-[^q1]: 依次经过六处：API server 的 CRD（`TrainJob` 能被存下）与准入 webhook（Kueue 把作业设为 suspend）；控制器（Kueue 配额够时放行，Trainer 把 `TrainJob` 翻成 JobSet、Job 和 Pod）；调度器（默认调度器按 `nvidia.com/gpu` 做减法，或 Volcano 成组放置，或 `DynamicResources` 按属性选卡）；kubelet（device plugin 或 DRA 给出注入指令，CSI 挂卷）；containerd（CNI 接网卡，CDI 放设备）；再加上把节点组件装到每台节点上的 DaemonSet。详见[《Kubernetes 的扩展点》](/kubernetes-extension-points-controllers-scheduler-kubelet.html#八回顾一个-trainjob-从提交到容器跑起来)。
+[^q1]: 依次经过六处：API server 的 CRD（`TrainJob` 能被存下）与准入 webhook（Kueue 把作业设为 suspend）；控制器（Kueue 配额够时放行，Trainer 写 JobSet，JobSet Controller 建 Job，Job Controller 建 Pod）；调度器（默认调度器按 `nvidia.com/gpu` 做减法，或 Volcano 成组放置，或 `DynamicResources` 按属性选卡）；kubelet（device plugin 或 DRA 给出注入指令，CSI 挂卷）；containerd（CNI 接网卡，CDI 放设备）；再加上把节点组件装到每台节点上的 DaemonSet。详见[《Kubernetes 的扩展点》](/kubernetes-extension-points-controllers-scheduler-kubelet.html#八回顾一个-trainjob-从提交到容器跑起来)。
 [^q2]: 两张需求表合起来，原生满足不了的归为五组：GPU 只是一个不透明的整数（没有属性、没有拓扑、不能分）；没有「一组 Pod」的概念（没有 gang、没有组级重启）；没有队列、配额借用、拓扑与抢占策略；每个 Pod 只有一张网卡，存储只有接口没有规划；交付信号缺失（扩缩容、路由、租户、成本）。训练独有的是 gang、队列与网络，推理独有的是扩缩容与路由；两者共同的空缺有三组：GPU 是不透明整数、存储只有接口没有规划、交付与成本信号缺失。详见[《引擎的需求清单与平台的整体架构》](/ai-platform-engine-requirements-and-architecture.html)第七章。
 [^q3]: **驱动 580 能跑**：13.x 的驱动基线正是 580.65.06，同一大版本内旧驱动可以跑新 Toolkit 编出的程序（minor version compatibility），前提是程序带了目标 GPU 的 SASS；调用 13.1 新增而 580 驱动没有的入口时，那一处返回 `cudaErrorCallRequiresNewerDriver`（36），其余功能正常。**驱动 570 要看卡**：跨大版本不适用上面这条，要靠镜像里的 `cuda-compat-13-1`（forward compatibility）把新的用户态驱动库带进容器，只在数据中心 GPU 上成立；消费级卡上 compat 库拒绝加载，报 `cudaErrorInsufficientDriver`（35）。详见[《容器里的 GPU》](/gpu-in-containers-driver-cuda-device-plugin.html)第二章。
 [^q4]: **MIG `3g.20gb` × 2** 只放得下两个服务，显存与算力是硬件隔离，OOM 和 Xid 级错误都限制在单个 GPU Instance 内。**HAMi** 三个都能放（每份约 13000 MB，7B 的 FP16 权重放不下，要量化或换 80 GB 卡），越界的分配只让越界者自己失败，但 Xid 级错误是整卡故障；空闲算力能被有请求的服务用上，总吞吐通常最高。**时间片**三个副本都能调度，但没有显存隔离，一个服务多分了显存，另两个在下一次分配时 OOM——拖垮别人的是时间片。详见[《GPU 共享与切分》](/gpu-sharing-and-partitioning-mig-mps-hami.html)第八章。

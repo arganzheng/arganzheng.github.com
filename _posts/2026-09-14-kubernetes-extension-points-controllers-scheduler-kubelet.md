@@ -1,14 +1,14 @@
 ---
 layout: post
 series: ai-platform-engineering
-title: "AI 平台工程（00）：Kubernetes 的扩展点——控制器、调度器与 kubelet"
+title: "AI 平台工程（01）：Kubernetes 的扩展点——控制器、调度器与 kubelet"
 subtitle: "Kubernetes Extension Points: Controllers, the Scheduler and the Kubelet"
 tags: [Kubernetes, MLOps, AI-Infra]
 catalog: true
 date: 2026-09-14 12:00:00
 ---
 
-用过 Kubernetes 的人大多熟悉这几样东西：Pod、Deployment、Service、Job，再加上 `kubectl apply` 和 `kubectl describe`。可一读 AI 平台的文档，满篇都是另一套词：CRD、Operator、准入 webhook、调度器插件、device plugin、DRA、CRI、CDI、CNI、CSI、DaemonSet。它们出现的方式也不友好：一篇讲 GPU 的文章会突然说"GPU Operator 用 ClusterPolicy 编排"，一篇讲调度的文章会说"Kueue 的 webhook 把 Job 设成 suspend"。
+[《读本系列需要的 Kubernetes 最小集》](/kubernetes-native-baseline-for-ai-workloads.html)讲的是原生对象：Controller 创建 Pod，Scheduler 选节点，Service 选就绪后端。想让一个训练作业先排队，再让四个 Pod 凑齐 GPU，原生对象的哪些环节需要扩展？
 
 这些词有一个共同点：它们都是 Kubernetes 留出来的**扩展点**，用来让 K8s 做它原生不会做的事。一个训练作业从提交到容器跑起来，会依次经过 API server、控制器、调度器、kubelet、容器运行时这几站，每一站都有扩展点，AI 平台的组件就挂在这些点上。本篇只讲这几站和它们的扩展点，每个扩展点配一个本系列里的真实例子；具体组件的细节留给后面的正文。
 
@@ -38,23 +38,16 @@ flowchart LR
     class S1,S2,S3,S4,S5 stage;
 ```
 
-1. **K8s 里没有"训练作业"这种对象，怎么让 `kubectl get trainjobs` 能用？**[^q1] 原生的 Job 只描述一组相同的 Pod，不知道 rank、`MASTER_ADDR`、哪个 Pod 先起；Deployment 是常驻服务。只用原生对象，每个团队都得自己写一堆 YAML 和脚本把作业拼出来。
+1. **K8s 里没有"训练作业"这种对象，怎么让 `kubectl get trainjobs` 能用？**[^q1] Indexed Job 能给 Pod 编号，但不表达 torchrun runtime 模板和训练平台的资源策略。
 2. **作业一提交就开始建 Pod、抢卡，怎么在写进去之前把它改写或拦下？**[^q2] 平台想让所有作业先排队、配额够了再放行；还想拒绝特权容器这类绕过 GPU 切分的请求。等对象存进去再处理已经晚了。
 3. **默认调度器一次只调一个 Pod，怎么让 4 个 Pod 要么一起上、要么都不上？**[^q3] 集群只剩 3 个空位时，默认调度器会把 3 个 Pod 调上去占着卡，第 4 个 Pending，整个作业跑不起来，卡也空占着。
-4. **调度器怎么知道节点上有几张 GPU、各是什么卡？**[^q4] Pod 写了 `nvidia.com/gpu: 8`，调度器却说 `Insufficient nvidia.com/gpu`：它数不出节点上的 GPU。
+4. **调度器怎么知道节点上有几张 GPU、各是什么卡？**[^q4] Pod 写了 `nvidia.com/gpu: 8`，调度器却说 `Insufficient nvidia.com/gpu`：可能没上报，也可能节点已分掉了这些卡。
 5. **Pod 到了节点上，第二张网卡、checkpoint 卷和 GPU 是怎么放进容器的？**[^q5] Pod 卡在 `ContainerCreating`，事件里有时是网络插件报错，有时是挂卷失败，有时是设备注入失败。
 6. **上面这些组件，有一半要在每台节点上跑一个进程，怎么保证每台节点都有？**[^q6] 新加入的 GPU 节点上没有 device plugin，它的卡就永远不会被上报。
 
 ### 2. 原生 Kubernetes 的边界
 
-原生 Kubernetes 对这六个问题都留了接口，但没有现成的实现：
-
-- API server 只认识一组内置类型，新的对象类型要注册进去，还要有程序去处理它；
-- 写请求在存进 etcd 之前会经过一条准入链，链上的检查和改写可以由外部服务来做；
-- kube-scheduler 的调度单元是一个 Pod，它的每一步都是插件，可以加插件，也可以让 Pod 换一个调度器；
-- 节点的资源模型里只有 kubelet 自己数得出来的 CPU、内存、本地存储和大页，其余设备要由插件上报；
-- kubelet 不自己建容器、不自己配网络、不自己挂存储，它通过 CRI、CNI、CSI 这几个接口交给外部组件；
-- 节点上的代理进程靠 DaemonSet 部署，哪些节点该有哪些代理，靠节点标签和污点来选。
+Pod 编号、资源请求与节点选址见[《读本系列需要的 Kubernetes 最小集》](/kubernetes-native-baseline-for-ai-workloads.html)。这一篇从原生对象不认识 `TrainJob` 讲起，追谁接手作业、谁写下一个对象。
 
 ### 3. 本文的章节安排
 
@@ -62,13 +55,13 @@ flowchart LR
 
 | 章 | 问题 | 在这一章出场的扩展点 | 副作用与应对 |
 |---|---|---|---|
-| 二 | K8s 里没有训练作业这种对象 | CRD<br/>控制器与 informer<br/>Operator | 一个 Operator 一个常驻进程<br/>几个控制器管同一个对象会打架 |
+| 二 | K8s 里没有训练作业这种对象 | CRD<br/>Controller 与 informer<br/>Operator | Operator 也要升级和监控<br/>几个控制器管同一个对象会打架 |
 | 三 | 一提交就开跑，没经过排队 | 准入链<br/>mutating / validating webhook<br/>CEL 写的准入策略 | webhook 在每个写请求的关键路径上 |
 | 四 | 4 个 Pod 只调上 3 个 | 调度框架的扩展点<br/>第二调度器与 `schedulerName`<br/>调度前的排队 | 两个调度器争同一批节点 |
 | 五 | 调度器数不出 GPU | 扩展资源<br/>device plugin<br/>DRA | 两套上报同一批设备会重复计数 |
 | 六 | 卡在 ContainerCreating | kubelet 与 CRI<br/>RuntimeClass、CDI<br/>CNI、CSI | 每个接口一个节点组件，版本要对齐 |
 | 七 | 每台节点都要有代理 | DaemonSet<br/>节点标签与污点 | 代理升级等于滚动重启 |
-| 八 | 回顾 | 全局图<br/>扩展点总表<br/>什么时候不该自己写扩展 | — |
+| 八 | 回顾 | 对象交接<br/>扩展点总表<br/>什么时候不该自己写扩展 | — |
 | 九 | 本文小结 | — | — |
 | 十 | 自测 | 5 道题 | — |
 
@@ -80,7 +73,7 @@ Table: 本文的章节安排
 
 **原因**：API server 认识的对象种类是一组固定的内置类型。新增一种对象，需要两样东西：让 API server 认识它（能存、能校验、`kubectl get` 能列出来），以及让某个程序看到它就去干活。
 
-**做法**：CRD（CustomResourceDefinition，自定义资源定义）解决第一样：注册一种新对象。控制器解决第二样：不停比对"对象里写的期望"和"集群的实际状态"，差什么就补什么。一组 CRD 加上处理它们的控制器，就是一个 Operator。
+**做法**：CRD（CustomResourceDefinition，自定义资源定义）解决第一样：注册一种新对象。控制器（Controller）解决第二样：不停比对"对象里写的期望"和"集群的实际状态"，差什么就补什么。把领域运维知识写成调和逻辑，就是 Operator 模式的一种常见用法。
 
 **例子**：装好 Kubeflow Trainer 之后，`kubectl get trainjobs` 就能用了。提交一个 `TrainJob`：
 
@@ -100,7 +93,7 @@ spec:
         nvidia.com/gpu: 8
 ```
 
-几秒钟后，集群里多出一个同名的 [JobSet](# "tip: Kubernetes SIG Apps 维护的一种对象：把几组 Job 当成一个整体来建、重启和删除，适合一个作业里有 master 和 worker 几种角色的情况。")，接着是它下面的 Job 和 4 个 Pod，每个 Pod 的环境变量里已经填好了 `torchrun` 需要的节点数和主节点地址。这些对象都是 Trainer 的控制器建出来的。
+Trainer Controller 创建 JobSet；JobSet Controller 为各组副本创建 Job；Job Controller 再创建 Pod，模板中已填好 `torchrun` 所需的节点数与主节点地址。按 `TrainJob → JobSet → Job → Pod` 查，哪一级对象不见了，就查负责创建它的 Controller。
 
 ### 1. CRD：让 API server 多认识一种对象
 
@@ -122,26 +115,29 @@ spec:
     served: true                   # API server 对外提供这个版本
     storage: true                  # etcd 里按这个版本存
     schema:
-      openAPIV3Schema: {}          # 字段的类型与约束，6000 多行
+      openAPIV3Schema:
+        type: object
+        properties:
+          spec:
+            type: object
+            properties:
+              trainer:
+                type: object
+                properties:
+                  numNodes:
+                    type: integer
     subresources:
       status: {}                   # status 单独更新，用户改 spec 不会覆盖它
 ```
 
-`kubectl apply` 这个 CRD 之后，API server 多出一组 URL（`/apis/trainer.kubeflow.org/v1alpha1/namespaces/<ns>/trainjobs`），按 schema 校验提交的对象，存进 etcd，`kubectl get` / `describe` / `delete` 都能用。
+示例只保留 `spec.trainer.numNodes`，不要用它替换官方 CRD。安装完整 CRD 后，API server 多出一组 URL（`/apis/trainer.kubeflow.org/v1alpha1/namespaces/<ns>/trainjobs`），按 schema 校验提交的对象，存进 etcd，`kubectl get` / `describe` / `delete` 都能用。
 
 **说明**：API server 对 CRD 只做存和校验。只装 CRD、不跑控制器，提交的 `TrainJob` 会一直躺在 etcd 里，不会有任何 Pod 出现。
 
-<details markdown="1"><summary>源码与字段：CRD</summary>
 
-- 类型定义在 Kubernetes v1.37.0 的 `staging/src/k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1/types.go`：`CustomResourceDefinitionSpec` 的 `Group`、`Names`、`Scope`、`Versions`、`Conversion`；每个版本是一个 `CustomResourceDefinitionVersion`，含 `Served`、`Storage`、`Schema`、`Subresources`、`AdditionalPrinterColumns`。
-- 一个 CRD 可以同时提供多个版本，但只有一个 `storage: true`；版本之间的转换由 `spec.conversion` 指定（不转换，或调一个 conversion webhook）。
-- Trainer 的 CRD 文件是 kubeflow/trainer v2.3.0 的 `manifests/base/crds/trainer.kubeflow.org_trainjobs.yaml`，由 controller-gen v0.18.0 从 `pkg/apis/trainer/v1alpha1/trainjob_types.go` 的 Go 类型生成。
+### 2. Controller：比对期望与实际，差什么补什么
 
-</details>
-
-### 2. 控制器：比对期望与实际，差什么补什么
-
-控制器是一个常驻进程。它不直接从 etcd 读数据，而是在本地维护一份对象的缓存，再用一个只存键的工作队列决定下一个处理谁：
+Controller 通常作为常驻进程中的控制循环运行。它不直接从 etcd 读数据，而是在本地维护一份对象的缓存，再用一个只存键的工作队列决定下一个处理谁：
 
 ![控制器读写的数据结构：informer 缓存、工作队列与 Reconcile](/img/in-post/kubernetes-extension-points-controller-loop.svg)
 
@@ -152,18 +148,12 @@ spec:
 - **Reconcile 读的是当前全貌，不是事件。**它不关心"刚才改了哪个字段"，只比较"spec 要什么"和"集群里有什么"。这叫水平触发（level-triggered）：漏掉一个事件也没关系，下一次 Reconcile 会补上。
 - **写操作都发给 API server。**创建 JobSet、更新 status 都走 API server；写进去的变化再经 Watch 回到缓存，触发下一轮 Reconcile，直到期望和实际一致。
 
-K8s 自己的 Deployment、Job、DaemonSet 也是这样实现的，它们的控制器打包在 kube-controller-manager 里。Operator 的控制器和它们没有本质区别，只是处理的对象换成了自定义类型。
+Deployment、Job、DaemonSet 的 Controller 通常打包在 kube-controller-manager 里。Operator 也用同样的调和机制，但处理的是安装驱动、升级服务等领域运维任务。
 
-<details markdown="1"><summary>源码与字段：informer、工作队列与 controller-runtime</summary>
-
-- informer 在 client-go（Kubernetes v1.37.0 的 `staging/src/k8s.io/client-go`）：`tools/cache/reflector.go` 的 `Reflector`（List + Watch）；`tools/cache/the_real_fifo.go` 的 `RealFIFO`（`items []Delta`，`InOrderInformers` 特性门 v1.36 GA 后固定使用它）；`tools/cache/thread_safe_store.go` 的 `threadSafeMap`（`items map[string]interface{}`）；`tools/cache/shared_informer.go` 把三者组装成 `SharedIndexInformer`，几个控制器可以共享一份缓存。
-- 工作队列：`util/workqueue/queue.go` 的 `Typed[T]`，字段 `queue`（处理顺序）、`dirty`（待处理集合，去重靠它）、`processing`（正在处理的集合，处理中的键再被加入时只进 `dirty`，处理完再回到 `queue`）；`rate_limiting_queue.go` 的 `TypedRateLimitingInterface` 提供 `AddRateLimited`，失败的键按指数退避重排。
-- 多数 Operator 不直接用 client-go，而是用 controller-runtime（GPU Operator v26.7.0、Kueue v0.19.4 都依赖 controller-runtime v0.24.1）：它把 informer、队列和 worker 封装好，开发者只写 `Reconcile(ctx, ctrl.Request) (ctrl.Result, error)`。本系列的几个入口：GPU Operator `controllers/clusterpolicy_controller.go` 的 `ClusterPolicyReconciler.Reconcile`；Trainer `pkg/controller/trainjob_controller.go` 的 `TrainJobReconciler.Reconcile`；KServe `pkg/controller/v1alpha2/llmisvc/controller.go` 的 `LLMISVCReconciler.Reconcile`。
-- Trainer 把 `TrainJob` 翻成 JobSet 的逻辑在 `pkg/runtime/framework/plugins/jobset`。
-
-</details>
 
 ### 3. Operator：本系列里的几个
+
+**Operator 是一种实现模式，不是 Kubernetes 对象类型。** 看一个组件是不是按 Operator 模式工作，要看它是否监听并调和 API 对象，把安装、配置、升级、恢复等领域运维动作自动化；看名字里有没有 Operator、装没装 CRD，都不能单独下结论。比如 `ClusterPolicy` 是 CRD 定义的对象；NVIDIA GPU Operator 是按它调和驱动和设备插件的程序。Kubeflow Trainer 和 KServe 没有 Operator 后缀，也各有调和领域对象的 Controller；Kueue 在表里列出的是队列与准入的 Controller，重点是它具体调和什么。
 
 | Operator | 它注册的对象 | 控制器做什么 | 在哪篇展开 |
 |---|---|---|---|
@@ -181,16 +171,16 @@ Table: 本系列用到的 Operator
 |---|---|---|
 | `kubectl apply` 报 `no matches for kind "TrainJob"` | CRD 没装 | `kubectl get crd \| grep trainer`<br/>装 Operator 的 Helm chart（它会先装 CRD） |
 | 对象建好了，但没有 JobSet、没有 Pod | 控制器没在跑，或没有创建这些对象的权限 | 看对象的 `status.conditions`<br/>看控制器 Pod 的日志<br/>查它的 ClusterRole |
-| 对象删不掉，一直 `Terminating` | `metadata.finalizers` 里还有控制器没清的项：控制器要先做完清理再放行 | 看 `metadata.finalizers`<br/>先把控制器恢复，它会自己清 |
+| 删除卡在自定义清理步骤 | 对应的 Controller 没完成清理 | 看 Controller 日志；finalizer 的删除语义见[《读本系列需要的 Kubernetes 最小集》](/kubernetes-native-baseline-for-ai-workloads.html) |
 
 Table: CRD 与控制器的常见问题
 
 这个机制带来两个新问题：
 
-- **一个 Operator 就是一个常驻进程加一组 CRD。**它要升级、要监控，CRD 的 schema 改动要兼容旧对象。装五个 Operator，就是五个要运维的系统。
+- **Operator 也要运维。**部署的 Controller 要升级和监控；如果它带 CRD，schema 改动还要兼容已存对象。
 - **几个控制器管同一个对象会打架。**Kueue 和 Job 控制器都会改 Job 的 `suspend`；一个 Pod 被两个控制器当成"自己的"，会被反复改写。K8s 的约定是 `metadata.ownerReferences` 标明谁建的、Job 的 `spec.managedBy` 标明谁管，Kueue 的 webhook 在需要时也会填这个字段。
 
-**小结**：CRD 让 API server 多认识一种对象，控制器让这种对象真的起作用，两者合起来就是 Operator。本系列里几乎每个组件都是这个形状。
+**小结**：CRD 让 API server 多认识一种对象，控制器让这种对象真的起作用，把领域运维动作写进 Controller 的调和逻辑，就是 Operator 模式。
 
 ## 三、一提交就开跑：准入 webhook 与准入策略
 
@@ -235,14 +225,6 @@ flowchart TB
 
 一个 webhook 里既改又拦是可以的：mutating webhook 除了返回改写，也可以直接拒绝请求。细节在[《GPU 共享与切分》](/gpu-sharing-and-partitioning-mig-mps-hami.html)。
 
-<details markdown="1"><summary>源码与字段：准入</summary>
-
-- 类型在 Kubernetes v1.37.0 的 `staging/src/k8s.io/api/admissionregistration/v1/types.go`：`MutatingWebhookConfiguration` / `ValidatingWebhookConfiguration`，每个 webhook 的字段有 `rules`（API 组、版本、资源、操作）、`clientConfig`（Service 或 URL，加 CA）、`failurePolicy`（`Fail` / `Ignore`）、`namespaceSelector`、`objectSelector`、`timeoutSeconds`、`reinvocationPolicy`（mutating 才有：后面的 webhook 改过对象后要不要再调一次）；`ValidatingAdmissionPolicy` 与 `ValidatingAdmissionPolicyBinding`。
-- `MutatingAdmissionPolicy` 的特性门在 `pkg/features/kube_features.go`：v1.32 Alpha、v1.34 Beta、v1.36 GA 且默认开启。
-- Kueue v0.19.4：`pkg/controller/jobframework/base_webhook.go` 的 `BaseWebhook.Default` 依次调 `ApplyDefaultLocalQueueWithManagedJobsNamespaceSelector`、`ApplyDefaultForSuspend`（`pkg/controller/jobframework/defaults.go`，作业应由 Kueue 管时把它挂起）、`ApplyDefaultForManagedBy`；队列标签是 `pkg/controller/constants/constants.go` 的 `QueueLabel = "kueue.x-k8s.io/queue-name"`。
-- HAMi v2.10.0：`pkg/scheduler/webhook.go` 的 `webhook.Handle`：逐个容器调各设备的 `MutateAdmission`，有 HAMi 资源时设 `pod.Spec.SchedulerName = config.SchedulerName`，特权容器返回 `admission.Denied`，`fitResourceQuota` 不通过也拒绝。
-
-</details>
 
 ### 3. 怎么查、怎么修，以及副作用
 
@@ -273,7 +255,7 @@ Table: 准入的常见问题
 2. 另起一个调度器：Pod 用 `spec.schedulerName` 指定由谁来调；
 3. 在调度器前面排队：作业凑齐资源之前不建 Pod（第三章的 Kueue），Pod 出来以后仍由默认调度器放置。
 
-**例子**：用 Volcano 时，作业的 4 个 Pod 都写 `schedulerName: volcano`，并通过注解属于同一个 PodGroup（`minMember: 4`）。Volcano 只有在 4 个 Pod 都放得下时，才一起绑定。
+**例子**：用 Volcano 时，作业的 4 个 Pod 都写 `schedulerName: volcano`，并通过注解属于同一个 PodGroup（`minMember: 4`）。Volcano 要满足 PodGroup 的成组条件才放行；Pod 的 API 绑定不是一次原子事务。
 
 ### 1. 调度框架：一个 Pod 经过的扩展点
 
@@ -302,16 +284,9 @@ flowchart TB
 **说明**：
 
 - **每一步都是一个接口。**插件实现某个接口，就在那一步被调用；内置的 `NodeResourcesFit`、`DynamicResources` 也是这样挂上去的。
-- **Permit 是"一组一起上"的入口。**插件在 Permit 让 Pod 等着，等同组的 Pod 都通过了再一起放行，超时则全部退回。v1.37 内置的 `GangScheduling` 插件就挂在 PreEnqueue 和 Permit 上，但它属于 Workload-Aware Scheduling，在 v1.37 是 Beta、默认关闭（`GenericWorkload` 特性门），生产集群仍靠下面两条路（[《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)）。
+- **Permit 是"一组一起上"的入口。**插件在 Permit 让 Pod 等着，达到成组条件才放行，超时则全部退回。v1.37 内置的 `GangScheduling` 插件就挂在 PreEnqueue 和 Permit 上，但它属于 Workload-Aware Scheduling，在 v1.37 是 Beta、默认关闭（`GenericWorkload` 特性门），生产集群仍靠下面两条路（[《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)）。
 - **加插件要重新编译 kube-scheduler。**插件是 Go 代码，编进调度器的二进制；能调的只有已编进去的插件的开关和参数（`KubeSchedulerConfiguration`）。
 
-<details markdown="1"><summary>源码与字段：调度框架</summary>
-
-- 插件接口在 Kubernetes v1.37.0 的 `staging/src/k8s.io/kube-scheduler/framework/interface.go`：`PreEnqueuePlugin`、`QueueSortPlugin`、`PreFilterPlugin`、`FilterPlugin`、`PostFilterPlugin`、`PreScorePlugin`、`ScorePlugin`、`ReservePlugin`、`PermitPlugin`、`PreBindPlugin`、`BindPlugin`、`PostBindPlugin`；给一组 Pod 用的 `PodGroupPostFilterPlugin`、`PlacementGeneratePlugin`、`PlacementScorePlugin` 属于 Workload-Aware Scheduling。
-- 配置在 `staging/src/k8s.io/kube-scheduler/config/v1/types.go`：`KubeSchedulerConfiguration.Profiles[]`，每个 profile 有自己的 `SchedulerName` 和 `Plugins`（每个扩展点一个 `PluginSet`，含 `Enabled` / `Disabled`）。一个 kube-scheduler 进程可以带几个 profile，以不同的 `schedulerName` 对外。
-- 内置插件在 `pkg/scheduler/framework/plugins/`：`noderesources`（`Fit`）、`dynamicresources`、`defaultpreemption`、`schedulinggates`（`SchedulingGates.PreEnqueue`：Pod 的 `spec.schedulingGates` 非空就不进队列）、`gangscheduling`（`GangScheduling.PreEnqueue` / `Permit`）。
-
-</details>
 
 ### 2. 三条路的对比
 
@@ -329,7 +304,7 @@ Table: 改变调度行为的三条路
 |---|---|---|
 | Pod Pending，事件是 `0/4 nodes are available: …` | Filter 阶段所有节点都被否决 | 读事件里每类原因各占几个节点，逐类排除 |
 | Pod 一直 Pending，事件里没有任何调度器的消息 | `schedulerName` 指向的调度器没在跑 | `kubectl get pod -o jsonpath='{.spec.schedulerName}'`，再看那个调度器的 Pod |
-| 一个作业的 Pod 部分 Running、部分 Pending | 逐 Pod 调度，没有成组语义 | 换 Volcano 或 Kueue（[《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)） |
+| 一个作业的 Pod 部分 Running、部分 Pending | 逐 Pod 调度，没有成组语义 | 检查 PodGroup 与 Volcano；仅打开 Kueue 配额准入不提供成组落位，需另配成组调度或拓扑能力（[《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)） |
 
 Table: 调度的常见问题
 
@@ -367,24 +342,17 @@ device plugin 和 kubelet 之间是一个 gRPC 接口：插件启动后调 kubel
 
 **说明**：扩展资源只能是整数，而且不能超卖，`requests` 必须等于 `limits`。CPU 是原生资源，可以写 `500m`（半核）；GPU 走扩展资源，没有"半张卡"。要切分 GPU，得让插件把一张卡报成几个设备，或者换成 DRA（[《GPU 共享与切分》](/gpu-sharing-and-partitioning-mig-mps-hami.html)）。
 
-<details markdown="1"><summary>源码与字段：扩展资源、device plugin 与 DRA</summary>
-
-- 节点资源在 `staging/src/k8s.io/api/core/v1/types.go` 的 `NodeStatus.Capacity` / `Allocatable`（`ResourceList`，键是资源名）；调度器侧的判断在 `pkg/scheduler/framework/plugins/noderesources/fit.go` 的 `Fit.Filter`。
-- device plugin 接口：`staging/src/k8s.io/kubelet/pkg/apis/deviceplugin/v1beta1/api.proto` 的 `service Registration`（`Register`）与 `service DevicePlugin`（`GetDevicePluginOptions`、`ListAndWatch`、`GetPreferredAllocation`、`Allocate`、`PreStartContainer`）；kubelet 侧 `pkg/kubelet/cm/devicemanager/manager.go` 的 `ManagerImpl`。
-- DRA：对象在 `staging/src/k8s.io/api/resource/v1/types.go`；调度器插件 `pkg/scheduler/framework/plugins/dynamicresources`；kubelet 侧 `pkg/kubelet/cm/dra/manager.go`，与驱动之间是 `staging/src/k8s.io/kubelet/pkg/apis/dra/v1/api.proto` 的 `NodePrepareResources` / `NodeUnprepareResources`。
-
-</details>
 
 ### 2. 怎么查、怎么修，以及副作用
 
 | 现象 | 原因 | 怎么查、怎么修 |
 |---|---|---|
-| `Insufficient nvidia.com/gpu` | 节点上没有插件上报，或已被占满 | `kubectl describe node` 看 `Capacity` 与 `Allocatable`<br/>装 device plugin（或 GPU Operator） |
+| `Insufficient nvidia.com/gpu` | 节点未上报足量 GPU，或已分配给其他 Pod | `kubectl describe node` 对照 `Allocatable` 与 `Allocated resources`；未上报才查 device plugin |
 | 节点上有 `nvidia.com/gpu`，Pod 也调度了，容器里却看不到卡 | 分配成功、注入失败 | 看第六章：CDI、RuntimeClass、Container Toolkit |
 
 Table: 扩展资源的常见问题
 
-这个机制带来的新问题：**两套上报同一批设备会重复计数。**同一台节点上既跑 NVIDIA 的 device plugin、又跑 HAMi 的插件，或者既有 device plugin、又有 DRA 驱动，同一张卡会被算两次，调度器以为有 16 张。一类设备只交给一个插件上报。
+**同一物理设备不要交给两套独立分配路径。** device plugin 以节点扩展资源报告数量，DRA 驱动以 ResourceSlice 报告可选设备。两条路径若都认为同一张卡可用，可能重复分给两个 Pod；这不等于节点的 `allocatable` 必然从 8 变成 16。
 
 **小结**：调度器只认节点状态里写着的资源。device plugin 让 kubelet 帮你数、帮你分；DRA 把属性也交给调度器，让它按条件挑设备。
 
@@ -409,30 +377,24 @@ Table: 扩展资源的常见问题
 %%{init: {"flowchart": {"wrappingWidth": 420}}}%%
 %% 图：kubelet 建一个 Pod 的步骤，以及每一步交给哪个接口
 flowchart TB
-    A["<b>准入与资源准备</b><br/>• device plugin：Allocate 拿注入指令<br/>• DRA：NodePrepareResources 拿 CDI 设备名"]
+    A["<b>Pod 准入</b><br/>• device plugin 路径：由 Device Manager 分配设备"]
     B["<b>挂卷（CSI）</b><br/>• kubelet 调 CSI 节点插件<br/>• NodeStageVolume / NodePublishVolume"]
+    R["<b>准备 DRA 设备（如果有 Claim）</b><br/>• NodePrepareResources 返回 CDI 设备名"]
     C["<b>建沙箱（CRI：RunPodSandbox）</b><br/>• containerd 建网络命名空间<br/>• 调 CNI 插件配网卡：Multus 接第二张网卡"]
-    D["<b>拉镜像（CRI：PullImage）</b><br/>• 镜像不在本地时才拉"]
+    D["<b>拉镜像（CRI：PullImage）</b><br/>• IfNotPresent：本地没有才拉"]
     E["<b>建容器（CRI：CreateContainer）</b><br/>• 带上挂载、环境变量、CDI 设备名<br/>• RuntimeClass 决定用哪个底层运行时"]
     F["<b>启动容器（CRI：StartContainer）</b>"]
-    A --> B --> C --> D --> E --> F
+    A --> B --> R --> C --> D --> E --> F
     classDef ext fill:#fff8e1,stroke:#f9a825;
-    class A,B,C,E ext;
+    class A,B,R,C,E ext;
 ```
 
 **说明**：
 
 - **网络在沙箱里配，不在容器里配。**一个 Pod 的几个容器共享一个沙箱（一个网络命名空间），所以 CNI 只在建沙箱时调一次；CNI 由 containerd 调用，kubelet 并不直接接触网络插件。
-- **设备在建容器时进去。**注入指令（环境变量、CDI 设备名）在第一步就拿到了，随 `CreateContainer` 请求交给 containerd。
+- **设备在建容器时进去。**挂卷就绪后，[kubelet 的容器运行时 `SyncPod`](https://github.com/kubernetes/kubernetes/blob/v1.37.0/pkg/kubelet/kuberuntime/kuberuntime_manager.go) 在建沙箱前准备 DRA 设备；device plugin 路径不是这里的同一个 RPC。设备的注入配置最终随 `CreateContainer` 交给 containerd。
 - **RuntimeClass 选底层运行时。**Pod 写 `runtimeClassName: nvidia`，containerd 就用名为 `nvidia` 的运行时配置，通常指向 NVIDIA 的容器运行时包装器；走 CDI 时不再需要它（[《容器里的 GPU》](/gpu-in-containers-driver-cuda-device-plugin.html)的[「容器起不来」](/gpu-in-containers-driver-cuda-device-plugin.html#四容器起不来四层栈与-container-toolkit)一章）。
 
-<details markdown="1"><summary>源码与字段：CRI、RuntimeClass 与插件注册</summary>
-
-- CRI 在 Kubernetes v1.37.0 的 `staging/src/k8s.io/cri-api/pkg/apis/runtime/v1/api.proto`：`service RuntimeService`（`RunPodSandbox`、`CreateContainer`、`StartContainer` 等）与 `service ImageService`（`PullImage` 等）；`ContainerConfig` 里的 `CDI_devices` 字段（`message CDIDevice`）就是 CDI 设备名的去处。
-- RuntimeClass 在 `staging/src/k8s.io/api/node/v1/types.go`：`RuntimeClass.Handler` 是 containerd 配置里运行时的名字；`Overhead`、`Scheduling` 可以给这类 Pod 加额外开销和节点选择。
-- 节点插件向 kubelet 报到有两种方式：device plugin 调 `/var/lib/kubelet/device-plugins/kubelet.sock` 的 `Register`；DRA 驱动和 CSI 节点插件把自己的 socket 放进 `/var/lib/kubelet/plugins_registry/`，由 kubelet 的插件管理器（`pkg/kubelet/pluginmanager/pluginwatcher`）发现。CNI 不向 kubelet 报到：containerd 读 `/etc/cni/net.d/` 下的配置和 `/opt/cni/bin/` 下的可执行文件。
-
-</details>
 
 ### 2. 怎么查、怎么修，以及副作用
 
@@ -483,35 +445,24 @@ Table: 节点代理的常见问题
 
 ## 八、回顾：一个 TrainJob 从提交到容器跑起来
 
-### 1. 全局图
+### 1. 对象交接
 
-把开篇那个 4 节点作业从头走一遍，每一站的扩展点和接管它的组件：
+| 接手方 | 读什么 | 写什么；谁接手 |
+|---|---|---|
+| API server 与准入 webhook | 提交的 TrainJob | 按 CRD 校验并存储 TrainJob；启用 Kueue 时 webhook 先暂停作业 |
+| Kueue Controller | TrainJob 与队列配额 | 更新 Workload 的准入状态、解除暂停；Trainer 接手，尚未分配节点 |
+| Trainer Controller | TrainJob 与 Runtime | 创建 JobSet；JobSet Controller 接手 |
+| JobSet Controller → Job Controller | JobSet → Job | 创建 Job → Pod；调度器接手未绑定的 Pod |
+| Scheduler | Pod、Node；DRA 路径另看 Claim 与设备 | 绑定 Pod 到节点；该节点的 kubelet 接手 |
+| kubelet → containerd | 已绑定 Pod 的卷、设备与容器配置 | 准备卷和设备、启动沙箱与容器；kubelet 回写 Pod 状态 |
 
-```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
-%% 图：一个 TrainJob 从提交到容器运行经过的扩展点，以及本系列接管每个扩展点的组件
-flowchart TB
-    U["<b>kubectl apply TrainJob</b>"] --> API
-    subgraph API["API server"]
-        AD["<b>准入</b><br/>• Kueue 的 webhook 把 suspend 设为 true（第三章）"]
-        ST["<b>存储</b><br/>• TrainJob 的 CRD 让它能被存下（第二章）"]
-        AD --> ST
-    end
-    API --> CT["<b>控制器</b><br/>• Kueue：配额够了，改回 suspend: false<br/>• Trainer：TrainJob → JobSet → Job → 4 个 Pod（第二章）"]
-    CT --> SCH["<b>调度器</b><br/>• NodeResourcesFit 按 nvidia.com/gpu 做减法<br/>• 或 DynamicResources 按属性选卡（第四、五章）"]
-    SCH --> KL["<b>kubelet（每台节点）</b><br/>• device plugin 的 Allocate 或 DRA 的 NodePrepareResources<br/>• CSI 挂 checkpoint 卷（第五、六章）"]
-    KL --> CR["<b>containerd</b><br/>• CNI：Multus 接 RDMA 网卡<br/>• CDI：8 张卡和驱动库进容器（第六章）"]
-    CR --> RUN["<b>torchrun 开始训练</b>"]
-    DS["<b>DaemonSet（第七章）</b><br/>• device plugin、DRA 节点插件<br/>• CSI 节点插件、CNI、Toolkit"] -.->|"部署在每台节点上"| KL
-    classDef ext fill:#fff8e1,stroke:#f9a825;
-    class AD,ST,CT,SCH,KL,CR,DS ext;
-```
+Table: TrainJob 的对象交接：谁读、谁写、谁接手
 
 ### 2. 扩展点总表
 
 | 扩展点 | 在哪一站 | 解决什么 | 本系列的例子 | 在哪篇展开 |
 |---|---|---|---|---|
-| CRD + 控制器（Operator） | API server + 常驻进程 | 新的对象类型及其行为 | TrainJob、ClusterPolicy、LLMInferenceService | [《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)<br/>[《容器里的 GPU》](/gpu-in-containers-driver-cuda-device-plugin.html)<br/>[《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html) |
+| CRD + Controller | API server + 常驻进程 | 新的对象类型及其行为 | TrainJob、ClusterPolicy、LLMInferenceService | [《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)<br/>[《容器里的 GPU》](/gpu-in-containers-driver-cuda-device-plugin.html)<br/>[《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html) |
 | 准入 webhook / 准入策略 | API server | 写进去之前改写或拒绝 | Kueue 挂起作业<br/>HAMi 改调度器、拒绝特权容器 | [《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)<br/>[《GPU 共享与切分》](/gpu-sharing-and-partitioning-mig-mps-hami.html) |
 | 调度器插件 / 第二调度器 | 调度器 | 成组调度、拓扑、按属性选设备 | Volcano、DynamicResources | [《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html) |
 | device plugin / DRA | kubelet | 让调度器数得出设备、按设备分配 | NVIDIA device plugin、RDMA device plugin、NVIDIA DRA 驱动 | [《容器里的 GPU》](/gpu-in-containers-driver-cuda-device-plugin.html)<br/>[《RDMA 进容器》](/rdma-networking-in-containers.html) |
@@ -533,13 +484,13 @@ Table: Kubernetes 扩展点与本系列的对应
 
 - **六站与六个扩展点**
   - API server：CRD 注册新对象；准入 webhook / 准入策略在写入前改写或拒绝
-  - 控制器：informer 缓存 + 只存键的工作队列 + 水平触发的 Reconcile；CRD 加控制器就是 Operator
+  - Controller：informer 缓存、只存键的工作队列，以及比较期望与实际的 Reconcile；Operator 用它自动执行领域运维。
   - 调度器：每一步都是插件接口；也可以用 `schedulerName` 换调度器，或在调度前排队
   - kubelet：扩展资源只是一个整数；device plugin 让 kubelet 帮着数和分，DRA 把属性交给调度器
   - containerd：CRI 建沙箱和容器，CNI 配网卡，CDI 放设备；CSI 由 kubelet 调用挂卷
   - 每台节点：DaemonSet + 节点标签 + 污点部署节点代理
 - **本系列的例子**
-  - Operator：GPU Operator、Kubeflow Trainer、Kueue、Network Operator、KServe
+  - 调和领域对象的组件：GPU Operator、Kubeflow Trainer、Kueue、Network Operator、KServe
   - webhook：Kueue 挂起作业，HAMi 改调度器
   - 调度：Volcano 换调度器，Kueue 调度前排队，DynamicResources 是内置插件
 - **副作用**
@@ -588,10 +539,10 @@ Table: Kubernetes 扩展点与本系列的对应
 
    </details>
 
-[^q0]: 依次经过六处：API server 的 CRD（`TrainJob` 能被存下）和准入 webhook（Kueue 把 `suspend` 设为 `true`）；控制器（Kueue 配额够时放行，Trainer 把 `TrainJob` 翻成 JobSet、Job 和 4 个 Pod）；调度器（`NodeResourcesFit` 按 `nvidia.com/gpu` 做减法，或 Volcano 一次放下 4 个 Pod，或 `DynamicResources` 按属性选卡）；kubelet（device plugin 的 `Allocate` 或 DRA 的 `NodePrepareResources` 拿到注入指令，CSI 挂卷）；containerd（CNI 由 Multus 接上 RDMA 网卡，CDI 把卡和驱动库放进容器）；再加上让节点组件出现在每台节点上的 DaemonSet。详见[第八章](#八回顾一个-trainjob-从提交到容器跑起来)。
-[^q1]: 注册一个 CRD，API server 就能存、校验、列出 `TrainJob`；再跑一个控制器，从 informer 缓存里读它的 spec，建出 JobSet 和 Pod，写回 status。两者合起来就是 Operator，Kubeflow Trainer 就是这样做的。详见[第二章](#二k8s-里没有训练作业crd-与控制器)。
+[^q0]: 依次经过六处：API server 的 CRD（`TrainJob` 能被存下）和准入 webhook（Kueue 把 `suspend` 设为 `true`）；控制器（Kueue 配额够时放行，Trainer 写 JobSet，随后 JobSet Controller 建 Job、Job Controller 建 Pod）；调度器（`NodeResourcesFit` 按 `nvidia.com/gpu` 做减法，或 Volcano 满足成组条件后才放行，或 `DynamicResources` 按属性选卡）；kubelet（device plugin 的 `Allocate` 或 DRA 的 `NodePrepareResources` 拿到注入指令，CSI 挂卷）；containerd（CNI 由 Multus 接上 RDMA 网卡，CDI 把卡和驱动库放进容器）；再加上让节点组件出现在每台节点上的 DaemonSet。详见[第八章](#八回顾一个-trainjob-从提交到容器跑起来)。
+[^q1]: 注册一个 CRD，API server 就能存、校验、列出 `TrainJob`；再跑一个控制器，从 informer 缓存里读它的 spec，建出 JobSet、写回 status；JobSet 和 Job 各由自己的 Controller 处理。Kubeflow Trainer 用这条控制链管理训练作业。详见[第二章](#二k8s-里没有训练作业crd-与控制器)。
 [^q2]: 用准入：API server 在写 etcd 之前先跑变更准入、再跑校验准入，外部逻辑以 webhook 或 CEL 准入策略接入。Kueue 的 mutating webhook 把作业的 `suspend` 设为 `true`，配额够了再放行；HAMi 的 webhook 改 Pod 的 `schedulerName`，并拒绝特权容器。详见[第三章](#三一提交就开跑准入-webhook-与准入策略)。
-[^q3]: 三条路：在 kube-scheduler 里加插件，在 Permit 让一组 Pod 等齐再放行（v1.37 内置的 `GangScheduling` 默认关闭）；换一个调度器，Pod 写 `schedulerName: volcano`，Volcano 按 PodGroup 的 `minMember` 一起绑定；或在调度器前面排队，Kueue 在配额够之前不让作业建 Pod。详见[第四章](#四4-个-pod-只调上-3-个调度框架与第二调度器)。
+[^q3]: 三条路：在 kube-scheduler 里加插件，在 Permit 让一组 Pod 等齐再放行（v1.37 内置的 `GangScheduling` 默认关闭）；换一个调度器，Pod 写 `schedulerName: volcano`，Volcano 按 PodGroup 的 `minMember` 等到成组条件满足才放行；或在调度器前面排队，Kueue 在配额够之前不让作业建 Pod，但配额准入不保证 Pod 落位。详见[第四章](#四4-个-pod-只调上-3-个调度框架与第二调度器)。
 [^q4]: GPU 不是 kubelet 自己数得出来的资源，只能作为扩展资源（名字 + 整数）出现在节点的 `capacity` / `allocatable` 里。device plugin 向 kubelet 报告设备列表，kubelet 替它上报数量、按设备 ID 分配；DRA 让插件把每个设备的属性发布成 `ResourceSlice`，调度器按条件挑设备。详见[第五章](#五调度器数不出-gpu扩展资源device-plugin-与-dra)。
 [^q5]: kubelet 依次调用几个接口：CSI 节点插件挂卷；CRI 的 `RunPodSandbox` 建沙箱，containerd 在这里调 CNI 插件（Multus 接第二张网卡）；`PullImage` 拉镜像；`CreateContainer` 带上 device plugin 或 DRA 给出的注入指令，containerd 经 CDI 把 GPU 设备文件和驱动库放进容器。详见[第六章](#六卡在-containercreatingkubeletcri-与-cnicsicdi)。
 [^q6]: 用 DaemonSet 让每台选中的节点各跑一个代理 Pod，用节点标签（如 NFD 打的 `pci-10de.present`、GPU Operator 打的 `nvidia.com/gpu.deploy.*`）选节点，用污点与容忍把无关负载挡在 GPU 节点之外。详见[第七章](#七每台节点都要有代理daemonset节点标签与污点)。

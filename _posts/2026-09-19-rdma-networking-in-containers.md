@@ -1,7 +1,7 @@
 ---
 layout: post
 series: ai-platform-engineering
-title: "AI 平台工程（05）：RDMA 进容器——第二张网卡、设备注入与 NCCL 验证"
+title: "AI 平台工程（06）：RDMA 进容器——第二张网卡、设备注入与 NCCL 验证"
 subtitle: "RDMA in Containers: The Second NIC, Device Injection and Verifying NCCL's Path"
 tags: [Kubernetes, GPU, RDMA, AI, AI-Infra]
 catalog: true

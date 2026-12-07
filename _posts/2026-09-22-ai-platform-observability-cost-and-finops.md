@@ -1,7 +1,7 @@
 ---
 layout: post
 series: ai-platform-engineering
-title: "AI 平台工程（09）：可观测、成本与 FinOps"
+title: "AI 平台工程（10）：可观测、成本与 FinOps"
 subtitle: "Observability, Cost and FinOps: from DCGM to the Token Bill"
 tags: [Kubernetes, GPU, Observability, FinOps, AI, AI-Infra]
 catalog: true

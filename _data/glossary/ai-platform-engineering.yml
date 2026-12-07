@@ -1,4 +1,14 @@
 ---
+- term: NAD
+  full: NetworkAttachmentDefinition
+  zh: 附加网络定义
+  say: N-A-D
+  desc: Multus 用它确定要给 Pod 接入的附加网络
+- term: RBAC
+  full: Role-Based Access Control
+  zh: 基于角色的访问控制
+  say: R-B-A-C
+  desc: 通过角色和绑定规定一个身份可以对哪些 API 对象执行哪些操作
 - term: TTFT
   full: time to first token
   zh: 首 token 时延
