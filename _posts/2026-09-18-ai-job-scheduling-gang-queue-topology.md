@@ -63,10 +63,10 @@ kube-scheduler 的调度单元是 Pod。它从队列里取出一个 Pod，跑一
 
 | 机制 | 在一个训练作业上做什么 | 改的字段 | 详见 |
 |---|---|---|---|
-| 控制器 | Trainer 把 `TrainJob` 翻成 JobSet（把几组 Job 当成一个整体来建、重启和删除的对象），JobSet 控制器建 Job，Job 控制器建 Pod | 新建的 Pod 的 `spec.nodeName` 为空 | [「K8s 里没有训练作业：CRD 与控制器」](/kubernetes-extension-points-controllers-scheduler-kubelet.html#二k8s-里没有训练作业crd-与控制器) |
-| 准入 webhook | Kueue 在作业写进 etcd 之前把它挂起；控制器看到挂起就不建下游的 JobSet、Job 和 Pod | 作业的 `spec.suspend: true` | [「一提交就开跑：准入 webhook 与准入策略」](/kubernetes-extension-points-controllers-scheduler-kubelet.html#三一提交就开跑准入-webhook-与准入策略) |
-| 调度器 | 只处理 `spec.schedulerName` 指向自己、`nodeName` 还空着的 Pod；选好节点后在 Bind 一步把节点名写进去，这一步就是"绑定" | Pod 的 `spec.schedulerName`<br/>Pod 的 `spec.nodeName` | [「4 个 Pod 只调上 3 个：调度框架与第二调度器」](/kubernetes-extension-points-controllers-scheduler-kubelet.html#四4-个-pod-只调上-3-个调度框架与第二调度器) |
-| kubelet | 每台节点上的 kubelet 只管 `nodeName` 是本机的 Pod：看到一个就分 GPU、挂卷、建容器 | Pod 的 `status.phase` 从 `Pending` 到 `Running` | [「卡在 ContainerCreating：kubelet、CRI 与 CNI、CSI、CDI」](/kubernetes-extension-points-controllers-scheduler-kubelet.html#六卡在-containercreatingkubeletcri-与-cnicsicdi) |
+| 控制器 | Trainer 把 `TrainJob` 翻成 JobSet（把几组 Job 当成一个整体来建、重启和删除的对象），JobSet 控制器建 Job，Job 控制器建 Pod | 新建的 Pod 的 `spec.nodeName` 为空 | [「K8s 里没有训练作业：CRD 与控制器」](/kubernetes-extension-points-controllers-scheduler-kubelet.html#三api-扩展crdcontroller-与-operator) |
+| 准入 webhook | Kueue 在作业写进 etcd 之前把它挂起；控制器看到挂起就不建下游的 JobSet、Job 和 Pod | 作业的 `spec.suspend: true` | [「一提交就开跑：准入 webhook 与准入策略」](/kubernetes-extension-points-controllers-scheduler-kubelet.html#四准入在对象存进去之前改写或拒绝) |
+| 调度器 | 只处理 `spec.schedulerName` 指向自己、`nodeName` 还空着的 Pod；选好节点后在 Bind 一步把节点名写进去，这一步就是"绑定" | Pod 的 `spec.schedulerName`<br/>Pod 的 `spec.nodeName` | [「4 个 Pod 只调上 3 个：调度框架与第二调度器」](/kubernetes-extension-points-controllers-scheduler-kubelet.html#五调度器调度框架第二调度器与调度前排队) |
+| kubelet | 每台节点上的 kubelet 只管 `nodeName` 是本机的 Pod：看到一个就分 GPU、挂卷、建容器 | Pod 的 `status.phase` 从 `Pending` 到 `Running` | [「卡在 ContainerCreating：kubelet、CRI 与 CNI、CSI、CDI」](/kubernetes-extension-points-controllers-scheduler-kubelet.html#七kubelet-与节点接口cricnicsicdi) |
 
 Table: 调度这一层用到的四个 K8s 机制
 
