@@ -80,6 +80,25 @@ flowchart LR
 
 <!-- v -->
 
+## 00 · Ray on Kubernetes：大房东与二房东
+
+**Kubernetes 放 Pod，Ray 在 Pod 里放函数和模型进程。**
+{: .concl}
+
+| | Spark on K8s | Flink on K8s | Ray on K8s |
+|---|---|---|---|
+| 向 K8s 要什么 | Executor Pod | TaskManager Pod | Head Pod 与 Worker Pod |
+| 拿到后自己排什么 | task 排进 core | subtask 排进 slot | Task、Actor 排进 CPU、GPU |
+| 调度对象 | 同构的数据处理 task | 提交前定好的拓扑 | 任意 Python 函数与常驻模型进程 |
+
+Table: 三种框架与 Kubernetes 的搭配
+
+<aside class="notes" markdown="1">
+例子：两台 8 卡机器跑 GRPO。Kubernetes 只放 3 个 Pod：Head（num-cpus=0）和两个 8 卡 Worker Pod，之后不再过问。Ray 在里面放 8 个 vLLM Actor、8 个训练 Actor，每个 Actor 只看得见自己那张卡；每轮再借空闲 CPU Worker 跑几十个打分 Task。全交给 Kubernetes 不行：每次调用起一个容器以秒计，容器之间传不了内存对象，也管不到 Pod 里哪个进程用哪张卡。整组调度两层都要：Volcano、Kueue 让一个 Ray 集群的 Pod 整组起来，placement group 让集群里的一组 Actor 整组占到资源。
+</aside>
+
+<!-- v -->
+
 ## 00 · 一个 Ray 程序的运行视图
 
 **Driver 只传引用，数据在 Worker 之间流动。**

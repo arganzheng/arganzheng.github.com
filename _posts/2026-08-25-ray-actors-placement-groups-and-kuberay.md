@@ -20,10 +20,10 @@ Ray 源码以 [ray-2.55.0](https://github.com/ray-project/ray/tree/ray-2.55.0) �
 
 | 章 | 主题 | 用在哪里 |
 |---|---|---|
-| 二 | Ray 的定位与选型 | 分清集群平台、Ray Core、Ray 上层库与外部框架各管什么；判断需要调度的是整个作业，还是程序里的调用 |
+| 二 | Ray 的定位与选型 | 用一个两台 8 卡机器的 RL 例子看 Kubernetes 和 Ray 各放什么；分清 Ray Core、Ray 上层库与外部框架；判断需要调度的是整个作业，还是程序里的调用 |
 | 三 | 编程模型 | Driver、Task、Actor 与 ObjectRef；一个示例程序的运行视图；按完成顺序处理结果 |
-| 四 | 架构与对象 | 每台节点上有哪些进程；对象的字节放在哪、谁负责回收 |
-| 五 | 资源调度 | Ray 与 Kubernetes 的两级调度；单个调用怎样选节点；整组预留；对照 vLLM 和 verl |
+| 四 | 架构与对象 | Head 节点与 Worker 节点；每台节点上有哪些进程；对象的字节放在哪、谁负责回收 |
+| 五 | 资源调度 | Ray 与 Kubernetes 的两级调度；单个调用怎样选节点；整组预留，以及它和 Volcano、Kueue 的分工；对照 vLLM 和 verl |
 | 六 | 故障恢复 | 区分重试、重建 Actor、重建对象与恢复应用状态 |
 | 七 | 生态与部署 | 启动多节点集群；KubeRay 对象；推理副本从 Serve 到节点扩容的链路 |
 | 八、九 | 本文小结、自测 | — |
@@ -34,7 +34,88 @@ Table: 本文的章节安排
 
 Ray Core 是通用的分布式计算运行时。它接的是 Python 层的调用：可以把一次无须常驻状态的函数派到另一个进程，也可以把多次调用送到同一个有状态进程。上一批陆续返回后，程序可以再提交不同数量、不同资源要求的工作；不必在启动时就列出整张任务图。调用要有足够的计算量来摊掉调度和序列化成本；把每个短函数都改成远程调用，通常只会让程序更慢、更难排查。
 
-### 1. Ray 在 AI 软件栈里的位置
+### 1. Ray 是什么：Kubernetes 上的二房东
+
+Ray 既叫分布式运行时，又有资源调度，容易让人以为它在和 Kubernetes 抢活。可以这么理解：
+
+- **Kubernetes 是大房东**：把整套房子（Pod）租出去。它只认容器和硬件配额，不知道房子里住了谁。
+- **Ray 是二房东**：租下几套房子，再把里面的房间（CPU、GPU）分给一个个租客。常驻的 Actor 是长租客，用完就走的 Task 是钟点客。二房东还负责在租客之间递东西：一个调用的结果交给下一个调用。
+
+Spark、Flink 跑在 Kubernetes 上也是同一个套路：先向 Kubernetes 要一批容器，再自己决定把成千上万个任务塞进哪个容器。
+
+| 对比项 | Spark on Kubernetes | Flink on Kubernetes | Ray on Kubernetes |
+|---|---|---|---|
+| 向 Kubernetes 要什么 | Driver 申请 Executor Pod | JobManager 申请 TaskManager Pod | KubeRay 按 YAML 建 Head Pod 和 Worker Pod |
+| 拿到容器后自己调度什么 | 把 task 排进 Executor 的 core | 把 subtask 排进 TaskManager 的 slot | 把 Task、Actor 排进每个 Pod 申报的 CPU、GPU |
+| 调度的对象长什么样 | 同一个 stage 里同构的数据处理 task | 提交时就确定的算子拓扑 | 任意 Python 函数和常驻进程，程序边跑边提交 |
+| 有没有常驻的 GPU 进程 | 一般没有 | 一般没有 | 有：加载好模型的 vLLM、训练进程都是 Actor |
+
+Table: Spark、Flink、Ray 与 Kubernetes 的搭配方式
+
+这张表比的是资源怎么来、容器里排什么；三章的「流计算经验参照」比的是编程模型：计算图什么时候确定、状态怎么恢复。
+
+下面用一个 RL 训练作业把两层的动作拆开看。集群里有两台 8 卡 GPU 机器，另有一些普通 CPU 机器。一个 GRPO 训练作业里有三类工作：
+
+1. **生成**：8 个 vLLM 推理进程，每个占一张卡，常驻，负责生成回答。
+2. **训练**：8 个 PyTorch 训练进程，每个占一张卡，常驻，负责更新权重。
+3. **打分**：纯 CPU 的打分函数。每生成一批回答，临时派几十个，算完就结束。
+
+**第一步：Kubernetes 出场，把 Pod 放到机器上。**
+
+- 你提交一个 RayJob 的 YAML，里面写着：1 个 Head Pod，`num-cpus` 设为 `"0"`，不要 GPU；2 个 Worker Pod，每个申请 8 张 GPU 和 64 个 CPU。
+- KubeRay 把它变成 3 个 Pod。kube-scheduler 把两个 Worker Pod 各放到一台 8 卡机器上，Head Pod 放到一台 CPU 机器上。
+- 每个 Pod 启动后执行 `ray start`。Worker Pod 里的 raylet 向 Head 报到，申报 `{"CPU": 64, "GPU": 8}`；Head 申报的 CPU 是 0，Ray 不会往它上面放计算。
+- Kubernetes 的工作到此为止。在它眼里只有 3 个长期运行的 Pod，里面跑什么它一概不知。
+
+**第二步：Ray 出场，在 Pod 里放进程和函数。**
+
+- RayJob 在 Head 上执行 `python train_grpo.py`，这个进程就是 Driver。Ray 手里的资源是两个 Worker Pod 申报的 16 张卡和 128 个 CPU。
+- Driver 创建 8 个 `num_gpus=1` 的 vLLM Actor。Ray 把它们放进 Worker Pod 1，每个 Actor 分一张卡，并把这个进程的 `CUDA_VISIBLE_DEVICES` 设成这张卡的编号（例如 `"5"`），进程里只看得见这一张卡。8 个训练 Actor 同样放进 Worker Pod 2。
+- 训练循环开始。vLLM Actor 生成一批回答后，Driver 在一个 `for` 循环里提交 50 个 `calc_reward.remote(...)`。Ray 在两个 Worker Pod 的空闲 CPU 上借出已经启动好的 Python Worker 进程来执行，不需要新建容器。
+- 生成结果作为 ObjectRef 直接传给打分 Task 和训练 Actor。大的结果放在生成它的 Pod 的共享内存对象存储里，另一个 Pod 要用时由 Ray 在节点间复制，Driver 不经手（四章 2 节）。
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：两台 8 卡机器跑 RL 训练时 Kubernetes 与 Ray 各放了什么
+flowchart TB
+    subgraph K8S["第一级：Kubernetes 放 Pod（创建作业时决定一次）"]
+        direction LR
+        subgraph M0["CPU 机器"]
+            HEAD["<b>Head Pod（num-cpus=0）</b><br/>• GCS 等集群级进程<br/>• Driver：train_grpo.py"]
+        end
+        subgraph M1["GPU 机器 1"]
+            subgraph P1["Worker Pod 1：申报 8 GPU、64 CPU"]
+                V["<b>第二级：Ray 放的 Actor</b><br/>• 8 个 vLLM Actor<br/>• 每个只看得见自己那张卡"]
+                C1["<b>第二级：Ray 派的 Task</b><br/>• 打分函数<br/>• 借空闲 CPU Worker，用完归还"]
+            end
+        end
+        subgraph M2["GPU 机器 2"]
+            subgraph P2["Worker Pod 2：申报 8 GPU、64 CPU"]
+                T["<b>第二级：Ray 放的 Actor</b><br/>• 8 个训练 Actor<br/>• 每个只看得见自己那张卡"]
+                C2["<b>第二级：Ray 派的 Task</b><br/>• 打分函数<br/>• 借空闲 CPU Worker，用完归还"]
+            end
+        end
+    end
+    HEAD -- "创建 Actor" --> V
+    HEAD -- "创建 Actor" --> T
+    HEAD -. "每轮提交几十个 Task" .-> C1
+    HEAD -. "每轮提交几十个 Task" .-> C2
+```
+
+**为什么非要搞两层？全交给 Kubernetes 不行吗？** 设想把每次打分都做成一个 Kubernetes Job：
+
+- **太慢**：每次调用都要创建 Pod、拉镜像、启动容器再销毁，开销以秒计，镜像没缓存时更久。Ray 复用已经启动好的 Python Worker 进程，派一个 Task 的开销在毫秒级。
+- **传不了对象**：容器 A 算出的 Python 列表或张量，没法直接作为参数交给容器 B 里的函数，只能自己落盘或走消息队列。Ray 用 ObjectRef 把结果交给下一个调用，写起来和单机传变量一样。
+- **管不到进程**：Kubernetes 默认的 GPU 插件按整卡把 GPU 分给容器，一个 8 卡 Pod 里的 8 个进程各用哪张卡，它管不着。哪个进程用哪张卡、两个角色能否共用一张卡（`num_gpus=0.5`），要靠 Ray 在进程一级分配。
+
+反过来，全交给 Ray 也不行：多租户的配额与排队、机器的上下线、和非 Ray 负载共用集群，这些是 Kubernetes（或 Slurm）的强项，Ray 不管。所以分工是：
+
+- **Kubernetes 管机器和容器**：分钟到小时级才变一次，向物理集群要资源，划出几个大框。
+- **Ray 管代码里的函数和模型进程**：每次 `.remote()` 都可能做一次决定，在 Kubernetes 划好的框里把函数和常驻模型放到具体的 CPU、GPU 上，并替它们传数据。
+
+这个例子做了简化：verl 常让训练和生成共用同一组卡（五章 6 节），Kubernetes 层还可以加上 Kueue 或 Volcano 管排队和整组启动（五章 4 节）。
+
+### 2. Ray 在 AI 软件栈里的位置
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
@@ -67,7 +148,7 @@ flowchart TB
 - 外部框架各自的职责不交给 Ray：PyTorch 的进程组负责 collective，vLLM 的 Scheduler 决定一轮推理处理哪些请求。图中的外部框架也不是都离不开 Ray，单机 vLLM、`torchrun` 启动的 PyTorch 训练都不需要它。
 - Anyscale 是托管 Ray 的平台，不是另一套 Actor 编程接口。
 
-### 2. 什么时候引入 Ray
+### 3. 什么时候引入 Ray
 
 | 负载 | 先考虑 | 什么时候再引入 Ray |
 |---|---|---|
@@ -218,7 +299,25 @@ ray.init(runtime_env={"working_dir": ".", "pip": ["requests"]})
 
 ### 1. 节点、进程与集群元数据
 
-一个 Ray 集群有一个 Head 节点和零个或多个 Worker 节点。在 KubeRay 中，一个 Ray 节点对应一个 Pod。Head 也能跑计算。每台节点上运行着下面这些进程和组件：
+一个 Ray 集群由一个 Head 节点和零个或多个 Worker 节点组成。在 KubeRay 中，一个 Ray 节点就是一个 Pod：一个 Head Pod，加上若干 Worker Pod。
+
+**Head 节点**首先也是一台普通的 Ray 节点：它有自己的 raylet、对象存储和 Worker 进程，也能跑 Task 和 Actor。它比 Worker 节点多跑一组整个集群只有一份的进程：
+
+- **GCS**：集群元数据的总账，见下表。其他节点执行 `ray start --address=<Head 地址>:6379` 加入集群，连的就是它。
+- **Dashboard 与作业提交服务**：`ray job submit` 和 KubeRay 的 RayJob 都把作业交到这里，作业的 Driver 默认就在 Head 上运行。
+- **Autoscaler**：看还有哪些资源需求没被满足，决定加减 Worker 节点（七章 3 节）。在 KubeRay 里，它是 Head Pod 里的一个 sidecar 容器，名为 `autoscaler`。
+
+因为这些进程只有一份，Head 退出时整个集群随之失效，除非开启 GCS 容错（六章 2 节）。集群大了以后，常把 Head 的 `num-cpus` 设为 0（KubeRay 的示例 YAML [`ray-cluster.autoscaler.yaml`](https://github.com/ray-project/kuberay/blob/v1.7.0/ray-operator/config/samples/ray-cluster.autoscaler.yaml) 就这么写），让 Ray 不往 Head 上放 Task 和 Actor，免得计算负载拖慢 GCS。
+
+![Ray 集群的组成：一个 Head 节点与若干 Worker 节点](/img/in-post/ray-actors-placement-groups-and-kuberay-cluster.svg)
+
+**说明**：
+
+- 虚线是控制面：每台节点的 raylet 启动时向 GCS 注册，之后持续上报资源。Head 自己的 raylet 也一样，图里省略了。
+- 粗线是数据面：对象在节点的对象存储之间直接复制，不经过 Head。
+- Driver 提交 Task、调用 Actor 方法时，直接找各节点的 raylet 和 Actor 进程，图里没有画出这些箭头；本节后面的流程图画的就是这一段。
+
+每台节点上运行着下面这些进程和组件：
 
 | 组件 | 在哪 | 管什么 | 在三章的示例里做什么 |
 |---|---|---|---|
@@ -265,7 +364,7 @@ flowchart TB
 **说明**：
 
 - ①② 创建 Actor 时，Driver 把请求交给 GCS。GCS 选一个资源够的节点（这里是节点二），让那台节点的 raylet 启动一个 Worker 进程来承载 Counter。
-- ③ 普通 Task 不经过 GCS：Driver 直接向 raylet 要一个 Worker，raylet 把本节点的空闲 Worker 借给它（五章 1 节讲借不到时怎么办）。
+- ③ 普通 Task 不经过 GCS：Driver 直接向 raylet 要一个 Worker，raylet 把本节点的空闲 Worker 借给它（五章 2 节讲借不到时怎么办）。
 - ④ 之后每次 `counter.add.remote(...)`，Driver 都直接发给节点二上的 Actor 进程。已经创建的 Actor 不会因为另一台节点更空就迁过去。
 - ⑤⑥⑦ `lengths` 的大结果先写入节点一的对象存储；Actor 要用时，Object Manager 把它复制到节点二，Actor 从本节点的对象存储读取。
 
@@ -319,7 +418,7 @@ Kubernetes 和 Ray 都在「把东西放到机器上」，但放的东西不同�
 
 Table: Kubernetes 与 Ray 的调度对象
 
-例如一台 8 卡机器：Kubernetes 先把一个申请 8 张卡的 Ray Worker Pod 放到这台机器上，这个 Pod 启动后向 Ray 申报 `{"GPU": 8}`；之后 Ray 再把 8 个 vLLM rank 的 Actor 各放到其中一张卡上。不用 Kubernetes 时，第一级由 Slurm 分配节点，或者由人在每台机器上执行 `ray start`。第七章讲两级之间怎样联动扩容。
+二章 1 节的 RL 例子就是这两级：Kubernetes 把两个 8 卡 Worker Pod 放到两台机器上，Pod 启动后各向 Ray 申报 `{"GPU": 8}`；之后 Ray 把 16 个 Actor 各放到其中一张卡上，并在每轮训练中派发打分 Task。不用 Kubernetes 时，第一级由 Slurm 分配节点，或者由人在每台机器上执行 `ray start`。两级各自怎样做整组调度见本章 4 节，两级之间怎样联动扩容见七章 3 节。
 
 ### 2. 逻辑资源与单个调用的放置
 
@@ -404,7 +503,33 @@ Table: 两个单卡 bundle 的组预留策略
 
 若改成一个 `{"GPU": 2}` 的 bundle，四种策略都无法把它拆到两台机器。排障时先看组是不是还在等 bundle，而不是只看全局空卡数；组已经就绪但 Actor 仍没启动，再看它的资源请求是否装得进指定 bundle。
 
-### 4. vLLM：Placement Group 放 rank，MessageQueue 发指令
+### 4. Kubernetes 层的成组调度与 Placement Group
+
+上一节互相等卡的问题，在 Kubernetes 层还有一份：两个作业各要一个 RayCluster（1 个 Head Pod 加 2 个 8 卡 Worker Pod），同时提交后各起来一个 Worker Pod，各占 8 张卡等第二个，谁也凑不齐。Kubernetes 生态用 Volcano、Kueue 这类组件解决这个问题，原理见[《AI 平台工程（05）：AI 任务调度——gang scheduling、队列与拓扑感知》](/ai-job-scheduling-gang-queue-topology.html)。KubeRay v1.7.0 和它们的对接方式如下：
+
+- **Volcano**：Operator 用 `--batch-scheduler=volcano` 启动。KubeRay 为每个 RayCluster 或 RayJob 建一个 Volcano PodGroup，`minMember` 是 1 个 Head 加上 Worker 的期望副本数（开了自动扩缩容时取最小副本数），整组 Pod 都放得下，Volcano 才一起调度（[`volcano_scheduler.go`](https://github.com/ray-project/kuberay/blob/v1.7.0/ray-operator/controllers/ray/batchscheduler/volcano/volcano_scheduler.go)）。
+- **YuniKorn、scheduler-plugins**：同样用 `--batch-scheduler` 选定，再给 RayCluster 加标签 `ray.io/gang-scheduling-enabled`，才开启整组调度。KubeRay 还支持 KAI Scheduler。
+- **Kueue**（[v0.19.2](https://github.com/kubernetes-sigs/kueue/tree/v0.19.2/pkg/controller/jobs/rayjob)）：给 RayJob 或 RayCluster 加标签 `kueue.x-k8s.io/queue-name`。Kueue 先把对象挂起（`spec.suspend`），按队列配额整体判断 Head 和所有 Worker 的资源够不够，够了才放行，KubeRay 这时才创建 Pod。Kueue 管的是准入和配额，Pod 落到哪台机器仍由 kube-scheduler 决定；要求「Pod 在限定时间内全部就绪，否则退回队列」，需要再开启 Kueue 的 `waitForPodsReady`。
+
+| 对比项 | Volcano、Kueue（Kubernetes 层） | Placement group（Ray 层） |
+|---|---|---|
+| 成组的是什么 | 一个 RayCluster 的全部 Pod | 一组 bundle |
+| 解决什么 | Ray 集群要么整个起来，要么整个排队；团队之间的队列与配额 | 已有的 Ray 集群里，一组 Actor 的资源一次占齐；bundle 同节点或分散的约束 |
+| 什么时候决定 | 创建 RayCluster 或 RayJob 时，一次 | 程序运行中，每创建一组 Actor 时 |
+| 看不见什么 | Pod 里哪几个 Actor 要一起放 | 还没加入 Ray 集群的机器 |
+
+Table: Kubernetes 层与 Ray 层的成组调度
+
+Pod 已经由 Kubernetes 整组分好，还需要 placement group 吗？需要，原因有四条：
+
+1. **一个 Ray 集群里常有好几组 Actor。** 二章 1 节例子里的 8 个 vLLM Actor 和 8 个训练 Actor 就是两组；一个长期存在的 RayCluster 上还可能先后跑多个作业。Pod 早已就位，组与组之间照样会出现上一节那种各占一半、互相等卡的情况。
+2. **放置约束只有 Ray 层表达得了。** 要求一组训练 Actor 在同一台机器上、走机内 NVLink（`STRICT_PACK`），Kubernetes 只能约束 Pod 落在哪台机器，管不到 Pod 里的进程。
+3. **扩容需求从这里来。** 放不下的 bundle 会被 Ray autoscaler 看到，再由它让 KubeRay 加 Worker Pod（七章 3 节）。
+4. **框架本身就用它。** vLLM、verl 都用 placement group 放进程（下面两节）。
+
+反过来，只有 placement group 也不够：Kubernetes 层不整组调度时，一个 RayCluster 可能只起来一部分 Worker Pod，这些 Pod 占着卡，placement group 却永远等不齐剩下的 bundle。所以生产上常见的组合是：Kueue 或 Volcano 管 Pod 这一层的排队和整组启动，placement group 管 Ray 里面这一层。
+
+### 5. vLLM：Placement Group 放 rank，MessageQueue 发指令
 
 张量并行把一个模型切到多张卡上，每张卡上一个进程，叫一个 rank；rank 之间每层都要做 collective（all-reduce 等集合通信）交换部分结果。vLLM 用 Ray 把这些 rank 进程放到多台节点上。
 
@@ -415,7 +540,7 @@ vLLM v0.27.1 的 [`RayExecutorV2._init_executor`](https://github.com/vllm-projec
 
 Ray 决定的是这些进程放在哪，不替 vLLM 的 Scheduler 选本轮处理哪些请求。
 
-### 5. verl：资源池放 Worker，Worker 组分发调用
+### 6. verl：资源池放 Worker，Worker 组分发调用
 
 verl v0.9.0 的 [`RayResourcePool.get_placement_groups`](https://github.com/volcengine/verl/blob/v0.9.0/verl/single_controller/ray/base.py) 用每个节点的进程数构造一组 placement group。例如配置 `[2, 2]` 时有两个组，每组两个单卡 bundle；默认对**组内**使用 `STRICT_PACK`，不是对两个组使用 `STRICT_SPREAD`。这样每组的两个进程一定在同一台机器上，组内通信可以走机内的高速互联。
 
@@ -529,7 +654,7 @@ flowchart TB
 - Ray 上层库和外部框架并列在 Ray Core 之上；外部框架可以直接用 Core，也可以由上层库承载。
 - Driver 提交调用；Task 是一次执行，借池里的 Worker；Actor 是驻留在专属 Worker 进程里的有状态对象。ObjectRef 指向结果，不要求字节先经过 Driver。
 - 全局有足够 GPU，不表示每个 bundle 都能放下。placement group 整组预留资源，应用自己负责进程初始化、通信和恢复。
-- Kubernetes 放 Pod，Ray 在 Pod 申报的资源里放 Task 和 Actor；Serve 的副本目标、Ray 的 Worker 目标和节点池的容量分别由不同控制循环处理。
+- Ray 是 Kubernetes 上的二房东：Kubernetes 放 Pod，Ray 在 Pod 申报的资源里放 Task 和 Actor，并在它们之间传结果。整组调度两层都要：Volcano、Kueue 让一个 Ray 集群的 Pod 整组起来，placement group 让集群里的一组 Actor 整组占到资源；Serve 的副本目标、Ray 的 Worker 目标和节点池的容量分别由不同控制循环处理。
 
 ## 九、自测
 
@@ -565,7 +690,15 @@ flowchart TB
 
    </details>
 
-5. Ray 要增加 GPU Worker，KubeRay 已建出 Pod。Pod 的事件是 `Insufficient nvidia.com/gpu`。此时先查 Ray 的 Actor 配置还是 Kubernetes 的调度事件？
+5. 作业用 Kueue 排队，RayCluster 的 Head 和两个 8 卡 Worker Pod 已经整组起来。程序里还需要为 8 个训练 Actor 建 placement group 吗？
+
+   <details markdown="1"><summary>答案</summary>
+
+   需要。Kueue 只保证这些 Pod 一起被放行；集群里的 16 张卡怎样分给训练组和推理组、训练组是否必须在同一台机器上，是 Ray 层的事。不建组时，两组 Actor 可能各占一部分卡互相等待。
+
+   </details>
+
+6. Ray 要增加 GPU Worker，KubeRay 已建出 Pod。Pod 的事件是 `Insufficient nvidia.com/gpu`。此时先查 Ray 的 Actor 配置还是 Kubernetes 的调度事件？
 
    <details markdown="1"><summary>答案</summary>
 
