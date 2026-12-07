@@ -104,7 +104,27 @@ vLLM、PyTorch 拿到卡以后也自己调度，但排的东西不一样：
 
 ### 2. Ray 在 AI 软件栈里的位置
 
-![Ray 的分层架构：上层库与外部框架并列在 Ray Core 之上](/img/in-post/ray-actors-placement-groups-and-kuberay-layers.svg)
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：Ray 的分层架构：上层库与外部框架并列在 Ray Core 之上
+flowchart TB
+    subgraph TOP["Ray Core 之上：两块并列"]
+        direction LR
+        LIBS["<b>Ray 上层库（Ray 自带）</b><br/>• Ray Data：批数据处理<br/>• Ray Train：分布式训练编排<br/>• Ray Tune：试验与超参搜索<br/>• Ray Serve：在线服务<br/>• RLlib：强化学习算法"]
+        ENGINES["<b>外部框架与引擎</b><br/>• PyTorch：模型计算与 collective<br/>• vLLM：推理与请求批处理<br/>• verl、OpenRLHF：RL 训练流程"]
+        LIBS <-. "可以组合：<br/>Serve 部署 vLLM<br/>Train 启动 PyTorch" .-> ENGINES
+    end
+    subgraph MID["分布式运行时"]
+        direction TB
+        CORE["<b>Ray Core</b><br/>• Task、Actor、ObjectRef<br/>• 在 Ray 节点上放置调用、传递对象"]
+    end
+    subgraph BOTTOM["集群与资源"]
+        direction TB
+        CLUSTER["<b>Kubernetes、Slurm</b><br/>• 管节点、配额<br/>• 决定 Pod 或作业落在哪台机器"]
+    end
+    TOP -- "调用 Task、Actor 接口" --> MID
+    MID -- "运行在集群分配的机器上" --> BOTTOM
+```
 
 **说明**：
 
@@ -434,6 +454,21 @@ Table: Kubernetes 与 Ray 的调度对象
 节点也能声明自定义资源，例如在有本地索引的节点上申报 `{"index_cache": 1}`，让需要该索引的 Task 请求它；Ray 不会替节点安装索引。判断能否放下分两步：先看节点的总资源，判断**能不能放**（feasible）；再看剩余资源，判断**现在能不能放**（available）。没有节点申报这项资源和节点上这项资源正忙，都会让调用等待，但解决的办法不同：前者要加节点或改申报，后者等占用的调用结束就行。
 
 **普通 Task 怎样找到 Worker。** 普通 Task 的放置是分布式的，不经过 GCS：
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：调用方为一个 Task 申请 Worker 租约的过程
+flowchart TB
+    S["<b>调用方提交 Task</b><br/>例如 lengths.remote(...)，请求 1 个 CPU"]
+    L["<b>向本节点 raylet 申请 Worker 租约</b>"]
+    C{"剩余资源够吗？"}
+    G["<b>raylet 借出一个空闲 Worker</b><br/>• 调用方把 Task 直接推给这个 Worker<br/>• 资源要求相同的后续 Task 可沿用这份租约"]
+    P["<b>raylet 回复 spillback</b><br/>按它掌握的集群资源视图，指向另一台节点"]
+    R["<b>调用方改向那台节点的 raylet 申请</b><br/>那台 raylet 同样先看本节点资源"]
+    S --> L --> C
+    C -- "够" --> G
+    C -- "不够" --> P --> R --> C
+```
 
 ![调用方为一个 Task 申请 Worker 租约的运行视图](/img/in-post/ray-actors-placement-groups-and-kuberay-lease.svg)
 
