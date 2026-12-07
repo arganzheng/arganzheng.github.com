@@ -21,8 +21,8 @@ Ray 源码以 [ray-2.55.0](https://github.com/ray-project/ray/tree/ray-2.55.0) �
 | 章 | 主题 | 用在哪里 |
 |---|---|---|
 | 二 | Ray 的定位与选型 | 用一个两台 8 卡机器的 RL 例子看 Kubernetes 和 Ray 各放什么；分清 Ray Core、Ray 上层库与外部框架；判断需要调度的是整个作业，还是程序里的调用 |
-| 三 | 编程模型 | Driver、Task、Actor 与 ObjectRef；一个示例程序的运行视图；按完成顺序处理结果 |
-| 四 | 架构与对象 | Head 节点与 Worker 节点；每台节点上有哪些进程；对象的字节放在哪、谁负责回收 |
+| 三 | 编程模型 | Driver、Task、Actor 与 ObjectRef；一个示例程序的运行视图；按完成顺序处理结果；把依赖送到远端 Worker，和 Spark、Flink 的做法对比 |
+| 四 | 架构与对象 | Head 节点与 Worker 节点，KubeRay 怎样建出它们；每台节点上有哪些进程；对象的字节放在哪、Owner 怎样记账和回收 |
 | 五 | 资源调度 | Ray 与 Kubernetes 的两级调度；单个调用怎样选节点；整组预留，以及它和 Volcano、Kueue 的分工；对照 vLLM 和 verl |
 | 六 | 故障恢复 | 区分重试、重建 Actor、重建对象与恢复应用状态 |
 | 七 | 生态与部署 | 启动多节点集群；KubeRay 对象；推理副本从 Serve 到节点扩容的链路 |
@@ -39,7 +39,7 @@ Ray Core 是通用的分布式计算运行时。它接的是 Python 层的调用
 Ray 既叫分布式运行时，又有资源调度，容易让人以为它在和 Kubernetes 抢活。可以这么理解：
 
 - **Kubernetes 是大房东**：把整套房子（Pod）租出去。它只认容器和硬件配额，不知道房子里住了谁。
-- **Ray 是二房东**：租下几套房子，再把里面的房间（CPU、GPU）分给一个个租客。常驻的 Actor 是长租客，用完就走的 Task 是钟点客。二房东还负责在租客之间递东西：一个调用的结果交给下一个调用。
+- **Ray 是二房东**：租下几套房子，再把里面的房间（CPU、GPU）分给一个个租客。常驻的 Actor 是长租客，用完就走的 Task 是钟点客。房间不够时回去找大房东加租，空出来的房子退掉（开了 autoscaler 时，见[服务副本、Worker Pod 与节点扩容](#3-服务副本worker-pod-与节点扩容)）。二房东还负责在租客之间递东西：一个调用的结果交给下一个调用。
 
 Spark、Flink 跑在 Kubernetes 上也是同一个套路：先向 Kubernetes 要一批容器，再自己决定把成千上万个任务塞进哪个容器。
 
@@ -52,13 +52,23 @@ Spark、Flink 跑在 Kubernetes 上也是同一个套路：先向 Kubernetes 要
 
 Table: Spark、Flink、Ray 与 Kubernetes 的搭配方式
 
-这张表比的是资源怎么来、容器里排什么；三章的「流计算经验参照」比的是编程模型：计算图什么时候确定、状态怎么恢复。
+这张表比的是资源怎么来、容器里排什么；[Driver、Task、Actor 与 ObjectRef](#1-drivertaskactor-与-objectref)一节的「流计算经验参照」比的是编程模型：计算图什么时候确定、状态怎么恢复。
+
+vLLM、PyTorch 拿到卡以后也自己调度，但排的东西不一样：
+
+- **vLLM** 排的是请求和 KV cache 块，决定每一步把哪些请求凑成一批。
+- **PyTorch 分布式训练**让每个 rank 跑同一段代码，靠集合通信对齐，基本不在运行时派活。
+- 两者的进程数都在启动时定死。Spark、Flink、Ray 排的是用户写的任意计算，进程还能在多台机器间增减。
+
+在下面的例子里三层是套着的：Kubernetes 放 Pod，Ray 在 Pod 里放 Actor，vLLM 和 PyTorch 在各自的 Actor 里排请求、跑训练步。
 
 下面用一个 RL 训练作业把两层的动作拆开看。集群里有两台 8 卡 GPU 机器，另有一些普通 CPU 机器。一个 GRPO 训练作业里有三类工作：
 
 1. **生成**：8 个 vLLM 推理进程，每个占一张卡，常驻，负责生成回答。
-2. **训练**：8 个 PyTorch 训练进程，每个占一张卡，常驻，负责更新权重。
-3. **打分**：纯 CPU 的打分函数。每生成一批回答，临时派几十个，算完就结束。
+2. **打分**：纯 CPU 的打分函数。每生成一批回答，临时派几十个，算完就结束。
+3. **训练**：8 个 PyTorch 训练进程，每个占一张卡，常驻，用回答和分数更新权重。
+
+三步循环往复：训练完把新权重同步给 vLLM，再生成下一批。
 
 **第一步：Kubernetes 出场，把 Pod 放到机器上。**
 
@@ -71,40 +81,17 @@ Table: Spark、Flink、Ray 与 Kubernetes 的搭配方式
 
 - RayJob 在 Head 上执行 `python train_grpo.py`，这个进程就是 Driver。Ray 手里的资源是两个 Worker Pod 申报的 16 张卡和 128 个 CPU。
 - Driver 创建 8 个 `num_gpus=1` 的 vLLM Actor。Ray 把它们放进 Worker Pod 1，每个 Actor 分一张卡，并把这个进程的 `CUDA_VISIBLE_DEVICES` 设成这张卡的编号（例如 `"5"`），进程里只看得见这一张卡。8 个训练 Actor 同样放进 Worker Pod 2。
-- 训练循环开始。vLLM Actor 生成一批回答后，Driver 在一个 `for` 循环里提交 50 个 `calc_reward.remote(...)`。Ray 在两个 Worker Pod 的空闲 CPU 上借出已经启动好的 Python Worker 进程来执行，不需要新建容器。
-- 生成结果作为 ObjectRef 直接传给打分 Task 和训练 Actor。大的结果放在生成它的 Pod 的共享内存对象存储里，另一个 Pod 要用时由 Ray 在节点间复制，Driver 不经手（四章 2 节）。
+- 训练循环开始，每轮三步：
+  1. **生成**：Driver 调用 vLLM Actor 的生成方法，拿回一批回答的 ObjectRef。
+  2. **打分**：Driver 在一个 `for` 循环里提交 50 个 `calc_reward.remote(...)`，参数是回答的 ObjectRef。Ray 在两个 Worker Pod 的空闲 CPU 上借出已经启动好的 Python Worker 进程来执行，不需要新建容器。打分 Task 只返回分数。
+  3. **训练**：Driver 把回答和分数的 ObjectRef 一起交给训练 Actor。训练要用回答本身算 loss，所以回答不经打分 Task 转手，打分和训练各自凭 ObjectRef 去取。
+- 大的回答放在生成它的 Pod 的共享内存对象存储里，另一个 Pod 要用时由 Ray 在节点间复制，Driver 不经手（见[对象的两条路径：随回复返回或放进对象存储](#2-对象的两条路径随回复返回或放进对象存储)）。
 
-```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
-%% 图：两台 8 卡机器跑 RL 训练时 Kubernetes 与 Ray 各放了什么
-flowchart TB
-    subgraph K8S["第一级：Kubernetes 放 Pod（创建作业时决定一次）"]
-        direction LR
-        subgraph M0["CPU 机器"]
-            HEAD["<b>Head Pod（num-cpus=0）</b><br/>• GCS 等集群级进程<br/>• Driver：train_grpo.py"]
-        end
-        subgraph M1["GPU 机器 1"]
-            subgraph P1["Worker Pod 1：申报 8 GPU、64 CPU"]
-                V["<b>第二级：Ray 放的 Actor</b><br/>• 8 个 vLLM Actor<br/>• 每个只看得见自己那张卡"]
-                C1["<b>第二级：Ray 派的 Task</b><br/>• 打分函数<br/>• 借空闲 CPU Worker，用完归还"]
-            end
-        end
-        subgraph M2["GPU 机器 2"]
-            subgraph P2["Worker Pod 2：申报 8 GPU、64 CPU"]
-                T["<b>第二级：Ray 放的 Actor</b><br/>• 8 个训练 Actor<br/>• 每个只看得见自己那张卡"]
-                C2["<b>第二级：Ray 派的 Task</b><br/>• 打分函数<br/>• 借空闲 CPU Worker，用完归还"]
-            end
-        end
-    end
-    HEAD -- "创建 Actor" --> V
-    HEAD -- "创建 Actor" --> T
-    HEAD -. "每轮提交几十个 Task" .-> C1
-    HEAD -. "每轮提交几十个 Task" .-> C2
-```
+![两台 8 卡机器跑 GRPO 的运行视图](/img/in-post/ray-actors-placement-groups-and-kuberay-rl-run-view.svg)
 
 **为什么非要搞两层？全交给 Kubernetes 不行吗？** 设想把每次打分都做成一个 Kubernetes Job：
 
-- **太慢**：每次调用都要创建 Pod、拉镜像、启动容器再销毁，开销以秒计，镜像没缓存时更久。Ray 复用已经启动好的 Python Worker 进程，派一个 Task 的开销在毫秒级。
+- **太慢**：每次调用都要创建 Pod、拉镜像、启动容器再销毁，开销以秒计，镜像没缓存时更久。Ray 复用已经启动好的 Python Worker 进程，派一个 Task 的开销在毫秒级。Knative 这类 Serverless 平台保留预热好的实例，也是为了省掉这笔开销；但下面两条它们同样解决不了。
 - **传不了对象**：容器 A 算出的 Python 列表或张量，没法直接作为参数交给容器 B 里的函数，只能自己落盘或走消息队列。Ray 用 ObjectRef 把结果交给下一个调用，写起来和单机传变量一样。
 - **管不到进程**：Kubernetes 默认的 GPU 插件按整卡把 GPU 分给容器，一个 8 卡 Pod 里的 8 个进程各用哪张卡，它管不着。哪个进程用哪张卡、两个角色能否共用一张卡（`num_gpus=0.5`），要靠 Ray 在进程一级分配。
 
@@ -113,31 +100,11 @@ flowchart TB
 - **Kubernetes 管机器和容器**：分钟到小时级才变一次，向物理集群要资源，划出几个大框。
 - **Ray 管代码里的函数和模型进程**：每次 `.remote()` 都可能做一次决定，在 Kubernetes 划好的框里把函数和常驻模型放到具体的 CPU、GPU 上，并替它们传数据。
 
-这个例子做了简化：verl 常让训练和生成共用同一组卡（五章 6 节），Kubernetes 层还可以加上 Kueue 或 Volcano 管排队和整组启动（五章 4 节）。
+这个例子做了简化：verl 常让训练和生成共用同一组卡（见[verl：资源池放 Worker，Worker 组分发调用](#6-verl资源池放-workerworker-组分发调用)），Kubernetes 层还可以加上 Kueue 或 Volcano 管排队和整组启动（见[Kubernetes 层的成组调度与 Placement Group](#4-kubernetes-层的成组调度与-placement-group)）。
 
 ### 2. Ray 在 AI 软件栈里的位置
 
-```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
-%% 图：Ray 的分层架构：上层库与外部框架并列在 Ray Core 之上
-flowchart TB
-    subgraph TOP["Ray Core 之上：两块并列"]
-        direction LR
-        LIBS["<b>Ray 上层库（Ray 自带）</b><br/>• Ray Data：批数据处理<br/>• Ray Train：分布式训练编排<br/>• Ray Tune：试验与超参搜索<br/>• Ray Serve：在线服务<br/>• RLlib：强化学习算法"]
-        ENGINES["<b>外部框架与引擎</b><br/>• PyTorch：模型计算与 collective<br/>• vLLM：推理与请求批处理<br/>• verl、OpenRLHF：RL 训练流程"]
-        LIBS <-. "可以组合：<br/>Serve 部署 vLLM<br/>Train 启动 PyTorch" .-> ENGINES
-    end
-    subgraph MID["分布式运行时"]
-        direction TB
-        CORE["<b>Ray Core</b><br/>• Task、Actor、ObjectRef<br/>• 在 Ray 节点上放置调用、传递对象"]
-    end
-    subgraph BOTTOM["集群与资源"]
-        direction TB
-        CLUSTER["<b>Kubernetes、Slurm</b><br/>• 管节点、配额<br/>• 决定 Pod 或作业落在哪台机器"]
-    end
-    TOP -- "调用 Task、Actor 接口" --> MID
-    MID -- "运行在集群分配的机器上" --> BOTTOM
-```
+![Ray 的分层架构：上层库与外部框架并列在 Ray Core 之上](/img/in-post/ray-actors-placement-groups-and-kuberay-layers.svg)
 
 **说明**：
 
@@ -188,7 +155,7 @@ Table: Ray 程序里的四种角色
 > |---|---|---|
 > | 计算图什么时候确定 | 提交前先声明拓扑（Flink 的 JobGraph、Storm 的 topology），运行中结构不变 | Python 程序边跑边提交调用，上一步的结果可以决定下一步派几个 Task、发给哪个 Actor |
 > | 流过的是什么 | 持续到来的记录流，每个算子逐条或逐窗口处理 | 一次调用产出一个不可变对象，下一次调用拿它当参数 |
-> | 状态丢了怎么办 | 框架负责：Flink 定期给算子状态做 checkpoint，失败后从最近的 checkpoint 恢复并重放之后的数据 | Ray 能重建 Actor 进程，但不替 Actor 存 `self` 上的状态，checkpoint 由应用自己做（第六章） |
+> | 状态丢了怎么办 | 框架负责：Flink 定期给算子状态做 checkpoint，失败后从最近的 checkpoint 恢复并重放之后的数据 | Ray 能重建 Actor 进程，但不替 Actor 存 `self` 上的状态，checkpoint 由应用自己做（见[故障恢复](#六故障恢复)） |
 >
 > Table: Ray 与 Flink、Storm 的区别
 
@@ -237,7 +204,7 @@ ray.shutdown()
 - ④ 两个 Task 把结果写入对象存储。
 - ⑤ Actor 执行 `add` 前，从对象存储取到对应的值。`self.tokens` 先变成 3，再变成 6。
 - ⑥ Actor 的返回值 3、6 也写入对象存储；Driver 最后 `ray.get(total2)` 取回 6。
-- 为了看清数据流向，图里把所有结果都画进对象存储。实际上小于 100 KiB 的结果会随回复直接交给调用方，只有大结果才放进对象存储；四章 2 节讲两条路径的区别。
+- 为了看清数据流向，图里把所有结果都画进对象存储。实际上小于 100 KiB 的结果会随回复直接交给调用方，只有大结果才放进对象存储；[对象的两条路径：随回复返回或放进对象存储](#2-对象的两条路径随回复返回或放进对象存储)一节讲两条路径的区别。
 
 ### 3. 按完成顺序处理结果：`ray.wait`
 
@@ -246,13 +213,41 @@ ray.shutdown()
 `ray.wait` 解决这个问题：给它一组 ObjectRef，它返回已就绪的和仍在计算的两组引用。
 
 ```python title="谁先算完先交给 Actor"
-batches = [[[10, 20], [30]], [[40, 50, 60]]]
-pending = [lengths.remote(batch) for batch in batches]  # 每批一个 Task
+import time
+
+import ray
+
+ray.init(num_cpus=3)
+
+@ray.remote(num_cpus=1)
+def lengths(samples, seconds):
+    time.sleep(seconds)  # 模拟耗时不同的批次
+    return [len(sample) for sample in samples]
+
+@ray.remote(num_cpus=1)
+class Counter:
+    def __init__(self):
+        self.tokens = 0
+
+    def add(self, batch_lengths):
+        self.tokens += sum(batch_lengths)
+        return self.tokens
+
+counter = Counter.remote()
+refs = [
+    lengths.remote([[10, 20], [30]], 10),  # 批 1：要 10 秒
+    lengths.remote([[40, 50, 60]], 1),     # 批 2：只要 1 秒
+]
+pending = list(refs)
+order = []
 while pending:
     # 等任意一个结果就绪；fetch_local=False：不把结果拉到 Driver 所在节点
     ready, pending = ray.wait(pending, num_returns=1, fetch_local=False)
+    order.append(refs.index(ready[0]))
     total_ref = counter.add.remote(ready[0])
+assert order == [1, 0]  # 批 2 先交给 Actor
 assert ray.get(total_ref) == 6
+ray.shutdown()
 ```
 
 **说明**：
@@ -295,19 +290,42 @@ Table: Actor 的三种并发模式
 ray.init(runtime_env={"working_dir": ".", "pip": ["requests"]})
 ```
 
+Spark、Flink 遇到的是同一个问题，常见的办法是把依赖和代码打成一个 fat jar 一起提交：
+
+| 对比项 | Spark | Flink | Ray |
+|---|---|---|---|
+| 常见做法 | 打成 assembly jar（uber jar），连同 `--jars` 列出的 jar 随提交传到集群；在 Kubernetes 上也常打进镜像 | 打成 fat jar；Kubernetes 的 Application 模式常把它打进镜像，用 `local://` 指向 | 打进镜像，或用 `runtime_env` |
+| Python 依赖 | `--py-files` 分发 `.py`、`.zip`、`.egg`；`--archives` 分发打包好的虚拟环境 | PyFlink 用 `-pyfs` 分发文件，`-pyarch` 分发虚拟环境压缩包 | `runtime_env` 的 `pip`、`uv`、`conda`、`working_dir` |
+| 一份依赖管多大范围 | 整个应用 | 整个作业 | 整个作业，也可以给单个 Task 或 Actor 另配一份 |
+| 什么时候装到远端 | 提交时随应用分发 | 提交时随作业分发 | 默认在某个 Task 或 Actor 第一次用到时，在它落到的节点上安装，之后缓存复用 |
+
+Table: Spark、Flink、Ray 怎样把依赖送到远端进程
+
+**说明**：
+
+- 依据：Spark v4.2.0 的 [`submitting-applications.md`](https://github.com/apache/spark/blob/v4.2.0/docs/submitting-applications.md) 与 [`python_packaging.rst`](https://github.com/apache/spark/blob/v4.2.0/python/docs/source/tutorial/python_packaging.rst)，Flink 2.3.0 的 [`cli.md`](https://github.com/apache/flink/blob/release-2.3.0/docs/content/docs/deployment/cli.md) 与 [`native_kubernetes.md`](https://github.com/apache/flink/blob/release-2.3.0/docs/content/docs/deployment/resource-providers/native_kubernetes.md)，Ray 2.55.0 的 [`handling-dependencies.rst`](https://github.com/ray-project/ray/blob/ray-2.55.0/doc/source/ray-core/handling-dependencies.rst)。
+- Ray 多出来的是按调用配环境：同一个集群里，一个 Actor 用 vLLM 需要的包，另一个 Task 用另一版 `transformers`，互不干扰。代价是第一次调用要等安装，大的依赖仍建议打进镜像。
+
 ## 四、架构与对象
 
 ### 1. 节点、进程与集群元数据
 
 一个 Ray 集群由一个 Head 节点和零个或多个 Worker 节点组成。在 KubeRay 中，一个 Ray 节点就是一个 Pod：一个 Head Pod，加上若干 Worker Pod。
 
+**这些 Pod 怎样建出来：**
+
+- **角色写在 YAML 里。** RayCluster 分开写 `headGroupSpec` 和 `workerGroupSpecs`，KubeRay 按这两部分分别建 Pod。不是先要来一批 Pod、再从中挑一个当 Head。
+- **启动命令不同。** Head Pod 执行 `ray start --head`；Worker Pod 执行 `ray start`，KubeRay 替它补上 `--address=<Head 的 Service>:6379`（[`pod.go`](https://github.com/ray-project/kuberay/blob/v1.7.0/ray-operator/controllers/ray/common/pod.go)），Worker 启动后去找 Head 报到。
+- **Pod 逐个建出来，不保证同时到齐**，所以 Kubernetes 层要整组调度，见[Kubernetes 层的成组调度与 Placement Group](#4-kubernetes-层的成组调度与-placement-group)。
+- **集群建好后还会变。** 开了 autoscaler 时，Ray 缺资源就让 KubeRay 加 Worker Pod，Worker 空闲超过 `idleTimeoutSeconds` 就删掉，见[服务副本、Worker Pod 与节点扩容](#3-服务副本worker-pod-与节点扩容)。用 RayJob 时，提交作业才建集群；设了 `shutdownAfterJobFinishes`，作业结束集群就删掉。
+
 **Head 节点**首先也是一台普通的 Ray 节点：它有自己的 raylet、对象存储和 Worker 进程，也能跑 Task 和 Actor。它比 Worker 节点多跑一组整个集群只有一份的进程：
 
 - **GCS**：集群元数据的总账，见下表。其他节点执行 `ray start --address=<Head 地址>:6379` 加入集群，连的就是它。
 - **Dashboard 与作业提交服务**：`ray job submit` 和 KubeRay 的 RayJob 都把作业交到这里，作业的 Driver 默认就在 Head 上运行。
-- **Autoscaler**：看还有哪些资源需求没被满足，决定加减 Worker 节点（七章 3 节）。在 KubeRay 里，它是 Head Pod 里的一个 sidecar 容器，名为 `autoscaler`。
+- **Autoscaler**：看还有哪些资源需求没被满足，决定加减 Worker 节点（见[服务副本、Worker Pod 与节点扩容](#3-服务副本worker-pod-与节点扩容)）。在 KubeRay 里，它是 Head Pod 里的一个 sidecar 容器，名为 `autoscaler`。
 
-因为这些进程只有一份，Head 退出时整个集群随之失效，除非开启 GCS 容错（六章 2 节）。集群大了以后，常把 Head 的 `num-cpus` 设为 0（KubeRay 的示例 YAML [`ray-cluster.autoscaler.yaml`](https://github.com/ray-project/kuberay/blob/v1.7.0/ray-operator/config/samples/ray-cluster.autoscaler.yaml) 就这么写），让 Ray 不往 Head 上放 Task 和 Actor，免得计算负载拖慢 GCS。
+因为这些进程只有一份，Head 退出时整个集群随之失效，除非开启 GCS 容错（见[对象和集群元数据的恢复](#2-对象和集群元数据的恢复)）。集群大了以后，常把 Head 的 `num-cpus` 设为 0（KubeRay 的示例 YAML [`ray-cluster.autoscaler.yaml`](https://github.com/ray-project/kuberay/blob/v1.7.0/ray-operator/config/samples/ray-cluster.autoscaler.yaml) 就这么写），让 Ray 不往 Head 上放 Task 和 Actor，免得计算负载拖慢 GCS。
 
 ![Ray 集群的组成：一个 Head 节点与若干 Worker 节点](/img/in-post/ray-actors-placement-groups-and-kuberay-cluster.svg)
 
@@ -319,7 +337,7 @@ ray.init(runtime_env={"working_dir": ".", "pip": ["requests"]})
 
 每台节点上运行着下面这些进程和组件：
 
-| 组件 | 在哪 | 管什么 | 在三章的示例里做什么 |
+| 组件 | 在哪 | 管什么 | 在示例程序里做什么 |
 |---|---|---|---|
 | Driver | 运行入口脚本的那台节点，常常是 Head | 提交调用、持有结果引用 | 提交两个 Task、创建 Counter、最后 `ray.get` |
 | raylet | 每台节点一个 | 本节点的资源账、Worker 进程池；进程内还有对象存储和 Object Manager | 收到「要一个 Worker 跑 lengths」时，看本节点还有没有空闲 CPU |
@@ -332,39 +350,14 @@ Table: Ray 节点上的进程与组件
 
 Driver 可以运行在 Head 上，但不是 Head 的另一种叫法。GCS 也不是每次函数调用或对象传输的中转站：普通 Task 由调用方和 raylet 直接安排，Actor 的方法调用从调用方直接发到 Actor 进程。
 
-下图把三章的示例放到两台节点上：Task 落在节点一，Counter 落在节点二。
+下图把[示例程序：两个 Task 与一个 Actor](#2-示例程序两个-task-与一个-actor)一节的程序放到两台节点上：Task 落在节点一，Counter 落在节点二。
 
-```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
-%% 图：一次 Task 的结果交给另一节点上的 Actor
-flowchart TB
-    D["<b>Driver</b><br/>提交调用，持有结果引用"]
-    G["<b>Head 上的 GCS</b><br/>Actor 创建与集群元数据"]
-    subgraph N1["Ray 节点一"]
-        R1["<b>raylet</b><br/>本地放置与 Worker 进程"]
-        T["<b>Task Worker</b><br/>执行 lengths"]
-        O1["<b>Plasma 对象存储</b><br/>生产节点中的大结果"]
-    end
-    subgraph N2["Ray 节点二"]
-        R2["<b>raylet</b><br/>本地放置与 Worker 进程"]
-        O2["<b>Plasma 对象存储</b><br/>消费节点中的副本"]
-        A["<b>Counter Actor</b><br/>依赖就绪后执行 add"]
-    end
-    D -. "① 创建 Actor" .-> G
-    G -. "② 申请 Worker" .-> R2
-    D -- "③ 申请 Worker 跑 lengths" --> R1
-    R1 --> T
-    D -. "④ 方法调用与 ObjectRef" .-> A
-    T -- "⑤ 写入结果" --> O1
-    O1 == "⑥ Object Manager 传输" ==> O2
-    R2 -. "管理" .-> A
-    O2 -- "⑦ 取值" --> A
-```
+![一次 Task 的结果交给另一节点上的 Actor](/img/in-post/ray-actors-placement-groups-and-kuberay-cross-node.svg)
 
 **说明**：
 
 - ①② 创建 Actor 时，Driver 把请求交给 GCS。GCS 选一个资源够的节点（这里是节点二），让那台节点的 raylet 启动一个 Worker 进程来承载 Counter。
-- ③ 普通 Task 不经过 GCS：Driver 直接向 raylet 要一个 Worker，raylet 把本节点的空闲 Worker 借给它（五章 2 节讲借不到时怎么办）。
+- ③ 普通 Task 不经过 GCS：Driver 直接向 raylet 要一个 Worker，raylet 把本节点的空闲 Worker 借给它（借不到时怎么办见[逻辑资源与单个调用的放置](#2-逻辑资源与单个调用的放置)）。
 - ④ 之后每次 `counter.add.remote(...)`，Driver 都直接发给节点二上的 Actor 进程。已经创建的 Actor 不会因为另一台节点更空就迁过去。
 - ⑤⑥⑦ `lengths` 的大结果先写入节点一的对象存储；Actor 要用时，Object Manager 把它复制到节点二，Actor 从本节点的对象存储读取。
 
@@ -372,7 +365,7 @@ flowchart TB
 
 一次调用的结果有两种去处：
 
-1. **小结果随回复返回。** 不超过 100 KiB（`max_direct_call_object_size` 的默认值）的结果，随执行完成的回复直接交给调用方，存在调用方进程自己的内存里。三章示例里的 `[2, 1]`、`3`、`6` 都走这条路。
+1. **小结果随回复返回。** 不超过 100 KiB（`max_direct_call_object_size` 的默认值）的结果，随执行完成的回复直接交给调用方，存在调用方进程自己的内存里。示例程序里的 `[2, 1]`、`3`、`6` 都走这条路。
 2. **大结果放进对象存储。** 更大的结果写入执行节点的 Plasma 对象存储，调用方只记下「在哪台节点」。一批图像张量、一份打分结果表通常走这条路。
 
 对象存储有几个特性：
@@ -383,7 +376,7 @@ flowchart TB
 
 ### 3. 对象的所有权与回收
 
-每个对象都有一个 **Owner（所有者）**：发起那次 `.remote()` 调用的进程。三章示例里，`ref1` 的 Owner 是 Driver，尽管算出结果的是 Task Worker，结果的字节也可能在另一台节点上。Owner 为它拥有的每个对象记三件事：
+每个对象都有一个 **Owner（所有者）**：发起那次 `.remote()` 调用的进程。示例程序里，`ref1` 的 Owner 是 Driver，尽管算出结果的是 Task Worker，结果的字节也可能在另一台节点上。Owner 为它拥有的每个对象记三件事：
 
 - 结果是否已就绪；
 - 字节在哪些节点上有副本；
@@ -401,7 +394,17 @@ flowchart TB
 
 Table: 一个大结果从创建到回收
 
-一个 Worker 丢掉自己的引用，不表示其他消费者也不再需要这个对象；只有 Owner 记录的所有引用者都放手，对象才会被回收。Owner 进程退出带来的后果见六章 2 节。
+表里第四行那一刻，Owner 进程里的记录如下。字段名取自 Ray 2.55.0 的 [`reference_counter.h`](https://github.com/ray-project/ray/blob/ray-2.55.0/src/ray/core_worker/reference_counter.h)：
+
+![Owner 进程里的引用表：ref1 在 add 执行时的记录](/img/in-post/ray-actors-placement-groups-and-kuberay-ownership.svg)
+
+**说明**：
+
+- `local_ref_count` 数本进程里的变量，`submitted_task_ref_count` 数还没执行完、参数里带着这个引用的调用。`add` 执行完，后者减到 0；Driver 执行 `del ref1`，前者减到 0。
+- `borrowers` 记的是把引用存下来的其他进程，例如 Actor 把 `ref1` 存进 `self`。它们放手时要通知 Owner，Owner 才能从这里删掉它们。
+- `locations` 让 Owner 知道该通知哪些节点释放副本，也让需要这份字节的节点知道去哪里拉取。
+
+一个 Worker 丢掉自己的引用，不表示其他消费者也不再需要这个对象；只有 Owner 记录的所有引用者都放手，对象才会被回收。Owner 进程退出带来的后果见[对象和集群元数据的恢复](#2-对象和集群元数据的恢复)。
 
 ## 五、资源调度
 
@@ -418,7 +421,7 @@ Kubernetes 和 Ray 都在「把东西放到机器上」，但放的东西不同�
 
 Table: Kubernetes 与 Ray 的调度对象
 
-二章 1 节的 RL 例子就是这两级：Kubernetes 把两个 8 卡 Worker Pod 放到两台机器上，Pod 启动后各向 Ray 申报 `{"GPU": 8}`；之后 Ray 把 16 个 Actor 各放到其中一张卡上，并在每轮训练中派发打分 Task。不用 Kubernetes 时，第一级由 Slurm 分配节点，或者由人在每台机器上执行 `ray start`。两级各自怎样做整组调度见本章 4 节，两级之间怎样联动扩容见七章 3 节。
+[Ray 是什么：Kubernetes 上的二房东](#1-ray-是什么kubernetes-上的二房东)一节的 RL 例子就是这两级：Kubernetes 把两个 8 卡 Worker Pod 放到两台机器上，Pod 启动后各向 Ray 申报 `{"GPU": 8}`；之后 Ray 把 16 个 Actor 各放到其中一张卡上，并在每轮训练中派发打分 Task。不用 Kubernetes 时，第一级由 Slurm 分配节点，或者由人在每台机器上执行 `ray start`。两级各自怎样做整组调度见[Kubernetes 层的成组调度与 Placement Group](#4-kubernetes-层的成组调度与-placement-group)，两级之间怎样联动扩容见[服务副本、Worker Pod 与节点扩容](#3-服务副本worker-pod-与节点扩容)。
 
 ### 2. 逻辑资源与单个调用的放置
 
@@ -432,26 +435,16 @@ Table: Kubernetes 与 Ray 的调度对象
 
 **普通 Task 怎样找到 Worker。** 普通 Task 的放置是分布式的，不经过 GCS：
 
-```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
-%% 图：调用方为一个 Task 申请 Worker 租约的过程
-flowchart TB
-    S["<b>调用方提交 Task</b><br/>例如 lengths.remote(...)，请求 1 个 CPU"]
-    L["<b>向本节点 raylet 申请 Worker 租约</b>"]
-    C{"剩余资源够吗？"}
-    G["<b>raylet 借出一个空闲 Worker</b><br/>• 调用方把 Task 直接推给这个 Worker<br/>• 资源要求相同的后续 Task 可沿用这份租约"]
-    P["<b>raylet 回复 spillback</b><br/>按它掌握的集群资源视图，指向另一台节点"]
-    R["<b>调用方改向那台节点的 raylet 申请</b><br/>那台 raylet 同样先看本节点资源"]
-    S --> L --> C
-    C -- "够" --> G
-    C -- "不够" --> P --> R --> C
-```
+![调用方为一个 Task 申请 Worker 租约的运行视图](/img/in-post/ray-actors-placement-groups-and-kuberay-lease.svg)
 
 **说明**：
 
+- ①② 调用方先向本节点的 raylet A 申请；A 剩余 CPU 为 0，回复 spillback，指向它掌握的集群资源视图里还有空闲的节点 B。
+- ③④ 调用方改向 raylet B 申请，B 借出 Worker W；若 B 也放不下，同样回复 spillback。
+- ⑤ 之后 Task 由调用方直接推给 W，不再经过 raylet。
 - **租约（lease）** 是 raylet 把一个 Worker 连同它占用的资源暂时借给调用方。调用方拿到租约后直接把 Task 发给这个 Worker，不必每个 Task 都问一次 raylet；租约空闲一段时间后还给 raylet。
 - **spillback** 是 raylet 不能在本地放下时，告诉调用方去找哪台节点。默认策略会优先选择已经存有大参数的节点，减少数据传输。
-- Actor 的创建不走这条路，由 GCS 参与选节点（见四章 1 节的图）。创建之后的方法调用直接发到那个 Actor 进程，不会为每次调用重新选节点。
+- Actor 的创建不走这条路，由 GCS 参与选节点（见[节点、进程与集群元数据](#1-节点进程与集群元数据)一节的跨节点图）。创建之后的方法调用直接发到那个 Actor 进程，不会为每次调用重新选节点。
 - 单个调用可以选 `SPREAD` 尽量分散，或用 `NodeAffinitySchedulingStrategy` 指定节点。这两种都只管单个调用，不为一组调用预留资源。
 
 ### 3. Placement Group 与整组预留
@@ -522,9 +515,9 @@ Table: Kubernetes 层与 Ray 层的成组调度
 
 Pod 已经由 Kubernetes 整组分好，还需要 placement group 吗？需要，原因有四条：
 
-1. **一个 Ray 集群里常有好几组 Actor。** 二章 1 节例子里的 8 个 vLLM Actor 和 8 个训练 Actor 就是两组；一个长期存在的 RayCluster 上还可能先后跑多个作业。Pod 早已就位，组与组之间照样会出现上一节那种各占一半、互相等卡的情况。
+1. **一个 Ray 集群里常有好几组 Actor。** [Ray 是什么：Kubernetes 上的二房东](#1-ray-是什么kubernetes-上的二房东)一节例子里的 8 个 vLLM Actor 和 8 个训练 Actor 就是两组；一个长期存在的 RayCluster 上还可能先后跑多个作业。Pod 早已就位，组与组之间照样会出现上一节那种各占一半、互相等卡的情况。
 2. **放置约束只有 Ray 层表达得了。** 要求一组训练 Actor 在同一台机器上、走机内 NVLink（`STRICT_PACK`），Kubernetes 只能约束 Pod 落在哪台机器，管不到 Pod 里的进程。
-3. **扩容需求从这里来。** 放不下的 bundle 会被 Ray autoscaler 看到，再由它让 KubeRay 加 Worker Pod（七章 3 节）。
+3. **扩容需求从这里来。** 放不下的 bundle 会被 Ray autoscaler 看到，再由它让 KubeRay 加 Worker Pod（见[服务副本、Worker Pod 与节点扩容](#3-服务副本worker-pod-与节点扩容)）。
 4. **框架本身就用它。** vLLM、verl 都用 placement group 放进程（下面两节）。
 
 反过来，只有 placement group 也不够：Kubernetes 层不整组调度时，一个 RayCluster 可能只起来一部分 Worker Pod，这些 Pod 占着卡，placement group 却永远等不齐剩下的 bundle。所以生产上常见的组合是：Kueue 或 Volcano 管 Pod 这一层的排队和整组启动，placement group 管 Ray 里面这一层。
@@ -538,13 +531,29 @@ vLLM v0.27.1 的 [`RayExecutorV2._init_executor`](https://github.com/vllm-projec
 - **启动阶段**用 Ray：建进程、查每个进程分到哪张卡、初始化 Worker。
 - **执行阶段**不再走 Ray 的方法调用：每一步的执行指令通过 vLLM 自己的 [MessageQueue](# "tip: vLLM 基于共享内存（跨节点时用 ZeroMQ）的广播队列，一次把指令发给所有 rank") 下发，张量并行的 collective 在 Worker 之间直接执行。
 
-Ray 决定的是这些进程放在哪，不替 vLLM 的 Scheduler 选本轮处理哪些请求。
+Ray 决定的是这些进程放在哪，不替 vLLM 的 Scheduler 选本轮处理哪些请求。以张量并行 4、流水线并行 2 的两台节点为例：
+
+![vLLM 用 Ray 放置 rank、用 MessageQueue 发指令](/img/in-post/ray-actors-placement-groups-and-kuberay-vllm.svg)
+
+**说明**：
+
+- EngineCore 进程在节点一，`RayExecutorV2` 在里面。启动时它取得 placement group，把 8 个 `RayWorkerProc` Actor 各绑到一个 bundle 上。
+- ① 每一步的指令写进 `rpc_broadcast_mq`，8 个 rank 都收到。同节点的 rank 0–3 读共享内存，节点二的 rank 4–7 走 TCP。
+- ②③ 是 rank 之间的通信：节点内 4 个 rank 每层做 all-reduce，流水线前一段把激活值交给后一段。这两种都由 NCCL 在 GPU 之间直接做，不经过 Ray。
+- ④ 执行模型那一步，EngineCore 只读最后一段的 TP rank 0（这里是 rank 4）的 `worker_response_mq`，见 [`multiproc_executor.py`](https://github.com/vllm-project/vllm/blob/v0.27.1/vllm/v1/executor/multiproc_executor.py) 的 `_get_output_rank`。
 
 ### 6. verl：资源池放 Worker，Worker 组分发调用
 
 verl v0.9.0 的 [`RayResourcePool.get_placement_groups`](https://github.com/volcengine/verl/blob/v0.9.0/verl/single_controller/ray/base.py) 用每个节点的进程数构造一组 placement group。例如配置 `[2, 2]` 时有两个组，每组两个单卡 bundle；默认对**组内**使用 `STRICT_PACK`，不是对两个组使用 `STRICT_SPREAD`。这样每组的两个进程一定在同一台机器上，组内通信可以走机内的高速互联。
 
 RayWorkerGroup 持有一组 Actor 句柄，每个句柄对应一个 rank。控制器调用一次组方法，例如生成一批回答，RayWorkerGroup 就按这个方法声明的分发方式，把输入切开或原样分给各 rank 的 Actor，等它们都返回后合并结果，或者直接返回各 rank 结果的引用。
+
+![verl 的资源池与 Worker 组](/img/in-post/ray-actors-placement-groups-and-kuberay-verl.svg)
+
+**说明**：
+
+- 图里的组方法用 `DP_COMPUTE_PROTO` 分发：`dispatch_fn` 按 rank 数把一个 `DataProto` 切成 4 份，`collect_fn` 把 4 份输出 concat 回一个（[`decorator.py`](https://github.com/volcengine/verl/blob/v0.9.0/verl/single_controller/base/decorator.py)）。
+- 两个 placement group 各占一台节点，是 `STRICT_PACK` 的结果：同组的两个 bundle 必须落在同一台机器上。两个组之间没有约束，资源够时也可能落在同一台机器上。
 
 共置（colocate）指训练和生成等多个角色共用同一组 GPU，不是给同一个 bundle 再分配一张卡。verl 可以把多个角色放进同一个 Worker 进程，例如同一个进程既持有训练用的模型分片，也持有 vLLM 推理引擎。哪些进程能看到哪张卡，由启动与放置决定；训练状态、推理权重和 KV cache 怎样轮流使用显存，由框架的换手协议决定。placement group 不负责搬权重或腾显存。
 
@@ -565,12 +574,12 @@ Table: Ray 的故障恢复与应用状态的边界
 **说明**：
 
 - **重复写入**：一个 Task 往数据库插入一行后、返回之前进程崩溃，Ray 只知道它没完成，按 `max_retries` 重跑，数据库里就多了一行。这类 Task 要写成可重复执行而结果不变的形式，例如插入前按主键去重。
-- **重建 Actor 不等于恢复状态**：以三章的 Counter 为例，它的进程在 `self.tokens == 3` 时崩溃，配置了 `max_restarts` 的 Actor 会被重建，但重建只是重新执行 `__init__`，`self.tokens` 回到 0。训练 Actor 也一样，模型参数和优化器状态得在构造函数或专门的方法里从 checkpoint 读回。
+- **重建 Actor 不等于恢复状态**：以示例程序的 Counter 为例，它的进程在 `self.tokens == 3` 时崩溃，配置了 `max_restarts` 的 Actor 会被重建，但重建只是重新执行 `__init__`，`self.tokens` 回到 0。训练 Actor 也一样，模型参数和优化器状态得在构造函数或专门的方法里从 checkpoint 读回。
 - **rank 丢失**：张量并行或数据并行的一组 rank 里少了一个，其余 rank 会卡在下一次 collective 上。Ray 重建这个 Actor 后，应用还要让整组 rank 重新建立进程组，并回到最近的 checkpoint。
 
 ### 2. 对象和集群元数据的恢复
 
-接着四章的两节点示例，看三种丢失：
+接着[节点、进程与集群元数据](#1-节点进程与集群元数据)一节的两节点示例，看三种丢失：
 
 - **对象字节丢了，Owner 还在。** 节点一宕机，`ref1` 在那里的唯一一份字节没了，但 Owner（Driver）还活着。Ray 先找有没有其他副本（例如节点二上已经复制过去的那份）；没有的话，Owner 记得这个对象是哪次 Task 调用、用哪些参数生成的，就重新执行 `lengths(批 1)` 把它算回来，这叫 lineage reconstruction（血缘重建）。用 `ray.put` 放进去的值不是 Task 算出来的，没有可重放的调用，字节全丢就找不回来。
 - **对象的 Owner 退出。** Owner 是记账的一方：位置、引用者、血缘都在它那里。假如 `ref1` 是某个 Task 内部提交生成的，Owner 就是那个 Task 的 Worker，这个 Worker 一退出，账就没了。即使字节还在某台节点上，其他持有 `ref1` 的进程再取值也会报错。所以长期要用的大对象，最好由寿命长的进程（Driver 或常驻 Actor）发起生成。
@@ -580,7 +589,7 @@ Table: Ray 的故障恢复与应用状态的边界
 
 ### 1. Ray Core 与上层库
 
-Core 提供编程原语；上层库提供具体负载的接口。二章的分层图里，上层库和外部框架并列；落到具体负载时可以这样选：
+Core 提供编程原语；上层库提供具体负载的接口。[Ray 在 AI 软件栈里的位置](#2-ray-在-ai-软件栈里的位置)一节的分层图里，上层库和外部框架并列；落到具体负载时可以这样选：
 
 - 离线处理一批记录：交给 Ray Data，它负责把数据切块、分派给 Worker、控制在途的数据量。
 - 把模型暴露成在线接口：交给 Ray Serve，它管副本数、请求路由和按负载扩缩容。已有 vLLM 引擎时，Serve 在外层接入它，vLLM 仍负责推理。
@@ -654,7 +663,7 @@ flowchart TB
 - Ray 上层库和外部框架并列在 Ray Core 之上；外部框架可以直接用 Core，也可以由上层库承载。
 - Driver 提交调用；Task 是一次执行，借池里的 Worker；Actor 是驻留在专属 Worker 进程里的有状态对象。ObjectRef 指向结果，不要求字节先经过 Driver。
 - 全局有足够 GPU，不表示每个 bundle 都能放下。placement group 整组预留资源，应用自己负责进程初始化、通信和恢复。
-- Ray 是 Kubernetes 上的二房东：Kubernetes 放 Pod，Ray 在 Pod 申报的资源里放 Task 和 Actor，并在它们之间传结果。整组调度两层都要：Volcano、Kueue 让一个 Ray 集群的 Pod 整组起来，placement group 让集群里的一组 Actor 整组占到资源；Serve 的副本目标、Ray 的 Worker 目标和节点池的容量分别由不同控制循环处理。
+- Ray 是 Kubernetes 上的二房东：Kubernetes 放 Pod，Ray 在 Pod 申报的资源里放 Task 和 Actor，并在它们之间传结果；开了 autoscaler 时，资源不够还会回头让 KubeRay 加 Pod。整组调度两层都要：Volcano、Kueue 让一个 Ray 集群的 Pod 整组起来，placement group 让集群里的一组 Actor 整组占到资源；Serve 的副本目标、Ray 的 Worker 目标和节点池的容量分别由不同控制循环处理。
 
 ## 九、自测
 
@@ -666,7 +675,7 @@ flowchart TB
 
    </details>
 
-2. 三章的示例程序里，Task 1 要 10 秒，Task 2 要 1 秒。按 `add(ref1)`、`add(ref2)` 的顺序提交，Actor 最早什么时候开始处理批 2？怎样让它先处理批 2？
+2. 示例程序里，Task 1 要 10 秒，Task 2 要 1 秒。按 `add(ref1)`、`add(ref2)` 的顺序提交，Actor 最早什么时候开始处理批 2？怎样让它先处理批 2？
 
    <details markdown="1"><summary>答案</summary>
 

@@ -94,7 +94,7 @@ flowchart LR
 Table: 三种框架与 Kubernetes 的搭配
 
 <aside class="notes" markdown="1">
-例子：两台 8 卡机器跑 GRPO。Kubernetes 只放 3 个 Pod：Head（num-cpus=0）和两个 8 卡 Worker Pod，之后不再过问。Ray 在里面放 8 个 vLLM Actor、8 个训练 Actor，每个 Actor 只看得见自己那张卡；每轮再借空闲 CPU Worker 跑几十个打分 Task。全交给 Kubernetes 不行：每次调用起一个容器以秒计，容器之间传不了内存对象，也管不到 Pod 里哪个进程用哪张卡。整组调度两层都要：Volcano、Kueue 让一个 Ray 集群的 Pod 整组起来，placement group 让集群里的一组 Actor 整组占到资源。
+例子：两台 8 卡机器跑 GRPO。Kubernetes 放 3 个 Pod：Head（num-cpus=0）和两个 8 卡 Worker Pod；开了 autoscaler 时，Ray 缺资源会回头让 KubeRay 加 Pod，空闲的再删掉。Ray 在里面放 8 个 vLLM Actor、8 个训练 Actor，每个 Actor 只看得见自己那张卡。每轮按生成 → 打分 → 训练走：回答的 ObjectRef 同时交给打分 Task 和训练 Actor，打分 Task 借空闲 CPU Worker、只返回分数。全交给 Kubernetes 不行：每次调用起一个容器以秒计，容器之间传不了内存对象，也管不到 Pod 里哪个进程用哪张卡。整组调度两层都要：Volcano、Kueue 让一个 Ray 集群的 Pod 整组起来，placement group 让集群里的一组 Actor 整组占到资源。
 </aside>
 
 <!-- v -->
