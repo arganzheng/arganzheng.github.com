@@ -95,7 +95,7 @@ Table: 本文的章节安排
 - **核心问题**：什么时候需要在作业内另加一层分布式调度；Task 和 Actor 怎样执行并传递结果。
 - **结论**：不同资源要求的动态调用和常驻服务可以交给 Ray；固定训练 rank 用 `torchrun` 就能启动。ObjectRef 不要求 Driver 中转结果；placement group 预留整组 bundle，Worker 是否就绪是另一件事。
 - **必记**：两个节点各一张卡，两个单卡 bundle 能分散，不能严格同机。Kubernetes 先放 Worker Pod，Ray 再把 Actor 放到 Worker。
-- **常见误解**：Actor 重启不能恢复上一训练步；资源预留不会替框架切换显存。
+- **常见误解**：Actor 重建与应用状态恢复是两件事；资源预留也不会替框架切换显存。Ray Core 可单独使用，Ray Serve 等库按负载选用。
 
 原文：[《Ray 的进程与资源》](/ray-actors-placement-groups-and-kuberay.html)。
 

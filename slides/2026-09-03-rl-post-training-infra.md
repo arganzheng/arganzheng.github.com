@@ -74,6 +74,8 @@ flowchart LR
 
 <aside class="notes" markdown="1">
 固定训练 rank 用 torchrun 就能启动。一个程序要动态分派 CPU/GPU 工作、复用常驻模型时才考虑 Ray。Task 是一次执行，Actor 留住进程状态；ObjectRef 不要求 Driver 中转数据。图中两张空卡分居两台节点，不能给需要同机的两个 Worker；placement group 先预留，vLLM 和 verl 再绑定 Actor。原文：[《Ray 的进程与资源》](/ray-actors-placement-groups-and-kuberay.html)。
+
+故障时，Actor 重建不恢复应用状态。部署时，Kubernetes 放 Worker Pod，Ray 放 Task 和 Actor；Ray Serve 等上层库按负载选用。
 </aside>
 
 ---
