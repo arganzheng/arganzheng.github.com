@@ -11,7 +11,7 @@ updated: 2026-12-04
 
 ## 内容简介
 
-《RL 后训练基础设施：rollout 与训练如何共享一组 GPU》是一组共十篇的系列文章，面向已经理解大规模训练引擎（并行策略、FSDP / Megatron、checkpoint）和 LLM 推理引擎（vLLM 的调度、KV cache、权重加载）的工程师，系统讲解 RLHF / GRPO 一类**在线强化学习后训练**的系统是如何组织的：一个 RL 训练步里的**生成（rollout）、打分（reward）、更新（train）**三段各花多少算力与显存，训练框架与推理引擎怎样在同一组 GPU 上共存或分离，每一步的新权重怎样从训练器的分片布局搬进推理引擎，异步与 off-policy 怎样把 GPU 的等待压掉，Agent 训练的沙箱集群与长尾轨迹怎样调度，以及 verl 这个当前的事实标准框架怎样把这些机制组织成一个系统。
+《RL 后训练基础设施：rollout 与训练如何共享一组 GPU》是一组系列文章，面向已经理解大规模训练引擎（并行策略、FSDP / Megatron、checkpoint）和 LLM 推理引擎（vLLM 的调度、KV cache、权重加载）的工程师，系统讲解 RLHF / GRPO 一类**在线强化学习后训练**的系统是如何组织的：一个 RL 训练步里的**生成（rollout）、打分（reward）、更新（train）**三段各花多少算力与显存，训练框架与推理引擎怎样在同一组 GPU 上共存或分离，每一步的新权重怎样从训练器的分片布局搬进推理引擎，异步与 off-policy 怎样把 GPU 的等待压掉，Agent 训练的沙箱集群与长尾轨迹怎样调度，以及 verl 这个当前的事实标准框架怎样把这些机制组织成一个系统。
 
 它回答的问题是：
 
@@ -87,10 +87,11 @@ verl 的核心目录是本系列的源码阅读线。读完后你应该能在 `v
 
 ## 系列的整体主线
 
-全系列只有一个核心模型：**一步 RL = 三个作业（生成、打分、训练）+ 两次同步**——同步 ① 是样本从推理引擎进训练器，同步 ② 是新权重从训练器回推理引擎。十篇正文按这个模型分成四个部分：
+全系列只有一个核心模型：**一步 RL = 三个作业（生成、打分、训练）+ 两次同步**——同步 ① 是样本从推理引擎进训练器，同步 ② 是新权重从训练器回推理引擎。前置篇[《Ray 的进程与资源》](/ray-actors-placement-groups-and-kuberay.html)讲 worker 从哪来、怎样分卡；RL 主线按这个模型分成四个部分：
 
 | 部分 | 篇 | 回答什么 |
 |---|---|---|
+| 前置 | [《Ray 的进程与资源》](/ray-actors-placement-groups-and-kuberay.html) | Task、Actor 与对象存储；整组预留 GPU；Kubernetes 放 Pod、Ray 放 Actor |
 | 一、一步怎么跑 | [《一步 RL 的结构》](/rl-step-anatomy-rollout-reward-train.html) | 三个作业与两次同步各在什么时候发生、谁等谁，谁来指挥它们（一步的时间线与两道墙 · 一步里产生的十样东西 · 三个作业为什么互斥 · 编程模型的演进：多控制器 → 单控制器 → 控制面与数据面分离 · 主流框架走到了哪一步） |
 | ^^ | [《样本通路》](/rl-sample-path-transferqueue-and-replay-buffer.html) | 样本怎样进训练器，即同步 ①（一条样本的字段与字节数 · TransferQueue 与 ReplayBuffer · rollout 的 server 模式） |
 | ^^ | [《权重同步》](/weight-sync-from-training-shards-to-inference-shards.html) | 新权重怎样回推理引擎，即同步 ②（布局映射与重分片 · NCCL 广播 / CUDA IPC / NIXL · 量化传输与增量同步 · 一次同步多少秒） |
@@ -102,7 +103,7 @@ verl 的核心目录是本系列的源码阅读线。读完后你应该能在 `v
 | 四、落地 | [《verl 源码导读》](/verl-source-walkthrough-from-a-grpo-config-to-every-worker.html) | 一步在 verl 里走一整圈，经过哪些函数、进程与链路；末尾对照 slime 与 AReaL（单控制器 · worker 组 · rollout server · checkpoint engine · 样本通路 · 两个反例的分歧点） |
 | ^^ | [《配置、可观测与排障》](/rl-post-training-configuration-observability-and-troubleshooting.html) | 从账推配置，从信号推原因（GPU 配比 · 两套并行配置 · 全步 MFU · RL 状态的 checkpoint · 确定性 · 常见故障） |
 
-Table: 十篇正文分成的四个部分
+Table: Ray 前置篇与 RL 正文的四个部分
 
 **说明**：
 
@@ -119,12 +120,13 @@ Table: 十篇正文分成的四个部分
 
 ### 一步的结构是固定的，形态是可选的
 
-十篇之间的依赖不是一条链。三个作业和两次同步在任何形态下都有，所以第一部分的三篇都不依赖形态：结构在前，两次同步建立在它上面。形态是把这一步放到一组卡上时的选择，选之前先要用三本账算出每一段多长：共置和异步各带出一个只有它才有的机制，各占一篇；分离要解决的配比和跨机同步已经在别的篇里。Agent 负载改的是「生成」这个作业本身，同时把环境耗时的方差放大到让异步成为必需：
+RL 机制之间的依赖不是一条链。三个作业和两次同步在任何形态下都有，所以第一部分的三篇都不依赖形态：结构在前，两次同步建立在它上面。形态是把这一步放到一组卡上时的选择，选之前先要用三本账算出每一段多长：共置和异步各带出一个只有它才有的机制，各占一篇；分离要解决的配比和跨机同步已经在别的篇里。Agent 负载改的是「生成」这个作业本身，同时把环境耗时的方差放大到让异步成为必需：
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 460}}}%%
-%% 图：十篇正文之间的依赖：一步怎么跑、放到卡上、负载升级与落地
+%% 图：Ray 前置篇与 RL 正文之间的依赖：一步怎么跑、放到卡上、负载升级与落地
 flowchart TB
+    RAY["<b>Ray 的进程与资源</b><br/>• Task 与 Actor<br/>• Placement group 先预留再启动"]
     subgraph P1["第一部分：一步怎么跑，与形态无关"]
         direction TB
         JOB["<b>三个作业与两次同步（《一步 RL 的结构》）</b><br/>• 生成：memory-bound 的 decode，要 KV 池<br/>• 打分：几次前向，或一个外部服务<br/>• 训练：compute-bound 的 GEMM，要参数、梯度与优化器状态<br/>• 生成与训练用法相反、显存互斥，中间两道墙<br/>• 单控制器写算法流程，每个作业交给一组 worker"]
@@ -156,6 +158,7 @@ flowchart TB
         OPS["<b>从账推配置、从信号推原因（《配置、可观测与排障》）</b><br/>• 配比、两套并行配置、同步方式怎么定<br/>• 全步 MFU 差在哪一项，一条 hang 从哪开始查"]
         CODE --> OPS
     end
+    RAY -. "worker 组与资源池" .-> JOB
     JOB -- "每段多少 FLOP、字节、秒" --> LEDGER
     S1 --> SHAPE
     S2 --> SHAPE
@@ -222,6 +225,10 @@ Table: 一个 RL 作业跑起来后，一组 GPU 与它周边住着的九样东�
 
 
 ## 章节结构与分章导读
+
+### 0. Ray 的进程与资源：从 Actor 到 Placement Group
+
+[《Ray 的进程与资源》](/ray-actors-placement-groups-and-kuberay.html)用两个单卡 bundle 说明整组预留为什么不能只看全局空卡数。Task、Actor、对象存储与 raylet 各管什么，vLLM 和 verl 怎样把 worker 放到卡上，以及 KubeRay 为什么不替 Ray 调度 Actor，都在这一篇。
 
 ### 1. 一步 RL 的结构：作业流与编程模型
 
@@ -422,9 +429,9 @@ Table: 一个 RL 作业跑起来后，一组 GPU 与它周边住着的九样东�
 
 实践：为练手项目搭起完整的指标面板；人为制造三类故障（拖慢一个推理实例、关掉一半沙箱、跳过一个 bucket 的权重同步）并用面板定位；写出这个任务的配置推导记录与值班手册。
 
-### 11. 系列总结与通关自测
+### 12. 系列总结与通关自测
 
-最后一篇不讲新内容：把十篇正文压成一张「问题 → 结论 → 必记数字」的表并逐篇回顾，拎出贯穿全系列的几条线与常见误区，然后给一套三段式通关自测——十道判断与计算、五道跨篇综合、若干道面试题，答案各自折叠，附「读过 / 掌握 / 能教人」的判据。各篇末尾的自测检验的是一篇读懂了没有，这一篇检验的是十篇能不能连起来用；读完正文再做。
+最后一篇不讲新内容：把各篇正文压成一张「问题 → 结论 → 必记数字」的表并逐篇回顾，拎出贯穿全系列的几条线与常见误区，然后给一套三段式通关自测——十道判断与计算、五道跨篇综合、若干道面试题，答案各自折叠，附「读过 / 掌握 / 能教人」的判据。各篇末尾的自测检验的是一篇读懂了没有，这一篇检验的是各篇能不能连起来用；读完正文再做。
 
 ## 贯穿全系列的实践线
 
@@ -432,6 +439,7 @@ Table: 一个 RL 作业跑起来后，一组 GPU 与它周边住着的九样东�
 
 | 篇 | 练手内容 | 要点 |
 |---|---|---|
+| [《Ray 的进程与资源》](/ray-actors-placement-groups-and-kuberay.html) | 在 CPU 上运行 Task 与 Actor 的调用例子 | 传 ObjectRef，只在最后取结果 |
 | [第一篇：一步 RL 的结构](/rl-step-anatomy-rollout-reward-train.html) | 读 verl 一步的阶段划分与单控制器（无配套脚本） | `verl/trainer/ppo/` 的一步控制流 · 各阶段对上 t0–t3 · `verl/single_controller/` 的分发模式 |
 | [第二篇：样本通路](/rl-sample-path-transferqueue-and-replay-buffer.html) | 读 verl 的样本通路（无配套脚本） | 一步里 TransferQueue 的几次调用 · 谁存、谁取 |
 | [第三篇：权重同步](/weight-sync-from-training-shards-to-inference-shards.html) | 最小的 FSDP2 → vLLM 权重同步 | gather · 映射 · NCCL 广播 · collective_rpc · 各段耗时 |
@@ -455,6 +463,7 @@ Table: 各篇末尾「实践」对应的动手内容
 
 | 篇 | 项目 | 源码位置与看点 |
 |---|---|---|
+| [《Ray 的进程与资源》](/ray-actors-placement-groups-and-kuberay.html) | Ray · KubeRay | Task／Actor 提交接口 · placement group · RayCluster、RayJob、RayService 的类型定义 |
 | [第一篇：一步 RL 的结构](/rl-step-anatomy-rollout-reward-train.html) | verl | `verl/trainer/ppo/` 的一步控制流（只看阶段划分）· `verl/single_controller/base/decorator.py` 的 `@register` |
 | [第二篇：样本通路](/rl-sample-path-transferqueue-and-replay-buffer.html) | verl | `verl/trainer/ppo/v1/replay_buffer.py` · `verl/utils/transferqueue_utils.py` 的 `tqbridge` · 外部包 `transfer_queue` |
 | [第三篇：权重同步](/weight-sync-from-training-shards-to-inference-shards.html) | verl | checkpoint engine（NCCL / NIXL / delta_sharded）· 权重名映射；Megatron-Bridge |
@@ -477,7 +486,7 @@ Table: 与实践线平行的源码阅读线
 - 理解分布式训练的状态与并行：知道 FSDP / Megatron 把参数、梯度、优化器状态切在哪、每参数 16 字节从哪来、TP / PP / DP / EP 各是什么（[《大规模训练工程》](/large-scale-training-from-parallelism-to-fault-tolerance.html)前两篇的内容）；
 - 理解 LLM 推理引擎的基本机制：prefill 与 decode 的形态差别、KV cache 的字节数、连续批处理、TP 部署（[《大模型推理系统揭秘》](/deep-dive-into-vllm.html)前五篇的内容）；
 - 知道 GRPO / PPO 一步在做什么：采样、打分、更新，参考模型与 KL，重要性比与 clip（[《后训练》的《在线 RL》](/online-rl-ppo-grpo-and-the-rlhf-trio.html)讲的内容；本系列[《一步 RL 的结构》](/rl-step-anatomy-rollout-reward-train.html)会用一节复述所需的最小集）；
-- 会用 Ray 启动多进程任务、读 Python 源码、用 profiler 看时间线；
+- 能读 Python 源码、用 profiler 看时间线；
 - 至少一台 8 卡 GPU 机器（Ampere 或更新）用于实践；几百卡的内容以计算外推与公开数据为主。
 
 不要求：
@@ -488,6 +497,7 @@ Table: 与实践线平行的源码阅读线
 
 ### 框架与版本基线
 
+- **Ray 2.55.0**、**KubeRay v1.7.0**：用于前置篇的进程、调度与 Kubernetes API；
 - **verl v0.9.0**（2026-08-14）为全系列的源码对象：统一的 v1 trainer（`sync` / `colocate_async` / `separate_async`）、model engine（FSDP / Megatron / VeOmni）、rollout server 模式、checkpoint engine（含 `delta_sharded`）、agent loop 与 uni-agent；它 pin 的 vLLM 与 SGLang 版本随文标注；
 - 对照框架出现在三处：[《一步 RL 的结构》](/rl-step-anatomy-rollout-reward-train.html)的编程模型一章按演进对照各框架走到了哪一步，[《verl 源码导读》](/verl-source-walkthrough-from-a-grpo-config-to-every-worker.html)末节对照实现，个别机制处点到为止。版本：**slime v0.3.0**（2026-05-31）；**AReaL v2.1.0**（2026-08-25），异步机制另以其论文（Fu 等 2025，arXiv 2505.24298）为准；**OpenRLHF v0.11.0**（2026-08-13）、**NeMo RL v0.7.0**（2026-07-29）、**TRL v1.10.0**（2026-08-13）、NeMo-Aligner v0.7.0 与 DeepSpeed-Chat（DeepSpeedExamples 2025-07 的提交），只在编程模型一章出现；
 - 推理引擎以 **vLLM v0.27.1** 为主（与《大模型推理系统揭秘》一致），SGLang 作为对照；训练器以 **PyTorch 2.13.0** 的 FSDP2 与 **Megatron Core 0.18.0** 为准（与《大规模训练工程》一致）；
@@ -500,19 +510,6 @@ Table: 与实践线平行的源码阅读线
 正文中的"几百卡"指 64–512 张 GPU 量级，这是当前开源框架公开配方（7B–70B dense、几百 B 的 MoE）的常见规模；千卡以上的 RL 任务在方法上相同，差别在权重同步的带宽压力与沙箱集群的规模再高一个量级，正文会在相关位置标注。
 
 
-## 章节目录
-
-1. [一步 RL 的结构：作业流与编程模型——三个作业、两次同步、两道墙，从多控制器到控制面与数据面分离](/rl-step-anatomy-rollout-reward-train.html)
-2. [样本通路：TransferQueue、ReplayBuffer 与同步 ①](/rl-sample-path-transferqueue-and-replay-buffer.html)
-3. [权重同步：从训练分片到推理分片——布局映射、传输方式、量化与增量同步](/weight-sync-from-training-shards-to-inference-shards.html)
-4. [负载画像：FLOP、字节、秒三本账——生成、打分、训练的算力、显存与时间](/rl-step-ledger-flops-bytes-seconds.html)
-5. [系统形态：共置、分离与异步——三种拓扑的利用率、气泡与正确性代价](/rl-system-topologies-colocate-disaggregate-async.html)
-6. [共置：训练器与推理引擎在同一组 GPU 上共存——显存归属切换与它的代价](/colocated-trainer-and-rollout-engine-memory-handoff.html)
-7. [异步与 off-policy：staleness、部分 rollout、训推不一致与样本缓冲](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)
-8. [Agentic rollout：多轮、工具、沙箱集群与环境服务](/agentic-rollout-multi-turn-tools-sandboxes-and-environment-services.html)
-9. [verl 源码导读：从一个 GRPO 配置追到每个 worker（附 slime 与 AReaL 的对照）](/verl-source-walkthrough-from-a-grpo-config-to-every-worker.html)
-10. [配置、可观测与排障：GPU 配比、全步 MFU、RL 状态的 checkpoint 与常见故障](/rl-post-training-configuration-observability-and-troubleshooting.html)
-11. [系列总结与通关自测](/rl-post-training-infra-series-recap-and-self-test.html)
 
 
 ## 最终目标

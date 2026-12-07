@@ -1,4 +1,24 @@
 ---
+- term: GCS
+  full: Global Control Service
+  zh: 全局控制服务
+  say: G-C-S
+  desc: Ray head 节点维护节点、Actor 与资源预留组等集群元数据的服务
+- term: raylet
+  full: Ray node manager
+  zh: Ray 节点管理进程
+  say: ray-let
+  desc: 管理单个 Ray 节点上的 Worker 进程与本地调度资源
+- term: ObjectRef
+  full: object reference
+  zh: 对象引用
+  say: Object Ref
+  desc: Ray 调用结果的引用，可传给其他 Task 或 Actor，数据不必经过 Driver
+- term: placement group
+  full: placement group
+  zh: 资源预留组
+  say: placement group
+  desc: 把一组资源包作为整体预留，再把 Task 或 Actor 绑定到组内资源包
 - term: TFLOPS
   full: tera floating point operations per second
   zh: 每秒万亿次浮点运算

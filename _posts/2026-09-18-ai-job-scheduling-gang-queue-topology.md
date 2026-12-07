@@ -80,7 +80,7 @@ Table: 调度这一层用到的四个 K8s 机制
 
 Kueue 不碰 Pod 的节点选择，它只决定"这个任务现在能不能开始"。排队期间作业的 `suspend` 是 `true`，控制器不建 Pod；准入后 Kueue 把它改成 `false`，JobSet、Job、Pod 依次建出来，再由 kube-scheduler（或 Pod 的 `schedulerName` 指定的别的调度器）逐个绑定。Volcano 自己就是调度器：Pod 写着 `schedulerName: volcano`，建出来以后 `nodeName` 一直空着，直到 Volcano 把这一组 Pod 当作整体做 allocate，凑齐 `minMember` 才把它们的 `nodeName` 一起写进去，凑不齐就一个也不写。两者的差别不在功能多少，而在**介入的时机**：Kueue 拦在 Pod 存在之前（`suspend`），Volcano 拦在 Pod 存在之后、`nodeName` 写入之前。
 
-在两条路线之上是任务的表达层：Kubeflow Trainer 的 `TrainJob` 把 `torchrun` 的参数翻译成 JobSet，并按 `TrainingRuntime` 里的 `podGroupPolicy` 生成 Volcano 的 PodGroup 或让 Kueue 接管；KubeRay 的 `RayJob` / `RayCluster` 对 Ray 做同样的事。Slurm 作为对照贯穿全文：gang、partition、backfill、GRES 和拓扑在它那里都是内建的，K8s 生态里这些能力分散在几个组件里。
+在两条路线之上是任务的表达层：Kubeflow Trainer 的 `TrainJob` 把 `torchrun` 的参数翻译成 JobSet，并按 `TrainingRuntime` 里的 `podGroupPolicy` 生成 Volcano 的 PodGroup 或让 Kueue 接管；KubeRay 的 `RayJob` / `RayCluster` 对 [Ray](/ray-actors-placement-groups-and-kuberay.html) 做同样的事。Slurm 作为对照贯穿全文：gang、partition、backfill、GRES 和拓扑在它那里都是内建的，K8s 生态里这些能力分散在几个组件里。
 
 ### 4. 一个作业排队时，控制面里住着什么
 

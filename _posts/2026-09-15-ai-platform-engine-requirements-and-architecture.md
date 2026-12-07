@@ -78,7 +78,7 @@ Table: K8s 的四个假设、AI 负载的四类空缺与补在哪一层
 - **交付层的组件都在集群级。**它们不碰节点：Serving 的控制器生成推理 Pod，网关把请求转发给推理 Pod。推理 Pod 和训练 Pod 一样，要先经过资源层的调度才能起来。
 - **可观测与成本读两层的数。**两条虚线是指标的来源：左边是队列与分配状态，右边是网关的 token 计数和 [DCGM Exporter](# "tip: DCGM（Data Center GPU Manager）是 NVIDIA 的数据中心 GPU 管理工具；DCGM Exporter 把它采到的 GPU 指标暴露给 Prometheus。") 的硬件指标；`vllm:*` 指标由推理 Pod 自己暴露。
 
-这张图回答组件在哪；一个训练作业和一个推理请求依次经过哪些组件，见[总纲的两条路径图](/ai-platform-engineering.html#系列的整体主线)。第六章展开这张图：每一层的输入输出、组件为什么落在这一层、Slurm 与 Ray 为什么是"同位替代"而不是"另一层"。
+这张图回答组件在哪；一个训练作业和一个推理请求依次经过哪些组件，见[总纲的两条路径图](/ai-platform-engineering.html#系列的整体主线)。第六章展开这张图：每一层的输入输出、组件为什么落在这一层、Slurm 与 [Ray](/ray-actors-placement-groups-and-kuberay.html) 为什么是"同位替代"而不是"另一层"。
 
 ### 4. 引擎要的每样东西，平台要保证它活多久
 

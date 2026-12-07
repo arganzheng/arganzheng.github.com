@@ -30,7 +30,7 @@ updated: 2026-12-04
 |---|---|---|---|
 | 资源层 | 一张卡 | 容器里的 GPU | 驱动 / CUDA 兼容规则、device plugin、DRA、镜像 |
 | ^^ | ^^ | GPU 共享与切分 | MIG、时间片、MPS、HAMi：隔离与利用率的取舍 |
-| ^^ | 一组卡 | AI 任务调度 | gang scheduling、队列与配额、拓扑感知；Volcano / Kueue / Slurm / Ray |
+| ^^ | 一组卡 | AI 任务调度 | gang scheduling、队列与配额、拓扑感知；Volcano / Kueue / Slurm / [Ray](/ray-actors-placement-groups-and-kuberay.html) |
 | ^^ | ^^ | 网络 | RDMA 在 K8s 里的配置：第二张网卡、RDMA 设备、GPUDirect RDMA |
 | ^^ | ^^ | 存储 | 并行文件系统与对象存储、checkpoint I/O、权重分发 |
 | 交付层 | 副本 | Serving 平台 | KServe / Triton / Ray Serve / llm-d，LLM 服务的形态与扩缩容 |

@@ -294,7 +294,7 @@ self.resource_pool_manager = ResourcePoolManager(resource_pool_spec, mapping)
 
 ### 2. placement group
 
-`RayResourcePool.get_placement_groups(strategy="STRICT_PACK")`：一个节点一个 placement group，bundle 数 = 该节点的 GPU 数，每个 bundle `{"GPU": 1, "CPU": 1}`；STRICT_PACK 保证一个 pg 的 bundle 都在同一台机器。`RayWorkerGroup._init_with_resource_pool` 对每个 pg 的每个 bundle 起一个 Ray actor（`_create_worker`），环境变量里塞 `RANK / WORLD_SIZE / MASTER_ADDR / MASTER_PORT`（rank 0 的 actor 先起、拿到空闲端口、其余按它的地址初始化进程组）。**一个 worker = 一张卡 = 一个进程**，进程组由 worker 内的 FSDP / Megatron 自己 `init_process_group`。
+`RayResourcePool.get_placement_groups(strategy="STRICT_PACK")`：一个节点一个 placement group，bundle 数 = 该节点的 GPU 数，每个 bundle `{"GPU": 1, "CPU": 1}`。组内的 `STRICT_PACK` 约束见[《Ray 的进程与资源》](/ray-actors-placement-groups-and-kuberay.html)。`RayWorkerGroup._init_with_resource_pool` 对每个 pg 的每个 bundle 起一个 Ray actor（`_create_worker`），环境变量里塞 `RANK / WORLD_SIZE / MASTER_ADDR / MASTER_PORT`（rank 0 的 actor 先起、拿到空闲端口、其余按它的地址初始化进程组）。**一个 worker = 一张卡 = 一个进程**，进程组由 worker 内的 FSDP / Megatron 自己 `init_process_group`。
 
 ### 3. `create_colocated_worker_cls`
 

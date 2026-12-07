@@ -17,7 +17,7 @@ updated: 2026-12-04
 - **LeaderWorkerSet** 只解决"多 Pod 一副本"这一件事；
 - **KServe** 是一个完整的 Serving 平台，用 `InferenceService` 服务传统模型、用 `LLMInferenceService` 服务 LLM；
 - **Triton** 是一个通用推理服务器，可以把 vLLM 当作后端；
-- **Ray Serve** 用 Python 代码描述服务拓扑；
+- **[Ray Serve](/ray-actors-placement-groups-and-kuberay.html)** 用 Python 代码描述服务拓扑；
 - **llm-d** 是 vLLM 社区与 K8s 社区共同推动的 LLM Serving 栈，它的组件被 KServe 嵌入。
 
 本篇的任务是把它们放到同一张图上，说清每一个解决什么、怎么配、代价是什么，最后回到扩缩容这个最实际的问题。

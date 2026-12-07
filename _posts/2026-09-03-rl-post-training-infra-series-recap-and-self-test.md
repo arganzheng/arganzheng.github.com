@@ -1,7 +1,7 @@
 ---
 layout: post
 series: rl-post-training-infra
-title: "RL 后训练基础设施（11）：系列总结与通关自测"
+title: "RL 后训练基础设施（12）：系列总结与通关自测"
 subtitle: "RL Post-Training Infrastructure: Series Recap and Final Self-Test"
 tags: [RL, verl, vLLM, Megatron, Distributed Training, AI, AI-Infra]
 catalog: true
@@ -9,18 +9,19 @@ updated: 2026-12-04
 date: 2026-09-03 20:00:00
 ---
 
-十篇正文回答了一个问题：**一个 RL 后训练任务同时是一个推理服务和一个训练任务，这两样东西怎样共享一组 GPU，而不让任何一方在等另一方**。前三篇讲一步怎么跑，和选哪种形态无关：[《一步 RL 的结构》](/rl-step-anatomy-rollout-reward-train.html)把一步 RL 拆成三个作业加两次同步、指出两道墙在哪、谁等谁，并讲清谁指挥这三个作业（编程模型从多控制器到控制面与数据面分离），[《样本通路》](/rl-sample-path-transferqueue-and-replay-buffer.html)讲样本怎样从推理引擎进训练器（同步 ①），[《权重同步》](/weight-sync-from-training-shards-to-inference-shards.html)讲新权重怎样从训练器回推理引擎（同步 ②）。中间四篇讲把这一步放到卡上：[《负载画像》](/rl-step-ledger-flops-bytes-seconds.html)先算清 FLOP / 字节 / 秒三本账，[《系统形态》](/rl-system-topologies-colocate-disaggregate-async.html)把共置、分离、异步放在同一张账上比较时间模型、长尾与配比，[《共置》](/colocated-trainer-and-rollout-engine-memory-handoff.html)讲只有共置才有的显存换手，[《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)讲只有异步才有的样本过期。[《Agentic rollout》](/agentic-rollout-multi-turn-tools-sandboxes-and-environment-services.html)是负载变了——生成作业里多了环境。最后两篇落地：[《verl 源码导读》](/verl-source-walkthrough-from-a-grpo-config-to-every-worker.html)让一步在 verl 的函数与进程上走一整圈，[《配置、可观测与排障》](/rl-post-training-configuration-observability-and-troubleshooting.html)把前九篇变成配置推导、指标面板与故障表。十篇反复回到同一个场景算账：Llama-3-8B、$$B = 512$$、$$G = 16$$、$$\bar L = 8\text{K}$$、64 × H100，一步 810 秒、全步 MFU 13%。
+[《Ray 的进程与资源》](/ray-actors-placement-groups-and-kuberay.html)先讲 Actor 与组预留。RL 主线回答了一个问题：**一个 RL 后训练任务同时是一个推理服务和一个训练任务，这两样东西怎样共享一组 GPU，而不让任何一方在等另一方**。前三篇讲一步怎么跑，和选哪种形态无关：[《一步 RL 的结构》](/rl-step-anatomy-rollout-reward-train.html)把一步 RL 拆成三个作业加两次同步、指出两道墙在哪、谁等谁，并讲清谁指挥这三个作业（编程模型从多控制器到控制面与数据面分离），[《样本通路》](/rl-sample-path-transferqueue-and-replay-buffer.html)讲样本怎样从推理引擎进训练器（同步 ①），[《权重同步》](/weight-sync-from-training-shards-to-inference-shards.html)讲新权重怎样从训练器回推理引擎（同步 ②）。中间四篇讲把这一步放到卡上：[《负载画像》](/rl-step-ledger-flops-bytes-seconds.html)先算清 FLOP / 字节 / 秒三本账，[《系统形态》](/rl-system-topologies-colocate-disaggregate-async.html)把共置、分离、异步放在同一张账上比较时间模型、长尾与配比，[《共置》](/colocated-trainer-and-rollout-engine-memory-handoff.html)讲只有共置才有的显存换手，[《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)讲只有异步才有的样本过期。[《Agentic rollout》](/agentic-rollout-multi-turn-tools-sandboxes-and-environment-services.html)是负载变了——生成作业里多了环境。最后两篇落地：[《verl 源码导读》](/verl-source-walkthrough-from-a-grpo-config-to-every-worker.html)让一步在 verl 的函数与进程上走一整圈，[《配置、可观测与排障》](/rl-post-training-configuration-observability-and-troubleshooting.html)把前九篇变成配置推导、指标面板与故障表。RL 主线反复回到同一个场景算账：Llama-3-8B、$$B = 512$$、$$G = 16$$、$$\bar L = 8\text{K}$$、64 × H100，一步 810 秒、全步 MFU 13%。
 
-本文不讲新内容，做三件事：把十篇压成一张表与十段回顾，把贯穿十篇的几条线拎出来，然后给一套三段式的通关自测——判断与计算、跨篇综合、面试题。各篇末尾的自测检验的是"这一篇读懂了没有"，这里检验的是"十篇能不能连起来用"。
+本文不讲新内容，做三件事：把各篇压成一张表并逐篇回顾，把贯穿各篇的几条线拎出来，然后给一套三段式的通关自测——判断与计算、跨篇综合、面试题。各篇末尾的自测检验的是"这一篇读懂了没有"，这里检验的是"各篇能不能连起来用"。
 
-> **读完这十篇，你应该能回答哪些问题？[^q0] 哪些数字与结论必须能脱口而出？[^q1] 怎么判断自己是"读过"还是"掌握"了？[^q2]**
+> **读完这个系列，你应该能回答哪些问题？[^q0] 哪些数字与结论必须能脱口而出？[^q1] 怎么判断自己是"读过"还是"掌握"了？[^q2]**
 
-下图是整个系列，分成四个部分；箭头是**推导或前置上的依赖**（箭头尾端的结论被箭头头端当作前提），不是阅读顺序：
+下图是整个系列，从 Ray 前置篇开始，RL 主线分成四个部分；箭头是**推导或前置上的依赖**（箭头尾端的结论被箭头头端当作前提），不是阅读顺序：
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 170}}}%%
-%% 图：RL 后训练基础设施全景：一步怎么跑（01–03）、放到卡上（04–07）、负载升级（08）、落地（09–10）
+%% 图：RL 后训练基础设施全景：Ray 前置（00）、一步怎么跑（01–03）、放到卡上（04–07）、负载升级（08）、落地（09–10）
 flowchart TB
+    R0["00 Ray 的进程与资源"]
     subgraph P1["一、一步怎么跑（和形态无关）"]
         direction LR
         R1["<b>01 一步 RL 的结构</b><br/>• 三个作业 + 两次同步<br/>• 两道墙：t2、t3<br/>• 控制面与数据面逐步分离"]
@@ -49,6 +50,7 @@ flowchart TB
         R10["10 配置、可观测与排障"]
         R9 --> R10
     end
+    R0 -. "Worker 组与资源池" .-> P1
     P1 --> P2
     P2 --> P3
     P3 --> P4
@@ -56,10 +58,11 @@ flowchart TB
 
 ## 一、总览：系列回答的问题与主线
 
-系列的主张是：**RL 训练的一步是三个形态不同的作业加两次同步，把它们的算力、显存、时间与两次同步的字节数追踪清楚，系统形态、权重同步、异步、环境调度都是在这张账上做交换**。生成是 memory-bound 的 decode、训练是 compute-bound 的 GEMM，两者对 GPU 的用法相反、对显存的要求互斥，中间还隔着两道同步的墙——公开报告里 rollout 占墙钟的 60–80%、GPU 利用率常在 30% 以下，全部来自这个结构。十篇分四个部分。第一部分讲一步怎么跑，和选哪种形态无关：三个作业与两次同步、谁指挥三个作业，同步 ①（样本从推理引擎进训练器），同步 ②（新权重从训练器回推理引擎）。第二部分讲把这一步放到卡上：先算三个作业的账，再看三种形态的时间模型、长尾与配比，只有共置才有的显存换手，只有异步才有的样本过期。第三部分是负载变了，生成作业里多了环境。第四部分是源码与运维。账本线（FLOP · 字节 · 秒）、形态线（共置 / 分离 / 异步）、框架线（verl，末尾对照 slime 与 AReaL）三条线索交织。
+系列的主张是：**RL 训练的一步是三个形态不同的作业加两次同步，把它们的算力、显存、时间与两次同步的字节数追踪清楚，系统形态、权重同步、异步、环境调度都是在这张账上做交换**。生成是 memory-bound 的 decode、训练是 compute-bound 的 GEMM，两者对 GPU 的用法相反、对显存的要求互斥，中间还隔着两道同步的墙——公开报告里 rollout 占墙钟的 60–80%、GPU 利用率常在 30% 以下，全部来自这个结构。Ray 前置篇之后，RL 主线分四个部分。第一部分讲一步怎么跑，和选哪种形态无关：三个作业与两次同步、谁指挥三个作业，同步 ①（样本从推理引擎进训练器），同步 ②（新权重从训练器回推理引擎）。第二部分讲把这一步放到卡上：先算三个作业的账，再看三种形态的时间模型、长尾与配比，只有共置才有的显存换手，只有异步才有的样本过期。第三部分是负载变了，生成作业里多了环境。第四部分是源码与运维。账本线（FLOP · 字节 · 秒）、形态线（共置 / 分离 / 异步）、框架线（verl，末尾对照 slime 与 AReaL）三条线索交织。
 
 | 篇 | 回答的问题 | 一句话结论 | 必记的数字 / 公式 |
 |---|---|---|---|
+| [《Ray 的进程与资源》](/ray-actors-placement-groups-and-kuberay.html) | 有两张空卡，两个 Worker 一定能同机吗？ | Actor 保留进程状态；placement group 按 bundle 预留；Kubernetes 放 Pod，Ray 放 Actor | 两节点各一张卡：STRICT_SPREAD 可放，STRICT_PACK 不可放 |
 | [第一篇：一步 RL 的结构](/rl-step-anatomy-rollout-reward-train.html) | 一步 GRPO 里有哪几个作业、各在什么时候跑、谁等谁？一步里产生了哪些东西，谁产生、谁消费、活多久？生成和训练为什么不能简单地放在同一组卡上一起跑？这一步写成程序时，控制和数据各放在哪些进程里，主流框架为什么要把两者分开？ | 一步 = 三个作业 + 两次同步<br/>墙 ① 在 t2：训练器等生成加打分；墙 ② 在 t3：推理引擎等新权重<br/>瓶颈、显存主体、并行配置三处不同，所以三个作业不能同时跑在一组卡上<br/>单控制器只写算法、worker 组各自 SPMD，形态只是 worker 组到资源池的映射；代价是数据经过控制器、每次调用是一个同步点 | 十样东西里只有优化器状态活整个作业<br/>同一批 token 上三份 logprob<br/>全部序列的 KV 约 8 TiB，必须分波<br/>同步 ① 几百 MB、同步 ② $$2N$$ = 16 GB<br/>PPO 每 token 约 $$12N$$ → $$20N$$<br/>分发模式 `ONE_TO_ALL` / `DP_COMPUTE` / `RANK_ZERO` |
 | [第二篇：样本通路](/rl-sample-path-transferqueue-and-replay-buffer.html) | 8B 推理场景的一步里，8192 条回答、6700 万个 token 的样本，从 64 个推理实例到训练器的各个 rank，要经过哪些进程？控制器上流过多少字节？ | 样本以键值存在 TransferQueue，调用里只传 `KVBatchMeta`（键与标签），worker 按键自取<br/>`ReplayBuffer` 以 GRPO 组为单位取样<br/>同步 ① 字节少（几百 MB 到几 GB），但它是控制流的同步点 | 8192 条 × 8K token，每条 token id 32 KB<br/>键 `{uid}_{session_id}_{index}`<br/>组状态 `pending → running → finished / failure`<br/>driver 只读回结果列：改名、优势、指标 |
 | [第三篇：权重同步](/weight-sync-from-training-shards-to-inference-shards.html) | Megatron TP4 / PP2 / EP8 的 671B → vLLM TP8 / EP4 的 FP8 副本，跨机一次同步做哪几步、传多少、几秒？增量省多少？ | 同步 = 布局 + 传输两半，中间是 HF 名字的 `(name, tensor)` 流<br/>"谁持有完整模型"比链路快慢重要<br/>增量让没有人持有完整模型 | FP8 传 $$N$$ = 671 GB<br/>朴素经 rank 0 60–80 s（理论下界 13 s）、多源 12–20 s<br/>235B 全量 246–266 s vs delta 11–15 s（21×）<br/>dense 每步 1–3% 变化、MoE 0.02–0.05%<br/>bucket 默认 2048 MB、峰值 2 bucket<br/>bubble $$= T_{sync} / (k T_{mb} + T_{sync})$$ |
@@ -71,14 +74,14 @@ flowchart TB
 | [第九篇：verl 源码导读](/verl-source-walkthrough-from-a-grpo-config-to-every-worker.html) | 一步在 verl 里走一整圈：一条样本从推理引擎进训练器，一个 bf16 参数从优化器更新完成到推理引擎用它生成下一个 token，各经过哪些函数、进程、链路？slime 和 AReaL 在这一圈的哪一段做了不同的选择？ | 一步走一整圈：样本经 TransferQueue 进训练器，权重十二步回推理引擎；四类进程、三条链路<br/>共置 = 一个进程持有多个角色对象<br/>TransferQueue 是同步与异步统一的解耦点<br/>slime 薄、AReaL 异步优先 | `@register` 只挂属性、`_bind_worker_method` 生成组方法<br/>`_step_once` 九个阶段<br/>non-naive 同步七步<br/>`create_colocated_worker_cls` + `spawn`<br/>三家趋同的四段是必然 |
 | [第十篇：配置、可观测与排障](/rl-post-training-configuration-observability-and-troubleshooting.html) | 凌晨两点 reward 平台、步时间不变、无报错：十分钟内区分四个嫌疑，信号开训前采了没有？ | 六步推导、全步 MFU 瀑布、RL 状态的 checkpoint、确定性、必采指标、故障表<br/>排查顺序是数据 → 版本 → 异步 → 实现<br/>staleness、训推不一致、缓冲淘汰在 reward 曲线上不可分，靠事前记录的信号区分 | 32B / 128 卡算例：80 : 48、一步 ≈ 1170 s、MFU ≈ 20%<br/>瀑布 100% − 48.1 − 24.2 − 14.5 − 0.1 个百分点 ≈ 13%<br/>671B checkpoint 10.7 TB 写 18 分钟<br/>`full_determinism` 要求 `use_v1=false` |
 
-Table: 十篇的核心问题、结论与必记公式
+Table: 各篇的核心问题、结论与必记公式
 
 ### 1. 本文的章节安排
 
 | 章 | 内容 |
 |---|---|
 | 二 | 逐篇回顾：核心问题、结论、必记、常见误解 |
-| 三 | 贯穿十篇的五条线（长尾、谁持有完整模型、版本号与 logprob 份数、配比按时间且会漂、推理引擎的三个接口），以及全系列的对象总表 |
+| 三 | 贯穿 RL 主线的五条线（长尾、谁持有完整模型、版本号与 logprob 份数、配比按时间且会漂、推理引擎的三个接口），以及全系列的对象总表 |
 | 四 | 常见误区表 |
 | 五 | 通关自测：A 判断与计算 10 题、B 跨篇综合 5 题、C 面试题 8 题、D 掌握判据 |
 | 六 | 下一步 |
@@ -86,6 +89,15 @@ Table: 十篇的核心问题、结论与必记公式
 Table: 本文的章节安排
 
 ## 二、逐篇回顾
+
+### 0. Ray 的进程与资源
+
+- **核心问题**：Task 和 Actor 怎样执行并传递结果；有两张空卡，为什么同机的组还在等；Kubernetes 和 Ray 各调度什么。
+- **结论**：ObjectRef 不需要 Driver 中转结果；placement group 预留整组 bundle，Worker 是否就绪是另一件事。
+- **必记**：两个节点各一张卡，两个单卡 bundle 能分散，不能严格同机。Kubernetes 先放 Worker Pod，Ray 再把 Actor 放到 Worker。
+- **常见误解**：Actor 重启不能恢复上一训练步；资源预留不会替框架切换显存。
+
+原文：[《Ray 的进程与资源》](/ray-actors-placement-groups-and-kuberay.html)。
 
 ### 1. 第一篇：一步 RL 的结构——作业流与编程模型
 
@@ -587,7 +599,7 @@ Table: 常见误区与正确说法
 
 | 水平 | 表现 |
 |---|---|
-| 读过 | 能说出十篇各讲什么；知道三个作业与两道墙、$$12N$$、36 ms、共置 / 分离 / 异步、sleep / wake、`delta_sharded`、staleness、TransferQueue 这些名词 |
+| 读过 | 能说出各篇各讲什么；知道三个作业与两道墙、$$12N$$、36 ms、共置 / 分离 / 异步、sleep / wake、`delta_sharded`、staleness、TransferQueue 这些名词 |
 | 掌握 | A 组能不翻书算出 8 题以上<br/>B 组能说出每题用了哪几篇的什么<br/>拿到一个 RL 任务的配置能算出三段时间、长尾占比、推荐形态与配比、全步 MFU 预期值，并解释它的利用率为什么是这个数 |
 | 能教人 | C 组每题能给出全部要点并预判追问<br/>能解释十篇里每个反直觉结论（同步分离更差、切换不是共置的代价、同步慢与网络无关、drop 偏短、开了前缀缓存 prefill 仍接近二次）为什么成立<br/>能在 verl 里定位并修改显存让渡、权重同步、异步控制、agent loop 中的任一段 |
 
@@ -597,7 +609,7 @@ Table: 掌握程度的判据
 
 ## 六、下一步
 
-十篇讲的是在线 RL 后训练的**系统**：生成、打分、训练三段怎样共享 GPU、怎样同步、怎样调度。趋势每条对应一篇：
+Ray 前置篇之后，主线讲的是在线 RL 后训练的**系统**：生成、打分、训练三段怎样共享 GPU、怎样同步、怎样调度。趋势每条对应一篇：
 
 1. **推理引擎的 RL 接口在标准化**：sleep / wake、按 tag 分区、`update_weights_from_*`、版本号、abort / resume 成为一等 API；
 2. **权重同步向"没有完整模型"收敛**：增量、多源、点对点；

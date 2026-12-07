@@ -1,12 +1,12 @@
 ---
 layout: slides
 title: "RL 后训练基础设施：rollout 与训练如何共享一组 GPU"
-subtitle: "系列精华 · 十篇正文每篇一页，一本账：FLOP · 字节 · 秒"
+subtitle: "系列精华 · Ray 前置与 RL 主线，一本账：FLOP · 字节 · 秒"
 permalink: /slides/rl-post-training-infra.html
 series: rl-post-training-infra
 date: 2026-09-03 23:30:00 +0800
 author: arganzheng
-description: "《RL 后训练基础设施》系列的分享用幻灯片：一步 RL 的三个作业、两次同步与单控制器、样本通路、权重同步从训练分片到推理分片、FLOP / 字节 / 秒三本账、共置 / 分离 / 异步三种形态的墙钟与利用率、共置的显存换手、异步的 staleness 与 off-policy 修正、Agentic rollout 的沙箱与环境、verl 源码、配置与排障。"
+description: "《RL 后训练基础设施》系列的分享用幻灯片：Ray 的任务、进程与组预留，一步 RL 的三个作业、两次同步与单控制器、样本通路、权重同步从训练分片到推理分片、FLOP / 字节 / 秒三本账、共置 / 分离 / 异步三种形态的墙钟与利用率、共置的显存换手、异步的 staleness 与 off-policy 修正、Agentic rollout 的沙箱与环境、verl 源码、配置与排障。"
 theme: white
 transition: slide
 ---
@@ -29,11 +29,11 @@ transition: slide
 
 ---
 
-## 十篇怎么连起来
+## RL 主线
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 200}}}%%
-%% 图：十篇正文的四个部分：一步怎么跑、放到卡上、负载升级、落地
+%% 图：RL 主线的四个部分：一步怎么跑、放到卡上、负载升级、落地
 flowchart LR
     subgraph P1["一步怎么跑"]
         direction TB
@@ -60,7 +60,20 @@ flowchart LR
 ```
 
 <aside class="notes" markdown="1">
-核心模型：一步 RL = 三个作业（生成、打分、训练）+ 两次同步（① 样本从推理引擎进训练器，② 新权重从训练器回推理引擎）。四个部分：01–03 讲一步怎么跑，和选哪种形态无关——01 三个作业与两次同步的时间线、两道墙，以及谁指挥三个作业（单控制器 + worker 组），02 同步 ①（样本通路），03 同步 ②（权重同步）；04–07 讲把这一步放到卡上——04 先算三个作业的账，05 三种形态的时间模型、长尾、配比，06 只有共置才有的显存换手，07 只有异步才有的样本过期；分离不单开一篇，配比在 05、10，跨机同步在 03。08 是负载变了，生成作业里多了环境，长尾放大到让异步从「可以考虑」变成「必须」。09、10 是源码与运维。
+先用 Ray 的 Task、Actor 与 placement group 解释 worker 组怎样落到卡上。核心模型：一步 RL = 三个作业（生成、打分、训练）+ 两次同步（① 样本从推理引擎进训练器，② 新权重从训练器回推理引擎）。四个部分：01–03 讲一步怎么跑，和选哪种形态无关——01 三个作业与两次同步的时间线、两道墙，以及谁指挥三个作业（单控制器 + worker 组），02 同步 ①（样本通路），03 同步 ②（权重同步）；04–07 讲把这一步放到卡上——04 先算三个作业的账，05 三种形态的时间模型、长尾、配比，06 只有共置才有的显存换手，07 只有异步才有的样本过期；分离不单开一篇，配比在 05、10，跨机同步在 03。08 是负载变了，生成作业里多了环境，长尾放大到让异步从「可以考虑」变成「必须」。09、10 是源码与运维。
+</aside>
+
+---
+
+## 00 · Ray 的进程与资源
+
+**两张空卡分居两台节点，不能给需要同机的两个 Worker。**
+{: .concl}
+
+![两张空卡的组预留](/img/in-post/ray-actors-placement-groups-and-kuberay-two-nodes.svg)
+
+<aside class="notes" markdown="1">
+Task 是一次执行，Actor 留住进程状态；ObjectRef 不要求 Driver 中转数据。Placement group 预留 bundle，vLLM 和 verl 再把 Actor 绑定进去。Kubernetes 放置 Worker Pod，Ray 把 Actor 放进这些 Pod。原文：[《Ray 的进程与资源》](/ray-actors-placement-groups-and-kuberay.html)。
 </aside>
 
 ---
@@ -604,10 +617,11 @@ flowchart TB
 
 ---
 
-## 十个出口
+## 各篇要点
 
 | 篇 | 一个数 / 一个公式 |
 |---|---|
+| 00 | 两个单卡 bundle：全局两卡不等于单机两卡 |
 | 01 | 三个作业 + 两次同步；墙 ① 在 t2、墙 ② 在 t3；三份 logprob；单控制器 + worker 组 |
 | 02 | 8192 条 × 8K token；每条 token id 32 KB；调用里只传 `KVBatchMeta` |
 | 03 | 671B FP8 60–80 → 12–20 s；delta 21×；bucket 2048 MB |
