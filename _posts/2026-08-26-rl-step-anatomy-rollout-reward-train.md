@@ -314,57 +314,59 @@ flowchart TB
 - **worker 组**（`RayWorkerGroup`）是一组 Ray actor，每个 actor 是一个 GPU 进程；组内按 SPMD 跑 FSDP / Megatron 或推理引擎。控制器对组的一次调用被 `@register(dispatch_mode=...)` 装饰器展开：`ONE_TO_ALL` 把同一份参数广播给全组（比如"更新权重"），`DP_COMPUTE` 把一个 batch 按数据并行切给各 rank 再收回来（比如"算这批的 logprob"），`RANK_ZERO` 只发给一个 rank。算法代码不知道组里有几张卡、什么并行。
 - **资源池**（`RayResourcePool`，底下是 Ray placement group）决定 worker 组落在哪些 GPU 上。**共置**就是几个角色映射到同一个资源池——verl 用 `create_colocated_worker_cls` 把 actor、rollout、ref 合成一个 worker 类放进同一组进程；**分离**就是给 rollout 单开一个池。三种形态的差别全部在这一层，[《系统形态》](/rl-system-topologies-colocate-disaggregate-async.html)从这里接着讲。
 
-**Spark 经验参照**：图 5 的分工和 Spark 很像：Driver 持有作业流程，一组 Executor 进程干活，Executor 从 cluster manager 要来。下图两边的框放在相同位置，差别在执行进程里常驻什么、数据回不回控制进程。
-
-```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 220, "nodeSpacing": 18}}}%%
-%% 图：Spark 与 HybridFlow 的运行视图：都是一个控制进程加一组执行进程，差在执行进程里放着什么、数据回不回控制进程
-flowchart LR
-    subgraph SP["Spark"]
-        direction TB
-        SD["<b>Driver</b><br/>• main() + SparkContext<br/>• 作业 → stage → task"]
-        subgraph SG["Executor（cluster manager 分配：YARN / Kubernetes）"]
-            direction LR
-            SE1["<b>Executor 1</b><br/>• 几个 task 槽<br/>• 缓存的分区"]
-            SE2["<b>Executor 2</b><br/>• 几个 task 槽<br/>• 缓存的分区"]
-            SE1 <-- "shuffle" --> SE2
-        end
-        SD -- "task" --> SG
-        SG -. "只有 collect() 回到 Driver" .-> SD
-    end
-    subgraph VE["HybridFlow（verl）"]
-        direction TB
-        VD["<b>driver</b><br/>• _step_once 里的作业流<br/>• 每步一串组调用"]
-        subgraph VG["worker 组（资源池分配：Ray placement group）"]
-            direction LR
-            VA["<b>actor 组</b><br/>• rank 0…n，组内集合通信<br/>• 常驻权重、优化器状态"]
-            VR["<b>rollout 组</b><br/>• vLLM 实例<br/>• 常驻权重、KV cache"]
-            VA -- "权重" --> VR
-        end
-        VD -- "组调用" --> VG
-        VG -. "阶段 ②：每次调用的样本都回到 driver" .-> VD
-    end
-    SP ~~~ VE
-```
-
-| 对应项 | Spark | HybridFlow（verl） |
-|---|---|---|
-| 控制进程 | Driver：`main()` 与 SparkContext，把作业切成 stage，再切成 task | driver：`_step_once` 里的作业流，每步发一串组调用 |
-| 执行进程 | Executor（JVM），有几个 task 槽，跑完一个 task 接下一个 | worker 组里的 Ray actor，一张 GPU 一个进程，整次训练常驻 |
-| 资源由谁分配 | cluster manager（Standalone / YARN / Kubernetes） | Ray placement group（`RayResourcePool`） |
-| 一次调度的单位 | task：一个分区上的一段计算，task 之间互不等待 | 一次组调用：组内每个 rank 一起执行，中间有集合通信 |
-| 大块数据走哪 | Executor 之间 shuffle，不经过 Driver；只有 `collect()` 把结果拉回 Driver | 权重在 worker 组之间直连；阶段 ② 的样本随每次调用进出 driver |
-| 执行进程里放着什么 | 缓存的分区，丢了可以按血缘（lineage）重算 | 模型权重、优化器状态、KV cache，几十 GB，丢了只能从 checkpoint 恢复 |
-| 失败了怎么办 | 单个 task 重试；Executor 丢了，它的 task 换到别的 Executor 上 | 一个 rank 挂了，其余 rank 卡在集合通信上，整组从 checkpoint 重启 |
-
-Table: Spark 与 HybridFlow 的对应项
-
-**说明**：
-
-1. **相同的是分层**：控制集中在一个进程，执行分散在一组进程，资源向下一层要。加角色、换算法只改 driver 里的作业流，就像在 Spark 里改 `main()`，Executor 不用动。
-2. **一次组调用对应的不是普通 stage**，而是 Spark 2.4 为分布式训练加的 [barrier 执行模式](# "tip: RDD.barrier()：一个 stage 的 task 全部同时启动，任何一个失败，整个 stage 重跑")：组内的 rank 必须同时在场，少一个整组等着。worker 组的每一次调用都是这种语义。
-3. **Executor 可以随时加减，worker 组不行**：Spark 的动态分配按排队的 task 增减 Executor，因为 Executor 里的东西丢了能重算。worker 组的进程里常驻着权重和优化器状态，组的大小和并行布局是一起定下来的，改卡数等于重新切分片。
-4. **数据面差在样本回不回控制进程**：阶段 ② 的单控制器，相当于每一步都对整批样本 `collect()` 一次再切回去，在 Spark 里这是要避免的写法。第 3 节的「样本离开 driver」就是往 Spark 的做法靠：driver 只拿键或引用，数据留在产生它的进程里。
+> [!NOTE] Spark 经验参照：Driver / Executor 与单控制器 / worker 组
+>
+> 图 5 的分工和 Spark 很像：Driver 持有作业流程，一组 Executor 进程干活，Executor 从 cluster manager 要来。下图两边的框放在相同位置，差别在执行进程里常驻什么、数据回不回控制进程。
+>
+> ```mermaid
+> %%{init: {"flowchart": {"wrappingWidth": 220, "nodeSpacing": 18}}}%%
+> %% 图：Spark 与 HybridFlow 的运行视图：都是一个控制进程加一组执行进程，差在执行进程里放着什么、数据回不回控制进程
+> flowchart LR
+>     subgraph SP["Spark"]
+>         direction TB
+>         SD["<b>Driver</b><br/>• main() + SparkContext<br/>• 作业 → stage → task"]
+>         subgraph SG["Executor（cluster manager 分配：YARN / Kubernetes）"]
+>             direction LR
+>             SE1["<b>Executor 1</b><br/>• 几个 task 槽<br/>• 缓存的分区"]
+>             SE2["<b>Executor 2</b><br/>• 几个 task 槽<br/>• 缓存的分区"]
+>             SE1 <-- "shuffle" --> SE2
+>         end
+>         SD -- "task" --> SG
+>         SG -. "只有 collect() 回到 Driver" .-> SD
+>     end
+>     subgraph VE["HybridFlow（verl）"]
+>         direction TB
+>         VD["<b>driver</b><br/>• _step_once 里的作业流<br/>• 每步一串组调用"]
+>         subgraph VG["worker 组（资源池分配：Ray placement group）"]
+>             direction LR
+>             VA["<b>actor 组</b><br/>• rank 0…n，组内集合通信<br/>• 常驻权重、优化器状态"]
+>             VR["<b>rollout 组</b><br/>• vLLM 实例<br/>• 常驻权重、KV cache"]
+>             VA -- "权重" --> VR
+>         end
+>         VD -- "组调用" --> VG
+>         VG -. "阶段 ②：每次调用的样本都回到 driver" .-> VD
+>     end
+>     SP ~~~ VE
+> ```
+>
+> | 对应项 | Spark | HybridFlow（verl） |
+> |---|---|---|
+> | 控制进程 | Driver：`main()` 与 SparkContext，把作业切成 stage，再切成 task | driver：`_step_once` 里的作业流，每步发一串组调用 |
+> | 执行进程 | Executor（JVM），有几个 task 槽，跑完一个 task 接下一个 | worker 组里的 Ray actor，一张 GPU 一个进程，整次训练常驻 |
+> | 资源由谁分配 | cluster manager（Standalone / YARN / Kubernetes） | Ray placement group（`RayResourcePool`） |
+> | 一次调度的单位 | task：一个分区上的一段计算，task 之间互不等待 | 一次组调用：组内每个 rank 一起执行，中间有集合通信 |
+> | 大块数据走哪 | Executor 之间 shuffle，不经过 Driver；只有 `collect()` 把结果拉回 Driver | 权重在 worker 组之间直连；阶段 ② 的样本随每次调用进出 driver |
+> | 执行进程里放着什么 | 缓存的分区，丢了可以按血缘（lineage）重算 | 模型权重、优化器状态、KV cache，几十 GB，丢了只能从 checkpoint 恢复 |
+> | 失败了怎么办 | 单个 task 重试；Executor 丢了，它的 task 换到别的 Executor 上 | 一个 rank 挂了，其余 rank 卡在集合通信上，整组从 checkpoint 重启 |
+>
+> Table: Spark 与 HybridFlow 的对应项
+>
+> **说明**：
+>
+> 1. **相同的是分层**：控制集中在一个进程，执行分散在一组进程，资源向下一层要。加角色、换算法只改 driver 里的作业流，就像在 Spark 里改 `main()`，Executor 不用动。
+> 2. **一次组调用对应的不是普通 stage**，而是 Spark 2.4 为分布式训练加的 [barrier 执行模式](# "tip: RDD.barrier()：一个 stage 的 task 全部同时启动，任何一个失败，整个 stage 重跑")：组内的 rank 必须同时在场，少一个整组等着。worker 组的每一次调用都是这种语义。
+> 3. **Executor 可以随时加减，worker 组不行**：Spark 的动态分配按排队的 task 增减 Executor，因为 Executor 里的东西丢了能重算。worker 组的进程里常驻着权重和优化器状态，组的大小和并行布局是一起定下来的，改卡数等于重新切分片。
+> 4. **数据面差在样本回不回控制进程**：阶段 ② 的单控制器，相当于每一步都对整批样本 `collect()` 一次再切回去，在 Spark 里这是要避免的写法。第 3 节的「样本离开 driver」就是往 Spark 的做法靠：driver 只拿键或引用，数据留在产生它的进程里。
 
 **verl 的角色与组**：
 
