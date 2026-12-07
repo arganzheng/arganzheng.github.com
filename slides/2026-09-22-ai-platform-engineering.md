@@ -121,7 +121,7 @@ Operator 是把领域运维动作写进 Controller 调和逻辑的模式，不�
 | `CrashLoopBackOff`、`OOMKilled` | 容器 | `lastState.terminated`、`logs --previous` |
 | `Terminating` 很久、`Evicted` | 删除 / 节点 | `finalizers`、节点 Conditions |
 
-Table: 从 STATUS 到第一条命令
+表：从 STATUS 到第一条命令
 
 <aside class="notes" markdown="1">
 原文 /kubernetes-troubleshooting-where-a-pod-stops.html。
