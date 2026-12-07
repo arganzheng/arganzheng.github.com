@@ -163,6 +163,24 @@ HybridFlow：多控制器（每个 GPU 进程跑同一份 SPMD 代码、靠 rank
 
 <!-- v -->
 
+### 对照 Spark：Driver / Executor 与单控制器 / worker 组
+
+**分层一样；执行进程有状态、一次调用要全组在场**
+
+| 对应项 | Spark | HybridFlow（verl） |
+|---|---|---|
+| 一次调度的单位 | task，互不等待 | 组调用，组内集合通信（类似 barrier 模式） |
+| 执行进程里放着什么 | 缓存的分区，可按血缘重算 | 权重、优化器状态，只能从 checkpoint 恢复 |
+| 失败了怎么办 | 单个 task 重试 | 整组重启 |
+| 数据回不回控制进程 | 只有 `collect()` 才回 | 阶段 ② 每次调用都回 |
+
+<aside class="notes" markdown="1">
+原文 /rl-step-anatomy-rollout-reward-train.html#2-单控制器控制面集中到-driver。
+相同的是分层：控制集中在一个进程，执行分散在一组进程，资源向下一层要（cluster manager ↔ Ray placement group）。不同有三处：一次组调用相当于 Spark 2.4 的 barrier 执行模式，组内 rank 必须同时在场；worker 组常驻权重和优化器状态，不能像 Executor 那样动态增减；阶段 ② 的单控制器相当于每步对整批样本 `collect()` 再切回去，「样本离开 driver」就是改成 driver 只拿键或引用。
+</aside>
+
+<!-- v -->
+
 ### 主流框架走到了哪一步
 
 **控制都已集中；样本、生成离开 driver 的进度不同**
