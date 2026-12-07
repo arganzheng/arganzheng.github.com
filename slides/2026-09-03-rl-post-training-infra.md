@@ -75,7 +75,20 @@ flowchart LR
 <aside class="notes" markdown="1">
 固定训练 rank 用 torchrun 就能启动。一个程序要动态分派 CPU/GPU 工作、复用常驻模型时才考虑 Ray。Task 是一次执行，Actor 留住进程状态；ObjectRef 不要求 Driver 中转数据。图中两张空卡分居两台节点，不能给需要同机的两个 Worker；placement group 先预留，vLLM 和 verl 再绑定 Actor。原文：[《Ray 的进程与资源》](/ray-actors-placement-groups-and-kuberay.html)。
 
-故障时，Actor 重建不恢复应用状态。部署时，Kubernetes 放 Worker Pod，Ray 放 Task 和 Actor。Data、Train、Tune、Serve 和 RLlib 是 Core 上的库。Serve 可以部署 vLLM；verl 则可以直接调用 Core。
+故障时，Actor 重建不恢复应用状态。部署时是两级调度：Kubernetes 放 Worker Pod，Ray 在 Pod 申报的资源里放 Task 和 Actor。Data、Train、Tune、Serve 和 RLlib 这些上层库与 PyTorch、vLLM、verl 这些外部框架并列在 Core 之上：Serve 可以部署 vLLM，verl 则直接调用 Core。
+</aside>
+
+<!-- v -->
+
+## 00 · 一个 Ray 程序的运行视图
+
+**Driver 只传引用，数据在 Worker 之间流动。**
+{: .concl}
+
+![示例程序的运行视图](/img/in-post/ray-actors-placement-groups-and-kuberay-run-view.svg){: style="max-height: 440px"}
+
+<aside class="notes" markdown="1">
+Driver 是执行 python main.py 的进程。两个 lengths Task 各借一个池里的 Worker 同时执行，返回后 Worker 回池；Counter Actor 是常驻进程，self.tokens 在两次 add 之间保留。Driver 把 ref1、ref2 两个 ObjectRef 交给 add，不经手 [2, 1] 和 [3]，只在最后 ray.get 一次。同一调用方对一个 Actor 的方法按提交顺序执行；要先处理先算完的批次，用 ray.wait。
 </aside>
 
 ---
