@@ -167,9 +167,8 @@ Facts that live in the repo are not repeated here. Read them there:
 
 ## References between series
 
-- Infra series are independent of each other. Algorithm-map series cite each other through
-  the map's layer structure. Application series link to other series via overviews and maps
-  only.
+- A post may link to earlier-dated posts of any series, never to later-dated ones (roadmaps
+  excepted). Algorithm-map series cite each other through the map's layer structure.
 - Cite the L0–L2 layers as 「L0 数学系列第 N 篇」 etc., never 「L0 导读第 N 章」 (those chapters
   no longer exist). Naming rule for pointers: `docs/agents/writing.md`.
 - 现代 LLM 结构 by its current numbers: 02 = Roofline (算量 / 访存, the cost toolbox the later
