@@ -38,13 +38,29 @@ Ray Core 是通用的分布式计算运行时。它接的是 Python 层的调用
 |---|---|---|
 | 集群与资源 | Kubernetes、Slurm | 节点、配额、作业或 Pod 的落位；给 Ray 进程提供运行位置 |
 | 分布式运行时 | Ray Core | 在 Ray 节点上放置 Task 和 Actor，解析对象依赖，跟踪资源与调用状态 |
-| 框架与引擎 | PyTorch、vLLM、verl | 模型计算和通信、推理请求批处理、训练与推理的流程 |
+| Ray 上层库 | Ray Data、Ray Train、Ray Tune、Ray Serve、RLlib | 在 Core 上提供数据处理、训练编排、试验与调参、服务部署、强化学习的专用接口 |
+| 外部框架与引擎 | PyTorch、vLLM、verl | 模型计算和通信、推理请求批处理、训练与推理的流程；按需与 Ray 组合 |
 
 Table: Ray Core 在集群和计算框架之间
 
 这些层可以同时存在。PyTorch 的进程组负责 collective，vLLM 的 Scheduler 负责一轮推理里处理哪些请求，Ray 不替代它们。verl 和 [OpenRLHF v0.11.0 的训练入口](https://github.com/OpenRLHF/OpenRLHF/blob/v0.11.0/openrlhf/cli/train_ppo_ray.py) 用 Ray 组织训练、生成等不同角色；vLLM 的 Ray 后端可以用它在多节点放置 rank。Anyscale 则是托管 Ray 的平台，不是另一套 Actor 编程接口。
 
 Ray 自带的库把常见工作封装在 Core 之上：Ray Data 做批数据处理，Ray Train 管分布式训练，Ray Tune 管试验和超参搜索，Ray Serve 部署在线服务，RLlib 提供强化学习算法与训练组件。可以只用 Core；用 Ray 组织 verl 或 OpenRLHF，并不表示它们依赖 RLlib。
+
+```mermaid
+%% 图：Ray 上层库与外部框架的组合方式
+flowchart LR
+    LIBS["<b>Ray 上层库</b><br/>• Data、Train、Tune<br/>• Serve、RLlib"]
+    ENGINES["<b>外部框架与引擎</b><br/>PyTorch / vLLM / verl"]
+    CORE["<b>Ray Core</b><br/>Task / Actor / ObjectRef"]
+    CLUSTER["<b>集群平台</b><br/>Kubernetes / Slurm"]
+    LIBS -. "Serve 可部署 vLLM" .-> ENGINES
+    LIBS -->|"使用"| CORE
+    ENGINES -->|"按需使用"| CORE
+    CORE -->|"运行于"| CLUSTER
+```
+
+表中的「Ray 上层库」和「外部框架与引擎」可以组合，不是固定的上下层。例如用 Ray Serve 部署 vLLM，Serve 管服务副本，vLLM 管推理。也可以绕过这些库，像 verl 那样直接用 Core 创建和调度 Actor；并非图中的每个外部框架都需要 Ray。
 
 | 负载 | 先考虑 | 什么时候再引入 Ray |
 |---|---|---|
