@@ -565,12 +565,28 @@ prefill 是 compute-bound，多 400 TFLOP 就是多 0.4 秒以上（按 989 TFLO
 
 GQA 和 MLA 压的都是每条 KV 的宽度，条数没变：每个 token、每一层都留一条。DeepSeek-V4（2026 年 4 月 24 日发布，[技术报告](https://arxiv.org/html/2606.19348v1)）改的是条数：若干个 token 合成一条。它不再使用 MLA，attention 换成 CSA（Compressed Sparse Attention）和 HCA（Heavily Compressed Attention）两种结构逐层交错，目标是 1M 上下文。
 
+![同样 8 个 token，GQA、MLA 与 DeepSeek-V4 的 CSA 层、HCA 层在一层缓存里各存什么](/img/in-post/attention-variants-width-vs-count.svg)
+
+**说明**：
+
+- 前两行每个 token 一格，区别只在格子里有几个数：GQA 是 2048 个，MLA 是 576 个。
+- 后两行格子变少了：CSA 层 4 个 token 共用一格，8 个 token 只有 2 格；HCA 层 128 个 token 才有一格。
+- 两个方向可以相乘：V4 的一格是 512 个数，比 MLA 的 576 还略窄，条数又只有 1/4 或 1/128。
+
 ### 1. 每条存什么：K 与 V 共用一份 512 维向量
 
 - **一个 KV 头**：`num_key_value_heads` 是 1，`head_dim` 是 512；Q 头 Pro 有 128 个、Flash 有 64 个。
-- **K 与 V 是同一条向量**：$$C = H \cdot W^{KV}$$，既当 key 也当 value。MLA 的 latent 还要升维成各头的 K、V，这里不升维，直接用。
-- **位置**：只在最后 64 维加 RoPE。同一条向量又是 value，加权求和后的输出会带上绝对位置，所以输出的最后 64 维要再反向旋转一次，只留相对位置。
+- **K 与 V 是同一条向量**：$$C = H \cdot W^{KV}$$，既当 key 也当 value。MLA 的 latent 还要升维成各头的 K、V，这里不升维，直接用。MLA 做完[矩阵吸收](#5-矩阵吸收)之后，value 用的已经是 key 的前 512 维；V4 把这一点变成了结构本身。
+- **位置**：只在最后 64 维加 RoPE。同一条向量又是 value，所以输出还要再处理一步，见下面的说明。
 - **存储精度**：加 RoPE 的 64 维用 BF16，其余 448 维用 FP8，一条 $$448 + 64 \times 2 = 576$$ 字节。
+
+**说明：K 和 V 共用之后，RoPE 要多做一步。** 通常 RoPE 只转 key，value 不带位置。现在同一条向量又当 value，位置 $$j$$ 的 token 的 value 带着旋转 $$R_j$$，位置 $$t$$ 的 query 加权求和后得到的是 $$\sum_j a_j R_j c_j$$，里面是绝对位置 $$j$$。V4 对输出的这 64 维再乘一次 $$R_t^{-1}$$：
+
+$$
+R_t^{-1} \sum_j a_j R_j c_j = \sum_j a_j R_{j - t}\, c_j
+$$
+
+结果只依赖相对距离 $$j - t$$。这里 $$a_j$$ 是 attention 权重，$$c_j$$ 是没加旋转的向量，用到了[旋转可以相减](/positional-encoding-and-long-context.html)这一性质。
 
 ### 2. 两种压缩：4 个 token 合一条，128 个 token 合一条
 
@@ -584,7 +600,29 @@ GQA 和 MLA 压的都是每条 KV 的宽度，条数没变：每个 token、每�
 
 Table: DeepSeek-V4 的两种压缩 attention
 
-HCA 的合并写成循环（CSA 多一组来自上一组的向量，其余相同）：
+**4 个 token 合成一条的手算例子。** 把向量缩成 2 维、一组 4 个 token。每个 token 有一条 KV 向量 $$C$$，另有一条同样维度的权重 logit（$$Z + B$$）；每一维在 4 个 token 之间各自做 softmax：
+
+| token | KV 向量 $$C$$ | 权重 logit $$Z + B$$ | softmax 后的权重 $$S$$ |
+|---|---|---|---|
+| 0 | (1, 0) | (0, 0) | (0.096, 0.175) |
+| 1 | (0, 2) | (0, 1) | (0.096, 0.475) |
+| 2 | (4, 4) | (2, 0) | (0.711, 0.175) |
+| 3 | (2, −2) | (0, 0) | (0.096, 0.175) |
+
+Table: 4 个 token 的 KV 向量、权重 logit 与 softmax 后的权重（手算例子）
+
+压缩后的一条是按列加权求和：
+
+- 第 0 维：$$0.096 \times 1 + 0.096 \times 0 + 0.711 \times 4 + 0.096 \times 2 = 3.134$$
+- 第 1 维：$$0.175 \times 0 + 0.475 \times 2 + 0.175 \times 4 + 0.175 \times (-2) = 1.300$$
+
+**说明**：
+
+- 第 0 维里 token 2 的权重是 0.711，压缩结果的第 0 维主要来自 token 2；第 1 维里权重最大的是 token 1。每一维可以留不同 token 的信息。
+- 直接取平均会得到 (1.75, 1.0)，四个 token 一视同仁。权重是由 token 自己的隐状态算出来的（$$Z = H \cdot W^Z$$），模型可以学会让信息多的 token 权重大。
+- 偏置 $$B$$ 只与 token 在组内的位置有关（第 0 到第 3 个），让模型可以偏向组内的某个位置。
+
+HCA 的合并写成循环：
 
 ```python title="HCA 的压缩：每 128 个 token 的 KV 合成一条"
 # C[j]、Z[j]：第 j 个 token 的 KV 向量与权重向量，都是 512 维
@@ -594,6 +632,16 @@ for i in range(n // 128):                        # 第 i 条压缩后的 KV
     S = softmax(logits, axis=0)                  # 128 个 token 之间归一化，512 维各自归一
     C_comp[i] = sum(S[r] * C[128 * i + r] for r in range(128))
 ```
+
+CSA 的合并多一步重叠：每个 token 算两条向量（论文记作 a 组和 b 组），一条压缩条目由本组 4 个 token 的 a 组向量和上一组 4 个 token 的 b 组向量一起做 softmax、加权求和。
+
+![CSA 的重叠压缩：条目 1 由第 1 组 4 个 token 的 a 组向量和第 0 组 4 个 token 的 b 组向量合成](/img/in-post/attention-variants-v4-csa-overlap.svg)
+
+**说明**：
+
+- 每条压缩条目看到 8 个 token，但条目总数仍是每 4 个 token 一条，所以序列长度压到 1/4。
+- 重叠让一个 token 的信息进入相邻的两条，组与组的边界不会把一句话硬切开。
+- 第 0 条没有上一组，那一半按空处理。
 
 512 个 token 的上下文在三种条目里各占多少条：
 
@@ -605,10 +653,22 @@ for i in range(n // 128):                        # 第 i 条压缩后的 KV
 - **V4-Flash（43 层）**：前 2 层只有滑窗，之后同样交替，共 21 层 CSA、20 层 HCA。
 - 排布写在 `config.json` 的 `compress_ratios` 里，每层一个数：4 是 CSA，128 是 HCA，0 是只有滑窗。
 
+![DeepSeek-V4 各层用哪种 attention：V4-Pro 61 层与 V4-Flash 43 层的排布](/img/in-post/attention-variants-v4-layer-stacks.svg)
+
 每一层在压缩条目之外，还留着最近 128 个 token 的未压缩 KV（`sliding_window: 128`），和压缩条目一起参加 attention。原因有两个：
 
 1. 为了保持因果性，query 只能看它之前已经压好的组，看不到自己所在组里的其他 token；
 2. 最近的 token 通常最相关，不应该被压缩。
+
+以位置 1000 的 token 为例，它在两种层里各能看到什么：
+
+![位置 1000 的 token 在 CSA 层与 HCA 层能看到的条目](/img/in-post/attention-variants-v4-query-view.svg)
+
+**说明**：
+
+- **CSA 层**：前 1000 个 token 压成 250 条，索引器从中选 top-k 条参加主 attention。
+- **HCA 层**：$$\lfloor 1000 / 128 \rfloor = 7$$ 条，覆盖位置 0–895，全部参加。896–999 这 104 个 token 还没凑满一组。
+- **滑窗**：两种层都另有位置 872–999 的逐 token KV，正好盖住 HCA 层还没压的那一段。
 
 还没凑满一组的尾部 token 也要先留着，凑满再压。报告把滑窗和尾部一起当作每个请求固定大小的状态来管理，不走分页。
 
@@ -630,6 +690,8 @@ for i in range(n // 128):                        # 第 i 条压缩后的 KV
 | DeepSeek-V4-Flash | CSA + HCA | 3.70 KiB | 0.46 GiB | 3.70 GiB |
 
 Table: 五个模型每 token 的 KV 与长上下文下的 KV cache（理论值）
+
+![六个模型每 token 的 KV（对数坐标），从 Llama-3-8B 的 128 KiB 到 DeepSeek-V4.1-Flash 的 890 字节](/img/in-post/attention-variants-kv-per-token-bars.svg)
 
 **说明**：
 
@@ -669,6 +731,15 @@ DeepSeek-V4.1-Flash（2026 年 9 月，[论文](https://arxiv.org/abs/2609.19969
 | 全局 KV 用 4 位浮点存 | 512 维向量每维 4 位，每 16 维配一个 FP8 的缩放因子；训练时就按这个精度做量化感知 | 一条 $$512 / 2 + 512 / 16 = 288$$ B |
 
 Table: DeepSeek-V4.1-Flash 相对 V4 的三处改动与各自影响的成本
+
+![DeepSeek-V4.1-Flash 的因果 encoder-decoder：prompt 里的 token 与正在生成的 token 各走哪些层](/img/in-post/attention-variants-v41-encoder-decoder.svg)
+
+**说明**：
+
+- **普通的 decoder-only 模型**里，prompt 的每个 token 都要走完全部层，因为每一层的 KV 要由这一层自己算出来。
+- **V4.1 的 decoder 层不自己算全局 KV**：第 $$l$$ 层的全局 KV 是 encoder 最后一层输出 $$H_{20}$$ 乘一个投影矩阵，$$C_l = H_{20} W^{KV}_l$$。prompt 的 token 走完 encoder 的 20 层，再做 20 次投影，就把所有层的全局 KV 备齐了。
+- **decoder 层的计算只留给需要输出的 token**：正在生成的 token 走全部 40 层。每层的滑窗仍要本层的隐状态，所以 prompt 最后 128 个 token 也要过 decoder。
+- prompt 长度为 $$N$$、层数为 $$L$$ 时，prefill 的工作量从 $$N \times L$$ 变成约 $$N \times L / 2$$。这也是「prefill 激活 8B、decode 激活 16B」的来源：激活参数量随走过的层数减半。
 
 论文给出的结果是全局 KV 每 token 890 字节，约为 V4-Flash 的 1/4；按这个数，1M 上下文是 $$890 \times 1{,}048{,}576$$ B，约 0.87 GiB。每层 128 个 token 的滑窗 KV 另算，不随上下文增长。「上半部分的层直接用下半部分算出的 KV」这个做法来自 YOCO（Sun 等 2024），论文注明了这一点。
 

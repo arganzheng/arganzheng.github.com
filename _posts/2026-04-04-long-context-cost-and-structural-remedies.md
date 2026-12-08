@@ -217,7 +217,32 @@ StreamingLLM（Xiao 等 2023）观察到一个现象：在 full attention 训练
 
 新 token 与最早的窗口 token（t9997）之间的相对距离在 RoPE 看来是 $$10 - 4 = 6$$——这一项本来就是 $$10003 - 9997 = 6$$，窗口内的相对距离重编号前后不变；真正被改变的是 sink 与新 token 的距离：原文里是 10003，重编号后是 10。所有相对距离都被控制在 $$W + 4$$ 之内，永远不会超出训练长度。这是 sink + 滑窗特有的处理；普通滑窗（不保留 sink）不需要重编号，用原始位置即可——窗口内的相对差值本来就 $$\le W$$。
 
-保留开头几个 token 是不改模型、在推理时绕开 sink。训练时就能改结构的模型有两种做法，都不占 KV：
+保留开头几个 token 是不改模型、在推理时绕开 sink。训练时就能改结构的模型有两种做法，都不占 KV。三种做法改在 attention 的不同步骤上：
+
+```mermaid
+%% 图：处理 attention sink 的三种做法各改在 attention 的哪一步
+%%{init: {"flowchart": {"wrappingWidth": 360}}}%%
+flowchart TB
+    S1["<b>① 算分数</b><br/>query 与每个 key 做点积"]
+    S2["<b>② softmax</b><br/>分数变成权重，权重之和必须是 1"]
+    S3["<b>③ 加权求和</b><br/>按权重把 value 加起来"]
+    S4["这一头的输出"]
+    S1 --> S2 --> S3 --> S4
+    A["<b>StreamingLLM</b><br/>• 不改模型<br/>• cache 里永远留着开头 4 个 token<br/>• 多余的权重有 key 可以去"]
+    B["<b>可学习的 sink 分数</b><br/>• softmax 的分母里多加一项<br/>• 权重之和可以小于 1"]
+    C["<b>输出门控</b><br/>• 求和之后再乘一个 0 到 1 之间的门<br/>• 不相关时把输出关小"]
+    A -.-> S1
+    B -.-> S2
+    C -.-> S3
+```
+
+用一个数字例子看问题出在哪。某个头的 query 与 3 个 key 都不相关，三个分数是 0.1、0、−0.1：
+
+- **原样 softmax**：权重是 0.37、0.33、0.30。三个 value 都不相关，却被各取三分之一加进输出。
+- **加一个 sink 分数** $$z' = 3$$：分母从 3.01 变成 $$3.01 + e^3 = 23.1$$，三个权重变成 0.048、0.043、0.039，合计 0.13；其余 0.87 给了 sink，不对应任何 value。
+- **输出门控**：权重仍是 0.37、0.33、0.30，但求和结果再乘一个门，门是 0.1 时输出只剩十分之一。
+
+两种结构做法的位置、代表模型与成本：
 
 | 做法 | 改在哪里 | 代表模型 | 成本 |
 |---|---|---|---|
@@ -252,6 +277,69 @@ dense causal 是整个下三角，深色格子数随 $$s$$ 平方增长；滑窗
 ### 5. DSA：索引器打分，每个 query 只算 top-k 个 token
 
 块稀疏按固定模式或块摘要选 key，粒度是块。DeepSeek-V3.2 的 DSA（DeepSeek Sparse Attention）按 token 选：每层在主 attention 之外加一个很小的**索引器**（lightning indexer），先给全部历史 token 打分，主 attention 只在分数最高的 $$k$$ 个 token 上算。实验版 V3.2-Exp 在 2025 年 9 月发布，[论文](https://arxiv.org/html/2512.02556v1)在 2025 年 12 月。V3.2 的其余结构与 DeepSeek-V3 相同（61 层、MLA），DSA 是唯一的结构改动，它的成本可以直接和 [MLA](/attention-variants-and-kv-cache.html#四mla把-kv-压成一个-latent) 对比。
+
+softmax 之后的 attention 权重通常很集中：一个 query 的大部分权重落在少数几个 token 上，其余 token 的权重接近 0，却照样要读它们的 KV、照样要做点积。DSA 先用一个便宜得多的打分器估计哪些 token 的权重会大，只对这些 token 做完整的 attention。
+
+**一个 8 个 token 的例子。** 历史上有 8 个 token（s0–s7），取 $$k = 3$$。为了能手算，索引器只用 1 个头、2 维：当前 token 的索引查询是 $$q^I = (1, 0.5)$$，每个历史 token 在 cache 里有一条 2 维的索引键 $$k^I_s$$。最右一列是 dense attention 会算出的 logit，用来对照。
+
+| 历史 token | 索引键 $$k^I_s$$ | $$q^I \cdot k^I_s$$ | ReLU 后的索引分数 | 主 attention 的 logit |
+|---|---|---:|---:|---:|
+| s0 | (0.2, 0.4) | 0.4 | 0.4 | 0.5 |
+| s1 | (2.0, 1.0) | 2.5 | **2.5** | 3.0 |
+| s2 | (−1.0, 0.5) | −0.75 | 0 | −1.0 |
+| s3 | (0.5, −1.0) | 0 | 0 | 0.0 |
+| s4 | (1.0, 2.0) | 2.0 | **2.0** | 2.6 |
+| s5 | (−0.5, −0.5) | −0.75 | 0 | −0.5 |
+| s6 | (1.5, 0.0) | 1.5 | **1.5** | 2.0 |
+| s7 | (0.3, 0.2) | 0.4 | 0.4 | 0.8 |
+
+Table: 8 个历史 token 的索引键、索引分数与主 attention 的 logit（手算例子）
+
+索引分数最高的 3 个是 s1、s4、s6。主 attention 只对这 3 个算 logit、做 softmax：
+
+![DSA 的手算例子：8 个历史 token 的索引分数、选中的 3 个，以及 DSA 与 dense attention 的权重对照](/img/in-post/long-context-cost-dsa-toy-example.svg)
+
+**说明**：
+
+- dense attention 要算 8 个 logit；DSA 只算被选中的 3 个，另外 5 个 token 的 KV 这一步不读。
+- 选中的 3 个在 dense attention 里合计占 87.5% 的权重。DSA 把它们重新归一成 100%，s1 从 42.9% 变成 49.1%；丢掉的 12.5% 是近似误差的来源。
+- 例子里索引分数的排序与主 attention 的 logit 排序一致。这是训练出来的（下面的两阶段训练），结构本身不保证。
+
+**索引器的公式。** 真实的索引器有多个头，把各头的结果加权相加：
+
+$$
+I_{t,s} = \sum_{j=1}^{H^I} w_{t,j} \cdot \mathrm{ReLU}\left(q^I_{t,j} \cdot k^I_s\right)
+$$
+
+- $$t$$ 是当前 token，$$s$$ 是一个历史 token，$$I_{t,s}$$ 是一个数：$$s$$ 对 $$t$$ 有多重要。
+- $$k^I_s$$ 是 $$s$$ 的索引键，128 维。$$s$$ 被处理时由它的隐状态过一个线性层得到，只算一次，存进 cache。
+- $$q^I_{t,j}$$ 是 $$t$$ 的第 $$j$$ 个索引查询，128 维，共 $$H^I = 64$$ 个，由 $$t$$ 的隐状态得到。
+- $$w_{t,j}$$ 是第 $$j$$ 个头的权重，一个数，也由 $$t$$ 的隐状态得到。
+- ReLU 把负的点积记成 0。论文说选 ReLU 是为了吞吐。
+- 与主 attention 相比，索引器没有 softmax，也没有对 value 的加权求和；每个历史 token 只做 64 次 128 维的点积，主 attention（MLA 吸收后）是 128 次 1088 维。
+
+一层生成一个 token 的完整过程：
+
+```python title="DSA 一层生成一个 token（NumPy 写法）"
+import numpy as np
+
+def dsa_step(h_t, idx_keys, latents, k=2048):
+    # h_t:      当前 token 的隐状态 [d]
+    # idx_keys: 全部历史 token 的索引键 [s, 128]，每步全部读
+    # latents:  全部历史 token 的 latent [s, 576]，每步只读 k 行
+    q_idx = index_query(h_t)      # [64, 128]：64 个索引查询
+    w = index_weight(h_t)         # [64]：每个头一个权重
+    # ① 每个历史 token 一个分数：[s]
+    scores = np.maximum(idx_keys @ q_idx.T, 0) @ w
+    # ② 分数最高的 k 个下标，不需要排好序
+    k = min(k, len(scores))
+    top = np.argpartition(scores, -k)[-k:]
+    selected = latents[top]       # 按下标取出 k 行：[k, 576]
+    # ③ 与 MLA 相同，只是 key / value 只有 k 条
+    return mla_attention(h_t, selected)
+```
+
+`index_query`、`index_weight` 是两个线性层，`mla_attention` 是[《Attention 变体与 KV cache》](/attention-variants-and-kv-cache.html#四mla把-kv-压成一个-latent)里的 MLA。同样的三步画成图，数字是 DeepSeek-V3.2 的配置：
 
 ```mermaid
 %% 图：DSA 在一层里生成一个 token 的三步：索引器打分、取 top-k、主 attention（DeepSeek-V3.2 的配置）
@@ -296,10 +384,34 @@ Table: 128K 上下文下 MLA 与 DSA 一层生成一个 token 的缓存、算量
 - $$s \le 2048$$ 时 top-k 选中全部 token，DSA 退化成 dense attention 外加索引器的开销。
 - 被选中的 2048 条 latent 要 gather，是上一节说的不规则访存。
 
+把上下文长度从 8K 拉到 1M，三项各自怎么变：
+
+![MLA 与 DSA 一层生成一个 token 的 FLOPs 随上下文长度的变化（对数坐标）](/img/in-post/long-context-cost-dsa-flops-vs-context.svg)
+
+**说明**：
+
+- **MLA** 随 $$s$$ 线性增长：8K 时 2.28 G，1M 时 292 G。
+- **DSA 的主 attention** 在 $$s$$ 超过 2048 之后固定在 0.57 G。
+- **DSA 的索引器** 也随 $$s$$ 线性增长，只是单价是主 attention 的 1/17。$$s$$ 约 35K 时两项相等，之后索引器是 DSA 的大头。
+
 DSA 是在已训练好的 dense 模型（V3.1-Terminus）上继续训练得到的，分两个阶段：
 
-1. **索引器预热**：冻结主模型、保持 dense attention，只训索引器，让它的分数分布对齐主 attention 的分数分布（KL 散度）。1,000 步，2.1B token。
-2. **稀疏训练**：打开 top-k 选择，全部参数一起训 15,000 步、943.7B token。索引器只从对齐损失得到梯度，主模型只从语言模型损失得到梯度。
+```mermaid
+%% 图：DeepSeek-V3.2 的两阶段继续训练：先让索引器学会模仿主 attention，再打开 top-k
+%%{init: {"flowchart": {"wrappingWidth": 460}}}%%
+flowchart TB
+    T0["<b>起点：V3.1-Terminus</b><br/>• dense attention（MLA）<br/>• 上下文已扩到 128K"]
+    T1["<b>① 索引器预热</b><br/>• 主模型冻结，仍用 dense attention<br/>• 只训索引器<br/>• 目标：索引分数的分布对齐主 attention 的权重分布（KL 散度）<br/>• 1,000 步，2.1B token"]
+    T2["<b>② 稀疏训练</b><br/>• 打开 top-k 选择，k = 2048<br/>• 主模型只从语言模型损失得到梯度<br/>• 索引器只从对齐损失得到梯度<br/>• 15,000 步，943.7B token"]
+    T3["DeepSeek-V3.2"]
+    T0 --> T1 --> T2 --> T3
+```
+
+**说明**：
+
+- **为什么先预热**：索引器一开始是随机的，直接按它的分数选 token，主模型会看不到需要的 token。预热让索引器先学会猜主 attention 会看哪里。
+- **对齐的目标怎么来**：把主 attention 128 个头的权重加起来，再归一化，得到每个历史 token 一个概率；索引分数过 softmax 后去拟合这个概率。
+- **两路梯度分开**：索引器的输入从计算图里断开，语言模型损失不会改索引器，对齐损失也不会改主模型。
 
 论文报告的效果：与 dense 的 V3.1-Terminus 相比，短上下文与长上下文任务都没有观察到明显下降。
 
