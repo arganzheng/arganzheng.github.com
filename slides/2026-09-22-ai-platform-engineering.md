@@ -113,29 +113,32 @@ flowchart LR
 
 <aside class="notes" markdown="1">
 原文 /kubernetes-extension-points-controllers-scheduler-kubelet.html。
-一个 Pod 依次经过 API server → 控制器 → 调度器（提交 Binding，API server 检查没在删除、nodeName 为空、调度门为空后写入 nodeName）→ kubelet → containerd，组件只通过对象接力；每一站都有扩展点。
+贯穿例子 llama-sft：4 节点 × 8 卡的 TrainJob，经 Trainer → JobSet → Job 三个控制器变成 4 个 Pod，ownerReferences 把各层串起来。
+一个 Pod 依次经过 API server → 控制器 → 调度器（提交 Binding，API server 检查没在删除、nodeName 为空、调度门为空后写入 nodeName）→ kubelet → containerd，组件只连 kube-apiserver、各自 watch 自己关心的对象；每一站都有扩展点。扩展组件靠 suspend、调度门、schedulerName 等字段让 Pod 在某一站停下或换人。
 Operator 是把领域运维动作写进 Controller 调和逻辑的模式，不是 API 对象类型；准入先改后验、都在写 etcd 之前；控制器的队列只存键、Reconcile 水平触发；改变调度三条路：加插件、换调度器、调度前排队；扩展资源只是名字 + 整数；kubelet 建 Pod 依次调 CSI、CRI，containerd 调 CNI、CDI。
 </aside>
 
 ---
 
-## 00·下 · Kubernetes 常规排障：Pod 停在哪一站
+## 00·下 · Kubernetes 实战：怎么配、怎么验、出错看哪
 
-**`STATUS` 指出 Pod 停在哪一站，原因在那一站的事件里**
+**每个场景：配置 → 验证 → 出错时看哪**
 
-| STATUS | 停在哪一站 | 先看什么 |
+| 场景 | 要配的对象 | 最常见的坑 |
 |---|---|---|
-| 看不到 Pod | API server / 控制器 | 上一层对象的 `FailedCreate` 事件 |
-| `Pending`、`SchedulingGated` | 调度器 / 调度前 | FailedScheduling；调度门、`schedulerName` |
-| `ContainerCreating`、`ErrImagePull` | kubelet | 挂卷、建沙箱、拉镜像、建容器各自的事件 |
-| `CrashLoopBackOff`、`OOMKilled` | 容器 | `lastState.terminated`、`logs --previous` |
-| `Terminating` 很久、`Evicted` | 删除 / 节点 | `finalizers`、节点 Conditions |
+| 两机 16 卡训练 | Indexed Job + headless Service | `/dev/shm` 只有 64 MiB |
+| 推理服务 | Deployment + 三种 probe + Service | 默认 `maxSurge` 让滚动卡住 |
+| 隔出 GPU 节点 | 污点、容忍、GFD 标签 | 节点代理忘了加容忍 |
+| 共享 checkpoint | `ReadWriteMany` 的 PVC | 写进本地盘被 `Evicted` |
+| 多团队共用 | 配额、优先级、RBAC | 配额满只报 `FailedCreate` |
 
-表：从 STATUS 到第一条命令
+表：五个场景与各自的坑
 
 <aside class="notes" markdown="1">
-原文 /kubernetes-troubleshooting-where-a-pod-stops.html。
-信息在四处：Pod 的 status、事件（默认留 1 小时）、节点上的容器日志、组件日志。FailedScheduling 里每条原因前的数字是节点数；退出码 137 = SIGKILL，`OOMKilled` 只是主机内存、不是显存；强制删除不保证节点上的进程已停；节点失联后 Pod 默认再留 300 秒。GPU 掉卡、NCCL hang 这类问题在后面对应的篇里讲。
+原文 /kubernetes-in-practice-configure-verify-troubleshoot.html。
+排障的基本功：信息在四处（Pod 的 status、事件默认留 1 小时、节点上的容器日志、组件日志）；STATUS 指出 Pod 停在哪一站：看不到 Pod 看上一层对象的 FailedCreate，Pending 读 FailedScheduling（数字是节点数），ContainerCreating 按 kubelet 的步骤查，CrashLoopBackOff 看 lastState 和 logs --previous。
+训练：PET_NODE_RANK 取编号注解，PET_MASTER_ADDR 是 <job>-0.<service>；backoffLimit: 0 + podFailurePolicy（报错整体失败、被驱逐不算）；节点失联默认等 300 秒，训练作业改成 60 秒。
+推理：startupProbe 给加载模型留时间；GPU 没有空余时用 maxSurge: 0。退出码 137 = SIGKILL，OOMKilled 只是主机内存、不是显存；强制删除不保证节点上的进程已停。
 </aside>
 
 <!-- v -->

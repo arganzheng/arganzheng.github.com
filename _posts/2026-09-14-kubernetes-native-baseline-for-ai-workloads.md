@@ -9,7 +9,7 @@ date: 2026-09-14 08:00:00
 ---
 
 > [!TIP] 阅读路标
-> - **第 0 部分：Kubernetes 筑基（00·上 ~ 00·下）**：本文、[《Kubernetes 的扩展点》](/kubernetes-extension-points-controllers-scheduler-kubelet.html)、[《Kubernetes 常规排障》](/kubernetes-troubleshooting-where-a-pod-stops.html)，讲 Kubernetes 是什么、怎么扩、坏了怎么查。已熟悉 K8s 概念、扩展机制与常规排障的读者，可直接跳过本部分，从[《引擎的需求清单与平台的整体架构》](/ai-platform-engine-requirements-and-architecture.html)开始阅读。
+> - **第 0 部分：Kubernetes 筑基（00·上 ~ 00·下）**：本文、[《Kubernetes 的扩展点》](/kubernetes-extension-points-controllers-scheduler-kubelet.html)、[《Kubernetes 实战》](/kubernetes-in-practice-configure-verify-troubleshoot.html)，讲 Kubernetes 是什么、怎么扩、怎么配出训练和推理并在出错时排查。已熟悉 K8s 概念、扩展机制与日常配置排障的读者，可直接跳过本部分，从[《引擎的需求清单与平台的整体架构》](/ai-platform-engine-requirements-and-architecture.html)开始阅读。
 > - **第 1 部分：平台架构与资源层（01 ~ 06）**：需求清单与整体架构，然后是 GPU、切分、调度、RDMA 与存储。
 > - **第 2 部分：交付层与可观测（07 ~ 09）**：Serving、网关与 FinOps。
 
