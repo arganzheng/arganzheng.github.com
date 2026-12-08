@@ -96,7 +96,7 @@ flowchart LR
 
 ---
 
-## 00·中 · Kubernetes 的扩展点：一个 Pod 经过的各站
+## 00·中 · Kubernetes 扩展机制全景：一个 Pod 经过的各站
 
 **AI 平台的组件都挂在 K8s 留出的扩展点上**
 
@@ -112,7 +112,7 @@ flowchart LR
 表：一个 Pod 经过的各站与扩展点
 
 <aside class="notes" markdown="1">
-原文 /kubernetes-extension-points-controllers-scheduler-kubelet.html。
+原文 /kubernetes-extension-points-panorama-pod-stop-by-stop.html。
 全文围绕一张全景图：左列是一个 Pod 走的基础路径，每一站挂着扩展点，分四类——新对象 + 控制器、插件 / 钩子、对象上的字段、节点代理的部署方式；llama-sft 的路线 ❶–❽ 标在图上，后面各章逐站讲。
 贯穿例子 llama-sft：4 节点 × 8 卡的 TrainJob，经 Trainer → JobSet → Job 三个控制器变成 4 个 Pod，ownerReferences 把各层串起来。
 一个 Pod 依次经过 API server → 控制器 → 调度器（提交 Binding，API server 检查没在删除、nodeName 为空、调度门为空后写入 nodeName）→ kubelet → containerd，组件只连 kube-apiserver、各自 watch 自己关心的对象；每一站都有扩展点。扩展组件靠 suspend、调度门、schedulerName 等字段让 Pod 在某一站停下或换人。

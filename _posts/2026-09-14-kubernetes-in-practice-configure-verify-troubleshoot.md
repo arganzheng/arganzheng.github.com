@@ -11,7 +11,7 @@ redirect_from:
 comments_path: /kubernetes-troubleshooting-where-a-pod-stops.html
 ---
 
-[《读本系列需要的 Kubernetes 最小集》](/kubernetes-native-baseline-for-ai-workloads.html)讲了对象和它们的字段，[《Kubernetes 的扩展点》](/kubernetes-extension-points-controllers-scheduler-kubelet.html)讲了一个 Pod 从提交到运行要经过的五个组件。本文用这些概念把 AI 平台上最常做的六件事配出来：每个场景先给能直接用的配置，再给验证它生效的命令，最后列出这个场景最常见的出错方式，以及去哪里看原因。
+[《读本系列需要的 Kubernetes 最小集》](/kubernetes-native-baseline-for-ai-workloads.html)讲了对象和它们的字段，[《Kubernetes 扩展机制全景》](/kubernetes-extension-points-panorama-pod-stop-by-stop.html)讲了一个 Pod 从提交到运行要经过的五个组件。本文用这些概念把 AI 平台上最常做的六件事配出来：每个场景先给能直接用的配置，再给验证它生效的命令，最后列出这个场景最常见的出错方式，以及去哪里看原因。
 
 > **用原生 Kubernetes 跑一个多机训练作业、上线一个推理服务、让几个团队共用一批 GPU，各要配哪些对象、哪些字段？[^q0] 配完以后怎样确认它生效了？[^q1] 出了问题，信息存在哪几处，怎样从 `kubectl get pods` 的 `STATUS` 判断 Pod 停在哪一站？[^q2]**
 
@@ -109,7 +109,7 @@ flowchart LR
 
 **说明**：
 
-- **一站一站往前推。**这五类和[《Kubernetes 的扩展点》](/kubernetes-extension-points-controllers-scheduler-kubelet.html)里 Pod 经过的五个组件一一对应。Pod 停在哪一站，就去那一站的组件留下的事件里找原因；那一站之前的步骤都已经成功了，不用再查。
+- **一站一站往前推。**这五类和[《Kubernetes 扩展机制全景》](/kubernetes-extension-points-panorama-pod-stop-by-stop.html)里 Pod 经过的五个组件一一对应。Pod 停在哪一站，就去那一站的组件留下的事件里找原因；那一站之前的步骤都已经成功了，不用再查。
 - **同一个 Pod 的 `STATUS` 会在几个值之间跳。**镜像拉不下来时，`ErrImagePull` 和 `ImagePullBackOff` 交替出现；容器反复崩溃时，`Error`（或 `OOMKilled`）和 `CrashLoopBackOff` 交替出现。这些都是同一个问题，看事件就知道是哪个。
 
 ### 3. 小结
@@ -271,7 +271,7 @@ sequenceDiagram
     Note over U,API: kubectl get pods 什么都看不到<br/>kubectl describe job sft-2node 才看得到原因
 ```
 
-用 Kubeflow Trainer 提交时，`TrainJob` 下面还有好几层对象（[《Kubernetes 的扩展点》](/kubernetes-extension-points-controllers-scheduler-kubelet.html)第三章的对象链），哪一层没出现，就看它上一层的 `status` 和事件：
+用 Kubeflow Trainer 提交时，`TrainJob` 下面还有好几层对象（[《Kubernetes 扩展机制全景》](/kubernetes-extension-points-panorama-pod-stop-by-stop.html)第三章的对象链），哪一层没出现，就看它上一层的 `status` 和事件：
 
 | 层 | 由谁创建 | 这一层没出现时看什么 |
 |---|---|---|
@@ -522,7 +522,7 @@ kubectl get ds -A -o wide
 
 ### 3. 出错时：新节点上没有 GPU
 
-device plugin、CSI 节点插件、CNI 插件、监控 exporter 都以 DaemonSet 的形式部署（[《Kubernetes 的扩展点》](/kubernetes-extension-points-controllers-scheduler-kubelet.html)的节点代理一章）。新节点上缺了哪一个，那台节点的卡、卷或网络就用不了：
+device plugin、CSI 节点插件、CNI 插件、监控 exporter 都以 DaemonSet 的形式部署（[《Kubernetes 扩展机制全景》](/kubernetes-extension-points-panorama-pod-stop-by-stop.html)的节点代理一章）。新节点上缺了哪一个，那台节点的卡、卷或网络就用不了：
 
 ```bash title="看 DaemonSet 应该在几台节点上、实际在几台上"
 kubectl get ds -A -o wide            # DESIRED / CURRENT / READY，以及 NODE SELECTOR

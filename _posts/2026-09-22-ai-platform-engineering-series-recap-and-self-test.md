@@ -9,7 +9,7 @@ date: 2026-09-22 20:00:00
 updated: 2026-12-04
 ---
 
-平台主线回答了一个问题：**一个 GPU 集群如何被切分、调度和喂饱，一个训好的模型如何变成一个可运维的服务**。[《引擎的需求清单与平台的整体架构》](/ai-platform-engine-requirements-and-architecture.html)从一个 Pending 的 GPU Pod 出发列出引擎对平台的需求清单；接下来五篇是资源层，先讲一张卡——[《容器里的 GPU》](/gpu-in-containers-driver-cuda-device-plugin.html)、[《GPU 共享与切分》](/gpu-sharing-and-partitioning-mig-mps-hami.html)，再讲一组卡——[《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)、[《RDMA 进容器》](/rdma-networking-in-containers.html)、[《存储与 checkpoint I/O》](/storage-and-checkpoint-io.html)；然后两篇是交付层——[《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html)、[《模型网关与多租户》](/model-gateway-multi-tenancy-and-quota.html)；最后[《可观测、成本与 FinOps》](/ai-platform-observability-cost-and-finops.html)读两层的数、算两层的账。在它们之前，第 0 部分的三篇铺垫 Kubernetes 本身：[《读本系列需要的 Kubernetes 最小集》](/kubernetes-native-baseline-for-ai-workloads.html)讲原生对象，[《Kubernetes 的扩展点》](/kubernetes-extension-points-controllers-scheduler-kubelet.html)讲各篇反复用到的扩展机制（CRD 与控制器、准入、调度器扩展、device plugin 与 DRA、CRI / CNI / CSI / CDI、DaemonSet），[《Kubernetes 实战》](/kubernetes-in-practice-configure-verify-troubleshoot.html)用这些概念配出训练作业、推理服务和多团队共用，并讲出错时 Pod 停在哪一站、看哪条消息。
+平台主线回答了一个问题：**一个 GPU 集群如何被切分、调度和喂饱，一个训好的模型如何变成一个可运维的服务**。[《引擎的需求清单与平台的整体架构》](/ai-platform-engine-requirements-and-architecture.html)从一个 Pending 的 GPU Pod 出发列出引擎对平台的需求清单；接下来五篇是资源层，先讲一张卡——[《容器里的 GPU》](/gpu-in-containers-driver-cuda-device-plugin.html)、[《GPU 共享与切分》](/gpu-sharing-and-partitioning-mig-mps-hami.html)，再讲一组卡——[《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)、[《RDMA 进容器》](/rdma-networking-in-containers.html)、[《存储与 checkpoint I/O》](/storage-and-checkpoint-io.html)；然后两篇是交付层——[《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html)、[《模型网关与多租户》](/model-gateway-multi-tenancy-and-quota.html)；最后[《可观测、成本与 FinOps》](/ai-platform-observability-cost-and-finops.html)读两层的数、算两层的账。在它们之前，第 0 部分的三篇铺垫 Kubernetes 本身：[《读本系列需要的 Kubernetes 最小集》](/kubernetes-native-baseline-for-ai-workloads.html)讲原生对象，[《Kubernetes 扩展机制全景》](/kubernetes-extension-points-panorama-pod-stop-by-stop.html)讲各篇反复用到的扩展机制（CRD 与控制器、准入、调度器扩展、device plugin 与 DRA、CRI / CNI / CSI / CDI、DaemonSet），[《Kubernetes 实战》](/kubernetes-in-practice-configure-verify-troubleshoot.html)用这些概念配出训练作业、推理服务和多团队共用，并讲出错时 Pod 停在哪一站、看哪条消息。
 
 本文不讲新内容，做三件事：把各篇压成一张表并逐篇回顾，把贯穿各篇的几条线拎出来，然后给一套三段式的通关自测——判断与计算、跨篇综合、面试题。各篇末尾的自测检验的是"这一篇读懂了没有"，这里检验的是"各篇能不能连起来用"：面对一个 Pending、一次变慢、一份超支的账单，能不能沿着层次追问下去。
 
@@ -43,7 +43,7 @@ Table: Kubernetes 的四个假设、AI 负载怎样违背，以及因此多出�
 | 篇 | 回答的问题 | 一句话结论 | 必记的数字 / 公式 |
 |---|---|---|---|
 | [《读本系列需要的 Kubernetes 最小集》](/kubernetes-native-baseline-for-ai-workloads.html) | 一份 YAML 怎样变成节点上的进程？Pod 之间怎样互通？Running 为什么还不接流量？两个编号是否保证一起启动？ | 组件只通过 API server 里的对象接力；每个 Pod 一个 IP，由 CNI 分配；Service 选就绪后端；Indexed Job 只编号，调度器逐个放 Pod | Pod 状态三层：phase、conditions、容器状态<br/>配额、落位与就绪是三关<br/>Kubernetes 只认 eth0 的地址 |
-| [《Kubernetes 的扩展点》](/kubernetes-extension-points-controllers-scheduler-kubelet.html) | 一个 4 节点训练作业从 `kubectl apply` 到容器跑起来，经过哪几处扩展点、各由谁接管？ | 五个组件接力：API server（CRD、准入）→ 控制器 → 调度器（Binding 写 `nodeName`）→ kubelet → containerd，加上每台节点的 DaemonSet<br/>Operator 在 Controller 中自动化领域运维；Controller 靠 informer 缓存和只存键的工作队列做水平触发的 Reconcile<br/>改变调度有三条路：加插件、换调度器、调度前排队（`suspend`、调度门） | 准入先改后验，写 etcd 之前<br/>绑定前检查：没在删除、`nodeName` 为空、调度门为空<br/>扩展资源只是名字 + 整数，不能超卖<br/>kubelet 建 Pod：CSI 挂卷 → DRA 准备（如有 Claim）→ RunPodSandbox（CNI）→ PullImage → CreateContainer（CDI）→ StartContainer |
+| [《Kubernetes 扩展机制全景》](/kubernetes-extension-points-panorama-pod-stop-by-stop.html) | 一个 4 节点训练作业从 `kubectl apply` 到容器跑起来，经过哪几处扩展点、各由谁接管？ | 五个组件接力：API server（CRD、准入）→ 控制器 → 调度器（Binding 写 `nodeName`）→ kubelet → containerd，加上每台节点的 DaemonSet<br/>Operator 在 Controller 中自动化领域运维；Controller 靠 informer 缓存和只存键的工作队列做水平触发的 Reconcile<br/>改变调度有三条路：加插件、换调度器、调度前排队（`suspend`、调度门） | 准入先改后验，写 etcd 之前<br/>绑定前检查：没在删除、`nodeName` 为空、调度门为空<br/>扩展资源只是名字 + 整数，不能超卖<br/>kubelet 建 Pod：CSI 挂卷 → DRA 准备（如有 Claim）→ RunPodSandbox（CNI）→ PullImage → CreateContainer（CDI）→ StartContainer |
 | [《Kubernetes 实战》](/kubernetes-in-practice-configure-verify-troubleshoot.html) | 用原生 Kubernetes 跑多机训练、上线推理服务、让几个团队共用 GPU，各配哪些对象？Pod 不正常时信息存在哪几处？怎样从 `STATUS` 判断它停在哪一站？ | 训练是 headless Service + Indexed Job，推理是 Deployment + 三种 probe + Service，多团队靠配额、优先级和 RBAC<br/>`STATUS` 指出 Pod 停在哪个组件，去那一站的事件里找原因；看不到 Pod 就看上一层对象的 `FailedCreate` | 事件默认留 1 小时<br/>FailedScheduling 里的数字是节点数<br/>退出码 137 = SIGKILL，`OOMKilled` 不是显存<br/>节点失联后 Pod 默认再留 300 秒<br/>GPU 服务滚动更新用 `maxSurge: 0` |
 | [《引擎的需求清单与平台的整体架构》](/ai-platform-engine-requirements-and-architecture.html) | 32 卡训练任务与 TP=2 推理服务各列一张需求表，哪几条原生 Kubernetes 满足不了？ | 空缺分缺插件、缺概念、缺信号三种<br/>训练卡在调度与网络，推理卡在扩缩容与路由；共同的空缺有三组：GPU 是不透明整数、存储只有接口、交付与成本信号<br/>平台分资源层与交付层，分界线是"Pod 能跑了" | 训练 15 条原生满足 1 条、推理 15 条满足 2 条<br/>80 GB 卡 × 0.92：7B 权重 14 GB → KV 约 60 GB，30B 权重 60 GB → KV 约 14 GB<br/>扩容一个副本 5–10 分钟 |
 | [《容器里的 GPU》](/gpu-in-containers-driver-cuda-device-plugin.html) | 驱动 580 + CUDA 13.1 镜像 + 调用 13.1 新 API 能跑吗？驱动 570 呢？ | 四层栈、三条规则：向后兼容无条件<br/>minor version 同大版本内旧驱动跑新 Toolkit（新驱动 API 与 PTX JIT 除外）<br/>forward 跨大版本只有数据中心 GPU + cuda-compat 包 | 基线 12.x ≥ 525.60.13、13.x ≥ 580.65.06<br/>错误码 35 / 36 / 222<br/>device plugin 只计数、无属性、不跨 Pod 共享<br/>DRA `resource.k8s.io/v1` 是 GA<br/>10 GB 镜像冷拉 1–2 分钟 |
@@ -61,7 +61,7 @@ Table: 各篇的核心问题、结论与必记公式
 %%{init: {"flowchart": {"wrappingWidth": 280}}}%%
 %% 图：各篇之间的前置依赖：箭头尾端的结论被箭头头端当作前提
 flowchart TB
-    P0["<b>00·中 Kubernetes 的扩展点</b><br/>• CRD 与控制器<br/>• 准入与调度器扩展<br/>• device plugin、CRI"]
+    P0["<b>00·中 Kubernetes 扩展机制全景</b><br/>• CRD 与控制器<br/>• 准入与调度器扩展<br/>• device plugin、CRI"]
     P1["<b>01 引擎的需求清单与整体架构</b><br/>K8s 的四个假设被 AI 负载逐条违背"]
     subgraph RES["资源层：引擎之下"]
         direction TB
@@ -128,7 +128,7 @@ Table: 本文的章节安排
 
 原文：[《读本系列需要的 Kubernetes 最小集》](/kubernetes-native-baseline-for-ai-workloads.html)。
 
-### （00·中）Kubernetes 的扩展点：控制器、调度器与 kubelet
+### （00·中）Kubernetes 扩展机制全景：顺着一个 Pod 从提交到运行逐站拆解
 
 **核心问题**：一个 4 节点、每节点 8 卡的训练作业，从 `kubectl apply` 到容器里的进程开始训练，中间要经过哪几处扩展点？每一处由本系列的哪个组件接管？
 

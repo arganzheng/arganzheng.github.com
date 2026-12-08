@@ -1,11 +1,14 @@
 ---
 layout: post
 series: ai-platform-engineering
-title: "AI 平台工程（00·中）：Kubernetes 的扩展点——控制器、调度器与 kubelet"
-subtitle: "Kubernetes Extension Points: Controllers, the Scheduler and the Kubelet"
+title: "AI 平台工程（00·中）：Kubernetes 扩展机制全景——顺着一个 Pod 从提交到运行逐站拆解"
+subtitle: "Kubernetes Extension Points: Tracing a Pod Stop-by-Stop from Submission to Running"
 tags: [Kubernetes, MLOps, AI-Infra]
 catalog: true
 date: 2026-09-14 12:00:00
+redirect_from:
+  - /kubernetes-extension-points-controllers-scheduler-kubelet.html
+comments_path: /kubernetes-extension-points-controllers-scheduler-kubelet.html
 ---
 
 [《读本系列需要的 Kubernetes 最小集》](/kubernetes-native-baseline-for-ai-workloads.html)讲了原生对象怎么用。本系列后面的组件，Kubeflow Trainer、Kueue、Volcano、HAMi、GPU Operator、Multus，都不改 Kubernetes 的代码，而是挂在它留出来的**扩展点**上。本文先用一张全景图把所有扩展点画在一个 Pod 走的路上，再沿这条路逐站讲：每个扩展点是什么、怎么工作、本系列的哪个组件用了它。Pod 停在某一站时怎么查，见[《Kubernetes 实战》](/kubernetes-in-practice-configure-verify-troubleshoot.html)。

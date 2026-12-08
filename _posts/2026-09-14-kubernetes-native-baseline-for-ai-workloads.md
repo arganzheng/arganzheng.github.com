@@ -9,7 +9,7 @@ date: 2026-09-14 08:00:00
 ---
 
 > [!TIP] 阅读路标
-> - **第 0 部分：Kubernetes 筑基（00·上 ~ 00·下）**：本文、[《Kubernetes 的扩展点》](/kubernetes-extension-points-controllers-scheduler-kubelet.html)、[《Kubernetes 实战》](/kubernetes-in-practice-configure-verify-troubleshoot.html)，讲 Kubernetes 是什么、怎么扩、怎么配出训练和推理并在出错时排查。已熟悉 K8s 概念、扩展机制与日常配置排障的读者，可直接跳过本部分，从[《引擎的需求清单与平台的整体架构》](/ai-platform-engine-requirements-and-architecture.html)开始阅读。
+> - **第 0 部分：Kubernetes 筑基（00·上 ~ 00·下）**：本文、[《Kubernetes 扩展机制全景》](/kubernetes-extension-points-panorama-pod-stop-by-stop.html)、[《Kubernetes 实战》](/kubernetes-in-practice-configure-verify-troubleshoot.html)，讲 Kubernetes 是什么、怎么扩、怎么配出训练和推理并在出错时排查。已熟悉 K8s 概念、扩展机制与日常配置排障的读者，可直接跳过本部分，从[《引擎的需求清单与平台的整体架构》](/ai-platform-engine-requirements-and-architecture.html)开始阅读。
 > - **第 1 部分：平台架构与资源层（01 ~ 06）**：需求清单与整体架构，然后是 GPU、切分、调度、RDMA 与存储。
 > - **第 2 部分：交付层与可观测（07 ~ 09）**：Serving、网关与 FinOps。
 
@@ -189,7 +189,7 @@ kubectl -n ai-basics get pods -l app=web -w
 
 **说明**：
 
-- **只看全貌，不看事件。**控制器不关心"刚才发生了什么"，每次都重新比较期望和实际。漏掉一个事件也没关系，下一次调和会补上。控制器内部的缓存和队列见[《Kubernetes 的扩展点》](/kubernetes-extension-points-controllers-scheduler-kubelet.html)。
+- **只看全貌，不看事件。**控制器不关心"刚才发生了什么"，每次都重新比较期望和实际。漏掉一个事件也没关系，下一次调和会补上。控制器内部的缓存和队列见[《Kubernetes 扩展机制全景》](/kubernetes-extension-points-panorama-pod-stop-by-stop.html)。
 - **控制器之间靠对象接力。**Deployment Controller 只建 ReplicaSet，ReplicaSet Controller 再建 Pod，调度器给 Pod 选节点，kubelet 建容器。每一级只管自己那种对象，第四章画出这条链。
 - **`status.conditions` 是给人看的结论。**每个 condition 有 `type`、`status`（True / False / Unknown）、`reason` 和 `message`。排查时先读 conditions，再看事件（`kubectl describe`）。
 - **finalizer 让删除等一等。**对象带着 finalizer 被删时，API server 只给它打上 `deletionTimestamp`，对象进入 `Terminating`；负责清理的控制器做完清理、去掉自己的 finalizer，对象才真正消失。对象一直 `Terminating` 时，先找到负责清理的控制器，不要直接删掉 finalizer。
@@ -410,7 +410,7 @@ Table: Job 的主要字段
 
 Table: 四种工作负载的对比
 
-StatefulSet 维持的是长期运行的副本，不记录哪个编号"完成了"；DaemonSet 不经过副本数，节点加入集群时自动在上面建一个 Pod。DaemonSet 怎样只选 GPU 节点，见[《Kubernetes 的扩展点》](/kubernetes-extension-points-controllers-scheduler-kubelet.html)。
+StatefulSet 维持的是长期运行的副本，不记录哪个编号"完成了"；DaemonSet 不经过副本数，节点加入集群时自动在上面建一个 Pod。DaemonSet 怎样只选 GPU 节点，见[《Kubernetes 扩展机制全景》](/kubernetes-extension-points-panorama-pod-stop-by-stop.html)。
 
 ### 4. 小结
 
