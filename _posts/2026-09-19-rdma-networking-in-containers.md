@@ -137,12 +137,15 @@ RDMA（Remote Direct Memory Access，远程直接内存访问）让一台机器�
 - **zero copy（零拷贝）**：网卡用 DMA 直接从进程的缓冲区读数据，直接写进对端进程的缓冲区，中间没有 socket 缓冲区。
 - **CPU offload（CPU 卸载）**：分段、重传、按序交付、拥塞控制由网卡硬件完成。CPU 每个消息只下发一个请求、取一个完成，不按包干活。
 
-![TCP 与 RDMA WRITE：数据经过哪些层、拷贝几次](/img/in-post/rdma-networking-in-containers-tcp-vs-rdma.svg)
+![TCP 发一段数据：六层都经过](/img/in-post/rdma-networking-in-containers-tcp-layers.svg)
+
+![RDMA WRITE 发一段数据：绕过两端的内核](/img/in-post/rdma-networking-in-containers-rdma-layers.svg)
 
 **说明**：
 
-- 上半是 TCP：发送端进程调 `send()` 进内核，CPU 把数据拷进 socket 缓冲区（拷贝 1）；接收端网卡发中断叫醒内核，协议栈收包、重组后，CPU 再把数据拷给阻塞在 `recv()` 上的进程（拷贝 2）。切包、重传、回 ACK 都是两端内核里的 CPU 在做。
-- 下半是 RDMA WRITE，对应上面三条：标「内核旁路」的两层，数据路径上不经过；标「零拷贝」的两段，是网卡 DMA 直接读写进程的 MR；分段和重传写在发送端网卡的框里，就是 CPU 卸载。接收端进程不被唤醒。
+- 两张图的六列相同：左边三列是写的一方（发送端的进程、内核、网卡），右边三列是读的一方（接收端的网卡、内核、进程）。
+- TCP 六层都经过：发送端进程调 `send()` 进内核，CPU 把数据拷进 socket 缓冲区（拷贝 1）；接收端网卡发中断叫醒内核，协议栈收包、重组后，CPU 再把数据拷给阻塞在 `recv()` 上的进程（拷贝 2）。切包、重传、回 ACK 都是两端内核里的 CPU 在做。
+- RDMA WRITE 跳过两个内核列（虚线框），对应上面三条：数据从发送端进程直接到网卡、从接收端网卡直接到进程，是内核旁路；网卡 DMA 直接读写两端的 MR，中间没有 CPU 拷贝，是零拷贝；分段和重传在发送端网卡里做，是 CPU 卸载。接收端进程不被唤醒。
 - 网卡能直接读写进程的缓冲区，前提是这些页事先 pin 住、网卡知道它们的物理地址，网卡也要知道请求放在哪、完成写到哪。这些都是下一节的 verbs 对象。
 
 ### 2. verbs 对象：MR、QP、CQ 与门铃页
