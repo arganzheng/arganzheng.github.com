@@ -22,8 +22,8 @@ date: 2026-09-14 08:00:00
 |---|---|---|
 | 二 | 控制面与节点组件<br/>对象的 metadata / spec / status<br/>控制器的调和 | `web` Deployment：删掉 Pod 后自动补回 |
 | 三 | Pod 的组成<br/>phase、conditions、容器状态<br/>三种 probe、重启与终止 | 两个容器共享网络和目录<br/>`web` Pod 从创建到 Ready |
-| 四 | Deployment 与 ReplicaSet<br/>Job 与 Indexed Job<br/>StatefulSet、DaemonSet | `web` 的三层对象<br/>两个编号的 `ranks` Job |
-| 五 | 网络模型与三类地址<br/>CNI、veth、网桥与路由<br/>overlay 与直接路由<br/>NetworkPolicy、第二张网卡 | `web` Pod 拿到 IP 的过程<br/>跨节点的一个包 |
+| 四 | Deployment 与 ReplicaSet<br/>Job 与 Indexed Job<br/>StatefulSet<br/>DaemonSet | `web` 的三层对象<br/>两个编号的 `ranks` Job<br/>各带一个卷的 `kv`<br/>每台 GPU 节点一个的 `node-probe` |
+| 五 | 网络模型与三类地址的关系<br/>CNI、veth、网桥与路由<br/>overlay 与直接路由<br/>NetworkPolicy、第二张网卡 | `web` Pod 拿到 IP 的过程<br/>跨节点的一个包 |
 | 六 | Service、EndpointSlice、DNS<br/>Headless Service<br/>Ingress、Gateway API | `web` 的稳定地址<br/>`ranks` 互相找到对方 |
 | 七 | requests / limits 与 allocatable<br/>nodeSelector、亲和性、污点<br/>优先级与抢占、ResourceQuota | 只让带容忍的 Pod 上 GPU 节点 |
 | 八 | emptyDir、hostPath<br/>PVC、PV、StorageClass、CSI | checkpoint 卷 |
@@ -139,6 +139,8 @@ spec:
     targetPort: 8080
 ```
 
+`---` 是 YAML 的文档分隔符，隔开的每一段是一个独立的对象，这个文件里有 Namespace、Deployment、Service 三个。`kubectl apply -f web.yaml` 按顺序逐个创建，先建出命名空间 `ai-basics`，后面两个对象才放得进去；`kubectl delete -f web.yaml` 把三个一起删。
+
 ```bash title="提交并读回 Deployment 对象"
 kubectl apply -f web.yaml
 kubectl -n ai-basics get deployment web -o yaml
@@ -201,6 +203,16 @@ kubectl -n ai-basics get pods -l app=web -w
 
 Pod 是一组一起调度、一起运行在同一台节点上的容器。它们共享一个网络命名空间（同一个 IP，互相用 `localhost` 访问）和 Pod 级别声明的卷。
 
+| | 是什么 | 谁建 | 在下面的 `pair` 里 |
+|---|---|---|---|
+| Pod | API 里的一个对象，也是调度的单位：描述一组容器和它们共用的卷 | 用户或工作负载控制器写进 API server | Pod `pair`，`kubectl get pod pair` 读到的就是它 |
+| 沙箱 | Pod 在节点上的隔离环境，每个 Pod 一个，持有容器共用的命名空间 | kubelet 经 CRI 让容器运行时建 | containerd 配 runc 时是一个 pause 容器 |
+| 容器 | 跑业务进程的地方，有自己的根文件系统 | 容器运行时在沙箱里建 | `writer`、`reader` |
+
+Table: Pod、沙箱与容器
+
+Pod 是写在 API 里的对象；沙箱和容器是节点上真实存在的东西，kubelet 按 Pod 的 `spec` 把它们建出来。
+
 ```yaml title="pair.yaml：两个容器共享网络和一个目录"
 apiVersion: v1
 kind: Pod
@@ -229,12 +241,13 @@ kubectl -n ai-basics exec pair -c writer -- wget -qO- http://localhost:8080/log.
 
 `writer` 只往 `/data/log.txt` 追加时间，`reader` 只把 `/data` 当网页目录。在 `writer` 里用 `localhost:8080` 能读到自己写的文件：网络和目录都是共享的。
 
-![Pod pair 的组成：一个沙箱、两个容器、一个共享卷](/img/in-post/kubernetes-native-baseline-pod-anatomy.svg)
+![Pod pair 的组成：Pod 级 cgroup、一个沙箱、两个容器、一个共享卷](/img/in-post/kubernetes-native-baseline-pod-anatomy.svg)
 
 **说明**：
 
-- **沙箱先于容器。**沙箱（PodSandbox）是 kubelet 和容器运行时之间的接口 CRI 里的概念：Pod 级别的隔离环境，持有网络命名空间和 IP。kubelet 先调 `RunPodSandbox` 让运行时建沙箱，再把各个容器放进去。所以 Pod 的 IP 属于整个 Pod，不属于某个容器。
-- **沙箱具体是什么，由运行时决定。**containerd 配 runc 时，沙箱是一个 pause 容器（[containerd v2.3.5 默认的镜像](https://github.com/containerd/containerd/blob/v2.3.5/internal/cri/config/config.go)是 `registry.k8s.io/pause:3.10.2`）：它只做一件事，就是一直睡着、占住网络命名空间，业务容器重启时网络不受影响。Kata Containers 这类运行时把沙箱做成一台轻量虚拟机。沙箱建好时，运行时调用 CNI 插件给它配网卡，Pod 的 IP 就是这一步来的（[五、Pod 网络](#五pod-网络每个-pod-一个-ip)）。
+- **沙箱先于容器。**沙箱（PodSandbox）是 kubelet 和容器运行时之间的接口 CRI 里的概念：Pod 级别的隔离环境，持有容器共用的命名空间和 IP。kubelet 先调 `RunPodSandbox` 让运行时建沙箱，再把各个容器放进去。所以 Pod 的 IP 属于整个 Pod，不属于某个容器。
+- **沙箱具体是什么，由运行时决定。**containerd 配 runc 时，沙箱是一个 pause 容器（[containerd v2.3.5 默认的镜像](https://github.com/containerd/containerd/blob/v2.3.5/internal/cri/config/config.go)是 `registry.k8s.io/pause:3.10.2`）：它只做一件事，就是一直睡着，占住网络、IPC、UTS 三个命名空间和 Pod 自己的 `/dev/shm`，业务容器重启时这些都不变。容器建出来时加入这三个命名空间，所以同一个 Pod 里的容器共用 IP 和端口、能用共享内存、主机名相同；PID 命名空间默认每个容器一个，Pod 设 `shareProcessNamespace: true` 才共用（[containerd v2.3.5 `WithPodNamespaces`](https://github.com/containerd/containerd/blob/v2.3.5/internal/cri/opts/spec_opts.go)）。Kata Containers 这类运行时把沙箱做成一台轻量虚拟机。沙箱建好时，运行时调用 CNI 插件给它配网卡，Pod 的 IP 就是这一步来的（[五、Pod 网络](#五pod-网络每个-pod-一个-ip)）。
+- **资源上限分两层。**kubelet 先为 Pod 建一个 cgroup，沙箱和容器都放在它下面。每个容器的 `limits` 管它自己；每个容器都写了 `limits` 时，加起来就是 Pod 这一层的上限。
 - **每个容器有自己的文件系统。**只有挂了同一个卷的目录才共享；`writer` 的 `/tmp` 和 `reader` 的 `/tmp` 互不相干。
 - **一个 Pod 只在一台节点上。**一个训练作业有 4 个节点，就至少要 4 个 Pod；一个 Pod 不能横跨两台机器。
 
@@ -329,7 +342,8 @@ startupProbe 成功之前，另外两种都不运行。加载模型要几分钟�
 
 - **工作负载对象自己不运行。**Deployment、Job、StatefulSet、DaemonSet 都只是存在 etcd 里的一份 Pod 模板（`spec.template`）加一条规则：要几个、什么时候补、什么时候算完。
 - **调度和运行的单位始终是 Pod。**控制器按规则建出 Pod 之后，调度器给每个 Pod 选节点，kubelet 运行它；这两者不知道 Pod 是被哪种工作负载建出来的，只在 Pod 的 `ownerReferences` 里留着指回上层对象的记录。
-- **四种工作负载的区别全在控制器的规则里**：副本可不可以互换、退出后补不补、要不要固定名字和卷、每台节点几个。下面三节分别展开。
+- **四种工作负载的区别全在控制器的规则里**：副本可不可以互换、退出后补不补、要不要固定名字和卷、每台节点几个。下面四节分别展开。
+- **扩展组件也能定义工作负载。**用 CRD 定义一种新对象，再跑一个控制器按它建出下层对象，如 JobSet 建 Job、Kubeflow Trainer 的 `TrainJob` 建 JobSet，最后落下来的仍是 Pod。CRD 不一定是工作负载：Kueue 的 `ClusterQueue` 只描述一个队列的配额，不建任何 Pod。CRD 和控制器怎样配合，见[《Kubernetes 扩展机制全景》](/kubernetes-extension-points-panorama-pod-stop-by-stop.html)。
 
 ### 1. Deployment 与 ReplicaSet：长期运行的副本
 
@@ -381,37 +395,173 @@ kubectl -n ai-basics get job ranks -o jsonpath='{.status.completedIndexes}'
 |---|---|---|
 | `completions` | 一共要成功几次 | 2 |
 | `parallelism` | 同时最多跑几个 Pod | 2 |
-| `backoffLimit` | 整个 Job 允许失败重试几次 | 2 |
+| `backoffLimit` | 所有编号加起来允许失败几次，超过就整个 Job 失败 | 2 |
 | `completionMode: Indexed` | 每个 Pod 带一个编号 0 … completions−1 | 编号 0、1 |
 | `restartPolicy` | 失败后在原 Pod 里重启，还是建新 Pod | `Never`：建新 Pod |
 
 Table: Job 的主要字段
 
+`ranks` 只有两层对象。下图是编号 1 失败过一次之后的样子：
+
+![ranks 的两层对象：Job 直接建 Pod，之间靠 ownerReferences 和标签相连](/img/in-post/kubernetes-native-baseline-job-ownership.svg)
+
 **说明**：
 
-- **Job 建的是普通 Pod。**第一条命令列出 `ranks-0-…`、`ranks-1-…` 两个 Pod，和 `web` 的 Pod 没有区别：`ownerReferences` 指向 Job，`NODE` 列是调度器逐个选的节点。
+- **Job 直接建 Pod，中间没有 ReplicaSet。**Deployment 要 ReplicaSet 那一层，是为了滚动更新时新旧两版并存；Job 不做滚动更新，`spec.template` 提交后基本不能改，要换镜像就删了重建。第一条命令列出的 `ranks-0-…`、`ranks-1-…` 和 `web` 的 Pod 没有区别：`ownerReferences` 指向 Job，`NODE` 列是调度器逐个选的节点。
+- **标签和 selector 由 API server 补上。**`ranks.yaml` 里没写 selector；提交时 API server 给模板加上 `batch.kubernetes.io/job-name` 和 `batch.kubernetes.io/controller-uid` 两个标签，selector 按 `controller-uid` 选。Indexed Job 的 Pod 另带标签 `batch.kubernetes.io/job-completion-index`。
 - **编号从哪来。**[Indexed Job](https://github.com/kubernetes/kubernetes/blob/v1.37.0/staging/src/k8s.io/api/batch/v1/types.go) 的每个 Pod 带注解 `batch.kubernetes.io/job-completion-index`，容器里是环境变量 `JOB_COMPLETION_INDEX`，Pod 名形如 `ranks-0-xxxxx`。分布式训练用它当 rank。
-- **Job Controller 按编号记账。**`status.completedIndexes` 里是成功过的编号，这里应为 `0,1`。某个编号失败了，就为这个编号重建 Pod，所以同一编号可能先后有几个 Pod，甚至短暂同时存在两个；写外部结果要防重复。
+- **Job Controller 按编号记账。**`status.completedIndexes` 里是成功过的编号，这里应为 `0,1`。某个编号失败了，只为这个编号重建 Pod，其余编号的 Pod 照常跑；所以同一编号可能先后有几个 Pod，甚至短暂同时存在两个，写外部结果要防重复。
+- **失败次数默认合在一起算。**所有编号的失败加起来超过 `backoffLimit`，整个 Job 判失败，还在跑的 Pod 也被删掉。想让每个编号各算各的，改写 `backoffLimitPerIndex`：一个编号用完次数，只有这个编号算失败，其余编号照跑。
 - **`parallelism: 2` 不是预留两个位置。**Job Controller 一次建出两个 Pod，但调度器逐个给 Pod 选节点。集群只放得下一个时，`ranks-0` 先跑起来，`ranks-1` 一直 Pending。对一个两进程的分布式训练，先起来的那个会一直等对方。要两个一起上，需要成组调度，见[《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)。
 
-### 3. StatefulSet 与 DaemonSet
+### 3. StatefulSet：名字和卷固定的副本
+
+Deployment 的副本可以互换：哪个 Pod 没了，补一个新名字的就行。有些服务每个副本有自己的数据，换一个 Pod 也要接着用原来那份，比如存储、消息队列、向量数据库。这时用 StatefulSet。把下面的清单保存为 `kv.yaml`：
+
+```yaml title="kv.yaml：两个副本，各带一个卷"
+apiVersion: v1
+kind: Service
+metadata:
+  name: kv
+  namespace: ai-basics
+spec:
+  clusterIP: None          # headless：只给每个 Pod 一个 DNS 名
+  selector: {app: kv}
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: kv
+  namespace: ai-basics
+spec:
+  serviceName: kv
+  replicas: 2
+  selector:
+    matchLabels: {app: kv}
+  template:
+    metadata:
+      labels: {app: kv}
+    spec:
+      containers:
+      - name: kv
+        image: busybox:1.37.0
+        command: [sh, -c, 'echo "$(hostname) $(date)" >> /data/boot.log; exec sleep 3600']
+        volumeMounts: [{name: data, mountPath: /data}]
+        resources:
+          requests: {cpu: 50m, memory: 16Mi}
+  volumeClaimTemplates:
+  - metadata:
+      name: data
+    spec:
+      accessModes: [ReadWriteOnce]
+      resources:
+        requests: {storage: 1Gi}
+```
+
+```bash title="看序号、PVC，删掉 kv-0 后再看"
+kubectl apply -f kv.yaml
+kubectl -n ai-basics get pods -l app=kv -o wide
+kubectl -n ai-basics get pvc
+kubectl -n ai-basics delete pod kv-0
+kubectl -n ai-basics wait --for=condition=Ready pod/kv-0 --timeout=120s
+kubectl -n ai-basics exec kv-0 -- cat /data/boot.log
+```
+
+| 字段 | 含义 | `kv` 里的值 |
+|---|---|---|
+| `serviceName` | 用哪个 headless Service 给 Pod 起 DNS 名 | `kv`：`kv-0.kv`、`kv-1.kv` |
+| `replicas` | 几个副本，序号 0 … replicas−1 | 2 |
+| `volumeClaimTemplates` | 每个副本按这个模板建一个 PVC，名字是 `<模板名>-<Pod 名>` | `data-kv-0`、`data-kv-1` |
+| `podManagementPolicy` | `OrderedReady`（默认）：按序号逐个建，前一个 Ready 才建下一个；`Parallel`：一起建 | 默认 |
+
+Table: StatefulSet 的主要字段
+
+![StatefulSet kv：序号固定的 Pod，各带一个 PVC](/img/in-post/kubernetes-native-baseline-statefulset.svg)
+
+**说明**：
+
+- **名字和卷跟着序号走。**`kv-0` 被删后，StatefulSet Controller 用同一个名字重建，挂回同一个 PVC `data-kv-0`。所以最后一条命令读到两行，主机名都是 `kv-0`：一行是第一次启动写的，一行是重建后写的。Deployment 的 Pod 被替换后，名字是新的，`emptyDir` 里的东西也没了。
+- **按序号逐个建、倒序删。**默认 `kv-0` Ready 之后才建 `kv-1`；缩容从序号最大的开始删。
+- **PVC 不随 Pod 删除。**删 Pod、缩容、甚至删掉 StatefulSet，PVC 默认都留着，数据不丢；确实不要了，要自己删 PVC。这个例子要求集群有默认的 StorageClass，PVC 怎样变成一块真的盘，见[八、存储](#八存储换一个-pod数据还在不在)。
+- **不记录"完成"。**StatefulSet 维持的是长期运行的副本，序号是身份，不是任务编号；跑完就结束的分片任务仍用 Indexed Job。
+- **在 AI 平台里。**多机推理用的 LeaderWorkerSet 是在 StatefulSet 之上做的：leader 是一个 StatefulSet，每组的 worker 又各是一个 StatefulSet，见[《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html)。
+
+### 4. DaemonSet：每台节点一个
+
+有一类程序要在每台（或每台选中的）节点上各跑一份，管的是节点本身：GPU 的 device plugin、监控 exporter、日志采集。它们用 DaemonSet。把下面的清单保存为 `node-probe.yaml`，它只选带 `accelerator=nvidia` 标签的节点，并容忍 GPU 节点的污点（标签和污点见[七、调度](#七调度pod-放到哪台节点)）：
+
+```yaml title="node-probe.yaml：每台 GPU 节点上一个"
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: node-probe
+  namespace: ai-basics
+spec:
+  selector:
+    matchLabels: {app: node-probe}
+  template:
+    metadata:
+      labels: {app: node-probe}
+    spec:
+      nodeSelector:
+        accelerator: nvidia
+      tolerations:
+      - key: dedicated
+        operator: Equal
+        value: gpu
+        effect: NoSchedule
+      containers:
+      - name: probe
+        image: busybox:1.37.0
+        command: [sh, -c, 'while true; do cat /host/proc/loadavg; sleep 30; done']
+        volumeMounts: [{name: proc, mountPath: /host/proc, readOnly: true}]
+        resources:
+          requests: {cpu: 10m, memory: 16Mi}
+      volumes:
+      - name: proc
+        hostPath: {path: /proc}
+```
+
+```bash title="看每台选中的节点各有一个，再选中一台"
+kubectl apply -f node-probe.yaml
+kubectl -n ai-basics get daemonset node-probe
+kubectl -n ai-basics get pods -l app=node-probe -o wide
+kubectl label node <另一台节点> accelerator=nvidia
+kubectl -n ai-basics get pods -l app=node-probe -o wide
+```
+
+| 字段 | 含义 | `node-probe` 里的值 |
+|---|---|---|
+| 模板里的 `nodeSelector` / 亲和性 | 哪些节点要有一个 | `accelerator: nvidia` |
+| 模板里的 `tolerations` | 能不能上带污点的节点 | 容忍 `dedicated=gpu:NoSchedule` |
+| `updateStrategy` | `RollingUpdate`（默认，一次最多一台节点上的 Pod 不可用）或 `OnDelete`（删了才换新版） | 默认 |
+
+Table: DaemonSet 的主要字段
+
+![DaemonSet node-probe：每台选中的节点一个 Pod](/img/in-post/kubernetes-native-baseline-daemonset.svg)
+
+**说明**：
+
+- **没有副本数。**`get daemonset` 的 `DESIRED` 列就是选中的节点数。给另一台节点打上标签后，第二次 `get pods` 多出一个 Pod，就在那台节点上；去掉标签，那个 Pod 被删掉。
+- **Pod 由调度器放，但只有一个去处。**DaemonSet Controller 给每个 Pod 写一条亲和性 `metadata.name = <节点名>`，调度器照常走一遍，只能把它放到那台节点上。
+- **容忍要自己写一部分。**控制器会自动给 Pod 加上 `node.kubernetes.io/not-ready`、`unreachable`、`disk-pressure` 等几个容忍，节点出状况时节点代理不被赶走；平台自己打的污点（这里的 `dedicated=gpu`）要在模板里写。
+- **常配 `hostPath`。**节点代理要读写节点本身的东西：这里读宿主机的 `/proc`，device plugin 要往 kubelet 的目录放 socket。
+- **在 AI 平台里。**GPU Operator 用一组 DaemonSet 把驱动、device plugin、监控装到每台 GPU 节点上，见[《Kubernetes 扩展机制全景》](/kubernetes-extension-points-panorama-pod-stop-by-stop.html)。
+
+### 5. 小结
 
 | 工作负载 | 怎样建 Pod | Pod 的身份 | Pod 结束后 | AI 平台里的典型用途 |
 |---|---|---|---|---|
 | Deployment | 经 ReplicaSet 间接建 | 名字随机，可互换 | 重启或补新的 | 推理服务、网关 |
-| Job | Job Controller 直接建，可按编号 | 可带编号（Indexed） | 成功就结束，失败按编号重试 | 训练、评测、数据处理 |
-| StatefulSet | 按序号逐个建，同时建 PVC | 稳定序号 `worker-0`、`worker-1`，可各带一个独立 PVC | 用同一个名字和 PVC 重建 | 需要固定身份的长期服务，如存储、消息队列 |
+| Job | Job Controller 直接建，可按编号 | 可带编号（Indexed） | 成功就结束；哪个编号失败，只为它重建 Pod | 训练、评测、数据处理 |
+| StatefulSet | 按序号逐个建，同时建 PVC | 稳定序号 `kv-0`、`kv-1`，各带一个独立 PVC | 用同一个名字和 PVC 重建 | 需要固定身份的长期服务，如存储、消息队列；LeaderWorkerSet 的底层 |
 | DaemonSet | 每台选中的节点建一个 | 名字随机，和所在节点绑定 | 在原节点上补回 | device plugin、监控 exporter 等节点代理 |
 
 Table: 四种工作负载的对比
 
-StatefulSet 维持的是长期运行的副本，不记录哪个编号"完成了"；DaemonSet 不经过副本数，节点加入集群时自动在上面建一个 Pod。DaemonSet 怎样只选 GPU 节点，见[《Kubernetes 扩展机制全景》](/kubernetes-extension-points-panorama-pod-stop-by-stop.html)。
-
-### 4. 小结
-
-- Deployment → ReplicaSet → Pod，三层靠 `ownerReferences` 向上、靠标签向下。
-- Job 跑到成功次数够了就结束；Indexed Job 给每个 Pod 一个编号，但不保证这些 Pod 同时启动。
-- 长期服务用 Deployment，固定身份用 StatefulSet，每节点一个用 DaemonSet。
+- Deployment → ReplicaSet → Pod，三层靠 `ownerReferences` 向上、靠标签向下；Job → Pod 只有两层。
+- Job 跑到成功次数够了就结束；Indexed Job 给每个 Pod 一个编号，哪个编号失败只重建它，但不保证这些 Pod 同时启动。
+- 长期服务用 Deployment，固定名字和卷用 StatefulSet，每节点一个用 DaemonSet。
 
 ## 五、Pod 网络：每个 Pod 一个 IP
 
@@ -425,7 +575,7 @@ Kubernetes 对网络只提三条要求，自己一条也不实现：
 2. 任意两个 Pod 之间直接用对方的 Pod IP 通信，中间不做地址转换（NAT）；
 3. 节点上的系统进程（如跑 probe 的 kubelet）能访问本节点的所有 Pod。
 
-做到这三条的是 CNI 插件（下一节），Kubernetes 只在对象里记下分到的地址。集群里因此有三类地址，不要混在一起：
+做到这三条的是 CNI 插件（下一节），Kubernetes 只在对象里记下分到的地址。集群内部的地址有三类，不要混在一起：
 
 | 地址 | 例子 | 谁分配 | 记在哪 |
 |---|---|---|---|
@@ -433,7 +583,9 @@ Kubernetes 对网络只提三条要求，自己一条也不实现：
 | Pod IP | 集群网段 10.244.0.0/16；`node-1` 分到 10.244.1.0/24，`web` Pod 是 10.244.1.7 | 开启 `--allocate-node-cidrs` 时，kube-controller-manager 按 `--cluster-cidr` 给每台节点切一段（默认 /24），CNI 插件在这一段里给 Pod 挑地址 | Node 的 `spec.podCIDR`，Pod 的 `status.podIPs` |
 | ClusterIP | 10.96.0.0/12 里的一个，如 10.96.120.15 | API server 按 `--service-cluster-ip-range` 分配（kubeadm 默认 10.96.0.0/12） | Service 的 `spec.clusterIP` |
 
-Table: 集群里的三类地址
+Table: 集群内部的三类地址
+
+![三类地址的关系：节点网络、按节点切段的 Pod 网段，与只在转发规则里的 ClusterIP](/img/in-post/kubernetes-native-baseline-addresses.svg)
 
 ```bash title="看节点分到的 Pod 网段和 Pod 的 IP"
 kubectl get nodes -o wide
@@ -444,7 +596,9 @@ kubectl -n ai-basics get pods -o wide
 **说明**：
 
 - **节点 IP 在物理网络上真实存在**，交换机和路由器认识它；Pod IP 只在集群内部有意义，物理网络默认不知道 10.244.1.0/24 在哪台机器上，所以跨节点要靠 CNI 插件想办法（第 4 节）。
-- **ClusterIP 不在任何网卡上**，只在节点的转发规则里出现，第六章讲。
+- **三段是包含和并列的关系。**集群网段按节点切成小段，每台节点的 Pod 网段是它的一部分，Pod IP 又在所在节点那一段里；这个例子每台节点一个 /24，看 Pod IP 的前三段就知道它在哪台节点上。节点网络、集群网段、Service 网段三者并列，不能重叠，否则包会被送错地方。
+- **ClusterIP 不在任何网卡上**，只在节点的转发规则里出现，第六章讲。上图 `client` 访问 `web`，地址依次是：连 10.96.120.15:80 → 本节点的规则把目的改成 10.244.1.7:8080 → 跨节点时外面再套一层 192.168.1.12 → 192.168.1.11 → 到 `node-1` 拆掉外层交给 `web`。
+- **还有几种对外的地址。**`NodePort` 类型的 Service 借用节点 IP 加一个端口；`LoadBalancer` 类型由云厂商或 MetalLB 分一个外部地址，记在 Service 的 `status.loadBalancer`；Pod 的第二张网卡另有地址，见第 6 节。它们都建立在上面三类之上。
 - **`spec.podCIDR` 不是所有插件都用。**flannel 直接用它；Calico、Cilium 等插件可以用自己的地址管理（IPAM）切段，这时以插件自己的记录为准。
 
 ### 2. 一个 Pod 的网卡从哪来：沙箱与 CNI
@@ -1035,7 +1189,7 @@ Table: 三个扩缩容组件的分工
   - 一台节点上共享网络和卷的一组容器；状态分 phase、conditions、容器状态。
   - 生命周期：写入 → 绑定节点 → 建沙箱和容器 → probe 通过后 Ready。
 - **工作负载**
-  - Deployment → ReplicaSet → Pod；Job 跑完结束，Indexed Job 带编号；StatefulSet 固定身份；DaemonSet 每节点一个。
+  - Deployment → ReplicaSet → Pod；Job 直接建 Pod，跑完结束，Indexed Job 带编号、失败只重建那个编号；StatefulSet 固定名字和卷；DaemonSet 每台选中的节点一个。
 - **Pod 网络**
   - 每个 Pod 一个 IP、Pod 之间不做 NAT；建沙箱时 containerd 调 CNI 插件建 veth、分地址。
   - 同节点经网桥直达，跨节点靠 overlay 封装或直接路由；Kubernetes 只认 eth0 的地址，第二张网卡靠 Multus。

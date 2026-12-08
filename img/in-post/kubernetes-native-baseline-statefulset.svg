@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 432" width="760" height="432" role="img" aria-labelledby="t d">
+<title id="t">StatefulSet kv：序号固定的 Pod，各带一个 PVC</title>
+<desc id="d">StatefulSet kv 有两个副本。它按序号先建 Pod kv-0，kv-0 Ready 之后再建 kv-1，并按 volumeClaimTemplates 给每个 Pod 建一个 PVC：data-kv-0、data-kv-1，挂到 /data。headless Service kv 给它们 DNS 名 kv-0.kv、kv-1.kv。删掉 kv-0 后，它以同名重建并挂回 data-kv-0。</desc>
+<defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
+<marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
+.title{font-size:15px;font-weight:700}.sub{font-size:12px;font-weight:700}.note{font-size:11px;fill:#40566f}.c{fill:#8a97a5}.cellt{font-size:11px}
+.mono{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.mono12{font-family:"DejaVu Sans Mono",monospace;font-size:12px}.monob{font-family:"DejaVu Sans Mono",monospace;font-size:13px;font-weight:700}
+.arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
+.g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}.dn{stroke:#8a97a5;stroke-width:1.3;stroke-dasharray:5 4;fill:none}</style></defs>
+<rect width="760" height="432" fill="#fff" />
+<rect x="20" y="16" width="300" height="64" fill="#f5f7fa" stroke="#40566f" stroke-width="1.2" rx="6" data-no-center=""/>
+<text class="sub" x="170.0" y="42.0" text-anchor="middle">headless Service kv</text>
+<text class="note" x="170.0" y="62.0" text-anchor="middle">给每个 Pod 一个 DNS 名：kv-0.kv、kv-1.kv</text>
+<rect x="440" y="16" width="300" height="64" fill="#e3f2fd" stroke="#40566f" stroke-width="1.2" rx="6" data-no-center=""/>
+<text class="sub" x="590.0" y="32.0" text-anchor="middle">StatefulSet kv</text>
+<text class="note" x="590.0" y="52.0" text-anchor="middle">replicas: 2 · serviceName: kv</text>
+<text class="note" x="590.0" y="72.0" text-anchor="middle">volumeClaimTemplates: data（1Gi）</text>
+<rect x="60" y="130" width="260" height="84" fill="#e6f4ea" stroke="#40566f" stroke-width="1.2" rx="6" data-no-center=""/>
+<text class="sub" x="190.0" y="156.0" text-anchor="middle">Pod kv-0</text>
+<text class="note" x="190.0" y="176.0" text-anchor="middle">主机名 kv-0，DNS 名 kv-0.kv</text>
+<text class="note" x="190.0" y="196.0" text-anchor="middle">序号 0：先建</text>
+<rect x="60" y="270" width="260" height="56" fill="#fff8e1" stroke="#40566f" stroke-width="1.2" rx="6" data-no-center=""/>
+<text class="sub" x="190.0" y="292.0" text-anchor="middle">PVC data-kv-0</text>
+<text class="note" x="190.0" y="312.0" text-anchor="middle">按 volumeClaimTemplates 建，1Gi</text>
+<path class="arr" d="M190,214 L190,268" marker-end="url(#ar)" />
+<text class="note" x="198" y="246">挂到 /data</text>
+<rect x="440" y="130" width="260" height="84" fill="#e6f4ea" stroke="#40566f" stroke-width="1.2" rx="6" data-no-center=""/>
+<text class="sub" x="570.0" y="156.0" text-anchor="middle">Pod kv-1</text>
+<text class="note" x="570.0" y="176.0" text-anchor="middle">主机名 kv-1，DNS 名 kv-1.kv</text>
+<text class="note" x="570.0" y="196.0" text-anchor="middle">序号 1：kv-0 Ready 之后才建</text>
+<rect x="440" y="270" width="260" height="56" fill="#fff8e1" stroke="#40566f" stroke-width="1.2" rx="6" data-no-center=""/>
+<text class="sub" x="570.0" y="292.0" text-anchor="middle">PVC data-kv-1</text>
+<text class="note" x="570.0" y="312.0" text-anchor="middle">按 volumeClaimTemplates 建，1Gi</text>
+<path class="arr" d="M570,214 L570,268" marker-end="url(#ar)" />
+<text class="note" x="578" y="246">挂到 /data</text>
+<path class="arr" d="M590,80 L590,104 L190,104 L190,128" marker-end="url(#ar)" />
+<path class="arr" d="M590,104 L570,104 L570,128" marker-end="url(#ar)" />
+<text class="note" x="596" y="98">按序号建 Pod 和 PVC</text>
+<path class="dn" d="M170,80 L170,92 L100,92 L100,128" />
+<path class="dn" d="M170,92 L480,92 L480,128" />
+<text class="note" x="110" y="120">DNS 名</text>
+<rect x="60" y="350" width="640" height="66" fill="#fff" stroke="#40566f" stroke-width="1.2" rx="6" data-no-center="" stroke-dasharray="5 4"/>
+<text class="note" x="380" y="374" text-anchor="middle">删掉 kv-0 之后：StatefulSet Controller 以同一个名字 kv-0 重建，挂回同一个 PVC data-kv-0</text>
+<text class="note" x="380" y="396" text-anchor="middle">PVC 不随 Pod 删除；缩容、删 StatefulSet 时默认也留着</text>
+</svg>

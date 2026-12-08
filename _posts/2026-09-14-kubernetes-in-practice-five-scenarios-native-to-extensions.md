@@ -201,7 +201,6 @@ spec:
 
 **说明**：
 
-- **一个文件放两个对象。**`---` 是 YAML 的文档分隔符，隔开的每一段是一个独立的对象。`kubectl apply -f sft-2node.yaml` 按顺序逐个创建，这里先建 Service 再建 Job；`kubectl delete -f sft-2node.yaml` 也一起删。
 - **headless Service 给每个 Pod 一个 DNS 名。**`clusterIP: None` 的 Service 不做负载均衡，只让 `<hostname>.<subdomain>` 能解析。Indexed Job 的 Pod hostname 是 `sft-2node-<编号>`，加上 `subdomain: sft-2node`，编号 0 的 Pod 就是 `sft-2node-0.sft-2node`，这是 `PET_MASTER_ADDR` 的值。
 - **`backoffLimit: 0` 加 `podFailurePolicy`。**多机训练的一个 rank 挂了，其他 rank 会卡在 NCCL 通信上，单独重建这一个 Pod 没有意义；所以程序报错直接 `FailJob`，从 checkpoint 重提整个作业。被驱逐、被抢占的 Pod 会带上 `DisruptionTarget` 条件，这种失败不是程序的错，用 `Ignore` 让 Job Controller 重建它，不计入 `backoffLimit`。
 - **`/dev/shm` 要自己给。**容器默认的 `/dev/shm` 只有 64 MiB；PyTorch DataLoader 的 worker 进程靠共享内存传 batch，NCCL 在同一节点的卡之间也会用到它，不够时报 `Bus error` 或 NCCL 的共享内存错误。`medium: Memory` 的 `emptyDir` 用的是内存，算在容器的内存用量里，所以 `memory` 的 limit 要留出这 64 GiB。

@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 374" width="760" height="374" role="img" aria-labelledby="t d">
+<title id="t">DaemonSet node-probe：每台选中的节点一个 Pod</title>
+<desc id="d">DaemonSet node-probe 没有副本数，按 nodeSelector accelerator: nvidia 选节点，并容忍 dedicated=gpu 污点。node-1、node-2 带标签，各有一个 Pod；node-3 没有标签，没有 Pod；node-4 刚打上标签，自动补了一个 Pod。每个 Pod 带一条 metadata.name 等于所在节点的亲和性。</desc>
+<defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
+<marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
+.title{font-size:15px;font-weight:700}.sub{font-size:12px;font-weight:700}.note{font-size:11px;fill:#40566f}.c{fill:#8a97a5}.cellt{font-size:11px}
+.mono{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.mono12{font-family:"DejaVu Sans Mono",monospace;font-size:12px}.monob{font-family:"DejaVu Sans Mono",monospace;font-size:13px;font-weight:700}
+.arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
+.g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}</style></defs>
+<rect width="760" height="374" fill="#fff" />
+<rect x="200" y="16" width="360" height="64" fill="#e3f2fd" stroke="#40566f" stroke-width="1.2" rx="6" data-no-center=""/>
+<text class="sub" x="380.0" y="32.0" text-anchor="middle">DaemonSet node-probe</text>
+<text class="note" x="380.0" y="52.0" text-anchor="middle">没有 replicas；nodeSelector accelerator: nvidia</text>
+<text class="note" x="380.0" y="72.0" text-anchor="middle">容忍 dedicated=gpu:NoSchedule</text>
+<rect x="20" y="120" width="170" height="200" fill="#f5f7fa" stroke="#40566f" stroke-width="1.2" rx="6" data-no-center=""/>
+<text class="sub" x="105" y="142" text-anchor="middle">node-1</text>
+<text class="note" x="105" y="164" text-anchor="middle">accelerator=nvidia</text>
+<text class="note" x="105" y="182" text-anchor="middle">污点 dedicated=gpu</text>
+<rect x="32" y="214" width="146" height="88" fill="#e6f4ea" stroke="#40566f" stroke-width="1.2" rx="6" data-no-center=""/>
+<text class="mono" x="105.0" y="242.0" text-anchor="middle">node-probe-7xk2d</text>
+<text class="note" x="105.0" y="262.0" text-anchor="middle">亲和性：metadata.name</text>
+<text class="note" x="105.0" y="282.0" text-anchor="middle">= node-1</text>
+<path class="arr" d="M380,80 L380,100 L168,100 L168,212" marker-end="url(#ar)" />
+<rect x="210" y="120" width="170" height="200" fill="#f5f7fa" stroke="#40566f" stroke-width="1.2" rx="6" data-no-center=""/>
+<text class="sub" x="295" y="142" text-anchor="middle">node-2</text>
+<text class="note" x="295" y="164" text-anchor="middle">accelerator=nvidia</text>
+<text class="note" x="295" y="182" text-anchor="middle">污点 dedicated=gpu</text>
+<rect x="222" y="214" width="146" height="88" fill="#e6f4ea" stroke="#40566f" stroke-width="1.2" rx="6" data-no-center=""/>
+<text class="mono" x="295.0" y="242.0" text-anchor="middle">node-probe-m4q9z</text>
+<text class="note" x="295.0" y="262.0" text-anchor="middle">亲和性：metadata.name</text>
+<text class="note" x="295.0" y="282.0" text-anchor="middle">= node-2</text>
+<path class="arr" d="M380,80 L380,100 L358,100 L358,212" marker-end="url(#ar)" />
+<rect x="400" y="120" width="170" height="200" fill="#f5f7fa" stroke="#40566f" stroke-width="1.2" rx="6" data-no-center=""/>
+<text class="sub" x="485" y="142" text-anchor="middle">node-3</text>
+<text class="note" x="485" y="164" text-anchor="middle">没有 accelerator 标签</text>
+<text class="note" x="485" y="262" text-anchor="middle">不选中，没有 Pod</text>
+<rect x="590" y="120" width="170" height="200" fill="#f5f7fa" stroke="#40566f" stroke-width="1.2" rx="6" data-no-center="" stroke-dasharray="5 4"/>
+<text class="sub" x="675" y="142" text-anchor="middle">node-4</text>
+<text class="note" x="675" y="164" text-anchor="middle">刚打上 accelerator=nvidia</text>
+<rect x="602" y="214" width="146" height="88" fill="#e6f4ea" stroke="#40566f" stroke-width="1.2" rx="6" data-no-center=""/>
+<text class="mono" x="675.0" y="242.0" text-anchor="middle">node-probe-c8v3n</text>
+<text class="note" x="675.0" y="262.0" text-anchor="middle">亲和性：metadata.name</text>
+<text class="note" x="675.0" y="282.0" text-anchor="middle">= node-4</text>
+<path class="arr" d="M380,80 L380,100 L738,100 L738,212" marker-end="url(#ar)" />
+<text class="note" x="675" y="338" text-anchor="middle">新选中的节点：自动补一个</text>
+<text class="note" x="20" y="360">期望的 Pod 数 = 选中的节点数。DaemonSet Controller 给每个 Pod 写一条只匹配一台节点的亲和性，调度器只能把它放到那台节点上。</text>
+</svg>

@@ -36,7 +36,7 @@ comments_path: /kubernetes-extension-points-controllers-scheduler-kubelet.html
 
 1. ❶ `team-a` 用 `kubectl apply` 提交 `TrainJob`；
 2. ❷ kube-apiserver 按 `TrainJob` 的 CRD 校验字段；Kueue 的准入 webhook 把 `suspend` 设成 `true`，作业先排队（第三、四章）；
-3. ❸ Trainer 的控制器把 `TrainJob` 翻成 JobSet，JobSet 也带着 `suspend: true`（第三章）；
+3. ❸ Trainer Controller 把 `TrainJob` 翻成 JobSet（由几组 Job 组成的一个作业），JobSet 也带着 `suspend: true`（第三章）；
 4. ❹ 队列 `team-a` 的配额够了，Kueue 的控制器把 `suspend` 改回 `false`（第五章）；
 5. ❺ JobSet Controller 建出 Job，Job Controller 再建出 4 个 Pod（第三章、第二章）；
 6. ❻ kube-scheduler 按各节点上报的 `nvidia.com/gpu` 数量过滤，再按打分插件给 4 个 Pod 各选一台节点（第五、六章）；
@@ -60,7 +60,7 @@ Table: 本文的章节安排：每章在全景图上的位置
 
 ## 二、一个 Pod 从提交到运行
 
-本章走一遍全景图的左列：不挂任何扩展时，一个 Pod 怎样从提交走到运行。`llama-sft` 最后落成 4 个 Pod，每个 Pod 走的路一样。本章跟编号 0 的那个 Pod `llama-sft-node-0-0-x2v9q` 走一遍。它的上一级是 Job `llama-sft-node-0`，由 JobSet Controller 提交；`TrainJob` 怎样一层层变成这个 Job，第三章讲。对 API server 来说，JobSet Controller 和用 `kubectl apply` 提交 Job 的人没有区别，都只是一个客户端。
+本章走一遍全景图的左列：不挂任何扩展时，一个 Pod 怎样从提交走到运行。`llama-sft` 最后落成 4 个 Pod，每个 Pod 走的路一样。本章跟编号 0 的那个 Pod `llama-sft-node-0-0-x2v9q` 走一遍。它的上一级是 Job `llama-sft-node-0`，由 JobSet Controller 提交（JobSet 是把几组 Job 当成一个作业来管的对象，第三章第 4 节讲）；`TrainJob` 怎样一层层变成这个 Job，第三章讲。对 API server 来说，JobSet Controller 和用 `kubectl apply` 提交 Job 的人没有区别，都只是一个客户端。
 
 ### 1. 五个组件只通过 API server 接力
 
@@ -74,7 +74,7 @@ Table: 本文的章节安排：每章在全景图上的位置
 
 **说明**：
 
-- **用户只和 kube-apiserver 打交道。**`team-a` 的 `kubectl apply` 把 `TrainJob` 交给 kube-apiserver 就结束了；后面的 Trainer、JobSet Controller、Job Controller 都是从 kube-apiserver 那里看到新对象才动手，用户不会直接找它们。
+- **用户只和 kube-apiserver 打交道。**`team-a` 的 `kubectl apply` 把 `TrainJob` 交给 kube-apiserver 就结束了；后面的 Trainer Controller、JobSet Controller、Job Controller 都是从 kube-apiserver 那里看到新对象才动手，用户不会直接找它们。
 - **只有 kube-apiserver 连 etcd。**它对每种资源向 etcd 开一条 watch，把变化放进内存里的 watch 缓存；其余组件 watch 的是 kube-apiserver，由它从缓存里推送。这样做有两个原因：etcd 的客户端证书只发给 kube-apiserver；几百台节点的 kubelet 若都直接 watch etcd，etcd 扛不住。组件之间也互不调用，各自和 kube-apiserver 之间有一条长连接，一边 watch，一边写。
 - **watch 带过滤条件。**kubelet 只要 `nodeName` 等于本机的 Pod，调度器只关心 `nodeName` 为空的 Pod。一个对象变了，kube-apiserver 只推给条件匹配的 watch。
 - **没有"总指挥"。**每一步写进 API server 的变化，经 watch 触发下一步。任何一个组件停了，Pod 就停在它那一站；组件重启后先 List 一遍全量，再接着 watch，从停下的地方往下走。
@@ -186,7 +186,7 @@ status:
         startedAt: "2026-09-14T04:12:31Z"
 ```
 
-之后 kubelet 持续跑 probe、看容器有没有退出，状态一变就再写一次。Job Controller 经 watch 看到 Pod 成功或失败，更新 Job 的 `status`；JobSet、Trainer 再往上一层层汇总（第三章）。
+之后 kubelet 持续跑 probe、看容器有没有退出，状态一变就再写一次。Job Controller 经 watch 看到 Pod 成功或失败，更新 Job 的 `status`；JobSet Controller、Trainer Controller 再往上一层层汇总（第三章）。
 
 ### 7. 小结
 
@@ -198,7 +198,7 @@ status:
 
 ![全景图中第三章的位置：kube-apiserver 上的 CRD，控制器这一站的自定义控制器](/img/in-post/kubernetes-extension-points-panorama-pod-stop-by-stop-panorama-ch3.svg)
 
-本章讲全景图里蓝色的那一类，自定义资源：用 CRD 让 kube-apiserver 认识新对象，再用一个控制器把它翻成原生对象。`llama-sft` 走到这里是 ❷❸❺：kube-apiserver 按 CRD 收下 `TrainJob`，Trainer 的控制器把它翻成 JobSet，JobSet 和 Job 两个控制器再接力建出 Pod。
+本章讲全景图里蓝色的那一类，自定义资源：用 CRD 让 kube-apiserver 认识新对象，再用一个控制器把它翻成原生对象。`llama-sft` 走到这里是 ❷❸❺：kube-apiserver 按 CRD 收下 `TrainJob`，Trainer Controller 把它翻成 JobSet，JobSet 和 Job 两个控制器再接力建出 Pod。
 
 ### 1. 用 Indexed Job 跑 torchrun 要自己写多少东西
 
@@ -337,7 +337,7 @@ spec:
 
 Table: 同一个 llama-sft：只用原生对象与用 TrainJob
 
-这些活不是 `TrainJob` 自己干的，它只是一份描述。如果集群里只装了 CRD、没跑 Trainer 的控制器，提交后会是这样：
+这些活不是 `TrainJob` 自己干的，它只是一份描述。如果集群里只装了 CRD、没跑 Trainer Controller，提交后会是这样：
 
 1. API server 按 schema 校验，`numNodes` 写成字符串会被拒绝；
 2. 校验通过就存进 etcd，键是 `/registry/trainer.kubeflow.org/trainjobs/default/llama-sft`；
@@ -352,7 +352,7 @@ Table: 同一个 llama-sft：只用原生对象与用 TrainJob
 |---|---|---|
 | 类型由谁定义 | 编译进 kube-apiserver | CRD `trainjobs.trainer.kubeflow.org`，装 Trainer 时建 |
 | 谁来存、谁来校验 | kube-apiserver | kube-apiserver，按 CRD 里的 schema |
-| 谁把它翻成下一层 | Job Controller：Job → Pod | Trainer 的控制器：`TrainJob` → JobSet |
+| 谁把它翻成下一层 | Job Controller：Job → Pod | Trainer Controller：`TrainJob` → JobSet |
 | 控制器跑在哪 | cp-1 的 kube-controller-manager 里 | sys-1 上的一个 Pod |
 
 Table: 内置的 Job 与 CRD 定义的 TrainJob：谁定义、谁存、谁往下翻
@@ -361,7 +361,7 @@ CRD 加控制器，就是让一种新对象得到和内置对象一样的待遇�
 
 ### 3. 控制器：比对期望与实际，差什么补什么
 
-Trainer 的控制器是一个常驻进程（`kubeflow-system` 命名空间里的一个 Deployment），里面跑着若干控制循环。它不直接从 etcd 读数据，而是在本地维护一份对象的缓存，再用一个只存键的工作队列决定下一个处理谁：
+Trainer Controller 跑在 `kubeflow-system` 命名空间的 Deployment `kubeflow-trainer-controller-manager` 里。这个进程里有三个控制器（`trainjob_controller` 管 `TrainJob`，另两个管 `TrainingRuntime` 和 `ClusterTrainingRuntime`），还提供 Trainer 的准入 webhook；本文说的 Trainer Controller 指 `trainjob_controller`。和所有控制器一样，它不直接从 etcd 读数据，而是在本地维护一份对象的缓存，再用一个只存键的工作队列决定下一个处理谁：
 
 ![控制器读写的数据结构：informer 缓存、工作队列与 Reconcile](/img/in-post/kubernetes-extension-points-panorama-pod-stop-by-stop-controller-loop.svg)
 
@@ -380,7 +380,63 @@ Trainer 的控制器是一个常驻进程（`kubeflow-system` 命名空间里的
 
 Deployment、Job、DaemonSet 的控制器打包在 kube-controller-manager 里，用的是同一套机制；Trainer、JobSet、Kueue 的控制器只是装在别的进程里。
 
-### 4. 从 TrainJob 到 Pod：三个控制器接力
+### 4. JobSet：把几组 Job 当成一个作业
+
+第 1 节列出的缺口里，有几个是 Job 这一层补不上的：一个 Pod 失败要整组重来，下载和训练要分先后，整个作业要有一个成败。[JobSet](https://github.com/kubernetes-sigs/jobset/tree/v0.12.0)（kubernetes-sigs 下的项目，本文用 v0.12.0）补的就是这一层。它本身也是 CRD 加控制器：一个 JobSet 由几组 Job（`replicatedJobs`）组成，JobSet Controller 按它建出 Job 和一个 headless Service，再把这些 Job 当成一个整体来重启、判成败和删除。JobSet Controller 跑在 `jobset-system` 命名空间的 Deployment `jobset-controller-manager` 里。
+
+`llama-sft` 的 JobSet 不是 `team-a` 写的，是 Trainer Controller 按 runtime 模板渲染出来的：
+
+```yaml title="Trainer Controller 为 llama-sft 建出的 JobSet（节选）"
+apiVersion: jobset.x-k8s.io/v1alpha2
+kind: JobSet
+metadata:
+  name: llama-sft
+  namespace: default
+spec:
+  suspend: true                # 跟着 TrainJob 挂起，Kueue 放行后改成 false（第五章）
+  network:
+    enableDNSHostnames: true   # 默认值：建同名 headless Service，给 Pod 设 subdomain
+  successPolicy:
+    operator: All              # 默认值：所有 Job 都成功，JobSet 才算成功
+  replicatedJobs:
+  - name: node
+    replicas: 1                # 这一组建 1 个 Job：llama-sft-node-0
+    template:                  # 一个完整的 Job 模板
+      spec:
+        completionMode: Indexed
+        completions: 4         # 来自 TrainJob 的 numNodes
+        parallelism: 4
+        template:
+          spec:
+            containers:
+            - name: node
+              image: pytorch/pytorch:2.13.0-cuda13.0-cudnn9-runtime
+              env:             # torch 插件注入，这里只列两个
+              - name: PET_NNODES
+                value: "4"
+              - name: PET_MASTER_ADDR
+                value: llama-sft-node-0-0.llama-sft
+              resources:
+                limits:
+                  nvidia.com/gpu: 8
+```
+
+| 第 1 节的缺口 | JobSet 的字段 | 做法 |
+|---|---|---|
+| Service 要自己建，名字要自己对齐 | `network.enableDNSHostnames`（默认开） | 建和 JobSet 同名的 headless Service，给每个 Pod 设 `subdomain` |
+| 一个 Pod 失败，其余干等 | `failurePolicy.maxRestarts` | 任一 Job 失败，删掉全部 Job 整组重建，最多重来 `maxRestarts` 次 |
+| 没有"先准备、再训练"的顺序 | `replicatedJobs[].dependsOn` | 一组 Job 等另一组 `Ready` 或 `Complete` 之后才建 |
+| 作业成没成功要逐个看 | `successPolicy`、`status` | 按 `successPolicy` 判整体成败，写进 JobSet 的 conditions |
+
+Table: JobSet 补上的缺口
+
+**说明**：
+
+- **JobSet 不懂 `torchrun`。**节点数、`PET_` 环境变量还得有人填进去。Trainer 的 runtime 模板里装的就是一份 JobSet，Trainer Controller 把 `TrainJob` 的字段填进去。两个扩展各管一层：JobSet 管"几组 Job 作为一个整体"，Trainer 管"训练框架要的参数"。
+- **`failurePolicy` 在 runtime 里设。**`torch-distributed` 没有写它，默认 `maxRestarts` 是 0，任一 Job 失败整个 JobSet 就失败；要整组重来，在自己的 runtime 模板里写上，见[《Kubernetes 实战》](/kubernetes-in-practice-five-scenarios-native-to-extensions.html)的训练场景。
+- **JobSet 也可以单独用。**不装 Trainer，直接提交 JobSet 也行，只是 `PET_` 变量要像第 1 节那样自己写。
+
+### 5. 从 TrainJob 到 Pod：三个控制器接力
 
 `llama-sft` 到 Pod 中间隔着三层对象，每一层由一个控制器建出下一层：
 
@@ -395,7 +451,7 @@ Deployment、Job、DaemonSet 的控制器打包在 kube-controller-manager 里�
 
 第 2 节那个 `TrainJob` 就是这样"触发"出 4 个 Pod 的：提交只是存进 etcd，后面每一层都是一个控制器看到上一层，建出下一层。
 
-### 5. Operator 模式：以 Kubeflow Trainer 为例
+### 6. Operator 模式：以 Kubeflow Trainer 为例
 
 Trainer Controller 的 Reconcile 去掉日志和截止时间的处理，是这样的：
 
@@ -478,7 +534,7 @@ func (r *TrainJobReconciler) reconcileObjects(
 
 Table: 本系列用到的 Operator
 
-### 6. 小结
+### 7. 小结
 
 - CRD 让 API server 多认识一种对象，只负责存和校验；只装 CRD，`TrainJob` 会一直躺在 etcd 里。
 - 控制器用 informer 缓存和只存键的工作队列驱动 Reconcile，把实际推向期望；`llama-sft` 经 Trainer、JobSet、Job 三个控制器，一层层变成 4 个 Pod，`ownerReferences` 把各层串起来。
@@ -713,7 +769,7 @@ Table: 改变调度行为的三条路
 
 排队的意思是：作业还没轮到时，不让它的 Pod 进调度器。Kueue 按作业类型用两个字段做到这一点。
 
-**`suspend`：Pod 还没建出来就停住。**`llama-sft` 提交时带着队列标签 `kueue.x-k8s.io/queue-name: team-a`，Kueue 的 webhook 把 `TrainJob` 的 `spec.suspend` 设成 `true`（第四章）。Trainer 的控制器照样建出 JobSet，但 JobSet 也带着 `suspend: true`，JobSet Controller 不会让它的 Job 建出 Pod。Kueue 的控制器为作业建一个 `Workload`，排进队列 `team-a`；配额够了，它把 `suspend` 改回 `false`，整条链才往下走。排队期间集群里没有 Pod，也就不占卡。
+**`suspend`：Pod 还没建出来就停住。**`llama-sft` 提交时带着队列标签 `kueue.x-k8s.io/queue-name: team-a`，Kueue 的 webhook 把 `TrainJob` 的 `spec.suspend` 设成 `true`（第四章）。Trainer Controller 照样建出 JobSet，但 JobSet 也带着 `suspend: true`，JobSet Controller 不会让它的 Job 建出 Pod。Kueue 的控制器为作业建一个 `Workload`，排进队列 `team-a`；配额够了，它把 `suspend` 改回 `false`，整条链才往下走。排队期间集群里没有 Pod，也就不占卡。
 
 **调度门：Pod 已经建出来，但不进调度队列。**如果 `team-a` 不用 `TrainJob`，而是直接提交 4 个裸 Pod，就没有 `suspend` 可用。Kueue 的做法是在 Pod 创建时由 webhook 加上调度门：
 
@@ -1122,7 +1178,7 @@ Table: 控制字段：作业、Pod 和节点上与扩展点相关的字段
 
 ## 十一、自测
 
-1. 只 `kubectl apply` 了 `TrainJob` 的 CRD，没装 Trainer 的控制器，然后提交一个 `TrainJob`，会发生什么？
+1. 只 `kubectl apply` 了 `TrainJob` 的 CRD，没装 Trainer Controller，然后提交一个 `TrainJob`，会发生什么？
 
    <details markdown="1"><summary>答案</summary>
 
@@ -1174,7 +1230,7 @@ Table: 控制字段：作业、Pod 和节点上与扩展点相关的字段
 
    <details markdown="1"><summary>答案</summary>
 
-   4 个 Pod 也会被删掉。删除的是 kube-controller-manager 里的垃圾回收器：JobSet 的 `ownerReferences` 指向 `TrainJob`，Job 指向 JobSet，Pod 指向 Job；上一层没了，它就顺着这条链把下面的 JobSet、Service、Job、Pod 依次删掉。Trainer 的控制器自己不负责删。
+   4 个 Pod 也会被删掉。删除的是 kube-controller-manager 里的垃圾回收器：JobSet 的 `ownerReferences` 指向 `TrainJob`，Job 指向 JobSet，Pod 指向 Job；上一层没了，它就顺着这条链把下面的 JobSet、Service、Job、Pod 依次删掉。Trainer Controller 自己不负责删。
 
    </details>
 

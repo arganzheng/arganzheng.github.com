@@ -82,6 +82,24 @@ flowchart LR
 <aside class="notes" markdown="1">
 原文：[《读本系列需要的 Kubernetes 最小集》](/kubernetes-native-baseline-for-ai-workloads.html)。按概念讲：对象与控制器、Pod、工作负载、Pod 网络、Service、调度、存储、权限、扩缩容，每个概念一张图一个例子，不需要 GPU。
 图：创建 → 调度（绑定、PodScheduled）→ 建沙箱（PodReadyToStartContainers）→ 容器启动（Running 但未 Ready）→ readinessProbe 通过（Ready）。Running 不等于 Ready；Indexed Job 只编号，调度器逐个放 Pod；配额、落位与就绪是三关。
+Pod 是 API 里的对象；节点上对应一个沙箱（runc 下是 pause 容器，持有网络、IPC、UTS 命名空间和 /dev/shm）加若干容器，外面套一层 kubelet 建的 Pod 级 cgroup。
+</aside>
+
+<!-- v -->
+
+### 四种工作负载：谁建 Pod，Pod 有什么身份
+
+| 工作负载 | 怎样建 Pod | Pod 的身份 | Pod 结束后 |
+|---|---|---|---|
+| Deployment | 经 ReplicaSet | 名字随机，可互换 | 补新的 |
+| Job | 直接建，可按编号 | 可带编号 | 成功就结束；失败只重建那个编号 |
+| StatefulSet | 按序号逐个建，各带 PVC | `kv-0`、`kv-1` | 同名、挂回同一个 PVC |
+| DaemonSet | 每台选中的节点一个 | 和节点绑定 | 在原节点上补回 |
+
+表：四种工作负载的对比
+
+<aside class="notes" markdown="1">
+Job 和 Pod 之间没有 ReplicaSet：Job 不做滚动更新。失败次数默认所有编号合计算 backoffLimit，backoffLimitPerIndex 让每个编号各算各的。StatefulSet 的 PVC 默认不随 Pod 删除；LeaderWorkerSet 建在 StatefulSet 之上。DaemonSet 没有副本数，控制器给每个 Pod 写 metadata.name 亲和性，平台自定义的污点要自己写容忍。
 </aside>
 
 <!-- v -->
@@ -91,7 +109,7 @@ flowchart LR
 ![client 访问 web 的包跨节点走 VXLAN：在 node-2 上被封装，在 node-1 上解开，内层地址不变](/img/in-post/kubernetes-native-baseline-vxlan.svg){: style="max-height: 440px"}
 
 <aside class="notes" markdown="1">
-每个 Pod 一个 IP，Pod 之间不做 NAT；containerd 建沙箱时调 CNI 插件建 veth、从本节点网段分地址。flannel VXLAN 每包多 50 字节头部（MTU 1500 → 1450）。Kubernetes 只认 eth0 的地址，Service、NetworkPolicy、DNS 都围着它转；RDMA 用的第二张网卡要靠 Multus。
+每个 Pod 一个 IP，Pod 之间不做 NAT；containerd 建沙箱时调 CNI 插件建 veth、从本节点网段分地址。集群内部三类地址：节点 IP（物理网络）、Pod IP（集群网段按节点切段）、ClusterIP（只在节点的转发规则里），三段互不重叠。flannel VXLAN 每包多 50 字节头部（MTU 1500 → 1450）。Kubernetes 只认 eth0 的地址，Service、NetworkPolicy、DNS 都围着它转；RDMA 用的第二张网卡要靠 Multus。
 </aside>
 
 ---
@@ -103,7 +121,7 @@ flowchart LR
 | 站 | 扩展点（类别） | 本系列的例子 |
 |---|---|---|
 | API server | CRD（自定义资源）、准入 webhook（钩子） | TrainJob、ClusterPolicy；Kueue 挂起作业 |
-| 控制器 | 自定义资源的控制器、`suspend`（控制字段） | Trainer、Kueue、GPU Operator |
+| 控制器 | 自定义资源的控制器、`suspend`（控制字段） | Trainer、JobSet、Kueue、GPU Operator |
 | 调度器 | 插件（钩子）、调度门、`schedulerName`（控制字段） | DynamicResources、Volcano |
 | kubelet | device plugin、DRA、CSI（钩子） | NVIDIA device plugin |
 | containerd | CRI、CNI、CDI（钩子） | Multus、Container Toolkit |
@@ -114,7 +132,7 @@ flowchart LR
 <aside class="notes" markdown="1">
 原文 /kubernetes-extension-points-panorama-pod-stop-by-stop.html。
 全文围绕一张全景图：左列是一个 Pod 走的基础路径，每一站挂着扩展点，接入方式分三类——自定义资源（CRD + 控制器）、插件 / 钩子、控制字段，节点侧插件另由 DaemonSet 部署；llama-sft 的路线 ❶–❽ 标在图上，后面各章逐站讲。
-贯穿例子 llama-sft：4 节点 × 8 卡的 TrainJob，经 Trainer → JobSet → Job 三个控制器变成 4 个 Pod，ownerReferences 把各层串起来。
+贯穿例子 llama-sft：4 节点 × 8 卡的 TrainJob，经 Trainer Controller → JobSet Controller → Job Controller 三个控制器变成 4 个 Pod，ownerReferences 把各层串起来。JobSet（kubernetes-sigs，v0.12.0）把几组 Job 当成一个作业：自动建 headless Service，failurePolicy 整组重建，dependsOn 定先后，successPolicy 判成败；它不懂 torchrun，PET_ 变量由 Trainer 填。
 一个 Pod 依次经过 API server → 控制器 → 调度器（提交 Binding，API server 检查没在删除、nodeName 为空、调度门为空后写入 nodeName）→ kubelet → containerd，组件只连 kube-apiserver、各自 watch 自己关心的对象；每一站都有扩展点。扩展组件靠 suspend、调度门、schedulerName 等字段让 Pod 在某一站停下或换人。
 Operator 是把领域运维动作写进 Controller 调和逻辑的模式，不是 API 对象类型；准入先改后验、都在写 etcd 之前；控制器的队列只存键、Reconcile 水平触发；改变调度三条路：加插件、换调度器、调度前排队；扩展资源只是名字 + 整数；kubelet 建 Pod 依次调 CSI、CRI，containerd 调 CNI、CDI。
 </aside>

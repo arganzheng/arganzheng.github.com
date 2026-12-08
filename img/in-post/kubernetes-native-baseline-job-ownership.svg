@@ -1,0 +1,102 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 564" width="760" height="564" role="img" aria-labelledby="t d">
+<title id="t">ranks 的两层对象：Job 直接建 Pod，之间靠 ownerReferences 和标签相连</title>
+<desc id="d">左边是 Job ranks，右边是它建的三个 Pod。编号 0 的 Pod ranks-0-q8w4n 一次成功；编号 1 的第一个 Pod ranks-1-p4v7c 失败，Job Controller 只为编号 1 补了 ranks-1-r9w2d，后者成功。三个 Pod 的 ownerReferences 都指向 Job 的 uid 7f3a，标签带 batch.kubernetes.io/controller-uid 和 job-completion-index。Job 的 status.completedIndexes 是 0,1，status.failed 是 1。</desc>
+<defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
+<marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
+.title{font-size:15px;font-weight:700}.sub{font-size:12px;font-weight:700}.note{font-size:11px;fill:#40566f}.c{fill:#8a97a5}.cellt{font-size:11px}
+.mono{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.mono12{font-family:"DejaVu Sans Mono",monospace;font-size:12px}.monob{font-family:"DejaVu Sans Mono",monospace;font-size:13px;font-weight:700}
+.arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
+.g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}</style></defs>
+<rect width="760" height="564" fill="#fff" />
+<rect x="20" y="40" width="250" height="26" fill="#f5f7fa" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono12" x="145.0" y="56.96" text-anchor="middle">Job ranks</text>
+<rect x="20" y="66" width="250" height="22" fill="#fff" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono" x="28" y="81">uid: 7f3a…</text>
+<rect x="20" y="88" width="250" height="22" fill="#fff" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono" x="28" y="103">spec.completionMode: Indexed</text>
+<rect x="20" y="110" width="250" height="22" fill="#fff" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono" x="28" y="125">spec.completions: 2</text>
+<rect x="20" y="132" width="250" height="22" fill="#fff" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono" x="28" y="147">spec.backoffLimit: 2</text>
+<rect x="20" y="154" width="250" height="22" fill="#e3f2fd" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono" x="28" y="169">spec.selector:</text>
+<rect x="20" y="176" width="250" height="22" fill="#e3f2fd" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono" x="28" y="191">  b/controller-uid: 7f3a…</text>
+<rect x="20" y="198" width="250" height="22" fill="#e3f2fd" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono" x="28" y="213">spec.template.labels:</text>
+<rect x="20" y="220" width="250" height="22" fill="#e3f2fd" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono" x="28" y="235">  b/job-name: ranks</text>
+<rect x="20" y="242" width="250" height="22" fill="#e3f2fd" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono" x="28" y="257">  b/controller-uid: 7f3a…</text>
+<rect x="20" y="264" width="250" height="22" fill="#fff" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono" x="28" y="279">status.completedIndexes: 0,1</text>
+<rect x="20" y="286" width="250" height="22" fill="#fff" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono" x="28" y="301">status.failed: 1</text>
+<text class="note" x="145.0" y="28" text-anchor="middle">用户写的；selector 和模板标签由 API server 补上</text>
+<text class="note" x="300" y="28">编号 0：Job Controller 建的</text>
+<rect x="300" y="40" width="210" height="26" fill="#f5f7fa" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono12" x="405.0" y="56.96" text-anchor="middle">Pod ranks-0-q8w4n</text>
+<rect x="300" y="66" width="210" height="22" fill="#fff" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono" x="308" y="81">uid: 1c2d…</text>
+<rect x="300" y="88" width="210" height="22" fill="#e3f2fd" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono" x="308" y="103">labels:</text>
+<rect x="300" y="110" width="210" height="22" fill="#e3f2fd" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono" x="308" y="125">  b/controller-uid: 7f3a…</text>
+<rect x="300" y="132" width="210" height="22" fill="#e3f2fd" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono" x="308" y="147">  b/job-completion-index: 0</text>
+<rect x="300" y="154" width="210" height="22" fill="#e6f4ea" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono" x="308" y="169">ownerReferences[0]:</text>
+<rect x="300" y="176" width="210" height="22" fill="#e6f4ea" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono" x="308" y="191">  kind: Job</text>
+<rect x="300" y="198" width="210" height="22" fill="#e6f4ea" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono" x="308" y="213">  uid: 7f3a…</text>
+<rect x="300" y="220" width="210" height="22" fill="#fff" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono" x="308" y="235">status.phase: Succeeded</text>
+<text class="note" x="300" y="274">编号 1 的第一个 Pod：失败</text>
+<text class="note" x="540" y="274">编号 1 的替补：只补这一个编号</text>
+<rect x="300" y="282" width="210" height="26" fill="#f5f7fa" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono12" x="405.0" y="298.96" text-anchor="middle">Pod ranks-1-p4v7c</text>
+<rect x="300" y="308" width="210" height="22" fill="#fff" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono" x="308" y="323">uid: 3e4f…</text>
+<rect x="300" y="330" width="210" height="22" fill="#e3f2fd" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono" x="308" y="345">labels:</text>
+<rect x="300" y="352" width="210" height="22" fill="#e3f2fd" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono" x="308" y="367">  b/controller-uid: 7f3a…</text>
+<rect x="300" y="374" width="210" height="22" fill="#e3f2fd" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono" x="308" y="389">  b/job-completion-index: 1</text>
+<rect x="300" y="396" width="210" height="22" fill="#e6f4ea" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono" x="308" y="411">ownerReferences[0]:</text>
+<rect x="300" y="418" width="210" height="22" fill="#e6f4ea" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono" x="308" y="433">  kind: Job</text>
+<rect x="300" y="440" width="210" height="22" fill="#e6f4ea" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono" x="308" y="455">  uid: 7f3a…</text>
+<rect x="300" y="462" width="210" height="22" fill="#fdecea" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono" x="308" y="477">status.phase: Failed</text>
+<rect x="540" y="282" width="210" height="26" fill="#f5f7fa" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono12" x="645.0" y="298.96" text-anchor="middle">Pod ranks-1-r9w2d</text>
+<rect x="540" y="308" width="210" height="22" fill="#fff" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono" x="548" y="323">uid: 5a6b…</text>
+<rect x="540" y="330" width="210" height="22" fill="#e3f2fd" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono" x="548" y="345">labels:</text>
+<rect x="540" y="352" width="210" height="22" fill="#e3f2fd" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono" x="548" y="367">  b/controller-uid: 7f3a…</text>
+<rect x="540" y="374" width="210" height="22" fill="#e3f2fd" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono" x="548" y="389">  b/job-completion-index: 1</text>
+<rect x="540" y="396" width="210" height="22" fill="#e6f4ea" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono" x="548" y="411">ownerReferences[0]:</text>
+<rect x="540" y="418" width="210" height="22" fill="#e6f4ea" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono" x="548" y="433">  kind: Job</text>
+<rect x="540" y="440" width="210" height="22" fill="#e6f4ea" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono" x="548" y="455">  uid: 7f3a…</text>
+<rect x="540" y="462" width="210" height="22" fill="#fff" stroke="#607d8b" stroke-width="1.2" />
+<text class="mono" x="548" y="477">status.phase: Succeeded</text>
+<text class="note" x="645.0" y="60" text-anchor="middle">编号 0 一次就成功，</text>
+<text class="note" x="645.0" y="80" text-anchor="middle">只有这一个 Pod</text>
+<path class="sav" d="M300,209.0 L286,209.0 L286,77.0 L272,77.0" marker-end="url(#ag)" />
+<path class="sav" d="M300,451.0 L286,451.0 L286,209.0" />
+<path class="sav" d="M540,451.0 L528,451.0 L528,258 L286,258" />
+<text class="note" x="20" y="510">b/ 是 batch.kubernetes.io/ 的缩写。Job 和 Pod 之间没有 ReplicaSet：Job Controller 直接建 Pod。</text>
+<text class="note" x="20" y="530">绿底与绿线：ownerReferences，Pod 记下 Job 的 uid，删 Job 时垃圾回收顺着它删 Pod</text>
+<text class="note" x="20" y="550">蓝底：标签与 selector，Job Controller 用 selector 找到自己的 Pod，再按 job-completion-index 记账</text>
+</svg>
