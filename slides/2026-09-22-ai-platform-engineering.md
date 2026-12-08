@@ -121,7 +121,7 @@ Operator 是把领域运维动作写进 Controller 调和逻辑的模式，不�
 
 ---
 
-## 00·下 · Kubernetes 实战：怎么配、怎么验、出错看哪
+## 00·下 · Kubernetes 实战：五个平台场景，从原生写法到扩展组件
 
 **每个场景：自带对象配一遍 → 验证 → 出错时看哪 → 换成扩展组件**
 
@@ -136,7 +136,7 @@ Operator 是把领域运维动作写进 Controller 调和逻辑的模式，不�
 表：五个场景与各自的坑
 
 <aside class="notes" markdown="1">
-原文 /kubernetes-in-practice-configure-verify-troubleshoot.html。
+原文 /kubernetes-in-practice-five-scenarios-native-to-extensions.html。
 排障的基本功：信息在四处（Pod 的 status、事件默认留 1 小时、节点上的容器日志、组件日志）；STATUS 指出 Pod 停在哪一站：看不到 Pod 看上一层对象的 FailedCreate，Pending 读 FailedScheduling（数字是节点数），ContainerCreating 按 kubelet 的步骤查，CrashLoopBackOff 看 lastState 和 logs --previous。
 训练：PET_NODE_RANK 取编号注解，PET_MASTER_ADDR 是 <job>-0.<service>；backoffLimit: 0 + podFailurePolicy（报错整体失败、被驱逐不算）；节点失联默认等 300 秒，训练作业改成 60 秒。
 推理：startupProbe 给加载模型留时间；GPU 没有空余时用 maxSurge: 0。退出码 137 = SIGKILL，OOMKilled 只是主机内存、不是显存；强制删除不保证节点上的进程已停。
@@ -147,7 +147,7 @@ Operator 是把领域运维动作写进 Controller 调和逻辑的模式，不�
 
 ### 一条 FailedScheduling 消息怎么读
 
-![一条 FailedScheduling 消息怎么读：每段对应调度的哪一步、哪几个节点](/img/in-post/kubernetes-troubleshooting-failedscheduling.svg){: style="max-height: 440px"}
+![一条 FailedScheduling 消息怎么读：每段对应调度的哪一步、哪几个节点](/img/in-post/kubernetes-in-practice-five-scenarios-native-to-extensions-failedscheduling.svg){: style="max-height: 440px"}
 
 ---
 

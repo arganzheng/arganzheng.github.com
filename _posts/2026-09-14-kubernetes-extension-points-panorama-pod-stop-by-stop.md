@@ -11,7 +11,7 @@ redirect_from:
 comments_path: /kubernetes-extension-points-controllers-scheduler-kubelet.html
 ---
 
-[《读本系列需要的 Kubernetes 最小集》](/kubernetes-native-baseline-for-ai-workloads.html)讲了原生对象怎么用。本系列后面的组件，Kubeflow Trainer、Kueue、Volcano、HAMi、GPU Operator、Multus，都不改 Kubernetes 的代码，而是挂在它留出来的**扩展点**上。本文先用一张全景图把所有扩展点画在一个 Pod 走的路上，再沿这条路逐站讲：每个扩展点是什么、怎么工作、本系列的哪个组件用了它。Pod 停在某一站时怎么查，见[《Kubernetes 实战》](/kubernetes-in-practice-configure-verify-troubleshoot.html)。
+[《读本系列需要的 Kubernetes 最小集》](/kubernetes-native-baseline-for-ai-workloads.html)讲了原生对象怎么用。本系列后面的组件，Kubeflow Trainer、Kueue、Volcano、HAMi、GPU Operator、Multus，都不改 Kubernetes 的代码，而是挂在它留出来的**扩展点**上。本文先用一张全景图把所有扩展点画在一个 Pod 走的路上，再沿这条路逐站讲：每个扩展点是什么、怎么工作、本系列的哪个组件用了它。Pod 停在某一站时怎么查，见[《Kubernetes 实战》](/kubernetes-in-practice-five-scenarios-native-to-extensions.html)。
 
 > **一个 Pod 从提交到容器跑起来，要经过哪几个组件，各写了 Pod 的哪些字段？[^q0] 这条路上有哪些扩展点，本系列的组件各挂在哪一处？[^q1]**
 
@@ -951,7 +951,7 @@ containerEdits:                    # 每张卡都要的公共部分
 **说明**：
 
 - **CDI 文件由节点上的组件生成。**GPU Operator 装的 Container Toolkit 按本机驱动版本和卡数生成这份文件；驱动升级后文件也要重新生成，否则容器里拿到的库和内核驱动对不上。
-- **三样东西分别由三个组件提供。**网卡来自 Multus 和它调用的 RDMA CNI 插件，卷来自 CSI 驱动，卡来自 device plugin 加 CDI。任何一个没装好，Pod 都会停在 `ContainerCreating`，事件里写着是哪一步失败（排查见[《Kubernetes 实战》](/kubernetes-in-practice-configure-verify-troubleshoot.html)）。
+- **三样东西分别由三个组件提供。**网卡来自 Multus 和它调用的 RDMA CNI 插件，卷来自 CSI 驱动，卡来自 device plugin 加 CDI。任何一个没装好，Pod 都会停在 `ContainerCreating`，事件里写着是哪一步失败（排查见[《Kubernetes 实战》](/kubernetes-in-practice-five-scenarios-native-to-extensions.html)）。
 
 ### 4. 小结
 

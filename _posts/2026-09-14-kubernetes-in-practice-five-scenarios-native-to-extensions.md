@@ -1,13 +1,14 @@
 ---
 layout: post
 series: ai-platform-engineering
-title: "AI 平台工程（00·下）：Kubernetes 实战——训练、推理与多团队共用，怎么配、怎么验、出错看哪"
-subtitle: "Kubernetes in Practice: Configure, Verify and Troubleshoot Training, Serving and Shared Clusters"
+title: "AI 平台工程（00·下）：Kubernetes 实战——五个平台场景，从原生写法到扩展组件"
+subtitle: "Kubernetes in Practice: Five Platform Scenarios, from Native Objects to Extensions"
 tags: [Kubernetes, AI-Infra]
 catalog: true
 date: 2026-09-14 16:00:00
 redirect_from:
   - /kubernetes-troubleshooting-where-a-pod-stops.html
+  - /kubernetes-in-practice-configure-verify-troubleshoot.html
 comments_path: /kubernetes-troubleshooting-where-a-pod-stops.html
 ---
 
@@ -53,7 +54,7 @@ Table: 排障信息的四个来源
 
 以反复崩溃的训练 Pod `sft-2node-1-k7m2p` 为例，前三处的信息如下：
 
-![排障信息存在哪里：Pod 的 status、单独的 Event 对象与节点上的日志文件](/img/in-post/kubernetes-troubleshooting-info-sources.svg)
+![排障信息存在哪里：Pod 的 status、单独的 Event 对象与节点上的日志文件](/img/in-post/kubernetes-in-practice-five-scenarios-native-to-extensions-info-sources.svg)
 
 **说明**：
 
@@ -275,7 +276,7 @@ sequenceDiagram
 
 Pod 已经存在、`STATUS` 是 `Pending`、`PodScheduled` 为 False 时，调度器会在 Pod 上记一条 `FailedScheduling` 事件。消息的格式在调度器源码里是固定的：先是总数，再是 Filter 阶段每条原因各被几个节点报告，最后是抢占的结果。
 
-![一条 FailedScheduling 消息怎么读：每段对应调度的哪一步、哪几个节点](/img/in-post/kubernetes-troubleshooting-failedscheduling.svg)
+![一条 FailedScheduling 消息怎么读：每段对应调度的哪一步、哪几个节点](/img/in-post/kubernetes-in-practice-five-scenarios-native-to-extensions-failedscheduling.svg)
 
 **说明**：
 

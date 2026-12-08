@@ -51,7 +51,7 @@ Table: 系列的组织：资源层与交付层
 Table: 资源层与交付层相对引擎的位置
 
 > [!TIP] 阅读路标
-> - **第 0 部分：Kubernetes 筑基（00·上 ~ 00·下）**：[《读本系列需要的 Kubernetes 最小集》](/kubernetes-native-baseline-for-ai-workloads.html)、[《Kubernetes 扩展机制全景》](/kubernetes-extension-points-panorama-pod-stop-by-stop.html)、[《Kubernetes 实战》](/kubernetes-in-practice-configure-verify-troubleshoot.html)，讲 Kubernetes 是什么、怎么扩、怎么配出训练和推理并在出错时排查。已熟悉 K8s 概念、扩展机制与日常配置排障的读者，可直接跳过本部分，从[《引擎的需求清单与平台的整体架构》](/ai-platform-engine-requirements-and-architecture.html)开始阅读。
+> - **第 0 部分：Kubernetes 筑基（00·上 ~ 00·下）**：[《读本系列需要的 Kubernetes 最小集》](/kubernetes-native-baseline-for-ai-workloads.html)、[《Kubernetes 扩展机制全景》](/kubernetes-extension-points-panorama-pod-stop-by-stop.html)、[《Kubernetes 实战》](/kubernetes-in-practice-five-scenarios-native-to-extensions.html)，讲 Kubernetes 是什么、怎么扩、怎么配出训练和推理并在出错时排查。已熟悉 K8s 概念、扩展机制与日常配置排障的读者，可直接跳过本部分，从[《引擎的需求清单与平台的整体架构》](/ai-platform-engine-requirements-and-architecture.html)开始阅读。
 > - **第 1 部分：平台架构与资源层（01 ~ 06）**：需求清单与整体架构，然后是 GPU、切分、调度、RDMA 与存储。
 > - **第 2 部分：交付层（07 ~ 08）**：Serving 平台与模型网关。
 > - **第 3 部分：可观测与成本（09）**：读资源层和交付层两层的数，从 GPU 指标一直算到账单；它不属于哪一层，所以单独成一部分。
@@ -272,9 +272,9 @@ Table: 各篇的主要对象，按寿命从长到短
 
 全文用一个贯穿的例子 `llama-sft`（4 节点 × 8 卡的 `TrainJob`，在 Kueue 队列里排队，带 RDMA 网卡和共享 checkpoint 卷），每一章讲它走到这一站时是哪个扩展点在起作用；各组件的细节留给后面的正文。
 
-#### （00·下）Kubernetes 实战：训练、推理与多团队共用，怎么配、怎么验、出错看哪
+#### （00·下）Kubernetes 实战：五个平台场景，从原生写法到扩展组件
 
-[《Kubernetes 实战》](/kubernetes-in-practice-configure-verify-troubleshoot.html)用前两篇的概念把平台上最常做的五件事配出来。每个场景先只用 Kubernetes 自带的对象，给出配置、验证命令、最常见的出错方式和去哪里看原因；最后换成平台上常装的扩展组件（Kubeflow Trainer、KServe、GPU Operator、CSI 驱动、Kueue）再做一遍，看它替你写了什么、出错时多出哪几处要看。
+[《Kubernetes 实战》](/kubernetes-in-practice-five-scenarios-native-to-extensions.html)用前两篇的概念把平台上最常做的五件事配出来。每个场景先只用 Kubernetes 自带的对象，给出配置、验证命令、最常见的出错方式和去哪里看原因；最后换成平台上常装的扩展组件（Kubeflow Trainer、KServe、GPU Operator、CSI 驱动、Kueue）再做一遍，看它替你写了什么、出错时多出哪几处要看。
 
 这一篇会讨论：
 
@@ -521,7 +521,7 @@ Serving 平台与模型网关。
 |---|---|
 | [《读本系列需要的 Kubernetes 最小集》](/kubernetes-native-baseline-for-ai-workloads.html) | Kubernetes `batch/v1` 的 `JobSpec.completionMode`：记录编号，不负责成组调度 |
 | [《Kubernetes 扩展机制全景》](/kubernetes-extension-points-panorama-pod-stop-by-stop.html) | kubernetes `staging/src/k8s.io/client-go/tools/cache`（informer）<br/>`staging/src/k8s.io/kube-scheduler/framework`（调度插件接口）<br/>`staging/src/k8s.io/cri-api`（CRI）<br/>`pkg/registry/core/pod/storage/storage.go`（绑定时的检查）<br/>kubeflow/trainer `pkg/controller/trainjob_controller.go`（TrainJob 的 Reconcile） |
-| [《Kubernetes 实战》](/kubernetes-in-practice-configure-verify-troubleshoot.html) | kubernetes `pkg/scheduler/framework/types.go`（FailedScheduling 消息的格式）<br/>`pkg/kubelet/events/event.go`（kubelet 的事件原因）<br/>`pkg/printers/internalversion/printers.go`（`STATUS` 列怎样取值） |
+| [《Kubernetes 实战》](/kubernetes-in-practice-five-scenarios-native-to-extensions.html) | kubernetes `pkg/scheduler/framework/types.go`（FailedScheduling 消息的格式）<br/>`pkg/kubelet/events/event.go`（kubelet 的事件原因）<br/>`pkg/printers/internalversion/printers.go`（`STATUS` 列怎样取值） |
 | [《容器里的 GPU》](/gpu-in-containers-driver-cuda-device-plugin.html) | k8s-device-plugin `cmd/nvidia-device-plugin` · `api/config/v1`；kubernetes KEP-4381（DRA structured parameters） |
 | [《GPU 共享与切分》](/gpu-sharing-and-partitioning-mig-mps-hami.html) | k8s-device-plugin `internal/rm`（MIG 与 sharing 的资源上报）；HAMi `pkg/scheduler` · libvgpu 的拦截点 |
 | [《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html) | kueue `apis/kueue/v1beta2` · `pkg/scheduler`<br/>volcano `pkg/scheduler/plugins/gang`<br/>trainer `pkg/runtime` |
@@ -538,7 +538,7 @@ Table: 与实践线平行的源码与文档阅读线
 
 ### 前置要求
 
-- 知道 Pod、Deployment，用过 `kubectl`。其他原生对象见[《读本系列需要的 Kubernetes 最小集》](/kubernetes-native-baseline-for-ai-workloads.html)；CRD 与扩展机制见[《Kubernetes 扩展机制全景》](/kubernetes-extension-points-panorama-pod-stop-by-stop.html)；常见场景的配置与排障见[《Kubernetes 实战》](/kubernetes-in-practice-configure-verify-troubleshoot.html)。
+- 知道 Pod、Deployment，用过 `kubectl`。其他原生对象见[《读本系列需要的 Kubernetes 最小集》](/kubernetes-native-baseline-for-ai-workloads.html)；CRD 与扩展机制见[《Kubernetes 扩展机制全景》](/kubernetes-extension-points-panorama-pod-stop-by-stop.html)；常见场景的配置与排障见[《Kubernetes 实战》](/kubernetes-in-practice-five-scenarios-native-to-extensions.html)。
 - 跑过至少一个训练任务或推理服务：知道 `torchrun` 或 `torch.distributed` 的启动方式和 `WORLD_SIZE` / `RANK` 的含义，或者部署过 vLLM 这类引擎并调用过它的 OpenAI 兼容接口；
 - 知道 GPU 显存是硬约束、多机训练靠 NCCL 通信、模型权重是几十到几百 GB 的文件——不需要理解这些东西的内部；
 - 基本的 Linux 网络与存储概念：网卡、网络命名空间、块设备与文件系统、NFS；
@@ -600,7 +600,7 @@ Table: 从症状到篇目的查法
 [^q0]: **切分**：节点上用 device plugin / DRA 把 GPU 暴露为可调度资源，一张卡用 MIG / 时间片 / MPS / HAMi 分给几个小负载。**调度**：训练作业要 gang scheduling（一个作业的全部 Pod 同时放行，否则先起来的占着卡空等）、队列与配额（Volcano / Kueue）、拓扑感知（一组节点落在同一组交换机下）。**喂饱**：节点之间配好 RDMA 与 GPUDirect RDMA，checkpoint 的写带宽、数据集与权重的读路径按算出来的数选存储。**变成可运维的服务**：引擎按副本形态包成 Deployment / LeaderWorkerSet，扩缩容看引擎指标而不是 CPU 利用率，网关做路由、租户配额与灰度，可观测把分配率、有效利用率和每百万 token 的成本算出来。平台的每个设计决定都是被引擎的某个需求推出来的，系列按这条线分篇。
 [^q1]: Kubernetes 由一组只和 API server 通信的组件接力：`kubectl apply` 把对象写进 API server，控制器按模板建 Pod，调度器给 Pod 选节点并写入 `nodeName`，那台节点的 kubelet 让 containerd 建容器并回写状态。每个 Pod 有一个集群内唯一的 IP，由 containerd 建沙箱时调 CNI 插件分配；跨节点的包由 overlay 封装（如 flannel VXLAN）或直接路由送达，中间不做 NAT。Running 只说明容器在跑，Service 只把流量给 `Ready` 的 Pod，`Ready` 要求 readinessProbe 通过。Indexed Job 只给 Pod 编号，调度器逐个给 Pod 选节点，不为整组同时预留位置。详见[《读本系列需要的 Kubernetes 最小集》](/kubernetes-native-baseline-for-ai-workloads.html)。
 [^q2]: 依次经过六处：API server 的 CRD（`TrainJob` 能被存下）与准入 webhook（Kueue 把作业设为 suspend）；控制器（Kueue 配额够时放行，Trainer 写 JobSet，JobSet Controller 建 Job，Job Controller 建 Pod）；调度器（默认调度器按 `nvidia.com/gpu` 做减法，或 Volcano 成组放置，或 `DynamicResources` 按属性选卡）；kubelet（device plugin 或 DRA 给出注入指令，CSI 挂卷）；containerd（CNI 接网卡，CDI 放设备）；再加上把节点组件装到每台节点上的 DaemonSet。详见[《Kubernetes 扩展机制全景》](/kubernetes-extension-points-panorama-pod-stop-by-stop.html#九回顾一个-trainjob-从提交到容器跑起来)。
-[^q3]: 训练作业：headless Service + Indexed Job，编号进 `PET_NODE_RANK`、编号 0 的 DNS 名进 `PET_MASTER_ADDR`，再配 `podFailurePolicy` 和 `/dev/shm`；推理服务：Deployment + startup / readiness / liveness 三种 probe + Service，滚动更新用 `maxSurge: 0`；多团队：ResourceQuota 限 `requests.nvidia.com/gpu`、PriorityClass 决定谁让路、ServiceAccount + Role 给最小权限。信息在四处：Pod 的 status（现在的状态与上一次退出的原因）、事件（单独的对象，默认留 1 小时）、容器日志（在节点上，`--previous` 读上一次）、组件日志。`STATUS` 指出 Pod 停在哪一站：看不到 Pod 是 API server 或控制器，`Pending` / `SchedulingGated` 是调度器，`ContainerCreating` 和各种拉镜像、建容器的错误是 kubelet，`CrashLoopBackOff` 和 `READY` 不满是容器自己，`Terminating` 很久、`Evicted` 是删除、驱逐或节点失联。详见[《Kubernetes 实战》](/kubernetes-in-practice-configure-verify-troubleshoot.html)。
+[^q3]: 训练作业：headless Service + Indexed Job，编号进 `PET_NODE_RANK`、编号 0 的 DNS 名进 `PET_MASTER_ADDR`，再配 `podFailurePolicy` 和 `/dev/shm`；推理服务：Deployment + startup / readiness / liveness 三种 probe + Service，滚动更新用 `maxSurge: 0`；多团队：ResourceQuota 限 `requests.nvidia.com/gpu`、PriorityClass 决定谁让路、ServiceAccount + Role 给最小权限。信息在四处：Pod 的 status（现在的状态与上一次退出的原因）、事件（单独的对象，默认留 1 小时）、容器日志（在节点上，`--previous` 读上一次）、组件日志。`STATUS` 指出 Pod 停在哪一站：看不到 Pod 是 API server 或控制器，`Pending` / `SchedulingGated` 是调度器，`ContainerCreating` 和各种拉镜像、建容器的错误是 kubelet，`CrashLoopBackOff` 和 `READY` 不满是容器自己，`Terminating` 很久、`Evicted` 是删除、驱逐或节点失联。详见[《Kubernetes 实战》](/kubernetes-in-practice-five-scenarios-native-to-extensions.html)。
 [^q4]: 两张需求表合起来，原生满足不了的归为五组：GPU 只是一个不透明的整数（没有属性、没有拓扑、不能分）；没有「一组 Pod」的概念（没有 gang、没有组级重启）；没有队列、配额借用、拓扑与抢占策略；每个 Pod 只有一张网卡，存储只有接口没有规划；交付信号缺失（扩缩容、路由、租户、成本）。训练独有的是 gang、队列与网络，推理独有的是扩缩容与路由；两者共同的空缺有三组：GPU 是不透明整数、存储只有接口没有规划、交付与成本信号缺失。详见[《引擎的需求清单与平台的整体架构》](/ai-platform-engine-requirements-and-architecture.html)第七章。
 [^q5]: **驱动 580 能跑**：13.x 的驱动基线正是 580.65.06，同一大版本内旧驱动可以跑新 Toolkit 编出的程序（minor version compatibility），前提是程序带了目标 GPU 的 SASS；调用 13.1 新增而 580 驱动没有的入口时，那一处返回 `cudaErrorCallRequiresNewerDriver`（36），其余功能正常。**驱动 570 要看卡**：跨大版本不适用上面这条，要靠镜像里的 `cuda-compat-13-1`（forward compatibility）把新的用户态驱动库带进容器，只在数据中心 GPU 上成立；消费级卡上 compat 库拒绝加载，报 `cudaErrorInsufficientDriver`（35）。详见[《容器里的 GPU》](/gpu-in-containers-driver-cuda-device-plugin.html)第二章。
 [^q6]: **MIG `3g.20gb` × 2** 只放得下两个服务，显存与算力是硬件隔离，OOM 和 Xid 级错误都限制在单个 GPU Instance 内。**HAMi** 三个都能放（每份约 13000 MB，7B 的 FP16 权重放不下，要量化或换 80 GB 卡），越界的分配只让越界者自己失败，但 Xid 级错误是整卡故障；空闲算力能被有请求的服务用上，总吞吐通常最高。**时间片**三个副本都能调度，但没有显存隔离，一个服务多分了显存，另两个在下一次分配时 OOM——拖垮别人的是时间片。详见[《GPU 共享与切分》](/gpu-sharing-and-partitioning-mig-mps-hami.html)第八章。
