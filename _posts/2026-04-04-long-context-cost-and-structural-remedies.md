@@ -6,8 +6,10 @@ subtitle: "The Cost of Long Context: KV Cache, Quadratic Prefill and Structural 
 tags: [Transformer, LLM, AI, AI-Infra]
 catalog: true
 date: 2026-04-04 14:00:00
-updated: 2026-11-18
+updated: 2026-12-08
 ---
+
+> **更新 @2026-12-08**：第三章新增 DeepSeek-V3.2 的稀疏 attention（DSA）一节和处理 attention sink 的两种结构做法，第四章的层比例表补到 2026 年 12 月。新增内容依据 DeepSeek-V3.2、DeepSeek-V4 的技术报告与各模型的官方配置，其余内容仍以发文时的版本为准。
 
 > **本篇在系列中的位置。** 现代 LLM 结构系列的第五篇。[《位置编码与外推》](/positional-encoding-and-long-context.html)讲了位置能不能外推，[《Attention 变体与 KV cache》](/attention-variants-and-kv-cache.html)讲了 KV cache 的账，本篇先算长上下文下 KV cache、prefill 与中间量各涨成什么函数，再比较线性 attention、SSM 与混合架构如何改变历史信息的保存方式。完整地图见[总纲](/llm-architecture-evolution-roadmap-from-gpt2.html)。
 
@@ -41,7 +43,7 @@ flowchart TB
 - **二次项：prefill 的 attention**：prefill 对 $$s$$ 个 token 各看一遍前文，合计 $$4dL \cdot s^2/2$$ FLOPs。Llama-3-8B 的每 token attention 算量在约 28.6K 处超过权重算量；128K prefill 共 6.5 PFLOP，其中 4.5 PFLOP 是这一项（[第二章第 1 节](#1-每-token-的-attention-算量与权重算量的交叉点)、[第 2 节](#2-prefill-的二次项一个-128k-请求的-11-秒)）。
 - **中间量：s × s 的 logits**：$$QK^\top$$ 的分数矩阵，128K 时单头 32 GiB、32 头 1 TiB。它不计入 FLOPs，也不在 KV cache 里，但写不进显存（[第二章第 4 节](#4-中间量s-的-logits-矩阵)）。
 - **谁改写线性项**：滑窗与 sink + 滑窗把 $$s$$ 换成 $$\min(s, W)$$，改的是阶；全局 / 局部交错与 MLA 只改系数；块稀疏要留着全部块供挑选，一般不减（[第三章](#三缩短成本的结构手段)）。线性 attention 与 SSM 不再逐 token 保存 K、V，换成每层固定大小的递归状态（[第四章第 1 节](#1-kv-cache-与递归状态)）。
-- **谁改写二次项**：滑窗把整段 prefill 的 attention 从 $$s^2$$ 变成 $$sW$$；交错与混合架构不改阶，系数变成 full attention 层的占比；块稀疏乘上保留比例 $$\rho$$（[第三章第 5 节](#5-对比每种手段把成本改成了什么函数)）。线性层的分块形式每 token 算量与 $$s$$ 无关（[第四章第 3 节](#3-同一个算式的三种算法递归并行分块)）。
+- **谁改写二次项**：滑窗把整段 prefill 的 attention 从 $$s^2$$ 变成 $$sW$$；交错与混合架构不改阶，系数变成 full attention 层的占比；块稀疏乘上保留比例 $$\rho$$（[第三章第 5 节](#6-对比每种手段把成本改成了什么函数)）。线性层的分块形式每 token 算量与 $$s$$ 无关（[第四章第 3 节](#3-同一个算式的三种算法递归并行分块)）。
 - **FlashAttention**：把 softmax 拆成分块的 online softmax，分数矩阵一次只有一个块，留在 SRAM 里，不写回 HBM。这一项靠 kernel 的写法解决，与模型结构无关（[第二章第 4 节](#4-中间量s-的-logits-矩阵)）。
 - **并发数**：一张卡放下权重后剩余的显存除以每请求 KV，就是并发上限；H100 上的 Llama-3-8B，8K 上下文 59 个请求，128K 只有 3 个（[第五章](#五对-infra-的影响汇总)）。
 - **TTFT 与调度**：prefill 时间是首 token 延迟的下界（8B、128K、单卡约 11 s）；chunked prefill 让这 11 s 不被一个请求独占，序列并行把单个请求切到多卡（[第五章](#五对-infra-的影响汇总)）。
@@ -69,6 +71,8 @@ Table: 长上下文下六样对象的产生时机、存放位置与存活时间
 2. softmax 把一个固定的注意力预算摊到更多 token 上，无关 token 越多、每个相关 token 分到的权重越小，再加上"中间丢失"的位置偏置。这是 attention 机制本身的性质，sink 与稀疏 attention（[第三章](#三缩短成本的结构手段)）部分是对它的回应。
 3. 训练数据里真正长的样本很少，长上下文能力要靠继续预训练阶段的长度课程与数据配比专门训出来。见《预训练：从 tokenizer 到训练配方》系列[《训练配方与稳定性》的「长上下文继续预训练」一章](/pretraining-recipe-and-training-stability.html#七长上下文继续预训练)。
 
+公开模型自己报告的评测也是这个形状：DeepSeek-V4 标称 1M 上下文，[技术报告](https://arxiv.org/html/2606.19348v1)在 MRCR 检索任务上的结论是 128K 以内表现稳定，超过 128K 之后可以看到下降。
+
 所以"这个模型支持 128K"要分两句读：成本上装得下（本篇算的），效果上用得好（上面三处决定）；两句都成立才是真的 128K。
 
 ### 2. 数字基线
@@ -80,12 +84,12 @@ Table: 长上下文下六样对象的产生时机、存放位置与存活时间
 | 章 | 主题 | 内容 |
 |---|---|---|
 | 二 | 长上下文的成本 | attention 算量与权重算量的交叉点（图）、128K prefill 的 11 秒、KV cache 线性项、s² 的 logits |
-| 三 | 缩短成本的结构手段 | sliding window、全局/局部交错、attention sink、稀疏 attention；每种手段改成了什么函数 |
-| 四 | 换掉 attention：线性 attention、SSM 与混合架构 | 递归状态、delta rule、同一个算式的三种算法（递归 / 并行 / 分块）、已发表层比例、Qwen3-Next 配置内存算例 |
+| 三 | 缩短成本的结构手段 | sliding window、全局/局部交错、attention sink 与输出门控、稀疏 attention 的形态、DeepSeek-V3.2 的 DSA；每种手段改成了什么函数 |
+| 四 | 换掉 attention：线性 attention、SSM 与混合架构 | 递归状态、delta rule、同一个算式的三种算法（递归 / 并行 / 分块）、2025–2026 年各模型的层比例、Qwen3-Next 配置内存算例 |
 | 五 | 对 Infra 的影响汇总 | 五处影响的汇总表、并发数、TTFT、chunked prefill、序列并行 |
 | 六 | 实践 | `llm_cost.py` 上下文长度扫描 |
 | 七 | 本文小结 |  |
-| 八 | 自测 | 6 道题 |
+| 八 | 自测 | 7 道题 |
 
 Table: 本文的章节安排
 
@@ -213,6 +217,23 @@ StreamingLLM（Xiao 等 2023）观察到一个现象：在 full attention 训练
 
 新 token 与最早的窗口 token（t9997）之间的相对距离在 RoPE 看来是 $$10 - 4 = 6$$——这一项本来就是 $$10003 - 9997 = 6$$，窗口内的相对距离重编号前后不变；真正被改变的是 sink 与新 token 的距离：原文里是 10003，重编号后是 10。所有相对距离都被控制在 $$W + 4$$ 之内，永远不会超出训练长度。这是 sink + 滑窗特有的处理；普通滑窗（不保留 sink）不需要重编号，用原始位置即可——窗口内的相对差值本来就 $$\le W$$。
 
+保留开头几个 token 是不改模型、在推理时绕开 sink。训练时就能改结构的模型有两种做法，都不占 KV：
+
+| 做法 | 改在哪里 | 代表模型 | 成本 |
+|---|---|---|---|
+| 可学习的 sink 分数 | softmax 的分母里给每个头加一项 $$\exp(z'_h)$$，query 与所有 key 都不相关时，概率可以给这一项而不给任何 token | gpt-oss（2025 年 8 月）<br/>DeepSeek-V4（2026 年 4 月） | 每层每头 1 个参数 |
+| 输出门控（gated attention） | attention 加权求和的结果 $$Y$$ 再逐元素乘一个由当前 token 自己算出的门：$$Y' = Y \odot \sigma(X W_\theta)$$，不相关时把这一头的输出关小 | Qwen3-Next（2025 年 9 月）<br/>Qwen3.5 全系（2026 年 2 月） | 每层多一个投影 $$W_\theta$$，每 token 多一次小 GEMM |
+
+Table: 训练时处理 attention sink 的两种结构做法
+
+输出门控出自 Qwen 团队的[论文](https://arxiv.org/html/2505.06708)（Qiu 等 2025），实验里报告了三个数：
+
+- 基线模型各层平均有 46.7% 的 attention 分数落在第一个 token 上，加门控后降到 4.8%；
+- 门的平均值是 0.116，大部分输出被关小，门本身是稀疏的；
+- 训练中的 loss spike 基本消失，可以用更大的学习率。
+
+2026 年的混合架构把这个门加到了别的 attention 变体上：Kimi K3 与 Ling-3.1-flash 的 Gated MLA、Kimi K3.1 Pro 的 Gated DSA。
+
 ### 4. 稀疏 attention 的形态
 
 更一般的做法是让每个 query 只看上下文中的一个子集，子集的选法有多种：
@@ -226,9 +247,69 @@ StreamingLLM（Xiao 等 2023）观察到一个现象：在 full attention 训练
 
 dense causal 是整个下三角，深色格子数随 $$s$$ 平方增长；滑窗是一条宽 $$W$$ 的对角带，每行最多 $$W$$ 格；block top-k 以 4×4 的块为单位，每个 query 块只算自己的对角块加选中的少数 key 块（图里第 2–4 个 query 块都选了第 1 块，第 4 块还选了第 3 块；这是合成的选择，真实模型由 query 与块摘要的打分决定）。sink + 滑窗相当于在滑窗那条带的左边再固定加上第 1 列的几格。
 
-这里只提形态，不展开。关键在于任何稀疏方法的实现都要处理**索引与不规则访存**——被选中的 K、V 块散落在 HBM 中，kernel 要 gather，这与 dense attention "顺序读一整段"是完全不同的访存模式，也是稀疏 attention 的理论算量节省常常兑现不到实测的原因。
+任何稀疏方法的实现都要处理**索引与不规则访存**——被选中的 K、V 块散落在 HBM 中，kernel 要 gather，这与 dense attention "顺序读一整段"是完全不同的访存模式，也是稀疏 attention 的理论算量节省常常兑现不到实测的原因。
 
-### 5. 对比：每种手段把成本改成了什么函数
+### 5. DSA：索引器打分，每个 query 只算 top-k 个 token
+
+块稀疏按固定模式或块摘要选 key，粒度是块。DeepSeek-V3.2 的 DSA（DeepSeek Sparse Attention）按 token 选：每层在主 attention 之外加一个很小的**索引器**（lightning indexer），先给全部历史 token 打分，主 attention 只在分数最高的 $$k$$ 个 token 上算。实验版 V3.2-Exp 在 2025 年 9 月发布，[论文](https://arxiv.org/html/2512.02556v1)在 2025 年 12 月。V3.2 的其余结构与 DeepSeek-V3 相同（61 层、MLA），DSA 是唯一的结构改动，它的成本可以直接和 [MLA](/attention-variants-and-kv-cache.html#四mla把-kv-压成一个-latent) 对比。
+
+```mermaid
+%% 图：DSA 在一层里生成一个 token 的三步：索引器打分、取 top-k、主 attention（DeepSeek-V3.2 的配置）
+%%{init: {"flowchart": {"wrappingWidth": 460}}}%%
+flowchart TB
+    H["新 token 的隐状态 $$h_t$$"]
+    IDX["<b>① 索引器打分</b><br/>$$I_{t,s} = \sum_j w_{t,j}\,\mathrm{ReLU}(q^I_{t,j} \cdot k^I_s)$$<br/>• 64 个头，每头 128 维<br/>• 对全部 s 个历史 token 各算一个分数<br/>• 读：每个历史 token 的索引键 $$k^I_s$$"]
+    TOPK["<b>② 取 top-k</b><br/>• k = 2048<br/>• 得到 2048 个历史 token 的下标"]
+    ATT["<b>③ 主 attention</b><br/>• 只读这 2048 个 token 的 latent<br/>• 128 个头，算法与 MLA 相同"]
+    OUT["这一层的 attention 输出"]
+    H --> IDX --> TOPK --> ATT --> OUT
+```
+
+每层的缓存因此有两列，读法不同：
+
+![DSA 一层的缓存：索引键每步全部读，latent 每步只读选中的 2048 条](/img/in-post/long-context-cost-dsa-cache-two-columns.svg)
+
+**说明**：
+
+- **索引键**：每个历史 token 一条，128 维。每生成一个 token，索引器把这一列从头读到尾。
+- **latent**：就是 MLA 原来缓存的 576 个数。每一步只读被选中的 2048 条，它们散在这一列的各处。
+
+以 $$s = 128\text{K}$$（131,072）为例，一层、生成一个 token：
+
+| 项目 | MLA（DeepSeek-V3） | DSA（DeepSeek-V3.2） |
+|---|---:|---:|
+| 每 token 每层缓存 | 1,152 B | 1,152 B + 128 B 索引键 |
+| 每 token 的 KV（61 层） | 68.6 KiB | 76.3 KiB |
+| 主 attention 的 FLOPs | $$278{,}528 \times s$$ = 36.5 G | $$278{,}528 \times 2048$$ = 0.57 G |
+| 索引器的 FLOPs | — | $$16{,}384 \times s$$ = 2.15 G |
+| FLOPs 合计 | 36.5 G | 2.72 G |
+| 每步从 HBM 读的字节 | $$1152 \times s$$ = 151 MB | $$128 \times s + 1152 \times 2048$$ = 19.1 MB |
+
+Table: 128K 上下文下 MLA 与 DSA 一层生成一个 token 的缓存、算量与访存（理论值）
+
+**说明**：
+
+- 278,528 是 MLA 吸收后每个历史 token 的 FLOPs（$$2 \times 128 \times 1088$$，见[《Attention 变体与 KV cache》的「吸收后的算量与访存」一节](/attention-variants-and-kv-cache.html#6-吸收后的算量与访存decode-划算prefill-不一定)）；16,384 是索引器的（$$2 \times 64 \times 128$$），约为前者的 1/17。
+- 索引键按 FP8 计（论文说索引器可以用 FP8 实现）；按 BF16 存是 256 B。
+- **KV 没有变小**，还多了 11% 的索引键。DSA 省的是算量（约 1/13）和每步的访存（约 1/8）。
+- **索引器仍然随 $$s$$ 线性增长。** $$s$$ = 1M 时索引器每层 17.2 G，主 attention 仍是 0.57 G，索引器成了大头。
+- $$s \le 2048$$ 时 top-k 选中全部 token，DSA 退化成 dense attention 外加索引器的开销。
+- 被选中的 2048 条 latent 要 gather，是上一节说的不规则访存。
+
+DSA 是在已训练好的 dense 模型（V3.1-Terminus）上继续训练得到的，分两个阶段：
+
+1. **索引器预热**：冻结主模型、保持 dense attention，只训索引器，让它的分数分布对齐主 attention 的分数分布（KL 散度）。1,000 步，2.1B token。
+2. **稀疏训练**：打开 top-k 选择，全部参数一起训 15,000 步、943.7B token。索引器只从对齐损失得到梯度，主模型只从语言模型损失得到梯度。
+
+论文报告的效果：与 dense 的 V3.1-Terminus 相比，短上下文与长上下文任务都没有观察到明显下降。
+
+DSA 之后的三个走向：
+
+- **先压缩再选**：DeepSeek-V4（2026 年 4 月）把每 4 个 token 的 KV 先合成一条，再在压缩后的条目上做 DSA，top-k 降到 512（Flash）和 1024（Pro），KV 本身也随之变小。见[《Attention 变体与 KV cache》的「沿序列方向压缩」一章](/attention-variants-and-kv-cache.html#五沿序列方向压缩deepseek-v4-的-csa-与-hca)。
+- **跨层共用索引**：[GLM-5.2](https://huggingface.co/zai-org/GLM-5.2)（2026 年 6 月）每 4 个稀疏层共用一个索引器，模型卡给出的数字是 1M 上下文下每 token 的 FLOPs 降到原来的 1/2.9——对应上面「上下文拉长后索引器成为大头」的那一项。
+- **其他模型采用**：[GLM-5](https://huggingface.co/zai-org/GLM-5)（2026 年 2 月）的配置里是同一套索引器加 top-k（`index_topk: 2048`）；MiniMax-M3、Qwen3.8-Flash-Next、Mistral Large 4、Kimi K3.1 Pro 各自实现了「索引器 + top-k」的变体，选择粒度从 token 到 128 token 的块不等。
+
+### 6. 对比：每种手段把成本改成了什么函数
 
 以每层每 token 的 KV 字节 $$b$$、模型层数 $$L$$、上下文 $$s$$、窗口 $$W$$、全局层占比 $$1/k$$、稀疏度 $$\rho$$ 表示：
 
@@ -239,10 +320,11 @@ dense causal 是整个下三角，深色格子数随 $$s$$ 平方增长；滑窗
 | 全局/局部交错 ($$1/k$$) | $$b \cdot L \cdot [\, s/k + (1 - 1/k)\min(s, W) \,]$$ | $$4dL \cdot [\, s/k + (1 - 1/k)\min(s, W) \,]$$ |
 | sink + window | $$b \cdot L \cdot (4 + \min(s, W))$$ | $$4dL \cdot (4 + \min(s, W))$$ |
 | 块稀疏（保留 $$\rho$$） | $$b \cdot L \cdot s$$（一般不减） | $$4dL \cdot s \cdot \rho$$ + 选择开销 |
+| DSA（top-k，DeepSeek-V3.2） | $$(b + b_I) \cdot L \cdot s$$（多出索引键 $$b_I$$） | 主 attention 正比于 $$\min(s, k)$$，索引器正比于 $$s$$ 但每对 token 约为主 attention 的 1/17 |
 | [MLA](/attention-variants-and-kv-cache.html#四mla把-kv-压成一个-latent)（DeepSeek-V3） | $$(d_c + d_h^R) \cdot 2\,\text{B} \cdot L \cdot s$$（系数减 57 倍） | 与 full attention 同阶（吸收后 FLOPs 更高） |
 | 线性 attention（[第四章](#四换掉-attention线性-attentionssm-与混合架构)） | 每层每头一个 $$d_k \times d_v$$ 的状态，与 $$s$$ 无关 | 递归形式 $$O(d_k d_v)$$、分块形式 $$O(C\,(d_k + d_v) + d_k d_v)$$，都与 $$s$$ 无关 |
 
-Table: full attention 与六种手段的 KV cache 与算量函数
+Table: full attention 与七种手段的 KV cache 与算量函数
 
 MLA 那一行减的是 KV cache 的**系数**（从 3.81 MiB 到 68.6 KiB），不改变它对 $$s$$ 的线性依赖，也不减少 attention 算量；而滑窗改的是**阶**（从 $$s$$ 到常数），但丢信息。两者正交，可以叠加。
 
@@ -378,16 +460,30 @@ $$
 
 不少模型并非在“全层 full attention”和“全层线性 attention”之间二选一，而是周期性保留 full-attention 层：
 
-| 模型 | 线性 / SSM 层 : full-attention 层 | 结构与来源 |
+| 模型（发布时间） | 线性 / SSM 层 : attention 层 | 结构与来源 |
 |---|---:|---|
-| Jamba | 7 : 1 | Mamba 与 Transformer attention 交错；[技术报告](https://arxiv.org/html/2403.19887) |
-| MiniMax-01 | 7 : 1 | Lightning Attention 与 softmax attention 混合；[论文](https://arxiv.org/html/2501.08313) |
-| Qwen3-Next | 3 : 1 | Gated DeltaNet 与 gated attention；[官方说明](https://www.alibabacloud.com/blog/602580) |
-| Kimi Linear | 3 : 1 | KDA 与 MLA/full attention 混合；[论文](https://arxiv.org/html/2510.26692) |
+| Jamba（2024-03） | 7 : 1 | Mamba 与 Transformer attention 交错；[技术报告](https://arxiv.org/html/2403.19887) |
+| MiniMax-01（2025-01） | 7 : 1 | Lightning Attention 与 softmax attention 混合；[论文](https://arxiv.org/html/2501.08313) |
+| Qwen3-Next（2025-09） | 3 : 1 | Gated DeltaNet 与 gated attention；[官方说明](https://www.alibabacloud.com/blog/602580) |
+| Kimi Linear（2025-10） | 3 : 1 | KDA 与 MLA/full attention 混合；[论文](https://arxiv.org/html/2510.26692) |
+| Qwen3.5（2026-02） | 3 : 1 | 全系各尺寸都是 Gated DeltaNet 与 gated attention；[模型卡](https://huggingface.co/Qwen/Qwen3.5-35B-A3B) |
+| Solar Open 2（2026-07） | 3 : 1 | 线性 attention 与带门控的 GQA，全模型不加位置编码；[模型卡](https://huggingface.co/upstage/Solar-Open2-250B) |
+| Nemotron 3.5 Lightning（2026-08） | 23 : 6 | Mamba-2 与 GQA，另有 23 个 MoE 块；[模型卡](https://huggingface.co/nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16) |
+| Qwen3.8-Flash-Next（2026-08） | 3 : 1 | Gated DeltaNet 与稀疏 attention（QSA）；[模型卡](https://huggingface.co/Qwen/Qwen3.8-Flash-Next) |
+| GLM-5.3-Flash（2026-08） | 34 : 11 | KDA 与 DSA；[模型卡](https://huggingface.co/zai-org/GLM-5.3-Flash) |
+| Ling-3.1-flash（2026-10） | 7 : 1 | 63 层 KDA 与 9 层 Gated MLA；[模型卡](https://huggingface.co/inclusionAI/Ling-3.1-flash) |
+| Kimi K3.1 Pro（2026-11） | 69 : 24 | KDA 与 Gated DSA；[模型卡](https://huggingface.co/moonshotai/Kimi-K3.1-Pro) |
 
-Table: 混合架构中线性层与全注意力层的比例
+Table: 混合架构中线性 / SSM 层与 attention 层的比例（按发布时间）
 
-比例是论文或官方配置中报告的层级配比，不代表不同模型的状态大小、质量或速度可以直接等同。MiniMax 后续在 M2 选择 full attention；[官方解释](https://www.minimax.io/news/why-did-m2-end-up-as-a-full-attention-model)强调，纸面上的高效 attention 不必然在复杂生产系统中胜过 full attention。
+比例是论文或官方配置中报告的层级配比，不代表不同模型的状态大小、质量或速度可以直接等同。
+
+**说明**：
+
+- **混合成了默认配置**：Qwen3-Next 是单个模型，Qwen3.5 起整个系列的各个尺寸都用 3 : 1。
+- **比例在 3 : 1 到 7 : 1 之间**，没有收敛到一个值。
+- **留下来的 attention 层也在换**：2026 年 8 月之后的三行里，它已经不是 full attention，而是[上一章的稀疏 attention](#5-dsa索引器打分每个-query-只算-top-k-个-token)。线性层负责不随上下文增长的状态，稀疏层负责按需取回远处的原文。
+MiniMax 后续在 M2 选择 full attention；[官方解释](https://www.minimax.io/news/why-did-m2-end-up-as-a-full-attention-model)强调，纸面上的高效 attention 不必然在复杂生产系统中胜过 full attention。
 
 ### 5. Qwen3-Next：128K 与 1M 的每序列状态估算
 
@@ -571,7 +667,7 @@ Llama-3-70B: KV 320.0 KiB/token, weights 139.0 GFLOPs/token
 
 上下文长度是对 Infra 成本最敏感的维度。本篇的结论：
 
-1. 长上下文的成本有一个线性项（KV cache）、一个二次项（prefill 的 attention）和一个不能物化的中间量（$$s \times s$$ logits）。Llama-3-70B 128K 每 token attention 344 GFLOPs 超过权重 141 GFLOPs；Llama-3-8B 128K prefill 6.5 PFLOP、60% MFU 约 11 s。滑窗让单序列 KV 与每步 decode attention 限于 $$O(W)$$，整段 prefill attention 则由 $$O(s^2)$$ 变成 $$O(sW)$$ 但丢信息；全局/局部交错把系数变成 $$1/k$$；sink + 滑窗让 full attention 模型能流式运行；MLA 减 KV 的系数不改阶。
+1. 长上下文的成本有一个线性项（KV cache）、一个二次项（prefill 的 attention）和一个不能物化的中间量（$$s \times s$$ logits）。Llama-3-70B 128K 每 token attention 344 GFLOPs 超过权重 141 GFLOPs；Llama-3-8B 128K prefill 6.5 PFLOP、60% MFU 约 11 s。滑窗让单序列 KV 与每步 decode attention 限于 $$O(W)$$，整段 prefill attention 则由 $$O(s^2)$$ 变成 $$O(sW)$$ 但丢信息；全局/局部交错把系数变成 $$1/k$$；sink + 滑窗让 full attention 模型能流式运行；MLA 减 KV 的系数不改阶；DSA 不减 KV（多 11% 的索引键），把每步的主 attention 限制在 top-k 个 token 上，128K 时一层的算量约为 MLA 的 1/13、访存约 1/8，索引器仍随 $$s$$ 线性增长。
 2. 线性 attention 与 SSM 把历史压入固定大小的递归状态；混合架构用周期性的 full-attention 层保留直接访问路径。同一个线性 attention 有递归、并行、分块三种等价算法：decode 用递归，训练与 prefill 用分块，块内是 $$C \times C$$ 的矩阵乘，块间只传一个状态，128K 的 prompt 在 $$C = 64$$ 时串行 2,048 步而不是 131,072 步。按 Qwen3-Next 配置估算，BF16 下 128K 的 full KV 对照为 12 GiB，混合结构的 full KV 加矩阵状态约 3.04 GiB；1M 行是超出配置最大位置后的外推，不代表原生支持。
 3. 对 Infra：KV cache 决定并发数，prefill 二次项决定 TTFT 下界，chunked prefill 是为了不让一个 128K 请求独占 GPU 11 s，序列并行是为了把单请求的 KV、激活与 TTFT 分到多卡。
 
@@ -647,7 +743,15 @@ DeepSeek-V3 的 attention FLOPs 按未吸收的朴素形式（128 头、q/k 192 
 
    </details>
 
+7. DeepSeek-V3.2 的 DSA 在 128K 上下文下，每 token 的 KV 比 DeepSeek-V3 的 MLA 大还是小？一层生成一个 token 的 FLOPs 约是 MLA 的几分之一？上下文拉到 1M 时哪一项成为大头？
+
+   <details markdown="1"><summary>答案</summary>
+
+   KV 更大：每层多一条 128 维的索引键，按 FP8 是 128 B，61 层合计从 68.6 KiB 变成 76.3 KiB。FLOPs 约 1/13：主 attention 只算 2048 个 token（0.57 G），索引器扫全部 131,072 个 token（2.15 G），合计 2.72 G，对 MLA 的 36.5 G。1M 时索引器是 17.2 G，主 attention 仍是 0.57 G，索引器成为大头。见[第三章第 5 节](#5-dsa索引器打分每个-query-只算-top-k-个-token)。
+
+   </details>
+
 
 [^q0]: 贵在三处：KV cache 随 $$s$$ 线性增长（Llama-3-8B 128K 一个请求 16 GiB，与权重一样大），决定并发数；prefill 的 attention 随 $$s^2$$ 增长（8B 128K 约 6.5 PFLOP，单卡 60% MFU 约 11 s，attention 占 70%），决定 TTFT；$$s \times s$$ 的 logits 128K 时单头 32 GiB，只能靠 FlashAttention 不物化。详见[第二章](#二长上下文的成本)。
-[^q1]: 滑窗把单序列 KV 与每步 decode attention 从 $$O(s)$$ 改成 $$O(W)$$，整段 prefill attention 从 $$O(s^2)$$ 改成 $$O(sW)$$，但窗口外的信息只能逐层间接传递；全局/局部交错不改阶，只把系数变成全局层占比 $$1/k$$；sink + 滑窗让 full attention 训练的模型能稳定处理流式输入，代价同滑窗；块稀疏减算量但一般不减 KV，并引入不规则访存。MLA 改的是 KV 的系数而非阶，可与上面叠加。详见[第三章](#三缩短成本的结构手段)。
+[^q1]: 滑窗把单序列 KV 与每步 decode attention 从 $$O(s)$$ 改成 $$O(W)$$，整段 prefill attention 从 $$O(s^2)$$ 改成 $$O(sW)$$，但窗口外的信息只能逐层间接传递；全局/局部交错不改阶，只把系数变成全局层占比 $$1/k$$；sink + 滑窗让 full attention 训练的模型能稳定处理流式输入，代价同滑窗；块稀疏减算量但一般不减 KV，并引入不规则访存；DSA 用索引器给每个 query 选 top-k 个 token，主 attention 的算量与访存不再随 $$s$$ 增长，KV 不减，索引器仍是 $$O(s)$$。MLA 改的是 KV 的系数而非阶，可与上面叠加。详见[第三章](#三缩短成本的结构手段)。
 [^q2]: 不用。线性 attention 有三种结果相同的算法：递归（一步一个 token，串行 $$T$$ 步，只存一个状态）、并行（$$\operatorname{tril}(QK^\top)V$$ 一次矩阵乘，中间量 $$T \times T$$）、分块（块内用并行、块间用递归，串行 $$T / C$$ 步）。decode 用递归；训练与 prefill 用分块，131,072 token 取 $$C = 64$$ 时串行 2,048 步，块内全是矩阵乘。delta rule 的分块在块内多算一个 $$KK^\top$$ 下三角、多解一次 $$C \times C$$ 三角方程组，结构不变。详见[第四章](#四换掉-attention线性-attentionssm-与混合架构)。

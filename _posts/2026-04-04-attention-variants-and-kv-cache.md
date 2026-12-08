@@ -5,9 +5,11 @@ title: "现代 LLM 结构（04）：Attention 变体与 KV cache"
 subtitle: "Attention Variants and the KV Cache: Deriving MHA, GQA, MQA and MLA"
 tags: [Transformer, LLM, AI, AI-Infra]
 catalog: true
-updated: 2026-11-18
+updated: 2026-12-08
 date: 2026-04-04 10:00:00
 ---
+
+> **更新 @2026-12-08**：新增第五章「沿序列方向压缩：DeepSeek-V4 的 CSA 与 HCA」，第七章的 KV 量化一节补上模型自带的低精度 KV。新增内容依据 DeepSeek-V4（2026 年 4 月）与 DeepSeek-V4.1-Flash（2026 年 9 月）的技术报告和官方配置，其余内容仍以发文时的版本为准。
 
 > **本篇在系列中的位置。** 现代 LLM 结构系列的第四篇。[《从 GPT-2 到 Llama——五处改动与参数量》的「MHA → GQA」一节](/gpt2-to-llama-five-changes-and-parameter-count.html#4-mha--gqa本篇只取-kv-投影宽度)讲了 GQA 为什么让 K/V 投影变窄，[《前向的算量与访存量》](/transformer-flops-bytes-and-roofline.html)给了算术强度与 KV 读取的账，[《位置编码与外推》](/positional-encoding-and-long-context.html)讲了 RoPE；本篇把 MHA → GQA → MQA → MLA 当作一条结构演进讲全，并同时算它们的成本：KV cache 的字节数、并发上限与 kernel 形态。完整地图见[总纲](/llm-architecture-evolution-roadmap-from-gpt2.html)。
 
@@ -36,8 +38,8 @@ flowchart TB
     Q --> ATT
     C -- "每步整份读一遍" --> ATT["<b>打分与加权求和</b><br/>• 每读 1 个缓存元素服务几个 query head，算术强度就是几 FLOP/byte：GQA 为 4 或 8（第三章）<br/>• MLA 用矩阵吸收直接在 latent 上算，128 个 head 共用一行，约 242 FLOP/byte（第四章）"]
     ATT --> O["<b>这一层的 attention 输出</b><br/>交给 FFN 与下一层"]
-    PRE["<b>prefill：整段 prompt 同时在场</b><br/>序列长 × 序列长的 score 矩阵不落 HBM，由 FlashAttention 分块算（第五章）"] -.-> ATT
-    ENG["<b>推理引擎一侧的三个变量（第六章）</b><br/>• 分页：碎片率<br/>• prefix 共享：复用倍数<br/>• 量化：每个元素几字节"] -.-> C
+    PRE["<b>prefill：整段 prompt 同时在场</b><br/>序列长 × 序列长的 score 矩阵不落 HBM，由 FlashAttention 分块算（第六章）"] -.-> ATT
+    ENG["<b>推理引擎一侧的三个变量（第七章）</b><br/>• 分页：碎片率<br/>• prefix 共享：复用倍数<br/>• 量化：每个元素几字节"] -.-> C
 ```
 
 - **新 token 的输入**：decode 每步每层只处理一个 token，形状 $$[B, d]$$；前面所有 token 的输入不再出现，它们留下的只有 cache 里的行（[第二章](#二为什么需要-kv-cache)）。
@@ -45,8 +47,8 @@ flowchart TB
 - **缓存行**：MHA / GQA / MQA 存的是这个 token 的 $$k$$、$$v$$；MLA 存的是 latent $$c^{KV}$$ 和解耦的 RoPE key $$k^R$$。causal 结构保证它算出后不随后面的 token 变化（[「不缓存的代价」一节](#2-不缓存的代价)）。
 - **KV cache**：显存的主要消耗者，也是 decode 每一步都要整份读的 HBM 流量。每 token 字节数是 $$2 \cdot L \cdot n_{kv} \cdot d_{head} \cdot \text{bytes/elem}$$，四种结构改的是 $$n_{kv} \cdot d_{head}$$ 这一项（[「KV cache 的大小公式」一节](#3-kv-cache-的大小公式)、[第三章](#三mqa-与-gqa直接减少-kv-head)、[第四章](#四mla把-kv-压成一个-latent)）。
 - **打分与加权求和**：$$QK^\top$$ 与 $$PV$$ 两次乘法。它的算术强度与 batch 无关，只由「一个缓存元素被几个 query head 共用」决定（[「GQA 对 decode attention 算术强度的影响」一节](#3-gqa-对-decode-attention-算术强度的影响)）；MLA 要靠矩阵吸收才能不升维直接算（[「矩阵吸收」一节](#5-矩阵吸收)）。
-- **prefill**：$$s$$ 个 token 一起算，问题从「读 cache」换成「$$s \times s$$ 的中间矩阵放哪」（[第五章](#五attention-的中间结果与-flashattention-的-io-复杂度)）。
-- **推理引擎一侧的三个变量**：不改模型结构，改的是公式里的 bytes/elem、能用上的显存比例和多条请求之间的复用（[第六章](#六kv-cache-的工程变量)）。
+- **prefill**：$$s$$ 个 token 一起算，问题从「读 cache」换成「$$s \times s$$ 的中间矩阵放哪」（[第六章](#六attention-的中间结果与-flashattention-的-io-复杂度)）。
+- **推理引擎一侧的三个变量**：不改模型结构，改的是公式里的 bytes/elem、能用上的显存比例和多条请求之间的复用（[第七章](#七kv-cache-的工程变量)）。
 
 图里出现的几样东西容易混：哪些进 cache、哪些只活一步、每 token 占多少字节。下表按 BF16（每元素 2 字节）列出：
 
@@ -72,11 +74,12 @@ Table: 本文几个中间量的产生时机、存放位置、寿命与每 token 
 | 二 | 为什么需要 KV cache | attention 在 decode 时的形态、不缓存的代价、大小公式、KV cache 是 decode 的第二项流量 |
 | 三 | MQA 与 GQA | 直接减少 KV head：共享方式、对 decode 算术强度的影响、与张量并行的边界 |
 | 四 | MLA | 把 K、V 压成一个 latent：完整结构、参数与缓存量、与 RoPE 的冲突、矩阵吸收、与 GQA 同尺对比 |
-| 五 | 中间结果与 FlashAttention | 4 GiB 的 logits 矩阵、IO 复杂度、因果掩码与 sliding window |
-| 六 | KV cache 的工程变量 | 分页碎片率、prefix 共享、KV 量化、三个因子怎么叠加 |
-| 七 | 实践 | 给 `llm_cost.py` 加上 KV cache |
-| 八 | 本文小结 |  |
-| 九 | 自测 | 5 道题 |
+| 五 | 沿序列方向压缩 | DeepSeek-V4：K 与 V 共用一份、4 个或 128 个 token 合成一条、层的排布、与 GQA / MLA 同尺对比；DeepSeek-V4.1-Flash 的 890 字节 |
+| 六 | 中间结果与 FlashAttention | 4 GiB 的 logits 矩阵、IO 复杂度、因果掩码与 sliding window |
+| 七 | KV cache 的工程变量 | 分页碎片率、prefix 共享、KV 量化、三个因子怎么叠加 |
+| 八 | 实践 | 给 `llm_cost.py` 加上 KV cache |
+| 九 | 本文小结 |  |
+| 十 | 自测 | 6 道题 |
 
 Table: 本文的章节安排
 
@@ -150,7 +153,7 @@ Table: decode 前几步的 KV cache 追加与读取
 代价是显存：$$K$$、$$V$$ 每层每 token 都要留在 HBM 里，并且每一步都要被读一遍。
 
 > [!NOTE] Java 经验参照：只追加的前缀结果缓存
-> 处理一条只追加的日志时，把「前 $$t-1$$ 条已经算出的中间结果」留在一个 `ArrayList` 里，第 $$t$$ 条到来只算它自己那一项再 `add` 进去——KV cache 就是这种增量计算。对得上的地方：旧项算出后不可变，所以不需要任何失效逻辑，也可以被多个读者安全共享（第六章的 prefix 共享靠的就是这一点）。对不上的地方有两处：一是普通缓存命中后只读一项，KV cache 每一步要把全部 $$t$$ 行读一遍，它省的是计算，不省读取；二是它不能像 `LinkedHashMap` 的 LRU 那样淘汰中间项——每一行都参与每一步的 softmax，丢掉任何一行，输出就变了。所以它随序列长度线性增长，只能整条序列一起释放。
+> 处理一条只追加的日志时，把「前 $$t-1$$ 条已经算出的中间结果」留在一个 `ArrayList` 里，第 $$t$$ 条到来只算它自己那一项再 `add` 进去——KV cache 就是这种增量计算。对得上的地方：旧项算出后不可变，所以不需要任何失效逻辑，也可以被多个读者安全共享（第七章的 prefix 共享靠的就是这一点）。对不上的地方有两处：一是普通缓存命中后只读一项，KV cache 每一步要把全部 $$t$$ 行读一遍，它省的是计算，不省读取；二是它不能像 `LinkedHashMap` 的 LRU 那样淘汰中间项——每一行都参与每一步的 softmax，丢掉任何一行，输出就变了。所以它随序列长度线性增长，只能整条序列一起释放。
 
 ### 3. KV cache 的大小公式
 
@@ -556,7 +559,120 @@ prefill 是 compute-bound，多 400 TFLOP 就是多 0.4 秒以上（按 989 TFLO
    - KV 量化时 nope 与 rope 两段的数值范围不同，通常要分开处理；
 4. **不能从 MHA checkpoint 直接转换**：GQA 可以从 MHA 均值池化 uptrain 得到，MLA 的投影结构不同，需要从头训（或专门的转换方法）。
 
-## 五、attention 的中间结果与 FlashAttention 的 IO 复杂度
+## 五、沿序列方向压缩：DeepSeek-V4 的 CSA 与 HCA
+
+> **MLA 已经把每条 KV 压到 576 个数，还能从哪里省？[^q2]**
+
+GQA 和 MLA 压的都是每条 KV 的宽度，条数没变：每个 token、每一层都留一条。DeepSeek-V4（2026 年 4 月 24 日发布，[技术报告](https://arxiv.org/html/2606.19348v1)）改的是条数：若干个 token 合成一条。它不再使用 MLA，attention 换成 CSA（Compressed Sparse Attention）和 HCA（Heavily Compressed Attention）两种结构逐层交错，目标是 1M 上下文。
+
+### 1. 每条存什么：K 与 V 共用一份 512 维向量
+
+- **一个 KV 头**：`num_key_value_heads` 是 1，`head_dim` 是 512；Q 头 Pro 有 128 个、Flash 有 64 个。
+- **K 与 V 是同一条向量**：$$C = H \cdot W^{KV}$$，既当 key 也当 value。MLA 的 latent 还要升维成各头的 K、V，这里不升维，直接用。
+- **位置**：只在最后 64 维加 RoPE。同一条向量又是 value，加权求和后的输出会带上绝对位置，所以输出的最后 64 维要再反向旋转一次，只留相对位置。
+- **存储精度**：加 RoPE 的 64 维用 BF16，其余 448 维用 FP8，一条 $$448 + 64 \times 2 = 576$$ 字节。
+
+### 2. 两种压缩：4 个 token 合一条，128 个 token 合一条
+
+| 对比项 | CSA | HCA |
+|---|---|---|
+| 压缩率 | $$m = 4$$ | $$m' = 128$$ |
+| 一条来自哪些 token | 本组 4 个加上一组的 4 个，共 8 个；相邻两条重叠 4 个 | 本组 128 个，不重叠 |
+| 合并方式 | 每个 token 另算一个权重向量 $$Z$$，加上组内位置的可学习偏置 $$B$$，在组内做 softmax，再逐维加权求和 | 同左 |
+| 压缩之后怎么算 | 用 [DSA](/long-context-cost-and-structural-remedies.html#5-dsa索引器打分每个-query-只算-top-k-个-token) 选 top-k 条：Pro 1024、Flash 512 | 全部都算 |
+| 1M 上下文时的条数 | 262,144 条，主 attention 只算选中的 | 8,192 条 |
+
+Table: DeepSeek-V4 的两种压缩 attention
+
+HCA 的合并写成循环（CSA 多一组来自上一组的向量，其余相同）：
+
+```python title="HCA 的压缩：每 128 个 token 的 KV 合成一条"
+# C[j]、Z[j]：第 j 个 token 的 KV 向量与权重向量，都是 512 维
+# B[r]：组内第 r 个位置的偏置，512 维
+for i in range(n // 128):                        # 第 i 条压缩后的 KV
+    logits = [Z[128 * i + r] + B[r] for r in range(128)]
+    S = softmax(logits, axis=0)                  # 128 个 token 之间归一化，512 维各自归一
+    C_comp[i] = sum(S[r] * C[128 * i + r] for r in range(128))
+```
+
+512 个 token 的上下文在三种条目里各占多少条：
+
+![DeepSeek-V4 的三种缓存条目：512 个 token 在 CSA 层是 128 条，在 HCA 层是 4 条，每层另留最近 128 个 token 的未压缩 KV](/img/in-post/attention-variants-v4-compressed-kv-entries.svg)
+
+### 3. 层的排布与每层的滑窗分支
+
+- **V4-Pro（61 层）**：前 2 层是 HCA，之后 CSA 与 HCA 逐层交替，共 30 层 CSA、31 层 HCA。
+- **V4-Flash（43 层）**：前 2 层只有滑窗，之后同样交替，共 21 层 CSA、20 层 HCA。
+- 排布写在 `config.json` 的 `compress_ratios` 里，每层一个数：4 是 CSA，128 是 HCA，0 是只有滑窗。
+
+每一层在压缩条目之外，还留着最近 128 个 token 的未压缩 KV（`sliding_window: 128`），和压缩条目一起参加 attention。原因有两个：
+
+1. 为了保持因果性，query 只能看它之前已经压好的组，看不到自己所在组里的其他 token；
+2. 最近的 token 通常最相关，不应该被压缩。
+
+还没凑满一组的尾部 token 也要先留着，凑满再压。报告把滑窗和尾部一起当作每个请求固定大小的状态来管理，不走分页。
+
+### 4. 与 GQA、MLA 放在同一把尺子上
+
+上下文足够长时，每个 token 摊到的 KV：
+
+- CSA 层：$$576 / 4 = 144$$ B，另有索引器用的 128 维索引键（也是每 4 个 token 一条），按 FP8 计 32 B；
+- HCA 层：$$576 / 128 = 4.5$$ B；
+- V4-Pro：$$30 \times (144 + 32) + 31 \times 4.5 = 5419.5$$ B，约 5.29 KiB；
+- V4-Flash：$$21 \times (144 + 32) + 20 \times 4.5 = 3786$$ B，约 3.70 KiB。
+
+| 模型 | 结构 | 每 token 的 KV | 128K 上下文 | 1M 上下文 |
+|---|---|---:|---:|---:|
+| Llama-3-8B | GQA | 128 KiB | 16 GiB | — |
+| DeepSeek-V3 | MLA | 68.6 KiB | 8.6 GiB | 68.6 GiB |
+| DeepSeek-V3.2 | MLA + DSA | 76.3 KiB | 9.5 GiB | 76.3 GiB |
+| DeepSeek-V4-Pro | CSA + HCA | 5.29 KiB | 0.66 GiB | 5.29 GiB |
+| DeepSeek-V4-Flash | CSA + HCA | 3.70 KiB | 0.46 GiB | 3.70 GiB |
+
+Table: 五个模型每 token 的 KV 与长上下文下的 KV cache（理论值）
+
+**说明**：
+
+- V3、V3.2 的 1M 一列是按公式外推，它们的最大位置是 163,840；V3、V3.2 按 BF16 计，V3.2 的索引键按 FP8 计。
+- 相对 V3 的每层 1,152 B，省在三处：宽度与精度减半到 576 B；CSA 层再除以 4；HCA 层再除以 128。合起来 Pro 约是 V3 的 1/13，Flash 约 1/19。
+- 固定项不在表里：每层 128 条未压缩的滑窗 KV，Pro 是 $$61 \times 128 \times 576$$ B，约 4.5 MB 每请求，与上下文长度无关。
+- 索引键的存储精度报告没有写明（索引器的计算用 FP4）。按 FP4 计，Pro 是 4.82 KiB，Flash 是 3.37 KiB。
+- 交叉核对：DeepSeek-V4.1-Flash 的论文说自己的 890 B 约是 V4-Flash 的 1/4，对应 V4-Flash 约 3.5 KiB，落在 3.37–3.70 KiB 之间。
+- V4 报告自己给的比例是：1M 上下文下 Pro 的 KV 是 V3.2 的 10%，Flash 是 7%。按上表（V3.2 用 BF16）算是 6.9% 和 4.8%；报告没有写明它的 V3.2 基线用什么精度存 KV。
+
+每生成一个 token，一层要处理的条数也跟着变：
+
+| 层的类型 | 索引器扫的条数 | 主 attention 算的条数 | 1M 上下文（Pro） |
+|---|---|---|---|
+| full attention | — | $$s$$ | 1,048,576 |
+| DSA（V3.2） | $$s$$ | $$\min(s, 2048)$$ | 扫 1,048,576，算 2,048 |
+| CSA | $$s / 4$$ | $$\min(s/4, k) + 128$$ | 扫 262,144，算 1,152 |
+| HCA | — | $$s / 128 + 128$$ | 8,320 |
+
+Table: 一层生成一个 token 要处理的 KV 条数
+
+代价：
+
+- **远处的原文不再逐 token 保留。** CSA 的一条是 8 个 token 的加权和，HCA 的一条是 128 个 token 的加权和；逐 token 的 KV 只在最近 128 个 token 内有。
+- **效果**：报告在 MRCR 检索任务上的结论是 128K 以内稳定、超过 128K 后可见下降（[《长上下文的成本与结构手段》的「本文的思路」一节](/long-context-cost-and-structural-remedies.html#1-本文的思路)）。
+- **缓存不再是统一形状。** CSA 条目、HCA 条目、滑窗状态三者大小和更新规则都不同，[下面第七章](#七kv-cache-的工程变量)的分页假设「每层每 token 一条」不成立。报告的做法是让一个缓存块覆盖 128 个原始 token（4 与 128 的最小公倍数），里面放 32 条 CSA 条目和 1 条 HCA 条目。
+- **prefix 缓存**：压缩条目可以直接复用；滑窗状态要么另存、要么在命中后重算最近的若干 token。
+
+### 5. DeepSeek-V4.1-Flash：全局 KV 每 token 890 字节
+
+DeepSeek-V4.1-Flash（2026 年 9 月，[论文](https://arxiv.org/abs/2609.19969)）在 V4 的基础上又改了三处，每处对应一笔成本：
+
+| 改动 | 做法 | 动了哪一笔 |
+|---|---|---|
+| 因果 encoder-decoder | 40 层分成下 20 层 encoder、上 20 层 decoder。decoder 各层的全局 KV 不由本层算，而是从 encoder 最后一层的输出投影得到 | prompt 里的 token 大多只过 encoder：prefill 每 token 激活 8B 参数，decode 是 16B；prefill 算量约减半 |
+| 只用 CSA2，去掉 HCA | 全局 KV 在多层之间共用，top-k 的选择结果也在层间复用 | 存全局 KV 的层数变少，索引器的算量变少 |
+| 全局 KV 用 4 位浮点存 | 512 维向量每维 4 位，每 16 维配一个 FP8 的缩放因子；训练时就按这个精度做量化感知 | 一条 $$512 / 2 + 512 / 16 = 288$$ B |
+
+Table: DeepSeek-V4.1-Flash 相对 V4 的三处改动与各自影响的成本
+
+论文给出的结果是全局 KV 每 token 890 字节，约为 V4-Flash 的 1/4；按这个数，1M 上下文是 $$890 \times 1{,}048{,}576$$ B，约 0.87 GiB。每层 128 个 token 的滑窗 KV 另算，不随上下文增长。「上半部分的层直接用下半部分算出的 KV」这个做法来自 YOCO（Sun 等 2024），论文注明了这一点。
+
+## 六、attention 的中间结果与 FlashAttention 的 IO 复杂度
 
 前三章讲的是 KV cache——decode 的问题。prefill 阶段 attention 还有另一个显存问题：$$S = QK^\top$$ 这个 $$s \times s$$ 的中间矩阵。
 
@@ -605,7 +721,7 @@ $$
 
 上图的滑窗掩码把每行的可见位置限制到最近 $$w$$ 个；要真正减少 FLOPs，kernel 必须跳过窗口外的块，而不只是填负无穷。窗口截断的质量代价、缓存驱逐、全局 / 局部交错和 attention sink 统一放在[《长上下文的成本与结构手段》的「缩短成本的结构手段」一章](/long-context-cost-and-structural-remedies.html#三缩短成本的结构手段)。
 
-## 六、KV cache 的工程变量
+## 七、KV cache 的工程变量
 
 公式 $$\text{bytes/token} = 2 L n_{kv} d_{head} \cdot \text{bytes/elem}$$ 给的是每 token 的下界。推理引擎实际占用与之的差别来自三件事。
 
@@ -647,9 +763,11 @@ flowchart LR
 
 KV cache 公式还留有一个与结构正交的变量 `bytes/elem`：从 BF16 的 2 字节降到 FP8 / INT8 的 1 字节，数据部分减半，另加 scale 等元数据。这里把它当容量因子；K / V 的量化粒度、误差与 kernel 配合，在算法地图[《高效推理与压缩（05）：KV cache 压缩》](/kv-cache-compression-quantization-eviction-and-sparse-attention.html)集中讨论。
 
+2026 年的模型把这个变量从部署时的选择变成了结构的一部分：DeepSeek-V4 训练和发布时 KV 就是 FP8（RoPE 的 64 维保留 BF16），DeepSeek-V4.1-Flash 进一步用 4 位浮点存全局 KV，并在训练时做量化感知（[第五章](#五沿序列方向压缩deepseek-v4-的-csa-与-hca)）。
+
 ### 4. 三个因子怎么叠加
 
-把这一章与前面合起来，一台机器"能放多少 token 的 KV"由四个乘子决定：
+把这一章与前面合起来，一台机器"能放多少 token 的 KV"由下面几个乘子决定：
 
 $$
 \text{tokens} = \frac{\text{显存预算}}{2 L n_{kv} d_{head} \cdot \text{bytes/elem}} \times \frac{1}{1 + \text{碎片率}} \times \text{prefix 复用倍数}
@@ -658,15 +776,16 @@ $$
 | 因子 | 改公式里的哪一项 | 什么时候定 | 量级（本文的例子） |
 |---|---|---|---|
 | 结构：GQA 的 $$n_{kv}$$、MLA 的 $$d_c + d_h^R$$ | 每层每 token 的元素个数 | 训练前 | Llama-3-8B：8,192 → 2,048，4 倍<br/>DeepSeek-V3：32,768 → 576，57 倍 |
-| 量化 | bytes/elem | 部署时 | BF16 → FP8：2 → 1，2 倍 |
+| 结构：沿序列压缩的 $$m$$ | 每层每 token 的条数 | 训练前 | DeepSeek-V4：CSA 层 1/4 条，HCA 层 1/128 条 |
+| 量化 | bytes/elem | 部署时；DeepSeek-V4 起也可以在训练前定 | BF16 → FP8：2 → 1，2 倍 |
 | 分页 | 碎片率 | 推理引擎实现 | 按 8K 上限预分配、实际 500 token：浪费 94%<br/>分页后：每序列平均浪费半个 block（8 个 token） |
 | prefix 共享 | 复用倍数 | 由负载决定 | 16 条请求共用 4,096 token 前缀、各自 512 token：6 倍 |
 
-Table: 决定 KV 容量的四个因子：各改公式里的哪一项、何时确定、量级
+Table: 决定 KV 容量的因子：各改公式里的哪一项、何时确定、量级
 
-四个乘子彼此独立，可以同时用：一个 MLA + FP8 KV + 分页 + prefix 缓存的服务栈，相对 MHA + BF16 + 预分配的朴素实现，KV 容量的差距可以有两到三个数量级。这四个因子里只有第一个必须在训练前决定，其余三个都是推理侧的选择——这也是为什么 KV cache 是推理系统里优化空间最大的一块。
+这些乘子彼此独立，可以同时用：一个 MLA + FP8 KV + 分页 + prefix 缓存的服务栈，相对 MHA + BF16 + 预分配的朴素实现，KV 容量的差距可以有两到三个数量级。其中只有结构必须在训练前决定，其余三个都是推理侧的选择——这也是为什么 KV cache 是推理系统里优化空间最大的一块。
 
-## 七、实践：给 llm_cost.py 加上 KV cache
+## 八、实践：给 llm_cost.py 加上 KV cache
 
 本篇在贯穿脚本里新增 `attn_type` 字段（`"mha" | "gqa" | "mqa" | "mla"`）、MLA 用到的 `kv_lora_rank`（$$d_c$$）与 `qk_rope_head_dim`（$$d_h^R$$）字段，以及 `n_params`（总参数量，取 [《从 GPT-2 到 Llama——五处改动与参数量》](/gpt2-to-llama-five-changes-and-parameter-count.html) 与 [《前向的算量与访存量》](/transformer-flops-bytes-and-roofline.html) 的结果，用来估权重显存）。新增三个函数：`kv_bytes_per_token`、`decode_attn_intensity`、`max_concurrency`。
 
@@ -823,13 +942,14 @@ DeepSeek-V3      16    671GB    4231    2115     528     132
 
 [《长上下文的成本与结构手段》的「实践」一章](/long-context-cost-and-structural-remedies.html#六实践llm_costpy-上下文长度扫描)给 `kv_bytes` 加上上下文长度扫描，看 KV、prefill 与中间量各随 $$s$$ 怎么涨。
 
-## 八、本文小结
+## 九、本文小结
 
 本篇从 KV cache 公式出发推了四种 attention 结构：
 
 - KV cache 存在的理由是 causal 模型的 K、V 一旦算出就不再变化；不缓存则每步都是一次 $$O(t^2)$$ 的 prefill。缓存的代价是 $$2 L n_{kv} d_{head} \cdot \text{bytes/elem}$$ 每 token 的显存，以及 decode 每步把它全读一遍的 HBM 流量；
 - MQA 与 GQA 直接减少 $$n_{kv}$$：GQA 的 $$g = n_h / n_{kv}$$ 同时缩小 KV 字节数 $$g$$ 倍、提高 decode attention 算术强度到 $$g$$ FLOP/byte；可以从 MHA checkpoint 均值池化后 uptrain 得到；
 - MLA 把 K、V 压成 512 维 latent 加 64 维解耦 RoPE key，每 token 每层 576 个数；RoPE 必须解耦是因为位置相关的旋转矩阵不能被吸进与位置无关的升维矩阵；矩阵吸收后 decode 等价于 128 头共享一个 576/512 维 KV 头的 MQA，强度约 242 FLOP/byte，但 attention 核心 FLOPs 约 3.4 倍，所以 prefill 走非吸收路径；
+- DeepSeek-V4 改的是条数而不是宽度：K 与 V 共用一条 512 维向量（576 字节），CSA 层每 4 个 token 留一条并用 DSA 选 top-k，HCA 层每 128 个 token 留一条，每层另留最近 128 个 token 的未压缩 KV；V4-Pro 每 token 约 5.29 KiB，是 DeepSeek-V3 的 1/13。DeepSeek-V4.1-Flash 再加因果 encoder-decoder、跨层共用和 4 位浮点，全局 KV 每 token 890 字节；
 - 标准 attention 物化的 $$S$$ 在 8K、32 头时每层 4 GiB；FlashAttention 分块后 HBM 流量为 $$O(s^2 d^2 / M)$$；因果掩码让 prefill attention 减半，sliding window 让它线性；
 - 分页只影响碎片率，prefix 共享是容量的乘数，FP8/INT8 KV 让字节数减半。
 
@@ -857,7 +977,7 @@ MLA 的 K、V 之所以能压成 576 个数，前提是 RoPE 被单独拿了出�
 
 配套代码：[`transformer-and-llm/llm_cost_03_attention_kv.py`](https://github.com/arganzheng/ai-learning-labs/blob/main/transformer-and-llm/llm_cost_03_attention_kv.py)。
 
-## 九、自测
+## 十、自测
 
 1. Llama-3-70B：$$L = 80$$、$$n_{kv} = 8$$、$$d_{head} = 128$$、BF16。每 token 的 KV cache 多少？一条 32K 上下文的请求多少？
 
@@ -899,5 +1019,14 @@ MLA 的 K、V 之所以能压成 576 个数，前提是 RoPE 被单独拿了出�
 
    </details>
 
+6. DeepSeek-V4-Pro 有 30 层 CSA（4 个 token 一条）和 31 层 HCA（128 个 token 一条），一条 576 字节，CSA 层每条另配 128 字节的索引键（按 FP8）。每 token 的 KV 约多少？1M 上下文多少？是 DeepSeek-V3 的几分之一？
+
+   <details markdown="1"><summary>答案</summary>
+
+   CSA 层每 token $$(576 + 128) / 4 = 176$$ B，HCA 层 $$576 / 128 = 4.5$$ B，合计 $$30 \times 176 + 31 \times 4.5 = 5419.5$$ B，约 5.29 KiB；1M 上下文约 5.29 GiB。DeepSeek-V3 是 68.6 KiB，约 13 倍。见[第五章第 4 节](#4-与-gqamla-放在同一把尺子上)。
+
+   </details>
+
 [^q0]: KV cache 每 token 的字节数是 $$2 L n_{kv} d_{head} \times$$ bytes/elem，与 head 总数 $$n_h$$ 无关。Llama-3-8B 是 $$2 \times 32 \times 8 \times 128 \times 2 = 128$$ KiB；DeepSeek-V3 的 MLA 不存 K、V，而是存一个 512 维的压缩 latent 加 64 维解耦 RoPE key，每 token 每层 576 个数、61 层、BF16 两字节，约 68.6 KiB（FP8 存 KV 则 34.3 KiB）——128 个头在 decode 时共享同一个 latent。GQA 是另一条路：把 $$n_{kv}$$ 从 32 降到 8，KV 缩 4 倍。详见[第三章](#三mqa-与-gqa直接减少-kv-head)、[第四章](#四mla把-kv-压成一个-latent)。
 [^q1]: MLA 的 K、V 要从 latent 升维恢复，算量比 GQA 大：把升维矩阵吸收进 $$W_Q$$、$$W_O$$ 后 decode 等价于 128 头共享一个 576/512 维 KV 头的 MQA，attention 核心 FLOPs 是同一 MLA 非吸收路径的约 3.4 倍（320 → 1088 每 token 每 cached token），所以 prefill 走非吸收路径、decode 走吸收路径；RoPE 必须解耦成单独的 64 维，因为位置相关的旋转不能被吸进与位置无关的矩阵。用算力换字节，在 memory-bound 的 decode 上划得来。详见[第四章](#四mla把-kv-压成一个-latent)。
+[^q2]: 从条数上省。GQA、MLA 压的是每条 KV 的宽度，每个 token 每层仍有一条；DeepSeek-V4 让若干个 token 合成一条：CSA 层每 4 个 token 一条、再用索引器选 top-k，HCA 层每 128 个 token 一条，K 与 V 共用同一条 512 维向量（576 字节），每层另留最近 128 个 token 的未压缩 KV。V4-Pro 每 token 约 5.29 KiB，是 DeepSeek-V3 的 1/13；代价是远处的原文只剩加权和，报告的检索评测在 128K 之后可见下降。详见[第五章](#五沿序列方向压缩deepseek-v4-的-csa-与-hca)。

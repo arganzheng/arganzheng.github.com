@@ -476,7 +476,7 @@ Table: 冻结与解冻 encoder 时各组件的训练状态
 
 ### 1. 新增的函数
 
-延续全系列的 `llm_cost.py`，本篇新增 vision encoder 的参数与 FLOPs、image token 数、image token 在 decoder 中的三个字节数。`ModelConfig`、`param_count` 沿用[《从 GPT-2 到 Llama——五处改动与参数量》](/gpt2-to-llama-five-changes-and-parameter-count.html#六实践llm_costpy-第一版)的定义，`kv_bytes_per_token` 沿用[《Attention 变体与 KV cache》](/attention-variants-and-kv-cache.html#七实践给-llm_costpy-加上-kv-cache)的定义。
+延续全系列的 `llm_cost.py`，本篇新增 vision encoder 的参数与 FLOPs、image token 数、image token 在 decoder 中的三个字节数。`ModelConfig`、`param_count` 沿用[《从 GPT-2 到 Llama——五处改动与参数量》](/gpt2-to-llama-five-changes-and-parameter-count.html#六实践llm_costpy-第一版)的定义，`kv_bytes_per_token` 沿用[《Attention 变体与 KV cache》](/attention-variants-and-kv-cache.html#八实践给-llm_costpy-加上-kv-cache)的定义。
 
 ```python title="llm_cost.py：vision encoder 与 image token 的函数"
 from dataclasses import dataclass

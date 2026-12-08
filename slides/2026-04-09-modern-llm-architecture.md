@@ -128,6 +128,23 @@ $$
 
 <!-- v -->
 
+### 沿序列方向压缩：DeepSeek-V4 改的是条数
+
+**K 与 V 共用一条 576 B 的向量，4 个或 128 个 token 才留一条；远处原文只剩加权和**
+
+| 模型 | 结构 | KV / token | 1M 上下文 |
+|---|---|---|---|
+| DeepSeek-V3 | MLA，每 token 每层一条 | 68.6 KiB | 68.6 GiB（外推） |
+| DeepSeek-V4-Pro | CSA 4 取 1 + HCA 128 取 1 | **5.29 KiB** | 5.29 GiB |
+| DeepSeek-V4-Flash | 同上 | 3.70 KiB | 3.70 GiB |
+| DeepSeek-V4.1-Flash | 再加 encoder-decoder、FP4 KV | 890 B（全局 KV） | 0.87 GiB |
+
+<aside class="notes" markdown="1">
+原文 /attention-variants-and-kv-cache.html 第五章。V4-Pro：30 层 CSA × (144 + 32) B + 31 层 HCA × 4.5 B = 5419.5 B；索引键按 FP8 计。890 B 是 V4.1 论文给的数。一条 = 448 维 FP8 + 64 维 BF16（RoPE 维）= 576 B；每层另留最近 128 个 token 的未压缩 KV；报告的检索评测在 128K 后下降。
+</aside>
+
+<!-- v -->
+
 ### MLA：进 cache 的两项
 
 ```mermaid
@@ -198,12 +215,28 @@ flowchart TB
 - 交错局部 / 全局把系数变 $$1/k$$；MLA 减系数不减阶——两者正交可叠加
 - 对 Infra：KV 定并发、二次项定 TTFT、chunked prefill 防一条 128K 请求独占 GPU 11 s
 
+<!-- v -->
+
+### DSA：索引器打分，每个 query 只算 top-k 个 token
+
+**KV 不减反增 11%，省的是算量（1/13）和访存（1/8）；索引器仍随 s 线性增长**
+
+| 一层、生成一个 token（128K） | MLA（V3） | DSA（V3.2） |
+|---|---|---|
+| 每 token 的 KV（61 层） | 68.6 KiB | 76.3 KiB |
+| FLOPs | 36.5 G | 2.72 G |
+| 每步读的字节 | 151 MB | 19.1 MB |
+
+<aside class="notes" markdown="1">
+原文 /long-context-cost-and-structural-remedies.html 第三章第 5 节。DeepSeek-V3.2，2025 年 9 月实验版、12 月论文。索引器 64 头 × 128 维扫全部历史 token，主 attention 只算 top-2048；1M 时索引器成为大头。后续：V4 先压缩再选；GLM-5.2 每 4 层共用一个索引器。
+</aside>
+
 ---
 
 ## Attention 的替代路线：固定状态与混合架构
 
 - Full attention 为每个 token 保存 K/V，状态随序列长度 $$T$$ 线性增长；线性 attention 可把历史压进 $$d_k \times d_v$$ 的递归状态，SSM 则用 selective recurrence 更新状态
-- Jamba、MiniMax-01、Qwen3-Next、Kimi Linear 在 full attention 与线性 / SSM 层之间做不同折中；MiniMax-M2 官方说明选择 full attention
+- Jamba、MiniMax-01、Qwen3-Next、Kimi Linear 在 full attention 与线性 / SSM 层之间做不同折中；Qwen3.5（2026-02）起全系默认 3 : 1；2026 年下半年留下的 attention 层换成稀疏 attention；MiniMax-M2 官方说明选择 full attention
 - Qwen3-Next 配置：48 层中每 4 层 1 层 full attention，即 12 层 full + 36 层线性；BF16 矩阵状态估算 36 MiB
 - 128K：混合结构约 3.04 GiB（KV + 矩阵状态），全 48 层 attention 对照为 12 GiB；1M 外推分别约 24.04 GiB / 96 GiB，配置最大位置为 262,144
 - 来源：[Qwen3-Next 配置](https://huggingface.co/Qwen/Qwen3-Next-80B-A3B-Instruct/raw/main/config.json)、[Jamba](https://arxiv.org/html/2403.19887)、[MiniMax-M1](https://arxiv.org/html/2506.13585)、[MiniMax-M2 说明](https://www.minimax.io/news/why-did-m2-end-up-as-a-full-attention-model)、[Kimi Linear](https://arxiv.org/html/2510.26692)
