@@ -11010,6 +11010,9 @@ html[data-theme="dark"] .moment-tag,
 html[data-theme="dark"] .code-header .fig-title {
   color: #4cb7cb;
 }
+html[data-theme="dark"] .post-container .code-header.has-note .fig-title {
+  color: #eceef1;
+}
 html[data-theme="dark"] .sidebar-container section h5 a,
 html[data-theme="dark"] .sidebar-container ul > li > a,
 html[data-theme="dark"] section.visible-md h5 a {

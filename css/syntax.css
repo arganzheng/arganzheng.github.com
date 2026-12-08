@@ -61,10 +61,16 @@
 }
 
 /* ---- Base: Github's --fgColor-default on --bgColor-muted ---- */
-.highlight,
-.highlight .w {
+.highlight {
   color: #1f2328;
   background-color: #f6f8fa;
+}
+
+/* Whitespace tokens take the block's colours, so a theme that recolours
+   .highlight (dark, sepia) does not leave a light box behind every space. */
+.highlight .w {
+  color: inherit;
+  background-color: transparent;
 }
 
 /* .pl-c — comment, punctuation.definition.comment, string.comment */
