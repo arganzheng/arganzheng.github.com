@@ -42,7 +42,7 @@ Table: Kubernetes 的四个假设、AI 负载怎样违背，以及因此多出�
 
 | 篇 | 回答的问题 | 一句话结论 | 必记的数字 / 公式 |
 |---|---|---|---|
-| [《读本系列需要的 Kubernetes 最小集》](/kubernetes-native-baseline-for-ai-workloads.html) | 一份 YAML 怎样变成节点上的进程？Running 为什么还不接流量？两个编号是否保证一起启动？ | 组件只通过 API server 里的对象接力；Service 选就绪后端；Indexed Job 只编号，调度器逐个放 Pod | Pod 状态三层：phase、conditions、容器状态<br/>配额、落位与就绪是三关 |
+| [《读本系列需要的 Kubernetes 最小集》](/kubernetes-native-baseline-for-ai-workloads.html) | 一份 YAML 怎样变成节点上的进程？Pod 之间怎样互通？Running 为什么还不接流量？两个编号是否保证一起启动？ | 组件只通过 API server 里的对象接力；每个 Pod 一个 IP，由 CNI 分配；Service 选就绪后端；Indexed Job 只编号，调度器逐个放 Pod | Pod 状态三层：phase、conditions、容器状态<br/>配额、落位与就绪是三关<br/>Kubernetes 只认 eth0 的地址 |
 | [《Kubernetes 的扩展点》](/kubernetes-extension-points-controllers-scheduler-kubelet.html) | 一个 4 节点训练作业从 `kubectl apply` 到容器跑起来，经过哪几处扩展点、各由谁接管？ | 五个组件接力：API server（CRD、准入）→ 控制器 → 调度器（Binding 写 `nodeName`）→ kubelet → containerd，加上每台节点的 DaemonSet<br/>Operator 在 Controller 中自动化领域运维；Controller 靠 informer 缓存和只存键的工作队列做水平触发的 Reconcile<br/>改变调度有三条路：加插件、换调度器、调度前排队（`suspend`、调度门） | 准入先改后验，写 etcd 之前<br/>绑定前检查：没在删除、`nodeName` 为空、调度门为空<br/>扩展资源只是名字 + 整数，不能超卖<br/>kubelet 建 Pod：CSI 挂卷 → DRA 准备（如有 Claim）→ RunPodSandbox（CNI）→ PullImage → CreateContainer（CDI）→ StartContainer |
 | [《Kubernetes 常规排障》](/kubernetes-troubleshooting-where-a-pod-stops.html) | Pod 不正常时信息存在哪几处？怎样从 `STATUS` 判断它停在哪一站？ | `STATUS` 指出 Pod 停在哪个组件，去那一站的事件里找原因；看不到 Pod 就看上一层对象的 `FailedCreate` | 事件默认留 1 小时<br/>FailedScheduling 里的数字是节点数<br/>退出码 137 = SIGKILL，`OOMKilled` 不是显存<br/>节点失联后 Pod 默认再留 300 秒 |
 | [《引擎的需求清单与平台的整体架构》](/ai-platform-engine-requirements-and-architecture.html) | 32 卡训练任务与 TP=2 推理服务各列一张需求表，哪几条原生 Kubernetes 满足不了？ | 空缺分缺插件、缺概念、缺信号三种<br/>训练卡在调度与网络，推理卡在扩缩容与路由；共同的空缺有三组：GPU 是不透明整数、存储只有接口、交付与成本信号<br/>平台分资源层与交付层，分界线是"Pod 能跑了" | 训练 15 条原生满足 1 条、推理 15 条满足 2 条<br/>80 GB 卡 × 0.92：7B 权重 14 GB → KV 约 60 GB，30B 权重 60 GB → KV 约 14 GB<br/>扩容一个副本 5–10 分钟 |
@@ -113,15 +113,16 @@ Table: 本文的章节安排
 
 ### （00·上）读本系列需要的 Kubernetes 最小集
 
-**核心问题**：Kubernetes 怎样把一份 YAML 变成节点上运行的进程？Pod 在跑，为什么不接流量？两个有编号的 Pod 为什么不一定同时启动？换一个 Pod，原来的数据还在吗？
+**核心问题**：Kubernetes 怎样把一份 YAML 变成节点上运行的进程？两台节点上的 Pod 怎样直接用对方的 IP 通信？Pod 在跑，为什么不接流量？两个有编号的 Pod 为什么不一定同时启动？换一个 Pod，原来的数据还在吗？
 
-**结论**：组件只和 API server 通信，控制器反复比较 spec 与实际、补齐差额；Pod 的状态分 phase、conditions、容器状态三层，Running 不等于 Ready，Service 只选 Ready 的后端。Deployment → ReplicaSet → Pod，Indexed Job 只给 Pod 编号，调度器按 requests 和单台节点的剩余量逐个装箱，不为整组预留。`emptyDir` 跟 Pod、`hostPath` 跟节点、PVC 跟后端。
+**结论**：组件只和 API server 通信，控制器反复比较 spec 与实际、补齐差额；Pod 的状态分 phase、conditions、容器状态三层，Running 不等于 Ready，Service 只选 Ready 的后端。每个 Pod 一个 IP：containerd 建沙箱时调 CNI 插件建 veth、从本节点网段分地址，跨节点靠 overlay 封装或直接路由，中间不做 NAT。Deployment → ReplicaSet → Pod，Indexed Job 只给 Pod 编号，调度器按 requests 和单台节点的剩余量逐个装箱，不为整组预留。`emptyDir` 跟 Pod、`hostPath` 跟节点、PVC 跟后端。
 
 **必记**：
 
 - 配额（创建时）、落位（调度时）、就绪（probe）是三关，各查各的状态。
 - 三种 probe：startup 失败重启、readiness 失败只摘流量、liveness 失败重启。
 - 终止：preStop → SIGTERM → 等 `terminationGracePeriodSeconds`（默认 30 秒）→ SIGKILL。
+- `status.podIPs` 只有 eth0 的地址，Service、NetworkPolicy、DNS 都围着它转；第二张网卡靠 Multus，Kubernetes 不管。
 
 **常见误解**："Running 了就能接流量"——要看 `Ready`。另一个："Indexed Job 的 Pod 会一起启动"——编号不是组调度。
 

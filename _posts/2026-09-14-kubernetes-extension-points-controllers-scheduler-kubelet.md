@@ -344,6 +344,15 @@ Pod 绑定之后由节点上的 kubelet 接手。kubelet 自己不建容器、�
 
 **例子**：`llama-sft` 的一个 worker Pod 落到 `node-a` 上：kubelet 先让 CSI 驱动把 checkpoint 卷挂好；再让 containerd 建沙箱，containerd 调 Multus，Multus 给 Pod 接上普通网卡和一张 RDMA 网卡；拉镜像；建容器时带上 GPU 的 CDI 设备名，containerd 把 8 张卡的设备文件和驱动库挂进去；最后启动容器。
 
+这几个接口背后各是一个什么组件、跑在哪、kubelet 和 containerd 怎样找到它们，在 `node-a` 上是这样的：
+
+![node-a 上的节点接口：kubelet 和 containerd 各经什么找到哪个组件](/img/in-post/kubernetes-extension-points-node-interfaces.svg)
+
+**说明**：
+
+- **kubelet 经 unix socket 找插件。**CSI 节点插件、device plugin、DRA 驱动都以 DaemonSet Pod 的形式跑在节点上，把 socket 放进 `/var/lib/kubelet/` 下约定的目录，向 kubelet 注册；kubelet 之后按 gRPC 调它们。
+- **containerd 经文件找插件。**CNI 看 `/etc/cni/net.d/` 里排第一的配置，再到 `/opt/cni/bin/` 执行同名插件；CDI 看 `/etc/cdi/`、`/var/run/cdi/` 下的声明文件。这些文件通常也是由对应的 DaemonSet（网络插件、GPU Operator）写到节点上的。
+
 ### 2. kubelet 建一个 Pod 的顺序
 
 ```mermaid

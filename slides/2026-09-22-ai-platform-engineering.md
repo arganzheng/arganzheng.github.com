@@ -80,8 +80,18 @@ flowchart LR
 ![web Pod 从创建到 Ready：五个时刻的关键字段](/img/in-post/kubernetes-native-baseline-pod-lifecycle.svg){: style="max-height: 440px"}
 
 <aside class="notes" markdown="1">
-原文：[《读本系列需要的 Kubernetes 最小集》](/kubernetes-native-baseline-for-ai-workloads.html)。按概念讲：对象与控制器、Pod、工作负载、Service、调度、存储、权限、扩缩容，每个概念一张图一个例子，不需要 GPU。
+原文：[《读本系列需要的 Kubernetes 最小集》](/kubernetes-native-baseline-for-ai-workloads.html)。按概念讲：对象与控制器、Pod、工作负载、Pod 网络、Service、调度、存储、权限、扩缩容，每个概念一张图一个例子，不需要 GPU。
 图：创建 → 调度（绑定、PodScheduled）→ 建沙箱（PodReadyToStartContainers）→ 容器启动（Running 但未 Ready）→ readinessProbe 通过（Ready）。Running 不等于 Ready；Indexed Job 只编号，调度器逐个放 Pod；配额、落位与就绪是三关。
+</aside>
+
+<!-- v -->
+
+### Pod 网络：跨节点的包被封装，内层地址不变
+
+![client 访问 web 的包跨节点走 VXLAN：在 node-2 上被封装，在 node-1 上解开，内层地址不变](/img/in-post/kubernetes-native-baseline-vxlan.svg){: style="max-height: 440px"}
+
+<aside class="notes" markdown="1">
+每个 Pod 一个 IP，Pod 之间不做 NAT；containerd 建沙箱时调 CNI 插件建 veth、从本节点网段分地址。flannel VXLAN 每包多 50 字节头部（MTU 1500 → 1450）。Kubernetes 只认 eth0 的地址，Service、NetworkPolicy、DNS 都围着它转；RDMA 用的第二张网卡要靠 Multus。
 </aside>
 
 ---

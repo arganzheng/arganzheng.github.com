@@ -363,7 +363,9 @@ Only what the repo does not show. Series are named by key.
   mig-parted v0.15.0, Network Operator v26.7.0, k8s-rdma-shared-dev-plugin v1.5.4, Multus
   v4.3.1, Kueue v0.19.4, Volcano v1.15.2, Kubeflow Trainer v2.3.0, KubeRay v1.7.0, Slinky
   slurm-operator v1.2.2, JobSet v0.12.0, HAMi v2.10.0, KServe v0.20.0, LWS v0.10.0, GIE v1.6.1,
-  llm-d v0.9.0, llm-d-router v0.10.0, Triton v2.72.0, KEDA v2.20.2, OpenCost v1.121.2. Shallow
+  llm-d v0.9.0, llm-d-router v0.10.0, Triton v2.72.0, KEDA v2.20.2, OpenCost v1.121.2,
+  containerd v2.3.5, CNI spec v1.3.1, CNI plugins v1.9.1, flannel v0.28.9 (+ its CNI plugin
+  v1.9.1-flannel3). Shallow
   clones at `~/Code/<repo>-<tag>` (e.g. `~/Code/kueue-v0.19.4`, `~/Code/triton-server-v2.72.0`).
 - `rl-post-training-infra`: will pin verl v0.9.0; reuses `../vllm-v0.27.1` /
   `../pytorch-v2.13.0` / `../Megatron-LM`.

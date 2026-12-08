@@ -16,6 +16,11 @@ at all, and titles / alt text: `docs/agents/writing.md`.
 - Boxes + arrows with no geometry (a flow, a fan-out, a state loop, a list of steps, a decision
   tree, a call chain A → B → C across components) → ` ```mermaid ` flowchart, never hand SVG and
   never a table.
+- Architecture: keep an existing Mermaid component / object figure as it is; do not redraw it as
+  SVG. When readers need to see where things run, add a runtime-view SVG next to it with
+  concrete nodes (`cp-1`, `node-1`, `node-2`, real IPs, Pods, processes, sockets, devices). A new
+  request's steps across components may be added as a Mermaid `sequenceDiagram` with concrete
+  names and values; an existing flowchart stays a flowchart.
 - Hand SVG when geometry or arrangement carries meaning: time axes, memory / block / slot
   layouts, a table aligned row by row to a state machine, log-axis plots, dense grids; steps in
   one column and the data structures they read / update in another; an arrow into a whole
@@ -26,11 +31,11 @@ at all, and titles / alt text: `docs/agents/writing.md`.
   `…-dynamo-outputs.svg`, `…-joint-graph.svg`, `…-grad-fn-node.svg`, `…-fusion-buffers.svg`.
 - A one-to-one mapping, an enumeration, or a 3-row 「层 | 关注点」 box diagram is a Markdown table
   (`Table:` caption after the table), not a figure.
-- Time-ordered interaction between components: one time axis, one row per component (CPU
-  scheduler above, GPU worker below), colour blocks per segment, cross-row calls as vertical
+- Timing-accurate interaction (overlap and durations matter, e.g. CPU scheduler vs GPU worker):
+  one time axis, one row per component, colour blocks per segment, cross-row calls as vertical
   arrows landing exactly on block boundaries, a loop-back arrow for 「下一步」, sub-steps as an
-  ordered list under the figure (never stacked inside the blocks). No UML sequence diagrams or
-  swimlanes.
+  ordered list under the figure (never stacked inside the blocks); no swimlanes. Message order
+  without timing → `sequenceDiagram` (above).
 - Brief for a diagram pass over a post: `tools/diagram-brief.md`.
 
 ## Converting or redrawing an existing figure

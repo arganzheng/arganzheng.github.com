@@ -13,28 +13,29 @@ date: 2026-09-14 08:00:00
 > - **第 1 部分：平台架构与资源层（01 ~ 06）**：需求清单与整体架构，然后是 GPU、切分、调度、RDMA 与存储。
 > - **第 2 部分：交付层与可观测（07 ~ 09）**：Serving、网关与 FinOps。
 
-本系列后面讲的 Kueue、Volcano、HAMi、KServe，都是在 Kubernetes 的几样原生概念上加东西：对象与控制器、Pod、工作负载、Service、调度、存储和权限。本文把这几样逐个讲清楚，每个概念配一张图和一个能在普通集群里跑的例子。
+本系列后面讲的 Kueue、Volcano、HAMi、KServe，都是在 Kubernetes 的几样原生概念上加东西：对象与控制器、Pod、工作负载、Pod 网络、Service、调度、存储和权限。本文把这几样逐个讲清楚，每个概念配一张图和一个能在普通集群里跑的例子。
 
-> **Kubernetes 怎样把一份 YAML 变成节点上运行的进程？[^q0] Pod 在跑，为什么不接流量？[^q1] 两个有编号的 Pod 为什么不一定同时启动？[^q2] 换一个 Pod，原来的数据还在吗？[^q3]**
+> **Kubernetes 怎样把一份 YAML 变成节点上运行的进程？[^q0] 两台节点上的 Pod，怎样直接用对方的 IP 通信？[^q1] Pod 在跑，为什么不接流量？[^q2] 两个有编号的 Pod 为什么不一定同时启动？[^q3] 换一个 Pod，原来的数据还在吗？[^q4]**
 
 示例使用 Kubernetes v1.37.0 的稳定 API。需要一个能运行普通 Linux 容器的集群，以及创建 Namespace（命名空间）、Deployment、Service、Job 和 PVC 的权限；不需要 GPU，也不需要集群额外安装网关或扩容组件。
 
 ## 一、总览
 
-本文按概念之间的依赖排序：先讲所有对象共有的结构和让对象生效的控制器，再讲最小的运行单位 Pod；然后是管理 Pod 的工作负载、给 Pod 引流量的 Service、决定 Pod 放在哪台节点的调度、Pod 用的存储；最后是身份权限和扩缩容。后一章只用到前面讲过的概念。
+本文按概念之间的依赖排序：先讲所有对象共有的结构和让对象生效的控制器，再讲最小的运行单位 Pod；然后是管理 Pod 的工作负载、Pod 的 IP 从哪来和包怎样走、给 Pod 引流量的 Service、决定 Pod 放在哪台节点的调度、Pod 用的存储；最后是身份权限和扩缩容。后一章只用到前面讲过的概念。
 
 | 章 | 概念 | 例子 |
 |---|---|---|
 | 二 | 控制面与节点组件<br/>对象的 metadata / spec / status<br/>控制器的调和 | `web` Deployment：删掉 Pod 后自动补回 |
 | 三 | Pod 的组成<br/>phase、conditions、容器状态<br/>三种 probe、重启与终止 | 两个容器共享网络和目录<br/>`web` Pod 从创建到 Ready |
 | 四 | Deployment 与 ReplicaSet<br/>Job 与 Indexed Job<br/>StatefulSet、DaemonSet | `web` 的三层对象<br/>两个编号的 `ranks` Job |
-| 五 | Service、EndpointSlice、DNS<br/>Headless Service<br/>Ingress、Gateway API | `web` 的稳定地址<br/>`ranks` 互相找到对方 |
-| 六 | requests / limits 与 allocatable<br/>nodeSelector、亲和性、污点<br/>优先级与抢占、ResourceQuota | 只让带容忍的 Pod 上 GPU 节点 |
-| 七 | emptyDir、hostPath<br/>PVC、PV、StorageClass、CSI | checkpoint 卷 |
-| 八 | Namespace、ServiceAccount、RBAC | 一个只能读 Pod 的身份 |
-| 九 | HPA、KEDA、Cluster Autoscaler | — |
-| 十 | 本文小结 | — |
-| 十一 | 自测 | 6 道题 |
+| 五 | 网络模型与三类地址<br/>CNI、veth、网桥与路由<br/>overlay 与直接路由<br/>NetworkPolicy、第二张网卡 | `web` Pod 拿到 IP 的过程<br/>跨节点的一个包 |
+| 六 | Service、EndpointSlice、DNS<br/>Headless Service<br/>Ingress、Gateway API | `web` 的稳定地址<br/>`ranks` 互相找到对方 |
+| 七 | requests / limits 与 allocatable<br/>nodeSelector、亲和性、污点<br/>优先级与抢占、ResourceQuota | 只让带容忍的 Pod 上 GPU 节点 |
+| 八 | emptyDir、hostPath<br/>PVC、PV、StorageClass、CSI | checkpoint 卷 |
+| 九 | Namespace、ServiceAccount、RBAC | 一个只能读 Pod 的身份 |
+| 十 | HPA、KEDA、Cluster Autoscaler | — |
+| 十一 | 本文小结 | — |
+| 十二 | 自测 | 7 道题 |
 
 Table: 本文的章节安排
 
@@ -74,6 +75,17 @@ flowchart TB
 - **组件之间不直接调用。**控制器、调度器、kubelet 都只和 API server 打交道：用 watch 订阅对象的变化，把决定写回对象。调度器不会通知 kubelet "去建这个 Pod"，它只把节点名写进 Pod；kubelet 看到写着自己名字的 Pod，自己接手。
 - **etcd 里的对象是唯一的事实。**组件重启后，从 API server 重新读一遍对象就能接着干，自己不保存要紧的状态。
 - **蓝色是控制面，绿色在每台节点上。**kubelet 每台节点一个，它不是 Pod，是节点上的系统进程；containerd 也是。
+
+这些组件实际跑在哪台机器上（运行视图）。以 kubeadm 部署的一个三节点集群为例，本文后面的例子都跑在这个集群上：
+
+![Kubernetes 组件的运行视图：以 kubeadm 部署的三节点集群为例](/img/in-post/kubernetes-native-baseline-components-runtime.svg)
+
+**说明**：
+
+- **控制面也是跑在节点上的 Pod。**kubeadm 把 kube-apiserver、etcd、kube-scheduler、kube-controller-manager 的清单放在 `cp-1` 的 `/etc/kubernetes/manifests/` 里，kubelet 直接按这些文件起 Pod，不经过调度器，这种 Pod 叫静态 Pod。`cp-1` 带污点，业务 Pod 不会被调度上来（污点见第七章）。生产集群一般有 3 台控制面节点，etcd 也是 3 份。托管集群（EKS、GKE 等）把控制面藏在云厂商那边，用户只看到工作节点。
+- **kubelet 和 containerd 不是 Pod。**它们是 systemd 管的系统进程，每台节点（包括 `cp-1`）都有：Pod 要靠它们才能跑起来，它们自己不能是 Pod。
+- **每台节点一份的组件用 DaemonSet 部署。**kube-proxy 和网络插件 flannel 每台节点一个 Pod（第四章、第五章）。集群 DNS（CoreDNS）是普通的 Deployment，这里两个副本分在 `node-1`、`node-2` 上。
+- **所有连接都指向 `cp-1` 的 6443 端口。**节点上的 kubelet、kube-proxy、flannel 都经 HTTPS 连 kube-apiserver；节点之间、节点和 etcd 之间没有控制连接。
 
 ### 2. 对象的三部分：metadata、spec、status
 
@@ -146,7 +158,8 @@ kubectl -n ai-basics get deployment web -o yaml
 - **metadata 是身份和关系。**`name` 加 `namespace` 在同一种对象里唯一；`uid` 由 API server 生成，删了再建同名对象，`uid` 也会变。`labels` 是给别的对象用 selector 挑选的标签，`ownerReferences` 记录"谁创建了我"，`finalizers` 让删除先等清理完成。
 - **spec 是期望，由用户写。**这里写的是"要 1 个副本，Pod 按这个模板建"。
 - **status 是实际，由控制器写。**`readyReplicas`、`conditions` 都是控制器观察后写回的。`status` 是单独的子资源，用户 `apply` 改 `spec` 时不会覆盖它。
-- **`generation` 和 `observedGeneration` 对照着看。**每改一次 `spec`，`metadata.generation` 加 1；控制器处理完这一版，把 `status.observedGeneration` 写成同一个数。两者不等，说明控制器还没看到最新的 spec。
+- **`generation` 是 spec 的版本号。**每改一次 `spec`，`metadata.generation` 加 1；只改 `status` 或 `labels` 不加。控制器处理完这一版，把 `status.observedGeneration` 写成同一个数。两者不等，说明控制器还没看到最新的 spec。
+- **`resourceVersion` 是整个对象的版本号。**对象每被写一次（包括控制器写 `status`）都会变，值来自 etcd。API server 用它做乐观锁：带着旧 `resourceVersion` 的更新会被拒绝，提示对象已被别人改过；watch 断线后也从这个值接着收变化。
 
 ### 3. 调和：控制器把实际推向期望
 
@@ -225,7 +238,8 @@ kubectl -n ai-basics exec pair -c writer -- wget -qO- http://localhost:8080/log.
 
 **说明**：
 
-- **沙箱先于容器。**kubelet 先让容器运行时建一个沙箱（持有网络命名空间和 IP），再把各个容器放进去。所以 Pod 的 IP 属于整个 Pod，不属于某个容器。
+- **沙箱先于容器。**沙箱（PodSandbox）是 kubelet 和容器运行时之间的接口 CRI 里的概念：Pod 级别的隔离环境，持有网络命名空间和 IP。kubelet 先调 `RunPodSandbox` 让运行时建沙箱，再把各个容器放进去。所以 Pod 的 IP 属于整个 Pod，不属于某个容器。
+- **沙箱具体是什么，由运行时决定。**containerd 配 runc 时，沙箱是一个 pause 容器（[containerd v2.3.5 默认的镜像](https://github.com/containerd/containerd/blob/v2.3.5/internal/cri/config/config.go)是 `registry.k8s.io/pause:3.10.2`）：它只做一件事，就是一直睡着、占住网络命名空间，业务容器重启时网络不受影响。Kata Containers 这类运行时把沙箱做成一台轻量虚拟机。沙箱建好时，运行时调用 CNI 插件给它配网卡，Pod 的 IP 就是这一步来的（[五、Pod 网络](#五pod-网络每个-pod-一个-ip)）。
 - **每个容器有自己的文件系统。**只有挂了同一个卷的目录才共享；`writer` 的 `/tmp` 和 `reader` 的 `/tmp` 互不相干。
 - **一个 Pod 只在一台节点上。**一个训练作业有 4 个节点，就至少要 4 个 Pod；一个 Pod 不能横跨两台机器。
 
@@ -293,7 +307,7 @@ startupProbe 成功之前，另外两种都不运行。加载模型要几分钟�
 - **② 调度**：调度器选中 `node-1`，把节点名写进 Pod（这一步叫绑定），`PodScheduled` 变为 True。调度器到此为止。
 - **③ 建沙箱**：`node-1` 上的 kubelet 看到写着自己名字的 Pod，让 containerd 建沙箱、配网络，Pod 有了 IP，`PodReadyToStartContainers` 变为 True。接着拉镜像、建容器，容器处于 `waiting: ContainerCreating`。
 - **④ 容器启动**：容器进入 running，phase 变为 Running；startupProbe 成功后，readinessProbe 开始跑，但 `/tmp/ready` 还没出现，`Ready` 仍为 False。
-- **⑤ 就绪**：5 秒后 readinessProbe 成功，`ContainersReady` 和 `Ready` 变为 True。EndpointSlice 把这个地址标成 ready，Service 开始转发流量（第五章）。
+- **⑤ 就绪**：5 秒后 readinessProbe 成功，`ContainersReady` 和 `Ready` 变为 True。EndpointSlice 把这个地址标成 ready，Service 开始转发流量（第六章）。
 
 后面讲调度器的文章说"Pod 还没绑定"，指的就是停在 ① 和 ② 之间；Kueue 让作业排队时，Pod 根本还没走到 ①。
 
@@ -314,6 +328,14 @@ startupProbe 成功之前，另外两种都不运行。加载模型要几分钟�
 
 直接建的 Pod 被删了、节点挂了，就没了。实际使用时由工作负载控制器按模板建 Pod，并在 Pod 消失时补上。
 
+![四种工作负载与 Pod 的关系：对象只是模板加规则，控制器按规则建出 Pod](/img/in-post/kubernetes-native-baseline-workloads.svg)
+
+**说明**：
+
+- **工作负载对象自己不运行。**Deployment、Job、StatefulSet、DaemonSet 都只是存在 etcd 里的一份 Pod 模板（`spec.template`）加一条规则：要几个、什么时候补、什么时候算完。
+- **调度和运行的单位始终是 Pod。**控制器按规则建出 Pod 之后，调度器给每个 Pod 选节点，kubelet 运行它；这两者不知道 Pod 是被哪种工作负载建出来的，只在 Pod 的 `ownerReferences` 里留着指回上层对象的记录。
+- **四种工作负载的区别全在控制器的规则里**：副本可不可以互换、退出后补不补、要不要固定名字和卷、每台节点几个。下面三节分别展开。
+
 ### 1. Deployment 与 ReplicaSet：长期运行的副本
 
 `web.yaml` 只写了一个 Deployment，集群里却有三层对象：
@@ -328,7 +350,7 @@ startupProbe 成功之前，另外两种都不运行。加载模型要几分钟�
 
 ### 2. Job 与 Indexed Job：跑完就结束的任务
 
-Deployment 的 Pod 退出后会被拉起来；训练、数据处理这类任务要的是"跑完、成功了就结束"，用 Job。把下面的清单保存为 `ranks.yaml`。同样的容器跑两次，每次打印一个编号。
+Deployment 的 Pod 退出后会被拉起来；训练、数据处理这类任务要的是"跑完、成功了就结束"，用 Job。Job 自己不运行、也不被调度：Job Controller 按 `spec.template` 建出 Pod，调度器给这些 Pod 选节点，kubelet 运行它们。把下面的清单保存为 `ranks.yaml`。同样的容器跑两次，每次打印一个编号。
 
 ```yaml title="ranks.yaml：两个编号的完成任务"
 apiVersion: batch/v1
@@ -352,8 +374,9 @@ spec:
           requests: {cpu: 50m, memory: 16Mi}
 ```
 
-```bash title="看每个编号的日志与完成状态"
+```bash title="看 Job 建出的 Pod、每个编号的日志与完成状态"
 kubectl apply -f ranks.yaml
+kubectl -n ai-basics get pods -l batch.kubernetes.io/job-name=ranks -o wide
 kubectl -n ai-basics wait --for=condition=Complete job/ranks --timeout=120s
 kubectl -n ai-basics logs -l batch.kubernetes.io/job-name=ranks --prefix
 kubectl -n ai-basics get job ranks -o jsonpath='{.status.completedIndexes}'
@@ -371,18 +394,19 @@ Table: Job 的主要字段
 
 **说明**：
 
+- **Job 建的是普通 Pod。**第一条命令列出 `ranks-0-…`、`ranks-1-…` 两个 Pod，和 `web` 的 Pod 没有区别：`ownerReferences` 指向 Job，`NODE` 列是调度器逐个选的节点。
 - **编号从哪来。**[Indexed Job](https://github.com/kubernetes/kubernetes/blob/v1.37.0/staging/src/k8s.io/api/batch/v1/types.go) 的每个 Pod 带注解 `batch.kubernetes.io/job-completion-index`，容器里是环境变量 `JOB_COMPLETION_INDEX`，Pod 名形如 `ranks-0-xxxxx`。分布式训练用它当 rank。
 - **Job Controller 按编号记账。**`status.completedIndexes` 里是成功过的编号，这里应为 `0,1`。某个编号失败了，就为这个编号重建 Pod，所以同一编号可能先后有几个 Pod，甚至短暂同时存在两个；写外部结果要防重复。
 - **`parallelism: 2` 不是预留两个位置。**Job Controller 一次建出两个 Pod，但调度器逐个给 Pod 选节点。集群只放得下一个时，`ranks-0` 先跑起来，`ranks-1` 一直 Pending。对一个两进程的分布式训练，先起来的那个会一直等对方。要两个一起上，需要成组调度，见[《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)。
 
 ### 3. StatefulSet 与 DaemonSet
 
-| 工作负载 | Pod 的身份 | Pod 结束后 | AI 平台里的典型用途 |
-|---|---|---|---|
-| Deployment | 名字随机，可互换 | 重启或补新的 | 推理服务、网关 |
-| Job | 可带编号（Indexed） | 成功就结束，失败按编号重试 | 训练、评测、数据处理 |
-| StatefulSet | 稳定序号 `worker-0`、`worker-1`，可各带一个独立 PVC | 用同一个名字和 PVC 重建 | 需要固定身份的长期服务，如存储、消息队列 |
-| DaemonSet | 每台选中的节点一个 | 在原节点上补回 | device plugin、监控 exporter 等节点代理 |
+| 工作负载 | 怎样建 Pod | Pod 的身份 | Pod 结束后 | AI 平台里的典型用途 |
+|---|---|---|---|---|
+| Deployment | 经 ReplicaSet 间接建 | 名字随机，可互换 | 重启或补新的 | 推理服务、网关 |
+| Job | Job Controller 直接建，可按编号 | 可带编号（Indexed） | 成功就结束，失败按编号重试 | 训练、评测、数据处理 |
+| StatefulSet | 按序号逐个建，同时建 PVC | 稳定序号 `worker-0`、`worker-1`，可各带一个独立 PVC | 用同一个名字和 PVC 重建 | 需要固定身份的长期服务，如存储、消息队列 |
+| DaemonSet | 每台选中的节点建一个 | 名字随机，和所在节点绑定 | 在原节点上补回 | device plugin、监控 exporter 等节点代理 |
 
 Table: 四种工作负载的对比
 
@@ -394,11 +418,258 @@ StatefulSet 维持的是长期运行的副本，不记录哪个编号"完成了"
 - Job 跑到成功次数够了就结束；Indexed Job 给每个 Pod 一个编号，但不保证这些 Pod 同时启动。
 - 长期服务用 Deployment，固定身份用 StatefulSet，每节点一个用 DaemonSet。
 
-## 五、Service：给一组 Pod 一个稳定地址
+## 五、Pod 网络：每个 Pod 一个 IP
+
+Pod 的 IP 从哪来、Pod 之间的包怎样走，是后面几乎所有网络话题的底子：Service 把虚拟 IP 改写成 Pod IP，NetworkPolicy 按 Pod 放行流量，[《RDMA 进容器》](/rdma-networking-in-containers.html)要给 Pod 再加一张网卡。本章用一个两节点集群上的 flannel v0.28.9（VXLAN 后端）做例子；换成 Calico、Cilium，设备的名字会变，分工不变。
+
+### 1. 网络模型：Kubernetes 只规定结果
+
+Kubernetes 对网络只提三条要求，自己一条也不实现：
+
+1. 每个 Pod 有一个在全集群唯一的 IP；
+2. 任意两个 Pod 之间直接用对方的 Pod IP 通信，中间不做地址转换（NAT）；
+3. 节点上的系统进程（如跑 probe 的 kubelet）能访问本节点的所有 Pod。
+
+做到这三条的是 CNI 插件（下一节），Kubernetes 只在对象里记下分到的地址。集群里因此有三类地址，不要混在一起：
+
+| 地址 | 例子 | 谁分配 | 记在哪 |
+|---|---|---|---|
+| 节点 IP | `node-1` 是 192.168.1.11，`node-2` 是 192.168.1.12 | 机房网络或云厂商的 VPC | Node 的 `status.addresses` |
+| Pod IP | 集群网段 10.244.0.0/16；`node-1` 分到 10.244.1.0/24，`web` Pod 是 10.244.1.7 | 开启 `--allocate-node-cidrs` 时，kube-controller-manager 按 `--cluster-cidr` 给每台节点切一段（默认 /24），CNI 插件在这一段里给 Pod 挑地址 | Node 的 `spec.podCIDR`，Pod 的 `status.podIPs` |
+| ClusterIP | 10.96.0.0/12 里的一个，如 10.96.120.15 | API server 按 `--service-cluster-ip-range` 分配（kubeadm 默认 10.96.0.0/12） | Service 的 `spec.clusterIP` |
+
+Table: 集群里的三类地址
+
+```bash title="看节点分到的 Pod 网段和 Pod 的 IP"
+kubectl get nodes -o wide
+kubectl get nodes -o custom-columns=NAME:.metadata.name,PODCIDR:.spec.podCIDR
+kubectl -n ai-basics get pods -o wide
+```
+
+**说明**：
+
+- **节点 IP 在物理网络上真实存在**，交换机和路由器认识它；Pod IP 只在集群内部有意义，物理网络默认不知道 10.244.1.0/24 在哪台机器上，所以跨节点要靠 CNI 插件想办法（第 4 节）。
+- **ClusterIP 不在任何网卡上**，只在节点的转发规则里出现，第六章讲。
+- **`spec.podCIDR` 不是所有插件都用。**flannel 直接用它；Calico、Cilium 等插件可以用自己的地址管理（IPAM）切段，这时以插件自己的记录为准。
+
+### 2. 一个 Pod 的网卡从哪来：沙箱与 CNI
+
+CNI（Container Network Interface，容器网络接口）是一份规范（[CNI v1.3.1 的 SPEC.md](https://github.com/containernetworking/cni/blob/v1.3.1/SPEC.md)），规定了插件长什么样、怎样被调用：
+
+- **插件是可执行文件**，放在节点的 `/opt/cni/bin/`；**配置是 JSON 文件**，放在 `/etc/cni/net.d/`。
+- **运行时用环境变量告诉插件做什么**：`CNI_COMMAND`（`ADD` / `DEL` / `CHECK` / `GC` / `VERSION`）、`CNI_NETNS`（对哪个网络命名空间做）、`CNI_IFNAME`（在里面建的网卡叫什么）；配置从标准输入传进去，插件把建好的网卡和 IP 以 JSON 写到标准输出。
+- **调用 CNI 的是容器运行时，不是 kubelet。**kubelet 只通过 CRI 说「建一个沙箱」。
+
+用 flannel 时，`web` Pod 在 `node-1` 上拿到网卡的过程：
+
+```mermaid
+%% 图：web Pod 在 node-1 上建沙箱时，containerd 调 CNI 插件拿到网卡和 IP
+sequenceDiagram
+    participant K as kubelet
+    participant C as containerd
+    participant F as flannel 插件
+    participant B as bridge 插件
+    participant H as host-local 插件
+    K->>C: RunPodSandbox（CRI）
+    C->>C: 建网络命名空间 /var/run/netns/cni-…
+    C->>F: ADD，CNI_NETNS=/var/run/netns/cni-…，CNI_IFNAME=eth0
+    F->>F: 读 /run/flannel/subnet.env，本节点网段 10.244.1.0/24
+    F->>B: 委托：type=bridge，ipam=host-local
+    B->>B: 建网桥 cni0、一对 veth，一端移进命名空间改名 eth0
+    B->>H: 在 10.244.1.0/24 里要一个地址
+    H-->>B: 10.244.1.7/24，记到 /var/lib/cni/networks/cbr0/
+    B-->>F: eth0、10.244.1.7、网关 10.244.1.1
+    F-->>C: 同上
+    C->>C: 在这个命名空间里起 pause 容器
+    C-->>K: 沙箱 ID
+    K->>C: PodSandboxStatus（CRI）
+    C-->>K: network.ip = 10.244.1.7
+    K->>K: 写 Pod 的 status.podIPs
+```
+
+**说明**：
+
+- **先有网络命名空间，再起 pause 容器。**[containerd v2.3.5 的 `RunPodSandbox`](https://github.com/containerd/containerd/blob/v2.3.5/internal/cri/server/sandbox_run.go) 先建命名空间、调 CNI，网络配好后才在里面启动 pause 容器；之后 Pod 的各个容器都加入这个命名空间，所以共用 eth0 和 IP。
+- **flannel 插件自己不建网卡。**它读 flanneld 写好的 `/run/flannel/subnet.env`（本节点网段、MTU），把配置改写后交给 bridge 插件；bridge 插件建网桥和 veth，再调 host-local 插件分地址（[flannel 的 CNI 插件](https://github.com/flannel-io/cni-plugin/blob/v1.9.1-flannel3/flannel_linux.go)）。这种一个插件调另一个的做法叫委托（delegate），CNI 规范允许。
+- **host-local 用文件记账。**每分出一个地址，就在 `/var/lib/cni/networks/<网络名>/` 下建一个以 IP 为名的文件，内容是容器 ID 和网卡名；Pod 删除时 containerd 调 `DEL`，文件随之删掉。
+- **containerd 只把 eth0 的地址报给 kubelet。**[containerd 只看名为 `eth0` 的网卡](https://github.com/containerd/containerd/blob/v2.3.5/internal/cri/server/sandbox_run.go)上的 IP，第一个作为 `network.ip`，其余（双栈时的 IPv6）作为 `additional_ips`；kubelet 把它们写进 `status.podIPs`。插件在 eth0 之外建的网卡，Kubernetes 看不到（第 6 节）。
+
+containerd 读哪个配置文件，也有规定：
+
+```json title="/etc/cni/net.d/10-flannel.conflist（flannel v0.28.9 的安装清单写入）"
+{
+  "name": "cbr0",
+  "cniVersion": "0.3.1",
+  "plugins": [
+    {
+      "type": "flannel",
+      "delegate": {
+        "hairpinMode": true,
+        "isDefaultGateway": true
+      }
+    },
+    {
+      "type": "portmap",
+      "capabilities": {
+        "portMappings": true
+      }
+    }
+  ]
+}
+```
+
+**说明**：
+
+- **只加载第一个文件。**containerd v2.3.5 默认的 `max_conf_num` 是 1：把 `/etc/cni/net.d/` 里的文件按名字排序，只用第一个。文件名前的数字就是用来排先后的。
+- **`plugins` 是一条链。**`ADD` 时按顺序调用：`flannel` 建网卡、分地址，`portmap` 再按 Pod 的 `hostPort` 写端口映射规则。
+- **`name` 是网络名。**host-local 的记账目录 `/var/lib/cni/networks/cbr0/` 就用这个名字。
+
+### 3. 一台节点上的网络设备
+
+CNI 插件跑完，`node-1` 上多出这些设备和路由表项：
+
+![node-1 上的网络设备：每个 Pod 一个网络命名空间，veth 接到网桥 cni0，路由表决定包去哪](/img/in-post/kubernetes-native-baseline-node-network.svg)
+
+**说明**：
+
+- **veth 是一对相连的虚拟网卡**，从一端进去的包从另一端出来。Pod 里的一端叫 eth0，节点上的一端叫 `veth…`，插在网桥 cni0 上。
+- **cni0 是节点上的一个虚拟交换机**，地址 10.244.1.1 是本节点所有 Pod 的默认网关。同一台节点上的 Pod 都插在它上面，彼此在同一个二层网络里。
+- **节点的路由表决定包往哪走**：本节点网段 10.244.1.0/24 交给 cni0；别的节点的网段交给 flannel.1，由它封装后从物理网卡发出去（下一节）。flanneld 从 API server watch 所有 Node 的 `spec.podCIDR`，每加入一台节点，就在其它节点上补一条路由和对应的转发表项。
+- **Pod 里看到的很简单**：一张 eth0、一个 IP，默认路由和去集群网段 10.244.0.0/16 的路由都指向 10.244.1.1。这两条路由是 flannel 插件交给 host-local 的配置里写的。
+
+```bash title="在 Pod 里看网卡和路由"
+kubectl -n ai-basics exec pair -c writer -- ip addr show eth0
+kubectl -n ai-basics exec pair -c writer -- ip route
+```
+
+```bash title="在 node-1 上看网桥、veth、路由和 flannel 的记录"
+ip addr show cni0
+bridge link show
+ip route
+ip -d link show flannel.1
+cat /run/flannel/subnet.env
+ls /var/lib/cni/networks/cbr0/
+```
+
+**说明**：
+
+- `bridge link show` 列出插在 cni0 上的 veth，本节点有几个 Pod（不含 `hostNetwork` 的）就有几个。
+- `ip -d link show flannel.1` 里能看到 `vxlan id 1` 和本机地址，`subnet.env` 里是本节点网段和 MTU。
+- 节点上的命令要登录节点执行；不方便登录时，可以用 `kubectl debug node/node-1 -it --image=busybox:1.37.0` 起一个共享节点网络的调试 Pod。
+
+### 4. 同节点与跨节点：一个包怎么走
+
+**同一台节点上**，`pair`（10.244.1.8）访问 `web`（10.244.1.7）：包从 `pair` 的 eth0 出来，经 veth 到 cni0，cni0 按 MAC 地址转给 `web` 的 veth，进入 `web` 的 eth0。不经过路由，也不出节点。
+
+**跨节点时**，`node-2` 上的 `client`（10.244.2.4）访问 `node-1` 上的 `web`（10.244.1.7），物理网络不认识 10.244.x.x，flannel 用 VXLAN 把整个包装进一个节点之间的 UDP 包里：
+
+![client 访问 web 的包跨节点走 VXLAN：在 node-2 上被封装，在 node-1 上解开，内层地址不变](/img/in-post/kubernetes-native-baseline-vxlan.svg)
+
+- **① 交给网关**：目的地址 10.244.1.7 不在 `client` 自己的网段里，包经 veth 交给网关 cni0（10.244.2.1）。
+- **② 查路由**：`node-2` 的路由表把 10.244.1.0/24 交给 flannel.1，下一跳 10.244.1.0。
+- **③ 封装**：flannel.1 查邻居表和转发表，得知 10.244.1.0 在 192.168.1.11 上，给整个包套上外层头，交给物理网卡 ens1f0。
+- **④ 物理网络**：交换机和路由器按外层地址把包送到 `node-1` 的 UDP 8472 端口。
+- **⑤ 解封装**：`node-1` 的内核把这个 UDP 包交给 flannel.1，去掉外层头，还原出原始包。
+- **⑥ 再查路由**：`node-1` 的路由表把 10.244.1.0/24 交给 cni0。
+- **⑦ 进 Pod**：cni0 经 veth 把包送进 `web` 的 eth0。
+
+**说明**：
+
+- **内层地址一路不变。**`web` 看到的源地址就是 10.244.2.4，这正是网络模型的第 2 条：Pod 之间不做 NAT。物理网络只看到外层的 192.168.1.12 → 192.168.1.11。
+- **封装有开销。**外层以太网头、IP 头、UDP 头、VXLAN 头一共 50 字节，物理网卡 MTU 是 1500 时，Pod 的 eth0 只能用 1450，flannel 把它写在 `subnet.env` 的 `FLANNEL_MTU` 里。每个包还要多一次封装和解封装的 CPU 开销。
+- **端口和 VNI。**flannel 的 VXLAN 默认 VNI 是 1，设备名因此叫 flannel.1；Linux 上默认用内核的 VXLAN 端口 8472/UDP（[flannel 的后端说明](https://github.com/flannel-io/flannel/blob/v0.28.9/Documentation/backends.md)）。节点之间的防火墙要放行它。
+
+不封装也可以，前提是物理网络能把 Pod 网段送到对的节点：
+
+| 方案 | 跨节点怎么走 | 要求 | 代价 |
+|---|---|---|---|
+| 方案一：overlay（flannel VXLAN、Calico 的 VXLAN / IPIP 模式） | 节点间用 UDP 或 IP 封装 | 节点之间三层可达就行 | 每包 50 字节左右的头部，MTU 变小，多一次封装 |
+| 方案二：直接路由（flannel host-gw、Calico BGP） | 每台节点的路由表里写「10.244.2.0/24 下一跳 192.168.1.12」 | host-gw 要求节点在同一个二层网络；BGP 要能和机房路由器互通 | 没有封装开销；依赖底层网络配合 |
+| 方案三：云 VPC 原生（如 AWS VPC CNI） | Pod 直接用 VPC 子网里的地址 | 在对应的云上 | 每台节点能放的 Pod 数受网卡和地址配额限制 |
+
+Table: 跨节点 Pod 通信的三种做法
+
+这三种做法解决的都是「Pod 的普通 TCP/IP 流量」。多机训练的梯度同步走的是 RDMA 网卡，不走这张 eth0，原因在第 6 节。
+
+### 5. 谁在用 Pod IP：Service、DNS、NetworkPolicy
+
+`status.podIPs` 里的地址是集群里其它机制的共同输入：
+
+- **Service**：EndpointSlice 里记的就是 Pod IP，节点上的转发规则把 ClusterIP 改写成它（第六章）。
+- **DNS**：Headless Service 的名字直接解析成 Pod IP（第六章 2 节）。
+- **NetworkPolicy**：按标签选中 Pod，规定谁能访问它；落到节点上，就是针对这些 Pod IP 的过滤规则。
+
+NetworkPolicy 默认没有：没有任何策略选中一个 Pod 时，所有流量都放行，不同命名空间之间也一样。下面的策略让 `web` 只接受同命名空间里带 `role: client` 标签的 Pod 访问 8080 端口：
+
+```yaml title="web-policy.yaml：只让 role=client 的 Pod 访问 web"
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: web-allow-client
+  namespace: ai-basics
+spec:
+  podSelector:
+    matchLabels: {app: web}
+  policyTypes: [Ingress]
+  ingress:
+  - from:
+    - podSelector:
+        matchLabels: {role: client}
+    ports:
+    - port: 8080
+```
+
+**说明**：
+
+- **策略由 CNI 插件执行，API server 只存对象。**[flannel 不执行 NetworkPolicy](https://github.com/flannel-io/flannel/blob/v0.28.9/README.md)：在纯 flannel 集群里建这个对象不会报错，但也不会生效。要用 NetworkPolicy，选 Calico、Cilium 这类实现了它的插件，或在 flannel 上叠加一个策略组件。
+- **`ports` 写的是 Pod 的端口 8080**，不是 Service 的 80：过滤发生在包被改写成 Pod IP 之后。
+
+还有一种 Pod 不走上面这一套：`spec.hostNetwork: true`。这种 Pod 没有自己的网络命名空间，containerd 不调 CNI，Pod 直接用节点的网卡，Pod IP 就是节点 IP。device plugin、监控 exporter、CNI 插件自己的 DaemonSet 常这样跑；代价是端口和节点上的其它进程共用，会冲突。
+
+### 6. 第二张网卡：CNI 允许，Kubernetes 不管
+
+CNI 规范本身允许一个容器有多张网卡：对同一个容器用不同的 `CNI_IFNAME` 调几次 `ADD` 就行。但到了 Kubernetes 这里，有两处只认一张：
+
+1. containerd 默认只加载 `/etc/cni/net.d/` 里的第一个配置，只建出 eth0；
+2. 上报给 kubelet 的只有 eth0 的地址，`status.podIPs`、Service、NetworkPolicy、DNS 都围着这一个地址转。
+
+多机训练偏偏需要第二张网卡：NCCL 要直接打开 RDMA 网卡的设备文件、在网卡上注册显存，跨机流量走 RDMA 网络而不是 overlay。常见做法是装 Multus（[Multus v4.3.1](https://github.com/k8snetworkplumbingwg/multus-cni/tree/v4.3.1)）：
+
+- Multus 把自己的配置写成 `/etc/cni/net.d/00-multus.conf`，文件名排在最前，containerd 调到的就是它；
+- 它先按原来的默认配置（这里是 flannel）建出 eth0，再读 Pod 的注解 `k8s.v1.cni.cncf.io/networks`，按里面列的网络定义（NetworkAttachmentDefinition 对象）调别的插件，建出 net1、net2……；
+- 每张网卡的结果写回 Pod 的注解 `k8s.v1.cni.cncf.io/network-status`。
+
+```yaml title="Pod 用注解要第二张网卡（片段）"
+metadata:
+  annotations:
+    k8s.v1.cni.cncf.io/networks: rdma-net
+```
+
+| 网卡 / 设备 | 谁建的 | 地址记在哪 | Service、NetworkPolicy、DNS 认不认 |
+|---|---|---|---|
+| eth0 | 默认 CNI 插件（flannel） | `status.podIPs` | 认 |
+| net1 | Multus 按注解调的插件（如 macvlan、SR-IOV） | 注解 `network-status` | 不认 |
+| `/dev/infiniband/uverbs*` | RDMA device plugin，不是 CNI | 不是网卡，没有地址 | 不相关 |
+
+Table: Pod 里的网卡与设备各由谁给
+
+**说明**：
+
+- **net1 只是给 Pod 加了一条数据通道。**Kubernetes 的服务发现和策略都不管它，训练进程要自己用 net1 的地址互相连接（NCCL 用环境变量选网卡）。
+- **RDMA 还要设备文件。**网卡之外，进程要打开 `/dev/infiniband/uverbs*` 才能用 RDMA，这些设备文件由 device plugin 在建容器时挂进来，和 CNI 无关。完整的配法见[《RDMA 进容器》](/rdma-networking-in-containers.html)。
+
+### 7. 小结
+
+- Kubernetes 只规定每个 Pod 一个 IP、Pod 之间不做 NAT；实现靠 CNI 插件。
+- 建沙箱时 containerd 调 CNI：建 veth、把一端放进 Pod 改名 eth0、从本节点网段分一个地址；kubelet 只拿到 eth0 的地址。
+- 同节点经网桥 cni0 直达；跨节点由 overlay 封装（VXLAN 每包多 50 字节）或靠直接路由。
+- Service、DNS、NetworkPolicy 都围着 eth0 的地址转；第二张网卡要靠 Multus，Kubernetes 不管它。
+
+## 六、Service：给一组 Pod 一个稳定地址
 
 ### 1. Service、EndpointSlice 与 DNS
 
-Pod 会被替换，IP 也跟着变。Service 给一组 Pod 一个不变的名字和虚拟 IP（ClusterIP）。`web.yaml` 里的 Service 用 selector `app: web` 选中 Pod：
+Pod 会被替换，IP 也跟着变。Service 给一组 Pod 一个不变的名字和一个虚拟 IP（VIP，virtual IP）。这个 VIP 写在 `spec.clusterIP` 字段里，Kubernetes 里就叫它 ClusterIP；之所以叫「虚拟」，是因为没有哪张网卡配着这个地址，发往它的包在节点上被改写成某个 Pod 的 IP。`web.yaml` 里的 Service 用 selector `app: web` 选中 Pod：
 
 ```bash title="看 Service 的虚拟 IP 和后端"
 kubectl -n ai-basics get service web
@@ -432,6 +703,33 @@ flowchart TB
 **说明**：
 
 - **蓝色维护后端列表，绿色是一次请求。**图里 ① ② 是 client 发出请求的两步。
+
+再看 `node-2` 上的 `client` 访问 `http://web` 时，这些规则在哪台节点上生效（运行视图）：
+
+![client 访问 http://web 的运行视图：DNS 查询和连接都在 client 所在的 node-2 上被改写](/img/in-post/kubernetes-native-baseline-service-runtime.svg)
+
+一次请求按时间顺序经过这几步：
+
+```mermaid
+%% 图：client 访问 http://web 的一次请求
+sequenceDiagram
+    participant C as client（node-2）
+    participant R as node-2 的 iptables 规则
+    participant D as coredns（node-1）
+    participant W as web Pod（node-1）
+    C->>R: ① 查 web.ai-basics.svc.cluster.local，发往 10.96.0.10:53
+    R->>D: ② DNAT 成 10.244.1.3:53
+    D-->>C: A 记录 10.96.120.15
+    C->>R: ③ 连 10.96.120.15:80
+    R->>W: ④ DNAT 成 10.244.1.7:8080，经 Pod 网络跨节点
+    W-->>C: HTTP 200，回包经同一条连接改回源地址
+```
+
+**说明**：
+
+- **ClusterIP 也是 Service 的默认类型。**`type` 不写就是 `ClusterIP`，只在集群内可达；`NodePort` 在此之上让每台节点再开一个端口，`LoadBalancer` 再要一个外部 IP（第 3 节）。
+- **改写发生在发包的那台节点上。**`client` 的包还没离开 `node-2`，就被 `node-2` 的规则把目的地址改成了某个 Pod IP；之后就是普通的 Pod 到 Pod，走第五章的 Pod 网络。每台节点的 kube-proxy 都在本节点写一份同样的规则。
+- **DNS 本身也是一个 Service。**`10.96.0.10` 是 kube-system 里 `kube-dns` Service 的 ClusterIP（kubeadm 取 Service 网段的第 10 个地址），背后是两个 coredns Pod；kubelet 把它写进每个 Pod 的 `/etc/resolv.conf`。
 - **Service 不创建 Pod，也不转发包。**它只是一个对象。EndpointSlice Controller 按它的 selector 维护 EndpointSlice，kube-proxy（或集群的替代实现）把 EndpointSlice 翻成节点上的转发规则。
 - **只有 Ready 的后端接流量。**Pod 的 `Ready` 是 False 时，EndpointSlice 里它的 `ready` 也是 false，转发规则不选它。第三章的 ⑤ 就是这一步。
 - **同命名空间用短名。**`http://web` 能用，是因为 Pod 的 DNS 搜索域里有 `ai-basics.svc.cluster.local`；跨命名空间写 `web.ai-basics`。
@@ -480,7 +778,7 @@ Table: 从集群外访问 Service 的三种方式
 - Headless Service 加 `subdomain` 给每个 Pod 一个固定的 DNS 名字，用于进程互相发现。
 - 集群外的流量经 Ingress 或 Gateway API，再到 Service。
 
-## 六、调度：Pod 放到哪台节点
+## 七、调度：Pod 放到哪台节点
 
 ### 1. requests、limits 与节点的 allocatable
 
@@ -561,7 +859,7 @@ Table: 一个 Pod 从创建到调度要过的四关
 - 标签选节点，污点挡住无关 Pod，容忍只是放行。
 - ResourceQuota 管命名空间的总量，在创建时检查，不预留节点。
 
-## 七、存储：换一个 Pod，数据还在不在
+## 八、存储：换一个 Pod，数据还在不在
 
 ### 1. 三类卷
 
@@ -591,7 +889,9 @@ spec:
   # storageClassName 不写，用集群的默认 StorageClass
 ```
 
-Pod 在 `volumes` 里写 `persistentVolumeClaim: {claimName: ckpt}`，再在容器里挂到某个目录。
+Pod 在 `volumes` 里写 `persistentVolumeClaim: {claimName: ckpt}`，再在容器里挂到某个目录；下面用一个叫 `trainer` 的 Pod，挂到 `/ckpt`。
+
+以云上的块存储（AWS EBS 的 CSI 驱动 `ebs.csi.aws.com`）为例，`trainer` Pod 用 `ckpt` 时经过这些对象：
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
@@ -611,9 +911,22 @@ flowchart TB
     PV <-->|"绑定"| PVC
 ```
 
+这些对象背后，CSI 驱动分成两部分跑在不同的地方，云盘一层层挂进容器（运行视图）：
+
+![PVC ckpt 的运行视图：CSI 驱动的控制器部分和节点部分各跑在哪，云盘怎样一层层挂进容器](/img/in-post/kubernetes-native-baseline-storage-runtime.svg)
+
+- **① 建盘**：external-provisioner 看到 `ckpt` 还没绑定，按 StorageClass 找到驱动，调 `CreateVolume` 在云上建一块 10Gi 的盘，再建出 PV `pvc-3f1a…`。
+- **② 绑定**：PV 控制器把 `ckpt` 和 `pvc-3f1a…` 绑在一起；调度器把 `trainer` 放到 `node-1`。
+- **③ 挂盘到节点**：kube-controller-manager 建一个 VolumeAttachment 对象，external-attacher 看到后调 `ControllerPublishVolume`，云盘挂到 `node-1`，出现块设备 `/dev/nvme1n1`。
+- **④ 挂到节点目录**：`node-1` 的 kubelet 经 `csi.sock` 调 `NodeStageVolume`，驱动把块设备格式化（如果是新盘）并挂到这块盘专用的 `globalmount` 目录。
+- **⑤ 挂到 Pod 目录**：kubelet 再调 `NodePublishVolume`，把 `globalmount` 绑定挂载到这个 Pod 的卷目录。
+- **⑥ 挂进容器**：containerd 建容器时，把 Pod 的卷目录挂成容器里的 `/ckpt`。
+
 **说明**：
 
 - **PVC 是申请，PV 是实物。**用户只写 PVC；StorageClass 说明找哪个 CSI 驱动去后端建卷，建好后出现一个 PV 并和 PVC 绑定。
+- **`storageClassName` 不写会被补上。**准入插件 DefaultStorageClass 把集群默认的 StorageClass（这里是 `standard`）填进 PVC。
+- **建盘也可以等调度之后。**StorageClass 的 `volumeBindingMode` 默认是 `Immediate`，按上面的顺序先建盘；块存储常设成 `WaitForFirstConsumer`，等 Pod 选好节点再在同一个可用区建盘，① 就排到调度之后。
 - **访问模式决定能不能多 Pod 共用。**`ReadWriteOnce` 只能被一台节点挂载读写；多台节点上的训练进程同时读一个数据集，要 `ReadOnlyMany` 或 `ReadWriteMany`，这取决于后端支不支持。
 - **删 PVC 后数据去留看 `reclaimPolicy`。**`Delete` 连后端的卷一起删，`Retain` 保留 PV 和数据，等管理员处理。
 
@@ -625,7 +938,7 @@ checkpoint 写入带宽、权重分发这些问题在[《存储与 checkpoint I/
 - PVC 是申请，StorageClass 指定 CSI 驱动，驱动建出 PV 并绑定。
 - 能否多节点同时挂载、删 PVC 后数据是否保留，看访问模式和 `reclaimPolicy`。
 
-## 八、身份与权限：Namespace、ServiceAccount 与 RBAC
+## 九、身份与权限：Namespace、ServiceAccount 与 RBAC
 
 Namespace 给对象名字划范围、给配额划范围，但不隔离网络：不同命名空间的 Pod 默认可以互相访问，要隔离得另配 NetworkPolicy。
 
@@ -687,7 +1000,7 @@ flowchart LR
 - **Role 限一个命名空间，ClusterRole 管全集群。**控制器要读所有命名空间的 Pod，就用 ClusterRole 加 ClusterRoleBinding。
 - **先分清是哪个身份没权限。**用户 `kubectl apply` 被拒和 Pod 里的进程读不到 API 是两个身份；报错里的 `User "system:serviceaccount:…"` 说明是后者。
 
-## 九、扩缩容：HPA、KEDA 与 Cluster Autoscaler
+## 十、扩缩容：HPA、KEDA 与 Cluster Autoscaler
 
 扩容分两层：先决定要几个 Pod，再看节点够不够放这些 Pod。
 
@@ -716,9 +1029,9 @@ Table: 三个扩缩容组件的分工
 
 推理服务按排队请求数扩容、GPU 节点扩容慢这些问题，在[《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html)展开。
 
-实验结束，确认没有往 `ai-basics` 放入其他对象后，运行 `kubectl delete namespace ai-basics`；第六章打过的节点标签和污点用 `kubectl label node <节点名> accelerator-` 和 `kubectl taint node <节点名> dedicated-` 去掉。
+实验结束，确认没有往 `ai-basics` 放入其他对象后，运行 `kubectl delete namespace ai-basics`；第七章打过的节点标签和污点用 `kubectl label node <节点名> accelerator-` 和 `kubectl taint node <节点名> dedicated-` 去掉。
 
-## 十、本文小结
+## 十一、本文小结
 
 - **对象与控制器**
   - 组件只和 API server 通信；对象分 metadata、spec、status。
@@ -728,6 +1041,9 @@ Table: 三个扩缩容组件的分工
   - 生命周期：写入 → 绑定节点 → 建沙箱和容器 → probe 通过后 Ready。
 - **工作负载**
   - Deployment → ReplicaSet → Pod；Job 跑完结束，Indexed Job 带编号；StatefulSet 固定身份；DaemonSet 每节点一个。
+- **Pod 网络**
+  - 每个 Pod 一个 IP、Pod 之间不做 NAT；建沙箱时 containerd 调 CNI 插件建 veth、分地址。
+  - 同节点经网桥直达，跨节点靠 overlay 封装或直接路由；Kubernetes 只认 eth0 的地址，第二张网卡靠 Multus。
 - **Service**
   - selector 选 Pod，EndpointSlice 记录 ready 的后端；Headless Service 给每个 Pod 一个 DNS 名字。
 - **调度**
@@ -735,7 +1051,7 @@ Table: 三个扩缩容组件的分工
 - **存储、权限、扩缩容**
   - `emptyDir` 跟 Pod、`hostPath` 跟节点、PVC 跟后端；ServiceAccount + RBAC 授权；HPA / KEDA 管副本，Cluster Autoscaler 管节点。
 
-## 十一、自测
+## 十二、自测
 
 1. 用户改了 Deployment 的镜像，`metadata.generation` 已经变成 5，`status.observedGeneration` 还是 4，说明什么？
 
@@ -777,7 +1093,15 @@ Table: 三个扩缩容组件的分工
 
    </details>
 
-6. checkpoint 存在 `emptyDir`，容器重启和 Pod 被替换有何区别？
+6. 两个训练 Pod 在不同节点上，用对方的 Pod IP 通信很慢，`ip addr` 看到 eth0 的 MTU 是 1450。最可能的原因是什么？
+
+   <details markdown="1"><summary>答案</summary>
+
+   集群用的是 overlay（如 flannel VXLAN）：跨节点的包被封装进节点之间的 UDP 包，每包多 50 字节头部，还要多一次封装和解封装。大流量的训练通信应走 RDMA 网卡（第二张网卡），不走 eth0。
+
+   </details>
+
+7. checkpoint 存在 `emptyDir`，容器重启和 Pod 被替换有何区别？
 
    <details markdown="1"><summary>答案</summary>
 
@@ -786,6 +1110,7 @@ Table: 三个扩缩容组件的分工
    </details>
 
 [^q0]: `kubectl apply` 把对象写进 API server（存在 etcd）；Deployment Controller 建 ReplicaSet，ReplicaSet Controller 按模板建 Pod；调度器给 Pod 选节点并写入 `spec.nodeName`；那台节点的 kubelet 看到后让 containerd 建沙箱和容器，再把状态写回 Pod。每一步都是一个组件 watch 对象、做决定、写回对象。详见[第二章](#二对象与控制器kubernetes-怎样工作)和[第三章](#三pod最小的运行单位)。
-[^q1]: Running 只说明容器已创建且在运行。Service 只把流量给 `Ready` 的 Pod，`Ready` 要求所有容器的 readinessProbe 通过；EndpointSlice 里该地址的 `ready` 跟随它变化。详见[第三章](#三pod最小的运行单位)和[第五章](#五service给一组-pod-一个稳定地址)。
-[^q2]: Indexed Job 只给每个 Pod 一个编号，Job Controller 按 `parallelism` 一次建出这些 Pod；调度器逐个给 Pod 选节点，不为整个 Job 同时预留位置，放不下的那个就 Pending。详见[第四章](#四工作负载谁来创建和替换-pod)和[第六章](#六调度pod-放到哪台节点)。
-[^q3]: 看卷的类型：`emptyDir` 随 Pod 消失；`hostPath` 只在新 Pod 落到同一台节点时读得到；PVC 可以被新 Pod 重新挂上，但还要满足访问模式，删 PVC 后数据是否保留看 `reclaimPolicy`。详见[第七章](#七存储换一个-pod数据还在不在)。
+[^q1]: Kubernetes 只要求每个 Pod 一个集群内唯一的 IP、Pod 之间不做 NAT，实现交给 CNI 插件。建沙箱时 containerd 调 CNI：建一对 veth，一端放进 Pod 改名 eth0，从本节点网段分一个地址。同节点的包经网桥 cni0 直达；跨节点时，flannel 的 VXLAN 后端把整个包封装进节点 IP 之间的 UDP 包（端口 8472），对端解开后内层地址不变；直接路由方案则在路由表里把对方网段指向对方节点。详见[第五章](#五pod-网络每个-pod-一个-ip)。
+[^q2]: Running 只说明容器已创建且在运行。Service 只把流量给 `Ready` 的 Pod，`Ready` 要求所有容器的 readinessProbe 通过；EndpointSlice 里该地址的 `ready` 跟随它变化。详见[第三章](#三pod最小的运行单位)和[第五章](#六service给一组-pod-一个稳定地址)。
+[^q3]: Indexed Job 只给每个 Pod 一个编号，Job Controller 按 `parallelism` 一次建出这些 Pod；调度器逐个给 Pod 选节点，不为整个 Job 同时预留位置，放不下的那个就 Pending。详见[第四章](#四工作负载谁来创建和替换-pod)和[第六章](#七调度pod-放到哪台节点)。
+[^q4]: 看卷的类型：`emptyDir` 随 Pod 消失；`hostPath` 只在新 Pod 落到同一台节点时读得到；PVC 可以被新 Pod 重新挂上，但还要满足访问模式，删 PVC 后数据是否保留看 `reclaimPolicy`。详见[第七章](#八存储换一个-pod数据还在不在)。
