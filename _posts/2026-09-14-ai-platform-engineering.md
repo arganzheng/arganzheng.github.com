@@ -254,7 +254,7 @@ Table: 各篇的主要对象，按寿命从长到短
 
 #### （00·中）Kubernetes 扩展机制全景：顺着一个 Pod 从提交到运行逐站拆解
 
-[《Kubernetes 扩展机制全景》](/kubernetes-extension-points-panorama-pod-stop-by-stop.html)先用一张全景图把扩展点画在一个 Pod 从提交到运行走的路上，分成新对象 + 控制器、插件 / 钩子、对象上的字段、节点代理的部署方式四类；再讲这条路上的五个组件，然后从 API server 到节点逐站讲扩展点。后面各篇反复出现的 CRD、Operator、准入 webhook、调度器插件、device plugin、DRA、CRI、CDI、CNI、CSI、DaemonSet，都挂在这些点上。
+[《Kubernetes 扩展机制全景》](/kubernetes-extension-points-panorama-pod-stop-by-stop.html)先用一张全景图把扩展点画在一个 Pod 从提交到运行走的路上，接入方式分自定义资源（CRD + 控制器）、插件 / 钩子、控制字段三类，节点侧插件另由 DaemonSet 部署；再讲这条路上的五个组件，然后从 API server 到节点逐站讲扩展点。后面各篇反复出现的 CRD、Operator、准入 webhook、调度器插件、device plugin、DRA、CRI、CDI、CNI、CSI、DaemonSet，都挂在这些点上。
 
 这一篇会讨论：
 

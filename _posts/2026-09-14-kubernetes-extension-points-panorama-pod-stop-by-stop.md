@@ -25,12 +25,12 @@ comments_path: /kubernetes-extension-points-controllers-scheduler-kubelet.html
 
 ![扩展点全景图：基础路径上每一站挂着哪些扩展点](/img/in-post/kubernetes-extension-points-panorama.svg)
 
-**扩展点分四类**（图中的四种颜色）：
+扩展组件接入 Kubernetes 的方式分三类，节点侧插件怎样装上节点另算一类（图中的四种颜色）：
 
-- **新对象 + 控制器**（蓝）：用 CRD 让 kube-apiserver 认识一种新对象，再跑一个控制器把它翻成原生对象。Trainer 的 `TrainJob`、Kueue 的 `Workload` 都是这样来的。
-- **插件 / 钩子**（橙）：某一站的组件在固定的位置调用外部程序。kube-apiserver 调准入 webhook，kube-scheduler 调插件，kubelet 调 device plugin 和 CSI 驱动，containerd 调 CNI 插件。
-- **字段**（绿）：不改任何组件，只在作业、Pod 或节点上写一个字段，让某一站停下、换人处理或多做一件事，例如 `suspend`、`schedulingGates`、`schedulerName`。
-- **节点代理的部署方式**（灰）：节点侧的插件本身也要装到每台节点上，靠的是 DaemonSet，再加上节点标签和污点。
+- **自定义资源**（蓝）：用 CRD 让 kube-apiserver 认识一种新对象，再跑一个控制器把它翻成原生对象。Trainer 的 `TrainJob`、Kueue 的 `Workload` 都是这样来的。
+- **插件 / 钩子**（橙）：某一站的组件在固定位置调用外部程序，或读外部提供的规则和声明。kube-apiserver 调准入 webhook、求值 CEL 准入策略；kube-scheduler 调插件；kubelet 调 device plugin、DRA 驱动和 CSI 驱动；containerd 调 CNI 插件、读 CDI 声明文件。
+- **控制字段**（绿）：Kubernetes 自带的字段或注解，本身不是接口。扩展组件不改 Kubernetes 的组件，只在作业、Pod 或节点上写一个字段，让某一站停下、换人处理或多做一件事，例如 `suspend`、`schedulingGates`、`schedulerName`。
+- **节点侧的部署方式**（灰）：不是一种扩展机制，而是前面那些节点侧插件怎样装到每台节点上：DaemonSet 加节点标签和污点。
 
 `llama-sft` 从提交到容器跑起来，依次用到图中标号的扩展点：
 
@@ -46,13 +46,13 @@ comments_path: /kubernetes-extension-points-controllers-scheduler-kubelet.html
 | 章 | 全景图上的位置 | 讲哪些扩展点 | `llama-sft` 在这一站 |
 |---|---|---|---|
 | 二 | 左列：基础路径 | 五个组件各自 watch 什么、写什么<br/>绑定（Binding） | 一个 Pod 从 Job 到容器 |
-| 三 | kube-apiserver、控制器 | CRD<br/>Controller（informer、工作队列、Reconcile）<br/>Operator 模式 | ❷❸❺ `TrainJob` 一层层变成 JobSet、Job、Pod |
+| 三 | kube-apiserver、控制器 | CRD<br/>控制器（informer、工作队列、Reconcile）<br/>Operator 模式 | ❷❸❺ `TrainJob` 一层层变成 JobSet、Job、Pod |
 | 四 | kube-apiserver | 准入链<br/>mutating / validating webhook<br/>CEL 准入策略 | ❷ Kueue 在存进 etcd 之前把它挂起 |
 | 五 | 控制器、kube-scheduler | 调度前排队（`suspend`、调度门）<br/>调度框架的插件<br/>第二调度器（`schedulerName`） | ❹❻ 排队、放行，4 个 Pod 选节点 |
 | 六 | kubelet | 扩展资源<br/>device plugin<br/>DRA | ❻❼ 调度器怎么数出每台节点有 8 张卡，又是哪 8 张 |
 | 七 | kubelet → containerd | CRI、RuntimeClass、CDI<br/>CNI、CSI | ❼ 卷、RDMA 网卡和 8 张卡怎样进容器 |
 | 八 | 每台节点 | DaemonSet<br/>节点标签与污点 | ❽ 新加的 GPU 节点怎样装齐代理 |
-| 九 | 回顾 | 对象交接<br/>扩展点总表、字段总表<br/>什么时候不该自己写扩展 | 全程回顾 |
+| 九 | 回顾 | 对象交接<br/>扩展点总表、控制字段总表<br/>什么时候不该自己写扩展 | 全程回顾 |
 | 十 | 本文小结 | — | — |
 | 十一 | 自测 | 7 道题 | — |
 
@@ -194,11 +194,11 @@ status:
 - 调度器通过 Binding 写入 `nodeName`；kube-apiserver 检查调度门和 `nodeName`，原子地完成绑定，`nodeName` 之后不能再改。
 - 这是不挂任何扩展时的路。后面六章沿着它逐站往上挂东西：第三、四章在 kube-apiserver 和控制器，第五章在 kube-scheduler，第六、七章在 kubelet 和 containerd，第八章讲节点侧的插件怎样装到每台节点上。
 
-## 三、API 扩展：CRD、Controller 与 Operator
+## 三、自定义资源：CRD、控制器与 Operator 模式
 
 ![全景图中第三章的位置：kube-apiserver 上的 CRD，控制器这一站的自定义控制器](/img/in-post/kubernetes-extension-points-panorama-ch3.svg)
 
-本章讲全景图里蓝色的那一类：用 CRD 让 kube-apiserver 认识新对象，再用一个控制器把它翻成原生对象。`llama-sft` 走到这里是 ❷❸❺：kube-apiserver 按 CRD 收下 `TrainJob`，Trainer 的控制器把它翻成 JobSet，JobSet 和 Job 两个控制器再接力建出 Pod。
+本章讲全景图里蓝色的那一类，自定义资源：用 CRD 让 kube-apiserver 认识新对象，再用一个控制器把它翻成原生对象。`llama-sft` 走到这里是 ❷❸❺：kube-apiserver 按 CRD 收下 `TrainJob`，Trainer 的控制器把它翻成 JobSet，JobSet 和 Job 两个控制器再接力建出 Pod。
 
 ### 1. 用 Indexed Job 跑 torchrun 要自己写多少东西
 
@@ -269,7 +269,7 @@ env:
 想让用户只写"用哪个模板、几个节点、每节点几张卡"，就需要一种新的对象类型。新增一种对象，需要两样东西：
 
 1. **让 API server 认识它**：能存、能校验、`kubectl get` 能列出来。CRD（CustomResourceDefinition，自定义资源定义）做这一样；
-2. **让某个程序看到它就去干活**：Controller 做这一样。它不停比对对象里写的期望和集群的实际状态，差什么补什么。
+2. **让某个程序看到它就去干活**：控制器（controller）做这一样。它不停比对对象里写的期望和集群的实际状态，差什么补什么。
 
 ### 2. CRD：让 API server 认识 TrainJob
 
@@ -344,7 +344,7 @@ Table: 同一个 llama-sft：只用原生对象与用 TrainJob
 3. `kubectl get trainjobs` 能看到它，`kubectl describe` 能看字段；
 4. 没有 JobSet，没有 Job，没有 Pod。
 
-**说明**：API server 对 CRD 只做存和校验。`TrainJob` 里写的"4 个节点、每节点 8 卡"是期望，要有一个程序把它变成 Pod，这就是 Controller。
+**说明**：API server 对 CRD 只做存和校验。`TrainJob` 里写的"4 个节点、每节点 8 卡"是期望，要有一个程序把它变成 Pod，这就是控制器。
 
 **CRD 在第二章那条路上的位置。**提交 `TrainJob` 走的是第二章 kube-apiserver 那一站：认证、鉴权、准入、schema 校验、写 etcd，五步一步不少，只是 URL 换成了 `/apis/trainer.kubeflow.org/v1alpha1/namespaces/default/trainjobs`。CRD 不是一个组件，不发任何请求；它提供的是这个 URL 和第 4 步用的 schema。
 
@@ -359,7 +359,7 @@ Table: 内置的 Job 与 CRD 定义的 TrainJob：谁定义、谁存、谁往下
 
 CRD 加控制器，就是让一种新对象得到和内置对象一样的待遇：kube-apiserver 替它存和校验，一个控制器替它干活。
 
-### 3. Controller：比对期望与实际，差什么补什么
+### 3. 控制器：比对期望与实际，差什么补什么
 
 Trainer 的控制器是一个常驻进程（`kubeflow-system` 命名空间里的一个 Deployment），里面跑着若干控制循环。它不直接从 etcd 读数据，而是在本地维护一份对象的缓存，再用一个只存键的工作队列决定下一个处理谁：
 
@@ -378,7 +378,7 @@ Trainer 的控制器是一个常驻进程（`kubeflow-system` 命名空间里的
 - **Reconcile 读的是当前全貌，不是事件。**它不关心"刚才改了哪个字段"，只比较"spec 要什么"和"集群里有什么"。这叫水平触发（level-triggered）：漏掉一个事件也没关系，下一次 Reconcile 会补上；控制器重启后把所有对象过一遍，也能接着干。
 - **写操作都发给 API server。**创建 JobSet、更新 status 都走 API server，和第二章的 Job Controller 一样。
 
-Deployment、Job、DaemonSet 的 Controller 打包在 kube-controller-manager 里，用的是同一套机制；Trainer、JobSet、Kueue 的控制器只是装在别的进程里。
+Deployment、Job、DaemonSet 的控制器打包在 kube-controller-manager 里，用的是同一套机制；Trainer、JobSet、Kueue 的控制器只是装在别的进程里。
 
 ### 4. 从 TrainJob 到 Pod：三个控制器接力
 
@@ -464,9 +464,9 @@ func (r *TrainJobReconciler) reconcileObjects(
 4. [用 Server-Side Apply 提交](#tj-apply)：不管 JobSet 已经存在还是第一次建，都是"把它改成这个样子"，所以 Reconcile 跑多少次结果都一样；挂起时（第四章）JobSet 也带着 `suspend: true`，不会往下建 Pod；
 5. [从 JobSet 的状态算出 `TrainJob` 的状态](#tj-status)，[有变化才写回 `status` 子资源](#tj-patch)。
 
-这就是 Operator 模式：**把某个领域里人工要做的操作，写成一个 Controller 的调和逻辑。**手写 Indexed Job 时，`team-a` 要自己算 `PET_MASTER_ADDR`、自己保证三处节点数一致、自己看 4 个 Pod 判断作业成没成功；Trainer 把这些都写进了 runtime 插件和 Reconcile，用户只描述"要什么"。判断一个组件是不是 Operator，看它有没有这样一个调和领域对象的控制器，和名字里带不带 Operator 无关。
+这就是 Operator 模式：**把某个领域里人工要做的操作，写成一个控制器的调和逻辑。**手写 Indexed Job 时，`team-a` 要自己算 `PET_MASTER_ADDR`、自己保证三处节点数一致、自己看 4 个 Pod 判断作业成没成功；Trainer 把这些都写进了 runtime 插件和 Reconcile，用户只描述"要什么"。判断一个组件是不是 Operator，看它有没有这样一个调和领域对象的控制器，和名字里带不带 Operator 无关。
 
-本系列里的其他 Operator 都是同一个形状：一个 CRD 描述期望，一个 Controller 把期望翻成原生对象或节点上的动作。表中第二列都是对象类型（kind），每一个都由一个 CRD 定义；CRD 的名字是"复数小写 + API 组"，例如 `ClusterPolicy` 的 CRD 叫 `clusterpolicies.nvidia.com`。
+本系列里的其他 Operator 都是同一个形状：一个 CRD 描述期望，一个控制器把期望翻成原生对象或节点上的动作。表中第二列都是对象类型（kind），每一个都由一个 CRD 定义；CRD 的名字是"复数小写 + API 组"，例如 `ClusterPolicy` 的 CRD 叫 `clusterpolicies.nvidia.com`。
 
 | Operator | CRD 定义的对象 | 控制器做什么 | 在哪篇展开 |
 |---|---|---|---|
@@ -481,8 +481,8 @@ Table: 本系列用到的 Operator
 ### 6. 小结
 
 - CRD 让 API server 多认识一种对象，只负责存和校验；只装 CRD，`TrainJob` 会一直躺在 etcd 里。
-- Controller 用 informer 缓存和只存键的工作队列驱动 Reconcile，把实际推向期望；`llama-sft` 经 Trainer、JobSet、Job 三个控制器，一层层变成 4 个 Pod，`ownerReferences` 把各层串起来。
-- 把领域知识（`torchrun` 的参数怎么填、作业怎样算成功）写进 Controller 的调和逻辑，就是 Operator 模式。
+- 控制器用 informer 缓存和只存键的工作队列驱动 Reconcile，把实际推向期望；`llama-sft` 经 Trainer、JobSet、Job 三个控制器，一层层变成 4 个 Pod，`ownerReferences` 把各层串起来。
+- 把领域知识（`torchrun` 的参数怎么填、作业怎样算成功）写进控制器的调和逻辑，就是 Operator 模式。
 
 ## 四、准入：在对象存进去之前改写或拒绝
 
@@ -1066,7 +1066,7 @@ Table: llama-sft 的对象交接：谁读、谁写、谁接手
 
 | 扩展点 | 全景图上的站 | 解决什么 | 本系列的例子 | 在哪篇展开 |
 |---|---|---|---|---|
-| CRD + Controller | kube-apiserver、控制器 | 新的对象类型及其行为 | TrainJob、ClusterPolicy、LLMInferenceService | [《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)<br/>[《容器里的 GPU》](/gpu-in-containers-driver-cuda-device-plugin.html)<br/>[《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html) |
+| 自定义资源：CRD + 控制器 | kube-apiserver、控制器 | 新的对象类型及其行为 | TrainJob、ClusterPolicy、LLMInferenceService | [《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)<br/>[《容器里的 GPU》](/gpu-in-containers-driver-cuda-device-plugin.html)<br/>[《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html) |
 | 准入 webhook / 准入策略 | kube-apiserver | 写进去之前改写或拒绝 | Kueue 挂起作业<br/>HAMi 改调度器、拒绝特权容器 | [《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)<br/>[《GPU 共享与切分》](/gpu-sharing-and-partitioning-mig-mps-hami.html) |
 | 调度器插件 / 第二调度器 | kube-scheduler | 成组调度、拓扑、按属性选设备 | Volcano、DynamicResources | [《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html) |
 | device plugin / DRA | kubelet | 让调度器数得出设备、按设备分配 | NVIDIA device plugin、RDMA device plugin、NVIDIA DRA 驱动 | [《容器里的 GPU》](/gpu-in-containers-driver-cuda-device-plugin.html)<br/>[《RDMA 进容器》](/rdma-networking-in-containers.html) |
@@ -1077,7 +1077,7 @@ Table: llama-sft 的对象交接：谁读、谁写、谁接手
 
 Table: Kubernetes 扩展点与本系列的对应
 
-### 3. 对象上的字段
+### 3. 控制字段
 
 | 字段 | 谁写 | 在哪一站起作用 | 效果 | 本文哪章 |
 |---|---|---|---|---|
@@ -1090,7 +1090,7 @@ Table: Kubernetes 扩展点与本系列的对应
 | 注解 `k8s.v1.cni.cncf.io/networks` | 用户 | containerd | Multus 给 Pod 多接一张网卡 | 七 |
 | 节点标签、污点 | GPU Operator、管理员 | kube-scheduler | DaemonSet 按标签落到节点；没有容忍的 Pod 不往上放 | 八 |
 
-Table: 作业、Pod 和节点上与扩展点相关的字段
+Table: 控制字段：作业、Pod 和节点上与扩展点相关的字段
 
 ### 4. 什么时候不该自己写扩展
 
@@ -1103,7 +1103,7 @@ Table: 作业、Pod 和节点上与扩展点相关的字段
 
 - **全景图**
   - 扩展点都挂在一个 Pod 走的路上：kube-apiserver、控制器、kube-scheduler、kubelet、containerd，再加上每台节点。
-  - 分四类：新对象 + 控制器（CRD、Operator），插件 / 钩子（webhook、调度插件、device plugin、CNI、CSI 等），对象上的字段（`suspend`、调度门、`schedulerName` 等），节点代理的部署方式（DaemonSet）。
+  - 接入方式分三类：自定义资源（CRD + 控制器，Operator 是它的一种写法），插件 / 钩子（webhook、CEL 策略、调度插件、device plugin、DRA、CNI、CSI、CDI 等），控制字段（`suspend`、调度门、`schedulerName` 等）；节点侧插件另由 DaemonSet 部署，这不是扩展机制。
 - **一个 Pod 的全程**
   - API server 存对象 → 控制器建 Pod → 调度器经 Binding 写 `nodeName` → kubelet 经 CRI 建容器 → kubelet 回写 status。
   - 组件之间只通过 kube-apiserver 里的对象接力，各自 watch 自己关心的那部分；扩展组件靠读写 `suspend`、`schedulingGates`、`schedulerName`、资源请求等字段接入。
