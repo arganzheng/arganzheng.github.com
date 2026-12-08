@@ -49,7 +49,7 @@ Table: RDMA 网络的引擎需求
 
 原生 Kubernetes 在这一层留下三个洞：
 
-- **一个 Pod 一张网卡**。CNI 规范本身允许多网卡，但 kubelet 只调用一个 CNI 插件、只关心一个 Pod IP；Service、NetworkPolicy、DNS 都围绕这一个 IP。RDMA 网卡要作为"第二张网卡"进入 Pod，需要一个元插件在 kubelet 之下把多个 CNI 调用串起来——这是 Multus 的位置。
+- **一个 Pod 一张网卡**。CNI 规范本身允许多网卡，但调 CNI 的 containerd 默认只加载 `/etc/cni/net.d/` 里排第一的配置，也只把 eth0 的地址报给 kubelet，Pod 因此只有一个 Pod IP；Service、NetworkPolicy、DNS 都围绕这一个 IP（[《读本系列需要的 Kubernetes 最小集》](/kubernetes-native-baseline-for-ai-workloads.html#五pod-网络每个-pod-一个-ip)）。RDMA 网卡要作为"第二张网卡"进入 Pod，需要一个元插件占住这第一个配置、再把多个 CNI 调用串起来——这是 Multus 的位置。
 - **设备文件不进容器**。容器运行时默认不挂 `/dev/infiniband/*`；Kubernetes 没有"RDMA 设备"这种资源类型，只有 device plugin 这个通用扩展点。谁来发现 HCA、谁决定哪个 Pod 能用、挂哪些设备文件——这是 RDMA device plugin 的位置。
 - **内核模块不归 K8s 管**。OFED/DOCA 驱动、`nvidia_peermem`、`rdma_cm` 这些模块要在每个节点上装好并且版本匹配；K8s 没有"节点级驱动"的对象。GPU Operator 用驱动容器解决了 GPU 驱动，Network Operator 用同样的方式解决网卡驱动，两者还要协调顺序。
 
@@ -262,7 +262,7 @@ Table: overlay 与 RDMA 直通的对照
 
 ### 1. Multus 的位置：thin 与 thick
 
-Multus CNI 是一个"元插件"：kubelet 只认它一个 CNI，它再把 ADD/DEL 调用分发给默认网络插件和若干附加网络插件（delegate）。v4.3.1 有两种部署形态（`docs/thick-plugin.md`）：
+Multus CNI 是一个"元插件"：它把配置写成 `/etc/cni/net.d/00-multus.conf`，containerd 只调到它一个 CNI，它再把 ADD/DEL 调用分发给默认网络插件和若干附加网络插件（delegate）。v4.3.1 有两种部署形态（`docs/thick-plugin.md`）：
 
 - **thin**：`/opt/cni/bin/multus` 是一个完整的二进制，每次 CNI 调用都由它直接读 kubeconfig、查 API、调 delegate；部署文件 `deployments/multus-daemonset.yml`。
 - **thick**：节点上的 `multus-shim` 只负责把 CNI 参数通过 unix socket 转给常驻的 `multus-daemon`，后者取 `NetworkAttachmentDefinition`、算 `RuntimeConfig`、调 delegate；部署文件 `deployments/multus-daemonset-thick.yml`，daemon 配置默认在 `/etc/cni/net.d/multus.d/daemon-config.json`。
@@ -295,7 +295,7 @@ Multus 的配置选项（`docs/configuration.md`）里和本篇相关的有三�
 
 ### 3. 四种接入方式
 
-RDMA 网卡进 Pod 的第二张网卡有四种常见接法。它们决定的是**IP 接口**怎么进 Pod；RDMA 设备文件由第五章的 device plugin 负责，两者是正交的。下图中，kubelet 创建 Pod 时分别走 CNI 和 device plugin 两个扩展点，前者给 Pod 两个 IP 接口（`eth0` 走内核协议栈；`net1` 也是内核接口，但 NCCL 只用它做握手），后者把 `/dev/infiniband/*` 挂进容器；NCCL 的数据面最终只经 verbs 直达 HCA，两条链在此汇合。唯一的交叉点是 NAD 上的 `resourceName` 注解——host-device/sriov 接法需要 CNI 知道 device plugin 分到了哪张网卡。
+RDMA 网卡进 Pod 的第二张网卡有四种常见接法。它们决定的是**IP 接口**怎么进 Pod；RDMA 设备文件由第五章的 device plugin 负责，两者是正交的。下图中，创建 Pod 时分别走 CNI 和 device plugin 两个扩展点（CNI 由 containerd 在建沙箱时调用，device plugin 由 kubelet 调用），前者给 Pod 两个 IP 接口（`eth0` 走内核协议栈；`net1` 也是内核接口，但 NCCL 只用它做握手），后者把 `/dev/infiniband/*` 挂进容器；NCCL 的数据面最终只经 verbs 直达 HCA，两条链在此汇合。唯一的交叉点是 NAD 上的 `resourceName` 注解——host-device/sriov 接法需要 CNI 知道 device plugin 分到了哪张网卡。
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 260}}}%%
@@ -303,7 +303,7 @@ RDMA 网卡进 Pod 的第二张网卡有四种常见接法。它们决定的是*
 flowchart TB
     PodSpec["<b>Pod spec</b><br/>• annotations: k8s.v1.cni.cncf.io/networks: rdma-net<br/>• resources.limits: rdma/rdma_shared_device_a: 1"]
     subgraph ipchain["IP 接口这条链（第四章，CNI 扩展点）"]
-        Kubelet1["<b>kubelet</b><br/>• 建 Pod 沙箱时调 CNI ADD"]
+        Kubelet1["<b>kubelet → containerd</b><br/>• kubelet 经 CRI 让 containerd 建沙箱<br/>• containerd 调 CNI ADD"]
         NAD["<b>NAD rdma-net</b><br/>• spec.config = CNI JSON<br/>• 注解 resourceName（host-device/sriov 才需要）"]
         Multus["<b>Multus 元插件</b><br/>• 读 networks 注解<br/>• 取 NAD，逐个调 delegate"]
         DefCNI["<b>默认 CNI</b><br/>• Calico / Cilium / Flannel"]
