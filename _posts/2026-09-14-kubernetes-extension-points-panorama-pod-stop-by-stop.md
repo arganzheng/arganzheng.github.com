@@ -23,7 +23,7 @@ comments_path: /kubernetes-extension-points-controllers-scheduler-kubelet.html
 
 扩展组件能插手的地方，都在一个 Pod 从提交到运行经过的那条路上：用户提交给 kube-apiserver，控制器把作业翻成 Pod，kube-scheduler 选节点，kubelet 和 containerd 在节点上把容器建出来。下图左列就是这条路，第二章细讲；中间是挂在每一站上的扩展点，右列是本文哪一章讲它：
 
-![扩展点全景图：基础路径上每一站挂着哪些扩展点](/img/in-post/kubernetes-extension-points-panorama.svg)
+![扩展点全景图：基础路径上每一站挂着哪些扩展点](/img/in-post/kubernetes-extension-points-panorama-pod-stop-by-stop-panorama.svg)
 
 扩展组件接入 Kubernetes 的方式分三类，节点侧插件怎样装上节点另算一类（图中的四种颜色）：
 
@@ -66,11 +66,11 @@ Table: 本文的章节安排：每章在全景图上的位置
 
 从 Job 写进 API server，到编号 0 的容器跑起来，中间有五个组件依次接手。先看时间上的先后：
 
-![一个 Pod 从提交到运行：五个组件依次读写 API server](/img/in-post/kubernetes-extension-points-pod-journey.svg)
+![一个 Pod 从提交到运行：五个组件依次读写 API server](/img/in-post/kubernetes-extension-points-panorama-pod-stop-by-stop-pod-journey.svg)
 
 再看它们跑在哪台机器上、各自 watch 什么、写什么：
 
-![运行视图：五个组件跑在哪台机器上，各自 watch 什么、写什么](/img/in-post/kubernetes-extension-points-pod-journey-runtime.svg)
+![运行视图：五个组件跑在哪台机器上，各自 watch 什么、写什么](/img/in-post/kubernetes-extension-points-panorama-pod-stop-by-stop-pod-journey-runtime.svg)
 
 **说明**：
 
@@ -138,7 +138,7 @@ kube-scheduler 也 watch 所有 Pod：`nodeName` 为空、`schedulerName` 是 `d
 
 调度器不直接改 Pod 的 `spec`。它提交的 Binding 和 kube-apiserver 改写前后的 Pod 是这样的：
 
-![绑定：调度器提交的 Binding 对象，与 API server 改写前后的 Pod](/img/in-post/kubernetes-extension-points-binding.svg)
+![绑定：调度器提交的 Binding 对象，与 API server 改写前后的 Pod](/img/in-post/kubernetes-extension-points-panorama-pod-stop-by-stop-binding.svg)
 
 **说明**：
 
@@ -196,7 +196,7 @@ status:
 
 ## 三、自定义资源：CRD、控制器与 Operator 模式
 
-![全景图中第三章的位置：kube-apiserver 上的 CRD，控制器这一站的自定义控制器](/img/in-post/kubernetes-extension-points-panorama-ch3.svg)
+![全景图中第三章的位置：kube-apiserver 上的 CRD，控制器这一站的自定义控制器](/img/in-post/kubernetes-extension-points-panorama-pod-stop-by-stop-panorama-ch3.svg)
 
 本章讲全景图里蓝色的那一类，自定义资源：用 CRD 让 kube-apiserver 认识新对象，再用一个控制器把它翻成原生对象。`llama-sft` 走到这里是 ❷❸❺：kube-apiserver 按 CRD 收下 `TrainJob`，Trainer 的控制器把它翻成 JobSet，JobSet 和 Job 两个控制器再接力建出 Pod。
 
@@ -363,7 +363,7 @@ CRD 加控制器，就是让一种新对象得到和内置对象一样的待遇�
 
 Trainer 的控制器是一个常驻进程（`kubeflow-system` 命名空间里的一个 Deployment），里面跑着若干控制循环。它不直接从 etcd 读数据，而是在本地维护一份对象的缓存，再用一个只存键的工作队列决定下一个处理谁：
 
-![控制器读写的数据结构：informer 缓存、工作队列与 Reconcile](/img/in-post/kubernetes-extension-points-controller-loop.svg)
+![控制器读写的数据结构：informer 缓存、工作队列与 Reconcile](/img/in-post/kubernetes-extension-points-panorama-pod-stop-by-stop-controller-loop.svg)
 
 `llama-sft` 提交后，控制器里依次发生：
 
@@ -384,7 +384,7 @@ Deployment、Job、DaemonSet 的控制器打包在 kube-controller-manager 里�
 
 `llama-sft` 到 Pod 中间隔着三层对象，每一层由一个控制器建出下一层：
 
-![llama-sft 的对象链：TrainJob → JobSet → Job → Pod](/img/in-post/kubernetes-extension-points-object-chain.svg)
+![llama-sft 的对象链：TrainJob → JobSet → Job → Pod](/img/in-post/kubernetes-extension-points-panorama-pod-stop-by-stop-object-chain.svg)
 
 **说明**：
 
@@ -486,7 +486,7 @@ Table: 本系列用到的 Operator
 
 ## 四、准入：在对象存进去之前改写或拒绝
 
-![全景图中第四章的位置：kube-apiserver 上的准入 webhook 与 CEL 准入策略](/img/in-post/kubernetes-extension-points-panorama-ch4.svg)
+![全景图中第四章的位置：kube-apiserver 上的准入 webhook 与 CEL 准入策略](/img/in-post/kubernetes-extension-points-panorama-pod-stop-by-stop-panorama-ch4.svg)
 
 本章讲 kube-apiserver 这一站里的钩子：对象写进 etcd 之前，先交给准入 webhook 或 CEL 准入策略改写、放行或拒绝。`llama-sft` 走到这里是 ❷：Kueue 的 webhook 在它存进去之前把 `suspend` 设成 `true`。
 
@@ -623,7 +623,7 @@ spec:
 
 ## 五、调度器：调度框架、第二调度器与调度前排队
 
-![全景图中第五章的位置：控制器这一站的 suspend，kube-scheduler 上的调度门、插件与第二调度器](/img/in-post/kubernetes-extension-points-panorama-ch5.svg)
+![全景图中第五章的位置：控制器这一站的 suspend，kube-scheduler 上的调度门、插件与第二调度器](/img/in-post/kubernetes-extension-points-panorama-pod-stop-by-stop-panorama-ch5.svg)
 
 本章讲 Pod 进 kube-scheduler 前后的扩展点：用字段让 Pod 先排队（`suspend`、调度门）或换一个调度器（`schedulerName`），以及调度器内部的插件。`llama-sft` 走到这里是 ❹❻：Kueue 按配额放行，调度器给 4 个 Pod 选节点。
 
@@ -757,7 +757,7 @@ spec:
 
 ## 六、设备资源：扩展资源、device plugin 与 DRA
 
-![全景图中第六章的位置：kubelet 上的扩展资源、device plugin、resourceClaims 与 DRA 驱动](/img/in-post/kubernetes-extension-points-panorama-ch6.svg)
+![全景图中第六章的位置：kubelet 上的扩展资源、device plugin、resourceClaims 与 DRA 驱动](/img/in-post/kubernetes-extension-points-panorama-pod-stop-by-stop-panorama-ch6.svg)
 
 本章讲 kubelet 这一站的设备扩展：节点上有几张卡由谁报给调度器，Pod 分到的是哪几张卡由谁决定。`llama-sft` 走到这里是 ❻❼：调度器按 device plugin 报上来的 `nvidia.com/gpu` 选节点，kubelet 再向 device plugin 要具体的 8 张卡。
 
@@ -854,7 +854,7 @@ Pod 在 `spec.resourceClaims` 里引用这个模板，每个 Pod 得到一个自
 
 ## 七、kubelet 与节点接口：CRI、CNI、CSI、CDI
 
-![全景图中第七章的位置：kubelet 的 CSI，containerd 的 CNI、CDI 与 RuntimeClass](/img/in-post/kubernetes-extension-points-panorama-ch7.svg)
+![全景图中第七章的位置：kubelet 的 CSI，containerd 的 CNI、CDI 与 RuntimeClass](/img/in-post/kubernetes-extension-points-panorama-pod-stop-by-stop-panorama-ch7.svg)
 
 本章讲 kubelet 和 containerd 在节点上调用的几个接口：卷、网卡、容器和设备各交给谁。`llama-sft` 走到这里是 ❼：CSI 挂上 checkpoint 卷，Multus 接上 RDMA 网卡，CDI 把 8 张卡放进容器。
 
@@ -871,7 +871,7 @@ Pod 绑定之后由节点上的 kubelet 接手。kubelet 自己不建容器、�
 
 这几个接口背后各是一个什么组件、跑在哪、kubelet 和 containerd 怎样找到它们，在 `node-1` 上是这样的：
 
-![node-1 上的节点接口：kubelet 和 containerd 各经什么找到哪个组件](/img/in-post/kubernetes-extension-points-node-interfaces.svg)
+![node-1 上的节点接口：kubelet 和 containerd 各经什么找到哪个组件](/img/in-post/kubernetes-extension-points-panorama-pod-stop-by-stop-node-interfaces.svg)
 
 **说明**：
 
@@ -961,7 +961,7 @@ containerEdits:                    # 每张卡都要的公共部分
 
 ## 八、节点代理：DaemonSet、节点标签与污点
 
-![全景图中第八章的位置：每台节点上的 DaemonSet、节点标签与污点](/img/in-post/kubernetes-extension-points-panorama-ch8.svg)
+![全景图中第八章的位置：每台节点上的 DaemonSet、节点标签与污点](/img/in-post/kubernetes-extension-points-panorama-pod-stop-by-stop-panorama-ch8.svg)
 
 本章讲全景图最下面一层：第六、七章那些节点侧的插件，自己是怎样装到每台节点上的。`llama-sft` 用到的是 ❽：它的 Pod 落到的每台节点上，device plugin、驱动和网络组件都已由 GPU Operator 用 DaemonSet 装好。
 
