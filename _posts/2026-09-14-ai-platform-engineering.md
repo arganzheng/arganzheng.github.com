@@ -254,11 +254,11 @@ Table: 各篇的主要对象，按寿命从长到短
 
 #### （00·中）Kubernetes 的扩展点：控制器、调度器与 kubelet
 
-[《Kubernetes 的扩展点》](/kubernetes-extension-points-controllers-scheduler-kubelet.html)先讲一个 Pod 从提交到运行要经过的五个组件，再沿着这条路，从 API server 到节点逐站讲扩展点。后面各篇反复出现的 CRD、Operator、准入 webhook、调度器插件、device plugin、DRA、CRI、CDI、CNI、CSI、DaemonSet，都挂在这些点上。
+[《Kubernetes 的扩展点》](/kubernetes-extension-points-controllers-scheduler-kubelet.html)先用一张全景图把扩展点画在一个 Pod 从提交到运行走的路上，分成新对象 + 控制器、插件 / 钩子、对象上的字段、节点代理的部署方式四类；再讲这条路上的五个组件，然后从 API server 到节点逐站讲扩展点。后面各篇反复出现的 CRD、Operator、准入 webhook、调度器插件、device plugin、DRA、CRI、CDI、CNI、CSI、DaemonSet，都挂在这些点上。
 
 这一篇会讨论：
 
-- 一个 Pod 的全程：五个组件跑在哪、各自 watch 什么、写什么；调度器经 Binding 写 `nodeName`；扩展组件通过 `suspend`、调度门、`schedulerName` 等字段插手；
+- 一个 Pod 的全程：五个组件跑在哪、各自 watch 什么、写什么，为什么只有 kube-apiserver 连 etcd；调度器经 Binding 写 `nodeName`；
 - CRD 怎样让 API server 多认识一种对象，控制器怎样用 informer 缓存和工作队列把它变成实际的 Pod；`TrainJob` 怎样经 Trainer、JobSet、Job 三个控制器变成 Pod，以 Kubeflow Trainer 的 Reconcile 为例讲 Operator 模式；
 - 准入链：webhook 和 CEL 准入策略怎样在对象写进 etcd 之前改写或拒绝它；
 - 调度框架的扩展点、第二调度器与 `schedulerName`、调度前排队（`suspend` 与调度门）三条改变调度行为的路；
