@@ -254,3 +254,28 @@
   zh: 高带宽显存
   say: 逐字母 H-B-M
   desc: GPU 上的高带宽显存
+- term: ALiBi
+  full: Attention with Linear Biases
+  zh: 带线性偏置的注意力
+  say: "按词读「阿利比」"
+  desc: 不给 q、k 加位置信息，直接在 attention 分数上减去与距离成正比的惩罚
+- term: KDA
+  full: Kimi Delta Attention
+  zh: Kimi Delta 注意力
+  say: 逐字母 K-D-A
+  desc: Kimi Linear 的线性 attention 层，状态大小不随上下文增长
+- term: MXFP4
+  full: Microscaling FP4
+  zh: 微缩放 4 位浮点
+  say: "「M-X-F-P-4」"
+  desc: 每个数 4 位、每 32 个数共用一个 8 位缩放指数的块浮点格式，gpt-oss 用它发布 MoE 权重
+- term: NoPE
+  full: No Positional Encoding
+  zh: 不加位置编码
+  say: "/noʊp/，同 nope"
+  desc: 不加任何位置编码的层；Llama 4 每 4 层有 1 层这样做
+- term: YaRN
+  full: Yet another RoPE extensioN
+  zh: RoPE 的分段外推方法
+  say: "/jɑːrn/「雅恩」，同 yarn"
+  desc: 按频率分段缩放 RoPE 的旋转角，把上下文扩到训练长度之外

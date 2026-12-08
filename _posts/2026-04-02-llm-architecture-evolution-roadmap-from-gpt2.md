@@ -67,7 +67,7 @@ flowchart TB
 
 | 方向 | 问题 | 改动 | 篇 |
 |---|---|---|---|
-| 更长的上下文 | 训练长度之外位置还认不认得；上下文拉长后 KV、prefill 与并发被什么限制 | RoPE 的 base 与 YaRN<br/>GQA / MLA<br/>滑窗、交错、sink、稀疏 attention | [03 位置编码与外推](/positional-encoding-and-long-context.html)<br/>[04 Attention 变体与 KV cache](/attention-variants-and-kv-cache.html)<br/>[05 长上下文](/long-context-cost-and-structural-remedies.html) |
+| 更长的上下文 | 训练长度之外位置还认不认得；上下文拉长后 KV、prefill 与并发被什么限制 | RoPE、base 调大与 YaRN<br/>GQA / MLA<br/>滑窗、交错、sink、稀疏 attention | [03 位置编码与外推](/positional-encoding-and-long-context.html)<br/>[04 Attention 变体与 KV cache](/attention-variants-and-kv-cache.html)<br/>[05 长上下文](/long-context-cost-and-structural-remedies.html) |
 | 放大参数规模、压住每 token 成本 | 参数规模与每 token 算量能不能解耦；每个数能不能少占几个字节 | SwiGLU<br/>GQA / MLA<br/>MoE<br/>FP8 训练与推理 | [01 五处改动](/gpt2-to-llama-five-changes-and-parameter-count.html)<br/>[04 Attention 变体与 KV cache](/attention-variants-and-kv-cache.html)<br/>[06 MoE](/moe-compute-and-communication.html)<br/>[10 浮点格式与混合精度](/floating-point-formats-and-mixed-precision.html) |
 | 让序列状态不随上下文增长 | 能否不保留逐 token 的全量 K/V，同时保住足够的长程建模能力 | 线性 attention<br/>SSM<br/>线性 / full attention 混合架构 | [05 长上下文](/long-context-cost-and-structural-remedies.html) |
 | 更密的训练信号、更快的生成 | 同一批数据能不能给更多监督；decode 的串行形态能不能打破 | MTP<br/>投机解码 | [07 MTP](/multi-token-prediction-mtp.html)<br/>[08 投机解码](/speculative-decoding-draft-verify-and-payoff.html) |
@@ -145,7 +145,7 @@ Table: 四类成本各由哪个变量决定
 | FFN | GELU 两矩阵、$$4d$$（`c_fc`、`c_proj`） | SwiGLU 三矩阵、约 $$3.5d$$ | 等参数、等算量下更低的 loss | [01 五处改动](/gpt2-to-llama-five-changes-and-parameter-count.html) |
 | FFN 的份数 | 一份 dense FFN | MoE：多个专家 + 路由 | 参数量与每 token 算量能不能解耦 | [06 MoE](/moe-compute-and-communication.html) |
 | bias | 线性投影与 LayerNorm 都带 bias | 全部去掉 | 训练更稳、GEMM 更纯 | [01 五处改动](/gpt2-to-llama-five-changes-and-parameter-count.html) |
-| 输出层 | lm_head 与 `wte` 共享权重 | 大模型不共享 | 词表大小与模型规模的关系 | [01 参数量](/gpt2-to-llama-five-changes-and-parameter-count.html) |
+| 输出层 | lm_head 与 `wte` 共享权重 | 大模型不共享 | 模型越大，$$V \cdot d$$ 占总参数越少（8B 两份共 13%，70B 两份共 3%），多存一份的代价变小 | [01 参数量](/gpt2-to-llama-five-changes-and-parameter-count.html) |
 | 训练目标 | 只预测下一个 token | MTP：同时预测后面几个 | 同一批数据能不能给更多监督 | [07 MTP](/multi-token-prediction-mtp.html) |
 | 解码流程 | 每步一次前向、产出一个 token | 投机解码：草稿 + 一次前向验证多个 | decode 的串行形态能不能打破 | [08 投机解码](/speculative-decoding-draft-verify-and-payoff.html) |
 | 输入模态 | 只有 token embedding | vision encoder + connector，再拼进序列或经 cross-attention 层读入 | 图片怎么变成 decoder 能处理的 token，代价在哪一环 | [09 多模态](/multimodal-vision-encoder-cost-and-image-token-kv.html) |
@@ -206,7 +206,7 @@ timeline
 
 2025 年下半年，注意力替代路线开始以不同折中进入公开模型：
 
-- [DeepSeek-V3.2](https://arxiv.org/html/2512.02556v1)报告了 DSA 稀疏 attention；
+- [DeepSeek-V3.2](https://arxiv.org/html/2512.02556v1)报告了 DSA（DeepSeek Sparse Attention）稀疏 attention；
 - [Qwen3-Next](https://www.alibabacloud.com/blog/602580)组合 Gated DeltaNet 与 gated attention；
 - [Kimi Linear](https://arxiv.org/html/2510.26692)组合 KDA 与 MLA；
 - [MiniMax-M1](https://arxiv.org/html/2506.13585)采用 Lightning Attention 与 softmax attention 混合结构，而[官方对 MiniMax-M2 的说明](https://www.minimax.io/news/why-did-m2-end-up-as-a-full-attention-model)称 M2 选择了 full attention。
@@ -241,7 +241,7 @@ flowchart TB
     end
     subgraph L3["线 3：让序列状态不随上下文增长"]
         direction LR
-        E0["<b>Full attention</b><br/>逐 token K/V"] -->|05| E1["<b>Mamba / Jamba</b><br/>SSM + attention"] -->|05| E2["<b>MiniMax / Qwen3-Next</b><br/>混合 attention"] -->|05| E3["<b>Kimi Linear</b><br/>KDA + full attention"]
+        E0["<b>Full attention</b><br/>逐 token K/V"] -->|05| E1["<b>Mamba / Jamba</b><br/>SSM + attention"] -->|05| E2["<b>MiniMax-01 / Qwen3-Next</b><br/>混合 attention"] -->|05| E3["<b>Kimi Linear</b><br/>KDA + full attention"]
     end
     subgraph L4["线 4：更密的训练信号、更快的生成"]
         direction LR
@@ -279,7 +279,7 @@ flowchart TB
 
 1. 位置表 → RoPE：相对位置进 attention 分数，行数上限消失——[《位置编码与外推》](/positional-encoding-and-long-context.html)；
 2. RoPE 的 base 从 10⁴ 调到 5×10⁵、YaRN、Llama 3.1 的 scaling：处理训练长度之外的相位分布——[《位置编码与外推》](/positional-encoding-and-long-context.html)；
-3. GQA / MLA：每个 token 的 KV 从 512 KiB 压到 128 KiB、再到 70 KiB——[《Attention 变体与 KV cache》](/attention-variants-and-kv-cache.html)；
+3. GQA / MLA：每个 token 的 KV 从 512 KiB 压到 128 KiB、再到 68.6 KiB——[《Attention 变体与 KV cache》](/attention-variants-and-kv-cache.html)；
 4. 滑窗、局部 / 全局交错、attention sink、稀疏 attention：改变每个 token 能看到的集合，把 KV 的线性项和 prefill 的二次项改成别的形状——[《长上下文的成本与结构手段》](/long-context-cost-and-structural-remedies.html)。
 
 **对应的 config 字段**：
@@ -362,7 +362,14 @@ flowchart TB
 - `spatial_merge_size`：patch 合并比例，决定每张图占多少 token；
 - `cross_attention_layers`：cross-attention 注入在哪些层。
 
-五条线之外还有一条**训练稳定性辅线**：QK-norm（[Qwen3 技术报告](https://arxiv.org/html/2505.09388)讨论其训练稳定作用）、MuonClip（[Kimi K2 技术报告](https://arxiv.org/html/2507.20534)）、[DeepSeek-V3 的 auxiliary-loss-free 负载均衡](https://arxiv.org/html/2412.19437)，以及[《浮点格式、数值稳定性与混合精度》](/floating-point-formats-and-mixed-precision.html)中的浮点格式与数值稳定性。它们不都改变前向结构，但会影响训练与推理能否稳定运行；训练配方整体见预训练系列的[《训练配方与稳定性》](/pretraining-recipe-and-training-stability.html)。
+五条线之外还有一条**训练稳定性辅线**：
+
+- QK-norm：[Qwen3 技术报告](https://arxiv.org/html/2505.09388)讨论其训练稳定作用，它怎样给 attention logit 设上界见[《浮点格式、数值稳定性与混合精度》](/floating-point-formats-and-mixed-precision.html)；
+- auxiliary-loss-free 负载均衡：出自 [DeepSeek-V3 技术报告](https://arxiv.org/html/2412.19437)，做法见[《MoE 的路由、激活参数量与通信形态》](/moe-compute-and-communication.html)；
+- MuonClip：出自 [Kimi K2 技术报告](https://arxiv.org/html/2507.20534)，见预训练系列的[《训练配方与稳定性》](/pretraining-recipe-and-training-stability.html)；
+- 浮点格式与低精度下的数值稳定性：见[《浮点格式、数值稳定性与混合精度》](/floating-point-formats-and-mixed-precision.html)。
+
+它们不都改变前向结构，但会影响训练与推理能否稳定运行；训练配方整体见预训练系列的[《训练配方与稳定性》](/pretraining-recipe-and-training-stability.html)。
 
 推理模型与 RL 后训练主要改变训练或后训练过程，不是本系列讨论的结构改动；详见[RL 后训练基础设施系列](/rl-post-training-infrastructure.html)与[后训练系列](/post-training-from-sft-to-verifiable-rewards.html)。
 
@@ -655,7 +662,7 @@ Table: 各篇对应的源码与资料
 3. 判断位置外推、长上下文、MoE、投机解码、多模态和数值格式各自改变了什么变量、带来什么代价，以及结论在哪些条件下成立。
 
 [^q0]: 能，不需要看它的论文，逐字段对照即可。`num_key_value_heads` 小于 `num_attention_heads` 是 GQA，换的是 attention 的 K/V 槽位，回答每 token 的 KV 字节；`num_experts`、`num_experts_per_tok` 是 MoE，换的是 FFN 的份数，回答参数量与每 token 算量能否解耦；`rope_theta` 是位置槽位；`hidden_act: silu` 加三个 FFN 矩阵是 SwiGLU；`attention_bias: false`、`rms_norm_eps` 是去 bias 与 RMSNorm；`torch_dtype` 是数值格式。没出现的字段同样有信息：没有 `sliding_window` 或 `layer_types`，可见范围仍是全局 causal；没有 `num_nextn_predict_layers`，训练目标仍是 next-token；没有 `vision_config`，只有文本。字段与槽位的对应见本文[「五条演进线与一条辅线」](#五条演进线与一条辅线)一节，逐字段的例子见[《从 GPT-2 到 Llama——五处改动与参数量》](/gpt2-to-llama-five-changes-and-parameter-count.html)。
-[^q1]: 能。从 `config.json` 读七个数 $$L$$、$$d$$、$$d_{ff}$$、$$n_h$$、$$n_{kv}$$、$$d_{head}$$、$$V$$，代入 $$N = L[d(2d + 2d_{kv}) + 3 d \cdot d_{ff} + 2d] + 2Vd + d$$（$$d_{kv} = n_{kv} d_{head}$$；lm_head 与 embedding 不共享时是 $$2Vd$$）。Llama-3-8B 算出 8,030,261,248，Llama-3-70B 算出 70,553,706,496，与实际参数量逐位一致。分配上，FFN 的三个矩阵占层内约 80%；embedding 加 lm_head 在 8B 上占 13%、70B 上占 3%；RMSNorm 可忽略。误差只可能来自漏算或多算一份 lm_head。详见[《从 GPT-2 到 Llama——五处改动与参数量》](/gpt2-to-llama-five-changes-and-parameter-count.html)。
+[^q1]: 能。从 `config.json` 读七个数 $$L$$、$$d$$、$$d_{ff}$$、$$n_h$$、$$n_{kv}$$、$$d_{head}$$、$$V$$，代入 $$N = L[d(2d + 2d_{kv}) + 3 d \cdot d_{ff} + 2d] + 2Vd + d$$（$$d_{kv} = n_{kv} d_{head}$$；lm_head 与 embedding 不共享时是 $$2Vd$$；层内的 $$2d$$ 是两个 RMSNorm 的缩放权重，末尾的 $$d$$ 是 lm_head 前那个 RMSNorm 的）。Llama-3-8B 算出 8,030,261,248，Llama-3-70B 算出 70,553,706,496，与实际参数量逐位一致。分配上，FFN 的三个矩阵占层内约 80%；embedding 加 lm_head 在 8B 上占 13%、70B 上占 3%；RMSNorm 可忽略。误差只可能来自漏算或多算一份 lm_head。详见[《从 GPT-2 到 Llama——五处改动与参数量》](/gpt2-to-llama-five-changes-and-parameter-count.html)。
 [^q2]: 约 295。decode 中权重 GEMM 的算术强度恰好等于 batch 大小 $$B$$（每个权重被读一次、对 $$B$$ 个 token 各做 2 FLOPs），等于 H100 的 ridge point（$$989 / 3.35 \approx 295$$ FLOP/字节）时转折。详见[《前向的算量与访存量》](/transformer-flops-bytes-and-roofline.html)。
 [^q3]: 达不到。$$B = 295$$、上下文 8K 时 KV cache 要 295 GiB，80 GB 的卡放不下；而且 KV 读取的算术强度只有 GQA 的组数 4，与 $$B$$ 无关，$$B$$ 越大 KV 流量占比越高。单卡 Llama-3-8B 的 decode 在任何放得下的 batch 下都是 memory-bound。详见[《前向的算量与访存量》](/transformer-flops-bytes-and-roofline.html)。
 [^q4]: RoPE 把每个头的 128 维拆成 64 对，各以不同频率旋转，base 为 10000 时波长从 6.28 到约 5.4 万。训练长度 8K 时，最低频的 14 对还没转完一圈；推到 32K，这些维度出现训练时没见过的相位，attention 分布会失常。原因是相位没见过，不是位置装不下。详见[《位置编码与外推》](/positional-encoding-and-long-context.html)。
@@ -669,5 +676,5 @@ Table: 各篇对应的源码与资料
 [^q12]: 投机解码一次前向验证 $$\gamma + 1$$ 个 token，相当于把每步处理的行数放大 $$\gamma + 1$$ 倍。batch 1 时 decode 是 memory-bound 的，多算的 FLOPs 落在空转的算力上，几乎不花时间；$$\alpha = 0.8$$、$$\gamma = 4$$ 时一轮期望产出 3.36 个 token，加速约 2.4 倍。batch 增大到约 $$295 / (\gamma + 1) \approx 60$$ 时，验证本身就越过 ridge point，多算的 FLOPs 开始花真实时间，加速比随 batch 下降。详见[《投机解码——草稿、验证与收益条件》](/speculative-decoding-draft-verify-and-payoff.html)。
 [^q13]: 约 1369 个。Qwen2-VL 每 14×14 像素一个 patch，2×2 合并后每 28×28 像素一个 token，$$(1024 / 28)^2 \approx 1369$$。token 数由分辨率与合并比例决定，与文本长度无关。详见[《多模态：vision encoder 的算量与 image token 的 KV 代价》](/multimodal-vision-encoder-cost-and-image-token-kv.html)。
 [^q14]: 两个数在流水线的不同位置，存活时间也不同。encoder 与 connector 的输出是 token 数 × 向量宽度 × 2 字节，按 70B 规格的 decoder（宽度 8192）约 21 MiB，prefill 之后就能释放。这些 token 进入 decoder 后，每层每个 KV 头都要存一份 K、V，每 token 320 KiB，1369 个 token 约 428 MiB，要占到请求结束。详见[《多模态：vision encoder 的算量与 image token 的 KV 代价》](/multimodal-vision-encoder-cost-and-image-token-kv.html)。
-[^q15]: BF16 用 3 位尾数换来与 FP32 相同的 8 位指数，动态范围几乎一样，前向、反向的激活与梯度实际不会溢出或下溢，不需要 FP16 那套 loss scaling 与溢出检查；而训练对 $$2^{-8}$$ 量级的相对误差不敏感，梯度本来就带随机噪声。详见[《浮点格式、数值稳定性与混合精度》](/floating-point-formats-and-mixed-precision.html)。
+[^q15]: BF16 的尾数比 FP16 少 3 位（7 位对 10 位），换来与 FP32 相同的 8 位指数（FP16 是 5 位），动态范围几乎一样，前向、反向的激活与梯度实际不会溢出或下溢，不需要 FP16 那套 loss scaling 与溢出检查；而训练对 $$2^{-8}$$ 量级的相对误差不敏感，梯度本来就带随机噪声。详见[《浮点格式、数值稳定性与混合精度》](/floating-point-formats-and-mixed-precision.html)。
 [^q16]: 更新会被舍掉。每步的相对更新量在 $$10^{-4}$$ 到 $$10^{-3}$$ 量级，低于 BF16 的相对精度 $$2^{-8} \approx 0.004$$，加上去又被舍回原值，参数不动，训练停滞。所以必须保留 FP32 的 master weights，在 FP32 上做更新，再转成 BF16 副本参与计算。详见[《浮点格式、数值稳定性与混合精度》](/floating-point-formats-and-mixed-precision.html)。
