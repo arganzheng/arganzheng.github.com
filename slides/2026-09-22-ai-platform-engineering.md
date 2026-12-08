@@ -349,9 +349,7 @@ Operator 是把领域运维动作写进 Controller 调和逻辑的模式，不�
 
 ### TCP 与 RDMA：数据经过哪些层
 
-![TCP 发一段数据：六层都经过](/img/in-post/rdma-networking-in-containers-tcp-layers.svg){: style="max-height: 220px"}
-
-![RDMA WRITE 发一段数据：绕过两端的内核](/img/in-post/rdma-networking-in-containers-rdma-layers.svg){: style="max-height: 220px"}
+![TCP 与 RDMA WRITE：数据经过哪些层、拷贝几次](/img/in-post/rdma-networking-in-containers-tcp-vs-rdma.svg){: style="max-height: 480px"}
 
 <aside class="notes" markdown="1">
 TCP 每次收发都进内核、两次 CPU 拷贝、接收端靠中断；RDMA WRITE 的数据路径上两端内核都不经过（内核旁路），网卡 DMA 直接读写进程的 MR（零拷贝），分段和重传在网卡里做（CPU 卸载）。门铃（doorbell）是映射进进程的网卡寄存器页。
