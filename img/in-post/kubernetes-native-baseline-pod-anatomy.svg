@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 524" width="760" height="524" role="img" aria-labelledby="t d">
-<title id="t">Pod pair 的组成：Pod 级 cgroup、一个沙箱、两个容器、一个共享卷</title>
-<desc id="d">Pod pair 外面是 kubelet 建的 Pod 级 cgroup。里面的沙箱在 runc 下是一个 pause 容器，持有网络、IPC、UTS 命名空间和 /dev/shm，IP 是 10.244.1.8。两个容器 writer 与 reader 加入这些命名空间，writer 用 localhost:8080 访问 reader；两个容器各有自己的根文件系统和 PID 命名空间，但都把卷 shared（emptyDir）挂到 /data。</desc>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 564" width="760" height="564" role="img" aria-labelledby="t d">
+<title id="t">Pod pair 的组成：Pod 级 cgroup、一个沙箱、两个容器及其进程、一个共享卷</title>
+<desc id="d">Pod pair 外面是 kubelet 建的 Pod 级 cgroup，pause 和两个容器在它下面各有一个子 cgroup。沙箱在 runc 下是 pause 进程加它占住的网络、IPC、UTS 命名空间和 /dev/shm，IP 是 10.244.1.8。两个容器 writer（主进程 sh）与 reader（主进程 httpd）加入这些命名空间，writer 用 localhost:8080 访问 reader；两个容器各有自己的根文件系统和 PID 命名空间，但都把卷 shared（emptyDir）挂到 /data。</desc>
 <defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
 <marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
 <style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
@@ -8,39 +8,42 @@
 .mono{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.mono12{font-family:"DejaVu Sans Mono",monospace;font-size:12px}.monob{font-family:"DejaVu Sans Mono",monospace;font-size:13px;font-weight:700}
 .arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
 .g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}</style></defs>
-<rect width="760" height="524" fill="#fff" />
-<rect x="20" y="16" width="720" height="492" fill="#fafbfc" stroke="#40566f" stroke-width="1.2" rx="6" data-no-center=""/>
+<rect width="760" height="564" fill="#fff" />
+<rect x="20" y="16" width="720" height="532" fill="#fafbfc" stroke="#40566f" stroke-width="1.2" rx="6" data-no-center=""/>
 <text class="title" x="380" y="40" text-anchor="middle">Pod pair（命名空间 ai-basics，调度到 node-1）</text>
-<rect x="36" y="54" width="688" height="440" fill="#fff" stroke="#40566f" stroke-width="1.2" rx="6" data-no-center="" stroke-dasharray="5 4"/>
-<text class="note" x="52" y="74">Pod 级 cgroup（kubelet 建）：沙箱和两个容器都在它下面，整个 Pod 的 CPU、内存上限算在这一层</text>
-<rect x="52" y="88" width="656" height="132" fill="#e3f2fd" stroke="#40566f" stroke-width="1.2" rx="6" data-no-center=""/>
-<text class="sub" x="380" y="110" text-anchor="middle">沙箱（PodSandbox）：runc 下是一个 pause 容器，containerd 按 kubelet 的请求建</text>
-<text class="note" x="72" y="136">• 网络命名空间：一个 IP 10.244.1.8（示意）、一套端口，容器之间用 localhost 互相访问</text>
-<text class="note" x="72" y="156">• IPC 命名空间与 /dev/shm：容器之间可以用共享内存</text>
-<text class="note" x="72" y="176">• UTS 命名空间：主机名，两个容器里都是 pair</text>
-<text class="note" x="72" y="196">• 它自己什么也不做，一直睡着，占住这几个命名空间；业务容器重启时它们都不变</text>
-<rect x="64" y="248" width="250" height="124" fill="#e6f4ea" stroke="#40566f" stroke-width="1.2" rx="6" data-no-center=""/>
-<text class="sub" x="189" y="270" text-anchor="middle">容器 writer</text>
-<text class="note" x="78" y="294">• 每 2 秒往 /data/log.txt 追加时间</text>
-<text class="note" x="78" y="314">• 自己的根文件系统（/tmp 不共享）</text>
-<text class="note" x="78" y="334">• 自己的 PID 命名空间（默认）</text>
-<text class="note" x="78" y="354">• 镜像 busybox:1.37.0</text>
-<rect x="446" y="248" width="250" height="124" fill="#e6f4ea" stroke="#40566f" stroke-width="1.2" rx="6" data-no-center=""/>
-<text class="sub" x="571" y="270" text-anchor="middle">容器 reader</text>
-<text class="note" x="460" y="294">• httpd -f -p 8080 -h /data</text>
-<text class="note" x="460" y="314">• 自己的根文件系统（/tmp 不共享）</text>
-<text class="note" x="460" y="334">• 自己的 PID 命名空间（默认）</text>
-<text class="note" x="460" y="354">• 镜像 busybox:1.37.0</text>
-<path class="arr" d="M314,300 L444,300" marker-end="url(#ar)" />
-<text class="mono" x="379" y="292" text-anchor="middle">localhost:8080</text>
-<text class="note" x="380" y="238" text-anchor="middle">加入沙箱的网络、IPC、UTS 命名空间</text>
-<path class="arr" d="M189,220 L189,246" marker-end="url(#ar)" />
-<path class="arr" d="M571,220 L571,246" marker-end="url(#ar)" />
-<rect x="230" y="414" width="300" height="56" fill="#fff8e1" stroke="#40566f" stroke-width="1.2" rx="6" data-no-center=""/>
-<text class="sub" x="380.0" y="436.0" text-anchor="middle">卷 shared（emptyDir）</text>
-<text class="note" x="380.0" y="456.0" text-anchor="middle">节点上 kubelet 为这个 Pod 建的目录</text>
-<path class="arr" d="M189,372 L189,442 L228,442" marker-end="url(#ar)" />
-<path class="arr" d="M571,372 L571,442 L532,442" marker-end="url(#ar)" />
-<text class="note" x="197" y="396">挂到 /data</text>
-<text class="note" x="563" y="396" text-anchor="end">挂到 /data</text>
+<rect x="36" y="54" width="688" height="480" fill="#fff" stroke="#40566f" stroke-width="1.2" rx="6" data-no-center="" stroke-dasharray="5 4"/>
+<text class="note" x="52" y="74">Pod 级 cgroup（kubelet 建）：pause 和两个容器在它下面各有一个子 cgroup，Pod 的上限算在这一层</text>
+<rect x="52" y="88" width="656" height="152" fill="#e3f2fd" stroke="#40566f" stroke-width="1.2" rx="6" data-no-center=""/>
+<text class="sub" x="380" y="110" text-anchor="middle">沙箱（PodSandbox）：runc 下是 pause 进程 + 它占住的命名空间</text>
+<text class="note" x="72" y="136">• 进程 /pause（pause 容器，containerd 按 kubelet 的请求建）：一直睡着，占住下面几个命名空间</text>
+<text class="note" x="72" y="156">• 网络命名空间：一个 IP 10.244.1.8（示意）、一套端口，容器之间用 localhost 互相访问</text>
+<text class="note" x="72" y="176">• IPC 命名空间与 /dev/shm：容器之间可以用共享内存</text>
+<text class="note" x="72" y="196">• UTS 命名空间：主机名，两个容器里都是 pair</text>
+<text class="note" x="72" y="216">• 业务容器重启时，这几个命名空间都不变</text>
+<rect x="64" y="268" width="250" height="144" fill="#e6f4ea" stroke="#40566f" stroke-width="1.2" rx="6" data-no-center=""/>
+<text class="sub" x="189" y="290" text-anchor="middle">容器 writer</text>
+<text class="note" x="78" y="314">• 主进程 sh（PID 1）：</text>
+<text class="note" x="88" y="334">每 2 秒往 /data/log.txt 追加时间</text>
+<text class="note" x="78" y="354">• 自己的根文件系统（/tmp 不共享）</text>
+<text class="note" x="78" y="374">• 自己的 PID 命名空间（默认）</text>
+<text class="note" x="78" y="394">• 自己的子 cgroup，镜像 busybox:1.37.0</text>
+<rect x="446" y="268" width="250" height="144" fill="#e6f4ea" stroke="#40566f" stroke-width="1.2" rx="6" data-no-center=""/>
+<text class="sub" x="571" y="290" text-anchor="middle">容器 reader</text>
+<text class="note" x="460" y="314">• 主进程 httpd（PID 1）：</text>
+<text class="note" x="470" y="334">httpd -f -p 8080 -h /data</text>
+<text class="note" x="460" y="354">• 自己的根文件系统（/tmp 不共享）</text>
+<text class="note" x="460" y="374">• 自己的 PID 命名空间（默认）</text>
+<text class="note" x="460" y="394">• 自己的子 cgroup，镜像 busybox:1.37.0</text>
+<path class="arr" d="M314,320 L444,320" marker-end="url(#ar)" />
+<text class="mono" x="379" y="312" text-anchor="middle">localhost:8080</text>
+<text class="note" x="380" y="258" text-anchor="middle">加入沙箱的网络、IPC、UTS 命名空间</text>
+<path class="arr" d="M189,240 L189,266" marker-end="url(#ar)" />
+<path class="arr" d="M571,240 L571,266" marker-end="url(#ar)" />
+<rect x="230" y="454" width="300" height="56" fill="#fff8e1" stroke="#40566f" stroke-width="1.2" rx="6" data-no-center=""/>
+<text class="sub" x="380.0" y="476.0" text-anchor="middle">卷 shared（emptyDir）</text>
+<text class="note" x="380.0" y="496.0" text-anchor="middle">节点上 kubelet 为这个 Pod 建的目录</text>
+<path class="arr" d="M189,412 L189,482 L228,482" marker-end="url(#ar)" />
+<path class="arr" d="M571,412 L571,482 L532,482" marker-end="url(#ar)" />
+<text class="note" x="197" y="436">挂到 /data</text>
+<text class="note" x="563" y="436" text-anchor="end">挂到 /data</text>
 </svg>

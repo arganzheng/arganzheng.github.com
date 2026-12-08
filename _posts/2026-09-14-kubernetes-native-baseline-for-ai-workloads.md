@@ -203,15 +203,16 @@ kubectl -n ai-basics get pods -l app=web -w
 
 Pod 是一组一起调度、一起运行在同一台节点上的容器。它们共享一个网络命名空间（同一个 IP，互相用 `localhost` 访问）和 Pod 级别声明的卷。
 
-| | 是什么 | 谁建 | 在下面的 `pair` 里 |
-|---|---|---|---|
-| Pod | API 里的一个对象，也是调度的单位：描述一组容器和它们共用的卷 | 用户或工作负载控制器写进 API server | Pod `pair`，`kubectl get pod pair` 读到的就是它 |
-| 沙箱 | Pod 在节点上的隔离环境，每个 Pod 一个，持有容器共用的命名空间 | kubelet 经 CRI 让容器运行时建 | containerd 配 runc 时是一个 pause 容器 |
-| 容器 | 跑业务进程的地方，有自己的根文件系统 | 容器运行时在沙箱里建 | `writer`、`reader` |
+| 从外到内 | 是什么 | 谁建 | 几对几 | 在下面的 `pair` 里 |
+|---|---|---|---|---|
+| Pod | API 里的一个对象，也是调度的单位：描述一组容器和它们共用的卷 | 用户或工作负载控制器写进 API server | 一个 Pod 只在一台节点上 | Pod `pair`，`kubectl get pod pair` 读到的就是它 |
+| 沙箱 | Pod 在节点上的隔离环境，持有容器共用的命名空间 | kubelet 看到 Pod 绑到本节点后，经 CRI 让容器运行时建 | 一个 Pod 同一时刻一个沙箱 | containerd 配 runc 时是一个 pause 容器 |
+| 容器 | 隔离开的运行环境，有自己的根文件系统 | 容器运行时在沙箱里建 | 一个沙箱里一个或多个容器 | `writer`、`reader` |
+| 进程 | 真正在跑的程序 | 容器运行时按 `command` 启动主进程 | 一个容器一个主进程，主进程可以再派生子进程；主进程退出，容器就结束 | `writer` 的主进程是 `sh`，`reader` 的是 `httpd`，pause 容器的是 `/pause` |
 
-Table: Pod、沙箱与容器
+Table: Pod、沙箱、容器与进程
 
-Pod 是写在 API 里的对象；沙箱和容器是节点上真实存在的东西，kubelet 按 Pod 的 `spec` 把它们建出来。
+Pod 是写在 API 里的对象；沙箱、容器和进程是节点上真实存在的东西，kubelet 按 Pod 的 `spec` 依次把它们建出来。
 
 ```yaml title="pair.yaml：两个容器共享网络和一个目录"
 apiVersion: v1
@@ -241,15 +242,28 @@ kubectl -n ai-basics exec pair -c writer -- wget -qO- http://localhost:8080/log.
 
 `writer` 只往 `/data/log.txt` 追加时间，`reader` 只把 `/data` 当网页目录。在 `writer` 里用 `localhost:8080` 能读到自己写的文件：网络和目录都是共享的。
 
-![Pod pair 的组成：Pod 级 cgroup、一个沙箱、两个容器、一个共享卷](/img/in-post/kubernetes-native-baseline-pod-anatomy.svg)
+![Pod pair 的组成：Pod 级 cgroup、一个沙箱、两个容器及其进程、一个共享卷](/img/in-post/kubernetes-native-baseline-pod-anatomy.svg)
 
 **说明**：
 
 - **沙箱先于容器。**沙箱（PodSandbox）是 kubelet 和容器运行时之间的接口 CRI 里的概念：Pod 级别的隔离环境，持有容器共用的命名空间和 IP。kubelet 先调 `RunPodSandbox` 让运行时建沙箱，再把各个容器放进去。所以 Pod 的 IP 属于整个 Pod，不属于某个容器。
-- **沙箱具体是什么，由运行时决定。**containerd 配 runc 时，沙箱是一个 pause 容器（[containerd v2.3.5 默认的镜像](https://github.com/containerd/containerd/blob/v2.3.5/internal/cri/config/config.go)是 `registry.k8s.io/pause:3.10.2`）：它只做一件事，就是一直睡着，占住网络、IPC、UTS 三个命名空间和 Pod 自己的 `/dev/shm`，业务容器重启时这些都不变。容器建出来时加入这三个命名空间，所以同一个 Pod 里的容器共用 IP 和端口、能用共享内存、主机名相同；PID 命名空间默认每个容器一个，Pod 设 `shareProcessNamespace: true` 才共用（[containerd v2.3.5 `WithPodNamespaces`](https://github.com/containerd/containerd/blob/v2.3.5/internal/cri/opts/spec_opts.go)）。Kata Containers 这类运行时把沙箱做成一台轻量虚拟机。沙箱建好时，运行时调用 CNI 插件给它配网卡，Pod 的 IP 就是这一步来的（[五、Pod 网络](#五pod-网络每个-pod-一个-ip)）。
-- **资源上限分两层。**kubelet 先为 Pod 建一个 cgroup，沙箱和容器都放在它下面。每个容器的 `limits` 管它自己；每个容器都写了 `limits` 时，加起来就是 Pod 这一层的上限。
+- **沙箱具体是什么，由运行时决定。**containerd 配 runc 时，沙箱是一个 pause 容器（[containerd v2.3.5 默认的镜像](https://github.com/containerd/containerd/blob/v2.3.5/internal/cri/config/config.go)是 `registry.k8s.io/pause:3.10.2`），它的进程 `/pause` 一直睡着，占住网络、IPC、UTS 三个命名空间和 Pod 自己的 `/dev/shm`，业务容器重启时这些都不变。Kata Containers 这类运行时把沙箱做成一台轻量虚拟机。runc 下各部分归谁见本节最后的表。
+- **资源上限分两层。**kubelet 先为 Pod 建一个 cgroup，沙箱和容器的 cgroup 都放在它下面。每个容器的 `limits` 管它自己；每个容器都写了 `limits` 时，加起来就是 Pod 这一层的上限。
 - **每个容器有自己的文件系统。**只有挂了同一个卷的目录才共享；`writer` 的 `/tmp` 和 `reader` 的 `/tmp` 互不相干。
 - **一个 Pod 只在一台节点上。**一个训练作业有 4 个节点，就至少要 4 个 Pod；一个 Pod 不能横跨两台机器。
+
+runc 下，沙箱是 pause 进程加它占住的命名空间，不含 cgroup。命名空间和 cgroup 是每个容器都用的底层机制，沙箱只是其中让容器共用的那一部分：
+
+| 部分 | 谁建 | 归谁 |
+|---|---|---|
+| 网络命名空间 | containerd 在启动 pause 之前先建好，挂在 `/var/run/netns/` 下；CNI 插件给它配网卡和 IP，pause 再加入 | 沙箱，所有容器共用：同一个 IP 和一套端口 |
+| IPC、UTS 命名空间 | pause 启动时建 | 沙箱，所有容器共用：共享内存、同一个主机名 |
+| PID、mount 命名空间 | 每个容器启动时建 | 各容器自己的；Pod 设 `shareProcessNamespace: true` 时 PID 命名空间才共用 |
+| cgroup | Pod 级 cgroup 由 kubelet 建；pause 和每个业务容器在它下面各有一个子 cgroup | 不属于沙箱 |
+
+Table: runc 下 Pod 的命名空间和 cgroup 各归谁
+
+源码见 containerd v2.3.5 的 [`sandbox_run.go`](https://github.com/containerd/containerd/blob/v2.3.5/internal/cri/server/sandbox_run.go)（先建网络命名空间再调 CNI）、[`podsandbox/sandbox_run_linux.go`](https://github.com/containerd/containerd/blob/v2.3.5/internal/cri/server/podsandbox/sandbox_run_linux.go)（pause 的 cgroup 放在 kubelet 传来的 Pod 级 cgroup 下）和 [`WithPodNamespaces`](https://github.com/containerd/containerd/blob/v2.3.5/internal/cri/opts/spec_opts.go)（业务容器加入 pause 的网络、IPC、UTS 命名空间）。Pod 的 IP 从哪里来，见[五、Pod 网络](#五pod-网络每个-pod-一个-ip)。
 
 ### 2. Pod 的状态：phase、conditions 与容器状态
 
