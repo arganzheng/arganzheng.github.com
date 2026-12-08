@@ -347,12 +347,34 @@ Operator 是把领域运维动作写进 Controller 调和逻辑的模式，不�
 <!-- v -->
 
 
+### TCP 与 RDMA：数据经过哪些层
+
+![TCP 与 RDMA WRITE：数据经过哪些层、拷贝几次](/img/in-post/rdma-networking-in-containers-tcp-vs-rdma.svg){: style="max-height: 480px"}
+
+<aside class="notes" markdown="1">
+TCP 每次收发都进内核、两次 CPU 拷贝、接收端靠中断；RDMA WRITE 的数据路径上两端内核都不经过（内核旁路），网卡 DMA 直接读写进程的 MR（零拷贝），分段和重传在网卡里做（CPU 卸载）。门铃（doorbell）是映射进进程的网卡寄存器页。
+</aside>
+
+<!-- v -->
+
+
 ### RDMA 怎样绕过内核
 
 ![一次 RDMA WRITE：控制路径经内核，数据路径绕过内核](/img/in-post/rdma-networking-in-containers-verbs-paths.svg){: style="max-height: 440px"}
 
 <aside class="notes" markdown="1">
 控制路径（建 MR、QP、CQ，映射门铃页）经 `/dev/infiniband/uverbsN` 进内核，只做一次；数据路径上进程写 WQE、敲门铃，网卡按 lkey 读本地 MR、按 rkey 写对端 MR，对端进程不被唤醒。容器因此要设备文件、`IPC_LOCK`、RDMA 网卡上的 IP。
+</aside>
+
+<!-- v -->
+
+
+### RDMA READ：把对端内存拉回来
+
+![一次 RDMA READ：A 的网卡把 B 的 MR 读回自己的 MR](/img/in-post/rdma-networking-in-containers-rdma-read.svg){: style="max-height: 400px"}
+
+<aside class="notes" markdown="1">
+READ 与 WRITE 用同一套 MR、QP、CQ：读请求不带数据，B 的网卡校验 rkey 后 DMA 读出 MR，响应带数据回到 A，A 的网卡写进本地 MR 再写 CQE；B 的进程和内核都不参与。NCCL 发数据用 WRITE（最后一个带 IMM），READ 只用在 `ncclIbIflush`：GDR 收完数据后经回环 QP 读一次，确保显存里的数据已落地。
 </aside>
 
 <!-- v -->
@@ -365,9 +387,20 @@ Operator 是把领域运维动作写进 Controller 调和逻辑的模式，不�
 <!-- v -->
 
 
-### 物理视图：两张网卡各接到哪
+### 物理视图：两个网络接口、两组设备文件各接到哪
 
-![RDMA 进容器的全局图：Pod 里的两张网卡和 uverbs 设备各接到节点的哪块硬件](/img/in-post/rdma-networking-in-containers-platform-overview.svg){: style="max-height: 480px"}
+![RDMA 进容器的全局图：Pod 里的两个网络接口和两组设备文件各接到节点的哪块硬件](/img/in-post/rdma-networking-in-containers-platform-overview.svg){: style="max-height: 480px"}
+
+<!-- v -->
+
+
+### 一块网卡，两个入口：net1 与 uverbs
+
+![一块 RDMA 网卡怎样变成 Pod 里的 net1 和 uverbs0](/img/in-post/rdma-networking-in-containers-nic-mapping.svg){: style="max-height: 440px"}
+
+<aside class="notes" markdown="1">
+物理网卡在内核里有两个身份：`mlx5_core` 建网口（有 IP，CNI 把它或它的子接口变成 Pod 里的 `net1`，用于带外握手），`mlx5_ib` 建 RDMA 设备 `mlx5_0`，`ib_uverbs` 再建 `/dev/infiniband/uverbs0`（device plugin 挂进 Pod，数据从这里走）。`rdma link` 查两者对应。
+</aside>
 
 <!-- v -->
 

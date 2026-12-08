@@ -55,24 +55,38 @@ Table: RDMA 网络的引擎需求
 
 ### 3. 平台的机制（全局图）
 
-![RDMA 进容器的全局图：Pod 里的两张网卡和 uverbs 设备各接到节点的哪块硬件](/img/in-post/rdma-networking-in-containers-platform-overview.svg)
+![RDMA 进容器的全局图：Pod 里的两个网络接口和两组设备文件各接到节点的哪块硬件](/img/in-post/rdma-networking-in-containers-platform-overview.svg)
 
 **说明**：
 
-- ① `uverbs0–7` 是 RDMA device plugin 挂进容器的设备文件。rank 通过它直接向 RDMA 网卡下发收发请求，不经过内核协议栈。
+- Pod 里的四样分两类。`eth0`、`net1` 是网络接口，`ip addr` 看得到，有 IP；`/dev/nvidia0–7`、`/dev/infiniband/uverbs0–7` 是设备文件，`ls /dev` 看得到，它们本身不是网卡。
+- ① `/dev/infiniband/uverbs0–7` 是 RDMA device plugin 挂进容器的设备文件，每个对应一块 RDMA 网卡。rank 通过它直接向 RDMA 网卡下发收发请求，不经过内核协议栈。
 - ② 数据面：网卡直接读写 GPU 显存（GPUDirect RDMA，靠 `nvidia_peermem` 或 DMA-BUF），经 leaf / spine 到对端网卡，再写进对端显存。
 - ③ `net1` 是 Multus 给 Pod 加的第二张网卡，建在 RDMA 网卡上。NCCL 用它的 IP 做带外握手。
 - ④ `eth0` 是默认 CNI 的 veth，走管理网卡和 overlay。NCCL 回落 Socket 时，数据走的是这条路。
+- `/dev/nvidia0–7` 是 GPU device plugin 挂进来的 GPU 设备文件，rank 用它访问自己那张 GPU，和网络无关。
 
 ![Pod 里的四样东西各由谁给、这些组件各由谁装](/img/in-post/rdma-networking-in-containers-who-provides-who-installs.svg)
 
 **说明**：
 
-- 第一行是 Pod spec 里要写的三样和容器里出现的四样。`eth0` 之外的三样都要有人给：`net1` 由 Multus 调 delegate CNI 建出来（[第四章](#四第二张网卡multus-与-networkattachmentdefinition)），`/dev/infiniband/*` 由 RDMA device plugin 在 kubelet `Allocate` 时挂入（[第五章](#五把-rdma-设备给容器)），`/dev/nvidia*` 由 GPU device plugin 挂入。
+- 第一行是 Pod spec 里要写的三样和容器里出现的四样，就是上一张图 Pod 里的四样：两个网络接口、两组设备文件。`eth0` 之外的三样都要有人给：`net1` 由 Multus 调 delegate CNI 建出来（[第四章](#四第二张网卡multus-与-networkattachmentdefinition)），`/dev/infiniband/*` 由 RDMA device plugin 在 kubelet `Allocate` 时挂入（[第五章](#五把-rdma-设备给容器)），`/dev/nvidia*` 由 GPU device plugin 挂入。
 - 「谁装的」一行是两个 Operator 各自的 CRD 字段（[第六章](#六network-operator-与-gpu-operator-的配合)）。`NicClusterPolicy` 的 `secondaryNetwork` 部署 Multus 和 delegate CNI 的二进制，`rdmaSharedDevicePlugin` / `sriovDevicePlugin` 部署 RDMA device plugin，`ofedDriver` 加载网卡一侧的内核模块；`ClusterPolicy` 的 `driver.rdma.enabled` 加载 `nvidia_peermem`，`gds` 与 `gdrcopy` 是另外两个可选的驱动容器。默认 CNI 是集群自带的，不归这两个 Operator。
 - 最下面一行是节点内核。`nvidia_peermem` 针对 OFED 的 `ib_core` 编译，所以 Network Operator 的驱动要先就位；不装 `nvidia_peermem` 时，GPUDirect RDMA 还可以走 DMA-BUF。RDMA netns 模式是全节点一个开关，决定用哪种 RDMA device plugin。
 - host-device 和 sriov 两种接法里，delegate CNI 要知道 RDMA device plugin 分到了哪张网卡，靠 NAD 上的 `k8s.v1.cni.cncf.io/resourceName` 注解把两列连起来；图里没有画这条线。
 - net1 的 IP 由 NAD 里 `ipam` 指定的 IPAM 插件分：可以是 `nvIpam` 部署的 `nv-ipam`，也可以是 `whereabouts`（第九章 mini-platform 的写法）；delegate CNI 建 net1 时调用它。
+
+`net1` 和 `uverbs` 一个是网络接口、一个是设备文件，却都接到 RDMA 网卡上，因为它们是同一块物理网卡在内核里的两个逻辑设备：
+
+![一块 RDMA 网卡怎样变成 Pod 里的 net1 和 uverbs0](/img/in-post/rdma-networking-in-containers-nic-mapping.svg)
+
+**说明**：
+
+- 物理网卡在主机内核里有两个身份。`mlx5_core` 给它建网口（netdev，图里以 `ens1f0` 为例），有 MAC、能配 IP，走内核 TCP/IP 协议栈；`mlx5_ib` 给它建 RDMA 设备 `mlx5_0`，`ib_uverbs` 再为 `mlx5_0` 建字符设备 `/dev/infiniband/uverbs0`。
+- 两个身份对应同一个端口。`rdma link` 列出每个 RDMA 设备端口对应的网口；uverbs 的编号按注册顺序分配，不一定和 `mlx5_N` 相同，`/sys/class/infiniband_verbs/uverbsN/ibdev` 记着它属于哪个 RDMA 设备。
+- 两个身份分别进 Pod。网口由 delegate CNI 处理：host-device 把它整个搬进 Pod 的 network namespace 并改名 `net1`，macvlan 在它上面建子接口，sriov 把它的一个 VF 搬进来；`uverbs0` 由 RDMA device plugin 在 `Allocate` 时挂进来。
+- 两个身份用途不同。NCCL 经 `net1` 的 IP 开一条普通 TCP 连接做带外握手，交换 QPN、GID、rkey；数据经 `uverbs0` 建好的 QP 由网卡直接收发。RoCE 的 GID 由网口上的 IP 生成（[第二章](#二rdma-的工作原理网卡直接读写对端内存)），所以 `net1` 要建在 NCCL 用的那块网卡上。
+- 8 卡节点就是 8 组这样的映射。SR-IOV 的每个 VF 也是一个 PCI 功能，各有自己的网口、RDMA 设备和 uverbs。
 
 ### 4. 这一层在内核和进程里各留下什么
 
@@ -98,7 +112,7 @@ Table: RDMA 网络这一层在内核和进程里留下的东西
 
 | 章 | 主题 | 内容 |
 |---|---|---|
-| 二 | RDMA 的工作原理 | TCP 与 RDMA 的分工 · MR、QP、CQ 与门铃页 · 控制路径与数据路径 · InfiniBand 与 RoCE v2 · 机制对应的容器要求 |
+| 二 | RDMA 的工作原理 | TCP 与 RDMA 的分工 · MR、QP、CQ 与门铃页 · 控制路径与数据路径 · RDMA READ 与其他传输操作 · InfiniBand 与 RoCE v2 · 机制对应的容器要求 |
 | 三 | 为什么 CNI overlay 不够 | veth/overlay 与 /dev/infiniband + GPUDirect RDMA 的两条路径图 |
 | 四 | 第二张网卡：Multus 与 NAD | thick/thin · NetworkAttachmentDefinition 与 networks 注解 · host-device / macvlan / IPoIB / SR-IOV 四种接入 |
 | 五 | 把 RDMA 设备给容器 | shared device plugin 的配置与 Allocate · SR-IOV device plugin · 对照表 · netns shared/exclusive · `IPC_LOCK` |
@@ -119,9 +133,17 @@ RDMA（Remote Direct Memory Access，远程直接内存访问）让一台机器�
 
 用 TCP 发一段数据，进程调 `send()` 进入内核，内核协议栈把数据拷进 socket 缓冲区、切包、维护重传和拥塞窗口，网卡只负责把包发上线；对端由中断叫醒内核收包、重组，再拷给阻塞在 `recv()` 上的进程。RDMA 把这些活从 CPU 和内核挪走了：
 
-- **kernel bypass（内核旁路）**：下发请求、取完成都在用户态做，进程直接写网卡的门铃、直接读网卡写回的完成记录，不做系统调用。内核只在建立对象时参与。
+- **kernel bypass（内核旁路）**：下发请求、取完成都在用户态做，进程直接写网卡的门铃（doorbell，网卡上的一个寄存器，进程写它就是通知网卡「有新请求」）、直接读网卡写回的完成记录，不做系统调用。内核只在建立对象时参与。
 - **zero copy（零拷贝）**：网卡用 DMA 直接从进程的缓冲区读数据，直接写进对端进程的缓冲区，中间没有 socket 缓冲区。
 - **CPU offload（CPU 卸载）**：分段、重传、按序交付、拥塞控制由网卡硬件完成。CPU 每个消息只下发一个请求、取一个完成，不按包干活。
+
+![TCP 与 RDMA WRITE：数据经过哪些层、拷贝几次](/img/in-post/rdma-networking-in-containers-tcp-vs-rdma.svg)
+
+**说明**：
+
+- 左栏 TCP：发送端进程调 `send()` 进内核，CPU 把数据拷进 socket 缓冲区（拷贝 1）；接收端网卡发中断叫醒内核，协议栈收包、重组后，CPU 再把数据拷给阻塞在 `recv()` 上的进程（拷贝 2）。切包、重传、回 ACK 都是两端内核里的 CPU 在做。
+- 右栏 RDMA WRITE 对应上面三条：标「内核旁路」的两层，数据路径上不经过；标「零拷贝」的两段，是网卡 DMA 直接读写进程的 MR；分段和重传写在网卡的框里，就是 CPU 卸载。接收端进程不被唤醒。
+- 网卡能直接读写进程的缓冲区，前提是这些页事先 pin 住、网卡知道它们的物理地址，网卡也要知道请求放在哪、完成写到哪。这些都是下一节的 verbs 对象。
 
 ### 2. verbs 对象：MR、QP、CQ 与门铃页
 
@@ -130,7 +152,7 @@ RDMA 的用户态接口叫 verbs，由 rdma-core 的 `libibverbs` 加上网卡�
 - **MR（Memory Region，内存区域）**：`ibv_reg_mr` 注册的一段缓冲区。注册时内核把这些页 pin 在物理内存里，不许换出、不许迁移，再把虚拟地址到物理页的映射写进网卡的翻译表，返回两个 key：lkey 给本地请求用，rkey 交给对端，对端凭它读写这段内存。
 - **QP（Queue Pair，队列对）**：一条连接，由发送队列 SQ 和接收队列 RQ 组成。队列是进程内存里的环形缓冲区，元素叫 WQE（Work Queue Element，工作请求）；网卡上的 QP 上下文记着对端的 QP 号（QPN）和包序号（PSN）。
 - **CQ（Completion Queue，完成队列）**：网卡做完一个请求，往这里写一条 CQE（完成记录），进程轮询它。
-- **门铃页**：网卡的一页寄存器，经 mmap 映射进进程的地址空间。进程往里写一下，网卡就知道 SQ 里有了新请求。
+- **门铃页（doorbell page）**：网卡上放门铃寄存器的那一页（mlx5 叫 UAR，User Access Region），经 mmap 映射进进程的地址空间。上一节说的「写门铃」就是往这一页里写一下，网卡就知道 SQ 里有了新请求；它是一次普通的内存写，不是系统调用。
 
 ![一次 RDMA WRITE：控制路径经内核，数据路径绕过内核](/img/in-post/rdma-networking-in-containers-verbs-paths.svg)
 
@@ -142,9 +164,35 @@ RDMA 的用户态接口叫 verbs，由 rdma-core 的 `libibverbs` 加上网卡�
 - ③ 数据经 IB 或 RoCE 链路发到节点 B 的网卡，分包、确认和重传由两块网卡完成。
 - ④ 节点 B 的网卡按 rkey 查自己的翻译表，校验地址范围和权限，再 DMA 写进 B 的 MR。B 的进程和内核都不参与，也收不到通知；NCCL 用的变体 RDMA WRITE WITH IMM 会额外在 B 的 CQ 里留一条完成，让 B 知道数据到了。
 - ⑤ 节点 A 的网卡收到对端确认后，往 CQ 写一条 CQE；进程轮询 CQ，拿到这次 WRITE 的完成。
-- 建连之前，两个进程要经一条普通的 TCP 连接交换 QPN、GID（下一节）、缓冲区地址和 rkey，这条连接叫带外（OOB）通道。NCCL 的 IB transport 用 `NCCL_SOCKET_IFNAME` 选中的接口开这条 socket。
+- 建连之前，两个进程要经一条普通的 TCP 连接交换 QPN、GID（第 4 节）、缓冲区地址和 rkey，这条连接叫带外（OOB）通道。NCCL 的 IB transport 用 `NCCL_SOCKET_IFNAME` 选中的接口开这条 socket。
 
-### 3. InfiniBand 与 RoCE v2
+### 3. RDMA READ 与其他传输操作
+
+RDMA WRITE 把本地 MR 推到对端；RDMA READ 反过来，把对端 MR 里的数据拉回本地 MR，用的是同一套 MR、QP、CQ 和门铃页。
+
+![一次 RDMA READ：A 的网卡把 B 的 MR 读回自己的 MR](/img/in-post/rdma-networking-in-containers-rdma-read.svg)
+
+**说明**：
+
+- ① A 的进程把 READ 的 WQE 写进 SQ，再写门铃页。WQE 的字段和 WRITE 一样：本地地址和 lkey 指明数据落到哪，对端地址和 rkey 指明从哪读。
+- ② A 的网卡向 B 的网卡发读请求。请求里只有对端地址、rkey 和长度，不带数据。
+- ③ B 的网卡按 rkey 查翻译表，校验地址范围和读权限（B 注册 MR 时要带 `IBV_ACCESS_REMOTE_READ`），再 DMA 读出 B 的 MR。
+- ④ 读响应带着数据回到 A 的网卡。
+- ⑤ A 的网卡按 lkey 查翻译表，DMA 写进 A 的 MR。
+- ⑥ A 的网卡往 CQ 写一条 CQE。A 的进程轮询到它，数据就已经在自己的 MR 里了。B 这边只有网卡在干活，进程和内核都不知道被读过。
+
+| 操作 | 数据方向 | 发起方要知道对端地址和 rkey | 对端进程事先要做什么 | 对端 CQ 里有没有完成 |
+|---|---|---|---|---|
+| RDMA WRITE | 本地 MR → 对端 MR | 要 | 不用做什么 | 没有 |
+| RDMA WRITE WITH IMM | 本地 MR → 对端 MR，另带 32 位立即数 | 要 | 在 RQ 里放一个接收请求 | 有，带着立即数 |
+| RDMA READ | 对端 MR → 本地 MR | 要 | 不用做什么 | 没有 |
+| SEND / RECV | 本地缓冲区 → 对端 RECV 指定的缓冲区 | 不要 | post 一个 RECV，指定数据落到哪 | 有 |
+
+Table: verbs 的几种传输操作
+
+NCCL 2.28.9 的 IB transport（`src/transport/net_ib.cc`）发数据用 RDMA WRITE，一次发送的最后一个请求是 WRITE WITH IMM，让接收方的 CQ 里出现完成。READ 只用在一处：`ncclIbIflush`。开了 GPUDirect RDMA 或 DMA-BUF 时，网卡把数据写进接收方的显存后，接收方向一条回环 QP（对端就是自己）发一个 `IBV_WR_RDMA_READ`，读一下刚收到的缓冲区。PCIe 上读请求不会越过之前的写，所以这个 READ 完成时，之前写进显存的数据都已经落地，GPU kernel 再去读就不会读到旧数据。`NCCL_GDR_FLUSH_DISABLE=1` 关掉这一步。
+
+### 4. InfiniBand 与 RoCE v2
 
 同一套 verbs 跑在两种链路上，差别集中在寻址和不丢包的保证上：
 
@@ -160,7 +208,7 @@ Table: InfiniBand 与 RoCE v2 的区别
 
 RoCE 上 GID 和 IP 绑在一起，所以第二张网卡的 IP 配在哪张网卡上，直接决定 NCCL 能选到哪个 GID；选错了就是[第七章](#七容器内验证与排障)常见坑表里的 `NCCL_IB_GID_INDEX` 问题。
 
-### 4. 每个机制在容器里对应一条要求
+### 5. 每个机制在容器里对应一条要求
 
 | RDMA 的机制 | 容器里要有的东西 | 在哪一章配 |
 |---|---|---|
@@ -833,7 +881,9 @@ mini-platform/
 
 - **RDMA 的工作原理**
   - 控制路径（建 MR、QP、CQ，映射门铃页）经 `/dev/infiniband/uverbsN` 进内核，每个对象只建一次
+  - 和 TCP 比：数据路径上没有系统调用、没有 CPU 拷贝，分段和重传在网卡里做；门铃（doorbell）是映射进进程的网卡寄存器页，写它不进内核
   - 数据路径不进内核：进程写 WQE、敲门铃，网卡按 lkey 读本地 MR、按 rkey 写对端 MR，完成写进 CQ
+  - RDMA READ 反过来把对端 MR 拉回本地，对端进程同样不参与；NCCL 发数据用 WRITE（最后一个带 IMM），READ 只用于 GDR flush
   - MR 要 pin 页，所以要 `IPC_LOCK`；建连前经带外 TCP 换 QPN、GID、rkey，RoCE 的 GID 由网卡上的 IP 生成
 - **为什么不够**
   - 默认 CNI 给 Pod 一张 veth 走 overlay，数据经 host 内存与内核协议栈
