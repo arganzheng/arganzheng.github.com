@@ -11,28 +11,28 @@ redirect_from:
 comments_path: /kubernetes-troubleshooting-where-a-pod-stops.html
 ---
 
-[《读本系列需要的 Kubernetes 最小集》](/kubernetes-native-baseline-for-ai-workloads.html)讲了对象和它们的字段，[《Kubernetes 扩展机制全景》](/kubernetes-extension-points-panorama-pod-stop-by-stop.html)讲了一个 Pod 从提交到运行要经过的五个组件。本文用这些概念把 AI 平台上最常做的六件事配出来：每个场景先给能直接用的配置，再给验证它生效的命令，最后列出这个场景最常见的出错方式，以及去哪里看原因。
+[《读本系列需要的 Kubernetes 最小集》](/kubernetes-native-baseline-for-ai-workloads.html)讲了对象和它们的字段，[《Kubernetes 扩展机制全景》](/kubernetes-extension-points-panorama-pod-stop-by-stop.html)讲了一个 Pod 从提交到运行要经过的五个组件。本文用这些概念把 AI 平台上最常做的五件事配出来：每个场景先给能直接用的配置，再给验证它生效的命令，然后列出这个场景最常见的出错方式，以及去哪里看原因；最后换成平台上常装的扩展组件再做一遍。
 
-> **用原生 Kubernetes 跑一个多机训练作业、上线一个推理服务、让几个团队共用一批 GPU，各要配哪些对象、哪些字段？[^q0] 配完以后怎样确认它生效了？[^q1] 出了问题，信息存在哪几处，怎样从 `kubectl get pods` 的 `STATUS` 判断 Pod 停在哪一站？[^q2]**
+> **用原生 Kubernetes 跑一个多机训练作业、上线一个推理服务、让几个团队共用一批 GPU，各要配哪些对象、哪些字段？[^q0] 配完以后怎样确认它生效了？[^q1] 出了问题，信息存在哪几处，怎样从 `kubectl get pods` 的 `STATUS` 判断 Pod 停在哪一站？[^q2] 换成 TrainJob、InferenceService、Kueue 这些扩展组件以后，少写了什么，出错时又多出哪几处要看？[^q3]**
 
-本文只用 Kubernetes 自带的对象。成组调度、队列配额、GPU 切分、RDMA 网络这些需要额外组件的问题，在后面讲对应组件的文章里讲，第九章列出了各去哪一篇。源码以 Kubernetes v1.37.0 为准；文中的事件消息按源码里的格式写出，节点名、Pod 名是示意。
+每个场景先只用 Kubernetes 自带的对象：扩展组件最后生成的也是这些对象，Pod 出了问题，还是在这一层查。再换成扩展组件做一遍，看它替你写了哪些东西、多出哪几层对象。各组件的原理和更多用法（成组调度、拓扑感知、GPU 切分、RDMA 网络等）在后面讲对应组件的文章里，第九章列出了各去哪一篇。源码以 Kubernetes v1.37.0 为准，扩展组件是 Kubeflow Trainer v2.3.0、JobSet v0.12.0、KServe v0.20.0、GPU Operator v26.7.0、Kueue v0.19.4；文中的事件消息按源码里的格式写出，节点名、Pod 名是示意。
 
 ## 一、总览
 
-本文按场景组织，每个场景是平台上一件具体要做的事。第二章先讲出错时去哪里找信息，后面每个场景的「出错时」一节都会用到它；场景之间按依赖排序：训练和推理先跑通，再把 GPU 节点隔出来、接上共享存储，最后是多团队共用时的配额、优先级和权限。
+本文按场景组织，每个场景是平台上一件具体要做的事，最后一节换成扩展组件。第二章先讲出错时去哪里找信息，后面每个场景的「出错时」一节都会用到它；场景之间按依赖排序：训练和推理先跑通，再把 GPU 节点隔出来、接上共享存储，最后是多团队共用时的配额、优先级和权限。
 
-| 章 | 场景 | 用到的对象与字段 | 出错时最常见的现象 |
-|---|---|---|---|
-| 二 | 排障的基本功 | Pod 的 status、事件、日志<br/>`STATUS` 与五个组件的对应 | — |
-| 三 | 跑一个两机 16 卡的训练作业 | Indexed Job、headless Service<br/>`podFailurePolicy`、`/dev/shm`<br/>节点失联时的 `tolerationSeconds` | 提交被拒；看不到 Pod；`Pending`；`Terminating` 很久 |
-| 四 | 上线一个推理服务 | Deployment、三种 probe、Service<br/>`maxSurge: 0` 的滚动更新 | `CrashLoopBackOff`；`READY 0/1`；Service 不通；滚动更新卡住 |
-| 五 | 把 GPU 节点隔出来 | 节点标签、污点与容忍<br/>DaemonSet 的节点选择 | `untolerated taint`；新节点没有 GPU |
-| 六 | 接上共享存储，写 checkpoint | StorageClass、PVC<br/>`ephemeral-storage` | PVC 不绑定；`ContainerCreating`；`Evicted` |
-| 七 | 多团队共用一批 GPU | Namespace、ResourceQuota<br/>PriorityClass 与抢占<br/>ServiceAccount 与 RBAC | `exceeded quota`；`Preempted`；`forbidden` |
-| 八 | 回顾：排查清单 | — | — |
-| 九 | AI 作业特有的问题去哪一篇 | — | — |
-| 十 | 本文小结 | — | — |
-| 十一 | 自测 | 8 道题 | — |
+| 章 | 场景 | 只用自带的对象与字段 | 换成扩展组件 | 出错时最常见的现象 |
+|---|---|---|---|---|
+| 二 | 排障的基本功 | Pod 的 status、事件、日志<br/>`STATUS` 与五个组件的对应 | — | — |
+| 三 | 跑一个两机 16 卡的训练作业 | Indexed Job、headless Service<br/>`podFailurePolicy`、`/dev/shm`<br/>节点失联时的 `tolerationSeconds` | Kubeflow Trainer：`TrainJob` + 平台写的 runtime | 提交被拒；看不到 Pod；`Pending`；`Terminating` 很久 |
+| 四 | 上线一个推理服务 | Deployment、三种 probe、Service<br/>`maxSurge: 0` 的滚动更新 | KServe：`InferenceService` | `CrashLoopBackOff`；`READY 0/1`；Service 不通；滚动更新卡住 |
+| 五 | 把 GPU 节点隔出来 | 节点标签、污点与容忍<br/>DaemonSet 的节点选择 | GPU Operator：`ClusterPolicy` | `untolerated taint`；新节点没有 GPU |
+| 六 | 接上共享存储，写 checkpoint | NFS 的 PV、PVC<br/>`ephemeral-storage` | CSI 驱动：StorageClass 按需建卷 | PVC 不绑定；`ContainerCreating`；`Evicted` |
+| 七 | 多团队共用一批 GPU | Namespace、ResourceQuota<br/>PriorityClass 与抢占<br/>ServiceAccount 与 RBAC | Kueue：ClusterQueue、LocalQueue | `exceeded quota`；`Preempted`；`forbidden`；作业一直挂起 |
+| 八 | 回顾：排查清单 | — | — | — |
+| 九 | AI 作业特有的问题去哪一篇 | — | — | — |
+| 十 | 本文小结 | — | — | — |
+| 十一 | 自测 | 10 道题 | — | — |
 
 Table: 本文的章节安排
 
@@ -200,6 +200,7 @@ spec:
 
 **说明**：
 
+- **一个文件放两个对象。**`---` 是 YAML 的文档分隔符，隔开的每一段是一个独立的对象。`kubectl apply -f sft-2node.yaml` 按顺序逐个创建，这里先建 Service 再建 Job；`kubectl delete -f sft-2node.yaml` 也一起删。
 - **headless Service 给每个 Pod 一个 DNS 名。**`clusterIP: None` 的 Service 不做负载均衡，只让 `<hostname>.<subdomain>` 能解析。Indexed Job 的 Pod hostname 是 `sft-2node-<编号>`，加上 `subdomain: sft-2node`，编号 0 的 Pod 就是 `sft-2node-0.sft-2node`，这是 `PET_MASTER_ADDR` 的值。
 - **`backoffLimit: 0` 加 `podFailurePolicy`。**多机训练的一个 rank 挂了，其他 rank 会卡在 NCCL 通信上，单独重建这一个 Pod 没有意义；所以程序报错直接 `FailJob`，从 checkpoint 重提整个作业。被驱逐、被抢占的 Pod 会带上 `DisruptionTarget` 条件，这种失败不是程序的错，用 `Ignore` 让 Job Controller 重建它，不计入 `backoffLimit`。
 - **`/dev/shm` 要自己给。**容器默认的 `/dev/shm` 只有 64 MiB；PyTorch DataLoader 的 worker 进程靠共享内存传 batch，NCCL 在同一节点的卡之间也会用到它，不够时报 `Bus error` 或 NCCL 的共享内存错误。`medium: Memory` 的 `emptyDir` 用的是内存，算在容器的内存用量里，所以 `memory` 的 limit 要留出这 64 GiB。
@@ -229,7 +230,6 @@ kubectl -n team-a get job sft-2node -o jsonpath='{.status.conditions}'
 
 | 错误消息的样子 | 被谁拒 | 查什么 |
 |---|---|---|
-| `no matches for kind "TrainJob" in version "trainer.kubeflow.org/v1alpha1"`<br/>`ensure CRDs are installed first` | kubectl 从 API server 的发现接口里找不到这种对象 | `kubectl api-resources \| grep -i trainjob`；CRD 没装，或 `apiVersion` 写错了版本 |
 | `User "alice" cannot create resource "jobs" in API group "batch" in the namespace "team-a"` | 鉴权（RBAC） | `kubectl auth can-i create jobs -n team-a --as=alice`；补 Role 和 RoleBinding（第七章） |
 | `admission webhook "<名>" denied the request: <原因>` | 某个 webhook 明确拒绝 | 读冒号后面的原因，它是 webhook 自己写的 |
 | `Internal error occurred: failed calling webhook "<名>": failed to call webhook: Post "https://…": … connection refused` | webhook 的服务连不上，且 `failurePolicy: Fail` | 本节末尾的命令 |
@@ -270,23 +270,6 @@ sequenceDiagram
     JC->>API: 在 Job sft-2node 上记事件<br/>FailedCreate：Error creating: …
     Note over U,API: kubectl get pods 什么都看不到<br/>kubectl describe job sft-2node 才看得到原因
 ```
-
-用 Kubeflow Trainer 提交时，`TrainJob` 下面还有好几层对象（[《Kubernetes 扩展机制全景》](/kubernetes-extension-points-panorama-pod-stop-by-stop.html)第三章的对象链），哪一层没出现，就看它上一层的 `status` 和事件：
-
-| 层 | 由谁创建 | 这一层没出现时看什么 |
-|---|---|---|
-| `TrainJob` | 你 | kubectl 的报错（第 3 节） |
-| `Workload`（装了 Kueue 时） | Kueue 控制器 | `kubectl get workloads`；作业一直 suspended，多半是配额不够或队列不存在，见[《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html) |
-| `JobSet` | Trainer 控制器 | `TrainJob` 的 `status.conditions`；Trainer 控制器的日志 |
-| `Job` | JobSet 控制器 | `JobSet` 的事件和 conditions |
-| `Pod` | Job Controller | `Job` 的事件：`FailedCreate`（被配额、webhook 拒），或 `suspend: true`（在排队） |
-
-Table: 一个 TrainJob 从上到下的对象，以及哪一层断了看哪里
-
-**说明**：
-
-- **上一层既没有事件也没有 condition 变化，多半是控制器没在跑。**看控制器 Pod 的状态和日志；控制器在跑但没反应，再看它的 ClusterRole 有没有创建下一层对象的权限，日志里会有 `forbidden`。
-- **`ownerReferences` 可以反过来找上一层。**拿到一个 Pod 或 Job 后，`kubectl get <对象> -o jsonpath='{.metadata.ownerReferences}'` 就知道它是谁建的。
 
 ### 5. 出错时：Pending，读懂 FailedScheduling
 
@@ -340,11 +323,146 @@ Table: Pod 卡在 Terminating 的三种情况
 - **强制删除不保证进程停了。**`kubectl delete pod <名> --grace-period=0 --force` 只是让 API server 不再等 kubelet 确认。节点只是网络断了时，旧进程可能还在跑；Job Controller 立刻建出的新 Pod 和它用同一个编号，两个进程可能同时往同一个 checkpoint 目录写。强制删除前，先确认节点已经关机或进程已经停止。
 - **节点为什么 NotReady。**kubelet 定期更新自己的 Lease 对象作为心跳；心跳中断一段时间后，节点控制器把节点的 `Ready` 条件设为 `Unknown`，并加上 `node.kubernetes.io/unreachable` 污点（kubelet 在跑、但自己报告 `Ready=False` 时，加的是 `node.kubernetes.io/not-ready`）。`kubectl describe node` 的 Conditions 一段说明了节点哪里不健康。
 
-### 7. 小结
+### 7. 换成 TrainJob：平台写一次 runtime，每个作业十几行
+
+`sft-2node.yaml` 有 70 多行，其中 headless Service、`PET_*` 环境变量、`/dev/shm`、容忍和失败策略，每个训练作业都一样。装上 Kubeflow Trainer v2.3.0（它依赖 JobSet v0.12.0）后，这些由平台写进一个 runtime，团队每次只写一个 `TrainJob`。`TrainJob` 怎样一层层变成 Pod，见[《Kubernetes 扩展机制全景》](/kubernetes-extension-points-panorama-pod-stop-by-stop.html)第三章。
+
+Trainer 随包装的 `torch-distributed` runtime 只有一个容器和镜像，不带 `/dev/shm`、容忍和失败策略。平台照第 1 节的写法另做一个 `torch-gpu`：
+
+```yaml title="torch-gpu：平台写一次的 ClusterTrainingRuntime"
+apiVersion: trainer.kubeflow.org/v1alpha1
+kind: ClusterTrainingRuntime
+metadata:
+  name: torch-gpu
+  labels:
+    trainer.kubeflow.org/framework: torch
+spec:
+  mlPolicy:
+    numNodes: 1
+    torch: {}                         # 启用 torch 插件：注入 PET_* 环境变量
+  template:                           # 一个 JobSet 的 spec
+    spec:
+      failurePolicy:
+        maxRestarts: 2                # 任一 Job 失败，整组重建，最多 2 次
+      replicatedJobs:
+      - name: node
+        template:
+          metadata:
+            labels:
+              trainer.kubeflow.org/trainjob-ancestor-step: trainer
+          spec:
+            backoffLimit: 0
+            podFailurePolicy:
+              rules:
+              - action: Ignore
+                onPodConditions:
+                - type: DisruptionTarget
+              - action: FailJob
+                onExitCodes:
+                  containerName: node
+                  operator: NotIn
+                  values: [0]
+            template:
+              spec:
+                restartPolicy: Never
+                tolerations:
+                - key: nvidia.com/gpu
+                  operator: Exists
+                  effect: NoSchedule
+                - key: node.kubernetes.io/unreachable
+                  operator: Exists
+                  effect: NoExecute
+                  tolerationSeconds: 60
+                containers:
+                - name: node                  # 训练容器必须叫 node
+                  image: pytorch/pytorch:2.13.0-cuda13.0-cudnn9-runtime
+                  volumeMounts:
+                  - name: shm
+                    mountPath: /dev/shm
+                volumes:
+                - name: shm
+                  emptyDir:
+                    medium: Memory
+                    sizeLimit: 64Gi
+```
+
+```yaml title="sft-2node-trainjob.yaml：同一个作业，用 TrainJob 写"
+apiVersion: trainer.kubeflow.org/v1alpha1
+kind: TrainJob
+metadata:
+  name: sft-2node
+  namespace: team-a
+spec:
+  runtimeRef:
+    name: torch-gpu                   # kind 默认是 ClusterTrainingRuntime
+  activeDeadlineSeconds: 86400
+  trainer:
+    numNodes: 2
+    command: ["torchrun", "/workspace/train.py"]
+    resourcesPerNode:
+      requests: {cpu: "32", memory: 256Gi}
+      limits: {cpu: "32", memory: 256Gi, nvidia.com/gpu: 8}
+```
+
+**说明**：
+
+- **第 1 节要自己写的几样，换成谁来管：**
+  - headless Service：JobSet 默认打开 `network.enableDNSHostnames`，建一个和作业同名的 headless Service，并给每个 Pod 设好 `subdomain`。
+  - `PET_*` 环境变量：Trainer 的 torch 插件注入。`PET_NNODES` 取 `numNodes`；`PET_NODE_RANK` 取 Job 的完成编号；`PET_MASTER_ADDR` 是 `sft-2node-node-0-0.sft-2node`，即第 0 个 Job 里编号 0 的 Pod；申请了 GPU 时 `PET_NPROC_PER_NODE` 是 `auto`，由 torchrun 按卡数定。
+  - `/dev/shm`、容忍、`podFailurePolicy`：写在 runtime 的 Pod 模板里，引用 `torch-gpu` 的作业都带上。
+- **`failurePolicy.maxRestarts` 是原生 Job 没有的。**第 1 节里程序报错时 Job 直接失败，要人从 checkpoint 重提；JobSet 在任一个 Job 失败时把整组 Job 删掉重建，最多 2 次，训练脚本从最近的 checkpoint 接着跑。
+- **容器名和标签是 torch 插件找训练容器的依据。**它找带 `trainer.kubeflow.org/trainjob-ancestor-step: trainer` 标签的那组副本里名叫 `node` 的容器，把 `PET_*` 注入进去，`TrainJob` 的 `command`、`resourcesPerNode` 也写到这个容器上。所以 `podFailurePolicy` 的 `containerName` 写 `node`，不是第 1 节的 `trainer`。
+
+验证时从上往下看每一层：
+
+```bash title="提交 TrainJob，逐层确认对象和注入的环境变量"
+kubectl apply -f sft-2node-trainjob.yaml
+kubectl -n team-a get trainjob sft-2node
+kubectl -n team-a get jobset,jobs,services -l jobset.sigs.k8s.io/jobset-name=sft-2node
+kubectl -n team-a get pods -l jobset.sigs.k8s.io/jobset-name=sft-2node -o wide
+kubectl -n team-a exec sft-2node-node-0-1-q8w4n -c node -- printenv | grep ^PET_
+kubectl -n team-a get trainjob sft-2node -o jsonpath='{.status.jobsStatus}'
+```
+
+**说明**：
+
+- **第二条的 `STATE` 列是最近一条 condition。**跑完是 `Complete`，失败是 `Failed`。
+- **第三、四条看下面几层有没有建出来。**JobSet 只有一个 `sft-2node`；它下面的 Job 叫 `sft-2node-node-0`，Pod 名形如 `sft-2node-node-0-0-<后缀>`、`sft-2node-node-0-1-<后缀>`。
+- **第五条看注入的环境变量。**应该有 `PET_NNODES=2`、`PET_NODE_RANK=1`、`PET_MASTER_ADDR=sft-2node-node-0-0.sft-2node`。
+- **最后一条是 `TrainJob` 汇总的各组副本状态。**`node` 一项里有 `active`、`ready`、`succeeded`、`failed` 几个数，不用逐个看 Pod。
+
+出错时，多出来的是这几层对象自己的问题；Pod 建出来以后，排查和第 3～6 节一样。
+
+| 错误消息的样子 | 原因 | 查什么 |
+|---|---|---|
+| `no matches for kind "TrainJob" in version "trainer.kubeflow.org/v1alpha1"`<br/>`ensure CRDs are installed first` | kubectl 从 API server 的发现接口里找不到这种对象 | `kubectl api-resources \| grep -i trainjob`；CRD 没装，或 `apiVersion` 写错了版本 |
+| `admission webhook "…" denied the request: spec.RuntimeRef: Invalid value: …`<br/>`clustertrainingruntimes.trainer.kubeflow.org "torch-gpu" not found: specified clusterTrainingRuntime must be created before the TrainJob is created` | Trainer 的 webhook 找不到引用的 runtime | `kubectl get clustertrainingruntimes`；名字写错，或 runtime 还没建 |
+
+Table: 提交 TrainJob 时多出来的两类错误
+
+提交成功、Pod 没出来时，`TrainJob` 下面有好几层对象，哪一层没出现，就看它上一层的 `status` 和事件：
+
+| 层 | 由谁创建 | 这一层没出现时看什么 |
+|---|---|---|
+| `TrainJob` | 你 | kubectl 的报错（上表） |
+| `Workload`（装了 Kueue 时） | Kueue 控制器 | `kubectl get workloads`；作业一直 suspended，多半是配额不够或队列不存在，见[《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html) |
+| `JobSet` | Trainer 控制器 | `TrainJob` 的 `status.conditions`；Trainer 控制器的日志 |
+| `Job` | JobSet 控制器 | `JobSet` 的事件和 conditions |
+| `Pod` | Job Controller | `Job` 的事件：`FailedCreate`（被配额、webhook 拒），或 `suspend: true`（在排队） |
+
+Table: 一个 TrainJob 从上到下的对象，以及哪一层断了看哪里
+
+**说明**：
+
+- **上一层既没有事件也没有 condition 变化，多半是控制器没在跑。**看控制器 Pod 的状态和日志；控制器在跑但没反应，再看它的 ClusterRole 有没有创建下一层对象的权限，日志里会有 `forbidden`。
+- **`ownerReferences` 可以反过来找上一层。**拿到一个 Pod 或 Job 后，`kubectl get <对象> -o jsonpath='{.metadata.ownerReferences}'` 就知道它是谁建的。
+
+### 8. 小结
 
 - 多机训练用 Indexed Job + headless Service：编号进 `PET_NODE_RANK`，编号 0 的 DNS 名进 `PET_MASTER_ADDR`。
 - 训练作业要额外配的几样：`backoffLimit: 0` 和 `podFailurePolicy`（程序报错不重试、被驱逐不算失败），足够大的 `/dev/shm`，缩短节点失联的 `tolerationSeconds`。
 - 出错时按站查：kubectl 报错看消息本身；看不到 Pod 看上一层对象的事件；`Pending` 读 FailedScheduling；`Terminating` 很久先确认节点上的进程停了没有。
+- 换成 `TrainJob`：headless Service、`PET_*`、`/dev/shm`、容忍和失败策略由平台写进 runtime 一次，每个作业十几行；JobSet 的 `failurePolicy.maxRestarts` 让整组自动重来。出错时多看 `TrainJob`、`JobSet` 两层。
 
 ## 四、场景二：上线一个推理服务
 
@@ -481,11 +599,79 @@ Table: Service 访问不通时按顺序检查的四项
 
 改了镜像版本，`rollout status` 一直不返回。`kubectl get pods` 里有一个新副本 `Pending`，事件是 `Insufficient nvidia.com/gpu`：这就是 `maxSurge` 不为 0、又没有空余 GPU 的情况，改成第 1 节的写法即可。新副本 `Running` 但一直 `0/1`，则是新版本的 readiness 不通过，旧副本不会被删，服务不受影响；`kubectl rollout undo deploy/qwen-chat` 回到上一个版本。
 
-### 7. 小结
+### 7. 换成 KServe：一个 InferenceService
+
+`qwen-chat.yaml` 里的 Deployment 和 Service，KServe 在 Standard 模式下会替你生成。装上 KServe v0.20.0 后，团队只写一个 `InferenceService`，镜像、启动参数、probe 和 `/dev/shm` 由平台装好的 runtime `kserve-vllmserver` 给出：
+
+```yaml title="qwen-chat-isvc.yaml：同一个服务，用 InferenceService 写"
+apiVersion: serving.kserve.io/v1beta1
+kind: InferenceService
+metadata:
+  name: qwen-chat
+  namespace: team-a
+  annotations:
+    serving.kserve.io/deploymentMode: Standard    # 生成 Deployment + Service，不用 Knative
+    serving.kserve.io/autoscalerClass: none       # 不建 HPA，副本数固定为 minReplicas
+spec:
+  predictor:
+    minReplicas: 2
+    deploymentStrategy:                           # 不写时是 maxSurge 25%，GPU 不够时会卡住
+      type: RollingUpdate
+      rollingUpdate: {maxSurge: 0, maxUnavailable: 1}
+    tolerations:
+    - key: nvidia.com/gpu
+      operator: Exists
+      effect: NoSchedule
+    model:
+      modelFormat:
+        name: vLLM                                # 按格式选中 kserve-vllmserver
+      storageUri: hf://Qwen/Qwen2.5-7B-Instruct
+      resources:
+        requests: {cpu: "4", memory: 48Gi}
+        limits: {cpu: "4", memory: 48Gi, nvidia.com/gpu: 1}
+```
+
+**说明**：
+
+- **第 1 节要自己写的几样，换成谁来管：**
+  - 镜像和启动参数：runtime 里写好了 `vllm.entrypoints.openai.api_server --port=8080 --model=/mnt/models`，`--served-model-name` 取 `InferenceService` 的名字。
+  - 下载模型：KServe 在 Pod 里加一个 init 容器 `storage-initializer`，按 `storageUri` 把权重下载到 `/mnt/models`，vLLM 启动时就不用再联网拉。
+  - probe：runtime 带了 startupProbe（`/v1/models`，最多等 30 分钟）和 readinessProbe（`/v1/models`），没有 livenessProbe；需要时写在 `model` 下面。
+  - `/dev/shm`：runtime 挂了一个 `medium: Memory` 的 `emptyDir`。
+  - Service：名字是 `qwen-chat-predictor`，80 端口转到容器的 8080。
+- **`resources` 要把 CPU 和内存写全。**`model` 下的字段会合并进 runtime 的容器定义，runtime 默认只给 1 核 CPU、2 GiB 内存；只写 GPU 的话，vLLM 只有 1 核可用。
+- **`deploymentStrategy` 不写，回到第 6 节的坑。**KServe 生成 Deployment 时默认 `maxSurge: 25%`、`maxUnavailable: 25%`，没有空余 GPU 时滚动更新照样卡住。
+
+```bash title="确认 InferenceService 就绪、生成的对象和模型下载"
+kubectl apply -f qwen-chat-isvc.yaml
+kubectl -n team-a get isvc qwen-chat
+kubectl -n team-a get deploy,svc -l serving.kserve.io/inferenceservice=qwen-chat
+kubectl -n team-a logs deploy/qwen-chat-predictor -c storage-initializer
+kubectl -n team-a port-forward svc/qwen-chat-predictor 8080:80 &
+curl -s localhost:8080/v1/models
+```
+
+**说明**：
+
+- **第二条的 `READY` 应该是 `True`。**这一列取自 `InferenceService` 的 `Ready` 条件，它汇总了 `PredictorReady` 等几个条件；生成的 Deployment 还没有可用副本时是 `False`。
+- **第三条看 KServe 生成的对象。**应该有 Deployment 和 Service 各一个，都叫 `qwen-chat-predictor`。
+- **第四条看模型下载。**几十 GB 的权重要下载几分钟，这期间 Pod 的 `STATUS` 是 `Init:0/1`。
+- **最后两条和第 2 节一样走一遍 Service。**返回的模型名是 `qwen-chat`，即 `--served-model-name`。
+
+| 现象 | 原因 | 查什么 |
+|---|---|---|
+| `READY` 为 `False`，没有生成 Deployment；`status.modelStatus.lastFailureInfo.reason` 是 `NoSupportingRuntime` | 没有 runtime 支持 `modelFormat: vLLM` | `kubectl get clusterservingruntimes`；`kserve-vllmserver` 没装或被禁用 |
+| Pod 停在 `Init:0/1` 很久，或 `Init:CrashLoopBackOff` | `storage-initializer` 下载慢或失败 | `kubectl logs <Pod 名> -c storage-initializer`；仓库名、网络、需要凭据的模型有没有配 token |
+| `READY` 为 `False`，Deployment 已生成 | Pod 没起来，和第 3～6 节一样查 | `kubectl -n team-a get pods -l serving.kserve.io/inferenceservice=qwen-chat`，再按 `STATUS` 查 |
+
+Table: 用 InferenceService 时多出来的几类问题
+
+### 8. 小结
 
 - 推理服务 = Deployment + 三种 probe + Service；startupProbe 给加载模型留时间，readiness 决定接不接流量，liveness 决定要不要重启。
 - GPU 服务的滚动更新用 `maxSurge: 0`，否则没有空余 GPU 时会卡住。
 - `CrashLoopBackOff` 看 `lastState.terminated` 和 `logs --previous`；`OOMKilled` 是主机内存，不是显存；Service 不通按后端、ready、端口、DNS 的顺序查。
+- 换成 KServe 的 `InferenceService`：镜像、下载模型、probe、`/dev/shm` 由 runtime 给出；`resources` 要写全 CPU 和内存，`deploymentStrategy` 仍要改成 `maxSurge: 0`。
 
 ## 五、场景三：把 GPU 节点隔出来
 
@@ -501,7 +687,7 @@ kubectl get node gpu-5 -L nvidia.com/gpu.product,nvidia.com/gpu.count
 **说明**：
 
 - **污点挡住没有容忍的 Pod。**`NoSchedule` 只影响以后的调度，已经在上面的 Pod 不受影响；要连已有的一起赶走用 `NoExecute`。第三、四章的作业和服务都带了 `key: nvidia.com/gpu, operator: Exists` 的容忍，所以能上来。
-- **型号标签由 GFD 打。**GPU Operator 装的 GFD（GPU Feature Discovery）会给节点打上 `nvidia.com/gpu.product`、`nvidia.com/gpu.count`、`nvidia.com/gpu.memory` 等标签。作业要指定型号时，在 Pod 上写 `nodeSelector: {nvidia.com/gpu.product: <型号>}`。
+- **型号标签由 GFD 打。**GFD（GPU Feature Discovery）是和 device plugin 一起部署的 DaemonSet，会给节点打上 `nvidia.com/gpu.product`、`nvidia.com/gpu.count`、`nvidia.com/gpu.memory` 等标签。作业要指定型号时，在 Pod 上写 `nodeSelector: {nvidia.com/gpu.product: <型号>}`。
 - **容忍可以自动加。**API server 启用了 `ExtendedResourceToleration` 准入插件时，申请 `nvidia.com/gpu` 的 Pod 会被自动加上 key 为 `nvidia.com/gpu` 的容忍，用户不用手写；没启用时就要像第三章那样写在模板里。
 
 ### 2. 验证
@@ -532,7 +718,7 @@ kubectl describe node gpu-5          # Taints 一行：有没有 DaemonSet 不�
 
 **说明**：
 
-- **`DESIRED` 没变：新节点没被选中。**DaemonSet 的 `nodeSelector` 要的标签新节点没有（GPU Operator 的组件靠 NFD 打的 `feature.node.kubernetes.io/pci-10de.present=true` 等标签选节点），或节点上有它不容忍的污点。平台自己加了新污点时，最容易忘记给节点代理也加上容忍。
+- **`DESIRED` 没变：新节点没被选中。**DaemonSet 的 `nodeSelector` 要的标签新节点没有，或节点上有它不容忍的污点。平台自己加了新污点时，最容易忘记给节点代理也加上容忍。
 - **`DESIRED` 对、`READY` 少：Pod 建出来了但没跑好。**按第二章查这个 Pod。
 
 调度器只认节点 `status.allocatable` 里写的数。`kubectl describe node` 里 `nvidia.com/gpu` 这一项：
@@ -547,18 +733,92 @@ Table: 节点上 GPU 数不对的三种情况
 
 **说明**：`Insufficient nvidia.com/gpu` 有两种情况要分开：`Allocatable` 里根本没有这一项或数字偏小，是节点没上报，按上表查；`Allocatable` 够、但 `Allocated resources` 已经占满，是卡确实被别人用了。
 
-### 4. 小结
+### 4. 换成 GPU Operator：新节点上的组件自动装齐
+
+只用 DaemonSet 时，新 GPU 节点要先在系统镜像里装好驱动和 NVIDIA Container Toolkit；device plugin、GFD、DCGM exporter 各是一个要自己维护的 DaemonSet，平台每加一个污点，都要逐个补容忍。装上 GPU Operator v26.7.0 后，这些组件都由一个 `ClusterPolicy` 描述，Operator 按它在每台 GPU 节点上部署：
+
+```yaml title="ClusterPolicy 里与新节点有关的字段（节选）"
+apiVersion: nvidia.com/v1
+kind: ClusterPolicy
+metadata:
+  name: cluster-policy
+spec:
+  daemonsets:
+    tolerations:                # 所有组件共用的容忍，加新污点只改这里
+    - key: nvidia.com/gpu
+      operator: Exists
+      effect: NoSchedule
+  driver:
+    enabled: true               # 驱动以容器方式装到节点上；节点自带驱动时设为 false
+  toolkit:
+    enabled: true
+  devicePlugin:
+    enabled: true
+  gfd:
+    enabled: true
+  dcgmExporter:
+    enabled: true
+```
+
+`gpu-5` 加入集群后，不用对它做任何操作：
+
+1. NFD（Node Feature Discovery，Operator 一起装的）在每台节点上读 PCI 设备，给有 NVIDIA 卡的节点打上 `feature.node.kubernetes.io/pci-10de.present=true`；
+2. Operator 看到这个标签，给节点打上 `nvidia.com/gpu.present=true` 和一组 `nvidia.com/gpu.deploy.<组件>=true`；
+3. 每个组件的 DaemonSet 用对应的标签做 `nodeSelector`，例如 device plugin 是 `nvidia.com/gpu.deploy.device-plugin: "true"`，于是各在 `gpu-5` 上起一个 Pod；
+4. 组件按驱动、toolkit、device plugin 的顺序就绪，后面的组件用 init 容器等前面的完成；device plugin 起来后，节点的 `Allocatable` 里出现 `nvidia.com/gpu: 8`。
+
+污点仍要平台自己打（第 1 节），Operator 不管调度上的隔离。
+
+```bash title="确认 Operator 认出了新节点、组件都在上面跑"
+kubectl get clusterpolicy cluster-policy -o jsonpath='{.status.state}'
+kubectl get node gpu-5 --show-labels | tr ',' '\n' | grep -E 'pci-10de|nvidia.com/gpu.deploy'
+kubectl -n gpu-operator get pods -o wide --field-selector spec.nodeName=gpu-5
+```
+
+**说明**：
+
+- **第一条应该是 `ready`。**有组件在某台节点上没就绪时是 `notReady`。
+- **第二条看两层标签。**有 `pci-10de.present` 说明 NFD 认出了卡；有 `gpu.deploy.*` 说明 Operator 接手了这台节点。
+- **第三条列出 `gpu-5` 上的组件。**driver、container-toolkit、device-plugin、gpu-feature-discovery、dcgm-exporter、operator-validator 都应该是 `Running` 或 `Completed`。
+
+| 现象 | 原因 | 查什么 |
+|---|---|---|
+| `gpu-5` 上没有任何 `gpu-operator` 的 Pod | 节点没有 `gpu.deploy.*` 标签：NFD 没在这台节点上跑或没认出卡；或节点被打了 `nvidia.com/gpu.deploy.operands=false`，Operator 跳过它 | 上面第二条；NFD worker 在这台节点上的 Pod |
+| driver 的 Pod `CrashLoopBackOff` | 节点内核没有对应的驱动容器镜像；或节点上已经装了驱动 | driver Pod 的日志；节点自带驱动时把 `driver.enabled` 设为 `false`，见[《容器里的 GPU》](/gpu-in-containers-driver-cuda-device-plugin.html) |
+| device plugin 停在 `Init:0/1` | init 容器 `toolkit-validation` 在等驱动和 toolkit，日志是 `waiting for nvidia container stack to be setup` | 先查 driver 和 container-toolkit 的 Pod |
+
+Table: 用 GPU Operator 时新节点上没有 GPU 的三种情况
+
+### 5. 小结
 
 - GPU 节点打 `NoSchedule` 污点，GPU 作业和节点代理带容忍；型号用 GFD 的标签选。
 - 新节点用不了 GPU，先看 DaemonSet 的 `DESIRED` 有没有算上它，再看 `Allocatable` 里的卡数。
+- 换成 GPU Operator：驱动、toolkit、device plugin、GFD、DCGM exporter 由一个 `ClusterPolicy` 描述，新节点靠 NFD 和 Operator 打的标签自动装齐；容忍只在 `daemonsets.tolerations` 写一处。污点仍由平台打。
 
 ## 六、场景四：接上共享存储，写 checkpoint
 
 ### 1. 配置：StorageClass 与 PVC
 
-`sft-2node` 的两个 rank 要把 checkpoint 写到同一个目录，换节点重启后还能读回来。这需要一个多节点可同时读写（`ReadWriteMany`）的卷：
+`sft-2node` 的两个 rank 要把 checkpoint 写到同一个目录，换节点重启后还能读回来。这需要一个多节点可同时读写（`ReadWriteMany`）的卷。不装任何存储组件时，Kubernetes 自带 NFS 卷：管理员在 NFS 服务器上建好目录，再建一个指向它的 PV，团队的 PVC 绑到这个 PV 上：
 
-```yaml title="ckpt.yaml：team-a 的共享 checkpoint 卷"
+```yaml title="ckpt.yaml：team-a 的共享 checkpoint 卷（管理员建 PV，团队建 PVC）"
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: team-a-ckpt
+spec:
+  capacity:
+    storage: 10Ti
+  accessModes: [ReadWriteMany]
+  persistentVolumeReclaimPolicy: Retain   # PVC 删了，NFS 上的数据保留
+  storageClassName: ""
+  claimRef:                               # 只给 team-a 的这个 PVC 用
+    namespace: team-a
+    name: team-a-ckpt
+  nfs:
+    server: 10.0.0.20
+    path: /export/ckpt/team-a
+---
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
@@ -566,7 +826,8 @@ metadata:
   namespace: team-a
 spec:
   accessModes: [ReadWriteMany]
-  storageClassName: shared-fs        # 平台提供的 StorageClass，背后是并行文件系统的 CSI 驱动
+  storageClassName: ""                    # 空字符串：不动态建卷，只绑现成的 PV
+  volumeName: team-a-ckpt
   resources:
     requests:
       storage: 10Ti
@@ -591,7 +852,9 @@ spec:
 
 **说明**：
 
-- **`ReadWriteMany` 由后端决定能不能给。**PVC 只是申请；StorageClass `shared-fs` 指向的 CSI 驱动要支持多节点同时挂载。块存储（云盘）一般只有 `ReadWriteOnce`，同一时间只能挂到一台节点上，两个 rank 在不同节点上时，后一个挂不上。
+- **PV 是管理员手建的。**一个团队、一个目录就要建一个 PV，NFS 上的目录也要先建好；PV 的 `claimRef` 和 PVC 的 `volumeName` 把两者一对一绑死，别的 PVC 抢不走。
+- **NFS 卷由 kubelet 自己挂。**它在节点上执行 `mount -t nfs`，所以每台节点都要装 NFS 客户端（`nfs-common` 或 `nfs-utils`），没装时挂卷失败。
+- **`ReadWriteMany` 由后端决定能不能给。**PVC 只是申请；NFS 支持多节点同时挂载。块存储（云盘）一般只有 `ReadWriteOnce`，同一时间只能挂到一台节点上，两个 rank 在不同节点上时，后一个挂不上。
 - **`ephemeral-storage` 管的是节点本地盘。**容器的可写层、`emptyDir`（不含 `medium: Memory` 的）、容器日志都算在里面。写了 requests，调度器才会把它算进节点的剩余量；写了 limits，超出时 kubelet 只驱逐这一个 Pod，而不是等整个节点磁盘告急。
 
 ### 2. 验证
@@ -605,7 +868,7 @@ kubectl -n team-a exec sft-2node-1-k7m2p -c trainer -- cat /ckpt/hello
 
 **说明**：
 
-- **`STATUS` 应该是 `Bound`。**`Pending` 时看 `kubectl describe pvc` 的事件：StorageClass 的 `volumeBindingMode: WaitForFirstConsumer` 时，要等第一个用它的 Pod 被调度才会创建卷，这时 `Pending` 是正常的。
+- **`STATUS` 应该是 `Bound`，`VOLUME` 是 `team-a-ckpt`。**`Pending` 时对照 PV 和 PVC：容量、`accessModes`、`storageClassName` 有一样对不上，就绑不上。
 - **后两条在 rank 0 写、在 rank 1 读。**读出同一行时间，说明两台节点挂的是同一个文件系统。
 
 ### 3. 出错时：ContainerCreating，kubelet 建 Pod 的五步各报什么错
@@ -617,7 +880,7 @@ kubectl -n team-a exec sft-2node-1-k7m2p -c trainer -- cat /ckpt/hello
 %% 图：kubelet 建一个 Pod 的五步，以及每一步失败时的事件
 flowchart TB
     S0["<b>⓪ 准入：再核一次资源</b><br/>• 失败：Pod 直接变成 Failed<br/>• reason：OutOfcpu、OutOfnvidia.com/gpu 等"]
-    S1["<b>① 挂卷</b><br/>• kubelet 调 CSI 驱动<br/>• 失败：FailedMount、FailedAttachVolume"]
+    S1["<b>① 挂卷</b><br/>• kubelet 挂 NFS 等自带的卷，或调 CSI 驱动<br/>• 失败：FailedMount、FailedAttachVolume"]
     S2["<b>② 建沙箱</b><br/>• containerd 建沙箱，调 CNI 配网卡<br/>• 失败：FailedCreatePodSandBox"]
     S3["<b>③ 拉镜像</b><br/>• 失败：ErrImagePull，之后退避重试显示 ImagePullBackOff"]
     S4["<b>④ 建容器</b><br/>• 生成容器配置，注入设备（CDI）<br/>• 失败：CreateContainerConfigError、CreateContainerError"]
@@ -632,7 +895,7 @@ flowchart TB
 | 事件或 STATUS | 卡在哪一步 | 常见原因 | 查什么 |
 |---|---|---|---|
 | `OutOfnvidia.com/gpu`，Pod 变成 Failed | ⓪ 准入 | 两个调度器同时把最后几张卡分了出去；device plugin 重启后上报的数变少了 | Pod 的 `status.message`：`Pod was rejected: Node didn't have enough resource: …`；由控制器建的 Pod 会被重建，裸 Pod 要自己重提 |
-| `FailedMount`：`Unable to attach or mount volumes: unmounted volumes=[ckpt] …` | ① 挂卷 | PVC 是 `ReadWriteOnce`、已经挂在别的节点上；CSI 节点插件没在这台节点上跑；引用的 ConfigMap / Secret 不存在 | 事件里列出的卷名；`kubectl get volumeattachments`；CSI 驱动在这台节点上的 Pod |
+| `FailedMount`：`Unable to attach or mount volumes: unmounted volumes=[ckpt] …` | ① 挂卷 | PVC 是 `ReadWriteOnce`、已经挂在别的节点上；NFS 卷所在节点没装 NFS 客户端；CSI 节点插件没在这台节点上跑；引用的 ConfigMap / Secret 不存在 | 事件里列出的卷名；`kubectl get volumeattachments`；CSI 驱动在这台节点上的 Pod |
 | `FailedCreatePodSandBox`：`Failed to create pod sandbox: … failed to setup network …` | ② 建沙箱 | CNI 插件没装好或没就绪；Multus 引用的 NetworkAttachmentDefinition 不存在；IP 地址池用完 | 节点上的 CNI 插件 Pod 的日志；Multus 见[《RDMA 进容器》](/rdma-networking-in-containers.html) |
 | `ErrImagePull` / `ImagePullBackOff`：`Back-off pulling image "…"` | ③ 拉镜像 | 镜像名或 tag 写错；私有仓库没配 `imagePullSecrets`；镜像太大、拉得慢 | 事件里 `Failed to pull image` 后面的原因（`not found`、`unauthorized`、超时） |
 | `CreateContainerConfigError` | ④ 建容器 | 环境变量引用的 ConfigMap / Secret 或其中的键不存在 | 事件的 message 指出了缺的是哪一个 |
@@ -670,11 +933,72 @@ crictl pods --name sft-2node-0-x2v9q
 - **checkpoint 跟着 Pod 一起丢了。**写在容器可写层或 `emptyDir` 里的数据随 Pod 删除；要长期保留的数据写到 PVC（[《存储与 checkpoint I/O》](/storage-and-checkpoint-io.html)）。
 - **驱逐不是 OOMKilled。**OOMKilled 是一个容器超过自己的内存 limit，被内核杀掉后原地重启；驱逐是整个节点的内存、磁盘或 PID 低于阈值，kubelet 把整个 Pod 赶走，Pod 不会在原地重启，要靠控制器重建。第三章的 `podFailurePolicy` 里 `DisruptionTarget → Ignore` 那条规则，就是让这种情况不计入失败次数。
 
-### 5. 小结
+### 5. 换成 CSI 驱动：提交 PVC 就建好卷
 
-- 多个 rank 共享的 checkpoint 用 `ReadWriteMany` 的 PVC，由 StorageClass 指向支持多节点挂载的 CSI 驱动。
+静态 PV 每个团队、每个目录都要管理员动手一次。装上一个文件系统的 CSI 驱动后，管理员只建一个 StorageClass；团队提交 PVC 时，驱动当场在后端建卷、建 PV 并绑上。下面用[《存储与 checkpoint I/O》](/storage-and-checkpoint-io.html)里的 JuiceFS CSI 驱动：
+
+```yaml title="shared-fs：平台建一次的 StorageClass"
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: shared-fs
+provisioner: csi.juicefs.com            # 由哪个 CSI 驱动建卷
+reclaimPolicy: Retain                   # PVC 删了，卷和里面的 checkpoint 保留
+parameters:                             # 连元数据引擎和对象存储的凭据
+  csi.storage.k8s.io/provisioner-secret-name: juicefs-secret
+  csi.storage.k8s.io/provisioner-secret-namespace: kube-system
+  csi.storage.k8s.io/node-publish-secret-name: juicefs-secret
+  csi.storage.k8s.io/node-publish-secret-namespace: kube-system
+```
+
+```yaml title="team-a-ckpt-pvc.yaml：团队只写 StorageClass 和容量"
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: team-a-ckpt
+  namespace: team-a
+spec:
+  accessModes: [ReadWriteMany]
+  storageClassName: shared-fs
+  resources:
+    requests:
+      storage: 10Ti
+```
+
+**说明**：
+
+- **CSI 驱动分两部分。**控制器部分是一组常驻副本，带 external-provisioner 边车，watch PVC，看到 `storageClassName` 指向自己的就去后端建卷、再建 PV；节点部分是 DaemonSet，kubelet 挂卷时调用它，把卷挂进 Pod。两部分分别对应[《Kubernetes 扩展机制全景》](/kubernetes-extension-points-panorama-pod-stop-by-stop.html)里控制器和节点接口两处扩展点。
+- **建卷的时机看 `volumeBindingMode`。**默认 `Immediate`，PVC 一提交就建；`WaitForFirstConsumer` 要等第一个用它的 Pod 被调度后才建，这之前 PVC `Pending` 是正常的。
+- **Pod 模板不用改。**第 1 节的挂载写法不变，Pod 只认 PVC 的名字，不关心卷是谁建的。
+
+```bash title="确认驱动已注册、PVC 绑上了驱动建的 PV"
+kubectl get csidrivers
+kubectl apply -f team-a-ckpt-pvc.yaml
+kubectl -n team-a get pvc team-a-ckpt
+pv=$(kubectl -n team-a get pvc team-a-ckpt -o jsonpath='{.spec.volumeName}')
+kubectl get pv $pv -o jsonpath='{.spec.storageClassName} {.spec.csi.driver}'
+```
+
+**说明**：
+
+- **第一条的列表里要有 `csi.juicefs.com`。**这是驱动装好后注册的 `CSIDriver` 对象。
+- **第三条的 `STATUS` 应该是 `Bound`。**`VOLUME` 列是驱动建的 PV，名字形如 `pvc-<UID>`。
+- **最后两条确认这个 PV 是驱动建的。**先取 PVC 绑上的 PV 名，再看它的 StorageClass 和驱动，应该输出 `shared-fs csi.juicefs.com`。
+
+| 现象 | 原因 | 查什么 |
+|---|---|---|
+| PVC `Pending`，事件 `ExternalProvisioning`：`Waiting for a volume to be created either by the external provisioner 'csi.juicefs.com' or manually by the system administrator. …` | 驱动的控制器部分没在跑，或没处理这个 PVC | 驱动控制器的 Pod 和它的 csi-provisioner 容器日志 |
+| PVC `Pending`，事件 `ProvisioningFailed` | 驱动建卷失败 | 事件的 message 是驱动返回的原因：凭据不对、后端连不上 |
+| PVC 已 `Bound`，Pod 停在 `ContainerCreating`，事件 `FailedMount` | 驱动的节点部分没在这台节点上跑，或挂载失败 | 第 3 节；`kubectl get pods -A -o wide --field-selector spec.nodeName=<节点名>` 里找驱动的 Pod |
+
+Table: 用 CSI 驱动时 PVC 和挂卷的几类问题
+
+### 6. 小结
+
+- 多个 rank 共享的 checkpoint 用 `ReadWriteMany` 的 PVC。只用自带的能力时，管理员按团队手建 NFS 的 PV，节点上要装 NFS 客户端。
 - 给容器写 `ephemeral-storage` 的 requests 和 limits，本地盘不够时只赶走超用的那个 Pod。
 - `ContainerCreating` 按 kubelet 的顺序查：准入、挂卷、建沙箱、拉镜像、建容器、启动。
+- 换成 CSI 驱动：管理员只建一个 StorageClass，团队提交 PVC 时驱动当场建卷；PVC `Pending` 看 `ExternalProvisioning` 和 `ProvisioningFailed` 事件。
 
 ## 七、场景五：多团队共用一批 GPU
 
@@ -778,11 +1102,98 @@ Table: 多团队共用时最常见的三类报错
 
 **说明**：原生的 ResourceQuota 只会拒绝，不会排队：配额满了，`FailedCreate` 之后 Job Controller 会退避重试，但谁先拿到配额全看时机，也没有团队之间借用空闲配额的办法。这正是 Kueue 要解决的问题（[《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)）。
 
-### 4. 小结
+### 4. 换成 Kueue：配额满了排队，空闲的可以借
+
+第 3 节最后说的两个缺口：ResourceQuota 只拒绝、不排队；`team-b` 的卡闲着，`team-a` 也借不过来。装上 Kueue v0.19.4 后，GPU 配额改由 Kueue 的队列管：
+
+```yaml title="kueue-team-a.yaml：team-a 的队列（team-b 照写一份）"
+apiVersion: kueue.x-k8s.io/v1beta2
+kind: ResourceFlavor
+metadata:
+  name: gpu-default
+spec:
+  nodeLabels:
+    nvidia.com/gpu.present: "true"
+---
+apiVersion: kueue.x-k8s.io/v1beta2
+kind: ClusterQueue
+metadata:
+  name: team-a
+spec:
+  cohortName: gpu-pool                  # 同一个 cohort 里的队列互相借空闲配额
+  namespaceSelector:
+    matchLabels:
+      kubernetes.io/metadata.name: team-a
+  preemption:
+    reclaimWithinCohort: Any            # 自己的配额被借走时，可以抢回来
+  resourceGroups:
+  - coveredResources: ["cpu", "memory", "nvidia.com/gpu"]
+    flavors:
+    - name: gpu-default
+      resources:
+      - name: cpu
+        nominalQuota: 128
+      - name: memory
+        nominalQuota: 1Ti
+      - name: nvidia.com/gpu
+        nominalQuota: 16                # 自己的 16 张
+        borrowingLimit: 16              # 最多再借 16 张
+---
+apiVersion: kueue.x-k8s.io/v1beta2
+kind: LocalQueue
+metadata:
+  name: gpu
+  namespace: team-a
+spec:
+  clusterQueue: team-a
+```
+
+作业只多一个标签，指向命名空间里的 LocalQueue：
+
+```yaml title="sft-2node 的 Job 上加的标签"
+metadata:
+  name: sft-2node
+  namespace: team-a
+  labels:
+    kueue.x-k8s.io/queue-name: gpu
+```
+
+**说明**：
+
+- **配额不够时，Job 停着排队，不建 Pod。**Kueue 的 webhook 在提交时把 Job 的 `suspend` 设为 `true`，Kueue 的控制器再为它建一个 `Workload` 对象；配额够了，Kueue 再把 `suspend` 改回 `false`，Job Controller 这才建 Pod。所以不会出现第 3 节那种 `FailedCreate`，排队的顺序也是确定的。
+- **借用与收回。**`team-b` 空闲时，`team-a` 最多可以用到 32 张；`team-b` 提交作业时，`reclaimWithinCohort: Any` 让它把借出去的卡抢回来，`team-a` 被抢的作业重新挂起、回到队列里。
+- **`coveredResources` 要包括作业申请的所有资源。**Pod 还申请了 CPU 和内存，ClusterQueue 里没有这两项时，Workload 会因 `resource cpu unavailable in ClusterQueue` 一直进不了队。
+- **ResourceQuota 可以留作兜底，但上限要放宽。**Kueue 不读 ResourceQuota；两者都留时，ResourceQuota 的 `requests.nvidia.com/gpu` 要不小于 `nominalQuota + borrowingLimit`（这里是 32），否则 Kueue 放行了，建 Pod 时又被 ResourceQuota 拒绝。
+- **PriorityClass 和 RBAC 照旧。**提交脚本要看排队状态时，Role 里再加 `kueue.x-k8s.io` 组 `workloads` 的 `get`、`list`。
+
+```bash title="看作业在不在队列里、队列用了多少"
+kubectl -n team-a get job sft-2node -o jsonpath='{.spec.suspend}'
+kubectl -n team-a get workloads
+kubectl get clusterqueue team-a
+kubectl get clusterqueue team-a -o jsonpath='{.status.flavorsUsage}'
+```
+
+**说明**：
+
+- **第一条是 `false` 说明已经放行；`true` 说明还在排队。**
+- **第二条的 `ADMITTED` 列是 `True` 说明拿到了配额。**`RESERVED IN` 是它占的 ClusterQueue。
+- **第三条看队列里排队和已放行的作业数**（`PENDING WORKLOADS`、`ADMITTED WORKLOADS`）。
+- **最后一条看用量。**`nvidia.com/gpu` 一项的 `total` 是已经用掉的卡数，`borrowed` 大于 0 说明在借 `team-b` 的。
+
+| Workload 上看到的 | 原因 | 处理 |
+|---|---|---|
+| `QuotaReserved` 为 False，reason `WaitingForQuota`，message 形如 `couldn't assign flavors to pod set main: insufficient unused quota for nvidia.com/gpu in flavor gpu-default, 8 more needed` | 自己的配额加上能借到的都不够 | 预期行为，在排队；看 `flavorsUsage` 是谁占着 |
+| reason `Misconfigured`，message `LocalQueue gpu doesn't exist` | 标签里的 LocalQueue 名写错，或这个命名空间没建 LocalQueue | `kubectl -n team-a get localqueues` |
+| 根本没有 Workload，Job 直接跑起来了 | Job 没带 `kueue.x-k8s.io/queue-name` 标签；Kueue 默认不管没有标签的作业（`manageJobsWithoutQueueName: false`） | 补标签；要强制所有作业排队，开这个选项，或用准入策略要求带标签（[《Kubernetes 扩展机制全景》](/kubernetes-extension-points-panorama-pod-stop-by-stop.html)第四章） |
+
+Table: 用 Kueue 时作业不放行的三种情况
+
+### 5. 小结
 
 - ResourceQuota 限一个命名空间的 `requests.nvidia.com/gpu` 总量，在创建 Pod 时检查；超了就是 Job 上的 `FailedCreate`。
 - PriorityClass 决定放不下时谁让路；训练作业用 `preemptionPolicy: Never` 只排队不抢。
 - 提交脚本用 ServiceAccount + Role + RoleBinding，只给它在自己命名空间里需要的动作，用 `kubectl auth can-i --as` 核对。
+- 换成 Kueue：作业带上队列标签，配额不够时挂起排队，不再 `FailedCreate`；同一个 cohort 里的队列可以借用空闲配额，被借的一方随时收回。
 
 ## 八、回顾：排查清单
 
@@ -798,6 +1209,9 @@ Table: 多团队共用时最常见的三类报错
 | `Terminating` 很久、`Unknown` | kubelet / 节点 | `finalizers`；`kubectl describe node` | 三 |
 | `Evicted` | kubelet | `status.message` | 六 |
 | 新节点用不了 GPU | 节点代理 | `kubectl get ds -A -o wide` | 五 |
+| `TrainJob`、`InferenceService` 建了，下面的对象没出来 | 扩展组件的控制器 | 看它的 `status.conditions` 和事件 | 三、四 |
+| PVC 一直 `Pending` | 存储驱动 | `kubectl describe pvc` 的事件 | 六 |
+| 作业 `suspend: true`，一直不建 Pod | Kueue | `kubectl get workloads`，`describe` 看 `QuotaReserved` | 七 |
 
 Table: 从现象到第一条命令
 
@@ -820,12 +1234,19 @@ Table: AI 作业特有的问题，以及讲它们的文章
 
 ## 十、本文小结
 
-- **六个场景的配置要点**
+- **五个场景的配置要点**
   - 训练：Indexed Job + headless Service，`PET_` 环境变量接编号和主节点地址；`backoffLimit: 0` 加 `podFailurePolicy`，足够的 `/dev/shm`，缩短节点失联的 `tolerationSeconds`。
   - 推理：Deployment + startup / readiness / liveness 三种 probe + Service；滚动更新 `maxSurge: 0`。
   - GPU 节点：`NoSchedule` 污点隔开普通负载，GFD 的标签选型号，节点代理和作业都要带容忍。
-  - 存储：共享 checkpoint 用 `ReadWriteMany` 的 PVC；本地盘用 `ephemeral-storage` 设上限。
+  - 存储：共享 checkpoint 用 `ReadWriteMany` 的 PVC，只用自带能力时是管理员手建的 NFS PV；本地盘用 `ephemeral-storage` 设上限。
   - 多团队：ResourceQuota 限总量，PriorityClass 决定谁让路，ServiceAccount + Role 给最小权限。
+- **换成扩展组件**
+  - 训练：`TrainJob` 十几行，headless Service、`PET_*`、`/dev/shm`、容忍和失败策略由平台写进 runtime；JobSet 的 `failurePolicy` 让整组自动重来。
+  - 推理：`InferenceService` 生成 Deployment 和 Service，runtime 给出镜像、probe 和 `/dev/shm`；`resources` 写全，`deploymentStrategy` 仍要 `maxSurge: 0`。
+  - GPU 节点：GPU Operator 靠 NFD 和自己打的标签，在新节点上自动装齐驱动、toolkit 和 device plugin 等组件。
+  - 存储：CSI 驱动在 PVC 提交时建卷，管理员只建一个 StorageClass。
+  - 多团队：Kueue 让配额不够的作业挂起排队，同一 cohort 的队列互相借用空闲配额。
+  - 扩展组件多出的几层对象（`TrainJob`、`InferenceService`、`Workload`、PVC 的建卷），出错时先看它们的 `status` 和事件；Pod 建出来以后，排查方法不变。
 - **验证**
   - 训练看两个 rank 是否在不同节点上 `Running`、能否解析主节点的 DNS 名、Job 的 conditions。
   - 推理看 `rollout status`、EndpointSlice 里的 ready 地址、从 Service 走一遍请求。
@@ -901,6 +1322,23 @@ Table: AI 作业特有的问题，以及讲它们的文章
 
    </details>
 
+9. `sft-2node` 改用 `TrainJob` 提交后只写了十几行。第 1 节里自己写的 headless Service、`PET_*` 环境变量和 `/dev/shm` 去哪了？`runtimeRef` 的名字写错时，在哪一步报错？
+
+   <details markdown="1"><summary>答案</summary>
+
+   headless Service 由 JobSet 建（默认打开 `enableDNSHostnames`，Service 和作业同名）；`PET_*` 由 Trainer 的 torch 插件注入到 runtime 里名叫 `node` 的容器；`/dev/shm`、容忍和 `podFailurePolicy` 由平台写在 runtime 的 Pod 模板里。名字写错时，Trainer 的 webhook 在提交时就拒绝，报 `specified clusterTrainingRuntime must be created before the TrainJob is created`，`TrainJob` 不会写进 etcd。
+
+   </details>
+
+10. 装了 Kueue 后，`team-a` 的配额已经用满，再提交一个带 `kueue.x-k8s.io/queue-name: gpu` 标签的 Job。会像第七章第 3 节那样看到 `FailedCreate` 吗？去哪里看它为什么没跑？
+
+   <details markdown="1"><summary>答案</summary>
+
+   不会。Kueue 的 webhook 在提交时把 Job 的 `suspend` 设为 `true`，Job Controller 不会建 Pod，也就没有被配额拒绝的请求。原因在 Kueue 为它建的 `Workload` 上：`kubectl -n team-a get workloads`，再 `describe` 看 `QuotaReserved` 条件，reason 是 `WaitingForQuota`，message 写明还差几张卡。
+
+   </details>
+
 [^q0]: 训练：一个 headless Service 加一个 Indexed Job，`PET_NODE_RANK` 取编号注解、`PET_MASTER_ADDR` 写编号 0 的 DNS 名；再配 `backoffLimit: 0` 和 `podFailurePolicy`、内存型 `emptyDir` 的 `/dev/shm`、更短的 `node.kubernetes.io/unreachable` 容忍时间。推理：Deployment 加 startup / readiness / liveness 三种 probe 和一个 Service，滚动更新用 `maxSurge: 0`。多团队：每个命名空间一个限 `requests.nvidia.com/gpu` 的 ResourceQuota，推理和训练各一个 PriorityClass（训练 `preemptionPolicy: Never`），提交脚本用 ServiceAccount + Role + RoleBinding。GPU 节点打 `NoSchedule` 污点，作业带容忍。详见[第三章](#三场景一跑一个两机-16-卡的训练作业)、[第四章](#四场景二上线一个推理服务)、[第七章](#七场景五多团队共用一批-gpu)。
 [^q1]: 训练看两个 Pod 是否在不同节点上 `Running`、编号 1 能否解析 `sft-2node-0.sft-2node`、两个 rank 的日志里有没有训练步、Job 的 conditions；推理看 `kubectl rollout status`、EndpointSlice 里有没有 ready 的地址、经 Service 请求 `/v1/models`；GPU 节点用一个不带容忍的 Pod 试是否被挡住，看 `Allocatable` 里的卡数；PVC 看是否 `Bound`、两个 rank 是否读到同一个文件；配额和权限看 `kubectl describe quota` 和 `kubectl auth can-i --as=system:serviceaccount:…`。详见各场景的「验证」一节。
 [^q2]: 四处：Pod 的 `status`（`kubectl get pod -o yaml` / `describe`），只有现在的状态和上一次退出的原因；事件（`kubectl events --for pod/<名>`），单独的对象、默认留 1 小时；容器日志（`kubectl logs [--previous]`），在节点上按 `restartCount` 编号；组件日志，事件只有一句话时看。`STATUS`：看不到 Pod，停在 API server 或控制器；`Pending` / `SchedulingGated` 停在调度器或调度前；`ContainerCreating` 和拉镜像、建容器的错误停在 kubelet；`CrashLoopBackOff`、`OOMKilled`、`READY` 不满是容器自己的问题；`Terminating` 很久、`Evicted`、`Unknown` 是删除、驱逐或节点失联。详见[第二章](#二排障的基本功信息在哪pod-停在哪一站)。
+[^q3]: 训练换成 `TrainJob`：headless Service、`PET_*` 环境变量、`/dev/shm`、容忍和失败策略由平台写进 runtime，出错时多看 `TrainJob` 和 `JobSet` 两层。推理换成 `InferenceService`：Deployment、Service、模型下载、probe 由 KServe 和 runtime 给出，多看 `InferenceService` 的 `Ready` 条件和 `storage-initializer` 的日志。GPU 节点换成 GPU Operator：新节点上的组件自动装齐，多看节点的 `nvidia.com/gpu.deploy.*` 标签。存储换成 CSI 驱动：不再手建 PV，多看 PVC 的 `ExternalProvisioning`、`ProvisioningFailed` 事件。多团队换成 Kueue：配额不够时排队而不是 `FailedCreate`，多看 `Workload` 的 `QuotaReserved` 条件。详见各场景的最后一节。

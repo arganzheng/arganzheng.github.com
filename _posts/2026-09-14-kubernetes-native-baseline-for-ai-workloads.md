@@ -8,12 +8,7 @@ catalog: true
 date: 2026-09-14 08:00:00
 ---
 
-> [!TIP] 阅读路标
-> - **第 0 部分：Kubernetes 筑基（00·上 ~ 00·下）**：本文、[《Kubernetes 扩展机制全景》](/kubernetes-extension-points-panorama-pod-stop-by-stop.html)、[《Kubernetes 实战》](/kubernetes-in-practice-configure-verify-troubleshoot.html)，讲 Kubernetes 是什么、怎么扩、怎么配出训练和推理并在出错时排查。已熟悉 K8s 概念、扩展机制与日常配置排障的读者，可直接跳过本部分，从[《引擎的需求清单与平台的整体架构》](/ai-platform-engine-requirements-and-architecture.html)开始阅读。
-> - **第 1 部分：平台架构与资源层（01 ~ 06）**：需求清单与整体架构，然后是 GPU、切分、调度、RDMA 与存储。
-> - **第 2 部分：交付层与可观测（07 ~ 09）**：Serving、网关与 FinOps。
-
-本系列后面讲的 Kueue、Volcano、HAMi、KServe，都是在 Kubernetes 的几样原生概念上加东西：对象与控制器、Pod、工作负载、Pod 网络、Service、调度、存储和权限。本文把这几样逐个讲清楚，每个概念配一张图和一个能在普通集群里跑的例子。
+本系列后面讲的 Kueue、Volcano、HAMi、KServe，都是在 Kubernetes 的几样原生概念上加东西：对象与控制器、Pod、工作负载、Pod 网络、Service、调度、存储和权限。本文把这几样逐个讲清楚，每个概念配一张图和一个能在普通集群里跑的例子。已熟悉 Kubernetes 概念、扩展机制和日常配置排障的读者，可以跳过本文和后两篇，直接从[《引擎的需求清单与平台的整体架构》](/ai-platform-engine-requirements-and-architecture.html)读起。
 
 > **Kubernetes 怎样把一份 YAML 变成节点上运行的进程？[^q0] 两台节点上的 Pod，怎样直接用对方的 IP 通信？[^q1] Pod 在跑，为什么不接流量？[^q2] 两个有编号的 Pod 为什么不一定同时启动？[^q3] 换一个 Pod，原来的数据还在吗？[^q4]**
 

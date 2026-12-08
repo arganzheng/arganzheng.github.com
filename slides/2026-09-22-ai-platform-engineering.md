@@ -123,15 +123,15 @@ Operator 是把领域运维动作写进 Controller 调和逻辑的模式，不�
 
 ## 00·下 · Kubernetes 实战：怎么配、怎么验、出错看哪
 
-**每个场景：配置 → 验证 → 出错时看哪**
+**每个场景：自带对象配一遍 → 验证 → 出错时看哪 → 换成扩展组件**
 
-| 场景 | 要配的对象 | 最常见的坑 |
-|---|---|---|
-| 两机 16 卡训练 | Indexed Job + headless Service | `/dev/shm` 只有 64 MiB |
-| 推理服务 | Deployment + 三种 probe + Service | 默认 `maxSurge` 让滚动卡住 |
-| 隔出 GPU 节点 | 污点、容忍、GFD 标签 | 节点代理忘了加容忍 |
-| 共享 checkpoint | `ReadWriteMany` 的 PVC | 写进本地盘被 `Evicted` |
-| 多团队共用 | 配额、优先级、RBAC | 配额满只报 `FailedCreate` |
+| 场景 | 只用自带对象 | 换成扩展组件 | 最常见的坑 |
+|---|---|---|---|
+| 两机 16 卡训练 | Indexed Job + headless Service | `TrainJob` + runtime | `/dev/shm` 只有 64 MiB |
+| 推理服务 | Deployment + 三种 probe + Service | KServe `InferenceService` | 默认 `maxSurge` 让滚动卡住 |
+| 隔出 GPU 节点 | 污点、容忍、GFD 标签 | GPU Operator | 节点代理忘了加容忍 |
+| 共享 checkpoint | NFS 的 PV + `ReadWriteMany` 的 PVC | CSI 驱动按需建卷 | 写进本地盘被 `Evicted` |
+| 多团队共用 | 配额、优先级、RBAC | Kueue 队列 | 配额满只报 `FailedCreate` |
 
 表：五个场景与各自的坑
 
@@ -140,6 +140,7 @@ Operator 是把领域运维动作写进 Controller 调和逻辑的模式，不�
 排障的基本功：信息在四处（Pod 的 status、事件默认留 1 小时、节点上的容器日志、组件日志）；STATUS 指出 Pod 停在哪一站：看不到 Pod 看上一层对象的 FailedCreate，Pending 读 FailedScheduling（数字是节点数），ContainerCreating 按 kubelet 的步骤查，CrashLoopBackOff 看 lastState 和 logs --previous。
 训练：PET_NODE_RANK 取编号注解，PET_MASTER_ADDR 是 <job>-0.<service>；backoffLimit: 0 + podFailurePolicy（报错整体失败、被驱逐不算）；节点失联默认等 300 秒，训练作业改成 60 秒。
 推理：startupProbe 给加载模型留时间；GPU 没有空余时用 maxSurge: 0。退出码 137 = SIGKILL，OOMKilled 只是主机内存、不是显存；强制删除不保证节点上的进程已停。
+换成扩展组件：TrainJob 十几行，Service、PET_*、/dev/shm 由 JobSet、torch 插件和平台写的 runtime 给出；InferenceService 默认仍是 maxSurge 25%，要写 deploymentStrategy；GPU Operator 靠 NFD 和 gpu.deploy.* 标签给新节点装组件；CSI 驱动在 PVC 提交时建卷；Kueue 让配额不够的作业挂起排队，不再 FailedCreate，同一 cohort 借用空闲配额。
 </aside>
 
 <!-- v -->

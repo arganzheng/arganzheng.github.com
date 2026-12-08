@@ -53,7 +53,8 @@ Table: 资源层与交付层相对引擎的位置
 > [!TIP] 阅读路标
 > - **第 0 部分：Kubernetes 筑基（00·上 ~ 00·下）**：[《读本系列需要的 Kubernetes 最小集》](/kubernetes-native-baseline-for-ai-workloads.html)、[《Kubernetes 扩展机制全景》](/kubernetes-extension-points-panorama-pod-stop-by-stop.html)、[《Kubernetes 实战》](/kubernetes-in-practice-configure-verify-troubleshoot.html)，讲 Kubernetes 是什么、怎么扩、怎么配出训练和推理并在出错时排查。已熟悉 K8s 概念、扩展机制与日常配置排障的读者，可直接跳过本部分，从[《引擎的需求清单与平台的整体架构》](/ai-platform-engine-requirements-and-architecture.html)开始阅读。
 > - **第 1 部分：平台架构与资源层（01 ~ 06）**：需求清单与整体架构，然后是 GPU、切分、调度、RDMA 与存储。
-> - **第 2 部分：交付层与可观测（07 ~ 09）**：Serving、网关与 FinOps。
+> - **第 2 部分：交付层（07 ~ 08）**：Serving 平台与模型网关。
+> - **第 3 部分：可观测与成本（09）**：读资源层和交付层两层的数，从 GPU 指标一直算到账单；它不属于哪一层，所以单独成一部分。
 > - **总结（10）**：[《系列总结与通关自测》](/ai-platform-engineering-series-recap-and-self-test.html)。
 
 系列以 **Kubernetes 上的 NVIDIA GPU 集群**为主线，因为这是当前开源生态最活跃、组件最齐全的组合。Slurm 和 Ray 作为同位替代品在调度篇中对比，不单独展开。
@@ -273,22 +274,22 @@ Table: 各篇的主要对象，按寿命从长到短
 
 #### （00·下）Kubernetes 实战：训练、推理与多团队共用，怎么配、怎么验、出错看哪
 
-[《Kubernetes 实战》](/kubernetes-in-practice-configure-verify-troubleshoot.html)用前两篇的概念把平台上最常做的几件事配出来。每个场景先给能直接用的配置，再给验证它生效的命令，最后列出这个场景最常见的出错方式和去哪里看原因。
+[《Kubernetes 实战》](/kubernetes-in-practice-configure-verify-troubleshoot.html)用前两篇的概念把平台上最常做的五件事配出来。每个场景先只用 Kubernetes 自带的对象，给出配置、验证命令、最常见的出错方式和去哪里看原因；最后换成平台上常装的扩展组件（Kubeflow Trainer、KServe、GPU Operator、CSI 驱动、Kueue）再做一遍，看它替你写了什么、出错时多出哪几处要看。
 
 这一篇会讨论：
 
 - 排障的基本功：Pod 的 status、事件、容器日志、组件日志各存在哪；从 `STATUS` 判断 Pod 停在哪一站；
-- 跑一个两机 16 卡的训练作业：Indexed Job + headless Service、`podFailurePolicy`、`/dev/shm`、节点失联的等待时间；提交被拒、看不到 Pod、读懂 FailedScheduling；
-- 上线一个推理服务：Deployment、三种 probe、Service、`maxSurge: 0` 的滚动更新；CrashLoopBackOff 的退出码，`OOMKilled` 与显存不够的区别；
-- 把 GPU 节点隔出来：标签、污点与容忍，新节点上的 DaemonSet 与 GPU 数；
-- 接上共享存储写 checkpoint：`ReadWriteMany` 的 PVC、`ephemeral-storage`；kubelet 建 Pod 的五步各报什么错；
-- 多团队共用一批 GPU：ResourceQuota、PriorityClass 与抢占、ServiceAccount 与 RBAC。
+- 跑一个两机 16 卡的训练作业：Indexed Job + headless Service、`podFailurePolicy`、`/dev/shm`、节点失联的等待时间；提交被拒、看不到 Pod、读懂 FailedScheduling；换成 `TrainJob` 和平台写的 runtime；
+- 上线一个推理服务：Deployment、三种 probe、Service、`maxSurge: 0` 的滚动更新；CrashLoopBackOff 的退出码，`OOMKilled` 与显存不够的区别；换成 KServe 的 `InferenceService`；
+- 把 GPU 节点隔出来：标签、污点与容忍，新节点上的 DaemonSet 与 GPU 数；换成 GPU Operator，新节点上的组件自动装齐；
+- 接上共享存储写 checkpoint：NFS 的 PV 与 `ReadWriteMany` 的 PVC、`ephemeral-storage`；kubelet 建 Pod 的五步各报什么错；换成 CSI 驱动按需建卷；
+- 多团队共用一批 GPU：ResourceQuota、PriorityClass 与抢占、ServiceAccount 与 RBAC；换成 Kueue，配额不够时排队、团队之间借用空闲配额。
 
 核心问题是：
 
 > **用原生 Kubernetes 跑一个多机训练作业、上线一个推理服务、让几个团队共用一批 GPU，各要配哪些对象？一个 Pod 不正常时，信息存在哪几处，怎样从 `STATUS` 判断它停在哪一站？[^q3]**
 
-成组调度、队列配额、GPU 掉卡、NCCL hang 这类需要额外组件或 AI 作业特有的问题，这一篇只指出去哪一篇看，在后面讲对应组件的文章里展开。
+各扩展组件的原理，以及成组调度、GPU 掉卡、NCCL hang 这类 AI 作业特有的问题，这一篇只指出去哪一篇看，在后面讲对应组件的文章里展开。
 
 ### 第 1 部分：平台架构与资源层（01 ~ 06）
 
@@ -416,9 +417,9 @@ GPU、调度、RDMA 与存储，先从引擎对平台的需求清单讲起。
 
 实践：挂一个 JuiceFS 或 S3 CSI 卷，测 PyTorch 分布式 checkpoint 的写入吞吐，对比同步与异步保存。
 
-### 第 2 部分：交付层与可观测（07 ~ 09）
+### 第 2 部分：交付层（07 ~ 08）
 
-Serving、网关与 FinOps。
+Serving 平台与模型网关。
 
 #### （07）Serving 平台：从 InferenceService 到 llm-d
 
@@ -461,6 +462,10 @@ Serving、网关与 FinOps。
 > **两个租户共用一个 70B 模型的 4 个副本，A 租户的配额是 B 的三倍。当两者同时打满时，网关应该按什么规则决定哪个请求排队、排在哪个副本上？"配额"在这里指的是 GPU 时间、token 数还是请求数？[^q11]**
 
 实践：在[《Serving 平台》](/serving-platforms-kserve-triton-ray-serve-llm-d.html)的服务前面部署一个实现了 Gateway API Inference Extension 的网关，配 `InferencePool` 和 Endpoint Picker，对比轮询与 KV cache 感知路由下的 TTFT 分布；为两个 API key 配不同的 TPM 配额并验证限流行为。
+
+### 第 3 部分：可观测与成本（09）
+
+指标和账单要同时读资源层与交付层的数，改的配置也在两层里，所以单独成一部分。
 
 #### （09）可观测、成本与 FinOps
 
