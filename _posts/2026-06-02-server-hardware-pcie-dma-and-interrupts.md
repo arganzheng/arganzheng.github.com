@@ -12,7 +12,7 @@ date: 2026-06-02 08:00:00
 
 > **一台 8 卡 GPU 服务器里有哪些部件，它们之间连的是什么线？[^q0] CPU 怎样找到一块 PCIe 设备、怎样给它下命令？[^q1] 设备怎样不经过 CPU 自己读写内存？[^q2] 设备做完一件事，CPU 怎么知道？[^q3] 为什么同一块内存，一颗 CPU 读得快，另一颗读得慢？[^q4]**
 
-本文是机器这一层。进程的虚拟地址、页表、[pinned memory](# "tip: 锁页内存：不会被换出到磁盘、物理位置固定的内存，设备做 DMA 要用它")、[IOMMU](# "tip: I/O Memory Management Unit：设备访问内存时做地址翻译和隔离的硬件") 和进程间共享属于操作系统，GPU 的执行与显存、[TCP](# "tip: Transmission Control Protocol，传输控制协议：普通网络程序用的可靠传输") 的收发路径各有一篇，都在本系列 00 的后几篇里。文中的命令在任何一台 Linux 服务器上都能执行，有 NVIDIA GPU 和 RDMA 网卡时看到的内容更完整；本文不展示命令输出，只说明每个字段的含义。
+本文是机器这一层。进程的虚拟地址、页表、[pinned memory](# "tip: 锁页内存：不会被换出到磁盘、物理位置固定的内存，设备做 DMA 要用它")、[IOMMU](# "tip: I/O Memory Management Unit：设备访问内存时做地址翻译和隔离的硬件") 和进程间共享属于操作系统，在[《操作系统：虚拟内存、进程与并发》](/os-virtual-memory-processes-and-concurrency.html)里讲；GPU 的执行与显存、[TCP](# "tip: Transmission Control Protocol，传输控制协议：普通网络程序用的可靠传输") 的收发路径各有一篇，都在本系列 00 的后几篇里。文中的命令在任何一台 Linux 服务器上都能执行，有 NVIDIA GPU 和 RDMA 网卡时看到的内容更完整；本文不展示命令输出，只说明每个字段的含义。
 
 ## 一、总览
 
@@ -417,7 +417,7 @@ CPU 在这七步里只做了 ①、② 和 ⑦，数据本身一个字节也没�
 
 ![scatter-gather 列表：虚拟地址上连续的 4 页，在物理内存里分散，描述符里写的是「地址 + 长度」的列表](/img/in-post/server-hardware-scatter-gather.svg)
 
-虚拟地址、页表、pinned memory 和 IOMMU 都属于操作系统，在本系列 00 的下一篇（操作系统：内存、进程与并发）里展开。
+虚拟地址、页表、pinned memory 和 IOMMU 都属于操作系统，在[《操作系统：虚拟内存、进程与并发》](/os-virtual-memory-processes-and-concurrency.html)里展开。
 
 ### 4. 设备之间直接 DMA：P2P
 
