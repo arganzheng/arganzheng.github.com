@@ -122,6 +122,10 @@ Series members / dates / pinned checkouts: `docs/agents/series.md`.
   running text; a tip in an overview table or inside another tip does not count. Later
   occurrences carry no expansion. Example:
   `peft（Parameter-Efficient Fine-Tuning，参数高效微调）`.
+- Sweep the whole post for first occurrences, including platform and part names (HGX, SXM, DIMM,
+  UPI, BAR). Sort each one: a concept the post or its series depends on gets full name + a
+  one-line meaning in the text and is explained in full where the post treats it (point there);
+  any other term gets a tip.
 - Key derivations get the loop next to the formula: when a formula hides a summed index (a `∑`
   is an inner `for`; `2mnk`; `∂L/∂W = XᵀG`; `softmax(QKᵀ)V`), add 3–8 lines of plain Python
   loops.
@@ -197,6 +201,8 @@ Series members / dates / pinned checkouts: `docs/agents/series.md`.
   reuse, a runtime hook), draw the steps (Mermaid flowchart) and the objects they read / write
   (hand SVG; how: `docs/agents/figures.md`). Follow the figure with a short 「**说明**：」 list.
 - Placement figures (MIG slices) also show why an excluded placement is illegal.
+- Series prerequisite posts (00·N) have at least one figure in every `###` section; the only
+  exception is a section that is purely a lookup table.
 - Which form (Mermaid / SVG / table / ASCII) and how to draw: `docs/agents/figures.md`.
 
 ## Titles for figures and tables (all posts)

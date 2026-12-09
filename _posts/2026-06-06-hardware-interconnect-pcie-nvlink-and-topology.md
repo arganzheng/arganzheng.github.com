@@ -164,19 +164,7 @@ Table: 本文的章节安排
 
 ### 1. 从 GT/s 到 GB/s
 
-PCIe 在主板上是插槽和走线，在卡上是一排金手指：
-
-![主板上的 PCIe 插槽：从上到下 x4、x16、x1、x16，最下面一条是老式 PCI 插槽](/img/in-post/hardware-interconnect-photo-pcie-slots.webp)
-
-照片：snickerdo，[Wikimedia Commons](https://commons.wikimedia.org/wiki/File:PCI-E_%26_PCI_slots_on_DFI_LanParty_nF4_SLI-DR_20050531.jpg)，[CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/)，转为 WebP。
-
-![PCIe 的实物：插槽长度、金手指与 lane（示意）](/img/in-post/hardware-interconnect-pcie-physical.svg)
-
-**说明**：
-
-- **插槽长度**：x1、x4、x8、x16 的长度和触点数随 lane 数增加。照片里两条最长的是 x16，GPU 和网卡都插这种。短卡可以插进长插槽，只用前面几个 lane。
-- **金手指**：卡下沿的一排触点，每个触点对着插槽里的一根弹片。
-- **lane**：两对差分线，一对发、一对收。
+PCIe 插槽、金手指和 lane 的实物，见[《机器：服务器的部件、PCIe 设备、DMA 与中断》](/server-hardware-pcie-dma-and-interrupts.html#2-pcie-插槽金手指与-lane)。
 
 PCIe 是点对点的串行链路，一条链路由若干 lane 组成。每个 lane 的两对线各管一个方向，所以 PCIe 天然是全双工的：单向带宽与双向合计相差一倍。带宽由三个数决定：
 
@@ -334,19 +322,7 @@ NCCLCHECK(ncclTopoConnectNodes(node, parent, LINK_PCI, width*speed/80.0));
 
 ### 1. 每代 NVLink 的链路数与带宽
 
-NVLink 不是线缆，是 GPU 底板上的走线。HGX 服务器里，8 张 GPU 做成 SXM 模块装在一块底板上，NVSwitch 芯片也焊在这块底板上：
-
-![HGX B200 底板：8 个 SXM 模块装在高大的散热器下面](/img/in-post/hardware-interconnect-photo-hgx-b200.webp)
-
-照片：Pokiiri，[Wikimedia Commons](https://commons.wikimedia.org/wiki/File:Nvidia_DGX-B200-HGX.jpg)，[CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0)，缩小并转为 WebP。
-
-![NVLink 的实物：SXM 模块、底板走线与 NVSwitch（示意）](/img/in-post/hardware-interconnect-nvlink-physical.svg)
-
-**说明**：
-
-- **SXM 模块**：GPU 芯片和 HBM 在同一个封装里，装在模块上。模块底面经板间连接器插到底板上，NVLink、PCIe 和供电都从这里进出。照片里每个模块都被一个高大的散热器盖住了。
-- **底板走线与 NVSwitch**：NVLink 是底板 PCB 里的铜线，通到底板上的 NVSwitch 芯片。HGX H100 有 4 颗 NVSwitch，每张 GPU 都接到全部 4 颗。GPU 之间没有直连线，任意两张 GPU 之间都经过一跳 NVSwitch。
-- **PCIe 卡形态的 GPU**：没有这块底板，NVLink 只能靠卡顶的桥接器两两相连，本章讲的 NVSwitch 全互联不适用。
+NVLink 不是线缆，是 GPU 底板上的走线：8 张 GPU 做成 SXM 模块装在一块底板上，NVSwitch 芯片也焊在这块底板上，实物见[《机器：服务器的部件、PCIe 设备、DMA 与中断》](/server-hardware-pcie-dma-and-interrupts.html#3-sxm-模块底板走线与-nvswitch)。
 
 NVLink 是 NVIDIA 专有的 GPU 间互联，与 PCIe 相比有三点本质区别：
 
@@ -456,19 +432,7 @@ nccl-tests 在 8 卡 NVSwitch 机器上跑 all_reduce，busbw 曲线在几 MB �
 
 ### 1. InfiniBand 的代际与端口速率
 
-网卡是一张插在 x16 插槽里的 PCIe 卡，一边是金手指，另一边是挡板上的网络端口：
-
-![InfiniBand 网卡：左下是 PCIe 金手指，中间是散热片下的网卡芯片，右边挡板上是两个 QSFP 端口](/img/in-post/hardware-interconnect-photo-ib-hca.webp)
-
-照片：Dmitry Nosachev，[Wikimedia Commons](https://commons.wikimedia.org/wiki/File:Supermicro_AOC-UIBQ-M2_dual_port_InfiniBand_HCA.jpg)，[CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0)，缩小并转为 WebP。照片里是一张早期的 QDR 网卡（Supermicro AOC-UIBQ-M2，ConnectX-2 芯片，PCIe x8），今天的 400 Gb/s 网卡外形相同，金手指是 x16，端口多为 OSFP。
-
-![网卡的实物：金手指、端口、光模块与线缆（示意）](/img/in-post/hardware-interconnect-nic-physical.svg)
-
-**说明**：
-
-- **金手指与 PCIe**：网卡经这一侧和 GPU、CPU 交换数据，所以网卡的速率不会超过这条 PCIe 链路（本章第 3 节）。
-- **网卡芯片**：NVIDIA（原 Mellanox）的 ConnectX 系列，一边接 PCIe，一边接 IB 或以太网端口；RDMA 的队列和地址翻译都在这颗芯片里做，见[《RDMA 与 GPUDirect》](/rdma-and-gpudirect.html)。
-- **端口、光模块与线缆**：端口有 QSFP、OSFP 等外形，插光模块接光纤；机柜内的短距离也可以用铜缆（DAC）直连。线缆另一头插在 leaf 交换机前面板的一个口上。
+网卡是一张插在 x16 插槽里的 PCIe 卡，一边是金手指，另一边是挡板上的网络端口，实物见[《机器：服务器的部件、PCIe 设备、DMA 与中断》](/server-hardware-pcie-dma-and-interrupts.html#4-网卡端口与线缆)。网卡经金手指这一侧和 GPU、CPU 交换数据，所以网卡的速率不会超过这条 PCIe 链路（本章第 3 节）。
 
 InfiniBand 的速率按每 lane 的信号速率命名，一个端口通常是 4 个 lane（4x）：
 
