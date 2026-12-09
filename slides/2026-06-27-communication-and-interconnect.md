@@ -114,10 +114,16 @@ flowchart LR
 
 **DP、FSDP 能藏到计算后面，TP 在关键路径上，MoE 走 all_to_all**
 
-![五种并行策略各在哪里调用哪个原语：DP 的梯度 all_reduce，FSDP 的参数 all_gather 与梯度 reduce_scatter，TP 每层两次激活 all_reduce，PP 相邻阶段之间的 send / recv，MoE / EP 每层两次 all_to_all](/img/in-post/collective-communication-primitives-and-cost-model-parallelism-primitives.svg){: style="max-height: 440px"}
+| 策略 | 原语 | 传什么 | 能否藏到计算后面 |
+|---|---|---|---|
+| DP | all_reduce | 梯度，一桶 25 MiB | 能，反向中边算边发 |
+| FSDP | all_gather / reduce_scatter | 一层参数 / 一层梯度 | 能，预取、重叠 |
+| TP | all_reduce | 激活的部分和，32 MB | 不能，每层前向 2 次、反向 2 次 |
+| PP | send / recv | 激活 / 激活梯度 | 靠 1F1B 调度隐藏 |
+| MoE / EP | all_to_all | token，每层 2 次 | 难，n(n−1) 条流同时走 |
 
 <aside class="notes" markdown="1">
-原文第四章「训练：五种并行的通信模式」。八个原语调用前后各 rank 的 buffer、五条组合等式各有一张图，在原文第三章。
+原文第四章「训练：五种并行的通信模式」有一张图，画出每种并行里四张 GPU 的 buffer 怎么在计算与通信之间变化（PP 是 4 阶段 × 4 micro-batch 的时间线）。八个原语调用前后各 rank 的 buffer、五条组合等式各有一张图，在原文第三章。
 </aside>
 
 ---

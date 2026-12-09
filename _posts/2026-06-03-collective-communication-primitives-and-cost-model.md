@@ -303,7 +303,7 @@ Table: 每个原语每 rank 接收字节数的下界
 
 并行策略本身不在本系列范围内，这里只把每一种策略**产生的通信**当作输入记下来：用哪个原语、消息多大、几个参与者、在不在关键路径上。以一个 7B 参数、hidden 4096、32 层、bf16 的 dense 模型和一个 MoE 模型为例，数字取量级。
 
-![五种并行策略各在哪里调用哪个原语：DP 的梯度 all_reduce，FSDP 的参数 all_gather 与梯度 reduce_scatter，TP 每层两次激活 all_reduce，PP 相邻阶段之间的 send / recv，MoE / EP 每层两次 all_to_all](/img/in-post/collective-communication-primitives-and-cost-model-parallelism-primitives.svg)
+![五种并行策略的通信：传什么、怎么传。DP 各卡梯度 all_reduce 成同一份；FSDP 先 all_gather 拼出一层参数、反向后 reduce_scatter 梯度；TP 各卡的部分和 all_reduce 成完整激活；PP 相邻阶段 send / recv 激活与激活梯度；MoE / EP 两次 all_to_all 分发 token、收回结果](/img/in-post/collective-communication-primitives-and-cost-model-parallelism-primitives.svg)
 
 | 策略 | 原语 | 每次消息大小（量级） | 参与者 n | 关键路径 |
 |---|---|---|---|---|
