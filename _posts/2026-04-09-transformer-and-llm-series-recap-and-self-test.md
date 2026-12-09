@@ -6,8 +6,10 @@ subtitle: "Modern LLM Architecture: Series Recap and Final Self-Test"
 tags: [Transformer, LLM, AI, AI-Infra]
 catalog: true
 date: 2026-04-09 20:00:00
-updated: 2026-11-23
+updated: 2026-12-08
 ---
+
+> **更新 @2026-12-08**：总览表与逐篇回顾补上各篇新增的 2025–2026 年内容（DSA、CSA / HCA、NoPE 交错、DeepSeek-V3 之后的 MoE、4 位浮点、多条残差流与 n-gram 查表参数），「下一步」一章改写了线性 attention 与 SSM 那一条。
 
 十篇正文从 GPT-2 到今天的模型，回答现代 LLM 改了什么、为什么、花了什么：[《从 GPT-2 到 Llama——五处改动与参数量》](/gpt2-to-llama-five-changes-and-parameter-count.html)先读 Llama / DeepSeek / VLM 的真实配置并数出参数量，[《前向的算量与访存量》](/transformer-flops-bytes-and-roofline.html)把参数量换成算量、字节与时间（后面所有专项共用的尺子），其余八篇再逐项展开位置外推、attention 与 KV、长上下文结构、MoE、MTP、投机解码、多模态与浮点格式。量化与 LoRA 不在本系列，分别见算法地图的[《高效推理与压缩》](/efficient-inference-and-compression-for-llms.html)与[《LoRA 专题》](/lora-for-sft-from-low-rank-hypothesis-to-serving.html)。完整路线见[系列总纲](/llm-architecture-evolution-roadmap-from-gpt2.html)。
 
@@ -46,16 +48,16 @@ flowchart TB
 
 | 篇 | 回答的问题 | 一句话结论 | 必记的数字 / 公式 |
 |---|---|---|---|
-| [第一篇：从 GPT-2 到 Llama——五处改动与参数量](/gpt2-to-llama-five-changes-and-parameter-count.html) | 给一个 `config.json`，能认出每个槽位换了什么吗？能算出参数量和它的分配吗？ | GPT-2 是一组可替换的槽位，骨架从未变过<br/>改动沿五条演进线与一条辅线展开：长上下文、参数规模与每 token 成本、attention 替代、训练信号与生成、输入理解与输出生成、训练稳定性<br/>dense Transformer 没有隐藏参数，乘层数加词表精确到个位 | $$N = L[d(2d + 2d_{kv}) + 3d \cdot d_{ff} + 2d] + 2Vd + d$$<br/>8B = 8,030,261,248<br/>层内 FFN 约 80%（8B 80.8%、70B 82.4%）<br/>词表 8B 占 13%、70B 占 3% |
+| [第一篇：从 GPT-2 到 Llama——五处改动与参数量](/gpt2-to-llama-five-changes-and-parameter-count.html) | 给一个 `config.json`，能认出每个槽位换了什么吗？能算出参数量和它的分配吗？ | GPT-2 是一组可替换的槽位，骨架从未变过<br/>改动沿五条演进线与一条辅线展开：长上下文、参数规模与每 token 成本、attention 替代、训练信号与生成、输入理解与输出生成、训练稳定性<br/>dense Transformer 没有隐藏参数，乘层数加词表精确到个位 | $$N = L[d(2d + 2d_{kv}) + 3d \cdot d_{ff} + 2d] + 2Vd + d$$<br/>8B = 8,030,261,248<br/>层内 FFN 约 80%（8B 80.8%、70B 82.4%）<br/>词表 8B 占 13%、70B 占 3%<br/>2026 年多出两个槽位：4 条残差流、n-gram 查表参数（196B，每 token 读 48 行） |
 | [第二篇：前向的算量与访存量](/transformer-flops-bytes-and-roofline.html) | batch 多大 decode 才 compute-bound？考虑 KV 后达得到吗？ | decode 权重 GEMM 的算术强度等于 $$B$$，ridge 295<br/>8K 下 KV 读取把总强度压在 18 以下，单卡任何可行 batch 都 memory-bound | 每参数每 token 2 FLOPs<br/>attention 每层每 token $$4ds$$<br/>训练 $$6ND$$<br/>15.0 GB / 3.35 TB/s = 4.5 ms、约 220 token/s（按驻留的 16.06 GB 粗算是 4.8 ms、208）<br/>$$I_{weight} = B$$、$$I_{KV} = g$$<br/>$$B \times s \le 52$$ 万 token（按 64 GiB 粗算） |
-| [第三篇：位置编码与外推](/positional-encoding-and-long-context.html) | 8K 训练的 RoPE 模型为什么不能保证直接推理 32K？改 base 解决了什么？ | 8K 训练时 14 对低频维度没转完一圈，推到 32K 出现没见过的相位<br/>改 base 让长距离可区分，「见过」仍靠长序列训练 | $$\lambda_i = 2\pi\,\text{base}^{2i/d_{head}}$$<br/>base 10000 时波长 6.28 到 5.4 万，base 500000 时最低频 256 万<br/>PI / NTK-aware / YaRN |
-| [第四篇：Attention 变体与 KV cache](/attention-variants-and-kv-cache.html) | V3 128 头 61 层，KV cache 为什么比 32 头 32 层的 8B 小？代价？ | KV 只与 $$n_{kv}$$ 有关<br/>MLA 缓存 512 + 64 维 latent，decode 吸收后等价于 128 头共享一个 KV 头的 MQA，用 3.4 倍 attention FLOPs 换 57 倍字节 | $$\text{bytes/token} = 2 L n_{kv} d_{head} \cdot \text{bytes/elem}$$<br/>8B 128 KiB（MHA 512 KiB）、70B 320 KiB、V3 68.6 KiB（MHA 3.81 MiB）<br/>decode attention 强度 4 / 8 / 242 |
-| [第五篇：长上下文的成本与结构手段](/long-context-cost-and-structural-remedies.html) | 一个 128K 请求贵在哪里？滑窗把哪项改成了什么函数？ | KV 线性、prefill attention 二次、$$s \times s$$ 的 logits 不能物化<br/>滑窗把单序列 KV 与单步 attention 改成 $$O(W)$$、整段 prefill 改成 $$O(sW)$$<br/>线性 attention / SSM 把历史压进递归状态（decode 用递归形式，训练与 prefill 用分块形式），混合架构折中质量与成本 | 8B 128K：16 GiB KV、约 6.5 PFLOP、60% MFU 约 11 s<br/>交叉点 8B 约 28.6K、70B 约 53.8K<br/>[Qwen3-Next 配置](https://huggingface.co/Qwen/Qwen3-Next-80B-A3B-Instruct/raw/main/config.json)算例：混合结构约 3.04 GiB，对照全 attention 12 GiB |
-| [第六篇：MoE 的路由、激活参数量与通信形态](/moe-compute-and-communication.html) | V3 每 token 只算 37B，为什么比 dense 70B 难部署得多？ | 三个"参数量"分开：总参数定显存、激活参数定 FLOPs、每步实际读取的参数定 decode 带宽——中等 batch 下几乎读全部专家 | $$E[1 - (1 - k/E)^B]$$：$$B = 32$$ 时 163 个、读 434B<br/>FP8 671 GB 放不进 640 GB<br/>每 token 每层 dispatch 56 KiB + combine 112 KiB<br/>每专家 GEMM $$Tk/E$$ 行 |
+| [第三篇：位置编码与外推](/positional-encoding-and-long-context.html) | 8K 训练的 RoPE 模型为什么不能保证直接推理 32K？改 base 解决了什么？ | 8K 训练时 14 对低频维度没转完一圈，推到 32K 出现没见过的相位<br/>改 base 让长距离可区分，「见过」仍靠长序列训练 | $$\lambda_i = 2\pi\,\text{base}^{2i/d_{head}}$$<br/>base 10000 时波长 6.28 到 5.4 万，base 500000 时最低频 256 万<br/>PI / NTK-aware / YaRN<br/>Llama 4：每 4 层留 1 层不加位置编码，RoPE 层只看 8,192 个 token 的块 |
+| [第四篇：Attention 变体与 KV cache](/attention-variants-and-kv-cache.html) | V3 128 头 61 层，KV cache 为什么比 32 头 32 层的 8B 小？代价？ | KV 只与 $$n_{kv}$$ 有关<br/>MLA 缓存 512 + 64 维 latent，decode 吸收后等价于 128 头共享一个 KV 头的 MQA，用 3.4 倍 attention FLOPs 换 57 倍字节<br/>GQA、MLA 压每条 KV 的宽度，DeepSeek-V4 的 CSA / HCA 压条数 | $$\text{bytes/token} = 2 L n_{kv} d_{head} \cdot \text{bytes/elem}$$<br/>8B 128 KiB（MHA 512 KiB）、70B 320 KiB、V3 68.6 KiB（MHA 3.81 MiB）<br/>decode attention 强度 4 / 8 / 242<br/>DeepSeek-V4-Pro 4.85 KiB、V4-Flash 3.39 KiB、V4.1-Flash 全局 KV 890 B |
+| [第五篇：长上下文的成本与结构手段](/long-context-cost-and-structural-remedies.html) | 一个 128K 请求贵在哪里？滑窗把哪项改成了什么函数？ | KV 线性、prefill attention 二次、$$s \times s$$ 的 logits 不能物化<br/>滑窗把单序列 KV 与单步 attention 改成 $$O(W)$$、整段 prefill 改成 $$O(sW)$$<br/>线性 attention / SSM 把历史压进递归状态（decode 用递归形式，训练与 prefill 用分块形式），混合架构折中质量与成本<br/>DSA 不减 KV，每步的主 attention 只算索引器选出的 top-k 条 | 8B 128K：16 GiB KV、约 6.5 PFLOP、60% MFU 约 11 s<br/>交叉点 8B 约 28.6K、70B 约 53.8K<br/>[Qwen3-Next 配置](https://huggingface.co/Qwen/Qwen3-Next-80B-A3B-Instruct/raw/main/config.json)算例：混合结构约 3.04 GiB，对照全 attention 12 GiB<br/>DeepSeek-V3.2 在 128K 下的一层：36.5 G → 2.72 G FLOPs，KV 多 11% |
+| [第六篇：MoE 的路由、激活参数量与通信形态](/moe-compute-and-communication.html) | V3 每 token 只算 37B，为什么比 dense 70B 难部署得多？ | 三个"参数量"分开：总参数定显存、激活参数定 FLOPs、每步实际读取的参数定 decode 带宽——中等 batch 下几乎读全部专家 | $$E[1 - (1 - k/E)^B]$$：$$B = 32$$ 时 163 个、读 434B<br/>FP8 671 GB 放不进 640 GB<br/>每 token 每层 dispatch 56 KiB + combine 112 KiB<br/>每专家 GEMM $$Tk/E$$ 行<br/>每 token 的激活比例：Mixtral 25%、V3 3.1%、Kimi K3 1.8% |
 | [第七篇：MTP](/multi-token-prediction-mtp.html) | 每个位置多预测一个 token，多花了什么、多得了什么？为什么顺序不并行？ | 信号密度 ×$$(1 + D)$$（$$D$$ 是额外预测的 token 数），主干被逼编码更远的未来<br/>顺序模块喂真实 $$t_{i+1}$$ 保持因果链（teacher forcing 的延伸）<br/>推理时丢弃或做投机 draft | 自有参数：2 个 RMSNorm + $$2d \to d$$ 投影 + 1 个 block<br/>$$\lambda$$ 0.3 → 0.1<br/>接受率 85–90%、TPS 1.8 倍<br/>nanoGPT 上主任务不变、$$t+2$$ 命中 45%、+29% 参数 |
-| [第八篇：投机解码——草稿、验证与收益条件](/speculative-decoding-draft-verify-and-payoff.html) | 同一套投机解码，为什么 batch 1 加速 2 倍、batch 64 没有收益？ | 接受 / 拒绝重采样让输出分布严格等于目标模型<br/>验证 γ+1 个 token 只在 memory-bound 区间免费 | $$\mathbb{E}[\text{tokens}] = (1-\alpha^{\gamma+1})/(1-\alpha)$$<br/>α=0.8、γ=4、c=0.1：3.36 token、约 2.4×<br/>转折 batch ≈ ridge/(γ+1) ≈ 60<br/>完全 compute-bound 时 0.62× |
+| [第八篇：投机解码——草稿、验证与收益条件](/speculative-decoding-draft-verify-and-payoff.html) | 同一套投机解码，为什么 batch 1 加速 2 倍、batch 64 没有收益？ | 接受 / 拒绝重采样让输出分布严格等于目标模型<br/>验证 γ+1 个 token 只在 memory-bound 区间免费 | $$\mathbb{E}[\text{tokens}] = (1-\alpha^{\gamma+1})/(1-\alpha)$$<br/>α=0.8、γ=4、c=0.1：3.36 token、约 2.4×<br/>转折 batch ≈ ridge/(γ+1) ≈ 60<br/>完全 compute-bound 时 0.62×<br/>DSpark：3 个 block，一次前向 5 个草稿位置 |
 | [第九篇：多模态：vision encoder 的算量与 image token 的 KV 代价](/multimodal-vision-encoder-cost-and-image-token-kv.html) | 一张 1024² 的图在 Qwen2-VL 里等于多少 token？为什么 encoder 输出 21 MiB 与 KV 400 多 MiB 同时成立？ | 输入侧要算 encoder、image token 与 decoder KV 三笔，长期占用的是 KV<br/>输出侧分离散图像 token 自回归、diffusion、解耦视觉路径与语音 token，成本单位随结构而变 | 输入：$$n_{img} = \lceil H/28 \rceil \lceil W/28 \rceil$$，1024² → 1369<br/>encoder 11.8 TFLOP<br/>70B 规格 KV 428 MiB 是 encoder 输出 21 MiB 的 20 倍<br/>输出：[Emu3 论文](https://arxiv.org/html/2409.18869v1)的 512×512 图像为 4096 个自回归 token 步 |
-| [第十篇：浮点格式、数值稳定性与混合精度](/floating-point-formats-and-mixed-precision.html) | BF16 相对精度只有 FP16 的 1/8，为什么成了默认？用在权重更新上会怎样？ | 指数位定范围、尾数位定精度<br/>前向反向要范围，更新要精度——所以 BF16 计算 + FP32 master weights | BF16 1/8/7、单位舍入 $$2^{-8} \approx 0.004$$<br/>FP16 最大 65504、$$e^x$$ 在 $$x > 11.09$$ 溢出<br/>E4M3 最大 448 无 inf<br/>$$k = 4096$$ 的点积在 BF16 中累加：噪声估计 25%，高斯输入实测 7.2%<br/>16 B/参数、8B 训练状态 128 GB |
+| [第十篇：浮点格式、数值稳定性与混合精度](/floating-point-formats-and-mixed-precision.html) | BF16 相对精度只有 FP16 的 1/8，为什么成了默认？用在权重更新上会怎样？ | 指数位定范围、尾数位定精度<br/>前向反向要范围，更新要精度——所以 BF16 计算 + FP32 master weights | BF16 1/8/7、单位舍入 $$2^{-8} \approx 0.004$$<br/>FP16 最大 65504、$$e^x$$ 在 $$x > 11.09$$ 溢出<br/>E4M3 最大 448 无 inf<br/>$$k = 4096$$ 的点积在 BF16 中累加：噪声估计 25%，高斯输入实测 7.2%<br/>16 B/参数、8B 训练状态 128 GB<br/>E2M1 最大只到 6；MXFP4 平均 4.25 位、NVFP4 4.5 位 |
 
 Table: 十篇的核心问题、结论与必记公式
 
@@ -92,6 +94,7 @@ Table: 本文的章节安排
    - 所有投影去掉 bias（`attention_bias: false`）
 2. 能，而且精确到个位。每层是 attention 四个矩阵（$$W_K$$、$$W_V$$ 的列数是 $$n_{kv} d_{head}$$）加 SwiGLU 三个矩阵 $$3 d \cdot d_{ff}$$，乘层数、加词表：Llama-3-8B 得 8,030,261,248，70B 得 70,553,706,496，405B 得 405.85B。分配上，层内约 80% 在 FFN，embedding + lm_head 在 8B 占 13%、70B 占 3%，RoPE、softmax 没有参数。
 3. 这套读法到 MoE 为止：DeepSeek-V3 骨架相同，attention 换成 MLA、FFN 换成 257 个专家，总参数 671B、每 token 激活 37B，"参数量"不再单独对应成本。
+4. 2026 年多出两个槽位，都不在五处改动里。DeepSeek-V4 把层间的残差流从 1 条变成 4 条（mHC）：每层先把 4 条加权读成 1 条，算完按 4 个权重写回，4 条之间再按一个行和、列和都是 1 的矩阵混合；这一层自己的参数与算量不变，层间传的激活从 $$d$$ 变成 $$4d$$。DeepSeek-V4.1-Flash 加了按 n-gram 查表的参数（Engram）：最近 2、3、4 个 token 的编号哈希成行号，从表里取行加进残差流。
 
 **必记**：
 
@@ -101,6 +104,8 @@ Table: 本文的章节安排
 - 层内 FFN 占比：8B 80.8%、70B 82.4%；词表占比：8B 13%、70B 3%、405B 约 1%，而 tied 的 Qwen2.5-0.5B 约 28%。
 - 参与 GEMM 的是 7.5B（embedding 只查表）——每 token 15.0 GFLOPs 的来源。
 - Llama 的 14336 来自 $$\frac{2}{3} \cdot 4d \times 1.3$$ 向上对齐到 1024 的倍数。
+- mHC：V4-Pro 每层生成读、写、混三个矩阵的参数约 69 万，报告给的墙钟开销是流水线一段的 6.7%；KV cache 不变。
+- Engram（DeepSeek-V4.1-Flash）：2 个模块共 196B 参数（主干 552B），FP8 下 196 GB；每 token 只读 48 行、约 1.2 万个数，读哪些行只由 token 编号决定，表可以放在主机内存里预取。
 
 **常见误解**：用 $$4d$$ 当 $$d_{ff}$$、按两矩阵算 SwiGLU、漏掉不共享的 lm_head、把 K/V 当 MHA 算，各造成 5% 到 30% 的偏差；把 embedding 也乘 2 算进 FLOPs，多算约 7%。
 
@@ -139,6 +144,7 @@ Table: 本文的章节安排
 1. 因为相位没见过，不是位置装不下。RoPE 把每个头的 128 维拆成 64 对，各以自己的频率旋转，让点积只依赖相对距离；base 10000 时波长从 6.28 到约 5.4 万，8K 训练时最低频的 14 对没转完一圈，推到 32K 这些维度出现训练时没见过的相位。
 2. 把 base 从 10000 调到 500000，最低频波长拉到约 256 万，128K 内任意两个位置在数学上可区分，给长序列训练提供了可用的位置表示。它没解决三件事："见过"仍要在长序列上真的训练；高频维度不变，注意力随长度被稀释不归它管；KV 与 prefill 的成本不归它管。
 3. PI、NTK-aware、YaRN 是在不重训的前提下把没见过的相位映射回见过的范围，改频率与温度的方式不同，均不保证任意长度下的质量。
+4. Llama 4 换了方向：不去让 RoPE 认得更远的距离，而是让 RoPE 层只看自己所在的 8,192 个 token 的块，每 4 层留 1 层不加位置编码（NoPE）看全部上下文。RoPE 层里的相对距离不超过 8,191，上下文多长都不会出现没见过的相位；NoPE 层靠因果掩码带来的隐式位置信号分辨顺序。
 
 **必记**：
 
@@ -146,6 +152,8 @@ Table: 本文的章节安排
 - PI 把所有 $$\theta_i$$ 除以 factor；NTK-aware 改 base，使最低频恰好插值 factor 倍、最高频不动；YaRN 按 $$r_i = L/\lambda_i$$ 分三段再修正温度。
 - Llama 3.1 的 `factor 8 / low 1 / high 4 / 8192` 是 YaRN 的分段规则、不带温度。
 - RoPE 每层的算量约 15 KFLOPs，不到权重 GEMM 的万分之一；它只作用在 Q、K 上，与 KV cache 兼容。
+- Llama 4 Scout 48 层、128K 上下文：attention 要算的历史 token 数从约 629 万降到约 187 万（36 个 RoPE 层各 8,192、12 个 NoPE 层各 131,072），约 30%。
+- 混合架构里的 attention 层可以完全不加位置编码（Kimi Linear 的 MLA 层、Solar Open 2）：相邻的线性 attention 层按顺序更新状态，本身带顺序。
 
 **常见误解**："把 base 改成 500000 就能免费用 128K"——改 base 只让长距离可区分，不等于补上长序列训练，更不减少 KV 或 prefill 算量。
 
@@ -161,6 +169,8 @@ Table: 本文的章节安排
 1. KV cache 每 token $$2 L n_{kv} d_{head} \cdot \text{bytes/elem}$$，公式里没有 $$n_h$$。GQA 直接减 $$n_{kv}$$：$$g = n_h / n_{kv}$$ 同时把字节缩 $$g$$ 倍、把 decode attention 强度从 1 提到 $$g$$。MLA 不存 K、V，每层只存 512 维 latent 加 64 维解耦 RoPE key，共 576 个数，61 层 BF16 共 68.6 KiB，比自己用 MHA 的 3.81 MiB 小 57 倍，也比 8B 的 128 KiB 小。
 2. 用算力换字节。decode 时把升维矩阵吸收进 $$W_Q$$、$$W_O$$，等价于 128 头共享一个 576/512 维 KV 头的 MQA，强度约 242，attention 核心 FLOPs 约 3.4 倍，所以 prefill 走非吸收路径；RoPE 必须拆成单独的 64 维，因为位置相关的旋转吸不进与位置无关的升维矩阵。
 3. 物化的 $$S = QK^\top$$ 在 8K、32 头下每层 4 GiB，FlashAttention 分块 + online softmax 把 HBM 流量降到 $$O(s^2 d^2 / M)$$。
+4. GQA、MLA 压的是每条 KV 的宽度，条数仍是每 token 每层一条。DeepSeek-V4 压的是条数：CSA 层每 4 个 token 合成一条（再用索引器选 top-k），HCA 层每 128 个 token 合成一条，每层另留最近 128 个 token 的未压缩滑窗。代价是远处的原文不再逐 token 保留，缓存也不再是「每层每 token 一条」的统一形状。
+5. DeepSeek-V4.1-Flash 再改三处：40 层分成 encoder 20 层、decoder 20 层，decoder 各层的全局 KV 由 encoder 最后一层的输出投影得到，prompt 的 token 只过 encoder，prefill 的工作量约减半；只用 CSA；全局 KV 用 4 位浮点存。
 
 **必记**：
 
@@ -169,6 +179,8 @@ Table: 本文的章节安排
 - 判断 MLA 看 `kv_lora_rank`；`num_key_value_heads: 128` 不能套 GQA 公式。
 - 容量四乘子：结构定元素个数、量化定 bytes/elem（FP8 KV 8B 64 KiB、V3 34.3 KiB）、分页定碎片率、prefix 共享定复用倍数。
 - 8B 单卡放下权重后剩约 64 GB（59.5 GiB）：8K 最大并发 59、128K 只有 3。
+- DeepSeek-V4 每条 KV 576 B（512 维里 448 维 FP8、64 维 RoPE 部分 BF16）：CSA 层每 token 摊 144 B 加索引键 17 B，HCA 层 4.5 B。V4-Pro（30 层 CSA + 31 层 HCA）4.85 KiB，约为 V3 的 1/14；V4-Flash 3.39 KiB，约 1/20。
+- 1M 上下文的 KV：V3 按公式外推是 68.6 GiB，V4-Pro 4.85 GiB，V4.1-Flash 的全局 KV（每 token 890 B）约 0.87 GiB。
 
 **常见误解**："head 多 KV 就大"——KV 只看 $$n_{kv}$$。"MLA 是免费的压缩"——它多算 3.4 倍 attention FLOPs、要维护两条等价路径与专用 kernel，且不能从 MHA checkpoint 直接转换。
 
@@ -187,6 +199,8 @@ Table: 本文的章节安排
    - $$s \times s$$ 的 logits 128K 时单头 32 GiB，只能靠 FlashAttention 不物化；FlashAttention 不改变算量的阶
 2. 窗口为 $$W$$ 的滑窗把单序列 KV 与每步 decode 的 attention 从 $$O(s)$$ 改成 $$O(W)$$，把整段 prefill 的 attention 从 $$O(s^2)$$ 改成 $$O(sW)$$，代价是窗口外的信息只能逐层间接传递。全局 / 局部交错不改阶，只把系数变成 $$1/k$$；MLA 也只改系数。
 3. 线性 attention 与 SSM 把历史压进定长的递归状态。同一个算式有递归、并行、分块三种等价算法：decode 用递归，训练与 prefill 用分块（块内矩阵乘、块间只传状态）；混合结构的二次项只剩 full-attention 层那一部分。
+4. DeepSeek-V3.2 的 DSA 给每个历史 token 多存一份 128 维的索引键，每步先用一个便宜的索引器（64 头 × 128 维）给全部历史 token 打分，再只对分数最高的 2,048 条做完整的 attention。KV 没有变小（多 11% 的索引键），省的是每步的算量和访存；索引器仍随 $$s$$ 线性增长，$$s$$ 约 35K 之后它是 DSA 的大头。
+5. 成本上装得下不等于效果上用得好。效果下降有三个来源：位置方案在训练长度之外没被覆盖、softmax 把固定的注意力预算摊到更多 token 上、训练数据里长样本少。DeepSeek-V4 标称 1M，报告里 MRCR 检索任务 128K 以内稳定、之后可见下降。
 
 **必记**：
 
@@ -195,6 +209,8 @@ Table: 本文的章节安排
 - chunked prefill 改调度与干扰，不消除总工作量；稀疏 attention 也不必然省 KV。
 - 线性 attention 的 128K prompt 取块长 64 时串行 2,048 步，不是 131,072 步。
 - Qwen3-Next 的二次项系数是全层 attention 对照的 1/4（12 / 48 层）；128K 时混合结构约 3.04 GiB，对照 12 GiB。
+- DSA 在 128K 下的一层（生成一个 token）：FLOPs 36.5 G → 2.72 G（约 1/13），每步读的字节 151 MB → 19.1 MB（约 1/8），KV 每 token 68.6 → 76.3 KiB。每对 token 的 FLOPs：索引器 16,384，MLA 吸收后 278,528，约 1/17。
+- 混合架构的层比例在 3 : 1 到 7 : 1 之间；Qwen3.5 起整个系列都用 3 : 1。2026 年 8 月之后，留下的 attention 层开始换成稀疏 attention（GLM-5.3-Flash 34 层 KDA + 11 层 DSA，Kimi K3.1 Pro 69 层 KDA + 24 层 Gated DSA）。
 
 **常见误解**："滑窗与 MLA 都是减 KV，作用一样"——滑窗改阶但丢信息，MLA 改系数（57 倍）不改阶，两者可以叠加。"长上下文慢是调度问题"——8B 128K 的 11 s 是算量，chunked prefill 只是不让它独占 GPU。
 
@@ -214,6 +230,7 @@ Table: 本文的章节安排
    - 每专家 GEMM 只有 $$Tk/E$$ 行，小 batch 下碎成许多小矩阵
    - 负载不均时最慢的卡决定全层时间；节点受限路由（每 token 最多 4 个节点）、aux-loss-free 均衡、冗余专家都围绕这一项
 4. dense 70B 用一台机器做 TP 就能跑。对 V3，TP-8 会把 $$d_{ff} = 2048$$ 的专家切成 256 列，GEMM 太瘦，且不减少每卡读的专家数。
+5. DeepSeek-V3 之后骨架没变，变了四处：专家更多、每 token 的激活比例更小；DeepSeek-V4 前 3 层用哈希路由，选哪些专家只由 token 编号决定；打分函数从 sigmoid 换成没有上界的 sqrt(softplus)；LatentMoE 在进专家之前先把隐状态从 $$d$$ 降到 $$\ell$$，专家权重与分发字节都变成 $$\ell / d$$。
 
 **必记**：
 
@@ -222,6 +239,8 @@ Table: 本文的章节安排
 - V3 每步读取：$$B = 8$$ 时 164B（是激活 37B 的 4.4 倍），$$B = 32$$ 时 434B（11.6 倍）；434B 对 dense 70B，按参数是 6.2 倍，按字节（FP8 434 GB 对 BF16 141 GB）是 3 倍。
 - all-to-all 每 token 每层 168 KiB = 8 × 7168 × 3 字节；4096 token 的 prompt 每层 672 MiB、58 层 38 GiB。
 - 专家 GEMM 强度是 $$Tk/E$$，比 dense 低 $$E/k = 32$$ 倍；过 ridge 需一层里约 9600 个 token。
+- 专家数 / 每 token 激活数：Mixtral 8 / 2（25%）、V3 256 / 8（3.1%）、V4-Pro 384 / 6（1.6%）、Kimi K3 896 / 16（1.8%）。
+- LatentMoE 的假设换算：V3 每 token 每层 168 KiB 的 dispatch + combine，专家工作在 $$\ell = 1792$$ 时是 42 KiB。
 
 **常见误解**："激活 37B 就像 37B 的 dense 一样部署"——对 dense 70B，总参数是 9.5 倍，中等 batch 下每步读取的参数是 6–9 倍。"MoE 的通信也是 all-reduce"——EP 是 all-to-all，量与 $$k \cdot d$$ 成正比、与专家参数量无关。
 
@@ -260,6 +279,7 @@ Table: 本文的章节安排
 - $$\alpha = 0.8$$、$$\gamma = 4$$：$$\mathbb{E} = 3.36$$；$$c = 0.1$$ 时 2.4×，$$c = 0.02$$ 时 3.1×；$$\gamma$$ 从 4 加到 8 在 $$c = 0.1$$ 下加速比不变。
 - 峰值算力下 $$B = 64$$ 的验证前向 $$T(5B) = 4.86$$ ms，刚过转折；按 60% MFU 折算有效 ridge 约 177，$$B = 64$$ 时加速掉到 1.6、$$B = 128$$ 低于 1。
 - 草稿来源（独立小模型、Medusa、EAGLE、n-gram、MTP 模块）改变 $$\alpha$$ 与 $$c$$，改不了收益区间；DeepSeek-V3 的 MTP 模块当草稿：$$\gamma = 1$$、接受率 85–90%，约 1.8×。
+- DSpark（DeepSeek，2026 年）：随检查点发布的 3 个 block，一次前向出 5 个草稿位置，验证几个按当前负载动态选；在 DeepSeek-V4.1-Flash 里取代了 MTP 模块。论文没有给接受率。
 
 **常见误解**："草稿模型差会让输出变差"（只会变慢，分布不变）；"投机解码总是加速"（大 batch、高吞吐负载下要关掉或缩到 $$\gamma = 1$$）；"MTP 是投机解码的必要条件"（它只是草稿来源之一）。
 
@@ -289,6 +309,7 @@ Table: 本文的章节安排
 - 70B 规格 1369 token：prefill 190 TFLOP（H100 峰值约 192 ms）、KV 428 MiB、encoder 输出 21 MiB。
 - KV 与 encoder 输出的比值：70B 是 20，8B 是 16，Qwen2-VL-7B 是 8（1369 token 的 KV 75 MiB）。
 - 一分钟 720p 1 fps 视频 35880 token；Whisper encoder 30 秒 1500 个位置。
+- 2025 年之后发布的 Llama 4、Qwen3.5、DeepSeek-V4.1-Flash 都把 image token 直接拼进序列。1,024 个 image token 的 KV：70B 规格 320 MiB，V3 规格 68.6 MiB，DeepSeek-V4.1-Flash 约 0.87 MiB。
 - 训练侧：冻结 encoder 省下的主项是激活值（10 GB 量级），状态是小头（9 GB 对 LLM 的 122 GB）；图片解码把数据管线瓶颈搬到 CPU。
 
 **常见误解**："多模态贵在 vision encoder"——encoder 12 ms 对 prefill 192 ms，且输出用完即弃；一张 1024² 图就是一段 1369 token、无法被 tokenizer 压短的 system prompt。"按图片张数预算"——原生动态分辨率下 $$n_p$$ 相差三个数量级，必须按像素预算。
@@ -305,6 +326,7 @@ Table: 本文的章节安排
 1. 指数位决定范围、尾数位决定精度；前向反向需要范围，对 $$2^{-8}$$ 量级的相对误差不敏感。BF16 用 3 位尾数换 3 位指数，范围与 FP32 相同，激活与梯度实际不会溢出或下溢，不需要 FP16 那套 loss scaling。
 2. 更新会被舍掉。每步 $$\Delta w / w$$ 在 $$10^{-4}$$ 到 $$10^{-3}$$，低于 BF16 的单位舍入 $$2^{-8} \approx 0.004$$，$$1.0 + 0.001$$ 被舍回 1.0，参数不动。所以必须留 FP32 master weights，这是每参数 16 字节里的 4 字节。
 3. 同一个道理管着累加：$$k = 4096$$ 的点积在 BF16 中累加，噪声按 $$u\sqrt{k}$$ 估计到 25%（高斯输入实测 7.2%；4096 个 1.0 同号相加只得 256），FP32 累加可忽略。FP8 Tensor Core 约 14 位的累加精度迫使 DeepSeek-V3 每 128 项提升到 FP32，与激活 $$1 \times 128$$、权重 $$128 \times 128$$ 的分块 scale 对齐。
+4. FP8 之后是 4 位浮点。元素格式 E2M1 只有 0、0.5、1、1.5、2、3、4、6 这 8 个非负值，单独存不了权重，必须把张量切成小块、每块配一个缩放因子。缩放因子照块内最大的数定，所以大的数误差只有百分之一二，小的数误差可以到 20% 以上。
 
 **必记**：
 
@@ -313,6 +335,7 @@ Table: 本文的章节安排
 - FP16 最大 65504、最小正规数 $$6.1 \times 10^{-5}$$，$$e^x$$ 在 $$x > 11.09$$ 溢出；BF16 / FP32 的阈值是 88.7。
 - 训练状态 16 B/参数（2 + 2 + 4 + 4 + 4）：8B 128.5 GB、70B 1128.9 GB、671B 10.7 TB；V3 配方 13 B/参数（master 与累积梯度仍 FP32、m/v BF16）约 8.7 TB。
 - FP8 的常见分工：E4M3 存权重与激活，E5M2 存梯度；DeepSeek-V3 全部用 E4M3。
+- 4 位浮点：MXFP4 每 32 个数一个 2 的幂缩放因子，平均 4.25 位；NVFP4 每 16 个数一个 E4M3 缩放因子，平均 4.5 位。gpt-oss 按 MXFP4 发布 MoE 权重，Nemotron 3 Super 用 NVFP4 预训练，DeepSeek-V4 对专家权重和索引器的 QK 路径做 FP4 量化感知训练（FP32 master weights → 量化到 FP4 → 转成 FP8 参与计算）。
 - 数值丢失的四个位置：大数吃小数、长求和、指数溢出（softmax 减最大值）、相消（Welford）；QK-norm 把 logit 上界压到 $$\sqrt{d_{head}} \cdot g_q g_k \approx 11.3 g_q g_k$$。
 
 **常见误解**："BF16 精度差所以不如 FP16"——深度学习选范围不选精度。"两个 kernel 结果逐位不同就是 bug"——BF16 GEMM 相对 FP32 参考的逐元素误差在 $$10^{-3}$$ 到 $$10^{-2}$$ 是正常的；差异在 $$\varepsilon$$ 到 $$\varepsilon \sqrt{k}$$ 之间是噪声，大几个数量级或有系统性符号才是 bug。
@@ -337,11 +360,11 @@ Table: 本文的章节安排
 
 1. 《前向的算量与访存量》把 128 KiB/token 当给定值用，算出 8K、$$B = 64$$ 时 KV 读取是权重的四倍、有效 batch 只有 15。
 2. 《Attention 变体与 KV cache》打开这个数，四个乘子独立叠加：
-   - 结构（GQA 的 $$n_{kv}$$、MLA 的 $$d_c + d_h^R$$）定元素个数
+   - 结构（GQA 的 $$n_{kv}$$、MLA 的 $$d_c + d_h^R$$）定每条的元素个数；DeepSeek-V4 的 CSA / HCA 再改条数，每 4 个或每 128 个 token 一条
    - 量化定 bytes/elem
    - 分页定碎片率
    - prefix 共享定复用倍数
-3. 《长上下文的成本与结构手段》加上 $$s$$ 这个维度：KV 是线性项，定并发（70B 128K 一条请求 40 GiB）；attention 是二次项，定 TTFT（8B 128K 约 11 s）。滑窗改阶，交错与 MLA 只改系数。
+3. 《长上下文的成本与结构手段》加上 $$s$$ 这个维度：KV 是线性项，定并发（70B 128K 一条请求 40 GiB）；attention 是二次项，定 TTFT（8B 128K 约 11 s）。滑窗改阶，交错与 MLA 只改系数；DSA 不改 KV，改每步读多少条。
 4. [《位置编码与外推》](/positional-encoding-and-long-context.html)决定 $$s$$ 能不能变大，成本决定它该不该变大。
 5. 《多模态：vision encoder 的算量与 image token 的 KV 代价》说明多模态请求的 KV 由分辨率而非文本长度决定：一张图等于 1369 个 token 的 KV，比 encoder 输出大 20 倍，且方差远大于文本。
 
@@ -795,7 +818,7 @@ Table: 掌握程度的判据
 - **分布式并行的实现**：TP / PP / EP / 序列并行如何切分与同步、集合通信的算法。本系列在[《MoE 的路由、激活参数量与通信形态》](/moe-compute-and-communication.html)讨论 EP 的通信**量**，不讨论通信**怎么做**。
 - **量化与参数高效微调**：权重、激活与 KV 怎么压到更少的位、误差怎么控制，在算法地图的[《高效推理与压缩》](/efficient-inference-and-compression-for-llms.html)；LoRA 的四本账、选参与上线，在[《LoRA 专题》](/lora-for-sft-from-low-rank-hypothesis-to-serving.html)。
 - **框架 API**：`transformers`、PyTorch、vLLM 的使用方式。实践部分会调用它们做验证，但不解释它们。
-- **非 Transformer 结构**：状态空间模型（Mamba 一类）、线性 attention、扩散模型。它们改变了成本结构的基本形态，值得单独讨论，不进入本系列。
+- **线性 attention 与状态空间模型的训练方法和质量比较**：本系列只在[《长上下文的成本与结构手段》的「换掉 attention」一章](/long-context-cost-and-structural-remedies.html#四换掉-attention线性-attentionssm-与混合架构)算它们的状态大小、三种等价算法与混合架构的层比例，不展开各自怎么训、质量差多少。以扩散方式生成文本的语言模型不进入本系列。
 - **多模态的训练与对齐方法**：[《多模态：vision encoder 的算量与 image token 的 KV 代价》](/multimodal-vision-encoder-cost-and-image-token-kv.html)只把 vision encoder、connector 与 image token 当作计算对象来算账，不讨论视觉-语言对齐怎么训、数据怎么配；扩散模型（图像 / 视频生成）的成本结构与自回归 LLM 完全不同，不进入本系列。这两部分在算法地图的 L7 系列[《多模态：从视觉编码器到扩散模型》](/multimodal-from-vision-encoders-to-diffusion.html)里展开。
 
 回到总纲：[《现代 LLM 结构：从 GPT-2 到今天的演进》](/llm-architecture-evolution-roadmap-from-gpt2.html)。

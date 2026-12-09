@@ -5,7 +5,7 @@ subtitle: "系列精华 · 十篇正文，按 ↓ 看结构改动与成本"
 permalink: /slides/modern-llm-architecture.html
 series: modern-llm-architecture
 date: 2026-04-09 23:30:00 +0800
-updated: 2026-11-18
+updated: 2026-12-08
 author: arganzheng
 description: "《现代 LLM 结构：从 GPT-2 到今天的演进》系列的分享用幻灯片：结构演进路线图、五处改动与参数量、Roofline、位置编码、KV cache、长上下文、MoE、MTP、投机解码、多模态与浮点格式。"
 theme: white
@@ -19,6 +19,24 @@ transition: slide
 - 前置：[Transformer 原理与实现：从论文到手搓 GPT-2](/transformer-and-llm-structure-implementation-and-evolution.html)
 - 正文：十篇，从 GPT-2 与 Llama 的结构差异到浮点格式与混合精度
 - 共同实践线：`llm_cost.py`，把模型配置和硬件参数换算成成本表
+- 2025–2026 年的改动各以首个引入它的模型为例，放在所属的那一篇
+
+<!-- v -->
+
+### 2026 年的六处结构改动
+
+| 改动 | 首个引入的模型 | 动了哪一笔成本 |
+|---|---|---|
+| 沿序列方向压缩 KV | DeepSeek-V4：CSA / HCA | KV / token 68.6 → 4.85 KiB |
+| 混合架构成默认，留下的层换成稀疏 | Qwen3.5；GLM-5.3-Flash | 少数层的 KV 随上下文增长 |
+| 4 位浮点 | gpt-oss；Nemotron 3 Super | 每个数约 0.53 字节 |
+| 哈希路由、LatentMoE | DeepSeek-V4；Nemotron 3 Super | 专家权重与分发字节变窄 |
+| 4 条残差流、n-gram 查表 | DeepSeek-V4；V4.1-Flash | 层间激活 4d；196B 参数只占存储 |
+| 因果 encoder-decoder | DeepSeek-V4.1-Flash | prefill 激活 8B、decode 16B |
+
+<aside class="notes" markdown="1">
+各行分别在 04、05、10、06、01、04 展开。长上下文除了位置与成本，还有第三件事：装得下之后效果还剩多少。DeepSeek-V4 标称 1M，报告里 MRCR 检索任务 128K 以内稳定、之后下降。
+</aside>
 
 ---
 
@@ -590,7 +608,7 @@ flowchart TB
 | 线 | 落点 |
 |---|---|
 | 一条 Roofline | $$I_{weight} = B$$、$$I_{KV} = g$$；MLA 把 g 抬到 242；MoE 专家强度 Tk/E；投机转折 ridge/(γ+1)（量化专题的 W4A16 在 ridge/4） |
-| KV 与上下文 | 128 KiB/token 打开成四个乘子；B × s ≤ 显存 / KV；长上下文贵在 HBM 字节数不在调度 |
+| KV 与上下文 | 128 KiB/token 打开成四个乘子，V4 再压条数到 4.85 KiB；B × s ≤ 显存 / KV；长上下文贵在 HBM 字节数不在调度 |
 | 「参数量」拆成几个数 | N → N_gemm 7.5B → 总 / 激活 / 每步读取 → bytes/param 推理 2、训练 16（4.25 bit 与可训练 0.52% 在两个专题） |
 | 字节里存了什么 | E4M3 / E5M2 分工、128 分块 scale、FP8 KV、FP8 dispatch；数值决定结构细节 |
 
@@ -627,13 +645,13 @@ flowchart TB
 | 01 | $$N = L[d(2d + 2d_{kv}) + 3d\,d_{ff} + 2d] + 2Vd + d$$；8,030,261,248 |
 | 02 | ridge = 989 / 3.35 ≈ 295；$$I_{weight} = B$$、$$I_{KV} = g$$；训练 $$6ND$$ |
 | 03 | $$\lambda_i = 2\pi\cdot\text{base}^{2i/d_{head}}$$；位置外推不等于长文理解 |
-| 04 | KV/token = $$2Ln_{kv}d_{head}\cdot$$bytes；MLA 68.6 KiB、强度 242 |
-| 05 | 交叉点 8B 28.6K；128K prefill 约 11 s，KV 16 GiB |
+| 04 | KV/token = $$2Ln_{kv}d_{head}\cdot$$bytes；MLA 68.6 KiB、强度 242；V4-Pro 4.85 KiB |
+| 05 | 交叉点 8B 28.6K；128K prefill 约 11 s，KV 16 GiB；DSA 一层 36.5 G → 2.72 G |
 | 06 | $$E[1-(1-k/E)^B]$$：B = 32 → 163 个专家、434 GB |
 | 07 | $$\mathcal L_{main} + \lambda\bar{\mathcal L}_{MTP}$$；接受率 85–90%、1.8 倍 |
 | 08 | $$(1-\alpha^{\gamma+1})/(1-\alpha)$$ = 3.36；转折 ridge/(γ+1) ≈ 60 |
 | 09 | $$n_{img} = \lceil H/28\rceil\lceil W/28\rceil$$；KV / encoder 输出 = 20 |
-| 10 | BF16 单位舍入 2⁻⁸；16 B / 参数；累加噪声 u√k |
+| 10 | BF16 单位舍入 2⁻⁸；16 B / 参数；累加噪声 u√k；MXFP4 平均 4.25 位 |
 
 ---
 

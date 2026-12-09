@@ -279,3 +279,28 @@
   zh: RoPE 的分段外推方法
   say: "/jɑːrn/「雅恩」，同 yarn"
   desc: 按频率分段缩放 RoPE 的旋转角，把上下文扩到训练长度之外
+- term: DSA
+  full: DeepSeek Sparse Attention
+  zh: DeepSeek 稀疏 attention
+  say: 逐字母 D-S-A
+  desc: 先用索引器给全部历史 token 打分，再只对分数最高的 top-k 条做完整 attention
+- term: CSA
+  full: Compressed Sparse Attention
+  zh: 压缩稀疏 attention
+  say: 逐字母 C-S-A
+  desc: DeepSeek-V4 的 attention 层，每 4 个 token 的 KV 合成一条，再用索引器选 top-k
+- term: HCA
+  full: Heavily Compressed Attention
+  zh: 重压缩 attention
+  say: 逐字母 H-C-A
+  desc: DeepSeek-V4 的 attention 层，每 128 个 token 的 KV 合成一条，不做 top-k 选择
+- term: mHC
+  full: Manifold-Constrained Hyper-Connections
+  zh: 带流形约束的多条残差流
+  say: 逐字母 M-H-C
+  desc: 层间并行传多条残差流，条与条之间的混合矩阵行和、列和都约束为 1
+- term: NVFP4
+  full: NVIDIA 4-bit floating point
+  zh: NVIDIA 的 4 位浮点格式
+  say: "「N-V-F-P-four」"
+  desc: 元素是 E2M1，每 16 个数配一个 E4M3 缩放因子，平均每个数 4.5 位
