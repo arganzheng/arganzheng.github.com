@@ -5,9 +5,11 @@ title: "现代 LLM 结构（09）：多模态：vision encoder 的算量与 imag
 subtitle: "Multimodal LLMs: The Cost of Vision Encoders and Image Tokens"
 tags: [Transformer, LLM, AI, AI-Infra]
 catalog: true
-updated: 2026-11-18
+updated: 2026-12-08
 date: 2026-04-07 10:00:00
 ---
+
+> **更新 @2026-12-08**：第五章新增「2025 年之后：image token 直接进序列成为默认」一节。新增内容依据 Llama 4（2025 年 4 月）、Qwen3.5（2026 年 2 月）与 DeepSeek-V4.1-Flash（2026 年 9 月）的官方配置与论文，其余内容仍以发文时的版本为准。
 
 > **本篇在系列中的位置。** 现代 LLM 结构系列的第九篇。前面讲的都是文本模型的部件与成本，本篇先算输入侧的 vision encoder、connector、image token 与 KV，再看输出侧的离散图像自回归、diffusion、解耦生成和语音 token 成本。本篇只算账；视觉编码、语音、扩散模型与自回归图像生成的完整机制，见算法地图的[《多模态》系列](/multimodal-from-vision-encoders-to-diffusion.html)。完整地图见[总纲](/llm-architecture-evolution-roadmap-from-gpt2.html)。
 
@@ -101,7 +103,7 @@ Table: 贯穿全篇的四个多模态模型
 | 二 | 从像素到 patch | patchify、ViT 的参数量与 FLOPs 公式、四个 encoder 的数字 |
 | 三 | connector：谁决定 token 数 | MLP / 2×2 merge 与 pixel-shuffle / resampler 三类，各自的 token 数公式 |
 | 四 | image token 在 decoder 里 | prefill FLOPs、KV cache、encoder 输出字节，三者的数量级对比 |
-| 五 | 另一条路线：cross-attention | Llama 3.2 Vision 的结构，它的 KV 为什么不随文本增长 |
+| 五 | 另一条路线：cross-attention | Llama 3.2 Vision 的结构，它的 KV 为什么不随文本增长；2025 年之后 image token 直接进序列成为默认 |
 | 六 | 位置编码：从一维到三维 | M-RoPE 把 `head_dim` 分给 (t, h, w)，ViT 内部的 2D RoPE |
 | 七 | 视频与音频 | 帧 × 每帧 token；Whisper encoder 的 30 秒 → 1500 个位置 |
 | 八 | 输出侧：生成图像与语音的结构与成本 | 离散 token、diffusion、解耦视觉路径、Thinker-Talker |
@@ -331,6 +333,36 @@ flowchart LR
 Table: decoder-only 注入与 cross-attention 注入的成本对照
 
 cross-attention 用**参数**换**序列长度**：多了 1.75 B 参数（这 8 层对每个文本 token 也要算，所以文本侧每 token 多约 20% 的算量），换来 decoder 序列不被图片撑长、图片 KV 减到四分之一。哪边总成本低取决于文本有多长、图片有几张、生成多少 token——不是"cross 一定省"。代价是 decoder 不再是"标准的 Llama"——推理引擎要为它单独实现 cross-attention 的 KV 管理（图片 KV 的形状与文本 KV 不同，不能放进同一套分页），训练框架也要处理两种 attention 的并行切分。这是它在开源社区里不如 decoder-only 注入流行的工程原因；Llama 4 已经改回 early fusion。
+
+### 3. 2025 年之后：image token 直接进序列成为默认
+
+2025 年之后发布的下面三个模型都没有再用 cross-attention 注入，而是把 image token 直接拼进 decoder 序列（early fusion），并且从预训练起就带着图像一起训：
+
+| 模型（时间） | 视觉输入怎么接 | 每张图多少 token |
+|---|---|---|
+| Llama 4（2025 年 4 月） | ViT 加 pixel-shuffle，image token 拼进序列 | patch 数的 1/4 |
+| Qwen3.5（2026 年 2 月） | 预训练阶段就在图文混合的 token 上训练 | 随分辨率变化 |
+| DeepSeek-V4.1-Flash（2026 年 9 月） | 32 层的 ViT，3 × 3 合并后过两层 MLP，拼进序列 | 最多 1,024 |
+
+Table: 2025–2026 年三个模型的视觉输入方式
+
+以 DeepSeek-V4.1-Flash 为例把 token 数算一遍：输入最大约 1344 × 1344，patch 边长 14，一边 96 个 patch，共 $$96 \times 96 = 9216$$ 个；3 × 3 合并后是 $$9216 / 9 = 1024$$ 个 image token。
+
+image token 直接进序列的代价是[第四章](#四image-token-在-decoder-里真正的账)算的那笔 KV：每个 image token 和文本 token 一样，在每一层都占一份 KV。这笔账的大小取决于每 token 的 KV，而它在 2026 年小了两个数量级：
+
+| decoder | 每 token 的 KV | 1,024 个 image token 的 KV |
+|---|---:|---:|
+| Llama-3-70B 规格（GQA） | 320 KiB | 320 MiB |
+| DeepSeek-V3 规格（MLA） | 68.6 KiB | 68.6 MiB |
+| DeepSeek-V4.1-Flash（压缩后的全局 KV） | 890 B | 约 0.87 MiB |
+
+Table: 1,024 个 image token 在三种 decoder 里的 KV（理论值）
+
+**说明**：
+
+- 前两行是把同样 1,024 个 token 放进本系列的两个基线 decoder 的假设换算，它们本身是文本模型。
+- 第三行用的是论文给出的每 token 890 字节（[《Attention 变体与 KV cache》的「沿序列方向压缩」一章](/attention-variants-and-kv-cache.html#5-deepseek-v41-flash全局-kv-每-token-890-字节)）。
+- cross-attention 当初的好处是图片的 KV 不进 decoder 序列、只占四分之一。KV 本身降到这个量级之后，这个好处不再值得为它维护第二套 attention。
 
 ## 六、位置编码：从一维到三维
 

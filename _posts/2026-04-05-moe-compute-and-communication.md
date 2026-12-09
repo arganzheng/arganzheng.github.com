@@ -805,7 +805,7 @@ Table: sigmoid 与 sqrt(softplus) 在五个点上的值
 ```mermaid
 %% 图：标准 MoE 层与 LatentMoE 层：隐状态在哪一步变窄、哪一步变回来
 %%{init: {"flowchart": {"wrappingWidth": 300}}}%%
-flowchart TB
+flowchart LR
     subgraph STD["标准 MoE 层"]
         direction TB
         A1["隐状态，宽 d"] --> A2["<b>分发到专家</b><br/>每份宽 d"] --> A3["<b>专家计算</b><br/>权重是 m × d 与 d × m"] --> A4["<b>汇总</b><br/>每份宽 d"]

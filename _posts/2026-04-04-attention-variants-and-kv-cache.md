@@ -676,18 +676,18 @@ CSA 的合并多一步重叠：每个 token 算两条向量（论文记作 a 组
 
 上下文足够长时，每个 token 摊到的 KV：
 
-- CSA 层：$$576 / 4 = 144$$ B，另有索引器用的 128 维索引键（也是每 4 个 token 一条），按 FP8 计 32 B；
+- CSA 层：$$576 / 4 = 144$$ B，另有索引器用的 128 维索引键（也是每 4 个 token 一条），用 4 位浮点存，一条 68 B，摊到每 token 17 B；
 - HCA 层：$$576 / 128 = 4.5$$ B；
-- V4-Pro：$$30 \times (144 + 32) + 31 \times 4.5 = 5419.5$$ B，约 5.29 KiB；
-- V4-Flash：$$21 \times (144 + 32) + 20 \times 4.5 = 3786$$ B，约 3.70 KiB。
+- V4-Pro：$$30 \times (144 + 17) + 31 \times 4.5 = 4969.5$$ B，约 4.85 KiB；
+- V4-Flash：$$21 \times (144 + 17) + 20 \times 4.5 = 3471$$ B，约 3.39 KiB。
 
 | 模型 | 结构 | 每 token 的 KV | 128K 上下文 | 1M 上下文 |
 |---|---|---:|---:|---:|
 | Llama-3-8B | GQA | 128 KiB | 16 GiB | — |
 | DeepSeek-V3 | MLA | 68.6 KiB | 8.6 GiB | 68.6 GiB |
 | DeepSeek-V3.2 | MLA + DSA | 76.3 KiB | 9.5 GiB | 76.3 GiB |
-| DeepSeek-V4-Pro | CSA + HCA | 5.29 KiB | 0.66 GiB | 5.29 GiB |
-| DeepSeek-V4-Flash | CSA + HCA | 3.70 KiB | 0.46 GiB | 3.70 GiB |
+| DeepSeek-V4-Pro | CSA + HCA | 4.85 KiB | 0.61 GiB | 4.85 GiB |
+| DeepSeek-V4-Flash | CSA + HCA | 3.39 KiB | 0.42 GiB | 3.39 GiB |
 
 Table: 五个模型每 token 的 KV 与长上下文下的 KV cache（理论值）
 
@@ -696,11 +696,11 @@ Table: 五个模型每 token 的 KV 与长上下文下的 KV cache（理论值�
 **说明**：
 
 - V3、V3.2 的 1M 一列是按公式外推，它们的最大位置是 163,840；V3、V3.2 按 BF16 计，V3.2 的索引键按 FP8 计。
-- 相对 V3 的每层 1,152 B，省在三处：宽度与精度减半到 576 B；CSA 层再除以 4；HCA 层再除以 128。合起来 Pro 约是 V3 的 1/13，Flash 约 1/19。
+- 相对 V3 的每层 1,152 B，省在三处：宽度与精度减半到 576 B；CSA 层再除以 4；HCA 层再除以 128。合起来 Pro 约是 V3 的 1/14，Flash 约 1/20。
 - 固定项不在表里：每层 128 条未压缩的滑窗 KV，Pro 是 $$61 \times 128 \times 576$$ B，约 4.5 MB 每请求，与上下文长度无关。
-- 索引键的存储精度报告没有写明（索引器的计算用 FP4）。按 FP4 计，Pro 是 4.82 KiB，Flash 是 3.37 KiB。
-- 交叉核对：DeepSeek-V4.1-Flash 的论文说自己的 890 B 约是 V4-Flash 的 1/4，对应 V4-Flash 约 3.5 KiB，落在 3.37–3.70 KiB 之间。
-- V4 报告自己给的比例是：1M 上下文下 Pro 的 KV 是 V3.2 的 10%，Flash 是 7%。按上表（V3.2 用 BF16）算是 6.9% 和 4.8%；报告没有写明它的 V3.2 基线用什么精度存 KV。
+- 索引键是 4 位浮点：V4 的报告说索引器的 QK 路径「以 FP4 缓存、读取和相乘」，V4.1 的论文也写明 V4 的索引键是 FP4。128 维按 MXFP4 存是 $$128 \times 4 / 8 + 4 = 68$$ B（每 32 维一个 1 字节的缩放因子，格式见[《浮点格式、数值稳定性与混合精度》的「从 FP8 到 4 位浮点」一节](/floating-point-formats-and-mixed-precision.html#4-从-fp8-到-4-位浮点e2m1mxfp4-与-nvfp4)）。
+- 交叉核对：DeepSeek-V4.1-Flash 的论文说自己的 890 B 约是 V4-Flash 的 1/4，对应 V4-Flash 约 3.5 KiB，与上面算出的 3.39 KiB 相差约 3%。
+- V4 报告自己给的比例是：1M 上下文下 Pro 的 KV 是 V3.2 的 10%，Flash 是 7%。按上表（V3.2 用 BF16）算是 6.4% 和 4.4%；报告没有写明它的 V3.2 基线用什么精度存 KV。
 
 每生成一个 token，一层要处理的条数也跟着变：
 
@@ -1020,7 +1020,7 @@ DeepSeek-V3      16    671GB    4231    2115     528     132
 - KV cache 存在的理由是 causal 模型的 K、V 一旦算出就不再变化；不缓存则每步都是一次 $$O(t^2)$$ 的 prefill。缓存的代价是 $$2 L n_{kv} d_{head} \cdot \text{bytes/elem}$$ 每 token 的显存，以及 decode 每步把它全读一遍的 HBM 流量；
 - MQA 与 GQA 直接减少 $$n_{kv}$$：GQA 的 $$g = n_h / n_{kv}$$ 同时缩小 KV 字节数 $$g$$ 倍、提高 decode attention 算术强度到 $$g$$ FLOP/byte；可以从 MHA checkpoint 均值池化后 uptrain 得到；
 - MLA 把 K、V 压成 512 维 latent 加 64 维解耦 RoPE key，每 token 每层 576 个数；RoPE 必须解耦是因为位置相关的旋转矩阵不能被吸进与位置无关的升维矩阵；矩阵吸收后 decode 等价于 128 头共享一个 576/512 维 KV 头的 MQA，强度约 242 FLOP/byte，但 attention 核心 FLOPs 约 3.4 倍，所以 prefill 走非吸收路径；
-- DeepSeek-V4 改的是条数而不是宽度：K 与 V 共用一条 512 维向量（576 字节），CSA 层每 4 个 token 留一条并用 DSA 选 top-k，HCA 层每 128 个 token 留一条，每层另留最近 128 个 token 的未压缩 KV；V4-Pro 每 token 约 5.29 KiB，是 DeepSeek-V3 的 1/13。DeepSeek-V4.1-Flash 再加因果 encoder-decoder、跨层共用和 4 位浮点，全局 KV 每 token 890 字节；
+- DeepSeek-V4 改的是条数而不是宽度：K 与 V 共用一条 512 维向量（576 字节），CSA 层每 4 个 token 留一条并用 DSA 选 top-k，HCA 层每 128 个 token 留一条，每层另留最近 128 个 token 的未压缩 KV；V4-Pro 每 token 约 4.85 KiB，是 DeepSeek-V3 的 1/14。DeepSeek-V4.1-Flash 再加因果 encoder-decoder、跨层共用和 4 位浮点，全局 KV 每 token 890 字节；
 - 标准 attention 物化的 $$S$$ 在 8K、32 头时每层 4 GiB；FlashAttention 分块后 HBM 流量为 $$O(s^2 d^2 / M)$$；因果掩码让 prefill attention 减半，sliding window 让它线性；
 - 分页只影响碎片率，prefix 共享是容量的乘数，FP8/INT8 KV 让字节数减半。
 
@@ -1090,14 +1090,14 @@ MLA 的 K、V 之所以能压成 576 个数，前提是 RoPE 被单独拿了出�
 
    </details>
 
-6. DeepSeek-V4-Pro 有 30 层 CSA（4 个 token 一条）和 31 层 HCA（128 个 token 一条），一条 576 字节，CSA 层每条另配 128 字节的索引键（按 FP8）。每 token 的 KV 约多少？1M 上下文多少？是 DeepSeek-V3 的几分之一？
+6. DeepSeek-V4-Pro 有 30 层 CSA（4 个 token 一条）和 31 层 HCA（128 个 token 一条），一条 576 字节，CSA 层每条另配 68 字节的索引键（128 维、4 位浮点）。每 token 的 KV 约多少？1M 上下文多少？是 DeepSeek-V3 的几分之一？
 
    <details markdown="1"><summary>答案</summary>
 
-   CSA 层每 token $$(576 + 128) / 4 = 176$$ B，HCA 层 $$576 / 128 = 4.5$$ B，合计 $$30 \times 176 + 31 \times 4.5 = 5419.5$$ B，约 5.29 KiB；1M 上下文约 5.29 GiB。DeepSeek-V3 是 68.6 KiB，约 13 倍。见[第五章第 4 节](#4-与-gqamla-放在同一把尺子上)。
+   CSA 层每 token $$(576 + 68) / 4 = 161$$ B，HCA 层 $$576 / 128 = 4.5$$ B，合计 $$30 \times 161 + 31 \times 4.5 = 4969.5$$ B，约 4.85 KiB；1M 上下文约 4.85 GiB。DeepSeek-V3 是 68.6 KiB，约 14 倍。见[第五章第 4 节](#4-与-gqamla-放在同一把尺子上)。
 
    </details>
 
 [^q0]: KV cache 每 token 的字节数是 $$2 L n_{kv} d_{head} \times$$ bytes/elem，与 head 总数 $$n_h$$ 无关。Llama-3-8B 是 $$2 \times 32 \times 8 \times 128 \times 2 = 128$$ KiB；DeepSeek-V3 的 MLA 不存 K、V，而是存一个 512 维的压缩 latent 加 64 维解耦 RoPE key，每 token 每层 576 个数、61 层、BF16 两字节，约 68.6 KiB（FP8 存 KV 则 34.3 KiB）——128 个头在 decode 时共享同一个 latent。GQA 是另一条路：把 $$n_{kv}$$ 从 32 降到 8，KV 缩 4 倍。详见[第三章](#三mqa-与-gqa直接减少-kv-head)、[第四章](#四mla把-kv-压成一个-latent)。
 [^q1]: MLA 的 K、V 要从 latent 升维恢复，算量比 GQA 大：把升维矩阵吸收进 $$W_Q$$、$$W_O$$ 后 decode 等价于 128 头共享一个 576/512 维 KV 头的 MQA，attention 核心 FLOPs 是同一 MLA 非吸收路径的约 3.4 倍（320 → 1088 每 token 每 cached token），所以 prefill 走非吸收路径、decode 走吸收路径；RoPE 必须解耦成单独的 64 维，因为位置相关的旋转不能被吸进与位置无关的矩阵。用算力换字节，在 memory-bound 的 decode 上划得来。详见[第四章](#四mla把-kv-压成一个-latent)。
-[^q2]: 从条数上省。GQA、MLA 压的是每条 KV 的宽度，每个 token 每层仍有一条；DeepSeek-V4 让若干个 token 合成一条：CSA 层每 4 个 token 一条、再用索引器选 top-k，HCA 层每 128 个 token 一条，K 与 V 共用同一条 512 维向量（576 字节），每层另留最近 128 个 token 的未压缩 KV。V4-Pro 每 token 约 5.29 KiB，是 DeepSeek-V3 的 1/13；代价是远处的原文只剩加权和，报告的检索评测在 128K 之后可见下降。详见[第五章](#五沿序列方向压缩deepseek-v4-的-csa-与-hca)。
+[^q2]: 从条数上省。GQA、MLA 压的是每条 KV 的宽度，每个 token 每层仍有一条；DeepSeek-V4 让若干个 token 合成一条：CSA 层每 4 个 token 一条、再用索引器选 top-k，HCA 层每 128 个 token 一条，K 与 V 共用同一条 512 维向量（576 字节），每层另留最近 128 个 token 的未压缩 KV。V4-Pro 每 token 约 4.85 KiB，是 DeepSeek-V3 的 1/14；代价是远处的原文只剩加权和，报告的检索评测在 128K 之后可见下降。详见[第五章](#五沿序列方向压缩deepseek-v4-的-csa-与-hca)。

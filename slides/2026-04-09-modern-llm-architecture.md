@@ -42,6 +42,22 @@ $$
 表里的占比是对总参数；只看层内，FFN 占 80.8%（70B 是 82.4%）。词表占比 8B 13%、70B 3%，tied 的 Qwen2.5-0.5B 约 28%。Norm 每 token 约 12 KFLOPs，比一层 GEMM 的 436 MFLOPs 少四个多数量级（约 3.5 万倍）。DeepSeek-V3 所有层约 669B、总 671B。
 </aside>
 
+
+<!-- v -->
+
+### 2026 年多出的两个槽位
+
+**残差流从 1 条变 4 条；按 n-gram 查表的参数。两者都不改一层自己的形状**
+
+| 槽位 | 代表模型 | 动了哪一笔 |
+|---|---|---|
+| 4 条残差流（mHC） | DeepSeek-V4（2026-04） | 层间激活从 d 变 4d；参数与 KV 基本不变 |
+| n-gram 查表（Engram） | DeepSeek-V4.1-Flash（2026-09） | 存储 +196B；每 token 只读 48 行 |
+
+<aside class="notes" markdown="1">
+原文 /gpt2-to-llama-five-changes-and-parameter-count.html 第三章第 4 节。mHC：X_{l+1} = B X_l + C F(A X_l)，B 的行和、列和都是 1。Engram：最近 2 / 3 / 4 个 token 的编号哈希成行号，8 个哈希头，每头约 1,600 万行 × 256 维；要读哪些行只由 token 编号决定，可以放主机内存预取。
+</aside>
+
 ---
 
 ## 02 · 前向的算量与访存量：一条 Roofline
@@ -151,12 +167,12 @@ $$
 | 模型 | 结构 | KV / token | 1M 上下文 |
 |---|---|---|---|
 | DeepSeek-V3 | MLA，每 token 每层一条 | 68.6 KiB | 68.6 GiB（外推） |
-| DeepSeek-V4-Pro | CSA 4 取 1 + HCA 128 取 1 | **5.29 KiB** | 5.29 GiB |
-| DeepSeek-V4-Flash | 同上 | 3.70 KiB | 3.70 GiB |
+| DeepSeek-V4-Pro | CSA 4 取 1 + HCA 128 取 1 | **4.85 KiB** | 4.85 GiB |
+| DeepSeek-V4-Flash | 同上 | 3.39 KiB | 3.39 GiB |
 | DeepSeek-V4.1-Flash | 再加 encoder-decoder、FP4 KV | 890 B（全局 KV） | 0.87 GiB |
 
 <aside class="notes" markdown="1">
-原文 /attention-variants-and-kv-cache.html 第五章。V4-Pro：30 层 CSA × (144 + 32) B + 31 层 HCA × 4.5 B = 5419.5 B；索引键按 FP8 计。890 B 是 V4.1 论文给的数。一条 = 448 维 FP8 + 64 维 BF16（RoPE 维）= 576 B；每层另留最近 128 个 token 的未压缩 KV；报告的检索评测在 128K 后下降。
+原文 /attention-variants-and-kv-cache.html 第五章。V4-Pro：30 层 CSA × (144 + 17) B + 31 层 HCA × 4.5 B = 4969.5 B；索引键是 4 位浮点。890 B 是 V4.1 论文给的数。一条 = 448 维 FP8 + 64 维 BF16（RoPE 维）= 576 B；每层另留最近 128 个 token 的未压缩 KV；报告的检索评测在 128K 后下降。
 </aside>
 
 <!-- v -->
@@ -419,6 +435,7 @@ Table: 投机解码的正确性、收益与边界
 <aside class="notes" markdown="1">
 原文 /speculative-decoding-draft-verify-and-payoff.html。单步：q(x)·min(1, p/q) = min(p, q)，拒绝后从 norm(max(0, p − q)) 重采样，两项相加恰好 p(x)。KV 回退要精确到位置：被拒绝位置本身的 KV 也要丢。
 结论原文：先猜 γ 个 token、再用一次前向验证，接受 / 拒绝重采样让输出分布**严格等于**目标模型；验证 γ+1 个 token 只在 memory-bound 区间几乎免费。
+2026 年起草稿模块随检查点发布：DeepSeek 的 DSpark 是 3 个 block，一次前向出 5 个草稿位置，再按当前负载动态决定验证几个。
 </aside>
 
 ---
@@ -432,6 +449,7 @@ Table: 投机解码的正确性、收益与边界
 <aside class="notes" markdown="1">
 原文 /multimodal-vision-encoder-cost-and-image-token-kv.html。n_img = ⌈H/28⌉⌈W/28⌉：336² → 144、1024² → 1369、1920×1080 → 2691。
 结论原文：图片贵的**不是 encoder**（一次性、compute-bound、12 ms），是它变成的 token 在 decoder 里占的 **KV**——与同长文本同价、活到请求结束；1024² 在 Qwen2-VL 里 = 1369 个 token，一段无法被 tokenizer 压短的 system prompt。
+2025 年之后 image token 直接进序列成为默认（Llama 4、Qwen3.5、DeepSeek-V4.1-Flash）；1,024 个 image token 在 V4.1 的压缩 KV 下约 0.87 MiB，对 Llama-3-70B 规格的 320 MiB。
 </aside>
 
 <!-- v -->

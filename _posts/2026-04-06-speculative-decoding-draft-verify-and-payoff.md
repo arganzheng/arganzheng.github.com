@@ -5,12 +5,14 @@ title: "现代 LLM 结构（08）：投机解码——草稿、验证与收益�
 subtitle: "Speculative Decoding: Drafts, Verification and When It Pays Off"
 tags: [Transformer, LLM, AI, AI-Infra]
 catalog: true
-updated: 2026-11-18
+updated: 2026-12-08
 date: 2026-04-06 10:00:00
 redirect_from:
   - /speculative-decoding-and-lora.html
 comments_path: /speculative-decoding-and-lora.html
 ---
+
+> **更新 @2026-12-08**：「草稿从哪里来」一节补上随检查点发布的专用草稿模块（DeepSeek 的 DSpark）。新增内容依据 DeepSeek-V4.1-Flash 论文（2026 年 9 月）与官方仓库，其余内容仍以发文时的版本为准。
 
 > **本篇在系列中的位置。** 现代 LLM 结构系列的第八篇。[《前向的算量与访存量》](/transformer-flops-bytes-and-roofline.html)算出 batch 小时 decode 受带宽限制、Tensor Core 大多空闲；[《MTP——改训练目标而不改主干的多 token 预测》](/multi-token-prediction-mtp.html)的 MTP 模块给了一个现成的草稿来源。本篇不改结构、不改数值格式，改的是解码流程：先猜几个 token，再用一次前向验证，输出分布严格不变。LoRA 不在本系列：参数高效微调的账在[《LoRA 专题》](/lora-for-sft-from-low-rank-hypothesis-to-serving.html)。完整地图见[总纲](/llm-architecture-evolution-roadmap-from-gpt2.html)。
 
@@ -330,6 +332,7 @@ INT4 在 $$B < \text{ridge}/4$$ 时兑现字节收益，投机解码在 $$B < \t
 | EAGLE（Li 等 2024） | 一层 Transformer 在特征级自回归起草 | ~0.02–0.05 | 约 0.8（论文报告） |
 | n-gram / prompt lookup | 在上下文中查找 n-gram 复制后续 token | ≈0 | 任务依赖：改写/摘要/<span class="inline-tip" data-tip="retrieval-augmented generation，检索增强生成：先从语料检索相关资料再生成">RAG</span> 高，自由生成低 |
 | DeepSeek-V3 MTP | 训练时联合训练的一个额外 block | 1/61 层的量级 | 第二 token 85–90%（技术报告） |
+| DSpark（DeepSeek，2026） | 随检查点发布的 3 个 block，一次前向出 5 个草稿位置 | 3/40 层的量级 | 论文未给出 |
 
 Table: 常见草稿方案的形态、代价 c 与接受率 α（文献通常报告的量级）
 
@@ -338,6 +341,31 @@ Table: 常见草稿方案的形态、代价 c 与接受率 α（文献通常报�
 - **EAGLE** 的观察是：在特征（倒数第二层的 hidden state）而非 token 层面做自回归，不确定性更低；草稿模块只有一层 decoder，输入是目标模型的特征与已采样 token 的 embedding。论文报告 LLaMA2-Chat 70B 上约 2.7–3.5×，EAGLE-2 用动态草稿树进一步提高。它的 $$\alpha$$ 通常高于 Medusa，$$c$$ 是一层对全模型的比例。
 - **n-gram / prompt lookup**：把上下文里最近出现的 n-gram 后面接的 token 当草稿，零成本、零训练，在有大量复制的任务（改写、摘要、代码编辑、RAG）上 $$\alpha$$ 很高，在自由生成上接近 0——加速比完全依赖任务。
 - **DeepSeek-V3 的 MTP**：训练时就带一个预测下一下个 token 的额外模块，推理时可当草稿用（$$\gamma = 1$$）。技术报告称第二个 token 的接受率在 85–90% 之间，对应 $$\mathbb{E}[\text{tokens}] = 1 + \alpha \approx 1.85 \sim 1.9$$，报告的解码吞吐提升约 1.8×，与 $$c$$ 很小时 $$1.9 / (c + 1)$$ 的估算一致。
+
+
+**随检查点发布的专用草稿模块。** 2026 年起，草稿模块不再是使用者自己配的小模型，而是和主模型一起训练、一起发布。DeepSeek 在 2026 年 6 月发布了带 DSpark 模块的 V4 检查点，DeepSeek-V4.1-Flash（2026 年 9 月）把它放进了主检查点，取代 V3 的 MTP 模块：
+
+```mermaid
+%% 图：DSpark 起草与验证的一轮：一次前向出 5 个草稿，再按接受概率决定验证几个
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+flowchart TB
+    D0["目标模型已经确定的最后一个 token"]
+    D1["<b>① 起草</b><br/>• 3 个 Transformer block，只看最近 128 个 token<br/>• 一次前向同时给出后面 5 个位置的 logits"]
+    D2["<b>② 修正草稿之间的依赖</b><br/>• 一个很小的头（Markov head）<br/>• 让第 2 个草稿以第 1 个草稿为条件，依此类推"]
+    D3["<b>③ 估计每个位置被接受的概率</b><br/>• confidence head<br/>• 得到「前 1 个都对、前 2 个都对……」的概率"]
+    D4["<b>④ 决定验证几个</b><br/>• 结合当前系统负载下的吞吐曲线<br/>• 每个请求动态选验证长度"]
+    D5["目标模型一次前向验证选中的草稿"]
+    D0 --> D1 --> D2 --> D3 --> D4 --> D5
+```
+
+对照前面的几种方案：
+
+- **与 Medusa 的区别**：Medusa 的各个头独立预测，后面的头不知道前面的头猜了什么；DSpark 的第 ② 步补上了这层依赖。
+- **与 V3 的 MTP 的区别**：MTP 一次只多猜 1 个 token（$$\gamma = 1$$），DSpark 一次猜 5 个；MTP 在预训练全程与主干联合训练，DSpark 在预训练之后单独训练，主干冻结。
+- **第 ④ 步对应本文的主结论**：[上一节](#4-为什么验证-γ1-个-token-几乎免费以及何时不再免费)算过，验证 $$\gamma + 1$$ 个 token 只在 batch 小、还处在 memory-bound 区间时才几乎免费。DSpark 没有把验证长度写死，而是按当前负载动态选：负载低时多验证，负载高时少验证。
+- 论文没有给出接受率和加速比的数字，表里的 $$c$$ 是按层数比估的。
+
+同一时期把草稿模块放进检查点的还有 MiniMax-M3.1-Flash 和 Mistral Large 4（2026 年 10 月）。
 
 所有这些方案共享同一条约束：它们提升的是 $$\alpha$$ 或降低 $$c$$，但都改不了 $$B \lesssim \text{ridge}/(\gamma + 1)$$ 这个收益区间。
 
