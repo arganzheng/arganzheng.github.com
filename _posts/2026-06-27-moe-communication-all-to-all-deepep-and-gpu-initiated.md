@@ -8,7 +8,7 @@ catalog: true
 updated: 2026-11-20
 ---
 
-前七篇处理的通信有一个共同点：参与者之间交换的字节数在调用之前就是确定的。all_reduce 的每个 rank 拿同样大小的 buffer，all_gather 的每个 rank 贡献同样大小的一片，KV 传输的 block 列表由 scheduler 事先算好。[《集合通信原语与代价模型》的「集合通信原语：语义、组合与下界」一节](/collective-communication-primitives-and-cost-model.html#二集合通信原语语义组合与下界)给 all_to_all 留了一句话——"$$n(n-1)$$ 条不同的流，无法从绕环一圈里得到好处，跨节点时会同时压满所有链路，是 MoE 训练最难对付的通信模式"——然后就再没有回来。本篇回到这里。
+前七篇处理的通信有一个共同点：参与者之间交换的字节数在调用之前就是确定的。all_reduce 的每个 rank 拿同样大小的 buffer，all_gather 的每个 rank 贡献同样大小的一片，KV 传输的 block 列表由 scheduler 事先算好。[《集合通信原语与代价模型》的「集合通信原语：语义、组合与下界」一节](/collective-communication-primitives-and-cost-model.html#三集合通信原语语义组合与下界)给 all_to_all 留了一句话——"$$n(n-1)$$ 条不同的流，无法从绕环一圈里得到好处，跨节点时会同时压满所有链路，是 MoE 训练最难对付的通信模式"——然后就再没有回来。本篇回到这里。
 
 MoE 把它变成了训练和推理里最重的一种通信。一层 MoE 的前向，每个 token 由 router 选出 top-k 个专家，专家分布在 EP 组的所有 rank 上，于是 token 要被**分发**（dispatch）到持有那些专家的 rank、算完再**收回**（combine）加权求和。两次通信都是 all_to_all 的形状，但和《集合通信原语与代价模型》定义的 all_to_all 有三个不同：
 
@@ -121,7 +121,7 @@ Table: dispatch 的通信矩阵：`C[i][j]` = rank i 发给 rank j 的 token 拷
 
 ### 2. 两本账在 MoE 上的落点
 
-用[《集合通信原语与代价模型》的「α-β 模型」一节](/collective-communication-primitives-and-cost-model.html#四α-β-模型)的记号。一层 MoE 的 dispatch，每个 rank 发出 $$T \times k$$ 份 token 拷贝，每份 $$H \times b$$ 字节（$$b$$ 是 dtype 字节数，FP8 dispatch 时再加每 128 个元素一个 fp32 的 scale）。均匀路由下 $$1 - 1/n$$ 的拷贝发往别的 rank、$$1 - 1/N$$ 的拷贝发往别的节点（$$N$$ 是节点数）。
+用[《集合通信原语与代价模型》的「α-β 模型」一节](/collective-communication-primitives-and-cost-model.html#二α-β-模型)的记号。一层 MoE 的 dispatch，每个 rank 发出 $$T \times k$$ 份 token 拷贝，每份 $$H \times b$$ 字节（$$b$$ 是 dtype 字节数，FP8 dispatch 时再加每 128 个元素一个 fp32 的 scale）。均匀路由下 $$1 - 1/n$$ 的拷贝发往别的 rank、$$1 - 1/N$$ 的拷贝发往别的节点（$$N$$ 是节点数）。
 
 **prefill / 训练**：$$T = 4096$$、$$k = 8$$、$$H = 7168$$，FP8 dispatch 每 rank 发出约 242 MB，BF16 combine 约 470 MB。这是**带宽的账**：算的是每张网卡要承担多少字节、NVLink 要承担多少字节、两者哪个先成为瓶颈。DeepEP 的 normal kernel 就是为这本账设计的，它的一个关键动作是让一份跨节点的 token 拷贝在网卡上只走一次，到了对端节点再由 NVLink 分发给同一节点的多个目标 GPU。
 

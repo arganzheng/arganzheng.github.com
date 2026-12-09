@@ -8,7 +8,7 @@ catalog: true
 updated: 2026-11-20
 ---
 
-前六篇建立了一条完整的路径：[《集合通信原语与代价模型》的「四、α-β 模型」一节](/collective-communication-primitives-and-cost-model.html#四α-β-模型)给出任何一次通信的理论下界，[《硬件互联：PCIe、NVLink、NVSwitch 与网络拓扑》](/hardware-interconnect-pcie-nvlink-and-topology.html)与[《RDMA 与 GPUDirect》](/rdma-and-gpudirect.html)给 α 和 β 填上 NVLink、PCIe、InfiniBand 与 RDMA 的真实数字，[《NCCL 架构：拓扑探测、channel、算法与协议》](/nccl-architecture-topology-channels-algorithms-and-protocols.html)讲 NCCL 如何把这些硬件能力组织成一次 `ncclAllReduce`，[《PyTorch 的通信栈》](/pytorch-communication-stack-processgroupnccl-and-streams.html)讲 PyTorch 如何在 stream 上使用它，[《nccl-tests、调优与排障》](/nccl-tests-tuning-and-debugging-hangs.html)把这一切变成 nccl-tests 的曲线和一棵排障决策树。这些内容的默认场景是训练：消息几十 MB 到几 GB、参与者固定、通信可以和反向计算重叠。
+前六篇建立了一条完整的路径：[《集合通信原语与代价模型》的「四、α-β 模型」一节](/collective-communication-primitives-and-cost-model.html#二α-β-模型)给出任何一次通信的理论下界，[《硬件互联：PCIe、NVLink、NVSwitch 与网络拓扑》](/hardware-interconnect-pcie-nvlink-and-topology.html)与[《RDMA 与 GPUDirect》](/rdma-and-gpudirect.html)给 α 和 β 填上 NVLink、PCIe、InfiniBand 与 RDMA 的真实数字，[《NCCL 架构：拓扑探测、channel、算法与协议》](/nccl-architecture-topology-channels-algorithms-and-protocols.html)讲 NCCL 如何把这些硬件能力组织成一次 `ncclAllReduce`，[《PyTorch 的通信栈》](/pytorch-communication-stack-processgroupnccl-and-streams.html)讲 PyTorch 如何在 stream 上使用它，[《nccl-tests、调优与排障》](/nccl-tests-tuning-and-debugging-hangs.html)把这一切变成 nccl-tests 的曲线和一棵排障决策树。这些内容的默认场景是训练：消息几十 MB 到几 GB、参与者固定、通信可以和反向计算重叠。
 
 推理把这套方法推到两个极端。第一个极端是**张量并行的 decode**：batch 很小、hidden 维度固定，每一层两次 all_reduce，每次只有几十到几百 KB，一个 decode step 要做上百次；按《集合通信原语与代价模型》的 α-β 模型这是纯延迟主导，带宽多少完全无关，NCCL 为大消息设计的一切——多 channel、ring 的 $$2(n-1)$$ 步、协议握手——在这里都是负担。第二个极端是**PD 分离的 KV 传输**：一个请求 prefill 结束后，几百 MB 到几 GB 的 KV cache 要从 prefill 实例点对点搬到 decode 实例，目标是动态的、不需要归约、必须不打扰两边正在跑的计算；这是纯带宽主导，而且 NCCL 的"固定 communicator + kernel 占 SM + 与 stream 强耦合"三个特点恰好都不合适。
 
@@ -119,7 +119,7 @@ $$
 \frac{224\ \text{KB}}{450\ \text{GB/s}} \approx 0.5\ \mu\text{s}
 $$
 
-用 one-shot（每张卡直接读所有人的数据），每个 rank 读 7 份远端的 128 KB 共 896 KB，带宽项约 2 µs。两个数字都远小于任何一次同步的固定开销。[《集合通信原语与代价模型》的「四、α-β 模型」一节](/collective-communication-primitives-and-cost-model.html#四α-β-模型)给的判据是：当 $$S/\beta \ll \alpha$$ 时时间由 α 决定；这里 α 是十几微秒量级，128 KB 的消息离拐点差两个数量级。结论是：**decode TP all_reduce 的优化目标只有一个，压低每次调用的固定开销，带宽怎样都无关**。
+用 one-shot（每张卡直接读所有人的数据），每个 rank 读 7 份远端的 128 KB 共 896 KB，带宽项约 2 µs。两个数字都远小于任何一次同步的固定开销。[《集合通信原语与代价模型》的「四、α-β 模型」一节](/collective-communication-primitives-and-cost-model.html#二α-β-模型)给的判据是：当 $$S/\beta \ll \alpha$$ 时时间由 α 决定；这里 α 是十几微秒量级，128 KB 的消息离拐点差两个数量级。结论是：**decode TP all_reduce 的优化目标只有一个，压低每次调用的固定开销，带宽怎样都无关**。
 
 放回 decode step 的总时间里看，70B 模型 TP8 每张卡放 17.5 GB 权重，每步至少要把权重从 HBM 读一遍，H100 HBM3 约 3.35 TB/s（标称），下界约 5.2 ms。如果 160 次 all_reduce 每次 30 µs，通信 4.8 ms，与读权重的下界同量级；每次 10 µs，通信 1.6 ms。这就是 vLLM 愿意为此维护一个自己的 kernel 的原因（这两个数字的前提见本章第 4 小节：30 µs 对应的是传统 NCCL ring 路径，开了 NCCL 对称内存之后账要重算）。
 

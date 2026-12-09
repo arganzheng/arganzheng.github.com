@@ -244,7 +244,7 @@ busbw 是唯一能与硬件带宽直接比较的数字，理由[《集合通信�
 
 右端 busbw 趋于平台——时间被 S/β 主导，busbw 趋于链路的有效带宽 β_eff。平台高度与硬件标称值的比值就是"效率"：**NVLink 单机、Ring / Simple 协议、大消息**下通常能达到单向标称的 80～95%。这个判据有两个边界要记住：开启 NVLS 时 busbw 的校正系数不再适用，打印值会超过 100%（见[本章第 3 小节](#3-三条参考线)表后的第二点说明），拿 80～95% 去套会误判成"机器有问题"；而小消息（走 LL 协议，有效载荷只有 50%）与以太网 / TCP 栈上的跨机通信都远低于这个区间。
 
-中间是拐点区。[《集合通信原语与代价模型》的「α-β 模型」一节](/collective-communication-primitives-and-cost-model.html#四α-β-模型)定义了拐点：α 项与 β 项相等的消息大小。对 ring all_reduce：
+中间是拐点区。[《集合通信原语与代价模型》的「α-β 模型」一节](/collective-communication-primitives-and-cost-model.html#二α-β-模型)定义了拐点：α 项与 β 项相等的消息大小。对 ring all_reduce：
 
 $$
 2(n-1)\,\alpha = \frac{2(n-1)}{n}\cdot\frac{S}{\beta} \quad\Longrightarrow\quad S_{\text{knee}} = n\,\alpha\,\beta

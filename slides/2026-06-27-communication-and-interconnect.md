@@ -105,7 +105,19 @@ flowchart LR
 每一环都能单独核对：步数错了查算法，β 错了查链路，busbw 与硬件标称对不上才是真异常。
 
 <aside class="notes" markdown="1">
-原文第三章到第七章就是这条链的四节。原语给的是"每 rank 至少要收多少字节"的下界；两级算法把节点内、节点间分开各算一遍。
+原文第四章（并行策略产生的通信）、第五和第六章（ring 与 tree 算法）、第二章（α-β 模型）、第七章（algbw 与 busbw）各讲这条链的一环。原语给的是"每 rank 至少要收多少字节"的下界；两级算法把节点内、节点间分开各算一遍。
+</aside>
+
+<!-- v -->
+
+### 五种并行各调用哪个原语
+
+**DP、FSDP 能藏到计算后面，TP 在关键路径上，MoE 走 all_to_all**
+
+![五种并行策略各在哪里调用哪个原语：DP 的梯度 all_reduce，FSDP 的参数 all_gather 与梯度 reduce_scatter，TP 每层两次激活 all_reduce，PP 相邻阶段之间的 send / recv，MoE / EP 每层两次 all_to_all](/img/in-post/collective-communication-primitives-and-cost-model-parallelism-primitives.svg){: style="max-height: 440px"}
+
+<aside class="notes" markdown="1">
+原文第四章「训练：五种并行的通信模式」。八个原语调用前后各 rank 的 buffer、五条组合等式各有一张图，在原文第三章。
 </aside>
 
 ---

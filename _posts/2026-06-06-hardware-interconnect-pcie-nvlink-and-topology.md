@@ -1059,7 +1059,7 @@ if __name__ == "__main__":
 - **测量记录与导出**分开：`record` 只追加带标签的原始数字，`export` 取中位数生成 `cost_model.py` 的输入。中位数而不是最大值，是为了让代价模型的预测偏向"通常能达到"而不是"偶尔能达到"。
 - 在集群的每台机器上跑一次 `tree`，把输出做 diff，可以直接找出网卡插错槽位或 NUMA 归属异常的机器（第八章第 3 节）。
 
-有了这张拓扑图和这份测量记录，[《集合通信原语与代价模型》的「α-β 模型」一节](/collective-communication-primitives-and-cost-model.html#四α-β-模型)里的代价模型就有了真实的 α 和 β。[《RDMA 与 GPUDirect》](/rdma-and-gpudirect.html)进入节点间路径的软件层：网卡是如何被驱动的、数据怎样从显存直接进网卡，以及这条路径上 GPUDirect 的开关分别意味着几次拷贝。
+有了这张拓扑图和这份测量记录，[《集合通信原语与代价模型》的「α-β 模型」一节](/collective-communication-primitives-and-cost-model.html#二α-β-模型)里的代价模型就有了真实的 α 和 β。[《RDMA 与 GPUDirect》](/rdma-and-gpudirect.html)进入节点间路径的软件层：网卡是如何被驱动的、数据怎样从显存直接进网卡，以及这条路径上 GPUDirect 的开关分别意味着几次拷贝。
 
 > **一段显存里的数据要发到另一台机器的显存，走 TCP、走 RDMA 不开 GPUDirect、走 RDMA 开 GPUDirect，分别经过几次拷贝、经过哪些 PCIe 链路？各自的带宽上限是多少？**
 
