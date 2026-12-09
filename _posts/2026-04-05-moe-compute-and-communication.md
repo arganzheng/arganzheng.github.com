@@ -5,9 +5,11 @@ title: "现代 LLM 结构（06）：MoE 的路由、激活参数量与通信形�
 subtitle: "Mixture of Experts: Routing, Active Parameters and Communication Patterns"
 tags: [Transformer, LLM, AI, AI-Infra]
 catalog: true
-updated: 2026-11-18
+updated: 2026-12-08
 date: 2026-04-05 10:00:00
 ---
+
+> **更新 @2026-12-08**：新增第九章「DeepSeek-V3 之后的 MoE」，讲 2025–2026 年的专家数走向、哈希路由、打分函数与 LatentMoE。新增内容依据各模型的官方配置、DeepSeek-V4 技术报告（2026 年 4 月）与 LatentMoE 论文（2026 年 1 月），其余内容仍以发文时的版本为准。
 
 > **本篇在系列中的位置。** 现代 LLM 结构系列的第六篇。前几篇改的是 attention 与位置，本篇改 FFN：一层换成多个专家加路由，结构上多了什么，成本上又如何拆成总参数、激活参数与 all-to-all 通信。完整地图见[总纲](/llm-architecture-evolution-roadmap-from-gpt2.html)。
 
@@ -93,9 +95,10 @@ Table: MoE 层里各对象的产生时机、存放位置与生命周期
 | 六 | grouped GEMM 的形态 | 每专家平均行数、为什么 MoE 的 GEMM 天然低效 |
 | 七 | 负载均衡 | 辅助损失、容量因子与 token drop、aux-loss-free、负载不均对 EP 意味着什么 |
 | 八 | 共享专家与 MTP | 共享专家其实是 dense FFN；MTP 是内置的投机草稿 |
-| 九 | 实践 | `llm_cost.py` 的 MoE 支持 |
-| 十 | 本文小结 |  |
-| 十一 | 自测 | 6 道题 |
+| 九 | DeepSeek-V3 之后的 MoE | 专家数的走向、按 token 编号的哈希路由、打分函数、LatentMoE |
+| 十 | 实践 | `llm_cost.py` 的 MoE 支持 |
+| 十一 | 本文小结 |  |
+| 十二 | 自测 | 7 道题 |
 
 Table: 本文的章节安排
 
@@ -736,7 +739,99 @@ DeepSeek-V3 每个 MoE 层有 1 个共享专家，$$d_{ff} = 2048$$，不经过 
 
 DeepSeek-V3 在主模型之外训练了一个多 token 预测（Multi-Token Prediction，MTP）模块，用第 $$t$$ 个位置的 hidden state 额外预测第 $$t+2$$ 个 token。推理时这个模块可以直接当作投机解码的草稿模型：主模型一步产生一个 token，MTP 头顺带猜出下一个，再由主模型验证。报告中的接受率在 85%–90%，相当于每步 decode 平均产出接近 1.8 个 token。MTP 模块的结构与训练目标见[《MTP——改训练目标而不改主干的多 token 预测》](/multi-token-prediction-mtp.html)，投机解码的期望加速与接受率的关系见[《投机解码——草稿、验证与收益条件》的「期望接受数与加速比」一节](/speculative-decoding-draft-verify-and-payoff.html#3-期望接受数与加速比)。
 
-## 九、实践：llm_cost.py 的 MoE 支持
+## 九、DeepSeek-V3 之后的 MoE
+
+前面各章以 Mixtral 和 DeepSeek-V3 为例。2025 年之后，MoE 层的骨架（路由器 + 若干专家 + 加权求和）没有变，变的是四处。
+
+### 1. 专家越来越多，每个 token 用到的比例越来越小
+
+| 模型（时间） | 路由专家数 | 每 token 激活 | 共享专家 | 激活比例 |
+|---|---:|---:|---:|---:|
+| Mixtral 8x7B（2023-12） | 8 | 2 | 0 | 25% |
+| DeepSeek-V3（2024-12） | 256 | 8 | 1 | 3.1% |
+| Kimi K2（2025-07） | 384 | 8 | 1 | 2.1% |
+| gpt-oss-120b（2025-08） | 128 | 4 | 0 | 3.1% |
+| Qwen3-Next（2025-09） | 512 | 10 | 1 | 2.0% |
+| DeepSeek-V4-Flash（2026-04） | 256 | 6 | 1 | 2.3% |
+| DeepSeek-V4-Pro（2026-04） | 384 | 6 | 1 | 1.6% |
+| Kimi K3（2026-07） | 896 | 16 | 2 | 1.8% |
+
+Table: 2023–2026 年各模型的专家数与每 token 激活数（官方配置）
+
+**说明**：
+
+- 激活比例从 Mixtral 的 25% 降到 2% 上下，[第三章](#三参数量与激活参数量)「算量按激活参数算，显存按总参数算」的差距随之拉大。
+- 激活比例越小，[第四章](#四decode-的访存形态稀疏收益随-batch-减弱)的结论越明显：batch 一大，一步里被碰到的专家就接近全部。
+- V4 把每 token 激活数从 V3 的 8 降到 6，同时取消了[节点受限路由](#3-节点受限路由)对目标节点数的限制。
+
+### 2. 哈希路由：前几层按 token 编号查表选专家
+
+DeepSeek-V3 的前 3 层是 dense FFN，不做路由。DeepSeek-V4 把这 3 层也换成了 MoE，但选专家的方式不同：不看隐状态，只看 token 编号，按一个训练前就定好的哈希函数查表（`num_hash_layers: 3`）。这个做法出自 Roller 等 2021 的 Hash Layers。
+
+![学出来的路由与哈希路由对比：前者由隐状态过路由器打分，后者按 token 编号查一张固定的表](/img/in-post/moe-hash-routing-vs-learned.svg)
+
+**说明**：
+
+- 图里表中的专家编号是示意，真实的表由哈希函数生成。
+- **学出来的路由**：同一个词在不同句子里隐状态不同，可能去不同的专家。
+- **哈希路由**：token 1042 在任何句子、任何位置都去同一组 6 个专家。选谁不需要等这一层的计算结果，拿到 prompt 的 token 编号就知道。
+- 被选中的专家各占多大权重，仍由学出来的门控分数决定；哈希只决定选谁。
+- 报告没有说明为什么只在前几层这样做。可以确定的是结构上的变化：V3 这 3 层每个 token 走同一个 dense FFN，V4 这 3 层每个 token 走 6 个专家加 1 个共享专家。
+
+### 3. 打分函数：从 sigmoid 换成 sqrt(softplus)
+
+[第二章](#2-moe-层的结构)讲过，DeepSeek-V3 的路由器用 sigmoid 给每个专家打一个独立的亲和度分数。V4 把它换成了 $$\sqrt{\mathrm{softplus}(x)}$$，其中 $$\mathrm{softplus}(x) = \ln(1 + e^x)$$。两个函数在几个点上的值：
+
+| 路由器输出 $$x$$ | sigmoid | sqrt(softplus) |
+|---:|---:|---:|
+| −4 | 0.018 | 0.135 |
+| 0 | 0.5 | 0.833 |
+| 4 | 0.982 | 2.005 |
+| 8 | 0.9997 | 2.828 |
+| 16 | 1.0000 | 4.000 |
+
+Table: sigmoid 与 sqrt(softplus) 在五个点上的值
+
+**说明**：
+
+- sigmoid 在 $$x$$ 大于 4 之后贴近 1：$$x = 8$$ 和 $$x = 16$$ 的两个专家分数几乎相同，分不出谁更合适。
+- sqrt(softplus) 没有上界，$$x$$ 大时约等于 $$\sqrt{x}$$，分数还能拉开，但增长比 $$x$$ 本身慢。
+- 分数只用于排序取 top-k 和之后的归一化，不要求落在 0 到 1 之间。
+
+### 4. LatentMoE：先降维，再路由和分发
+
+[第五章](#五专家并行与-all-to-all)算过，专家并行时每个 token 的隐状态要被发到选中的专家所在的卡上，字节数正比于隐状态的宽度 $$d$$；专家的权重矩阵也正比于 $$d$$。LatentMoE（NVIDIA，[论文](https://arxiv.org/html/2601.18089) 2026 年 1 月，Nemotron 3 Super 采用）在进专家之前加一步降维：
+
+```mermaid
+%% 图：标准 MoE 层与 LatentMoE 层：隐状态在哪一步变窄、哪一步变回来
+%%{init: {"flowchart": {"wrappingWidth": 300}}}%%
+flowchart TB
+    subgraph STD["标准 MoE 层"]
+        direction TB
+        A1["隐状态，宽 d"] --> A2["<b>分发到专家</b><br/>每份宽 d"] --> A3["<b>专家计算</b><br/>权重是 m × d 与 d × m"] --> A4["<b>汇总</b><br/>每份宽 d"]
+    end
+    subgraph LAT["LatentMoE 层"]
+        direction TB
+        B1["隐状态，宽 d"] --> B0["<b>降维</b><br/>d → ℓ，一个共享的矩阵"] --> B2["<b>分发到专家</b><br/>每份宽 ℓ"] --> B3["<b>专家计算</b><br/>权重是 m × ℓ 与 ℓ × m"] --> B4["<b>汇总后升维</b><br/>ℓ → d"]
+    end
+    STD ~~~ LAT
+```
+
+记 $$\alpha = d / \ell$$。动的成本有三笔：
+
+| 成本项 | 标准 MoE | LatentMoE |
+|---|---|---|
+| 分发与汇总的字节（每 token 每个专家） | 正比于 $$d$$ | 正比于 $$\ell$$，是原来的 $$1/\alpha$$ |
+| 每个专家的权重 | 约 $$3 \cdot d \cdot m$$ | 约 $$3 \cdot \ell \cdot m$$，是原来的 $$1/\alpha$$ |
+| 每个 token 进一个专家的算量 | 正比于 $$d \cdot m$$ | 正比于 $$\ell \cdot m$$，另加一次降维和一次升维 |
+
+Table: LatentMoE 相对标准 MoE 改变的三笔成本
+
+论文的用法是把省下来的预算花在专家数上：专家数和每 token 激活数都乘以 $$\alpha$$，总算量与通信量不变，专家的组合数变多。拿[第五章第 2 节](#2-字节数)的 DeepSeek-V3 数字做一个假设的换算：V3 每 token 每层的 dispatch 加 combine 是 168 KiB；如果专家工作在 $$\ell = 1792$$（$$\alpha = 4$$），同样选 8 个专家只要 42 KiB，或者保持 168 KiB 不变、把每 token 激活数提到 32 个。
+
+采用它的模型：Nemotron 3 Super（2026 年 3 月）；Nemotron 3.5 Super-VL 的配置是 512 个专家、每 token 选 22 个、`moe_latent_size: 1024`；Kimi K3（2026 年 7 月）的 896 选 16 也在这个结构上。
+
+## 十、实践：llm_cost.py 的 MoE 支持
 
 在系列脚本 `llm_cost.py` 的 `ModelConfig` 上增加 MoE 字段，并增加四个函数：`moe_param_count`、`active_params`、`expected_active_experts`、`ep_all_to_all_bytes_per_layer`。为了让本篇代码独立可运行，把用到的 attention 参数函数（含 MLA）也一并给出：
 
@@ -935,13 +1030,14 @@ if __name__ == "__main__":
 
 [《投机解码——草稿、验证与收益条件》](/speculative-decoding-draft-verify-and-payoff.html)会在这个脚本上加投机解码的期望加速比，[《浮点格式、数值稳定性与混合精度》](/floating-point-formats-and-mixed-precision.html)加 dtype 字节表与训练状态显存；量化与 LoRA 的列在算法地图的[《高效推理与压缩》](/efficient-inference-and-compression-for-llms.html)与[《LoRA 专题》](/lora-for-sft-from-low-rank-hypothesis-to-serving.html)。
 
-## 十、本文小结
+## 十一、本文小结
 
 MoE 把 dense 模型里绑在一起的三个数拆开了：
 
 - **参数量**决定显存：DeepSeek-V3 的 671B 在 FP8 下也是 671 GB，一台 8 卡 H100 放不下；
 - **激活参数量**决定 FLOPs/token：37B 对应 74 GFLOPs，是 Llama-3-70B 的一半；
 - **每步实际读取的参数量**决定 decode 带宽：随 batch 从 37B 趋近 671B，$$B = 32$$ 时已是 434B，因为期望激活专家数 $$E[1 - (1 - k/E)^B]$$ 在中等 batch 下就接近 $$E$$。
+- **2025 年之后的变化**不动骨架：专家数从 256 涨到 896、激活比例降到 2% 上下；DeepSeek-V4 的前 3 层按 token 编号做哈希路由，打分函数从 sigmoid 换成 sqrt(softplus)；LatentMoE 先把隐状态降到 $$\ell$$ 维再分发，通信字节与专家权重都是原来的 $$\ell / d$$；
 
 第三个数是"37B 的模型比 70B 难部署"的直接原因，也是 DeepSeek-V3 必须用大规模 EP 的原因：只有把专家分散到很多卡上，每卡的读取量才回到可控范围。EP 的代价是每层两次 all-to-all（每 token 每层 dispatch 56 KiB + combine 112 KiB）、每专家 GEMM 只有 $$Tk/E$$ 行（decode 时可能只有 1 行）、以及负载不均时最慢的卡决定全层时间。节点受限路由、aux-loss-free 均衡、冗余专家、共享专家、grouped GEMM，都是围绕这几项代价的应对。
 
@@ -970,7 +1066,7 @@ MoE 是 DeepSeek-V3 在**结构**上的第二处改动（第一处是[《Attenti
 
 配套代码：[`transformer-and-llm/llm_cost_05_moe.py`](https://github.com/arganzheng/ai-learning-labs/blob/main/transformer-and-llm/llm_cost_05_moe.py)；第二章的最小 MoE 层在 [`moe_layer_minimal.py`](https://github.com/arganzheng/ai-learning-labs/blob/main/transformer-and-llm/moe_layer_minimal.py)。
 
-## 十一、自测
+## 十二、自测
 
 1. DeepSeek-V3：256 个路由专家 + 1 个共享专家，每 token 选 8 个，每个专家 $$d = 7168$$、$$d_{ff} = 2048$$、三个矩阵。一层 MoE 的参数量与每 token 的激活参数量各多少？
 
@@ -1017,6 +1113,14 @@ MoE 是 DeepSeek-V3 在**结构**上的第二处改动（第一处是[《Attenti
    <details markdown="1"><summary>答案</summary>
 
    8 份里重复计算的只应是专家：每层 8 个专家 $$8 \times 176.16\text{M} = 1.409$$B，32 层 45.10B；attention（每层 41.94M，共 1.34B）与 embedding / lm_head（0.26B）只有一份，合计 46.7B。激活 = 32 层 ×（attention 41.94M + 2 个专家 352.3M）+ 0.26B = 12.9B，占 27.6%。
+
+   </details>
+
+7. DeepSeek-V4-Pro 有 384 个路由专家、每 token 选 6 个，激活比例是多少？V4 的前 3 层用哈希路由，同一个 token 在两句不同的话里会去不同的专家吗？LatentMoE 把专家的输入从 $$d$$ 降到 $$d / 4$$，每 token 分发到一个专家的字节数变成多少？
+
+   <details markdown="1"><summary>答案</summary>
+
+   激活比例 $$6 / 384 = 1.6\%$$。不会：哈希路由只看 token 编号，与上下文无关，同一个 token 总是去同一组专家。分发字节数正比于向量宽度，变成原来的 1/4。见[第九章](#九deepseek-v3-之后的-moe)。
 
    </details>
 

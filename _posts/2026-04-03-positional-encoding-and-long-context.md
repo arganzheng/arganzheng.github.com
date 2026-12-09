@@ -5,9 +5,11 @@ title: "现代 LLM 结构（03）：位置编码与外推"
 subtitle: "Positional Encoding and Extrapolation: RoPE Wavelengths and Context Extension"
 tags: [Transformer, LLM, AI, AI-Infra]
 catalog: true
-updated: 2026-11-18
+updated: 2026-12-08
 date: 2026-04-03 14:00:00
 ---
+
+> **更新 @2026-12-08**：第五章新增「不加位置编码的层：Llama 4 的 NoPE 交错」一节。新增内容依据 Llama 4（2025 年 4 月）在 Transformers 里的官方实现、Kimi Linear 论文（2025 年 10 月）与 2026 年各模型的官方配置，其余内容仍以发文时的版本为准。
 
 > **本篇在系列中的位置。** 现代 LLM 结构系列的第三篇，也是第一个结构专项。[《从 GPT-2 到 Llama——五处改动与参数量》](/gpt2-to-llama-five-changes-and-parameter-count.html)只讲到 RoPE 为什么替代位置表，本篇讲位置编码本身：RoPE 的推导与波长、外推（在比训练时更长的序列上推理）为什么失败、各种长度扩展方法改了什么。下一篇[《Attention 变体与 KV cache》](/attention-variants-and-kv-cache.html)的 [MLA](# "tip: Multi-head Latent Attention，DeepSeek-V2 / V3 的 attention 变体：把 K、V 压成一个低维 latent 再缓存") 要把 RoPE 从低秩压缩里解耦出来，需要这里的结论；上下文拉长之后的成本（KV cache、二次项 attention）与 sliding window 等结构手段在[《长上下文的成本与结构手段》](/long-context-cost-and-structural-remedies.html)。完整地图见[总纲](/llm-architecture-evolution-roadmap-from-gpt2.html)。
 
@@ -95,10 +97,10 @@ Table: RoPE 链路上各对象的计算时机、存放位置与开销
 | 二 | 为什么需要位置编码 | 无 mask 的 attention 是置换等变的；绝对（正弦/可学习）与相对位置编码 |
 | 三 | RoPE 的推导 | `d_head/2` 个复数、相对性的完整形式、`rotate_half` 实现、与 KV cache 的关系 |
 | 四 | 波长：RoPE 的频谱 | 每个维度对的波长、8K 训练时哪些对"没转完一圈"、外推为什么失败、base 10000 → 500000 |
-| 五 | 长上下文扩展方法 | Position Interpolation、NTK-aware、YaRN、Llama 3.1 分段缩放、DeepSeek-V3/Qwen 的配置、ALiBi |
+| 五 | 长上下文扩展方法 | Position Interpolation、NTK-aware、YaRN、Llama 3.1 分段缩放、DeepSeek-V3/Qwen 的配置、ALiBi、Llama 4 的 NoPE 交错 |
 | 六 | 实践 | NumPy 实现 RoPE 并验证相对性、波长表与三种缩放 |
 | 七 | 本文小结 |  |
-| 八 | 自测 | 6 道题 |
+| 八 | 自测 | 7 道题 |
 
 Table: 本文的章节安排
 
@@ -536,6 +538,57 @@ RoPE 加上本章第 1–5 节的缩放方法，成了 2023 年之后长上下�
 
 Table: 五种位置编码从 Infra 维度的对照
 
+### 7. 不加位置编码的层：Llama 4 的 NoPE 交错
+
+前面六种方法都在回答同一个问题：怎样让 RoPE 在训练长度之外还能用。Llama 4（2025 年 4 月）换了一个方向：让 RoPE 层永远不需要看到超出训练范围的距离，长距离交给不加位置编码的层。
+
+**它依据的事实**是[第二章](#1-attention-是置换等变的在没有-mask-时)讲过的：加了因果掩码之后，一个 token 能看到几个 token 本身就泄露了它的位置，所以不加任何位置编码（NoPE，No Positional Encoding）的层也能分辨顺序，只是信号弱。Llama 4 把两种层混着用：
+
+| 层的类型 | 位置编码 | 看多远 | 占比（`no_rope_layer_interval: 4`） |
+|---|---|---|---|
+| RoPE 层 | RoPE | 只在自己所在的 8,192 token 的块内（`attention_chunk_size: 8192`） | 每 4 层里 3 层 |
+| NoPE 层 | 不加 | 全部上下文 | 每 4 层里 1 层 |
+
+Table: Llama 4 的两种层
+
+![Llama 4 Scout 的 48 层中哪些层不加 RoPE，以及位置 20000 的 token 在两种层里能看到的范围](/img/in-post/positional-encoding-llama4-nope-interleave.svg)
+
+以位置 20000 的 token 为例：
+
+- 块的边界是 0、8192、16384、24576，它在第 3 块（16384–24575）里。
+- **RoPE 层**：只看 16384 到 19999 这 3,616 个 token。这一层里出现的最大相对距离是 8,191。
+- **NoPE 层**：看 0 到 19999 全部 20,000 个 token，没有旋转，也就没有「相位没见过」的问题。
+
+**说明**：
+
+- **外推问题被绕开了**。[第四章](#3-为什么外推失败)的失败原因是相对距离超过训练长度后，低频维度转到没见过的相位。RoPE 层的相对距离上限固定在 8,191，上下文多长都不会超过。
+- **长距离信息靠 NoPE 层传**。块与块之间在 RoPE 层互相看不见，跨块的信息每 4 层才有一次机会传递。
+- **NoPE 层怎么知道远近**：只靠因果掩码带来的隐式信号。Llama 4 的实现给 NoPE 层加了一个随位置缓慢增大的 attention 温度系数（`attn_temperature_tuning`），补偿上下文变长后 softmax 被摊薄。
+
+**动了哪一笔成本。** 上下文长度为 $$s$$，生成一个 token：
+
+| 项目 | 全部层 RoPE + full attention | Llama 4 的交错 |
+|---|---|---|
+| 每层要算的历史 token 数 | $$s$$ | RoPE 层 $$\le 8192$$，NoPE 层 $$s$$ |
+| 48 层合计（$$s$$ = 128K） | $$48 \times 131072 \approx 629$$ 万 | $$36 \times 8192 + 12 \times 131072 \approx 187$$ 万 |
+| RoPE 层需要保留的 KV | 全部 $$s$$ 个 token | 当前块的最多 8,192 个 token |
+
+Table: Llama 4 的 NoPE 交错对 attention 算量与 KV 的影响（按配置计算的理论值）
+
+128K 时 attention 要算的条数降到约 30%，与[《长上下文的成本与结构手段》的「全局层与局部层交错」](/long-context-cost-and-structural-remedies.html#2-全局层与局部层交错)是同一种形状：大部分层只看局部，少数层看全局。区别在于那里的局部层是滑窗，这里是不重叠的块，并且全局层不带位置编码。
+
+**之后的三种做法。**
+
+| 做法 | 模型（时间） | 位置信息从哪里来 |
+|---|---|---|
+| attention 层全部不加位置编码 | Kimi Linear（2025 年 10 月）的 MLA 层<br/>Solar Open 2（2026 年 7 月） | 相邻的线性 attention 层按顺序更新递归状态，本身带顺序 |
+| 稀疏 attention 层不加 | GLM-5.3-Flash（2026 年 8 月） | 同上 |
+| 只在一部分维度上加 RoPE | DeepSeek-V3 的 MLA（192 维里的 64 维）<br/>DeepSeek-V4（512 维里的 64 维）<br/>Qwen3.5（1/4 的维度） | 其余维度不带位置，只做内容匹配 |
+
+Table: Llama 4 之后少加或不加位置编码的三种做法
+
+前两行成立的前提是[混合架构](/long-context-cost-and-structural-remedies.html#四换掉-attention线性-attentionssm-与混合架构)：线性 attention 的状态是一个 token 一个 token 更新出来的，顺序已经在状态里。[Kimi Linear 的论文](https://arxiv.org/html/2510.26692)把它的线性层解释成一种可学习的乘性位置编码，所以旁边的 attention 层可以不再加 RoPE。
+
 ## 六、实践
 
 
@@ -663,6 +716,7 @@ YaRN 不动 / 混合 / 全插值 的对数: 26 24 14
 1. 无 mask 的 attention 是置换等变的，causal mask 只给弱的顺序信号，位置要显式注入。正弦编码是加性的，$$q^\top k$$ 展开后依赖绝对位置；可学习编码有硬上限；相对 bias 需要 $$s \times s$$ 的额外项。RoPE 把 $$d_{head}$$ 维向量看成 $$d_{head}/2$$ 个复数、第 $$i$$ 对以 $$\theta_i = \text{base}^{-2i/d_{head}}$$ 旋转，$$q_m^\top k_n = \text{Re}[\sum_i q_i \bar{k}_i e^{\mathrm{i}(m-n)\theta_i}]$$ 只依赖 $$m - n$$——以绝对位置的实现得到相对位置的性质，且与 KV cache 天然兼容。
 2. 每一对的波长 $$\lambda_i = 2\pi \cdot \text{base}^{2i/d_{head}}$$ 是分析外推的依据。base 10000、$$d_{head} = 128$$ 时从 6.28 到 5.4 万；训练长度 8K 时 $$i \ge 50$$ 的 14 对没转完一圈，推 32K 时这些维度出现从未见过的相位，是外推失败的根源。base 500000 把最低频波长拉到 256 万，让 128K 内的长距离在数学上可区分，但"见过"只能靠在长序列上训练；高频维度不变，attention 熵随长度增长的问题也不归它管。
 3. PI 把所有 $$\theta_i$$ 除以 factor；NTK-aware 用 $$\text{base}' = \text{base} \cdot \text{factor}^{d/(d-2)}$$ 使最低频恰好插值 factor 倍、最高频不动；YaRN 按 $$r_i = L/\lambda_i$$ 分三段（$$r > \beta$$ 不动、$$r < \alpha$$ 全插值、中间线性），再用 $$\sqrt{1/t} = 0.1 \ln(\text{factor}) + 1$$ 修正温度；Llama 3.1 的 `factor 8 / low 1 / high 4 / 8192` 就是 $$\alpha = 1$$、$$\beta = 4$$ 的 YaRN 分段规则、不带温度；DeepSeek-V3 与 Qwen2.5 直接用 YaRN 字段。ALiBi 用 $$2^{-8h/n_h}$$ 的线性惩罚，外推好但局部性先验太强、无法表达内容与位置交互，被 RoPE 取代。
+4. Llama 4 把 RoPE 层限制在 8,192 token 的块内、每 4 层留 1 层不加位置编码做全局 attention：RoPE 层的相对距离有固定上限，外推问题被绕开；128K 时 attention 要算的条数约为全 RoPE 的 30%。混合架构里，线性 attention 层自带顺序，旁边的 attention 层可以完全不加位置编码。
 
 位置方案只回答位置能否外推，不能保证模型在长文中检索与推理的质量；"用得起吗"——KV cache、prefill 的二次项和 sliding window 等结构手段——见[《长上下文的成本与结构手段》](/long-context-cost-and-structural-remedies.html)。在那之前先看 attention 自己：下一篇[《Attention 变体与 KV cache》](/attention-variants-and-kv-cache.html)讲 MHA → GQA → MQA → MLA 各把每 token 的 KV 压到多少，其中 MLA 要把 RoPE 从低秩压缩里解耦出来单独缓存——用的正是本篇 $$R_m^\top R_n = R_{n-m}$$ 这条性质。
 
@@ -716,6 +770,14 @@ YaRN 不动 / 混合 / 全插值 的对数: 26 24 14
    <details markdown="1"><summary>答案</summary>
 
    $$\lambda_i < 2048$$ 的 29 对（$$i \le 28$$）不动；$$\lambda_i > 8192$$ 的 29 对（$$i \ge 35$$）除以 8；中间 6 对（$$i = 29, \ldots, 34$$）线性混合。与 YaRN 的差别：$$\beta$$ 从 32 收紧到 4（$$\alpha$$ 同为 1）；没有温度修正，熵的问题靠长序列继续训练解决。
+
+   </details>
+
+7. Llama 4 Scout 有 48 层，每 4 层 1 层不加 RoPE、对全部上下文做 attention，其余层加 RoPE、只在 8,192 token 的块内做 attention。位置 20000 的 token 在 RoPE 层能看到多少个 token？RoPE 层里出现的最大相对距离是多少？为什么这样就没有外推问题？
+
+   <details markdown="1"><summary>答案</summary>
+
+   它在第 3 块（16384–24575），RoPE 层只看 16384 到 19999，共 3,616 个 token。最大相对距离是块长减一，8,191。外推失败是因为相对距离超过训练长度后低频维度转到没见过的相位；这里 RoPE 层的相对距离有固定上限，上下文再长也不会超过，长距离由不带旋转的 NoPE 层负责。见[第五章第 7 节](#7-不加位置编码的层llama-4-的-nope-交错)。
 
    </details>
 

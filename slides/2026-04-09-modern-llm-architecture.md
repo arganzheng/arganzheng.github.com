@@ -107,6 +107,22 @@ $$
 结论原文：RoPE 把 $$d_{head}$$ 维向量看成 64 对复数，每对以自己的波长旋转；8K 训练时 **14 对低频维度没转完一圈**——推到 32K 出现从未见过的相位。**不是装不下，是没见过。**
 </aside>
 
+
+<!-- v -->
+
+### 不加位置编码的层：Llama 4 的 NoPE 交错
+
+**RoPE 层只在 8,192 token 的块内看，相对距离有上限；每 4 层 1 层不加位置编码、看全局**
+
+| 层的类型 | 位置编码 | 看多远 | 占比 |
+|---|---|---|---|
+| RoPE 层 | RoPE | 所在的 8,192 token 块内 | 每 4 层里 3 层 |
+| NoPE 层 | 不加 | 全部上下文 | 每 4 层里 1 层 |
+
+<aside class="notes" markdown="1">
+原文 /positional-encoding-and-long-context.html 第五章第 7 节。128K 时 attention 要算的条数约为全 RoPE 的 30%。之后：Kimi Linear、Solar Open 2 的 attention 层完全不加位置编码，顺序由线性 attention 层的递归状态提供。
+</aside>
+
 ---
 
 ## 04 · Attention 变体与 KV cache：MHA、GQA、MQA、MLA
@@ -265,6 +281,24 @@ flowchart TB
 原文 /moe-compute-and-communication.html。Mixtral 8x7B：8 × 14336 取 top-2，总 46.7B、激活 12.9B，B = 8 就几乎读全部。V3 每专家 44.04M，58 个 MoE 层 + 1 共享专家。
 结论原文：**总参数定显存**（671B，FP8 也放不进 8 卡 640 GB）、**激活参数定 FLOPs**（37B，是 70B 的一半）、**每步实际读取的参数定 decode 带宽**——中等 batch 下几乎读全部专家，稀疏省了算量没省访存。
 图：同一比例尺的横条，每条左端约 17B 是每步必读的非路由专家部分。每步读取 B = 1 时 37.6B、B = 8 时 164B（激活的 4.4 倍）、B = 32 时 434B（11.6 倍）、B = 128 时 660B；Llama-3-70B 三个数都是 70.55B。434B 对 dense 70B：按参数 6.2 倍，按字节（FP8 434 GB 对 BF16 141 GB）3 倍。
+</aside>
+
+
+<!-- v -->
+
+### DeepSeek-V3 之后的 MoE
+
+**骨架不变：专家更多、激活比例降到 2% 上下；哈希路由、sqrt(softplus) 打分、LatentMoE 先降维再分发**
+
+| 模型 | 路由专家 | 每 token 激活 | 激活比例 |
+|---|---|---|---|
+| DeepSeek-V3（2024-12） | 256 | 8 | 3.1% |
+| Kimi K2（2025-07） | 384 | 8 | 2.1% |
+| DeepSeek-V4-Pro（2026-04） | 384 | 6 | 1.6% |
+| Kimi K3（2026-07） | 896 | 16 | 1.8% |
+
+<aside class="notes" markdown="1">
+原文 /moe-compute-and-communication.html 第九章。V4 前 3 层按 token 编号哈希选专家（V3 这 3 层是 dense FFN）。LatentMoE：隐状态先降到 ℓ 维，分发字节与专家权重都是原来的 ℓ/d。
 </aside>
 
 <!-- v -->
@@ -457,6 +491,22 @@ Table: 投机解码的正确性、收益与边界
 <aside class="notes" markdown="1">
 原文 /floating-point-formats-and-mixed-precision.html。FP16 最大 65504、e^x 在 x > 11.09 溢出（BF16 / FP32 阈值 88.7）；E4M3 最大 448 无 inf。
 结论原文：前向反向要**范围**、权重更新要**精度**——所以 BF16 计算 + **FP32 master weights**；$$\Delta w / w \sim 10^{-4}$$ 低于 BF16 的单位舍入 $$2^{-8} = 0.004$$，1.0 + 0.001 会被舍回 1.0。
+</aside>
+
+
+<!-- v -->
+
+### 4 位浮点：E2M1、MXFP4 与 NVFP4
+
+**E2M1 只有 0、0.5、1、1.5、2、3、4、6 八个非负值，必须配分块缩放；省的是字节，不是 FLOPs**
+
+| 格式 | 一块多少个数 | 缩放因子 | 每参数位数 |
+|---|---|---|---|
+| MXFP4 | 32 | 8 位，2 的幂 | 4.25 |
+| NVFP4 | 16 | 8 位 E4M3 + 每张量 FP32 | 4.5 |
+
+<aside class="notes" markdown="1">
+原文 /floating-point-formats-and-mixed-precision.html 第七章第 4 节。gpt-oss（2025-08）按 MXFP4 发布 MoE 权重；Nemotron 3 Super（2026-03）用 NVFP4 预训练；DeepSeek-V4（2026-04）对专家权重做量化感知训练：FP32 master → FP4 → 无损转 FP8 参与计算。
 </aside>
 
 <!-- v -->

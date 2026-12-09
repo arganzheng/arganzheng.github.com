@@ -345,7 +345,7 @@ Table: 常见草稿方案的形态、代价 c 与接受率 α（文献通常报�
 
 ### 1. 脚本新增的函数
 
-延续贯穿全系列的 `llm_cost.py`，本篇新增 `roofline_step_time`（第一章的时间模型）与 `speculative_speedup`。配套仓库里这一版脚本（`llm_cost_07_quant_specdec_lora.py`）还带着 weight-only 量化字节数与 LoRA 参数量两组函数——它们原来与投机解码同在一篇，现在分别归入算法地图的[《高效推理与压缩》](/efficient-inference-and-compression-for-llms.html)与[《LoRA 专题》](/lora-for-sft-from-low-rank-hypothesis-to-serving.html)；脚本原样保留以便独立运行与对照输出，下面只讲投机解码那一组。前几篇用到的 `param_count`、`forward_flops_per_token`、`kv_bytes_per_token` 同样重给 dense 版本（MLA 的版本在[《Attention 变体与 KV cache》](/attention-variants-and-kv-cache.html#八实践给-llm_costpy-加上-kv-cache)，MoE 的版本在[《MoE 的路由、激活参数量与通信形态》](/moe-compute-and-communication.html#九实践llm_costpy-的-moe-支持)）。
+延续贯穿全系列的 `llm_cost.py`，本篇新增 `roofline_step_time`（第一章的时间模型）与 `speculative_speedup`。配套仓库里这一版脚本（`llm_cost_07_quant_specdec_lora.py`）还带着 weight-only 量化字节数与 LoRA 参数量两组函数——它们原来与投机解码同在一篇，现在分别归入算法地图的[《高效推理与压缩》](/efficient-inference-and-compression-for-llms.html)与[《LoRA 专题》](/lora-for-sft-from-low-rank-hypothesis-to-serving.html)；脚本原样保留以便独立运行与对照输出，下面只讲投机解码那一组。前几篇用到的 `param_count`、`forward_flops_per_token`、`kv_bytes_per_token` 同样重给 dense 版本（MLA 的版本在[《Attention 变体与 KV cache》](/attention-variants-and-kv-cache.html#八实践给-llm_costpy-加上-kv-cache)，MoE 的版本在[《MoE 的路由、激活参数量与通信形态》](/moe-compute-and-communication.html#十实践llm_costpy-的-moe-支持)）。
 
 ```python title="llm_cost.py：时间模型与投机解码（脚本里同时带量化与 LoRA 两组函数）"
 from dataclasses import dataclass
