@@ -615,7 +615,7 @@ NCCL 内部对路径的分类与 `nvidia-smi` 几乎一一对应，定义在 `sr
 - `NCCL_P2P_LEVEL`：两张 GPU 之间的路径等级不超过它才用 P2P transport（直接读写对端显存），否则走经主机内存中转的 SHM transport（第七章第 2 节）。`src/graph/paths.cc` 的 `ncclTopoCheckP2p` 里默认值是 `int p2pLevel = PATH_PXB;`，注释写着 "By default don't use P2P across CPU Host Bridges and further apart"——也就是 `PHB` 和 `SYS` 默认不走 P2P，正是因为第二章第 3、4 节的原因。用户用 `NCCL_P2P_LEVEL=SYS` 可以强制打开（`ncclGetLevel` 同时接受 `LOC/PIX/PXB/PHB/SYS` 这些词和旧的数字写法）。
 - `NCCL_NET_GDR_LEVEL`：GPU 到网卡的路径等级不超过它才用 GPUDirect RDMA。`ncclTopoCheckGdr` 里默认 `int netGdrLevel = PATH_PXB;`。所以核心问题里 GPU0 到 NIC4 的 `SYS` 路径不会开 GDR。
 
-这两个变量在[《NCCL 架构》的「路径计算：path type 与带宽」一节](/nccl-architecture-topology-channels-algorithms-and-protocols.html#四路径计算path-type-与带宽)和[《nccl-tests、调优与排障》的「调优参数：按作用层分类」一节](/nccl-tests-tuning-and-debugging-hangs.html#四调优参数按作用层分类)还会出现。**它们的取值就是 `nvidia-smi topo -m` 里的等级词，默认边界是 `PXB`，即"不跨 CPU"**。
+这两个变量在[《NCCL 架构》的「路径计算：path type 与带宽」一节](/nccl-architecture-topology-channels-algorithms-and-protocols.html#四路径计算path-type-与带宽)和[《nccl-tests、调优与排障》的「调优参数：按作用层分类」一节](/nccl-tests-tuning-and-debugging-hangs.html#五调优参数按作用层分类)还会出现。**它们的取值就是 `nvidia-smi topo -m` 里的等级词，默认边界是 `PXB`，即"不跨 CPU"**。
 
 ## 六、NUMA 与亲和
 
@@ -778,7 +778,7 @@ NVLink 路径上没有任何主机内存参与，这也是它 α 小的原因之
 - **把一条大流拆成多条**：NCCL 每个连接建多个 QP（`NCCL_IB_QPS_PER_CONNECTION`），消息按块轮流发到这些 QP 上；每个 QP 单独哈希，落到不同上行的概率变大。代价是每个消息拆成更多 WR，小消息延迟略增。
 - **按包选路（自适应路由）**：交换机按各条上行的拥塞程度逐包选路，同一个 QP 的包会走不同路径、乱序到达。接收端网卡要能把乱序包直接写到目标位置（OOO data placement），否则乱序包被当成丢包重传，带宽反而下降；NCCL 这一侧要保证完成通知在数据全部落地后才到。IB 上自适应路由是常规配置，RoCE 上要交换机和网卡同时支持才开。
 
-两类手段的源码与配置在[《RDMA 与 GPUDirect》的「NCCL 的多 QP 与 adaptive routing」一节](/rdma-and-gpudirect.html#4-nccl-的多-qp-与-adaptive-routing)，参数见[《nccl-tests、调优与排障》的「调优参数：按作用层分类」一节](/nccl-tests-tuning-and-debugging-hangs.html#四调优参数按作用层分类)。
+两类手段的源码与配置在[《RDMA 与 GPUDirect》的「NCCL 的多 QP 与 adaptive routing」一节](/rdma-and-gpudirect.html#4-nccl-的多-qp-与-adaptive-routing)，参数见[《nccl-tests、调优与排障》的「调优参数：按作用层分类」一节](/nccl-tests-tuning-and-debugging-hangs.html#五调优参数按作用层分类)。
 
 ### 2. rail-optimized 设计
 

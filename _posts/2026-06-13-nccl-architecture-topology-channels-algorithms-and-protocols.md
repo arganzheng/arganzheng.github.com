@@ -5,7 +5,7 @@ title: "通信与互联（04）：NCCL 架构——拓扑探测、channel、算�
 subtitle: "NCCL Architecture: Topology Detection, Channels, Algorithms and Protocols"
 tags: [NCCL, RDMA, GPU, AI, AI-Infra]
 catalog: true
-updated: 2026-11-20
+updated: 2026-12-09
 ---
 
 前三篇把"硬件能做到什么"的上限摆出来了：[《集合通信原语与代价模型》](/collective-communication-primitives-and-cost-model.html)给出 α-β 模型和 ring all_reduce 的 $$T_{\text{ring}} = 2(n-1)\,\alpha + \frac{2(n-1)}{n}\cdot\frac{S}{\beta}$$；[《硬件互联：PCIe、NVLink、NVSwitch 与网络拓扑》](/hardware-interconnect-pcie-nvlink-and-topology.html)给 α 和 β 填上数字——NVLink 每 GPU 双向合计 600/900 GB/s（A100/H100），PCIe 4.0 x16 单向约 32 GB/s，IB NDR 单向 50 GB/s——并用 `nvidia-smi topo -m` 的 `NV#`/`PIX`/`PXB`/`PHB`/`SYS` 描述任意两个设备之间的路径；[《RDMA 与 GPUDirect》](/rdma-and-gpudirect.html)讲清了跨机时网卡如何绕过 CPU 和主机内存直接读写显存。这些都是"能力"。本篇讲的是 NCCL 如何把这些能力**组织**成一次集合通信：它怎么知道机器长什么样、怎么决定数据走哪条路、怎么把一个 all_reduce 切成多少条并行的流、用哪种算法和协议、以及 GPU 上的 kernel 与 CPU 上的线程如何配合把字节送上网卡。
@@ -24,11 +24,11 @@ NCCL 对大多数使用者是一个黑盒：`ncclCommInitRank` 之后它就"能�
 
 ## 一、总览：一次 ncclAllReduce 的两段路径
 
-一次 `ncclAllReduce` 的字节在物理上只有两条路可走：节点内由 GPU kernel 直接写进对端显存，跨机由 CPU 上的 proxy 线程把一块数据交给网卡。NCCL 的全部复杂度在**谁决定走哪条、切成几份、用哪种协议**——这些决定在 `ncclCommInitRank` 里一次做完，`ncclAllReduce` 只是查结果。下图是这两段路径，每个方框标出在哪一章展开：
+一次 `ncclAllReduce` 的字节在物理上只有两条路可走：节点内由 GPU kernel 直接写进对端显存，跨机由 CPU 上的 proxy 线程把一块数据交给网卡。NCCL 的全部复杂度在**谁决定走哪条、切成几份、用哪种协议**——这些决定在 `ncclCommInitRank` 里一次做完，`ncclAllReduce` 只是查结果。所以本篇按一次调用的时间顺序组织：初始化期的六步依次是第二到八章，执行期是第九章；第十章回过头读一份 INFO 日志，把前面每一章的决策在日志里逐行找出来，再改拓扑文件看决策怎么变。下图是这条主线，每个方框标出在哪一章展开：
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
-%% 图：一次 ncclAllReduce 的两段路径：初始化期把机器拓扑算成 channel 与调优表，执行期查表启一个 kernel，字节经 NVLink 直达对端显存或经 proxy 上网卡
+%% 图：本篇主线：一次 ncclAllReduce 的两段路径：初始化期把机器拓扑算成 channel 与调优表，执行期查表启一个 kernel，字节经 NVLink 直达对端显存或经 proxy 上网卡
 flowchart TB
   subgraph INIT["初始化期 ncclCommInitRank：与消息无关，只做一次"]
     direction TB
@@ -53,12 +53,16 @@ flowchart TB
   PX --> NIC["<b>网卡</b><br/>开了 GPUDirect RDMA 就直接读显存"]
   NVL --> PEER["<b>对端 GPU 显存（第八章）</b><br/>两本账在这条路径上相加"]
   NIC --> PEER
+  LOG["<b>读一份 INFO 日志（第十章）</b><br/>• 每一步的决策逐行对上日志<br/>• 改拓扑文件，看决策怎么变<br/>• 这一层的检查清单"]
+  INIT -.-> LOG
   classDef init fill:#e8f0fe,stroke:#3367d6;
   classDef run fill:#e8f5e9,stroke:#2e7d32;
   classDef hw fill:#fff3e0,stroke:#ef6c00;
   class B,X,P,G,C,T init;
   class E,K run;
   class NVL,PX,NIC,PEER hw;
+  classDef log fill:#f3e5f5,stroke:#7b1fa2;
+  class LOG log;
 ```
 
 - **bootstrap**：uniqueId 是 rank 0 进程的监听地址加一个随机 magic，必须由带外渠道发给所有 rank；之后初始化期要交换的一切都在这个 TCP 环上 AllGather（[第二章](#二初始化uniqueid-与-bootstrap)）。
@@ -72,6 +76,7 @@ flowchart TB
 - **NVLink / PCIe P2P 与 SHM**：节点内不需要 CPU 参与搬数据，kernel 直接读写对端显存；P2P 被路径类型挡住时才落到 SHM，多两次主机内存往返（[「四种 transport 与选择顺序」一节](#1-四种-transport-与选择顺序)）。
 - **proxy 线程与网卡**：跨机的每一步都要 CPU 线程推进，而它是一个线程为整张卡的所有 channel 轮询，被抢占就是小消息抖动加大消息掉带宽（[「proxy 线程：GPU 不能驱动网卡」一节](#5-proxy-线程gpu-不能驱动网卡)）。
 - **对端 GPU 显存**：一次集合通信的时间就是这条路径上的两本账相加，NCCL 的调优模型是这个加法的参数化版本（[第八章](#八调优模型nccl-如何估算时间)）。
+- **读一份 INFO 日志**：初始化期每一步都把结果打进 `NCCL_DEBUG=INFO` 日志，拓扑、路径、channel、transport、调优表都能逐行对上；改一份拓扑文件重跑，就能看到决策跟着变（[第十章](#十看一看与测一测读一份-info-日志)）。
 
 图里的对象寿命差别很大，而且它们分布在四个地方：host 内存、显存、另一个线程、另一个进程的共享内存。
 
@@ -164,7 +169,7 @@ Table: 本文的章节安排
 
 `ncclUniqueId` 是一个 128 字节的不透明结构（`NCCL_UNIQUE_ID_BYTES`，`src/nccl.h.in`）。`ncclGetUniqueId`（`src/init.cc`）调用 `bootstrapGetUniqueId`（`src/bootstrap.cc`）：由 rank 0 所在进程创建一个监听 socket，把它的地址和一个随机 magic 写进这 128 字节。这就是为什么它必须由一个进程生成、再通过带外渠道（MPI broadcast、PyTorch 的 TCPStore、文件）发给所有 rank——它是所有 rank 找到彼此的唯一线索。
 
-监听在哪张网卡上由两件事决定：如果设置了 `NCCL_COMM_ID`（形如 `ip:port`），`bootstrapNetInit` 用 `ncclFindInterfaceMatchSubnet` 找同一子网的接口；否则 `ncclFindInterfaces` 按 `NCCL_SOCKET_IFNAME`（`src/misc/socket.cc`）挑选。`NCCL_SOCKET_IFNAME` 影响的只是 **bootstrap 和 Socket transport** 走哪张网卡，不影响 IB 数据面（IB 的选择由 `NCCL_IB_HCA` 控制，见[《nccl-tests、调优与排障》的「调优参数按作用层分类」一节](/nccl-tests-tuning-and-debugging-hangs.html#四调优参数按作用层分类)）。多网卡机器上 bootstrap 走错网卡（比如走到 docker0 或没有路由的管理网）是"初始化 hang"的经典原因，日志里对应的一行是 `Bootstrap: Using eth0:10.0.0.1<0>`。
+监听在哪张网卡上由两件事决定：如果设置了 `NCCL_COMM_ID`（形如 `ip:port`），`bootstrapNetInit` 用 `ncclFindInterfaceMatchSubnet` 找同一子网的接口；否则 `ncclFindInterfaces` 按 `NCCL_SOCKET_IFNAME`（`src/misc/socket.cc`）挑选。`NCCL_SOCKET_IFNAME` 影响的只是 **bootstrap 和 Socket transport** 走哪张网卡，不影响 IB 数据面（IB 的选择由 `NCCL_IB_HCA` 控制，见[《nccl-tests、调优与排障》的「调优参数按作用层分类」一节](/nccl-tests-tuning-and-debugging-hangs.html#五调优参数按作用层分类)）。多网卡机器上 bootstrap 走错网卡（比如走到 docker0 或没有路由的管理网）是"初始化 hang"的经典原因，日志里对应的一行是 `Bootstrap: Using eth0:10.0.0.1<0>`。
 
 ### 2. bootstrap 环与 AllGather
 

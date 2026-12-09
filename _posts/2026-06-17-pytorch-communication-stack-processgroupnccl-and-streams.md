@@ -118,17 +118,7 @@ Table: 一次 all_reduce 牵着的对象：谁创建、活在哪、活多久、�
 2. **中间三行是每次调用一份、生命周期由 event 和 `wait()` 决定的**（[第四章](#四stream-语义一次-all_reduce-的-streamevent-之舞)、[第五章](#五输入-tensor-的生命周期与-caching-allocator)）；
 3. **下面两行在控制面，不碰一个字节的数据，但决定出错时你能看到什么**（[第二章](#二c10d-的分层python--processgroup--backend--processgroupnccl)、[第八章](#八错误处理与超时watchdog-与-heartbeat-monitor)）。
 
-### 3. 版本口径：几处近期变化
-
-读本篇时有三处要对照自己的版本（以下均为 2.12 的行为）：
-
-- **同步模式的 stream**。2.12 的 `collective()` 明确写着 `asyncOp ? ncclStreams_.at(key) : at::cuda::getCurrentCUDAStream(device.index())`，上面一行注释是 "in asyncOp=false [default] mode, we use currentStream as ncclStream"：`async_op=False`（默认）时 NCCL kernel 直接排在**当前 stream** 上，不用内部 stream，也不返回 `Work`（`collective()` 返回 `nullptr`，Python 侧 `all_reduce` 看到 `work is None` 就直接返回）。头文件顶部那段 "each NCCL call is scheduled on a separate CUDA stream that is different from the current CUDA stream" 的类注释描述的是早期 2.x 一律用内部 stream 再 `work.wait()` 的行为，2.12 里它只对 `async_op=True` 成立。两种行为对用户可见的效果相同，但 profiler 里 kernel 所在的行不同。
-- **tensor 生命周期**。`TORCH_NCCL_AVOID_RECORD_STREAMS` 曾是可选项，2.12 的构造函数里它已经变成 `TORCH_WARN_ONCE("TORCH_NCCL_AVOID_RECORD_STREAMS is the default now, this environment variable is thus deprecated.")`：默认走 stash 方案，集合通信路径不再调 `recordStream`。
-- **错误处理默认值**。`asyncErrorHandling_` 的默认值是 `getCvarInt(TORCH_NCCL_ASYNC_ERROR_HANDLING, 3 /*SkipCleanUp*/)`，即超时后直接把进程带下去而不先 `ncclCommAbort`；头文件里该变量声明上方的 TODO 注释写着 "We want to eventually remove this variable and make users to use the default value (3 - SkipCleanUp)"，说明更早版本的默认值与此不同、且这个开关本身可能被移除。
-
-环境变量名以 `ProcessGroupNCCL.hpp` 里 `static std::vector<std::string> TORCH_NCCL_*` 的声明为准，多数保留了不带 `TORCH_` 前缀的旧名作为别名（如 `NCCL_BLOCKING_WAIT`），本文一律用新名。
-
-### 4. 本文的章节安排
+### 3. 本文的章节安排
 
 | 章 | 主题 | 内容 |
 |---|---|---|
@@ -453,6 +443,8 @@ elif work is not None:  # Backward compatible with backends that don't sync at C
 
 `WorkNCCL` 仍然会创建并 `workEnqueue` 给 watchdog（`enqueue` 只在 coalescing 或 graph capture 时为 false），所以同步模式的集合通信同样受超时检测保护。
 
+读源码时会看到一处对不上的注释。2.12 的 `collective()` 写着 `asyncOp ? ncclStreams_.at(key) : at::cuda::getCurrentCUDAStream(device.index())`，上面一行注释是 "in asyncOp=false [default] mode, we use currentStream as ncclStream"，与本节一致；但 `ProcessGroupNCCL.hpp` 顶部的类注释仍写着 "each NCCL call is scheduled on a separate CUDA stream that is different from the current CUDA stream"。那段类注释描述的是早期 2.x 一律用内部 stream、再 `work.wait()` 的行为，2.12 里它只对 `async_op=True` 成立。两种行为对用户可见的效果相同，但 profiler 里 NCCL kernel 所在的行不同：旧版本在内部 stream 那一行，2.12 的同步模式在当前 stream 那一行。
+
 ### 3. 异步模式（`async_op=True`）：内部 stream 与两个 event
 
 ```mermaid
@@ -592,7 +584,7 @@ u.fill_(0)                                  # 当前 stream 上的 kernel，与 
 
 ![无保护与 stash 保护下的时间线](/img/in-post/pytorch-communication-stack-processgroupnccl-and-streams-stash-timeline.svg)
 
-这个方案没有 `recordStream` 的分配路径开销，块的回收也不依赖 event 查询；代价是 tensor 的生命周期被延长到 `wait()` 那一刻，用户忘了 `wait()` 就会一直占着。头文件里 `TORCH_NCCL_AVOID_RECORD_STREAMS` 的注释解释了这个取舍；构造函数则说明它已经是默认。
+这个方案没有 `recordStream` 的分配路径开销，块的回收也不依赖 event 查询；代价是 tensor 的生命周期被延长到 `wait()` 那一刻，用户忘了 `wait()` 就会一直占着。头文件里 `TORCH_NCCL_AVOID_RECORD_STREAMS` 的注释解释了这个取舍。这个变量曾是可选项，2.12 的构造函数里已经变成 `TORCH_WARN_ONCE("TORCH_NCCL_AVOID_RECORD_STREAMS is the default now, this environment variable is thus deprecated.")`：默认走 stash，集合通信路径不再调 `recordStream`，设置它只会得到这条警告。
 
 ### 4. 不调 `wait()` 会怎样
 
@@ -845,6 +837,8 @@ Table: TORCH_NCCL_ASYNC_ERROR_HANDLING 四个值的两个开关
 
 默认值 `3` 意味着：超时后 PyTorch **不调用** `ncclCommAbort`，直接抛 `DistBackendError` 让进程崩。理由写在注释里：`ncclCommAbort` 本身也可能 hang（它要和对端协调、要等 proxy 线程退出），在一个已经出问题的集群上再依赖它不可靠；进程退出后由驱动回收资源更稳。`TearDown`（1）则先 `work.abort()` → `ncclComm_->abort()` → `ncclCommAbort` 再抛。哪种更合适取决于上层的容错方案（是整个作业重启，还是希望进程活着做 in-process 恢复），后者用 `CleanUpOnly`。
 
+这个默认值是近期才定下的：头文件里该变量声明上方的 TODO 注释写着 "We want to eventually remove this variable and make users to use the default value (3 - SkipCleanUp)"，说明更早的版本默认值不同，这个开关本身也可能被移除。用旧版本时先查自己版本的默认值。
+
 `TORCH_NCCL_BLOCKING_WAIT=1` 是另一套路径：没有 watchdog，主线程在 `wait()` 里轮询 `isCompleted()` 与 `checkTimeout()`，超时后 `abort()` 并从主线程抛异常。它的好处是异常在用户代码的调用栈里抛出、可以 try/except；坏处是 CPU 被阻塞、失去异步、以及用户没调 `wait()` 的操作不受保护。
 
 `TORCH_NCCL_DESYNC_DEBUG=1` 打开 `DesyncDebugger`：每个 work 的 start/end 通过 store 记录，超时时汇总各 rank 停在哪个 seq，直接指出掉队者。它依赖 start event，所以隐含 `enableTiming_ = true`。`TORCH_NCCL_NAN_CHECK=1` 在 `collective()` 里对输入调 `checkForNan`（在 NCCL stream 上多跑一个 kernel），用于定位 NaN 首次出现的 rank 与操作，代价是每次集合通信多一次 kernel。
@@ -877,7 +871,7 @@ Table: 一个 hang 的默认时间线
 
 ### 6. 环境变量速查
 
-以下变量名均在 2.12 的 `ProcessGroupNCCL.hpp` 的 `static std::vector<std::string> TORCH_NCCL_*` 声明中核对过（最后两个例外，见表里的说明），默认值取自 `ProcessGroupNCCL.cpp` 里对应的 `getCvarBool/getCvarInt` 调用：
+以下变量名均在 2.12 的 `ProcessGroupNCCL.hpp` 的 `static std::vector<std::string> TORCH_NCCL_*` 声明中核对过（最后两个例外，见表里的说明），默认值取自 `ProcessGroupNCCL.cpp` 里对应的 `getCvarBool/getCvarInt` 调用。多数变量保留了不带 `TORCH_` 前缀的旧名作为别名（如 `NCCL_BLOCKING_WAIT`），本文一律用新名：
 
 | 变量 | 默认 | 作用 |
 |---|---|---|

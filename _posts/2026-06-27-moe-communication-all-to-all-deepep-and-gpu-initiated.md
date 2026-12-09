@@ -5,7 +5,7 @@ title: "通信与互联（08）：MoE 的通信——all-to-all、DeepEP 与 GPU
 subtitle: "Communication for MoE: All-to-All, DeepEP and GPU-Initiated Networking"
 tags: [NCCL, RDMA, GPU, AI, AI-Infra]
 catalog: true
-updated: 2026-11-20
+updated: 2026-12-09
 ---
 
 前七篇处理的通信有一个共同点：参与者之间交换的字节数在调用之前就是确定的。all_reduce 的每个 rank 拿同样大小的 buffer，all_gather 的每个 rank 贡献同样大小的一片，KV 传输的 block 列表由 scheduler 事先算好。[《集合通信原语与代价模型》的「集合通信原语：语义、组合与下界」一节](/collective-communication-primitives-and-cost-model.html#三集合通信原语语义组合与下界)给 all_to_all 留了一句话——"$$n(n-1)$$ 条不同的流，无法从绕环一圈里得到好处，跨节点时会同时压满所有链路，是 MoE 训练最难对付的通信模式"——然后就再没有回来。本篇回到这里。
@@ -28,21 +28,60 @@ DeepSeek 开源的 DeepEP 是对这三个不同的一份完整回答：一套面
 
 ## 一、总览：一层 MoE 的通信形态
 
-一个 token 的一份拷贝从本卡显存出发，到它的专家所在的那张卡上，再把结果带回来，中间要经过哪几段链路、每一段由谁发起，就是本篇的全部内容：
+本篇先算账，再沿着「谁来发起通信」这条线，从 CPU proxy 发起走到 GPU 发起。第二章算出 dispatch / combine 的字节数与步数，得出 prefill 是带宽的账、decode 是延迟的账；第三章看现成的 NCCL 路径在两本账上各差在哪；第四、五章是 DeepEP 的两套 kernel，分别回答这两本账，第五章把发起者从 CPU 线程换成 GPU warp；第六章看同样的机制怎样进入 PyTorch 与 NCCL 这样的通用库；第七章回到框架，看 Megatron 与 vLLM 怎样在这些实现之间选；第八章讲怎么测、怎么排障。
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：本篇主线：先算两本账，再沿「谁来发起通信」从 NCCL 的 CPU proxy 走到 DeepEP 的 GPU warp，再到通用库、框架与排障
+flowchart TB
+    A["<b>算一算（第二章）</b><br/>• 每 token 的字节数、跨节点比例、步数<br/>• 核心问题：EP=64 跨 8 节点的数字<br/>• prefill 是带宽的账，decode 是延迟的账"]
+    B["<b>NCCL 路径（第三章）</b><br/>• ncclAlltoAll 就是 n 对 send / recv，经 proxy 发起<br/>• 变长 split：counts 交换 + host 同步<br/>• decode 上多付的五项"]
+    C["<b>DeepEP normal kernel（第四章）</b><br/>• 对称 buffer 与三步流程<br/>• 跨节点先 RDMA 到同号 GPU，再 NVLink 转发"]
+    D["<b>DeepEP low-latency kernel（第五章）</b><br/>• 按最坏情况预留槽位，计数随数据走<br/>• IBGDA：warp 写 WQE、敲 doorbell"]
+    E["<b>通用库里的 GPU 发起通信（第六章）</b><br/>• PyTorch all_to_all_vdev：split 在设备端<br/>• NCCL 设备端 API 与 GIN"]
+    F["<b>框架里的封装（第七章）</b><br/>• Megatron 的三种 token dispatcher<br/>• vLLM 的 all2all 后端、EP 与 DP / TP、EPLB"]
+    G["<b>测一测与比一比（第八章）</b><br/>• 专家热点怎样变成通信时间<br/>• 配置项、环境变量、检查清单"]
+    A -->|"先看现成的 NCCL 能做到哪"| B
+    B -->|"prefill：把网卡上的字节压下去"| C
+    C -->|"decode：再拿掉 host 同步与 CPU 发起"| D
+    D -->|"同样的机制进入通用库"| E
+    E -->|"框架在这些实现之间选"| F
+    F -->|"跑起来以后怎么测、怎么查"| G
+    classDef acct fill:#f5f5f5,stroke:#616161;
+    classDef nccl fill:#e3f2fd,stroke:#1565c0;
+    classDef gpu fill:#fde2e2,stroke:#c0392b;
+    classDef fw fill:#e8f5e9,stroke:#2e7d32;
+    class A acct;
+    class B nccl;
+    class C,D,E gpu;
+    class F,G fw;
+```
+
+**说明**：
+
+- **算一算**：两本账决定了后面为什么要两套 kernel，核心问题的数字也在这里算出（[第二章](#二算一算dispatch-与-combine-的账)）。
+- **NCCL 路径**：通用的 all_to_all 能用，但 decode 上多付五项，这张表是后面每一个设计的出发点（[第三章](#三nccl-路径ncclalltoallsendrecv-与-all_to_all_single)）。
+- **DeepEP normal kernel**：先解决 prefill 的带宽账，让一份跨节点的拷贝在网卡上只走一次（[第四章](#四deepepbuffer-与-normal-kernel)）。
+- **DeepEP low-latency kernel**：再解决 decode 的延迟账，发起者从一个 CPU 线程变成几百个 warp（[第五章](#五deepep-的-low-latency-kernel-与-gpu-发起的通信)）。
+- **通用库里的 GPU 发起通信**：PyTorch symmetric memory 和 NCCL 设备端 API 把同样的机制做成通用接口，不依赖 DeepEP（[第六章](#六gpu-发起的通信进入通用库all_to_all_vdev-与-nccl-gin)）。
+- **框架里的封装**：Megatron 与 vLLM 用配置在 NCCL、DeepEP 和其他实现之间选，并处理 TP、DP 与 EP 叠加时的重复通信（[第七章](#七框架里的封装megatron-的-token-dispatcher-与-vllm-的-all2all-后端)）。
+- **测一测与比一比**：专家热点、配置与环境变量、检查清单（[第八章](#八测一测与比一比排障与调优)）。
+
+一个 token 的一份拷贝从本卡显存出发，到它的专家所在的那张卡上，再把结果带回来，中间要经过哪几段链路、每一段由谁发起，是各章分头回答的问题：
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 350}}}%%
 %% 图：一个 token 从 router 到专家再回来的通信路径：dispatch 按 topk_idx 分发，跨节点先 RDMA 到同号 GPU 再 NVLink 转发，combine 走转置的矩阵回来
 flowchart TB
     R["<b>router：topk_idx #91;T, k#93;</b><br/>每个 token 选 k 个专家，通信矩阵每步都不同（第二章）"]
-    L["<b>谁发多少：布局与计数</b><br/>• NCCL 路径：counts 交换 + D2H 同步，不能进 CUDA Graph（第三章）<br/>• DeepEP normal：get_dispatch_layout、notify_dispatch，CPU 等一个 pinned 计数器（第五章）<br/>• DeepEP low-latency：不交换，接收槽位按最坏情况预留（第六章）"]
-    S["<b>本卡：写发送 buffer</b><br/>• FP8 转换、按目标 rank / 节点分段<br/>• normal kernel 占 20 个 SM 自旋收发（第五章）"]
+    L["<b>谁发多少：布局与计数</b><br/>• NCCL 路径：counts 交换 + D2H 同步，不能进 CUDA Graph（第三章）<br/>• DeepEP normal：get_dispatch_layout、notify_dispatch，CPU 等一个 pinned 计数器（第四章）<br/>• DeepEP low-latency：不交换，接收槽位按最坏情况预留（第五章）"]
+    S["<b>本卡：写发送 buffer</b><br/>• FP8 转换、按目标 rank / 节点分段<br/>• normal kernel 占 20 个 SM 自旋收发（第四章）"]
     NVL["<b>同节点的目标卡：NVLink</b><br/>• 远程写对端的 channel 环形队列，推 tail<br/>• 均匀路由下期望 1/N 的拷贝直接走这里（第二章）"]
-    NIC["<b>网卡：一次 RDMA WRITE</b><br/>• 发起者：CPU proxy 线程（NCCL）或 warp 自己写 WQE 敲 doorbell（IBGDA，第六章）<br/>• 单向约 50 GB/s，整条路径最窄的一段（第二章）"]
-    FWD["<b>对端节点的同号 GPU</b><br/>• 数据落进对称 RDMA buffer<br/>• 按 token 里的 SourceMeta 经 NVLink 转发给本节点的目标卡——网卡上一个节点只走一份（第五章）"]
-    E["<b>目标卡：recv_x</b><br/>• normal：按来源 rank 连续，框架再 permute 成按专家<br/>• low-latency：kernel 直接落成按本地专家分组（第六章）"]
-    G["<b>本地专家 grouped GEMM</b><br/>各 rank 收到的 token 数不同，整层时间由最慢的那个 rank 决定（第九章）"]
-    C["<b>combine：矩阵转置后走回来</b><br/>• 复用 dispatch 留下的 handle，不再算一次布局<br/>• BF16 回传，加权求和在转发点与最终接收端完成（第五章）"]
+    NIC["<b>网卡：一次 RDMA WRITE</b><br/>• 发起者：CPU proxy 线程（NCCL）或 warp 自己写 WQE 敲 doorbell（IBGDA，第五章）<br/>• 单向约 50 GB/s，整条路径最窄的一段（第二章）"]
+    FWD["<b>对端节点的同号 GPU</b><br/>• 数据落进对称 RDMA buffer<br/>• 按 token 里的 SourceMeta 经 NVLink 转发给本节点的目标卡——网卡上一个节点只走一份（第四章）"]
+    E["<b>目标卡：recv_x</b><br/>• normal：按来源 rank 连续，框架再 permute 成按专家<br/>• low-latency：kernel 直接落成按本地专家分组（第五章）"]
+    G["<b>本地专家 grouped GEMM</b><br/>各 rank 收到的 token 数不同，整层时间由最慢的那个 rank 决定（第八章）"]
+    C["<b>combine：矩阵转置后走回来</b><br/>• 复用 dispatch 留下的 handle，不再算一次布局<br/>• BF16 回传，加权求和在转发点与最终接收端完成（第四章）"]
     R --> L --> S
     S -- "节点内" --> NVL --> E
     S -- "跨节点" --> NIC --> FWD --> E
@@ -54,13 +93,13 @@ flowchart TB
 ```
 
 - **router**：通信矩阵由它决定，所以 all_to_all 的长度不在调用前确定，这是 MoE 通信区别于前七篇一切通信的地方（[第二章](#二算一算dispatch-与-combine-的账)）。
-- **布局与计数**：三条路径的分水岭在这里——要不要先用一次通信把「会收到多少」问出来、要不要让 CPU 等 GPU 一次（[第三章](#4-为什么变长-split-要先交换-counts两步两次-α一次-host-同步)、[第五章](#2-三步get_dispatch_layout--notify_dispatch--dispatch)、[第六章](#1-为什么-decode-要另一套-kernel)）。
-- **写发送 buffer**：FP8 转换、按目标分段与通信在 DeepEP 里是一个 kernel 的事，NCCL 路径要靠框架的 permute 单独做（[第五章](#5-sm-数fp8-与-dispatch-的返回布局)）。
-- **NVLink 一跳**：队列在接收方的显存里，发送方远程写、接收方本地轮询（[第五章](#3-intranode-kernelchannel-队列与-head--tail)）。
-- **网卡一跳**：整条路径上最窄的一段，也是「谁发起」这个问题唯一真正重要的地方——本篇后半全部在讲它（[第六章](#4-ibgda_devicecuhwarp-写-wqe更新-dbr敲-doorbell)）。
-- **同号 GPU 转发**：normal kernel 把发往同一节点的多份拷贝在网卡上合成一份，代价是节点内多走一遍 NVLink（[第二章](#2-跨节点的比例与-rdma-拷贝数)、[第五章](#4-internode-kernelrdma-到同号-gpunvlink-转发)）。
-- **recv_x 的布局**：「通信完还要不要再排一次序」是 normal 与 low-latency 的一个实际差别（[第六章](#2-dispatch--combine-的-send-与-recv-两阶段以及-hook)）。
-- **专家 GEMM**：热点专家让某个 rank 收到几倍的 token，整层的 all_to_all 都等它（[第九章](#1-专家热点如何体现为通信时间)）。
+- **布局与计数**：三条路径的分水岭在这里——要不要先用一次通信把「会收到多少」问出来、要不要让 CPU 等 GPU 一次（[第三章](#4-为什么变长-split-要先交换-counts两步两次-α一次-host-同步)、[第四章](#2-三步get_dispatch_layout--notify_dispatch--dispatch)、[第五章](#1-为什么-decode-要另一套-kernel)）。
+- **写发送 buffer**：FP8 转换、按目标分段与通信在 DeepEP 里是一个 kernel 的事，NCCL 路径要靠框架的 permute 单独做（[第四章](#5-sm-数fp8-与-dispatch-的返回布局)）。
+- **NVLink 一跳**：队列在接收方的显存里，发送方远程写、接收方本地轮询（[第四章](#3-intranode-kernelchannel-队列与-head--tail)）。
+- **网卡一跳**：整条路径上最窄的一段，也是「谁发起」这个问题唯一真正重要的地方——本篇后半全部在讲它（[第五章](#4-ibgda_devicecuhwarp-写-wqe更新-dbr敲-doorbell)）。
+- **同号 GPU 转发**：normal kernel 把发往同一节点的多份拷贝在网卡上合成一份，代价是节点内多走一遍 NVLink（[第二章](#2-跨节点的比例与-rdma-拷贝数)、[第四章](#4-internode-kernelrdma-到同号-gpunvlink-转发)）。
+- **recv_x 的布局**：「通信完还要不要再排一次序」是 normal 与 low-latency 的一个实际差别（[第五章](#2-dispatch--combine-的-send-与-recv-两阶段以及-hook)）。
+- **专家 GEMM**：热点专家让某个 rank 收到几倍的 token，整层的 all_to_all 都等它（[第八章](#1-专家热点如何体现为通信时间)）。
 - **combine**：通信矩阵是 dispatch 的转置，所以布局信息可以复用，但字节数因为 BF16 反而更多（[第二章](#1-每个-token-多少字节)）。
 
 图里跑的是 DeepEP 的几块 buffer 与队列，最容易混的是「谁创建、活在哪一侧、活多久、谁能看见」：
@@ -127,7 +166,7 @@ Table: dispatch 的通信矩阵：`C[i][j]` = rank i 发给 rank j 的 token 拷
 
 **decode**：$$T = 128$$，同样的 $$k$$ 和 $$H$$，每 rank 发出约 7.6 MB，切成 1024 条 7.4 KB 的消息发往 64 个目标。这是**延迟的账**，但和[《推理侧的通信：custom all-reduce 与 KV 传输》的「算一算：decode 阶段 TP all_reduce 的账」一节](/inference-communication-custom-all-reduce-and-kv-transfer.html#二算一算decode-阶段-tp-all_reduce-的账)的延迟账不同：那里是一次 128 KB 的消息、时间全部是同步开销；这里是上千条小消息，时间取决于**每条消息的发起开销乘以条数**——谁来发起、能有多少个发起者并行、每次发起要跨几次 PCIe。DeepEP 的 low-latency kernel 让每个 warp 直接向网卡提交请求，发起者从一个 CPU 线程变成几百个 warp，这就是它的答案。
 
-同一层 MoE，prefill 和 decode 两本账的答案指向两套完全不同的 kernel，这也是 DeepEP 分成 normal 和 low-latency 两组的原因；vLLM 的 `deepep_high_throughput` 与 `deepep_low_latency` 两个后端、Megatron 的 `flex` dispatcher 都是它们的封装。
+同一层 MoE，prefill 和 decode 两本账的答案指向两套完全不同的 kernel，这也是 DeepEP 分成 normal 和 low-latency 两组的原因；vLLM 的 `deepep_high_throughput` 与 `deepep_low_latency` 两个后端、Megatron 的 `flex` dispatcher 都是它们的封装（第七章）。
 
 ### 3. 本文的章节安排
 
@@ -135,13 +174,12 @@ Table: dispatch 的通信矩阵：`C[i][j]` = rank i 发给 rank j 的 token 拷
 |---|---|
 | 二 | 算一算：dispatch 与 combine 的字节数、跨节点比例、步数<br/>核心问题在 EP=64 上的数字<br/>prefill 与 decode 两种形态<br/>EP 与 TP / DP 叠加时通信怎样相加 |
 | 三 | NCCL 路径：ncclAlltoAll 在 2.28.9 里是什么、p2p 的调度与 proxy、PyTorch 的 `all_to_all_single` 与 `input_split_sizes`、为什么变长 split 要先交换 counts、为什么 decode 时不够用 |
-| 四 | Megatron 的三种 token dispatcher：AllGather、AllToAll、Flex（DeepEP）各自的通信量与适用条件 |
-| 五 | DeepEP 的 Buffer 与 normal kernel：对称显存布局、三步流程、intranode 的 channel 队列、internode 的 RDMA 到同号 GPU 再 NVLink 转发、SM 数与 FP8 dispatch |
-| 六 | DeepEP 的 low-latency kernel 与 GPU 发起的通信：worst-case buffer、send / recv 两阶段与 hook、NVSHMEM 的对称堆、IBGDA 让 warp 写 WQE 与 doorbell、与《RDMA 与 GPUDirect》《NCCL 架构》的对照表、NCCL 自己的 GIN |
-| 七 | 对称内存的一般化：PyTorch 2.12 的 `all_to_all_vdev` 与 `all_to_all_vdev_2d` |
-| 八 | vLLM 的 all2all 后端：All2AllBackend 的选项、各 manager 的 dispatch / combine、EP 与 DP / TP 的组合、与《推理侧的通信》里 custom all-reduce 的分工、EPLB |
-| 九 | 测一测与比一比：专家热点如何体现为通信时间、DeepEP 的 SM 数与 Config、NVSHMEM 环境变量、检查清单 |
-| 十 | 本文小结：要点、源码位置、comm-probe 的 `moe_a2a_model.py` 与 `a2a_bench.py` |
+| 四 | DeepEP 的 Buffer 与 normal kernel：对称显存布局、三步流程、intranode 的 channel 队列、internode 的 RDMA 到同号 GPU 再 NVLink 转发、SM 数与 FP8 dispatch |
+| 五 | DeepEP 的 low-latency kernel 与 GPU 发起的通信：worst-case buffer、send / recv 两阶段与 hook、NVSHMEM 的对称堆、IBGDA 让 warp 写 WQE 与 doorbell、与 GPUDirect RDMA 和 NCCL NET 传输的对照 |
+| 六 | GPU 发起的通信进入通用库：PyTorch 2.12 的 `all_to_all_vdev` 与 `all_to_all_vdev_2d`、NCCL 的设备端 API 与 GIN、三条路的对照 |
+| 七 | 框架里的封装：Megatron 的三种 token dispatcher（AllGather、AllToAll、Flex）；vLLM 的 all2all 后端、各 manager 的 dispatch / combine、EP 与 DP / TP 的组合、与《推理侧的通信》里 custom all-reduce 的分工、EPLB |
+| 八 | 测一测与比一比：专家热点如何体现为通信时间、DeepEP 的 SM 数与 Config、NVSHMEM 环境变量、检查清单 |
+| 九 | 本文小结：要点、源码位置、comm-probe 的 `moe_a2a_model.py` 与 `a2a_bench.py` |
 
 Table: 本文的章节安排
 
@@ -184,7 +222,7 @@ Table: N = 8 节点、k = 8 下走 RDMA 的份数与网卡字节
 
 《集合通信原语与代价模型》的通式 $$T = \text{步数} \times \alpha + \text{每 rank 字节数} / \beta$$ 对 all_to_all 要改两处。
 
-**步数**。all_to_all 的直接算法只有一轮：每个 rank 同时向 $$n - 1$$ 个对端各发一条消息，没有 ring 那种 $$n - 1$$ 步的串行依赖。所以延迟项不随 $$n$$ 线性增长——这是它比 ring 好的地方。但"一轮"里有 $$n - 1$$ 条消息要**发起**，每条发起有自己的固定开销；发起者是一个 CPU proxy 线程时这 $$n - 1$$ 次串行，是 GPU 上的几百个 warp 时并行。这就是把 $$\alpha$$ 拆成"每轮的 α"和"每条消息的发起开销 × 条数"两项的原因，第六章会用 DeepEP 的官方数字反推它。
+**步数**。all_to_all 的直接算法只有一轮：每个 rank 同时向 $$n - 1$$ 个对端各发一条消息，没有 ring 那种 $$n - 1$$ 步的串行依赖。所以延迟项不随 $$n$$ 线性增长——这是它比 ring 好的地方。但"一轮"里有 $$n - 1$$ 条消息要**发起**，每条发起有自己的固定开销；发起者是一个 CPU proxy 线程时这 $$n - 1$$ 次串行，是 GPU 上的几百个 warp 时并行。这就是把 $$\alpha$$ 拆成"每轮的 α"和"每条消息的发起开销 × 条数"两项的原因，第五章会用 DeepEP 的官方数字反推它。
 
 **字节数与 β**。ring 的每个 rank 只有一条出向链路在用；all_to_all 的每个 rank 同时在向本节点的 $$p - 1$$ 张卡走 NVLink、向其他 $$N - 1$$ 个节点走网卡。两条路并行，时间取两者中长的那个：
 
@@ -210,7 +248,7 @@ $$
 2. DeepEP normal kernel：每个方向是 `get_dispatch_layout`、`notify_dispatch`（交换 counts，CPU 等一个 pinned 计数器）、`dispatch` 三个 kernel，combine 复用 handle 少一步。
 3. DeepEP low-latency kernel：每个方向只有一个 kernel 的 send 阶段和一个 recv 阶段，没有 counts 交换。
 
-**时间**（`moe_a2a_model.py` 的输出，第十章给完整表）：
+**时间**（`moe_a2a_model.py` 的输出，第九章给完整表）：
 
 | 形态 | 实现 | 网卡字节 | 网卡时间 | NVLink 时间 | dispatch | combine | 一层 |
 |---|---|---|---|---|---|---|---|
@@ -241,14 +279,14 @@ Table: EP=64 跨 8 节点的 prefill 与 decode 时间账（prefill 4096 token/r
 
 Table: prefill 与 decode 两种形态的对照
 
-两种形态对"重叠"的要求也不同。prefill 的通信长达毫秒，要和专家 GEMM 重叠，DeepEP normal kernel 在自己的 comm stream 上跑、占 `num_sms` 个 SM（默认 20），其余 SM 留给计算；decode 的通信只有几百微秒，但 decode 本身也只有几毫秒，README 的做法是双 micro-batch：一个 batch 的 attention 和另一个 batch 的 dispatch 重叠，靠 `return_recv_hook` 让 RDMA 在后台进行、期间不占任何 SM——第六章讲它怎么做到的。
+两种形态对"重叠"的要求也不同。prefill 的通信长达毫秒，要和专家 GEMM 重叠，DeepEP normal kernel 在自己的 comm stream 上跑、占 `num_sms` 个 SM（默认 20），其余 SM 留给计算；decode 的通信只有几百微秒，但 decode 本身也只有几毫秒，README 的做法是双 micro-batch：一个 batch 的 attention 和另一个 batch 的 dispatch 重叠，靠 `return_recv_hook` 让 RDMA 在后台进行、期间不占任何 SM——第五章讲它怎么做到的。
 
 ### 6. EP 与 TP / DP 叠加时通信怎样相加
 
 [《集合通信原语与代价模型》的「训练：五种并行的通信模式」一节](/collective-communication-primitives-and-cost-model.html#1-训练五种并行的通信模式)列过训练五种并行各自的通信，这里只说 EP 与其他并行组合时**多出来**的部分。
 
 - **EP + TP（专家也切 TP）**：Megatron 的 `MoEAlltoAllTokenDispatcher` 先在 EP 组做 all_to_all，再在 TP 组做一次 all_gather（`dispatch_postprocess` 里 `gather_from_sequence_parallel_region(..., group=self.tp_group)`），combine 时先 reduce_scatter（TP）再 all_to_all（EP）。每层多两次 TP 集合通信，消息是 all_to_all 之后的全部本地 token。`MoEFlexTokenDispatcher` 的做法不同：把 TP × EP 当成一个平坦的组，`router_topk = tp_size × topk`、`num_experts = tp_size × num_experts`，让 DeepEP 一次 dispatch 把 token 同时送到所有 TP 副本——通信量与前者相同，但少了一次集合通信的 α。
-- **EP + DP（推理常见：attention 用 DP，MoE 用 EP）**：vLLM 的 EP 组就是 DP × TP 组平坦化的结果（第八章）。attention 部分各 DP rank 独立，到了 MoE 层所有 DP rank 的 token 一起做 dispatch；DP rank 之间的 batch 大小不同，dispatch 的 counts 交换必须覆盖 DP 维度。
+- **EP + DP（推理常见：attention 用 DP，MoE 用 EP）**：vLLM 的 EP 组就是 DP × TP 组平坦化的结果（第七章）。attention 部分各 DP rank 独立，到了 MoE 层所有 DP rank 的 token 一起做 dispatch；DP rank 之间的 batch 大小不同，dispatch 的 counts 交换必须覆盖 DP 维度。
 - **共享专家**：dense 的 shared expert 不需要通信，可以与 dispatch all_to_all 重叠；Megatron `token_dispatch` 里刻意把 `shared_experts.linear_fc1_forward_and_act` 放在 token 的 all_to_all 之后、probs 的 all_to_all 之前，让 GEMM 在通信进行时被启动——这是[《PyTorch 的通信栈》的「async_op=True 与计算通信重叠」一节](/pytorch-communication-stack-processgroupnccl-and-streams.html#六async_optrue-与计算通信重叠)讲的 stream 级重叠的一个具体用法。
 
 其余（PP 的 send/recv、DP 的梯度 all_reduce）与 dense 模型相同，不重复。
@@ -338,79 +376,9 @@ Table: 变长 all_to_all_single 做 dispatch 的四步
 
 Table: NCCL 路径在 decode 上多付的与 DeepEP 的做法
 
-第一、二项是延迟账上的，后三项是"少搬几次、少占 SM"。第六章逐项讲 DeepEP 怎么做的；先看训练框架在 NCCL 之上和 DeepEP 之上各是什么样。
+第一、二项是延迟账上的，后三项是"少搬几次、少占 SM"。DeepEP 用两套 kernel 分别回答：第四章的 normal kernel 先解决 prefill 的带宽账，第五章的 low-latency kernel 再把这五项逐一拿掉。
 
-## 四、Megatron 的三种 token dispatcher
-
-Megatron-LM core_v0.18.0 的 `megatron/core/transformer/moe/token_dispatcher.py` 定义了基类 `MoETokenDispatcher` 和三个实现，`moe_layer.py` 按 `config.moe_token_dispatcher_type` 选择（`transformer_config.py`：`Literal['allgather', 'alltoall', 'flex']`，默认 `allgather`）。三者共享同一组钩子：`dispatch_preprocess` → `token_dispatch` → `dispatch_postprocess` → 专家计算 → `combine_preprocess` → `token_combine` → `combine_postprocess`。
-
-### 1. MoEAllGatherTokenDispatcher：all_gather 全部 token
-
-最简单的实现不做 all_to_all。`token_dispatch` 在 TP × EP 组上 `gather_from_sequence_parallel_region` 三样东西：`routing_map`、`probs`、`hidden_states`——把**所有 rank 的所有 token**收到每个 rank；`dispatch_postprocess` 再用 `local_map = routing_map[:, local_expert_indices]` 挑出路由到本地专家的那些，`permute` 成按专家连续的段。combine 反过来：`unpermute` 回全局位置（其他专家的位置是 0），`reduce_scatter_to_sequence_parallel_region` 在 TP × EP 组上归约并切回自己那段。
-
-通信量：每 rank 接收 $$(n - 1) \times T \times H \times b$$（全部别人的 token），与 $$k$$ 无关；combine 的 reduce_scatter 同样是 $$\frac{n-1}{n} \times nTHb$$。对比 all_to_all 的 $$\frac{n-1}{n} \times T k H b$$，两者之比是 $$n / k$$：**$$k \geq n$$ 时 all_gather 不吃亏**（每个 token 反正几乎要去所有 rank），$$n \gg k$$ 时 all_to_all 少 $$n/k$$ 倍。EP=8、top-8 时两者相同；EP=64、top-8 时 all_gather 多 8 倍。它还有一个隐含成本：每个 rank 对全部 $$nT$$ 个 token 做 permute 和 mask，计算和显存随 $$n$$ 增长。所以它适合小 EP（TP × EP ≤ 8 一类）和"专家数少、每个 token 选的专家占比高"的模型；Megatron 把它设为默认，是因为它没有 counts 交换与 host 同步、对 CUDA Graph 最友好（`cudagraph_attrs = ['routing_map']`）。
-
-### 2. MoEAlltoAllTokenDispatcher：上一章的 NCCL 路径
-
-类文档列出的七步：
-
-1. **preprocess**：算通信元数据（`input_splits` / `output_splits` / 每本地专家 token 数）并决定同步点
-2. **dispatch preprocess**：permute，把 token 按目标 rank 排成连续段
-3. **token dispatch**：A2A(EP)
-4. **dispatch postprocess**：AG(TP) → 若本地专家 > 1，`sort_chunk` 按专家重排
-5. **combine preprocess**：`sort_chunk` 还原 → RS(TP)
-6. **token combine**：A2A(EP)
-7. **combine postprocess**：unpermute
-
-`token_dispatch` 调 `megatron/core/tensor_parallel/mappings.py` 的 `all_to_all`（`_AllToAll.apply`），后者就是 `torch.distributed.all_to_all_single(output, input, output_split_sizes, input_split_sizes, group)`，变长时 `output = input.new_empty([sum(output_split_sizes)] + ...)`——这行 `sum()` 要求 `output_split_sizes` 已经在 CPU 上，对应第三章第 4 节的 host 同步。token 和 probs 各做一次 all_to_all（两次调用），`use_nccl_stream=True` 时用 `async_op=True` 再立刻 `wait()`，让 NCCL 在 ProcessGroupNCCL 的内部 stream 上跑（[《PyTorch 的通信栈》的「异步模式：async_op=True，内部 stream 与两个 event」一节](/pytorch-communication-stack-processgroupnccl-and-streams.html#3-异步模式async_optrue内部-stream-与两个-event)）。
-
-它的通信量是标准的 all_to_all：每 rank 发出 $$\frac{n-1}{n} T k H b$$（EP 组），TP > 1 时 `dispatch_postprocess` 再在 TP 组上 all_gather 一次 all_to_all 之后的全部本地 token（`output_splits_tp` 给出变长的 split）。`moe_pad_expert_input_to_capacity`（drop-and-pad）时 splits 变成常数 `capacity`，不再需要交换 counts，代价是丢 token 和补零。
-
-同步点的选择（`cuda_sync_point` 与 `cuda_dtoh_point`）是这个 dispatcher 最精细的部分，三种情形各不相同：
-
-- dropless 训练下 `num_out_tokens = T × topk` 是静态的，permute 不需要同步。
-- EP > 1 时，`before_ep_alltoall` 之前必须拿到 splits。
-- 本地专家 > 1 且没有 fused permute 时，`before_permutation_2` 之前要拿到每专家 token 数。
-
-CUDA Graph 模式（`cuda_graph_impl != "none"` 且捕获 `moe_preprocess`）下 DtoH 点被推到 `before_ep_alltoall`，让 preprocess 那一段能被捕获——all_to_all 本身仍然不能。
-
-### 3. MoEFlexTokenDispatcher 与 _DeepepManager：DeepEP 的封装
-
-`MoEFlexTokenDispatcher` 的类文档说它"在所有 TP 和 EP rank 上用一个通信组，让 dispatch 逻辑与具体并行策略无关"。`_initialize_metadata` 把 `[T, num_experts]` 的 routing_map 扩成 `[T, world_size, num_local_experts]`——TP 的每个副本被当作一组独立的目标专家，所以 `_DeepepManager` 构造时 `router_topk = tp_size × moe_router_topk`、`num_experts = tp_size × num_moe_experts`。后端由 `moe_flex_dispatcher_backend`（`deepep` 或 `hybridep`）选择；`moe_enable_deepep` 已标记为 deprecated，等价于 `flex` + `deepep`。
-
-`_DeepepManager.setup_metadata` 用 `torch.topk(probs, router_topk)` 把 multihot 的 routing_map 转回 `[T, k]` 的 `token_indices` / `token_probs`（DeepEP 的输入格式，被丢弃的 token 用 -1 标记）；`dispatch` 调 `fused_dispatch`（`fused_a2a.py` 的 `FusedDispatch.apply`）：
-
-```python title="fused_a2a.py：FusedDispatch.forward"
-# megatron/core/transformer/moe/fused_a2a.py，FusedDispatch.forward，有删节
-buffer = get_buffer(group, get_hidden_bytes(x))
-num_tokens_per_rank, num_tokens_per_rdma_rank, num_tokens_per_expert, is_token_in_rank, event = \
-    buffer.get_dispatch_layout(token_indices, num_experts, previous_event=previous_event,
-                               async_finish=async_finish, allocate_on_comm_stream=allocate_on_comm_stream)
-# NOTES: the CPU will wait for GPU's signal to arrive, so this is not compatible with CUDA graph
-recv_x, recv_token_indices, recv_token_probs, num_recv_tokens_per_expert_list, handle, after_event_overlap = \
-    buffer.dispatch(x, topk_idx=token_indices, topk_weights=token_probs,
-                    num_tokens_per_rank=num_tokens_per_rank, num_tokens_per_rdma_rank=num_tokens_per_rdma_rank,
-                    is_token_in_rank=is_token_in_rank, num_tokens_per_expert=num_tokens_per_expert,
-                    previous_event=event, async_finish=async_finish, allocate_on_comm_stream=allocate_on_comm_stream)
-```
-
-`get_buffer` 是 DeepEP README 示例代码的原样搬运：用 `Buffer.get_dispatch_config(group.size())` 与 `get_combine_config` 的 `get_nvl_buffer_size_hint` / `get_rdma_buffer_size_hint` 算出两块 buffer 的大小，全局只建一个 `Buffer`。`set_deepep_num_sms(config.moe_deepep_num_sms)` 调 `Buffer.set_num_sms`，默认 20。dispatch 之后 `get_permuted_hidden_states_by_experts` 把收到的 `[recv_tokens, k]` 的 indices 转回 multihot（`_indices_to_multihot` 或 fused 版本）再 `permute` 成按本地专家连续——DeepEP normal kernel 送到的是"按来源 rank 排列、每 token 带 topk 信息"的布局，按专家的排列由框架完成。`combine` 调 `fused_combine` → `buffer.combine(x, handle)`，用 dispatch 留下的 handle。
-
-`_DeepepManager` 对 probs 的 dtype 有硬要求：`DeepEP only supports float32 probs`，非 fp32 时告警并转换。
-
-### 4. 三者的对照
-
-| dispatcher | 通信原语 | 每 rank 字节（dispatch 方向） | counts 交换 / host 同步 | CUDA Graph | 适用 |
-|---|---|---|---|---|---|
-| allgather | AG(TP×EP) + RS(TP×EP) | (n−1) × T × H × b，与 k 无关 | 无 | 可捕获 | 小 EP、k 接近 n |
-| alltoall | A2A(EP) ×2（token、probs）+ AG(TP) / RS(TP) | (n−1)/n × T × k × H × b + TP 组的 all_gather | AG counts + DtoH 同步 | 不可捕获 A2A | 中等 EP，NCCL 即可 |
-| flex / deepep | DeepEP dispatch / combine（TP×EP 一个组） | 同上，但跨节点按节点去重、可 FP8 | `get_dispatch_layout` + `notify_dispatch`（CPU 等计数器） | 不可捕获（normal kernel） | 大 EP、跨节点 |
-
-Table: 三种 dispatcher 的对照
-
-第三列的差别就是第二章第 2 节的算术；第四列的差别是第三章第 4 节的两次 α。下面两章看 DeepEP 是怎么实现第三行的。
-
-## 五、DeepEP：Buffer 与 normal kernel
+## 四、DeepEP：Buffer 与 normal kernel
 
 DeepEP v1.2.1 的源码分三层：Python 的 `deep_ep/buffer.py`（`Buffer` 类，接口与配置表）、C++ 的 `csrc/deep_ep.cpp`（`Buffer` 的 host 侧：分配、同步、启动 kernel、等待计数器）、CUDA 的 `csrc/kernels/`（`intranode.cu`、`internode.cu`、`internode_ll.cu`、`layout.cu`、`runtime.cu`，以及 `ibgda_device.cuh`）。`csrc/config.hpp` 放 `Config` 与 `LowLatencyLayout`，`csrc/kernels/configs.cuh` 放常量：`NUM_MAX_NVL_PEERS 8`、`NUM_MAX_RDMA_PEERS 20`（normal kernel 最多 8 × 20 = 160 个 rank）、`NUM_MAX_LOCAL_EXPERTS 1024`、`NUM_BUFFER_ALIGNMENT_BYTES 128`。
 
@@ -420,7 +388,7 @@ DeepEP v1.2.1 的源码分三层：Python 的 `deep_ep/buffer.py`（`Buffer` 类
 
 **NVLink buffer**（`num_nvl_bytes`）。C++ 构造函数 `Buffer::Buffer` 里 `cudaMalloc` 一块 `num_nvl_bytes + barrier_signal_bytes + buffer_ptr_bytes + barrier_signal_ptr_bytes`，`cudaIpcGetMemHandle` 导出句柄；Python 侧用 `dist.all_gather_object` 交换句柄和 device id，`Buffer::sync` 对同节点的每个对端 `cudaIpcOpenMemHandle(..., cudaIpcMemLazyEnablePeerAccess)`，把 8 个指针写进设备端数组 `buffer_ptrs_gpu`、把 8 个 barrier 信号指针写进 `barrier_signal_ptrs_gpu`。这与[《推理侧的通信》的「看一看：custom all-reduce 的实现」一节](/inference-communication-custom-all-reduce-and-kv-transfer.html#三看一看custom-all-reduce-的实现)里 `RankData` / `Signal` 是同一套机制：CUDA IPC + 每 rank 一块 + 指针表。`check_nvlink_connections`（`deep_ep/utils.py`）要求节点内的 rank 两两 NVLink 直连（PCIe 卡只允许 EP=2），原因与 custom AR 相同。
 
-**RDMA buffer**（`num_rdma_bytes`）。`Buffer::sync` 在 `num_rdma_bytes > 0` 时初始化 NVSHMEM（`internode::init`，`runtime.cu`：`nvshmemx_set_attr_uniqueid_args` + `nvshmemx_init_attr(NVSHMEMX_INIT_WITH_UNIQUEID, ...)`，unique id 由 rank 0 或每个 RDMA 组的 root 生成、经 `all_gather_object` 分发），然后 `internode::alloc` → `nvshmem_align(alignment, size)` 从 NVSHMEM 的**对称堆**分配。对称堆的含义是：所有 PE 上这块 buffer 的大小相同、在各自堆里的偏移相同，于是"本地指针 + 对端 PE 号"就足以确定对端地址——kernel 里 `nvshmemi_get_p2p_ptr(dst_ptr, rank, dst_rank)` 对 NVLink 可达的对端返回一个可以直接 store 的映射地址，不可达时返回 0、走 RDMA（第六章）。normal 模式下 NVSHMEM 的 PE 集合是**每个节点同号 GPU 组成的 RDMA 组**（`nvshmem_rank = rdma_rank`，`num_nvshmem_ranks = num_rdma_ranks`），即 rank `r` 只与 `r % 8` 相同的其他节点 GPU 建 RDMA 连接；low-latency 模式下所有 rank 都是 PE。
+**RDMA buffer**（`num_rdma_bytes`）。`Buffer::sync` 在 `num_rdma_bytes > 0` 时初始化 NVSHMEM（`internode::init`，`runtime.cu`：`nvshmemx_set_attr_uniqueid_args` + `nvshmemx_init_attr(NVSHMEMX_INIT_WITH_UNIQUEID, ...)`，unique id 由 rank 0 或每个 RDMA 组的 root 生成、经 `all_gather_object` 分发），然后 `internode::alloc` → `nvshmem_align(alignment, size)` 从 NVSHMEM 的**对称堆**分配。对称堆的含义是：所有 PE 上这块 buffer 的大小相同、在各自堆里的偏移相同，于是"本地指针 + 对端 PE 号"就足以确定对端地址——kernel 里 `nvshmemi_get_p2p_ptr(dst_ptr, rank, dst_rank)` 对 NVLink 可达的对端返回一个可以直接 store 的映射地址，不可达时返回 0、走 RDMA（第五章）。normal 模式下 NVSHMEM 的 PE 集合是**每个节点同号 GPU 组成的 RDMA 组**（`nvshmem_rank = rdma_rank`，`num_nvshmem_ranks = num_rdma_ranks`），即 rank `r` 只与 `r % 8` 相同的其他节点 GPU 建 RDMA 连接；low-latency 模式下所有 rank 都是 PE。
 
 进入 NVSHMEM 之前 `Buffer.__init__` 设了一组环境变量（`deep_ep/buffer.py`），这是本文唯一有源码依据的 NVSHMEM 配置清单：
 
@@ -538,7 +506,7 @@ normal kernel 占 `Buffer.num_sms` 个 SM（默认 20，`set_num_sms` 要求偶�
 
 FP8 dispatch 由调用方先量化：`x` 传 `(fp8_tensor, scales)` 二元组，kernel 只搬运；BF16 combine 在 `kNVLAndRDMAForwarder` 与最终接收端做加权求和。dispatch 的输出 `recv_x` 按**来源 rank** 连续排列，每个 token 附带 `recv_topk_idx` / `recv_topk_weights` 和 `num_recv_tokens_per_expert_list`（Python 列表，长度 = 本地专家数，`expert_alignment` 可把每个专家的 token 数对齐到某个倍数以便 GEMM）；按专家重排由框架（Megatron 的 `permute`、vLLM 的 `DeepEPHTPrepareAndFinalize`）完成。
 
-## 六、DeepEP 的 low-latency kernel 与 GPU 发起的通信
+## 五、DeepEP 的 low-latency kernel 与 GPU 发起的通信
 
 ### 1. 为什么 decode 要另一套 kernel
 
@@ -560,7 +528,7 @@ low-latency kernel（`internode_ll.cu`）的设计目标是把这三项也拿掉
 
 **send 阶段**。block 数与 warp 分组由 host 侧算出：`num_warp_groups = ceil(num_experts / num_device_sms)`、`num_warps_per_group = 32 / num_warp_groups`、`num_sms = ceil(num_experts / num_warp_groups)`——256 个专家在 132 个 SM 的 H100 上是 2 个 warp group、128 个 block，每个 warp group 负责一个专家。block 里前 `num_warps - 1` 个 warp 按 token 循环（`token_idx = sm_id; token_idx += num_sms`）：读一个 token 的 BF16 行，`kUseFP8` 时每 128 个通道 warp 内归约 amax、算 scale、转 FP8，写进本地 RDMA 发送 buffer 的一个消息槽（16 字节头放源 token 下标）；然后第 `warp_id < num_topk` 个 warp 各负责该 token 的一个目标专家：算出目标 rank 与目标专家的本地序号、目标槽位地址 `rdma_recv_x + dst_expert_local_idx × num_ranks × max_tokens × msg + rank × max_tokens × msg + slot × msg`，`nvshmemi_get_p2p_ptr` 非零（NVLink 可达）就 `UNROLLED_WARP_COPY` 直接写对端显存，否则 `nvshmemi_ibgda_put_nbi_warp(dst_ptr, src_ptr, num_bytes_per_msg, dst_rank, dst_expert_local_idx, lane_id, slot_idx)`。最后一个 warp 统计每个专家的发送数，全部发完后（`atomic_finish_counter_per_expert` 到位）对每个目标 (rank, expert) 发计数：远端 `nvshmemi_ibgda_amo_nonfetch_add(rdma_recv_count + ..., -num_tokens_sent - 1, dst_rank, dst_expert_local_idx)`，NVLink 对端 `st_release_sys_global`。
 
-**recv 阶段**。每个 warp group 负责一个 (本地专家, 来源 rank)：一个 lane 用 `ld_acquire_sys_global` 自旋等 `rdma_recv_count` 非零（`clock64()` 计时，累加进 `dispatch_wait_recv_cost_stats[src_rank]`——第九章排障要用），解码出 token 数，`atomicAdd(packed_recv_count + local_expert_idx, n)` 领一段输出下标，然后把这些槽里的消息拷到 `packed_recv_x[local_expert][...]`——输出直接就是**按本地专家分组**的 `[num_local_experts, num_ranks × max_tokens, hidden]` 布局，`packed_recv_layout_range` 记录每个来源 rank 落在哪一段，`packed_recv_src_info` 记录源 token 下标供 combine 回送。不需要再 permute。
+**recv 阶段**。每个 warp group 负责一个 (本地专家, 来源 rank)：一个 lane 用 `ld_acquire_sys_global` 自旋等 `rdma_recv_count` 非零（`clock64()` 计时，累加进 `dispatch_wait_recv_cost_stats[src_rank]`——第八章排障要用），解码出 token 数，`atomicAdd(packed_recv_count + local_expert_idx, n)` 领一段输出下标，然后把这些槽里的消息拷到 `packed_recv_x[local_expert][...]`——输出直接就是**按本地专家分组**的 `[num_local_experts, num_ranks × max_tokens, hidden]` 布局，`packed_recv_layout_range` 记录每个来源 rank 落在哪一段，`packed_recv_src_info` 记录源 token 下标供 combine 回送。不需要再 permute。
 
 **hook**。`Buffer::low_latency_dispatch`（`deep_ep.cpp`）里：
 
@@ -627,7 +595,7 @@ combine（`internode_ll.cu` 的 `combine<kUseLogFMT, kHidden, kNumMaxTopk, kNumM
 DeepEP 通过 NVSHMEM 用到的概念只有三个，都能在 `runtime.cu`、`internode.cu`、`internode_ll.cu` 与 `ibgda_device.cuh` 里看到：
 
 - **对称堆（symmetric heap）**：`nvshmem_align` 分配的内存在所有 PE 上大小、偏移一致；kernel 拿本地地址加对端 PE 号就能算出远端地址，不需要交换指针（对比 custom AR 和 normal 模式 NVL buffer 的 IPC 指针表）。[《PyTorch 的通信栈》的「对称内存：让 kernel 直接读写对端显存」一节](/pytorch-communication-stack-processgroupnccl-and-streams.html#4-对称内存让-kernel-直接读写对端显存)讲的 PyTorch symmetric memory 是同一个思想在 c10d 里的实现，`set_backend("NVSHMEM")` 时底层就是 NVSHMEM（`torch/csrc/distributed/c10d/symm_mem/NVSHMEMSymmetricMemory.cpp`）。
-- **单边 put / 原子操作**：`nvshmem_int64_p`、`nvshmemx_getmem_nbi_block` 这类 API 是 NVSHMEM 标准接口（PyTorch 的 `all_to_all_vdev` 用它们，第七章）；DeepEP 没有走标准 API，而是把 NVSHMEM 内部的 IBGDA 设备端函数复制到 `ibgda_device.cuh` 里加以简化（文件头与 README 的 License 一节说明了它引用 NVSHMEM 代码、受 NVSHMEM SLA 约束），用 `nvshmemi_ibgda_put_nbi_warp`（RDMA WRITE）、`nvshmemi_ibgda_amo_nonfetch_add`（远端原子加）、`nvshmemi_ibgda_rma_p`（写一个 int）、`nvshmemi_ibgda_quiet`（等本 QP 全部完成）四个原语完成所有通信。
+- **单边 put / 原子操作**：`nvshmem_int64_p`、`nvshmemx_getmem_nbi_block` 这类 API 是 NVSHMEM 标准接口（PyTorch 的 `all_to_all_vdev` 用它们，第六章）；DeepEP 没有走标准 API，而是把 NVSHMEM 内部的 IBGDA 设备端函数复制到 `ibgda_device.cuh` 里加以简化（文件头与 README 的 License 一节说明了它引用 NVSHMEM 代码、受 NVSHMEM SLA 约束），用 `nvshmemi_ibgda_put_nbi_warp`（RDMA WRITE）、`nvshmemi_ibgda_amo_nonfetch_add`（远端原子加）、`nvshmemi_ibgda_rma_p`（写一个 int）、`nvshmemi_ibgda_quiet`（等本 QP 全部完成）四个原语完成所有通信。
 - **传输方式：IBRC vs IBGDA**。NVSHMEM 的 InfiniBand 传输有两种发起方式。**IBRC**（以及 UCX、libfabric 等）是"GPU 把请求写进一个队列，主机上的 proxy 线程取出来调 verbs 提交"——结构上与 NCCL 的 proxy 一样，只是队列的形式不同。**IBGDA**（InfiniBand GPUDirect Async）把 QP 的 work queue、doorbell record 和 doorbell 寄存器都映射进 GPU 的地址空间，GPU 线程直接写它们，网卡直接从 GPU 显存取 WQE；CPU 完全不在数据路径上。DeepEP 的 `third-party/README.md` 给了两种启用方式：改 NVIDIA 驱动参数 `NVreg_EnableStreamMemOPs=1 NVreg_RegistryDwords="PeerMappingOverride=1;"`（传统 IBGDA，让 GPU 能写网卡的 BAR），或者装 GDRCopy 加载 `gdrdrv`（"CPU-assisted IBGDA"：GPU 写 WQE，由 CPU 协助 post send，有小的性能损失）。[《RDMA 与 GPUDirect》的「GDRCopy：CPU 直接读写显存」一节](/rdma-and-gpudirect.html#1-gdrcopycpu-直接读写显存)讲的 GDRCopy 在这里出现了第三种用途。
 
 ### 4. ibgda_device.cuh：warp 写 WQE、更新 DBR、敲 doorbell
@@ -691,9 +659,9 @@ Table: 一条跨节点消息的发起：NCCL NET 与 IBGDA
 
 被拿掉的是三样：GPU→CPU 的通知延迟（proxy 轮询周期）、CPU 上 `ibv_post_send` 的软件路径、以及最重要的**串行化**——一个 CPU 线程对上千条消息逐条 post，变成几百个 warp 各自 post。第二章第 4 节算过：EP=64 decode 每 rank 1024 条消息在 README 的 173 µs 里发完，约 6 条/µs；一个线程每条花 1 µs 就要 1 ms。这个差距不是 β 也不是单条消息的 α，而是**发起速率**，α-β 模型里没有这一项，本篇把它记作 $$\alpha_{\text{issue}} \times \text{条数}$$。
 
-**它没有拿掉的。** 网卡处理 WQE、线缆与交换机的传播、对端 PCIe 写入——这些是硬件的 α，IBGDA 和 proxy 一样要付。README 数字反推出的 40～60 µs（第十章表里的 `alpha_eff`）就是这些加上 kernel 启动与 recv 阶段的轮询。
+**它没有拿掉的。** 网卡处理 WQE、线缆与交换机的传播、对端 PCIe 写入——这些是硬件的 α，IBGDA 和 proxy 一样要付。README 数字反推出的 40～60 µs（第九章表里的 `alpha_eff`）就是这些加上 kernel 启动与 recv 阶段的轮询。
 
-### 5. 与第三、四篇的对照表
+### 5. 数据路径与发起者：与 GPUDirect RDMA、NCCL NET 传输对照
 
 | 项 | GPUDirect RDMA（《RDMA 与 GPUDirect》） | NCCL NET 传输（《NCCL 架构》） | DeepEP normal | DeepEP low-latency（IBGDA） |
 |---|---|---|---|---|
@@ -708,13 +676,11 @@ Table: 一条跨节点消息的发起：NCCL NET 与 IBGDA
 
 Table: 数据路径与发起者：《RDMA 与 GPUDirect》的 GPUDirect RDMA、《NCCL 架构》的 NET 传输与 DeepEP 两套 kernel 的对照
 
-### 6. NCCL 自己的 GIN
+## 六、GPU 发起的通信进入通用库：all_to_all_vdev 与 NCCL GIN
 
-NCCL 也在走这条路。2.28.9 的源码树里有一套**设备端 API**（`src/include/nccl_device/`，README 说明了它的分层：`foo.h` 公共声明、`impl/foo__types.h` 结构体、`impl/foo__funcs.h` 内联实现）：`ncclDevCommCreate`（`src/dev_runtime.cc`）从一个 communicator 创建可以传进用户 kernel 的 `ncclDevComm`；`nccl_device/gin.h` 定义 GIN（GPU-Initiated Networking）的 `put`，完成动作可以是对端信号加一（`ncclGin_SignalAdd` / `SignalInc`）或本地计数器加一（`ncclGin_CounterInc`）；`nccl_device/ll_a2a.h` 甚至有一个 `ncclLLA2ASession`，提供 `send(peer, slot, data)` / `recv(slot)` / `recvReduce` 的低延迟 all-to-all 会话。后端有两种（`nccl_device/net_device.h`：`NCCL_NET_DEVICE_GIN_PROXY`、`NCCL_NET_DEVICE_GIN_GDAKI`）：proxy 版由 `src/gin/gin_host_proxy.cc` 用 CPU 线程代发，GDAKI（GPUDirect Async Kernel-Initiated）版在 `src/transport/gdaki/gin_host_gdaki.cc` 基于 DOCA GPUNetIO 实现，`src/transport/net_ib.cc` 末尾的 `ncclGinIbGdaki` 把它注册为 IB 传输的一个变体（只对 `IB_PROVIDER_MLX5` 的设备）。`src/gin/gin_host.cc` 里 `NCCL_GIN_ENABLE`（默认 1）与 `NCCL_GIN_TYPE` 控制它。
+DeepEP 是为 MoE 专门写的一套 kernel：对称堆、warp 自己发 RDMA、按最坏情况预留接收空间，这些手段和 FP8 转换、top-k 去重、加权求和绑在一起，只能整套拿来用。同样的底层机制正在进入两个通用库：PyTorch 的 symmetric memory 把「设备端 split 的变长 all_to_all」做成了 `torch.ops.symm_mem` 算子，NCCL 2.28.9 开放了一套能在用户 kernel 里调用的设备端通信 API。它们不依赖 DeepEP，也不只服务于 MoE，所以单独成章：读完这一章，就知道「GPU 发起的通信」在 DeepEP 之外还能从哪里拿到、各自做到了哪一步。
 
-这套 API 不影响 `ncclAlltoAll` 这样的 host 侧集合通信——它们仍走 proxy；它面向的是想在自己的 kernel 里做通信的用户，正是 DeepEP 这一类 kernel 的定位。本文不展开它的用法（v2.28.9 的公开文档尚少），只指出方向：**GPU 发起的通信正在从 NVSHMEM 这样的外部库进入 NCCL 本身**。
-
-## 七、对称内存的一般化：all_to_all_vdev
+### 1. counts 交换搬到设备端：all_to_all_vdev
 
 《PyTorch 的通信栈》和[《推理侧的通信》的「对称内存与 NVLS：两条路径」一节](/inference-communication-custom-all-reduce-and-kv-transfer.html#4-对称内存与-nvls两条路径)讲了 PyTorch symmetric memory（`torch/csrc/distributed/c10d/symm_mem/`）的基础和它在 all_reduce 上的用法，这里只讲它对 all_to_all 的意义。PyTorch 2.12 在 NVSHMEM 后端（`nvshmem_extension.cu`，`set_backend("NVSHMEM")`）下注册了三个算子（`SymmetricMemory.cpp` 的 schema）：
 
@@ -722,15 +688,139 @@ NCCL 也在走这条路。2.28.9 的源码树里有一套**设备端 API**（`sr
 - symm_mem.all_to_all_vdev_2d(input, out, in_splits, out_splits_offsets, group_name, major_align=None)
 - symm_mem.all_to_all_vdev_2d_offset(input, out, in_splits_offsets, out_splits_offsets, group_name)
 
-名字里的 `vdev` 是 "v（变长）+ splits on device"：**split 信息是设备端张量，不是 Python 列表**。`all_to_all_vdev` 启动两个 kernel：`exchangeSplitAndOffset` 一个 block，前 `npes` 个线程各用 `nvshmem_int64_p` 把"发给对端多少"和"数据在本 buffer 里的偏移"写到对端的 `out_splits_offsets`，`nvshmemx_barrier_block` 同步；然后 `allToAllV` 用 `nvshmemx_getmem_nbi_block` 按对端写来的偏移**去对端读**（RDMA READ 语义的 get），每个对端分若干 block 并行。两个 kernel 都在同一条 stream 上、用 `nvshmemx_collective_launch` 启动，中间没有 host 同步——counts 交换从"集合通信 + D2H + sync"变成了"一个 kernel 里几次 8 字节的远端写加一次 barrier"。这正是第三章第 4 节那两次 α 与一次同步的对称内存解法，代价是 `out` 要按最坏情况分配（测试 `test/distributed/test_nvshmem.py` 里 `max_out_numel = max_inp_numel × world_size`）。
+名字里的 `vdev` 是 "v（变长）+ splits on device"：**split 信息是设备端张量，不是 Python 列表**。`all_to_all_vdev` 启动两个 kernel，都用 `nvshmemx_collective_launch` 在同一条 stream 上启动：`exchangeSplitAndOffset` 交换计数与偏移，`allToAllV` 按对端写来的偏移**去对端读**（RDMA READ 语义的 get）。代价是 `out` 要按最坏情况分配（测试 `test/distributed/test_nvshmem.py` 里 `max_out_numel = max_inp_numel × world_size`）。
+
+两个 kernel 的分工在源码里很清楚。第一个只用一个 block，先对本地的 `input_splits` 做前缀和得到「发给每个对端的数据在本 buffer 里从哪开始」，再把「发多少」和「从哪开始」两个 8 字节的数写到对端：
+
+```cpp title="nvshmem_extension.cu：exchangeSplitAndOffset"
+// torch/csrc/distributed/c10d/symm_mem/nvshmem_extension.cu（PyTorch 2.12），有删节
+__global__ void exchangeSplitAndOffset(int64_t* input_splits, int64_t* out_splits_offsets, nvshmem_team_t team) {
+  int mype = nvshmem_team_my_pe(team);
+  int npes = nvshmem_team_n_pes(team);
+  auto output_splits = out_splits_offsets;
+  auto source_offsets = out_splits_offsets + npes;
+  int tid = threadIdx.x;
+  __shared__ int64_t peer_offsets[THREADS_PER_BLOCK];
+  // Scan input splits to get the source offsets
+  prefixSum(peer_offsets, input_splits, npes);
+  __syncthreads();
+  if (tid < npes) {
+    int peer_global = nvshmem_team_translate_pe(team, tid, NVSHMEM_TEAM_WORLD);
+    nvshmem_int64_p(source_offsets + mype, peer_offsets[tid], peer_global);
+    nvshmem_int64_p(output_splits + mype, input_splits[tid], peer_global);
+  }
+  // This barrier ensures that all remote PEs see the updated values
+  nvshmemx_barrier_block(team);
+}
+```
+
+**说明**：
+
+- 第 `tid` 个线程负责第 `tid` 个对端，写的是对端 `out_splits_offsets` 里属于本 rank（`mype`）的那一格。barrier 之后，每个 rank 手里都有一行完整的「从每个对端收多少、去对端哪个偏移取」，全在显存里，CPU 没有参与。
+- 第二个 kernel `allToAllV` 按 block 分对端：`blocks_per_peer = max(gridDim.x / npes, 1)`，第 `bid` 个 block 从 `(mype + i) % npes` 号对端开始取，错开各 rank 同时读同一个对端；每个 block 用 `nvshmemx_getmem_nbi_block` 发一次非阻塞的 get，最后 `nvshmem_quiet()` 等全部完成。
+- block 数由 `get_a2a_nblocks` 决定：每个线程 16 字节、循环 8 次为一块，按数据量算块数再向上取整到 rank 数的倍数，上限节点内 64、跨节点 16；也可以用环境变量覆盖。跨节点的上限更小，因为那时瓶颈在网卡，多开 block 只多占 SM。
+
+和第三章第 4 节对比：NCCL 路径是「一次 counts 的集合通信 + D2H + host 同步 + 一次数据的集合通信」，这里是「一个 block 写几次 8 字节 + 一次 barrier + 一个读数据的 kernel」，两个 kernel 在同一条 stream 上，中间没有 host 同步。
+
+### 2. 按专家落地：all_to_all_vdev_2d 与它的逆操作
 
 `all_to_all_vdev_2d` 是它的 MoE 版：splits 是 `[world_size × ne]`（`ne` 为每 rank 专家数），输入按 (rank, expert) 分块，输出按 (expert, rank) 排列——一次通信把 token 直接落成**按本地专家分组**的布局，省掉 Megatron `dispatch_postprocess` 里的 `sort_chunks_by_idxs`；`major_align` 让每个专家段的起始对齐到给定倍数，对应 DeepEP 的 `expert_alignment`。`all_to_all_vdev_2d_offset` 是它的逆操作（源码注释："reverse operation to the all_to_all_vdev_2d"），供 combine 使用。
 
-它与 DeepEP 的关系：同一个底层（NVSHMEM 对称堆 + GPU 发起的 put/get），但停在通用的 all_to_all_v 语义上，不做 FP8 转换、不做 top-k 去重、不做加权求和，也没有 normal kernel 的节点内转发。它的价值在于**用 `torch.ops.symm_mem.*` 的形式把"GPU 发起的变长 all_to_all"变成一个可以被 `torch.compile` 看见的算子**（`_symmetric_memory/__init__.py` 里注册了 Meta 实现），是框架层面对本篇主题的一般化。
+`_2d` 版的计数交换 kernel 是 `exchangeSplitAndOffset_2d`，多了两个参数：`ne`（每 rank 专家数）和 `rank_is_row_in`（输入是「rank 为行、专家为列」还是反过来）。dispatch 用前者、combine 的 `_2d_offset` 用后者，同一个 kernel 模板覆盖两个方向，对应 DeepEP 里 combine 复用 dispatch 的 handle。
 
-## 八、vLLM 的 all2all 后端与 EP / DP 组合
+### 3. NCCL 的设备端 API 与 GIN
 
-### 1. All2AllBackend 的选项与 CudaCommunicator 的构造
+NCCL 也在走这条路。2.28.9 的源码树里有一套**设备端 API**（`src/include/nccl_device/`，README 说明了它的分层：`foo.h` 公共声明、`impl/foo__types.h` 结构体、`impl/foo__funcs.h` 内联实现）：`ncclDevCommCreate`（`src/dev_runtime.cc`）从一个 communicator 创建可以传进用户 kernel 的 `ncclDevComm`；`nccl_device/gin.h` 定义 GIN（GPU-Initiated Networking）的 `put`，完成动作可以是对端信号加一（`ncclGin_SignalAdd` / `SignalInc`）或本地计数器加一（`ncclGin_CounterInc`）；`nccl_device/ll_a2a.h` 甚至有一个 `ncclLLA2ASession`，提供 `send(peer, slot, data)` / `recv(slot)` / `recvReduce` 的低延迟 all-to-all 会话。后端有两种（`nccl_device/net_device.h`：`NCCL_NET_DEVICE_GIN_PROXY`、`NCCL_NET_DEVICE_GIN_GDAKI`）：proxy 版由 `src/gin/gin_host_proxy.cc` 用 CPU 线程代发，GDAKI（GPUDirect Async Kernel-Initiated）版在 `src/transport/gdaki/gin_host_gdaki.cc` 基于 DOCA GPUNetIO 实现，`src/transport/net_ib.cc` 末尾的 `ncclGinIbGdaki` 把它注册为 IB 传输的一个变体（只对 `IB_PROVIDER_MLX5` 的设备）。`src/gin/gin_host.cc` 里 `NCCL_GIN_ENABLE`（默认 1）与 `NCCL_GIN_TYPE` 控制它。
+
+这套 API 不影响 `ncclAlltoAll` 这样的 host 侧集合通信——它们仍走 proxy；它面向的是想在自己的 kernel 里做通信的用户，正是 DeepEP 这一类 kernel 的定位。本文不展开它的用法（v2.28.9 的公开文档尚少），只指出方向：**GPU 发起的通信正在从 NVSHMEM 这样的外部库进入 NCCL 本身**。
+
+### 4. 三条路的对照
+
+PyTorch 这条路与 DeepEP 的关系：同一个底层（NVSHMEM 对称堆 + GPU 发起的 put/get），但停在通用的 all_to_all_v 语义上，不做 FP8 转换、不做 top-k 去重、不做加权求和，也没有 normal kernel 的节点内转发。它的价值在于**用 `torch.ops.symm_mem.*` 的形式把"GPU 发起的变长 all_to_all"变成一个可以被 `torch.compile` 看见的算子**（`_symmetric_memory/__init__.py` 里注册了 Meta 实现），是框架层面对本篇主题的一般化。
+
+| | DeepEP low-latency | PyTorch `all_to_all_vdev_2d` | NCCL 设备端 API（GIN） |
+|---|---|---|---|
+| 底层 | NVSHMEM 对称堆，IBGDA 函数复制进 `ibgda_device.cuh` | NVSHMEM 对称堆，标准 `nvshmem_*` API | NCCL communicator 派生的 `ncclDevComm`，GIN 的 proxy 或 GDAKI 后端 |
+| 数据方向 | 发送方 put | 接收方 get（`getmem_nbi`） | 发送方 put，完成时对端信号或本地计数器加一 |
+| counts | 随数据走，接收槽位按最坏情况预留 | 一个 block 写到对端，再 barrier | 由用户 kernel 自己安排 |
+| MoE 专用处理 | FP8、top-k 去重、加权求和、按专家落地 | 按专家落地（`major_align` 对齐） | 无，只提供通信原语 |
+| 使用方式 | `Buffer.low_latency_dispatch` / `combine` | `torch.ops.symm_mem.*`，`torch.compile` 可见 | 在自己的 kernel 里调用 |
+
+Table: GPU 发起的 all_to_all 的三条路：DeepEP、PyTorch symmetric memory 与 NCCL 设备端 API
+
+## 七、框架里的封装：Megatron 的 token dispatcher 与 vLLM 的 all2all 后端
+
+第三到第六章讲的是通信库本身：NCCL 的 all_to_all、DeepEP 的两套 kernel、PyTorch 与 NCCL 里的设备端通信。训练和推理框架在它们之上各包了一层，决定一个模型实际走哪条路：Megatron 用 token dispatcher 在 allgather、alltoall（NCCL）与 flex（DeepEP）之间选，vLLM 用 `--all2all-backend` 在 allgather / reduce_scatter、DeepEP 两套 kernel 和其他 EP 库之间选。两者放在一章，是因为要回答的是同一个问题：框架怎样把这些通信接到 MoE 层上，以及在 TP、DP 与 EP 叠加时怎样避免重复通信。
+
+Megatron-LM core_v0.18.0 的 `megatron/core/transformer/moe/token_dispatcher.py` 定义了基类 `MoETokenDispatcher` 和三个实现，`moe_layer.py` 按 `config.moe_token_dispatcher_type` 选择（`transformer_config.py`：`Literal['allgather', 'alltoall', 'flex']`，默认 `allgather`）。三者共享同一组钩子：`dispatch_preprocess` → `token_dispatch` → `dispatch_postprocess` → 专家计算 → `combine_preprocess` → `token_combine` → `combine_postprocess`。
+
+### 1. Megatron 的 MoEAllGatherTokenDispatcher：all_gather 全部 token
+
+最简单的实现不做 all_to_all。`token_dispatch` 在 TP × EP 组上 `gather_from_sequence_parallel_region` 三样东西：`routing_map`、`probs`、`hidden_states`——把**所有 rank 的所有 token**收到每个 rank；`dispatch_postprocess` 再用 `local_map = routing_map[:, local_expert_indices]` 挑出路由到本地专家的那些，`permute` 成按专家连续的段。combine 反过来：`unpermute` 回全局位置（其他专家的位置是 0），`reduce_scatter_to_sequence_parallel_region` 在 TP × EP 组上归约并切回自己那段。
+
+通信量：每 rank 接收 $$(n - 1) \times T \times H \times b$$（全部别人的 token），与 $$k$$ 无关；combine 的 reduce_scatter 同样是 $$\frac{n-1}{n} \times nTHb$$。对比 all_to_all 的 $$\frac{n-1}{n} \times T k H b$$，两者之比是 $$n / k$$：**$$k \geq n$$ 时 all_gather 不吃亏**（每个 token 反正几乎要去所有 rank），$$n \gg k$$ 时 all_to_all 少 $$n/k$$ 倍。EP=8、top-8 时两者相同；EP=64、top-8 时 all_gather 多 8 倍。它还有一个隐含成本：每个 rank 对全部 $$nT$$ 个 token 做 permute 和 mask，计算和显存随 $$n$$ 增长。所以它适合小 EP（TP × EP ≤ 8 一类）和"专家数少、每个 token 选的专家占比高"的模型；Megatron 把它设为默认，是因为它没有 counts 交换与 host 同步、对 CUDA Graph 最友好（`cudagraph_attrs = ['routing_map']`）。
+
+### 2. Megatron 的 MoEAlltoAllTokenDispatcher：第三章的 NCCL 路径
+
+类文档列出的七步：
+
+1. **preprocess**：算通信元数据（`input_splits` / `output_splits` / 每本地专家 token 数）并决定同步点
+2. **dispatch preprocess**：permute，把 token 按目标 rank 排成连续段
+3. **token dispatch**：A2A(EP)
+4. **dispatch postprocess**：AG(TP) → 若本地专家 > 1，`sort_chunk` 按专家重排
+5. **combine preprocess**：`sort_chunk` 还原 → RS(TP)
+6. **token combine**：A2A(EP)
+7. **combine postprocess**：unpermute
+
+`token_dispatch` 调 `megatron/core/tensor_parallel/mappings.py` 的 `all_to_all`（`_AllToAll.apply`），后者就是 `torch.distributed.all_to_all_single(output, input, output_split_sizes, input_split_sizes, group)`，变长时 `output = input.new_empty([sum(output_split_sizes)] + ...)`——这行 `sum()` 要求 `output_split_sizes` 已经在 CPU 上，对应第三章第 4 节的 host 同步。token 和 probs 各做一次 all_to_all（两次调用），`use_nccl_stream=True` 时用 `async_op=True` 再立刻 `wait()`，让 NCCL 在 ProcessGroupNCCL 的内部 stream 上跑（[《PyTorch 的通信栈》的「异步模式：async_op=True，内部 stream 与两个 event」一节](/pytorch-communication-stack-processgroupnccl-and-streams.html#3-异步模式async_optrue内部-stream-与两个-event)）。
+
+它的通信量是标准的 all_to_all：每 rank 发出 $$\frac{n-1}{n} T k H b$$（EP 组），TP > 1 时 `dispatch_postprocess` 再在 TP 组上 all_gather 一次 all_to_all 之后的全部本地 token（`output_splits_tp` 给出变长的 split）。`moe_pad_expert_input_to_capacity`（drop-and-pad）时 splits 变成常数 `capacity`，不再需要交换 counts，代价是丢 token 和补零。
+
+同步点的选择（`cuda_sync_point` 与 `cuda_dtoh_point`）是这个 dispatcher 最精细的部分，三种情形各不相同：
+
+- dropless 训练下 `num_out_tokens = T × topk` 是静态的，permute 不需要同步。
+- EP > 1 时，`before_ep_alltoall` 之前必须拿到 splits。
+- 本地专家 > 1 且没有 fused permute 时，`before_permutation_2` 之前要拿到每专家 token 数。
+
+CUDA Graph 模式（`cuda_graph_impl != "none"` 且捕获 `moe_preprocess`）下 DtoH 点被推到 `before_ep_alltoall`，让 preprocess 那一段能被捕获——all_to_all 本身仍然不能。
+
+### 3. Megatron 的 MoEFlexTokenDispatcher 与 _DeepepManager：DeepEP 的封装
+
+`MoEFlexTokenDispatcher` 的类文档说它"在所有 TP 和 EP rank 上用一个通信组，让 dispatch 逻辑与具体并行策略无关"。`_initialize_metadata` 把 `[T, num_experts]` 的 routing_map 扩成 `[T, world_size, num_local_experts]`——TP 的每个副本被当作一组独立的目标专家，所以 `_DeepepManager` 构造时 `router_topk = tp_size × moe_router_topk`、`num_experts = tp_size × num_moe_experts`。后端由 `moe_flex_dispatcher_backend`（`deepep` 或 `hybridep`）选择；`moe_enable_deepep` 已标记为 deprecated，等价于 `flex` + `deepep`。
+
+`_DeepepManager.setup_metadata` 用 `torch.topk(probs, router_topk)` 把 multihot 的 routing_map 转回 `[T, k]` 的 `token_indices` / `token_probs`（DeepEP 的输入格式，被丢弃的 token 用 -1 标记）；`dispatch` 调 `fused_dispatch`（`fused_a2a.py` 的 `FusedDispatch.apply`）：
+
+```python title="fused_a2a.py：FusedDispatch.forward"
+# megatron/core/transformer/moe/fused_a2a.py，FusedDispatch.forward，有删节
+buffer = get_buffer(group, get_hidden_bytes(x))
+num_tokens_per_rank, num_tokens_per_rdma_rank, num_tokens_per_expert, is_token_in_rank, event = \
+    buffer.get_dispatch_layout(token_indices, num_experts, previous_event=previous_event,
+                               async_finish=async_finish, allocate_on_comm_stream=allocate_on_comm_stream)
+# NOTES: the CPU will wait for GPU's signal to arrive, so this is not compatible with CUDA graph
+recv_x, recv_token_indices, recv_token_probs, num_recv_tokens_per_expert_list, handle, after_event_overlap = \
+    buffer.dispatch(x, topk_idx=token_indices, topk_weights=token_probs,
+                    num_tokens_per_rank=num_tokens_per_rank, num_tokens_per_rdma_rank=num_tokens_per_rdma_rank,
+                    is_token_in_rank=is_token_in_rank, num_tokens_per_expert=num_tokens_per_expert,
+                    previous_event=event, async_finish=async_finish, allocate_on_comm_stream=allocate_on_comm_stream)
+```
+
+`get_buffer` 是 DeepEP README 示例代码的原样搬运：用 `Buffer.get_dispatch_config(group.size())` 与 `get_combine_config` 的 `get_nvl_buffer_size_hint` / `get_rdma_buffer_size_hint` 算出两块 buffer 的大小，全局只建一个 `Buffer`。`set_deepep_num_sms(config.moe_deepep_num_sms)` 调 `Buffer.set_num_sms`，默认 20。dispatch 之后 `get_permuted_hidden_states_by_experts` 把收到的 `[recv_tokens, k]` 的 indices 转回 multihot（`_indices_to_multihot` 或 fused 版本）再 `permute` 成按本地专家连续——DeepEP normal kernel 送到的是"按来源 rank 排列、每 token 带 topk 信息"的布局，按专家的排列由框架完成。`combine` 调 `fused_combine` → `buffer.combine(x, handle)`，用 dispatch 留下的 handle。
+
+`_DeepepManager` 对 probs 的 dtype 有硬要求：`DeepEP only supports float32 probs`，非 fp32 时告警并转换。
+
+### 4. Megatron 三种 dispatcher 的对照
+
+| dispatcher | 通信原语 | 每 rank 字节（dispatch 方向） | counts 交换 / host 同步 | CUDA Graph | 适用 |
+|---|---|---|---|---|---|
+| allgather | AG(TP×EP) + RS(TP×EP) | (n−1) × T × H × b，与 k 无关 | 无 | 可捕获 | 小 EP、k 接近 n |
+| alltoall | A2A(EP) ×2（token、probs）+ AG(TP) / RS(TP) | (n−1)/n × T × k × H × b + TP 组的 all_gather | AG counts + DtoH 同步 | 不可捕获 A2A | 中等 EP，NCCL 即可 |
+| flex / deepep | DeepEP dispatch / combine（TP×EP 一个组） | 同上，但跨节点按节点去重、可 FP8 | `get_dispatch_layout` + `notify_dispatch`（CPU 等计数器） | 不可捕获（normal kernel） | 大 EP、跨节点 |
+
+Table: 三种 dispatcher 的对照
+
+第三列的差别就是第二章第 2 节的算术；第四列的差别是第三章第 4 节的两次 α；第三行的实现就是第四章的 normal kernel。
+
+### 5. vLLM 的 All2AllBackend 选项与 CudaCommunicator 的构造
 
 vLLM v0.23.0 用 `--all2all-backend`（`ParallelConfig.all2all_backend`，`vllm/config/parallel.py`）选择 MoE 的通信实现，不再有环境变量形式。可选值：
 
@@ -744,17 +834,17 @@ vLLM v0.23.0 用 `--all2all-backend`（`ParallelConfig.all2all_backend`，`vllm/
 
 `CudaCommunicator.__init__`（`vllm/distributed/device_communicators/cuda_communicator.py`）在 `use_all2all` 为真时按这个值实例化对应的 `*All2AllManager`（都在 `all2all.py`，基类 `All2AllManagerBase` 在 `base_device_communicator.py`），`dispatch_router_logits` / `dispatch` / `combine` 三个方法转发给它。与[《推理侧的通信》的「后端选择链与 PyNccl」一节](/inference-communication-custom-all-reduce-and-kv-transfer.html#四后端选择链与-pynccl)的 all_reduce 后端链不同，这里**没有运行时的 if 链**——一个进程只有一个 all2all manager，由配置决定。
 
-### 2. 三个 manager 的 dispatch / combine
+### 6. vLLM 的三个 manager：dispatch 与 combine
 
-**AgRsAll2AllManager**。`dispatch` 从 `get_forward_context().dp_metadata.get_chunk_sizes_across_dp_rank()` 拿到各 DP rank 的 token 数，在 DP 组（`is_sequence_parallel` 时 EP 组）上 `all_gatherv([hidden_states, topk_weights, topk_ids], dim=0, sizes=sizes)`——把所有 rank 的 token 和路由结果收齐，每个 rank 再从中挑属于本地专家的算；`combine` 用 `reduce_scatterv`。这就是第四章 Megatron `allgather` dispatcher 的思路，通信量与 $$k$$ 无关、随 EP 线性增长，但不需要任何外部库、不需要 NVSHMEM。`sizes` 来自 DP 元数据，说明它按 DP rank 而不是 EP rank 计量——vLLM 的 EP 组就是 DP × TP 展开的结果，同一 DP rank 的 TP 副本持有相同的 token。
+**AgRsAll2AllManager**。`dispatch` 从 `get_forward_context().dp_metadata.get_chunk_sizes_across_dp_rank()` 拿到各 DP rank 的 token 数，在 DP 组（`is_sequence_parallel` 时 EP 组）上 `all_gatherv([hidden_states, topk_weights, topk_ids], dim=0, sizes=sizes)`——把所有 rank 的 token 和路由结果收齐，每个 rank 再从中挑属于本地专家的算；`combine` 用 `reduce_scatterv`。这就是第 1 节 Megatron `allgather` dispatcher 的思路，通信量与 $$k$$ 无关、随 EP 线性增长，但不需要任何外部库、不需要 NVSHMEM。`sizes` 来自 DP 元数据，说明它按 DP rank 而不是 EP rank 计量——vLLM 的 EP 组就是 DP × TP 展开的结果，同一 DP rank 的 TP 副本持有相同的 token。
 
-**DeepEPHTAll2AllManager**。`_make_all2all_kwargs`：`num_nvl_bytes = VLLM_DEEPEP_BUFFER_SIZE_MB × 1 MB`（默认 1024 MB），跨节点且未设 `VLLM_DEEPEP_HIGH_THROUGHPUT_FORCE_INTRA_NODE` 时 `num_rdma_bytes` 同样大小、`num_qps_per_rank = num_sms // 2`（= channel 数，对应第五章的断言），否则 RDMA buffer 为 0、QP 数 1；`low_latency_mode=False`。`get_handle` 用这些参数从 `handle_cache` 取或建 `deep_ep.Buffer`；`set_num_sms` 只允许调小（buffer 按创建时的 SM 数分配）。基类把 `num_sms` 定为 20 并注释"This is the DeepEP default. Stick to it till we can establish reasonable defaults based on profiling"——三个项目（DeepEP、Megatron、vLLM）默认都是 20。真正的 dispatch / combine 不在 manager 里，而在 `vllm/model_executor/layers/fused_moe/prepare_finalize/deepep_ht.py` 的 `DeepEPHTPrepareAndFinalize`：`_do_dispatch` 先 `buffer.get_dispatch_layout(...)` 再 `buffer.dispatch(...)`（`async_finish` 在非 DBO 时为真），`finalize` 调 `buffer.combine`。
+**DeepEPHTAll2AllManager**。`_make_all2all_kwargs`：`num_nvl_bytes = VLLM_DEEPEP_BUFFER_SIZE_MB × 1 MB`（默认 1024 MB），跨节点且未设 `VLLM_DEEPEP_HIGH_THROUGHPUT_FORCE_INTRA_NODE` 时 `num_rdma_bytes` 同样大小、`num_qps_per_rank = num_sms // 2`（= channel 数，对应第四章的断言），否则 RDMA buffer 为 0、QP 数 1；`low_latency_mode=False`。`get_handle` 用这些参数从 `handle_cache` 取或建 `deep_ep.Buffer`；`set_num_sms` 只允许调小（buffer 按创建时的 SM 数分配）。基类把 `num_sms` 定为 20 并注释"This is the DeepEP default. Stick to it till we can establish reasonable defaults based on profiling"——三个项目（DeepEP、Megatron、vLLM）默认都是 20。真正的 dispatch / combine 不在 manager 里，而在 `vllm/model_executor/layers/fused_moe/prepare_finalize/deepep_ht.py` 的 `DeepEPHTPrepareAndFinalize`：`_do_dispatch` 先 `buffer.get_dispatch_layout(...)` 再 `buffer.dispatch(...)`（`async_finish` 在非 DBO 时为真），`finalize` 调 `buffer.combine`。
 
-**DeepEPLLAll2AllManager**。`_make_all2all_kwargs(max_num_tokens_per_dp_rank, token_hidden_size, num_ep_ranks, num_global_experts, num_local_experts)`：`num_rdma_bytes = deep_ep.Buffer.get_low_latency_rdma_size_hint(...)`，`num_qps_per_rank = num_local_experts`（README 的要求），`low_latency_mode=True`、`allow_nvlink_for_low_latency_mode=True`、`allow_mnnvl=VLLM_DEEPEP_LOW_LATENCY_USE_MNNVL`。`max_sms_used` 返回 0，注释"DeepEP LL uses RDMA so no SMs are used for communication"——这个值被 vLLM 的 DBO（dual batch overlap，`vllm/v1/worker/gpu_ubatch_wrapper.py` 的 `_create_sm_control_context`）用来把 `VLLM_DBO_COMM_SMS` 收紧到通信真正需要的 SM 数，其余交给计算（DeepGEMM 的 `set_num_sms`）；HT 后端则通过 `set_num_sms` 被动态调整。`prepare_finalize/deepep_ll.py` 的 `DeepEPLLPrepareAndFinalize.prepare_async` 调 `buffer.low_latency_dispatch(a1, topk_ids, max_tokens_per_rank, num_experts, use_fp8=self.use_fp8_dispatch, round_scale=..., use_ue8m0=..., async_finish=False, return_recv_hook=True)`，返回 `(hook, receiver)` 两个可调用对象——恰好对应第六章的 send / recv 两阶段；`finalize` 调 `low_latency_combine(..., return_recv_hook=do_recv_hook)`。`use_fp8_dispatch` 由 `all2all_utils.py` 的 `maybe_make_prepare_finalize` 决定：量化配置是 FP8 且 block shape 等于 `DEEPEP_QUANT_BLOCK_SHAPE`（128）时为真，注释"We may want to use FP8 dispatch just to reduce data movement"——第二章第 1 节那一半字节数的账。`SUPPORTED_HIDDEN_SIZES = [2048, 2560, 3072, 4096, 5120, 6144, 7168, 8192]`，不在其中的 hidden 用 `maybe_roundup_layer_hidden_size` 向上取整（多传一点零）。
+**DeepEPLLAll2AllManager**。`_make_all2all_kwargs(max_num_tokens_per_dp_rank, token_hidden_size, num_ep_ranks, num_global_experts, num_local_experts)`：`num_rdma_bytes = deep_ep.Buffer.get_low_latency_rdma_size_hint(...)`，`num_qps_per_rank = num_local_experts`（README 的要求），`low_latency_mode=True`、`allow_nvlink_for_low_latency_mode=True`、`allow_mnnvl=VLLM_DEEPEP_LOW_LATENCY_USE_MNNVL`。`max_sms_used` 返回 0，注释"DeepEP LL uses RDMA so no SMs are used for communication"——这个值被 vLLM 的 DBO（dual batch overlap，`vllm/v1/worker/gpu_ubatch_wrapper.py` 的 `_create_sm_control_context`）用来把 `VLLM_DBO_COMM_SMS` 收紧到通信真正需要的 SM 数，其余交给计算（DeepGEMM 的 `set_num_sms`）；HT 后端则通过 `set_num_sms` 被动态调整。`prepare_finalize/deepep_ll.py` 的 `DeepEPLLPrepareAndFinalize.prepare_async` 调 `buffer.low_latency_dispatch(a1, topk_ids, max_tokens_per_rank, num_experts, use_fp8=self.use_fp8_dispatch, round_scale=..., use_ue8m0=..., async_finish=False, return_recv_hook=True)`，返回 `(hook, receiver)` 两个可调用对象——恰好对应第五章的 send / recv 两阶段；`finalize` 调 `low_latency_combine(..., return_recv_hook=do_recv_hook)`。`use_fp8_dispatch` 由 `all2all_utils.py` 的 `maybe_make_prepare_finalize` 决定：量化配置是 FP8 且 block shape 等于 `DEEPEP_QUANT_BLOCK_SHAPE`（128）时为真，注释"We may want to use FP8 dispatch just to reduce data movement"——第二章第 1 节那一半字节数的账。`SUPPORTED_HIDDEN_SIZES = [2048, 2560, 3072, 4096, 5120, 6144, 7168, 8192]`，不在其中的 hidden 用 `maybe_roundup_layer_hidden_size` 向上取整（多传一点零）。
 
 `all2all.py` 的 DeepEP manager 会传 `explicitly_destroy=True`，销毁时逐个 `handle.destroy()`——对应 DeepEP `Buffer` 文档里"析构函数里释放资源可能让 Python 的异常处理 hang"的提醒。
 
-### 3. EP 与 DP / TP 的组合，以及与 custom all-reduce 的分工
+### 7. vLLM 里 EP 与 DP / TP 的组合，以及与 custom all-reduce 的分工
 
 vLLM 里 MoE 的并行由三个量决定：`tensor_parallel_size`、`data_parallel_size`、`enable_expert_parallel`。EP 组是 DP × TP 的展开，专家按 `expert_placement_strategy`（`linear` / `round_robin`）放到 EP rank 上。`ParallelConfig` 的两个属性定义了组合关系：
 
@@ -776,18 +866,18 @@ def use_batched_dp_moe(self) -> bool:
 
 与《推理侧的通信》里 custom all-reduce 的分工：一层里 attention 的 TP all_reduce 走 `CudaCommunicator.all_reduce` 的后端链（custom AR / symm mem / PyNccl），MoE 的 dispatch / combine 走 `all2all_manager`；两者用的是同一个 `CudaCommunicator`（`__init__` 里 `if "tp" not in unique_name` 决定是否建 custom AR，`use_all2all` 决定是否建 all2all manager），但互不替代。TP 的 all_reduce 是几十 KB 一次、节点内、归约；EP 的 all_to_all 是几 MB、跨节点、无归约但要重排，正好是[《集合通信原语与代价模型》的「总览：三个变量、两本账、一条曲线」一节](/collective-communication-primitives-and-cost-model.html#一总览三个变量两本账一条曲线)两本账的两端。EP 跨节点、TP 不跨节点，是这两种通信各自的拓扑要求决定的。
 
-### 4. EPLB
+### 8. vLLM 的 EPLB
 
-第一章说 all_to_all 的时间由最慢的 rank 决定，专家热点直接变成通信时间。vLLM 的 `vllm/distributed/eplb/`（`enable_eplb`、`EPLBConfig`：`window_size` 默认 1000 步、`step_interval` 默认 3000 步、`num_redundant_experts`、`log_balancedness`）在运行时做专家重排：`eplb_state.py` 的 `EplbState` 维护 `global_expert_load_window`（形状 `[window_size, num_moe_layers, num_physical_experts]`），`policy/default.py` 的 `rebalance_experts`（及 `rebalance_experts_hierarchical`，参数里有 `num_nodes`——把同一组的专家尽量放在同一节点，与第二章的节点去重相配合）算出新的 physical → logical 映射，`rebalance_execute.py` 的 `rearrange_expert_weights_inplace` 在 rank 之间搬权重。对通信层它意味着两件事：dispatch 的 `topk_ids` 要经 `global_to_physical` 映射（`DeepEPLLPrepareAndFinalize._map_global_to_physical_ids`），以及热点专家有冗余副本后 `is_token_in_rank` 的分布更均匀。EPLB 的策略不在本系列范围内，只需知道它是第九章"负载不均"那一项在系统层面的解法。
+第一章说 all_to_all 的时间由最慢的 rank 决定，专家热点直接变成通信时间。vLLM 的 `vllm/distributed/eplb/`（`enable_eplb`、`EPLBConfig`：`window_size` 默认 1000 步、`step_interval` 默认 3000 步、`num_redundant_experts`、`log_balancedness`）在运行时做专家重排：`eplb_state.py` 的 `EplbState` 维护 `global_expert_load_window`（形状 `[window_size, num_moe_layers, num_physical_experts]`），`policy/default.py` 的 `rebalance_experts`（及 `rebalance_experts_hierarchical`，参数里有 `num_nodes`——把同一组的专家尽量放在同一节点，与第二章的节点去重相配合）算出新的 physical → logical 映射，`rebalance_execute.py` 的 `rearrange_expert_weights_inplace` 在 rank 之间搬权重。对通信层它意味着两件事：dispatch 的 `topk_ids` 要经 `global_to_physical` 映射（`DeepEPLLPrepareAndFinalize._map_global_to_physical_ids`），以及热点专家有冗余副本后 `is_token_in_rank` 的分布更均匀。EPLB 的策略不在本系列范围内，只需知道它是第八章"负载不均"那一项在系统层面的解法。
 
-## 九、测一测与比一比：排障与调优
+## 八、测一测与比一比：排障与调优
 
 ### 1. 专家热点如何体现为通信时间
 
 all_to_all 的完成时间是**最慢的那一对**决定的：某个 rank 收到的 token 数是平均值的 3 倍，它的接收、它的专家 GEMM、以及所有等它 combine 的 rank 都慢 3 倍。在 profiler 里这表现为 dispatch kernel 的时间方差大、不同 rank 的 kernel 时长不一致，以及 combine 之前一段空等。三种量化它的方法：
 
 - **路由统计**。Megatron 的 `moe_utils.py` 有 `track_moe_metrics` / `save_to_aux_losses_tracker`，aux loss 本身就是负载均衡项；`get_dispatch_layout` 返回的 `num_tokens_per_expert` 与 `num_tokens_per_rank` 直接给出本 step 的分布，`max / mean` 就是"最慢 rank 比平均慢多少"的估计。
-- **DeepEP 的诊断张量**。`low_latency_dispatch` 接受 `cumulative_local_expert_recv_stats`（`[num_local_experts]`，累计每个本地专家收到的 token 数，文档说"useful for online service EP load balance monitoring"）和 `dispatch_wait_recv_cost_stats`（`[num_ranks, num_ranks]`，累计等待每个来源 rank 数据到达的时钟周期，"useful for detecting and precisely localizing slow anomalies"）；`low_latency_combine` 有对应的 `combine_wait_recv_cost_stats`。第六章第 2 节看到 recv 阶段用 `clock64()` 计时并 `atomicAdd` 到这个张量——它是按来源 rank 分列的等待时间矩阵，哪一列持续偏大，那个 rank 就是慢的（专家热点、网卡降速、或者它自己在等别人）。这是[《nccl-tests、调优与排障》的「六类 hang」一节](/nccl-tests-tuning-and-debugging-hangs.html#2-六类-hang)里"各 rank 停在不同的步上"那一类问题在 MoE 里的专用工具。
+- **DeepEP 的诊断张量**。`low_latency_dispatch` 接受 `cumulative_local_expert_recv_stats`（`[num_local_experts]`，累计每个本地专家收到的 token 数，文档说"useful for online service EP load balance monitoring"）和 `dispatch_wait_recv_cost_stats`（`[num_ranks, num_ranks]`，累计等待每个来源 rank 数据到达的时钟周期，"useful for detecting and precisely localizing slow anomalies"）；`low_latency_combine` 有对应的 `combine_wait_recv_cost_stats`。第五章第 2 节看到 recv 阶段用 `clock64()` 计时并 `atomicAdd` 到这个张量——它是按来源 rank 分列的等待时间矩阵，哪一列持续偏大，那个 rank 就是慢的（专家热点、网卡降速、或者它自己在等别人）。这是[《nccl-tests、调优与排障》的「六类 hang」一节](/nccl-tests-tuning-and-debugging-hangs.html#2-六类-hang)里"各 rank 停在不同的步上"那一类问题在 MoE 里的专用工具。
 - **vLLM 的 EPLB 日志**。`log_balancedness=True` 时按 `log_balancedness_interval` 打印负载均衡度。
 
 热点的处理在通信层之外（aux loss、EPLB、冗余专家），但通信层能先判断"慢是因为不均还是因为链路"：如果 `num_tokens_per_rank` 均匀而某个 rank 仍慢，才去查它的网卡与拓扑（下一小节）。
@@ -823,7 +913,7 @@ Table: DeepEP 的配置项
   - `NVreg_EnableStreamMemOPs=1 NVreg_RegistryDwords="PeerMappingOverride=1;"`：传统 IBGDA；或装 GDRCopy + gdrdrv 走 CPU-assisted
 - **vLLM**：`--all2all-backend`、`VLLM_DEEPEP_BUFFER_SIZE_MB`、`VLLM_DEEPEP_HIGH_THROUGHPUT_FORCE_INTRA_NODE`、`VLLM_DEEPEP_LOW_LATENCY_USE_MNNVL`
 - **Megatron**：`--moe-token-dispatcher-type {allgather,alltoall,flex}`、`--moe-flex-dispatcher-backend {deepep,hybridep}`、`--moe-deepep-num-sms`、`--moe-router-dtype fp32`（DeepEP 要求 fp32 probs）
-- **NCCL**（走 `all_to_all_single` 时）：`NCCL_P2P_NET_CHUNKSIZE`（默认 128 KB）、`NCCL_P2P_LL_THRESHOLD`（默认 16 KB）、以及[《nccl-tests、调优与排障》的「调优参数：按作用层分类」一节](/nccl-tests-tuning-and-debugging-hangs.html#四调优参数按作用层分类)的 `NCCL_IB_*` / `NCCL_NET_GDR_LEVEL`
+- **NCCL**（走 `all_to_all_single` 时）：`NCCL_P2P_NET_CHUNKSIZE`（默认 128 KB）、`NCCL_P2P_LL_THRESHOLD`（默认 16 KB）、以及[《nccl-tests、调优与排障》的「调优参数：按作用层分类」一节](/nccl-tests-tuning-and-debugging-hangs.html#五调优参数按作用层分类)的 `NCCL_IB_*` / `NCCL_NET_GDR_LEVEL`
 
 [《推理侧的通信》的「看一看：KVConnector 与传输层」一节](/inference-communication-custom-all-reduce-and-kv-transfer.html#七看一看kvconnector-与传输层)提过：vLLM 的 NixlConnector 注释解释它限制 UCX 线程数是因为"每个线程通过 DevX 分配 UAR（doorbell 页），过多会耗尽网卡的 UAR 空间，导致同机的 NVSHMEM（DeepEP）初始化失败"。IBGDA 的每条 QP 也要 doorbell 页——PD 分离与 EP 同机部署时，KV 传输和 MoE 通信在网卡资源上是竞争关系，`num_qps_per_rank × 对端数` 是要算的。
 
@@ -855,7 +945,7 @@ Table: DeepEP 的配置项
 - LL recv 阶段永远等不到 count → 注意 send 阶段对每一个 (目标 rank, 专家) 都会发计数，一个 token 都没有时发的是 -1，所以"等不到"只可能是对端没执行 send 阶段、或 RDMA 未完成；查对端是否卡在 `nvshmemi_ibgda_quiet`、网卡计数器与 QP 状态
 - 两块 LL buffer 被第三个结果占用（文档："cannot hold more than 2 low-latency kernels' result tensors"）
 
-## 十、本文小结
+## 九、本文小结
 
 ### 1. 要点回顾
 
@@ -999,7 +1089,7 @@ if __name__ == "__main__":
     main()
 ```
 
-默认参数下的输出（DeepSeek-V3 形状；β_NVL 150 GB/s、β_NIC 50 GB/s、α 节点内 5 µs / 跨节点 20 µs、counts 交换加同步 30 µs——全部是模型的输入假设，不是实测；注意它们与第十章从 README 的实测时间反推出的 α_eff（dispatch 27–42 µs、combine 16–57 µs）是两个不同的量，后者已经把 kernel 内的同步与排队都算进去了）：
+默认参数下的输出（DeepSeek-V3 形状；β_NVL 150 GB/s、β_NIC 50 GB/s、α 节点内 5 µs / 跨节点 20 µs、counts 交换加同步 30 µs——全部是模型的输入假设，不是实测；注意它们与第九章从 README 的实测时间反推出的 α_eff（dispatch 27–42 µs、combine 16–57 µs）是两个不同的量，后者已经把 kernel 内的同步与排队都算进去了）：
 
 ```text title="moe_a2a_model.py 默认参数下的输出"
 $ python3 moe_a2a_model.py
@@ -1112,7 +1202,7 @@ if __name__ == "__main__":
 
 到这里，八篇文章各自给出的示例代码合起来就是 comm-probe 的全部（它们随文给出、由读者自行保存成对应文件，不是一个已发布的软件包）：`cost_model.py` 算理论值，`topo_map.py` 画拓扑并记录链路实测，`rdma_write.c` 验证 GDR 路径，`nccl_log_reader.py` 读 NCCL 的决策，`overlap_bench.py` 检查框架侧的重叠，`sweep.sh` 与 `hang_lab/` 跑 nccl-tests 曲线与 hang 剧本，`tp_ar_bench.py` 与 `kv_xfer/` 验收推理侧的两个后端，`moe_a2a_model.py` 与 `a2a_bench.py` 给 MoE 的 all_to_all 算账并测出 NCCL 路径的代价。
 
-## 十一、自测
+## 十、自测
 
 1. hidden 7168、top-8、EP 64 跨 8 节点，均匀路由下平坦 all_to_all 每 token 走网卡的份数是多少？按节点去重后呢？
 
@@ -1155,4 +1245,4 @@ if __name__ == "__main__":
    </details>
 
 [^q0]: EP = 64 跨 8 节点（每节点 8 卡），均匀路由下一个 token 的 8 个专家有 $$1 - 1/8 = 87.5\%$$ 在其他节点；平坦 all_to_all 每 token 发 $$k = 8$$ 份拷贝，其中约 7 份走网卡；DeepSeek-V3 按节点去重（先 RDMA 到目标节点的同号 GPU、再 NVLink 转发）加 4 节点 group routing 把跨节点份数压到约 3.2 份。每份 = hidden 7168 × dtype + scale：FP8 dispatch 约 59 KB / token、BF16 combine 约 115 KB / token；一层两次（dispatch、combine 互为转置），每次是一轮 $$n - 1$$ 条并发流，$$T \approx \alpha + \max(B_{NIC}/\beta_{NIC}, B_{NVL}/\beta_{NVL})$$，变长 split 再多一次 counts 交换与 host 同步。详见[第二章](#二算一算dispatch-与-combine-的账)。
-[^q1]: **NCCL 为什么不够用**：decode 每 token 的字节少、但条数多——NCCL 把 all_to_all 展开成 $$n$$ 对 send / recv 由单个 CPU proxy 线程逐条发起，EP 64 每层 dispatch + combine 的 1024 条消息要在 173 µs 内发完约 6 条 / µs，proxy 给不了；变长还要先交换 counts + D2H 同步，不可捕获进 CUDA Graph（[第三章](#三nccl-路径ncclalltoallsendrecv-与-all_to_all_single)）。**DeepEP 怎么做到**：normal 模式用 NVSHMEM 对称堆 + IBGDA——kernel 里的 warp 直接写 WQE、敲映射进 GPU 地址空间的网卡 doorbell，GPU 自己发起 RDMA，拿掉 proxy 的通知延迟与 CPU 软件路径（[第五章](#五deepepbuffer-与-normal-kernel)）；low-latency 模式预留 worst-case 接收槽位、计数随数据原子加、无 host 同步、可捕获，并把 FP8 转换做进 kernel——理论 429 µs、README 实测 487 µs，其中 3/4 是字节、40–60 µs 是 $$\alpha$$（[第六章](#六deepep-的-low-latency-kernel-与-gpu-发起的通信)）。NCCL 2.28 的 GIN 设备端 API 正在把同一能力搬进 NCCL（[第七章](#七对称内存的一般化all_to_all_vdev)）。
+[^q1]: **NCCL 为什么不够用**：decode 每 token 的字节少、但条数多——NCCL 把 all_to_all 展开成 $$n$$ 对 send / recv 由单个 CPU proxy 线程逐条发起，EP 64 每层 dispatch + combine 的 1024 条消息要在 173 µs 内发完约 6 条 / µs，proxy 给不了；变长还要先交换 counts + D2H 同步，不可捕获进 CUDA Graph（[第三章](#三nccl-路径ncclalltoallsendrecv-与-all_to_all_single)）。**DeepEP 怎么做到**：normal 模式用 NVSHMEM 对称堆 + IBGDA——kernel 里的 warp 直接写 WQE、敲映射进 GPU 地址空间的网卡 doorbell，GPU 自己发起 RDMA，拿掉 proxy 的通知延迟与 CPU 软件路径（[第四章](#四deepepbuffer-与-normal-kernel)）；low-latency 模式预留 worst-case 接收槽位、计数随数据原子加、无 host 同步、可捕获，并把 FP8 转换做进 kernel——理论 429 µs、README 实测 487 µs，其中 3/4 是字节、40–60 µs 是 $$\alpha$$（[第五章](#五deepep-的-low-latency-kernel-与-gpu-发起的通信)）。NCCL 2.28 的 GIN 设备端 API 正在把同一能力搬进 NCCL（[第六章](#六gpu-发起的通信进入通用库all_to_all_vdev-与-nccl-gin)）。

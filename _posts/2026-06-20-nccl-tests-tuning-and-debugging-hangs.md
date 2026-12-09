@@ -22,11 +22,60 @@ updated: 2026-12-09
 
 ## 一、总览：从现象到层级的排障框架
 
-### 1. 两半、三种现象、一张层级图
+本篇按三种现象组织，分成两半。**性能**这一半（第二到五章）回答「慢」，顺序是排障时动手的顺序：先用 nccl-tests 测出曲线，再拿 α-β 模型读它偏在哪里，再从日志里看 NCCL 做了什么决策，最后才动参数。**正确性**这一半（第六到八章）回答「卡」与「错」：先把 hang 分类并找出掉队者，再讲 timeout 为什么要等到那么久才暴露，最后是结果不对。第九章把两半收拢成三棵决策树。
 
-本篇分两半：**性能**这一半（第二到五章）回答"慢"——用 nccl-tests 测、用日志看决策、用参数调；**正确性**这一半（第六到八章）回答"卡"与"错"——hang 的分类与定位、timeout 的语义、数值问题。两半面对的是同样的一条路径。
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：本篇主线：性能一半按「测 → 读 → 看决策 → 调」走，正确性一半按「卡 → 为什么等这么久 → 错」走，最后合成三棵决策树
+flowchart TB
+    Q["<b>三种现象：慢、卡、结果不对</b><br/>• 慢从链路往上查<br/>• 卡和错从框架往下查"]
+    subgraph PERF["性能：回答「慢」"]
+        direction TB
+        T2["<b>nccl-tests：怎么测（第二章）</b><br/>• 编译、参数、三种启动方式<br/>• 输出的每一列与测量纪律"]
+        T3["<b>带宽曲线的读法（第三章）</b><br/>• 两个平台与拐点<br/>• α-β 预测线与三条参考线<br/>• 五种异常形状"]
+        T4["<b>日志：NCCL_DEBUG 的三层（第四章）</b><br/>• 级别、子系统、按 rank 分文件<br/>• INFO 里要找的八行、RAS"]
+        T5["<b>调优参数：按作用层分类（第五章）</b><br/>• 算法与协议、channel、缓冲、路径、网络<br/>• 该动、少动、几乎不动"]
+        T2 -->|"测出一条曲线"| T3
+        T3 -->|"偏离预测，先看 NCCL 选了什么"| T4
+        T4 -->|"知道选了什么，再改选择"| T5
+    end
+    subgraph CORR["正确性：回答「卡」与「错」"]
+        direction TB
+        T6["<b>hang 的分类与定位工具（第六章）</b><br/>• 六类 hang<br/>• py-spy、gdb、Flight Recorder、fr_trace.py"]
+        T7["<b>timeout 的语义（第七章）</b><br/>• watchdog 的时钟从哪里算起<br/>• 回答核心问题"]
+        T8["<b>正确性问题（第八章）</b><br/>• 归约顺序与算法差异<br/>• NaN、多 stream 竞争"]
+        T6 -->|"找到掉队者，再问为什么等这么久"| T7
+        T7 -->|"不卡但结果不对"| T8
+    end
+    T9["<b>决策树（第九章）</b><br/>• 慢、hang、错三棵树<br/>• 一小时排障流程"]
+    Q -->|"慢"| T2
+    Q -->|"卡、错"| T6
+    T5 --> T9
+    T8 --> T9
+    classDef ph fill:#f5f5f5,stroke:#616161;
+    classDef perf fill:#e3f2fd,stroke:#1565c0;
+    classDef corr fill:#fff8e1,stroke:#f9a825;
+    classDef tree fill:#e8f5e9,stroke:#2e7d32;
+    class Q ph;
+    class T2,T3,T4,T5 perf;
+    class T6,T7,T8 corr;
+    class T9 tree;
+```
 
-一次 `dist.all_reduce` 从 Python 到线路要穿过六层，上一层决定下一层能做什么，而三种现象进入这条路径的位置不同：
+**说明**：
+
+- **nccl-tests：怎么测**（[第二章](#二nccl-tests怎么测)）：先得有一条可信的曲线，启动方式和测量纪律决定这条曲线能不能和别人的比。
+- **带宽曲线的读法**（[第三章](#三带宽曲线的读法)）：用 α-β 模型画预测线，实测与预测的差落在平台、左端还是中段，分别指向 β、α 和决策切换点。
+- **日志**（[第四章](#四日志nccl_debug-的三层)）：曲线只说偏了，日志说 NCCL 实际选了哪种 transport、算法、协议和 channel 数。
+- **调优参数**（[第五章](#五调优参数按作用层分类)）：参数按作用层分类，和日志里的决策一一对应；多数参数是用来做对照实验的，不是长期配置。
+- **hang 的分类与定位工具**（[第六章](#六hang-的分类与定位工具)）：hang 是集合通信的默认失败模式，先按「各 rank 最后一次操作是否一致」分类，再用工具找掉队者。
+- **timeout 的语义**（[第七章](#七timeout-的语义)）：解释为什么所有 rank 都要等到 watchdog 超时才报错，并回答核心问题。
+- **正确性问题**（[第八章](#八正确性问题)）：不卡但结果不对，原因在归约顺序、算法差异、NaN 和 stream 竞争。
+- **决策树**（[第九章](#九决策树)）：把前面各章的检查项按三种现象排成三棵树。
+
+### 1. 一张层级图：三种现象各从哪一头查
+
+两半面对的是同一条路径。一次 `dist.all_reduce` 从 Python 到线路要穿过六层，上一层决定下一层能做什么，而三种现象进入这条路径的位置不同：
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 340}}}%%
@@ -34,7 +83,7 @@ updated: 2026-12-09
 flowchart TB
     SYM{"现象：慢 · 卡 · 结果不对"}
     FW["<b>框架：c10d</b><br/>• 建好 WorkNCCL 就返回，CPU 不等 GPU<br/>• watchdog 是整条路径上唯一的计时器（第七章）"]
-    DEC["<b>NCCL 决策层</b><br/>按消息大小在算法、协议、channel 数里挑一组（第四章）"]
+    DEC["<b>NCCL 决策层</b><br/>按消息大小在算法、协议、channel 数里挑一组（第五章）"]
     TR["<b>NCCL transport</b><br/>节点内 P2P 还是 SHM，跨机 GDR 开没开（第四、五章）"]
     LINK["<b>链路（第二、三章）</b><br/>NVLink · PCIe · IB / RoCE，α 与 β 在这里定下"]
     KER["<b>对端的 NCCL kernel</b><br/>在 device flag 上自旋等数据，自己没有任何超时（第六章）"]
@@ -49,8 +98,8 @@ flowchart TB
 
 - **现象**：慢、卡、结果不对三种，决定从哪一头开始查——慢从下往上先问链路能给多少，卡从上往下先问是不是调用不一致，错只出现在框架层与数值层（[第九章](#九决策树)把三种现象各展开成一棵树）。
 - **框架：c10d**：`dist.all_reduce` 把 `WorkNCCL` 放进队列就返回，Python 线程继续往下跑；整条路径上唯一在计时的是 watchdog 线程上这个 work 的 `opTimeout_`，默认 10 分钟（[第七章](#七timeout-的语义)）。
-- **NCCL 决策层**：同一个原语、不同的消息大小会选不同的算法与协议，所以 busbw 曲线中段的台阶是决策的台阶，不是硬件的台阶；`NCCL_ALGO` / `NCCL_PROTO` 的作用是把候选项删掉，用来对照而不是调优（[第四章第 2 小节](#2-算法与协议nccl_algonccl_proto)）。
-- **NCCL transport**：节点内走 P2P 还是 SHM、跨机有没有 GDRDMA，是大消息平台高低的第一位原因，一份 INFO 日志里的两行就能看出来（[第五章第 4 小节](#4-一份-info-日志里要找的八行)）。
+- **NCCL 决策层**：同一个原语、不同的消息大小会选不同的算法与协议，所以 busbw 曲线中段的台阶是决策的台阶，不是硬件的台阶；`NCCL_ALGO` / `NCCL_PROTO` 的作用是把候选项删掉，用来对照而不是调优（[第五章第 2 小节](#2-算法与协议nccl_algonccl_proto)）。
+- **NCCL transport**：节点内走 P2P 还是 SHM、跨机有没有 GDRDMA，是大消息平台高低的第一位原因，一份 INFO 日志里的两行就能看出来（[第四章第 4 小节](#4-一份-info-日志里要找的八行)）。
 - **链路**：α 与 β 的上限在这一层，nccl-tests 的曲线只是把这两个数字量出来；平台低于参考线先怀疑这里（[第三章](#三带宽曲线的读法)）。
 - **对端的 NCCL kernel**：它只会自旋，不报错、也没有心跳——这是 hang 成为集合通信默认失败模式的全部原因（[第六章第 1 小节](#1-为什么-hang-是集合通信的默认失败模式)）。
 
@@ -102,8 +151,8 @@ Table: 排障时手里的几样东西：谁创建、活在哪、活多久、谁�
 |---|---|---|
 | 二 | nccl-tests：怎么测 | 编译与二进制<br/>参数<br/>三种启动方式<br/>输出每一列的含义<br/>测量纪律 |
 | 三 | 带宽曲线的读法 | 两个平台与拐点<br/>用 α-β 模型预测拐点<br/>三条参考线<br/>五种异常形状 |
-| 四 | 调优参数：按作用层分类 | 参数如何被读取<br/>算法与协议<br/>并行度<br/>缓冲<br/>路径<br/>网络<br/>Socket<br/>特殊功能<br/>该动 / 少动 / 不动 |
-| 五 | 日志：`NCCL_DEBUG` 的三层 | 级别<br/>子系统<br/>按 rank 分文件<br/>一份 INFO 日志里要找的八行<br/>RAS |
+| 四 | 日志：`NCCL_DEBUG` 的三层 | 级别<br/>子系统<br/>按 rank 分文件<br/>一份 INFO 日志里要找的八行<br/>RAS |
+| 五 | 调优参数：按作用层分类 | 参数如何被读取<br/>算法与协议<br/>并行度<br/>缓冲<br/>路径<br/>网络<br/>Socket<br/>特殊功能<br/>该动 / 少动 / 不动 |
 | 六 | hang 的分类与定位工具 | 六类 hang<br/>py-spy / gdb / cuda-gdb<br/>Flight Recorder 记录什么、怎么 dump<br/>`fr_trace.py` 怎么对齐 |
 | 七 | timeout 的语义 | `init_process_group(timeout=)` 约束什么<br/>watchdog 的时钟<br/>为什么 checkpoint 卡住会变成 NCCL timeout<br/>回答核心问题 |
 | 八 | 正确性问题 | 浮点归约顺序<br/>算法差异<br/>NaN 与 `TORCH_NCCL_NAN_CHECK`<br/>多 communicator、多 stream 的竞争 |
@@ -376,116 +425,9 @@ $$
 
 Table: 常见异常形状、原因与先查什么
 
-## 四、调优参数：按作用层分类
+## 四、日志：NCCL_DEBUG 的三层
 
-### 1. 参数怎么被读取
-
-NCCL 的环境变量绝大多数经 `NCCL_PARAM` 宏定义（`src/include/param.h`）：
-
-```cpp title="param.h：NCCL_PARAM 宏"
-// src/include/param.h（2.28.9）
-#define NCCL_PARAM(name, env, deftVal) \
-  int64_t ncclParam##name() { \
-    constexpr int64_t uninitialized = INT64_MIN; \
-    static int64_t cache = uninitialized; \
-    if (__builtin_expect(__atomic_load_n(&cache, __ATOMIC_RELAXED) == uninitialized, false)) { \
-      ncclLoadParam("NCCL_" env, deftVal, uninitialized, &cache); \
-    } \
-    return cache; \
-  }
-```
-
-这个宏带来三个后果：
-
-**1、值是整数，而且只读一次。** 解析用 `strtoll`（支持 `0x` 前缀），结果缓存在函数内的静态变量里。所以进程启动之后再改环境变量无效，同一进程内的两个 communicator 也不可能用不同的 `NCCL_BUFFSIZE`——要换参数只能重启进程。
-
-**2、生效的参数会在日志里自报。** `ncclLoadParam`（`src/misc/param.cc`）在 `NCCL_DEBUG=INFO` 且子系统含 `ENV` 时打印 `"%s set by environment to %lld."`，所以日志开头那一串 "set by environment" 就是本次生效的全部整数参数，排障时先核对这一段：没出现在这里的参数一律是代码默认值。
-
-**3、环境变量之外还有配置文件，优先级是固定的。** 读取经过 `ncclGetEnv`，它先调用 `initEnv`（同文件，用 `std::call_once` 保证只做一次）把 `NCCL_CONF_FILE` 指定的文件（未设时依次读 `~/.nccl.conf`、`/etc/nccl.conf`）里的 `KEY=VALUE` 用 `setenv(..., 0)` 注入——**不覆盖**已有环境变量，所以优先级是 环境变量 > `NCCL_CONF_FILE` > `~/.nccl.conf` > `/etc/nccl.conf` > 代码默认值。2.28 还多了一层 `NCCL_ENV_PLUGIN`（`src/plugin/env.cc`），允许外部插件接管所有环境变量的读取，集群可以用它做统一配置下发。
-
-字符串类参数不走 `NCCL_PARAM`，而是各自 `ncclGetEnv`：`NCCL_ALGO`、`NCCL_PROTO`（`src/graph/tuning.cc`）、`NCCL_IB_HCA`（`src/transport/net_ib.cc`）、`NCCL_SOCKET_IFNAME`（`src/misc/socket.cc`）、`NCCL_NET`、`NCCL_TOPO_DUMP_FILE`（`src/init.cc`）、`NCCL_GRAPH_DUMP_FILE`（`src/graph/search.cc`）、`NCCL_TOPO_FILE`（`src/graph/topo.cc`）。`NCCL_P2P_LEVEL`、`NCCL_P2P_DISABLE`、`NCCL_NET_GDR_LEVEL` 三个走 `src/graph/paths.cc` 的 `ncclGetLevel`，既接受 `LOC/NVL/PIX/PXB/PHB/SYS` 这类路径类型名，也兼容旧式数字。
-
-### 2. 算法与协议：`NCCL_ALGO`、`NCCL_PROTO`
-
-2.28.9 的算法名（`src/init.cc` 的 `ncclAlgoStr`）：`Tree`、`Ring`、`CollNetDirect`、`CollNetChain`、`NVLS`、`NVLSTree`、`PAT`；协议名（`ncclProtoStr`）：`LL`、`LL128`、`Simple`。`src/graph/tuning.cc` 的 `parseList` 支持按原语指定与 `^` 排除：
-
-- **NCCL_ALGO=Ring**：所有原语只用 Ring
-- **NCCL_ALGO="ring;allreduce:tree"**：默认 Ring，all_reduce 用 Tree（分号分隔按原语覆盖）
-- **NCCL_PROTO=^LL128**：禁用 LL128（排查 LL128 在某些 PCIe 拓扑上的正确性问题时用）
-- **NCCL_PROTO="LL,Simple;allreduce:^LL"**：全局 LL+Simple，但 all_reduce 不用 LL
-
-作用层是[《NCCL 架构：拓扑探测、channel、算法与协议》的「调优模型：NCCL 如何估算时间」一节](/nccl-architecture-topology-channels-algorithms-and-protocols.html#八调优模型nccl-如何估算时间)讲的 tuning 决策：NCCL 对每个（原语、算法、协议）组合估算时间，取最小者；设置这两个变量是把某些组合从候选集里删掉。**它们是排障工具，不是调优工具**：怀疑 Tree 在某个消息大小上选错了，用 `NCCL_ALGO=Ring` 跑一遍对照就能确认；确认之后正确的动作是把结论反馈到 tuner plugin（`NCCL_TUNER_PLUGIN`）或升级 NCCL，而不是在生产环境固定一个算法——固定算法会让另一段消息大小变差。
-
-### 3. 并行度：`NCCL_MIN_NCHANNELS`、`NCCL_MAX_NCHANNELS`、`NCCL_NTHREADS`
-
-`NCCL_MIN_NCHANNELS`、`NCCL_MAX_NCHANNELS`（`src/graph/connect.cc`）限定 channel 数的范围，上限是 `MAXCHANNELS` = 64（`src/include/device.h`）。每个 channel 是一个独立的 ring/tree 加一组 CUDA block 加自己的 buffer；channel 多，带宽高（更多 SM、更多并发的 NIC QP），但小消息延迟略增、占用的 SM 更多、与计算 kernel 的争抢更明显。[《PyTorch 的通信栈》的「async_op=True 与计算通信重叠」一节](/pytorch-communication-stack-processgroupnccl-and-streams.html#六async_optrue-与计算通信重叠)讨论重叠时讲过：训练里通信 kernel 多占一个 SM 就少一个 SM 给 GEMM。
-
-`NCCL_NTHREADS`（`src/graph/tuning.cc`）是每个 channel 的 CUDA block 线程数，Simple 协议默认 512（`NCCL_SIMPLE_MAX_NTHREADS`），PCIe 带宽受限的拓扑上默认降为 256；LL128 上限 640。它必须是 32 的倍数且在 64～640 之间，几乎没有理由手动设。
-
-这三者是"两种账"冲突最直接的例子：带宽的账要 channel 多，延迟的账和计算重叠的账要 channel 少。nccl-tests 的大消息平台上不去时可以试 `NCCL_MAX_NCHANNELS=32` 看看是否有提升，有则说明拓扑探测给的默认 channel 数偏保守；但在训练里应该用 profiler 验证通信与计算的重叠没有变差再决定。
-
-### 4. 缓冲：`NCCL_BUFFSIZE`
-
-`NCCL_BUFFSIZE`（`src/init.cc`）是每个 channel 每个方向的 Simple 协议 buffer，默认 `DEFAULT_BUFFSIZE` = 4 MiB，分成 `NCCL_STEPS` 个 slot 做流水。它决定了跨机传输的每一步在途字节数：跨机 α ≈ 10 µs、β = 50 GB/s 时，一个 4 MiB 的 buffer 分 8 步、每步 512 KB，在途数据 512 KB / 50 GB/s ≈ 10 µs，刚好覆盖一步的延迟。长距离（跨机房、高延迟 RoCE）链路上带宽平台上不去、且 `ib_write_bw` 正常，可以试 8 MiB 或 16 MiB；节点内 NVLink 上改它几乎没有效果。`NCCL_LL_BUFFSIZE`、`NCCL_LL128_BUFFSIZE` 同理但更少需要动。
-
-### 5. 路径选择：`NCCL_P2P_LEVEL`、`NCCL_P2P_DISABLE`、`NCCL_SHM_DISABLE`、`NCCL_NET_GDR_LEVEL`
-
-这组变量作用在[《NCCL 架构：拓扑探测、channel、算法与协议》的「transport 与 channel」一节](/nccl-architecture-topology-channels-algorithms-and-protocols.html#六transport-与-channel)讲的 transport 选择上，取值是[《硬件互联：PCIe、NVLink、NVSwitch 与网络拓扑》的「读拓扑：nvidia-smi topo -m」一节](/hardware-interconnect-pcie-nvlink-and-topology.html#五读拓扑nvidia-smi-topo--mlspci--tv-与-topo--mp)里那套路径类型（`src/graph/topo.cc` 的 `topoPathTypeStr`：`LOC NVL NVB C2C PIX PXB P2C PXN PHB SYS NET DIS`）：
-
-- `NCCL_P2P_LEVEL`：两张 GPU 距离不超过这个级别才用 CUDA P2P（NVLink 或 PCIe 直通），否则走 SHM。默认 `PXB`（`src/graph/paths.cc` 的 `p2pLevel = PATH_PXB`），即同一 PCIe switch 下允许，跨 CPU（PHB、SYS）不允许——因为跨 CPU 的 P2P 在很多平台上比经 host 内存中转还慢。`NCCL_P2P_DISABLE=1` 等价于 `NCCL_P2P_LEVEL=LOC`。
-- `NCCL_SHM_DISABLE=1`（`src/transport/shm.cc`）禁用共享内存传输，两张不能 P2P 的 GPU 会被迫走网络（哪怕在同一台机器上）。只在怀疑 SHM 路径有 bug 时用。
-- `/dev/shm` 不只给 SHM transport 用：只要有需要 proxy 推进的连接（跨机的 NET 连接都是），每个进程的 proxy 线程就把待处理操作的池建在 `/dev/shm/nccl-XXXXXX` 里（`src/proxy.cc` 的 `proxyProgressInit`），这个池按上限静态分配 `MAX_OPS_PER_PEER × NCCL_MAX_LOCAL_RANKS` = 2048 × 72 个 `ncclProxyOp`。不用 cuMem 时，SHM transport 的缓冲也在这里。Docker 默认只给容器 64 MB 的 `/dev/shm`，`fallocate` 扩不上去，NCCL 初始化失败，日志是 `failed to extend /dev/shm/nccl-… to … bytes`（`src/misc/shmutils.cc`）。所以设 `NCCL_SHM_DISABLE=1` 绕不过去，要给容器 `--shm-size=1g`（NCCL 文档的推荐值）或 `--ipc=host`。
-- `NCCL_NET_GDR_LEVEL`：GPU 与网卡距离不超过这个级别才启用 GPUDirect RDMA，默认也是 `PXB`（`netGdrLevel = PATH_PXB`）。GPU 和网卡跨了 CPU 时默认关 GDR，日志里出现 `GPU Direct RDMA Disabled for GPU x / HCA y (distance N > M)`，数据经 host 内存中转，跨机 busbw 掉到 PCIe/内存拷贝的水平。**正确的修法是让 GPU 用对的网卡**（拓扑亲和、`NCCL_IB_HCA`），而不是把 level 放宽到 `SYS`——放宽后 GDR 跨 CPU 通常比不开还慢。
-
-### 6. 网络：`NCCL_IB_HCA`、`NCCL_IB_GID_INDEX`、`NCCL_IB_TC`、`NCCL_IB_QPS_PER_CONNECTION`、`NCCL_IB_SPLIT_DATA_ON_QPS`
-
-全部在 `src/transport/net_ib.cc`：
-
-- `NCCL_IB_HCA`：限定 NCCL 使用的 IB 设备与端口，逗号分隔，`mlx5_0:1` 形式指定端口；前缀 `^` 排除、`=` 精确匹配（否则是前缀匹配，`mlx5_1` 会同时匹配 `mlx5_1` 和 `mlx5_10`）。生产环境**应当显式设置**：不设时 NCCL 会枚举所有 `ibv_get_device_list` 返回的设备，包括存储网、管理网上的 RoCE 网卡，出现 `Attempted to merge incompatible devices … Try selecting NICs of only one link type using NCCL_IB_HCA` 的告警或直接把流量分到慢网卡上。
-- `NCCL_IB_GID_INDEX`：RoCE v2 必须指定正确的 GID index（对应 RoCE v2 + IPv4 的那一项，`show_gids` 可查）；IB 上不需要。设错的症状是 QP 建立失败或跨机完全不通。2.28 里默认 -1 表示自动选择，多数 rdma-core 版本能选对，但混合 v1/v2 的环境仍需手动。
-- `NCCL_IB_TC`：Traffic Class，RoCE 上用于把 NCCL 流量映射到配置了 PFC/ECN 的优先级队列（常见值 106 对应 DSCP 26），必须与交换机配置一致；IB 上一般不用。`NCCL_IB_SL` 是 IB 上的对应物。
-- `NCCL_IB_QPS_PER_CONNECTION`（默认 1）：每个连接开几条 QP。多条 QP 在有多路径（ECMP）的以太网 fabric 上可以把一条流打散到多条链路，缓解哈希冲突；`NCCL_IB_SPLIT_DATA_ON_QPS`（默认 0）决定是把每个消息切开分到各 QP（1）还是各消息轮转（0）。IB fabric 有自适应路由时不需要；RoCE 上遇到多机带宽不稳、且交换机侧看到链路利用不均时试 2 或 4。
-- 同文件里还有 `NCCL_IB_TIMEOUT`（默认 20）、`NCCL_IB_RETRY_CNT`（默认 7）、`NCCL_IB_AR_THRESHOLD`、`NCCL_IB_PCI_RELAXED_ORDERING`、`NCCL_IB_ROCE_VERSION_NUM`、`NCCL_IB_MERGE_NICS`；除 timeout 在大规模 RoCE 上偶尔需要调大之外，其余按默认。
-
-### 7. Socket 与 bootstrap：`NCCL_SOCKET_IFNAME`、`NCCL_SOCKET_NTHREADS`、`NCCL_NSOCKS_PERTHREAD`
-
-`NCCL_SOCKET_IFNAME`（`src/misc/socket.cc` 的 `ncclFindInterfaces`）指定 bootstrap（交换 `ncclUniqueId` 之后建立 out-of-band 连接）以及 Socket transport 用的网口，支持前缀匹配与 `^` 排除。设错的典型症状是初始化 hang 在 bootstrap 阶段（`NCCL_DEBUG=INFO` 停在 `Bootstrap: Using <ifname>` 之后不动）或者选中了 docker0 之类不可路由的接口。它**不影响** IB 数据路径的选择——那是 `NCCL_IB_HCA` 的事。
-
-`NCCL_SOCKET_NTHREADS`、`NCCL_NSOCKS_PERTHREAD`（`src/transport/net_socket.cc`）只在数据走 Socket transport 时有意义：多线程多 socket 才能把 TCP 推到接近线速。如果你在 IB/RoCE 集群上发现自己需要调它们，说明数据根本没走 RDMA，先回去看 "Using network" 那一行。
-
-### 8. 特殊功能：`NCCL_CROSS_NIC`、`NCCL_NVLS_ENABLE`、`NCCL_COLLNET_ENABLE`
-
-- `NCCL_CROSS_NIC`（`src/graph/search.cc`，默认 2）：ring 跨机时是否允许从一张网卡出、另一张网卡进。0 强制同网卡（rail-optimized 网络，即每张网卡接到独立的 leaf 交换机时应设 0）；1 允许；2 让 NCCL 按拓扑决定。设错在 rail 网络上会让流量跨 spine，多机 busbw 下降且不稳定。
-- `NCCL_NVLS_ENABLE`（`src/transport/nvls.cc`，默认 2 = 自动）：Hopper 及之后 + NVSwitch 上启用 NVLink SHARP（多播归约）。如果[第三章第 3 小节](#3-三条参考线)的参考线上看到 H100 单机平台明显低于 370 GB/s（370 大致是 Ring 与 NVLS 的分界：超过它基本就能确定 NVLS 在工作），日志里又没有 `NVLS multicast support is available`，检查驱动版本与 Fabric Manager。
-- `NCCL_COLLNET_ENABLE`（`src/init.cc`）：启用 SHARP（IB 交换机内归约）之类的 CollNet 插件，需要网络侧支持与 `NCCL_NET_PLUGIN`；一般集群不具备，保持默认。
-
-### 9. 该动、少动、几乎不动
-
-| 类别 | 参数 | 理由 |
-|---|---|---|
-| 生产环境应显式设置的 | `NCCL_IB_HCA` | 不设会枚举所有 RDMA 设备，混入慢网卡 |
-| ^^ | `NCCL_SOCKET_IFNAME` | bootstrap 选错网口是初始化 hang 的第一原因 |
-| ^^ | `NCCL_IB_GID_INDEX`（RoCE v2） | 自动选择不总是对 |
-| ^^ | `NCCL_IB_TC` / `NCCL_IB_SL`（RoCE 有 PFC/ECN 时） | 流量必须落在配了无损的队列里 |
-| ^^ | `NCCL_DEBUG=WARN`（生产）/ `INFO`（排障） | 见第五章 |
-| ^^ | `NCCL_DEBUG_FILE`（多机排障时） | 不然 64 个进程的日志混在一起 |
-| 排障时用来对照的（跑完就撤） | `NCCL_ALGO` / `NCCL_PROTO` | 确认某个算法/协议是否是问题源；确认后不要留在生产配置里 |
-| ^^ | `NCCL_P2P_DISABLE` / `NCCL_SHM_DISABLE` / `NCCL_P2P_LEVEL` | 确认路径选择是否是问题源 |
-| ^^ | `NCCL_NET_GDR_LEVEL` | 确认 GDR 是否是问题源；修法是改亲和不是放宽 level |
-| ^^ | `NCCL_MIN/MAX_NCHANNELS` | 确认 channel 数是否偏保守；训练里要验证重叠 |
-| ^^ | `NCCL_CROSS_NIC` | rail 网络上试 0 |
-| ^^ | `NCCL_IB_QPS_PER_CONNECTION` | RoCE ECMP 不均时试 2/4 |
-| 几乎永远不该动 | `NCCL_NTHREADS` / `NCCL_LL128_NTHREADS` | 默认值是按拓扑算的 |
-| ^^ | `NCCL_BUFFSIZE` / `NCCL_LL_BUFFSIZE` | 只有高延迟长链路才需要 |
-| ^^ | `NCCL_IB_TIMEOUT` / `NCCL_IB_RETRY_CNT` | 调大只是把"报错"变成"更久的 hang" |
-| ^^ | `NCCL_NVLS_ENABLE` / `NCCL_COLLNET_ENABLE` | 让 NCCL 自动判断；设 0 只用于验证它是不是 bug 源 |
-| ^^ | `NCCL_TOPO_FILE` | 手写拓扑文件只用于虚拟机里探测不到拓扑的情形 |
-
-Table: 参数分类：该动、少动、几乎不动
-
-一条总原则：**每个改动都要用 nccl-tests 的前后两条曲线证明**，并且要看整条曲线而不是一个点。把 `NCCL_ALGO=Ring` 写进生产配置的团队，通常是三年前在某台机器上的某个消息大小上看到过 5% 的提升。
-
-## 五、日志：NCCL_DEBUG 的三层
+曲线偏离预测时，先要知道 NCCL 实际做了什么决策：走了哪种 transport、选了哪个算法和协议、开了几个 channel。这些都写在 `NCCL_DEBUG` 的日志里。看清决策之后，才知道下一章的参数该动哪一个。
 
 ### 1. 级别
 
@@ -577,7 +519,118 @@ Communicators
 ...
 ```
 
-`src/ras/client_support.cc` 为每个 communicator 汇总各 rank 的 `collOpCounts`（按原语类型计数的集合通信次数）并比较，不一致时标记 `MISMATCH`，有 rank 没响应时标记 `INCOMPLETE`，并把与多数不同的少数 rank 作为 outlier 列出。这与下一章的 Flight Recorder 在原理上相同——**比较各 rank 的操作计数找掉队者**——但它不依赖 PyTorch，对 nccl-tests、vLLM 的 PyNccl、自写的 NCCL 程序都有效，而且是实时查询而不是 timeout 后 dump。它给不出 Python 栈和 tensor 形状，所以在 PyTorch 训练里两者是互补的。
+`src/ras/client_support.cc` 为每个 communicator 汇总各 rank 的 `collOpCounts`（按原语类型计数的集合通信次数）并比较，不一致时标记 `MISMATCH`，有 rank 没响应时标记 `INCOMPLETE`，并把与多数不同的少数 rank 作为 outlier 列出。这与第六章的 Flight Recorder 在原理上相同——**比较各 rank 的操作计数找掉队者**——但它不依赖 PyTorch，对 nccl-tests、vLLM 的 PyNccl、自写的 NCCL 程序都有效，而且是实时查询而不是 timeout 后 dump。它给不出 Python 栈和 tensor 形状，所以在 PyTorch 训练里两者是互补的。
+
+## 五、调优参数：按作用层分类
+
+上一章的日志告诉我们 NCCL 选了什么；本章的参数用来改这些选择。参数按它作用的层分类，和日志里的决策一一对应：算法与协议、channel 数、transport 与路径、网络。
+
+### 1. 参数怎么被读取
+
+NCCL 的环境变量绝大多数经 `NCCL_PARAM` 宏定义（`src/include/param.h`）：
+
+```cpp title="param.h：NCCL_PARAM 宏"
+// src/include/param.h（2.28.9）
+#define NCCL_PARAM(name, env, deftVal) \
+  int64_t ncclParam##name() { \
+    constexpr int64_t uninitialized = INT64_MIN; \
+    static int64_t cache = uninitialized; \
+    if (__builtin_expect(__atomic_load_n(&cache, __ATOMIC_RELAXED) == uninitialized, false)) { \
+      ncclLoadParam("NCCL_" env, deftVal, uninitialized, &cache); \
+    } \
+    return cache; \
+  }
+```
+
+这个宏带来三个后果：
+
+**1、值是整数，而且只读一次。** 解析用 `strtoll`（支持 `0x` 前缀），结果缓存在函数内的静态变量里。所以进程启动之后再改环境变量无效，同一进程内的两个 communicator 也不可能用不同的 `NCCL_BUFFSIZE`——要换参数只能重启进程。
+
+**2、生效的参数会在日志里自报。** `ncclLoadParam`（`src/misc/param.cc`）在 `NCCL_DEBUG=INFO` 且子系统含 `ENV` 时打印 `"%s set by environment to %lld."`，所以日志开头那一串 "set by environment" 就是本次生效的全部整数参数，排障时先核对这一段：没出现在这里的参数一律是代码默认值。
+
+**3、环境变量之外还有配置文件，优先级是固定的。** 读取经过 `ncclGetEnv`，它先调用 `initEnv`（同文件，用 `std::call_once` 保证只做一次）把 `NCCL_CONF_FILE` 指定的文件（未设时依次读 `~/.nccl.conf`、`/etc/nccl.conf`）里的 `KEY=VALUE` 用 `setenv(..., 0)` 注入——**不覆盖**已有环境变量，所以优先级是 环境变量 > `NCCL_CONF_FILE` > `~/.nccl.conf` > `/etc/nccl.conf` > 代码默认值。2.28 还多了一层 `NCCL_ENV_PLUGIN`（`src/plugin/env.cc`），允许外部插件接管所有环境变量的读取，集群可以用它做统一配置下发。
+
+字符串类参数不走 `NCCL_PARAM`，而是各自 `ncclGetEnv`：`NCCL_ALGO`、`NCCL_PROTO`（`src/graph/tuning.cc`）、`NCCL_IB_HCA`（`src/transport/net_ib.cc`）、`NCCL_SOCKET_IFNAME`（`src/misc/socket.cc`）、`NCCL_NET`、`NCCL_TOPO_DUMP_FILE`（`src/init.cc`）、`NCCL_GRAPH_DUMP_FILE`（`src/graph/search.cc`）、`NCCL_TOPO_FILE`（`src/graph/topo.cc`）。`NCCL_P2P_LEVEL`、`NCCL_P2P_DISABLE`、`NCCL_NET_GDR_LEVEL` 三个走 `src/graph/paths.cc` 的 `ncclGetLevel`，既接受 `LOC/NVL/PIX/PXB/PHB/SYS` 这类路径类型名，也兼容旧式数字。
+
+### 2. 算法与协议：`NCCL_ALGO`、`NCCL_PROTO`
+
+2.28.9 的算法名（`src/init.cc` 的 `ncclAlgoStr`）：`Tree`、`Ring`、`CollNetDirect`、`CollNetChain`、`NVLS`、`NVLSTree`、`PAT`；协议名（`ncclProtoStr`）：`LL`、`LL128`、`Simple`。`src/graph/tuning.cc` 的 `parseList` 支持按原语指定与 `^` 排除：
+
+- **NCCL_ALGO=Ring**：所有原语只用 Ring
+- **NCCL_ALGO="ring;allreduce:tree"**：默认 Ring，all_reduce 用 Tree（分号分隔按原语覆盖）
+- **NCCL_PROTO=^LL128**：禁用 LL128（排查 LL128 在某些 PCIe 拓扑上的正确性问题时用）
+- **NCCL_PROTO="LL,Simple;allreduce:^LL"**：全局 LL+Simple，但 all_reduce 不用 LL
+
+作用层是[《NCCL 架构：拓扑探测、channel、算法与协议》的「调优模型：NCCL 如何估算时间」一节](/nccl-architecture-topology-channels-algorithms-and-protocols.html#八调优模型nccl-如何估算时间)讲的 tuning 决策：NCCL 对每个（原语、算法、协议）组合估算时间，取最小者；设置这两个变量是把某些组合从候选集里删掉。**它们是排障工具，不是调优工具**：怀疑 Tree 在某个消息大小上选错了，用 `NCCL_ALGO=Ring` 跑一遍对照就能确认；确认之后正确的动作是把结论反馈到 tuner plugin（`NCCL_TUNER_PLUGIN`）或升级 NCCL，而不是在生产环境固定一个算法——固定算法会让另一段消息大小变差。
+
+### 3. 并行度：`NCCL_MIN_NCHANNELS`、`NCCL_MAX_NCHANNELS`、`NCCL_NTHREADS`
+
+`NCCL_MIN_NCHANNELS`、`NCCL_MAX_NCHANNELS`（`src/graph/connect.cc`）限定 channel 数的范围，上限是 `MAXCHANNELS` = 64（`src/include/device.h`）。每个 channel 是一个独立的 ring/tree 加一组 CUDA block 加自己的 buffer；channel 多，带宽高（更多 SM、更多并发的 NIC QP），但小消息延迟略增、占用的 SM 更多、与计算 kernel 的争抢更明显。[《PyTorch 的通信栈》的「async_op=True 与计算通信重叠」一节](/pytorch-communication-stack-processgroupnccl-and-streams.html#六async_optrue-与计算通信重叠)讨论重叠时讲过：训练里通信 kernel 多占一个 SM 就少一个 SM 给 GEMM。
+
+`NCCL_NTHREADS`（`src/graph/tuning.cc`）是每个 channel 的 CUDA block 线程数，Simple 协议默认 512（`NCCL_SIMPLE_MAX_NTHREADS`），PCIe 带宽受限的拓扑上默认降为 256；LL128 上限 640。它必须是 32 的倍数且在 64～640 之间，几乎没有理由手动设。
+
+这三者是"两种账"冲突最直接的例子：带宽的账要 channel 多，延迟的账和计算重叠的账要 channel 少。nccl-tests 的大消息平台上不去时可以试 `NCCL_MAX_NCHANNELS=32` 看看是否有提升，有则说明拓扑探测给的默认 channel 数偏保守；但在训练里应该用 profiler 验证通信与计算的重叠没有变差再决定。
+
+### 4. 缓冲：`NCCL_BUFFSIZE`
+
+`NCCL_BUFFSIZE`（`src/init.cc`）是每个 channel 每个方向的 Simple 协议 buffer，默认 `DEFAULT_BUFFSIZE` = 4 MiB，分成 `NCCL_STEPS` 个 slot 做流水。它决定了跨机传输的每一步在途字节数：跨机 α ≈ 10 µs、β = 50 GB/s 时，一个 4 MiB 的 buffer 分 8 步、每步 512 KB，在途数据 512 KB / 50 GB/s ≈ 10 µs，刚好覆盖一步的延迟。长距离（跨机房、高延迟 RoCE）链路上带宽平台上不去、且 `ib_write_bw` 正常，可以试 8 MiB 或 16 MiB；节点内 NVLink 上改它几乎没有效果。`NCCL_LL_BUFFSIZE`、`NCCL_LL128_BUFFSIZE` 同理但更少需要动。
+
+### 5. 路径选择：`NCCL_P2P_LEVEL`、`NCCL_P2P_DISABLE`、`NCCL_SHM_DISABLE`、`NCCL_NET_GDR_LEVEL`
+
+这组变量作用在[《NCCL 架构：拓扑探测、channel、算法与协议》的「transport 与 channel」一节](/nccl-architecture-topology-channels-algorithms-and-protocols.html#六transport-与-channel)讲的 transport 选择上，取值是[《硬件互联：PCIe、NVLink、NVSwitch 与网络拓扑》的「读拓扑：nvidia-smi topo -m」一节](/hardware-interconnect-pcie-nvlink-and-topology.html#五读拓扑nvidia-smi-topo--mlspci--tv-与-topo--mp)里那套路径类型（`src/graph/topo.cc` 的 `topoPathTypeStr`：`LOC NVL NVB C2C PIX PXB P2C PXN PHB SYS NET DIS`）：
+
+- `NCCL_P2P_LEVEL`：两张 GPU 距离不超过这个级别才用 CUDA P2P（NVLink 或 PCIe 直通），否则走 SHM。默认 `PXB`（`src/graph/paths.cc` 的 `p2pLevel = PATH_PXB`），即同一 PCIe switch 下允许，跨 CPU（PHB、SYS）不允许——因为跨 CPU 的 P2P 在很多平台上比经 host 内存中转还慢。`NCCL_P2P_DISABLE=1` 等价于 `NCCL_P2P_LEVEL=LOC`。
+- `NCCL_SHM_DISABLE=1`（`src/transport/shm.cc`）禁用共享内存传输，两张不能 P2P 的 GPU 会被迫走网络（哪怕在同一台机器上）。只在怀疑 SHM 路径有 bug 时用。
+- `/dev/shm` 不只给 SHM transport 用：只要有需要 proxy 推进的连接（跨机的 NET 连接都是），每个进程的 proxy 线程就把待处理操作的池建在 `/dev/shm/nccl-XXXXXX` 里（`src/proxy.cc` 的 `proxyProgressInit`），这个池按上限静态分配 `MAX_OPS_PER_PEER × NCCL_MAX_LOCAL_RANKS` = 2048 × 72 个 `ncclProxyOp`。不用 cuMem 时，SHM transport 的缓冲也在这里。Docker 默认只给容器 64 MB 的 `/dev/shm`，`fallocate` 扩不上去，NCCL 初始化失败，日志是 `failed to extend /dev/shm/nccl-… to … bytes`（`src/misc/shmutils.cc`）。所以设 `NCCL_SHM_DISABLE=1` 绕不过去，要给容器 `--shm-size=1g`（NCCL 文档的推荐值）或 `--ipc=host`。
+- `NCCL_NET_GDR_LEVEL`：GPU 与网卡距离不超过这个级别才启用 GPUDirect RDMA，默认也是 `PXB`（`netGdrLevel = PATH_PXB`）。GPU 和网卡跨了 CPU 时默认关 GDR，日志里出现 `GPU Direct RDMA Disabled for GPU x / HCA y (distance N > M)`，数据经 host 内存中转，跨机 busbw 掉到 PCIe/内存拷贝的水平。**正确的修法是让 GPU 用对的网卡**（拓扑亲和、`NCCL_IB_HCA`），而不是把 level 放宽到 `SYS`——放宽后 GDR 跨 CPU 通常比不开还慢。
+
+### 6. 网络：`NCCL_IB_HCA`、`NCCL_IB_GID_INDEX`、`NCCL_IB_TC`、`NCCL_IB_QPS_PER_CONNECTION`、`NCCL_IB_SPLIT_DATA_ON_QPS`
+
+全部在 `src/transport/net_ib.cc`：
+
+- `NCCL_IB_HCA`：限定 NCCL 使用的 IB 设备与端口，逗号分隔，`mlx5_0:1` 形式指定端口；前缀 `^` 排除、`=` 精确匹配（否则是前缀匹配，`mlx5_1` 会同时匹配 `mlx5_1` 和 `mlx5_10`）。生产环境**应当显式设置**：不设时 NCCL 会枚举所有 `ibv_get_device_list` 返回的设备，包括存储网、管理网上的 RoCE 网卡，出现 `Attempted to merge incompatible devices … Try selecting NICs of only one link type using NCCL_IB_HCA` 的告警或直接把流量分到慢网卡上。
+- `NCCL_IB_GID_INDEX`：RoCE v2 必须指定正确的 GID index（对应 RoCE v2 + IPv4 的那一项，`show_gids` 可查）；IB 上不需要。设错的症状是 QP 建立失败或跨机完全不通。2.28 里默认 -1 表示自动选择，多数 rdma-core 版本能选对，但混合 v1/v2 的环境仍需手动。
+- `NCCL_IB_TC`：Traffic Class，RoCE 上用于把 NCCL 流量映射到配置了 PFC/ECN 的优先级队列（常见值 106 对应 DSCP 26），必须与交换机配置一致；IB 上一般不用。`NCCL_IB_SL` 是 IB 上的对应物。
+- `NCCL_IB_QPS_PER_CONNECTION`（默认 1）：每个连接开几条 QP。多条 QP 在有多路径（ECMP）的以太网 fabric 上可以把一条流打散到多条链路，缓解哈希冲突；`NCCL_IB_SPLIT_DATA_ON_QPS`（默认 0）决定是把每个消息切开分到各 QP（1）还是各消息轮转（0）。IB fabric 有自适应路由时不需要；RoCE 上遇到多机带宽不稳、且交换机侧看到链路利用不均时试 2 或 4。
+- 同文件里还有 `NCCL_IB_TIMEOUT`（默认 20）、`NCCL_IB_RETRY_CNT`（默认 7）、`NCCL_IB_AR_THRESHOLD`、`NCCL_IB_PCI_RELAXED_ORDERING`、`NCCL_IB_ROCE_VERSION_NUM`、`NCCL_IB_MERGE_NICS`；除 timeout 在大规模 RoCE 上偶尔需要调大之外，其余按默认。
+
+### 7. Socket 与 bootstrap：`NCCL_SOCKET_IFNAME`、`NCCL_SOCKET_NTHREADS`、`NCCL_NSOCKS_PERTHREAD`
+
+`NCCL_SOCKET_IFNAME`（`src/misc/socket.cc` 的 `ncclFindInterfaces`）指定 bootstrap（交换 `ncclUniqueId` 之后建立 out-of-band 连接）以及 Socket transport 用的网口，支持前缀匹配与 `^` 排除。设错的典型症状是初始化 hang 在 bootstrap 阶段（`NCCL_DEBUG=INFO` 停在 `Bootstrap: Using <ifname>` 之后不动）或者选中了 docker0 之类不可路由的接口。它**不影响** IB 数据路径的选择——那是 `NCCL_IB_HCA` 的事。
+
+`NCCL_SOCKET_NTHREADS`、`NCCL_NSOCKS_PERTHREAD`（`src/transport/net_socket.cc`）只在数据走 Socket transport 时有意义：多线程多 socket 才能把 TCP 推到接近线速。如果你在 IB/RoCE 集群上发现自己需要调它们，说明数据根本没走 RDMA，先回去看 "Using network" 那一行。
+
+### 8. 特殊功能：`NCCL_CROSS_NIC`、`NCCL_NVLS_ENABLE`、`NCCL_COLLNET_ENABLE`
+
+- `NCCL_CROSS_NIC`（`src/graph/search.cc`，默认 2）：ring 跨机时是否允许从一张网卡出、另一张网卡进。0 强制同网卡（rail-optimized 网络，即每张网卡接到独立的 leaf 交换机时应设 0）；1 允许；2 让 NCCL 按拓扑决定。设错在 rail 网络上会让流量跨 spine，多机 busbw 下降且不稳定。
+- `NCCL_NVLS_ENABLE`（`src/transport/nvls.cc`，默认 2 = 自动）：Hopper 及之后 + NVSwitch 上启用 NVLink SHARP（多播归约）。如果[第三章第 3 小节](#3-三条参考线)的参考线上看到 H100 单机平台明显低于 370 GB/s（370 大致是 Ring 与 NVLS 的分界：超过它基本就能确定 NVLS 在工作），日志里又没有 `NVLS multicast support is available`，检查驱动版本与 Fabric Manager。
+- `NCCL_COLLNET_ENABLE`（`src/init.cc`）：启用 SHARP（IB 交换机内归约）之类的 CollNet 插件，需要网络侧支持与 `NCCL_NET_PLUGIN`；一般集群不具备，保持默认。
+
+### 9. 该动、少动、几乎不动
+
+| 类别 | 参数 | 理由 |
+|---|---|---|
+| 生产环境应显式设置的 | `NCCL_IB_HCA` | 不设会枚举所有 RDMA 设备，混入慢网卡 |
+| ^^ | `NCCL_SOCKET_IFNAME` | bootstrap 选错网口是初始化 hang 的第一原因 |
+| ^^ | `NCCL_IB_GID_INDEX`（RoCE v2） | 自动选择不总是对 |
+| ^^ | `NCCL_IB_TC` / `NCCL_IB_SL`（RoCE 有 PFC/ECN 时） | 流量必须落在配了无损的队列里 |
+| ^^ | `NCCL_DEBUG=WARN`（生产）/ `INFO`（排障） | 见第四章 |
+| ^^ | `NCCL_DEBUG_FILE`（多机排障时） | 不然 64 个进程的日志混在一起 |
+| 排障时用来对照的（跑完就撤） | `NCCL_ALGO` / `NCCL_PROTO` | 确认某个算法/协议是否是问题源；确认后不要留在生产配置里 |
+| ^^ | `NCCL_P2P_DISABLE` / `NCCL_SHM_DISABLE` / `NCCL_P2P_LEVEL` | 确认路径选择是否是问题源 |
+| ^^ | `NCCL_NET_GDR_LEVEL` | 确认 GDR 是否是问题源；修法是改亲和不是放宽 level |
+| ^^ | `NCCL_MIN/MAX_NCHANNELS` | 确认 channel 数是否偏保守；训练里要验证重叠 |
+| ^^ | `NCCL_CROSS_NIC` | rail 网络上试 0 |
+| ^^ | `NCCL_IB_QPS_PER_CONNECTION` | RoCE ECMP 不均时试 2/4 |
+| 几乎永远不该动 | `NCCL_NTHREADS` / `NCCL_LL128_NTHREADS` | 默认值是按拓扑算的 |
+| ^^ | `NCCL_BUFFSIZE` / `NCCL_LL_BUFFSIZE` | 只有高延迟长链路才需要 |
+| ^^ | `NCCL_IB_TIMEOUT` / `NCCL_IB_RETRY_CNT` | 调大只是把"报错"变成"更久的 hang" |
+| ^^ | `NCCL_NVLS_ENABLE` / `NCCL_COLLNET_ENABLE` | 让 NCCL 自动判断；设 0 只用于验证它是不是 bug 源 |
+| ^^ | `NCCL_TOPO_FILE` | 手写拓扑文件只用于虚拟机里探测不到拓扑的情形 |
+
+Table: 参数分类：该动、少动、几乎不动
+
+一条总原则：**每个改动都要用 nccl-tests 的前后两条曲线证明**，并且要看整条曲线而不是一个点。把 `NCCL_ALGO=Ring` 写进生产配置的团队，通常是三年前在某台机器上的某个消息大小上看到过 5% 的提升。
 
 ## 六、hang 的分类与定位工具
 
@@ -1250,4 +1303,4 @@ Table: 三种情形下 fr_trace.py 的预期输出与判读
 
    </details>
 
-[^q0]: **为什么等到 timeout 才暴露**：NCCL kernel 在 GPU 上自旋等对端数据、没有任何超时；CPU 早在 enqueue 时就返回了；唯一的计时器是 c10d watchdog 的 `opTimeout_`（默认 10 分钟、从 enqueue 起算）——所以现象是所有 rank 都停在 all_reduce 并在 10 分钟后一起报 NCCL timeout，哪怕根因与 NCCL 无关（[第七章](#七timeout-的语义)）。**是谁的问题**：hang 分六类——参数不一致、集合通信次数不一致、send / recv 不配对、多个 communicator 交叉使用、某 rank 崩了或卡在别处（checkpoint、dataloader、`.item()`）、网络硬件。前四类的特征是各 rank 最后一次操作不一致，后两类一致（[第六章](#六hang-的分类与定位工具)）。**是哪一次**：Flight Recorder（`TORCH_NCCL_TRACE_BUFFER_SIZE`）记录每次集合通信的 seq、形状、dtype、调用栈与状态，timeout 时全体 dump，`fr_trace.py` 按 `collective_seq_id` 对齐各 rank 给出 culprit rank——直接指出哪个 rank 在第几次操作上与别人不一致。没有 FR 时：`py-spy dump` 看每个 rank 的 Python 栈 → gdb 看 C++ → cuda-gdb 看 kernel；`NCCL_DEBUG=INFO` 加 `SUBSYS=COLL` 数各 rank 的 opCount（[第五章](#五日志nccl_debug-的三层)、[第六章](#六hang-的分类与定位工具)、[第九章](#九决策树)）。第 3000 步而不是第 1 步，最常见是数据相关的不一致（某 rank 的 batch 触发了不同分支或空 tensor）或硬件间歇故障。
+[^q0]: **为什么等到 timeout 才暴露**：NCCL kernel 在 GPU 上自旋等对端数据、没有任何超时；CPU 早在 enqueue 时就返回了；唯一的计时器是 c10d watchdog 的 `opTimeout_`（默认 10 分钟、从 enqueue 起算）——所以现象是所有 rank 都停在 all_reduce 并在 10 分钟后一起报 NCCL timeout，哪怕根因与 NCCL 无关（[第七章](#七timeout-的语义)）。**是谁的问题**：hang 分六类——参数不一致、集合通信次数不一致、send / recv 不配对、多个 communicator 交叉使用、某 rank 崩了或卡在别处（checkpoint、dataloader、`.item()`）、网络硬件。前四类的特征是各 rank 最后一次操作不一致，后两类一致（[第六章](#六hang-的分类与定位工具)）。**是哪一次**：Flight Recorder（`TORCH_NCCL_TRACE_BUFFER_SIZE`）记录每次集合通信的 seq、形状、dtype、调用栈与状态，timeout 时全体 dump，`fr_trace.py` 按 `collective_seq_id` 对齐各 rank 给出 culprit rank——直接指出哪个 rank 在第几次操作上与别人不一致。没有 FR 时：`py-spy dump` 看每个 rank 的 Python 栈 → gdb 看 C++ → cuda-gdb 看 kernel；`NCCL_DEBUG=INFO` 加 `SUBSYS=COLL` 数各 rank 的 opCount（[第四章](#四日志nccl_debug-的三层)、[第六章](#六hang-的分类与定位工具)、[第九章](#九决策树)）。第 3000 步而不是第 1 步，最常见是数据相关的不一致（某 rank 的 batch 触发了不同分支或空 tensor）或硬件间歇故障。
