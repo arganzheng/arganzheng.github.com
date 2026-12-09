@@ -15,7 +15,7 @@ date: 2026-06-02 08:00:00
 
 > **一台 8 卡 GPU 服务器里有哪些部件，它们之间连的是什么线？[^q0] CPU 怎样找到一块 PCIe 设备、怎样给它下命令？[^q1] 设备怎样不经过 CPU 自己读写内存？[^q2] 设备做完一件事，CPU 怎么知道？[^q3] 为什么同一块内存，一颗 CPU 读得快，另一颗读得慢？[^q4]**
 
-本文是机器这一层。进程的虚拟地址、页表、[pinned memory](# "tip: 锁页内存：不会被换出到磁盘、物理位置固定的内存，设备做 DMA 要用它")、[IOMMU](# "tip: I/O Memory Management Unit：设备访问内存时做地址翻译和隔离的硬件") 和进程间共享属于操作系统，在[《操作系统：一个 rank 从启动到退出》](/os-following-a-rank-from-launch-to-exit.html)里讲；GPU 的执行与显存、[TCP](# "tip: Transmission Control Protocol，传输控制协议：普通网络程序用的可靠传输") 的收发路径各有一篇，都在本系列 00 的后几篇里。文中的命令在任何一台 Linux 服务器上都能执行，有 NVIDIA GPU 和 RDMA 网卡时看到的内容更完整；本文不展示命令输出，只说明每个字段的含义。
+本文是机器这一层。进程的虚拟地址、页表、[pinned memory](# "tip: 锁页内存：不会被换出到磁盘、物理位置固定的内存，设备做 DMA 要用它")、[IOMMU](# "tip: I/O Memory Management Unit：设备访问内存时做地址翻译和隔离的硬件") 和进程间共享属于操作系统，在[《操作系统：一个 rank 从启动到退出》](/os-following-a-rank-from-launch-to-exit.html)里讲；GPU 的执行与显存在[《GPU：一个通信 kernel 从发起到完成》](/gpu-following-a-communication-kernel-from-launch-to-completion.html)，[TCP](# "tip: Transmission Control Protocol，传输控制协议：普通网络程序用的可靠传输") 的收发路径在本系列 00 的最后一篇。文中的命令在任何一台 Linux 服务器上都能执行，有 NVIDIA GPU 和 RDMA 网卡时看到的内容更完整；本文不展示命令输出，只说明每个字段的含义。
 
 ## 一、总览
 
@@ -514,7 +514,7 @@ lsmod | grep -E 'nvidia|mlx5|ib_|gdrdrv'
 | 模块 | 做什么 | 在后面哪篇出场 |
 |---|---|---|
 | `nvidia` | NVIDIA GPU 的主驱动，建 `/dev/nvidia0` 等设备文件 | 全部 |
-| `nvidia_uvm` | 统一内存（managed memory）的缺页处理 | GPU 那一篇 |
+| `nvidia_uvm` | 统一内存（managed memory）的缺页处理 | [《GPU：一个通信 kernel 从发起到完成》](/gpu-following-a-communication-kernel-from-launch-to-completion.html#2-统一地址空间一个指针可以指向哪里) |
 | `mlx5_core` | NVIDIA（Mellanox）ConnectX 网卡的核心驱动 | 《RDMA 与 GPUDirect》 |
 | `mlx5_ib`、`ib_core`、`ib_uverbs` | RDMA 子系统；`ib_uverbs` 建 `/dev/infiniband/uverbs0`，给用户态的 verbs 库用 | 《RDMA 与 GPUDirect》 |
 | `nvidia_peermem` | 让 RDMA 子系统能把显存地址翻成 BAR1 里的总线地址 | 《RDMA 与 GPUDirect》第八章 |
