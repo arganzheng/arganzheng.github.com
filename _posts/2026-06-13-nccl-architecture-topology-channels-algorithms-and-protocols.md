@@ -221,9 +221,27 @@ bootstrap 还提供 `bootstrapSend/Recv`（点对点，按需建 socket）和 `b
 // 2. { nChannels, graphInfo, topoRanks }
 ```
 
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：initTransportsRank 的骨架：两次 AllGather 夹着本地的拓扑探测与搜图，收齐后取一致值、拼全局 ring / tree，再建连接
+flowchart TB
+  A["<b>第一次 AllGather：ncclPeerInfo</b><br/>• rank、cudaDev、busId、hostHash、pidHash<br/>• NCCL 版本、gdrSupport、shmDev"]
+  B["<b>收齐后检查</b><br/>• 按 hostHash 数出 nNodes<br/>• 版本不一致：报错退出<br/>• 两个 rank 用同一张 GPU：报错"]
+  C["<b>本地计算（各 rank 各算各的）</b><br/>• ncclTopoGetSystem：探测并融合整机拓扑<br/>• ComputePaths、Trim：算路径、删不可达的 GPU<br/>• 按 GPU 设 CPU 亲和<br/>• ncclTopoCompute：搜 ring、tree、NVLS 等图"]
+  D["<b>第二次 AllGather：搜图结果与 topoRanks</b><br/>• 每种算法的 nChannels、bwIntra / bwInter、typeIntra / typeInter、crossNic<br/>• 本 rank 在节点内 ring 的收发位置、tree 的父子"]
+  E["<b>取一致值</b><br/>• channel 数、带宽取最小<br/>• 路径类型、crossNic 取最差"]
+  F["<b>ncclTopoPostset</b><br/>• 把各节点的局部图拼成全局 ring 和 tree"]
+  G["<b>建连接与收尾</b><br/>• 起 proxy 线程，按 ring / tree 建 transport 连接<br/>• ncclTopoTuneModel、devCommSetup<br/>• 节点内 barrier"]
+  A --> B --> C --> D --> E --> F --> G
+  classDef ag fill:#e3f2fd,stroke:#1565c0;
+  class A,D ag;
+```
+
 第一次 AllGather 交换 `ncclPeerInfo`：rank、cudaDev、busId（PCI 地址）、hostHash、pidHash、NCCL 版本、是否支持 GDR、shmDev 等。收齐后每个 rank 能算出 `nNodes`（有几个不同的 hostHash）、检查版本一致（不一致直接 `WARN("Mismatched NCCL version detected")` 退出）、检查有没有两个 rank 用了同一张 GPU。
 
 第一次和第二次之间是本地计算：拓扑探测、路径、图搜索。第二次 AllGather 交换每个 rank 搜出来的图信息（每种算法的 `nChannels`、`bwIntra/bwInter`、`typeIntra/typeInter`、`crossNic`）和 `ncclTopoRanks`（本 rank 在节点内 ring 里的 prev/next、tree 的 parent/child）。收齐后所有 rank 对每种图取**最小 channel 数、最小带宽、最大路径类型**——保证所有 rank 的调优模型一致，否则不同 rank 可能选出不同的算法，那就是 hang。然后 `ncclTopoPostset` 把各节点的局部图拼成全局 ring 和 tree。
+
+![initTransportsRank 的两次 AllGather：第一次交换 ncclPeerInfo，第二次交换各 rank 的搜图结果，收齐后所有 rank 取同样的最小值或最差值](/img/in-post/nccl-architecture-allgather-data.svg)
 
 整个初始化的最后是 `ncclTopoTuneModel`、`devCommSetup`（把 channel、peer 连接信息拷到设备内存）和一次节点内 barrier。
 
@@ -257,6 +275,33 @@ Table: NCCL 拓扑图的路径类型、字符串与同号的链路类型
 ### 2. 探测流程
 
 `ncclTopoGetSystem`（`src/graph/topo.cc`）：
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：ncclTopoGetSystem 的探测流程：选 XML 起点，只探测本 rank 的 GPU 和网卡，节点内 AllGather 融合成整机拓扑，再转成图结构
+flowchart TB
+  S{"设置了 NCCL_TOPO_FILE？"}
+  F1["<b>从文件读 XML</b>"]
+  V{"有 nvidia-topologyd 的<br/>virtualTopology.xml？"}
+  F2["<b>读虚拟化环境给的 XML</b>"]
+  F3["<b>从空的 &lt;system&gt; 开始</b>"]
+  G["<b>探测本 rank 的 GPU</b><br/>• 沿 /sys 从 busId 走到 root complex，建 &lt;pci&gt; 链<br/>• 挂到对应 NUMA 节点的 &lt;cpu&gt; 下<br/>• NVML 查 sm 和每条 NVLink 的对端"]
+  N["<b>探测网卡</b><br/>• 向 net 插件要设备列表和属性<br/>• 沿 pciPath 建 &lt;pci&gt; 链，末端挂 &lt;nic&gt;<br/>• 按需把同一张卡的多个端口合并"]
+  T["<b>ncclTopoTrimXml</b><br/>• 删掉文件里多余的分枝"]
+  M["<b>节点内融合</b><br/>• bootstrapIntraNodeAllGather 收齐同机各 rank 的 XML<br/>• 按 busId 合并成整机的树"]
+  D["<b>按需 dump</b><br/>• NCCL_TOPO_DUMP_FILE"]
+  O["<b>ncclTopoGetSystemFromXml</b><br/>• XML 转成 ncclTopoSystem 图结构"]
+  S -->|"是"| F1
+  S -->|"否"| V
+  V -->|"有"| F2
+  V -->|"没有"| F3
+  F1 --> G
+  F2 --> G
+  F3 --> G
+  G --> N --> T --> M --> D --> O
+  classDef fuse fill:#fff3e0,stroke:#ef6c00;
+  class M fuse;
+```
 
 1. 如果设置了 `NCCL_TOPO_FILE`，从文件读 XML；否则尝试 `/var/run/nvidia-topologyd/virtualTopology.xml`（虚拟化环境下由 nvidia-topologyd 提供）；都没有就从空的 `<system version="1">` 开始。
 2. **只探测本进程管的那张 GPU**：`ncclTopoFillGpu`（`src/graph/xml.cc`）从 busId 出发，沿 `/sys/class/pci_bus/…` 和 `/sys/bus/pci/devices/…` 向上走到 root complex，每一级创建一个 `<pci>` 节点，读 `class`、`vendor`、`device`、`link_speed`、`link_width`；到顶后挂到对应 NUMA 节点的 `<cpu>` 下（`numaid`、`affinity` 来自 `/sys/devices/system/node/nodeN/cpumap`，`arch`/`vendor`/`familyid`/`modelid` 来自 `/proc/cpuinfo` 之类）。GPU 本身用 NVML 查 `sm`（计算能力）和 NVLink：对每条 link 调 `ncclNvmlDeviceGetNvLinkRemotePciInfo` 得到对端 busId，按对端合并计数写成 `<nvlink target="…" count="…" tclass="…"/>`，`tclass` 是对端 PCI class——`0x068000` 是 NVSwitch、`0x03` 是 GPU、`0x068001` 是 CPU（C2C）。

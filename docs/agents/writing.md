@@ -23,6 +23,8 @@ Series members / dates / pinned checkouts: `docs/agents/series.md`.
   not form a line worth drawing, fix the organisation with the author first; never draw a
   figure over a bad structure.
 - A heading names its subject (「它在一层里占了三分之二」 → 「FFN 占一层参数的三分之二」).
+- A post title names the post's subject or its organising thread, not a list of its chapters (a
+  list goes stale as chapters are added or removed).
 - Whether a topic is its own chapter depends on its importance and independence, not on its
   current length: an important, self-contained topic gets its own chapter and is expanded until
   it carries it; a dependent detail becomes a subsection of the chapter it serves.

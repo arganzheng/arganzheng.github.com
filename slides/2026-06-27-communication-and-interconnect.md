@@ -153,7 +153,7 @@ flowchart LR
 ![8 卡 GPU 服务器的内部：主板托盘与 GPU 托盘（示意）](/img/in-post/server-hardware-server-physical.svg)
 
 <aside class="notes" markdown="1">
-原文《机器：服务器的部件、PCIe 设备、DMA 与中断》第二章。下层 GPU 托盘是 HGX 底板：8 个 SXM 模块和 NVSwitch，NVLink 是底板 PCB 里的铜线；上层是 CPU、内存、PCIe switch 和网卡，每个 switch 一条 x16 上行接 CPU、四条 x16 下行接 2 张 GPU 和 2 张网卡，四条下行共用一条上行。各厂商布局不同，只看部件和连接。
+原文《机器：一台 GPU 服务器里的部件怎样协作》第二章。下层 GPU 托盘是 HGX 底板：8 个 SXM 模块和 NVSwitch，NVLink 是底板 PCB 里的铜线；上层是 CPU、内存、PCIe switch 和网卡，每个 switch 一条 x16 上行接 CPU、四条 x16 下行接 2 张 GPU 和 2 张网卡，四条下行共用一条上行。各厂商布局不同，只看部件和连接。
 </aside>
 
 <!-- v -->

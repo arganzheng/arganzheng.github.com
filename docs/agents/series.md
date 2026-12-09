@@ -78,7 +78,9 @@ Facts that live in the repo are not repeated here. Read them there:
 - Adding a body post to a series: renumber later titles, the recap's NN, add a row to the
   recap's tables, and fix in-text 「第 X 篇」 references, the overview (主线 figure, tables,
   reading guide, 分章导读), the deck and pointers from other series.
-- Title / URL / content must agree. A slug follows its title; no slug is untouchable.
+- Title / URL / content must agree. A slug follows its title; no slug is untouchable. Changing a
+  post's title changes its slug and English `subtitle` in the same commit, and every link to the
+  old URL.
 - Renaming a post that has engagement: add `redirect_from: <old url>` and
   `comments_path: <old url>`. `comments_path` is the data key for the Discussion (划线评论
   included), D1 views / 点赞 / 分享 / reactions and the dashboard (read as

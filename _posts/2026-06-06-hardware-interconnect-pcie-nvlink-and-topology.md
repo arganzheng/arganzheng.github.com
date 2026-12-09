@@ -69,7 +69,7 @@ flowchart TB
 
 ### 1. 五条路径：节点内四条、节点间一条
 
-本文说的**路径**，是一次传输里数据从发送方 GPU 的显存到接收方 GPU 的显存所经过的链路和部件。这些部件在机箱里的样子（两层托盘、插槽、线缆）见[《机器：服务器的部件、PCIe 设备、DMA 与中断》的第二章](/server-hardware-pcie-dma-and-interrupts.html#二一台-gpu-服务器里的部件)。把它们画成方框，按连接关系摆开，再加上邻居节点和交换网：
+本文说的**路径**，是一次传输里数据从发送方 GPU 的显存到接收方 GPU 的显存所经过的链路和部件。这些部件在机箱里的样子（两层托盘、插槽、线缆）见[《机器：一台 GPU 服务器里的部件怎样协作》的第二章](/gpu-server-how-the-parts-work-together.html#二一台-gpu-服务器里的部件)。把它们画成方框，按连接关系摆开，再加上邻居节点和交换网：
 
 ![节点内与节点间的部件：8 卡服务器与邻居](/img/in-post/hardware-interconnect-node-paths.svg)
 
@@ -164,7 +164,7 @@ Table: 本文的章节安排
 
 ### 1. 从 GT/s 到 GB/s
 
-PCIe 插槽、金手指和 lane 的实物，见[《机器：服务器的部件、PCIe 设备、DMA 与中断》](/server-hardware-pcie-dma-and-interrupts.html#2-pcie-插槽金手指与-lane)。
+PCIe 插槽、金手指和 lane 的实物，见[《机器：一台 GPU 服务器里的部件怎样协作》](/gpu-server-how-the-parts-work-together.html#2-pcie-插槽金手指与-lane)。
 
 PCIe 是点对点的串行链路，一条链路由若干 lane 组成。每个 lane 的两对线各管一个方向，所以 PCIe 天然是全双工的：单向带宽与双向合计相差一倍。带宽由三个数决定：
 
@@ -322,7 +322,7 @@ NCCLCHECK(ncclTopoConnectNodes(node, parent, LINK_PCI, width*speed/80.0));
 
 ### 1. 每代 NVLink 的链路数与带宽
 
-NVLink 不是线缆，是 GPU 底板上的走线：8 张 GPU 做成 SXM 模块装在一块底板上，NVSwitch 芯片也焊在这块底板上，实物见[《机器：服务器的部件、PCIe 设备、DMA 与中断》](/server-hardware-pcie-dma-and-interrupts.html#3-sxm-模块底板走线与-nvswitch)。
+NVLink 不是线缆，是 GPU 底板上的走线：8 张 GPU 做成 SXM 模块装在一块底板上，NVSwitch 芯片也焊在这块底板上，实物见[《机器：一台 GPU 服务器里的部件怎样协作》](/gpu-server-how-the-parts-work-together.html#3-sxm-模块底板走线与-nvswitch)。
 
 NVLink 是 NVIDIA 专有的 GPU 间互联，与 PCIe 相比有三点本质区别：
 
@@ -432,7 +432,7 @@ nccl-tests 在 8 卡 NVSwitch 机器上跑 all_reduce，busbw 曲线在几 MB �
 
 ### 1. InfiniBand 的代际与端口速率
 
-网卡是一张插在 x16 插槽里的 PCIe 卡，一边是金手指，另一边是挡板上的网络端口，实物见[《机器：服务器的部件、PCIe 设备、DMA 与中断》](/server-hardware-pcie-dma-and-interrupts.html#4-网卡端口与线缆)。网卡经金手指这一侧和 GPU、CPU 交换数据，所以网卡的速率不会超过这条 PCIe 链路（本章第 3 节）。
+网卡是一张插在 x16 插槽里的 PCIe 卡，一边是金手指，另一边是挡板上的网络端口，实物见[《机器：一台 GPU 服务器里的部件怎样协作》](/gpu-server-how-the-parts-work-together.html#4-网卡端口与线缆)。网卡经金手指这一侧和 GPU、CPU 交换数据，所以网卡的速率不会超过这条 PCIe 链路（本章第 3 节）。
 
 InfiniBand 的速率按每 lane 的信号速率命名，一个端口通常是 4 个 lane（4x）：
 
