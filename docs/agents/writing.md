@@ -98,6 +98,8 @@ Series members / dates / pinned checkouts: `docs/agents/series.md`.
   Never a made-up 「预期」 / 「示意」 transcript presented as if run; a clearly labelled illustrative
   sketch not dressed as program output is fine.
 - Chart data that is illustrative, not measured, says so in the caption（示意）.
+- Every bandwidth figure says 单向 or 双向（合计）: in prose, lists, table headers, figure labels
+  and slides. A table may state it once in the column header.
 - No revision history in posts, recaps, footnotes or slides: never 「旧文章里的 X 已改名」,
   「旧资料里常见的参数已不存在」, 「本文原来…」, 「（旧名 … 已没有）」. State the pinned version's
   facts only; deprecated flags / metric names absent from the pinned version are not mentioned.

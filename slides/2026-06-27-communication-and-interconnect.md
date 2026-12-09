@@ -59,7 +59,7 @@ flowchart LR
     H["<b>NCCL host 侧</b><br/>查调优表选算法与协议（04）"]
     D["<b>NCCL kernel</b><br/>每 channel 一个 block（04）"]
     NVL["<b>节点内 NVLink</b><br/>单向 450 GB/s（02）"]
-    NET["<b>proxy 上网卡</b><br/>RDMA + GDR，50 GB/s（02、03）"]
+    NET["<b>proxy 上网卡</b><br/>RDMA + GDR，单向 50 GB/s（02、03）"]
     ACC{"落在 α-β 拐点哪一侧（01）"}
     BW["<b>带宽的账</b><br/>换链路、换算法、合并消息"]
     LAT["<b>延迟的账</b><br/>减步数，逼出 custom AR（07）与 IBGDA（08）"]
@@ -141,11 +141,22 @@ flowchart LR
 
 <aside class="notes" markdown="1">
 原文 /hardware-interconnect-pcie-nvlink-and-topology.html。
-结论原文：NVLink 几百 GB/s、PCIe 与网卡几十、跨 socket 个位数到几十；`nvidia-smi topo -m` 的六个等级就是 NCCL 决策的输入；**厂商标的 NVLink 带宽是双向合计，β 要用单向**。两个口径要说清：PCIe 的 16/32/64 GB/s 是裸速率，大块传输实测约八成、小块 DMA 低得多；「网卡约为 PCIe 的 78%」是网卡净线速除以 PCIe 槽裸带宽的设计留量，不是协议效率。
+结论原文：单向带宽 NVLink 几百 GB/s、PCIe 与网卡几十、跨 socket 个位数到几十；`nvidia-smi topo -m` 的六个等级就是 NCCL 决策的输入；**厂商标的 NVLink 带宽是双向合计，β 要用单向**。两个口径要说清：PCIe 的 16/32/64 GB/s 是裸速率，大块传输实测约八成、小块 DMA 低得多；「网卡约为 PCIe 的 78%」是网卡净线速除以 PCIe 槽裸带宽的设计留量，不是协议效率。
 </aside>
 
 <!-- v -->
 
+### 一台 8 卡服务器里的部件
+
+**NVLink 是底板走线，PCIe 是主板走线加线缆，只有节点之间才是网线**
+
+![8 卡 GPU 服务器的内部：主板托盘与 GPU 托盘（示意）](/img/in-post/hardware-interconnect-server-physical.svg)
+
+<aside class="notes" markdown="1">
+原文第一章第 1 节。下层 GPU 托盘是 HGX 底板：8 个 SXM 模块和 NVSwitch，NVLink 是底板 PCB 里的铜线；上层是 CPU、内存、PCIe switch 和网卡，每个 switch 一条 x16 上行接 CPU、四条 x16 下行接 2 张 GPU 和 2 张网卡，四条下行共用一条上行。各厂商布局不同，只看部件和连接。
+</aside>
+
+<!-- v -->
 
 ### GPU 到 GPU 的五条路径
 
@@ -211,7 +222,7 @@ flowchart LR
 ### 常见误区
 
 - 「RDMA 不开 GDR 也差不了多少」——主机内存成了汇聚点：A100 上实际到不了 HDR 的 25 GB/s，8 卡 H100 的 staging 流量合计 800 GB/s 顶到两 socket 内存带宽
-- 「`GPU Direct RDMA Disabled` 就设 `GDR_LEVEL=SYS`」——跨 root complex 的 P2P 可能只有几 GB/s；先修亲和，再用 `ib_write_bw --use_cuda` 证明路径能跑
+- 「`GPU Direct RDMA Disabled` 就设 `GDR_LEVEL=SYS`」——跨 root complex 的 P2P 可能只有单向几 GB/s；先修亲和，再用 `ib_write_bw --use_cuda` 证明路径能跑
 - 「RoCE 上打开 `NCCL_IB_ADAPTIVE_ROUTING` 就能分散拥塞」——还要交换机逐包喷洒、网卡做乱序放置；缺一边，不是白付一个 WR 就是乱序重传
 
 ---
@@ -489,7 +500,7 @@ flowchart LR
 
 ### 常见误区
 
-- 「MoE 的 decode 通信是纯延迟问题」——EP=64 时 6.6 MB 过 50 GB/s 网卡本身就要 132 µs；瓶颈是发起速率
+- 「MoE 的 decode 通信是纯延迟问题」——EP=64 时 6.6 MB 过单向 50 GB/s 的网卡本身就要 132 µs；瓶颈是发起速率
 
 ---
 

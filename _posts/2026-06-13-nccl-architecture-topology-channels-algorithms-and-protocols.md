@@ -54,7 +54,7 @@ flowchart TB
   NVL --> PEER["<b>对端 GPU 显存（第八章）</b><br/>两本账在这条路径上相加"]
   NIC --> PEER
   LOG["<b>读一份 INFO 日志（第十章）</b><br/>• 每一步的决策逐行对上日志<br/>• 改拓扑文件，看决策怎么变<br/>• 这一层的检查清单"]
-  INIT -.-> LOG
+  PEER -- "跑完一次，回到日志里把上面每一步对上" --> LOG
   classDef init fill:#e8f0fe,stroke:#3367d6;
   classDef run fill:#e8f5e9,stroke:#2e7d32;
   classDef hw fill:#fff3e0,stroke:#ef6c00;
