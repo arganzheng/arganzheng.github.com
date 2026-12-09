@@ -180,6 +180,7 @@ flowchart LR
 
 - 「RDMA 不开 GDR 也差不了多少」——主机内存成了汇聚点：A100 上实际到不了 HDR 的 25 GB/s，8 卡 H100 的 staging 流量合计 800 GB/s 顶到两 socket 内存带宽
 - 「`GPU Direct RDMA Disabled` 就设 `GDR_LEVEL=SYS`」——跨 root complex 的 P2P 可能只有几 GB/s；先修亲和，再用 `ib_write_bw --use_cuda` 证明路径能跑
+- 「RoCE 上打开 `NCCL_IB_ADAPTIVE_ROUTING` 就能分散拥塞」——还要交换机逐包喷洒、网卡做乱序放置；缺一边，不是白付一个 WR 就是乱序重传
 
 ---
 
@@ -341,6 +342,8 @@ flowchart LR
 ### 常见误区
 
 - 「所有 rank 停在 all_reduce 是 NCCL 的 bug」——kernel 自旋无超时，唯一计时器是 c10d 的 watchdog；任何 rank 掉队都表现为全体 timeout
+- 「reduce_scatter 比 nccl-tests 基线慢两成，是 NCCL 慢」——TP 占满节点时 DP / PP / CP 共用一张网卡，窗口下限是字节总和 / β
+- 「容器里 NCCL 初始化失败，设 `NCCL_SHM_DISABLE=1`」——proxy 的操作池也在 `/dev/shm`，Docker 默认 64 MB 不够，要 `--shm-size=1g`
 
 ---
 

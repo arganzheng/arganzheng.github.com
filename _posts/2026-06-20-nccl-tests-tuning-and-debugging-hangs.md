@@ -5,7 +5,7 @@ title: "通信与互联（06）：nccl-tests、调优与排障——从带宽曲
 subtitle: "nccl-tests, Tuning and Debugging Hangs: From Bandwidth Curves to Flight Recorder"
 tags: [NCCL, RDMA, GPU, AI, AI-Infra]
 catalog: true
-updated: 2026-11-20
+updated: 2026-12-09
 ---
 
 前五篇建立了一条完整的因果链：[《集合通信原语与代价模型》](/collective-communication-primitives-and-cost-model.html)的 α-β 模型给出一次集合通信的理论时间，[《硬件互联：PCIe、NVLink、NVSwitch 与网络拓扑》](/hardware-interconnect-pcie-nvlink-and-topology.html)与[《RDMA 与 GPUDirect》](/rdma-and-gpudirect.html)给出链路能提供的 β 和 α，[《NCCL 架构：拓扑探测、channel、算法与协议》](/nccl-architecture-topology-channels-algorithms-and-protocols.html)讲 NCCL 如何在探测到的拓扑上选 ring/tree、channel 数、算法与协议去逼近这个上限，[《PyTorch 的通信栈》](/pytorch-communication-stack-processgroupnccl-and-streams.html)讲 ProcessGroupNCCL 如何把 NCCL kernel 放到自己的 stream 上、watchdog 如何盯着每一个 `WorkNCCL`。这条链上每一环都可能出错，而错误的表现只有三种：**慢**、**卡**、**结果不对**。本篇的任务是把前五篇变成一套可操作的方法——面对这三种现象，先测什么、先看什么、先改什么。
@@ -324,6 +324,32 @@ nccl-tests 给出的是"这台机器、这个 NCCL、这个消息大小"的上�
 
 所以 nccl-tests 的正确用法是**基线**：它排除框架因素后告诉你硬件加 NCCL 能到哪里；训练 profiler 里的通信 kernel 时长与它比，差距就是框架侧要解释的部分。
 
+第三处在多维并行里最容易被算错。以 8 卡节点、TP = 8 占满一个节点为例，TP 之外的每个维度都是"每节点一个 rank"的跨节点组，它们的流量全部压在同一张网卡上：
+
+| 通信组 | 典型原语 | 走的链路 |
+|---|---|---|
+| TP（节点内 8 卡） | all_reduce<br/>序列并行时的 all_gather / reduce_scatter | NVLink |
+| DP / FSDP（每节点一个 rank） | reduce_scatter、all_gather | 每 GPU 的网卡 |
+| PP（相邻 stage 在不同节点） | send / recv | 每 GPU 的网卡 |
+| CP（context parallel，ring attention） | send / recv | 每 GPU 的网卡 |
+
+Table: TP = 8 占满节点时各通信组占用的链路
+
+同一条链路上同时在飞的流量分享同一个 β，分属不同 communicator 并不会让带宽叠加。一段时间窗口里经过某张网卡的所有字节决定了这段时间的下限：
+
+$$
+T \ge \frac{\sum_i S_i^{\text{NIC}}}{\beta_{\text{NIC}}}
+$$
+
+其中 $$S_i^{\text{NIC}}$$ 是第 i 个组在这段时间里经这张网卡发出的字节数，集合通信按算法折算（ring 的 reduce_scatter 是 $$\frac{n-1}{n}S$$）。算一个例子（示意数字）：16 个节点，每 GPU 网卡 $$\beta \approx 45$$ GB/s；FSDP 组 $$n = 16$$，一次 reduce_scatter 输入 2 GB，经网卡发出 $$\frac{15}{16} \times 2 = 1.875$$ GB，单独跑约 41.7 ms；同一窗口里 PP 向下一个 stage 发 0.45 GB 激活，单独跑约 10 ms。两者叠在一起，下限是 $$(1.875 + 0.45) / 45 \approx 51.7$$ ms。profiler 里看到 reduce_scatter 用了 50 ms，按单组的 nccl-tests 基线会误判成"NCCL 慢了 20%"，实际是 PP 分走了网卡。
+
+**说明**：
+
+- 重叠只能把通信藏到计算后面，藏不到同一条链路上的另一组通信后面。先看框架的调度让哪些组落在同一窗口：FSDP 的预取深度、PP 的 1F1B 时序、CP 每层的 ring 步数。
+- 每个 communicator 各自启动 kernel、各占 nChannels 个 SM，两组同时在跑就是两份 SM 占用。PyTorch 2.12 可以按进程组限制：`dist.ProcessGroupNCCL.Options()` 的 `config.max_ctas` / `config.min_ctas` 对应 `ncclConfig_t` 的 `maxCTAs` / `minCTAs`，`config.cta_policy` 对应 `CTAPolicy`。环境变量 `NCCL_MAX_CTAS`、`NCCL_CTA_POLICY` 则会覆盖进程里所有 communicator 的设置（`src/init.cc`）。
+- `is_high_priority_stream`（或 `TORCH_NCCL_HIGH_PRIORITY`）只决定 SM 空出来时谁先上，不改变网卡上两组流量各占多少。
+- 网卡上的份额要靠网络 QoS：`config.traffic_class` 对应 `ncclConfig_t.trafficClass`，NCCL 把它用作 IB 的 service level 和 RoCE 的 traffic class（`src/transport/net_ib.cc`，设了 `NCCL_IB_SL` / `NCCL_IB_TC` 时以环境变量为准），还需要交换机为不同的值配好队列和权重。
+
 ### 5. 常见异常形状与原因
 
 | 形状 | 最可能的原因 | 先查什么 |
@@ -408,6 +434,7 @@ NCCL 的环境变量绝大多数经 `NCCL_PARAM` 宏定义（`src/include/param.
 
 - `NCCL_P2P_LEVEL`：两张 GPU 距离不超过这个级别才用 CUDA P2P（NVLink 或 PCIe 直通），否则走 SHM。默认 `PXB`（`src/graph/paths.cc` 的 `p2pLevel = PATH_PXB`），即同一 PCIe switch 下允许，跨 CPU（PHB、SYS）不允许——因为跨 CPU 的 P2P 在很多平台上比经 host 内存中转还慢。`NCCL_P2P_DISABLE=1` 等价于 `NCCL_P2P_LEVEL=LOC`。
 - `NCCL_SHM_DISABLE=1`（`src/transport/shm.cc`）禁用共享内存传输，两张不能 P2P 的 GPU 会被迫走网络（哪怕在同一台机器上）。只在怀疑 SHM 路径有 bug 时用。
+- `/dev/shm` 不只给 SHM transport 用：只要有需要 proxy 推进的连接（跨机的 NET 连接都是），每个进程的 proxy 线程就把待处理操作的池建在 `/dev/shm/nccl-XXXXXX` 里（`src/proxy.cc` 的 `proxyProgressInit`），这个池按上限静态分配 `MAX_OPS_PER_PEER × NCCL_MAX_LOCAL_RANKS` = 2048 × 72 个 `ncclProxyOp`。不用 cuMem 时，SHM transport 的缓冲也在这里。Docker 默认只给容器 64 MB 的 `/dev/shm`，`fallocate` 扩不上去，NCCL 初始化失败，日志是 `failed to extend /dev/shm/nccl-… to … bytes`（`src/misc/shmutils.cc`）。所以设 `NCCL_SHM_DISABLE=1` 绕不过去，要给容器 `--shm-size=1g`（NCCL 文档的推荐值）或 `--ipc=host`。
 - `NCCL_NET_GDR_LEVEL`：GPU 与网卡距离不超过这个级别才启用 GPUDirect RDMA，默认也是 `PXB`（`netGdrLevel = PATH_PXB`）。GPU 和网卡跨了 CPU 时默认关 GDR，日志里出现 `GPU Direct RDMA Disabled for GPU x / HCA y (distance N > M)`，数据经 host 内存中转，跨机 busbw 掉到 PCIe/内存拷贝的水平。**正确的修法是让 GPU 用对的网卡**（拓扑亲和、`NCCL_IB_HCA`），而不是把 level 放宽到 `SYS`——放宽后 GDR 跨 CPU 通常比不开还慢。
 
 ### 6. 网络：`NCCL_IB_HCA`、`NCCL_IB_GID_INDEX`、`NCCL_IB_TC`、`NCCL_IB_QPS_PER_CONNECTION`、`NCCL_IB_SPLIT_DATA_ON_QPS`
@@ -959,12 +986,14 @@ flowchart TB
   - 节点内：8×H100 NVSwitch 350–480 GB/s（Ring 约 360–375、NVLS 约 470–482，可超单向 450）；8×A100 220–240；PCIe-only 10–25
   - 跨机 busbw：2 节点 ×8 H100 NDR 330–470；HDR 约 195；每节点 1 张 NDR 45–50
   - 别把"每 GPU 过网卡"的 40–48 GB/s 当成跨机 busbw——分层算法让节点间只搬 1/8 的数据，两者差约 8 倍
+  - 多个通信组共用一张网卡时带宽不叠加：一个窗口的下限 = 经这张网卡的字节总和 / β；SM 份额用进程组的 `config.max_ctas` 限，网卡份额靠 `config.traffic_class` 加交换机 QoS
 - **参数**
   - `NCCL_PARAM` 整数、只读一次、优先级 env > `NCCL_CONF_FILE` > `~/.nccl.conf` > `/etc/nccl.conf` > 默认
   - 字符串类走 `ncclGetEnv`；`P2P_LEVEL`/`NET_GDR_LEVEL` 走 `ncclGetLevel` 接受路径类型名
   - 应设：`IB_HCA`、`SOCKET_IFNAME`、`GID_INDEX`/`TC`（RoCE）、`DEBUG`、`DEBUG_FILE`
   - 对照用：`ALGO`/`PROTO`、`P2P`/`SHM`/`GDR`、`NCHANNELS`、`CROSS_NIC`、`QPS`
   - 几乎不动：`NTHREADS`、`BUFFSIZE`、`IB_TIMEOUT`
+  - 容器：proxy 的操作池（以及不用 cuMem 时的 SHM 缓冲）在 `/dev/shm`，Docker 默认 64 MB 不够，给 `--shm-size=1g` 或 `--ipc=host`
 - **日志**
   - WARN 生产、INFO 排障（默认子系统 INIT,BOOTSTRAP,ENV）、TRACE 需 `-DENABLE_TRACE`
   - SUBSYS 选 GRAPH/NET/TUNING/COLL；`DEBUG_FILE` 的 `%h`/`%p`；八行速查；RAS/ncclras 是 NCCL 侧的 opCount 对齐
@@ -989,12 +1018,13 @@ flowchart TB
 |---|---|---|
 | 1 | 版本与库 | ldd 确认 libnccl.so<br/>日志 "NCCL version"<br/>各节点一致 |
 | 2 | 进程与硬件 | 进程数对不对<br/>nvidia-smi（Xid、降频、掉卡）<br/>dmesg<br/>ibstat State/Rate |
-| 3 | 路径 | INFO 日志：Using network IB？via P2P 还是 SHM？GDRDMA 有没有？网卡与 GPU 亲和对不对？ |
-| 4 | 参数 | "set by environment" 列表：有没有三年前留下的 NCCL_ALGO=Ring |
-| 5 | 曲线 | nccl-tests 单机 + 多机，与参考线、与 cost_model 比：平台低 → β 问题<br/>左端低 → α 问题<br/>中段 → 切换点 |
-| 6 | 卡 | FR dump → fr_trace.py → 一致（环境）还是不一致（代码）；py-spy 补 Python 侧 |
-| 7 | 错 | 固定算法 → 差异消失是归约顺序<br/>各 rank 不一致 → 竞争<br/>NAN_CHECK 找源头 |
-| 8 | 记录 | 每次结论连同 topo -m、环境变量、版本一起归档 |
+| 3 | 容器 | `/dev/infiniband` 挂进来没有<br/>`ulimit -l` 是否 unlimited、有没有 `IPC_LOCK`<br/>`/dev/shm` 多大（Docker 默认 64 MB）<br/>宿主机加载了 `nvidia-peermem` 或可用 DMA-BUF |
+| 4 | 路径 | INFO 日志：Using network IB？via P2P 还是 SHM？GDRDMA 有没有？网卡与 GPU 亲和对不对？ |
+| 5 | 参数 | "set by environment" 列表：有没有三年前留下的 NCCL_ALGO=Ring |
+| 6 | 曲线 | nccl-tests 单机 + 多机，与参考线、与 cost_model 比：平台低 → β 问题<br/>左端低 → α 问题<br/>中段 → 切换点 |
+| 7 | 卡 | FR dump → fr_trace.py → 一致（环境）还是不一致（代码）；py-spy 补 Python 侧 |
+| 8 | 错 | 固定算法 → 差异消失是归约顺序<br/>各 rank 不一致 → 竞争<br/>NAN_CHECK 找源头 |
+| 9 | 记录 | 每次结论连同 topo -m、环境变量、版本一起归档 |
 
 Table: 通信层排障检查项
 

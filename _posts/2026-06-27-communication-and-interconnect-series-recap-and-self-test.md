@@ -6,7 +6,7 @@ subtitle: "Communication and Interconnect: Series Recap and Final Self-Test"
 tags: [NCCL, RDMA, GPU, AI, AI-Infra]
 catalog: true
 date: 2026-06-27 20:00:00
-updated: 2026-11-23
+updated: 2026-12-09
 ---
 
 八篇正文回答了一个问题：**一次 all_reduce 从调用到完成，数据在 PCIe、NVLink、InfiniBand 上是怎么流动的，为什么有时候是带宽的问题、有时候是延迟的问题**。[《集合通信原语与代价模型》](/collective-communication-primitives-and-cost-model.html)造尺子（α-β 模型与 ring 的推导），[《硬件互联》](/hardware-interconnect-pcie-nvlink-and-topology.html)与[《RDMA 与 GPUDirect》](/rdma-and-gpudirect.html)给尺子填上真实刻度（链路带宽、拓扑等级、RDMA 的三条路径），[《NCCL 架构》](/nccl-architecture-topology-channels-algorithms-and-protocols.html)讲 NCCL 如何在这些刻度上做决定，[《PyTorch 的通信栈》](/pytorch-communication-stack-processgroupnccl-and-streams.html)讲 PyTorch 如何使用 NCCL 而不浪费它，[《nccl-tests、调优与排障》](/nccl-tests-tuning-and-debugging-hangs.html)把前五篇变成一条曲线和一棵决策树，[《推理侧的通信》](/inference-communication-custom-all-reduce-and-kv-transfer.html)与[《MoE 的通信》](/moe-communication-all-to-all-deepep-and-gpu-initiated.html)把同一套方法用到推理的 decode TP、PD 分离和 MoE 的 all_to_all 上——那里 NCCL 不再是答案，绕开它的三种办法各自付了什么代价。
@@ -525,8 +525,9 @@ Table: 常见误区与正确说法
    4. 与 nccl-tests 基线比：训练 kernel 时长远长于基线是 straggler 或 SM 争抢，不是带宽。
    5. 重叠有没有发生——通信藏在计算后面时 40% 可能不需要处理。
    6. 是否有 straggler：对照各 rank 的 trace。
+   7. 是否有别的通信组共用同一张网卡：TP 占满节点时 DP / PP / CP 都压在每 GPU 的网卡上，一个窗口的下限是经这张网卡的字节总和 / β，单组对照 nccl-tests 基线会把被分走的带宽误判成 NCCL 慢。
 
-   **追问方向**：怎么从曲线反推 α 与 β；重叠失效的常见原因；多 communicator 叠加在同一链路上怎么算。
+   **追问方向**：怎么从曲线反推 α 与 β；重叠失效的常见原因；多个通信组共用网卡时怎么按进程组限 SM（`config.max_ctas`）、怎么分网卡份额（`config.traffic_class` 加交换机 QoS）。
 
    **好答案与一般答案的区别**：一般答案直接列环境变量；好答案先把这次通信归到某一本账、再对照理论值与 nccl-tests 基线，最后才谈调参。
 

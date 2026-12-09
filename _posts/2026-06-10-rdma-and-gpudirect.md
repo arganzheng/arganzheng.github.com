@@ -5,7 +5,7 @@ title: "通信与互联（03）：RDMA 与 GPUDirect——绕过 CPU 和主机�
 subtitle: "RDMA and GPUDirect: Bypassing the CPU and Host Memory"
 tags: [NCCL, RDMA, GPU, AI, AI-Infra]
 catalog: true
-updated: 2026-11-20
+updated: 2026-12-09
 ---
 
 上一篇[《硬件互联：PCIe、NVLink、NVSwitch 与网络拓扑》](/hardware-interconnect-pcie-nvlink-and-topology.html)给出了节点间链路的物理上限：一张 NDR InfiniBand 网卡 400 Gb/s，约 50 GB/s 单向；一张 HDR 200 Gb/s，约 25 GB/s。也给出了它挂在哪里：每张 GPU 配一张网卡，两者在同一个 PCIe switch 下（`nvidia-smi topo -m` 里的 `PIX` 或 `PXB`），走 PCIe 4.0 x16（单向约 32 GB/s）或 PCIe 5.0 x16（单向约 64 GB/s）。这些数字是链路的能力，不是软件能拿到的带宽。软件拿到多少，取决于数据从显存到网线之间经过了什么。
@@ -411,6 +411,13 @@ NCCL 选择前者：`ncclIbConnect` 里 `ncclSocketInit` + `ncclSocketConnect` �
 两本账：多 QP 在拥塞的 fat-tree 上能把多路径带宽用起来（带宽的账赢）；但每个消息被切成更多更小的 WR，每个 WR 有固定开销，小消息的延迟略增，且 QP 上下文占用增加（延迟的账输）。RoCE 网络上 ECMP 哈希不均时 `NCCL_IB_QPS_PER_CONNECTION=2` 或 `4` 是常见的调优项；IB 上通常靠交换机的 adaptive routing 就够了。
 
 `NCCL_IB_ADAPTIVE_ROUTING`（默认 -2 表示自动：IB 链路层开、RoCE 关）决定 `comm->ar`，进而决定是否把大消息拆成"RDMA_WRITE + 0 字节 WITH_IMM"两个 WR——上一章讲过原因：AR 下乱序到达，立即数必须单独在最后发。`NCCL_IB_AR_THRESHOLD` 默认 8192 字节，小于它的消息不拆。
+
+RoCE 上默认关，原因在网络和网卡，不在 NCCL。以太网 fabric 默认用 ECMP 按流哈希，一条 QP 的包始终走同一条路径，本来就不乱序。要在以太网上逐包选路，两端都得支持：
+
+- **交换机逐包自适应路由**：例如 NVIDIA Spectrum-X 的 Spectrum-4 交换机把同一条流的包喷洒（packet spraying）到多条路径上（[NVIDIA 2024-10 的 SuperNIC 介绍](https://developer.nvidia.com/blog/powering-next-generation-ai-networking-with-nvidia-supernics/)）；
+- **接收端网卡做乱序放置**：OOO（Out-of-Order，乱序）data placement 让乱序到达的包直接写进目标内存，而不是当成丢包、触发重传。[MLNX_OFED 文档](https://docs.nvidia.com/networking/display/mlnxofedv23102131201lts/out-of-order+(ooo)+data+placement)写明 ConnectX-5 起、RC / XRC / DC QP 支持，按 QP 配置；NVIDIA 介绍 SuperNIC 时把它叫作 direct data placement。
+
+缺一边时开 AR 都不划算：fabric 不喷洒，`NCCL_IB_ADAPTIVE_ROUTING=1` 只是让每个大消息多付一个 WR；fabric 喷洒而网卡不做乱序放置，乱序包按丢包重传，带宽反而下降。NCCL 能保证的只是"立即数最后到"这一半，另一半是交换机和网卡的配置，所以它在 RoCE 上默认不开。
 
 ## 六、InfiniBand 与 RoCE v2
 
