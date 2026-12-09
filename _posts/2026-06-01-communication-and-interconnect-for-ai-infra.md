@@ -4,7 +4,7 @@ title: 通信与互联：从 NCCL 到 RDMA（总纲）
 subtitle: Communication and Interconnect for AI-Infra, from NCCL to RDMA
 tags: [NCCL, RDMA, GPU, AI, AI-Infra]
 catalog: true
-updated: 2026-11-20
+updated: 2026-12-09
 ---
 
 
@@ -103,10 +103,10 @@ flowchart TB
     PY["<b>dist.all_reduce(t)（第五篇）</b><br/>• 进 c10d，拿到一个 Work 对象<br/>• 排进 ProcessGroupNCCL 自己的 stream，与计算 stream 用 event 相连"]
     HOST["<b>NCCL host 侧：ncclAllReduce（第四篇）</b><br/>• 查调优表选算法：Ring、Tree、NVLS<br/>• 选协议：Simple、LL、LL128<br/>• 切 channel 并入队：一次 kernel，每 channel 一个 block"]
     DEV["<b>NCCL 设备侧 kernel（第四篇）</b><br/>• 每个 block 按自己那条 ring 或 tree 收发<br/>• 数据切成 chunk，边收边归约"]
-    NVL["<b>节点内：NVLink 与 NVSwitch（第二篇）</b><br/>• A100 双向合计 600 GB/s、H100 900 GB/s<br/>• NVSwitch 让任意两卡全带宽互通<br/>• 没有 NVLink 时退到 PCIe 或主机共享内存"]
+    NVL["<b>节点内：NVLink 与 NVSwitch（第二篇）</b><br/>• 每 GPU 单向：A100 300 GB/s、H100 450 GB/s<br/>• NVSwitch 让任意两卡全带宽互通<br/>• 没有 NVLink 时退到 PCIe 或主机共享内存"]
     subgraph INTER["节点间：CPU 发起、网卡搬运"]
         PROXY["<b>proxy 线程（第四篇）</b><br/>• kernel 不能自己向网卡提交请求<br/>• CPU 线程替它提交、轮询完成"]
-        NIC["<b>PCIe 与网卡（第二篇）</b><br/>• x16 单向 PCIe 4.0 约 32 GB/s、5.0 约 64 GB/s<br/>• GPU 与网卡在同一个 PCIe switch 下最优"]
+        NIC["<b>PCIe 与网卡（第二篇）</b><br/>• x16（16 条 lane）单向：PCIe 4.0 约 32 GB/s、5.0 约 64 GB/s<br/>• GPU 与网卡在同一个 PCIe switch 下最优"]
         IBN["<b>InfiniBand 或 RoCE（第三篇）</b><br/>• 单边 RDMA WRITE，对端 CPU 不参与<br/>• 开了 GPUDirect RDMA 网卡直读显存，否则先经主机内存"]
         PROXY --> NIC --> IBN
     end
@@ -198,16 +198,23 @@ Table: 本系列反复出现的对象：谁创建、活在哪一侧、活多久�
 
 这一篇会覆盖：
 
-- 集合通信原语的定义与语义：broadcast、reduce、all_reduce、all_gather、reduce_scatter、all_to_all、scatter/gather、send/recv；它们之间的组合关系（all_reduce = reduce_scatter + all_gather）；
+- 集合通信原语：
+  - 定义与语义：broadcast、reduce、all_reduce、all_gather、reduce_scatter、all_to_all、scatter/gather、send/recv；
+  - 组合关系：all_reduce = reduce_scatter + all_gather；
 - 训练和推理各自需要哪些原语：数据并行的梯度 all_reduce、FSDP 的 all_gather / reduce_scatter、张量并行的 all_reduce、流水线的 send/recv、MoE 的 all_to_all、PD 分离的点对点 KV 传输；
-- α-β 模型（Hockney 模型）：一条消息的传输时间 $$T = \alpha + S/\beta$$，α 是延迟（固定开销），β 是带宽；两项在什么消息大小下相等，这个拐点决定了"延迟主导"还是"带宽主导"；
-- ring all-reduce 的推导：reduce_scatter 与 all_gather 各 $$n-1$$ 步，每步每个 rank 收发 $$S/n$$ 字节，总时间
+- α-β 模型（Hockney 模型）：
+  - 一条消息的传输时间 $$T = \alpha + S/\beta$$，α 是延迟（固定开销），β 是带宽；
+  - 两项在什么消息大小下相等，这个拐点决定了"延迟主导"还是"带宽主导"；
+- ring all-reduce 的推导：
+  - reduce_scatter 与 all_gather 各 $$n-1$$ 步，每步每个 rank 收发 $$S/n$$ 字节，总时间
 
-$$
-T_{\text{ring}} = 2(n-1)\,\alpha + \frac{2(n-1)}{n}\cdot\frac{S}{\beta}
-$$
+    $$
+    T_{\text{ring}} = 2(n-1)\,\alpha + \frac{2(n-1)}{n}\cdot\frac{S}{\beta}
+    $$
 
-  带宽项随 n 增大趋于 $$2S/\beta$$，与参与者数量无关，这是 ring 在大消息上最优的原因；延迟项随 n 线性增长，这是 ring 在小消息、大规模上失败的原因；每个 rank 实际收发的字节数是 $$\frac{2(n-1)}{n} S$$，这个系数后面会反复出现；
+  - 带宽项随 n 增大趋于 $$2S/\beta$$，与参与者数量无关，这是 ring 在大消息上最优的原因；
+  - 延迟项随 n 线性增长，这是 ring 在小消息、大规模上失败的原因；
+  - 每个 rank 实际收发的字节数是 $$\frac{2(n-1)}{n} S$$，这个系数后面会反复出现；
 - tree all-reduce：延迟 $$O(\log n)$$，朴素二叉树的带宽只有一半，double binary tree 如何用两棵互补的树把带宽补回来；
 - algbw 与 busbw：nccl-tests 报告的两个带宽，前者是 $$S/T$$，后者对 all_reduce 乘上 $$2(n-1)/n$$ 校正为"链路实际承载的流量"，为什么只有 busbw 才能和硬件带宽直接比较；
 - 分层与多级：节点内快、节点间慢时，两级算法的代价怎么算；
@@ -225,11 +232,28 @@ $$
 
 这一篇会覆盖：
 
-- PCIe：lane、代际与带宽——x16 的理论单向带宽 PCIe 3.0 约 16 GB/s、4.0 约 32 GB/s、5.0 约 64 GB/s（**大块连续传输**时通常能到 80–90%，小包 DMA 远低于此）；root complex、PCIe switch、P2P 事务；为什么跨 root complex 的 P2P 可能慢甚至不可用；
-- NVLink 与 NVSwitch：每代 NVLink 的链路数与每 GPU 总带宽——A100 第三代 12 链路合计 600 GB/s、H100 第四代 18 链路合计 900 GB/s、Blackwell 第五代 1.8 TB/s（均为双向合计，单向减半）；NVSwitch 让节点内任意两卡全带宽互通；NVLink 上的 all_reduce 为什么几乎不受消息大小影响；
-- 网卡与网络：InfiniBand 的代际与端口速率——HDR 200 Gb/s（约 25 GB/s）、NDR 400 Gb/s（约 50 GB/s）；RoCE v2 在以太网上承载 RDMA，需要 PFC / ECN 保证无损；一台 8 卡 H100 服务器通常配 8 张 400 Gb/s 网卡，每卡一张，为什么是这个比例；
-- 拓扑的读法：`nvidia-smi topo -m` 输出的矩阵与 `NV#` / `PIX` / `PXB` / `PHB` / `NODE` / `SYS` 六个等级各自的含义；`lspci -tv` 看 PCIe 树；`nvidia-smi topo -mp` 看 GPU 与 NIC 的亲和；
-- NUMA 与亲和性：CPU socket、内存节点、PCIe 设备的归属；进程绑核（`numactl`）为什么会影响通信性能；NCCL 如何读取并使用亲和信息，`NCCL_IGNORE_CPU_AFFINITY` 在什么情况下需要；
+- PCIe：
+  - x16（16 条 lane）的单向理论带宽：PCIe 3.0 约 16 GB/s、4.0 约 32 GB/s、5.0 约 64 GB/s；
+  - **大块连续传输**时通常能到理论值的 80–90%，小包 DMA 远低于此；
+  - root complex、PCIe switch、P2P 事务；
+  - 为什么跨 root complex 的 P2P 可能慢甚至不可用；
+- NVLink 与 NVSwitch：
+  - 每 GPU 的单向总带宽：A100 第三代 12 条链路 300 GB/s、H100 第四代 18 条链路 450 GB/s、Blackwell 第五代 18 条链路 900 GB/s；
+  - 厂商标称的 600 GB/s、900 GB/s、1.8 TB/s 是双向合计，是上面数字的两倍；
+  - NVSwitch 让节点内任意两卡全带宽互通；
+  - NVLink 上的 all_reduce 为什么几乎不受消息大小影响；
+- 网卡与网络：
+  - InfiniBand 各代端口的单向带宽：HDR 25 GB/s、NDR 50 GB/s（网络按比特标速率，规格名分别是 200 Gb/s、400 Gb/s）；
+  - RoCE v2 在以太网上承载 RDMA，需要 PFC / ECN 保证无损；
+  - 一台 8 卡 H100 服务器通常配 8 张 NDR 网卡，每卡一张，为什么是这个比例；
+- 拓扑的读法：
+  - `nvidia-smi topo -m` 输出的矩阵与 `NV#` / `PIX` / `PXB` / `PHB` / `NODE` / `SYS` 六个等级各自的含义；
+  - `lspci -tv` 看 PCIe 树；
+  - `nvidia-smi topo -mp` 看 GPU 与 NIC 的亲和；
+- NUMA 与亲和性：
+  - CPU socket、内存节点、PCIe 设备的归属；
+  - 进程绑核（`numactl`）为什么会影响通信性能；
+  - NCCL 如何读取并使用亲和信息，`NCCL_IGNORE_CPU_AFFINITY` 在什么情况下需要；
 - 主机内存在路径上的位置：pinned memory、staging buffer，什么时候数据必须经过主机内存，什么时候可以绕过；
 - 集群级拓扑：fat-tree、rail-optimized 设计，为什么同一个 rail 上的 GPU 通信更快，这对任务调度意味着什么；
 - 测带宽的工具：`nvbandwidth`、`p2pBandwidthLatencyTest`、`ib_write_bw` / `ib_read_bw`（perftest），各测哪一段。
@@ -242,20 +266,31 @@ $$
 
 ### 3. RDMA 与 GPUDirect：绕过 CPU 和主机内存的数据通路
 
-[《RDMA 与 GPUDirect：绕过 CPU 和主机内存的数据通路》](/rdma-and-gpudirect.html)讲节点间通信的软件基础。TCP/IP 的路径上有内核协议栈、多次拷贝和 CPU 参与，跑不满 400 Gb/s 的网卡；RDMA 让网卡直接读写应用内存，GPUDirect RDMA 让它直接读写显存。这一篇讲这两件事怎么工作、怎么用、怎么坏。
+[《RDMA 与 GPUDirect：绕过 CPU 和主机内存的数据通路》](/rdma-and-gpudirect.html)讲节点间通信的软件基础。TCP/IP 的路径上有内核协议栈、多次拷贝和 CPU 参与，跑不满一张 NDR 网卡的 50 GB/s；RDMA 让网卡直接读写应用内存，GPUDirect RDMA 让它直接读写显存。这一篇讲这两件事怎么工作、怎么用、怎么坏。
 
 这一篇会覆盖：
 
-- 为什么需要 RDMA：内核旁路（kernel bypass）、零拷贝、CPU 卸载；TCP 路径与 RDMA 路径的对比；
+- 为什么需要 RDMA：
+  - 内核旁路（kernel bypass）、零拷贝、CPU 卸载；
+  - TCP 路径与 RDMA 路径的对比；
 - verbs 编程模型：device、Protection Domain、Memory Region 注册（`ibv_reg_mr`）、Queue Pair（RC / UC / UD）、Completion Queue、Work Request 与 Work Completion；
-- 两类操作：单边的 RDMA WRITE / READ（对端 CPU 不参与）与双边的 SEND / RECV；NCCL 为什么主要用 RDMA WRITE；
+- 两类操作：
+  - 单边的 RDMA WRITE / READ（对端 CPU 不参与）与双边的 SEND / RECV；
+  - NCCL 为什么主要用 RDMA WRITE；
 - 连接建立：QP 状态机、需要交换的信息（QPN、LID / GID、rkey、地址），带外交换用 TCP 还是 `rdma_cm`；
-- InfiniBand 与 RoCE v2 的差别：链路层、寻址（LID vs GID）、拥塞控制（信用机制 vs PFC + ECN / DCQCN）；RoCE 上 `NCCL_IB_GID_INDEX` 为什么经常需要手工指定；
+- InfiniBand 与 RoCE v2 的差别：
+  - 链路层、寻址（LID vs GID）、拥塞控制（信用机制 vs PFC + ECN / DCQCN）；
+  - RoCE 上 `NCCL_IB_GID_INDEX` 为什么经常需要手工指定；
 - 内存注册的代价：pin 页、建立地址翻译，为什么注册慢、注册多少、注册缓存（MR cache）为什么存在；
-- GPUDirect RDMA：让网卡 DMA 直接访问显存，需要 `nvidia-peermem` 内核模块（或 DMA-BUF 路径）；PCIe 拓扑对它的限制——GPU 和 NIC 在同一 PCIe switch 下最优，跨 root complex 可能不可用或很慢；
+- GPUDirect RDMA：
+  - 让网卡 DMA 直接访问显存，需要 `nvidia-peermem` 内核模块（或 DMA-BUF 路径）；
+  - PCIe 拓扑对它的限制：GPU 和 NIC 在同一 PCIe switch 下最优，跨 root complex 可能不可用或很慢；
 - GDRCopy：用 CPU 直接读写显存映射的小数据，NCCL 用它降低小消息延迟；
 - GPUDirect 家族的其余成员：GPUDirect P2P（节点内 GPU 互访）、GPUDirect Storage（NVMe 直读显存）；
-- 诊断工具：`ibstat`、`ibv_devinfo`、`show_gids`、`rdma link`、`ib_write_bw` 加 `--use_cuda` 测 GPUDirect 路径；`lsmod | grep peermem`。
+- 诊断工具：
+  - `ibstat`、`ibv_devinfo`、`show_gids`、`rdma link`；
+  - `ib_write_bw` 加 `--use_cuda` 测 GPUDirect 路径；
+  - `lsmod | grep peermem`。
 
 核心问题是：
 
@@ -284,15 +319,37 @@ Table: 一次 ncclAllReduce 的完整路径与对应源码文件
 这一篇会覆盖：
 
 - 初始化：`ncclGetUniqueId` 与 bootstrap（TCP，`NCCL_SOCKET_IFNAME` 控制走哪张网卡）、`ncclCommInitRank`、每个 rank 如何得知其他 rank 的位置；
-- 拓扑探测：从 `/sys` 和 NVML 读出 GPU、NIC、PCIe switch、CPU 的树（`src/graph/xml.cc`、`topo.cc`），计算两两之间的路径与带宽（`paths.cc`）；`NCCL_TOPO_DUMP_FILE` 把它导出来看；
-- 图搜索：在拓扑上搜索 ring 和 tree（`search.cc`、`rings.cc`、`trees.cc`），目标是最大化带宽；`NCCL_GRAPH_DUMP_FILE`；
-- transport 选择：P2P（NVLink / PCIe 直接访问对端显存）、SHM（经主机共享内存）、NET（IB / Socket），以及 CollNet 和 NVLS；`NCCL_P2P_LEVEL`、`NCCL_NET_GDR_LEVEL` 用与 `nvidia-smi topo` 相同的等级词（`LOC` / `NVL` / `PIX` / `PXB` / `PHB` / `SYS`）控制某种路径最多能跨多远；
-- channel：一个 communicator 有多个 channel，每个 channel 是一条独立的 ring 或 tree、对应 kernel 的一个 block、拥有自己的 buffer 和连接；channel 数决定并行度，`NCCL_MIN_NCHANNELS` / `NCCL_MAX_NCHANNELS`；
-- 算法：Ring、Tree、CollNet（借助 IB SHARP 在网络中归约）、NVLS（借助 NVSwitch 归约，Hopper 起）、PAT（大规模 all_gather / reduce_scatter）；`NCCL_ALGO` 覆盖自动选择；
-- 协议：Simple（数据与 flag 分离、需要内存屏障、带宽最高、延迟最高）、LL（8 字节数据搭 8 字节 flag、一次 16 字节原子写、无需屏障、带宽效率 50%、延迟最低）、LL128（128 字节里 120 字节数据、效率约 94%、依赖 NVLink 的写顺序保证）；这两个百分比是**线格式的带宽效率**——线上每搬一个字节里有多少是有效数据，由 8/16 与 120/128 直接算出，与消息大小和机型都无关；`NCCL_PROTO`；
-- 调优表：NCCL 按消息大小、rank 数、拓扑估算每种算法与协议组合的时间，选最快的一种（`src/graph/tuning.cc`）；tuner 插件接口；
-- enqueue 与 kernel：`src/enqueue.cc` 把集合操作切成任务、分配到 channel、启动一个 kernel；设备侧 `src/device/all_reduce.h` 与 `primitives.h` / `prims_simple.h` / `prims_ll.h` / `prims_ll128.h` 是每个 block 执行的收发原语；
-- proxy 线程：GPU kernel 不能直接驱动网卡，`src/proxy.cc` 里的 CPU 线程替它提交 RDMA 请求、轮询完成；这条 CPU–GPU 协作路径是很多性能问题和 hang 的源头；
+- 拓扑探测：
+  - 从 `/sys` 和 NVML 读出 GPU、NIC、PCIe switch、CPU 的树（`src/graph/xml.cc`、`topo.cc`）；
+  - 计算两两之间的路径与带宽（`paths.cc`）；
+  - `NCCL_TOPO_DUMP_FILE` 把它导出来看；
+- 图搜索：
+  - 在拓扑上搜索 ring 和 tree（`search.cc`、`rings.cc`、`trees.cc`），目标是最大化带宽；
+  - `NCCL_GRAPH_DUMP_FILE` 把搜索结果导出来看；
+- transport 选择：
+  - P2P（NVLink / PCIe 直接访问对端显存）、SHM（经主机共享内存）、NET（IB / Socket），以及 CollNet 和 NVLS；
+  - `NCCL_P2P_LEVEL`、`NCCL_NET_GDR_LEVEL` 用与 `nvidia-smi topo` 相同的等级词（`LOC` / `NVL` / `PIX` / `PXB` / `PHB` / `SYS`）控制某种路径最多能跨多远；
+- channel：
+  - 一个 communicator 有多个 channel，每个 channel 是一条独立的 ring 或 tree、对应 kernel 的一个 block、拥有自己的 buffer 和连接；
+  - channel 数决定并行度，`NCCL_MIN_NCHANNELS` / `NCCL_MAX_NCHANNELS`；
+- 算法：
+  - Ring、Tree、CollNet（借助 IB SHARP 在网络中归约）、NVLS（借助 NVSwitch 归约，Hopper 起）、PAT（大规模 all_gather / reduce_scatter）；
+  - `NCCL_ALGO` 覆盖自动选择；
+- 协议：
+  - Simple：数据与 flag 分离、需要内存屏障、带宽最高、延迟最高；
+  - LL：8 字节数据搭 8 字节 flag、一次 16 字节原子写、无需屏障、带宽效率 50%、延迟最低；
+  - LL128：128 字节里 120 字节数据、效率约 94%、依赖 NVLink 的写顺序保证；
+  - 这两个百分比是**线格式的带宽效率**——线上每搬一个字节里有多少是有效数据，由 8/16 与 120/128 直接算出，与消息大小和机型都无关；
+  - `NCCL_PROTO` 覆盖自动选择；
+- 调优表：
+  - NCCL 按消息大小、rank 数、拓扑估算每种算法与协议组合的时间，选最快的一种（`src/graph/tuning.cc`）；
+  - tuner 插件接口；
+- enqueue 与 kernel：
+  - `src/enqueue.cc` 把集合操作切成任务、分配到 channel、启动一个 kernel；
+  - 设备侧 `src/device/all_reduce.h` 与 `primitives.h` / `prims_simple.h` / `prims_ll.h` / `prims_ll128.h` 是每个 block 执行的收发原语；
+- proxy 线程：
+  - GPU kernel 不能直接驱动网卡，`src/proxy.cc` 里的 CPU 线程替它提交 RDMA 请求、轮询完成；
+  - 这条 CPU–GPU 协作路径是很多性能问题和 hang 的源头；
 - group 语义：`ncclGroupStart` / `ncclGroupEnd` 把多个操作合成一次启动，send/recv 为什么必须成对放在 group 里。
 
 核心问题是：
@@ -307,11 +364,20 @@ Table: 一次 ncclAllReduce 的完整路径与对应源码文件
 
 这一篇会覆盖：
 
-- c10d 的分层：Python 的 `torch.distributed.distributed_c10d` → C++ 的 `ProcessGroup` / `Backend` → `ProcessGroupNCCL`；Store（TCPStore）承担 rendezvous 与 `ncclUniqueId` 的分发；
-- ProcessGroupNCCL 的对象模型：每个 device 一个 `ncclComm`，每个 collective 返回一个 `WorkNCCL`，`Work` 上记录了起止 CUDA event；communicator 的懒创建与 `ncclCommInitRankConfig` 的非阻塞初始化；
-- stream 语义：`async_op=True` 时 NCCL 操作在 ProcessGroupNCCL 自己的内部 stream 上执行，与当前计算 stream 通过 event 建立依赖（PyTorch 2.12 里 `async_op=False` 则直接在当前 stream 上发起，不返回 `Work`）；`work.wait()` 是 stream 级等待，不阻塞 CPU；什么时候才真的阻塞 CPU；
+- c10d 的分层：
+  - Python 的 `torch.distributed.distributed_c10d` → C++ 的 `ProcessGroup` / `Backend` → `ProcessGroupNCCL`；
+  - Store（TCPStore）承担 rendezvous 与 `ncclUniqueId` 的分发；
+- ProcessGroupNCCL 的对象模型：
+  - 每个 device 一个 `ncclComm`，每个 collective 返回一个 `WorkNCCL`，`Work` 上记录了起止 CUDA event；
+  - communicator 的懒创建与 `ncclCommInitRankConfig` 的非阻塞初始化；
+- stream 语义：
+  - `async_op=True` 时 NCCL 操作在 ProcessGroupNCCL 自己的内部 stream 上执行，与当前计算 stream 通过 event 建立依赖（PyTorch 2.12 里 `async_op=False` 则直接在当前 stream 上发起，不返回 `Work`）；
+  - `work.wait()` 是 stream 级等待，不阻塞 CPU；
+  - 什么时候才真的阻塞 CPU；
 - 输入 tensor 的生命周期：为什么需要 `recordStream` 或 `TORCH_NCCL_AVOID_RECORD_STREAMS` 的替代方案，Caching Allocator 与跨 stream 使用的冲突；
-- `async_op=True` 与重叠：通信 kernel 与计算 kernel 在不同 stream 上并发的条件——SM 资源、`NCCL_NTHREADS`、`TORCH_NCCL_HIGH_PRIORITY`；重叠被打断的常见原因（隐式同步、`.item()`、显存分配触发的 `cudaFree`）；
+- `async_op=True` 与重叠：
+  - 通信 kernel 与计算 kernel 在不同 stream 上并发的条件：SM 资源、`NCCL_NTHREADS`、`TORCH_NCCL_HIGH_PRIORITY`；
+  - 重叠被打断的常见原因：隐式同步、`.item()`、显存分配触发的 `cudaFree`；
 - 合并（coalescing）：`all_reduce_coalesced`、`_coalescing_manager`、DDP 的 bucket 为什么能把延迟主导的小消息变成带宽主导的大消息；
 - 函数式集合通信：`torch.distributed._functional_collectives` 让通信成为可编译的算子，`wait_tensor` 的语义，`torch.compile` 如何对通信做重排；
 - 错误处理与超时：
@@ -333,9 +399,19 @@ Table: 一次 ncclAllReduce 的完整路径与对应源码文件
 
 这一篇会覆盖：
 
-- nccl-tests 的用法：`all_reduce_perf` 等各原语的测试程序；`-b` / `-e` / `-f` 扫描消息大小，`-g` 每进程 GPU 数，`-n` / `-w` 迭代与预热，`-c` 校验结果；`mpirun` 多进程与单进程多卡两种启动方式（nccl-tests 本身没有 torchrun 模式，torchrun 下用等价的 PyTorch 脚本扫描）；
-- 带宽曲线的读法：以消息大小为横轴、busbw 为纵轴，小消息端的平台是延迟主导（看 α），大消息端的平台是带宽主导（看 β），拐点位置与[《集合通信原语与代价模型》的「α-β 模型」一节](/collective-communication-primitives-and-cost-model.html#四α-β-模型)对照；曲线"该长什么样"——NVLink 节点内、单机 PCIe、跨机 IB 各一条参考线；
-- 常见异常形状：大消息端上不去（链路没走对、GDR 没开、channel 太少）、小消息端太高（协议选错、跨了 NUMA）、中段有凹陷（算法切换点选得不好）、多机比单机慢很多（网卡亲和、NCCL_IB_HCA 没限定、走了 Socket）；
+- nccl-tests 的用法：
+  - `all_reduce_perf` 等各原语的测试程序；
+  - `-b` / `-e` / `-f` 扫描消息大小，`-g` 每进程 GPU 数，`-n` / `-w` 迭代与预热，`-c` 校验结果；
+  - `mpirun` 多进程与单进程多卡两种启动方式（nccl-tests 本身没有 torchrun 模式，torchrun 下用等价的 PyTorch 脚本扫描）；
+- 带宽曲线的读法：
+  - 以消息大小为横轴、busbw 为纵轴：小消息端的平台是延迟主导（看 α），大消息端的平台是带宽主导（看 β）；
+  - 拐点位置与[《集合通信原语与代价模型》的「α-β 模型」一节](/collective-communication-primitives-and-cost-model.html#四α-β-模型)对照；
+  - 曲线"该长什么样"：NVLink 节点内、单机 PCIe、跨机 IB 各一条参考线；
+- 常见异常形状：
+  - 大消息端上不去：链路没走对、GDR 没开、channel 太少；
+  - 小消息端太高：协议选错、跨了 NUMA；
+  - 中段有凹陷：算法切换点选得不好；
+  - 多机比单机慢很多：网卡亲和、`NCCL_IB_HCA` 没限定、走了 Socket；
 - 调优参数按它们作用的层分组，以及哪些应该动、哪些几乎永远不该动：
   - 算法与协议：`NCCL_ALGO`、`NCCL_PROTO`；
   - 并行度：`NCCL_MIN_NCHANNELS`、`NCCL_MAX_NCHANNELS`、`NCCL_NTHREADS`；
@@ -344,14 +420,26 @@ Table: 一次 ncclAllReduce 的完整路径与对应源码文件
   - 网络：`NCCL_IB_HCA`、`NCCL_IB_GID_INDEX`、`NCCL_IB_TC`、`NCCL_IB_QPS_PER_CONNECTION`、`NCCL_IB_SPLIT_DATA_ON_QPS`；
   - Socket 与 bootstrap：`NCCL_SOCKET_IFNAME`、`NCCL_SOCKET_NTHREADS`、`NCCL_NSOCKS_PERTHREAD`；
   - 其余开关：`NCCL_CROSS_NIC`、`NCCL_NVLS_ENABLE`、`NCCL_COLLNET_ENABLE`；
-- 日志：`NCCL_DEBUG=WARN` 是生产默认、`INFO` 看决策、`TRACE` 看每次调用；`NCCL_DEBUG_SUBSYS` 按子系统过滤；`NCCL_DEBUG_FILE` 按 rank 分文件；
-- hang 的分类：集合通信参数不一致（某个 rank 的 tensor 大小或 dtype 不同）、调用顺序不一致（某个 rank 多发或少发了一次集合通信）、send/recv 没有配对、两个 communicator 交叉等待、一个 rank 崩溃而其他 rank 在等、网络真的断了；
+- 日志：
+  - `NCCL_DEBUG=WARN` 是生产默认、`INFO` 看决策、`TRACE` 看每次调用；
+  - `NCCL_DEBUG_SUBSYS` 按子系统过滤；
+  - `NCCL_DEBUG_FILE` 按 rank 分文件；
+- hang 的分类：
+  - 集合通信参数不一致：某个 rank 的 tensor 大小或 dtype 不同；
+  - 调用顺序不一致：某个 rank 多发或少发了一次集合通信；
+  - send/recv 没有配对；
+  - 两个 communicator 交叉等待；
+  - 一个 rank 崩溃而其他 rank 在等；
+  - 网络真的断了；
 - 排查工具：
   - 看栈：`py-spy dump` 看每个 rank 的 Python 栈、`gdb -p` 看 C++ 栈、`cuda-gdb` 看 kernel 是否在自旋；
   - PyTorch 的 Flight Recorder（`TORCH_NCCL_TRACE_BUFFER_SIZE`、`TORCH_NCCL_DUMP_ON_TIMEOUT`，PyTorch 2.12 默认开启，dump 到 `~/.cache/torch/comm_lib_trace_rank_<rank>`，分析工具是 `torch/distributed/flight_recorder/fr_trace.py`）把所有 rank 最近的集合通信记录汇总对齐，直接指出哪个 rank 在哪一次操作上掉了队；
   - `TORCH_NCCL_DESYNC_DEBUG`；
 - timeout 的语义：`init_process_group(timeout=...)` 到底约束什么、为什么 checkpoint 保存或数据加载卡住会表现为 NCCL timeout；
-- 正确性问题：结果不一致（浮点归约顺序、`NCCL_ALGO` 不同导致数值不同）、NaN 的来源与 `TORCH_NCCL_NAN_CHECK`、多 communicator 与多 stream 下的数据竞争；
+- 正确性问题：
+  - 结果不一致：浮点归约顺序、`NCCL_ALGO` 不同导致数值不同；
+  - NaN 的来源与 `TORCH_NCCL_NAN_CHECK`；
+  - 多 communicator 与多 stream 下的数据竞争；
 - 一棵决策树：从现象（慢 / hang / 错）到检查项到处理方式。
 
 | 现象 | 具体形状 | 先查什么 |
@@ -382,7 +470,9 @@ Table: 从现象到检查项的排障决策树
 
 这一篇会覆盖：
 
-- decode 阶段 TP all_reduce 的账：batch 小、hidden 维度固定，每层一次 all_reduce 只有几十到几百 KB，按[《集合通信原语与代价模型》](/collective-communication-primitives-and-cost-model.html)的模型这是纯延迟主导；NCCL 在这个区间的固定开销（kernel 启动、proxy、协议握手）有多大；
+- decode 阶段 TP all_reduce 的账：
+  - batch 小、hidden 维度固定，每层一次 all_reduce 只有几十到几百 KB，按[《集合通信原语与代价模型》](/collective-communication-primitives-and-cost-model.html)的模型这是纯延迟主导；
+  - NCCL 在这个区间的固定开销（kernel 启动、proxy、协议握手）有多大；
 - custom all-reduce：
   - vLLM 的 `csrc/custom_all_reduce.cuh` 用 CUDA IPC（`cudaIpcGetMemHandle` / `cudaIpcOpenMemHandle`）让每张卡直接读写对端显存；
   - one-shot（`cross_device_reduce_1stage`：每张卡读所有人的数据自己归约）与 two-shot（`cross_device_reduce_2stage`：先 reduce_scatter 再 all_gather）两种 kernel 各适合什么消息大小；
@@ -393,14 +483,19 @@ Table: 从现象到检查项的排障决策树
 - PyNccl：`pynccl_wrapper.py` 用 ctypes 直接加载 `libnccl.so`（`VLLM_NCCL_SO_PATH`）调用 NCCL，为什么推理引擎不直接用 ProcessGroupNCCL——stream 控制、CUDA Graph 捕获、避免 watchdog；
 - CUDA Graph 与通信：all_reduce 被捕获进 graph 需要满足什么条件，custom all-reduce 的 `register_graph_buffers` 在做什么；
 - 对称内存与 NVLS 在推理上的应用：PyTorch 的 symmetric memory、NCCL 的 NVLS，与 custom all-reduce 各自的适用区间；
-- PD 分离的 KV 传输：要传多少字节（每 token 每层 KV 的大小乘以序列长度乘以层数）、什么时候传（prefill 结束后一次性还是按层流水）、传给谁（TP 度不同的 prefill 与 decode 实例之间的映射）；
+- PD 分离的 KV 传输：
+  - 要传多少字节：每 token 每层 KV 的大小乘以序列长度乘以层数；
+  - 什么时候传：prefill 结束后一次性还是按层流水；
+  - 传给谁：TP 度不同的 prefill 与 decode 实例之间的映射；
 - KV 传输层的选择：
   - NIXL：NVIDIA 的推理数据传输库，后端包括 UCX、GPUDirect Storage 等，vLLM 的 `NixlConnector` 在 `vllm/distributed/kv_transfer/kv_connector/v1/nixl/`；
   - UCX：统一通信框架，可在 RDMA / TCP / 共享内存 / CUDA IPC 之间自动选路；
   - Mooncake Transfer Engine：`vllm/distributed/kv_transfer/kv_connector/v1/mooncake/`；
   - vLLM 的 `KVConnector` 抽象如何把 scheduler 侧的决策与 worker 侧的传输分开；
 - 为什么 KV 传输不用 NCCL：点对点、动态目标、不需要归约、需要与计算完全解耦——单边 RDMA WRITE / READ 是更自然的原语；
-- 推理侧的排障：TP all_reduce 延迟异常时先看走了哪个后端；KV 传输慢时先看是否走了 GPUDirect、GPU 与 NIC 亲和是否正确、注册内存是否命中缓存。
+- 推理侧的排障：
+  - TP all_reduce 延迟异常时先看走了哪个后端；
+  - KV 传输慢时先看是否走了 GPUDirect、GPU 与 NIC 亲和是否正确、注册内存是否命中缓存。
 
 核心问题是：
 
@@ -515,7 +610,7 @@ Table: 与实践线平行的源码阅读线
 
 ### 硬件与版本基线
 
-- 硬件：以 **8 卡 A100 / H100 加 NVSwitch 的服务器** 为节点内的默认分析对象（A100 NVLink 双向合计 600 GB/s，H100 900 GB/s；PCIe 4.0 / 5.0 x16），节点间以 **InfiniBand HDR 200 Gb/s 或 NDR 400 Gb/s、每 GPU 一张网卡** 为默认；RoCE v2 的差异随文标注；Blackwell（第五代 NVLink、NVL72）在涉及处标注。文中带宽数字为公开标称值，且明确区分"单向"与"双向合计"；实测会因固件、拓扑、功耗与配置有差异；
+- 硬件：以 **8 卡 A100 / H100 加 NVSwitch 的服务器** 为节点内的默认分析对象（NVLink 每 GPU 单向 A100 300 GB/s、H100 450 GB/s；PCIe 4.0 / 5.0 x16），节点间以 **InfiniBand HDR 或 NDR（单向 25 / 50 GB/s，规格名 200 / 400 Gb/s）、每 GPU 一张网卡** 为默认；RoCE v2 的差异随文标注；Blackwell（第五代 NVLink、NVL72）在涉及处标注。文中带宽数字为公开标称值，且明确区分"单向"与"双向合计"；实测会因固件、拓扑、功耗与配置有差异；
 - 软件：NCCL 2.28.9（源码路径以此为准，2.29 的目录调整随文标注）、nccl-tests 2.18.3、CUDA 12.x、PyTorch 2.12（环境变量名以此为准，2.4 之前的早期版本无 `TORCH_` 前缀）、vLLM v0.23.0（**更新 @2026-06-24**：v0.23.0 发布于 2026-06-14，仅[《推理侧的通信》](/inference-communication-custom-all-reduce-and-kv-transfer.html)与[《MoE 的通信》](/moe-communication-all-to-all-deepep-and-gpu-initiated.html)引用其源码，本条随前者发布补记）、Megatron-LM core_v0.18.0（**更新 @2026-06-27**：发布于 2026-06-22，仅《MoE 的通信》引用其 `megatron/core/transformer/moe/`，随该篇补记）、DeepEP v1.2.1（**更新 @2026-06-27**：发布于 2025-09-15，仅《MoE 的通信》引用；其依赖的 NVSHMEM 本地无源码，只按 DeepEP 源码与公开文档描述概念，随该篇补记）、rdma-core 与 `libibverbs`、`nvidia-peermem` 或 DMA-BUF；
 - 版本敏感处随文标注：NCCL 的算法集合（NVLS、PAT 的加入版本）与 `NCCL_ALGO` 的可选值、ProcessGroupNCCL 的 `TORCH_NCCL_*` 环境变量（早期版本无 `TORCH_` 前缀）、Flight Recorder 的接口、vLLM all_reduce 后端的选择顺序与 `--all2all-backend` 的可选值、NIXL 与 Mooncake 的接口、DeepEP 的 `Buffer` 接口与它设置的 `NVSHMEM_*` 环境变量、Megatron 的 `moe_token_dispatcher_type`。
 
@@ -569,7 +664,7 @@ Table: 读完本系列后应该能回答的问题，以及答案在哪一篇
 [^q0]: 路径是：`dist.all_reduce` → ProcessGroupNCCL 在专用 stream 上入队 → `ncclAllReduce` 选算法（Ring / Tree）与协议（Simple / LL / LL128）、切 channel → 设备端 kernel 按 channel 把数据切块：节点内走 NVLink（经 NVSwitch 或直连，几百 GB/s）、跨节点由 proxy 线程通过 InfiniBand 发送（GPUDirect RDMA 直接从显存走 NIC，不经 CPU 内存；没有 GDR 时经 PCIe 拷到 host 再发）、对端 NIC 写入显存 → kernel 做归约再传下一跳 → 全部 chunk 完成后 Event 记录，计算 stream 等待它。带宽问题还是延迟问题看消息大小：大消息（几十 MB 的梯度桶）时间 ≈ 字节数 / 瓶颈链路带宽（$$2(n-1)/n$$ 倍数据量的 Ring），受 PCIe / NVLink / IB 带宽与 channel 数限制；小消息（KB 级、decode 的 TP all_reduce）时间由每跳延迟 × 跳数决定（Ring 的 $$2(n-1)$$ 跳、Tree 的 $$\log n$$ 跳），受 kernel launch、协议握手与网络延迟限制，带宽再大也没用——nccl-tests 的 `busbw` 曲线在小消息段平、大消息段才到带宽上限。
 [^q1]: 用 α-β 模型 $$T_{\text{ring}} = 2(n-1)\alpha + \frac{2(n-1)}{n}\cdot\frac{S}{\beta}$$，取 $$n = 8$$、$$\beta = 25$$ GB/s、$$\alpha = 10$$ µs。**1 GB**：带宽项 $$\frac{14}{8}\times 1\,\text{GB} / 25\,\text{GB/s} = 70$$ ms，延迟项 $$14\times 10$$ µs = 0.14 ms，合计约 **70 ms**，延迟只占 0.2%。**64 KB**：带宽项 4.5 µs，延迟项 140 µs，合计约 **145 µs**，带宽只占 3%。同一个公式、同一组参与者，两项的比例倒了过来：大消息的时间几乎全在 $$S/\beta$$ 上，所以对链路带宽和算法的带宽效率敏感；小消息的时间几乎全在 $$2(n-1)\alpha$$ 上，所以对步数、握手和启动开销敏感。详见[《集合通信原语与代价模型》的「α-β 模型」](/collective-communication-primitives-and-cost-model.html#四α-β-模型)与[「ring all_reduce 的推导」两节](/collective-communication-primitives-and-cost-model.html#五ring-all_reduce-的推导)。
 [^q2]: **`NV12`**：GPU0 与 GPU1 之间有 12 条 NVLink 链路（A100 经 NVSwitch 任意两卡都是 12），单向约 300 GB/s，不经 PCIe、不经 CPU，是节点内 $$\beta$$ 的上限。**`PIX`**：GPU0 与 NIC0 挂在同一个 PCIe switch 下，流量在 switch 内转发、一跳到达，带宽是 PCIe x16 单向（4.0 约 32 GB/s），GPUDirect RDMA 可用。**`SYS`**：GPU0 到 NIC4 要穿过 PCIe root complex 并跨 socket，带宽打折、延迟高，P2P 还可能不被支持；NCCL 的 GDR 等级默认是 `PXB`（源码 `src/graph/paths.cc` 的 `ncclTopoCheckGdr`），这条路径上不开 GDR，数据要经主机内存中转。NCCL 为 GPU0 选 NIC0 不是看编号：初始化时它算出每个 GPU 到每张网卡的路径类型与带宽，取类型最好、带宽最大的那条——8 卡配 8 网卡、每张 GPU 与自己的网卡同 switch，就是为了让每个 GPU 都有一条 `PIX` 路径。详见[《硬件互联》的「读拓扑」](/hardware-interconnect-pcie-nvlink-and-topology.html#五读拓扑nvidia-smi-topo--mlspci--tv-与-topo--mp)与[「网卡与网络」两节](/hardware-interconnect-pcie-nvlink-and-topology.html#四网卡与网络infinibandroce-与-8-卡-8-网卡)。
-[^q3]: **走 TCP**：每端 2 次拷贝（PCIe 上的 D2H / H2D 加一次 CPU memcpy），主机内存每字节被访问 4 次，GPU 的 x16 与网卡的 x16 都上行到 root complex；单流受单核限制，开满卸载（TSO/GRO、jumbo frame、packet steering）后一个核最好情况约 40 Gb/s，与短流混跑时掉一半。**RDMA 不开 GDR**：每端 1 次拷贝（显存到 pinned staging），主机内存每字节访问 2 次，PCIe 链路同上；上限约 min(网卡, PCIe, 主机内存)，但 D2H 与网卡 DMA 争同一份主机内存带宽，实际常低于网卡标称值。**RDMA 加 GPUDirect**：0 次拷贝，主机内存不在数据面上，GPU 的 x16 与网卡的 x16 在 PCIe switch 内转发、不到 root complex，上限是 min(网卡, PCIe)，延迟 1–2 µs（InfiniBand）。详见[《RDMA 与 GPUDirect》的「为什么需要 RDMA」](/rdma-and-gpudirect.html#二为什么需要-rdma)与[「GPUDirect RDMA」两节](/rdma-and-gpudirect.html#八gpudirect-rdma)。
+[^q3]: **走 TCP**：每端 2 次拷贝（PCIe 上的 D2H / H2D 加一次 CPU memcpy），主机内存每字节被访问 4 次，GPU 的 x16 与网卡的 x16 都上行到 root complex；单流受单核限制，开满卸载（TSO/GRO、jumbo frame、packet steering）后一个核最好情况约 5 GB/s（40 Gb/s），与短流混跑时掉一半。**RDMA 不开 GDR**：每端 1 次拷贝（显存到 pinned staging），主机内存每字节访问 2 次，PCIe 链路同上；上限约 min(网卡, PCIe, 主机内存)，但 D2H 与网卡 DMA 争同一份主机内存带宽，实际常低于网卡标称值。**RDMA 加 GPUDirect**：0 次拷贝，主机内存不在数据面上，GPU 的 x16 与网卡的 x16 在 PCIe switch 内转发、不到 root complex，上限是 min(网卡, PCIe)，延迟 1–2 µs（InfiniBand）。详见[《RDMA 与 GPUDirect》的「为什么需要 RDMA」](/rdma-and-gpudirect.html#二为什么需要-rdma)与[「GPUDirect RDMA」两节](/rdma-and-gpudirect.html#八gpudirect-rdma)。
 [^q4]: 这三个决定都在 `ncclCommInitRank` 里做完，与单次消息无关：探测拓扑 → 算出每对设备的路径类型与带宽 → 图搜索出若干条 ring 与 tree → 建 transport → 用调优模型为每个（算法, 协议, 消息大小）组合估一个时间、填成一张表；`ncclAllReduce` 只是查表取最小的那个。NVSwitch 机器上 NVLS 可用——归约发生在交换机里，每卡的 NVLink 流量约 $$2S/n$$ 而 ring 是 $$1.75S$$，所以 8 卡 NVSwitch 机器上 1 MB 以上选 NVLS。有 NVLink 无 NVSwitch 时 LL128 可用（它依赖 NVLink 的写序保证，效率约 94%），几 MB 以下 Ring + LL128 最快。纯 PCIe 上 LL128 被禁（PCIe 不保证写序），只剩带宽好延迟高的 Simple 与效率 50% 但延迟低的 LL。跨 32 台机器时 ring 要 510 步、tree 只要两层各十几步，延迟差一个数量级而带宽只差三成，所以直到两百多 MB 都选 Tree。强行 `NCCL_ALGO=Ring` 的代价按场景分：8 卡单机 NVSwitch 上大消息慢约 2 倍（输给 NVLS），32 节点上中小消息慢 2–9 倍（输给 Tree）——这两个倍数是调优模型为这两种机型估出的时间比，换机型就会变。详见[《NCCL 架构》的「算法与协议」](/nccl-architecture-topology-channels-algorithms-and-protocols.html#七算法与协议)与[「调优模型」两节](/nccl-architecture-topology-channels-algorithms-and-protocols.html#八调优模型nccl-如何估算时间)。
 [^q5]: 三个答案都是"不一定"。**返回时通信开始了吗**：不一定。`ProcessGroupNCCL::collective` 让内部的 NCCL stream 等一个记在当前计算 stream 上的 event，把 kernel 排进 NCCL stream，记下 end event，返回 `WorkNCCL`——CPU 只是入队，kernel 何时真的跑取决于计算 stream 上此前的工作和 SM 有没有余量。**`wait()` 返回时完成了吗**：也不一定。`wait()` 是让**当前 stream** 去 `cudaStreamWaitEvent` 那个 end event，它建立的是 GPU 侧的顺序——当前 stream 后续的 kernel 会等通信完成，而 CPU 不阻塞、立刻返回；只有 `TORCH_NCCL_BLOCKING_WAIT`、显式 `synchronize` 或 `barrier` 才阻塞 CPU。**期间改 `t`**：在 `wait()` 之前于当前 stream 上读写 `t` 是数据竞争，那些 kernel 与 NCCL kernel 在两条 stream 上并行，结果未定义；`wait()` 之后再碰是安全的。详见[《PyTorch 的通信栈》的「stream 语义」](/pytorch-communication-stack-processgroupnccl-and-streams.html#四stream-语义一次-all_reduce-的-streamevent-之舞)与[「输入 tensor 的生命周期」两节](/pytorch-communication-stack-processgroupnccl-and-streams.html#五输入-tensor-的生命周期与-caching-allocator)。
 [^q6]: **为什么等到 timeout 才暴露**：NCCL 的 kernel 在 GPU 上自旋等对端数据，自己没有任何超时；CPU 早在入队时就返回了；唯一的计时器是 c10d watchdog 的超时（从入队起算，默认 10 分钟），所以现象必然是所有 rank 都停在 all_reduce、十分钟后一起报 NCCL timeout，哪怕根因与 NCCL 无关。**是谁的问题**：hang 分六类——集合通信参数不一致、调用次数不一致、send / recv 不配对、多个 communicator 交叉等待、某个 rank 崩了或卡在别处（checkpoint、dataloader、`.item()`）、网络硬件；前四类的特征是各 rank 最后一次操作不一致，后两类一致。**是哪一次**：Flight Recorder 记下每次集合通信的序号、形状、dtype、调用栈与状态，超时时全体 dump，`fr_trace.py` 按序号对齐各 rank，直接指出哪个 rank 在第几次操作上掉了队；没有它就靠 `py-spy dump` 看 Python 栈、`gdb` 看 C++ 栈、`NCCL_DEBUG=INFO` 数各 rank 的 opCount。第 3000 步而不是第 1 步，最常见的是数据相关的不一致（某个 rank 的 batch 触发了不同分支或空 tensor）或硬件间歇故障。详见[《nccl-tests、调优与排障》的「hang 的分类与定位工具」](/nccl-tests-tuning-and-debugging-hangs.html#六hang-的分类与定位工具)与[「timeout 的语义」两节](/nccl-tests-tuning-and-debugging-hangs.html#七timeout-的语义)。
