@@ -22,6 +22,58 @@ TCP/IP 的路径上有内核协议栈、至少两次内存拷贝和一个必须�
 
 ## 一、总览：三条路径与两本账
 
+本篇先算清 TCP 路径的代价，再按「数据怎么发 → 网卡能碰哪片内存 → 出了问题怎么查」展开：第三到六章是网卡收发数据用到的对象、操作、连接和链路，第七到九章把网卡能读写的内存从注册过的主机内存推进到显存，第十章把每一层的检查项收拢。
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：本篇主线：从 TCP 的代价出发，一条线搭起 verbs 的对象、操作、连接与链路层，另一条线把网卡能读写的内存从主机内存推进到显存，最后合到诊断工具
+flowchart TB
+    A["<b>为什么需要 RDMA（第二章）</b><br/>• TCP 路径：两次拷贝，每个 MSS 一次协议处理<br/>• RDMA 的三个承诺：kernel bypass、zero copy、CPU offload<br/>• 三条路径的对照表：核心问题的答案"]
+    subgraph SEND["数据怎么发"]
+        direction TB
+        B["<b>verbs 编程模型（第三章）</b><br/>• device → PD → MR、CQ、QP<br/>• lkey 与 rkey，WR 与完成队列"]
+        C["<b>单边与双边操作（第四章）</b><br/>• RDMA WRITE / READ 与 SEND / RECV<br/>• NCCL 用 RDMA WRITE + IMM"]
+        D["<b>连接建立（第五章）</b><br/>• QP 状态机，带外交换 QPN、GID、rkey<br/>• 多 QP 与 adaptive routing"]
+        E["<b>InfiniBand 与 RoCE v2（第六章）</b><br/>• 寻址：LID 还是 GID<br/>• 无损：信用流控还是 PFC + ECN"]
+        B -->|"对象建好，下发哪种操作"| C
+        C -->|"操作跑在已连接的 QP 上"| D
+        D -->|"地址怎么填取决于链路层"| E
+    end
+    subgraph MEM["网卡能读写哪片内存"]
+        direction TB
+        F["<b>内存注册与 MR cache（第七章）</b><br/>• pin 页、建翻译表，GB 级几十到几百 ms<br/>• ncclIbMrCache 与 ncclCommRegister"]
+        G["<b>GPUDirect RDMA（第八章）</b><br/>• 网卡经 BAR1 直接 DMA 显存<br/>• GDR_LEVEL、GDR_READ、flush"]
+        H["<b>GDRCopy 与 GPUDirect 家族（第九章）</b><br/>• CPU 直接读写显存映射<br/>• GPUDirect P2P、Storage"]
+        F -->|"注册对象换成显存"| G
+        G -->|"CPU 也直接碰显存"| H
+    end
+    I["<b>测一测与比一比（第十章）</b><br/>• ibstat、show_gids、ib_write_bw --use_cuda<br/>• 每一层的检查清单"]
+    A --> B
+    A --> F
+    E -->|"每一层坏了用什么查"| I
+    H --> I
+    classDef why fill:#f5f5f5,stroke:#616161;
+    classDef send fill:#e3f2fd,stroke:#1565c0;
+    classDef mem fill:#e8f5e9,stroke:#2e7d32;
+    classDef diag fill:#fff3e0,stroke:#ef6c00;
+    class A why;
+    class B,C,D,E send;
+    class F,G,H mem;
+    class I diag;
+```
+
+**说明**：
+
+- **为什么需要 RDMA**：TCP 的瓶颈在拷贝、协议处理和中断，400 Gb/s 下每一项都够不上；三条路径的对照表给出各自的拷贝次数与带宽上限（[第二章](#二为什么需要-rdma)）。
+- **verbs 编程模型**：RDMA 把 CPU 挪出数据面的代价是一套新的对象，MR 给出 lkey / rkey，QP 与 CQ 承载请求与完成（[第三章](#三verbs-编程模型)）。
+- **单边与双边操作**：单边操作不需要对端 CPU 参与，NCCL 为此要先让接收方把目标地址告诉发送方（[第四章](#四单边与双边操作)）。
+- **连接建立**：RC QP 要走完状态机才能收发，交换的信息走带外通道；多 QP 把一条连接拆到多条路径上（[第五章](#五连接建立)）。
+- **InfiniBand 与 RoCE v2**：同一套 verbs，地址向量怎么填、网络要不要配无损是两者的差别，`NCCL_IB_GID_INDEX` 的问题出在这里（[第六章](#六infiniband-与-roce-v2)）。
+- **内存注册与 MR cache**：注册是 RDMA 延迟账上的另一项固定开销，所以要在初始化时做完、用 cache 复用（[第七章](#七内存注册的代价与-mr-cache)）。
+- **GPUDirect RDMA**：注册的对象换成显存后，网卡直接读写 HBM，主机内存退出数据面；能不能开由 PCIe 路径决定（[第八章](#八gpudirect-rdma)）。
+- **GDRCopy 与 GPUDirect 家族**：同一个 BAR1 映射也能交给 CPU，用来读写小块的同步变量（[第九章](#九gdrcopy-与-gpudirect-家族)）。
+- **测一测与比一比**：设备状态、GID 表、带宽与延迟、内核模块与权限各有一个工具，最后合成一张检查清单（[第十章](#十测一测与比一比诊断工具)）。
+
 ### 1. 从显存到对端显存的三条路径
 
 一段显存发到另一台机器的显存，有三条路径：

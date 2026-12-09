@@ -5,7 +5,7 @@ title: "通信与互联（05）：PyTorch 的通信栈——ProcessGroupNCCL、s
 subtitle: "PyTorch's Communication Stack: ProcessGroupNCCL, Stream Semantics, and Compute-Communication Overlap"
 tags: [NCCL, RDMA, GPU, AI, AI-Infra]
 catalog: true
-updated: 2026-11-20
+updated: 2026-12-09
 ---
 
 [《NCCL 架构：拓扑探测、channel、算法与协议》](/nccl-architecture-topology-channels-algorithms-and-protocols.html)沿着 `ncclAllReduce` 走完了 NCCL 内部的全部路径：bootstrap、拓扑探测、ring/tree 搜索、transport 建连、调优表、enqueue、一个 kernel 里 nChannels 个 block 各跑一条环，跨机时由 proxy 线程替 GPU 驱动网卡。那一篇的结论可以压缩成一句话：**NCCL 是一个把集合通信编译成 CUDA kernel 的库，`ncclAllReduce(sendbuf, recvbuf, count, dtype, op, comm, stream)` 的最后一个参数决定了这个 kernel 排进哪条队列**。这一篇就从这最后一个参数开始。
@@ -23,6 +23,48 @@ updated: 2026-11-20
 依照系列惯例，本文的性能数字要么是可推导的理论值（标称带宽、α-β 模型），要么是"通常能达到"的区间，均标注"非实测"；带宽数字每次出现都区分"单向"与"双向合计"。源码以 PyTorch 2.12（v2.12.0，2026-05-11 发布）为准，NCCL 以 2.28.9 为准，vLLM 的对照部分以 v0.23.0 为准；c10d 这一层在 2.x 各版本之间改动不小（内部 stream 的使用条件、tensor 生命周期方案、错误处理默认值都变过），文中会在相应处标注"以你手上的版本为准"。
 
 ## 一、总览：从 `dist.all_reduce` 到 `ncclAllReduce` 的四层
+
+本篇沿着一次 `dist.all_reduce` 走：第二、三章是调用到达 `ProcessGroupNCCL` 之前要建好的分层与对象，第四章是它在 stream 上做了什么，核心问题在那里回答；第五、六章是 kernel 排出去之后输入 tensor 何时能回收、通信能不能与计算重叠，第七章是 `torch.compile` 用的另一套入口，第八章是出错与超时，第九章换掉后端做对照。
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：本篇主线：一次 dist.all_reduce 先经 c10d 分层到 ProcessGroupNCCL，再看它在 stream 上的排法，以及之后的 tensor 回收、重叠、编译入口、超时与其他后端
+flowchart TB
+    A["<b>c10d 的分层（第二章）</b><br/>• init_process_group 与 Store<br/>• ncclUniqueId 经 Store 分发<br/>• new_group 与 ncclCommSplit"]
+    B["<b>ProcessGroupNCCL 的对象模型（第三章）</b><br/>• communicator 按 deviceKey 懒创建<br/>• WorkNCCL 的起止 event<br/>• 内部 stream 从全局池借来"]
+    C["<b>stream 语义（第四章）</b><br/>• collective() 的七步<br/>• 同步模式排在当前 stream，异步模式排在内部 stream<br/>• wait() 等的是 event，CPU 何时真的阻塞"]
+    D["<b>输入 tensor 的生命周期（第五章）</b><br/>• Caching Allocator 跨 stream 回收的危险<br/>• recordStream 换成 stash 到 TensorShelf"]
+    E["<b>计算通信重叠（第六章）</b><br/>• GPU 上并发的条件与重叠杀手<br/>• profiler 里怎么看<br/>• 合并小消息与 DDP bucket"]
+    F["<b>函数式集合通信（第七章）</b><br/>• AsyncCollectiveTensor 与 wait_tensor<br/>• torch.compile 重排通信"]
+    G["<b>错误处理与超时（第八章）</b><br/>• watchdog 每 100 ms 查一遍 work<br/>• 超时后的四种处置<br/>• heartbeat monitor"]
+    H["<b>对照（第九章）</b><br/>• Gloo、UCC<br/>• vLLM 的 PyNccl<br/>• 对称内存"]
+    A -->|"调用到达 ProcessGroupNCCL"| B
+    B -->|"对象在一次调用里怎么配合"| C
+    C -->|"kernel 还没跑完，输入能不能回收"| D
+    C -->|"两条 stream 之间没有依赖的那段时间"| E
+    E -->|"由编译器而不是用户来排通信"| F
+    C -->|"work 交给 watchdog 之后"| G
+    A -->|"换掉 Backend 这一层"| H
+    classDef layer fill:#f5f5f5,stroke:#616161;
+    classDef core fill:#e3f2fd,stroke:#1565c0;
+    classDef after fill:#e8f5e9,stroke:#2e7d32;
+    classDef err fill:#fff3e0,stroke:#ef6c00;
+    class A,H layer;
+    class B,C core;
+    class D,E,F after;
+    class G err;
+```
+
+**说明**：
+
+- **c10d 的分层**：Python、`ProcessGroup`、`Backend`、`ProcessGroupNCCL` 四层各决定一件事，Store 在控制面上把 `ncclUniqueId` 发给所有 rank（[第二章](#二c10d-的分层python--processgroup--backend--processgroupnccl)）。
+- **对象模型**：communicator、内部 stream、event 每个 process group 只建一次，之后每次调用复用（[第三章](#三processgroupnccl-的对象模型)）。
+- **stream 语义**：`async_op` 决定 kernel 排在哪条 stream、要不要两次 event 同步，「通信开始了吗、完成了吗」的答案都落在这里（[第四章](#四stream-语义一次-all_reduce-的-streamevent-之舞)）。
+- **输入 tensor 的生命周期**：通信 stream 还在读的块，不能被计算 stream 上的分配复用，PyTorch 2.12 用 stash 代替 `recordStream` 解决（[第五章](#五输入-tensor-的生命周期与-caching-allocator)）。
+- **计算通信重叠**：异步模式只是让两条 stream 有机会并行，真正重叠还要 SM、依赖和调用顺序都允许（[第六章](#六async_optrue-与计算通信重叠)）。
+- **函数式集合通信**：通信返回一个 tensor 而不是 `Work`，编译器才能把它当成图里的节点来移动（[第七章](#七函数式集合通信与-torchcompile)）。
+- **错误处理与超时**：GPU 上的 kernel 自己不会超时，计时和处置都在 watchdog 线程里（[第八章](#八错误处理与超时watchdog-与-heartbeat-monitor)）。
+- **对照**：其他后端在同样几个问题上的不同答案，反过来说明 `ProcessGroupNCCL` 每个设计是为了什么（[第九章](#九对照gloouccpynccl-与对称内存)）。
 
 ### 1. 一次调用穿过的层次
 

@@ -147,6 +147,19 @@ flowchart LR
 <!-- v -->
 
 
+### GPU 到 GPU 的五条路径
+
+**一条路径的带宽由最慢的一段决定：root complex、UPI 或网卡**
+
+![GPU 到 GPU 的五条路径与三个量级的带宽](/img/in-post/hardware-interconnect-five-paths.svg)
+
+<aside class="notes" markdown="1">
+原文第一章第 1 节。路径指数据从发送方显存到接收方显存经过的链路与部件。①～④ 节点内、⑤ 节点间；左边的名字就是 `topo -m` 的等级。③、④ 大部分是 PCIe，带宽却被 root complex 转发和 UPI 拉低。
+</aside>
+
+<!-- v -->
+
+
 ### 要点
 
 - 选网卡的规则：带宽最大、其次路径最近——GPU0 配 NIC0 不配 NIC4
@@ -157,6 +170,7 @@ flowchart LR
 ### 常见误区
 
 - 「拓扑是 `PIX` 所以 P2P 一定快」——ACS / IOMMU 可能把 switch 内 P2P 重定向到 root complex；`p2pBandwidthLatencyTest` 对比、查 `ACSCtl`
+- 「排除了 ACS，PCIe 就该跑满」——还要看 `DevCtl` 的 MaxReadReq、MaxPayload 与 Relaxed Ordering
 
 ---
 

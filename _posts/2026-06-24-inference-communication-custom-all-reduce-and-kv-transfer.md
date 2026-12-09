@@ -5,10 +5,10 @@ title: "通信与互联（07）：推理侧的通信——custom all-reduce 与 
 subtitle: "Communication on the Inference Side: Custom All-Reduce and KV Cache Transfer"
 tags: [NCCL, RDMA, GPU, AI, AI-Infra]
 catalog: true
-updated: 2026-11-20
+updated: 2026-12-09
 ---
 
-前六篇建立了一条完整的路径：[《集合通信原语与代价模型》的「四、α-β 模型」一节](/collective-communication-primitives-and-cost-model.html#二α-β-模型)给出任何一次通信的理论下界，[《硬件互联：PCIe、NVLink、NVSwitch 与网络拓扑》](/hardware-interconnect-pcie-nvlink-and-topology.html)与[《RDMA 与 GPUDirect》](/rdma-and-gpudirect.html)给 α 和 β 填上 NVLink、PCIe、InfiniBand 与 RDMA 的真实数字，[《NCCL 架构：拓扑探测、channel、算法与协议》](/nccl-architecture-topology-channels-algorithms-and-protocols.html)讲 NCCL 如何把这些硬件能力组织成一次 `ncclAllReduce`，[《PyTorch 的通信栈》](/pytorch-communication-stack-processgroupnccl-and-streams.html)讲 PyTorch 如何在 stream 上使用它，[《nccl-tests、调优与排障》](/nccl-tests-tuning-and-debugging-hangs.html)把这一切变成 nccl-tests 的曲线和一棵排障决策树。这些内容的默认场景是训练：消息几十 MB 到几 GB、参与者固定、通信可以和反向计算重叠。
+前六篇建立了一条完整的路径：[《集合通信原语与代价模型》的「α-β 模型」一节](/collective-communication-primitives-and-cost-model.html#二α-β-模型)给出任何一次通信的理论下界，[《硬件互联：PCIe、NVLink、NVSwitch 与网络拓扑》](/hardware-interconnect-pcie-nvlink-and-topology.html)与[《RDMA 与 GPUDirect》](/rdma-and-gpudirect.html)给 α 和 β 填上 NVLink、PCIe、InfiniBand 与 RDMA 的真实数字，[《NCCL 架构：拓扑探测、channel、算法与协议》](/nccl-architecture-topology-channels-algorithms-and-protocols.html)讲 NCCL 如何把这些硬件能力组织成一次 `ncclAllReduce`，[《PyTorch 的通信栈》](/pytorch-communication-stack-processgroupnccl-and-streams.html)讲 PyTorch 如何在 stream 上使用它，[《nccl-tests、调优与排障》](/nccl-tests-tuning-and-debugging-hangs.html)把这一切变成 nccl-tests 的曲线和一棵排障决策树。这些内容的默认场景是训练：消息几十 MB 到几 GB、参与者固定、通信可以和反向计算重叠。
 
 推理把这套方法推到两个极端。第一个极端是**张量并行的 decode**：batch 很小、hidden 维度固定，每一层两次 all_reduce，每次只有几十到几百 KB，一个 decode step 要做上百次；按《集合通信原语与代价模型》的 α-β 模型这是纯延迟主导，带宽多少完全无关，NCCL 为大消息设计的一切——多 channel、ring 的 $$2(n-1)$$ 步、协议握手——在这里都是负担。第二个极端是**PD 分离的 KV 传输**：一个请求 prefill 结束后，几百 MB 到几 GB 的 KV cache 要从 prefill 实例点对点搬到 decode 实例，目标是动态的、不需要归约、必须不打扰两边正在跑的计算；这是纯带宽主导，而且 NCCL 的"固定 communicator + kernel 占 SM + 与 stream 强耦合"三个特点恰好都不合适。
 
@@ -23,6 +23,50 @@ vLLM 对这两个场景给出了两套完全不同的答案。对前者，它绕
 本文的源码以 **vLLM v0.23.0（2026-06-14 发布）** 为准，NCCL 以 2.28.9 为准，PyTorch 以 2.12 为准，nccl-tests 以 2.18.3 为准。vLLM 的通信后端迭代很快，all_reduce 后端的选择顺序、阈值表、NIXL connector 的接口在几个月内都可能变化，正文提到的文件与函数名请以你手上的版本核对。文中所有性能数字都是理论下界、公开标称值或 NCCL 自己调优表里的模型常数，明确标注"非实测"；总纲核心问题里的 30 µs 与 10 µs 是量级示意，不是某台机器的测量结果。
 
 ## 一、总览：两种相反的通信需求
+
+本篇把两种需求分成两条线，每条线都先算账、再看实现：第二到五章是 decode 的 TP all_reduce，从「为什么是纯延迟」到 custom all-reduce、后端选择链和 CUDA Graph；第六、七章是 PD 分离的 KV 传输，从「多少字节、为什么不用 NCCL」到 KVConnector 与传输库；第八章把两条线的排障放在一起。
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：本篇主线：decode 的 TP all_reduce 与 PD 分离的 KV 传输两条线，各自先算账再看实现，最后合到排障
+flowchart TB
+    subgraph TP["线一：decode 的 TP all_reduce，延迟的账"]
+        direction TB
+        A["<b>算一算：每层多少字节（第二章）</b><br/>• 128 KB 在 NVLink 上不到 1 µs<br/>• NCCL 的固定开销在哪几项<br/>• 30 µs 与 10 µs 的差"]
+        B["<b>custom all-reduce 的实现（第三章）</b><br/>• CUDA IPC 共享缓冲区<br/>• 两次 flag barrier，one-shot 与 two-shot<br/>• 为什么不能用于训练"]
+        C["<b>后端选择链与 PyNccl（第四章）</b><br/>• CudaCommunicator.all_reduce 的顺序<br/>• PyNccl 绕开 ProcessGroupNCCL<br/>• 对称内存与 NVLS 的区间"]
+        D["<b>CUDA Graph 与通信（第五章）</b><br/>• 捕获 all_reduce 的条件<br/>• register_graph_buffers"]
+        A -->|"省下的时间在固定开销里"| B
+        B -->|"它只是六个后端之一"| C
+        C -->|"decode 跑在 CUDA Graph 里"| D
+    end
+    subgraph KV["线二：PD 分离的 KV 传输，带宽的账"]
+        direction TB
+        E["<b>算一算：KV 传输（第六章）</b><br/>• 每 token 每层多少字节<br/>• 一次性还是按层流水，异构 TP 映射<br/>• 为什么不用 NCCL"]
+        F["<b>KVConnector 与传输层（第七章）</b><br/>• scheduler 侧与 worker 侧<br/>• NixlConnector：注册、握手、READ、通知<br/>• NIXL 与 UCX、Mooncake Transfer Engine"]
+        E -->|"点对点、对端动态、不占 SM：交给单边 RDMA"| F
+    end
+    G["<b>测一测与比一比（第八章）</b><br/>• TP all_reduce 先看走了哪个后端<br/>• KV 传输慢从路径查到亲和"]
+    TP ~~~ KV
+    D --> G
+    F --> G
+    classDef tp fill:#e3f2fd,stroke:#1565c0;
+    classDef kv fill:#e8f5e9,stroke:#2e7d32;
+    classDef diag fill:#fff3e0,stroke:#ef6c00;
+    class A,B,C,D tp;
+    class E,F kv;
+    class G diag;
+```
+
+**说明**：
+
+- **算一算 TP all_reduce**：decode 的消息小到传输时间可以忽略，NCCL 的时间几乎全是每次调用的固定开销，这决定了要换一种实现而不是换一条链路（[第二章](#二算一算decode-阶段-tp-all_reduce-的账)）。
+- **custom all-reduce**：让每张卡直接读别人的显存，一个 kernel、两次同步做完，代价是只能在同一 NVLink 域内、只适合小消息（[第三章](#三看一看custom-all-reduce-的实现)）。
+- **后端选择链与 PyNccl**：vLLM 按顺序问六个后端接不接这一次，PyNccl 是兜底；对称内存和 NVLS 在更大的消息上接手（[第四章](#四后端选择链与-pynccl)）。
+- **CUDA Graph 与通信**：decode 用 CUDA Graph 消掉 kernel 启动开销，通信也要能被捕获，缓冲区地址要在捕获后补注册（[第五章](#五cuda-graph-与通信)）。
+- **算一算 KV 传输**：几百 MB 到几 GB、点对点、对端在运行时才知道、不能占 decode 的 SM，四个约束把它推向单边 RDMA（[第六章](#六算一算pd-分离的-kv-传输)）。
+- **KVConnector 与传输层**：scheduler 决定传哪些 block，worker 把 block 变成地址交给 NIXL 或 Mooncake，网卡直接读写显存（[第七章](#七看一看kvconnector-与传输层)）。
+- **测一测与比一比**：两条线共用同一套硬件，所以检查项从「走了哪条路径」开始，再查亲和与配置（[第八章](#八测一测与比一比推理侧的排障)）。
 
 ### 1. 推理里的两条通信路径
 
@@ -119,7 +163,7 @@ $$
 \frac{224\ \text{KB}}{450\ \text{GB/s}} \approx 0.5\ \mu\text{s}
 $$
 
-用 one-shot（每张卡直接读所有人的数据），每个 rank 读 7 份远端的 128 KB 共 896 KB，带宽项约 2 µs。两个数字都远小于任何一次同步的固定开销。[《集合通信原语与代价模型》的「四、α-β 模型」一节](/collective-communication-primitives-and-cost-model.html#二α-β-模型)给的判据是：当 $$S/\beta \ll \alpha$$ 时时间由 α 决定；这里 α 是十几微秒量级，128 KB 的消息离拐点差两个数量级。结论是：**decode TP all_reduce 的优化目标只有一个，压低每次调用的固定开销，带宽怎样都无关**。
+用 one-shot（每张卡直接读所有人的数据），每个 rank 读 7 份远端的 128 KB 共 896 KB，带宽项约 2 µs。两个数字都远小于任何一次同步的固定开销。[《集合通信原语与代价模型》的「α-β 模型」一节](/collective-communication-primitives-and-cost-model.html#二α-β-模型)给的判据是：当 $$S/\beta \ll \alpha$$ 时时间由 α 决定；这里 α 是十几微秒量级，128 KB 的消息离拐点差两个数量级。结论是：**decode TP all_reduce 的优化目标只有一个，压低每次调用的固定开销，带宽怎样都无关**。
 
 放回 decode step 的总时间里看，70B 模型 TP8 每张卡放 17.5 GB 权重，每步至少要把权重从 HBM 读一遍，H100 HBM3 约 3.35 TB/s（标称），下界约 5.2 ms。如果 160 次 all_reduce 每次 30 µs，通信 4.8 ms，与读权重的下界同量级；每次 10 µs，通信 1.6 ms。这就是 vLLM 愿意为此维护一个自己的 kernel 的原因（这两个数字的前提见本章第 4 小节：30 µs 对应的是传统 NCCL ring 路径，开了 NCCL 对称内存之后账要重算）。
 
