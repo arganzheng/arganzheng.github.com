@@ -273,6 +273,18 @@ flowchart TB
 
 <!-- v -->
 
+### 32 节点：每个消息大小取最低的那条线
+
+**Tree+LL → Tree+LL128 → Tree+Simple → Ring+LL128，交叉点 0.6 / 50 / 222 MB**
+
+![机器三（32 节点 × 8 卡）各算法 × 协议的预估时间 T(S)](/img/in-post/nccl-architecture-tuning-curves.svg){: style="max-height: 440px"}
+
+<aside class="notes" markdown="1">
+T(S) = lat + S / (1000 × bw)，六个组合的 lat 与算法带宽都是原文「回答核心问题」机器三那张表的模型值，非实测。ring 的 510 步让它的 lat 高出一个量级，要到两百多 MB 才用带宽补回来。
+</aside>
+
+<!-- v -->
+
 
 ### 要点
 

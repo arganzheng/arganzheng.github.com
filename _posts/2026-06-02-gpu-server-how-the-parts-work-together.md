@@ -89,7 +89,13 @@ Table: 本文的章节安排
 - **PCIe switch 往上**：每颗 switch 再用一条 x16 上行接 CPU，switch 0、1 接 CPU0，switch 2、3 接 CPU1。
 - **网卡**：竖插在 x16 插槽里的 PCIe 卡，每颗 switch 下面两张。端口露在机箱后面板，线缆接到机房里的 [leaf](# "tip: 叶交换机：机柜附近的第一层交换机，服务器的网线先接到它，再由上一层的 spine 交换机把各个 leaf 连起来") 交换机。
 
-各厂商的具体布局不同（PCIe switch 可能在 GPU 底板上，网卡可能做成模块），但部件和它们之间的连接关系是一样的。下面三节分别放大看 PCIe 插槽、SXM 模块和网卡。
+图里每颗 switch 管 2 张 GPU、2 张网卡，是 DGX A100 的分法：4 颗 switch，每颗还挂着 2 块 NVMe 盘（图里省略），每颗 CPU 接两颗 switch。别的机器不一定这样分：
+
+- **一卡一网卡不变**：8 卡训练服务器一般配 8 张计算网卡，每张 GPU 有一张离它最近的网卡。
+- **switch 的数量和层级各家不同**：PCIe switch 可能在 GPU 底板上，网卡可能做成模块，GPU 和网卡之间可能隔着一级 switch，也可能隔着两级。
+- **以 `nvidia-smi topo -m` 为准**：同一颗 switch 下记 `PIX`，中间隔着多级 switch、但不经过 CPU 记 `PXB`（[第三章](#三cpu内存与-numa)会用到这张表）。
+
+部件和它们之间的连接关系在各家机器上是一样的。下面三节分别放大看 PCIe 插槽、SXM 模块和网卡。
 
 ### 2. PCIe 插槽、金手指与 lane
 
@@ -198,6 +204,33 @@ Table: 服务器部件在本系列里的角色
 ### 2. NUMA 节点：本地与远端
 
 操作系统把「一颗 CPU、它的内存、它下面的 PCIe 设备」叫一个 **NUMA 节点**（Non-Uniform Memory Access，非一致内存访问：访问不同位置的内存，代价不一样）。双路服务器一般有两个 NUMA 节点；BIOS 里也可以把一颗 CPU 再切成几个节点（Intel 的 [SNC](# "tip: Sub-NUMA Clustering，把一颗 CPU 的核与内存通道分成几组，每组算一个 NUMA 节点")、AMD 的 [NPS](# "tip: Nodes Per Socket，每颗 CPU 切成几个 NUMA 节点，取值 1、2、4")），这时一台机器有四个或更多节点。
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 300}}}%%
+%% 图：双路服务器的两个 NUMA 节点：CPU0 上的线程读节点 0 的内存是本地访问，读节点 1 的内存要经 UPI 到 CPU1 的内存控制器
+flowchart TB
+  subgraph N0["NUMA 节点 0"]
+    direction TB
+    C0["<b>CPU0</b><br/>• 本节点的核<br/>• 内存控制器"]
+    M0["<b>节点 0 的内存条</b>"]
+    D0["<b>PCIe 设备</b><br/>GPU0～3、网卡0～3"]
+  end
+  subgraph N1["NUMA 节点 1"]
+    direction TB
+    C1["<b>CPU1</b><br/>• 本节点的核<br/>• 内存控制器"]
+    M1["<b>节点 1 的内存条</b>"]
+    D1["<b>PCIe 设备</b><br/>GPU4～7、网卡4～7"]
+  end
+  C0 -- "本地访问：距离 10" --> M0
+  C0 -- "远端访问：经 UPI，距离 21" --> C1
+  C1 --> M1
+  C0 --- D0
+  C1 --- D1
+  classDef far fill:#fdecea,stroke:#c62828;
+  class M1 far;
+```
+
+**说明**：距离 10 与 21 是 `numactl -H` 打出的相对值，不是纳秒；每个节点挂哪些设备按第二章那台机器写，实际以下一节的 `numa_node` 为准。
 
 远端访问慢多少，平台差别很大，要在本机用 Intel [MLC](# "tip: Memory Latency Checker，Intel 的内存延迟与带宽测试工具，能测出每对 NUMA 节点之间的延迟") 之类的工具测；内核给出的是一张相对距离表，本地记 10，远端常见 20 或 21。在 Linux 上可以这样看：
 

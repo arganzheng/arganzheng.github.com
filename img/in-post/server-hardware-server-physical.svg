@@ -113,6 +113,7 @@
 <path class="lk" d="M530,212 L530,176" stroke="#5f6f80" stroke-width="2.4" />
 <path class="lk" d="M590,212 L590,176" stroke="#5f6f80" stroke-width="2.4" />
 <text class="t10" x="166" y="200" text-anchor="end">上行 x16</text>
+<rect x="20" y="322" width="720" height="206" fill="#f2f6fa" stroke="#3b6ea5" stroke-width="1.2" rx="6" data-no-center="" />
 <path class="lk" d="M65.0,342 L65.0,242" stroke="#5f6f80" stroke-width="2.4" />
 <text class="t10" x="70.0" y="296">x16</text>
 <path class="lk" d="M155.0,342 L155.0,242" stroke="#5f6f80" stroke-width="2.4" />
@@ -129,7 +130,6 @@
 <text class="t10" x="610.0" y="296">x16</text>
 <path class="lk" d="M695.0,342 L695.0,242" stroke="#5f6f80" stroke-width="2.4" />
 <text class="t10" x="700.0" y="296">x16</text>
-<rect x="20" y="322" width="720" height="206" fill="#f2f6fa" stroke="#3b6ea5" stroke-width="1.2" rx="6" data-no-center="" />
 <rect x="27.0" y="342" width="76" height="84" fill="#dfe7d8" stroke="#5d7f52" stroke-width="1.2" rx="3" data-no-center="" />
 <rect x="49.0" y="352" width="32" height="42" fill="#3c4a5a" stroke="#263241" stroke-width="1.2" rx="2" />
 <text class="w11" x="65.0" y="377.0" text-anchor="middle">0</text>

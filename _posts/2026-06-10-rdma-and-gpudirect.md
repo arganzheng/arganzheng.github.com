@@ -858,7 +858,7 @@ lspci -vv -s <NIC bdf> | grep -E "LnkSta|LnkCap"   # 网卡实际协商的 PCIe 
 理论与实测有差距时，按顺序：
 
 1. **网卡状态**：ibstat：Active？Rate 对？link_layer 是预期的？
-2. **GDR 可用**：lsmod | grep peermem 或 NCCL 日志 "DMA-BUF is available"；日志 "GPU Direct RDMA Enabled"
+2. **GDR 可用**：`lsmod | grep peermem` 或 NCCL 日志 "DMA-BUF is available"；日志 "GPU Direct RDMA Enabled"
 3. **GPU–NIC 亲和**：nvidia-smi topo -mp：每张 GPU 到它的网卡是 PIX/PXB；NCCL 日志里每个 rank 选的 HCA 是近的那张
 4. **PCIe 链路**：lspci LnkSta：GPU 与 NIC 都是预期代际 × x16；ACS 关闭
 5. **RDMA 层带宽**：ib_write_bw 主机内存版 ≈ 线速 90%+；--use_cuda 版 ≈ 主机内存版；否则问题在 RDMA 层以下

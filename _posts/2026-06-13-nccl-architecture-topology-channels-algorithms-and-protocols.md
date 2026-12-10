@@ -169,6 +169,19 @@ Table: 本文的章节安排
 
 `ncclUniqueId` 是一个 128 字节的不透明结构（`NCCL_UNIQUE_ID_BYTES`，`src/nccl.h.in`）。`ncclGetUniqueId`（`src/init.cc`）调用 `bootstrapGetUniqueId`（`src/bootstrap.cc`）：由 rank 0 所在进程创建一个监听 socket，把它的地址和一个随机 magic 写进这 128 字节。这就是为什么它必须由一个进程生成、再通过带外渠道（MPI broadcast、PyTorch 的 TCPStore、文件）发给所有 rank——它是所有 rank 找到彼此的唯一线索。
 
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 460}}}%%
+%% 图：ncclUniqueId 从生成到使用：rank 0 的进程起一个监听线程，把地址和 magic 写进 128 字节，经带外渠道发给所有 rank，各 rank 凭它连上 root
+flowchart TB
+  G["<b>rank 0 的进程：ncclGetUniqueId</b><br/>• bootstrapCreateRoot：起 root 线程，在选好的网卡上监听一个端口（设了 NCCL_COMM_ID 时 root 改由 rank 0 在那个地址上起）<br/>• magic：8 字节随机数（设了 NCCL_COMM_ID 时是固定值）"]
+  U["<b>ncclUniqueId：128 字节</b><br/>• 前 8 字节：magic<br/>• 接着：root 的 socket 地址（IP 与端口）<br/>• 其余：全 0"]
+  O["<b>带外渠道（NCCL 不管）</b><br/>• PyTorch：rank 0 写进 TCPStore，其他 rank 从 store 读<br/>• MPI：MPI_Bcast"]
+  R["<b>每个 rank：ncclCommInitRank(…, id, rank)</b><br/>• bootstrapInit 按 id 里的地址连 root<br/>• 连接建立时先发 magic，root 收到的 magic 不对就断开"]
+  G --> U --> O --> R
+```
+
+**说明**：uniqueId 本身不含任何拓扑或 rank 信息，只是「root 在哪、暗号是什么」。两个作业恰好连到同一个地址时，magic 不同，连接会被 `socketFinalizeAccept` 拒掉。
+
 监听在哪张网卡上由两件事决定：如果设置了 `NCCL_COMM_ID`（形如 `ip:port`），`bootstrapNetInit` 用 `ncclFindInterfaceMatchSubnet` 找同一子网的接口；否则 `ncclFindInterfaces` 按 `NCCL_SOCKET_IFNAME`（`src/misc/socket.cc`）挑选。`NCCL_SOCKET_IFNAME` 影响的只是 **bootstrap 和 Socket transport** 走哪张网卡，不影响 IB 数据面（IB 的选择由 `NCCL_IB_HCA` 控制，见[《nccl-tests、调优与排障》的「调优参数按作用层分类」一节](/nccl-tests-tuning-and-debugging-hangs.html#五调优参数按作用层分类)）。多网卡机器上 bootstrap 走错网卡（比如走到 docker0 或没有路由的管理网）是"初始化 hang"的经典原因，日志里对应的一行是 `Bootstrap: Using eth0:10.0.0.1<0>`。
 
 ### 2. bootstrap 环与 AllGather
@@ -271,6 +284,16 @@ NCCL 内部的拓扑是一个图，节点类型六种，链路类型和路径类
 Table: NCCL 拓扑图的路径类型、字符串与同号的链路类型
 
 每条链路带一个带宽 `bw`（GB/s）。链路类型与路径类型"尽量对齐"（源码注释原话），所以 `NVL` 既是"一条 NVLink"也是"经 NVLink 的路径"，`PIX`/`PXB`/`PHB`/`SYS` 则只有路径含义——它们是 PCIe 路径按经过什么合成出来的。这套词表就是[《硬件互联：PCIe、NVLink、NVSwitch 与网络拓扑》的「读拓扑」一节](/hardware-interconnect-pcie-nvlink-and-topology.html#五读拓扑nvidia-smi-topo--mlspci--tv-与-topo--mp)里 `nvidia-smi topo -m` 用的那套，多出的几个是 NCCL 自己的：`NVB`（经一个中间 GPU 的 NVLink 两跳）、`C2C`（Grace-Hopper 的 CPU-GPU 链路）、`P2C`（GPU 经 C2C 到 CPU 再经 PCIe 到 NIC）、`PXN`（GPU 经 NVLink 到另一个 GPU 再到它的 NIC）。
+
+以一台双路、没有 NVLink 的 PCIe 机器为例，`ncclTopoGetSystemFromXml` 建出来的图长这样：
+
+![双路 PCIe 机器的 ncclTopoSystem：节点类型与链路类型](/img/in-post/nccl-architecture-topo-graph.svg)
+
+**说明**：
+
+- 节点就是 XML 树里的元素：`<cpu>` 变 CPU，`<pci>`（桥、switch）变 PCI，`<gpu>` 变 GPU，`<nic>` 与它下面的 `<net>` 分别变 NIC 与 NET。
+- 每条连线在两端各存一份（`ncclTopoLink` 记着对端节点、类型、带宽），所以图是无向的。
+- CPU 0 与 CPU 1 之间的 `LINK_SYS` 不来自 XML，是建图时按两个 `<cpu>` 补上的，带宽按 CPU 型号查表（下面「链路带宽是怎么填的」一节）。
 
 ### 2. 探测流程
 
@@ -383,6 +406,9 @@ remPath->type = std::max(path->type, type);                           // 整条�
 
 拿一台双路 AMD 机器上两个 NUMA 域里的 GPU 0 与 GPU 4 手算一遍，一共四跳（类型编号用上一节那张表，`LINK_PCI` 与 `PATH_PIX` 同为 4、`LINK_SYS` 与 `PATH_SYS` 同为 9）：
 
+![双路 PCIe 机器的 ncclTopoSystem：GPU 0 到 GPU 4 的四跳路径](/img/in-post/nccl-architecture-topo-path.svg)
+
+
 | 跳 | 这一跳 | 链路类型 | 链路带宽 | 这一跳合成出的类型 | 累计路径类型 | 累计路径带宽 |
 |---|---|---|---:|---|---|---:|
 | 1 | GPU 0 → PCIe switch | `LINK_PCI`（4） | 24 | 两端都不是 CPU，沿用链路类型 `PIX`（4） | `PIX`（4） | 24 |
@@ -408,11 +434,80 @@ Table: GPU 0 到 GPU 4 的路径类型与带宽手算（双路 AMD、PCIe Gen4 x
 
 **`ncclTopoCheckGdr`**：某个 GPU 到某个 NET 设备能否用 GPUDirect RDMA。前提是 NIC 和 GPU 都报告 `gdrSupport`（[《RDMA 与 GPUDirect》的「GPUDirect RDMA」一节](/rdma-and-gpudirect.html#八gpudirect-rdma)讲的 `nvidia-peermem` 或 DMA-BUF）。然后看距离：默认 `netGdrLevel = PATH_PXB`，`NCCL_NET_GDR_LEVEL` 覆盖。距离 > 门限就打 `GPU Direct RDMA Disabled for GPU %d / HCA %lx (distance %d > %d)`，此后这条 GPU→NIC 路径被改写成经 CPU（数据先拷到主机内存再发，《RDMA 与 GPUDirect》讲过这条路多两次 PCIe 传输）。发送方向（`read=1`，NIC 从显存读）还受 `NCCL_NET_GDR_READ` 控制，默认 Ampere 之前只在有 NVLink 时开。
 
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 360}}}%%
+%% 图：ncclTopoCheckP2p 与 ncclTopoCheckGdr 的判定：都拿第四章算出的路径类型和门限比，超了就把路径改写成经 CPU 中转
+flowchart LR
+  subgraph P2P["ncclTopoCheckP2p：GPU a 与 GPU b"]
+    direction TB
+    P0{"同一台机器？"}
+    P1{"路径类型 ≤ p2pLevel？<br/>默认 PXB，NCCL_P2P_LEVEL 覆盖"}
+    P2{"cudaDeviceCanAccessPeer？"}
+    PY["<b>走 P2P transport</b><br/>kernel 直接读写对端显存"]
+    PN["<b>不走 P2P</b><br/>路径改成经本地 CPU，落到 SHM"]
+    P0 -->|"是"| P1
+    P0 -->|"否"| PN
+    P1 -->|"是"| P2
+    P1 -->|"否：PHB、SYS"| PN
+    P2 -->|"是"| PY
+    P2 -->|"否"| PN
+  end
+  subgraph GDR["ncclTopoCheckGdr：GPU g 与 NIC n"]
+    direction TB
+    G0{"NIC 与 GPU 都报告 gdrSupport？"}
+    G1{"路径类型 ≤ netGdrLevel？<br/>默认 PXB，NCCL_NET_GDR_LEVEL 覆盖"}
+    G2{"发送方向（NIC 读显存）：<br/>NCCL_NET_GDR_READ 允许？"}
+    GY["<b>GDRDMA</b><br/>网卡直接读写显存"]
+    GN["<b>不用 GDR</b><br/>经 pinned 主机内存中转，日志里没有 /GDRDMA"]
+    G0 -->|"是"| G1
+    G0 -->|"否"| GN
+    G1 -->|"是"| G2
+    G1 -->|"否：distance 8 > 5"| GN
+    G2 -->|"是，或者是接收方向"| GY
+    G2 -->|"否"| GN
+  end
+  P2P ~~~ GDR
+  classDef ok fill:#e8f5e9,stroke:#2e7d32;
+  classDef no fill:#fdecea,stroke:#c62828;
+  class PY,GY ok;
+  class PN,GN no;
+```
+
 这两个门限是"比一比"阶段最常查的东西：日志里没有 `GDRDMA` 字样、或者 `GPU Direct RDMA Disabled … distance 8 > 5`，就是 GPU 和 NIC 跨了 root complex（PHB=8），要么换 NIC 亲和，要么明确接受 `NCCL_NET_GDR_LEVEL=SYS` 的代价。
 
 ### 4. PXN：借邻居的 NIC
 
 `ncclTopoComputePaths` 最后一段处理 PXN（PCI × NVLink）：如果 GPU g 到 NIC n 的路径不好（比如要过 CPU），但同节点另一张 GPU p 到 n 是 PXB 以内且 g 到 p 有 NVLink，就把 g→n 的路径改成 g→p→n，类型 `PXN`。数据先经 NVLink 到 p 的显存，再由 p 的 proxy 发到 n。这让 rail-optimized 网络（[《硬件互联：PCIe、NVLink、NVSwitch 与网络拓扑》的「集群级拓扑」一节](/hardware-interconnect-pcie-nvlink-and-topology.html#八集群级拓扑fat-tree-与-rail-optimized)）上每个 GPU 都能用"自己 rail"的 NIC，也让多个 GPU 的流量在一张 NIC 上聚合。`NCCL_PXN_DISABLE=1` 关掉。日志里的表现是 `via NET/IB/0(1)/GDRDMA`——括号里的 1 是中转 rank——以及 `Connected all rings, use ring PXN 1 GDR 1`。
+
+以 GPU 1 要往 NIC 0 发数据为例。NIC 0 挂在 GPU 0 的 PCIe switch 下，GPU 1 和 GPU 0 之间有 NVLink：
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 300}}}%%
+%% 图：PXN 改写 GPU 到 NIC 的路径：默认要绕 CPU（PHB），PXN 先经 NVLink 把数据放进 GPU 0 的显存，再由 rank 0 的 proxy 从 PCIe switch 0 交给 NIC 0
+flowchart LR
+  subgraph D["默认路径：类型 PHB，经过 CPU"]
+    direction TB
+    D1["GPU 1"] -->|"PCIe"| D2["PCIe switch 1"] -->|"PCIe"| D3["CPU 0 的 root complex"] -->|"PCIe"| D4["PCIe switch 0"] -->|"PCIe"| D5["NIC 0"]
+  end
+  subgraph X["PXN 路径：类型 PXN"]
+    direction TB
+    X1["GPU 1"] -->|"NVLink：数据写进 GPU 0 显存"| X2["<b>GPU 0</b><br/>NIC 0 的本地 GPU"] -->|"PCIe，不经 CPU"| X4["PCIe switch 0"] -->|"rank 0 的 proxy 发起 RDMA"| X5["NIC 0"]
+  end
+  D ~~~ X
+  classDef bad fill:#fdecea,stroke:#c62828;
+  classDef good fill:#e8f5e9,stroke:#2e7d32;
+  class D3 bad;
+  class X2 good;
+```
+
+`paths.cc` 只在下面四个条件都满足时才改写 GPU g 到 NIC n 的路径：
+
+1. NIC n 的本地 GPU p（离它最近的那张）到 n 的路径不超过 `P2C`（`NCCL_PXN_C2C=0` 时是 `PXB`）；
+2. p 与 g 之间是 NVLink；
+3. p 与 g 在同一台机器；
+4. p 到 n 的带宽比 g 到 n 高，或者 g 到 n 要经过 CPU。
+
+只改发送方向：接收仍由本地 GPU 自己收，和 `net.cc` 的做法一致。
 
 ## 五、图搜索：在拓扑上找 ring 与 tree
 
@@ -431,6 +526,11 @@ Table: GPU 0 到 GPU 4 的路径类型与带宽手算（双路 AMD、PCIe Gen4 x
 Table: 五种 ncclTopoGraph 的 pattern 与 channel 数范围
 
 输出是 `nChannels`、每 channel 的 `bwIntra`（节点内）与 `bwInter`（出节点，经 NIC）、`typeIntra/typeInter`（用到的最差路径类型）、`sameChannels`、以及每个 channel 的 GPU 顺序 `intra[c*ngpus + i]` 和进出 NIC `inter[2c]`/`inter[2c+1]`。**搜索只在本节点的拓扑上做**：一条"channel"在这里是节点内 GPU 的一个排列，加上从哪个 NIC 进、从哪个 NIC 出。节点间怎么接是下一节 `connect.cc` 的事。
+
+拿本章第 5 节 `NCCL_GRAPH_DUMP_FILE` 样例里 8 卡 A100 的 ring 图看，输出存成这样：
+
+![ncclTopoGraph 的输出：标量字段，intra[] 按 c × ngpus + i 存每个 channel 的 GPU 顺序，inter[] 存进出的 NIC](/img/in-post/nccl-architecture-topo-graph-struct.svg)
+
 
 三种 tree pattern 的区别是 NIC 流量怎么分：
 
@@ -530,10 +630,24 @@ Ring 01 : 5 -> 0 -> 3                      prev=5 在另一台机器，next=3 �
 
 `ncclGetBtree(rank)` 的位运算，b = rank 的最低置位比特：
 
-- 父 = `(rank ^ b) | (b << 1)`，越界则 `rank ^ b`；子 = rank -/+ b/2。
-  - rank 6 = 0b110，b = 2 → 父 (4)|4 = 4，子 5、7
-  - rank 4 = 0b100，b = 4 → 父 (0)|8 = 8 越界 → 0，子 2、6
+- 父 = `(rank ^ b) | (b << 1)`：清掉 b，再置上高一位；越界则只清掉 b，即 `rank ^ b`。
+- 子 = `rank - b/2` 和 `rank + b/2`；b = 1 的 rank 是叶子，没有子。
 - rank 0 是根，单独处理：没有父，只有一个子 `bit >> 1`（bit 是 ≥ nNodes 的最小 2 的幂），8 节点时就是 4。
+
+8 个节点逐个算一遍，结果就是上图的树 0：
+
+| rank | 二进制 | b | 父 | 子 |
+|---:|:---:|---:|:---|:---|
+| 0 | `000` | — | 无（根） | 4 |
+| 1 | `001` | 1 | `0b000 + 0b010` = 2 | 无（叶子） |
+| 2 | `010` | 2 | `0b000 + 0b100` = 4 | 1、3 |
+| 3 | `011` | 1 | `0b010 + 0b010` = 2 | 无（叶子） |
+| 4 | `100` | 4 | `0b000 + 0b1000` = 8，越界 → 0 | 2、6 |
+| 5 | `101` | 1 | `0b100 + 0b010` = 6 | 无（叶子） |
+| 6 | `110` | 2 | `0b100 + 0b100` = 4 | 5、7 |
+| 7 | `111` | 1 | `0b110 + 0b010` = 6 | 无（叶子） |
+
+表：ncclGetBtree 在 8 个节点上的计算（父 = 清掉 b 后的值 + b 左移一位）
 
 两节点时退化为 `0 -> 1` 与 `1 -> 0`，对应第十章日志里 `Tree 0 : -1 -> 0 -> 1/8/-1`（rank 0 是第一棵树的根）和 `Tree 12 : 8 -> 0 -> …`（第二棵树里 hostB 的 8 是 rank 0 的父）。
 
@@ -586,6 +700,21 @@ struct ncclTransport* ncclTransports[NTRANSPORTS+1] = {
 2. SHM：要求同 host（`hostHash` 相同）且没有设 `NCCL_SHM_DISABLE`。
 3. NET：总是可以。
 
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 420}}}%%
+%% 图：selectTransport 对一对 rank 依次问三个 canConnect，第一个回答可以的就用
+flowchart TB
+  Q1{"<b>P2P</b><br/>同一台机器、路径类型 ≤ NCCL_P2P_LEVEL<br/>且 cudaDeviceCanAccessPeer？"}
+  Q2{"<b>SHM</b><br/>没设 NCCL_SHM_DISABLE、同一个 hostHash<br/>且两个 rank 能看到同一个 /dev/shm？"}
+  T1["<b>P2P</b><br/>日志 via P2P/CUMEM、P2P/indirect"]
+  T2["<b>SHM</b><br/>日志 via SHM/direct/direct"]
+  T3["<b>NET</b><br/>日志 via NET/IB/0/GDRDMA"]
+  Q1 -->|"是"| T1
+  Q1 -->|"否"| Q2
+  Q2 -->|"是"| T2
+  Q2 -->|"否：跨机，或容器各有各的 /dev/shm"| T3
+```
+
 所以同机默认 P2P，P2P 不行（跨 root complex 且没放宽 `NCCL_P2P_LEVEL`）落 SHM，跨机 NET。每个 transport 有 `send`/`recv` 两个 `ncclTransportComm`，各含 `setup`（分配 buffer、准备连接信息）、`connect`（拿到对端信息后建立连接）、`proxyProgress`（proxy 线程的推进函数，只有 NET/CollNet 有实质内容）等回调。
 
 日志里每条连接一行，格式随 transport（`src/transport/p2p.cc` / `shm.cc` / `net.cc` 的 `INFO(NCCL_INIT|…)`）：
@@ -608,6 +737,23 @@ NVLS（`src/transport/nvls.cc`）不在这个数组里，它不是点对点 tran
 ### 2. 连接何时建立：lazy connect
 
 2.28 默认 `comm->runtimeConn = cuMemSupport && NCCL_RUNTIME_CONNECT(默认 1)`。开着时，`initTransportsRank` 只对每个 channel 调 `setupChannel`（分配 channel 结构、填 ring 的 userRanks），**不**建 ring/tree 连接；`ncclNvlsSetup`、`ncclCollNetSetup` 也只做资源准备。真正的 `ncclTransportRingConnect` / `ncclTransportTreeConnect` / `ncclNvlsTreeConnect` / `ncclTransportPatConnect`（`src/transport/generic.cc`）在**第一次有集合操作用到该算法时**才调——`ncclPrepareTasks` 发现 `comm->initAlgoChannels[algo] == false` 就标记 `algoNeedConnect`，`groupLaunch` 在 `ncclCollPreconnect` 里补建。所以日志里 `Connected all rings, use ring PXN 0 GDR 1` 和 `Connected all trees` 出现在 `Init COMPLETE` 之后、第一次 all_reduce 之前，是正常的；第一次 all_reduce 比后面慢几十到几百毫秒也是正常的（这对 PyTorch 侧的 timeout 有影响，[《PyTorch 的通信栈》的「错误处理与超时」一节](/pytorch-communication-stack-processgroupnccl-and-streams.html#八错误处理与超时watchdog-与-heartbeat-monitor)会提）。
+
+```mermaid
+%% 图：lazy connect：Init COMPLETE 时还没有 ring 连接，第一次 all_reduce 在 groupLaunch 里补建，之后的调用直接启动 kernel
+sequenceDiagram
+  participant App as 训练进程（主线程）
+  participant Init as ncclCommInitRank
+  participant G as groupLaunch
+  participant GPU as GPU kernel
+  App->>Init: ncclCommInitRank
+  Init-->>App: Init COMPLETE（每个 channel 只做了 setupChannel）
+  App->>G: 第一次 ncclAllReduce，选中 Ring
+  Note over G: ncclPrepareTasks 看到 initAlgoChannels[Ring] == false，标记 algoNeedConnect
+  G->>G: ncclCollPreconnect → ncclTransportRingConnect，打出 Connected all rings
+  G->>GPU: 启动 kernel（这一次多花几十到几百毫秒）
+  App->>G: 第二次 ncclAllReduce
+  G->>GPU: 连接已在，直接启动 kernel
+```
 
 send/recv 的连接则一直是按需的：`ncclSend/ncclRecv` 第一次碰到某个 peer 时，`p2pTaskAppend` 把 `connectSend/connectRecv[peer]` 的位图置上，`groupLaunch` 通过 `ncclP2PPreconnectFunc` → `ncclTransportP2pSetup` 建立。
 
@@ -638,6 +784,23 @@ send/recv 的连接则一直是按需的：`ncclSend/ncclRecv` 第一次碰到�
 1. **图搜索**给出 ring 的 `nChannels`（第五章，由节点内带宽 / 每 channel 速度决定，A100 NVSwitch 是 12）。
 2. **`ncclTopoPostset`** 翻倍（12 → 24），Hopper 多机可能再翻倍，然后被 `NCCL_MAX_NCHANNELS`/`maxCTAs` 截断、`NCCL_MIN_NCHANNELS`/`minCTAs` 补齐。这是 `comm->nChannels`，日志 `%d coll channels, %d collnet channels, %d nvls channels, %d p2p channels, %d p2p channels per peer` 的第一个数。NVLS 的 channel 数另算（`NVLS_NCHANNELS_SM90 = 16`，`NCCL_NVLS_NCHANNELS` 覆盖）；p2p 的 channel 数是 `ncclTopoComputeP2pChannels` 按 NVLink 带宽 / 每 NIC 2 条算出后向上取 2 的幂（`NCCL_MIN_P2P_NCHANNELS`/`NCCL_MAX_P2P_NCHANNELS`）。
 3. **执行期按消息大小缩减**：`topoGetAlgoInfo`（`src/enqueue.cc`）从 `comm->nChannels` 开始，`while (nBytes < nc * nt * threadThreshold) nc--`。`nt` 是该算法×协议的最大线程数（Simple 512 或 256、LL 512、LL128 640，`NCCL_NTHREADS`/`NCCL_LL128_NTHREADS` 覆盖），`threadThreshold` 是每线程至少要分到的字节数（`NCCL_LL_THREAD_THRESHOLD = 8`，LL128 8，Simple 64，ring+LL 再乘 nRanks；`NCCL_THREAD_THRESHOLDS` 覆盖）。Simple 一个 channel 至少要 512 × 64 = 32 KB 才值得开——1 MB 的消息最多用 32 个 channel，64 KB 只用 2 个。channel 数够小之后再减线程数。日志 `AllReduce: 65536 Bytes -> Algo Tree proto LL channel{Lo..Hi}={0..1}` 里的 `channel{Lo..Hi}` 就是这一步的结果。
+
+以 8 卡 A100 + NVSwitch、Ring + Simple 为例，三层依次是：
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：8 卡 A100 上 nChannels 的三层决定：搜出 12 条、Postset 翻倍到 24、环境变量裁剪，执行期再按消息大小缩
+flowchart TB
+  A["<b>图搜索（第五章）</b><br/>ring 图 nChannels = 12，每条 20 GB/s"]
+  B["<b>ncclTopoPostset</b><br/>12 × 2 = 24，即 comm->nChannels"]
+  C["<b>裁剪（只在设置了时）</b><br/>• NCCL_MAX_NCHANNELS / maxCTAs：截断<br/>• NCCL_MIN_NCHANNELS / minCTAs：补齐"]
+  D{"<b>执行期 topoGetAlgoInfo</b><br/>Ring + Simple：nt = 512，每线程至少 64 B<br/>nBytes &lt; nc × 32 KB 时 nc 减 1"}
+  E1["<b>1 MB 的 all_reduce</b><br/>1 MB ≥ 24 × 32 KB，24 个 channel 全用"]
+  E2["<b>64 KB 的 all_reduce</b><br/>缩到 2 个 channel"]
+  A --> B --> C --> D
+  D -->|"大消息"| E1
+  D -->|"小消息"| E2
+```
 
 ### 5. buffer 与 NCCL_STEPS
 
@@ -908,6 +1071,11 @@ Table: 机器三（32 节点 × 8 卡）各组合的 busBw、算法带宽与延�
 
 延迟的账差了一个数量级：ring 要走 510 步，其中 62 步过网络；tree 只要节点内 7 步 + 节点间 $$\log_2 32 = 5$$ 步、再乘 2。带宽的账 ring 好 30%（Simple 对 Simple）。先各自比协议：Tree 这边 $$116.5 + S/35.2\text{e}3 = 204 + S/37.5\text{e}3$$ 得 $$S \approx 50\ \text{MB}$$，50 MB 以下 Tree+LL128 更快；Ring 这边 LL128 不吃 plateau，$$1113 + S/44.3\text{e}3 = 3360 + S/48.2\text{e}3$$ 得 $$S \approx 1.2\ \text{GB}$$，在这之前都是 Ring+LL128 更快。Tree 与 Ring 的交叉点：$$204 + S/37.5\text{e}3 = 1113 + S/44.3\text{e}3$$ 得 $$S \approx 222\ \text{MB}$$（还没算 `treeCorrectionFactor` 在 100 MB 附近的 0.8 折，算上后交叉点略前移）。**25 MB 的 DDP bucket、几十 MB 的梯度分片都在 Tree 的区间（50 MB 以下是 Tree+LL128），两百多 MB 以上 Ring 才回来。** 这就是"跨 32 台机器时选了 Tree"。
 
+把机器三六个组合的 $$T(S)$$ 画在一张对数坐标图上，每个消息大小上最低的那条线就是 NCCL 的选择：
+
+![机器三（32 节点 × 8 卡）各算法 × 协议的预估时间 T(S) = lat + S / (1000 × bw)，最小值依次落在 Tree+LL、Tree+LL128、Tree+Simple、Ring+LL128 上](/img/in-post/nccl-architecture-tuning-curves.svg)
+
+
 把三台机器的结果按消息大小摊平，就是一张"区间 → 组合"的表（交叉点都是上面几个方程解出来的模型值）：
 
 | 机器 | 消息区间 | 模型选出的组合 | 赢在哪 |
@@ -988,6 +1156,30 @@ NCCLCHECK(ncclGroupEndInternal());          // 如果这是最外层 group，这
 ```
 
 `taskAppend` 把集合操作变成一个 `ncclTaskColl` 放进 `comm->planner.collSorter`（按大小排序），把 send/recv 变成 `ncclTaskP2p` 挂到对应 peer 上。**此时没有任何 GPU 工作发生。**如果用户没有显式 `ncclGroupStart`，`ncclGroupDepth` 从 1 减到 0，`ncclGroupEndInternal` 立刻执行 `groupLaunch`。如果在显式 group 里，就等用户的 `ncclGroupEnd`。
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 330}}}%%
+%% 图：隐式 group 与显式 group：ncclGroupDepth 回到 0 的那一刻才 groupLaunch，之前的调用都只是入队
+flowchart LR
+  subgraph I["单独调用：隐式 group"]
+    direction TB
+    I1["<b>ncclAllReduce</b><br/>ncclGroupStartInternal：depth 0 → 1"]
+    I2["<b>taskAppend</b><br/>ncclTaskColl 进 collSorter"]
+    I3["<b>ncclGroupEndInternal</b><br/>depth 1 → 0：立刻 groupLaunch"]
+    I1 --> I2 --> I3
+  end
+  subgraph E["显式 group：两个 all_reduce"]
+    direction TB
+    E0["<b>ncclGroupStart</b><br/>depth 0 → 1"]
+    E1["<b>ncclAllReduce(A)</b><br/>depth 1 → 2 → 1，只入队"]
+    E2["<b>ncclAllReduce(B)</b><br/>depth 1 → 2 → 1，只入队"]
+    E3["<b>ncclGroupEnd</b><br/>depth 1 → 0：A、B 一起 groupLaunch"]
+    E0 --> E1 --> E2 --> E3
+  end
+  I ~~~ E
+  classDef go fill:#e8f5e9,stroke:#2e7d32;
+  class I3,E3 go;
+```
 
 ### 2. 聚合、选算法、分 channel
 
@@ -1132,7 +1324,44 @@ GPU 侧的等待全部是自旋（`waitPeer`），proxy 侧的等待是 `test` �
 
 1. **聚合**：同一 comm 的多个集合操作进同一个 plan，一次 kernel 启动（第 3 节）；多个 comm（一个进程管多张 GPU）的操作并行启动。DDP 把多个 bucket 的 all_reduce 放进一个 group、多 GPU 单进程的场景都靠这个。
 2. **调优时的流水线折扣**：`numPipeOps` > 1 时 tree 的延迟只算一次。
-3. **send/recv 必须成对放在 group 里**。`ncclSend` 和 `ncclRecv` 各自只是入队；如果 rank A 调 `ncclSend(to B)` 时不在 group 里，`ncclGroupEndInternal` 立刻启动一个只有 send 的 kernel，这个 kernel 会在 `waitPeer` 里等 B 的接收 buffer 就绪；而 B 要等 A 的 send kernel 返回后才会调 `ncclRecv`——如果 B 同时也在 `ncclSend(to A)` 里等 A 收，两边都在等对方先收，**死锁**。放在同一个 group 里，`ncclP2pSchedule`（`src/init.cc`）会把本轮所有 peer 的 send 和 recv 按固定的轮次表（每轮和一个 peer 互发互收）排进同一个 kernel 的不同 channel，同时进行，不存在"先后"。这也是为什么 `ncclSend/ncclRecv` 的连接是按 peer 懒建的，且 `p2pnChannels` 要是 2 的幂——channel 到 peer 的映射是位运算（`ncclP2pChannelForPart`）。
+3. **send/recv 必须成对放在 group 里**。`ncclSend` 和 `ncclRecv` 各自只是入队；如果 rank A 调 `ncclSend(to B)` 时不在 group 里，`ncclGroupEndInternal` 立刻启动一个只有 send 的 kernel，这个 kernel 会在 `waitPeer` 里等 B 的接收 buffer 腾出空位；B 的接收由 B 的 `ncclRecv` 启动的 kernel 来做，而它排在同一条 stream 上、B 自己的 send kernel 之后——如果 B 也先调了 `ncclSend(to A)`，两个 send kernel 都在等对方收，两个 recv kernel 都排在它们后面，**死锁**。放在同一个 group 里，`ncclP2pSchedule`（`src/init.cc`）会把本轮所有 peer 的 send 和 recv 按固定的轮次表（每轮和一个 peer 互发互收）排进同一个 kernel 的不同 channel，同时进行，不存在"先后"。这也是为什么 `ncclSend/ncclRecv` 的连接是按 peer 懒建的，且 `p2pnChannels` 要是 2 的幂——channel 到 peer 的映射是位运算（`ncclP2pChannelForPart`）。
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 300}}}%%
+%% 图：rank A 与 rank B 互发互收：不放进 group 时两个 send kernel 互等、recv kernel 排在后面，放进 group 时 send 与 recv 在同一个 kernel 里同时跑
+flowchart LR
+  subgraph N["不在 group 里：死锁"]
+    direction TB
+    subgraph NA["rank A 的 stream"]
+      direction TB
+      NA1["<b>send kernel</b><br/>等 B 腾出接收空位"] --> NA2["<b>recv kernel</b><br/>排队，启动不了"]
+    end
+    subgraph NB["rank B 的 stream"]
+      direction TB
+      NB1["<b>send kernel</b><br/>等 A 腾出接收空位"] --> NB2["<b>recv kernel</b><br/>排队，启动不了"]
+    end
+    NA ~~~ NB
+  end
+  subgraph Y["ncclGroupStart … ncclGroupEnd：正常"]
+    direction TB
+    subgraph YA["rank A：一个 kernel，两件事同时跑"]
+      direction TB
+      YA1["send 给 B"]
+      YA2["从 B recv"]
+    end
+    subgraph YB["rank B：一个 kernel，两件事同时跑"]
+      direction TB
+      YB1["send 给 A"]
+      YB2["从 A recv"]
+    end
+    YA ~~~ YB
+  end
+  N ~~~ Y
+  classDef bad fill:#fdecea,stroke:#c62828;
+  classDef good fill:#e8f5e9,stroke:#2e7d32;
+  class NA1,NB1,NA2,NB2 bad;
+  class YA1,YA2,YB1,YB2 good;
+```
 
 《nccl-tests、调优与排障》的 hang 分类里"send/recv 没有配对"就是第 3 条；[《PyTorch 的通信栈》](/pytorch-communication-stack-processgroupnccl-and-streams.html)里 PyTorch 的 `batch_isend_irecv` 和 `_coalescing_manager` 就是为了把这些调用包进一个 group。
 
