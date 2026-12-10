@@ -1,0 +1,57 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 405" width="760" height="405" role="img" aria-labelledby="t d">
+<title id="t">从一行结果算出 algbw 与 busbw</title>
+<desc id="d">算例：size 1 GiB、time 5000 µs，algbw = size/time ≈ 214.7 GB/s，乘 all_reduce 的系数 2(n−1)/n = 1.75 得 busbw ≈ 375.8 GB/s。下方列出各原语的校正系数。</desc>
+<defs><marker id="ab" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#3b6ea5" /></marker><marker id="ag2" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker><marker id="arr2" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#c0392b" /></marker><marker id="ao" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#b45309" /></marker><marker id="ak" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker><marker id="agr" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#5f6f80" /></marker><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
+<marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
+.title{font-size:15px;font-weight:700}.sub{font-size:12px;font-weight:700}.note{font-size:11px;fill:#40566f}.c{fill:#8a97a5}.cellt{font-size:11px}
+.mono{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.mono12{font-family:"DejaVu Sans Mono",monospace;font-size:12px}.monob{font-family:"DejaVu Sans Mono",monospace;font-size:13px;font-weight:700}
+.arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
+.g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}.t13{font-size:13px;font-weight:700}.t12{font-size:12px}.t12b{font-size:12px;font-weight:700}.t11{font-size:11px}.t11b{font-size:11px;font-weight:700}.t10{font-size:10.5px;fill:#40566f}.li{font-size:11px}.lk{fill:none}.rd{font-size:11px;font-weight:700;fill:#c0392b}.gn{font-size:11px;font-weight:700;fill:#2e7d32}.or{font-size:11px;font-weight:700;fill:#b45309}.bl{font-size:11px;font-weight:700;fill:#3b6ea5}.m11{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.m10{font-family:"DejaVu Sans Mono",monospace;font-size:10px}.ax{font-size:10.5px;fill:#40566f}</style></defs>
+<rect width="760" height="405" fill="#fff" />
+<text class="t12b" x="20" y="24">算例（非实测）：8 卡 all_reduce，size = 1 GiB，time = 5000 µs</text>
+<rect x="20" y="46" width="150" height="50" fill="#f0f0f0" stroke="#8a8a8a" stroke-width="1.2" rx="3" data-no-center=""/>
+<text class="t11b" x="95.0" y="66.0" text-anchor="middle">size</text>
+<text class="t10" x="95.0" y="85.0" text-anchor="middle">1073741824 B</text>
+<rect x="20" y="126" width="150" height="50" fill="#f0f0f0" stroke="#8a8a8a" stroke-width="1.2" rx="3" data-no-center=""/>
+<text class="t11b" x="95.0" y="146.0" text-anchor="middle">time</text>
+<text class="t10" x="95.0" y="165.0" text-anchor="middle">5000 µs</text>
+<rect x="250" y="86" width="200" height="50" fill="#dbe9f6" stroke="#3b6ea5" stroke-width="1.2" rx="3" data-no-center=""/>
+<text class="t11b" x="350.0" y="106.0" text-anchor="middle">algbw = size / time</text>
+<text class="t10" x="350.0" y="125.0" text-anchor="middle">≈ 214.7 GB/s</text>
+<rect x="530" y="86" width="210" height="50" fill="#e3f2e1" stroke="#4a8a3a" stroke-width="1.2" rx="3" data-no-center=""/>
+<text class="t11b" x="635.0" y="106.0" text-anchor="middle">busbw = algbw × 2(n−1)/n</text>
+<text class="t10" x="635.0" y="125.0" text-anchor="middle">× 1.75 ≈ 375.8 GB/s</text>
+<path class="lk" d="M170,71 L210,71 L210,104 L248,104" stroke="#5f6f80" stroke-width="1.4" marker-end="url(#agr)" />
+<path class="lk" d="M170,151 L210,151 L210,118 L248,118" stroke="#5f6f80" stroke-width="1.4" marker-end="url(#agr)" />
+<path class="lk" d="M450,111 L528,111" stroke="#5f6f80" stroke-width="1.4" marker-end="url(#agr)" />
+<text class="t10" x="489" y="102" text-anchor="middle">n = 8</text>
+<text class="t12b" x="20" y="206">各原语的校正系数（src/*.cu 的 *GetBw）</text>
+<rect x="20" y="218" width="330" height="26" fill="#e9edf1" stroke="#607d8b" stroke-width="1.2" />
+<text class="t11b" x="185.0" y="234.96" text-anchor="middle">原语</text>
+<rect x="350" y="218" width="200" height="26" fill="#e9edf1" stroke="#607d8b" stroke-width="1.2" />
+<text class="t11b" x="450.0" y="234.96" text-anchor="middle">系数</text>
+<rect x="550" y="218" width="190" height="26" fill="#e9edf1" stroke="#607d8b" stroke-width="1.2" />
+<text class="t11b" x="645.0" y="234.96" text-anchor="middle">n = 8 时</text>
+<rect x="20" y="244" width="330" height="26" fill="#fafbfc" stroke="#b8c3cf" stroke-width="1.2" />
+<text class="t11" x="28" y="261">all_reduce</text>
+<rect x="350" y="244" width="200" height="26" fill="#fafbfc" stroke="#b8c3cf" stroke-width="1.2" />
+<text class="t11" x="358" y="261">2(n−1)/n</text>
+<rect x="550" y="244" width="190" height="26" fill="#fafbfc" stroke="#b8c3cf" stroke-width="1.2" />
+<text class="t11" x="558" y="261">1.75</text>
+<rect x="20" y="270" width="330" height="26" fill="#fafbfc" stroke="#b8c3cf" stroke-width="1.2" />
+<text class="t11" x="28" y="287">all_gather、reduce_scatter、alltoall、gather、scatter</text>
+<rect x="350" y="270" width="200" height="26" fill="#fafbfc" stroke="#b8c3cf" stroke-width="1.2" />
+<text class="t11" x="358" y="287">(n−1)/n</text>
+<rect x="550" y="270" width="190" height="26" fill="#fafbfc" stroke="#b8c3cf" stroke-width="1.2" />
+<text class="t11" x="558" y="287">0.875</text>
+<rect x="20" y="296" width="330" height="26" fill="#fafbfc" stroke="#b8c3cf" stroke-width="1.2" />
+<text class="t11" x="28" y="313">broadcast、reduce、sendrecv</text>
+<rect x="350" y="296" width="200" height="26" fill="#fafbfc" stroke="#b8c3cf" stroke-width="1.2" />
+<text class="t11" x="358" y="313">1</text>
+<rect x="550" y="296" width="190" height="26" fill="#fafbfc" stroke="#b8c3cf" stroke-width="1.2" />
+<text class="t11" x="558" y="313">1</text>
+<text class="li" x="20" y="352">• busbw = 每个 rank 实际收发的字节 / time：所以只有它能和链路带宽比</text>
+<text class="li" x="20" y="371">• 这个算例的 375.8 GB/s 低于 H100 NVLink 的 450 GB/s 单向，落在第三章参考线的区间里</text>
+<text class="li" x="20" y="390">• GB/s 按 10⁹ 字节算；size 列是 2³⁰ 字节</text>
+</svg>

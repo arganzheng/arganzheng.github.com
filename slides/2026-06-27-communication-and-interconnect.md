@@ -498,7 +498,17 @@ block 不会被抢占，优先级只决定下一个空出来的 SM 给谁。`TOR
 | 8×H100 节点内 all_reduce busbw | 350–480 GB/s（Ring 约 360–375、NVLS 约 470–482） |
 | 2 节点 ×8 H100 NDR，跨机 busbw | 330–470 GB/s（每 GPU 过网卡那一侧是 40–48，别混） |
 | 拐点与平台 | 8×H100 节点内约 9 MB（Ring）、64 卡跨机约 29 MB；到 90% 平台约 9 倍拐点 |
-| 参数优先级 | env > `NCCL_CONF_FILE` > `~/.nccl.conf` > `/etc/nccl.conf` > 代码默认值 |
+| 参数优先级 | env > `NCCL_CONF_FILE`（未设时读 `~/.nccl.conf`，二选一）> `/etc/nccl.conf` > 代码默认值 |
+
+<!-- v -->
+
+### 跨机 busbw ≈ 0.94 × 节点网卡带宽
+
+![跨机分层 all_reduce：每节点网卡过 2S，busbw ≈ 0.94 × B_node](/img/in-post/nccl-tests-tuning-and-debugging-hangs-hier-bytes.svg){: style="max-height: 440px"}
+
+<aside class="notes" markdown="1">
+节点间要走两趟，每节点网卡过 2S，algbw = B_node / 2，再乘 16 卡的系数 1.875。8 张 NDR 约 375 GB/s，和公开的 361–469 对得上。
+</aside>
 
 <!-- v -->
 
@@ -508,6 +518,12 @@ block 不会被抢占，优先级只决定下一个空出来的 SM 给谁。`TOR
 |---|---|
 | A 形状或 dtype 不一致<br/>B 调用顺序 / 次数不一致<br/>C send / recv 不配对<br/>D 两个 communicator 交叉等待 | **不一致**——Flight Recorder 对齐 `collective_seq_id` 找出谁 |
 | E 某 rank 崩了或卡在非通信代码<br/>F 网络或硬件真的断了 | 一致——看进程数、dmesg 与 py-spy |
+
+<!-- v -->
+
+### 六类 hang：4 个 rank 各停在哪里
+
+![六类 hang：4 个 rank 各停在哪里](/img/in-post/nccl-tests-tuning-and-debugging-hangs-six-hangs.svg){: style="max-height: 440px"}
 
 <!-- v -->
 
