@@ -153,6 +153,30 @@ flowchart LR
 原文第四章「训练：五种并行的通信模式」有一张图，画出每种并行里四张 GPU 的 buffer 怎么在计算与通信之间变化（PP 是 4 阶段 × 4 micro-batch 的时间线）。八个原语调用前后各 rank 的 buffer、五条组合等式各有一张图，在原文第三章。
 </aside>
 
+<!-- v -->
+
+### ring 与 tree：卡数一多，小消息差 100 倍
+
+**1 GB 时两者接近，64 KB 时 ring 随 n 线性涨、tree 按 log₂ n 涨**
+
+![ring 与 double binary tree 的 T 随卡数 n 的变化：1 GB 与 64 KB](/img/in-post/collective-communication-primitives-and-cost-model-ring-vs-tree-by-n.svg){: style="max-height: 420px"}
+
+<aside class="notes" markdown="1">
+原文第六章第 4 节。α = 10 µs、β = 25 GB/s。ring 步数 2(n−1)，tree 步数 2⌈log₂ n⌉；带宽项 ring 是 2(n−1)/n · S/β，双树约 2S/β。1 GB 时 n 约 64 起 tree 更快；64 KB 在 1024 卡上 ring 20.5 ms、tree 205 µs。
+</aside>
+
+<!-- v -->
+
+### 平坦 ring 跨节点：每步都等最慢的那条边
+
+**32 条边里 4 条跨节点，每个节点 8 张网卡只用到两张**
+
+![32 卡平坦 ring 跨 4 个节点：28 条边走 NVLink，4 条跨节点的边经网卡](/img/in-post/collective-communication-primitives-and-cost-model-flat-ring-across-nodes.svg){: style="max-height: 420px"}
+
+<aside class="notes" markdown="1">
+原文第八章第 1 节。两级算法先节点内 reduce_scatter，再让每列卡走各自的网卡做节点间 all_reduce（只搬 S/p），最后节点内 all_gather：4 节点 × 8 卡、1 GB 时 16 ms 对平坦 ring 的 78 ms。
+</aside>
+
 ---
 
 ## 02 · 硬件互联：节点内三个量级

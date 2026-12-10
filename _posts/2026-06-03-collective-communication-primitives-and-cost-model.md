@@ -5,7 +5,7 @@ title: "通信与互联（01）：集合通信原语与代价模型——α-β �
 subtitle: "Collective Communication Primitives and the Alpha-Beta Cost Model: Deriving Ring All-Reduce"
 tags: [NCCL, RDMA, GPU, AI, AI-Infra]
 catalog: true
-updated: 2026-12-09
+updated: 2026-12-10
 ---
 
 总纲把这个系列要回答的问题定为一句话：一次 all_reduce 从调用到完成，数据在 PCIe、NVLink、InfiniBand 上是怎么流动的，为什么有时候是带宽的问题、有时候是延迟的问题。要回答它，先得有一把尺子。没有尺子，nccl-tests 打出来的 `busbw 23.1 GB/s` 只是一个数字，profiler 里 `ncclDevKernel_AllReduce` 的 145 µs 也只是一个数字，你不知道它们是好是坏、离上限多远、差的那部分该去哪一层找。
@@ -126,6 +126,10 @@ $$\alpha$$（秒）是与消息大小无关的固定开销，$$\beta$$（字节/
 - 链路的协议效率（PCIe 包头、IB 报文头、NCCL 协议的 flag 开销）
 - 实际能同时用上几条链路（channel 数）
 - 端到端最慢的一段（PCIe → NIC → 网络 → NIC → PCIe 的最小值）
+
+把这两张清单放到一条跨节点消息的路径上：
+
+![一条消息的 α 和 β 落在路径的哪里：α 的五项标在发生的位置，β 是各段单向带宽的最小值](/img/in-post/collective-communication-primitives-and-cost-model-alpha-beta-on-path.svg)
 
 模型说的是：一条链路在 $$S \to 0$$ 时时间趋于 $$\alpha$$，在 $$S \to \infty$$ 时带宽趋于 $$\beta$$。它对单条消息是一个相当好的近似，实测的 $$T(S)$$ 曲线通常就是一条直线加一个截距。
 
@@ -297,6 +301,8 @@ Table: 每个原语每 rank 接收字节数的下界
 
 表里 all_to_all 的字节数下界与 all_gather 相同，但流量模式完全不同——all_gather 的每一块要发给所有人，可以走环流水化；all_to_all 的每一块只发给一个特定的人，$$n$$ 个 rank 之间是 $$n(n-1)$$ 条不同的流。这意味着它无法从"绕环一圈"里得到好处，而在跨节点时会同时压满所有链路，是 MoE 训练最难对付的通信模式。
 
+![all_gather 与 all_to_all：字节数下界相同，流量模式不同。左：块沿环接力，4 条流；右：每两个 rank 之间一来一回，12 条流](/img/in-post/collective-communication-primitives-and-cost-model-all-gather-vs-all-to-all.svg)
+
 ## 四、训练与推理需要哪些原语
 
 ### 1. 训练：五种并行的通信模式
@@ -332,6 +338,10 @@ Table: 五种并行策略产生的通信：原语、消息大小、参与者、�
 
 **PD 分离的 KV 传输**。prefill 实例算完一个请求的 KV cache 后要把它搬到 decode 实例。每个 token 每层的 KV 大小是 $$2 \times \text{kv\_heads} \times \text{head\_dim} \times \text{bytes}$$，乘以层数再乘以序列长度。以 80 层、8 个 KV head（GQA）、head_dim 128、bf16 为例：每 token $$2 \times 8 \times 128 \times 2 \times 80 = 327{,}680$$ 字节，即 320 KB；一个 4096 token 的 prompt 是 1.28 GB。它是点对点的、目标动态、不需要归约、要与 decode 的计算完全解耦——这些特征让它更适合单边 RDMA WRITE 而不是集合通信（见《推理侧的通信》的[「算一算：PD 分离的 KV 传输」一节](/inference-communication-custom-all-reduce-and-kv-transfer.html#六算一算pd-分离的-kv-传输)）。它是**带宽账的典型**：1.28 GB 在 50 GB/s 的 NDR 上是 26 ms，α 几乎可以忽略。
 
+那 320 KB 是这样数出来的：
+
+![一个 token 的 KV cache 有多大：80 层 × K、V × 8 head × 128 × 2 B = 320 KB](/img/in-post/collective-communication-primitives-and-cost-model-kv-per-token.svg)
+
 ### 3. 消息大小的谱
 
 把上面所有消息放到一条对数轴上：
@@ -347,6 +357,8 @@ Table: 五种并行策略产生的通信：原语、消息大小、参与者、�
 ### 1. 朴素做法为什么不行
 
 最直接的 all_reduce：所有 rank 把 $$S$$ 发给 rank 0，rank 0 归约后广播回去。带宽账：rank 0 要接收 $$(n-1)S$$、再发出 $$(n-1)S$$，8 卡 1 GB 就是 7 GB 进、7 GB 出，全部压在一张卡的一条链路上，其他 7 张卡的链路几乎闲着。时间 $$\approx 2(n-1)S/\beta$$，随 $$n$$ 线性变差。延迟账倒是不错——2 步。
+
+![朴素 all_reduce 与 ring 的每卡收发量：8 卡、1 GB。朴素做法 rank 0 收发各 7 GB，其余卡各 1 GB；ring 每卡收发各 1.75 GB](/img/in-post/collective-communication-primitives-and-cost-model-naive-vs-ring-load.svg)
 
 ring 的思想是把 rank 0 的活分给所有人：数据切成 $$n$$ 块，每个 rank 负责归约其中一块，负责的那块归约完了再传给所有人。这样每一步所有 rank 的链路都在满负荷工作，没有人闲着。
 
@@ -483,6 +495,8 @@ ring 的延迟随 $$n$$ 线性增长，因为环上每一步只能把信息往�
 
 延迟账赢了，看带宽账。把数据切成小块流水化（NCCL 的做法），reduce 阶段一个内部节点每处理一块要**从两个孩子各收一块**、发一块给父亲；整个阶段它的入向链路要承载 $$2S$$，出向 $$S$$。broadcast 阶段反过来：入向 $$S$$，出向 $$2S$$。叶子节点在 reduce 阶段只发不收（入向 0，出向 $$S$$），broadcast 阶段只收不发。
 
+![单棵二叉树 reduce 阶段每个 rank 的入向与出向字节数：内部节点 r4、r2、r6 入向 2S，叶子入向 0](/img/in-post/collective-communication-primitives-and-cost-model-btree-link-load.svg)
+
 时间由最忙的链路决定。reduce 阶段瓶颈是内部节点的入向 $$2S$$，broadcast 阶段是内部节点的出向 $$2S$$，两阶段相加：
 
 $$
@@ -539,6 +553,12 @@ Table: Ring 与 Double Binary Tree 的两本账对照
 | ^^ | 64 KB | 20.5 ms + 5 µs ≈ 20.5 ms | 200 µs + 5 µs ≈ 205 µs | tree 胜 100 倍 |
 
 Table: Ring 与 Double Binary Tree 的算例（α = 10 µs，β = 25 GB/s；非实测）
+
+把卡数 n 从 4 连续变到 1024，两种消息各画一对曲线，表里的 8 个数是图上的圆点：
+
+![ring 与 double binary tree 的 T 随卡数 n 的变化：1 GB 时两者接近，n 约 64 起 tree 更快；64 KB 时 ring 随 n 线性增长](/img/in-post/collective-communication-primitives-and-cost-model-ring-vs-tree-by-n.svg)
+
+tree 的曲线是台阶状的：步数 $$2\lceil\log_2 n\rceil$$ 只在 n 跨过 2 的幂时才加 2。
 
 结论：8 卡以内、消息大，ring 赢一点；规模一大或消息一小，tree 赢很多。ring 的唯一优势是带宽账上那个 $$\frac{n-1}{n}$$，$$n = 8$$ 时值 12.5%，$$n = 64$$ 时只剩 1.6%。所以实际系统里 tree 是跨节点的默认，ring 是节点内的默认——NCCL 的选择大致就是这样，只是它还有 NVLS、CollNet 等更多选项，见《NCCL 架构》的[「算法与协议」一节](/nccl-architecture-topology-channels-algorithms-and-protocols.html#七算法与协议)。
 
@@ -640,6 +660,8 @@ busbw 把 $$\frac{2(n-1)}{n}$$ 乘回去：2 卡 25.0 GB/s，8 卡 24.9 GB/s，6
 
 Table: 不同卡数下 all_reduce 的 algbw 与 busbw
 
+![algbw 与 busbw 随卡数 n 的变化：链路一直跑满，algbw 从 25 降到 10 GB/s，busbw 贴着 25 GB/s](/img/in-post/collective-communication-primitives-and-cost-model-algbw-busbw-by-n.svg)
+
 algbw 一列随 $$n$$ 从 25 掉到 10，busbw 一列在 25 附近不动。（1024 卡的 ring 会降到 19.9 GB/s，但那 20% 是 2046 步的 α 账，不是链路的账；换 tree 就回到 24.9。）这就是它能与硬件标称值直接比的原因：nccl-tests 的 busbw 平台是 23 GB/s、链路是 25 GB/s，你立刻知道链路效率 92%；如果平台是 12 GB/s，你知道差了一倍，该去查路径、GDR、channel 数（[《nccl-tests、调优与排障》](/nccl-tests-tuning-and-debugging-hangs.html)）。
 
 algbw 回答用户的问题："1 GB 梯度多久能同步完"——它就是 $$S/T$$，与你关心的张量直接相关。busbw 回答工程师的问题："链路跑满了没有"。看曲线时看 busbw，算迭代时间时用 algbw。
@@ -649,6 +671,8 @@ algbw 回答用户的问题："1 GB 梯度多久能同步完"——它就是 $$S
 ### 4. 测一测、比一比：从曲线上能读出什么
 
 把本篇的模型和 nccl-tests 的曲线对起来，有四个可以直接读出的量。[《nccl-tests、调优与排障》](/nccl-tests-tuning-and-debugging-hangs.html)会展开工具用法，这里给出读法：
+
+![从 nccl-tests 的 busbw 曲线上读出四个量：① 右端平台、② 半高处的拐点、③ 左端的斜线、④ 不同卡数的平台是否重合](/img/in-post/collective-communication-primitives-and-cost-model-busbw-curve-readings.svg)
 
 - **右端平台高度 vs β**：平台是 busbw 的饱和值，理论上等于链路单向带宽乘以协议效率。8 卡 HDR 上应在 22–24 GB/s（"通常能达到"，非实测）。这个上界来自 RDMA 层：裸 `ib_write_bw` 的大消息带宽是端口速率的 92–97%，HDR 上 23–24.5 GB/s（见《硬件互联》的「网卡与网络」一节；厂商验收线也在这个水平，AMD Instinct 对 400G 口的单向合格线是 390 Gbps，即 97.5%），NCCL 的 busbw 再扣掉协议 flag 与 channel 调度，落在它下沿一点。平台远低于 22 GB/s，是路径或配置问题，不是算法问题。
 - **左端平台 vs 步数 × α**：最小消息的时间 $$T_{\min} \approx (\text{步数}) \times \alpha$$。8 卡 ring 在 IB 上若 $$T_{\min} = 140$$ µs，则 α ≈ 10 µs；若是 400 µs，α ≈ 30 µs，该查跨 NUMA、proxy 线程、协议选择。
@@ -664,6 +688,8 @@ algbw 回答用户的问题："1 GB 梯度多久能同步完"——它就是 $$S
 到目前为止的模型假设所有链路一样。真实的集群不是：节点内 8 张卡通过 NVSwitch 互联，每张卡单向几百 GB/s、一步几 µs；节点之间每张卡一张 400 Gb/s 网卡，单向 50 GB/s、一步十几 µs。按标称值算，两者带宽差 7–9 倍（H100 NVLink 单向 450 GB/s 对网卡 50 GB/s 是 9 倍；用 NCCL 自己的可用估算 371 GB/s 算是 7.4 倍），延迟差约 4 倍（NCCL 调优表里 NET 档 Ring Simple 14 µs 对 NVLink 档 3.4 µs）。这里比的是**每张卡对每张卡**；《硬件互联》里「节点内比节点间快 9 倍」比的是**整机对整机**（8 × 450 GB/s 对 8 × 50 GB/s），两个口径的倍数相同，分子分母都乘了 8。
 
 一个跨 4 个节点、32 张卡的平坦 ring 会怎样？环上 32 条边中有 4 条跨节点（每个节点进一条、出一条），28 条在节点内。ring 的每一步所有 rank 同时收发，一步的时间由**最慢的那条边**决定；带宽项是 $$\frac{2(n-1)}{n}\frac{S}{\beta_{\min}}$$，$$\beta_{\min}$$ 是节点间链路。更糟的是每个节点只有一条出边跨节点，8 张网卡只用了 1 张——除非 NCCL 建多条环让不同的环从不同网卡出去（它确实这么做，这就是 channel，见《NCCL 架构》的[「transport 与 channel」一节](/nccl-architecture-topology-channels-algorithms-and-protocols.html#六transport-与-channel)）。
+
+![32 卡平坦 ring 跨 4 个节点：28 条边走 NVLink，4 条跨节点的边经网卡，每个节点只有 N7 在发、N0 在收](/img/in-post/collective-communication-primitives-and-cost-model-flat-ring-across-nodes.svg)
 
 分层的思路是让数据在快的链路上多走、在慢的链路上少走。
 
@@ -771,6 +797,23 @@ Table: 7B 模型 64 卡 DDP 一次梯度 all_reduce 的账（8 节点 × 8 卡�
 4. **延迟主导时**，比 $$T / \text{步数}$$ 反推 α：IB 上一步 5–20 µs、NVLink 上 2–5 µs 正常；显著高于此查协议选择、跨 NUMA、proxy 线程、框架侧是否有额外同步——第四、五、六篇。
 5. **拐点区**，两个都算；先确认 β 正常再看 α，因为 β 的问题更容易定位。
 6. **模型不适用的情形**：all_to_all（流量模式不同）、有 straggler（所有 rank 等最慢的）、通信与计算重叠时被抢了 SM——这些在 profiler 里表现为通信时间远大于模型值且方差大。
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：从一个实测数字反推该查哪一层：先算理论值，按延迟占比分三个区间，各区间查不同的东西
+flowchart TB
+  M["<b>实测：n、S、T</b><br/>• cost_model.py 算 T_model 与 busbw<br/>• 延迟占比 = 步数 × α ÷ T_model"]
+  Q{"延迟占比？"}
+  B["<b>带宽主导（低于 20%）</b><br/>• busbw 实测 ÷ 标称 ≥ 80%：正常<br/>• 50–80%：查协议效率与 channel 数<br/>• 低于 50%：查路径、GDR、走没走 IB"]
+  K["<b>拐点区（20%～80%）</b><br/>• 两本账都算<br/>• 先确认 β 正常，再看 α"]
+  L["<b>延迟主导（高于 80%）</b><br/>• T ÷ 步数 反推每步 α<br/>• IB 5–20 µs、NVLink 2–5 µs 算正常<br/>• 偏高：查协议、跨 NUMA、proxy、框架同步"]
+  X["<b>模型不适用</b><br/>• all_to_all、straggler、SM 被抢<br/>• profiler 里 T 远大于模型且方差大"]
+  M --> Q
+  Q -- "低于 20%" --> B
+  Q -- "20%～80%" --> K
+  Q -- "高于 80%" --> L
+  M -. "对不上任何一档" .-> X
+```
 
 前两步不需要机器；后四步每一步都指向后面某一篇。
 

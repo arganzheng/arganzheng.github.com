@@ -1,0 +1,84 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 294" width="760" height="294" role="img" aria-labelledby="t d">
+<title id="t">一个 token 的 KV cache 有多大：80 层 × K、V × 8 head × 128 × 2 B</title>
+<desc id="d">一层里 K 和 V 各 8 个 head，每个 head 128 维 bf16 共 256 B，一层 4 KB；80 层 320 KB；4096 token 约 1.28 GB。</desc>
+<defs><marker id="ab" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#3b6ea5" /></marker><marker id="ag2" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker><marker id="arr2" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#c0392b" /></marker><marker id="ao" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#b45309" /></marker><marker id="ak" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker><marker id="agr" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#5f6f80" /></marker><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
+<marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
+.title{font-size:15px;font-weight:700}.sub{font-size:12px;font-weight:700}.note{font-size:11px;fill:#40566f}.c{fill:#8a97a5}.cellt{font-size:11px}
+.mono{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.mono12{font-family:"DejaVu Sans Mono",monospace;font-size:12px}.monob{font-family:"DejaVu Sans Mono",monospace;font-size:13px;font-weight:700}
+.arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
+.g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}.t13{font-size:13px;font-weight:700}.t12{font-size:12px}.t12b{font-size:12px;font-weight:700}.t11{font-size:11px}.t11b{font-size:11px;font-weight:700}.t10{font-size:10.5px;fill:#40566f}.li{font-size:11px}.lk{fill:none}.rd{font-size:11px;font-weight:700;fill:#c0392b}.gn{font-size:11px;font-weight:700;fill:#2e7d32}.or{font-size:11px;font-weight:700;fill:#b45309}.m11{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.ax{font-size:10.5px;fill:#40566f}</style></defs>
+<rect width="760" height="294" fill="#fff" />
+<text class="t12b" x="20" y="24">一个 token 在一层里的 K 和 V（GQA：8 个 KV head，head_dim 128，bf16）</text>
+<rect x="20" y="40" width="41" height="40" fill="#dbe9f6" stroke="#607d8b" stroke-width="1.2" data-no-center=""/>
+<text class="t11b" x="40.5" y="57" text-anchor="middle">K h0</text>
+<text class="t10" x="40.5" y="73" text-anchor="middle">256 B</text>
+<rect x="61" y="40" width="41" height="40" fill="#dbe9f6" stroke="#607d8b" stroke-width="1.2" data-no-center=""/>
+<text class="t11b" x="81.5" y="57" text-anchor="middle">K h1</text>
+<text class="t10" x="81.5" y="73" text-anchor="middle">256 B</text>
+<rect x="102" y="40" width="41" height="40" fill="#dbe9f6" stroke="#607d8b" stroke-width="1.2" data-no-center=""/>
+<text class="t11b" x="122.5" y="57" text-anchor="middle">K h2</text>
+<text class="t10" x="122.5" y="73" text-anchor="middle">256 B</text>
+<rect x="143" y="40" width="41" height="40" fill="#dbe9f6" stroke="#607d8b" stroke-width="1.2" data-no-center=""/>
+<text class="t11b" x="163.5" y="57" text-anchor="middle">K h3</text>
+<text class="t10" x="163.5" y="73" text-anchor="middle">256 B</text>
+<rect x="184" y="40" width="41" height="40" fill="#dbe9f6" stroke="#607d8b" stroke-width="1.2" data-no-center=""/>
+<text class="t11b" x="204.5" y="57" text-anchor="middle">K h4</text>
+<text class="t10" x="204.5" y="73" text-anchor="middle">256 B</text>
+<rect x="225" y="40" width="41" height="40" fill="#dbe9f6" stroke="#607d8b" stroke-width="1.2" data-no-center=""/>
+<text class="t11b" x="245.5" y="57" text-anchor="middle">K h5</text>
+<text class="t10" x="245.5" y="73" text-anchor="middle">256 B</text>
+<rect x="266" y="40" width="41" height="40" fill="#dbe9f6" stroke="#607d8b" stroke-width="1.2" data-no-center=""/>
+<text class="t11b" x="286.5" y="57" text-anchor="middle">K h6</text>
+<text class="t10" x="286.5" y="73" text-anchor="middle">256 B</text>
+<rect x="307" y="40" width="41" height="40" fill="#dbe9f6" stroke="#607d8b" stroke-width="1.2" data-no-center=""/>
+<text class="t11b" x="327.5" y="57" text-anchor="middle">K h7</text>
+<text class="t10" x="327.5" y="73" text-anchor="middle">256 B</text>
+<rect x="360" y="40" width="41" height="40" fill="#fde4c8" stroke="#607d8b" stroke-width="1.2" data-no-center=""/>
+<text class="t11b" x="380.5" y="57" text-anchor="middle">V h0</text>
+<text class="t10" x="380.5" y="73" text-anchor="middle">256 B</text>
+<rect x="401" y="40" width="41" height="40" fill="#fde4c8" stroke="#607d8b" stroke-width="1.2" data-no-center=""/>
+<text class="t11b" x="421.5" y="57" text-anchor="middle">V h1</text>
+<text class="t10" x="421.5" y="73" text-anchor="middle">256 B</text>
+<rect x="442" y="40" width="41" height="40" fill="#fde4c8" stroke="#607d8b" stroke-width="1.2" data-no-center=""/>
+<text class="t11b" x="462.5" y="57" text-anchor="middle">V h2</text>
+<text class="t10" x="462.5" y="73" text-anchor="middle">256 B</text>
+<rect x="483" y="40" width="41" height="40" fill="#fde4c8" stroke="#607d8b" stroke-width="1.2" data-no-center=""/>
+<text class="t11b" x="503.5" y="57" text-anchor="middle">V h3</text>
+<text class="t10" x="503.5" y="73" text-anchor="middle">256 B</text>
+<rect x="524" y="40" width="41" height="40" fill="#fde4c8" stroke="#607d8b" stroke-width="1.2" data-no-center=""/>
+<text class="t11b" x="544.5" y="57" text-anchor="middle">V h4</text>
+<text class="t10" x="544.5" y="73" text-anchor="middle">256 B</text>
+<rect x="565" y="40" width="41" height="40" fill="#fde4c8" stroke="#607d8b" stroke-width="1.2" data-no-center=""/>
+<text class="t11b" x="585.5" y="57" text-anchor="middle">V h5</text>
+<text class="t10" x="585.5" y="73" text-anchor="middle">256 B</text>
+<rect x="606" y="40" width="41" height="40" fill="#fde4c8" stroke="#607d8b" stroke-width="1.2" data-no-center=""/>
+<text class="t11b" x="626.5" y="57" text-anchor="middle">V h6</text>
+<text class="t10" x="626.5" y="73" text-anchor="middle">256 B</text>
+<rect x="647" y="40" width="41" height="40" fill="#fde4c8" stroke="#607d8b" stroke-width="1.2" data-no-center=""/>
+<text class="t11b" x="667.5" y="57" text-anchor="middle">V h7</text>
+<text class="t10" x="667.5" y="73" text-anchor="middle">256 B</text>
+<text class="t11" x="184" y="100" text-anchor="middle">K：8 head × 128 × 2 B = 2 KB</text>
+<text class="t11" x="524" y="100" text-anchor="middle">V：同样 2 KB</text>
+<text class="t12b" x="698" y="66">= 4 KB / 层</text>
+<text class="t12b" x="20" y="122">× 80 层</text>
+<rect x="20" y="130" width="328" height="18" fill="#dbe9f6" stroke="#607d8b" stroke-width="1.2" />
+<rect x="360" y="130" width="328" height="18" fill="#fde4c8" stroke="#607d8b" stroke-width="1.2" />
+<text class="t10" x="882.0" y="143"></text>
+<text class="t10" x="698" y="143">第 0 层</text>
+<rect x="20" y="152" width="328" height="18" fill="#dbe9f6" stroke="#607d8b" stroke-width="1.2" />
+<rect x="360" y="152" width="328" height="18" fill="#fde4c8" stroke="#607d8b" stroke-width="1.2" />
+<text class="t10" x="882.0" y="165"></text>
+<text class="t10" x="698" y="165">第 1 层</text>
+<rect x="20" y="174" width="328" height="18" fill="#dbe9f6" stroke="#607d8b" stroke-width="1.2" />
+<rect x="360" y="174" width="328" height="18" fill="#fde4c8" stroke="#607d8b" stroke-width="1.2" />
+<text class="t10" x="882.0" y="187"></text>
+<text class="t10" x="698" y="187">第 2 层</text>
+<text class="t12b" x="348" y="211" text-anchor="middle">⋮</text>
+<rect x="20" y="218" width="328" height="18" fill="#dbe9f6" stroke="#607d8b" stroke-width="1.2" />
+<rect x="360" y="218" width="328" height="18" fill="#fde4c8" stroke="#607d8b" stroke-width="1.2" />
+<text class="t10" x="882.0" y="231"></text>
+<text class="t10" x="698" y="231">第 79 层</text>
+<text class="t12b" x="20" y="258">每 token：4 KB × 80 = 320 KB</text>
+<text class="t11" x="20" y="282">一个 4096 token 的 prompt：320 KB × 4096 ≈ 1.28 GB，prefill 实例算完要整块搬到 decode 实例</text>
+</svg>
