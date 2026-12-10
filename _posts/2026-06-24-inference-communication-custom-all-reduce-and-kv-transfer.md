@@ -397,10 +397,10 @@ Table: custom all-reduce 的启用条件清单
 %% 图：custom all-reduce 用不用得上：启动时判一次的条件，与每次调用再判的条件
 flowchart TB
     subgraph init["启动时：CustomAllreduce.__init__，只判一次"]
-        I1["<b>开关与分组</b><br/>• disable_custom_all_reduce 为 False<br/>• custom op 库能加载<br/>• group 不是 NCCL 后端、不跨节点"]
-        I2{"world_size 是 2、4、6、8？"}
-        I3{"全互联或只有 2 卡？"}
-        I4{"P2P 实测可用？"}
+        I1["<b>开关与分组</b><br/>• disable_custom_all_reduce 为 False<br/>• custom op 库能加载<br/>• group 不是 NCCL 后端、不跨节点<br/>• 下面依次判：world_size 是 2、4、6、8；全互联或只有 2 卡；P2P 实测可用"]
+        I2{"卡数合规？"}
+        I3{"全互联？"}
+        I4{"P2P 可用？"}
         I5["<b>启用</b><br/>• 建 IPC 共享缓冲区<br/>• 开了 torch symm mem：max_size 收紧，H100 8 卡 256 KB"]
         I1 --> I2
         I2 -->|"是"| I3
@@ -408,9 +408,9 @@ flowchart TB
         I4 -->|"是"| I5
     end
     subgraph call["每次调用：should_custom_ar"]
-        C1{"字节数小于 max_size？"}
-        C2{"16 B 对齐、weak contiguous？"}
-        C3["<b>走 custom AR</b><br/>• 例：batch 8 的 128 KB，8 卡 one-shot"]
+        C1{"够小？"}
+        C2{"对齐？"}
+        C3["<b>走 custom AR</b><br/>• 条件：字节数小于 max_size，16 B 对齐且 weak contiguous<br/>• 例：batch 8 的 128 KB，8 卡 one-shot"]
         C1 -->|"是"| C2
         C2 -->|"是"| C3
     end
