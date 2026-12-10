@@ -19,6 +19,8 @@ table / code-title plugins; or when answering reader comments and marking them f
 - Reply in Chinese. The revision workflow (commit to `master`, reply on each comment / Issue,
   改前 | 改后 screenshots) is in `docs/agents/review.md`; the weekly `待修订` issue queue
   (`tools/feedback-queue.cjs`) is in `docs/agents/ci.md`.
+- `python3 tools/unreplied-comments.py [N=30]`: top-level Discussion comments with no reply in
+  the N most recently updated discussions (JSON; needs `gh` auth).
 - A note **with an Issue** is resolved iff that Issue is closed — the only source of truth for
   issue-backed notes. Client caches the state in `localStorage["issueState:<repo>#<n>"]`
   (open 10 min, closed 1 day).
