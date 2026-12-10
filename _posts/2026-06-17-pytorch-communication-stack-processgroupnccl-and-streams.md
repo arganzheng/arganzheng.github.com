@@ -620,17 +620,16 @@ u.fill_(0)                                  # 当前 stream 上的 kernel，与 
 %% 图：不调 wait() 时 shelf 的去向：watchdog 线程只转移，下一次集合通信在主线程里 unstash
 sequenceDiagram
     participant M as 主线程
-    participant L as workMetaList_
+    participant PG as ProcessGroupNCCL 的两个列表
     participant W as Watchdog 线程
-    participant Q as shelvesToUnstash_
-    M->>L: all_reduce(t, async_op=True)：workEnqueue(work)，shelf 持有 t
+    M->>PG: all_reduce(t, async_op=True)：work 进 workMetaList_，shelf 持有 t
     Note over M: 用户没调 work.wait()，t 的引用还在 shelf 里
     loop 每 100 ms
-        W->>L: work.isCompleted()？
+        W->>PG: workMetaList_ 里的 work.isCompleted()？
     end
-    W->>Q: 已完成且 shelf 非空：push_back(shelf)
-    W->>L: 从列表删掉 work
-    M->>Q: 下一次集合通信进 workEnqueue：逐个 unstash()，再 clear()
+    W->>PG: 已完成且 shelf 非空：shelf 推进 shelvesToUnstash_
+    W->>PG: 把 work 从 workMetaList_ 删掉
+    M->>PG: 下一次集合通信进 workEnqueue：逐个 unstash()，再清空 shelvesToUnstash_
     Note over M: t 的引用到这里才归零，块回到 allocator
 ```
 
