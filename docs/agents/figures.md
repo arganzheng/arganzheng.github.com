@@ -75,6 +75,8 @@ at all, and titles / alt text: `docs/agents/writing.md`.
 - Never build an init line with Python `%d` formatting: it eats the `%%`.
 - `tools/mermaid-lint.py` (`check-render.cjs` runs it for `slides/` sources only; run it by hand
   on a post) fails flowcharts with a bare ID used in an edge, an isolated labelled node, or a `{}` decision with no outgoing edge.
+- `node tools/mermaid-list-lint.cjs <post.md>…`: boxes with 「• 」 lines that will not render as a
+  list (uses the regexes in `_includes/rich-content.html`; no browser).
 
 ## Mermaid: layout in an article
 
@@ -108,6 +110,9 @@ at all, and titles / alt text: `docs/agents/writing.md`.
 - Content does not change in such a pass.
 - Then add `%%{init: {"flowchart": {"wrappingWidth": 440}}}%%` (or whatever keeps every item on
   one line) and look at the render: an item that wraps is shortened or split into two items.
+  `node tools/mermaid-wrapped-items.cjs <url>…` lists wrapped `.mmd-li` items and titles;
+  `node tools/mermaid-natural-size.cjs <url>…` prints each figure's natural size (wider than
+  835 px = scaled down).
 - Series-deck diagrams are exempt from the list rule (too tall on a 1280×720 slide). Deck
   diagram sizing: `docs/agents/decks.md`.
 
@@ -168,6 +173,9 @@ at all, and titles / alt text: `docs/agents/writing.md`.
   `marker-end` arrows with visible shaft < 16 px; arrowheads stopping 4–60 px short of every box
   edge, line or label.
 - Fix the layout by hand (widen the rect, shorten the label); never weaken the checks.
+- `node tools/svg-measure.cjs <file.svg> <out.json>`: rendered width of every `<text>` (key
+  `class|text`), for sizing boxes in a generator. `node tools/svg-png.cjs <file.svg>…`: 2× PNG
+  next to each SVG, for eyeballing.
 - A container `<rect>` holding several independent labels opts out of the centring check only
   with `data-no-center` (containment still applies).
 - Eyeball pass for label collisions: open
@@ -224,6 +232,8 @@ at all, and titles / alt text: `docs/agents/writing.md`.
 - Post slug = file name without the date prefix and `.md`. Safe to run from several agents in
   parallel. Env: `SITE`, `CDP`. Needs the `ws` module (local `node_modules/ws` or the browser
   skill's copy).
+- `widePre` detail: `node tools/code-width.cjs <url>` prints client / scroll width per code block;
+  `python3 tools/code-width-estimate.py [--limit 847] <file>…` estimates line widths offline.
 - Read the output, not only `[PASS]`: `sizes` — flag a diagram > 1600 px tall, < 450 px wide, or
   under ~250 px tall with more than a handful of nodes; `errTexts`; broken images; `zeroImgs`;
   `rawMd`; `widePre` (a `<pre>` overflowing horizontally).

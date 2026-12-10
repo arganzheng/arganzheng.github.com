@@ -137,6 +137,8 @@ Facts that live in the repo are not repeated here. Read them there:
   `SITE=… node tools/check-render.cjs`. Remove `date:` on publish.
 - Future-dated posts: `jekyll serve --future --port 4001 -d /tmp/_site4001`, then
   `SITE=http://localhost:4001 node tools/check-render.cjs <slug>`.
+- Render check of one series without a full-site build: `tools/series-build.sh <checkout> <key>
+  <port>` (builds only that series + overview to `/tmp/sb-<key>`, serves it on `<port>`).
 - An overview that links future-dated posts fails lychee until those dates; check with a local
   `--future` build.
 
@@ -185,6 +187,11 @@ Facts that live in the repo are not repeated here. Read them there:
 - vLLM: speculative decoding → 06 §六
   (`/gpu-execution-kernels-and-graphs.html#六能不能少跑几轮模型-投机解码`); multi-LoRA / 多模态
   input → 09; sampling / structured output → 10; Multi-GPU → 07; PD 分离 → 08.
+- Coordinate tools (run in the checkout; `BLOG_ROOT` overrides): `tools/series-index.py [<key>…]`
+  prints 序号 → title / URL per series; `tools/series-coords.py --series <key> --dry-run|--apply
+  <post>` rewrites in-series 「第 N 篇」 to links; `tools/coord-fix.py <key> [--apply|--manual]`
+  does it for the overview and recap; `tools/inseries-coords.py <key>` and
+  `tools/xseries-coords.py` list remaining in-series / cross-series coordinates.
 
 ## Per-series notes
 
