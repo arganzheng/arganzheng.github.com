@@ -15,7 +15,7 @@ date: 2026-06-02 12:00:00
 
 > **一个 rank 是一个进程还是一个线程，里面跑着哪些线程，它是怎么启动、怎么死的？[^q0] 进程里的一个指针，是怎样变成内存条上的一个位置的，这个位置会不会变？[^q1] 网卡要读一块 buffer，为什么必须先把它锁住、注册？[^q2] 两个进程怎样共享同一块内存、同一个设备对象？[^q3] 一个线程在等另一个线程（或另一张卡）写一个值，有哪几种等法，为什么只写一个值也会出错？[^q4]**
 
-GPU 的执行与显存（[CUDA](# "tip: NVIDIA 的 GPU 编程平台") stream、kernel、cuMem）在[《GPU：一个通信 kernel 从发起到完成》](/gpu-following-a-communication-kernel-from-launch-to-completion.html)，[TCP](# "tip: Transmission Control Protocol，传输控制协议：普通网络程序用的可靠传输") 的收发路径在本系列 00 的最后一篇。文中的命令在任何一台 Linux 服务器上都能执行；不展示命令输出，只说明每个字段的含义。
+GPU 的执行与显存（[CUDA](# "tip: NVIDIA 的 GPU 编程平台") stream、kernel、cuMem）在[《GPU：一个通信 kernel 从发起到完成》](/gpu-following-a-communication-kernel-from-launch-to-completion.html)，[TCP](# "tip: Transmission Control Protocol，传输控制协议：普通网络程序用的可靠传输") 的收发路径在[《网络：一条 TCP 消息从发出到收到》](/network-following-a-tcp-message-from-send-to-recv.html)。文中的命令在任何一台 Linux 服务器上都能执行；不展示命令输出，只说明每个字段的含义。
 
 ## 一、总览
 

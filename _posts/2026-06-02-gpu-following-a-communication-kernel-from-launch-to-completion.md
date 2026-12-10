@@ -12,7 +12,7 @@ date: 2026-06-02 16:00:00
 
 > **CPU 调用 `ncclAllReduce` 返回的时候，数据传完了吗？两个 stream 之间怎样保证先后？[^q0] kernel 的 block 落在哪里，为什么通信 kernel 和计算 kernel 会互相拖慢？[^q1] kernel 里的一个指针可以指向哪些内存，搬数据的是 SM 还是 copy engine？[^q2] 一张卡上的 kernel，怎样直接读写另一张卡、另一个进程的显存？[^q3] 两张卡之间靠写一个 flag 交接，为什么有时要 fence、有时不要？[^q4]**
 
-一次 TCP 发送在主机和网络里经过什么，在本系列 00 的最后一篇。文中的命令在任何一台装了 NVIDIA 驱动的机器上都能执行；不展示命令输出，只说明字段的含义。硬件数字以 A100 和 H100 的 SXM 版本为例，CUDA 接口以 [CUDA 12.9 的编程指南](https://docs.nvidia.com/cuda/archive/12.9.0/cuda-c-programming-guide/index.html)为准，NCCL 源码以 [v2.28.9-1](https://github.com/NVIDIA/nccl/tree/v2.28.9-1) 为准，PyTorch 源码以 [v2.12.0](https://github.com/pytorch/pytorch/tree/v2.12.0) 为准。
+一次 TCP 发送在主机和网络里经过什么，在[《网络：一条 TCP 消息从发出到收到》](/network-following-a-tcp-message-from-send-to-recv.html)。文中的命令在任何一台装了 NVIDIA 驱动的机器上都能执行；不展示命令输出，只说明字段的含义。硬件数字以 A100 和 H100 的 SXM 版本为例，CUDA 接口以 [CUDA 12.9 的编程指南](https://docs.nvidia.com/cuda/archive/12.9.0/cuda-c-programming-guide/index.html)为准，NCCL 源码以 [v2.28.9-1](https://github.com/NVIDIA/nccl/tree/v2.28.9-1) 为准，PyTorch 源码以 [v2.12.0](https://github.com/pytorch/pytorch/tree/v2.12.0) 为准。
 
 ## 一、总览
 

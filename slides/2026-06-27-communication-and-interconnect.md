@@ -76,6 +76,33 @@ flowchart LR
 
 ---
 
+## 00 · 前置篇：机器、操作系统、GPU、网络
+
+**正文默认的单机与网络基础，四篇各跟着一个对象走一遍**
+
+| 前置篇 | 读正文时最常用到的结论 |
+|---|---|
+| 机器 | CPU 写门铃下命令，网卡、GPU 自己 DMA；同一 PCIe switch 下可以 P2P |
+| 操作系统 | DMA 的内存要钉住、注册；同机 rank 靠共享内存和传 fd 共享 buffer |
+| GPU | 一个 channel 一个 block、占一个 SM；跨进程访问显存要导出再映射 |
+| 网络 | TCP 一个来回 20–50 µs，大头在两端主机；RDMA 拿掉的正是这几段 |
+
+<aside class="notes" markdown="1">
+原文 /gpu-server-how-the-parts-work-together.html、/os-following-a-rank-from-launch-to-exit.html、/gpu-following-a-communication-kernel-from-launch-to-completion.html、/network-following-a-tcp-message-from-send-to-recv.html。熟悉的可以跳过；正文遇到 DMA、页表、block、五元组这类概念时回来查。
+</aside>
+
+<!-- v -->
+
+### 一条 TCP 消息：RDMA 拿掉了哪几段
+
+![同一条路径的两种走法：TCP 与 RDMA](/img/in-post/net-basics-rdma-bypass.svg){: style="max-height: 440px"}
+
+<aside class="notes" markdown="1">
+TCP：系统调用、拷进内核、协议栈、中断与 NAPI、唤醒、拷给应用，每一段都在主机里，都是微秒量级；网络一跳空载约 1 µs。RDMA：用户态直接写描述符敲门铃，网卡直接读写注册过的应用 buffer，分段确认重传由网卡做，内核这一列空了。没拿掉的是网络里的排队和丢包。原文 /network-following-a-tcp-message-from-send-to-recv.html 第八章。
+</aside>
+
+---
+
 ## 01 · α-β 模型：1 GB 与 64 KB 是两本不同的账
 
 **ring 带宽项与 n 无关——1 GB ≈ 70 ms、64 KB ≈ 145 µs**

@@ -4,13 +4,13 @@ title: 通信与互联：从 NCCL 到 RDMA（总纲）
 subtitle: Communication and Interconnect for AI-Infra, from NCCL to RDMA
 tags: [NCCL, RDMA, GPU, AI, AI-Infra]
 catalog: true
-updated: 2026-12-09
+updated: 2026-12-10
 ---
 
 
 ## 内容简介
 
-《通信与互联：从 NCCL 到 RDMA》是一组共八篇的系列文章，面向已经跑过多卡训练或多卡推理、准备向下进入通信层的工程师，系统讲解 GPU 之间的数据是怎么流动的：经过哪些硬件链路、由哪些软件层驱动、每一层的代价是什么、出问题时到哪里去看。
+《通信与互联：从 NCCL 到 RDMA》是一组八篇正文的系列文章，正文之前有四篇前置篇，面向已经跑过多卡训练或多卡推理、准备向下进入通信层的工程师，系统讲解 GPU 之间的数据是怎么流动的：经过哪些硬件链路、由哪些软件层驱动、每一层的代价是什么、出问题时到哪里去看。
 
 它回答的问题是：
 
@@ -192,6 +192,26 @@ Table: 本系列反复出现的对象：谁创建、活在哪一侧、活多久�
 
 ## 章节结构与分章导读
 
+### 0. 前置篇：机器、操作系统、GPU 与网络
+
+正文默认读者熟悉单机和网络的一层基础：网卡怎样做 DMA、进程的虚拟地址怎样变成物理地址、kernel 的 block 落在哪里、一条 TCP 消息经过哪些地方。四篇前置篇各跟着一个对象走一遍，把这一层讲清楚；熟悉的可以跳过，读正文时遇到不熟的概念回来查。
+
+- [《机器：一台 GPU 服务器里的部件怎样协作》](/gpu-server-how-the-parts-work-together.html)跟着 CPU 和一块设备打交道的先后：机箱里的部件和连线、NUMA、PCIe 枚举与 BAR、DMA 与描述符环、中断与轮询、驱动与 `/sys`。核心问题：
+
+  > **网卡怎样知道要发的数据在哪，发完了又怎样告诉 CPU？[^q1]**
+
+- [《操作系统：一个 rank 从启动到退出》](/os-following-a-rank-from-launch-to-exit.html)跟着一个 rank 进程的一生：进程与线程、虚拟内存与页表、锁页内存与 IOMMU、共享内存与传 fd、调度与亲和、线程间的同步与内存序、超时与信号、容器。核心问题：
+
+  > **网卡要读一块 buffer，为什么必须先把它锁住、注册？[^q2]**
+
+- [《GPU：一个通信 kernel 从发起到完成》](/gpu-following-a-communication-kernel-from-launch-to-completion.html)跟着一个通信 kernel：stream 与 event、block 驻留在 SM 上、各级存储与统一地址空间、跨卡跨进程映射显存、flag 交接与 GPU 的内存模型、Xid 与卡住的 kernel。核心问题：
+
+  > **为什么多开一个 NCCL channel，同时跑着的 GEMM 就可能变慢？[^q3]**
+
+- [《网络：一条 TCP 消息从发出到收到》](/network-following-a-tcp-message-from-send-to-recv.html)跟着一条 TCP 消息：socket 与三次握手、路由表与 `NCCL_SOCKET_IFNAME`、发送缓冲区与 TCP 的重传和窗口、描述符环与卸载、以太网帧与交换机排队、中断与 NAPI，以及 RDMA 拿掉了其中哪几段。核心问题：
+
+  > **TCP 走一个来回要几十微秒，时间花在哪里，RDMA 省掉的是哪几段？[^q4]**
+
 ### 1. 集合通信原语与代价模型：α-β 模型与 ring all-reduce
 
 [《集合通信原语与代价模型：α-β 模型与 ring all-reduce》](/collective-communication-primitives-and-cost-model.html)不碰任何硬件和 NCCL，只建立整个系列的分析框架：**给定 n 个参与者、S 字节的数据、一条带宽为 β、延迟为 α 的链路，一次集合通信理论上最快需要多久？**
@@ -222,7 +242,7 @@ Table: 本系列反复出现的对象：谁创建、活在哪一侧、活多久�
 
 核心问题是：
 
-> **8 张卡做一次 1 GB 的 all_reduce，链路单向 25 GB/s，ring 算法理论上要多久？改成 64 KB 呢？这两个数字为什么分别对带宽和延迟敏感？[^q1]**
+> **8 张卡做一次 1 GB 的 all_reduce，链路单向 25 GB/s，ring 算法理论上要多久？改成 64 KB 呢？这两个数字为什么分别对带宽和延迟敏感？[^q5]**
 
 实践：写一个几十行的代价模型脚本，输入 n、S、α、β 和算法，输出理论时间与 busbw；后面每一篇的实测数字都要和它比。
 
@@ -260,7 +280,7 @@ Table: 本系列反复出现的对象：谁创建、活在哪一侧、活多久�
 
 核心问题是：
 
-> **`nvidia-smi topo -m` 里 GPU0 到 GPU1 是 `NV12`、到 NIC0 是 `PIX`、到 NIC4 是 `SYS`。这三个词各自意味着什么带宽和什么路径？为什么 NCCL 会为 GPU0 选 NIC0 而不是 NIC4？[^q2]**
+> **`nvidia-smi topo -m` 里 GPU0 到 GPU1 是 `NV12`、到 NIC0 是 `PIX`、到 NIC4 是 `SYS`。这三个词各自意味着什么带宽和什么路径？为什么 NCCL 会为 GPU0 选 NIC0 而不是 NIC4？[^q6]**
 
 实践：写一个脚本解析 `nvidia-smi topo -m`、`lspci` 和 `/sys/bus/pci/devices/*/numa_node`，画出本机的 GPU–PCIe switch–NIC–NUMA 拓扑图，并用 `nvbandwidth` 与 `ib_write_bw` 测出每段链路的实际带宽，填入《集合通信原语与代价模型》里的代价模型。
 
@@ -294,7 +314,7 @@ Table: 本系列反复出现的对象：谁创建、活在哪一侧、活多久�
 
 核心问题是：
 
-> **一段显存里的数据要发到另一台机器的显存，走 TCP、走 RDMA 不开 GPUDirect、走 RDMA 开 GPUDirect，分别经过几次拷贝、经过哪些 PCIe 链路？各自的带宽上限是多少？[^q3]**
+> **一段显存里的数据要发到另一台机器的显存，走 TCP、走 RDMA 不开 GPUDirect、走 RDMA 开 GPUDirect，分别经过几次拷贝、经过哪些 PCIe 链路？各自的带宽上限是多少？[^q7]**
 
 实践：用 `libibverbs` 写一个最小的 RDMA WRITE 程序（约两三百行 C），两台机器之间传一块 buffer；然后把 buffer 换成 `cudaMalloc` 的显存，验证 GPUDirect RDMA 路径；用 `ib_write_bw` 对照带宽，并观察 GPU 与 NIC 亲和不同时的差距。
 
@@ -354,7 +374,7 @@ Table: 一次 ncclAllReduce 的完整路径与对应源码文件
 
 核心问题是：
 
-> **同一次 8 卡 all_reduce，NCCL 在 NVSwitch 机器上选了 NVLS + Simple，在没有 NVSwitch 的 NVLink 机器上选了 Ring + LL128，在纯 PCIe 机器上只剩 Simple / LL，跨 32 台机器时选了 Tree。它是根据什么做出这三个不同决定的？强行用 `NCCL_ALGO=Ring` 会付出什么？[^q4]**
+> **同一次 8 卡 all_reduce，NCCL 在 NVSwitch 机器上选了 NVLS + Simple，在没有 NVSwitch 的 NVLink 机器上选了 Ring + LL128，在纯 PCIe 机器上只剩 Simple / LL，跨 32 台机器时选了 Tree。它是根据什么做出这三个不同决定的？强行用 `NCCL_ALGO=Ring` 会付出什么？[^q8]**
 
 实践：用 `NCCL_DEBUG=INFO NCCL_DEBUG_SUBSYS=INIT,GRAPH,TUNING` 跑一次 all_reduce，逐行解读日志里的拓扑、ring/tree 结构、channel 数与算法协议选择，并与《集合通信原语与代价模型》《硬件互联》的理论预测对照；导出 `NCCL_TOPO_DUMP_FILE` 和 `NCCL_GRAPH_DUMP_FILE`，改写拓扑文件观察 NCCL 的决策如何变化。
 
@@ -389,7 +409,7 @@ Table: 一次 ncclAllReduce 的完整路径与对应源码文件
 
 核心问题是：
 
-> **`work = dist.all_reduce(t, async_op=True)` 返回时，通信开始了吗？`work.wait()` 返回时，通信完成了吗？在此期间修改 `t` 会发生什么？[^q5]**
+> **`work = dist.all_reduce(t, async_op=True)` 返回时，通信开始了吗？`work.wait()` 返回时，通信完成了吗？在此期间修改 `t` 会发生什么？[^q9]**
 
 实践：写一个 micro-benchmark，在两条 stream 上让一个 GEMM 与一个 all_reduce 重叠，用 `torch.profiler` 的 trace 验证重叠是否真的发生；逐一引入 `.item()`、显存碎片、不当的 `wait()` 位置，观察重叠如何消失。
 
@@ -460,7 +480,7 @@ Table: 从现象到检查项的排障决策树
 
 核心问题是：
 
-> **一个 64 卡训练任务在第 3000 步 hang 住，所有 rank 的日志都停在 all_reduce。是谁的问题、是哪一次 all_reduce、为什么会等到 timeout 才暴露？[^q6]**
+> **一个 64 卡训练任务在第 3000 步 hang 住，所有 rank 的日志都停在 all_reduce。是谁的问题、是哪一次 all_reduce、为什么会等到 timeout 才暴露？[^q10]**
 
 实践：在单机与两机环境跑完整的 nccl-tests 扫描并画出带宽曲线，与代价模型的预测对齐；人为制造三种 hang（参数不一致、顺序不一致、send/recv 不配对），用 py-spy 和 Flight Recorder 分别定位。
 
@@ -499,7 +519,7 @@ Table: 从现象到检查项的排障决策树
 
 核心问题是：
 
-> **8 卡 TP 的 decode，每层一次 128 KB 的 all_reduce，走传统 NCCL ring（未开 symmetric memory）要 30 微秒，custom all-reduce 要 10 微秒。这 20 微秒省在哪里？为什么这个方法不能用在训练的梯度同步上？[^q7]**
+> **8 卡 TP 的 decode，每层一次 128 KB 的 all_reduce，走传统 NCCL ring（未开 symmetric memory）要 30 微秒，custom all-reduce 要 10 微秒。这 20 微秒省在哪里？为什么这个方法不能用在训练的梯度同步上？[^q11]**
 
 实践：在 vLLM 上用同一模型分别开关 custom all-reduce，用 profiler 测每层 all_reduce 的延迟并与 nccl-tests 对照；搭一个两实例的 PD 分离部署，用 NIXL 传 KV，测传输带宽并与[《RDMA 与 GPUDirect》](/rdma-and-gpudirect.html)里的 `ib_write_bw` 结果比较。
 
@@ -543,7 +563,7 @@ Table: 从现象到检查项的排障决策树
 
 核心问题是：
 
-> **一层 MoE 的 dispatch + combine，在 EP=64 跨 8 节点时，每个 token 要跨多少条链路、搬多少字节、走几步？为什么 NCCL 的 all_to_all 在 decode 时不够用，DeepEP 又是怎么把它做到几百微秒以内的？[^q8]**
+> **一层 MoE 的 dispatch + combine，在 EP=64 跨 8 节点时，每个 token 要跨多少条链路、搬多少字节、走几步？为什么 NCCL 的 all_to_all 在 decode 时不够用，DeepEP 又是怎么把它做到几百微秒以内的？[^q12]**
 
 实践：把《集合通信原语与代价模型》的代价模型扩展到 all_to_all（`moe_a2a_model.py`），输出 EP=8 / 16 / 64 在 prefill 与 decode 下网卡与 NVLink 各自的理论时间、按节点去重值多少，并与 DeepEP README 的官方数字对照反推 α；再用 `torch.distributed.all_to_all_single` 写一个最小 benchmark（`a2a_bench.py`），测出等长、变长、以及 counts 交换加同步的两步路径各多少微秒。
 
@@ -596,14 +616,13 @@ Table: 与实践线平行的源码阅读线
 ### 前置要求
 
 - 跑过多卡程序：用 DDP 或 FSDP 训练过模型，或用 vLLM 跑过张量并行推理；知道 `torchrun`、rank、world size 是什么，配过至少一次 `NCCL_SOCKET_IFNAME` 之类的环境变量；
-- 理解 CUDA 的基本执行模型：kernel、stream、event、host 与 device 内存、异步执行与同步的含义；
 - 能读 C 和 C++：NCCL 是 C++ 与 CUDA，RDMA 的 verbs 接口是 C；不要求写过大型 C++ 项目；
 - 能读 Python：PyTorch 与 vLLM 的通信层 Python 部分是源码阅读对象；
-- Linux 基础：`/sys`、PCI 设备、内核模块、NUMA 的基本概念；
 - 硬件访问：至少一台多卡机器（理想是 8 卡 NVLink / NVSwitch 服务器）；[《RDMA 与 GPUDirect》](/rdma-and-gpudirect.html)、[《nccl-tests、调优与排障》](/nccl-tests-tuning-and-debugging-hangs.html)、[《MoE 的通信》](/moe-communication-all-to-all-deepep-and-gpu-initiated.html)的多机部分需要两台以上带 InfiniBand 或 RoCE 网卡的机器（《MoE 的通信》里的 DeepEP 还要求网卡支持 IBGDA），没有条件时以阅读和单机实验为主，正文会标注哪些实验需要多机。
 
 不要求：
 
+- 熟悉 PCIe、虚拟内存、CUDA 的执行模型或 TCP 的收发路径：四篇前置篇从头讲，见[「前置篇」一节](#0-前置篇机器操作系统gpu-与网络)；
 - 写过 RDMA 程序；
 - 读过 NCCL 源码；
 - 了解 InfiniBand 或 RoCE 的网络配置。
@@ -620,6 +639,15 @@ Table: 与实践线平行的源码阅读线
 
 
 ## 章节目录
+
+前置篇：
+
+- [机器：一台 GPU 服务器里的部件怎样协作](/gpu-server-how-the-parts-work-together.html)
+- [操作系统：一个 rank 从启动到退出](/os-following-a-rank-from-launch-to-exit.html)
+- [GPU：一个通信 kernel 从发起到完成](/gpu-following-a-communication-kernel-from-launch-to-completion.html)
+- [网络：一条 TCP 消息从发出到收到](/network-following-a-tcp-message-from-send-to-recv.html)
+
+正文与总结：
 
 1. [集合通信原语与代价模型：α-β 模型与 ring all-reduce](/collective-communication-primitives-and-cost-model.html)
 2. [硬件互联：PCIe、NVLink、NVSwitch 与网络拓扑](/hardware-interconnect-pcie-nvlink-and-topology.html)
@@ -662,11 +690,15 @@ Table: 读完本系列后应该能回答的问题，以及答案在哪一篇
 这是单卡之外一切系统的底座，也是训练与推理两条路径唯一共享的一层。
 
 [^q0]: 路径是：`dist.all_reduce` → ProcessGroupNCCL 在专用 stream 上入队 → `ncclAllReduce` 选算法（Ring / Tree）与协议（Simple / LL / LL128）、切 channel → 设备端 kernel 按 channel 把数据切块：节点内走 NVLink（经 NVSwitch 或直连，几百 GB/s）、跨节点由 proxy 线程通过 InfiniBand 发送（GPUDirect RDMA 直接从显存走 NIC，不经 CPU 内存；没有 GDR 时经 PCIe 拷到 host 再发）、对端 NIC 写入显存 → kernel 做归约再传下一跳 → 全部 chunk 完成后 Event 记录，计算 stream 等待它。带宽问题还是延迟问题看消息大小：大消息（几十 MB 的梯度桶）时间 ≈ 字节数 / 瓶颈链路带宽（$$2(n-1)/n$$ 倍数据量的 Ring），受 PCIe / NVLink / IB 带宽与 channel 数限制；小消息（KB 级、decode 的 TP all_reduce）时间由每跳延迟 × 跳数决定（Ring 的 $$2(n-1)$$ 跳、Tree 的 $$\log n$$ 跳），受 kernel launch、协议握手与网络延迟限制，带宽再大也没用——nccl-tests 的 `busbw` 曲线在小消息段平、大消息段才到带宽上限。
-[^q1]: 用 α-β 模型 $$T_{\text{ring}} = 2(n-1)\alpha + \frac{2(n-1)}{n}\cdot\frac{S}{\beta}$$，取 $$n = 8$$、$$\beta = 25$$ GB/s、$$\alpha = 10$$ µs。**1 GB**：带宽项 $$\frac{14}{8}\times 1\,\text{GB} / 25\,\text{GB/s} = 70$$ ms，延迟项 $$14\times 10$$ µs = 0.14 ms，合计约 **70 ms**，延迟只占 0.2%。**64 KB**：带宽项 4.5 µs，延迟项 140 µs，合计约 **145 µs**，带宽只占 3%。同一个公式、同一组参与者，两项的比例倒了过来：大消息的时间几乎全在 $$S/\beta$$ 上，所以对链路带宽和算法的带宽效率敏感；小消息的时间几乎全在 $$2(n-1)\alpha$$ 上，所以对步数、握手和启动开销敏感。详见[《集合通信原语与代价模型》的「α-β 模型」](/collective-communication-primitives-and-cost-model.html#二α-β-模型)与[「ring all_reduce 的推导」两节](/collective-communication-primitives-and-cost-model.html#五ring-all_reduce-的推导)。
-[^q2]: **`NV12`**：GPU0 与 GPU1 之间有 12 条 NVLink 链路（A100 经 NVSwitch 任意两卡都是 12），单向约 300 GB/s，不经 PCIe、不经 CPU，是节点内 $$\beta$$ 的上限。**`PIX`**：GPU0 与 NIC0 挂在同一个 PCIe switch 下，流量在 switch 内转发、一跳到达，带宽是 PCIe x16 单向（4.0 约 32 GB/s），GPUDirect RDMA 可用。**`SYS`**：GPU0 到 NIC4 要穿过 PCIe root complex 并跨 socket，带宽打折、延迟高，P2P 还可能不被支持；NCCL 的 GDR 等级默认是 `PXB`（源码 `src/graph/paths.cc` 的 `ncclTopoCheckGdr`），这条路径上不开 GDR，数据要经主机内存中转。NCCL 为 GPU0 选 NIC0 不是看编号：初始化时它算出每个 GPU 到每张网卡的路径类型与带宽，取类型最好、带宽最大的那条——8 卡配 8 网卡、每张 GPU 与自己的网卡同 switch，就是为了让每个 GPU 都有一条 `PIX` 路径。详见[《硬件互联》的「读拓扑」](/hardware-interconnect-pcie-nvlink-and-topology.html#五读拓扑nvidia-smi-topo--mlspci--tv-与-topo--mp)与[「网卡与网络」两节](/hardware-interconnect-pcie-nvlink-and-topology.html#四网卡与网络infinibandroce-与-8-卡-8-网卡)。
-[^q3]: **走 TCP**：每端 2 次拷贝（PCIe 上的 D2H / H2D 加一次 CPU memcpy），主机内存每字节被访问 4 次，GPU 的 x16 与网卡的 x16 都上行到 root complex；单流受单核限制，开满卸载（TSO/GRO、jumbo frame、packet steering）后一个核最好情况约 5 GB/s（40 Gb/s），与短流混跑时掉一半。**RDMA 不开 GDR**：每端 1 次拷贝（显存到 pinned staging），主机内存每字节访问 2 次，PCIe 链路同上；上限约 min(网卡, PCIe, 主机内存)，但 D2H 与网卡 DMA 争同一份主机内存带宽，实际常低于网卡标称值。**RDMA 加 GPUDirect**：0 次拷贝，主机内存不在数据面上，GPU 的 x16 与网卡的 x16 在 PCIe switch 内转发、不到 root complex，上限是 min(网卡, PCIe)，延迟 1–2 µs（InfiniBand）。详见[《RDMA 与 GPUDirect》的「为什么需要 RDMA」](/rdma-and-gpudirect.html#二为什么需要-rdma)与[「GPUDirect RDMA」两节](/rdma-and-gpudirect.html#八gpudirect-rdma)。
-[^q4]: 这三个决定都在 `ncclCommInitRank` 里做完，与单次消息无关：探测拓扑 → 算出每对设备的路径类型与带宽 → 图搜索出若干条 ring 与 tree → 建 transport → 用调优模型为每个（算法, 协议, 消息大小）组合估一个时间、填成一张表；`ncclAllReduce` 只是查表取最小的那个。NVSwitch 机器上 NVLS 可用——归约发生在交换机里，每卡的 NVLink 流量约 $$2S/n$$ 而 ring 是 $$1.75S$$，所以 8 卡 NVSwitch 机器上 1 MB 以上选 NVLS。有 NVLink 无 NVSwitch 时 LL128 可用（它依赖 NVLink 的写序保证，效率约 94%），几 MB 以下 Ring + LL128 最快。纯 PCIe 上 LL128 被禁（PCIe 不保证写序），只剩带宽好延迟高的 Simple 与效率 50% 但延迟低的 LL。跨 32 台机器时 ring 要 510 步、tree 只要两层各十几步，延迟差一个数量级而带宽只差三成，所以直到两百多 MB 都选 Tree。强行 `NCCL_ALGO=Ring` 的代价按场景分：8 卡单机 NVSwitch 上大消息慢约 2 倍（输给 NVLS），32 节点上中小消息慢 2–9 倍（输给 Tree）——这两个倍数是调优模型为这两种机型估出的时间比，换机型就会变。详见[《NCCL 架构》的「算法与协议」](/nccl-architecture-topology-channels-algorithms-and-protocols.html#七算法与协议)与[「调优模型」两节](/nccl-architecture-topology-channels-algorithms-and-protocols.html#八调优模型nccl-如何估算时间)。
-[^q5]: 三个答案都是"不一定"。**返回时通信开始了吗**：不一定。`ProcessGroupNCCL::collective` 让内部的 NCCL stream 等一个记在当前计算 stream 上的 event，把 kernel 排进 NCCL stream，记下 end event，返回 `WorkNCCL`——CPU 只是入队，kernel 何时真的跑取决于计算 stream 上此前的工作和 SM 有没有余量。**`wait()` 返回时完成了吗**：也不一定。`wait()` 是让**当前 stream** 去 `cudaStreamWaitEvent` 那个 end event，它建立的是 GPU 侧的顺序——当前 stream 后续的 kernel 会等通信完成，而 CPU 不阻塞、立刻返回；只有 `TORCH_NCCL_BLOCKING_WAIT`、显式 `synchronize` 或 `barrier` 才阻塞 CPU。**期间改 `t`**：在 `wait()` 之前于当前 stream 上读写 `t` 是数据竞争，那些 kernel 与 NCCL kernel 在两条 stream 上并行，结果未定义；`wait()` 之后再碰是安全的。详见[《PyTorch 的通信栈》的「stream 语义」](/pytorch-communication-stack-processgroupnccl-and-streams.html#四stream-语义一次-all_reduce-的-streamevent-之舞)与[「输入 tensor 的生命周期」两节](/pytorch-communication-stack-processgroupnccl-and-streams.html#五输入-tensor-的生命周期与-caching-allocator)。
-[^q6]: **为什么等到 timeout 才暴露**：NCCL 的 kernel 在 GPU 上自旋等对端数据，自己没有任何超时；CPU 早在入队时就返回了；唯一的计时器是 c10d watchdog 的超时（从入队起算，默认 10 分钟），所以现象必然是所有 rank 都停在 all_reduce、十分钟后一起报 NCCL timeout，哪怕根因与 NCCL 无关。**是谁的问题**：hang 分六类——集合通信参数不一致、调用次数不一致、send / recv 不配对、多个 communicator 交叉等待、某个 rank 崩了或卡在别处（checkpoint、dataloader、`.item()`）、网络硬件；前四类的特征是各 rank 最后一次操作不一致，后两类一致。**是哪一次**：Flight Recorder 记下每次集合通信的序号、形状、dtype、调用栈与状态，超时时全体 dump，`fr_trace.py` 按序号对齐各 rank，直接指出哪个 rank 在第几次操作上掉了队；没有它就靠 `py-spy dump` 看 Python 栈、`gdb` 看 C++ 栈、`NCCL_DEBUG=INFO` 数各 rank 的 opCount。第 3000 步而不是第 1 步，最常见的是数据相关的不一致（某个 rank 的 batch 触发了不同分支或空 tensor）或硬件间歇故障。详见[《nccl-tests、调优与排障》的「hang 的分类与定位工具」](/nccl-tests-tuning-and-debugging-hangs.html#六hang-的分类与定位工具)与[「timeout 的语义」两节](/nccl-tests-tuning-and-debugging-hangs.html#七timeout-的语义)。
-[^q7]: 128 KB 在 NVLink 上的传输时间 $$S/\beta$$ 不到 1 µs，这次 all_reduce 的时间全是 $$\alpha$$。NCCL 那几十微秒由固定开销构成：kernel launch 路径、Ring 加 LL 的 $$2(n-1) = 14$$ 步串行握手、数据经 channel buffer 中转的拷贝、以及不能捕获进 CUDA Graph 带来的每步 launch。custom all-reduce 用 CUDA IPC 把 8 张卡的 buffer 互相映射进各自地址空间、用 flag 做 barrier，one-shot 版本每张卡直接读 7 个对端的完整数据在本地归约——2 次 barrier、2 步、无中转，而且天然可以捕获进 CUDA Graph。省下的就是 launch 路径、14 步变 2 步、中转拷贝这三项。**这个倍数对的是未开 symmetric memory 的 NCCL ring**：开了之后适用区间要重划——vLLM v0.23.0 的 `vllm/distributed/device_communicators/all_reduce_utils.py` 里，`custom_ar_preferred_ranges` 给 8 卡的区间是 16 KiB 到 128 KiB，同一文件记的 8 卡基准是 2K–16K 与 128K–1G 都由 NCCL 的对称内存实现胜出（1.35x–1.48x、1.12x–6.14x），只有 32K–64K 由 custom all-reduce 胜出，128 KB 正好在交回 NCCL 的边界上。它不能用在训练的梯度同步上，是因为三个前提全不成立：one-shot 每卡要读 $$(n-1)S$$，流量是 $$O(nS)$$ 而 ring 是 $$O(S)$$，大消息上带宽的账立刻输给 NCCL；它依赖 IPC 映射对端显存，只能在节点内；buffer 地址必须预先注册且固定，而梯度桶每步的地址和大小都在变。详见[《推理侧的通信》的「custom all-reduce 的实现」](/inference-communication-custom-all-reduce-and-kv-transfer.html#三看一看custom-all-reduce-的实现)与[「后端选择链与 PyNccl」两节](/inference-communication-custom-all-reduce-and-kv-transfer.html#四后端选择链与-pynccl)。
-[^q8]: EP = 64 跨 8 节点（每节点 8 卡），均匀路由下一个 token 的 8 个专家有 $$1 - 1/8 = 87.5\%$$ 落在其他节点；平坦 all_to_all 每 token 发 $$k = 8$$ 份拷贝，其中约 7 份要走网卡；按节点去重（先 RDMA 到目标节点的同号 GPU、再由它 NVLink 转发）加上限制目标节点数的路由，可以把跨节点份数压到约 3 份。每份是 hidden × dtype 加 scale，一层两次（dispatch 与 combine 互为转置），每次是一轮 $$n-1$$ 条并发流，时间取网卡与 NVLink 两段的较大者；变长 split 还要多一次 counts 交换和一次 host 同步。**NCCL 为什么不够用**：decode 时每条消息的字节少、条数多，NCCL 把 all_to_all 展开成 $$n$$ 对 send / recv 由单个 CPU proxy 线程逐条发起，EP 64 一层上千条消息要在几百微秒内发完，proxy 给不了这个发起速率；变长还要先交换 counts 再做 D2H 同步，不可捕获进 CUDA Graph。**DeepEP 怎么做到**：normal 模式用 NVSHMEM 对称堆加 IBGDA，kernel 里的 warp 直接写 WQE、敲映射进 GPU 地址空间的网卡 doorbell，GPU 自己发起 RDMA，拿掉 proxy 的通知延迟与 CPU 软件路径；low-latency 模式预留最坏情况的接收槽位、计数随数据原子加、没有 host 同步、可以捕获进 CUDA Graph，并把 FP8 转换做进 kernel。详见[《MoE 的通信》的「算一算：dispatch 与 combine 的账」](/moe-communication-all-to-all-deepep-and-gpu-initiated.html#二算一算dispatch-与-combine-的账)与[「low-latency kernel 与 GPU 发起的通信」两节](/moe-communication-all-to-all-deepep-and-gpu-initiated.html#五deepep-的-low-latency-kernel-与-gpu-发起的通信)。
+[^q1]: 数据的位置写在描述符里：驱动在主机内存的描述符环上写下数据的总线地址和长度，再写网卡的门铃寄存器（一次 MMIO 写）通知它；网卡自己用 DMA 读描述符、读数据发出。发完后网卡写回一个完成项，再发 MSI-X 中断，或者由 CPU 上的一个线程轮询完成队列发现。见[《机器》](/gpu-server-how-the-parts-work-together.html)第五、六章。
+[^q2]: 网卡按物理地址（经 IOMMU 翻译的总线地址）做 DMA，不认识进程的虚拟地址，也不会处理缺页。注册时内核把这些页钉住（不换出、不迁移），把虚拟地址到物理页的映射交给网卡；没钉住的页可能被换出或搬走，网卡会写到别人的内存上。见[《操作系统》](/os-following-a-rank-from-launch-to-exit.html)第四章。
+[^q3]: NCCL 的一个 channel 就是通信 kernel 的一个 block，一个 block 整个驻留在一个 SM 上直到通信结束，期间多半在自旋等数据；多一个 channel 就多占一个 SM，GEMM 每一波能放的 block 变少。见[《GPU》](/gpu-following-a-communication-kernel-from-launch-to-completion.html)第三章。
+[^q4]: 网络本身一跳空载只有 1 µs 左右，大头在两端主机：系统调用、拷进拷出内核缓冲区、协议栈处理、中断与软中断、唤醒应用线程。RDMA 让应用在用户态直接给网卡下命令、网卡直接读写应用的 buffer、分段确认重传都由网卡做，拿掉的就是主机里这几段；网络里的排队和丢包没有拿掉。见[《网络》](/network-following-a-tcp-message-from-send-to-recv.html)第八章。
+[^q5]: 用 α-β 模型 $$T_{\text{ring}} = 2(n-1)\alpha + \frac{2(n-1)}{n}\cdot\frac{S}{\beta}$$，取 $$n = 8$$、$$\beta = 25$$ GB/s、$$\alpha = 10$$ µs。**1 GB**：带宽项 $$\frac{14}{8}\times 1\,\text{GB} / 25\,\text{GB/s} = 70$$ ms，延迟项 $$14\times 10$$ µs = 0.14 ms，合计约 **70 ms**，延迟只占 0.2%。**64 KB**：带宽项 4.5 µs，延迟项 140 µs，合计约 **145 µs**，带宽只占 3%。同一个公式、同一组参与者，两项的比例倒了过来：大消息的时间几乎全在 $$S/\beta$$ 上，所以对链路带宽和算法的带宽效率敏感；小消息的时间几乎全在 $$2(n-1)\alpha$$ 上，所以对步数、握手和启动开销敏感。详见[《集合通信原语与代价模型》的「α-β 模型」](/collective-communication-primitives-and-cost-model.html#二α-β-模型)与[「ring all_reduce 的推导」两节](/collective-communication-primitives-and-cost-model.html#五ring-all_reduce-的推导)。
+[^q6]: **`NV12`**：GPU0 与 GPU1 之间有 12 条 NVLink 链路（A100 经 NVSwitch 任意两卡都是 12），单向约 300 GB/s，不经 PCIe、不经 CPU，是节点内 $$\beta$$ 的上限。**`PIX`**：GPU0 与 NIC0 挂在同一个 PCIe switch 下，流量在 switch 内转发、一跳到达，带宽是 PCIe x16 单向（4.0 约 32 GB/s），GPUDirect RDMA 可用。**`SYS`**：GPU0 到 NIC4 要穿过 PCIe root complex 并跨 socket，带宽打折、延迟高，P2P 还可能不被支持；NCCL 的 GDR 等级默认是 `PXB`（源码 `src/graph/paths.cc` 的 `ncclTopoCheckGdr`），这条路径上不开 GDR，数据要经主机内存中转。NCCL 为 GPU0 选 NIC0 不是看编号：初始化时它算出每个 GPU 到每张网卡的路径类型与带宽，取类型最好、带宽最大的那条——8 卡配 8 网卡、每张 GPU 与自己的网卡同 switch，就是为了让每个 GPU 都有一条 `PIX` 路径。详见[《硬件互联》的「读拓扑」](/hardware-interconnect-pcie-nvlink-and-topology.html#五读拓扑nvidia-smi-topo--mlspci--tv-与-topo--mp)与[「网卡与网络」两节](/hardware-interconnect-pcie-nvlink-and-topology.html#四网卡与网络infinibandroce-与-8-卡-8-网卡)。
+[^q7]: **走 TCP**：每端 2 次拷贝（PCIe 上的 D2H / H2D 加一次 CPU memcpy），主机内存每字节被访问 4 次，GPU 的 x16 与网卡的 x16 都上行到 root complex；单流受单核限制，开满卸载（TSO/GRO、jumbo frame、packet steering）后一个核最好情况约 5 GB/s（40 Gb/s），与短流混跑时掉一半。**RDMA 不开 GDR**：每端 1 次拷贝（显存到 pinned staging），主机内存每字节访问 2 次，PCIe 链路同上；上限约 min(网卡, PCIe, 主机内存)，但 D2H 与网卡 DMA 争同一份主机内存带宽，实际常低于网卡标称值。**RDMA 加 GPUDirect**：0 次拷贝，主机内存不在数据面上，GPU 的 x16 与网卡的 x16 在 PCIe switch 内转发、不到 root complex，上限是 min(网卡, PCIe)，延迟 1–2 µs（InfiniBand）。详见[《RDMA 与 GPUDirect》的「为什么需要 RDMA」](/rdma-and-gpudirect.html#二为什么需要-rdma)与[「GPUDirect RDMA」两节](/rdma-and-gpudirect.html#八gpudirect-rdma)。
+[^q8]: 这三个决定都在 `ncclCommInitRank` 里做完，与单次消息无关：探测拓扑 → 算出每对设备的路径类型与带宽 → 图搜索出若干条 ring 与 tree → 建 transport → 用调优模型为每个（算法, 协议, 消息大小）组合估一个时间、填成一张表；`ncclAllReduce` 只是查表取最小的那个。NVSwitch 机器上 NVLS 可用——归约发生在交换机里，每卡的 NVLink 流量约 $$2S/n$$ 而 ring 是 $$1.75S$$，所以 8 卡 NVSwitch 机器上 1 MB 以上选 NVLS。有 NVLink 无 NVSwitch 时 LL128 可用（它依赖 NVLink 的写序保证，效率约 94%），几 MB 以下 Ring + LL128 最快。纯 PCIe 上 LL128 被禁（PCIe 不保证写序），只剩带宽好延迟高的 Simple 与效率 50% 但延迟低的 LL。跨 32 台机器时 ring 要 510 步、tree 只要两层各十几步，延迟差一个数量级而带宽只差三成，所以直到两百多 MB 都选 Tree。强行 `NCCL_ALGO=Ring` 的代价按场景分：8 卡单机 NVSwitch 上大消息慢约 2 倍（输给 NVLS），32 节点上中小消息慢 2–9 倍（输给 Tree）——这两个倍数是调优模型为这两种机型估出的时间比，换机型就会变。详见[《NCCL 架构》的「算法与协议」](/nccl-architecture-topology-channels-algorithms-and-protocols.html#七算法与协议)与[「调优模型」两节](/nccl-architecture-topology-channels-algorithms-and-protocols.html#八调优模型nccl-如何估算时间)。
+[^q9]: 三个答案都是"不一定"。**返回时通信开始了吗**：不一定。`ProcessGroupNCCL::collective` 让内部的 NCCL stream 等一个记在当前计算 stream 上的 event，把 kernel 排进 NCCL stream，记下 end event，返回 `WorkNCCL`——CPU 只是入队，kernel 何时真的跑取决于计算 stream 上此前的工作和 SM 有没有余量。**`wait()` 返回时完成了吗**：也不一定。`wait()` 是让**当前 stream** 去 `cudaStreamWaitEvent` 那个 end event，它建立的是 GPU 侧的顺序——当前 stream 后续的 kernel 会等通信完成，而 CPU 不阻塞、立刻返回；只有 `TORCH_NCCL_BLOCKING_WAIT`、显式 `synchronize` 或 `barrier` 才阻塞 CPU。**期间改 `t`**：在 `wait()` 之前于当前 stream 上读写 `t` 是数据竞争，那些 kernel 与 NCCL kernel 在两条 stream 上并行，结果未定义；`wait()` 之后再碰是安全的。详见[《PyTorch 的通信栈》的「stream 语义」](/pytorch-communication-stack-processgroupnccl-and-streams.html#四stream-语义一次-all_reduce-的-streamevent-之舞)与[「输入 tensor 的生命周期」两节](/pytorch-communication-stack-processgroupnccl-and-streams.html#五输入-tensor-的生命周期与-caching-allocator)。
+[^q10]: **为什么等到 timeout 才暴露**：NCCL 的 kernel 在 GPU 上自旋等对端数据，自己没有任何超时；CPU 早在入队时就返回了；唯一的计时器是 c10d watchdog 的超时（从入队起算，默认 10 分钟），所以现象必然是所有 rank 都停在 all_reduce、十分钟后一起报 NCCL timeout，哪怕根因与 NCCL 无关。**是谁的问题**：hang 分六类——集合通信参数不一致、调用次数不一致、send / recv 不配对、多个 communicator 交叉等待、某个 rank 崩了或卡在别处（checkpoint、dataloader、`.item()`）、网络硬件；前四类的特征是各 rank 最后一次操作不一致，后两类一致。**是哪一次**：Flight Recorder 记下每次集合通信的序号、形状、dtype、调用栈与状态，超时时全体 dump，`fr_trace.py` 按序号对齐各 rank，直接指出哪个 rank 在第几次操作上掉了队；没有它就靠 `py-spy dump` 看 Python 栈、`gdb` 看 C++ 栈、`NCCL_DEBUG=INFO` 数各 rank 的 opCount。第 3000 步而不是第 1 步，最常见的是数据相关的不一致（某个 rank 的 batch 触发了不同分支或空 tensor）或硬件间歇故障。详见[《nccl-tests、调优与排障》的「hang 的分类与定位工具」](/nccl-tests-tuning-and-debugging-hangs.html#六hang-的分类与定位工具)与[「timeout 的语义」两节](/nccl-tests-tuning-and-debugging-hangs.html#七timeout-的语义)。
+[^q11]: 128 KB 在 NVLink 上的传输时间 $$S/\beta$$ 不到 1 µs，这次 all_reduce 的时间全是 $$\alpha$$。NCCL 那几十微秒由固定开销构成：kernel launch 路径、Ring 加 LL 的 $$2(n-1) = 14$$ 步串行握手、数据经 channel buffer 中转的拷贝、以及不能捕获进 CUDA Graph 带来的每步 launch。custom all-reduce 用 CUDA IPC 把 8 张卡的 buffer 互相映射进各自地址空间、用 flag 做 barrier，one-shot 版本每张卡直接读 7 个对端的完整数据在本地归约——2 次 barrier、2 步、无中转，而且天然可以捕获进 CUDA Graph。省下的就是 launch 路径、14 步变 2 步、中转拷贝这三项。**这个倍数对的是未开 symmetric memory 的 NCCL ring**：开了之后适用区间要重划——vLLM v0.23.0 的 `vllm/distributed/device_communicators/all_reduce_utils.py` 里，`custom_ar_preferred_ranges` 给 8 卡的区间是 16 KiB 到 128 KiB，同一文件记的 8 卡基准是 2K–16K 与 128K–1G 都由 NCCL 的对称内存实现胜出（1.35x–1.48x、1.12x–6.14x），只有 32K–64K 由 custom all-reduce 胜出，128 KB 正好在交回 NCCL 的边界上。它不能用在训练的梯度同步上，是因为三个前提全不成立：one-shot 每卡要读 $$(n-1)S$$，流量是 $$O(nS)$$ 而 ring 是 $$O(S)$$，大消息上带宽的账立刻输给 NCCL；它依赖 IPC 映射对端显存，只能在节点内；buffer 地址必须预先注册且固定，而梯度桶每步的地址和大小都在变。详见[《推理侧的通信》的「custom all-reduce 的实现」](/inference-communication-custom-all-reduce-and-kv-transfer.html#三看一看custom-all-reduce-的实现)与[「后端选择链与 PyNccl」两节](/inference-communication-custom-all-reduce-and-kv-transfer.html#四后端选择链与-pynccl)。
+[^q12]: EP = 64 跨 8 节点（每节点 8 卡），均匀路由下一个 token 的 8 个专家有 $$1 - 1/8 = 87.5\%$$ 落在其他节点；平坦 all_to_all 每 token 发 $$k = 8$$ 份拷贝，其中约 7 份要走网卡；按节点去重（先 RDMA 到目标节点的同号 GPU、再由它 NVLink 转发）加上限制目标节点数的路由，可以把跨节点份数压到约 3 份。每份是 hidden × dtype 加 scale，一层两次（dispatch 与 combine 互为转置），每次是一轮 $$n-1$$ 条并发流，时间取网卡与 NVLink 两段的较大者；变长 split 还要多一次 counts 交换和一次 host 同步。**NCCL 为什么不够用**：decode 时每条消息的字节少、条数多，NCCL 把 all_to_all 展开成 $$n$$ 对 send / recv 由单个 CPU proxy 线程逐条发起，EP 64 一层上千条消息要在几百微秒内发完，proxy 给不了这个发起速率；变长还要先交换 counts 再做 D2H 同步，不可捕获进 CUDA Graph。**DeepEP 怎么做到**：normal 模式用 NVSHMEM 对称堆加 IBGDA，kernel 里的 warp 直接写 WQE、敲映射进 GPU 地址空间的网卡 doorbell，GPU 自己发起 RDMA，拿掉 proxy 的通知延迟与 CPU 软件路径；low-latency 模式预留最坏情况的接收槽位、计数随数据原子加、没有 host 同步、可以捕获进 CUDA Graph，并把 FP8 转换做进 kernel。详见[《MoE 的通信》的「算一算：dispatch 与 combine 的账」](/moe-communication-all-to-all-deepep-and-gpu-initiated.html#二算一算dispatch-与-combine-的账)与[「low-latency kernel 与 GPU 发起的通信」两节](/moe-communication-all-to-all-deepep-and-gpu-initiated.html#五deepep-的-low-latency-kernel-与-gpu-发起的通信)。

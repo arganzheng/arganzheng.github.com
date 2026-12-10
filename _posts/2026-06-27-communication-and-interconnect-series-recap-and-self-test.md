@@ -6,7 +6,7 @@ subtitle: "Communication and Interconnect: Series Recap and Final Self-Test"
 tags: [NCCL, RDMA, GPU, AI, AI-Infra]
 catalog: true
 date: 2026-06-27 20:00:00
-updated: 2026-12-09
+updated: 2026-12-10
 ---
 
 八篇正文回答了一个问题：**一次 all_reduce 从调用到完成，数据在 PCIe、NVLink、InfiniBand 上是怎么流动的，为什么有时候是带宽的问题、有时候是延迟的问题**。[《集合通信原语与代价模型》](/collective-communication-primitives-and-cost-model.html)造尺子（α-β 模型与 ring 的推导），[《硬件互联》](/hardware-interconnect-pcie-nvlink-and-topology.html)与[《RDMA 与 GPUDirect》](/rdma-and-gpudirect.html)给尺子填上真实刻度（链路带宽、拓扑等级、RDMA 的三条路径），[《NCCL 架构》](/nccl-architecture-topology-channels-algorithms-and-protocols.html)讲 NCCL 如何在这些刻度上做决定，[《PyTorch 的通信栈》](/pytorch-communication-stack-processgroupnccl-and-streams.html)讲 PyTorch 如何使用 NCCL 而不浪费它，[《nccl-tests、调优与排障》](/nccl-tests-tuning-and-debugging-hangs.html)把前五篇变成一条曲线和一棵决策树，[《推理侧的通信》](/inference-communication-custom-all-reduce-and-kv-transfer.html)与[《MoE 的通信》](/moe-communication-all-to-all-deepep-and-gpu-initiated.html)把同一套方法用到推理的 decode TP、PD 分离和 MoE 的 all_to_all 上——那里 NCCL 不再是答案，绕开它的三种办法各自付了什么代价。
@@ -49,11 +49,22 @@ flowchart TB
 
 Table: 八篇的核心问题、结论与必记公式
 
+正文之前的四篇前置篇不属于这条主线，它们讲正文默认读者熟悉的单机与网络基础：
+
+| 前置篇 | 回答的问题 | 一句话结论 | 必记 |
+|---|---|---|---|
+| [机器：一台 GPU 服务器里的部件怎样协作](/gpu-server-how-the-parts-work-together.html) | 网卡怎样知道要发的数据在哪，发完了又怎样告诉 CPU？ | 驱动把地址写进主机内存里的描述符环、敲门铃，网卡自己 DMA；做完写回完成，发中断或被轮询 | 门铃是一次 MMIO 写<br/>设备 DMA 用总线地址<br/>同一块内存跨 socket 访问更慢（NUMA） |
+| [操作系统：一个 rank 从启动到退出](/os-following-a-rank-from-launch-to-exit.html) | 网卡要读一块 buffer，为什么必须先把它锁住、注册？ | 网卡按物理（总线）地址 DMA、不处理缺页；不钉住的页会被换出或迁移 | 页表把虚拟页映射到物理页<br/>注册 = 钉住 + 把映射交给网卡<br/>IOMMU 按设备翻译总线地址 |
+| [GPU：一个通信 kernel 从发起到完成](/gpu-following-a-communication-kernel-from-launch-to-completion.html) | 为什么多开一个 NCCL channel，同时跑着的 GEMM 就可能变慢？ | 一个 channel 是一个 block，驻留在一个 SM 上自旋到通信结束，多一个 channel 就少一个 SM 给 GEMM | A100 108 个 SM、H100 SXM 132 个<br/>NCCL 每个 block 最多 640 线程<br/>LL 一次 16 字节写里数据和 flag 各半 |
+| [网络：一条 TCP 消息从发出到收到](/network-following-a-tcp-message-from-send-to-recv.html) | TCP 走一个来回要几十微秒，时间花在哪里，RDMA 省掉的是哪几段？ | 网络一跳空载约 1 µs，大头在两端主机的系统调用、拷贝、协议栈、中断与唤醒；RDMA 拿掉的就是这些 | MTU 1500 时每段 1448 字节，线速里 94.1% 是数据<br/>RTO 最少 200 ms<br/>TCP 同机房 RTT 20–50 µs |
+
+Table: 四篇前置篇的问题、结论与必记
+
 ### 1. 本文的章节安排
 
 | 章 | 内容 |
 |---|---|
-| 二 | 逐篇回顾：核心问题、结论、必记、常见误解 |
+| 二 | 逐篇回顾：前置篇四篇一节，正文八篇各一节；核心问题、结论、必记、常见误解 |
 | 三 | 贯穿八篇的四条线：两本账与拐点、谁来发起、拓扑等级与 GDR 的条件、绕开 NCCL 的三种办法 |
 | 四 | 常见误区表 |
 | 五 | 通关自测：A 判断与计算 10 题、B 跨篇综合 5 题、C 面试题 7 题、D 掌握判据 |
@@ -62,6 +73,17 @@ Table: 八篇的核心问题、结论与必记公式
 Table: 本文的章节安排
 
 ## 二、逐篇回顾
+
+### 0. 前置篇：机器、操作系统、GPU 与网络
+
+四篇前置篇各跟着一个对象走一遍：一块设备和 CPU 打交道的过程、一个 rank 进程的一生、一个通信 kernel、一条 TCP 消息。它们的核心问题和结论见上面的[前置篇表](#一总览系列回答的问题与主线)，下面只列读正文时最常用到的结论：
+
+- **机器**：网卡、GPU 都是 PCIe 设备，CPU 写门铃下命令，设备自己 DMA 读写主机内存；GPU 和网卡在同一个 PCIe switch 下时可以 P2P，不经过 CPU（《硬件互联》《RDMA 与 GPUDirect》的前提）。
+- **操作系统**：一个 rank 是一个进程，里面有 PyTorch 的 watchdog、NCCL 的 proxy 等线程；设备 DMA 的内存要钉住、注册；同机 rank 之间靠共享内存和传 fd 共享 buffer（《NCCL 架构》《PyTorch 的通信栈》的前提）。
+- **GPU**：CPU 调用只是入队，stream 内保序、stream 间靠 event；一个 channel 一个 block、一个 block 占一个 SM；跨进程访问显存要导出句柄或 fd 再映射；LL 协议靠 16 字节写的原子性省掉 fence（《NCCL 架构》《推理侧的通信》的前提）。
+- **网络**：`send` 返回不等于送到；连不上先分 refused 和 timed out；NCCL 的 bootstrap 走 `NCCL_SOCKET_IFNAME` 选中的网卡；ECMP 和 RSS 都按连接哈希，一条连接只走一条路、只用一个核（《RDMA 与 GPUDirect》《nccl-tests、调优与排障》的前提）。
+
+**常见误解**："GPU-Util 100% 说明 GPU 在算"——通信 kernel 自旋等数据也是 100%。另一个："Socket 传输慢就是网卡慢"——单条 TCP 连接先受限于一个核，还要看 NCCL 挑中的是不是管理网口。
 
 ### 1. [第一篇：集合通信原语与代价模型](/collective-communication-primitives-and-cost-model.html)——α-β 模型与 ring all-reduce
 
