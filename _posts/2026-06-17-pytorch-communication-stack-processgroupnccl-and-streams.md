@@ -921,8 +921,8 @@ if (work.isCompleted()) { /* 转移 shelf、更新 lastCompletedSeq、Flight Rec
 %% 图：Watchdog::runLoop 对一个 work 的一轮检查：先看异步错误，再看超时，出错就 dump 后处置，完成就收尾
 flowchart TB
     L["<b>Watchdog::runLoop</b><br/>• 每 100 ms 一轮，heartbeat_ 加一<br/>• 遍历 workMetaList_，对每个 work 做下面几步"]
-    A["<b>① checkAndSetException</b><br/>• ncclCommGetAsyncError：NCCL 后台报错了吗"]
-    T{"没有异常，且<br/>now − workStartTime_ ≥ opTimeout_？"}
+    A["<b>① 查两件事</b><br/>• checkAndSetException：ncclCommGetAsyncError，NCCL 后台报错了吗<br/>• 没报错再 checkTimeout：now − workStartTime_ ≥ opTimeout_"]
+    T{"超时？"}
     M["<b>标成超时</b><br/>• error_ = TIMEOUT<br/>• desyncDebugger_.run()"]
     X{"work.exception()？"}
     H["<b>② 处置</b><br/>• 打日志与 Flight Recorder 里的发起栈<br/>• broadcastDumpSignal：经 TCPStore 通知各 rank dump<br/>• sleep(dump 超时 × 4)<br/>• SHOULD_CLEAN_UP：abort communicator<br/>• handleException：SHOULD_TEAR_DOWN 时抛异常退出"]
