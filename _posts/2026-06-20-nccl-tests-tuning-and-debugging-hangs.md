@@ -1002,10 +1002,10 @@ grep -H "Out of bounds" check.*.log     # 全部应为 "0 OK"
 %%{init: {"flowchart": {"wrappingWidth": 300}}}%%
 %% 图：「慢」的判别树——先和参考线比出偏在哪一段，跨机再先用 ib_write_bw 把网络本身排除
 flowchart TB
-    START["<b>先做基线</b><br/>• nccl-tests 单机、多机各一条曲线<br/>• 与第三章参考线、cost_model 预测比"]
+    START["<b>先做基线</b><br/>• nccl-tests 单机、多机各一条曲线<br/>• 与第三章参考线、cost_model 预测比<br/>• 跨机时另测两机之间的 ib_write_bw"]
     START --> Q1{"偏在哪一段？"}
     Q1 -->|"右端平台低，节点内"| IN["<b>节点内路径或 channel</b><br/>• topo -m：GPU 间是 NV# 还是 PIX / PXB / SYS<br/>• 日志是 via P2P 还是 via SHM<br/>• channel 数是否明显偏少<br/>• H100 上没有 NVLS 那一行：驱动或 Fabric Manager"]
-    Q1 -->|"右端平台低，跨机"| Q2{"两机之间 ib_write_bw 正常吗？"}
+    Q1 -->|"右端平台低，跨机"| Q2{"ib_write_bw 正常？"}
     Q2 -->|"不正常"| NET["<b>网络本身</b><br/>• 链路速率、PFC / ECN、丢包计数<br/>• 不是 NCCL 的问题"]
     Q2 -->|"正常"| X["<b>NCCL 没用好网络</b><br/>• Using network Socket：没走 RDMA<br/>• GDR Disabled：修 GPU 与网卡的亲和<br/>• 网卡少于 GPU 或混入慢网卡：NCCL_IB_HCA<br/>• 时高时低：QPS_PER_CONNECTION、CROSS_NIC=0"]
     Q1 -->|"左端整体偏低"| S["<b>小消息延迟</b><br/>• TUNING 日志的 proto 应为 LL / LL128<br/>• 进程与 GPU、网卡是否同 NUMA<br/>• proxy 线程是否被抢占"]
@@ -1088,15 +1088,15 @@ flowchart TB
 %%{init: {"flowchart": {"wrappingWidth": 300}}}%%
 %% 图：「错」的判别树——NaN 先找源头 rank；结果一致是归约顺序，不一致再看输入哈希分出竞争与硬件
 flowchart TB
-    START["<b>结果不对</b><br/>• 与预期、与上一版本、或各 rank 之间对不上"]
+    START["<b>结果不对</b><br/>• 与预期、与上一版本、或各 rank 之间对不上<br/>• NAN_CHECK 即 TORCH_NCCL_NAN_CHECK=1<br/>• 输入哈希：TORCH_DISTRIBUTED_DEBUG=DETAIL<br/>• synchronize：通信前后各加一次 torch.cuda.synchronize()"]
     START --> QN{"是 NaN 吗？"}
-    QN -->|"是"| NC{"TORCH_NCCL_NAN_CHECK=1 后有 rank 报错吗？"}
+    QN -->|"是"| NC{"开 NAN_CHECK 后<br/>有 rank 报错？"}
     NC -->|"有"| SRC["<b>报错的 rank 就是源头</b><br/>• 查它的计算：溢出、除零、坏样本"]
     NC -->|"没有"| Q3
-    QN -->|"不是"| Q1{"各 rank 的结果互相一致吗？"}
+    QN -->|"不是"| Q1{"各 rank 结果一致？"}
     Q1 -->|"一致，只差最后几位"| FP["<b>浮点归约顺序</b><br/>• 固定 NCCL_ALGO 看差异是否消失<br/>• 正常现象；要复现性就固定算法与 channel"]
-    Q1 -->|"不一致"| Q2{"DETAIL 模式下各 rank 的输入哈希一致吗？"}
-    Q2 -->|"不一致"| Q3{"通信前后加 torch.cuda.synchronize() 后消失吗？"}
+    Q1 -->|"不一致"| Q2{"输入哈希一致？"}
+    Q2 -->|"不一致"| Q3{"加 synchronize<br/>后消失？"}
     Q3 -->|"消失"| RACE["<b>stream 依赖缺失</b><br/>• async_op 后过早改输入<br/>• 自建 stream 没等计算 stream<br/>• allocator 提前回收"]
     Q3 -->|"不消失"| CALL["<b>输入本来就不同</b><br/>• 调用不一致或数据分发错"]
     Q2 -->|"一致"| HW["<b>NCCL 或硬件层</b><br/>• nccl-tests -c 1 看 #wrong<br/>• NCCL_PROTO=^LL128 对照<br/>• nvidia-smi -q 看 ECC、Xid"]
