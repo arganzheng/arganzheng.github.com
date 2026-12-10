@@ -588,9 +588,11 @@ Table: /sys 里与本系列有关的设备属性
 - **三个名字，一块硬件**：同一个端口，PCIe 上叫 `0000:1a:00.0`，TCP/IP 里叫 `ens1f0`，RDMA 里叫 `mlx5_0`。NCCL 的 `NCCL_SOCKET_IFNAME` 用第二个名字，`NCCL_IB_HCA` 用第三个；NCCL 拓扑里的 NIC 和 NET 又是在这之上的一层，见[《网络》第三章](/network-following-a-tcp-message-from-send-to-recv.html#4-一台-gpu-服务器上的多张网卡与-nccl_socket_ifname)。
 
 ```bash title='从网络接口、RDMA 设备找回同一个 PCIe 设备'
-readlink -f /sys/class/net/ens1f0/device          # 网络接口所在的 PCIe 设备目录
-readlink -f /sys/class/infiniband/mlx5_0/device   # RDMA 设备所在的目录，同一张卡同一个端口时两者相同
-ibdev2netdev                                      # Mellanox 工具：列出每个 RDMA 设备端口对应的网络接口
+# 网络接口和 RDMA 设备各自所在的 PCIe 设备目录；同一个端口时两行输出相同
+readlink -f /sys/class/net/ens1f0/device
+readlink -f /sys/class/infiniband/mlx5_0/device
+# Mellanox 工具：列出每个 RDMA 设备端口对应的网络接口
+ibdev2netdev
 ```
 
 ### 3. /dev、mmap 与 kernel bypass

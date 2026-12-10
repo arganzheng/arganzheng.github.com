@@ -88,7 +88,7 @@ flowchart LR
 | 网络 | TCP 一个来回 20–50 µs，大头在两端主机；RDMA 拿掉的正是这几段 |
 
 <aside class="notes" markdown="1">
-原文 /gpu-server-how-the-parts-work-together.html、/os-following-a-rank-from-launch-to-exit.html、/gpu-following-a-communication-kernel-from-launch-to-completion.html、/network-following-a-tcp-message-from-send-to-recv.html。熟悉的可以跳过；正文遇到 DMA、页表、block、五元组这类概念时回来查。
+原文 /gpu-server-how-the-parts-work-together.html、/os-following-a-rank-from-launch-to-exit.html、/gpu-following-a-communication-kernel-from-launch-to-completion.html、/network-following-a-tcp-message-from-send-to-recv.html。熟悉的可以跳过；正文遇到 DMA、页表、block、五元组这类概念时回来查。常被混用的名字有对照：网卡在 PCIe、Linux（网络接口 / RDMA 设备）和 NCCL（NIC / NET）里各叫什么，见网络篇第三章；stream 与硬件队列、block 怎样落到 SM，见 GPU 篇第二、三章。
 </aside>
 
 <!-- v -->

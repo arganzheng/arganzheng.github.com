@@ -22,8 +22,8 @@ date: 2026-06-02 16:00:00
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：本篇主线：一个通信 kernel 从 CPU 发起，到在 SM 上执行、读写显存、访问别的卡、和对端交接，再到完成或卡住
 flowchart TB
-  A["<b>发起（第二章）</b><br/>• CPU 与 GPU 异步执行<br/>• stream：设备上的队列<br/>• event 与同步、启动开销与 CUDA Graph"]
-  B["<b>执行（第三章）</b><br/>• grid、block 与线程<br/>• block 驻留在 SM 上、warp<br/>• 通信 kernel 和计算 kernel 分 SM<br/>• 一张卡给几个进程用"]
+  A["<b>发起（第二章）</b><br/>• CPU 与 GPU 异步执行<br/>• stream 与硬件队列<br/>• event 与同步、启动开销与 CUDA Graph"]
+  B["<b>执行（第三章）</b><br/>• 编程模型：grid、block、线程<br/>• 硬件：SM 与 warp<br/>• 映射：block 落到 SM、线程落到 warp<br/>• 通信 kernel 和计算 kernel 分 SM<br/>• 一张卡给几个进程用"]
   C["<b>读写内存（第四章）</b><br/>• 寄存器、shared memory、L2、HBM<br/>• 统一地址空间里的几种指针<br/>• 分配与缓存分配器<br/>• copy engine 与 SM 搬数据"]
   D["<b>访问别的卡（第五章）</b><br/>• peer access<br/>• 跨进程：IPC 句柄与 cuMem<br/>• 多播与对称内存"]
   E["<b>和对端交接（第六章）</b><br/>• 自旋等 flag<br/>• 作用域与 fence<br/>• 原子写的粒度：LL 与 LL128<br/>• 跨 NVLink、PCIe、网卡的可见性"]
@@ -52,8 +52,8 @@ flowchart TB
 
 | 章 | 一个 kernel 经过的阶段 | 内容 |
 |---|---|---|
-| 二 | 发起 | 异步执行<br/>stream<br/>event 与同步<br/>启动开销与 CUDA Graph |
-| 三 | 执行 | grid、block 与线程<br/>SM 与 block 的驻留<br/>warp<br/>通信 kernel 与计算 kernel 分 SM<br/>一张卡给几个进程用<br/>计算能力 |
+| 二 | 发起 | 异步执行<br/>stream 与硬件队列<br/>event 与同步<br/>启动开销与 CUDA Graph |
+| 三 | 执行 | 编程模型：grid、block 与线程<br/>硬件：SM 与 warp<br/>映射与驻留、和 CPU 对照<br/>通信 kernel 与计算 kernel 分 SM<br/>一张卡给几个进程用<br/>计算能力 |
 | 四 | 读写内存 | 存储层次<br/>统一地址空间<br/>分配与缓存分配器<br/>copy engine 与 SM |
 | 五 | 访问别的卡 | peer access<br/>IPC 句柄<br/>cuMem<br/>多播与对称内存 |
 | 六 | 和对端交接 | 自旋等 flag<br/>作用域与 fence<br/>原子写的粒度<br/>跨链路的可见性 |
@@ -89,9 +89,11 @@ sequenceDiagram
 
 ### 1. CPU 与 GPU 异步执行
 
-GPU 上执行的一段函数叫 **kernel**。CPU 上调用一个 kernel（`kernel<<<grid, block, 0, stream>>>(…)`，或者 PyTorch 里的一个算子、NCCL 的 `ncclAllReduce`），并不等它在 GPU 上跑完：调用只是把「执行这个 kernel、用这些参数」写进一个队列，驱动经 PCIe 通知 GPU 去取，CPU 这边几微秒就返回了。GPU 按自己的节奏从队列里取出来执行。
+**kernel** 是在 GPU 上执行的函数。CUDA 编程指南的界定是：用 `__global__` 声明，返回类型必须是 `void`，从 CPU 用 `<<<…>>>` 启动，启动一次就有成千上万个 GPU 线程各执行一遍（第三章第 1 节）。只在 GPU 代码内部调用的普通函数用 `__device__` 声明，不算 kernel。PyTorch 的一个算子、NCCL 的一次 `ncclAllReduce`，在底层都是启动一个或几个 kernel。
 
-![CPU 与 GPU 两条时间线：CPU 连续调用三个 kernel，每次几微秒就返回；GPU 按顺序执行它们；CPU 在同步点等 GPU 做完](/img/in-post/gpu-basics-async-timeline.svg)
+CPU 上启动一个 kernel（`kernel<<<grid, block, 0, stream>>>(…)`），并不等它在 GPU 上跑完：调用只是把「执行这个 kernel、用这些参数」作为一条命令写进这条 stream 的命令队列（下一节），再写一下 GPU 上的 doorbell 寄存器通知它（[《机器》第四章](/gpu-server-how-the-parts-work-together.html#4-mmio-与门铃给设备下命令)），CPU 这边几微秒就返回了。GPU 的前端按顺序从队列里取出命令，按自己的节奏执行：
+
+![CPU、命令队列与 GPU：CPU 每发一个 kernel 就把一条命令写进 stream 的命令队列、敲一下 doorbell，几微秒就返回；GPU 前端按顺序取走命令执行；CPU 在同步点等 GPU 做完](/img/in-post/gpu-basics-async-timeline.svg)
 
 **说明**：
 
@@ -102,7 +104,7 @@ GPU 上执行的一段函数叫 **kernel**。CPU 上调用一个 kernel（`kerne
 
 ### 2. stream：设备上的一条队列
 
-上一节说的「队列」就是 **stream**。一条 stream 里的工作（kernel、拷贝、event）严格按入队顺序执行，前一项做完后一项才开始；不同 stream 之间没有先后约束，GPU 有空闲资源时可以同时执行。
+上一节说的命令队列属于一条 **stream**。CUDA 文档对 stream 的定义是「一串按发出顺序执行的命令」：一条 stream 里的工作（kernel、拷贝、event）严格按入队顺序执行，前一项做完后一项才开始；不同 stream 之间没有先后约束，GPU 有空闲资源时可以同时执行。为什么叫 stream 而不叫 queue，官方没有解释；从使用者看，它就是一条先进先出的命令队列。
 
 ![两条 stream：计算 stream 上排着 forward、backward、optimizer，NCCL stream 上排着 all_reduce；同一条 stream 内依次执行，两条 stream 之间可以重叠](/img/in-post/gpu-basics-streams.svg)
 
@@ -111,8 +113,20 @@ GPU 上执行的一段函数叫 **kernel**。CPU 上调用一个 kernel（`kerne
 - **同一条 stream 内保序**：所以只用一条 stream 的程序不用操心先后，kernel B 一定看到 kernel A 写完的结果。
 - **不同 stream 可以重叠**：PyTorch 把 NCCL 的集合通信放在单独的 NCCL stream 上，就是为了让通信和计算 stream 上的 backward 同时跑。能不能真的同时跑，还要看 SM 够不够（第三章第 4 节）。
 - **默认 stream**：不指定 stream 时用的是默认 stream。传统的默认 stream 会和同一设备上其他普通 stream 互相等待，用它就失去了并行；PyTorch 的「当前 stream」默认就是这条默认 stream，计算都排在它上面。
-- **优先级**：stream 可以带优先级。它只影响「两条 stream 都有 block 在排队时，先放谁的上 SM」，不会把已经在跑的 block 赶下来（第三章第 2 节）。
+- **优先级**：stream 可以带优先级。它只影响「两条 stream 都有 block 在排队时，先放谁的上 SM」，不会把已经在跑的 block 赶下来（第三章第 3 节）。
 - **copy 也排在 stream 里**：`cudaMemcpyAsync` 和 kernel 一样入队，由 copy engine 执行（第四章第 4 节），所以拷贝和计算也能重叠。
+
+stream 是软件里的概念，个数不限；GPU 上真正接收命令的是有限的几条硬件队列。两者的关系：
+
+![stream 与硬件队列：进程里的 stream 个数不限，驱动把它们分到有限的几条硬件队列上（CUDA_DEVICE_MAX_CONNECTIONS，默认 8）；GPU 前端从硬件队列取命令，调度硬件把 block 分给 SM；几条 stream 共用一条硬件队列时会出现假依赖](/img/in-post/gpu-basics-stream-queues.svg)
+
+**说明**：
+
+- **谁创建、存在哪里**：`cudaStreamCreate` 建一条 stream，拿到的 `cudaStream_t` 是一个句柄，指向驱动在主机内存里维护的 stream 对象。建 stream 不占 GPU 资源。PyTorch 每张卡、每个优先级有一个 32 条 stream 的池，第一次取时一次建好，之后轮流分出去（[`c10/cuda/CUDAStream.cpp`](https://github.com/pytorch/pytorch/blob/v2.12.0/c10/cuda/CUDAStream.cpp)）；`ProcessGroupNCCL` 的 NCCL stream 就是从这个池里取的。
+- **硬件队列**：每条硬件队列是内存里的一个命令环，加 GPU 上的一个 doorbell 寄存器。条数由环境变量 `CUDA_DEVICE_MAX_CONNECTIONS` 决定，默认 8，最多 32。驱动把每条 stream 分到其中一条上；stream 比硬件队列多时，几条 stream 共用一条。具体怎样分，NVIDIA 没有公开。
+- **前端与调度硬件**：GPU 前端从各条硬件队列取命令；取到的是 kernel 启动，就交给调度硬件（NVIDIA 叫它 Compute Work Distributor），由它把 block 分给 SM（第三章第 3 节）。
+- **假依赖**：同一条硬件队列里的命令按顺序取。上图里 stream 3 的「等 event E」卡住时，排在它后面的 stream 4 的 kernel 也取不出来，虽然 stream 4 和 E 毫无关系。stream 一多，就可能出现这种 stream 语义里不存在的等待。
+- **反过来利用**：[Megatron-LM](# "tip: NVIDIA 开源的大模型训练框架，张量并行、流水线并行的常用实现") 做张量并行的通信与计算重叠时，要求设 `CUDA_DEVICE_MAX_CONNECTIONS=1`：只有一条硬件队列，所有 stream 的 kernel 按 CPU 发出的顺序上 GPU，先发的通信 kernel 就先拿到 SM，不会被后发的 GEMM 抢在前面（第三章第 4 节）。
 
 ### 3. event：stream 之间、CPU 与 GPU 之间的同步
 
@@ -152,9 +166,11 @@ torch.cuda.current_stream().wait_event(done)     # 计算 stream 等通信完成
 
 ## 三、执行：block 落到 SM 上
 
-### 1. grid、block 与线程
+kernel 怎样跑起来，要分两条线看：写代码时用的编程模型（grid、block、线程），和 GPU 上真实存在的硬件（SM、warp）。第 1 节讲前者，第 2 节讲后者，第 3 节讲前者怎样落到后者上，并和 CPU 对照。
 
-一次 kernel 启动会产生很多个线程，执行同一段代码。线程分两级组织：若干线程组成一个 **block**（也叫 CTA，Cooperative Thread Array），若干 block 组成一个 **grid**。启动时用 `<<<grid 大小, block 大小>>>` 指定，代码里用 `blockIdx` 和 `threadIdx` 区分自己是谁：
+### 1. 编程模型：grid、block 与线程
+
+一次 kernel 启动会产生很多个线程，每个线程执行同一段 kernel 代码，处理各自的数据。线程分两级组织：若干线程组成一个 **block**（也叫 CTA，Cooperative Thread Array），若干 block 组成一个 **grid**。代码里用 `blockIdx` 和 `threadIdx` 区分自己是谁：
 
 ![grid、block 与线程：一次 NCCL kernel 启动的 grid 有 nChannels 个 block，每个 block 有几百个线程；blockIdx 选 channel，threadIdx 分工](/img/in-post/gpu-basics-grid-blocks.svg)
 
@@ -162,20 +178,49 @@ torch.cuda.current_stream().wait_event(done)     # 计算 stream 等通信完成
 
 - **NCCL 的 grid**：NCCL 启动一个集合通信 kernel 时，grid 就是 channel 数个 block，每个 block 负责一个 channel，用 `blockIdx.x` 找到自己的 channel；block 的线程数由协议决定，最多 640 个（`dim3 grid = {nChannels, 1, 1}`、`NCCL_MAX_NTHREADS`，[`src/enqueue.cc`](https://github.com/NVIDIA/nccl/blob/v2.28.9-1/src/enqueue.cc)、[`src/include/device.h`](https://github.com/NVIDIA/nccl/blob/v2.28.9-1/src/include/device.h)）。所以「多开一个 channel」在 GPU 上就是「多一个 block」。
 - **block 内能协作，block 之间不能直接协作**：同一个 block 的线程共享一块 shared memory（第四章第 1 节），能用 `__syncthreads()` 互相等；不同 block 之间没有这样的手段，只能经全局内存里的计数器和 flag 协调（第六章）。
-- **block 大小有上限**：一个 block 最多 1024 个线程。block 内部再按 32 个线程一组划成 warp（第 3 节）。
+- **block 大小有上限**：一个 block 最多 1024 个线程。
+- **`<<<…>>>` 的四个参数**：`<<<grid 大小, block 大小, 动态 shared memory 字节数, stream>>>`。前两个可以是一到三维（`dim3`）；第三个是每个 block 在启动时额外申请的 shared memory，0 表示只用代码里静态声明的那些；第四个是排进哪条 stream（第二章第 2 节）。后两个可以省略，省略时是 0 和默认 stream。
+- **SPMD 与 SIMT**：从写代码的人看，每个线程跑同一个程序、处理不同的数据，这叫 SPMD（Single Program, Multiple Data），和多机训练里每个 rank 跑同一份脚本是一个意思。硬件执行时则以 32 个线程为一组，同一时刻执行同一条指令，NVIDIA 把这种执行方式叫 SIMT（Single Instruction, Multiple Threads，第 2 节）。
+- **和 CPU 多线程对比**：CPU 上处理 n 个元素，一般开和核数差不多的线程，每个线程循环处理一大段；GPU 上习惯一个元素一个线程，一次启动几百万个线程也正常。GPU 线程的创建和切换都由硬件完成，不经过操作系统，所以开得起这么多。
 
 ```cpp title='一个最小的 kernel：每个线程处理一个元素'
 __global__ void add(float* y, const float* x, int n) {
   int i = blockIdx.x * blockDim.x + threadIdx.x;   // 本线程负责第 i 个元素
   if (i < n) y[i] += x[i];
 }
-// 启动：(n + 255) / 256 个 block，每个 block 256 个线程，排进 stream s
+// 启动：(n + 255) / 256 个 block，每个 block 256 个线程，
+// 不额外申请 shared memory（0），排进 stream s
 add<<<(n + 255) / 256, 256, 0, s>>>(y, x, n);
 ```
 
-### 2. SM 与 block 的驻留
+### 2. 硬件：SM 与 warp
 
-GPU 由几十到上百个 **SM**（Streaming Multiprocessor，流式多处理器）组成，A100 有 108 个，H100 SXM 有 132 个。一个 SM 是一套独立的执行单元：自己的寄存器堆、shared memory、warp 调度器。kernel 启动后，GPU 的调度硬件把 block 一个个放到有空余资源的 SM 上：
+GPU 由几十到上百个 **SM**（Streaming Multiprocessor，流式多处理器）组成，A100 有 108 个，H100 SXM 有 132 个。一个 SM 是一套独立的执行单元：自己的寄存器堆、shared memory、warp 调度器和一组运算单元。SM 不是一个线程一个线程地执行，而是以 32 个线程为一组：一组叫一个 **warp**，同一个 warp 的 32 个线程在同一时刻执行同一条指令，各自处理自己的数据。一个 512 线程的 block 就是 16 个 warp：
+
+![warp：一个 512 线程的 block 分成 16 个 warp；SM 的 4 个 warp 调度器每个周期从就绪的 warp 里挑一个发射指令；warp 内分支时两条路径依次执行](/img/in-post/gpu-basics-warp.svg)
+
+**说明**：
+
+- **调度单位是 warp**：H100 和 A100 的每个 SM 有 4 个 warp 调度器，每个周期各挑一个就绪的 warp 发射一条指令。一个 warp 在等内存时，调度器换别的 warp 执行，靠大量 warp 轮流把访存延迟藏起来。
+- **分支**：同一 warp 里有的线程走 `if`、有的走 `else`，两条路径会依次执行，没走这条路的线程在旁边空等，这叫**分支发散**。
+- **warp 内的协作**：`__shfl_sync` 让一个 warp 的线程直接交换寄存器里的值，不经过内存；`__syncwarp` 让一个 warp 的线程互相等。[DeepEP](# "tip: DeepSeek 开源的 MoE 专家并行通信库") 让一个 warp 负责往网卡发一条请求，NCCL 的 LL128 让一个 warp 的线程合起来写一个 128 字节的 line（第六章第 3 节），都是以 warp 为单位分工。
+- **lane**：一个线程在自己 warp 里的编号（0～31）叫 lane id。
+- **为什么按 32 个一组**：
+  - **控制逻辑分摊**：取指、译码、调度由 32 个线程分摊，一条指令驱动 32 个运算单元。芯片面积省下来，用来多放运算单元。
+  - **访存合并**：一个 warp 的 32 个线程访问相邻地址时（比如上面 `add` 里的 `x[i]`），硬件把它们合并成少数几次 128 字节的访问，HBM 的带宽才用得满。
+  - **切换不花时间**：很多 warp 同时驻留在 SM 上，各自的寄存器一直留在寄存器堆里，换一个 warp 执行不用保存、恢复上下文，每个周期都能换。一个 warp 等内存的几百个周期里，调度器去执行别的 warp，访存延迟就藏起来了。
+- **和 CPU 对比**：一个 warp 更像 CPU 上一个跑 32 宽 SIMD 指令的线程，warp 里的每个「线程」相当于 SIMD 的一条 lane。区别在写法：CPU 的 SIMD（AVX）要程序员按向量宽度写代码，SIMT 让人照着单个线程写，由硬件拼成 32 宽执行，分支也由硬件处理（代价是上面说的分支发散）。
+
+### 3. 映射：block 落到 SM，线程落到 warp
+
+![编程模型与硬件的对应：grid 里的 block 由调度硬件分到 SM 上，一个 block 整个落在一个 SM；block 里相邻 32 个线程组成一个 warp，每个线程是一条 lane](/img/in-post/gpu-basics-model-hw-map.svg)
+
+**说明**：
+
+- **调度硬件**：kernel 启动的命令被 GPU 前端取到后（第二章第 2 节），交给调度硬件，NVIDIA 叫它 Compute Work Distributor。它是芯片上的硬件，不是驱动里的软件：哪个 SM 有足够的空余资源，就把下一个 block 放上去；一个 block 结束、腾出资源，马上放下一个。程序员不能直接控制它，能影响它的只有 block 用多少资源（下面几条）和 stream 的优先级（第二章第 2 节）。
+- **线程到 warp**：block 里的线程按 `threadIdx` 顺序，每 32 个组成一个 warp。block 大小不是 32 的倍数时，最后一个 warp 有空着的 lane，白占一份执行资源，所以 block 大小一般取 32 的倍数（256、512）。
+
+一个 SM 上能同时放几个 block，看资源够不够：
 
 ![block 驻留在 SM 上：每个 SM 的寄存器、shared memory 和线程槽决定能同时放几个 block；放不下的 block 排队，等前面的 block 结束腾出资源](/img/in-post/gpu-basics-sm-residency.svg)
 
@@ -186,18 +231,19 @@ GPU 由几十到上百个 **SM**（Streaming Multiprocessor，流式多处理器
 - **`__launch_bounds__`**：kernel 上的这个声明告诉编译器「每个 block 最多多少线程、每个 SM 至少放几个 block」，编译器据此控制每个线程用多少寄存器。vLLM custom all-reduce 的 kernel 写的是 `__launch_bounds__(512, 1)`：每个 block 512 线程，一个 SM 放一个就够（[《推理侧的通信》第三章](/inference-communication-custom-all-reduce-and-kv-transfer.html#三看一看custom-all-reduce-的实现)）。
 - **放不下就排队**：grid 里的 block 比 SM 能同时容纳的多时，剩下的 block 等前面的结束再上。GEMM 这类计算 kernel 通常一次启动成千上万个 block，一波一波地填满所有 SM。
 
-### 3. warp：32 个线程一起执行
+CPU 上的概念大多能在 GPU 上找到对应，差别在规模和由谁调度：
 
-SM 不是一个线程一个线程地执行，而是以 32 个线程为一组：一组叫一个 **warp**，同一个 warp 的 32 个线程在同一时刻执行同一条指令，各自处理自己的数据。一个 512 线程的 block 就是 16 个 warp：
+| CPU | GPU | 区别 |
+|---|---|---|
+| 进程里的线程（几个到几十个） | 一次启动的线程（几千到几百万） | GPU 线程由硬件创建、调度，不经过操作系统 |
+| 线程池里的一批任务 | 一个 block | block 内的线程共享 shared memory，能互相等 |
+| 一个 CPU 核 | 一个 SM | 一个 SM 同时驻留几十个 warp |
+| 超线程：一个核上 2 个硬件线程 | 一个 SM 上最多 64 个 warp（2048 个线程） | 切换不用保存上下文，每个周期都能换 |
+| SIMD 的一条 lane（AVX-512 一次 16 个 float） | warp 里的一个线程（一次 32 个） | SIMT 照单线程写，硬件拼成向量 |
+| 操作系统调度器：软件，毫秒级时间片 | 调度硬件与 warp 调度器：硬件，每个周期 | block 上了 SM 就跑到结束，不会被同一进程的别的 kernel 换下 |
+| 多级缓存，靠缓存命中藏延迟 | 寄存器、shared memory、L2，靠切换 warp 藏延迟 | 存储层次见第四章第 1 节 |
 
-![warp：一个 512 线程的 block 分成 16 个 warp；SM 的 4 个 warp 调度器每个周期从就绪的 warp 里挑一个发射指令；warp 内分支时两条路径依次执行](/img/in-post/gpu-basics-warp.svg)
-
-**说明**：
-
-- **调度单位是 warp**：H100 和 A100 的每个 SM 有 4 个 warp 调度器，每个周期各挑一个就绪的 warp 发射一条指令。一个 warp 在等内存时，调度器换别的 warp 执行，靠大量 warp 轮流把访存延迟藏起来。
-- **分支**：同一 warp 里有的线程走 `if`、有的走 `else`，两条路径会依次执行，没走这条路的线程在旁边空等，这叫**分支发散**。
-- **warp 内的协作**：`__shfl_sync` 让一个 warp 的线程直接交换寄存器里的值，不经过内存；`__syncwarp` 让一个 warp 的线程互相等。[DeepEP](# "tip: DeepSeek 开源的 MoE 专家并行通信库") 让一个 warp 负责往网卡发一条请求，NCCL 的 LL128 让一个 warp 的线程合起来写一个 128 字节的 line（第六章第 3 节），都是以 warp 为单位分工。
-- **lane**：一个线程在自己 warp 里的编号（0～31）叫 lane id。
+Table: CPU 与 GPU 执行模型的对照
 
 ### 4. 通信 kernel 和计算 kernel 分 SM
 
@@ -250,7 +296,7 @@ kernel 里的线程能读写的存储，从近到远是这几层：
 
 **说明**：
 
-- **寄存器**：每个线程私有，最快。一个线程用的寄存器越多，一个 SM 能放的线程就越少（第三章第 2 节）。
+- **寄存器**：每个线程私有，最快。一个线程用的寄存器越多，一个 SM 能放的线程就越少（第三章第 3 节）。
 - **shared memory**：每个 block 一块，由 block 里的线程共享，和 L1 缓存共用每个 SM 上的同一块片上存储，延迟是几十个周期。NCCL 的 kernel 一开始就把本 block 负责的 channel 的连接信息拷进 shared memory，之后反复读它不用走显存（[《NCCL 架构》第九章](/nccl-architecture-topology-channels-algorithms-and-protocols.html#九执行期enqueuekernel-与-proxy)）。
 - **L2**：全卡共享，几十 MB（A100 40 MB，H100 50 MB）。所有 SM 访问显存都经过它；别的 GPU 经 NVLink 写进来的数据也落在这一层之下的显存里。
 - **HBM**（High Bandwidth Memory，高带宽显存）：片外的显存，也就是 `nvidia-smi` 里的显存容量。带宽 A100 80 GB 版约 2.0 TB/s、H100 SXM 约 3.35 TB/s（读写合计），比 NVLink（单向几百 GB/s）还高一个量级。所以一次 all_reduce 里的 reduce 计算（读两份、加、写一份）在显存上不是瓶颈，瓶颈在链路上。
@@ -486,10 +532,12 @@ flowchart TB
 - **发起**
   - kernel 调用只是入队，CPU 几微秒就返回；同步点（`.item()`、`synchronize`、`cudaFree`）才让 CPU 等 GPU。
   - stream 内保序、stream 间并行；跨 stream 的先后靠 event：记 event、让另一条 stream 等它。
+  - stream 个数不限，硬件队列默认 8 条；几条 stream 挤在一条硬件队列里会出现假依赖。
   - 启动开销几微秒，小 kernel 多时用 CUDA Graph 录下来一次提交；录图期间不能有同步和分配。
 - **执行**
-  - grid 由 block 组成，NCCL 一个 channel 一个 block；一个 block 整个驻留在一个 SM 上跑到结束，不会被换下。
-  - 寄存器、shared memory、线程数决定一个 SM 能放几个 block；32 个线程组成一个 warp，以 warp 为单位发射指令。
+  - 编程模型：grid 由 block 组成，block 由线程组成，每个线程跑同一段代码（SPMD）；NCCL 一个 channel 一个 block。
+  - 硬件：SM 是执行单元，以 32 个线程的 warp 为单位发射指令（SIMT），靠很多 warp 轮流藏访存延迟。
+  - 映射：调度硬件把 block 分给 SM，一个 block 整个驻留在一个 SM 上跑到结束，不会被换下；寄存器、shared memory、线程数决定一个 SM 能放几个 block。
   - 通信 kernel 要等 SM 空出来才能上，上去以后占着几个 SM 自旋；channel 数是通信带宽和计算 SM 之间的权衡。
   - 不同进程默认按时间片共享一张卡；MPS 合并上下文，MIG 切成硬件隔离的实例，后者不能做 P2P。
 - **读写内存**
