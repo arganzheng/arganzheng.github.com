@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 320" width="760" height="320" role="img" aria-labelledby="t d">
+<title id="t">all_reduce 能被 CUDA Graph 捕获的三个条件</title>
+<desc id="d">三栏。① 捕获期间只允许 kernel launch、异步拷贝等调用，cudaMalloc、cudaStreamSynchronize、cudaEventQuery 不允许。② graph 记下的是指针，输入在回放时必须在同一地址。③ 所有 rank 的 graph 必须包含相同序列的 all_reduce，少一次就会在回放时 hang。</desc>
+<defs><marker id="ab" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#3b6ea5" /></marker><marker id="ag2" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker><marker id="arr2" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#c0392b" /></marker><marker id="ao" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#b45309" /></marker><marker id="ak" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker><marker id="agr" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#5f6f80" /></marker><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
+<marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
+.title{font-size:15px;font-weight:700}.sub{font-size:12px;font-weight:700}.note{font-size:11px;fill:#40566f}.c{fill:#8a97a5}.cellt{font-size:11px}
+.mono{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.mono12{font-family:"DejaVu Sans Mono",monospace;font-size:12px}.monob{font-family:"DejaVu Sans Mono",monospace;font-size:13px;font-weight:700}
+.arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
+.g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}.t13{font-size:13px;font-weight:700}.t12{font-size:12px}.t12b{font-size:12px;font-weight:700}.t11{font-size:11px}.t11b{font-size:11px;font-weight:700}.t10{font-size:10.5px;fill:#40566f}.li{font-size:11px}.lk{fill:none}.rd{font-size:11px;font-weight:700;fill:#c0392b}.gn{font-size:11px;font-weight:700;fill:#2e7d32}.or{font-size:11px;font-weight:700;fill:#b45309}.bl{font-size:11px;font-weight:700;fill:#3b6ea5}.m11{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.m10{font-family:"DejaVu Sans Mono",monospace;font-size:10px}.ax{font-size:10.5px;fill:#40566f}</style></defs>
+<rect width="760" height="320" fill="#fff" />
+<rect x="20" y="14" width="232" height="296" fill="#fafbfc" stroke="#c5cdd6" stroke-width="1" rx="6" data-no-center=""/>
+<text class="t12b" x="32" y="36">① 只发生允许的调用</text>
+<text class="gn" x="34" y="66">✓ kernel launch</text>
+<text class="gn" x="34" y="88">✓ cudaMemcpyAsync</text>
+<text class="gn" x="34" y="110">✓ cudaEventRecord（捕获内）</text>
+<text class="rd" x="34" y="150">✗ cudaMalloc</text>
+<text class="rd" x="34" y="172">✗ cudaStreamSynchronize</text>
+<text class="rd" x="34" y="194">✗ cudaEventQuery</text>
+<text class="t10" x="34" y="232">custom AR 的 cudaMalloc</text>
+<text class="t10" x="47" y="249">用 Relaxed 模式包住</text>
+<text class="t10" x="34" y="266">torch.distributed 里有不允许的</text>
+<text class="t10" x="47" y="283">调用，PyNccl 才绕开它</text>
+<rect x="272" y="14" width="232" height="296" fill="#fafbfc" stroke="#c5cdd6" stroke-width="1" rx="6" data-no-center=""/>
+<text class="t12b" x="284" y="36">② kernel 参数回放时仍有效</text>
+<rect x="286" y="50" width="204" height="46" fill="#dbe9f6" stroke="#3b6ea5" stroke-width="1.2" rx="3" data-no-center=""/>
+<text class="t11b" x="388.0" y="68.0" text-anchor="middle">捕获：x 在 0x7f00</text>
+<text class="t10" x="388.0" y="87.0" text-anchor="middle">kernel 参数记下 0x7f00</text>
+<path class="lk" d="M388,96 L388,126" stroke="#5f6f80" stroke-width="1.4" marker-end="url(#agr)" />
+<rect x="286" y="126" width="204" height="46" fill="#e3f2e1" stroke="#4a8a3a" stroke-width="1.2" rx="3" data-no-center=""/>
+<text class="t11b" x="388.0" y="144.0" text-anchor="middle">回放：x 仍在 0x7f00</text>
+<text class="t10" x="388.0" y="163.0" text-anchor="middle">读到本次的输入</text>
+<rect x="286" y="184" width="204" height="46" fill="#fde0dc" stroke="#c0392b" stroke-width="1.2" rx="3" data-no-center=""/>
+<text class="t11b" x="388.0" y="202.0" text-anchor="middle">若 x 挪到 0x7f80</text>
+<text class="t10" x="388.0" y="221.0" text-anchor="middle">kernel 仍读 0x7f00</text>
+<text class="t10" x="286" y="246">固定输入缓冲区 + 私有内存池</text>
+<text class="t10" x="286" y="263">custom AR 还要对端地址：</text>
+<text class="t10" x="299" y="280">捕获后再交换（下一小节）</text>
+<rect x="524" y="14" width="232" height="296" fill="#fafbfc" stroke="#c5cdd6" stroke-width="1" rx="6" data-no-center=""/>
+<text class="t12b" x="536" y="36">③ 各 rank 捕获同一序列</text>
+<rect x="538" y="50" width="204" height="46" fill="#e3f2e1" stroke="#4a8a3a" stroke-width="1.2" rx="3" data-no-center=""/>
+<text class="t11b" x="640.0" y="68.0" text-anchor="middle">rank 0 的 graph</text>
+<text class="t10" x="640.0" y="87.0" text-anchor="middle">AR₁ → AR₂ → AR₃</text>
+<rect x="538" y="106" width="204" height="46" fill="#e3f2e1" stroke="#4a8a3a" stroke-width="1.2" rx="3" data-no-center=""/>
+<text class="t11b" x="640.0" y="124.0" text-anchor="middle">rank 1 的 graph</text>
+<text class="t10" x="640.0" y="143.0" text-anchor="middle">AR₁ → AR₂ → AR₃</text>
+<rect x="538" y="166" width="204" height="46" fill="#fde0dc" stroke="#c0392b" stroke-width="1.2" rx="3" data-no-center=""/>
+<text class="t11b" x="640.0" y="184.0" text-anchor="middle">rank 2 少一次</text>
+<text class="t10" x="640.0" y="203.0" text-anchor="middle">AR₁ → AR₃：回放时 hang</text>
+<text class="t10" x="538" y="246">与「调用顺序不一致导致 hang」</text>
+<text class="t10" x="551" y="263">是同一个约束，搬到了 graph 里</text>
+</svg>

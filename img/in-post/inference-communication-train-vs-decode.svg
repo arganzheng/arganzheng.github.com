@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 278" width="760" height="278" role="img" aria-labelledby="t d">
+<title id="t">custom all-reduce 的五条前提：decode 全满足，梯度同步全违反</title>
+<desc id="d">三列表：custom AR 的前提、decode TP 的情况、训练梯度的情况。消息小、只在节点内、地址固定、只做 sum、没有容错五行，decode 一列全部打勾，训练一列全部打叉。</desc>
+<defs><marker id="ab" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#3b6ea5" /></marker><marker id="ag2" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker><marker id="arr2" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#c0392b" /></marker><marker id="ao" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#b45309" /></marker><marker id="ak" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker><marker id="agr" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#5f6f80" /></marker><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
+<marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
+.title{font-size:15px;font-weight:700}.sub{font-size:12px;font-weight:700}.note{font-size:11px;fill:#40566f}.c{fill:#8a97a5}.cellt{font-size:11px}
+.mono{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.mono12{font-family:"DejaVu Sans Mono",monospace;font-size:12px}.monob{font-family:"DejaVu Sans Mono",monospace;font-size:13px;font-weight:700}
+.arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
+.g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}.t13{font-size:13px;font-weight:700}.t12{font-size:12px}.t12b{font-size:12px;font-weight:700}.t11{font-size:11px}.t11b{font-size:11px;font-weight:700}.t10{font-size:10.5px;fill:#40566f}.li{font-size:11px}.lk{fill:none}.rd{font-size:11px;font-weight:700;fill:#c0392b}.gn{font-size:11px;font-weight:700;fill:#2e7d32}.or{font-size:11px;font-weight:700;fill:#b45309}.bl{font-size:11px;font-weight:700;fill:#3b6ea5}.m11{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.m10{font-family:"DejaVu Sans Mono",monospace;font-size:10px}.ax{font-size:10.5px;fill:#40566f}</style></defs>
+<rect width="760" height="278" fill="#fff" />
+<rect x="20" y="20" width="170" height="32" fill="#e9edf1" stroke="#607d8b" stroke-width="1.2" />
+<text class="t11b" x="105.0" y="39.96" text-anchor="middle">custom AR 的前提</text>
+<rect x="190" y="20" width="270" height="32" fill="#e9edf1" stroke="#607d8b" stroke-width="1.2" />
+<text class="t11b" x="325.0" y="39.96" text-anchor="middle">decode TP（128 KB）</text>
+<rect x="460" y="20" width="280" height="32" fill="#e9edf1" stroke="#607d8b" stroke-width="1.2" />
+<text class="t11b" x="600.0" y="39.96" text-anchor="middle">训练梯度（25 MB bucket）</text>
+<rect x="20" y="52" width="170" height="32" fill="#fafbfc" stroke="#b8c3cf" stroke-width="1" />
+<text class="t11b" x="28" y="73">消息小</text>
+<rect x="190" y="52" width="270" height="32" fill="#e3f2e1" stroke="#b8c3cf" stroke-width="1" />
+<text class="t11" x="198" y="73">✓ 128 KB &lt; max_size 256 KB</text>
+<rect x="460" y="52" width="280" height="32" fill="#fde0dc" stroke="#b8c3cf" stroke-width="1" />
+<text class="t11" x="468" y="73">✗ 25 MB &gt; 8 MB；one-shot 每 rank 要读 175 MB</text>
+<rect x="20" y="84" width="170" height="32" fill="#fafbfc" stroke="#b8c3cf" stroke-width="1" />
+<text class="t11b" x="28" y="105">只在节点内</text>
+<rect x="190" y="84" width="270" height="32" fill="#e3f2e1" stroke="#b8c3cf" stroke-width="1" />
+<text class="t11" x="198" y="105">✓ TP8 在一台 NVSwitch 机器里</text>
+<rect x="460" y="84" width="280" height="32" fill="#fde0dc" stroke="#b8c3cf" stroke-width="1" />
+<text class="t11" x="468" y="105">✗ DP / FSDP 几乎总跨节点</text>
+<rect x="20" y="116" width="170" height="32" fill="#fafbfc" stroke="#b8c3cf" stroke-width="1" />
+<text class="t11b" x="28" y="137">地址固定、IPC 注册过</text>
+<rect x="190" y="116" width="270" height="32" fill="#e3f2e1" stroke="#b8c3cf" stroke-width="1" />
+<text class="t11" x="198" y="137">✓ 固定输入缓冲区 + graph 注册</text>
+<rect x="460" y="116" width="280" height="32" fill="#fde0dc" stroke="#b8c3cf" stroke-width="1" />
+<text class="t11" x="468" y="137">✗ 梯度 buffer 由 Caching Allocator 管</text>
+<rect x="20" y="148" width="170" height="32" fill="#fafbfc" stroke="#b8c3cf" stroke-width="1" />
+<text class="t11b" x="28" y="169">只做 sum</text>
+<rect x="190" y="148" width="270" height="32" fill="#e3f2e1" stroke="#b8c3cf" stroke-width="1" />
+<text class="t11" x="198" y="169">✓ TP 只需要 sum</text>
+<rect x="460" y="148" width="280" height="32" fill="#fde0dc" stroke="#b8c3cf" stroke-width="1" />
+<text class="t11" x="468" y="169">✗ 要 avg、premul_sum 等 ReduceOp</text>
+<rect x="20" y="180" width="170" height="32" fill="#fafbfc" stroke="#b8c3cf" stroke-width="1" />
+<text class="t11b" x="28" y="201">没有 timeout、没有容错</text>
+<rect x="190" y="180" width="270" height="32" fill="#e3f2e1" stroke="#b8c3cf" stroke-width="1" />
+<text class="t11" x="198" y="201">✓ 一张卡挂了整个实例重启</text>
+<rect x="460" y="180" width="280" height="32" fill="#fde0dc" stroke="#b8c3cf" stroke-width="1" />
+<text class="t11" x="468" y="201">✗ 需要 watchdog、Flight Recorder</text>
+<text class="li" x="20" y="244">• 每一条前提，decode 都满足，梯度同步都不满足</text>
+<text class="li" x="20" y="263">• custom AR 是 NCCL 去掉多 channel、多节点、通用性之后剩下的最小实现，减掉的正是训练要的</text>
+</svg>

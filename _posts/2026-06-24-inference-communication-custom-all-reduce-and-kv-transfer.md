@@ -5,7 +5,7 @@ title: "通信与互联（07）：推理侧的通信——custom all-reduce 与 
 subtitle: "Communication on the Inference Side: Custom All-Reduce and KV Cache Transfer"
 tags: [NCCL, RDMA, GPU, AI, AI-Infra]
 catalog: true
-updated: 2026-12-09
+updated: 2026-12-10
 ---
 
 前六篇建立了一条完整的路径：[《集合通信原语与代价模型》的「α-β 模型」一节](/collective-communication-primitives-and-cost-model.html#二α-β-模型)给出任何一次通信的理论下界，[《硬件互联：PCIe、NVLink、NVSwitch 与网络拓扑》](/hardware-interconnect-pcie-nvlink-and-topology.html)与[《RDMA 与 GPUDirect》](/rdma-and-gpudirect.html)给 α 和 β 填上 NVLink、PCIe、InfiniBand 与 RDMA 的真实数字，[《NCCL 架构：拓扑探测、channel、算法与协议》](/nccl-architecture-topology-channels-algorithms-and-protocols.html)讲 NCCL 如何把这些硬件能力组织成一次 `ncclAllReduce`，[《PyTorch 的通信栈》](/pytorch-communication-stack-processgroupnccl-and-streams.html)讲 PyTorch 如何在 stream 上使用它，[《nccl-tests、调优与排障》](/nccl-tests-tuning-and-debugging-hangs.html)把这一切变成 nccl-tests 的曲线和一棵排障决策树。这些内容的默认场景是训练：消息几十 MB 到几 GB、参与者固定、通信可以和反向计算重叠。
@@ -117,6 +117,8 @@ KV 传输回到带宽的账，但和梯度 all_reduce 又不一样：
 
 这四个约束合起来，把它推向[《RDMA 与 GPUDirect》的「六、发送与完成：单边与双边操作」一节](/rdma-and-gpudirect.html#六发送与完成单边与双边操作)讲的单边 RDMA。
 
+![两本账：梯度 bucket 与 decode 的 all_reduce 时间各由什么决定](/img/in-post/inference-communication-two-books.svg)
+
 ### 3. 本文的章节安排
 
 | 章 | 主题 | 内容 |
@@ -155,6 +157,8 @@ Table: Llama-3-70B 各 batch 下每层 all_reduce 的字节数
 
 80 层 × 2 次 = 每个 decode step 160 次 all_reduce。batch 8 时每步通信总量 20 MB，但这 20 MB 是 160 次 128 KB，不是一次 20 MB——这是全部问题的来源。
 
+![一个 decode step 里的 160 次 all_reduce](/img/in-post/inference-communication-ar-per-step.svg)
+
 ### 2. α-β 模型下这是纯延迟
 
 8 卡 H100 NVSwitch，NVLink 每 GPU 双向合计 900 GB/s，单向 450 GB/s（标称）。用 ring all_reduce，每个 rank 收发 $$\frac{2(n-1)}{n} S = 1.75 \times 128\ \text{KB} = 224\ \text{KB}$$，带宽项：
@@ -166,6 +170,8 @@ $$
 用 one-shot（每张卡直接读所有人的数据），每个 rank 读 7 份远端的 128 KB 共 896 KB，带宽项约 2 µs。两个数字都远小于任何一次同步的固定开销。[《集合通信原语与代价模型》的「α-β 模型」一节](/collective-communication-primitives-and-cost-model.html#二α-β-模型)给的判据是：当 $$S/\beta \ll \alpha$$ 时时间由 α 决定；这里 α 是十几微秒量级，128 KB 的消息离拐点差两个数量级。结论是：**decode TP all_reduce 的优化目标只有一个，压低每次调用的固定开销，带宽怎样都无关**。
 
 放回 decode step 的总时间里看，70B 模型 TP8 每张卡放 17.5 GB 权重，每步至少要把权重从 HBM 读一遍，H100 HBM3 约 3.35 TB/s（标称），下界约 5.2 ms。如果 160 次 all_reduce 每次 30 µs，通信 4.8 ms，与读权重的下界同量级；每次 10 µs，通信 1.6 ms。这就是 vLLM 愿意为此维护一个自己的 kernel 的原因（这两个数字的前提见本章第 4 小节：30 µs 对应的是传统 NCCL ring 路径，开了 NCCL 对称内存之后账要重算）。
+
+![decode 的 all_reduce 是纯延迟：带宽项、α 与一个 step 的分量](/img/in-post/inference-communication-decode-budget.svg)
 
 ### 3. NCCL 在这个区间的固定开销
 
@@ -200,6 +206,8 @@ Table: 8 卡单节点各算法与协议组合的 all_reduce 延迟估算（按 `
 - **协议开销。** LL 协议为了免掉内存屏障，8 字节数据搭 8 字节 flag，带宽效率 50%；对 128 KB 无所谓，但它把每个 chunk 的传输拆成大量 16 字节原子写，每一步的 0.6 µs 就是这样来的。LL128 和 Simple 带宽高但每步更慢。
 - **proxy 线程。** 节点内 NVLink P2P 传输由 GPU kernel 直接完成，proxy 线程只参与连接建立（`src/transport/p2p.cc` 的 `ncclProxyConnect` / `ncclProxyCallBlocking` 都在 setup 阶段），数据路径不经过 CPU；proxy 的固定开销属于跨节点场景，8 卡节点内的 TP 不付这笔账。但一旦 TP 跨节点，每步都要经过 proxy 提交 RDMA 请求并轮询完成，延迟跳到几十微秒。
 
+![NCCL 在小消息上的固定开销：基础开销加 14 步串行握手](/img/in-post/inference-communication-nccl-latency-parts.svg)
+
 ### 4. 30 µs 与 10 µs：20 µs 省在哪里
 
 把总纲核心问题里的两个数字当作量级：NCCL 路径约 30 µs，custom all-reduce 约 10 µs。
@@ -225,6 +233,8 @@ Table: NCCL 路径与 custom all-reduce 的 20 µs 差在哪
 4. **CUDA Graph**：在 vLLM 里是决定性的。decode 阶段几乎全部在 CUDA Graph 里回放，host 侧启动成本都在捕获时付掉，回放时只剩 GPU 上的步数——第 1 项消失，第 2 项的 14 步与 2 步之差就是全部差距。
 
 这 20 µs 里没有"带宽"这一项。这是核心问题的第一半答案；第二半——为什么不能用到训练上——放到[第三章](#三看一看custom-all-reduce-的实现)看完实现之后回答。
+
+![NCCL 路径与 custom all-reduce：时间花在哪几段](/img/in-post/inference-communication-thirty-vs-ten.svg)
 
 ## 三、看一看：custom all-reduce 的实现
 
@@ -383,6 +393,43 @@ Table: custom all-reduce 的启用条件清单
 
 `is_fully_connected` 要求每一对 GPU 之间都有 NVLink 直连（NVSwitch 机器满足），因为 one-shot 的每个线程要同时读 7 个对端，任何一对走 PCIe 都会拖慢全部。源码注释说明了为什么两卡例外：两张 PCIe 直连的卡上 custom AR 仍然比 NCCL 好，四张以上 PCIe 卡则"提升很小"。
 
+```mermaid
+%% 图：custom all-reduce 用不用得上：启动时判一次的条件，与每次调用再判的条件
+flowchart TB
+    subgraph init["启动时：CustomAllreduce.__init__，只判一次"]
+        I1["<b>开关与分组</b><br/>• disable_custom_all_reduce 为 False<br/>• custom op 库能加载<br/>• group 不是 NCCL 后端、不跨节点"]
+        I2{"world_size 是 2、4、6、8？"}
+        I3{"全互联或只有 2 卡？"}
+        I4{"P2P 实测可用？"}
+        I5["<b>启用</b><br/>• 建 IPC 共享缓冲区<br/>• 开了 torch symm mem：max_size 收紧，H100 8 卡 256 KB"]
+        I1 --> I2
+        I2 -->|"是"| I3
+        I3 -->|"是"| I4
+        I4 -->|"是"| I5
+    end
+    subgraph call["每次调用：should_custom_ar"]
+        C1{"字节数小于 max_size？"}
+        C2{"16 B 对齐、weak contiguous？"}
+        C3["<b>走 custom AR</b><br/>• 例：batch 8 的 128 KB，8 卡 one-shot"]
+        C1 -->|"是"| C2
+        C2 -->|"是"| C3
+    end
+    I5 --> C1
+    OFF["<b>整个进程不用 custom AR</b><br/>• 日志里有对应的 warning<br/>• 例：8 张 PCIe 卡、world_size 为 3"]
+    NEXT["<b>这一次交给链上的下一个后端</b><br/>• 例：batch 32 的 512 KB 交给 torch symm mem"]
+    I2 -->|"否"| OFF
+    I3 -->|"否"| OFF
+    I4 -->|"否"| OFF
+    C1 -->|"否"| NEXT
+    C2 -->|"否"| NEXT
+    classDef dec fill:#fff8e1,stroke:#f9a825;
+    classDef ok fill:#e8f5e9,stroke:#2e7d32;
+    classDef bad fill:#ffebee,stroke:#c62828;
+    class I2,I3,I4,C1,C2 dec;
+    class I5,C3 ok;
+    class OFF,NEXT bad;
+```
+
 ### 5. 为什么不能用在训练的梯度同步上
 
 custom all-reduce 的每一个设计选择都以"小消息、节点内、固定地址、延迟优先"为前提，梯度同步逐条违反：
@@ -394,6 +441,8 @@ custom all-reduce 的每一个设计选择都以"小消息、节点内、固定�
 - **没有重叠、没有归约算子选择、没有容错。** kernel 只做 sum，没有 `ReduceOp` 选择；自旋等待的 barrier 没有 timeout，一张卡挂了其他卡永远自旋——[《nccl-tests、调优与排障》的「六、hang 的分类与定位工具」一节](/nccl-tests-tuning-and-debugging-hangs.html#六hang-的分类与定位工具)讲的 watchdog 与 Flight Recorder 在这里都不存在。推理引擎可以接受这些（一张卡挂了整个实例都要重启），训练不行。
 
 custom all-reduce 是把 NCCL 在 P2P transport + LL 协议 + 单 channel 下的行为，去掉所有为大消息、多节点、通用性付出的固定开销之后剩下的最小实现。它赢在减法，减掉的恰好是训练需要的。
+
+![custom AR 的五条前提：decode 全满足，梯度同步全违反](/img/in-post/inference-communication-train-vs-decode.svg)
 
 ## 四、后端选择链与 PyNccl
 
@@ -421,6 +470,8 @@ else:
 只有 TP group 才会创建 custom all-reduce 等快速后端；PP 的 send/recv、DP 的同步都只走 PyNccl。`_ENABLE_CUSTOM_ALL_REDUCE` 是 `parallel_state.py` 的模块级开关，`gpu_worker.py` 在初始化时用 `set_custom_all_reduce(not parallel_config.disable_custom_all_reduce)` 设置。
 
 模型代码调用 `tensor_model_parallel_all_reduce(x)`（`vllm/distributed/communication_op.py`）→ `get_tp_group().all_reduce(x)`。`GroupCoordinator.all_reduce` 里有一个分叉：`use_custom_op_call` 为真时走 `torch.ops.vllm.all_reduce(input_, group_name=...)` 这个注册的自定义算子，再由 `parallel_state.all_reduce` 按 `group_name` 查回 coordinator 调用 `_all_reduce_out_place`。源码注释说明了原因：Dynamo 不能把任意 Python 对象传进自定义算子，只能传字符串；自定义算子也不支持原地修改，所以 vLLM 的 all_reduce 全部是 out-of-place。这是 `torch.compile` 与 CUDA Graph 对通信层的第一个约束。
+
+![GroupCoordinator 里有什么：TP 组才有快速后端](/img/in-post/inference-communication-group-coordinator.svg)
 
 ### 2. CudaCommunicator.all_reduce 的调度顺序
 
@@ -529,6 +580,8 @@ def all_reduce(self, in_tensor, out_tensor=None, op=ReduceOp.SUM, stream=None):
 
 `PyNcclCommunicator.__init__` 断言 group 不是 NCCL 后端：`ncclUniqueId` 通过 gloo 的 `cpu_group` 广播，NCCL communicator 由 vLLM 自己用 `ncclCommInitRank` 建立，与 PyTorch 的 `device_group` 是两个独立的 communicator。`VLLM_DISABLE_PYNCCL=1` 可以关掉它（此时兜底到 `torch.distributed`）。
 
+![PyNccl 自己建一个 NCCL communicator，和 ProcessGroupNCCL 的互不相干](/img/in-post/inference-communication-pynccl-two-comms.svg)
+
 ### 4. 对称内存与 NVLS：两条路径
 
 [《PyTorch 的通信栈》的「九、对照：gloo、ucc、pynccl 与对称内存」一节](/pytorch-communication-stack-processgroupnccl-and-streams.html#九对照gloouccpynccl-与对称内存)提到 PyTorch 的对称内存（`torch/csrc/distributed/c10d/symm_mem/`）。它用 `cuMemCreate` + `cuMemImportFromShareableHandle` 让每个 rank 拿到所有 rank 缓冲区的映射（和 custom AR 的 IPC 做同一件事，但用的是 CUDA 12 的 VMM API），并在 Hopper 及之后用 `cuMulticastCreate` 建立**多播地址**：对多播地址的一次 `multimem.ld_reduce` 让 NVSwitch 在交换机内完成归约并把结果返回，一次 `multimem.st` 让 NVSwitch 把数据广播给所有 rank。这就是[《NCCL 架构》的「七、算法与协议」一节](/nccl-architecture-topology-channels-algorithms-and-protocols.html#七算法与协议)讲的 NVLS 算法的底层能力，NCCL 的 NVLS 也用它。
@@ -553,6 +606,8 @@ H100（9.0）上 4/6/8 卡用 `multimem_all_reduce_`（NVSwitch 归约），2 �
 
 **NCCL symmetric memory**（`pynccl_allocator.py` + `pynccl.py` 的 `register_nccl_symmetric_ops`，需 `VLLM_USE_NCCL_SYMM_MEM=1`）：用 NCCL 2.27+ 的 `ncclMemAlloc` 分配、`ncclCommWindowRegister` 注册窗口，让 NCCL 自己的 kernel 直接用对端地址（省掉 channel buffer 中转）并启用 NVLS。它是"让 NCCL 少付固定开销"的路线，而不是绕开 NCCL；`all_reduce_symmetric_with_copy` 里先 `copy_` 到对称内存张量再调 `pynccl_comm.all_reduce`。
 
+![NVSwitch 多播归约：一次 load 拿回 4 张卡的和](/img/in-post/inference-communication-multimem.svg)
+
 ### 5. 一张表：按消息大小与拓扑看各后端的适用区间
 
 综合[第三章](#三看一看custom-all-reduce-的实现)的阈值、`all_reduce_utils.py` 的两张表和 NCCL 的调优常数，8 卡 H100 NVSwitch 节点内 TP all_reduce 的默认落点。这是一张**简化视图**：假定 v0.23.0 的默认配置——`VLLM_ALLREDUCE_USE_SYMM_MEM=1`、`VLLM_USE_NCCL_SYMM_MEM=0`、未启用 FlashInfer / QuickReduce（后两者只在显式开启或 ROCm 上才排在前面），完整的判定顺序以[本章第 2 节](#2-cudacommunicatorall_reduce-的调度顺序) `cuda_communicator.py` 的 `all_reduce` 为准；若关掉 `VLLM_ALLREDUCE_USE_SYMM_MEM`，custom AR 的上限回到 8 MB，中段由它接管：
@@ -565,6 +620,8 @@ H100（9.0）上 4/6/8 卡用 `multimem_all_reduce_`（NVSwitch 归约），2 �
 | > 64 MB | PyNccl（NCCL 自选算法，NVSwitch 上通常 NVLS） | 多 channel 流水 | 纯 β；prefill 大 batch 的区间 |
 
 Table: 按消息大小看 TP all_reduce 各后端的默认落点
+
+![按消息大小看 TP all_reduce 落到哪个后端（8×H100）](/img/in-post/inference-communication-backend-by-size.svg)
 
 拓扑的影响：
 
@@ -589,6 +646,8 @@ vLLM 的 decode 阶段用 CUDA Graph 回放整个前向。一次 all_reduce 要�
 - **捕获期间只发生允许的 CUDA 调用。** `cudaMalloc`、`cudaStreamSynchronize`、`cudaEventQuery` 等在捕获期间是非法的。这就是 pynccl_wrapper.py 头注释里放弃 `torch.distributed` 的原因，也是 custom AR 在 `allocate_shared_buffer_and_handle` 里用 `cudaThreadExchangeStreamCaptureMode(cudaStreamCaptureModeRelaxed)` 包住 `cudaMalloc` 的原因。
 - **kernel 参数在回放时仍然有效。** graph 记录的是 kernel 与它的参数（指针）。输入张量的地址必须在每次回放时相同——vLLM 用固定的输入缓冲区与 Caching Allocator 的私有内存池保证这一点——而 custom AR 还多一个问题：它的 kernel 参数里有*对端*的地址，捕获时并不知道。
 - **通信对端也在同一位置捕获同一操作。** 所有 rank 的 graph 必须包含相同序列的集合通信，回放时才能配对。这与[《nccl-tests、调优与排障》的「六、hang 的分类与定位工具」一节](/nccl-tests-tuning-and-debugging-hangs.html#六hang-的分类与定位工具)讲的"调用顺序不一致导致 hang"是同一个约束，只是搬到了 graph 里。
+
+![all_reduce 能被 CUDA Graph 捕获的三个条件](/img/in-post/inference-communication-capture-conditions.svg)
 
 ### 2. register_graph_buffers 在做什么
 
@@ -645,6 +704,28 @@ flowchart TB
 
 PyNccl 的 `ncclAllReduce` 被捕获时，NCCL 内部的启动路径分成 `ncclLaunchKernelBefore_NoUncapturedCuda` / `ncclLaunchKernel` / `ncclLaunchKernelAfter_NoCuda` 几段（`src/enqueue.cc`，函数名本身就标出了哪些段不能有未被捕获的 CUDA 调用），kernel 与它的参数进入 graph，回放时 NCCL 的 host 侧不再参与——这时 NCCL 剩下的成本就只有 GPU 上的步数，[第二章那张对比表](#4-30-µs-与-10-µs20-µs-省在哪里)里"CUDA Graph 消除 launch 成本、不消除步数"就是这个意思。
 
+```mermaid
+%% 图：graph_capture 一次走完：warmup 只模拟分配，正式捕获用输入地址，退出时注册对端地址，之后回放
+flowchart TB
+    G["<b>GroupCoordinator.graph_capture()</b><br/>• 建一条捕获用的 stream<br/>• 进入 ca_comm.capture()：_IS_CAPTURING = True"]
+    Q{"当前 stream 在捕获？"}
+    W["<b>warmup</b><br/>• custom_all_reduce 只返回 torch.empty_like(input)<br/>• 让 Caching Allocator 的地址序列和正式捕获一致"]
+    C["<b>torch.cuda.graph 正式捕获</b><br/>• all_reduce(input, registered=True)：不拷贝，直接用输入地址<br/>• PyNccl 的 ncclAllReduce 同样进 graph"]
+    R["<b>退出 capture()</b><br/>• register_graph_buffers：交换 IPC 句柄，填满 RankData 槽位<br/>• 见上一小节"]
+    P["<b>graph.replay()</b><br/>• host 不再参与，只剩 GPU 上的同步步数"]
+    G --> Q
+    Q -->|"否"| W
+    W -->|"再跑一次，这次在捕获"| Q
+    Q -->|"是"| C
+    C --> R --> P
+    classDef dec fill:#fff8e1,stroke:#f9a825;
+    classDef step fill:#e3f2fd,stroke:#1565c0;
+    classDef ok fill:#e8f5e9,stroke:#2e7d32;
+    class Q dec;
+    class G,W,C,R step;
+    class P ok;
+```
+
 ## 六、算一算：PD 分离的 KV 传输
 
 ### 1. 每 token 每层多少字节
@@ -682,6 +763,8 @@ Table: KV 传输时间的下界
 
 对比 prefill 本身：4096 token 的 70B 前向约 $$2 \times 70 \times 10^9 \times 4096 \approx 5.7 \times 10^{14}$$ FLOP，8 卡 H100 BF16 稠密算力 989 TFLOPS/卡（标称）。prefill 的算力利用率取多少是个假设：取 50% 是 145 ms，按公开测量里 MoE + FP8 在 8×H100 上报的 30–36% 算是 200 ms 上下。两种取法下，3.4 ms 的传输都不到它的 3%；但如果传输被挤到一张网卡、或者没走 GPUDirect 经过了主机内存、或者 GPU 与 NIC 跨了 root complex（第二、三篇），27 ms 甚至更多就会显著吃掉 PD 分离本来要争取的 TTFT 收益。**KV 传输的账是带宽的账，而且是"每 GPU 一张网卡是否都被用上"的账**。
 
+![KV 传输的账：8 张网卡并行 3.4 ms，挤到一张 27 ms](/img/in-post/inference-communication-kv-transfer-budget.svg)
+
 ### 2. 什么时候传：一次性还是按层流水
 
 两种时机。**prefill 结束后一次性传**：实现简单，传输与 prefill 完全串行，请求的首 token 延迟里多出完整的传输时间。**按层流水**：第 l 层的 attention 算完就开始传第 l 层的 KV，传输与后面各层的计算重叠，理想情况下只暴露最后一层的传输时间。后者显然更好，但对传输层的要求高得多：每层一次小传输（4096 token × 512 B = 2 MB/rank/层）、80 次提交、每次都要通知对端。
@@ -699,6 +782,8 @@ def save_kv_layer(self, layer_name, kv_layer, attn_metadata, **kwargs) -> None:
 ```
 
 MooncakeConnector 的两个方法同样是 `pass`。原因是传输方式决定的：NixlConnector 是 decode 侧发起的单边 READ，prefill 侧根本不"发送"，它只是在 prefill 完成后把 block 列表告诉 decode 侧，然后等 decode 侧读完发通知再释放 block；这个模式下"按层"没有发起者。传输与计算的重叠靠另一种方式实现：READ 由网卡 DMA 完成，不占 SM，decode 实例在读 KV 的同时可以继续跑别的请求的 decode；prefill 实例在被读的同时可以跑下一个请求的 prefill。重叠的粒度是请求之间而不是层之间。
+
+![KV 什么时候传：一次性、按层流水与请求粒度](/img/in-post/inference-communication-kv-transfer-timing.svg)
 
 ### 3. 传给谁：异构 TP 映射
 
@@ -740,6 +825,8 @@ NCCL 是集合通信库，KV 传输的四个特征逐条与它的设计冲突：
 - **失败隔离。** 一个 NCCL communicator 里任何一个 rank 出错，整个 communicator 要 abort；PD 部署里一个 prefill 实例挂掉不应该影响 decode 实例正在服务的其他请求。单边 RDMA 的 QP 是两两独立的，一条连接的失败只影响相关的请求，NixlConnector 里有 `_handle_failed_transfer`、`kv_load_failure_policy`（`recompute` 或 `fail`）这类按请求处理失败的逻辑。
 
 所以 KV 传输层的"自然原语"是：内存注册（一次性，把 KV block 池注册成 MR）、单边 READ/WRITE（带地址列表的批量提交）、完成通知（notification，让对端知道可以释放 block）。NIXL、UCX、Mooncake Transfer Engine 提供的都是这三样。
+
+![为什么 KV 传输不用 NCCL：成员变化与失败隔离](/img/in-post/inference-communication-why-not-nccl.svg)
 
 ## 七、看一看：KVConnector 与传输层
 
@@ -823,6 +910,8 @@ self._recving_transfers[request_id].append(handle)
 
 UCX 与 NCCL 的 NET 传输解决的是同一层的问题——如何在 verbs 之上组织 RDMA 请求——但取向不同：NCCL 的 net_ib（第三、四篇）为集合通信优化，用 RDMA WRITE 推数据、proxy 线程配合 GPU kernel 的 flag 协议；UCX 为通用消息传递与单边操作优化，提供 tag matching、active message、`ucp_put` / `ucp_get`，GPU 只是内存的一种。
 
+![NIXL 的层次与 UCX 的自动选路](/img/in-post/inference-communication-nixl-ucx-stack.svg)
+
 ### 4. Mooncake Transfer Engine
 
 `vllm/distributed/kv_transfer/kv_connector/v1/mooncake/mooncake_connector.py` 的 `MooncakeConnector` 用 Mooncake（Moonshot AI 的 KV 缓存与传输项目）的 Transfer Engine。worker 侧 `MooncakeConnectorWorker.__init__`：
@@ -837,9 +926,13 @@ ret_value = self.engine.initialize(self.hostname, "P2PHANDSHAKE", protocol, "") 
 
 NIXL 的 READ 和 Mooncake 的 WRITE 是单边 RDMA 的两个方向，[《RDMA 与 GPUDirect》的「六、发送与完成：单边与双边操作」一节](/rdma-and-gpudirect.html#六发送与完成单边与双边操作)讲过它们在 verbs 层的差别：WRITE 是发起方知道数据在哪、目标在哪，一个 WR 就走；READ 是发起方去拉，需要先知道对端地址与 rkey，完成时数据已在本地。选 READ 的好处是 decode 侧掌握节奏——它分配好 block 才去读，不需要 prefill 侧等 decode 侧准备好；选 WRITE 的好处是 prefill 完成即可推送、不必等对端来取。两者都不需要对端 CPU 与 GPU 参与数据搬运，这是与 NCCL 的本质差别。
 
+![NIXL 的 READ 与 Mooncake 的 WRITE：谁发起](/img/in-post/inference-communication-read-vs-write.svg)
+
 ### 5. kv_buffer_device 与 host buffer 路径
 
 `kv_buffer_device="cuda"`（默认）时 NIXL 直接注册显存为 `VRAM`，传输走 GPUDirect RDMA（跨节点）或 CUDA IPC（节点内）。`kv_buffer_device="cpu"` 时 `use_host_buffer` 为真：`initialize_host_xfer_buffer` 分配与 KV cache 同形状的 pinned host 缓冲区注册为 `DRAM`，prefill 侧 `wait_for_save` → `save_kv_to_host` 用 `copy_blocks` 把 KV 从显存拷到 host 缓冲区，decode 侧读到 host 缓冲区后 `sync_recved_kv_to_device` 拷回显存。多两次 PCIe 拷贝（[《硬件互联：PCIe、NVLink、NVSwitch 与网络拓扑》的「二、PCIe：lane、代际、root complex 与 P2P」一节](/hardware-interconnect-pcie-nvlink-and-topology.html#二pcielane代际root-complex-与-p2p)：x16 PCIe 5.0 单向 64 GB/s 标称），但不依赖 `nvidia-peermem`；在 GPUDirect RDMA 不可用（跨 root complex、驱动限制、云环境）的机器上这是可用的退路。排障时"KV 传输慢"的第一个检查项就是确认自己在哪条路径上。
+
+![kv_buffer_device：显存直传与经主机内存中转两条路径](/img/in-post/inference-communication-kv-host-buffer.svg)
 
 把[第六章的「为什么不用 NCCL」一节](#4-为什么不用-nccl)的四个约束和本章的几条路径放在一张表里，NCCL 一列作为对照：
 
@@ -881,6 +974,27 @@ TP all_reduce 延迟异常——decode 每 token 延迟比预期高、profiler �
 6. TP 是否跨了节点（多机 TP）：每层两次 all_reduce 走 IB，延迟几十 µs 是正常的，此时该改 PP 而不是调通信。
 7. 与 nccl-tests 对照：同一台机器 `all_reduce_perf -b 16K -e 4M -g 8` 的小消息端延迟（读法见[《nccl-tests、调优与排障》的「三、带宽曲线的读法」一节](/nccl-tests-tuning-and-debugging-hangs.html#三带宽曲线的读法)），PyNccl 的每次 all_reduce 不应明显高于它；custom AR 应明显低于它。
 
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 300}}}%%
+%% 图：TP all_reduce 慢的判别树：先看启动日志里的后端列表，再看 TP 是否跨节点，最后和 nccl-tests 同尺寸比
+flowchart TB
+    START["<b>decode 每 token 延迟高</b><br/>• profiler 里通信 kernel 时间长<br/>• 后端列表：启动日志 Using [...] all-reduce backends"]
+    START --> Q1{"后端列表里有什么？"}
+    Q1 -->|"只有 PYNCCL"| DIS["<b>custom AR 与 symm mem 都没启用</b><br/>• 往上找 Custom allreduce is disabled because ...<br/>• unsupported world size：TP 不在 2 / 4 / 6 / 8<br/>• PCIe-only GPUs：topo -m 是否全是 NV#<br/>• P2P test failed：删 gpu_p2p_access_cache_for_*.json，查 --ipc=host<br/>• --disable-custom-all-reduce、VLLM_BATCH_INVARIANT=1 也会关掉它"]
+    Q1 -->|"CUSTOM、SYMM_MEM、PYNCCL"| Q2{"TP 跨节点吗？"}
+    Q2 -->|"跨"| MULTI["<b>多机 TP</b><br/>• 每层两次 all_reduce 走 IB，几十 µs 是正常的<br/>• 该改成 PP，而不是调通信"]
+    Q2 -->|"不跨"| K["<b>profiler 看 kernel 名与消息大小</b><br/>• cross_device_reduce_1stage / 2stage：custom AR<br/>• multimem_all_reduce_kernel：symm mem<br/>• ncclDevKernel_AllReduce_*：PyNccl<br/>• batch 大时消息到几 MB，切到后两者是正常的"]
+    K --> Q3{"比 nccl-tests 同尺寸慢？"}
+    Q3 -->|"慢"| SLOW["<b>框架侧开销</b><br/>• 基线：all_reduce_perf -b 16K -e 4M -g 8<br/>• PyNccl 不应明显高于它，custom AR 应明显低于它"]
+    Q3 -->|"不慢"| FINE["<b>通信已到基线</b><br/>• 延迟要从别处省：后端区间、batch 大小"]
+    classDef dec fill:#fff8e1,stroke:#f9a825;
+    classDef leaf fill:#e3f2fd,stroke:#1565c0;
+    classDef bad fill:#ffebee,stroke:#c62828;
+    class Q1,Q2,Q3 dec;
+    class K,MULTI,FINE leaf;
+    class DIS,SLOW bad;
+```
+
 ### 2. KV 传输慢：从路径到亲和
 
 KV 传输的症状是 decode 侧 TTFT 高、`vllm:nixl_xfer_time_seconds` 直方图偏大、或日志里 `NixlKVConnectorStats` 的 `Throughput (MB/s)` 远低于网卡带宽。排查顺序：
@@ -896,11 +1010,53 @@ KV 传输的症状是 decode 侧 TTFT 高、`vllm:nixl_xfer_time_seconds` 直方
 6. 与 ib_write_bw 对照：两台机器之间 `ib_write_bw -d <hca> --use_cuda=<gpu> -s 8192 -q 4` 的带宽是网卡 + GDR 这条路径的上限；NIXL 的 Throughput 与它的差距就是软件栈（描述符、线程、握手）的开销。
 7. 异构 TP：D TP > P TP 时多个 D rank 读同一个 P rank，P 侧那张网卡的出向带宽被共享；看 P 侧网卡计数器。
 
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 300}}}%%
+%% 图：KV 传输慢的判别树：先分 host buffer 还是显存直传，再看 UCX 是否退化、网卡亲和，最后和 ib_write_bw 比
+flowchart TB
+    START["<b>KV 传输慢</b><br/>• TTFT 高、vllm:nixl_xfer_time_seconds 偏大<br/>• NixlKVConnectorStats 的 Throughput 远低于网卡带宽<br/>• 先算理论值：每请求字节 ÷ 每 rank 网卡单向带宽<br/>• transport：UCX_LOG_LEVEL=info 打印的选择"]
+    START --> Q1{"kv_buffer_device？"}
+    Q1 -->|"cpu"| HOST["<b>host buffer 路径</b><br/>• 两端各多一次 PCIe 拷贝<br/>• GDR 可用时改回 cuda"]
+    Q1 -->|"cuda"| Q2{"UCX 选的 transport？"}
+    Q2 -->|"tcp 或 cuda_copy"| DEG["<b>退化：GDR 没生效</b><br/>• lsmod 看 nvidia_peermem，或 DMA-BUF 支持<br/>• ib_write_bw --use_cuda 能否跑通<br/>• 启动日志 Registering KV_Caches 之后有无注册失败"]
+    Q2 -->|"rc_mlx5 / dc_mlx5"| Q3{"网卡亲和对吗？"}
+    Q3 -->|"不对"| AFF["<b>亲和</b><br/>• topo -mp：GPU 到网卡应为 PIX / PXB，不是 SYS<br/>• UCX_NET_DEVICES 让每个 rank 用离自己最近的网卡"]
+    Q3 -->|"对"| Q4{"接近 ib_write_bw 吗？"}
+    Q4 -->|"差得远"| SW["<b>软件栈开销</b><br/>• 描述符太多：block 小、层多<br/>• HND layout、enable_cross_layers_blocks 减少描述符<br/>• 异构 TP：多个 D rank 读同一个 P rank，看 P 侧网卡计数器"]
+    Q4 -->|"接近"| LINK["<b>已到这条路径的上限</b><br/>• 对照 ib_write_bw -d hca --use_cuda=gpu -s 8192 -q 4"]
+    classDef dec fill:#fff8e1,stroke:#f9a825;
+    classDef leaf fill:#e3f2fd,stroke:#1565c0;
+    classDef bad fill:#ffebee,stroke:#c62828;
+    class Q1,Q2,Q3,Q4 dec;
+    class HOST,LINK leaf;
+    class DEG,AFF,SW bad;
+```
+
 ### 3. 两条路径共用的检查项
 
 - **容器与 IPC。** custom AR 的 `cudaIpcOpenMemHandle` 与 UCX 的 `cuda_ipc` 都要求进程在同一个 IPC namespace；容器化部署要 `--ipc=host` 或共享 IPC namespace，否则 P2P 检测失败、UCX 节点内退化到 `cuda_copy`。
 - **`CUDA_VISIBLE_DEVICES` 与物理 id。** `CustomAllreduce.__init__` 先按 `CUDA_VISIBLE_DEVICES` 把本 rank 的设备号换算成物理 id 并在 group 内 `all_gather`，再把物理 id 列表交给 `is_fully_connected` 查 NVML；P2P 缓存文件名带 `CUDA_VISIBLE_DEVICES`。不同实例用不同的可见设备集合时缓存互不干扰，但改了设备映射要删缓存。
 - **多张网卡与 NCCL 的关系。** 同一台机器上 TP 的 PyNccl 兜底（跨节点时）与 KV 传输的 UCX 共用网卡，`NCCL_IB_HCA` 与 `UCX_NET_DEVICES` 要一致地按 GPU 亲和分配。
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 300}}}%%
+%% 图：两条通信路径共用的三样东西：IPC namespace、可见设备到物理 id 的换算、同一组网卡
+flowchart LR
+    TP["<b>TP all_reduce</b><br/>• custom AR<br/>• 跨节点时 PyNccl 兜底"]
+    KV["<b>KV 传输</b><br/>• NIXL 之上的 UCX"]
+    IPC["<b>同一个 IPC namespace</b><br/>• custom AR 的 cudaIpcOpenMemHandle<br/>• UCX 的 cuda_ipc<br/>• 容器要 --ipc=host，否则 P2P 检测失败、UCX 退到 cuda_copy"]
+    DEV["<b>CUDA_VISIBLE_DEVICES 与物理 id</b><br/>• custom AR 换算成物理 id 再查 NVML<br/>• P2P 缓存文件名带可见设备集合<br/>• 改了设备映射要删缓存"]
+    NIC["<b>同一组网卡</b><br/>• PyNccl 与 UCX 共用<br/>• NCCL_IB_HCA 与 UCX_NET_DEVICES 按 GPU 亲和一致分配"]
+    TP --> IPC
+    KV --> IPC
+    TP --> DEV
+    TP --> NIC
+    KV --> NIC
+    classDef path fill:#e3f2fd,stroke:#1565c0;
+    classDef res fill:#fff8e1,stroke:#f9a825;
+    class TP,KV path;
+    class IPC,DEV,NIC res;
+```
 
 ## 九、本文小结
 

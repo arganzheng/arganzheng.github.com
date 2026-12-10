@@ -600,6 +600,22 @@ flowchart LR
 
 <!-- v -->
 
+### 30 µs 与 10 µs：时间花在哪
+
+![NCCL 路径与 custom all-reduce：时间花在哪几段](/img/in-post/inference-communication-thirty-vs-ten.svg){: style="max-height: 440px"}
+
+<aside class="notes" markdown="1">
+decode 每层两次几十 KB 的 all_reduce，带宽项可以忽略，全是固定开销和串行握手。custom AR 一次 barrier 加一次读，省的就是这些步数。
+</aside>
+
+<!-- v -->
+
+### KV 传输：8 张网卡并行还是挤一张
+
+![KV 传输的账：8 张网卡并行 3.4 ms，挤到一张 27 ms](/img/in-post/inference-communication-kv-transfer-budget.svg){: style="max-height: 440px"}
+
+<!-- v -->
+
 
 ### 要点
 
