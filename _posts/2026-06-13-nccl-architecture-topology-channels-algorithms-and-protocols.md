@@ -491,7 +491,7 @@ flowchart LR
   end
   subgraph X["PXN 路径：类型 PXN"]
     direction TB
-    X1["GPU 1"] -->|"NVLink：数据写进 GPU 0 显存"| X2["<b>GPU 0</b><br/>NIC 0 的本地 GPU"] -->|"PCIe，不经 CPU"| X4["PCIe switch 0"] -->|"rank 0 的 proxy 发起 RDMA"| X5["NIC 0"]
+    X1["GPU 1"] -->|"NVLink：写进 GPU 0 显存"| X2["<b>GPU 0</b><br/>NIC 0 的本地 GPU"] -->|"PCIe，不经 CPU"| X4["PCIe switch 0"] -->|"rank 0 的 proxy 发起 RDMA"| X5["NIC 0"]
   end
   D ~~~ X
   classDef bad fill:#fdecea,stroke:#c62828;
