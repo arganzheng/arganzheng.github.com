@@ -406,6 +406,10 @@ flowchart TB
         I2 -->|"是"| I3
         I3 -->|"是"| I4
         I4 -->|"是"| I5
+        OFF["<b>整个进程不用 custom AR</b><br/>• 日志里有对应的 warning<br/>• 例：8 张 PCIe 卡、world_size 为 3"]
+        I2 -->|"否"| OFF
+        I3 -->|"否"| OFF
+        I4 -->|"否"| OFF
     end
     subgraph call["每次调用：should_custom_ar"]
         C1{"够小？"}
@@ -413,15 +417,11 @@ flowchart TB
         C3["<b>走 custom AR</b><br/>• 条件：字节数小于 max_size，16 B 对齐且 weak contiguous<br/>• 例：batch 8 的 128 KB，8 卡 one-shot"]
         C1 -->|"是"| C2
         C2 -->|"是"| C3
+        NEXT["<b>这一次交给链上的下一个后端</b><br/>• 例：batch 32 的 512 KB 交给 torch symm mem"]
+        C1 -->|"否"| NEXT
+        C2 -->|"否"| NEXT
     end
     I5 --> C1
-    OFF["<b>整个进程不用 custom AR</b><br/>• 日志里有对应的 warning<br/>• 例：8 张 PCIe 卡、world_size 为 3"]
-    NEXT["<b>这一次交给链上的下一个后端</b><br/>• 例：batch 32 的 512 KB 交给 torch symm mem"]
-    I2 -->|"否"| OFF
-    I3 -->|"否"| OFF
-    I4 -->|"否"| OFF
-    C1 -->|"否"| NEXT
-    C2 -->|"否"| NEXT
     classDef dec fill:#fff8e1,stroke:#f9a825;
     classDef ok fill:#e8f5e9,stroke:#2e7d32;
     classDef bad fill:#ffebee,stroke:#c62828;
