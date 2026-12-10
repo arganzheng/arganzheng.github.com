@@ -440,6 +440,26 @@ block 不会被抢占，优先级只决定下一个空出来的 SM 给谁。`TOR
 
 <!-- v -->
 
+### async 期间动 `t`：哪种会出错
+
+![async all_reduce 期间动 t 的三种情形](/img/in-post/pytorch-communication-stack-processgroupnccl-and-streams-modify-t-cases.svg){: style="max-height: 440px"}
+
+<aside class="notes" markdown="1">
+`async_op=True` 到 `wait()` 之间，`t` 归 NCCL stream。只读也不行；`del t` 安全是因为 shelf 持有引用。
+</aside>
+
+<!-- v -->
+
+### 推理为什么绕开 ProcessGroupNCCL
+
+![PyNccl 与 ProcessGroupNCCL 的一次 all_reduce：少走了哪几步](/img/in-post/pytorch-communication-stack-processgroupnccl-and-streams-pynccl-vs-pg.svg){: style="max-height: 440px"}
+
+<aside class="notes" markdown="1">
+70B、TP=8 的 decode 每 token 160 次 16 KB 的 all_reduce，全是 α；每次少几步 host 开销就是每 token 少约 0.5 ms（非实测）。
+</aside>
+
+<!-- v -->
+
 ### 数字
 
 | 量 | 数 |
