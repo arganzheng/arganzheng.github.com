@@ -148,7 +148,7 @@ PCIe 在主板上是插槽和走线，在卡上是一排金手指：
 - **金手指与 PCIe**：网卡经这一侧和 GPU、CPU 交换数据，所以网卡的速率不会超过这条 PCIe 链路。
 - **网卡芯片**：NVIDIA（原 Mellanox）的 ConnectX 系列，一边接 PCIe，一边接网络端口；[RDMA](# "tip: Remote Direct Memory Access，远程直接内存访问：网卡直接读写另一台机器的内存，两端 CPU 都不参与数据搬运") 的队列和地址翻译都在这颗芯片里做，见[《RDMA 与 GPUDirect》](/rdma-and-gpudirect.html)。
 - **端口、光模块与线缆**：端口有 [QSFP、OSFP](# "tip: 可插拔光模块的两种封装外形标准，OSFP 更大，用在 400 Gb/s 及以上") 等外形，插光模块接光纤；机柜内的短距离也可以用铜缆（[DAC](# "tip: Direct Attach Copper，两头带好接头的直连铜缆，不用光模块，便宜，只适合几米以内")）直连。线缆另一头插在 leaf 交换机前面板的一个口上。
-- **一个端口一个 function**：双口网卡在 PCIe 上一般是两个 function，设备号相同，功能号分别是 0 和 1（第四章第 1 节的 BDF），操作系统把它们当成两块设备。每个 function 在软件里又对应网络接口和 RDMA 设备两个对象，见第七章第 2 节。
+- **一个端口一个 function**：双口网卡在 PCIe 上一般是两个 function，设备号相同，功能号分别是 0 和 1（第四章第 1 节的 BDF），操作系统把它们当成两块设备。每个 function 在软件里又对应 network interface（network interface）和 RDMA 设备两个对象，见第七章第 2 节。
 
 网卡的代际与速率、8 卡配 8 张网卡的原因，在[《硬件互联》第四章](/hardware-interconnect-pcie-nvlink-and-topology.html#四网卡与网络infinibandroce-与-8-卡-8-网卡)。
 
@@ -579,19 +579,19 @@ Table: /sys 里与本系列有关的设备属性
 
 `/sys/devices` 是按 PCIe 树组织的；`/sys/class` 则按类型列出驱动建出来的软件对象，每一项都是符号链接，指回它所在的设备目录。网卡驱动在每个 function 上建两个对象：
 
-![/sys/class 下的网络接口和 RDMA 设备都是符号链接，指回 PCIe 设备目录：一张双口网卡的两个 function 各挂着一个网络接口和一个 RDMA 设备](/img/in-post/server-hardware-sysfs-class.svg)
+![/sys/class 下的 network interface 和 RDMA 设备都是符号链接，指回 PCIe 设备目录：一张双口网卡的两个 function 各挂着一个 network interface 和一个 RDMA 设备](/img/in-post/server-hardware-sysfs-class.svg)
 
 **说明**：
 
-- **网络接口**：`/sys/class/net` 下的 `ens1f0`，由 `mlx5_core` 建，`ip addr` 列出的就是它，配 IP 地址，收发走内核的 TCP/IP 协议栈（[《网络》](/network-following-a-tcp-message-from-send-to-recv.html)）。
+- **network interface**：`/sys/class/net` 下的 `ens1f0`，由 `mlx5_core` 建，`ip addr` 列出的就是它，配 IP 地址，收发走内核的 TCP/IP 协议栈（[《网络》](/network-following-a-tcp-message-from-send-to-recv.html)）。
 - **RDMA 设备**：`/sys/class/infiniband` 下的 `mlx5_0`，由 `mlx5_ib` 建，`ibv_devices` 列出的就是它，收发走 verbs，绕过内核协议栈（[《RDMA 与 GPUDirect》](/rdma-and-gpudirect.html)）。
-- **三个名字，一块硬件**：同一个端口，PCIe 上叫 `0000:1a:00.0`，TCP/IP 里叫 `ens1f0`，RDMA 里叫 `mlx5_0`。NCCL 的 `NCCL_SOCKET_IFNAME` 用第二个名字，`NCCL_IB_HCA` 用第三个；NCCL 拓扑里的 NIC 和 NET 又是在这之上的一层，见[《网络》第三章](/network-following-a-tcp-message-from-send-to-recv.html#4-一台-gpu-服务器上的多张网卡与-nccl_socket_ifname)。
+- **三个名字，一块硬件**：同一个端口，PCIe 上叫 `0000:1a:00.0`，TCP/IP 里叫 `ens1f0`，RDMA 里叫 `mlx5_0`。NCCL 的 `NCCL_SOCKET_IFNAME` 用第二个名字，`NCCL_IB_HCA` 用第三个；NCCL 拓扑里的 NIC 和 NET 又是在这之上的一层，见[《网络》第三章](/network-following-a-tcp-message-from-send-to-recv.html#5-多张网卡nicnet-与-nccl_socket_ifname)。
 
-```bash title='从网络接口、RDMA 设备找回同一个 PCIe 设备'
-# 网络接口和 RDMA 设备各自所在的 PCIe 设备目录；同一个端口时两行输出相同
+```bash title='从 network interface、RDMA 设备找回同一个 PCIe 设备'
+# network interface 和 RDMA 设备各自所在的 PCIe 设备目录；同一个端口时两行输出相同
 readlink -f /sys/class/net/ens1f0/device
 readlink -f /sys/class/infiniband/mlx5_0/device
-# Mellanox 工具：列出每个 RDMA 设备端口对应的网络接口
+# Mellanox 工具：列出每个 RDMA 设备端口对应的 network interface
 ibdev2netdev
 ```
 

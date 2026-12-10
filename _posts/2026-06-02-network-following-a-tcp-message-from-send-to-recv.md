@@ -16,14 +16,14 @@ date: 2026-06-02 20:00:00
 
 ## 一、总览
 
-本文跟着 rank 8 发给 rank 0 的一条 1 MB 消息走一遍，按它经过的顺序讲网络。发之前要先有一条连接：两端各有一个 socket，用三次握手对上号（第二章）；连接往哪个地址去、从哪张网卡出去，由 IP 地址和路由表决定（第三章）。`send()` 把数据拷进内核，TCP 把它切成段、编上序号，靠确认和重传保证送到，靠窗口控制一次发多少（第四章）；段经过发送队列和描述符环交给网卡，网卡用 DMA 读走、封成以太网帧（第五章）；帧在网线和交换机里走，可能排队、可能被丢（第六章）；到了对端，网卡写进内存、通知 CPU，内核把数据交给 socket，唤醒 `recv()`，再回一个确认（第七章）。走完一遍，再算这条路的代价、看 RDMA 拿掉了哪几段（第八章），最后是出了问题怎样从外面看（第九章）。
+本文跟着 rank 8 发给 rank 0 的一条 1 MB 消息走一遍，按它经过的顺序讲网络。发之前要先有一条连接：两端各有一个 socket，用三次握手对上号（第二章）；连接往哪个地址去、从哪个 network interface（网络接口：内核里代表一个网卡端口的对象）出去，由 IP 地址和路由表决定（第三章）。`send()` 把数据拷进内核，TCP 把它切成段、编上序号，靠确认和重传保证送到，靠窗口控制一次发多少（第四章）；段经过发送队列和描述符环交给网卡，网卡用 DMA 读走、封成以太网帧（第五章）；帧在网线和交换机里走，可能排队、可能被丢（第六章）；到了对端，网卡写进内存、通知 CPU，内核把数据交给 socket，唤醒 `recv()`，再回一个确认（第七章）。走完一遍，再算这条路的代价、看 RDMA 拿掉了哪几段（第八章），最后是出了问题怎样从外面看（第九章）。
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：本篇主线：一条 TCP 消息从建立连接、选路、进内核、出主机、过网络、到对端，再算代价、查问题
 flowchart TB
   A["<b>建立连接（第二章）</b><br/>• socket 与 fd<br/>• 五元组<br/>• 三次握手与两种连接失败<br/>• TCPStore 与 NCCL bootstrap"]
-  B["<b>选路（第三章）</b><br/>• IP 地址与子网<br/>• 路由表选出口网卡<br/>• 邻居表找 MAC 地址<br/>• 多张网卡与 NCCL_SOCKET_IFNAME"]
+  B["<b>选路（第三章）</b><br/>• network interface：内核里的端口对象<br/>• IP 地址与子网<br/>• 路由表选出口<br/>• 邻居表找 MAC 地址<br/>• 多张网卡：NIC、NET 与 NCCL_SOCKET_IFNAME"]
   C["<b>进内核（第四章）</b><br/>• send() 拷进发送缓冲区<br/>• MTU 与 MSS<br/>• 序号、确认与重传<br/>• 接收窗口与拥塞窗口"]
   D["<b>出主机（第五章）</b><br/>• 发送队列<br/>• 描述符环与 DMA<br/>• TSO 与校验和卸载"]
   E["<b>过网络（第六章）</b><br/>• 以太网帧与有效带宽<br/>• 交换机转发与 ECMP<br/>• 排队与丢包<br/>• 一个包的延迟"]
@@ -48,7 +48,7 @@ flowchart TB
 **说明**：
 
 - **建立连接**：socket 是内核里的一个对象，进程用 fd 指着它；一条连接由两端的 IP 地址和端口（五元组）标识，靠三次握手建立。连不上分两种：对方拒绝，或者没有回音（[第二章](#二建立连接socket端口与三次握手)）。
-- **选路**：目的地址查路由表，决定从哪张网卡出去、用哪个源地址；同一子网里还要找到对方的 MAC 地址。GPU 服务器有好几张网卡，选错了就连不通（[第三章](#三选路ip-地址路由表与出口网卡)）。
+- **选路**：内核为每个网卡端口建一个 network interface；目的地址查路由表，决定从哪个 network interface 出去、用哪个源地址；同一子网里还要找到对方的 MAC 地址。GPU 服务器有好几张网卡，选错了就连不通（[第三章](#三选路network-interfaceip-地址与路由表)）。
 - **进内核**：`send()` 只是把数据拷进内核的发送缓冲区；TCP 把它切成 MSS 大小的段，每段带序号，对端确认了才算送到，丢了要重传；一次能发多少由两个窗口决定（[第四章](#四进内核发送缓冲区与-tcp-的可靠传输)）。
 - **出主机**：段经过发送队列挂到网卡的描述符环上，网卡用 DMA 读走；大段的切分和校验和可以交给网卡做（[第五章](#五出主机发送队列描述符环与卸载)）。
 - **过网络**：每个以太网帧都带着头和间隔，线速里只有约 94% 是数据；交换机查表转发，多条上行时按流的哈希选一条；出口忙时排队，队列满了就丢（[第六章](#六过网络以太网帧交换机与排队)）。
@@ -59,7 +59,7 @@ flowchart TB
 | 章 | 一条消息经过的阶段 | 内容 |
 |---|---|---|
 | 二 | 建立连接 | socket 与 fd<br/>五元组<br/>三次握手与连接失败<br/>TCPStore 与 NCCL bootstrap |
-| 三 | 选路 | IP 地址与子网<br/>路由表<br/>邻居表<br/>多张网卡与 `NCCL_SOCKET_IFNAME` |
+| 三 | 选路 | network interface<br/>IP 地址与子网<br/>路由表<br/>邻居表<br/>多张网卡：NIC、NET 与 `NCCL_SOCKET_IFNAME` |
 | 四 | 进内核 | 发送缓冲区<br/>MTU 与 MSS<br/>序号、确认与重传<br/>窗口 |
 | 五 | 出主机 | 发送队列<br/>描述符环与 DMA<br/>TSO 与校验和卸载 |
 | 六 | 过网络 | 以太网帧与有效带宽<br/>交换机转发与 ECMP<br/>排队与丢包<br/>一个包的延迟 |
@@ -168,21 +168,40 @@ flowchart TB
   ROOT -->|"每个 rank 都知道下一个 rank 在哪"| RING
 ```
 
-![TCPStore 与 NCCL bootstrap 的数据和连接：TCPStore 里一个键存着 128 字节的 ncclUniqueId，里面是 magic 和 root 的地址；各 rank 连 TCPStore 取到它，再连 root 报到，root 回告下一个 rank 的地址，各 rank 连成环](/img/in-post/net-basics-bootstrap.svg)
+![TCPStore 与 NCCL bootstrap：上半是传的数据（TCPStore 里的 uniqueId、报到用的 extInfo），下半按顺序是 set、get、报到、root 回告下一个 rank 的地址、连环并核对 magic、环上 AllGather](/img/in-post/net-basics-bootstrap.svg)
 
 **说明**：
 
-- **TCPStore**：PyTorch 的 `init_process_group` 用它做「集合点」。服务端监听的就是 `MASTER_ADDR:MASTER_PORT`：直接启动时由 rank 0 监听，用 torchrun 启动时由 0 号节点上的 torchrun 进程监听，地址不变。各 rank 连上来，之后谁 `set` 一个键，别人就能 `get` 到。`ProcessGroupNCCL::broadcastUniqueNCCLID` 就是这样把 `ncclUniqueId` 发给所有 rank（[`ProcessGroupNCCL.cpp`](https://github.com/pytorch/pytorch/blob/v2.12.0/torch/csrc/distributed/c10d/ProcessGroupNCCL.cpp)）。
-- **NCCL 的 bootstrap**：`ncclUniqueId` 里装的是 root 的 socket 地址和一个随机数 magic。每个 rank 先连 root，root 收齐以后告诉每个 rank 它的下一个 rank 在哪，各 rank 再连成一个环（[`src/bootstrap.cc`](https://github.com/NVIDIA/nccl/blob/v2.28.9-1/src/bootstrap.cc) 的 `bootstrapRoot`、`bootstrapInit`）。连接建立后双方先核对 magic，不一致就断开，这样同一个端口上误连进来的别的任务不会被当成自己人。
+- **TCPStore（①②）**：PyTorch 的 `init_process_group` 用它做「集合点」，是一个键值存储，提供 `set`、`get`、`wait`。服务端监听的就是 `MASTER_ADDR:MASTER_PORT`：直接启动时在 rank 0 进程里，用 torchrun 启动时在 0 号节点的 torchrun 进程里，地址不变。`ProcessGroupNCCL::broadcastUniqueNCCLID` 用它把 `ncclUniqueId` 发给所有 rank：rank 0 `set`，其余 rank `get`，还没有值就等（[`ProcessGroupNCCL.cpp`](https://github.com/pytorch/pytorch/blob/v2.12.0/torch/csrc/distributed/c10d/ProcessGroupNCCL.cpp)）。
 - **传的是什么（上图上半）**：
   - TCPStore 里的那一项：键是 `"0"`（这个进程组的第 0 个 communicator），值是 128 字节的 `ncclUniqueId`。PyTorch 不解读它，原样 `set`、`get`。
-  - `ncclUniqueId` 拆开是 `ncclBootstrapHandle`：一个 64 位随机数 magic，加 root 的 socket 地址，其余字节补零（[`src/include/bootstrap.h`](https://github.com/NVIDIA/nccl/blob/v2.28.9-1/src/include/bootstrap.h)）。
-  - 每个 rank 连 root 时发一个 `extInfo`：自己的 rank 号、总 rank 数，以及自己开的两个监听地址。一个给 root 回信用，root 收齐后连回来，告诉它下一个 rank 的环地址；另一个是自己在环上的地址，等前一个 rank 连进来。
+  - `ncclUniqueId` 拆开是 `ncclBootstrapHandle`：一个 64 位随机数 magic，加 root 的 socket 地址，其余字节补零（[`src/include/bootstrap.h`](https://github.com/NVIDIA/nccl/blob/v2.28.9-1/src/include/bootstrap.h)）。root 是 rank 0 里 NCCL 起的一个线程。
+  - 每个 rank 报到时发一个 `extInfo`：自己的 rank 号、总 rank 数，以及自己开的两个监听地址 A、B。
+- **NCCL 的 bootstrap（③～⑥）**（[`src/bootstrap.cc`](https://github.com/NVIDIA/nccl/blob/v2.28.9-1/src/bootstrap.cc) 的 `bootstrapRoot`、`bootstrapInit`）：
+  - ③ 每个 rank 按 uniqueId 里的地址连 root，发 `extInfo` 报到。
+  - ④ root 收齐以后，连回每个 rank 的 A，告诉它下一个 rank 的 B。
+  - ⑤ 每个 rank 连下一个 rank 的 B，16 个 rank 连成一个环。
+  - ⑥ 在环上做一次 AllGather，每个 rank 拿到所有 rank 的 proxy 线程地址等信息，后面的初始化都用得上。
+- **magic 防误连**：bootstrap 的每条连接建立时，双方先核对 magic，不一致就断开。同一台机器上另一个任务恰好连到这个端口，也不会被当成自己人。
 - **都是控制面**：这两套连接只传几十到几千字节的小消息：地址、句柄、拓扑信息。训练的数据走 NVLink 和 RDMA，不走它们；但它们连不通，训练就起不来。[《NCCL 架构》](/nccl-architecture-topology-channels-algorithms-and-protocols.html)讲 bootstrap 之后的初始化，[《RDMA 与 GPUDirect》第五章](/rdma-and-gpudirect.html#五连接建立)讲怎样借这条 TCP 连接交换 RDMA 的连接信息。
 
-## 三、选路：IP 地址、路由表与出口网卡
+## 三、选路：network interface、IP 地址与路由表
 
-### 1. IP 地址与子网
+### 1. network interface：内核里代表一个端口的对象
+
+内核收发数据时不直接面对网卡。驱动为网卡（NIC，Network Interface Card）的每个端口在内核里建一个对象，叫 **network interface**（网络接口），名字就是 `ens1f0`、`ib0`、`lo` 这些。IP 地址配在 network interface 上，路由表的出口写的是 network interface，`ip`、`ss`、`tcpdump` 和 `NCCL_SOCKET_IFNAME` 认的也都是它：
+
+![network interface：内核为网卡的一个端口建的对象，里面有名字、编号、MAC、MTU、状态、IP 地址、收发队列和计数器；lo、docker0、veth 这类 network interface 后面没有网卡](/img/in-post/net-basics-netif.svg)
+
+**说明**：
+
+- **和网卡的关系**：NIC 是插在机器里的硬件，network interface 是内核里的对象。NIC 名字里的 I 也是 interface，但两者不是一回事：一块双口 NIC 有两个端口，驱动建两个 network interface（第 5 节）。
+- **可以这么理解**：fd 是进程手里指向一个 socket 的编号（第二章第 1 节）；network interface 是内核里代表「一个能收发帧的口」的对象。上层协议栈只跟它打交道，不关心它后面是以太网卡、InfiniBand 卡，还是根本没有硬件。
+- **后面不一定有网卡**：`lo` 是回环，发给 127.0.0.1 的包在内核里绕一圈就回来；`docker0` 是内核里的软件网桥；`veth` 是一对首尾相连的虚拟接口，一端放进容器里叫 `eth0`，另一端插在 `docker0` 上。这些 network interface 收发的帧都不经过任何网卡。
+- **字段在后面各章出场**：MTU 决定一段最多多大（第四章第 2 节），收发队列对应网卡的描述符环（第五章、第七章），计数器是排查丢包的第一站（第九章第 3 节）。
+- **看它**：`ip link` 列出所有 network interface 的名字、MAC、MTU 和状态，`ip addr` 再加上 IP 地址，`ip -s link` 看计数器，`ethtool -l ens1f0` 看队列数。
+
+### 2. IP 地址与子网
 
 IPv4 地址是 32 位，写成四个 0–255 的数。地址后面的 `/24` 是**前缀长度**：前 24 位是网络号，后 8 位是这个网络里的主机号。网络号相同的两个地址在同一个**子网**里，可以经交换机直接互通，不用经过路由器。
 
@@ -190,23 +209,23 @@ IPv4 地址是 32 位，写成四个 0–255 的数。地址后面的 `/24` 是*
 
 **说明**：
 
-- **同一子网**：10.0.0.1/24 和 10.0.0.2/24 前 24 位相同，在同一个子网里。node-1 发给 node-0 的包直接交给交换机，交换机按 MAC 地址转发（第 3 节）。
+- **同一子网**：10.0.0.1/24 和 10.0.0.2/24 前 24 位相同，在同一个子网里。node-1 发给 node-0 的包直接交给交换机，交换机按 MAC 地址转发（第 4 节）。
 - **不同子网**：目的地址不在本机任何一个子网里时，包要先发给**网关**（一台路由器，或者三层交换机），由它往下一段转发。大规模 GPU 集群的计算网络常常每台 leaf 交换机下是一个子网，跨 leaf 就要经过路由（[《硬件互联》第八章](/hardware-interconnect-pcie-nvlink-and-topology.html#八集群级拓扑fat-tree-与-rail-optimized)）。
-- **一张网卡可以有多个地址，一台机器有多张网卡**：每个地址各自带一个前缀长度。`ip addr` 列出本机所有网卡和地址。
+- **一个 network interface 可以有多个地址，一台机器有多个 network interface**：每个地址各自带一个前缀长度。`ip addr` 列出本机所有 network interface 和它们的地址。
 
-### 2. 路由表决定从哪张网卡出去
+### 3. 路由表决定从哪个 network interface 出去
 
-`connect(10.0.0.1)` 时，内核拿目的地址去查**路由表**：每一行是一个目的网段和去那里的走法（从哪张网卡出去、要不要经网关、用哪个源地址）。几行都匹配时，选前缀最长、也就是最具体的那一行。
+`connect(10.0.0.1)` 时，内核拿目的地址去查**路由表**：每一行是一个目的网段和去那里的走法（从哪个 network interface 出去、要不要经网关、用哪个源地址）。几行都匹配时，选前缀最长、也就是最具体的那一行。
 
 ![路由表查找：目的地址 10.0.0.1 同时匹配 10.0.0.0/24 和默认路由 0.0.0.0/0，选前缀更长的 10.0.0.0/24，从 ens1f0 出去，源地址 10.0.0.2](/img/in-post/net-basics-route-lookup.svg)
 
 **说明**：
 
 - **最长前缀匹配**：默认路由 `0.0.0.0/0` 匹配一切地址，但前缀长度是 0，最不具体；只有别的行都不匹配时才用它。
-- **路由同时决定源地址**：一个连接的本端 IP 就是出口网卡上的地址。同一个 rank 连不同的目的地址，可能从不同的网卡出去、用不同的源地址。
-- **查一个地址怎么走**：`ip route get 10.0.0.1` 直接给出结果：从哪张网卡（`dev`）出去、经不经网关（`via`）、源地址是什么（`src`）。连不通时第一件事就是在发送端跑这条命令。
+- **路由同时决定源地址**：一个连接的本端 IP 就是出口 network interface 上的地址。同一个 rank 连不同的目的地址，可能从不同的 network interface 出去、用不同的源地址。
+- **查一个地址怎么走**：`ip route get 10.0.0.1` 直接给出结果：从哪个 network interface（`dev`）出去、经不经网关（`via`）、源地址是什么（`src`）。连不通时第一件事就是在发送端跑这条命令。
 
-### 3. 邻居表：同一子网里找到对方的 MAC 地址
+### 4. 邻居表：同一子网里找到对方的 MAC 地址
 
 IP 地址决定包往哪去，真正在网线上送一个以太网帧，用的是网卡的硬件地址：**MAC 地址**（Media Access Control address，媒体访问控制地址，48 位，出厂时写在网卡里）。同一子网里，发送端要先知道 10.0.0.1 对应哪个 MAC 地址，这一步叫 **ARP**（Address Resolution Protocol，地址解析协议）：
 
@@ -228,38 +247,51 @@ sequenceDiagram
 
 - **邻居表**：结果缓存在内核的邻居表里，`ip neigh` 能看到每个地址对应的 MAC 地址和状态。过一段时间不用会重新确认。
 - **经网关时**：目的地址不在同一子网时，ARP 问的是网关的 MAC 地址。以太网帧只送到网关，IP 包里的目的地址不变，由网关接着往下送。
-- **ARP 失败**：对方不回答（地址写错、对方网卡没起来、两边其实不在一个二层网络里），`connect` 最终报 `No route to host`。
-- **InfiniBand 不用 ARP 和 MAC**：IB 网络有自己的地址（LID、GID）和子网管理器，见[《RDMA 与 GPUDirect》第七章](/rdma-and-gpudirect.html#七链路层infiniband-与-roce-v2)。不过 IB 网卡上也能跑 IP（叫 IPoIB，接口名通常是 `ib0`、`ib1`），TCP 照样能走。
+- **ARP 失败**：对方不回答（地址写错、对方的 network interface 没起来、两边其实不在一个二层网络里），`connect` 最终报 `No route to host`。
+- **InfiniBand 不用 ARP 和 MAC**：IB 网络有自己的地址（LID、GID）和子网管理器，见[《RDMA 与 GPUDirect》第七章](/rdma-and-gpudirect.html#七链路层infiniband-与-roce-v2)。不过 IB 网卡上也能跑 IP（叫 IPoIB，network interface 的名字通常是 `ib0`、`ib1`），TCP 照样能走。
 
-### 4. 一台 GPU 服务器上的多张网卡与 `NCCL_SOCKET_IFNAME`
+### 5. 多张网卡：NIC、NET 与 `NCCL_SOCKET_IFNAME`
 
-「网卡」这个词在不同的层指不同的东西。以一块双口网卡为例：
+NCCL 的日志和环境变量里，网卡有好几个名字：NIC、NET、HCA、`ens1f0`、`mlx5_0`。它们常常指同一个端口，只是在不同的层。以 node-1 上一块双口网卡的端口 1 为例：
 
-![一块双口网卡在各层的样子：硬件上一张卡两个端口，PCIe 上两个 function，Linux 里每个端口一个网络接口和一个 RDMA 设备，NCCL 拓扑里合成一个 NIC 节点、下面两个 NET 设备](/img/in-post/net-basics-nic-layers.svg)
+| 层 | 这个端口叫什么 | 在哪里看到 | 谁用这个名字 |
+|---|---|---|---|
+| 硬件 | NIC 上的端口 1 | 机箱后面板 | — |
+| PCIe | function `0000:1a:00.0` | `lspci` | NCCL 算 GPU 到网卡的 PCIe 距离 |
+| network interface | `ens1f0` | `ip addr` | TCP/IP；`NCCL_SOCKET_IFNAME` |
+| RDMA 设备 | `mlx5_0` 的端口 1 | `ibv_devices` | verbs；`NCCL_IB_HCA` |
+| NCCL 拓扑里的 NIC 节点 | 整块卡（两个端口合成一个节点） | `NCCL_TOPO_DUMP_FILE` 导出的拓扑 | 算这块卡离哪张 GPU 近 |
+| NCCL 的 NET 设备 | `NET/IB/0` | NCCL 日志 | 实际收发数据 |
 
-**说明**：
-
-- **硬件与 PCIe**：一张卡、一颗芯片、两个端口。在 PCIe 上，每个端口一般是一个独立的 function，有自己的地址（BDF：总线、设备、功能号，`1a:00.0` 和 `1a:00.1`，[《机器》第四章](/gpu-server-how-the-parts-work-together.html#四cpu-怎样找到设备怎样给它下命令)）。
-- **Linux 里，每个端口两个对象**：驱动绑定到一个 function 后，建出两个对象，在 `/sys` 里都指回同一个 PCIe 设备（[《机器》第七章](/gpu-server-how-the-parts-work-together.html#七驱动sys-与-dev软件看到的机器)）：
-  - **网络接口**：`ip addr` 列出的 `ens1f0`，配 IP 地址，收发走内核的 TCP/IP 协议栈。本文讲的都是这一层。InfiniBand 卡的网络接口叫 `ib0`，是跑在 InfiniBand 上的 IP（IPoIB）。
-  - **RDMA 设备**：`ibv_devices` 列出的 `mlx5_0`，收发走 verbs 接口，绕过内核协议栈（[《RDMA 与 GPUDirect》](/rdma-and-gpudirect.html)）。
-- **NCCL 的 NIC 和 NET**：
-  - **NIC**：NCCL 建拓扑时，一个 NIC 节点对应一张物理卡。它按 PCIe 地址建节点时忽略功能号，同一张卡的两个 function 落到同一个 NIC 上（[`src/graph/topo.cc`](https://github.com/NVIDIA/nccl/blob/v2.28.9-1/src/graph/topo.cc)）。
-  - **NET**：net 插件报上来的一个能收发的设备。IB 插件里是一个 RDMA 设备的一个端口，Socket 插件里是一个网络接口。日志里 `via NET/IB/0` 指的是 NET 设备 0。
-  - NIC 用来算 GPU 到网卡的 PCIe 距离，NET 是真正拿来收发的设备。详见[《NCCL 架构》第三章](/nccl-architecture-topology-channels-algorithms-and-protocols.html#三拓扑探测从-sys-和-nvml-到-xml-树)。
-- **哪个变量选哪一层**：`NCCL_SOCKET_IFNAME` 选网络接口，bootstrap 和 Socket 传输用；`NCCL_IB_HCA` 选 RDMA 设备，可以带端口号（`mlx5_0:1`），IB 和 RoCE 传输用。
-
-一台 8 卡 GPU 服务器上通常有好几类网络接口，各在各的子网里：
-
-![一台 GPU 服务器的网络接口：lo、docker0、管理网 eno1、前端或存储网 ens1f0、计算网 8 个 ib 接口；NCCL 没有设 NCCL_SOCKET_IFNAME 时按 ib、与 NCCL_COMM_ID 同子网、非 docker/lo/virbr、docker、lo 的顺序挑](/img/in-post/net-basics-server-interfaces.svg)
+Table: 同一个网卡端口在各层的名字
 
 **说明**：
 
-- **几类接口**：`lo` 是本机回环（127.0.0.1，只通本机）；`docker0` 是 Docker 建的虚拟网桥（只通本机上的容器）；`eno1` 之类是接管理网的以太网口；`ens1f0` 之类是接前端或存储网的高速以太网口；`ib0`～`ib7` 是计算网 InfiniBand 网卡上的 IPoIB 接口，或者 RoCE 网卡对应的以太网接口。
-- **NCCL 怎么挑**：bootstrap 和 Socket 传输用哪张网卡，由 `ncclFindInterfaces` 决定（[`src/misc/socket.cc`](https://github.com/NVIDIA/nccl/blob/v2.28.9-1/src/misc/socket.cc)）。设了 `NCCL_SOCKET_IFNAME` 就只用它指定的；没设就按顺序找：名字以 `ib` 开头的接口；和 `NCCL_COMM_ID` 里的地址同一子网的接口；除 `docker`、`lo`、`virbr` 以外的任何接口；最后才是 `docker`、`lo`、`virbr`。
-- **会挑错的情形**：各 rank 挑中的接口不在同一个子网（比如有的机器 `ib0` 有 IP、有的没有），一方报出的监听地址另一方连不到，表现为 bootstrap 连接超时；或者挑中了只有 1 Gb/s 的管理网口，Socket 传输慢一个数量级。所以多机任务一般显式写 `NCCL_SOCKET_IFNAME`，值是接口名前缀（`ens1f0`、`ib`），开头加 `=` 表示完全匹配，加 `^` 表示排除。
-- **在容器里**：容器有自己的网络 namespace（[《操作系统》第九章](/os-following-a-rank-from-launch-to-exit.html#九放进容器隔离限额与权限)），默认只看到一张虚拟网卡 `eth0`，包要经主机上的网桥和地址转换出去，看不到物理网卡。多机训练的容器一般用 `--network=host`（Kubernetes 里是 `hostNetwork: true`），或者用 Multus 之类的插件把物理网卡交给容器。
-- **PyTorch 这一侧**：TCPStore 连的是 `MASTER_ADDR`，走哪张网卡由路由表决定，不看 `NCCL_SOCKET_IFNAME`；Gloo 后端用 `GLOO_SOCKET_IFNAME` 指定。
+- **NIC 和 NET 为什么都要**：NIC 是 PCIe 拓扑上的一个点，回答「这块卡离哪张 GPU 近、要不要过 CPU」；NET 是 net 插件交给 NCCL 的收发设备，回答「数据从哪个口发出去」。一块双口卡在拓扑里只有一个位置，却有两个能独立收发的口，所以是一个 NIC、两个 NET。
+- **HCA**（Host Channel Adapter，主机通道适配器）：InfiniBand 对 RDMA 网卡的叫法，`NCCL_IB_HCA` 里的 HCA 就是 RDMA 设备，写法是 `mlx5_0` 或带端口的 `mlx5_0:1`。
+- **Socket 传输时**：没有 RDMA 设备，NET 设备直接对应一个 network interface，日志里是 `NET/Socket/0`。
+
+同一张卡从上到下的对应关系：
+
+![一块双口网卡在各层的样子：硬件上一张卡两个端口，PCIe 上两个 function，Linux 里每个端口一个 network interface 和一个 RDMA 设备，NCCL 拓扑里合成一个 NIC 节点、下面两个 NET 设备](/img/in-post/net-basics-nic-layers.svg)
+
+**说明**：
+
+- **硬件与 PCIe**：每个端口在 PCIe 上一般是一个独立的 function，有自己的地址（BDF：总线、设备、功能号，[《机器》第四章](/gpu-server-how-the-parts-work-together.html#四cpu-怎样找到设备怎样给它下命令)）。
+- **Linux 里，每个端口两个对象**：驱动在每个 function 上建一个 network interface（第 1 节），收发走内核的 TCP/IP；再建一个 RDMA 设备，收发走 verbs，绕过内核协议栈（[《RDMA 与 GPUDirect》](/rdma-and-gpudirect.html)）。两者在 `/sys` 里都指回同一个 PCIe 设备（[《机器》第七章](/gpu-server-how-the-parts-work-together.html#七驱动sys-与-dev软件看到的机器)）。
+- **NCCL 里合并**：NCCL 按 PCIe 地址建 NIC 节点时忽略功能号，同一张卡的两个 function 落到同一个 NIC 上（[`src/graph/topo.cc`](https://github.com/NVIDIA/nccl/blob/v2.28.9-1/src/graph/topo.cc)）；每个端口各报一个 NET。拓扑怎样用它们，见[《NCCL 架构》第三章](/nccl-architecture-topology-channels-algorithms-and-protocols.html#三拓扑探测从-sys-和-nvml-到-xml-树)。
+
+一台 8 卡 GPU 服务器上通常有好几类 network interface，各在各的子网里：
+
+![一台 GPU 服务器的 network interface：lo、docker0、管理网 eno1、前端或存储网 ens1f0、计算网 8 个 ib 接口；NCCL 没有设 NCCL_SOCKET_IFNAME 时按 ib、与 NCCL_COMM_ID 同子网、非 docker/lo/virbr、docker、lo 的顺序挑](/img/in-post/net-basics-server-interfaces.svg)
+
+**说明**：
+
+- **几类 network interface**：`lo` 是本机回环（127.0.0.1，只通本机）；`docker0` 是 Docker 建的虚拟网桥（只通本机上的容器）；`eno1` 之类是接管理网的以太网口；`ens1f0` 之类是接前端或存储网的高速以太网口；`ib0`～`ib7` 是计算网 InfiniBand 网卡上的 IPoIB 接口，或者 RoCE 网卡对应的以太网接口。
+- **NCCL 怎么挑**：bootstrap 和 Socket 传输用哪个 network interface，由 `ncclFindInterfaces` 决定（[`src/misc/socket.cc`](https://github.com/NVIDIA/nccl/blob/v2.28.9-1/src/misc/socket.cc)）。设了 `NCCL_SOCKET_IFNAME` 就只用它指定的；没设就按顺序找：名字以 `ib` 开头的；和 `NCCL_COMM_ID` 里的地址同一子网的；除 `docker`、`lo`、`virbr` 以外的任何一个；最后才是 `docker`、`lo`、`virbr`。
+- **会挑错的情形**：各 rank 挑中的 network interface 不在同一个子网（比如有的机器 `ib0` 有 IP、有的没有），一方报出的监听地址另一方连不到，表现为 bootstrap 连接超时；或者挑中了只有 1 Gb/s 的管理网口，Socket 传输慢一个数量级。所以多机任务一般显式写 `NCCL_SOCKET_IFNAME`，值是 network interface 名字的前缀（`ens1f0`、`ib`），开头加 `=` 表示完全匹配，加 `^` 表示排除。
+- **在容器里**：容器有自己的网络 namespace（[《操作系统》第九章](/os-following-a-rank-from-launch-to-exit.html#九放进容器隔离限额与权限)），默认只看到一个 veth 的 `eth0`（第 1 节），包要经主机上的网桥和地址转换出去，看不到物理网卡。多机训练的容器一般用 `--network=host`（Kubernetes 里是 `hostNetwork: true`），或者用 Multus 之类的插件把物理网卡交给容器。
+- **PyTorch 这一侧**：TCPStore 连的是 `MASTER_ADDR`，走哪个 network interface 由路由表决定，不看 `NCCL_SOCKET_IFNAME`；Gloo 后端用 `GLOO_SOCKET_IFNAME` 指定。
 
 ## 四、进内核：发送缓冲区与 TCP 的可靠传输
 
@@ -703,6 +735,6 @@ ss -ltn                    # 本机所有在 LISTEN 的端口
     </details>
 
 [^q0]: 不一定。`send` 是一次系统调用，把数据从用户 buffer 拷进内核里这个 socket 的发送缓冲区就返回，返回值是拷进去的字节数。之后由内核切段、交给网卡发出；对端回了覆盖这些字节的 ACK，才说明对端内核收到了，内核也到这时才把这份数据从发送队列里删掉。详见[第四章](#四进内核发送缓冲区与-tcp-的可靠传输)。
-[^q1]: 由路由表决定：内核拿目的地址按最长前缀匹配找到一行，那一行写着出口网卡和源地址，`ip route get <地址>` 直接给出结果。NCCL 的 bootstrap 和 Socket 传输要先挑一张网卡、把它的地址报给别的 rank；没设 `NCCL_SOCKET_IFNAME` 时按 `ib*`、与 `NCCL_COMM_ID` 同子网、非 docker/lo/virbr、docker、lo 的顺序挑，各机器网卡配置不一致或挑中了管理网口时，别的 rank 就连不到或很慢。详见[第三章](#三选路ip-地址路由表与出口网卡)。
+[^q1]: 由路由表决定：内核拿目的地址按最长前缀匹配找到一行，那一行写着出口 network interface 和源地址，`ip route get <地址>` 直接给出结果。NCCL 的 bootstrap 和 Socket 传输要先挑一张网卡、把它的地址报给别的 rank；没设 `NCCL_SOCKET_IFNAME` 时按 `ib*`、与 `NCCL_COMM_ID` 同子网、非 docker/lo/virbr、docker、lo 的顺序挑，各机器网卡配置不一致或挑中了管理网口时，别的 rank 就连不到或很慢。详见[第三章](#三选路network-interfaceip-地址与路由表)。
 [^q2]: 100 Gb/s 是 12.5 GB/s 单向；MTU 1500 时每帧线上 1538 字节只有 1448 字节是数据，上限约 11.8 GB/s 单向，MTU 9000 时约 12.4 GB/s。单条连接通常先受限于一个核（约 42 Gb/s）。丢一个包，有后续段时靠三个重复 ACK 快速重传，多一个来回；没有后续段时要等 RTO，最少 200 ms；同时拥塞窗口被砍，吞吐要一段时间才恢复。详见[第四章](#四进内核发送缓冲区与-tcp-的可靠传输)和[第六章](#六过网络以太网帧交换机与排队)。
 [^q3]: 发送端 CPU：系统调用、把数据拷进内核、TCP 协议处理（切段、序号、重传定时器）、写描述符敲门铃。接收端 CPU：处理中断和 NAPI 轮询、TCP 协议处理、唤醒应用线程、把数据拷给应用。RDMA 拿掉了系统调用和内核协议栈（应用在用户态直接写网卡队列、轮询完成）、两次拷贝（网卡直接读写注册过的应用 buffer）和 CPU 上的协议处理（网卡做分段、确认、重传）；网络里的排队和丢包没有拿掉。详见[第七章](#七到对端中断napi-与-recv)和[第八章](#八这条路的代价与-rdma-拿掉了哪几段)。

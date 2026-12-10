@@ -197,19 +197,23 @@ add<<<(n + 255) / 256, 256, 0, s>>>(y, x, n);
 
 GPU 由几十到上百个 **SM**（Streaming Multiprocessor，流式多处理器）组成，A100 有 108 个，H100 SXM 有 132 个。一个 SM 是一套独立的执行单元：自己的寄存器堆、shared memory、warp 调度器和一组运算单元。SM 不是一个线程一个线程地执行，而是以 32 个线程为一组：一组叫一个 **warp**，同一个 warp 的 32 个线程在同一时刻执行同一条指令，各自处理自己的数据。一个 512 线程的 block 就是 16 个 warp：
 
-![warp：一个 512 线程的 block 分成 16 个 warp；SM 的 4 个 warp 调度器每个周期从就绪的 warp 里挑一个发射指令；warp 内分支时两条路径依次执行](/img/in-post/gpu-basics-warp.svg)
+![warp：一个 512 线程的 block 分成 16 个 warp；SM 的 4 个 warp 调度器每个周期从就绪的 warp 里挑一个发射指令；warp 内分支时两条路径依次执行，耗时相加](/img/in-post/gpu-basics-warp.svg)
 
 **说明**：
 
 - **调度单位是 warp**：H100 和 A100 的每个 SM 有 4 个 warp 调度器，每个周期各挑一个就绪的 warp 发射一条指令。一个 warp 在等内存时，调度器换别的 warp 执行，靠大量 warp 轮流把访存延迟藏起来。
-- **分支**：同一 warp 里有的线程走 `if`、有的走 `else`，两条路径会依次执行，没走这条路的线程在旁边空等，这叫**分支发散**。
+- **branch divergence（分支发散）**：同一个 warp 里有的线程走 `if`、有的走 `else`，两条路径会依次执行，没走这条路的线程在旁边空等。怎么分都可能，不一定是一半：图里是 lane 0～9 走 `if`、10～31 走 `else`。只要不是整个 warp 都走同一边，耗时就是两条路径相加。
+- **怎么规避**：branch divergence 只发生在一个 warp 内部，不同 warp 走不同分支没有代价。
+  - **按 warp 分工**：让分支条件对整个 warp 取同一个值，比如按 warp 编号（`threadIdx.x / 32`）或 `blockIdx` 分支，而不是按 `threadIdx.x` 的奇偶。NCCL 的 send/recv kernel 就是这样分工的：一个 block 里的 warp 分成发送 warp 和接收 warp，以 warp 为单位划分，同一个 warp 走同一条路（[`src/device/sendrecv.h`](https://github.com/NVIDIA/nccl/blob/v2.28.9-1/src/device/sendrecv.h)）。
+  - **先整理数据**：把要走同一分支的元素排到一起，让相邻的 32 个线程大多走同一边。
+  - **短分支交给编译器**：分支很短时，编译器会把它改成两边都算、按条件挑结果，不跳转，也就没有依次执行的问题。
 - **warp 内的协作**：`__shfl_sync` 让一个 warp 的线程直接交换寄存器里的值，不经过内存；`__syncwarp` 让一个 warp 的线程互相等。[DeepEP](# "tip: DeepSeek 开源的 MoE 专家并行通信库") 让一个 warp 负责往网卡发一条请求，NCCL 的 LL128 让一个 warp 的线程合起来写一个 128 字节的 line（第六章第 3 节），都是以 warp 为单位分工。
 - **lane**：一个线程在自己 warp 里的编号（0～31）叫 lane id。
 - **为什么按 32 个一组**：
   - **控制逻辑分摊**：取指、译码、调度由 32 个线程分摊，一条指令驱动 32 个运算单元。芯片面积省下来，用来多放运算单元。
   - **访存合并**：一个 warp 的 32 个线程访问相邻地址时（比如上面 `add` 里的 `x[i]`），硬件把它们合并成少数几次 128 字节的访问，HBM 的带宽才用得满。
   - **切换不花时间**：很多 warp 同时驻留在 SM 上，各自的寄存器一直留在寄存器堆里，换一个 warp 执行不用保存、恢复上下文，每个周期都能换。一个 warp 等内存的几百个周期里，调度器去执行别的 warp，访存延迟就藏起来了。
-- **和 CPU 对比**：一个 warp 更像 CPU 上一个跑 32 宽 SIMD 指令的线程，warp 里的每个「线程」相当于 SIMD 的一条 lane。区别在写法：CPU 的 SIMD（AVX）要程序员按向量宽度写代码，SIMT 让人照着单个线程写，由硬件拼成 32 宽执行，分支也由硬件处理（代价是上面说的分支发散）。
+- **和 CPU 对比**：一个 warp 更像 CPU 上一个跑 32 宽 SIMD 指令的线程，warp 里的每个「线程」相当于 SIMD 的一条 lane。区别在写法：CPU 的 SIMD（AVX）要程序员按向量宽度写代码，SIMT 让人照着单个线程写，由硬件拼成 32 宽执行，分支也由硬件处理（代价是上面说的 branch divergence）。
 
 ### 3. 映射：block 落到 SM，线程落到 warp
 
@@ -222,12 +226,12 @@ GPU 由几十到上百个 **SM**（Streaming Multiprocessor，流式多处理器
 
 一个 SM 上能同时放几个 block，看资源够不够：
 
-![block 驻留在 SM 上：每个 SM 的寄存器、shared memory 和线程槽决定能同时放几个 block；放不下的 block 排队，等前面的 block 结束腾出资源](/img/in-post/gpu-basics-sm-residency.svg)
+![block 驻留在 SM 上：每个 SM 的寄存器、shared memory、线程数和 block 数四个上限决定能同时放几个 block；放不下的 block 排队，等前面的 block 结束腾出资源](/img/in-post/gpu-basics-sm-residency.svg)
 
 **说明**：
 
 - **一个 block 只在一个 SM 上**：block 被放上某个 SM 后，一直在那里跑到结束，不会迁移，也不会被同一进程的别的 kernel 换下来。
-- **一个 SM 能放几个 block**：取决于三样资源谁先用完：寄存器（每个 SM 64K 个 32 位寄存器）、shared memory（H100 每个 SM 最多 228 KB，A100 最多 164 KB）、线程数（每个 SM 最多 2048 个线程、32 个 block）。一个 block 用的寄存器多、shared memory 大，一个 SM 就只放得下一个。这个比例叫**占用率**（occupancy）。
+- **一个 SM 能放几个 block**：看四个上限哪个先到：寄存器（每个 SM 64K 个 32 位寄存器）、shared memory（H100 每个 SM 最多 228 KB，A100 最多 164 KB）、线程数（每个 SM 最多同时驻留 2048 个线程，即 64 个 warp）、block 数（每个 SM 最多 32 个）。比如 512 线程的 block，只看线程数一个 SM 能放 4 个；如果每个 block 要 100 KB shared memory，H100 上就只能放 2 个。一个 block 用的寄存器多、shared memory 大，一个 SM 就只放得下一个。这个比例叫**占用率**（occupancy）。
 - **`__launch_bounds__`**：kernel 上的这个声明告诉编译器「每个 block 最多多少线程、每个 SM 至少放几个 block」，编译器据此控制每个线程用多少寄存器。vLLM custom all-reduce 的 kernel 写的是 `__launch_bounds__(512, 1)`：每个 block 512 线程，一个 SM 放一个就够（[《推理侧的通信》第三章](/inference-communication-custom-all-reduce-and-kv-transfer.html#三看一看custom-all-reduce-的实现)）。
 - **放不下就排队**：grid 里的 block 比 SM 能同时容纳的多时，剩下的 block 等前面的结束再上。GEMM 这类计算 kernel 通常一次启动成千上万个 block，一波一波地填满所有 SM。
 
