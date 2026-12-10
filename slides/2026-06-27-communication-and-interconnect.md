@@ -197,6 +197,30 @@ flowchart LR
 
 <!-- v -->
 
+### `topo -m` 的六个等级在 PCIe 树上的位置
+
+**等级只取决于两个设备之间经过了哪几层：switch、host bridge、UPI**
+
+![nvidia-smi topo -m 的六个等级：从 GPU0 看一棵双路 PCIe 树上的每个设备](/img/in-post/hardware-interconnect-topo-levels.svg){: style="max-height: 440px"}
+
+<aside class="notes" markdown="1">
+原文第五章第 1 节。PIX 同一个 switch；PXB 经多级 switch、不到 CPU；PHB 进 root complex；NODE 同一 NUMA 的两个 host bridge 之间；SYS 跨 UPI；GPU 之间有 NVLink 时 topo -m 报 NV#，只看 PCIe 要用 topo -mp。NCCL 的 P2P 与 GDR 默认门限都是 PXB，即不经过 CPU。
+</aside>
+
+<!-- v -->
+
+### NVLink 与 IB 的拐点都在约 5.6 MB
+
+**α 与 β 同时差约 7 倍，拐点不动，整条曲线抬高 7 倍**
+
+![NVLink 与 IB 上 8 卡 ring all_reduce 的 T(S)：延迟项、带宽项与拐点](/img/in-post/hardware-interconnect-nvlink-vs-ib-curves.svg){: style="max-height: 420px"}
+
+<aside class="notes" markdown="1">
+原文第三章第 3 节。T = 14α + 1.75 S/β。NVLink 取每步 1.9 µs（LL128）、β 371 GB/s；IB 取每步 14 µs（Simple）、β 50 GB/s。拐点 S = 14αβ/1.75，两条链路的 αβ 几乎相同。
+</aside>
+
+<!-- v -->
+
 
 ### 要点
 

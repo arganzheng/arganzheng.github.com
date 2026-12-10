@@ -5,7 +5,7 @@ title: "通信与互联（02）：硬件互联——PCIe、NVLink、NVSwitch 与
 subtitle: "Hardware Interconnect: PCIe, NVLink, NVSwitch and Network Topology"
 tags: [NCCL, RDMA, GPU, AI, AI-Infra]
 catalog: true
-updated: 2026-12-09
+updated: 2026-12-10
 ---
 
 上一篇[《集合通信原语与代价模型》](/collective-communication-primitives-and-cost-model.html)把一次通信的时间写成 $$T = \alpha + S/\beta$$：α 是固定开销，β 是带宽，S 是字节数；ring all_reduce 在 n 个参与者上的时间是 $$T_{\text{ring}} = 2(n-1)\,\alpha + \frac{2(n-1)}{n}\cdot\frac{S}{\beta}$$。这个模型能算出"8 卡 1 GB 的 all_reduce 在单向 25 GB/s 的链路上大约 70 ms"，但它有两个空位：α 和 β 是多少，取决于数据走的是哪条链路。同一台机器上，两张 GPU 之间的 β（单向）可能是 450 GB/s，也可能是 25 GB/s，也可能只有 10 GB/s，差 40 倍；α 可能是 2 微秒，也可能是 20 微秒。哪一个成立，由硬件拓扑决定。
@@ -182,6 +182,17 @@ PCIe 是点对点的串行链路，一条链路由若干 lane 组成。每个 la
 Table: PCIe 各代际的带宽换算
 
 计算方法：$$\text{x16 单向} = 16 \times \text{GT/s} \times \frac{128}{130} / 8$$，最后除以 8 是把比特换成字节。3.0 是 $$16 \times 8 \times 0.985 / 8 \approx 15.75$$ GB/s。这是物理层的上限；上面还有事务层的开销——每个 TLP（Transaction Layer Packet）带 12–16 字节头，加上 DLLP、流控 credit、ACK/NAK，最大 payload 通常是 256 或 512 字节——所以 DMA 的实际带宽通常是理论值的 80–90%。PCIe 4.0 x16 上一次大块 `cudaMemcpy` H2D 能跑 25–27 GB/s，5.0 x16 上 50–55 GB/s，是常见的区间（非实测）。
+
+以 PCIe 4.0 x16 的一个方向为例，从线路速率一级一级扣到 DMA 实际能跑的数：
+
+![PCIe 的 lane、TLP 与带宽逐级扣减：PCIe 4.0 x16 单向从 32 GB/s 扣到通常 25–27 GB/s](/img/in-post/hardware-interconnect-pcie-lanes.svg)
+
+**说明**：
+
+- **lane**：发送、接收各一对差分线，两个方向同时跑，所以单向与双向合计差一倍。x16 是 16 个这样的 lane 并排。
+- **扣编码**：每 130 个线路比特里 128 个是数据，32 GB/s 变成 31.5 GB/s。
+- **扣 TLP 包装**：一次写 256 B 数据，线上要多送帧头（含序号）、TLP 头（64 位地址时 16 B）和 LCRC，约 24 B，剩下约 91%。payload 上限是 MaxPayloadSize（MPS，本章第 4 节），MPS 设成 128 B 时这一级扣得更多。
+- **扣链路层与往返**：ACK 和流控 credit 这类 DLLP 也占线路；设备从内存**读**数据时还要先发读请求、等数据回来。剩下的就是 25–27 GB/s 这个常见区间。
 
 6.0 改用 PAM4 信号，一个电平符号带 2 个比特，线路每秒变化 32 G 次，每 lane 仍是每秒 64 G 个比特，所以表里照样写 64 GT/s；它的编码效率由 FLIT 的格式决定，不再是 128/130。
 
@@ -402,11 +413,32 @@ nccl-tests 在 8 卡 NVSwitch 机器上跑 all_reduce，busbw 曲线在几 MB �
 
 两本账的拐点在 $$S/\beta \cdot 1.75 = 14\alpha$$ 处，即 $$S \approx 14 \times 1.9\,\mu s \times 371\ \text{GB/s} / 1.75 \approx 5.6$$ MB；若强制走 Simple（每步 3.4 µs），拐点右移到约 10 MB。也就是说，**几 MB 以上的消息在 NVLink 上已经是带宽主导**，busbw 曲线在几 MB 之后就到平台是理所当然的——[《集合通信原语与代价模型》](/collective-communication-primitives-and-cost-model.html)用同一个公式、更保守的 β = 200 GB/s 与每步 α = 3 µs 得到约 5 MB，两篇对得上。换到 IB：β 变成 50 GB/s（NDR 单向），α 变成跨节点的每步——NCCL 调优表 NET 档 Ring 是 LL 2.7 µs、LL128 4.0 µs、Simple 14 µs，几 MB 的跨节点消息走 Simple，取 14 µs（CPU proxy 线程发现请求、提交 RDMA、跨交换机往返都在这一项里）——拐点 $$S \approx 14 \times 14\,\mu s \times 50\ \text{GB/s} / 1.75 \approx 5.6$$ MB——与 NVLink 几乎相同，但 IB 上的 β 低 7 倍，所以同样是"带宽主导"，达到平台的绝对时间长 7 倍，而且跨节点的 ring 跨越了多台机器、n 更大、步数更多，α 项还在增长。曲线形状差异的根源就是 β 差一个量级、α 也差近一个量级，而 NVLink 上两者的比值让拐点落在了很小的消息上。
 
+把两条链路的两本账画在同一张对数坐标图上：
+
+![NVLink 与 IB 上 8 卡 ring all_reduce 的 T(S)：延迟项、带宽项与拐点](/img/in-post/hardware-interconnect-nvlink-vs-ib-curves.svg)
+
+**说明**：
+
+- **虚线**：延迟项 $$14\alpha$$，与 S 无关，是水平线。
+- **点线**：带宽项 $$1.75\,S/\beta$$，在对数坐标上是斜率为 1 的直线。
+- **实线**：两项之和。拐点左边贴着虚线（延迟主导），右边贴着点线（带宽主导）。
+- **拐点**：两项相等的地方。NVLink 与 IB 的 α、β 同时大约差 7 倍，比值 α·β 几乎一样，所以拐点都在 5.6 MB 附近；IB 整条曲线高出约 7 倍。
+- 图里只有每步的 α，没有算与步数无关的 `baseLatencies`，所以小消息一端比实际略低。
+
 另一个原因：NVLink 上 GPU 用 load/store 直接写对端显存，不需要 CPU proxy 线程参与，每一步的 α 里没有"CPU 轮询并提交网络请求"这一项——这一项在跨节点路径上是 α 的主要来源之一（[《NCCL 架构》的「执行期：enqueue、kernel 与 proxy」一节](/nccl-architecture-topology-channels-algorithms-and-protocols.html#九执行期enqueuekernel-与-proxy)，`src/proxy.cc`）。
 
 ### 4. NVLink SHARP（NVLS）
 
-第三代 NVSwitch（Hopper）在交换机里加入了归约引擎，NVIDIA 叫 NVLink SHARP（SHARP 原本是 Mellanox 在 IB 交换机里做在网归约的技术名字）。GPU 把数据发到 NVSwitch 上的一个"多播地址"，switch 负责把来自多张卡的数据相加再分发回去。对 all_reduce 的意义：ring 里每张卡要经历 $$2(n-1)$$ 步、每步等上下游握手，而经 NVLS 每张卡只是把自己的 S 字节发给 switch、再收回归约好的 S 字节，步数降到常数，归约本身也从 GPU 卸载到了 switch；每卡的字节量（发 S 收 S）并不比 ring 的 $$1.75S$$ 少，省下的是步数、同步和 GPU 的归约工作。NCCL 从 2.17 起支持 NVLS 算法，`src/transport/nvls.cc` 里 `NCCL_PARAM(NvlsEnable, "NVLS_ENABLE", 2)` 控制它（默认 2 表示自动判断）。[《NCCL 架构》的「算法与协议」一节](/nccl-architecture-topology-channels-algorithms-and-protocols.html#七算法与协议)会讲它在调优表里如何与 Ring/Tree 竞争；这里只需要知道：H100 及之后的 NVSwitch 机器上，节点内大消息 all_reduce 的 busbw 可以**超过** NVLink 单向标称值——因为 nccl-tests 的 busbw 是用 ring 的 $$\frac{2(n-1)}{n}$$ 系数从完成时间反算出来的，NVLS 完成得比 ring 模型预估的快，反算值自然越过了"上限"。看到这种"超过理论值"的曲线不要惊讶，那是 NVLS 在工作。
+第三代 NVSwitch（Hopper）在交换机里加入了归约引擎，NVIDIA 叫 NVLink SHARP（SHARP 原本是 Mellanox 在 IB 交换机里做在网归约的技术名字）。GPU 把数据发到 NVSwitch 上的一个"多播地址"，switch 负责把来自多张卡的数据相加再分发回去。对 all_reduce 的意义：ring 里每张卡要经历 $$2(n-1)$$ 步、每步等上下游握手，而经 NVLS 每张卡只是把自己的 S 字节发给 switch、再收回归约好的 S 字节，步数降到常数，归约本身也从 GPU 卸载到了 switch；每卡的字节量（发 S 收 S）并不比 ring 的 $$1.75S$$ 少，省下的是步数、同步和 GPU 的归约工作。
+
+![ring all_reduce 与 NVLS：步数从 14 降到常数](/img/in-post/hardware-interconnect-ring-vs-nvls.svg)
+
+**说明**：
+
+- **左（ring）**：数据沿环走 14 步，每一步都要等上游把这一块送到、flag 置上，再做一次加法转给下游。
+- **右（NVLS）**：蓝箭头是每张卡把自己的 S 字节交给 NVSwitch，switch 里的归约引擎把 8 份相加；绿箭头是把结果多播回每张卡。
+
+NCCL 从 2.17 起支持 NVLS 算法，`src/transport/nvls.cc` 里 `NCCL_PARAM(NvlsEnable, "NVLS_ENABLE", 2)` 控制它（默认 2 表示自动判断）。[《NCCL 架构》的「算法与协议」一节](/nccl-architecture-topology-channels-algorithms-and-protocols.html#七算法与协议)会讲它在调优表里如何与 Ring/Tree 竞争；这里只需要知道：H100 及之后的 NVSwitch 机器上，节点内大消息 all_reduce 的 busbw 可以**超过** NVLink 单向标称值——因为 nccl-tests 的 busbw 是用 ring 的 $$\frac{2(n-1)}{n}$$ 系数从完成时间反算出来的，NVLS 完成得比 ring 模型预估的快，反算值自然越过了"上限"。看到这种"超过理论值"的曲线不要惊讶，那是 NVLS 在工作。
 
 ### 5. NCCL 眼中的 NVLink 带宽
 
@@ -470,6 +502,8 @@ RoCE v2（RDMA over Converged Ethernet）把 IB 的传输层原封不动地封�
 
 一台 8 卡 H100 服务器的标准配置是 8 张 ConnectX-7 NDR 400 Gb/s 网卡，每张 GPU 一张，与 GPU 挂在同一个 PCIe switch 下。这个比例由每 GPU 的三个单向带宽决定：
 
+![一张 H100 的三个出口：NVLink、PCIe 5.0 x16、NDR 网卡，左边是连接关系，右边是单向带宽的比例](/img/in-post/hardware-interconnect-h100-outlets.svg)
+
 | 范围 | 链路 | 单向带宽 | 说明 |
 |---|---|---|---|
 | 每张 H100 GPU 的三条对外链路 | NVLink（到本机其他 7 卡） | 450 GB/s | 节点内 |
@@ -491,7 +525,30 @@ Table: 每张 H100 的三条对外链路与整机汇总
 
 ### 4. 网卡在延迟账上的位置
 
-网卡路径的 α 也比 NVLink 大。一次 RDMA WRITE 从发起到对端可见，经过：发送方 GPU 数据在显存里就位 → CPU proxy 线程往网卡的发送队列写 Work Request（用户态，几百纳秒）→ 网卡 DMA 从显存读数据（PCIe 一次往返，约 1 µs）→ 网络传输与交换机转发（每跳亚微秒级，两层 fat-tree 三跳；交换机厂商不公布 port-to-port 延迟指标）→ 对端网卡 DMA 写入显存 → 完成通知回到 proxy 线程。端到端 1.5–3 µs（非实测，`ib_write_lat` 在两台直连机器上通常给出 1–2 µs 的数字）。而 NVLink 一跳不到 1 µs 且无 CPU 参与。跨节点 ring 每一步的 α 因此至少多几微秒。NCCL 调优表里 NET 档 Ring 的每步延迟按协议（第三章第 3 节提到的 LL、LL128、Simple）分三档：LL 2.7 µs、LL128 4.0 µs、Simple 14 µs（`src/graph/tuning.cc` 的 `hwLatencies`）；再摊上与步数无关的基础项 `baseLatencies`（Ring 的 LL / LL128 / Simple 为 6.6 / 14.0 / 8.4 µs）以及 proxy 线程的轮询周期与调度抖动，就是[《集合通信原语与代价模型》](/collective-communication-primitives-and-cost-model.html)里「IB 上一步 5–20 µs」这个区间的来处。64 KB 这种小消息走 LL，一次 all_reduce 在 8 卡 NVLink 上可能 15–20 µs 完成（14 × 0.6 µs 再加基础项），在 2 机 16 卡 IB 上通常要 50–100 µs——这两个数的差别几乎全是 α，与带宽无关。
+网卡路径的 α 也比 NVLink 大。一次 RDMA WRITE 从发起到对端可见，要依次经过这些部件：
+
+```mermaid
+%% 图：一次 RDMA WRITE 的 α 由哪几段组成：proxy 线程提交、网卡读显存、交换机转发、对端写显存、完成通知
+sequenceDiagram
+  participant P as proxy 线程（CPU）
+  participant N as 本端网卡
+  participant G as 本端 GPU 显存
+  participant S as 交换机（两层 fat-tree 三跳）
+  participant N2 as 对端网卡
+  participant G2 as 对端 GPU 显存
+  Note over G: 数据已在显存里就位
+  P->>N: ① 写 Work Request、敲门铃（用户态，几百纳秒）
+  N->>G: ② DMA 读请求
+  G-->>N: 数据回到网卡（PCIe 一次往返，约 1 µs）
+  N->>S: ③ 发出数据包
+  S->>N2: 逐跳转发（每跳亚微秒级）
+  N2->>G2: ④ DMA 写入显存
+  N2-->>N: ACK
+  N-->>P: ⑤ 完成通知（CQE），proxy 轮询到
+  Note over P,G2: 对照：NVLink 上同样一次写不到 1 µs，也没有 ① 和 ⑤
+```
+
+① 和 ⑤ 是 CPU 参与的两段，② 和 ④ 是 PCIe 上的两段，③ 是网络。交换机厂商不公布 port-to-port 延迟指标，③ 只能给量级。端到端 1.5–3 µs（非实测，`ib_write_lat` 在两台直连机器上通常给出 1–2 µs 的数字）。而 NVLink 一跳不到 1 µs 且无 CPU 参与。跨节点 ring 每一步的 α 因此至少多几微秒。NCCL 调优表里 NET 档 Ring 的每步延迟按协议（第三章第 3 节提到的 LL、LL128、Simple）分三档：LL 2.7 µs、LL128 4.0 µs、Simple 14 µs（`src/graph/tuning.cc` 的 `hwLatencies`）；再摊上与步数无关的基础项 `baseLatencies`（Ring 的 LL / LL128 / Simple 为 6.6 / 14.0 / 8.4 µs）以及 proxy 线程的轮询周期与调度抖动，就是[《集合通信原语与代价模型》](/collective-communication-primitives-and-cost-model.html)里「IB 上一步 5–20 µs」这个区间的来处。64 KB 这种小消息走 LL，一次 all_reduce 在 8 卡 NVLink 上可能 15–20 µs 完成（14 × 0.6 µs 再加基础项），在 2 机 16 卡 IB 上通常要 50–100 µs——这两个数的差别几乎全是 α，与带宽无关。
 
 ## 五、读拓扑：`nvidia-smi topo -m`、`lspci -tv` 与 `topo -mp`
 
@@ -510,6 +567,19 @@ Table: 每张 H100 的三条对外链路与整机汇总
 | `SYS` | 经过 PCIe 与 NUMA 节点之间的 SMP 互联（QPI/UPI） | 跨 CPU socket | 最低，NCCL 按 CPU 型号估 6–40 GB/s，且 P2P 可能不可用 |
 
 Table: nvidia-smi topo 的六个等级
+
+六个等级放到同一棵 PCIe 树上看。为了让每个等级都出现，这棵树比真实机器多画了一级 switch、一个 host bridge；设备旁的红字是 GPU0 到它的等级：
+
+![nvidia-smi topo -m 的六个等级：从 GPU0 看一棵双路 PCIe 树上的每个设备](/img/in-post/hardware-interconnect-topo-levels.svg)
+
+**说明**：
+
+- **PIX**：NIC0 和 GPU0 挂在同一个 switch 的下游端口上，请求在这个 switch 里转发。
+- **PXB**：NIC1 挂在另一个二级 switch 下，请求要经过一级 switch，穿过多个 bridge，但还没到 CPU。
+- **PHB**：NIC2 在同一个 host bridge 的另一个 root port 下，请求要进 CPU 的 root complex 转一次。
+- **NODE**：NIC3 在同一个 NUMA 节点的另一个 host bridge 下，请求还要走两个 host bridge 之间的片内互联。
+- **SYS**：NIC4 在另一颗 CPU 下，请求要跨 UPI。
+- **NV18**：GPU1 和 GPU0 之间有 NVLink（经 NVSwitch），`topo -m` 就报 NVLink 的等级，不再看它们在 PCIe 树上的位置；只看 PCIe 的等级要用 `topo -mp`（本章第 5 节）。
 
 `NODE` 与 `PHB` 的区分在多数双路服务器上不明显（一个 NUMA 节点通常就是一颗 CPU 一个 host bridge），在把一颗 CPU 划成多个 NUMA 节点（AMD 的 NPS 模式、Intel 的 SNC）的机器上会出现。从排障角度可以把六级压成三档：
 
@@ -574,7 +644,20 @@ for (int i=0; i<system->nodes[resultType].count; i++) {
 }
 ```
 
-对 GPU0 来说，NIC0 与 NIC1 是 `PIX`（`PATH_PIX = 4`）且带宽最高，NIC4 是 `SYS`（`PATH_SYS = 9`）且带宽最低，所以候选集是 {NIC0, NIC1}；接着 `ncclTopoGetLocalNet` 用 GPU 编号（经 `mirrorBits` 打散）和 channel 编号在候选集里轮转，让 GPU0 与 GPU1 不至于都挤在 NIC0 上。这就是"NCCL 选 NIC0 而不是 NIC4"的完整机制：**不是配置出来的，是从 `/sys` 读出的 PCIe 树算出来的**。`NCCL_DEBUG=INFO` 里 `NCCL INFO Channel 00/0 : 0[0] -> 8[0] [send] via NET/IB/0/GDRDMA` 这一行的 `/0` 就是选中的网卡编号，`GDRDMA` 表示 GPUDirect RDMA 生效——如果这里出现的网卡与 `topo -m` 里 `PIX` 的那张不一致，或者少了 `GDRDMA`，就是拓扑识别出了问题（[《nccl-tests、调优与排障》](/nccl-tests-tuning-and-debugging-hangs.html)的排障项）。
+对 GPU0 来说，NIC0 与 NIC1 是 `PIX`（`PATH_PIX = 4`）且带宽最高，NIC4 是 `SYS`（`PATH_SYS = 9`）且带宽最低，所以候选集是 {NIC0, NIC1}；接着 `ncclTopoGetLocalNet` 在候选集里按 GPU 编号分配，让 GPU0 与 GPU1 不至于都挤在 NIC0 上：
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：ncclTopoGetLocalNet 为 GPU0 选网卡：先按带宽与路径类型挑出候选集，再按 GPU 编号分配
+flowchart TB
+  A["<b>GPU0 到 8 张网卡的路径</b><br/>• NIC0、NIC1：PIX，带宽最高<br/>• NIC2、NIC3：NODE<br/>• NIC4～NIC7：SYS，带宽最低"]
+  B["<b>ncclTopoGetLocal：候选集</b><br/>• 带宽最大，同带宽取路径类型最小<br/>• 结果 {NIC0, NIC1}，localNetCount = 2"]
+  C["<b>每张 GPU 分几张网卡</b><br/>• NCCL_NETDEVS_POLICY 默认 AUTO<br/>• netsPerGpu = DIVUP(2 张网卡, NIC0 附近 2 张 GPU) = 1"]
+  D["<b>按 GPU 编号取</b><br/>• net = gpu.dev，再经 mirrorBits 打散<br/>• net += channelId % netsPerGpu，此处恒加 0<br/>• GPU0 → localNets#91;0#93; = NIC0，GPU1 → NIC1"]
+  A --> B --> C --> D
+```
+
+channel 编号只有在一张 GPU 分到多张网卡时（`NCCL_NETDEVS_POLICY=ALL` 或 `MAX:n`）才会让不同 channel 落到不同网卡上。这就是"NCCL 选 NIC0 而不是 NIC4"的完整机制：**不是配置出来的，是从 `/sys` 读出的 PCIe 树算出来的**。`NCCL_DEBUG=INFO` 里 `NCCL INFO Channel 00/0 : 0[0] -> 8[0] [send] via NET/IB/0/GDRDMA` 这一行的 `/0` 就是选中的网卡编号，`GDRDMA` 表示 GPUDirect RDMA 生效——如果这里出现的网卡与 `topo -m` 里 `PIX` 的那张不一致，或者少了 `GDRDMA`，就是拓扑识别出了问题（[《nccl-tests、调优与排障》](/nccl-tests-tuning-and-debugging-hangs.html)的排障项）。
 
 ### 4. `lspci -tv`：看 PCIe 树本身
 
@@ -593,6 +676,8 @@ $ lspci -tv
 ```
 
 读法从左往右，每一级缩进对应树上的一层：
+
+![lspci -tv 的一行怎么读：从左到右是 PCIe 树从根到叶](/img/in-post/hardware-interconnect-lspci-tree.svg)
 
 1. `[0000:40]`：一个 PCI 域/总线段，通常一颗 CPU 有几个这样的段；
 2. `01.0-[41-4f]`：root port，它下面覆盖总线 41–4f；
@@ -642,6 +727,10 @@ NCCL 内部对路径的分类与 `nvidia-smi` 几乎一一对应，定义在 `sr
 
 `src/graph/topo.cc` 里对应的字符串表是 `topoPathTypeStr[] = { "LOC", "NVL", "NVB", "C2C", "PIX", "PXB", "P2C", "PXN", "PHB", "SYS", "NET", "DIS" }`——`NCCL_DEBUG=INFO` 日志和 `NCCL_TOPO_DUMP_FILE` 导出的 XML 里出现的就是这些词。数值越小路径越近，NCCL 用"小于等于某个等级"来做门控：
 
+![NCCL 的路径类型与默认门限 PXB：12 个 PATH_* 排成一行，竖线左边默认放行](/img/in-post/hardware-interconnect-path-types.svg)
+
+`P2C` 和 `PXN` 只出现在 GPU 到网卡的路径上，`nvidia-smi` 没有对应的等级词。门控的具体含义：
+
 - `NCCL_P2P_LEVEL`：两张 GPU 之间的路径等级不超过它才用 P2P transport（直接读写对端显存），否则走经主机内存中转的 SHM transport（第七章第 2 节）。`src/graph/paths.cc` 的 `ncclTopoCheckP2p` 里默认值是 `int p2pLevel = PATH_PXB;`，注释写着 "By default don't use P2P across CPU Host Bridges and further apart"——也就是 `PHB` 和 `SYS` 默认不走 P2P，正是因为第二章第 3、4 节的原因。用户用 `NCCL_P2P_LEVEL=SYS` 可以强制打开（`ncclGetLevel` 同时接受 `LOC/PIX/PXB/PHB/SYS` 这些词和旧的数字写法）。
 - `NCCL_NET_GDR_LEVEL`：GPU 到网卡的路径等级不超过它才用 GPUDirect RDMA。`ncclTopoCheckGdr` 里默认 `int netGdrLevel = PATH_PXB;`。所以核心问题里 GPU0 到 NIC4 的 `SYS` 路径不会开 GDR。
 
@@ -651,7 +740,7 @@ NCCL 内部对路径的分类与 `nvidia-smi` 几乎一一对应，定义在 `sr
 
 ### 1. socket、内存节点与 PCIe 设备的归属
 
-双路服务器有两颗 CPU，每颗有自己的内存控制器和自己的 PCIe root complex。操作系统把"一颗 CPU + 它直连的内存 + 它直连的 PCIe 设备"叫一个 NUMA 节点。跨节点访问内存要经过 UPI，延迟明显高于本地、带宽受 UPI 限制（具体幅度随平台差异很大，用 Intel MLC 在本机测）；跨节点访问 PCIe 设备同理。每个 PCIe 设备属于且只属于一个 NUMA 节点，内核在 `/sys` 里给出：
+双路服务器有两颗 CPU，每颗有自己的内存控制器和自己的 PCIe root complex。操作系统把"一颗 CPU + 它直连的内存 + 它直连的 PCIe 设备"叫一个 NUMA 节点。跨节点访问内存要经过 UPI，延迟明显高于本地、带宽受 UPI 限制（具体幅度随平台差异很大，用 Intel MLC 在本机测）；跨节点访问 PCIe 设备同理。两个 NUMA 节点各有哪些部件、本地与远端访问的距离，图见[《机器：一台 GPU 服务器里的部件怎样协作》的「NUMA 节点：本地与远端」一节](/gpu-server-how-the-parts-work-together.html#2-numa-节点本地与远端)。每个 PCIe 设备属于且只属于一个 NUMA 节点，内核在 `/sys` 里给出：
 
 ```bash title='按 /sys 查每张 GPU / NIC 的 NUMA 节点与本地 CPU'
 # 每张 GPU 属于哪个 NUMA 节点、本地 CPU 是哪些
@@ -736,6 +825,29 @@ ncclResult_t ncclTopoGetCpuAffinity(struct ncclTopoSystem* system, int rank, cpu
   INFO(NCCL_INIT, "%s: %s", __func__, msg);   // 日志：Affinity for GPU 0 is 0-31,64-95. (GPU affinity = ... ; CPU affinity = ...)
 ```
 
+三种情况的结果：
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：ncclTopoGetCpuAffinity 的三种结果：取交集、交集为空时放弃、NCCL_IGNORE_CPU_AFFINITY=1 时直接用 GPU 的
+flowchart TB
+  IN["<b>两个 CPU 集合</b><br/>• 进程亲和 mask：sched_getaffinity 读出<br/>• 由用户、调度器或容器设定<br/>• GPU0 所在 NUMA 节点的 CPU：0-31,64-95"]
+  Q{"忽略进程亲和？"}
+  Q2{"两者交集为空？"}
+  R1["<b>直接用 GPU 的</b><br/>• 设了 NCCL_IGNORE_CPU_AFFINITY=1<br/>• finalMask = 0-31,64-95<br/>• 无视进程原来的亲和"]
+  R2["<b>取交集（默认）</b><br/>• 进程 0-127 → 0-31,64-95<br/>• 进程 0-15 → 0-15"]
+  R3["<b>放弃设亲和</b><br/>• 进程被绑在 32-63（NUMA 1）<br/>• 日志：Affinity for GPU 0 is empty, ignoring<br/>• 主机 buffer 落在错误的节点"]
+  IN --> Q
+  Q -- "是" --> R1
+  Q -- "否：默认" --> Q2
+  Q2 -- "否" --> R2
+  Q2 -- "是" --> R3
+  classDef okc fill:#e3f2e1,stroke:#4a8a3a;
+  classDef badc fill:#fbe9e7,stroke:#c0392b;
+  class R1,R2 okc;
+  class R3 badc;
+```
+
 `src/init.cc` 里调用它之后 `sched_setaffinity` 到这个集合，分配完主机侧资源再恢复原来的亲和。默认行为是**取交集**：NCCL 尊重用户（或调度器、容器）已经设好的亲和，只在其中挑靠近 GPU 的核。这就带来一个边界情况：如果用户把进程绑到了**错误**的 NUMA 节点（比如 GPU0 的进程被绑到 CPU1 的核上），交集为空，日志会打出 `Affinity for GPU 0 is empty, ignoring`，NCCL 放弃设亲和，主机 buffer 就会分配在错误的节点上。`NCCL_IGNORE_CPU_AFFINITY=1` 让 NCCL 无视进程亲和、强制使用 GPU 所属节点的 CPU——它的适用场景恰好就是"外层调度器给的亲和不可信、但又改不了它"的情况，例如某些容器平台或 MPI 的默认绑核策略与机器拓扑不匹配。正常情况下不需要它。
 
 proxy 线程的亲和另有一个入口：`src/proxy.cc` 里 `ncclGetEnv("NCCL_PROXY_CPUSET")` 允许把 proxy 线程钉到指定的核上，避免它与计算线程或数据加载争抢；`ncclProxyService` 启动时打印 `[Proxy Service] Device 0 CPU core 5`，可以据此核对它落在了哪颗 CPU 上。
@@ -747,6 +859,8 @@ proxy 线程的亲和另有一个入口：`src/proxy.cc` 里 `ncclGetEnv("NCCL_P
 ### 1. pinned memory：DMA 的前提
 
 GPU 的 DMA 引擎和网卡的 DMA 引擎都按物理地址工作，且不理解操作系统的换页。普通 `malloc` 的内存可能被换出、物理页可能被内核挪动，设备不能直接 DMA 它。**pinned memory**（页锁定内存，`cudaHostAlloc`/`cudaMallocHost`，或 `mlock` 加设备注册）把一段虚拟地址固定在特定物理页上，并把物理地址告知设备，之后设备可以随时读写它。这是 GPU ↔ 主机内存拷贝跑满 PCIe 的前提（pageable 内存的拷贝要先由 CPU 拷进一块临时 pinned buffer，带宽明显下降——同一台机器上 `bandwidthTest` 的 pinned 与 pageable 两行就是这个差距），也是 RDMA 内存注册（`ibv_reg_mr`，见[《RDMA 与 GPUDirect》的「内存注册：MR 与 MR cache」一节](/rdma-and-gpudirect.html#四内存注册mr-与-mr-cache)）在做的事。
+
+![pageable 与 pinned 内存：拷贝要不要先经一块临时 pinned buffer](/img/in-post/hardware-interconnect-pageable-vs-pinned.svg)
 
 pinned memory 有代价：分配慢（要 pin 页、建立映射），占用不能被换出的物理内存，且属于某个 NUMA 节点。NCCL 在初始化时预分配好各 transport 需要的 pinned buffer 并反复使用，就是为了不在通信路径上付这个代价。
 
@@ -872,6 +986,10 @@ NCCL 对此有明确的配合。当一个 GPU 需要发给的目标 GPU 不在�
 | `nccl-tests` | [《nccl-tests、调优与排障》](/nccl-tests-tuning-and-debugging-hangs.html) | 整条路径上的集合通信 | busbw 曲线 | 与模型预测比对 |
 
 Table: 带宽测量工具与它们测的路径
+
+每个工具测的那一段，对齐到路径上的部件：
+
+![每个测量工具测的是路径上的哪一段：nvbandwidth、p2pBandwidthLatencyTest、ib_write_bw、nccl-tests](/img/in-post/hardware-interconnect-tools-segments.svg)
 
 前四个测**单段链路**，是本篇的工具；nccl-tests 测**整条路径**，把它们全部叠起来，留到《nccl-tests、调优与排障》。排障的顺序是从下往上：nccl-tests 的数字不对时，先用本篇的工具确认每一段链路各自是好的。
 
