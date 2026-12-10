@@ -224,6 +224,18 @@ flowchart LR
 
 <!-- v -->
 
+### GPUDirect RDMA：网卡在 PCIe switch 内直接读显存
+
+**PCIe 从 4 段降到 2 段，主机内存从 2 次降到 0 次**
+
+![路径 C：RDMA + GPUDirect RDMA，网卡在 PCIe switch 内直接读显存](/img/in-post/rdma-and-gpudirect-path-c.svg){: style="max-height: 420px"}
+
+<aside class="notes" markdown="1">
+对比路径 B（不开 GDR）：GPU 先拷进 pinned 主机内存，网卡再从那里读，上行、下行各穿一次 root complex。GPU 与网卡之间要经过 root complex 时，NCCL 默认不开 GDR（NCCL_NET_GDR_LEVEL 默认 PXB）。
+</aside>
+
+<!-- v -->
+
 ### 零拷贝的前提：一段内存先要被注册
 
 ![内存注册做了什么：一段 MR 在应用、内核与网卡里的三份表示](/img/in-post/rdma-and-gpudirect-mr-translation.svg){: style="max-height: 400px"}

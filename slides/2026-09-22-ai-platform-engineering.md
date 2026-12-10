@@ -396,7 +396,7 @@ TCP 每次收发都进内核、两次 CPU 拷贝、接收端靠中断；RDMA WRI
 ![一次 RDMA WRITE：控制路径经内核，数据路径绕过内核](/img/in-post/rdma-networking-in-containers-verbs-paths.svg){: style="max-height: 440px"}
 
 <aside class="notes" markdown="1">
-控制路径（建 MR、QP、CQ，映射门铃页）经 `/dev/infiniband/uverbsN` 进内核，只做一次；数据路径上进程写 WQE、敲门铃，网卡按 lkey 读本地 MR、按 rkey 写对端 MR，对端进程不被唤醒。容器因此要设备文件、`IPC_LOCK`、RDMA 网卡上的 IP。
+控制路径（建 PD、MR、QP、CQ，映射门铃页）经 `/dev/infiniband/uverbsN` 进内核，只做一次；数据路径上进程写 WQE、敲门铃，网卡按 lkey 读本地 MR、按 rkey 写对端 MR，对端进程不被唤醒。容器因此要设备文件、`IPC_LOCK`、RDMA 网卡上的 IP。
 </aside>
 
 <!-- v -->

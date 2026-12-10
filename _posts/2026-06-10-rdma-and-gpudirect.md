@@ -80,41 +80,19 @@ flowchart TB
 
 ![显存到对端显存的三条路径：TCP、RDMA、RDMA + GDR](/img/in-post/rdma-and-gpudirect-three-paths.svg)
 
-上图是每条路径"经过谁"，下图是它们"在哪条 PCIe 链路上"（取一台 8 卡机器里一对 GPU + NIC 所在的那一小片 PCIe 拓扑）：A 和 B 都要上行穿过 root complex 进主机内存再下来，C 在 PCIe switch 内部就折返了。
+上图是每条路径"经过谁"。下面三张图把它们放到同一片 PCIe 拓扑上：一台 8 卡机器里，一对 GPU 和网卡挂在同一个 PCIe switch 下。每张图只画一条路径的发送端，看它走哪几段 PCIe、碰几次主机内存。
 
-```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 340}}}%%
-%% 图：从显存到对端显存的三条路径：A、B 都要上行经 root complex 进主机内存，GPUDirect RDMA 在 PCIe switch 内折返
-flowchart TB
-  subgraph host["主机侧（root complex 之上）"]
-    CPU["<b>CPU：协议栈与拷贝</b><br/>只有路径 A 要它参与数据面，每个 MSS 一次（第二章）"]
-    MEM["<b>主机内存</b><br/>• 路径 A：staging + 内核 socket buffer<br/>• 路径 B：pinned staging<br/>• 路径 C：不在数据面上"]
-    CTRL["<b>CPU：控制面</b><br/>• 初始化：开设备、分配 PD、注册 MR、建 QP 与 CQ（第三、五、七章）<br/>• 每个消息：post 一个 WR、poll 一个完成（第四章）"]
-  end
-  RC["<b>root complex（第八章）</b><br/>• CPU 的 PCIe 控制器<br/>• 要经过它的 GPU–NIC 路径，NCCL 默认不开 GDR"]
-  subgraph sw["PCIe switch（GPU 与 NIC 同挂其下）"]
-    GPU["<b>GPU HBM</b><br/>数据的起点与终点，经 BAR1 映射进 PCIe 地址空间（第八章）"]
-    NIC["<b>NIC 的 DMA 引擎（第三、六章）</b><br/>• 按 MR 的翻译表读写内存<br/>• 分段、重传、ACK 都在网卡里"]
-  end
-  NET["<b>网线</b><br/>InfiniBand 或 RoCE v2，NDR 单向 50 GB/s（第六章）"]
-  CPU <--> MEM
-  MEM <--> RC
-  GPU -- "A / B：D2H 拷贝，上行到主机内存（第二章）" --> RC
-  RC -- "A / B：NIC DMA 从主机内存读走（第二章）" --> NIC
-  GPU -- "C：NIC 直接 DMA 显存，switch 内转发，不到 root complex（第八章）" --> NIC
-  CTRL -. "写门铃、读完成队列，不碰数据（第四章）" .-> NIC
-  NIC --> NET
-  classDef hostc fill:#fde8e8,stroke:#b94a48;
-  classDef ctrlc fill:#fff3e0,stroke:#e08a1e;
-  classDef swc fill:#e8f4fd,stroke:#3a7bd5;
-  class CPU,MEM,RC hostc;
-  class CTRL ctrlc;
-  class GPU,NIC swc;
-```
+![路径 A：TCP，数据两次进出主机内存，CPU 拷贝并处理协议](/img/in-post/rdma-and-gpudirect-path-a.svg)
+
+![路径 B：RDMA 不开 GPUDirect，数据经 pinned 主机内存中转一次](/img/in-post/rdma-and-gpudirect-path-b.svg)
+
+![路径 C：RDMA + GPUDirect RDMA，网卡在 PCIe switch 内直接读显存](/img/in-post/rdma-and-gpudirect-path-c.svg)
+
+A 和 B 都要上行穿过 root complex 进主机内存再下来，C 在 PCIe switch 内部就折返了。三张图里的部件：
 
 - **CPU：协议栈与拷贝**：只有 TCP 路径需要它参与数据面——每个 MSS 做一次协议处理，数据在主机内存上来回两次（[「TCP 发送一段显存的完整路径」一节](#1-tcp-发送一段显存的完整路径)）。
 - **主机内存**：路径 A 当 staging 又当 socket buffer，路径 B 只当 pinned staging，路径 C 完全退出数据面。它是 400 Gb/s 下真正的汇聚点（[「算一算」一节](#2-算一算cpu-与内存能不能喂饱-400-gbs)）。
-- **CPU：控制面**：RDMA 把 CPU 从"每个包"挪到"每个消息"，代价是连接建立与内存注册这两项固定开销，必须在初始化时做完（[第五章](#五连接建立)、[第七章](#七内存注册的代价与-mr-cache)）。
+- **CPU：控制面**（B、C 两张图的橙色虚线）：RDMA 把 CPU 从"每个包"挪到"每个消息"，代价是连接建立与内存注册这两项固定开销，必须在初始化时做完（[第五章](#五连接建立)、[第七章](#七内存注册的代价与-mr-cache)）。
 - **root complex**：路径 A / B 的数据都要上行穿过它再下来。它也是 GDR 的分界线：GPU 与网卡之间要经过它，NCCL 默认就不开 GDR（[「`NCCL_NET_GDR_LEVEL`」一节](#2-nccl_net_gdr_level距离多远还开-gdr)）。
 - **GPU HBM**：数据的起点与终点。网卡能直接读写它，靠的是一段显存被映射进 BAR1、从而出现在 PCIe 地址空间里（[「网卡怎么 DMA 到显存」一节](#1-网卡怎么-dma-到显存)）。
 - **NIC 的 DMA 引擎**：按 MR 的翻译表把虚拟地址翻成总线地址后读写内存（[第七章](#七内存注册的代价与-mr-cache)）；可靠传输由它完成，CPU 每个消息只 post 一次、poll 一次（[「Work Request、Completion Queue 与轮询」一节](#4-work-requestcompletion-queue-与轮询)）。
@@ -174,6 +152,10 @@ Table: 本文的章节安排
 ### 1. TCP 发送一段显存的完整路径
 
 假设应用要把 GPU 上 1 GB 的数据经 TCP 发出去：
+
+![TCP 发送 1 GB 显存的四步：在哪条链路上、主机内存被访问几次](/img/in-post/rdma-and-gpudirect-path-tcp.svg)
+
+图里的 ①～④ 就是下表的四行：
 
 | 步骤 | 做什么 | 执行者 | 经过的总线 | 内存流量（读+写） |
 |---|---|---|---|---|

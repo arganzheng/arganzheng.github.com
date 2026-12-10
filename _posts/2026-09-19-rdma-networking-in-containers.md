@@ -146,20 +146,26 @@ RDMA（Remote Direct Memory Access，远程直接内存访问）让一台机器�
 - 右栏 RDMA WRITE 对应上面三条：标「内核旁路」的两层，数据路径上不经过；标「零拷贝」的两段，是网卡 DMA 直接读写进程的 MR；分段和重传写在发送端网卡的框里，就是 CPU 卸载。接收端进程不被唤醒。
 - 网卡能直接读写进程的缓冲区，前提是这些页事先 pin 住、网卡知道它们的物理地址，网卡也要知道请求放在哪、完成写到哪。这些都是下一节的 verbs 对象。
 
-### 2. verbs 对象：MR、QP、CQ 与门铃页
+### 2. verbs 对象：PD、MR、QP、CQ 与门铃页
 
-RDMA 的用户态接口叫 verbs，由 rdma-core 的 `libibverbs` 加上网卡厂商的用户态驱动实现（NVIDIA ConnectX 网卡是 mlx5）。一次 RDMA WRITE 用到四样东西：
+verbs 是 InfiniBand 规范定义的一组 RDMA 操作（建队列、注册内存、提交请求、取完成）。Linux 上有两套实现：
 
+- **用户态**：rdma-core 的 `libibverbs`，加上网卡厂商的用户态驱动（provider）。NVIDIA ConnectX-4 及以后的网卡用 mlx5，更早的 ConnectX-3 用 mlx4。NCCL、MPI 走的是这一套，本节只讲它。
+- **内核态**：内核的 `ib_core` 提供同名的一套接口，NFS over RDMA、iSER 这类内核模块直接调用它。
+
+一次 RDMA WRITE 用到四个 verbs 对象，外加一个底层机制门铃页：
+
+- **PD（Protection Domain，保护域）**：`ibv_alloc_pd` 建的一个归属范围。下面的 MR 和 QP 都建在某个 PD 里，网卡只允许同一个 PD 里的 QP 使用这个 MR，不同进程、不同用途的内存就这样隔开。
 - **MR（Memory Region，内存区域）**：`ibv_reg_mr` 注册的一段缓冲区。注册时内核把这些页 pin 在物理内存里，不许换出、不许迁移，再把虚拟地址到物理页的映射写进网卡的翻译表，返回两个 key：lkey 给本地请求用，rkey 交给对端，对端凭它读写这段内存。
 - **QP（Queue Pair，队列对）**：一条连接，由发送队列 SQ 和接收队列 RQ 组成。队列是进程内存里的环形缓冲区，元素叫 WQE（Work Queue Element，工作请求）；网卡上的 QP 上下文记着对端的 QP 号（QPN）和包序号（PSN）。
 - **CQ（Completion Queue，完成队列）**：网卡做完一个请求，往这里写一条 CQE（完成记录），进程轮询它。
-- **门铃页（doorbell page）**：网卡上放门铃寄存器的那一页（mlx5 叫 UAR，User Access Region），经 mmap 映射进进程的地址空间。上一节说的「写门铃」就是往这一页里写一下，网卡就知道 SQ 里有了新请求；它是一次普通的内存写，不是系统调用。
+- **门铃页（doorbell page）**：网卡上放门铃寄存器的那一页（mlx5 叫 UAR，User Access Region）。它不是 verbs 对象，应用不创建、也看不到它：mlx5 provider 在打开设备时把几页 UAR mmap 进进程的地址空间，建 QP 时给这个 QP 分一个，`ibv_post_send` 里由 `libmlx5` 去写。上一节说的「写门铃」就是往这一页里写一下，网卡就知道 SQ 里有了新请求；它是一次普通的内存写，不是系统调用。
 
 ![一次 RDMA WRITE：控制路径经内核，数据路径绕过内核](/img/in-post/rdma-networking-in-containers-verbs-paths.svg)
 
 **说明**：
 
-- ⓪ 控制路径：建 MR、QP、CQ，映射门铃页，都是 `libibverbs` 打开 `/dev/infiniband/uverbsN` 后经内核的 `ib_uverbs` 和网卡驱动 `mlx5_ib` 完成的。每个对象只建一次。
+- ⓪ 控制路径：建 PD、MR、QP、CQ，映射门铃页，都是 `libibverbs` 打开 `/dev/infiniband/uverbsN` 后经内核的 `ib_uverbs` 和网卡驱动 `mlx5_ib` 完成的。每个对象只建一次。
 - ① 进程把 WQE（操作类型、本地地址和 lkey、对端地址和 rkey）写进 SQ，再写门铃页。这两步都是普通的内存写，不进内核。
 - ② 网卡按 lkey 查翻译表，用 DMA 读出 MR 里的数据。
 - ③ 数据经 IB 或 RoCE 链路发到节点 B 的网卡，分包、确认和重传由两块网卡完成。
