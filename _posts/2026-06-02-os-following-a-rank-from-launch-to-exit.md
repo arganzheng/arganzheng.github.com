@@ -226,7 +226,7 @@ grep -E 'VmRSS|VmLck|VmPin' /proc/<pid>/status   # 实际占用的物理内存�
 - **一一对应**：页表对应 MTT，TLB 对应网卡上的 MTT 缓存，「进程的地址空间」对应「注册过的一段内存」（MR，Memory Region）。网卡的发送描述符（[WQE](# "tip: Work Queue Element：RDMA 发送队列里的一项，即一条描述符")）里写的是虚拟地址加一把钥匙 lkey，网卡凭 lkey 找到这段内存的 MTT。
 - **表都在主机内存里**：CPU 的页表由内核建在内存条上；MTT 也由网卡驱动建在主机内存里（Mellanox 网卡把这块叫 ICM，Interconnect Context Memory），网卡芯片上只缓存最近用过的那部分。缓存不命中时，网卡要经 PCIe 回主机内存读 MTT，这一趟比 CPU 的 TLB 不命中慢得多。
 - **MTT 只覆盖注册过的内存**：没注册的地址，网卡查不到，这次访问直接报错。所以 RDMA 要先注册（第四章），注册时内核把每一页的物理地址写进 MTT。
-- **IOMMU 开着时**：MTT 里记的是 IOVA 而不是物理地址，网卡发出的 DMA 再经 IOMMU 翻译一次（第四章第 3 节）。MTT 缓存的压力和注册的代价，在[《RDMA 与 GPUDirect》第七章](/rdma-and-gpudirect.html#七内存注册的代价与-mr-cache)。
+- **IOMMU 开着时**：MTT 里记的是 IOVA 而不是物理地址，网卡发出的 DMA 再经 IOMMU 翻译一次（第四章第 3 节）。MTT 缓存的压力和注册的代价，在[《RDMA 与 GPUDirect》第四章](/rdma-and-gpudirect.html#四内存注册mr-与-mr-cache)。
 
 ### 3. 缺页：物理页什么时候才有
 
@@ -277,7 +277,7 @@ sequenceDiagram
 **说明**：
 
 - **2 MB 大页**：第三级页表的表项直接指向一块 2 MB 的物理内存，少查一级。x86 还支持 1 GB 的页。
-- **为什么和通信有关**：网卡注册一块内存时要把每一页的物理地址写进 MTT，页数除以 512，注册时间和网卡上地址翻译缓存的压力都跟着降（[《RDMA 与 GPUDirect》第七章](/rdma-and-gpudirect.html#七内存注册的代价与-mr-cache)）。
+- **为什么和通信有关**：网卡注册一块内存时要把每一页的物理地址写进 MTT，页数除以 512，注册时间和网卡上地址翻译缓存的压力都跟着降（[《RDMA 与 GPUDirect》第四章](/rdma-and-gpudirect.html#四内存注册mr-与-mr-cache)）。
 - **两种用法**：一是预留的大页（`hugetlbfs`，启动时或运行时从 `/proc/sys/vm/nr_hugepages` 预留）；二是透明大页（THP，Transparent Huge Pages），内核在合适时自动把对齐的 2 MB 区域换成大页，后台线程 `khugepaged` 还会把小页合并成大页，这本身也是一种迁移。
 
 ```bash title='看大页的配置与使用'
@@ -333,7 +333,7 @@ flowchart TB
 
 - **memlock 上限**：`RLIMIT_MEMLOCK` 是每个进程能锁住多少内存的上限，用 `ulimit -l` 看（单位 KB）。很多发行版的默认值很小（常见 64 KB 或 8 MB），注册一块几 GB 的 buffer 就会失败。训练机上一般设成 `unlimited`。
 - **`CAP_IPC_LOCK`**：一种进程权限（capability，第九章），有它就不受 memlock 上限约束。容器默认没有。
-- **注册很慢**：要逐页钉住、逐页写进网卡，GB 级要上百毫秒，所以 NCCL 只在初始化时注册，并缓存注册结果（MR cache，MR 即 Memory Region，注册过的一段内存），细节在[《RDMA 与 GPUDirect》第七章](/rdma-and-gpudirect.html#七内存注册的代价与-mr-cache)。
+- **注册很慢**：要逐页钉住、逐页写进网卡，GB 级要上百毫秒，所以 NCCL 只在初始化时注册，并缓存注册结果（MR cache，MR 即 Memory Region，注册过的一段内存），细节在[《RDMA 与 GPUDirect》第四章](/rdma-and-gpudirect.html#四内存注册mr-与-mr-cache)。
 - **显存也能注册**：显存不在 CPU 的页表里，网卡要通过 `nvidia_peermem` 或 [dma-buf](# "tip: Linux 内核里在驱动之间共享一块设备内存的机制，导出方给出一个 fd，导入方凭它访问") 拿到它的 BAR1 地址，见[《RDMA 与 GPUDirect》](/rdma-and-gpudirect.html)第八章。
 
 ```bash title='看 memlock 上限与进程已锁住的内存'

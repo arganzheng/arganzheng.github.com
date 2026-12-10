@@ -498,7 +498,7 @@ flowchart TB
 
 combine 是镜像：`kNVLSender`（本地专家输出经 NVLink 送到同节点负责该来源节点的 GPU）、`kNVLAndRDMAForwarder`（把本节点 8 张卡送来的、同一个目标节点的结果**先归约**再 RDMA 发回去——combine 的加权求和一部分在转发点完成）、`kRDMAReceiver`、`kCoordinator`。
 
-Megatron `fused_a2a.py` 的 `get_buffer` 注释里有一句："the adaptive routing configuration of the network **must be off**"；DeepEP 自己的 README 在 Network configurations 一节说得更细——重负载环境建议开 adaptive routing、轻负载用静态路由，因为它能消除路由冲突造成的拥塞但会增加延迟。两处说法的差别说明这是一个随版本与集群变化的配置项；它之所以值得关注，是因为 normal kernel 的 RDMA 队列（`rdma_channel_head` / `rdma_channel_tail` 与 `Config` 里 `num_max_rdma_chunked_send_tokens <= num_max_rdma_chunked_recv_tokens / 2` 那条关于 lazy head update 的断言）建立在同一条 RC QP 上写操作按序到达的前提上——[《RDMA 与 GPUDirect》的「verbs 编程模型」一节](/rdma-and-gpudirect.html#三verbs-编程模型)讲的"RC QP 保证顺序"在应用层的一个具体依赖。碰到跨节点 dispatch 偶发超时时，交换机的路由模式是要查的一项。
+Megatron `fused_a2a.py` 的 `get_buffer` 注释里有一句："the adaptive routing configuration of the network **must be off**"；DeepEP 自己的 README 在 Network configurations 一节说得更细——重负载环境建议开 adaptive routing、轻负载用静态路由，因为它能消除路由冲突造成的拥塞但会增加延迟。两处说法的差别说明这是一个随版本与集群变化的配置项；它之所以值得关注，是因为 normal kernel 的 RDMA 队列（`rdma_channel_head` / `rdma_channel_tail` 与 `Config` 里 `num_max_rdma_chunked_send_tokens <= num_max_rdma_chunked_recv_tokens / 2` 那条关于 lazy head update 的断言）建立在同一条 RC QP 上写操作按序到达的前提上——[《RDMA 与 GPUDirect》的「verbs 对象：PD、QP 与 CQ」一节](/rdma-and-gpudirect.html#三verbs-对象pdqp-与-cq)讲的"RC QP 保证顺序"在应用层的一个具体依赖。碰到跨节点 dispatch 偶发超时时，交换机的路由模式是要查的一项。
 
 ### 5. SM 数、FP8 与 dispatch 的返回布局
 
@@ -600,7 +600,7 @@ DeepEP 通过 NVSHMEM 用到的概念只有三个，都能在 `runtime.cu`、`in
 
 ### 4. ibgda_device.cuh：warp 写 WQE、更新 DBR、敲 doorbell
 
-[《RDMA 与 GPUDirect》的「verbs 编程模型」一节](/rdma-and-gpudirect.html#三verbs-编程模型)说一次 RDMA WRITE 是 `ibv_post_send`：往 QP 的 send queue 写一个 WQE，更新 doorbell record，再写网卡的 doorbell 寄存器告诉它"有新工作"。[《NCCL 架构》的「proxy 线程：GPU 不能驱动网卡」一节](/nccl-architecture-topology-channels-algorithms-and-protocols.html#5-proxy-线程gpu-不能驱动网卡)说 GPU kernel 做不了这件事，所以要 proxy。`ibgda_device.cuh` 就是 GPU kernel 做这件事的代码：
+[《RDMA 与 GPUDirect》的「Work Request、Completion Queue 与轮询」一节](/rdma-and-gpudirect.html#1-work-requestcompletion-queue-与轮询)说一次 RDMA WRITE 是 `ibv_post_send`：往 QP 的 send queue 写一个 WQE，更新 doorbell record，再写网卡的 doorbell 寄存器告诉它"有新工作"。[《NCCL 架构》的「proxy 线程：GPU 不能驱动网卡」一节](/nccl-architecture-topology-channels-algorithms-and-protocols.html#5-proxy-线程gpu-不能驱动网卡)说 GPU kernel 做不了这件事，所以要 proxy。`ibgda_device.cuh` 就是 GPU kernel 做这件事的代码：
 
 ```cpp title="ibgda_device.cuh：nvshmemi_ibgda_put_nbi_warp"
 // csrc/kernels/ibgda_device.cuh，有删节
@@ -927,7 +927,7 @@ Table: DeepEP 的配置项
 3. 负载：`num_tokens_per_rank` 的 max / mean；`dispatch_wait_recv_cost_stats` 哪一列大
 4. 实现：allgather dispatcher 在大 EP 上多 n/k 倍字节；alltoall dispatcher 每层多一次 counts 交换 + 同步；flex/deepep 是否真的启用（`moe_flex_dispatcher_backend`、`fused_dispatch` 非 None）
 5. DeepEP 的 SM 数：`num_sms` 太小时 NVLink / 网卡跑不满；对照 README 的 SM 数与带宽
-6. 网络：adaptive routing 的设置（`get_buffer` 注释要求关）；`NVSHMEM_IB_SL` 隔离流量；RoCE 上的 PFC / ECN（[《RDMA 与 GPUDirect》的「InfiniBand 与 RoCE v2」一节](/rdma-and-gpudirect.html#六infiniband-与-roce-v2)）
+6. 网络：adaptive routing 的设置（`get_buffer` 注释要求关）；`NVSHMEM_IB_SL` 隔离流量；RoCE 上的 PFC / ECN（[《RDMA 与 GPUDirect》的「链路层：InfiniBand 与 RoCE v2」一节](/rdma-and-gpudirect.html#七链路层infiniband-与-roce-v2)）
 
 **decode 的 MoE 通信慢**：
 

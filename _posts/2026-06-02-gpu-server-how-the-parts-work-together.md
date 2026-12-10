@@ -440,7 +440,7 @@ sequenceDiagram
   CPU->>MEM: ⑦ 读完成队列（中断唤醒，或一直轮询），回收 buffer
 ```
 
-CPU 在这七步里只做了 ①、② 和 ⑦，数据本身一个字节也没经过 CPU。RDMA 的 Work Queue 与 Completion Queue 就是这套结构，只是由用户态直接操作（第七章，以及[《RDMA 与 GPUDirect》](/rdma-and-gpudirect.html#4-work-requestcompletion-queue-与轮询)）。
+CPU 在这七步里只做了 ①、② 和 ⑦，数据本身一个字节也没经过 CPU。RDMA 的 Work Queue 与 Completion Queue 就是这套结构，只是由用户态直接操作（第七章，以及[《RDMA 与 GPUDirect》](/rdma-and-gpudirect.html#1-work-requestcompletion-queue-与轮询)）。
 
 ### 3. 设备用的是总线地址
 

@@ -224,6 +224,18 @@ flowchart LR
 
 <!-- v -->
 
+### 路径 B：核只碰 SQ、CQ 与门铃，数据经 MR 中转
+
+**准备一次做完（建对象、注册、建连），数据面每个消息 ②③⑧ 三步**
+
+![路径 B：RDMA 不开 GPUDirect，数据经注册成 MR 的 pinned staging 中转，核只碰 SQ、CQ 与门铃](/img/in-post/rdma-and-gpudirect-path-b.svg){: style="max-height: 440px"}
+
+<aside class="notes" markdown="1">
+原文第三到七章按这张图的先后排：三 建对象（SQ、CQ 在用户态内存，QP 上下文在网卡 / ICM），四 注册内存（MR pin 页、写 MPT / MTT），五 建连（交换 QPN、GID、rkey），六 发送与完成（② 写 WQE、③ 写门铃、④ 网卡读 WQE、⑤ 查 MTT 读 MR、⑦ 写 CQE、⑧ 轮询），七 链路层（IB 或 RoCE v2）。可靠传输在网卡上，NCCL 的 proxy 线程只做 post 和 poll。
+</aside>
+
+<!-- v -->
+
 ### GPUDirect RDMA：网卡在 PCIe switch 内直接读显存
 
 **PCIe 从 4 段降到 2 段，主机内存从 2 次降到 0 次**
@@ -231,7 +243,7 @@ flowchart LR
 ![路径 C：RDMA + GPUDirect RDMA，网卡在 PCIe switch 内直接读显存](/img/in-post/rdma-and-gpudirect-path-c.svg){: style="max-height: 420px"}
 
 <aside class="notes" markdown="1">
-对比路径 B（不开 GDR）：GPU 先拷进 pinned 主机内存，网卡再从那里读，上行、下行各穿一次 root complex。GPU 与网卡之间要经过 root complex 时，NCCL 默认不开 GDR（NCCL_NET_GDR_LEVEL 默认 PXB）。
+对比路径 B（不开 GDR）：GPU 先拷进 pinned 主机内存，网卡再从那里读，上行、下行各穿一次 root complex 和内存控制器。控制面（橙色虚线）与路径 B 相同，SQ、CQ 仍在主机内存。GPU 与网卡之间要经过 root complex 时，NCCL 默认不开 GDR（NCCL_NET_GDR_LEVEL 默认 PXB）。
 </aside>
 
 <!-- v -->

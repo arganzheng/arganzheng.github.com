@@ -223,7 +223,7 @@ sequenceDiagram
 - **邻居表**：结果缓存在内核的邻居表里，`ip neigh` 能看到每个地址对应的 MAC 地址和状态。过一段时间不用会重新确认。
 - **经网关时**：目的地址不在同一子网时，ARP 问的是网关的 MAC 地址。以太网帧只送到网关，IP 包里的目的地址不变，由网关接着往下送。
 - **ARP 失败**：对方不回答（地址写错、对方网卡没起来、两边其实不在一个二层网络里），`connect` 最终报 `No route to host`。
-- **InfiniBand 不用 ARP 和 MAC**：IB 网络有自己的地址（LID、GID）和子网管理器，见[《RDMA 与 GPUDirect》第六章](/rdma-and-gpudirect.html#六infiniband-与-roce-v2)。不过 IB 网卡上也能跑 IP（叫 IPoIB，接口名通常是 `ib0`、`ib1`），TCP 照样能走。
+- **InfiniBand 不用 ARP 和 MAC**：IB 网络有自己的地址（LID、GID）和子网管理器，见[《RDMA 与 GPUDirect》第七章](/rdma-and-gpudirect.html#七链路层infiniband-与-roce-v2)。不过 IB 网卡上也能跑 IP（叫 IPoIB，接口名通常是 `ib0`、`ib1`），TCP 照样能走。
 
 ### 4. 一台 GPU 服务器上的多张网卡与 `NCCL_SOCKET_IFNAME`
 

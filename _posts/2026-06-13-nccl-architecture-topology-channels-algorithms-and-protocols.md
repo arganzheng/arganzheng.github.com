@@ -1244,7 +1244,7 @@ Tree 的 all_reduce（`runTreeUpDown` / `runTreeSplit`）是两段：先沿 `dow
 
 ### 5. proxy 线程：GPU 不能驱动网卡
 
-GPU kernel 能直接读写对端显存（P2P）、能读写主机内存（SHM），但**不能提交 RDMA 请求**——verbs 的 `ibv_post_send` 是 CPU 侧的库调用，需要 CPU 写 QP 的 doorbell（[《RDMA 与 GPUDirect》的「verbs 编程模型」一节](/rdma-and-gpudirect.html#三verbs-编程模型)）。所以跨机时每张 GPU 需要一个 CPU 线程替它做这件事，这就是 proxy。
+GPU kernel 能直接读写对端显存（P2P）、能读写主机内存（SHM），但**不能提交 RDMA 请求**——verbs 的 `ibv_post_send` 是 CPU 侧的库调用，需要 CPU 写 QP 的 doorbell（[《RDMA 与 GPUDirect》的「Work Request、Completion Queue 与轮询」一节](/rdma-and-gpudirect.html#1-work-requestcompletion-queue-与轮询)）。所以跨机时每张 GPU 需要一个 CPU 线程替它做这件事，这就是 proxy。
 
 `ncclProxyCreate`（`src/proxy.cc`）在初始化时起 `ncclProxyService` 线程（处理连接建立等控制消息，本地 rank 通过 socket/UDS 与它通话），进度线程 `ncclProxyProgress` 在第一次需要时由 service 线程创建。进度线程的主循环：
 

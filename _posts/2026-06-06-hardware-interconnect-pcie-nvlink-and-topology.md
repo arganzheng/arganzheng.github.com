@@ -293,7 +293,7 @@ cat /proc/cmdline    # 看有没有 intel_iommu=on / amd_iommu=on / iommu=pt
 一台"看起来拓扑完美"的机器，P2P 带宽却明显低于 PCIe 直连，ACS 是第一个要查的。排除 ACS 之后，还有两项 PCIe 设置同样会让带宽上不去，而 `topo -m` 上看不出来：
 
 - **MPS 与 MRRS**：MaxPayloadSize 是一个写 TLP 最多带多少字节，MaxReadRequestSize 是一次读请求最多读多少字节，都在 `lspci -vvv` 的 `DevCtl` 一行里（`MaxPayload 256 bytes, MaxReadReq 4096 bytes`）。网卡发送时要从显存或内存**读**数据，MRRS 太小，同样多的字节要拆成更多次读请求，每次都有往返开销；网卡厂商的调优文档通常建议把网卡的 MaxReadReq 调到 4096（`setpci`）。MPS 由整条路径上最小的那个设备决定，BIOS 设得偏小时整条链路都按小 payload 走。
-- **Relaxed Ordering**：PCIe 默认要求写按顺序到达，开了 Relaxed Ordering 后 root complex 可以让无依赖的写乱序完成，NCCL 的环境变量文档说它在虚拟化环境里对 IB 的性能帮助很大（虚机里写要经 IOMMU 与虚拟化层，保序的代价更高）。它要两边都开：设备的 `DevCtl` 里 `RlxdOrd+`（BIOS 与平台允许），以及注册内存时带上 `IBV_ACCESS_RELAXED_ORDERING`。后一半由 NCCL 做：`src/transport/net_ib.cc` 的 `NCCL_PARAM(IbPciRelaxedOrdering, "IB_PCI_RELAXED_ORDERING", 2)` 默认 2，表示 verbs 库支持（`ibv_reg_mr_iova2` 可用）就自动带上，见[《RDMA 与 GPUDirect》的「Memory Region：lkey 与 rkey」一节](/rdma-and-gpudirect.html#2-memory-regionlkey-与-rkey)。
+- **Relaxed Ordering**：PCIe 默认要求写按顺序到达，开了 Relaxed Ordering 后 root complex 可以让无依赖的写乱序完成，NCCL 的环境变量文档说它在虚拟化环境里对 IB 的性能帮助很大（虚机里写要经 IOMMU 与虚拟化层，保序的代价更高）。它要两边都开：设备的 `DevCtl` 里 `RlxdOrd+`（BIOS 与平台允许），以及注册内存时带上 `IBV_ACCESS_RELAXED_ORDERING`。后一半由 NCCL 做：`src/transport/net_ib.cc` 的 `NCCL_PARAM(IbPciRelaxedOrdering, "IB_PCI_RELAXED_ORDERING", 2)` 默认 2，表示 verbs 库支持（`ibv_reg_mr_iova2` 可用）就自动带上，见[《RDMA 与 GPUDirect》的「Memory Region：lkey 与 rkey」一节](/rdma-and-gpudirect.html#1-memory-regionlkey-与-rkey)。
 
 ### 5. NCCL 如何估算 PCIe 带宽
 
@@ -453,7 +453,7 @@ Table: InfiniBand 的代际与端口速率
 
 RoCE v2（RDMA over Converged Ethernet）把 IB 的传输层原封不动地封进 UDP（目的端口 4791）/IP/以太网帧里，所以上层的 verbs 编程接口和 NCCL 的网络插件几乎不用改，网卡也是同一批 ConnectX，只是端口工作在以太网模式。差别在下面两层：
 
-- **寻址**：IB 用 LID（子网管理器分配的 16 位本地标识），RoCE 用 GID（映射自 IP 地址，所以有 `NCCL_IB_GID_INDEX` 的问题，见[《RDMA 与 GPUDirect》的「InfiniBand 与 RoCE v2」一节](/rdma-and-gpudirect.html#六infiniband-与-roce-v2)）；
+- **寻址**：IB 用 LID（子网管理器分配的 16 位本地标识），RoCE 用 GID（映射自 IP 地址，所以有 `NCCL_IB_GID_INDEX` 的问题，见[《RDMA 与 GPUDirect》的「链路层：InfiniBand 与 RoCE v2」一节](/rdma-and-gpudirect.html#七链路层infiniband-与-roce-v2)）；
 - **丢包**：IB 链路层是信用（credit）流控，接收方没有 buffer 发送方就不发，链路本身无损；以太网默认是有损的，交换机 buffer 满了就丢包。而 IB 传输层的 RC（Reliable Connection）用的是 Go-Back-N 重传：丢一个包，后面已经发出的所有包都要重发。100 Gb/s 以上的链路上千分之一的丢包率就能让有效带宽掉一半以上。
 
 所以 RoCE 网络必须做成"无损"或"近无损"，靠两套机制。它们的区别不在于谁更强，而在于**作用范围**：一个只管紧邻的一跳，一个跨越整条路径。
@@ -746,7 +746,7 @@ proxy 线程的亲和另有一个入口：`src/proxy.cc` 里 `ncclGetEnv("NCCL_P
 
 ### 1. pinned memory：DMA 的前提
 
-GPU 的 DMA 引擎和网卡的 DMA 引擎都按物理地址工作，且不理解操作系统的换页。普通 `malloc` 的内存可能被换出、物理页可能被内核挪动，设备不能直接 DMA 它。**pinned memory**（页锁定内存，`cudaHostAlloc`/`cudaMallocHost`，或 `mlock` 加设备注册）把一段虚拟地址固定在特定物理页上，并把物理地址告知设备，之后设备可以随时读写它。这是 GPU ↔ 主机内存拷贝跑满 PCIe 的前提（pageable 内存的拷贝要先由 CPU 拷进一块临时 pinned buffer，带宽明显下降——同一台机器上 `bandwidthTest` 的 pinned 与 pageable 两行就是这个差距），也是 RDMA 内存注册（`ibv_reg_mr`，见[《RDMA 与 GPUDirect》的「内存注册的代价与 MR cache」一节](/rdma-and-gpudirect.html#七内存注册的代价与-mr-cache)）在做的事。
+GPU 的 DMA 引擎和网卡的 DMA 引擎都按物理地址工作，且不理解操作系统的换页。普通 `malloc` 的内存可能被换出、物理页可能被内核挪动，设备不能直接 DMA 它。**pinned memory**（页锁定内存，`cudaHostAlloc`/`cudaMallocHost`，或 `mlock` 加设备注册）把一段虚拟地址固定在特定物理页上，并把物理地址告知设备，之后设备可以随时读写它。这是 GPU ↔ 主机内存拷贝跑满 PCIe 的前提（pageable 内存的拷贝要先由 CPU 拷进一块临时 pinned buffer，带宽明显下降——同一台机器上 `bandwidthTest` 的 pinned 与 pageable 两行就是这个差距），也是 RDMA 内存注册（`ibv_reg_mr`，见[《RDMA 与 GPUDirect》的「内存注册：MR 与 MR cache」一节](/rdma-and-gpudirect.html#四内存注册mr-与-mr-cache)）在做的事。
 
 pinned memory 有代价：分配慢（要 pin 页、建立映射），占用不能被换出的物理内存，且属于某个 NUMA 节点。NCCL 在初始化时预分配好各 transport 需要的 pinned buffer 并反复使用，就是为了不在通信路径上付这个代价。
 

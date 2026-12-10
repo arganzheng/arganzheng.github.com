@@ -115,7 +115,7 @@ KV 传输回到带宽的账，但和梯度 all_reduce 又不一样：
 3. 它不能占用正在做 decode 的 GPU 的 SM；
 4. 它要跑满的是每 GPU 一张的 400 Gb/s 网卡，而不是 NVLink。
 
-这四个约束合起来，把它推向[《RDMA 与 GPUDirect》的「四、单边与双边操作」一节](/rdma-and-gpudirect.html#四单边与双边操作)讲的单边 RDMA。
+这四个约束合起来，把它推向[《RDMA 与 GPUDirect》的「六、发送与完成：单边与双边操作」一节](/rdma-and-gpudirect.html#六发送与完成单边与双边操作)讲的单边 RDMA。
 
 ### 3. 本文的章节安排
 
@@ -735,7 +735,7 @@ else:
 NCCL 是集合通信库，KV 传输的四个特征逐条与它的设计冲突：
 
 - **点对点、对端动态。** NCCL communicator 是在固定的一组 rank 上初始化的（`ncclCommInitRank` 需要所有成员参与，见[《NCCL 架构》的「二、初始化：uniqueId 与 bootstrap」一节](/nccl-architecture-topology-channels-algorithms-and-protocols.html#二初始化uniqueid-与-bootstrap)），每对 prefill/decode 实例之间建一个 communicator 意味着实例增减时所有人重新初始化；而 PD 分离的路由是每个请求动态决定的。NIXL 的 agent 之间是按需握手的两两连接，加一个实例只影响与它有关的连接。
-- **不需要归约。** NCCL 的 send/recv 是它最不擅长的操作：必须成对放在 group 里、kernel 要占 SM、经 channel buffer 中转。KV 传输需要的只是"把这 20480 个 8 KB 的块从那边的这些地址搬到这边的这些地址"，这正是[《RDMA 与 GPUDirect》的「四、单边与双边操作」一节](/rdma-and-gpudirect.html#四单边与双边操作)讲的单边 RDMA READ/WRITE：一次 verbs 调用带一个 scatter-gather 列表，网卡 DMA 引擎直接读写两边的显存，对端的 CPU 与 GPU 都不参与。
+- **不需要归约。** NCCL 的 send/recv 是它最不擅长的操作：必须成对放在 group 里、kernel 要占 SM、经 channel buffer 中转。KV 传输需要的只是"把这 20480 个 8 KB 的块从那边的这些地址搬到这边的这些地址"，这正是[《RDMA 与 GPUDirect》的「六、发送与完成：单边与双边操作」一节](/rdma-and-gpudirect.html#六发送与完成单边与双边操作)讲的单边 RDMA READ/WRITE：一次 verbs 调用带一个 scatter-gather 列表，网卡 DMA 引擎直接读写两边的显存，对端的 CPU 与 GPU 都不参与。
 - **必须与计算解耦。** NCCL 的通信是 stream 上的 kernel：它占 SM（[《PyTorch 的通信栈》的「六、async_op=True 与计算通信重叠」一节](/pytorch-communication-stack-processgroupnccl-and-streams.html#六async_optrue-与计算通信重叠)讲过 `NCCL_NTHREADS` 与重叠的 SM 竞争），它的完成顺序与同一 stream 的计算 kernel 耦合，它需要两边在同一时刻都调用。KV 传输时 decode 实例正在跑 CUDA Graph 回放的 decode step，任何插入 stream 的 kernel 都会打断它；RDMA READ 由网卡完成，GPU 完全不知道有传输发生，完成状态由 CPU 线程轮询 completion。
 - **失败隔离。** 一个 NCCL communicator 里任何一个 rank 出错，整个 communicator 要 abort；PD 部署里一个 prefill 实例挂掉不应该影响 decode 实例正在服务的其他请求。单边 RDMA 的 QP 是两两独立的，一条连接的失败只影响相关的请求，NixlConnector 里有 `_handle_failed_transfer`、`kv_load_failure_policy`（`recompute` 或 `fail`）这类按请求处理失败的逻辑。
 
@@ -757,7 +757,7 @@ NCCL 是集合通信库，KV 传输的四个特征逐条与它的设计冲突：
 
 `vllm/distributed/kv_transfer/kv_connector/v1/nixl/` 目录在 v0.23.0 里是一个包：`connector.py` 的 `NixlConnector` 是一层薄门面（文件头注释："thin facade that delegates to scheduler / worker"），按 `KVConnectorRole` 把调用转给 `scheduler.py` 的 `NixlConnectorScheduler` 或 `worker.py` 的 `NixlConnectorWorker`；`metadata.py` 放 `NixlAgentMetadata` / `NixlHandshakePayload` / `NixlConnectorMetadata` 这些消息结构，`tp_mapping.py` 放异构 TP 映射，`stats.py` 放统计与 Prometheus 指标，`utils.py` 放 ZMQ 上下文等小工具。传输方向只有一种：decode 侧发起 RDMA READ。worker 侧四个阶段：
 
-**初始化 agent。** `NixlConnectorWorker.__init__` 从 `kv_connector_extra_config` 读 `backends`（默认 `["UCX"]`），只用 UCX 时以 `nixl_agent_config(num_threads=..., capture_telemetry=True)` 创建 NIXL agent，配置了非 UCX 后端时改用 `nixl_agent_config(backends=..., capture_telemetry=True)`（`NixlWrapper` 是 `nixl._api.nixl_agent` 的延迟导入别名，见 `vllm/distributed/nixl_utils.py`）。源码注释解释了为什么要限制 `num_threads`（默认 4）：每个 UCX 线程通过 DevX 分配 UAR（doorbell 页），过多会耗尽 Mellanox 网卡的 UAR 空间，导致同机的 NVSHMEM（DeepEP）初始化失败——这是[《RDMA 与 GPUDirect》的「三、verbs 编程模型」一节](/rdma-and-gpudirect.html#三verbs-编程模型)讲的 verbs 资源管理在生产里的具体表现。
+**初始化 agent。** `NixlConnectorWorker.__init__` 从 `kv_connector_extra_config` 读 `backends`（默认 `["UCX"]`），只用 UCX 时以 `nixl_agent_config(num_threads=..., capture_telemetry=True)` 创建 NIXL agent，配置了非 UCX 后端时改用 `nixl_agent_config(backends=..., capture_telemetry=True)`（`NixlWrapper` 是 `nixl._api.nixl_agent` 的延迟导入别名，见 `vllm/distributed/nixl_utils.py`）。源码注释解释了为什么要限制 `num_threads`（默认 4）：每个 UCX 线程通过 DevX 分配 UAR（doorbell 页），过多会耗尽 Mellanox 网卡的 UAR 空间，导致同机的 NVSHMEM（DeepEP）初始化失败——这是[《RDMA 与 GPUDirect》的「三、verbs 对象：PD、QP 与 CQ」一节](/rdma-and-gpudirect.html#三verbs-对象pdqp-与-cq)讲的 verbs 资源管理在生产里的具体表现。
 
 **注册 KV block 池。** `register_kv_caches` 对每层的 KV cache 张量（或 `kv_buffer_device="cpu"` 时的 host 中转缓冲区）构造 `(base_addr, size, device_id, ...)` 描述，用 `get_reg_descs(caches_data, "VRAM" 或 "DRAM")` 生成注册描述符，然后：
 
@@ -765,7 +765,7 @@ NCCL 是集合通信库，KV 传输的四个特征逐条与它的设计冲突：
 self.nixl_wrapper.register_memory(descs, backends=self.nixl_backends)
 ```
 
-这一步对应[《RDMA 与 GPUDirect》的「七、内存注册的代价与 MR cache」一节](/rdma-and-gpudirect.html#七内存注册的代价与-mr-cache)的 `ibv_reg_mr`：pin 住整块 KV cache、建立 NIC 的地址翻译、（显存时）走 GPUDirect RDMA 的 `nvidia-peermem` 或 DMA-BUF 路径。KV cache 是引擎启动时一次性分配的大块显存，所以注册只做一次、在启动时付掉全部成本，之后每个 block 的传输都命中已注册区域——《RDMA 与 GPUDirect》讲的 MR cache 问题在这里被设计绕开了。注意源码注释：FlashAttention 布局下 K 与 V 分别注册为两个 region（好处是天然支持 MLA 和 K/V 不连续的情况，代价是握手元数据大一些，约 8 KB 对 5 KB）；FlashInfer 布局下 K 与 V 在同一个 region 里，为了异构 TP 能分别索引 K/V，再把 `num_regions` 逻辑上翻倍（`virtually_split_kv_in_blocks`）。无论哪种，一个 block 都是一个传输单位。
+这一步对应[《RDMA 与 GPUDirect》的「四、内存注册：MR 与 MR cache」一节](/rdma-and-gpudirect.html#四内存注册mr-与-mr-cache)的 `ibv_reg_mr`：pin 住整块 KV cache、建立 NIC 的地址翻译、（显存时）走 GPUDirect RDMA 的 `nvidia-peermem` 或 DMA-BUF 路径。KV cache 是引擎启动时一次性分配的大块显存，所以注册只做一次、在启动时付掉全部成本，之后每个 block 的传输都命中已注册区域——《RDMA 与 GPUDirect》讲的 MR cache 问题在这里被设计绕开了。注意源码注释：FlashAttention 布局下 K 与 V 分别注册为两个 region（好处是天然支持 MLA 和 K/V 不连续的情况，代价是握手元数据大一些，约 8 KB 对 5 KB）；FlashInfer 布局下 K 与 V 在同一个 region 里，为了异构 TP 能分别索引 K/V，再把 `num_regions` 逻辑上翻倍（`virtually_split_kv_in_blocks`）。无论哪种，一个 block 都是一个传输单位。
 
 之后 `register_local_xfer_handler` 用 `get_xfer_descs` + `prep_xfer_dlist("NIXL_INIT_AGENT", descs)` 把本地所有 (layer, block) 的地址预先展开成传输描述符列表并交给 NIXL 预处理，以后每次传输只传下标。
 
@@ -835,7 +835,7 @@ ret_value = self.engine.initialize(self.hostname, "P2PHANDSHAKE", protocol, "") 
 
 `register_kv_caches` 用 `engine.batch_register_memory(kv_data_ptrs, kv_data_lens)` 注册 KV 张量（与 NIXL 的 `register_memory` 对应）。与 NixlConnector 相反，Mooncake 路径是**prefill 侧推送**：`_send_blocks` 调 `engine.batch_transfer_sync_write(remote_session, src_ptrs, dst_ptrs, lengths)`，一次同步的批量 RDMA WRITE，在一个有 `num_workers`（默认 10）个线程的池里并发执行。Transfer Engine 自己处理多网卡的选择与分片、拓扑感知（选离 GPU 最近的网卡）、失败重试，协议可选 `rdma` / `tcp`。
 
-NIXL 的 READ 和 Mooncake 的 WRITE 是单边 RDMA 的两个方向，[《RDMA 与 GPUDirect》的「四、单边与双边操作」一节](/rdma-and-gpudirect.html#四单边与双边操作)讲过它们在 verbs 层的差别：WRITE 是发起方知道数据在哪、目标在哪，一个 WR 就走；READ 是发起方去拉，需要先知道对端地址与 rkey，完成时数据已在本地。选 READ 的好处是 decode 侧掌握节奏——它分配好 block 才去读，不需要 prefill 侧等 decode 侧准备好；选 WRITE 的好处是 prefill 完成即可推送、不必等对端来取。两者都不需要对端 CPU 与 GPU 参与数据搬运，这是与 NCCL 的本质差别。
+NIXL 的 READ 和 Mooncake 的 WRITE 是单边 RDMA 的两个方向，[《RDMA 与 GPUDirect》的「六、发送与完成：单边与双边操作」一节](/rdma-and-gpudirect.html#六发送与完成单边与双边操作)讲过它们在 verbs 层的差别：WRITE 是发起方知道数据在哪、目标在哪，一个 WR 就走；READ 是发起方去拉，需要先知道对端地址与 rkey，完成时数据已在本地。选 READ 的好处是 decode 侧掌握节奏——它分配好 block 才去读，不需要 prefill 侧等 decode 侧准备好；选 WRITE 的好处是 prefill 完成即可推送、不必等对端来取。两者都不需要对端 CPU 与 GPU 参与数据搬运，这是与 NCCL 的本质差别。
 
 ### 5. kv_buffer_device 与 host buffer 路径
 
