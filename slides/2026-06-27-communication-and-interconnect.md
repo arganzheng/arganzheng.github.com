@@ -420,6 +420,26 @@ T(S) = lat + S / (1000 × bw)，六个组合的 lat 与算法带宽都是原文�
 
 <!-- v -->
 
+### `wait()` 插错 stream
+
+![wait() 插错 stream：A 上发起、B 上等待](/img/in-post/pytorch-communication-stack-processgroupnccl-and-streams-wait-wrong-stream.svg){: style="max-height: 420px"}
+
+<aside class="notes" markdown="1">
+`wait()` 只往「调用它时的当前 stream」插等待。A 上发起、B 上 wait，A 上的 `t.add_` 和 NCCL kernel 同时写 `t`。在要用结果的那条 stream 上调 `wait()`。
+</aside>
+
+<!-- v -->
+
+### GEMM 占满 SM 时，NCCL 等谁
+
+![GEMM 占满 SM 时 NCCL kernel 什么时候能跑](/img/in-post/pytorch-communication-stack-processgroupnccl-and-streams-sm-contention.svg){: style="max-height: 440px"}
+
+<aside class="notes" markdown="1">
+block 不会被抢占，优先级只决定下一个空出来的 SM 给谁。`TORCH_NCCL_HIGH_PRIORITY=1` 让通信早完，代价是 GEMM 的尾部 straggler。示意图，非实测。
+</aside>
+
+<!-- v -->
+
 ### 数字
 
 | 量 | 数 |
