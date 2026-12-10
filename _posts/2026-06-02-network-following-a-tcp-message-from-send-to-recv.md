@@ -96,12 +96,12 @@ sequenceDiagram
 
 进程不能直接操作网卡。它调用 `socket()` 让内核建一个 **socket** 对象，内核返回一个 fd（file descriptor，文件描述符：进程的 fd 表里的一个编号，[《操作系统》第五章](/os-following-a-rank-from-launch-to-exit.html#五和同机-rank-共享共享内存与文件描述符)讲过），以后的 `connect`、`send`、`recv`、`close` 都拿这个编号指明是哪个 socket。
 
-![socket 对象：rank 8 的 fd 表里 7 号指向内核里的一个 TCP socket，socket 里有状态、两端地址、发送队列和接收队列](/img/in-post/net-basics-socket-object.svg)
+![socket 对象：rank 8 的 fd 表里 7 号指向内核里的一个 socket，socket 里有协议、状态、两端地址、发送队列和接收队列](/img/in-post/net-basics-socket-object.svg)
 
 **说明**：
 
 - **fd 只是编号**：fd 7 在 rank 8 进程里有意义，换一个进程就指别的东西。真正的状态都在内核的 socket 对象里。
-- **两端地址**：本端和对端各一个 IP 地址加一个端口，`connect` 成功后才填满（下一节）。
+- **协议与两端地址**：协议在创建时就定了，`socket(AF_INET, SOCK_STREAM, 0)` 建的是 TCP socket。本端和对端各一个 IP 地址加一个端口，`connect` 成功后才填满。协议加两端的地址和端口，就是下一节的五元组。
 - **两个队列**：发送队列存着已经交给内核、还没被对端确认的数据；接收队列存着已经到达、还没被应用 `recv` 走的数据。两个队列都有上限，满了会怎样，第四章和第七章讲。
 - **状态**：TCP socket 有一个状态机，常见的有 `LISTEN`（等别人连进来）、`SYN-SENT`（发了连接请求在等回复）、`ESTABLISHED`（连接已建立）、`TIME-WAIT`（主动关闭的一方关完后还要等一会儿）。`ss` 命令列出的第一列就是它（第九章）。
 
@@ -168,10 +168,16 @@ flowchart TB
   ROOT -->|"每个 rank 都知道下一个 rank 在哪"| RING
 ```
 
+![TCPStore 与 NCCL bootstrap 的数据和连接：TCPStore 里一个键存着 128 字节的 ncclUniqueId，里面是 magic 和 root 的地址；各 rank 连 TCPStore 取到它，再连 root 报到，root 回告下一个 rank 的地址，各 rank 连成环](/img/in-post/net-basics-bootstrap.svg)
+
 **说明**：
 
-- **TCPStore**：PyTorch 的 `init_process_group` 用它做「集合点」。服务端跑在 `MASTER_ADDR` 那台机器上（直接启动时是 rank 0，用 torchrun 启动时是 0 号节点上的 torchrun 进程），各 rank 连上来，之后谁 `set` 一个键，别人就能 `get` 到。`ProcessGroupNCCL::broadcastUniqueNCCLID` 就是这样把 `ncclUniqueId` 发给所有 rank（[`ProcessGroupNCCL.cpp`](https://github.com/pytorch/pytorch/blob/v2.12.0/torch/csrc/distributed/c10d/ProcessGroupNCCL.cpp)）。
+- **TCPStore**：PyTorch 的 `init_process_group` 用它做「集合点」。服务端监听的就是 `MASTER_ADDR:MASTER_PORT`：直接启动时由 rank 0 监听，用 torchrun 启动时由 0 号节点上的 torchrun 进程监听，地址不变。各 rank 连上来，之后谁 `set` 一个键，别人就能 `get` 到。`ProcessGroupNCCL::broadcastUniqueNCCLID` 就是这样把 `ncclUniqueId` 发给所有 rank（[`ProcessGroupNCCL.cpp`](https://github.com/pytorch/pytorch/blob/v2.12.0/torch/csrc/distributed/c10d/ProcessGroupNCCL.cpp)）。
 - **NCCL 的 bootstrap**：`ncclUniqueId` 里装的是 root 的 socket 地址和一个随机数 magic。每个 rank 先连 root，root 收齐以后告诉每个 rank 它的下一个 rank 在哪，各 rank 再连成一个环（[`src/bootstrap.cc`](https://github.com/NVIDIA/nccl/blob/v2.28.9-1/src/bootstrap.cc) 的 `bootstrapRoot`、`bootstrapInit`）。连接建立后双方先核对 magic，不一致就断开，这样同一个端口上误连进来的别的任务不会被当成自己人。
+- **传的是什么（上图上半）**：
+  - TCPStore 里的那一项：键是 `"0"`（这个进程组的第 0 个 communicator），值是 128 字节的 `ncclUniqueId`。PyTorch 不解读它，原样 `set`、`get`。
+  - `ncclUniqueId` 拆开是 `ncclBootstrapHandle`：一个 64 位随机数 magic，加 root 的 socket 地址，其余字节补零（[`src/include/bootstrap.h`](https://github.com/NVIDIA/nccl/blob/v2.28.9-1/src/include/bootstrap.h)）。
+  - 每个 rank 连 root 时发一个 `extInfo`：自己的 rank 号、总 rank 数，以及自己开的两个监听地址。一个给 root 回信用，root 收齐后连回来，告诉它下一个 rank 的环地址；另一个是自己在环上的地址，等前一个 rank 连进来。
 - **都是控制面**：这两套连接只传几十到几千字节的小消息：地址、句柄、拓扑信息。训练的数据走 NVLink 和 RDMA，不走它们；但它们连不通，训练就起不来。[《NCCL 架构》](/nccl-architecture-topology-channels-algorithms-and-protocols.html)讲 bootstrap 之后的初始化，[《RDMA 与 GPUDirect》第五章](/rdma-and-gpudirect.html#五连接建立)讲怎样借这条 TCP 连接交换 RDMA 的连接信息。
 
 ## 三、选路：IP 地址、路由表与出口网卡
@@ -227,9 +233,25 @@ sequenceDiagram
 
 ### 4. 一台 GPU 服务器上的多张网卡与 `NCCL_SOCKET_IFNAME`
 
-一台 8 卡 GPU 服务器上通常有好几类网卡接口，各在各的子网里：
+「网卡」这个词在不同的层指不同的东西。以一块双口网卡为例：
 
-![一台 GPU 服务器的网卡接口：lo、docker0、管理网 eno1、前端或存储网 ens1f0、计算网 8 个 ib 接口；NCCL 没有设 NCCL_SOCKET_IFNAME 时按 ib、与 NCCL_COMM_ID 同子网、非 docker/lo/virbr、docker、lo 的顺序挑](/img/in-post/net-basics-server-interfaces.svg)
+![一块双口网卡在各层的样子：硬件上一张卡两个端口，PCIe 上两个 function，Linux 里每个端口一个网络接口和一个 RDMA 设备，NCCL 拓扑里合成一个 NIC 节点、下面两个 NET 设备](/img/in-post/net-basics-nic-layers.svg)
+
+**说明**：
+
+- **硬件与 PCIe**：一张卡、一颗芯片、两个端口。在 PCIe 上，每个端口一般是一个独立的 function，有自己的地址（BDF：总线、设备、功能号，`1a:00.0` 和 `1a:00.1`，[《机器》第四章](/gpu-server-how-the-parts-work-together.html#四cpu-怎样找到设备怎样给它下命令)）。
+- **Linux 里，每个端口两个对象**：驱动绑定到一个 function 后，建出两个对象，在 `/sys` 里都指回同一个 PCIe 设备（[《机器》第七章](/gpu-server-how-the-parts-work-together.html#七驱动sys-与-dev软件看到的机器)）：
+  - **网络接口**：`ip addr` 列出的 `ens1f0`，配 IP 地址，收发走内核的 TCP/IP 协议栈。本文讲的都是这一层。InfiniBand 卡的网络接口叫 `ib0`，是跑在 InfiniBand 上的 IP（IPoIB）。
+  - **RDMA 设备**：`ibv_devices` 列出的 `mlx5_0`，收发走 verbs 接口，绕过内核协议栈（[《RDMA 与 GPUDirect》](/rdma-and-gpudirect.html)）。
+- **NCCL 的 NIC 和 NET**：
+  - **NIC**：NCCL 建拓扑时，一个 NIC 节点对应一张物理卡。它按 PCIe 地址建节点时忽略功能号，同一张卡的两个 function 落到同一个 NIC 上（[`src/graph/topo.cc`](https://github.com/NVIDIA/nccl/blob/v2.28.9-1/src/graph/topo.cc)）。
+  - **NET**：net 插件报上来的一个能收发的设备。IB 插件里是一个 RDMA 设备的一个端口，Socket 插件里是一个网络接口。日志里 `via NET/IB/0` 指的是 NET 设备 0。
+  - NIC 用来算 GPU 到网卡的 PCIe 距离，NET 是真正拿来收发的设备。详见[《NCCL 架构》第三章](/nccl-architecture-topology-channels-algorithms-and-protocols.html#三拓扑探测从-sys-和-nvml-到-xml-树)。
+- **哪个变量选哪一层**：`NCCL_SOCKET_IFNAME` 选网络接口，bootstrap 和 Socket 传输用；`NCCL_IB_HCA` 选 RDMA 设备，可以带端口号（`mlx5_0:1`），IB 和 RoCE 传输用。
+
+一台 8 卡 GPU 服务器上通常有好几类网络接口，各在各的子网里：
+
+![一台 GPU 服务器的网络接口：lo、docker0、管理网 eno1、前端或存储网 ens1f0、计算网 8 个 ib 接口；NCCL 没有设 NCCL_SOCKET_IFNAME 时按 ib、与 NCCL_COMM_ID 同子网、非 docker/lo/virbr、docker、lo 的顺序挑](/img/in-post/net-basics-server-interfaces.svg)
 
 **说明**：
 

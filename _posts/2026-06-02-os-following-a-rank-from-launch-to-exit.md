@@ -651,7 +651,7 @@ ulimit -c                                              # core 文件大小上限
 - **PID namespace**：容器里看到的 pid 从 1 开始，主机上看是另一个号。容器里 `ps` 看不到主机的进程。
 - **mount namespace**：容器有自己的文件系统视图，包括自己的一份 `/dev/shm`（默认 64 MB 的 tmpfs）。
 - **IPC namespace**：System V 共享内存、POSIX 消息队列按它隔离。两个 rank 在不同的 IPC namespace 里时，CUDA IPC 和一部分同机共享会判断失败，回退到更慢的路径。`docker run --ipc=host` 让容器用主机的 IPC namespace（也就用主机的 `/dev/shm`）。
-- **network namespace**：容器有自己的网卡、IP 和端口；NCCL 用的抽象命名空间 Unix 域套接字（第五章）也按它隔离，所以同机的两个 rank 要在同一个网络 namespace 里才能互传 fd。
+- **network namespace**：容器有自己的网络接口、IP 和端口。这里隔离的是网络接口那一层（`/sys/class/net` 下的 `ens1f0` 之类，[《机器》第七章](/gpu-server-how-the-parts-work-together.html#七驱动sys-与-dev软件看到的机器)），一个网络接口同一时刻只属于一个 network namespace；RDMA 设备（`mlx5_0`）默认在所有 namespace 里都看得见，容器里能不能用，看 `/dev/infiniband` 有没有交给它（第 3 节）。NCCL 用的抽象命名空间 Unix 域套接字（第五章）也按它隔离，所以同机的两个 rank 要在同一个网络 namespace 里才能互传 fd。
 - **同一个 Pod 里的容器**：Kubernetes 让同一个 Pod 的容器共享网络和 IPC namespace，所以一个 Pod 多个 rank 时这些问题少一些。
 
 ### 2. 限额：cgroup、rlimit 与 tmpfs 大小
