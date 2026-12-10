@@ -124,12 +124,6 @@ Series members / dates / pinned checkouts: `docs/agents/series.md`.
   running text; a tip in an overview table or inside another tip does not count. Later
   occurrences carry no expansion. Example:
   `peft（Parameter-Efficient Fine-Tuning，参数高效微调）`.
-- 通信与互联 series: technical terms are written in English, with the Chinese in parentheses at
-  their first occurrence in the running text, and English only afterwards:
-  `network interface（网络接口）`, `branch divergence（分支发散）`. Headings, figure text and
-  alt text use the English only. Applies to concept nouns with a standard English name (routing
-  table, doorbell, polling); everyday words (进程、内存、网卡、带宽) and words mostly used as verbs
-  (重传、确认) stay Chinese. 《网络》 is converted; convert other posts when revising them.
 - Sweep the whole post for first occurrences, including platform and part names (HGX, SXM, DIMM,
   UPI, BAR). Sort each one: a concept the post or its series depends on gets full name + a
   one-line meaning in the text and is explained in full where the post treats it (point there);
