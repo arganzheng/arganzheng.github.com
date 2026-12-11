@@ -55,7 +55,7 @@ Facts that live in the repo are not repeated here. Read them there:
 - Order: 全栈地图 (01-01, pinned) → 算法地图 → Infra 地图 → 应用地图 → the series, with the two
   maps' series interleaved only at the shared ones: algorithm L0, L1 → Infra Python → C++ →
   PyTorch → L2, L3 → Transformer + 现代 LLM 结构 → 预训练 → 后训练 → 实验方法论 (one 导读) →
-  L6 → L7 → GPU Kernel → HF 源码 → LoRA → 通信 → 大规模训练 → vLLM → RL → 扩散 → 平台 → 开源贡献
+  L6 → L7 → GPU Kernel → HF 源码 → LoRA → 通信 → 大规模训练 → vLLM → RL → 扩散 → 算子工程 → 平台 → 开源贡献
   → the seven application series (L1 → L7) → `ml-compilers`. `coding-interview` sits in
   2025-12, before the maps, so the 2026 timeline is untouched.
 - Keep a series contiguous (daily posts are fine): overview, then body posts, then the recap on
@@ -302,7 +302,7 @@ Only what the repo does not show. Series are named by key.
 
 ### `ai-platform-engineering`
 
-- Order: 00 Kubernetes 扩展机制全景 (primer, 2026-09-14 12:00, no lab) → 01 需求 → 一张卡 (02 容器里的 GPU, 03 GPU 共享与切分) → 一组卡 (04 AI 任务调度, 05 RDMA
+- Order: 00 Kubernetes 扩展机制全景 (primer, 2026-09-28 12:00, no lab) → 01 需求 → 一张卡 (02 容器里的 GPU, 03 GPU 共享与切分) → 一组卡 (04 AI 任务调度, 05 RDMA
   进容器, 06 存储与 checkpoint I/O) → 交付层 (07 Serving 平台, 08 模型网关与多租户) → 09 可观测.
   05 and 06 share a day (06 at 12:00).
 - The overview's 主线 is two paths (训练作业 / 推理请求) drawn on the base map
@@ -366,7 +366,7 @@ Only what the repo does not show. Series are named by key.
 - `communication-and-interconnect` (MoE post): `../DeepEP` (v1.2.1). `deep-dive-into-vllm`: `../vllm-v0.27.1`.
 - `ai-platform-engineering` and `contributing-to-ai-infra-open-source`: `../vllm-v0.28.0`; the platform series uses it only for CLI flags /
   metric names / OpenAI protocol fields. The contributing series also uses `../pytorch-v2.14.0`.
-- `ai-platform-engineering` components (tags released before the overview's 2026-09-14, stated once in
+- `ai-platform-engineering` components (tags released before the overview's 2026-09-28, stated once in
   the overview's 组件与版本基线): Kubernetes v1.37.0, GPU Operator v26.7.0, k8s-device-plugin
   v0.20.0, Container Toolkit v1.20.0, DCGM Exporter 4.6.0-4.8.3, k8s-dra-driver-gpu v0.5.0,
   mig-parted v0.15.0, Network Operator v26.7.0, k8s-rdma-shared-dev-plugin v1.5.4, Multus
@@ -381,7 +381,7 @@ Only what the repo does not show. Series are named by key.
 - `cpp-for-ai-infra` pins PyTorch v2.10.0 / vLLM v0.15.0, `gpu-kernel-engineering` pins vLLM v0.20.0; neither has a local
   worktree. Add one before re-verifying source citations:
   `git -C ../vllm worktree add ../vllm-v0.20.0 v0.20.0`.
-- `ml-compilers` (选修《ML 编译器内部》, dates 2026-11-21 … 12-04):
+- `ml-compilers` (选修《ML 编译器内部》, dates 2026-12-05 … 12-18):
   - Triton v3.8.0: `../triton-v3.8.0`, detached at the tag; `.venv` = python3.12 with
     `pip install -e .` built on macOS. `triton-opt`, `triton-tensor-layout` and the gtest
     binaries are under `build/cmake.macosx-11.0-arm64-cpython-3.12/`; the LLVM pin is

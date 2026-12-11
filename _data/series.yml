@@ -94,14 +94,14 @@ ai-platform-engineering:
   overview: /ai-platform-engineering.html
   slides: /slides/ai-platform-engineering.html
   roadmap: ai-infra
-  number: 12
+  number: 13
 contributing-to-ai-infra-open-source:
   level: 2
   name: AI-Infra 开源贡献指南
   overview: /contributing-to-ai-infra-open-source.html
   slides: /slides/contributing-to-ai-infra-open-source.html
   roadmap: ai-infra
-  number: 13
+  number: 14
 rl-post-training-infra:
   level: 3
   name: RL 后训练基础设施：rollout 与训练如何共享一组 GPU
@@ -179,6 +179,12 @@ diffusion-inference-infra:
   slides: /slides/diffusion-inference-infra.html
   roadmap: ai-infra
   number: 11
+operator-engineering:
+  level: 3
+  name: 算子工程：从一个 kernel 到算子库生态
+  overview: /operator-engineering-from-kernel-to-library-ecosystem.html
+  roadmap: ai-infra
+  number: 12
 coding-interview:
   level: 2
   name: 面试手撕代码：从 LeetCode 中等题到 Transformer 组件
@@ -239,4 +245,4 @@ ml-compilers:
   overview: /ml-compiler-internals.html
   slides: /slides/ml-compilers.html
   roadmap: ai-infra
-  number: 14
+  number: 15

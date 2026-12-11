@@ -1,0 +1,160 @@
+- term: AITER
+  full: AI Tensor Engine for ROCm
+  zh: AMD 的 ROCm 高性能算子库
+  say: 「艾特」
+  desc: AMD 为 ROCm 提供的 attention、归一化、MoE 等算子库
+- term: CTA
+  full: cooperative thread array
+  zh: CUDA 里的线程块
+  say: C-T-A
+  desc: CUDA 里的线程块
+- term: CUTLASS
+  full: CUDA Templates for Linear Algebra Subroutines
+  zh: NVIDIA 矩阵乘模板库
+  say: 「卡特拉斯」
+  desc: NVIDIA 的 C++ 矩阵乘模板库
+- term: EP
+  full: expert parallelism
+  zh: 专家并行
+  say: 逐字母 E-P
+  desc: 专家并行，把 MoE 的专家分到不同卡上
+- term: FFI
+  full: foreign function interface
+  zh: 跨语言函数接口
+  say: F-F-I
+  desc: 跨语言调用函数的接口，如 TVM FFI 用来绑定 C++ kernel
+- term: FFN
+  full: feed-forward network
+  zh: 前馈网络
+  say: 逐字母 F-F-N
+  desc: 前馈网络：Transformer block 里 attention 之后的子层
+- term: FP8
+  full: 8-bit Floating Point
+  zh: 8 位浮点
+  say: F-P-8
+  desc: E4M3 / E5M2 两种 8 位浮点格式，训练与推理都在用
+- term: FSDP
+  full: Fully Sharded Data Parallel
+  zh: 全分片数据并行
+  say: F-S-D-P
+  desc: 把参数、梯度、优化器状态分片到各卡的数据并行
+- term: FX
+  full: torch.fx
+  zh: PyTorch 的图表示与变换工具
+  say: F-X
+  desc: PyTorch 的计算图表示，Dynamo 追踪的结果和编译 pass 操作的对象
+- term: GEMM
+  full: general matrix multiply
+  zh: 通用矩阵乘
+  say: 「杰姆」
+  desc: 线性层的计算；算术强度近似等于行数 M
+- term: GPTQ
+  full: GPT post-training quantization
+  zh: GPT 训练后量化
+  say: 逐字母 G-P-T-Q
+  desc: 逐层用二阶信息补偿误差的训练后权重量化方法
+- term: GQA
+  full: grouped-query attention
+  zh: 分组查询注意力
+  say: 逐字母 G-Q-A
+  desc: 多个 q 头共用一组 k、v 头，KV cache 更小
+- term: HBM
+  full: high bandwidth memory
+  zh: 高带宽显存
+  say: 逐字母 H-B-M
+  desc: GPU 上的高带宽显存
+- term: LSE
+  full: log-sum-exp
+  zh: 对数求和指数
+  say: L-S-E
+  desc: attention 分块计算时每行保存的 log(Σexp)，用来合并各块的结果
+- term: MLA
+  full: multi-head latent attention
+  zh: 多头潜在注意力
+  say: M-L-A
+  desc: DeepSeek 系列的 attention，把 K、V 压成低维潜向量缓存
+- term: MoE
+  full: mixture of experts
+  zh: 混合专家
+  say: 「莫依」或 M-o-E
+  desc: 每个 token 只激活少数几个专家 FFN 的结构
+- term: MXFP4
+  full: Microscaling FP4
+  zh: 微缩放 4 位浮点
+  say: 「M-X-F-P-4」
+  desc: 每个数 4 位、每 32 个数共用一个 8 位缩放指数的块浮点格式
+- term: NCCL
+  full: NVIDIA Collective Communications Library
+  zh: NVIDIA 集合通信库
+  say: 「尼科」
+  desc: GPU 间 all-reduce、all-gather 等集合通信的实现
+- term: NVFP4
+  full: NVIDIA 4-bit floating point
+  zh: NVIDIA 的 4 位浮点格式
+  say: 「N-V-F-P-four」
+  desc: 元素是 E2M1，每 16 个数配一个 E4M3 缩放因子
+- term: PTX
+  full: Parallel Thread Execution
+  zh: NVIDIA 的虚拟 GPU 指令集
+  say: P-T-X
+  desc: NVIDIA 的虚拟 GPU 指令集，由 ptxas 再编译
+- term: RCCL
+  full: ROCm Communication Collectives Library
+  zh: AMD 平台上与 NCCL API 一致的通信库
+  say: R-C-C-L
+  desc: AMD 平台上与 NCCL API 一致的通信库
+- term: ROCm
+  full: Radeon Open Compute
+  zh: AMD GPU 软件栈
+  say: 「若康」
+  desc: AMD 的 GPU 软件栈
+- term: RoPE
+  full: rotary position embedding
+  zh: 旋转位置编码
+  say: 「柔普」
+  desc: 旋转位置编码：按位置把向量转一个角度
+- term: SASS
+  full: "—（NVIDIA 未给出官方全称）"
+  zh: NVIDIA GPU 真正执行的机器指令
+  say: S-A-S-S
+  desc: NVIDIA GPU 真正执行的机器指令
+- term: SDPA
+  full: scaled dot-product attention
+  zh: 缩放点积注意力
+  say: S-D-P-A
+  desc: PyTorch 的 attention 接口，内部在 cuDNN、FlashAttention 等后端之间选
+- term: SM
+  full: streaming multiprocessor
+  zh: GPU 流多处理器
+  say: 逐字母 S-M
+  desc: GPU 的计算单元
+- term: TF32
+  full: TensorFloat-32
+  zh: Tensor Core 的 19 位浮点格式
+  say: T-F-32
+  desc: 8 位指数、10 位尾数，fp32 矩阵乘在 Tensor Core 上的默认降精度格式
+- term: TP
+  full: tensor parallelism
+  zh: 张量并行
+  say: 逐字母 T-P
+  desc: 张量并行，把一层的矩阵切到多张卡上
+- term: TPOT
+  full: time per output token
+  zh: 每输出 token 耗时
+  say: 逐字母 T-P-O-T
+  desc: 每个输出 token 的耗时，decode 延迟指标
+- term: TRT-LLM
+  full: TensorRT-LLM
+  zh: NVIDIA 的推理引擎
+  say: T-R-T-L-L-M
+  desc: NVIDIA 的 LLM 推理引擎，不少融合 kernel 从它移植进 FlashInfer
+- term: TTFT
+  full: time to first token
+  zh: 首 token 时延
+  say: 逐字母 T-T-F-T
+  desc: 从发出请求到收到第一个 token 的时间
+- term: W4A16
+  full: 4-bit weights, 16-bit activations
+  zh: 4 位权重、16 位激活
+  say: W-4-A-16
+  desc: 权重量化到 4 位、激活保持 16 位的线性层格式，decode 时少读权重字节
