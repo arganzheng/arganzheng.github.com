@@ -43,8 +43,10 @@ Facts that live in the repo are not repeated here. Read them there:
   the last post's 下一篇 become 下一个系列.
 - A series whose overview is unpublished renders as grey 即将发布 text; never link a future
   post by hand. Roadmaps do link forward to series published later (established convention).
-- Python / PyTorch / Transformer / 现代 LLM 结构 live in the Infra map and are `shared_with`
-  the algorithm map (listed there unnumbered).
+- Transformer / 现代 LLM 结构 live in the Infra map and are `shared_with` the algorithm map
+  (listed there unnumbered). Python / PyTorch are Infra-only: the algorithm map's subset is
+  `algorithm-tooling`; the algorithm map and its posts carry a one-line pointer to Infra 01 / 03
+  and never count them (篇数 / 时长) or call them its 深入篇.
 - `coding-interview` is on no map on purpose; only its overview's last paragraph points to the
   maps. 开源贡献 is 横切 (贡献者路径), not 选修; the only 选修 is `ml-compilers`.
 
@@ -52,12 +54,15 @@ Facts that live in the repo are not repeated here. Read them there:
 
 - Post dates encode the reading order of the three maps. Permalinks are `/:title.html`, so
   dates are free to move. Publication order = reading order.
-- Order: 全栈地图 (01-01, pinned) → 算法地图 → Infra 地图 → 应用地图 → the series, with the two
-  maps' series interleaved only at the shared ones: algorithm L0, L1 → Infra Python → C++ →
-  PyTorch → L2, L3 → Transformer + 现代 LLM 结构 → 预训练 → 后训练 → 实验方法论 (one 导读) →
-  L6 → L7 → GPU Kernel → HF 源码 → LoRA → 通信 → 大规模训练 → vLLM → RL → 扩散 → 算子工程 → 平台 → 开源贡献
-  → the seven application series (L1 → L7) → `ml-compilers` → `multimodal-training-infra` (Infra L4; moves next to 扩散 in the reorder). `coding-interview` sits in
-  2025-12, before the maps, so the 2026 timeline is untouched.
+- Order: the four maps (01-01 全栈 … 01-04 应用) → algorithm L0 → L1 → Infra Python → C++ →
+  PyTorch → algorithm L2 → L3 → Transformer → 现代 LLM 结构 → 预训练 → 后训练 → 实验方法论 (one
+  导读) → HF 源码 → LoRA → L6 → L7 → GPU Kernel → `ml-compilers` (Infra 07, 选修) → 通信 →
+  大规模训练 → vLLM → RL → 多模态推理 → 多模态训练 → 算子工程 → 平台 → 开源贡献 → the seven
+  application series (L1 → L7). Body posts are daily (the recap shares the last body day); one
+  spare day after 算法 L1, PyTorch, 算法 L3, 预训练, 算法 L7 and 开源贡献. `coding-interview` sits in 2025-12, before the maps.
+- Infra numbers follow this order: 01 Python, 02 C++, 03 PyTorch, 04 Transformer, 05 现代 LLM
+  结构, 06 GPU Kernel, 07 ML 编译器 (选修), 08 通信, 09 大规模训练, 10 vLLM, 11 RL, 12 多模态推理,
+  13 多模态训练, 14 算子工程, 15 平台, 16 开源贡献 (横切). Prose cites them as 「Infra 地图 NN」.
 - Keep a series contiguous (daily posts are fine): overview, then body posts, then the recap on
   the last body day. Do not interleave two series.
 - Inserting a series means re-dating (and renumbering in `series.yml`) every later series so
@@ -217,7 +222,7 @@ Only what the repo does not show. Series are named by key.
 - Audience: can program, has forgotten university maths. Every concept defined, every claim
   gets a number from a real model, each post ends with 自测. Depth standard:
   `docs/agents/writing.md`.
-- L1 does not teach Python itself: Infra Python / PyTorch are its 深入篇.
+- L1 does not teach Python itself; for mechanisms it points to Infra 01 Python / 03 PyTorch.
 - L1 / L2: one CPU script per post in `algorithm-tooling/`, `classical-ml/`; every number and
   figure comes from them. `classical-ml` 07 / 08 / 09 use a 78-sentence corpus embedded with
   the locally cached Qwen2.5-0.5B (`_sentences.py`).
@@ -387,7 +392,7 @@ Only what the repo does not show. Series are named by key.
 - `cpp-for-ai-infra` pins PyTorch v2.10.0 / vLLM v0.15.0, `gpu-kernel-engineering` pins vLLM v0.20.0; neither has a local
   worktree. Add one before re-verifying source citations:
   `git -C ../vllm worktree add ../vllm-v0.20.0 v0.20.0`.
-- `ml-compilers` (选修《ML 编译器内部》, dates 2026-12-05 … 12-18):
+- `ml-compilers` (选修《ML 编译器内部》, dates 2026-06-07 … 06-20):
   - Triton v3.8.0: `../triton-v3.8.0`, detached at the tag; `.venv` = python3.12 with
     `pip install -e .` built on macOS. `triton-opt`, `triton-tensor-layout` and the gtest
     binaries are under `build/cmake.macosx-11.0-arm64-cpython-3.12/`; the LLVM pin is

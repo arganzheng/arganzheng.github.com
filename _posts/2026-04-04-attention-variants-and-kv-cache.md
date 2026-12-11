@@ -6,7 +6,7 @@ subtitle: "Attention Variants and the KV Cache: Deriving MHA, GQA, MQA and MLA"
 tags: [Transformer, LLM, AI, AI-Infra]
 catalog: true
 updated: 2026-12-08
-date: 2026-04-04 10:00:00
+date: 2026-04-04
 ---
 
 > **更新 @2026-12-08**：新增第五章「沿序列方向压缩：DeepSeek-V4 的 CSA 与 HCA」，第七章的 KV 量化一节补上模型自带的低精度 KV。新增内容依据 DeepSeek-V4（2026 年 4 月）与 DeepSeek-V4.1-Flash（2026 年 9 月）的技术报告和官方配置，其余内容仍以发文时的版本为准。

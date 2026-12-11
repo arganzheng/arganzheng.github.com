@@ -6,7 +6,7 @@ subtitle: "Positional Encoding and Extrapolation: RoPE Wavelengths and Context E
 tags: [Transformer, LLM, AI, AI-Infra]
 catalog: true
 updated: 2026-12-08
-date: 2026-04-03 14:00:00
+date: 2026-04-03
 ---
 
 > **更新 @2026-12-08**：第五章新增「不加位置编码的层：Llama 4 的 NoPE 交错」一节。新增内容依据 Llama 4（2025 年 4 月）在 Transformers 里的官方实现、Kimi Linear 论文（2025 年 10 月）与 2026 年各模型的官方配置，其余内容仍以发文时的版本为准。

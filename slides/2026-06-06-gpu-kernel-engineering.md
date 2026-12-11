@@ -1,0 +1,664 @@
+---
+layout: slides
+title: "GPU Kernel 工程：从 CUDA 执行模型到 FlashAttention"
+subtitle: "系列精华 · 十二篇正文每篇一页，按 ↓ 看字节、FLOPs 与 Roofline 上的位置"
+permalink: /slides/gpu-kernel-engineering.html
+series: gpu-kernel-engineering
+date: 2026-06-06 23:30:00 +0800
+author: arganzheng
+description: "《GPU Kernel 工程》系列的分享用幻灯片：Roofline 与 ridge point、第一个 kernel 跑出多少带宽、访存合并与 Little's law、shared memory 与 warp shuffle 归约、GEMM 从 naive 到分块、Tensor Core 与 CUTLASS、Triton 的边界、FlashAttention 与 PagedAttention、INT4 / FP8 融合 kernel、ncu 的 SOL 分类、同一个 GEMM 的六种写法（CUTLASS、CuTe DSL、Triton、TileLang、ThunderKittens）、归约的批不变、Ascend C 的 Add 三段流水与验证边界。"
+theme: white
+transition: slide
+---
+
+## 这个系列的一句话主张
+
+> 每个 kernel **先算它理论上应该多快，再测它实际多快，再用 profiler 解释差距，再动手缩小差距**。
+
+$$
+T \ge \max\!\left(\frac{\text{FLOPs}}{P_{peak}},\ \frac{\text{Bytes}}{BW}\right),\qquad
+I = \frac{\text{FLOPs}}{\text{Bytes}}\ \ \text{vs}\ \ \text{ridge} = \frac{P_{peak}}{BW}
+$$
+
+| 硬件基线 | 带宽 | BF16 | FP32 | SM | ridge（BF16） |
+|---|---|---|---|---|---|
+| A100 | 2.0 TB/s | 312 TFLOPS | 19.5 TFLOPS | 108 | 156 |
+| H100 | 3.35 TB/s | 989 TFLOPS | 67 TFLOPS | 132 | 295 |
+
+<aside class="notes" markdown="1">
+总纲：/gpu-kernel-engineering.html。理论下界来自 kernel 的两个数（字节、FLOPs）和硬件的两个数（峰值带宽、峰值算力）。
+</aside>
+
+---
+
+## 十二篇怎么连起来
+
+```mermaid
+%% 图：CUDA 主线、六种写法对照与 Ascend C 独立对照的十二篇路径
+%%{init: {"flowchart": {"wrappingWidth": 180}}}%%
+flowchart LR
+    G1["01 硬件与<br/>Roofline"] --> G2["02 CUDA<br/>编程模型"] --> G3["03 访存合并<br/>elementwise"]
+    G3 --> G4["04 shared<br/>reduction"] & G5["05 GEMM"]
+    G4 & G5 --> NX["06–12 进阶<br/>（下图）"]
+```
+
+<!-- v -->
+
+### 06–12：进阶
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 180}}}%%
+flowchart TB
+    G6["06 Tensor Core<br/>CUTLASS · CuTe"] & G7["07 Triton"] --> G8["08 Attention"] & G9["09 量化融合"]
+    G8 & G9 --> G10["10 剖析测试"]
+    G6 & G7 --> G11["11 Kernel DSL<br/>六种写法"]
+    G10 & G11 --> G12["12 昇腾"]
+```
+
+<!-- v -->
+
+### 优化的对象：字节走过的路，和 ridge 的哪一侧
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 600}}}%%
+flowchart LR
+    MEM["<b>字节走过的路（01）</b><br/>HBM 2 TB/s · L2 40 MB · shared 192 KB/SM<br/>寄存器 256 KB/SM · CUDA Core / Tensor Core"]
+    MEM --> J{"算术强度在 ridge 哪一侧"}
+    J -->|"低"| MB["<b>字节决定时间</b><br/>合并与向量化（03）<br/>shuffle 归约（04）<br/>融合与低精度（09）"]
+    J -->|"高"| CB["<b>FLOPs 决定时间</b><br/>分块抬强度（05）<br/>mma 与流水（06）"]
+```
+
+<aside class="notes" markdown="1">
+总纲 /gpu-kernel-engineering.html 的总览图。所有手段都落在这条路径的某一级，或者落在「少走一趟」上：02 是怎么写、怎么测，07 是同一组 kernel 的另一种写法，10 把它做成产品，11 把六种写法放在同一个 GEMM 上比，12 换一套硬件。
+</aside>
+
+---
+
+## 01 · GPU 为什么这样设计：硬件结构与 Roofline
+
+**GPU 用零开销 warp 切换隐藏延迟——面积给了 ALU 不给缓存**
+
+![CPU 与 GPU 芯片版图的对比：CPU 几个大核心，ALU 只占一角，其余是分支预测、乱序调度与私有缓存；A100 由 108 个 SM 铺满，每个 SM 是四组简单的执行单元](/img/in-post/gpu-cpu-vs-gpu-die-layout.svg){: style="max-height: 340px"}
+
+<aside class="notes" markdown="1">
+原文 /gpu-architecture-and-roofline.html。延迟：寄存器 0 / shared 20–30 / L2 200 / HBM 400–800 周期。
+结论原文：GPU 用**零开销 warp 切换**而非乱序执行隐藏延迟——芯片面积给了 ALU 而不是缓存与预测器；一段计算理论上最快多快由 $$T = \max(F/P_{peak},\ B/BW)$$ 决定。
+各篇关键词：01 字节数 / FLOPs / ridge point；02 怎么写、怎么测；03 把带宽用满；04 softmax / LayerNorm / online softmax；05 复用让强度过 ridge；06 把分块接到 mma；07 编译器替你做前六篇的一半；08 FlashAttention / PagedAttention——汇合点。
+全称：05 GEMM：naive→分块；08 Attention kernel；09 量化与融合 kernel；10 剖析、测试与贡献；11 从 CUDA 到昇腾。
+</aside>
+
+<!-- v -->
+
+### 常见算子的算术强度
+
+| 算子 | I（FLOP / Byte） | vs ridge 156（A100 BF16） |
+|---|---|---|
+| elementwise（add） | $$I = 1/6$$ | memory-bound，差三个数量级 |
+| RMSNorm | ≈ 1 | memory-bound |
+| decode attention（GQA g = 4） | ≈ 4 | memory-bound |
+| GEMM 4096³ BF16 | ≈ 1365 | compute-bound |
+
+<!-- v -->
+
+
+### 常见误区
+
+- 「GPU 利用率 90% 说明 kernel 跑得好」——利用率只说明有 kernel 在跑；访存糟糕的 kernel 可以占满 SM 只用 10% 带宽
+
+---
+
+## 02 · 第一个 kernel：五行 vector add 跑出多少带宽
+
+**五行 kernel 跑出标称带宽的 80–92%；可达带宽本身只有标称的 85–92%**
+
+```cuda
+__global__ void add(const float* a, const float* b, float* c, int n) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;   // 全局线程编号
+    if (i < n) c[i] = a[i] + b[i];
+}
+// add<<<(n + 255) / 256, 256>>>(a, b, c, n);
+```
+
+| 量 | 数 |
+|---|---|
+| 3 × 1 GiB 读写 | 下界 3 GiB / 2.0 TB/s = **1.6 ms**；实测 1.7–2.0 ms |
+| block 大小 | 32 的倍数，常用 128–256 |
+| 计时 | `cudaEventRecord` 前后各一个 event——launch 立即返回，CPU 时钟量到的是提交时间 |
+| L2 flush | 128 MB ≥ 2 × 40 MB，否则测的是 L2 |
+
+<aside class="notes" markdown="1">
+原文 /cuda-programming-model-and-first-kernel.html。
+结论原文：五行 kernel 的实测等效带宽是标称的 **80–92%**；其中 DRAM 自身的物理开销让可达带宽只有标称的 85–92%，任何 kernel 都拿不到这部分。
+</aside>
+
+<!-- v -->
+
+### 从源码到跑完
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 160}}}%%
+flowchart LR
+    SRC["<b>.cu 源码</b><br/>只写一个线程"] --> HOST["<b>CPU host</b><br/>控制流在这里"]
+    HOST -->|"launch 立即返回"| ST["<b>stream</b><br/>有序队列"]
+    ST --> SM["<b>block → SM → warp</b><br/>整块落一个 SM"]
+    SM --> HBM["<b>HBM 2.0 TB/s</b><br/>3 GiB ≥ 1.6 ms"]
+    ST -.->|"event 时间戳"| SY["<b>同步点</b><br/>异步错误在此报出"]
+    classDef h fill:#fef3c7,stroke:#b45309
+    classDef d fill:#dbeafe,stroke:#1d4ed8
+    class SRC,HOST,SY h
+    class ST,SM,HBM d
+```
+
+<!-- v -->
+
+### 没跑满带宽的四个来源
+
+| 来源 | 量级 | 能不能消除 |
+|---|---|---|
+| DRAM refresh、行切换、读写 turnaround、协议开销 | 可达带宽只有标称的 85–92% | 不能 |
+| launch 延迟与尾部：最后一波 block 填不满 108 个 SM | 固定几微秒 | grid-stride 摊薄 |
+| grid 太小时 SM 没填满 | $$n = 10^5$$ 时只有 400 个 block | 调 grid |
+| 每线程只搬一个元素，在飞请求不够 | 需要约 1.2 MB 在飞 | 每线程搬 16 B |
+
+Table: vector add 没跑满带宽的四个来源
+
+<aside class="notes" markdown="1">
+原文 /cuda-programming-model-and-first-kernel.html。A100 是 108 个 SM。计时必须用 event：用 CPU 时钟量一个异步 launch，量到的是提交时间。
+</aside>
+
+---
+
+## 03 · 访存合并：跑到 90% 之后只能减字节
+
+**按 32 B sector 合并：连续 100%、跨步 2 是 50%、跨步 ≥32 B 是 12.5%**
+
+![四种访问模式触碰的 sector：连续对齐 4 个 100%，起点偏移 4 B 5 个 80%，跨步 2 8 个 50%，跨步 8 每线程独占一个 sector，32 个 12.5%](/img/in-post/memory-coalescing-access-patterns.svg){: style="max-height: 400px"}
+
+<aside class="notes" markdown="1">
+原文 /memory-coalescing-and-elementwise-kernels.html。90% 贴着物理上限，之后唯一优化是融合减少总字节数。
+</aside>
+
+<!-- v -->
+
+### 在飞字节与需要多少 warp
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 220}}}%%
+flowchart LR
+    BW["带宽 2.0 TB/s"] --> L["Little's law<br/>在飞字节 = 带宽 × 延迟"]
+    LAT["HBM 延迟 ~600 ns"] --> L
+    L --> F["整卡需保持 ≈ 1.2 MB 在飞<br/>÷ 108 SM ≈ 11 KB / SM"]
+    F --> A["每 warp 一条 32-bit 加载 = 128 B<br/>→ 需 ≈ 88 warp / SM，超过上限 64"]
+    F --> B["每 warp 一条 128-bit 加载 = 512 B<br/>→ 需 ≈ 22 warp / SM"]
+    F --> C["每 warp 两条 128-bit 在飞（ILP）<br/>→ 需 ≈ 11 warp / SM"]
+    classDef k fill:#dbeafe,stroke:#1d4ed8
+    class BW,LAT k
+```
+
+<aside class="notes" markdown="1">
+原文 /memory-coalescing-and-elementwise-kernels.html。
+</aside>
+
+<!-- v -->
+
+## 要点
+
+**合并到 32 B sector；90% 之后只能减字节**
+
+| 要点 | 细节 |
+|---|---|
+| 16 B / 线程的向量化加载 | 「memory-bound 不需要高占用率」——1.2 MB 必须在飞 |
+| AoS 里只读一个字段 | stride 12 B，32 个 `x` 分布在 384 B、12 个 sector 里，有效 128 B，效率 **33%** |
+| 三个 elementwise kernel 各读写 16 B → 融合成一个 8 B | 90% 之后唯一的优化是减总字节数 |
+
+Table: 访存合并之后还能做的三件事
+
+---
+
+## 04 · shared memory 与 reduction：慢在形态不在字节
+
+**warp shuffle 5 步归约，sync 10 → 1；online softmax 一遍就够**
+
+| 量 | 数 |
+|---|---|
+| 128 MiB 的 RMSNorm | 67 µs（接近带宽） |
+| bank conflict | bank = (addr / 4) mod 32；stride s → gcd(s, 32)-way |
+| d ≤ 1024 | 一行一个 warp |
+| $$e^x$$ 溢出 | FP16 于 x > 11.09，BF16 / FP32 于 88.7——softmax 必须减最大值 |
+
+$$
+m = \max(m_a, m_b),\qquad l = l_a e^{m_a - m} + l_b e^{m_b - m}
+$$
+
+<aside class="notes" markdown="1">
+原文 /shared-memory-reduction-and-softmax.html。online softmax 的合并公式是 FlashAttention 的核心（第八篇）。
+结论原文：4096 维 RMSNorm 是 memory-bound 的，naive 慢 10 倍是**归约的形态**；shared 汇总跨 warp 的部分和，**warp shuffle 在寄存器里 5 步完成 warp 内归约**，sync 10 次 → 1 次；online softmax 让一次遍历就够。
+</aside>
+
+<!-- v -->
+
+### 一行数据走的路
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 150}}}%%
+flowchart LR
+    HBM["<b>HBM 一行 x</b><br/>8 KiB，读一次写一次"] -->|"16 B 向量化"| REG["<b>寄存器部分和</b><br/>FP32 累加"]
+    REG --> WS["<b>warp 内 32 → 1</b><br/>5 步 shfl_xor"]
+    WS --> BC["<b>整行标量广播</b><br/>rstd 或 m、l"]
+    BC --> OUT["<b>第二遍写回 y</b>"]
+    WS -. "d > 1024 多一跳" .-> SH["<b>shared 32 个部分和</b><br/>syncthreads 后 warp 0"] -.-> BC
+```
+
+<!-- v -->
+
+
+### 批不变：规约顺序随 batch 变
+
+![vLLM v0.20.0 的 rms_norm 按 num_tokens 选线程数时同一行平方和的累加顺序（示意，FP32）](/img/in-post/shared-memory-reduction-and-softmax-batch-invariance.svg){: style="max-height: 420px"}
+
+**block 大小只看 d、不看行数，同一行在任何 batch 里逐位相同**
+
+<aside class="notes" markdown="1">
+原文 /shared-memory-reduction-and-softmax.html 第十一章。FP32 里 2^24 + 1 = 2^24：8 个平方值 2^24 与 7 个 1，4 个线程得 2^24 + 6，2 个线程得 2^24 + 4，精确和 2^24 + 7。vLLM v0.20.0 的 rms_norm 在 d = 4096 BF16 时少于 256 行用 512 个线程、否则 256 个；Reduce.cuh 行少时把一行切给多个 block（ctas_per_output）。批不变写法：一行一个 block、拆法只看 d、树形写死、不用浮点原子加；测试用 atol = rtol = 0 比 255 行与 300 行。代价：Thinking Machines 2025-09 的博客里 Qwen-3-8B 1000 个请求 26 s → 55 s，改进 attention 后 42 s。
+</aside>
+
+<!-- v -->
+
+### 常见误区
+
+- 「用 `atomicAdd` 做行归约最简单」——同地址串行化；float 加法不满足结合律、不可复现；树形归约 + shuffle，跨 block 只用原子计数
+- 「没有原子操作、每次结果一样，就是批不变」——host 按行数换启动参数，同一行换个 batch 就换了规约顺序
+
+---
+
+## 05 · GEMM 从 naive 到分块：让算术强度成为可设计的参数
+
+**naive 读 512 GiB、I=0.25；128×128 分块 → 4 GiB、I=32**
+
+![六版 SGEMM 在 A100 FP32 Roofline 上的位置：naive 在斜线最下方，分块逐版右移上升，v5 到 FP32 峰值 70–80%](/img/in-post/gemm-from-naive-to-tiled-roofline.svg){: style="max-height: 340px"}
+
+<aside class="notes" markdown="1">
+原文 /gemm-from-naive-to-tiled.html。137.4 GFLOP、192 MiB。「25% 占用率一定没压满硬件」——寄存器分块用 128 个寄存器换 ILP，compute-bound GEMM 的常态是低占用率 + 高 ILP。
+结论原文：4096³ FP32 的理论 I = 683、下界 7.0 ms；naive 实际读 512 GiB、I = 0.25、只到峰值 1–3%；**分块 $$MNK(1/BM + 1/BN)$$**：128 × 128 → 4 GiB、I = 32；瓶颈从 L1/L2 请求迁到 shared 带宽再迁到 LDS 指令，寄存器分块靠 ILP。
+一线程一输出时每次 FMA 要两条 LDS：对 shared 的强度 0.25 FLOP/B，每 SM 每周期 128 B 的 shared 带宽只够 32 FLOP，而峰值是每 SM 每周期 64 FMA = 128 FLOP——所以只到 25%。
+</aside>
+
+<!-- v -->
+
+### 六个版本：每解决一层瓶颈，下一层浮出来
+
+| 版本 | 做了什么 | $$I_{\text{HBM}}$$ | FP32 峰值 | 浮出的下一个瓶颈 |
+|---|---|---:|---:|---|
+| v1 naive | 一线程一输出，操作数全从全局读 | 0.25 | 1–3% | L1/L2 请求数、load 延迟 |
+| v2 shared 分块 | 32×32 tile 进 shared | 8 | 10–20% | shared 带宽，上限 25% |
+| v3 寄存器分块 | 每线程 8×8 外积 | 32 | 40–60% | LDS 指令数、bank conflict |
+| v4 加载优化 | float4 加载 + A 转置存入 | 32 | 55–70% | 加载与计算串行 |
+| v5 cp.async 流水 | 3 级环形 buffer，每 tile 一次同步 | 32 | 70–80% | LDS/FFMA 配比、残余 conflict |
+| cuBLAS | warp tile 重映射、swizzle、epilogue 重排 | —— | 85–95% | —— |
+
+Table: 六个版本的瓶颈迁移
+
+<aside class="notes" markdown="1">
+原文 /gemm-from-naive-to-tiled.html。百分比是对 FP32 峰值 19.5 TFLOPS 的比例。
+</aside>
+
+---
+
+## 06 · Tensor Core、CUTLASS 与 CuTe
+
+**Tensor Core 不是更快的 FMA——累加器属于 warp、布局由指令定**
+
+| 量 | 数 |
+|---|---|
+| 312 TFLOPS | FP32 的 16 倍 |
+| `mma.sync.m16n8k16` | 4096 FLOP，占 8 周期 |
+| BF16 4096³ | 100.7 MB、I = 1365、下界 0.44 ms |
+| 未 swizzle 时的 `ldmatrix` | 一行 64 B 落 2 个 bank 组 = 4 路 conflict；一行 128 B 全落一组 = 8 路 |
+| 手写到 cuBLAS | 80–90% |
+
+<aside class="notes" markdown="1">
+原文 /tensor-cores-cutlass-and-cute.html。
+结论原文：Tensor Core **不是更快的 FMA**——累加器从属于线程变成属于 warp、布局由指令规定；`mma` 只允许约 8 条伴随指令，装载必须用 `ldmatrix` 且 shared 必须 **swizzle**；Hopper 交给 TMA + `wgmma`。
+补充要点：CuTe 的 Layout = Shape + Stride：把 fragment 布局、swizzle、分块写成可组合的代数；CUTLASS 三层：collective（mma + 装载）→ kernel（分块调度）→ device（launch）
+</aside>
+
+<!-- v -->
+
+### 三条数据流：FFMA、mma.sync、wgmma
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 160}}}%%
+flowchart LR
+    subgraph cc["CUDA Core（05）"]
+        direction TB
+        s1["<b>shared</b><br/>padding / 转置"] -- "LDS.128" --> r1["<b>寄存器片段</b>"] -- "FFMA ×64" --> a1["<b>acc[8][8]</b><br/>属于线程"]
+    end
+    subgraph amp["Ampere（本篇）"]
+        direction TB
+        s2["<b>shared</b><br/>XOR swizzle"] -- "ldmatrix.x4" --> r2["<b>fragment</b>"] -- "mma 一条 4096 FLOP" --> a2["<b>acc[4]</b><br/>属于 warp"]
+    end
+    subgraph hop["Hopper"]
+        direction TB
+        s3["<b>shared</b><br/>硬件 swizzle"] -- "wgmma 读 shared" --> a3["<b>acc</b><br/>属于 warpgroup"]
+    end
+    cc ~~~ amp ~~~ hop
+```
+
+<aside class="notes" markdown="1">
+原文 /tensor-cores-cutlass-and-cute.html。三列的差别就是累加器归属、装载指令、swizzle 由谁负责；Hopper 省掉了寄存器这一跳。
+</aside>
+
+---
+
+## 07 · Triton：块级编程与编译器的边界
+
+**编译器写 matmul：少 80% 代码、到 cuBLAS 80–95%**
+
+| kernel | Triton | CUDA |
+|---|---|---|
+| vector add | 12 行 | 50–80 行 |
+| softmax | 25 行 | 100–150 行 |
+| matmul | 60 行 | 200–300 行 |
+
+<aside class="notes" markdown="1">
+原文 /triton-block-level-programming.html。
+结论原文：编译器替你做了合并、流水、`ldmatrix`、swizzle、mma 选择——matmul **少 80% 代码、到 cuBLAS 80–95%**；差的 10% 在 warp specialization、epilogue 布局转换、小 shape tile、指令调度。
+补充要点：两个旋钮：`num_warps`、`num_stages`；`tl.arange` 要 2 的幂——都是执行模型的影子；何时手写：热点 GEMM / attention、特殊指令、Hopper 特性、跨 block 协作
+计时用 `triton.testing.do_bench`：默认每次迭代前写 256 MB 冲掉 L2，但 `return_mode` 默认是 `"mean"`（均值），要中位数得传 `return_mode="median"`。
+</aside>
+
+<!-- v -->
+
+### 谁决定什么
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 170}}}%%
+flowchart LR
+    SRC["<b>程序员写</b><br/>块级张量代码<br/>没有 threadIdx"] --> JIT["<b>launch 时定下</b><br/>BLOCK、num_warps<br/>num_stages"]
+    JIT --> TTGIR["<b>编译器决定</b><br/>每个张量选 layout<br/>合并、流水、swizzle"]
+    TTGIR --> EDGE["<b>剩下那 10%</b><br/>warp 分工、epilogue<br/>小 shape、指令调度"]
+    classDef code fill:#dff5e1,stroke:#1e8449
+    classDef comp fill:#fdf1d6,stroke:#b9770e
+    classDef edge fill:#fde2e2,stroke:#c0392b
+    class SRC code
+    class JIT,TTGIR comp
+    class EDGE edge
+```
+
+<!-- v -->
+
+
+### 常见误区
+
+- 「用 Triton 就不必理解执行模型」——性能直觉全来自 CUDA；出问题读 TTGIR 与 PTX
+
+---
+
+## 08 · FlashAttention：省的是 IO 不是 FLOPs
+
+**不物化 S、P：online softmax 逐块累加，HBM 132 → 66 MiB（近 4 MiB）**
+
+![一个 block 沿 K/V 块扫过去做了什么：逐块算 S_ij、更新 m 与 l、累加进 O_i](/img/in-post/attention-kernels-flash-tile-scan.svg){: style="max-height: 400px"}
+
+<aside class="notes" markdown="1">
+原文 /attention-kernels-flashattention-and-pagedattention.html。FLOPs 略多；decode 每步读全部 KV，分页只改地址不改字节。
+</aside>
+
+<!-- v -->
+
+### 标准三个 kernel 往返 HBM vs 一个 kernel
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 190}}}%%
+flowchart TB
+    subgraph std["标准：三个 kernel，S 与 P 往返 HBM"]
+        direction LR
+        q1["Q, K 各 1 MiB"] --> g1["GEMM #1"] -- "写 / 读 S 32 MiB" --> sm1["softmax"] -- "写 / 读 P 32 MiB" --> g2["GEMM #2"] --> o1["O 1 MiB"]
+    end
+    subgraph fa["FlashAttention：一个 kernel，S / P 只在片上"]
+        direction LR
+        q2["Qᵢ, Kⱼ, Vⱼ tile"] --> g3["Sᵢⱼ 寄存器"] --> sm2["online softmax<br/>更新 m, l"] --> g4["Oᵢ += P̃ᵢⱼ Vⱼ"] -- "遍历完写 1 次" --> o2["O 1 MiB"]
+    end
+    std ~~~ fa
+    classDef hbm fill:#fde2e2,stroke:#c0392b
+    classDef chip fill:#dff5e1,stroke:#1e8449
+    class q1,o1,q2,o2 hbm
+    class g3,sm2,g4 chip
+```
+
+<aside class="notes" markdown="1">
+原文 /attention-kernels-flashattention-and-pagedattention.html。N = 4096、d = 128：4N²d = 8.6 GFLOP；标准 I ≈ 62；HBM 流量 Θ(N²d²/M)。
+</aside>
+
+<!-- v -->
+
+### decode：每 token 读多少 KV，决定了什么
+
+| 量 | 数 |
+|---|---|
+| Llama-3-8B 每 token KV | 128 KiB |
+| B × s > 约 131k token 时 | KV 读取超过权重读取 |
+| PagedAttention | block 表把逻辑块映射到物理块：**只改地址不改字节**，解决碎片与共享前缀 |
+| FlashDecoding | 沿序列维切 split-K，让小 batch 也填满 SM |
+
+<!-- v -->
+
+
+### 常见误区
+
+- 「FlashAttention 快是因为算得少」——FLOPs 略多，快在不物化 N² 矩阵
+
+---
+
+## 09 · 量化与融合 kernel：用指令换字节
+
+**INT4 字节 ÷4、FLOPs 不变——decode 8 → 约 2 ms**
+
+![W4A16 与 BF16 GEMM 时间随 M 的变化：M 小时 W4A16 在下方；交叉点 M ≈ 40 后 BF16 更快](/img/in-post/quantization-and-fused-kernels-w4a16-roofline.svg){: style="max-height: 340px"}
+
+<aside class="notes" markdown="1">
+原文 /quantization-and-fused-kernels.html。BF16 I ≈ M、W4A16 I ≈ 4M；E4M3 max 448 无 inf。
+结论原文：INT4 weight-only GEMM **字节 ÷ 4、FLOPs 不变、多一条反量化指令**——decode 在斜线上受益（8 → 约 2 ms），prefill 在屋顶上不动甚至下沉；FP8 字节与 FLOPs **同时**减半。
+采样也是一笔访存账：$$V = 128256$$、FP32、$$B = 256$$ 的 logits 约 125 MiB，只读一遍约 66 µs，与一层 decode 同量级——朴素 top-p 要先 `torch.sort` 整行，是时间线上清晰可见的一段。
+</aside>
+
+<!-- v -->
+
+### decoder layer 的其余融合
+
+| 融合 | 每元素字节 |
+|---|---|
+| residual + RMSNorm | 10 → 8 B |
+| RMSNorm + FP8 量化 | 7 → 3 B |
+| SiLU × up（SwiGLU 激活） | 三读一写 → 两读一写 |
+| RoPE + KV 写入 | 省一次往返；Llama-3-8B、T = 8192 时 q 与 k 共 160 MiB 读写，A100 下界约 84 µs |
+
+<!-- v -->
+
+
+### 常见误区
+
+- 「INT4 量化全面提速」——只在 decode（M 小于约 40）赢；prefill 要 FP8
+
+---
+
+## 10 · 剖析、测试与贡献：先看 SOL
+
+**ncu 先看 SoL：任一接近 90% 就不用改，都低才查延迟**
+
+| ncu 读法 | 判断 |
+|---|---|
+| SOL > 80% | 到顶，换算法或减字节 |
+| 两者 < 40–50% | latency-bound：看 stall 原因与占用率 |
+| 寄存器 > 32 | 压占用率；128+ 是 GEMM 常态 |
+| stall long scoreboard 60% + 占用 25% | 等 HBM 且 warp 不够——加 ILP 或提占用 |
+
+<aside class="notes" markdown="1">
+原文 /kernel-profiling-testing-and-contribution.html。
+结论原文：ncu 先看 **Speed-of-Light**：访存或算力任一接近 90% 就什么都不用改；**两者都低才是 latency-bound**，再看占用率的限制因素、加 ILP、改完重测。
+补充要点：测试：BF16 rtol 1.6e-2；边界 shape 0、1、769、5125（非 2 的幂、非 tile 倍数）；接入：`TORCH_LIBRARY` + `register_fake` + `opcheck`——才能进 compile 与 vLLM
+每个 profiler 数字都要有参照：fused add+RMSNorm 的理论下界是 134 µs，实测 180 µs 就是 74% 带宽，可以接受；实测 400 µs 一定有问题。ncu 默认把时钟锁在基频，报告里的 duration 比 benchmark 慢一些，两者不要直接比。
+</aside>
+
+<!-- v -->
+
+### 顺序：先算下界，ncu 放最后
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 150}}}%%
+flowchart LR
+    T["<b>① 理论下界</b><br/>bytes / BW"] --> TP["<b>② torch.profiler</b><br/>哪个算子慢"] --> NS["<b>③ nsys</b><br/>时间线有空隙吗"]
+    NS --> G{"时间在 kernel<br/>之间还是内部"}
+    G -->|"之间"| BTW["<b>修 launch 与同步</b><br/>CUDA graph、去 .item()"]
+    G -->|"内部"| NCU["<b>④ ncu</b><br/>按 实测 / 下界 排<br/>只看 1–2 个 kernel"]
+```
+
+⑤ 按决策树改 kernel，回到 ①。
+
+<aside class="notes" markdown="1">
+原文 /kernel-profiling-testing-and-contribution.html。nsys 开销只有几个百分点，可以跑整个前向；ncu 要把一个 kernel 重放 40 次左右，所以用 `-k` / `-c` 过滤。文章里那张 fused add+RMSNorm 的 ncu 量级表是按字节数与硬件参数**推算**出来的参照区间，不是某次实测报告。
+</aside>
+
+<!-- v -->
+
+
+### 常见误区
+
+- 「stall 原因是 profiler 最有用的信息」——SOL 已满时等访存是正常的
+
+---
+
+## 11 · Kernel DSL 的版图：同一个 GEMM 的六种写法
+
+**写到哪一层，下面的决定就交给库或编译器**
+
+| 写法 | 程序员写到 | 谁生成 PTX | 硬件 |
+|---|---|---|---|
+| CUDA C++ | 线程 | nvcc，构建时 | NVIDIA |
+| CUTLASS / CuTe C++ | 线程—值布局（类型） | nvcc，构建时 | NVIDIA |
+| CuTe DSL | 线程—值布局（Python） | MLIR，首次调用 | NVIDIA，SM80 起 |
+| Triton | block tile | LLVM，首次调用 | NVIDIA、AMD |
+| TileLang | block tile，可下到线程 | 生成 CUDA C++ → nvcc / NVRTC | NVIDIA、AMD、Metal |
+| ThunderKittens | warp 的寄存器 tile | nvcc，构建时 | NVIDIA |
+
+<aside class="notes" markdown="1">
+原文 /kernel-dsl-landscape-one-gemm-six-ways.html。一个 BF16 Tensor Core GEMM 有七个决定：block tile、线程映射、global → shared 搬运、swizzle、fragment、mma 与 warp 排布、流水。CUDA C++ 全部手写（约 150 行）；CUTLASS 写成类型，CollectiveBuilder 补齐；CuTe DSL 与 CuTe C++ 同构，换成 Python 与 JIT；Triton 只给 BLOCK_*、num_warps、num_stages；TileLang 显式分配 shared / fragment、T.Pipelined，LayoutInference 推布局；ThunderKittens 的 tile 是类型，流水与 warp 分工手写。vLLM v0.20.0 同时用五种（ThunderKittens 除外）。版本：CUTLASS v4.5.1、nvidia-cutlass-dsl 4.5.1、TileLang v0.1.9、ThunderKittens 41f4c2a。
+</aside>
+
+<!-- v -->
+
+### 写到哪一层
+
+![同一个 BF16 GEMM 的 tile 层级，以及各种写法的程序员写到哪一层（A100，示意）](/img/in-post/kernel-dsl-landscape-one-gemm-six-ways-tile-levels.svg){: style="max-height: 480px"}
+
+<!-- v -->
+
+### 谁生成 PTX
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 320}}}%%
+flowchart LR
+    AOT["<b>构建时 nvcc</b><br/>CUDA C++、CUTLASS / CuTe C++、ThunderKittens"] --> PTX["<b>PTX</b><br/>ptxas → SASS"]
+    TL["<b>TileLang（首次调用）</b><br/>生成 CUDA C++ → nvcc / NVRTC"] --> PTX
+    DSL["<b>CuTe DSL（首次调用）</b><br/>MLIR 下降"] --> PTX
+    TR["<b>Triton（首次调用）</b><br/>LLVM NVPTX"] --> PTX
+```
+
+<!-- v -->
+
+### 常见误区
+
+- 「CuTe DSL 比 CuTe C++ 抽象层次更高」——两者同构，程序员做同样多的决定
+- 「TileLang 就是另一个 Triton」——它显式分配 shared / fragment、可指定布局、能下到线程级，生成的是 CUDA C++
+
+---
+
+## 12 · 从 CUDA 到昇腾：同一个 Add 换执行模型
+
+**不变**：每元素两读一写、一次加法；先正确性、后性能。
+
+**改变**：线程索引 → 每核一段再分 tile；直接全局 load/store → 显式 `CopyIn → Compute → CopyOut`。
+
+| CUDA 概念 | Ascend C 的对应与边界 |
+|---|---|
+| grid / blockIdx | launch 的 blockDim / GetBlockIdx；不要混淆 block 内线程数 |
+| 显式暂存与生产者/消费者同步 | TPipe / TQue / LocalTensor；队列不是 warp |
+| cp.async 与流水 | 两块 buffer 提供重叠机会，不承诺加速 |
+| Tensor Core / CUTLASS | Cube / Matmul；只是功能角色与分层分块的类比 |
+
+Table: CUDA 与 Ascend C 的核心映射
+
+<aside class="notes" markdown="1">
+原文 /ascend-cann-from-cuda-to-ascend-c.html。版本钉 CANN 8.0.0 文档链接的 samples tag v0.2-8.0.0.beta1；本文环境没有 CANN / NPU。
+分离架构：AI Vector 核有 MTE2、MTE3、Vector、Scalar 四个执行单元和 GM、UB 两种存储；AI Cube 核有 MTE1、MTE2、Cube、Scalar 四个执行单元，以及 L1、L0A、L0B、L0C、BT、Fixpipe Buffer 加 GM。
+</aside>
+
+<!-- v -->
+
+### 账本不是性能报告
+
+- 固定 FP16 `[8,2048]`：8 个逻辑块，每块 16 轮 × 128 元素。
+- 三队列各两块 buffer：payload **1536 B**；逻辑全局流量 **98304 B**；$$I = 1/6$$。
+- NumPy 账本只验证覆盖与参考值；CANN CPU 调试、仿真、真机不能互相冒充。
+- 本篇未编译或运行 Ascend C；**没有真实 NPU 性能数据**。
+
+---
+
+## 贯穿线：同一张 Roofline
+
+| 篇 | 在 Roofline 上做了什么 |
+|---|---|
+| 01 | 画出这张图：ridge 156 / 295 |
+| 02 · 03 | 斜线上的 kernel 贴到 90% 带宽；之后只能减字节（融合） |
+| 04 | 归约形态让 memory-bound kernel 离斜线 10 倍；shuffle 贴回去 |
+| 05 · 06 | 分块把 I 从 0.25 抬到 32 再到 1365，从斜线爬上屋顶；Tensor Core 把屋顶抬高 16 倍 |
+| 07 | 编译器替你走前六篇的路，差 10% |
+| 08 | FlashAttention 把 attention 从斜线搬到屋顶（减 IO） |
+| 09 | INT4 沿斜线右移（减字节）；FP8 同时右移和抬顶 |
+| 10 | SOL 告诉你现在在图的哪里 |
+| 11 | 不移动工作点：换的是谁来决定 tile、布局、流水 |
+| 12 | 账本可迁移，执行模型与 profiler 要换；小 Add 不代表 HBM 带宽 |
+
+---
+
+## 常见误区
+
+- 「GPU 利用率 90% 说明 kernel 跑得好」——看字节、FLOPs 与 Roofline
+- 「launch 后用 CPU 时钟计时」——量到的是提交时间
+- 「跑到 90% 带宽还能在 kernel 内部再挤」——可达带宽只有标称 85–92%
+- 「memory-bound 不需要高占用率」——1.2 MB 必须在飞
+- 「GEMM 算术强度 683 所以怎么写都 compute-bound」——naive 实际 0.25
+- 「Tensor Core 只是更快的 FMA」——累加器归属、布局、装载、指令预算全变
+- 「FlashAttention 快是因为算得少」——FLOPs 略多，省的是 HBM 往返
+- 「INT4 量化全面提速」——只在 decode M < 40 赢
+- 「CuTe DSL 比 CuTe C++ 抽象层次更高」——两者同构，换的是语言与编译方式
+- 「stall 原因是 profiler 最有用的信息」——先看 SOL
+{: .fragments}
+
+---
+
+## 十二个出口
+
+| 篇 | 一个公式 / 一个数 |
+|---|---|
+| 01 | $$T = \max(F/P,\ B/BW)$$；ridge 156 / 295 |
+| 02 | 3 GiB → 1.6 ms；80–92% |
+| 03 | 32 B sector；1.2 MB 在飞；≥ 22 warp / SM |
+| 04 | bank = (addr/4) mod 32；$$l = l_a e^{m_a - m} + l_b e^{m_b - m}$$ |
+| 05 | $$MNK(1/BM + 1/BN)$$；128×128 → I = 32 |
+| 06 | mma m16n8k16 = 4096 FLOP；swizzle |
+| 07 | 60 行 vs 200–300 行；80–95% |
+| 08 | 132 → 66 MiB（实际 4）；$$\Theta(N^2d^2/M)$$ |
+| 09 | W4A16 I ≈ 4M，交叉 M ≈ 40 |
+| 10 | SOL > 80% 到顶；rtol 1.6e-2 |
+| 11 | 七个决定；PTX 由 nvcc / MLIR / LLVM 三家生成 |
+| 12 | 8 × 2048；16 × 128；1536 B 队列 payload；性能留待 NPU 实测 |
+
+---
+
+## 下一步
+
+- **往上**：《PyTorch 深度实践》的《C++ 扩展与自定义算子》《性能优化与调试》——自定义算子怎么接入、profiler 怎么读；《vLLM 源码》——FlashAttention / PagedAttention 在引擎里的位置
+- **往旁**：《ML 编译器》——Triton 之后编译器还做了什么；《通信与互连》——kernel 之外的另一半时间
+- **算法侧**：《现代 LLM 结构》的《前向的算量与访存量》的 Roofline 是同一张图
+- 原文总纲：`/gpu-kernel-engineering.html`；通关自测在系列总结

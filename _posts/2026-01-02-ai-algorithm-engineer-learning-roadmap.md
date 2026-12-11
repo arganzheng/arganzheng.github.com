@@ -10,7 +10,7 @@ updated: 2026-09-17
 
 ## 内容简介
 
-这是三张 AI 学习地图中的第一张（三张的总览与分工见[《AI 全栈学习地图》](/ai-fullstack-learning-roadmap.html)）。这一张面向**造模型的人**——AI 算法工程师，也是从零开始的读者的入口：L0 数学、L1 工具箱、L2 经典机器学习三个系列假设读者没有 AI 基础。第二张[《AI-Infra 工程师学习地图》](/ai-infra-learning-roadmap.html)面向为模型搭建训练与推理系统的工程师，它的 01 Python、03 PyTorch、04 Transformer 三个系列与本地图共享；第三张[《AI 应用工程师学习地图》](/ai-application-engineer-learning-roadmap.html)面向在模型之上做产品的 AI 应用工程师。三张地图各自独立，边界与重叠部分在每张地图的末尾说明。
+这是三张 AI 学习地图中的第一张（三张的总览与分工见[《AI 全栈学习地图》](/ai-fullstack-learning-roadmap.html)）。这一张面向**造模型的人**——AI 算法工程师，也是从零开始的读者的入口：L0 数学、L1 工具箱、L2 经典机器学习三个系列假设读者没有 AI 基础。第二张[《AI-Infra 工程师学习地图》](/ai-infra-learning-roadmap.html)面向为模型搭建训练与推理系统的工程师，它的 04 Transformer 原理与实现、05 现代 LLM 结构两个系列与本地图共享；第三张[《AI 应用工程师学习地图》](/ai-application-engineer-learning-roadmap.html)面向在模型之上做产品的 AI 应用工程师。三张地图各自独立，边界与重叠部分在每张地图的末尾说明。
 
 "算法工程师"这个词在大模型时代的含义已经变了。十年前它指的是会推导 SVM 对偶、会调 XGBoost 参数的人；今天它指的是能读懂一篇模型论文并复现它、能为一个基座模型设计后训练配方并把它评测清楚、能判断一个结构改动值不值得付出硬件代价的人。这张地图按今天的含义组织，但不跳过昨天的基础——因为奖励模型本质上是一个分类器，数据过滤靠的是小模型打分，评测方法论来自经典机器学习。
 
@@ -18,7 +18,7 @@ updated: 2026-09-17
 
 > **一个模型从数据到上线经过哪些阶段？每个阶段需要掌握什么？按什么顺序学？[^q0]**
 
-这张地图描述的是**知识结构**：八层加一个横切，每层说明回答什么问题、包含哪些概念、为什么放在那个位置。每一层都已有对应的系列（共 69 篇、约 22 小时，另与 Infra 地图共享 01 / 03 / 04 / 05 四个系列），目录与配套代码在[本文末尾](#已有的文章与系列)。
+这张地图描述的是**知识结构**：八层加一个横切，每层说明回答什么问题、包含哪些概念、为什么放在那个位置。每一层都已有对应的系列（共 69 篇、约 22 小时，另与 Infra 地图共享 04 / 05 两个系列），目录与配套代码在[本文末尾](#已有的文章与系列)。
 
 | 需要什么 | 具体是什么 |
 |---|---|
@@ -88,15 +88,12 @@ benchmark · LLM-as-judge · Arena
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 260}}}%%
-%% 图：学习路径：L0–L7 八层加横切，紫色两处与 Infra 地图共享
+%% 图：学习路径：L0–L7 八层加横切，紫色的 L4 与 Infra 地图共享
 flowchart TB
     L0["`**L0 数学**
 8 篇 ≈ 1.7h`"]
     L1["`**L1 工具箱**
 6 篇 ≈ 1.3h`"]
-    D["`**深入篇（共享，可略读）**
-01 Python 14 篇 ≈ 5.5h
-03 PyTorch 11 篇 ≈ 5.7h`"]
     L2["`**L2 经典机器学习**
 10 篇 ≈ 4.6h`"]
     L3["`**L3 深度学习基础**
@@ -118,7 +115,6 @@ flowchart TB
     X["`**横切：实验方法论**
 1 篇 ≈ 1h，任何阶段`"]
     L0 --> L1 --> L2 --> L3 --> L4 --> L5
-    L1 -. 深入 .-> D
     L5 -. 深入 .-> H
     L5 -. 专题 .-> LR
     L5 --> L6
@@ -128,16 +124,16 @@ flowchart TB
     classDef shared fill:#f3eefc,stroke:#8a6bd1,stroke-width:1px,color:#222
     classDef cross fill:#f7f7f7,stroke:#999,stroke-width:1px,color:#222
     class L0,L1,L2,L3,L5,L6,L7,H,LR algo
-    class D,L4 shared
+    class L4 shared
     class X cross
 ```
 
-时长按每分钟 450 字估算通读一遍的量，不含动手。紫色的系列与 Infra 地图共享：深入篇讲 Python 与 PyTorch 的机制与实现，第一遍读各总纲的「第一遍怎么读」即可；04、05 是两张地图的交点，算法读者必读。
+时长按每分钟 450 字估算通读一遍的量，不含动手。紫色的 04、05 两个系列与 Infra 地图共享，是两张地图的交点，算法读者必读。
 
 | 层 | 主题 | 回答的问题 | 文章 | 时长 |
 |---|---|---|---|---|
 | L0 | 数学基础 | 公式里的每个符号是什么意思？loss 为什么这样写？ | [系列（8 篇）](/math-for-ai-algorithm-engineers.html) | 1.7h |
-| L1 | 编程与工具 | 怎么把一个想法变成一次能跑的实验？ | [系列（6 篇）](/tooling-for-ai-algorithm-engineers.html) + 深入篇 [01 Python](/python-for-ai-infra.html)、[03 PyTorch](/deep-dive-into-pytorch.html)（共享） | 1.3h（+ 5.5h + 5.7h） |
+| L1 | 编程与工具 | 怎么把一个想法变成一次能跑的实验？ | [系列（6 篇）](/tooling-for-ai-algorithm-engineers.html) | 1.3h |
 | L2 | 机器学习基础 | 什么是学习？怎么知道模型学会了而不是背下来了？ | [系列（10 篇）](/classical-machine-learning-in-the-llm-era.html) | 4.6h |
 | L3 | 深度学习基础 | 深度模型怎样走到 Transformer？梯度怎么流、训练为何不稳？卷积、表示与循环各留下什么？ | [系列（10 篇）](/deep-learning-foundations.html) | 3.5h |
 | L4 | LLM 核心 | Transformer 长什么样、怎么写出来、为什么演进成今天的样子？tokenizer、scaling law 与预训练数据各决定了什么？ | [Transformer 原理与实现（4 篇）](/transformer-and-llm-structure-implementation-and-evolution.html) + [现代 LLM 结构（10 篇）](/llm-architecture-evolution-roadmap-from-gpt2.html) + [预训练系列（5 篇）](/pretraining-from-tokenizer-to-training-recipe.html) | 1.5h + 4h + 2.6h |
@@ -189,15 +185,15 @@ Table: L0 数学四个分支的概念、用处与对应文章
 
 > **怎么把一个想法变成一次能跑的实验？[^q2]**
 
-系列：[《算法工程师的工具箱：从一个想法到一次能跑的实验》](/tooling-for-ai-algorithm-engineers.html)（六篇）——Python 使用层 · 数据科学三剑客 · PyTorch 使用层上下 · Hugging Face 生态 · GPU 直觉与实验管理，每篇配一个 CPU 可跑的脚本，讲的都是"用法"。Infra 地图的 [01 Python](/python-for-ai-infra.html) 与 [03 PyTorch](/deep-dive-into-pytorch.html) 两个系列是本层的**深入篇**（机制与实现），两张地图共享，紧接本系列发布。
+系列：[《算法工程师的工具箱：从一个想法到一次能跑的实验》](/tooling-for-ai-algorithm-engineers.html)（六篇）——Python 使用层 · 数据科学三剑客 · PyTorch 使用层上下 · Hugging Face 生态 · GPU 直觉与实验管理，每篇配一个 CPU 可跑的脚本，讲的都是"用法"。想看机制，见 Infra 地图的 [01 Python](/python-for-ai-infra.html)、[03 PyTorch](/deep-dive-into-pytorch.html)。
 
 | 工具 | 掌握到什么程度 | 说明 | 在哪一篇 |
 |---|---|---|---|
-| Python（使用层） | 训练代码里的协议方法（`__getitem__`、`__call__`）、生成器、装饰器、上下文管理器、`**kwargs`、`dataclass`、多进程与 GIL、读 traceback | 会读别人的训练代码、能流式过一遍语料、能把实验写成脚本即可；机制在深入篇 Infra 地图 [01 系列](/python-for-ai-infra.html)（两张地图共享） | [《Python 使用层》](/python-in-use-for-algorithm-engineers.html) |
+| Python（使用层） | 训练代码里的协议方法（`__getitem__`、`__call__`）、生成器、装饰器、上下文管理器、`**kwargs`、`dataclass`、多进程与 GIL、读 traceback | 会读别人的训练代码、能流式过一遍语料、能把实验写成脚本即可；机制见 Infra 地图的 [01 Python](/python-for-ai-infra.html) | [《Python 使用层》](/python-in-use-for-algorithm-engineers.html) |
 | NumPy | ndarray、broadcasting、矩阵运算、轴与 reshape | PyTorch Tensor 的语义与它一致，先在 NumPy 上建立"形状直觉" | [《数据科学三剑客》](/numpy-pandas-matplotlib-for-algorithm-engineers.html) |
 | Pandas / Polars | DataFrame、清洗、聚合、join | 数据工程与评测结果分析的日常工具 | 《数据科学三剑客》 |
 | Matplotlib / Seaborn | 画 loss 曲线、分布、消融对比图 | 看曲线是判断训练是否正常的第一手段 | 《数据科学三剑客》 |
-| PyTorch（使用层） | Tensor、Autograd、`nn.Module`、Dataset / DataLoader、Optimizer、AMP 混合精度、DDP / FSDP 的启用方式 | 会用、知道每个 API 在做什么；深入篇是 Infra 地图 [03 系列](/deep-dive-into-pytorch.html)（两张地图共享） | [第三](/pytorch-in-use-five-objects-and-a-training-loop.html)、[四篇](/pytorch-in-use-mixed-precision-memory-ledger-and-multi-gpu.html) |
+| PyTorch（使用层） | Tensor、Autograd、`nn.Module`、Dataset / DataLoader、Optimizer、AMP 混合精度、DDP / FSDP 的启用方式 | 会用、知道每个 API 在做什么；机制见 Infra 地图的 [03 PyTorch](/deep-dive-into-pytorch.html) | [第三](/pytorch-in-use-five-objects-and-a-training-loop.html)、[四篇](/pytorch-in-use-mixed-precision-memory-ledger-and-multi-gpu.html) |
 | Hugging Face 生态 | `transformers`、`datasets`、`tokenizers`、`peft`、`trl`、`accelerate` | 当前算法工作的事实标准工具链；读它们的源码是学后训练最快的路 | [《Hugging Face 生态》](/hugging-face-ecosystem-six-libraries-and-a-lora-sft.html) |
 | GPU 直觉 | GPU 有算力与带宽两个上限、显存分几块（权重 / 激活 / 优化器状态 / KV）、为什么 batch 大才快、CUDA kernel 与 stream 是什么 | 能看懂 profiler 输出、能解释 OOM 的来源即可；写 kernel 属于 Infra 地图 06 | [《GPU 直觉与实验管理》](/gpu-intuition-and-experiment-management.html) |
 | 实验工具 | W&B / MLflow / TensorBoard 记录实验<br/>Hydra / 配置文件管理超参数<br/>git 管代码与配置 | 实验方法论（横切）的物质基础 | 《GPU 直觉与实验管理》 |
@@ -243,7 +239,7 @@ Table: L2 机器学习基础的主题与 LLM 时代的必要性
 | CNN | 卷积、池化、[感受野](# "tip: receptive field：一个输出位置能看到输入的多大范围。叠 n 层 3×3 卷积后是 (2n + 1)×(2n + 1)，池化与步幅会成倍放大它。")、feature map；LeNet → AlexNet → VGG → ResNet | 学到 ResNet 为止：残差是关键遗产；ViT 把卷积换成了 patch embedding，但 CNN 的直觉仍在多模态里有用 | [《CNN》](/cnn-from-lenet-to-resnet-and-vit.html) |
 | 表示学习 | one-hot、Embedding 查表、skip-gram / CBOW、negative sampling、静态与上下文表示 | GPT-2 small 的输入 embedding 表有 38.6M 参数、约占模型参数 31%；text8 案例演示词向量怎样从上下文学习 | [《Embedding 与表示学习》](/embedding-and-representation-learning.html) |
 | RNN | 序列建模、长距离依赖、梯度在时间上的消失<br/>RNN → LSTM → GRU<br/>seq2seq 与 attention 的起源 | 理解 RNN 的失败才理解 attention 为什么赢：并行性与长依赖 | [《RNN》](/rnn-lstm-and-the-birth-of-attention.html) |
-| 训练实践 | 混合精度（AMP）的用法、显存的四个去向、checkpoint 的保存与恢复、多卡 DDP 的启用 | 用法在 L1 工具箱的[《PyTorch 使用层（下）》](/pytorch-in-use-mixed-precision-memory-ledger-and-multi-gpu.html)已讲<br/>本层只关心它们对训练稳定性的影响<br/>原理与大规模实现属于 Infra 地图 03、08 | L1《PyTorch 使用层（下）》 |
+| 训练实践 | 混合精度（AMP）的用法、显存的四个去向、checkpoint 的保存与恢复、多卡 DDP 的启用 | 用法在 L1 工具箱的[《PyTorch 使用层（下）》](/pytorch-in-use-mixed-precision-memory-ledger-and-multi-gpu.html)已讲<br/>本层只关心它们对训练稳定性的影响<br/>原理与大规模实现属于 Infra 地图 03、09 | L1《PyTorch 使用层（下）》 |
 
 Table: L3 深度学习基础的主题与概念
 
@@ -258,7 +254,7 @@ Table: L3 深度学习基础的主题与概念
 | NLP 基础 | 分词：BPE / WordPiece / SentencePiece / byte-level BPE，词表大小的取舍，多语言与代码的分词<br/>传统表示：one-hot、词袋、TF-IDF<br/>n-gram 语言模型与困惑度<br/>词向量：Word2Vec（CBOW / Skip-gram）、GloVe → 上下文相关表示（ELMo、BERT） | 预训练系列《分词与词表：BPE、词表大小与 token 效率》：BPE / byte-level / 预分词、词表大小的账（2Vd、lm_head 占比、logits 显存）、压缩率与每字符成本、中文 / 代码 / 数字；n-gram、困惑度、词向量的一页史也在那里 |
 | Transformer 结构 | encoder / decoder / decoder-only 三种形态<br/>self-attention 与 cross-attention<br/>MHA → MQA → GQA → MLA<br/>位置编码：绝对、相对、RoPE、ALiBi、长上下文外推（PI、YaRN、NTK）<br/>FFN 与 SwiGLU<br/>Add & Norm 与 Pre-Norm<br/>MoE 的路由、专家粒度、负载均衡、共享专家<br/>MTP<br/>FlashAttention 作为 attention 的**精确等价实现**（不是新算法） | Transformer 原理与实现 01–04（结构、动态线、nanoGPT 实现与实训）；现代 LLM 结构 01–10（结构演进） |
 | Scaling law | Kaplan 等 2020 与 Chinchilla（Hoffmann 等 2022）：loss 随参数量、数据量、算力的幂律<br/>计算最优的 $$D / N \approx 20$$<br/>数据受限时的多 epoch<br/>推理成本纳入后的"过训练"（Llama 3 的 15T token）<br/>用小模型外推大模型 | 现代 LLM 结构《前向的算量与访存量》给出 $$6ND$$；预训练系列《Scaling law：从 Chinchilla 到"过训练"，算力怎么分给参数与数据》：Kaplan 与 Chinchilla 的幂律与分歧、最优 N/D 的推导、推理成本纳入后的过训练、数据受限的有效 token、用小模型外推的实验设计与常见错误 |
-| 预训练 | 目标函数（next-token prediction、MTP）<br/>数据工程：采集、清洗、去重（MinHash / 精确）、质量过滤（分类器、困惑度）、配比与多阶段课程、合成数据、退火阶段<br/>训练配方：batch 与学习率的 scaling、warmup、WSD<br/>训练稳定性的算法侧：loss spike 的归因、z-loss、QK-norm、初始化<br/>长上下文的继续预训练 | 预训练系列《预训练数据工程：从 Common Crawl 到 15T token，去重、过滤与配比的账》：漏斗（DCLM 240T → 3.8T、FineWeb 15T → 1.3T）、Gopher / C4 规则与模型打分、MinHash 的数学、配比 → epoch、退火与合成数据、污染检测<br/>预训练系列《训练配方与稳定性：学习率、batch、调度与 loss spike》：目标函数与 MTP、AdamW / batch / lr / warmup 的依据、cosine 与 WSD、稳定性的三个机制与六个开关、长上下文阶段<br/>数值与混合精度在现代 LLM 结构《浮点格式、数值稳定性与混合精度》<br/>工程侧（checkpoint、容错、MFU）属于 Infra 地图 08 |
+| 预训练 | 目标函数（next-token prediction、MTP）<br/>数据工程：采集、清洗、去重（MinHash / 精确）、质量过滤（分类器、困惑度）、配比与多阶段课程、合成数据、退火阶段<br/>训练配方：batch 与学习率的 scaling、warmup、WSD<br/>训练稳定性的算法侧：loss spike 的归因、z-loss、QK-norm、初始化<br/>长上下文的继续预训练 | 预训练系列《预训练数据工程：从 Common Crawl 到 15T token，去重、过滤与配比的账》：漏斗（DCLM 240T → 3.8T、FineWeb 15T → 1.3T）、Gopher / C4 规则与模型打分、MinHash 的数学、配比 → epoch、退火与合成数据、污染检测<br/>预训练系列《训练配方与稳定性：学习率、batch、调度与 loss spike》：目标函数与 MTP、AdamW / batch / lr / warmup 的依据、cosine 与 WSD、稳定性的三个机制与六个开关、长上下文阶段<br/>数值与混合精度在现代 LLM 结构《浮点格式、数值稳定性与混合精度》<br/>工程侧（checkpoint、容错、MFU）属于 Infra 地图 09 |
 | 经典模型 | GPT-2 / GPT-3 / GPT-4 系列的公开信息<br/>Llama 1–4<br/>Qwen 2 / 2.5 / 3<br/>Mistral 与 Mixtral<br/>DeepSeek-V2 / V3 / R1<br/>Kimi K2<br/>Gemma。读技术报告时关注：结构选择、数据规模与配比、训练配方、评测方法 | Transformer 原理与实现 01–04 以 GPT-2 为实例，现代 LLM 结构 01–10 以 Llama-3 与 DeepSeek-V3 为基线；预训练系列以两者的技术报告为训练侧的对象，其《Scaling law：从 Chinchilla 到"过训练"，算力怎么分给参数与数据》有十几个模型的 D/N 对照表 |
 
 Table: L4 LLM 核心的主题与概念
@@ -273,9 +269,9 @@ Table: L4 LLM 核心的主题与概念
 
 | 段 | 概念 | 说明 |
 |---|---|---|
-| SFT | 指令数据的构造（人工、self-instruct、蒸馏自强模型）、多轮对话格式与 chat template、loss mask（只算回复部分）、packing<br/>全量微调 vs 参数高效微调：LoRA、QLoRA、DoRA、Prefix-Tuning / P-Tuning、Adapter、OFT<br/>灾难性遗忘与数据回放 | LoRA 是 SFT 的默认方式，单独成[专题（3 篇）](/lora-for-sft-from-low-rank-hypothesis-to-serving.html)：低秩假设与四本账、每个旋钮的对照实验、从 adapter 到 multi-LoRA 服务；多 LoRA 服务的 kernel 与调度属于 Infra 地图 09 |
+| SFT | 指令数据的构造（人工、self-instruct、蒸馏自强模型）、多轮对话格式与 chat template、loss mask（只算回复部分）、packing<br/>全量微调 vs 参数高效微调：LoRA、QLoRA、DoRA、Prefix-Tuning / P-Tuning、Adapter、OFT<br/>灾难性遗忘与数据回放 | LoRA 是 SFT 的默认方式，单独成[专题（3 篇）](/lora-for-sft-from-low-rank-hypothesis-to-serving.html)：低秩假设与四本账、每个旋钮的对照实验、从 adapter 到 multi-LoRA 服务；多 LoRA 服务的 kernel 与调度属于 Infra 地图 10 |
 | 偏好对齐 | 偏好数据（成对比较、打分、AI 反馈 RLAIF）<br/>奖励模型：Bradley-Terry、pairwise loss、过拟合与 reward hacking<br/>在线 RL：PPO（策略、价值、参考模型、KL 惩罚、GAE）、GRPO（组内相对优势，去掉价值模型）、RLOO、REINFORCE++<br/>离线 / 直接偏好优化：DPO、IPO、KTO、ORPO、SimPO<br/>拒绝采样 + SFT（Llama 2 / 3 的做法，与投机解码里的拒绝采样同名不同物） | 每种方法各改了 RLHF 三件套（策略、奖励、参考）中的哪一件，是理解这一族的钥匙 |
-| 推理模型与 Agent | 可验证奖励的强化学习（RLVR：数学答案、代码测试）<br/>DeepSeek-R1 的 GRPO 配方与"aha moment"<br/>长思维链、test-time compute scaling<br/>过程奖励模型 PRM 与结果奖励 ORM<br/>推理长度的控制<br/>多轮工具调用的 RL：环境、轨迹数据、工具输出的 mask、延后的奖励、异步 rollout | 2025 年后训练的主线；RL 训练的 rollout 与训练如何共享 GPU、异步 rollout 的实现属于 Infra 地图 10 [《RL 后训练基础设施》](/rl-post-training-infrastructure.html) |
+| 推理模型与 Agent | 可验证奖励的强化学习（RLVR：数学答案、代码测试）<br/>DeepSeek-R1 的 GRPO 配方与"aha moment"<br/>长思维链、test-time compute scaling<br/>过程奖励模型 PRM 与结果奖励 ORM<br/>推理长度的控制<br/>多轮工具调用的 RL：环境、轨迹数据、工具输出的 mask、延后的奖励、异步 rollout | 2025 年后训练的主线；RL 训练的 rollout 与训练如何共享 GPU、异步 rollout 的实现属于 Infra 地图 11 [《RL 后训练基础设施》](/rl-post-training-infrastructure.html) |
 | 蒸馏 | logits 级蒸馏（KL 到教师分布）、序列级 / 数据蒸馏（用教师生成 SFT 数据，R1 蒸馏小模型的做法）、on-policy 蒸馏；蒸馏与量化的组合 | 蒸馏是把大模型能力搬进小模型的主要手段，也是"线上回流"回边上的一站 |
 | 评测 | 通用 benchmark（MMLU、GSM8K、MATH、HumanEval、IFEval、MT-Bench 等）与它们各自测什么<br/>LLM-as-judge 的偏差（位置、长度、自我偏好）<br/>人类偏好 Arena<br/>污染检测<br/>能力分解与错误分析<br/>评测集自建 | 评测是"回到数据或配方"那条回边的起点；不会评测就不知道改什么 |
 
@@ -289,7 +285,7 @@ Table: L5 后训练各阶段的概念
 
 系列：[《高效推理与压缩（算法侧）：解码、投机、量化与 KV》](/efficient-inference-and-compression-for-llms.html)（六篇）——解码策略与约束生成 · 投机解码 · 训练后量化 · QAT 与量化模型的评测 · KV cache 压缩 · 剪枝与小模型配方。每篇回答"输出分布变了多少、收益区间在哪、代价是什么"。
 
-推理优化分两半：**算法侧**改变模型或解码过程，**系统侧**改变调度与内存管理。这张地图只放前者；后者（PagedAttention、continuous batching、chunked prefill、PD 分离）是 Infra 地图 09 的主体，算法工程师只需知道它们存在、知道自己的模型结构对它们意味着什么（比如 MLA 让 KV 变小、MoE 让 batch 内的 GEMM 变碎）。
+推理优化分两半：**算法侧**改变模型或解码过程，**系统侧**改变调度与内存管理。这张地图只放前者；后者（PagedAttention、continuous batching、chunked prefill、PD 分离）是 Infra 地图 10 的主体，算法工程师只需知道它们存在、知道自己的模型结构对它们意味着什么（比如 MLA 让 KV 变小、MoE 让 batch 内的 GEMM 变碎）。
 
 | 主题 | 概念 | 在哪一篇 |
 |---|---|---|
@@ -319,7 +315,7 @@ Table: L6 算法侧推理优化的主题与概念
 
 Table: L7 多模态的理解线与生成线
 
-VLM 的成本结构——一张图等于多少 token、encoder 与 decoder 各花多少、image token 的 KV——在现代 LLM 结构《多模态：vision encoder 的算量与 image token 的 KV 代价》里算过；L7 系列讲这些成本背后的设计动机与训练配方。扩散模型的成本结构（无 KV cache、compute-bound、多步迭代）与 LLM 完全不同，L7《扩散模型（上）：DDPM》算了这笔账；它的推理系统——序列并行、跨步缓存、稀疏 attention、生成服务——在 Infra 地图的 11[《多模态与生成模型的推理基础设施》](/diffusion-model-inference-infrastructure.html)。训练侧——视频解码与预先算好的 latent、分桶与打包、冻结编码器放在哪、视觉塔与 LLM 怎样切、扩散训练的时间步与 EMA——在 16[《多模态与生成模型的训练基础设施》](/multimodal-and-generative-model-training-infrastructure.html)。
+VLM 的成本结构——一张图等于多少 token、encoder 与 decoder 各花多少、image token 的 KV——在现代 LLM 结构《多模态：vision encoder 的算量与 image token 的 KV 代价》里算过；L7 系列讲这些成本背后的设计动机与训练配方。扩散模型的成本结构（无 KV cache、compute-bound、多步迭代）与 LLM 完全不同，L7《扩散模型（上）：DDPM》算了这笔账；它的推理系统——序列并行、跨步缓存、稀疏 attention、生成服务——在 Infra 地图的 12[《多模态与生成模型的推理基础设施》](/diffusion-model-inference-infrastructure.html)。训练侧——视频解码与预先算好的 latent、分桶与打包、冻结编码器放在哪、视觉塔与 LLM 怎样切、扩散训练的时间步与 EMA——在 13[《多模态与生成模型的训练基础设施》](/multimodal-and-generative-model-training-infrastructure.html)。
 
 ### 横切：实验方法论
 
@@ -357,23 +353,23 @@ Table: 横切：实验方法论的六项能力
 |---|---|---|---|
 | Python | 会写、会读训练代码 | 语言机制、运行时、内存、C 扩展、交付 | 01 |
 | PyTorch | Tensor / Autograd / Module / DataLoader / AMP / DDP 的用法 | Dispatcher、Autograd 引擎、编译、分布式通信栈的实现 | 03 |
-| GPU / CUDA | 算力与带宽两个上限、显存去向、为什么 batch 大才快 | CUDA 编程模型、访存、Tensor Core、Triton、FlashAttention 的实现 | 05 |
-| Transformer 结构 | 各结构的建模动机与效果 | 各结构的参数量、FLOPs、KV、通信量 | 04（共享） |
-| 量化 | 选哪种方法、精度损失多大 | 字节数与收益区间、量化 kernel | 04 · 05 |
-| LoRA | 微调配方、秩与目标矩阵的选择 | 参数与状态的账、多 LoRA 服务的 kernel 与调度 | 04 · 08 |
-| 投机解码 | 草稿模型的训练、接受率 | 加速比的数学、引擎中的实现 | 04 · 08 |
-| 混合精度 / FP8 | 用法、对训练稳定性的影响 | 格式、累加精度、数值丢失的位置 | 04 |
-| 分布式训练 | DDP / FSDP 的启用、并行度对配方的影响 | 并行策略、checkpoint、容错、MFU | 03 · 07 |
-| 推理系统机制 | 知道存在；自己的结构对它们意味着什么 | PagedAttention、continuous batching、chunked prefill、PD 分离 | 08 |
-| RL 后训练 | 算法：奖励、目标函数、配方 | rollout 引擎与训练器的共置 / 分离 / 异步、权重同步、环境调度 | 09 |
-| 数据管线 | 数据配比、质量、去重的**决策** | tokenization 离线化、流式加载、打包的**实现** | 07 |
-| 多模态 | VLM 架构选择、对齐训练、扩散模型的数学与配方 | 理解模型：encoder 的调度与缓存、image token 的 KV、请求形态；生成模型：compute-bound 的推理、序列并行、跨步缓存、生成服务 | 04 · 08 · 10 |
+| GPU / CUDA | 算力与带宽两个上限、显存去向、为什么 batch 大才快 | CUDA 编程模型、访存、Tensor Core、Triton、FlashAttention 的实现 | 06 |
+| Transformer 结构 | 各结构的建模动机与效果 | 各结构的参数量、FLOPs、KV、通信量 | 04 · 05（共享） |
+| 量化 | 选哪种方法、精度损失多大 | 字节数与收益区间、量化 kernel | 05 · 06 |
+| LoRA | 微调配方、秩与目标矩阵的选择 | 参数与状态的账、多 LoRA 服务的 kernel 与调度 | 05 · 10 |
+| 投机解码 | 草稿模型的训练、接受率 | 加速比的数学、引擎中的实现 | 05 · 10 |
+| 混合精度 / FP8 | 用法、对训练稳定性的影响 | 格式、累加精度、数值丢失的位置 | 05 |
+| 分布式训练 | DDP / FSDP 的启用、并行度对配方的影响 | 并行策略、checkpoint、容错、MFU | 03 · 09 |
+| 推理系统机制 | 知道存在；自己的结构对它们意味着什么 | PagedAttention、continuous batching、chunked prefill、PD 分离 | 10 |
+| RL 后训练 | 算法：奖励、目标函数、配方 | rollout 引擎与训练器的共置 / 分离 / 异步、权重同步、环境调度 | 11 |
+| 数据管线 | 数据配比、质量、去重的**决策** | tokenization 离线化、流式加载、打包的**实现** | 09 |
+| 多模态 | VLM 架构选择、对齐训练、扩散模型的数学与配方 | 理解模型：encoder 的调度与缓存、image token 的 KV、请求形态；生成模型：compute-bound 的推理、序列并行、跨步缓存、生成服务 | 05 · 10 · 12 · 13 |
 
 Table: 算法地图与 Infra 地图的重叠主题分工
 
 一个常见的误分类：把 PagedAttention、continuous batching、chunked prefill、PD 分离归入"推理算法"。它们不是算法，是推理引擎的调度与内存管理机制，模型不知道它们的存在，输出分布也不因它们改变。算法侧的推理优化只有 L6 列出的那些——改变模型或改变解码过程的方法。
 
-三个系列两张地图共享：01 Python 与 03 PyTorch 是本地图 L1 工具箱的深入篇（算法侧讲"用"，它们讲"为什么这样工作"与"怎么改"）；04 讨论的对象——模型作为一个计算对象的成本——恰好是两类工程师对话的语言。
+两个系列两张地图共享：04、05 讨论的对象——模型作为一个计算对象的成本——恰好是两类工程师对话的语言。
 
 
 ## 已有的文章与系列
@@ -382,7 +378,6 @@ Table: 算法地图与 Infra 地图的重叠主题分工
 |---|---|---|
 {% include series-row.html key="math-for-ai" layer="L0" cols="layer,link,count" %}
 {% include series-row.html key="algorithm-tooling" layer="L1" cols="layer,link,count" %}
-| L1 深入 | [Python 在 AI-Infra](/python-for-ai-infra.html)、[PyTorch 深度实践](/deep-dive-into-pytorch.html)（与 Infra 地图共享） | {{ site.data.series['python-for-ai-infra'].body_planned }} + {{ site.data.series['deep-dive-into-pytorch'].body_planned }} |
 {% include series-row.html key="classical-ml" layer="L2" cols="layer,link,count" %}
 {% include series-row.html key="deep-learning-foundations" layer="L3" cols="layer,link,count" %}
 {% include series-row.html key="transformer-and-llm" layer="L4" cols="layer,link,count" note="（与 Infra 地图共享）" %}
@@ -406,7 +401,6 @@ L0–L2 最初写成三篇导读，只回答"学到什么深度、在哪里用�
 | 层 | 目录 | 需要 |
 |---|---|---|
 | L1 | `algorithm-tooling/` | numpy、torch（CPU）、pandas、matplotlib；HF 一篇需 transformers / peft / trl 与 Qwen2.5-0.5B |
-| L1 深入 | `python-for-ai-infra/` | Python 3.10+ 标准库 |
 | L2 | `classical-ml/` | numpy、scikit-learn、matplotlib（《聚类》《降维》的句向量用本地缓存的 Qwen2.5-0.5B） |
 | L3 | `deep-learning-foundations/` | NumPy、PyTorch（CPU）；九篇案例脚本都能在笔记本 CPU 上跑完 |
 | L4 | `transformer-and-llm/` 与 `modern-llm-architecture/` | Transformer 原理与实现系列的 attention 手算、带 KV cache 的极小 GPT、vendored nanoGPT 与实训；现代 LLM 结构系列的参数量与成本表脚本、MTP 实验<br/>预训练系列的实验<br/>纯 Python + PyTorch |
@@ -428,8 +422,8 @@ L0 的推导用纸笔即可，L6、L7 与横切暂无配套代码。
 | 后训练（SFT / RLHF / 推理模型） | L0 → L1 → L3 → L4 → L5 → 横切 | 当前需求最大的方向；L2 只补评估方法论 |
 | 预训练与数据 | L0 → L1 → L2 → L3 → L4（重 scaling law 与数据工程）→ 横切 | 门槛最高，算力决定一切；小规模实验设计是核心能力 |
 | 多模态 | L3（CNN、ViT）→ L4 → L7 → L5（多模态后训练） | 理解线与生成线可以只走一条 |
-| 推理效率（算法侧） | L0 → L4 → L6 → Infra 地图 09 | 与 Infra 交界最深的方向，通常需要读两张地图 |
-| 后端工程师转算法 | L1《Python 使用层》《数据科学三剑客》（已有编程基础，前者讲训练代码里的 Python 协议、过一遍即可，重点补后者的数据科学三剑客）→ L0 → L1 其余四篇 → L2 → L3 → L4 → 任选一个方向 | 数学是最大缺口，但按需补：L1《PyTorch 使用层（上）》起的训练循环要用到 L0《从最大似然到交叉熵》的交叉熵、《导数、梯度与链式法则》的梯度，所以 L0 插在 L1 中间；01 / 03 深入篇按需 |
+| 推理效率（算法侧） | L0 → L4 → L6 → Infra 地图 10 | 与 Infra 交界最深的方向，通常需要读两张地图 |
+| 后端工程师转算法 | L1《Python 使用层》《数据科学三剑客》（已有编程基础，前者讲训练代码里的 Python 协议、过一遍即可，重点补后者的数据科学三剑客）→ L0 → L1 其余四篇 → L2 → L3 → L4 → 任选一个方向 | 数学是最大缺口，但按需补：L1《PyTorch 使用层（上）》起的训练循环要用到 L0《从最大似然到交叉熵》的交叉熵、《导数、梯度与链式法则》的梯度，所以 L0 插在 L1 中间；Python 与 PyTorch 的机制按需读 Infra 地图 01 / 03 |
 
 Table: 按目标选择的学习路径
 
@@ -478,6 +472,6 @@ Table: 读完算法地图后能追问的问题与答案来源
 [^q4]: 梯度沿计算图反向、按链式法则逐层乘 Jacobian 传回：从顶层到第 $$l$$ 层要连乘 $$l$$ 个系数，每个系统性地偏离 1 就指数级消失或爆炸（128 层、每层 0.9 → $$0.9^{128}\approx 1.4\times 10^{-6}$$）——这就是「深了难训」；三种修法是初始化（Xavier / Kaiming 让每层方差守恒）、归一化（BatchNorm / LayerNorm / RMSNorm 把激活钉回单位尺度）、残差（每层 Jacobian 变成 $$I + J_l$$，多一条恒等通路）。CNN 解决了图像的平移不变性与参数共享（LeNet → ResNet），留下残差与 patch 化输入（ViT）；RNN 解决了变长序列，但串行、长程依赖靠门控仍难传梯度，留下的是「用 attention 替代循环」的动机。见[《深度学习基础》](/deep-learning-foundations.html)。
 [^q5]: Transformer 是 embedding → $$L$$ 层（attention 四个矩阵 + FFN + norm，残差相连）→ lm_head 的七样东西；写出来就是 nanoGPT `model.py` 的 330 行；演进（GQA / MLA、RoPE、SwiGLU、MoE、MTP）每一处都是在「每一步算多少、读多少、存多少」的账上做交换，主要是压 KV cache 字节数与提升每 FLOP 的效果。tokenizer 决定压缩率与每字符成本（Llama 3 词表 32K → 128K，每 token 贵 5.6% 反而省钱）；scaling law 决定算力怎么分给参数与数据（Chinchilla $$D/N\approx 20$$，2024 年后为推理成本「过训练」）；预训练数据决定能力的上限与分布（Common Crawl 经抽取 / 去重 / 过滤 / 配比得到训练集）。见[《Transformer 原理与实现》](/transformer-and-llm-structure-implementation-and-evolution.html)、[《现代 LLM 结构》](/llm-architecture-evolution-roadmap-from-gpt2.html)与[《预训练》](/pretraining-from-tokenizer-to-training-recipe.html)三个系列。
 [^q6]: 按 RLHF 三件套（策略、奖励、参考）组织的五段流程：SFT（指令数据、chat template、loss mask、packing，全量或 LoRA）教会对话格式；偏好数据与奖励模型（Bradley-Terry、pairwise loss）把「人觉得更好」变成可微标量；在线 RL（PPO / GRPO / RLOO）或离线直接偏好优化（DPO / IPO / KTO / ORPO / SimPO）对齐偏好；可验证奖励的 RL（RLVR，DeepSeek-R1 的路径）训出一步步推导的推理模型；蒸馏把大模型的能力压进小模型。「证明变好了」靠评测：能力 benchmark（含去污染）、偏好胜率、judge 与人工一致率、给置信区间——以及看是否只是学会了讨好评测（reward hacking、长度偏好）。见[《后训练：从 SFT 到可验证奖励》](/post-training-from-sft-to-verifiable-rewards.html)。
-[^q7]: 算法侧四条路：**解码策略**（greedy / 采样 / top-p / 约束解码只改输出分布与质量，不省算）；**投机解码**（小模型起草、大模型一次验证、拒绝采样保证分布一致，收益由期望接受长度决定，decode 是 memory-bound 所以验证几个 token 与算一个几乎同价）；**量化**（PTQ：GPTQ / AWQ / SmoothQuant / 旋转 / FP8，W4A16 省显存与带宽、W8A8 还省算力；QAT 与量化模型的评测）；**KV cache 压缩与剪枝 / 小模型**（KV 量化、驱逐、MLA 一类结构改动，剪枝与蒸馏配方）。每一项都要回答「输出分布变了多少、收益区间在哪、代价是什么」；系统侧（PagedAttention、continuous batching、PD 分离）属于 Infra 地图 09。见[《高效推理与压缩》](/efficient-inference-and-compression-for-llms.html)。
+[^q7]: 算法侧四条路：**解码策略**（greedy / 采样 / top-p / 约束解码只改输出分布与质量，不省算）；**投机解码**（小模型起草、大模型一次验证、拒绝采样保证分布一致，收益由期望接受长度决定，decode 是 memory-bound 所以验证几个 token 与算一个几乎同价）；**量化**（PTQ：GPTQ / AWQ / SmoothQuant / 旋转 / FP8，W4A16 省显存与带宽、W8A8 还省算力；QAT 与量化模型的评测）；**KV cache 压缩与剪枝 / 小模型**（KV 量化、驱逐、MLA 一类结构改动，剪枝与蒸馏配方）。每一项都要回答「输出分布变了多少、收益区间在哪、代价是什么」；系统侧（PagedAttention、continuous batching、PD 分离）属于 Infra 地图 10。见[《高效推理与压缩》](/efficient-inference-and-compression-for-llms.html)。
 [^q8]: 理解线：把其他模态编码成 LLM 能读的 token——图像经 ViT 视觉编码器（CLIP / SigLIP 来源）+ connector（MLP projector、pixel-shuffle、Perceiver / Q-Former）注入 decoder，视频是帧采样 + 时间合并，语音经音频编码器离散成 token（Whisper 式 encoder-decoder、语音 LLM、全双工）；对齐训练先训 connector 再全量。生成线是另一套数学：扩散模型不是预测下一个 token，而是学一个把噪声逐步去掉的过程——DDPM 的加噪 / 去噪、score / flow matching、CFG、latent diffusion——目标函数是对噪声（或速度场）的回归而不是交叉熵；自回归图像生成与统一模型是把两条线合起来的尝试。见[《多模态：从视觉编码器到扩散模型》](/multimodal-from-vision-encoders-to-diffusion.html)。
 [^q9]: 六步：先写可证伪的假设（改什么、看哪个指标、预期变多少）→ 小规模先行（125M 级消融，一次只改一个变量，知道哪些结论能随规模外推：数据质量、训练稳定性相关的能，涌现能力与绝对分数不能）→ 控制随机性（多 seed 报均值与方差，差异小于 seed 方差就不是结论）→ 记录与复现（代码、配置、数据、环境四个版本号）→ 读论文看「改了什么、和谁比、用什么评」并先复现 baseline → 看曲线（loss、梯度范数、学习率、评测指标的形状）。见[《算法工程师的实验方法论》](/experimental-methodology-for-ai-algorithm-engineers.html)。
