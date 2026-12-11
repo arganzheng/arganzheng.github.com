@@ -25,6 +25,60 @@ updated: 2026-11-18
 
 ## 一、总览
 
+本文按「读报告 → 做产品」两段组织。第二到五章读报告：先算理论下界，再用 nsys 在时间线上找出最耗时的 kernel，用 ncu 看它的内部，最后把指标落到三类改法。第六到十一章做产品，按一个 kernel 从源码到被框架调用、再到合入上游的先后排：先按目标架构编成 fatbin，再注册成 PyTorch 算子，有了算子入口才写正确性测试和 benchmark，最后接进 vLLM、提 PR。
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：本篇主线：前半读报告，从理论下界到三类改法；后半做产品，按一个 kernel 从源码到被框架调用、再到合入上游的先后排
+flowchart TB
+    subgraph R["读报告：从理论下界到改法（第二至五章）"]
+        direction TB
+        C2["<b>先算理论（第二章）</b><br/>• profiler 的数字为什么本身不说明问题<br/>• decoder layer 各 kernel 的理论下界"]
+        C3["<b>Nsight Systems（第三章）</b><br/>• nsys 看时间线，ncu 看内部<br/>• NVTX 标记找出最耗时的 kernel<br/>• torch.profiler 与 nsys 的关系"]
+        C4["<b>Nsight Compute（第四章）</b><br/>• Speed of Light 与 Roofline<br/>• Memory Workload、Warp State<br/>• Occupancy、Launch Statistics"]
+        C5["<b>从指标到优化方向（第五章）</b><br/>• memory / compute / latency-bound 三类改法<br/>• 回答核心问题：occupancy 25%、long scoreboard 60%"]
+        C2 -- "有了参照数，在时间线上找最耗时的 kernel" --> C3
+        C3 -- "时间花在 kernel 内部，打开 ncu" --> C4
+        C4 -- "指标落到三类改法" --> C5
+    end
+    subgraph PD["做产品：从源码到合入上游（第六至十一章）"]
+        direction TB
+        C6["<b>多架构（第六章）</b><br/>• 编译期 __CUDA_ARCH__ 与 fatbin<br/>• 运行期按 compute capability 选择"]
+        C7["<b>接入 PyTorch（第七章）</b><br/>• TORCH_LIBRARY schema 与 CUDA 实现<br/>• register_fake<br/>• opcheck"]
+        C8["<b>正确性测试（第八章）</b><br/>• 参考实现与 tolerance<br/>• 边界 shape 与非连续输入<br/>• 完整的 pytest 测试文件"]
+        C9["<b>benchmark 方法（第九章）</b><br/>• warmup、L2 flush、事件计时、中位数<br/>• 与 baseline 比、回归阈值<br/>• 完整的 benchmark 脚本"]
+        C10["<b>接入 vLLM（第十章）</b><br/>• csrc 的组织与注册<br/>• Python 侧的后端选择<br/>• tests/kernels 的组织"]
+        C11["<b>一个 kernel PR 的完整流程（第十一章）</b><br/>• 先讨论，再写<br/>• PR 里要有什么<br/>• review 关注什么<br/>• CI 的硬件矩阵"]
+        C6 -- ".so 加载时注册成 torch.ops 算子" --> C7
+        C7 -- "有了算子入口，先验证对不对" --> C8
+        C8 -- "对了，再证明快、守住不回退" --> C9
+        C9 -- "接进框架的后端选择分支" --> C10
+        C10 -- "提交上游" --> C11
+    end
+    C5 -- "改好的 kernel 按目标架构编译" --> C6
+    classDef read fill:#e3f2fd,stroke:#1565c0,color:#222
+    classDef prod fill:#e8f5e9,stroke:#2e7d32,color:#222
+    class C2,C3,C4,C5 read
+    class C6,C7,C8,C9,C10,C11 prod
+```
+
+**说明**：
+
+- **先算理论**：先算出每个 kernel 读写多少字节、做多少 FLOPs，profiler 的每个百分比才有参照（[第二章](#二先算理论剖析之前要有一个参照数)）。
+- **Nsight Systems**：在时间线上看 kernel 之间的空隙和每个 kernel 的耗时，用实测与理论下界的比值挑出下一步要看的 kernel（[第三章](#三nsight-systems先看-kernel-之间)）。
+- **Nsight Compute**：看单个 kernel 内部：SOL 给出 Roofline 上的位置，Memory Workload、Warp State、Occupancy 解释它为什么在那里（[第四章](#四nsight-compute看-kernel-内部)）。
+- **从指标到优化方向**：SOL 把 kernel 分成 memory、compute、latency-bound 三类，三类的改法互斥；核心问题的判断顺序在这里给出（[第五章](#五从指标到优化方向)）。
+- **多架构**：nvcc 为每个目标架构各编一份 SASS 放进 fatbin，host 函数按 compute capability 选入口，Hopper-only 路径要有 fallback（[第六章](#六多架构)）。
+- **接入 PyTorch**：schema 与 fake kernel 让 `torch.compile` 不 graph break，`opcheck` 检查注册是否一致；之后模型代码、测试和 benchmark 都调 `torch.ops.my_ops.rms_norm`（[第七章](#七接入-pytorchtorch_libraryfake-kernel-与-opcheck)）。
+- **正确性测试**：FP32 参考实现、按 dtype 的 tolerance、边界 shape 与非连续输入的参数化，加上多组 shape 的 opcheck（[第八章](#八正确性测试)）。
+- **benchmark 方法**：warmup、L2 flush、事件计时与中位数给出可复现的数字，与 baseline 比的回归阈值守住以后不变慢（[第九章](#九benchmark-方法)）。
+- **接入 vLLM**：注册进 `torch.ops._C` 后，还要在层、量化方法或 attention 后端里写「什么时候选它」，测试放进 `tests/kernels/`（[第十章](#十接入-vllm)）。
+- **一个 kernel PR 的完整流程**：先在 issue / RFC 里讨论，PR 带 before/after 表与测试命令，过 review 和 CI 的硬件矩阵（[第十一章](#十一一个-kernel-pr-的完整流程)）。
+
+### 1. 读报告与做产品
+
+这个问题的答案不是一个动作，而是一个判断顺序。要建立这个顺序，得先知道每个指标是什么、由什么决定、和 Roofline 是什么关系。所以本文的前半是"读报告"，后半是"做产品"。
+
 一个 kernel 从「为什么慢」到「别人敢用」，要过两段路：上半段是读报告，几个量一层决定一层，最后落到 Roofline 上的分类；下半段是做产品，源码变成 fatbin、注册成算子、接进框架，每一步都有测试和 benchmark 守着。两段路上的每个环节与它所在的章节：
 
 ```mermaid
@@ -49,12 +103,12 @@ flowchart TB
     end
     subgraph P["做产品：kernel 经过哪几层才被调用"]
         direction TB
-        cu["<b>my_ops.cu</b><br/>kernel + host 包装（第九章）"]
-        fat["<b>fatbin（嵌在 .so 里）</b><br/>每个 -gencode 目标一份 SASS，外加 PTX（第八章）"]
-        reg["<b>算子注册（第九章）</b><br/>TORCH_LIBRARY schema + CUDA 实现 + register_fake"]
-        op["<b>torch.ops.my_ops.rms_norm</b><br/>eager 与 torch.compile 都经 Dispatcher 调到它（第九章）"]
+        cu["<b>my_ops.cu</b><br/>kernel + host 包装（第七章）"]
+        fat["<b>fatbin（嵌在 .so 里）</b><br/>每个 -gencode 目标一份 SASS，外加 PTX（第六章）"]
+        reg["<b>算子注册（第七章）</b><br/>TORCH_LIBRARY schema + CUDA 实现 + register_fake"]
+        op["<b>torch.ops.my_ops.rms_norm</b><br/>eager 与 torch.compile 都经 Dispatcher 调到它（第七章）"]
         vllm["<b>接入 vLLM</b><br/>torch_bindings.cpp → _custom_ops.py → 层里的选择分支（第十章）"]
-        gate["<b>守门</b><br/>• pytest + opcheck（第六章）<br/>• benchmark 与回归阈值（第七章）<br/>• PR 与 CI 硬件矩阵（第十一章）"]
+        gate["<b>守门</b><br/>• pytest + opcheck（第八章）<br/>• benchmark 与回归阈值（第九章）<br/>• PR 与 CI 硬件矩阵（第十一章）"]
         cu --> fat --> reg --> op --> vllm
         gate -. "每次改动都要过" .-> op
     end
@@ -69,11 +123,11 @@ flowchart TB
 - **理论下界**：profiler 的每个百分比都要拿它当参照（[第二章](#二先算理论剖析之前要有一个参照数)）。
 - **分类与决策**：SOL 把 kernel 分成三类，三类的改法互斥（[第五章](#五从指标到优化方向)）。
 - **my_ops.cu**：本文贯穿全篇的例子，一个 BF16 RMSNorm kernel 加 host 包装（[「C++ 侧」一节](#2-c-侧torch_library--torch_library_impl)）。
-- **fatbin**：nvcc 为每个目标架构各编一份 SASS 放进同一个文件，运行时由驱动挑选（[第八章](#八多架构)）。
-- **算子注册**：schema 声明输入输出与可变性，fake kernel 声明输出形状，有了这两样 `torch.compile` 才不 graph break（[第九章](#九接入-pytorchtorch_libraryfake-kernel-与-opcheck)）。
+- **fatbin**：nvcc 为每个目标架构各编一份 SASS 放进同一个文件，运行时由驱动挑选（[第六章](#六多架构)）。
+- **算子注册**：schema 声明输入输出与可变性，fake kernel 声明输出形状，有了这两样 `torch.compile` 才不 graph break（[第七章](#七接入-pytorchtorch_libraryfake-kernel-与-opcheck)）。
 - **torch.ops.my_ops.rms_norm**：模型代码、测试和 benchmark 调的都是这个入口。
 - **接入 vLLM**：注册进 `torch.ops._C` 之后，还要在 Python 侧的层或量化方法里写「什么时候选它」（[第十章](#十接入-vllm)）。
-- **守门**：正确性测试（[第六章](#六正确性测试)）、benchmark（[第七章](#七benchmark-方法)）、PR 与 CI（[第十一章](#十一一个-kernel-pr-的完整流程)）。
+- **守门**：正确性测试（[第八章](#八正确性测试)）、benchmark（[第九章](#九benchmark-方法)）、PR 与 CI（[第十一章](#十一一个-kernel-pr-的完整流程)）。
 
 图下半段的几样产物容易搞混：哪些在编译期就定了、哪些是进程启动时才注册的、哪些只是磁盘上的报告。下表按产生的先后排列：
 
@@ -89,10 +143,6 @@ flowchart TB
 
 Table: kernel 产物与剖析产物的产生时机、存放位置、寿命与读取者
 
-### 1. 读报告与做产品
-
-这个问题的答案不是一个动作，而是一个判断顺序。要建立这个顺序，得先知道每个指标是什么、由什么决定、和 Roofline 是什么关系。所以本文的前半是"读报告"，后半是"做产品"。
-
 ### 2. 方法论
 
 全文延续系列的方法论：**先算理论上应该多快，再测，再解释差距，再缩小差距**。剖析工具不是用来"找热点"的，而是用来解释"为什么实测离理论下界差这么多"的。没有理论下界，profiler 的每个百分比都无从判断好坏。
@@ -101,15 +151,15 @@ Table: kernel 产物与剖析产物的产生时机、存放位置、寿命与读
 
 | 章 | 主题 | 内容 |
 |---|---|---|
-| 二 | 先算理论 | profiler 的数字为什么本身不说明问题、decoder layer 各 kernel 的理论下界 |
+| 二 | 先算理论 | profiler 的数字为什么本身不说明问题<br/>decoder layer 各 kernel 的理论下界 |
 | 三 | Nsight Systems | nsys 与 ncu 的分工<br/>NVTX 标记 + nsys 找最耗时的 kernel<br/>`torch.profiler` 与 nsys 的关系 |
 | 四 | Nsight Compute | 命令行<br/>Speed of Light<br/>Memory Workload<br/>Warp State<br/>Occupancy<br/>Launch / Compute / Source Counters<br/>一份典型报告 |
 | 五 | 从指标到优化方向 | 决策树<br/>回答核心问题：occupancy 25%、long scoreboard 60% |
-| 六 | 正确性测试 | 参考实现与 tolerance<br/>边界 shape 与非连续输入<br/>vLLM tests/kernels 的组织<br/>完整的 pytest 测试文件 |
-| 七 | benchmark 方法 | 测什么怎么测<br/>与 baseline 比与回归阈值<br/>完整的 benchmark 脚本 |
-| 八 | 多架构 | 编译期 `__CUDA_ARCH__` 与 fatbin、运行期按 compute capability 选择 |
-| 九 | 接入 PyTorch | 为什么要注册成算子<br/>C++ 侧 `TORCH_LIBRARY` + `TORCH_LIBRARY_IMPL`<br/>Python 侧编译加载、fake kernel 与 opcheck |
-| 十 | 接入 vLLM | csrc 的组织与注册、Python 侧的后端选择 |
+| 六 | 多架构 | 编译期 `__CUDA_ARCH__` 与 fatbin<br/>运行期按 compute capability 选择 |
+| 七 | 接入 PyTorch | 为什么要注册成算子<br/>C++ 侧 `TORCH_LIBRARY` + `TORCH_LIBRARY_IMPL`<br/>Python 侧编译加载、fake kernel 与 opcheck |
+| 八 | 正确性测试 | 参考实现与 tolerance<br/>边界 shape 与非连续输入<br/>完整的 pytest 测试文件 |
+| 九 | benchmark 方法 | 测什么怎么测<br/>与 baseline 比与回归阈值<br/>完整的 benchmark 脚本 |
+| 十 | 接入 vLLM | csrc 的组织与注册<br/>Python 侧的后端选择<br/>vLLM tests/kernels 的组织 |
 | 十一 | 一个 kernel PR 的完整流程 | 先讨论再写<br/>PR 里要有什么<br/>review 关注什么<br/>CI 的硬件矩阵 |
 | 十二 | 本文小结 | |
 | 十三 | 自测 | 5 道题 |
@@ -512,384 +562,9 @@ flowchart TB
 
 所以这个问题的答案是：**先查 SOL 排除"已经到头"的情况；再查 occupancy 的限制因素，按寄存器 / shared / grid 分别处理；同时不论哪种情况都加 ILP；改一轮再测。** 单独回答"提高 occupancy"是错的——它可能撞上寄存器 spill，也可能在 SOL 已满时什么都改不了。
 
-## 六、正确性测试
+## 六、多架构
 
-### 1. 参考实现与 tolerance
-
-kernel 的正确性只能相对某个参考实现来定义。参考实现的原则是**慢但显然正确**：用 PyTorch eager 的组合算子（`x.float().pow(2).mean(-1)` 这种），在 FP32 下算，最后再 cast 到目标 dtype。不要用另一个 kernel（比如 vLLM 的 CUDA 版）当参考，除非它已经被充分验证并且你要测的是"与它行为一致"。
-
-tolerance 按 dtype 定：
-
-| dtype | rtol | atol | 依据 |
-|---|---|---|---|
-| FP32 | 1e-5 量级 | 1e-6 至 1e-5 | FP32 尾数 24 位，累加顺序不同带来 1e-6 级差异 |
-| BF16 | 1.6e-2 | 1e-5（默认） | BF16 尾数 8 位，1 ulp = 2^-8 ≈ 3.9e-3，容 4 ulp |
-| FP16 | 1e-3 | 1e-5 | 尾数 11 位 |
-| FP8 / INT4 | 与量化后的参考比 | 与量化后的参考比 | 比"反量化后的 FP32 参考"，而不是原始 FP32 |
-
-Table: 按 dtype 定的 tolerance
-
-`torch.testing.assert_close` 的 BF16 默认值就是 rtol=1.6e-2、atol=1e-5。归约类 kernel（norm、softmax、attention）通常要把 atol 调大到 1e-2 左右——归一化后的输出量级在 1 附近，1e-5 的 atol 在 rtol 面前几乎不起作用，但对接近 0 的输出元素（相对误差无意义）需要绝对容差兜底。vLLM 的 `test_layernorm.py` 对 RMSNorm 用 `atol=1e-2, rtol=1e-2` 并注释了原因："LayerNorm operators typically have larger numerical errors than other operators because they involve reductions"。量化 kernel 的对照对象是"量化过程本身的参考实现"：把权重按同样的 scale 反量化成 FP32 再做 GEMM，与 kernel 输出比；不要与原始 FP32 权重的结果比，那个差异是量化误差而不是 kernel 错误。
-
-tolerance 调大之前要问一句：是 kernel 累加顺序不同带来的合理误差，还是有 bug？合理误差在所有元素上是随机分布的、量级与 ulp 相当；bug 通常集中在某些行（边界行）、某些列（最后一个不完整的 tile）或者是系统性的（全部偏小一个因子）。`(y - ref).abs().max()` 的位置比大小更有信息量。
-
-### 2. 边界 shape、非连续输入与其他维度
-
-一个 kernel 最容易错的地方是它"没想到会有"的输入。测试矩阵至少覆盖：
-
-- **0 元素**：`rows = 0`。grid 为 0 的 launch 是非法的（`cudaErrorInvalidConfiguration`），host 侧必须提前返回；
-- **1 行、1 列**：归约 kernel 的 warp 归约在只有一个元素时是否正确；
-- **非 8/16 对齐的宽度**：769、5125 这种奇数宽度会打穿所有向量化路径——每线程 16 字节加载要求 $$d$$ 是 8 的倍数且指针 16 字节对齐，不满足时必须走标量 fallback 或者报错，不能读越界；
-- **非 2 的幂**：树形归约、`blockDim` 假设为 2 的幂的代码在 $$d = 1000$$ 时出错；
-- **超过 INT32 的元素总数**：$$2^{31}$$ 个元素以上，用 `int` 算偏移会溢出。BF16 下 $$2^{31}$$ 个元素是 4 GiB，测试需要大显存，通常用 `pytest.mark.skipif` 按可用显存跳过，但必须有；
-- **所有支持的 dtype**：FP32、FP16、BF16 各自参数化，不支持的 dtype 要明确报错而不是静默算错；
-- **非连续输入**：`x.t()`（stride 反转）、`x[:, :d]`（行 stride 大于 d 的切片）、`x[::2]`（行方向有间隔）。kernel 要么正确处理 stride，要么在 host 侧 `.contiguous()`（多一次拷贝，但正确），要么明确拒绝——三者都可以，静默算错不可以；
-- **固定随机种子**：`torch.manual_seed(seed)`，否则失败无法复现；
-- **多 GPU 架构**：同一份测试在 A100（sm_80）与 H100（sm_90）上都要跑，Hopper-only 路径要有 sm_80 上的 fallback 测试；
-- **原地修改的语义**：如果 kernel 原地写 `residual`，测试要先跑参考实现再跑 kernel（vLLM 的测试里专门注释了这一点），并检查被修改的 tensor 也与参考一致。
-
-### 3. vLLM tests/kernels 的组织
-
-vLLM 的 kernel 测试在 `tests/kernels/` 下按功能分目录（`core/`、`attention/`、`quantization/`、`moe/`、`mamba/` 等），每个 `.cu` 文件对应一到几个 `test_*.py`。看 `test_layernorm.py`（v0.20.0）的参数化风格：
-
-```python title="vLLM test_layernorm.py 的参数化风格"
-# vllm v0.20.0: tests/kernels/core/test_layernorm.py（节选）
-DTYPES = [torch.half, torch.bfloat16, torch.float]
-NUM_TOKENS = [7, 83, 4096]  # Arbitrary values for testing
-HIDDEN_SIZES = [8, 768, 769, 5120, 5125, 8192]  # Arbitrary values for testing
-ADD_RESIDUAL = [False, True] if not on_mi250 else [True]
-SEEDS = [0]
-CUDA_DEVICES = [
-    f"cuda:{i}" for i in range(1 if torch.accelerator.device_count() == 1 else 2)
-]
-
-
-@pytest.mark.parametrize("num_tokens", NUM_TOKENS)
-@pytest.mark.parametrize("hidden_size", HIDDEN_SIZES)
-@pytest.mark.parametrize("add_residual", ADD_RESIDUAL)
-@pytest.mark.parametrize("dtype", DTYPES)
-@pytest.mark.parametrize("seed", SEEDS)
-@pytest.mark.parametrize("device", CUDA_DEVICES)
-@pytest.mark.parametrize("strided_input", [False, True])
-@torch.inference_mode()
-def test_rms_norm(default_vllm_config, num_tokens, hidden_size, add_residual,
-                  dtype, seed, device, strided_input) -> None:
-    set_random_seed(seed)
-    torch.set_default_device(device)
-    layer = RMSNorm(hidden_size).to(dtype=dtype)
-    layer.weight.data.normal_(mean=1.0, std=0.1)
-    scale = 1 / (2 * hidden_size)
-    last_dim = 2 * hidden_size if strided_input else hidden_size
-    x = torch.randn(num_tokens, last_dim, dtype=dtype)
-    x = x[..., :hidden_size]
-    assert x.is_contiguous() != strided_input
-    x *= scale
-    residual = torch.randn_like(x) * scale if add_residual else None
-
-    # NOTE(woosuk): The reference implementation should be executed first
-    # because the custom kernel is in-place.
-    ref_out = layer.forward_native(x, residual)
-    out = layer(x, residual)
-    ...
-        torch.testing.assert_close(out, ref_out, atol=1e-2, rtol=1e-2)
-    ...
-        opcheck(
-            torch.ops._C.rms_norm, (out, x, layer.weight.data, layer.variance_epsilon)
-        )
-```
-
-这份测试里有四处值得照抄：
-
-- 宽度列表刻意混入 769 与 5125 这种非对齐值；
-- `strided_input` 用切片制造非连续输入并断言它确实非连续；
-- `forward_native` 是 PyTorch 组合算子的参考实现；
-- 最后一行的 `opcheck` 是 `tests/kernels/utils.py` 里对 `torch.library.opcheck` 的一层薄封装——把 `torch.allclose` patch 成支持 FP8 的版本，默认跑 `test_schema`、`test_autograd_registration`、`test_faketensor`、`test_aot_dispatch_dynamic` 四项。[第九章](#3-python-侧编译加载fake-kernelopcheck)会解释这四项检查的是什么。
-
-### 4. 完整的 pytest 测试文件
-
-下面是给本文 RMSNorm 算子（第九章注册为 `torch.ops.my_ops.rms_norm`）的完整测试文件。它假设 `my_ops.py` 已经完成编译加载与 fake 注册（第九章给出）：
-
-```python title="test_rms_norm.py：完整的 pytest 测试文件"
-# test_rms_norm.py
-import pytest
-import torch
-
-import my_ops  # noqa: F401  编译加载 my_ops.cu 并注册 fake kernel
-
-ROWS = [1, 7, 83, 4096]
-DIMS = [8, 768, 769, 4096, 5125]
-LAYOUTS = ["contiguous", "sliced", "transposed", "row_strided"]
-SEEDS = [0]
-BF16 = torch.bfloat16
-
-
-def ref_rms_norm(x: torch.Tensor, w: torch.Tensor, eps: float) -> torch.Tensor:
-    """FP32 参考实现：慢但显然正确，最后再 cast 回输入 dtype。"""
-    xf = x.float()
-    var = xf.pow(2).mean(dim=-1, keepdim=True)
-    return (xf * torch.rsqrt(var + eps) * w.float()).to(x.dtype)
-
-
-def make_input(rows: int, d: int, layout: str) -> torch.Tensor:
-    if layout == "contiguous":
-        x = torch.randn(rows, d, dtype=BF16, device="cuda")
-    elif layout == "sliced":                      # 行 stride = 2d，列 stride = 1
-        x = torch.randn(rows, 2 * d, dtype=BF16, device="cuda")[:, :d]
-    elif layout == "transposed":                  # 列 stride = rows，行 stride = 1
-        x = torch.randn(d, rows, dtype=BF16, device="cuda").t()
-    elif layout == "row_strided":                 # 隔行取
-        x = torch.randn(2 * rows, d, dtype=BF16, device="cuda")[::2]
-    else:
-        raise ValueError(layout)
-    assert x.shape == (rows, d)
-    if layout != "contiguous" and rows > 1 and d > 1:
-        assert not x.is_contiguous()
-    return x
-
-
-@pytest.mark.parametrize("rows", ROWS)
-@pytest.mark.parametrize("d", DIMS)
-@pytest.mark.parametrize("layout", LAYOUTS)
-@pytest.mark.parametrize("seed", SEEDS)
-@torch.inference_mode()
-def test_rms_norm_matches_reference(rows, d, layout, seed):
-    torch.manual_seed(seed)
-    x = make_input(rows, d, layout)
-    w = torch.randn(d, dtype=BF16, device="cuda") * 0.1 + 1.0
-    eps = 1e-6
-
-    ref = ref_rms_norm(x, w, eps)
-    out = torch.ops.my_ops.rms_norm(x, w, eps)
-
-    assert out.shape == ref.shape and out.dtype == BF16 and out.is_contiguous()
-    # 归约类 kernel：atol 从默认 1e-5 调大到 1e-2，rtol 保持 BF16 默认 1.6e-2
-    torch.testing.assert_close(out, ref, rtol=1.6e-2, atol=1e-2)
-
-
-@pytest.mark.parametrize("rows", [0, 3])
-@torch.inference_mode()
-def test_rms_norm_zero_rows_or_zero_dim(rows):
-    d = 64 if rows == 0 else 0
-    x = torch.empty(rows, d, dtype=BF16, device="cuda")
-    w = torch.ones(d, dtype=BF16, device="cuda")
-    out = torch.ops.my_ops.rms_norm(x, w, 1e-6)
-    assert out.shape == (rows, d)
-
-
-def test_rms_norm_rejects_wrong_dtype():
-    x = torch.randn(4, 64, dtype=torch.float32, device="cuda")
-    w = torch.ones(64, dtype=torch.float32, device="cuda")
-    with pytest.raises(RuntimeError):
-        torch.ops.my_ops.rms_norm(x, w, 1e-6)
-
-
-@pytest.mark.skipif(
-    torch.cuda.get_device_properties(0).total_memory < 16 * 2**30,
-    reason="needs >= 16 GiB to exercise > INT32 element counts",
-)
-@torch.inference_mode()
-def test_rms_norm_more_than_int32_elements():
-    rows, d = 2**20 + 1, 2048            # 2.1e9 元素，每个 tensor 约 4.3 GB
-    x = torch.randn(rows, d, dtype=BF16, device="cuda")
-    w = torch.ones(d, dtype=BF16, device="cuda")
-    out = torch.ops.my_ops.rms_norm(x, w, 1e-6)
-    # 只抽查最后几行，避免再物化一份 FP32 参考
-    ref_tail = ref_rms_norm(x[-4:], w, 1e-6)
-    torch.testing.assert_close(out[-4:], ref_tail, rtol=1.6e-2, atol=1e-2)
-    del x, out
-    torch.cuda.empty_cache()
-
-
-@pytest.mark.parametrize("rows,d", [(7, 769), (83, 4096)])
-@pytest.mark.parametrize("layout", ["contiguous", "sliced"])
-def test_rms_norm_opcheck(rows, d, layout):
-    torch.manual_seed(0)
-    x = make_input(rows, d, layout)
-    w = torch.ones(d, dtype=BF16, device="cuda")
-    # 检查 schema、autograd 注册、fake kernel 与 torch.compile 下的一致性
-    torch.library.opcheck(torch.ops.my_ops.rms_norm, (x, w, 1e-6))
-```
-
-`make_input` 的四种布局在 storage 里长这样（以 `rows=2, d=4` 为例），它决定了第九章 host 包装里走哪条路：
-
-![make_input 四种布局在 storage 里的样子](/img/in-post/kernel-profiling-testing-and-contribution-storage-layouts.svg)
-
-运行 `pytest -v test_rms_norm.py`。参数化后第一个测试有 $$4 \times 5 \times 4 = 80$$ 个用例，每个几毫秒；加上边界、dtype 拒绝、大元素数与 opcheck，一分钟以内。这份文件覆盖了[「边界 shape、非连续输入与其他维度」一节](#2-边界-shape非连续输入与其他维度)清单里除"多架构"之外的所有项——多架构靠在不同机器上跑同一份文件。
-
-## 七、benchmark 方法
-
-### 1. 测什么、怎么测
-
-benchmark 的目标是给出一个**可复现、可比较**的数字。四个来源的噪声必须处理：
-
-**warmup**：第一次调用包含 JIT 编译（Triton、`torch.compile`）、cuBLAS 句柄创建、CUDA context 初始化、分配器冷启动。至少跑 10–25 次再开始计时。
-
-> [!NOTE] Java 经验参照：JMH 的 warmup 与死代码消除
-> 用 JMH 测过 Java 方法的人对这一条不陌生：JMH 把迭代分成 `@Warmup` 和 `@Measurement` 两组，只统计后者，因为前几轮里混着 JIT 编译。GPU 上的 warmup 是同一回事——第一次调用里的 Triton / `torch.compile` 编译、cuBLAS 句柄创建都不该进数字。对不上的有两处：JMH 还要防死代码消除（结果没人用，编译器把计算整个删掉，所以 benchmark 方法要返回结果），这里没有这个问题，kernel 的输出写进显存，launch 不会被编译器删掉；反过来，下面的 L2 flush 在 JMH 里没有对应物，是 GPU benchmark 额外要处理的一层。
-
-**L2 flush**：A100 的 L2 是 40 MB，H100 是 50 MB。一个 128 MiB 的 RMSNorm 输入不会被 L2 装下，但一个 decode 阶段 16 MiB 的权重可以——连续测 100 次，后 99 次都从 L2 读，测出的"带宽"会超过 HBM 峰值。[《CUDA 编程模型与第一个 kernel》的「L2 flush 为什么必要」一节](/cuda-programming-model-and-first-kernel.html#2-l2-flush-为什么必要)里的脚手架 `bench(fn, warmup=10, iters=100, flush_l2=True)` 在两次计时之间对一个 128 MB 缓冲区做 `cudaMemsetAsync` 把 L2 冲掉。Python 侧 `triton.testing.do_bench` 默认做同样的事（它在每次调用前写一个 256 MB 的缓冲区）。测"热 L2"还是"冷 L2"取决于生产环境里这个 kernel 前面跑的是什么，但**要说明测的是哪种**。
-
-**计时方式**：用 `torch.cuda.Event(enable_timing=True)` 在 GPU 时间线上打点，而不是 host 侧 `time.perf_counter()` 加 `synchronize()`——后者把 launch 开销与同步延迟算进去，对几微秒的 kernel 误差是 100% 量级。vLLM 的 `benchmarks/kernels/benchmark_layernorm.py` 用的是 host 计时加 `synchronize`，配合 `--profile` 开关用 `cudaProfilerStart/Stop` 框定采集范围；它把多次迭代取平均，对几十微秒以上的 kernel 是够的，但对本文的目的要用更细的工具。
-
-一次计时迭代里，哪些动作在两个 event 之间、哪些在外面，决定了数字测的是什么：
-
-```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
-%% 图：一次 benchmark 里哪些动作被计时：warmup 与 L2 flush 都在 start event 之外，只有被测 kernel 落在两个 event 之间
-flowchart TB
-    warm["<b>warmup（跑完不计时）</b><br/>• JIT 编译<br/>• cuBLAS 句柄<br/>• 分配器冷启动"]
-    subgraph iter["每次计时迭代，重复 N 次"]
-        direction TB
-        flush["<b>L2 flush</b><br/>• 写一块大于 L2 的缓冲区<br/>• 排在 start event 之前，不计时"]
-        start["start event"]
-        kern["<b>被测 kernel</b>"]
-        stop["end event"]
-        flush --> start --> kern --> stop
-    end
-    stat["<b>统计</b><br/>N 个 end − start 取中位数，必要时加 p90"]
-    warm --> flush
-    stop --> stat
-```
-
-`triton.testing.do_bench` 与[《CUDA 编程模型与第一个 kernel》](/cuda-programming-model-and-first-kernel.html)的 `bench` 都按这个顺序排：flush 在 start event 之前，所以它的时间不进数字。
-
-**统计量**：报告**中位数**（p50），必要时加 p90；不要报平均值——GPU 的时钟调整、其他进程的干扰会产生长尾，平均值被它们拉偏，中位数不会。`triton.testing.do_bench(fn, warmup=25, rep=100, return_mode="median")` 直接给中位数；`quantiles=[0.5, 0.9]` 返回 p50 与 p90。`torch.utils.benchmark.Timer(stmt, globals).blocked_autorange(min_run_time=1.0)` 是 PyTorch 自带的版本，返回 `Measurement` 对象，`.median` 是中位数、`.iqr` 是四分位距，它会自动调整每块的迭代数使总时间达到 `min_run_time`。
-
-**时钟**：GPU 在轻载时会降频、重载时 boost，同一 kernel 在不同时刻测出的时间可以差 10–20%。有 root 权限时用 `nvidia-smi -lgc <MHz>` 把 SM 时钟锁在一个固定值（比如基频），测完 `nvidia-smi -rgc` 解锁；没有权限时至少保证每次比较在同一台机器、同一时段、相同的 warmup 之后进行。
-
-### 2. 与 baseline 比、回归阈值与 sweep
-
-**baseline** 有两种：一是"原来的实现"（PyTorch eager、`torch.compile` 生成的 kernel、或者 vLLM 现有的 CUDA kernel），用来证明新 kernel 有收益；二是"上一个版本的自己"，用来防止回归。前者放在 PR 描述里，后者放进 CI。
-
-回归阈值一般取 **3–5%**：低于这个值分不清是回归还是噪声。单次运行的中位数本身也有 1–2% 的抖动，所以一个可靠的回归判定要**多次运行取中位数的中位数**，或者要求连续两次运行都超过阈值。CI 里的性能测试通常只对少数关键 shape 做，并把阈值放宽到 5–10%，因为 CI 机器的噪声更大。
-
-**shape sweep**：一个 kernel 在一个 shape 上快不说明什么。至少扫三个维度：行数（1、16、256、4096、8192——覆盖 decode 与 prefill）、宽度（模型常见的 $$d$$：2048、4096、5120、8192，加一个非对齐的）、dtype。结果做成一张表，每行给出时间、带宽利用率（memory-bound kernel）或 TFLOPS（compute-bound kernel）、与 baseline 的倍数。带宽利用率那一列尤其重要——它把"快多少倍"换成了"离硬件极限还有多远"，前者会随 baseline 好坏变化，后者不会。
-
-### 3. 完整的 benchmark 脚本
-
-```python title="bench_rmsnorm.py：完整的 benchmark 脚本"
-# bench_rmsnorm.py
-import argparse
-import json
-import sys
-
-import torch
-import torch.nn.functional as F
-import triton.testing
-
-import my_ops  # noqa: F401
-
-BF16 = torch.bfloat16
-PEAK_BW_TBPS = {"A100": 2.0, "H100": 3.35}   # 标称值
-
-
-def theoretical_bytes(rows: int, d: int) -> int:
-    # 读 x、读 w、写 y；w 只有 d 个元素，几乎可忽略
-    return rows * d * 2 * 2 + d * 2
-
-
-def bench_one(fn, warmup=25, rep=100):
-    # do_bench 自带 L2 flush（每次调用前写 256 MB 缓冲区），返回毫秒
-    p50, p90 = triton.testing.do_bench(fn, warmup=warmup, rep=rep, quantiles=[0.5, 0.9])
-    return p50 * 1e3, p90 * 1e3   # 转成微秒
-
-
-def run(shapes, peak_tbps, compiled_baseline):
-    rows_list = []
-    for rows, d in shapes:
-        x = torch.randn(rows, d, dtype=BF16, device="cuda")
-        w = torch.randn(d, dtype=BF16, device="cuda") * 0.1 + 1.0
-        eps = 1e-6
-
-        def eager():
-            return F.rms_norm(x, (d,), w, eps)
-
-        def ours():
-            return torch.ops.my_ops.rms_norm(x, w, eps)
-
-        baseline = eager
-        if compiled_baseline:
-            baseline = torch.compile(eager, fullgraph=True)
-            baseline()   # 触发编译，不计入计时
-
-        b50, b90 = bench_one(baseline)
-        o50, o90 = bench_one(ours)
-        nbytes = theoretical_bytes(rows, d)
-        lower_bound_us = nbytes / (peak_tbps * 1e12) * 1e6
-        util = lower_bound_us / o50 * 100.0
-        rows_list.append(dict(rows=rows, d=d, base_p50=b50, base_p90=b90,
-                              ours_p50=o50, ours_p90=o90, speedup=b50 / o50,
-                              lower_us=lower_bound_us, bw_util=util))
-    return rows_list
-
-
-def print_table(results, baseline_name):
-    hdr = (f"{'rows':>6} {'d':>6} | {baseline_name + ' p50':>12} {'p90':>8} | "
-           f"{'ours p50':>9} {'p90':>8} | {'x':>5} | {'bound':>8} {'BW%':>6}")
-    print(hdr)
-    print("-" * len(hdr))
-    for r in results:
-        print(f"{r['rows']:>6} {r['d']:>6} | {r['base_p50']:>12.1f} {r['base_p90']:>8.1f} | "
-              f"{r['ours_p50']:>9.1f} {r['ours_p90']:>8.1f} | {r['speedup']:>5.2f} | "
-              f"{r['lower_us']:>8.1f} {r['bw_util']:>5.1f}%")
-    print("(times in µs; bound = bytes / peak HBM bandwidth; BW% = bound / ours_p50)")
-
-
-def compare_with_saved(results, path, threshold_pct):
-    with open(path) as f:
-        saved = {(r["rows"], r["d"]): r for r in json.load(f)}
-    regressed = []
-    for r in results:
-        key = (r["rows"], r["d"])
-        if key not in saved:
-            continue
-        delta = (r["ours_p50"] / saved[key]["ours_p50"] - 1.0) * 100.0
-        flag = "  <-- REGRESSION" if delta > threshold_pct else ""
-        print(f"{key}: {saved[key]['ours_p50']:.1f} -> {r['ours_p50']:.1f} µs ({delta:+.1f}%){flag}")
-        if delta > threshold_pct:
-            regressed.append(key)
-    return regressed
-
-
-if __name__ == "__main__":
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--gpu", choices=list(PEAK_BW_TBPS), default="A100")
-    ap.add_argument("--compiled-baseline", action="store_true",
-                    help="use torch.compile(F.rms_norm) instead of eager as baseline")
-    ap.add_argument("--save", type=str, help="write results to this JSON")
-    ap.add_argument("--compare", type=str, help="compare against a saved JSON")
-    ap.add_argument("--threshold", type=float, default=3.0,
-                    help="regression threshold in percent")
-    args = ap.parse_args()
-
-    torch.manual_seed(0)
-    shapes = [(r, d) for r in (1, 16, 256, 4096, 8192) for d in (2048, 4096, 5125, 8192)]
-    results = run(shapes, PEAK_BW_TBPS[args.gpu], args.compiled_baseline)
-    print_table(results, "compiled" if args.compiled_baseline else "eager")
-
-    if args.save:
-        with open(args.save, "w") as f:
-            json.dump(results, f, indent=2)
-    if args.compare:
-        bad = compare_with_saved(results, args.compare, args.threshold)
-        if bad:
-            sys.exit(1)
-```
-
-用法：`python bench_rmsnorm.py --save baseline.json` 记录当前版本；改 kernel 之后 `python bench_rmsnorm.py --compare baseline.json`，任何 shape 变慢超过 3% 就以非零退出码结束，可以直接接进 CI。表格里 `BW%` 这一列对 8192×4096 应该落在 75–90%；对 1×4096（decode 单行，只有 16 KiB 数据、一个 block）会只有百分之几——那不是 kernel 的问题，是 launch 开销（约 3–5 µs）主导了 16 KiB 数据 8 ns 的理论时间，正是 decode 需要 CUDA graph 与算子融合的原因。
-
-`torch.utils.benchmark.Timer` 是 `do_bench` 之外的另一个选择：
-
-```python title="torch.utils.benchmark.Timer 的用法"
-from torch.utils.benchmark import Timer
-m = Timer(stmt="torch.ops.my_ops.rms_norm(x, w, 1e-6)",
-          globals={"x": x, "w": w}).blocked_autorange(min_run_time=1.0)
-print(m.median * 1e6, "us; iqr", m.iqr * 1e6)
-```
-
-它不做 L2 flush，适合测"热"路径；`Compare` 类可以把多个 `Measurement` 排成表。
-
-## 八、多架构
+改好的 kernel 要在用户的各代 GPU 上都能加载，选择发生在两级：编译期选代码路径，运行期选入口。
 
 ### 1. 编译期：`__CUDA_ARCH__` 与 fatbin
 
@@ -975,7 +650,7 @@ flowchart TB
 1. **Hopper-only 路径必须有 fallback**——要么回到 sm_80 实现，要么明确报错并在 Python 侧提前选择别的后端，不能让用户在 A100 上看到一个 `no kernel image is available` 的运行时错误。
 2. **运行时分派的粒度放在 host 函数一级**，不要在 kernel 内部用 `if (cc >= 90)` 分支——kernel 内部用 `__CUDA_ARCH__` 在编译期决定，两个 SASS 各自最优。
 
-## 九、接入 PyTorch：TORCH_LIBRARY、fake kernel 与 opcheck
+## 七、接入 PyTorch：TORCH_LIBRARY、fake kernel 与 opcheck
 
 ### 1. 为什么要注册成算子
 
@@ -1199,9 +874,331 @@ if __name__ == "__main__":
 - `test_faketensor`：fake kernel 是否存在、其输出的 metadata 是否与真实运行一致；
 - `test_aot_dispatch_dynamic`：在 `torch.compile` 的 AOTAutograd（ahead-of-time Autograd，编译前提前把前向、反向图都生成出来） 路径下（含 functionalization、动态 shape）算子的输出是否与 eager 相同。
 
-docstring 建议"用一组有代表性的输入多次调用 opcheck"——不同 shape、不同 stride、每个支持的设备。这就是[第六章测试文件](#4-完整的-pytest-测试文件)里 `test_rms_norm_opcheck` 参数化 layout 的原因。
+docstring 建议"用一组有代表性的输入多次调用 opcheck"——不同 shape、不同 stride、每个支持的设备。这就是[第八章测试文件](#3-完整的-pytest-测试文件)里 `test_rms_norm_opcheck` 参数化 layout 的原因。
 
 验证 `torch.compile` 不 graph break 有三种方法，示例里用了两种：`torch._dynamo.explain(f)(*args)` 返回 `graph_break_count` 与 `break_reasons`；`torch.compile(f, fullgraph=True)` 在有任何 break 时直接抛异常；第三种是环境变量 `TORCH_LOGS="graph_breaks"` 运行，日志里列出每个 break 的位置与原因。如果 fake kernel 没注册，Dynamo 会报 "missing fake kernel" 类的错误并 break——这是最常见的接入失败原因。
+
+## 八、正确性测试
+
+注册之后，测试与 benchmark 都通过 `torch.ops.my_ops.rms_norm` 这个入口调用 kernel。
+
+### 1. 参考实现与 tolerance
+
+kernel 的正确性只能相对某个参考实现来定义。参考实现的原则是**慢但显然正确**：用 PyTorch eager 的组合算子（`x.float().pow(2).mean(-1)` 这种），在 FP32 下算，最后再 cast 到目标 dtype。不要用另一个 kernel（比如 vLLM 的 CUDA 版）当参考，除非它已经被充分验证并且你要测的是"与它行为一致"。
+
+tolerance 按 dtype 定：
+
+| dtype | rtol | atol | 依据 |
+|---|---|---|---|
+| FP32 | 1e-5 量级 | 1e-6 至 1e-5 | FP32 尾数 24 位，累加顺序不同带来 1e-6 级差异 |
+| BF16 | 1.6e-2 | 1e-5（默认） | BF16 尾数 8 位，1 ulp = 2^-8 ≈ 3.9e-3，容 4 ulp |
+| FP16 | 1e-3 | 1e-5 | 尾数 11 位 |
+| FP8 / INT4 | 与量化后的参考比 | 与量化后的参考比 | 比"反量化后的 FP32 参考"，而不是原始 FP32 |
+
+Table: 按 dtype 定的 tolerance
+
+`torch.testing.assert_close` 的 BF16 默认值就是 rtol=1.6e-2、atol=1e-5。归约类 kernel（norm、softmax、attention）通常要把 atol 调大到 1e-2 左右——归一化后的输出量级在 1 附近，1e-5 的 atol 在 rtol 面前几乎不起作用，但对接近 0 的输出元素（相对误差无意义）需要绝对容差兜底。vLLM 的 `test_layernorm.py` 对 RMSNorm 用 `atol=1e-2, rtol=1e-2` 并注释了原因："LayerNorm operators typically have larger numerical errors than other operators because they involve reductions"。量化 kernel 的对照对象是"量化过程本身的参考实现"：把权重按同样的 scale 反量化成 FP32 再做 GEMM，与 kernel 输出比；不要与原始 FP32 权重的结果比，那个差异是量化误差而不是 kernel 错误。
+
+tolerance 调大之前要问一句：是 kernel 累加顺序不同带来的合理误差，还是有 bug？合理误差在所有元素上是随机分布的、量级与 ulp 相当；bug 通常集中在某些行（边界行）、某些列（最后一个不完整的 tile）或者是系统性的（全部偏小一个因子）。`(y - ref).abs().max()` 的位置比大小更有信息量。
+
+### 2. 边界 shape、非连续输入与其他维度
+
+一个 kernel 最容易错的地方是它"没想到会有"的输入。测试矩阵至少覆盖：
+
+- **0 元素**：`rows = 0`。grid 为 0 的 launch 是非法的（`cudaErrorInvalidConfiguration`），host 侧必须提前返回；
+- **1 行、1 列**：归约 kernel 的 warp 归约在只有一个元素时是否正确；
+- **非 8/16 对齐的宽度**：769、5125 这种奇数宽度会打穿所有向量化路径——每线程 16 字节加载要求 $$d$$ 是 8 的倍数且指针 16 字节对齐，不满足时必须走标量 fallback 或者报错，不能读越界；
+- **非 2 的幂**：树形归约、`blockDim` 假设为 2 的幂的代码在 $$d = 1000$$ 时出错；
+- **超过 INT32 的元素总数**：$$2^{31}$$ 个元素以上，用 `int` 算偏移会溢出。BF16 下 $$2^{31}$$ 个元素是 4 GiB，测试需要大显存，通常用 `pytest.mark.skipif` 按可用显存跳过，但必须有；
+- **所有支持的 dtype**：FP32、FP16、BF16 各自参数化，不支持的 dtype 要明确报错而不是静默算错；
+- **非连续输入**：`x.t()`（stride 反转）、`x[:, :d]`（行 stride 大于 d 的切片）、`x[::2]`（行方向有间隔）。kernel 要么正确处理 stride，要么在 host 侧 `.contiguous()`（多一次拷贝，但正确），要么明确拒绝——三者都可以，静默算错不可以；
+- **固定随机种子**：`torch.manual_seed(seed)`，否则失败无法复现；
+- **多 GPU 架构**：同一份测试在 A100（sm_80）与 H100（sm_90）上都要跑，Hopper-only 路径要有 sm_80 上的 fallback 测试；
+- **原地修改的语义**：如果 kernel 原地写 `residual`，测试要先跑参考实现再跑 kernel（[第十章](#3-vllm-testskernels-的组织)里 vLLM 的测试专门注释了这一点），并检查被修改的 tensor 也与参考一致。
+
+### 3. 完整的 pytest 测试文件
+
+下面是给本文 RMSNorm 算子（[第七章](#2-c-侧torch_library--torch_library_impl)注册为 `torch.ops.my_ops.rms_norm`）的完整测试文件。它 import 的 `my_ops.py` 就是[第七章](#3-python-侧编译加载fake-kernelopcheck)给出的编译加载与 fake 注册：
+
+```python title="test_rms_norm.py：完整的 pytest 测试文件"
+# test_rms_norm.py
+import pytest
+import torch
+
+import my_ops  # noqa: F401  编译加载 my_ops.cu 并注册 fake kernel
+
+ROWS = [1, 7, 83, 4096]
+DIMS = [8, 768, 769, 4096, 5125]
+LAYOUTS = ["contiguous", "sliced", "transposed", "row_strided"]
+SEEDS = [0]
+BF16 = torch.bfloat16
+
+
+def ref_rms_norm(x: torch.Tensor, w: torch.Tensor, eps: float) -> torch.Tensor:
+    """FP32 参考实现：慢但显然正确，最后再 cast 回输入 dtype。"""
+    xf = x.float()
+    var = xf.pow(2).mean(dim=-1, keepdim=True)
+    return (xf * torch.rsqrt(var + eps) * w.float()).to(x.dtype)
+
+
+def make_input(rows: int, d: int, layout: str) -> torch.Tensor:
+    if layout == "contiguous":
+        x = torch.randn(rows, d, dtype=BF16, device="cuda")
+    elif layout == "sliced":                      # 行 stride = 2d，列 stride = 1
+        x = torch.randn(rows, 2 * d, dtype=BF16, device="cuda")[:, :d]
+    elif layout == "transposed":                  # 列 stride = rows，行 stride = 1
+        x = torch.randn(d, rows, dtype=BF16, device="cuda").t()
+    elif layout == "row_strided":                 # 隔行取
+        x = torch.randn(2 * rows, d, dtype=BF16, device="cuda")[::2]
+    else:
+        raise ValueError(layout)
+    assert x.shape == (rows, d)
+    if layout != "contiguous" and rows > 1 and d > 1:
+        assert not x.is_contiguous()
+    return x
+
+
+@pytest.mark.parametrize("rows", ROWS)
+@pytest.mark.parametrize("d", DIMS)
+@pytest.mark.parametrize("layout", LAYOUTS)
+@pytest.mark.parametrize("seed", SEEDS)
+@torch.inference_mode()
+def test_rms_norm_matches_reference(rows, d, layout, seed):
+    torch.manual_seed(seed)
+    x = make_input(rows, d, layout)
+    w = torch.randn(d, dtype=BF16, device="cuda") * 0.1 + 1.0
+    eps = 1e-6
+
+    ref = ref_rms_norm(x, w, eps)
+    out = torch.ops.my_ops.rms_norm(x, w, eps)
+
+    assert out.shape == ref.shape and out.dtype == BF16 and out.is_contiguous()
+    # 归约类 kernel：atol 从默认 1e-5 调大到 1e-2，rtol 保持 BF16 默认 1.6e-2
+    torch.testing.assert_close(out, ref, rtol=1.6e-2, atol=1e-2)
+
+
+@pytest.mark.parametrize("rows", [0, 3])
+@torch.inference_mode()
+def test_rms_norm_zero_rows_or_zero_dim(rows):
+    d = 64 if rows == 0 else 0
+    x = torch.empty(rows, d, dtype=BF16, device="cuda")
+    w = torch.ones(d, dtype=BF16, device="cuda")
+    out = torch.ops.my_ops.rms_norm(x, w, 1e-6)
+    assert out.shape == (rows, d)
+
+
+def test_rms_norm_rejects_wrong_dtype():
+    x = torch.randn(4, 64, dtype=torch.float32, device="cuda")
+    w = torch.ones(64, dtype=torch.float32, device="cuda")
+    with pytest.raises(RuntimeError):
+        torch.ops.my_ops.rms_norm(x, w, 1e-6)
+
+
+@pytest.mark.skipif(
+    torch.cuda.get_device_properties(0).total_memory < 16 * 2**30,
+    reason="needs >= 16 GiB to exercise > INT32 element counts",
+)
+@torch.inference_mode()
+def test_rms_norm_more_than_int32_elements():
+    rows, d = 2**20 + 1, 2048            # 2.1e9 元素，每个 tensor 约 4.3 GB
+    x = torch.randn(rows, d, dtype=BF16, device="cuda")
+    w = torch.ones(d, dtype=BF16, device="cuda")
+    out = torch.ops.my_ops.rms_norm(x, w, 1e-6)
+    # 只抽查最后几行，避免再物化一份 FP32 参考
+    ref_tail = ref_rms_norm(x[-4:], w, 1e-6)
+    torch.testing.assert_close(out[-4:], ref_tail, rtol=1.6e-2, atol=1e-2)
+    del x, out
+    torch.cuda.empty_cache()
+
+
+@pytest.mark.parametrize("rows,d", [(7, 769), (83, 4096)])
+@pytest.mark.parametrize("layout", ["contiguous", "sliced"])
+def test_rms_norm_opcheck(rows, d, layout):
+    torch.manual_seed(0)
+    x = make_input(rows, d, layout)
+    w = torch.ones(d, dtype=BF16, device="cuda")
+    # 检查 schema、autograd 注册、fake kernel 与 torch.compile 下的一致性
+    torch.library.opcheck(torch.ops.my_ops.rms_norm, (x, w, 1e-6))
+```
+
+`make_input` 的四种布局在 storage 里长这样（以 `rows=2, d=4` 为例），它决定了第七章 host 包装里走哪条路：
+
+![make_input 四种布局在 storage 里的样子](/img/in-post/kernel-profiling-testing-and-contribution-storage-layouts.svg)
+
+运行 `pytest -v test_rms_norm.py`。参数化后第一个测试有 $$4 \times 5 \times 4 = 80$$ 个用例，每个几毫秒；加上边界、dtype 拒绝、大元素数与 opcheck，一分钟以内。这份文件覆盖了[「边界 shape、非连续输入与其他维度」一节](#2-边界-shape非连续输入与其他维度)清单里除"多架构"之外的所有项——多架构靠在不同机器上跑同一份文件。
+
+## 九、benchmark 方法
+
+### 1. 测什么、怎么测
+
+benchmark 的目标是给出一个**可复现、可比较**的数字。四个来源的噪声必须处理：
+
+**warmup**：第一次调用包含 JIT 编译（Triton、`torch.compile`）、cuBLAS 句柄创建、CUDA context 初始化、分配器冷启动。至少跑 10–25 次再开始计时。
+
+> [!NOTE] Java 经验参照：JMH 的 warmup 与死代码消除
+> 用 JMH 测过 Java 方法的人对这一条不陌生：JMH 把迭代分成 `@Warmup` 和 `@Measurement` 两组，只统计后者，因为前几轮里混着 JIT 编译。GPU 上的 warmup 是同一回事——第一次调用里的 Triton / `torch.compile` 编译、cuBLAS 句柄创建都不该进数字。对不上的有两处：JMH 还要防死代码消除（结果没人用，编译器把计算整个删掉，所以 benchmark 方法要返回结果），这里没有这个问题，kernel 的输出写进显存，launch 不会被编译器删掉；反过来，下面的 L2 flush 在 JMH 里没有对应物，是 GPU benchmark 额外要处理的一层。
+
+**L2 flush**：A100 的 L2 是 40 MB，H100 是 50 MB。一个 128 MiB 的 RMSNorm 输入不会被 L2 装下，但一个 decode 阶段 16 MiB 的权重可以——连续测 100 次，后 99 次都从 L2 读，测出的"带宽"会超过 HBM 峰值。[《CUDA 编程模型与第一个 kernel》的「L2 flush 为什么必要」一节](/cuda-programming-model-and-first-kernel.html#2-l2-flush-为什么必要)里的脚手架 `bench(fn, warmup=10, iters=100, flush_l2=True)` 在两次计时之间对一个 128 MB 缓冲区做 `cudaMemsetAsync` 把 L2 冲掉。Python 侧 `triton.testing.do_bench` 默认做同样的事（它在每次调用前写一个 256 MB 的缓冲区）。测"热 L2"还是"冷 L2"取决于生产环境里这个 kernel 前面跑的是什么，但**要说明测的是哪种**。
+
+**计时方式**：用 `torch.cuda.Event(enable_timing=True)` 在 GPU 时间线上打点，而不是 host 侧 `time.perf_counter()` 加 `synchronize()`——后者把 launch 开销与同步延迟算进去，对几微秒的 kernel 误差是 100% 量级。vLLM 的 `benchmarks/kernels/benchmark_layernorm.py` 用的是 host 计时加 `synchronize`，配合 `--profile` 开关用 `cudaProfilerStart/Stop` 框定采集范围；它把多次迭代取平均，对几十微秒以上的 kernel 是够的，但对本文的目的要用更细的工具。
+
+一次计时迭代里，哪些动作在两个 event 之间、哪些在外面，决定了数字测的是什么：
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：一次 benchmark 里哪些动作被计时：warmup 与 L2 flush 都在 start event 之外，只有被测 kernel 落在两个 event 之间
+flowchart TB
+    warm["<b>warmup（跑完不计时）</b><br/>• JIT 编译<br/>• cuBLAS 句柄<br/>• 分配器冷启动"]
+    subgraph iter["每次计时迭代，重复 N 次"]
+        direction TB
+        flush["<b>L2 flush</b><br/>• 写一块大于 L2 的缓冲区<br/>• 排在 start event 之前，不计时"]
+        start["start event"]
+        kern["<b>被测 kernel</b>"]
+        stop["end event"]
+        flush --> start --> kern --> stop
+    end
+    stat["<b>统计</b><br/>N 个 end − start 取中位数，必要时加 p90"]
+    warm --> flush
+    stop --> stat
+```
+
+`triton.testing.do_bench` 与[《CUDA 编程模型与第一个 kernel》](/cuda-programming-model-and-first-kernel.html)的 `bench` 都按这个顺序排：flush 在 start event 之前，所以它的时间不进数字。
+
+**统计量**：报告**中位数**（p50），必要时加 p90；不要报平均值——GPU 的时钟调整、其他进程的干扰会产生长尾，平均值被它们拉偏，中位数不会。`triton.testing.do_bench(fn, warmup=25, rep=100, return_mode="median")` 直接给中位数；`quantiles=[0.5, 0.9]` 返回 p50 与 p90。`torch.utils.benchmark.Timer(stmt, globals).blocked_autorange(min_run_time=1.0)` 是 PyTorch 自带的版本，返回 `Measurement` 对象，`.median` 是中位数、`.iqr` 是四分位距，它会自动调整每块的迭代数使总时间达到 `min_run_time`。
+
+**时钟**：GPU 在轻载时会降频、重载时 boost，同一 kernel 在不同时刻测出的时间可以差 10–20%。有 root 权限时用 `nvidia-smi -lgc <MHz>` 把 SM 时钟锁在一个固定值（比如基频），测完 `nvidia-smi -rgc` 解锁；没有权限时至少保证每次比较在同一台机器、同一时段、相同的 warmup 之后进行。
+
+### 2. 与 baseline 比、回归阈值与 sweep
+
+**baseline** 有两种：一是"原来的实现"（PyTorch eager、`torch.compile` 生成的 kernel、或者 vLLM 现有的 CUDA kernel），用来证明新 kernel 有收益；二是"上一个版本的自己"，用来防止回归。前者放在 PR 描述里，后者放进 CI。
+
+回归阈值一般取 **3–5%**：低于这个值分不清是回归还是噪声。单次运行的中位数本身也有 1–2% 的抖动，所以一个可靠的回归判定要**多次运行取中位数的中位数**，或者要求连续两次运行都超过阈值。CI 里的性能测试通常只对少数关键 shape 做，并把阈值放宽到 5–10%，因为 CI 机器的噪声更大。
+
+**shape sweep**：一个 kernel 在一个 shape 上快不说明什么。至少扫三个维度：行数（1、16、256、4096、8192——覆盖 decode 与 prefill）、宽度（模型常见的 $$d$$：2048、4096、5120、8192，加一个非对齐的）、dtype。结果做成一张表，每行给出时间、带宽利用率（memory-bound kernel）或 TFLOPS（compute-bound kernel）、与 baseline 的倍数。带宽利用率那一列尤其重要——它把"快多少倍"换成了"离硬件极限还有多远"，前者会随 baseline 好坏变化，后者不会。
+
+### 3. 完整的 benchmark 脚本
+
+```python title="bench_rmsnorm.py：完整的 benchmark 脚本"
+# bench_rmsnorm.py
+import argparse
+import json
+import sys
+
+import torch
+import torch.nn.functional as F
+import triton.testing
+
+import my_ops  # noqa: F401
+
+BF16 = torch.bfloat16
+PEAK_BW_TBPS = {"A100": 2.0, "H100": 3.35}   # 标称值
+
+
+def theoretical_bytes(rows: int, d: int) -> int:
+    # 读 x、读 w、写 y；w 只有 d 个元素，几乎可忽略
+    return rows * d * 2 * 2 + d * 2
+
+
+def bench_one(fn, warmup=25, rep=100):
+    # do_bench 自带 L2 flush（每次调用前写 256 MB 缓冲区），返回毫秒
+    p50, p90 = triton.testing.do_bench(fn, warmup=warmup, rep=rep, quantiles=[0.5, 0.9])
+    return p50 * 1e3, p90 * 1e3   # 转成微秒
+
+
+def run(shapes, peak_tbps, compiled_baseline):
+    rows_list = []
+    for rows, d in shapes:
+        x = torch.randn(rows, d, dtype=BF16, device="cuda")
+        w = torch.randn(d, dtype=BF16, device="cuda") * 0.1 + 1.0
+        eps = 1e-6
+
+        def eager():
+            return F.rms_norm(x, (d,), w, eps)
+
+        def ours():
+            return torch.ops.my_ops.rms_norm(x, w, eps)
+
+        baseline = eager
+        if compiled_baseline:
+            baseline = torch.compile(eager, fullgraph=True)
+            baseline()   # 触发编译，不计入计时
+
+        b50, b90 = bench_one(baseline)
+        o50, o90 = bench_one(ours)
+        nbytes = theoretical_bytes(rows, d)
+        lower_bound_us = nbytes / (peak_tbps * 1e12) * 1e6
+        util = lower_bound_us / o50 * 100.0
+        rows_list.append(dict(rows=rows, d=d, base_p50=b50, base_p90=b90,
+                              ours_p50=o50, ours_p90=o90, speedup=b50 / o50,
+                              lower_us=lower_bound_us, bw_util=util))
+    return rows_list
+
+
+def print_table(results, baseline_name):
+    hdr = (f"{'rows':>6} {'d':>6} | {baseline_name + ' p50':>12} {'p90':>8} | "
+           f"{'ours p50':>9} {'p90':>8} | {'x':>5} | {'bound':>8} {'BW%':>6}")
+    print(hdr)
+    print("-" * len(hdr))
+    for r in results:
+        print(f"{r['rows']:>6} {r['d']:>6} | {r['base_p50']:>12.1f} {r['base_p90']:>8.1f} | "
+              f"{r['ours_p50']:>9.1f} {r['ours_p90']:>8.1f} | {r['speedup']:>5.2f} | "
+              f"{r['lower_us']:>8.1f} {r['bw_util']:>5.1f}%")
+    print("(times in µs; bound = bytes / peak HBM bandwidth; BW% = bound / ours_p50)")
+
+
+def compare_with_saved(results, path, threshold_pct):
+    with open(path) as f:
+        saved = {(r["rows"], r["d"]): r for r in json.load(f)}
+    regressed = []
+    for r in results:
+        key = (r["rows"], r["d"])
+        if key not in saved:
+            continue
+        delta = (r["ours_p50"] / saved[key]["ours_p50"] - 1.0) * 100.0
+        flag = "  <-- REGRESSION" if delta > threshold_pct else ""
+        print(f"{key}: {saved[key]['ours_p50']:.1f} -> {r['ours_p50']:.1f} µs ({delta:+.1f}%){flag}")
+        if delta > threshold_pct:
+            regressed.append(key)
+    return regressed
+
+
+if __name__ == "__main__":
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--gpu", choices=list(PEAK_BW_TBPS), default="A100")
+    ap.add_argument("--compiled-baseline", action="store_true",
+                    help="use torch.compile(F.rms_norm) instead of eager as baseline")
+    ap.add_argument("--save", type=str, help="write results to this JSON")
+    ap.add_argument("--compare", type=str, help="compare against a saved JSON")
+    ap.add_argument("--threshold", type=float, default=3.0,
+                    help="regression threshold in percent")
+    args = ap.parse_args()
+
+    torch.manual_seed(0)
+    shapes = [(r, d) for r in (1, 16, 256, 4096, 8192) for d in (2048, 4096, 5125, 8192)]
+    results = run(shapes, PEAK_BW_TBPS[args.gpu], args.compiled_baseline)
+    print_table(results, "compiled" if args.compiled_baseline else "eager")
+
+    if args.save:
+        with open(args.save, "w") as f:
+            json.dump(results, f, indent=2)
+    if args.compare:
+        bad = compare_with_saved(results, args.compare, args.threshold)
+        if bad:
+            sys.exit(1)
+```
+
+用法：`python bench_rmsnorm.py --save baseline.json` 记录当前版本；改 kernel 之后 `python bench_rmsnorm.py --compare baseline.json`，任何 shape 变慢超过 3% 就以非零退出码结束，可以直接接进 CI。表格里 `BW%` 这一列对 8192×4096 应该落在 75–90%；对 1×4096（decode 单行，只有 16 KiB 数据、一个 block）会只有百分之几——那不是 kernel 的问题，是 launch 开销（约 3–5 µs）主导了 16 KiB 数据 8 ns 的理论时间，正是 decode 需要 CUDA graph 与算子融合的原因。
+
+`torch.utils.benchmark.Timer` 是 `do_bench` 之外的另一个选择：
+
+```python title="torch.utils.benchmark.Timer 的用法"
+from torch.utils.benchmark import Timer
+m = Timer(stmt="torch.ops.my_ops.rms_norm(x, w, 1e-6)",
+          globals={"x": x, "w": w}).blocked_autorange(min_run_time=1.0)
+print(m.median * 1e6, "us; iqr", m.iqr * 1e6)
+```
+
+它不做 L2 flush，适合测"热"路径；`Compare` 类可以把多个 `Measurement` 排成表。
 
 ## 十、接入 vLLM
 
@@ -1242,7 +1239,7 @@ TORCH_LIBRARY_EXPAND(TORCH_EXTENSION_NAME, ops) {
 REGISTER_EXTENSION(TORCH_EXTENSION_NAME)
 ```
 
-与[第九章](#2-c-侧torch_library--torch_library_impl)的两段式（`TORCH_LIBRARY` + `TORCH_LIBRARY_IMPL`）相比，这里 `ops.def` 与 `ops.impl(name, torch::kCUDA, &fn)` 写在同一个块里，效果相同。注意 vLLM 的算子几乎都是 **out 参数风格**：输出 tensor 由 Python 侧分配好传进来（`Tensor! result`），算子返回 `()`。这样做的好处是 Python 侧控制内存（可以复用 buffer、配合 CUDA graph 固定地址），且返回 `()` 的算子不需要 fake kernel——输出的 metadata 就是传入 tensor 的 metadata，`torch.compile` 自然能追踪。只有返回新 tensor 的算子（如 `awq_gemm`、`gptq_gemm`）才需要 `register_fake`。文件末尾的 `REGISTER_EXTENSION` 生成 `PyInit__C`，让 `.so` 能被 `import` 语句加载。
+与[第七章](#2-c-侧torch_library--torch_library_impl)的两段式（`TORCH_LIBRARY` + `TORCH_LIBRARY_IMPL`）相比，这里 `ops.def` 与 `ops.impl(name, torch::kCUDA, &fn)` 写在同一个块里，效果相同。注意 vLLM 的算子几乎都是 **out 参数风格**：输出 tensor 由 Python 侧分配好传进来（`Tensor! result`），算子返回 `()`。这样做的好处是 Python 侧控制内存（可以复用 buffer、配合 CUDA graph 固定地址），且返回 `()` 的算子不需要 fake kernel——输出的 metadata 就是传入 tensor 的 metadata，`torch.compile` 自然能追踪。只有返回新 tensor 的算子（如 `awq_gemm`、`gptq_gemm`）才需要 `register_fake`。文件末尾的 `REGISTER_EXTENSION` 生成 `PyInit__C`，让 `.so` 能被 `import` 语句加载。
 
 `vllm/_custom_ops.py` 是 Python 侧包装层。每个算子一个薄函数，加上必要的 fake 注册：
 
@@ -1317,6 +1314,63 @@ flowchart TB
 ```
 
 接入一个新 kernel 的完整路径是：`csrc/xxx.cu` 实现 → `csrc/ops.h` 声明 → `torch_bindings.cpp` 注册 → `CMakeLists.txt` 加源文件与架构 → `_custom_ops.py` 包装（返回新 tensor 的加 fake）→ 对应层或方法类里加选择分支 → `tests/kernels/` 加测试 → `benchmarks/kernels/` 加 benchmark。
+
+### 3. vLLM tests/kernels 的组织
+
+vLLM 的 kernel 测试在 `tests/kernels/` 下按功能分目录（`core/`、`attention/`、`quantization/`、`moe/`、`mamba/` 等），每个 `.cu` 文件对应一到几个 `test_*.py`。看 `test_layernorm.py`（v0.20.0）的参数化风格：
+
+```python title="vLLM test_layernorm.py 的参数化风格"
+# vllm v0.20.0: tests/kernels/core/test_layernorm.py（节选）
+DTYPES = [torch.half, torch.bfloat16, torch.float]
+NUM_TOKENS = [7, 83, 4096]  # Arbitrary values for testing
+HIDDEN_SIZES = [8, 768, 769, 5120, 5125, 8192]  # Arbitrary values for testing
+ADD_RESIDUAL = [False, True] if not on_mi250 else [True]
+SEEDS = [0]
+CUDA_DEVICES = [
+    f"cuda:{i}" for i in range(1 if torch.accelerator.device_count() == 1 else 2)
+]
+
+
+@pytest.mark.parametrize("num_tokens", NUM_TOKENS)
+@pytest.mark.parametrize("hidden_size", HIDDEN_SIZES)
+@pytest.mark.parametrize("add_residual", ADD_RESIDUAL)
+@pytest.mark.parametrize("dtype", DTYPES)
+@pytest.mark.parametrize("seed", SEEDS)
+@pytest.mark.parametrize("device", CUDA_DEVICES)
+@pytest.mark.parametrize("strided_input", [False, True])
+@torch.inference_mode()
+def test_rms_norm(default_vllm_config, num_tokens, hidden_size, add_residual,
+                  dtype, seed, device, strided_input) -> None:
+    set_random_seed(seed)
+    torch.set_default_device(device)
+    layer = RMSNorm(hidden_size).to(dtype=dtype)
+    layer.weight.data.normal_(mean=1.0, std=0.1)
+    scale = 1 / (2 * hidden_size)
+    last_dim = 2 * hidden_size if strided_input else hidden_size
+    x = torch.randn(num_tokens, last_dim, dtype=dtype)
+    x = x[..., :hidden_size]
+    assert x.is_contiguous() != strided_input
+    x *= scale
+    residual = torch.randn_like(x) * scale if add_residual else None
+
+    # NOTE(woosuk): The reference implementation should be executed first
+    # because the custom kernel is in-place.
+    ref_out = layer.forward_native(x, residual)
+    out = layer(x, residual)
+    ...
+        torch.testing.assert_close(out, ref_out, atol=1e-2, rtol=1e-2)
+    ...
+        opcheck(
+            torch.ops._C.rms_norm, (out, x, layer.weight.data, layer.variance_epsilon)
+        )
+```
+
+这份测试里有四处值得照抄：
+
+- 宽度列表刻意混入 769 与 5125 这种非对齐值；
+- `strided_input` 用切片制造非连续输入并断言它确实非连续；
+- `forward_native` 是 PyTorch 组合算子的参考实现；
+- 最后一行的 `opcheck` 是 `tests/kernels/utils.py` 里对 `torch.library.opcheck` 的一层薄封装——把 `torch.allclose` patch 成支持 FP8 的版本，默认跑 `test_schema`、`test_autograd_registration`、`test_faketensor`、`test_aot_dispatch_dynamic` 四项。这四项各检查什么，见[第七章](#3-python-侧编译加载fake-kernelopcheck)。
 
 ## 十一、一个 kernel PR 的完整流程
 
@@ -1393,10 +1447,11 @@ vLLM 的 CI 跑在 Buildkite 上，`.buildkite/test_areas/kernels.yaml` 把 `tes
 - **nsys 看 kernel 之间，ncu 看 kernel 内部**；先确认瓶颈在 kernel 内部再打开 ncu；
 - **SOL 决定分类**：Memory 高是 memory-bound（只能减字节）、Compute 高是 compute-bound（查 Tensor pipe）、两者都低是 latency-bound（查 occupancy 与 stall）；stall 原因只在第三类里有诊断价值；
 - **occupancy 25% + long scoreboard 60%** 的判断顺序：SOL 是否已满 → occupancy 的限制因素（寄存器 / shared / grid）→ 不论如何加 ILP → 改完重测；
+- **多架构**靠 `__CUDA_ARCH__` 编译期分支、fatbin、运行时按 compute capability 分派与 Hopper-only 路径的 fallback；
+- **接入 PyTorch** 靠 `TORCH_LIBRARY` schema、`register_fake` 与 `opcheck`；
 - **正确性**靠 FP32 参考实现、按 dtype 的 tolerance、边界 shape 与非连续输入的参数化；
 - **benchmark** 靠 warmup、L2 flush、事件计时、中位数与分布、带宽利用率列、与 baseline 比的回归阈值；
-- **多架构**靠 `__CUDA_ARCH__` 编译期分支、fatbin、运行时按 compute capability 分派与 Hopper-only 路径的 fallback；
-- **接入 PyTorch** 靠 `TORCH_LIBRARY` schema、`register_fake` 与 `opcheck`；**接入 vLLM** 靠 `csrc/` → `ops.h` → `torch_bindings.cpp` → `CMakeLists.txt` → `_custom_ops.py` → 层/方法类里的选择逻辑；
+- **接入 vLLM** 靠 `csrc/` → `ops.h` → `torch_bindings.cpp` → `CMakeLists.txt` → `_custom_ops.py` → 层/方法类里的选择逻辑；
 - **PR** 靠先讨论、before/after 表、多 GPU、测试命令、精度评测、AI 辅助声明与 pre-commit。
 
 ncu 各 section 与指标的速查表：
@@ -1492,4 +1547,4 @@ kernel PR 清单：
 
    </details>
 
-[^q0]: 先别急着改，按顺序判断。**第一步看 SOL**（speed of light）：如果 Memory 或 Compute Throughput 已经接近 90%，25% 占用率与 60% 的 long scoreboard stall 是无害的表象——kernel 已经在屋顶上（GEMM 就常是低占用率 + 高 ILP），什么都不用改。两者都低才是 latency-bound，stall 原因才有诊断价值：long scoreboard = warp 在等全局 / local 访存返回（[第四章](#四nsight-compute看-kernel-内部)）。**第二步看占用率的限制因素**：ncu 的 Occupancy 节会告诉你是寄存器、shared memory 还是 grid 太小——各有对应的改法：`__launch_bounds__` / 减少活跃变量、缩小 tile 或用动态 shared、增大 grid 或 grid-stride（[第五章](#五从指标到优化方向)）。**第三步不论如何加 ILP**：占用率提不上去时，让每个线程同时有更多独立的访存在飞——`float4`、循环展开、拆依赖链、软件预取；memory-bound 的 kernel 靠「在飞字节数」而不是线程数压满带宽。**第四步改完重测**，与理论下界比，benchmark 用 warmup、L2 flush、event 计时、中位数（[第二章](#二先算理论剖析之前要有一个参照数)、[第七章](#七benchmark-方法)）。
+[^q0]: 先别急着改，按顺序判断。**第一步看 SOL**（speed of light）：如果 Memory 或 Compute Throughput 已经接近 90%，25% 占用率与 60% 的 long scoreboard stall 是无害的表象——kernel 已经在屋顶上（GEMM 就常是低占用率 + 高 ILP），什么都不用改。两者都低才是 latency-bound，stall 原因才有诊断价值：long scoreboard = warp 在等全局 / local 访存返回（[第四章](#四nsight-compute看-kernel-内部)）。**第二步看占用率的限制因素**：ncu 的 Occupancy 节会告诉你是寄存器、shared memory 还是 grid 太小——各有对应的改法：`__launch_bounds__` / 减少活跃变量、缩小 tile 或用动态 shared、增大 grid 或 grid-stride（[第五章](#五从指标到优化方向)）。**第三步不论如何加 ILP**：占用率提不上去时，让每个线程同时有更多独立的访存在飞——`float4`、循环展开、拆依赖链、软件预取；memory-bound 的 kernel 靠「在飞字节数」而不是线程数压满带宽。**第四步改完重测**，与理论下界比，benchmark 用 warmup、L2 flush、event 计时、中位数（[第二章](#二先算理论剖析之前要有一个参照数)、[第九章](#九benchmark-方法)）。

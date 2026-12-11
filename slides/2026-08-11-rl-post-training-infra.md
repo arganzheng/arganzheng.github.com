@@ -565,7 +565,7 @@ update_actor 贴着 80 GB；生成时空着三十多 GB——KV 池被 0.5 定�
 
 <aside class="notes" markdown="1">
 原文 /rl-post-training-configuration-observability-and-troubleshooting.html。
-结论原文：六步推导配置、**全步 MFU 瀑布**、RL 状态的 checkpoint、确定性、必采指标、故障表；凌晨两点 reward 平台的排查顺序是**数据 → 版本 → 异步 → 实现**。
+结论原文：开训前是六步推导配置、引擎对平台的要求、**全步 MFU 瀑布**、RL 状态的 checkpoint、确定性；开训后是必采指标（四样事后补不上）、故障表、十分钟排查；凌晨两点 reward 平台的排查顺序是**数据 → 版本 → 异步 → 实现**。
 </aside>
 
 <!-- v -->

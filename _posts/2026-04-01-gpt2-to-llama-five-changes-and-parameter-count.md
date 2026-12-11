@@ -492,7 +492,7 @@ Table: MoE 专家与 n-gram 查表在存储、每 token 读取与算量上的对
 
 Table: 两个 2026 年模型在路线图上的位置（配置摘自各自的 `config.json` 与技术报告）
 
-各列在哪一篇展开：attention 见[《Attention 变体与 KV cache》的「沿序列方向压缩」一章](/attention-variants-and-kv-cache.html#五沿序列方向压缩deepseek-v4-的-csa-与-hca)，FFN 见[《MoE 的路由、激活参数量与通信形态》的「DeepSeek-V3 之后的 MoE」一章](/moe-compute-and-communication.html#九deepseek-v3-之后的-moe)，4 位浮点见[《浮点格式、数值稳定性与混合精度》](/floating-point-formats-and-mixed-precision.html#4-从-fp8-到-4-位浮点e2m1mxfp4-与-nvfp4)。
+各列在哪一篇展开：attention 见[《Attention 变体与 KV cache》的「沿序列方向压缩」一章](/attention-variants-and-kv-cache.html#五沿序列方向压缩deepseek-v4-的-csa-与-hca)，FFN 见[《MoE 的路由、激活参数量与通信形态》的「DeepSeek-V3 之后的 MoE」一章](/moe-compute-and-communication.html#八deepseek-v3-之后的-moe)，4 位浮点见[《浮点格式、数值稳定性与混合精度》](/floating-point-formats-and-mixed-precision.html#4-从-fp8-到-4-位浮点e2m1mxfp4-与-nvfp4)。
 
 ## 四、参数量：从 config.json 到 8.03B
 

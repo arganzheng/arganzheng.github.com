@@ -332,7 +332,7 @@ flowchart TB
 | Kimi K3（2026-07） | 896 | 16 | 1.8% |
 
 <aside class="notes" markdown="1">
-原文 /moe-compute-and-communication.html 第九章。V4 前 3 层按 token 编号哈希选专家（V3 这 3 层是 dense FFN）。LatentMoE：隐状态先降到 ℓ 维，分发字节与专家权重都是原来的 ℓ/d。
+原文 /moe-compute-and-communication.html 第八章。V4 前 3 层按 token 编号哈希选专家（V3 这 3 层是 dense FFN）。LatentMoE：隐状态先降到 ℓ 维，分发字节与专家权重都是原来的 ℓ/d。
 </aside>
 
 <!-- v -->

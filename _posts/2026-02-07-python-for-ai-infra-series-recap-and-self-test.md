@@ -332,7 +332,7 @@ flowchart TB
 
 《并发、异步与任务协作》的 GIL 是根：多线程不能让纯 Python CPU 代码并行，多进程是常见绕开方式，释放 GIL 的原生扩展和 free-threaded 构建另论，代价是隔离——数据要 pickle 或走共享内存、上下文不传播、每个 worker 有独立解释器状态，数据是否复制取决于启动方式与共享协议。《内存管理与优化》解释了为什么"完整拷贝"比想象中更贵：Python 读一个对象也要改引用计数，`fork` 的 copy-on-write 因页面写入逐渐失去共享收益，DataLoader worker 的内存因此可能显著增长；`shared_memory` 是让 Tensor 跨进程只传句柄的机制。
 
-《项目工程化与生产交付》把这条线落到部署：`uvicorn --workers N` 的每个 worker 是独立进程、各有 GIL 与事件循环、各自加载一份模型进显存，所以 常见单模型部署以每 GPU 一个模型进程为起点，进程内用单事件循环 + continuous batching（[《并发、异步与任务协作》](/python-concurrency-asynchrony-and-task-collaboration.html)第五章的批处理）提吞吐，横向扩容靠多容器各绑一块 GPU。《单元测试、问题定位与调试实践》的 `faulthandler` 是这条线的诊断工具：事件循环被同步调用阻塞、某个线程卡在锁上，`dump_traceback_later` 能把每个线程的栈打出来。
+《项目工程化与生产交付》把这条线落到部署：`uvicorn --workers N` 的每个 worker 是独立进程、各有 GIL 与事件循环、各自加载一份模型进显存，所以 常见单模型部署以每 GPU 一个模型进程为起点，进程内用单事件循环 + continuous batching（[《并发、异步与任务协作》](/python-concurrency-asynchrony-and-task-collaboration.html)第六章的批处理）提吞吐，横向扩容靠多容器各绑一块 GPU。《单元测试、问题定位与调试实践》的 `faulthandler` 是这条线的诊断工具：事件循环被同步调用阻塞、某个线程卡在锁上，`dump_traceback_later` 能把每个线程的栈打出来。
 
 ### 4. 引用与生命周期
 

@@ -28,7 +28,7 @@ updated: 2026-12-11
 
 它们在 reward 曲线上长得一样。十分钟内区分它们，靠的不是这十分钟里的机智，是开训前采集了哪些信号。
 
-前九篇讲了一步怎么跑（[《一步 RL 的结构》](/rl-step-anatomy-rollout-reward-train.html)、[《样本通路》](/rl-sample-path-transferqueue-and-replay-buffer.html)、[《权重同步》](/weight-sync-from-training-shards-to-inference-shards.html)）、这一步的账（[《负载画像》](/rl-step-ledger-flops-bytes-seconds.html)）、把这一步放到卡上的三种形态（[《系统形态》](/rl-system-topologies-colocate-disaggregate-async.html)、[《共置》](/colocated-trainer-and-rollout-engine-memory-handoff.html)、[《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)）、多了环境的生成作业（[《Agentic rollout》](/agentic-rollout-multi-turn-tools-sandboxes-and-environment-services.html)）和代码（[《verl 源码导读》](/verl-source-walkthrough-from-a-grpo-config-to-every-worker.html)）。这一篇把它们变成两件可以照着做的事：**开训前**——给定模型、GPU 数、任务形态，按固定顺序推出系统形态、配比、两套并行配置、同步方式与异步参数，算出全步 MFU 的预期值并逐项拆解损失，为 RL 特有的状态设计 checkpoint，决定要不要为确定性付吞吐的代价，列出必须采集的指标；**开训后**——一张故障表，每一类只有 RL 系统才有的故障（跨引擎的 NCCL hang、同步中途的 OOM、sleep 之后的静默错误、训推差异导致的 reward 崩塌、沙箱泄漏、Ray 对象存储溢出）的信号与排查路径，以及回到开头那十分钟的决策树。末尾是引擎对平台的要求，和全系列的总结。
+前九篇讲了一步怎么跑（[《一步 RL 的结构》](/rl-step-anatomy-rollout-reward-train.html)、[《样本通路》](/rl-sample-path-transferqueue-and-replay-buffer.html)、[《权重同步》](/weight-sync-from-training-shards-to-inference-shards.html)）、这一步的账（[《负载画像》](/rl-step-ledger-flops-bytes-seconds.html)）、把这一步放到卡上的三种形态（[《系统形态》](/rl-system-topologies-colocate-disaggregate-async.html)、[《共置》](/colocated-trainer-and-rollout-engine-memory-handoff.html)、[《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)）、多了环境的生成作业（[《Agentic rollout》](/agentic-rollout-multi-turn-tools-sandboxes-and-environment-services.html)）和代码（[《verl 源码导读》](/verl-source-walkthrough-from-a-grpo-config-to-every-worker.html)）。这一篇把它们变成两件可以照着做的事：**开训前**——给定模型、GPU 数、任务形态，按固定顺序推出系统形态、配比、两套并行配置、同步方式与异步参数，算出全步 MFU 的预期值并逐项拆解损失，为 RL 特有的状态设计 checkpoint，决定要不要为确定性付吞吐的代价，列出必须采集的指标；**开训后**——一张故障表，每一类只有 RL 系统才有的故障（跨引擎的 NCCL hang、同步中途的 OOM、sleep 之后的静默错误、训推差异导致的 reward 崩塌、沙箱泄漏、Ray 对象存储溢出）的信号与排查路径，以及回到开头那十分钟的排查顺序。引擎对平台的要求接在配置推导之后：形态和配比定了，向平台要哪些资源也就定了。
 
 本篇的核心问题：
 
@@ -38,55 +38,54 @@ updated: 2026-12-11
 
 ## 一、总览
 
+本篇按开训的时间点分成两半。开训前（第二到六章）是能在纸上算完的事：先推出配置，再看这套配置要向平台要什么资源、全步 MFU 预期多少，然后为出事准备 checkpoint 和确定性。开训后（第七到九章）是靠信号的事：先定哪些数要采、哪些事后补不上，再把信号对到 RL 特有的故障，最后回到开头的告警，用这些信号在十分钟内分出四个原因。
+
 ```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 520}}}%%
-%% 图：reward 曲线变平台时先看的四个信号
+%%{init: {"flowchart": {"wrappingWidth": 460}}}%%
+%% 图：本篇主线：开训前推出配置、资源、MFU 预期、checkpoint 与确定性，开训后靠信号对到故障，再分诊开头的告警
 flowchart TB
-    A["凌晨两点：reward 曲线变平台，步时间没变，日志没报错"]
-    subgraph SIG["四个信号，最便宜的先看"]
+    subgraph PRE["开训前：在纸上算完（第二到六章）"]
         direction TB
-        S1["<b>① reward 按数据源 / 任务池分组的曲线</b><br/>• 某一个池整体掉到 0，其余正常 → 沙箱池 / 验证服务故障<br/>• 隔离该池、补沙箱，必要时回滚到 checkpoint"]
-        S2["<b>② 每个推理实例的 global_steps（版本号）</b><br/>• 有实例落后于应到达的同步版本 → 同步漏了<br/>• 对该实例强制全量同步，查 update_weights 超时日志"]
-        S3["<b>③ rollout_probs_diff_mean / max</b><br/>• 阶跃上升且与 ② 同时 → 先查版本<br/>• 与 ② 无关 → 查引擎 / 精度变化与参数是否漏传，开 TIS / MIS"]
-        S4["<b>④ trajectory_staleness、回答长度、update_weights 耗时</b><br/>• 长度涨、同步耗时涨、staleness 均值 > 阈值一半 → 样本变旧<br/>• 调 parameter_sync_step、换 wait、加 rollout 卡"]
-        S1 ~~~ S2 ~~~ S3 ~~~ S4
+        C2["<b>配置的推导顺序（第二章）</b><br/>• 六步：账 → 形态与配比 → 两套并行 → 同步 → 异步参数<br/>• 算例：32B / 128 卡、671B / 512 卡"]
+        C3["<b>引擎对平台的要求（第三章）</b><br/>• 两个 GPU 池、一个沙箱 CPU 池、跨池网络<br/>• 异质 gang scheduling、弹性与故障域"]
+        C4["<b>全步 MFU（第四章）</b><br/>• 分母是全部 GPU<br/>• 损失瀑布：decode、长尾、训练、切换"]
+        C5["<b>RL 状态的 checkpoint（第五章）</b><br/>• 训练状态之外：缓冲、在飞 prompt、版本、沙箱<br/>• 频率与代价、四种模式的恢复语义"]
+        C6["<b>确定性（第六章）</b><br/>• 随机性的七个来源<br/>• full_determinism：调试与回归测试的模式"]
+        C2 -->|"配置定了，向平台要资源"| C3
+        C3 -->|"资源到位，预期能跑多快"| C4
+        C4 -->|"跑得久，出事要能接上"| C5
+        C5 -->|"接得上，还要能复现"| C6
     end
-    A --> SIG
-    SIG --> D["这些指标要<b>提前</b>记：出事时才想加就晚了——第六章列全步 MFU 之外该看的每个数"]
+    subgraph POST["开训后：靠信号排障（第七到九章）"]
+        direction TB
+        C7["<b>可观测（第七章）</b><br/>• 必采指标，按前面各篇一篇一组<br/>• 四样数事后补不上，要存进样本"]
+        C8["<b>常见故障（第八章）</b><br/>• 十四类 RL 特有故障：信号、原因、排查<br/>• 同步换成异步后 reward 变缓的诊断表"]
+        C9["<b>reward 变平台的十分钟排查（第九章）</b><br/>• 四个信号，最便宜的先看<br/>• 决策树：按源 → 版本 → probs_diff → staleness"]
+        C7 -->|"信号对到故障"| C8
+        C8 -->|"告警时按代价排序分诊"| C9
+    end
+    C6 -->|"开训：先定要采哪些数"| C7
+    classDef pre fill:#e3f2fd,stroke:#1565c0;
+    classDef post fill:#fff3e0,stroke:#ef6c00;
+    class C2,C3,C4,C5,C6 pre;
+    class C7,C8,C9 post;
 ```
 
+**说明**：
 
-### 1. reward 变成平台：十分钟内怎么排查
+- **配置的推导顺序**：给定模型、卡数、任务形态，按六步推出形态、配比、训练侧与推理侧两套并行配置、同步后端和异步参数，每一步的输出是下一步的输入（[第二章](#二配置的推导顺序)）。
+- **引擎对平台的要求**：RL 任务申请的不是「N 张卡」，而是两个 GPU 池、一个沙箱 CPU 池、跨池网络和一组要同时起的服务（[第三章](#三引擎对平台的要求)）。
+- **全步 MFU**：分母是全部 GPU，理论上限本来就低，要看的是它与预期值的差、差在哪几项（[第四章](#四全步-mfu)）。
+- **RL 状态的 checkpoint**：训练状态之外还有缓冲里的样本、在飞的 prompt、各实例的版本和沙箱状态，verl 存训练状态与元数据、重发在飞（[第五章](#五rl-状态的-checkpoint)）。
+- **确定性**：样本由模型自己采，一步的差异被下一步放大；`full_determinism` 能让两次运行 bitwise 对齐，代价是吞吐和 v1 trainer（[第六章](#六确定性)）。
+- **可观测**：必采指标按前面各篇分组；其中样本的生成版本号、采样 logprob、staleness 分布、reward 数据源标签四样事后补不上（[第七章](#七可观测)）。
+- **常见故障**：只列 RL 系统特有的十四类故障，以及同步换成异步后 reward 变缓的诊断表（[第八章](#八常见故障)）。
+- **reward 变平台的十分钟排查**：开头的四个原因各有一个决定性信号，按 reward 按源、每实例版本、`rollout_probs_diff`、staleness 与长度的顺序看（[第九章](#九reward-变平台的十分钟排查)）。
 
-下表按"最便宜的先看"排序：
 
-| 看什么 | 两分钟内能确认的 | 若是，做什么 |
-|---|---|---|
-| ① reward 按数据源 / 任务池分组的曲线 | 某一个池整体掉到 0，其余正常 → 沙箱池 / 验证服务故障的嫌疑最大 | 隔离该池（数据过滤），补沙箱；必要时把已训的几步回滚到 checkpoint |
-| ② 每个推理实例的 `global_steps`（版本号） | 有实例落后于应到达的同步版本 → 同步漏了 | 对该实例强制全量同步；查 `update_weights` 超时日志 |
-| ③ `rollout_probs_diff_mean` / `rollout_probs_diff_max` | 阶跃上升，且与 ② 同时 → 先查版本<br/>与 ② 无关 → 查引擎 / 精度变化，也查参数是否漏传 | 前者同 ②；后者查最近的镜像 / 配置变更与同步校验，开 TIS / MIS |
-| ④ `trajectory_staleness` 的均值 / 最大（直方图自加）<br/>过期淘汰样本的 staleness 均值<br/>回答长度 p50 / p99<br/>`update_weights` 耗时 | 长度涨、同步耗时涨、整体 staleness 均值 > 阈值一半 → 样本变旧<br/>淘汰样本均值只统计 `drop` 策略下因过期而淘汰的样本，不能当整体均值 | 调 `parameter_sync_step`、换 `wait`、加 rollout 卡 |
+### 1. 配置与运维的分工
 
-Table: 那十分钟：四个原因、四个信号、四个动作
-
-③ 的完整指标名是 `training/rollout_probs_diff_mean` / `training/rollout_probs_diff_max`；④ 的 `trajectory_staleness` 在 `training/off_policy/` 下，过期淘汰样本均值是 `training/off_policy/evicted_samples_staleness/mean`。
-
-② 要和该实例应到达的同步版本比，不是直接和仍在更新的训练器比。版本号正常也不能证明参数完整：第七章④的静默错误还要靠同步校验或固定 prompt 对比排除。④ 的整体分布与淘汰样本指标也要分开看，`wait` 不会产生过期淘汰指标；口径见 verl v0.9.0 的 [`ReplayBuffer._evict_terminal_groups` 与 `ReplayBufferAsync._stale_terminal_keys`](https://github.com/volcengine/verl/blob/v0.9.0/verl/trainer/ppo/v1/replay_buffer.py)。
-
-四条都要在**开训前**接进面板：
-
-1. ① 需要 reward 带数据源标签、按源聚合；
-2. ② 需要每个实例暴露版本号；
-3. ③ 需要在同步形态下就开着 `rollout_probs_diff`（[《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)）；
-4. ④ 需要 staleness 与长度分布逐步记录。
-
-缺任何一条，那十分钟就变成一个小时。
-
-从同步换成异步之后 reward 变缓，有一张专门的诊断表，在[第七章「同步换成异步后 reward 变缓」](#3-同步换成异步后-reward-变缓)。
-
-### 2. 配置与运维的分工
-
-| 开训前（本篇二–五章） | 开训后（六–八章） |
+| 开训前（本篇二到六章） | 开训后（七到九章） |
 |---|---|
 | 按账推形态与配比 → 两套并行配置 → 同步方式 → 异步参数 | 指标面板：三段时间、rollout 分布、同步、off-policy、MoE、环境 |
 | 全步 MFU 的预期值与损失拆解 | 故障表：信号 → 原因 → 排查 |
@@ -96,45 +95,20 @@ Table: 那十分钟：四个原因、四个信号、四个动作
 
 Table: 配置（开训前）与运维（开训后）的分工
 
-### 3. 哪些数事后补不上
-
-上一节说「缺任何一条，那十分钟就变成一个小时」，但这句话对不同的指标并不同样成立。下表按**能不能事后补**把要看的数分成两类：
-
-| 要看的数 | 谁产生 | 在哪一侧 | 能不能事后补 | 不采的后果 |
-|---|---|---|---|---|
-| 三段时间（`timing_s/gen`、`old_log_prob`、`update_actor`） | driver 的计时器 | driver | 能，加上就有 | 全步 MFU 拆不出损失在哪一项 |
-| 全步 MFU | driver 按总 FLOP ÷（卡数 × 峰值 × 墙钟）算 | driver | 能 | 只能看绝对值，看不出与预期的差 |
-| **每条样本的生成版本号** | 推理 server 的 `global_steps`，随样本走 | 产生在推理 server，必须存进样本 | **不能**——那一刻没记就永远没有 | staleness 算不出来，四个原因的第一个直接变成不可观测 |
-| **采样时的逐 token logprob** | 推理引擎算 logits 时顺手得到 | 产生在推理 server，必须存进样本 | **不能** | `rollout_probs_diff` 无从计算，训推不一致无法判断（故障 ⑤） |
-| **staleness 分布** | trainer 的 `_compute_metrics`（均值 / 最大 / 最小），要样本的生成版本号在 | driver | **不能** | 异步的第一类原因看不见 |
-| **reward 的数据源标签** | 数据侧打上，奖励服务带回 | 产生在数据侧 | **不能**——标签要在数据进来时就打 | 某个沙箱池挂了看不出，只看到总 reward 变平（故障 ⑪） |
-| 每个实例当前的 `global_steps` | 推理 server 自己暴露 | 推理 server | 当前值能，历史趋势不能 | 版本漂移发现得晚（故障 ⑨） |
-| 三类淘汰计数 | `ReplayBuffer` 分别累加 | driver | 能 | 分不清有效 batch 变小是谁筛的（故障 ⑫） |
-| 活跃沙箱容器数与租约年龄 | 沙箱服务或平台 | CPU 集群 | 能 | 沙箱泄漏要等到集群耗尽才发现（故障 ⑥） |
-| 每实例 token/s 与 `response_length` 的 p50 / p99 | 推理 server | 推理 server | 能 | 长尾突增分不清是模型变了还是某台机器慢（故障 ⑬） |
-| `reserved` 与 `allocated` 显存 | 各 worker | 训练与推理 worker | 能 | 碎片累积型 OOM 事前没有预警（故障 ⑭） |
-
-Table: 要看的十一个数：谁产生、在哪一侧、能不能事后补、不采的后果
-
-**结论**：
-
-1. **只有四样东西事后补不上**：样本的生成版本号、采样时的 logprob、staleness 分布、reward 的数据源标签。它们的共同点是都只在产生的那一刻存在，而且都必须**存进数据结构**（样本里、数据集里），不是加一个计时器就能有的。
-2. **而这四样正好对应那十分钟里要区分的四个原因**。所以「开训前采集」这件事不是运维阶段的清单，是数据结构设计：样本结构里少一个字段，排障路径就少一条。
-3. **其余七行只要面板上有就行**，它们对应的是故障表里 ⑥ ⑨ ⑫ ⑬ ⑭ 那几类**单调变化型**故障——看趋势而不是看阈值，所以补上就能用，不需要重跑。
-
-### 4. 本文的章节安排
+### 2. 本文的章节安排
 
 | 章 | 内容 |
 |---|---|
 | 二 | 配置的推导顺序：一个 32B / 128 卡与一个 671B / 512 卡的算例 |
-| 三 | 全步 MFU：定义、预期值、损失瀑布 |
-| 四 | RL 状态的 checkpoint：训练状态之外还有什么 |
-| 五 | 确定性：来源、verl 的 `full_determinism`、代价 |
-| 六 | 可观测：必采指标与告警 |
-| 七 | 常见故障：信号、原因、排查；同步换成异步后 reward 变缓的诊断表 |
-| 八 | 那十分钟：决策树 |
-| 九 | 引擎对平台的要求 |
-| 十 | 自测：5 道题 |
+| 三 | 引擎对平台的要求：GPU 池、沙箱、网络、gang scheduling、弹性与故障域 |
+| 四 | 全步 MFU：定义、预期值、损失瀑布 |
+| 五 | RL 状态的 checkpoint：训练状态之外还有什么 |
+| 六 | 确定性：来源、verl 的 `full_determinism`、代价 |
+| 七 | 可观测：必采指标、哪些数事后补不上、面板与 trace |
+| 八 | 常见故障：信号、原因、排查；同步换成异步后 reward 变缓的诊断表 |
+| 九 | reward 变平台的十分钟排查：四个信号与决策树 |
+| 十 | 本文小结 |
+| 十一 | 自测：5 道题 |
 
 Table: 本文的章节安排
 
@@ -153,7 +127,7 @@ Table: 本文的章节安排
 
 Table: 从账推配置的六步：输入、输出与依据
 
-每一步的输出是下一步的输入，且都能在开训前算出来；第七章的故障有一半是某一步的输出与实际不符。
+每一步的输出是下一步的输入，且都能在开训前算出来；第八章的故障有一半是某一步的输出与实际不符。
 
 ### 2. 算例一：32B 推理模型，128 × H100
 
@@ -254,7 +228,29 @@ Table: 训练侧与推理侧并行配置的选法
 
 两边的 TP / EP 不同是权重同步布局映射的来源（[《权重同步》](/weight-sync-from-training-shards-to-inference-shards.html)）；两边都要 EP 的 MoE 是最复杂的组合。
 
-## 三、全步 MFU
+## 三、引擎对平台的要求
+
+第二章推出的形态、配比与两套并行配置，决定了要向平台申请什么。RL 任务向调度器申请的不是"N 张卡"，是一组异质资源加几个服务。本篇只列引擎侧的要求，平台怎么满足在[《AI 平台工程》](/ai-platform-engineering.html)系列：
+
+| 资源 | 要求 | 与预训练任务的差别 |
+|---|---|---|
+| GPU 池 × 2 | 训练池 + rollout 池（+ 可选 RM 池），可以不同卡型；rollout 池要能弹性增减 | 预训练一个池、固定 |
+| CPU 池 | 沙箱：每 GPU 几十到上百个容器的并发<br/>按排队深度弹性<br/>隔离级别（gVisor / microVM） | 预训练几乎不要 CPU |
+| 主机内存 | 训练池：主机内存 = offload 字节 + 快照 + 异步 checkpoint 缓冲（32B/8 卡 > 500 GB / 机，其中锁页的是参考模型与快照） | 预训练的主机内存需求小 |
+| 网络 | 训练池内 IB（集合通信）· rollout 池内 NVLink / IB（TP）· 两池之间 IB / RDMA（权重同步，几十 GB 到 TB 每步）· rollout ↔ 沙箱 HTTP（高并发小请求） | 预训练只有池内 |
+| gang scheduling | 训练池 + rollout 池 + TransferQueue + agent loop worker 要同时起（否则首次同步 / 预热卡住）；沙箱池可以晚到 | 预训练只有一个 gang |
+| 弹性 | rollout 实例可加可减（nixl 一类同步后端）<br/>训练池不能变卡数<br/>沙箱按需 | 预训练弹性 = 重启 |
+| 抢占 | rollout 实例被抢占 → 在飞轨迹重发（成本 = 已生成部分）；训练池被抢占 = 重启 | 预训练被抢占 = 重启 |
+| 故障域 | 一个 rollout 实例挂 → 只丢它的在飞<br/>一个训练 rank 挂 → 整步重来<br/>沙箱挂 → 该轨迹 failure | 预训练任一 rank 挂 = 重启 |
+| 端口 / 服务发现 | 每实例一个 HTTP 端口 + ZMQ IPC 套接字<br/>agent loop 要能找到实例<br/>网关要能被 harness 访问 | 预训练只有 MASTER_ADDR |
+| 镜像 | 训练镜像 + 推理镜像（可不同）+ 沙箱镜像（按任务，几千个） | 预训练一个镜像 |
+| 存储 | checkpoint（大模型分钟级写入要异步）· rollout trace · 沙箱镜像仓库带宽 | 预训练只有 checkpoint |
+
+Table: 引擎对平台的要求
+
+**RL 任务是平台上第一种"训练 + 服务 + 批处理"三合一的工作负载**，调度器要么把它当三个任务加一层编排（Ray 在做的事），要么把"异质 gang"做成一等公民。
+
+## 四、全步 MFU
 
 ### 1. 定义
 
@@ -291,7 +287,7 @@ Table: 8B 推理场景的 MFU 损失分解
 - **只算有梯度的 token**：Agent RL 里八成 token 是环境的，它们的前向 + 反向 FLOP 是真实消耗（分子里要算），但"有效训练 token"只有两成——两个数字都要报。
 - **忽略验证与保存**：`test_freq` 每 5 步一次的验证是一次完整的 rollout（在 rollout 池上，异步下会挤占生成）；`save_freq` 每 20 步一次的 checkpoint 32B 是 525 GB 的写入、几十秒到几分钟——它们进墙钟，不进分子。
 
-## 四、RL 状态的 checkpoint
+## 五、RL 状态的 checkpoint
 
 ### 1. 训练状态之外
 
@@ -301,7 +297,7 @@ Table: 8B 推理场景的 MFU 损失分解
 |---|---|---|---|
 | 训练状态（16N） | 训练器 | 存（引擎的 save_checkpoint） | — |
 | dataloader 位置 | driver | 存 | 重复 / 跳过 prompt |
-| RNG（采样种子、DP 的 shuffle） | driver / worker | 存 | 不可复现（第五章） |
+| RNG（采样种子、DP 的 shuffle） | driver / worker | 存 | 不可复现（第六章） |
 | 样本缓冲里已完成未训练的样本 | TransferQueue | verl 不存 | 丢弃：那些 rollout 白算（异步下可能是几千条） |
 | 在飞的 prompt（pending / running） | TransferQueue 标签 + 推理引擎 | verl 存标签、恢复时重发 | 重发 = 用新权重重生成 → 这些样本 staleness 归零，reward 曲线出现断点 |
 | 推理引擎里正在生成的请求 | vLLM 调度器 | 不存 | 同上 |
@@ -332,11 +328,11 @@ Table: 频率与代价
 | sync 模式 | 恢复 = 训练状态 + dataloader 位置 → 下一步重新 rollout 整批；无遗留 |
 | colocate_async | 恢复 → _reissue_inflight_prompts 重发 pending / running；缓冲里 finished 的保留（若 TransferQueue 存活） |
 | separate_async | 同上 + standalone 实例重新拉起、首次全量同步（on_init_end 的两个 update_weights） |
-| Agent | 同上 + 沙箱：在飞轨迹的容器已回收，重发从头开始；tool.release 要在 abort 路径上也被调（否则泄漏，第七章） |
+| Agent | 同上 + 沙箱：在飞轨迹的容器已回收，重发从头开始；tool.release 要在 abort 路径上也被调（否则泄漏，第八章） |
 
 Table: 四种模式的恢复语义
 
-## 五、确定性
+## 六、确定性
 
 ### 1. 为什么 RL 对随机性敏感
 
@@ -380,7 +376,7 @@ trainer.use_v1: false     # 必须：v1 按完成顺序收样本，跨运行不�
 
 生产上退一步也有价值：固定采样种子 + 确定性训练算法（不管完成顺序）不能 bitwise 对齐，但能让两次运行的差异缩到"只来自 batch 组成"——足以区分"配置的作用"与"运气"的大部分情形。`rollout_probs_diff` 在确定性开启时应只剩纯精度差（它是概率差，不超过逐 token logprob 差的 $$10^{-3}$$ 量级），它同时是训推不一致的基线（[《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)）。
 
-## 六、可观测
+## 七、可观测
 
 ### 1. 必采指标
 
@@ -419,11 +415,37 @@ trainer.use_v1: false     # 必须：v1 按完成顺序收样本，跨运行不�
   - rollout/moe/{max_vio, avg_vio}/{max, avg} 与逐层（专家负载不均：max_vio = 最忙专家的负载 / 均值 − 1）· routed_expert_assignments
   - → 告警：max_vio/max > 2（一个专家的负载是均值三倍）
 
-### 2. 面板
+### 2. 哪些数事后补不上
 
-verl 0.9 的两条现成路径：`trainer.logger` 加 `rl_insight` 并设 `RL_INSIGHT_SERVER_URL`，得到统一的 Grafana 面板（训练指标、RL 状态轨迹、rollout / TransferQueue 子系统指标）；或者按 `docs/advance/grafana_prometheus.md` 自己接 Prometheus——vLLM 与 SGLang 本来就暴露 Prometheus 指标（`/metrics`），加上 verl 的训练指标与沙箱平台的指标，三个来源进一个面板。**面板的组织按本篇第一章的四个问题**：一屏能同时看到 reward 按源、每实例版本、probs_diff、staleness + 长度 + 同步耗时——那十分钟就是看这一屏。
+[第九章](#九reward-变平台的十分钟排查)的四个信号缺任何一条，那十分钟就变成一个小时；但这句话对不同的指标并不同样成立。下表按**能不能事后补**把要看的数分成两类：
 
-### 3. 日志与 trace
+| 要看的数 | 谁产生 | 在哪一侧 | 能不能事后补 | 不采的后果 |
+|---|---|---|---|---|
+| 三段时间（`timing_s/gen`、`old_log_prob`、`update_actor`） | driver 的计时器 | driver | 能，加上就有 | 全步 MFU 拆不出损失在哪一项 |
+| 全步 MFU | driver 按总 FLOP ÷（卡数 × 峰值 × 墙钟）算 | driver | 能 | 只能看绝对值，看不出与预期的差 |
+| **每条样本的生成版本号** | 推理 server 的 `global_steps`，随样本走 | 产生在推理 server，必须存进样本 | **不能**——那一刻没记就永远没有 | staleness 算不出来，四个原因的第一个直接变成不可观测 |
+| **采样时的逐 token logprob** | 推理引擎算 logits 时顺手得到 | 产生在推理 server，必须存进样本 | **不能** | `rollout_probs_diff` 无从计算，训推不一致无法判断（故障 ⑤） |
+| **staleness 分布** | trainer 的 `_compute_metrics`（均值 / 最大 / 最小），要样本的生成版本号在 | driver | **不能** | 异步的第一类原因看不见 |
+| **reward 的数据源标签** | 数据侧打上，奖励服务带回 | 产生在数据侧 | **不能**——标签要在数据进来时就打 | 某个沙箱池挂了看不出，只看到总 reward 变平（故障 ⑪） |
+| 每个实例当前的 `global_steps` | 推理 server 自己暴露 | 推理 server | 当前值能，历史趋势不能 | 版本漂移发现得晚（故障 ⑨） |
+| 三类淘汰计数 | `ReplayBuffer` 分别累加 | driver | 能 | 分不清有效 batch 变小是谁筛的（故障 ⑫） |
+| 活跃沙箱容器数与租约年龄 | 沙箱服务或平台 | CPU 集群 | 能 | 沙箱泄漏要等到集群耗尽才发现（故障 ⑥） |
+| 每实例 token/s 与 `response_length` 的 p50 / p99 | 推理 server | 推理 server | 能 | 长尾突增分不清是模型变了还是某台机器慢（故障 ⑬） |
+| `reserved` 与 `allocated` 显存 | 各 worker | 训练与推理 worker | 能 | 碎片累积型 OOM 事前没有预警（故障 ⑭） |
+
+Table: 要看的十一个数：谁产生、在哪一侧、能不能事后补、不采的后果
+
+**结论**：
+
+1. **只有四样东西事后补不上**：样本的生成版本号、采样时的 logprob、staleness 分布、reward 的数据源标签。它们的共同点是都只在产生的那一刻存在，而且都必须**存进数据结构**（样本里、数据集里），不是加一个计时器就能有的。
+2. **而这四样正好对应那十分钟里要区分的四个原因**。所以「开训前采集」这件事不是运维阶段的清单，是数据结构设计：样本结构里少一个字段，排障路径就少一条。
+3. **其余七行只要面板上有就行**，它们对应的是[第八章故障表](#1-故障表)里 ⑥ ⑨ ⑫ ⑬ ⑭ 那几类**单调变化型**故障——看趋势而不是看阈值，所以补上就能用，不需要重跑。
+
+### 3. 面板
+
+verl 0.9 的两条现成路径：`trainer.logger` 加 `rl_insight` 并设 `RL_INSIGHT_SERVER_URL`，得到统一的 Grafana 面板（训练指标、RL 状态轨迹、rollout / TransferQueue 子系统指标）；或者按 `docs/advance/grafana_prometheus.md` 自己接 Prometheus——vLLM 与 SGLang 本来就暴露 Prometheus 指标（`/metrics`），加上 verl 的训练指标与沙箱平台的指标，三个来源进一个面板。**面板的组织按[第九章](#九reward-变平台的十分钟排查)的四个信号**：一屏能同时看到 reward 按源、每实例版本、probs_diff、staleness + 长度 + 同步耗时——那十分钟就是看这一屏。
+
+### 4. 日志与 trace
 
 指标之外，三样东西在排障时不可替代：
 
@@ -431,7 +453,7 @@ verl 0.9 的两条现成路径：`trainer.logger` 加 `rl_insight` 并设 `RL_IN
 - **`log_gpu_memory_usage`** 打开（`VERL_LOGGING_LEVEL=DEBUG`）：切换路径上每个点的显存。
 - **Ray timeline**（`ray_kwargs.timeline_json_file`）与 torch profiler（`global_profiler.steps`）：一步的时间线对到函数——[《verl 源码导读》](/verl-source-walkthrough-from-a-grpo-config-to-every-worker.html)的实践建议。
 
-## 七、常见故障
+## 八、常见故障
 
 ### 1. 故障表
 
@@ -501,11 +523,41 @@ Table: 诊断表：同步 → 异步后 reward 变缓
 
 Table: 三个典型模式
 
-## 八、那十分钟
+## 九、reward 变平台的十分钟排查
+
+### 1. 四个信号，最便宜的先看
+
+回到开头的告警：reward 曲线变平台，步时间没变，没有报错。第七章的信号和第八章的故障表合起来，按"最便宜的先看"排成下表：
+
+| 看什么 | 两分钟内能确认的 | 若是，做什么 |
+|---|---|---|
+| ① reward 按数据源 / 任务池分组的曲线 | 某一个池整体掉到 0，其余正常 → 沙箱池 / 验证服务故障的嫌疑最大 | 隔离该池（数据过滤），补沙箱；必要时把已训的几步回滚到 checkpoint |
+| ② 每个推理实例的 `global_steps`（版本号） | 有实例落后于应到达的同步版本 → 同步漏了 | 对该实例强制全量同步；查 `update_weights` 超时日志 |
+| ③ `rollout_probs_diff_mean` / `rollout_probs_diff_max` | 阶跃上升，且与 ② 同时 → 先查版本<br/>与 ② 无关 → 查引擎 / 精度变化，也查参数是否漏传 | 前者同 ②；后者查最近的镜像 / 配置变更与同步校验，开 TIS / MIS |
+| ④ `trajectory_staleness` 的均值 / 最大（直方图自加）<br/>过期淘汰样本的 staleness 均值<br/>回答长度 p50 / p99<br/>`update_weights` 耗时 | 长度涨、同步耗时涨、整体 staleness 均值 > 阈值一半 → 样本变旧<br/>淘汰样本均值只统计 `drop` 策略下因过期而淘汰的样本，不能当整体均值 | 调 `parameter_sync_step`、换 `wait`、加 rollout 卡 |
+
+Table: 那十分钟：四个原因、四个信号、四个动作
+
+③ 的完整指标名是 `training/rollout_probs_diff_mean` / `training/rollout_probs_diff_max`；④ 的 `trajectory_staleness` 在 `training/off_policy/` 下，过期淘汰样本均值是 `training/off_policy/evicted_samples_staleness/mean`。
+
+② 要和该实例应到达的同步版本比，不是直接和仍在更新的训练器比。版本号正常也不能证明参数完整：第八章故障④的静默错误还要靠同步校验或固定 prompt 对比排除。④ 的整体分布与淘汰样本指标也要分开看，`wait` 不会产生过期淘汰指标；口径见 verl v0.9.0 的 [`ReplayBuffer._evict_terminal_groups` 与 `ReplayBufferAsync._stale_terminal_keys`](https://github.com/volcengine/verl/blob/v0.9.0/verl/trainer/ppo/v1/replay_buffer.py)。
+
+四条都要在**开训前**接进面板：
+
+1. ① 需要 reward 带数据源标签、按源聚合；
+2. ② 需要每个实例暴露版本号；
+3. ③ 需要在同步形态下就开着 `rollout_probs_diff`（[《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)）；
+4. ④ 需要 staleness 与长度分布逐步记录。
+
+缺任何一条，那十分钟就变成一个小时。
+
+从同步换成异步之后 reward 变缓，有一张专门的诊断表，在[第八章「同步换成异步后 reward 变缓」](#3-同步换成异步后-reward-变缓)。
+
+### 2. 决策树与各分支的动作
 
 ```mermaid
 %%{init: {"flowchart": {"curve": "linear", "rankSpacing": 24, "nodeSpacing": 24, "wrappingWidth": 380}}}%%
-%% 图：那十分钟的诊断流程
+%% 图：reward 变平台的十分钟诊断流程
 flowchart TB
     A["<b>告警：reward 平台</b><br/>步时间不变，无报错"] --> R{"看 reward 按源<br/>某源 → 0，其余正常？"}
     R -->|是| RF["<b>① ⑪ 沙箱池 / 验证服务</b><br/>隔离该源、补池，必要时回滚 checkpoint"]
@@ -519,39 +571,33 @@ flowchart TB
     RF ~~~ VF ~~~ PF ~~~ SF
 ```
 
-每个分支的动作（⑪、⑨、⑤ 对应第七章故障表）：
+每个分支的动作（⑪、⑨、⑤ 对应第八章故障表）：
 
 1. **沙箱池 / 验证服务**：查该源的环境错误率与容器数。隔离该源、补池，必要时回滚到平台前的 checkpoint。
 2. **同步漏了**：查该实例 `update_weights` 日志——超时？校验失败？强制全量重同步，该实例的样本按 staleness 处理。
 3. **训推不一致**：最近改了引擎版本 / 精度 / 模型（MoE？）？也查权重同步是否漏参数，不只看版本号。开 TIS / MIS；若同时是 Agent，检查 template / token 连续性。
 4. **staleness**：长度涨、同步耗时涨、staleness 均值升时，`parameter_sync_step` 减半或换 `wait`；配比往 rollout 侧挪。看被 `drop` 的长度分布，确认偏置。
-5. **都不是**：交给算法同事继续查算法 / 数据 / 学习率 / 课程，附上以上四项都正常的截图。它们只说明没命中这四类故障，不能排除第七章④那种版本号正常、参数却不完整的静默错误；怀疑同步时，补做参数校验或固定 prompt 对比。
+5. **都不是**：交给算法同事继续查算法 / 数据 / 学习率 / 课程，附上以上四项都正常的截图。它们只说明没命中这四类故障，不能排除第八章故障④那种版本号正常、参数却不完整的静默错误；怀疑同步时，补做参数校验或固定 prompt 对比。
 
 "都不是"这一枝很重要：**十分钟先把排查范围缩小**。四项信号正常的截图比猜测有用，但不是"系统没有问题"的证明。
 
-## 九、引擎对平台的要求
+## 十、本文小结
 
-RL 任务向调度器申请的不是"N 张卡"，是一组异质资源加几个服务。本篇只列引擎侧的要求，平台怎么满足在[《AI 平台工程》](/ai-platform-engineering.html)系列：
+开训前：
 
-| 资源 | 要求 | 与预训练任务的差别 |
-|---|---|---|
-| GPU 池 × 2 | 训练池 + rollout 池（+ 可选 RM 池），可以不同卡型；rollout 池要能弹性增减 | 预训练一个池、固定 |
-| CPU 池 | 沙箱：每 GPU 几十到上百个容器的并发<br/>按排队深度弹性<br/>隔离级别（gVisor / microVM） | 预训练几乎不要 CPU |
-| 主机内存 | 训练池：主机内存 = offload 字节 + 快照 + 异步 checkpoint 缓冲（32B/8 卡 > 500 GB / 机，其中锁页的是参考模型与快照） | 预训练的主机内存需求小 |
-| 网络 | 训练池内 IB（集合通信）· rollout 池内 NVLink / IB（TP）· 两池之间 IB / RDMA（权重同步，几十 GB 到 TB 每步）· rollout ↔ 沙箱 HTTP（高并发小请求） | 预训练只有池内 |
-| gang scheduling | 训练池 + rollout 池 + TransferQueue + agent loop worker 要同时起（否则首次同步 / 预热卡住）；沙箱池可以晚到 | 预训练只有一个 gang |
-| 弹性 | rollout 实例可加可减（nixl 一类同步后端）<br/>训练池不能变卡数<br/>沙箱按需 | 预训练弹性 = 重启 |
-| 抢占 | rollout 实例被抢占 → 在飞轨迹重发（成本 = 已生成部分）；训练池被抢占 = 重启 | 预训练被抢占 = 重启 |
-| 故障域 | 一个 rollout 实例挂 → 只丢它的在飞<br/>一个训练 rank 挂 → 整步重来<br/>沙箱挂 → 该轨迹 failure | 预训练任一 rank 挂 = 重启 |
-| 端口 / 服务发现 | 每实例一个 HTTP 端口 + ZMQ IPC 套接字<br/>agent loop 要能找到实例<br/>网关要能被 harness 访问 | 预训练只有 MASTER_ADDR |
-| 镜像 | 训练镜像 + 推理镜像（可不同）+ 沙箱镜像（按任务，几千个） | 预训练一个镜像 |
-| 存储 | checkpoint（大模型分钟级写入要异步）· rollout trace · 沙箱镜像仓库带宽 | 预训练只有 checkpoint |
+1. 配置按六步推：账 → 形态与配比 → 训练侧并行 → 推理侧并行 → 同步后端 → 异步参数。配比算完要用每侧自己的卡数重算两侧时间，算出的训练卡数还要用显存再校验（[第二章](#二配置的推导顺序)）。
+2. 形态和配比定了，向平台申请的是一组异质资源加几个服务：训练池、rollout 池、沙箱 CPU 池、跨池的同步网络，而且要作为一个 gang 同时起（[第三章](#三引擎对平台的要求)）。
+3. 全步 MFU 的分母是全部 GPU。8B 共置同步的场景模型上限约 13%，实测常在 8–10%；优化顺序是先砍长尾，再看 decode 的并发，最后才是训练 MFU（[第四章](#四全步-mfu)）。
+4. RL 的 checkpoint 要考虑缓冲、在飞 prompt、版本和沙箱。verl 丢缓冲、重发在飞，代价是重启后 reward 曲线出现断点；671B 的训练状态写一次 18 分钟，必须异步保存（[第五章](#五rl-状态的-checkpoint)）。
+5. `full_determinism` 让两次运行 bitwise 对齐，但要 `use_v1=false`、训练慢 10–30%，是调试与回归测试的模式，不是生产模式（[第六章](#六确定性)）。
 
-Table: 引擎对平台的要求
+开训后：
 
-**RL 任务是平台上第一种"训练 + 服务 + 批处理"三合一的工作负载**，调度器要么把它当三个任务加一层编排（Ray 在做的事），要么把"异质 gang"做成一等公民。
+1. 只有四样数事后补不上：样本的生成版本号、采样时的 logprob、staleness 分布、reward 的数据源标签。它们要存进样本和数据集，是数据结构设计，不是加一个计时器（[第七章](#七可观测)）。
+2. 故障表只列 RL 特有的十四类；排查顺序是数据 → 版本 → 异步 → 实现，前三步看面板，第四步才登机器（[第八章](#八常见故障)）。
+3. reward 变平台时按 reward 按源 → 每实例版本 → `rollout_probs_diff` → staleness、长度与同步耗时的顺序看；四项都正常只说明没命中这四类故障，不能证明系统没问题（[第九章](#九reward-变平台的十分钟排查)）。
 
-## 十、自测
+## 十一、自测
 
 1. reward 全零、loss 正常、步时间不变——最可能是什么？哪个指标一眼确认？
 
@@ -593,4 +639,4 @@ Table: 引擎对平台的要求
 
    </details>
 
-[^q0]: 靠开训前就采集好的信号，每个嫌疑一个决定性指标。**staleness 涨了**：每个 mini-batch 的 staleness 分布与 `drop` / `wait` 比例——分布右移、被丢样本偏长 → 是它，检查 rollout 池是否变慢。**训推不一致**：`rollout_probs_diff` 的均值与最大值——在同步形态下就开着作基线，跳升说明推理引擎版本、量化、MoE 路由出了变化。**沙箱池挂了**：按 reward 来源（规则 / 沙箱 / 生成式 RM）分开的 reward 分布与失败率、沙箱执行的成功 / 超时 / 错误计数——reward 全零而 loss 正常、`response_length` 正常，是环境侧；步时间没变是因为 GPU 照常跑。**权重同步漏了**：同步后推理侧与训练侧的参数校验和（按 bucket 或按层的哈希）、同步的桶数与字节数是否与预期一致，`rollout_probs_diff` 会持续偏大。**十分钟决策树**：先看 reward 按来源拆分 → 全零走环境路径；再看 `rollout_probs_diff` → 跳升走不一致 / 同步校验；再看 staleness 分布与淘汰比例 → 走异步配置；都正常才是算法问题。详见[第六章](#六可观测)、[第七章](#七常见故障)、[第八章](#八那十分钟)。
+[^q0]: 靠开训前就采集好的信号，每个嫌疑一个决定性指标。**staleness 涨了**：每个 mini-batch 的 staleness 分布与 `drop` / `wait` 比例——分布右移、被丢样本偏长 → 是它，检查 rollout 池是否变慢。**训推不一致**：`rollout_probs_diff` 的均值与最大值——在同步形态下就开着作基线，跳升说明推理引擎版本、量化、MoE 路由出了变化。**沙箱池挂了**：按 reward 来源（规则 / 沙箱 / 生成式 RM）分开的 reward 分布与失败率、沙箱执行的成功 / 超时 / 错误计数——reward 全零而 loss 正常、`response_length` 正常，是环境侧；步时间没变是因为 GPU 照常跑。**权重同步漏了**：同步后推理侧与训练侧的参数校验和（按 bucket 或按层的哈希）、同步的桶数与字节数是否与预期一致，`rollout_probs_diff` 会持续偏大。**十分钟决策树**：先看 reward 按来源拆分 → 全零走环境路径；再看 `rollout_probs_diff` → 跳升走不一致 / 同步校验；再看 staleness 分布与淘汰比例 → 走异步配置；都正常才是算法问题。详见[第七章](#七可观测)、[第八章](#八常见故障)、[第九章](#九reward-变平台的十分钟排查)。
