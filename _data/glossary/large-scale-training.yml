@@ -170,10 +170,10 @@
   say: S-D-P-A
   desc: PyTorch 的融合 attention 函数，自选 kernel
 - term: TE
-  full: Tensor Expression
-  zh: TVM 的张量表达式与调度接口
+  full: Transformer Engine
+  zh: NVIDIA 的 Transformer 训练算子库
   say: T-E
-  desc: TVM 的张量表达式与调度接口
+  desc: 提供融合的归一化与线性层、attention、FP8 训练配方
 - term: MFU
   full: model FLOPs utilization
   zh: 模型算力利用率
