@@ -614,6 +614,8 @@ with torch.no_grad():                            # 或者在 forward_backward_st
     input_dict = preprocess_data(...)
 ```
 
+这个问题已报给上游（[pytorch/torchtitan#6730](https://github.com/pytorch/torchtitan/issues/6730)）。torchtitan 主干上的写法已经变了：编码结果在 `preprocess_inputs` 返回时就释放，不再活过整个反向，但每个微批编码时的显存峰值还在。
+
 这个例子说明的是：**冻结在 PyTorch 里不是模块的属性，而是每个参数的一个布尔值**，漏关一个不报错、不影响 loss，只多占显存。检查办法是在编码之后看输出的 `requires_grad`：冻结编码器的输出应该是 `False`。
 
 ### 5. 小结

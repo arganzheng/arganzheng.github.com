@@ -159,7 +159,7 @@ with self.train_context():
 - **torchtitan**：`FluxTrainer.__init__` 的注释写明「we need distinct seed across FSDP ranks to ensure we randomly dropout prompts info in dataloader」，`set_determinism` 把种子加上 FSDP 与 DP 副本维的 rank 偏移，各 DP rank 抽到的 $$t$$、噪声与置空都不同；
 - **Megatron-Bridge**：`_set_random_seed` 只给种子加 $$100 \times$$ [PP](# "tip: Pipeline Parallel，流水线并行：把模型按层切成几段放在不同的卡上。") rank，要打开 `rng.data_parallel_random_init` 才再加 $$10 \times$$ DP rank，而 FLUX、Wan 的配方只设 `RNGConfig(seed=1234)`；Megatron-Core 的 `model_parallel_cuda_manual_seed` 把默认 CUDA 生成器设成这个种子。训练步里的 `torch.rand`、`torch.randn_like` 都用默认生成器，所以**同一步里各 DP rank 抽到同样的 $$\sigma$$，形状相同时噪声也逐元素相同**（读源码得出的结论）。
 
-Megatron-Bridge 的两个配方都是 DP = 1（FLUX 用 2 卡 TP2，Wan 14B 用 8 卡 TP2 × CP4），所以这一点在配方里看不出来；把 FLUX 配方扩到 4 个 DP 组、全局 batch 仍是 16 时，16 个样本只有 4 组不同的 $$(\sigma, \epsilon)$$。要让各 DP rank 抽到不同的值，就得让种子带上 DP rank：打开 `data_parallel_random_init`（它的本意是让各 DP rank 的参数初始化不同，从预训练权重加载时没有副作用），或者在训练步里用一个按 DP rank 播种的 `torch.Generator` 专门抽 $$\sigma$$ 与噪声。
+Megatron-Bridge 的两个配方都是 DP = 1（FLUX 用 2 卡 TP2，Wan 14B 用 8 卡 TP2 × CP4），所以这一点在配方里看不出来；把 FLUX 配方扩到 4 个 DP 组、全局 batch 仍是 16 时，16 个样本只有 4 组不同的 $$(\sigma, \epsilon)$$。要让各 DP rank 抽到不同的值，就得让种子带上 DP rank：打开 `data_parallel_random_init`（它的本意是让各 DP rank 的参数初始化不同，从预训练权重加载时没有副作用），或者在训练步里用一个按 DP rank 播种的 `torch.Generator` 专门抽 $$\sigma$$ 与噪声。这个问题已报给上游（[NVIDIA-NeMo/Megatron-Bridge#7331](https://github.com/NVIDIA-NeMo/Megatron-Bridge/issues/7331)）。
 
 ### 4. 小结
 

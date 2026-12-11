@@ -543,7 +543,7 @@ cfg.model.account_for_embedding_in_pipeline_split = True
 cfg.model.account_for_loss_in_pipeline_split = True
 ```
 
-94 + 2 = 96 = 16 × 6：第一段 5 层加 embedding，最后一段 5 层加 `lm_head`，中间每段 6 层。按源码读，VLM 配方要补上这两行（或指定首末段层数）才能建出模型；下面按补上之后的 5 / 6 × 14 / 5 切分算。
+94 + 2 = 96 = 16 × 6：第一段 5 层加 embedding，最后一段 5 层加 `lm_head`，中间每段 6 层。按源码读，VLM 配方要补上这两行（或指定首末段层数）才能建出模型；下面按补上之后的 5 / 6 × 14 / 5 切分算。这个问题已报给上游（[NVIDIA-NeMo/Megatron-Bridge#7330](https://github.com/NVIDIA-NeMo/Megatron-Bridge/issues/7330)），同样的原因也让 H100 的 PP 8 性能配方切不开。
 
 **2、CP 2 时每个 CP rank 都编码全部图像。**`vision_dp_when_cp` 默认为假，这时视觉编码器不按 CP 切：同一个 micro-batch 的两个 CP rank 各自对全部图像跑一遍视觉编码器，拼好整条序列的词向量，再各取自己那一半 token。打开它，图像按个数分给 CP rank，各自编码后 all-gather：
 
