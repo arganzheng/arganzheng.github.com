@@ -56,7 +56,7 @@ Facts that live in the repo are not repeated here. Read them there:
   maps' series interleaved only at the shared ones: algorithm L0, L1 → Infra Python → C++ →
   PyTorch → L2, L3 → Transformer + 现代 LLM 结构 → 预训练 → 后训练 → 实验方法论 (one 导读) →
   L6 → L7 → GPU Kernel → HF 源码 → LoRA → 通信 → 大规模训练 → vLLM → RL → 扩散 → 算子工程 → 平台 → 开源贡献
-  → the seven application series (L1 → L7) → `ml-compilers`. `coding-interview` sits in
+  → the seven application series (L1 → L7) → `ml-compilers` → `multimodal-training-infra` (Infra L4; moves next to 扩散 in the reorder). `coding-interview` sits in
   2025-12, before the maps, so the 2026 timeline is untouched.
 - Keep a series contiguous (daily posts are fine): overview, then body posts, then the recap on
   the last body day. Do not interleave two series.

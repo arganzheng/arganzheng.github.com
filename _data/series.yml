@@ -246,3 +246,9 @@ ml-compilers:
   slides: /slides/ml-compilers.html
   roadmap: ai-infra
   number: 15
+multimodal-training-infra:
+  level: 3
+  name: 多模态与生成模型的训练基础设施：从一个 batch 到一次训练
+  overview: /multimodal-and-generative-model-training-infrastructure.html
+  roadmap: ai-infra
+  number: 16

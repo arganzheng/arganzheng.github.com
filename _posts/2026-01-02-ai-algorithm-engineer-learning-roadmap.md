@@ -319,7 +319,7 @@ Table: L6 算法侧推理优化的主题与概念
 
 Table: L7 多模态的理解线与生成线
 
-VLM 的成本结构——一张图等于多少 token、encoder 与 decoder 各花多少、image token 的 KV——在现代 LLM 结构《多模态：vision encoder 的算量与 image token 的 KV 代价》里算过；L7 系列讲这些成本背后的设计动机与训练配方。扩散模型的成本结构（无 KV cache、compute-bound、多步迭代）与 LLM 完全不同，L7《扩散模型（上）：DDPM》算了这笔账；它的推理系统——序列并行、跨步缓存、稀疏 attention、生成服务——在 Infra 地图的 11[《多模态与生成模型的推理基础设施》](/diffusion-model-inference-infrastructure.html)。
+VLM 的成本结构——一张图等于多少 token、encoder 与 decoder 各花多少、image token 的 KV——在现代 LLM 结构《多模态：vision encoder 的算量与 image token 的 KV 代价》里算过；L7 系列讲这些成本背后的设计动机与训练配方。扩散模型的成本结构（无 KV cache、compute-bound、多步迭代）与 LLM 完全不同，L7《扩散模型（上）：DDPM》算了这笔账；它的推理系统——序列并行、跨步缓存、稀疏 attention、生成服务——在 Infra 地图的 11[《多模态与生成模型的推理基础设施》](/diffusion-model-inference-infrastructure.html)。训练侧——视频解码与预先算好的 latent、分桶与打包、冻结编码器放在哪、视觉塔与 LLM 怎样切、扩散训练的时间步与 EMA——在 16[《多模态与生成模型的训练基础设施》](/multimodal-and-generative-model-training-infrastructure.html)。
 
 ### 横切：实验方法论
 

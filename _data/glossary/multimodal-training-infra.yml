@@ -1,0 +1,211 @@
+---
+- term: CFG
+  full: classifier-free guidance
+  zh: 无分类器引导
+  say: C-F-G
+  desc: 无分类器引导：有条件的输出减去无条件的输出，控制贴合度
+- term: CLIP
+  full: Contrastive Language–Image Pre-training
+  zh: 对比语言-图像预训练
+  say: "/klɪp/「可利普」"
+  desc: OpenAI 的图文对比模型，把图和文嵌进同一空间
+- term: CP
+  full: context parallelism
+  zh: 上下文并行
+  say: 逐字母 C-P
+  desc: 上下文并行：沿序列维切分长序列
+- term: DCGM
+  full: Data Center GPU Manager
+  zh: NVIDIA 的 GPU 监控套件
+  say: D-C-G-M
+  desc: NVIDIA 的数据中心 GPU 监控套件
+- term: DCP
+  full: distributed checkpoint
+  zh: PyTorch 的分布式 checkpoint …
+  say: D-C-P
+  desc: PyTorch 的分布式 checkpoint 格式
+- term: DDP
+  full: Distributed Data Parallel
+  zh: 每卡一份完整模型
+  say: D-D-P
+  desc: 数据并行：每卡一份完整模型，梯度做 all-reduce
+- term: DiT
+  full: diffusion transformer
+  zh: 扩散 Transformer
+  say: "「DiT」"
+  desc: 用 Transformer 替代 U-Net 的扩散骨干
+- term: DP
+  full: data parallelism
+  zh: 数据并行
+  say: 逐字母 D-P
+  desc: 数据并行，每张卡一份完整模型
+- term: EMA
+  full: exponential moving average
+  zh: 指数滑动平均
+  say: E-M-A
+  desc: 滑动平均，教师模型取学生参数的移动平均
+- term: EP
+  full: expert parallelism
+  zh: 专家并行
+  say: 逐字母 E-P
+  desc: 专家并行，把 MoE 的专家分到不同卡上
+- term: ETP
+  full: expert tensor parallelism
+  zh: 专家张量并行
+  say: E-T-P
+  desc: MoE 专家层内部的张量并行度，可与稠密层的 TP 不同
+- term: FFD
+  full: first-fit decreasing
+  zh: 降序首次适应
+  say: F-F-D
+  desc: 装箱启发式：样本按长度降序，逐个放进第一个装得下的箱
+- term: FFN
+  full: feed-forward network
+  zh: 前馈网络
+  say: 逐字母 F-F-N
+  desc: 前馈网络：Transformer block 里 attention 之后的子层
+- term: FID
+  full: Fréchet Inception Distance
+  zh: 弗雷歇 Inception 距离
+  say: F-I-D
+  desc: 用 Inception 特征比较生成分布与真实分布的指标
+- term: FLOP
+  full: floating point operation
+  zh: 一次浮点运算
+  say: F-L-O-P
+  desc: 一次浮点运算；文中算力账按 FLOP 记
+- term: FLOPs
+  full: floating-point operations
+  zh: 浮点运算次数
+  say: "/flɒps/「弗拉普斯」"
+  desc: 浮点运算次数，算力的计量单位
+- term: FP8
+  full: 8-bit Floating Point
+  zh: 8 位浮点
+  say: F-P-8
+  desc: E4M3 / E5M2 两种 8 位浮点格式，训练与推理都在用
+- term: FSDP
+  full: Fully Sharded Data Parallel
+  zh: 把参数、梯度、优化器状态切到各卡的数据并行
+  say: F-S-D-P
+  desc: 把参数、梯度、优化器状态切到各卡的数据并行
+- term: GBS
+  full: global batch size
+  zh: 全局批大小
+  say: G-B-S
+  desc: 一次优化器更新用到的样本总数，跨所有数据并行 rank
+- term: GQA
+  full: grouped-query attention
+  zh: 分组查询注意力
+  say: 逐字母 G-Q-A
+  desc: 多个 q 头共用一组 k、v 头，KV cache 更小
+- term: H2D
+  full: host to device
+  zh: 主机到设备
+  say: 逐字母 H-2-D
+  desc: 主机内存拷到显存
+- term: HBM
+  full: high bandwidth memory
+  zh: 高带宽显存
+  say: 逐字母 H-B-M
+  desc: GPU 上的高带宽显存
+- term: HSDP
+  full: Hybrid Sharded Data Parallel
+  zh: 机内分片、机间复制的 FSDP 变体
+  say: H-S-D-P
+  desc: 机内分片、机间复制的 FSDP 变体
+- term: LPT
+  full: longest processing time first
+  zh: 最长处理时间优先
+  say: L-P-T
+  desc: 负载均衡启发式：任务按耗时降序，逐个分给当前最空闲的 rank
+- term: MFU
+  full: model FLOPs utilization
+  zh: 模型算力利用率
+  say: 逐字母 M-F-U
+  desc: 模型算力利用率：实际吞吐 ÷ 理论峰值，预训练看它的健康度
+- term: MHA
+  full: multi-head attention
+  zh: 多头注意力
+  say: 逐字母 M-H-A
+  desc: 多头注意力：每个头独立算一份注意力再拼接
+- term: MLP
+  full: multi-layer perceptron
+  zh: 多层感知机
+  say: 逐字母 M-L-P
+  desc: 多层感知机：线性层 + 非线性激活叠起来的网络
+- term: MoE
+  full: mixture of experts
+  zh: 混合专家
+  say: 逐字母 M-O-E
+  desc: 混合专家模型，每个 token 只激活少数专家
+- term: MSE
+  full: mean squared error
+  zh: 均方误差
+  say: 逐字母 M-S-E
+  desc: 均方误差，扩散与重建任务的默认损失
+- term: NCCL
+  full: NVIDIA Collective Communications Library
+  zh: NVIDIA 集合通信库
+  say: "/ˈnɪkəl/「nickel」"
+  desc: NVIDIA 的集合通信库，多卡通信的事实标准
+- term: NVDEC
+  full: NVIDIA Video Decoder
+  zh: NVIDIA 硬件视频解码器
+  say: N-V-DEC
+  desc: GPU 上独立于 SM 的视频解码单元
+- term: PP
+  full: pipeline parallelism
+  zh: 流水线并行
+  say: 逐字母 P-P
+  desc: 流水线并行，按层切到不同卡上
+- term: SFT
+  full: supervised fine-tuning
+  zh: 监督微调
+  say: 逐字母 S-F-T
+  desc: 监督微调，用指令和回答对训练模型
+- term: SM
+  full: streaming multiprocessor
+  zh: GPU 流多处理器
+  say: 逐字母 S-M
+  desc: GPU 的计算单元，通信 kernel 也要占用
+- term: SP
+  full: sequence parallelism
+  zh: 序列并行
+  say: S-P
+  desc: 序列并行：沿序列维切分激活
+- term: TE
+  full: Transformer Engine
+  zh: NVIDIA 的 Transformer 训练算子库
+  say: T-E
+  desc: 提供融合的归一化与线性层、attention、FP8 训练配方
+- term: TFLOPS
+  full: tera floating point operations per second
+  zh: 每秒万亿次浮点运算
+  say: "「T-FLOPS」"
+  desc: 每秒 10^12 次浮点运算，卡的峰值算力单位
+- term: THD
+  full: token-head-dim layout
+  zh: 打包变长布局
+  say: T-H-D
+  desc: 把一批变长序列首尾相接成一条，用 cu_seqlens 标边界的张量布局
+- term: TP
+  full: tensor parallelism
+  zh: 张量并行
+  say: 逐字母 T-P
+  desc: 张量并行，把一层的矩阵切到多张卡上
+- term: VAE
+  full: variational autoencoder
+  zh: 变分自编码器
+  say: 逐字母 V-A-E
+  desc: 变分自编码器：带概率隐空间的生成模型
+- term: ViT
+  full: Vision Transformer
+  zh: 视觉 Transformer
+  say: "/vɪt/「维特」"
+  desc: 把图像切块当序列送进 Transformer
+- term: VLM
+  full: vision-language model
+  zh: 视觉语言模型
+  say: V-L-M
+  desc: 视觉编码器加 LLM，输入图文、输出文本的理解类多模态模型

@@ -48,7 +48,7 @@
   full: classifier-free guidance
   zh: 无分类器引导
   say: C-F-G
-  desc: 上下文无关文法，能表达递归的嵌套结构
+  desc: 无分类器引导：有条件的输出减去无条件的输出，控制贴合度
 - term: HSDP
   full: Hybrid Sharded Data Parallel
   zh: 机内分片、机间复制的 FSDP 变体
