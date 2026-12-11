@@ -39,12 +39,12 @@ flowchart TB
 ```
 
 - **一次 kernel launch**：交给硬件的是一批 block，不是一条指令流；launch 之间的空隙属于系统层，本系列不讨论（[第三章](#2-block硬件分派到-sm-的单位)、[第九章](#1-时间线上的间隙与色块)）。
-- **SM**：block 整块落到一个 SM、不迁移；一个 SM 能同时驻留几个 block，取线程数、block 数、寄存器、shared memory 四个上限里最紧的那个（[「驻留」一节](#3-驻留2048-个线程64-个-warp32-个-block)）。
-- **warp 调度器**：32 个线程一组同一条指令（SIMT），分歧的分支串行；一个 warp 等内存时调度器零开销切到另一个就绪 warp（[「延迟隐藏」一节](#2-延迟隐藏靠-warp-切换而不是乱序执行)）。
-- **CUDA Core**：一条 FFMA 是 32 个 lane 各做一次标量 FMA；6912 个单元 × 2 FLOP × 1.41 GHz ≈ 19.5 TFLOPS（[「一个 SM 长什么样」一节](#3-一个-sm-长什么样)）。
-- **Tensor Core**：与 CUDA Core 并列、由同一个调度器发射，一条 `mma.sync m16n8k16` 是 4096 FLOP，吞吐是 CUDA Core 的 16 倍（[「Tensor Core」一节](#4-tensor-core-在哪里和-cuda-core-是什么关系)）。
+- **SM**：block 整块落到一个 SM、不迁移；一个 SM 能同时驻留几个 block，取线程数、block 数、寄存器、shared memory 四个上限里最紧的那个（[「驻留」一节](#4-驻留2048-个线程64-个-warp32-个-block)）。
+- **warp 调度器**：32 个线程一组同一条指令（SIMT），分歧的分支串行；一个 warp 等内存时调度器零开销切到另一个就绪 warp（[「延迟隐藏」一节](#2-延迟隐藏靠-warp-切换而不是乱序执行)）；每个 SM 4 个，各管一组固定的 warp（[「每个 SM 为什么是 4 个 warp 调度器」一节](#3-每个-sm-为什么是-4-个-warp-调度器)）。
+- **CUDA Core**：NVIDIA 对一个 FP32 标量执行单元的叫法，不是 CPU 意义上的核心，没有自己的取指和调度；一条 FFMA 是 32 个 lane 各做一次标量 FMA；6912 个单元 × 2 FLOP × 1.41 GHz ≈ 19.5 TFLOPS（定义见[「一个 SM 长什么样」一节](#3-一个-sm-长什么样)）。
+- **Tensor Core**：与 CUDA Core 并列、由同一个调度器发射，一条 `mma.sync m16n8k16` 是 4096 FLOP，吞吐是 CUDA Core 的 16 倍（[「Tensor Core」一节](#5-tensor-core-在哪里和-cuda-core-是什么关系)）。
 - **HBM**：绝大多数 AI kernel 的下界就是把输入从这里读一遍、输出写一遍的时间（[第五章](#五内存层次容量带宽延迟)）。
-- **L2**：整卡共享；大 GEMM 之所以能跑到 compute-bound，靠它挡住 block 之间的重复读（[「GEMM 什么时候才真的 compute-bound」一节](#5-gemm-什么时候才真的-compute-bound)）。
+- **L2**：GPU die 上的片上 SRAM，整卡共享；大 GEMM 之所以能跑到 compute-bound，靠它挡住 block 之间的重复读（[「GEMM 什么时候才真的 compute-bound」一节](#5-gemm-什么时候才真的-compute-bound)）。
 - **L1 / shared**：同一块 SRAM，shared 是程序员显式管理的 block 内公共存储，也是数据复用的场所（[「每一级是给谁用的」一节](#2-每一级是给谁用的)）。
 - **寄存器**：整卡 27 MiB，与 L2 同量级；每线程用得越多，能驻留的 warp 越少（[「容量数字决定了分块的尺寸」一节](#3-容量数字决定了分块的尺寸)）。
 - **Roofline**：一段计算的理论最短时间取算力时间与带宽时间的较大者；A100 BF16 的 ridge 是 156 FLOP/byte（[第六章](#六roofline-模型)）。
@@ -60,7 +60,7 @@ flowchart TB
 | local memory（寄存器溢出） | 编译器在寄存器不够时 spill，SASS 里是 `LDL` / `STL` | 物理上在 HBM，名字里的 local 指作用域 | 本线程 | kernel 执行期间 |
 | shared memory 数组 | 程序员用 `__shared__` 声明，block 落到 SM 时划出 | SM 内的 L1 / shared SRAM | 同一个 block 的所有线程 | block 结束才释放 |
 | L1 cache 行 | 硬件自动装入 | SM 内，与 shared 共用一块 SRAM | 对程序员透明 | 由硬件替换 |
-| L2 cache 行 | 硬件自动装入 | 整卡共享的 40 MB | 对程序员透明，所有 SM 共用 | 由硬件替换，可能跨 kernel 留着——计时前要 flush L2 的原因（[「两个利用率」一节](#6-离屋顶多远两个利用率)） |
+| L2 cache 行 | 硬件自动装入 | GPU die 上整卡共享的 40 MB SRAM | 对程序员透明，所有 SM 共用 | 由硬件替换，可能跨 kernel 留着——计时前要 flush L2 的原因（[「两个利用率」一节](#6-离屋顶多远两个利用率)） |
 | HBM 上的输入输出 tensor | host 调 `cudaMalloc` | HBM（全局内存） | 所有 kernel 的所有线程；host 经 `cudaMemcpy` | 直到 `cudaFree` |
 
 Table: 各级存储里的对象：谁分配、存在哪里、谁能看见、活多久
@@ -73,16 +73,16 @@ Table: 各级存储里的对象：谁分配、存在哪里、谁能看见、活�
 
 | 章 | 主题 | 内容 |
 |---|---|---|
-| 二 | 两种设计目标：延迟与吞吐 | CPU 与 GPU 的晶体管预算怎么分<br/>零开销上下文切换<br/>一个 SM 长什么样 |
-| 三 | 硬件怎么组织工作 | warp：32 个 lane 一条指令（SIMT）<br/>block：分派到 SM 的单位<br/>硬件层级与编程模型名字的对应图 |
-| 四 | SM、warp 与 SIMT 的硬件实现 | 分歧怎么串行<br/>靠 warp 切换而非乱序执行隐藏延迟<br/>驻留上限<br/>Tensor Core 与 CUDA Core 的关系 |
-| 五 | 内存层次 | 寄存器 / shared / L1 / L2 / HBM 的容量、带宽、延迟一张表<br/>每一级给谁用<br/>容量决定分块尺寸 |
+| 二 | 两种设计目标：延迟与吞吐 | CPU 与 GPU 的晶体管预算怎么分<br/>零开销上下文切换<br/>一个 SM 长什么样：partition、warp 调度器、CUDA Core |
+| 三 | 硬件怎么组织工作 | warp：32 个 lane 一条指令（SIMT），寄存器文件里各占一列<br/>block：分派到 SM 的单位，两级调度<br/>硬件层级与编程模型名字的对应图 |
+| 四 | SM、warp 与 SIMT 的硬件实现 | 分歧怎么串行<br/>靠 warp 切换而非乱序执行隐藏延迟<br/>每个 SM 为什么是 4 个 warp 调度器<br/>驻留上限<br/>Tensor Core 与 CUDA Core 的关系 |
+| 五 | 内存层次 | 寄存器 / shared / L1 / L2 / HBM 的介质、位置、容量、带宽、延迟<br/>每一级给谁用<br/>容量决定分块尺寸 |
 | 六 | Roofline 模型 | 算术强度<br/>两条屋顶<br/>ridge point<br/>四个例子<br/>GEMM 何时真的 compute-bound<br/>两个利用率<br/>一个可运行的计算器 |
 | 七 | 硬件代际 | Volta / Ampere / Hopper / Blackwell 各自引入了什么 |
 | 八 | 工具链地图 | nvcc<br/>PTX / SASS<br/>cuobjdump、nvdisasm<br/>nsys、ncu<br/>compute-sanitizer |
 | 九 | 系统层与 kernel 层的边界 | 哪些瓶颈属于系统层<br/>本系列只讨论时间线上的实心色块<br/>一张诊断决策图 |
 | 十 | 本文小结 |  |
-| 十一 | 自测 | 5 道题 |
+| 十一 | 自测 | 6 道题 |
 
 Table: 本文的章节安排
 
@@ -94,30 +94,13 @@ Table: 本文的章节安排
 
 CPU 和 GPU 都由晶体管构成，差别在于同一份晶体管预算花在了什么地方，从两块芯片的版图上就能看出来：
 
-![CPU 与 GPU 芯片版图的对比。左：CPU 几个大核心，每个核心里 ALU 只占一角，其余是分支预测、乱序调度与私有缓存，底部是几十 MB 的共享 L3；右：A100 由 108 个小 SM 铺满，每个 SM 是 64 个 FP32 单元 + 4 个 Tensor Core + 256 KB 寄存器 + 192 KB L1/shared，中间一条 40 MB 的 L2，底部接 HBM](/img/in-post/gpu-cpu-vs-gpu-die-layout.svg)
+![CPU 与 GPU 芯片版图的对比。左：CPU 几个大核心，每个核心里 ALU 只占一角，其余是分支预测、乱序调度与私有缓存（L1D 32–48 KB、L2 约 1–2 MB），底部是几十 MB 的共享 L3；右：A100 由 108 个小 SM 铺满，每个 SM 是 64 个 FP32 单元 + 4 个 Tensor Core + 256 KB 寄存器 + 192 KB L1/shared，中间一条 40 MB 的 L2，底部接 HBM](/img/in-post/gpu-cpu-vs-gpu-die-layout.svg)
 
 左边一颗 CPU 只有几个核心，每个核心的大部分面积不是算术单元；右边一颗 A100 是 108 个几乎一样的小格子，每个格子里主要是算术单元和寄存器，缓存只有中间那一条。会长成这样，是因为面对"一条指令要等内存"这个共同问题，两种芯片选了两条路：
 
-```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
-%% 同一份晶体管预算，CPU 与 GPU 各花在了哪里
-flowchart TB
-    classDef cpu fill:#fef3c7,stroke:#b45309
-    classDef gpu fill:#dbeafe,stroke:#1d4ed8
-    Q["同一份晶体管预算，一条指令要等内存时怎么办？"]
-    subgraph CPU["CPU 核心：面积买单线程的低延迟"]
-        direction TB
-        C1["分支预测器"]:::cpu ~~~ C2["<b>乱序执行</b><br/>• 几百项重排缓冲<br/>• 寄存器重命名<br/>• 推测执行"]:::cpu ~~~ C3["<b>大缓存</b><br/>• 私有 L1/L2<br/>• 几十 MB 共享 L3"]:::cpu ~~~ C4["<b>ALU</b><br/>只占核心面积很小一部分"]:::cpu
-    end
-    subgraph GPU["GPU SM：面积买总吞吐"]
-        direction TB
-        G1["<b>ALU</b><br/>• 64 个 FP32<br/>• 4 个 Tensor Core"]:::gpu ~~~ G2["<b>寄存器文件</b><br/>• 256 KiB / SM<br/>• 整卡 27 MiB，与 40 MB 的 L2 同量级"]:::gpu ~~~ G3["<b>小缓存</b><br/>L1/shared 合计 192 KB"]:::gpu ~~~ G4["<b>4 个顺序发射的 warp 调度器</b><br/>• 没有分支预测<br/>• 没有乱序"]:::gpu
-    end
-    Q -->|"猜它接下来要什么<br/>重排它后面的指令"| CPU
-    Q -->|"不猜不排<br/>直接切到另一个线程"| GPU
-```
+![同一份晶体管预算，CPU 与 GPU 各花在了哪里](/img/in-post/gpu-architecture-and-roofline-budget-compare.svg)
 
-一颗现代 CPU 核心的大部分面积不是 ALU。它把面积花在**让单条指令流尽快跑完**这件事上：多级分支预测器、几百项的乱序执行（out-of-order，OoO）重排缓冲、寄存器重命名、推测执行、每核心私有的 L1/L2 加上共享的几十 MB L3。ALU 本身——真正做加法和乘法的电路——只占核心面积很小的一部分。这是**延迟优化**的设计：单线程程序里下一条指令依赖上一条指令的结果，唯一的加速办法就是让每条指令的等待时间尽量短，而等待的主要来源是内存，所以缓存越大越好、预测越准越好。
+一颗现代 CPU 核心的大部分面积不是 ALU。它把面积花在**让单条指令流尽快跑完**这件事上：多级分支预测器、几百项的乱序执行（out-of-order，OoO）重排缓冲、寄存器重命名、推测执行、每核心私有的 L1 数据缓存（32–48 KB）和 L2（约 1–2 MB），加上多核共享的几十 MB L3（当前服务器 CPU 的典型值）。ALU 本身——真正做加法和乘法的电路——只占核心面积很小的一部分。这是**延迟优化**的设计：单线程程序里下一条指令依赖上一条指令的结果，唯一的加速办法就是让每条指令的等待时间尽量短，而等待的主要来源是内存，所以缓存越大越好、预测越准越好。
 
 GPU 把这套逻辑翻转过来。它假设手头有**成千上万个彼此独立的线程**可以调度，于是一个线程在等内存时，硬件不去猜它接下来要什么、不去重排它的指令，而是直接切到另一个线程去执行。这样一来：分支预测、OoO、大缓存这些"缩短单线程等待"的电路都可以省掉，省下的面积全部换成 ALU 和寄存器。同样的晶体管预算下，A100 一颗芯片有 6912 个 FP32 计算单元和 108 × 256 KiB = 27 MiB 的寄存器文件——与 40 MB 的 L2 同一量级（一颗服务器 CPU 的寄存器文件只有几十 KB）；每个 SM 的 L1/shared 合计 192 KB，一颗服务器 CPU 单个核心的 L2 都常常比这个大。GPU 的 cache 不是用来"让数据尽量在手边"的，而是用来合并访存、平滑突发流量的，这是**吞吐优化**的设计。
 
@@ -174,7 +157,7 @@ flowchart TB
     end
 ```
 
-每个 SM 内部又分为 4 个 partition（NVIDIA 称之为 processing block），每个 partition 有自己的 warp 调度器、一份 64 KB 的寄存器文件、16 个 FP32 单元、16 个 INT32 单元、8 个 FP64 单元、以及一个 Tensor Core；4 个 partition 共用一块 192 KB 的 L1/shared memory SRAM：
+每个 SM 内部又分为 4 个 **partition**（NVIDIA 白皮书里叫 processing block）：一个 partition 是 SM 的四分之一，自带一个 warp 调度器、一份 64 KB 的寄存器文件、16 个 FP32 单元、16 个 INT32 单元、8 个 FP64 单元和一个 Tensor Core；4 个 partition 共用一块 192 KB 的 L1/shared memory SRAM。**warp 调度器**是 partition 里决定「下一条指令发给谁」的电路：每个周期从分给本 partition 的驻留 warp 里挑一个操作数已经就绪的，发出它的下一条指令（warp 是 32 个线程一组，[第三章](#1-warp32-个线程同一条指令各自的数据simt)展开）。
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
@@ -213,6 +196,16 @@ flowchart TB
         P3 --- L1
     end
 ```
+
+规格表里的 **CUDA Core** 是 NVIDIA 对一个 FP32 标量执行单元的叫法：一个 lane 的 FMA 流水线，每周期接收一次 FP32 乘加。它不是 CPU 意义上的「核心」——没有自己的取指、译码和调度，16 个一组挂在一个 partition 的 warp 调度器下面，调度器发什么指令它就算什么。一条 warp 指令有 32 个 lane，一个 partition 只有 16 个 FP32 单元，所以一条 FFMA 要分两拍才发完：
+
+![一个 partition 的内部：warp 调度器、CUDA Core 与一条 FFMA 的两拍](/img/in-post/gpu-architecture-and-roofline-partition-cuda-core.svg)
+
+**说明**：
+
+- A100 规格里的「6912 个 CUDA Core」= 108 个 SM × 64，数的是 FP32 单元，不是 6912 个能各自跑一段程序的核心；能独立挑 warp、发指令的是 108 × 4 = 432 个 warp 调度器。
+- INT32、FP64 单元和 Tensor Core 是与 FP32 单元并列的另外几种执行单元，不算在 CUDA Core 里；FP32 与 INT32 是分开的单元，可以同时执行（[NVIDIA A100 白皮书](https://images.nvidia.com/aem-dam/en-zz/Solutions/data-center/nvidia-ampere-architecture-whitepaper.pdf)「Simultaneous Execution of FP32 and INT32 Operations」一节）。
+- 每个 SM 为什么切成 4 个 partition、warp 怎样分给 4 个调度器，见[「每个 SM 为什么是 4 个 warp 调度器」一节](#3-每个-sm-为什么是-4-个-warp-调度器)。
 
 把 4 个 partition 加起来，一个 A100 SM 的资源是：
 
@@ -270,9 +263,18 @@ flowchart TB
     T31 --> M
 ```
 
+![一个 partition 的寄存器文件按 warp 分块（逻辑视图）](/img/in-post/gpu-architecture-and-roofline-register-slots.svg)
+
+**说明**：
+
+- 列是 lane，行是寄存器编号；每线程 40 个寄存器时，一个 warp 在一个 partition 的寄存器文件里占 32 列 × 40 行 = 1280 个 32-bit 槽位。`add r3, r1, r2` 只有一条指令，32 个 lane 各在自己那一列读 r1、r2，写 r3。
+- 这些槽位在 block 驻留到 SM 时按 warp 整块分好，block 的所有 warp 结束才释放；中间调度器换来换去，槽位一直不动，这就是[「上下文切换零开销」](#2-上下文切换零开销)一节说的「静态划分」。
+- 一个 partition 有 16384 个槽位，放得下 12 个这样的块；每线程寄存器再多，块就更大、能放的 warp 更少。寄存器因此限制驻留 warp 数，算式见[「驻留」一节](#4-驻留2048-个线程64-个-warp32-个-block)。
+- 这是逻辑视图，只表示谁占哪些槽位，不代表寄存器文件在芯片上的物理排布。
+
 从程序员的角度，每个线程都是一个独立的标量程序：有自己的变量、自己的 `if`、自己的循环次数。从硬件的角度，一个 warp 就是一条 32 路宽的向量指令，每个线程占其中一个 **lane**。两种视角的差别在分支处显现：如果 32 个线程在一个 `if` 上走了不同的路，硬件只能把两条路径**先后**各执行一遍，每次让不满足条件的 lane "旁观"（被 mask 掉）。结果正确，但时间是两条路径之和。这叫 warp divergence，[第四章](#1-分歧怎么执行两条路径串行)展开。
 
-warp 这一层是**几乎所有性能问题发生的地方**：32 个 lane 是否走同一条分支、32 个 lane 发出的地址能否合并成一次内存事务（上图最后一步）、32 个 lane 访问 shared memory 会不会撞上同一个 bank。这些是[《访存合并与 elementwise kernel》](/memory-coalescing-and-elementwise-kernels.html)和[《共享内存与 reduction》](/shared-memory-reduction-and-softmax.html)的主题；这里先记住"32 个一组"这个数字。
+warp 这一层是**几乎所有性能问题发生的地方**：32 个 lane 是否走同一条分支、32 个 lane 发出的地址能否合并成一次内存事务（上图最后一步）、32 个 lane 访问 shared memory 会不会撞上同一个 bank（shared memory 那块 SRAM 被分成 32 个能各自独立读写的子阵列，叫 bank，每个 bank 每周期服务一次 4 字节的访问；同一周期两个访问落在同一个 bank 的不同地址上，就只能排队先后进行）。这些是[《访存合并与 elementwise kernel》](/memory-coalescing-and-elementwise-kernels.html)和[《共享内存与 reduction》](/shared-memory-reduction-and-softmax.html)的主题；这里先记住"32 个一组"这个数字。
 
 ### 2. block：硬件分派到 SM 的单位
 
@@ -312,12 +314,21 @@ flowchart TB
     Grid ==>|"硬件按空闲资源把 block 分派到 SM<br/>block 落到哪个 SM 就在哪个 SM 跑完，不迁移"| GPU
 ```
 
-block 落到 SM 之后，它的线程被按 32 个连续编号一组切成 warp，交给这个 SM 的 4 个 warp 调度器；SM 会等到 block 内所有 warp 结束才释放它占用的寄存器和 shared memory。这个设计有两个直接后果：
+block 落到 SM 之后，它的线程被按 32 个连续编号一组切成 warp，交给这个 SM 的 4 个 warp 调度器。调度因此分两级：全局 block 调度器（NVIDIA 白皮书里叫 GigaThread 引擎）决定每个 block 去哪个 SM；SM 里的 4 个 warp 调度器决定每个周期发哪个 warp 的指令：
+
+![两级调度：block 分派到 SM，warp 分给 SM 内的 4 个调度器](/img/in-post/gpu-architecture-and-roofline-two-level-scheduling.svg)
+
+**说明**：
+
+- 第一级的单位是 block，整块分派、不拆开，所以同一个 block 的线程一定在同一个 SM 上。
+- 第二级的单位是 warp：每个 warp 落在一个 partition 上，寄存器在那个 partition 的寄存器文件里，从驻留到结束都由同一个调度器发射。为什么是 4 个调度器、warp 按什么规则分给它们，见[「每个 SM 为什么是 4 个 warp 调度器」一节](#3-每个-sm-为什么是-4-个-warp-调度器)。
+
+SM 会等到 block 内所有 warp 结束才释放它占用的寄存器和 shared memory。这个设计有两个直接后果：
 
 - **block 内的线程可以协作，block 之间不能。** 同一个 block 的线程在同一个 SM 上，因此可以共用这个 SM 里那块 192 KB 的 SRAM（shared memory）、可以在硬件屏障上互相等待；不同 block 可能在不同 SM 上、也可能一个已经结束一个还没开始，硬件不提供它们之间的廉价通信手段。
 - **block 之间彼此独立、无序。** 硬件不保证 block 的执行顺序，也不保证哪些 block 同时在跑；正因为不保证，同一份 kernel 才能不加修改地撒到 108 个、132 个或者下一代更多的 SM 上。
 
-一个 SM 上能同时驻留多少个 block、多少个 warp，受寄存器和 shared memory 总量限制，这就是[第四章](#3-驻留2048-个线程64-个-warp32-个-block)要算的 occupancy。
+一个 SM 上能同时驻留多少个 block、多少个 warp，受寄存器和 shared memory 总量限制，这就是[第四章](#4-驻留2048-个线程64-个-warp32-个-block)要算的 occupancy。
 
 ### 3. 硬件层级与编程模型名字的对应
 
@@ -417,7 +428,26 @@ flowchart TB
 
 这里没有 OoO。一个 warp 内部的指令严格按程序顺序发射（编译器会做静态调度），硬件只在 warp 之间选择。硬件因此简单、面积小，把复杂度推给了编译器和程序员——这是 GPU 编程比 CPU 编程更"贴近硬件"的根本原因。
 
-### 3. 驻留：2048 个线程、64 个 warp、32 个 block
+### 3. 每个 SM 为什么是 4 个 warp 调度器
+
+一个 warp 调度器每周期最多发一条 warp 指令。A100 一个 SM 有 64 个 FP32 单元，要让它们每个周期都在做乘加，每周期得有 64 个 lane 的 FFMA 进来，也就是两条 warp 指令，一个调度器发不过来；何况指令流里还夹着地址计算、load/store、比较跳转，它们同样要占发射机会。NVIDIA 的做法是把 SM 切成 4 个 partition，每个 partition 一个调度器配 16 个 FP32 单元：一条 FFMA 在 16 个单元上占两拍（[「一个 SM 长什么样」一节](#3-一个-sm-长什么样)的 partition 图），4 个调度器各自每两拍发一条 FFMA，合起来每周期 4 × 16 = 64 个乘加，正好是第二章算 19.5 TFLOPS 用的数。FFMA 占着 FP32 单元的第二拍里，调度器还可以给 INT32 单元发一条地址计算之类的指令（FP32 与 INT32 单元分开、能同时执行）。
+
+为什么切成 4 个各管一摊的 partition，而不是一个大调度器统管 64 个单元：NVIDIA 从 Maxwell（2014）起把 SM 分成 4 个 processing block，每个有自己的指令缓冲、调度器和一组执行单元，白皮书给的理由是这样分区「简化了设计和调度逻辑，省面积、省功耗，并降低计算延迟」（[NVIDIA GeForce GTX 750 Ti 白皮书](https://international.download.nvidia.com/geforce-com/international/pdfs/GeForce-GTX-750-Ti-Whitepaper.pdf)）。Volta（2017）起每个 processing block 还有自己的 L0 指令缓存和 64 KB 寄存器文件（[NVIDIA Tesla V100 白皮书](https://images.nvidia.com/content/volta-architecture/pdf/volta-architecture-whitepaper.pdf)），A100 沿用这个结构。分开以后，一个 partition 的寄存器文件只需要连到本 partition 的执行单元；Jia 等人对 Volta 的测量也显示，一个 warp 的指令只能用它所在 processing block 的执行单元。
+
+调度器也不是越多越好：每个调度器带着自己的指令缓存和挑 warp 的逻辑，这些是控制电路，不做算术，调度器越多，平摊到每个 ALU 上的控制面积越大，而这正是第二章说 GPU 要省掉的部分。NVIDIA 没有公开为什么定在 4 个，各代的切法并不一样：
+
+| 架构 | 每 SM 的 processing block | 每个 block 的 FP32 单元 | 一条 FFMA 占几拍（32 ÷ FP32 单元数） | 来源 |
+|---|---:|---:|---:|---|
+| Maxwell（GM107，2014） | 4 | 32 | 1 | GTX 750 Ti 白皮书 |
+| Pascal（GP100，2016） | 2 | 32 | 1 | [Tesla P100 白皮书](https://images.nvidia.com/content/pdf/tesla/whitepaper/pascal-architecture-whitepaper.pdf) |
+| Volta（GV100，2017） | 4 | 16 | 2 | Tesla V100 白皮书 |
+| Ampere（GA100，2020） | 4 | 16 | 2 | [A100 白皮书](https://images.nvidia.com/aem-dam/en-zz/Solutions/data-center/nvidia-ampere-architecture-whitepaper.pdf) |
+
+Table: 各代 SM 的分区方式
+
+**warp 怎样分给 4 个调度器**：block 驻留到 SM 时，它的每个 warp 被放到某一个 partition 上，寄存器就在那个 partition 的寄存器文件里分好，此后不换 partition——换就得把寄存器搬过去，而 warp 切换零开销的前提正是寄存器不搬。所以 4 个调度器各管一组互不相交的 warp，每个调度器只在自己那组里挑就绪的。A100 一个 SM 最多驻留 64 个 warp，平均到每个调度器是 16 个，[「延迟隐藏」一节](#2-延迟隐藏靠-warp-切换而不是乱序执行)的粗算就是拿 16 去比的。具体按什么规则分，NVIDIA 没有写进文档；Jia 等人对 Volta 做微基准测试（[Dissecting the NVIDIA Volta GPU Architecture via Microbenchmarking](https://arxiv.org/abs/1804.06826)，2018）测出的规律是「调度器编号 = warp 编号 % 4」，[两级调度图](#2-block硬件分派到-sm-的单位)里画的就是这个映射；Ampere 上是否完全相同，没有公开资料。
+
+### 4. 驻留：2048 个线程、64 个 warp、32 个 block
 
 一个 SM 同时驻留多少个 warp，由几个上限中最紧的那个决定：
 
@@ -438,7 +468,7 @@ flowchart LR
 
 实际驻留 warp 数与 64 的比值叫 **occupancy**。举一个数：一个 block 256 线程、每线程 64 个寄存器，寄存器一项允许 $$65536 / (64 \times 256) = 4$$ 个 block = 32 个 warp，occupancy 50%。[《CUDA 编程模型与第一个 kernel》的「两个必备的编译选项」一节](/cuda-programming-model-and-first-kernel.html#4-两个必备的编译选项)会用 `nvcc -Xptxas -v` 看到每个 kernel 的寄存器数，这个算式就派上用场。
 
-### 4. Tensor Core 在哪里，和 CUDA Core 是什么关系
+### 5. Tensor Core 在哪里，和 CUDA Core 是什么关系
 
 Tensor Core 不是独立于 SM 的另一块芯片，它就是 SM 每个 partition 里的一个执行单元（第二章 SM 图里每个 partition 的那个"1 Tensor Core"），和 FP32 单元并列，由同一个 warp 调度器发射指令。区别在于指令的形状：
 
@@ -470,7 +500,7 @@ Tensor Core 有两个约束决定了后面几篇的很多设计：
 
 ## 五、内存层次：容量、带宽、延迟
 
-### 1. 一张图、一张表
+### 1. 各级存储的位置、容量、带宽与延迟
 
 GPU 上一个字节从 HBM 到 ALU 要经过的每一级，和第三章的硬件层级是一一对应的：一个 lane（thread）私有的是寄存器，一个 block 共享的是 shared memory，整卡共享的是 L2 和 HBM：
 
@@ -502,16 +532,26 @@ flowchart TB
     L2 <-.->|"共享，透明"| g
 ```
 
+上图按「谁能看到」排；这些存储在芯片上各在哪里、用什么介质做的，是另一张图：
+
+![A100 各级存储的介质与位置：SM 内 SRAM、die 上 L2、封装内 HBM](/img/in-post/gpu-architecture-and-roofline-memory-placement.svg)
+
+**说明**：
+
+- 寄存器、L1/shared、L2 都是 SRAM，做在 GPU die 上；寄存器和 L1/shared 在每个 SM 里面，L2 在 SM 之外、夹在两排 SM 中间。
+- A100 的 L2 分成两个分区，每个分区缓存直接连在它上面的那部分 SM 的访存，硬件维持两个分区之间的一致性，对程序员仍是一块 40 MB 的 L2；每个分区 40 个 512 KB 的 slice，每个内存控制器配 8 个 slice（[NVIDIA A100 白皮书](https://images.nvidia.com/aem-dam/en-zz/Solutions/data-center/nvidia-ampere-architecture-whitepaper.pdf)）。
+- HBM 是 DRAM，几层内存芯片叠成一个堆栈，放在 GPU die 旁边；A100 启用 5 个堆栈、10 个 512-bit 内存控制器。堆栈与 GPU die 一起放在一块无源硅中介层上、封在同一个封装里（[NVIDIA Tesla P100 白皮书](https://images.nvidia.com/content/pdf/tesla/whitepaper/pascal-architecture-whitepaper.pdf)介绍 HBM2 时的说法），所以 HBM 不在 GPU die 上，但也不出封装。
+
 容量、带宽和延迟大致如下（A100，量级示意）：
 
-| 层级 | 容量（每 SM / 整卡） | 带宽 | 延迟（周期） |
-|---|---|---|---|
-| 寄存器 | 256 KiB / SM（27 MiB 整卡） | 每 SM 每周期数 KB | ~0（流水线内） |
-| shared memory / L1 | 192 KB / SM（shared ≤ 164 KB） | 每 SM 每周期 128 B（整卡 ≈ 19 TB/s） | ~20–30 |
-| L2 | 40 MB（整卡共享） | 数 TB/s 量级 | ~200 |
-| HBM2e | 80 GB | 约 2.0 TB/s（标称） | ~400–800 |
+| 层级 | 介质与位置 | 容量（每 SM / 整卡） | 带宽 | 延迟（周期） |
+|---|---|---|---|---|
+| 寄存器 | SRAM，每个 SM 内，按 partition 分成 4 份 | 256 KiB / SM（27 MiB 整卡） | 每 SM 每周期数 KB | ~0（流水线内） |
+| shared memory / L1 | SRAM，每个 SM 内，4 个 partition 共用 | 192 KB / SM（shared ≤ 164 KB） | 每 SM 每周期 128 B（整卡 ≈ 19 TB/s） | ~20–30 |
+| L2 | SRAM，GPU die 上、SM 与内存控制器之间，分两个分区 | 40 MB（整卡共享） | 数 TB/s 量级 | ~200 |
+| HBM2e | DRAM 堆栈，GPU die 之外、同一封装内 | 80 GB | 约 2.0 TB/s（标称） | ~400–800 |
 
-Table: A100 内存层级的容量、带宽与延迟
+Table: A100 内存层级的介质、位置、容量、带宽与延迟
 
 H100 对应的数字：shared/L1 每 SM 256 KB（shared 最大 228 KB），L2 50 MB，HBM3 80 GB 约 3.35 TB/s；每 SM 每周期 shared 带宽仍是 128 字节。
 
@@ -526,7 +566,7 @@ H100 对应的数字：shared/L1 每 SM 256 KB（shared 最大 228 KB），L2 50
 
 **寄存器**是每个线程私有的，编译器分配，程序员不能直接控制，但能通过代码结构影响（一个线程持有的中间结果越多，寄存器越多，occupancy 越低）。[《GEMM——从 naive 到分块》的寄存器分块](/gemm-from-naive-to-tiled.html#五v3寄存器分块含-v4-的加载优化)就是有意让每个线程在寄存器里持有一个 8×8 的输出 tile，用 occupancy 换数据复用。
 
-**shared memory** 是一个 block 内所有线程共享的、程序员显式管理的片上存储，物理上和 L1 是同一块 SRAM，比例可配置。它是 block 内线程协作的唯一高速通道：reduction 里跨线程求和、GEMM 里把 A、B 的 tile 装进来让所有线程复用、attention 里放 K、V 的分块。它被分成 32 个 bank，每个 bank 每周期服务一个 4 字节的访问，32 个线程恰好各访问一个不同 bank 时才能达到每周期 128 字节，否则发生 bank conflict、串行化。[《共享内存与 reduction》的「bank conflict」一节](/shared-memory-reduction-and-softmax.html#4-bank-conflict32-个-bank每个-4-字节)讨论。
+**shared memory** 是一个 block 内所有线程共享的、程序员显式管理的片上存储，物理上和 L1 是同一块 SRAM，比例可配置。它是 block 内线程协作的唯一高速通道：reduction 里跨线程求和、GEMM 里把 A、B 的 tile 装进来让所有线程复用、attention 里放 K、V 的分块。它被分成 32 个 bank：每个 bank 是这块 SRAM 里一个能独立读写的子阵列，每周期服务一个 4 字节的访问，同一周期落到同一个 bank 不同地址上的访问只能串行。32 个线程恰好各访问一个不同 bank 时才能达到每周期 128 字节，否则发生 bank conflict、串行化。[《共享内存与 reduction》的「bank conflict」一节](/shared-memory-reduction-and-softmax.html#4-bank-conflict32-个-bank每个-4-字节)讨论。
 
 **L1** 对程序员透明，主要用于缓存全局内存读取和合并访存事务。**L2** 是整卡共享的，所有 SM 的 HBM 流量都经过它；它的存在让"多个 block 读同一份数据"时实际 HBM 流量低于理论值——这一点在讨论 GEMM 为什么能是 compute-bound 时很关键。
 
@@ -850,7 +890,7 @@ flowchart TD
     R -->|"I > ridge"| C["<b>compute-bound</b><br/>目标：Tensor Core 利用率 70–85%"]:::cb
     M --> T["<b>2. 用 cudaEvent 测 T_actual</b><br/>• 测法：预热、中位数、L2 flush<br/>• 算带宽利用率、算力利用率<br/>• 算实际流量 / 理论流量"]
     C --> T
-    T -->|"对应利用率<br/>已接近上限"| D1["<b>到屋顶了</b><br/>只能减字节 / 减 FLOP<br/>融合、低精度<br/>不写中间结果"]:::done
+    T -->|"对应利用率<br/>已接近上限"| D1["<b>到屋顶了</b><br/>• 只能减字节 / 减 FLOP<br/>• 融合、低精度<br/>• 不写中间结果"]:::done
     T -->|"两个利用率<br/>都低"| D2["<b>latency-bound</b><br/>• 提高 occupancy、ILP<br/>• 更多 block 填满 SM"]:::fix
     T -->|"实际流量<br/>≫ 理论流量"| D3["<b>访存模式问题</b><br/>• coalescing<br/>• tile 复用<br/>• L2 友好的 block 顺序"]:::fix
     T -->|"算力利用率低<br/>但流量正常"| D4["<b>搬运没藏在计算后面</b><br/>• 流水线<br/>• 异步拷贝<br/>• 减少非 MMA 指令"]:::fix
@@ -863,9 +903,9 @@ flowchart TD
 这一篇没有写任何完整的 kernel，但建立了后面各篇都要用的坐标系：
 
 - CPU 用晶体管买单线程延迟（分支预测、OoO、大 cache），GPU 用晶体管买吞吐（ALU、寄存器），并用零开销的 warp 切换代替 OoO 来隐藏延迟；所有驻留 warp 的状态同时住在寄存器文件里，因此驻留数受寄存器总量硬性限制（occupancy）；
-- 硬件组织工作的两种批量：**warp**（32 个 lane 执行同一条指令，SIMT；分歧串行、访存按 warp 合并）和 **block**（分派到一个 SM 的单位，不迁移；block 内可共用 SM 的 shared memory，block 之间独立无序）；硬件四层（整卡 → SM → warp → lane）对应编程模型的 grid → block →（warp）→ thread；
-- SM 是基本单元，A100 有 108 个、H100 有 132 个；每 SM 4 个 warp 调度器、64 个 FP32 CUDA Core（H100 是 128 个）、4 个 Tensor Core、256 KiB 寄存器、最多 64 个驻留 warp；分歧的分支串行执行；
-- 内存层次与作用域一一对应：寄存器（thread 私有，~0 周期）→ shared/L1（block 共享，~20–30 周期，每 SM 每周期 128 B）→ L2（整卡共享，~200 周期，数 TB/s）→ HBM（~400–800 周期，2.0 / 3.35 TB/s）；shared 的总带宽比 HBM 高一个数量级，是数据复用的场所；
+- 硬件组织工作的两种批量：**warp**（32 个 lane 执行同一条指令，SIMT；每个 lane 在寄存器文件里有自己的一列槽位；分歧串行、访存按 warp 合并）和 **block**（分派到一个 SM 的单位，不迁移；block 内可共用 SM 的 shared memory，block 之间独立无序）；调度分两级：全局调度器把 block 分派到 SM，SM 内的 warp 调度器逐周期发射 warp 的指令；硬件四层（整卡 → SM → warp → lane）对应编程模型的 grid → block →（warp）→ thread；
+- SM 是基本单元，A100 有 108 个、H100 有 132 个；每 SM 分成 4 个 partition，各有一个 warp 调度器、64 KB 寄存器文件、16 个 FP32 单元和 1 个 Tensor Core，合计 64 个 FP32 CUDA Core（H100 是 128 个）、4 个 Tensor Core、256 KiB 寄存器、最多 64 个驻留 warp；CUDA Core 是一个 FP32 执行单元、不是独立的核心，一条 FFMA 在 16 个单元上分两拍；warp 驻留后固定在一个 partition 上，4 个调度器各管一组；分歧的分支串行执行；
+- 内存层次与作用域一一对应：寄存器（thread 私有，~0 周期）→ shared/L1（block 共享，~20–30 周期，每 SM 每周期 128 B）→ L2（整卡共享，~200 周期，数 TB/s）→ HBM（~400–800 周期，2.0 / 3.35 TB/s）；前三级是 GPU die 上的 SRAM，HBM 是 die 之外、同一封装内的 DRAM 堆栈；shared 的总带宽比 HBM 高一个数量级，是数据复用的场所；
 - Tensor Core 是 SM 内与 CUDA Core 并列的执行单元，一条指令做一个小矩阵乘加，A100 每 SM 每周期 1024 次 dense BF16 FMA，是 CUDA Core 的 16 倍；
 - Roofline：$$I = F / B$$，$$T = \max(F / P_{peak}, B / BW)$$，ridge $$= P_{peak} / BW$$；A100 BF16 156、FP32 约 10，H100 BF16 295；每代硬件 ridge 都右移，更多算子变成 memory-bound；
 - elementwise（$$I = 1/6$$）、RMSNorm（$$I \approx 1$$）、decode attention（$$I \approx 4$$）在 ridge 左侧，时间由字节数决定，目标是 85–90% 的带宽利用率；GEMM 4096³（$$I \approx 1365$$）在右侧，时间由 FLOPs 决定，但只有 tile 足够大、L2 复用足够时才真正 compute-bound；
@@ -950,6 +990,14 @@ Table: 四个 kernel 例子的算术强度与 Roofline 理论时间
    <details markdown="1"><summary>答案</summary>
 
    两条屋顶都没碰到，latency-bound：看 achieved occupancy 与它的限制因素（寄存器 / shared / grid 大小），看 warp stall 原因（long scoreboard = 等全局访存、barrier = 等同步）；处方是提高占用率或每线程的 ILP。
+
+   </details>
+
+6. A100 一个 partition 有 16 个 FP32 单元，一条 warp 的 FFMA 要几拍才发完？规格里的「6912 个 CUDA Core」是 6912 个能各自执行程序的核心吗？
+
+   <details markdown="1"><summary>答案</summary>
+
+   2 拍：32 个 lane ÷ 16 个单元。不是：CUDA Core 是一个 FP32 执行单元，没有自己的取指、译码和调度，6912 = 108 × 64 数的是 FP32 单元；能独立挑 warp、发指令的是 108 × 4 = 432 个 warp 调度器。
 
    </details>
 

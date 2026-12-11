@@ -78,13 +78,38 @@ flowchart LR
 
 **GPU 用零开销 warp 切换隐藏延迟——面积给了 ALU 不给缓存**
 
-![CPU 与 GPU 芯片版图的对比：CPU 几个大核心，ALU 只占一角，其余是分支预测、乱序调度与私有缓存；A100 由 108 个 SM 铺满，每个 SM 是四组简单的执行单元](/img/in-post/gpu-cpu-vs-gpu-die-layout.svg){: style="max-height: 340px"}
+![CPU 与 GPU 芯片版图的对比：CPU 几个大核心，ALU 只占一角，其余是分支预测、乱序调度与私有缓存（L1D 32–48 KB、L2 约 1–2 MB）；A100 由 108 个 SM 铺满，每个 SM 是四组简单的执行单元](/img/in-post/gpu-cpu-vs-gpu-die-layout.svg){: style="max-height: 340px"}
 
 <aside class="notes" markdown="1">
 原文 /gpu-architecture-and-roofline.html。延迟：寄存器 0 / shared 20–30 / L2 200 / HBM 400–800 周期。
 结论原文：GPU 用**零开销 warp 切换**而非乱序执行隐藏延迟——芯片面积给了 ALU 而不是缓存与预测器；一段计算理论上最快多快由 $$T = \max(F/P_{peak},\ B/BW)$$ 决定。
 各篇关键词：01 字节数 / FLOPs / ridge point；02 怎么写、怎么测；03 把带宽用满；04 softmax / LayerNorm / online softmax；05 复用让强度过 ridge；06 把分块接到 mma；07 编译器替你做前六篇的一半；08 FlashAttention / PagedAttention——汇合点。
 全称：05 GEMM：naive→分块；08 Attention kernel；09 量化与融合 kernel；10 剖析、测试与贡献；11 从 CUDA 到昇腾。
+</aside>
+
+<!-- v -->
+
+### 一个 SM 的 partition：CUDA Core 是 FP32 单元
+
+**CUDA Core 是一个 FP32 执行单元，不是核心；一条 FFMA 分两拍**
+
+![一个 partition 的内部：warp 调度器、CUDA Core 与一条 FFMA 的两拍](/img/in-post/gpu-architecture-and-roofline-partition-cuda-core.svg){: style="max-height: 440px"}
+
+<aside class="notes" markdown="1">
+每 SM 4 个 partition，各有一个 warp 调度器、64 KB 寄存器、16 FP32 / 16 INT32 / 8 FP64 / 1 Tensor Core。6912 个 CUDA Core = 108 × 64 个 FP32 单元；能独立发指令的是 432 个 warp 调度器。
+两级调度：全局 block 调度器（GigaThread 引擎）把 block 分派到 SM；SM 内 warp 驻留后固定在一个 partition，4 个调度器各管一组（Volta 微基准测得 warp 编号 % 4，NVIDIA 未写明）。为什么是 4 个：一个调度器每周期一条 warp 指令，喂不满 64 个 FP32 单元；Maxwell 起分 4 个 processing block，白皮书理由是简化设计与调度逻辑、省面积和功耗。
+</aside>
+
+<!-- v -->
+
+### 各级存储在哪里
+
+**寄存器、shared、L2 是 die 上的 SRAM；HBM 是封装内的 DRAM 堆栈**
+
+![A100 各级存储的介质与位置：SM 内 SRAM、die 上 L2、封装内 HBM](/img/in-post/gpu-architecture-and-roofline-memory-placement.svg){: style="max-height: 440px"}
+
+<aside class="notes" markdown="1">
+L2 40 MB 分两个分区，挨着内存控制器；HBM2e 5 个堆栈 × 16 GB，与 GPU die 同在硅中介层上。延迟：寄存器 ~0 / shared 20–30 / L2 ~200 / HBM 400–800 周期。
 </aside>
 
 <!-- v -->
