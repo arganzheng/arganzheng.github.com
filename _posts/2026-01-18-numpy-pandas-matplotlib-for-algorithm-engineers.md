@@ -16,11 +16,49 @@ updated: 2026-09-20
 
 ## 一、总览
 
-### 1. 本文的组织方式
-
 三个库按"在一次实验里被用到的顺序"排：先用 NumPy 把模型的数学写出来并验证（二到五章），跑完实验用 Pandas 分析结果（六章），训练过程中用 Matplotlib 看曲线（七章）。NumPy 占了一多半篇幅，因为形状直觉是后面 PyTorch 四篇的基础，而 Pandas 与 Matplotlib 只需要各会几个操作。第八章回答一个常被问到的问题：这三个库与 PyTorch 各管什么、边界在哪。
 
-### 2. 三件事与章节安排
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：本篇主线：NumPy 四章建立形状直觉并手写 attention，再用 Pandas 读评测表、Matplotlib 看曲线，最后划清三个库与 PyTorch 的边界
+flowchart TB
+    subgraph GN["NumPy：建立形状直觉（第二至五章）"]
+        direction TB
+        C2["<b>ndarray 与轴（第二章）</b><br/>• 形状与 dtype<br/>• 索引与切片<br/>• 沿哪个维度都是轴"]
+        C3["<b>广播（第三章）</b><br/>• 三条规则<br/>• 模型里的广播<br/>• 能跑但错"]
+        C4["<b>reshape、transpose 与 einsum（第四章）</b><br/>• 多头 attention 的形状变换<br/>• einsum：把公式翻译成代码"]
+        C5["<b>手写 causal attention（第五章）</b><br/>• 30 行 NumPy 实现<br/>• 与 PyTorch 对数值"]
+        C2 -->|"形状不同的两个数组相加"| C3
+        C3 -->|"改形状、换轴的顺序"| C4
+        C4 -->|"拼成一个完整的算子"| C5
+    end
+    C6["<b>Pandas：评测的错误分析（第六章）</b><br/>• groupby、merge、query<br/>• 带着置信区间读表<br/>• Polars"]
+    C7["<b>Matplotlib：看曲线（第七章）</b><br/>• 对数 x 轴看早期<br/>• 多 seed 画均值与阴影带<br/>• 双对数"]
+    C8["<b>三个库与 PyTorch 的边界（第八章）</b><br/>• 各管什么<br/>• 什么时候互转"]
+    C5 -->|"模型写对了，实验跑完看结果表"| C6
+    C6 -->|"表之外看训练曲线"| C7
+    C7 -->|"三个库与 PyTorch 各管一段"| C8
+    classDef np fill:#e3f2fd,stroke:#1565c0;
+    classDef pd fill:#e8f5e9,stroke:#2e7d32;
+    classDef plt fill:#fff3e0,stroke:#ef6c00;
+    classDef bound fill:#f5f5f5,stroke:#616161;
+    class C2,C3,C4,C5 np;
+    class C6 pd;
+    class C7 plt;
+    class C8 bound;
+```
+
+**说明**：
+
+- **ndarray 与轴**：ndarray 是一块内存加形状和 dtype；softmax、LayerNorm、attention 各沿哪个维度规约，都是「轴」一个概念（[第二章](#二ndarray-与轴)）。
+- **广播**：右对齐、相等或为 1、为 1 的被复制；`(3,) + (3, 1)` 静默变成 `(3, 3)`，是「能跑但错」的第一种形状 bug（[第三章](#三广播)）。
+- **reshape、transpose 与 einsum**：多头 attention 用 reshape 拆 head、transpose 把 head 挪到前面；einsum 把公式直接翻译成代码（[第四章](#四reshapetranspose-与-einsum)）。
+- **手写 causal attention**：30 行 NumPy 与 PyTorch 对到 $$10^{-7}$$，这是验证手写算子的标准做法（[第五章](#五手写-causal-attention)）。
+- **Pandas：评测的错误分析**：按类别聚合、对齐 baseline、找退化的题，读表时带着置信区间（[第六章](#六pandas评测的错误分析)）。
+- **Matplotlib：看曲线**：对数 x 轴看训练早期，多 seed 画均值与阴影带（[第七章](#七matplotlib看曲线)）。
+- **三个库与 PyTorch 的边界**：NumPy 管参考语义与预处理，PyTorch 管训练本体，Pandas 管结果表，Matplotlib 管看图（[第八章](#八三个库与-pytorch-的边界)）。
+
+### 1. 三件事与章节安排
 
 | 事 | 用到的 | 出口 | 章 |
 |---|---|---|---|

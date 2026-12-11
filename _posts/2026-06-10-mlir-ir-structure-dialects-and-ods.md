@@ -19,6 +19,56 @@ Triton 编译器的 C++ 部分——`lib/` 目录下五万多行——没有一�
 
 本文按**从数据结构到声明再到实例**组织：先说 MLIR 为什么存在（第二章），然后自下而上讲它的核心数据结构（第三章）、方言这个组织单位（第四章）、用 ODS 声明一个 op 并看它生成什么（第五章）、Trait 与 Interface 这个"pass 与 op 之间的契约"（第六章）、Region 与结构化控制流（第七章）、Type 与 Attribute 怎样承载 layout（第八章），最后拿 Triton 的 `tt.load`、`tt.dot`、`tt.reduce`、`#ttg.blocked` 的定义逐行对照（第九章）。
 
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：本篇主线：从 MLIR 为什么存在出发，讲数据结构与方言、声明与契约、承载 Triton 设计的两种结构，最后对照读 Triton 的定义
+flowchart TB
+    C2["<b>MLIR 为什么存在（第二章）</b><br/>• LLVM 只有一层中端 IR<br/>• 基础设施与内容分离"]
+    subgraph GD["数据结构与组织单位（第三、四章）"]
+        direction TB
+        C3["<b>核心数据结构（第三章）</b><br/>• Operation、Region、Block、Value<br/>• 通用形式：数据结构的直接打印<br/>• 一切都是 Op"]
+        C4["<b>Dialect（第四章）</b><br/>• 命名空间 + op / type / attribute<br/>• 标准方言的分工，Triton 加了哪几个"]
+        C3 -->|"op 按方言分组"| C4
+    end
+    subgraph GS["声明与契约（第五、六章）"]
+        direction TB
+        C5["<b>ODS：一段声明生成什么（第五章）</b><br/>• TableGen 声明 op<br/>• 生成类、访问器、builder、verifier"]
+        C6["<b>Trait 与 Interface（第六章）</b><br/>• 静态性质与可查询的方法集<br/>• LICM 从哪些接口拿信息"]
+        C5 -->|"声明里列出的 trait 与接口"| C6
+    end
+    subgraph GT["承载 Triton 设计的两种结构（第七、八章）"]
+        direction TB
+        C7["<b>Region 与结构化控制流（第七章）</b><br/>• Block 参数代替 φ<br/>• Triton 把 scf 保留到最后"]
+        C8["<b>Type 与 Attribute：layout 的载体（第八章）</b><br/>• 唯一化与不可变<br/>• encoding 槽位，改 layout 等于换类型"]
+    end
+    C9["<b>对照读 Triton（第九章）</b><br/>• TT_LoadOp、TT_DotOp、TT_ReduceOp<br/>• TritonGPU_Dialect"]
+    C2 -->|"基础设施由什么组成"| C3
+    C4 -->|"方言里的 op 怎么声明"| C5
+    C6 -->|"控制流 op 靠接口描述汇合"| C7
+    C5 -->|"属性也用同一套声明"| C8
+    C7 --> C9
+    C8 --> C9
+    classDef gd fill:#e3f2fd,stroke:#1565c0;
+    classDef gs fill:#e8f5e9,stroke:#2e7d32;
+    classDef gt fill:#f3e5f5,stroke:#6a1b9a;
+    classDef other fill:#fff3e0,stroke:#ef6c00;
+    class C3,C4 gd;
+    class C5,C6 gs;
+    class C7,C8 gt;
+    class C2,C9 other;
+```
+
+**说明**：
+
+- **MLIR 为什么存在**：每个需要更高抽象的前端都自己造一层 IR，重复实现打印、验证、pass；MLIR 把基础设施与内容分开（[第二章](#二mlir-为什么存在)）。
+- **核心数据结构**：Operation 拥有 Region，Region 拥有 Block，Block 拥有 Operation；Value 只有 OpResult 与 BlockArgument 两种（[第三章](#三核心数据结构)）。
+- **Dialect**：Triton 借用 `arith` / `scf` / `llvm` 等方言，自定义 `tt` / `ttg` / `ttng` 等方言（[第四章](#四dialect)）。
+- **ODS**：一段 TableGen 声明生成 op 的 C++ 类与 verifier、parser / printer，`has*` 开关处只生成声明（[第五章](#五ods一段声明生成什么)）。
+- **Trait 与 Interface**：pass 通过它们而不是具体 op 工作；核心问题第一问的答案在这里（[第六章](#六trait-与-interface)）。
+- **Region 与结构化控制流**：Block 参数与函数参数、Region 参数是同一机制，所以不用 φ；核心问题第二问的答案在这里（[第七章](#七region-与结构化控制流)）。
+- **Type 与 Attribute**：`RankedTensorType` 的 encoding 槽位承载 layout，类型不可变，改 layout 就要建新值（[第八章](#八type-与-attributelayout-的载体)）。
+- **对照读 Triton**：`TT_LoadOp` 的定义用到了前面讲的全部机制（[第九章](#九对照读-triton)）。
+
 贯穿的例子仍是[《编译器的骨架》](/compiler-skeleton-ir-ssa-and-passes.html)的 `sum` 函数，这次写成 MLIR：
 
 ```mlir title="sum 函数的 MLIR 版本"

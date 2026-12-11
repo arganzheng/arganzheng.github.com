@@ -16,6 +16,55 @@ updated: 2026-10-13
 
 ## 一、总览：一步更新——四种优化器与两种训练策略
 
+本篇从最简单的 SGD 出发，每章往一步更新里加一样东西，并问它改变了更新量的哪个性质、代价是什么。第二到五章是四种优化器，决定更新量从哪来；第六、七章是两种训练策略，套在任何优化器外面，只约束步长；第八章算优化器状态的显存账，第九章在同一个 MNIST MLP 上把前面每一项测一遍。
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：本篇主线：四种优化器决定更新量从哪来，两种训练策略约束步长，最后算状态的账并实测
+flowchart TB
+    subgraph GO["优化器：更新量从哪来（第二到五章）"]
+        direction TB
+        C2["<b>SGD（第二章）</b><br/>• batch 梯度无偏，方差 ∝ 1/B<br/>• 线性 scaling 规则、梯度累积与失效点"]
+        C3["<b>Momentum（第三章）</b><br/>• 梯度的指数移动平均<br/>• 有效学习率放大 1/(1−β)"]
+        C4["<b>Adam（第四章）</b><br/>• 两个矩与偏差修正<br/>• 第一步更新量恰好是 η<br/>• β₂ 的记忆窗"]
+        C5["<b>AdamW（第五章）</b><br/>• L2 被 1/√v 缩放，AdamW 不被<br/>• weight decay 设定参数范数的平衡点"]
+        C2 -->|"噪声让方向来回震荡"| C3
+        C3 -->|"所有参数共用一个步长"| C4
+        C4 -->|"weight decay 混进梯度就不对"| C5
+    end
+    subgraph GS["训练策略：约束步长（第六、七章）"]
+        direction TB
+        C6["<b>学习率调度（第六章）</b><br/>• warmup 为什么几乎不能省<br/>• cosine 与 WSD，峰值学习率的量级"]
+        C7["<b>梯度裁剪（第七章）</b><br/>• 全局范数裁剪<br/>• 梯度范数曲线怎么读"]
+        C6 -->|"步长随时间的形状之外，还要一个上界"| C7
+    end
+    subgraph GL["落地（第八、九章）"]
+        direction TB
+        C8["<b>优化器状态的账（第八章）</b><br/>• 16 字节 / 参数里的 12<br/>• 8-bit Adam、Adafactor、二阶与新优化器"]
+        C9["<b>MNIST 案例（第九章）</b><br/>• 每个优化器扫五个学习率<br/>• warmup、AdamW、scaling、裁剪各一个实验"]
+        C8 -->|"把每一项放回同一个网络上测"| C9
+    end
+    C5 -->|"更新量定了，步长随时间怎么变"| C6
+    C7 -->|"这些状态占多少显存"| C8
+    classDef opt fill:#e3f2fd,stroke:#1565c0;
+    classDef strat fill:#fff3e0,stroke:#b45309;
+    classDef land fill:#e8f5e9,stroke:#2e7d32;
+    class C2,C3,C4,C5 opt;
+    class C6,C7 strat;
+    class C8,C9 land;
+```
+
+**说明**：
+
+- **优化器 ① SGD**：batch 梯度无偏、方差随 $$1/B$$ 下降，由此得到线性 scaling 规则，并在临界 batch 处失效（[第二章](#二sgd-与它的噪声)）。
+- **优化器 ② Momentum**：把历史梯度做指数移动平均，一致的方向累积、震荡的方向抵消（[第三章](#三momentum)）。
+- **优化器 ③ Adam**：用 $$\hat m / \sqrt{\hat v}$$ 给每个参数自己的步长尺度，偏差修正后第一步就是满步长（[第四章](#四adam)）。
+- **优化器 ④ AdamW**：weight decay 不进梯度、不被 $$1/\sqrt{v}$$ 缩放；同一个 $$\lambda$$ 下两种写法的权重范数差一个量级（[第五章](#五adamw-与-l2-正则的区别)）。
+- **策略 ① 学习率调度**：warmup 让 $$v$$ 先学到尺度，之后 cosine 或 WSD 决定怎么降（[第六章](#六学习率调度)）。
+- **策略 ② 梯度裁剪**：全局范数超过阈值就等比缩小，限制步长的上界（[第七章](#七梯度裁剪)）。
+- **优化器状态的账**：混合精度 + AdamW 每参数 16 字节里 12 字节属于优化器，以及省状态的几种做法（[第八章](#八优化器状态的账与更省的优化器)）。
+- **MNIST 案例**：两层 MLP 比优化器，64 层 Pre-Norm 网络看 warmup，其余实验各测一项（[第九章](#九案例同一个-mnist-mlp优化器与训练策略各试一遍)）。
+
 ### 1. 一步更新的解剖
 
 从梯度 $$g_t$$ 到参数更新 $$\Delta\theta_t$$，中间经过的是四种优化器与两种训练策略：
@@ -47,7 +96,7 @@ flowchart LR
     G["梯度 $$g_t$$"] --> C["<b>裁剪</b><br/>$$g \leftarrow g \cdot \min(1, c/\lVert g \rVert)$$"]
     C --> M["<b>一阶矩 m</b><br/>$$m \leftarrow \beta_1 m + (1-\beta_1) g$$<br/>• Momentum：方向"]
     C --> V["<b>二阶矩 v</b><br/>$$v \leftarrow \beta_2 v + (1-\beta_2) g^2$$<br/>• 每参数的尺度"]
-    M --> D["<b>归一化的更新量</b><br/>$$\hat m / (\sqrt{\hat v} + \epsilon)$$<br/>量级 ≈ 1，与 g 大小无关"]
+    M --> D["<b>归一化的更新量</b><br/>$$\hat m / (\sqrt{\hat v} + \epsilon)$$<br/>• 量级 ≈ 1，与 g 大小无关"]
     V --> D
     D --> LR["<b>× $$\eta_t$$</b><br/>warmup / cosine / WSD"]
     TH["参数 $$\theta$$"] --> WD["<b>weight decay</b><br/>$$\eta_t \cdot \lambda \cdot \theta$$"]

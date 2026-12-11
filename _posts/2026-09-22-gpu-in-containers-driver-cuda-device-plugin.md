@@ -26,6 +26,49 @@ updated: 2026-12-04
 
 ## 一、总览：GPU Pod 一路上会遇到的五个问题
 
+本篇按问题组织：一个要 GPU 的 Pod 从提交到跑起来，团队先后会遇到五个问题，第二到六章各回答一个，需要哪个机制就在那一章讲；第七章是这些机制合起来的副作用，组件多到每台节点都要装一遍；第八章把五个问题放回一个 Pod 的七步里回顾，第九章在 `mini-platform/gpu/` 里动手。
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：本篇主线：五个问题按遇到的先后各占一章，再由 GPU Operator 把组件装到每台节点，最后回顾与实践
+flowchart TB
+    subgraph GQ["五个问题（第二至六章）"]
+        direction TB
+        C2["<b>Pod 一直 Pending（第二章）</b><br/>• device plugin 让 kubelet 数得清 GPU<br/>• 只能计数的三个局限"]
+        C3["<b>卡分错了（第三章）</b><br/>• GFD 节点标签、按规格拆资源名<br/>• DRA：按属性选卡"]
+        C4["<b>容器起不来（第四章）</b><br/>• 四层栈与规则一<br/>• Container Toolkit：hook 与 CDI"]
+        C5["<b>CUDA 报错（第五章）</b><br/>• 规则二、规则三与 compat 包<br/>• 核心问题的三个组合"]
+        C6["<b>迟迟不运行（第六章）</b><br/>• 镜像的分层与多阶段构建<br/>• 拉取时间的算术"]
+        C2 -->|"数得清，但只认个数"| C3
+        C3 -->|"分到了卡，要把卡和驱动库放进容器"| C4
+        C4 -->|"容器起来了，CUDA 版本还要对得上"| C5
+        C5 -->|"版本都对，冷节点上还要等镜像"| C6
+    end
+    C7["<b>GPU Operator（第七章）</b><br/>• ClusterPolicy 统一编排<br/>• 节点标签的三个来源"]
+    C8["<b>回顾（第八章）</b><br/>• 一个 Pod 从 Pending 到用上 GPU 的七步<br/>• 问题、机制与代价总表"]
+    C9["<b>实践（第九章）</b><br/>• 装 GPU Operator<br/>• 复现版本不匹配、DRA 初试"]
+    C6 -->|"组件太多，每台节点都要装一遍"| C7
+    C7 -->|"装齐之后走一遍全程"| C8
+    C8 -->|"在 mini-platform 里动手"| C9
+    classDef q fill:#e3f2fd,stroke:#1565c0;
+    classDef op fill:#fff3e0,stroke:#ef6c00;
+    classDef wrap fill:#f5f5f5,stroke:#616161;
+    class C2,C3,C4,C5,C6 q;
+    class C7 op;
+    class C8,C9 wrap;
+```
+
+**说明**：
+
+- **问题 ① Pending**：GPU 是扩展资源，没人上报就按 0 处理；device plugin 向 kubelet 报卡、分卡、做健康检查，但调度器只看到一个整数（[第二章](#二pod-一直-pendingdevice-plugin-让-kubelet-数得清-gpu)）。
+- **问题 ② 卡分错了**：按型号和显存选卡有三种方案：GFD 标签加 `nodeSelector`、按规格拆资源名、DRA 按属性选（[第三章](#三卡分错了节点标签按规格拆资源名与-dra)）。
+- **问题 ③ 容器起不来**：驱动、驱动库、CUDA Runtime、上层库分属四层，Container Toolkit 把设备和驱动库注入容器，并按规则一检查版本（[第四章](#四容器起不来四层栈与-container-toolkit)）。
+- **问题 ④ CUDA 报错**：镜像里的 CUDA 与节点驱动差多少还能跑，由规则二、规则三决定；核心问题的三个组合在这里回答（[第五章](#五cuda-报错兼容规则与核心问题)）。
+- **问题 ⑤ 迟迟不运行**：10 GB 的镜像决定冷节点上的启动时间，分层、多阶段构建、预热和 P2P 分发各省一部分（[第六章](#六pod-迟迟不运行镜像的分层体积与拉取时间)）。
+- **GPU Operator**：驱动、Toolkit、device plugin、GFD 各是一个 DaemonSet，`ClusterPolicy` 把它们作为一套装到每台节点上（[第七章](#七每台节点都要装一遍gpu-operator)）。
+- **回顾**：把开篇的 Pod 放回装好全部组件的节点上走一遍七步，每种现象出在哪一步；再列问题、机制与代价总表（[第八章](#八回顾一个-pod-从-pending-到用上-gpu)）。
+- **实践**：在 `mini-platform/gpu/` 里装 GPU Operator、复现版本不匹配、试 DRA（[第九章](#九实践mini-platformgpu)）。
+
 ### 1. 五个问题
 
 开篇那个 Pending 的 Pod 和三种报错，再加上一个组件都装好之后才会注意到的"启动慢"，按团队遇到它们的先后排，是五个问题。它们出在 Pod 生命周期的不同阶段：

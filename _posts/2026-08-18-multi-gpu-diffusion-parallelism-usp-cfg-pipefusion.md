@@ -27,6 +27,47 @@ LLM serving 用多卡有两个理由：权重放不下（70B 的 140 GB 要切�
 
 ## 一、总览
 
+本篇先说扩散用多卡的目的与 LLM 不同（第二章）；然后逐个讲四种刀法：从 LLM 最熟悉的张量并行讲起，说明它为什么在这里不划算（第三章），再是序列并行（第四章）、CFG 并行（第五章）和利用时间冗余的 PipeFusion（第六章）；第七章是 DiT 前向之外的两项：VAE 解码怎样切、权重分片作为显存策略；第八章把这些并行乘起来配成卡数、按互联选型；第九章是实现对照与实践建议。
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：本篇主线：从多卡的目的出发，讲四种刀法，再补上 VAE 与权重分片，最后混合并行选型与实现对照
+flowchart TB
+    C2["<b>多卡的目的（第二章）</b><br/>• 切一个请求为延迟，吞吐永远是 DP 最优<br/>• scaling 为什么不到线性"]
+    subgraph GK["四种刀法（第三到六章）"]
+        direction TB
+        C3["<b>张量并行（第三章）</b><br/>• 每层两次 all-reduce<br/>• 切权重是唯一优势"]
+        C4["<b>序列并行（第四章）</b><br/>• Ulysses 换 head，Ring 传 K / V<br/>• USP：两者的组合"]
+        C5["<b>CFG 并行与 data parallel（第五章）</b><br/>• 两个分支两组卡，每步交换一次预测<br/>• 8 卡 CFG 2 × Ulysses 4 的编组"]
+        C6["<b>PipeFusion 与 DistriFusion（第六章）</b><br/>• 用上一步的 K / V 代替本步通信<br/>• patch 级流水线"]
+        C3 -->|"通信最多，换成只在 attention 前后交换"| C4
+        C4 -->|"CFG 的两次前向本来就独立"| C5
+        C5 -->|"跨节点时 SP 的通信也太贵"| C6
+    end
+    C7["<b>Parallel VAE 与 FSDP（第七章）</b><br/>• VAE 解码沿高度切条带<br/>• 权重分片作为显存策略"]
+    C8["<b>混合并行与选型（第八章）</b><br/>• 各并行度的乘积 = 卡数<br/>• NVLink、PCIe、跨节点各用什么<br/>• 视频上 SP 是必需"]
+    C9["<b>实现对照与实践（第九章）</b><br/>• 三个引擎的并行组<br/>• 实践建议"]
+    C2 -->|"先看 LLM 的做法为什么不划算"| C3
+    C6 -->|"DiT 之外：VAE 峰值与权重"| C7
+    C7 -->|"几种切法乘起来配成卡数"| C8
+    C8 -->|"各引擎里怎么配"| C9
+    classDef gk fill:#e3f2fd,stroke:#1565c0;
+    classDef other fill:#fff3e0,stroke:#ef6c00;
+    class C3,C4,C5,C6 gk;
+    class C2,C7,C8,C9 other;
+```
+
+**说明**：
+
+- **多卡的目的**：扩散单请求已经 compute-bound，多卡是把一个请求的 FLOPs 分开以缩短墙钟，4 卡只有 2.63×（[第二章](#二多卡的目的)）。
+- **张量并行**：在 DiT 上的切法与 LLM 相同，但同样卡数下通信最多、且在关键路径上（[第三章](#三张量并行)）。
+- **序列并行**：Ulysses 的通信是 TP 的 $$1/p$$，Ring 可以与计算重叠、跨节点友好（[第四章](#四序列并行)）。
+- **CFG 并行与 data parallel**：恒为 2 的免费并行，每步只交换 0.5 MB（[第五章](#五cfg-并行与-data-parallel)）。
+- **PipeFusion 与 DistriFusion**：通信是 SP 的 $$1/L$$，以太网互联时它赢；核心问题第二问的答案在这里（[第六章](#六pipefusion-与-distrifusion)）。
+- **Parallel VAE 与 FSDP**：DiT 能跑、VAE 解码 OOM 时切 VAE；卡装不下权重时分片（[第七章](#七parallel-vae-与-fsdp)）。
+- **混合并行与选型**：NVLink 上用 USP 加 CFG，PCIe / 以太网上加 PipeFusion；视频上 SP 是必需，是核心问题第三问的答案（[第八章](#八混合并行与选型)）。
+- **实现对照与实践**：三个引擎的并行组写法几乎相同，都从 vLLM / Megatron 演化来（[第九章](#九实现对照与实践)）。
+
 ### 1. 8 张卡怎么切：四种并行各通信多少
 
 ```mermaid

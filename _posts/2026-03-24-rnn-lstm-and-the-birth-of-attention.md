@@ -16,6 +16,53 @@ Attention 不是为 Transformer 发明的。2014 年它被加到一个循环神�
 
 ## 一、总览：一条线的四个节点
 
+本篇沿「每一步都是上一步的补丁」这条线走：第二、三章是循环网络和它在时间上的梯度连乘；第四章的门控给梯度一条加法通路；第五、六章换到翻译，固定向量装不下整句，attention 让 decoder 回头看每一步；第七章说明 RNN 剩下的两个缺点怎样被 Transformer 去掉；第八章用字符级 LSTM 与 nanoGPT 在同一份语料上对照，并给出各章实验的代码。
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：本篇主线：RNN → 时间上的梯度 → LSTM → seq2seq 的瓶颈 → attention → Transformer → 实验
+flowchart TB
+    subgraph GR["循环网络与它的梯度（第二、三章）"]
+        direction TB
+        C2["<b>循环网络（第二章）</b><br/>• 状态更新式，同一组权重处理任意长度<br/>• 沿时间展开成深度为 T 的网络"]
+        C3["<b>时间上的反向传播（第三章）</b><br/>• BPTT：沿时间反复乘同一个 W<br/>• 实测梯度随距离衰减、记忆长度"]
+        C2 -->|"展开后的梯度怎么传"| C3
+    end
+    C4["<b>LSTM 与 GRU（第四章）</b><br/>• 门控的细胞状态，更新式就是残差<br/>• 遗忘门偏置初始化为 1"]
+    subgraph GA["从 seq2seq 到 attention（第五、六章）"]
+        direction TB
+        C5["<b>seq2seq 与它的瓶颈（第五章）</b><br/>• encoder-decoder<br/>• 固定向量装不下，翻译质量随句长下降"]
+        C6["<b>attention 的诞生（第六章）</b><br/>• Bahdanau 的公式与对齐矩阵<br/>• 与 softmax(QKᵀ)V 的对应"]
+        C5 -->|"让 decoder 每步回头看 encoder"| C6
+    end
+    C7["<b>RNN 的两个缺点与 Transformer（第七章）</b><br/>• 串行：同一颗 CPU 算力差 4.5 倍<br/>• 路径长度 n → 1<br/>• 代价：平方级算量与 KV cache"]
+    C8["<b>字符级 LSTM 写莎士比亚（第八章）</b><br/>• 与 nanoGPT 同语料、同预算<br/>• 对齐矩阵热力图与其余实验的代码"]
+    C3 -->|"20 步外的梯度消失了"| C4
+    C4 -->|"能记远了，输入输出不等长怎么办"| C5
+    C6 -->|"有了 attention，循环还要吗"| C7
+    C7 -->|"同一份语料上比一比"| C8
+    classDef rnn fill:#e3f2fd,stroke:#1565c0;
+    classDef gate fill:#fff3e0,stroke:#b45309;
+    classDef attn fill:#f3e5f5,stroke:#6a1b9a;
+    classDef tf fill:#e8f5e9,stroke:#2e7d32;
+    classDef run fill:#f5f5f5,stroke:#616161;
+    class C2,C3 rnn;
+    class C4 gate;
+    class C5,C6 attn;
+    class C7 tf;
+    class C8 run;
+```
+
+**说明**：
+
+- **循环网络**：把上一步的隐藏状态喂回来，任意长度的序列用同一组权重处理；展开后是一个深度为 $$T$$、每层复用同一个 $$W$$ 的网络（[第二章](#二循环网络)）。
+- **时间上的反向传播**：梯度沿时间连乘同一个 Jacobian，实测随距离指数衰减，记不住 20 步之外（[第三章](#三时间上的反向传播)）。
+- **LSTM 与 GRU**：细胞状态从 $$c_{t-1}$$ 到 $$c_t$$ 只经一次逐元素乘和一次加法，这就是时间上的残差（[第四章](#四lstm-与-gru)）。
+- **seq2seq 与它的瓶颈**：encoder 把整句压成一个向量，句子一长就装不下（[第五章](#五seq2seq-与它的瓶颈)）。
+- **attention 的诞生**：decoder 每一步按相关性对 encoder 的全部隐状态加权，路径长度从 $$T$$ 变成 1（[第六章](#六attention-的诞生)）。
+- **RNN 的两个缺点与 Transformer**：串行喂不饱硬件、路径长度随距离增长；Transformer 去掉循环，代价是平方级算量与 KV cache（[第七章](#七rnn-的两个致命缺点与-transformer-的回答)）。
+- **字符级 LSTM 写莎士比亚**：与 nanoGPT 同一份语料、同一预算对照 val loss，并给出各章实验的代码与结果（[第八章](#八案例字符级-lstm-写莎士比亚)）。
+
 ### 1. 从循环到 attention
 
 | 节点 | 年 | 解决的问题 | 遗留的问题 | 实验 |

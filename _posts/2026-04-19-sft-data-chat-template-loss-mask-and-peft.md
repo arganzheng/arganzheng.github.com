@@ -18,6 +18,51 @@ updated: 2026-10-18
 
 ## 一、总览：SFT 在三件套上的位置
 
+本篇按一条 SFT 流水线的顺序走。第二、三章把数据准备好：示范从哪来、要多少，再用 chat template 变成带角色和边界的 token 序列；第四、五章是怎么训：loss 算在哪些 token 上，参数用全量还是 LoRA 更新；第六章看训完之后丢了什么；第七章算整条流水线的账并对照公开配方；第八章在 Qwen2.5-0.5B 上把五个选择各跑一遍。
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：本篇主线：数据 → 模板 → loss mask → 全量与 LoRA → 遗忘 → 成本与配方 → 实验
+flowchart TB
+    subgraph GD["把数据变成 token 序列（第二、三章）"]
+        direction TB
+        C2["<b>数据（第二章）</b><br/>• 三种来源，prompt 与回答各怎么造<br/>• LIMA 的 1K 与 Tülu 3 的 94 万<br/>• 质量过滤、去污染、多轮与配比"]
+        C3["<b>格式（第三章）</b><br/>• chat template 与特殊 token<br/>• 边界上的三个坑，特殊 token 欠训练"]
+        C2 -->|"对话要变成带角色和边界的序列"| C3
+    end
+    subgraph GT["怎么训（第四、五章）"]
+        direction TB
+        C4["<b>目标（第四章）</b><br/>• loss mask：只算回复<br/>• packing 与 padding 的账、mean 还是 sum"]
+        C5["<b>全量与参数高效（第五章）</b><br/>• 全量的状态账<br/>• LoRA、QLoRA、DoRA，合并与多 LoRA 服务"]
+        C4 -->|"loss 定了，更新哪些参数"| C5
+    end
+    C6["<b>遗忘（第六章）</b><br/>• 现象与度量、机制<br/>• 四种对策"]
+    C7["<b>成本与公开配方（第七章）</b><br/>• 一次 SFT 的账<br/>• 七个公开配方对照，推理 SFT 的少即是多"]
+    C8["<b>五个实验（第八章）</b><br/>• 模板渲染、padding、loss mask<br/>• 全量 vs LoRA、三种配置下的遗忘"]
+    C3 -->|"序列里哪些 token 算 loss"| C4
+    C5 -->|"训完之后丢了什么"| C6
+    C6 -->|"整条流水线花多少，别人怎么配"| C7
+    C7 -->|"在 0.5B 上跑一遍"| C8
+    classDef data fill:#e3f2fd,stroke:#1565c0;
+    classDef train fill:#fff3e0,stroke:#b45309;
+    classDef after fill:#f3e5f5,stroke:#6a1b9a;
+    classDef land fill:#e8f5e9,stroke:#2e7d32;
+    class C2,C3 data;
+    class C4,C5 train;
+    class C6,C7 after;
+    class C8 land;
+```
+
+**说明**：
+
+- **数据**：prompt 侧决定覆盖面，回答侧决定质量上限；当前模型采样再挑最好的是 2024 年后的主路（[第二章](#二数据从哪来要多少)）。
+- **格式**：chat template 用特殊 token 标出角色与边界，训练与推理必须用同一个模板（[第三章](#三格式chat-template-与特殊-token)）。
+- **目标**：loss 只算回复 token，多轮各段分别掩；packing 要不要掩跨样本 attention，loss 按 token 平均还是按样本平均（[第四章](#四目标loss-maskpacking-与归约)）。
+- **全量与参数高效**：8B 全量 SFT 的训练状态与预训练相同，LoRA 用 $$W + BA$$ 把可训练部分压到 2% 以下，学得少也忘得少（[第五章](#五全量与参数高效)）。
+- **遗忘**：怎样度量预训练能力的流失、它从哪来、四种对策（[第六章](#六遗忘)）。
+- **成本与公开配方**：一次 SFT 的 GPU 小时与数据成本，七个公开配方的 SFT 对照，以及推理 SFT 与思维链（[第七章](#七成本与公开配方)）。
+- **五个实验**：`01_sft.py` 在 Qwen2.5-0.5B 上跑模板、padding、loss mask、全量与 LoRA、遗忘五个对照（[第八章](#八实践01_sftpy-的五个实验)）。
+
 ### 1. 同一批指令数据，每个选择各改变什么
 
 SFT 的目标函数与预训练完全相同——对目标 token 的交叉熵——只有四处不同，每一处都是本篇的一节：
@@ -94,7 +139,7 @@ flowchart LR
         R2["强模型生成"]
         R3["<b>当前模型采样 K 条</b><br/>→ 奖励模型 / 验证器选最好"]
     end
-    P1 & P2 & P3 --> F["<b>过滤</b><br/>• 规则 · LLM 打分 · 去重<br/>• 对评测集去污染"]
+    P1 & P2 & P3 --> F["<b>过滤</b><br/>• 规则<br/>• LLM 打分<br/>• 去重<br/>• 对评测集去污染"]
     R1 & R2 & R3 --> F
     F --> B["按能力分桶 → 配比 → SFT 集"]
 

@@ -18,6 +18,32 @@ updated: 2026-09-21
 
 ## 一、总览：两条路、三个层次
 
+本文按"信号 → 特征 → 离散 token"的压缩顺序组织：先看声音本身是什么、怎么变成 mel 谱（每秒 16000 个数 → 100 个 80 维向量），再看编码器怎么把 mel 谱变成特征（Whisper、HuBERT），最后看 codec 怎么把它变成几个整数（RVQ）。第五章动手听不同码本层数的重建。
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：本篇主线：按压缩顺序从波形到 mel 谱、到编码器特征、到 codec 的离散 token，最后动手
+flowchart TB
+    C2["<b>音频的表示（第二章）</b><br/>• 波形：每秒 16000 个数<br/>• 分帧、FFT、mel 滤波器 → log-mel 谱"]
+    C3["<b>编码器（第三章）</b><br/>• Whisper 的 encoder-decoder<br/>• CTC 与 attention 解码<br/>• 自监督编码器与语义 token"]
+    C4["<b>神经 codec 与 RVQ（第四章）</b><br/>• 为什么需要 codec<br/>• SoundStream / EnCodec 的结构<br/>• RVQ 的推导与层次结构"]
+    C5["<b>动手（第五章）</b><br/>EnCodec 用 2 / 4 / 8 个码本的重建对照"]
+    C2 -->|"mel 谱交给编码器"| C3
+    C3 -->|"连续特征能听不能说，要离散 token"| C4
+    C4 -->|"亲手听每层码本补了什么"| C5
+    classDef rep fill:#e3f2fd,stroke:#1565c0;
+    classDef use fill:#f5f5f5,stroke:#616161;
+    class C2,C3,C4 rep;
+    class C5 use;
+```
+
+**说明**：
+
+- **音频的表示**：波形太长、单个数无意义；25 ms 窗分帧、FFT、80 个 mel 滤波器取 log，一秒变成约 100 个 80 维向量（[第二章](#二音频的表示)）。
+- **编码器**：Whisper 的 encoder 是语音的 CLIP，给理解任务提供特征；HuBERT 的隐状态聚类成语义 token，有内容、没有音色（[第三章](#三编码器)）。
+- **神经 codec 与 RVQ**：codec 把一秒音频压成几十到几百个离散 token，RVQ 用几个小码本逐级量化残差，由粗到细（[第四章](#四神经-codec-与-rvq)）。
+- **动手**：用不同层数的码本解码同一段语音，测 WER 与音质，看第一个码本装了多少内容（[第五章](#五动手建议)）。
+
 ### 1. 声音进入 LLM 的两条路
 
 | 路 | 表示 | 理解 | 生成 | 代表 |
@@ -45,8 +71,6 @@ Table: 音频 token 的三个层次
 一段一分钟的语音：声学 token 约 3.6 万（EnCodec 8 码本）、语义 token 约 1500–3000、文本 200 词。语音 LLM 要在这三层之间选择或组合：AudioLM 的做法是先生成语义 token 再生成声学 token（内容与声音分开）；Moshi 的做法是把语义与声学 token 一起以多流的方式生成——都在下篇。
 
 ### 3. 本文的章节安排
-
-本文按"信号 → 特征 → 离散 token"的压缩顺序组织：先看声音本身是什么、怎么变成 mel 谱（每秒 16000 个数 → 100 个 80 维向量），再看编码器怎么把 mel 谱变成特征（Whisper、HuBERT），最后看 codec 怎么把它变成几个整数（RVQ）。
 
 | 章 | 主题 | 内容 |
 |---|---|---|

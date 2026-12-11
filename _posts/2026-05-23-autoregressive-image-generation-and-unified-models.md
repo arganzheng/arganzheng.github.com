@@ -18,6 +18,48 @@ updated: 2026-09-14
 
 ## 一、总览：三个问题、三条路线
 
+本篇按自回归图像生成的三个问题展开：第二章讲怎么把图离散化成 token；第三、四章讲按什么顺序生成，先是逐 token 的栅格顺序，再是打破栅格的并行 mask 与由粗到细的多尺度；第五章把 AR 与扩散放在一起比各赢在哪。三个问题回答完，第六章讲统一模型的三条路线，回答理解与生成的表示能不能共享。第七章算成本，第八章动手。
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：本篇主线：怎么离散化、按什么顺序生成、与扩散各赢在哪，再到统一模型、成本与动手
+flowchart TB
+    C2["<b>图像 tokenizer（第二章）</b><br/>• VQ-VAE 与码本坍缩<br/>• VQGAN<br/>• 无码本量化：FSQ 与 LFQ"]
+    subgraph ORDER["按什么顺序生成（第三、四章）"]
+        direction TB
+        C3["<b>栅格自回归（第三章）</b><br/>• 从 DALL-E 到 LlamaGen<br/>• CFG 在 AR 上<br/>• 栅格顺序的问题与 scaling"]
+        C4["<b>打破栅格：并行与多尺度（第四章）</b><br/>• MaskGIT：并行 mask 预测<br/>• VAR：next-scale prediction<br/>• MAR：连续 token 的 AR"]
+        C3 -->|"逐 token 太慢、单向，换顺序"| C4
+    end
+    C5["<b>AR 与扩散：各赢在哪（第五章）</b><br/>• 质量、效率、可控性、统一性<br/>• 结论"]
+    C6["<b>统一模型（第六章）</b><br/>• 纯 token、双编码器、AR + 扩散混合<br/>• GPT-4o 的原生图像生成<br/>• 表示能不能共享"]
+    C7["<b>成本（第七章）</b><br/>• AR 的 decode<br/>• 与扩散的账<br/>• 训练"]
+    C8["<b>动手（第八章）</b><br/>• VQ 的码本与重建<br/>• LlamaGen、VAR 与 DiT 的质量和时间<br/>• 统一模型的编辑"]
+    C2 -->|"图变成 token 网格，按什么顺序生成"| C3
+    C4 -->|"各种顺序与扩散比"| C5
+    C5 -->|"同一个模型既理解又生成"| C6
+    C6 -->|"各条路线的 decode 与训练花多少"| C7
+    C7 -->|"亲手量一遍"| C8
+    classDef tok fill:#e3f2fd,stroke:#1565c0;
+    classDef order fill:#e8f5e9,stroke:#2e7d32;
+    classDef cmp fill:#fff8e1,stroke:#f9a825;
+    classDef use fill:#f5f5f5,stroke:#616161;
+    class C2 tok;
+    class C3,C4 order;
+    class C5,C6 cmp;
+    class C7,C8 use;
+```
+
+**说明**：
+
+- **图像 tokenizer**：VQ-VAE 用最近邻查码本把特征变成整数，要对付码本坍缩；FSQ、LFQ 不用码本；重建好不等于生成好（[第二章](#二图像-tokenizer)）。
+- **栅格自回归**：把 token 网格按行展平，用 LLM 的 next-token prediction 生成；CFG 同样适用，但栅格顺序串行、单向（[第三章](#三栅格自回归)）。
+- **打破栅格**：MaskGIT 并行预测被 mask 的 token，VAR 按尺度由粗到细生成，MAR 把 token 换成连续值、配扩散头（[第四章](#四打破栅格并行与多尺度)）。
+- **AR 与扩散**：AR 赢在与 LLM 共享结构和统一性，扩散赢在质量、效率与可控性（[第五章](#五ar-与扩散各赢在哪)）。
+- **统一模型**：纯 token、双编码器、AR + 扩散混合三条路线，以及理解与生成的表示能不能共享（[第六章](#六统一模型)）。
+- **成本**：AR 一张 $$1024^2$$ 图要串行 decode 几千个 token，与扩散的 20–50 步并行前向对账（[第七章](#七成本)）。
+- **动手**：tokenizer 的重建质量与码本利用率，LlamaGen、VAR 与 DiT 的 FID 和生成时间，统一模型与两模型流水线的编辑对照（[第八章](#八动手建议)）。
+
 ### 1. 自回归图像生成的谱系
 
 | 模型 | 年 | tokenizer | 顺序 | 生成器 | 分辨率 / token 数 | 结果 |

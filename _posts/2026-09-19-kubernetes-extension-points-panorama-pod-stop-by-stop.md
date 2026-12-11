@@ -21,6 +21,47 @@ comments_path: /kubernetes-extension-points-controllers-scheduler-kubelet.html
 
 ## 一、全景图：扩展点挂在哪一站
 
+本篇按一个 Pod 从提交到运行经过的站点组织。第二章先走一遍不挂任何扩展的基础路径；第三到八章沿这条路逐站讲挂在上面的扩展点：kube-apiserver 与控制器（第三、四章）、kube-scheduler（第五章）、kubelet 与 containerd（第六、七章），最后是节点侧插件怎样装到每台节点上（第八章）；第九章用 `llama-sft` 把全程串起来回顾。
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：本篇主线：先走一遍基础路径，再沿这条路逐站讲扩展点，最后用 llama-sft 回顾全程
+flowchart TB
+    C2["<b>基础路径（第二章）</b><br/>• API server → 控制器 → 调度器 → kubelet<br/>• 五个组件只通过 API server 接力"]
+    subgraph GS["逐站的扩展点（第三至八章）"]
+        direction TB
+        C3["<b>自定义资源（第三章）</b><br/>• CRD 让 API server 认识 TrainJob<br/>• 控制器、Operator 模式"]
+        C4["<b>准入（第四章）</b><br/>• mutating / validating webhook<br/>• CEL 准入策略"]
+        C5["<b>调度器（第五章）</b><br/>• 调度框架的插件<br/>• suspend、调度门、schedulerName"]
+        C6["<b>设备资源（第六章）</b><br/>• 扩展资源、device plugin<br/>• DRA"]
+        C7["<b>节点接口（第七章）</b><br/>• CRI、RuntimeClass、CDI<br/>• CNI、CSI"]
+        C8["<b>节点代理（第八章）</b><br/>• DaemonSet<br/>• 节点标签与污点"]
+        C3 -->|"对象存进 etcd 之前先改写或拒绝"| C4
+        C4 -->|"放行后 Pod 等着选节点"| C5
+        C5 -->|"调度器怎么知道节点上有几张卡"| C6
+        C6 -->|"选好的卡、卷、网卡怎样进容器"| C7
+        C7 -->|"这些插件自己怎样装到每台节点"| C8
+    end
+    C9["<b>回顾（第九章）</b><br/>• 一个 TrainJob 的对象交接<br/>• 扩展点总表、控制字段总表"]
+    C2 -->|"在这条路上挂扩展"| C3
+    C8 -->|"把每一站连起来"| C9
+    classDef path fill:#f5f5f5,stroke:#616161;
+    classDef stop fill:#e3f2fd,stroke:#1565c0;
+    class C2,C9 path;
+    class C3,C4,C5,C6,C7,C8 stop;
+```
+
+**说明**：
+
+- **基础路径**：不挂任何扩展时，一个 Pod 经 API server、控制器、调度器、kubelet 走到运行，组件之间只靠 API server 里的对象接力（[第二章](#二一个-pod-从提交到运行)）。
+- **逐站 ① 自定义资源**：CRD 让 kube-apiserver 收下 `TrainJob`，Trainer、JobSet、Job 三个控制器一层层把它翻成 Pod（[第三章](#三自定义资源crd控制器与-operator-模式)）。
+- **逐站 ② 准入**：对象写进 etcd 之前，webhook 或 CEL 准入策略可以改写或拒绝它；Kueue 在这里把作业挂起（[第四章](#四准入在对象存进去之前改写或拒绝)）。
+- **逐站 ③ 调度器**：调度框架的每一步都是插件接口，也可以用字段让 Pod 先排队或换一个调度器（[第五章](#五调度器调度框架第二调度器与调度前排队)）。
+- **逐站 ④ 设备资源**：节点上有几张卡由 device plugin 报给调度器，DRA 把每张卡的属性也交给调度器（[第六章](#六设备资源扩展资源device-plugin-与-dra)）。
+- **逐站 ⑤ 节点接口**：kubelet 和 containerd 把卷交给 CSI、网卡交给 CNI、设备交给 CDI（[第七章](#七kubelet-与节点接口cricnicsicdi)）。
+- **逐站 ⑥ 节点代理**：节点侧的插件由 DaemonSet 按节点标签和污点装到每台节点上（[第八章](#八节点代理daemonset节点标签与污点)）。
+- **回顾**：`llama-sft` 从提交到容器跑起来的对象交接，以及扩展点和控制字段的总表、什么时候不该自己写扩展（[第九章](#九回顾一个-trainjob-从提交到容器跑起来)）。
+
 扩展组件能插手的地方，都在一个 Pod 从提交到运行经过的那条路上：用户提交给 kube-apiserver，控制器把作业翻成 Pod，kube-scheduler 选节点，kubelet 和 containerd 在节点上把容器建出来。下图左列就是这条路，第二章细讲；中间是挂在每一站上的扩展点，右列是本文哪一章讲它：
 
 ![扩展点全景图：基础路径上每一站挂着哪些扩展点](/img/in-post/kubernetes-extension-points-panorama-pod-stop-by-stop-panorama.svg)

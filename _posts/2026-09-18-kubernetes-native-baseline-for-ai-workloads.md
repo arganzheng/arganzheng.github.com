@@ -18,6 +18,56 @@ date: 2026-09-18
 
 本文按概念之间的依赖排序：先讲所有对象共有的结构和让对象生效的控制器，再讲最小的运行单位 Pod；然后是管理 Pod 的工作负载、Pod 的 IP 从哪来和包怎样走、给 Pod 引流量的 Service、决定 Pod 放在哪台节点的调度、Pod 用的存储；最后是身份权限和扩缩容。后一章只用到前面讲过的概念。
 
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：本篇主线：先讲对象、控制器和 Pod，再讲围绕 Pod 的五样原生机制，最后是权限和扩缩容
+flowchart TB
+    subgraph GA["基础：对象与 Pod（第二、三章）"]
+        direction TB
+        C2["<b>对象与控制器（第二章）</b><br/>• 控制面与节点上的组件<br/>• metadata、spec、status<br/>• 调和：把实际推向期望"]
+        C3["<b>Pod（第三章）</b><br/>• 共享网络和卷的一组容器<br/>• phase、conditions、三种 probe"]
+        C2 -->|"控制器最后建出来的是 Pod"| C3
+    end
+    subgraph GB["围绕 Pod 的五样机制（第四至八章）"]
+        direction TB
+        C4["<b>工作负载（第四章）</b><br/>• Deployment、Job、StatefulSet、DaemonSet<br/>• 谁来建 Pod，什么时候补"]
+        C5["<b>Pod 网络（第五章）</b><br/>• 每个 Pod 一个 IP，不做 NAT<br/>• CNI、veth、跨节点的一个包"]
+        C6["<b>Service（第六章）</b><br/>• EndpointSlice 与 DNS<br/>• Headless Service 让 ranks 互相找到"]
+        C7["<b>调度（第七章）</b><br/>• requests 与 allocatable<br/>• 污点与容忍、抢占、ResourceQuota"]
+        C8["<b>存储（第八章）</b><br/>• emptyDir、hostPath<br/>• PVC、PV、StorageClass、CSI"]
+        C4 -->|"副本建出来，各有一个 IP"| C5
+        C5 -->|"Pod IP 会变，要一个稳定入口"| C6
+        C6 -->|"Pod 放到哪台节点"| C7
+        C7 -->|"换了节点，数据还在不在"| C8
+    end
+    subgraph GC["权限与扩缩容（第九、十章）"]
+        direction TB
+        C9["<b>身份与权限（第九章）</b><br/>• Namespace 划范围<br/>• ServiceAccount + RBAC"]
+        C10["<b>扩缩容（第十章）</b><br/>• HPA、KEDA 管副本数<br/>• Cluster Autoscaler 管节点数"]
+        C9 -->|"副本数和节点数按负载自动增减"| C10
+    end
+    C3 -->|"直接建的 Pod 没了不会补"| C4
+    C8 -->|"Pod 里的进程要访问 API server"| C9
+    classDef base fill:#e3f2fd,stroke:#1565c0;
+    classDef pod fill:#e8f5e9,stroke:#2e7d32;
+    classDef ops fill:#fff3e0,stroke:#ef6c00;
+    class C2,C3 base;
+    class C4,C5,C6,C7,C8 pod;
+    class C9,C10 ops;
+```
+
+**说明**：
+
+- **基础 ① 对象与控制器**：组件只和 API server 通信，对象分 metadata、spec、status，控制器反复把实际推向期望（[第二章](#二对象与控制器kubernetes-怎样工作)）。
+- **基础 ② Pod**：一台节点上共享网络和卷的一组容器，状态分 phase、conditions、容器状态，probe 决定它什么时候 Ready（[第三章](#三pod最小的运行单位)）。
+- **围绕 Pod ① 工作负载**：直接建的 Pod 没了就没了，四种工作负载控制器按各自的规则建 Pod、补 Pod（[第四章](#四工作负载谁来创建和替换-pod)）。
+- **围绕 Pod ② Pod 网络**：每个 Pod 一个 IP，建沙箱时 CNI 插件建 veth、分地址，跨节点靠 overlay 或直接路由（[第五章](#五pod-网络每个-pod-一个-ip)）。
+- **围绕 Pod ③ Service**：Pod 会被替换、IP 会变，Service 用 selector 选 Pod、给一组 Pod 一个稳定地址；Headless Service 给每个 Pod 一个 DNS 名字（[第六章](#六service给一组-pod-一个稳定地址)）。
+- **围绕 Pod ④ 调度**：按 requests 和节点剩余量装箱，标签、污点与容忍决定资格，配额在创建时检查（[第七章](#七调度pod-放到哪台节点)）。
+- **围绕 Pod ⑤ 存储**：`emptyDir` 跟 Pod、`hostPath` 跟节点、PVC 跟后端，决定换一个 Pod 后数据还在不在（[第八章](#八存储换一个-pod数据还在不在)）。
+- **权限与扩缩容 ① 身份与权限**：Namespace 划名字和配额的范围，Pod 里的进程用 ServiceAccount 的身份访问 API server，RBAC 给它授权（[第九章](#九身份与权限namespaceserviceaccount-与-rbac)）。
+- **权限与扩缩容 ② 扩缩容**：HPA、KEDA 决定要几个 Pod，Cluster Autoscaler 看节点放不放得下（[第十章](#十扩缩容hpakeda-与-cluster-autoscaler)）。
+
 | 章 | 概念 | 例子 |
 |---|---|---|
 | 二 | 控制面与节点组件<br/>对象的 metadata / spec / status<br/>控制器的调和 | `web` Deployment：删掉 Pod 后自动补回 |

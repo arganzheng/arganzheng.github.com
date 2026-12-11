@@ -15,6 +15,43 @@ updated: 2026-12-02
 
 ## 一、总览：一次迭代里的对象
 
+本文按一次迭代里出场的顺序讲：先是持有参数引用的 Optimizer（第二章），再是供给 batch 的数据管线（第三章），然后把循环拼完整（第四章），加上混合精度这个变体（第五章），最后是把所有状态存下来再恢复（第六章）。
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：本篇主线：先讲循环里的两个对象 Optimizer 与数据管线，再拼成完整的循环和它的混合精度变体，最后把循环里所有状态存下来再恢复
+flowchart TB
+    subgraph OBJ["循环里的两个对象（第二、三章）"]
+        direction TB
+        C2["<b>Optimizer（第二章）</b><br/>• param_groups 与 state 两个数据结构<br/>• step() 改参数，.grad 的累加与清零<br/>• 每个参数 16 字节"]
+        C3["<b>数据管线（第三章）</b><br/>• Dataset、Sampler、DataLoader 的分工<br/>• collate_fn、worker 进程与队列<br/>• pin_memory 与 non_blocking"]
+        C2 -->|"step() 要的梯度来自一个 batch"| C3
+    end
+    subgraph LOOP["循环与它的变体（第四、五章）"]
+        direction TB
+        C4["<b>完整的循环（第四章）</b><br/>• 训练函数与评估函数<br/>• 四种顺序错误<br/>• 梯度裁剪、学习率调度器的位置"]
+        C5["<b>混合精度（第五章）</b><br/>• autocast 改算子的执行精度<br/>• GradScaler 给 float16 梯度留范围"]
+        C4 -->|"同一个循环换成低精度执行"| C5
+    end
+    C6["<b>checkpoint 与恢复（第六章）</b><br/>• 要存哪些状态<br/>• 恢复的顺序<br/>• 漏掉优化器状态会怎样"]
+    C3 -->|"两个对象拼进一次迭代"| C4
+    C5 -->|"循环里每个对象的状态都要存"| C6
+    classDef obj fill:#e3f2fd,stroke:#1565c0;
+    classDef loop fill:#e8f5e9,stroke:#2e7d32;
+    classDef ckpt fill:#fff3e0,stroke:#ef6c00;
+    class C2,C3 obj;
+    class C4,C5 loop;
+    class C6 ckpt;
+```
+
+**说明**：
+
+- **Optimizer**：`param_groups` 持有和模型同一批 Parameter 的引用，`state` 放每个参数的统计量；`step()` 读 `.grad`、原地改值（[第二章](#二optimizer拿着同一批-parameter-的引用)）。
+- **数据管线**：Sampler 给顺序，Dataset 给样本，`collate_fn` 拼 batch，worker 进程经队列交回主进程，再拷到 GPU（[第三章](#三数据管线一个-batch-是怎么造出来的)）。
+- **完整的循环**：把两个对象和前向、反向拼成训练与评估函数，几行的先后一错就出问题（[第四章](#四完整的循环)）。
+- **混合精度**：循环不变，算子换成低精度执行；float16 要 `GradScaler`（[第五章](#五混合精度循环的一个变体)）。
+- **checkpoint 与恢复**：模型、优化器、调度器、缩放器和训练进度都要存，按固定顺序恢复（[第六章](#六checkpoint-与恢复)）。
+
 例子沿用[《nn.Module》](/pytorch-nn-module-registration-traversal-and-call.html)的 `Net`：一个 `Linear` 接两个带 BatchNorm 的残差块，再接 Dropout 和输出层，共 12 个 Parameter、243 个数。训练它的循环：
 
 ```python title='训练循环'
@@ -99,8 +136,6 @@ y = torch.randint(0, 3, (16,))      # 16 个标签，取值 0、1、2
 Table: 一次迭代里各对象持有的状态和读写者
 
 整套机制靠一件事连起来：模型和优化器指向**同一批 Parameter 对象**。`backward()` 把梯度写在这些对象上，`step()` 从同一批对象上读梯度、改它们的值，下一次前向读到的就是新值。
-
-本文按一次迭代里出场的顺序讲：先是持有参数引用的 Optimizer（第二章），再是供给 batch 的数据管线（第三章），然后把循环拼完整（第四章），加上混合精度这个变体（第五章），最后是把所有状态存下来再恢复（第六章）。
 
 本文的章节安排：
 

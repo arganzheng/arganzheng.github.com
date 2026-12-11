@@ -29,6 +29,49 @@ updated: 2026-12-11
 
 ## 一、总览
 
+本篇按**账 → 机制 → 代价 → 边界**组织：第二章算一张卡上两方各要多少显存、为什么放不下；第三、四章分别讲推理引擎和训练器怎样让出显存；第五到七章算代价，看得见的切换秒数、看不见的隐性代价，以及共置下的权重同步；第八章据此划出共置的适用边界。
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：本篇主线：先算显存放不下，再看两方怎样让渡，再算三类代价，最后划边界
+flowchart TB
+    C2["<b>显存归属的账（第二章）</b><br/>• 一张卡上的两套东西<br/>• 常驻的部分<br/>• gpu_memory_utilization 的含义"]
+    subgraph YIELD["两方怎样让出显存（第三、四章）"]
+        direction TB
+        C3["<b>推理引擎的让渡（第三章）</b><br/>• vLLM sleep 的三个 level<br/>• CuMemAllocator：摘物理页、留虚拟地址<br/>• 唤醒后要补的事，SGLang 的做法"]
+        C4["<b>训练器的让渡（第四章）</b><br/>• FSDP 与 Megatron 的 offload<br/>• 主机内存：哪些是锁页的<br/>• 谁先谁后"]
+        C3 -- "推理侧让出来了，训练侧怎么让" --> C4
+    end
+    subgraph COST["共置的代价（第五到七章）"]
+        direction TB
+        C5["<b>一次切换的时间线（第五章）</b><br/>• verl 的 ActorRolloutRefWorker<br/>• 一步的显存时间线<br/>• 与步时间的比例"]
+        C6["<b>隐性代价（第六章）</b><br/>• KV 池的上限<br/>• CUDA graph、prefix cache<br/>• 两个 allocator、一块 HBM"]
+        C7["<b>共置下的权重同步（第七章）</b><br/>• 同卡 all-gather + CUDA IPC<br/>• 8B 到 671B 各要几秒"]
+        C5 -- "切换秒数之外的代价" --> C6
+        C6 -- "切换中夹着的那次同步" --> C7
+    end
+    C8["<b>适用边界（第八章）</b><br/>• 三条硬边界<br/>• 决策表<br/>• 何时换分离"]
+    C2 -- "放不下，就得轮流让" --> C3
+    C4 -- "让渡的动作排成序，各要几秒" --> C5
+    C7 -- "代价扣完，还剩多少余量" --> C8
+    classDef acct fill:#f5f5f5,stroke:#616161;
+    classDef yield fill:#e3f2fd,stroke:#1565c0;
+    classDef cost fill:#ffebee,stroke:#c62828;
+    class C2,C8 acct;
+    class C3,C4 yield;
+    class C5,C6,C7 cost;
+```
+
+**说明**：
+
+- **显存归属的账**：训练状态、推理权重、KV 池和常驻部分各要多少，`gpu_memory_utilization` 到底划定了什么（[第二章](#二显存归属的账)）。
+- **推理引擎的让渡**：vLLM 的 sleep mode 用 CUDA 虚拟内存 API 摘下物理页、保留虚拟地址，CUDA graph 和块表都不用重建（[第三章](#三推理引擎的让渡vllm-的-sleep-mode)）。
+- **训练器的让渡**：FSDP、Megatron 把参数和优化器状态 offload 到主机内存，主机内存要多少、哪些是锁页的（[第四章](#四训练器的让渡fsdp-与-megatron-的-offload)）。
+- **一次切换的时间线**：verl 的 hybrid worker 把这些动作排成序，32B 8 卡一步约 7 秒，是三层代价里看得见的那一层（[第五章](#五一次切换的时间线verl-的-hybrid-worker)）。
+- **隐性代价**：KV 池只有半张卡让生成慢四分之一，再加上 CUDA graph、prefix cache 和两个 allocator 的固定税（[第六章](#六隐性代价)）。
+- **共置下的权重同步**：同卡同步不走网络，但几百 B 的 MoE 上 all-gather 本身成了瓶颈（[第七章](#七共置下的权重同步)）。
+- **适用边界**：判据是扣掉隐性代价后 KV 池还剩不剩得下一波 rollout，模型多大、回答多长时该换分离（[第八章](#八适用边界)）。
+
 ### 1. 8 卡共置：每步搬多少字节、走哪条链路
 
 32B（Qwen3-32B 规格，32.8B 参数）、8 卡共置、FSDP 训练、vLLM TP = 8 推理，一步里显存的两次换手：
@@ -145,6 +188,7 @@ Table: 共置下一张卡上的十样东西：谁管它、换手时怎么处理�
 | 七 | 共置下的权重同步 | 同卡同步在各个模型尺寸下要几秒 |
 | 八 | 适用边界 | 模型多大、回答多长、卡多少时该换分离 |
 | 九 | 小结 | 要点、速查表、下一篇 |
+| 十 | 自测 | — |
 
 Table: 本文的章节安排
 

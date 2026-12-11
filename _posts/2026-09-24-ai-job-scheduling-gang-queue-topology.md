@@ -28,6 +28,68 @@ updated: 2026-12-04
 
 ## 一、总览：从一个 Pod 到一组 Pod
 
+本篇按训练框架对调度层的需求展开。第二章从同时性讲起：逐 Pod 调度为什么会死锁；第三、四章是实现 gang 与配额的两条路线 Volcano 和 Kueue，第五章对比两者；第六、七章补上另两条需求，拓扑局部性和可预期的抢占；第八章是两条路线之上的任务表达层 Kubeflow Trainer，第九章拿 Slurm 和 Ray 对照；第十章回答核心问题，第十一、十二章是代价与实践。
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：本篇主线：从逐 Pod 调度的死锁出发，经两条 gang 与配额路线、拓扑与抢占、任务表达与对照，回答借用、抢占、等待
+flowchart TB
+    C2["<b>为什么会死锁（第二章）</b><br/>• 逐 Pod 调度的时间线<br/>• gang 的定义与 minMember"]
+    subgraph GR["gang 与配额的两条路线（第三至五章）"]
+        direction TB
+        C3["<b>Volcano（第三章）</b><br/>• Job → PodGroup → Queue<br/>• Session、action 与 plugin 流水线"]
+        C4["<b>Kueue（第四章）</b><br/>• Workload → LocalQueue → ClusterQueue<br/>• cohort 借用、suspend、抢占策略"]
+        C5["<b>两种哲学的对比（第五章）</b><br/>• 拦在 Pod 存在之后 vs 之前<br/>• 什么场景选哪个"]
+        C3 -->|"换一个调度器之外的做法"| C4
+        C4 -->|"两条路线放在一起比"| C5
+    end
+    subgraph GN["另两条需求（第六、七章）"]
+        direction TB
+        C6["<b>拓扑感知调度（第六章）</b><br/>• Kueue TAS、Volcano HyperNode<br/>• 标签从哪里来"]
+        C7["<b>抢占、优先级与 checkpoint（第七章）</b><br/>• 抢占的代价模型<br/>• 三层优先级的交互"]
+        C6 -->|"凑齐了也放对了，还会被踢走"| C7
+    end
+    subgraph GT["任务表达与对照（第八、九章）"]
+        direction TB
+        C8["<b>Kubeflow Trainer（第八章）</b><br/>• TrainJob、TrainingRuntime、JobSet<br/>• 与 Volcano、Kueue 的对接"]
+        C9["<b>Slurm 与 Ray（第九章）</b><br/>• Slurm 内建的调度能力、Slinky<br/>• Ray 与 KubeRay 的两层调度"]
+        C8 -->|"同样的能力在别的系统里"| C9
+    end
+    C10["<b>回答核心问题（第十章）</b><br/>借用、抢占、等待在三个系统里各怎样"]
+    C11["<b>代价与边界（第十一章）</b><br/>每个机制引入的新问题"]
+    C12["<b>实践（第十二章）</b><br/>• Kueue 两队列 cohort、TrainJob<br/>• Volcano 对照、从 suspended 到 admitted"]
+    C2 -->|"gang 必须在调度器层面做"| C3
+    C5 -->|"同时性之外，还要放得近、被踢得少"| C6
+    C7 -->|"用户提交的作业怎样变成这些对象"| C8
+    C9 -->|"三个系统放在一起回答"| C10
+    C10 -->|"每个机制要付什么"| C11
+    C11 -->|"在 mini-platform 里跑一遍"| C12
+    classDef why fill:#fdecea,stroke:#c62828;
+    classDef route fill:#e3f2fd,stroke:#1565c0;
+    classDef need fill:#e8f5e9,stroke:#2e7d32;
+    classDef expr fill:#fff3e0,stroke:#ef6c00;
+    classDef wrap fill:#f5f5f5,stroke:#616161;
+    class C2 why;
+    class C3,C4,C5 route;
+    class C6,C7 need;
+    class C8,C9 expr;
+    class C10,C11,C12 wrap;
+```
+
+**说明**：
+
+- **为什么会死锁**：kube-scheduler 一次只调一个 Pod，几个作业各凑一部分就互相卡住；gang 要求一组 Pod 要么全调、要么不调，只能在调度器层面做（[第二章](#二为什么逐-pod-调度会死锁)）。
+- **路线 ① Volcano**：换一个更懂批处理的调度器，在每个周期的快照里凑齐 `minMember` 才一起绑定；Queue 有三种配额语义（[第三章](#三volcano一个更懂批处理的调度器)）。
+- **路线 ② Kueue**：不换调度器，在 Pod 存在之前用 `suspend` 把作业挡在配额闸门外；cohort 让队列互相借用空闲配额（[第四章](#四kueue调度器之前的配额闸门)）。
+- **路线对比**：两者的差别在介入的时机，对比表和选型建议（[第五章](#五两种哲学的对比)）。
+- **另两条需求 ① 拓扑**：凑齐之后还要放在同一 NVLink 域、同一机柜；Kueue 的 TAS 与 Volcano 的 HyperNode 都只认节点标签（[第六章](#六拓扑感知调度)）。
+- **另两条需求 ② 抢占**：被抢占等于丢掉上次 checkpoint 之后的进度；三层优先级怎样交互，一组可用的默认值（[第七章](#七抢占优先级与-checkpoint)）。
+- **任务表达**：Kubeflow Trainer 把 `torchrun` 的参数翻成 JobSet，并按 `podGroupPolicy` 交给 Volcano 或 Kueue（[第八章](#八训练任务的-k8s-表达kubeflow-trainer)）。
+- **对照**：Slurm 里这些能力都是内建的，Slinky 把它搬进 K8s；Ray 在 KubeRay 之上又有一层调度（[第九章](#九对照slurm-与-ray)）。
+- **回答核心问题**：A 团队 32 卡的任务在 Volcano、Kueue、Slurm 里分别借用、抢占还是等待，各由哪些配置项决定（[第十章](#十回答核心问题借用抢占等待)）。
+- **代价与边界**：每个机制引入的新问题（[第十一章](#十一代价与边界)）。
+- **实践**：在 `mini-platform/sched/` 里配两个 cohort 队列、提交 TrainJob、观察 suspended 到 admitted，再用 Volcano 跑同一任务（[第十二章](#十二实践mini-platformsched)）。
+
 ### 1. 引擎的需求
 
 训练框架对调度层提出的要求，可以从[《引擎的需求清单与平台的整体架构》](/ai-platform-engine-requirements-and-architecture.html)的需求表里抽出四条，每一条都能对应到一次真实的故障：

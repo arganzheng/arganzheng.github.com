@@ -22,11 +22,39 @@ PyTorch 的使用层只需要掌握五个对象：
 
 ## 一、总览
 
-### 1. 本文的组织方式
-
 先分别看五个对象各是什么、最小用法是什么（二到五章），再把它们拼成二十行训练循环并真的训一个模型（第六章）。顺序按数据在一步训练里流动的方向：数据先变成 Tensor，前向经过 Module，反向靠 Autograd，最后 Optimizer 改参数；`Dataset` / `DataLoader` 与 `Optimizer` 放在一章，因为它们只是"取数"和"更新"两个动作，各自都很短。本文的全部代码都在正文里，读完不需要打开别的文件。
 
-### 2. 五个对象
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：本篇主线：五个对象逐个讲最小用法，再拼成二十行训练循环训一个小 Transformer
+flowchart TB
+    subgraph GO["五个对象（第二至五章）"]
+        direction TB
+        C2["<b>Tensor（第二章）</b><br/>• ndarray + device + requires_grad<br/>• 原地操作<br/>• .item() 会等 GPU"]
+        C3["<b>Autograd（第三章）</b><br/>• 前向记图、梯度累加、no_grad<br/>• 一个手算的例子"]
+        C4["<b>nn.Module（第四章）</b><br/>• __init__ 与 forward<br/>• 注册机制与 ModuleList<br/>• 参数与状态、本文要训的模型"]
+        C5["<b>Dataset、DataLoader 与 Optimizer（第五章）</b><br/>• 取数与组 batch<br/>• Optimizer 与调度器"]
+        C2 -->|"requires_grad 的 Tensor 怎么求导"| C3
+        C3 -->|"参数装进一个容器"| C4
+        C4 -->|"喂数据、改参数"| C5
+    end
+    C6["<b>二十行训练循环（第六章）</b><br/>• 语料与取数，逐行解释<br/>• 多出来的四样，跑起来<br/>• CPU 上的陷阱，与 Trainer 的关系"]
+    C5 -->|"五个对象拼成一步训练"| C6
+    classDef obj fill:#e3f2fd,stroke:#1565c0;
+    classDef loop fill:#e8f5e9,stroke:#2e7d32;
+    class C2,C3,C4,C5 obj;
+    class C6 loop;
+```
+
+**说明**：
+
+- **Tensor**：上一篇的形状规则原样成立，多出来的是数据可以在 GPU 上、可以被求导（[第二章](#二tensor)）。
+- **Autograd**：前向记图，`backward()` 把梯度累加到 `.grad`，`no_grad` 下不建图（[第三章](#三autograd)）。
+- **nn.Module**：赋给 `self` 的子模块和参数自动注册，`forward` 只写前向；`state_dict()` 就是 checkpoint（[第四章](#四nnmodule)）。
+- **Dataset、DataLoader 与 Optimizer**：一个负责取数组 batch，一个负责用 `.grad` 更新参数；调度器只改学习率（[第五章](#五datasetdataloader-与-optimizer)）。
+- **二十行训练循环**：每一行对应一个概念，多出来的四样各防一种故障；84 万参数的字符级 Transformer 在 CPU 上训一分钟（[第六章](#六二十行训练循环训一个小-transformer)）。
+
+### 1. 五个对象
 
 | 对象 | 是什么 | 最小用法 |
 |---|---|---|
@@ -61,7 +89,7 @@ flowchart TB
 
 一步训练里五个对象的位置。绿色是数据怎么进来，黄色是前向算出 loss，蓝色是梯度怎么回去再改参数。Tensor 没有单独画：环上流动的每一样东西——batch、logits、loss、.grad、参数——都是 Tensor。
 
-### 3. 本文的章节安排
+### 2. 本文的章节安排
 
 | 章 | 主题 | 内容 |
 |---|---|---|

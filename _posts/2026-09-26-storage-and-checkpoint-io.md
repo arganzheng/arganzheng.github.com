@@ -19,6 +19,38 @@ updated: 2026-12-04
 
 ## 一、总览
 
+本篇按存储这一层的三类需求组织。第二章先把数据集、checkpoint、权重三类负载放到并行文件系统、对象存储、缓存层上定位；第三、四章展开两条最大的流量：训练侧 checkpoint 的突发写和推理侧权重的并发读；第五、六章是代价与实践。
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：本篇主线：先给三类需求定位存储方案，再算 checkpoint 写和权重读两条大流量，最后是代价与实践
+flowchart TB
+    C2["<b>三类需求与方案定位（第二章）</b><br/>• 数据集、checkpoint、权重三种 I/O 画像<br/>• 并行文件系统、对象存储、缓存层，CSI 挂载"]
+    subgraph GF["两条大流量（第三、四章）"]
+        direction TB
+        C3["<b>checkpoint I/O 的算术（第三章）</b><br/>• 70B 的状态有多大、要多少聚合带宽<br/>• 分片与异步各改变哪个数"]
+        C4["<b>推理侧的权重分发（第四章）</b><br/>• 扩容时间被 I/O 主导<br/>• 三种方案与 GPUDirect Storage"]
+        C3 -->|"训练侧的写，换到推理侧的读"| C4
+    end
+    C5["<b>代价与边界（第五章）</b><br/>每个机制引入的新问题"]
+    C6["<b>实践（第六章）</b><br/>RWX PVC 与 dcp-bench.py"]
+    C2 -->|"写得最猛的一类先算账"| C3
+    C4 -->|"每个机制要付什么"| C5
+    C5 -->|"在 mini-platform 里测一遍"| C6
+    classDef base fill:#f5f5f5,stroke:#616161;
+    classDef flow fill:#e3f2fd,stroke:#1565c0;
+    class C2,C5,C6 base;
+    class C3,C4 flow;
+```
+
+**说明**：
+
+- **三类需求与方案定位**：数据集是小文件随机读、checkpoint 是突发大块写、权重是一次写多次并发读，各自落到哪种存储，K8s 里怎样经 CSI 挂进来（[第二章](#二三类需求与方案定位)）。
+- **大流量 ① checkpoint**：从 70B 模型的训练状态算出聚合写带宽，再看每个 rank 写自己的分片、先拷到主机内存再后台写各改变了哪个数；核心问题在这里回答（[第三章](#三checkpoint-io-的算术)）。
+- **大流量 ② 权重分发**：推理副本扩容的时间大半花在读权重上，本地 NVMe 缓存、权重进镜像、P2P 三种方案，以及 GPUDirect Storage 什么时候值得（[第四章](#四推理侧的权重分发)）。
+- **代价与边界**：每个机制引入的新问题与不该用的场景（[第五章](#五代价与边界)）。
+- **实践**：`mini-platform/storage/` 的 RWX PVC 和 `dcp-bench.py`（[第六章](#六实践mini-platformstorage)）。
+
 ### 1. 引擎的需求
 
 训练框架与推理引擎在存储这一层的需求，可以从 dataloader、PyTorch 的 checkpoint 路径和推理副本的加载过程倒推出来：

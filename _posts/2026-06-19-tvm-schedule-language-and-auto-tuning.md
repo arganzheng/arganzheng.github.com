@@ -20,6 +20,52 @@ updated: 2026-12-11
 
 ## 一、总览
 
+本篇沿「算法与调度分离」这条线展开：第二章交代这条线的来历和 TVM 的分层；第三到六章手写调度并跟着它往下走——TensorIR 是调度的对象，CPU 上五步原语，GPU 上一份手写调度，最后下降成目标代码；第七、八章是手写之上的两层：自动生成调度的 DLight 与 MetaSchedule，以及把整个模型交给它们的 Relax 图层；第九章把 Triton、TVM 与其他编译器放进同一张设计空间表，回答核心问题。
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：本篇主线：从算法与调度分离出发，手写一份调度并跟着它下降，再看自动调度与图层，最后放进设计空间对照
+flowchart TB
+    C2["<b>算法与调度分离（第二章）</b><br/>• Halide 的遗产<br/>• TVM 的分层：Relax → TensorIR → 目标代码"]
+    subgraph GH["手写一份调度（第三到六章）"]
+        direction TB
+        C3["<b>TensorIR（第三章）</b><br/>• PrimFunc 与 SBlock<br/>• 迭代变量的 S / R 标注"]
+        C4["<b>调度原语：CPU matmul 的五步（第四章）</b><br/>• 1089 → 52 μs，每步的 IR 与耗时<br/>• 一次被拒绝的变换"]
+        C5["<b>GPU 调度（第五章）</b><br/>• bind、cache_read、cache_write<br/>• 生成的 Metal 在 Mac GPU 上真跑"]
+        C6["<b>下降与 tensorize（第六章）</b><br/>• s_tir pipeline 的 pass<br/>• tensorize 换成 Tensor Core 指令"]
+        C3 -->|"调度改写的就是这份 IR"| C4
+        C4 -->|"同样的原语加上线程绑定"| C5
+        C5 -->|"调度好的 PrimFunc 往下降"| C6
+    end
+    subgraph GA["手写之上（第七、八章）"]
+        direction TB
+        C7["<b>DLight 与 MetaSchedule（第七章）</b><br/>• 规则库：零搜索时间<br/>• 搜索：trace、代价模型、32 次试验"]
+        C8["<b>Relax 与 MLC-LLM（第八章）</b><br/>• nn.Module → Relax → legalize → TIR<br/>• 跨 CUDA / Metal / Vulkan / WebGPU"]
+        C7 -->|"一个模型里的每个 PrimFunc 都要调度"| C8
+    end
+    C9["<b>设计空间对照（第九章）</b><br/>• Triton、TVM 与另外五个编译器放进一张表<br/>• 谁决定什么、空间多大、风险在哪"]
+    C2 -->|"调度的对象是什么"| C3
+    C6 -->|"手写是专家活，交给规则与搜索"| C7
+    C8 -->|"放回编译器的设计空间"| C9
+    classDef gh fill:#e3f2fd,stroke:#1565c0;
+    classDef ga fill:#e8f5e9,stroke:#2e7d32;
+    classDef other fill:#fff3e0,stroke:#ef6c00;
+    class C3,C4,C5,C6 gh;
+    class C7,C8 ga;
+    class C2,C9 other;
+```
+
+**说明**：
+
+- **算法与调度分离**：调度原语保语义，编译器忠实执行、不做启发式选择；与 Triton 在「谁决定」这条轴上处于两端（[第二章](#二算法与调度分离)）。
+- **TensorIR**：`SBlock` 带迭代域、轴类型与读写集合，是合法性检查的信息来源（[第三章](#三tensorir)）。
+- **调度原语**：每步 IR 都可见；`vectorize` 在 `decompose_reduction` 之后被检查拒绝，原语的顺序也是调度的一部分（[第四章](#四调度原语一个-cpu-matmul-的五步)）。
+- **GPU 调度**：十四行调度，barrier 由 `ThreadSync` 插入，向量宽度由 `vectorize` 显式指定（[第五章](#五gpu-调度)）。
+- **下降与 tensorize**：`s_tir` pipeline 与 Triton 的 `make_llir` 同题异构（[第六章](#六下降与-tensorize)）。
+- **DLight 与 MetaSchedule**：DLight 把 Triton 的每个自动决定写成一行显式原语，MetaSchedule 在带决策点的 trace 上搜索（[第七章](#七dlight-与-metaschedule)）。
+- **Relax 与 MLC-LLM**：图层把模型拆成融合后的 PrimFunc，再交给 DLight 或 MetaSchedule（[第八章](#八relax-与-mlc-llm)）。
+- **设计空间对照**：核心问题的两问都在这张表里：搜索空间的大小取决于正确性由谁保证（[第九章](#九设计空间对照)）。
+
 | 章 | 主题 | 内容 |
 |---|---|---|
 | 二 | 算法与调度分离 | Halide 血统<br/>TVM 的分层：Relax → TensorIR → 目标代码<br/>v0.26 的 `tirx` / `s_tir` 拆分 |

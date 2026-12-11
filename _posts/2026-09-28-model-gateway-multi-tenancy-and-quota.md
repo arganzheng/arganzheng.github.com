@@ -27,6 +27,60 @@ updated: 2026-12-04
 
 ## 一、总览
 
+本篇按开头那三周的问题组织。第一周是路由：第二章说明轮询为什么是错的，第三、四章讲 Gateway API Inference Extension 的对象与数据路径、EPP 怎样挑副本；第二周是租户与配额：第五章识别租户、把身份变成优先级和配额规则，第六章按 token 记账；第三周是灰度：第七章讲版本灰度与 LoRA 路由。第八章是多集群与网关自身的容量，第九章回答核心问题，第十、十一章是代价与实践。
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：本篇主线：先解决请求发给哪个副本，再解决租户与配额，再做灰度，最后是多集群、核心问题、代价与实践
+flowchart TB
+    subgraph GR["路由：发给哪个副本（第二至四章）"]
+        direction TB
+        C2["<b>为什么轮询是错的（第二章）</b><br/>• KV 满与 prefix cache 的数值例子<br/>• 负载均衡器看不到什么"]
+        C3["<b>GIE：InferencePool 与 ext_proc（第三章）</b><br/>• InferencePool 字段与 HTTPRoute<br/>• ext_proc 数据路径与 EPP 协议"]
+        C4["<b>EPP 的调度框架（第四章）</b><br/>• filter、scorer、picker 与加权打分<br/>• 前缀缓存、PD 分离的 profile"]
+        C2 -->|"要一条能看见副本状态的数据路径"| C3
+        C3 -->|"Envoy 把请求交给 EPP 来挑"| C4
+    end
+    subgraph GT["租户与配额（第五、六章）"]
+        direction TB
+        C5["<b>协议与租户（第五章）</b><br/>• OpenAI 协议作为路由键<br/>• 租户识别、优先级与 flow control、配额规则"]
+        C6["<b>token 记账（第六章）</b><br/>• 三种配额的量纲<br/>• 预扣与结算、流式断开"]
+        C5 -->|"配额按 token 算，要先记得清"| C6
+    end
+    C7["<b>版本灰度与 LoRA 路由（第七章）</b><br/>• 池间 HTTPRoute 权重<br/>• 池内 InferenceModelRewrite<br/>• 按租户定向与回滚、LoRA"]
+    C8["<b>多集群与网关容量（第八章）</b><br/>• InferencePoolImport、multicluster 插件<br/>• 网关与 EPP 自身的容量"]
+    C9["<b>回答核心问题（第九章）</b><br/>两个租户同时打满：三道关与决策规则"]
+    C10["<b>代价与边界（第十章）</b><br/>四栏表、什么时候不该上这一层"]
+    C11["<b>实践（第十一章）</b><br/>ttft-compare.py、两租户 TPM 配额"]
+    C4 -->|"副本挑对了，请求是谁的、还能发多少"| C5
+    C6 -->|"同一个模型名后面挂两组副本"| C7
+    C7 -->|"一个集群之外"| C8
+    C8 -->|"把三道关合起来"| C9
+    C9 -->|"每一层要付什么"| C10
+    C10 -->|"在 mini-platform 里验证"| C11
+    classDef route fill:#e3f2fd,stroke:#1565c0;
+    classDef tenant fill:#e8f5e9,stroke:#2e7d32;
+    classDef gray fill:#fff3e0,stroke:#ef6c00;
+    classDef wrap fill:#f5f5f5,stroke:#616161;
+    class C2,C3,C4 route;
+    class C5,C6 tenant;
+    class C7 gray;
+    class C8,C9,C10,C11 wrap;
+```
+
+**说明**：
+
+- **路由 ① 轮询为什么是错的**：轮询不看副本的 KV cache 满不满、前缀缓存在谁那里，排队就发生在最满的那个副本上；引擎通过 model server protocol 暴露了这些状态（[第二章](#二为什么轮询是错的)）。
+- **路由 ② GIE**：`HTTPRoute` 指向 `InferencePool`，Envoy 经 `ext_proc` 把请求交给 EPP，EPP 只回答发给哪个 Pod、不转发流量（[第三章](#三gateway-api-inference-extensioninferencepool-与-ext_proc-数据路径)）。
+- **路由 ③ EPP**：llm-d-router 的请求控制流水线，filter、scorer、picker 怎样按 KV 使用率、队列和前缀缓存给副本打分（[第四章](#四eppllm-d-router-的调度框架)）。
+- **租户 ① 协议与租户**：从请求体取模型名，由 API key 认出租户，把身份变成 `InferenceObjective` 的优先级和每租户每模型的配额规则（[第五章](#五协议与租户openai-协议模型名与身份)）。
+- **租户 ② token 记账**：配额的量纲是 token，请求进来时预扣、`usage` 回来后结算，流式中途断开时以什么为准（[第六章](#六token-记账预扣结算与流式)）。
+- **灰度与 LoRA**：池间按 `HTTPRoute` 权重分流、池内用 `InferenceModelRewrite` 改写模型名，按租户定向与回滚，以及 LoRA adapter 的路由（[第七章](#七版本灰度与-lora-路由)）。
+- **多集群与容量**：跨集群的 `InferencePoolImport` 与 `multicluster-*` 插件，网关和 EPP 自身要多少容量（[第八章](#八多集群与网关自身的容量)）。
+- **回答核心问题**：两个租户同时打满时，认证层、flow control、EPP 三道关各按什么规则决定谁排队、排在哪个副本（[第九章](#九回答核心问题两个租户同时打满)）。
+- **代价与边界**：四栏表与什么时候不该上这一层（[第十章](#十代价与边界)）。
+- **实践**：`mini-platform/gateway/` 的 `ttft-compare.py` 和两租户 TPM 配额验证（[第十一章](#十一实践mini-platformgateway)）。
+
 ### 1. 引擎的需求
 
 推理引擎对网关这一层的要求，可以从它自己暴露出来的东西反推。vLLM v0.28.0 的 OpenAI 兼容服务在 `/metrics` 上给出 `vllm:num_requests_waiting`、`vllm:num_requests_running`、`vllm:kv_cache_usage_perc`、`vllm:lora_requests_info`（`vllm/v1/metrics/loggers.py`），在 `--kv-events-config` 打开时还会通过 ZMQ 发布 KV block 的 stored / removed 事件（`vllm/engine/arg_utils.py` 的 `kv_events_config`）。引擎把这些东西暴露出来，是因为它知道自己的三个事实平台必须知道：

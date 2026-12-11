@@ -21,6 +21,41 @@ updated: 2026-09-30
 
 ## 一、总览
 
+本篇按 `generate` 的四段组织：第二章是配置，第三章是对 logits 的一串变换，第四章是停止条件，第五章是把前三样用起来的 while 循环。四段读完的是 `_sample` 这一种模式；第六章看 greedy、beam、assisted 等其他模式各在哪，第七章看每步的 token 怎样边生成边交出去。
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：本篇主线：配置、logits 变换、停止条件、循环四段，再看其他模式与流式输出
+flowchart TB
+    subgraph FOUR["generate 的四段（第二至五章）"]
+        direction TB
+        C2["<b>配置从哪来（第二章）</b><br/>• kwargs > generation_config.json > 全局默认<br/>• 不认识的 kwargs 转给 forward<br/>• 解码模式怎么选"]
+        C3["<b>变换 logits 的一串函数（第三章）</b><br/>• LogitsProcessor 接口<br/>• 装配顺序：penalty → temperature → top-k → top-p<br/>• 四个处理器的实现"]
+        C4["<b>什么时候停（第四章）</b><br/>• 三个停止条件<br/>• unfinished_sequences 位向量"]
+        C5["<b>循环本身（第五章）</b><br/>• prefill 与 decode 是同一个 forward<br/>• DeferredStopCheck 晚一步<br/>• torch.compile 与 chunked prefill"]
+        C2 -->|"配置里非空的字段，各装一个处理器"| C3
+        C3 -->|"同一份配置还决定停止条件"| C4
+        C4 -->|"处理器和停止条件在循环里每步调用"| C5
+    end
+    C6["<b>别的模式（第六章）</b><br/>• greedy、beam、assisted、custom_generate<br/>• 为什么只读 _sample"]
+    C7["<b>流式输出（第七章）</b><br/>• TextStreamer 与 TextIteratorStreamer<br/>• put / end 与一个线程"]
+    C5 -->|"_sample 之外的模式"| C6
+    C6 -->|"每步的 token 怎样实时交出去"| C7
+    classDef four fill:#e3f2fd,stroke:#1565c0;
+    classDef other fill:#fff3e0,stroke:#ef6c00;
+    class C2,C3,C4,C5 four;
+    class C6,C7 other;
+```
+
+**说明**：
+
+- **配置从哪来**：`GenerationConfig` 的三层优先级，不认识的 kwargs 怎么流到 `forward`，以及按配置选出解码模式（[第二章](#二配置从哪来)）。
+- **变换 logits 的一串函数**：每个 `LogitsProcessor` 拿 logits 返回 logits，按固定顺序串起来；temperature、top-k、top-p、repetition penalty 各是十行左右的代码（[第三章](#三变换-logits-的一串函数)）。
+- **什么时候停**：停止条件返回 `[B]` 布尔向量，停了的序列填 pad 继续跟跑（[第四章](#四什么时候停)）。
+- **循环本身**：prefill 喂整段、之后每步只喂最后一个 token，`attention_mask` 每步加一列（[第五章](#五循环本身)）。
+- **别的模式**：greedy、beam、assisted（投机解码）与 `custom_generate` 的入口（[第六章](#六别的模式)）。
+- **流式输出**：streamer 只是 `put` / `end` 两个钩子，加一个线程就能边生成边读（[第七章](#七流式输出)）。
+
 ### 1. generate 的四段
 
 ```mermaid

@@ -21,6 +21,49 @@ updated: 2026-09-30
 
 ## 一、总览
 
+本篇按核心问题里那两行代码的执行顺序组织。第二、三章是 `from_pretrained`：先由 `config.json` 选出模型类，再搭骨架、填权重。第四到七章是一次 `forward`，从 block 的结构往里读到 attention 那一行，再读跨步保存状态的 KV cache，最后在 logits 处算 loss。第八章说明读这些文件时为什么读的是 Llama：518 个模型目录大多由 modular 文件生成。
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：本篇主线：from_pretrained 选类、装权重，forward 经 block、attention、KV cache 走到 loss，最后看 modular 怎么维护这些文件
+flowchart TB
+    subgraph LOAD["from_pretrained：加载（第二、三章）"]
+        direction TB
+        C2["<b>Auto 类怎么选类（第二章）</b><br/>• model_type → 配置类 → 模型类的两张表<br/>• 表存字符串，按需导入<br/>• trust_remote_code 的另一条路"]
+        C3["<b>权重怎么装进去（第三章）</b><br/>• meta 设备上搭骨架，0 字节<br/>• safe_open 按名字填权重<br/>• tie_weights、dtype 与 device_map"]
+        C2 -->|"类选定了，实例化并填权重"| C3
+    end
+    subgraph FWD["forward：一次前向（第四至七章）"]
+        direction TB
+        C4["<b>一个 block 的代码（第四章）</b><br/>• RMSNorm、RoPE、MLP<br/>• DecoderLayer 的两条 pre-norm 残差"]
+        C5["<b>attention 那一行（第五章）</b><br/>• ALL_ATTENTION_FUNCTIONS 注册表<br/>• eager 与 SDPA 的差别<br/>• mask 在哪里造"]
+        C6["<b>KV cache（第六章）</b><br/>• DynamicCache 每层一个 torch.cat<br/>• position_ids 从 cache 长度来"]
+        C7["<b>从 logits 到 loss（第七章）</b><br/>• logits_to_keep<br/>• loss_function 按类名分派<br/>• ForCausalLMLoss 的 shift 与 -100"]
+        C4 -->|"block 里只剩 attention 没展开"| C5
+        C5 -->|"attention 里 past_key_values.update 那一步"| C6
+        C6 -->|"走完所有层，到 lm_head"| C7
+    end
+    C8["<b>modular：518 个模型怎么维护（第八章）</b><br/>• modeling_qwen2.py 由 modular_qwen2.py 生成<br/>• 读新模型先读 modular 文件"]
+    C3 -->|"模型就绪，调用 forward"| C4
+    C7 -->|"为什么读 Llama 的文件就够了"| C8
+    classDef load fill:#e3f2fd,stroke:#1565c0;
+    classDef fwd fill:#e8f5e9,stroke:#2e7d32;
+    classDef misc fill:#fff3e0,stroke:#ef6c00;
+    class C2,C3 load;
+    class C4,C5,C6,C7 fwd;
+    class C8 misc;
+```
+
+**说明**：
+
+- **Auto 类怎么选类**：`config.json` 的 `model_type` 经两张表查到配置类和模型类，表里存字符串、按需导入（[第二章](#二auto-类怎么选类)）。
+- **权重怎么装进去**：在 meta 设备上建骨架，再从 safetensors 用 mmap 按名字填，收尾绑权重、初始化缺失键（[第三章](#三权重怎么装进去)）。
+- **一个 block 的代码**：结构图上的每个方框对应 `modeling_llama.py` 里的哪个类、哪几行（[第四章](#四一个-block-的代码)）。
+- **attention 那一行**：attention 实现是注册表里的一次函数调用，eager、SDPA 可以互换，mask 由一个布尔函数按实现物化（[第五章](#五attention-那一行)）。
+- **KV cache**：每层的历史 k、v 用 `torch.cat` 拼接，`position_ids` 由已缓存的长度决定（[第六章](#六kv-cache)）。
+- **从 logits 到 loss**：loss 不在建模文件里，按类名分派到 `ForCausalLMLoss`（[第七章](#七从-logits-到-loss)）。
+- **modular**：Qwen2 的建模文件由继承 Llama 的 modular 文件生成，所以前面读的是 Llama 的代码（[第八章](#八modular518-个模型怎么维护)）。
+
 ### 1. 一次加载与一次前向的调用链
 
 ```mermaid

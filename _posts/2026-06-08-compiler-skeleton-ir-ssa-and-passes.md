@@ -19,6 +19,50 @@ catalog: true
 
 本文按**一个编译器 = IR + pass + lowering** 这条轴组织：先把编译器切成三段（第二章），然后逐个讲 IR 的形态（第三章）、IR 上最重要的性质 SSA（第四章）、在 IR 上做推理的通用方法数据流分析（第五章）、用这些推理结果改写 IR 的经典优化（第六章）、组织这些改写的 pass 基础设施（第七章）、把 IR 一层层向下翻译的 lowering（第八章），最后回到 ML：标量 IR 上做不了什么，张量 IR 补了什么（第九章）。
 
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：本篇主线：先把编译器切成三段，再讲 IR 与 SSA、在 IR 上推理与改写的 pass、把 IR 一层层往下翻的 lowering，最后回到 ML
+flowchart TB
+    C2["<b>编译器的三段（第二章）</b><br/>• 前端、中端、后端，切分点是 IR<br/>• javac、HotSpot、nvcc 各在哪一段"]
+    subgraph GIR["IR（第三、四章）"]
+        direction TB
+        C3["<b>IR 的形态（第三章）</b><br/>• AST、三地址码、基本块与 CFG<br/>• 用 clang 看一段 -O0 的 LLVM IR<br/>• IR 的三个设计维度"]
+        C4["<b>SSA（第四章）</b><br/>• 每个值只有一个定义<br/>• mem2reg、支配边界与 φ<br/>• MLIR 用 Block 参数代替 φ"]
+        C3 -->|"线性 IR 里一个变量被赋值多次"| C4
+    end
+    subgraph GPASS["pass：在 IR 上推理与改写（第五到七章）"]
+        direction TB
+        C5["<b>数据流分析（第五章）</b><br/>• 格、传递函数、汇合、不动点<br/>• 活跃变量与常量传播两个实例"]
+        C6["<b>经典优化（第六章）</b><br/>• 常量折叠、CSE、DCE、LICM、内联<br/>• 每个在 opt 上跑一遍<br/>• canonicalization"]
+        C7["<b>pass 与 pass manager（第七章）</b><br/>• pass 的粒度，analysis 与 transform<br/>• pipeline 是一个有序列表"]
+        C5 -->|"推理的结果拿来改写 IR"| C6
+        C6 -->|"许多改写排成一条 pipeline"| C7
+    end
+    C8["<b>lowering 与渐进式下降（第八章）</b><br/>• 每下降一层丢掉什么<br/>• 优化做在信息还在的最高一层"]
+    C9["<b>ML 为什么需要自己的编译器（第九章）</b><br/>• 标量 IR 上做不出来的事<br/>• 三类 ML 编译器与家谱"]
+    C2 -->|"切分点是 IR，先看 IR 长什么样"| C3
+    C4 -->|"SSA 上的分析沿 use-def 链走"| C5
+    C7 -->|"pass 之外，IR 还要一层层往下翻"| C8
+    C8 -->|"张量语义在哪一层丢掉"| C9
+    classDef gir fill:#e3f2fd,stroke:#1565c0;
+    classDef gpass fill:#e8f5e9,stroke:#2e7d32;
+    classDef other fill:#fff3e0,stroke:#ef6c00;
+    class C3,C4 gir;
+    class C5,C6,C7 gpass;
+    class C2,C8,C9 other;
+```
+
+**说明**：
+
+- **编译器的三段**：前端产出 IR，中端做与目标无关的优化，后端出机器码；共享中端和后端把 M × N 的工作量变成 M + N（[第二章](#二编译器的三段)）。
+- **IR 的形态**：优化用的 IR 是线性的三地址码，按跳转切成基本块，基本块组成 CFG（[第三章](#三ir-的形态)）。
+- **SSA**：每个值只有一个定义，use-def 链变成 O(1) 的查找；φ 放在支配边界上（[第四章](#四ssa)）。
+- **数据流分析**：格 + 传递函数 + 汇合 + 不动点迭代，是在 IR 上做推理的通用方法（[第五章](#五数据流分析)）。
+- **经典优化**：每个优化依赖某种分析的结果，在 `sum` 函数上用 `opt` 各跑一遍（[第六章](#六经典优化每个在-opt-上跑一遍)）。
+- **pass 与 pass manager**：analysis 的失效是 pass 基础设施的核心问题；Triton 的 `make_ttir` / `make_ttgir` / `make_llir` 就是三条 pipeline（[第七章](#七pass-与-pass-manager)）。
+- **lowering 与渐进式下降**：每次下降都丢信息，渐进式下降为每类优化准备一层 IR（[第八章](#八lowering-与渐进式下降)）。
+- **ML 为什么需要自己的编译器**：标量 IR 丢掉了张量语义，GPU 又多出线程映射这一维（[第九章](#九ml-为什么需要自己的编译器)）。
+
 贯穿全文的例子是一个六行的 C 函数：
 
 ```c title="贯穿全文的 sum 函数"

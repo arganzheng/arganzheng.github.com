@@ -17,6 +17,46 @@ catalog: true
 
 ## 一、总览
 
+本篇按**一个工具调用要过的四层**来组织。第二至四章逐层讲，每层看三个 harness 各怎么实现：权限档定静态范围，审批策略与执行策略做动态判断，沙箱在执行时强制；第五章换一个角度，看 Claude Code 把这几层排成的六步判定顺序；第六章是反方向：进入模型的工具返回也要设边界；第七章拿 PocketOS 的五环检验四层，并处理审批加多以后的审批疲劳；第八章是落地做法。
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：本篇主线：一个工具调用逐层过权限档、审批与执行策略、沙箱，再看 Claude Code 的六步判定顺序、反方向的不可信输入，最后用 PocketOS 的五环检验四层并解审批疲劳
+flowchart TB
+    subgraph LAYERS["一个工具调用要过的四层（第二至四章）"]
+        direction TB
+        C2["<b>权限档（第二章）</b><br/>• Codex 的 PermissionProfile 三档<br/>• DeepSeek Harness 同名三档<br/>• Claude Code 用规则而不是档"]
+        C3["<b>审批策略与执行策略（第三章）</b><br/>• AskForApproval：什么时候问人<br/>• execpolicy：前缀规则 allow / prompt / forbidden<br/>• Guardian 用模型先审"]
+        C4["<b>沙箱（第四章）</b><br/>• 审批看命令文本，沙箱管实际效果<br/>• Codex 三平台、DeepSeek Harness、云沙箱<br/>• 管不了合法凭据对外部系统的动作"]
+        C2 -->|"档内的动作，哪些还要问人"| C3
+        C3 -->|"批准的是文本，执行时还要拦住越界"| C4
+    end
+    C5["<b>Claude Code 的六步判定（第五章）</b><br/>• hooks → deny → ask → 模式 → allow → canUseTool<br/>• deny 高于 bypassPermissions"]
+    C6["<b>工具返回是不可信输入（第六章）</b><br/>• 间接 prompt injection<br/>• 最终防线是四层，不是措辞"]
+    C7["<b>PocketOS 的五环与审批疲劳（第七章）</b><br/>• 五环里三环在基础设施侧<br/>• 绕过障碍列为高风险信号<br/>• 策略化授权解审批疲劳"]
+    C8["<b>实践建议（第八章）</b><br/>• 写权限档、写执行策略<br/>• 把执行放进沙箱"]
+    C4 -->|"几层在一次判定里的先后"| C5
+    C5 -->|"四层管发出的动作，进来的内容呢"| C6
+    C6 -->|"拿一起真实事故逐环检验"| C7
+    C7 -->|"落到做法"| C8
+    classDef layer fill:#e3f2fd,stroke:#1565c0;
+    classDef other fill:#e8f5e9,stroke:#2e7d32;
+    classDef prac fill:#fff3e0,stroke:#ef6c00;
+    class C2,C3,C4 layer;
+    class C5,C6,C7 other;
+    class C8 prac;
+```
+
+**说明**：
+
+- **权限档**：会话的静态范围，这个会话最多能碰什么；默认最小，凭据不放在工作区（[第二章](#二权限档)）。
+- **审批策略与执行策略**：档内的动作哪些要问人、哪些命令允许或禁止；Codex 的 `execpolicy` 按前缀规则判，Guardian 用模型先审一遍高风险调用（[第三章](#三审批策略与执行策略)）。
+- **沙箱**：审批依据的是命令文本，沙箱在操作系统层面限制实际效果；它管执行环境，管不了带合法凭据对外部系统的调用（[第四章](#四沙箱)）。
+- **Claude Code 的六步判定**：hooks、deny、ask、模式、allow、`canUseTool` 回调的先后决定一个请求的结果，deny 规则在 `bypassPermissions` 下也生效（[第五章](#五claude-code-的六步判定)）。
+- **工具返回是不可信输入**：网页、文件、另一个 agent 的输出里可以藏指令；注入让模型想做越界的动作，四层让它做不到（[第六章](#六工具返回是不可信输入)）。
+- **PocketOS 的五环与审批疲劳**：五环逐环对到防线，三环在基础设施侧；审批太多人就不看了，用按风险分级、Guardian 先筛的策略化授权解（[第七章](#七pocketos-的五环与审批疲劳)）。
+- **实践建议**：写权限档、写执行策略、把执行放进沙箱等七条做法（[第八章](#八实践建议)）。
+
 ### 1. 四层
 
 ```mermaid
@@ -61,6 +101,8 @@ flowchart TB
 | [六、工具返回是不可信输入](#六工具返回是不可信输入) | 工具返回作为不可信输入 |
 | [七、PocketOS 的五环与审批疲劳](#七pocketos-的五环与审批疲劳) | PocketOS 五环的防线与审批疲劳 |
 | [八、实践建议](#八实践建议) | 7 条做法：写权限档、写执行策略、把执行放进沙箱等 |
+| [九、本文小结](#九本文小结) | 要点回顾 |
+| [十、自测](#十自测) | 5 道题 |
 
 Table: 本文的章节安排
 

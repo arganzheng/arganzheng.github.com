@@ -19,6 +19,44 @@ Triton 编译器区别于 nvcc、也区别于大多数 MLIR 编译器的地方�
 
 本文按**从语义到数学再到决定**组织：先说清 layout 是什么、为什么放在类型里（第二章）；然后逐个讲分布式 layout 的语义——`#blocked`、`#slice`、`#nvidia_mma`、`#dot_op`，每个都用 `triton-tensor-layout` 打出真实的线程 ↔ 元素表（第三章）；然后是 Linear Layout：把它们统一成 GF(2) 上的线性映射，看这个统一带来什么运算（第四章）；再讲两个决定 layout 的 pass——`ConvertTritonToTritonGPU` 给每个张量初始 layout（第五章），`Coalesce` 为 load / store 重选 layout（第六章）；最后是 shared memory 的 layout（第七章）。
 
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：本篇主线：先说 layout 是什么，再讲分布式 layout 的语义与 Linear Layout 的数学，然后是决定 layout 的两个 pass，最后是 shared memory 的 layout
+flowchart TB
+    C2["<b>layout 是什么（第二章）</b><br/>• 硬件位置 → 张量下标的函数<br/>• 为什么放在类型里"]
+    subgraph GS["语义与数学（第三、四章）"]
+        direction TB
+        C3["<b>分布式 layout（第三章）</b><br/>• #blocked 的四个参数与智能构造<br/>• #slice、#nvidia_mma、#dot_op"]
+        C4["<b>Linear Layout（第四章）</b><br/>• GF(2) 上的线性映射与基向量<br/>• 乘积、复合、求逆、商<br/>• 转换代价的判定"]
+        C3 -->|"四种 layout 统一成一种数学"| C4
+    end
+    subgraph GD["决定 layout 的两个 pass（第五、六章）"]
+        direction TB
+        C5["<b>初始 layout（第五章）</b><br/>• ConvertTritonToTritonGPU 的默认 #blocked<br/>• expand_dims 与 #slice 的逆推"]
+        C6["<b>Coalesce：为访存重选 layout（第六章）</b><br/>• 从 AxisInfo 到 order 与 sizePerThread<br/>• 前后插 convert_layout"]
+        C5 -->|"默认 layout 不管访存"| C6
+    end
+    C7["<b>shared memory 的 layout（第七章）</b><br/>• #swizzled_shared 的 XOR<br/>• #nvmma_shared 与 memdesc"]
+    C2 -->|"线程 ↔ 元素的具体分法"| C3
+    C4 -->|"有了语义与判定，看 pass 怎么选"| C5
+    C6 -->|"寄存器之外，张量还要进 shared memory"| C7
+    classDef gs fill:#e3f2fd,stroke:#1565c0;
+    classDef gd fill:#e8f5e9,stroke:#2e7d32;
+    classDef other fill:#fff3e0,stroke:#ef6c00;
+    class C3,C4 gs;
+    class C5,C6 gd;
+    class C2,C7 other;
+```
+
+**说明**：
+
+- **layout 是什么**：layout 放在 `RankedTensorType` 的 encoding 里，每个 op 都看得见，只有 `ttg.convert_layout` 能改（[第二章](#二layout-是什么)）。
+- **分布式 layout**：四种分布式 layout 各用 `triton-tensor-layout` 打出真实的线程 ↔ 元素表（[第三章](#三分布式-layout)）。
+- **Linear Layout**：所有 layout 都是 GF(2) 上的线性映射；核心问题的两问都在这一章用基向量表回答（[第四章](#四linear-layout)）。
+- **初始 layout**：每个张量先拿到「每线程 1 元素、行优先」的默认 layout，产出的 IR 到处是 `convert_layout`（[第五章](#五初始-layoutconverttritontotritongpu)）。
+- **Coalesce**：按 AxisInfo 的 contiguity 定 `order`、按 alignment 定每线程连续元素数，只改 load / store 自己（[第六章](#六coalesce为访存重选-layout)）。
+- **shared memory 的 layout**：描述下标到偏移的映射，swizzle 参数是为 `ldmatrix` 算出来的（[第七章](#七shared-memory-的-layout)）。
+
 | 章 | 主题 | 内容 |
 |---|---|---|
 | 二 | layout 是什么 | 从"元素"到"线程持有的元素"<br/>为什么在类型里<br/>`ttg` 方言的模块属性 |

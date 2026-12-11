@@ -19,6 +19,44 @@ updated: 2026-09-30
 
 ## 一、总览
 
+本篇分两条流水线，每条都从最底层读起，再往外读到调用方碰到的接口。第二到四章是 tokenizers：先读 `tokenizer.json` 描述的 Rust 流水线，再读包着它的 Python 壳，最后读壳外面渲染 messages 的 chat template。第五到七章是 datasets：先看文件怎么落成 Arrow 缓存，再看 `map` 怎么生成新的缓存文件，最后看一条样本怎么取出来、组成一个 batch。
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 520}}}%%
+%% 图：本篇主线：tokenizers 从 Rust 流水线读到 Python 壳与 chat template，datasets 从 Arrow 缓存读到 map 与 collate_fn
+flowchart TB
+    subgraph TOK["tokenizers：文本 → ids（第二至四章）"]
+        direction TB
+        C2["<b>tokenizer.json 里的五段（第二章）</b><br/>• normalizer → pre_tokenizer → BPE → post_processor → decoder<br/>• Ġ 与字节级<br/>• 正则切词决定 token 边界"]
+        C3["<b>Python 壳（第三章）</b><br/>• PreTrainedTokenizerFast 包了 Rust 对象<br/>• padding、attention_mask 与 padding_side"]
+        C4["<b>chat template（第四章）</b><br/>• 一段 Jinja，渲染成字符串<br/>• add_generation_prompt<br/>• generation 标记与 assistant mask"]
+        C2 -->|"Rust 对象怎么被 Python 调用"| C3
+        C3 -->|"messages 先渲染成字符串再交给壳"| C4
+    end
+    subgraph DS["datasets：文件 → batch（第五至七章）"]
+        direction TB
+        C5["<b>load_dataset 到 Arrow（第五章）</b><br/>• builder 的三种来源<br/>• Dataset 是 mmap 视图"]
+        C6["<b>map 与 fingerprint（第六章）</b><br/>• 取批、调函数、写新文件<br/>• fingerprint 就是缓存键<br/>• select / shuffle 只改索引"]
+        C7["<b>取一条、组一批（第七章）</b><br/>• __getitem__ 与 formatter<br/>• streaming<br/>• collate_fn 里 padding"]
+        C5 -->|"tokenize 要对整个数据集跑一遍"| C6
+        C6 -->|"处理好的表交给 DataLoader"| C7
+    end
+    C4 -->|"tokenize 函数用到数据集上"| C5
+    classDef tok fill:#e3f2fd,stroke:#1565c0;
+    classDef ds fill:#e8f5e9,stroke:#2e7d32;
+    class C2,C3,C4 tok;
+    class C5,C6,C7 ds;
+```
+
+**说明**：
+
+- **tokenizer.json 里的五段**：一个 JSON 描述了一条 Rust 流水线，ByteLevel 让任何输入都没有 OOV，正则切词决定合并的边界（[第二章](#二tokenizerjson-里的五段)）。
+- **Python 壳**：`PreTrainedTokenizerFast` 只做加载对齐、`__call__ → encode_batch` 和 `BatchEncoding`；batch 推理要左填充（[第三章](#三python-壳)）。
+- **chat template**：沙箱里的 Jinja 模板把 messages 渲染成字符串；`generation` 标记加 `offsets` 给出 SFT 的 assistant mask（[第四章](#四chat-template)）。
+- **load_dataset 到 Arrow**：builder 把文件转成 `.arrow` 缓存，`Dataset` 是 mmap 的表加可选的行号索引，大数据集不占内存（[第五章](#五load_dataset-到-arrow)）。
+- **map 与 fingerprint**：`map` 逐批调函数、写新文件，文件名由 fingerprint 决定，命中缓存和每次重跑是同一个机制（[第六章](#六map-与-fingerprint)）。
+- **取一条、组一批**：`__getitem__` 零拷贝切 Arrow 再转格式，streaming 是惰性迭代器链，变长 padding 在 `collate_fn` 里做（[第七章](#七取一条组一批)）。
+
 ### 1. tokenizers 与 datasets 的两条流水线
 
 ```mermaid

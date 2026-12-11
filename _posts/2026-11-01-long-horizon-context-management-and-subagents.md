@@ -17,6 +17,46 @@ Anthropic 的多 agent 研究系统报告 agent 用的 token 约是聊天的 4 �
 
 ## 一、总览
 
+本篇按**先在一个窗口里省，再把工作挪到别的窗口**来组织。第二至四章是主窗口里的手段，按《上下文预算与压缩》的策略逐个看它们在三个 harness 里的实现：卸载与清理不调模型，压缩要调一次模型，复述把目标留在模型近端；第五、六章是隔离手段里最重要的子 agent：第五章讲三种形态，第六章算它的成本、讲什么时候值得用；第七章是落地做法。
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：本篇主线：主窗口里先卸载与清理、再压缩、用复述对抗漂移；窗口装不下时用子 agent 隔离，再算子 agent 的成本，最后落到做法
+flowchart TB
+    subgraph WIN["主窗口里的手段（第二至四章）"]
+        direction TB
+        C2["<b>卸载与清理（第二章）</b><br/>• DeepSeek Harness 的 spill：返回定位符<br/>• Codex 的截断，压缩前修剪工具输出"]
+        C3["<b>压缩（第三章）</b><br/>• Codex 的 compact* 模块族<br/>• DeepSeek Harness 的 compaction 包组<br/>• 便宜的一步 → 摘要 → 回退"]
+        C4["<b>复述（第四章）</b><br/>• plan、todo、goal 三个包<br/>• Codex 的 get_context_remaining<br/>• Claude Code 的 todo 与 CLAUDE.md 重注入"]
+        C2 -->|"清理之后还装不下，只能摘要"| C3
+        C3 -->|"摘要有损，目标与进度要单独留住"| C4
+    end
+    subgraph SUB["子 agent：把工作挪到别的窗口（第五、六章）"]
+        direction TB
+        C5["<b>子 agent 的三种形态（第五章）</b><br/>• Claude Code 的 subagent 与 agent teams<br/>• Codex 的 multi_agents<br/>• DeepSeek Harness 的七种后端"]
+        C6["<b>子 agent 的成本与取舍（第六章）</b><br/>• 多 agent 约 15 倍 token<br/>• 隔离、并行、专业化三个理由<br/>• trace 变成一棵树"]
+        C5 -->|"主窗口省下了，账单没省"| C6
+    end
+    C7["<b>实践建议（第七章）</b><br/>• 给运行时接卸载、清理、压缩三条线<br/>• 子 agent 先做只读的探索型"]
+    C4 -->|"一个窗口装不下的工作，交给子 agent"| C5
+    C6 -->|"落到做法"| C7
+    classDef win fill:#e3f2fd,stroke:#1565c0;
+    classDef sub fill:#e8f5e9,stroke:#2e7d32;
+    classDef prac fill:#fff3e0,stroke:#ef6c00;
+    class C2,C3,C4 win;
+    class C5,C6 sub;
+    class C7 prac;
+```
+
+**说明**：
+
+- **卸载与清理**：大的工具返回存到上下文外、只留可取回的定位符；读过的工具输出在压缩前先修剪掉，这两步都不调模型（[第二章](#二卸载与清理)）。
+- **压缩**：用一次模型调用把旧历史摘要成一段，三家都是「便宜的一步 → 摘要 → 回退」的链，结果写进日志、在思考链边界触发（[第三章](#三压缩)）。
+- **复述**：把目标与进度作为结构化事件留在模型可见的近端，对抗漂移，也是压缩的现成材料（[第四章](#四复述)）。
+- **子 agent 的三种形态**：子 agent 在自己的上下文里干活，只把摘要带回；三家各有 spawn、fork、进程外等形态，DeepSeek Harness 还能把 Claude Code、Codex 拉起来当子 agent（[第五章](#五子-agent-的三种形态)）。
+- **子 agent 的成本与取舍**：子 agent 的 token 只是不进主窗口，账单上都在；只在隔离、并行、专业化三个理由之一成立时用，调试要能沿日志追到每个子 agent（[第六章](#六子-agent-的成本与取舍)）。
+- **实践建议**：接卸载、清理、压缩三条线，让模型看到预算，把目标做成事件，子 agent 先做只读的探索型（[第七章](#七实践建议)）。
+
 ### 1. 策略到实现
 
 ```mermaid
@@ -51,6 +91,8 @@ Table: L2 的上下文策略在三个 harness 里的实现
 | [五、子 agent 的三种形态](#五子-agent-的三种形态) | 为什么、Claude Code：subagent 与 agent teams、Codex：`multi_agents`、DeepSeek Harness：七种后端、子 agent 的上下文设计 |
 | [六、子 agent 的成本与取舍](#六子-agent-的成本与取舍) | 15 倍、什么时候值得、调试 |
 | [七、实践建议](#七实践建议) | 6 条做法：给运行时接 L2 的三条线、让模型看到预算、把目标做成事件等 |
+| [八、本文小结](#八本文小结) | 要点回顾 |
+| [九、自测](#九自测) | 5 道题 |
 
 Table: 本文的章节安排
 

@@ -19,6 +19,39 @@ catalog: true
 
 本文按**三种变换机制由简到繁**组织：pass 基础设施（第二章）→ pattern rewrite 与 greedy driver（第三章）→ dialect conversion（第四章）；然后用一个完整的例子把三者串起来——`linalg.matmul` 逐步下降到 LLVM 方言并在笔记本上运行（第五章）；再讲数据流分析框架（第六章）；最后看 Triton 一个 pass 从 TableGen 声明到 `compiler.py` 里那一行 `passes.ttgpuir.add_coalesce(pm)` 的完整注册链（第七章）。
 
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：本篇主线：三种变换机制由简到繁，用一条完整的下降串起来，再讲不改 IR 的数据流分析框架，最后看一个 Triton pass 的注册链
+flowchart TB
+    subgraph GM["三种变换机制，由简到繁（第二到四章）"]
+        direction TB
+        C2["<b>Pass 基础设施（第二章）</b><br/>• 一个 pass 作用在某类 Op 上<br/>• 嵌套的 PassManager 与文本 pipeline<br/>• analysis 的缓存与失效"]
+        C3["<b>Pattern Rewrite（第三章）</b><br/>• 一条 pattern：匹配再改写，类型不变<br/>• greedy driver 迭代到不动点<br/>• canonicalize、DRR 与 PDLL"]
+        C4["<b>Dialect Conversion（第四章）</b><br/>• 类型要一起变<br/>• ConversionTarget、TypeConverter、ConversionPattern<br/>• Triton 的 ConvertTritonToTritonGPU"]
+        C2 -->|"pass 里最常见的工作是局部改写"| C3
+        C3 -->|"改写要换类型时 greedy 不够"| C4
+    end
+    C5["<b>一条完整的下降（第五章）</b><br/>• linalg.matmul → scf → llvm 方言 → LLVM IR<br/>• 在笔记本 CPU 上运行"]
+    C6["<b>数据流分析框架（第六章）</b><br/>• DataFlowSolver 与 Lattice<br/>• --sccp 实例<br/>• AxisInfo 怎样接进来"]
+    C7["<b>Triton 的一个 pass 从哪里来（第七章）</b><br/>• Passes.td → 生成的基类 → runOnOperation<br/>• Python 绑定与 compiler.py 里的一行"]
+    C4 -->|"三种机制串成一条下降"| C5
+    C5 -->|"变换之外，几乎每个变换都依赖分析"| C6
+    C6 -->|"分析与变换都装进 pass，注册到 Triton"| C7
+    classDef gm fill:#e3f2fd,stroke:#1565c0;
+    classDef other fill:#fff3e0,stroke:#ef6c00;
+    class C2,C3,C4 gm;
+    class C5,C6,C7 other;
+```
+
+**说明**：
+
+- **Pass 基础设施**：PassManager 按 Op 嵌套组织，同层的函数可以并行；analysis 默认在 pass 后全部失效（[第二章](#二pass-基础设施)）。
+- **Pattern Rewrite**：所有改动经 rewriter；greedy driver 先 `fold` 再试 pattern，内置 DCE（[第三章](#三pattern-rewrite)）。
+- **Dialect Conversion**：允许中间状态类型不一致，全部成功才提交、否则整体回滚；核心问题的答案在这里（[第四章](#四dialect-conversion)）。
+- **一条完整的下降**：全程用 MLIR 基础设施，把三种机制放在同一个例子里（[第五章](#五一条完整的下降)）。
+- **数据流分析框架**：不改 IR，`--sccp` 是它的内置实例，AxisInfo 是 Triton 的实例（[第六章](#六数据流分析框架)）。
+- **Triton 的一个 pass 从哪里来**：`triton-opt` 与 Python 注册的是同一批 pass，命令行名与 Python 名一一对应（[第七章](#七triton-的一个-pass-从哪里来)）。
+
 | 章 | 主题 | 内容 |
 |---|---|---|
 | 二 | Pass | `OperationPass<T>`、嵌套 PassManager、文本 pipeline、analysis 的缓存与失效、instrumentation |

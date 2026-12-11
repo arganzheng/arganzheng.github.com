@@ -17,7 +17,36 @@ catalog: true
 
 ## 一、总览
 
-本文按 `make_ttgir` 里这几个 pass 的**实际顺序**组织，用 `convert_layout` 的数量作为贯穿的刻度：
+本篇按 pass 分章：第二章是 `RemoveLayoutConversions`（它跑两次，合在一章），第三章是给 `tt.dot` 换上 Tensor Core layout 的 `AccelerateMatmul`，第四章是两个只改操作数与规约 layout 的小 pass。三章做完，`convert_layout` 只剩一个，第五章回答核心问题：为什么它消不掉。
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 520}}}%%
+%% 图：本篇主线：三章讲 make_ttgir 里的 layout pass，消到只剩一个 convert_layout，最后一章解释它为什么消不掉
+flowchart TB
+    subgraph GP["make_ttgir 里的 layout pass（第二到四章）"]
+        direction TB
+        C2["<b>RemoveLayoutConversions（第二章）</b><br/>• 从锚点前向传播，冲突时消解<br/>• 后向重物化与代价模型<br/>• 两次运行：23 → 3，7 → 3"]
+        C3["<b>AccelerateMatmul（第三章）</b><br/>• 按架构选 MMA 版本<br/>• warpsPerCTA 与 kWidth<br/>• Ampere 与 Hopper 两条改写路径"]
+        C4["<b>OptimizeDotOperands 与 OptimizeThreadLocality（第四章）</b><br/>• 转置折进 shared memory 布局<br/>• 规约维挪进寄存器"]
+        C2 -->|"累加器还在为 FMA 准备的 #blocked 上"| C3
+        C3 -->|"操作数与规约的 layout 再收拾"| C4
+    end
+    C5["<b>剩下的那一个（第五章）</b><br/>• epilogue 转换的两个锚<br/>• attention 的 P·V 为什么不需要它"]
+    C4 -->|"只剩 epilogue 的 #mma → #blocked"| C5
+    classDef gp fill:#e3f2fd,stroke:#1565c0;
+    classDef other fill:#fff3e0,stroke:#ef6c00;
+    class C2,C3,C4 gp;
+    class C5 other;
+```
+
+**说明**：
+
+- **RemoveLayoutConversions**：沿 def-use 链重新决定每个值的 layout，再对剩下的转换做后向重物化；`AccelerateMatmul` 之后它再跑一次（[第二章](#二removelayoutconversions)）。
+- **AccelerateMatmul**：把 `tt.dot` 的累加器换成 `#mma`、操作数换成 `#dot_op`，前后的隔离转换让数量从 3 回到 7（[第三章](#三acceleratematmul)）。
+- **OptimizeDotOperands 与 OptimizeThreadLocality**：本例里两者都没有改动，但各自处理一类常见写法（[第四章](#四optimizedotoperands-与-optimizethreadlocality)）。
+- **剩下的那一个**：两端分别被 `dot` 和 `store` 锚住；核心问题的两问都在这一章（[第五章](#五剩下的那一个)）。
+
+这几个 pass 在 `make_ttgir` 里的实际顺序，以 `convert_layout` 的数量为刻度：
 
 ```mermaid
 %% 图：make_ttgir 里 layout 相关 pass 的实际顺序，以 convert_layout 数量为刻度：16 → 23 → 3 → 7 → 3 → 1

@@ -16,6 +16,46 @@ updated: 2026-09-17
 
 ## 一、总览
 
+本篇先把三个量和它们的等式讲清楚，再用它们走完一条推导链。第二到四章是熵、交叉熵、KL：熵是数据自己的不确定程度，交叉熵等于熵加 KL，KL 不对称，RLHF 用的是 reverse 方向。第五、六章是推导链：Bradley-Terry 把偏好变成概率，KL 约束下的最优策略代进去，得到 DPO 的 loss。第七章补上另外两个量：总变差与互信息。
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：本篇主线：熵、交叉熵、KL 三个量与一条等式，再从 KL 约束与 Bradley-Terry 推出 DPO，最后补总变差与互信息
+flowchart TB
+    subgraph G1["三个量一条等式（第二至四章）"]
+        direction TB
+        C2["<b>熵与困惑度（第二章）</b><br/>• 熵：不确定程度，nat 与 bit<br/>• 困惑度 = $$e^{\text{loss}}$$"]
+        C3["<b>交叉熵 = 熵 + KL（第三章）</b><br/>• 训练时 p 是 one-hot<br/>• 蒸馏时 p 是软分布<br/>• loss 的下限"]
+        C4["<b>KL 的方向（第四章）</b><br/>• forward 覆盖模式，reverse 寻找模式<br/>• RLHF 用的是 reverse"]
+        C2 -->|"用 q 编码 p 的数据要多付多少"| C3
+        C3 -->|"KL 不对称"| C4
+    end
+    subgraph G2["从 KL 约束推出 DPO（第五、六章）"]
+        direction TB
+        C5["<b>Bradley-Terry（第五章）</b><br/>• 偏好如何变成概率<br/>• 奖励模型的 loss 是逻辑回归"]
+        C6["<b>从 KL 约束的最优策略到 DPO（第六章）</b><br/>• 闭式解，反解奖励<br/>• 代入 Bradley-Terry，$$Z(x)$$ 抵消<br/>• 读这个 loss"]
+        C5 -->|"最优策略反解出的奖励代进来"| C6
+    end
+    C7["<b>总变差与互信息（第七章）</b><br/>• 总变差与投机解码的接受率<br/>• 互信息与对比学习"]
+    C4 -->|"RLHF 的奖励从偏好里学"| C5
+    C6 -->|"KL 之外的两个量"| C7
+    classDef three fill:#e3f2fd,stroke:#1565c0;
+    classDef dpo fill:#e8f5e9,stroke:#2e7d32;
+    classDef ext fill:#fff3e0,stroke:#ef6c00;
+    class C2,C3,C4 three;
+    class C5,C6 dpo;
+    class C7 ext;
+```
+
+**说明**：
+
+- **熵与困惑度**：熵 $$H(p) = -\sum p\log p$$ 是不确定程度；困惑度 $$= e^{\text{loss}}$$，loss 1.8 对应 PPL 6.05（[第二章](#二熵与困惑度)）。
+- **交叉熵 = 熵 + KL**：训练时交叉熵就是负对数似然，蒸馏时最小化交叉熵等于最小化 KL；loss 降不到数据的熵以下（[第三章](#三交叉熵--熵--kl)）。
+- **KL 的方向**：forward 让 $$q$$ 变宽，reverse 让 $$q$$ 收窄；RLHF 的 KL 项是 reverse，$$\beta$$ 越大越保守（[第四章](#四kl-的方向)）。
+- **Bradley-Terry**：$$P(y_w \succ y_l) = \sigma(r_w - r_l)$$，奖励模型的 loss 是逻辑回归（[第五章](#五bradley-terry偏好如何变成概率)）。
+- **从 KL 约束的最优策略到 DPO**：闭式解 → 反解奖励 → 代入 Bradley-Terry，$$Z(x)$$ 抵消，得到 DPO 的 loss（[第六章](#六从-kl-约束的最优策略到-dpo)）。
+- **总变差与互信息**：投机解码的接受率是 $$1 - \mathrm{TV}$$；对比学习用 InfoNCE 抬高互信息的下界（[第七章](#七总变差与互信息)）。
+
 ### 1. 三个量一条等式
 
 | 量 | 定义 | 含义 | 在 LLM 里 |

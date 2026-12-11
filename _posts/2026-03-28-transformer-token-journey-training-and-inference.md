@@ -22,6 +22,32 @@ updated: 2026-12-11
 
 ## 一、总览：同一台机器的两种运转方式
 
+本篇按同一份参数的两种用法组织：第二章走训练线，第三章走推理线，两条线各按数据往前走的顺序分节；第四章把训练的前向、prefill、decode 三种走法放回同一张结构图，逐个方框对照计算量和显存。
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：本篇主线：先走训练线、再走推理线，最后把三种走法放回同一张结构图对照
+flowchart TB
+    subgraph LINES["两条动态线（第二、三章）"]
+        direction TB
+        C2["<b>训练线（第二章）</b><br/>• 语料 → batch → logits<br/>• teacher forcing：一次前向 T 个 loss<br/>• 反向、保存激活值、AdamW 更新"]
+        C3["<b>推理线（第三章）</b><br/>• prefill 与 decode 的生成循环<br/>• 采样<br/>• KV cache 与上下文长度"]
+        C2 -->|"训练好的参数冻结，拿去逐个生成 token"| C3
+    end
+    C4["<b>同一张结构图的三种走法（第四章）</b><br/>• 训练前向、prefill、decode 逐个方框对照<br/>• 计算量与显存：留下什么、留多久"]
+    C3 -->|"两条线放回同一张结构图"| C4
+    classDef lines fill:#e3f2fd,stroke:#1565c0;
+    classDef cmp fill:#e8f5e9,stroke:#2e7d32;
+    class C2,C3 lines;
+    class C4 cmp;
+```
+
+**说明**：
+
+- **训练线**：一段 $$T + 1$$ 个 token 错开一位做输入和目标，一次前向得到 $$T$$ 个 loss；反向要用的激活值一直留到反向结束（[第二章](#二训练线从语料到一次参数更新)）。
+- **推理线**：prefill 一次算完 prompt，之后 decode 每步只算 1 个 token；KV cache 让旧 token 不用重算，代价是显存（[第三章](#三推理线从-prompt-到逐个-token)）。
+- **三种走法**：同一张结构图、同一份参数，差别集中在位置 embedding 取第几行、attention 的 K、V 从哪里来（[第四章](#四同一张结构图的三种走法)）。
+
 同一份参数有两种用法：训练时它在一个循环里被反复改写，推理时它被冻结、只读。下图左边是训练的一步，右边是一次推理请求：
 
 ![同一个模型的两条动态线。左：训练是一个循环——取一个 batch，前向得到 [B, T, V] 的 logits 并沿路保存激活值，B × T 个交叉熵平均成 loss，反向给每个参数一份 .grad，AdamW 更新参数，再取下一个 batch。右：推理时参数冻结——prompt 先做一次 prefill 并把每层的 K、V 写进 cache，然后在「只取最后位置的分布采样一个 token」与「只喂这 1 个 token 做 decode、读写 KV cache」之间循环，直到 EOS](/img/in-post/transformer-02-two-dynamic-lines.svg)

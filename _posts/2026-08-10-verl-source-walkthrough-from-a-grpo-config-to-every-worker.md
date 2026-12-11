@@ -22,6 +22,55 @@ verl v0.9.0 的代码量不小（`verl/` 下十几万行），这一篇只走一
 
 ## 一、总览
 
+本篇按**先把进程建起来、再走一步**组织：第二到六章从一条命令出发，看 driver 怎样建 worker 组、worker 怎样落到卡上、每张卡上的 hybrid worker 和 rollout server 里有什么；第七到九章让这些进程跑一步，依次是 `_step_once` 的控制流、权重同步、样本通路与异步；第十章在同一圈上对照 slime 与 AReaL 的选择。
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：本篇主线：从一条命令建起每张卡上的进程，再让它们走完一步，最后对照 slime 与 AReaL
+flowchart TB
+    subgraph BUILD["从一条命令到每张卡上的进程（第二到六章）"]
+        direction TB
+        C2["<b>入口：从配置到 trainer（第二章）</b><br/>• 一条命令<br/>• main_ppo<br/>• PPOTrainer 的初始化"]
+        C3["<b>单控制器：RayWorkerGroup 与 @register（第三章）</b><br/>• 三个类<br/>• @register 做什么<br/>• 代价与绕开它的地方"]
+        C4["<b>资源池与共置（第四章）</b><br/>• ResourcePoolManager<br/>• placement group<br/>• create_colocated_worker_cls"]
+        C5["<b>hybrid worker（第五章）</b><br/>• ActorRolloutRefWorker 的三层<br/>• @register 方法与前八篇的对应<br/>• 引擎的边界"]
+        C6["<b>rollout server（第六章）</b><br/>• RolloutReplica 与 LLMServerManager<br/>• 负载均衡与客户端<br/>• sleep / wake 的调用链"]
+        C2 -- "trainer 初始化时建 worker 组" --> C3
+        C3 -- "worker 组落到哪些卡" --> C4
+        C4 -- "一张卡上的 worker 里住着什么" --> C5
+        C5 -- "推理引擎那一半" --> C6
+    end
+    subgraph STEP["一步走一圈（第七到九章）"]
+        direction TB
+        C7["<b>一步的数据流（第七章）</b><br/>• _step_once 的九个阶段<br/>• old_log_prob 与 update_actor<br/>• 数据在哪"]
+        C8["<b>权重同步（第八章）</b><br/>• checkpoint engine 选路<br/>• 三个引擎的形状<br/>• 版本号"]
+        C9["<b>样本通路与异步（第九章）</b><br/>• TransferQueue、ReplayBuffer 的取样<br/>• agent loop 在 v1 里<br/>• 异步 checkpoint 恢复"]
+        C7 -- "update_actor 之后，新权重回推理引擎" --> C8
+        C8 -- "下一步的样本从哪来" --> C9
+    end
+    C10["<b>对照：slime 与 AReaL（第十章）</b><br/>• slime：不做抽象<br/>• AReaL：异步是主线<br/>• 哪些是必然、哪些是取舍"]
+    C6 -- "进程都起来了，一步怎么走" --> C7
+    C9 -- "同一圈上别的框架怎么选" --> C10
+    classDef build fill:#e3f2fd,stroke:#1565c0;
+    classDef step fill:#fff8e1,stroke:#f9a825;
+    classDef cmp fill:#f5f5f5,stroke:#616161;
+    class C2,C3,C4,C5,C6 build;
+    class C7,C8,C9 step;
+    class C10 cmp;
+```
+
+**说明**：
+
+- **入口**：一条 `python -m verl.trainer.main_ppo` 命令怎样变成 driver 里的 trainer（[第二章](#二入口从配置到-trainer)）。
+- **单控制器**：`@register` 只挂属性，`RayWorkerGroup` 把它变成切、发、收的组方法（[第三章](#三单控制器rayworkergroup-与-register)）。
+- **资源池与共置**：资源池映射到 placement group，`create_colocated_worker_cls` 让一个进程持有多个角色（[第四章](#四资源池与共置worker-怎样落到卡上)）。
+- **hybrid worker**：`ActorRolloutRefWorker` 分角色、`TrainingWorker`、引擎三层，RL 侧只调引擎的几个方法（[第五章](#五hybrid-workeractorrolloutrefworker-与-model-engine)）。
+- **rollout server**：推理实例、客户端的负载均衡，以及 sleep / wake 从 worker 到 vLLM 的调用链（[第六章](#六rollout-server实例负载均衡sleep--wake)）。
+- **一步的数据流**：`_step_once` 九个阶段的控制流，调用里只传 `KVBatchMeta`，张量在 TransferQueue（[第七章](#七一步的数据流_step_once-的九个阶段)）。
+- **权重同步**：naive 走同卡 CUDA IPC，其他后端走 checkpoint engine 的 NCCL、NIXL / Mooncake、delta 三种形状（[第八章](#八权重同步checkpoint-engine-的三条路)）。
+- **样本通路与异步**：TransferQueue 与 `ReplayBuffer` 是同步与异步共用的解耦点，异步下在飞请求怎样恢复（[第九章](#九样本通路与异步)）。
+- **对照**：slime 少一层抽象，AReaL 把异步当主线；三家趋同的是必然，不同的是取舍（[第十章](#十对照slime-与-areal-在哪里分道)）。
+
 ### 1. 一步在 verl 里走一圈：样本一程与权重一程
 
 8 卡共置、FSDP、vLLM TP = 2（4 个实例）、`sync` 模式、GRPO。一步的一圈分两程：样本从推理引擎进训练器，新权重从训练器回推理引擎。
@@ -154,6 +203,7 @@ Table: verl 里的十三类对象：住在哪个进程、谁创建、活多久�
 | 九 | 样本通路与异步：TransferQueue、replay buffer、agent loop | [《样本通路》](/rl-sample-path-transferqueue-and-replay-buffer.html)、[《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)、[《Agentic rollout》](/agentic-rollout-multi-turn-tools-sandboxes-and-environment-services.html) |
 | 十 | 对照：slime 与 AReaL 在哪里分道 | — |
 | 十一 | 小结 | — |
+| 十二 | 自测 | — |
 
 Table: 本文的章节安排
 

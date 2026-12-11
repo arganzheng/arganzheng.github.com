@@ -19,6 +19,40 @@ comments_path: /pytorch-module-and-training-system.html
 
 ## 一、总览：一个例子和四个机制
 
+本篇按 `nn.Module` 的四个机制组织，顺序就是一个模型对象从建好到被使用的先后：先看登记完成之后内存里是什么样（第二章），再看登记和取值是怎么实现的（第三章），然后是遍历（第四章）和它最重要的一个产物 `state_dict`（第五章），最后是调用（第六章）。
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：本篇主线：先看实例里的三张表，再看它们怎样被填上、怎样被递归遍历，遍历拍平成 state_dict，最后是 net(x) 的调用
+flowchart TB
+    C2["<b>实例里有什么（第二章）</b><br/>• _modules、_parameters、_buffers 三张表<br/>• Parameter、Buffer 与普通属性"]
+    C3["<b>登记与取值（第三章）</b><br/>• __setattr__ 按类型写进三张表<br/>• __getattr__ 回到三张表里找<br/>• 漏登记的写法与三种容器"]
+    subgraph TR["遍历及其产物（第四、五章）"]
+        direction TB
+        C4["<b>遍历（第四章）</b><br/>• named_modules 沿 _modules 先序递归<br/>• parameters()、.to()、train() 都走这个递归"]
+        C5["<b>state_dict（第五章）</b><br/>• 按「路径 + 名字」拍平成字典<br/>• 返回引用，load_state_dict 按键对齐"]
+        C4 -->|"遍历时把表项写进一个字典"| C5
+    end
+    C6["<b>调用（第六章）</b><br/>• __call__ 在 forward 前后执行 hook<br/>• 直接调 forward 跳过 hook"]
+    C2 -->|"三张表是谁填的"| C3
+    C3 -->|"登记好的树怎样被找全"| C4
+    C5 -->|"树建好、能存取之后，用它做前向"| C6
+    classDef st fill:#e3f2fd,stroke:#1565c0;
+    classDef tr fill:#e8f5e9,stroke:#2e7d32;
+    classDef cfwd fill:#fff3e0,stroke:#ef6c00;
+    class C2,C3 st;
+    class C4,C5 tr;
+    class C6 cfwd;
+```
+
+**说明**：
+
+- **实例里有什么**：`Module.__init__` 建三张表，`Net` 实例的内存图上每个子模块、参数、Buffer 各在哪张表里（[第二章](#二实例里有什么三张登记表)）。
+- **登记与取值**：赋值时 `__setattr__` 按值的类型决定进哪张表，读属性时 `__getattr__` 再去三张表里找；包在 list 里的 Module 不会被登记（[第三章](#三登记与取值)）。
+- **遍历**：`parameters()`、`.to()`、`train()` 都是从根沿 `_modules` 递归，对每个节点的表做同一件事（[第四章](#四遍历所有自动的事是同一个递归)）。
+- **`state_dict`**：遍历的一个产物，把 Parameter 和要保存的 Buffer 按路径名写进字典，返回的是引用（[第五章](#五state_dict把树拍平成一个字典)）。
+- **调用**：`net(x)` 经过 `__call__`，在 `forward` 前后执行登记在实例上的 hook（[第六章](#六调用netx-到-forward-之间)）。
+
 全文用下面这个模型做例子。它有嵌套的子模块、一个数量由参数决定的列表、会随训练状态改变行为的 Dropout 和 BatchNorm，还有一个普通的 Python 属性：
 
 ```python title='贯穿全文的例子：Net'
@@ -65,8 +99,6 @@ net = Net()
 | 调用 | `net(x)` 时 | 在 `forward` 前后执行登记在这个实例上的 hook | `net(x)`<br/>`register_forward_hook` |
 
 Table: nn.Module 的四个机制
-
-先看登记完成之后内存里是什么样（第二章），再看登记和取值是怎么实现的（第三章），然后是遍历（第四章）和它最重要的一个产物 `state_dict`（第五章），最后是调用（第六章）。
 
 本文的章节安排：
 

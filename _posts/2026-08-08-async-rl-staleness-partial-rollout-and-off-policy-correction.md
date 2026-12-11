@@ -32,6 +32,48 @@ updated: 2026-12-11
 
 ## 一、总览
 
+本篇按**三处偏离**组织：第二、三章讲时间上的偏离 staleness，以及控制长回答过期的部分 rollout；第四章讲修正这些偏离要几份 logprob，它把第一处和第二处偏离连起来；第五章讲实现上的偏离（训推不一致），第六章讲筛选上的偏离（缓冲淘汰）。三处偏离之后，第七章看决定版本差的权重同步，第八章落到 verl 与 AReaL 的实现。
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：本篇主线：三处偏离依次展开，中间是修正要的几份 logprob，最后是权重同步与两个框架的落点
+flowchart TB
+    subgraph TIME["偏离一：staleness（第二、三章）"]
+        direction TB
+        C2["<b>staleness（第二章）</b><br/>• 定义与分布<br/>• 与回答长度相关，drop 偏向短回答<br/>• 系统要为它记什么"]
+        C3["<b>部分 rollout（第三章）</b><br/>• 一条回答跨版本续接<br/>• 代价：重 prefill、分段的 π_old、中断本身"]
+        C2 -- "长回答最容易过期：让它跨版本续接" --> C3
+    end
+    C4["<b>算法修正的系统要求（第四章）</b><br/>• PPO 比值在 off-policy 下<br/>• decoupled PPO<br/>• 重算还是不重算"]
+    C5["<b>训推不一致（第五章）</b><br/>• 偏离二：实现上的 off-policy<br/>• 来源、同步形态下也在<br/>• TIS 与 MIS，MoE 的特殊处理"]
+    C6["<b>样本缓冲（第六章）</b><br/>• 偏离三：筛选上的分布偏移<br/>• 淘汰矩阵、补发与预热<br/>• 顺序效应、变长 global batch"]
+    C7["<b>异步下的权重同步（第七章）</b><br/>• 同步频率<br/>• 在飞请求<br/>• 实例间的版本混合"]
+    C8["<b>verl 与 AReaL 的实现（第八章）</b><br/>• verl 的落点<br/>• AReaL：准入控制而不是消费淘汰<br/>• slime 等实现的位置"]
+    C3 -- "π_old 分段了，损失要几份 logprob" --> C4
+    C4 -- "不重算时，两份 logprob 的差直接进比值" --> C5
+    C5 -- "第三处偏离：缓冲的规则在筛数据" --> C6
+    C6 -- "三处偏离之外：决定版本差的权重同步" --> C7
+    C7 -- "这些机制在框架里的落点" --> C8
+    classDef time fill:#e3f2fd,stroke:#1565c0;
+    classDef fix fill:#f5f5f5,stroke:#616161;
+    classDef impl fill:#fff8e1,stroke:#f9a825;
+    classDef filt fill:#e8f5e9,stroke:#2e7d32;
+    class C2,C3 time;
+    class C4,C7,C8 fix;
+    class C5 impl;
+    class C6 filt;
+```
+
+**说明**：
+
+- **staleness**：样本由 $$k$$ 步前的权重生成，过期程度与回答长度相关，所以丢弃过期样本会系统性地丢长回答（[第二章](#二staleness)）。
+- **部分 rollout**：长回答跨版本续接，每段的 staleness 都小，代价是续接时重 prefill 和分段的 $$\pi_{old}$$（[第三章](#三部分-rollout)）。
+- **算法修正的系统要求**：重算、不重算、decoupled PPO 分别要两份或三份 logprob，各修正了哪处偏离（[第四章](#四算法修正的系统要求)）。
+- **训推不一致**：推理引擎与训练器算的 $$\log \pi$$ 本来就不同，MoE 上大一个数量级；修正是 token 级的 TIS 或 MIS（[第五章](#五训推不一致)）。
+- **样本缓冲**：drop / wait、DAPO 过滤、失败淘汰和完成顺序各自改变进入训练的样本分布（[第六章](#六样本缓冲)）。
+- **异步下的权重同步**：同步频率是 staleness 与效率的旋钮，还要处理在飞请求和实例间的版本混合（[第七章](#七异步下的权重同步)）。
+- **verl 与 AReaL 的实现**：verl 在消费端控制 staleness，AReaL 在准入端控制并默认 decoupled loss（[第八章](#八verl-与-areal-的实现)）。
+
 ![异步形态下三处偏离出在哪：两份权重的版本差、两份 logprob、样本缓冲的淘汰](/img/in-post/async-rl-three-offpolicy-sources.svg)
 
 **说明**：
@@ -125,6 +167,7 @@ Table: 异步系统里一条样本身上要带着的十样东西：谁写的、�
 | 七 | 异步下的权重同步 | 频率、abort / resume、实例间的版本混合 |
 | 八 | verl 与 AReaL 的实现 | 落点；准入控制 vs 消费淘汰的分歧 |
 | 九 | 小结 | 要点、速查表、下一篇 |
+| 十 | 自测 | — |
 
 Table: 本文的章节安排
 

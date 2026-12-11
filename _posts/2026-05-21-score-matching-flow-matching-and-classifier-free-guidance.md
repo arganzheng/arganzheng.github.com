@@ -21,6 +21,46 @@ date: 2026-05-21
 
 上篇从 DDPM 出发，网络学的是加进去的噪声。这一篇换两个角度看同一个网络：**score（分数）**指出，往哪个方向移动会让当前样本更像数据；**velocity（速度）**给出，沿着一条从噪声到数据的路径该往哪走。**classifier-free guidance（无分类器引导，CFG）**则用 prompt 把这条去噪路径往条件样本的方向推。
 
+本文按"换一种语言 → 再换一种语言 → 两个工程技术"组织：先把上篇的噪声预测器翻译成"分数"（第二章），再翻译成"速度场"（第三章），每次翻译都在 toy 上验证是同一个东西；然后讲调度（第四章）与 CFG（第五章）。第六章算训练与采样的成本，第七章动手。
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：本篇主线：把噪声预测翻译成分数、再翻译成速度场，然后讲调度与 CFG 两个工程技术，最后算成本、动手
+flowchart TB
+    subgraph VIEW["换两种语言看同一个网络（第二、三章）"]
+        direction TB
+        C2["<b>score matching：分数的视角（第二章）</b><br/>• 分数指向密度上升最快的方向<br/>• 去噪分数匹配 = 加权噪声预测<br/>• Tweedie 公式<br/>• SDE 与概率流 ODE"]
+        C3["<b>flow matching：直线的视角（第三章）</b><br/>• 直接学速度场<br/>• 与 DDPM 的换算<br/>• 为什么直线让步数少"]
+        C2 -->|"采样就是解 ODE，那就直接学速度"| C3
+    end
+    subgraph ENG["两个工程技术（第四、五章）"]
+        direction TB
+        C4["<b>噪声调度与时间步采样（第四章）</b><br/>• 调度决定哪些噪声水平学得多<br/>• logit-normal<br/>• 分辨率与调度的耦合"]
+        C5["<b>classifier-free guidance（第五章）</b><br/>• 从 classifier guidance 到 CFG<br/>• CFG 在采样什么分布<br/>• 副作用与修正"]
+        C4 -->|"训练怎么学定了，再看采样时怎么加条件"| C5
+    end
+    C6["<b>成本（第六章）</b><br/>• 训练<br/>• 采样：步数 × 每步前向数"]
+    C7["<b>动手（第七章）</b><br/>CIFAR-10 上 DDPM vs flow matching"]
+    C3 -->|"三种损失只差噪声水平的权重"| C4
+    C5 -->|"CFG 让每步前向翻倍"| C6
+    C6 -->|"亲手训两个模型比一比"| C7
+    classDef view fill:#e3f2fd,stroke:#1565c0;
+    classDef eng fill:#e8f5e9,stroke:#2e7d32;
+    classDef use fill:#f5f5f5,stroke:#616161;
+    class C2,C3 view;
+    class C4,C5 eng;
+    class C6,C7 use;
+```
+
+**说明**：
+
+- **score matching**：DDPM 的噪声预测换个符号就是分数 $$s = -\epsilon/\sigma_t$$；Tweedie 公式给出后验均值，采样是解反向 SDE 或概率流 ODE（[第二章](#二score-matching分数的视角)）。
+- **flow matching**：直线路径上直接学速度 $$v = \epsilon - x_0$$；边缘轨迹因随机配对而弯，reflow 把它拉直，步数随之减少（[第三章](#三flow-matching直线的视角)）。
+- **噪声调度与时间步采样**：调度决定各噪声水平被学得多少，logit-normal 多采中段，高分辨率要把调度往高噪声平移（[第四章](#四噪声调度与时间步采样)）。
+- **classifier-free guidance**：把条件与无条件预测外推 $$w$$ 倍；每个噪声层上是锐化分布的分数，终点却不是干净分布的幂（[第五章](#五classifier-free-guidance)）。
+- **成本**：训练每样本一个 $$t$$；采样是步数 × 每步前向数 × 单次前向成本，CFG 每步要两份预测（[第六章](#六成本)）。
+- **动手**：同一个 U-Net 在 CIFAR-10 上分别按 DDPM 与 flow matching 训练，比较各步数下的 FID，再扫 guidance 强度、做一轮 reflow（[第七章](#七动手建议)）。
+
 ### 1. 三种视角的对照
 
 | 视角 | 提出 | 前向过程 | 网络学什么 | 训练损失 | 采样 |
@@ -44,8 +84,6 @@ CFG 的 $$w = 7.5$$ 意味着**每一步**用的分数被换成了 $$(1-w)\,s_\e
 ![在高斯路径 \\(x_t = \alpha_t x_0 + \sigma_t \epsilon\\) 下，噪声、分数与 Tweedie 的 \\(\hat{x}_0\\) 可线性换算；在线性 flow path \\(\alpha_t=1-t\\)、\\(\sigma_t=t\\) 下，\\(v=\epsilon-x_0\\)，并可由 \\(x_t\\) 与 \\(v\\) 还原噪声和数据](/img/in-post/score-matching-flow-matching-and-classifier-free-guidance-parameterizations.svg)
 
 ### 3. 本文的章节安排
-
-本文按"换一种语言 → 再换一种语言 → 两个工程技术"组织：先把上篇的噪声预测器翻译成"分数"（第二章），再翻译成"速度场"（第三章），每次翻译都在 toy 上验证是同一个东西；然后讲调度（第四章）与 CFG（第五章）。
 
 | 章 | 主题 | 内容 |
 |---|---|---|

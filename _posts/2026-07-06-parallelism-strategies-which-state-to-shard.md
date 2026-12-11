@@ -32,6 +32,43 @@ updated: 2026-12-11
 
 ## 一、总览
 
+本篇按「切哪种状态」组织。第二章是数据并行系：副本之间只切数据，ZeRO 再把副本之间重复的优化器状态、梯度、参数分掉。第三到六章是模型并行系，把一份模型分别按矩阵（TP / SP）、序列（CP）、层（PP）、专家（EP）切开，每种切法付一种通信。第七章把各维组合起来：按通信量和是否在关键路径上决定每一维放在哪条链路上，再代入 Llama 3 405B。
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：本篇主线：先在副本之间切（数据并行系），再把一份模型按矩阵、序列、层、专家切开（模型并行系），最后组合成多维并行
+flowchart TB
+    C2["<b>数据并行与 ZeRO（第二章）</b><br/>• DP 什么都不切，通信 2N<br/>• ZeRO-1/2/3 依次切优化器状态、梯度、参数<br/>• FSDP1 与 FSDP2、HSDP"]
+    subgraph MP["模型并行系：把一份模型切开（第三至六章）"]
+        direction TB
+        C3["<b>张量并行与序列并行（第三章）</b><br/>• 列切与行切的配对，每层 2 + 2 次 all-reduce<br/>• 在关键路径上，锁在节点内<br/>• SP 把 all-reduce 拆成 AG + RS"]
+        C4["<b>上下文并行（第四章）</b><br/>• Ring Attention：K/V 沿环流动<br/>• Ulysses：按头 all-to-all，GQA 的影响"]
+        C5["<b>流水线并行（第五章）</b><br/>• 气泡率 (p − 1)/m<br/>• 1F1B、interleaved、zero-bubble"]
+        C6["<b>专家并行（第六章）</b><br/>• 路由 → dispatch → 专家 → combine<br/>• all-to-all 通信量与负载不均"]
+        C3 -->|"序列很长时，注意力本身也要切"| C4
+        C4 -->|"每卡仍放不下全部层"| C5
+        C5 -->|"MoE 的专家参数另切一维"| C6
+    end
+    C7["<b>组合：多维并行与 Llama 3 405B（第七章）</b><br/>• 五元组大表<br/>• 组合顺序 TP → CP → PP → DP<br/>• Llama 3 405B 代入、三框架对照"]
+    C2 -->|"副本放不下一份模型，就切模型本身"| C3
+    C6 -->|"各维叠成一个配置"| C7
+    classDef dp fill:#e3f2fd,stroke:#1565c0;
+    classDef mp fill:#e8f5e9,stroke:#2e7d32;
+    classDef comb fill:#fff3e0,stroke:#ef6c00;
+    class C2 dp;
+    class C3,C4,C5,C6 mp;
+    class C7 comb;
+```
+
+**说明**：
+
+- **数据并行与 ZeRO**：DP 每卡一份完整状态，通信 $$2N$$；ZeRO-3 / FSDP 三种常驻状态都切，通信涨到 $$3N$$（[第二章](#二数据并行与-zero切优化器状态梯度参数)）。
+- **张量并行与序列并行**：切矩阵，参数、梯度、优化器状态跟着切，代价是层边界处激活大小的集合通信（[第三章](#三张量并行与序列并行)）。
+- **上下文并行**：切序列，连注意力一起切开，K/V 在卡间点对点流动、可与计算重叠（[第四章](#四上下文并行)）。
+- **流水线并行**：按层切，通信最小，代价是气泡（[第五章](#五流水线并行)）。
+- **专家并行**：只切专家那部分参数，通信换成 all-to-all，量随路由和负载不均浮动（[第六章](#六专家并行)）。
+- **组合**：各维的通信量、链路和能否重叠放进同一张表，得出 TP → CP → PP → DP 的组合顺序，代入 Llama 3 405B（[第七章](#七组合多维并行与-llama-3-405b)）。
+
 ### 1. 符号与记账口径
 
 本篇沿用[《训练任务的状态解剖》](/training-state-anatomy-memory-and-mfu.html)的记账符号，用到的复述如下：
@@ -188,6 +225,7 @@ Table: 本篇涉及的核心对象：创建者、所在侧、生命周期与可�
 | 六 | 专家并行 | 专家的状态形态<br/>一个 token 的旅程：路由 → dispatch → 专家 → combine<br/>all-to-all 通信量<br/>负载不均、容量因子与辅助损失<br/>分块流水把 all-to-all 藏起来<br/>EP 与 DP/TP 的组合<br/>4 个进程亲手跑一遍 |
 | 七 | 组合与实例 | 五元组大表<br/>组合顺序 TP → CP → PP → DP 及原因<br/>Llama 3 405B 代入<br/>原语对应表<br/>三框架对照 |
 | 八 | 小结 | 要点、源码位置、train-ledger 的 `ledger/parallel.py` |
+| 九 | 自测 | 7 道题 |
 
 Table: 本文的章节安排
 
@@ -419,7 +457,7 @@ Megatron-LM（Shoeybi et al. 2019）的洞见是把两者**配对**：MLP 的第
 flowchart LR
     X1[X] --> QKV["<b>列切 Q/K/V</b><br/>每卡 a/t 个头"] --> ATT["<b>每卡自己头的注意力</b><br/>（头之间独立，无通信）"] --> O["行切 O"] --> AR1(("all-reduce")) --> R1["+ 残差 → LayerNorm"]
     X1 -.残差.-> R1
-    R1 --> W1["列切 W1"] --> GELU --> W2["行切 W2"] --> AR2(("all-reduce")) --> R2["+ 残差 → LayerNorm"]
+    R1 --> W1["列切 W1"] --> GELU["GELU"] --> W2["行切 W2"] --> AR2(("all-reduce")) --> R2["+ 残差 → LayerNorm"]
     R1 -.残差.-> R2
     classDef col fill:#eef6ff,stroke:#5b8fd6,color:#222
     classDef row fill:#fff7e0,stroke:#c98a00,color:#222

@@ -19,6 +19,50 @@ catalog: true
 
 本文顺着**一段代码穿过 LLVM 的顺序**组织：IR 的结构（第二章）→ 中端的 pass 流水线（第三章）→ 后端的三件事（第四章）→ 然后拐进 GPU：NVPTX 后端（第五章）→ PTX 这个虚拟 ISA（第六章）→ `ptxas` 这个第二编译器（第七章）→ AMDGPU 后端作对照（第八章）→ 最后回到 Triton，看它在 `make_llir` / `make_ptx` / `make_cubin` 三步里分别调用了 LLVM 的哪些部分（第九章）。
 
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：本篇主线：先走完 LLVM 的三层，再拐进 GPU 的 NVPTX、PTX 与 ptxas，用 AMDGPU 对照，最后回到 Triton 的三步调用
+flowchart TB
+    subgraph GL["LLVM 的三层（第二到四章）"]
+        direction TB
+        C2["<b>LLVM IR 的结构（第二章）</b><br/>• Module → Function → BasicBlock → Instruction<br/>• 类型、指令、attribute 与 metadata<br/>• 地址空间、intrinsic、内联汇编"]
+        C3["<b>中端：pass manager 与 -O2 流水线（第三章）</b><br/>• 新 pass manager 的嵌套结构<br/>• -print-after-all<br/>• Triton 怎样调用中端"]
+        C4["<b>后端：三件事（第四章）</b><br/>• 指令选择、指令调度、寄存器分配<br/>• 用 arm64 的输出看每一步"]
+        C2 -->|"IR 交给中端优化"| C3
+        C3 -->|"优化完的 IR 交给后端"| C4
+    end
+    subgraph GG["GPU 路径（第五到七章）"]
+        direction TB
+        C5["<b>NVPTX 后端（第五章）</b><br/>• triple、datalayout、地址空间<br/>• 对齐决定向量宽度<br/>• shared memory 与 barrier"]
+        C6["<b>PTX：虚拟 ISA（第六章）</b><br/>• 无限虚拟寄存器<br/>• .version / .target 与前向兼容"]
+        C7["<b>ptxas：第二个编译器（第七章）</b><br/>• 真正的调度与寄存器分配，spill<br/>• n_regs / n_spills 从哪来<br/>• Triton 侧的杠杆"]
+        C5 -->|"NVPTX 的输出是 PTX"| C6
+        C6 -->|"虚拟寄存器留给 ptxas 分配"| C7
+    end
+    C8["<b>AMDGPU 对照（第八章）</b><br/>• LLVM 自己做完寄存器分配<br/>• 编译时就能看到 Occupancy"]
+    C9["<b>LLVM 在 Triton 里的位置（第九章）</b><br/>• make_llir、make_ptx、make_cubin<br/>• Triton 的 LLVM fork"]
+    C4 -->|"换成 GPU 目标，后端少做一件事"| C5
+    C7 -->|"同一个 LLVM 的另一个 GPU 后端"| C8
+    C8 -->|"回到 Triton 的三步调用"| C9
+    classDef gl fill:#e3f2fd,stroke:#1565c0;
+    classDef gg fill:#e8f5e9,stroke:#2e7d32;
+    classDef other fill:#fff3e0,stroke:#ef6c00;
+    class C2,C3,C4 gl;
+    class C5,C6,C7 gg;
+    class C8,C9 other;
+```
+
+**说明**：
+
+- **LLVM IR 的结构**：一切可引用的东西都是 `Value`；指针只带地址空间，`getelementptr` 是类型化的地址计算（[第二章](#二llvm-ir-的结构)）。
+- **中端**：`-O2` 是一棵 119 项的 pass 树；Triton 跑标准的 O3 流水线，NVIDIA 路径没有 TargetMachine（[第三章](#三中端pass-manager-与--o2-流水线)）。
+- **后端**：指令选择、调度、寄存器分配三步，在 arm64 的输出上都能看到痕迹（[第四章](#四后端三件事)）。
+- **NVPTX 后端**：地址空间 1 / 3 / 5 是 global / shared / local；`align 16` 与 `align 4` 决定同一个 `<4 x float>` 发几条访存指令；NVPTX 不做寄存器分配（[第五章](#五nvptx-后端)）。
+- **PTX**：不是任何一代 GPU 的机器码，寄存器分配不在这一层做（[第六章](#六ptx虚拟-isa)）。
+- **ptxas**：真正的寄存器分配在这里，物理寄存器不够就 spill 到 local memory；这是核心问题的答案（[第七章](#七ptxas第二个编译器)）。
+- **AMDGPU 对照**：LLVM 直接分配 VGPR、插 `s_waitcnt`，没有第二个编译器（[第八章](#八amdgpu-对照)）。
+- **LLVM 在 Triton 里的位置**：`make_llir` 产出并优化 LLVM IR，`make_ptx` 调 `translate_to_asm`，`make_cubin` 起一次 `ptxas` 子进程（[第九章](#九llvm-在-triton-里的位置)）。
+
 | 章 | 主题 | 内容 |
 |---|---|---|
 | 二 | LLVM IR 的结构 | Module / Function / BasicBlock / Instruction<br/>类型<br/>`getelementptr`<br/>attribute 与 metadata<br/>地址空间<br/>intrinsic<br/>内联汇编 |
@@ -47,7 +91,7 @@ flowchart TB
     bb["<b>BasicBlock</b><br/>指令列表，以一条终结指令结束"]
     inst["<b>Instruction</b><br/>• 操作码<br/>• 操作数（Value）<br/>• 类型<br/>• flag<br/>• metadata"]
     mod --> fn --> bb --> inst
-    val["<b>Value</b><br/>所有能被引用的东西的基类：<br/>Instruction · Argument · Constant · GlobalVariable · BasicBlock"]
+    val["<b>Value</b><br/>所有能被引用的东西的基类：<br/>• Instruction<br/>• Argument<br/>• Constant<br/>• GlobalVariable<br/>• BasicBlock"]
     inst -. "是一个" .-> val
     fn -. "是一个" .-> val
 ```

@@ -16,11 +16,44 @@ updated: 2026-11-14
 
 ## 一、总览
 
-### 1. 本文的组织方式
-
 按一次微调里遇到东西的顺序：先看 Hub 上下载下来的是什么（第二章：三个文件），再看六个库各接手哪一段（第三章），然后把六行代码写出来、对照《[算法工程师的工具箱（03）：PyTorch 使用层（上）——五个对象与二十行训练循环](/pytorch-in-use-five-objects-and-a-training-loop.html#六二十行训练循环训一个小-transformer)》里的二十行训练循环，看每一行背后发生了什么（第四章），在一个 0.5B 模型上真的跑一遍、看清 chat template、loss mask、LoRA 参数量这些名词的实物（第五章），最后讲一个习惯：卡住的时候去哪读源码（第六章）。
 
-### 2. 六个库
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：本篇主线：先认识下载下来的文件和六个库，再组装并跑通一次 LoRA SFT，最后讲卡住时去读哪段源码
+flowchart TB
+    subgraph GP["认识零件（第二、三章）"]
+        direction TB
+        C2["<b>Hub 上的三个文件（第二章）</b><br/>• config.json：结构超参数<br/>• tokenizer.json 与 tokenizer_config.json<br/>• safetensors：权重"]
+        C3["<b>六个库各管什么（第三章）</b><br/>• transformers、datasets、tokenizers<br/>• peft、trl、accelerate<br/>• generate 的采样参数"]
+        C2 -->|"谁来读这些文件"| C3
+    end
+    subgraph GA["组装与跑通（第四、五章）"]
+        direction TB
+        C4["<b>六行组装一次 LoRA SFT（第四章）</b><br/>• 代码<br/>• 背后发生的事，对照二十行训练循环"]
+        C5["<b>在 0.5B 模型上跑通（第五章）</b><br/>• chat template、LoRA 挂到哪<br/>• loss mask 的比例<br/>• 20 步与合并"]
+        C4 -->|"换成小模型真的跑一遍"| C5
+    end
+    C6["<b>为什么读源码是最快的路（第六章）</b><br/>• 六个入口与它们的长度<br/>• 从 compute_loss 往下追"]
+    C3 -->|"六个库拼成一次微调"| C4
+    C5 -->|"卡住的时候去哪读"| C6
+    classDef part fill:#e3f2fd,stroke:#1565c0;
+    classDef build fill:#e8f5e9,stroke:#2e7d32;
+    classDef src fill:#fff3e0,stroke:#ef6c00;
+    class C2,C3 part;
+    class C4,C5 build;
+    class C6 src;
+```
+
+**说明**：
+
+- **Hub 上的三个文件**：`config.json` 能算出参数量，`tokenizer.json` 带词表、特殊 token 和 chat template，`*.safetensors` 是 `state_dict` 的磁盘格式（[第二章](#二hub-上的三个文件)）。
+- **六个库各管什么**：六个库各接手一段，对应《PyTorch 使用层（上）》的五个对象（[第三章](#三六个库各管什么)）。
+- **六行组装一次 LoRA SFT**：chat template、loss mask、packing、LoRA 挂载这些事，在二十行训练循环里都有位置（[第四章](#四六行组装一次-lora-sft)）。
+- **在 0.5B 模型上跑通**：可训练参数 1.78%，85% 的 token 被 mask，20 步 loss 5.3 → 1.7，答案学会了但没学会停（[第五章](#五在-05b-模型上跑通)）。
+- **为什么读源码是最快的路**：`modeling_llama.py`、`dpo_loss`、`grpo_trainer.py` 等六个入口，从 `compute_loss` 往下追（[第六章](#六为什么读源码是最快的路)）。
+
+### 1. 六个库
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 300}}}%%
@@ -45,7 +78,7 @@ flowchart LR
     class HUB hub
 ```
 
-### 3. 本文的章节安排
+### 2. 本文的章节安排
 
 | 章 | 主题 | 内容 |
 |---|---|---|
@@ -163,7 +196,7 @@ Table: Qwen2-0.5B 各部件的形状与参数量
 
 Table: Hugging Face 六个库各自负责的事
 
-它们的分工对应《PyTorch 使用层（上）》的「[五个对象](/pytorch-in-use-five-objects-and-a-training-loop.html#2-五个对象)」——每个库产出（或改造）训练循环里的一个东西：
+它们的分工对应《PyTorch 使用层（上）》的「[五个对象](/pytorch-in-use-five-objects-and-a-training-loop.html#1-五个对象)」——每个库产出（或改造）训练循环里的一个东西：
 
 | 库 | 产出的对象 | 对应《PyTorch 使用层（上）》的对象 |
 |---|---|---|

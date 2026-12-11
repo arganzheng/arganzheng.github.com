@@ -18,6 +18,50 @@ date: 2026-03-16
 
 ## 一、总览：训练只能优化一个可求导的标量
 
+本篇按任务组织：第二到七章每章一类任务，从有连续目标的回归，到有类别标签的分类及其修补，再到词表上的分类、只有「谁和谁像」的对比学习、只有「哪个更好」的偏好学习，监督信号一章比一章弱；第八、九章回到训练现场，先讲 loss 曲线怎么查，再用三个 MNIST 实验把前面的结论跑一遍。
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：本篇主线：六类任务各配一个 loss，监督信号逐章变弱；最后是诊断与实验
+flowchart TB
+    subgraph GT["按任务写 loss（第二到七章）"]
+        direction TB
+        C2["<b>回归（第二章）</b><br/>• MSE、MAE、Huber 各假设什么噪声<br/>• 梯度：2e、符号、有界"]
+        C3["<b>分类（第三章）</b><br/>• 交叉熵就是类别分布的 MLE<br/>• softmax 的梯度 p − y，MSE 在饱和区学不动"]
+        C4["<b>不均衡与过度自信（第四章）</b><br/>• weighted CE、focal loss<br/>• label smoothing"]
+        C5["<b>语言模型（第五章）</b><br/>• next-token CE、困惑度、初始 loss ≈ ln V<br/>• z-loss、MTP"]
+        C6["<b>对比与度量学习（第六章）</b><br/>• triplet、InfoNCE<br/>• 温度 τ 与 batch 大小"]
+        C7["<b>偏好（第七章）</b><br/>• Bradley–Terry<br/>• DPO"]
+        C2 -->|"目标从连续值换成类别"| C3
+        C3 -->|"交叉熵的两个结构性偏差"| C4
+        C4 -->|"类别数涨到整个词表"| C5
+        C5 -->|"没有正确类别，只有谁和谁像"| C6
+        C6 -->|"只有哪个更好"| C7
+    end
+    subgraph GU["用起来（第八、九章）"]
+        direction TB
+        C8["<b>诊断（第八章）</b><br/>• 初始 loss、NaN<br/>• loss 降而指标不降"]
+        C9["<b>三个 MNIST 实验（第九章）</b><br/>• MSE vs CE、focal vs CE<br/>• label smoothing 的校准"]
+        C8 -->|"把前面的结论跑一遍"| C9
+    end
+    C7 -->|"loss 写好了，曲线不对往哪查"| C8
+    classDef task fill:#e3f2fd,stroke:#1565c0;
+    classDef use fill:#e8f5e9,stroke:#2e7d32;
+    class C2,C3,C4,C5,C6,C7 task;
+    class C8,C9 use;
+```
+
+**说明**：
+
+- **回归**：MSE、MAE、Huber 分别对应高斯、拉普拉斯和截断噪声，差别落在离群点的梯度上（[第二章](#二回归msemae-与-huber)）。
+- **分类**：交叉熵是类别分布的最大似然，对 logit 的梯度是 $$p - y$$；MSE 多乘一个 $$\sigma'$$，饱和区学不动（[第三章](#三分类交叉熵为什么不选-mse)）。
+- **不均衡与过度自信**：交叉熵对所有样本同权、把预测推向 1，分别用 weighted CE / focal 与 label smoothing 修（[第四章](#四不均衡与过度自信)）。
+- **语言模型**：每步一次词表大小的分类，初始 loss 约为 $$\ln V$$；大模型的 logit 漂移用 z-loss 约束（[第五章](#五语言模型的-loss)）。
+- **对比与度量学习**：没有类别标签，用 batch 内的负例构造 softmax，温度和 batch 大小决定梯度的分布（[第六章](#六对比与度量学习)）。
+- **偏好**：标注只有成对比较，Bradley–Terry 把它写成 loss，DPO 把奖励模型折进策略（[第七章](#七偏好-lossbradleyterry-与-dpo)）。
+- **诊断**：先对初始 loss，再查 NaN 与梯度尺度，最后看校准与逐类指标（[第八章](#八诊断loss-曲线告诉你的第一件事)）。
+- **三个 MNIST 实验**：同一个两层 MLP 上比较 MSE 与 CE 的收敛、focal 的逐类召回、label smoothing 的校准（[第九章](#九案例三个-mnist-对照实验)）。
+
 梯度下降只认一样东西：一个标量 $$L(\theta)$$，对它求 $$\partial L / \partial \theta$$。但"任务"五花八门——拟合一条直线、从十个类里挑一个、让相似的样本靠近、让模型偏好更好的回答——损失函数就是把任务翻译成标量的那一步。翻译的依据几乎都是同一条：**假设数据的生成分布，把"概率最大"取负对数**。
 
 | 任务 | 常用 loss | 背后的概率假设 |

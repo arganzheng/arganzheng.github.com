@@ -16,6 +16,41 @@ updated: 2026-09-17
 
 ## 一、总览
 
+本篇先讲三个词，再讲范数的两种用法。第二到四章是比较两个向量的三个量：内积同时含方向与大小，范数是向量和自己的内积开方，余弦用范数把大小除掉、只留方向。第五、六章回到范数，它在训练里还有两个身份：加在 loss 上的正则化项，和量化时衡量误差的尺子。
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：本篇主线：内积、范数、余弦三个词一个推出一个，范数再引出正则化与误差度量两种用法
+flowchart TB
+    subgraph G1["比较两个向量的三个量（第二至四章）"]
+        direction TB
+        C2["<b>内积（第二章）</b><br/>• 对应位置相乘再求和<br/>• 几何含义：投影与夹角<br/>• attention score 就是内积"]
+        C3["<b>范数（第三章）</b><br/>• L2 是长度，L1 是绝对值之和<br/>• Frobenius：矩阵的长度<br/>• 三种范数怎么选"]
+        C4["<b>余弦相似度（第四章）</b><br/>• 内积除以两个长度，只比方向<br/>• embedding 检索与 CLIP<br/>• 高维里随机向量接近垂直"]
+        C2 -->|"向量和自己做内积，开方是长度"| C3
+        C3 -->|"用长度把大小除掉"| C4
+    end
+    subgraph G2["范数的两种用法（第五、六章）"]
+        direction TB
+        C5["<b>范数作为正则化项（第五章）</b><br/>• weight decay<br/>• L1 为什么产生稀疏"]
+        C6["<b>范数作为误差度量（第六章）</b><br/>• 量化误差<br/>• GPTQ 最小化的是另一个范数"]
+        C5 -->|"从约束参数到度量误差"| C6
+    end
+    C4 -->|"回到范数，看它在训练里的身份"| C5
+    classDef three fill:#e3f2fd,stroke:#1565c0;
+    classDef use fill:#e8f5e9,stroke:#2e7d32;
+    class C2,C3,C4 three;
+    class C5,C6 use;
+```
+
+**说明**：
+
+- **内积**：$$\langle a, b \rangle = \sum_i a_i b_i = \lVert a \rVert \lVert b \rVert \cos\theta$$，同时含方向与大小；attention 的 $$QK^T$$ 是一张内积表（[第二章](#二内积)）。
+- **范数**：向量的长度有几种量法，$$L_2$$、$$L_1$$、Frobenius 各在什么场合用（[第三章](#三范数)）。
+- **余弦相似度**：只比方向不比大小，所以 embedding 检索与 CLIP 用它；归一化之后它退化成内积（[第四章](#四余弦相似度)）。
+- **范数作为正则化项**：weight decay 在 loss 上加 $$\frac{\lambda}{2}\lVert W \rVert_F^2$$，每步把参数往零缩；$$L_1$$ 产生稀疏（[第五章](#五范数作为正则化项)）。
+- **范数作为误差度量**：量化误差该看 $$\lVert WX - \hat W X \rVert_F$$ 而不是 $$\lVert W - \hat W \rVert_F$$（[第六章](#六范数作为误差度量)）。
+
 ### 1. 三个词一张图
 
 ![内积、范数、余弦三个词一张图：a、b 两个向量夹角 θ，⟨a, b⟩ = ‖a‖·‖b‖·cos θ；右侧三张卡各给公式、一句话解释、保留什么信息与一个数字例子](/img/in-post/inner-product-norms-cosine-three-words.svg)

@@ -19,6 +19,44 @@ updated: 2026-09-30
 
 ## 一、总览
 
+本篇按两个库分成两半。第二、三章是 peft：先看 `get_peft_model` 找到哪些层，再看把它们换成了什么。第四到七章是 trl，按核心问题里的三个 loss 排：SFT 占两章，先讲 `labels` 里的 `-100` 怎么造（数据契约），再讲一步训练怎么用它；DPO、GRPO 各一章，都读到 loss 的那十几行。
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：本篇主线：peft 找层、换层，trl 依次读 SFT 的数据契约与一步训练、DPO、GRPO 的 loss
+flowchart TB
+    subgraph PEFT["peft：LoRA 怎么挂上去（第二、三章）"]
+        direction TB
+        C2["<b>peft：找到要换的层（第二章）</b><br/>• get_peft_model 的返回类型<br/>• target_modules 与 all-linear<br/>• inject_adapter 的匹配循环"]
+        C3["<b>peft：换成什么（第三章）</b><br/>• lora.Linear：base_layer + lora_A / lora_B<br/>• forward 一行，merge 与 unmerge<br/>• state_dict 里只有 adapter"]
+        C2 -->|"匹配到的 nn.Linear 换成 lora.Linear"| C3
+    end
+    subgraph TRL["trl：三个 loss 各在哪一行（第四至七章）"]
+        direction TB
+        C4["<b>trl：SFT 的数据契约（第四章）</b><br/>• 三种数据格式<br/>• build_labels 填 -100<br/>• packing"]
+        C5["<b>trl：SFT 的一步（第五章）</b><br/>• collator 只做 padding<br/>• compute_loss 走 ForCausalLMLoss"]
+        C6["<b>trl：DPO（第六章）</b><br/>• concatenated_forward<br/>• 参考模型的三种来源<br/>• dpo_loss"]
+        C7["<b>trl：GRPO（第七章）</b><br/>• 采样与打分<br/>• 组内优势<br/>• _compute_loss 的裁剪与 KL"]
+        C4 -->|"labels 造好，交给一步训练"| C5
+        C5 -->|"数据换成偏好对，loss 换成 -log σ(βΔ)"| C6
+        C6 -->|"偏好对换成在线采样的一组回答"| C7
+    end
+    C3 -->|"挂好 adapter 的模型交给 trainer"| C4
+    classDef peft fill:#e3f2fd,stroke:#1565c0;
+    classDef trl fill:#e8f5e9,stroke:#2e7d32;
+    class C2,C3 peft;
+    class C4,C5,C6,C7 trl;
+```
+
+**说明**：
+
+- **peft：找到要换的层**：`get_peft_model` 原地改模型，`inject_adapter` 按 `target_modules` 匹配层名；`all-linear` 是所有 `nn.Linear` 减去 `lm_head`（[第二章](#二peft找到要换的层)）。
+- **peft：换成什么**：`lora.Linear` 包住原层，`forward` 多一项 `B(A(dropout(x))) * scaling`，`merge` 把它加进权重，保存时只存 adapter（[第三章](#三peft换成什么)）。
+- **trl：SFT 的数据契约**：`labels` 在 `_prepare_dataset` 的 `build_labels` 里造，mask 位不为 1 的填 `-100`；packing 把多条拼成一行（[第四章](#四trlsft-的数据契约)）。
+- **trl：SFT 的一步**：collator 只做 padding，loss 走 transformers 的 `ForCausalLMLoss`，trl 只加准确率与熵（[第五章](#五trlsft-的一步)）。
+- **trl：DPO**：chosen 与 rejected 拼成一个 batch 前向，参考模型可以是 `disable_adapter()` 下的同一个模型（[第六章](#六trldpo)）。
+- **trl：GRPO**：每个 prompt 采一组回答、打分、组内归一化成优势，再做 PPO 式裁剪（[第七章](#七trlgrpo)）。
+
 ### 1. 两个库、四条路
 
 ```mermaid

@@ -19,6 +19,50 @@ Triton 用户接触过它的两个末端：一头是 `tl.multiple_of(x, 16)` 这
 
 本文按**一个数据流分析的四个组成部分**组织：格（第二章：三个属性的精确定义）→ 起点（第三章：信息从哪里进入）→ 传递函数（第四章：每种 op 的规则，每条用一个小例子验证）→ 汇合与不动点（第五章：`join`、循环、分支，以及它建在 MLIR 数据流框架上的方式）。然后是分析的另一端：谁在消费它、消费的公式是什么（第六章），信息在哪些常见写法里丢掉（第七章），怎样用 `triton-opt` 把每个值的 AxisInfo 打出来（第八章）。最后与 LLVM 的同类分析对照（第九章）。
 
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：本篇主线：先按数据流分析的四个组成部分讲 AxisInfo，再看分析的另一端：谁消费、信息在哪丢、怎么打出来，最后与 LLVM 对照
+flowchart TB
+    subgraph GA["一个数据流分析的四个组成部分（第二到五章）"]
+        direction TB
+        C2["<b>格：三个属性的精确定义（第二章）</b><br/>• contiguity、divisibility、constancy<br/>• 为什么都是 2 的幂"]
+        C3["<b>起点：信息从哪里进入（第三章）</b><br/>• 函数参数上的 tt.divisibility<br/>• tl.multiple_of 一族、常量、make_range"]
+        C4["<b>传递函数：每种 op 的规则（第四章）</b><br/>• 形状类、加减与 addptr、乘除取模<br/>• 比较、选择、类型转换"]
+        C5["<b>汇合与循环：分析怎样收敛（第五章）</b><br/>• join 一切取 gcd<br/>• iter_args 的不动点<br/>• 建在 MLIR 数据流框架上"]
+        C2 -->|"格上的值从哪来"| C3
+        C3 -->|"初值沿 op 往下传"| C4
+        C4 -->|"多条路径汇到同一个值"| C5
+    end
+    subgraph GU["分析的另一端（第六到八章）"]
+        direction TB
+        C6["<b>消费者：三个公式（第六章）</b><br/>• getAlignment、getContiguity、getMaskAlignment<br/>• Coalesce 与 load / store lowering 在读"]
+        C7["<b>信息怎么丢（第七章）</b><br/>• 核心问题的三个变体逐步走一遍<br/>• 运行时乘数、两个 arange 相加"]
+        C8["<b>工具：把 AxisInfo 打出来（第八章）</b><br/>• triton-opt -test-print-alignment<br/>• matmul kernel 每个值的 AxisInfo"]
+        C6 -->|"公式里任一项掉到 1 就退成标量"| C7
+        C7 -->|"怀疑丢了，就打出来看"| C8
+    end
+    C9["<b>对照：LLVM 里的同类分析（第九章）</b><br/>• KnownBits、ScalarEvolution、Alignment"]
+    C5 -->|"算完的结果交给谁"| C6
+    C8 -->|"标量编译器里的同类分析"| C9
+    classDef ga fill:#e3f2fd,stroke:#1565c0;
+    classDef gu fill:#e8f5e9,stroke:#2e7d32;
+    classDef other fill:#fff3e0,stroke:#ef6c00;
+    class C2,C3,C4,C5 ga;
+    class C6,C7,C8 gu;
+    class C9 other;
+```
+
+**说明**：
+
+- **格**：每个整数 / 指针值沿每一维记三个 2 的幂，divisibility 定义在段首上，因为它的用途是向量访存起点的对齐（[第二章](#二格三个属性的精确定义)）。
+- **起点**：信息只有三个入口，其余值从全 1 的悲观初值出发；`get_program_id` 一无所知（[第三章](#三起点信息从哪里进入)）。
+- **传递函数**：每种 op 一条规则，每条配 lit 测试里的一个实例（[第四章](#四传递函数每种-op-的规则)）。
+- **汇合与循环**：汇合取 gcd，`scf.for` 的 iter_arg 是初值与 yield 的 join（[第五章](#五汇合与循环分析怎样收敛)）。
+- **消费者**：向量宽度是几个上界取 min（[第六章](#六消费者三个公式)）。
+- **信息怎么丢**：用第四章的规则把核心问题的三个变体逐步走一遍（[第七章](#七信息怎么丢)）。
+- **工具**：推理结果不写进 IR，只能用 `triton-opt` 打出来（[第八章](#八工具把每个值的-axisinfo-打出来)）。
+- **对照**：divisibility 是 `KnownBits` 的子集，contiguity 是 SCEV 在步长为 1 时的张量版（[第九章](#九对照llvm-里的同类分析)）。
+
 | 章 | 主题 | 内容 |
 |---|---|---|
 | 二 | 格 | contiguity / divisibility / constancy / constantValue 的定义<br/>为什么都是 2 的幂<br/>global divisibility |

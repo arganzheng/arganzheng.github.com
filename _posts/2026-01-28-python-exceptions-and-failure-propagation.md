@@ -19,6 +19,39 @@ updated: 2026-11-18
 
 本篇前一半讲机制，后一半讲用法：先看异常沿帧链走的路径（第二章）和异常类型的层级（第三章），再看三件处理异常时要做的决定——在哪一层翻译成调用方能决策的类型（第四章）、怎么保留根因（第五章）、记录之后要不要重抛（第六章）。
 
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：本篇主线：前两章讲异常怎么走、有哪些类型，后三章是处理异常时的三个决定
+flowchart TB
+    subgraph MECH["机制（第二、三章）"]
+        direction TB
+        C2["<b>try 结构与传播路径（第二章）</b><br/>• 沿 f_back 向上找 except，逐帧记进 __traceback__<br/>• 离开一帧前先跑 finally 与 __exit__"]
+        C3["<b>BaseException 层级（第三章）</b><br/>• 五个直接子类<br/>• 业务代码只捕获 Exception"]
+        C2 -->|"except 按类型匹配：类型怎么分层"| C3
+    end
+    subgraph USE["处理时的三个决定（第四到六章）"]
+        direction TB
+        C4["<b>自定义异常与错误边界（第四章）</b><br/>• 按「能怎么办」分类<br/>• 在公共接口处翻译成调用方能决策的类型"]
+        C5["<b>异常链（第五章）</b><br/>• from exc 记在 __cause__，隐式记在 __context__<br/>• from None 只在根因无意义时用"]
+        C6["<b>记录并重抛（第六章）</b><br/>• 裸 raise 不改 traceback<br/>• 只记录不重抛是反模式"]
+        C4 -->|"翻译时不能丢根因"| C5
+        C5 -->|"不翻译，只记录：要不要重抛"| C6
+    end
+    C3 -->|"在 Exception 下建自己的类型"| C4
+    classDef mech fill:#e3f2fd,stroke:#1565c0;
+    classDef use fill:#fff3e0,stroke:#ef6c00;
+    class C2,C3 mech;
+    class C4,C5,C6 use;
+```
+
+**说明**：
+
+- **`try` 结构与传播路径**：异常沿帧链往上走，途中执行活动的 `finally` 与 `__exit__`，`__exit__` 返回真值就停在那一层（[第二章](#二try-结构与传播路径)）。
+- **`BaseException` 层级**：`except BaseException:` 会吞掉终止信号和生成器关闭，业务代码捕获 `Exception`（[第三章](#三baseexception-层级)）。
+- **自定义异常与错误边界**：异常类型回答「能怎么办」，在模块或服务的公共接口处把底层异常翻译过来（[第四章](#四自定义异常与错误边界)）。
+- **异常链**：抛新异常时用 `from exc` 保留根因，排障时才看得到原因（[第五章](#五异常链from-exc-与-from-none)）。
+- **记录并重抛**：记录后用裸 `raise` 重抛；只记录不重抛会让 Worker 带着错误状态继续跑（[第六章](#六记录并重抛raise-与-raise-exc-的区别)）。
+
 | 章 | 主题 | 内容 |
 |---|---|---|
 | 二 | `try` 结构与传播路径 | `except` / `else` / `finally` 的时机、途经 `finally` 与 `__exit__` |

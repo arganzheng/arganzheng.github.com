@@ -24,6 +24,46 @@ updated: 2026-10-13
 
 ## 一、总览：三个阶段
 
+本篇先讲卷积本身，再沿结构史走三个阶段。第二、三章把卷积看成带约束的线性层，并说明为什么必须堆深；第四到六章是结构演进：五个里程碑从 LeNet 走到 ResNet，ResNet 用残差解决「深了训不动」，ViT 在数据够多时把卷积的约束拿掉；第七章复现 LeNet-5 和 plain vs residual 的实验。
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：本篇主线：卷积是什么 → 从 LeNet 到 ResNet 再到 ViT → 复现实验
+flowchart TB
+    subgraph GC["卷积是什么（第二、三章）"]
+        direction TB
+        C2["<b>卷积作为带约束的线性层（第二章）</b><br/>• 等价的稀疏矩阵：144 个非零、9 个自由参数<br/>• 局部性与参数共享就是先验"]
+        C3["<b>感受野、stride 与深度（第三章）</b><br/>• 感受野 1 + 2L，下采样把它乘上去<br/>• 深了就训不动"]
+        C2 -->|"一层只看 3×3，要看全图就得堆深"| C3
+    end
+    subgraph GE["结构演进（第四到六章）"]
+        direction TB
+        C4["<b>五个里程碑（第四章）</b><br/>• LeNet → AlexNet → VGG → GoogLeNet → ResNet<br/>• ResNet-50 的账、bottleneck 的算术"]
+        C5["<b>ResNet 的实验与遗产（第五章）</b><br/>• 退化问题：20 层与 56 层<br/>• 四样遗产，pre-activation 是 Pre-Norm 的前身"]
+        C6["<b>从 CNN 到 ViT（第六章）</b><br/>• 归纳偏置与数据量<br/>• patch embedding 就是一个卷积<br/>• 一张图等于多少 token"]
+        C4 -->|"堆到 ResNet，深度不再是问题"| C5
+        C5 -->|"数据够多时，约束成了上限"| C6
+    end
+    C7["<b>复现实验（第七章）</b><br/>• LeNet-5 在 MNIST 上 0.82%<br/>• plain vs residual 的代码与完整数字"]
+    C3 -->|"怎样把网络做深"| C4
+    C6 -->|"回到 1998 年的网络跑一遍"| C7
+    classDef conv fill:#e3f2fd,stroke:#1565c0;
+    classDef evo fill:#fff3e0,stroke:#b45309;
+    classDef run fill:#e8f5e9,stroke:#2e7d32;
+    class C2,C3 conv;
+    class C4,C5,C6 evo;
+    class C7 run;
+```
+
+**说明**：
+
+- **卷积作为带约束的线性层**：卷积等价于一个稀疏且各行共享权重的矩阵，参数量与图像大小无关；这两条约束就是局部性与平移不变性的先验（[第二章](#二卷积作为带约束的线性层)）。
+- **感受野、stride 与深度**：每层 3×3 只把感受野加 2，stride 与池化把它乘上去；要看全图就得深，深了就遇到训练不稳定（[第三章](#三感受野stride-与深度)）。
+- **五个里程碑**：每个网络各留下一样东西，ReLU 与 GPU、小核堆深、1×1 卷积、残差与 BN；附 ResNet-50 的参数与 FLOPs（[第四章](#四五个里程碑)）。
+- **ResNet 的实验与遗产**：plain 网络从 20 层加到 56 层训练 loss 反而变差，残差网络不变；残差、BN、堆同样的块、pre-activation 留给了 Transformer（[第五章](#五resnet-的实验与遗产)）。
+- **从 CNN 到 ViT**：数据够多时卷积的先验成了负担，ViT 把图切成 patch 当 token，patch embedding 本身是 kernel = stride 的卷积（[第六章](#六从-cnn-到-vit)）。
+- **复现实验**：LeNet-5 与 KNN / SVM / MLP 在同一份 MNIST 上对照，再给 plain vs residual 的代码与完整数字（[第七章](#七案例复现-lenet-5以及-plain-vs-residual)）。
+
 ### 1. 卷积网络的三个阶段
 
 | 阶段 | 年代 | 解决的问题 | 代表 | 留给 Transformer 的 |

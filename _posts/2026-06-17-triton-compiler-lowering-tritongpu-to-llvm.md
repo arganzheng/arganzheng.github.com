@@ -17,7 +17,56 @@ TTGIR 是一种"每个 op 作用在整个 tile 上"的 IR：`tt.load` 加载一�
 
 ## 一、总览
 
-本文按 `make_llir` 的 pass 顺序展开：先是准备（`scf → cf`、`AllocateSharedMemory`），然后是主体 `TritonGPUToLLVM`——它的类型转换、公共机制（Linear Layout 的展开、PTX 拼装）、逐 op 的 pattern——其中 `Membar` 分析在主体开头运行；最后是几步收尾。产物是 LLVM 方言的 MLIR，交给[《LLVM》](/llvm-the-shared-backend-and-nvptx.html)讲过的 `translateModuleToLLVMIR` 与 `-O3`。
+本篇先讲 `TritonGPUToLLVM` 这次 Dialect Conversion 的骨架：类型怎样变（第二章），所有 pattern 共用的机制（第三章）；然后逐个看几个关键 op 变成什么（第四到七章）。最后是两个不属于任何 op、却决定正确性的分析：`AllocateSharedMemory` 给 shared memory 分偏移（第八章），`Membar` 决定在哪插 barrier（第九章）。这两个分析在 pass 顺序里排在 op 的转换之前，放到最后讲，是因为它们处理的 scratch 与 shared memory 读写来自前面各 op 的下降。
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：本篇主线：先讲转换的骨架，再逐 op 看下降的结果，最后是决定 shared memory 偏移与 barrier 的两个分析
+flowchart TB
+    subgraph GF["转换的骨架（第二、三章）"]
+        direction TB
+        C2["<b>类型转换（第二章）</b><br/>• 张量变成每线程的 struct<br/>• memdesc 变成基址加偏移<br/>• 函数签名多出两个参数"]
+        C3["<b>公共机制（第三章）</b><br/>• emitIndices：layout 展开成地址算术<br/>• PTXBuilder：拼内联汇编<br/>• TargetInfo"]
+        C2 -->|"struct 的第 r 个元素是哪个下标"| C3
+    end
+    subgraph GO["逐 op 的下降（第四到七章）"]
+        direction TB
+        C4["<b>load / store（第四章）</b><br/>• 向量宽度、谓词、other<br/>• 流水化之后的 cp.async"]
+        C5["<b>reduce（第五章）</b><br/>• 线程内、warp 内 shfl、跨 warp shared memory<br/>• rowsum_kernel 实测"]
+        C6["<b>dot 与 local_load（第六章）</b><br/>• mma.sync 内联汇编<br/>• ldmatrix 按 swizzle 算地址<br/>• wgmma 与 tcgen05"]
+        C7["<b>convert_layout（第七章）</b><br/>• 寄存器重排、warp 内 shuffle、经 shared memory"]
+        C4 -->|"访存之后是规约"| C5
+        C5 -->|"规约之后是矩阵乘"| C6
+        C6 -->|"layout 之间还要转换"| C7
+    end
+    subgraph GA["两个分析（第八、九章）"]
+        direction TB
+        C8["<b>AllocateSharedMemory（第八章）</b><br/>• 活跃区间与干涉图<br/>• matmul 的 32 KB 怎么来"]
+        C9["<b>Membar（第九章）</b><br/>• 读写区间相交就插 barrier<br/>• matmul 的 10 个 barrier"]
+        C8 -->|"有了偏移，才知道谁和谁重叠"| C9
+    end
+    C3 -->|"机制用到每个 op 上"| C4
+    C7 -->|"各 op 用到的 shared memory 由谁分配"| C8
+    classDef gf fill:#e3f2fd,stroke:#1565c0;
+    classDef go fill:#e8f5e9,stroke:#2e7d32;
+    classDef ga fill:#fff3e0,stroke:#ef6c00;
+    class C2,C3 gf;
+    class C4,C5,C6,C7 go;
+    class C8,C9 ga;
+```
+
+**说明**：
+
+- **类型转换**：layout 与 shape 在这一步消失，只剩每线程持有的元素和地址算术（[第二章](#二类型转换)）。
+- **公共机制**：输出下标是各置位输入位的基向量 XOR，`register` 位在编译期折叠（[第三章](#三公共机制)）。
+- **load / store**：`vec = min(128 / 位宽, contiguity, mask constancy)`，每 `vec` 个元素一条带谓词的向量 load（[第四章](#四load--store)）。
+- **reduce**：规约维落在 LL 的哪些位决定三级各做多少；核心问题第二问的答案在这里（[第五章](#五reduce)）。
+- **dot 与 local_load**：从 struct 挑出 fragment 的元素打包成 `mma.sync` 的操作数，`ldmatrix` 的地址由两个 LL 复合算出（[第六章](#六dot-与-local_load)）。
+- **convert_layout**：按[《layout 系统与 Linear Layout》](/triton-compiler-layouts-and-linear-layout.html)的判定走三条路之一（[第七章](#七convert_layout)）。
+- **AllocateSharedMemory**：不同时活跃的缓冲复用地址，流水线缓冲与 epilogue scratch 共用 32 KB（[第八章](#八allocatesharedmemory)）。
+- **Membar**：TTGIR 里没有一处写 barrier，PTX 里的 barrier 由它按读写区间插入；核心问题第一问的答案在这里（[第九章](#九membar)）。
+
+`make_llir` 的 pass 顺序：先是准备（`scf → cf`、`AllocateSharedMemory`），然后是主体 `TritonGPUToLLVM`——它的类型转换、公共机制（Linear Layout 的展开、PTX 拼装）、逐 op 的 pattern——其中 `Membar` 分析在主体开头运行；最后是几步收尾。产物是 LLVM 方言的 MLIR，交给[《LLVM》](/llvm-the-shared-backend-and-nvptx.html)讲过的 `translateModuleToLLVMIR` 与 `-O3`。
 
 ```mermaid
 %% 图：make_llir 的 pass 顺序：scf → cf、AllocateSharedMemory 等准备，TritonGPUToLLVM 主体（Membar 分析 + Dialect Conversion），再几步收尾

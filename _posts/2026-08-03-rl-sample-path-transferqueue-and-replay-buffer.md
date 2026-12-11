@@ -30,6 +30,40 @@ verl v1 的做法有三处：样本放在一个键值存储（TransferQueue）�
 
 ## 一、总览
 
+本篇按**单控制器的两个代价**组织：第二章先列出样本上有哪些列；第三、四章处理第一个代价（数据经过控制器），样本存进 TransferQueue、按组经 ReplayBuffer 取样；第五章处理第二个代价（每次调用是同步点），生成变成常驻服务；第六章给同步 ① 记账。
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：本篇主线：先看样本有哪些列，再依次绕开单控制器的两个代价，最后给同步 ① 记账
+flowchart TB
+    C2["<b>一条样本长什么样（第二章）</b><br/>• 每一列由谁写<br/>• 一条回答、8192 条各多少字节"]
+    subgraph COST1["代价一：数据经过控制器（第三、四章）"]
+        direction TB
+        C3["<b>TransferQueue（第三章）</b><br/>• 旧通路：整批张量经过控制器<br/>• 元数据服务与存储单元<br/>• 调用里只传 KVBatchMeta"]
+        C4["<b>ReplayBuffer（第四章）</b><br/>• 键与标签，组的状态<br/>• GRPO 的组约束<br/>• 样本通路不区分形态"]
+        C3 -- "样本存进去了，训练器按什么单位取" --> C4
+    end
+    C5["<b>rollout 的 server 模式（第五章）</b><br/>• 旧通路：生成是一次阻塞调用<br/>• v1：提交即返回，等待挪到取样<br/>• 三种模式在哪里等"]
+    C6["<b>同步 ① 的账（第六章）</b><br/>• 字节与等待<br/>• 存储单元要放多少主机内存"]
+    C2 -- "这些列在进程之间怎么走" --> C3
+    C4 -- "代价二：每次调用是同步点" --> C5
+    C5 -- "通路定了，算字节与秒" --> C6
+    classDef cost1 fill:#e3f2fd,stroke:#1565c0;
+    classDef cost2 fill:#fff8e1,stroke:#f9a825;
+    classDef acct fill:#f5f5f5,stroke:#616161;
+    class C3,C4 cost1;
+    class C5 cost2;
+    class C2,C6 acct;
+```
+
+**说明**：
+
+- **样本的字段**：一条回答加上各个作业往上添的列（logprob、mask、reward 等），8192 条合计的字节数（[第二章](#二一条样本长什么样)）。
+- **TransferQueue**：旧通路每步整批张量进出控制器好几遍；v1 把张量存进键值存储，调用里只传键和标签，worker 按键取自己那一片（[第三章](#三张量不随调用走transferqueue)）。
+- **ReplayBuffer**：driver 只读标签，按 GRPO 组凑够一批再取；组的状态由谁改，为什么共置、分离、异步用同一条通路（[第四章](#四按组取样replaybuffer)）。
+- **server 模式**：生成从控制器的一次阻塞调用变成提交即返回的常驻服务，等待挪到取样那一侧（[第五章](#五从一次调用到常驻服务rollout-的-server-模式)）。
+- **同步 ① 的账**：这一步的字节与等待各多少、贵在哪，TransferQueue 的存储单元要多少主机内存（[第六章](#六同步--的账)）。
+
 ### 1. 一条样本从采样到被训练经过谁
 
 ```mermaid
@@ -84,6 +118,7 @@ Table: 样本通路上的五个对象：住在哪个进程、里面是什么、�
 | 五 | rollout 的 server 模式 | 生成为什么不能是控制器的一次阻塞调用；一条 prompt 从提交到写进 TransferQueue 经过哪些组件 |
 | 六 | 同步 ① 的账 | 字节、秒各多少，它贵在哪；TransferQueue 要多少主机内存 |
 | 七 | 小结 | 要点、源码位置、下一篇 |
+| 八 | 自测 | — |
 
 Table: 本文的章节安排
 

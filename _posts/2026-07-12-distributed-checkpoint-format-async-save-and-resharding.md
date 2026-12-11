@@ -28,6 +28,55 @@ Llama 3 论文（Dubey et al. 2024）给出的数字是：16K 张 H100、54 天�
 
 这一篇按**一次 checkpoint 的生命周期**组织：要存什么、有多少字节 → 为什么不能写成一个文件 → 保存与加载这两条流水线上的对象与算法 → 怎样把训练的停顿挪到后台 → 三个框架各自的实现 → 存多久一次、留多久。
 
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：本篇主线：先算清要存什么、为什么必须分片写，再讲 DCP 的保存、重分片加载与异步保存，然后看三个框架的实现，最后定存在哪、存多久一次
+flowchart TB
+    subgraph WHAT["要存什么、为什么分片写（第二、三章）"]
+        direction TB
+        C2["<b>checkpoint 里有什么（第二章）</b><br/>• 六类内容，缺一样会怎样<br/>• 优化器状态为什么最难"]
+        C3["<b>为什么不能写成一个文件（第三章）</b><br/>• 405B 约 6 TB 的算术<br/>• rank-0 汇总的三个瓶颈与分片写的账"]
+        C2 -->|"这些字节有多大"| C3
+    end
+    subgraph DCP["DCP：保存、加载与异步（第四至六章）"]
+        direction TB
+        C4["<b>DCP 的对象模型（第四章）</b><br/>• dcp.save 的四步<br/>• Planner、StorageWriter、Metadata"]
+        C5["<b>重分片加载（第五章）</b><br/>• 本地块与磁盘块求交集<br/>• 能与不能重分片的边界，15 个节点"]
+        C6["<b>异步保存（第六章）</b><br/>• 三段时间线<br/>• staging 的主机内存代价与隐藏成本"]
+        C4 -->|"磁盘上带全局坐标的块怎样读回"| C5
+        C5 -->|"格式定了，再把写入挪到后台"| C6
+    end
+    subgraph FW["三个框架的实现（第七、八章）"]
+        direction TB
+        C7["<b>Megatron 的 dist_checkpointing（第七章）</b><br/>• ShardedTensor 与 strategies<br/>• 分布式优化器的四种分片"]
+        C8["<b>DeepSpeed 与 torchtitan（第八章）</b><br/>• CheckpointEngine 与 universal checkpoint<br/>• CheckpointManager 怎么包 DCP"]
+        C7 -->|"另外两个框架"| C8
+    end
+    C9["<b>多级存储与存多久一次（第九章）</b><br/>• 本地 NVMe → PFS、邻居恢复<br/>• Young 公式代入 Llama 3<br/>• 校验、保留、版本兼容"]
+    C3 -->|"分片写要一套格式和协议"| C4
+    C6 -->|"同一套机制在框架里的样子"| C7
+    C8 -->|"能存、能读之后，定存在哪、多久存一次"| C9
+    classDef what fill:#fdecea,stroke:#c62828;
+    classDef dcp fill:#e3f2fd,stroke:#1565c0;
+    classDef fw fill:#e8f5e9,stroke:#2e7d32;
+    classDef ops fill:#fff3e0,stroke:#ef6c00;
+    class C2,C3 what;
+    class C4,C5,C6 dcp;
+    class C7,C8 fw;
+    class C9 ops;
+```
+
+**说明**：
+
+- **checkpoint 里有什么**：参数、优化器状态、调度器、数据位置、RNG、步数六类，缺一样续训就不在原来的轨迹上（[第二章](#二checkpoint-里有什么为什么缺一样都不行)）。
+- **为什么不能写成一个文件**：405B 落盘约 5.7 TB，汇总到 rank 0 再写，主机内存、接收带宽和单个写入者的带宽都不够；每个 rank 写自己那一份，写入时间降到十秒量级（[第三章](#三为什么不能写成一个文件405b-的算术)）。
+- **DCP 的对象模型**：一次保存分 plan、write 等四步，Planner 决定谁写什么，`.metadata` 最后原子写入（[第四章](#四dcp-的对象模型)）。
+- **重分片加载**：每个 rank 拿新的本地块与磁盘块求交集，只读交集那部分，卡数变了也能加载（[第五章](#五重分片加载)）。
+- **异步保存**：训练只停在 staging 那一段，写盘挪到后台线程或进程，代价是主机内存和几处隐藏成本（[第六章](#六异步保存)）。
+- **Megatron 的 dist_checkpointing**：用 `ShardedTensor` 记全局坐标，底层写入走 DCP（[第七章](#七megatron-的-dist_checkpointing)）。
+- **DeepSpeed 与 torchtitan**：DeepSpeed 每 rank 一份 `torch.save`、换配置要离线转换；torchtitan 直接包 DCP（[第八章](#八deepspeed-与-torchtitan)）。
+- **多级存储与存多久一次**：本地 NVMe 加邻居复制缩短恢复，Young 公式由停顿时间和故障间隔算出最优间隔（[第九章](#九多级存储与存多久一次)）。
+
 ### 1. 一次 checkpoint 的主线：从 state_dict 到 load
 
 保存与加载各是一条流水线，两条线在磁盘上的目录里汇合：
@@ -459,7 +508,7 @@ rank 2 发两个读请求，从 `__0_0.distcp` 读 408 行、从 `__1_0.distcp` 
 %% 图：重分片的三个条件：FQN 在 .metadata 里、全局形状一致、磁盘块带全局坐标，哪一步不满足就落到哪种额外工作
 flowchart TB
     S["加载：state_dict 里的一个本地张量"] --> Q1{"FQN 在 .metadata 里？"}
-    Q1 -- "否" --> K["<b>key 不一致</b><br/>PP 虚拟 stage 的 model0 / model1 前缀<br/>→ planner 展平 key（MCoreSavePlanner / ModelWrapper）<br/>或 allow_partial_load / strictness 放行"]
+    Q1 -- "否" --> K["<b>key 不一致</b><br/>• PP 虚拟 stage 的 model0 / model1 前缀<br/>• → planner 展平 key（MCoreSavePlanner / ModelWrapper），或 allow_partial_load / strictness 放行"]
     Q1 -- "是" --> Q2{"全局形状一致？"}
     Q2 -- "否" --> M["<b>Size mismatch</b><br/>• 张量定义随并行度变（grouped GEMM 的 #91;E_local, …#93; 随 EP 度变）<br/>• → ShardedTensorFactory 保存时按专家拆开"]
     Q2 -- "是" --> Q3{"磁盘上的块带全局坐标？"}

@@ -20,6 +20,51 @@ VLM 由四个部件组成：分辨率策略 → 视觉编码器 → connector �
 
 ## 一、总览：三个设计选择、一张对照表
 
+本篇按三个设计选择逐个讲：第二章 connector，第三章注入方式，第四、五章分辨率策略（先固定分辨率与 tile，再原生动态分辨率）。第六章把一张图推广到视频与多图。三个选择都是「信息 vs token」的交换，第七章把它们放在同一组图上比 token 数与任务效果，第八章回指成本账，第九章动手。
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：本篇主线：connector、注入方式、分辨率策略三个设计选择，推广到视频与多图，再比信息与 token、算成本、动手
+flowchart TB
+    C2["<b>connector（第二章）</b><br/>• MLP projector<br/>• 空间压缩：2×2 merge、pixel shuffle、pooling<br/>• resampler：Q-Former 与 Perceiver"]
+    C3["<b>注入方式（第三章）</b><br/>• decoder 序列注入<br/>• cross-attention 注入<br/>• 为什么主流是序列注入"]
+    subgraph RES["分辨率策略（第四、五章）"]
+        direction TB
+        C4["<b>固定分辨率与 tile（第四章）</b><br/>• AnyRes 切 tile<br/>• 网格选择与 token 预算"]
+        C5["<b>原生动态分辨率（第五章）</b><br/>• Qwen2-VL 的做法<br/>• 原生分辨率解决了什么<br/>• 窗口 attention 与 NaFlex"]
+        C4 -->|"tile 有边界、失真与浪费"| C5
+    end
+    C6["<b>视频与多图（第六章）</b><br/>• 帧的采样与合并<br/>• M-RoPE 的三个轴<br/>• 多图与交错"]
+    C7["<b>信息 vs token 的交换（第七章）</b><br/>• 五张图在三种策略下的 token 数<br/>• 各类任务上的效果<br/>• 每 token 的信息密度"]
+    C8["<b>成本（第八章）</b><br/>• 三个设计选择各改了什么<br/>• 训练侧"]
+    C9["<b>动手（第九章）</b><br/>分辨率、token 与精度的三角"]
+    C2 -->|"映射好的图像 token 怎么进 LLM"| C3
+    C3 -->|"一张图该切成多少 token"| C4
+    C5 -->|"从一张图到多帧、多张图"| C6
+    C6 -->|"三个选择放在同一组图上比"| C7
+    C7 -->|"每种选择的算力与显存"| C8
+    C8 -->|"亲手量一遍"| C9
+    classDef con fill:#e3f2fd,stroke:#1565c0;
+    classDef res fill:#e8f5e9,stroke:#2e7d32;
+    classDef vid fill:#fff8e1,stroke:#f9a825;
+    classDef use fill:#f5f5f5,stroke:#616161;
+    class C2,C3 con;
+    class C4,C5 res;
+    class C6 vid;
+    class C7,C8,C9 use;
+```
+
+**说明**：
+
+- **connector**：MLP 逐 patch 映射、不压缩；空间压缩 4 倍仍保留空间结构；resampler 预算固定、丢空间结构，已退出主流（[第二章](#二connector从编码器空间到-llm-空间)）。
+- **注入方式**：图像 token 拼进序列，LLM 零改动；cross-attention 注入不占序列，但要改模型、引擎要特殊支持（[第三章](#三注入方式)）。
+- **固定分辨率与 tile**：切 tile 加缩略图，编码器不变，但有边界切断、宽高比失真与小图浪费（[第四章](#四固定分辨率与-tile)）。
+- **原生动态分辨率**：ViT 直接吃任意尺寸，token 数与像素数成比例，位置编码换成 2D RoPE（[第五章](#五原生动态分辨率)）。
+- **视频与多图**：帧采样与时间合并，M-RoPE 用三个轴编码时间与空间（[第六章](#六视频与多图)）。
+- **信息 vs token 的交换**：同一组图在三种策略下的 token 数，文档、图表、文字类任务对分辨率最敏感（[第七章](#七信息-vs-token-的交换)）。
+- **成本**：三个设计选择各改了成本账的哪一项，以及对训练显存与数据加载的影响（[第八章](#八成本)）。
+- **动手**：在分辨率、token 数与精度之间做一组对照（[第九章](#九动手建议)）。
+
 ### 1. 主流 VLM 的结构选择
 
 | 模型 | 分辨率 | 编码器 | connector | 压缩 | 注入 | 一张图的 token |
@@ -39,7 +84,7 @@ VLM 由四个部件组成：分辨率策略 → 视觉编码器 → connector �
 
 Table: 主流 VLM 的结构选择
 
-表 1 把 12 个主流 VLM 按四个部件排开，列的顺序就是一张图走过的顺序：先按分辨率策略缩放或切块，再进编码器，经 connector 映射，最后注入 LLM。编码器在上篇讲过，本篇讲每一行剩下的三列：connector、注入方式、分辨率策略。四个部件与两条注入路径的连接见图 1：
+表 1 把 12 个主流 VLM 按四个部件排开，列的顺序就是一张图走过的顺序：先按分辨率策略缩放或切块，再进编码器，经 connector 映射，最后注入 LLM。编码器在上篇讲过，本篇讲每一行剩下的三列：connector、注入方式、分辨率策略。四个部件与两条注入路径的连接见下图：
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 320}}}%%

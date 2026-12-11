@@ -30,6 +30,60 @@ updated: 2026-12-04
 
 ## 一、总览
 
+本篇按 Serving 平台的层次由下往上走。第二、三章是副本形态：一个副本是几个 Pod，多 Pod 的副本用 LeaderWorkerSet 表达；第四到六章是 Serving 控制面：用户声明什么、控制器生成什么，KServe 为主，Triton、Ray Serve 和 llm-d 是另几种组织方式；第七、八章是扩缩容：看什么指标、提前多久触发，并用数值推演回答核心问题；第九、十章是代价与实践。
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：本篇主线：副本形态 → Serving 控制面 → 扩缩容，最后是代价与实践
+flowchart TB
+    subgraph GF["副本形态（第二、三章）"]
+        direction TB
+        C2["<b>四种部署形态（第二章）</b><br/>• 单 Pod 单卡、单 Pod 多卡<br/>• 多 Pod 一副本、PD 分离<br/>• 就绪的定义"]
+        C3["<b>LeaderWorkerSet（第三章）</b><br/>• group、leader、worker 模型<br/>• TP=8 × PP=2 的完整示例、DisaggregatedSet"]
+        C2 -->|"多 Pod 一副本要一个对象来表达"| C3
+    end
+    subgraph GC["Serving 控制面（第四至六章）"]
+        direction TB
+        C4["<b>KServe（第四章）</b><br/>• InferenceService 与 LLMInferenceService<br/>• 控制器生成什么、权重加载路径"]
+        C5["<b>Triton 与 Ray Serve（第五章）</b><br/>• model repository 与 ensemble<br/>• 用代码描述拓扑、RayService"]
+        C6["<b>llm-d（第六章）</b><br/>• Router、InferencePool、Model Server<br/>• well-lit paths、与 KServe 的关系"]
+        C4 -->|"另两种组织方式"| C5
+        C5 -->|"KServe 嵌入的那套 LLM 栈"| C6
+    end
+    subgraph GS["扩缩容（第七、八章）"]
+        direction TB
+        C7["<b>扩缩容（第七章）</b><br/>• 为什么 CPU 利用率没有意义<br/>• HPA 与 KEDA、缩零、扩容时间的分解"]
+        C8["<b>核心问题的数值推演（第八章）</b><br/>• 从提前量倒推阈值<br/>• 预测触发 + 指标兜底 + 缩容慢"]
+        C7 -->|"把 8 分钟冷启动代进去"| C8
+    end
+    C9["<b>代价与边界（第九章）</b><br/>四栏表、什么时候不该用"]
+    C10["<b>实践（第十章）</b><br/>mini-platform/serve/ 与 scale-bench.py"]
+    C3 -->|"副本由谁来声明和生成"| C4
+    C6 -->|"副本有了，几个才够"| C7
+    C8 -->|"每一层要付什么"| C9
+    C9 -->|"在 mini-platform 里跑一遍"| C10
+    classDef shape fill:#e3f2fd,stroke:#1565c0;
+    classDef ctl fill:#e8f5e9,stroke:#2e7d32;
+    classDef scale fill:#fff3e0,stroke:#ef6c00;
+    classDef wrap fill:#f5f5f5,stroke:#616161;
+    class C2,C3 shape;
+    class C4,C5,C6 ctl;
+    class C7,C8 scale;
+    class C9,C10 wrap;
+```
+
+**说明**：
+
+- **副本形态 ① 四种部署形态**：一个副本可能是一个 Pod 的一部分卡，也可能是两台机器上的一组 Pod；各用什么 K8s 对象，什么时候算就绪（[第二章](#二推理服务的四种部署形态)）。
+- **副本形态 ② LeaderWorkerSet**：把「N 个 Pod 是一个副本」写成对象，按组重启、滚动和扩缩；PD 分离用 DisaggregatedSet（[第三章](#三leaderworkerset多-pod-一副本)）。
+- **控制面 ① KServe**：用户写一个 `LLMInferenceService`，控制器展开成 LWS 或 Deployment、HTTPRoute、InferencePool，再由 storage-initializer 加载权重（[第四章](#四kserveinferenceservice-与-llminferenceservice)）。
+- **控制面 ② Triton 与 Ray Serve**：Triton 用 model repository 在一个进程里服务多个模型，Ray Serve 用 Python 代码描述服务拓扑（[第五章](#五triton-与-ray-serve另两种组织方式)）。
+- **控制面 ③ llm-d**：Router、InferencePool、Model Server 三个概念和它的配方，KServe 的 `LLMInferenceService` 嵌入的就是这套（[第六章](#六llm-d-v090)）。
+- **扩缩容 ① 指标与机制**：引擎的负载在队列和 KV cache 里，HPA 自定义指标与 KEDA 怎样接，缩零、PD 独立扩缩和扩容时间的分解（[第七章](#七扩缩容)）。
+- **扩缩容 ② 数值推演**：2 副本扩到 6 副本、每个副本 8 分钟就绪，指标、阈值和提前量怎样定，领先阈值的代价是什么（[第八章](#八核心问题的数值推演)）。
+- **代价与边界**：四栏表与什么时候不该用这些组件（[第九章](#九代价与边界)）。
+- **实践**：`mini-platform/serve/` 的四个文件与 `scale-bench.py`（[第十章](#十实践mini-platformserve)）。
+
 ### 1. 引擎的需求
 
 推理引擎对 Serving 层提出的要求，可以从一个 vLLM 进程的生命周期读出来：

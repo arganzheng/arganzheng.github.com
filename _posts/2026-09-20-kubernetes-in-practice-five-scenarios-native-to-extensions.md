@@ -22,6 +22,45 @@ comments_path: /kubernetes-troubleshooting-where-a-pod-stops.html
 
 本文按场景组织，每个场景是平台上一件具体要做的事，最后一节换成扩展组件。第二章先讲出错时去哪里找信息，后面每个场景的「出错时」一节都会用到它；场景之间按依赖排序：训练和推理先跑通，再把 GPU 节点隔出来、接上共享存储，最后是多团队共用时的配额、优先级和权限。
 
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：本篇主线：先讲出错时去哪找信息，再按依赖顺序配五个场景，最后汇成排查清单并指向讲 AI 作业特有问题的文章
+flowchart TB
+    C2["<b>排障的基本功（第二章）</b><br/>• 四个来源：status、事件、日志、组件日志<br/>• 从 STATUS 判断 Pod 停在哪一站"]
+    subgraph GS["五个场景（第三至七章）"]
+        direction TB
+        C3["<b>两机 16 卡的训练作业（第三章）</b><br/>• Indexed Job + headless Service<br/>• 换成 TrainJob"]
+        C4["<b>上线一个推理服务（第四章）</b><br/>• Deployment、三种 probe、Service<br/>• 换成 KServe"]
+        C5["<b>把 GPU 节点隔出来（第五章）</b><br/>• 标签、污点与容忍<br/>• 换成 GPU Operator"]
+        C6["<b>接上共享存储（第六章）</b><br/>• StorageClass 与 PVC<br/>• 换成 CSI 驱动"]
+        C7["<b>多团队共用一批 GPU（第七章）</b><br/>• ResourceQuota、PriorityClass、RBAC<br/>• 换成 Kueue"]
+        C3 -->|"训练跑通，再上线推理"| C4
+        C4 -->|"两类负载都要 GPU 节点"| C5
+        C5 -->|"训练要写 checkpoint"| C6
+        C6 -->|"几个团队共用这批资源"| C7
+    end
+    C8["<b>回顾：排查清单（第八章）</b><br/>从现象到停在哪一站、第一条命令"]
+    C9["<b>AI 作业特有的问题（第九章）</b><br/>Kubernetes 认为一切正常时去哪一篇"]
+    C2 -->|"每个场景的「出错时」都用它"| C3
+    C7 -->|"五个场景的出错方式汇总"| C8
+    C8 -->|"事件里看不到原因的问题"| C9
+    classDef base fill:#f5f5f5,stroke:#616161;
+    classDef scene fill:#e3f2fd,stroke:#1565c0;
+    class C2,C8,C9 base;
+    class C3,C4,C5,C6,C7 scene;
+```
+
+**说明**：
+
+- **排障的基本功**：信息存在 Pod 的 status、事件、容器日志和组件日志四处，`STATUS` 指出 Pod 停在五个组件中的哪一站（[第二章](#二排障的基本功信息在哪pod-停在哪一站)）。
+- **场景一 训练作业**：Indexed Job + headless Service 跑 `torchrun`，失败策略、`/dev/shm` 和节点失联的处理；换成 `TrainJob` 后平台把这些写进 runtime（[第三章](#三场景一跑一个两机-16-卡的训练作业)）。
+- **场景二 推理服务**：Deployment 加三种 probe 和 Service，滚动更新用 `maxSurge: 0`；换成 KServe 的 `InferenceService`（[第四章](#四场景二上线一个推理服务)）。
+- **场景三 GPU 节点**：污点隔开普通负载，节点代理和作业带容忍；换成 GPU Operator 在新节点上自动装齐组件（[第五章](#五场景三把-gpu-节点隔出来)）。
+- **场景四 共享存储**：`ReadWriteMany` 的 PVC 写 checkpoint，本地盘设 `ephemeral-storage` 上限；换成 CSI 驱动按需建卷（[第六章](#六场景四接上共享存储写-checkpoint)）。
+- **场景五 多团队**：ResourceQuota 限总量、PriorityClass 决定谁让路、ServiceAccount + Role 给最小权限；换成 Kueue 让作业排队、借用空闲配额（[第七章](#七场景五多团队共用一批-gpu)）。
+- **排查清单**：把五个场景的出错现象按「停在哪一站、第一条命令」汇成一张表（[第八章](#八回顾排查清单)）。
+- **AI 作业特有的问题**：掉卡、版本不匹配、NCCL 走错网卡、训练 hang 这类问题 Kubernetes 的事件里看不到，列出各去哪一篇（[第九章](#九ai-作业特有的问题去哪一篇)）。
+
 | 章 | 场景 | 只用自带的对象与字段 | 换成扩展组件 | 出错时最常见的现象 |
 |---|---|---|---|---|
 | 二 | 排障的基本功 | Pod 的 status、事件、日志<br/>`STATUS` 与五个组件的对应 | — | — |

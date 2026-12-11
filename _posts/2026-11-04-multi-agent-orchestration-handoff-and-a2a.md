@@ -17,6 +17,45 @@ catalog: true
 
 ## 一、总览
 
+本篇按**先问要不要、再讲怎么组织、最后算代价**来组织。下面「三个理由」一节是门槛，三个理由都不成立就不用多 agent；第二至四章是三种模式，每种配一个代表实现：orchestrator-workers 并行分解，handoff 串行移交，层级把 orchestrator 递归下去，agent teams 是对等互通的实验形态；第五章跨出一个组织，看 agent 到 agent 的协议 A2A；第六章算成本、讲失败传播、调试与评测；第七章是落地做法。
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：本篇主线：三种多 agent 模式由简到繁，再跨出组织看 A2A，然后算成本与调试代价，最后落到做法
+flowchart TB
+    subgraph PAT["三种模式（第二至四章）"]
+        direction TB
+        C2["<b>orchestrator-workers（第二章）</b><br/>• 主 agent 分解、并行派发、综合<br/>• 代表：Anthropic 的多 agent 研究系统"]
+        C3["<b>handoff（第三章）</b><br/>• 控制权串行移交，同一时刻一个 agent<br/>• 代表：OpenAI Agents SDK"]
+        C4["<b>层级与 agent teams（第四章）</b><br/>• 层级：worker 再往下派，限深度<br/>• agent teams：对等互通、共享任务列表<br/>• 什么情形用哪种"]
+        C2 -->|"并行分解之外，还有串行的专业化"| C3
+        C3 -->|"一层放不下、子任务之间有依赖"| C4
+    end
+    C5["<b>A2A（第五章）</b><br/>• agent card 与任务生命周期<br/>• MCP 管工具，A2A 管 agent"]
+    C6["<b>成本与调试（第六章）</b><br/>• 约 15 倍 token 从哪来<br/>• 失败是组合的，trace 是树<br/>• 角色、协调、端到端三层评测"]
+    C7["<b>实践建议（第七章）</b><br/>• 先写下哪个理由成立<br/>• 从 orchestrator-workers 起步"]
+    C4 -->|"跨出一个组织，agent 之间怎么委派"| C5
+    C5 -->|"不论哪种组织方式，代价都要算"| C6
+    C6 -->|"落到做法"| C7
+    classDef pat fill:#e3f2fd,stroke:#1565c0;
+    classDef proto fill:#e8f5e9,stroke:#2e7d32;
+    classDef cost fill:#fdecea,stroke:#c62828;
+    classDef prac fill:#fff3e0,stroke:#ef6c00;
+    class C2,C3,C4 pat;
+    class C5 proto;
+    class C6 cost;
+    class C7 prac;
+```
+
+**说明**：
+
+- **orchestrator-workers**：主 agent 分解任务、并行派给 worker、再综合，worker 之间不互通；最常用也最可控（[第二章](#二orchestrator-workers)）。
+- **handoff**：控制权在 agent 之间串行移交，每个阶段的 agent 更聚焦；上下文传全部还是传摘要要按场景设计（[第三章](#三handoff)）。
+- **层级与 agent teams**：层级是递归的 orchestrator，深度要有上限；agent teams 让队友直接通信，用于子任务有依赖的情形；本章末尾的表给出每种情形该用哪种（[第四章](#四层级与-agent-teams)）。
+- **A2A**：跨厂商的 agent 到 agent 协议，与 MCP 分工互补；组织内部用 harness 自己的子 agent 机制就够（[第五章](#五a2a)）。
+- **成本与调试**：多 agent 约 15 倍于聊天的 token，失败会在 agent 之间组合放大；trace 要能追成树，评测分三层（[第六章](#六成本与调试)）。
+- **实践建议**：先写下三个理由中的哪一个成立，从 orchestrator-workers 起步，每个 agent 独立预算与卫士（[第七章](#七实践建议)）。
+
 ### 1. 三个理由
 
 | 理由 | 单 agent 的问题 | 多 agent 的解 | 替代方案（先试） |
@@ -68,6 +107,8 @@ flowchart TB
 | [五、A2A](#五a2a) | 是什么、与 MCP 的分工、现状 |
 | [六、成本与调试](#六成本与调试) | 15 倍从哪来、失败传播、调试、评测 |
 | [七、实践建议](#七实践建议) | 8 条做法：先写下三个理由中的哪一个成立、从 orchestrator-workers 起步、handoff 只用于阶段性专业化等 |
+| [八、本文小结](#八本文小结) | 要点回顾 |
+| [九、自测](#九自测) | 5 道题 |
 
 Table: 本文的章节安排
 

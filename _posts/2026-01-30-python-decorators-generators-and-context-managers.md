@@ -33,6 +33,33 @@ Table: 三种写法各自依赖的机制
 
 最后一章用贯穿前六篇的 `runner.py`（全文贴在[第五章](#五一个推理组件的完整运行时追踪)）把导入、创建、调用、流式、异常五个阶段完整追踪一遍。
 
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：本篇主线：三种写法按依赖顺序讲，最后在 runner.py 里合起来追踪一遍
+flowchart TB
+    subgraph THREE["三种写法（第二到四章）"]
+        direction TB
+        C2["<b>装饰器（第二章）</b><br/>• 闭包包一层，名称重新绑定到 wrapper<br/>• wraps、参数化、类装饰器与注册表<br/>• 与描述符的叠放顺序"]
+        C3["<b>生成器（第三章）</b><br/>• yield 挂起帧而不是销毁<br/>• 惰性的价值与成本、yield from<br/>• 关闭与清理：GeneratorExit、finally"]
+        C4["<b>上下文管理器（第四章）</b><br/>• with 的展开：__enter__、__exit__<br/>• contextlib.contextmanager<br/>• AI-Infra 中的用法、异步版本"]
+        C2 -->|"装饰器改写调用路径，生成器改写执行过程"| C3
+        C3 -->|"contextmanager 用生成器写 with"| C4
+    end
+    C5["<b>完整运行时追踪（第五章）</b><br/>• runner.py 的导入、创建、调用、流式、异常五个阶段<br/>• 从追踪归纳工程建议"]
+    C4 -->|"三种写法在一个组件里合起来"| C5
+    classDef three fill:#e3f2fd,stroke:#1565c0;
+    classDef trace fill:#fff3e0,stroke:#ef6c00;
+    class C2,C3,C4 three;
+    class C5 trace;
+```
+
+**说明**：
+
+- **装饰器**：`@deco` 在定义时执行，把名称重新绑定到闭包包出的 `wrapper`；装饰方法时还要看它与描述符谁在外层（[第二章](#二装饰器用闭包和描述符改写调用路径)）。
+- **生成器**：调用含 `yield` 的函数只造出生成器，帧在 `yield` 处挂起，`next()` 才恢复；关闭时 `GeneratorExit` 让 `finally` 有机会跑（[第三章](#三生成器与惰性执行)）。
+- **上下文管理器**：`with` 展开成 `__enter__` / `__exit__`，把资源的获取与释放交给协议；`contextmanager` 用一个生成器写出同样的协议（[第四章](#四上下文管理器把资源生命周期交给协议)）。
+- **完整运行时追踪**：用 `runner.py` 把前六篇的机制按五个阶段串起来，最后归纳成工程建议（[第五章](#五一个推理组件的完整运行时追踪)）。
+
 | 章 | 主题 | 内容 |
 |---|---|---|
 | 二 | 装饰器：用闭包和描述符改写调用路径 | 基本机制、`wraps`、参数化、类装饰器与注册、与描述符的叠放顺序、异步 |

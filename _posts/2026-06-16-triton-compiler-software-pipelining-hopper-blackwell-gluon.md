@@ -24,6 +24,39 @@ updated: 2026-12-11
 
 本文按**异步程度递增**组织：先讲通用的软件流水算法（第二章），然后看它在 Ampere 上产出的 IR（第三章）；再看 Hopper 的三样新硬件怎样改变 IR（第四章），Blackwell 的两样（第五章）；然后是 warp specialization（第六章）；最后 Gluon（第七章）。
 
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：本篇主线：先讲通用的软件流水算法，再看同一个 kernel 在三代硬件上的产物，然后是 warp specialization，最后是跳过全部自动 pass 的 Gluon
+flowchart TB
+    C2["<b>软件流水的分解（第二章）</b><br/>• AssignLatencies、ScheduleLoops<br/>• LowerLoops、PipelineExpander<br/>• Prefetch"]
+    subgraph GH["同一个 kernel 编到三代硬件（第三到五章）"]
+        direction TB
+        C3["<b>Ampere 上的产物（第三章）</b><br/>• num_stages = 3：2 个缓冲<br/>• prologue 2 次 load，async_wait 等最老的一批"]
+        C4["<b>Hopper：TMA、wgmma、mbarrier（第四章）</b><br/>• wgmma 的操作数在 shared memory，指令异步<br/>• 3 个缓冲，TMA 换成 tensor descriptor"]
+        C5["<b>Blackwell：tcgen05 与 Tensor Memory（第五章）</b><br/>• 单线程发起的 MMA<br/>• 累加器不再占寄存器"]
+        C3 -->|"硬件接过异步拷贝与 MMA"| C4
+        C4 -->|"再接过累加器"| C5
+    end
+    C6["<b>warp specialization（第六章）</b><br/>• 不同的 warp 做不同的事<br/>• 生产者 / 消费者用 mbarrier 握手"]
+    C7["<b>Gluon（第七章）</b><br/>• layout、shared memory、同步全部显式<br/>• 跳过本篇和前两篇的自动 pass"]
+    C2 -->|"算法在 Ampere 上的真实 IR"| C3
+    C5 -->|"时间上重叠之后，空间上分开"| C6
+    C6 -->|"自动决定不够好时的出路"| C7
+    classDef gh fill:#e3f2fd,stroke:#1565c0;
+    classDef other fill:#fff3e0,stroke:#ef6c00;
+    class C3,C4,C5 gh;
+    class C2,C6,C7 other;
+```
+
+**说明**：
+
+- **软件流水的分解**：把一个 `scf.for` 变成带 prologue、多缓冲、异步拷贝、显式等待的循环，拆成四个 pass 各做一个决定（[第二章](#二软件流水的分解)）。
+- **Ampere 上的产物**：`num_stages = 3` 的真实 TTGIR；核心问题第一问的答案在这里（[第三章](#三ampere-上的产物)）。
+- **Hopper**：`wgmma` 与 MMA 的下一轮重叠，所以多一个缓冲；TMA 完成时到达 mbarrier；核心问题第二问的答案在这里（[第四章](#四hoppertmawgmmambarrier)）。
+- **Blackwell**：累加器搬进 Tensor Memory，`tcgen05.mma` 由单线程发起（[第五章](#五blackwelltcgen05-与-tensor-memory)）。
+- **warp specialization**：一组 warp 只发 TMA，一组只发 MMA，一组做 epilogue；核心问题第三问的答案在这里（[第六章](#六warp-specialization)）。
+- **Gluon**：与 Triton 共用前端、编译器与运行时，把编译器的边界放在 TTGIR 这一层（[第七章](#七gluon)）。
+
 | 章 | 主题 | 内容 |
 |---|---|---|
 | 二 | 软件流水的分解 | `AssignLatencies` → `ScheduleLoops` → `LowerLoops` → `PipelineExpander`<br/>每步的输入输出<br/>`Prefetch` |

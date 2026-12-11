@@ -18,6 +18,81 @@ AI-Infra 的 Python 代码——异步调度、动态 batch、多后端切换、
 
 ## 一、总览
 
+全文按测试、定位、运行时诊断三组工具的顺序展开：先用 pytest、fixture、Mock、pytest-asyncio 和 monkeypatch 把测试写对（第二到第六章），再用 pdb、logging、traceback 和 inspect 定位逻辑问题（第七到第十章），然后用 tracemalloc、faulthandler、cProfile 诊断运行时的内存、卡死与热点（第十一到第十三章），最后用 pytest-cov 检查修复后的回归测试覆盖到了哪些分支，并把所有工具收敛成一张按症状选工具的决策树（第十四、十五章）。第十六章是 Java 工具的跨主题速查。
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：本篇主线：先把测试写对，测试失败或线上出症状时定位逻辑问题，需要运行时证据时做诊断，最后检查覆盖并收成按症状选工具的决策树
+flowchart TB
+    subgraph T["测试：把测试写对（第二到六章）"]
+        direction TB
+        C2["<b>用 pytest 编写单元测试（第二章）</b><br/>• 基本测试结构<br/>• 测试边界输入<br/>• 自定义 marker 分类测试"]
+        C3["<b>使用 fixture 管理测试对象（第三章）</b><br/>• fixture 的 scope 和 yield<br/>• conftest.py 共享 fixture"]
+        C4["<b>用 Mock 隔离模型后端和外部服务（第四章）</b><br/>• Mock 与 AsyncMock 的区别<br/>• patch 替换模块中的对象"]
+        C5["<b>异步代码测试（第五章）</b><br/>• 测试超时<br/>• 测试取消<br/>• 检测未等待的协程"]
+        C6["<b>使用 monkeypatch 修改运行环境（第六章）</b><br/>• 临时替换环境变量与模块属性<br/>• 测试结束自动还原"]
+        C2 -->|"测试要用的对象怎么建、怎么清理"| C3
+        C3 -->|"模型后端和外部服务不能真调"| C4
+        C4 -->|"被替换的是协程，还要测超时与取消"| C5
+        C5 -->|"除了依赖对象，还有环境变量和模块属性"| C6
+    end
+    subgraph D["定位：找到出错的那一行（第七到十章）"]
+        direction TB
+        C7["<b>使用 pdb 定位 Python 逻辑问题（第七章）</b><br/>• 在失败现场检查变量与执行路径"]
+        C8["<b>日志：从调试打印到生产配置（第八章）</b><br/>• logging 的四个组件<br/>• logger 树与 propagate<br/>• 结构化日志与请求上下文"]
+        C9["<b>检查异常链和调用栈（第九章）</b><br/>• traceback<br/>• __cause__ 与 __context__"]
+        C10["<b>使用 inspect 排查动态调用问题（第十章）</b><br/>• 确认插件、装饰器背后的真实对象"]
+        C7 -->|"现场停不下来，就留下执行路径"| C8
+        C8 -->|"报错时看完整的因果链"| C9
+        C9 -->|"栈里是 wrapper，找真实对象"| C10
+    end
+    subgraph R["运行时诊断：要运行时证据（第十一到十三章）"]
+        direction TB
+        C11["<b>使用 tracemalloc 定位 Python 内存增长（第十一章）</b><br/>• 请求前后快照对比，找到分配行"]
+        C12["<b>使用 faulthandler 排查卡死（第十二章）</b><br/>• 不崩溃、无日志时转储线程栈"]
+        C13["<b>使用 cProfile 判断 Python 热点（第十三章）</b><br/>• 定位 Python 层的耗时函数"]
+        C11 -->|"不涨内存，却卡住了"| C12
+        C12 -->|"没卡住，只是慢"| C13
+    end
+    subgraph F["收束（第十四、十五章）"]
+        direction TB
+        C14["<b>用 pytest-cov 检查测试覆盖范围（第十四章）</b><br/>• 分支覆盖与 term-missing"]
+        C15["<b>调试决策树（第十五章）</b><br/>• 按症状选工具的速查表"]
+        C14 -->|"所有工具收成一张表"| C15
+    end
+    C16["<b>附：Java 与 Python 测试调试工具对照（第十六章）</b><br/>• JUnit、Mockito、jstack 等的对应工具"]
+    C6 -->|"测试失败，或线上报告症状"| C7
+    C10 -->|"原因不在逻辑里，要运行时证据"| C11
+    C13 -->|"修复后补回归测试，检查覆盖"| C14
+    C15 --> C16
+    classDef test fill:#e3f2fd,stroke:#1565c0,color:#222
+    classDef dbg fill:#e8f5e9,stroke:#2e7d32,color:#222
+    classDef rt fill:#fdecea,stroke:#c62828,color:#222
+    classDef fin fill:#fff3e0,stroke:#ef6c00,color:#222
+    class C2,C3,C4,C5,C6 test
+    class C7,C8,C9,C10 dbg
+    class C11,C12,C13 rt
+    class C14,C15,C16 fin
+```
+
+**说明**：
+
+- **pytest 单元测试**：参数化、异常与边界输入的写法，用 marker 把慢测试、GPU 测试分开（[第二章](#二用-pytest-编写单元测试)）。
+- **fixture**：用 scope 控制对象建几次，用 yield 做清理，`conftest.py` 让多个测试文件共享（[第三章](#三使用-fixture-管理测试对象)）。
+- **Mock**：替换模型后端和外部服务；`async def` 要用 `AsyncMock`，`patch` 要替换被测代码查找的那个名字（[第四章](#四用-mock-隔离模型后端和外部服务)）。
+- **异步代码测试**：断言超时和取消的行为，把未等待的协程变成测试失败（[第五章](#五异步代码测试)）。
+- **monkeypatch**：临时改环境变量和模块属性，测试结束自动还原；替换的名字要是被测代码查找的那一个（[第六章](#六使用-monkeypatch-修改运行环境)）。
+- **pdb**：在失败现场停下来看变量和执行路径（[第七章](#七使用-pdb-定位-python-逻辑问题)）。
+- **日志**：从调试打印走到生产配置：四个组件、logger 树、库与应用的分工、结构化日志和请求上下文（[第八章](#八日志从调试打印到生产配置)）。
+- **异常链和调用栈**：`raise … from` 保留因果，traceback 读出 `__cause__` 与 `__context__`（[第九章](#九检查异常链和调用栈)）。
+- **inspect**：插件、装饰器和动态调用出问题时，确认实际被调用的对象和它的来源（[第十章](#十使用-inspect-排查动态调用问题)）。
+- **tracemalloc**：请求前后各拍一张快照，按分配行比较增长量（[第十一章](#十一使用-tracemalloc-定位-python-内存增长)）。
+- **faulthandler**：进程卡死、不崩溃也没有日志时，转储每个线程的 Python 栈（[第十二章](#十二使用-faulthandler-排查卡死)）。
+- **cProfile**：找出 Python 层耗时最多的函数（[第十三章](#十三使用-cprofile-判断-python-热点)）。
+- **pytest-cov**：看分支覆盖，用 term-missing 列出没有走到的行（[第十四章](#十四用-pytest-cov-检查测试覆盖范围)）。
+- **调试决策树**：按症状给出首选工具和命令（[第十五章](#十五调试决策树)）。
+- **附：Java 对照**：JUnit、Mockito、JaCoCo、jstack 等在 Python 里的对应工具（[第十六章](#十六附java-与-python-测试调试工具对照)）。
+
 ### 1. 本文覆盖的工具
 
 本文不展开完整的测试体系，也不讨论大规模监控平台，而是聚焦 Python 工程师每天会用到的工具：
@@ -42,8 +117,6 @@ flowchart TB
 ```
 
 测试由开发者在本地或 CI 触发；线上诊断由症状触发，不必先重跑测试。两条路径最终都回到回归测试。
-
-全文按这三组工具的顺序展开：先用 pytest、fixture、Mock、pytest-asyncio 和 monkeypatch 把测试写对（第二到第六章），再用 pdb、logging、traceback 和 inspect 定位逻辑问题（第七到第十章），然后用 tracemalloc、faulthandler、cProfile 诊断运行时的内存、卡死与热点（第十一到第十三章），最后用 pytest-cov 检查覆盖，并把所有工具收敛成一张按症状选工具的决策树。
 
 ### 2. 本文的章节安排
 

@@ -16,11 +16,41 @@ updated: 2026-09-20
 
 ## 一、总览
 
-### 1. 本文的组织方式
-
 前半（二到四章）回答"为什么快为什么慢"：先给 GPU 的两个上限与它们的比值（第二章），用它解释 decode 与 prefill 为什么一个受带宽限制、一个受算力限制（第三章），再把显存分成四块并给出 OOM 的归因顺序（第四章）。第五章把"慢"落到具体算子上——kernel、stream 与 profiler 表怎么读。后半（第六章）换一个问题：怎么让今天的实验三个月后还能复现。两半的共同点是都只到"读数字、算数字"为止，不写 kernel、不碰 CUDA。
 
-### 2. 两个数字一张表
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：本篇主线：前半用两个上限与显存四块回答为什么快为什么慢，第五章落到算子，后半转到实验能不能复现
+flowchart TB
+    subgraph GS["为什么快、为什么慢（第二至四章）"]
+        direction TB
+        C2["<b>两个上限（第二章）</b><br/>• 算力与带宽<br/>• 算术强度与 ridge point"]
+        C3["<b>decode 与 prefill（第三章）</b><br/>• decode 是 memory-bound<br/>• prefill 与训练是 compute-bound<br/>• 用它判断结构改动"]
+        C4["<b>显存的四块（第四章）</b><br/>• 四块的大小由什么决定<br/>• OOM 归因"]
+        C2 -->|"用比值判断推理的两个阶段"| C3
+        C3 -->|"除了时间，还有空间"| C4
+    end
+    C5["<b>kernel、stream 与 profiler（第五章）</b><br/>• 三个概念<br/>• 读一张 profiler 表"]
+    C6["<b>实验管理（第六章）</b><br/>• 最小记录的七项<br/>• 一次记录长什么样<br/>• 与方法论的关系"]
+    C4 -->|"把慢落到具体算子上"| C5
+    C5 -->|"换一个问题：三个月后能不能复现"| C6
+    classDef why fill:#e3f2fd,stroke:#1565c0;
+    classDef op fill:#e8f5e9,stroke:#2e7d32;
+    classDef rec fill:#fff3e0,stroke:#ef6c00;
+    class C2,C3,C4 why;
+    class C5 op;
+    class C6 rec;
+```
+
+**说明**：
+
+- **两个上限**：H100 的算力约 989 TFLOPS、带宽 3.35 TB/s，比值 ridge ≈ 295 FLOP/字节；算术强度低于它就受带宽限制（[第二章](#二两个上限)）。
+- **decode 与 prefill**：decode 每个权重只做 2 次运算，算术强度约 1，所以 batch 大才快；prefill 与训练受算力限制（[第三章](#三decode-与-prefill)）。
+- **显存的四块**：权重、梯度与优化器状态、激活、KV cache；训练与推理各是哪块大，OOM 先问落在哪一块（[第四章](#四显存的四块)）。
+- **kernel、stream 与 profiler**：kernel launch 有固定开销，小算子多了 GPU 会空转；profiler 表告诉你时间花在哪（[第五章](#五kernelstream-与-profiler)）。
+- **实验管理**：run id、commit、配置、数据版本、seed、环境、指标七项记齐，三个月后重跑一条命令就能复现（[第六章](#六实验管理)）。
+
+### 1. 两个数字一张表
 
 | | 数字 | 含义 |
 |---|---|---|
@@ -31,7 +61,7 @@ updated: 2026-09-20
 
 Table: H100 的两个数字：算力与带宽
 
-### 3. 本文的章节安排
+### 2. 本文的章节安排
 
 | 章 | 主题 | 内容 |
 |---|---|---|

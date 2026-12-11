@@ -18,6 +18,56 @@ updated: 2026-09-14
 
 ## 一、总览：采样、打分、更新
 
+本篇从目标函数出发，沿「怎样估计它的梯度」往下推：第二章写出期望奖励加 KL 惩罚的目标；第三到五章是三步估计法，策略梯度给出无偏但方差大的估计，PPO 用价值模型和 clip 压方差、控步长，GRPO 一族用组内均值代替价值模型；第六章算一步训练的 token、FLOPs 与时间；第七、八章把前面的方法收进三件套对照表、对照公开配方；第九章是 `GRPOTrainer` 的骨架。
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：本篇主线：目标函数 → 策略梯度 → PPO → GRPO 一族 → 成本与系统 → 对照表与公开配方 → 动手
+flowchart TB
+    C2["<b>目标函数（第二章）</b><br/>• 期望奖励减 KL 惩罚，β 的量级<br/>• 三种 KL 估计量，token 级与序列级"]
+    subgraph GG["怎样估计梯度（第三到五章）"]
+        direction TB
+        C3["<b>策略梯度（第三章）</b><br/>• 采样不可微：log-derivative 技巧<br/>• 方差，baseline 不改变期望<br/>• LLM 是只有终末奖励的 bandit"]
+        C4["<b>PPO（第四章）</b><br/>• 价值模型与 GAE<br/>• clip：信任域的廉价版<br/>• 四个模型的显存账"]
+        C5["<b>GRPO 一族（第五章）</b><br/>• 组内平均代替价值网络<br/>• RLOO、Dr. GRPO、DAPO、GSPO 各改哪一项"]
+        C3 -->|"要一个逐 token 的 baseline 和步长上限"| C4
+        C4 -->|"去掉第四个模型"| C5
+    end
+    C6["<b>成本与系统（第六章）</b><br/>• FLOPs 大头在训练，时间大头在生成<br/>• on-policy 与权重同步"]
+    subgraph GS["收束（第七、八章）"]
+        direction TB
+        C7["<b>三件套对照表（第七章）</b><br/>• 策略、奖励、参考、价值<br/>• SFT、RM 与各在线方法放一张表"]
+        C8["<b>公开配方（第八章）</b><br/>• InstructGPT、Llama 2、DeepSeekMath / R1<br/>• Tülu 3、DAPO、Qwen3、Kimi K2"]
+        C7 -->|"真实配方怎么选"| C8
+    end
+    C9["<b>动手（第九章）</b><br/>• GRPOTrainer 的骨架<br/>• 该看的曲线"]
+    C2 -->|"采样过程不可微，梯度怎么求"| C3
+    C5 -->|"一步训练花在哪"| C6
+    C6 -->|"把方法收进一张表"| C7
+    C8 -->|"自己跑一个"| C9
+    classDef obj fill:#f5f5f5,stroke:#616161;
+    classDef grad fill:#e3f2fd,stroke:#1565c0;
+    classDef sys fill:#fff3e0,stroke:#b45309;
+    classDef sum fill:#f3e5f5,stroke:#6a1b9a;
+    classDef land fill:#e8f5e9,stroke:#2e7d32;
+    class C2 obj;
+    class C3,C4,C5 grad;
+    class C6 sys;
+    class C7,C8 sum;
+    class C9 land;
+```
+
+**说明**：
+
+- **目标函数**：让期望奖励最大，同时用 KL 项把策略拴在参考模型附近；$$\beta$$ 的量级与 KL 的三种估计方式（[第二章](#二目标函数)）。
+- **策略梯度**：对采样过程用 log-derivative 技巧求梯度，得到 REINFORCE；方差大，减一个 baseline 不改变期望（[第三章](#三策略梯度)）。
+- **PPO**：价值模型逐 token 给 baseline，GAE 在偏差与方差间取舍，clip 限制每步离旧策略多远；代价是第四个模型（[第四章](#四ppo)）。
+- **GRPO 一族**：用同一 prompt 的 $$G$$ 条回答的组内均值代替价值模型；2025 年的几个变体各改目标函数里的一项（[第五章](#五grpo-一族)）。
+- **成本与系统**：一步生成多少 token、FLOPs 与时间各花在哪，训练循环里的推理引擎与权重同步（[第六章](#六成本与系统)）。
+- **三件套对照表**：SFT、RM 训练与各在线方法按策略、奖励、参考、价值、是否 on-policy 放在一张表里（[第七章](#七三件套对照表第一版)）。
+- **公开配方**：从 InstructGPT 到 Kimi K2，各家在线 RL 的算法、模型数与关键超参（[第八章](#八公开配方)）。
+- **动手**：`GRPOTrainer` 的骨架，以及训练时该看的几条曲线（[第九章](#九动手grpotrainer-的骨架与该看的曲线)）。
+
 ### 1. PPO 为什么要四个模型
 
 RLHF 的目标只有一行：

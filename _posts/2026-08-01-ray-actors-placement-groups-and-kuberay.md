@@ -15,6 +15,32 @@ updated: 2026-12-11
 
 先按调度对象划分集群平台、Ray 和计算框架的职责。再从编程模型追到运行时：谁提交调用、对象放在哪、KubeRay 怎样把集群建在 Kubernetes 上、Worker 放到哪台节点、出错后能恢复什么。
 
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：本篇主线：先定 Ray 管什么，再从编程模型一路追到运行时的架构、集群、调度与恢复
+flowchart TB
+    C2["<b>Ray 的定位与选型（第二章）</b><br/>• Kubernetes 放 Pod，Ray 在 Pod 里放调用<br/>• Ray Core、上层库与外部框架<br/>• 什么时候引入 Ray"]
+    C3["<b>编程模型（第三章）</b><br/>• Driver、Task、Actor 与 ObjectRef<br/>• ray.wait 按完成顺序处理<br/>• Worker 的运行环境"]
+    C4["<b>架构与对象（第四章）</b><br/>• Head 与 Worker 节点上的进程<br/>• 对象随回复返回或进对象存储<br/>• Owner 记账与回收"]
+    C5["<b>KubeRay（第五章）</b><br/>• RayCluster YAML 变成 Pod 与 Service<br/>• RayCluster、RayJob、RayService"]
+    C6["<b>资源调度（第六章）</b><br/>• Ray 与 Kubernetes 的两级调度<br/>• Placement Group 整组预留<br/>• vLLM、verl 的用法，副本到节点扩容"]
+    C7["<b>故障恢复（第七章）</b><br/>• Task 重试与 Actor 重建<br/>• 对象与集群元数据的恢复"]
+    C2 -- "要调度的是程序里的调用：用 Ray Core" --> C3
+    C3 -- "调用和结果落在哪些进程上" --> C4
+    C4 -- "节点就是 Pod：集群怎样建出来" --> C5
+    C5 -- "Pod 起来了，调用放到哪张卡" --> C6
+    C6 -- "放好的进程出错了，能恢复什么" --> C7
+```
+
+**说明**：
+
+- **定位与选型**：Kubernetes 管 Pod，Ray 在 Pod 申报的资源里放 Task 和 Actor；需要调度的是程序里的调用而不是整个作业时才引入 Ray（[第二章](#二ray-的定位与选型)）。
+- **编程模型**：Driver 提交调用，Task 借池里的 Worker 执行一次，Actor 把状态留在专属进程，ObjectRef 让结果不经 Driver 中转（[第三章](#三编程模型)）。
+- **架构与对象**：每台节点上的进程分工，对象的字节放在哪、Owner 怎样记账和回收（[第四章](#四架构与对象)）。
+- **KubeRay**：一份 RayCluster YAML 怎样被调和成 Head Pod、Worker Pod 和 Service，RayJob、RayService 在它之上再管什么（[第五章](#五kuberay在-kubernetes-上建-ray-集群)）。
+- **资源调度**：单个调用怎样选节点，placement group 怎样整组预留，它和 Volcano、Kueue 怎样分工；vLLM、verl 怎样用这些接口（[第六章](#六资源调度)）。
+- **故障恢复**：重试、重建 Actor、重建对象各恢复到哪一步，应用状态要自己从 checkpoint 恢复（[第七章](#七故障恢复)）。
+
 一个 Python 程序要在 CPU 上准备样本，让几份常驻 GPU 模型处理样本，再按结果决定下一批工作派给谁。容器平台能把进程启动起来，但不知道哪个函数依赖哪个结果，也不会替程序把下一次调用送到已经加载好模型的进程。Ray Core 解决的是这段运行时的问题：在多台机器上提交函数和方法调用，按资源与依赖分派，把结果交给后续计算。
 
 > **哪类程序值得引入 Ray，哪类直接用已有的训练或作业工具就够？[^q0] Ray 怎样执行函数、维护状态并传递结果？[^q1] 为什么逐个启动两个 Actor 与先预留两张卡再启动，不是同一件事？[^q2] 在 Kubernetes 上，多一个推理副本为什么有时需要多一个 Pod，甚至多一个节点？[^q3]**

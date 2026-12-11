@@ -20,6 +20,52 @@ updated: 2026-12-11
 
 ## 一、总览
 
+本篇先把视频的账算细：token 从哪来（第二章），attention 占比怎样翻转（第三章），显存为什么以 FlashAttention 为前提（第四章）；再讲怎样压 attention 这一项：模型为什么回到全 3D attention（第五章），稀疏 attention 的四条路（第六章），稀疏怎样落到 kernel 的 block 上（第七章）；第八章把 8-bit attention 与前几篇的手段叠成一张账，第九章是实现对照与实践建议。
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：本篇主线：先算视频的 token、FLOPs 与显存账，再从全 3D attention 讲到稀疏的四条路和 kernel，最后叠加与实现对照
+flowchart TB
+    subgraph GL["视频的账（第二到四章）"]
+        direction TB
+        C2["<b>视频的 token 账（第二章）</b><br/>• 3D VAE 把时间压 4 倍<br/>• 时空 patch，五个视频配置"]
+        C3["<b>attention 占比的翻转（第三章）</b><br/>• 交叉点在 N ≈ 6d<br/>• 分辨率与帧数的扫描"]
+        C4["<b>显存：FlashAttention 是前提（第四章）</b><br/>• 分数矩阵一层 425 GiB<br/>• 激活 14 GiB，3D VAE 解码 107 GiB"]
+        C2 -->|"N 到 7 万，N² 压过线性项"| C3
+        C3 -->|"N² 在显存上的形态"| C4
+    end
+    subgraph GS["压 attention 这一项（第五到七章）"]
+        direction TB
+        C5["<b>全 3D attention 与它的替代（第五章）</b><br/>• 时空分解为什么被放弃<br/>• 全 attention 的代价就是本文"]
+        C6["<b>稀疏 attention 的四条路（第六章）</b><br/>• 稠密 attention 里的三种结构<br/>• SVG、SVG2、Radial、STA / VSA"]
+        C7["<b>稀疏怎样落到 kernel（第七章）</b><br/>• 跳过整个 K / V 块才省时间<br/>• layout 置换让模式对齐 block"]
+        C5 -->|"保留全 attention 的结构，只算显著的部分"| C6
+        C6 -->|"稀疏模式要对齐 FlashAttention 的块"| C7
+    end
+    C8["<b>8-bit attention 与叠加表（第八章）</b><br/>• SageAttention 在视频上 1.5–1.8×<br/>• Wan 81 帧的叠加账"]
+    C9["<b>实现对照与实践（第九章）</b><br/>• 四个引擎里的 attention 后端<br/>• 实践建议"]
+    C4 -->|"降阶走不通，只能压系数"| C5
+    C7 -->|"与 8-bit、编译、缓存叠起来"| C8
+    C8 -->|"各引擎里怎么开"| C9
+    classDef gl fill:#e3f2fd,stroke:#1565c0;
+    classDef gs fill:#e8f5e9,stroke:#2e7d32;
+    classDef other fill:#fff3e0,stroke:#ef6c00;
+    class C2,C3,C4 gl;
+    class C5,C6,C7 gs;
+    class C8,C9 other;
+```
+
+**说明**：
+
+- **视频的 token 账**：Wan2.1 720p 81 帧经 3D VAE 与 patchify 变成 75,600 个 token（[第二章](#二视频的-token-账)）。
+- **attention 占比的翻转**：图像上 attention 占两成，视频上占七成以上；核心问题第一问与第三问的答案在这里（[第三章](#三attention-占比的翻转)）。
+- **显存**：分数矩阵不可物化，激活随 $$N$$ 线性，3D VAE 解码必须分块（[第四章](#四显存flashattention-是前提)）。
+- **全 3D attention 与它的替代**：时空分解的 FLOPs 少 21 倍，但时间一致性差，2024 年后的主流都回到了全 3D attention（[第五章](#五全-3d-attention-与它的替代)）。
+- **稀疏 attention 的四条路**：都在把稠密 attention 里已有的结构显式化，分训练无关与需微调两类（[第六章](#六稀疏-attention-的四条路)）。
+- **稀疏怎样落到 kernel**：任何「算出分数再置零」的做法在 $$N = 10^5$$ 上都不成立（[第七章](#七稀疏怎样落到-kernel)）。
+- **8-bit attention 与叠加表**：Amdahl 定律限定稀疏的端到端收益；核心问题第二问的答案在这里（[第八章](#八8-bit-attention-与叠加表)）。
+- **实现对照与实践**：稀疏后端在各引擎里多是服务级选项，各要一份模型相关的配置（[第九章](#九实现对照与实践)）。
+
 ### 1. 视频的账为什么由 $$N^2$$ 主导
 
 ```mermaid

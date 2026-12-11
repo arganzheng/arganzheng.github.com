@@ -18,6 +18,64 @@ updated: 2026-10-18
 
 ## 一、总览：从单步 bandit 到多步 MDP
 
+本篇从「单轮变多轮」这一处差别出发。第二章把多轮设定写成 MDP，指出与单轮的三处差别；第三、四章是开训之前要备好的两样东西：模型先靠 SFT 学会工具调用的格式，再有环境和轨迹数据；第五、六章是训练本身：奖励怎么给、GRPO 在轨迹上怎么写、哪些 token 要 mask；第七章是系统，环境的延迟与方差逼出异步 rollout；第八、九章对照公开配方与评测，第十章动手写一个最小的多轮 rollout。
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：本篇主线：问题设定 → 格式与环境 → 奖励与训练目标 → 系统与成本 → 配方与评测 → 动手
+flowchart TB
+    C2["<b>问题设定（第二章）</b><br/>• 多步 MDP：状态、动作、转移、奖励<br/>• 与单轮的三处差别：公式、mask、系统"]
+    subgraph GP["开训之前（第三、四章）"]
+        direction TB
+        C3["<b>工具调用的格式（第三章）</b><br/>• schema 与模板里的 tool 角色<br/>• 并行调用、交错思考，为什么先 SFT"]
+        C4["<b>环境与轨迹数据（第四章）</b><br/>• 环境的五类<br/>• 轨迹的三种来源，为什么难得"]
+        C3 -->|"会调工具了，在哪练"| C4
+    end
+    subgraph GT["训练（第五、六章）"]
+        direction TB
+        C5["<b>奖励（第五章）</b><br/>• 结果奖励的三种验证方式、部分分、惩罚项<br/>• rubric，多轮上的 hacking"]
+        C6["<b>训练目标（第六章）</b><br/>• 轨迹级 GRPO，mask 的三个来源<br/>• 信用分配，上下文增长的账"]
+        C5 -->|"一个分怎样分给几十轮动作"| C6
+    end
+    C7["<b>系统与成本（第七章）</b><br/>• agent loop<br/>• 为什么必须异步，环境账与 GPU 账"]
+    subgraph GS["配方与评测（第八、九章）"]
+        direction TB
+        C8["<b>公开配方（第八章）</b><br/>• SWE-RL、Search-R1、ReTool<br/>• Kimi K2、Qwen3、gpt-oss / o3"]
+        C9["<b>评测预告（第九章）</b><br/>• SWE-bench Verified、Terminal-Bench<br/>• τ-bench、BFCL、GAIA"]
+        C8 -->|"训完怎么测"| C9
+    end
+    C10["<b>动手（第十章）</b><br/>• 最小的多轮 rollout<br/>• 哪些 token 算 loss"]
+    C2 -->|"模型要先会发工具调用"| C3
+    C4 -->|"轨迹有了，怎么打分"| C5
+    C6 -->|"rollout 里多了几千个沙箱"| C7
+    C7 -->|"各家怎么配"| C8
+    C9 -->|"自己写一个"| C10
+    classDef set fill:#f5f5f5,stroke:#616161;
+    classDef prep fill:#e3f2fd,stroke:#1565c0;
+    classDef train fill:#fff3e0,stroke:#b45309;
+    classDef sys fill:#fdecea,stroke:#c62828;
+    classDef sum fill:#f3e5f5,stroke:#6a1b9a;
+    classDef land fill:#e8f5e9,stroke:#2e7d32;
+    class C2 set;
+    class C3,C4 prep;
+    class C5,C6 train;
+    class C7 sys;
+    class C8,C9 sum;
+    class C10 land;
+```
+
+**说明**：
+
+- **问题设定**：Agent RL 是真正的多步 MDP；策略的对数概率是 $$T$$ 段生成之和，优势仍是轨迹级的一个数（[第二章](#二问题设定)）。
+- **工具调用的格式**：schema 怎样进模板、并行调用与交错思考、格式错了怎么办；RL 之前要先靠 SFT 学会格式（[第三章](#三工具调用的格式)）。
+- **环境与轨迹数据**：代码沙箱、检索、模拟用户等五类环境，轨迹从人、强模型和合成流水线来，比对话数据难得得多（[第四章](#四环境与轨迹数据)）。
+- **奖励**：结果奖励怎么验证、部分分与惩罚项，以及多轮上新的 hacking 方式（[第五章](#五奖励)）。
+- **训练目标**：GRPO 写在整条轨迹上，环境输出与用户轮次 mask 掉；信用分配取轨迹级还是 turn 级，上下文越来越长的代价（[第六章](#六训练目标)）。
+- **系统与成本**：agent loop 的一条轨迹怎么走，环境的延迟与方差为什么逼出异步 rollout，一步的环境账与 GPU 账（[第七章](#七系统与成本)）。
+- **公开配方**：代码、搜索、工具使用几条路线的代表配方（[第八章](#八公开配方)）。
+- **评测预告**：与训练环境对应的 Agent benchmark 各测什么、方差多大（[第九章](#九评测预告)）。
+- **动手**：最小的多轮 rollout，以及 mask 怎样只留下模型生成的 token（[第十章](#十动手最小的多轮-rollout-与-mask)）。
+
 ### 1. 多轮工具调用的 RL 与单轮差在哪
 
 [《在线 RL》](/online-rl-ppo-grpo-and-the-rlhf-trio.html)把 LLM 的 RL 当作"只有最后一步有奖励的单步 bandit"：一个 prompt、一条回答、一个分。Agent RL 是一个真正的多步 MDP：

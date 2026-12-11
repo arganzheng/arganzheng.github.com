@@ -18,6 +18,46 @@ updated: 2026-12-11
 
 ## 一、总览
 
+本篇按修一个编译器错误的顺序组织：第二章先把工作台搭起来；第三到五章是核心问题的那条路——看每一级 IR、二分定位到出错的 pass、把它固定成 lit 测试；第六、七章从修错误转到改编译器：自己加 pass 与 pattern，以及读别人的改动。
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：本篇主线：搭好工作台，沿看 IR、定位、写 lit 测试修一个错误，再到改编译器与读别人的改动
+flowchart TB
+    C2["<b>搭工作台（第二章）</b><br/>• 在 macOS 上构建 Triton<br/>• 三层测试：lit、gtest、pytest"]
+    subgraph GB["修一个错误（第三到五章）"]
+        direction TB
+        C3["<b>看 IR（第三章）</b><br/>• MLIR_ENABLE_DUMP：每个 pass 一份<br/>• triton-opt 跑任意 pass 子集<br/>• LLVM、PTX、SASS 层的开关"]
+        C4["<b>定位一个错误（第四章）</b><br/>• 排除 LLVM / ptxas，解释器判定<br/>• 在 72 份 IR 上二分到 pass"]
+        C5["<b>写一个 lit 测试（第五章）</b><br/>• FileCheck 与 expected-remark<br/>• 最小化原则"]
+        C3 -->|"每级 IR 都拿得到，才能二分"| C4
+        C4 -->|"锁定 pass 后固定成测试"| C5
+    end
+    subgraph GC["改编译器（第六、七章）"]
+        direction TB
+        C6["<b>改编译器（第六章）</b><br/>• 加一个 pass 的七步<br/>• 加一条 pattern，改 layout 相关代码"]
+        C7["<b>读别人的改动（第七章）</b><br/>• Triton PR 倒着读<br/>• 跟上游 LLVM"]
+        C6 -->|"自己会改了，还要读懂别人的改动"| C7
+    end
+    C2 -->|"工具就位，先学会看 IR"| C3
+    C5 -->|"从修错误到加功能"| C6
+    classDef gb fill:#e3f2fd,stroke:#1565c0;
+    classDef gc fill:#e8f5e9,stroke:#2e7d32;
+    classDef other fill:#fff3e0,stroke:#ef6c00;
+    class C3,C4,C5 gb;
+    class C6,C7 gc;
+    class C2 other;
+```
+
+**说明**：
+
+- **搭工作台**：编译器部分在任何有 C++ 编译器的机器上都能构建，lit 测试不需要 GPU（[第二章](#二搭工作台)）。
+- **看 IR**：从 Python 抓每个 pass 后的 IR，或用 `triton-opt` 单独跑一段 pipeline（[第三章](#三看-ir)）。
+- **定位一个错误**：固定复现、排除 LLVM 与 `ptxas`、用解释器判定是编译器还是 kernel 的错，再二分；核心问题的答案在这里（[第四章](#四定位一个错误)）。
+- **写一个 lit 测试**：从出错 pass 的输入层级起删无关 op、缩 shape，写好后确认它先失败（[第五章](#五写一个-lit-测试)）。
+- **改编译器**：加 pass 的步骤就是[《MLIR（下）》](/mlir-passes-pattern-rewriting-and-dialect-conversion.html)里那条注册链反过来走（[第六章](#六改编译器)）。
+- **读别人的改动**：lit 的 diff 是行为变化的精确陈述，先读它（[第七章](#七读别人的改动)）。
+
 | 章 | 主题 | 内容 |
 |---|---|---|
 | 二 | 搭工作台 | 构建 Triton 编译器（含 macOS）<br/>三层测试各怎么跑<br/>`triton-opt` 在哪 |

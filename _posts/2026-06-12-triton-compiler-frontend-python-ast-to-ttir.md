@@ -22,6 +22,39 @@ updated: 2026-12-11
 
 本文按**一次 kernel 调用的时间线**组织：定义时 `@triton.jit` 做了什么（第二章）→ 调用时怎样从实参算出特化、查缓存、决定要不要编译（第三章）→ 编译时 `CodeGenerator` 怎样把 AST 翻译成 IR（第四章）→ 翻译出来的 TTIR 长什么样、`tt` 方言有哪些 op（第五章）→ TTIR 级的 pass 做了什么（第六章）。前两段是运行时的 Python，后三段是编译器；分界线是 `ASTSource` 这个对象——它把"这次调用要编译什么"打包成一个纯数据的描述，交给 `triton.compile`。
 
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：本篇主线：沿一次 kernel 调用的时间线，前两章是运行时的 Python，经 ASTSource 交给编译器，后三章是翻译、TTIR 与 TTIR 级 pass
+flowchart TB
+    subgraph GR["运行时的 Python（第二、三章）"]
+        direction TB
+        C2["<b>定义时：@triton.jit 做了什么（第二章）</b><br/>• JITFunction 保存源码，不执行<br/>• constexpr 标注决定参数的身份<br/>• 源码哈希与依赖"]
+        C3["<b>调用时：特化、缓存与 ASTSource（第三章）</b><br/>• binder 从实参算特化<br/>• 缓存命中直接 launch<br/>• ASTSource：编译器的全部输入"]
+        C2 -->|"kernel#91;grid#93;(...) 走到 run"| C3
+    end
+    subgraph GC["编译器（第四到六章）"]
+        direction TB
+        C4["<b>翻译：CodeGenerator（第四章）</b><br/>• ast.NodeVisitor，每个节点一次 builder 调用<br/>• + 怎么变成 tt.addptr<br/>• constexpr 的折叠与物化，for 到 scf.for"]
+        C5["<b>TTIR：tt 方言长什么样（第五章）</b><br/>• 类型与 op 一览<br/>• matmul kernel 的 TTIR 逐段读"]
+        C6["<b>make_ttir：TTIR 级的 pass（第六章）</b><br/>• 八个 pass 各做什么<br/>• Combine 的 DRR 模式与 C++ 模式"]
+        C4 -->|"翻译出来的 IR"| C5
+        C5 -->|"直译的 TTIR 要规整"| C6
+    end
+    C3 -->|"未命中：ASTSource 交给 triton.compile"| C4
+    classDef gr fill:#e3f2fd,stroke:#1565c0;
+    classDef gc fill:#e8f5e9,stroke:#2e7d32;
+    class C2,C3 gr;
+    class C4,C5,C6 gc;
+```
+
+**说明**：
+
+- **定义时**：`@triton.jit` 不执行函数，只保存源码文本、参数的 `constexpr` 标注和依赖哈希（[第二章](#二定义时tritonjit-做了什么)）。
+- **调用时**：binder 对每个实参算 `(type_str, spec_key)`，等于 1 的整数提升为 `constexpr`，16 的倍数挂上 `tt.divisibility`；核心问题第一问的答案在这里（[第三章](#三调用时特化缓存与-astsource)）。
+- **翻译**：运算符按操作数的 Triton 类型在编译期分派，指针加整数得到 `tt.addptr`；核心问题第二问的答案在这里（[第四章](#四翻译codegenerator-怎样把-ast-变成-ir)）。
+- **TTIR**：`tt` 方言只定义 MLIR 没有的 op，算术借 `arith` / `math`，控制流借 `scf`（[第五章](#五ttirtt-方言长什么样)）。
+- **make_ttir**：八个 pass 全是 pattern rewrite，把用户写法规范成后续 pass 认得的形状（[第六章](#六make_ttirttir-级的-pass)）。
+
 贯穿本文和后面六篇的例子是同一个 BF16 matmul kernel：
 
 ```python title="贯穿七篇的 BF16 matmul kernel"

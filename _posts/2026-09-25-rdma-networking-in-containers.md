@@ -23,6 +23,51 @@ comments_path: /rdma-networking-storage-and-checkpoint-io.html
 
 ## 一、总览
 
+本篇按 NCCL 走 RDMA 需要的东西，一样一样放进容器。第二章先讲 RDMA 的工作原理，每个机制对应一条容器要求；第三章说明默认的 CNI overlay 为什么不够；第四、五章把第二张网卡和 RDMA 设备文件分别交给 Pod；第六章讲两个 Operator 怎样把这些组件和内核模块装到节点上；第七章在容器里验证 NCCL 确实走了这条路；第八、九章是代价与实践。
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：本篇主线：从 RDMA 的机制推出容器要求，说明 overlay 为什么不够，再把网卡和设备交给 Pod、由 Operator 装到节点，最后验证 NCCL 走对了路
+flowchart TB
+    C2["<b>RDMA 的工作原理（第二章）</b><br/>• verbs 对象：PD、MR、QP、CQ 与门铃页<br/>• 每个机制对应一条容器要求"]
+    C3["<b>为什么 CNI overlay 不够（第三章）</b><br/>• 默认路径：veth + overlay<br/>• NCCL 要的路：/dev/infiniband + GDR"]
+    subgraph GP["交给 Pod 的两样（第四、五章）"]
+        direction TB
+        C4["<b>第二张网卡（第四章）</b><br/>• Multus 与 NetworkAttachmentDefinition<br/>• 四种接入方式"]
+        C5["<b>RDMA 设备（第五章）</b><br/>• shared device plugin、SR-IOV device plugin<br/>• netns 模式、IPC_LOCK 与 memlock"]
+        C4 -->|"有了带外握手的 IP，还要设备文件"| C5
+    end
+    C6["<b>两个 Operator 的配合（第六章）</b><br/>• NicClusterPolicy、driver.rdma<br/>• nvidia_peermem 与 DMA-BUF、部署顺序"]
+    C7["<b>容器内验证与排障（第七章）</b><br/>• nccl-tests、读 NCCL_DEBUG=INFO<br/>• 核心问题的三层排查表"]
+    C8["<b>代价与边界（第八章）</b><br/>每个机制挖的新洞"]
+    C9["<b>实践（第九章）</b><br/>mini-platform/net/ 的两步验证"]
+    C2 -->|"这些要求默认路径满足不了"| C3
+    C3 -->|"补上第二条路"| C4
+    C5 -->|"组件和内核模块由谁装"| C6
+    C6 -->|"NCCL 降级不报错，要自己验证"| C7
+    C7 -->|"每个机制要付什么"| C8
+    C8 -->|"在 mini-platform 里跑一遍"| C9
+    classDef why fill:#e3f2fd,stroke:#1565c0;
+    classDef pod fill:#e8f5e9,stroke:#2e7d32;
+    classDef node fill:#fff3e0,stroke:#ef6c00;
+    classDef wrap fill:#f5f5f5,stroke:#616161;
+    class C2,C3 why;
+    class C4,C5 pod;
+    class C6 node;
+    class C7,C8,C9 wrap;
+```
+
+**说明**：
+
+- **RDMA 的工作原理**：网卡直接读写对端内存，CPU 只碰 SQ、CQ 和门铃；设备文件、锁内存的权限、RDMA 网卡上的 IP 各对应其中一个环节（[第二章](#二rdma-的工作原理网卡直接读写对端内存)）。
+- **为什么 overlay 不够**：默认的 veth + overlay 只给一张网卡、不挂设备文件，NCCL 只能回落 Socket（[第三章](#三为什么-cni-overlay-不够)）。
+- **交给 Pod ① 第二张网卡**：Multus 按 `NetworkAttachmentDefinition` 给 Pod 加 `net1`，NCCL 用它的 IP 做带外握手；host-device、macvlan、IPoIB、SR-IOV 四种接法（[第四章](#四第二张网卡multus-与-networkattachmentdefinition)）。
+- **交给 Pod ② RDMA 设备**：RDMA device plugin 把 `/dev/infiniband/uverbs*` 挂进容器，shared 与 SR-IOV 两种插件对应 netns 的两种模式（[第五章](#五把-rdma-设备给容器)）。
+- **两个 Operator**：Network Operator 装网卡驱动、Multus 和 device plugin，GPU Operator 加载 `nvidia_peermem`，两者有先后顺序（[第六章](#六network-operator-与-gpu-operator-的配合)）。
+- **验证与排障**：在容器里跑 nccl-tests，从 `NCCL_DEBUG=INFO` 读出是否走了 IB、开了 GDR；核心问题的三层排查表在这里（[第七章](#七容器内验证与排障)）。
+- **代价与边界**：每个机制引入的新问题与不该用的场景（[第八章](#八代价与边界)）。
+- **实践**：`mini-platform/net/` 的 NAD、device plugin 配置、NicClusterPolicy 和 nccl-tests Job（[第九章](#九实践mini-platformnet)）。
+
 ### 1. 引擎的需求
 
 训练框架在网络这一层的需求，可以从 NCCL 的初始化路径倒推出来：

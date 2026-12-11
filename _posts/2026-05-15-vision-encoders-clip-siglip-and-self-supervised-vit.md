@@ -10,7 +10,7 @@ updated: 2026-10-18
 
 一个**视觉语言模型**（能看图回答问题的语言模型，如 GPT-4o、Qwen2.5-VL）的第一步是把一张图变成几百个向量。语言模型只认"一串向量"：一句话先被切成 token、每个 token 查表变成一个向量，再送进 Transformer；图片没有"词"，要先有一个部件把像素变成同样形状的一串向量，这个部件叫**视觉编码器**（vision encoder）。
 
-一个 VLM 由四个部件组成：分辨率策略（图怎么送进编码器）→ 视觉编码器 → connector（把编码器的输出映射到 LLM 的输入空间）→ 注入方式（图像 token 怎么进 LLM）。VLM 的结构分上下两篇讲，本篇是上篇，只讲视觉编码器；其余三个部件在下篇《[多模态（02）：VLM 的结构（下）：connector、注入方式与分辨率策略](/vlm-architecture-connectors-injection-and-dynamic-resolution.html)》，那里的图 1 把四个部件画在一起。
+一个 VLM 由四个部件组成：分辨率策略（图怎么送进编码器）→ 视觉编码器 → connector（把编码器的输出映射到 LLM 的输入空间）→ 注入方式（图像 token 怎么进 LLM）。VLM 的结构分上下两篇讲，本篇是上篇，只讲视觉编码器；其余三个部件在下篇《[多模态（02）：VLM 的结构（下）：connector、注入方式与分辨率策略](/vlm-architecture-connectors-injection-and-dynamic-resolution.html)》，那里总览中的部件图把四个部件画在一起。
 
 做这件事的几乎总是一个预训练好的 **ViT**（视觉版 Transformer——把图像切成小块、每块变成一个向量后送进 Transformer，第二章细讲）——LLaVA 用 CLIP ViT-L/14，Qwen2-VL 用自己训的 ViT（从 DFN 的 CLIP 初始化），InternVL 用 InternViT-6B，Gemma 3 与 PaliGemma 用 SigLIP-SO400M。这里的 **CLIP**（图文对比预训练——用「这张图配这段文字」做训练信号的模型，第三章细讲）与 **SigLIP**（把 CLIP 的 softmax 损失换成 sigmoid 的改进版，第四章细讲）是后文反复出现的两条线。
 

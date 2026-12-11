@@ -17,6 +17,41 @@ catalog: true
 
 ## 一、总览
 
+本篇沿 `compile()` 的产物走：第二章是把各阶段串起来的那个循环；第三到五章是这个循环留下的东西——缓存目录按什么 key 命中、`.json` 元数据里记了什么、怎样把某一级产物 dump 出来或换掉；第六章是产物被加载、启动的那一端；第七章把 AMD 后端并排放在旁边，看同一套组织换一个后端时哪里不同。
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：本篇主线：compile() 的循环产出各级产物，缓存、元数据、dump 与 override 是它留下的东西，再到加载与启动，最后与 AMD 后端对照
+flowchart TB
+    C2["<b>compile() 的骨架（第二章）</b><br/>• 后端声明的阶段表，逐级调用<br/>• metadata 字典跨阶段累积<br/>• 产物写入缓存组"]
+    subgraph GC["编译留下的东西（第三到五章）"]
+        direction TB
+        C3["<b>缓存 key（第三章）</b><br/>• 五个成分与目录名<br/>• 改了 pass 旧缓存为什么仍命中"]
+        C4["<b>元数据（第四章）</b><br/>• 34 个字段的来源与消费者"]
+        C5["<b>dump 与 override（第五章）</b><br/>• TRITON_KERNEL_DUMP 存每级产物<br/>• TRITON_KERNEL_OVERRIDE 替换某一级"]
+        C3 -->|"缓存目录里产物旁边的 .json"| C4
+        C4 -->|"产物也能按源码哈希另存、替换"| C5
+    end
+    C6["<b>加载与启动（第六章）</b><br/>• 惰性加载，n_regs / n_spills 从驱动查<br/>• 运行时生成的 C launcher<br/>• 一次 kernel#91;grid#93; 调用的全流程"]
+    C7["<b>AMD 后端（第七章）</b><br/>• 同一个 matmul 编到 gfx942<br/>• 阶段表与 pass 列表的异同<br/>• 没有第二个编译器"]
+    C2 -->|"每级产物存到哪、何时命中"| C3
+    C5 -->|"产物交给驱动"| C6
+    C6 -->|"同一套组织换一个后端"| C7
+    classDef gc fill:#e3f2fd,stroke:#1565c0;
+    classDef other fill:#fff3e0,stroke:#ef6c00;
+    class C3,C4,C5 gc;
+    class C2,C6,C7 other;
+```
+
+**说明**：
+
+- **compile() 的骨架**：一个与后端无关的循环，从源扩展名对应的阶段起逐级调用（[第二章](#二compile-的骨架)）。
+- **缓存 key**：`BLOCK_SIZE`、stride 特化、架构分别落在不同成分里，目录数是乘积；核心问题的两问都在这一章（[第三章](#三缓存-key)）。
+- **元数据**：`shared`、scratch 大小等字段来自不同阶段，`n_regs` / `n_spills` 要到加载时才有（[第四章](#四元数据)）。
+- **dump 与 override**：读 SASS、改某一级 IR 再接着编，都从这里入手（[第五章](#五dump-与-override)）。
+- **加载与启动**：launcher 是按签名在运行时生成并编译的 C，constexpr 与特化为 1 的参数不传（[第六章](#六加载与启动)）。
+- **AMD 后端**：layout 通用 pass 全部共用，LLVM 直出 ISA，寄存器与 occupancy 在编译时就可见（[第七章](#七amd-后端)）。
+
 | 章 | 主题 | 内容 |
 |---|---|---|
 | 二 | `compile()` 的骨架 | 阶段表<br/>`ASTSource` 与 `IRSource`<br/>`metadata` 字典的累积<br/>缓存组 |

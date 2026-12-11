@@ -20,6 +20,41 @@ updated: 2026-12-11
 
 ## 一、总览
 
+本篇先讲三家共同的底座 diffusers（第二章），再沿同一个生图请求把三个引擎各走一遍（第三到五章），然后把前七篇的机制逐项对到三者里的位置上（第六章），最后看它们在哪里分歧、各自为什么这样选（第七章）。
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：本篇主线：从共同的底座 diffusers 出发，沿同一个请求走三条路，再逐机制对照，最后看分歧点
+flowchart TB
+    C2["<b>diffusers：共同的底座（第二章）</b><br/>• pipeline、模型、调度器、hook 四个接口<br/>• 三个引擎各拿了什么"]
+    subgraph GP["同一个请求的三条路（第三到五章）"]
+        direction TB
+        C3["<b>SGLang Diffusion 的一条路（第三章）</b><br/>• HTTP 主进程 → rank 0 的 Scheduler → GPUWorker<br/>• pipeline 是 stage 列表"]
+        C4["<b>vLLM-Omni 的一条路（第四章）</b><br/>• Orchestrator → stage 0 的 DiffusionEngine<br/>• 扩散是全模态流水线里的一种 stage"]
+        C5["<b>xDiT 的一条路（第五章）</b><br/>• torchrun 起各 rank<br/>• 包装 diffusers pipeline 而不是重写"]
+        C3 -->|"同一个请求换到 vLLM-Omni"| C4
+        C4 -->|"再换到没有服务层的 xDiT"| C5
+    end
+    C6["<b>逐机制对照（第六章）</b><br/>• 并行组、attention 后端、缓存 hook<br/>• offload、量化、LoRA、warmup"]
+    C7["<b>分歧点（第七章）</b><br/>• 三种取向来自三种出发点<br/>• 三个共同点，该选哪个"]
+    C2 -->|"在底座上，三家各走了哪条路"| C3
+    C5 -->|"把前七篇的机制对到三条路上"| C6
+    C6 -->|"差别背后的选择"| C7
+    classDef gp fill:#e3f2fd,stroke:#1565c0;
+    classDef other fill:#fff3e0,stroke:#ef6c00;
+    class C3,C4,C5 gp;
+    class C2,C6,C7 other;
+```
+
+**说明**：
+
+- **diffusers**：模型定义、调度器、pipeline 的接口都从它来，三个引擎要么直接复用它的 pipeline，要么按它的接口重写（[第二章](#二diffusers共同的底座)）。
+- **SGLang Diffusion**：把扩散塞进 LLM serving 的结构，scheduler、worker、CUDA graph 都复用（[第三章](#三sglang-diffusion-的一条路)）。
+- **vLLM-Omni**：为全模态模型设计 stage 流水线，一个请求可以经过 LLM → DiT → TTS（[第四章](#四vllm-omni-的一条路)）。
+- **xDiT**：只做并行：建好并行组、换掉 attention processor，没有服务层（[第五章](#五xdit-的一条路)）。
+- **逐机制对照**：前七篇末尾各表的汇总，按请求路径的顺序排；核心问题第二问的答案在这里（[第六章](#六逐机制对照)）。
+- **分歧点**：三种取向来自三种出发点；核心问题第三问的答案在这里（[第七章](#七分歧点)）。
+
 ### 1. 一个生图请求在三个引擎里各走哪条路
 
 ```mermaid

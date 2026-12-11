@@ -19,6 +19,41 @@ updated: 2026-11-18
 
 本篇先讲规则，再讲实现，最后讲由实现带来的现象：名称归属哪个作用域是编译期定的（第二章）；内层函数用到的外层变量存在 cell 里，这就是闭包（第三章）；`UnboundLocalError` 和延迟绑定都是这两条的直接后果（第四、五章）；最后是闭包与类的取舍（第六章）。
 
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：本篇主线：先讲名称归属的规则和闭包的实现，再讲两条带来的两个现象，最后是闭包与类的取舍
+flowchart TB
+    subgraph RULE["规则与实现（第二、三章）"]
+        direction TB
+        C2["<b>LEGB 是编译期规则（第二章）</b><br/>• 编译时把每个名称归进局部、外层、全局、内置<br/>• 四类名称对应不同的字节码"]
+        C3["<b>闭包：函数对象 + cell（第三章）</b><br/>• 外层变量存在 cell 里，不在帧里<br/>• 内层函数的 __closure__ 引用 cell"]
+        C2 -->|"外层变量归进 Enclosing：它存在哪"| C3
+    end
+    subgraph EFFECT["两个直接后果（第四、五章）"]
+        direction TB
+        C4["<b>nonlocal 与 UnboundLocalError（第四章）</b><br/>• 赋值让名称在整个函数里变成局部<br/>• global / nonlocal 声明"]
+        C5["<b>延迟绑定（第五章）</b><br/>• 循环里的 lambda 共享同一个 cell<br/>• 默认参数的修法"]
+        C4 -->|"读外层变量：调用时才去 cell 里读"| C5
+    end
+    C6["<b>闭包还是类（第六章）</b><br/>• 状态少、只读：闭包<br/>• 状态多、要检查或清理：类"]
+    C3 -->|"归属规则与 cell 一起作用"| C4
+    C5 -->|"闭包能保存状态，类也能"| C6
+    classDef rule fill:#e3f2fd,stroke:#1565c0;
+    classDef effect fill:#fff3e0,stroke:#ef6c00;
+    classDef choice fill:#e8f5e9,stroke:#2e7d32;
+    class C2,C3 rule;
+    class C4,C5 effect;
+    class C6 choice;
+```
+
+**说明**：
+
+- **LEGB 是编译期规则**：名称归哪个作用域看本函数里有没有对它的绑定，编译时就定了，运行时只按位置取值（[第二章](#二legb-是编译期规则)）。
+- **闭包：函数对象 + cell**：被内层函数用到的外层变量放在 cell 里，外层帧销毁后 cell 仍被 `__closure__` 引用（[第三章](#三闭包就是函数对象--cell)）。
+- **`nonlocal` 与 `UnboundLocalError`**：函数里任何位置对名称赋值，它在整个函数里都是局部变量；改外层的要声明（[第四章](#四nonlocal-与-unboundlocalerror)）。
+- **延迟绑定**：多个闭包共享同一个 cell，调用时才读，读到的是最终值（[第五章](#五延迟绑定cell-是共享的)）。
+- **闭包还是类**：两种保存状态的方式按状态的数量和生命周期取舍（[第六章](#六闭包还是类)）。
+
 | 章 | 主题 | 内容 |
 |---|---|---|
 | 二 | LEGB 是编译期规则 | 四类作用域、名称归属在编译期决定、对应的字节码 |

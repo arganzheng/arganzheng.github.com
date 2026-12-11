@@ -23,6 +23,53 @@ updated: 2026-12-02
 
 本系列要拆解的是 decoder-only 结构，以 GPT-2 small 为蓝本。第二、三章回到 2017 年的论文，解释这条路线从哪里来；第四章起再逐个打开它的部件。
 
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：本篇主线：先回到 2017 年的论文看 decoder-only 从哪里来，再按数据流过的顺序打开六种部件，最后叠成 GPT-2 small 并数出参数
+flowchart TB
+    subgraph ORI["这条路线从哪里来（第二、三章）"]
+        direction TB
+        C2["<b>原始 Transformer（第二章）</b><br/>• 为机器翻译设计的 encoder-decoder<br/>• cross-attention 去哪了"]
+        C3["<b>三条路线（第三章）</b><br/>• encoder-only、decoder-only、encoder-decoder<br/>• decoder-only 为什么成为主流"]
+        C2 -->|"后来拆成三种用法"| C3
+    end
+    subgraph PART["六种部件，按数据流过的顺序（第四至九章）"]
+        direction TB
+        C4["<b>token embedding（第四章）</b><br/>• 查表：编号 → 向量<br/>• 等价于 one-hot 乘矩阵"]
+        C5["<b>位置 embedding（第五章）</b><br/>• attention 不知道顺序<br/>• 查位置表与 RoPE"]
+        C6["<b>attention 子层（第六章）</b><br/>• Q、K、V 与 d = 4 的六步手算<br/>• 除以 √d、causal mask、多头"]
+        C7["<b>FFN 子层（第七章）</b><br/>• 逐 token 的非线性变换<br/>• 占一层参数的三分之二"]
+        C8["<b>残差连接与 LayerNorm（第八章）</b><br/>• 残差流<br/>• pre-norm 与 post-norm"]
+        C9["<b>lm_head（第九章）</b><br/>• 最后一次 LayerNorm 与投影到词表<br/>• 与 embedding 表共享权重"]
+        C4 -->|"查表丢了「第几个」"| C5
+        C5 -->|"带上位置的向量互相看"| C6
+        C6 -->|"看完之后每个 token 各自变换"| C7
+        C7 -->|"两个子层怎样叠几十层"| C8
+        C8 -->|"最后的向量变成词表上的分数"| C9
+    end
+    C10["<b>把它们叠起来（第十章）</b><br/>• 一个 block 的数据流<br/>• GPT-2 small 的 1.24 亿参数"]
+    C3 -->|"以 GPT-2 small 为蓝本打开部件"| C4
+    C9 -->|"部件拼成整台机器"| C10
+    classDef ori fill:#fdecea,stroke:#c62828;
+    classDef part fill:#e3f2fd,stroke:#1565c0;
+    classDef all fill:#e8f5e9,stroke:#2e7d32;
+    class C2,C3 ori;
+    class C4,C5,C6,C7,C8,C9 part;
+    class C10 all;
+```
+
+**说明**：
+
+- **原始 Transformer**：2017 年的论文为机器翻译设计了 encoder-decoder，decoder 用 cross-attention 读 encoder 的输出（[第二章](#二从论文出发为机器翻译设计的-encoder-decoder)）。
+- **三条路线**：后来的模型只留 encoder、只留 decoder 或两者都留；本系列以 decoder-only 的 GPT-2 为蓝本（[第三章](#三三条路线encoder-onlydecoder-only-与-encoder-decoder)）。
+- **token embedding**：按编号取 embedding 表的一行，得到一个 768 维向量（[第四章](#四token-embedding把编号变成向量)）。
+- **位置 embedding**：attention 对顺序不敏感，要另外告诉模型每个 token 在第几位（[第五章](#五位置-embedding告诉模型这是第几个-token)）。
+- **attention 子层**：唯一让 token 之间交流的地方，用 $$d = 4$$、$$T = 3$$ 的例子手算每一步（[第六章](#六attention-子层让-token-互相看)）。
+- **FFN 子层**：每个 token 各自过的两层小网络，提供非线性（[第七章](#七ffn-子层让每个-token-自己想一想)）。
+- **残差连接与 LayerNorm**：让几十层能训得动，GPT-2 起用 pre-norm（[第八章](#八残差连接与-layernorm让几十层能训)）。
+- **lm_head**：把最后的向量投影成 50257 个词上的分数，与 token embedding 共用一张表（[第九章](#九lm_head把向量变成词表上的分数)）。
+- **把它们叠起来**：一个 block 的完整数据流，再逐项数出 GPT-2 small 的参数（[第十章](#十把它们叠起来)）。
+
 一个语言模型做的事只有一件——**给定前面的 token，输出下一个 token 是词表里每一个词的概率**（[《算法工程师的数学（04）：概率入门——语言模型是一个条件分布》](/probability-basics-language-model-as-conditional-distribution.html)讲过它为什么是一个条件分布）。输入是一串整数（token 编号），输出是一张长度为词表大小 $$V$$ 的概率表。Transformer 就是从这串整数到那张概率表之间的那台机器，下图是它的全貌：
 
 ![decoder-only Transformer 的整体结构（GPT-2 small 的数字）。左：数据自下而上流动——token 编号查 embedding 表得到 768 维向量、加位置 embedding、经过 12 个相同的 block、最后一次 LayerNorm、lm_head 投影到 50257 个词的分数、softmax 得到概率；一个 block 展开为 LayerNorm → 多头 causal self-attention → 残差相加 → LayerNorm → FFN → 残差相加。右：attention 子层的内部——输入 x 是左图 LayerNorm 的输出，同一个 x 乘 \\(W_Q\\)、\\(W_K\\)、\\(W_V\\) 得到 \\(Q\\)、\\(K\\)、\\(V\\)，\\(QK^\top/\sqrt{64}\\) 打分、加 causal mask、softmax 成权重、用权重对 \\(V\\) 加权求和，12 个头拼接后乘 \\(W_O\\)](/img/in-post/transformer-01-decoder-only-stack.svg)

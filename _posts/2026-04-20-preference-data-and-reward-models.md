@@ -18,6 +18,49 @@ RM 的原理很简单：**它是一个逻辑回归**，特征是回答、标签�
 
 ## 一、总览：从人的判断到一个可微的标量
 
+本篇沿奖励模型的链条走：第二到四章从收集偏好、拟合 Bradley-Terry 到训出一个标量函数；第五章是本篇重点，策略怎样钻这个函数的空子、怎样在训 RL 之前探测；第六章换一种奖励，让模型先写评语再打分；第七章对照公开配方，第八章动手训一个小 RM。
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：本篇主线：偏好数据 → Bradley-Terry → 训 RM → reward hacking → 生成式 RM → 公开配方与动手
+flowchart TB
+    subgraph GB["从人的判断到一个标量（第二到四章）"]
+        direction TB
+        C2["<b>偏好数据（第二章）</b><br/>• 三种形态，人标、AI 标与混合<br/>• 一致率说明什么，成本账"]
+        C3["<b>Bradley-Terry（第三章）</b><br/>• 成对比较就是对分差做逻辑回归<br/>• 平移不变性、margin、Plackett-Luce"]
+        C4["<b>奖励模型的训练（第四章）</b><br/>• 换标量头，从 SFT 模型初始化<br/>• 1 个 epoch，多大的 RM，集成"]
+        C2 -->|"偏好怎样变成 loss"| C3
+        C3 -->|"用什么网络拟合"| C4
+    end
+    subgraph GF["失效与替代（第五、六章）"]
+        direction TB
+        C5["<b>Reward hacking（第五章）</b><br/>• 长度偏差的机制、过优化的定量规律<br/>• best-of-N 的 KL 账，训 RL 之前的探测清单"]
+        C6["<b>生成式 RM 与 judge（第六章）</b><br/>• 先写评语再打分<br/>• judge 的偏差，PRM 与 ORM"]
+        C5 -->|"换一种奖励的形态"| C6
+    end
+    C7["<b>公开配方对照（第七章）</b><br/>• InstructGPT 到 Kimi K2、Nemotron<br/>• 各家 RM 怎么做"]
+    C8["<b>动手（第八章）</b><br/>• RewardTrainer 训一个小 RM<br/>• 要看的几件事"]
+    C4 -->|"交给策略优化，会被钻什么空子"| C5
+    C6 -->|"真实配方怎么选"| C7
+    C7 -->|"自己训一个"| C8
+    classDef build fill:#e3f2fd,stroke:#1565c0;
+    classDef fail fill:#fdecea,stroke:#c62828;
+    classDef land fill:#e8f5e9,stroke:#2e7d32;
+    class C2,C3,C4 build;
+    class C5,C6 fail;
+    class C7,C8 land;
+```
+
+**说明**：
+
+- **偏好数据**：成对、排序、打分三种形态；人与人的一致率只有七成，标注协议和 on-policy 与否决定数据的性质（[第二章](#二偏好数据)）。
+- **Bradley-Terry**：$$P(y_w \succ y_l) = \sigma(r_w - r_l)$$，就是对分差做逻辑回归；奖励只定义到每个 prompt 的一个常数（[第三章](#三bradley-terry成对比较就是逻辑回归)）。
+- **奖励模型的训练**：基座换标量头、训 1 个 epoch，验证准确率停在 65–75%；RM 配多大、集成与权重平均（[第四章](#四奖励模型的训练)）。
+- **Reward hacking**：策略找到长度、格式、语气上的漏洞，代理奖励涨而真实奖励先升后降；用 best-of-N 在训 RL 之前探测（[第五章](#五reward-hacking)）。
+- **生成式 RM 与 judge**：让模型先写评语再打分，以及 judge 自身的偏差、PRM 与 ORM（[第六章](#六生成式-rm-与-judge-作为奖励)）。
+- **公开配方对照**：七个公开配方的 RM 各用什么数据、什么结构、怎么防 hacking（[第七章](#七公开配方对照)）。
+- **动手**：用 `trl` 的 `RewardTrainer` 训一个小 RM，看验证准确率、奖励与长度的相关、改写敏感度和 best-of-N 下的长度变化（[第八章](#八动手训一个小-rm-要看的几件事)）。
+
 ### 1. 准确率 70% 的奖励模型为什么够用
 
 RM 的整条链是：**收集偏好 → 拟合 Bradley-Terry 模型 → 得到一个标量函数 → 交给优化器**。每一步的关键数字：

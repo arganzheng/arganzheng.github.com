@@ -19,6 +19,56 @@ updated: 2026-11-18
 
 本篇顺着一条 `import` 语句往下拆：先看导入的结果是什么对象（第二章），再看这条语句的七个步骤（第三章），然后展开其中的"查找"（第四章）和查找所依赖的 `sys.path`（第五、六章），接着是"每个模块只执行一次"带来的两件事——注册机制和循环导入（第七、八章），最后是动态导入和几种导入写法的差别（第九、十章）。
 
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：本篇主线：先看导入的结果和七个步骤，再展开查找与 sys.path，然后是「只执行一次」的两个后果，最后是动态导入和导入写法
+flowchart TB
+    C2["<b>模块与包（第二章）</b><br/>• 模块是对象，包是带 __path__ 的模块<br/>• __init__.py、命名空间包"]
+    C3["<b>import 语句的七个步骤（第三章）</b><br/>• 查缓存、查找、创建模块<br/>• 先登记进 sys.modules，再执行，最后绑定名称"]
+    subgraph FIND["查找：去哪里找（第四到六章）"]
+        direction TB
+        C4["<b>三层查找机制（第四章）</b><br/>• sys.meta_path、PathFinder、loader<br/>• .so 扩展模块也只是一种 loader"]
+        C5["<b>sys.path 与启动方式（第五章）</b><br/>• sys.path 由哪几部分拼成<br/>• python script.py 与 python -m 的 sys.path#91;0#93;"]
+        C6["<b>项目布局与 editable 安装（第六章）</b><br/>• flat 与 src 布局<br/>• .pth 改的是查找路径"]
+        C4 -->|"PathFinder 沿 sys.path 找：它从哪来"| C5
+        C5 -->|"同一规则决定测试导入的是哪份代码"| C6
+    end
+    subgraph ONCE["每个模块只执行一次（第七、八章）"]
+        direction TB
+        C7["<b>sys.modules 缓存与注册机制（第七章）</b><br/>• 顶层代码的副作用只发生一次<br/>• 同一文件以两个名字导入会执行两次"]
+        C8["<b>循环导入与依赖方向（第八章）</b><br/>• 拿到部分初始化的模块<br/>• 按依赖方向拆"]
+        C7 -->|"先登记后执行：执行中途被别人拿到"| C8
+    end
+    subgraph USE["导入的写法（第九、十章）"]
+        direction TB
+        C9["<b>动态导入（第九章）</b><br/>importlib.import_module 按运行时的名字导入"]
+        C10["<b>导入语法与名称绑定（第十章）</b><br/>• import、as、from ... import 绑定的名称<br/>• 工程惯例"]
+        C9 -->|"静态写法绑定什么名称"| C10
+    end
+    C2 -->|"导入的结果是模块对象：它怎么产生"| C3
+    C3 -->|"展开第 3 步「查找」"| C4
+    C6 -->|"回到第 1 步：命中缓存就不再执行"| C7
+    C8 -->|"模块名到运行时才确定"| C9
+    classDef find fill:#e3f2fd,stroke:#1565c0;
+    classDef once fill:#fff3e0,stroke:#ef6c00;
+    classDef use fill:#e8f5e9,stroke:#2e7d32;
+    class C4,C5,C6 find;
+    class C7,C8 once;
+    class C9,C10 use;
+```
+
+**说明**：
+
+- **模块与包**：`import` 的结果是一个模块对象；包是带 `__path__` 的模块，子模块沿它查找（[第二章](#二模块是对象包是带-__path__-的模块)）。
+- **`import` 语句的七个步骤**：查缓存、查找、创建、登记、执行、绑定名称，后面各章都是展开其中一步（[第三章](#三import-语句的执行过程)）。
+- **三层查找机制**：finder 决定从哪找，loader 决定怎么变成模块，`.py`、`.so` 只是不同的 loader（[第四章](#四三层查找机制sysmeta_pathpathfinder-与-loader)）。
+- **`sys.path` 与启动方式**：`sys.path[0]` 和 `__package__` 由启动方式决定，`python -m` 能跑而 `python script.py` 不能就出在这里（[第五章](#五syspath-的构成以及-python-scriptpy-与-python--m-的差别)）。
+- **项目布局与 editable 安装**：flat 布局让测试导入源码树而不是安装产物；editable 安装改的是查找路径（[第六章](#六项目布局测试与-editable-安装)）。
+- **`sys.modules` 缓存与注册机制**：注册装饰器靠「每个模块只执行一次」，模块没被导入或以两个名字导入都会出问题（[第七章](#七sysmodules-缓存导入副作用与注册机制)）。
+- **循环导入与依赖方向**：模块在执行顶层代码之前就已登记，循环导入拿到的是部分初始化的模块（[第八章](#八循环导入与依赖方向)）。
+- **动态导入**：模块名在运行时才确定时用 `importlib.import_module`（[第九章](#九动态导入importlibimport_module)）。
+- **导入语法与名称绑定**：三种写法只差在第 7 步绑定什么名称（[第十章](#十导入语法与名称绑定)）。
+
 | 章 | 主题 | 内容 |
 |---|---|---|
 | 二 | 模块是对象，包是带 `__path__` 的模块 | 模块与包、`__init__.py`、命名空间包 |
