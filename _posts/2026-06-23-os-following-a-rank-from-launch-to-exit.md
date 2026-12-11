@@ -25,27 +25,35 @@ GPU 的执行与显存（[CUDA](# "tip: NVIDIA 的 GPU 编程平台") stream、k
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：本篇主线：一个 rank 从启动、拿内存、给设备和同机 rank 准备内存，到训练循环里的调度与协作，再到退出；整个过程在容器里
 flowchart TB
-  A["<b>启动（第二章）</b><br/>• torchrun fork + exec，继承环境变量<br/>• 一个 rank 一个进程，里面有主线程、proxy、watchdog<br/>• 系统调用、/proc 与 ptrace"]
-  B["<b>拿到内存（第三章）</b><br/>• 虚拟地址、页表与 TLB<br/>• 缺页与 first touch<br/>• 换出、迁移与大页"]
-  C["<b>给设备用的内存（第四章）</b><br/>• pinned：钉住物理页<br/>• 注册与 memlock 上限<br/>• IOMMU、映射进进程的设备内存"]
-  D["<b>和同机 rank 共享（第五章）</b><br/>• /dev/shm 与 mmap<br/>• 文件描述符<br/>• 经 Unix 域套接字传显存 fd"]
-  E["<b>训练循环：调度（第六章）</b><br/>• 时间片与抢占<br/>• 亲和与超线程<br/>• 自旋、让出、睡眠"]
-  F["<b>训练循环：协作（第七章）</b><br/>• 锁、条件变量、死锁、GIL<br/>• 原子操作与内存序<br/>• 缓存一致性与伪共享"]
+  subgraph INIT["启动与初始化（第二到五章）"]
+    direction TB
+    A["<b>启动（第二章）</b><br/>• torchrun fork + exec，继承环境变量<br/>• 一个 rank 一个进程，里面有主线程、proxy、watchdog<br/>• 系统调用、/proc 与 ptrace"]
+    B["<b>拿到内存（第三章）</b><br/>• 虚拟地址、页表与 TLB<br/>• 缺页与 first touch<br/>• 换出、迁移与大页"]
+    C["<b>给设备用的内存（第四章）</b><br/>• pinned：钉住物理页<br/>• 注册与 memlock 上限<br/>• IOMMU、映射进进程的设备内存"]
+    D["<b>和同机 rank 共享（第五章）</b><br/>• /dev/shm 与 mmap<br/>• 文件描述符<br/>• 经 Unix 域套接字传显存 fd"]
+    A -->|"进程有了，开始分配内存"| B
+    B -->|"设备不查进程的页表，物理页还会变"| C
+    C -->|"同机的 rank 之间还要共享"| D
+  end
+  subgraph LOOP["训练循环（第六、七章）"]
+    direction TB
+    E["<b>训练循环：调度（第六章）</b><br/>• 时间片与抢占<br/>• 亲和与超线程<br/>• 自旋、让出、睡眠"]
+    F["<b>训练循环：协作（第七章）</b><br/>• 锁、条件变量、死锁、GIL<br/>• 原子操作与内存序<br/>• 缓存一致性与伪共享"]
+    E -->|"几个线程同时改一个值"| F
+  end
   G["<b>结束（第八章）</b><br/>• 超时后 SIGABRT<br/>• OOM 的 SIGKILL、启动器的 SIGTERM<br/>• 退出码"]
   H["<b>放进容器（第九章）</b><br/>• namespace<br/>• 限额：cgroup、rlimit、/dev/shm 大小<br/>• 设备与权限"]
-  A -->|"进程有了，开始分配内存"| B
-  B -->|"设备不查进程的页表，物理页还会变"| C
-  C -->|"同机的 rank 之间还要共享"| D
   D -->|"初始化完，进入训练循环"| E
-  E -->|"几个线程同时改一个值"| F
   F -->|"出错或被杀"| G
   G -->|"回头看：上面每一步在容器里受的限制"| H
   classDef init fill:#e3f2fd,stroke:#1565c0;
   classDef loop fill:#fff8e1,stroke:#f9a825;
+  classDef fin fill:#fdecea,stroke:#c62828;
   classDef box fill:#e8f5e9,stroke:#2e7d32;
   class A,B,C,D init;
   class E,F loop;
-  class G,H box;
+  class G fin;
+  class H box;
 ```
 
 **说明**：

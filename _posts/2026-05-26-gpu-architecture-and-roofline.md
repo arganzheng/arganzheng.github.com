@@ -22,27 +22,33 @@ updated: 2026-11-18
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：本篇主线：从晶体管预算到 SM、warp 与存储层次，再用 Roofline 判定瓶颈
 flowchart TB
-    C2["<b>两种设计目标（第二章）</b><br/>• CPU 与 GPU 的晶体管预算<br/>• 零开销的 warp 切换<br/>• 一个 SM 的组成"]
-    C3["<b>硬件怎么组织工作（第三章）</b><br/>• warp：32 个 lane 同一条指令（SIMT）<br/>• block：整块分派到一个 SM<br/>• 硬件层级与编程模型名字的对应"]
-    C4["<b>SM 内部怎样执行（第四章）</b><br/>• 分歧的分支串行<br/>• 靠 warp 切换隐藏延迟<br/>• 4 个 warp 调度器与驻留上限<br/>• Tensor Core 与 CUDA Core"]
-    C5["<b>内存层次（第五章）</b><br/>• 寄存器、shared、L2、HBM 的容量、带宽与延迟<br/>• 每一级给谁用<br/>• 容量决定分块尺寸"]
+    subgraph HW["硬件结构：从晶体管到存储（第二到五章）"]
+        direction TB
+        C2["<b>两种设计目标（第二章）</b><br/>• CPU 与 GPU 的晶体管预算<br/>• 零开销的 warp 切换<br/>• 一个 SM 的组成"]
+        C3["<b>硬件怎么组织工作（第三章）</b><br/>• warp：32 个 lane 同一条指令（SIMT）<br/>• block：整块分派到一个 SM<br/>• 硬件层级与编程模型名字的对应"]
+        C4["<b>SM 内部怎样执行（第四章）</b><br/>• 分歧的分支串行<br/>• 靠 warp 切换隐藏延迟<br/>• 4 个 warp 调度器与驻留上限<br/>• Tensor Core 与 CUDA Core"]
+        C5["<b>内存层次（第五章）</b><br/>• 寄存器、shared、L2、HBM 的容量、带宽与延迟<br/>• 每一级给谁用<br/>• 容量决定分块尺寸"]
+        C2 -->|"执行单元有了，工作怎样分到 SM 上"| C3
+        C3 -->|"warp 落到 SM 以后怎样执行"| C4
+        C4 -->|"执行单元的操作数从哪里来"| C5
+    end
     C6["<b>Roofline 模型（第六章）</b><br/>• 算术强度<br/>• 两条屋顶与 ridge point<br/>• GEMM 什么时候 compute-bound<br/>• 离屋顶多远：两个利用率"]
-    C7["<b>硬件代际（第七章）</b><br/>• Volta、Ampere、Hopper、Blackwell<br/>• ridge 右移，搬运越来越异步"]
-    C8["<b>工具链地图（第八章）</b><br/>• nvcc、PTX 与 SASS<br/>• nsys、ncu、compute-sanitizer"]
-    C9["<b>系统层与 kernel 层的边界（第九章）</b><br/>• 时间线上的间隙与色块<br/>• 一张诊断决策图"]
+    subgraph OUT["往外看：代际、工具与边界（第七到九章）"]
+        direction TB
+        C7["<b>硬件代际（第七章）</b><br/>• Volta、Ampere、Hopper、Blackwell<br/>• ridge 右移，搬运越来越异步"]
+        C8["<b>工具链地图（第八章）</b><br/>• nvcc、PTX 与 SASS<br/>• nsys、ncu、compute-sanitizer"]
+        C9["<b>系统层与 kernel 层的边界（第九章）</b><br/>• 时间线上的间隙与色块<br/>• 一张诊断决策图"]
+        C7 -->|"一个 kernel 落在哪，用工具看"| C8
+        C8 -->|"慢在 kernel 之间还是 kernel 里面"| C9
+    end
+    C5 -->|"算力和带宽两组数字合成一个判定"| C6
+    C6 -->|"屋顶的数字随代际变化"| C7
     classDef hw fill:#e3f2fd,stroke:#1565c0
     classDef model fill:#fff3e0,stroke:#b45309
     classDef out fill:#e8f5e9,stroke:#2e7d32
     class C2,C3,C4,C5 hw
     class C6 model
     class C7,C8,C9 out
-    C2 -->|"执行单元有了，工作怎样分到 SM 上"| C3
-    C3 -->|"warp 落到 SM 以后怎样执行"| C4
-    C4 -->|"执行单元的操作数从哪里来"| C5
-    C5 -->|"算力和带宽两组数字合成一个判定"| C6
-    C6 -->|"屋顶的数字随代际变化"| C7
-    C7 -->|"一个 kernel 落在哪，用工具看"| C8
-    C8 -->|"慢在 kernel 之间还是 kernel 里面"| C9
 ```
 
 **说明**：

@@ -38,11 +38,42 @@ updated: 2026-12-11
 
 ### 1. 本篇的主线：一个带 adapter 和图片的请求，多走了哪几步
 
-三个假设破在三处，也在三处被缝回去。把这些缝补点按请求经过的顺序排一遍，就是本篇的主线——它和前八篇的链路完全重合，只是在三个固定位置各插了一层：
+本篇先看不破坏假设的那一层：chat template 把对话和工具定义压成一串 token id（第二章）。再看打破假设的两种扩展：multi-LoRA 让同一个 batch 的每一行乘不同的权重（第三章），多模态让一部分 embedding 不再来自查表（第四章）。最后把两种扩展叠在一起，对照开销，并列出留给《硬件解耦》和《PD 分离》的问题（第五章）。
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 460}}}%%
-%% 图：本篇主线：一个带 adapter 和图片的请求在原有链路上多走的三步
+%% 图：本篇主线：先把请求压成 token id，再看打破假设的两种扩展，最后把两者叠在一起
+flowchart TB
+    C2["<b>从 messages 到 token id（第二章）</b><br/>• 渲染流水线：HTTP 请求到 EngineCoreRequest<br/>• chat template、content format 与工具定义<br/>• 模板与模型不配时的故障"]
+    subgraph EXT["打破假设的两种扩展（第三、四章）"]
+        direction TB
+        C3["<b>multi-LoRA（第三章）</b><br/>• 同 batch 异构 adapter 的 kernel<br/>• 槽位与 LRU、显存账<br/>• 映射进入调度与 KV、CUDA graph"]
+        C4["<b>多模态（第四章）</b><br/>• processor 复用与缓存、占位符与 embedding 合并<br/>• encoder 的独立执行、预算与缓存<br/>• 多模态 prefix cache、显存账"]
+        C3 -->|"另一种扩展：一部分 embedding 不是查表得来的"| C4
+    end
+    C5["<b>两个扩展叠加（第五章）</b><br/>• LoRA + 多模态<br/>• 留给《硬件解耦》与《PD 分离》的问题<br/>• 两个扩展的开销对照"]
+    C2 -->|"token id 备好，同一个 batch 每行乘不同权重"| C3
+    C4 -->|"两种扩展同时打开"| C5
+    classDef inp fill:#eef5ff,stroke:#5880b4;
+    classDef ext fill:#fff8e1,stroke:#f9a825;
+    classDef out fill:#eff9f4,stroke:#4b9477;
+    class C2 inp;
+    class C3,C4 ext;
+    class C5 out;
+```
+
+**说明**：
+
+- **从 messages 到 token id**（[第二章](#二从-messages-到-token-idchat-template-与工具定义)）：渲染发生在引擎之外的 API 进程里，产出的正是前八篇假设的那串 token，所以它不破坏假设；但它决定了前缀能不能命中，也决定了模型能不能看懂工具格式。
+- **multi-LoRA**（[第三章](#三multi-lora同一个-batch每一行乘不同的权重)）：打破假设 ①，batch 内每行 token 还要乘它自己 adapter 的 `B·A`；块哈希要加 adapter 名，代价是启动时买断的显存。
+- **多模态**（[第四章](#四多模态一部分-embedding-不是查表得来的)）：打破假设 ②，一部分位置的 embedding 来自 encoder，encoder 有自己的预算和缓存；块哈希要加图片哈希，图片贵的是它占的 KV。
+- **两个扩展叠加**（[第五章](#五两个扩展叠加以及它们留给硬件抽象与-pd-分离的问题)）：两种扩展同时打开时怎样组合，两者的开销形态正好相反；还有几处要留给《硬件解耦》和《PD 分离》处理。
+
+三个假设破在三处，也在三处被缝回去。把这些缝补点按请求经过的顺序排一遍，和前八篇的链路完全重合，只是在三个固定位置各插了一层：
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 460}}}%%
+%% 图：一个带 adapter 和图片的请求在原有链路上多走的三步
 flowchart TB
     IN["<b>请求带进来什么（第二章第 1 节）</b><br/>• messages、工具定义、模板开关<br/>• 一个 adapter 名<br/>• 几张图片或一段视频"] --> REND["<b>先压成一串 token id（第二章）</b><br/>• chat template 把对话与工具定义渲染成 prompt<br/>• 图片位置先放普通占位 token<br/>• 这一步不破坏任何假设，但模板与模型不配是最常见的线上故障"]
     REND --> SCH["<b>调度：多了两种预算（第三章第 5 节、第四章第 3 节）</b><br/>• 一步内不同 adapter 的个数有上限，超了的请求推迟<br/>• encoder 另有一份计算预算和一块短期缓存<br/>• 分块不能把一张图切开"]

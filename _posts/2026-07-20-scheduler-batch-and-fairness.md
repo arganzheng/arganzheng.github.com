@@ -65,7 +65,7 @@ flowchart TB
     ALLOC -->|没有| PRE["<b>抢占最晚到的那个（第六章）</b><br/>• KV 全部归还、已算 token 清零<br/>• 回到等待队列（FCFS 在队头）<br/>• 本轮抢占过就不接新请求"]
     PRE --> W
     W --> MIX["<b>三类需求统一表示（第五章）</b><br/>• prefill 一块、decode 一个、投机 1+K 个<br/>• 对调度器只是「本轮推进几个 token」"]
-    MIX --> OUT["<b>产出 SchedulerOutput（第五章第 4 节）</b><br/>• 谁跑、跑几个 token、块号在哪<br/>• 新请求带全量，老请求只带增量"]
+    MIX --> OUT["<b>产出 SchedulerOutput</b><br/>• 谁跑、跑几个 token、块号在哪<br/>• 新请求带全量，老请求只带增量"]
     OUT --> UPD["<b>执行后更新，进入下一轮</b><br/>• num_computed_tokens 往前走<br/>• 到终态的请求释放 KV"]
     UPD -.->|"下一轮重新定预算"| S
     classDef budget fill:#eef5ff,stroke:#5880b4,color:#1d3557

@@ -23,42 +23,56 @@ hidden_states = self.input_layernorm(hidden_states)
 
 ## 一、总览
 
-本文按**一个算子由哪几样东西组成**来组织。第二章先跟着这一行代码走完全程，把途经的对象都点一遍名；第三到第八章把这些对象归成六个组成部分，一章讲一个；第九章换到 PyTorch，看同样的六样东西在训练框架里各是什么，缺了哪一样会出什么问题。
+本文按**一个算子由哪几样东西组成**来组织。第二章先跟着这一行代码走完全程，把途经的对象都点一遍名；第三到第八章把这些对象归成六个组成部分，一章讲一个，两两一组：定义（契约、实现）、运行（选择、与编译器的接口）、保证（测试、交付）；第九章换到 PyTorch，看同样的六样东西在训练框架里各是什么，缺了哪一样会出什么问题。
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：本篇主线：从一次 RMSNorm 调用拆出六个组成部分
 flowchart TB
     C2["<b>一次调用的全过程（第二章）</b><br/>• 不开编译：CustomOp → IR 算子 → vllm_c → CUDA kernel<br/>• 开编译：IR 算子节点 → lowering pass → Inductor 融合"]
-    C3["<b>契约（第三章）</b><br/>• 名字、schema<br/>• 参考语义、容忍度"]
-    C4["<b>实现（第四章）</b><br/>• 四个 provider<br/>• 注册时的检查"]
-    C5["<b>选择（第五章）</b><br/>• 两次分发<br/>• 装表与 dispatch 循环"]
-    C6["<b>与编译器的接口（第六章）</b><br/>• Fake 实现、lowering pass<br/>• 编译缓存键"]
-    C7["<b>测试（第七章）</b><br/>• 容忍度表、输入生成器<br/>• 与参考实现自动比对"]
-    C8["<b>交付（第八章）</b><br/>• STABLE_TORCH_LIBRARY<br/>• _C_stable_libtorch 与 stable ABI"]
+    subgraph GD["定义：契约与实现（第三、四章）"]
+        direction TB
+        C3["<b>契约（第三章）</b><br/>• 名字、schema<br/>• 参考语义、容忍度"]
+        C4["<b>实现（第四章）</b><br/>• 四个 provider<br/>• 注册时的检查"]
+        C3 -- "按契约写实现" --> C4
+    end
+    subgraph GR["运行：选择与编译器接口（第五、六章）"]
+        direction TB
+        C5["<b>选择（第五章）</b><br/>• 两次分发<br/>• 装表与 dispatch 循环"]
+        C6["<b>与编译器的接口（第六章）</b><br/>• Fake 实现、lowering pass<br/>• 编译缓存键"]
+        C5 -- "编译期也要选" --> C6
+    end
+    subgraph GK["保证：测试与交付（第七、八章）"]
+        direction TB
+        C7["<b>测试（第七章）</b><br/>• 容忍度表、输入生成器<br/>• 与参考实现自动比对"]
+        C8["<b>交付（第八章）</b><br/>• STABLE_TORCH_LIBRARY<br/>• _C_stable_libtorch 与 stable ABI"]
+        C7 -- "验证过的怎样发出去" --> C8
+    end
     C9["<b>串起来（第九章）</b><br/>• PyTorch 里的同一套组成部分<br/>• 缺一样会怎样"]
+    C2 -- "先看它是什么" --> C3
+    C4 -- "多个实现里挑一个" --> C5
+    C6 -- "选中的实现对不对" --> C7
+    C8 -- "换一个框架检验" --> C9
+    classDef map fill:#f5f5f5,stroke:#616161
     classDef def fill:#fff3e0,stroke:#b45309
     classDef run fill:#e3f2fd,stroke:#1565c0
     classDef keep fill:#e8f5e9,stroke:#2e7d32
+    class C2,C9 map
     class C3,C4 def
     class C5,C6 run
     class C7,C8 keep
-    C2 -- "先看它是什么" --> C3
-    C3 -- "按契约写实现" --> C4
-    C4 -- "多个实现里挑一个" --> C5
-    C5 -- "编译期也要选" --> C6
-    C6 -- "选中的实现对不对" --> C7
-    C7 -- "验证过的怎样发出去" --> C8
-    C8 -- "换一个框架检验" --> C9
 ```
 
 **说明**：
 
-- [第二章](#二一次调用的全过程)走两遍同一行代码：不开编译时一路到 CUDA kernel，开编译时到 Inductor 生成的 Triton kernel；两条路径共用的对象，就是后面六章的主角；
-- 橙色的[第三章](#三契约名字schema参考语义容忍度)和[第四章](#四实现同一契约下的四个-provider)是**定义**：这个算子是什么、有哪些做法；
-- 蓝色的[第五章](#五选择两次分发)和[第六章](#六与编译器的接口)是**运行**：这一次用哪个做法、编译器怎样看见它；
-- 绿色的[第七章](#七测试与参考实现自动比对)和[第八章](#八交付从-c-源码到-torchops_crms_norm)是**保证**：怎样证明换了实现还对、怎样把二进制发到用户机器上；
-- [第九章](#九串起来)把六个组成部分放到 PyTorch 里对照，并列出缺一样时的后果。
+- **一次调用的全过程**：同一行代码走两遍，不开编译时一路到 CUDA kernel，开编译时到 Inductor 生成的 Triton kernel；两条路径共用的对象，就是后面六章的主角（[第二章](#二一次调用的全过程)）。
+- **定义 ① 契约**：这个算子是什么：参考实现就是语义，schema 从签名推出，容忍度按数据类型给（[第三章](#三契约名字schema参考语义容忍度)）。
+- **定义 ② 实现**：同一契约下有哪些做法：四个 provider，`supported` 与 `supports_args` 分开声明能力，以及注册时的检查（[第四章](#四实现同一契约下的四个-provider)）。
+- **运行 ① 选择**：这一次用哪个做法：外层 PyTorch 的 DispatchKey 按张量的身份选，vLLM 的优先级表按策略再选一次（[第五章](#五选择两次分发)）。
+- **运行 ② 与编译器的接口**：编译器怎样看见它：Fake 实现、`VllmIRLoweringPass` 的替换、编译缓存键（[第六章](#六与编译器的接口)）。
+- **保证 ① 测试**：怎样证明换了实现还对：容忍度表、输入生成器，`test_impls` 与参考实现自动比对（[第七章](#七测试与参考实现自动比对)）。
+- **保证 ② 交付**：怎样把二进制发到用户机器上：`STABLE_TORCH_LIBRARY` 注册、`_C_stable_libtorch` 扩展与 stable ABI（[第八章](#八交付从-c-源码到-torchops_crms_norm)）。
+- **串起来**：把六个组成部分放到 PyTorch 里对照，并列出缺一样时的后果（[第九章](#九串起来)）。
 
 六个组成部分在 `rms_norm` 里各是什么、由谁写、什么时候起作用：
 

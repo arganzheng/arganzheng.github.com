@@ -27,27 +27,36 @@ date: 2026-06-06
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：本篇主线：从 CANN 分层与 AI Core 硬件，到读完一个 Add，再补上 buffer 管理、切分、host 侧与 Cube，最后汇总映射
 flowchart TB
-    C2["<b>CANN 的分层（第二章）</b><br/>• 与 CUDA 工具链层层对照<br/>• Kernel Launch 与框架接入两条路"]
-    C3["<b>AI Core（第三章）</b><br/>• Vector 与 Cube 两种计算单元<br/>• 核内存储层次：UB、L1、L0<br/>• 搬运单元 MTE"]
-    C4["<b>一个 Add 的全文（第四章）</b><br/>• Init 与 Process<br/>• CopyIn、Compute、CopyOut 三段"]
-    C5["<b>TPipe 与 TQue（第五章）</b><br/>• 核内 buffer 的分配器<br/>• EnQue / DeQue 的段间同步<br/>• 为什么它不是 warp"]
-    C6["<b>切分（第六章）</b><br/>• blockDim 不是 CUDA 的 block<br/>• tile 大小的约束<br/>• 双缓冲重叠什么、不保证什么<br/>• 尾块与对齐"]
-    C7["<b>host 侧与三种运行模式（第七章）</b><br/>• AscendCL 与 tiling<br/>• CPU 调试、仿真、真机"]
-    C8["<b>从 Add 到 Matmul（第八章）</b><br/>• Cube 的数据流与分形布局<br/>• TCubeTiling 与 Matmul 高阶 API"]
+    subgraph G1["硬件与工具链的对应（第二、三章）"]
+        direction TB
+        C2["<b>CANN 的分层（第二章）</b><br/>• 与 CUDA 工具链层层对照<br/>• Kernel Launch 与框架接入两条路"]
+        C3["<b>AI Core（第三章）</b><br/>• Vector 与 Cube 两种计算单元<br/>• 核内存储层次：UB、L1、L0<br/>• 搬运单元 MTE"]
+        C2 -->|"工具链对上了，看硬件本身"| C3
+    end
+    subgraph G2["读一个 Add：代码与它卡住的两处（第四到六章）"]
+        direction TB
+        C4["<b>一个 Add 的全文（第四章）</b><br/>• Init 与 Process<br/>• CopyIn、Compute、CopyOut 三段"]
+        C5["<b>TPipe 与 TQue（第五章）</b><br/>• 核内 buffer 的分配器<br/>• EnQue / DeQue 的段间同步<br/>• 为什么它不是 warp"]
+        C6["<b>切分（第六章）</b><br/>• blockDim 不是 CUDA 的 block<br/>• tile 大小的约束<br/>• 双缓冲重叠什么、不保证什么<br/>• 尾块与对齐"]
+        C4 -->|"代码里的队列是怎么回事"| C5
+        C5 -->|"buffer 之外，数据怎么切"| C6
+    end
+    subgraph G3["往外与往上：host 侧与 Cube（第七、八章）"]
+        direction TB
+        C7["<b>host 侧与三种运行模式（第七章）</b><br/>• AscendCL 与 tiling<br/>• CPU 调试、仿真、真机"]
+        C8["<b>从 Add 到 Matmul（第八章）</b><br/>• Cube 的数据流与分形布局<br/>• TCubeTiling 与 Matmul 高阶 API"]
+        C7 -->|"GEMM 要多走两级存储"| C8
+    end
     C9["<b>概念映射总表与迁移清单（第九章）</b><br/>一对一、要改写、没有对应物三类"]
+    C3 -->|"有了硬件图，读一份完整代码"| C4
+    C6 -->|"切分方案由 host 算出并传进来"| C7
+    C8 -->|"把两边的概念对齐成一张表"| C9
     classDef map fill:#e3f2fd,stroke:#1565c0
     classDef code fill:#fff3e0,stroke:#b45309
     classDef out fill:#e8f5e9,stroke:#2e7d32
     class C2,C3,C9 map
     class C4,C5,C6 code
     class C7,C8 out
-    C2 -->|"工具链对上了，看硬件本身"| C3
-    C3 -->|"有了硬件图，读一份完整代码"| C4
-    C4 -->|"代码里的队列是怎么回事"| C5
-    C5 -->|"buffer 之外，数据怎么切"| C6
-    C6 -->|"切分方案由 host 算出并传进来"| C7
-    C7 -->|"GEMM 要多走两级存储"| C8
-    C8 -->|"把两边的概念对齐成一张表"| C9
 ```
 
 **说明**：

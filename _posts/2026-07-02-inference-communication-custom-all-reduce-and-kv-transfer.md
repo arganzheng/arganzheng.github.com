@@ -30,7 +30,7 @@ vLLM 对这两个场景给出了两套完全不同的答案。对前者，它绕
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：本篇主线：decode 的 TP all_reduce 与 PD 分离的 KV 传输两条线，各自先算账再看实现，最后合到排障
 flowchart TB
-    subgraph TP["线一：decode 的 TP all_reduce，延迟的账"]
+    subgraph TP["线一：decode 的 TP all_reduce，延迟的账（第二到五章）"]
         direction TB
         A["<b>算一算：每层多少字节（第二章）</b><br/>• 128 KB 在 NVLink 上不到 1 µs<br/>• NCCL 的固定开销在哪几项<br/>• 30 µs 与 10 µs 的差"]
         B["<b>custom all-reduce 的实现（第三章）</b><br/>• CUDA IPC 共享缓冲区<br/>• 两次 flag barrier，one-shot 与 two-shot<br/>• 为什么不能用于训练"]
@@ -40,7 +40,7 @@ flowchart TB
         B -->|"它只是六个后端之一"| C
         C -->|"decode 跑在 CUDA Graph 里"| D
     end
-    subgraph KV["线二：PD 分离的 KV 传输，带宽的账"]
+    subgraph KV["线二：PD 分离的 KV 传输，带宽的账（第六、七章）"]
         direction TB
         E["<b>算一算：KV 传输（第六章）</b><br/>• 每 token 每层多少字节<br/>• 一次性还是按层流水，异构 TP 映射<br/>• 为什么不用 NCCL"]
         F["<b>KVConnector 与传输层（第七章）</b><br/>• scheduler 侧与 worker 侧<br/>• NixlConnector：注册、握手、READ、通知<br/>• NIXL 与 UCX、Mooncake Transfer Engine"]

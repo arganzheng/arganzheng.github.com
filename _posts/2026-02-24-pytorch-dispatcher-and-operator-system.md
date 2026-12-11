@@ -30,29 +30,37 @@ z = x + y
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：本篇主线：开发态填表、运行态查表，用 add 串起来，再接入新硬件
 flowchart TB
-    C2["<b>定义算子（第二章）</b><br/>• Operator Schema<br/>• native_functions.yaml 与 derivatives.yaml<br/>• 自定义算子：torch.library"]
-    C3["<b>注册实现到 DispatchKey（第三章）</b><br/>• dispatch 字段与 TORCH_LIBRARY_IMPL<br/>• Operator Table 长什么样"]
-    C4["<b>编写实现（第四章）</b><br/>• 实现函数的五种写法<br/>• TensorIterator、直接 Kernel、厂商库<br/>• Composite 与 Meta 实现"]
-    C5["<b>Codegen（第五章）</b><br/>• 读两份 YAML<br/>• 生成绑定、注册代码与 Autograd 包装"]
-    C6["<b>入口（第六章）</b><br/>• 三种 Python 写法，同一个算子<br/>• Python Binding → at::add"]
-    C7["<b>分发（第七章）</b><br/>• 合并 DispatchKeySet<br/>• 按优先级选 Key、查表<br/>• 功能 Key 与再次分发"]
-    C8["<b>执行（第八章）</b><br/>• meta、impl、返回<br/>• 结果 Tensor 的构造"]
+    subgraph DEV["开发态：填表（第二至五章）"]
+        direction TB
+        C2["<b>定义算子（第二章）</b><br/>• Operator Schema<br/>• native_functions.yaml 与 derivatives.yaml<br/>• 自定义算子：torch.library"]
+        C3["<b>注册实现到 DispatchKey（第三章）</b><br/>• dispatch 字段与 TORCH_LIBRARY_IMPL<br/>• Operator Table 长什么样"]
+        C4["<b>编写实现（第四章）</b><br/>• 实现函数的五种写法<br/>• TensorIterator、直接 Kernel、厂商库<br/>• Composite 与 Meta 实现"]
+        C5["<b>Codegen（第五章）</b><br/>• 读两份 YAML<br/>• 生成绑定、注册代码与 Autograd 包装"]
+        C2 -- "有了 Schema，把实现挂上去" --> C3
+        C3 -- "挂上去的函数怎么写" --> C4
+        C4 -- "重复的粘合代码交给生成器" --> C5
+    end
+    subgraph RUN["运行态：查表（第六至八章）"]
+        direction TB
+        C6["<b>入口（第六章）</b><br/>• 三种 Python 写法，同一个算子<br/>• Python Binding → at::add"]
+        C7["<b>分发（第七章）</b><br/>• 合并 DispatchKeySet<br/>• 按优先级选 Key、查表<br/>• 功能 Key 与再次分发"]
+        C8["<b>执行（第八章）</b><br/>• meta、impl、返回<br/>• 结果 Tensor 的构造"]
+        C6 -- "拿着 OperatorHandle 进 Dispatcher" --> C7
+        C7 -- "选中的实现运行" --> C8
+    end
     C9["<b>串起来：add 的完整路径（第九章）</b><br/>• 构建时开发者做了什么<br/>• 调用时发生了什么<br/>• 换一个上下文"]
     C10["<b>新硬件接入：PrivateUse1（第十章）</b><br/>• 设备扩展在 import 时登记什么<br/>• 最小算子集合<br/>• 缺的算子回退 CPU 的代价"]
-    C2 -- "有了 Schema，把实现挂上去" --> C3
-    C3 -- "挂上去的函数怎么写" --> C4
-    C4 -- "重复的粘合代码交给生成器" --> C5
     C5 -- "表填好了，用户开始调用" --> C6
-    C6 -- "拿着 OperatorHandle 进 Dispatcher" --> C7
-    C7 -- "选中的实现运行" --> C8
     C8 -- "两个维度合成一条路径" --> C9
     C9 -- "最后一种上下文：表里没有的设备" --> C10
-    classDef dev fill:#e0f2fe,stroke:#0369a1;
-    classDef run fill:#fef3c7,stroke:#b45309;
-    classDef both fill:#dcfce7,stroke:#15803d;
-    class C2,C3,C4,C5 dev;
-    class C6,C7,C8 run;
-    class C9,C10 both;
+    classDef dev fill:#eef4fb,stroke:#5b8dc9,color:#222
+    classDef run fill:#fde7c8,stroke:#c98a00,color:#222
+    classDef both fill:#e8f5e9,stroke:#2e7d32,color:#222
+    classDef hw fill:#f3e5f5,stroke:#8e24aa,color:#222
+    class C2,C3,C4,C5 dev
+    class C6,C7,C8 run
+    class C9 both
+    class C10 hw
 ```
 
 **说明**：

@@ -29,7 +29,7 @@ updated: 2026-12-10
 %% 图：本篇主线：性能一半按「测 → 读 → 看决策 → 调」走，正确性一半按「卡 → 为什么等这么久 → 错」走，最后合成三棵决策树
 flowchart TB
     Q["<b>三种现象：慢、卡、结果不对</b><br/>• 慢从链路往上查<br/>• 卡和错从框架往下查"]
-    subgraph PERF["性能：回答「慢」"]
+    subgraph PERF["性能：回答「慢」（第二到五章）"]
         direction TB
         T2["<b>nccl-tests：怎么测（第二章）</b><br/>• 编译、参数、三种启动方式<br/>• 输出的每一列与测量纪律"]
         T3["<b>带宽曲线的读法（第三章）</b><br/>• 两个平台与拐点<br/>• α-β 预测线与三条参考线<br/>• 五种异常形状"]
@@ -39,7 +39,7 @@ flowchart TB
         T3 -->|"偏离预测，先看 NCCL 选了什么"| T4
         T4 -->|"知道选了什么，再改选择"| T5
     end
-    subgraph CORR["正确性：回答「卡」与「错」"]
+    subgraph CORR["正确性：回答「卡」与「错」（第六到八章）"]
         direction TB
         T6["<b>hang 的分类与定位工具（第六章）</b><br/>• 六类 hang<br/>• py-spy、gdb、Flight Recorder、fr_trace.py"]
         T7["<b>timeout 的语义（第七章）</b><br/>• watchdog 的时钟从哪里算起<br/>• 回答核心问题"]

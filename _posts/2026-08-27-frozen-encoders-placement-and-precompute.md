@@ -31,32 +31,45 @@ LLM 训练里，模型的每一个参数都在训练：混合精度加 Adam，�
 %% 图：本篇主线：从冻结模块的账，到外面的冻结模块怎样放、里面的冻结模块反向走多远
 flowchart TB
     C2["<b>冻结模块的账（第二章）</b><br/>• 每参数 2 字节、每 token 2 FLOP，没有梯度与优化器状态<br/>• torchtitan 每步现算 T5、CLIP、VAE 编码"]
-    C3["<b>四种放法的账（第三章）</b><br/>• 每卡一份、FSDP 分片、CPU offload、预先算好<br/>• 搬运藏得住的条件：每卡每步 token 数 T > η·峰值 / 带宽"]
-    C4["<b>torchtitan 的选择（第四章）</b><br/>• T5 按 block 分片，CLIP 不分片<br/>• 根不重新分片、offload 开关连着 DiT"]
-    C5["<b>冻结在源码里改了什么（第五章）</b><br/>• requires_grad 决定建不建图、存不存激活<br/>• Megatron 的梯度 buffer、优化器参数组、冻结线性层"]
-    C6["<b>反向走多远（第六章）</b><br/>• Qwen3-VL 第一阶段只训 merger<br/>• 冻结在之前不进反向，在之后要穿过"]
+    subgraph OUT["外面的冻结模块（第三、四章）"]
+        direction TB
+        C3["<b>四种放法的账（第三章）</b><br/>• 每卡一份、FSDP 分片、CPU offload、预先算好<br/>• 搬运藏得住的条件：每卡每步 token 数 T > η·峰值 / 带宽"]
+        C4["<b>torchtitan 的选择（第四章）</b><br/>• T5 按 block 分片，CLIP 不分片<br/>• 根不重新分片、offload 开关连着 DiT"]
+        C3 -- "一个框架怎样取舍" --> C4
+    end
+    subgraph IN["里面的冻结模块（第五、六章）"]
+        direction TB
+        C5["<b>冻结在源码里改了什么（第五章）</b><br/>• requires_grad 决定建不建图、存不存激活<br/>• Megatron 的梯度 buffer、优化器参数组、冻结线性层"]
+        C6["<b>反向走多远（第六章）</b><br/>• Qwen3-VL 第一阶段只训 merger<br/>• 冻结在之前不进反向，在之后要穿过"]
+        C5 -- "冻结之后梯度怎样流" --> C6
+    end
     C7["<b>冻结模块的精度（第七章）</b><br/>• 编码误差是条件的偏移<br/>• 训练与推理的编码要一致"]
     C8["<b>实现对照与练习（第八章）</b><br/>• torchtitan、Megatron-Bridge、diffusers<br/>• 四种放法的账本脚本"]
-    classDef outside fill:#fff3e0,stroke:#b45309
-    classDef inside fill:#e3f2fd,stroke:#1565c0
-    classDef both fill:#e8f5e9,stroke:#2e7d32
-    class C3,C4 outside
-    class C5,C6 inside
-    class C7,C8 both
     C2 -- "外面的冻结模块：放在哪" --> C3
-    C3 -- "一个框架怎样取舍" --> C4
     C4 -- "里面的冻结模块：怎样冻结" --> C5
-    C5 -- "冻结之后梯度怎样流" --> C6
     C6 -- "两种冻结模块都要定精度" --> C7
     C7 -- "三个框架各放在哪" --> C8
+    classDef ledger fill:#eceff1,stroke:#607d8b;
+    classDef outside fill:#fff3e0,stroke:#b45309;
+    classDef inside fill:#e3f2fd,stroke:#1565c0;
+    classDef both fill:#e8f5e9,stroke:#2e7d32;
+    classDef cmp fill:#f5f5f5,stroke:#616161;
+    class C2 ledger;
+    class C3,C4 outside;
+    class C5,C6 inside;
+    class C7 both;
+    class C8 cmp;
 ```
 
 **说明**：
 
-- [第二章](#二冻结模块的账只剩权重与前向)把冻结参数与训练参数放在同一本账上：每参数字节数、每 token 的 FLOPs，以及 torchtitan 一步里三个冻结模块各占多少；
-- 橙色的[第三章](#三四种放法的账)和[第四章](#四torchtitan-的-parallelize_encoderst5-分片clip-不分片)是**外面**的冻结模块：四种放法的显存、通信与时间，以及 torchtitan 为什么只分片 T5；
-- 蓝色的[第五章](#五冻结在源码里改了什么)和[第六章](#六冻结在训练模块之前与之后反向走多远)是**里面**的冻结模块：`requires_grad` 一个开关在 autograd、DDP、优化器里各改了什么，冻结在 merger 之前与之后的反向范围；
-- 绿色的[第七章](#七冻结模块的精度)和[第八章](#八实现对照与练习)两种都适用：编码用什么精度，三个框架的对照与练习。
+- **冻结模块的账**：冻结参数与训练参数放在同一本账上：每参数字节数、每 token 的 FLOPs，以及 torchtitan 一步里三个冻结模块各占多少（[第二章](#二冻结模块的账只剩权重与前向)）。
+- **四种放法的账**：外面的冻结模块每卡一份、FSDP 分片、CPU offload、预先算好，各自的显存、通信与时间（[第三章](#三四种放法的账)）。
+- **torchtitan 的选择**：为什么只分片 T5、CLIP 不分片（[第四章](#四torchtitan-的-parallelize_encoderst5-分片clip-不分片)）。
+- **冻结在源码里改了什么**：里面的冻结模块，`requires_grad` 一个开关在 autograd、DDP、优化器里各改了什么（[第五章](#五冻结在源码里改了什么)）。
+- **反向走多远**：冻结在 merger 之前与之后的反向范围（[第六章](#六冻结在训练模块之前与之后反向走多远)）。
+- **冻结模块的精度**：两种冻结模块都要定编码用什么精度，训练与推理要一致（[第七章](#七冻结模块的精度)）。
+- **实现对照与练习**：三个框架的对照与四种放法的账本脚本（[第八章](#八实现对照与练习)）。
 
 四种放法的账先放在这里（T5-XXL，每卡数字，按公式估算，推导在第三章）：
 

@@ -79,39 +79,50 @@ struct C10_API NoGradGuard : public AutoGradMode {
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：本篇主线：先讲语言机制，再讲 PyTorch 用它们搭出的守卫与 TLS 传播，然后是并行、CUDA launch 与 SIMD
 flowchart TB
-    C2["<b>线程、锁与条件变量（第二章）</b><br/>• std::thread：必须 join 或 detach<br/>• std::mutex 与两种锁守卫<br/>• condition_variable：wait 必须配谓词<br/>• 从 c10::ThreadPool 读起"]
-    C3["<b>C++ 内存模型（第三章）</b><br/>• 为什么需要内存模型<br/>• 六种 memory order<br/>• release/acquire 建立 happens-before<br/>• vLLM CPU 后端的共享内存握手"]
-    C4["<b>引用计数的内存序（第四章）</b><br/>• 增：relaxed 就够<br/>• 减：acq_rel<br/>• 与 std::shared_ptr 对照"]
-    C5["<b>thread_local（第五章）</b><br/>• 存储类别，不是类型<br/>• c10 里有哪些线程局部状态<br/>• 为什么做成线程局部的"]
-    C6["<b>守卫模式（第六章）</b><br/>• NoGradGuard<br/>• InferenceMode<br/>• 守卫之上的守卫<br/>• 守卫的分类"]
-    C7["<b>LocalDispatchKeySet.h（第七章）</b><br/>• included 与 excluded 两个集合<br/>• 零初始化 + XOR<br/>• 两个 RAII 守卫与非 RAII API"]
-    C8["<b>DeviceGuard 的两层设计（第八章）</b><br/>• DeviceGuardImplInterface：虚接口<br/>• InlineDeviceGuard&lt;T&gt;：内联模板<br/>• CUDAStreamGuard"]
-    C9["<b>torch.no_grad() 的完整链路（第九章）</b><br/>• 从 Python 到 TLS<br/>• 为什么对其他线程不生效<br/>• ThreadLocalState：显式传播 TLS"]
-    C10["<b>at::parallel_for（第十章）</b><br/>• 接口层与决策层<br/>• OpenMP 与原生线程池两个执行层<br/>• 线程数从哪里来"]
-    C11["<b>CUDA kernel launch 不用锁（第十一章）</b><br/>• stream 的顺序语义<br/>• 当前设备与当前 stream 都是线程局部的<br/>• 哪里还是有锁的"]
-    C12["<b>SIMD 简介（第十二章）</b><br/>• Vectorized&lt;T&gt; 的通用回退与具体 ISA<br/>• inline namespace CPU_CAPABILITY<br/>• 在 kernel 里怎么用"]
+    subgraph LANG["语言机制（第二至五章）"]
+        direction TB
+        C2["<b>线程、锁与条件变量（第二章）</b><br/>• std::thread：必须 join 或 detach<br/>• std::mutex 与两种锁守卫<br/>• condition_variable：wait 必须配谓词<br/>• 从 c10::ThreadPool 读起"]
+        C3["<b>C++ 内存模型（第三章）</b><br/>• 为什么需要内存模型<br/>• 六种 memory order<br/>• release/acquire 建立 happens-before<br/>• vLLM CPU 后端的共享内存握手"]
+        C4["<b>引用计数的内存序（第四章）</b><br/>• 增：relaxed 就够<br/>• 减：acq_rel<br/>• 与 std::shared_ptr 对照"]
+        C5["<b>thread_local（第五章）</b><br/>• 存储类别，不是类型<br/>• c10 里有哪些线程局部状态<br/>• 为什么做成线程局部的"]
+        C2 -- "共享数据不只靠锁" --> C3
+        C3 -- "落到一个真实的原子字段" --> C4
+        C4 -- "不共享的状态：每线程一份" --> C5
+    end
+    subgraph TLS["守卫、TLS 与 no_grad 的链路（第六至九章）"]
+        direction TB
+        C6["<b>守卫模式（第六章）</b><br/>• NoGradGuard<br/>• InferenceMode<br/>• 守卫之上的守卫<br/>• 守卫的分类"]
+        C7["<b>LocalDispatchKeySet.h（第七章）</b><br/>• included 与 excluded 两个集合<br/>• 零初始化 + XOR<br/>• 两个 RAII 守卫与非 RAII API"]
+        C8["<b>DeviceGuard 的两层设计（第八章）</b><br/>• DeviceGuardImplInterface：虚接口<br/>• InlineDeviceGuard&lt;T&gt;：内联模板<br/>• CUDAStreamGuard"]
+        C9["<b>torch.no_grad() 的完整链路（第九章）</b><br/>• 从 Python 到 TLS<br/>• 为什么对其他线程不生效<br/>• ThreadLocalState：显式传播 TLS"]
+        C6 -- "Dispatcher 读的那份 TLS" --> C7
+        C7 -- "同一骨架用在设备切换上" --> C8
+        C8 -- "机制备齐，回答核心问题" --> C9
+    end
+    subgraph PAR["并行、CUDA launch 与 SIMD（第十至十二章）"]
+        direction TB
+        C10["<b>at::parallel_for（第十章）</b><br/>• 接口层与决策层<br/>• OpenMP 与原生线程池两个执行层<br/>• 线程数从哪里来"]
+        C11["<b>CUDA kernel launch 不用锁（第十一章）</b><br/>• stream 的顺序语义<br/>• 当前设备与当前 stream 都是线程局部的<br/>• 哪里还是有锁的"]
+        C12["<b>SIMD 简介（第十二章）</b><br/>• Vectorized&lt;T&gt; 的通用回退与具体 ISA<br/>• inline namespace CPU_CAPABILITY<br/>• 在 kernel 里怎么用"]
+        C10 -- "GPU 上的并发" --> C11
+        C11 -- "每个线程内部的数据并行" --> C12
+    end
     C13["<b>mini-c10（第十三章）</b><br/>• 原子引用计数<br/>• GradMode.h 与 Parallel.h<br/>• 两个线程的 TLS 隔离"]
     C14["<b>工程实践建议与常见错误（第十四章）</b><br/>• 内存序<br/>• 锁<br/>• TLS 与守卫<br/>• 并行"]
-    C2 -- "共享数据不只靠锁" --> C3
-    C3 -- "落到一个真实的原子字段" --> C4
-    C4 -- "不共享的状态：每线程一份" --> C5
     C5 -- "谁来改 TLS、改完怎么恢复" --> C6
-    C6 -- "Dispatcher 读的那份 TLS" --> C7
-    C7 -- "同一骨架用在设备切换上" --> C8
-    C8 -- "机制备齐，回答核心问题" --> C9
     C9 -- "parallel_for 为什么不传播 TLS" --> C10
-    C10 -- "GPU 上的并发" --> C11
-    C11 -- "每个线程内部的数据并行" --> C12
     C12 -- "用自己的代码实现一遍" --> C13
     C13 -- "归纳成写代码时的规则" --> C14
     classDef lang fill:#eef4fb,stroke:#5b8dc9,color:#222
-    classDef tls fill:#e8f4f8,stroke:#00788f,color:#222
-    classDef par fill:#fdf2e3,stroke:#c98a2b,color:#222
+    classDef tls fill:#e0f7fa,stroke:#00838f,color:#222
+    classDef par fill:#fde7c8,stroke:#c98a00,color:#222
     classDef src fill:#e8f5e9,stroke:#2e7d32,color:#222
+    classDef tips fill:#f3e5f5,stroke:#8e24aa,color:#222
     class C2,C3,C4,C5 lang
     class C6,C7,C8,C9 tls
     class C10,C11,C12 par
-    class C13,C14 src
+    class C13 src
+    class C14 tips
 ```
 
 **说明**：

@@ -30,29 +30,35 @@ updated: 2026-11-17
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：本篇主线：度量三章、时间维度三章、空间维度一章，最后一个完整案例
 flowchart TB
-    C2["<b>异步执行模型（第二章）</b><br/>• time.time() 为什么会骗你<br/>• Stream 是队列<br/>• 同步是测量的边界"]
-    C3["<b>Benchmark 方法（第三章）</b><br/>• torch.utils.benchmark 与 warmup<br/>• 口径决定结论<br/>• 正确性测试先于性能"]
-    C4["<b>Profiler 与 Nsight（第四章）</b><br/>• torch.profiler 的表格与时间线<br/>• Nsight Systems 与 Nsight Compute<br/>• 从形态到归类"]
-    C5["<b>CPU 侧瓶颈（第五章）</b><br/>• Python-bound 与 Launch-bound<br/>• 六个处方：增大 batch、融合、CUDA Graphs 等"]
-    C6["<b>GPU 侧瓶颈（第六章）</b><br/>• Memory-bound 与 Compute-bound<br/>• Roofline<br/>• 处方：融合、低精度、数据布局"]
-    C7["<b>两侧之间的瓶颈（第七章）</b><br/>• Sync-bound 与隐式同步点<br/>• 批量取回、异步拷贝、多 Stream 重叠<br/>• 特例：数据加载"]
+    subgraph MEASURE["度量（第二至四章）"]
+        direction TB
+        C2["<b>异步执行模型（第二章）</b><br/>• time.time() 为什么会骗你<br/>• Stream 是队列<br/>• 同步是测量的边界"]
+        C3["<b>Benchmark 方法（第三章）</b><br/>• torch.utils.benchmark 与 warmup<br/>• 口径决定结论<br/>• 正确性测试先于性能"]
+        C4["<b>Profiler 与 Nsight（第四章）</b><br/>• torch.profiler 的表格与时间线<br/>• Nsight Systems 与 Nsight Compute<br/>• 从形态到归类"]
+        C2 -- "计时边界定了，怎样得到稳定的数" --> C3
+        C3 -- "数可信了，看时间花在哪一类" --> C4
+    end
+    subgraph TIME["时间维度（第五至七章）"]
+        direction TB
+        C5["<b>CPU 侧瓶颈（第五章）</b><br/>• Python-bound 与 Launch-bound<br/>• 六个处方：增大 batch、融合、CUDA Graphs 等"]
+        C6["<b>GPU 侧瓶颈（第六章）</b><br/>• Memory-bound 与 Compute-bound<br/>• Roofline<br/>• 处方：融合、低精度、数据布局"]
+        C7["<b>两侧之间的瓶颈（第七章）</b><br/>• Sync-bound 与隐式同步点<br/>• 批量取回、异步拷贝、多 Stream 重叠<br/>• 特例：数据加载"]
+        C5 -- "Kernel 变大后，瓶颈移到 GPU" --> C6
+        C6 -- "两侧互相等待" --> C7
+    end
     C8["<b>显存（第八章）</b><br/>• 构成与 Caching Allocator<br/>• 碎片、峰值、泄漏<br/>• 时间与空间的交换"]
     C9["<b>完整案例（第九章）</b><br/>• Transformer block 的训练 step<br/>• 四轮修改与优化报告"]
-    C2 -- "计时边界定了，怎样得到稳定的数" --> C3
-    C3 -- "数可信了，看时间花在哪一类" --> C4
     C4 -- "GPU 稀疏、CPU 在忙" --> C5
-    C5 -- "Kernel 变大后，瓶颈移到 GPU" --> C6
-    C6 -- "两侧互相等待" --> C7
     C7 -- "时间之外的另一个维度" --> C8
     C8 -- "诊断流程在一个真实 step 上走一遍" --> C9
-    classDef measure fill:#f4f4f4,stroke:#888;
-    classDef time fill:#fde9d9,stroke:#c0392b;
-    classDef space fill:#e8f5e9,stroke:#1e8449;
-    classDef case fill:#e0f2fe,stroke:#0369a1;
-    class C2,C3,C4 measure;
-    class C5,C6,C7 time;
-    class C8 space;
-    class C9 case;
+    classDef measure fill:#f4f4f4,stroke:#888,color:#222
+    classDef time fill:#fdecea,stroke:#c62828,color:#222
+    classDef space fill:#e8f5e9,stroke:#2e7d32,color:#222
+    classDef case fill:#eef4fb,stroke:#5b8dc9,color:#222
+    class C2,C3,C4 measure
+    class C5,C6,C7 time
+    class C8 space
+    class C9 case
 ```
 
 **说明**：

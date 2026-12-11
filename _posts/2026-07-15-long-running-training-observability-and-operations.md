@@ -31,39 +31,53 @@ Llama 3 论文（Dubey et al. 2024）报告的 54 天里 419 次意外中断，�
 本篇的组织方式是跟着一次事故走一遍：先有采集好的信号，才可能看到异常；看到异常之后第一刀是判别"停住了"还是"变慢了"，两条路用的是两套互不重叠的工具；工具给出的结论都要落到同一个粒度上——某个 rank 的某次操作，或者某张卡的某个计数器。章节顺序就是这条链路的顺序。
 
 ```mermaid
-%% 图：从一个症状到一个结论的链路：三层指标采集、告警、两条排查路径与结论的粒度
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：本篇主线：采集好的信号经告警变成一条消息，判别停住还是变慢，两条路径收敛到一个粒度，再回到流程与成本
 flowchart TB
-  COL["<b>三层指标的采集（第二章）</b><br/>• 任务层：loss、MFU、step 时间、step 是否前进<br/>• 进程层：每 rank 阶段时间、memory_stats<br/>• 硬件层：DCGM 的温度、时钟、XID"]
-  SINK["<b>两种落地（第二章）</b><br/>• TensorBoard / W&B：按 step 的曲线，看训练健不健康<br/>• Prometheus：按时间与 rank 的时序，是告警源"]
+  COL["<b>三层指标的采集与落地（第二章）</b><br/>• 任务层：loss、MFU、step 时间、step 是否前进<br/>• 进程层：每 rank 阶段时间、memory_stats<br/>• 硬件层：DCGM 的温度、时钟、XID<br/>• TensorBoard / W&B：按 step 的曲线<br/>• Prometheus：按时间与 rank 的时序"]
   AL["<b>告警把异常变成一条消息（第五章）</b><br/>• page：step 停止、NaN、XID、MFU 掉 15%<br/>• record：其余，白天看<br/>• 按 job 聚合、抑制成串"]
   Q{"step 计数停了，<br/>还是只是变慢了？"}
-  HANG["<b>hang：等不到的那次通信（第三章）</b><br/>• Flight Recorder 环形缓冲，超时时所有 rank 各 dump 一份<br/>• torchfrtrace 按 collective_seq_id 对齐各 rank<br/>• NCCL 之外用 py-spy 与 TORCH_DISTRIBUTED_DEBUG"]
-  SLOW["<b>变慢：多出来的那一段时间（第四章）</b><br/>• 四个嫌疑各有一个决定性指标<br/>• 新旧两份 profiler trace 做差<br/>• 少数 rank 上开 Nsight Systems"]
+  subgraph PATH["两条互不重叠的排查路径（第三、四章）"]
+    direction TB
+    HANG["<b>hang：等不到的那次通信（第三章）</b><br/>• Flight Recorder 环形缓冲，超时时所有 rank 各 dump 一份<br/>• torchfrtrace 按 collective_seq_id 对齐各 rank<br/>• NCCL 之外用 py-spy 与 TORCH_DISTRIBUTED_DEBUG"]
+    SLOW["<b>变慢：多出来的那一段时间（第四章）</b><br/>• 四个嫌疑各有一个决定性指标<br/>• 新旧两份 profiler trace 做差<br/>• 少数 rank 上开 Nsight Systems"]
+    HANG ~~~ SLOW
+  end
   LOC["<b>结论的粒度</b><br/>• 第几次集合通信上谁缺席、谁发的尺寸不同<br/>• 或者哪张卡的时钟、链路、数据源出了问题"]
-  OPS["<b>流程与成本（第六、七章）</b><br/>• 开训清单让这些信号在事故之前就已经存在<br/>• runbook 把结论变成命令，复盘记下检测与恢复的分解<br/>• GPU 小时的换算决定先修哪一项"]
-  COL --> SINK --> AL --> Q
+  subgraph RUN["把结论变成日常：流程与成本（第六、七章）"]
+    direction TB
+    OPS["<b>运维流程（第六章）</b><br/>• 开训清单让这些信号在事故之前就已经存在<br/>• runbook 把结论变成命令<br/>• 复盘记下检测与恢复的时间分解"]
+    COST["<b>成本视角（第七章）</b><br/>• 一次事故折成 GPU 小时<br/>• 哪一段最贵决定先修哪一项"]
+    OPS -->|"每一项值不值得修，折成 GPU 小时看"| COST
+  end
+  COL --> AL
+  AL --> Q
   Q -->|"step 计数不前进"| HANG
   Q -->|"step 时间变长 / MFU 下滑"| SLOW
   HANG --> LOC
   SLOW --> LOC
   LOC --> OPS
-  OPS -.->|"清单与复盘反过来决定下次采什么"| COL
+  COST -.->|"清单与复盘反过来决定下次采什么"| COL
   classDef collect fill:#e3f2fd,stroke:#1e6bb8;
   classDef judge fill:#fff8e1,stroke:#c58a00;
   classDef tool fill:#e8f5e9,stroke:#2e7d32;
-  class COL,SINK collect;
+  classDef ops fill:#fde9d9,stroke:#c0504d;
+  class COL collect;
   class AL,Q judge;
-  class HANG,SLOW,LOC,OPS tool;
+  class HANG,SLOW,LOC tool;
+  class OPS,COST ops;
 ```
 
-- **三层指标的采集**（[第二章](#二三层指标的采集)）：任务层一份、进程层每 rank 一份、硬件层每卡一份；其中"step 是否前进"是唯一能区分"在跑"和"卡住"的量。
-- **两种落地**（[第二章](#二三层指标的采集)）：TensorBoard / W&B 存按 step 的曲线供分析，Prometheus 存按时间与 rank 的时序供告警，两边有重叠但职责不换。
-- **告警**（[第五章](#五告警设计)）：只有 page 与 record 两级，判据是"没人处理的话接下来一小时会不会持续损失 GPU 小时"。
+**说明**：
+
+- **三层指标的采集与落地**：任务层一份、进程层每 rank 一份、硬件层每卡一份，其中「step 是否前进」是唯一能区分「在跑」和「卡住」的量；曲线进 TensorBoard / W&B 供分析，时序进 Prometheus 供告警（[第二章](#二三层指标的采集)）。
+- **告警**：只有 page 与 record 两级，判据是「没人处理的话接下来一小时会不会持续损失 GPU 小时」（[第五章](#五告警设计)）。
 - **判别**：step 计数不前进走 hang 的路径，step 时间变长走性能回归的路径；先分这一刀，是因为两条路径之后用的工具几乎没有交集。
-- **hang 的排查**（[第三章](#三hang-排查flight-recorder)）：Flight Recorder 记下最近 N 次集合通信的元数据，超时时所有 rank 一起 dump，分析器按序号对齐，第一个不一致的地方就是答案。
-- **变慢的排查**（[第四章](#四性能回归的排查)）：先用四个零成本的指标各排除一个嫌疑，再用新旧两份 trace 做差，最后才在少数 rank 上开 Nsight。
-- **结论的粒度**：两条路径都要收敛到"某个 rank 的某次操作"或"某张卡的某个计数器"，停在"集群好像变慢了"上无法处置。
-- **流程与成本**（[第六章](#六运维流程)、[第七章](#七成本视角)）：开训清单保证信号在事故前就存在，runbook 把结论变成命令，成本换算决定先修哪一项。
+- **hang 的排查**：Flight Recorder 记下最近 N 次集合通信的元数据，超时时所有 rank 一起 dump，分析器按序号对齐，第一个不一致的地方就是答案（[第三章](#三hang-排查flight-recorder)）。
+- **变慢的排查**：先用四个零成本的指标各排除一个嫌疑，再用新旧两份 trace 做差，最后才在少数 rank 上开 Nsight（[第四章](#四性能回归的排查)）。
+- **结论的粒度**：两条路径都要收敛到「某个 rank 的某次操作」或「某张卡的某个计数器」，停在「集群好像变慢了」上无法处置。
+- **运维流程**：开训清单保证信号在事故前就存在，runbook 把结论变成命令，复盘把检测与恢复的时间拆开（[第六章](#六运维流程)）。
+- **成本视角**：把一次事故和一项改进都折成 GPU 小时，决定先修哪一项（[第七章](#七成本视角)）。
 
 这条链路上流动的不是模型状态，而是**观测数据本身**。它们的生命周期差别很大：有的只活在一个进程的内存里、写满就被覆盖，有的是节点上的文件、进程死了还在。排障时最常见的失败不是"没有这个指标"，而是"需要看它的时候它已经不存在了"，或者"只有卡住的那个进程自己看得见"：
 

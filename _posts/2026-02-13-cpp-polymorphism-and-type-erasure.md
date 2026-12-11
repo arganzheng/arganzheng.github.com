@@ -82,31 +82,44 @@ Java 里"按运行时类型选实现"的惯用做法基本只有一种：接口�
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：本篇主线：先逐个讲清几种多态机制，再用它们读懂 KernelFunction 与 IValue，最后走完 at::add 的分发链路
 flowchart TB
-    C2["<b>虚函数与 vtable（第二章）</b><br/>• virtual、override、final 与抽象类<br/>• 虚调用在机器层面做了什么<br/>• 为什么 TensorImpl 有虚函数而 Tensor 没有<br/>• 手工 vtable：PyInterpreterVTable"]
-    C3["<b>函数指针（第三章）</b><br/>• 语法与函数类型<br/>• 运行期与编译期函数指针<br/>• 用 void* 存函数指针"]
-    C4["<b>可调用对象（第四章）</b><br/>• std::function：拥有型的类型擦除<br/>• c10::function_ref：非拥有的类型擦除<br/>• 函数对象与 lambda 作为模板参数"]
-    C5["<b>CRTP（第五章）</b><br/>• 编译期多态的模式<br/>• 源码里的真实用例"]
-    C6["<b>类型擦除：KernelFunction（第六章）</b><br/>• 三个字段<br/>• unboxed 路径<br/>• boxed 路径<br/>• 为什么两条路径都要"]
-    C7["<b>c10::IValue（第七章）</b><br/>• tag + payload<br/>• 先问再拆：isTensor / toTensor<br/>• std::variant 与 std::visit"]
+    subgraph MECH["几种多态机制（第二至五章）"]
+        direction TB
+        C2["<b>虚函数与 vtable（第二章）</b><br/>• virtual、override、final 与抽象类<br/>• 虚调用在机器层面做了什么<br/>• 为什么 TensorImpl 有虚函数而 Tensor 没有<br/>• 手工 vtable：PyInterpreterVTable"]
+        C3["<b>函数指针（第三章）</b><br/>• 语法与函数类型<br/>• 运行期与编译期函数指针<br/>• 用 void* 存函数指针"]
+        C4["<b>可调用对象（第四章）</b><br/>• std::function：拥有型的类型擦除<br/>• c10::function_ref：非拥有的类型擦除<br/>• 函数对象与 lambda 作为模板参数"]
+        C5["<b>CRTP（第五章）</b><br/>• 编译期多态的模式<br/>• 源码里的真实用例"]
+        C2 -- "虚函数之外的运行期分派" --> C3
+        C3 -- "函数指针带不了状态" --> C4
+        C4 -- "实现在编译期就确定时" --> C5
+    end
+    subgraph TE["PyTorch 的类型擦除：KernelFunction 与 IValue（第六、七章）"]
+        direction TB
+        C6["<b>类型擦除：KernelFunction（第六章）</b><br/>• 三个字段<br/>• unboxed 路径<br/>• boxed 路径<br/>• 为什么两条路径都要"]
+        C7["<b>c10::IValue（第七章）</b><br/>• tag + payload<br/>• 先问再拆：isTensor / toTensor<br/>• std::variant 与 std::visit"]
+        C6 -- "boxed 路径的栈上放的是什么" --> C7
+    end
     C8["<b>异常（第八章）</b><br/>• c10::Error<br/>• TORCH_CHECK 展开成什么<br/>• 跨越 C++/Python 边界"]
-    C9["<b>at::add 的完整分发链路（第九章）</b><br/>• torchgen 生成的入口<br/>• Dispatcher::call<br/>• OperatorEntry::lookup 与两张表<br/>• 从 KernelFunction::call 到 kernel 函数体"]
-    C10["<b>mini-c10：最小的 Dispatcher（第十章）</b><br/>• DispatchKey、IValue<br/>• KernelFunction、OperatorEntry、Dispatcher<br/>• 验证"]
+    subgraph CHAIN["at::add 的分发链路：读源码与自己实现（第九、十章）"]
+        direction TB
+        C9["<b>at::add 的完整分发链路（第九章）</b><br/>• torchgen 生成的入口<br/>• Dispatcher::call<br/>• OperatorEntry::lookup 与两张表<br/>• 从 KernelFunction::call 到 kernel 函数体"]
+        C10["<b>mini-c10：最小的 Dispatcher（第十章）</b><br/>• DispatchKey、IValue<br/>• KernelFunction、OperatorEntry、Dispatcher<br/>• 验证"]
+        C9 -- "用自己的代码实现一遍" --> C10
+    end
     C11["<b>工程实践建议与常见错误（第十一章）</b><br/>• 虚函数<br/>• 函数指针与类型擦除<br/>• 可调用对象的选择<br/>• IValue 与 variant<br/>• 异常"]
-    C2 -- "虚函数之外的运行期分派" --> C3
-    C3 -- "函数指针带不了状态" --> C4
-    C4 -- "实现在编译期就确定时" --> C5
     C5 -- "几种机制组合起来" --> C6
-    C6 -- "boxed 路径的栈上放的是什么" --> C7
     C7 -- "kernel 检查失败时怎样回到 Python" --> C8
     C8 -- "机制备齐，走一遍真实调用" --> C9
-    C9 -- "用自己的代码实现一遍" --> C10
     C10 -- "归纳成写代码时的规则" --> C11
     classDef mech fill:#eef4fb,stroke:#5b8dc9,color:#222
-    classDef torch fill:#fde7c8,stroke:#c98a00,color:#222
-    classDef src fill:#e8f5e9,stroke:#2e7d32,color:#222
+    classDef te fill:#fde7c8,stroke:#c98a00,color:#222
+    classDef exc fill:#fdecea,stroke:#c62828,color:#222
+    classDef chain fill:#e8f5e9,stroke:#2e7d32,color:#222
+    classDef tips fill:#f3e5f5,stroke:#8e24aa,color:#222
     class C2,C3,C4,C5 mech
-    class C6,C7,C8 torch
-    class C9,C10,C11 src
+    class C6,C7 te
+    class C8 exc
+    class C9,C10 chain
+    class C11 tips
 ```
 
 **说明**：

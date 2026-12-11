@@ -28,34 +28,42 @@ LLM 训练每隔几百步算一次验证集 loss：从验证集里取几十个 b
 %% 图：本篇主线：从「评测要生成」到一次验证的账、指标的账与三种放法
 flowchart TB
     C2["<b>LLM、VLM 与扩散模型的评测（第二章）</b><br/>• LLM、VLM：验证 loss，几秒；VLM 另有基准题<br/>• 扩散模型：验证 loss 看不出图的好坏，要生成"]
-    C3["<b>torchtitan 的 validator（第三章）</b><br/>• 每 1000 步，12 个 batch，前 50 个样本生成图<br/>• Megatron-Bridge 的 FLUX、Wan 只算验证 loss"]
-    C4["<b>一次验证的账（第四章）</b><br/>• 生成一张图 3.5 s，被 all-gather 卡住<br/>• 一次验证约 51 步训练，每 1000 步多 5%"]
+    subgraph VAL["一次验证的账（第三、四章）"]
+        direction TB
+        C3["<b>torchtitan 的 validator（第三章）</b><br/>• 每 1000 步，12 个 batch，前 50 个样本生成图<br/>• Megatron-Bridge 的 FLUX、Wan 只算验证 loss"]
+        C4["<b>一次验证的账（第四章）</b><br/>• 生成一张图 3.5 s，被 all-gather 卡住<br/>• 一次验证约 51 步训练，每 1000 步多 5%"]
+        C3 -- "把两段换成秒" --> C4
+    end
     C5["<b>指标的账（第五章）</b><br/>• FID、CLIP score、GenEval、VBench<br/>• 算力几乎全在生成，FID-10K 要 7.3 GPU 时"]
     C6["<b>三种放法（第六章）</b><br/>• 同步：训练停下等<br/>• 异步：存 checkpoint，另一组卡生成<br/>• 代理：只算验证 loss"]
     C7["<b>EMA 权重还是训练权重（第七章）</b><br/>• EMA 落后训练约 s/9 步<br/>• diffusers 的交换要搬 2 × 48 GB"]
     C8["<b>练习（第八章）</b><br/>• 评测账本脚本<br/>• 把 torchtitan 的验证改成异步"]
     C2 -- "扩散模型的验证要生成，看一个框架怎么做" --> C3
-    C3 -- "把两段换成秒" --> C4
     C4 -- "从 400 张验证图到上万张的正式指标" --> C5
     C5 -- "这么贵的活放在哪" --> C6
     C6 -- "生成用哪份权重" --> C7
     C7 -- "全部公式写成代码" --> C8
-    classDef why fill:#eceff1,stroke:#607d8b
-    classDef cost fill:#e3f2fd,stroke:#1565c0
-    classDef place fill:#fff3e0,stroke:#b45309
-    classDef use fill:#e8f5e9,stroke:#2e7d32
-    class C2 why
-    class C3,C4,C5 cost
-    class C6,C7 place
-    class C8 use
+    classDef why fill:#eceff1,stroke:#607d8b;
+    classDef cost fill:#e3f2fd,stroke:#1565c0;
+    classDef metric fill:#fff8e1,stroke:#f9a825;
+    classDef place fill:#fff3e0,stroke:#b45309;
+    classDef use fill:#e8f5e9,stroke:#2e7d32;
+    class C2 why;
+    class C3,C4 cost;
+    class C5 metric;
+    class C6,C7 place;
+    class C8 use;
 ```
 
 **说明**：
 
-- 灰色的[第二章](#二llmvlm-与扩散模型的训练中评测)讲**为什么要生成**：LLM 与 VLM 的验证 loss 是一次前向，扩散模型的验证 loss 随时间步变化、看不出 CFG 与采样的问题；
-- 蓝色的三章算**代价**：[第三章](#三torchtitan-的-validator一次验证做了什么)读 validator 的源码，[第四章](#四一次验证相当于多少步训练)把它换成训练步数，[第五章](#五指标的算力账)算正式指标要多少 GPU 时；
-- 橙色的两章讲**怎样放**：[第六章](#六三种放法)的同步、异步、代理三种方案，[第七章](#七用-ema-权重还是训练权重生成)生成时用 EMA 权重还是训练权重；
-- 绿色的[第八章](#八练习)给出账本脚本与异步验证的脚本。
+- **LLM、VLM 与扩散模型的评测**：LLM 与 VLM 的验证 loss 是一次前向，扩散模型的验证 loss 随时间步变化、看不出 CFG 与采样的问题，所以要生成（[第二章](#二llmvlm-与扩散模型的训练中评测)）。
+- **torchtitan 的 validator**：读 validator 的源码，一次验证做了什么（[第三章](#三torchtitan-的-validator一次验证做了什么)）。
+- **一次验证的账**：把一次验证换成训练步数（[第四章](#四一次验证相当于多少步训练)）。
+- **指标的账**：FID、CLIP score、GenEval、VBench 这些正式指标要多少 GPU 时（[第五章](#五指标的算力账)）。
+- **三种放法**：同步、异步、代理三种方案各把代价挪到哪（[第六章](#六三种放法)）。
+- **EMA 权重还是训练权重**：生成时用哪份权重（[第七章](#七用-ema-权重还是训练权重生成)）。
+- **练习**：账本脚本与异步验证的脚本（[第八章](#八练习)）。
 
 ### 1. 本篇的算例
 

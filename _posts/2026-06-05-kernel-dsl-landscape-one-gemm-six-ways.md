@@ -29,22 +29,34 @@ date: 2026-06-05
 %% 图：本篇主线：从一个 GEMM 的七个决定，到六种写法各自接手哪些，再到怎么选
 flowchart TB
     C2["<b>同一个 GEMM 的七个决定（第二章）</b><br/>• tile、线程映射、搬运、swizzle、fragment、mma、流水<br/>• CUDA C++ 全部手写：约 150 行"]
-    C3["<b>CUTLASS / CuTe C++（第三章）</b><br/>• 决定写成模板参数，CollectiveBuilder 补齐<br/>• nvcc 提前编译，按架构出一份"]
-    C4["<b>CuTe DSL（第四章）</b><br/>• 同一套 Layout、Atom、TiledMma，写在 Python 里<br/>• MLIR 编到 PTX，运行时 JIT"]
-    C5["<b>Triton（第五章）</b><br/>• 只写 block 级张量运算<br/>• 编译器选 layout、流水、指令"]
-    C6["<b>TileLang（第六章）</b><br/>• 块级写法，但显式分配 shared / fragment<br/>• 编译器推断布局，生成 CUDA C++"]
-    C7["<b>ThunderKittens（第七章）</b><br/>• C++ 头文件库，tile 是类型<br/>• 库排 fragment 与 swizzle，程序员排 warp 分工与流水"]
-    C8["<b>六种写法并排（第八章）</b><br/>• 七个决定各由谁做<br/>• 谁生成 PTX、换来什么、锁定什么"]
-    C9["<b>怎么选（第九章）</b><br/>• 硬件覆盖、极限性能、迭代速度<br/>• 每多一种写法的工程成本"]
+    subgraph W["五种写法各接手哪些决定（第三到七章）"]
+        direction TB
+        C3["<b>CUTLASS / CuTe C++（第三章）</b><br/>• 决定写成模板参数，CollectiveBuilder 补齐<br/>• nvcc 提前编译，按架构出一份"]
+        C4["<b>CuTe DSL（第四章）</b><br/>• 同一套 Layout、Atom、TiledMma，写在 Python 里<br/>• MLIR 编到 PTX，运行时 JIT"]
+        C5["<b>Triton（第五章）</b><br/>• 只写 block 级张量运算<br/>• 编译器选 layout、流水、指令"]
+        C6["<b>TileLang（第六章）</b><br/>• 块级写法，但显式分配 shared / fragment<br/>• 编译器推断布局，生成 CUDA C++"]
+        C7["<b>ThunderKittens（第七章）</b><br/>• C++ 头文件库，tile 是类型<br/>• 库排 fragment 与 swizzle，程序员排 warp 分工与流水"]
+        C3 -->|"同一套抽象换成 Python"| C4
+        C5 -->|"存储层级、流水交还程序员"| C6
+        C3 -->|"只要 tile 原语"| C7
+    end
+    subgraph CMP["并排与选择（第八、九章）"]
+        direction TB
+        C8["<b>六种写法并排（第八章）</b><br/>• 七个决定各由谁做<br/>• 谁生成 PTX、换来什么、锁定什么"]
+        C9["<b>怎么选（第九章）</b><br/>• 硬件覆盖、极限性能、迭代速度<br/>• 每多一种写法的工程成本"]
+        C8 -->|"七个决定各归谁清楚了，按约束选"| C9
+    end
     C2 -->|"从全部手写开始"| C3
-    C3 -->|"同一套抽象换成 Python"| C4
     C2 -->|"从块往下全交给编译器"| C5
-    C5 -->|"存储层级、流水交还程序员"| C6
-    C3 -->|"只要 tile 原语"| C7
-    C4 --> C8
+    C4 -->|"五种写法放到同一张表里"| C8
     C6 --> C8
     C7 --> C8
-    C8 --> C9
+    classDef base fill:#e3f2fd,stroke:#1565c0
+    classDef way fill:#fff3e0,stroke:#b45309
+    classDef cmp fill:#e8f5e9,stroke:#2e7d32
+    class C2 base
+    class C3,C4,C5,C6,C7 way
+    class C8,C9 cmp
 ```
 
 **说明**：
@@ -55,7 +67,8 @@ flowchart TB
 - [第五章](#五triton块级编译器接手)：Triton 只让程序员写到 block tile，下面全部交给编译器；
 - [第六章](#六tilelang块级写法存储层级与流水由程序员标)：TileLang 也写到 block tile，但 shared 与寄存器 fragment 由程序员显式分配，流水深度、布局与 swizzle 可以手动指定；
 - [第七章](#七thunderkittensc-里的-tile-类型)：ThunderKittens 让程序员写到 warp 持有的寄存器 tile，fragment 布局与 swizzle 由 tile 类型决定，warp 分工与同步仍是手写；
-- [第八章](#八六种写法并排谁决定什么谁生成-ptx)与[第九章](#九怎么选)：并排比较与选择。
+- [第八章](#八六种写法并排谁决定什么谁生成-ptx)：六种写法并排，七个决定各由谁做，谁生成 PTX，换来什么、锁定什么；
+- [第九章](#九怎么选)：按硬件覆盖、极限性能、迭代速度选写法，并算上每多一种写法的工程成本。
 
 「程序员写到哪一层」可以落在同一个 GEMM 的 tile 层级上看：
 

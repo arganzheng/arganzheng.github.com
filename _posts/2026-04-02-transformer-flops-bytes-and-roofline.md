@@ -31,11 +31,56 @@ $$
 
 ## 一、总览：从参数表到成本表
 
-全篇是一条推导链：权重形状定下每个 GEMM 的 $$k$$、$$n$$，运行时再给出 $$m$$，由此算出 FLOPs 和字节数，两者相除得到算术强度，与硬件的 ridge point 一比，就知道时间由带宽还是由算力决定。prefill 与 decode 用的是同一组权重，只因为 $$m$$ 不同，在最后一步走向两边。第七章由此回答核心问题，第八章换到训练侧，第九章把整条推导写进 `llm_cost.py`：
+全篇是一条推导链（第二至六章）：权重形状定下每个 GEMM 的 $$k$$、$$n$$，第二章由此算出 FLOPs；第三章给出运行时的 $$m$$；第四章算出每步从 HBM 读的字节；第五章把两者相除得到算术强度，与硬件的 ridge point 比较；第六章得出时间由带宽还是由算力决定。prefill 与 decode 用的是同一组权重，只因为 $$m$$ 不同，在最后一步走向两边。第七章由此回答核心问题，第八章换到训练侧，第九章把整条推导写进 `llm_cost.py`。
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：本篇主线：推导链从 FLOPs、m、字节到算术强度与时间下界，再回答核心问题、换到训练侧、写进 llm_cost.py
+flowchart TB
+    subgraph DERIVE["推导链：从权重形状到时间下界（第二至六章）"]
+        direction TB
+        C2["<b>算量（第二章）</b><br/>• 一次 GEMM $$2mkn$$，每参数每 token 2 FLOPs<br/>• 参与 GEMM 的参数 $$N_{gemm} \approx 7.5\text{B}$$，embedding 查表不算<br/>• attention 上下文项：每 token $$4dsL$$"]
+        C3["<b>prefill 与 decode（第三章）</b><br/>• prefill：m = s，prompt 的 token 数<br/>• decode：m = B，batch 里的请求数"]
+        C4["<b>访存量（第四章）</b><br/>• 权重：15.0 GB，与 m 无关<br/>• KV cache：B × s × 128 KiB"]
+        C5["<b>Roofline（第五章）</b><br/>• 算术强度 I = FLOPs ÷ 字节<br/>• H100 的 ridge point ≈ 295"]
+        C6["<b>时间下界（第六章）</b><br/>• decode：memory-bound，B = 1 时 4.5 ms<br/>• prefill：compute-bound，8K 时约 0.14 s"]
+        C2 -->|"2mkn 里的 m 在两个阶段各是多少"| C3
+        C3 -->|"同一个 m 下，每步从 HBM 读多少字节"| C4
+        C4 -->|"FLOPs ÷ 字节，与 ridge point 比"| C5
+        C5 -->|"低于 ridge 看带宽，高于看算力"| C6
+    end
+    C7["<b>核心问题（第七章）</b><br/>• 只看权重要 B ≈ 295 才到 ridge<br/>• 8K 上下文下 KV cache 要 295 GiB，单卡放不下"]
+    C8["<b>训练侧（第八章）</b><br/>• 每 token $$6N$$<br/>• 激活值显存与 MFU"]
+    C9["<b>实践（第九章）</b><br/>• llm_cost.py 加上 FLOPs 与字节<br/>• decode 每步与 prefill 的时间下界<br/>• 与实测对照：差距从哪来"]
+    C6 -->|"decode 要多大 batch 才越过 ridge"| C7
+    C7 -->|"推理之外，换到训练侧"| C8
+    C8 -->|"把推导写成函数，与实测对照"| C9
+    classDef derive fill:#e3f2fd,stroke:#1565c0;
+    classDef core fill:#fff3e0,stroke:#b45309;
+    classDef train fill:#f3e5f5,stroke:#7b1fa2;
+    classDef prac fill:#e8f5e9,stroke:#2e7d32;
+    class C2,C3,C4,C5,C6 derive;
+    class C7 core;
+    class C8 train;
+    class C9 prac;
+```
+
+**说明**：
+
+- **算量**：一次 $$[m, k] \times [k, n]$$ 是 $$2mkn$$ FLOPs，权重项每 token $$2N_{gemm} \approx 15.0$$ GFLOPs；输入 embedding 只查表不算，attention 上下文项随上下文长度增长（[第二章](#二算量flops-从哪里来)）。
+- **prefill 与 decode**：同一组矩阵，prefill 一次送入 $$s$$ 个 token，decode 每步每个请求只算 1 个，两种 GEMM 形状只差在 $$m$$（[第三章](#三prefill-与-decode同一组矩阵两种-gemm-形状)）。
+- **访存量**：权重每步整读一遍，与 $$m$$ 无关；KV cache 每步读 $$B \cdot s$$ 个 token 的量（[第四章](#四访存量每一步要从-hbm-读什么)）。
+- **Roofline**：权重 GEMM 的算术强度就是 $$m$$，与 H100 约 295 FLOP/byte 的 ridge point 比较（[第五章](#五roofline把-flops-和字节数放到同一张图上)）。
+- **时间下界**：decode 由带宽决定，prefill 由算力决定，两者各有一个下界（[第六章](#六时间下界)）。
+- **核心问题**：decode 要 compute-bound 需要 $$B \approx 295$$，但这个 batch 的 KV cache 放不下，而且总强度被 KV 读取压低（[第七章](#七核心问题batch-多大-decode-才-compute-bound)）。
+- **训练侧**：每 token $$6N$$，前向的激活要活到反向；MFU 怎样算（[第八章](#八训练侧激活值显存与-mfu)）。
+- **实践**：在 `llm_cost.py` 里新增 FLOPs、字节、ridge point 与时间下界的函数，并与实测对照（[第九章](#九实践llm_costpy-增加-flops字节数与时间下界)）。
+
+推导链里各个量的依赖关系如下：权重形状与 $$m$$ 一起决定 FLOPs 和字节数，prefill 与 decode 在与 ridge point 比较时分开。
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 290}}}%%
-%% 图：本篇主线：从参数表到时间下界的推导链，prefill 与 decode 在算术强度处分开，最后写进 llm_cost.py
+%% 图：从参数表到时间下界的推导链：prefill 与 decode 在算术强度处分开，最后写进 llm_cost.py
 flowchart TB
     P["<b>权重形状</b><br/>每个矩阵 #91;k, n#93;，参与 GEMM 的参数 $$N_{gemm} \approx 7.5\text{B}$$"]
     M["<b>运行时的 m（第三章）</b><br/>• prefill：m = s，prompt 的 token 数<br/>• decode：m = B，batch 里的请求数"]

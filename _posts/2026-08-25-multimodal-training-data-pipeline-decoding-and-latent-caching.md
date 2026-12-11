@@ -38,34 +38,47 @@ Table: torchtitan 默认配置下一个 FLUX 训练样本在路上的四种样�
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：本篇主线：一个样本从存储到 GPU 的路径，每一站放在哪、代价多少
 flowchart TB
-    C2["<b>样本怎样存（第二章）</b><br/>• WebDataset：tar 里同名前缀的几个文件<br/>• Energon：给每个 tar 建字节偏移索引<br/>• cc12m-wds：2176 个分片，每样本约 105 KiB"]
-    C3["<b>解码与预处理放在哪（第三章）</b><br/>• 图像：CPU 上丢弃、缩放、随机裁剪<br/>• 视频：CPU、GPU（NVDEC）还是离线<br/>• 81 帧 720p 解码后 213.6 MiB，latent 9.23 MiB"]
-    C4["<b>数据加载进程要几个（第四章）</b><br/>• W ≥ B·t_cpu / t_step<br/>• TP、CP 组里每个 rank 都在读<br/>• 不够时 GPU 利用率每 W 步掉一次底"]
-    C5["<b>编码现算还是预先算好（第五章）</b><br/>• torchtitan：每步在训练卡上现算<br/>• Megatron-Bridge 的 Wan：离线算好写成分片<br/>• 不到一轮的训练里，预先算好不省算力"]
-    C6["<b>预先算好的存储账（第六章）</b><br/>• 图像：文本嵌入是 latent 的 128 倍<br/>• 视频：latent 占大头<br/>• 256² 时每样本 4.03 MiB，是原始数据的 39 倍"]
-    C7["<b>随机增强与 CFG 置空（第七章）</b><br/>• 裁剪、翻转、VAE 采样怎样保留<br/>• 存一份空文本的嵌入<br/>• 时间步与噪声不受影响"]
+    subgraph READ["读出与解码（第二至四章）"]
+        direction TB
+        C2["<b>样本怎样存（第二章）</b><br/>• WebDataset：tar 里同名前缀的几个文件<br/>• Energon：给每个 tar 建字节偏移索引<br/>• cc12m-wds：2176 个分片，每样本约 105 KiB"]
+        C3["<b>解码与预处理放在哪（第三章）</b><br/>• 图像：CPU 上丢弃、缩放、随机裁剪<br/>• 视频：CPU、GPU（NVDEC）还是离线<br/>• 81 帧 720p 解码后 213.6 MiB，latent 9.23 MiB"]
+        C4["<b>数据加载进程要几个（第四章）</b><br/>• W ≥ B·t_cpu / t_step<br/>• TP、CP 组里每个 rank 都在读<br/>• 不够时 GPU 利用率每 W 步掉一次底"]
+        C2 -- "读出来的是压缩字节" --> C3
+        C3 -- "每样本多少 CPU 时间" --> C4
+    end
+    subgraph ENC["冻结编码：现算还是预先算好（第五至七章）"]
+        direction TB
+        C5["<b>编码现算还是预先算好（第五章）</b><br/>• torchtitan：每步在训练卡上现算<br/>• Megatron-Bridge 的 Wan：离线算好写成分片<br/>• 不到一轮的训练里，预先算好不省算力"]
+        C6["<b>预先算好的存储账（第六章）</b><br/>• 图像：文本嵌入是 latent 的 128 倍<br/>• 视频：latent 占大头<br/>• 256² 时每样本 4.03 MiB，是原始数据的 39 倍"]
+        C7["<b>随机增强与 CFG 置空（第七章）</b><br/>• 裁剪、翻转、VAE 采样怎样保留<br/>• 存一份空文本的嵌入<br/>• 时间步与噪声不受影响"]
+        C5 -- "选了预先算好" --> C6
+        C6 -- "存下来的是固定值" --> C7
+    end
     C8["<b>断点续训的数据状态（第八章）</b><br/>• torchtitan：按 DP rank 存迭代器状态<br/>• Energon：位置加缓冲区里的样本键<br/>• 两者都不允许改 DP 大小后恢复"]
     C9["<b>三个框架的对照（第九章）</b><br/>• torchtitan、Megatron-Bridge、diffusers"]
-    classDef read fill:#e3f2fd,stroke:#1565c0
-    classDef enc fill:#fff3e0,stroke:#b45309
-    classDef keep fill:#e8f5e9,stroke:#2e7d32
-    class C2,C3,C4 read
-    class C5,C6,C7 enc
-    class C8,C9 keep
-    C2 -- "读出来的是压缩字节" --> C3
-    C3 -- "每样本多少 CPU 时间" --> C4
     C4 -- "像素进了训练进程" --> C5
-    C5 -- "选了预先算好" --> C6
-    C6 -- "存下来的是固定值" --> C7
     C7 -- "管线定了，中断后怎样接上" --> C8
     C8 -- "三个框架各怎样选" --> C9
+    classDef read fill:#e3f2fd,stroke:#1565c0;
+    classDef enc fill:#fff3e0,stroke:#b45309;
+    classDef keep fill:#e8f5e9,stroke:#2e7d32;
+    classDef cmp fill:#f5f5f5,stroke:#616161;
+    class C2,C3,C4 read;
+    class C5,C6,C7 enc;
+    class C8 keep;
+    class C9 cmp;
 ```
 
 **说明**：
 
-- 蓝色三章是**读**：[第二章](#二样本怎样存webdataset-分片与-energon)讲磁盘上的格式，[第三章](#三解码与预处理放在-cpu-还是-gpu)讲解码与预处理在哪做，[第四章](#四数据加载进程要几个)把它们换算成进程数；
-- 橙色三章是**编码**：[第五章](#五编码每步现算还是预先算好)比较两种做法，[第六章](#六预先算好的存储账)算预先算好的存储，[第七章](#七随机增强与-cfg-置空在预先算好之后)讲预先算好之后每轮还能随机什么；
-- 绿色两章是**接续与对照**：[第八章](#八断点续训的数据状态)讲 checkpoint 里的数据状态，[第九章](#九三个框架的对照)是三个框架的对照表。
+- **样本怎样存**：磁盘上的格式，WebDataset 的 tar 分片与 Energon 的索引（[第二章](#二样本怎样存webdataset-分片与-energon)）。
+- **解码与预处理放在哪**：图像、视频的解码与预处理在 CPU、GPU 还是离线做（[第三章](#三解码与预处理放在-cpu-还是-gpu)）。
+- **数据加载进程要几个**：把每样本的 CPU 时间换算成进程数（[第四章](#四数据加载进程要几个)）。
+- **编码现算还是预先算好**：每步在训练卡上现算与离线算好写成分片，两种做法的比较（[第五章](#五编码每步现算还是预先算好)）。
+- **预先算好的存储账**：图像与视频每样本要存多少字节（[第六章](#六预先算好的存储账)）。
+- **随机增强与 CFG 置空**：预先算好之后每轮还能随机什么（[第七章](#七随机增强与-cfg-置空在预先算好之后)）。
+- **断点续训的数据状态**：checkpoint 里的数据状态，以及中断后怎样接上（[第八章](#八断点续训的数据状态)）。
+- **三个框架的对照**：存储格式、解码、编码、置空、数据状态的对照表（[第九章](#九三个框架的对照)）。
 
 一个样本在两种管线里经手的东西如下图。左边是 torchtitan 训 FLUX（每步现算编码），右边是 Megatron-Bridge 训 Wan2.1（离线算好）：
 

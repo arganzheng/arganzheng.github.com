@@ -27,18 +27,23 @@ flowchart TB
     C2["<b>五处改动（第二章）</b><br/>• LayerNorm → RMSNorm<br/>• 位置表 → RoPE<br/>• GELU 两矩阵 FFN → SwiGLU 三矩阵<br/>• MHA → GQA：K / V 投影变窄<br/>• 去掉所有 bias"]
     C3["<b>读配置（第三章）</b><br/>• GPT-2 small 与 Llama-3-8B 的配置对照<br/>• 三代模型的实践地图<br/>• 2025、2026 年路线图上的新点"]
     C4["<b>参数量（第四章）</b><br/>• 一层七个矩阵，加 embedding 与 lm_head<br/>• 公式，代入 8B、70B、405B<br/>• 参数分布与常见算错<br/>• DeepSeek-V3：dense 公式在哪里失效"]
-    C5["<b>源码对照（第五章）</b><br/>• LlamaRMSNorm、LlamaAttention、LlamaMLP<br/>• DecoderLayer → Model → ForCausalLM 的持有关系"]
-    C6["<b>实践（第六章）</b><br/>• llm_cost.py 第一版<br/>• 从超参数打印逐组件参数量"]
+    subgraph CHECK["到代码和脚本里核对（第五、六章）"]
+        direction TB
+        C5["<b>源码对照（第五章）</b><br/>• LlamaRMSNorm、LlamaAttention、LlamaMLP<br/>• DecoderLayer → Model → ForCausalLM 的持有关系"]
+        C6["<b>实践（第六章）</b><br/>• llm_cost.py 第一版<br/>• 从超参数打印逐组件参数量"]
+        C5 -->|"用脚本复算一遍"| C6
+    end
     C2 -->|"五处改动对应配置里的哪些字段"| C3
     C3 -->|"字段定下每个矩阵的形状"| C4
     C4 -->|"这些矩阵在代码里叫什么"| C5
-    C5 -->|"用脚本复算一遍"| C6
-    classDef why fill:#fff3e0,stroke:#b45309
-    classDef count fill:#e3f2fd,stroke:#1565c0
-    classDef check fill:#e8f5e9,stroke:#2e7d32
-    class C2 why
-    class C3,C4 count
-    class C5,C6 check
+    classDef why fill:#fff3e0,stroke:#b45309;
+    classDef cfg fill:#fff8e1,stroke:#f9a825;
+    classDef count fill:#e3f2fd,stroke:#1565c0;
+    classDef check fill:#e8f5e9,stroke:#2e7d32;
+    class C2 why;
+    class C3 cfg;
+    class C4 count;
+    class C5,C6 check;
 ```
 
 **说明**：

@@ -30,29 +30,39 @@ updated: 2026-12-10
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：本篇主线：一次 dist.all_reduce 先经 c10d 分层到 ProcessGroupNCCL，再看它在 stream 上的排法，以及之后的 tensor 回收、重叠、编译入口、超时与其他后端
 flowchart TB
-    A["<b>c10d 的分层（第二章）</b><br/>• init_process_group 与 Store<br/>• ncclUniqueId 经 Store 分发<br/>• new_group 与 ncclCommSplit"]
-    B["<b>ProcessGroupNCCL 的对象模型（第三章）</b><br/>• communicator 按 deviceKey 懒创建<br/>• WorkNCCL 的起止 event<br/>• 内部 stream 从全局池借来"]
+    subgraph PRE["调用到达之前要建好的（第二、三章）"]
+        direction TB
+        A["<b>c10d 的分层（第二章）</b><br/>• init_process_group 与 Store<br/>• ncclUniqueId 经 Store 分发<br/>• new_group 与 ncclCommSplit"]
+        B["<b>ProcessGroupNCCL 的对象模型（第三章）</b><br/>• communicator 按 deviceKey 懒创建<br/>• WorkNCCL 的起止 event<br/>• 内部 stream 从全局池借来"]
+        A -->|"调用到达 ProcessGroupNCCL"| B
+    end
     C["<b>stream 语义（第四章）</b><br/>• collective() 的七步<br/>• 同步模式排在当前 stream，异步模式排在内部 stream<br/>• wait() 等的是 event，CPU 何时真的阻塞"]
-    D["<b>输入 tensor 的生命周期（第五章）</b><br/>• Caching Allocator 跨 stream 回收的危险<br/>• recordStream 换成 stash 到 TensorShelf"]
-    E["<b>计算通信重叠（第六章）</b><br/>• GPU 上并发的条件与重叠杀手<br/>• profiler 里怎么看<br/>• 合并小消息与 DDP bucket"]
+    subgraph POST["kernel 排出去之后（第五、六章）"]
+        direction TB
+        D["<b>输入 tensor 的生命周期（第五章）</b><br/>• Caching Allocator 跨 stream 回收的危险<br/>• recordStream 换成 stash 到 TensorShelf"]
+        E["<b>计算通信重叠（第六章）</b><br/>• GPU 上并发的条件与重叠杀手<br/>• profiler 里怎么看<br/>• 合并小消息与 DDP bucket"]
+        D -->|"回收安全了，再看能不能与计算并行"| E
+    end
     F["<b>函数式集合通信（第七章）</b><br/>• AsyncCollectiveTensor 与 wait_tensor<br/>• torch.compile 重排通信"]
     G["<b>错误处理与超时（第八章）</b><br/>• watchdog 每 100 ms 查一遍 work<br/>• 超时后的四种处置<br/>• heartbeat monitor"]
     H["<b>对照（第九章）</b><br/>• Gloo、UCC<br/>• vLLM 的 PyNccl<br/>• 对称内存"]
-    A -->|"调用到达 ProcessGroupNCCL"| B
     B -->|"对象在一次调用里怎么配合"| C
     C -->|"kernel 还没跑完，输入能不能回收"| D
-    C -->|"两条 stream 之间没有依赖的那段时间"| E
     E -->|"由编译器而不是用户来排通信"| F
     C -->|"work 交给 watchdog 之后"| G
     A -->|"换掉 Backend 这一层"| H
-    classDef layer fill:#f5f5f5,stroke:#616161;
+    classDef pre fill:#f5f5f5,stroke:#616161;
     classDef core fill:#e3f2fd,stroke:#1565c0;
-    classDef after fill:#e8f5e9,stroke:#2e7d32;
+    classDef post fill:#e8f5e9,stroke:#2e7d32;
+    classDef comp fill:#f3e5f5,stroke:#7b1fa2;
     classDef err fill:#fff3e0,stroke:#ef6c00;
-    class A,H layer;
-    class B,C core;
-    class D,E,F after;
+    classDef alt fill:#fff8e1,stroke:#f9a825;
+    class A,B pre;
+    class C core;
+    class D,E post;
+    class F comp;
     class G err;
+    class H alt;
 ```
 
 **说明**：

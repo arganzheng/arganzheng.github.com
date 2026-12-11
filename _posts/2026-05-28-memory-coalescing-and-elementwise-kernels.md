@@ -32,6 +32,51 @@ AI 负载里除 GEMM 与 attention 之外的绝大多数算子——激活函数
 
 ## 一、总览
 
+本篇按「怎么到 90%、为什么停在 90%」组织。第二到四章是连续 tensor 跑满带宽的三个环节：一个 warp 的访存怎样合并，每线程一次搬多少字节，同时有多少请求在路上。第五、六章把它推广到任意 stride，并读 PyTorch 的实现。第七章说明 90% 之后只剩融合这一条路。第八章动手把 BF16 add 写到 90%。
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：本篇主线：先把连续 tensor 推到带宽上限，再推广到任意 stride 与 PyTorch 的实现，最后是融合与动手
+flowchart TB
+    subgraph G1["连续 tensor 跑满带宽的三个环节（第二到四章）"]
+        direction TB
+        C2["<b>一个 warp 的内存请求（第二章）</b><br/>• 32 字节 sector 与 128 字节 cache line<br/>• 访问模式与效率表<br/>• AoS 与 SoA、写入与只读路径"]
+        C3["<b>向量化访存（第三章）</b><br/>• 每线程 4 字节为什么不够<br/>• float4、__nv_bfloat162 与 int4<br/>• 对齐要求与尾部处理"]
+        C4["<b>grid-stride loop 与占用率（第四章）</b><br/>• grid 不必等于元素数<br/>• Little's law：在飞字节 = 带宽 × 延迟<br/>• 占用率的约束"]
+        C2 -->|"合并之后，每条指令搬多少字节"| C3
+        C3 -->|"每线程搬够了，同时要有多少 warp 在飞"| C4
+    end
+    subgraph G2["任意 stride 与 PyTorch 的实现（第五、六章）"]
+        direction TB
+        C5["<b>非连续 Tensor（第五章）</b><br/>• 线性 index 变成多维 offset<br/>• TensorIterator 在 host 侧做了什么"]
+        C6["<b>读 ATen 的 elementwise 实现（第六章）</b><br/>• gpu_kernel 的路径选择<br/>• 向量化与非向量化两条路径<br/>• AT_DISPATCH"]
+        C5 -->|"连续与非连续两种情况，ATen 怎么分派"| C6
+    end
+    C7["<b>融合：90% 之后（第七章）</b><br/>• 三个 kernel 与一个 kernel<br/>• Inductor 融合的收益来源"]
+    C8["<b>实践：把 BF16 add 推到 90%（第八章）</b><br/>• naive、向量化、向量化 + grid-stride 三个版本<br/>• 通用 2D stride 版本与 load_inline 测试<br/>• 最后 8–10% 为什么拿不到"]
+    C4 -->|"连续的做到了，非连续的怎么办"| C5
+    C6 -->|"单个 kernel 到顶了，还剩少搬字节"| C7
+    C7 -->|"动手写出前面的各个版本"| C8
+    classDef g1 fill:#e3f2fd,stroke:#1565c0
+    classDef g2 fill:#e8f5e9,stroke:#2e7d32
+    classDef fu fill:#fff3e0,stroke:#b45309
+    classDef lab fill:#f3e5f5,stroke:#7b1fa2
+    class C2,C3,C4 g1
+    class C5,C6 g2
+    class C7 fu
+    class C8 lab
+```
+
+**说明**：
+
+- **一个 warp 的内存请求**：32 个地址按 32 字节 sector 归并，访问模式决定搬进来的字节里有多少有用（[第二章](#二一个-warp-的内存请求发生了什么)）。
+- **向量化访存**：每线程一次加载 16 字节，指令数减到 1/4（相对 float）或 1/8（相对 BF16）；代价是对齐要求和尾部处理（[第三章](#三向量化访存)）。
+- **grid-stride loop 与占用率**：带宽 × 延迟给出必须同时在路上的字节数，靠 warp 数和每 warp 加载宽度凑够（[第四章](#四grid-stride-loop-与占用率)）。
+- **非连续 Tensor**：stride 与 broadcast 让线性 index 要换算成多维 offset，TensorIterator 在 host 侧先做广播、合并维度、按 stride 重排（[第五章](#五非连续-tensorstride-与-broadcast)）。
+- **读 ATen 的 elementwise 实现**：`gpu_kernel` 按是否连续、能否向量化落到三个 kernel 之一（[第六章](#六读-aten-的-elementwise-实现)）。
+- **融合**：单个 elementwise kernel 到 90% 之后再无可挖，能做的是把几个 kernel 合成一个、少搬中间结果（[第七章](#七融合90-之后)）。
+- **实践**：三个版本逐步逼近 0.81 ms 的下界，再写一个支持 stride 与 broadcast 的通用版本（[第八章](#八实践把-bf16-add-推到-90)）。
+
 一个 elementwise kernel 的时间几乎全花在一条路径上：warp 发出加载指令，32 个地址被归并成 sector，经 L1、L2 到 HBM 取回，算完再原路写回。下图是这条路径，以及决定它能否跑满带宽的几个环节在哪一章展开：
 
 ```mermaid

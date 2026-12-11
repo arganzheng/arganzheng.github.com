@@ -47,19 +47,24 @@ PyTorch 在本篇里是被拆开看的样本，与系列其他篇一样——目
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：本篇主线：名字、目录与库、PyTorch 的构建与打包，再亲手搭一遍，最后是定位错误
 flowchart TB
-    C2["<b>命名空间（第二章）</b><br/>• c10::、at::、torch:: 对应三个层次<br/>• torch:: 如何「包含」at::<br/>• 一个命名空间可以横跨多个库"]
-    C3["<b>源码布局与库布局（第三章）</b><br/>• 目录 → 库：用一个小工程实现<br/>• PUBLIC 与 PRIVATE<br/>• import torch 时加载了什么<br/>• 自定义扩展链接到哪一个"]
-    C4["<b>PyTorch 的构建与打包（第四章）</b><br/>• 小工程的每条命令在 PyTorch 里的写法<br/>• stub.c 与 setup.py：_C 怎么编出来<br/>• 从 setup.py 到 wheel 再到下游扩展"]
+    subgraph DIM["三个维度：名字、目录与库、构建与打包（第二至四章）"]
+        direction TB
+        C2["<b>命名空间（第二章）</b><br/>• c10::、at::、torch:: 对应三个层次<br/>• torch:: 如何「包含」at::<br/>• 一个命名空间可以横跨多个库"]
+        C3["<b>源码布局与库布局（第三章）</b><br/>• 目录 → 库：用一个小工程实现<br/>• PUBLIC 与 PRIVATE<br/>• import torch 时加载了什么<br/>• 自定义扩展链接到哪一个"]
+        C4["<b>PyTorch 的构建与打包（第四章）</b><br/>• 小工程的每条命令在 PyTorch 里的写法<br/>• stub.c 与 setup.py：_C 怎么编出来<br/>• 从 setup.py 到 wheel 再到下游扩展"]
+        C2 -- "名字不决定符号进哪个库" --> C3
+        C3 -- "小工程的写法在 PyTorch 里对应哪几行" --> C4
+    end
     C5["<b>实践二：mini-c10（第五章）</b><br/>• 目录结构<br/>• 第一个符号：Version.h / Version.cpp<br/>• 手工走一遍四个阶段<br/>• CMake 骨架"]
     C6["<b>工程实践建议与常见错误（第六章）</b><br/>• 按阶段定位错误<br/>• 头文件卫生<br/>• 链接与部署<br/>• 读 PyTorch 源码的定位技巧"]
-    C2 -- "名字不决定符号进哪个库" --> C3
-    C3 -- "小工程的写法在 PyTorch 里对应哪几行" --> C4
     C4 -- "照同样的结构自己搭一个" --> C5
     C5 -- "搭的过程中会遇到的错误" --> C6
     classDef dim fill:#eef4fb,stroke:#5b8dc9,color:#222
     classDef prac fill:#e8f5e9,stroke:#2e7d32,color:#222
+    classDef tips fill:#f4f4f4,stroke:#888,color:#222
     class C2,C3,C4 dim
-    class C5,C6 prac
+    class C5 prac
+    class C6 tips
 ```
 
 **说明**：

@@ -30,12 +30,20 @@ updated: 2026-12-10
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：本篇主线：沿一条 GPU 到 GPU 的路径往外走，从链路到读拓扑、到主机与集群、再到实测
 flowchart TB
-  O["<b>五条路径、三个量级（第一章）</b><br/>• 路径：数据从发送方显存到接收方显存经过的链路与部件<br/>• 节点内四条、节点间一条<br/>• 单向带宽：几百 GB/s、几十 GB/s、个位数到几十 GB/s"]
-  P["<b>PCIe（第二章）</b><br/>• GT/s 换算成 GB/s<br/>• root complex、switch、P2P<br/>• ACS 与 IOMMU"]
-  N["<b>NVLink 与 NVSwitch（第三章）</b><br/>• 每代的链路数与带宽<br/>• any-to-any 全带宽、NVLS"]
-  K["<b>网卡与网络（第四章）</b><br/>• IB 代际、RoCE v2<br/>• 8 卡为什么配 8 张网卡"]
+  O["<b>五条路径、三个量级（本章）</b><br/>• 路径：数据从发送方显存到接收方显存经过的链路与部件<br/>• 节点内四条、节点间一条<br/>• 单向带宽：几百 GB/s、几十 GB/s、个位数到几十 GB/s"]
+  subgraph LINKS["路上的三种链路（第二到四章）"]
+    direction TB
+    P["<b>PCIe（第二章）</b><br/>• GT/s 换算成 GB/s<br/>• root complex、switch、P2P<br/>• ACS 与 IOMMU"]
+    N["<b>NVLink 与 NVSwitch（第三章）</b><br/>• 每代的链路数与带宽<br/>• any-to-any 全带宽、NVLS"]
+    K["<b>网卡与网络（第四章）</b><br/>• IB 代际、RoCE v2<br/>• 8 卡为什么配 8 张网卡"]
+  end
   R["<b>读拓扑（第五章）</b><br/>• topo -m 的六个等级<br/>• 回答核心问题：NV12、PIX、SYS<br/>• NCCL 的路径类型与选网卡"]
-  H["<b>路上的 CPU 与主机内存（第六、七章）</b><br/>• NUMA 亲和与绑核<br/>• pinned memory 与 staging buffer"]
+  subgraph HOST["路上的 CPU 与主机内存（第六、七章）"]
+    direction TB
+    H6["<b>NUMA 与亲和（第六章）</b><br/>• socket、内存节点与 PCIe 设备的归属<br/>• 绑核为什么影响通信性能<br/>• NCCL 怎样读取并使用亲和"]
+    H7["<b>主机内存在路径上的位置（第七章）</b><br/>• pinned memory：DMA 的前提<br/>• staging buffer：数据何时必须经过主机内存<br/>• 什么时候可以绕过"]
+    H6 -->|"线程与 buffer 落定，再看数据要不要落主机内存"| H7
+  end
   C["<b>集群级拓扑（第八章）</b><br/>• fat-tree 与超额订阅<br/>• rail-optimized"]
   M["<b>测一测（第九章）</b><br/>• 每段链路用哪个工具测<br/>• 测出的数字与标称值比"]
   O -->|"GPU 的 PCIe 出口"| P
@@ -44,26 +52,31 @@ flowchart TB
   P -->|"lspci 里的 PCIe 树"| R
   N -->|"topo -m 里的 NV#"| R
   K -->|"GPU 与网卡隔几跳"| R
-  R -->|"路径经过 CPU 时"| H
+  R -->|"路径经过 CPU 时"| H6
   R -->|"走出机箱时"| C
-  H -->|"测主机侧的几段"| M
+  H7 -->|"测主机侧的几段"| M
   C -->|"测网络那一段"| M
   classDef ov fill:#f5f5f5,stroke:#616161;
   classDef link fill:#e3f2fd,stroke:#1565c0;
   classDef read fill:#fff8e1,stroke:#f9a825;
+  classDef host fill:#f3e5f5,stroke:#7b1fa2;
   classDef out fill:#e8f5e9,stroke:#2e7d32;
   class O ov;
   class P,N,K link;
   class R read;
-  class H,C,M out;
+  class H6,H7 host;
+  class C,M out;
 ```
 
 **说明**：
 
 - **五条路径、三个量级**（本章）：先把「路径」说清楚，并给出三个量级的带宽，后面每一章都在解释其中一段。
-- **PCIe、NVLink 与 NVSwitch、网卡与网络**（[第二章](#二pcielane代际root-complex-与-p2p)、[第三章](#三nvlink-与-nvswitch)、[第四章](#四网卡与网络infinibandroce-与-8-卡-8-网卡)）：路上的三种链路，各讲它的带宽怎么来、在哪里会打折。
+- **PCIe**（[第二章](#二pcielane代际root-complex-与-p2p)）：GPU 对外唯一的通用出口；从 GT/s 换算带宽，P2P 走 switch 还是走 root complex，ACS 与 IOMMU 为什么会让 P2P 不可用。
+- **NVLink 与 NVSwitch**（[第三章](#三nvlink-与-nvswitch)）：节点内 GPU 之间的高速链路，NVSwitch 让任意一对 GPU 都用满全部链路，节点内的 β 因此与谁和谁通信无关。
+- **网卡与网络**（[第四章](#四网卡与网络infinibandroce-与-8-卡-8-网卡)）：节点间唯一的出口，IB 与 RoCE v2 的速率代际，以及网卡速率为什么按一条 PCIe x16 能喂饱来选。
 - **读拓扑**（[第五章](#五读拓扑nvidia-smi-topo--mlspci--tv-与-topo--mp)）：把三种链路汇总成读 `nvidia-smi topo -m` 的方法，正面回答核心问题，并对上 NCCL 内部的路径类型。
-- **路上的 CPU 与主机内存**（[第六章](#六numa-与亲和)、[第七章](#七主机内存在路径上的位置)）：路径经过 CPU 时，proxy 线程和 buffer 落在哪个 NUMA 节点、数据要不要在主机内存里落一次脚。
+- **NUMA 与亲和**（[第六章](#六numa-与亲和)）：路径经过 CPU 时，proxy 线程和 buffer 落在哪个 NUMA 节点，决定提交请求、轮询完成要不要跨 UPI。
+- **主机内存在路径上的位置**（[第七章](#七主机内存在路径上的位置)）：P2P 或 GPUDirect RDMA 走不通时，数据要在 pinned 的 staging buffer 里落一次脚，PCIe 上多走一遍。
 - **集群级拓扑**（[第八章](#八集群级拓扑fat-tree-与-rail-optimized)）：节点间那条路径在交换网里的部分，跨 leaf 时 β 不再是常数。
 - **测一测**（[第九章](#九测一测每段链路的实际带宽)）：每一段用哪个工具测、测出的数字应该落在什么区间，填回代价模型。
 

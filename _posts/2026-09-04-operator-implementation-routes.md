@@ -24,37 +24,46 @@ hidden_states = self.mlp(hidden_states)
 
 ## 一、总览
 
-本文按**一段计算从源码到 kernel 走哪条路**来组织。第二章把「加残差、RMSNorm、量化」这三步按四条路线各实现一遍；第三章展开其中 vLLM 自己维护的那一条，即图上的融合 pass；第四章用前两章的结果回答核心问题：vLLM 的默认值为什么这样定；第五、六章讲这个选择的两个约束：不透明算子的代价、与 CUDA Graph 的配合；第七章回到手写这条路线，看可选的技术栈。
+本文按**一段计算从源码到 kernel 走哪条路**来组织。第二章把「加残差、RMSNorm、量化」这三步按四条路线各实现一遍；第三章展开其中 vLLM 自己维护的那一条，即图上的融合 pass；第四章用前两章的结果回答核心问题：vLLM 的默认值为什么这样定；第五到七章讲选了手写 kernel 之后的约束：第五、六章是不透明算子的代价、与 CUDA Graph 的配合，第七章回到手写这条路线，看可选的技术栈。
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：本篇主线：从四条实现路线到默认值、约束与技术栈
 flowchart TB
-    C2["<b>四条实现路线（第二章）</b><br/>• 原语组合、编译器生成<br/>• 图上按模式替换、直接手写"]
-    C3["<b>vLLM 的融合 pass（第三章）</b><br/>• 13 个文件、18 个 pass 类<br/>• 先融合、再 lowering"]
+    subgraph GR["路线（第二、三章）"]
+        direction TB
+        C2["<b>四条实现路线（第二章）</b><br/>• 原语组合、编译器生成<br/>• 图上按模式替换、直接手写"]
+        C3["<b>vLLM 的融合 pass（第三章）</b><br/>• 13 个文件、18 个 pass 类<br/>• 先融合、再 lowering"]
+        C2 -- "第三条由 vLLM 维护" --> C3
+    end
     C4["<b>开编译时默认走参考实现（第四章）</b><br/>• 不开编译：手写 kernel 单点快<br/>• 开编译：参考实现能被融合"]
-    C5["<b>不透明算子的代价（第五章）</b><br/>• Inductor 不融合外部调用<br/>• Fake 实现、函数化的拷贝"]
-    C6["<b>与 CUDA Graph 的配合（第六章）</b><br/>• FULL_AND_PIECEWISE，在 attention 处切开<br/>• 切口也是融合的边界"]
-    C7["<b>手写的技术栈（第七章）</b><br/>• CUDA C++、CUTLASS、CuTe DSL<br/>• Triton、TileLang、Helion"]
+    subgraph GC["选手写 kernel 的约束（第五到七章）"]
+        direction TB
+        C5["<b>不透明算子的代价（第五章）</b><br/>• Inductor 不融合外部调用<br/>• Fake 实现、函数化的拷贝"]
+        C6["<b>与 CUDA Graph 的配合（第六章）</b><br/>• FULL_AND_PIECEWISE，在 attention 处切开<br/>• 切口也是融合的边界"]
+        C7["<b>手写的技术栈（第七章）</b><br/>• CUDA C++、CUTLASS、CuTe DSL<br/>• Triton、TileLang、Helion"]
+        C5 -- "非手写不可时用什么写" --> C7
+        C6 -- "JIT 栈要在捕获前编译" --> C7
+    end
+    C3 -- "两条融合路线何时生效" --> C4
+    C4 -- "选手写 kernel 要付什么" --> C5
+    C4 -- "选中的 kernel 还要能被捕获" --> C6
     classDef route fill:#fff3e0,stroke:#b45309
     classDef why fill:#e3f2fd,stroke:#1565c0
     classDef cons fill:#e8f5e9,stroke:#2e7d32
     class C2,C3 route
     class C4 why
     class C5,C6,C7 cons
-    C2 -- "第三条由 vLLM 维护" --> C3
-    C3 -- "两条融合路线何时生效" --> C4
-    C4 -- "选手写 kernel 要付什么" --> C5
-    C4 -- "选中的 kernel 还要能被捕获" --> C6
-    C5 -- "非手写不可时用什么写" --> C7
-    C6 -- "JIT 栈要在捕获前编译" --> C7
 ```
 
 **说明**：
 
-- 橙色的[第二章](#二四条实现路线)和[第三章](#三vllm-的融合-pass)是**路线**：同一段计算的四种做法，以及其中最依赖引擎的一种；
-- 蓝色的[第四章](#四开编译时默认走参考实现的原因)是**取舍**：把前两章的四种做法放到 vLLM 的两种运行方式里比，得出默认值；
-- 绿色的[第五章](#五不透明算子的代价)、[第六章](#六与-cuda-graph-的配合)和[第七章](#七手写的技术栈)是**约束**：选了手写 kernel 之后，在编译器、CUDA Graph 和人力上各要付出什么。
+- **路线 ① 四条实现路线**：同一段计算的四种做法：原语组合、编译器生成、图上按模式替换、直接手写（[第二章](#二四条实现路线)）。
+- **路线 ② vLLM 的融合 pass**：四条里最依赖引擎的一条，由 vLLM 自己维护：13 个文件、18 个 pass 类，先融合、再 lowering（[第三章](#三vllm-的融合-pass)）。
+- **取舍：开编译时默认走参考实现**：把前两章的四种做法放到 vLLM 的两种运行方式里比，得出默认值（[第四章](#四开编译时默认走参考实现的原因)）。
+- **约束 ① 不透明算子的代价**：编译器一侧：Inductor 不融合外部调用，还要补 Fake 实现、付函数化的拷贝（[第五章](#五不透明算子的代价)）。
+- **约束 ② 与 CUDA Graph 的配合**：选中的 kernel 还要能被捕获；在 attention 处切开的切口也是融合的边界（[第六章](#六与-cuda-graph-的配合)）。
+- **约束 ③ 手写的技术栈**：人力一侧：非手写不可时用什么写，六种技术栈各自换来什么、锁定什么（[第七章](#七手写的技术栈)）。
 
 | 章 | 主题 | 内容 |
 |---|---|---|

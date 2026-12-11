@@ -31,37 +31,49 @@ LLM（Large Language Model，大语言模型）训练的 loss 是下一个 token
 %%{init: {"flowchart": {"wrappingWidth": 460}}}%%
 %% 图：本篇主线：一步训练里时间步、置空、EMA 依次出现，各记一笔系统账
 flowchart TB
-    C2["<b>一步多出的随机量（第二章）</b><br/>• 时间步 t、噪声 ε、置空，各在哪抽、什么形状<br/>• 同一样本的卡要相同，不同样本的卡要不同"]
-    C3["<b>时间步的取法（第三章）</b><br/>• 均匀、logit-normal、mode<br/>• shift：σ = s·u / (1 + (s − 1)·u)"]
-    C4["<b>时间步的系统代价（第四章）</b><br/>• 一步有几个独立的 t<br/>• loss 加权与有效样本数"]
+    subgraph TS["时间步与噪声（第二至四章）"]
+        direction TB
+        C2["<b>一步多出的随机量（第二章）</b><br/>• 时间步 t、噪声 ε、置空，各在哪抽、什么形状<br/>• 同一样本的卡要相同，不同样本的卡要不同"]
+        C3["<b>时间步的取法（第三章）</b><br/>• 均匀、logit-normal、mode<br/>• shift：σ = s·u / (1 + (s − 1)·u)"]
+        C4["<b>时间步的系统代价（第四章）</b><br/>• 一步有几个独立的 t<br/>• loss 加权与有效样本数"]
+        C2 -- "t 从什么分布里抽" --> C3
+        C3 -- "分布与个数决定 loss 方差" --> C4
+    end
     C5["<b>CFG 置空（第五章）</b><br/>• 数据侧逐样本、训练步里整批、不置空<br/>• 空文本嵌入与全零张量"]
-    C6["<b>EMA 的账（第六章）</b><br/>• 11.9B × 4 字节 = 44.3 GiB<br/>• 每卡每步 5–14 ms（分片时）"]
-    C7["<b>EMA 放在哪（第七章）</b><br/>• 卡上分片、CPU、降频<br/>• checkpoint 多三分之一"]
+    subgraph EMA["EMA（第六、七章）"]
+        direction TB
+        C6["<b>EMA 的账（第六章）</b><br/>• 11.9B × 4 字节 = 44.3 GiB<br/>• 每卡每步 5–14 ms（分片时）"]
+        C7["<b>EMA 放在哪（第七章）</b><br/>• 卡上分片、CPU、降频<br/>• checkpoint 多三分之一"]
+        C6 -- "显存与带宽怎样摆" --> C7
+    end
     C8["<b>混合精度下的数值（第八章）</b><br/>• 时间步进模型前变成 bf16<br/>• loss 一律升到 fp32"]
     C9["<b>实现对照与练习（第九章）</b><br/>• 三个框架一张表<br/>• diffusion_objective_ledger.py"]
-    C2 -- "t 从什么分布里抽" --> C3
-    C3 -- "分布与个数决定 loss 方差" --> C4
     C4 -- "条件这一侧的随机量" --> C5
     C5 -- "前向反向、优化器之后" --> C6
-    C6 -- "显存与带宽怎样摆" --> C7
     C7 -- "整步的精度" --> C8
     C8 -- "三个框架各怎样做" --> C9
-    classDef rnd fill:#fff3e0,stroke:#b45309
-    classDef cond fill:#f3e5f5,stroke:#7b1fa2
-    classDef ema fill:#e3f2fd,stroke:#1565c0
-    classDef use fill:#e8f5e9,stroke:#2e7d32
-    class C2,C3,C4 rnd
-    class C5 cond
-    class C6,C7 ema
-    class C8,C9 use
+    classDef rnd fill:#fff3e0,stroke:#b45309;
+    classDef cond fill:#f3e5f5,stroke:#7b1fa2;
+    classDef ema fill:#e3f2fd,stroke:#1565c0;
+    classDef num fill:#e8f5e9,stroke:#2e7d32;
+    classDef cmp fill:#f5f5f5,stroke:#616161;
+    class C2,C3,C4 rnd;
+    class C5 cond;
+    class C6,C7 ema;
+    class C8 num;
+    class C9 cmp;
 ```
 
 **说明**：
 
-- 橙色三章是**时间步**：[第二章](#二一步训练多出的随机量时间步噪声与置空)列出一步里多抽的随机量和它们在各卡上该怎样安排，[第三章](#三时间步的取法均匀logit-normalmode-与-shift)比较几种分布，[第四章](#四时间步采样的系统代价loss-方差加权与-batch)把分布、抽取个数和 loss 加权换算成有效样本数；
-- 紫色的[第五章](#五cfg-置空在哪决定换成什么)是**条件**：置空在哪决定、换成什么、多花什么；
-- 蓝色两章是 **EMA**：[第六章](#六ema-的账显存与每步更新)算显存与每步更新的带宽，[第七章](#七ema-放在哪卡上cpu降频与-checkpoint)比较几种放法和 checkpoint；
-- 绿色两章是**数值与对照**：[第八章](#八混合精度下的数值时间步与-loss-的精度)逐个张量看精度，[第九章](#九实现对照与练习)是实现对照与练习脚本。
+- **一步多出的随机量**：一步里多抽的时间步、噪声与置空，以及它们在各卡上该怎样安排（[第二章](#二一步训练多出的随机量时间步噪声与置空)）。
+- **时间步的取法**：均匀、logit-normal、mode 与 shift 几种分布的比较（[第三章](#三时间步的取法均匀logit-normalmode-与-shift)）。
+- **时间步的系统代价**：把分布、抽取个数和 loss 加权换算成有效样本数（[第四章](#四时间步采样的系统代价loss-方差加权与-batch)）。
+- **CFG 置空**：条件这一侧，置空在哪决定、换成什么、多花什么（[第五章](#五cfg-置空在哪决定换成什么)）。
+- **EMA 的账**：EMA 的显存与每步更新的带宽（[第六章](#六ema-的账显存与每步更新)）。
+- **EMA 放在哪**：几种放法和 checkpoint（[第七章](#七ema-放在哪卡上cpu降频与-checkpoint)）。
+- **混合精度下的数值**：逐个张量看时间步与 loss 的精度（[第八章](#八混合精度下的数值时间步与-loss-的精度)）。
+- **实现对照与练习**：三个框架一张表与账本脚本（[第九章](#九实现对照与练习)）。
 
 和 LLM 训练放在一起看，三样东西各落在账上的哪一栏：
 

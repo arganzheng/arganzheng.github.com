@@ -32,29 +32,38 @@ attn_output = self.attn(q, k, v)
 %% 图：本篇主线：一块新卡从生态形态到兼容成本
 flowchart TB
     C2["<b>生态形态（第二章）</b><br/>• CUDA、ROCm、XPU、TPU、CPU 各层算子由谁提供<br/>• 厂商库覆盖到哪一层、代码放在哪"]
-    C3["<b>PyTorch 侧接入（第三章）</b><br/>• PrivateUse1 分发键与设备运行时<br/>• 最小算子集合与 CPU 回退"]
-    C4["<b>vLLM 侧接入（第四章）</b><br/>• vllm.platform_plugins 与 Platform 接口<br/>• 模型层的四个扩展点"]
-    C5["<b>贯穿例子（第五章）</b><br/>• RMSNorm：import_ir_kernels 与默认优先级<br/>• attention：自己的 AttentionBackend"]
-    C6["<b>覆盖矩阵与回退（第六章）</b><br/>• 平台 × 能力、平台 × 实现、格式 × 平台<br/>• 四条回退路径的代价"]
-    C7["<b>兼容的成本（第七章）</b><br/>• N 个平台 × M 种格式的实现与测试<br/>• 让硬件差异留在插件里"]
+    subgraph GP["接入（第三到五章）"]
+        direction TB
+        C3["<b>PyTorch 侧接入（第三章）</b><br/>• PrivateUse1 分发键与设备运行时<br/>• 最小算子集合与 CPU 回退"]
+        C4["<b>vLLM 侧接入（第四章）</b><br/>• vllm.platform_plugins 与 Platform 接口<br/>• 模型层的四个扩展点"]
+        C5["<b>贯穿例子（第五章）</b><br/>• RMSNorm：import_ir_kernels 与默认优先级<br/>• attention：自己的 AttentionBackend"]
+        C3 -- "再接推理引擎" --> C4
+        C4 -- "扩展点落到一个模型上" --> C5
+    end
+    subgraph GC["覆盖与代价（第六、七章）"]
+        direction TB
+        C6["<b>覆盖矩阵与回退（第六章）</b><br/>• 平台 × 能力、平台 × 实现、格式 × 平台<br/>• 四条回退路径的代价"]
+        C7["<b>兼容的成本（第七章）</b><br/>• N 个平台 × M 种格式的实现与测试<br/>• 让硬件差异留在插件里"]
+        C6 -- "每格都要写、要测" --> C7
+    end
+    C2 -- "先接框架底座" --> C3
+    C5 -- "两个算子跑通了，其余的呢" --> C6
     classDef eco fill:#fff3e0,stroke:#b45309
     classDef plug fill:#e3f2fd,stroke:#1565c0
     classDef cost fill:#e8f5e9,stroke:#2e7d32
     class C2 eco
     class C3,C4,C5 plug
     class C6,C7 cost
-    C2 -- "先接框架底座" --> C3
-    C3 -- "再接推理引擎" --> C4
-    C4 -- "扩展点落到一个模型上" --> C5
-    C5 -- "两个算子跑通了，其余的呢" --> C6
-    C6 -- "每格都要写、要测" --> C7
 ```
 
 **说明**：
 
-- 橙色的[第二章](#二生态形态各层算子由谁提供)是**现状**：以 vLLM `vllm/platforms/` 下的平台类和各平台的依赖为证据，比较几种生态在各层的覆盖程度；
-- 蓝色的三章是**接入**：[第三章](#三pytorch-侧的接入privateuse1)讲 PyTorch v2.14.0 给 out-of-tree 设备留的 `PrivateUse1` 与自动加载机制，[第四章](#四vllm-侧的接入out-of-tree-平台插件)讲 vLLM 的平台插件与模型层扩展点，[第五章](#五贯穿例子让-llama-的-rmsnorm-与-attention-在新卡上跑起来)把两者落到 `mycard` 上；
-- 绿色的两章是**覆盖与代价**：[第六章](#六覆盖矩阵与回退)列出三张矩阵和四条回退路径，[第七章](#七兼容的成本)统计同一个算子在多平台、多格式下的实现与测试数量，并归纳不让硬件差异进入框架核心的设计。
+- **现状：生态形态**：以 vLLM `vllm/platforms/` 下的平台类和各平台的依赖为证据，比较几种生态在各层的覆盖程度（[第二章](#二生态形态各层算子由谁提供)）。
+- **接入 ① PyTorch 侧**：PyTorch v2.14.0 给 out-of-tree 设备留的 `PrivateUse1` 分发键与自动加载机制，最小算子集合与 CPU 回退（[第三章](#三pytorch-侧的接入privateuse1)）。
+- **接入 ② vLLM 侧**：`vllm.platform_plugins` 平台插件、`Platform` 接口与模型层的四个扩展点（[第四章](#四vllm-侧的接入out-of-tree-平台插件)）。
+- **接入 ③ 贯穿例子**：把两层接入落到 `mycard` 上，让 Llama 的 RMSNorm 与 attention 跑起来（[第五章](#五贯穿例子让-llama-的-rmsnorm-与-attention-在新卡上跑起来)）。
+- **覆盖 ① 覆盖矩阵与回退**：三张矩阵列出哪些算子有、哪些缺，四条回退路径各付什么代价（[第六章](#六覆盖矩阵与回退)）。
+- **覆盖 ② 兼容的成本**：同一个算子在多平台、多格式下的实现与测试数量，以及不让硬件差异进入框架核心的设计（[第七章](#七兼容的成本)）。
 
 本文用到的两个接入层，以及每一层留给硬件的扩展点：
 

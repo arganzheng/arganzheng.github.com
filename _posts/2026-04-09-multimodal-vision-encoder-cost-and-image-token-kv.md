@@ -29,29 +29,37 @@ date: 2026-04-09
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：本篇主线：一张图的输入链路三笔账，再扩到位置编码、其他模态、输出侧与训练侧
 flowchart TB
-    C2["<b>从像素到 patch（第二章）</b><br/>• patchify：图片怎么变成序列<br/>• ViT 的参数量与 FLOPs<br/>• 分辨率的策略"]
-    C3["<b>connector（第三章）</b><br/>• 三类 connector<br/>• 2×2 merge 的精确布局<br/>• image token 数的一张表"]
-    C4["<b>image token 在 decoder 里（第四章）</b><br/>• prefill FLOPs、KV cache、encoder 输出三个字节数<br/>• 三个数量级的对比<br/>• prefill 的另一面，几张图与一张图"]
+    subgraph CHAIN["一张图的输入链路（第二至四章）"]
+        direction TB
+        C2["<b>从像素到 patch（第二章）</b><br/>• patchify：图片怎么变成序列<br/>• ViT 的参数量与 FLOPs<br/>• 分辨率的策略"]
+        C3["<b>connector（第三章）</b><br/>• 三类 connector<br/>• 2×2 merge 的精确布局<br/>• image token 数的一张表"]
+        C4["<b>image token 在 decoder 里（第四章）</b><br/>• prefill FLOPs、KV cache、encoder 输出三个字节数<br/>• 三个数量级的对比<br/>• prefill 的另一面，几张图与一张图"]
+        C2 -->|"encoder 输出太多太宽，要压缩和投影"| C3
+        C3 -->|"压出的 image token 进 decoder"| C4
+    end
     C5["<b>cross-attention 注入（第五章）</b><br/>• 图片特征不进 decoder 序列<br/>• 两种注入的成本对照<br/>• 2025 年之后 image token 进序列成为默认"]
-    C6["<b>位置编码：从一维到三维（第六章）</b><br/>• M-RoPE 把 head_dim 分给三个轴<br/>• ViT 内部的 2D RoPE"]
-    C7["<b>视频与音频（第七章）</b><br/>• 视频：帧数乘每帧 token<br/>• 音频：Whisper encoder 的 1500 个位置"]
-    C8["<b>输出侧（第八章）</b><br/>• 离散图像 token 与 diffusion<br/>• 理解与生成路径解耦<br/>• 语音：Thinker、Talker 与声码器"]
-    C9["<b>训练侧的账（第九章）</b><br/>• 冻结 encoder 省的主要是激活<br/>• 序列长度的方差<br/>• 图片解码是 CPU 的活"]
+    subgraph EXT["主链路之外往外扩（第六至九章）"]
+        direction TB
+        C6["<b>位置编码：从一维到三维（第六章）</b><br/>• M-RoPE 把 head_dim 分给三个轴<br/>• ViT 内部的 2D RoPE"]
+        C7["<b>视频与音频（第七章）</b><br/>• 视频：帧数乘每帧 token<br/>• 音频：Whisper encoder 的 1500 个位置"]
+        C8["<b>输出侧（第八章）</b><br/>• 离散图像 token 与 diffusion<br/>• 理解与生成路径解耦<br/>• 语音：Thinker、Talker 与声码器"]
+        C9["<b>训练侧的账（第九章）</b><br/>• 冻结 encoder 省的主要是激活<br/>• 序列长度的方差<br/>• 图片解码是 CPU 的活"]
+        C6 -->|"时间轴：从图片到视频，再到音频"| C7
+        C7 -->|"从输入换到输出"| C8
+        C8 -->|"从推理换到训练"| C9
+    end
     C10["<b>实践（第十章）</b><br/>• llm_cost.py 的多模态支持<br/>• 成本表新增的一列"]
-    C2 -->|"encoder 输出太多太宽，要压缩和投影"| C3
-    C3 -->|"压出的 image token 进 decoder"| C4
     C4 -->|"不进序列的另一条路"| C5
     C5 -->|"回到进序列的路线：image token 排在哪"| C6
-    C6 -->|"时间轴：从图片到视频，再到音频"| C7
-    C7 -->|"从输入换到输出"| C8
-    C8 -->|"从推理换到训练"| C9
     C9 -->|"写进脚本算一遍"| C10
-    classDef chain fill:#e3f2fd,stroke:#1565c0
-    classDef alt fill:#fff3e0,stroke:#b45309
-    classDef ext fill:#e8f5e9,stroke:#2e7d32
-    class C2,C3,C4 chain
-    class C5 alt
-    class C6,C7,C8,C9,C10 ext
+    classDef chain fill:#e3f2fd,stroke:#1565c0;
+    classDef alt fill:#fff3e0,stroke:#b45309;
+    classDef ext fill:#e8f5e9,stroke:#2e7d32;
+    classDef prac fill:#f5f5f5,stroke:#616161;
+    class C2,C3,C4 chain;
+    class C5 alt;
+    class C6,C7,C8,C9 ext;
+    class C10 prac;
 ```
 
 **说明**：

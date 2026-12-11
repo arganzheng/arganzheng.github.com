@@ -18,6 +18,60 @@ updated: 2026-11-18
 
 ## 一、总览
 
+本篇先算理论下界（第二章），再讲归约要用的硬件手段和写法：shared memory 与 `__syncthreads()`、六个版本的 reduction、warp 级原语、一行交给 block 还是 warp（第三到六章）。然后落到两类真实 kernel：softmax 与 LayerNorm / RMSNorm（第七、八章）。第九章读 vLLM 与 PyTorch 的实现，第十章自己写 RMSNorm 与 online softmax，第十一章看同一行数据混在不同 batch 里为什么算出不同的结果。
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：本篇主线：先算下界，再讲归约的手段与写法，落到 softmax 与 norm 两类 kernel，读源码、动手，最后是批不变
+flowchart TB
+    C2["<b>先算理论下界（第二章）</b><br/>• RMSNorm 读一次写一次<br/>• softmax 三遍还是一遍<br/>• naive 慢 10 倍的四个来源"]
+    subgraph G1["归约的硬件手段与写法（第三到六章）"]
+        direction TB
+        C3["<b>shared memory（第三章）</b><br/>• 声明、容量与 L1 的关系<br/>• __syncthreads() 的语义与陷阱<br/>• bank conflict、padding 与 swizzle"]
+        C4["<b>reduction 的六个版本（第四章）</b><br/>• 交错寻址到顺序寻址<br/>• 最后一个 warp 用 shuffle 展开<br/>• 两级 shuffle：现代写法"]
+        C5["<b>warp 级原语与原子操作（第五章）</b><br/>• __shfl_*_sync 家族<br/>• 投票、硬件归约与 cooperative groups<br/>• 原子操作什么时候用"]
+        C6["<b>一行一个 block 还是一个 warp（第六章）</b><br/>• 两种行归约分工的取舍"]
+        C3 -->|"block 内能交换数据了，归约怎么写"| C4
+        C4 -->|"用到的 shuffle 与原子操作的全家族"| C5
+        C5 -->|"按行归约时，一行交给谁"| C6
+    end
+    subgraph G2["两类真实 kernel（第七、八章）"]
+        direction TB
+        C7["<b>softmax（第七章）</b><br/>• 为什么要减 max<br/>• 三遍与两遍<br/>• online softmax 的推导"]
+        C8["<b>LayerNorm 与 RMSNorm（第八章）</b><br/>• 均方在 FP32 累加<br/>• Welford 与相消<br/>• fused residual + RMSNorm"]
+        C7 -->|"同一套归约，换成均值与方差"| C8
+    end
+    C9["<b>读源码（第九章）</b><br/>• vLLM rms_norm_kernel<br/>• PyTorch SoftMax.cu 的分派<br/>• PyTorch Reduce.cuh 的三级结构"]
+    C10["<b>实践：RMSNorm 与 online softmax（第十章）</b><br/>• warp、block reduce 模板<br/>• RMSNorm 一行一个 block，softmax 一行一个 warp<br/>• 对照测试与预期量级"]
+    C11["<b>批不变（第十一章）</b><br/>• 浮点加法不满足结合律<br/>• 规约顺序随 batch 变的三个来源<br/>• 规约顺序固定的 RMSNorm 与代价"]
+    C2 -->|"差距在哪，用什么手段补"| C3
+    C6 -->|"手段齐了，写真实算子"| C7
+    C8 -->|"生产代码怎么写"| C9
+    C9 -->|"自己写一遍"| C10
+    C10 -->|"容差之外，还要求逐位相同"| C11
+    classDef lb fill:#fdecea,stroke:#c62828
+    classDef g1 fill:#e3f2fd,stroke:#1565c0
+    classDef g2 fill:#e8f5e9,stroke:#2e7d32
+    classDef code fill:#fff3e0,stroke:#b45309
+    class C2 lb
+    class C3,C4,C5,C6 g1
+    class C7,C8 g2
+    class C9,C10,C11 code
+```
+
+**说明**：
+
+- **先算理论下界**：4096 维的 RMSNorm 只该读一次写一次；naive 实现慢 10 倍，来源有四个（[第二章](#二先算理论下界)）。
+- **shared memory**：block 内线程交换数据的地方，`__syncthreads()` 是交换时的栅栏；32 个 bank 决定访问模式会不会冲突（[第三章](#三shared-memoryblock-内的公共草稿纸)）。
+- **reduction 的六个版本**：从交错寻址一步步推到两级 shuffle，每版解决上一版的一个瓶颈（[第四章](#四reduction-的六个版本)）。
+- **warp 级原语与原子操作**：shuffle 不经过 shared memory 在 32 个 lane 间交换；原子操作能跨 block 汇总，但有争用代价（[第五章](#五warp-级原语与原子操作)）。
+- **一行一个 block 还是一个 warp**：行不超过 1024 维时一行一个 warp，寄存器驻留、不用同步；行再长寄存器放不下，改一行一个 block（[第六章](#六一行一个-block还是一行一个-warp)）。
+- **softmax**：减 max 防溢出，遍数决定读几次 HBM；online softmax 把 max 与指数和合成一遍，是 FlashAttention 的数学基础（[第七章](#七softmaxsafe三遍两遍online)）。
+- **LayerNorm 与 RMSNorm**：累加用 FP32，LayerNorm 用 Welford 避免相消，残差加与 norm 融合成一个 kernel（[第八章](#八layernorm-与-rmsnorm)）。
+- **读源码**：vLLM 的 block-per-row RMSNorm、PyTorch softmax 按行长分派、通用归约跨 block 的处理（[第九章](#九读源码)）。
+- **实践**：写 warp / block 归约模板、RMSNorm 与 online softmax 两个 kernel，对照参考实现测正确性与带宽（[第十章](#十实践rmsnorm-与-online-softmax)）。
+- **批不变**：规约顺序随 batch 大小和切分方式变，结果就逐位不同；固定拆法能做到批不变，代价是一种拆法跑所有形状（[第十一章](#十一批不变规约顺序与-batch-组成)）。
+
 RMSNorm、softmax、LayerNorm 的 kernel 走的是同一条数据路径：一行从 HBM 读进寄存器，在寄存器里先各自累加，再在 warp 内、block 内两级汇总成一个整行标量，广播回每个线程，最后第二遍写出。下图是这条路径，以及每一步在哪一章展开：
 
 ```mermaid

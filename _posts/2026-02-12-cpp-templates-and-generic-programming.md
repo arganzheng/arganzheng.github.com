@@ -47,32 +47,52 @@ AT_DISPATCH_FLOATING_TYPES(input.scalar_type(), "log_sigmoid_cpu", [&] {
 %% 图：本篇主线：配方 → 怎么填参数 → 填了之后能做什么 → 在源码里长什么样
 flowchart TB
     C2["<b>模板是生成代码的配方（第二章）</b><br/>• 函数模板与类模板<br/>• 实例化发生在哪里：为什么放在头文件<br/>• 模板错误信息为什么巨长<br/>• typename 与 template 的消歧义"]
-    C3["<b>推导（第三章）</b><br/>• 从实参推导<br/>• 显式指定：data_ptr&lt;scalar_t&gt;()<br/>• auto、decltype 与 std::declval<br/>• 返回类型推导与 CTAD"]
-    C4["<b>非类型模板参数（第四章）</b><br/>• std::array&lt;T, N&gt; 与 SmallVector&lt;T, N&gt;<br/>• 枚举做模板参数：ScalarTypeToCPPType<br/>• CUDA kernel 的 BLOCK_SIZE"]
-    C5["<b>特化与变参模板（第五章）</b><br/>• 全特化与偏特化<br/>• 函数模板不能偏特化，用重载<br/>• 参数包展开"]
-    C6["<b>把分支移到编译期（第六章）</b><br/>• constexpr 与 if constexpr<br/>• static_assert<br/>• SFINAE 与 enable_if<br/>• C++20 concepts"]
+    subgraph ARGS["参数从哪来（第三、四章）"]
+        direction TB
+        C3["<b>推导（第三章）</b><br/>• 从实参推导<br/>• 显式指定：data_ptr&lt;scalar_t&gt;()<br/>• auto、decltype 与 std::declval<br/>• 返回类型推导与 CTAD"]
+        C4["<b>非类型模板参数（第四章）</b><br/>• std::array&lt;T, N&gt; 与 SmallVector&lt;T, N&gt;<br/>• 枚举做模板参数：ScalarTypeToCPPType<br/>• CUDA kernel 的 BLOCK_SIZE"]
+        C3 -- "参数也可以是值" --> C4
+    end
+    subgraph BR["按参数走不同分支（第五、六章）"]
+        direction TB
+        C5["<b>特化与变参模板（第五章）</b><br/>• 全特化与偏特化<br/>• 函数模板不能偏特化，用重载<br/>• 参数包展开"]
+        C6["<b>把分支移到编译期（第六章）</b><br/>• constexpr 与 if constexpr<br/>• static_assert<br/>• SFINAE 与 enable_if<br/>• C++20 concepts"]
+        C5 -- "分支放进一份函数体" --> C6
+    end
     C7["<b>编译期分派与运行期分派（第七章）</b><br/>• 逐层展开 AT_DISPATCH_FLOATING_TYPES<br/>• data_ptr&lt;scalar_t&gt;() 的运行期检查<br/>• vLLM 的 dispatch_utils.h 与 Dispatch_v2.h"]
-    C8["<b>轻量视图与容器（第八章）</b><br/>• ArrayRef 与 IntArrayRef<br/>• std::optional<br/>• SmallVector"]
-    C9["<b>lambda（第九章）</b><br/>• 闭包类型与捕获列表<br/>• 泛型 lambda<br/>• 作为模板参数 vs std::function<br/>• 引用捕获的生命周期"]
-    C10["<b>重读 scale_shift_cpu（第十章）</b><br/>开篇那段扩展代码，每一行都能解释"]
-    C11["<b>mini-c10：第一个模板化 kernel（第十一章）</b><br/>• ScalarType 映射与 MINI_DISPATCH_FLOATING_TYPES<br/>• ArrayRef 与 sizes()<br/>• 用 nm 观察多份 kernel"]
+    subgraph PROD["源码里高频的模板产物（第八、九章）"]
+        direction TB
+        C8["<b>轻量视图与容器（第八章）</b><br/>• ArrayRef 与 IntArrayRef<br/>• std::optional<br/>• SmallVector"]
+        C9["<b>lambda（第九章）</b><br/>• 闭包类型与捕获列表<br/>• 泛型 lambda<br/>• 作为模板参数 vs std::function<br/>• 引用捕获的生命周期"]
+        C8 -- "另一类：作为模板参数的 lambda" --> C9
+    end
+    subgraph SRC["回到源码与 mini-c10（第十、十一章）"]
+        direction TB
+        C10["<b>重读 scale_shift_cpu（第十章）</b><br/>开篇那段扩展代码，每一行都能解释"]
+        C11["<b>mini-c10：第一个模板化 kernel（第十一章）</b><br/>• ScalarType 映射与 MINI_DISPATCH_FLOATING_TYPES<br/>• ArrayRef 与 sizes()<br/>• 用 nm 观察多份 kernel"]
+        C10 -- "用自己的代码实现一遍" --> C11
+    end
     C12["<b>工程实践建议与常见错误（第十二章）</b><br/>• 模板基本功<br/>• 编译期分派<br/>• 视图类型<br/>• lambda<br/>• Java 直觉需要修正的地方"]
     C2 -- "配方的参数从哪来" --> C3
-    C3 -- "参数也可以是值" --> C4
     C4 -- "同一个配方按参数走不同实现" --> C5
-    C5 -- "分支放进一份函数体" --> C6
     C6 -- "机制合起来：运行期 dtype 变成编译期 T" --> C7
     C7 -- "源码里高频的模板产物" --> C8
-    C8 -- "另一类：作为模板参数的 lambda" --> C9
     C9 -- "机制备齐，重读开篇代码" --> C10
-    C10 -- "用自己的代码实现一遍" --> C11
     C11 -- "归纳成写代码时的规则" --> C12
-    classDef mech fill:#eef4fb,stroke:#5b8dc9,color:#222
-    classDef core fill:#fde7c8,stroke:#c98a00,color:#222
+    classDef base fill:#f4f4f4,stroke:#888,color:#222
+    classDef args fill:#eef4fb,stroke:#5b8dc9,color:#222
+    classDef br fill:#e0f7fa,stroke:#00838f,color:#222
+    classDef core fill:#fdecea,stroke:#c62828,color:#222
+    classDef prod fill:#fde7c8,stroke:#c98a00,color:#222
     classDef src fill:#e8f5e9,stroke:#2e7d32,color:#222
-    class C2,C3,C4,C5,C6,C8,C9 mech
+    classDef tips fill:#f3e5f5,stroke:#8e24aa,color:#222
+    class C2 base
+    class C3,C4 args
+    class C5,C6 br
     class C7 core
-    class C10,C11,C12 src
+    class C8,C9 prod
+    class C10,C11 src
+    class C12 tips
 ```
 
 **说明**：

@@ -25,27 +25,38 @@ date: 2026-04-10
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：本篇主线：从浮点格式的定义，到数值在哪里丢失，再到混合精度训练、FP8 训练与推理
 flowchart TB
-    C2["<b>浮点数的一般形式（第二章）</b><br/>• 三段位与四类编码<br/>• 九种格式的位布局"]
-    C3["<b>指数位与尾数位的取舍（第三章）</b><br/>• 固定 16 位的两种分法<br/>• 训练中的数跨多少个数量级<br/>• 为什么深度学习选范围"]
-    C4["<b>数值在哪些地方丢失（第四章）</b><br/>• 大数吃小数，长求和的误差积累<br/>• softmax 的指数溢出<br/>• 方差计算中的相消"]
-    C5["<b>累加精度（第五章）</b><br/>• k = 4096 的点积在 BF16 中累加<br/>• FP8 Tensor Core 的累加精度"]
-    C6["<b>混合精度训练（第六章）</b><br/>• 三要素，master weights 为什么不能省<br/>• FP16 的 loss scaling，BF16 为什么不需要<br/>• 训练状态的字节数"]
-    C7["<b>FP8 训练（第七章）</b><br/>• E4M3 与 E5M2 的分工<br/>• per-tensor 与 delayed scaling<br/>• DeepSeek-V3 的分块 scale<br/>• 4 位浮点：E2M1、MXFP4 与 NVFP4"]
-    C8["<b>推理中的数值（第八章）</b><br/>• attention logit 的增长与 QK-norm<br/>• RMSNorm 的 ε<br/>• 两个 kernel 的数值差异，随机性与可复现"]
+    subgraph FMT["格式：16 位怎么分（第二、三章）"]
+        direction TB
+        C2["<b>浮点数的一般形式（第二章）</b><br/>• 三段位与四类编码<br/>• 九种格式的位布局"]
+        C3["<b>指数位与尾数位的取舍（第三章）</b><br/>• 固定 16 位的两种分法<br/>• 训练中的数跨多少个数量级<br/>• 为什么深度学习选范围"]
+        C2 -->|"16 位怎么分给指数和尾数"| C3
+    end
+    subgraph LOSS["数值在哪里丢（第四、五章）"]
+        direction TB
+        C4["<b>数值在哪些地方丢失（第四章）</b><br/>• 大数吃小数，长求和的误差积累<br/>• softmax 的指数溢出<br/>• 方差计算中的相消"]
+        C5["<b>累加精度（第五章）</b><br/>• k = 4096 的点积在 BF16 中累加<br/>• FP8 Tensor Core 的累加精度"]
+        C4 -->|"最大的一处：GEMM 的长求和"| C5
+    end
+    subgraph USE["训练与推理怎样应对（第六至八章）"]
+        direction TB
+        C6["<b>混合精度训练（第六章）</b><br/>• 三要素，master weights 为什么不能省<br/>• FP16 的 loss scaling，BF16 为什么不需要<br/>• 训练状态的字节数"]
+        C7["<b>FP8 训练（第七章）</b><br/>• E4M3 与 E5M2 的分工<br/>• per-tensor 与 delayed scaling<br/>• DeepSeek-V3 的分块 scale<br/>• 4 位浮点：E2M1、MXFP4 与 NVFP4"]
+        C8["<b>推理中的数值（第八章）</b><br/>• attention logit 的增长与 QK-norm<br/>• RMSNorm 的 ε<br/>• 两个 kernel 的数值差异，随机性与可复现"]
+        C6 -->|"同样的取舍压到 8 位"| C7
+        C7 -->|"训练之外，推理里还剩什么"| C8
+    end
     C9["<b>实践（第九章）</b><br/>• 逐位构造各格式<br/>• 模拟 BF16 权重更新被吃掉<br/>• GEMM 误差随 k 的增长<br/>• llm_cost.py 的 dtype 表与训练状态"]
-    C2 -->|"16 位怎么分给指数和尾数"| C3
     C3 -->|"选定格式后，数值在哪里丢"| C4
-    C4 -->|"最大的一处：GEMM 的长求和"| C5
     C5 -->|"训练里怎样绕开这几处丢失"| C6
-    C6 -->|"同样的取舍压到 8 位"| C7
-    C7 -->|"训练之外，推理里还剩什么"| C8
     C8 -->|"用代码逐一验证"| C9
-    classDef fmt fill:#fff3e0,stroke:#b45309
-    classDef loss fill:#e3f2fd,stroke:#1565c0
-    classDef use fill:#e8f5e9,stroke:#2e7d32
-    class C2,C3 fmt
-    class C4,C5 loss
-    class C6,C7,C8,C9 use
+    classDef fmt fill:#fff3e0,stroke:#b45309;
+    classDef loss fill:#e3f2fd,stroke:#1565c0;
+    classDef use fill:#e8f5e9,stroke:#2e7d32;
+    classDef prac fill:#f5f5f5,stroke:#616161;
+    class C2,C3 fmt;
+    class C4,C5 loss;
+    class C6,C7,C8 use;
+    class C9 prac;
 ```
 
 **说明**：

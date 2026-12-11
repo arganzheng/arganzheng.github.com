@@ -39,22 +39,27 @@ compiled_f = torch.compile(f)
 %% 图：本篇主线：先讲共享的 IR，再走编译器三段，然后讲运行时，最后用四次调用串起来
 flowchart TB
     C2["<b>IR：FX Graph（第二章）</b><br/>• Graph、Node、GraphModule<br/>• 图可以改写<br/>• 一种结构，多套算子词汇"]
-    C3["<b>前端：TorchDynamo 捕获（第三章）</b><br/>• 在字节码层符号求值<br/>• 产出 FX Graph、Guard 与改写后的字节码"]
-    C4["<b>中端：AOTAutograd 变换（第四章）</b><br/>• 用 FakeTensor 得到反向图<br/>• 前向与反向的切分<br/>• 词汇下降与函数化"]
-    C5["<b>后端：TorchInductor 代码生成（第五章）</b><br/>• 融合决策<br/>• 生成 Triton / C++ 代码<br/>• 融合的收益从哪里来"]
+    subgraph COMP["编译器三段（第三至五章）"]
+        direction TB
+        C3["<b>前端：TorchDynamo 捕获（第三章）</b><br/>• 在字节码层符号求值<br/>• 产出 FX Graph、Guard 与改写后的字节码"]
+        C4["<b>中端：AOTAutograd 变换（第四章）</b><br/>• 用 FakeTensor 得到反向图<br/>• 前向与反向的切分<br/>• 词汇下降与函数化"]
+        C5["<b>后端：TorchInductor 代码生成（第五章）</b><br/>• 融合决策<br/>• 生成 Triton / C++ 代码<br/>• 融合的收益从哪里来"]
+        C3 -- "torch 级前向图，反向图从哪来" --> C4
+        C4 -- "ATen 级前向、反向两张图" --> C5
+    end
     C6["<b>运行时（第六章）</b><br/>• Graph Break<br/>• Guard<br/>• Dynamic Shape<br/>• 编译缓存"]
     C7["<b>串起来：f 的四次调用（第七章）</b><br/>• 冷编译与热路径<br/>• shape 变化与换分支<br/>• Eager 与编译的对照"]
     C2 -- "图从 Python 程序里怎么来" --> C3
-    C3 -- "torch 级前向图，反向图从哪来" --> C4
-    C4 -- "ATen 级前向、反向两张图" --> C5
     C5 -- "流水线跑一次的结果，何时再跑" --> C6
     C6 -- "四个机制在具体调用里各管哪一步" --> C7
-    classDef ir fill:#e0f2fe,stroke:#0369a1;
-    classDef comp fill:#fef3c7,stroke:#b45309;
-    classDef rt fill:#dcfce7,stroke:#15803d;
-    class C2 ir;
-    class C3,C4,C5 comp;
-    class C6,C7 rt;
+    classDef ir fill:#eef4fb,stroke:#5b8dc9,color:#222
+    classDef comp fill:#fde7c8,stroke:#c98a00,color:#222
+    classDef rt fill:#e8f5e9,stroke:#2e7d32,color:#222
+    classDef all fill:#f3e5f5,stroke:#8e24aa,color:#222
+    class C2 ir
+    class C3,C4,C5 comp
+    class C6 rt
+    class C7 all
 ```
 
 **说明**：

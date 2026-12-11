@@ -31,21 +31,24 @@ updated: 2026-11-18
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：本篇主线：MTP 模块的结构、训练目标、推理去向，再到小模型实验与代价边界
 flowchart TB
-    C2["<b>DeepSeek-V3 的 MTP 模块（第二章）</b><br/>• 结构：两个 norm、一个投影、一个 block<br/>• 共享 embedding 与 lm_head<br/>• 每个位置多预测一个：数据的对齐"]
-    C3["<b>训练目标（第三章）</b><br/>• 主 loss + λ × MTP loss<br/>• 顺序为什么优于并行"]
-    C4["<b>推理时它去哪了（第四章）</b><br/>• 丢掉<br/>• 当投机解码的 draft"]
+    subgraph LIFE["MTP 模块的一生（第二至四章）"]
+        direction TB
+        C2["<b>DeepSeek-V3 的 MTP 模块（第二章）</b><br/>• 结构：两个 norm、一个投影、一个 block<br/>• 共享 embedding 与 lm_head<br/>• 每个位置多预测一个：数据的对齐"]
+        C3["<b>训练目标（第三章）</b><br/>• 主 loss + λ × MTP loss<br/>• 顺序为什么优于并行"]
+        C4["<b>推理时它去哪了（第四章）</b><br/>• 丢掉<br/>• 当投机解码的 draft"]
+        C2 -->|"模块输出接到 loss 上"| C3
+        C3 -->|"训练完，模块怎么处理"| C4
+    end
     C5["<b>实验（第五章）</b><br/>• nanoGPT 上挂一个 D = 1 的 MTP 模块<br/>• 主头读数不变，MTP 头命中 45%"]
     C6["<b>代价与边界（第六章）</b><br/>• 训练与两种推理方式下的参数、算力、显存<br/>• 什么时候不该用、什么时候值得用"]
-    C2 -->|"模块输出接到 loss 上"| C3
-    C3 -->|"训练完，模块怎么处理"| C4
     C4 -->|"在小模型上实际跑一遍"| C5
     C5 -->|"把多花的和换来的列成账"| C6
-    classDef train fill:#fff3e0,stroke:#b45309
-    classDef infer fill:#e3f2fd,stroke:#1565c0
-    classDef eval fill:#e8f5e9,stroke:#2e7d32
-    class C2,C3 train
-    class C4 infer
-    class C5,C6 eval
+    classDef life fill:#e3f2fd,stroke:#1565c0;
+    classDef exp fill:#e8f5e9,stroke:#2e7d32;
+    classDef cost fill:#fff3e0,stroke:#b45309;
+    class C2,C3,C4 life;
+    class C5 exp;
+    class C6 cost;
 ```
 
 **说明**：

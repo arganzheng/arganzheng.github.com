@@ -27,21 +27,27 @@ DeepSpeed 是微软开源的训练框架，底座是 ZeRO：它沿着优化器�
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：本篇主线：从 ZeRO 的来龙去脉与六层抽象，到一份 ZeRO-3 配置、进程组与源码导读
 flowchart TB
-    C2["<b>来龙去脉（第二章）</b><br/>• ZeRO 三级分片<br/>• ZeRO-Offload 与 ZeRO-Infinity<br/>• ZeRO++、Ulysses、MoE"]
-    C3["<b>核心抽象（第三章）</b><br/>• 六层的依赖关系<br/>• 各对象活在哪一侧、活多久、谁能看见<br/>• 三级 ZeRO 的差别就是被切开的行数"]
-    C4["<b>最小任务：runs/deepspeed（第四章）</b><br/>• ZeRO-3、DP=8 的 ds_config.json<br/>• 每个配置项对应哪个对象"]
-    C5["<b>进程组（第五章）</b><br/>• 传 mpu 则委托，不传则克隆 world group<br/>• MoE、hpZ、autoTP 各自建组<br/>• DP 组就是 ZeRO 切状态的那一维"]
+    subgraph WHY["为什么长这样（第二、三章）"]
+        direction TB
+        C2["<b>来龙去脉（第二章）</b><br/>• ZeRO 三级分片<br/>• ZeRO-Offload 与 ZeRO-Infinity<br/>• ZeRO++、Ulysses、MoE"]
+        C3["<b>核心抽象（第三章）</b><br/>• 六层的依赖关系<br/>• 各对象活在哪一侧、活多久、谁能看见<br/>• 三级 ZeRO 的差别就是被切开的行数"]
+        C2 -->|"这些做法各自落到哪一层上"| C3
+    end
+    subgraph CFG["一份 ZeRO-3 配置与它的进程组（第四、五章）"]
+        direction TB
+        C4["<b>最小任务：runs/deepspeed（第四章）</b><br/>• ZeRO-3、DP=8 的 ds_config.json<br/>• 每个配置项对应哪个对象"]
+        C5["<b>进程组（第五章）</b><br/>• 传 mpu 则委托，不传则克隆 world group<br/>• MoE、hpZ、autoTP 各自建组<br/>• DP 组就是 ZeRO 切状态的那一维"]
+        C4 -->|"配置里的 DP=8 是哪一组"| C5
+    end
     C6["<b>源码导读：按优化器状态切（第六章）</b><br/>• DeepSpeedEngine 包裹用户模型<br/>• Stage 1 / 2 的扁平分区<br/>• Stage 3 的 ds_tensor 与 hook<br/>• 一个 bf16 参数的一生、训练循环"]
+    C3 -->|"用一份配置把这些层开起来"| C4
+    C5 -->|"进程组定了，顺着一个 step 读源码"| C6
     classDef why fill:#e3f2fd,stroke:#1565c0
     classDef cfg fill:#fff3e0,stroke:#b45309
     classDef src fill:#e8f5e9,stroke:#2e7d32
     class C2,C3 why
     class C4,C5 cfg
     class C6 src
-    C2 -->|"这些做法各自落到哪一层上"| C3
-    C3 -->|"用一份配置把这些层开起来"| C4
-    C4 -->|"配置里的 DP=8 是哪一组"| C5
-    C5 -->|"进程组定了，顺着一个 step 读源码"| C6
 ```
 
 **说明**：

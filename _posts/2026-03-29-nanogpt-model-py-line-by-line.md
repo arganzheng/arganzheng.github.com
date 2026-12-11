@@ -33,31 +33,42 @@ updated: 2026-12-02
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：本篇主线：先读组成一层的小类，再读拼起整个模型的 GPT，然后是 GPT 的各个方法，最后对名字
 flowchart TB
-    C2["<b>LayerNorm（第二章）</b><br/>• 可选 bias 的 LayerNorm<br/>• PyTorch 自带的不支持 bias=False"]
-    C3["<b>CausalSelfAttention（第三章）</b><br/>• 三个投影合成一个矩阵<br/>• 拆头：view + transpose<br/>• Flash 与手写两条路径<br/>• 形状一路与三处 Dropout"]
-    C4["<b>MLP 与 Block（第四章）</b><br/>• MLP：d → 4d → GELU → d<br/>• Block：pre-norm + 两次残差"]
-    C5["<b>GPTConfig（第五章）</b><br/>• 七个超参数<br/>• vocab_size 为什么是 50304"]
-    C6["<b>GPT.__init__（第六章）</b><br/>• 拼结构<br/>• 权重共享<br/>• 两种初始化"]
-    C7["<b>forward（第七章）</b><br/>• 训练分支：全部位置算交叉熵<br/>• 推理分支：只算最后一个位置"]
-    C8["<b>generate（第八章）</b><br/>• 温度、top-k、采样<br/>• 为什么没有 KV cache"]
-    C9["<b>from_pretrained（第九章）</b><br/>• 按键名拷 HuggingFace 权重<br/>• 四个矩阵要转置"]
-    C10["<b>configure_optimizers 与 estimate_mfu（第十章）</b><br/>• 谁做 weight decay<br/>• MFU：用了硬件几成算力"]
+    subgraph LAYER["组成一层的小类（第二至四章）"]
+        direction TB
+        C2["<b>LayerNorm（第二章）</b><br/>• 可选 bias 的 LayerNorm<br/>• PyTorch 自带的不支持 bias=False"]
+        C3["<b>CausalSelfAttention（第三章）</b><br/>• 三个投影合成一个矩阵<br/>• 拆头：view + transpose<br/>• Flash 与手写两条路径<br/>• 形状一路与三处 Dropout"]
+        C4["<b>MLP 与 Block（第四章）</b><br/>• MLP：d → 4d → GELU → d<br/>• Block：pre-norm + 两次残差"]
+        C2 -- "Attention 子层前面的归一化" --> C3
+        C3 -- "另一个子层，再拼成一层" --> C4
+    end
+    subgraph MODEL["拼成整个模型（第五、六章）"]
+        direction TB
+        C5["<b>GPTConfig（第五章）</b><br/>• 七个超参数<br/>• vocab_size 为什么是 50304"]
+        C6["<b>GPT.__init__（第六章）</b><br/>• 拼结构<br/>• 权重共享<br/>• 两种初始化"]
+        C5 -- "按配置拼成整个模型" --> C6
+    end
+    subgraph METHOD["GPT 的方法（第七至十章）"]
+        direction TB
+        C7["<b>forward（第七章）</b><br/>• 训练分支：全部位置算交叉熵<br/>• 推理分支：只算最后一个位置"]
+        C8["<b>generate（第八章）</b><br/>• 温度、top-k、采样<br/>• 为什么没有 KV cache"]
+        C9["<b>from_pretrained（第九章）</b><br/>• 按键名拷 HuggingFace 权重<br/>• 四个矩阵要转置"]
+        C10["<b>configure_optimizers 与 estimate_mfu（第十章）</b><br/>• 谁做 weight decay<br/>• MFU：用了硬件几成算力"]
+        C7 -- "反复前向，逐个生成 token" --> C8
+        C8 -- "不从头训，装入 GPT-2 的权重" --> C9
+        C9 -- "训练要用的两个方法" --> C10
+    end
     C11["<b>名字对照（第十一章）</b><br/>• nanoGPT 与 HuggingFace GPT-2<br/>• Llama 改了哪五处"]
-    C2 -- "Attention 子层前面的归一化" --> C3
-    C3 -- "另一个子层，再拼成一层" --> C4
     C4 -- "各层的尺寸从哪来" --> C5
-    C5 -- "按配置拼成整个模型" --> C6
     C6 -- "模型建好，跑一次前向" --> C7
-    C7 -- "反复前向，逐个生成 token" --> C8
-    C8 -- "不从头训，装入 GPT-2 的权重" --> C9
-    C9 -- "训练要用的两个方法" --> C10
     C10 -- "读别的模型代码时对上名字" --> C11
     classDef layer fill:#eef4fb,stroke:#5b8dc9,color:#222
     classDef model fill:#fde7c8,stroke:#c98a00,color:#222
     classDef method fill:#e8f5e9,stroke:#2e7d32,color:#222
+    classDef names fill:#f4f4f4,stroke:#888,color:#222
     class C2,C3,C4 layer
     class C5,C6 model
-    class C7,C8,C9,C10,C11 method
+    class C7,C8,C9,C10 method
+    class C11 names
 ```
 
 **说明**：

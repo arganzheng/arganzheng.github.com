@@ -40,24 +40,32 @@ GPU 这一侧在这 30 分钟里，decode 大约 500 秒，其余时间在等环
 %% 图：本篇主线：agent loop 串起推理引擎、沙箱和环境服务，再看长尾、算账、落到 verl
 flowchart TB
     C2["<b>agent loop 的结构（第二章）</b><br/>• 一条轨迹的几十轮<br/>• token 连续性<br/>• 每条轨迹一个协程"]
-    C3["<b>推理引擎侧（第三章）</b><br/>• 前缀缓存与 KV 驻留<br/>• 粘性路由<br/>• 低并发的 decode"]
-    C4["<b>沙箱集群（第四章）</b><br/>• 一次执行的成本<br/>• 隔离与安全<br/>• 并发、配比与冷启动"]
-    C5["<b>环境与 reward 的服务化（第五章）</b><br/>• 为什么是服务<br/>• 黑盒 agent 与网关<br/>• 三种 reward，一条通路"]
-    C6["<b>长尾与调度（第六章）</b><br/>• 环境方差<br/>• 轨迹级的超时、重试与丢弃<br/>• 部分 rollout 只能在轮边界"]
-    C7["<b>环境账与 GPU 账（第七章）</b><br/>• 把环境加进账本<br/>• CPU 池与 GPU 池的配比"]
+    subgraph PARTS["轨迹经过的三处（第三至五章）"]
+        direction TB
+        C3["<b>推理引擎侧（第三章）</b><br/>• 前缀缓存与 KV 驻留<br/>• 粘性路由<br/>• 低并发的 decode"]
+        C4["<b>沙箱集群（第四章）</b><br/>• 一次执行的成本<br/>• 隔离与安全<br/>• 并发、配比与冷启动"]
+        C5["<b>环境与 reward 的服务化（第五章）</b><br/>• 为什么是服务<br/>• 黑盒 agent 与网关<br/>• 三种 reward，一条通路"]
+        C3 -- "再执行工具：沙箱" --> C4
+        C4 -- "环境和判分做成服务" --> C5
+    end
+    subgraph WHOLE["三者合起来的问题（第六、七章）"]
+        direction TB
+        C6["<b>长尾与调度（第六章）</b><br/>• 环境方差<br/>• 轨迹级的超时、重试与丢弃<br/>• 部分 rollout 只能在轮边界"]
+        C7["<b>环境账与 GPU 账（第七章）</b><br/>• 把环境加进账本<br/>• CPU 池与 GPU 池的配比"]
+        C6 -- "长尾和配比各花多少钱" --> C7
+    end
     C8["<b>verl 的实现（第八章）</b><br/>• 组件落点<br/>• 一条轨迹在 v1 里的路"]
     C2 -- "每轮先生成：推理引擎" --> C3
-    C3 -- "再执行工具：沙箱" --> C4
-    C4 -- "环境和判分做成服务" --> C5
     C5 -- "三处耗时叠加出的长尾" --> C6
-    C6 -- "长尾和配比各花多少钱" --> C7
     C7 -- "落到 verl 的代码" --> C8
     classDef loop fill:#e3f2fd,stroke:#1565c0;
     classDef parts fill:#fff8e1,stroke:#f9a825;
     classDef whole fill:#e8f5e9,stroke:#2e7d32;
+    classDef code fill:#f5f5f5,stroke:#616161;
     class C2 loop;
     class C3,C4,C5 parts;
-    class C6,C7,C8 whole;
+    class C6,C7 whole;
+    class C8 code;
 ```
 
 **说明**：

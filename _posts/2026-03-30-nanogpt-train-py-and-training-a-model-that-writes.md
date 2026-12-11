@@ -27,32 +27,40 @@ updated: 2026-11-18
 %% 图：本篇主线：prepare.py → train.py 从上到下的七块 → 实跑、改结构、与真实模型的差距
 flowchart TB
     C2["<b>数据：prepare.py（第二章）</b><br/>• 字符级分词<br/>• 文本 → uint16 数组<br/>• train.bin、val.bin、meta.pkl"]
-    C3["<b>配置（第三章）</b><br/>• 33 个配置全局变量<br/>• configurator.py 的 exec 技巧"]
-    C4["<b>初始化与 I/O（第四章）</b><br/>• DDP 判定<br/>• 随机种子<br/>• autocast 上下文"]
-    C5["<b>get_batch（第五章）</b><br/>• 随机窗口<br/>• memmap<br/>• pinned memory"]
-    C6["<b>模型初始化（第六章）</b><br/>• 从零、续训、GPT-2 权重三种来源<br/>• 词表大小从数据来"]
-    C7["<b>四层包装（第七章）</b><br/>• GradScaler<br/>• 优化器<br/>• torch.compile<br/>• DDP"]
-    C8["<b>estimate_loss 与 get_lr（第八章）</b><br/>• 评估<br/>• warmup + cosine"]
-    C9["<b>训练循环（第九章）</b><br/>• 学习率、评估与 checkpoint<br/>• 梯度累积<br/>• clip、step、日志"]
-    C10["<b>实跑（第十章）</b><br/>• 0.8M 参数、2000 步、7 分钟<br/>• loss 曲线与续写样本"]
-    C11["<b>改结构（第十一章）</b><br/>• 只改 n_layer<br/>• 2、4、8 层对比"]
+    subgraph TRAIN["train.py 从上到下（第三至九章）"]
+        direction TB
+        C3["<b>配置（第三章）</b><br/>• 33 个配置全局变量<br/>• configurator.py 的 exec 技巧"]
+        C4["<b>初始化与 I/O（第四章）</b><br/>• DDP 判定<br/>• 随机种子<br/>• autocast 上下文"]
+        C5["<b>get_batch（第五章）</b><br/>• 随机窗口<br/>• memmap<br/>• pinned memory"]
+        C6["<b>模型初始化（第六章）</b><br/>• 从零、续训、GPT-2 权重三种来源<br/>• 词表大小从数据来"]
+        C7["<b>四层包装（第七章）</b><br/>• GradScaler<br/>• 优化器<br/>• torch.compile<br/>• DDP"]
+        C8["<b>estimate_loss 与 get_lr（第八章）</b><br/>• 评估<br/>• warmup + cosine"]
+        C9["<b>训练循环（第九章）</b><br/>• 学习率、评估与 checkpoint<br/>• 梯度累积<br/>• clip、step、日志"]
+        C3 -- "配置定下，设好运行环境" --> C4
+        C4 -- "从磁盘上的数组取 batch" --> C5
+        C5 -- "batch 有了，建模型" --> C6
+        C6 -- "给模型套上训练要用的几层" --> C7
+        C7 -- "循环要调用的两个函数" --> C8
+        C8 -- "把各块串进循环" --> C9
+    end
+    subgraph RUN["动手跑（第十、十一章）"]
+        direction TB
+        C10["<b>实跑（第十章）</b><br/>• 0.8M 参数、2000 步、7 分钟<br/>• loss 曲线与续写样本"]
+        C11["<b>改结构（第十一章）</b><br/>• 只改 n_layer<br/>• 2、4、8 层对比"]
+        C10 -- "改一个结构参数再跑" --> C11
+    end
     C12["<b>与真实模型的差距（第十二章）</b><br/>• 规模带来的新问题<br/>• 每个环节去哪读"]
     C2 -- "数据备好，读训练脚本" --> C3
-    C3 -- "配置定下，设好运行环境" --> C4
-    C4 -- "从磁盘上的数组取 batch" --> C5
-    C5 -- "batch 有了，建模型" --> C6
-    C6 -- "给模型套上训练要用的几层" --> C7
-    C7 -- "循环要调用的两个函数" --> C8
-    C8 -- "把各块串进循环" --> C9
     C9 -- "代码读完，跑一次" --> C10
-    C10 -- "改一个结构参数再跑" --> C11
     C11 -- "放大到真实规模缺什么" --> C12
     classDef data fill:#e8f5e9,stroke:#2e7d32,color:#222
     classDef code fill:#eef4fb,stroke:#5b8dc9,color:#222
     classDef run fill:#fde7c8,stroke:#c98a00,color:#222
+    classDef gap fill:#f4f4f4,stroke:#888,color:#222
     class C2 data
     class C3,C4,C5,C6,C7,C8,C9 code
-    class C10,C11,C12 run
+    class C10,C11 run
+    class C12 gap
 ```
 
 **说明**：

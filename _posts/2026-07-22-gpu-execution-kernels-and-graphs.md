@@ -29,12 +29,21 @@ updated: 2026-12-11
 %% 图：本篇主线：先看一步的输入怎样准备，再把一步的时间分成几段，三章削时间、一章削步数
 flowchart TB
     C2["<b>forward 之前的翻译（第二章）</b><br/>• SchedulerOutput 四步翻译成模型输入<br/>• input_ids、slot_mapping、attention metadata<br/>• 一步之内 CPU 与 GPU 在哪里等谁<br/>• forward 里的 kernel 从哪来"]
+    T["<b>一次 decode 步的时间由几段组成</b><br/>• CPU 发射 kernel、准备输入<br/>• 从 HBM 搬权重与 KV<br/>• 真正的乘加<br/>• 多卡时还有一次通信"]
+    subgraph CUT["前三刀：让一步更短（第三到五章）"]
+        direction TB
+        L1["<b>削发射：CUDA Graph（第三章）</b><br/>• 一步几百个小 kernel 录成一张图，一次提交<br/>• 代价：形状要补齐到录过的档位<br/>• 超出最大档位的步只能走 eager"]
+        L2["<b>削搬运：中间结果不写回 HBM（第四章）</b><br/>• FlashAttention 让分数矩阵只活在 SRAM 里<br/>• 算子融合减少中间张量往返<br/>• 开编译时 Inductor 融原语，vLLM 的 pass 补融通信与手写算子<br/>• 线性注意力换成一条状态链，没有 N×N"]
+        L3["<b>削每个数的字节：低精度（第五章）</b><br/>• 权重 FP8 / INT8 / INT4，KV 也能量化<br/>• 代价：精度要自己验证<br/>• scale 从哪来决定风险有多大"]
+        L1 -- "GPU 不再等 CPU，接着等 HBM" --> L2
+        L2 -- "次数减完，再减每个数的字节" --> L3
+    end
+    MID["<b>前三刀砍完，一步更短了</b><br/>• 但一步仍然只产出一个 token<br/>• 300 个输出 token 还是要 300 步"]
+    L4["<b>削步数：投机解码（第六章）</b><br/>• 一次 forward 验证 1+K 个位置<br/>• 拒绝采样保证输出分布不变，所以它是性能问题<br/>• batch 大到算力不再闲置时收益消失"]
     C2 -- "输入备好，一步的时间花在哪" --> T
-    T["<b>一次 decode 步的时间由几段组成</b><br/>• CPU 发射 kernel、准备输入<br/>• 从 HBM 搬权重与 KV<br/>• 真正的乘加<br/>• 多卡时还有一次通信"] -- "先削 CPU 发射" --> L1["<b>削发射：CUDA Graph（第三章）</b><br/>• 一步几百个小 kernel 录成一张图，一次提交<br/>• 代价：形状要补齐到录过的档位<br/>• 超出最大档位的步只能走 eager"]
-    L1 -- "GPU 不再等 CPU，接着等 HBM" --> L2["<b>削搬运：中间结果不写回 HBM（第四章）</b><br/>• FlashAttention 让分数矩阵只活在 SRAM 里<br/>• 算子融合减少中间张量往返<br/>• 开编译时 Inductor 融原语，vLLM 的 pass 补融通信与手写算子<br/>• 线性注意力换成一条状态链，没有 N×N"]
-    L2 -- "次数减完，再减每个数的字节" --> L3["<b>削每个数的字节：低精度（第五章）</b><br/>• 权重 FP8 / INT8 / INT4，KV 也能量化<br/>• 代价：精度要自己验证<br/>• scale 从哪来决定风险有多大"]
-    L3 -- "三刀都只缩短一步" --> MID["<b>前三刀砍完，一步更短了</b><br/>• 但一步仍然只产出一个 token<br/>• 300 个输出 token 还是要 300 步"]
-    MID -- "要省时间只能减少步数" --> L4["<b>削步数：投机解码（第六章）</b><br/>• 一次 forward 验证 1+K 个位置<br/>• 拒绝采样保证输出分布不变，所以它是性能问题<br/>• batch 大到算力不再闲置时收益消失"]
+    T -- "先削 CPU 发射" --> L1
+    L3 -- "三刀都只缩短一步" --> MID
+    MID -- "要省时间只能减少步数" --> L4
     classDef base fill:#f5f5f5,stroke:#616161;
     classDef cut fill:#e3f2fd,stroke:#1565c0;
     classDef mid fill:#fff8e1,stroke:#f9a825;

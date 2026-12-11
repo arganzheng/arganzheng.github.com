@@ -41,24 +41,30 @@ updated: 2026-12-11
 %% 图：本篇主线：从三条技术路线到显存与通信的形状，再并排读三处代码，最后回到选型
 flowchart TB
     C2["<b>来龙去脉（第二章）</b><br/>• 三条线各自的规模瓶颈与解法<br/>• 都在往「分片成为数据的属性」靠"]
-    C3["<b>显存：一条平线和两条锯齿（第三章）</b><br/>• Megatron 全程持有完整 bf16 参数<br/>• DeepSpeed 与 torchtitan 每层取回即释放"]
-    C4["<b>通信：两大块和每层三小块（第四章）</b><br/>• 平线对应 2N：一次 RS、一次 AG<br/>• 锯齿对应 3N：每层三次通信"]
-    C5["<b>分片在内存里长什么样（第五章）</b><br/>• Megatron 切字节区间<br/>• DeepSpeed 的 ds_tensor<br/>• torchtitan 的 DTensor"]
-    C6["<b>进程组：同样 8 张卡，三种分组（第六章）</b><br/>• 全局注册表、委托优先、DeviceMesh 视图<br/>• 三者都把 TP 放最内、PP 放最外"]
-    C7["<b>1F1B：调度写死在哪一层（第七章）</b><br/>• Megatron 的三段循环<br/>• DeepSpeed 的指令流<br/>• PyTorch 的动作表"]
+    subgraph RUN["跑起来什么样：显存与通信（第三、四章）"]
+        direction TB
+        C3["<b>显存：一条平线和两条锯齿（第三章）</b><br/>• Megatron 全程持有完整 bf16 参数<br/>• DeepSpeed 与 torchtitan 每层取回即释放"]
+        C4["<b>通信：两大块和每层三小块（第四章）</b><br/>• 平线对应 2N：一次 RS、一次 AG<br/>• 锯齿对应 3N：每层三次通信"]
+        C3 -->|"显存曲线的形状对应通信的形状"| C4
+    end
+    subgraph CODE["代码里长什么样：三处并排读（第五到七章）"]
+        direction TB
+        C5["<b>分片在内存里长什么样（第五章）</b><br/>• Megatron 切字节区间<br/>• DeepSpeed 的 ds_tensor<br/>• torchtitan 的 DTensor"]
+        C6["<b>进程组：同样 8 张卡，三种分组（第六章）</b><br/>• 全局注册表、委托优先、DeviceMesh 视图<br/>• 三者都把 TP 放最内、PP 放最外"]
+        C7["<b>1F1B：调度写死在哪一层（第七章）</b><br/>• Megatron 的三段循环<br/>• DeepSpeed 的指令流<br/>• PyTorch 的动作表"]
+        C5 -->|"分片要先知道自己属于哪一组卡"| C6
+        C6 -->|"进程组之上是谁驱动 micro-batch"| C7
+    end
     C8["<b>怎么选（第八章）</b><br/>• 模型能不能改写成框架自己的层<br/>• 极限 MFU 还是可组合性"]
+    C2 -->|"三种出发点先在显存上显形"| C3
+    C4 -->|"这两种形状由什么样的分片决定"| C5
+    C7 -->|"三处差异合起来怎么选"| C8
     classDef hist fill:#e3f2fd,stroke:#1565c0
     classDef run fill:#fff3e0,stroke:#b45309
     classDef code fill:#e8f5e9,stroke:#2e7d32
     class C2,C8 hist
     class C3,C4 run
     class C5,C6,C7 code
-    C2 -->|"三种出发点先在显存上显形"| C3
-    C3 -->|"显存曲线的形状对应通信的形状"| C4
-    C4 -->|"这两种形状由什么样的分片决定"| C5
-    C5 -->|"分片要先知道自己属于哪一组卡"| C6
-    C6 -->|"进程组之上是谁驱动 micro-batch"| C7
-    C7 -->|"三处差异合起来怎么选"| C8
 ```
 
 **说明**：

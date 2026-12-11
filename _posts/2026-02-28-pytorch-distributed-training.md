@@ -31,24 +31,37 @@ DDP、ZeRO 的三个阶段、FSDP、张量并行、流水线并行、上下文�
 %% 图：本篇主线：通信底座 → 各并行策略 → 组合与选择 → 运行时与工程 → 完整案例
 flowchart TB
     C2["<b>通信底座（第二章）</b><br/>• SPMD 执行模型<br/>• 进程组与后端<br/>• 集合通信原语与 α + β 成本模型"]
-    C3["<b>DDP（第三章）</b><br/>• 只分片数据<br/>• Reducer 把 all_reduce 藏进反向<br/>• DDP 不省显存"]
-    C4["<b>ZeRO 与 FSDP（第四章）</b><br/>• 分片参数、梯度、优化器状态<br/>• FSDP2、prefetch、HSDP、offload"]
-    C58["<b>TP、PP、CP、EP（第五至八章）</b><br/>• TP：切一层内部<br/>• PP：切层与层之间<br/>• CP：切序列<br/>• EP：切 expert"]
+    subgraph STRAT["并行策略：五类状态复制还是分片（第三至八章）"]
+        direction TB
+        C3["<b>DDP（第三章）</b><br/>• 只分片数据<br/>• Reducer 把 all_reduce 藏进反向<br/>• DDP 不省显存"]
+        C4["<b>ZeRO 与 FSDP（第四章）</b><br/>• 分片参数、梯度、优化器状态<br/>• FSDP2、prefetch、HSDP、offload"]
+        C5["<b>TP（第五章）</b><br/>• 切一层内部：列并行与行并行<br/>• Sequence Parallel<br/>• 异步 TP"]
+        C6["<b>PP（第六章）</b><br/>• 切层与层之间<br/>• 气泡与训练调度<br/>• 负载均衡"]
+        C7["<b>CP（第七章）</b><br/>• 切序列<br/>• Ring Attention"]
+        C8["<b>EP（第八章）</b><br/>• 切 expert<br/>• dispatch 与 combine 两次 all_to_all"]
+        C3 -- "显存不够，把状态也分片" --> C4
+        C4 -- "单层放不下，切开一层内部" --> C5
+        C5 -- "TP 限在节点内，跨节点按层切" --> C6
+        C6 -- "序列太长，激活放不下" --> C7
+        C7 -- "MoE 的 expert 太多" --> C8
+    end
     C9["<b>组合与选择（第九章）</b><br/>• 训练与推理的不同重心<br/>• 决策顺序<br/>• 多维并行的 mesh"]
     C10["<b>运行时与工程（第十章）</b><br/>• torchrun、数据切分、Checkpoint<br/>• 多机拓扑与通信性能<br/>• hang 排查、加卡为何不线性"]
     C11["<b>完整案例（第十一章）</b><br/>• DDP 8 卡<br/>• 模型放大后换 FSDP2<br/>• 4 机 32 卡"]
     C2 -- "原语有了，最简单的组合" --> C3
-    C3 -- "显存不够，把状态也分片" --> C4
-    C4 -- "单层或一条序列都放不下，计算也切开" --> C58
-    C58 -- "多种策略怎样叠在一起" --> C9
+    C8 -- "多种策略怎样叠在一起" --> C9
     C9 -- "在真实集群上启动、存盘、排障" --> C10
     C10 -- "从 8 卡走到 4 机" --> C11
-    classDef comm fill:#fde68a,stroke:#b45309;
-    classDef strat fill:#dcfce7,stroke:#15803d;
-    classDef ops fill:#e0f2fe,stroke:#0369a1;
-    class C2 comm;
-    class C3,C4,C58,C9 strat;
-    class C10,C11 ops;
+    classDef comm fill:#fde7c8,stroke:#c98a00,color:#222
+    classDef strat fill:#e8f5e9,stroke:#2e7d32,color:#222
+    classDef combo fill:#f3e5f5,stroke:#8e24aa,color:#222
+    classDef ops fill:#eef4fb,stroke:#5b8dc9,color:#222
+    classDef case fill:#f4f4f4,stroke:#888,color:#222
+    class C2 comm
+    class C3,C4,C5,C6,C7,C8 strat
+    class C9 combo
+    class C10 ops
+    class C11 case
 ```
 
 **说明**：
@@ -56,7 +69,10 @@ flowchart TB
 - **通信底座**：同一份脚本起 N 个进程，按进程组参加集合通信；每种原语的耗时可以用 α + β 模型估算，通信同样是异步的（[第二章](#二通信底座进程进程组与集合通信)）。
 - **DDP**：复制模型、切分数据，Reducer 按桶在反向过程中 all_reduce 梯度；解决吞吐极限，不省显存（[第三章](#三并行策略1ddp复制模型切分数据同步梯度)）。
 - **ZeRO 与 FSDP**：参数、梯度、优化器状态都分片，每层用前 all_gather、用后 reduce_scatter，计算本身不切（[第四章](#四并行策略2zero-与-fsdp分片状态)）。
-- **TP、PP、CP、EP**：计算也切开，分别切一层内部（[第五章](#五并行策略3tp切分一层内部)）、层与层之间（[第六章](#六并行策略4pp切分层与层之间)）、序列（[第七章](#七并行策略5cp切分序列)）和 expert（[第八章](#八并行策略6ep切分-expert)），rank 之间传的是激活值。
+- **TP**：把一层内部的矩阵按列或按行切开，前向、反向各要通信；Sequence Parallel 把 TP 组里复制的激活也切掉（[第五章](#五并行策略3tp切分一层内部)）。
+- **PP**：把层与层分到不同 rank，rank 之间传激活值；要靠调度压小气泡、靠划分做负载均衡（[第六章](#六并行策略4pp切分层与层之间)）。
+- **CP**：沿序列维切开，Ring Attention 让各 rank 轮流交换 K、V（[第七章](#七并行策略5cp切分序列)）。
+- **EP**：把 MoE 的 expert 分到各 rank，token 经 all_to_all 发到 expert 所在的 rank 计算再送回（[第八章](#八并行策略6ep切分-expert)）。
 - **组合与选择**：按什么顺序决定各维度的并行度，怎样用多维 DeviceMesh 把它们叠起来（[第九章](#九并行策略的组合与选择)）。
 - **运行时与工程**：`torchrun` 启动、数据切分与随机性、分片 checkpoint、多机拓扑、通信性能分析、hang 的排查（[第十章](#十运行时与工程)）。
 - **完整案例**：把《性能优化与调试》里的 Transformer block 从单卡扩到 8 卡、再扩到 4 机 32 卡（[第十一章](#十一完整案例从-8-卡到-4-机)）。

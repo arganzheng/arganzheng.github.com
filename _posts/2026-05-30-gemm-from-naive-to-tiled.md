@@ -25,14 +25,26 @@ GEMM 是这个系列的转折点。一个 4096×4096×4096 的矩阵乘法有 13
 %% 图：本篇主线：从理论下界出发，逐版解决瓶颈，再处理形状与排布、汇总并实测
 flowchart TB
     C2["<b>理论：应该多快（第二章）</b><br/>• FLOPs 与最小访存<br/>• cuBLAS 在哪里"]
-    C3["<b>v1：naive（第三章）</b><br/>• 每线程一个输出<br/>• 算术强度 0.25<br/>• cache 只救到几个百分点"]
-    C4["<b>v2：shared memory 分块（第四章）</b><br/>• tile 大小决定算术强度<br/>• 一线程一输出的分块<br/>• shared 带宽的天花板"]
-    C5["<b>v3：寄存器分块，含 v4（第五章）</b><br/>• 每线程 8×8 外积<br/>• 寄存器压力与占用率<br/>• 向量化加载、A 转置与 bank conflict"]
-    C6["<b>v5：双缓冲与软件流水（第六章）</b><br/>• 寄存器预取<br/>• cp.async 绕过寄存器<br/>• 3 套 buffer 环形轮转"]
-    C7["<b>v6：边界处理（第七章）</b><br/>M、N、K 不是 tile 的整数倍"]
-    C8["<b>tile 大小与 wave quantization（第八章）</b><br/>• tile、寄存器、占用率的三角关系<br/>• grid 与 SM 数不整除的尾波"]
-    C9["<b>Roofline 汇总（第九章）</b><br/>• 六版在 Roofline 上的位置<br/>• CUDA Core 的极限"]
-    C10["<b>split-K、stream-K 与 GEMV（第十章）</b><br/>• 小 M×N、大 K：block 不够用<br/>• GEMV：memory-bound 的极限"]
+    subgraph VER["逐版解决瓶颈：v1 到 v6（第三到七章）"]
+        direction TB
+        C3["<b>v1：naive（第三章）</b><br/>• 每线程一个输出<br/>• 算术强度 0.25<br/>• cache 只救到几个百分点"]
+        C4["<b>v2：shared memory 分块（第四章）</b><br/>• tile 大小决定算术强度<br/>• 一线程一输出的分块<br/>• shared 带宽的天花板"]
+        C5["<b>v3：寄存器分块，含 v4（第五章）</b><br/>• 每线程 8×8 外积<br/>• 寄存器压力与占用率<br/>• 向量化加载、A 转置与 bank conflict"]
+        C6["<b>v5：双缓冲与软件流水（第六章）</b><br/>• 寄存器预取<br/>• cp.async 绕过寄存器<br/>• 3 套 buffer 环形轮转"]
+        C7["<b>v6：边界处理（第七章）</b><br/>M、N、K 不是 tile 的整数倍"]
+        C3 -->|"瓶颈：全局读太多"| C4
+        C4 -->|"瓶颈：shared 带宽"| C5
+        C5 -->|"瓶颈：加载与计算串行"| C6
+        C6 -->|"任意形状也要算对"| C7
+    end
+    subgraph SHP["排布、极限与不利形状（第八到十章）"]
+        direction TB
+        C8["<b>tile 大小与 wave quantization（第八章）</b><br/>• tile、寄存器、占用率的三角关系<br/>• grid 与 SM 数不整除的尾波"]
+        C9["<b>Roofline 汇总（第九章）</b><br/>• 六版在 Roofline 上的位置<br/>• CUDA Core 的极限"]
+        C10["<b>split-K、stream-K 与 GEMV（第十章）</b><br/>• 小 M×N、大 K：block 不够用<br/>• GEMV：memory-bound 的极限"]
+        C8 -->|"六版放回 Roofline"| C9
+        C9 -->|"形状不利时 block 不够"| C10
+    end
     C11["<b>实践：接到 PyTorch（第十一章）</b><br/>• load_inline 编译四个 kernel<br/>• 与 torch.matmul 对照<br/>• TFLOPS 与占峰值百分比"]
     classDef base fill:#e3f2fd,stroke:#1565c0
     classDef ver fill:#fff3e0,stroke:#b45309
@@ -41,13 +53,7 @@ flowchart TB
     class C3,C4,C5,C6,C7 ver
     class C8,C9,C10 shape
     C2 -->|"有了目标，从最直接的写法开始"| C3
-    C3 -->|"瓶颈：全局读太多"| C4
-    C4 -->|"瓶颈：shared 带宽"| C5
-    C5 -->|"瓶颈：加载与计算串行"| C6
-    C6 -->|"任意形状也要算对"| C7
     C7 -->|"tile 选多大、block 怎样排满 SM"| C8
-    C8 -->|"六版放回 Roofline"| C9
-    C9 -->|"形状不利时 block 不够"| C10
     C10 -->|"接进 PyTorch 实测"| C11
 ```
 

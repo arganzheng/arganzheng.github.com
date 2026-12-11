@@ -68,39 +68,52 @@ static PyObject* THPModule_crashIfCsrcASAN(PyObject* module, PyObject* arg) {
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：本篇主线：编出来 → 确认对 → 合规范、换工具链也能编，再回到源码与 mini-c10
 flowchart TB
-    C2["<b>CMake 的目标模型（第二章）</b><br/>• 构建工具的生成器<br/>• 目标与属性<br/>• PUBLIC、PRIVATE、INTERFACE<br/>• find_package(Torch) 找到了什么"]
-    C3["<b>构建速度（第三章）</b><br/>• 全量构建为什么要一小时<br/>• Ninja<br/>• ccache 与 sccache<br/>• 增量构建控制在分钟级"]
-    C4["<b>编译选项（第四章）</b><br/>• 优化级别与调试信息<br/>• PyTorch 实际的编译选项<br/>• -march：目标 CPU 架构"]
-    C5["<b>compile_commands.json 与 clangd（第五章）</b><br/>• IDE 为什么读不懂 C++ 项目<br/>• clangd<br/>• 与 lint 的关系"]
-    C6["<b>gdb / lldb（第六章）</b><br/>• 从 Python 进程进入 C++<br/>• 在 kernel launch 前打断点<br/>• pytorch-gdb.py<br/>• -O2 下变量为什么消失"]
-    C7["<b>段错误、栈溢出、use-after-free（第七章）</b><br/>• 崩了：拿到栈<br/>• 栈溢出<br/>• 没崩但不对"]
-    C8["<b>Sanitizers（第八章）</b><br/>• 编译期插桩<br/>• 一次真实的 ASan 报告<br/>• PyTorch 怎么接进 CMake 与 CI<br/>• 什么时候跑哪个"]
-    C9["<b>gtest（第九章）</b><br/>• gtest 的形状<br/>• 三个测试目录<br/>• C++ 测试与 Python 测试的分工"]
-    C10["<b>clang-format、clang-tidy 与 lint（第十章）</b><br/>• .clang-format<br/>• .clang-tidy<br/>• .lintrunner.toml"]
-    C11["<b>工具链版本矩阵（第十一章）</b><br/>• 三个版本轴<br/>• PyTorch CI 的矩阵<br/>• 版本不匹配的典型症状"]
+    subgraph BUILD["编出来（第二至五章）"]
+        direction TB
+        C2["<b>CMake 的目标模型（第二章）</b><br/>• 构建工具的生成器<br/>• 目标与属性<br/>• PUBLIC、PRIVATE、INTERFACE<br/>• find_package(Torch) 找到了什么"]
+        C3["<b>构建速度（第三章）</b><br/>• 全量构建为什么要一小时<br/>• Ninja<br/>• ccache 与 sccache<br/>• 增量构建控制在分钟级"]
+        C4["<b>编译选项（第四章）</b><br/>• 优化级别与调试信息<br/>• PyTorch 实际的编译选项<br/>• -march：目标 CPU 架构"]
+        C5["<b>compile_commands.json 与 clangd（第五章）</b><br/>• IDE 为什么读不懂 C++ 项目<br/>• clangd<br/>• 与 lint 的关系"]
+        C2 -- "目标定好了，构建要快" --> C3
+        C3 -- "编出什么样的机器码" --> C4
+        C4 -- "构建目录的另一个产物" --> C5
+    end
+    subgraph CHECK["确认它是对的（第六至九章）"]
+        direction TB
+        C6["<b>gdb / lldb（第六章）</b><br/>• 从 Python 进程进入 C++<br/>• 在 kernel launch 前打断点<br/>• pytorch-gdb.py<br/>• -O2 下变量为什么消失"]
+        C7["<b>段错误、栈溢出、use-after-free（第七章）</b><br/>• 崩了：拿到栈<br/>• 栈溢出<br/>• 没崩但不对"]
+        C8["<b>Sanitizers（第八章）</b><br/>• 编译期插桩<br/>• 一次真实的 ASan 报告<br/>• PyTorch 怎么接进 CMake 与 CI<br/>• 什么时候跑哪个"]
+        C9["<b>gtest（第九章）</b><br/>• gtest 的形状<br/>• 三个测试目录<br/>• C++ 测试与 Python 测试的分工"]
+        C6 -- "崩溃与内存错误" --> C7
+        C7 -- "没崩的内存错误怎么抓" --> C8
+        C8 -- "把正确性固定成测试" --> C9
+    end
+    subgraph NORM["合规范、换工具链也能编（第十、十一章）"]
+        direction TB
+        C10["<b>clang-format、clang-tidy 与 lint（第十章）</b><br/>• .clang-format<br/>• .clang-tidy<br/>• .lintrunner.toml"]
+        C11["<b>工具链版本矩阵（第十一章）</b><br/>• 三个版本轴<br/>• PyTorch CI 的矩阵<br/>• 版本不匹配的典型症状"]
+        C10 -- "换编译器、换平台也能编" --> C11
+    end
     C12["<b>回到源码（第十二章）</b><br/>• intrusive_ptr_test.cpp<br/>• pytorch-gdb.py<br/>• 读 .clang-tidy 的检查名"]
     C13["<b>mini-c10：补齐工程（第十三章）</b><br/>• CMakeLists.txt<br/>• 两个 gtest 文件<br/>• lldb 会话：从入口断到 kernel<br/>• .clang-format"]
     C14["<b>工程实践建议与常见错误（第十四章）</b><br/>• 一个 C++ 改动的检查清单<br/>• 构建、调试<br/>• Sanitizer、测试"]
-    C2 -- "目标定好了，构建要快" --> C3
-    C3 -- "编出什么样的机器码" --> C4
-    C4 -- "构建目录的另一个产物" --> C5
     C5 -- "编出来了，跑起来不对" --> C6
-    C6 -- "崩溃与内存错误" --> C7
-    C7 -- "没崩的内存错误怎么抓" --> C8
-    C8 -- "把正确性固定成测试" --> C9
     C9 -- "对了，还要合乎规范" --> C10
-    C10 -- "换编译器、换平台也能编" --> C11
     C11 -- "工具在 PyTorch 里的配置" --> C12
     C12 -- "用自己的工程走一遍" --> C13
     C13 -- "按成本排成检查清单" --> C14
     classDef build fill:#eef4fb,stroke:#5b8dc9,color:#222
     classDef check fill:#fde7c8,stroke:#c98a00,color:#222
     classDef norm fill:#f3e5f5,stroke:#8e24aa,color:#222
-    classDef src fill:#e8f5e9,stroke:#2e7d32,color:#222
+    classDef src fill:#e0f7fa,stroke:#00838f,color:#222
+    classDef mini fill:#e8f5e9,stroke:#2e7d32,color:#222
+    classDef tips fill:#f4f4f4,stroke:#888,color:#222
     class C2,C3,C4,C5 build
     class C6,C7,C8,C9 check
     class C10,C11 norm
-    class C12,C13,C14 src
+    class C12 src
+    class C13 mini
+    class C14 tips
 ```
 
 **说明**：

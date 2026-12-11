@@ -29,24 +29,31 @@ updated: 2026-11-14
 %% 图：本篇主线：选出两个 PR，按七个阶段各走读一遍，对照后回答时间去了哪里，再映射回前三篇、写成复盘模板
 flowchart TB
     C2["<b>选择两个 PR（第二章）</b><br/>• 选取标准与 gh 查询过程<br/>• 候选与淘汰<br/>• 两条放宽的标准"]
-    C3["<b>走读一：PyTorch #185344（第三章）</b><br/>起点 → 阅读 → diff → 测试与数据 → CI → review → 合入之后"]
-    C4["<b>走读二：vLLM #47272（第四章）</b><br/>起点 → 阅读 → diff → 测试与数据 → CI → review → 合入之后"]
-    C5["<b>两个走读的对照表（第五章）</b><br/>同一环节两种做法"]
+    subgraph WALK["两次走读与对照（第三至五章）"]
+        direction TB
+        C3["<b>走读一：PyTorch #185344（第三章）</b><br/>起点 → 阅读 → diff → 测试与数据 → CI → review → 合入之后"]
+        C4["<b>走读二：vLLM #47272（第四章）</b><br/>起点 → 阅读 → diff → 测试与数据 → CI → review → 合入之后"]
+        C5["<b>两个走读的对照表（第五章）</b><br/>同一环节两种做法"]
+        C3 -->|"同样七个阶段，换一个项目"| C4
+        C4 -->|"两条记录逐环节并排"| C5
+    end
     C6["<b>时间去了哪里（第六章）</b><br/>• 两个 PR 的时间线<br/>• 两张时间线并排"]
     C7["<b>映射回前三篇（第七章）</b><br/>走读里的每个环节对应哪一篇、哪一节"]
     C8["<b>贡献日志：复盘模板（第八章）</b><br/>按走读的格式复盘自己的 PR"]
     C2 -->|"选出算子级与系统级各一个"| C3
-    C3 -->|"同样七个阶段，换一个项目"| C4
-    C4 -->|"两条记录逐环节并排"| C5
     C5 -->|"把每条记录的时间戳排成时间线"| C6
     C6 -->|"每个环节回到前三篇的方法"| C7
     C7 -->|"轮到自己的 PR"| C8
-    classDef pick fill:#fff3e0,stroke:#b45309
-    classDef walk fill:#e3f2fd,stroke:#1565c0
-    classDef sum fill:#e8f5e9,stroke:#2e7d32
-    class C2 pick
-    class C3,C4,C5 walk
-    class C6,C7,C8 sum
+    classDef pick fill:#fff3e0,stroke:#b45309;
+    classDef walk fill:#e3f2fd,stroke:#1565c0;
+    classDef time fill:#e8f5e9,stroke:#2e7d32;
+    classDef map fill:#fff8e1,stroke:#f9a825;
+    classDef log fill:#f5f5f5,stroke:#616161;
+    class C2 pick;
+    class C3,C4,C5 walk;
+    class C6 time;
+    class C7 map;
+    class C8 log;
 ```
 
 **说明**：

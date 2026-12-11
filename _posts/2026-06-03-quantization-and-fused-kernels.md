@@ -23,26 +23,32 @@ updated: 2026-11-18
 %% 图：本篇主线：从低精度格式到两种量化 GEMM，再到 GEMM 之间的融合 kernel、MoE、采样，最后验证并组装一层
 flowchart TB
     C2["<b>低精度格式在 kernel 层的含义（第二章）</b><br/>• 位布局与动态范围<br/>• 累加精度<br/>• CUDA 类型与转换指令<br/>• INT4 打包与 magic number 反量化"]
-    C3["<b>Weight-only 量化 GEMM：W4A16（第三章）</b><br/>• INT4 tile → 寄存器解包 → mma fragment<br/>• Roofline 两侧：为什么只在 decode 划算<br/>• Marlin 的结构<br/>• GPTQ、AWQ 与 Marlin；Machete"]
-    C4["<b>FP8 GEMM：W8A8 与动态量化（第四章）</b><br/>• 字节与 FLOPs 同时减半<br/>• scale 的三种粒度与 epilogue<br/>• per-block 128×128 scale<br/>• 动态量化 kernel 与 RMSNorm 的融合"]
-    C5["<b>融合 kernel 的常见模式（第五章）</b><br/>• 融合为什么赢：只有字节<br/>• bias + activation 与 SiLU-and-mul<br/>• residual add + RMSNorm<br/>• RoPE 与 reshape_and_cache"]
-    C6["<b>MoE 的 kernel 流水线（第六章）</b><br/>• topk_softmax<br/>• moe_align_block_size：排序与 padding<br/>• grouped GEMM 为什么效率低"]
-    C7["<b>采样 kernel（第七章）</b><br/>• top-k / top-p<br/>• 投机解码的拒绝采样"]
+    subgraph G1["两种量化 GEMM（第三、四章）"]
+        direction TB
+        C3["<b>Weight-only 量化 GEMM：W4A16（第三章）</b><br/>• INT4 tile → 寄存器解包 → mma fragment<br/>• Roofline 两侧：为什么只在 decode 划算<br/>• Marlin 的结构<br/>• GPTQ、AWQ 与 Marlin；Machete"]
+        C4["<b>FP8 GEMM：W8A8 与动态量化（第四章）</b><br/>• 字节与 FLOPs 同时减半<br/>• scale 的三种粒度与 epilogue<br/>• per-block 128×128 scale<br/>• 动态量化 kernel 与 RMSNorm 的融合"]
+        C3 -->|"权重和激活都量化"| C4
+    end
+    subgraph G2["GEMM 之外的 kernel：融合、MoE、采样（第五到七章）"]
+        direction TB
+        C5["<b>融合 kernel 的常见模式（第五章）</b><br/>• 融合为什么赢：只有字节<br/>• bias + activation 与 SiLU-and-mul<br/>• residual add + RMSNorm<br/>• RoPE 与 reshape_and_cache"]
+        C6["<b>MoE 的 kernel 流水线（第六章）</b><br/>• topk_softmax<br/>• moe_align_block_size：排序与 padding<br/>• grouped GEMM 为什么效率低"]
+        C7["<b>采样 kernel（第七章）</b><br/>• top-k / top-p<br/>• 投机解码的拒绝采样"]
+        C5 -->|"FFN 换成 MoE"| C6
+        C6 -->|"最后一层之后"| C7
+    end
     C8["<b>数值验证（第八章）</b><br/>tolerance 怎么定"]
     C9["<b>实践：组装 decoder layer（第九章）</b><br/>• 四个 kernel：RMSNorm、SiLU-and-mul、RoPE、INT4 GEMV<br/>• 组装 decoder layer 前向<br/>• 读者应看到的量级"]
+    C2 -->|"格式定了，先只量化权重"| C3
+    C4 -->|"GEMM 之间的小 kernel"| C5
+    C7 -->|"怎样判定 kernel 算对了"| C8
+    C8 -->|"四个 kernel 接成一层"| C9
     classDef fmt fill:#e3f2fd,stroke:#1565c0
     classDef gemm fill:#fff3e0,stroke:#b45309
     classDef small fill:#e8f5e9,stroke:#2e7d32
     class C2,C8,C9 fmt
     class C3,C4 gemm
     class C5,C6,C7 small
-    C2 -->|"格式定了，先只量化权重"| C3
-    C3 -->|"权重和激活都量化"| C4
-    C4 -->|"GEMM 之间的小 kernel"| C5
-    C5 -->|"FFN 换成 MoE"| C6
-    C6 -->|"最后一层之后"| C7
-    C7 -->|"怎样判定 kernel 算对了"| C8
-    C8 -->|"四个 kernel 接成一层"| C9
 ```
 
 **说明**：

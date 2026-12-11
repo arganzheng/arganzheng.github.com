@@ -33,32 +33,43 @@ LLM 训练里，样本的形状不是问题：预训练把文档流切成一段�
 %% 图：本篇主线：从样本形状不齐到各卡一样忙
 flowchart TB
     C2["<b>形状不齐从哪来（第二章）</b><br/>• 图像：token 数随面积，256 到 4,096<br/>• 视频：再乘时长，1,560 到 75,600<br/>• VLM：图像数乘原始分辨率，0 到上万"]
-    C3["<b>统一裁成方块（第三章）</b><br/>• torchtitan FLUX：短边缩到 256，长边随机裁<br/>• 张量规整、各卡等量，代价是构图与宽高比"]
-    C4["<b>分桶（第四章）</b><br/>• diffusers：11 个等像素预算的宽高比桶<br/>• 各桶 token 数相差不到 1.2%，各卡近似等量<br/>• 桶越细，缓冲区越大、冷门桶越难凑满"]
-    C5["<b>序列打包（第五章）</b><br/>• Energon 每个进程攒一批候选，FFD 装箱<br/>• Qwen3-VL 与 Wan 的配方：一包是一个 micro-batch"]
-    C6["<b>文档边界与变长 attention（第六章）</b><br/>• cu_seqlens 与 cu_seqlens_padded，THD 布局<br/>• 视觉塔按帧一套，Wan 的 cross-attention 另一套"]
-    C7["<b>按算量均衡（第七章）</b><br/>• 一包的算量：线性项、各段长度的平方和、各图 patch<br/>• token 数相同的包差 1.35 到 1.8 倍，按算量分给各卡"]
+    subgraph WAYS["处理形状不齐的三种办法（第三至五章）"]
+        direction TB
+        C3["<b>统一裁成方块（第三章）</b><br/>• torchtitan FLUX：短边缩到 256，长边随机裁<br/>• 张量规整、各卡等量，代价是构图与宽高比"]
+        C4["<b>分桶（第四章）</b><br/>• diffusers：11 个等像素预算的宽高比桶<br/>• 各桶 token 数相差不到 1.2%，各卡近似等量<br/>• 桶越细，缓冲区越大、冷门桶越难凑满"]
+        C5["<b>序列打包（第五章）</b><br/>• Energon 每个进程攒一批候选，FFD 装箱<br/>• Qwen3-VL 与 Wan 的配方：一包是一个 micro-batch"]
+        C3 -- "不丢构图：同形状放一起" --> C4
+        C4 -- "形状太多凑不满：拼成一条" --> C5
+    end
+    subgraph AFTER["打包之后补的两件事（第六、七章）"]
+        direction TB
+        C6["<b>文档边界与变长 attention（第六章）</b><br/>• cu_seqlens 与 cu_seqlens_padded，THD 布局<br/>• 视觉塔按帧一套，Wan 的 cross-attention 另一套"]
+        C7["<b>按算量均衡（第七章）</b><br/>• 一包的算量：线性项、各段长度的平方和、各图 patch<br/>• token 数相同的包差 1.35 到 1.8 倍，按算量分给各卡"]
+        C6 -- "token 一样多，算量不一样" --> C7
+    end
     C8["<b>三个框架的对照（第八章）</b><br/>• torchtitan、Megatron-Bridge、diffusers 各做到哪一步"]
-    classDef shape fill:#fff3e0,stroke:#b45309
-    classDef pack fill:#e3f2fd,stroke:#1565c0
-    classDef bal fill:#e8f5e9,stroke:#2e7d32
-    class C3,C4 shape
-    class C5,C6 pack
-    class C7,C8 bal
     C2 -- "最省事：全裁成一个形状" --> C3
-    C3 -- "不丢构图：同形状放一起" --> C4
-    C4 -- "形状太多凑不满：拼成一条" --> C5
     C5 -- "拼起来的样本要隔开" --> C6
-    C6 -- "token 一样多，算量不一样" --> C7
     C7 -- "三个框架各做到哪一步" --> C8
+    classDef src fill:#fff3e0,stroke:#b45309;
+    classDef ways fill:#e3f2fd,stroke:#1565c0;
+    classDef after fill:#e8f5e9,stroke:#2e7d32;
+    classDef cmp fill:#f5f5f5,stroke:#616161;
+    class C2 src;
+    class C3,C4,C5 ways;
+    class C6,C7 after;
+    class C8 cmp;
 ```
 
 **说明**：
 
-- [第二章](#二形状不齐从哪来三类样本的-token-数与算量)把三类样本的 token 数与单样本算量列成表：同样是一个样本，算量能差上百倍；
-- 橙色的[第三章](#三统一裁成方块torchtitan-flux-的做法与代价)和[第四章](#四分桶按宽高比分辨率时长分组)是**让形状一致**：一个裁到全局一致，一个只在桶内一致；
-- 蓝色的[第五章](#五序列打包把不同形状拼进一条序列)和[第六章](#六文档边界与变长-attention)是**不要求形状一致**：怎样拼、拼完怎样隔开；
-- 绿色的[第七章](#七按算量而不是按-token-数均衡各卡)讲拼完之后的负载均衡，[第八章](#八三个框架的对照)对照三个框架各做到哪一步。
+- **形状不齐从哪来**：三类样本的 token 数与单样本算量，同样是一个样本，算量能差上百倍（[第二章](#二形状不齐从哪来三类样本的-token-数与算量)）。
+- **统一裁成方块**：把所有样本裁到同一个形状，代价是构图与宽高比（[第三章](#三统一裁成方块torchtitan-flux-的做法与代价)）。
+- **分桶**：只要求桶内形状一致，桶越细越难凑满（[第四章](#四分桶按宽高比分辨率时长分组)）。
+- **序列打包**：不要求形状一致，把不同形状的样本拼进一条序列（[第五章](#五序列打包把不同形状拼进一条序列)）。
+- **文档边界与变长 attention**：拼完之后，attention 不能跨过样本边界（[第六章](#六文档边界与变长-attention)）。
+- **按算量均衡**：拼完之后的负载均衡，各卡按算量而不是按 token 数分（[第七章](#七按算量而不是按-token-数均衡各卡)）。
+- **三个框架的对照**：torchtitan、Megatron-Bridge、diffusers 各做到哪一步（[第八章](#八三个框架的对照)）。
 
 和 LLM 训练相比，这一段变了什么：
 

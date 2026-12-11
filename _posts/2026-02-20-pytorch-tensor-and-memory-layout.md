@@ -38,39 +38,63 @@ updated: 2026-11-17
 %% 图：本篇主线：从整体模型出发，逐个讲 Tensor 的字段，再辨析操作、解释内存、动手实现
 flowchart TB
     C2["<b>整体模型（第二章）</b><br/>• 逻辑视图与物理存储<br/>• 核心字段<br/>• 元素数量与占用空间"]
-    C34["<b>Shape 与 Stride（第三、四章）</b><br/>• view、reshape、flatten 与增删维度<br/>• stride：逻辑下标到内存偏移<br/>• stride 让 view 成为可能"]
-    C56["<b>Transpose 与 Contiguous（第五、六章）</b><br/>• transpose、permute 只改 metadata<br/>• 转置后 view 为何失败<br/>• contiguous() 何时拷贝、Kernel 为何关心"]
-    C7["<b>Storage 与 Storage Offset（第七章）</b><br/>• 切片也可能只是 view<br/>• view 让原 Storage 继续存活"]
-    C8["<b>dtype（第八章）</b><br/>• FP16 与 BF16<br/>• dtype promotion<br/>• 转换产生真实拷贝"]
-    C9["<b>Device（第九章）</b><br/>• .to() 的两个维度<br/>• CPU 到 GPU 的搬运<br/>• device mismatch 与 Meta device"]
-    C1011["<b>容易混淆的操作（第十、十一章）</b><br/>• view、clone、detach 与 in-place<br/>• broadcasting：expand 与 repeat"]
+    subgraph ADDR["下标落在内存哪里（第三至七章）"]
+        direction TB
+        C3["<b>Shape（第三章）</b><br/>• 维度与元素数量<br/>• view()、reshape() 与 flatten()<br/>• 增加和删除维度"]
+        C4["<b>Stride（第四章）</b><br/>• 逻辑下标到内存偏移<br/>• 二维、三维 Tensor 的 stride<br/>• stride 让 view 成为可能"]
+        C5["<b>Transpose、Permute 与 View（第五章）</b><br/>• transpose、permute 只改 metadata<br/>• 转置后 view() 为何失败<br/>• view 与原 Tensor 共享数据"]
+        C6["<b>Contiguous（第六章）</b><br/>• 什么是 contiguous<br/>• contiguous() 何时拷贝<br/>• Kernel 为何关心连续布局"]
+        C7["<b>Storage 与 Storage Offset（第七章）</b><br/>• 切片也可能只是 view<br/>• view 让原 Storage 继续存活"]
+        C3 -- "形状变了，元素在内存里怎么找" --> C4
+        C4 -- "只改 stride 的变换" --> C5
+        C5 -- "变换后不连续，要连续就得拷贝" --> C6
+        C6 -- "这些 view 共享的那块存储" --> C7
+    end
+    subgraph ELEM["元素怎么解释、放在哪（第八、九章）"]
+        direction TB
+        C8["<b>dtype（第八章）</b><br/>• FP16 与 BF16<br/>• dtype promotion<br/>• 转换产生真实拷贝"]
+        C9["<b>Device（第九章）</b><br/>• .to() 的两个维度<br/>• CPU 到 GPU 的搬运<br/>• device mismatch 与 Meta device"]
+        C8 -- "这块数据放在哪个设备" --> C9
+    end
+    subgraph OPS["容易混淆的操作（第十、十一章）"]
+        direction TB
+        C10["<b>View、Clone、Detach 与 In-place（第十章）</b><br/>• 共享存储还是复制<br/>• 连着计算图还是切断<br/>• in-place 与 Autograd"]
+        C11["<b>Broadcasting（第十一章）</b><br/>• expand() 与 repeat()<br/>• 广播不等于真实复制<br/>• 广播错误的排查"]
+        C10 -- "另一种不复制数据的操作" --> C11
+    end
     C12["<b>内存问题（第十二章）</b><br/>• 数据、缓存与计算图内存<br/>• 删了 Tensor 显存仍在<br/>• 复制、迁移和视图的成本"]
     C13["<b>简化版 Tensor（第十三章）</b><br/>• 下标算物理位置<br/>• transpose 与 contiguous copy"]
-    C2 -- "模型里描述形状与位置的字段" --> C34
-    C34 -- "只改 stride 的变换与它的代价" --> C56
-    C56 -- "这些 view 共享的那块存储" --> C7
+    C2 -- "模型里描述形状与位置的字段" --> C3
     C7 -- "存储里的每个元素怎么解释" --> C8
-    C8 -- "这块数据放在哪个设备" --> C9
-    C9 -- "字段讲完，辨析操作" --> C1011
-    C1011 -- "这些操作各让多少内存存活" --> C12
+    C9 -- "字段讲完，辨析操作" --> C10
+    C11 -- "这些操作各让多少内存存活" --> C12
     C12 -- "动手实现，验证这套模型" --> C13
-    classDef model fill:#e0f2fe,stroke:#0369a1;
-    classDef field fill:#fef3c7,stroke:#b45309;
-    classDef use fill:#dcfce7,stroke:#15803d;
-    class C2 model;
-    class C34,C56,C7,C8,C9 field;
-    class C1011,C12,C13 use;
+    classDef model fill:#f4f4f4,stroke:#888,color:#222
+    classDef addr fill:#eef4fb,stroke:#5b8dc9,color:#222
+    classDef elem fill:#fde7c8,stroke:#c98a00,color:#222
+    classDef ops fill:#f3e5f5,stroke:#8e24aa,color:#222
+    classDef mem fill:#fdecea,stroke:#c62828,color:#222
+    classDef impl fill:#e8f5e9,stroke:#2e7d32,color:#222
+    class C2 model
+    class C3,C4,C5,C6,C7 addr
+    class C8,C9 elem
+    class C10,C11 ops
+    class C12 mem
+    class C13 impl
 ```
 
 **说明**：
 
 - **整体模型**：Tensor 是「逻辑视图 + 物理存储」，元数据和数据分开存放（[第二章](#二tensor-的整体模型)）。
-- **Shape 与 Stride**：shape 决定逻辑形状，stride 决定每个维度走一步跨多少个元素；两者一起把逻辑下标映射到内存位置（[第三章](#三shapetensor-的逻辑形状)、[第四章](#四stride逻辑索引如何映射到内存)）。
-- **Transpose 与 Contiguous**：转置、换维只改 stride，结果往往不连续，`view()` 因此可能失败，要连续就得 `contiguous()` 拷一份（[第五章](#五transposepermute-与-view)、[第六章](#六contiguous连续布局与数据拷贝)）。
+- **Shape**：shape 决定逻辑形状和元素数量；`view()`、`reshape()`、增删维度只改形状，不一定复制数据（[第三章](#三shapetensor-的逻辑形状)）。
+- **Stride**：stride 决定每个维度走一步跨多少个元素，和 shape 一起把逻辑下标映射到内存位置（[第四章](#四stride逻辑索引如何映射到内存)）。
+- **Transpose、Permute 与 View**：转置、换维只改 stride，结果与原 Tensor 共享数据，但往往不连续，`view()` 因此可能失败（[第五章](#五transposepermute-与-view)）。
+- **Contiguous**：要连续就得 `contiguous()` 拷一份；连续布局利于顺序访存和向量化，拷贝本身也有成本（[第六章](#六contiguous连续布局与数据拷贝)）。
 - **Storage 与 Storage Offset**：多个 view 共享一个 Storage，切片靠 offset 指到中间；只要有一个 view 活着，整块存储就不释放（[第七章](#七storagestorage-offset-与共享内存)）。
 - **dtype**：决定每个元素占几个字节、怎么解释；混合 dtype 运算按 promotion 规则提升，转换会产生拷贝（[第八章](#八dtype如何解释每个元素)）。
 - **Device**：决定数据在哪；CPU 与 GPU 之间的搬运、设备不一致的报错、只算元数据的 Meta device（[第九章](#九device数据到底在哪里执行)）。
-- **容易混淆的操作**：view、clone、detach、in-place 各自是否共享存储、是否连着计算图；广播靠 stride 为 0，不复制数据（[第十章](#十viewclonedetach-与-in-place)、[第十一章](#十一broadcasting不复制数据的逻辑扩展)）。
+- **View、Clone、Detach 与 In-place**：四种操作各自是否共享存储、是否连着计算图（[第十章](#十viewclonedetach-与-in-place)）。
+- **Broadcasting**：广播靠 stride 为 0 做逻辑扩展，`expand()` 不复制数据，`repeat()` 复制（[第十一章](#十一broadcasting不复制数据的逻辑扩展)）。
 - **内存问题**：训练进程的内存分成数据、缓存和计算图几类，Tensor 的生命周期比变量名更决定内存何时释放（[第十二章](#十二从-tensor-视角理解内存问题)）。
 - **简化版 Tensor**：用 Python 和 NumPy 实现 stride 寻址、transpose 和 contiguous copy（[第十三章](#十三实现一个简化版-tensor)）。
 

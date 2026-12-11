@@ -44,28 +44,51 @@ Llama 3 论文（Dubey et al. 2024，*The Llama 3 Herd of Models*）第 3.3.4 �
 ### 1. 本篇的主线：从一次故障到训练重新在跑
 
 ```mermaid
-%% 图：一次故障的处理主线：发现、判类、处置、回退与时间账
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：本篇主线：故障被发现、判成哪一类、交给三条恢复路径或两类慢与错的处置，最后落到时间账
 flowchart TB
-    F["<b>故障发生</b><br/>• 卡坏 / 进程崩 / 链路断<br/>• 某个 rank 卡住，或只是变慢<br/>• 某次计算的结果是错的"] --> DET["<b>怎么被发现（第三章）</b><br/>• 进程退出码、dmesg Xid、NCCL 报错<br/>• NCCL watchdog 超时（默认 600 s）<br/>• NVRx 心跳与 section 超时、inprocess 进度停滞<br/>• 梯度与 loss 校验：NaN、Inf、范数异常"]
-    DET --> Q1{"判成哪一类？"}
-    Q1 -->|"训练停了或不再前进"| Q2{"走哪条恢复路径？"}
-    Q1 -->|"没停，只是变慢：straggler"| ST["<b>定位慢的那个 rank（第八章）</b><br/>• 判据：计算时间长、通信等待短<br/>• 每步换 rank → 查数据长度与 PP 布局<br/>• 一直是同一批 rank → 查硬件"]
-    Q1 -->|"算错但不报错：SDC"| SD["<b>重跑比对定责（第九章）</b><br/>• 原地重跑：结果不同 = 瞬时错误<br/>• 换卡重跑：结果不同 = 这张卡持久坏<br/>• 两次都相同 = 不是硬件问题"]
-    Q2 -->|"进程已死，卡数不变"| R1["<b>进程重启（第四章）</b><br/>• agent 杀掉本节点全部 worker<br/>• rendezvous 重新集合<br/>• 进程、CUDA、NCCL communicator 全部重建"]
-    Q2 -->|"进程还活着，坏的是通信"| R2["<b>进程内重启（第五章）</b><br/>• abort 通信、清理、健康检查<br/>• 重新分配 rank，热备顶上<br/>• 进程、CUDA context、import 全部保留"]
-    Q2 -->|"并行度里有复制维"| R3["<b>副本组弹性（第六章）</b><br/>• 坏副本退出 quorum<br/>• 其余副本以更小的 DP 度继续<br/>• 回归的副本从邻居拉参数"]
-    ST --> ISO["<b>坏卡隔离与开训前自检（第七章）</b><br/>• 归因到具体的 rank 与节点<br/>• 重启时排除它<br/>• 下次开训前先跑微基准"]
-    SD --> ISO
-    R1 --> LD["<b>回到哪个 checkpoint</b><br/>• 进程重启与进程内重启：读最近一个 checkpoint<br/>• 副本组弹性：不读 checkpoint，从活着的副本拷参数"]
+    F["<b>故障发生</b><br/>• 卡坏 / 进程崩 / 链路断<br/>• 某个 rank 卡住，或只是变慢<br/>• 某次计算的结果是错的"]
+    DET["<b>怎么被发现（第三章）</b><br/>• 进程退出码、dmesg Xid、NCCL 报错<br/>• NCCL watchdog 超时（默认 600 s）<br/>• NVRx 心跳与 section 超时、inprocess 进度停滞<br/>• 梯度与 loss 校验：NaN、Inf、范数异常"]
+    Q1{"判成哪一类？"}
+    Q2{"走哪条恢复路径？"}
+    subgraph REC["三条恢复路径：保留多少状态（第四到六章）"]
+        direction TB
+        R1["<b>进程重启（第四章）</b><br/>• agent 杀掉本节点全部 worker<br/>• rendezvous 重新集合<br/>• 进程、CUDA、NCCL communicator 全部重建"]
+        R2["<b>进程内重启（第五章）</b><br/>• abort 通信、清理、健康检查<br/>• 重新分配 rank，热备顶上<br/>• 进程、CUDA context、import 全部保留"]
+        R3["<b>副本组弹性（第六章）</b><br/>• 坏副本退出 quorum<br/>• 其余副本以更小的 DP 度继续<br/>• 回归的副本从邻居拉参数"]
+        R1 ~~~ R2 ~~~ R3
+    end
+    subgraph SLOW["没停，但慢了或算错了（第八、九章）"]
+        direction TB
+        ST["<b>定位慢的那个 rank（第八章）</b><br/>• 判据：计算时间长、通信等待短<br/>• 每步换 rank → 查数据长度与 PP 布局<br/>• 一直是同一批 rank → 查硬件"]
+        SD["<b>重跑比对定责（第九章）</b><br/>• 原地重跑：结果不同 = 瞬时错误<br/>• 换卡重跑：结果不同 = 这张卡持久坏<br/>• 两次都相同 = 不是硬件问题"]
+        ST ~~~ SD
+    end
+    ISO["<b>坏卡隔离与开训前自检（第七章）</b><br/>• 归因到具体的 rank 与节点<br/>• 重启时排除它<br/>• 下次开训前先跑微基准"]
+    LD["<b>回到哪个 checkpoint</b><br/>• 进程重启与进程内重启：读最近一个 checkpoint<br/>• 副本组弹性：不读 checkpoint，从活着的副本拷参数"]
+    ACC["<b>这次故障的代价（第二章）</b><br/>• 检测 + 重启 + 加载 + 平均回退 τ/2<br/>• 乘以故障频率 1/M 就是丢掉的训练时间<br/>• 哪一项最大，决定下一步缩短哪一段"]
+    F --> DET
+    DET --> Q1
+    Q1 -->|"训练停了或不再前进"| Q2
+    Q1 -->|"没停，只是变慢：straggler"| ST
+    Q1 -->|"算错但不报错：SDC"| SD
+    Q2 -->|"进程已死，卡数不变"| R1
+    Q2 -->|"进程还活着，坏的是通信"| R2
+    Q2 -->|"并行度里有复制维"| R3
+    ST -->|"归因到 rank 与节点"| ISO
+    SD -->|"归因到 rank 与节点"| ISO
+    R1 --> LD
     R2 --> LD
     R3 --> LD
-    LD --> ACC["<b>这次故障的代价（第二章）</b><br/>• 检测 + 重启 + 加载 + 平均回退 τ/2<br/>• 乘以故障频率 1/M 就是丢掉的训练时间<br/>• 哪一项最大，决定下一步缩短哪一段"]
+    LD --> ACC
     ISO --> ACC
     classDef bad fill:#ffebee,stroke:#c62828;
     classDef step fill:#e3f2fd,stroke:#1565c0;
+    classDef slow fill:#fff3e0,stroke:#b45309;
     classDef ok fill:#e8f5e9,stroke:#2e7d32;
     class F bad;
-    class DET,ST,SD,ISO,R1,R2,R3 step;
+    class DET,ISO,R1,R2,R3 step;
+    class ST,SD slow;
     class LD,ACC ok;
 ```
 

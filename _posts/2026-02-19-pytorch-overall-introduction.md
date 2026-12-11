@@ -48,25 +48,31 @@ z = torch.add(x, y)
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：本篇主线：先从外面定位 PyTorch，再用三张地图看里面，最后归纳四个边界
 flowchart TB
-    C2["<b>PyTorch 是什么（第二章）</b><br/>• 基本组成<br/>• 不是什么：不只是 Python API、不等于 CUDA<br/>• 几组容易混淆的概念"]
-    C3["<b>与其他框架的取舍（第三章）</b><br/>• 默认 Eager，按需编译<br/>• 这种设计的优势与成本<br/>• Eager 与编译执行不是二选一"]
-    C4["<b>架构演进（第四章）</b><br/>• 五个阶段：从动态图到编译执行与大模型运行时"]
-    C5["<b>第一张地图：静态视角（第五章）</b><br/>• 五个职责层：从编程接口到计算内核"]
-    C6["<b>第二张地图：动态视角（第六章）</b><br/>• 一次 torch.add 穿过的六步<br/>• Python API → Binding → ATen → Dispatcher → Kernel"]
-    C7["<b>第三张地图：代码视角（第七章）</b><br/>• torch/、torch/csrc/、aten/、c10/ 四层<br/>• 组件、源码位置与系列篇章的对照"]
+    subgraph OUTSIDE["从外面定位 PyTorch（第二至四章）"]
+        direction TB
+        C2["<b>PyTorch 是什么（第二章）</b><br/>• 基本组成<br/>• 不是什么：不只是 Python API、不等于 CUDA<br/>• 几组容易混淆的概念"]
+        C3["<b>与其他框架的取舍（第三章）</b><br/>• 默认 Eager，按需编译<br/>• 这种设计的优势与成本<br/>• Eager 与编译执行不是二选一"]
+        C4["<b>架构演进（第四章）</b><br/>• 五个阶段：从动态图到编译执行与大模型运行时"]
+        C2 -- "定位清楚了，和别的框架比较" --> C3
+        C3 -- "这种取舍是怎样一步步形成的" --> C4
+    end
+    subgraph MAPS["三张地图（第五至七章）"]
+        direction TB
+        C5["<b>第一张地图：静态视角（第五章）</b><br/>• 五个职责层：从编程接口到计算内核"]
+        C6["<b>第二张地图：动态视角（第六章）</b><br/>• 一次 torch.add 穿过的六步<br/>• Python API → Binding → ATen → Dispatcher → Kernel"]
+        C7["<b>第三张地图：代码视角（第七章）</b><br/>• torch/、torch/csrc/、aten/、c10/ 四层<br/>• 组件、源码位置与系列篇章的对照"]
+        C5 -- "这些层在一次调用里怎样协作" --> C6
+        C6 -- "调用经过的组件在源码哪里" --> C7
+    end
     C8["<b>四个边界（第八章）</b><br/>• Python 与 C++<br/>• 通用抽象与后端实现<br/>• 灵活性与可分析性<br/>• 可移植性与性能特化"]
-    C2 -- "定位清楚了，和别的框架比较" --> C3
-    C3 -- "这种取舍是怎样一步步形成的" --> C4
     C4 -- "今天的系统由哪些层组成" --> C5
-    C5 -- "这些层在一次调用里怎样协作" --> C6
-    C6 -- "调用经过的组件在源码哪里" --> C7
     C7 -- "三张地图上反复出现的分界" --> C8
-    classDef outside fill:#e0f2fe,stroke:#0369a1;
-    classDef maps fill:#fef3c7,stroke:#b45309;
-    classDef bound fill:#dcfce7,stroke:#15803d;
-    class C2,C3,C4 outside;
-    class C5,C6,C7 maps;
-    class C8 bound;
+    classDef outside fill:#eef4fb,stroke:#5b8dc9,color:#222
+    classDef maps fill:#fde7c8,stroke:#c98a00,color:#222
+    classDef bound fill:#e8f5e9,stroke:#2e7d32,color:#222
+    class C2,C3,C4 outside
+    class C5,C6,C7 maps
+    class C8 bound
 ```
 
 **说明**：

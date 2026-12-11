@@ -16,12 +16,15 @@ Series members / dates / pinned checkouts: `docs/agents/series.md`.
   is organised this way (the organising axis, e.g. 「按类型信息的流动：表达 → 分发 → 消费」). No
   overview material there: no 「本文的读者与读法」, no 「语言标准与版本基线」.
 - Every AI-series body post (not coding-interview, not recaps) opens 「一、总览」 with a 主线
-  Mermaid: `%% 图：本篇主线：…`, `flowchart TB`, one title + list box per chapter or step with
-  `（第N章）` in the title, covering every body chapter (not 小结 / 自测), edges saying how one
-  chapter leads to the next, a lead paragraph saying why the post is organised this way; then **说明** with a
-  linked item per box. Content figures already in the 总览 stay, after it. If the chapters do
-  not form a line worth drawing, fix the organisation with the author first; never draw a
-  figure over a bad structure.
+  Mermaid: `%% 图：本篇主线：…`, `flowchart TB`, exactly one title + list box per body chapter
+  (not 小结 / 自测) with `（第N章）` in the title, never several chapters in one box; edges saying
+  how one chapter leads to the next; a lead paragraph saying why the post is organised this way;
+  then **说明** with a linked item per box. Chapters that belong together (the post's own
+  grouping) sit in a `subgraph` titled with the group and its chapter range, coloured by
+  `classDef` per group (template: `2026-06-28-rdma-and-gpudirect`). A content figure that only
+  labels nodes with chapter numbers is not a 主线; content figures already in the 总览 stay where
+  they are unless they add nothing. If the chapters do not form a line worth drawing, fix the
+  organisation with the author first; never draw a figure over a bad structure.
 - A heading names its subject (「它在一层里占了三分之二」 → 「FFN 占一层参数的三分之二」).
 - A post title names the post's subject or its organising thread, not a list of its chapters (a
   list goes stale as chapters are added or removed).

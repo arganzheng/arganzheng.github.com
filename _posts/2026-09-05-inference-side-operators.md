@@ -32,9 +32,12 @@ catalog: true
 %% 图：本篇主线：从一步推理的来源表到推理特有的五类契约
 flowchart TB
     C2["<b>逐算子来源（第二章）</b><br/>• 一层 decoder 的算子序列<br/>• 开编译与不开编译两条路径<br/>• prefill 与 decode 的来源表"]
-    C3["<b>GEMM 的形状（第三章）</b><br/>• 算术强度由 M 决定<br/>• decode 在拐点下，prefill 在拐点上"]
-    C4["<b>attention 与分页 KV（第四章）</b><br/>• Hopper 上的 FLASH_ATTN<br/>• 同一次 flash_attn_varlen_func<br/>• slot_mapping 与 KV 写入"]
-    C5["<b>张量并行的 all-reduce（第五章）</b><br/>• 按消息大小选实现<br/>• 开编译时与 RMSNorm 融合"]
+    subgraph GS["形状的差别（第三到五章）"]
+        direction TB
+        C3["<b>GEMM 的形状（第三章）</b><br/>• 算术强度由 M 决定<br/>• decode 在拐点下，prefill 在拐点上"]
+        C4["<b>attention 与分页 KV（第四章）</b><br/>• Hopper 上的 FLASH_ATTN<br/>• 同一次 flash_attn_varlen_func<br/>• slot_mapping 与 KV 写入"]
+        C5["<b>张量并行的 all-reduce（第五章）</b><br/>• 按消息大小选实现<br/>• 开编译时与 RMSNorm 融合"]
+    end
     C6["<b>五类契约（第六章）</b><br/>• 输出预分配<br/>• 跨步的持久状态<br/>• 低比特权重格式<br/>• 采样<br/>• 可被 CUDA Graph 捕获"]
     C2 -- "投影差在行数 M" --> C3
     C2 -- "attention 差在 Q 长度" --> C4
@@ -52,9 +55,11 @@ flowchart TB
 
 **说明**：
 
-- [第二章](#二一步推理的逐算子来源)从 Llama 一层的源码出发，列出每个算子最终调用的 kernel 和它来自哪个库，开编译与不开编译分开列，最后合成 prefill 与 decode 的来源表；
-- 蓝色三章各看一种形状差：[第三章](#三gemm-的算术强度由-m-决定)是投影 GEMM，[第四章](#四attention-与分页-kv-cache)是 attention 与 KV cache，[第五章](#五张量并行的-all-reduce-按消息大小选实现)是两卡张量并行时的 all-reduce；
-- [第六章](#六推理特有的五类契约)把前几章的特殊要求归成五类契约，每类给出源码证据和违反时的后果。
+- **逐算子来源**：从 Llama 一层的源码出发，列出每个算子最终调用的 kernel 和它来自哪个库，开编译与不开编译分开列，最后合成 prefill 与 decode 的来源表（[第二章](#二一步推理的逐算子来源)）。
+- **形状差 ① GEMM**：投影 GEMM 的算术强度由行数 M 决定，decode 在拐点下，prefill 在拐点上（[第三章](#三gemm-的算术强度由-m-决定)）。
+- **形状差 ② attention 与分页 KV**：prefill 与 decode 走同一次 `flash_attn_varlen_func`，差在 Q 长度；KV 经 `slot_mapping` 写进分页 cache（[第四章](#四attention-与分页-kv-cache)）。
+- **形状差 ③ 张量并行的 all-reduce**：两卡张量并行时多出的通信，按消息大小选实现，开编译时与 RMSNorm 融合（[第五章](#五张量并行的-all-reduce-按消息大小选实现)）。
+- **五类契约**：把前几章的特殊要求归成五类契约，每类给出源码证据和违反时的后果（[第六章](#六推理特有的五类契约)）。
 
 | 章 | 主题 | 内容 |
 |---|---|---|

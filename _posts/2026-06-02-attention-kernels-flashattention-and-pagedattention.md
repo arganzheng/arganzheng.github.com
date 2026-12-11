@@ -22,27 +22,36 @@ updated: 2026-11-18
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：本篇主线：从 HBM 流量账到 FlashAttention，再到推理的 decode、分页 KV、变长与掩码，最后是实现与后端
 flowchart TB
-    C2["<b>先算账（第二章）</b><br/>• 记号与两个需要重述的结论<br/>• 标准实现物化 S、P 的 HBM 流量"]
-    C3["<b>FlashAttention（第三章）</b><br/>• 分块与每个 tile 做什么<br/>• HBM 流量 $$O(N^2 d^2 / M)$$<br/>• 不省 FLOPs，甚至略多"]
-    C4["<b>FlashAttention-2 与 -3（第四章）</b><br/>• FA2：并行化与 warp 分工<br/>• FA3：Hopper 上的 TMA 与 warp specialization<br/>• 反向传播的 recompute<br/>• 源码结构"]
-    C5["<b>推理的两种形态（第五章）</b><br/>• prefill：GEMM 主导<br/>• decode：每 token 读全部 KV<br/>• GQA 在 kernel 层的含义"]
-    C6["<b>PagedAttention（第六章）</b><br/>• block table 间接寻址<br/>• vLLM 的 paged_attention_v1<br/>• v2：partition 就是 split-KV"]
-    C7["<b>变长 batch、因果掩码与 sliding window（第七章）</b><br/>• cu_seqlens 的 packed 布局<br/>• 因果掩码在分块中的处理<br/>• sliding window"]
-    C8["<b>Triton 版与 CUDA 版的结构对照（第八章）</b><br/>• tutorial 06 的结构<br/>• 完整的 Triton FA 前向<br/>• triton_unified_attention<br/>• CUDA 核心循环骨架"]
-    C9["<b>后端生态与 vLLM 的选择（第九章）</b><br/>• FA2/3、FlashInfer、xFormers、cuDNN、Triton、SDPA<br/>• vLLM 按设备能力选后端"]
+    subgraph G1["FlashAttention：算法与排布（第二到四章）"]
+        direction TB
+        C2["<b>先算账（第二章）</b><br/>• 记号与两个需要重述的结论<br/>• 标准实现物化 S、P 的 HBM 流量"]
+        C3["<b>FlashAttention（第三章）</b><br/>• 分块与每个 tile 做什么<br/>• HBM 流量 $$O(N^2 d^2 / M)$$<br/>• 不省 FLOPs，甚至略多"]
+        C4["<b>FlashAttention-2 与 -3（第四章）</b><br/>• FA2：并行化与 warp 分工<br/>• FA3：Hopper 上的 TMA 与 warp specialization<br/>• 反向传播的 recompute<br/>• 源码结构"]
+        C2 -->|"S、P 往返 HBM 是主要开销"| C3
+        C3 -->|"同一算法怎样排得更贴合 GPU"| C4
+    end
+    subgraph G2["推理侧：decode、分页 KV、变长与掩码（第五到七章）"]
+        direction TB
+        C5["<b>推理的两种形态（第五章）</b><br/>• prefill：GEMM 主导<br/>• decode：每 token 读全部 KV<br/>• GQA 在 kernel 层的含义"]
+        C6["<b>PagedAttention（第六章）</b><br/>• block table 间接寻址<br/>• vLLM 的 paged_attention_v1<br/>• v2：partition 就是 split-KV"]
+        C7["<b>变长 batch、因果掩码与 sliding window（第七章）</b><br/>• cu_seqlens 的 packed 布局<br/>• 因果掩码在分块中的处理<br/>• sliding window"]
+        C5 -->|"decode 读的 KV 是分页存的"| C6
+        C6 -->|"序列长短不一，还要掩码"| C7
+    end
+    subgraph G3["实现与后端（第八、九章）"]
+        direction TB
+        C8["<b>Triton 版与 CUDA 版的结构对照（第八章）</b><br/>• tutorial 06 的结构<br/>• 完整的 Triton FA 前向<br/>• triton_unified_attention<br/>• CUDA 核心循环骨架"]
+        C9["<b>后端生态与 vLLM 的选择（第九章）</b><br/>• FA2/3、FlashInfer、xFormers、cuDNN、Triton、SDPA<br/>• vLLM 按设备能力选后端"]
+        C8 -->|"实际用哪一个实现"| C9
+    end
+    C4 -->|"推理时 Q 的行数变了"| C5
+    C7 -->|"把这些写成代码"| C8
     classDef algo fill:#e3f2fd,stroke:#1565c0
     classDef infer fill:#fff3e0,stroke:#b45309
     classDef impl fill:#e8f5e9,stroke:#2e7d32
     class C2,C3,C4 algo
     class C5,C6,C7 infer
     class C8,C9 impl
-    C2 -->|"S、P 往返 HBM 是主要开销"| C3
-    C3 -->|"同一算法怎样排得更贴合 GPU"| C4
-    C4 -->|"推理时 Q 的行数变了"| C5
-    C5 -->|"decode 读的 KV 是分页存的"| C6
-    C6 -->|"序列长短不一，还要掩码"| C7
-    C7 -->|"把这些写成代码"| C8
-    C8 -->|"实际用哪一个实现"| C9
 ```
 
 **说明**：

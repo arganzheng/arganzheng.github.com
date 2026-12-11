@@ -27,10 +27,16 @@ updated: 2026-12-11
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：本篇主线：计算如何拆 → 状态如何交接 → 系统如何协同 → 何时值得分离
 flowchart TB
-    C2["<b>计算如何拆（第二章）</b><br/>• Prefill 与 Decode 的资源画像<br/>• 共置的干扰与优势<br/>• Chunked Prefill 能解决什么、不能解决什么<br/>• 吞吐、Goodput 与延迟目标"]
-    C3["<b>状态如何交接（第三章）</b><br/>• 交接契约：传什么、何时可用、何时释放<br/>• Pull、Push 与经缓存池交接<br/>• KV 数据量、布局与异构 TP 映射<br/>• vLLM 的 KV Transfer 抽象与一次 NIXL pull 的时序"]
-    C4["<b>系统如何协同（第四章）</b><br/>• 联合选择 P 与 D、KV Affinity<br/>• 容量配比、独立扩缩容与背压<br/>• 失败与状态恢复"]
+    subgraph Q3["三个设计问题（第二到四章）"]
+        direction TB
+        C2["<b>计算如何拆（第二章）</b><br/>• Prefill 与 Decode 的资源画像<br/>• 共置的干扰与优势<br/>• Chunked Prefill 能解决什么、不能解决什么<br/>• 吞吐、Goodput 与延迟目标"]
+        C3["<b>状态如何交接（第三章）</b><br/>• 交接契约：传什么、何时可用、何时释放<br/>• Pull、Push 与经缓存池交接<br/>• KV 数据量、布局与异构 TP 映射<br/>• vLLM 的 KV Transfer 抽象与一次 NIXL pull 的时序"]
+        C4["<b>系统如何协同（第四章）</b><br/>• 联合选择 P 与 D、KV Affinity<br/>• 容量配比、独立扩缩容与背压<br/>• 失败与状态恢复"]
+        C2 -- "拆开之后，Decode 仍要用 Prefill 算出的 KV" --> C3
+        C3 -- "单个请求交接正确之后，看大量请求" --> C4
+    end
     C5["<b>综合判断（第五章）</b><br/>• 架构与生态组件怎样组合<br/>• 哪些因素决定分离的收益<br/>• 怎样与共置公平比较、按指标定位瓶颈"]
+    Q3 -- "收益与代价都清楚了，判断值不值" --> C5
     classDef why fill:#f5f5f5,stroke:#616161
     classDef one fill:#eff9f4,stroke:#4b9477
     classDef many fill:#eef5ff,stroke:#5880b4
@@ -39,9 +45,6 @@ flowchart TB
     class C3 one
     class C4 many
     class C5 judge
-    C2 -- "拆开之后，Decode 仍要用 Prefill 算出的 KV" --> C3
-    C3 -- "单个请求交接正确之后，看大量请求" --> C4
-    C4 -- "收益与代价都清楚了，判断值不值" --> C5
 ```
 
 **说明**：

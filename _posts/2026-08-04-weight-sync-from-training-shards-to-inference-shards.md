@@ -37,19 +37,28 @@ updated: 2026-12-11
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：本篇主线：布局两章、传输两章、压字节两章，再算秒数、查正确性
 flowchart TB
-    C2["<b>布局之一：名字与形状（第二章）</b><br/>• 三套命名<br/>• Megatron-Bridge 的映射<br/>• MoE 与 MLA 的特殊之处"]
-    C3["<b>布局之二：分片到完整再到分片（第三章）</b><br/>• FSDP 与 Megatron 的导出<br/>• 全模型经 rank 0 为什么不可行"]
-    C4["<b>传输方式（第四章）</b><br/>• CUDA IPC、NCCL 广播<br/>• NIXL / Mooncake 点对点<br/>• 经 checkpoint 中转"]
-    C5["<b>分桶与流水（第五章）</b><br/>• 为什么分桶<br/>• 三步流水<br/>• bucket 大小"]
-    C6["<b>量化传输（第六章）</b><br/>• 推理侧是 FP8 时<br/>• LoRA 只传 adapter"]
-    C7["<b>增量同步（第七章）</b><br/>• 每步变化的参数字节<br/>• delta_sharded 的机制与测量"]
+    subgraph LAY["布局（第二、三章）"]
+        direction TB
+        C2["<b>布局之一：名字与形状（第二章）</b><br/>• 三套命名<br/>• Megatron-Bridge 的映射<br/>• MoE 与 MLA 的特殊之处"]
+        C3["<b>布局之二：分片到完整再到分片（第三章）</b><br/>• FSDP 与 Megatron 的导出<br/>• 全模型经 rank 0 为什么不可行"]
+        C2 -- "名字对上了，切法怎么转" --> C3
+    end
+    subgraph TR["传输（第四、五章）"]
+        direction TB
+        C4["<b>传输方式（第四章）</b><br/>• CUDA IPC、NCCL 广播<br/>• NIXL / Mooncake 点对点<br/>• 经 checkpoint 中转"]
+        C5["<b>分桶与流水（第五章）</b><br/>• 为什么分桶<br/>• 三步流水<br/>• bucket 大小"]
+        C4 -- "链路选定，怎样压峰值、叠时间" --> C5
+    end
+    subgraph BY["压字节（第六、七章）"]
+        direction TB
+        C6["<b>量化传输（第六章）</b><br/>• 推理侧是 FP8 时<br/>• LoRA 只传 adapter"]
+        C7["<b>增量同步（第七章）</b><br/>• 每步变化的参数字节<br/>• delta_sharded 的机制与测量"]
+        C6 -- "在流的入口压字节" --> C7
+    end
     C8["<b>一次同步多少秒（第八章）</b><br/>• 四个场景的账<br/>• 同步在步时间里的比例<br/>• 与共置显存切换的对比"]
     C9["<b>正确性（第九章）</b><br/>• 同步中的推理引擎<br/>• 权重之外的权重<br/>• 版本"]
-    C2 -- "名字对上了，切法怎么转" --> C3
     C3 -- "(name, tensor) 流交给传输" --> C4
-    C4 -- "链路选定，怎样压峰值、叠时间" --> C5
     C5 -- "在流的出口压字节" --> C6
-    C6 -- "在流的入口压字节" --> C7
     C7 -- "各种做法合起来要几秒" --> C8
     C8 -- "快了之后，确认没传错" --> C9
     classDef layout fill:#e3f2fd,stroke:#1565c0;

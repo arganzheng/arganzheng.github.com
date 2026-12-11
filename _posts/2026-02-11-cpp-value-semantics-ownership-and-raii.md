@@ -58,32 +58,45 @@ at::Tensor scale_shift_cpu(const at::Tensor& x, double alpha, double beta) {
 %% 图：本篇主线：对象从哪来、归谁、什么时候消失，再沿 Tensor 的持有链回到源码
 flowchart TB
     C2["<b>语法最小集（第二章）</b><br/>• 类的写法<br/>• 构造、析构与初始化列表<br/>• this、. 与 -&gt;、* 与 &amp;<br/>• 关键字速查<br/>• 模板怎么读"]
-    C3["<b>对象在哪里（第三章）</b><br/>• 栈、堆与值语义<br/>• 变量就是对象<br/>• 拷贝在哪里发生"]
-    C4["<b>引用与指针（第四章）</b><br/>• T&、const T&、T* 三种传参<br/>• const 的位置与含义<br/>• 悬垂引用"]
-    C5["<b>六大特殊成员函数（第五章）</b><br/>• 编译器替你写的六个函数<br/>• 一个 double free 的完整案例<br/>• Rule of Zero 与 Rule of Five"]
-    C6["<b>右值引用与移动（第六章）</b><br/>• T&& 与 std::move<br/>• RVO 与 NRVO<br/>• noexcept 与移动"]
-    C7["<b>RAII（第七章）</b><br/>• 确定性析构<br/>• 析构的顺序<br/>• 异常安全"]
-    C8["<b>标准智能指针（第八章）</b><br/>• unique_ptr：独占，零开销<br/>• shared_ptr：共享，有代价<br/>• weak_ptr：观察但不拥有"]
-    C9["<b>c10::intrusive_ptr（第九章）</b><br/>• 侵入式引用计数<br/>• 玩具版与真实源码<br/>• 比 shared_ptr 省了什么<br/>• weak_intrusive_ptr"]
-    C10["<b>Tensor 到显存的持有链（第十章）</b><br/>• Tensor → TensorImpl → Storage<br/>• StorageImpl → DataPtr → Allocator<br/>• 回答核心问题"]
-    C11["<b>mini-c10：第一个 Tensor（第十一章）</b><br/>• Allocator 与 StorageImpl<br/>• TensorImpl 与 Tensor<br/>• 验证释放时序"]
+    subgraph VAL["对象在哪、怎样传递（第三至六章）"]
+        direction TB
+        C3["<b>对象在哪里（第三章）</b><br/>• 栈、堆与值语义<br/>• 变量就是对象<br/>• 拷贝在哪里发生"]
+        C4["<b>引用与指针（第四章）</b><br/>• T&、const T&、T* 三种传参<br/>• const 的位置与含义<br/>• 悬垂引用"]
+        C5["<b>六大特殊成员函数（第五章）</b><br/>• 编译器替你写的六个函数<br/>• 一个 double free 的完整案例<br/>• Rule of Zero 与 Rule of Five"]
+        C6["<b>右值引用与移动（第六章）</b><br/>• T&& 与 std::move<br/>• RVO 与 NRVO<br/>• noexcept 与移动"]
+        C3 -- "不想复制，就要引用" --> C4
+        C4 -- "复制时编译器做了什么" --> C5
+        C5 -- "复制有代价，就把资源搬走" --> C6
+    end
+    subgraph OWN["谁负责释放（第七至九章）"]
+        direction TB
+        C7["<b>RAII（第七章）</b><br/>• 确定性析构<br/>• 析构的顺序<br/>• 异常安全"]
+        C8["<b>标准智能指针（第八章）</b><br/>• unique_ptr：独占，零开销<br/>• shared_ptr：共享，有代价<br/>• weak_ptr：观察但不拥有"]
+        C9["<b>c10::intrusive_ptr（第九章）</b><br/>• 侵入式引用计数<br/>• 玩具版与真实源码<br/>• 比 shared_ptr 省了什么<br/>• weak_intrusive_ptr"]
+        C7 -- "把 RAII 用在所有权上" --> C8
+        C8 -- "PyTorch 为什么不用 shared_ptr" --> C9
+    end
+    subgraph HOLD["Tensor 的持有链：读源码与自己实现（第十、十一章）"]
+        direction TB
+        C10["<b>Tensor 到显存的持有链（第十章）</b><br/>• Tensor → TensorImpl → Storage<br/>• StorageImpl → DataPtr → Allocator<br/>• 回答核心问题"]
+        C11["<b>mini-c10：第一个 Tensor（第十一章）</b><br/>• Allocator 与 StorageImpl<br/>• TensorImpl 与 Tensor<br/>• 验证释放时序"]
+        C10 -- "用自己的代码实现一遍" --> C11
+    end
     C12["<b>工程实践建议与常见错误（第十二章）</b><br/>• 传参与返回值<br/>• 所有权与移动<br/>• const<br/>• 释放时机排查"]
     C2 -- "语法备齐" --> C3
-    C3 -- "不想复制，就要引用" --> C4
-    C4 -- "复制时编译器做了什么" --> C5
-    C5 -- "复制有代价，就把资源搬走" --> C6
     C6 -- "资源跟着对象走，谁来释放" --> C7
-    C7 -- "把 RAII 用在所有权上" --> C8
-    C8 -- "PyTorch 为什么不用 shared_ptr" --> C9
     C9 -- "机制备齐，读真实的持有链" --> C10
-    C10 -- "用自己的代码实现一遍" --> C11
     C11 -- "归纳成写代码时的规则" --> C12
-    classDef lang fill:#eef4fb,stroke:#5b8dc9,color:#222
+    classDef syn fill:#f4f4f4,stroke:#888,color:#222
+    classDef val fill:#eef4fb,stroke:#5b8dc9,color:#222
     classDef own fill:#fde7c8,stroke:#c98a00,color:#222
-    classDef src fill:#e8f5e9,stroke:#2e7d32,color:#222
-    class C2,C3,C4,C5,C6 lang
+    classDef hold fill:#e8f5e9,stroke:#2e7d32,color:#222
+    classDef tips fill:#f3e5f5,stroke:#8e24aa,color:#222
+    class C2 syn
+    class C3,C4,C5,C6 val
     class C7,C8,C9 own
-    class C10,C11,C12 src
+    class C10,C11 hold
+    class C12 tips
 ```
 
 **说明**：

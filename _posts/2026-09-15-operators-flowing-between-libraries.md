@@ -24,29 +24,35 @@ catalog: true
 %% 图：本篇主线：从一个融合算子的经过，到下沉、上浮、复用的判据
 flowchart TB
     C2["<b>贯穿例子的经过（第二章）</b><br/>• 融合 all-reduce + RMSNorm 经过三个仓库<br/>• 从接入到默认打开用了 215 天"]
-    C3["<b>下沉（第三章）</b><br/>• 下沉分三步：库里有、引擎切过去、引擎删掉自己的<br/>• PagedAttention 走完三步，custom all-reduce 只被复制"]
-    C4["<b>上浮（第四章）</b><br/>• 四种程度：钉上游、分支、补丁、移植<br/>• FlashAttention 分支与 DeepGEMM 钉上游"]
-    C5["<b>跨引擎复用（第五章）</b><br/>• vLLM 与 SGLang 钉不同版本的 FlashInfer<br/>• 同一个 kernel，两份接入代码"]
-    C6["<b>下沉到框架（第六章）</b><br/>• torchtitan 删掉自己的 RMSNorm，改用 PyTorch 的<br/>• PyTorch 把 FlashAttention 从复制改成子模块"]
+    subgraph GD["四个方向（第三到六章）"]
+        direction TB
+        C3["<b>下沉（第三章）</b><br/>• 下沉分三步：库里有、引擎切过去、引擎删掉自己的<br/>• PagedAttention 走完三步，custom all-reduce 只被复制"]
+        C4["<b>上浮（第四章）</b><br/>• 四种程度：钉上游、分支、补丁、移植<br/>• FlashAttention 分支与 DeepGEMM 钉上游"]
+        C5["<b>跨引擎复用（第五章）</b><br/>• vLLM 与 SGLang 钉不同版本的 FlashInfer<br/>• 同一个 kernel，两份接入代码"]
+        C6["<b>下沉到框架（第六章）</b><br/>• torchtitan 删掉自己的 RMSNorm，改用 PyTorch 的<br/>• PyTorch 把 FlashAttention 从复制改成子模块"]
+        C3 -- "反方向：引擎为什么拿回来" --> C4
+        C4 -- "两个引擎各钉各的" --> C5
+        C5 -- "再往下：沉进框架" --> C6
+    end
     C7["<b>判据与代价（第七章）</b><br/>• 复用面、接口稳定度、迭代速度、谁承担回归<br/>• 双份维护、版本错配、跨仓库调试"]
+    C2 -- "往下走的那一段" --> C3
+    C6 -- "四个方向归成判据" --> C7
     classDef ex fill:#fff3e0,stroke:#b45309
     classDef dir fill:#e3f2fd,stroke:#1565c0
     classDef rule fill:#e8f5e9,stroke:#2e7d32
     class C2 ex
     class C3,C4,C5,C6 dir
     class C7 rule
-    C2 -- "往下走的那一段" --> C3
-    C3 -- "反方向：引擎为什么拿回来" --> C4
-    C4 -- "两个引擎各钉各的" --> C5
-    C5 -- "再往下：沉进框架" --> C6
-    C6 -- "四个方向归成判据" --> C7
 ```
 
 **说明**：
 
-- 橙色的[第二章](#二融合-all-reduce--rmsnorm-从引擎走进-flashinfer)是**样本**：一个算子在三个仓库里的十二个时间点；
-- 蓝色的四章是**四个方向**：[第三章](#三下沉引擎的算子进入领域库)往领域库沉，[第四章](#四上浮引擎把外部实现拿回来维护)往引擎拿，[第五章](#五跨引擎复用同一个库两种钉法)是同一个库横向被两个引擎用，[第六章](#六下沉到框架pytorch-吸收的算子)往框架沉；
-- 绿色的[第七章](#七下沉与上浮的判据和代价)是**判据**：什么时候该往哪个方向走，每走一步付出什么。
+- **样本：贯穿例子的经过**：融合 all-reduce + RMSNorm 在三个仓库里的十二个时间点，按真实提交日期排开（[第二章](#二融合-all-reduce--rmsnorm-从引擎走进-flashinfer)）。
+- **方向 ① 下沉到领域库**：引擎 → 领域库，分三步：库里有、引擎切过去、引擎删掉自己的（[第三章](#三下沉引擎的算子进入领域库)）。
+- **方向 ② 上浮**：领域库 → 引擎的分支或补丁：钉上游、分支、补丁、移植四种程度（[第四章](#四上浮引擎把外部实现拿回来维护)）。
+- **方向 ③ 跨引擎复用**：同一个库横向被 vLLM 与 SGLang 依赖，各钉各的版本，各写一份接入代码（[第五章](#五跨引擎复用同一个库两种钉法)）。
+- **方向 ④ 下沉到框架**：引擎 → PyTorch：torchtitan 改用 PyTorch 的 RMSNorm，PyTorch 把 FlashAttention 从复制改成子模块（[第六章](#六下沉到框架pytorch-吸收的算子)）。
+- **判据与代价**：什么时候该往哪个方向走，每走一步付出什么（[第七章](#七下沉与上浮的判据和代价)）。
 
 本文说的「下沉」和「上浮」，指的是算子的代码在[《算子库的分层与归属》](/operator-library-layering-and-ownership.html)那四层之间的移动：
 

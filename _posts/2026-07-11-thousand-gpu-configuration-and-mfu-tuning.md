@@ -35,28 +35,50 @@ updated: 2026-12-11
 本篇按**配置的时间顺序**组织：先把一组配置算出来（第二至四章），再把它跑起来、让通信藏进计算（第五章），然后用 profiler 把实测与预期的差距拆成七项并逐项处置（第六、七章），最后把定版的配置留痕（第八章）。下图里三个菱形是要做判断的地方，也是链上三处会折回去改配置的位置：
 
 ```mermaid
-%% 图：千卡配置的决策链：从一份规格到一份定版配置，每一步落在哪一章
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：本篇主线：从一份规格算出配置，跑起来、拆差距、处置，最后定版留痕；三个菱形是会折回去改配置的地方
 flowchart TB
-    IN["<b>输入：模型规格与集群规格</b><br/>• N、L、h、a、s<br/>• 卡数、节点内卡数、每卡显存<br/>• NVLink 与网卡带宽"] --> PAR["<b>四步定并行度（第二章）</b><br/>• TP 锁在 NVLink 域内并开 SP<br/>• PP 放下参数与在途激活<br/>• DP 用满剩下的卡<br/>• CP 只为长序列"]
-    PAR --> BATCH["<b>定 micro-batch 与梯度累积（第三章）</b><br/>• B 由训练配方给定，不可动<br/>• m = B / (d × b)<br/>• b 小 GEMM 差、b 大气泡大"]
-    BATCH --> MEM{"每卡显存<br/>放得下吗？"}
-    MEM -- "放不下" --> RC["<b>加激活重计算或 offload（第四章）</b><br/>• 按多花的算力从少到多加<br/>• 每档记下多花的 FLOP"]
-    RC --> BATCH
-    MEM -- "放得下" --> OVL["<b>打开重叠开关（第五章）</b><br/>• DP：bucket 与反向、参数 all-gather 与下一次前向<br/>• TP：分块流水，前提是开 SP<br/>• PP：isend/irecv"]
-    OVL --> BASE["<b>跑基准：100 个稳态 step 加一份 trace</b><br/>• step 时间的中位数与 p95<br/>• token/s、MFU、峰值显存"]
-    BASE --> OK{"MFU 到预期区间了吗？"}
-    OK -- "没到" --> BRK["<b>七项损失拆解（第六章）</b><br/>• 气泡、未重叠通信、重计算<br/>• 数据等待、kernel 效率、CPU 发射<br/>• straggler"]
-    BRK --> FIX{"超支的是哪一类？"}
-    FIX -- "配置错误" --> OVL
+    IN["<b>输入：模型规格与集群规格</b><br/>• N、L、h、a、s<br/>• 卡数、节点内卡数、每卡显存<br/>• NVLink 与网卡带宽"]
+    subgraph CFG["先算出一组配置（第二到四章）"]
+        direction TB
+        PAR["<b>四步定并行度（第二章）</b><br/>• TP 锁在 NVLink 域内并开 SP<br/>• PP 放下参数与在途激活<br/>• DP 用满剩下的卡<br/>• CP 只为长序列"]
+        BATCH["<b>定 micro-batch 与梯度累积（第三章）</b><br/>• B 由训练配方给定，不可动<br/>• m = B / (d × b)<br/>• b 小 GEMM 差、b 大气泡大"]
+        MEM{"每卡显存<br/>放得下吗？"}
+        RC["<b>加激活重计算或 offload（第四章）</b><br/>• 按多花的算力从少到多加<br/>• 每档记下多花的 FLOP"]
+        PAR -->|"并行度定了才知道每卡摊多少"| BATCH
+        BATCH --> MEM
+        MEM -- "放不下" --> RC
+        RC -->|"重计算改了显存与算力，回去重算"| BATCH
+    end
+    subgraph TUNE["跑起来，再把差距拆开处置（第五到七章）"]
+        direction TB
+        OVL["<b>打开重叠开关（第五章）</b><br/>• DP：bucket 与反向、参数 all-gather 与下一次前向<br/>• TP：分块流水，前提是开 SP<br/>• PP：isend/irecv"]
+        BASE["<b>跑基准：100 个稳态 step 加一份 trace</b><br/>• step 时间的中位数与 p95<br/>• token/s、MFU、峰值显存"]
+        OK{"MFU 到预期区间了吗？"}
+        BRK["<b>七项损失拆解（第六章）</b><br/>• 气泡、未重叠通信、重计算<br/>• 数据等待、kernel 效率、CPU 发射<br/>• straggler"]
+        FIX{"超支的是哪一类？"}
+        HW["<b>隔离坏节点后重跑</b><br/>• 开训前的体检脚本<br/>• 把坏节点换掉"]
+        PERF["<b>再榨一层：融合、FP8、编译（第七章）</b><br/>• 融合是无风险基线<br/>• FP8 只快 GEMM<br/>• CUDA Graph 只治 CPU 发射"]
+        OVL -->|"开关打开，先存一份基准"| BASE
+        BASE --> OK
+        OK -- "没到" --> BRK
+        BRK --> FIX
+        FIX -- "配置错误" --> OVL
+        FIX -- "硬件" --> HW
+        HW --> BASE
+        OK -- "到了" --> PERF
+    end
+    LOCK["<b>定版与留痕（第八章）</b><br/>• 配置进版本控制<br/>• 改一个变量、前后各跑一次基准<br/>• 变更表"]
+    IN --> PAR
+    MEM -- "放得下" --> OVL
     FIX -- "结构或 batch 不对" --> PAR
-    FIX -- "硬件" --> HW["<b>隔离坏节点后重跑</b><br/>• 开训前的体检脚本<br/>• 把坏节点换掉"]
-    HW --> BASE
-    OK -- "到了" --> PERF["<b>再榨一层：融合、FP8、编译（第七章）</b><br/>• 融合是无风险基线<br/>• FP8 只快 GEMM<br/>• CUDA Graph 只治 CPU 发射"]
-    PERF --> LOCK["<b>定版与留痕（第八章）</b><br/>• 配置进版本控制<br/>• 改一个变量、前后各跑一次基准<br/>• 变更表"]
+    PERF -->|"这份配置要跑几周"| LOCK
     classDef dec fill:#fff7e0,stroke:#c8a038;
     classDef act fill:#e8f2ff,stroke:#3d6fb4;
+    classDef out fill:#e8f5e9,stroke:#2e7d32;
     class MEM,OK,FIX dec;
-    class PAR,BATCH,RC,OVL,BRK,PERF,LOCK act;
+    class PAR,BATCH,RC,OVL,BRK,PERF act;
+    class IN,BASE,HW,LOCK out;
 ```
 
 **说明**：

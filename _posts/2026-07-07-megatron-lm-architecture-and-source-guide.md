@@ -30,23 +30,32 @@ Megatron-LM 是 NVIDIA 面向大规模 Transformer 训练的框架。它最显�
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：本篇主线：从 Megatron 的来龙去脉与核心抽象，到一份 8 卡配置、进程组、源码导读与 1F1B
 flowchart TB
-    C2["<b>来龙去脉（第二章）</b><br/>• 2019 年切开一层，到 Core 拆成可组合的库<br/>• sequence parallel、distributed optimizer、MoE 各解决什么"]
-    C3["<b>核心抽象（第三章）</b><br/>• 六个对象的依赖关系<br/>• 各自活在哪一侧、活多久、哪些 rank 看得见"]
-    C4["<b>最小任务怎么跑起来（第四章）</b><br/>• 8 卡 TP2 × PP2 × DP2 的 run.sh<br/>• 每个开关对应哪个对象"]
-    C5["<b>进程组（第五章）</b><br/>• RankGenerator 按 order 枚举各维度<br/>• 8 张卡的 TP / DP / PP 组 rank 列表"]
-    C6["<b>源码导读（第六章）</b><br/>• TP 层与 mappings：通信是手写的<br/>• DDP 与 ParamAndGradBuffer：两段连续内存<br/>• DistributedOptimizer：ZeRO-1 的 Megatron 写法<br/>• 一个 bf16 参数的一生、训练循环"]
-    C7["<b>1F1B：Megatron 的过程式写法（第七章）</b><br/>• 三段循环与 P2P 收发<br/>• 调度写死在函数体里"]
+    subgraph WHY["为什么长这样（第二、三章）"]
+        direction TB
+        C2["<b>来龙去脉（第二章）</b><br/>• 2019 年切开一层，到 Core 拆成可组合的库<br/>• sequence parallel、distributed optimizer、MoE 各解决什么"]
+        C3["<b>核心抽象（第三章）</b><br/>• 六个对象的依赖关系<br/>• 各自活在哪一侧、活多久、哪些 rank 看得见"]
+        C2 -->|"这些做法各自落到哪个对象上"| C3
+    end
+    subgraph CFG["一份 8 卡配置与它的进程组（第四、五章）"]
+        direction TB
+        C4["<b>最小任务怎么跑起来（第四章）</b><br/>• 8 卡 TP2 × PP2 × DP2 的 run.sh<br/>• 每个开关对应哪个对象"]
+        C5["<b>进程组（第五章）</b><br/>• RankGenerator 按 order 枚举各维度<br/>• 8 张卡的 TP / DP / PP 组 rank 列表"]
+        C4 -->|"配置里的 TP / DP / PP 变成 rank 列表"| C5
+    end
+    subgraph SRC["读源码（第六、七章）"]
+        direction TB
+        C6["<b>源码导读（第六章）</b><br/>• TP 层与 mappings：通信是手写的<br/>• DDP 与 ParamAndGradBuffer：两段连续内存<br/>• DistributedOptimizer：ZeRO-1 的 Megatron 写法<br/>• 一个 bf16 参数的一生、训练循环"]
+        C7["<b>1F1B：Megatron 的过程式写法（第七章）</b><br/>• 三段循环与 P2P 收发<br/>• 调度写死在函数体里"]
+        C6 -->|"micro-batch 的调度单独看"| C7
+    end
+    C3 -->|"用一份配置把这些对象实例化"| C4
+    C5 -->|"进程组建好，顺着一个 step 读源码"| C6
     classDef why fill:#e3f2fd,stroke:#1565c0
     classDef cfg fill:#fff3e0,stroke:#b45309
     classDef src fill:#e8f5e9,stroke:#2e7d32
     class C2,C3 why
     class C4,C5 cfg
     class C6,C7 src
-    C2 -->|"这些做法各自落到哪个对象上"| C3
-    C3 -->|"用一份配置把这些对象实例化"| C4
-    C4 -->|"配置里的 TP / DP / PP 变成 rank 列表"| C5
-    C5 -->|"进程组建好，顺着一个 step 读源码"| C6
-    C6 -->|"micro-batch 的调度单独看"| C7
 ```
 
 **说明**：

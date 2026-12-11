@@ -29,23 +29,40 @@ updated: 2026-12-11
 %%{init: {"flowchart": {"wrappingWidth": 460}}}%%
 %% 图：本篇主线：先算一张图的账，再看放大，最后看两种减账办法
 flowchart TB
-    C2["<b>一张图进来之后多出来的对象（第二章）</b><br/>• processor 输出、encoder 输出、占位 token、KV<br/>• 各在哪个进程、活多久"]
-    C3["<b>编码器的算量账（第三章）</b><br/>• 1024² 图：Qwen2.5-VL 7.7 TFLOPs、17 ms<br/>• 相当于 590 个文本 token 的 prefill"]
-    C4["<b>多图与视频让 prefill 膨胀（第四章）</b><br/>• 8 张图 11K token、首 token 前约 520 ms<br/>• 1 分钟视频 15.6K token"]
-    C5["<b>图像 token 进 KV cache 的显存账（第五章）</b><br/>• 每张 1024² 图 75 MiB KV，是 encoder 输出的 8 倍<br/>• 活到请求结束"]
-    C6["<b>编码结果缓存（第六章）</b><br/>• 四层，键都是 mm_hash<br/>• 越往下省得越多、命中越难"]
-    C7["<b>编码阶段单独部署（第七章）</b><br/>• E / P / D 三池<br/>• 多图并行编码，decode 不再被编码阻塞"]
+    subgraph LEDGER["一张图的账（第二、三章）"]
+        direction TB
+        C2["<b>一张图进来之后多出来的对象（第二章）</b><br/>• processor 输出、encoder 输出、占位 token、KV<br/>• 各在哪个进程、活多久"]
+        C3["<b>编码器的算量账（第三章）</b><br/>• 1024² 图：Qwen2.5-VL 7.7 TFLOPs、17 ms<br/>• 相当于 590 个文本 token 的 prefill"]
+        C2 -- "对象里只有编码器是新算量" --> C3
+    end
+    subgraph AMP["放大：prefill 与 KV（第四、五章）"]
+        direction TB
+        C4["<b>多图与视频让 prefill 膨胀（第四章）</b><br/>• 8 张图 11K token、首 token 前约 520 ms<br/>• 1 分钟视频 15.6K token"]
+        C5["<b>图像 token 进 KV cache 的显存账（第五章）</b><br/>• 每张 1024² 图 75 MiB KV，是 encoder 输出的 8 倍<br/>• 活到请求结束"]
+    end
+    subgraph CUT["两种减账办法（第六、七章）"]
+        direction TB
+        C6["<b>编码结果缓存（第六章）</b><br/>• 四层，键都是 mm_hash<br/>• 越往下省得越多、命中越难"]
+        C7["<b>编码阶段单独部署（第七章）</b><br/>• E / P / D 三池<br/>• 多图并行编码，decode 不再被编码阻塞"]
+    end
     C8["<b>与生成类负载对照（第八章）</b><br/>• 编码器像扩散的文本编码段<br/>• 后面九篇的哪些结论对 VLM 成立"]
     C9["<b>实现对照（第九章）</b><br/>vLLM、SGLang、vLLM-Omni 各把这些放在哪"]
-    C2 -- "对象里只有编码器是新算量" --> C3
     C3 -- "一张图乘以张数、帧数" --> C4
     C2 -- "对象里 KV 活得最久" --> C5
     C4 -- "图越多，越值得不重算" --> C6
     C4 -- "图越多，编码越值得挪走" --> C7
     C5 -- "KV 能复用的条件" --> C6
-    C6 --> C8
-    C7 --> C8
+    C6 -- "减账之后，放回本系列对照" --> C8
+    C7 -- "减账之后，放回本系列对照" --> C8
     C8 -- "机制在引擎里的位置" --> C9
+    classDef ledger fill:#e3f2fd,stroke:#1565c0;
+    classDef amp fill:#fff3e0,stroke:#b45309;
+    classDef cut fill:#e8f5e9,stroke:#2e7d32;
+    classDef cmp fill:#f5f5f5,stroke:#616161;
+    class C2,C3 ledger;
+    class C4,C5 amp;
+    class C6,C7 cut;
+    class C8,C9 cmp;
 ```
 
 **说明**：
@@ -54,9 +71,10 @@ flowchart TB
 2. [第三章](#三编码器的算量账一张图等于多少-prefill-token)只算编码器：它是理解类负载里唯一在纯文本 LLM 之外新增的算量。
 3. [第四章](#四多图与视频让-prefill-膨胀)把一张图乘上张数与帧数，看 prefill 怎样膨胀、首 token 延迟怎样变长。
 4. [第五章](#五图像-token-进-kv-cache-的显存账)算 KV：它不是新机制，但图片让每个请求的 KV 大了一个量级。
-5. [第六章](#六编码结果缓存四层各省一段)和[第七章](#七编码阶段单独部署e--p--d)是两种减账的办法：不重算，或换个地方算。
-6. [第八章](#八与生成类负载的对照)把理解类放回本系列：它和后面九篇讲的扩散有哪些相同、哪些相反。
-7. [第九章](#九实现对照)给出三个引擎里的位置。
+5. [第六章](#六编码结果缓存四层各省一段)是第一种减账的办法：不重算，把编码结果缓存起来。
+6. [第七章](#七编码阶段单独部署e--p--d)是第二种减账的办法：换个地方算，把编码阶段单独部署。
+7. [第八章](#八与生成类负载的对照)把理解类放回本系列：它和后面九篇讲的扩散有哪些相同、哪些相反。
+8. [第九章](#九实现对照)给出三个引擎里的位置。
 
 ### 2. 一次请求的账
 

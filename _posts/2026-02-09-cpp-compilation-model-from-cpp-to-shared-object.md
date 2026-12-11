@@ -57,21 +57,24 @@ PyMODINIT_FUNC PyInit__C(void)
 %% 图：本篇主线：先走一遍四个阶段与加载，再逐段讲各段的规则，最后手工链接一个 libtorch 程序
 flowchart TB
     C2["<b>四个阶段与加载（第二章）</b><br/>• 预处理：拼出翻译单元<br/>• 编译、汇编：生成目标文件<br/>• 链接：把符号对上<br/>• 加载：运行时的第五个阶段"]
-    C3["<b>翻译单元、声明与定义、头文件（第三章）</b><br/>• 为什么分 .h 和 .cpp<br/>• c10/core/Device.h 与 Device.cpp<br/>• 改一个头文件为什么重编半个项目<br/>• extern 与全局变量"]
-    C4["<b>One Definition Rule（第四章）</b><br/>• 两种链接错误<br/>• inline：允许多份相同定义<br/>• static 与匿名命名空间：内部链接<br/>• 四种链接属性"]
-    C5["<b>目标文件、库与符号（第五章）</b><br/>• 用 nm 看符号表<br/>• name mangling<br/>• 静态库与动态库<br/>• 符号可见性：.so 导出了什么"]
-    C6["<b>动态链接与加载（第六章）</b><br/>• 链接期与加载期的两次解析<br/>• 搜索路径：LD_LIBRARY_PATH、RPATH、RUNPATH<br/>• dlopen：运行时显式加载"]
+    subgraph RULES["沿产物链逐段讲规则（第三至六章）"]
+        direction TB
+        C3["<b>翻译单元、声明与定义、头文件（第三章）</b><br/>• 为什么分 .h 和 .cpp<br/>• c10/core/Device.h 与 Device.cpp<br/>• 改一个头文件为什么重编半个项目<br/>• extern 与全局变量"]
+        C4["<b>One Definition Rule（第四章）</b><br/>• 两种链接错误<br/>• inline：允许多份相同定义<br/>• static 与匿名命名空间：内部链接<br/>• 四种链接属性"]
+        C5["<b>目标文件、库与符号（第五章）</b><br/>• 用 nm 看符号表<br/>• name mangling<br/>• 静态库与动态库<br/>• 符号可见性：.so 导出了什么"]
+        C6["<b>动态链接与加载（第六章）</b><br/>• 链接期与加载期的两次解析<br/>• 搜索路径：LD_LIBRARY_PATH、RPATH、RUNPATH<br/>• dlopen：运行时显式加载"]
+        C3 -- "一个头文件进了多个翻译单元，定义会重复" --> C4
+        C4 -- "定义编进目标文件，成为符号" --> C5
+        C5 -- "动态库里的符号到运行时才解析" --> C6
+    end
     C7["<b>实践一：手工链接 libtorch 程序（第七章）</b><br/>• 找到头文件和库<br/>• 只编译，再链接<br/>• 运行与观察<br/>• 与 CMake 的对应"]
     C2 -- "预处理的产物是翻译单元" --> C3
-    C3 -- "一个头文件进了多个翻译单元，定义会重复" --> C4
-    C4 -- "定义编进目标文件，成为符号" --> C5
-    C5 -- "动态库里的符号到运行时才解析" --> C6
     C6 -- "把规则落到一次真实的编译" --> C7
-    classDef build fill:#eef4fb,stroke:#5b8dc9,color:#222
-    classDef rt fill:#fde7c8,stroke:#c98a00,color:#222
+    classDef walk fill:#eef4fb,stroke:#5b8dc9,color:#222
+    classDef rules fill:#fde7c8,stroke:#c98a00,color:#222
     classDef prac fill:#e8f5e9,stroke:#2e7d32,color:#222
-    class C2,C3,C4,C5 build
-    class C6 rt
+    class C2 walk
+    class C3,C4,C5,C6 rules
     class C7 prac
 ```
 

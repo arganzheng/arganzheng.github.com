@@ -32,14 +32,15 @@ updated: 2026-12-11
 %% 图：本篇主线：从共同骨架出发，三个框架各走一遍，再汇到权重转换、逐环节对照与选型
 flowchart TB
     C2["<b>一个训练步的共同骨架（第二章）</b><br/>• 十个环节，比 LLM 多出编码、加噪、EMA、采样验证<br/>• 同一行加噪公式，三个配置对象"]
-    C3["<b>torchtitan（第三章）</b><br/>• FluxTrainer 重写 __init__ 与一步的三个函数<br/>• 编码器每步现算，FSDP、HSDP、CP"]
-    C4["<b>Megatron-Bridge（第四章）</b><br/>• 配方 → ConfigContainer → provider → Megatron-Core<br/>• step 函数管加噪与 loss，编码离线"]
-    C5["<b>diffusers（第五章）</b><br/>• 一个脚本，accelerate 包并行<br/>• EMA（FLUX 脚本没有）、主进程采样验证"]
+    subgraph FW["三个框架各走一遍（第三至五章）"]
+        direction TB
+        C3["<b>torchtitan（第三章）</b><br/>• FluxTrainer 重写 __init__ 与一步的三个函数<br/>• 编码器每步现算，FSDP、HSDP、CP"]
+        C4["<b>Megatron-Bridge（第四章）</b><br/>• 配方 → ConfigContainer → provider → Megatron-Core<br/>• step 函数管加噪与 loss，编码离线"]
+        C5["<b>diffusers（第五章）</b><br/>• 一个脚本，accelerate 包并行<br/>• EMA（FLUX 脚本没有）、主进程采样验证"]
+    end
     C6["<b>Hugging Face 权重怎样进出（第六章）</b><br/>• Megatron 按组交错 q、k、v，再按 TP 切<br/>• torchtitan 拆融合层，diffusers 不用转"]
     C7["<b>逐环节对照（第七章）</b><br/>• 十个环节 × 三个框架的文件与类<br/>• 用 profiler 把一步对到函数"]
     C8["<b>分歧点与选型（第八章）</b><br/>• 三种出发点与各自的代价<br/>• 规模、并行维度、上手成本、适合的任务"]
-    classDef fw fill:#e3f2fd,stroke:#1565c0
-    class C3,C4,C5 fw
     C2 -- "骨架落在纯 PyTorch 上" --> C3
     C2 -- "骨架落在 Megatron-Core 上" --> C4
     C2 -- "骨架写在一个脚本里" --> C5
@@ -48,14 +49,25 @@ flowchart TB
     C5 -- "本身就是 HF 格式" --> C6
     C6 -- "把各环节摊开" --> C7
     C7 -- "归纳分歧" --> C8
+    classDef base fill:#eceff1,stroke:#607d8b;
+    classDef fw fill:#e3f2fd,stroke:#1565c0;
+    classDef hf fill:#fff8e1,stroke:#f9a825;
+    classDef cmp fill:#e8f5e9,stroke:#2e7d32;
+    class C2 base;
+    class C3,C4,C5 fw;
+    class C6 hf;
+    class C7,C8 cmp;
 ```
 
 **说明**：
 
-- [第二章](#二一个训练步的共同骨架)列出一个训练步的十个环节，三个框架的加噪与 loss 并排放在一起，再看同一个训练任务在三个框架里写在哪个配置对象的哪个字段；
-- 蓝色的[第三章](#三torchtitan通用训练器里重写一步)、[第四章](#四megatron-bridge配方provider-与-step-函数)、[第五章](#五diffusers一个脚本加-accelerate)各走一个框架：构建顺序、一步的代码、并行、验证与 checkpoint；
-- [第六章](#六hugging-face-权重怎样进出)看权重的进出，以及 Megatron 的 TP 为什么要求 q、k、v 按组交错；
-- [第七章](#七逐环节对照)是十个环节的文件与类名对照，[第八章](#八分歧点与选型)是选型。
+- **一个训练步的共同骨架**：一个训练步的十个环节，三个框架的加噪与 loss 并排放在一起，再看同一个训练任务在三个框架里写在哪个配置对象的哪个字段（[第二章](#二一个训练步的共同骨架)）。
+- **torchtitan**：通用训练器里重写一步：构建顺序、一步的代码、并行、验证与 checkpoint（[第三章](#三torchtitan通用训练器里重写一步)）。
+- **Megatron-Bridge**：配方、provider 与 step 函数，编码离线（[第四章](#四megatron-bridge配方provider-与-step-函数)）。
+- **diffusers**：一个脚本加 accelerate，EMA 与主进程采样验证（[第五章](#五diffusers一个脚本加-accelerate)）。
+- **Hugging Face 权重怎样进出**：权重的进出，以及 Megatron 的 TP 为什么要求 q、k、v 按组交错（[第六章](#六hugging-face-权重怎样进出)）。
+- **逐环节对照**：十个环节的文件与类名对照（[第七章](#七逐环节对照)）。
+- **分歧点与选型**：从对照里归纳分歧点，给出选型表（[第八章](#八分歧点与选型)）。
 
 三个框架的定位先放在这里，各项在正文里展开：
 

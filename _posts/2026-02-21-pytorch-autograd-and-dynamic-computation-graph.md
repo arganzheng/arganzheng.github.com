@@ -51,30 +51,38 @@ optimizer.step()
 %% 图：本篇主线：从链式法则到运行时的计算图、反向执行与保存值，再到控制、扩展、复现与排查
 flowchart TB
     C2["<b>从数学求导到自动求导（第二章）</b><br/>• 链式法则<br/>• Jacobian 与 VJP<br/>• 为什么从标量 Loss 开始"]
-    C3["<b>动态计算图（第三章）</b><br/>• forward 边算边建图<br/>• 每次 forward 一张新图"]
-    C4["<b>图上的属性（第四章）</b><br/>• requires_grad<br/>• leaf 与 non-leaf<br/>• grad_fn 与 AccumulateGrad"]
-    C5["<b>backward 与梯度累积（第五章）</b><br/>• 一次 backward 的过程<br/>• .grad 默认累积、zero_grad<br/>• 多次 backward 与图的释放"]
-    C6["<b>保存值与生命周期（第六章）</b><br/>• backward 为什么要保存中间值<br/>• 保存输出可能留住整张图<br/>• saved_tensors_hooks"]
-    C7["<b>梯度控制（第七章）</b><br/>• detach()、no_grad()、inference_mode()<br/>• 与 model.train() / eval() 的组合"]
-    C8["<b>自定义 autograd.Function（第八章）</b><br/>• save_for_backward<br/>• 多输入与不可导输入"]
+    subgraph RT["运行时：建图、反向与保存值（第三至六章）"]
+        direction TB
+        C3["<b>动态计算图（第三章）</b><br/>• forward 边算边建图<br/>• 每次 forward 一张新图"]
+        C4["<b>图上的属性（第四章）</b><br/>• requires_grad<br/>• leaf 与 non-leaf<br/>• grad_fn 与 AccumulateGrad"]
+        C5["<b>backward 与梯度累积（第五章）</b><br/>• 一次 backward 的过程<br/>• .grad 默认累积、zero_grad<br/>• 多次 backward 与图的释放"]
+        C6["<b>保存值与生命周期（第六章）</b><br/>• backward 为什么要保存中间值<br/>• 保存输出可能留住整张图<br/>• saved_tensors_hooks"]
+        C3 -- "图由哪些 Tensor 属性决定" --> C4
+        C4 -- "沿 grad_fn 走回 leaf" --> C5
+        C5 -- "反向用到的值存了多久" --> C6
+    end
+    subgraph CTRL["控制与扩展（第七、八章）"]
+        direction TB
+        C7["<b>梯度控制（第七章）</b><br/>• detach()、no_grad()、inference_mode()<br/>• 与 model.train() / eval() 的组合"]
+        C8["<b>自定义 autograd.Function（第八章）</b><br/>• save_for_backward<br/>• 多输入与不可导输入"]
+        C7 -- "内置公式不够时自己写反向" --> C8
+    end
     C9["<b>Mini-Autograd（第九章）</b><br/>• Value 节点、加法与乘法<br/>• 拓扑排序与 backward"]
     C10["<b>常见问题与排查（第十章）</b><br/>• 链路没接上或被切断<br/>• 保存值被 in-place 改了<br/>• 梯度没清、图已释放"]
     C2 -- "VJP 在运行时记在哪里" --> C3
-    C3 -- "图由哪些 Tensor 属性决定" --> C4
-    C4 -- "沿 grad_fn 走回 leaf" --> C5
-    C5 -- "反向用到的值存了多久" --> C6
     C6 -- "怎样少建图、少存值" --> C7
-    C7 -- "内置公式不够时自己写反向" --> C8
     C8 -- "用一个小系统复现全部机制" --> C9
     C9 -- "回到 PyTorch 的报错" --> C10
-    classDef math fill:#e0f2fe,stroke:#0369a1;
-    classDef runtime fill:#fef3c7,stroke:#b45309;
-    classDef ctrl fill:#f3e8ff,stroke:#7e22ce;
-    classDef prac fill:#dcfce7,stroke:#15803d;
-    class C2 math;
-    class C3,C4,C5,C6 runtime;
-    class C7,C8 ctrl;
-    class C9,C10 prac;
+    classDef math fill:#eef4fb,stroke:#5b8dc9,color:#222
+    classDef runtime fill:#fde7c8,stroke:#c98a00,color:#222
+    classDef ctrl fill:#f3e5f5,stroke:#8e24aa,color:#222
+    classDef mini fill:#e8f5e9,stroke:#2e7d32,color:#222
+    classDef debug fill:#f4f4f4,stroke:#888,color:#222
+    class C2 math
+    class C3,C4,C5,C6 runtime
+    class C7,C8 ctrl
+    class C9 mini
+    class C10 debug
 ```
 
 **说明**：

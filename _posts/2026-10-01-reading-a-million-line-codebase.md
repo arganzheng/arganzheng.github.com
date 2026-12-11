@@ -29,22 +29,31 @@ updated: 2026-11-14
 %% 图：本篇主线：从一个 issue 出发，走地图、入口、生成代码、构建、测试、历史六步，排成两小时流程，再记进项目地图
 flowchart TB
     I["一个 issue：torch.logaddexp 在 complex128 上 CPU 与 CUDA 不一致"]
-    MAP["<b>先画地图（第二章）</b><br/>顶层目录各管什么——aten / c10 / torch / test / tools"]
-    E["<b>找入口（第三章）</b><br/>• 从符号、报错信息、Python 名字反查<br/>• rg logaddexp 出来 200 处，哪一处是定义？"]
-    GEN["<b>生成代码（第四章）</b><br/>native_functions.yaml → 代码生成 → 「找不到定义」的原因"]
-    B["<b>构建一次（第五章）</b><br/>• 能编才能改<br/>• 增量构建怎么省时间"]
-    T["<b>用测试当文档（第六章）</b><br/>test_*.py 里写着这个算子该有什么行为"]
-    H["<b>读历史（第七章）</b><br/>git blame / log 找到为什么这样写、谁在维护"]
+    subgraph SIX["读一个陌生代码库的六步（第二至七章）"]
+        direction TB
+        MAP["<b>先画地图（第二章）</b><br/>顶层目录各管什么——aten / c10 / torch / test / tools"]
+        E["<b>找入口（第三章）</b><br/>• 从符号、报错信息、Python 名字反查<br/>• rg logaddexp 出来 200 处，哪一处是定义？"]
+        GEN["<b>生成代码（第四章）</b><br/>native_functions.yaml → 代码生成 → 「找不到定义」的原因"]
+        B["<b>构建一次（第五章）</b><br/>• 能编才能改<br/>• 增量构建怎么省时间"]
+        T["<b>用测试当文档（第六章）</b><br/>test_*.py 里写着这个算子该有什么行为"]
+        H["<b>读历史（第七章）</b><br/>git blame / log 找到为什么这样写、谁在维护"]
+        MAP -->|"知道符号该在哪一层找"| E
+        E -->|"追到一半，定义不在仓库里"| GEN
+        GEN -->|"生成的文件要构建才有"| B
+        B -->|"能跳转了，该有什么行为看测试"| T
+        T -->|"为什么这样写看历史"| H
+    end
     R["<b>两小时定位流程（第八章）</b><br/>从 issue 到「改哪个文件的哪一行」"]
     LOG["<b>贡献日志：项目地图（第九章）</b><br/>• 模板：目录职责、构建与测试入口<br/>• 模板：grep 模式、符号路径<br/>• 样例：PyTorch v2.14.0、vLLM v0.28.0"]
     I --> MAP
-    MAP -->|"知道符号该在哪一层找"| E
-    E -->|"追到一半，定义不在仓库里"| GEN
-    GEN -->|"生成的文件要构建才有"| B
-    B -->|"能跳转了，该有什么行为看测试"| T
-    T -->|"为什么这样写看历史"| H
     H -->|"六步排进两个小时"| R
     R -->|"查到的东西记下来，下次从这里开始"| LOG
+    classDef six fill:#e3f2fd,stroke:#1565c0;
+    classDef flow fill:#fff3e0,stroke:#b45309;
+    classDef log fill:#e8f5e9,stroke:#2e7d32;
+    class MAP,E,GEN,B,T,H six;
+    class R flow;
+    class LOG log;
 ```
 
 

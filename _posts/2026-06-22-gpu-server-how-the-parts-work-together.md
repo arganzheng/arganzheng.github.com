@@ -27,16 +27,19 @@ date: 2026-06-22
 flowchart TB
   A["<b>一台 GPU 服务器里的部件（第二章）</b><br/>• 两层托盘：GPU 底板与主板<br/>• 放大看：PCIe 插槽、SXM 模块、网卡<br/>• 五种连接：NVLink、PCIe、UPI、内存通道、网线"]
   B["<b>CPU、内存与 NUMA（第三章）</b><br/>• socket、核、内存控制器<br/>• 本地内存与远端内存<br/>• 设备也属于某个 NUMA 节点<br/>• 先切亲和，再分配 buffer"]
-  C["<b>找到设备、给它下命令（第四章）</b><br/>• PCIe 树与 BDF<br/>• 配置空间与 BAR<br/>• MMIO 与门铃"]
-  D["<b>DMA：设备自己读写内存（第五章）</b><br/>• 描述符环与 head / tail<br/>• 设备用的是总线地址<br/>• 设备之间的 P2P"]
-  E["<b>做完了怎么告诉 CPU（第六章）</b><br/>• MSI-X 中断<br/>• 轮询完成队列"]
+  subgraph DEV["设备这一侧（第四到六章）"]
+    direction TB
+    C["<b>找到设备、给它下命令（第四章）</b><br/>• PCIe 树与 BDF<br/>• 配置空间与 BAR<br/>• MMIO 与门铃"]
+    D["<b>DMA：设备自己读写内存（第五章）</b><br/>• 描述符环与 head / tail<br/>• 设备用的是总线地址<br/>• 设备之间的 P2P"]
+    E["<b>做完了怎么告诉 CPU（第六章）</b><br/>• MSI-X 中断<br/>• 轮询完成队列"]
+    C -->|"门铃响了，设备去取命令和数据"| D
+    D -->|"搬完了"| E
+  end
   F["<b>驱动、/sys 与 /dev（第七章）</b><br/>• 驱动绑定设备<br/>• /sys 里的设备描述<br/>• 把门铃映射给用户态"]
   G["<b>一次跨机发送（第八章）</b><br/>• 每个部件做哪一步<br/>• 后面各篇展开哪一段"]
   A -->|"CPU 这一侧"| B
   A -->|"设备这一侧"| C
-  C -->|"门铃响了，设备去取命令和数据"| D
   B -->|"DMA 读写的就是这块内存"| D
-  D -->|"搬完了"| E
   E -->|"这些步骤由内核还是用户态来做"| F
   F -->|"串成一次发送"| G
   classDef hw fill:#f5f5f5,stroke:#616161;
@@ -46,7 +49,9 @@ flowchart TB
   class A hw;
   class B cpu;
   class C,D,E dev;
-  class F,G sw;
+  classDef tie fill:#f3e5f5,stroke:#7b1fa2;
+  class F sw;
+  class G tie;
 ```
 
 **说明**：

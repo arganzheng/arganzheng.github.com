@@ -37,16 +37,27 @@ LLM Serving 带来三方面的变化和挑战：
 这三点不是并列的三个缺点，而是同一个前提被推翻之后的三种表现：传统推理的服务模型假设「一次前向、一次返回」，LLM 请求在服务对象、workload 类型和吞吐时延关系上各打破了它的一部分，最后收拢成三个根本变化，再由这三个变化长出后续各篇的全部机制。本篇按这条线组织：
 
 ```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：本篇主线：传统推理的三条假设如何被打破，收拢成三个根本变化
 flowchart TB
-    A["<b>传统 DL 推理的服务模型</b><br/>• 一次前向、一次返回<br/>• 输入形状可用 padding / bucketing 规整<br/>• 中间激活在一次 forward 结束时释放"] --> B1["<b>差异一：服务对象变了（第二章）</b><br/>• 一个请求是「forward → 采样一个 token → 再 forward」的循环<br/>• 循环多少次，接纳时无法知道<br/>• KV Cache 从 Prefill 起一直占着显存"]
-    A --> B2["<b>差异二：一步里有两种 workload（第三章）</b><br/>• Prefill：一步 N 个 token，算得多读得少<br/>• Decode：一步 1 个 token，读得多算得少<br/>• 两者抢同一组 GPU"]
-    A --> B3["<b>差异三：吞吐与时延不能同时最优（第四章）</b><br/>• batch 大 → 权重读取被分摊，吞吐涨<br/>• batch 大 → 每步更慢、尾延迟恶化、KV 压力上升"]
-    B1 --> C["<b>三个根本变化（第五章）</b><br/>• 静态计算 → 动态执行<br/>• 无状态推理 → 带状态推理<br/>• 单一 workload → Prefill / Decode 混合"]
+    A["<b>传统 DL 推理的服务模型</b><br/>• 一次前向、一次返回<br/>• 输入形状可用 padding / bucketing 规整<br/>• 中间激活在一次 forward 结束时释放"]
+    subgraph DIFF["三方面的差异（第二到四章）"]
+        direction TB
+        B1["<b>差异一：服务对象变了（第二章）</b><br/>• 一个请求是「forward → 采样一个 token → 再 forward」的循环<br/>• 循环多少次，接纳时无法知道<br/>• KV Cache 从 Prefill 起一直占着显存"]
+        B2["<b>差异二：一步里有两种 workload（第三章）</b><br/>• Prefill：一步 N 个 token，算得多读得少<br/>• Decode：一步 1 个 token，读得多算得少<br/>• 两者抢同一组 GPU"]
+        B3["<b>差异三：吞吐与时延不能同时最优（第四章）</b><br/>• batch 大 → 权重读取被分摊，吞吐涨<br/>• batch 大 → 每步更慢、尾延迟恶化、KV 压力上升"]
+    end
+    C["<b>三个根本变化（第五章）</b><br/>• 静态计算 → 动态执行<br/>• 无状态推理 → 带状态推理<br/>• 单一 workload → Prefill / Decode 混合"]
+    D["<b>四个核心问题加四个横切约束（第六章）</b><br/>• 这一轮谁跑、状态放哪、怎么算得更快、怎么扩出去<br/>• 输入、输出、模型、硬件四处在变"]
+    E["<b>用一个具体请求把账算出来（第七章）</b><br/>• Llama-3-70B / 8×H100 / 2050 + 300 token<br/>• 每 token 320 KB KV，全请求约 734 MB<br/>• Prefill 算术强度约 4100、Decode 约 1 FLOP/B"]
+    A --> B1
+    A --> B2
+    A --> B3
+    B1 --> C
     B2 --> C
     B3 --> C
-    C --> D["<b>四个核心问题加四个横切约束（第六章）</b><br/>• 这一轮谁跑、状态放哪、怎么算得更快、怎么扩出去<br/>• 输入、输出、模型、硬件四处在变"]
-    D --> E["<b>用一个具体请求把账算出来（第七章）</b><br/>• Llama-3-70B / 8×H100 / 2050 + 300 token<br/>• 每 token 320 KB KV，全请求约 734 MB<br/>• Prefill 算术强度约 4100、Decode 约 1 FLOP/B"]
+    C -->|"三个变化落成后续各篇要回答的问题"| D
+    D -->|"定性判断换成可核对的数"| E
     classDef old fill:#f5f5f5,stroke:#616161;
     classDef diff fill:#e3f2fd,stroke:#1565c0;
     classDef key fill:#e8f5e9,stroke:#2e7d32;

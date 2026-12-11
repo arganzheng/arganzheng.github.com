@@ -24,11 +24,57 @@ NCCL 对大多数使用者是一个黑盒：`ncclCommInitRank` 之后它就"能�
 
 ## 一、总览：一次 ncclAllReduce 的两段路径
 
-一次 `ncclAllReduce` 的字节在物理上只有两条路可走：节点内由 GPU kernel 直接写进对端显存，跨机由 CPU 上的 proxy 线程把一块数据交给网卡。NCCL 的全部复杂度在**谁决定走哪条、切成几份、用哪种协议**——这些决定在 `ncclCommInitRank` 里一次做完，`ncclAllReduce` 只是查结果。所以本篇按一次调用的时间顺序组织：初始化期的六步依次是第二到八章，执行期是第九章；第十章回过头读一份 INFO 日志，把前面每一章的决策在日志里逐行找出来，再改拓扑文件看决策怎么变。下图是这条主线，每个方框标出在哪一章展开：
+一次 `ncclAllReduce` 的字节在物理上只有两条路可走：节点内由 GPU kernel 直接写进对端显存，跨机由 CPU 上的 proxy 线程把一块数据交给网卡。NCCL 的全部复杂度在**谁决定走哪条、切成几份、用哪种协议**——这些决定在 `ncclCommInitRank` 里一次做完，`ncclAllReduce` 只是查结果。所以本篇按一次调用的时间顺序组织：初始化期依次是第二到八章，执行期是第九章；第十章回过头读一份 INFO 日志，把前面每一章的决策在日志里逐行找出来，再改拓扑文件看决策怎么变。
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
-%% 图：本篇主线：一次 ncclAllReduce 的两段路径：初始化期把机器拓扑算成 channel 与调优表，执行期查表启一个 kernel，字节经 NVLink 直达对端显存或经 proxy 上网卡
+%% 图：本篇主线：初始化期从 bootstrap 一步步算出调优表，执行期查表启 kernel、交给 proxy，最后回到 INFO 日志逐行对上
+flowchart TB
+  subgraph INIT["初始化期 ncclCommInitRank：与消息无关，只做一次（第二到八章）"]
+    direction TB
+    B2["<b>初始化：uniqueId 与 bootstrap（第二章）</b><br/>• uniqueId 里是 rank 0 的监听地址<br/>• bootstrap 环与 AllGather<br/>• initTransportsRank 的两次 AllGather"]
+    B3["<b>拓扑探测（第三章）</b><br/>• /sys 的 PCIe 树、NVML 的 NVLink、net 插件的 NIC<br/>• 节点内融合成整机的 XML 树<br/>• 链路带宽是怎么填的"]
+    B4["<b>路径计算（第四章）</b><br/>• BFS 给每对设备一个 path type 与带宽<br/>• P2P 与 GDR 的 level 判定<br/>• PXN：借邻居的 NIC"]
+    B5["<b>图搜索（第五章）</b><br/>• 在节点内找 nChannels 条 ring / tree<br/>• connect.cc 拼成全局 ring 与 tree<br/>• double binary tree"]
+    B6["<b>transport 与 channel（第六章）</b><br/>• 四种 transport 与选择顺序、lazy connect<br/>• channel 既是并行度单位，也是资源单位<br/>• nChannels 与 buffer 的取舍"]
+    B7["<b>算法与协议（第七章）</b><br/>• 七种算法、三种协议<br/>• 效率与延迟排序<br/>• 哪些组合会被禁用"]
+    B8["<b>调优模型（第八章）</b><br/>• ncclTopoTuneModel 给每个组合填 lat 与 bw<br/>• 执行期按消息大小查表取最小<br/>• NCCL_ALGO / NCCL_PROTO 与 tuner 插件"]
+    B2 -->|"rank 之间能通话了，各自探测本机"| B3
+    B3 -->|"有了拓扑树，算每对设备之间的路"| B4
+    B4 -->|"路径定了，在上面找 ring 与 tree"| B5
+    B5 -->|"图定了，建连接、分 channel"| B6
+    B6 -->|"这些 channel 上能跑哪些算法与协议"| B7
+    B7 -->|"每个可用组合估一个时间"| B8
+  end
+  E9["<b>执行期：enqueue、kernel 与 proxy（第九章）</b><br/>• 任务入队、聚合、查表选算法 × 协议<br/>• 一个 kernel、nChannels 个 block，设备侧原语<br/>• proxy 线程替 GPU 驱动网卡"]
+  L10["<b>读一份 INFO 日志（第十章）</b><br/>• 每一步的决策逐行对上日志<br/>• 改拓扑文件，看决策怎么变<br/>• 这一层的检查清单"]
+  B8 -->|"每次调用只查表，不搜索"| E9
+  E9 -->|"跑完一次，回到日志里把上面每一步对上"| L10
+  classDef init fill:#e8f0fe,stroke:#3367d6;
+  classDef run fill:#e8f5e9,stroke:#2e7d32;
+  classDef log fill:#f3e5f5,stroke:#7b1fa2;
+  class B2,B3,B4,B5,B6,B7,B8 init;
+  class E9 run;
+  class L10 log;
+```
+
+**说明**：
+
+- **初始化：uniqueId 与 bootstrap**：uniqueId 是 rank 0 进程的监听地址加一个随机 magic，由带外渠道发给所有 rank；之后初始化期要交换的一切都在这个 TCP 环上 AllGather（[第二章](#二初始化uniqueid-与-bootstrap)）。
+- **拓扑探测**：每个 rank 只探测自己那张 GPU，节点内再把各自的 XML 融合成整机的树，所以每个 rank 看到的拓扑一样（[第三章](#三拓扑探测从-sys-和-nvml-到-xml-树)）。
+- **路径计算**：路径类型取沿途最差的一段，`NCCL_P2P_LEVEL` 与 `NCCL_NET_GDR_LEVEL` 按它判定节点内走不走 P2P、跨机开不开 GDR（[第四章](#四路径计算path-type-与带宽)）。
+- **图搜索**：从一张离散速度表里取一档带宽，回溯找尽可能多的 channel，再拼成全局的 ring 与 double binary tree（[第五章](#五图搜索在拓扑上找-ring-与-tree)）。
+- **transport 与 channel**：四种 transport 按 P2P、SHM、NET、CollNet 的顺序尝试；channel 既是并行度单位（一条 ring 或一棵 tree、一个 kernel block），也是资源单位（每 peer 每方向一份 buffer）（[第六章](#六transport-与-channel)）。
+- **算法与协议**：七种算法 × 三种协议里哪些可用由拓扑决定，纯 PCIe 上 LL128 是关的（[第七章](#七算法与协议)）。
+- **调优模型**：每个可用组合填一对 lat 与 bw，执行期按消息大小算出时间、取最小（[第八章](#八调优模型nccl-如何估算时间)）。
+- **执行期**：`ncclAllReduce` 在 host 侧只做查表和填结构体；kernel 的每个 block 走一条 ring 或 tree，跨机的每一步由 proxy 线程替 GPU 交给网卡（[第九章](#九执行期enqueuekernel-与-proxy)）。
+- **读一份 INFO 日志**：拓扑、路径、channel、transport、调优表都能在 `NCCL_DEBUG=INFO` 日志里逐行对上；改一份拓扑文件重跑，就能看到决策跟着变（[第十章](#十看一看与测一测读一份-info-日志)）。
+
+初始化期的产物最终决定字节走哪条路。下图把它们和执行期的两段路径画在一起，每个方框标出在哪一章展开：
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：一次 ncclAllReduce 的两段路径：初始化期把机器拓扑算成 channel 与调优表，执行期查表启一个 kernel，字节经 NVLink 直达对端显存或经 proxy 上网卡
 flowchart TB
   subgraph INIT["初始化期 ncclCommInitRank：与消息无关，只做一次"]
     direction TB

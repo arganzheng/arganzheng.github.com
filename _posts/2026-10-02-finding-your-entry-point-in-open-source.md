@@ -29,28 +29,36 @@ updated: 2026-11-14
 %% 图：本篇主线：从 maintainer 写明的想要什么，到四类信号源，再到动手前的讨论与查重、记进切入点清单
 flowchart TB
     W["想给 PyTorch / vLLM 提第一个 PR"]
-    L["<b>标签（第二章）</b><br/>• PyTorch 682 个标签的分层与自动打标<br/>• actionable 与 issue 的状态机<br/>• vLLM 63 个标签与 Job Board<br/>• 用标签读一个 issue"]
-    RFC["<b>RFC 与 roadmap（第三章）</b><br/>• pytorch/rfcs 的三步流程，vLLM 的 #91;RFC#93; 模板<br/>• roadmap 与 tracker issue<br/>• 什么时候需要 RFC"]
-    CI["<b>CI 失败（第四章）</b><br/>• vLLM 的 Dashboard 与 failures.md<br/>• PyTorch 的 HUD 与 DISABLED issue<br/>• 从一个 flaky test 到一个 PR"]
-    PERF["<b>性能回归（第五章）</b><br/>• 两个项目的回归入口与 benchmarks/<br/>• 回归报告的最小要素"]
-    DOC["<b>文档与类型缺口（第六章）</b><br/>• 三处「不欢迎单个 typo」的原文<br/>• 成体系地做<br/>• 一个真实例子：Adadelta 的示例"]
-    MISC["<b>不起眼但有价值的工作（第七章）</b><br/>• 补测试<br/>• deprecation：vLLM 的三阶段<br/>• 把 issue 里的复现整理成测试<br/>• 测量本身就是贡献"]
+    subgraph CHAN["maintainer 写明想要什么的渠道（第二、三章）"]
+        direction TB
+        L["<b>标签（第二章）</b><br/>• PyTorch 682 个标签的分层与自动打标<br/>• actionable 与 issue 的状态机<br/>• vLLM 63 个标签与 Job Board<br/>• 用标签读一个 issue"]
+        RFC["<b>RFC 与 roadmap（第三章）</b><br/>• pytorch/rfcs 的三步流程，vLLM 的 #91;RFC#93; 模板<br/>• roadmap 与 tracker issue<br/>• 什么时候需要 RFC"]
+        L -->|"小 issue 看标签，大改动先走 RFC"| RFC
+    end
+    subgraph SRC["标签之外的四类信号源（第四至七章）"]
+        direction TB
+        CI["<b>CI 失败（第四章）</b><br/>• vLLM 的 Dashboard 与 failures.md<br/>• PyTorch 的 HUD 与 DISABLED issue<br/>• 从一个 flaky test 到一个 PR"]
+        PERF["<b>性能回归（第五章）</b><br/>• 两个项目的回归入口与 benchmarks/<br/>• 回归报告的最小要素"]
+        DOC["<b>文档与类型缺口（第六章）</b><br/>• 三处「不欢迎单个 typo」的原文<br/>• 成体系地做<br/>• 一个真实例子：Adadelta 的示例"]
+        MISC["<b>不起眼但有价值的工作（第七章）</b><br/>• 补测试<br/>• deprecation：vLLM 的三阶段<br/>• 把 issue 里的复现整理成测试<br/>• 测量本身就是贡献"]
+        CI -->|"带数字的回归报告"| PERF
+        PERF -->|"文档与类型：要成批、有上下文"| DOC
+        DOC -->|"其他少有人做的工作"| MISC
+    end
     D["<b>先讨论再动手，以及查重（第八章）</b><br/>• 两个项目的规则与三条查重命令<br/>• 认领留言怎么写、怎么不写<br/>• 「一周后会不会被关」的预测器"]
     LOG["<b>贡献日志：切入点清单（第九章）</b><br/>• 模板<br/>• PyTorch、vLLM 各三个候选（2026-09-07 实查）<br/>• 选定与下一步"]
     W -->|"maintainer 表达想要什么的主渠道"| L
-    L -->|"小 issue 看标签，大改动先走 RFC"| RFC
     RFC -->|"标签之外：CI 看板上的失败"| CI
-    CI -->|"带数字的回归报告"| PERF
-    PERF -->|"文档与类型：要成批、有上下文"| DOC
-    DOC -->|"其他少有人做的工作"| MISC
     MISC -->|"选中一个，动手前先讨论、查重"| D
     D -->|"候选与查询日期记下来"| LOG
-    classDef chan fill:#fff3e0,stroke:#b45309
-    classDef src fill:#e3f2fd,stroke:#1565c0
-    classDef act fill:#e8f5e9,stroke:#2e7d32
-    class L,RFC chan
-    class CI,PERF,DOC,MISC src
-    class D,LOG act
+    classDef chan fill:#fff3e0,stroke:#b45309;
+    classDef src fill:#e3f2fd,stroke:#1565c0;
+    classDef act fill:#e8f5e9,stroke:#2e7d32;
+    classDef log fill:#f5f5f5,stroke:#616161;
+    class L,RFC chan;
+    class CI,PERF,DOC,MISC src;
+    class D act;
+    class LOG log;
 ```
 
 **说明**：

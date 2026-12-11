@@ -22,6 +22,49 @@ $$
 
 ## 一、总览
 
+本篇先回答 CUDA 编程模型的六个问题：代码在哪里运行（第二章），线程怎样组织和编号（第三章），数据放在哪里、怎么搬（第四章），kernel 什么时候真正开始执行（第五章），错误什么时候报出来（第六章），编译器把源码变成了什么（第七章）。第八章回到硬件，看一个 warp 怎样执行这些线程的指令。第九章用前面的全部知识测第一个 kernel，回答五行 vector add 跑出了理论带宽的多少。
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：本篇主线：先回答编程模型的六个问题，再看 warp 怎样执行，最后测第一个 kernel
+flowchart TB
+    subgraph PM["编程模型的六个问题（第二到七章）"]
+        direction TB
+        C2["<b>host、device 与 kernel（第二章）</b><br/>• 两个处理器、两个地址空间<br/>• 三个函数限定符<br/>• 发射一个 kernel"]
+        C3["<b>线程层级（第三章）</b><br/>• grid、block、thread 与内建变量<br/>• 边界检查为什么不可省<br/>• block 与 grid 大小怎么选<br/>• block 如何切成 warp"]
+        C4["<b>设备内存与数据搬运（第四章）</b><br/>• cudaMalloc、cudaMemcpy、cudaFree<br/>• PyTorch 为什么不直接用它们"]
+        C5["<b>stream、event 与异步语义（第五章）</b><br/>• kernel launch 立即返回<br/>• stream 内有序，stream 间可并发<br/>• event 计时与依赖"]
+        C6["<b>错误处理（第六章）</b><br/>• 同步错误与异步错误<br/>• CUDA_CHECK 宏<br/>• compute-sanitizer"]
+        C7["<b>编译：nvcc 做了什么（第七章）</b><br/>• host、device 分离编译<br/>• -gencode 与 fatbin<br/>• compute_XX 与 sm_XX，前向兼容"]
+        C2 -->|"kernel 只写一个线程，线程怎样编号"| C3
+        C3 -->|"线程读写的数据放在哪"| C4
+        C4 -->|"拷贝和发射什么时候真正执行"| C5
+        C5 -->|"执行是异步的，出错什么时候知道"| C6
+        C6 -->|"no kernel image 这类错误要看编译产物"| C7
+    end
+    C8["<b>warp 的执行方式（第八章）</b><br/>• 一条指令、32 个线程、一个 mask<br/>• 分支发散的代价<br/>• 独立线程调度与部分 warp"]
+    C9["<b>第一个 kernel 的测量（第九章）</b><br/>• 先算理论：3 GiB 至少 1.6 ms<br/>• L2 flush、event 计时与 bench 脚手架<br/>• 结果落在 80–92%，差距的来源"]
+    C7 -->|"SASS 指令由 warp 发射执行"| C8
+    C8 -->|"模型和执行都清楚了，测一个 kernel"| C9
+    classDef pm fill:#e3f2fd,stroke:#1565c0
+    classDef ex fill:#fff3e0,stroke:#b45309
+    classDef ms fill:#e8f5e9,stroke:#2e7d32
+    class C2,C3,C4,C5,C6,C7 pm
+    class C8 ex
+    class C9 ms
+```
+
+**说明**：
+
+- **host、device 与 kernel**：CPU 和 GPU 各有地址空间，数据要显式拷贝；`__global__` 函数只写一个线程做什么，CPU 用 `<<<…>>>` 发射（[第二章](#二hostdevice-与-kernel)）。
+- **线程层级**：一次 launch 是一个 grid，block 整块落到一个 SM；grid 向上取整所以要边界检查，block 线性化后每 32 个线程切成一个 warp（[第三章](#三线程层级gridblockthread)）。
+- **设备内存与数据搬运**：显存的分配、拷贝、释放三个调用，以及 PyTorch 为什么用 Caching Allocator 代替它们（[第四章](#四设备内存与数据搬运)）。
+- **stream、event 与异步语义**：launch 只是把命令放进 stream；计时要用 event 记下的 GPU 时间戳（[第五章](#五streamevent-与异步语义)）。
+- **错误处理**：越界这类异步错误要到下一个同步点才报出，而且是粘性的；每个调用包一层检查，越界用 compute-sanitizer 定位（[第六章](#六错误处理)）。
+- **编译**：nvcc 把 device 代码编成 PTX 和 SASS 打包进 fatbin，运行时 driver 挑匹配的 SASS 或 JIT 编译 PTX（[第七章](#七编译nvcc-做了什么)）。
+- **warp 的执行方式**：每条指令带一个 active mask，warp 内分支两路都走；Volta 之后不能假定 lockstep（[第八章](#八warp-的执行方式)）。
+- **第一个 kernel 的测量**：vector add 时间只由字节数决定，先算下界，再用 L2 flush、warmup、多次取中位数测出等效带宽，解释为什么跑不满（[第九章](#九第一个-kernel-的测量)）。
+
 一个 vector add 从源码到跑完，要经过编译、分配、发射、执行、同步五步。下图按这条路径画出本篇讲的每个机制，并标出它在哪一章展开：
 
 ```mermaid

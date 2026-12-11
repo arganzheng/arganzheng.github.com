@@ -41,35 +41,43 @@ Java 开发者常有的一个错觉是"Python 简单，随便装装就能跑"。
 
 ## 一、总览
 
-本文的组织轴是**项目作为一个可交付物的生命周期**：声明依赖 → 隔离环境 → 锁定版本 → 检查质量 → 打成制品 → 交付运行。第二到第八章依次对应这条链上的每一步（其中第五章专门处理 AI-Infra 特有的 torch/CUDA 依赖难题），第九章把它们串成一个可复现的项目骨架。第十章附一张 Java 与 Python 工程化工具链的对照表。
+本文的组织轴是**项目作为一个可交付物的生命周期**：声明依赖 → 隔离环境 → 锁定版本 → 检查质量 → 打成制品 → 交付运行。第二到第八章依次对应这条链上的每一步，分成两段：第二到五章管依赖与环境（其中第五章专门处理 AI-Infra 特有的 torch/CUDA 依赖难题），第六到八章把代码检查、打成制品、交付运行。第九章把它们串成一个可复现的项目骨架。第十章附一张 Java 与 Python 工程化工具链的对照表。
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：本篇主线：沿可交付物的生命周期，从声明依赖到交付运行，再串成一个项目骨架
 flowchart TB
-    C2["<b>pyproject.toml（第二章）</b><br/>• [project] 段与可选依赖<br/>• [project.scripts] 命令行入口<br/>• [build-system] 构建后端<br/>• 工具配置的聚合"]
-    C3["<b>虚拟环境（第三章）</b><br/>• 为什么比 Java 更依赖环境隔离<br/>• venv 基本操作<br/>• 虚拟环境解决不了什么<br/>• conda vs venv"]
-    C4["<b>依赖管理与可复现构建（第四章）</b><br/>• 抽象依赖与锁定依赖<br/>• requirements.txt 为什么不等于可复现<br/>• 工具选型与版本上界<br/>• 供应链安全"]
-    C5["<b>AI-Infra 的依赖难题（第五章）</b><br/>• +cu121 本地版本标识<br/>• index-url 与 extra-index-url<br/>• CUDA 兼容矩阵<br/>• 把 torch 从项目依赖里摘出去"]
-    C6["<b>代码质量工具链（第六章）</b><br/>• Ruff<br/>• 渐进式引入与 noqa<br/>• pre-commit<br/>• 与类型检查的分工"]
-    C7["<b>打包与分发（第七章）</b><br/>• wheel 与 sdist<br/>• 纯 Python 包与带扩展的包<br/>• 类型信息随包分发<br/>• 版本号与发布"]
-    C8["<b>容器化（第八章）</b><br/>• 分层与缓存<br/>• torch 装在哪一层<br/>• 容器里仍然用虚拟环境<br/>• ASGI 部署：uvicorn 与 worker"]
+    subgraph DEP["依赖与环境（第二至五章）"]
+        direction TB
+        C2["<b>pyproject.toml（第二章）</b><br/>• [project] 段与可选依赖<br/>• [project.scripts] 命令行入口<br/>• [build-system] 构建后端<br/>• 工具配置的聚合"]
+        C3["<b>虚拟环境（第三章）</b><br/>• 为什么比 Java 更依赖环境隔离<br/>• venv 基本操作<br/>• 虚拟环境解决不了什么<br/>• conda vs venv"]
+        C4["<b>依赖管理与可复现构建（第四章）</b><br/>• 抽象依赖与锁定依赖<br/>• requirements.txt 为什么不等于可复现<br/>• 工具选型与版本上界<br/>• 供应链安全"]
+        C5["<b>AI-Infra 的依赖难题（第五章）</b><br/>• +cu121 本地版本标识<br/>• index-url 与 extra-index-url<br/>• CUDA 兼容矩阵<br/>• 把 torch 从项目依赖里摘出去"]
+        C2 -- "声明好依赖，装进哪个环境" --> C3
+        C3 -- "环境隔离了，版本还会漂" --> C4
+        C4 -- "torch 与 CUDA 让锁定更难" --> C5
+    end
+    subgraph SHIP["检查、打包与交付（第六至八章）"]
+        direction TB
+        C6["<b>代码质量工具链（第六章）</b><br/>• Ruff<br/>• 渐进式引入与 noqa<br/>• pre-commit<br/>• 与类型检查的分工"]
+        C7["<b>打包与分发（第七章）</b><br/>• wheel 与 sdist<br/>• 纯 Python 包与带扩展的包<br/>• 类型信息随包分发<br/>• 版本号与发布"]
+        C8["<b>容器化（第八章）</b><br/>• 分层与缓存<br/>• torch 装在哪一层<br/>• 容器里仍然用虚拟环境<br/>• ASGI 部署：uvicorn 与 worker"]
+        C6 -- "检查通过，打成制品" --> C7
+        C7 -- "制品连同运行环境交付" --> C8
+    end
     C9["<b>可复现的项目骨架（第九章）</b><br/>• 目录结构与 pyproject.toml<br/>• Dockerfile 与 Makefile<br/>• CI"]
     C10["<b>附：Java 与 Python 工具链对照（第十章）</b><br/>• 项目描述、依赖解析、版本锁定<br/>• 环境隔离与多模块"]
-    C2 -- "声明好依赖，装进哪个环境" --> C3
-    C3 -- "环境隔离了，版本还会漂" --> C4
-    C4 -- "torch 与 CUDA 让锁定更难" --> C5
     C5 -- "依赖稳定了，检查代码" --> C6
-    C6 -- "检查通过，打成制品" --> C7
-    C7 -- "制品连同运行环境交付" --> C8
     C8 -- "把每一步串成一个骨架" --> C9
     C9 -- "回头对照 Java 的工具链" --> C10
     classDef dep fill:#eef4fb,stroke:#5b8dc9,color:#222
     classDef ship fill:#fde7c8,stroke:#c98a00,color:#222
     classDef sum fill:#e8f5e9,stroke:#2e7d32,color:#222
+    classDef appx fill:#f4f4f4,stroke:#888,color:#222
     class C2,C3,C4,C5 dep
     class C6,C7,C8 ship
-    class C9,C10 sum
+    class C9 sum
+    class C10 appx
 ```
 
 **说明**：

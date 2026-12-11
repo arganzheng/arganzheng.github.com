@@ -22,6 +22,33 @@ updated: 2026-11-18
 
 ## 一、总览
 
+本篇按**类型信息的流动**组织：先讲注解写下之后装在什么载体里、怎样随包分发（第二章），再讲谁来消费它。消费分两路，第三章是开发时的静态检查器，不执行代码；第四章是运行时，解释器把注解存进 `__annotations__`，再由 dataclass、Pydantic 这类库读取。
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：本篇主线：类型信息先经载体分发，再分静态与运行时两路被消费
+flowchart TB
+    C2["<b>类型载体与分发（第二章）</b><br/>• .pyi 存根与 typeshed<br/>• py.typed 与 PEP 561<br/>• inline types 还是 stub"]
+    subgraph CONS["类型信息消费层（第三、四章）"]
+        direction TB
+        C3["<b>静态分析与推理（第三章）</b><br/>• mypy 与 pyright<br/>• 配置与渐进式引入<br/>• 静态检查的能力边界"]
+        C4["<b>运行时读取注解（第四章）</b><br/>• __annotations__ 与 get_type_hints()<br/>• dataclass 与 Pydantic 怎样读注解<br/>• beartype<br/>• 静态与运行时的分工"]
+        C3 -- "静态检查管代码，进来的数据还要运行时校验" --> C4
+    end
+    C2 -- "检查器按查找顺序读源码或存根" --> C3
+    C2 -- "import 之后，注解进了 __annotations__" --> C4
+    classDef carry fill:#eef4fb,stroke:#5b8dc9,color:#222
+    classDef cons fill:#e8f5e9,stroke:#2e7d32,color:#222
+    class C2 carry
+    class C3,C4 cons
+```
+
+**说明**：
+
+- **类型载体与分发**：注解写在 `.py` 里，C 扩展和没写注解的库靠 `.pyi` 存根补；包里放了 `py.typed`，检查器才会读它自带的注解，否则去 typeshed 或 `types-*` 里找（[第二章](#二类型载体与分发存根typeshed-与-pytyped)）。
+- **静态分析与推理**：mypy、pyright 不 import 代码，按查找顺序读源码或存根，推理类型并报错；老项目可以按模块逐步打开（[第三章](#三类型信息消费层上静态分析与推理)）。
+- **运行时读取注解**：解释器执行 `class` 语句时把注解存进 `__annotations__`，dataclass 据此生成 `__init__`，Pydantic 据此校验进来的数据，beartype 在每次调用时检查（[第四章](#四类型信息消费层下动态消费运行时如何读取类型注解)）。
+
 下图以一行 `max_tokens: int | None = None` 为例，按"谁在什么时候做什么"排开：
 
 ```mermaid

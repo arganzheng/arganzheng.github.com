@@ -32,24 +32,32 @@ MHA（Multi-Head Attention，多头注意力）、MQA（Multi-Query Attention，
 %% 图：本篇主线：从 KV cache 的大小，到减 head、压宽度、压条数三种结构，再到 prefill 与引擎一侧
 flowchart TB
     C2["<b>为什么需要 KV cache（第二章）</b><br/>• decode 时 attention 的形态<br/>• 不缓存的代价<br/>• 大小公式，decode 的第二项流量"]
-    C3["<b>MQA 与 GQA（第三章）</b><br/>• 直接减少 KV head<br/>• 对 decode 算术强度的影响<br/>• 与张量并行的边界"]
-    C4["<b>MLA（第四章）</b><br/>• K、V 压成一个 latent<br/>• RoPE 与低秩压缩不兼容<br/>• 矩阵吸收，与 GQA 同尺对比"]
-    C5["<b>沿序列方向压缩（第五章）</b><br/>• DeepSeek-V4 的 CSA 与 HCA<br/>• 4 个或 128 个 token 合成一条<br/>• DeepSeek-V4.1-Flash：每 token 890 字节"]
-    C6["<b>中间结果与 FlashAttention（第六章）</b><br/>• prefill 的 4 GiB 中间结果<br/>• FlashAttention 的 IO 复杂度<br/>• 因果掩码与 sliding window"]
-    C7["<b>KV cache 的工程变量（第七章）</b><br/>• 分页：碎片率<br/>• prefix 共享<br/>• 量化：字节数减半"]
+    subgraph ARCH["模型结构：按压缩方向（第三至五章）"]
+        direction TB
+        C3["<b>MQA 与 GQA（第三章）</b><br/>• 直接减少 KV head<br/>• 对 decode 算术强度的影响<br/>• 与张量并行的边界"]
+        C4["<b>MLA（第四章）</b><br/>• K、V 压成一个 latent<br/>• RoPE 与低秩压缩不兼容<br/>• 矩阵吸收，与 GQA 同尺对比"]
+        C5["<b>沿序列方向压缩（第五章）</b><br/>• DeepSeek-V4 的 CSA 与 HCA<br/>• 4 个或 128 个 token 合成一条<br/>• DeepSeek-V4.1-Flash：每 token 890 字节"]
+        C3 -->|"再压每个 token 的宽度"| C4
+        C4 -->|"宽度之外再压条数"| C5
+    end
+    subgraph SYS["结构之外：prefill 与推理引擎（第六、七章）"]
+        direction TB
+        C6["<b>中间结果与 FlashAttention（第六章）</b><br/>• prefill 的 4 GiB 中间结果<br/>• FlashAttention 的 IO 复杂度<br/>• 因果掩码与 sliding window"]
+        C7["<b>KV cache 的工程变量（第七章）</b><br/>• 分页：碎片率<br/>• prefix 共享<br/>• 量化：字节数减半"]
+        C6 -->|"模型结构之外，引擎一侧还能省什么"| C7
+    end
     C8["<b>实践（第八章）</b><br/>• llm_cost.py 加上 KV cache<br/>• 每 token 字节、decode 强度、最大并发"]
     C2 -->|"每 token 字节数里先减 head 数"| C3
-    C3 -->|"再压每个 token 的宽度"| C4
-    C4 -->|"宽度之外再压条数"| C5
     C5 -->|"decode 读缓存之外，prefill 的中间结果放哪"| C6
-    C6 -->|"模型结构之外，引擎一侧还能省什么"| C7
     C7 -->|"写进脚本算一遍"| C8
-    classDef why fill:#fff3e0,stroke:#b45309
-    classDef arch fill:#e3f2fd,stroke:#1565c0
-    classDef sys fill:#e8f5e9,stroke:#2e7d32
-    class C2 why
-    class C3,C4,C5 arch
-    class C6,C7,C8 sys
+    classDef why fill:#fff3e0,stroke:#b45309;
+    classDef arch fill:#e3f2fd,stroke:#1565c0;
+    classDef sys fill:#e8f5e9,stroke:#2e7d32;
+    classDef prac fill:#f5f5f5,stroke:#616161;
+    class C2 why;
+    class C3,C4,C5 arch;
+    class C6,C7 sys;
+    class C8 prac;
 ```
 
 **说明**：

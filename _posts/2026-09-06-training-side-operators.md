@@ -31,29 +31,38 @@ def forward(self, x: torch.Tensor) -> torch.Tensor:
 %% 图：本篇主线：从算子来源到一步之内、跨迭代的状态
 flowchart TB
     C2["<b>一步训练的算子来源（第二章）</b><br/>• torchtitan：ATen、FlexAttention、fused AdamW<br/>• Megatron-LM：TE、自己的融合算子、三级回退的优化器"]
-    C3["<b>反向的契约（第三章）</b><br/>• ATen 算子：derivatives.yaml 里的求导规则<br/>• 自定义算子：torch.autograd.Function 手写反向"]
-    C4["<b>为反向保存的张量（第四章）</b><br/>• SwiGLU 一层 448 MiB<br/>• FP8 保存、卸载到 CPU"]
-    C5["<b>重计算与随机数状态（第五章）</b><br/>• 被重算的一段要能重放<br/>• RNG tracker、FP8 scale 的暂存"]
-    C6["<b>融合优化器（第六章）</b><br/>• 一次调用更新一组参数<br/>• TE → Apex → PyTorch 三级回退"]
-    C7["<b>FP8 的跨迭代状态（第七章）</b><br/>• scale 与 amax 历史<br/>• 经 get_extra_state 进 checkpoint"]
+    subgraph GS["一步之内的状态（第三到五章）"]
+        direction TB
+        C3["<b>反向的契约（第三章）</b><br/>• ATen 算子：derivatives.yaml 里的求导规则<br/>• 自定义算子：torch.autograd.Function 手写反向"]
+        C4["<b>为反向保存的张量（第四章）</b><br/>• SwiGLU 一层 448 MiB<br/>• FP8 保存、卸载到 CPU"]
+        C5["<b>重计算与随机数状态（第五章）</b><br/>• 被重算的一段要能重放<br/>• RNG tracker、FP8 scale 的暂存"]
+        C3 -- "反向要用前向的张量" --> C4
+        C4 -- "存不下就重算" --> C5
+    end
+    subgraph GI["跨迭代的状态（第六、七章）"]
+        direction TB
+        C6["<b>融合优化器（第六章）</b><br/>• 一次调用更新一组参数<br/>• TE → Apex → PyTorch 三级回退"]
+        C7["<b>FP8 的跨迭代状态（第七章）</b><br/>• scale 与 amax 历史<br/>• 经 get_extra_state 进 checkpoint"]
+        C6 -- "跨迭代的状态还有一种" --> C7
+    end
+    C2 -- "每个前向都带一个反向" --> C3
+    C5 -- "反向产出梯度" --> C6
     classDef map fill:#f5f5f5,stroke:#616161
     classDef step fill:#e3f2fd,stroke:#1565c0
     classDef iter fill:#fff3e0,stroke:#b45309
     class C2 map
     class C3,C4,C5 step
     class C6,C7 iter
-    C2 -- "每个前向都带一个反向" --> C3
-    C3 -- "反向要用前向的张量" --> C4
-    C4 -- "存不下就重算" --> C5
-    C5 -- "反向产出梯度" --> C6
-    C6 -- "跨迭代的状态还有一种" --> C7
 ```
 
 **说明**：
 
-- 灰色的[第二章](#二一步训练的算子来源)把 Llama 3 8B 一层在两种做法里的模块边界画出来，并逐行列出每个计算由哪个库提供，回答本文第二个核心问题；
-- 蓝色的三章讲**一步之内**的状态：[第三章](#三反向每个前向都配一个反向)讲反向由谁写、写在哪里，[第四章](#四为反向保存的张量大小格式与位置)讲保存的张量有多大、能不能换格式和位置，[第五章](#五重计算被重算的一段要能重放)讲重算时怎样让第二遍和第一遍一致；
-- 橙色的两章讲**跨迭代**的状态：[第六章](#六融合优化器与三级回退)讲优化器怎样一次更新一组参数、Megatron 怎样在三个库之间回退，[第七章](#七fp8-训练有状态的算子契约)讲 TE 的 FP8 scale 怎样跨迭代保留、怎样进 checkpoint。
+- **一步训练的算子来源**：把 Llama 3 8B 一层在 torchtitan 与 Megatron-LM 里的模块边界画出来，逐行列出每个计算由哪个库提供，回答本文第二个核心问题（[第二章](#二一步训练的算子来源)）。
+- **一步之内 ① 反向**：每个前向都配一个反向：ATen 算子靠 `derivatives.yaml`，自定义算子用 `torch.autograd.Function` 手写（[第三章](#三反向每个前向都配一个反向)）。
+- **一步之内 ② 为反向保存的张量**：保存的张量有多大，能不能换成 FP8 格式、卸载到 CPU（[第四章](#四为反向保存的张量大小格式与位置)）。
+- **一步之内 ③ 重计算**：存不下就重算，重算时靠 RNG tracker 和暂存的 FP8 scale 让第二遍和第一遍一致（[第五章](#五重计算被重算的一段要能重放)）。
+- **跨迭代 ① 融合优化器**：优化器怎样一次更新一组参数，Megatron 怎样在 TE、Apex、PyTorch 三个库之间回退（[第六章](#六融合优化器与三级回退)）。
+- **跨迭代 ② FP8 的状态**：TE 的 scale 与 amax 历史怎样跨迭代保留、怎样经 `get_extra_state` 进 checkpoint（[第七章](#七fp8-训练有状态的算子契约)）。
 
 这几样状态在 Llama 3 8B 一层里各是什么、活多久：
 

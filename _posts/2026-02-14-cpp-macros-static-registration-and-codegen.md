@@ -58,35 +58,50 @@ REGISTER_EXTENSION(TORCH_EXTENSION_NAME)
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：本篇主线：宏 → 用宏做静态注册及其失效条件 → 平台宏 → 宏之外的代码生成 → 源码与 mini-c10
 flowchart TB
-    C2["<b>预处理器（第二章）</b><br/>• 预处理发生在编译之前<br/>• 函数宏的三个运算符<br/>• 两层间接：C10_STRINGIZE<br/>• 预定义宏"]
-    C3["<b>宏的三种用途（第三章）</b><br/>• 条件编译<br/>• 生成重复代码<br/>• 在调用点捕获信息<br/>• 什么时候不该用宏"]
-    C4["<b>展开 TORCH_CHECK（第四章）</b><br/>• C10_UNLIKELY：分支预测提示<br/>• 惰性拼接消息<br/>• torchCheckFail：真正抛异常的地方<br/>• 为什么它必须是宏"]
-    C5["<b>静态初始化与静态注册（第五章）</b><br/>• 三种存储期<br/>• 静态注册模式<br/>• REGISTER_DISPATCH"]
-    C6["<b>TORCH_LIBRARY 展开成什么（第六章）</b><br/>• TorchLibraryInit：注册器<br/>• m.def 与 m.impl 落到 Dispatcher<br/>• TORCH_LIBRARY_IMPL<br/>• 从 import 到 torch.ops"]
-    C7["<b>静态初始化顺序（第七章）</b><br/>• 跨翻译单元的顺序未指定<br/>• 三种规避方式<br/>• 静态初始化阶段的纪律"]
-    C8["<b>符号可见性（第八章）</b><br/>• -fvisibility=hidden 与 C10_API<br/>• 静态库丢掉没被引用的目标文件<br/>• vLLM 的注册方式<br/>• 用 nm 检查"]
+    subgraph MAC["宏（第二至四章）"]
+        direction TB
+        C2["<b>预处理器（第二章）</b><br/>• 预处理发生在编译之前<br/>• 函数宏的三个运算符<br/>• 两层间接：C10_STRINGIZE<br/>• 预定义宏"]
+        C3["<b>宏的三种用途（第三章）</b><br/>• 条件编译<br/>• 生成重复代码<br/>• 在调用点捕获信息<br/>• 什么时候不该用宏"]
+        C4["<b>展开 TORCH_CHECK（第四章）</b><br/>• C10_UNLIKELY：分支预测提示<br/>• 惰性拼接消息<br/>• torchCheckFail：真正抛异常的地方<br/>• 为什么它必须是宏"]
+        C2 -- "宏在实际代码里做什么" --> C3
+        C3 -- "三种用途集中在一个宏里" --> C4
+    end
+    subgraph REG["静态注册（第五至八章）"]
+        direction TB
+        C5["<b>静态初始化与静态注册（第五章）</b><br/>• 三种存储期<br/>• 静态注册模式<br/>• REGISTER_DISPATCH"]
+        C6["<b>TORCH_LIBRARY 展开成什么（第六章）</b><br/>• TorchLibraryInit：注册器<br/>• m.def 与 m.impl 落到 Dispatcher<br/>• TORCH_LIBRARY_IMPL<br/>• 从 import 到 torch.ops"]
+        C7["<b>静态初始化顺序（第七章）</b><br/>• 跨翻译单元的顺序未指定<br/>• 三种规避方式<br/>• 静态初始化阶段的纪律"]
+        C8["<b>符号可见性（第八章）</b><br/>• -fvisibility=hidden 与 C10_API<br/>• 静态库丢掉没被引用的目标文件<br/>• vLLM 的注册方式<br/>• 用 nm 检查"]
+        C5 -- "PyTorch 的注册宏" --> C6
+        C6 -- "失效条件一：初始化顺序" --> C7
+        C7 -- "失效条件二：链接方式" --> C8
+    end
     C9["<b>平台与编译器宏（第九章）</b><br/>• 编译器与操作系统<br/>• CUDA：__CUDACC__ 与 __CUDA_ARCH__<br/>• 构建系统传入的配置宏"]
     C10["<b>代码生成（第十章）</b><br/>• native_functions.yaml<br/>• torchgen：模板 + 生成器<br/>• 一个 yaml 条目生成了什么<br/>• CMake 如何驱动生成"]
-    C11["<b>回到源码（第十一章）</b><br/>• Library::_def 的一次注册<br/>• vLLM 的两个绑定文件<br/>• Macros.h 的整体结构"]
-    C12["<b>mini-c10：算子自注册（第十二章）</b><br/>• MINI_LIBRARY 与 MINI_LIBRARY_IMPL<br/>• 四种链接方式验证<br/>• 与 PyTorch 的对照"]
+    subgraph SRC["回到源码与 mini-c10（第十一、十二章）"]
+        direction TB
+        C11["<b>回到源码（第十一章）</b><br/>• Library::_def 的一次注册<br/>• vLLM 的两个绑定文件<br/>• Macros.h 的整体结构"]
+        C12["<b>mini-c10：算子自注册（第十二章）</b><br/>• MINI_LIBRARY 与 MINI_LIBRARY_IMPL<br/>• 四种链接方式验证<br/>• 与 PyTorch 的对照"]
+        C11 -- "用自己的代码实现一遍" --> C12
+    end
     C13["<b>工程实践建议与常见错误（第十三章）</b><br/>• 写宏<br/>• 静态注册<br/>• 链接与可见性<br/>• 常见错误速查"]
-    C2 -- "宏在实际代码里做什么" --> C3
-    C3 -- "三种用途集中在一个宏里" --> C4
     C4 -- "宏最重要的用法：让代码自己登记" --> C5
-    C5 -- "PyTorch 的注册宏" --> C6
-    C6 -- "失效条件一：初始化顺序" --> C7
-    C7 -- "失效条件二：链接方式" --> C8
     C8 -- "C10_API 随构建配置宏展开" --> C9
     C9 -- "宏只能做文本替换" --> C10
     C10 -- "机制备齐，读一个扩展从加载到可用" --> C11
-    C11 -- "用自己的代码实现一遍" --> C12
     C12 -- "归纳成写代码时的规则" --> C13
-    classDef macro fill:#eef4fb,stroke:#5b8dc9,color:#222
+    classDef mac fill:#eef4fb,stroke:#5b8dc9,color:#222
     classDef reg fill:#fde7c8,stroke:#c98a00,color:#222
+    classDef plat fill:#e0f7fa,stroke:#00838f,color:#222
+    classDef gen fill:#fdecea,stroke:#c62828,color:#222
     classDef src fill:#e8f5e9,stroke:#2e7d32,color:#222
-    class C2,C3,C4,C9,C10 macro
+    classDef tips fill:#f3e5f5,stroke:#8e24aa,color:#222
+    class C2,C3,C4 mac
     class C5,C6,C7,C8 reg
-    class C11,C12,C13 src
+    class C9 plat
+    class C10 gen
+    class C11,C12 src
+    class C13 tips
 ```
 
 **说明**：

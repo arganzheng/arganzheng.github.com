@@ -36,25 +36,32 @@ DeepSeek 开源的 DeepEP 是对这三个不同的一份完整回答：一套面
 flowchart TB
     A["<b>算一算（第二章）</b><br/>• 每 token 的字节数、跨节点比例、步数<br/>• 核心问题：EP=64 跨 8 节点的数字<br/>• prefill 是带宽的账，decode 是延迟的账"]
     B["<b>NCCL 路径（第三章）</b><br/>• ncclAlltoAll 就是 n 对 send / recv，经 proxy 发起<br/>• 变长 split：counts 交换 + host 同步<br/>• decode 上多付的五项"]
-    C["<b>DeepEP normal kernel（第四章）</b><br/>• 对称 buffer 与三步流程<br/>• 跨节点先 RDMA 到同号 GPU，再 NVLink 转发"]
-    D["<b>DeepEP low-latency kernel（第五章）</b><br/>• 按最坏情况预留槽位，计数随数据走<br/>• IBGDA：warp 写 WQE、敲 doorbell"]
+    subgraph DEEP["DeepEP 的两套 kernel，各回答一本账（第四、五章）"]
+        direction TB
+        C["<b>DeepEP normal kernel（第四章）</b><br/>• 对称 buffer 与三步流程<br/>• 跨节点先 RDMA 到同号 GPU，再 NVLink 转发"]
+        D["<b>DeepEP low-latency kernel（第五章）</b><br/>• 按最坏情况预留槽位，计数随数据走<br/>• IBGDA：warp 写 WQE、敲 doorbell"]
+        C -->|"decode：再拿掉 host 同步与 CPU 发起"| D
+    end
     E["<b>通用库里的 GPU 发起通信（第六章）</b><br/>• PyTorch all_to_all_vdev：split 在设备端<br/>• NCCL 设备端 API 与 GIN"]
     F["<b>框架里的封装（第七章）</b><br/>• Megatron 的三种 token dispatcher<br/>• vLLM 的 all2all 后端、EP 与 DP / TP、EPLB"]
     G["<b>测一测与比一比（第八章）</b><br/>• 专家热点怎样变成通信时间<br/>• 配置项、环境变量、检查清单"]
     A -->|"先看现成的 NCCL 能做到哪"| B
     B -->|"prefill：把网卡上的字节压下去"| C
-    C -->|"decode：再拿掉 host 同步与 CPU 发起"| D
     D -->|"同样的机制进入通用库"| E
     E -->|"框架在这些实现之间选"| F
     F -->|"跑起来以后怎么测、怎么查"| G
     classDef acct fill:#f5f5f5,stroke:#616161;
     classDef nccl fill:#e3f2fd,stroke:#1565c0;
-    classDef gpu fill:#fde2e2,stroke:#c0392b;
+    classDef deep fill:#fde2e2,stroke:#c0392b;
+    classDef lib fill:#f3e5f5,stroke:#7b1fa2;
     classDef fw fill:#e8f5e9,stroke:#2e7d32;
+    classDef diag fill:#fff3e0,stroke:#ef6c00;
     class A acct;
     class B nccl;
-    class C,D,E gpu;
-    class F,G fw;
+    class C,D deep;
+    class E lib;
+    class F fw;
+    class G diag;
 ```
 
 **说明**：

@@ -31,23 +31,32 @@ updated: 2026-11-18
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：本篇主线：从一条 mma 指令到手写 Ampere GEMM，再到 Hopper、CUTLASS 与框架里的用法
 flowchart TB
-    C2["<b>Tensor Core 做什么（第二章）</b><br/>• 一条指令，一个小矩阵乘加<br/>• 每 SM 每周期 1024 次乘加<br/>• 三代编程接口"]
-    C3["<b>fragment 布局与 ldmatrix（第三章）</b><br/>• m16n8k16 的三个 fragment<br/>• ldmatrix 与 .trans 变体<br/>• shared memory 为什么必须 swizzle"]
-    C4["<b>实践：Ampere BF16 GEMM（第四章）</b><br/>• 先算理论<br/>• 设计、代码、测试<br/>• 预期与差距"]
-    C5["<b>Hopper（第五章）</b><br/>• TMA：一条指令搬一个多维 tile<br/>• wgmma：从 shared 直接读操作数<br/>• warp specialization：生产者与消费者"]
-    C6["<b>CUTLASS 与 CuTe（第六章）</b><br/>• 2.x 与 3.x<br/>• 3.x 的分层<br/>• CuTe Layout：从坐标到偏移的函数<br/>• 读 CUTLASS GEMM 实例"]
-    C7["<b>PyTorch 与 vLLM 怎样用 Tensor Core（第七章）</b><br/>• ATen matmul → cuBLAS / cuBLASLt<br/>• vLLM 用 CUTLASS 写 cuBLAS 不提供的 GEMM"]
+    subgraph G1["指令与操作数布局（第二、三章）"]
+        direction TB
+        C2["<b>Tensor Core 做什么（第二章）</b><br/>• 一条指令，一个小矩阵乘加<br/>• 每 SM 每周期 1024 次乘加<br/>• 三代编程接口"]
+        C3["<b>fragment 布局与 ldmatrix（第三章）</b><br/>• m16n8k16 的三个 fragment<br/>• ldmatrix 与 .trans 变体<br/>• shared memory 为什么必须 swizzle"]
+        C2 -->|"指令规定了操作数在寄存器里的位置"| C3
+    end
+    subgraph G2["手写 GEMM：Ampere 与 Hopper（第四、五章）"]
+        direction TB
+        C4["<b>实践：Ampere BF16 GEMM（第四章）</b><br/>• 先算理论<br/>• 设计、代码、测试<br/>• 预期与差距"]
+        C5["<b>Hopper（第五章）</b><br/>• TMA：一条指令搬一个多维 tile<br/>• wgmma：从 shared 直接读操作数<br/>• warp specialization：生产者与消费者"]
+        C4 -->|"Hopper 上这套结构喂不饱 Tensor Core"| C5
+    end
+    subgraph G3["库与框架（第六、七章）"]
+        direction TB
+        C6["<b>CUTLASS 与 CuTe（第六章）</b><br/>• 2.x 与 3.x<br/>• 3.x 的分层<br/>• CuTe Layout：从坐标到偏移的函数<br/>• 读 CUTLASS GEMM 实例"]
+        C7["<b>PyTorch 与 vLLM 怎样用 Tensor Core（第七章）</b><br/>• ATen matmul → cuBLAS / cuBLASLt<br/>• vLLM 用 CUTLASS 写 cuBLAS 不提供的 GEMM"]
+        C6 -->|"框架怎样用上这些 kernel"| C7
+    end
     classDef inst fill:#e3f2fd,stroke:#1565c0
     classDef kern fill:#fff3e0,stroke:#b45309
     classDef lib fill:#e8f5e9,stroke:#2e7d32
     class C2,C3 inst
     class C4,C5 kern
     class C6,C7 lib
-    C2 -->|"指令规定了操作数在寄存器里的位置"| C3
     C3 -->|"mma 与 ldmatrix 组成一个 kernel"| C4
-    C4 -->|"Hopper 上这套结构喂不饱 Tensor Core"| C5
     C5 -->|"每个决定变成模板参数"| C6
-    C6 -->|"框架怎样用上这些 kernel"| C7
 ```
 
 **说明**：
