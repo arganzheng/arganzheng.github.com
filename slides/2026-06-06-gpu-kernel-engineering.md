@@ -102,6 +102,30 @@ flowchart LR
 
 <!-- v -->
 
+### 存储驻留时分好，执行单元每周期轮流用
+
+**寄存器按 warp 分好不抢；调度器每周期挑一个 warp 发一条指令**
+
+![存储驻留时按 warp 分好，执行单元由调度器每周期挑一个 warp 使用](/img/in-post/gpu-architecture-and-roofline-issue-cycles.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+寄存器、shared memory 在 block 驻留时分给各 warp，决定 occupancy；执行单元不分给 warp，调度器每周期选一个操作数就绪、目标单元空着的 warp。没选中的在 Nsight Compute 里记为 long scoreboard / wait / math pipe throttle / not selected。换 warp 不保存现场：流水线里的指令自带 warp 号和目标寄存器，load 在途时 warp 不占执行单元。
+</aside>
+
+<!-- v -->
+
+### m16n8k16 是形状，不是存储
+
+**D(16×8) = A(16×16) × B(16×8) + C；四个矩阵都在 warp 32 个线程的寄存器里**
+
+![mma.sync m16n8k16 的形状，与四个矩阵在 warp 32 个线程寄存器里的分摊](/img/in-post/gpu-architecture-and-roofline-mma-shape.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+一条指令 2048 次乘加 = 4096 FLOP。BF16 不是唯一类型：A100 上还有 FP16、TF32、FP64（m8n8k4）、INT8、INT4，各有几种固定形状；大矩阵乘由 cuBLAS / CUTLASS 切成很多条 mma。FP8 从 sm_89 起；Hopper 另有 4 个 warp 合作的 wgmma（m64nNk16）。
+</aside>
+
+<!-- v -->
+
 ### 各级存储在哪里
 
 **寄存器、shared、L2 是 die 上的 SRAM；HBM 是封装内的 DRAM 堆栈**
@@ -109,7 +133,19 @@ flowchart LR
 ![A100 各级存储的介质与位置：SM 内 SRAM、die 上 L2、封装内 HBM](/img/in-post/gpu-architecture-and-roofline-memory-placement.svg){: style="max-height: 440px"}
 
 <aside class="notes" markdown="1">
-L2 40 MB 分两个分区，挨着内存控制器；HBM2e 5 个堆栈 × 16 GB，与 GPU die 同在硅中介层上。延迟：寄存器 ~0 / shared 20–30 / L2 ~200 / HBM 400–800 周期。
+L2 40 MB 分两个分区，挨着内存控制器；HBM2e 5 个堆栈 × 16 GB，与 GPU die 同在硅中介层上。延迟：寄存器 ~0 / shared 20–30 / L2 ~200 / HBM 400–800 周期。SM 放大图里每个 partition 有调度器、64 KB 寄存器文件和一组执行单元（16 FP32、16 INT32、8 FP64、1 Tensor Core）。
+</aside>
+
+<!-- v -->
+
+### 串起来：一个 SAXPY kernel 的 15 条 SASS
+
+**S2R / IMAD 算下标，参数在常量 bank，LDG 经 L1、L2 取 HBM，FFMA 算，STG 写回**
+
+![SAXPY 的一个 lane：寄存器里依次存过什么、参数在常量 bank 里、LDG / STG 走过哪些存储](/img/in-post/gpu-architecture-and-roofline-saxpy-registers.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+nvcc 12.9 -O3 -arch=sm_80：10 个寄存器，256 线程 block，每 SM 8 个 block、occupancy 100%。两条 LDG 发出后 R2、R7 标为未就绪，warp 的 FFMA 发不出，调度器转去发其他 warp；数据从 HBM 经 L2、L1TEX 写回寄存器后才发 FFMA。2 FLOP / 12 字节，I ≈ 0.17，memory-bound。
 </aside>
 
 <!-- v -->

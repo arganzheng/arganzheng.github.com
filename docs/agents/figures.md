@@ -18,7 +18,9 @@ at all, and titles / alt text: `docs/agents/writing.md`.
   never a table.
 - Architecture: keep an existing Mermaid component / object figure as it is; do not redraw it as
   SVG. When readers need to see where things run, add a runtime-view SVG next to it with
-  concrete nodes (`cp-1`, `node-1`, `node-2`, real IPs, Pods, processes, sockets, devices). A new
+  concrete nodes (`cp-1`, `node-1`, `node-2`, real IPs, Pods, processes, sockets, devices).
+  Exception: when Mermaid cannot lay out what the figure means (two columns that must line up row
+  by row, boxes with no edges that are really a data structure), redraw it as hand SVG. A new
   request's steps across components may be added as a Mermaid `sequenceDiagram` with concrete
   names and values; an existing flowchart stays a flowchart.
 - Hand SVG when geometry or arrangement carries meaning: time axes, memory / block / slot
@@ -142,6 +144,11 @@ at all, and titles / alt text: `docs/agents/writing.md`.
   with the embedded fonts, read each `getBBox().width` in Chrome, then box width = widest line ×
   1.04 + 2 × padding; padding 14–18 px, equal on both sides. Widths fit their text; sibling boxes
   in one column may share one width; multi-column boxes have even gaps.
+- Sibling boxes in one column share one width: the P90 of all text lines in that column (titles
+  and list items), not the longest line. The few longer lines wrap inside the box at 「，、；：」,
+  then between words, never inside a word or a number with its unit; a list item that is two
+  facts is two items. Gaps between
+  paired columns are as wide as the connector labels need, not stretched to fill the canvas.
 - Box title (the first line naming the box: a package path, a component): bold (500–700), one
   size up (e.g. 15 / 13 px), centred, a few px more space below.
 - Box body: one line → centred under the title; several lines → a list (`•` or `1.`)

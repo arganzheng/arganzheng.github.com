@@ -76,7 +76,7 @@ Table: 各级存储里的对象：谁分配、存在哪里、谁能看见、活�
 | 二 | 两种设计目标：延迟与吞吐 | CPU 与 GPU 的晶体管预算怎么分<br/>零开销上下文切换<br/>一个 SM 长什么样：partition、warp 调度器、CUDA Core |
 | 三 | 硬件怎么组织工作 | warp：32 个 lane 一条指令（SIMT），寄存器文件里各占一列<br/>block：分派到 SM 的单位，两级调度<br/>硬件层级与编程模型名字的对应图 |
 | 四 | SM、warp 与 SIMT 的硬件实现 | 分歧怎么串行<br/>靠 warp 切换而非乱序执行隐藏延迟<br/>每个 SM 为什么是 4 个 warp 调度器<br/>驻留上限<br/>Tensor Core 与 CUDA Core 的关系 |
-| 五 | 内存层次 | 寄存器 / shared / L1 / L2 / HBM 的介质、位置、容量、带宽、延迟<br/>每一级给谁用<br/>容量决定分块尺寸 |
+| 五 | 内存层次 | 寄存器 / shared / L1 / L2 / HBM 的介质、位置、容量、带宽、延迟<br/>每一级给谁用<br/>容量决定分块尺寸<br/>用一个 SAXPY kernel 的 15 条 SASS 把前几章的部件串起来 |
 | 六 | Roofline 模型 | 算术强度<br/>两条屋顶<br/>ridge point<br/>四个例子<br/>GEMM 何时真的 compute-bound<br/>两个利用率<br/>一个可运行的计算器 |
 | 七 | 硬件代际 | Volta / Ampere / Hopper / Blackwell 各自引入了什么 |
 | 八 | 工具链地图 | nvcc<br/>PTX / SASS<br/>cuobjdump、nvdisasm<br/>nsys、ncu<br/>compute-sanitizer |
@@ -86,7 +86,7 @@ Table: 各级存储里的对象：谁分配、存在哪里、谁能看见、活�
 
 Table: 本文的章节安排
 
-本文不写 CUDA 代码。grid、block、thread 这些名字在代码里怎么写、怎么编号，是下一篇[《CUDA 编程模型与第一个 kernel》](/cuda-programming-model-and-first-kernel.html)的内容；本文只在第三章末尾给出硬件层级与这些名字的对应图，作为两篇之间的桥。
+本文只在第五章末尾用一个 3 行的 SAXPY kernel 把硬件串一遍，不讲 CUDA 语法。grid、block、thread 这些名字在代码里怎么写、怎么编号，是下一篇[《CUDA 编程模型与第一个 kernel》](/cuda-programming-model-and-first-kernel.html)的内容；本文只在第三章末尾给出硬件层级与这些名字的对应图，作为两篇之间的桥。
 
 ## 二、两种设计目标：延迟与吞吐
 
@@ -197,7 +197,7 @@ flowchart TB
     end
 ```
 
-规格表里的 **CUDA Core** 是 NVIDIA 对一个 FP32 标量执行单元的叫法：一个 lane 的 FMA 流水线，每周期接收一次 FP32 乘加。它不是 CPU 意义上的「核心」——没有自己的取指、译码和调度，16 个一组挂在一个 partition 的 warp 调度器下面，调度器发什么指令它就算什么。一条 warp 指令有 32 个 lane，一个 partition 只有 16 个 FP32 单元，所以一条 FFMA 要分两拍才发完：
+规格表里的 **CUDA Core** 是 NVIDIA 对一个 FP32 标量执行单元的叫法：一个 lane 的 FP32 流水线，每周期接收一条 FP32 运算：加（FADD）、乘（FMUL）或乘加（FFMA）。算峰值时用 FFMA，因为一条乘加算 2 FLOP，是它每周期能做的最多的浮点运算；整数乘法（IMUL、IMAD）也走这条流水线，位运算和其余整数指令走另一条 alu 流水线（[Nsight Compute Profiling Guide 2025.2](https://docs.nvidia.com/nsight-compute/2025.2/ProfilingGuide/index.html) 对 fma、alu 两条流水线的说明）。它不是 CPU 意义上的「核心」——没有自己的取指、译码和调度，16 个一组挂在一个 partition 的 warp 调度器下面，调度器发什么指令它就算什么。一条 warp 指令有 32 个 lane，一个 partition 只有 16 个 FP32 单元，所以一条 FFMA 要分两拍才发完：
 
 ![一个 partition 的内部：warp 调度器、CUDA Core 与一条 FFMA 的两拍](/img/in-post/gpu-architecture-and-roofline-partition-cuda-core.svg)
 
@@ -211,7 +211,7 @@ flowchart TB
 
 | A100 的一个 SM | 数量 |
 |---|---|
-| warp 调度器 | 4 个（每周期各发射一条 warp 指令） |
+| warp 调度器 | 4 个（每周期各发射一条 warp 指令；每个最多管 16 个驻留 warp） |
 | FP32 CUDA Core | 64 个（4 × 16） |
 | INT32 单元 / FP64 单元 | 64 个 / 32 个 |
 | Tensor Core（第三代） | 4 个（4 × 1） |
@@ -221,6 +221,8 @@ flowchart TB
 | 其他 | load/store 单元、特殊函数单元（SFU：exp、rsqrt 等） |
 
 Table: A100 一个 SM 的资源
+
+**说明**：表里没有单独的「warp」一行，因为 warp 不是芯片上的部件：它是驻留在 SM 上的一组 32 个线程，寄存器放在某个 partition 的寄存器文件里，程序计数器等少量状态放在调度器里。warp 有多少个取决于 kernel 启动了多少线程、每个线程用多少寄存器，硬件只规定上限，即「最多驻留」那一行（64 个，平均每个调度器 16 个）。
 
 FP32 峰值算力可以直接从这张表算出来：6912 个 FP32 单元，每个每周期做一次 FMA（2 FLOP），主频约 1.41 GHz：
 
@@ -314,14 +316,14 @@ flowchart TB
     Grid ==>|"硬件按空闲资源把 block 分派到 SM<br/>block 落到哪个 SM 就在哪个 SM 跑完，不迁移"| GPU
 ```
 
-block 落到 SM 之后，它的线程被按 32 个连续编号一组切成 warp，交给这个 SM 的 4 个 warp 调度器。调度因此分两级：全局 block 调度器（NVIDIA 白皮书里叫 GigaThread 引擎）决定每个 block 去哪个 SM；SM 里的 4 个 warp 调度器决定每个周期发哪个 warp 的指令：
+block 落到 SM 之后，SM 把它的线程按 32 个连续编号一组切成 warp，交给这个 SM 的 4 个 warp 调度器。这里的编号是线程在 block 内的线性编号 `threadIdx.x + threadIdx.y × blockDim.x + threadIdx.z × blockDim.x × blockDim.y`，0–31 号是第一个 warp，32–63 号是第二个，以此类推（[CUDA C++ Programming Guide 12.9「SIMT Architecture」](https://docs.nvidia.com/cuda/archive/12.9.0/cuda-c-programming-guide/index.html#simt-architecture)）；NVIDIA 没有公开这一步由 SM 里的哪部分电路完成。调度因此分两级：全局 block 调度器（NVIDIA 白皮书里叫 GigaThread 引擎）决定每个 block 去哪个 SM；SM 里的 4 个 warp 调度器决定每个周期发哪个 warp 的指令：
 
 ![两级调度：block 分派到 SM，warp 分给 SM 内的 4 个调度器](/img/in-post/gpu-architecture-and-roofline-two-level-scheduling.svg)
 
 **说明**：
 
 - 第一级的单位是 block，整块分派、不拆开，所以同一个 block 的线程一定在同一个 SM 上。
-- 第二级的单位是 warp：每个 warp 落在一个 partition 上，寄存器在那个 partition 的寄存器文件里，从驻留到结束都由同一个调度器发射。为什么是 4 个调度器、warp 按什么规则分给它们，见[「每个 SM 为什么是 4 个 warp 调度器」一节](#3-每个-sm-为什么是-4-个-warp-调度器)。
+- 第二级的单位是 warp：每个 warp 落在一个 partition 上，寄存器在那个 partition 的寄存器文件里，从驻留到结束都由同一个调度器发射。寄存器是驻留时就分给这个 warp 的；执行单元不分给哪个 warp，由调度器每周期挑一个 warp 用，见[「每个 SM 为什么是 4 个 warp 调度器」一节](#3-每个-sm-为什么是-4-个-warp-调度器)末尾的逐周期图。为什么是 4 个调度器、warp 按什么规则分给它们，见[「每个 SM 为什么是 4 个 warp 调度器」一节](#3-每个-sm-为什么是-4-个-warp-调度器)。
 
 SM 会等到 block 内所有 warp 结束才释放它占用的寄存器和 shared memory。这个设计有两个直接后果：
 
@@ -334,31 +336,13 @@ SM 会等到 block 内所有 warp 结束才释放它占用的寄存器和 shared
 
 把本章和上一章拼起来，硬件一侧从整卡到一个执行 lane 有四层；CUDA 编程模型给其中每一层起了一个名字。[《CUDA 编程模型与第一个 kernel》](/cuda-programming-model-and-first-kernel.html)会从这些名字出发写代码，这里先把对应关系画出来：
 
-```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 230}}}%%
-%% 硬件四层（GPU → SM → warp → lane）与 CUDA 编程模型名字（grid → block → — → thread）的对应
-flowchart TB
-    classDef sw fill:#dbeafe,stroke:#1d4ed8
-    classDef hw fill:#fef3c7,stroke:#b45309
-    subgraph HW["芯片上有的（硬件位置）"]
-        direction TB
-        G["<b>整块 GPU</b><br/>108 个 SM"]:::hw --> S["<b>SM</b><br/>• 4 个调度器<br/>• 192 KB shared"]:::hw --> W["<b>Warp</b><br/>32 线程，调度与发射的单位"]:::hw --> C["<b>一个执行 lane</b><br/>CUDA Core 上的一次 FMA"]:::hw
-    end
-    subgraph SW["CUDA 编程模型里的名字"]
-        direction TB
-        g["<b>Grid</b><br/>一次 kernel launch 的全部 block"]:::sw --> b["<b>Block</b><br/>128 / 256 / 512 线程"]:::sw --> w["<b>（warp）</b><br/>代码里没有这个变量，但硬件按 32 个线程切"]:::sw --> t["<b>Thread</b><br/>一份代码、一个编号"]:::sw
-    end
-    G <-.->|"撒满整卡<br/>block 间无序、独立"| g
-    S <-.->|"整块落到一个 SM，不迁移<br/>block 内共享 shared memory<br/>与硬件屏障"| b
-    W <-.->|"每 32 个连续线程<br/>切成一个 warp"| w
-    C <-.->|"warp 内 32 个线程同一条指令<br/>各算各的数据（SIMT）"| t
-```
+![硬件四层（GPU → SM → warp → lane）与 CUDA 编程模型名字（grid → block → — → thread）的对应](/img/in-post/gpu-architecture-and-roofline-hw-sw-mapping.svg)
 
 | 硬件层 | 编程模型里的名字 | 关系 |
 |---|---|---|
 | 整块 GPU（108 个 SM） | **Grid** | 一次 launch 的全部 block 撒满整卡；block 间无序、无同步、无共享内存 |
 | 一个 SM | **Block** | 整块落到一个 SM，不迁移；block 内共享 shared memory，可在屏障上对齐 |
-| 一个 warp（32 lane） | （无名字） | 硬件按 32 个连续线程切分<br/>同一条指令<br/>分歧时串行<br/>访存按 warp 合并 |
+| 一个 warp（32 lane） | （无名字） | block 落到 SM 时，SM 按线性编号每 32 个连续线程切一组<br/>同一条指令<br/>分歧时串行<br/>访存按 warp 合并 |
 | 一个 lane | **Thread** | 有自己的寄存器、编号和分支路径 |
 
 Table: 硬件层级与编程模型名字的对应
@@ -447,9 +431,24 @@ Table: 各代 SM 的分区方式
 
 **warp 怎样分给 4 个调度器**：block 驻留到 SM 时，它的每个 warp 被放到某一个 partition 上，寄存器就在那个 partition 的寄存器文件里分好，此后不换 partition——换就得把寄存器搬过去，而 warp 切换零开销的前提正是寄存器不搬。所以 4 个调度器各管一组互不相交的 warp，每个调度器只在自己那组里挑就绪的。A100 一个 SM 最多驻留 64 个 warp，平均到每个调度器是 16 个，[「延迟隐藏」一节](#2-延迟隐藏靠-warp-切换而不是乱序执行)的粗算就是拿 16 去比的。具体按什么规则分，NVIDIA 没有写进文档；Jia 等人对 Volta 做微基准测试（[Dissecting the NVIDIA Volta GPU Architecture via Microbenchmarking](https://arxiv.org/abs/1804.06826)，2018）测出的规律是「调度器编号 = warp 编号 % 4」，[两级调度图](#2-block硬件分派到-sm-的单位)里画的就是这个映射；Ampere 上是否完全相同，没有公开资料。
 
+**驻留时分好的存储，每周期轮流用的执行单元**：warp 分到 partition 之后，一个 partition 上最多 16 个 warp 共用这一个调度器，以及它下面的 16 个 FP32 单元、16 个 INT32 单元、8 个 FP64 单元和 1 个 Tensor Core。这里的资源分两类：
+
+- **寄存器和 shared memory 在驻留时分好，运行中不抢。** block 驻留到 SM 时，一次分给它的各个 warp，到 block 的所有 warp 结束才释放；分不下就不让这个 block 驻留。所以它们决定的是能驻留多少个 warp，即[下一节](#4-驻留2048-个线程64-个-warp32-个-block)的 occupancy。
+- **执行单元不分给哪个 warp，按周期轮流用。** 调度器每周期在自己那组 warp 里挑一个下一条指令能发出的：操作数都已就绪，要用的执行单元这一拍空着。选中的发一条指令，其余的这一拍等着。没有加锁，也没有抢占，「并发控制」就是调度器每周期做的这一次选择。
+
+下图是调度器 0 连续 6 个周期的情况（指令和时序是示意）：
+
+![存储驻留时按 warp 分好，执行单元由调度器每周期挑一个 warp 使用](/img/in-post/gpu-architecture-and-roofline-issue-cycles.svg)
+
+**说明**：
+
+- 没被选中的 warp，Nsight Compute 的 Warp State Statistics 按原因计数：等 load 的数据是 long scoreboard，等上一条算术指令的结果是 wait，等执行单元空出来是 math pipe throttle，能发但这一拍没轮到是 not selected。各项的含义和怎么读，见[《剖析、测试与贡献——把 kernel 做成产品》的「Warp State Statistics」一节](/kernel-profiling-testing-and-contribution.html#4-warp-state-statisticswarp-在等什么)。
+- 换 warp 不用保存现场。执行单元是流水线，每拍收进的指令自己带着 warp 号和目标寄存器，算完写回那个 warp 的寄存器，所以流水线里可以同时有几个 warp 的指令。周期 1 warp 0 发出 load 之后，这条 load 交给了 load/store 单元，warp 0 自己不占任何执行单元，只是 load 的目标寄存器被记分板（scoreboard）标成未就绪；几百个周期后数据写进 warp 0 的寄存器、标记清掉，warp 0 又可以被选中，就像周期 5 的 warp 16。
+- 所以并发度受两层限制：能驻留多少个 warp 由寄存器和 shared memory 决定；驻留的 warp 再多，每个调度器每周期也只发一条指令，每种执行单元每拍只收一条（FP32、INT32 一条要占两拍），这是发射和吞吐的上限。
+
 ### 4. 驻留：2048 个线程、64 个 warp、32 个 block
 
-一个 SM 同时驻留多少个 warp，由几个上限中最紧的那个决定：
+一个 SM 同时驻留多少个 warp，由几个上限中最紧的那个决定。这些上限是芯片规格：A100 的计算能力是 8.0，下面列表里的数字出自 [CUDA C++ Programming Guide 12.9 的「Features and Technical Specifications」表](https://docs.nvidia.com/cuda/archive/12.9.0/cuda-c-programming-guide/index.html#features-and-technical-specifications)中计算能力 8.0 那一列；寄存器按 warp、每 256 个一份分配，这个粒度是 Nsight Compute 计算 occupancy 用的数：
 
 ```mermaid
 %% 驻留上限：一个 SM 最多 2048 线程 = 64 warp、32 block，受寄存器与 shared memory 共同限制
@@ -466,6 +465,16 @@ flowchart LR
 - 寄存器：65536 个 32-bit 寄存器，一个线程用 $$R$$ 个、block 有 $$T$$ 个线程，则最多 $$\lfloor 65536 / (R \cdot T) \rfloor$$ 个 block（实际分配以 warp 为粒度、按 256 个寄存器向上取整）；
 - shared memory：A100 每 SM 最大 164 KB，一个 block 用 $$S$$ 字节则最多 $$\lfloor 164\ \text{KB} / S \rfloor$$ 个 block。
 
+程序里可以用 `cudaGetDeviceProperties` 读出这几项，按手册，A100 上依次是 2048、32、65536 和 167936 字节（164 KB）：
+
+```cpp
+cudaDeviceProp p;
+cudaGetDeviceProperties(&p, 0);
+printf("threads/SM %d, blocks/SM %d, regs/SM %d, smem/SM %zu\n",
+       p.maxThreadsPerMultiProcessor, p.maxBlocksPerMultiProcessor,
+       p.regsPerMultiprocessor, p.sharedMemPerMultiprocessor);
+```
+
 实际驻留 warp 数与 64 的比值叫 **occupancy**。举一个数：一个 block 256 线程、每线程 64 个寄存器，寄存器一项允许 $$65536 / (64 \times 256) = 4$$ 个 block = 32 个 warp，occupancy 50%。[《CUDA 编程模型与第一个 kernel》的「两个必备的编译选项」一节](/cuda-programming-model-and-first-kernel.html#4-两个必备的编译选项)会用 `nvcc -Xptxas -v` 看到每个 kernel 的寄存器数，这个算式就派上用场。
 
 ### 5. Tensor Core 在哪里，和 CUDA Core 是什么关系
@@ -474,14 +483,34 @@ Tensor Core 不是独立于 SM 的另一块芯片，它就是 SM 每个 partitio
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
-%% Tensor Core 与 CUDA Core 在 partition 里并列，前者做小矩阵乘、后者做标量 FMA
+%% Tensor Core 与 CUDA Core 在 partition 里并列，前者做小矩阵乘、后者做标量运算（以 FFMA 为例）
 flowchart TB
     SCH["同一个 partition 的同一个 warp 调度器"]
     SCH -->|"发一条 FFMA"| CC["<b>16 个 FP32 CUDA Core</b><br/>32 个线程各做一次标量 FMA = 64 FLOP"]
     SCH -->|"发一条 mma.sync m16n8k16"| TC["<b>1 个 Tensor Core</b><br/>整个 warp 合作完成 16×8×16 矩阵乘加 = 4096 FLOP"]
 ```
 
-CUDA Core 的一条指令是"32 个线程各做一次标量 FMA"，Tensor Core 的一条指令是"整个 warp 合作完成一个小矩阵乘加"。Ampere 上 BF16 的主力形状是 `m16n8k16`：一条 `mma.sync` 指令做 $$16 \times 8 \times 16 = 2048$$ 次乘加，即 4096 FLOP。
+CUDA Core 的一条指令是"32 个线程各做一次标量运算"（FADD、FMUL、FFMA 等，下面以 FFMA 为例），Tensor Core 的一条指令是"整个 warp 合作完成一个小矩阵乘加"。Tensor Core 指令的形状写成 `mMnNkK`：算 $$D = A \times B + C$$，结果 D 是 M 行、N 列，K 是 A 的列数、也是 B 的行数，即相乘时累加掉的那一维。Ampere 上 BF16 最常用的形状是 `m16n8k16`：A 是 16×16，B 是 16×8，C、D 是 16×8；D 的 128 个元素每个是 16 次乘加，一条 `mma.sync` 指令合计 $$16 \times 8 \times 16 = 2048$$ 次乘加，即 4096 FLOP。`m16n8k16` 是形状，不是一块存储：四个矩阵都放在发出这条指令的 warp 的 32 个线程的寄存器里，每个线程拿一份：
+
+![mma.sync m16n8k16 的形状，与四个矩阵在 warp 32 个线程寄存器里的分摊](/img/in-post/gpu-architecture-and-roofline-mma-shape.svg)
+
+BF16 不是 Tensor Core 唯一的输入类型，`m16n8k16` 也不是唯一的形状。运算都是 $$D = A \times B + C$$，每种类型只有几种固定形状可选；A100（sm_80）能用的是：
+
+| 输入类型（A、B） | 累加类型（C、D） | 形状 |
+|---|---|---|
+| FP16 | FP16 或 FP32 | `m16n8k8`、`m16n8k16`（另有 Volta 的 `m8n8k4`，在 A100 上慢） |
+| BF16 | FP32 | `m16n8k8`、`m16n8k16` |
+| TF32（加速 FP32 矩阵乘） | FP32 | `m16n8k4`、`m16n8k8` |
+| FP64 | FP64 | `m8n8k4` |
+| INT8 | INT32 | `m8n8k16`、`m16n8k16`、`m16n8k32` |
+| INT4 | INT32 | `m8n8k32`、`m16n8k32`、`m16n8k64` |
+
+Table: A100 上 mma 指令支持的类型与形状（来源：[PTX ISA 8.8「Matrix Shape」](https://docs.nvidia.com/cuda/archive/12.9.0/parallel-thread-execution/index.html#warp-level-matrix-shape)与 mma 的 Target ISA Notes）
+
+**说明**：
+
+- 任意大小的矩阵乘由 cuBLAS、CUTLASS 切成很多块，每块发一条这样的指令；CUDA C++ 的 `wmma` 接口提供 16×16×16 等形状，编译后也是几条上面的指令。
+- FP8 要 sm_89（Ada、Hopper）起才有；Hopper 另有 `wgmma`，由 4 个 warp 合作、形状 `m64nNk16`（N 最大 256），B 直接从 shared memory 读。
 
 一个 A100 SM 的 4 个第三代 Tensor Core 合起来每周期可以完成 **1024 次 dense BF16/FP16 FMA**。用和 FP32 一样的方法算峰值：
 
@@ -504,33 +533,7 @@ Tensor Core 有两个约束决定了后面几篇的很多设计：
 
 GPU 上一个字节从 HBM 到 ALU 要经过的每一级，和第三章的硬件层级是一一对应的：一个 lane（thread）私有的是寄存器，一个 block 共享的是 shared memory，整卡共享的是 L2 和 HBM：
 
-```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
-%% 内存层次：寄存器（lane 私有）→ shared / L1（block 共享）→ L2 → HBM（整卡共享）
-flowchart TB
-    classDef sc fill:#dbeafe,stroke:#1d4ed8
-    classDef m0 fill:#dcfce7,stroke:#15803d
-    classDef m1 fill:#fef9c3,stroke:#a16207
-    classDef m2 fill:#ffedd5,stroke:#c2410c
-    classDef m3 fill:#fee2e2,stroke:#b91c1c
-    subgraph scope["谁能看到它"]
-        direction TB
-        t["一个 thread"]:::sc ~~~ b["一个 block 内的所有 thread"]:::sc ~~~ s["一个 SM 上的所有 block"]:::sc ~~~ g["整卡所有 SM 上的所有 block"]:::sc
-    end
-    subgraph mem["存储层级（A100）：越往下越大、越慢"]
-        direction TB
-        REG["<b>寄存器</b><br/>• 256 KB / SM<br/>• ~0 周期"]:::m0
-        SHM["<b>shared memory</b><br/>• ≤164 KB / SM<br/>• ~20–30 周期<br/>• 每 SM 每周期 128 B，整卡 ≈19 TB/s"]:::m1
-        L1["<b>L1 cache</b><br/>与 shared 共用 192 KB SRAM，透明"]:::m1
-        L2["<b>L2</b><br/>• 40 MB<br/>• ~200 周期<br/>• 数 TB/s"]:::m2
-        HBM["<b>HBM2e</b><br/>• 80 GB<br/>• ~400–800 周期<br/>• 2.0 TB/s"]:::m3
-        REG --- SHM --- L1 --> L2 --> HBM
-    end
-    REG <-.->|"私有，编译器分配"| t
-    SHM <-.->|"共享，程序员显式管理"| b
-    L1 <-.->|"透明"| s
-    L2 <-.->|"共享，透明"| g
-```
+![内存层次：寄存器（lane 私有）→ shared / L1（block 共享）→ L2 → HBM（整卡共享）](/img/in-post/gpu-architecture-and-roofline-memory-scope.svg)
 
 上图按「谁能看到」排；这些存储在芯片上各在哪里、用什么介质做的，是另一张图：
 
@@ -580,6 +583,108 @@ H100 对应的数字：shared/L1 每 SM 256 KB（shared 最大 228 KB），L2 50
 - attention 分块：FlashAttention 的 HBM 流量与片上能放下的 K、V 块大小成反比——shared memory 越大、每次装进来的 K/V 越多，对 K/V 的重复读取次数就越少。H100 的 228 KB 相比 A100 的 164 KB，允许更大的 tile，这是同一个 kernel 在 Hopper 上换一组 tile 参数就能更快的原因之一。
 
 所以读一个 kernel 的源码时，看到 `BLOCK_M = 128`、`BLOCK_N = 64`、`NUM_STAGES = 3` 之类的常数，应该能把它们换算回 shared memory 字节数和寄存器数，再对照这张表判断为什么是这些值。
+
+### 4. 串起来：一个 SAXPY kernel 在 A100 上怎么执行
+
+把前面讲过的部件放进一个最小的 kernel 里走一遍：SAXPY，`y[i] = a * x[i] + y[i]`。
+
+```cpp
+__global__ void saxpy(int n, float a, const float* __restrict__ x, float* __restrict__ y) {
+  int i = blockIdx.x * blockDim.x + threadIdx.x;
+  if (i < n) y[i] = a * x[i] + y[i];
+}
+// n = 1,000,000，每个 block 256 个线程，共 3907 个 block
+saxpy<<<(n + 255) / 256, 256>>>(n, 2.0f, x, y);
+```
+
+**第一条指令执行之前**，硬件先做完这几件事：
+
+1. GigaThread 引擎把 3907 个 block 分派到 108 个 SM。`ptxas -v` 报告这个 kernel 每线程用 10 个寄存器，一个 warp 320 个、按 256 取整为 512 个，寄存器一项允许 128 个 warp，不构成限制；256 线程的 block 受 2048 线程的上限约束，每个 SM 驻留 8 个 block = 64 个 warp，occupancy 100%（算法见[「驻留」一节](#4-驻留2048-个线程64-个-warp32-个-block)）。
+2. block 落到 SM 后，SM 按线性编号把 256 个线程切成 8 个 warp。以 block 3 为例，threadIdx.x 32–63 是 warp 1，threadIdx.x = 37 是 warp 1 的 lane 5，它处理的元素是 $$i = 3 \times 256 + 37 = 805$$。
+3. 每个 warp 放到一个 partition 上，在那个 partition 的寄存器文件里分到 32 列 × 10 行寄存器。
+4. 参数 n、a、x、y 在 launch 时写进**常量 bank 0**：一块只读、整个 kernel 共用的常量内存，SM 里有专门的常量缓存，指令可以直接把它当操作数读，写作 `c[0x0][偏移]`。
+
+nvcc 12.9 以 `-O3 -arch=sm_80` 编译出的 SASS 共 15 条（[Compiler Explorer](https://godbolt.org/z/arG9onarv)；去掉了末尾对齐用的 `BRA` / `NOP`）：
+
+```text
+MOV R1, c[0x0][0x28]
+S2R R4, SR_CTAID.X
+S2R R3, SR_TID.X
+IMAD R4, R4, c[0x0][0x0], R3
+ISETP.GE.AND P0, PT, R4, c[0x0][0x160], PT
+@P0 EXIT
+HFMA2.MMA R5, -RZ, RZ, 0, 2.384185791015625e-07
+ULDC.64 UR4, c[0x0][0x118]
+IMAD.WIDE R2, R4, R5, c[0x0][0x168]
+IMAD.WIDE R4, R4, R5, c[0x0][0x170]
+LDG.E.CONSTANT R2, [R2.64]
+LDG.E R7, [R4.64]
+FFMA R7, R2, c[0x0][0x164], R7
+STG.E [R4.64], R7
+EXIT
+```
+
+每条指令由哪个部件执行、读写哪些寄存器、碰到哪一级存储（执行部件用 [Nsight Compute Profiling Guide 2025.2](https://docs.nvidia.com/nsight-compute/2025.2/ProfilingGuide/index.html) 里流水线的名字）：
+
+| # | 指令 | 做什么 | 执行部件 | 寄存器与存储 |
+|---|---|---|---|---|
+| 1 | `MOV R1, c[0x0][0x28]` | 设置栈指针；这个 kernel 用不到栈，编译器照例生成 | — | 常量 bank → R1 |
+| 2 | `S2R R4, SR_CTAID.X` | 读 blockIdx.x | lsu（读特殊寄存器） | → R4 |
+| 3 | `S2R R3, SR_TID.X` | 读 threadIdx.x | lsu | → R3 |
+| 4 | `IMAD R4, R4, c[0x0][0x0], R3` | i = blockIdx.x × blockDim.x + threadIdx.x | fma（整数乘加也走这条流水线） | R4、R3、常量 bank → R4 |
+| 5 | `ISETP.GE.AND P0, …` | P0 = (i ≥ n)，n 在 `c[0x0][0x160]` | alu | R4、常量 bank → 谓词寄存器 P0 |
+| 6 | `@P0 EXIT` | P0 为真的线程退出 | 分支 | P0 |
+| 7 | `HFMA2.MMA R5, …` | R5 = 4，即 sizeof(float)；编译器借一条 FP16 指令拼出整数 4 的位模式 | — | → R5 |
+| 8 | `ULDC.64 UR4, c[0x0][0x118]` | 读全局内存描述符，后面的 LDG / STG（`.E`）要用 | uniform（整个 warp 只算一份） | 常量 bank → UR4、UR5 |
+| 9 | `IMAD.WIDE R2, R4, R5, c[0x0][0x168]` | R2:R3 = x + i × 4，即 &x[i]；64 位地址占两个寄存器 | fma | → R2、R3 |
+| 10 | `IMAD.WIDE R4, R4, R5, c[0x0][0x170]` | R4:R5 = &y[i] | fma | → R4、R5 |
+| 11 | `LDG.E.CONSTANT R2, [R2.64]` | 读 x[i]；`const __restrict__` 让编译器走只读路径 | lsu → L1TEX → L2 → HBM | → R2 |
+| 12 | `LDG.E R7, [R4.64]` | 读 y[i] | lsu → L1TEX → L2 → HBM | → R7 |
+| 13 | `FFMA R7, R2, c[0x0][0x164], R7` | R7 = x[i] × a + y[i]，a 在 `c[0x0][0x164]` | fma（FP32 单元，两拍） | R2、R7、常量 bank → R7 |
+| 14 | `STG.E [R4.64], R7` | 把结果写回 y[i] | lsu → L1TEX → L2 | R7 → 存储 |
+| 15 | `EXIT` | 线程结束 | 分支 | — |
+
+Table: SAXPY 的 15 条 SASS：执行部件、寄存器与存储
+
+一个线程（block 3 的 warp 1、lane 5）的寄存器依次存过什么、参数放在哪、两条 LDG 和一条 STG 走过哪些存储：
+
+![SAXPY 的一个 lane：寄存器里依次存过什么、参数在常量 bank 里、LDG / STG 走过哪些存储](/img/in-post/gpu-architecture-and-roofline-saxpy-registers.svg)
+
+第 11–14 条之间发生的事，按时间顺序：
+
+```mermaid
+%% SAXPY 的 warp 1 两条 LDG 的往返：调度器不等，转去发其他 warp；数据写回寄存器、清掉记分板标记后才发 FFMA
+sequenceDiagram
+    participant SCH as warp 调度器
+    participant RF as 寄存器文件与记分板
+    participant LSU as LSU
+    participant L1 as L1TEX
+    participant L2 as L2
+    participant HBM as HBM
+    participant FP as FP32 单元
+    SCH->>LSU: warp 1 的 LDG（读 x#91;i#93;）
+    SCH->>RF: R2 标为未就绪
+    SCH->>LSU: warp 1 的 LDG（读 y#91;i#93;）
+    SCH->>RF: R7 标为未就绪
+    Note over SCH: warp 1 的 FFMA 要读 R2、R7，发不出；转去发其他 warp 的指令
+    LSU->>L1: 32 个连续地址合并成 4 个 32 字节 sector
+    L1->>L2: 第一次读，L1 未命中
+    L2->>HBM: L2 也未命中，读 DRAM
+    HBM-->>L2: 数据（约 400–800 周期后）
+    L2-->>L1: 数据
+    L1-->>RF: 写进 R2、R7，清掉未就绪标记
+    SCH->>FP: warp 1 的 FFMA
+    FP-->>RF: 结果写进 R7
+    SCH->>LSU: warp 1 的 STG
+    LSU->>L1: 写 y#91;i#93;
+    L1->>L2: 写进 L2，之后由 L2 写回 HBM
+```
+
+**说明**：
+
+- 15 条里真正处理数据的只有两条 LDG、一条 FFMA 和一条 STG，其余都在算下标、地址和边界。每个元素 2 FLOP，读 8 字节、写 4 字节，算术强度 $$I = 2 / 12 \approx 0.17$$ FLOP/B，远低于 A100 的 ridge point 156，所以 SAXPY 是 memory-bound，耗时由 HBM 带宽决定（[第六章](#1-算术强度)）。
+- 用到的存储：每个线程私有的寄存器、整个 kernel 共用的常量 bank、经过 L1TEX 和 L2 的 HBM。shared memory 没有用到，因为线程之间不交换数据。
+- 一个 warp 等 LDG 的几百个周期里，同一个调度器的其他驻留 warp 接着发指令（[逐周期图](#3-每个-sm-为什么是-4-个-warp-调度器)）。SAXPY 每个 warp 只有一次长等待，前后的独立指令很少，能不能把 HBM 延迟藏住主要看驻留的 warp 够不够多；这里 occupancy 100%，每个调度器有 16 个 warp 可以轮换。
 
 ## 六、Roofline 模型
 
@@ -878,7 +983,7 @@ Table: CUDA 工具链：各工具看什么
 把第六章的 Roofline、两个利用率、实际流量与理论流量之比，和上面的三类情况串起来，就是本系列的方法论：
 
 ```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 200, "nodeSpacing": 10, "padding": 10}}}%%
+%%{init: {"flowchart": {"wrappingWidth": 260, "nodeSpacing": 10, "padding": 10}}}%%
 %% 诊断决策图：从 Roofline 位置到该查哪个指标
 flowchart TD
     classDef mb fill:#dbeafe,stroke:#1d4ed8
@@ -906,6 +1011,7 @@ flowchart TD
 - 硬件组织工作的两种批量：**warp**（32 个 lane 执行同一条指令，SIMT；每个 lane 在寄存器文件里有自己的一列槽位；分歧串行、访存按 warp 合并）和 **block**（分派到一个 SM 的单位，不迁移；block 内可共用 SM 的 shared memory，block 之间独立无序）；调度分两级：全局调度器把 block 分派到 SM，SM 内的 warp 调度器逐周期发射 warp 的指令；硬件四层（整卡 → SM → warp → lane）对应编程模型的 grid → block →（warp）→ thread；
 - SM 是基本单元，A100 有 108 个、H100 有 132 个；每 SM 分成 4 个 partition，各有一个 warp 调度器、64 KB 寄存器文件、16 个 FP32 单元和 1 个 Tensor Core，合计 64 个 FP32 CUDA Core（H100 是 128 个）、4 个 Tensor Core、256 KiB 寄存器、最多 64 个驻留 warp；CUDA Core 是一个 FP32 执行单元、不是独立的核心，一条 FFMA 在 16 个单元上分两拍；warp 驻留后固定在一个 partition 上，4 个调度器各管一组；分歧的分支串行执行；
 - 内存层次与作用域一一对应：寄存器（thread 私有，~0 周期）→ shared/L1（block 共享，~20–30 周期，每 SM 每周期 128 B）→ L2（整卡共享，~200 周期，数 TB/s）→ HBM（~400–800 周期，2.0 / 3.35 TB/s）；前三级是 GPU die 上的 SRAM，HBM 是 die 之外、同一封装内的 DRAM 堆栈；shared 的总带宽比 HBM 高一个数量级，是数据复用的场所；
+- 一个 SAXPY kernel 的 15 条 SASS 用到了上面所有部件：S2R、IMAD、ISETP 算下标和边界，参数从常量 bank 读，LDG 经 L1TEX、L2 从 HBM 取数，FFMA 在 FP32 单元上算，STG 写回；等 LDG 时调度器转去发其他 warp；
 - Tensor Core 是 SM 内与 CUDA Core 并列的执行单元，一条指令做一个小矩阵乘加，A100 每 SM 每周期 1024 次 dense BF16 FMA，是 CUDA Core 的 16 倍；
 - Roofline：$$I = F / B$$，$$T = \max(F / P_{peak}, B / BW)$$，ridge $$= P_{peak} / BW$$；A100 BF16 156、FP32 约 10，H100 BF16 295；每代硬件 ridge 都右移，更多算子变成 memory-bound；
 - elementwise（$$I = 1/6$$）、RMSNorm（$$I \approx 1$$）、decode attention（$$I \approx 4$$）在 ridge 左侧，时间由字节数决定，目标是 85–90% 的带宽利用率；GEMM 4096³（$$I \approx 1365$$）在右侧，时间由 FLOPs 决定，但只有 tile 足够大、L2 复用足够时才真正 compute-bound；

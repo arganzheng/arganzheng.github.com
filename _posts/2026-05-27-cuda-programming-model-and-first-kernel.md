@@ -99,7 +99,7 @@ Table: 本文的章节安排
 
 一个 CUDA 程序同时运行在两个处理器上。**host** 是 CPU 和它的内存；**device** 是 GPU 和它的显存（[HBM](# "tip: High Bandwidth Memory，高带宽内存；A100 SXM 80GB 用的是 HBM2e")）。两边有各自独立的地址空间：host 上的指针不能在 GPU 上解引用，反之亦然。数据要从一边到另一边，必须显式拷贝（或者使用统一内存/pinned 内存这类机制，本系列不展开）。
 
-控制流始终在 host 上。CPU 负责分配显存、拷贝数据、发起 GPU 上的计算、等待结果。GPU 上运行的每一段代码都是被 CPU"发射"（launch）出去的一个函数，这个函数叫 **kernel**：
+控制流始终在 host 上。CPU 负责分配显存、拷贝数据、发起 GPU 上的计算、等待结果。GPU 上的计算从 **kernel** 开始：kernel 是用 `__global__` 标记、由 CPU"发射"（launch）出去的函数（kernel 也能由 GPU 上的另一个 kernel 发射，即动态并行，本系列不用）；kernel 里调用的 `__device__` 函数也在 GPU 上运行，但不能单独发射：
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 180}}}%%
@@ -169,27 +169,9 @@ vector_add_f32<<<grid, block>>>(d_a, d_b, d_c, n);
 
 ### 1. 三层结构与内建变量
 
-一次 kernel launch 启动一个 **grid**；grid 由若干 **block** 组成；block 由若干 **thread** 组成。这三个名字对应上一篇讲的硬件层级：grid 撒满整卡，一个 block 整块落到一个 SM 上、不迁移，block 内的线程被硬件按 32 个连续编号切成 warp，每个线程是 warp 里的一个 lane：
+一次 kernel launch 启动一个 **grid**；grid 由若干 **block** 组成；block 由若干 **thread** 组成。这三个名字对应上一篇讲的硬件层级：grid 撒满整卡，一个 block 整块落到一个 SM 上、不迁移，block 内的线程由 SM 按线性编号每 32 个连续线程切成一个 warp，每个线程是 warp 里的一个 lane：
 
-```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
-%% 图：三层结构与硬件位置：Grid → Block → Thread 对应整卡 → SM → lane，warp 没有内建变量
-flowchart TB
-    classDef sw fill:#dbeafe,stroke:#1d4ed8
-    classDef hw fill:#fef3c7,stroke:#b45309
-    subgraph HW["硬件位置（上一篇）"]
-        direction TB
-        G["<b>整块 GPU</b><br/>108 个 SM"]:::hw --> S["<b>SM</b><br/>• 4 个调度器<br/>• 192 KB shared"]:::hw --> W["<b>Warp</b><br/>32 线程，调度与发射的单位"]:::hw --> C["一个执行 lane"]:::hw
-    end
-    subgraph SW["编程模型（本篇）"]
-        direction TB
-        g["<b>Grid</b><br/>• gridDim 个 block<br/>• launch 时给出"]:::sw --> b["<b>Block</b><br/>• blockDim 个线程<br/>• launch 时给出"]:::sw --> w["<b>（warp）</b><br/>• 无内建变量<br/>• threadIdx.x / 32 自己算"]:::sw --> t["<b>Thread</b><br/>threadIdx / blockIdx 唯一标识"]:::sw
-    end
-    G <-.->|"block 间无序、独立<br/>无同步、无共享内存"| g
-    S <-.->|"整块落到一个 SM<br/>共享 shared memory<br/>__syncthreads 对齐"| b
-    W <-.->|"每 32 个连续线程<br/>切成一个 warp"| w
-    C <-.->|"同一条指令<br/>各算各的数据"| t
-```
+![三层结构与硬件位置：Grid → Block → Thread 对应整卡 → SM → lane，warp 没有内建变量](/img/in-post/cuda-programming-model-and-first-kernel-hw-sw-layers.svg)
 
 | 概念 | 谁决定 | 典型大小 | 能做什么 / 不能做什么 |
 |---|---|---|---|
