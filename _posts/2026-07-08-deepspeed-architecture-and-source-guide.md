@@ -21,7 +21,38 @@ date: 2026-07-08
 
 DeepSpeed 是微软开源的训练框架，底座是 ZeRO：它沿着优化器这条轴切状态——优化器状态、梯度、参数分三级切到 $$N_d$$ 份。与 Megatron 不同，模型不需要用它的层写：任意一个 `nn.Module` 包进 `DeepSpeedEngine` 就能用 ZeRO-3。
 
-这条主线贯穿全篇：参数在构造时就被切碎，engine 把用户模型连同进程组一起包起来，训练循环的三个调用分别触发取回、归约与更新。
+本文按「先知道为什么长这样，再读代码」组织：第二章讲 ZeRO 从切优化器状态一路切到参数、再 offload 到 CPU 与 NVMe 的过程，第三章把六层抽象的职责、寿命与可见范围摆清楚；第四章给出 8 卡 ZeRO-3 那份可跑的 JSON 配置，第五章说清这份配置里 ZeRO 切的 $$N_d$$ 是哪一组，第六章顺着一个 step 读源码，三级 ZeRO 的差别就落在被切开的对象上。
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：本篇主线：从 ZeRO 的来龙去脉与六层抽象，到一份 ZeRO-3 配置、进程组与源码导读
+flowchart TB
+    C2["<b>来龙去脉（第二章）</b><br/>• ZeRO 三级分片<br/>• ZeRO-Offload 与 ZeRO-Infinity<br/>• ZeRO++、Ulysses、MoE"]
+    C3["<b>核心抽象（第三章）</b><br/>• 六层的依赖关系<br/>• 各对象活在哪一侧、活多久、谁能看见<br/>• 三级 ZeRO 的差别就是被切开的行数"]
+    C4["<b>最小任务：runs/deepspeed（第四章）</b><br/>• ZeRO-3、DP=8 的 ds_config.json<br/>• 每个配置项对应哪个对象"]
+    C5["<b>进程组（第五章）</b><br/>• 传 mpu 则委托，不传则克隆 world group<br/>• MoE、hpZ、autoTP 各自建组<br/>• DP 组就是 ZeRO 切状态的那一维"]
+    C6["<b>源码导读：按优化器状态切（第六章）</b><br/>• DeepSpeedEngine 包裹用户模型<br/>• Stage 1 / 2 的扁平分区<br/>• Stage 3 的 ds_tensor 与 hook<br/>• 一个 bf16 参数的一生、训练循环"]
+    classDef why fill:#e3f2fd,stroke:#1565c0
+    classDef cfg fill:#fff3e0,stroke:#b45309
+    classDef src fill:#e8f5e9,stroke:#2e7d32
+    class C2,C3 why
+    class C4,C5 cfg
+    class C6 src
+    C2 -->|"这些做法各自落到哪一层上"| C3
+    C3 -->|"用一份配置把这些层开起来"| C4
+    C4 -->|"配置里的 DP=8 是哪一组"| C5
+    C5 -->|"进程组定了，顺着一个 step 读源码"| C6
+```
+
+**说明**：
+
+- **来龙去脉**：ZeRO 先切优化器状态，再切梯度和参数，之后把状态搬去 CPU 与 NVMe；通信量本身成为要省的对象，长序列与 MoE 各有专门切法（[第二章](#二来龙去脉)）。
+- **核心抽象**：进程组、`zero.Init` 与 `ds_tensor`、hook 与参数协调器、ZeRO 优化器包装类、`DeepSpeedEngine`、用户训练循环六层，以及每个对象的创建者、寿命与可见范围（[第三章](#三核心抽象)）。
+- **最小任务**：8 卡 ZeRO-3 的 `ds_config.json`，bf16、梯度累积、bucket 与预取大小都在这里（[第四章](#四最小任务runsdeepspeed)）。
+- **进程组**：传了 `mpu` 就把模型并行的分组委托出去，没传时 DP 组是整个 world 的克隆；MoE、ZeRO++ 的 hpZ、autoTP 各建各的组（[第五章](#五进程组groupspy-的委托与自建)）。
+- **源码导读**：`DeepSpeedEngine` 包住用户的 `nn.Module`，按 stage 挑包装类；Stage 1 / 2 切的是扁平分区，Stage 3 连参数本体也切、靠 module 边界上的 hook 取回；最后跟一个 bf16 参数走完一个 step（[第六章](#六源码导读按优化器状态切)）。
+
+第六章这条主线贯穿全篇：参数在构造时就被切碎，engine 把用户模型连同进程组一起包起来，训练循环的三个调用分别触发取回、归约与更新。
 
 ```mermaid
 %% 图：从 deepspeed.initialize 到 engine.step 的一条主线

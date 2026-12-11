@@ -22,22 +22,24 @@ updated: 2026-12-11
 
 ### 1. 本篇的主线：一步的时间分成几段，四章各削一段
 
-本篇四章不是四种互不相干的优化，而是对同一笔时间账的四次下刀：前三章让「一步」更短，第四章让「步数」更少。
+本篇按**一步 decode 的时间账**来组织。第二章先看 forward 的输入怎样从调度结果翻译出来，这层翻译决定了后面几刀能落在哪里；第三到第六章不是四种互不相干的优化，而是对同一笔时间账的四次下刀：前三章让「一步」更短，第六章让「步数」更少。
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 460}}}%%
-%% 图：本篇主线：一步的时间分成几段，前三章削时间、第四章削步数
+%% 图：本篇主线：先看一步的输入怎样准备，再把一步的时间分成几段，三章削时间、一章削步数
 flowchart TB
-    T["<b>一次 decode 步的时间由几段组成</b><br/>• CPU 发射 kernel、准备输入<br/>• 从 HBM 搬权重与 KV<br/>• 真正的乘加<br/>• 多卡时还有一次通信"] --> L1["<b>削发射：CUDA Graph（第三章）</b><br/>• 一步几百个小 kernel 录成一张图，一次提交<br/>• 代价：形状要补齐到录过的档位<br/>• 超出最大档位的步只能走 eager"]
-    L1 --> L2["<b>削搬运：中间结果不写回 HBM（第四章）</b><br/>• FlashAttention 让分数矩阵只活在 SRAM 里<br/>• 算子融合减少中间张量往返<br/>• 开编译时 Inductor 融原语，vLLM 的 pass 补融通信与手写算子<br/>• 线性注意力换成一条状态链，没有 N×N"]
-    L2 --> L3["<b>削每个数的字节：低精度（第五章）</b><br/>• 权重 FP8 / INT8 / INT4，KV 也能量化<br/>• 代价：精度要自己验证<br/>• scale 从哪来决定风险有多大"]
-    L3 --> MID["<b>前三刀砍完，一步更短了</b><br/>• 但一步仍然只产出一个 token<br/>• 300 个输出 token 还是要 300 步"]
-    MID --> L4["<b>削步数：投机解码（第六章）</b><br/>• 一次 forward 验证 1+K 个位置<br/>• 拒绝采样保证输出分布不变，所以它是性能问题<br/>• batch 大到算力不再闲置时收益消失"]
+    C2["<b>forward 之前的翻译（第二章）</b><br/>• SchedulerOutput 四步翻译成模型输入<br/>• input_ids、slot_mapping、attention metadata<br/>• 一步之内 CPU 与 GPU 在哪里等谁<br/>• forward 里的 kernel 从哪来"]
+    C2 -- "输入备好，一步的时间花在哪" --> T
+    T["<b>一次 decode 步的时间由几段组成</b><br/>• CPU 发射 kernel、准备输入<br/>• 从 HBM 搬权重与 KV<br/>• 真正的乘加<br/>• 多卡时还有一次通信"] -- "先削 CPU 发射" --> L1["<b>削发射：CUDA Graph（第三章）</b><br/>• 一步几百个小 kernel 录成一张图，一次提交<br/>• 代价：形状要补齐到录过的档位<br/>• 超出最大档位的步只能走 eager"]
+    L1 -- "GPU 不再等 CPU，接着等 HBM" --> L2["<b>削搬运：中间结果不写回 HBM（第四章）</b><br/>• FlashAttention 让分数矩阵只活在 SRAM 里<br/>• 算子融合减少中间张量往返<br/>• 开编译时 Inductor 融原语，vLLM 的 pass 补融通信与手写算子<br/>• 线性注意力换成一条状态链，没有 N×N"]
+    L2 -- "次数减完，再减每个数的字节" --> L3["<b>削每个数的字节：低精度（第五章）</b><br/>• 权重 FP8 / INT8 / INT4，KV 也能量化<br/>• 代价：精度要自己验证<br/>• scale 从哪来决定风险有多大"]
+    L3 -- "三刀都只缩短一步" --> MID["<b>前三刀砍完，一步更短了</b><br/>• 但一步仍然只产出一个 token<br/>• 300 个输出 token 还是要 300 步"]
+    MID -- "要省时间只能减少步数" --> L4["<b>削步数：投机解码（第六章）</b><br/>• 一次 forward 验证 1+K 个位置<br/>• 拒绝采样保证输出分布不变，所以它是性能问题<br/>• batch 大到算力不再闲置时收益消失"]
     classDef base fill:#f5f5f5,stroke:#616161;
     classDef cut fill:#e3f2fd,stroke:#1565c0;
     classDef mid fill:#fff8e1,stroke:#f9a825;
     classDef last fill:#e8f5e9,stroke:#2e7d32;
-    class T base;
+    class C2,T base;
     class L1,L2,L3 cut;
     class MID mid;
     class L4 last;
@@ -45,7 +47,8 @@ flowchart TB
 
 **说明**：
 
-- **一步的时间由几段组成**：这一步的时间分别卡在哪一段，决定了该动哪一刀——[《如何衡量 LLM Serving》](/how-to-measure-llm-serving.html)的指标是判断依据，本篇是对策。四段之前还有一段常被忽略的翻译：调度结果变成 GPU 张量（[第二章](#二forward-之前scheduleroutput-如何变成-gpu-张量)）。
+- **forward 之前的翻译**（[第二章](#二forward-之前scheduleroutput-如何变成-gpu-张量)）：调度器只说「哪个请求推进多少 token」，ModelRunner 每步把它翻译成 kernel 要的张量；CUDA Graph 的分桶与 padding、attention metadata、投机解码一次算 K+1 个位置，都在这层翻译里决定。
+- **一步的时间由几段组成**：这一步的时间分别卡在哪一段，决定了该动哪一刀——[《如何衡量 LLM Serving》](/how-to-measure-llm-serving.html)的指标是判断依据，本篇是对策。
 - **削发射**（[第三章](#三gpu-为什么在空转-kernel-launch-与-cuda-graph)）：decode 一步的 kernel 又多又小，CPU 发射时间可能和 GPU 执行时间同一量级；CUDA Graph 把这段压到一次提交，代价是执行形状必须落在录过的档位里。
 - **削搬运**（[第四章](#四数据为什么搬不动-压缩-hbm-流量)）：decode 是 memory-bound，所以这一章全部围绕「少读写 HBM 几次」，而不是「少算几次乘加」。融合有两条来路：手写的融合 kernel，和开编译时在图上做的融合；后者只能在 CUDA Graph 切出的段内进行，所以第三章的切图方式也决定了这一章能融多少。
 - **削每个数的字节**（[第五章](#五能不能少搬几个字节-低精度推理)）：和上一章同向——都在减少搬运的总字节，只是一个减次数、一个减单位大小，两者可以叠加。

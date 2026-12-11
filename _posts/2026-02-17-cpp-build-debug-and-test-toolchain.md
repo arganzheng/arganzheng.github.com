@@ -62,6 +62,63 @@ static PyObject* THPModule_crashIfCsrcASAN(PyObject* module, PyObject* arg) {
 
 ## 一、总览
 
+本篇按一个 C++ 改动要过的三关组织：先让它编出来（第二到五章：CMake 的目标模型、构建速度、编译选项、`compile_commands.json`），再确认它是对的（第六到九章：调试器、崩溃排查、sanitizer、gtest），最后让它合乎规范、换一套工具链也能编（第十、十一章：lint 规则、工具链版本矩阵）。第十二章回到 PyTorch 的源码看这些工具的配置，第十三章把 mini-c10 补成一个完整的工程，第十四章是按成本排好的检查清单。
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：本篇主线：编出来 → 确认对 → 合规范、换工具链也能编，再回到源码与 mini-c10
+flowchart TB
+    C2["<b>CMake 的目标模型（第二章）</b><br/>• 构建工具的生成器<br/>• 目标与属性<br/>• PUBLIC、PRIVATE、INTERFACE<br/>• find_package(Torch) 找到了什么"]
+    C3["<b>构建速度（第三章）</b><br/>• 全量构建为什么要一小时<br/>• Ninja<br/>• ccache 与 sccache<br/>• 增量构建控制在分钟级"]
+    C4["<b>编译选项（第四章）</b><br/>• 优化级别与调试信息<br/>• PyTorch 实际的编译选项<br/>• -march：目标 CPU 架构"]
+    C5["<b>compile_commands.json 与 clangd（第五章）</b><br/>• IDE 为什么读不懂 C++ 项目<br/>• clangd<br/>• 与 lint 的关系"]
+    C6["<b>gdb / lldb（第六章）</b><br/>• 从 Python 进程进入 C++<br/>• 在 kernel launch 前打断点<br/>• pytorch-gdb.py<br/>• -O2 下变量为什么消失"]
+    C7["<b>段错误、栈溢出、use-after-free（第七章）</b><br/>• 崩了：拿到栈<br/>• 栈溢出<br/>• 没崩但不对"]
+    C8["<b>Sanitizers（第八章）</b><br/>• 编译期插桩<br/>• 一次真实的 ASan 报告<br/>• PyTorch 怎么接进 CMake 与 CI<br/>• 什么时候跑哪个"]
+    C9["<b>gtest（第九章）</b><br/>• gtest 的形状<br/>• 三个测试目录<br/>• C++ 测试与 Python 测试的分工"]
+    C10["<b>clang-format、clang-tidy 与 lint（第十章）</b><br/>• .clang-format<br/>• .clang-tidy<br/>• .lintrunner.toml"]
+    C11["<b>工具链版本矩阵（第十一章）</b><br/>• 三个版本轴<br/>• PyTorch CI 的矩阵<br/>• 版本不匹配的典型症状"]
+    C12["<b>回到源码（第十二章）</b><br/>• intrusive_ptr_test.cpp<br/>• pytorch-gdb.py<br/>• 读 .clang-tidy 的检查名"]
+    C13["<b>mini-c10：补齐工程（第十三章）</b><br/>• CMakeLists.txt<br/>• 两个 gtest 文件<br/>• lldb 会话：从入口断到 kernel<br/>• .clang-format"]
+    C14["<b>工程实践建议与常见错误（第十四章）</b><br/>• 一个 C++ 改动的检查清单<br/>• 构建、调试<br/>• Sanitizer、测试"]
+    C2 -- "目标定好了，构建要快" --> C3
+    C3 -- "编出什么样的机器码" --> C4
+    C4 -- "构建目录的另一个产物" --> C5
+    C5 -- "编出来了，跑起来不对" --> C6
+    C6 -- "崩溃与内存错误" --> C7
+    C7 -- "没崩的内存错误怎么抓" --> C8
+    C8 -- "把正确性固定成测试" --> C9
+    C9 -- "对了，还要合乎规范" --> C10
+    C10 -- "换编译器、换平台也能编" --> C11
+    C11 -- "工具在 PyTorch 里的配置" --> C12
+    C12 -- "用自己的工程走一遍" --> C13
+    C13 -- "按成本排成检查清单" --> C14
+    classDef build fill:#eef4fb,stroke:#5b8dc9,color:#222
+    classDef check fill:#fde7c8,stroke:#c98a00,color:#222
+    classDef norm fill:#f3e5f5,stroke:#8e24aa,color:#222
+    classDef src fill:#e8f5e9,stroke:#2e7d32,color:#222
+    class C2,C3,C4,C5 build
+    class C6,C7,C8,C9 check
+    class C10,C11 norm
+    class C12,C13,C14 src
+```
+
+**说明**：
+
+- **CMake 的目标模型**：CMake 生成交给 Ninja 的构建文件；库和可执行文件是目标，属性按 `PUBLIC` / `PRIVATE` / `INTERFACE` 传给下游；`find_package(Torch)` 给扩展带来头文件、库和编译选项（[第二章](#二cmake-的目标模型)）。
+- **构建速度**：Ninja 让并行度和依赖跟踪不成为瓶颈，ccache / sccache 跨构建目录复用编译结果，增量构建能控制在分钟级（[第三章](#三构建速度ninjaccachesccache-与增量构建)）。
+- **编译选项**：优化级别、调试信息、目标架构在编译时写进机器码，编完不能改（[第四章](#四编译选项优化级别调试信息警告与目标架构)）。
+- **`compile_commands.json` 与 clangd**：每个翻译单元一条编译命令，clangd 和 clang-tidy 读它才知道每个文件的 `-I`、`-D`、`-std`（[第五章](#五compile_commandsjson-与-clangd)）。
+- **gdb / lldb**：从 Python 进程断到 C++ kernel，用 `pytorch-gdb.py` 看 `at::Tensor` 的内容；`-O2` 下变量可能不存在，所以调试用 Debug 构建（[第六章](#六gdb--lldb从-python-进程断到-c-kernel)）。
+- **段错误、栈溢出、use-after-free**：崩了就拿到栈，没崩但结果不对的内存错误走另一条排查路径（[第七章](#七段错误栈溢出use-after-free-的排查路径)）。
+- **Sanitizers**：编译期插桩，把越界、use-after-free、数据竞争变成第一次发生就报告；ASan 与 TSan 不能同时开（[第八章](#八sanitizers让未定义行为变成确定的报告)）。
+- **gtest**：C++ 层的契约编成测试二进制来测，能从 Python 观察到的行为用 pytest 测（[第九章](#九gtestc-测试的组织方式)）。
+- **clang-format、clang-tidy 与 lint**：格式、静态检查和 PyTorch 的 lintrunner 规则（[第十章](#十clang-formatclang-tidy-与-pytorch-的-lint-规则)）。
+- **工具链版本矩阵**：编译器、CUDA、C++ 标准三个版本轴，PyTorch CI 在矩阵的各个格子里各编各跑一遍（[第十一章](#十一工具链版本矩阵)）。
+- **回到源码**：读一个 C++ 测试文件、一个调试器扩展和 `.clang-tidy` 的检查名（[第十二章](#十二回到源码)）。
+- **mini-c10：补齐工程**：给 mini-c10 写完整的 `CMakeLists.txt`、两个 gtest 文件、一次 lldb 会话和 `.clang-format`（[第十三章](#十三mini-c10补齐工程)）。
+- **工程实践建议与常见错误**：一个 C++ 改动从写完到合入的检查清单，以及构建、调试、sanitizer、测试各自的注意点（[第十四章](#十四工程实践建议与常见错误)）。
+
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 320}}}%%
 %% 图：一个 C++ 改动从写完到合入经过的工具链
@@ -1036,7 +1093,7 @@ CPU kernel 的断点位置有三个层次，从 Python 到最底层：
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：CPU kernel 的断点层次：从 Python 入口经 Dispatcher、autograd、后端 wrapper 到 DispatchStub 的 kernel
 flowchart TD
-    A["Python: torch.add(x, y)"] --> B["torch/csrc/autograd/generated/python_torch_functions_*.cpp<br/>THPVariable_add（参数解析）"]
+    A["Python: torch.add(x, y)"] --> B["<b>THPVariable_add（参数解析）</b><br/>torch/csrc/autograd/generated/python_torch_functions_*.cpp"]
     B --> C["<b>at::add → Dispatcher::call</b><br/>aten/src/ATen/core/dispatch/Dispatcher.h"]
     C --> D["autograd 层：VariableType_*.cpp 里的 add_Tensor"]
     D --> E["后端注册函数：RegisterCPU.cpp 里的 wrapper"]

@@ -16,6 +16,46 @@ updated: 2026-11-18
 
 ## 一、总览
 
+本文先训练后推理、先算法后实现：先算标准 attention 在 HBM 上读写多少（第二章），看 FlashAttention 怎样用分块和 online softmax 去掉 $$N \times N$$ 的中间结果（第三章），以及 FA2、FA3 怎样把它排得更贴合 GPU（第四章）。推理时 $$Q$$ 的行数变了，瓶颈随之从 Tensor Core 移到 HBM 带宽（第五章）；decode 读的 KV cache 是分页存放的（第六章），一个 batch 里的序列还长短不一、要加掩码（第七章）。最后对照 Triton 与 CUDA 两种写法（第八章），看 vLLM 在各家后端之间怎样选（第九章）。
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：本篇主线：从 HBM 流量账到 FlashAttention，再到推理的 decode、分页 KV、变长与掩码，最后是实现与后端
+flowchart TB
+    C2["<b>先算账（第二章）</b><br/>• 记号与两个需要重述的结论<br/>• 标准实现物化 S、P 的 HBM 流量"]
+    C3["<b>FlashAttention（第三章）</b><br/>• 分块与每个 tile 做什么<br/>• HBM 流量 $$O(N^2 d^2 / M)$$<br/>• 不省 FLOPs，甚至略多"]
+    C4["<b>FlashAttention-2 与 -3（第四章）</b><br/>• FA2：并行化与 warp 分工<br/>• FA3：Hopper 上的 TMA 与 warp specialization<br/>• 反向传播的 recompute<br/>• 源码结构"]
+    C5["<b>推理的两种形态（第五章）</b><br/>• prefill：GEMM 主导<br/>• decode：每 token 读全部 KV<br/>• GQA 在 kernel 层的含义"]
+    C6["<b>PagedAttention（第六章）</b><br/>• block table 间接寻址<br/>• vLLM 的 paged_attention_v1<br/>• v2：partition 就是 split-KV"]
+    C7["<b>变长 batch、因果掩码与 sliding window（第七章）</b><br/>• cu_seqlens 的 packed 布局<br/>• 因果掩码在分块中的处理<br/>• sliding window"]
+    C8["<b>Triton 版与 CUDA 版的结构对照（第八章）</b><br/>• tutorial 06 的结构<br/>• 完整的 Triton FA 前向<br/>• triton_unified_attention<br/>• CUDA 核心循环骨架"]
+    C9["<b>后端生态与 vLLM 的选择（第九章）</b><br/>• FA2/3、FlashInfer、xFormers、cuDNN、Triton、SDPA<br/>• vLLM 按设备能力选后端"]
+    classDef algo fill:#e3f2fd,stroke:#1565c0
+    classDef infer fill:#fff3e0,stroke:#b45309
+    classDef impl fill:#e8f5e9,stroke:#2e7d32
+    class C2,C3,C4 algo
+    class C5,C6,C7 infer
+    class C8,C9 impl
+    C2 -->|"S、P 往返 HBM 是主要开销"| C3
+    C3 -->|"同一算法怎样排得更贴合 GPU"| C4
+    C4 -->|"推理时 Q 的行数变了"| C5
+    C5 -->|"decode 读的 KV 是分页存的"| C6
+    C6 -->|"序列长短不一，还要掩码"| C7
+    C7 -->|"把这些写成代码"| C8
+    C8 -->|"实际用哪一个实现"| C9
+```
+
+**说明**：
+
+- **先算账**：$$N = 4096$$ 时标准实现让 $$N \times N$$ 的 $$S$$、$$P$$ 往返 HBM，流量远大于 $$Q, K, V, O$$ 本身（[第二章](#二先算账标准-attention-读写多少-hbm)）。
+- **FlashAttention**：按块遍历 $$K, V$$，online softmax 边算边修正，$$S$$、$$P$$ 只在寄存器里存在；它省的是 HBM 流量，不是 FLOPs（[第三章](#三flashattention分块--online-softmax--不物化-s)）。
+- **FlashAttention-2 与 -3**：FA2 换了循环顺序和 warp 分工，FA3 在 Hopper 上用 TMA 和 producer / consumer warpgroup 重叠搬运与计算；反向靠保存的 `lse` 重算 $$P$$（[第四章](#四flashattention-2-与-flashattention-3)）。
+- **推理的两种形态**：prefill 的 $$Q$$ 很长，Tensor Core 是瓶颈；decode 的 $$Q$$ 只有一行，每 token 读全部 KV，瓶颈是带宽，算术强度约等于 GQA 组大小（[第五章](#五推理的两种形态prefill-与-decode)）。
+- **PagedAttention**：KV 分页后 kernel 每读一个块先查 block table；v2 按序列切段并行，再用 reduce kernel 合并（[第六章](#六pagedattention分页-kv-cache-的-kernel-侧)）。
+- **变长 batch、因果掩码与 sliding window**：用前缀和数组定位每条序列，因果掩码跳过上三角块，sliding window 再裁掉左侧块（[第七章](#七变长-batch因果掩码与-sliding-window)）。
+- **Triton 版与 CUDA 版的结构对照**：同一个分块循环分别用 Triton 和 CUDA 写出来，附正确性与性能对照（[第八章](#八triton-版-flashattention-与-cuda-版的结构对照)）。
+- **后端生态与 vLLM 的选择**：各后端覆盖的硬件和特性不同，vLLM 按设备能力的优先级列表逐个校验，取第一个通过的（[第九章](#九后端生态与-vllm-的选择)）。
+
 prefill 与 decode 用的是同一套分块循环：$$Q$$ 的一个行块常驻寄存器，$$K, V$$ 一块一块经 shared memory 流过，$$S$$、$$P$$ 只在寄存器里存在，最后 $$O$$ 写回一次。两种形态的差别在于 $$Q$$ 有多少行，它决定了瓶颈落在 Tensor Core 还是 HBM 带宽。下图画的是一个 thread block 里的数据路径，并标出每个环节在哪一章展开：
 
 ```mermaid

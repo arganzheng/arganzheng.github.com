@@ -21,7 +21,41 @@ updated: 2026-12-11
 
 ## 一、总览
 
-本篇按「配置 → 网格 → 分片 → 一次 step」的顺序组织，因为 torchtitan 自己就是这个顺序：配置函数说要什么并行度，`ParallelDims` 把 world rank 排成网格，模型先在 meta 设备上定形状再按网格分片，之后每个 step 都在这组分片上做 unshard、计算、reduce-scatter。下图是这条主线，每个方框标出对应的章节。
+本文先讲 torchtitan 为什么长成这样（第二章）、它有哪几个核心对象（第三章），再按「配置 → 网格 → 分片 → 一次 step」读代码（第四到六章），因为 torchtitan 自己就是这个顺序：配置函数说要什么并行度，`ParallelDims` 把 world rank 排成网格，模型先在 meta 设备上定形状再按网格分片，之后每个 step 都在这组分片上做 unshard、计算、reduce-scatter；最后单独看 PP 调度为什么写成一张动作表（第七章）。
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：本篇主线：从 torchtitan 的来龙去脉与核心抽象，到配置、网格、分片与一张动作表
+flowchart TB
+    C2["<b>来龙去脉（第二章）</b><br/>• DTensor 与 DeviceMesh：张量怎么分、rank 怎么排<br/>• FSDP2 的 fully_shard 与声明式 ShardingConfig"]
+    C3["<b>核心抽象（第三章）</b><br/>• 核心对象的创建者、所在侧与生命周期<br/>• 常驻的都是分片，完整形状只在一瞬间出现"]
+    C4["<b>最小任务：runs/titan（第四章）</b><br/>• 一个返回 Trainer.Config 的 Python 函数<br/>• 8 卡 FSDP 4 × TP 2、开 SP、无 PP"]
+    C5["<b>进程组：ParallelDims 与 DeviceMesh（第五章）</b><br/>• 一维 world mesh 展开成多维视图<br/>• 并行模块按轴名取子网格"]
+    C6["<b>源码导读：用原生原语组合（第六章）</b><br/>• Trainer.__init__ 的装配顺序<br/>• TP：ShardingConfig 与 placement<br/>• FSDP2：一层一个 fully_shard 单元<br/>• PP 与 CP、一个参数的一生、train_step"]
+    C7["<b>1F1B：PyTorch 的动作表写法（第七章）</b><br/>• 调度翻译成按时间步排列的 _Action<br/>• UNSHARD / RESHARD / REDUCE_GRAD 也是动作"]
+    classDef why fill:#e3f2fd,stroke:#1565c0
+    classDef cfg fill:#fff3e0,stroke:#b45309
+    classDef src fill:#e8f5e9,stroke:#2e7d32
+    class C2,C3 why
+    class C4,C5 cfg
+    class C6,C7 src
+    C2 -->|"这些原语各自落到哪个对象上"| C3
+    C3 -->|"一次运行从一个配置函数开始"| C4
+    C4 -->|"配置里的并行度先变成一张网格"| C5
+    C5 -->|"按网格分片，再跑一个 step"| C6
+    C6 -->|"开 PP 时 step 由动作表驱动"| C7
+```
+
+**说明**：
+
+- **来龙去脉**：DTensor 描述张量怎么分、DeviceMesh 描述 rank 怎么排、`fully_shard` 管参数生命周期，torchtitan 把这些原语接进一个训练器（[第二章](#二来龙去脉)）。
+- **核心抽象**：`ParallelDims`、`DeviceMesh` 视图、`ShardingConfig`、DTensor 参数分片、FSDP 状态对象等各自谁创建、在哪一侧、活多久（[第三章](#三核心抽象)）。
+- **最小任务**：一次运行就是一个返回 `Trainer.Config` 的函数，并行度、精度、批次、数据集都写在里面（[第四章](#四最小任务runstitan)）。
+- **进程组**：先建一维 world mesh，再按不同轴顺序展开成几张视图，后面所有并行模块只按轴名取子网格（[第五章](#五进程组paralleldims-与-devicemesh)）。
+- **源码导读**：meta 构造、并行化、`to_empty()`、初始化、建优化器的装配顺序就是架构；TP 的切法是声明式配置，FSDP2 一层一个单元决定参数何时完整；最后跟一个 bf16 参数走完一个 step（[第六章](#六源码导读用原生原语组合)）。
+- **1F1B**：PyTorch 把过程式调度翻译成一张按时间步排列的动作表，连 FSDP 的 unshard / reshard 都是表里的一行（[第七章](#七1f1bpytorch-的动作表写法)）。
+
+下图是第四到七章这条代码主线，每个方框标出对应的章节。
 
 ```mermaid
 %% 图：一次 step 在 torchtitan 里的主线

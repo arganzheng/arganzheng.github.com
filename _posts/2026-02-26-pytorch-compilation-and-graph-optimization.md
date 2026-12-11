@@ -32,6 +32,40 @@ compiled_f = torch.compile(f)
 
 ## 一、总览：一个编译器、一种中间表示、一层运行时
 
+本文按**编译器与运行时两个维度**组织：第二章先讲三段之间共享的中间表示 FX Graph；第三到第五章是编译器运行一次做什么，依次是前端 TorchDynamo、中端 AOTAutograd、后端 TorchInductor；第六章是运行时，每次调用怎样决定编不编、编到哪、产物何时复用；第七章用 `f` 的四次调用把两个维度串起来。
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：本篇主线：先讲共享的 IR，再走编译器三段，然后讲运行时，最后用四次调用串起来
+flowchart TB
+    C2["<b>IR：FX Graph（第二章）</b><br/>• Graph、Node、GraphModule<br/>• 图可以改写<br/>• 一种结构，多套算子词汇"]
+    C3["<b>前端：TorchDynamo 捕获（第三章）</b><br/>• 在字节码层符号求值<br/>• 产出 FX Graph、Guard 与改写后的字节码"]
+    C4["<b>中端：AOTAutograd 变换（第四章）</b><br/>• 用 FakeTensor 得到反向图<br/>• 前向与反向的切分<br/>• 词汇下降与函数化"]
+    C5["<b>后端：TorchInductor 代码生成（第五章）</b><br/>• 融合决策<br/>• 生成 Triton / C++ 代码<br/>• 融合的收益从哪里来"]
+    C6["<b>运行时（第六章）</b><br/>• Graph Break<br/>• Guard<br/>• Dynamic Shape<br/>• 编译缓存"]
+    C7["<b>串起来：f 的四次调用（第七章）</b><br/>• 冷编译与热路径<br/>• shape 变化与换分支<br/>• Eager 与编译的对照"]
+    C2 -- "图从 Python 程序里怎么来" --> C3
+    C3 -- "torch 级前向图，反向图从哪来" --> C4
+    C4 -- "ATen 级前向、反向两张图" --> C5
+    C5 -- "流水线跑一次的结果，何时再跑" --> C6
+    C6 -- "四个机制在具体调用里各管哪一步" --> C7
+    classDef ir fill:#e0f2fe,stroke:#0369a1;
+    classDef comp fill:#fef3c7,stroke:#b45309;
+    classDef rt fill:#dcfce7,stroke:#15803d;
+    class C2 ir;
+    class C3,C4,C5 comp;
+    class C6,C7 rt;
+```
+
+**说明**：
+
+- **IR：FX Graph**：三段之间传递的同一种数据结构；每过一段结构不变，节点里的算子词汇从 torch 级降到 ATen 级（[第二章](#二irfx-graph)）。
+- **前端**：Dynamo 在 CPython 字节码层符号求值，把 Tensor 计算捕获成 FX Graph，同时记下 Guard；捕获不了的地方切 Graph Break（[第三章](#三前端torchdynamo-捕获)）。
+- **中端**：AOTAutograd 用 FakeTensor 跑一遍前向加反向，提前得到反向图，并把图函数化、分解到 ATen 级（[第四章](#四中端aotautograd-变换)）。
+- **后端**：Inductor 决定哪些算子融合成一个 Kernel，生成 Triton（GPU）或 C++（CPU）代码（[第五章](#五后端torchinductor-代码生成)）。
+- **运行时**：Graph Break 决定编到哪停，Guard 决定产物何时有效，Dynamic Shape 让一份产物覆盖一族 shape，编译缓存把编译成本摊掉（[第六章](#六运行时编译何时发生到哪停止何时复用)）。
+- **串起来**：`f` 的四次调用分别走到冷编译、热路径、shape 变化和换分支，覆盖运行时的每条分支（[第七章](#七串起来f-的四次调用)）。
+
 以开头的 `compiled_f` 为例：每次调用先经过运行时的检查，只有检查不通过时，编译器流水线才运行一次。
 
 ```mermaid

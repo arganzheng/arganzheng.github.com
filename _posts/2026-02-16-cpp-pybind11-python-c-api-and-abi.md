@@ -71,6 +71,60 @@ static PyObject * THPVariable_contiguous(PyObject* self, PyObject* args, PyObjec
 
 ## 一、总览
 
+开头两段代码里陌生的不是 C++ 语法，而是 Python 与 C++ 两个运行时之间的边界规则：C++ 对象怎么嵌进 Python 对象、引用计数谁负责、GIL 何时可以放、pybind11 与裸 Python C API 为什么并存、C++ 异常怎么变成 Python 异常、`import` 时的 undefined symbol 从哪里来。本文沿这条边界从内到外展开：先是 Python C API 与 pybind11 的基本机制（第二章到第四章），再是 PyTorch 绑定 `Tensor` 的具体做法与双向持有（第五章到第七章），然后沿一次 `torch.ops.myops.op(t)` 调用回答核心问题（第八章），最后是 ABI 与扩展的兼容契约（第九章到第十一章），并在 mini-c10 里复现一次 ABI 事故（第十二章），第十三章是工程实践建议。
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：本篇主线：沿 Python 与 C++ 的边界从内到外：基本机制 → PyTorch 的绑定 → 一次调用的完整路径 → ABI 契约
+flowchart TB
+    C2["<b>Python C API 基础（第二章）</b><br/>• PyObject 与 PyObject_HEAD<br/>• owned 与 borrowed reference<br/>• GIL<br/>• PyObject_Call 与 PyTypeObject"]
+    C3["<b>pybind11 的工作方式（第三章）</b><br/>• PYBIND11_MODULE 入口<br/>• py::handle 与 py::object<br/>• type_caster&lt;T&gt;<br/>• 函数与类绑定、异常翻译"]
+    C4["<b>GIL 的释放与获取（第四章）</b><br/>• 两个守卫的实现<br/>• 什么时候必须释放<br/>• 释放后不能碰什么<br/>• 死锁模式"]
+    C5["<b>PyTorch 如何绑定 Tensor（第五章）</b><br/>• 两条绑定路线并存<br/>• 为什么 Tensor 不用 pybind11<br/>• THPVariable_Wrap 与 Unpack<br/>• c10 不知道 Python"]
+    C6["<b>双向持有（第六章）</b><br/>• 两个引用计数，谁持有谁<br/>• 计数在 1 和 2 之间变化时联动<br/>• 循环引用与 tp_traverse"]
+    C7["<b>pybind.h 里的 caster（第七章）</b><br/>• at::Tensor<br/>• at::Device、at::ScalarType<br/>• at::IntArrayRef<br/>• c10::DispatchKey"]
+    C8["<b>一次 torch.ops 调用的完整路径（第八章）</b><br/>• 持 GIL 转参数<br/>• 释放 GIL 进 Dispatcher<br/>• 拿回 GIL 包装返回值"]
+    C9["<b>TORCH_LIBRARY 还是 pybind11（第九章）</b><br/>• vLLM 只注册、不定义 Python 函数<br/>• 为什么 vLLM 选 TORCH_LIBRARY<br/>• libtorch stable ABI 的现状"]
+    C10["<b>ABI（第十章）</b><br/>• name mangling<br/>• _GLIBCXX_USE_CXX11_ABI 与 GLIBCXX_3.4.x<br/>• manylinux<br/>• CPython 的 cp312 与 abi3"]
+    C11["<b>扩展与 PyTorch 之间的 ABI 契约（第十一章）</b><br/>• cpp_extension 自动加的选项<br/>• 编译器检查与 CUDA 检查<br/>• 契约清单"]
+    C12["<b>mini-c10：一次 ABI 事故（第十二章）</b><br/>• minic10_python.cpp<br/>• 编译与运行<br/>• 复现一次 ABI 不匹配"]
+    C13["<b>工程实践建议与常见错误（第十三章）</b><br/>• 引用计数与 GIL<br/>• pybind11、C API 与 TORCH_LIBRARY<br/>• ABI<br/>• 生命周期交叉"]
+    C2 -- "手写 C API 太繁琐，用模板生成" --> C3
+    C3 -- "胶水持着 GIL，kernel 要放开它" --> C4
+    C4 -- "Tensor 走的是另一条路" --> C5
+    C5 -- "两侧各有一个引用计数" --> C6
+    C6 -- "其余类型怎样过边界" --> C7
+    C7 -- "机制备齐，回答核心问题" --> C8
+    C8 -- "自定义算子该用哪种方式暴露" --> C9
+    C9 -- ".so 能被加载的前提" --> C10
+    C10 -- "PyTorch 对扩展检查了什么" --> C11
+    C11 -- "用自己的代码复现一次" --> C12
+    C12 -- "归纳成写代码时的规则" --> C13
+    classDef base fill:#eef4fb,stroke:#5b8dc9,color:#222
+    classDef torch fill:#fde7c8,stroke:#c98a00,color:#222
+    classDef abi fill:#f3e5f5,stroke:#8e24aa,color:#222
+    classDef src fill:#e8f5e9,stroke:#2e7d32,color:#222
+    class C2,C3,C4 base
+    class C5,C6,C7,C8 torch
+    class C9,C10,C11 abi
+    class C12,C13 src
+```
+
+**说明**：
+
+- **Python C API 基础**：每个 Python 对象开头都是 `PyObject_HEAD`；引用分 owned 和 borrowed 两种，谁负责减计数各不相同；GIL 是持有 `PyObject` 的许可证（[第二章](#二python-c-api-基础pyobject引用计数gilpyobject_call)）。
+- **pybind11 的工作方式**：用模板为每种参数类型生成 `type_caster`，把函数、类绑定和异常翻译变成 C++ 代码（[第三章](#三pybind11-的工作方式模板生成胶水代码)）。
+- **GIL 的释放与获取**：`gil_scoped_release` / `gil_scoped_acquire` 是两个 RAII 守卫；释放之后不能碰任何 `PyObject`，用错会死锁（[第四章](#四gil-的释放与获取gil_scoped_release--gil_scoped_acquire)）。
+- **PyTorch 如何绑定 Tensor**：`torch.Tensor` 的方法直接用 C API 写，`THPVariable_Wrap` / `Unpack` 负责两个方向的转换；c10 本身不链接 Python（[第五章](#五pytorch-如何绑定-tensorthpvariable-直接用-c-api为什么)）。
+- **双向持有**：Python 对象强引用 C++ 的 `TensorImpl`，`TensorImpl` 的 `pyobj_slot` 记着它的 Python 包装对象，两个计数联动，循环引用靠 `tp_traverse` 让 GC 看见（[第六章](#六python-对象与-c-对象的双向持有pyobj_slotkhaspyobject-与循环引用)）。
+- **`pybind.h` 里的 caster**：`at::Tensor` 转发给 `THPVariable_Wrap` / `Unpack`，值类型直接读取，视图类型的 caster 要自带存储（[第七章](#七回到源码torchcsrcutilspybindh-里的-caster)）。
+- **一次 `torch.ops` 调用的完整路径**：数清几次类型转换、几次引用计数变化，以及每一步 GIL 的状态，回答本文的核心问题（[第八章](#八回答核心问题一次-torchopsmyopsopt-的完整路径)）。
+- **`TORCH_LIBRARY` 还是 pybind11**：vLLM 只向算子表注册、不定义 Python 函数，以及 libtorch stable ABI 的现状（[第九章](#九torch_library-还是-pybind11vllm-的选择以及-libtorch-stable-abi-的现状)）。
+- **ABI**：扩展 `.so` 要在 CPython、C++ 标准库、PyTorch 三层二进制接口上都对得上，`import` 时的 undefined symbol 大多出在这里（[第十章](#十abiname-mangling_glibcxx_use_cxx11_abiglibcxx_34x-与-manylinux)）。
+- **扩展与 PyTorch 之间的 ABI 契约**：`torch.utils.cpp_extension` 自动加了哪些编译选项、检查了编译器和 CUDA 的哪些版本，没检查什么（[第十一章](#十一扩展与-pytorch-之间的-abi-契约torchutilscpp_extension-检查了什么)）。
+- **mini-c10**：给 mini-c10 写一个 Python 扩展模块；再用三个小文件复现「编译全部通过、加载时 undefined symbol」的 ABI 事故，用 `c++filt` 定位（[第十二章](#十二mini-c10pythonminic10_pythoncpp-与一次-abi-事故复现)）。
+- **工程实践建议与常见错误**：引用计数、GIL、绑定方式的选择、ABI 和生命周期交叉几类规则（[第十三章](#十三工程实践建议与常见错误)）。
+
 一次 `torch.ops.myops.op(t)` 调用从 Python 进入 C++ 再返回，要依次穿过下面这条链；链能跑起来的前提，是装着胶水和 kernel 的那个 `.so` 在 `import` 时通过了三层 ABI 的匹配。
 
 ```mermaid
@@ -109,11 +163,7 @@ flowchart TB
 - **胶水出口**：重新持有 GIL 后，`THPVariable_Wrap` 把返回的 `at::Tensor` 包成 `PyObject*`；kernel 抛出的 C++ 异常在这里被接住，翻译成 Python 异常。
 - **三层 ABI**：胶水和 kernel 都编译在扩展 `.so` 里。`import` 时动态链接器要在 CPython、C++ 标准库、PyTorch 三方的二进制接口上都对得上符号和类型布局，这条链才有机会执行第一步。
 
-### 1. 两个运行时的边界
-
-开头两段代码里陌生的不是 C++ 语法，而是 Python 与 C++ 两个运行时之间的边界规则：C++ 对象怎么嵌进 Python 对象、引用计数谁负责、GIL 何时可以放、pybind11 与裸 Python C API 为什么并存、C++ 异常怎么变成 Python 异常、`import` 时的 undefined symbol 从哪里来。本文沿这条边界从内到外展开：先是 Python C API 与 pybind11 的基本机制（第二章到第四章），再是 PyTorch 绑定 `Tensor` 的具体做法与双向持有（第五章到第七章），然后沿一次 `torch.ops.myops.op(t)` 调用回答核心问题（第八章），最后是 ABI 与扩展的兼容契约（第九章到第十一章），并在 mini-c10 里复现一次 ABI 事故（第十二章）。
-
-### 2. 本文的章节安排
+### 1. 本文的章节安排
 
 | 章 | 主题 | 内容 |
 |---|---|---|

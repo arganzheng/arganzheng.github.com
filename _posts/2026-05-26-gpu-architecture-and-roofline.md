@@ -16,6 +16,46 @@ updated: 2026-11-18
 
 ## 一、总览
 
+本文从芯片往上讲，先结构、后模型：GPU 为吞吐把晶体管花在了哪里（第二章），硬件怎样把工作切成 warp 和 block 放到 SM 上（第三章），SM 内部怎样执行这些 warp（第四章），执行单元的数据从哪几级存储来（第五章）；有了算力和带宽两组数字，用 Roofline 判定一个 kernel 受哪一边限制（第六章）。后三章往外看：这些数字随硬件代际怎样变（第七章），用哪些工具观察（第八章），哪些慢不归 kernel 管（第九章）。
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：本篇主线：从晶体管预算到 SM、warp 与存储层次，再用 Roofline 判定瓶颈
+flowchart TB
+    C2["<b>两种设计目标（第二章）</b><br/>• CPU 与 GPU 的晶体管预算<br/>• 零开销的 warp 切换<br/>• 一个 SM 的组成"]
+    C3["<b>硬件怎么组织工作（第三章）</b><br/>• warp：32 个 lane 同一条指令（SIMT）<br/>• block：整块分派到一个 SM<br/>• 硬件层级与编程模型名字的对应"]
+    C4["<b>SM 内部怎样执行（第四章）</b><br/>• 分歧的分支串行<br/>• 靠 warp 切换隐藏延迟<br/>• 4 个 warp 调度器与驻留上限<br/>• Tensor Core 与 CUDA Core"]
+    C5["<b>内存层次（第五章）</b><br/>• 寄存器、shared、L2、HBM 的容量、带宽与延迟<br/>• 每一级给谁用<br/>• 容量决定分块尺寸"]
+    C6["<b>Roofline 模型（第六章）</b><br/>• 算术强度<br/>• 两条屋顶与 ridge point<br/>• GEMM 什么时候 compute-bound<br/>• 离屋顶多远：两个利用率"]
+    C7["<b>硬件代际（第七章）</b><br/>• Volta、Ampere、Hopper、Blackwell<br/>• ridge 右移，搬运越来越异步"]
+    C8["<b>工具链地图（第八章）</b><br/>• nvcc、PTX 与 SASS<br/>• nsys、ncu、compute-sanitizer"]
+    C9["<b>系统层与 kernel 层的边界（第九章）</b><br/>• 时间线上的间隙与色块<br/>• 一张诊断决策图"]
+    classDef hw fill:#e3f2fd,stroke:#1565c0
+    classDef model fill:#fff3e0,stroke:#b45309
+    classDef out fill:#e8f5e9,stroke:#2e7d32
+    class C2,C3,C4,C5 hw
+    class C6 model
+    class C7,C8,C9 out
+    C2 -->|"执行单元有了，工作怎样分到 SM 上"| C3
+    C3 -->|"warp 落到 SM 以后怎样执行"| C4
+    C4 -->|"执行单元的操作数从哪里来"| C5
+    C5 -->|"算力和带宽两组数字合成一个判定"| C6
+    C6 -->|"屋顶的数字随代际变化"| C7
+    C7 -->|"一个 kernel 落在哪，用工具看"| C8
+    C8 -->|"慢在 kernel 之间还是 kernel 里面"| C9
+```
+
+**说明**：
+
+- **两种设计目标**：CPU 把面积花在缩短单线程等待上，GPU 把面积换成执行单元和寄存器，靠大量线程把延迟藏起来；一个 SM 分 4 个 partition，各有调度器、寄存器和执行单元（[第二章](#二两种设计目标延迟与吞吐)）。
+- **硬件怎么组织工作**：硬件只认两种批量，warp 是 32 个 lane 同一条指令，block 是整块分派到一个 SM 的单位；本章末尾给出硬件层级与 grid、block、thread 的对应（[第三章](#三硬件怎么组织工作warpblock-与-sm)）。
+- **SM 内部怎样执行**：分歧的两条路径串行；一个 warp 等内存时调度器切到另一个就绪 warp，不做乱序执行；一个 SM 能驻留多少 warp 取几项上限里最紧的那项；Tensor Core 与 CUDA Core 由同一个调度器发射（[第四章](#四smwarp-与-simt-的硬件实现)）。
+- **内存层次**：寄存器、shared、L2、HBM 各在哪、多大、多快，分别给 lane、block、整卡用；这些容量数字决定后面 kernel 的分块尺寸（[第五章](#五内存层次容量带宽延迟)）。
+- **Roofline 模型**：算术强度与 ridge point 比，判定 memory-bound 还是 compute-bound；实测后用两个利用率看离屋顶多远（[第六章](#六roofline-模型)）。
+- **硬件代际**：四代架构改的是上面各项的数字和指令，ridge 一代代右移（[第七章](#七硬件代际)）。
+- **工具链地图**：从源码到机器码再到运行，每个工具挂在这条路径的一站上（[第八章](#八工具链地图)）。
+- **系统层与 kernel 层的边界**：时间线上的间隙归系统层，实心色块归 kernel 层；最后用一张决策图从 Roofline 位置走到该查的指标（[第九章](#九系统层与-kernel-层的边界)）。
+
 一个 kernel 跑多快，由两条路径中更慢的那条决定：指令从 launch 一路落到执行单元，数据从 HBM 一级级搬到寄存器。下图把 A100 上这两条路径画在一起，最后交给 Roofline 判定瓶颈：
 
 ```mermaid

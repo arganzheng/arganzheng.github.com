@@ -18,6 +18,37 @@ updated: 2026-12-08
 
 ## 一、总览：本文的章节安排
 
+本文按「认出改动 → 读出配置 → 算出参数 → 到代码和脚本里核对」组织：先讲 GPT-2 到 Llama 改了哪五处、为什么改（第二章），再把这五处落到真实模型的 `config.json` 上（第三章），然后用配置字段逐项算出 8.03B（第四章），最后在 `modeling_llama.py` 里找到每个矩阵（第五章），用 `llm_cost.py` 复算一遍（第六章）。
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：本篇主线：从五处改动到 config.json，再到 8.03B 参数，最后在源码和脚本里核对
+flowchart TB
+    C2["<b>五处改动（第二章）</b><br/>• LayerNorm → RMSNorm<br/>• 位置表 → RoPE<br/>• GELU 两矩阵 FFN → SwiGLU 三矩阵<br/>• MHA → GQA：K / V 投影变窄<br/>• 去掉所有 bias"]
+    C3["<b>读配置（第三章）</b><br/>• GPT-2 small 与 Llama-3-8B 的配置对照<br/>• 三代模型的实践地图<br/>• 2025、2026 年路线图上的新点"]
+    C4["<b>参数量（第四章）</b><br/>• 一层七个矩阵，加 embedding 与 lm_head<br/>• 公式，代入 8B、70B、405B<br/>• 参数分布与常见算错<br/>• DeepSeek-V3：dense 公式在哪里失效"]
+    C5["<b>源码对照（第五章）</b><br/>• LlamaRMSNorm、LlamaAttention、LlamaMLP<br/>• DecoderLayer → Model → ForCausalLM 的持有关系"]
+    C6["<b>实践（第六章）</b><br/>• llm_cost.py 第一版<br/>• 从超参数打印逐组件参数量"]
+    C2 -->|"五处改动对应配置里的哪些字段"| C3
+    C3 -->|"字段定下每个矩阵的形状"| C4
+    C4 -->|"这些矩阵在代码里叫什么"| C5
+    C5 -->|"用脚本复算一遍"| C6
+    classDef why fill:#fff3e0,stroke:#b45309
+    classDef count fill:#e3f2fd,stroke:#1565c0
+    classDef check fill:#e8f5e9,stroke:#2e7d32
+    class C2 why
+    class C3,C4 count
+    class C5,C6 check
+```
+
+**说明**：
+
+- **五处改动**：每一处回答 GPT-2 的做法有什么问题、新做法怎么解决、代价是什么（[第二章](#二五处改动每一处为什么)）。
+- **读配置**：GPT-2 small 与 Llama-3-8B 的骨架相同，变的是五处改动和规模；再看 2025、2026 年的模型在路线图上加了哪些点（[第三章](#三读配置把路线图落到-configjson-上)）。
+- **参数量**：一层七个矩阵加首尾，逐项代入得到 8,030,261,248，再用 70B、405B 验证；DeepSeek-V3 的 MoE 层是 dense 公式算不对的地方（[第四章](#四参数量从-configjson-到-803b)）。
+- **源码对照**：`transformers` 的五个类一层套一层，每个 `nn.Linear` 的两个维度对应公式里的一项（[第五章](#五对照-transformers-的-modeling_llamapy)）。
+- **实践**：系列贯穿脚本 `llm_cost.py` 的第一版，从超参数算出逐组件参数量（[第六章](#六实践llm_costpy-第一版)）。
+
 GPT-2 和 Llama 的骨架相同：embedding → $$L$$ 个相同的层 → 最后一次归一化 → lm_head。五处改动都落在这条数据流的某个部件上，而每个带参数的部件有多大，由 `config.json` 的几个字段决定。下图以 Llama-3-8B 为例，实线是一个 token 的数据流，虚线是「哪个字段决定哪个部件的形状」，每个方框里写着它对应哪一处改动、贡献多少参数：
 
 ```mermaid

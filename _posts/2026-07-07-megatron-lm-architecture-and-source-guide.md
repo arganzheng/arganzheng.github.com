@@ -24,6 +24,40 @@ updated: 2026-12-11
 
 Megatron-LM 是 NVIDIA 面向大规模 Transformer 训练的框架。它最显眼的做法是顺着模型结构切：层内用 TP，层间用 PP，副本之间用 DP。再加上 sequence parallel 和 distributed optimizer，单卡装不下的模型也能训练。
 
+本文按「先知道为什么长这样，再读代码」组织：第二章讲 Megatron 几次重要变化各解决了什么问题，第三章把六个核心对象的职责、寿命与可见范围摆清楚；第四章给出 8 卡那份可跑的配置，第五章把配置里的 TP / DP / PP 变成具体的 rank 列表，第六章顺着一个 step 读源码里的各个对象，第七章单独读 1F1B 调度的写法。
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：本篇主线：从 Megatron 的来龙去脉与核心抽象，到一份 8 卡配置、进程组、源码导读与 1F1B
+flowchart TB
+    C2["<b>来龙去脉（第二章）</b><br/>• 2019 年切开一层，到 Core 拆成可组合的库<br/>• sequence parallel、distributed optimizer、MoE 各解决什么"]
+    C3["<b>核心抽象（第三章）</b><br/>• 六个对象的依赖关系<br/>• 各自活在哪一侧、活多久、哪些 rank 看得见"]
+    C4["<b>最小任务怎么跑起来（第四章）</b><br/>• 8 卡 TP2 × PP2 × DP2 的 run.sh<br/>• 每个开关对应哪个对象"]
+    C5["<b>进程组（第五章）</b><br/>• RankGenerator 按 order 枚举各维度<br/>• 8 张卡的 TP / DP / PP 组 rank 列表"]
+    C6["<b>源码导读（第六章）</b><br/>• TP 层与 mappings：通信是手写的<br/>• DDP 与 ParamAndGradBuffer：两段连续内存<br/>• DistributedOptimizer：ZeRO-1 的 Megatron 写法<br/>• 一个 bf16 参数的一生、训练循环"]
+    C7["<b>1F1B：Megatron 的过程式写法（第七章）</b><br/>• 三段循环与 P2P 收发<br/>• 调度写死在函数体里"]
+    classDef why fill:#e3f2fd,stroke:#1565c0
+    classDef cfg fill:#fff3e0,stroke:#b45309
+    classDef src fill:#e8f5e9,stroke:#2e7d32
+    class C2,C3 why
+    class C4,C5 cfg
+    class C6,C7 src
+    C2 -->|"这些做法各自落到哪个对象上"| C3
+    C3 -->|"用一份配置把这些对象实例化"| C4
+    C4 -->|"配置里的 TP / DP / PP 变成 rank 列表"| C5
+    C5 -->|"进程组建好，顺着一个 step 读源码"| C6
+    C6 -->|"micro-batch 的调度单独看"| C7
+```
+
+**说明**：
+
+- **来龙去脉**：从 2019 年只切一层，到把流水、数据副本、优化器状态和专家并行纳入同一套工程，再到 Core 拆成可组合的库（[第二章](#二来龙去脉)）。
+- **核心抽象**：`parallel_state`、TP 层、`_ParamAndGradBuffer`、DDP、`DistributedOptimizer`、`schedules.py` 六个对象的依赖关系，以及哪几项是常驻显存、哪几项随 step 起落（[第三章](#三核心抽象)）。
+- **最小任务怎么跑起来**：8 卡 TP=2、PP=2、DP=2，打开 sequence parallel 和 ZeRO-1 的那份 `run.sh`（[第四章](#四最小任务怎么跑起来)）。
+- **进程组**：`RankGenerator` 按 `order` 把世界大小拆成多维网格，本文把 8 张卡的各组 rank 列表算出来（[第五章](#五进程组)）。
+- **源码导读**：TP 层的通信是手写的；DDP 把参数和梯度各放进一段连续内存，按 bucket 做 reduce-scatter；优化器按字节区间切 fp32 主参数；最后跟一个 bf16 参数走完一个 step（[第六章](#六源码导读)）。
+- **1F1B**：Megatron 把调度写成一个函数里的三段循环，P2P 收发与 warmup / steady / cooldown 的顺序都在代码里直接读得出来（[第七章](#七1f1bmegatron-的过程式写法)）。
+
 8 张卡的分工：每个 stage 有 8 层；TP 把每层的矩阵切成两半，DP 再复制一份。stage 0 带输入 embedding，stage 1 带输出层。下面这张进程组网格图画的是每张卡负责的那一块，以及 TP、DP、PP 三种组分别连哪些卡。
 
 ![8 张 GPU 上的 TP、DP、PP 进程组与每卡持有的模型分片](/img/in-post/megatron-f1-8-gpus.svg)
@@ -91,7 +125,7 @@ flowchart TB
 - **`finalize_model_grads()`**（[第六章第 3 节](#3-ddp-与-paramandgradbuffer两段连续内存)）：梯度通信的汇合点，也是 embedding 这类"同一份参数存在于多个 PP stage"的参数做额外归约的地方。
 - **`optimizer.step()`**（[第六章第 4 节](#4-distributedoptimizerzero-1-的-megatron-写法)）：只更新本 rank 负责的那一段 fp32 主参数，再把更新后的 bf16 分片 all-gather 成完整参数交给下一 step。
 
-后面先讲 Megatron 是怎么一步步长成这样的（第二章），再把这几个对象的职责与寿命摆清楚（第三章），然后是配置、进程组和源码（第四到七章）。03 只读 Megatron；三框架的异同和取舍放在 [06《三个框架对比》](/megatron-deepspeed-torchtitan-architecture-and-source-guide.html)。
+03 只读 Megatron；三框架的异同和取舍放在 [06《三个框架对比》](/megatron-deepspeed-torchtitan-architecture-and-source-guide.html)。
 
 ## 二、来龙去脉
 

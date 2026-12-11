@@ -32,21 +32,57 @@ updated: 2026-11-14
 
 ## 一、总览
 
+本文按一个改动从本机到合入要过的关卡排：先在本机把改动缩到一件事（第二章），带上测试和数字（第三、四章），过 lint（第五章）；开 PR 时写描述、签名（第六章）；推上去之后看 CI 跑什么、红了怎么读日志（第七、八章）；然后是 review 往返（第九章），结局是合入（第十章）或被拒（第十一章）。第十二章是贯穿各关的 AI 辅助政策，第十三章把各关压成 reviewer 打开 PR 的十分钟来回答核心问题，第十四章把 PR 草稿和往返记录记进贡献日志。
+
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
-%% 图：一个改动从最小 diff 到合入要过的门
+%% 图：本篇主线：一个改动从最小 diff 到合入或被拒要过的关卡，贯穿各关的 AI 政策，压成 reviewer 的十分钟，再记进贡献日志
 flowchart TB
-    C["一个真实的修复"] --> D["<b>最小 diff（第二章）</b><br/>• 一个 PR 只做一件事<br/>• 顺手排 import 会让 review 多绕十天"]
-    D --> T["<b>测试（第三章）</b><br/>改动必须带测试；性能改动必须带 benchmark 数字（第四章）"]
-    T --> L["<b>本地 lint（第五章）</b><br/>lintrunner / pre-commit——CI 的第一道门在本机过"]
-    L --> P["<b>PR 描述与签名（第六章）</b><br/>Summary / Test Plan / BC-breaking；DCO 的 -s 一个 commit 都不能漏"]
-    P --> CI["<b>CI 矩阵（第七章）</b><br/>什么会跑、什么要 label 才跑、红了先看是不是 flaky"]
-    CI --> RV["<b>review</b><br/>回每条评论、不 force-push 打乱 review 上下文、耐心等 maintainer 的时区"]
-    RV --> MG["合入"]
-    style MG fill:#eefaf0,stroke:#4d9a5c
-
+    C["一个真实的修复"]
+    D["<b>最小 diff（第二章）</b><br/>• 一个 PR 只做一件事<br/>• PyTorch 的 2000 行硬上限与 ghstack<br/>• vLLM 的 500 行 RFC 线与顺序 PR"]
+    T["<b>测试与 benchmark（第三、四章）</b><br/>• 改动必须带测试：两个项目的测试框架<br/>• 没有 GPU 怎么办<br/>• 性能改动必须带数字，数字怎么呈现"]
+    L["<b>本地 lint（第五章）</b><br/>• PyTorch：lintrunner 与 spin<br/>• vLLM：pre-commit"]
+    P["<b>PR 描述与签名（第六章）</b><br/>• PyTorch 的三个模板<br/>• vLLM 的一个模板加标题前缀<br/>• CLA 与 DCO"]
+    CI["<b>CI 矩阵与日志（第七、八章）</b><br/>• 什么会跑、什么要标签或 /ci run 才跑<br/>• 先看 main 上这个任务是不是绿的<br/>• 分辨自己的失败与 main 的失败"]
+    RV["<b>review 往返（第九章）</b><br/>• 两个项目的时间承诺<br/>• 怎么回应 review 意见"]
+    MG["<b>合入（第十章）</b><br/>• @pytorchbot merge 与 merge_rules.yaml<br/>• vLLM 的 ready 标签与 mergify"]
+    RJ["<b>被拒之后（第十一章）</b><br/>• 方向、时机、做法三类拒绝<br/>• 放弃也是一种结果"]
+    AI["<b>AI 辅助贡献的项目政策（第十二章）</b><br/>• PyTorch 的 AI_POLICY.md<br/>• vLLM 的 AGENTS.md<br/>• 逐条对照"]
+    Q["<b>reviewer 的十分钟（第十三章）</b><br/>diff、描述、测试、CI 各回答 reviewer 的哪个问题"]
+    LOG["<b>贡献日志（第十四章）</b><br/>• PR 草稿模板<br/>• 两份按项目模板填好的描述<br/>• review 往返记录表"]
+    C --> D
+    D -->|"缩到一件事，再证明它对"| T
+    T -->|"推之前先过本机这道门"| L
+    L -->|"开 PR：描述与签名"| P
+    P -->|"推上去，CI 跑什么、红了怎么看"| CI
+    CI -->|"绿了，等 reviewer"| RV
+    RV -->|"approved"| MG
+    RV -->|"方向或做法不对"| RJ
+    MG -->|"贯穿各关的规则"| AI
+    RJ -->|"贯穿各关的规则"| AI
+    AI -->|"各关压成 reviewer 的十分钟"| Q
+    Q -->|"每个 PR 留一份草稿与往返记录"| LOG
+    classDef local fill:#fff3e0,stroke:#b45309
+    classDef remote fill:#e3f2fd,stroke:#1565c0
+    classDef wrap fill:#e8f5e9,stroke:#2e7d32
+    class D,T,L,P local
+    class CI,RV,MG,RJ remote
+    class AI,Q,LOG wrap
 ```
 
+**说明**：
+
+- **最小 diff**：一个 PR 只做一件事；PyTorch 超过 2000 行 CI 直接失败，vLLM 超过 500 行的架构改动要先有 RFC（[第二章](#二最小-diff一个-pr-只做一件事)）。
+- **测试与 benchmark**：测试替 reviewer 确认正确性，性能改动要带前后对比、硬件和 shape（[第三章](#三测试改动必须带测试)、[第四章](#四benchmark性能改动必须带数字)）。
+- **本地 lint**：CI 的 lint 挂了，其他任务都不往下走，所以先在本机过（[第五章](#五本地-lintci-的第一道门)）。
+- **PR 描述与签名**：模板的每一栏都是 reviewer 要问的一个问题；PyTorch 要 CLA，vLLM 每个 commit 要 DCO 签名（[第六章](#六pr-描述与签名)）。
+- **CI 矩阵与日志**：PyTorch 开 PR 就跑、其余靠 `ciflow/*` 标签，vLLM 要 reviewer 先放行；红了先看 main 上是不是也红（[第七章](#七ci-矩阵什么会跑什么不会)、[第八章](#八读-ci-日志是自己的问题吗)）。
+- **review 往返**：两个项目写明的响应时间，以及回每条意见的规则（[第九章](#九review-往返)）。
+- **合入**：PyTorch 由 `@pytorchbot merge` 按 `merge_rules.yaml` 检查后合入，vLLM 由 maintainer 打 `ready`、跑全量 CI 后合入（[第十章](#十合入)）。
+- **被拒之后**：分清 reviewer 拒的是方向、时机还是做法，各自的反应不同（[第十一章](#十一被拒之后)）。
+- **AI 辅助贡献的项目政策**：两个项目都不禁止用 AI，但要求说清谁负责；纯 agent 提交的 PR 不收（[第十二章](#十二ai-辅助贡献的项目政策)）。
+- **reviewer 的十分钟**：reviewer 打开 PR 后依次问的问题，各由哪一关交出的东西回答（[第十三章](#十三回答核心问题reviewer-的十分钟)）。
+- **贡献日志**：系列贯穿的 `contrib-log.md` 新增 PR 草稿页，附两份填好的样例和往返记录表（[第十四章](#十四贡献日志pr-草稿与往返记录)）。
 
 ### 1. 问题：这个环节典型的失败方式
 

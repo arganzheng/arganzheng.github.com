@@ -51,6 +51,55 @@ at::Tensor scale_shift_cpu(const at::Tensor& x, double alpha, double beta) {
 
 ## 一、总览
 
+本文沿着"一个对象从哪来、归谁、什么时候消失"这条线展开：第二章先补齐读后文需要的语法；然后把对象放进内存（第三章：栈、堆、值语义），再讨论怎样不复制地引用它（第四章），然后是复制与移动时编译器替你做了什么（第五、六章），最后把"谁负责释放"交给协议（第七章 RAII、第八章标准智能指针、第九章 PyTorch 自己的 `intrusive_ptr`）。第十章用 `Tensor -> TensorImpl -> Storage -> StorageImpl -> DataPtr -> Allocator` 这条真实持有链把前面的机制串起来回答核心问题，第十一章的 mini-c10 再用自己的代码实现一遍，第十二章按传参、返回值、所有权、移动等几类列出写这类代码的规则。
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：本篇主线：对象从哪来、归谁、什么时候消失，再沿 Tensor 的持有链回到源码
+flowchart TB
+    C2["<b>语法最小集（第二章）</b><br/>• 类的写法<br/>• 构造、析构与初始化列表<br/>• this、. 与 -&gt;、* 与 &amp;<br/>• 关键字速查<br/>• 模板怎么读"]
+    C3["<b>对象在哪里（第三章）</b><br/>• 栈、堆与值语义<br/>• 变量就是对象<br/>• 拷贝在哪里发生"]
+    C4["<b>引用与指针（第四章）</b><br/>• T&、const T&、T* 三种传参<br/>• const 的位置与含义<br/>• 悬垂引用"]
+    C5["<b>六大特殊成员函数（第五章）</b><br/>• 编译器替你写的六个函数<br/>• 一个 double free 的完整案例<br/>• Rule of Zero 与 Rule of Five"]
+    C6["<b>右值引用与移动（第六章）</b><br/>• T&& 与 std::move<br/>• RVO 与 NRVO<br/>• noexcept 与移动"]
+    C7["<b>RAII（第七章）</b><br/>• 确定性析构<br/>• 析构的顺序<br/>• 异常安全"]
+    C8["<b>标准智能指针（第八章）</b><br/>• unique_ptr：独占，零开销<br/>• shared_ptr：共享，有代价<br/>• weak_ptr：观察但不拥有"]
+    C9["<b>c10::intrusive_ptr（第九章）</b><br/>• 侵入式引用计数<br/>• 玩具版与真实源码<br/>• 比 shared_ptr 省了什么<br/>• weak_intrusive_ptr"]
+    C10["<b>Tensor 到显存的持有链（第十章）</b><br/>• Tensor → TensorImpl → Storage<br/>• StorageImpl → DataPtr → Allocator<br/>• 回答核心问题"]
+    C11["<b>mini-c10：第一个 Tensor（第十一章）</b><br/>• Allocator 与 StorageImpl<br/>• TensorImpl 与 Tensor<br/>• 验证释放时序"]
+    C12["<b>工程实践建议与常见错误（第十二章）</b><br/>• 传参与返回值<br/>• 所有权与移动<br/>• const<br/>• 释放时机排查"]
+    C2 -- "语法备齐" --> C3
+    C3 -- "不想复制，就要引用" --> C4
+    C4 -- "复制时编译器做了什么" --> C5
+    C5 -- "复制有代价，就把资源搬走" --> C6
+    C6 -- "资源跟着对象走，谁来释放" --> C7
+    C7 -- "把 RAII 用在所有权上" --> C8
+    C8 -- "PyTorch 为什么不用 shared_ptr" --> C9
+    C9 -- "机制备齐，读真实的持有链" --> C10
+    C10 -- "用自己的代码实现一遍" --> C11
+    C11 -- "归纳成写代码时的规则" --> C12
+    classDef lang fill:#eef4fb,stroke:#5b8dc9,color:#222
+    classDef own fill:#fde7c8,stroke:#c98a00,color:#222
+    classDef src fill:#e8f5e9,stroke:#2e7d32,color:#222
+    class C2,C3,C4,C5,C6 lang
+    class C7,C8,C9 own
+    class C10,C11,C12 src
+```
+
+**说明**：
+
+- **语法最小集**：读后文需要的类、构造与析构、`this` 与 `->`、关键字和模板的读法，C++ 老手可以跳过（[第二章](#二读本文需要的-c-语法最小集)）。
+- **对象在哪里**：C++ 的变量就是对象本身，住在栈上或内嵌在别的对象里；`=`、传参、返回都可能发生拷贝（[第三章](#三对象在哪里栈堆与值语义)）。
+- **引用与指针**：`T&` 是别名，`const T&` 是只读传参的默认写法，`T*` 用在可空或要重新指向的地方；没有 GC 兜底，引用可能悬垂（[第四章](#四引用与指针tconst-tt)）。
+- **六大特殊成员函数**：编译器替类型写的构造、拷贝、移动、析构；手写其中一个却漏了别的，就可能 double free（[第五章](#五六大特殊成员函数与-rule-of-zerofive)）。
+- **右值引用与移动**：`std::move` 只是转换类型，真正搬走资源的是移动构造；按值返回通常连移动都被省掉（[第六章](#六右值引用stdmove-与按值返回)）。
+- **RAII**：析构在对象离开作用域时确定地执行，资源的释放绑在对象的生命周期上，异常安全随之得到（[第七章](#七raii把资源绑定到对象的生命周期)）。
+- **标准智能指针**：`unique_ptr`、`shared_ptr`、`weak_ptr` 分别表达独占、共享和观察三种所有权关系，代价各不相同（[第八章](#八标准智能指针unique_ptrshared_ptrweak_ptr)）。
+- **`c10::intrusive_ptr`**：计数住在对象自己身上，句柄只有一个指针；先写玩具版，再读真实的 `retain_()`、`reset_()` 和弱引用（[第九章](#九c10intrusive_ptrpytorch-为什么自己造一个)）。
+- **Tensor 到显存的持有链**：沿 `Tensor` 一层层读到 `Allocator`，回答数据在什么时候、由谁释放（[第十章](#十回到源码从-tensor-到显存的完整持有链)）。
+- **mini-c10**：用自己的 `Allocator`、`StorageImpl`、`TensorImpl`、`Tensor` 搭出同样的持有链，用析构打印验证释放顺序（[第十一章](#十一mini-c10让第一个-tensor-跑起来)）。
+- **工程实践建议与常见错误**：按传参、返回值、所有权、移动、`const` 和释放时机排查分类的规则（[第十二章](#十二工程实践建议与常见错误)）。
+
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 360}}}%%
 %% 图：一个 Tensor 的持有链，以及拷贝、移动、析构各自改变的环节
@@ -81,8 +130,6 @@ flowchart TB
 - **析构**：句柄消失时强计数 −1；减到 0 时 `TensorImpl` 被 `delete`，`StorageImpl`、`DataPtr` 作为成员依次析构，最后删除器归还数据。
 
 ### 1. 本文的组织方式
-
-本文沿着"一个对象从哪来、归谁、什么时候消失"这条线展开：先把对象放进内存（第三章：栈、堆、值语义），再讨论怎样不复制地引用它（第四章），然后是复制与移动时编译器替你做了什么（第五、六章），最后把"谁负责释放"交给协议（第七章 RAII、第八章标准智能指针、第九章 PyTorch 自己的 `intrusive_ptr`）。第十章用 `Tensor -> TensorImpl -> Storage -> StorageImpl -> DataPtr -> Allocator` 这条真实持有链把前面的机制串起来回答核心问题，第十一章的 mini-c10 再用自己的代码实现一遍。
 
 每一章按同一个节奏：先用十几行能独立编译运行的玩具代码把机制跑出来并逐行解释，再看 PyTorch 源码里同一个机制长什么样（摘录只保留要点，删掉的部分用 `// ...` 标出），Java 对照以「与 Java 对照」提示块的形式紧跟在对应的机制后面。第二章是一份"读本文需要的 C++ 语法最小集"，C++ 老手可以跳过；第三章起凡用到第二章之外的新语法，都会在首次出现处解释。
 
@@ -1711,7 +1758,7 @@ flowchart TB
     U -->|"否"| D["原子减：强计数 −1"]
     D --> Z{"减完后强计数为 0 吗"}
     Z -->|"否"| PYQ{"只剩 1 个强引用<br/>且有 Python 包装对象吗"}
-    PYQ -->|"是"| DEC["decref_pyobject()<br/>对象继续存活"]
+    PYQ -->|"是"| DEC["<b>decref_pyobject()</b><br/>对象继续存活"]
     PYQ -->|"否"| KEEP["对象继续存活"]
     Z -->|"是"| W{"弱计数是 1 吗<br/>只剩强引用附带的那一个"}
     W -->|"是：没有弱引用"| DEL["delete target"]

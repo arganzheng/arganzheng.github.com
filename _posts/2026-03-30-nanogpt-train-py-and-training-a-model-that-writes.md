@@ -20,6 +20,55 @@ updated: 2026-11-18
 
 ## 一、总览：三个文件、一条流水线
 
+本文先读代码、再动手：第二章是只运行一次的 `prepare.py`；第三到九章按 `train.py` 从上到下的块走，从配置、初始化一直读到训练循环；代码读完，第十章在一台 MacBook 上实跑一次并用 `sample.py` 续写，第十一章只改层数再跑，第十二章列出从 nanoGPT 到真实预训练还差什么。
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：本篇主线：prepare.py → train.py 从上到下的七块 → 实跑、改结构、与真实模型的差距
+flowchart TB
+    C2["<b>数据：prepare.py（第二章）</b><br/>• 字符级分词<br/>• 文本 → uint16 数组<br/>• train.bin、val.bin、meta.pkl"]
+    C3["<b>配置（第三章）</b><br/>• 33 个配置全局变量<br/>• configurator.py 的 exec 技巧"]
+    C4["<b>初始化与 I/O（第四章）</b><br/>• DDP 判定<br/>• 随机种子<br/>• autocast 上下文"]
+    C5["<b>get_batch（第五章）</b><br/>• 随机窗口<br/>• memmap<br/>• pinned memory"]
+    C6["<b>模型初始化（第六章）</b><br/>• 从零、续训、GPT-2 权重三种来源<br/>• 词表大小从数据来"]
+    C7["<b>四层包装（第七章）</b><br/>• GradScaler<br/>• 优化器<br/>• torch.compile<br/>• DDP"]
+    C8["<b>estimate_loss 与 get_lr（第八章）</b><br/>• 评估<br/>• warmup + cosine"]
+    C9["<b>训练循环（第九章）</b><br/>• 学习率、评估与 checkpoint<br/>• 梯度累积<br/>• clip、step、日志"]
+    C10["<b>实跑（第十章）</b><br/>• 0.8M 参数、2000 步、7 分钟<br/>• loss 曲线与续写样本"]
+    C11["<b>改结构（第十一章）</b><br/>• 只改 n_layer<br/>• 2、4、8 层对比"]
+    C12["<b>与真实模型的差距（第十二章）</b><br/>• 规模带来的新问题<br/>• 每个环节去哪读"]
+    C2 -- "数据备好，读训练脚本" --> C3
+    C3 -- "配置定下，设好运行环境" --> C4
+    C4 -- "从磁盘上的数组取 batch" --> C5
+    C5 -- "batch 有了，建模型" --> C6
+    C6 -- "给模型套上训练要用的几层" --> C7
+    C7 -- "循环要调用的两个函数" --> C8
+    C8 -- "把各块串进循环" --> C9
+    C9 -- "代码读完，跑一次" --> C10
+    C10 -- "改一个结构参数再跑" --> C11
+    C11 -- "放大到真实规模缺什么" --> C12
+    classDef data fill:#e8f5e9,stroke:#2e7d32,color:#222
+    classDef code fill:#eef4fb,stroke:#5b8dc9,color:#222
+    classDef run fill:#fde7c8,stroke:#c98a00,color:#222
+    class C2 data
+    class C3,C4,C5,C6,C7,C8,C9 code
+    class C10,C11,C12 run
+```
+
+**说明**：
+
+- **数据**：`prepare.py` 建 65 个字符的词表，把莎士比亚全集编成 `uint16` 数组，按 9 : 1 切成训练集和验证集（[第二章](#二数据preparepy-把文本变成整数)）。
+- **配置**：`train.py` 顶层 33 个全局变量给出默认值，`configurator.py` 用 `exec` 让命令行和配置文件覆盖它们（[第三章](#三配置33-个全局变量与一个-exec)）。
+- **初始化与 I/O**：判断是否在 DDP 下运行，设随机种子，准备混合精度的 `autocast` 上下文（[第四章](#四初始化与-io)）。
+- **`get_batch`**：每次把 `.bin` 文件映射进内存，随机切出 `batch_size` 个窗口，得到输入和右移一位的目标（[第五章](#五get_batch穷人的-dataloader)）。
+- **模型初始化**：按 `init_from` 从零建模型、从 `ckpt.pt` 续训或加载 GPT-2 权重；词表大小取自数据目录里的 `meta.pkl`（[第六章](#六模型初始化三种来源)）。
+- **四层包装**：GradScaler、AdamW 优化器、`torch.compile`、DDP 依次套在模型外面（[第七章](#七四层包装gradscaler优化器compileddp)）。
+- **`estimate_loss` 与 `get_lr`**：在训练集和验证集上各取若干 batch 估计 loss；学习率按 warmup 加 cosine 衰减，是 `iter_num` 的纯函数（[第八章](#八estimate_loss-与-get_lr)）。
+- **训练循环**：每轮设学习率、到点评估并写 checkpoint、累积若干个 micro-batch 的梯度、裁剪后更新参数（[第九章](#九训练循环逐行)）。
+- **实跑**：在 MacBook 上用小配置训 2000 步，看 loss 怎么降、续写从乱码变成像样的台词（[第十章](#十实跑08m-参数2000-步7-分钟)）。
+- **改结构**：其他不动，只把层数改成 2、4、8 各跑一次，比较参数量、loss 和耗时（[第十一章](#十一改结构2-层4-层8-层)）。
+- **与真实模型的差距**：nanoGPT 各环节都有，真实预训练的差别在规模带来的新问题，表里列出每个环节去哪读（[第十二章](#十二从-nanogpt-到真实模型差什么)）。
+
 从文本到续写要过三个脚本：`prepare.py` 运行一次，把文本编码成磁盘上的整数数组；`train.py` 反复从数组里切 batch、更新模型，并定期把训练状态写成 `ckpt.pt`；`sample.py` 读回 `ckpt.pt` 生成文本。下图是这条流水线上的脚本、文件和进程内的状态，括号里是展开它的章：
 
 ```mermaid

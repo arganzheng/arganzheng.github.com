@@ -18,6 +18,52 @@ GEMM 是这个系列的转折点。一个 4096×4096×4096 的矩阵乘法有 13
 
 ## 一、总览
 
+本文按版本往前推：先算出 4096³ SGEMM 的理论下界和 cuBLAS 的位置（第二章），然后从 naive 写起，每一版解决上一版的瓶颈（第三到第六章），再补上任意形状的边界处理（第七章）。之后讨论 tile 选多大、block 怎样排满 SM（第八章），把六版放回 Roofline 看 CUDA Core 的极限（第九章），再看形状不利时怎样沿 K 拆出更多工作（第十章），最后接进 PyTorch 验证和测算（第十一章）。
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：本篇主线：从理论下界出发，逐版解决瓶颈，再处理形状与排布、汇总并实测
+flowchart TB
+    C2["<b>理论：应该多快（第二章）</b><br/>• FLOPs 与最小访存<br/>• cuBLAS 在哪里"]
+    C3["<b>v1：naive（第三章）</b><br/>• 每线程一个输出<br/>• 算术强度 0.25<br/>• cache 只救到几个百分点"]
+    C4["<b>v2：shared memory 分块（第四章）</b><br/>• tile 大小决定算术强度<br/>• 一线程一输出的分块<br/>• shared 带宽的天花板"]
+    C5["<b>v3：寄存器分块，含 v4（第五章）</b><br/>• 每线程 8×8 外积<br/>• 寄存器压力与占用率<br/>• 向量化加载、A 转置与 bank conflict"]
+    C6["<b>v5：双缓冲与软件流水（第六章）</b><br/>• 寄存器预取<br/>• cp.async 绕过寄存器<br/>• 3 套 buffer 环形轮转"]
+    C7["<b>v6：边界处理（第七章）</b><br/>M、N、K 不是 tile 的整数倍"]
+    C8["<b>tile 大小与 wave quantization（第八章）</b><br/>• tile、寄存器、占用率的三角关系<br/>• grid 与 SM 数不整除的尾波"]
+    C9["<b>Roofline 汇总（第九章）</b><br/>• 六版在 Roofline 上的位置<br/>• CUDA Core 的极限"]
+    C10["<b>split-K、stream-K 与 GEMV（第十章）</b><br/>• 小 M×N、大 K：block 不够用<br/>• GEMV：memory-bound 的极限"]
+    C11["<b>实践：接到 PyTorch（第十一章）</b><br/>• load_inline 编译四个 kernel<br/>• 与 torch.matmul 对照<br/>• TFLOPS 与占峰值百分比"]
+    classDef base fill:#e3f2fd,stroke:#1565c0
+    classDef ver fill:#fff3e0,stroke:#b45309
+    classDef shape fill:#e8f5e9,stroke:#2e7d32
+    class C2,C11 base
+    class C3,C4,C5,C6,C7 ver
+    class C8,C9,C10 shape
+    C2 -->|"有了目标，从最直接的写法开始"| C3
+    C3 -->|"瓶颈：全局读太多"| C4
+    C4 -->|"瓶颈：shared 带宽"| C5
+    C5 -->|"瓶颈：加载与计算串行"| C6
+    C6 -->|"任意形状也要算对"| C7
+    C7 -->|"tile 选多大、block 怎样排满 SM"| C8
+    C8 -->|"六版放回 Roofline"| C9
+    C9 -->|"形状不利时 block 不够"| C10
+    C10 -->|"接进 PyTorch 实测"| C11
+```
+
+**说明**：
+
+- **理论**：4096³ 的 FLOPs 和最少访存给出下界，cuBLAS 给出实际能到的目标（[第二章](#二理论4096-sgemm-应该多快)）。
+- **v1**：每次 FMA 配两次全局读，cache 挡住了大部分 HBM 流量，但请求数和 load 指令一条没少（[第三章](#三v1naive每线程一个输出)）。
+- **v2**：子块进 shared，block 内复用，算术强度跨过 ridge；一线程一输出时 shared 带宽成了上限（[第四章](#四v2shared-memory-分块)）。
+- **v3 与 v4**：每线程算 8×8 个输出，从 shared 读 16 个数做 64 次 FMA；代价是寄存器和占用率；v4 改的是从全局到 shared 的加载（[第五章](#五v3寄存器分块含-v4-的加载优化)）。
+- **v5**：`cp.async` 让下一段在途时算当前段，每个 tile 只同步一次（[第六章](#六v5双缓冲与软件流水)）。
+- **v6**：M、N、K 不整除时三个维度分别怎样处理（[第七章](#七v6边界处理)）。
+- **tile 大小与 wave quantization**：tile 越大复用越多，但寄存器和占用率跟着变；grid 不是 SM 槽位的整数倍时最后一波没排满（[第八章](#八tile-大小的三角关系与-wave-quantization)）。
+- **Roofline 汇总**：六版的点一起画上 Roofline，到 cuBLAS 的 70–80% 以后 CUDA Core 还差在哪里（[第九章](#九roofline-汇总与-cuda-core-的极限)）。
+- **split-K、stream-K 与 GEMV**：decode 时 M 很小，block 太少填不满 SM，沿 K 拆分；GEMV 是 memory-bound 的极限（[第十章](#十split-kstream-k-与-gemv)）。
+- **实践**：四个 kernel 用 `load_inline` 编进 PyTorch，与 `torch.matmul` 对照正确性，测 TFLOPS（[第十一章](#十一实践接到-pytorch验证与测算)）。
+
 GEMM 的每一次优化都在回答同一个问题：一个操作数从 HBM 读进来以后，在离 FMA 单元更近的哪一级存储里被复用多少次。下图是本文默认配置（128×128 的 C tile、BK = 8、每线程 8×8）下一个 block 的数据路径，标出每一层在哪一章展开：
 
 ```mermaid

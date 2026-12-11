@@ -25,6 +25,37 @@ updated: 2026-11-18
 
 ## 一、总览：为什么盯上训练目标
 
+本文按 MTP 模块的一生组织：它长什么样、数据怎样对齐（第二章），训练时它贡献哪一项 loss（第三章），训练完它去哪（第四章）；然后在 nanoGPT 上实际挂一个看效果（第五章），最后把参数、算力、显存的账和该不该用列出来（第六章）。
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：本篇主线：MTP 模块的结构、训练目标、推理去向，再到小模型实验与代价边界
+flowchart TB
+    C2["<b>DeepSeek-V3 的 MTP 模块（第二章）</b><br/>• 结构：两个 norm、一个投影、一个 block<br/>• 共享 embedding 与 lm_head<br/>• 每个位置多预测一个：数据的对齐"]
+    C3["<b>训练目标（第三章）</b><br/>• 主 loss + λ × MTP loss<br/>• 顺序为什么优于并行"]
+    C4["<b>推理时它去哪了（第四章）</b><br/>• 丢掉<br/>• 当投机解码的 draft"]
+    C5["<b>实验（第五章）</b><br/>• nanoGPT 上挂一个 D = 1 的 MTP 模块<br/>• 主头读数不变，MTP 头命中 45%"]
+    C6["<b>代价与边界（第六章）</b><br/>• 训练与两种推理方式下的参数、算力、显存<br/>• 什么时候不该用、什么时候值得用"]
+    C2 -->|"模块输出接到 loss 上"| C3
+    C3 -->|"训练完，模块怎么处理"| C4
+    C4 -->|"在小模型上实际跑一遍"| C5
+    C5 -->|"把多花的和换来的列成账"| C6
+    classDef train fill:#fff3e0,stroke:#b45309
+    classDef infer fill:#e3f2fd,stroke:#1565c0
+    classDef eval fill:#e8f5e9,stroke:#2e7d32
+    class C2,C3 train
+    class C4 infer
+    class C5,C6 eval
+```
+
+**说明**：
+
+- **MTP 模块**：把主干的 $$h_i$$ 与真实 $$t_{i+1}$$ 的 embedding 拼起来再过一个 block，用主干的 lm_head 预测 $$t_{i+2}$$；样本比 next-token 训练多取一个 token（[第二章](#二deepseek-v3-的-mtp-模块)）。
+- **训练目标**：MTP loss 乘 $$\lambda$$ 加到主 loss 上；喂真实 $$t_{i+1}$$ 的顺序模块比跳着猜的并行头好学（[第三章](#三训练目标)）。
+- **推理时它去哪了**：要么丢掉，部署的模型与普通 decoder-only 无异；要么留作投机解码的草稿，DeepSeek-V3 报告吞吐约 1.8 倍（[第四章](#四推理时它去哪了)）。
+- **实验**：0.8M 参数的 nanoGPT 上主任务没有稳定变好，MTP 头对下下个字符的 top-1 命中 45%，每步慢 38%（[第五章](#五实验给-nanogpt-挂一个-mtp-模块)）。
+- **代价与边界**：训练多一个 block 和一份 logits，推理可以零成本丢弃；数据受限的大模型和本来就要做投机解码的部署最值得用（[第六章](#六代价与边界)）。
+
 MTP 只在训练时给主干加一个模块、一项 loss；训练结束后这个模块有两条去向（图中括号里是展开它的章节）：
 
 ```mermaid

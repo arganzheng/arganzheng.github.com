@@ -21,6 +21,37 @@ updated: 2026-12-08
 
 ## 一、总览：一个线性项、一个二次项、一个中间量
 
+本文按「先算账，再看谁改写了账，最后看账落到系统哪里」组织：先算 full attention 下长上下文的三项成本（第二章）；再看在 attention 内部缩小范围的结构手段各把哪一项改成了什么函数（第三章）；然后看把 attention 换成固定大小递归状态的线性 attention、SSM 与混合架构（第四章）；第五章把这些落到并发数、TTFT 与调度上，第六章用 `llm_cost.py` 扫一遍上下文长度。
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：本篇主线：长上下文的三项成本，两类结构手段怎样改写它们，最后落到推理系统上
+flowchart TB
+    C2["<b>长上下文的成本（第二章）</b><br/>• attention 算量与权重算量的交叉点<br/>• prefill 的二次项：128K 请求的 11 秒<br/>• KV cache 的线性项<br/>• s² 的 logits 矩阵"]
+    C3["<b>缩短成本的结构手段（第三章）</b><br/>• sliding window，全局层与局部层交错<br/>• attention sink 与 StreamingLLM<br/>• 稀疏 attention 与 DSA<br/>• 每种手段把成本改成了什么函数"]
+    C4["<b>换掉 attention（第四章）</b><br/>• KV cache 换成递归状态<br/>• Mamba 与 delta rule<br/>• 递归、并行、分块三种算法<br/>• 混合架构的层比例，Qwen3-Next 的状态估算"]
+    C5["<b>对 Infra 的影响汇总（第五章）</b><br/>• 并发数<br/>• TTFT、chunked prefill 与序列并行"]
+    C6["<b>实践（第六章）</b><br/>• llm_cost.py 上下文长度扫描"]
+    C2 -->|"在 attention 里少看一些 token"| C3
+    C3 -->|"不再逐 token 留 K、V"| C4
+    C4 -->|"改写后的成本落到系统指标上"| C5
+    C5 -->|"用脚本扫一遍上下文长度"| C6
+    classDef cost fill:#fff3e0,stroke:#b45309
+    classDef arch fill:#e3f2fd,stroke:#1565c0
+    classDef sys fill:#e8f5e9,stroke:#2e7d32
+    class C2 cost
+    class C3,C4 arch
+    class C5,C6 sys
+```
+
+**说明**：
+
+- **长上下文的成本**：KV cache 随 $$s$$ 线性增长，prefill 的 attention 算量随 $$s^2$$ 增长，$$s \times s$$ 的 logits 矩阵写不进显存（[第二章](#二长上下文的成本)）。
+- **缩短成本的结构手段**：滑窗、交错、sink、稀疏都还是 attention，只是每个 query 少看一些 token；有的改阶，有的只改系数（[第三章](#三缩短成本的结构手段)）。
+- **换掉 attention**：线性 attention 与 SSM 把 KV cache 换成每层固定大小的状态，混合架构只留少数 full attention 层（[第四章](#四换掉-attention线性-attentionssm-与混合架构)）。
+- **对 Infra 的影响汇总**：每请求 KV 决定并发数，prefill 时间决定 TTFT 的下界，chunked prefill 与序列并行是调度和切分上的应对（[第五章](#五对-infra-的影响汇总)）。
+- **实践**：新增 `context_scan`，按上下文长度列出 KV cache、prefill FLOPs 与 attention 占比（[第六章](#六实践llm_costpy-上下文长度扫描)）。
+
 上下文长度 $$s$$ 进入三样东西：要一直留在显存里的 KV cache、prefill 时 attention 的算量、attention 内部的分数矩阵。三者随 $$s$$ 增长的函数不同，能改写它们的结构手段不同，落到推理系统上的指标也不同。下图一列画一项：
 
 ```mermaid

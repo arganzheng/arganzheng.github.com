@@ -22,17 +22,18 @@ updated: 2026-12-11
 
 ### 1. 本篇的主线：一处模型差异往下走，停在哪一层
 
-全篇只回答一个问题：一处模型差异应该停在哪一层。三层从上到下越来越贵——停在模型层只用写一个文件，穿到运行时层就要改调度和显存账，落到算子层还要按平台各给一份。本篇按这条线组织：
+全篇只回答一个问题：一处模型差异应该停在哪一层。三层从上到下越来越贵——停在模型层只用写一个文件，穿到运行时层就要改调度和显存账，落到算子层还要按平台各给一份。本篇按这条线组织：第二章先看差异从哪来、会穿过哪几层，第三、四章沿三层看 vLLM 的抽象和它的演进，第五章说抽象在哪里止步，第六章把分层排成接入的施工顺序，第七章用 DeepSeek 对照三层各一例。
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 460}}}%%
 %% 图：本篇主线：一处模型差异往下走，停在哪一层
 flowchart TB
-    D["<b>一处模型差异进来</b><br/>• 结构变了：新的归一化、新的位置编码<br/>• 状态变了：MLA、滑窗、Mamba 的递归状态<br/>• 执行方式变了：新量化格式、新 kernel"] --> L1["<b>第一层：模型层（第三章第 1–5 节）</b><br/>• 写一个模型文件、在注册表登记<br/>• 用能力协议声明支持什么<br/>• 权重名字与布局靠一张映射表对上<br/>• 最便宜：不碰调度、也不碰显存账"]
+    D["<b>一处模型差异进来（第二章）</b><br/>• 结构变了：新的归一化、新的位置编码<br/>• 状态变了：MLA、滑窗、Mamba 的递归状态<br/>• 执行方式变了：新量化格式、新 kernel"] -- "先看模型层能不能接住" --> L1["<b>第一层：模型层（第三章第 1–5 节）</b><br/>• 写一个模型文件、在注册表登记<br/>• 用能力协议声明支持什么<br/>• 权重名字与布局靠一张映射表对上<br/>• 最便宜：不碰调度、也不碰显存账"]
     L1 -->|"差异还改了「状态长什么样」"| L2["<b>第二层：运行时层（第三章第 6、7 节）</b><br/>• KV 规格变了：块怎么切、一页多大<br/>• 调度预算与显存账跟着变<br/>• 最贵的一层"]
     L2 -->|"差异还改了「怎么算」"| L3["<b>第三层：算子层（第四章）</b><br/>• attention 后端、自定义算子、IR 与量化配置<br/>• 对上层不可见，但每个平台都要给一份"]
-    L3 --> OK["<b>接得上：按施工顺序走完（第六章）</b><br/>• 差异分析 → 写模型文件 → 验收阶梯<br/>• 接不上时按层次定位（第三章第 9 节）"]
-    OK --> SPEC["<b>接得上但不够快：选择性特化（第五章）</b><br/>• 通用实现保证能跑，特化 kernel 保证跑得快<br/>• 抽象边界越窄，要特化的面积越小"]
+    L3 -- "三层都接住了，还差性能" --> SPEC["<b>抽象的边界：仍需特化 kernel（第五章）</b><br/>• 通用实现保证能跑，特化 kernel 保证跑得快<br/>• 抽象边界越窄，要特化的面积越小"]
+    SPEC -- "分层与边界清楚了，排成施工顺序" --> OK["<b>接入一个新模型的完整路径（第六章）</b><br/>• 差异分析 → 写模型文件 → 验收阶梯<br/>• 性能不够时选择性特化<br/>• 接不上时按层次定位（第三章第 9 节）"]
+    OK -- "用一个真实架构对照三层" --> DS["<b>DeepSeek 的三个特性落在哪几层（第七章）</b><br/>• MLA：latent cache 改了 KV 规格与 attention 后端<br/>• MoE：逐 token 路由落到并行配置与 fused MoE kernel<br/>• MTP：多步候选与验证落到注册表、调度预算与采样"]
     classDef chg fill:#f5f5f5,stroke:#616161;
     classDef l1 fill:#e8f5e9,stroke:#2e7d32;
     classDef l2 fill:#fff8e1,stroke:#f9a825;
@@ -42,17 +43,18 @@ flowchart TB
     class L1 l1;
     class L2 l2;
     class L3 l3;
-    class OK,SPEC out;
+    class OK,SPEC,DS out;
 ```
 
 **说明**：
 
-- **一处模型差异进来**（[第二章第 2 节](#2-新模型差异如何向下游扩散)）：那一章把「哪种差异穿过哪几层」做成了一张矩阵；本图是它的纵向读法。
+- **一处模型差异进来**（[第二章](#二痛点为什么推理引擎必须持续适配新模型)）：[第 2 节](#2-新模型差异如何向下游扩散)把「哪种差异穿过哪几层」做成了一张矩阵；本图是它的纵向读法。
 - **模型层**（[第三章第 1](#1-接入链路全景)–[5 节](#5-模型落地modelloader-与-weightsmapper)）：只改「算什么」的差异停在这里——组合已有的公共层、在注册表登记、用协议声明能力、用映射表对上权重名字。接入工作量最小，也是绝大多数新模型的情况。
 - **运行时层**（[第三章第 6](#6-模型类与运行时的接缝forward-context-与-attention-层)、[7 节](#7-横切抽象kv-规格tokenizer多模态与插件)）：一旦「状态长什么样」变了（MLA 存 latent、滑窗只留窗口内、Mamba 有递归状态），块怎么切、页多大、调度预算怎么算全都要跟着变，所以它最贵——[《KV Cache》](/kv-cache-memory-core.html)的混合 KV 一章就是这类变化的后果。
 - **算子层**（[第四章](#四适配机制的演进从临时补丁到编译化扩展)）：只改「怎么算」的差异落在这里。它对上层不可见，代价不在复杂度而在覆盖面——每个平台都要有一份实现，这也是[《硬件解耦》](/hardware-abstraction-and-portability.html)要处理的问题。
-- **按施工顺序走完**（[第六章](#六一个新模型接入-vllm-的完整路径)）：前面是分层，这一章是顺序——先判断差异落在哪层，再写、再按验收阶梯一级级过。
-- **选择性特化**（[第五章](#五适配的边界为什么仍然需要特化-kernel)）：抽象保证「能跑」，不保证「跑得快」；[第七章](#七实际案例分析deepseek-架构的工程适配)的 MLA、MoE、MTP 正好是三层各一例。
+- **抽象的边界**（[第五章](#五适配的边界为什么仍然需要特化-kernel)）：抽象保证「能跑」，不保证「跑得快」；通用算子与特化算子之间要按收益取舍。
+- **完整路径**（[第六章](#六一个新模型接入-vllm-的完整路径)）：前面是分层，这一章是顺序——先判断差异落在哪层，再写、再按验收阶梯一级级过，性能不够时才选择性特化。
+- **DeepSeek 对照**（[第七章](#七实际案例分析deepseek-架构的工程适配)）：MLA、MoE、MTP 都不止停在一层，逐项拆开后各自对应到具体的抽象与源码。
 
 ### 2. 接入一个模型时产生的几个对象：谁创建、活在哪一侧、活多久、谁能看见
 
@@ -311,7 +313,7 @@ flowchart TB
     LAZY -->|"inspect_model_cls"| CACHE{"modelinfos 缓存命中<br/>且源码 hash 一致?"}
     LAZY -->|"load_model_cls"| LOAD["<b>importlib.import_module</b><br/>→ initialize_model<br/>model_cls(vllm_config, prefix)"]
     CACHE -->|"是"| MI["<b>_ModelInfo → ModelConfig</b><br/>• runner_type / convert_type<br/>• supports_pp / is_hybrid ..."]
-    CACHE -->|"否"| SUB["<b>_run_in_subprocess</b><br/>子进程 import 并做 Protocol 检查<br/>主进程不初始化 CUDA"]
+    CACHE -->|"否"| SUB["<b>_run_in_subprocess</b><br/>• 子进程 import 并做 Protocol 检查<br/>• 主进程不初始化 CUDA"]
     SUB -->|"写回缓存"| MI
     REGD --> MI
     classDef lazy fill:#fff3e0,stroke:#e65100;
@@ -556,7 +558,7 @@ flowchart TB
     subgraph RT["公共 Attention 层与后端：替模型管状态"]
         direction TB
         AL["<b>Attention 层</b><br/>构造时 get_attn_backend 选定后端"]
-        OP["<b>unified_attention_with_output</b><br/>get_attention_context(layer_name)<br/>取出本层 attn_metadata 与 kv_cache"]
+        OP["<b>unified_attention_with_output</b><br/>• get_attention_context(layer_name)<br/>• 取出本层 attn_metadata 与 kv_cache"]
         IMPL["<b>后端 impl.forward</b><br/>FlashAttention / FlashInfer / Triton / MLA …"]
         AL --> OP --> IMPL
     end

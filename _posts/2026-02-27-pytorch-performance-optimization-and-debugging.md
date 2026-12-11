@@ -24,6 +24,48 @@ updated: 2026-11-17
 
 ## 一、总览：一次 step 的时间去哪了
 
+本文按**先测对、再归类、再开处方**组织：第二到第四章是度量，先弄清异步执行下怎样正确计时、怎样得到可信的数字、怎样从 Profiler 和 Nsight 的输出看出瓶颈属于哪一类；第五到第七章是时间维度的五类瓶颈，按 CPU 侧、GPU 侧、两侧之间分章，每章给出诊断和处方；第八章是空间维度，显存；第九章用一个 Transformer block 的训练 step 把这套流程完整走一遍。
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：本篇主线：度量三章、时间维度三章、空间维度一章，最后一个完整案例
+flowchart TB
+    C2["<b>异步执行模型（第二章）</b><br/>• time.time() 为什么会骗你<br/>• Stream 是队列<br/>• 同步是测量的边界"]
+    C3["<b>Benchmark 方法（第三章）</b><br/>• torch.utils.benchmark 与 warmup<br/>• 口径决定结论<br/>• 正确性测试先于性能"]
+    C4["<b>Profiler 与 Nsight（第四章）</b><br/>• torch.profiler 的表格与时间线<br/>• Nsight Systems 与 Nsight Compute<br/>• 从形态到归类"]
+    C5["<b>CPU 侧瓶颈（第五章）</b><br/>• Python-bound 与 Launch-bound<br/>• 六个处方：增大 batch、融合、CUDA Graphs 等"]
+    C6["<b>GPU 侧瓶颈（第六章）</b><br/>• Memory-bound 与 Compute-bound<br/>• Roofline<br/>• 处方：融合、低精度、数据布局"]
+    C7["<b>两侧之间的瓶颈（第七章）</b><br/>• Sync-bound 与隐式同步点<br/>• 批量取回、异步拷贝、多 Stream 重叠<br/>• 特例：数据加载"]
+    C8["<b>显存（第八章）</b><br/>• 构成与 Caching Allocator<br/>• 碎片、峰值、泄漏<br/>• 时间与空间的交换"]
+    C9["<b>完整案例（第九章）</b><br/>• Transformer block 的训练 step<br/>• 四轮修改与优化报告"]
+    C2 -- "计时边界定了，怎样得到稳定的数" --> C3
+    C3 -- "数可信了，看时间花在哪一类" --> C4
+    C4 -- "GPU 稀疏、CPU 在忙" --> C5
+    C5 -- "Kernel 变大后，瓶颈移到 GPU" --> C6
+    C6 -- "两侧互相等待" --> C7
+    C7 -- "时间之外的另一个维度" --> C8
+    C8 -- "诊断流程在一个真实 step 上走一遍" --> C9
+    classDef measure fill:#f4f4f4,stroke:#888;
+    classDef time fill:#fde9d9,stroke:#c0392b;
+    classDef space fill:#e8f5e9,stroke:#1e8449;
+    classDef case fill:#e0f2fe,stroke:#0369a1;
+    class C2,C3,C4 measure;
+    class C5,C6,C7 time;
+    class C8 space;
+    class C9 case;
+```
+
+**说明**：
+
+- **异步执行模型**：CPU 把 Kernel 提交到 Stream 后立即返回，计时必须在同步点之间做（[第二章](#二度量1异步执行模型正确计时的前提)）。
+- **Benchmark 方法**：用 `torch.utils.benchmark`、先 warmup、明确测什么、先过正确性测试、控制变量（[第三章](#三度量2benchmark-方法怎么得到可信的数字)）。
+- **Profiler 与 Nsight**：读 `torch.profiler` 的表格和时间线，必要时用 Nsight Systems 看系统时间线、Nsight Compute 看单个 Kernel，把形态归到五类之一（[第四章](#四度量3profiler-与-nsight怎么看出瓶颈属于哪一类)）。
+- **CPU 侧瓶颈**：每个算子在 CPU 上有固定成本，Kernel 太小或 Python 太多时 GPU 空等；六个处方从增大 batch 到把非计算工作移出循环（[第五章](#五时间维度1cpu-侧python-bound-与-launch-bound)）。
+- **GPU 侧瓶颈**：用 Arithmetic Intensity 和 Roofline 判断 Kernel 卡在带宽还是算力，处方是融合、低精度和数据布局（[第六章](#六时间维度2gpu-侧memory-bound-与-compute-bound)）。
+- **两侧之间的瓶颈**：隐式同步点让两侧轮流空闲，处方是降低同步频率、异步拷贝、多 Stream 重叠（[第七章](#七时间维度3两侧之间sync-bound)）。
+- **显存**：训练显存的构成、`allocated` 与 `reserved`、碎片、峰值和泄漏，以及 Activation Checkpointing 这类时间与空间的交换（[第八章](#八空间维度显存)）。
+- **完整案例**：一个 Transformer block 的训练 step，按诊断流程归类、修改、复测，最后写出优化报告（[第九章](#九一个完整案例transformer-block-的训练-step)）。
+
 一次训练 step 从取 batch 到参数更新，要穿过下面这些环节。本文的五类时间瓶颈和显存问题，各自落在其中一个环节上：
 
 ```mermaid

@@ -25,6 +25,43 @@ MHA（Multi-Head Attention，多头注意力）、MQA（Multi-Query Attention，
 
 ## 一、总览：四种 attention、一把尺子
 
+本文按「缓存里存什么」组织：先说明 decode 为什么要缓存 K、V，以及这份缓存每 token 多大（第二章）；然后按压缩的方向看各种结构：MQA 与 GQA 减少 KV head（第三章），MLA 把每个 token 的 K、V 压成一个 latent（第四章），DeepSeek-V4 再沿序列方向把几个 token 合成一条（第五章）。结构之外，prefill 的 $$s \times s$$ 中间结果由 FlashAttention 处理（第六章），推理引擎还能从分页、共享和量化三处省（第七章）；第八章把这些写进 `llm_cost.py`。
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：本篇主线：从 KV cache 的大小，到减 head、压宽度、压条数三种结构，再到 prefill 与引擎一侧
+flowchart TB
+    C2["<b>为什么需要 KV cache（第二章）</b><br/>• decode 时 attention 的形态<br/>• 不缓存的代价<br/>• 大小公式，decode 的第二项流量"]
+    C3["<b>MQA 与 GQA（第三章）</b><br/>• 直接减少 KV head<br/>• 对 decode 算术强度的影响<br/>• 与张量并行的边界"]
+    C4["<b>MLA（第四章）</b><br/>• K、V 压成一个 latent<br/>• RoPE 与低秩压缩不兼容<br/>• 矩阵吸收，与 GQA 同尺对比"]
+    C5["<b>沿序列方向压缩（第五章）</b><br/>• DeepSeek-V4 的 CSA 与 HCA<br/>• 4 个或 128 个 token 合成一条<br/>• DeepSeek-V4.1-Flash：每 token 890 字节"]
+    C6["<b>中间结果与 FlashAttention（第六章）</b><br/>• prefill 的 4 GiB 中间结果<br/>• FlashAttention 的 IO 复杂度<br/>• 因果掩码与 sliding window"]
+    C7["<b>KV cache 的工程变量（第七章）</b><br/>• 分页：碎片率<br/>• prefix 共享<br/>• 量化：字节数减半"]
+    C8["<b>实践（第八章）</b><br/>• llm_cost.py 加上 KV cache<br/>• 每 token 字节、decode 强度、最大并发"]
+    C2 -->|"每 token 字节数里先减 head 数"| C3
+    C3 -->|"再压每个 token 的宽度"| C4
+    C4 -->|"宽度之外再压条数"| C5
+    C5 -->|"decode 读缓存之外，prefill 的中间结果放哪"| C6
+    C6 -->|"模型结构之外，引擎一侧还能省什么"| C7
+    C7 -->|"写进脚本算一遍"| C8
+    classDef why fill:#fff3e0,stroke:#b45309
+    classDef arch fill:#e3f2fd,stroke:#1565c0
+    classDef sys fill:#e8f5e9,stroke:#2e7d32
+    class C2 why
+    class C3,C4,C5 arch
+    class C6,C7,C8 sys
+```
+
+**说明**：
+
+- **为什么需要 KV cache**：causal 结构下前面 token 的 K、V 不会变，缓存下来就不用每步重算；代价是每 token $$2 \cdot L \cdot n_{kv} \cdot d_{head} \cdot \text{bytes/elem}$$ 的显存，以及 decode 每步整份读一遍（[第二章](#二为什么需要-kv-cache)）。
+- **MQA 与 GQA**：几个 query head 共用一组 K、V，缓存按组数缩小，decode attention 的算术强度按组大小升高（[第三章](#三mqa-与-gqa直接减少-kv-head)）。
+- **MLA**：缓存一个 512 维 latent 加 64 维 RoPE key；RoPE 要单独解耦出来，矩阵吸收让 decode 直接在 latent 上算（[第四章](#四mla把-kv-压成一个-latent)）。
+- **沿序列方向压缩**：前两种压的是每条的宽度，DeepSeek-V4 压的是条数，CSA 层 4 个 token 一条、HCA 层 128 个 token 一条（[第五章](#五沿序列方向压缩deepseek-v4-的-csa-与-hca)）。
+- **中间结果与 FlashAttention**：prefill 时 $$s \times s$$ 的分数矩阵不落 HBM，分块在片上算完（[第六章](#六attention-的中间结果与-flashattention-的-io-复杂度)）。
+- **KV cache 的工程变量**：不改模型，改的是能用上的显存比例、多条请求之间的复用和每个元素的字节数（[第七章](#七kv-cache-的工程变量)）。
+- **实践**：给 `llm_cost.py` 加上 `kv_bytes_per_token`、`decode_attn_intensity`、`max_concurrency` 三个函数（[第八章](#八实践给-llm_costpy-加上-kv-cache)）。
+
 decode（逐 token 生成）的每一步，每一层都做同一组动作：新 token 算出自己的 query 和一行要缓存的内容，把这一行追加进 KV cache，再用 query 把整份 cache 读一遍。四种结构改的只是「这一行里存什么」。下图画的是一层、一步里的数据流，并标出每个环节在哪一章展开：
 
 ```mermaid

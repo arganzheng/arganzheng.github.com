@@ -21,6 +21,46 @@ date: 2026-06-06
 
 ## 一、总览
 
+本文按一个 CUDA 程序员迁移时遇到的先后次序组织：先把 CANN 的各层与 CUDA 工具链对上号（第二章），再看硬件上计算单元与核内存储长什么样（第三章），然后逐段读一个 Add 算子（第四章）。读这份代码会卡在两处：核内 buffer 的分配与段间同步（第五章）、数据怎么切给多核和多个 tile（第六章）。往外一层是 host 侧怎么启动、怎么验证（第七章），往上一层是 GEMM 为什么要换成高阶 API（第八章），最后汇总一张概念映射表和迁移清单（第九章）。
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：本篇主线：从 CANN 分层与 AI Core 硬件，到读完一个 Add，再补上 buffer 管理、切分、host 侧与 Cube，最后汇总映射
+flowchart TB
+    C2["<b>CANN 的分层（第二章）</b><br/>• 与 CUDA 工具链层层对照<br/>• Kernel Launch 与框架接入两条路"]
+    C3["<b>AI Core（第三章）</b><br/>• Vector 与 Cube 两种计算单元<br/>• 核内存储层次：UB、L1、L0<br/>• 搬运单元 MTE"]
+    C4["<b>一个 Add 的全文（第四章）</b><br/>• Init 与 Process<br/>• CopyIn、Compute、CopyOut 三段"]
+    C5["<b>TPipe 与 TQue（第五章）</b><br/>• 核内 buffer 的分配器<br/>• EnQue / DeQue 的段间同步<br/>• 为什么它不是 warp"]
+    C6["<b>切分（第六章）</b><br/>• blockDim 不是 CUDA 的 block<br/>• tile 大小的约束<br/>• 双缓冲重叠什么、不保证什么<br/>• 尾块与对齐"]
+    C7["<b>host 侧与三种运行模式（第七章）</b><br/>• AscendCL 与 tiling<br/>• CPU 调试、仿真、真机"]
+    C8["<b>从 Add 到 Matmul（第八章）</b><br/>• Cube 的数据流与分形布局<br/>• TCubeTiling 与 Matmul 高阶 API"]
+    C9["<b>概念映射总表与迁移清单（第九章）</b><br/>一对一、要改写、没有对应物三类"]
+    classDef map fill:#e3f2fd,stroke:#1565c0
+    classDef code fill:#fff3e0,stroke:#b45309
+    classDef out fill:#e8f5e9,stroke:#2e7d32
+    class C2,C3,C9 map
+    class C4,C5,C6 code
+    class C7,C8 out
+    C2 -->|"工具链对上了，看硬件本身"| C3
+    C3 -->|"有了硬件图，读一份完整代码"| C4
+    C4 -->|"代码里的队列是怎么回事"| C5
+    C5 -->|"buffer 之外，数据怎么切"| C6
+    C6 -->|"切分方案由 host 算出并传进来"| C7
+    C7 -->|"GEMM 要多走两级存储"| C8
+    C8 -->|"把两边的概念对齐成一张表"| C9
+```
+
+**说明**：
+
+- **CANN 的分层**：驱动、运行时、算子库、编译器各层与 CUDA 的对应物；写算子有 Kernel Launch 和框架接入两条路，本篇走前者（[第二章](#二cann-的分层与-cuda-工具链对照)）。
+- **AI Core**：Vector 和 Cube 两种计算单元，各自的输入输出只能放在核内 buffer 里，GM 与核内之间的搬运由独立的 MTE 单元执行（[第三章](#三ai-corevectorcube-与核内的存储层次)）。
+- **一个 Add 的全文**：官方样例逐段读，`CopyIn → Compute → CopyOut` 三段代替了 CUDA 里「线程直接读写全局地址」的写法（[第四章](#四一个-add-的全文)）。
+- **TPipe 与 TQue**：`TPipe` 预先划好核内空间，`TQue` 按块发放，`EnQue` / `DeQue` 展开成硬件的 set / wait 信号（[第五章](#五tpipe-与-tque核内-buffer-的分配器与段间同步)）。
+- **切分**：`blockDim` 是核数而不是线程块数；tile 大小受核内空间约束；双缓冲让搬运与计算落到不同单元上；尾块与对齐是样例回避了的问题（[第六章](#六切分blocktile双缓冲尾块与对齐)）。
+- **host 侧与三种运行模式**：`aclInit`、`aclrtMalloc`、stream 与 CUDA 运行时几乎逐个对应，真实算子的切分在这里算好传进来；同一份 kernel 源码可在 CPU、仿真器和真机上跑（[第七章](#七host-侧与三种运行模式)）。
+- **从 Add 到 Matmul**：Cube 路径多出 L1 与 L0 两级和一套分形布局要求，所以官方给的是 `Matmul` 高阶 API（[第八章](#八从-add-到-matmulcube-与高阶-api)）。
+- **概念映射总表与迁移清单**：哪些概念一对一搬过来、哪些要改写、哪些在另一边没有对应物（[第九章](#九概念映射总表与迁移清单)）。
+
 一个 Ascend C 算子跑起来是这样一条路：host 侧把数据放进 Global Memory 并启动若干个核，每个核认领一段数据，把其中一个 tile 从核外搬进核内 buffer、在 Vector 单元上算完、再搬回核外，循环到本核那段做完。路上的每一站与它所在的章节：
 
 ```mermaid

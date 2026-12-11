@@ -44,6 +44,51 @@ optimizer.step()
 
 ## 一、总览：从数学求导到运行时系统
 
+本文**从数学走到运行时**：第二章讲反向传播要算的东西（链式法则、VJP）；第三到第六章讲 PyTorch 怎样在运行时把它做出来——forward 边算边建图，图上的节点和属性，`backward()` 沿图走回参数，图为反向保存了哪些值、活多久；第七、八章讲怎样控制和扩展这套机制；第九章用一个 Mini-Autograd 复现它，第十章整理出错时的排查顺序。
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：本篇主线：从链式法则到运行时的计算图、反向执行与保存值，再到控制、扩展、复现与排查
+flowchart TB
+    C2["<b>从数学求导到自动求导（第二章）</b><br/>• 链式法则<br/>• Jacobian 与 VJP<br/>• 为什么从标量 Loss 开始"]
+    C3["<b>动态计算图（第三章）</b><br/>• forward 边算边建图<br/>• 每次 forward 一张新图"]
+    C4["<b>图上的属性（第四章）</b><br/>• requires_grad<br/>• leaf 与 non-leaf<br/>• grad_fn 与 AccumulateGrad"]
+    C5["<b>backward 与梯度累积（第五章）</b><br/>• 一次 backward 的过程<br/>• .grad 默认累积、zero_grad<br/>• 多次 backward 与图的释放"]
+    C6["<b>保存值与生命周期（第六章）</b><br/>• backward 为什么要保存中间值<br/>• 保存输出可能留住整张图<br/>• saved_tensors_hooks"]
+    C7["<b>梯度控制（第七章）</b><br/>• detach()、no_grad()、inference_mode()<br/>• 与 model.train() / eval() 的组合"]
+    C8["<b>自定义 autograd.Function（第八章）</b><br/>• save_for_backward<br/>• 多输入与不可导输入"]
+    C9["<b>Mini-Autograd（第九章）</b><br/>• Value 节点、加法与乘法<br/>• 拓扑排序与 backward"]
+    C10["<b>常见问题与排查（第十章）</b><br/>• 链路没接上或被切断<br/>• 保存值被 in-place 改了<br/>• 梯度没清、图已释放"]
+    C2 -- "VJP 在运行时记在哪里" --> C3
+    C3 -- "图由哪些 Tensor 属性决定" --> C4
+    C4 -- "沿 grad_fn 走回 leaf" --> C5
+    C5 -- "反向用到的值存了多久" --> C6
+    C6 -- "怎样少建图、少存值" --> C7
+    C7 -- "内置公式不够时自己写反向" --> C8
+    C8 -- "用一个小系统复现全部机制" --> C9
+    C9 -- "回到 PyTorch 的报错" --> C10
+    classDef math fill:#e0f2fe,stroke:#0369a1;
+    classDef runtime fill:#fef3c7,stroke:#b45309;
+    classDef ctrl fill:#f3e8ff,stroke:#7e22ce;
+    classDef prac fill:#dcfce7,stroke:#15803d;
+    class C2 math;
+    class C3,C4,C5,C6 runtime;
+    class C7,C8 ctrl;
+    class C9,C10 prac;
+```
+
+**说明**：
+
+- **从数学求导到自动求导**：每一步运算只需算「上游梯度乘本步 Jacobian」（VJP），不必构造 Jacobian；Loss 是标量，所以反向从它出发（[第二章](#二从数学求导到自动求导)）。
+- **动态计算图**：Eager 模式下 forward 每执行一个需要梯度的算子就记一个反向节点，图随执行动态生成（[第三章](#三动态计算图每次执行都记录一条新路径)）。
+- **图上的属性**：`requires_grad` 决定是否记录，leaf 是反向的终点，`grad_fn` 把 non-leaf 接到反向节点上（[第四章](#四requires_gradleaf-tensor-与-grad_fn)）。
+- **backward 与梯度累积**：Engine 从 `loss.grad_fn` 逆序执行节点，梯度累加到 leaf 的 `.grad`，因此每个 step 要清零；图在 backward 后默认释放（[第五章](#五backward反向传播与梯度累积)）。
+- **保存值与生命周期**：节点为算 VJP 保存 forward 的输入或输出，它们是训练显存里随 batch 增长的部分（[第六章](#六计算图中的保存值与生命周期)）。
+- **梯度控制**：`detach()` 切断一个 Tensor，`no_grad()` 与 `inference_mode()` 在一段代码里关闭记录，`model.eval()` 管的是另一件事（[第七章](#七detachno_grad-与-inference_mode)）。
+- **自定义 `autograd.Function`**：自己写 forward 和 backward，决定保存什么（[第八章](#八自定义-autogradfunction)）。
+- **Mini-Autograd**：用 Python 标量复现节点、拓扑排序和反向累加（[第九章](#九实现一个-mini-autograd)）。
+- **常见问题与排查**：按一张七步的表依次排查典型报错和梯度异常（[第十章](#十autograd-常见问题与排查方法)）。
+
 一个训练 step 里，Autograd 涉及的对象连成一个环：forward 一边算数值一边建反向节点，`loss.backward()` 让引擎沿这些节点走回参数，梯度落在参数的 `.grad` 上，Optimizer 读它更新参数，下一个 step 再建一张新图。
 
 ```mermaid

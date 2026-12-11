@@ -33,11 +33,40 @@ updated: 2026-12-11
 
 ### 1. 本篇的主线：两类变化在三个进程里各被吸收一段
 
-两类输出变化看起来都发生在最后那一步采样，实际上它们沿请求路径向上游捅了很深——一个 JSON schema 的代价全部落在调度器进程和 TTFT 上，一个 `repetition_penalty` 的代价全部落在 Worker 每一步的显存与带宽上。本篇按这条路径组织：
+本篇先把**两类输出变化**分开讲，再把它们放回多卡和同一步里看，最后讲 token 采出之后的解析：第二、三章各讲一类变化在单卡上怎样被吸收；第四章把它们放到多卡与 PD 分离下，看谁采样、掩码怎么送、grammar 在哪编译；第五章把两类变化和投机解码同时打开，排出一步之内的先后；第六章离开「采出哪个 token」，看同一串 token 怎样切成响应字段。
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：本篇主线：两类变化分开讲，再放回多卡和同一步里，最后解析输出
+flowchart TB
+    C2["<b>采样语义（第二章）</b><br/>• 参数从请求到张量，按行存在常驻 batch 里<br/>• Sampler 以「是否改变 argmax」组织的流水线<br/>• LogitsProcessor 接口与 penalties 的代价"]
+    C3["<b>输出约束（第三章）</b><br/>• 约束生效的四个位置与后端抽象<br/>• 调度器进程编译 grammar、每步填 bitmask<br/>• 与投机解码、reasoning 模式的配合"]
+    C4["<b>多卡与 PD 分离（第四章）</b><br/>• TP 每个 rank 都采样，PP 只有末 stage 采样<br/>• 掩码随 RPC 送到每个 worker<br/>• PD 两侧各编译一次 grammar"]
+    C5["<b>一步之内的顺序（第五章）</b><br/>• 结构化输出、投机解码与 penalties 同时开启<br/>• 掩码在最前，拒绝采样在后"]
+    C6["<b>输出解析（第六章）</b><br/>• 同一串 token 切成 content、reasoning、tool_calls<br/>• 约束在前、解析在后"]
+    classDef kind fill:#eef5ff,stroke:#5880b4
+    classDef put fill:#fff8e1,stroke:#f9a825
+    classDef parse fill:#eff9f4,stroke:#4b9477
+    class C2,C3 kind
+    class C4,C5 put
+    class C6 parse
+    C2 -- "改分布之外，还要挖掉不合法的 token" --> C3
+    C3 -- "两类变化放到多卡与两个实例上" --> C4
+    C4 -- "同时打开时，一步之内谁先谁后" --> C5
+    C5 -- "token 采出之后，切成响应字段" --> C6
+```
+
+**说明**：
+
+- 蓝色的[第二章](#二采样语义让同一个-batch-里的每一行按自己的规矩走)和[第三章](#三输出约束把-grammar-变成每步一张掩码)各讲**一类变化**：采样语义改写每行的分布，代价落在 Worker；输出约束改写分布的支撑集，代价落在调度器进程和 TTFT；
+- 黄色的[第四章](#四多卡与-pd-分离下的适配)和[第五章](#五一步之内的顺序)把两类变化**放回真实部署**：一个放到多张卡和 P、D 两个实例上，一个放到同时开投机解码的一步里；
+- 绿色的[第六章](#六输出解析同一串-token-拆成-contentreasoning-与-tool_calls)不改任何 token，只决定客户端看到的结构，它和第三章靠 `tool_choice` 连在一起。
+
+两类输出变化看起来都发生在最后那一步采样，实际上它们沿请求路径向上游捅了很深——一个 JSON schema 的代价全部落在调度器进程和 TTFT 上，一个 `repetition_penalty` 的代价全部落在 Worker 每一步的显存与带宽上。沿请求路径看，它们在三个进程里各被吸收一段：
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 460}}}%%
-%% 图：本篇主线：输出语义的变化在三个进程里各被吸收一段
+%% 图：输出语义的变化在三个进程里各被吸收一段
 flowchart TB
     API["<b>API 进程：先校验，再决定后端（第三章第 1 节）</b><br/>• 校验采样参数与 schema<br/>• 为这个请求选结构化输出后端<br/>• tool_choice 在这里被翻成一条约束"] --> SCH["<b>调度器进程：编译一次，然后每步一张掩码（第三章）</b><br/>• 首次要编译 grammar，请求挂在一个等待状态上<br/>• 每步在 CPU 上为每行填一张词表大小的掩码，与 forward 重叠<br/>• 步后推进状态机；开投机时还要先过滤 draft"]
     SCH --> RUN["<b>Worker：按行准备参数（第二章第 1、5 节）</b><br/>• 持久 batch 里按下标存每请求的采样参数<br/>• 增删行时要同步各处理器的状态<br/>• 开 penalties 时每步上传历史输出、重建直方图"]

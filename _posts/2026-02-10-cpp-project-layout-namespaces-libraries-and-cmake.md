@@ -41,6 +41,35 @@ PyTorch 在本篇里是被拆开看的样本，与系列其他篇一样——目
 
 ## 一、总览
 
+本篇按一个翻译单元身上的三个维度组织：名字（命名空间，第二章）、目录与库（CMake 把哪些目录编进哪个库，第三章）、以及这些库在 PyTorch 里怎样编出来、打进 wheel（第四章）；第五章动手搭一个同样结构的 mini-c10，第六章是读写大 C++ 项目时按阶段定位错误的办法。
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：本篇主线：名字、目录与库、PyTorch 的构建与打包，再亲手搭一遍，最后是定位错误
+flowchart TB
+    C2["<b>命名空间（第二章）</b><br/>• c10::、at::、torch:: 对应三个层次<br/>• torch:: 如何「包含」at::<br/>• 一个命名空间可以横跨多个库"]
+    C3["<b>源码布局与库布局（第三章）</b><br/>• 目录 → 库：用一个小工程实现<br/>• PUBLIC 与 PRIVATE<br/>• import torch 时加载了什么<br/>• 自定义扩展链接到哪一个"]
+    C4["<b>PyTorch 的构建与打包（第四章）</b><br/>• 小工程的每条命令在 PyTorch 里的写法<br/>• stub.c 与 setup.py：_C 怎么编出来<br/>• 从 setup.py 到 wheel 再到下游扩展"]
+    C5["<b>实践二：mini-c10（第五章）</b><br/>• 目录结构<br/>• 第一个符号：Version.h / Version.cpp<br/>• 手工走一遍四个阶段<br/>• CMake 骨架"]
+    C6["<b>工程实践建议与常见错误（第六章）</b><br/>• 按阶段定位错误<br/>• 头文件卫生<br/>• 链接与部署<br/>• 读 PyTorch 源码的定位技巧"]
+    C2 -- "名字不决定符号进哪个库" --> C3
+    C3 -- "小工程的写法在 PyTorch 里对应哪几行" --> C4
+    C4 -- "照同样的结构自己搭一个" --> C5
+    C5 -- "搭的过程中会遇到的错误" --> C6
+    classDef dim fill:#eef4fb,stroke:#5b8dc9,color:#222
+    classDef prac fill:#e8f5e9,stroke:#2e7d32,color:#222
+    class C2,C3,C4 dim
+    class C5,C6 prac
+```
+
+**说明**：
+
+- **命名空间**：`c10::`、`at::`、`torch::` 对应三个层次，但命名空间只是语言特性，编译后只剩符号名里的一段前缀，一个命名空间可以分布在好几个库里（[第二章](#二命名空间c10attorch-的分工)）。
+- **源码布局与库布局**：哪个目录编进哪个库由 CMake target 的源文件清单决定，依赖通过 `PUBLIC` / `PRIVATE` 传给下游；`import torch` 加载的是这些库组成的一条链，扩展按用到的符号决定链接哪一个（[第三章](#三pytorch-的源码布局与库布局)）。
+- **PyTorch 的构建与打包**：小工程的每条命令在 PyTorch 的 CMake 文件里都有对应的一行；`_C` 由 setuptools 从 `stub.c` 编出，`setup.py` 再把库、头文件和 CMake 配置打进 wheel，供下游扩展使用（[第四章](#四回到源码)）。
+- **实践二**：建出 mini-c10 的目录和 CMake 骨架，手工走一遍四个阶段，编出第一个能被链接的 `libminic10.so`（[第五章](#五实践二mini-c10-的目录结构与第一个可链接的库)）。
+- **工程实践建议与常见错误**：按报错出现的阶段定位原因，头文件、链接与部署各自的注意点，以及读 PyTorch 源码时怎样找到一个名字所在的目录和库（[第六章](#六工程实践建议与常见错误)）。
+
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 320}}}%%
 %% 图：一个翻译单元的名字、目录与库：从源码到 wheel 再到下游扩展
@@ -82,8 +111,6 @@ flowchart TB
 > Java 的 `package com.foo.bar` 一句声明同时给出类的全名和 class 文件的目录 `com/foo/bar/`，按 Maven / Gradle 的惯例，一个模块目录又打成一个 jar。C++ 里名字、目录、库各由一套机制决定：知道一个类型叫 `torch::autograd::Node`，推不出它在哪个目录，也推不出要链接哪个 `.so`。
 
 ### 2. 本文的章节安排
-
-前三章是 PyTorch 的三个维度各是怎么划的，第五章动手搭一个同样结构的骨架，第六章是读任何大 C++ 项目时的定位技巧。
 
 | 章 | 主题 | 内容 |
 |---|---|---|

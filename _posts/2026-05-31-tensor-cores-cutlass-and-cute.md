@@ -25,13 +25,47 @@ updated: 2026-11-18
 
 ## 一、总览
 
+本文从一条指令往上搭：先看 Tensor Core 的一条指令做什么、每周期能做多少（第二章），再看这条指令要求操作数在 32 个线程的寄存器里怎么摆、怎样用 `ldmatrix` 从 shared 装进去（第三章）；用这两样写一个 Ampere BF16 GEMM（第四章）。Hopper 的 TMA、wgmma 和 warp specialization 改掉了这套结构里喂不饱 Tensor Core 的部分（第五章）。CUTLASS 与 CuTe 把手写 kernel 里的每个决定变成模板参数和 Layout（第六章），PyTorch 和 vLLM 经 cuBLAS、cuBLASLt 和 CUTLASS 用上这些 kernel（第七章）。
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：本篇主线：从一条 mma 指令到手写 Ampere GEMM，再到 Hopper、CUTLASS 与框架里的用法
+flowchart TB
+    C2["<b>Tensor Core 做什么（第二章）</b><br/>• 一条指令，一个小矩阵乘加<br/>• 每 SM 每周期 1024 次乘加<br/>• 三代编程接口"]
+    C3["<b>fragment 布局与 ldmatrix（第三章）</b><br/>• m16n8k16 的三个 fragment<br/>• ldmatrix 与 .trans 变体<br/>• shared memory 为什么必须 swizzle"]
+    C4["<b>实践：Ampere BF16 GEMM（第四章）</b><br/>• 先算理论<br/>• 设计、代码、测试<br/>• 预期与差距"]
+    C5["<b>Hopper（第五章）</b><br/>• TMA：一条指令搬一个多维 tile<br/>• wgmma：从 shared 直接读操作数<br/>• warp specialization：生产者与消费者"]
+    C6["<b>CUTLASS 与 CuTe（第六章）</b><br/>• 2.x 与 3.x<br/>• 3.x 的分层<br/>• CuTe Layout：从坐标到偏移的函数<br/>• 读 CUTLASS GEMM 实例"]
+    C7["<b>PyTorch 与 vLLM 怎样用 Tensor Core（第七章）</b><br/>• ATen matmul → cuBLAS / cuBLASLt<br/>• vLLM 用 CUTLASS 写 cuBLAS 不提供的 GEMM"]
+    classDef inst fill:#e3f2fd,stroke:#1565c0
+    classDef kern fill:#fff3e0,stroke:#b45309
+    classDef lib fill:#e8f5e9,stroke:#2e7d32
+    class C2,C3 inst
+    class C4,C5 kern
+    class C6,C7 lib
+    C2 -->|"指令规定了操作数在寄存器里的位置"| C3
+    C3 -->|"mma 与 ldmatrix 组成一个 kernel"| C4
+    C4 -->|"Hopper 上这套结构喂不饱 Tensor Core"| C5
+    C5 -->|"每个决定变成模板参数"| C6
+    C6 -->|"框架怎样用上这些 kernel"| C7
+```
+
+**说明**：
+
+- **Tensor Core 做什么**：一条 `mma.sync` 由整个 warp 合作完成一个小矩阵乘加；每 SM 每周期的乘加数决定了它与 CUDA Core 的差距；`wmma`、`mma.sync`、`wgmma` 是三代编程接口（[第二章](#二tensor-core-做什么)）。
+- **fragment 布局与 ldmatrix**：哪个 lane 的哪个寄存器放矩阵的哪个元素由 PTX ISA 规定；`ldmatrix` 按这个规定从 shared 装载，shared 不 swizzle 就有 bank conflict（[第三章](#三fragment-布局与-ldmatrix)）。
+- **实践：Ampere BF16 GEMM**：先算理论上限，再设计 tile 与流水、写代码、测正确性，最后比较预期与实测的差距（[第四章](#四实践ampere-bf16-gemm)）。
+- **Hopper**：TMA 把搬运从线程手里拿走，wgmma 直接读 shared，搬运与计算分给两种 warpgroup（[第五章](#五hoppertmawgmma-与-warp-specialization)）。
+- **CUTLASS 与 CuTe**：tile 形状、warp 排布、fragment 布局、swizzle、流水深度都成了模板参数，线程与数据的对应统一用 CuTe Layout 表达（[第六章](#六cutlass-与-cute)）。
+- **PyTorch 与 vLLM**：PyTorch 不写 GEMM kernel，按 dtype 和 bias 走 cuBLAS 或 cuBLASLt；vLLM 用 CUTLASS 组装 FP8、blockwise、grouped 等 cuBLAS 不提供的 GEMM（[第七章](#七pytorch-与-vllm-如何使用-tensor-core)）。
+
 ### 1. 三条数据流的差别
 
 - **计算单元变了**：从"每线程一个 $$TM \times TN$$ 累加器"变成"每 warp 若干个 mma fragment"。累加器仍在寄存器里，但它属于 warp 而不是线程——每个线程持有的是一个 $$16 \times 8$$ 结果矩阵里由硬件规定的 4 个位置。
 - **数据流变了**：从"shared → 寄存器（任意布局）"变成"shared → `ldmatrix` → fragment（固定布局）→ `mma`"。因为 `mma` 指令对 32 个线程各自寄存器里放的是矩阵的哪几个元素有硬性规定，所以你必须关心布局；`ldmatrix` 是硬件提供的"按这个规定从 shared memory 装载"的指令。
 - **Hopper 上再进一步**：数据流变成"TMA → shared（swizzled）→ `wgmma` 直接读 shared"，寄存器里只剩累加器，搬运工作从线程手里拿走交给硬件。
 
-本篇的主线是下图从左到右的演化。
+第二到第五章讲的是下图从左到右的演化。
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 200}}}%%

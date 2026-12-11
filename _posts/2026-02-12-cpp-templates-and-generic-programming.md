@@ -40,6 +40,55 @@ AT_DISPATCH_FLOATING_TYPES(input.scalar_type(), "log_sigmoid_cpu", [&] {
 
 ## 一、总览
 
+模板只有一件事：**在编译期用类型（或整数）当参数生成代码**。本文按"配方 → 怎么填参数 → 填了之后能做什么 → 在源码里长什么样"的顺序展开：第二章先建立模板是配方、实例化才生成代码这个模型；第三、四章讲参数从哪来（推导、显式指定、非类型参数）；第五、六章讲同一个配方怎样按参数走不同分支（特化、变参、`if constexpr`、SFINAE）；第七章把这些机制合起来逐层展开 `AT_DISPATCH_FLOATING_TYPES`，回答核心问题——运行期的 dtype 怎么变成编译期的 `T`；第八、九章是源码里高频出现的两类模板产物（轻量视图与 lambda）；第十、十一章回到源码与 mini-c10；第十二章把前面的机制归纳成写模板代码的规则。
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：本篇主线：配方 → 怎么填参数 → 填了之后能做什么 → 在源码里长什么样
+flowchart TB
+    C2["<b>模板是生成代码的配方（第二章）</b><br/>• 函数模板与类模板<br/>• 实例化发生在哪里：为什么放在头文件<br/>• 模板错误信息为什么巨长<br/>• typename 与 template 的消歧义"]
+    C3["<b>推导（第三章）</b><br/>• 从实参推导<br/>• 显式指定：data_ptr&lt;scalar_t&gt;()<br/>• auto、decltype 与 std::declval<br/>• 返回类型推导与 CTAD"]
+    C4["<b>非类型模板参数（第四章）</b><br/>• std::array&lt;T, N&gt; 与 SmallVector&lt;T, N&gt;<br/>• 枚举做模板参数：ScalarTypeToCPPType<br/>• CUDA kernel 的 BLOCK_SIZE"]
+    C5["<b>特化与变参模板（第五章）</b><br/>• 全特化与偏特化<br/>• 函数模板不能偏特化，用重载<br/>• 参数包展开"]
+    C6["<b>把分支移到编译期（第六章）</b><br/>• constexpr 与 if constexpr<br/>• static_assert<br/>• SFINAE 与 enable_if<br/>• C++20 concepts"]
+    C7["<b>编译期分派与运行期分派（第七章）</b><br/>• 逐层展开 AT_DISPATCH_FLOATING_TYPES<br/>• data_ptr&lt;scalar_t&gt;() 的运行期检查<br/>• vLLM 的 dispatch_utils.h 与 Dispatch_v2.h"]
+    C8["<b>轻量视图与容器（第八章）</b><br/>• ArrayRef 与 IntArrayRef<br/>• std::optional<br/>• SmallVector"]
+    C9["<b>lambda（第九章）</b><br/>• 闭包类型与捕获列表<br/>• 泛型 lambda<br/>• 作为模板参数 vs std::function<br/>• 引用捕获的生命周期"]
+    C10["<b>重读 scale_shift_cpu（第十章）</b><br/>开篇那段扩展代码，每一行都能解释"]
+    C11["<b>mini-c10：第一个模板化 kernel（第十一章）</b><br/>• ScalarType 映射与 MINI_DISPATCH_FLOATING_TYPES<br/>• ArrayRef 与 sizes()<br/>• 用 nm 观察多份 kernel"]
+    C12["<b>工程实践建议与常见错误（第十二章）</b><br/>• 模板基本功<br/>• 编译期分派<br/>• 视图类型<br/>• lambda<br/>• Java 直觉需要修正的地方"]
+    C2 -- "配方的参数从哪来" --> C3
+    C3 -- "参数也可以是值" --> C4
+    C4 -- "同一个配方按参数走不同实现" --> C5
+    C5 -- "分支放进一份函数体" --> C6
+    C6 -- "机制合起来：运行期 dtype 变成编译期 T" --> C7
+    C7 -- "源码里高频的模板产物" --> C8
+    C8 -- "另一类：作为模板参数的 lambda" --> C9
+    C9 -- "机制备齐，重读开篇代码" --> C10
+    C10 -- "用自己的代码实现一遍" --> C11
+    C11 -- "归纳成写代码时的规则" --> C12
+    classDef mech fill:#eef4fb,stroke:#5b8dc9,color:#222
+    classDef core fill:#fde7c8,stroke:#c98a00,color:#222
+    classDef src fill:#e8f5e9,stroke:#2e7d32,color:#222
+    class C2,C3,C4,C5,C6,C8,C9 mech
+    class C7 core
+    class C10,C11,C12 src
+```
+
+**说明**：
+
+- **模板是生成代码的配方**：模板本身不生成机器码，某个翻译单元用到某组参数时才实例化，所以定义要放在头文件里（[第二章](#二模板是生成代码的配方)）。
+- **推导**：模板参数通常从调用实参推导出来；只出现在返回类型里的参数推不出来，要像 `data_ptr<scalar_t>()` 那样显式写（[第三章](#三推导编译器怎么知道-t-是什么)）。
+- **非类型模板参数**：编译期常量也能做参数，`SmallVector<T, N>` 的容量、`ScalarTypeToCPPType<N>` 的枚举值、CUDA kernel 的 `BLOCK_SIZE` 都是（[第四章](#四非类型模板参数值也可以是模板参数)）。
+- **特化与变参模板**：为某组参数单独给一份实现；参数个数不定时用参数包展开（[第五章](#五特化与变参模板)）。
+- **把分支移到编译期**：`if constexpr`、SFINAE、concepts 让同一份配方对不同参数去掉不适用的代码（[第六章](#六把分支移到编译期)）。
+- **编译期分派与运行期分派**：`AT_DISPATCH_FLOATING_TYPES` 在 kernel 入口对 dtype `switch` 一次，每个 `case` 里定义 `scalar_t` 再调用对应的实例，回答本文的核心问题（[第七章](#七编译期分派与运行期分派逐层展开-at_dispatch_floating_types)）。
+- **轻量视图与容器**：`ArrayRef`、`std::optional`、`SmallVector` 是源码里最常见的类模板实例（[第八章](#八轻量视图与容器arrayrefstdoptionalsmallvector)）。
+- **lambda**：lambda 是一个匿名类的对象，传给 `AT_DISPATCH`、`parallel_for` 时它的类型就是模板参数；引用捕获要注意生命周期（[第九章](#九lambda捕获泛型-lambda作为模板参数与生命周期)）。
+- **重读 `scale_shift_cpu`**：用前八章的机制逐行解释开篇那段扩展代码（[第十章](#十回到源码重读-scale_shift_cpu)）。
+- **mini-c10**：写出 `ScalarType` 映射、`MINI_DISPATCH_FLOATING_TYPES` 和第一个模板化 kernel，用 `nm` 看到它确实生成了多份（[第十一章](#十一mini-c10scalartype-映射mini_dispatch_floating_types-与第一个模板化-kernel)）。
+- **工程实践建议与常见错误**：按模板基本功、编译期分派、视图类型、lambda 分类列出的规则，以及 Java 直觉需要修正的地方（[第十二章](#十二工程实践建议与常见错误)）。
+
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 360}}}%%
 %% 图：模板从定义到运行期调用的全过程：填实参、实例化、链接合并与入口 switch
@@ -75,11 +124,7 @@ flowchart TB
 - **入口的 `switch`**：dtype 是运行期才知道的值，模板实参必须是编译期常量。`AT_DISPATCH_*` 在 kernel 入口对 dtype `switch` 一次，每个 `case` 里把对应的 C++ 类型命名为 `scalar_t`，再调用那一份实例（第七章）。
 - **源码里最常见的两类模板产物**：`ArrayRef<T>`、`std::optional<T>`、`SmallVector<T, N>` 是类模板的实例（第八章）；传给 `parallel_for` 的 lambda 是模板实参 `F`（第九章）。
 
-### 1. 本文的组织方式
-
-模板只有一件事：**在编译期用类型（或整数）当参数生成代码**。本文按"配方 → 怎么填参数 → 填了之后能做什么 → 在源码里长什么样"的顺序展开：第二章先建立模板是配方、实例化才生成代码这个模型；第三、四章讲参数从哪来（推导、显式指定、非类型参数）；第五、六章讲同一个配方怎样按参数走不同分支（特化、变参、`if constexpr`、SFINAE）；第七章把这些机制合起来逐层展开 `AT_DISPATCH_FLOATING_TYPES`，回答核心问题——运行期的 dtype 怎么变成编译期的 `T`；第八、九章是源码里高频出现的两类模板产物（轻量视图与 lambda）；第十、十一章回到源码与 mini-c10。
-
-### 2. 本文的章节安排
+### 1. 本文的章节安排
 
 | 章 | 主题 | 内容 |
 |---|---|---|

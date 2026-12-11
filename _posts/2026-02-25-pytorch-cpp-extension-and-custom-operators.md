@@ -18,7 +18,50 @@ updated: 2026-11-27
 
 ## 一、总览：三个概念与本文主线
 
-写一个自定义算子需要同时回答三个问题，本文的前三章分别回答它们，之后再用一个四阶段项目把答案落到代码上。先看全文要走完的一条链：一段 C++ / CUDA 源码怎样变成 Operator Table 里的一行，一次 `torch.ops.myops.scale_shift(...)` 调用又怎样从这一行里取到实现。
+写一个自定义算子要回答三个问题：要做哪几件事、用什么工具做、按什么顺序练。本文按这三个问题组织：第二章回答第一个（三步），第三章回答第二个（两种接入方式），第四章补上进入 C++ 之前的构建基础；第五到第八章回答第三个，把 `scale_shift` 从 Python 实现逐步下沉到 C++ CPU、CUDA，最后补上 Autograd 与 Meta；第九、十章是四个阶段都要做的两件事：测试与 Benchmark，构建、ABI 与分发。
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：本篇主线：先讲概念与构建基础，再分四个阶段实现一个自定义算子，最后测试与分发
+flowchart TB
+    C2["<b>三步：定义、注册、实现（第二章）</b><br/>• 写下 Schema<br/>• 把实现挂到 DispatchKey<br/>• 写符合 Schema 的函数"]
+    C3["<b>两种接入方式（第三章）</b><br/>• Python 侧：torch.library<br/>• C++ 侧：TORCH_LIBRARY 宏族<br/>• 混用与选型"]
+    C4["<b>扩展的构建基础（第四章）</b><br/>• C++ 扩展依赖 PyTorch 的什么<br/>• 三种构建方式<br/>• 最小可编译骨架"]
+    C5["<b>阶段一：Python 实现（第五章）</b><br/>• 先定义，再实现<br/>• 建立契约与参考结果"]
+    C6["<b>阶段二：C++ CPU 实现（第六章）</b><br/>• 检查输入<br/>• stride 与 dtype 的处理<br/>• data_ptr 的边界"]
+    C7["<b>阶段三：CUDA 实现（第七章）</b><br/>• 读懂 Kernel 的几个概念<br/>• Kernel 与 launch 函数<br/>• 异步语义"]
+    C8["<b>阶段四：Autograd 与 Meta（第八章）</b><br/>• 注册 Autograd<br/>• 注册 Meta / Fake 实现<br/>• 完成后的 Operator Table"]
+    C9["<b>测试与 Benchmark（第九章）</b><br/>• 正确性、Autograd 与系统集成<br/>• opcheck 与 gradcheck"]
+    C10["<b>构建、ABI 与分发（第十章）</b><br/>• 从 JIT load 到 setup.py<br/>• ABI 绑定<br/>• 分发策略与运行时检查"]
+    C2 -- "三步用什么工具写" --> C3
+    C3 -- "要写 C++，先能编译和加载" --> C4
+    C4 -- "动手：先用 Python 定下契约" --> C5
+    C5 -- "实现下沉到 C++" --> C6
+    C6 -- "同一契约搬到 GPU" --> C7
+    C7 -- "补上求导与编译追踪要的槽位" --> C8
+    C8 -- "槽位填齐了，验证对不对、快不快" --> C9
+    C9 -- "交给别人也能用" --> C10
+    classDef concept fill:#e0f2fe,stroke:#0369a1;
+    classDef stage fill:#fef3c7,stroke:#b45309;
+    classDef cross fill:#dcfce7,stroke:#15803d;
+    class C2,C3,C4 concept;
+    class C5,C6,C7,C8 stage;
+    class C9,C10 cross;
+```
+
+**说明**：
+
+- **三步**：自定义算子和原生算子一样要定义 Schema、注册实现、编写实现，只是三步都要自己做（[第二章](#二三步定义注册实现)）。
+- **两种接入方式**：三步可以在 Python 侧用 `torch.library` 做，也可以在 C++ 侧用 `TORCH_LIBRARY` 做，两者填的是同一张 Operator Table（[第三章](#三两种接入方式torchlibrary-与-torch_library)）。
+- **扩展的构建基础**：一段 C++ 代码怎样编译成共享库、加载进进程、变成 Python 里可调用的算子（[第四章](#四进入-c-之前扩展的构建基础)）。
+- **阶段一**：先用 Python 定义并实现 `scale_shift`，把契约和参考结果定下来（[第五章](#五阶段一python-实现建立契约)）。
+- **阶段二**：用 C++ 写 CPU 实现，处理输入检查、stride 和 dtype（[第六章](#六阶段二c-cpu-实现)）。
+- **阶段三**：写 CUDA Kernel 和 launch 函数，并说明 GPU 调用的异步语义（[第七章](#七阶段三cuda-实现)）。
+- **阶段四**：补上 Autograd 和 Meta / Fake 实现，让算子能求导、能被 `torch.compile` 追踪（[第八章](#八阶段四autograd-与-meta)）。
+- **测试与 Benchmark**：正确性、梯度和系统集成各测什么，用 `opcheck`、`gradcheck` 检查，再测性能（[第九章](#九测试与-benchmark)）。
+- **构建、ABI 与分发**：从开发机上的 JIT 编译换到可发布的包，处理 PyTorch、CUDA 与 C++ ABI 的绑定（[第十章](#十构建abi-与分发)）。
+
+先看全文要走完的一条链：一段 C++ / CUDA 源码怎样变成 Operator Table 里的一行，一次 `torch.ops.myops.scale_shift(...)` 调用又怎样从这一行里取到实现。
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 540}}}%%
@@ -66,25 +109,6 @@ flowchart TB
 从纯 Python 实现开始，逐步下沉到 C++ CPU、CUDA，最后补上 Autograd 和 Meta。每个阶段都是完整的三步，只是实现所在的层次不同。第五至八章是四个阶段的实践。
 
 ### 4. 本文的章节安排
-
-```mermaid
-%% 图：本文的章节安排：概念、构建基础、四个阶段的实践、两个横切
-flowchart TB
-    subgraph C[概念：做什么、用什么]
-        C2[二 · 三步：定义 / 注册 / 实现]
-        C3[三 · 两种接入方式：torch.library / TORCH_LIBRARY]
-    end
-    C4[四 · 进入 C++ 之前：扩展的构建基础]
-    subgraph S[实践：四个阶段]
-        direction TB
-        S5[五 · 阶段一 Python 实现] --> S6[六 · 阶段二 C++ CPU 实现] --> S7[七 · 阶段三 CUDA 实现] --> S8[八 · 阶段四 Autograd 与 Meta]
-    end
-    subgraph X[横切]
-        X9[九 · 测试与 Benchmark]
-        X10[十 · 构建、ABI 与分发]
-    end
-    C --> C4 --> S --> X
-```
 
 | 章 | 主题 |
 |---|---|

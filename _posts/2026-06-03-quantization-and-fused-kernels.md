@@ -16,6 +16,46 @@ updated: 2026-11-18
 
 ## 一、总览
 
+本文从数据格式出发，走到一层完整的前向：先看低精度格式在寄存器里长什么样、怎样转换（第二章），再看两种量化 GEMM，只量化权重的 W4A16（第三章）和权重、激活都量化的 W8A8（第四章）。GEMM 之间是一串 memory-bound 的小 kernel，融合省的是 HBM 往返（第五章）；FFN 换成 MoE 后多出路由和 grouped GEMM（第六章）；最后一层之后是采样（第七章）。然后定这些 kernel 的验证标准（第八章），最后写四个 kernel，组装成一个 decoder layer（第九章）。
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：本篇主线：从低精度格式到两种量化 GEMM，再到 GEMM 之间的融合 kernel、MoE、采样，最后验证并组装一层
+flowchart TB
+    C2["<b>低精度格式在 kernel 层的含义（第二章）</b><br/>• 位布局与动态范围<br/>• 累加精度<br/>• CUDA 类型与转换指令<br/>• INT4 打包与 magic number 反量化"]
+    C3["<b>Weight-only 量化 GEMM：W4A16（第三章）</b><br/>• INT4 tile → 寄存器解包 → mma fragment<br/>• Roofline 两侧：为什么只在 decode 划算<br/>• Marlin 的结构<br/>• GPTQ、AWQ 与 Marlin；Machete"]
+    C4["<b>FP8 GEMM：W8A8 与动态量化（第四章）</b><br/>• 字节与 FLOPs 同时减半<br/>• scale 的三种粒度与 epilogue<br/>• per-block 128×128 scale<br/>• 动态量化 kernel 与 RMSNorm 的融合"]
+    C5["<b>融合 kernel 的常见模式（第五章）</b><br/>• 融合为什么赢：只有字节<br/>• bias + activation 与 SiLU-and-mul<br/>• residual add + RMSNorm<br/>• RoPE 与 reshape_and_cache"]
+    C6["<b>MoE 的 kernel 流水线（第六章）</b><br/>• topk_softmax<br/>• moe_align_block_size：排序与 padding<br/>• grouped GEMM 为什么效率低"]
+    C7["<b>采样 kernel（第七章）</b><br/>• top-k / top-p<br/>• 投机解码的拒绝采样"]
+    C8["<b>数值验证（第八章）</b><br/>tolerance 怎么定"]
+    C9["<b>实践：组装 decoder layer（第九章）</b><br/>• 四个 kernel：RMSNorm、SiLU-and-mul、RoPE、INT4 GEMV<br/>• 组装 decoder layer 前向<br/>• 读者应看到的量级"]
+    classDef fmt fill:#e3f2fd,stroke:#1565c0
+    classDef gemm fill:#fff3e0,stroke:#b45309
+    classDef small fill:#e8f5e9,stroke:#2e7d32
+    class C2,C8,C9 fmt
+    class C3,C4 gemm
+    class C5,C6,C7 small
+    C2 -->|"格式定了，先只量化权重"| C3
+    C3 -->|"权重和激活都量化"| C4
+    C4 -->|"GEMM 之间的小 kernel"| C5
+    C5 -->|"FFN 换成 MoE"| C6
+    C6 -->|"最后一层之后"| C7
+    C7 -->|"怎样判定 kernel 算对了"| C8
+    C8 -->|"四个 kernel 接成一层"| C9
+```
+
+**说明**：
+
+- **低精度格式**：各格式的位布局决定动态范围，累加用 FP32；INT4 没有硬件类型，8 个打包进一个 `uint32`，用 magic number 解成 BF16（[第二章](#二低精度格式在-kernel-层的含义)）。
+- **W4A16**：权重在寄存器里解包，Tensor Core 做的仍是 BF16 `mma`；INT4 只减字节、不减 FLOPs，所以只在 memory-bound 的 decode 一侧划算（[第三章](#三weight-only-量化-gemmw4a16)）。
+- **W8A8**：FP8 直接进 Tensor Core，字节和 FLOPs 时间都减半；scale 不依赖 $$k$$ 时放 epilogue，128×128 块 scale 只能在 K 循环里乘；激活的 scale 每次前向现算（[第四章](#四fp8-gemmw8a8与动态量化)）。
+- **融合 kernel**：GEMM 之间的小 kernel 算术强度都在 1 FLOP/byte 以下，融合把中间张量留在片上，省的全是字节（[第五章](#五融合-kernel-的常见模式)）。
+- **MoE**：先按 expert 排序、pad 到 tile 大小，再让每个 M-tile 查自己的 expert 权重；每个 expert 分到的行少，效率低于 dense GEMM（[第六章](#六moe-的-kernel-流水线)）。
+- **采样**：对 128K 词表做 top-k / top-p 选择，以及投机解码的验证（[第七章](#七采样-kernel)）。
+- **数值验证**：BF16 GEMM 的误差随 $$\sqrt{K}$$ 增长；量化 kernel 的参考侧用反量化后的权重；FP8 per-tensor 要用带 outlier 的数据单独测（[第八章](#八数值验证tolerance-怎么定)）。
+- **实践**：写 fused residual + RMSNorm、SiLU-and-mul、RoPE 和教学版 INT4 GEMV，接成一层 decoder 前向（[第九章](#九实践四个-kernel组装成-decoder-layer)）。
+
 下图是一个 decoder layer 里 attention 之外的那部分：权重和激活以什么格式进 GEMM、在哪一级存储里被解开、GEMM 前后的小 kernel 各省掉哪些 HBM 往返。节点上标着展开它的章节：
 
 ```mermaid

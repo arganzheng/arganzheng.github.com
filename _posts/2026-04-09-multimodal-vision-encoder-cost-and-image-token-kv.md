@@ -23,6 +23,49 @@ date: 2026-04-09
 
 ## 一、总览：三笔账与一个结论
 
+本文先跟着一张图走完输入链路，一段一笔账：vision encoder（第二章）、connector（第三章）、decoder 里的 image token（第四章），再看不进序列的 cross-attention 路线（第五章）。主链路算清之后往外扩：image token 在序列里的位置怎么编（第六章），换成视频和音频（第七章），换成输出图像和语音（第八章），换到训练侧（第九章）；第十章把这些写进 `llm_cost.py`。
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：本篇主线：一张图的输入链路三笔账，再扩到位置编码、其他模态、输出侧与训练侧
+flowchart TB
+    C2["<b>从像素到 patch（第二章）</b><br/>• patchify：图片怎么变成序列<br/>• ViT 的参数量与 FLOPs<br/>• 分辨率的策略"]
+    C3["<b>connector（第三章）</b><br/>• 三类 connector<br/>• 2×2 merge 的精确布局<br/>• image token 数的一张表"]
+    C4["<b>image token 在 decoder 里（第四章）</b><br/>• prefill FLOPs、KV cache、encoder 输出三个字节数<br/>• 三个数量级的对比<br/>• prefill 的另一面，几张图与一张图"]
+    C5["<b>cross-attention 注入（第五章）</b><br/>• 图片特征不进 decoder 序列<br/>• 两种注入的成本对照<br/>• 2025 年之后 image token 进序列成为默认"]
+    C6["<b>位置编码：从一维到三维（第六章）</b><br/>• M-RoPE 把 head_dim 分给三个轴<br/>• ViT 内部的 2D RoPE"]
+    C7["<b>视频与音频（第七章）</b><br/>• 视频：帧数乘每帧 token<br/>• 音频：Whisper encoder 的 1500 个位置"]
+    C8["<b>输出侧（第八章）</b><br/>• 离散图像 token 与 diffusion<br/>• 理解与生成路径解耦<br/>• 语音：Thinker、Talker 与声码器"]
+    C9["<b>训练侧的账（第九章）</b><br/>• 冻结 encoder 省的主要是激活<br/>• 序列长度的方差<br/>• 图片解码是 CPU 的活"]
+    C10["<b>实践（第十章）</b><br/>• llm_cost.py 的多模态支持<br/>• 成本表新增的一列"]
+    C2 -->|"encoder 输出太多太宽，要压缩和投影"| C3
+    C3 -->|"压出的 image token 进 decoder"| C4
+    C4 -->|"不进序列的另一条路"| C5
+    C5 -->|"回到进序列的路线：image token 排在哪"| C6
+    C6 -->|"时间轴：从图片到视频，再到音频"| C7
+    C7 -->|"从输入换到输出"| C8
+    C8 -->|"从推理换到训练"| C9
+    C9 -->|"写进脚本算一遍"| C10
+    classDef chain fill:#e3f2fd,stroke:#1565c0
+    classDef alt fill:#fff3e0,stroke:#b45309
+    classDef ext fill:#e8f5e9,stroke:#2e7d32
+    class C2,C3,C4 chain
+    class C5 alt
+    class C6,C7,C8,C9,C10 ext
+```
+
+**说明**：
+
+- **从像素到 patch**：ViT 把图切成 14×14 像素的 patch，patch 数只由分辨率决定；encoder 的算量一次性、与文本无关（[第二章](#二从像素到-patchvision-encoder-的账)）。
+- **connector**：把相邻 patch 合并、投影到 decoder 的维度，它的压缩比决定 image token 数（[第三章](#三connector谁决定-image-token-数)）。
+- **image token 在 decoder 里**：image token 与文本 token 同价，长期占显存的是它们的 KV，约为 encoder 输出的 20 倍（[第四章](#四image-token-在-decoder-里真正的账)）。
+- **cross-attention 注入**：图片特征不占序列位置，KV 不随文本增长，代价是多一组 cross-attention 参数；2025 年之后这条路已不是主流（[第五章](#五另一条路线cross-attention-注入)）。
+- **位置编码**：一维编号丢掉了图上的上下相邻，M-RoPE 把 head_dim 分给时间、高、宽三个轴（[第六章](#六位置编码从一维到三维)）。
+- **视频与音频**：视频的 token 数是帧数乘每帧 token，音频 30 秒对应 Whisper encoder 的 1500 个位置（[第七章](#七视频与音频)）。
+- **输出侧**：生成图像和语音的四条路线计步单位各不相同，不能都折算成每张图几个 token（[第八章](#八输出侧生成图像与语音的结构与成本)）。
+- **训练侧的账**：冻结 encoder 省的主要是激活，图片请求让序列长度方差变大，图片解码压在 CPU 上（[第九章](#九训练侧的账)）。
+- **实践**：`llm_cost.py` 新增 encoder 参数与 FLOPs、image token 数和三个字节数，成本表多一列（[第十章](#十实践llm_costpy-的多模态支持)）。
+
 ### 0. "多模态"是怎么接进来的
 
 一个只会读文字的 LLM 之所以能"看图"，靠的是**把图片伪装成一段 token**，插进文字 token 中间，decoder 完全不知道它们来自图片：
@@ -35,7 +78,7 @@ flowchart TB
     P --> ENC["<b>vision encoder（第二章）</b><br/>• ViT，一个独立的 Transformer<br/>• 每个 patch 变成一个 $$d_{vit}$$ 维向量，patch 之间做 attention"]
     ENC --> CON["<b>connector：2×2 合并 + MLP（第三章）</b><br/>÷4 变成约 1300 个向量，并投影到 decoder 的 $$d_{model}$$ 维"]
     TXT["<b>文字 prompt</b><br/>请描述这张图"] --> TOK["<b>tokenizer + embedding 表</b><br/>→ 文字 token 的 embedding"]
-    CON --> SEQ["<b>拼成一个序列（第四章）</b><br/>[文字 token] [约 1300 个 image token] [文字 token]<br/>每个位置都是一个 $$d_{model}$$ 维向量，decoder 分不出谁来自图"]
+    CON --> SEQ["<b>拼成一个序列（第四章）</b><br/>• [文字 token] [约 1300 个 image token] [文字 token]<br/>• 每个位置都是一个 $$d_{model}$$ 维向量，decoder 分不出谁来自图"]
     TOK --> SEQ
     SEQ --> DEC["<b>decoder（第四章）</b><br/>• 照常 prefill<br/>• 逐 token 生成文字"]
     DEC --> KVC["<b>image token 的 KV（第四章）</b><br/>• 每层给每个 image token 留一份 K、V<br/>• decode 每一步都读，活到请求结束"]

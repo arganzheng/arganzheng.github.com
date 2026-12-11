@@ -27,6 +27,52 @@ updated: 2026-12-02
 
 ## 一、总览：330 行的地图
 
+本文按 `model.py` 里类的先后顺序读，也就是从小到大：先读组成一层的几个小类（`LayerNorm`、`CausalSelfAttention`、`MLP` 与 `Block`，第二到四章），再读超参数 `GPTConfig` 和把各层拼成整个模型的 `GPT.__init__`（第五、六章），然后逐个读 `GPT` 的方法：`forward`、`generate`、`from_pretrained`、`configure_optimizers` 与 `estimate_mfu`（第七到十章）。第十一章把这些名字对到 HuggingFace GPT-2 和 Llama 上，读别的模型代码时用得上。
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：本篇主线：先读组成一层的小类，再读拼起整个模型的 GPT，然后是 GPT 的各个方法，最后对名字
+flowchart TB
+    C2["<b>LayerNorm（第二章）</b><br/>• 可选 bias 的 LayerNorm<br/>• PyTorch 自带的不支持 bias=False"]
+    C3["<b>CausalSelfAttention（第三章）</b><br/>• 三个投影合成一个矩阵<br/>• 拆头：view + transpose<br/>• Flash 与手写两条路径<br/>• 形状一路与三处 Dropout"]
+    C4["<b>MLP 与 Block（第四章）</b><br/>• MLP：d → 4d → GELU → d<br/>• Block：pre-norm + 两次残差"]
+    C5["<b>GPTConfig（第五章）</b><br/>• 七个超参数<br/>• vocab_size 为什么是 50304"]
+    C6["<b>GPT.__init__（第六章）</b><br/>• 拼结构<br/>• 权重共享<br/>• 两种初始化"]
+    C7["<b>forward（第七章）</b><br/>• 训练分支：全部位置算交叉熵<br/>• 推理分支：只算最后一个位置"]
+    C8["<b>generate（第八章）</b><br/>• 温度、top-k、采样<br/>• 为什么没有 KV cache"]
+    C9["<b>from_pretrained（第九章）</b><br/>• 按键名拷 HuggingFace 权重<br/>• 四个矩阵要转置"]
+    C10["<b>configure_optimizers 与 estimate_mfu（第十章）</b><br/>• 谁做 weight decay<br/>• MFU：用了硬件几成算力"]
+    C11["<b>名字对照（第十一章）</b><br/>• nanoGPT 与 HuggingFace GPT-2<br/>• Llama 改了哪五处"]
+    C2 -- "Attention 子层前面的归一化" --> C3
+    C3 -- "另一个子层，再拼成一层" --> C4
+    C4 -- "各层的尺寸从哪来" --> C5
+    C5 -- "按配置拼成整个模型" --> C6
+    C6 -- "模型建好，跑一次前向" --> C7
+    C7 -- "反复前向，逐个生成 token" --> C8
+    C8 -- "不从头训，装入 GPT-2 的权重" --> C9
+    C9 -- "训练要用的两个方法" --> C10
+    C10 -- "读别的模型代码时对上名字" --> C11
+    classDef layer fill:#eef4fb,stroke:#5b8dc9,color:#222
+    classDef model fill:#fde7c8,stroke:#c98a00,color:#222
+    classDef method fill:#e8f5e9,stroke:#2e7d32,color:#222
+    class C2,C3,C4 layer
+    class C5,C6 model
+    class C7,C8,C9,C10,C11 method
+```
+
+**说明**：
+
+- **`LayerNorm`**：nanoGPT 要支持 `bias=False`，PyTorch 2.1 之前自带的 `nn.LayerNorm` 不支持，所以自己写了 10 行（[第二章](#二layernorm为什么自己写)）。
+- **`CausalSelfAttention`**：48 行装下整个 Attention 子层：`c_attn` 一次算出 Q、K、V，`view` + `transpose` 拆成多头，走 Flash 或手写的打分、mask、softmax、加权，再拼回、过 `c_proj`（[第三章](#三causalselfattention48-行装下一整个-attention-子层)）。
+- **`MLP` 与 `Block`**：`MLP` 把宽度放大到 4 倍、过 GELU、再压回；`Block` 的 `forward` 只有两行 pre-norm 加残差（[第四章](#四mlp-与-block)）。
+- **`GPTConfig`**：七个超参数的 `dataclass`；`vocab_size` 从 50257 填到 50304，是为了凑成 64 的倍数（[第五章](#五gptconfig为什么-vocab_size-是-50304)）。
+- **`GPT.__init__`**：建两张 embedding 表、`n_layer` 个 `Block` 和输出层，让 `lm_head` 与 `wte` 共享权重，再做两种初始化（[第六章](#六gpt__init__拼结构共享权重两种初始化)）。
+- **`forward`**：训练时对全部位置算交叉熵，推理时只算最后一个位置的 logits（[第七章](#七forward训练分支与推理分支)）。
+- **`generate`**：每步把序列送进 `forward`，用温度和 top-k 调整分布后采样一个 token；nanoGPT 不缓存 K、V，每步重算整段（[第八章](#八generate温度top-k采样)）。
+- **`from_pretrained`**：按 `state_dict` 键名把 HuggingFace 的 GPT-2 权重拷进来，其中四个矩阵要转置（[第九章](#九from_pretrained把-openai-的权重搬进来)）。
+- **`configure_optimizers` 与 `estimate_mfu`**：二维参数才做 weight decay；MFU 按每 token 的 FLOPs 估算用了硬件峰值算力的几成（[第十章](#十configure_optimizers-与-estimate_mfu)）。
+- **名字对照**：nanoGPT、HuggingFace GPT-2、Llama 三套代码里同一结构叫什么，以及 Llama 改了哪五处（[第十一章](#十一名字对照nanogpthuggingface-gpt-2llama)）。
+
 `model.py` 的六个类是一层套一层的持有关系：`GPT` 持有两张 embedding 表、一串 `Block` 和输出层，每个 `Block` 持有两个 `LayerNorm`、一个 `CausalSelfAttention`、一个 `MLP`，`GPTConfig` 把超参数传给每个构造函数。下图按「谁持有谁」把它们连起来，并标出每个类、`GPT` 的每个方法在哪一章展开：
 
 ```mermaid

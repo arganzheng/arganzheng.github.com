@@ -22,20 +22,47 @@ updated: 2026-11-14
 
 ## 一、总览
 
+本文按选题的顺序组织：先读 maintainer 写明「想要什么」的两个渠道，标签（第二章）和 RFC 与 roadmap（第三章）；再看标签之外的四类信号源：CI 失败（第四章）、性能回归（第五章）、文档与类型缺口（第六章）、其他不起眼的工作（第七章）；选中之后、动手之前，先讨论、查重（第八章）；最后把候选记进贡献日志的切入点清单（第九章）。
+
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
-%% 图：找切入点：maintainer 写出的「想要什么」在标签、RFC、CI 失败、性能回归里
+%% 图：本篇主线：从 maintainer 写明的想要什么，到四类信号源，再到动手前的讨论与查重、记进切入点清单
 flowchart TB
-    W["想给 PyTorch / vLLM 提第一个 PR"] --> Q{"maintainer 已经写出了「想要什么」——去哪读？"}
-    Q --> L["<b>标签（第二章）</b><br/>good first issue / help wanted / triaged——每个项目的标签体系与它的含义"]
-    L --> RFC["<b>RFC 与 roadmap（第三章）</b><br/>大改动从讨论开始，不从 PR 开始"]
-    RFC --> CI["<b>CI 失败（第四章）</b><br/>低风险、高感谢度——flaky 测试、平台特有的失败"]
-    CI --> PERF["<b>性能回归（第五章）</b><br/>带数字的报告本身就是贡献"]
-    PERF --> D["<b>先讨论再动手，并查重（第八章）</b><br/>同一个 issue 可能已有人在做；一句「我来试试」省两周"]
-    D -. "「不欢迎单个 typo」：文档 / 类型的贡献要成批、要有上下文（第六章）" .-> Q
-
+    W["想给 PyTorch / vLLM 提第一个 PR"]
+    L["<b>标签（第二章）</b><br/>• PyTorch 682 个标签的分层与自动打标<br/>• actionable 与 issue 的状态机<br/>• vLLM 63 个标签与 Job Board<br/>• 用标签读一个 issue"]
+    RFC["<b>RFC 与 roadmap（第三章）</b><br/>• pytorch/rfcs 的三步流程，vLLM 的 #91;RFC#93; 模板<br/>• roadmap 与 tracker issue<br/>• 什么时候需要 RFC"]
+    CI["<b>CI 失败（第四章）</b><br/>• vLLM 的 Dashboard 与 failures.md<br/>• PyTorch 的 HUD 与 DISABLED issue<br/>• 从一个 flaky test 到一个 PR"]
+    PERF["<b>性能回归（第五章）</b><br/>• 两个项目的回归入口与 benchmarks/<br/>• 回归报告的最小要素"]
+    DOC["<b>文档与类型缺口（第六章）</b><br/>• 三处「不欢迎单个 typo」的原文<br/>• 成体系地做<br/>• 一个真实例子：Adadelta 的示例"]
+    MISC["<b>不起眼但有价值的工作（第七章）</b><br/>• 补测试<br/>• deprecation：vLLM 的三阶段<br/>• 把 issue 里的复现整理成测试<br/>• 测量本身就是贡献"]
+    D["<b>先讨论再动手，以及查重（第八章）</b><br/>• 两个项目的规则与三条查重命令<br/>• 认领留言怎么写、怎么不写<br/>• 「一周后会不会被关」的预测器"]
+    LOG["<b>贡献日志：切入点清单（第九章）</b><br/>• 模板<br/>• PyTorch、vLLM 各三个候选（2026-09-07 实查）<br/>• 选定与下一步"]
+    W -->|"maintainer 表达想要什么的主渠道"| L
+    L -->|"小 issue 看标签，大改动先走 RFC"| RFC
+    RFC -->|"标签之外：CI 看板上的失败"| CI
+    CI -->|"带数字的回归报告"| PERF
+    PERF -->|"文档与类型：要成批、有上下文"| DOC
+    DOC -->|"其他少有人做的工作"| MISC
+    MISC -->|"选中一个，动手前先讨论、查重"| D
+    D -->|"候选与查询日期记下来"| LOG
+    classDef chan fill:#fff3e0,stroke:#b45309
+    classDef src fill:#e3f2fd,stroke:#1565c0
+    classDef act fill:#e8f5e9,stroke:#2e7d32
+    class L,RFC chan
+    class CI,PERF,DOC,MISC src
+    class D,LOG act
 ```
 
+**说明**：
+
+- **标签**：maintainer 表达「想要什么」的主渠道。PyTorch 的 `actionable` 是 review 承诺，vLLM 靠 `help wanted` 加分步骤的正文（[第二章](#二标签maintainer-表达想要什么的主渠道)）。
+- **RFC 与 roadmap**：大改动从讨论开始，不从 PR 开始；tracker issue 里未勾选的一项也是切入点（[第三章](#三rfc-与-roadmap大改动从哪里开始)）。
+- **CI 失败**：flaky 测试和平台特有的失败，风险低、感谢度高（[第四章](#四ci-失败低风险高感谢度的切入点)）。
+- **性能回归**：带数字、可复现的回归报告本身就是贡献（[第五章](#五性能回归带数字的报告本身就是贡献)）。
+- **文档与类型缺口**：单个 typo 的 PR 不受欢迎，要成批、有上下文地做（[第六章](#六文档类型与不欢迎单个-typo)）。
+- **不起眼但有价值的工作**：补测试、按 vLLM 的三阶段做 deprecation、把复现整理成测试、做测量（[第七章](#七不起眼但有价值的工作)）。
+- **先讨论再动手，以及查重**：动手前用三条 `gh` 命令查重，在 issue 里留一条认领留言；查重结论只管几天，每次 push 前重查（[第八章](#八先讨论再动手以及查重)）。
+- **贡献日志：切入点清单**：系列贯穿的 `contrib-log.md` 第二页，每一行带查询日期（[第九章](#九贡献日志切入点清单)）。
 
 ### 1. 问题
 

@@ -41,6 +41,49 @@ Java 开发者常有的一个错觉是"Python 简单，随便装装就能跑"。
 
 ## 一、总览
 
+本文的组织轴是**项目作为一个可交付物的生命周期**：声明依赖 → 隔离环境 → 锁定版本 → 检查质量 → 打成制品 → 交付运行。第二到第八章依次对应这条链上的每一步（其中第五章专门处理 AI-Infra 特有的 torch/CUDA 依赖难题），第九章把它们串成一个可复现的项目骨架。第十章附一张 Java 与 Python 工程化工具链的对照表。
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：本篇主线：沿可交付物的生命周期，从声明依赖到交付运行，再串成一个项目骨架
+flowchart TB
+    C2["<b>pyproject.toml（第二章）</b><br/>• [project] 段与可选依赖<br/>• [project.scripts] 命令行入口<br/>• [build-system] 构建后端<br/>• 工具配置的聚合"]
+    C3["<b>虚拟环境（第三章）</b><br/>• 为什么比 Java 更依赖环境隔离<br/>• venv 基本操作<br/>• 虚拟环境解决不了什么<br/>• conda vs venv"]
+    C4["<b>依赖管理与可复现构建（第四章）</b><br/>• 抽象依赖与锁定依赖<br/>• requirements.txt 为什么不等于可复现<br/>• 工具选型与版本上界<br/>• 供应链安全"]
+    C5["<b>AI-Infra 的依赖难题（第五章）</b><br/>• +cu121 本地版本标识<br/>• index-url 与 extra-index-url<br/>• CUDA 兼容矩阵<br/>• 把 torch 从项目依赖里摘出去"]
+    C6["<b>代码质量工具链（第六章）</b><br/>• Ruff<br/>• 渐进式引入与 noqa<br/>• pre-commit<br/>• 与类型检查的分工"]
+    C7["<b>打包与分发（第七章）</b><br/>• wheel 与 sdist<br/>• 纯 Python 包与带扩展的包<br/>• 类型信息随包分发<br/>• 版本号与发布"]
+    C8["<b>容器化（第八章）</b><br/>• 分层与缓存<br/>• torch 装在哪一层<br/>• 容器里仍然用虚拟环境<br/>• ASGI 部署：uvicorn 与 worker"]
+    C9["<b>可复现的项目骨架（第九章）</b><br/>• 目录结构与 pyproject.toml<br/>• Dockerfile 与 Makefile<br/>• CI"]
+    C10["<b>附：Java 与 Python 工具链对照（第十章）</b><br/>• 项目描述、依赖解析、版本锁定<br/>• 环境隔离与多模块"]
+    C2 -- "声明好依赖，装进哪个环境" --> C3
+    C3 -- "环境隔离了，版本还会漂" --> C4
+    C4 -- "torch 与 CUDA 让锁定更难" --> C5
+    C5 -- "依赖稳定了，检查代码" --> C6
+    C6 -- "检查通过，打成制品" --> C7
+    C7 -- "制品连同运行环境交付" --> C8
+    C8 -- "把每一步串成一个骨架" --> C9
+    C9 -- "回头对照 Java 的工具链" --> C10
+    classDef dep fill:#eef4fb,stroke:#5b8dc9,color:#222
+    classDef ship fill:#fde7c8,stroke:#c98a00,color:#222
+    classDef sum fill:#e8f5e9,stroke:#2e7d32,color:#222
+    class C2,C3,C4,C5 dep
+    class C6,C7,C8 ship
+    class C9,C10 sum
+```
+
+**说明**：
+
+- **pyproject.toml**：项目元数据、依赖、命令行入口、构建后端和各工具的配置都写在这一个文件里（[第二章](#二pyprojecttoml项目元数据的单一入口)）。
+- **虚拟环境**：Python 的包装在解释器的环境里，同一个包在一个环境中只能有一个版本，所以每个项目要有自己的环境；解释器版本、系统共享库和 CUDA driver 不在它的隔离范围内（[第三章](#三虚拟环境与解释器隔离)）。
+- **依赖管理与可复现构建**：`pyproject.toml` 写抽象的版本范围，锁文件记下解析结果和制品哈希，CI 按锁文件安装才可复现（[第四章](#四依赖管理与可复现构建)）。
+- **AI-Infra 的依赖难题**：torch 按 CUDA 版本分包、放在不同的索引上，同一份锁文件跨平台、跨 GPU 架构容易失效（[第五章](#五ai-infra-的依赖难题)）。
+- **代码质量工具链**：Ruff 管格式和 lint，pre-commit 把检查前移到提交前，类型检查另外分工（[第六章](#六代码质量工具链)）。
+- **打包与分发**：构建后端产出 wheel 和 sdist，带 C 扩展的包要按平台各出一份 wheel（[第七章](#七打包与分发)）。
+- **容器化**：依赖和代码分层安装以利用缓存，torch 所在的那一层决定镜像大小；服务用 uvicorn 跑 ASGI 应用（[第八章](#八容器化python-服务的交付形态)）。
+- **可复现的项目骨架**：目录结构、`pyproject.toml`、Dockerfile、Makefile 和 CI 合在一起，回答本文开头的几个问题（[第九章](#九串起来一个可复现的项目骨架)）。
+- **附：Java 与 Python 工具链对照**：按项目描述、依赖解析、版本锁定、环境隔离等关注点对照两边的工具（[第十章](#十附java-与-python-工程化工具链对照)）。
+
 以 `inference-service` 为例：开发者修改依赖声明后生成锁文件，CI 按锁安装并检查代码，构建任务产出 wheel 和镜像，部署平台再启动服务进程。各阶段消费的是上一阶段留下的文件或制品，不是开发者电脑上那份“已经装好”的环境。
 
 ```mermaid
@@ -48,10 +91,10 @@ Java 开发者常有的一个错觉是"Python 简单，随便装装就能跑"。
 %% 图：从 pyproject 到运行：锁文件 → 虚拟环境 → 质量门 → wheel → 容器镜像
 flowchart TB
     A["<b>开发者修改 pyproject.toml（第二章）</b><br/>元数据 + 依赖声明"] -- "uv lock，审查并提交" --> B["<b>uv.lock / poetry.lock（第四章）</b><br/>解析结果与制品哈希"]
-    B -- "CI：uv sync --locked" --> C["<b>虚拟环境</b><br/>第三章"]
-    C --> D["<b>质量门（第六章）</b><br/>ruff、mypy、pytest"]
+    B -- "CI：uv sync --locked" --> C["<b>虚拟环境（第三章）</b>"]
+    C --> D["<b>质量门（第六章）</b><br/>• ruff<br/>• mypy<br/>• pytest"]
     D -- "构建任务" --> E["<b>产物（第七章）</b><br/>wheel / sdist"]
-    E --> F["<b>容器镜像（第八章）</b><br/>多阶段构建、CUDA 基础镜像"]
+    E --> F["<b>容器镜像（第八章）</b><br/>• 多阶段构建<br/>• CUDA 基础镜像"]
     F -- "部署平台启动" --> G["<b>ASGI 服务进程</b><br/>加载模型，通过就绪检查后接流量"]
     B -. "AI-Infra 的难点（第五章）：torch 的 CUDA 版本、flash-attn 的预编译轮子、同一份 lock 跨 GPU 架构" .-> F
 
@@ -59,8 +102,6 @@ flowchart TB
 
 
 ### 1. 组织轴：可交付物的生命周期
-
-本文的组织轴是**项目作为一个可交付物的生命周期**：声明依赖 → 隔离环境 → 锁定版本 → 检查质量 → 打成制品 → 交付运行。第二到第八章依次对应这条链上的每一步（其中第五章专门处理 AI-Infra 特有的 torch/CUDA 依赖难题），第九章把它们串成一个可复现的项目骨架。
 
 | 交付对象 | 什么时候产生 | 谁消费 | 保存在哪里 | Java 对照 |
 |---|---|---|---|---|

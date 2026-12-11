@@ -18,6 +18,40 @@ updated: 2026-11-18
 
 ## 一、总览
 
+本文先用后看：先讲 Triton 的编程模型把什么交给了编译器（第二章），用它重写前几篇的三个 kernel（第三章），再打开编译器看每一层替程序员做了什么（第四章）。然后看生产中由同一套原语写成的 kernel（第五章），以及编译器做不到、仍需手写的那部分（第六章）；最后在自己的机器上对照正确性、性能和中间表示（第七章）。
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：本篇主线：从块级编程模型到三个 kernel，再打开编译器、看生产用法与编译器的边界
+flowchart TB
+    C2["<b>Triton 的编程模型（第二章）</b><br/>• 一个 program 对应一个 CUDA block<br/>• 四个原语：program_id、arange、load/store、mask<br/>• layout 交给编译器<br/>• constexpr、num_warps 与 num_stages、autotune"]
+    C3["<b>三个 kernel 的 Triton 版本（第三章）</b><br/>• BF16 elementwise add<br/>• 按行 softmax<br/>• matmul：tl.dot 与 L2 swizzle"]
+    C4["<b>编译器做了什么（第四章）</b><br/>• 编译流水线的六层<br/>• 读 TTGIR：layout 的编码<br/>• 读 PTX：mma、cp.async 与 stage 数"]
+    C5["<b>生产中的 Triton kernel（第五章）</b><br/>• torch.compile 生成的 kernel<br/>• vLLM 的 fused_moe_kernel<br/>• vLLM 的 prefix-prefill attention"]
+    C6["<b>编译器的边界（第六章）</b><br/>• Triton 做不了或做不好的<br/>• 那 10% 在哪里<br/>• 什么时候值得手写"]
+    C7["<b>实践（第七章）</b><br/>• 正确性对照<br/>• 性能对照表<br/>• 打印 TTGIR 与 PTX"]
+    classDef use fill:#e8f5e9,stroke:#2e7d32
+    classDef comp fill:#fff3e0,stroke:#b45309
+    classDef run fill:#e3f2fd,stroke:#1565c0
+    class C2,C3,C5 use
+    class C4,C6 comp
+    class C7 run
+    C2 -->|"用这些原语重写前几篇的 kernel"| C3
+    C3 -->|"代码短了，优化交给了谁"| C4
+    C4 -->|"同一个编译器生成的生产 kernel"| C5
+    C5 -->|"编译器做不到的部分"| C6
+    C6 -->|"自己跑一遍对照"| C7
+```
+
+**说明**：
+
+- **编程模型**：程序员写一个 program 处理哪块数据，线程到元素的映射由编译器决定；程序员能调的只有 tile 形状、`num_warps`、`num_stages` 等几个编译期参数（[第二章](#二把线程拿掉之后triton-的编程模型)）。
+- **三个 kernel**：elementwise、softmax、matmul 三个前几篇手写过的 kernel，对照代码量和性能（[第三章](#三三个-kernel-的-triton-版本)）。
+- **编译器做了什么**：从 Python 到 cubin 经过六层 IR，手写 CUDA 里的向量化、多 stage `cp.async`、`ldmatrix`、swizzle 都在 TTGIR 这一层完成（[第四章](#四编译器做了什么从-python-到-cubin)）。
+- **生产中的 Triton kernel**：Inductor 生成的融合 kernel，vLLM 的 grouped GEMM 与 prefix-prefill attention（[第五章](#五生产中的-triton-kernel)）。
+- **编译器的边界**：与手写 kernel 的差距集中在流水与 warp 分工、epilogue 布局转换、小形状 tile 选择、指令级调度；附一张什么时候值得手写的决策树（[第六章](#六编译器的边界那-10-在哪里)）。
+- **实践**：与 PyTorch 对照正确性，填性能对照表，打印 TTGIR 与 PTX 验证前几章的说法（[第七章](#七实践正确性性能表与中间表示)）。
+
 Triton 把一个 kernel 拆成两半：程序员写一个 program 处理哪块数据、做什么张量运算，编译器决定这块数据怎么分给线程、经过哪几级存储、用哪条指令。下图以本文的 matmul 为例，上半部分是谁决定了什么，下半部分是生成的 kernel 跑起来时一个 K 迭代的数据路径，并标出每个环节在哪一章展开：
 
 ```mermaid

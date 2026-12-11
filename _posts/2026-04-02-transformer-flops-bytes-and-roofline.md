@@ -31,11 +31,11 @@ $$
 
 ## 一、总览：从参数表到成本表
 
-全篇是一条推导链：权重形状定下每个 GEMM 的 $$k$$、$$n$$，运行时再给出 $$m$$，由此算出 FLOPs 和字节数，两者相除得到算术强度，与硬件的 ridge point 一比，就知道时间由带宽还是由算力决定。prefill 与 decode 用的是同一组权重，只因为 $$m$$ 不同，在最后一步走向两边：
+全篇是一条推导链：权重形状定下每个 GEMM 的 $$k$$、$$n$$，运行时再给出 $$m$$，由此算出 FLOPs 和字节数，两者相除得到算术强度，与硬件的 ridge point 一比，就知道时间由带宽还是由算力决定。prefill 与 decode 用的是同一组权重，只因为 $$m$$ 不同，在最后一步走向两边。第七章由此回答核心问题，第八章换到训练侧，第九章把整条推导写进 `llm_cost.py`：
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 290}}}%%
-%% 图：从参数表到时间下界的推导链，prefill 与 decode 在算术强度处分开
+%% 图：本篇主线：从参数表到时间下界的推导链，prefill 与 decode 在算术强度处分开，最后写进 llm_cost.py
 flowchart TB
     P["<b>权重形状</b><br/>每个矩阵 #91;k, n#93;，参与 GEMM 的参数 $$N_{gemm} \approx 7.5\text{B}$$"]
     M["<b>运行时的 m（第三章）</b><br/>• prefill：m = s，prompt 的 token 数<br/>• decode：m = B，batch 里的请求数"]
@@ -47,17 +47,19 @@ flowchart TB
     CB["<b>prefill：compute-bound（第六章）</b><br/>• I ≈ s，几千<br/>• 时间 ≥ FLOPs ÷ 峰值算力：8K 时 0.14 s"]
     Q["<b>核心问题（第七章）</b><br/>• 只看权重要 B ≈ 295 才到 ridge<br/>• 8K 上下文下 KV cache 要 295 GiB，单卡放不下"]
     T["<b>训练侧（第八章）</b><br/>• 每 token $$6N$$<br/>• 激活要留到反向，另占显存"]
+    PR["<b>实践（第九章）</b><br/>• llm_cost.py 加上 FLOPs 与字节<br/>• decode 每步与 prefill 的时间下界<br/>• 与实测对照：差距从哪来"]
     P --> F
     M --> F
     P --> BY
     M -. "B、s 决定 KV 的量" .-> BY
-    F --> I
-    BY --> I
-    I --> R
+    F -- "分子" --> I
+    BY -- "分母" --> I
+    I -- "与 ridge point 比" --> R
     R -- "I 小于 295" --> MB
     R -- "I 大于 295" --> CB
-    MB --> Q
+    MB -- "batch 加到多大才越过 ridge" --> Q
     F -. "反向再加 4N" .-> T
+    Q -- "把推导写成函数，与实测对照" --> PR
 ```
 
 - **权重形状**：每个 `nn.Linear` 的 $$[k, n]$$ 由 `config.json` 决定，与输入无关。Llama-3-8B 全部 8.03B 参数里，参与矩阵乘的是 7.5B，输入 embedding 的 0.53B 只查表（[第二章第 3 节](#3-为什么-embedding-查表不算而-lm_head-要算)）。
@@ -70,6 +72,7 @@ flowchart TB
 - **prefill：compute-bound**：时间下界是 FLOPs 除以峰值算力，8K prompt 约 0.14–0.16 s，按 60% 的经验效率估是 0.24–0.27 s（[第六章第 3 节](#3-prefill8k-约-024027-s128k-约-11-s)）。
 - **核心问题**：decode 要 compute-bound 需要 $$B \approx 295$$，但 8K 上下文下这个 batch 的 KV cache 是 295 GiB，而且总强度被 KV 读取压在 18 以下（[第七章](#七核心问题batch-多大-decode-才-compute-bound)）。
 - **训练侧**：每 token $$6N$$（前向 $$2N$$、反向 $$4N$$）；前向的激活要活到反向，每层 $$sbh(34 + 5as/h)$$ 字节（[第八章](#八训练侧激活值显存与-mfu)）。
+- **实践**：在 `llm_cost.py` 里新增算 FLOPs、权重与 KV 字节、ridge point、decode 每步时间与 prefill 时间的函数，并说明实测与下界的差距来自哪里、一般有多大（[第九章](#九实践llm_costpy-增加-flops字节数与时间下界)）。
 
 推导里反复出现五样放在显存里（或只在 kernel 内部出现）的东西。它们何时产生、存在哪、活多久、decode 每步读不读，各不相同；下表的大小按 Llama-3-8B、BF16：
 

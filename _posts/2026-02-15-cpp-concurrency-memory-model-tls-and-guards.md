@@ -73,6 +73,63 @@ struct C10_API NoGradGuard : public AutoGradMode {
 
 ## 一、总览
 
+开头几段代码里的疑问——`thread_local` 是什么、`NoGradGuard` 为什么只有构造和析构、引用计数为什么 relaxed 增 acq_rel 减、`parallel_for` 为什么不拷贝线程局部状态、CUDA kernel launch 为什么不用锁——共同的背景是 C++ 的并发模型：线程、内存序、线程局部存储，以及 PyTorch 在它们之上搭出的守卫（guard）模式。本文先讲语言机制（第二章到第五章），再讲 PyTorch 用它们搭出的守卫、TLS 传播与 `torch.no_grad()` 的完整链路（第六章到第九章），然后是并行、CUDA launch 与 SIMD（第十章到第十二章），然后在 mini-c10 里落地（第十三章），最后按内存序、锁、TLS 与守卫、并行四类列出工程实践建议（第十四章）。
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：本篇主线：先讲语言机制，再讲 PyTorch 用它们搭出的守卫与 TLS 传播，然后是并行、CUDA launch 与 SIMD
+flowchart TB
+    C2["<b>线程、锁与条件变量（第二章）</b><br/>• std::thread：必须 join 或 detach<br/>• std::mutex 与两种锁守卫<br/>• condition_variable：wait 必须配谓词<br/>• 从 c10::ThreadPool 读起"]
+    C3["<b>C++ 内存模型（第三章）</b><br/>• 为什么需要内存模型<br/>• 六种 memory order<br/>• release/acquire 建立 happens-before<br/>• vLLM CPU 后端的共享内存握手"]
+    C4["<b>引用计数的内存序（第四章）</b><br/>• 增：relaxed 就够<br/>• 减：acq_rel<br/>• 与 std::shared_ptr 对照"]
+    C5["<b>thread_local（第五章）</b><br/>• 存储类别，不是类型<br/>• c10 里有哪些线程局部状态<br/>• 为什么做成线程局部的"]
+    C6["<b>守卫模式（第六章）</b><br/>• NoGradGuard<br/>• InferenceMode<br/>• 守卫之上的守卫<br/>• 守卫的分类"]
+    C7["<b>LocalDispatchKeySet.h（第七章）</b><br/>• included 与 excluded 两个集合<br/>• 零初始化 + XOR<br/>• 两个 RAII 守卫与非 RAII API"]
+    C8["<b>DeviceGuard 的两层设计（第八章）</b><br/>• DeviceGuardImplInterface：虚接口<br/>• InlineDeviceGuard&lt;T&gt;：内联模板<br/>• CUDAStreamGuard"]
+    C9["<b>torch.no_grad() 的完整链路（第九章）</b><br/>• 从 Python 到 TLS<br/>• 为什么对其他线程不生效<br/>• ThreadLocalState：显式传播 TLS"]
+    C10["<b>at::parallel_for（第十章）</b><br/>• 接口层与决策层<br/>• OpenMP 与原生线程池两个执行层<br/>• 线程数从哪里来"]
+    C11["<b>CUDA kernel launch 不用锁（第十一章）</b><br/>• stream 的顺序语义<br/>• 当前设备与当前 stream 都是线程局部的<br/>• 哪里还是有锁的"]
+    C12["<b>SIMD 简介（第十二章）</b><br/>• Vectorized&lt;T&gt; 的通用回退与具体 ISA<br/>• inline namespace CPU_CAPABILITY<br/>• 在 kernel 里怎么用"]
+    C13["<b>mini-c10（第十三章）</b><br/>• 原子引用计数<br/>• GradMode.h 与 Parallel.h<br/>• 两个线程的 TLS 隔离"]
+    C14["<b>工程实践建议与常见错误（第十四章）</b><br/>• 内存序<br/>• 锁<br/>• TLS 与守卫<br/>• 并行"]
+    C2 -- "共享数据不只靠锁" --> C3
+    C3 -- "落到一个真实的原子字段" --> C4
+    C4 -- "不共享的状态：每线程一份" --> C5
+    C5 -- "谁来改 TLS、改完怎么恢复" --> C6
+    C6 -- "Dispatcher 读的那份 TLS" --> C7
+    C7 -- "同一骨架用在设备切换上" --> C8
+    C8 -- "机制备齐，回答核心问题" --> C9
+    C9 -- "parallel_for 为什么不传播 TLS" --> C10
+    C10 -- "GPU 上的并发" --> C11
+    C11 -- "每个线程内部的数据并行" --> C12
+    C12 -- "用自己的代码实现一遍" --> C13
+    C13 -- "归纳成写代码时的规则" --> C14
+    classDef lang fill:#eef4fb,stroke:#5b8dc9,color:#222
+    classDef tls fill:#e8f4f8,stroke:#00788f,color:#222
+    classDef par fill:#fdf2e3,stroke:#c98a2b,color:#222
+    classDef src fill:#e8f5e9,stroke:#2e7d32,color:#222
+    class C2,C3,C4,C5 lang
+    class C6,C7,C8,C9 tls
+    class C10,C11,C12 par
+    class C13,C14 src
+```
+
+**说明**：
+
+- **线程、锁与条件变量**：以 `c10::ThreadPool` 为例讲 `std::thread`、`std::mutex` 与锁守卫、`std::condition_variable`，任务队列这样的共享数据靠它们保护（[第二章](#二线程锁与条件变量从-c10threadpool-读起)）。
+- **C++ 内存模型**：`std::atomic` 的六种 memory order，release/acquire 配对建立 happens-before；vLLM CPU 后端的共享内存握手是一个真实例子（[第三章](#三c-内存模型stdatomic六种-memory-order-与-happens-before)）。
+- **引用计数的内存序**：`intrusive_ptr` 的计数增用 relaxed、减用 acq_rel，以及为什么这样就够（[第四章](#四为什么-intrusive_ptr-的引用计数-relaxed-增acq_rel-减)）。
+- **`thread_local`**：每个线程一份、新线程取初始值；grad mode、Dispatcher 的 included / excluded 集合、当前 stream 都存成这种变量（[第五章](#五thread_local语言机制以及-c10-里有哪些线程局部状态)）。
+- **守卫模式**：构造时存旧值、设新值，析构时恢复；RAII 管理的不只是资源，还有「上下文」（[第六章](#六守卫模式raii-管理的不只是资源还有上下文)）。
+- **`LocalDispatchKeySet.h`**：Dispatcher 读的那份 TLS 怎么存、怎么用守卫改（[第七章](#七回到源码c10coreimpllocaldispatchkeyseth)）。
+- **`DeviceGuard` 的两层设计**：虚接口负责按设备类型切换，内联模板负责零开销，再包一层给调用方用（[第八章](#八回到源码c10deviceguard-的两层设计)）。
+- **`torch.no_grad()` 的完整链路**：从 Python 的 `with` 到改写一个 `thread_local`，为什么对其他线程不生效，要跨线程时怎样用 `ThreadLocalState` 显式传播（[第九章](#九回答核心问题torchno_grad-的完整链路与-threadlocalstate)）。
+- **`at::parallel_for`**：OpenMP 或原生线程池执行，grain size 决定是否并行，线程数有几个来源；工作线程不传播 TLS（[第十章](#十atparallel_foropenmpgrain-size-与线程数)）。
+- **CUDA kernel launch 不用锁**：每个线程向自己的当前 stream 入队，入队的线程安全由 CUDA runtime 负责（[第十一章](#十一为什么-cuda-kernel-launch-不用锁)）。
+- **SIMD 简介**：`at::vec::Vectorized<T>` 是 `parallel_for` 每一块内部的数据并行，按 CPU 能力编多份（[第十二章](#十二simd-简介atvecvectorizedt)）。
+- **mini-c10**：把引用计数改成原子的，加上 `GradMode.h` 和用 `std::thread` 实现的 `Parallel.h`，演示两个线程的 TLS 互不影响（[第十三章](#十三mini-c10原子引用计数gradmodehparallelh)）。
+- **工程实践建议与常见错误**：内存序、锁、TLS 与守卫、并行四类规则（[第十四章](#十四工程实践建议与常见错误)）。
+
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 280}}}%%
 %% 图：torch.no_grad() 背后的并发机制：守卫改写 TLS、Dispatcher 读 TLS，以及线程边界上的三种处理
@@ -105,11 +162,7 @@ flowchart TB
 
 第十二章的 SIMD 是 `parallel_for` 每一块内部的数据并行，不涉及线程间的状态，不在这张图上。
 
-### 1. 本文的线索：从 TLS 到守卫
-
-开头几段代码里的疑问——`thread_local` 是什么、`NoGradGuard` 为什么只有构造和析构、引用计数为什么 relaxed 增 acq_rel 减、`parallel_for` 为什么不拷贝线程局部状态、CUDA kernel launch 为什么不用锁——共同的背景是 C++ 的并发模型：线程、内存序、线程局部存储，以及 PyTorch 在它们之上搭出的守卫（guard）模式。本文先讲语言机制（第二章到第五章），再讲 PyTorch 用它们搭出的守卫、TLS 传播与 `torch.no_grad()` 的完整链路（第六章到第九章），然后是并行、CUDA launch 与 SIMD（第十章到第十二章），最后在 mini-c10 里落地（第十三章）。
-
-### 2. 本文的章节安排
+### 1. 本文的章节安排
 
 | 章 | 主题 | 内容 |
 |---|---|---|

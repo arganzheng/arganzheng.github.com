@@ -21,6 +21,36 @@ updated: 2026-12-11
 
 ## 一、总览：计算如何拆、状态如何交接、系统如何协同
 
+本篇按 PD 分离要回答的**三个设计问题**来组织，最后一章把三者合起来做判断：先看为什么要拆，拆开之后上下文依赖靠 KV 交接接上，单个请求交接正确之后再看大量请求下两个池子怎样协同，最后按负载、网络和 SLO 判断什么时候值得分离。
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：本篇主线：计算如何拆 → 状态如何交接 → 系统如何协同 → 何时值得分离
+flowchart TB
+    C2["<b>计算如何拆（第二章）</b><br/>• Prefill 与 Decode 的资源画像<br/>• 共置的干扰与优势<br/>• Chunked Prefill 能解决什么、不能解决什么<br/>• 吞吐、Goodput 与延迟目标"]
+    C3["<b>状态如何交接（第三章）</b><br/>• 交接契约：传什么、何时可用、何时释放<br/>• Pull、Push 与经缓存池交接<br/>• KV 数据量、布局与异构 TP 映射<br/>• vLLM 的 KV Transfer 抽象与一次 NIXL pull 的时序"]
+    C4["<b>系统如何协同（第四章）</b><br/>• 联合选择 P 与 D、KV Affinity<br/>• 容量配比、独立扩缩容与背压<br/>• 失败与状态恢复"]
+    C5["<b>综合判断（第五章）</b><br/>• 架构与生态组件怎样组合<br/>• 哪些因素决定分离的收益<br/>• 怎样与共置公平比较、按指标定位瓶颈"]
+    classDef why fill:#f5f5f5,stroke:#616161
+    classDef one fill:#eff9f4,stroke:#4b9477
+    classDef many fill:#eef5ff,stroke:#5880b4
+    classDef judge fill:#fff8e1,stroke:#f9a825
+    class C2 why
+    class C3 one
+    class C4 many
+    class C5 judge
+    C2 -- "拆开之后，Decode 仍要用 Prefill 算出的 KV" --> C3
+    C3 -- "单个请求交接正确之后，看大量请求" --> C4
+    C4 -- "收益与代价都清楚了，判断值不值" --> C5
+```
+
+**说明**：
+
+- [第二章](#二计算如何拆从共置干扰到资源解耦)讲拆的理由：共置时 Prefill 与 Decode 争同一份资源，Chunked Prefill 只能缓解其中一种干扰；
+- 绿色的[第三章](#三状态如何交接从请求契约到-kv-transfer)是**单请求尺度**：计算拆开了，上下文依赖切不断，一份 KV 要从 P 正确交到 D；
+- 蓝色的[第四章](#四系统如何协同从单请求正确到集群高效)是**集群尺度**：大量请求同时流经两个池子，路由、容量配比、背压和故障恢复决定端到端是否高效；
+- [第五章](#五综合判断如何组合架构何时值得分离)把前三章合起来：在什么负载、网络和 SLO 下，分离的收益盖得过交接的代价。
+
 ### 1. 从共置到分离：先看架构发生了什么变化
 
 **PD 共置（colocation）**是指：同一请求的 Prefill 和 Decode 由同一个推理实例接续执行，使用该实例的模型权重、KV Cache 和调度体系。实例可以是一张卡，也可以通过 TP / PP 跨多卡甚至跨节点；因此“共置”不等于“单机”，“分离”也不一定跨节点。
@@ -97,7 +127,7 @@ Table: PD 共置与 PD 分离后各对象的职责变化
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 460}}}%%
-%% 图：本篇主线：分离之后多出来的那条链，以及它反过来卡住入口的那条边
+%% 图：分离之后多出来的那条链，以及它反过来卡住入口的那条边
 flowchart TB
     R["<b>Proxy 联合选 P 与 D（第四章第 1、2 节）</b><br/>• 两端要一起选：P 看前缀命中，D 看剩余容量<br/>• 只按其中一端选，另一端会成为瓶颈"] --> P["<b>P 算完 prompt，并保留源块（第三章第 1 节）</b><br/>• 请求在 P 侧已经「做完」，响应已返回<br/>• 源块不能释放，要等 D 读完"]
     P --> T["<b>KV 从 P 搬到 D（第三章第 3、4 节）</b><br/>• 搬的量由层数、KV head、dtype 和前缀长度决定<br/>• 两端的块号互不相干，靠描述符按字节片段对应<br/>• 可以与计算重叠，但藏不掉完成通知"]
@@ -698,14 +728,14 @@ D 成功读取后向 P 发送完成通知；P 侧完成反馈最终让 Scheduler
 %% 图：P 侧源块与 D 侧请求的两条状态机：只在「D 读源块」与「D 通知读完」两点耦合，各有租约过期与加载失败的分叉
 flowchart TB
     subgraph PSIDE["P 侧：源块生命周期"]
-        P1["<b>计算中</b><br/>Prefill 写入源块"] --> P2["<b>请求结束、响应已返回</b><br/>request_finished() 要求延迟释放<br/>附带 remote_block_ids 等交接参数"]
+        P1["<b>计算中</b><br/>Prefill 写入源块"] --> P2["<b>请求结束、响应已返回</b><br/>• request_finished() 要求延迟释放<br/>• 附带 remote_block_ids 等交接参数"]
         P2 --> P3["<b>保留中</b><br/>等待远端读取，租约计时"]
         P3 -->|"收到 D 的读取完成通知"| P4["finished_sending"]
         P3 -->|"租约过期<br/>（未确认 D 已读完）"| P4
         P4 --> P5["<b>解除交接保留引用</b><br/>块可复用为本地缓存或回收"]
     end
     subgraph DSIDE["D 侧：请求与目标块状态"]
-        D1["<b>收到带 do_remote_prefill 的请求</b><br/>get_num_new_matched_tokens()<br/>报告外部可提供范围"] --> D2["<b>分配目标块</b><br/>• update_state_after_alloc()<br/>• 可寻址、不可读"]
+        D1["<b>收到带 do_remote_prefill 的请求</b><br/>• get_num_new_matched_tokens()<br/>• 报告外部可提供范围"] --> D2["<b>分配目标块</b><br/>• update_state_after_alloc()<br/>• 可寻址、不可读"]
         D2 --> D3["<b>WAITING_FOR_REMOTE_KVS</b><br/>• Worker 握手<br/>• 提交 READ"]
         D3 -->|"finished_recving<br/>且无错误块"| D4["<b>更新有效范围</b><br/>解除阻塞，回到可调度"]
         D3 -->|"finished_recving<br/>带错误块"| D5{"kv_load_failure_policy"}

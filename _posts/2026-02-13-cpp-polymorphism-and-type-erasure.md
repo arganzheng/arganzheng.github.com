@@ -76,6 +76,52 @@ struct TORCH_API OperatorKernel : public c10::intrusive_ptr_target {
 
 ## 一、总览
 
+Java 里"按运行时类型选实现"的惯用做法基本只有一种：接口加虚方法。C++ 有好几种——虚函数、函数指针、函数对象与 lambda、模板与 CRTP、类型擦除、`std::variant`——每一种都在"灵活性"和"零开销"之间取不同的点，AI-Infra 项目会按场景混用。本文先把这几种机制逐个讲清（第二章到第五章），再用它们读懂 `c10::KernelFunction` 的类型擦除和 `c10::IValue` 的 tagged union（第六、七章），补上异常如何跨越 C++/Python 边界（第八章），最后沿 `at::add` 走一遍完整的分发链路，并在 mini-c10 里实现一个最小的 Dispatcher（第九、十章），第十一章按机制列出写这类代码的规则。
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：本篇主线：先逐个讲清几种多态机制，再用它们读懂 KernelFunction 与 IValue，最后走完 at::add 的分发链路
+flowchart TB
+    C2["<b>虚函数与 vtable（第二章）</b><br/>• virtual、override、final 与抽象类<br/>• 虚调用在机器层面做了什么<br/>• 为什么 TensorImpl 有虚函数而 Tensor 没有<br/>• 手工 vtable：PyInterpreterVTable"]
+    C3["<b>函数指针（第三章）</b><br/>• 语法与函数类型<br/>• 运行期与编译期函数指针<br/>• 用 void* 存函数指针"]
+    C4["<b>可调用对象（第四章）</b><br/>• std::function：拥有型的类型擦除<br/>• c10::function_ref：非拥有的类型擦除<br/>• 函数对象与 lambda 作为模板参数"]
+    C5["<b>CRTP（第五章）</b><br/>• 编译期多态的模式<br/>• 源码里的真实用例"]
+    C6["<b>类型擦除：KernelFunction（第六章）</b><br/>• 三个字段<br/>• unboxed 路径<br/>• boxed 路径<br/>• 为什么两条路径都要"]
+    C7["<b>c10::IValue（第七章）</b><br/>• tag + payload<br/>• 先问再拆：isTensor / toTensor<br/>• std::variant 与 std::visit"]
+    C8["<b>异常（第八章）</b><br/>• c10::Error<br/>• TORCH_CHECK 展开成什么<br/>• 跨越 C++/Python 边界"]
+    C9["<b>at::add 的完整分发链路（第九章）</b><br/>• torchgen 生成的入口<br/>• Dispatcher::call<br/>• OperatorEntry::lookup 与两张表<br/>• 从 KernelFunction::call 到 kernel 函数体"]
+    C10["<b>mini-c10：最小的 Dispatcher（第十章）</b><br/>• DispatchKey、IValue<br/>• KernelFunction、OperatorEntry、Dispatcher<br/>• 验证"]
+    C11["<b>工程实践建议与常见错误（第十一章）</b><br/>• 虚函数<br/>• 函数指针与类型擦除<br/>• 可调用对象的选择<br/>• IValue 与 variant<br/>• 异常"]
+    C2 -- "虚函数之外的运行期分派" --> C3
+    C3 -- "函数指针带不了状态" --> C4
+    C4 -- "实现在编译期就确定时" --> C5
+    C5 -- "几种机制组合起来" --> C6
+    C6 -- "boxed 路径的栈上放的是什么" --> C7
+    C7 -- "kernel 检查失败时怎样回到 Python" --> C8
+    C8 -- "机制备齐，走一遍真实调用" --> C9
+    C9 -- "用自己的代码实现一遍" --> C10
+    C10 -- "归纳成写代码时的规则" --> C11
+    classDef mech fill:#eef4fb,stroke:#5b8dc9,color:#222
+    classDef torch fill:#fde7c8,stroke:#c98a00,color:#222
+    classDef src fill:#e8f5e9,stroke:#2e7d32,color:#222
+    class C2,C3,C4,C5 mech
+    class C6,C7,C8 torch
+    class C9,C10,C11 src
+```
+
+**说明**：
+
+- **虚函数与 vtable**：对象开头的 vptr 指向所属类的 vtable，虚调用沿它跳到实现；`TensorImpl` 这种堆上的实体用虚函数，值类型的句柄 `Tensor` 不用（[第二章](#二虚函数与-vtablec-里默认不虚的多态)）。
+- **函数指针**：最古老的运行期分派，一次间接调用；被擦成 `void*` 存起来，用时再 cast 回原类型（[第三章](#三函数指针最古老的运行期分派)）。
+- **可调用对象**：`std::function` 拥有闭包，`function_ref` 只借用；lambda 作为模板参数时实现在编译期确定，可以内联（[第四章](#四stdfunctionc10function_ref函数对象与-lambda)）。
+- **CRTP**：基类以派生类为模板参数，不需要 vtable，用在只有一个实现、不需要运行期选择的场合（[第五章](#五crtp编译期多态)）。
+- **类型擦除：`KernelFunction`**：一个基类指针加两个函数指针，把签名各不相同的 kernel 擦成同一种类型；unboxed 路径给 C++ 调用方，boxed 路径给不知道签名的通用代码（[第六章](#六类型擦除c10kernelfunction-的-boxed-与-unboxed-两条路径)）。
+- **`c10::IValue`**：boxed 路径的栈上放的值，一个 tag 加一个 union，标准库里对应的是 `std::variant`（[第七章](#七c10ivalue手工实现的带类型标签的联合体)）。
+- **异常**：`TORCH_CHECK` 失败抛出 `c10::Error`，沿调用栈展开，到 Python C API 边界被接住、翻译成 Python 异常（[第八章](#八异常torch_check-抛出的是什么如何跨越-cpython-边界)）。
+- **`at::add` 的完整分发链路**：从生成的入口经 `Dispatcher::call`、`OperatorEntry::lookup` 到 kernel 函数体，回答本文的核心问题（[第九章](#九回到源码从-atadd-到-cpu-kernel-的完整链路)）。
+- **mini-c10**：实现 `DispatchKey`、`KernelFunction`、`OperatorEntry`、`Dispatcher`，把 `add`、`mul` 的入口改成走 Dispatcher（[第十章](#十mini-c10dispatchkeykernelfunctionoperatorentrydispatcher)）。
+- **工程实践建议与常见错误**：按虚函数、函数指针与类型擦除、可调用对象、`IValue`、异常分类的规则，以及与 Java 直觉冲突的几处（[第十一章](#十一工程实践建议与常见错误)）。
+
 以 `at::add(a, b)` 为例，一次算子调用从入口到 kernel 的循环体，要在好几处"选实现"，每一处用的 C++ 机制不同：
 
 ```mermaid
@@ -116,11 +162,7 @@ flowchart TB
 
 CRTP（第五章）不在这条链上：它在编译期把基类和派生类绑在一起，用于 AOTInductor 生成的模型类这种"只有一个实现、不需要运行期选择"的场合。
 
-### 1. C++ 的多态不止一种
-
-Java 里"按运行时类型选实现"的惯用做法基本只有一种：接口加虚方法。C++ 有好几种——虚函数、函数指针、函数对象与 lambda、模板与 CRTP、类型擦除、`std::variant`——每一种都在"灵活性"和"零开销"之间取不同的点，AI-Infra 项目会按场景混用。本文先把这几种机制逐个讲清（第二章到第五章），再用它们读懂 `c10::KernelFunction` 的类型擦除和 `c10::IValue` 的 tagged union（第六、七章），补上异常如何跨越 C++/Python 边界（第八章），最后沿 `at::add` 走一遍完整的分发链路，并在 mini-c10 里实现一个最小的 Dispatcher（第九、十章）。
-
-### 2. 本文的章节安排
+### 1. 本文的章节安排
 
 | 章 | 主题 | 内容 |
 |---|---|---|
@@ -244,13 +286,13 @@ C++ 虚调用的实现是公开的、可预测的，而且会直接影响对象�
 flowchart LR
     subgraph objs["堆上的对象（通过 Shape* 访问）"]
         direction TB
-        C["<b>Circle 对象</b><br/>[0] vptr<br/>[8] double r = 1.0"]
-        S["<b>Square 对象</b><br/>[0] vptr<br/>[8] double s = 2.0"]
+        C["<b>Circle 对象</b><br/>• [0] vptr<br/>• [8] double r = 1.0"]
+        S["<b>Square 对象</b><br/>• [0] vptr<br/>• [8] double s = 2.0"]
     end
     subgraph vt["vtable（只读数据段，每个类一张）"]
         direction TB
-        VC["<b>vtable for Circle</b><br/>[0] ~Circle<br/>[1] Circle::area<br/>[2] Circle::name"]
-        VS["<b>vtable for Square</b><br/>[0] ~Square<br/>[1] Square::area<br/>[2] Shape::name（继承，未覆盖）"]
+        VC["<b>vtable for Circle</b><br/>• [0] ~Circle<br/>• [1] Circle::area<br/>• [2] Circle::name"]
+        VS["<b>vtable for Square</b><br/>• [0] ~Square<br/>• [1] Square::area<br/>• [2] Shape::name（继承，未覆盖）"]
     end
     subgraph fn["代码段"]
         direction TB
@@ -748,8 +790,8 @@ flowchart TB
     subgraph BORROW["c10::function_ref：借用闭包"]
         direction LR
         FR["<b>function_ref 对象</b><br/>16 字节<br/>• callback：函数指针<br/>• callable：intptr_t"]
-        CB["<b>callback_fn&lt;Callable&gt;</b><br/>代码段里的静态函数，知道 Callable<br/>把 intptr_t cast 回 Callable* 再调 operator()"]
-        CL["<b>调用方栈帧上的闭包</b><br/>function_ref 不拥有它<br/>调用方返回后这个地址悬垂"]
+        CB["<b>callback_fn&lt;Callable&gt;</b><br/>• 代码段里的静态函数，知道 Callable<br/>• 把 intptr_t cast 回 Callable* 再调 operator()"]
+        CL["<b>调用方栈帧上的闭包</b><br/>• function_ref 不拥有它<br/>• 调用方返回后这个地址悬垂"]
         FR -- "callback" --> CB
         FR -- "callable" --> CL
         CB -. "调用" .-> CL
@@ -1057,14 +1099,14 @@ Table: KernelFunction 的三个字段
 flowchart TB
     subgraph KF["KernelFunction：非模板，所有签名的 kernel 是同一种类型"]
         direction LR
-        F1["functor_<br/>intrusive_ptr&lt;OperatorKernel&gt;"]
-        F2["boxed_kernel_func_<br/>统一签名的函数指针"]
-        F3["unboxed_kernel_func_<br/>void*"]
+        F1["<b>functor_</b><br/>intrusive_ptr&lt;OperatorKernel&gt;"]
+        F2["<b>boxed_kernel_func_</b><br/>统一签名的函数指针"]
+        F3["<b>unboxed_kernel_func_</b><br/>void*"]
     end
-    R["<b>注册时：makeFromUnboxedFunctor<br/>&lt;KernelFunctor&gt;</b><br/>模板，知道 KernelFunctor 与 kernel 签名<br/>接管 KernelFunctor 对象，实例化两个适配函数"]
+    R["<b>注册时：makeFromUnboxedFunctor<br/>&lt;KernelFunctor&gt;</b><br/>• 模板，知道 KernelFunctor 与 kernel 签名<br/>• 接管 KernelFunctor 对象，实例化两个适配函数"]
     OBJ["<b>KernelFunctor 对象</b><br/>堆上，继承 OperatorKernel"]
     W2["<b>make_boxed_from_unboxed_functor<br/>::call</b><br/>从 Stack 拆参数 → 调 KernelFunctor 对象<br/>→ 结果压回 Stack"]
-    W1["<b>wrap_kernel_functor_unboxed_<br/>::call</b><br/>把第一个参数 static_cast 回 KernelFunctor*<br/>调它的 operator()"]
+    W1["<b>wrap_kernel_functor_unboxed_<br/>::call</b><br/>• 把第一个参数 static_cast 回 KernelFunctor*<br/>• 调它的 operator()"]
     F1 -->|"拥有"| OBJ
     F2 -->|"指向"| W2
     F3 -->|"调用时按 Args... cast 回原签名"| W1
@@ -2276,12 +2318,12 @@ TORCH_LIBRARY_IMPL(aten, CPU, m) {
 flowchart TD
     A["<b>at::add(a, b)</b><br/>Functions.h（生成）"] --> B["<b>at::_ops::add_Tensor::call</b><br/>static TypedOperatorHandle op"]
     B --> C["Dispatcher::call&lt;Return, Args...&gt;"]
-    C --> D["DispatchKeyExtractor::getDispatchKeySetUnboxed<br/>从 Tensor 参数 + TLS 得到 DispatchKeySet"]
+    C --> D["<b>DispatchKeyExtractor::getDispatchKeySetUnboxed</b><br/>从 Tensor 参数 + TLS 得到 DispatchKeySet"]
     D --> E["<b>OperatorEntry::lookup</b><br/>dispatchTable_[idx]（数组下标）"]
     E --> F{"KernelFunction::call<br/>unboxed_kernel_func_ != nullptr ?"}
     F -->|是：快路径| G["reinterpret_cast 回 Return(*)(OperatorKernel*, DispatchKeySet, Args...)<br/>一次间接调用"]
-    G --> H["wrap_kernel_functor_unboxed_::call<br/>static_cast&lt;Functor*&gt;"]
-    H --> I["WrapFunctionIntoFunctor_::operator()<br/>编译期函数指针，内联"]
+    G --> H["<b>wrap_kernel_functor_unboxed_::call</b><br/>static_cast&lt;Functor*&gt;"]
+    H --> I["<b>WrapFunctionIntoFunctor_::operator()</b><br/>编译期函数指针，内联"]
     I --> J["<b>wrapper_CPU_add_Tensor</b><br/>RegisterCPU.cpp（生成）"]
     F -->|否：慢路径| K["<b>BoxedKernelWrapper::call</b><br/>boxArgs → vector&lt;IValue&gt;"]
     K --> L["<b>BoxedKernel::callBoxed</b><br/>boxed_kernel_func_(functor_, op, ks, &amp;stack)"]
