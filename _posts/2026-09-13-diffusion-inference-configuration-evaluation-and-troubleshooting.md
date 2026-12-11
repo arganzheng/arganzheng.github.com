@@ -1,14 +1,14 @@
 ---
 layout: post
 series: diffusion-inference-infra
-title: "扩散模型推理基础设施（09）：配置、评测与排障——从一张卡的推导到一条伪影的排查"
+title: "多模态与生成模型推理（10）：配置、评测与排障——从一张卡的推导到一条伪影的排查"
 subtitle: "Configuration, Evaluation and Troubleshooting for Diffusion Inference (with Series Summary)"
 tags: [Diffusion, Inference, Benchmark, Evaluation, Troubleshooting, AI, AI-Infra]
 catalog: true
 updated: 2026-11-14
 ---
 
-前八篇给出了机制与它们在账上的位置。最后一篇把它们变成两件日常工作：**上线前**——给定模型、分辨率、步数、GPU 与 SLO，按什么顺序推出配置，怎样证明每一项优化的性能收益是真的、质量代价是可接受的；**上线后**——看什么指标，p99 抬升、图片出伪影、半夜 OOM 各先查什么。
+前面各篇给出了机制与它们在账上的位置。最后一篇把它们变成两件日常工作：**上线前**——给定模型、分辨率、步数、GPU 与 SLO，按什么顺序推出配置，怎样证明每一项优化的性能收益是真的、质量代价是可接受的；**上线后**——看什么指标，p99 抬升、图片出伪影、半夜 OOM 各先查什么。
 
 扩散推理的评测有一个 LLM serving 没有的维度：**多数优化是有损的**（[《单卡执行》](/single-gpu-diffusion-execution-attention-compile-quantization-offload.html)的 FP8 / INT4 / 8-bit attention、[《跨步冗余》](/timestep-redundancy-caching-and-step-skipping.html)的跨步缓存、[《视频：长序列 attention》](/video-diffusion-long-sequence-attention-and-sparsity.html)的稀疏 attention、[《少步与自回归》](/few-step-and-autoregressive-video-generation-systems.html)的少步），而"损了多少"没有困惑度那样的单一数字——要对基线图算 PSNR / LPIPS、要在 prompt 集上算 ImageReward / GenEval、要人看。所以配置推导的每一步都带着一个质量预算，评测方法是配置方法的一半。
 

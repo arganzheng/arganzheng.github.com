@@ -1,7 +1,7 @@
 ---
 layout: post
 series: diffusion-inference-infra
-title: "扩散模型推理基础设施（05）：多卡并行——序列并行、CFG 并行与 PipeFusion，为什么不是张量并行"
+title: "多模态与生成模型推理（06）：多卡并行——序列并行、CFG 并行与 PipeFusion，为什么不是张量并行"
 subtitle: "Multi-GPU Diffusion Inference: Sequence Parallelism, CFG Parallelism and PipeFusion"
 tags: [Diffusion, DiT, Inference, Sequence Parallelism, xDiT, PipeFusion, NCCL, AI, AI-Infra]
 catalog: true
@@ -440,7 +440,7 @@ Table: 多卡扩散并行的规则与数字小结
 
 ### 下一篇
 
-前五篇都在 28 步、50 步的前提下做交换。下一篇改这个前提：步数蒸馏把 28 步变成 4 步、guidance 蒸馏去掉 CFG、自回归视频把"一次生成整段"变成"一段一段流式生成"——前五篇的哪些结论失效（跨步缓存、PipeFusion、CFG 并行）、哪些回归（KV cache 出现了）、服务的形态怎样从批任务变成会话。
+前五篇都在 28 步、50 步的前提下做交换。下一篇改这个前提：步数蒸馏把 28 步变成 4 步、guidance 蒸馏去掉 CFG、自回归视频把"一次生成整段"变成"一段一段流式生成"——前面讲扩散的五篇的哪些结论失效（跨步缓存、PipeFusion、CFG 并行）、哪些回归（KV cache 出现了）、服务的形态怎样从批任务变成会话。
 
 ## 十一、自测
 

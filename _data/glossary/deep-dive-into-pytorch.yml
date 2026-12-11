@@ -79,3 +79,8 @@
   zh: 主机到设备
   say: 逐字母 H-2-D
   desc: 主机内存拷到显存
+- term: HIP
+  full: "—"
+  zh: AMD 的类 CUDA 编程接口
+  say: H-I-P
+  desc: AMD 的类 CUDA 编程接口，ROCm 用它

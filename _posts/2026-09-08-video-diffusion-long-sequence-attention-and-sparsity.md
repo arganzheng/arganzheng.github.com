@@ -1,7 +1,7 @@
 ---
 layout: post
 series: diffusion-inference-infra
-title: "扩散模型推理基础设施（04）：视频——长序列 attention 的账与稀疏化"
+title: "多模态与生成模型推理（05）：视频——长序列 attention 的账与稀疏化"
 subtitle: "Video Diffusion: The Long-Sequence Attention Bill and How Sparsity Pays It"
 tags: [Diffusion, Video Generation, DiT, Attention, Sparse Attention, AI, AI-Infra]
 catalog: true

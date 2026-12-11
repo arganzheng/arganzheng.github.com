@@ -732,7 +732,7 @@ Table: LLaVA 类与 Qwen2-VL 类一张图的显存账
 
 **一张图真正贵的地方是它的 KV，不是 encoder 输出**——后者小 20 倍、活得短得多。这解释了为什么 encoder cache 的上限可以简单地绑到 `max_num_batched_tokens`：`16384 × 16 KB = 268 MB`，相对 80 GB 的卡不值得精细管理；而图片占的 KV 直接进[《KV Cache》](/kv-cache-memory-core.html)那套按块管理的体系，[《Scheduler》](/scheduler-batch-and-fairness.html)的 Token Budget 也直接把 1369 个占位 token 当普通 prefill token 计费。
 
-encoder **激活**的峰值是另一笔：ViT 对 1024×1024 图有 5329 个 patch，注意力矩阵 `5329² × heads`，比它的输出大得多。vLLM 不试图精确算它，而是在 `profile_run()` 里用 `get_dummy_encoder_profile_inputs()`（`encoder_budget.py`）按 `mm_max_items_per_batch` 个最大尺寸的假图**实测一次峰值**，从可用显存里扣掉，剩下的才给 KV Cache。`skip_mm_profiling=True` 可以跳过以加快启动，代价是这部分显存需要用户自己预估——文档明说 "shifts the responsibility to users"。
+encoder **激活**的峰值是另一笔：ViT 对 1024×1024 图有 5476 个 patch（74 × 74，合并后才是 1369 个 token），注意力矩阵 `5476² × heads`，比它的输出大得多。vLLM 不试图精确算它，而是在 `profile_run()` 里用 `get_dummy_encoder_profile_inputs()`（`encoder_budget.py`）按 `mm_max_items_per_batch` 个最大尺寸的假图**实测一次峰值**，从可用显存里扣掉，剩下的才给 KV Cache。`skip_mm_profiling=True` 可以跳过以加快启动，代价是这部分显存需要用户自己预估——文档明说 "shifts the responsibility to users"。
 
 CPU 侧还有 processor cache 的 `4 GiB × (api_server_count + dp_size)`。
 

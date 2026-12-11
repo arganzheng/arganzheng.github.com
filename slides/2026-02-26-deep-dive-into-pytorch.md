@@ -242,6 +242,18 @@ flowchart TB
 |---|---|
 | 开 autocast 调 `mm`（有 autocast 实现）：AutocastCUDA → AutogradCUDA → CUDA，autocast 先 cast，autograd 记图，最后 kernel | 「Dispatcher 是按 device 的 if/else」是误区 |
 
+<!-- v -->
+
+### 新硬件：填 PrivateUse1 一列，缺的退回 CPU
+
+**设备扩展只写 12 个管内存的算子，其余先靠 `cpu_fallback`**
+
+![加载 torch_openreg 之后各登记表里 PrivateUse1 那一格：c10 的 Guard 与分配器数组、钩子与设备名，Dispatcher 里各算子的 PrivateUse1 槽位与 backendFallbackKernels_](/img/in-post/pytorch-dispatcher-privateuse1-registries.svg){: style="max-height: 440px"}
+
+<aside class="notes" markdown="1">
+原文 /pytorch-dispatcher-and-operator-system.html 第十章。ROCm 借用 CUDA 的 Key，XPU 是树内 Key，源码里没有的卡共用预留的 PrivateUse1（16 个后端位里的第 12 号）。设备扩展经 entry point 组 torch.backends 在 import torch 时自动加载，登记 Guard、Allocator、钩子，给 empty、view、as_strided、_copy_from 等 12 个最小算子注册 kernel。其余算子的 PrivateUse1 槽位依次取直接注册、Composite 实现、backend fallback。cpu_fallback 把参数拷到 CPU、跑 CPU kernel、再拷回：x + y 多两次设备到主机、一次主机到设备的拷贝，视图算子不能回退。torch.compile 还要登记 Dynamo 的 DeviceInterface 和 Inductor 的 register_backend_for_device。参考实现：PyTorch v2.10.0 源码树里的 OpenReg。
+</aside>
+
 ---
 
 ## 07 · C++ 扩展与自定义算子：三步、两种接入、四个阶段

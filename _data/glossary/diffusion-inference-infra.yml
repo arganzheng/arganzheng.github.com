@@ -189,3 +189,23 @@
   zh: 滑动 tile 注意力
   say: S-T-A
   desc: 视频扩散里的稀疏时空注意力
+- term: VLM
+  full: vision-language model
+  zh: 视觉语言模型
+  say: V-L-M
+  desc: 视觉编码器加 LLM，输入图文、输出文本的理解类多模态模型
+- term: ViT
+  full: Vision Transformer
+  zh: 视觉 Transformer
+  say: "/vɪt/「维特」"
+  desc: 把图像切块当序列送进 Transformer
+- term: EC
+  full: encoder cache
+  zh: 编码器输出缓存
+  say: E-C
+  desc: vLLM 里多模态编码器输出的缓存；EC connector 在实例之间传它
+- term: EVS
+  full: Efficient Video Sampling
+  zh: 高效视频采样
+  say: E-V-S
+  desc: 按帧间相似度丢掉冗余视频 token 的剪枝方法

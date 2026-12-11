@@ -1,7 +1,7 @@
 ---
 layout: post
 series: diffusion-inference-infra
-title: "扩散模型推理基础设施（03）：跨步冗余——TeaCache、First-Block Cache 一族的缓存与跳步"
+title: "多模态与生成模型推理（04）：跨步冗余——TeaCache、First-Block Cache 一族的缓存与跳步"
 subtitle: "Temporal Redundancy Across Denoising Steps: TeaCache, First-Block Cache and Friends"
 tags: [Diffusion, DiT, Inference, TeaCache, Cache-DiT, AI, AI-Infra]
 catalog: true

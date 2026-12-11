@@ -5,7 +5,7 @@ title: "PyTorch 深度实践（06）：Dispatcher 与算子系统"
 subtitle: "The Dispatcher and Operator System in PyTorch"
 tags: [PyTorch, AI, AI-Infra]
 catalog: true
-updated: 2026-12-03
+updated: 2026-12-11
 ---
 
 [《nn.Module》](/pytorch-nn-module-registration-traversal-and-call.html)和[《训练系统》](/pytorch-training-system-optimizer-dataloader-and-checkpoint.html)讨论了模型对象与训练系统：Module 如何组织子模块、Parameter 和 Buffer，Optimizer 如何更新参数，DataLoader 如何把数据送入训练循环。
@@ -54,7 +54,9 @@ flowchart TB
         WRAP -- "去掉自身 Key，再次分发" --> PICK
         PICK -- "后端 Key" --> BACK
     end
+    EXT["<b>新硬件接入（第十章）</b><br/>• 设备扩展 import 时登记 Guard、Allocator<br/>• 填各算子的 PrivateUse1 槽位<br/>• 没填的复制 backend fallback：退回 CPU"]
     DEV -- "填表" --> TABLE
+    EXT -- "运行时填 PrivateUse1 一列" --> TABLE
     TABLE -- "查表" --> RUN
     classDef table fill:#fdf2e3,stroke:#c98a2b;
     class OE table;
@@ -68,6 +70,7 @@ flowchart TB
 - **OperatorHandle**：指向某个 OperatorEntry 的句柄。`at::add` 第一次被调用时按名字查到它并缓存，之后每次调用直接用，不再查哈希表。
 - **DispatchKey 与 DispatchKeySet**：DispatchKey 是表里的列——后端（CPU、CUDA、Meta）或一种横切能力（Autograd、Functionalize）；DispatchKeySet 是一次调用里「可能适用的 Key」的位集合，由输入 Tensor 自带的 Key 和线程局部状态合并得到，每次调用现算。
 - **功能 Key 与后端 Key 的 KernelFunction**：优先级高的功能 Key 先被取到，它的实现做完自己的事（Autograd 记录 `AddBackward0`）后把自己从集合里去掉、再查一次表；最后落到后端 Key，那里才是计算数值的实现。
+- **新硬件接入**：PyTorch 源码里没有的加速卡共用预留的后端 Key PrivateUse1。设备扩展包在 `import torch` 时被自动加载，登记设备运行时（Guard、Allocator），往各算子的 PrivateUse1 槽位里填 kernel；没填的槽位复制同一个 backend fallback，把计算退回 CPU。
 
 ### 1. Tensor 操作不是普通函数调用
 
@@ -123,7 +126,8 @@ Table: 分发与实现在两个维度里的含义
 | 二 ~ 五 | 开发态 | 定义 → 注册 → 实现 → Codegen（横向粘合） |
 | 六 ~ 八 | 运行态 | 入口 → 分发 → 执行 |
 | 九 | 串起来 | `add` 的完整路径：开发者做了什么、用户调用时发生了什么、换一个上下文 |
-| 十 | 小结 | 容易混淆的名字、源码阅读的顺序、源码位置 |
+| 十 | 新硬件接入 | PrivateUse1：分发键从哪来、设备扩展登记什么、最小算子集合、回退 CPU 的代价、编译器接口 |
+| 十一 | 小结 | 容易混淆的名字、源码阅读的顺序、源码位置 |
 
 Table: 本文的章节安排
 
@@ -386,7 +390,7 @@ class OperatorEntry {
 NotImplementedError: Could not run 'myops::scale' with arguments from the 'CUDA' backend.
 ```
 
-或者落到该 Key 的 fallback（例如某些后端配置的 CPU fallback）。这是自定义算子和新后端适配中最常见的一类错误，根因在开发态的注册，而不在运行态的调用。
+或者落到该 Key 的 fallback（例如新硬件后端注册的 CPU fallback，见[第十章](#5-缺的算子privateuse1-槽位怎样填回退-cpu-的代价)）。这是自定义算子和新后端适配中最常见的一类错误，根因在开发态的注册，而不在运行态的调用。
 
 ## 四、开发态（3）：编写实现
 
@@ -1305,7 +1309,7 @@ flowchart TB
 | CUDA + `inference_mode` | `{CUDA}` | Autograd Key 被 TLS excluded 剔除，直接 `at::native::add` → TensorIterator → CUDA Kernel |
 | CPU，输入都不需梯度 | `{AutogradCPU, CPU}` | Autograd 包装发现没有输入 `requires_grad`，不记录，再分发 → TensorIterator → 向量化 CPU Kernel |
 | Meta | `{AutogradMeta, Meta}` | Autograd 包装不记录，再分发 → `add_meta` → 只推断元数据，无 Kernel |
-| 自定义后端未注册 `add` | `{AutogradPrivateUse1, PrivateUse1}` | Autograd 包装后再分发到 PrivateUse1 → fallback 或 `NotImplementedError` |
+| 自定义后端未注册 `add` | `{AutogradPrivateUse1, PrivateUse1}` | Autograd 包装后再分发到 PrivateUse1 → fallback 或 `NotImplementedError`（第十章） |
 
 Table: 不同上下文下的 DispatchKeySet 与路径
 
@@ -1319,7 +1323,358 @@ Table: 不同上下文下的 DispatchKeySet 与路径
 
 > **开发者定义契约、注册实现、编写 Kernel，Codegen 粘合；用户从入口进入，Dispatcher 查表选路，选中的实现执行。Operator Table 是两者的交汇点。**
 
-## 十、本文小结
+## 十、新硬件怎样接进算子系统：PrivateUse1
+
+[第九章「换一个上下文」](#3-换一个上下文)的最后一行是一块自定义后端：`x`、`y` 的 KeySet 是 `{AutogradPrivateUse1, PrivateUse1}`，`add` 在 PrivateUse1 上没有注册，结果是 fallback 或 `NotImplementedError`。这一章把这一行展开：同一行 `z = x + y`，`x`、`y` 放在一块 PyTorch 源码里没有的加速卡上。
+
+> **一块 PyTorch 源码里没有的加速卡，要往哪些表里登记什么，`x + y` 才能在它上面跑？缺的算子又怎么办？[^q1]**
+
+贯穿本章的例子是 PyTorch v2.10.0 源码树里的参考后端 OpenReg（`test/cpp_extensions/open_registration_extension/torch_openreg/`）。它自带一个用 CPU 内存模拟「像 CUDA 一样的设备」的小运行时库 `libopenreg`，目的不是算得快，而是按真实加速卡的方式把接入的每条路径都走一遍，并在 PyTorch 的 CI 里测住。装好它之后：
+
+```python title="本章的例子：x + y 放到 OpenReg 设备上"
+import torch                         # 装了 torch_openreg 包，import torch 时自动加载它
+x = torch.randn(2, 3).to("openreg")
+y = torch.randn(2, 3).to("openreg")
+z = x + y
+```
+
+### 1. 一块卡拿到 DispatchKey 的三种方式
+
+[第三章](#1-dispatchkey实现被挂在哪个槽位上)说过，后端 Key 决定数值由谁来算。已经能用的几种 GPU 拿到后端 Key 的方式各不相同：
+
+| 硬件 | Python 设备名 | 张量的后端 Key | kernel 在哪里 |
+|---|---|---|---|
+| NVIDIA GPU | `cuda` | CUDA | 树内 `aten/src/ATen/native/cuda/` 等，编进 `libtorch_cuda` |
+| AMD GPU（[ROCm](# "tip: Radeon Open Compute，AMD 的 GPU 软件栈，对应 NVIDIA 的 CUDA") 构建） | `cuda` | CUDA | 同一份 CUDA 源码经 hipify 改写成 [HIP](# "tip: AMD 的类 CUDA 编程接口，ROCm 用它") 后编译，注册在 CUDA Key 上 |
+| Intel GPU | `xpu` | XPU | 树内 Key：`native_functions.yaml` 里有 21 条 `XPU:` 条目（如 `mm.out` 的 `XPU: mm_out_xpu`），其余 kernel 在 torch-xpu-ops 仓库，构建时按 `third_party/xpu.txt` 记的 commit 拉下来一起编译 |
+| 新加速卡 | 改名后的名字，如 `openreg` | PrivateUse1 | 设备扩展包里，`import` 时注册 |
+
+Table: 几种硬件拿到后端 Key 的方式（PyTorch v2.10.0）
+
+**说明**：
+
+- **ROCm 借用 CUDA 的 Key**：源码注释管这叫「HIP masquerading as CUDA」（`aten/src/ATen/hip/impl/HIPGuardImplMasqueradingAsCUDA.h`）。用户照样写 `x.cuda()`，张量的 `DeviceType` 报的是 CUDA。后端位里虽然有一个 HIP 位，ROCm 构建出来的张量不用它。
+- **XPU 是树内 Key**：要改 PyTorch 本身——`c10` 的枚举、`native_functions.yaml`、构建脚本、CI。这条路要上游合入，发布节奏跟着 PyTorch 走。
+- **PrivateUse1 是预留的空位**：`c10/core/DispatchKey.h` 的 16 个后端位依次是 CPU、CUDA、HIP、XLA、MPS、IPU、XPU、HPU、VE、Lazy、MTIA、MAIA、PrivateUse1、PrivateUse2、PrivateUse3、Meta，PrivateUse1 排第 12 号（从 0 数）。它在 `native_functions.yaml` 里一次都没出现，树内没有任何 kernel 为它注册。把[第七章位图](#2-合并-dispatchkeyset)里的 CUDABit 换成 PrivateUse1Bit，就是 openreg 张量的 KeySet：`{AutocastPrivateUse1, AutogradPrivateUse1, ADInplaceOrView, PrivateUse1}`。
+- **一个进程只有一个 PrivateUse1 后端**：`torch.utils.rename_privateuse1_backend("openreg")` 把 PrivateUse1 改名，C++ 侧的 `c10::register_privateuse1_backend`（`c10/core/DeviceType.cpp`）只允许设一次，也不许取 `cpu`、`cuda`、`hip`、`mps`、`xpu`、`mtia` 这些树内名字。改名之后 `torch.device("openreg")`、`"openreg:0"` 这样的字符串才能解析。
+
+**新加速卡不改 PyTorch 一行源码就能接入，靠的是 PrivateUse1 这一列空槽位：表的形状在 PyTorch 里定好，内容由设备扩展在运行时填。**
+
+### 2. 设备扩展在 import 时登记的东西
+
+`torch_openreg` 包被导入时，它的共享库里的静态对象和 Python 代码往 PyTorch 的几张进程级登记表里写入自己的东西：
+
+| 类别 | 登记什么 | OpenReg 的写法 | 写进哪里 |
+|---|---|---|---|
+| 设备名 | PrivateUse1 改名 | `torch.utils.rename_privateuse1_backend("openreg")` | `c10` 的 `privateuse1_backend_name` |
+| 设备运行时 | 切换设备、stream、event | `C10_REGISTER_GUARD_IMPL(PrivateUse1, OpenRegGuardImpl)` | `device_guard_impl_registry[PrivateUse1]` |
+| ^^ | 设备内存分配器 | `REGISTER_ALLOCATOR(c10::DeviceType::PrivateUse1, &g_allocator)` | `allocator_array[PrivateUse1]` |
+| ^^ | 初始化、随机数生成器、锁页内存等钩子 | `at::RegisterPrivateUse1HooksInterface(new OpenRegHooksInterface())` | `privateuse1_hooks` 指针，只能注册一次 |
+| 算子 | ATen 算子在这块卡上的实现 | `TORCH_LIBRARY_IMPL(aten, PrivateUse1, m)` 里的 `m.impl` | 各 `OperatorEntry` 的 PrivateUse1 槽位 |
+| ^^ | 没实现的算子的兜底 | `TORCH_LIBRARY_IMPL(_, PrivateUse1, m)` 里的 `m.fallback` | `Dispatcher` 的 `backendFallbackKernels_` |
+| ^^ | 按 [stub](# "tip: DispatchStub：ATen 里按设备类型存函数指针的小表。abs 这类 TensorIterator 算子的通用实现最后调 abs_stub(device_type, iter)，设备扩展只填这一个指针就能复用外层的类型提升和输出分配") 写的内置算子 | `REGISTER_PRIVATEUSE1_DISPATCH(abs_stub, &wrapper_abs_stub)` | `abs_stub` 里 PrivateUse1 的函数指针 |
+| Python 前端 | `torch.openreg` 模块 | `torch._register_device_module("openreg", torch_openreg.openreg)` | `torch` 模块的属性 |
+| ^^ | `Tensor.openreg()`、`Tensor.is_openreg`、`Module.openreg()` 等 | `torch.utils.generate_methods_for_privateuse1_backend(for_storage=True)` | 打到 `torch.Tensor`、`nn.Module`、`TypedStorage` 等类上 |
+| 自动加载 | `import torch` 时导入扩展 | `setup.py` 里 entry point 组 `torch.backends` | 包的安装元数据 |
+
+Table: OpenReg 在 import 时登记的内容（PyTorch v2.10.0）
+
+Python 侧的三行在 `torch_openreg/__init__.py`：
+
+```python title="torch_openreg/__init__.py：Python 侧的登记（v2.10.0，节选）"
+# !ref pu1-so
+import torch_openreg._C
+import torch_openreg.openreg
+
+# !ref pu1-rename
+torch.utils.rename_privateuse1_backend("openreg")
+torch._register_device_module("openreg", torch_openreg.openreg)
+# !ref pu1-methods
+torch.utils.generate_methods_for_privateuse1_backend(for_storage=True)
+
+
+def _autoload():
+    # It is a placeholder function here to be registered as an entry point.
+    pass
+```
+
+**说明**：
+
+- [导入 `_C`](#pu1-so) 会加载 `libtorch_openreg` 等共享库，表里「设备运行时」「算子」两类登记都是宏展开出的静态对象，在这一刻执行，和[第三章](#3-自定义算子的注册torch_library_impl)讲的 `TORCH_LIBRARY_IMPL` 是同一个机制；
+- [改名与注册模块](#pu1-rename)之后，`torch.openreg.device_count()`、`torch.openreg.set_device()` 这类调用转到 `torch_openreg.openreg` 里的同名函数，autocast、随机数种子等通用代码也按名字到这个模块里找函数；
+- [生成便捷方法](#pu1-methods)是给 `torch.Tensor`、`nn.Module` 等类打上 `openreg()`、`is_openreg` 这些属性，本质是 `self.to(device="openreg:N")` 的包装；`for_storage` 默认是 `False`，OpenReg 显式打开。
+
+最后一行的 `_autoload` 是空函数，作用是让 `setup.py` 能把它登记成 entry point。`import torch` 的末尾（`torch/__init__.py`）会遍历 `torch.backends` 组里的所有 entry point，逐个 `load()` 并调用；`load()` 导入 `torch_openreg` 包，上面的登记就全部发生了。所以用户代码里不用写 `import torch_openreg`。环境变量 `TORCH_DEVICE_BACKEND_AUTOLOAD` 默认是 `"1"`；某个扩展加载失败时抛 `RuntimeError`，整个 `import torch` 跟着失败，错误信息里提示用 `TORCH_DEVICE_BACKEND_AUTOLOAD=0` 关掉自动加载。
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 540}}}%%
+%% 图：import torch 时设备扩展的加载顺序：entry point 导入扩展包，静态初始化写 c10 与 Dispatcher 的登记表，Python 代码再改名、注册模块
+flowchart TB
+    IT["<b>import torch</b><br/>• 加载 libtorch，树内算子填好 CPU / CUDA 等列<br/>• 末尾调 _import_device_backends()"]
+    EP["<b>遍历 entry point 组 torch.backends</b><br/>torch_openreg = torch_openreg:_autoload"]
+    SO["<b>导入 torch_openreg._C：静态初始化</b><br/>• C10_REGISTER_GUARD_IMPL → Guard 登记表<br/>• REGISTER_ALLOCATOR → 分配器登记表<br/>• RegisterPrivateUse1HooksInterface → 钩子<br/>• TORCH_LIBRARY_IMPL(aten, PrivateUse1) → 各算子的 PrivateUse1 槽位<br/>• TORCH_LIBRARY_IMPL(_, PrivateUse1) → backend fallback"]
+    PY["<b>执行 torch_openreg/__init__.py</b><br/>• rename_privateuse1_backend(&quot;openreg&quot;)<br/>• _register_device_module<br/>• generate_methods_for_privateuse1_backend"]
+    CALL["<b>调用 _autoload()</b><br/>空函数，import torch 返回"]
+    USER["<b>用户代码</b><br/>torch.randn(2, 3).to(&quot;openreg&quot;)"]
+    IT --> EP
+    EP -- "entry_point.load()" --> SO
+    SO --> PY --> CALL --> USER
+```
+
+登记完成后，进程里和 PrivateUse1 有关的几张表是下面这样。左边是 `c10` 里按 `DeviceType` 下标的两个数组，右边是 Dispatcher 里几个算子的 PrivateUse1 槽位：
+
+![加载 torch_openreg 之后各登记表里 PrivateUse1 那一格：c10 的 Guard 与分配器数组、钩子与设备名，Dispatcher 里各算子的 PrivateUse1 槽位与 backendFallbackKernels_](/img/in-post/pytorch-dispatcher-privateuse1-registries.svg)
+
+**说明**：
+
+- **两个数组的下标是 `DeviceType`，不是 DispatchKey**：`DeviceType::PrivateUse1` 的值是 20，CPU 是 0、CUDA 是 1、XPU 是 12。ROCm 构建里 `HIPGuardImplMasqueradingAsCUDA` 写进的是下标 1 那一格，这就是「借用 CUDA」在数据结构上的样子。
+- **槽位里的东西有三种来源**：`empty.memory_format`、`view`、`_copy_from` 是 OpenReg 直接注册的 kernel；`_to_copy` 在树内有 `CompositeExplicitAutograd` 实现，别名 Key 展开时就把 PrivateUse1 这一格填上了，设备扩展什么也不用做；`add.Tensor` 两样都没有，这一格复制的是 `backendFallbackKernels_` 里的 `wrapper_cpu_fallback`。
+- **`sub.Tensor` 是单个算子的回退**：OpenReg 用 `m.impl("sub.Tensor", ...)` 把同一个回退函数注册成 `sub.Tensor` 自己的 kernel，效果相同，来源算「直接注册」。
+
+> [!NOTE] Java 经验参照：JDBC 驱动的自动加载
+> entry point 自动加载和 JDBC 4.0 的驱动加载是同一个套路：驱动 jar 在 `META-INF/services/java.sql.Driver` 里登记实现类，`DriverManager` 初始化时用 `ServiceLoader` 把它们都加载一遍，驱动类的静态初始化块调用 `DriverManager.registerDriver` 把自己登记进去；用户代码只写 `getConnection("jdbc:…")`，按 URL 前缀选驱动，就像这里按设备名选后端。不同在出错的处理：`DriverManager` 吞掉单个驱动加载时的异常，其余驱动照常可用；PyTorch 让 `import torch` 直接失败。
+
+### 3. 设备运行时：Guard、Allocator 与钩子
+
+算子 kernel 之外，PyTorch 的通用代码还要能在这块卡上切换当前设备、分配内存、管理 stream 和 event。这些操作 PyTorch 不知道怎么做，只知道去 `device_guard_impl_registry[DeviceType]` 和 `allocator_array[DeviceType]` 里取一个实现来调用。最小算子集合里的 `empty.memory_format` 把这两张表都用上了：
+
+```cpp title="torch_openreg/csrc/aten/native/Minimal.cpp：empty_memory_format（v2.10.0，节选）"
+at::Tensor empty_memory_format(
+    c10::IntArrayRef size,
+    std::optional<c10::ScalarType> dtype_opt,
+    std::optional<c10::Layout> layout_opt,
+    std::optional<c10::Device> device_opt,
+    std::optional<bool> pin_memory_opt,
+    std::optional<c10::MemoryFormat> memory_format_opt) {
+  const auto device = c10::device_or_default(device_opt);
+  const auto dtype = c10::dtype_or_default(dtype_opt);
+  TORCH_CHECK(device.is_privateuseone());
+  // ...（检查 layout 是 Strided、不要求锁页内存）
+  // !ref emp-guard
+  const c10::DeviceGuard device_guard(device);
+  // !ref emp-keys
+  constexpr c10::DispatchKeySet pu1_dks(c10::DispatchKey::PrivateUse1);
+  // !ref emp-alloc
+  auto allocator = at::GetAllocator(at::kPrivateUse1);
+  // !ref emp-generic +1
+  return at::detail::empty_generic(
+      size, allocator, pu1_dks, dtype, memory_format_opt);
+}
+```
+
+**说明**：
+
+- [`DeviceGuard`](#emp-guard) 是通用代码，构造时按 `device.type()` 到 `device_guard_impl_registry` 里取出 `OpenRegGuardImpl`，调它的 `exchangeDevice` 把当前设备切到 `device`，析构时切回去；
+- [这个 KeySet](#emp-keys) 就是新张量的后端 Key：`empty_generic` 用它构造 `TensorImpl`，构造函数再按后端补上 AutogradPrivateUse1、AutocastPrivateUse1 和 ADInplaceOrView（[第七章](#1-输入-tensor-自带的-keyset)）。张量的 KeySet 从这里来；
+- [`GetAllocator`](#emp-alloc) 读 `allocator_array[PrivateUse1]`，得到 `OpenRegDeviceAllocator`。它的 `allocate(nbytes)` 先问运行时当前是哪个设备，再在那个设备上分配；当前设备正是上一行的 Guard 切过去的，所以这两行的顺序不能颠倒；
+- [`empty_generic`](#emp-generic) 是 ATen 里所有设备共用的建张量函数，CPU、CUDA 的 `empty` 也调它，只是传进去的分配器和 KeySet 不同。
+
+`OpenRegGuardImpl` 要实现的 `DeviceGuardImplInterface` 不只管设备，还管 stream 和 event：`getStream` / `exchangeStream` 取和换当前 stream，`record` / `block` / `queryEvent` / `elapsedTime` 是 event 的记录、等待、查询和计时。`torch.Stream`、`torch.Event` 以及 Autograd 引擎在反向时切 stream，都通过这个接口调用，不分是哪种设备。钩子 `OpenRegHooksInterface` 补的是剩下的全局能力：`init` 惰性初始化、`getDefaultGenerator` 给出每个设备的随机数生成器（`torch.randn(..., device="openreg")` 要用）、`getPinnedMemoryAllocator` 给出锁页主机内存分配器。
+
+### 4. 最小算子集合：只管内存，不做计算
+
+PyTorch v2.10.0 的接入文档（`docs/source/accelerator/operators.md`）说内置算子「超过 3500 个（含变体）」，建议新设备先实现一个最小集合，其余的先靠回退。OpenReg 的 `OpenRegMinimal.cpp` 注册的正是这个集合：
+
+```cpp title="torch_openreg/csrc/aten/OpenRegMinimal.cpp：最小算子集合与全局回退（v2.10.0，节选）"
+TORCH_LIBRARY_IMPL(aten, PrivateUse1, m) {
+  m.impl("empty.memory_format", wrapper_empty_memory_format);
+  m.impl("empty_strided", wrapper_empty_strided);
+  m.impl("as_strided", wrapper_as_strided);
+  m.impl("resize_", wrapper_resize_);
+  m.impl("_reshape_alias", wrapper__reshape_alias);
+  m.impl("_copy_from", wrapper__copy_from);
+  m.impl("_copy_from_and_resize", wrapper__copy_from_and_resize);
+  m.impl("_local_scalar_dense", wrapper__local_scalar_densor);
+  m.impl("set_.source_Tensor", wrapper_set_source_Tensor_);
+  m.impl("set_.source_Storage", wrapper_set_source_Storage_);
+  m.impl("set_.source_Storage_storage_offset",
+         wrapper_set_source_Storage_storage_offsetset_);
+  m.impl("view", wrapper_view);
+}
+
+TORCH_LIBRARY_IMPL(_, PrivateUse1, m) {
+  m.fallback(
+      torch::CppFunction::makeFromBoxedFunction<&wrapper_cpu_fallback>());
+}
+```
+
+| 算子 | 作用 |
+|---|---|
+| `empty.memory_format`、`empty_strided` | 在设备上分配未初始化的张量，所有工厂函数的底层 |
+| `as_strided`、`view`、`_reshape_alias` | 不分配内存的视图：同一块存储、新的 shape / stride / offset |
+| `resize_` | 原地改形状，容量不够时重新分配 |
+| `_copy_from`、`_copy_from_and_resize` | 跨设备拷贝，`Tensor.copy_` 与 `.to()` 的底层 |
+| `_local_scalar_dense` | `.item()` 的底层，把一个元素取回 CPU |
+| `set_.source_Tensor`、`set_.source_Storage`、`set_.source_Storage_storage_offset` | 让张量改指另一块存储 |
+
+Table: PrivateUse1 设备的最小算子集合（PyTorch v2.10.0）
+
+**这 12 个算子管的都是「内存在哪、怎么搬、怎么看」，没有一个做计算；计算全部交给最后那个回退。**
+
+拿例子的第一行 `torch.randn(2, 3).to("openreg")` 看它们怎样被用到：
+
+1. `.to(device)` 落到 `_to_copy`。`_to_copy` 在 `native_functions.yaml` 里是 `CompositeExplicitAutograd`，PrivateUse1 槽位里本来就有它，设备扩展不用管；
+2. `_to_copy` 调 `at::empty_strided` 建目标张量，按 `device` 参数分发到 OpenReg 的 `wrapper_empty_strided`，走上一节的 Guard 和分配器；
+3. 接着调 `r.copy_(self)`。`copy_` 也是 `CompositeExplicitAutograd`，它的实现发现目标设备不是 CPU / CUDA / MPS / XPU 这类树内设备，就转调 `at::_copy_from(src, self)`；
+4. `_copy_from` 的两个参数一个在 CPU、一个在 openreg，KeySet 做 OR 后同时有 CPUBit 和 PrivateUse1Bit，按[第七章的优先级](#3-按优先级选-key查表)取到位号高的 PrivateUse1，进入 OpenReg 的 `wrapper__copy_from`，把数据搬上设备。
+
+`libopenreg` 的「设备内存」其实是主机内存，所以 OpenReg 的 `_copy_from` 用 `at::from_blob` 把两边都看成 CPU 张量再拷；真实的卡在这里调自己运行时的 host → device 拷贝。
+
+### 5. 缺的算子：PrivateUse1 槽位怎样填，回退 CPU 的代价
+
+例子的第三行 `z = x + y`。按第七章，KeySet 是 `{AutogradPrivateUse1, PrivateUse1}`：先命中 AutogradPrivateUse1 槽位上的 Autograd 包装（Codegen 生成的包装注册在别名 Key `Autograd` 上，展开时每个 Autograd 后端 Key 都有一份），再分发到 PrivateUse1 槽位。这一格里是什么，在库加载时就由 `updateDispatchTable_` 算好了（[第三章](#4-operator-table-长什么样)的 `kernels_` 与 `dispatchTable_`）。它对 PrivateUse1 这一格依次看四处，取第一个有的：
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：库加载时 updateDispatchTable_ 怎样填一个算子的 PrivateUse1 槽位
+flowchart TB
+    S["<b>算子 X 的 PrivateUse1 槽位</b><br/>每次有库注册或注销时重算"]
+    A{"X 在 PrivateUse1 上<br/>有直接注册吗"}
+    B{"X 有 CompositeExplicitAutograd<br/>实现吗"}
+    C{"X 有 CompositeImplicitAutograd<br/>实现吗"}
+    F{"PrivateUse1 有<br/>backend fallback 吗"}
+    K["<b>设备 kernel</b><br/>• 如 empty.memory_format、view<br/>• 在卡上算"]
+    E["<b>树内的组合实现</b><br/>• 如 _to_copy、copy_<br/>• 内部调更小的 ATen 算子，各自再分发"]
+    D["<b>拆成更小的算子</b><br/>• 如 rms_norm<br/>• 在 Autograd 那一格就已经展开"]
+    P["<b>回退函数</b><br/>• OpenReg：wrapper_cpu_fallback<br/>• 如 add.Tensor"]
+    N["<b>报错</b><br/>NotImplementedError：Could not run … with arguments from the 'openreg' backend"]
+    S --> A
+    A -- "有" --> K
+    A -- "没有" --> B
+    B -- "有" --> E
+    B -- "没有" --> C
+    C -- "有" --> D
+    C -- "没有" --> F
+    F -- "有" --> P
+    F -- "没有" --> N
+```
+
+**说明**：
+
+- **顺序来自 `OperatorEntry::computeDispatchTableEntryWithDebug`**：直接注册 → `CompositeExplicitAutogradNonFunctional` / `CompositeExplicitAutograd` → `CompositeImplicitAutograd` → backend fallback → 报错。图里把前两种别名 Key 合成了一格。
+- **`CompositeImplicitAutograd` 的算子到不了 PrivateUse1 这一格**：它的实现同时填进 Autograd 各槽位，在 AutogradPrivateUse1 那一格就展开了。以 `rms_norm` 为例：它展开后调 `_fused_rms_norm`；`_fused_rms_norm` 在 CUDA、MPS 上有专用 kernel，在 PrivateUse1 上没有，于是按自己的 `CompositeImplicitAutograd: rms_norm_composite` 再展开成 `pow`、`mean`、`add_`、`rsqrt`、`mul`，这些小算子在 OpenReg 上又各自落到回退。
+- **`add.Tensor` 走回退**：它在 `native_functions.yaml` 里只有 `structured_delegate: add.out`，Codegen 只为 CPU、CUDA、MPS、Meta 等树内后端生成 kernel，没有别名 Key 的实现，所以 PrivateUse1 那一格复制的是 backend fallback。
+
+OpenReg 的回退函数先查一张黑名单，名单里的算子直接报错，其余的交给 PyTorch 提供的 `at::native::cpu_fallback`（`aten/src/ATen/native/CPUFallback.cpp`）：
+
+```cpp title="torch_openreg/csrc/aten/native/Minimal.cpp：带黑名单的回退（v2.10.0）"
+void cpu_fallback(const c10::OperatorHandle& op, torch::jit::Stack* stack) {
+  static const std::unordered_set<c10::OperatorName> cpu_fallback_blocklist = {
+      c10::OperatorName("aten::abs", ""),
+      c10::OperatorName("aten::abs", "out"),
+  };
+
+  const auto& op_name = op.schema().operator_name();
+  if (cpu_fallback_blocklist.count(op_name)) {
+    TORCH_CHECK(
+        false,
+        "Operator '",
+        op_name,
+        "' is not implemented for device openreg.");
+  } else {
+    at::native::cpu_fallback(op, stack);
+  }
+}
+```
+
+回退函数的签名是 `(const OperatorHandle&, Stack*)`，正是[第七章](#5-boxed--unboxed-调用约定)的 boxed 约定：它不知道自己会被哪个算子调用，参数都在一个 `IValue` 栈上，靠 `op.schema()` 知道每个位置是什么类型。`at::native::cpu_fallback` 对这个栈做四步：
+
+```cpp title="aten/src/ATen/native/CPUFallback.cpp：cpu_fallback 的四步（v2.10.0，节选）"
+void cpu_fallback(const c10::OperatorHandle& op, torch::jit::Stack* stack,
+                  bool error_on_views, c10::DispatchKey cpu_dispatch_key) {
+  auto& schema_args = op.schema().arguments();
+  auto arguments = torch::jit::last(stack, schema_args.size());
+  // ...
+  // !ref fb-step1
+  // Step 1: Convert all non-CPU tensor inputs into CPU tensors
+  for (const auto idx : c10::irange(arguments.size())) {
+    const auto& ivalue = arguments[idx];
+    if (ivalue.isTensor()) {
+      tensor_args.push_back(ivalue.toTensor());
+      tensor_args_indices.push_back(idx);
+    } else if (ivalue.isDevice()) {
+      tgt_device = ivalue.toDevice();
+      (*stack)[arguments_begin + idx] = c10::IValue(c10::Device(kCPU));
+    }  // ...（TensorList 同样处理）
+  }
+  // !ref fb-tocpu
+  auto cpu_tensors = to_cpu(tensor_args);   // 内部调 at::_to_cpu
+  // ...（把 cpu_tensors 放回栈上原来的位置）
+
+  // !ref fb-step2
+  // Step 2: Call the underlying CPU implementation of the operator
+  op.redispatchBoxed(c10::DispatchKeySet(cpu_dispatch_key), stack);
+
+  // !ref fb-step3
+  // Step 3: ... mutable aliases ... copy the updated data back to the original inputs
+  //   at::_copy_from_and_resize(cpu_tensors[i], tensor_args[i]);
+
+  // !ref fb-step4
+  // Step 4: Convert any CPU output tensors back to the original input device.
+  //   (*stack)[returns_begin + idx] = returns[idx].toTensor().to(*tgt_device);
+}
+```
+
+**说明**：
+
+- [第一步](#fb-step1)把栈上每个张量参数[拷到 CPU](#fb-tocpu)，换下栈上原来的设备张量；参数里有 `Device` 的，记下目标设备、把它改成 CPU。结果的设备默认取第一个张量参数的设备；
+- [第二步](#fb-step2)用只含 CPU Key 的 KeySet 对同一个算子再分发一次，跑的是 CPU kernel，结果留在栈上；
+- [第三步](#fb-step3)处理会改输入的算子（Schema 里带 `Tensor(a!)` 的，如 `add_`）：CPU 上的副本被改了，要用 `_copy_from_and_resize` 写回原来的设备张量；
+- [第四步](#fb-step4)把 CPU 结果用 `.to(tgt_device)` 拷回设备，换下栈上的返回值。
+
+下图是 `z = x + y` 在回退前后栈上的样子，`x_cpu`、`y_cpu` 指两个输入在 CPU 上的副本：
+
+![cpu_fallback 前后的 IValue 栈：设备上的 x、y 拷到 CPU，CPU kernel 算出结果，再拷回设备](/img/in-post/pytorch-dispatcher-cpu-fallback-stack.svg)
+
+**说明**：
+
+- **一次 `add` 多出三次跨设备拷贝**：两次设备 → 主机（`x`、`y` 各 24 字节，2×3 个 float32），一次主机 → 设备（结果），外加 CPU 上三个临时张量的分配。这三次拷贝走的都是最小集合里的 `_copy_from`；
+- **拷贝打断异步**：设备上的算子通常只是排进 stream 就返回，拷回 CPU 却要等 `x`、`y` 真的算完，设备和主机在这里同步一次；
+- **代价随数据量放大**：如果回退的是 16 个 token 的输入（16×4096）乘一个 4096×4096 bf16 权重的 `mm`，每次调用光权重就要拷 32 MiB 回主机，按 PCIe 4.0 x16 单向理论带宽 32 GB/s 约 1 ms；在卡上算，这个 `mm` 主要花在把权重从显存读一遍，按 2 TB/s 的显存带宽约 17 µs（两个数都是按带宽的估算，不含 CPU 计算）；
+- **视图算子不能回退**：视图要和原张量共用同一块存储，CPU 上建出来的结果做不到。`cpu_fallback` 遇到 Schema 里返回 `Tensor(a)` 的视图算子时，按参数 `error_on_views` 报错或告警（`TORCH_WARN`），然后照常拷回，得到的是一份拷贝而不是视图。这就是最小集合里必须有 `view`、`as_strided`、`_reshape_alias` 的原因。
+
+**回退让一块新卡在只写了 12 个算子时就能把整个模型跑通，代价是每个回退算子多出一来一回的拷贝和一次同步；它是先跑通、再按 Profiler 里回退的热点逐个补 kernel 的起点，不是终点。** 回退要不要静默发生，PyTorch 交给设备扩展决定：
+
+| 写法 | 注册方式 | 效果 |
+|---|---|---|
+| 全局回退 | `TORCH_LIBRARY_IMPL(_, PrivateUse1, m)` 里 `m.fallback(...)` | 所有没实现的算子都退回 CPU |
+| 全局回退 + 黑名单 | 回退函数里先查名单，名单里的 `TORCH_CHECK(false, ...)` | 大部分退回 CPU，名单里的（如 `aten::abs`）直接报错，不会悄悄变慢 |
+| 单个算子回退 | `m.impl("sub.Tensor", makeFromBoxedFunction<&wrapper_cpu_fallback>())` | 只有点名的算子退回 CPU，其余没实现的照常报错 |
+
+Table: PrivateUse1 设备的三种回退写法
+
+> [!TIP] 练习：看 PrivateUse1 槽位里填的是什么
+> 在装好 PyTorch v2.10.0 的环境里进入 `test/cpp_extensions/open_registration_extension/torch_openreg/`，执行 `python -m pip install --no-build-isolation -e .`，然后运行下面的脚本。`_dispatch_dump_table` 打印 `computeDispatchTableEntryWithDebug` 对每个 Key 的计算结果，方括号里是来源：`kernel` 是直接注册，`default backend kernel` 是 `CompositeExplicitAutograd` 一类展开来的，`backend fallback` 是回退。对照上面的流程图，看 `PrivateUse1` 一行在三个算子上各是哪种来源。
+
+```python title="练习：打印三个算子的 PrivateUse1 槽位来源"
+import torch
+
+for name in ["aten::empty.memory_format", "aten::_to_copy", "aten::add.Tensor"]:
+    print(name)
+    for line in torch._C._dispatch_dump_table(name).splitlines():
+        if "PrivateUse1" in line:
+            print("   ", line)
+
+x = torch.randn(2, 3).to("openreg")
+y = torch.randn(2, 3).to("openreg")
+print(torch._C._dispatch_keys(x))
+print((x + y).device)
+```
+
+### 6. 与 `torch.compile` 的设备接口
+
+上面讲的都是 Eager 路径：每个算子各自分发。[《编译执行与图优化》](/pytorch-compilation-and-graph-optimization.html)的编译栈不逐个查 Operator Table，而是自己生成 kernel，所以新卡要被编译器看见，还要另外两处登记：
+
+| 环节 | 登记接口 | 提供什么 |
+|---|---|---|
+| Dynamo | `torch._dynamo.device_interface.register_interface_for_device(device, DeviceInterface 子类)` | 追踪和生成的代码在运行时查询、切换当前设备和 stream，同步设备，读设备属性 |
+| Inductor | `torch._inductor.codegen.common.register_backend_for_device(device, Scheduling, PythonWrapperCodegen, CppWrapperCodegen, …)` | 这块卡上的 kernel 怎样生成（Scheduling），以及调用这些 kernel 的外层代码怎样生成（wrapper codegen） |
+
+Table: 新设备接入 torch.compile 的两处登记（PyTorch v2.10.0）
+
+对 PrivateUse1 设备，Inductor 初始化后端时（`init_backend_registration`）还会尝试从 `torch.<设备名>` 模块里取名为 `Scheduling`、`PythonWrapperCodegen`、`CppWrapperCodegen` 的属性，三个都有就自动注册。v2.10.0 的 OpenReg 只覆盖 Eager 路径，编译接入的例子在 `test/inductor/test_extension_backend.py`：它把 PrivateUse1 改名为 `extension_device`，用 `register_backend_for_device` 注册一套基于 C++ 代码生成的 Scheduling 和 wrapper，再对 `a * b + c` 调 `torch.compile`。没有这两处登记，`torch.compile` 在这块卡上走不通，模型只能以 Eager 方式运行。
+
+## 十一、本文小结
 
 ### 1. 几个容易混淆的名字
 
@@ -1333,6 +1688,8 @@ Table: 不同上下文下的 DispatchKeySet 与路径
 | DispatchKeySet | 运行态 · 分发 | 一次调用里可能适用的 Key 的位集合 | 每次算子调用时由输入 Tensor 与 TLS 现算，不保存 |
 | Autograd | 分发层的功能 Key | 注册在 Autograd Key 上的包装，再次分发到后端 | 包装由构建时的 Codegen 按 `derivatives.yaml` 生成 |
 | TensorIterator | 实现的一种写法 | 逐元素 / 归约算子的通用遍历框架，不是必经之路 | 手写的 C++ 类，在 `aten/src/ATen/TensorIterator.h`；每次调用在实现函数里构造一个 |
+| PrivateUse1 | 预留的后端 Key | 树外加速卡共用的一列空槽位，`rename_privateuse1_backend` 给它起设备名 | 枚举在 `c10/core/DispatchKey.h`；槽位内容由设备扩展在库加载时填入 |
+| backend fallback | 分发层的兜底 | 一个后端 Key 上对所有算子生效的 boxed 实现，如 `cpu_fallback` 退回 CPU | `m.fallback` 注册进 `Dispatcher::backendFallbackKernels_`，再复制到没有实现的槽位 |
 | ATen | 基础库 | 提供 `at::Tensor`、`at::*` API 和 `at::native::*` 实现所在的 C++ 库，横跨入口与实现 | 源码在 `aten/src/ATen/`，编进 `libtorch` |
 
 Table: 几个容易混淆的名字
@@ -1367,7 +1724,7 @@ Table: 本篇涉及的源码位置
 
 > **如何用 C++ 和 CUDA 编写一个自定义算子，完成定义、注册、实现三步，并正确处理 Tensor、dtype、device、stride、Autograd 和 ABI？**
 
-## 十一、自测
+## 十二、自测
 
 1. `native_functions.yaml` 里一个算子写了 `dispatch: CPU: add_cpu, CUDA: add_cuda`，没写 Autograd——反向从哪来？
 
@@ -1409,4 +1766,13 @@ Table: 本篇涉及的源码位置
 
    </details>
 
+6. 一块用 PrivateUse1 接入的新卡只注册了最小算子集合和全局 `cpu_fallback`。在它上面执行 `z = x + y`（`x`、`y` 都是 1024 个 float32），会发生几次跨设备拷贝、各多少字节？为什么 `x.view(32, 32)` 不能也靠这个回退？
+
+   <details markdown="1"><summary>答案</summary>
+
+   三次：`x`、`y` 各 4096 字节从设备拷到主机，CPU kernel 算出结果后再把 4096 字节拷回设备（`add.Tensor` 的 PrivateUse1 槽位既没有直接注册也没有 Composite 实现，复制的是 backend fallback）。视图要和原张量共用同一块设备存储，回退在 CPU 上建出的结果只能拷回去，成了一份拷贝而不是视图，所以 `view`、`as_strided` 必须由设备扩展自己实现。
+
+   </details>
+
 [^q0]: 是 **Dispatcher**，依据一张按算子组织的注册表（Operator Table）。开发态：`native_functions.yaml` 定义算子的 Schema 与 `dispatch` 字段，实现写在 `ATen/native/`，Codegen 生成注册代码、C++ 入口与 Python 绑定，全部登进 Operator Table——每个算子一个 `OperatorEntry`，按 DispatchKey 存 `KernelFunction`（[第二](#二开发态1定义算子)至[五章](#五开发态横向机制codegen)）。运行态：`torch.add(x, y)` → Python 绑定解析参数 → `at::add` → `Dispatcher::call` 从参数 Tensor 的 `DispatchKeySet`（后端 key 加 Autograd、ADInplaceOrView 等功能 key，和 `requires_grad` 无关）加上 TLS 里的 include / exclude、掩掉 fallthrough 后取最高优先级的 key 查表——Autograd 先命中，记录 `grad_fn` 后把自己排除再重新分发，落到 CPU / CUDA 上的实现；autocast、Functionalize、Python 子类拦截都是这条链上的一个 key（[第六](#六运行态1入口)至[九章](#九串起来add-的完整路径)）。所以一次算子调用实际经过一串按优先级排列的层，每层做完自己的事再交给下一层。
+[^q1]: 新卡用预留的后端 Key PrivateUse1，设备扩展包（OpenReg 就是 PyTorch v2.10.0 里的参考实现）经 entry point 组 `torch.backends` 在 `import torch` 时被自动加载，往几张进程级登记表里写东西：`rename_privateuse1_backend` 给 PrivateUse1 起设备名；`C10_REGISTER_GUARD_IMPL` 和 `REGISTER_ALLOCATOR` 把设备切换、stream / event 与内存分配器写进按 `DeviceType` 下标的数组（PrivateUse1 是 20）；`TORCH_LIBRARY_IMPL(aten, PrivateUse1, m)` 填 12 个只管内存的最小算子（`empty.memory_format`、`empty_strided`、`as_strided`、`view`、`_reshape_alias`、`resize_`、`_copy_from`、`_copy_from_and_resize`、`_local_scalar_dense` 与三个 `set_`）；`TORCH_LIBRARY_IMPL(_, PrivateUse1, m)` 的 `m.fallback` 注册回退。缺的算子：槽位依次取直接注册、Composite 实现、backend fallback；`cpu_fallback` 把张量参数拷到 CPU、跑 CPU kernel、把结果拷回，`x + y` 因此多出三次跨设备拷贝和一次同步；视图算子不能回退。`torch.compile` 还要另行登记 Dynamo 的 `DeviceInterface` 与 Inductor 的 `register_backend_for_device`。详见[第十章](#十新硬件怎样接进算子系统privateuse1)。

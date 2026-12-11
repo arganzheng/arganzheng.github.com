@@ -300,7 +300,7 @@ KV Cache 并不是普通的临时张量。它是 Decode 阶段持续依赖的请
 
 > **调度器交出来的 `SchedulerOutput` 只说「哪个请求本轮推进多少 token」，它怎样变成 kernel 要的 `input_ids`、`slot_mapping`、`block_table`？一步之内 CPU 与 GPU 在哪里等谁？[^q9]**
 
-然后讨论 Kernel Launch、CUDA Graph、FlashAttention、线性注意力层（Qwen3-Next 这类混合模型里的 Gated DeltaNet：decode 用递归 kernel、prefill 用分块算子）、算子融合、低精度，以及投机解码。
+然后讨论 Kernel Launch、CUDA Graph、FlashAttention、线性注意力层（Qwen3-Next 这类混合模型里的 Gated DeltaNet：decode 用递归 kernel、prefill 用分块算子）、算子融合（手写的融合 kernel，以及开编译时 Inductor 与 vLLM 融合 pass 在图上做的融合、它和 CUDA Graph 切口的关系）、低精度，以及投机解码。
 
 这一章重点区分两类常被混淆的问题：
 
@@ -550,7 +550,7 @@ Table: 按目标选篇：问题 → 入口篇 → 需要补的前置
 15. [系列总结与通关自测](/deep-dive-into-vllm-series-recap-and-self-test.html)
 
 
-本系列讲的是 memory-bound 的 LLM serving；图像与视频生成模型的推理是另一半——单请求就 compute-bound、没有 KV cache、batch 几乎不提吞吐、请求时长可预测，几乎每一个系统答案都相反。那一半在 Infra 地图的 11[《扩散模型推理基础设施：从一次去噪到一个生成服务》](/diffusion-model-inference-infrastructure.html)。
+本系列讲的是 memory-bound 的 LLM serving；图像与视频生成模型的推理是另一半——单请求就 compute-bound、没有 KV cache、batch 几乎不提吞吐、请求时长可预测，几乎每一个系统答案都相反。那一半在 Infra 地图的 11[《多模态与生成模型的推理基础设施：从一张图的编码到一段视频的生成》](/diffusion-model-inference-infrastructure.html)。
 
 > **版本说明：**本系列基于 vLLM v0.27.1（tag `6e448d0`，2026-08-11）源码分析。文中路径、类名和函数名均以该版本为准；由于 vLLM 迭代较快，阅读时请结合实际版本进行对照。
 

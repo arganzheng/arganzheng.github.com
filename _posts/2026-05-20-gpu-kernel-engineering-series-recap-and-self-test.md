@@ -1,7 +1,7 @@
 ---
 layout: post
 series: gpu-kernel-engineering
-title: "GPU Kernel 工程（12）：系列总结与通关自测"
+title: "GPU Kernel 工程（13）：系列总结与通关自测"
 subtitle: "GPU Kernel Engineering: Series Recap and Final Self-Test"
 tags: [CUDA, Triton, GPU, AI, AI-Infra]
 catalog: true
@@ -9,11 +9,11 @@ date: 2026-05-20 20:00:00
 updated: 2026-11-23
 ---
 
-十一篇正文回答了一个问题：**一个 kernel 为什么快、为什么慢，以及如何把它写到接近硬件极限**。[《GPU 为什么这样设计——硬件结构与 Roofline》](/gpu-architecture-and-roofline.html)把 GPU 拆开并建立 Roofline，[《CUDA 编程模型与第一个 kernel》](/cuda-programming-model-and-first-kernel.html)写出第一个 kernel 并学会测量，[《访存合并与 elementwise kernel》](/memory-coalescing-and-elementwise-kernels.html)与[《共享内存与 reduction》](/shared-memory-reduction-and-softmax.html)把 memory-bound 的 elementwise 与 reduction 推到带宽墙，[《GEMM——从 naive 到分块》](/gemm-from-naive-to-tiled.html)与[《Tensor Core、CUTLASS 与 CuTe》](/tensor-cores-cutlass-and-cute.html)把 GEMM 从 naive 推到 Tensor Core，[《Triton——块级编程与编译器的边界》](/triton-block-level-programming.html)看编译器接管了哪一层，[《Attention Kernel——FlashAttention 与 PagedAttention》](/attention-kernels-flashattention-and-pagedattention.html)与[《量化与融合 kernel》](/quantization-and-fused-kernels.html)把这些工具用到 attention、量化与融合 kernel 上组装出一个 decoder layer，[《剖析、测试与贡献——把 kernel 做成产品》](/kernel-profiling-testing-and-contribution.html)讲怎么剖析、测试、接入框架并合入一个 PR；[《从 CUDA 到昇腾——用 Ascend C 重写一个算子》](/ascend-cann-from-cuda-to-ascend-c.html)用 Ascend C Add 对照 CUDA，区分可迁移的方法和必须重写的执行模型。
+十二篇正文回答了一个问题：**一个 kernel 为什么快、为什么慢，以及如何把它写到接近硬件极限**。[《GPU 为什么这样设计——硬件结构与 Roofline》](/gpu-architecture-and-roofline.html)把 GPU 拆开并建立 Roofline，[《CUDA 编程模型与第一个 kernel》](/cuda-programming-model-and-first-kernel.html)写出第一个 kernel 并学会测量，[《访存合并与 elementwise kernel》](/memory-coalescing-and-elementwise-kernels.html)与[《共享内存与 reduction》](/shared-memory-reduction-and-softmax.html)把 memory-bound 的 elementwise 与 reduction 推到带宽墙，[《GEMM——从 naive 到分块》](/gemm-from-naive-to-tiled.html)与[《Tensor Core、CUTLASS 与 CuTe》](/tensor-cores-cutlass-and-cute.html)把 GEMM 从 naive 推到 Tensor Core，[《Triton——块级编程与编译器的边界》](/triton-block-level-programming.html)看编译器接管了哪一层，[《Attention Kernel——FlashAttention 与 PagedAttention》](/attention-kernels-flashattention-and-pagedattention.html)与[《量化与融合 kernel》](/quantization-and-fused-kernels.html)把这些工具用到 attention、量化与融合 kernel 上组装出一个 decoder layer，[《剖析、测试与贡献——把 kernel 做成产品》](/kernel-profiling-testing-and-contribution.html)讲怎么剖析、测试、接入框架并合入一个 PR；[《Kernel DSL 的版图——同一个 GEMM 的六种写法》](/kernel-dsl-landscape-one-gemm-six-ways.html)把 CUDA C++、CUTLASS / CuTe C++、CuTe DSL、Triton、TileLang、ThunderKittens 放在同一个 GEMM 上，看每种写法把哪些决定交给了谁；[《从 CUDA 到昇腾——用 Ascend C 重写一个算子》](/ascend-cann-from-cuda-to-ascend-c.html)用 Ascend C Add 对照 CUDA，区分可迁移的方法和必须重写的执行模型。
 
-本文不讲新内容，做三件事：把十一篇压成一张表与十一段回顾，把贯穿全系列的几条线拎出来，然后给一套三段式的通关自测——判断与计算、跨篇综合、面试题。各篇末尾的自测检验的是"这一篇读懂了没有"，这里检验的是"十一篇能不能连起来用"。
+本文不讲新内容，做三件事：把十二篇压成一张表与十二段回顾，把贯穿全系列的几条线拎出来，然后给一套三段式的通关自测——判断与计算、跨篇综合、面试题。各篇末尾的自测检验的是"这一篇读懂了没有"，这里检验的是"十二篇能不能连起来用"。
 
-> **读完这十一篇，你应该能回答哪些问题？[^q0] 哪些数字与结论必须能脱口而出？[^q1] 怎么判断自己是"读过"还是"掌握"了？[^q2]**
+> **读完这十二篇，你应该能回答哪些问题？[^q0] 哪些数字与结论必须能脱口而出？[^q1] 怎么判断自己是"读过"还是"掌握"了？[^q2]**
 
 整个系列放在一张图上，箭头是**推导或前置上的依赖**（箭头尾端的结论被箭头头端当作前提），不是阅读顺序：
 
@@ -30,6 +30,8 @@ flowchart TB
     G4 & G6 --> G8["<b>08 Attention kernel</b><br/>• FlashAttention、PagedAttention<br/>• 前七篇的汇合点"]
     G6 & G7 --> G9["<b>09 量化与融合 kernel</b><br/>decoder layer 的其余部分"]
     G8 & G9 --> G10["<b>10 剖析、测试与贡献</b><br/>把 kernel 做成产品"]
+    G6 & G7 --> G11["<b>11 Kernel DSL 的版图</b><br/>同一个 GEMM 的六种写法"]
+    G3 & G10 --> G12["<b>12 从 CUDA 到昇腾</b><br/>Ascend C 重写 elementwise"]
 
 ```
 
@@ -42,28 +44,26 @@ flowchart TB
 | [第一篇：硬件结构与 Roofline](/gpu-architecture-and-roofline.html) | 在一块给定的 GPU 上，一段计算理论上最快能多快？ | $$T = \max(F / P_{peak},\ B / BW)$$，算术强度与 ridge 比定瓶颈类型；GPU 用零开销 warp 切换而非乱序执行隐藏延迟 | ridge：A100 BF16 156、FP32 约 10，H100 295<br/>elementwise $$I = 1/6$$、RMSNorm ≈ 1、decode attention ≈ 4、GEMM 4096³ ≈ 1365<br/>延迟 0 / 20–30 / 200 / 400–800 周期 |
 | [第二篇：CUDA 编程模型与第一个 kernel](/cuda-programming-model-and-first-kernel.html) | 五行的 vector add 跑出了理论带宽的多少？没跑满的去了哪里？ | 80–92%；DRAM 可达带宽只有标称的 85–92%（实际屋顶 1.75–1.85 TB/s），其余在每线程工作量太小、grid 太小、launch 与尾部 | 3 GiB → 1.6 ms 下界、实测 1.7–2.0 ms<br/>block 32 的倍数、常用 128–256<br/>event 计时<br/>L2 flush 128 MB ≥ 2 × 40 MB |
 | [第三篇：访存合并与 elementwise](/memory-coalescing-and-elementwise-kernels.html) | 跑出 90% 带宽的 elementwise 还有什么可优化？ | 没有了，要么融合，要么少做：90% 贴着物理上限，之后唯一的优化是减少总字节数 | 32 B sector<br/>连续 100%、跨步 2 50%、跨步 ≥ 32 B 12.5%<br/>16 B/线程<br/>Little's law 1.2 MB 在飞、每 SM ≥ 22 warp<br/>三个 kernel 16 B → 融合 8 B |
-| [第四篇：共享内存与 reduction](/shared-memory-reduction-and-softmax.html) | 4096 维 RMSNorm 是 memory-bound 的，naive 为什么慢 10 倍？shared 与 shuffle 各解决什么？ | 慢在归约的形态不在字节数；shared 汇总跨 warp 的部分和，shuffle 在寄存器里 5 步完成 warp 内归约，sync 10 次 → 1 次 | 128 MiB → 67 µs<br/>bank = (addr / 4) mod 32，stride $$s$$ → gcd($$s$$, 32)-way<br/>$$d \le 1024$$ 一行一个 warp<br/>FP16 $$e^x$$ 溢出于 11.09、BF16/FP32 于 88.7<br/>online softmax 合并 $$m = \max(m_a, m_b)$$、$$l = l_a e^{m_a - m} + l_b e^{m_b - m}$$ |
+| [第四篇：共享内存与 reduction](/shared-memory-reduction-and-softmax.html) | 4096 维 RMSNorm 是 memory-bound 的，naive 为什么慢 10 倍？shared 与 shuffle 各解决什么？ | 慢在归约的形态不在字节数；shared 汇总跨 warp 的部分和，shuffle 在寄存器里 5 步完成 warp 内归约，sync 10 次 → 1 次 | 128 MiB → 67 µs<br/>bank = (addr / 4) mod 32，stride $$s$$ → gcd($$s$$, 32)-way<br/>$$d \le 1024$$ 一行一个 warp<br/>FP16 $$e^x$$ 溢出于 11.09、BF16/FP32 于 88.7<br/>online softmax 合并 $$m = \max(m_a, m_b)$$、$$l = l_a e^{m_a - m} + l_b e^{m_b - m}$$<br/>批不变：block 大小只看 $$d$$，不看行数 |
 | [第五篇：GEMM 从 naive 到分块](/gemm-from-naive-to-tiled.html) | 4096³ FP32 GEMM 每一版读多少字节、算术强度多少、在 Roofline 哪个位置？ | 分块让算术强度成为可设计的参数；瓶颈从 L1/L2 请求迁到 shared 带宽再迁到 LDS 指令与流水，寄存器分块靠 ILP | 137.4 GFLOP、192 MiB、$$I = 683$$、7.0 ms<br/>naive 512 GiB、0.25、1–3%<br/>分块 $$MNK(1/BM + 1/BN)$$：128×128 → 4 GiB、32<br/>对 shared 0.25 → 2<br/>v5 到 FP32 峰值 70–80% |
 | [第六篇：Tensor Core、CUTLASS 与 CuTe](/tensor-cores-cutlass-and-cute.html) | 同样 128×128 分块，CUDA Core 与 Tensor Core 版本结构差在哪？为什么必须关心 fragment 与 `ldmatrix`？ | 累加器从属于线程变成属于 warp、布局由指令规定<br/>`mma` 只允许约 8 条伴随指令，装载必须用 `ldmatrix` 且 shared 必须 swizzle<br/>Hopper 交给 TMA + `wgmma` | 312 TFLOPS 是 FP32 的 16 倍<br/>`mma.sync.m16n8k16` = 4096 FLOP、占 8 周期<br/>BF16 4096³ 100.7 MB、$$I = 1365$$、0.44 ms<br/>未 swizzle 的 `ldmatrix`：64 B 行 4 路、128 B 行 8 路 conflict<br/>手写到 cuBLAS 80–90% |
 | [第七篇：Triton](/triton-block-level-programming.html) | Triton 的 matmul 少 80% 代码、只差 10%：那 10% 在哪里？何时值得手写？ | 编译器做了合并、流水、`ldmatrix`、swizzle、mma 选择<br/>差在 warp specialization、epilogue 布局转换、小 shape tile、指令调度<br/>热点 GEMM/attention、特殊指令、Hopper、跨 block 才手写 | 12 / 25 / 60 行对 50–80 / 100–150 / 200–300 行<br/>matmul 到 cuBLAS 80–95%<br/>`num_warps`、`num_stages` 两个旋钮<br/>`tl.arange` 要 2 的幂 |
 | [第八篇：FlashAttention 与 PagedAttention](/attention-kernels-flashattention-and-pagedattention.html) | $$N = 4096$$、$$d = 128$$ 的 attention 标准与 Flash 各读写多少 HBM？decode 每 token 读多少 KV，决定了什么？ | 不物化 $$S$$、$$P$$，靠 online softmax 逐块累加，从 memory-bound 变 compute-bound，省的是 IO 不是 FLOPs；decode 每步读全部 KV，分页只改地址不改字节 | 标准约 132 MiB、$$I \approx 62$$<br/>FA 约 66 MiB、实际近 4 MiB<br/>$$4N^2 d = 8.6$$ GFLOP<br/>$$\Theta(N^2 d^2 / M)$$<br/>每 token 128 KiB，$$B \times s >$$ 约 131k 时 KV 超过权重 |
 | [第九篇：量化与融合 kernel](/quantization-and-fused-kernels.html) | INT4 weight-only GEMM decode 快 3 倍、prefill 反而慢，用 Roofline 解释 | 用指令换字节：字节除以 4、FLOPs 不变、多一条反量化指令<br/>decode 在斜线上受益，prefill 在屋顶上不动甚至下沉<br/>FP8 字节与 FLOPs 同时减半 | BF16 $$I \approx M$$、W4A16 $$I \approx 4M$$，交叉点 $$M \approx 40$$<br/>decode 8 ms → 约 2 ms<br/>E4M3 max 448 无 inf<br/>residual + RMSNorm 10 → 8 B、RMSNorm + FP8 量化 7 → 3 B |
 | [第十篇：剖析、测试与贡献](/kernel-profiling-testing-and-contribution.html) | ncu 报告 occupancy 25%、long scoreboard 60%，该改什么？ | 先看 SOL：任一接近 90% 就什么都不用改；两者都低才是 latency-bound，再看占用率的限制因素，加 ILP，改完重测 | SOL > 80% 到顶、两者 < 40–50% latency-bound<br/>寄存器 > 32 压占用率、128+ 是 GEMM 常态<br/>BF16 rtol 1.6e-2<br/>边界 shape 0、1、769、5125<br/>`TORCH_LIBRARY` + `register_fake` + `opcheck` |
+| [第十一篇：Kernel DSL 的版图](/kernel-dsl-landscape-one-gemm-six-ways.html) | 同一个 GEMM，换一种写法，程序员要做的决定少了哪些、交给了谁？各由谁生成 PTX、换来什么、锁定什么？ | 七个决定在六种写法里分给程序员、库或编译器；写得越往下控制越多、锁定越多 | 七个决定：tile、线程映射、搬运、swizzle、fragment、mma、流水<br/>CuTe DSL 与 CuTe C++ 同构，MLIR 编到 PTX<br/>Triton 只给 `BLOCK_*`、`num_warps`、`num_stages`<br/>TileLang 生成 CUDA C++，LayoutInference 推布局<br/>ThunderKittens tile 是类型，16 × 16 起 |
+| [第十二篇：从 CUDA 到昇腾](/ascend-cann-from-cuda-to-ascend-c.html) | 哪些概念可以迁移，哪些必须重写？ | 先搬到核内，再做 Vector Add；`TQue` 管 buffer 生命周期与段间依赖，不是 warp | 固定样例：8 × 2048；每轮 128 个 half，共 16 轮<br/>三队列 payload 1536 B；逻辑流量 98304 B；I = 1/6<br/>NumPy 账本不是 CANN CPU 调试，更不是真机性能 |
 
-Table: GPU Kernel 工程系列的章节与核心问题
-
-| [第十一篇：从 CUDA 到昇腾](/ascend-cann-from-cuda-to-ascend-c.html) | 哪些概念可以迁移，哪些必须重写？ | 先搬到核内，再做 Vector Add；`TQue` 管 buffer 生命周期与段间依赖，不是 warp | 固定样例：8 × 2048；每轮 128 个 half，共 16 轮<br/>三队列 payload 1536 B；逻辑流量 98304 B；I = 1/6<br/>NumPy 账本不是 CANN CPU 调试，更不是真机性能 |
-
-Table: 十一篇的核心问题、结论与必记公式
+Table: 十二篇的核心问题、结论与必记公式
 
 ### 1. 本文的章节安排
 
 | 章 | 内容 |
 |---|---|
 | 二 | 逐篇回顾：核心问题、结论、必记、常见误解 |
-| 三 | 贯穿十一篇的五条线：理论下界先行、算术强度与 ridge、字节数是唯一变量、数据复用的层次、在飞与占用率 |
+| 三 | 贯穿十二篇的五条线：理论下界先行、算术强度与 ridge、字节数是唯一变量、数据复用的层次、在飞与占用率 |
 | 四 | 常见误区表 |
-| 五 | 通关自测：A 判断与计算 10 题、B 跨篇综合 5 题、C 面试题 7 题、D 掌握判据 |
+| 五 | 通关自测：A 判断与计算 10 题、B 跨篇综合 5 题、C 面试题 8 题、D 掌握判据、E 跨硬件题 |
 | 六 | 下一步 |
 
 Table: 本文的章节安排
@@ -154,7 +154,7 @@ ATen 的 `gpu_kernel` → `launch_vectorized_kernel` 已做了这些（128 线�
 3. 两个 launch 让中间结果往返 HBM；
 4. 交错寻址的树形归约 10 级、每级一次 `__syncthreads()`，快 warp 等慢 warp，bank conflict 再串行化一部分。
 
-shared memory 解决跨 warp 的汇总——每个 warp 写一个数、一个 warp 读回 32 个数再归约；warp shuffle 解决 warp 内的归约——`__shfl_xor_sync` 在寄存器里 5 步完成，不碰 shared 不需要 sync；两者叠加 sync 从 10 次到 1 次，$$d \le 1024$$ 时一行一个 warp、零 shared 零 sync。softmax 减 max 是为了 $$e^x$$ 不溢出；online softmax 一遍维护 $$(m, l)$$，合并满足结合律，是 FlashAttention 的数学基础。
+shared memory 解决跨 warp 的汇总——每个 warp 写一个数、一个 warp 读回 32 个数再归约；warp shuffle 解决 warp 内的归约——`__shfl_xor_sync` 在寄存器里 5 步完成，不碰 shared 不需要 sync；两者叠加 sync 从 10 次到 1 次，$$d \le 1024$$ 时一行一个 warp、零 shared 零 sync。softmax 减 max 是为了 $$e^x$$ 不溢出；online softmax 一遍维护 $$(m, l)$$，合并满足结合律，是 FlashAttention 的数学基础。浮点加法本身不满足结合律：host 按行数选 block 大小（vLLM v0.20.0 的 `rms_norm` 少于 256 行用 512 个线程、否则 256 个）、行少时把一行切给多个 block，都会让同一行的规约顺序随 batch 变；批不变的写法是一行由一个 block 算完、拆法只看 $$d$$、树形写死、不用浮点原子加，代价是失去按形状挑选的快路径。
 
 **必记**：
 
@@ -166,8 +166,10 @@ shared memory 解决跨 warp 的汇总——每个 warp 写一个数、一个 wa
 - online softmax：$$m' = \max(m, x)$$、$$l' = l e^{m - m'} + e^{x - m'}$$；合并 $$m = \max(m_a, m_b)$$、$$l = l_a e^{m_a - m} + l_b e^{m_b - m}$$。
 - online softmax 的两处 $$-\infty$$ 守卫（局部更新、lane 合并）缺一不可：去掉合并处的守卫，$$d = 1, 7, 15$$ 的行 $$l$$ 是 NaN；去掉局部更新的守卫，含掩码位的行（如 $$d = 64$$、`x[5]` 为 $$-\infty$$）是 NaN。
 - fused residual + RMSNorm 读 3 写 2 → 读 2 写 2；均方在 FP32 累加，LayerNorm 用 Welford。
+- FP32 里 $$2^{24} + 1 = 2^{24}$$：8 个平方值 $$2^{24}$$ 与 7 个 1，4 个线程累加得 $$2^{24} + 6$$、2 个线程得 $$2^{24} + 4$$，精确和 $$2^{24} + 7$$。
+- 批不变的测试用 `atol = rtol = 0`，比同一批行在 255 行与 300 行的 batch 里的输出。
 
-**常见误解**："`__syncthreads()` 放在 `if` 里只影响那部分线程"——另一半永远到不了栅栏，死锁或静默错误。另一个："`atomicAdd` 汇总行和最简单"——串行化且 bit 级不可复现，累加要用两级归约。
+**常见误解**："`__syncthreads()` 放在 `if` 里只影响那部分线程"——另一半永远到不了栅栏，死锁或静默错误。另一个："`atomicAdd` 汇总行和最简单"——串行化且 bit 级不可复现，累加要用两级归约。还有一个："没有原子操作、每次运行结果一样，就是批不变"——那只是确定性，host 按行数换启动参数时，同一行换一个 batch 照样变。
 
 ### 5. 第五篇：GEMM——从 naive 到分块
 
@@ -285,7 +287,23 @@ Table: 六个 SGEMM 版本对 HBM 的算术强度与占 FP32 峰值的比例
 
 **常见误解**："stall 原因是 profiler 最有用的信息"——只有 latency-bound 时才有诊断价值。另一个："kernel 快就能合入"——PR 还要 before/after 多 shape 多 GPU 的表、测试命令、精度评测、pre-commit。
 
-### 11. 第十一篇：从 CUDA 到昇腾——用 Ascend C 重写一个算子
+### 11. 第十一篇：Kernel DSL 的版图——同一个 GEMM 的六种写法
+
+**核心问题**：同一个 GEMM，换一种写法，程序员要亲手做的决定少了哪些、交给了谁？这六种写法各由谁生成 PTX、换来什么、锁定什么？
+
+**结论**：一个 BF16 Tensor Core GEMM 有七个决定：block tile、线程 ↔ 元素映射、global → shared 搬运、shared 布局与 swizzle、shared → 寄存器 fragment、`mma` 与 warp 排布、流水与同步。CUDA C++ 全部手写；CUTLASS / CuTe C++ 把它们写成类型，`CollectiveBuilder` 按架构补齐；CuTe DSL 与 CuTe C++ 同构，一个决定也不少，只换成 Python 对象和运行时 JIT；Triton 只留 tile 形状、`num_warps`、`num_stages`，其余交给编译器的 layout；TileLang 也写到 block tile，但线程数、shared / fragment 的分配与流水级数写进源码，LayoutInference 推出布局，必要时可以下到线程级；ThunderKittens 把线程映射、swizzle、fragment 封进 tile 类型，流水与 warp 分工手写。PTX 由三家生成：C++ 编译器（CUDA、CUTLASS、ThunderKittens，以及 TileLang 生成的 CUDA C++）、MLIR 下降（CuTe DSL）、LLVM NVPTX（Triton）。写得越往下控制越多、锁定越多。
+
+**必记**：
+
+- vLLM v0.20.0 同时用五种：`csrc/` 的 CUDA C++、CUTLASS v4.4.2 的 scaled GEMM、CuTe DSL 写的 FA4（sm90 / sm100 / sm110）、Triton、TileLang 0.1.9 写的 mHC；ThunderKittens 没有用到。
+- CuTe DSL：AST 改写捕获控制流 + 追踪捕获算术，同一份 Python 跑两次；编到 PTX 不需要 `nvcc`；编译器随 wheel、EULA 许可、beta。
+- TileLang：`T.Kernel(…, threads=128)`、`alloc_shared` / `alloc_fragment`、`T.Pipelined(num_stages=3)`、`T.gemm`；生成 CUDA C++ 后由 `nvcc` / NVRTC 编译；还有 HIP、Metal、CuTe DSL 后端。
+- ThunderKittens：tile 至少 16 × 16；`st_bf`、`rt_bf`、`rt_fl`、`warp::mma_AB`；2.0（2026-01）起不再积极支持 Ampere。
+- 硬件覆盖：CUDA C++、CUTLASS、CuTe DSL、ThunderKittens 只在 NVIDIA；Triton 有 NVIDIA 与 AMD；TileLang 有 NVIDIA、AMD、Metal。
+
+**常见误解**："CuTe DSL 比 CuTe C++ 抽象层次更高"——两者同构，程序员做同样多的决定，差别在语言和编译方式。另一个："TileLang 就是另一个 Triton"——两者都写到 block tile，但 TileLang 显式分配存储层级、可以手动指定布局与 swizzle，还能下到线程级，生成的是 CUDA C++ 而不是直接生成 PTX。
+
+### 12. 第十二篇：从 CUDA 到昇腾——用 Ascend C 重写一个算子
 
 **核心问题**：同一个 Add 迁到昇腾，哪些概念一对一映射、哪些没有对应物？为什么 Ascend C 要你显式写出搬入、计算、搬出三段，而 CUDA 不用？
 
@@ -306,7 +324,7 @@ Table: 六个 SGEMM 版本对 HBM 的算术强度与占 FP32 峰值的比例
 
 ### 1. 理论下界先行：先算、再测、再解释、再缩小
 
-这是十一篇共用的方法论。[《硬件结构与 Roofline》](/gpu-architecture-and-roofline.html)给出算法：字节数与 FLOPs 各除以峰值带宽与算力取大者，elementwise 3 GiB 是 1.61 ms、RMSNorm 128 MiB 是 67 µs、GEMM 4096³ BF16 是 0.44 ms。[《CUDA 编程模型与第一个 kernel》](/cuda-programming-model-and-first-kernel.html)第一次把它用在测量上：先算 1.6 ms、再测 1.7–2.0 ms、再把差距拆成四处，同时立下 event 计时、warmup、中位数、L2 flush 的规矩。
+这是十二篇共用的方法论。[《硬件结构与 Roofline》](/gpu-architecture-and-roofline.html)给出算法：字节数与 FLOPs 各除以峰值带宽与算力取大者，elementwise 3 GiB 是 1.61 ms、RMSNorm 128 MiB 是 67 µs、GEMM 4096³ BF16 是 0.44 ms。[《CUDA 编程模型与第一个 kernel》](/cuda-programming-model-and-first-kernel.html)第一次把它用在测量上：先算 1.6 ms、再测 1.7–2.0 ms、再把差距拆成四处，同时立下 event 计时、warmup、中位数、L2 flush 的规矩。
 
 从[《访存合并》](/memory-coalescing-and-elementwise-kernels.html)到[《量化与融合 kernel》](/quantization-and-fused-kernels.html)，每篇的开头都是同一个动作：0.81 ms、67 µs、7.0 ms、0.44 ms、132 MiB 对 66 MiB、8 ms 对 2 ms。[《剖析、测试与贡献》](/kernel-profiling-testing-and-contribution.html)把它变成剖析的前提：没有下界，1.6 TB/s 的 DRAM 吞吐对 RMSNorm 是"做到头了"、对 GEMM 是"完全错了"，profiler 的每个百分比都无从判断。
 
@@ -326,7 +344,7 @@ Table: 六个 SGEMM 版本对 HBM 的算术强度与占 FP32 峰值的比例
 
 [《硬件结构与 Roofline》](/gpu-architecture-and-roofline.html)给出内存层次：每层带宽差一个数量级，shared 每 SM 每周期 128 B，是数据复用的场所，容量决定分块尺寸。[《共享内存与 reduction》](/shared-memory-reduction-and-softmax.html)第一次用它，但只用来汇总 32 个 warp 的部分和，bank conflict 与 padding 在这里是一段话。[《GEMM》](/gemm-from-naive-to-tiled.html)里它变成主角：tile 搬进 shared 被 128 个线程反复读，全局读取减 128 倍；shared 带宽随即成为第二屋顶，寄存器成为第三层复用，`cp.async` 让搬运不经过寄存器。
 
-[《Tensor Core》](/tensor-cores-cutlass-and-cute.html)里复用的单位从线程变成 warp：fragment 是硬件规定的寄存器布局，`ldmatrix` 按它装载，shared 必须 XOR swizzle；Hopper 的 `wgmma` 直接读 shared，寄存器只剩累加器。[《Triton》](/triton-block-level-programming.html)把这三层交给编译器——TTGIR 的 `#shared` 与 `#mma` 就是《GEMM》与《Tensor Core》的手工决定，`num_stages` 就是 `cp.async` 的级数。[《Attention Kernel》](/attention-kernels-flashattention-and-pagedattention.html)多了一层 L2：$$K, V$$ 重读 $$N / B_r$$ 次但大多命中 L2，理论 66 MiB 实际近 4 MiB。
+[《Tensor Core》](/tensor-cores-cutlass-and-cute.html)里复用的单位从线程变成 warp：fragment 是硬件规定的寄存器布局，`ldmatrix` 按它装载，shared 必须 XOR swizzle；Hopper 的 `wgmma` 直接读 shared，寄存器只剩累加器。[《Triton》](/triton-block-level-programming.html)把这三层交给编译器——TTGIR 的 `#shared` 与 `#mma` 就是《GEMM》与《Tensor Core》的手工决定，`num_stages` 就是 `cp.async` 的级数。[《Kernel DSL 的版图》](/kernel-dsl-landscape-one-gemm-six-ways.html)把这几层的决定按写法分开：CuTe（C++ 或 DSL）由程序员声明 Atom 与布局，TileLang 由程序员标出哪块数据放 shared、哪块放 fragment、再由编译器推布局，ThunderKittens 把它们收进 tile 类型。[《Attention Kernel》](/attention-kernels-flashattention-and-pagedattention.html)多了一层 L2：$$K, V$$ 重读 $$N / B_r$$ 次但大多命中 L2，理论 66 MiB 实际近 4 MiB。
 
 ### 5. 在飞与占用率：延迟怎么隐藏
 
@@ -359,11 +377,11 @@ flowchart TB
 | online softmax $$(m, l)$$ | 《共享内存与 reduction》、《Triton》、《Attention Kernel》 | 《共享内存与 reduction》推导与合并公式<br/>《Triton》 的 softmax<br/>《Attention Kernel》：FlashAttention 逐块累加、PagedAttention v2 的 reduce |
 | shared memory 与 bank conflict | 《硬件结构与 Roofline》、《共享内存与 reduction》、《GEMM》、《Tensor Core》、《Triton》 | 《硬件结构与 Roofline》：容量与带宽<br/>《共享内存与 reduction》：汇总与 padding<br/>《GEMM》：tile 复用与第二屋顶<br/>《Tensor Core》：swizzle 配合 `ldmatrix`<br/>《Triton》：`#shared` layout 自动做 |
 | 占用率与 ILP | 《硬件结构与 Roofline》、《CUDA 编程模型与第一个 kernel》、《访存合并》、《GEMM》、《Tensor Core》、《Attention Kernel》、《剖析、测试与贡献》 | 《硬件结构与 Roofline》：寄存器限制驻留<br/>《CUDA 编程模型与第一个 kernel》、《访存合并》：Little's law<br/>《GEMM》：25% 占用率靠 ILP<br/>《Tensor Core》：`setmaxnreg`<br/>《Attention Kernel》：split-KV<br/>《剖析、测试与贡献》的判断顺序 |
-| `cp.async` / TMA 流水 | 《GEMM》、《Tensor Core》、《Triton》 | 《GEMM》：寄存器预取到多 stage `cp.async`<br/>《Tensor Core》：TMA 与 producer / consumer<br/>《Triton》：`num_stages` |
+| `cp.async` / TMA 流水 | 《GEMM》、《Tensor Core》、《Triton》、《Kernel DSL 的版图》 | 《GEMM》：寄存器预取到多 stage `cp.async`<br/>《Tensor Core》：TMA 与 producer / consumer<br/>《Triton》：`num_stages`<br/>《Kernel DSL 的版图》：CuTe DSL 手写 `cp_async_wait_group`、TileLang 的 `T.Pipelined`、ThunderKittens 的 LCF 模板 |
 | Tensor Core 与 fragment | 《硬件结构与 Roofline》、《GEMM》、《Tensor Core》、《Triton》、《Attention Kernel》、《量化与融合 kernel》 | 《硬件结构与 Roofline》：16 倍算力<br/>《GEMM》：CUDA Core 极限<br/>《Tensor Core》：mma / `ldmatrix` / `wgmma`<br/>《Triton》：`tl.dot` 与 `#mma`<br/>《Attention Kernel》：FA 的两个 GEMM<br/>《量化与融合 kernel》：反量化后喂 mma |
 | decode 与 prefill | 《GEMM》、《Attention Kernel》、《量化与融合 kernel》、《剖析、测试与贡献》 | 《GEMM》：GEMV $$I = 1$$<br/>《Attention Kernel》：decode 每步读全部 KV<br/>《量化与融合 kernel》：W4A16 交叉点 40<br/>《剖析、测试与贡献》：decode 时整层翻转为权重字节 / 带宽 |
 
-Table: 贯穿十一篇的概念及其关系
+Table: 贯穿十二篇的概念及其关系
 
 ## 四、常见误区
 
@@ -374,10 +392,12 @@ Table: 贯穿十一篇的概念及其关系
 | 跑到 90% 带宽还能在 kernel 内部再挤 | DRAM 可达带宽只有标称的 85–92% | 要么融合减字节，要么少做 | [《访存合并》](/memory-coalescing-and-elementwise-kernels.html) |
 | memory-bound 不需要高占用率 | 带宽 × 延迟约 1.2 MB 必须在飞 | 每 SM ≥ 22 warp（128-bit 加载）或足够 ILP | [《访存合并》](/memory-coalescing-and-elementwise-kernels.html) |
 | 用 `atomicAdd` 做行归约最简单 | 同地址串行化；float 加法不满足结合律、不可复现 | 树形归约 + warp shuffle；跨 block 只用原子计数 | [《共享内存与 reduction》](/shared-memory-reduction-and-softmax.html) |
+| 没有原子操作、每次结果相同，就是批不变 | host 按行数选 block 大小或切分份数，同一行换一个 batch 就换了规约顺序 | 一行由一个 block 算完，拆法只看 $$d$$，用 `atol = rtol = 0` 比不同 batch 的输出 | [《共享内存与 reduction》](/shared-memory-reduction-and-softmax.html) |
 | GEMM 算术强度 683 所以怎么写都 compute-bound | naive 实际强度 0.25，被 cache 请求与 load/FFMA 配比压在 1–3% | 分块才让 $$I$$ 成为可设计的参数：128×128 → 32 | [《GEMM》](/gemm-from-naive-to-tiled.html) |
 | 25% 占用率一定没压满硬件 | 寄存器分块用 128 个寄存器换 ILP | compute-bound GEMM 的常态是低占用率 + 高 ILP | [《GEMM》](/gemm-from-naive-to-tiled.html)、[《剖析、测试与贡献》](/kernel-profiling-testing-and-contribution.html) |
 | Tensor Core 只是更快的 FMA，替换内层循环即可 | 累加器归属、布局、装载指令、指令预算全变 | fragment + `ldmatrix` + swizzle；Hopper 用 TMA + `wgmma` | [《Tensor Core》](/tensor-cores-cutlass-and-cute.html) |
 | 用 Triton 就不必理解执行模型 | `num_warps`、`num_stages`、2 的幂 tile 都是执行模型的影子 | 性能直觉全来自 CUDA；出问题读 TTGIR 与 PTX | [《Triton》](/triton-block-level-programming.html) |
+| CuTe DSL 比 CuTe C++ 抽象层次更高 | 两者同构：Atom、线程—值布局、swizzle、流水都要程序员写 | 差别在语言（Python）与编译方式（运行时 JIT、MLIR 到 PTX） | [《Kernel DSL 的版图》](/kernel-dsl-landscape-one-gemm-six-ways.html) |
 | FlashAttention 快是因为算得少 | FLOPs 略多于标准实现 | 快在不物化 $$N^2$$ 矩阵，HBM 132 MiB → 66 MiB（实际近 4 MiB） | [《Attention Kernel》](/attention-kernels-flashattention-and-pagedattention.html) |
 | INT4 量化全面提速 | 只减字节不减 FLOPs，还多反量化指令 | 只在 decode（$$M$$ 小于约 40）赢；prefill 要 FP8 | [《量化与融合 kernel》](/quantization-and-fused-kernels.html) |
 | stall 原因是 profiler 最有用的信息 | SOL 已满时等访存是正常的 | 先看 SOL 分类，两者都低时 stall 才有诊断价值 | [《剖析、测试与贡献》](/kernel-profiling-testing-and-contribution.html) |
@@ -510,7 +530,7 @@ Table: 常见误区与正确说法
 
    </details>
 
-### C. 面试题（7 题）
+### C. 面试题（8 题）
 
 1. 给你一个别人写的 kernel 和一块 A100，怎么判断它写得好不好？
 
@@ -546,7 +566,7 @@ Table: 常见误区与正确说法
 
    <details markdown="1"><summary>答案</summary>
 
-   **答案要点**：(1) Triton 编译器接管合并、向量化、多 stage `cp.async`、`ldmatrix`、swizzle、mma 选择；memory-bound 的 elementwise、归约、softmax 与手写相当，代码量 1/5；(2) matmul 到 cuBLAS 80–95%，差的 10% 在 warp specialization、epilogue 布局转换、小 shape tile、指令级调度；(3) 手写的四种场景：占总时间 30% 以上的热点 GEMM / attention、特殊指令（`ldmatrix.trans`、magic number 反量化）、Hopper 的 wgmma / TMA / 集群、跨 block 协作；(4) 融合的 elementwise、自定义 loss、实验性算子一律 Triton；(5) 排查 Triton 问题读 TTGIR 的 `#blocked` / `#shared` / `#mma` 与 PTX。
+   **答案要点**：(1) Triton 编译器接管合并、向量化、多 stage `cp.async`、`ldmatrix`、swizzle、mma 选择；memory-bound 的 elementwise、归约、softmax 与手写相当，代码量 1/5；(2) matmul 到 cuBLAS 80–95%，差的 10% 在 warp specialization、epilogue 布局转换、小 shape tile、指令级调度；(3) 手写的四种场景：占总时间 30% 以上的热点 GEMM / attention、特殊指令（`ldmatrix.trans`、magic number 反量化）、Hopper 的 wgmma / TMA / 集群、跨 block 协作；(4) 融合的 elementwise、自定义 loss、实验性算子一律 Triton；(5) 排查 Triton 问题读 TTGIR 的 `#blocked` / `#shared` / `#mma` 与 PTX；(6) 两者之间还有一层：需要 Triton 没暴露的结构又不想维护 C++ 模板时用 CuTe DSL，想要块级写法又要控制存储层级与布局时用 TileLang，只要 Hopper / Blackwell 的 tile 原语时用 ThunderKittens；每多一种写法就多一套构建或 JIT 预热、测试与人力。
    **追问方向**：`num_warps` 与 `num_stages` 对应什么；为什么 decode 形状 Triton 只有 60%；`torch.compile` 生成的 kernel 怎么 dump。
    **好答案与一般答案的区别**：一般答案说"Triton 够用、CUDA 更快"；好答案把 10% 拆成四类可命名的编译器边界，并用"占端到端多少"决定是否值得。
 
@@ -582,13 +602,23 @@ Table: 常见误区与正确说法
 
    </details>
 
+8. 同一个请求单独发给推理服务和混在一个大 batch 里发，temperature 0 的输出不一样。在 kernel 层这是怎么发生的？怎样写一个与 batch 组成无关的 RMSNorm？
+
+   <details markdown="1"><summary>答案</summary>
+
+   **答案要点**：(1) 浮点加法不满足结合律，规约顺序一变，和的最后几位就变；(2) kernel 每次运行都确定，但 host 按本步行数选启动参数：vLLM v0.20.0 的 `rms_norm` 在 $$d = 4096$$ BF16 时少于 256 行用 512 个线程、否则 256 个，每线程分到的元素和 `BlockReduce` 合并的部分和都变；行少时把一行切给多个 block（`Reduce.cuh` 的 `ctas_per_output`、split-K、split-KV）同理；(3) 末位差经 rsqrt、舍入传到后面的层，logit 足够接近时让 argmax 翻转；(4) 批不变写法：一行由一个 block 从头算到尾，block 大小、每线程元素分配、向量宽度只由 $$d$$ 决定，树形写死，不用浮点原子加；(5) 用 `atol = rtol = 0` 比较 255 行与 300 行两种 batch 里同一批行的输出；(6) 代价：失去按形状挑的快路径，Thinking Machines 2025-09 的博客里 Qwen-3-8B 的 1000 个请求从 26 s 变成 55 s，改进 attention kernel 后 42 s。
+   **追问方向**：确定性与批不变的区别；attention 的 split-KV 为什么要固定切分大小而不是份数；GEMM 的 split-K 怎么关。
+   **好答案与一般答案的区别**：一般答案归因于"GPU 的随机性"或原子操作；好答案指出 kernel 本身是确定的，变的是按 batch 形状选的拆法，并能给出固定拆法的写法与代价。
+
+   </details>
+
 ### D. 掌握判据
 
 | 水平 | 表现 |
 |---|---|
-| 读过 | 能说出十一篇各讲什么；知道 Roofline、ridge point、合并、bank conflict、fragment、online softmax、SOL 这些名词 |
+| 读过 | 能说出十二篇各讲什么；知道 Roofline、ridge point、合并、bank conflict、fragment、online softmax、SOL 这些名词 |
 | 掌握 | A 组能不翻书算出 8 题以上<br/>B 组能说出每题用了哪几篇的什么<br/>拿到一个 kernel 与一份 ncu 报告能先算下界、再说出它在 Roofline 上的位置与差距来自哪一层 |
-| 能教人 | C 组每题能给出全部要点并预判追问；能解释十一篇里每个反直觉结论（90% 之后没有优化、25% 占用率是 GEMM 常态、FlashAttention 的 FLOPs 更多、INT4 在 prefill 更慢、stall 原因常无意义）为什么成立 |
+| 能教人 | C 组每题能给出全部要点并预判追问；能解释十二篇里每个反直觉结论（90% 之后没有优化、25% 占用率是 GEMM 常态、FlashAttention 的 FLOPs 更多、INT4 在 prefill 更慢、stall 原因常无意义）为什么成立 |
 
 Table: 掌握程度的判据
 
@@ -604,20 +634,30 @@ Table: 掌握程度的判据
 
 </details>
 
+另一道：一个融合 attention 变体要在 A100、H100 与 AMD MI300X 上都跑，团队只写 Python。六种写法里哪几种直接排除？剩下的怎么选？
+
+<details markdown="1"><summary>答案</summary>
+
+[《Kernel DSL 的版图》](/kernel-dsl-landscape-one-gemm-six-ways.html)：要跨 NVIDIA 与 AMD，CUDA C++、CUTLASS / CuTe C++、CuTe DSL、ThunderKittens 都只在 NVIDIA 上（ThunderKittens 的 AMD 版是单独的 HipKittens 项目），直接排除。剩下 Triton 与 TileLang：Triton 的 NVIDIA 与 AMD 后端在同一个仓库，生态最大；TileLang 有 HIP 后端，并且能显式分配 shared / fragment、指定流水级数与布局，attention 这类需要控制存储层级的 kernel 写起来更直接，代价是版本变化快、首次编译要调用外部编译器。两者都在首次调用时 JIT，进 CUDA Graph 之前要预热。
+
+</details>
+
 ## 六、下一步
 
-十一篇只讨论单个 kernel 内部：它如何映射到硬件、如何访存、如何计算、如何测量、如何交付。紧挨着它的几层不在范围内，nsys 的时间线是它们与本系列的接口——当瓶颈在 kernel 之间而不是之内时，要去的是下面这几个方向：
+十二篇只讨论单个 kernel 内部：它如何映射到硬件、如何访存、如何计算、如何测量、如何交付。紧挨着它的几层不在范围内，nsys 的时间线是它们与本系列的接口——当瓶颈在 kernel 之间而不是之内时，要去的是下面这几个方向：
 
 - **框架层的运行时机制**（Dispatcher 如何选到这个 kernel、Autograd 如何调用反向、Caching Allocator 如何分显存、Inductor 如何决定融合哪些算子）在[《PyTorch 深度实践：从 Tensor 到深度学习运行时》](/deep-dive-into-pytorch.html)——本系列在需要时说明"框架在 host 侧准备了什么"，但不展开这些机制的原理。
 - **系统层的性能问题**：Python 开销、kernel launch 开销、CPU-GPU 同步、数据加载。这些决定了 kernel 之外的时间花在哪里；本系列假设读者已经确认瓶颈在某个 kernel 内部。
 - **推理引擎的调度与内存管理**（continuous batching、KV cache 的分页管理、prefix caching、<span class="inline-tip" data-tip="prefill–decode，prefill 与 decode 放到不同节点上跑">PD</span> 分离）在[《大模型推理系统揭秘：从 vLLM 看 LLM Serving Infra 核心技术》](/deep-dive-into-vllm.html)——本系列的[《Attention Kernel》](/attention-kernels-flashattention-and-pagedattention.html)只讨论分页之后 kernel 如何访问 KV cache。
 - **多卡通信**（NCCL、集合通信与计算的重叠、通信 kernel 本身）在[《通信与互联：从 NCCL 到 <span class="inline-tip" data-tip="remote direct memory access：网卡直接读写远端内存">RDMA</span>》](/communication-and-interconnect-for-ai-infra.html)。
 - **模型与算法**：注意力机制的设计动机、量化算法的校准方法、MoE 的路由策略。本系列把它们当作给定的数学定义，只讨论如何高效地算出来。
+- **kernel DSL 编译器的内部**：Triton 的 pass、MLIR 方言的下降、TVM 的调度原语。本系列只看各写法的编译路径与它们把哪些决定交给了编译器，不展开 pass 的实现。
+- **数值一致性的系统层**：推理引擎的批不变模式怎样同时覆盖 GEMM 的 split-K、attention 的 split-KV 与张量并行的 all-reduce，训练器与推理引擎的逐位对齐。本系列只讲一个规约 kernel 自己怎样写成批不变。
 - **C++ 语言本身**：模板、RAII、lambda 等在 kernel 的 host 侧代码中大量出现，本系列假设读者已经掌握。
 - 本系列在整张学习路径上的位置见[《AI-Infra 工程师学习地图》](/ai-infra-learning-roadmap.html)。
 
 回到总纲：[《GPU Kernel 工程：从 CUDA 执行模型到 FlashAttention》](/gpu-kernel-engineering.html)。
 
-[^q0]: 总纲"最终目标"列出的九个：它读写多少字节、做多少 FLOP（Roofline 上的位置）；理论上最快多少、实际多少（带宽 / 算力利用率）；差距来自哪里（ncu 的指标）；访存模式对不对（合并、向量化、bank conflict）；线程协作方式对不对（shared、shuffle、同步）；用上 Tensor Core 了吗、用对了吗（mma、fragment、流水）；用 Triton 写会怎样（编译器能自动化到哪一层）；它在别的架构上会怎样（多架构与 fallback）；怎么证明它是对的、没变慢（测试、tolerance、benchmark）。跨到昇腾时还要区分逻辑块与线程、buffer 队列与 warp，并明确硬件验证边界。详见[第二章](#二逐篇回顾)。
+[^q0]: 总纲"最终目标"列出的十个：它读写多少字节、做多少 FLOP（Roofline 上的位置）；理论上最快多少、实际多少（带宽 / 算力利用率）；差距来自哪里（ncu 的指标）；访存模式对不对（合并、向量化、bank conflict）；线程协作方式对不对（shared、shuffle、同步）；用上 Tensor Core 了吗、用对了吗（mma、fragment、流水）；用 Triton 写会怎样（编译器能自动化到哪一层）；换一种 DSL 写会怎样（七个决定各交给了程序员、库还是编译器）；它在别的架构上会怎样（多架构与 fallback）；怎么证明它是对的、没变慢（测试、tolerance、benchmark）。跨到昇腾时还要区分逻辑块与线程、buffer 队列与 warp，并明确硬件验证边界。详见[第二章](#二逐篇回顾)。
 [^q1]: A100 2.0 TB/s、BF16 312 TFLOPS、FP32 19.5、108 个 SM；ridge A100 BF16 156、FP32 约 10、H100 295；$$T = \max(F / P_{peak}, B / BW)$$；elementwise $$I = 1/6$$、RMSNorm ≈ 1、decode attention ≈ 4、GEMM 4096³ ≈ 1365；DRAM 可达 85–92%；32 B sector、16 B/线程、Little's law 1.2 MB 在飞；bank = (addr / 4) mod 32；online softmax 合并 $$m = \max(m_a, m_b)$$、$$l = l_a e^{m_a - m} + l_b e^{m_b - m}$$；GEMM 4096³ 137.4 GFLOP、7.0 ms（FP32）/ 0.44 ms（BF16）、分块 $$MNK(1/BM + 1/BN)$$、128×128 → $$I = 32$$；`mma.sync.m16n8k16` = 4096 FLOP 占 8 周期；Triton matmul 到 cuBLAS 80–95%；attention 132 MiB → 66 MiB、decode 每 token 128 KiB、$$B \times s \approx$$ 131k 临界；W4A16 交叉点 $$M \approx 40$$；SOL > 80% 到顶、两者 < 40–50% latency-bound。详见[第一章](#一总览系列回答的问题与主线)、[第三章](#三贯穿全系列的几条线)。
-[^q2]: 用第五章的三段自测：A 组 10 题判断与计算（至少 8 题）、B 组 5 题跨篇综合（至少 4 题）、C 组 7 道面试题（每题说出一半以上要点）；D 组的表给出"读过 / 掌握 / 能教人"三级的表现。详见[第五章](#五通关自测)。
+[^q2]: 用第五章的三段自测：A 组 10 题判断与计算（至少 8 题）、B 组 5 题跨篇综合（至少 4 题）、C 组 8 道面试题（每题说出一半以上要点）；D 组的表给出"读过 / 掌握 / 能教人"三级的表现。详见[第五章](#五通关自测)。

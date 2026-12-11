@@ -1,12 +1,12 @@
 ---
 layout: slides
 title: "GPU Kernel 工程：从 CUDA 执行模型到 FlashAttention"
-subtitle: "系列精华 · 十一篇正文每篇一页，按 ↓ 看字节、FLOPs 与 Roofline 上的位置"
+subtitle: "系列精华 · 十二篇正文每篇一页，按 ↓ 看字节、FLOPs 与 Roofline 上的位置"
 permalink: /slides/gpu-kernel-engineering.html
 series: gpu-kernel-engineering
 date: 2026-05-20 23:30:00 +0800
 author: arganzheng
-description: "《GPU Kernel 工程》系列的分享用幻灯片：Roofline 与 ridge point、第一个 kernel 跑出多少带宽、访存合并与 Little's law、shared memory 与 warp shuffle 归约、GEMM 从 naive 到分块、Tensor Core 与 CUTLASS、Triton 的边界、FlashAttention 与 PagedAttention、INT4 / FP8 融合 kernel、ncu 的 SOL 分类、Ascend C 的 Add 三段流水与验证边界。"
+description: "《GPU Kernel 工程》系列的分享用幻灯片：Roofline 与 ridge point、第一个 kernel 跑出多少带宽、访存合并与 Little's law、shared memory 与 warp shuffle 归约、GEMM 从 naive 到分块、Tensor Core 与 CUTLASS、Triton 的边界、FlashAttention 与 PagedAttention、INT4 / FP8 融合 kernel、ncu 的 SOL 分类、同一个 GEMM 的六种写法（CUTLASS、CuTe DSL、Triton、TileLang、ThunderKittens）、归约的批不变、Ascend C 的 Add 三段流水与验证边界。"
 theme: white
 transition: slide
 ---
@@ -31,26 +31,28 @@ $$
 
 ---
 
-## 十一篇怎么连起来
+## 十二篇怎么连起来
 
 ```mermaid
-%% 图：CUDA 主线与 Ascend C 独立对照的十一篇路径
+%% 图：CUDA 主线、六种写法对照与 Ascend C 独立对照的十二篇路径
 %%{init: {"flowchart": {"wrappingWidth": 180}}}%%
 flowchart LR
     G1["01 硬件与<br/>Roofline"] --> G2["02 CUDA<br/>编程模型"] --> G3["03 访存合并<br/>elementwise"]
     G3 --> G4["04 shared<br/>reduction"] & G5["05 GEMM"]
-    G4 & G5 --> NX["06–11 进阶<br/>（下图）"]
+    G4 & G5 --> NX["06–12 进阶<br/>（下图）"]
 ```
 
 <!-- v -->
 
-### 06–11：进阶
+### 06–12：进阶
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 180}}}%%
 flowchart TB
     G6["06 Tensor Core<br/>CUTLASS · CuTe"] & G7["07 Triton"] --> G8["08 Attention"] & G9["09 量化融合"]
-    G8 & G9 --> G10["10 剖析测试"] --> G11["11 昇腾"]
+    G8 & G9 --> G10["10 剖析测试"]
+    G6 & G7 --> G11["11 Kernel DSL<br/>六种写法"]
+    G10 & G11 --> G12["12 昇腾"]
 ```
 
 <!-- v -->
@@ -67,7 +69,7 @@ flowchart LR
 ```
 
 <aside class="notes" markdown="1">
-总纲 /gpu-kernel-engineering.html 的总览图。所有手段都落在这条路径的某一级，或者落在「少走一趟」上：02 是怎么写、怎么测，07 是同一组 kernel 的另一种写法，10 把它做成产品，11 换一套硬件。
+总纲 /gpu-kernel-engineering.html 的总览图。所有手段都落在这条路径的某一级，或者落在「少走一趟」上：02 是怎么写、怎么测，07 是同一组 kernel 的另一种写法，10 把它做成产品，11 把六种写法放在同一个 GEMM 上比，12 换一套硬件。
 </aside>
 
 ---
@@ -250,9 +252,22 @@ flowchart LR
 <!-- v -->
 
 
+### 批不变：规约顺序随 batch 变
+
+![vLLM v0.20.0 的 rms_norm 按 num_tokens 选线程数时同一行平方和的累加顺序（示意，FP32）](/img/in-post/shared-memory-reduction-and-softmax-batch-invariance.svg){: style="max-height: 420px"}
+
+**block 大小只看 d、不看行数，同一行在任何 batch 里逐位相同**
+
+<aside class="notes" markdown="1">
+原文 /shared-memory-reduction-and-softmax.html 第十一章。FP32 里 2^24 + 1 = 2^24：8 个平方值 2^24 与 7 个 1，4 个线程得 2^24 + 6，2 个线程得 2^24 + 4，精确和 2^24 + 7。vLLM v0.20.0 的 rms_norm 在 d = 4096 BF16 时少于 256 行用 512 个线程、否则 256 个；Reduce.cuh 行少时把一行切给多个 block（ctas_per_output）。批不变写法：一行一个 block、拆法只看 d、树形写死、不用浮点原子加；测试用 atol = rtol = 0 比 255 行与 300 行。代价：Thinking Machines 2025-09 的博客里 Qwen-3-8B 1000 个请求 26 s → 55 s，改进 attention 后 42 s。
+</aside>
+
+<!-- v -->
+
 ### 常见误区
 
 - 「用 `atomicAdd` 做行归约最简单」——同地址串行化；float 加法不满足结合律、不可复现；树形归约 + shuffle，跨 block 只用原子计数
+- 「没有原子操作、每次结果一样，就是批不变」——host 按行数换启动参数，同一行换个 batch 就换了规约顺序
 
 ---
 
@@ -513,7 +528,52 @@ flowchart LR
 
 ---
 
-## 11 · 从 CUDA 到昇腾：同一个 Add 换执行模型
+## 11 · Kernel DSL 的版图：同一个 GEMM 的六种写法
+
+**写到哪一层，下面的决定就交给库或编译器**
+
+| 写法 | 程序员写到 | 谁生成 PTX | 硬件 |
+|---|---|---|---|
+| CUDA C++ | 线程 | nvcc，构建时 | NVIDIA |
+| CUTLASS / CuTe C++ | 线程—值布局（类型） | nvcc，构建时 | NVIDIA |
+| CuTe DSL | 线程—值布局（Python） | MLIR，首次调用 | NVIDIA，SM80 起 |
+| Triton | block tile | LLVM，首次调用 | NVIDIA、AMD |
+| TileLang | block tile，可下到线程 | 生成 CUDA C++ → nvcc / NVRTC | NVIDIA、AMD、Metal |
+| ThunderKittens | warp 的寄存器 tile | nvcc，构建时 | NVIDIA |
+
+<aside class="notes" markdown="1">
+原文 /kernel-dsl-landscape-one-gemm-six-ways.html。一个 BF16 Tensor Core GEMM 有七个决定：block tile、线程映射、global → shared 搬运、swizzle、fragment、mma 与 warp 排布、流水。CUDA C++ 全部手写（约 150 行）；CUTLASS 写成类型，CollectiveBuilder 补齐；CuTe DSL 与 CuTe C++ 同构，换成 Python 与 JIT；Triton 只给 BLOCK_*、num_warps、num_stages；TileLang 显式分配 shared / fragment、T.Pipelined，LayoutInference 推布局；ThunderKittens 的 tile 是类型，流水与 warp 分工手写。vLLM v0.20.0 同时用五种（ThunderKittens 除外）。版本：CUTLASS v4.5.1、nvidia-cutlass-dsl 4.5.1、TileLang v0.1.9、ThunderKittens 41f4c2a。
+</aside>
+
+<!-- v -->
+
+### 写到哪一层
+
+![同一个 BF16 GEMM 的 tile 层级，以及各种写法的程序员写到哪一层（A100，示意）](/img/in-post/kernel-dsl-landscape-one-gemm-six-ways-tile-levels.svg){: style="max-height: 480px"}
+
+<!-- v -->
+
+### 谁生成 PTX
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 320}}}%%
+flowchart LR
+    AOT["<b>构建时 nvcc</b><br/>CUDA C++、CUTLASS / CuTe C++、ThunderKittens"] --> PTX["<b>PTX</b><br/>ptxas → SASS"]
+    TL["<b>TileLang（首次调用）</b><br/>生成 CUDA C++ → nvcc / NVRTC"] --> PTX
+    DSL["<b>CuTe DSL（首次调用）</b><br/>MLIR 下降"] --> PTX
+    TR["<b>Triton（首次调用）</b><br/>LLVM NVPTX"] --> PTX
+```
+
+<!-- v -->
+
+### 常见误区
+
+- 「CuTe DSL 比 CuTe C++ 抽象层次更高」——两者同构，程序员做同样多的决定
+- 「TileLang 就是另一个 Triton」——它显式分配 shared / fragment、可指定布局、能下到线程级，生成的是 CUDA C++
+
+---
+
+## 12 · 从 CUDA 到昇腾：同一个 Add 换执行模型
 
 **不变**：每元素两读一写、一次加法；先正确性、后性能。
 
@@ -556,7 +616,8 @@ Table: CUDA 与 Ascend C 的核心映射
 | 08 | FlashAttention 把 attention 从斜线搬到屋顶（减 IO） |
 | 09 | INT4 沿斜线右移（减字节）；FP8 同时右移和抬顶 |
 | 10 | SOL 告诉你现在在图的哪里 |
-| 11 | 账本可迁移，执行模型与 profiler 要换；小 Add 不代表 HBM 带宽 |
+| 11 | 不移动工作点：换的是谁来决定 tile、布局、流水 |
+| 12 | 账本可迁移，执行模型与 profiler 要换；小 Add 不代表 HBM 带宽 |
 
 ---
 
@@ -570,12 +631,13 @@ Table: CUDA 与 Ascend C 的核心映射
 - 「Tensor Core 只是更快的 FMA」——累加器归属、布局、装载、指令预算全变
 - 「FlashAttention 快是因为算得少」——FLOPs 略多，省的是 HBM 往返
 - 「INT4 量化全面提速」——只在 decode M < 40 赢
+- 「CuTe DSL 比 CuTe C++ 抽象层次更高」——两者同构，换的是语言与编译方式
 - 「stall 原因是 profiler 最有用的信息」——先看 SOL
 {: .fragments}
 
 ---
 
-## 十一个出口
+## 十二个出口
 
 | 篇 | 一个公式 / 一个数 |
 |---|---|
@@ -589,7 +651,8 @@ Table: CUDA 与 Ascend C 的核心映射
 | 08 | 132 → 66 MiB（实际 4）；$$\Theta(N^2d^2/M)$$ |
 | 09 | W4A16 I ≈ 4M，交叉 M ≈ 40 |
 | 10 | SOL > 80% 到顶；rtol 1.6e-2 |
-| 11 | 8 × 2048；16 × 128；1536 B 队列 payload；性能留待 NPU 实测 |
+| 11 | 七个决定；PTX 由 nvcc / MLIR / LLVM 三家生成 |
+| 12 | 8 × 2048；16 × 128；1536 B 队列 payload；性能留待 NPU 实测 |
 
 ---
 

@@ -32,6 +32,7 @@ flowchart TB
     D -->|"否：block-per-row"| SH["<b>shared memory 里的 32 个部分和</b><br/>每个 warp 的 lane 0 写一个，__syncthreads() 之后 warp 0 读回再 shuffle（第三章）"]
     SH --> BC["<b>整行标量，广播给每个线程</b><br/>• RMSNorm：$$\text{rstd}$$<br/>• softmax：$$(m, l)$$，合并算子不是加法（第七章）<br/>• LayerNorm：$$(n, \mu, M_2)$$，Welford 合并（第八章）"]
     BC --> OUT["<b>第二遍：写出 HBM 上的 y</b><br/>寄存器里的 $$x$$ 乘整行标量与 $$\gamma$$（第十章）"]
+    REG -.->|"线程数由 host 选"| ORD["<b>规约顺序（第十一章）</b><br/>• 线程数变，每线程的元素与结合顺序就变<br/>• 拆法只看 d，结果才与 batch 无关"]
     SH -.->|"一个输出要多个 block 分担时"| GL["<b>global staging buffer + 原子计数</b><br/>最后到达的 block 读回所有部分和收尾（第五章、第九章）"]
 ```
 
@@ -43,6 +44,7 @@ flowchart TB
 - **整行标量**：归约的对象可以是一个 float，也可以是一个元组，只要合并算子满足结合律就能走同一棵树——softmax 的 $$(m, l)$$ 在[第七章](#七softmaxsafe三遍两遍online)，LayerNorm 的 Welford 状态在[第八章](#八layernorm-与-rmsnorm)。
 - **第二遍写出**：行在寄存器里就直接用，不在就从 global 重读（刚读过，在 L2 里）；完整实现在[第十章](#十实践rmsnorm-与-online-softmax)。
 - **global staging buffer + 原子计数**：一行长到一个 block 不够时，多个 block 各写一个部分和，原子操作只用来计数、选出最后到达的 block 做确定性的最终归约（[「原子操作」一节](#4-原子操作什么时候用什么时候避免)、[「PyTorch `Reduce.cuh`」一节](#3-pytorch-reducecuh通用归约的三级结构)）。
+- **规约顺序**：浮点加法不满足结合律，每线程分到哪些元素、树怎么合并，决定了和的最后几位；host 按行数选 block 大小时，同一行在不同 batch 里的结果可能不是逐位相同（[第十一章](#十一批不变规约顺序与-batch-组成)）。
 
 图里的几样中间结果分别在三级存储里，谁能看见、活多久各不相同，写错一处就是读到别人的垃圾或者死锁：
 
@@ -78,8 +80,9 @@ Table: 一次按行归约里各中间结果的产生者、存放位置、寿命�
 | 八 | LayerNorm 与 RMSNorm | 均方在 FP32 累加、Welford 与相消、fused residual + RMSNorm |
 | 九 | 读源码 | vLLM `rms_norm_kernel`、PyTorch `SoftMax.cu`、PyTorch `Reduce.cuh` |
 | 十 | 实践：RMSNorm 与 online softmax | warp/block reduce 模板、RMSNorm kernel、online softmax kernel、对照测试与预期量级 |
-| 十一 | 本文小结 |  |
-| 十二 | 自测 | 5 道题 |
+| 十一 | 批不变：规约顺序与 batch 组成 | 浮点加法不满足结合律、规约顺序随 batch 变的三个来源、规约顺序固定的 RMSNorm、代价 |
+| 十二 | 本文小结 |  |
+| 十三 | 自测 | 6 道题 |
 
 Table: 本文的章节安排
 
@@ -535,7 +538,7 @@ __device__ float warp_sum_cg(float v) {
 
 **争用串行化**。同一个地址上的原子操作必须一个接一个执行。在 L2 上（global atomic）每次大约几十到上百个周期；256 个线程打同一个地址就是 256 次串行。shared memory 上的原子操作（sm_60+ 有原生实现）快一些，但同地址争用同样串行。
 
-**浮点非确定性**。float 加法不满足结合律：$$(a + b) + c \ne a + (b + c)$$。原子加的执行顺序由硬件调度决定，每次运行不同，结果的最后几位也就不同。对训练里要求 bitwise 可复现的场景（vLLM 里甚至有一个 `batch_invariant` 模式专门为此关掉某些优化路径），这是不可接受的。
+**浮点非确定性**。float 加法不满足结合律：$$(a + b) + c \ne a + (b + c)$$。原子加的执行顺序由硬件调度决定，每次运行不同，结果的最后几位也就不同。对要求逐位可复现的场景，这是不可接受的。还有一种不可复现与原子操作无关：kernel 每次运行都确定，但同一行换一个 batch 结果就变，见[第十一章](#十一批不变规约顺序与-batch-组成)。
 
 > [!NOTE] Java 经验参照：DoubleStream.sum() 的结果为什么会变
 > `DoubleStream.sum()` 的 Javadoc 写明：浮点和取决于加法的顺序，这个方法有意不规定顺序，所以同一组输入的输出可能不同。原子加的非确定性是同一个原因：顺序交给了运行时，而浮点加法不满足结合律。对不上的地方：Java 不规定顺序是为了让实现可以用补偿求和（compensated summation）等办法减小误差；`atomicAdd` 只是按硬件到达顺序做普通的 FP32 加法，误差不会因此变小。
@@ -567,7 +570,7 @@ RMSNorm、softmax、LayerNorm 都是**按行归约**：输入是 $$[R, d]$$，�
 - $$1024 < d \le 4096$$：warp-per-row 还能做，但每 lane 要 128 个寄存器持有数据，加上其他寄存器很可能超过 255 的上限或把 occupancy 压到很低；block-per-row 更稳。
 - $$d > 4096$$：一个 block（256–1024 线程）处理一行，每线程 $$d / T$$ 个元素；如果 $$d$$ 大到寄存器也放不下（词表 logits），要么把行暂存进 shared memory（PyTorch 的 `cunn_SoftMaxForwardSmem`），要么接受第二遍重读 global（有 L2 兜底）。
 
-grid 大小则由行数决定：$$R = \text{batch} \times \text{seq}$$；warp-per-row 时向上取整，不足一个 block 的行留给部分 warp 处理。prefill 时 $$R$$ 是几千到几万，足以填满 108 个 SM；decode 时 $$R = \text{batch}$$，可能只有几十行——这时 block-per-row 只有几十个 block，GPU 大部分 SM 空闲，kernel 是 latency-bound 的，vLLM 的 `rms_norm` 在 `num_tokens < 256` 时把 block 放大到 1024 线程就是为了在行少时让每行的加载并行度更高。
+grid 大小则由行数决定：$$R = \text{batch} \times \text{seq}$$；warp-per-row 时向上取整，不足一个 block 的行留给部分 warp 处理。prefill 时 $$R$$ 是几千到几万，足以填满 108 个 SM；decode 时 $$R = \text{batch}$$，可能只有几十行——这时 block-per-row 只有几十个 block，GPU 大部分 SM 空闲，kernel 是 latency-bound 的，vLLM 的 `rms_norm` 在 `num_tokens < 256` 时把 block 放大到 1024 线程就是为了在行少时让每行的加载并行度更高（这个选择让规约顺序随 batch 变，[第十一章](#十一批不变规约顺序与-batch-组成)讲它的后果）。
 
 一个补充：**warp-per-row 时行的边界处理更简单**。行是按 warp 分配的，`row >= R` 的判断对整个 warp 一致，可以直接 `return`，不会破坏后面的 shuffle（shuffle 的 mask 是整 warp）。block-per-row 时 block 内不会有"越界行"，越界的是元素，用"贡献 0"处理。
 
@@ -1176,7 +1179,230 @@ BF16 的默认容差 rtol = 1.6e-2 对应约 4 个 BF16 ulp（BF16 存 7 位尾�
 
 作为参照，`torch.nn.functional.rms_norm` 和 vLLM 的 `rms_norm` 在同样形状上也处于同一区间——这个 kernel 没有太多花样，做对访存和归约之后，所有人写出来的都差不多。
 
-## 十一、本文小结
+## 十一、批不变：规约顺序与 batch 组成
+
+> **同一行数据单独算一次、混在 300 行里再算一次，RMSNorm 的输出为什么可能不是逐位相同？怎样写才能让它与 batch 的组成无关？[^q2]**
+
+第十章的对照测试用容差比较：和参考实现差 4 个 BF16 ulp 以内就算对。推理服务还有一个更严的要求：**同一个请求，不论和哪些请求同批、batch 多大，输出逐位相同**，叫**批不变**（batch invariance）。做不到它，temperature 为 0 的贪心解码也不可复现。Thinking Machines 在 2025-09-10 的博客[《Defeating Nondeterminism in LLM Inference》](https://thinkingmachines.ai/blog/defeating-nondeterminism-in-llm-inference/)里用 vLLM 跑 Qwen3-235B-A22B-Instruct-2507，把「Tell me about Richard Feynman」在 temperature 0 下生成 1000 次，得到 80 种不同的输出；它们的前 102 个 token 完全相同，从第 103 个 token 起分叉。这一章从 kernel 层解释这件事：用本文的 RMSNorm 看，规约顺序怎样随 batch 变，怎样写才不变，代价是什么。
+
+### 1. 浮点加法不满足结合律
+
+[第五章的原子操作](#4-原子操作什么时候用什么时候避免)讲过一种不可复现：原子加的顺序由硬件到达顺序决定，同一个输入跑两次就可能不同。这里要说的是另一种：kernel 里没有原子操作，同一个 batch 跑多少次都逐位相同，但**同一行换一个 batch，和就变了**。根源仍是浮点加法不满足结合律。
+
+取一行的 8 个平方值：$$x_0^2 = 2^{24}$$，其余 7 个都是 1，精确和是 $$2^{24} + 7 = 16777223$$。FP32 有 24 位有效数字，在 $$2^{24}$$ 到 $$2^{25}$$ 之间相邻可表示数的间距是 2，只能表示偶数。每做一次加法都要舍入回 FP32：就近舍入，正好在两个可表示数中间时取尾数为偶的那个。所以 $$2^{24} + 1 = 16777217$$ 落在 16777216 和 16777218 正中间，舍入回 16777216，那个 1 丢了。
+
+把这 8 个数分给 $$T$$ 个线程：第 $$j$$ 个数归线程 $$j \bmod T$$（第四章 v5 的 grid-stride 分法），每个线程先串行累加，再两两合并：
+
+| 线程数 $$T$$ | 每个线程的部分和 | 合并结果 |
+|---:|---|---:|
+| 4 | $$2^{24}$$、2、2、2 | $$2^{24} + 6 = 16777222$$ |
+| 2 | $$2^{24}$$、4 | $$2^{24} + 4 = 16777220$$ |
+| 1 | $$2^{24}$$ | $$2^{24} = 16777216$$ |
+
+Table: 同一行 8 个平方值在不同线程数下的 FP32 和
+
+**说明**：
+
+- $$T = 4$$：线程 0 拿到 $$x_0^2$$ 和 $$x_4^2$$，$$2^{24} + 1$$ 被舍入回 $$2^{24}$$；另外三个线程各加两个 1 得 2，没有损失；合并时 $$2^{24} + 2$$、再 $$+ 4$$ 都是偶数，精确；
+- $$T = 2$$：线程 0 拿到 4 个数，$$2^{24}$$ 后面的三个 1 每加一次都被舍掉；
+- $$T = 1$$：七个 1 全部被舍掉；
+- 三个结果都不是精确和 16777223 的最近可表示值。**线程数一变，每个线程分到的元素就变，加法的结合顺序跟着变，和就变**，三个结果没有哪个「更对」。
+
+真实的平方值不会是 $$2^{24}$$ 这样的数，差别也不会是几个整数，而是 FP32 的最后一两位。这个末位差经过 rsqrt、乘 $$\gamma$$、舍入成 BF16 之后，可能被舍掉，也可能让某些输出元素差一个 BF16 ulp。差出来的那一位在后面的层里继续传播，到 LM head 上两个候选 token 的 logit 足够接近时，就能让贪心解码选出不同的 token。
+
+### 2. 规约顺序随 batch 变的三个来源
+
+上一节的 $$T$$ 不是凭空变的。一个按行归约的 kernel，规约顺序由它怎样把一行拆给线程决定，而这个拆法常常是 host 侧按**整个 batch 的形状**选的。
+
+**1、host 按行数选 block 大小。**
+
+vLLM v0.20.0 的 `rms_norm` 就是这样启动[第九章](#1-vllm-rms_norm_kernelblock-per-row--cub-归约)那个 kernel 的：
+
+```cpp title="csrc/layernorm_kernels.cu：rms_norm 的启动参数（vLLM v0.20.0，节选）"
+int num_tokens = input.numel() / hidden_size;
+// For large num_tokens, use smaller blocks to increase SM concurrency.
+// !ref maxblk
+const int max_block_size = (num_tokens < 256) ? 1024 : 256;
+dim3 grid(num_tokens);
+// ...
+const int calculated_vec_size =
+    std::gcd(16 / sizeof(scalar_t), hidden_size);
+// !ref blk +1
+const int block_size =
+    std::min(hidden_size / calculated_vec_size, max_block_size);
+```
+
+**说明**：
+
+- [`max_block_size` 按本步的 token 数选](#maxblk)：少于 256 行时 1024，否则 256。理由写在注释里：行多时用小 block，让一个 SM 同时驻留更多 block；
+- [实际的 block 大小](#blk)还受向量数限制：$$d = 4096$$ 的 BF16 一行是 4096 / 8 = 512 个 16 字节向量，所以 1–255 行时 block 是 512 个线程、每线程 1 个向量，256 行起是 256 个线程、每线程 2 个向量；
+- 每线程分到的 8 个或 16 个元素先串行累加，再由 `cub::BlockReduce` 合并 512 个或 256 个部分和：**同一行，在 1 行的 batch 里和在 300 行的 batch 里，是两种结合顺序**。
+
+![vLLM v0.20.0 的 rms_norm 按 num_tokens 选线程数时同一行平方和的累加顺序（示意，FP32）](/img/in-post/shared-memory-reduction-and-softmax-batch-invariance.svg)
+
+**说明**：
+
+- 图里 8 格代表一行，4 个和 2 个线程代表 512 个和 256 个线程；一格代表一个线程一次读的那段向量；
+- `BlockReduce` 实际先在 warp 内用 shuffle 归约、再跨 warp 归约（第四章 v6 的两级结构），图里画成两两合并的树，是简化；
+- 左右两栏只差一个启动参数，kernel 代码一行没变。
+
+**2、行少时把一行切给多个 block。**
+
+行数少到填不满 108 个 SM 时，有的 kernel 会把一行的归约切给几个 block，各写一个部分和，再合并（第五章的 staging buffer 模式）。PyTorch v2.10.0 的 `Reduce.cuh` 在 `setReduceConfig` 里这样定切几份：
+
+```cpp title="aten/src/ATen/native/cuda/Reduce.cuh：setReduceConfig 决定 ctas_per_output（PyTorch v2.10.0，节选）"
+const int blocks_per_sm = max_threads_per_mp / config.num_threads;
+const int target_grid_size = num_mp * blocks_per_sm;
+int grid = config.grid().x;
+// !ref split
+if (config.input_mult[1] != 0 &&
+    config.values_per_thread() >= max_values_per_thread &&
+    grid <= target_grid_size) {
+  // !ref ctas
+  int ctas_per_output1 = div_up(target_grid_size, grid);
+  int ctas_per_output2 = div_up(config.values_per_thread(), min_values_per_thread);
+  int ctas_per_output3 = div_up(config.values_per_thread(), max_values_per_thread);
+  config.ctas_per_output = std::max(
+      std::min<int>(ctas_per_output1, ctas_per_output2), ctas_per_output3);
+  // ...
+}
+```
+
+**说明**：
+
+- [切不切](#split)取决于每线程要处理的元素够不够多（`max_values_per_thread = 256`）、以及输出的 block 数 `grid` 是否还没填满整卡；
+- [切几份](#ctas)的第一个候选是 `target_grid_size / grid`：输出越少（行越少），每个输出切得越碎。`torch.sum(logits, dim=-1)` 这类一行很长的归约，batch 1 和 batch 64 可能切成不同的份数，最终归约读回的部分和个数不同，结合顺序也就不同；
+- GEMM 的 split-K（[《GEMM——从 naive 到分块》的「split-K、stream-K 与 GEMV」一章](/gemm-from-naive-to-tiled.html#十split-kstream-k-与-gemv)）和 decode attention 的 split-KV（[《Attention Kernel》的「v2：partition 就是 split-KV」一节](/attention-kernels-flashattention-and-pagedattention.html#3-v2partition-就是-split-kv)）是同一个模式：输出少时沿规约维再切一刀，切几刀看 batch。
+
+**3、按形状选的其他快路径。**
+
+`fused_add_rms_norm` 在三个指针都 16 字节对齐、`hidden_size` 是 8 的倍数时走 `width = 8` 的 `_f16Vec` 版本（第九章），否则走标量版本。前者每线程一次把 8 个元素的平方加成一个数再累加，后者逐个元素累加，结合顺序不同。这个选择看的是地址和 $$d$$，一般不随 batch 变，但它说明了同一类问题：**任何按形状、按地址选实现的分支，都可能换掉规约顺序。**
+
+下面把三个来源放回一次 `rms_norm` 调用里，左边是会随 batch 变的选择，右边是只看 $$d$$ 的写法：
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：一次 rms_norm 调用里，规约顺序由哪些选择决定，哪些随 batch 变
+flowchart TB
+    IN["<b>本步的输入</b><br/>• num_tokens 行，每行 d 个 BF16<br/>• 同一个请求的那一行，内容每次都一样"]
+    IN --> HOST{"启动参数看 num_tokens？"}
+    HOST -->|"看：vLLM 默认"| VAR["<b>随 batch 变的拆法</b><br/>• block 大小：1–255 行 512 线程，256 行起 256 线程<br/>• 行少时一行切给几个 block（Reduce.cuh、split-K）"]
+    HOST -->|"不看：只由 d 决定"| FIX["<b>固定的拆法</b><br/>• block 大小、向量宽度是 d 的函数<br/>• 一行由一个 block 从头算到尾"]
+    VAR --> ORD1["<b>每线程分到的元素变了</b><br/>• 部分和的个数和内容都变<br/>• BlockReduce 合并的是另一组数"]
+    FIX --> ORD2["<b>每线程分到的元素固定</b><br/>• warp 内 5 步 shuffle、跨 warp 经 shared，次序写死<br/>• 不用浮点原子加"]
+    ORD1 --> R1["<b>批相关</b><br/>同一行在不同 batch 里末位可能不同"]
+    ORD2 --> R2["<b>批不变</b><br/>同一行在任何 batch 里逐位相同"]
+```
+
+**说明**：
+
+- 关键的分叉在 host 侧：kernel 本身相同，只要启动参数看了 `num_tokens`，规约顺序就跟着 batch 走；
+- 批不变和确定性是两回事：确定性（run-to-run）是「同一个 batch 跑两次相同」，破坏它的是原子加；批不变是「同一行在不同 batch 里相同」，破坏它的是按 batch 形状选拆法。**批不变比确定性强**：左边那条路径每种 batch 形状各自确定，换一种形状照样换顺序。
+
+### 3. 写一个规约顺序固定的 RMSNorm
+
+批不变的 kernel 要满足四条：
+
+1. **一行只由一个 block（或一个 warp）从头算到尾**，不跨 block 切；
+2. **block 大小、每线程分到哪些元素、向量宽度只由 $$d$$ 决定**，不看行数；
+3. **树的形状写死**：warp 内 `__shfl_xor_sync` 的 5 步、跨 warp 经 shared 汇总的次序都是固定的；
+4. **不用浮点原子加**。
+
+第十章的 `rmsnorm_bf16` 四条都满足：`BLOCK` 是编译期常量 256，`ITERS` 只由 $$d$$ 选，`grid(rows)` 只决定开多少个 block，第 $$r$$ 行的计算里没有任何量依赖 `rows`。它是天然批不变的，代价是行少时（decode 只有几十行）每行只有 256 个线程。把 vLLM 那段启动代码改成批不变，只要让 `max_block_size` 不看 `num_tokens`：
+
+```cpp title="rms_norm 启动参数的批不变改法（本文的改写，非 vLLM 源码）"
+// block 大小只由 hidden_size 决定
+const int max_block_size = 1024;
+const int block_size =
+    std::min(hidden_size / calculated_vec_size, max_block_size);
+```
+
+vLLM v0.20.0 有一个批不变模式，用环境变量 `VLLM_BATCH_INVARIANT=1` 打开。它对 RMSNorm 的处理分两条路径：
+
+- **不带残差**：`RMSNorm.forward_cuda` 不调上面的 CUDA kernel，改调 `vllm/model_executor/layers/batch_invariant.py` 里的 Triton kernel `_rms_norm_kernel`；
+- **带残差**：仍调 CUDA 的 `fused_add_rms_norm`，批不变模式只关掉 `width = 8` 的向量化路径（`!batch_invariant_launch` 时才走它）；block 大小仍是 `(num_tokens < 256) ? 1024 : 256`，不满足第 2 条。v0.20.0 的测试 `test_fused_add_rms_norm_batch_invariant_residual_path` 比较的是 1 行和 4 行，两者都在 256 以下，覆盖不到这个分界。
+
+Triton 版本把四条写得很直接：
+
+```python title="vllm/model_executor/layers/batch_invariant.py：_rms_norm_kernel（vLLM v0.20.0，节选）"
+@triton.jit
+def _rms_norm_kernel(input_ptr, weight_ptr, output_ptr,
+                     input_row_stride, output_row_stride,
+                     n_cols, eps, BLOCK_SIZE: tl.constexpr):
+    # !ref row
+    row_idx = tl.program_id(0).to(tl.int64)
+    row_start_ptr = input_ptr + row_idx * input_row_stride
+    sum_sq = tl.zeros([1], dtype=tl.float32)
+    # !ref loop
+    for col_offset in range(0, n_cols, BLOCK_SIZE):
+        col_idx = col_offset + tl.arange(0, BLOCK_SIZE)
+        mask = col_idx < n_cols
+        vals = tl.load(row_start_ptr + col_idx, mask=mask, other=0.0)
+        vals_f32 = vals.to(tl.float32)
+        sq_vals = vals_f32 * vals_f32
+        # !ref sum
+        sum_sq += tl.sum(tl.where(mask, sq_vals, 0.0))
+    mean_sq = sum_sq / n_cols
+    rms = tl.sqrt(mean_sq + eps)
+    inv_rms = 1.0 / rms
+    # 第二遍：重读一行，乘 inv_rms 与 weight，写出（略）
+```
+
+**说明**：
+
+- [一个 program 负责一行](#row)，host 侧 `grid = (n_rows,)`：行数只决定开多少个 program；
+- [沿列按块循环](#loop)，`BLOCK_SIZE` 在 host 侧写死为 1024，与行数无关。$$d = 4096$$ 时是 4 块，按列号从小到大依次处理；
+- [块内用 `tl.sum` 求和，块间按顺序加进 `sum_sq`](#sum)：块内的归约树由 Triton 按 `BLOCK_SIZE` 和 `num_warps` 编译时定好，块间的顺序由循环定好，两者都不看行数。
+
+验证一个 kernel 是否批不变，比的是逐位相同，不是容差。下面的测试取 vLLM 默认启动参数的分界 256 两侧：同样的前 255 行，单独算一次，混进 300 行再算一次：
+
+```python title="批不变的逐位测试"
+import torch
+
+d = 4096
+x = torch.randn(300, d, device="cuda", dtype=torch.bfloat16)
+gamma = torch.randn(d, device="cuda", dtype=torch.bfloat16)
+
+out_small = rmsnorm(x[:255], gamma, 1e-6)   # 255 行：小于 256
+out_large = rmsnorm(x, gamma, 1e-6)         # 300 行：大于等于 256
+# atol = rtol = 0：要求逐位相同
+torch.testing.assert_close(out_small, out_large[:255], atol=0, rtol=0)
+```
+
+`rmsnorm` 换成第十章的 `my_ext.rmsnorm`、vLLM 默认的 `rms_norm` 或批不变模式下的版本各跑一次，就能看出哪个满足四条。
+
+### 4. 代价：一种拆法跑所有形状
+
+批不变的本质是把「按形状选最快的拆法」换成「一种拆法跑所有形状」。失去的正是那些按形状挑出来的快路径：
+
+| 固定了什么 | 失去什么 | 什么时候最明显 |
+|---|---|---|
+| block 大小不随行数变 | 固定成大 block：行多时每 SM 驻留的 block 少，A100 每 SM 最多 2048 个线程，512 线程的 block 只能驻留 4 个、256 线程的能驻留 8 个<br/>固定成小 block：行少时每行只有 256 个线程分担 | 大 batch 的 prefill<br/>decode 的小 batch |
+| 一行不跨 block 切 | 行少、行长时 SM 填不满 | 小 batch 的长行归约；decode 的小 M GEMM（不能 split-K） |
+| KV 方向不切，或切分大小固定 | decode 时请求少、上下文长，CTA 填不满 SM | 小 batch、长上下文的 decode attention |
+| 关掉按地址选的向量化路径 | 每线程一次只读 2 字节，在飞的字节数少（[《访存合并与 elementwise kernel》](/memory-coalescing-and-elementwise-kernels.html)） | memory-bound 的 norm 类 kernel |
+
+Table: 批不变的代价落在哪里
+
+公开的数字来自上面那篇博客，单卡 Qwen-3-8B、1000 个请求、每个输出 90 到 110 个 token（博客没写 GPU 型号）：
+
+| vLLM 配置 | 总时间 |
+|---|---:|
+| 默认 | 26 s |
+| 批不变，未优化 | 55 s |
+| 批不变，改进 attention kernel 之后 | 42 s |
+
+Table: Thinking Machines 博客里批不变 vLLM 的耗时（2025-09-10，Qwen-3-8B，单卡）
+
+**说明**：
+
+- 博客把变慢主要归于当时 vLLM 里 FlexAttention 的集成没有充分优化；它的批不变 matmul 只编译一种 kernel 配置用于所有形状，比 cuBLAS 慢约 20%；
+- RMSNorm 一类逐行 kernel 的处理和本节一样：每行交给一个核，batch 小到核比行多时，宁可让核空着也不切分一行；
+- attention 的 split-KV，博客指出只固定切分的**份数**还不够，要固定每份的**大小**：KV 长 1000 时，不是切成 4 × 250，而是 3 × 256 加 232。
+
+**批不变不是免费的：它用性能换可复现**，只有在需要逐位可复现的地方（RL 训推一致、评测复现、调试）才值得打开。
+
+## 十二、本文小结
 
 这一篇从 memory-bound 的 elementwise 走到了需要线程协作的 reduction。回顾要点：
 
@@ -1191,6 +1417,7 @@ BF16 的默认容差 rtol = 1.6e-2 对应约 4 个 BF16 ulp（BF16 存 7 位尾�
 - **softmax**：减 max 是因为 FP16 在 x > 11.09、BF16/FP32 在 x > 88.7 时 $$e^x$$ 溢出；online softmax 维护 (m, l) 一遍得到统计量，合并公式满足结合律可并行归约，是 FlashAttention 的数学基础。
 - **LayerNorm/RMSNorm**：均方与方差在 FP32 累加；LayerNorm 用 Welford 避免 $$E[x^2] - E[x]^2$$ 的相消；fused residual + RMSNorm 把读 3 写 2 变成读 2 写 2。
 - **源码**：vLLM `rms_norm_kernel` 是 block-per-row + `cub::BlockReduce` + 16 字节向量化；PyTorch `SoftMax.cu` 按 d ≤ 2048 分派 warp softmax（零 shared）与 block softmax（`BlockReduceSum` 两级 shuffle）；`Reduce.cuh` 加上 global semaphore 构成三级归约。
+- **批不变**：kernel 每次运行都确定，不等于同一行在不同 batch 里逐位相同。vLLM v0.20.0 的 `rms_norm` 按 `num_tokens < 256` 选 512 或 256 个线程（$$d = 4096$$ BF16），每线程分到的元素和归约树随之改变；行少时把一行切给多个 block（`Reduce.cuh` 的 `ctas_per_output`、split-K、split-KV）也是一样。批不变的写法是一行由一个 block 算完、拆法只看 $$d$$、树形写死、不用浮点原子加；代价是失去按形状挑出来的快路径。
 
 1024 线程 block 的 reduction 六版对比。sync 只计归约循环（或 v6 的跨 warp 汇总），不计初次装载后的同步：
 
@@ -1221,7 +1448,7 @@ reduction 是"先算一个整行的标量，再作用回每个元素"。[《GEMM
 
 > **一个 4096×4096 的 BF16 GEMM 理论上只需要 0.44 ms（Tensor Core）或 7 ms（CUDA Core）。naive 实现为什么慢 50 倍？分块把访存量减少了多少？**
 
-## 十二、自测
+## 十三、自测
 
 1. shared memory 32 个 bank、每 bank 4 字节。`tile[threadIdx.x][k]`（`tile` 是 `float[32][32]`）的一次 warp 读有几路 bank conflict？怎么消除？
 
@@ -1263,5 +1490,14 @@ reduction 是"先算一个整行的标量，再作用回每个元素"。[《GEMM
 
    </details>
 
+6. vLLM v0.20.0 默认的 `rms_norm` 处理 $$d = 4096$$ 的 BF16 行：同一行在 1 行的 batch 里和在 300 行的 batch 里，block 各有多少个线程、每线程累加几个元素？为什么输出可能不逐位相同？怎样改启动参数让它批不变？
+
+   <details markdown="1"><summary>答案</summary>
+
+   一行是 512 个 16 字节向量。1 行时 `max_block_size = 1024`，block = min(512, 1024) = 512 个线程，每线程 1 个向量、8 个元素；300 行时 `max_block_size = 256`，block 是 256 个线程，每线程 2 个向量、16 个元素。每线程的部分和不同、`BlockReduce` 合并的个数不同，FP32 加法的结合顺序就不同，和的最后几位可能不同。改法是让 block 大小只由 $$d$$ 决定，例如固定 `max_block_size = 1024`，不看 `num_tokens`。
+
+   </details>
+
 [^q0]: 下界：$$d = 4096$$ BF16、8192 行的 RMSNorm 读写各 64 MiB，A100 上约 67 µs，算术强度约 1 FLOP/byte，怎么写都是 memory-bound（[第二章](#二先算理论下界)）。naive 慢在**归约的形态**而不是字节数：每行的均方要把 4096 个数加起来，一线程串行加、或用原子加到同一地址，把并行度砍掉、把带宽晾着；交错寻址的树形归约要 10 级、每级一次 `__syncthreads()` 与一轮 shared 读写，快的 warp 等慢的 warp，bank conflict 再串行化一部分（[第三章](#三shared-memoryblock-内的公共草稿纸)、[第四章](#四reduction-的六个版本)）。
 [^q1]: **shared memory** 解决跨 warp 的汇总：block 内 32 个 warp 各自的部分和要合并，shared 是 block 内线程交换数据的唯一场所——每个 warp 写一个数、一个 warp 读回 32 个数再归约，把跨 warp 的通信压到 32 个 float 与 1 次 sync（[第三章](#三shared-memoryblock-内的公共草稿纸)）。**warp shuffle** 解决 warp 内的归约：32 个 lane 用 `__shfl_xor_sync` 在寄存器里 5 步完成，不碰 shared、不需要 sync（[第五章](#五warp-级原语与原子操作)）。两者叠加是「两级 warp shuffle」：sync 从 10 次到 1 次。再进一步：$$d \le 1024$$ 时一行一个 warp、零 shared 零 sync（[第六章](#六一行一个-block还是一行一个-warp)）；softmax 用 online 形式一遍拿到 $$(m, l)$$（[第七章](#七softmaxsafe三遍两遍online)）；fused residual + RMSNorm 把读 3 写 2 变成读 2 写 2（[第八章](#八layernorm-与-rmsnorm)）。
+[^q2]: 因为规约顺序跟着 batch 变：kernel 里没有原子操作、每次运行都确定，但 host 按本步的行数选启动参数。vLLM v0.20.0 的 `rms_norm` 在少于 256 行时用 512 个线程（$$d = 4096$$ BF16），256 行起用 256 个线程，同一行每线程分到的元素和 `BlockReduce` 合并的部分和都变了；FP32 加法不满足结合律，和的最后几位随之不同，经 rsqrt 与舍入后可能让某些 BF16 输出差一个 ulp。行少时把一行切给多个 block（`Reduce.cuh` 的 `ctas_per_output`、GEMM 的 split-K、attention 的 split-KV）是同一类原因。要批不变，一行由一个 block 从头算到尾，block 大小、每线程的元素分配、向量宽度只由 $$d$$ 决定，归约树写死，不用浮点原子加——本文第十章的 `rmsnorm_bf16` 和 vLLM 批不变模式的 Triton `_rms_norm_kernel` 都是这样；代价是失去按形状挑选的快路径（[第十一章](#十一批不变规约顺序与-batch-组成)）。

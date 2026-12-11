@@ -64,7 +64,9 @@ Facts that live in the repo are not repeated here. Read them there:
   the order holds; already-live posts then go offline until their new date (the author
   accepted up to 12 days for 平台 / 开源贡献).
 - A series cannot start before its version pin's tag date (vLLM series: v0.27.1 tagged
-  2026-08-11, so the series is daily from 08-11).
+  2026-08-11, so the series is daily from 08-11), except through the update note
+  (`writing.md`「Version rule: update-note exception」): a series re-dated earlier keeps or
+  upgrades its pins and carries the note.
 - Several posts on one day: order them with `date: YYYY-MM-DD HH:MM:SS` (no offset needed:
   `_plugins/local_dates.rb` reads a zero-offset `date:` / `updated:` as `site.timezone` wall
   clock). A filename-only date is 00:00 local.
@@ -297,8 +299,12 @@ Only what the repo does not show. Series are named by key.
   (`../sglang-v0.5.19/python/sglang/multimodal_gen/`), vLLM-Omni v0.28.0
   (`../vllm-omni-v0.28.0/vllm_omni/diffusion/`), xDiT commit `07572e7` (`../xDiT`; no tags,
   last commit before the overview's date) and diffusers v0.40.0 (`../diffusers-v0.40.0`).
-  Post 8 walks one request through all three. Only post 1 has a lab (`diffusion_ledger.py`,
-  stdlib). FLOPs use `P_tok` (parameters a token actually passes); MFU default 0.45.
+  Post 9 walks one request through all three. Only post 2 (《负载画像》) has a lab
+  (`diffusion_ledger.py`, stdlib). FLOPs use `P_tok` (parameters a token actually passes); MFU
+  default 0.45.
+- `diffusion-inference-infra` is titled 多模态与生成模型推理 and covers two workloads: post 1 is the
+  理解类 (VLM) summary — conclusions and numbers only, mechanisms link to vLLM 09; posts 2–10 are the
+  生成类 (diffusion) body. It mirrors the training series `multimodal-training-infra`.
 
 ### `ai-platform-engineering`
 

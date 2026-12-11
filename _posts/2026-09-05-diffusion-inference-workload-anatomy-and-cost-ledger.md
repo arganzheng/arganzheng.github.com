@@ -1,7 +1,7 @@
 ---
 layout: post
 series: diffusion-inference-infra
-title: "扩散模型推理基础设施（01）：负载画像——一次生成在 GPU 上发生什么"
+title: "多模态与生成模型推理（02）：负载画像——一次生成在 GPU 上发生什么"
 subtitle: "Workload Anatomy: FLOPs, Bytes and Seconds of One Diffusion Generation"
 tags: [Diffusion, DiT, Video Generation, Inference, Roofline, AI, AI-Infra]
 catalog: true
@@ -70,9 +70,9 @@ Table: FLUX.1-dev 一次生成三段的账
 
 | 账 | 记什么 | 本篇给出 | 后面各篇在上面做的交换 |
 |---|---|---|---|
-| **FLOP** | 一次生成的总算量 = 三段之和；DiT 段 = 每步 FLOPs × 步数 × CFG 分支 | 每步的线性项与 attention 项 | 跨步缓存改"步数"的有效值（03）<br/>稀疏 attention 改 attention 项的系数（04）<br/>蒸馏改步数与 CFG（06） |
-| **字节** | 显存 = 权重 + 激活 + VAE 解码峰值；通信 = 多卡时每步搬的字节 | 三段的权重与激活 | offload 改权重常驻量（02）<br/>量化改权重字节数（02）<br/>并行引入通信字节（05） |
-| **秒** | 每步 = FLOPs / (峰值 × MFU)；总时间 = 三段之和 | MFU 假设下的时间 | 编译 / 后端 / 量化改 MFU（02）<br/>并行用通信换墙钟（05）<br/>serving 在多请求上摊（07） |
+| **FLOP** | 一次生成的总算量 = 三段之和；DiT 段 = 每步 FLOPs × 步数 × CFG 分支 | 每步的线性项与 attention 项 | 跨步缓存改"步数"的有效值（04）<br/>稀疏 attention 改 attention 项的系数（05）<br/>蒸馏改步数与 CFG（07） |
+| **字节** | 显存 = 权重 + 激活 + VAE 解码峰值；通信 = 多卡时每步搬的字节 | 三段的权重与激活 | offload 改权重常驻量（03）<br/>量化改权重字节数（03）<br/>并行引入通信字节（06） |
+| **秒** | 每步 = FLOPs / (峰值 × MFU)；总时间 = 三段之和 | MFU 假设下的时间 | 编译 / 后端 / 量化改 MFU（03）<br/>并行用通信换墙钟（06）<br/>serving 在多请求上摊（08） |
 
 Table: 全系列的三本账
 
@@ -604,12 +604,12 @@ Table: 7B LLM 与 FLUX.1-dev 的负载对照
 | vLLM 系列的机制 | 它解决的问题 | 扩散上 | 替代物 |
 |---|---|---|---|
 | KV cache 与 PagedAttention | decode 不重算历史 token | 没有历史 token | 文本 K / V 缓存（cross-attn 模型，几百 MiB） |
-| 连续批处理 | memory-bound 下 batch 提吞吐；请求长短不齐 | compute-bound，batch 不提吞吐；请求时长已知 | 同形状请求的静态 batch（小模型才值）、按时长的队列调度（07） |
+| 连续批处理 | memory-bound 下 batch 提吞吐；请求长短不齐 | compute-bound，batch 不提吞吐；请求时长已知 | 同形状请求的静态 batch（小模型才值）、按时长的队列调度（08） |
 | chunked prefill | prefill 与 decode 混排 | 每步都是"prefill"，没有 decode | — |
-| 投机解码 | 串行 token 链猜多个 | 没有串行 token 链 | 步数蒸馏（06）、跨步缓存（03） |
-| 权重量化 | 减少每步读的字节 | 读字节不是瓶颈；只有 Tensor Core 峰值翻倍才提速 | FP8 / INT4 的**算力**收益（02） |
-| 张量并行 | 装下权重、切短每步读权重的时间 | 权重放得下；通信 $$\propto N d$$ 太贵 | 序列并行、CFG 并行、PipeFusion（05） |
-| PD 分离 | prefill 与 decode 形态不同 | 三段形态不同：编码器小、DiT 重、VAE 显存峰值 | 三段分离（07） |
+| 投机解码 | 串行 token 链猜多个 | 没有串行 token 链 | 步数蒸馏（07）、跨步缓存（04） |
+| 权重量化 | 减少每步读的字节 | 读字节不是瓶颈；只有 Tensor Core 峰值翻倍才提速 | FP8 / INT4 的**算力**收益（03） |
+| 张量并行 | 装下权重、切短每步读权重的时间 | 权重放得下；通信 $$\propto N d$$ 太贵 | 序列并行、CFG 并行、PipeFusion（06） |
+| PD 分离 | prefill 与 decode 形态不同 | 三段形态不同：编码器小、DiT 重、VAE 显存峰值 | 三段分离（08） |
 | 前缀缓存 | 多请求共享 prompt 前缀 | 文本编码器输出可缓存（几 MiB）；latent 无共享 | 提示词 embedding 缓存 |
 
 Table: vLLM 系列的机制在扩散上的命运

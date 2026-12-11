@@ -748,7 +748,15 @@ Monkey Patch 适合过渡阶段，不适合作为稳定扩展接口。vLLM 的 `
 2. 把计算转发给 CUDA、Triton 或其他后端
 3. 隐藏不同硬件后端之间的实现差异
 
-在 vLLM 里，这是 `vllm/model_executor/custom_op.py` 的 `CustomOp` 基类。一个算子用 `@CustomOp.register("rms_norm")` 登记名字，实现 `forward_native`（纯 PyTorch 参考实现）和按平台的 `forward_cuda` / `forward_hip` / `forward_xpu` / `forward_cpu` / `forward_tpu` / `forward_oot`；`dispatch_forward` 在构造时按 `current_platform` 选定其中一个。是否启用由 `CompilationConfig.custom_ops` 控制：`"all"` 或 `"none"` 定基调，`"+rms_norm"` / `"-rms_norm"` 单独开关；用 Inductor 编译时默认 `"none"`，即走 `forward_native` 让编译器自己融合。
+在 vLLM 里，这是 `vllm/model_executor/custom_op.py` 的 `CustomOp` 基类。一个算子用 `@CustomOp.register("rms_norm")` 登记名字，实现 `forward_native`（纯 PyTorch 参考实现）和按平台的 `forward_cuda` / `forward_hip` / `forward_xpu` / `forward_cpu` / `forward_tpu` / `forward_oot`；`dispatch_forward` 在构造时按 `current_platform` 选定其中一个。是否启用由 `CompilationConfig.custom_ops` 控制：
+
+- 列表里必须恰好有一个基调 `"all"` 或 `"none"`，再用 `"+rms_norm"` / `"-rms_norm"` 单独开关，同一个名字既 `+` 又 `-` 会报错；
+- `CustomOp.enabled()` 的判定是「（基调为 `all` 或写了 `+名字`）且没写 `-名字`」，不启用时 `dispatch_forward` 返回 `forward_native`；
+- 用户不写基调时，`VllmConfig.__post_init__` 按编译方式补一个：用 Inductor 编译（`backend == "inductor"` 且 `mode != NONE`，默认如此）补 `"none"`，让编译器拿到能融合的原语；`--enforce-eager` 或 `-O0` 补 `"all"`，因为没有编译器时手写 kernel 单点最快；
+- 少数情况下 vLLM 自己加开关：权重按块量化的 FP8 模型自动加 `"+quant_fp8"`（H100 上手写的分组量化比 Inductor 生成的快），用户写 `"-quant_fp8"` 可以挡住；
+- 写了模型里没有的名字只打一条「has no effect」警告，不报错。
+
+开关不只决定走哪个 `forward_*`，还牵动编译期的融合 pass：`rms_norm` 或 `quant_fp8` 一旦启用，RMSNorm + 量化的融合 pass 随之打开，把被手写算子断开的融合接回去。这部分在 GPU 执行一侧，见[《GPU 执行》第四章第 4 节](/gpu-execution-kernels-and-graphs.html#4-编译期融合开编译时由-pass-在图上换成融合-kernel)。
 
 适合下沉为 Custom Op 的部分包括 Attention、RMSNorm、RoPE、Fused MLP、MoE Routing、Quantization、Sampling。Custom Op 解决的是"算子如何高效执行"，下面这些它不解决：
 
@@ -772,7 +780,7 @@ IR 位于模型表达和硬件执行之间。它不描述某块 GPU 上的线程
 
 模型代码 → IR → 图变换与优化 → 后端 Kernel → 硬件执行。相比单纯的算子注册，IR 能进一步支持算子融合、内存访问重排、自动选择后端、统一表达静态与动态 shape、为不同硬件生成代码、让模型结构与 kernel 实现解耦。
 
-vLLM v0.27.1 里有两层"IR"。第一层是 `torch.compile` 捕获的 fx 图：`@support_torch_compile` 把模型 forward 追踪成图，在切图点之间跑 `vllm/compilation/passes/` 下的融合 pass（`add_rms_fusion`、`rms_quant_fusion`、`act_quant_fusion`、`allreduce_rms_fusion`、`rope_kvcache_fusion`、`mla_rope_kvcache_cat_fusion` 等），把相邻算子合成一个 kernel。第二层是刚起步的 **vLLM IR**（`vllm/ir/`）：用 `@register_op` 以纯 PyTorch 写出一个算子的参考语义，再由各个提供者用 `register_impl` 登记实现。这个版本里只有 `rms_norm` 和 `fused_add_rms_norm` 两个 IR op：
+vLLM v0.27.1 里有两层"IR"。第一层是 `torch.compile` 捕获的 fx 图：`@support_torch_compile` 把模型 forward 追踪成图，在切图点切出的每一段里跑 `vllm/compilation/passes/fusion/` 下的融合 pass（13 个文件、18 个 pass 类），把相邻算子换成一个手写的融合 kernel；pass 的顺序、模式与替换、默认开哪些，见[《GPU 执行》第四章第 4 节](/gpu-execution-kernels-and-graphs.html#4-编译期融合开编译时由-pass-在图上换成融合-kernel)。第二层是刚起步的 **vLLM IR**（`vllm/ir/`）：用 `@register_op` 以纯 PyTorch 写出一个算子的参考语义，再由各个提供者用 `register_impl` 登记实现。这个版本里只有 `rms_norm` 和 `fused_add_rms_norm` 两个 IR op：
 
 ```python title="vllm/ir/ops/layernorm.py：算子的语义，用 PyTorch 写成参考实现"
 @register_op
@@ -804,7 +812,18 @@ def rms_norm(
     return output
 ```
 
-[`register_impl`](#ir-impl) 的两个参数把"能不能用"拆成两问：`supported` 问平台（这里是 CUDA 类或 XPU），`supports_args` 问这一次调用的参数（这里要求没有 `variance_size` 覆盖、权重与输入同 dtype）。同一个 op 还有 `aiter`、`oink` 等提供者。选择顺序来自 `KernelConfig.ir_op_priority`，用户不指定时取 `current_platform.get_default_ir_op_priority`。
+[`register_impl`](#ir-impl) 的两个参数把"能不能用"拆成两问：`supported` 问平台（这里是 CUDA 类或 XPU），`supports_args` 问这一次调用的参数（这里要求没有 `variance_size` 覆盖、权重与输入同 dtype）。同一个 op 还有 `aiter`（ROCm）、`oink`（外部插件在 Blackwell 上注册的 `oink::` 算子）两个提供者，实现都在 `vllm/kernels/` 下。选择顺序来自 `KernelConfig.ir_op_priority`，用户不指定时取 `current_platform.get_default_ir_op_priority()`：
+
+| 平台与条件 | `rms_norm` / `fused_add_rms_norm` 的默认优先级 |
+|---|---|
+| CUDA，用 Inductor 编译（默认） | `["native"]` |
+| CUDA，不编译（`--enforce-eager`、`-O0`） | `["vllm_c", "native"]` |
+| CUDA，设了 `VLLM_USE_OINK_OPS` | 上面两行前面再加 `"oink"` |
+| 没有覆盖这个方法的平台（`Platform` 基类） | `["native"]` |
+
+Table: vLLM IR 算子的默认优先级（v0.27.1）
+
+`IrOp.dispatch` 按表从前往后取第一个 `supported` 与 `supports_args` 都为真的实现，`native` 总能用，所以总排在最后兜底。编译时的默认值和 `custom_ops` 补 `"none"` 是同一个理由：参考实现能被 Inductor 和前后算子融在一起，手写 kernel 不能。
 
 ```mermaid
 %% 图：RMSNorm 的分派：CustomOp 按平台选 forward_*，IR op 按优先级选实现，编译时由 lowering pass 在图上做同样的选择
@@ -1462,6 +1481,14 @@ Table: 模型适配源码导航
    <details markdown="1"><summary>答案</summary>
 
    前者把每个模型的特例塞进通用代码，条件分支越来越多、性能路径被拖累、改一处影响所有模型；后者按变化类型分层，每类变化有固定的扩展点（模型文件、能力协议、`KVCacheSpec`、`LinearMethodBase`、attention backend、`CustomOp` / IR、Platform），新模型的接入成本可预期、热路径保持专用。
+
+   </details>
+
+7. 一个 Llama 模型用默认配置（O2）启动，`RMSNorm` 层最后走的是 `forward_cuda` 还是 `forward_native`？图里的 `vllm_ir.fused_add_rms_norm` 被 lowering 成哪个实现？加上 `--enforce-eager` 后两者各变成什么？
+
+   <details markdown="1"><summary>答案</summary>
+
+   默认用 Inductor 编译，`custom_ops` 被补成 `"none"`，`RMSNorm` 不启用，走 `forward_native`，调用 `ir.ops.fused_add_rms_norm`；CUDA 上编译时的优先级是 `["native"]`，`VllmIRLoweringPass` 把它换成参考实现的原语，再由 Inductor 和前后的逐元素算子融成 Triton kernel。`--enforce-eager` 把编译模式设为 `NONE`，`custom_ops` 补成 `"all"`，`RMSNorm` 走 `forward_cuda`（它在非 batch-invariant 模式下仍落回 `forward_native`），`IrOp.dispatch` 按 `["vllm_c", "native"]` 选中 `vllm_c`，即一个手写 kernel `_C.fused_add_rms_norm`。
 
    </details>
 

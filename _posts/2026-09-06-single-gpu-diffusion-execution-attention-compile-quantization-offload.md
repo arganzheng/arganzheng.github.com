@@ -1,7 +1,7 @@
 ---
 layout: post
 series: diffusion-inference-infra
-title: "扩散模型推理基础设施（02）：单卡执行——attention 后端、编译、FP8 / INT4 与 offload"
+title: "多模态与生成模型推理（03）：单卡执行——attention 后端、编译、FP8 / INT4 与 offload"
 subtitle: "Single-GPU Execution: Attention Backends, Compilation, FP8 / INT4 and Offloading"
 tags: [Diffusion, DiT, Inference, torch.compile, FlashAttention, Quantization, SVDQuant, AI, AI-Infra]
 catalog: true

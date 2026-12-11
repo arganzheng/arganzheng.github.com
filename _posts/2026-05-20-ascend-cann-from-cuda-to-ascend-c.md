@@ -1,7 +1,7 @@
 ---
 layout: post
 series: gpu-kernel-engineering
-title: "GPU Kernel 工程（11）：从 CUDA 到昇腾——用 Ascend C 重写一个算子"
+title: "GPU Kernel 工程（12）：从 CUDA 到昇腾——用 Ascend C 重写一个算子"
 subtitle: "From CUDA to Ascend: Rewriting One Operator in Ascend C"
 tags: [CUDA, GPU, NPU, Ascend, AI, AI-Infra]
 catalog: true
@@ -9,7 +9,7 @@ updated: 2026-11-18
 date: 2026-05-20 12:00:00
 ---
 
-前十篇把一个 kernel 的快与慢拆成了两个数——字节与 FLOPs——以及一套固定动作：先算下界、再测实际、再用 profiler 解释差距。这套方法不依赖 CUDA，但前十篇的每一行代码都依赖 CUDA：`threadIdx`、warp、shared memory、`__syncthreads()`、`mma.sync`。
+前十一篇把一个 kernel 的快与慢拆成了两个数——字节与 FLOPs——以及一套固定动作：先算下界、再测实际、再用 profiler 解释差距。这套方法不依赖 CUDA，但前十一篇的每一行代码都依赖 NVIDIA 的编程模型，[《Kernel DSL 的版图》](/kernel-dsl-landscape-one-gemm-six-ways.html)里的 Triton、TileLang 换了写法，底下仍是这些概念：`threadIdx`、warp、shared memory、`__syncthreads()`、`mma.sync`。
 
 国内的推理与训练集群里已经有相当规模的昇腾卡，框架侧（PyTorch 的 `torch_npu`、vLLM 的 Ascend 插件、MindSpore）屏蔽了大部分差异，但算子层屏蔽不掉：一个在 A100 上写好的融合 kernel 搬到昇腾上，要重写。这一篇就回答"重写意味着什么"：**哪些概念是一对一映射的，哪些没有对应物，哪些看着像却不是**。
 
@@ -78,7 +78,7 @@ Table: 本篇几个对象的分配者、所在存储、寿命与可见范围
 
 本篇的代码与结论钉在两个版本上：文档是 CANN 8.0.0 商业版的 [Kernel Launch 开发指南](https://www.hiascend.com/document/detail/en/canncommercial/800/opdevg/Ascendcopdevg/atlas_ascendc_10_0005.html)，样例是它链接的 [Ascend/samples `v0.2-8.0.0.beta1`](https://gitee.com/ascend/samples/tree/v0.2-8.0.0.beta1/operator/ascendc/0_introduction/3_add_kernellaunch/AddKernelInvocationNeo)（commit `46e5879`）。配套工程收录在 [ai-learning-labs 的 `gpu-kernel-engineering/ascend-add/`](https://github.com/arganzheng/ai-learning-labs/tree/main/gpu-kernel-engineering/ascend-add)：`vendor/` 是原样收录的官方样例（Apache-2.0，版权归 Huawei），外加一个确定性输入生成器与逐元素验证器。
 
-**这一篇没有真机数据。** 写作环境没有 CANN、没有昇腾设备，因此：样例没有在本地编译，CPU 调试、仿真、NPU 三种模式都没有运行，没有吞吐、带宽或双缓冲收益的实测数字。配套工程里能在普通 CPU 上跑的只有一个 NumPy 分块账本（[第九章](#九概念映射总表与迁移清单)），它验证切分覆盖与数据契约，不验证队列同步，也不是 CPU 调试的替代品。凡是性能判断，本篇只给机制和应该怎么测，不给数字——这与前十篇每篇都先算下界再测实际的做法不同，是必须说明的缺口。
+**这一篇没有真机数据。** 写作环境没有 CANN、没有昇腾设备，因此：样例没有在本地编译，CPU 调试、仿真、NPU 三种模式都没有运行，没有吞吐、带宽或双缓冲收益的实测数字。配套工程里能在普通 CPU 上跑的只有一个 NumPy 分块账本（[第九章](#九概念映射总表与迁移清单)），它验证切分覆盖与数据契约，不验证队列同步，也不是 CPU 调试的替代品。凡是性能判断，本篇只给机制和应该怎么测，不给数字——这与系列里写 CUDA kernel 的各篇先算下界、再测实际的做法不同，是必须说明的缺口。
 
 ### 3. 本文的章节安排
 

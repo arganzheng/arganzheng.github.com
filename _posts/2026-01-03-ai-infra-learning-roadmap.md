@@ -29,7 +29,7 @@ updated: 2026-12-11
 | 一层通信 | NCCL / RDMA：多卡多机协同的底座 |
 | 两类引擎 | 训练框架与推理引擎 |
 | 一类组合 | RL 后训练：把两类引擎放进同一个循环、同一组 GPU |
-| 另一半推理 | 扩散模型推理：compute-bound 的生成 serving，与 LLM serving 几乎每个答案都相反 |
+| 另一半推理 | 多模态与生成模型推理：理解类（VLM）在 LLM serving 上多一个编码段；生成类（扩散）是 compute-bound 的 serving，与 LLM serving 几乎每个答案都相反 |
 | 一层算子治理 | 引擎里几百个算子的分层、归属、多实现选择、数值契约、性能回归与交付 |
 | 一层平台 | 资源调度与模型交付 |
 | 一套方法 | 如何进入并贡献一个百万行的开源项目 |
@@ -153,7 +153,7 @@ Table: 架构视图上没有独立位置的四样东西
 | L4 | 引擎 | 08 | 大规模训练工程：从并行策略到容错恢复 |
 | | | 09 | 大模型推理系统揭秘：从 vLLM 看 LLM Serving Infra 核心技术 |
 | | | 10 | RL 后训练基础设施：rollout 与训练如何共享一组 GPU |
-| | | 11 | 扩散模型推理基础设施：从一次去噪到一个生成服务 |
+| | | 11 | 多模态与生成模型的推理基础设施：从一张图的编码到一段视频的生成 |
 | | | 12 | 算子工程：从一个 kernel 到算子库生态 |
 | L5 | 平台 | 13 | AI 平台工程：资源层与交付层 |
 | 横切 | 方法（贡献者路径） | 14 | AI-Infra 开源贡献指南 |
@@ -249,7 +249,7 @@ Python 承担组织、调度、扩展、观测和交付——控制平面；C++ 
 
 ### L4 引擎
 
-引擎是把模型、kernel、通信组织成一个持续运行的系统。训练引擎围绕**状态**（参数、梯度、优化器状态、激活值）组织，推理引擎围绕**请求**（调度、KV cache、token 生成）组织。两者共享底层，但问题形态完全不同。这一层有第三个系列：RL 后训练把两类引擎放进同一个循环、同一组 GPU，它的问题不是任何一类引擎内部的，而是**两者之间**的——显存归属、权重同步、异步与环境调度。还有第四个：扩散模型推理——同样是推理引擎，但负载从 memory-bound 换成 compute-bound，09 的方法在它身上大半用不上，需要另一套。最后一个是算子工程：它不是又一个引擎，而是训练与推理引擎共用的那一层算子本身——几百个算子分几层、由谁维护、多个实现怎样共存、怎样保持正确和快。
+引擎是把模型、kernel、通信组织成一个持续运行的系统。训练引擎围绕**状态**（参数、梯度、优化器状态、激活值）组织，推理引擎围绕**请求**（调度、KV cache、token 生成）组织。两者共享底层，但问题形态完全不同。这一层有第三个系列：RL 后训练把两类引擎放进同一个循环、同一组 GPU，它的问题不是任何一类引擎内部的，而是**两者之间**的——显存归属、权重同步、异步与环境调度。还有第四个：多模态与生成模型的推理——图片作为输入时（VLM），负载仍是 09 的 LLM serving，多一个只跑一次的编码段；图片作为输出时（扩散），负载从 memory-bound 换成 compute-bound，09 的方法大半用不上，需要另一套。最后一个是算子工程：它不是又一个引擎，而是训练与推理引擎共用的那一层算子本身——几百个算子分几层、由谁维护、多个实现怎样共存、怎样保持正确和快。
 
 #### 08 大规模训练工程：从并行策略到容错恢复
 
@@ -278,13 +278,13 @@ Python 承担组织、调度、扩展、观测和交付——控制平面；C++ 
 
 算法本身（奖励、目标函数、配方）属于算法地图 L5 的[《后训练》](/post-training-from-sft-to-verifiable-rewards.html)系列。
 
-#### 11 扩散模型推理基础设施：从一次去噪到一个生成服务
+#### 11 多模态与生成模型的推理基础设施：从一张图的编码到一段视频的生成
 
-> **一个 12B 的图像模型生成一张图要 2 PFLOPs，是 7B LLM 回答一千 token 的 150 倍，时间却差不多；一个 14B 的视频模型生成 5 秒 720p 要 650 PFLOPs。这种负载的推理系统该长什么样？为什么 vLLM 的那一套——KV cache、连续批处理、PD 分离——在它身上大半用不上？**
+> **一个 7B 的 VLM 回答一个带 8 张图的问题，首 token 前的计算是回答 1000 token 纯文本的 17 倍；一个 12B 的图像模型生成一张图要 2 PFLOPs，是 7B LLM 回答一千 token 的 150 倍，时间却差不多；一个 14B 的视频模型生成 5 秒 720p 要 650 PFLOPs。这两类负载的推理系统各该长什么样？为什么 vLLM 的那一套——KV cache、连续批处理、PD 分离——对前者全部成立，在后者身上却大半用不上？**
 
-九篇。一次生成的三段（文本编码器、DiT × 步数 × CFG、VAE 解码）的 FLOPs、显存与时间账，以及为什么单请求就是 compute-bound；单卡的 attention 后端、编译、FP8 / INT4（SVDQuant）、offload 与 VAE 分块；相邻去噪步的时间冗余（TeaCache、First-Block Cache、Cache-DiT 一族）；视频的十万级 token 让 attention 占到七成之后的稀疏化（Sparse VideoGen、Radial Attention、STA）；多卡为什么用序列并行、CFG 并行与 PipeFusion 而不是张量并行；步数蒸馏与自回归视频（CausVid、Self-Forcing）之后哪些优化失效、KV cache 怎样回归；生成服务的请求形态、批处理为什么几乎不提吞吐、三段分离、LoRA / ControlNet 与异步任务 API；SGLang Diffusion、vLLM-Omni、xDiT 三个引擎的对照导读；配置推导、有损优化的质量评测与排障。
+十篇，两类负载。理解类一篇：VLM 跑在 vLLM、SGLang 的 LLM 主路径上，引擎里的机制（占位符展开、encoder 预算与缓存、多模态 prefix cache）在 09 的[《请求形态的扩展：multi-LoRA 与多模态》](/request-shapes-multi-lora-and-multimodal.html)；这一篇只做总结与补充——编码一张图相当于多少 prefill token、多图与视频让 prefill 与 KV 涨多少、编码结果缓存在哪几层、编码阶段什么时候单独部署（E / P / D）。生成类九篇：一次生成的三段（文本编码器、DiT × 步数 × CFG、VAE 解码）的 FLOPs、显存与时间账，以及为什么单请求就是 compute-bound；单卡的 attention 后端、编译、FP8 / INT4（SVDQuant）、offload 与 VAE 分块；相邻去噪步的时间冗余（TeaCache、First-Block Cache、Cache-DiT 一族）；视频的十万级 token 让 attention 占到七成之后的稀疏化（Sparse VideoGen、Radial Attention、STA）；多卡为什么用序列并行、CFG 并行与 PipeFusion 而不是张量并行；步数蒸馏与自回归视频（CausVid、Self-Forcing）之后哪些优化失效、KV cache 怎样回归；生成服务的请求形态、批处理为什么几乎不提吞吐、三段分离、LoRA / ControlNet 与异步任务 API；SGLang Diffusion、vLLM-Omni、xDiT 三个引擎的对照导读；配置推导、有损优化的质量评测与排障。
 
-它是推理主线的**另一半**：09 讲 memory-bound 的 serving，11 讲 compute-bound 的 serving，几乎每一个系统答案都相反。SGLang 与 vLLM 两个 LLM serving 主项目都把扩散 / 全模态纳入了自己的框架，图像与视频生成已经是与 LLM 并列的一类 serving 负载，做推理的 Infra 工程师绕不开它。模型本身（扩散的数学、DiT、文生图与视频配方、步数蒸馏的方法）属于算法地图 L7 的[《多模态》](/multimodal-from-vision-encoders-to-diffusion.html)系列——《扩散模型（上）：DDPM》《扩散模型（下）：score matching、flow matching 与 classifier-free guidance》《Latent diffusion、DiT 与文生图配方》《自回归图像生成与统一模型》四篇。
+它是推理主线的**另一半**：09 讲纯文本的 LLM serving，11 讲图片进来之后多了什么（理解类）与图片作为输出时的 compute-bound serving（生成类），后者几乎每一个系统答案都与 09 相反。SGLang 与 vLLM 两个 LLM serving 主项目都把扩散 / 全模态纳入了自己的框架，图像与视频生成已经是与 LLM 并列的一类 serving 负载，做推理的 Infra 工程师绕不开它。模型本身（扩散的数学、DiT、文生图与视频配方、步数蒸馏的方法）属于算法地图 L7 的[《多模态》](/multimodal-from-vision-encoders-to-diffusion.html)系列——《扩散模型（上）：DDPM》《扩散模型（下）：score matching、flow matching 与 classifier-free guidance》《Latent diffusion、DiT 与文生图配方》《自回归图像生成与统一模型》四篇。
 
 #### 12 算子工程：从一个 kernel 到算子库生态
 
@@ -338,7 +338,7 @@ graph LR
     S07 --> S09
     S08 --> S10["10 RL 后训练基础设施"]
     S09 --> S10
-    S05 --> S11["11 扩散模型推理基础设施"]
+    S05 --> S11["11 多模态与生成模型推理"]
     S09 --> S11
     S03 --> S12["12 算子工程"]
     S06 --> S12
@@ -361,7 +361,7 @@ graph LR
 - **03 → 07**：通信系列假设读者知道并行策略需要哪些集合通信原语；03 的《分布式 PyTorch》建立了这个需求。
 - **06、07 → 08、09**：两类引擎都建立在 kernel 和通信之上。
 - **08、09 → 10**：RL 后训练把训练器与推理引擎放进同一个循环；它把两者当作黑盒使用，但读者必须知道黑盒里的状态放在哪、KV cache 有多大，才能理解显存切换与权重同步在搬什么。
-- **05、09 → 11**：扩散推理系列的每个结论都是对照 LLM serving 说的（没有 KV、compute-bound、batch 无益、时长可预测），读者必须先知道 09 的那一套是什么；05 给出 $$2PN + 4LN^2d$$ 的算量规则，11 的账在它上面加了"每 token 经过的参数"与序列长度这两个维度。
+- **05、09 → 11**：理解类那一篇直接站在 09 的《请求形态的扩展》上，只补服务侧的账；生成类的每个结论都是对照 LLM serving 说的（没有 KV、compute-bound、batch 无益、时长可预测），读者必须先知道 09 的那一套是什么；05 给出 $$2PN + 4LN^2d$$ 的算量规则，11 的账在它上面加了"每 token 经过的参数"与序列长度这两个维度。
 - **03、06、08、09 → 12**：算子工程把单个算子的机制当作已知——03 的 Dispatcher 与自定义算子、06 的 Roofline 与量化 kernel、09 的 GPU 执行、08 的显存账——在它们之上讨论几百个算子怎样分层、选择和交付。
 - **08、09、10、11 → 13**（读完其中一个即可进入，其余按负载补）：平台的设计决定来自引擎的需求；RL 任务对平台的要求（两类 GPU 池、沙箱集群、不同的弹性语义）与预训练、推理服务都不同，生成服务又多出按形状分池、GPU·秒计费与异步 job。
 - **06 → 15（选修）**：编译器系列顺着 Triton 的编译流水线自上而下，把 06 的《Triton——块级编程与编译器的边界》那张六层图的每一层打开；读者要先会写 Triton kernel、读过 TTGIR 与 PTX。03 的《编译执行与图优化》（Dynamo → AOTAutograd → Inductor）是它的另一个入口，但不是必需。
@@ -433,7 +433,7 @@ Table: 主线技术与同位替代品
 
 ### 不在地图上的内容
 
-- **算法与训练方法**：预训练配方、数据配比、SFT、RLHF / DPO / GRPO、评测、多模态的对齐训练、扩散模型的数学与配方。这些属于[算法工程师的地图](/ai-algorithm-engineer-learning-roadmap.html)；04、05 是两条路径的交点，11 只讲扩散模型的推理系统。
+- **算法与训练方法**：预训练配方、数据配比、SFT、RLHF / DPO / GRPO、评测、多模态的对齐训练、扩散模型的数学与配方。这些属于[算法工程师的地图](/ai-algorithm-engineer-learning-roadmap.html)；04、05 是两条路径的交点，11 只讲多模态与生成模型的推理系统。
 - **经典机器学习与前 Transformer 时代的深度学习**：scikit-learn 一族、XGBoost、CNN / RNN 的模型谱系。AI-Infra 的负载以 Transformer 为主，CNN 时代的推理基础设施（TensorRT、Triton Inference Server）只在 13 作为 serving 平台出现。残差连接、LayerNorm 这些 Transformer 借用的部件，04 在需要处直接给出；想系统补的话，算法地图的 [L2 经典机器学习](/classical-machine-learning-in-the-llm-era.html)与 [L3 深度学习基础](/deep-learning-foundations.html)两个系列各十篇。
 - **NLP 基础与 tokenizer**：分词算法（BPE / SentencePiece）、词向量、n-gram。tokenizer 在本图中只以它对系统的影响出现：词表大小决定 embedding 与 lm_head 的参数量（现代 LLM 结构 01）、tokenize / detokenize 在推理引擎里留在 CPU 侧的进程（09 的《鸟瞰 vLLM：一个请求如何穿过整个推理系统？》）、离线 tokenization 与 `.bin / .idx` 索引（08 的《训练稳定性与数据管线》）。算法侧的完整讲法在预训练系列的[《分词与词表：BPE、词表大小与 token 效率》](/tokenizer-vocabulary-and-token-efficiency.html)。
 - **通用后端与云原生知识**：K8s 本身、网络基础、Linux 系统编程。假设读者作为后端工程师已经具备；13 只讲它们在 AI 负载下的特殊之处。
@@ -520,7 +520,7 @@ Table: 配套代码按系列的目录与依赖
 | 多卡之间的通信走了什么路径、为什么是这个耗时？ | 07 |
 | 训练框架为什么这样切分状态？推理引擎为什么这样调度请求？ | 08 · 09 |
 | RL 训练里推理引擎和训练器怎样轮流用同一组 GPU？新权重怎么进引擎？ | 10 |
-| 一张图 / 一段视频为什么 FLOPs 是 LLM 的几百倍、时间却相近？它的服务为什么不用 KV cache 与连续批处理？ | 11 |
+| 一个带图请求比纯文本慢多少、贵在哪？一张图 / 一段视频的生成为什么 FLOPs 是 LLM 的几百倍、时间却相近？它的服务为什么不用 KV cache 与连续批处理？ | 11 |
 | 这个算子为什么放在这个库？有几个实现、选了哪个？换了实现结果还对吗？ | 12 |
 | 集群为什么把任务放在这几张卡上？服务为什么这样扩缩容？ | 13 |
 | 发现问题之后，怎么把修复合入上游？ | 14 |

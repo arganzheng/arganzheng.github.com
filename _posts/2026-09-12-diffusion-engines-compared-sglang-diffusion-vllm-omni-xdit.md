@@ -1,7 +1,7 @@
 ---
 layout: post
 series: diffusion-inference-infra
-title: "扩散模型推理基础设施（08）：三个引擎的对照导读——同一张图的请求在 SGLang Diffusion、vLLM-Omni 与 xDiT 里各走过什么"
+title: "多模态与生成模型推理（09）：三个引擎的对照导读——同一张图的请求在 SGLang Diffusion、vLLM-Omni 与 xDiT 里各走过什么"
 subtitle: "Three Engines Compared: One Request Through SGLang Diffusion, vLLM-Omni and xDiT"
 tags: [Diffusion, SGLang, vLLM, xDiT, diffusers, Source Code, AI, AI-Infra]
 catalog: true
@@ -10,7 +10,7 @@ updated: 2026-11-14
 
 前七篇每篇末尾有一张对照表，指向三个引擎里实现同一机制的文件与类。这一篇把这些点连成线：一个"生成一张 FLUX 1024² 的图"的请求，在 SGLang Diffusion、vLLM-Omni 与 xDiT 里各自从哪里进来、经过哪些进程、哪些类、哪些函数，到哪里出去。三个引擎的取向不同：**SGLang Diffusion 把扩散塞进了 LLM serving 的结构**（scheduler、worker、kernel 栈、warmup、CUDA graph 都复用），**vLLM-Omni 为全模态模型设计了 stage 流水线**（一个请求可以经过 LLM → DiT → TTS，扩散是其中一种 stage），**xDiT 只做并行**（把 diffusers 的 pipeline 包一层、换掉 attention、建好并行组，没有服务层）。而 **diffusers** 是三者共同的底座——模型定义、调度器、pipeline 的接口都从它来，三个引擎要么直接复用它的 pipeline、要么按它的接口重写"原生"版本。
 
-本文只讨论**结构**——每个组件在哪、谁调谁；每个机制的原理在前七篇。版本：diffusers v0.40.0、SGLang v0.5.19（`sglang.multimodal_gen`）、vLLM-Omni v0.28.0（`vllm_omni.diffusion`）、xDiT 2026-09-02 的主线 commit `07572e7`（`xfuser`）。引用只到目录与类 / 函数名，不引行号。
+本文只讨论**结构**——每个组件在哪、谁调谁；每个机制的原理在前面各篇。版本：diffusers v0.40.0、SGLang v0.5.19（`sglang.multimodal_gen`）、vLLM-Omni v0.28.0（`vllm_omni.diffusion`）、xDiT 2026-09-02 的主线 commit `07572e7`（`xfuser`）。引用只到目录与类 / 函数名，不引行号。
 
 本篇要回答的核心问题是：
 

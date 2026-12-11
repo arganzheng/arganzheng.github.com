@@ -333,6 +333,9 @@ Series members / dates / pinned checkouts: `docs/agents/series.md`.
   post does not mention do not count.
 - Use it sparingly; list only the projects actually refreshed; one version set per project per
   post. Refreshing means re-verifying every claim about that project, never mixing two versions.
+- Re-dating a series to an earlier date does not roll its pins back: keep them (or upgrade them
+  when a newer version has features worth refreshing) and put the update note on the overview and
+  on every post whose pins now postdate its date.
 
 ## Source citations
 

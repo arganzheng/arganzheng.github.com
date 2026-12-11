@@ -1,14 +1,14 @@
 ---
 layout: post
 series: diffusion-inference-infra
-title: "扩散模型推理基础设施（06）：少步与自回归——把步数变成系统参数"
+title: "多模态与生成模型推理（07）：少步与自回归——把步数变成系统参数"
 subtitle: "Few-Step and Autoregressive Generation: When the Step Count Becomes a System Parameter"
 tags: [Diffusion, Distillation, Video Generation, Autoregressive, KV Cache, Real-time, AI, AI-Infra]
 catalog: true
 updated: 2026-11-14
 ---
 
-前五篇都在一个前提下做交换：28 步、50 步，每步一次完整前向。步数 $$T$$ 是[《负载画像》](/diffusion-inference-workload-anatomy-and-cost-ledger.html)账上最大的可调乘数，但前五篇没有动它——因为它不是系统能改的，是算法侧的：换更好的采样器（50 → 20 步）、步数蒸馏（→ 4 步、1 步）、guidance 蒸馏（去掉 CFG 的 ×2）。这一篇不讨论这些方法怎么做（在算法地图 《[多模态（08）：Latent diffusion、DiT 与文生图配方](/latent-diffusion-dit-and-text-to-image-recipes.html)》），只讨论**它们做成之后系统怎么变**：当 FLUX.1-dev 的 28 步变成 FLUX.1-schnell 的 4 步、一张图从 4.3 s 变成 0.7 s，前五篇的结论哪些失效、哪些不变、哪些新问题出现。
+前五篇都在一个前提下做交换：28 步、50 步，每步一次完整前向。步数 $$T$$ 是[《负载画像》](/diffusion-inference-workload-anatomy-and-cost-ledger.html)账上最大的可调乘数，但前面讲扩散的五篇没有动它——因为它不是系统能改的，是算法侧的：换更好的采样器（50 → 20 步）、步数蒸馏（→ 4 步、1 步）、guidance 蒸馏（去掉 CFG 的 ×2）。这一篇不讨论这些方法怎么做（在算法地图 《[多模态（08）：Latent diffusion、DiT 与文生图配方](/latent-diffusion-dit-and-text-to-image-recipes.html)》），只讨论**它们做成之后系统怎么变**：当 FLUX.1-dev 的 28 步变成 FLUX.1-schnell 的 4 步、一张图从 4.3 s 变成 0.7 s，前面讲扩散的五篇的结论哪些失效、哪些不变、哪些新问题出现。
 
 然后是一个更大的变化。视频模型一直是"一次前向处理整段视频的全部 token、重复几十步"——双向 attention，生成第 1 帧时要看第 81 帧。2024 年底开始的**自回归视频**（CausVid、Self-Forcing）把它改成"一个 chunk 一个 chunk 地生成，每个 chunk 只看前面的"——因果 attention 加少步蒸馏，单卡实时流式。于是一个在[《负载画像》](/diffusion-inference-workload-anatomy-and-cost-ledger.html)里被宣布"没有"的东西回来了：**KV cache**。已生成 chunk 的 K / V 被缓存供后面的 chunk 查询，滑动窗口决定它多大，服务形态从批任务变成会话——vLLM 系列的一部分方法在这里重新出现。
 
@@ -135,18 +135,18 @@ FLUX 的文本编码器 22 ms + VAE 102 ms 在 dev 上是 2.6%，在 schnell 上
 
 | 优化 | 依赖的性质 | 少步模型上 | 说明 |
 |---|---|---|---|
-| 三段 offload（02） | 三段不同时在卡 | **不变** | 但每次生成搬 31 GiB 的 1.3 s 现在是总时间的 2 倍——少步模型必须常驻或量化 |
-| attention 后端（02） | 无 | **不变** | |
-| `torch.compile`（02） | 形状固定 | **不变、更重要** | 固定开销占比大 |
-| CUDA graph（02） | 形状固定 | **从可选到必需** | 每步计算短，launch 占比大 |
-| FP8 / INT4（02） | Tensor Core | **不变** | 蒸馏模型对量化的敏感度略高（误差没有多步去吸收）——评测要重做 |
-| 跨步缓存（03） | 相邻步相似 | **失效** | 4 步之间相对差 50%+；schnell 上零命中 |
-| CFG gating（03） | 有 CFG | **消失** | $$g = 1$$ |
-| 稀疏 attention（04） | token 间冗余 | **不变** | 与步数无关；FastWan 直接用 VSA 训练 |
-| 序列并行（05） | 无 | **不变** | 但单卡已亚秒，多卡的目的变为吞吐或视频 |
-| CFG 并行（05） | 有 CFG | **消失** | |
-| PipeFusion / DistriFusion（05） | 相邻步激活相似（stale K/V） | **失效** | xDiT 对 schnell 不用 PipeFusion |
-| Parallel VAE（05） | 无 | **不变、更重要** | VAE 占比大 |
+| 三段 offload（03） | 三段不同时在卡 | **不变** | 但每次生成搬 31 GiB 的 1.3 s 现在是总时间的 2 倍——少步模型必须常驻或量化 |
+| attention 后端（03） | 无 | **不变** | |
+| `torch.compile`（03） | 形状固定 | **不变、更重要** | 固定开销占比大 |
+| CUDA graph（03） | 形状固定 | **从可选到必需** | 每步计算短，launch 占比大 |
+| FP8 / INT4（03） | Tensor Core | **不变** | 蒸馏模型对量化的敏感度略高（误差没有多步去吸收）——评测要重做 |
+| 跨步缓存（04） | 相邻步相似 | **失效** | 4 步之间相对差 50%+；schnell 上零命中 |
+| CFG gating（04） | 有 CFG | **消失** | $$g = 1$$ |
+| 稀疏 attention（05） | token 间冗余 | **不变** | 与步数无关；FastWan 直接用 VSA 训练 |
+| 序列并行（06） | 无 | **不变** | 但单卡已亚秒，多卡的目的变为吞吐或视频 |
+| CFG 并行（06） | 有 CFG | **消失** | |
+| PipeFusion / DistriFusion（06） | 相邻步激活相似（stale K/V） | **失效** | xDiT 对 schnell 不用 PipeFusion |
+| Parallel VAE（06） | 无 | **不变、更重要** | VAE 占比大 |
 
 Table: 前五篇的优化在少步模型上的失效与不变
 

@@ -653,6 +653,18 @@ flowchart TB
 
 <!-- v -->
 
+### 编译期融合：切口也是融合边界
+
+![一层 Llama 的 FX 节点与默认 splitting_ops 切出的段（示意）](/img/in-post/gpu-execution-kernels-and-graphs-split-fusion-boundary.svg){: style="max-height: 420px"}
+
+**pass 逐段运行：all-reduce + RMSNorm 在段内能融，RoPE + KV 写入跨切口融不了**
+
+<aside class="notes" markdown="1">
+原文：[/gpu-execution-kernels-and-graphs.html#4-编译期融合开编译时由-pass-在图上换成融合-kernel](/gpu-execution-kernels-and-graphs.html#4-编译期融合开编译时由-pass-在图上换成融合-kernel)。默认 O2 下 `custom_ops` 为 `none`、RMSNorm 的 IR 优先级为 `["native"]`：图里是参考实现，Inductor 把原语融成 Triton kernel。`vllm/compilation/passes/fusion/` 的 18 个 pass 类只补 Inductor 融不了的组合——手写算子（块量化 FP8 自动打开 `quant_fp8`）、all-reduce、KV 写入；`PostGradPassManager` 在 IR lowering 之前按固定顺序跑，模式写在 IR 算子上。例子（BF16、TP=8、H100）默认只开 `AllReduceFusionPass`：FlashInfer 工作区 0.5 MiB ÷（8192 × 2 B）= 32 token，只在 `[1, 32]` 这个编译区间生效，一步少 160 个 kernel。`split_graph()` 先于 pass：默认 `splitting_ops` 是 attention 类算子加 `unified_kv_cache_update`，跨切口的 RoPE + KV 写入、attention + 量化匹配不到；打开 `fuse_attn_quant` 或序列并行会清空 `splitting_ops`、`FULL_AND_PIECEWISE` 降成 `FULL`；`use_inductor_graph_partition` 让 pass 先在整张图上跑、代码生成时再切，默认关。
+</aside>
+
+<!-- v -->
+
 ### 投机解码：少跑几轮 forward
 
 **无损：只改每步决定的位置数；batch 1、接受长度 2.5 约 2.1×，batch 128 每步慢 1.9 倍**

@@ -420,7 +420,7 @@ Table: 混合注册：C++ 管 Schema 与实现，Python 管反向与 Fake
 
 Table: Python 与 C++ 侧的选型建议
 
-按最后一行，新后端适配不需要重新定义 `aten::add`，只需要给它的 Operator Table 行填上新 Key 的槽位。这正是“定义与实现解耦”在硬件适配上的价值。
+按最后一行，新后端适配不需要重新定义 `aten::add`，只需要给它的 Operator Table 行填上新 Key 的槽位。这正是“定义与实现解耦”在硬件适配上的价值。新后端还要登记哪些设备运行时、先实现哪几个算子、缺的算子怎样退回 CPU，见[《Dispatcher 与算子系统》](/pytorch-dispatcher-and-operator-system.html)的[「新硬件怎样接进算子系统：PrivateUse1」](/pytorch-dispatcher-and-operator-system.html#十新硬件怎样接进算子系统privateuse1)一章。
 
 ## 四、进入 C++ 之前：扩展的构建基础
 

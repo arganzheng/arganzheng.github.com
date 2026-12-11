@@ -214,3 +214,48 @@
   zh: A 转置、B 不转置
   say: T-N
   desc: cuBLAS 的转置标记：A 转置、B 不转置
+- term: CTA
+  full: cooperative thread array
+  zh: CUDA 里的线程块
+  say: C-T-A
+  desc: CUDA 里的线程块
+- term: DSL
+  full: domain-specific language
+  zh: 领域专用语言
+  say: D-S-L
+  desc: 为一类问题设计的专用语言；本系列指写 GPU kernel 的 Triton、TileLang、CuTe DSL 等
+- term: MLIR
+  full: Multi-Level Intermediate Representation
+  zh: LLVM 社区的多层 IR 框架
+  say: M-L-I-R
+  desc: LLVM 社区的多层 IR 框架，可以自定义方言
+- term: TVM
+  full: Apache TVM
+  zh: 开源深度学习编译器
+  say: T-V-M
+  desc: 开源深度学习编译器，TileLang 复用它的 IR 与 pass 基础设施
+- term: TIR
+  full: TensorIR
+  zh: TVM 的低层张量程序 IR
+  say: T-I-R
+  desc: TVM 的低层张量程序 IR
+- term: NVRTC
+  full: NVIDIA Runtime Compilation
+  zh: CUDA 运行时编译库
+  say: N-V-R-T-C
+  desc: 运行时把 CUDA C++ 源码编译成 PTX 的库
+- term: HIP
+  full: "—"
+  zh: AMD 的类 CUDA 编程接口
+  say: H-I-P
+  desc: AMD 的类 CUDA 编程接口，ROCm 用它
+- term: FA4
+  full: FlashAttention-4
+  zh: 第四代 FlashAttention
+  say: F-A-4
+  desc: 用 CuTe DSL 写的 FlashAttention，面向 Hopper 与 Blackwell
+- term: EULA
+  full: End User License Agreement
+  zh: 最终用户许可协议
+  say: /ˈjuːlə/「尤拉」
+  desc: 软件的专有许可协议；CuTe DSL 的编译器组件按 NVIDIA EULA 发布

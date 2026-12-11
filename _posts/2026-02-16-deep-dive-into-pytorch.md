@@ -408,7 +408,8 @@ Tensor 不只是一个多维数组，它是**数据、布局、类型和设备�
 - TensorIterator；
 - Composite Kernel；
 - Meta Kernel；
-- 算子代码生成。
+- 算子代码生成；
+- PrivateUse1 与新硬件接入：设备扩展登记什么、最小算子集合、回退 CPU 的代价。
 
 核心问题是：
 
@@ -418,6 +419,7 @@ Tensor 不只是一个多维数组，它是**数据、布局、类型和设备�
 - TensorIterator 如何处理广播和不同 stride？
 - Meta Kernel 为什么可以在没有真实数据的情况下推断结果？
 - PyTorch 为什么需要算子代码生成？
+- 一块 PyTorch 源码里没有的加速卡，不改 PyTorch 源码怎样接进算子系统？缺的算子怎么办？
 
 这一篇不从复杂的 Attention 算子开始，而是先通过简单算子建立 Dispatcher、ATen 和 Kernel 之间的关系，再把这套方法迁移到更复杂的算子。
 

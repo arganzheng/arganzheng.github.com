@@ -1,7 +1,7 @@
 ---
 layout: post
 series: diffusion-inference-infra
-title: "扩散模型推理基础设施（07）：serving 形态——请求、批、三段分离、附件、异步任务与成本"
+title: "多模态与生成模型推理（08）：serving 形态——请求、批、三段分离、附件、异步任务与成本"
 subtitle: "Serving Diffusion Models: Request Shapes, Batching, Disaggregation, Add-ons, Async Jobs and Cost"
 tags: [Diffusion, Serving, Inference, SGLang, vLLM, LoRA, ControlNet, AI, AI-Infra]
 catalog: true
@@ -66,7 +66,7 @@ Table: 100 QPS FLUX.1-dev 服务各配置的卡数与成本
 
 **结论**：
 
-- **卡数由吞吐决定、吞吐由单卡时间决定、batch 不参与**：需要的卡数 = QPS × 单张 GPU·秒。前六篇的每一项优化直接按比例减少卡数；多卡 SP 不减少卡数（只减延迟）。
+- **卡数由吞吐决定、吞吐由单卡时间决定、batch 不参与**：需要的卡数 = QPS × 单张 GPU·秒。前面讲扩散的六篇里每一项优化直接按比例减少卡数；多卡 SP 不减少卡数（只减延迟）。
 - **成本按 GPU·秒计，与 LLM 的按 token 计不同**：一张图的 GPU·秒在收到请求时就能算出（分辨率、步数、CFG、模型），所以可以**事前定价、事前拒绝**——LLM 只能事后按 token 数结算。
 - **视频是另一个量级**：Wan 14B 720p 5 秒在 8 卡 SP 加全部优化后约 40 s，320 GPU·秒、\$0.22；不优化单卡 24 分钟、\$1。商业视频 API 的定价（每秒视频 \$0.1–0.5）就是这张账的反映。
 
@@ -330,7 +330,7 @@ sequenceDiagram
 
 ### 1. GPU·秒定价
 
-每张图的成本 = GPU·秒 × 卡的每秒价格。FLUX 1024² 在 H100（\$2.5 / 小时 = \$0.0007 / 秒）：eager 6.7 s \$0.0047、优化后 1.65 s \$0.0011、schnell 0.8 s \$0.0006；商业 API 对 FLUX.1-dev 级别的定价在 \$0.02–0.03 / 张——毛利空间来自优化程度。视频：Wan 14B 720p 5 秒，8 卡 40 s = 320 GPU·秒 = \$0.22；不优化 \$1；商业定价 \$0.1–0.5 / 秒视频。**前六篇的每一项优化直接是毛利**，这与 LLM serving 的"每百万 token 成本"是同一件事，只是这里的单位是可以事前算出的 GPU·秒。
+每张图的成本 = GPU·秒 × 卡的每秒价格。FLUX 1024² 在 H100（\$2.5 / 小时 = \$0.0007 / 秒）：eager 6.7 s \$0.0047、优化后 1.65 s \$0.0011、schnell 0.8 s \$0.0006；商业 API 对 FLUX.1-dev 级别的定价在 \$0.02–0.03 / 张——毛利空间来自优化程度。视频：Wan 14B 720p 5 秒，8 卡 40 s = 320 GPU·秒 = \$0.22；不优化 \$1；商业定价 \$0.1–0.5 / 秒视频。**前面讲扩散的六篇里每一项优化直接是毛利**，这与 LLM serving 的"每百万 token 成本"是同一件事，只是这里的单位是可以事前算出的 GPU·秒。
 
 ### 2. 冷启动与扩缩
 

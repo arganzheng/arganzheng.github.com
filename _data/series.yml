@@ -174,7 +174,7 @@ multimodal:
   number: 10
 diffusion-inference-infra:
   level: 3
-  name: 扩散模型推理基础设施：从一次去噪到一个生成服务
+  name: 多模态与生成模型的推理基础设施：从一张图的编码到一段视频的生成
   overview: /diffusion-model-inference-infrastructure.html
   slides: /slides/diffusion-inference-infra.html
   roadmap: ai-infra

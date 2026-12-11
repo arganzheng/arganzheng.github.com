@@ -256,3 +256,18 @@
   zh: 多查询注意力
   say: 逐字母 M-Q-A
   desc: 所有 q 头共享一组 k、v 头的注意力变体
+- term: AITER
+  full: AI Tensor Engine for ROCm
+  zh: AMD 的 ROCm 高性能算子库
+  say: 「艾特」
+  desc: AMD 为 ROCm 提供的 attention、归一化、MoE 等算子库
+- term: NVFP4
+  full: NVIDIA 4-bit floating point
+  zh: NVIDIA 的 4 位浮点格式
+  say: 「N-V-F-P-four」
+  desc: 元素是 E2M1，每 16 个数配一个 E4M3 缩放因子
+- term: XPU
+  full: Intel GPU device type in PyTorch
+  zh: PyTorch 里英特尔 GPU 的设备类型
+  say: 逐字母 X-P-U
+  desc: PyTorch 用 xpu 指代英特尔 GPU，vLLM 的 XPUPlatform 对应它

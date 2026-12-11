@@ -1,21 +1,21 @@
 ---
 layout: slides
-title: "扩散模型推理基础设施：从一次去噪到一个生成服务"
-subtitle: "系列精华 · 九篇正文每篇一页，每一类优化都记回第一篇的那张账"
+title: "多模态与生成模型的推理基础设施：从一张图的编码到一段视频的生成"
+subtitle: "系列精华 · 十篇正文每篇一页：理解类补一本账，生成类每一类优化都记回《负载画像》的那张账"
 permalink: /slides/diffusion-inference-infra.html
 series: diffusion-inference-infra
 date: 2026-09-13 23:30:00 +0800
 author: arganzheng
-description: "《扩散模型推理基础设施》系列的分享用幻灯片：一次 DiT 前向算术强度 3,100 对 LLM decode 的 1、单卡的无损与有损优化、TeaCache 一族的跨步缓存、视频长序列 attention 的稀疏化、序列并行 / CFG 并行 / PipeFusion 为什么不是 TP、少步与自回归、serving 的卡数公式、SGLang Diffusion / vLLM-Omni / xDiT 对照、配置与排障。"
+description: "《多模态与生成模型的推理基础设施》系列的分享用幻灯片：VLM 一张图的编码、prefill 与 KV 账，编码缓存与 E / P / D；一次 DiT 前向算术强度 3,100 对 LLM decode 的 1、单卡的无损与有损优化、TeaCache 一族的跨步缓存、视频长序列 attention 的稀疏化、序列并行 / CFG 并行 / PipeFusion 为什么不是 TP、少步与自回归、serving 的卡数公式、SGLang Diffusion / vLLM-Omni / xDiT 对照、配置与排障。"
 theme: white
 transition: slide
 ---
 
 ## 这个系列的一句话主张
 
-> 先算清一次生成的**三本账（FLOPs、字节、秒）**，再看每一类优化在账上的哪一项做交换。
+> 先算清一次请求的**三本账（FLOPs、字节、秒）**，再看每一类机制在账上的哪一项做交换。
 
-一切从一个数字出发：**一次 DiT 前向的算术强度是 3,100 FLOP/字节，LLM decode 约为 1**——
+**图片作为输入（VLM）**：LLM serving 全部成立，多一个只跑一次的编码段。**图片作为输出（扩散）**：一切从一个数字出发：**一次 DiT 前向的算术强度是 3,100 FLOP/字节，LLM decode 约为 1**——
 
 | 于是 | 与 LLM serving 相反 |
 |---|---|
@@ -25,26 +25,28 @@ transition: slide
 
 <aside class="notes" markdown="1">
 总纲：/diffusion-model-inference-infrastructure.html。
-01 三段：编码 / DiT × 步数 / VAE。
+01 理解类：编码器约占首 token 前计算的 1/4，贵在 image token 的 prefill 与 KV。
+02 三段：编码 / DiT × 步数 / VAE。
 </aside>
 
 ---
 
-## 那张账：九篇各改公式的哪一项
+## 那张账：生成类九篇各改公式的哪一项
 
 $$t = t_{txt} + g \cdot T_{eff} \cdot \dfrac{2P_{tok}N + 4LN^2d \cdot s^{-1}}{\text{峰值}\cdot\eta\cdot p\cdot e(p)} + t_{VAE}$$，卡数 = QPS × GPU·秒
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 210}}}%%
 flowchart TB
-    F1["01 负载画像"]
-    F1 --> F2["02 单卡：提 MFU"]
-    F2 --> F3["03 跨步冗余"]
-    F1 --> F4["04 视频：稀疏化"]
-    F4 --> F5["05 多卡：切短墙钟"]
-    F1 --> F6["06 少步：步数变参数"]
-    F3 & F5 & F6 --> F7["07 serving 形态"]
-    F7 --> F8["08 引擎对照"] --> F9["09 评测排障"]
+    F0["01 理解类：编码段"] --> F1
+    F1["02 负载画像"]
+    F1 --> F2["03 单卡：提 MFU"]
+    F2 --> F3["04 跨步冗余"]
+    F1 --> F4["05 视频：稀疏化"]
+    F4 --> F5["06 多卡：切短墙钟"]
+    F1 --> F6["07 少步：步数变参数"]
+    F3 & F5 & F6 --> F7["08 serving 形态"]
+    F7 --> F8["09 引擎对照"] --> F9["10 评测排障"]
 ```
 
 ---
@@ -61,7 +63,7 @@ flowchart TB
 **真正跨步复用的只有三样：文本 embedding 免费无损，缓存残差与 stale K / V 是机制造出来的，都要拿画质换**
 
 <aside class="notes" markdown="1">
-九篇各有一张「谁持有、活多久」的表，并起来十七行，寿命只有这四档。跨请求那一档里，真正属于某个用户的只有一行——自回归视频会话的 K / V（满窗口 6 GB），这就是 06 成为整个系列转折点的原因：那一行一加进来，会话、滑动窗口、流式输出、硬粘性路由一起回来了。
+生成类九篇各有一张「谁持有、活多久」的表，并起来十七行，寿命只有这四档。跨请求那一档里，真正属于某个用户的只有一行——自回归视频会话的 K / V（满窗口 6 GB），这就是 07 成为生成类转折点的原因：那一行一加进来，会话、滑动窗口、流式输出、硬粘性路由一起回来了。
 
 另外一条只有合起来才看得见的：「由形状决定」的有三行——静态稀疏掩码、编译产物、时长估算。它们共同支撑一条服务侧硬规则，**请求的形状必须收敛到一组预定义值**；否则重编译风暴、掩码重建开销、时长估不准三类看似不相干的故障会同时出现，根子是同一个。
 
@@ -70,7 +72,46 @@ flowchart TB
 
 ---
 
-## 01 · 负载画像：一次生成在 GPU 上发生什么
+## 01 · 理解类负载：一张图在 LLM serving 里多花了什么
+
+**一张图贵在 LLM 里的 prefill 与 KV，编码器只占四分之一**
+
+| Qwen2.5-VL-7B，H100 | 输入 token | 编码 | prefill | KV |
+|---|---:|---:|---:|---:|
+| 纯文本 1000 token | 1,000 | — | 30 ms | 55 MiB |
+| 1 张 1024² 图 | 1,569 | 17 ms | 47 ms | 86 MiB |
+| 8 张 1024² 图 | 11,152 | 138 ms | 383 ms | 610 MiB |
+| 1 分钟视频 | 15,560 | 182 ms | 565 ms | 851 MiB |
+
+<aside class="notes" markdown="1">
+原文 /vlm-inference-what-an-image-costs-in-llm-serving.html。MFU 0.45，按公式推算。
+一张 1024² 图：5476 个 patch → 1369 个 image token；编码 7.7 TFLOPs ≈ 590 个文本 token 的 prefill。
+48 GiB 的 KV 池：纯文本约 600 个请求，8 图请求约 77 个。机制细节在 vLLM 系列《请求形态的扩展：multi-LoRA 与多模态》。
+</aside>
+
+<!-- v -->
+
+### 四层缓存，键都是 mm_hash
+
+![一张图在 vLLM 里的四层缓存](/img/in-post/vlm-inference-what-an-image-costs-in-llm-serving-cache-layers.svg){: style="max-height: 520px"}
+
+<aside class="notes" markdown="1">
+processor cache 省预处理；encoder cache 省 17 ms 编码，只活到 prefill 完；多模态 prefix cache 省编码 + prefill + 75 MiB KV，要求前缀与图的位置都相同；EC connector 跨实例。
+</aside>
+
+<!-- v -->
+
+### 编码阶段单独部署：E + PD
+
+![8 张图的请求在同卡部署与 E + PD 部署下的时间线](/img/in-post/vlm-inference-what-an-image-costs-in-llm-serving-epd-timeline.svg){: style="max-height: 520px"}
+
+<aside class="notes" markdown="1">
+4 个编码实例并行编码，首 token 521 → 427 ms；同批 decode 不再等编码。E 与 P 之间传 encoder 输出（9.4 MiB / 图），P 与 D 之间传 KV（75 MiB / 图）。单张小图不值得：只省 3 ms。
+</aside>
+
+---
+
+## 02 · 负载画像：一次生成在 GPU 上发生什么
 
 **算力全在 DiT：图像是 GEMM 负载，视频是 attention 负载**
 
@@ -97,7 +138,7 @@ flowchart TB
 
 ---
 
-## 02 · 单卡执行：无损先有损后
+## 03 · 单卡执行：无损先有损后
 
 **编译是最大的无损收益；量化收益来自峰值不来自字节**
 
@@ -130,7 +171,7 @@ flowchart TB
 
 ---
 
-## 03 · 跨步冗余：TeaCache 一族
+## 04 · 跨步冗余：TeaCache 一族
 
 **缓存 = 自适应少步采样，上限约 2×，与蒸馏互斥**
 
@@ -163,7 +204,7 @@ flowchart TB
 
 ---
 
-## 04 · 视频：N 到十万后 attention 压过线性项
+## 05 · 视频：N 到十万后 attention 压过线性项
 
 **Wan 一步 attention 72%——分数矩阵 425 GiB 不可物化**
 
@@ -191,7 +232,7 @@ $$
 
 ---
 
-## 05 · 多卡并行：为什么不是张量并行
+## 06 · 多卡并行：为什么不是张量并行
 
 **多卡为延迟、吞吐永远 DP 最优**
 
@@ -223,7 +264,7 @@ $$
 
 ---
 
-## 06 · 少步与自回归：把步数变成系统参数
+## 07 · 少步与自回归：把步数变成系统参数
 
 **蒸馏后相邻步相似失效，因果化让视频向 LLM serving 收敛**
 
@@ -248,7 +289,7 @@ $$
 
 ---
 
-## 07 · serving 形态：卡数 = QPS × GPU·秒
+## 08 · serving 形态：卡数 = QPS × GPU·秒
 
 **时长请求时即确定——分池、SJF、SLO 准入、事前定价**
 
@@ -281,7 +322,7 @@ $$
 
 ---
 
-## 08 · 三个引擎：同一张图的请求各走过什么
+## 09 · 三个引擎：同一张图的请求各走过什么
 
 **SGLang 塞进 serving 结构、vLLM-Omni 做成 stage、xDiT 只做并行**
 
@@ -299,7 +340,7 @@ $$
 
 ---
 
-## 09 · 配置、评测与排障：八步推导
+## 10 · 配置、评测与排障：八步推导
 
 **无损先于有损、切卡先于换模型、卡数由 GPU·秒决定**
 
@@ -339,12 +380,12 @@ flowchart TB
     CB["单请求 compute-bound"] --> NB["batch 不提吞吐"]
     CB --> QP["量化收益 = Tensor Core 峰值"]
     CB --> SP["多卡为延迟：SP/CFG"]
-    SIM["相邻步输出相似"] --> CACHE["跨步缓存（03）"]
-    SIM --> PF["stale K/V（05）"]
-    SIM --> TOL["容忍近似（02 / 04）"]
+    SIM["相邻步输出相似"] --> CACHE["跨步缓存（04）"]
+    SIM --> PF["stale K/V（06）"]
+    SIM --> TOL["容忍近似（03 / 05）"]
     FEW["少步蒸馏"] -. "失效" .-> CACHE
     FEW -. "失效" .-> PF
-    FEW --> AR["因果 chunk（06）"]
+    FEW --> AR["因果 chunk（07）"]
     AR -. "前提失效" .-> NB
     classDef root fill:#eef6ff,stroke:#5b8fd6
     classDef bad fill:#fff0f0,stroke:#c0504d
@@ -378,19 +419,20 @@ flowchart TB
 
 ---
 
-## 九个出口
+## 十个出口
 
 | 篇 | 一个数 / 一个公式 |
 |---|---|
-| 01 | 强度 3,100 vs 1<br/>FLUX 74.3 T / 步、4.8 s<br/>Wan 24 min |
-| 02 | compile 1.56×<br/>FP8 1.3–1.5×<br/>PSNR > 35 dB |
-| 03 | 阈值 0.4 → 1.8×、30 dB；上限 2× |
-| 04 | N ≈ 6d<br/>Amdahl 2.06× / 3.57×<br/>24 min → 40 s |
-| 05 | TP 4.8 GB vs Ulysses 1.2 GB；乘积 = 卡数 |
-| 06 | 1/7 FLOPs；KV 184 KB / token |
-| 07 | 100 QPS：670 → 80 张；\$0.0047 → \$0.0006 |
-| 08 | 三种进程模型、共用 diffusers |
-| 09 | 八步推导；p99 看重编译、OOM 看 VAE |
+| 01 | 一张图 ≈ 590 个 prefill token；KV 是 encoder 输出 8 倍 |
+| 02 | 强度 3,100 vs 1<br/>FLUX 74.3 T / 步、4.8 s<br/>Wan 24 min |
+| 03 | compile 1.56×<br/>FP8 1.3–1.5×<br/>PSNR > 35 dB |
+| 04 | 阈值 0.4 → 1.8×、30 dB；上限 2× |
+| 05 | N ≈ 6d<br/>Amdahl 2.06× / 3.57×<br/>24 min → 40 s |
+| 06 | TP 4.8 GB vs Ulysses 1.2 GB；乘积 = 卡数 |
+| 07 | 1/7 FLOPs；KV 184 KB / token |
+| 08 | 100 QPS：670 → 80 张；\$0.0047 → \$0.0006 |
+| 09 | 三种进程模型、共用 diffusers |
+| 10 | 八步推导；p99 看重编译、OOM 看 VAE |
 
 ---
 
@@ -398,5 +440,5 @@ flowchart TB
 
 - **算法侧**：《多模态》讲扩散的那三篇——DDPM、flow matching、DiT 本身
 - **往下**：《GPU Kernel 工程》的《Attention Kernel》——FlashAttention 的 block 粒度；《通信与互联》——Ulysses 的 all-to-all
-- **往旁**：《vLLM 源码》——对照：有 KV、memory-bound、不可预测的流
+- **往旁**：《大模型推理系统揭秘》——对照：有 KV、memory-bound、不可预测的流；VLM 的引擎机制在它的《请求形态的扩展》
 - 原文总纲：`/diffusion-model-inference-infrastructure.html`；通关自测在系列总结
