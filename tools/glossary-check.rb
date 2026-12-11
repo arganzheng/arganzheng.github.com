@@ -12,10 +12,11 @@
 # except HOMONYMS — terms that genuinely expand differently per series
 # (CFG: context-free grammar / control-flow graph / classifier-free
 # guidance; AR: all-reduce / autoregressive; ORM: outcome reward model /
-# object-relational mapping; A2A: Agent2Agent / all-to-all; TLS: thread-local storage / Transport Layer Security).
+# object-relational mapping; A2A: Agent2Agent / all-to-all; TLS: thread-local storage / Transport Layer Security;
+# TE: Tensor Expression (TVM) / Transformer Engine (NVIDIA)).
 require 'yaml'
 
-HOMONYMS = %w[CFG AR ORM A2A TLS].freeze
+HOMONYMS = %w[CFG AR ORM A2A TLS TE].freeze
 
 # Abbreviations too well-known to need a gloss; a file must not contain them.
 # Applies to every series yml: the tables only collect abbreviations a working

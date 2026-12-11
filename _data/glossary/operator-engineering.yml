@@ -128,6 +128,11 @@
   zh: GPU 流多处理器
   say: 逐字母 S-M
   desc: GPU 的计算单元
+- term: TE
+  full: Transformer Engine
+  zh: NVIDIA 的 Transformer 训练算子库
+  say: T-E
+  desc: 提供融合的归一化与线性层、attention、FP8 训练配方
 - term: TF32
   full: TensorFloat-32
   zh: Tensor Core 的 19 位浮点格式
