@@ -512,13 +512,15 @@ Table: 十六个系列总览：层、篇数与时长
 | 01 | `python-for-ai-infra/` | Python 3.10+ 标准库 |
 | 02 | `cpp-for-ai-infra/` | C++17 编译器 + make；mini-c10 逐篇长成 |
 | 04 | `transformer-and-llm/` | Transformer 原理与实现的手算、极小 GPT 与 nanoGPT 实训 |
-| 05 | `modern-llm-architecture/` | 参数量、FLOPs、访存、KV 与结构演进的计算脚本，纯 Python 为主 |
+| 05 | `transformer-and-llm/`（`llm_cost_*.py`） | 参数量、FLOPs、访存、KV 与结构演进的计算脚本，纯 Python 为主 |
+| 06 | `gpu-kernel-engineering/` | 《从 CUDA 到昇腾》的 Ascend C 工程与分块账本；账本 NumPy 即可，跑算子需 CANN 与昇腾设备 |
+| 09 | `large-scale-training/` | 各篇的状态、并行、checkpoint、容错与稳定性小实验，CPU 版 PyTorch；checkpoint 与容错两篇用多进程 gloo |
 | 11 | `rl-post-training-infra/` | 《负载画像》的账本，纯 Python；后续实验需 verl 与 8 卡 |
 | 12 | `diffusion-inference-infra/` | 《负载画像》的账本（三段 FLOPs / 显存 / 时间、五个模型预设），纯 Python |
 
 Table: 配套代码按系列的目录与依赖
 
-03、06–10、13–16 以源码走读为主，示例直接给出命令与输出，暂无单独目录（07 的全部 IR 由文中给出的 `triton-opt` / `mlir-opt` / `llc` 命令在本地复现）。
+03、07、08、10、13–16 以源码走读为主，06 的 CUDA 主线实验也还没有收录，示例直接给出命令与输出，暂无单独目录（07 的全部 IR 由文中给出的 `triton-opt` / `mlir-opt` / `llc` 命令在本地复现）。
 
 **哪些需要硬件，哪些不需要**：01、02、03、04、05 与两本账本（11 与 12 的《负载画像》）在笔记本上就能跑——Python、C++ 编译器、CPU 版 PyTorch 足够，03 的 Dispatcher 与 Autograd 走读也可以在 CPU 上打断点单步跟。06 GPU Kernel 与 08 通信必须有 NVIDIA 卡（Mac 的 MPS 不能跑 CUDA，FlashAttention、NCCL 也没有 Mac 实现），按小时租一张卡足以完成 06 的全部实验；09 大规模训练与 11 的 verl 实验要多卡，文中给的是源码走读与可以对照日志验算的账本。10 vLLM 在 CPU 上能装能跑（`VLLM_TARGET_DEVICE=cpu`），足够走读调度与 KV 管理的代码路径，但性能数字要在卡上看。没有卡不妨碍读完这张地图——所有"千卡""H100"的数字都是算出来的，读者可以用同一套公式验算。选修 07 特意全程不用 GPU：Homebrew 的 LLVM（`mlir-opt` / `opt` / `llc`）与 macOS 上从源码构建的 Triton 编译器（`triton-opt`、lit 测试、从 Python 编到 PTX 与 AMD ISA）足够跑出文中每一份 IR，只有最后把 cubin 跑起来那一步需要卡。
 
