@@ -1,0 +1,107 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "caption": "数据到了本地网卡：512 KiB（MTU 4096 时 128 个包），最后跟着 0 字节的 WITH IMM。网卡要把数据写进 GPU 显存里 channel buffer 的 slot 0。",
+   "show": [
+    "f-l0",
+    "f-pk"
+   ]
+  },
+  {
+   "caption": "网卡经 BAR1 对显存发 PCIe 写。写是 posted：发出去就算完，不等回应。数据可能还停在 GPU 的 PCIe 入口 buffer 里，HBM 里的 slot 0 还不完整。",
+   "show": [
+    "f-l1",
+    "f-in",
+    "f-h0"
+   ],
+   "move": {
+    "f-in": "f-pk"
+   }
+  },
+  {
+   "caption": "CQE 走另一条路：网卡把 IBV_WC_RECV_RDMA_WITH_IMM 写进主机内存的 CQ。proxy 的 ncclIbTest poll 到它，imm_data 给出大小 524288。两条路互不保序，此刻 HBM 里的数据未必齐了；kernel 还在等 tail。",
+   "code": "NCCLCHECK(proxyState->ncclNet->test(subGroup->requests[step%NCCL_STEPS], &done, sizes));",
+   "show": [
+    "f-l2",
+    "f-cqe",
+    "f-t3",
+    "f-k3"
+   ],
+   "merge": {
+    "f-cqe": [
+     "f-pk"
+    ]
+   }
+  },
+  {
+   "caption": "Ampere 上 needFlush 为 1，又是 Simple 协议、收到的字节数大于 0，proxy 调 ncclIbIflush：对 loopback QP（目标 QPN 是自己）post 一个 RDMA READ，读 slot 0 开头 1 字节，读回主机内存。tail 先不动。",
+   "code": "wr.opcode = IBV_WR_RDMA_READ;",
+   "show": [
+    "f-l3",
+    "f-fl"
+   ],
+   "merge": {
+    "f-fl": [
+     "f-t3"
+    ]
+   }
+  },
+  {
+   "caption": "网卡对 slot 0 发 PCIe 读。读是 non-posted，PCIe 的排序规则不许它越过同方向上更早的 posted 写：读请求到达之前，入口 buffer 里那 512 KiB 必须先写进 HBM，读响应才会回来。",
+   "show": [
+    "f-l4",
+    "f-rq",
+    "f-ord",
+    "f-h1"
+   ],
+   "move": {
+    "f-rq": "f-fl"
+   },
+   "merge": {
+    "f-h1": [
+     "f-in"
+    ]
+   }
+  },
+  {
+   "caption": "读响应带着 1 字节回到网卡，网卡写一个 IBV_WC_RDMA_READ 的 CQE。proxy poll 到它，flush 请求完成，这就等价于「slot 0 的数据已经在 HBM 里」。",
+   "code": "if (request) NCCLCHECK(proxyState->ncclNet->test(request, &done, NULL));",
+   "show": [
+    "f-l5",
+    "f-rc",
+    "f-t6"
+   ],
+   "merge": {
+    "f-rc": [
+     "f-h1"
+    ]
+   }
+  },
+  {
+   "caption": "proxy 这才把 tail 往前推。kernel 轮询到 tail 前进，去读 slot 0，读到的是完整的 512 KiB。",
+   "code": "*recvTail = sub->base + sub->transmitted;",
+   "show": [
+    "f-l6",
+    "f-tail",
+    "f-k7"
+   ],
+   "merge": {
+    "f-tail": [
+     "f-t6"
+    ],
+    "f-k7": [
+     "f-h1"
+    ]
+   }
+  },
+  {
+   "caption": "对照 Hopper：cudaCompCap ≥ 90 时 ncclTopoNeedFlush 给出 0，CQE 一到就推 tail，t4–t6 的 READ 整段省掉，每次接收少 1–2 µs。C2C 平台是例外：GPU 到网卡不超过 PXB、GPU 到 CPU 走 C2C 时，数据走 PCIe、flag 走 C2C，仍强制 flush。",
+   "code": "if (gpu->gpu.cudaCompCap >= 90) *flush = 0;",
+   "show": [
+    "f-l7",
+    "f-hop"
+   ]
+  }
+ ]
+}

@@ -5,7 +5,7 @@ title: "通信与互联（03）：RDMA 与 GPUDirect——绕过 CPU 和主机�
 subtitle: "RDMA and GPUDirect: Bypassing the CPU and Host Memory"
 tags: [NCCL, RDMA, GPU, AI, AI-Infra]
 catalog: true
-updated: 2026-12-09
+updated: 2026-12-12
 ---
 
 [《硬件互联：PCIe、NVLink、NVSwitch 与网络拓扑》](/hardware-interconnect-pcie-nvlink-and-topology.html)给出了节点间链路的物理上限：一张 NDR InfiniBand 网卡 400 Gb/s，约 50 GB/s 单向；一张 HDR 200 Gb/s，约 25 GB/s。也给出了它挂在哪里：每张 GPU 配一张网卡，两者在同一个 PCIe switch 下（`nvidia-smi topo -m` 里的 `PIX` 或 `PXB`），走 PCIe 4.0 x16（单向约 32 GB/s）或 PCIe 5.0 x16（单向约 64 GB/s）。这些数字是链路的能力，不是软件能拿到的带宽。软件拿到多少，取决于数据从显存到网线之间经过了什么。
@@ -97,7 +97,7 @@ flowchart TB
 - **三条路径在主机内存里的差别**：路径 A 的 ② 是核把数据从用户态拷进内核态；路径 B 的数据只在用户态的 MR 里中转一次；路径 C 的数据不进主机内存（[「TCP 发送一段显存的完整路径」一节](#1-tcp-发送一段显存的完整路径)）。
 - **内存控制器与 root complex**：两者都在 CPU 封装里。数据进出主机内存要经过内存控制器，进出 PCIe 要经过 root complex，所以 400 Gb/s 下它们是汇聚点（[「算一算」一节](#2-算一算cpu-与内存能不能喂饱-400-gbs)）。
 - **核**：路径 A 里它做 ② 拷贝和 ③ 协议处理，每个 MSS 一次。路径 B、C 里它是 NCCL 的 proxy 线程，每个消息只做 ② 写 WQE、③ 写门铃、⑧ 轮询 CQ，不碰数据（[「Work Request、Completion Queue 与轮询」一节](#1-work-requestcompletion-queue-与轮询)）。
-- **门铃页**：网卡上的一页寄存器（UAR），打开设备时映射进进程地址空间。核往里写一次，就通知了网卡 SQ 里有新的 WQE，不经过内核（[第三章](#三verbs-对象pdqp-与-cq)）。
+- **门铃页**：网卡上的一页寄存器（UAR），打开设备时映射进进程地址空间。核往里写一次，就通知了网卡 SQ 里有新的 WQE，不经过内核（[第三章](#三verbs-对象pdqp-与-cq)）。写门铃之前，驱动先把 SQ 的生产者计数写进主机内存里的 doorbell record；只 post 一条小 WR 时，mlx5 还可以走 BlueFlame，把整条 WQE 经门铃页直接写给网卡，省掉 ④ 那次读。
 - **QP 上下文与 MPT / MTT 缓存**：QP 上下文记着 SQ 在哪、对端的 QPN 和 PSN，建连时填好（[第五章](#五连接建立)）。MPT / MTT 把 lkey、rkey 和虚拟地址翻成总线地址，注册时写好；⑤ 里网卡就是查它找到 MR 的物理页（[第四章](#四内存注册mr-与-mr-cache)）。
 - **PCIe switch**：路径 A、B 的数据要从 switch 上行到 root complex 再下来，路径 C 在 switch 内转发。GPU 与网卡之间如果要经过 root complex，NCCL 默认不开 GDR（[「`NCCL_NET_GDR_LEVEL`」一节](#2-nccl_net_gdr_level距离多远还开-gdr)）。
 - **BAR1 窗口**：一段显存映射进 GPU 的 BAR1 后出现在 PCIe 地址空间里，网卡对这段地址发读写，就是在读写 HBM（[「网卡怎么 DMA 到显存」一节](#1-网卡怎么-dma-到显存)）。
@@ -546,6 +546,8 @@ sequenceDiagram
 
 在两本账上：一次数据传输的延迟是"FIFO 写（一次 RDMA WRITE，约 1–2 µs）+ 数据写 + 完成"，比纯 SEND/RECV 多一个 α，但 NCCL 的 FIFO 是流水化的——接收方总是提前 post 好多个 slot，稳态下 FIFO 写不在关键路径上。带宽上，每次数据传输额外的开销只有 64 字节的 FIFO 元素和一个 0 字节的 IMM，可以忽略。
 
+{% include anim.html name="rdma-and-gpudirect-gdr-write-steps" title="路径 C 上一次 RDMA WRITE 的逐步演示（512 KiB、1 个 QP、IB 开 adaptive routing）" %}
+
 ## 七、链路层：InfiniBand 与 RoCE v2
 
 ![路径 B 上的第七章：链路层（网线与交换机：InfiniBand 或 RoCE v2）](/img/in-post/rdma-and-gpudirect-pathb-ch7.svg)
@@ -725,7 +727,7 @@ GDR 有两个方向：接收（网卡**写**显存）和发送（网卡**读**�
 
 ### 4. flush：为什么收完还要读一次
 
-网卡把数据 DMA 写进显存后，向 CPU（proxy 线程）写完成；proxy 更新 flag，GPU kernel 看到 flag 去读数据。PCIe 上"数据写到 GPU"与"完成写到 CPU"是两条不同的路径，PCIe 的顺序模型不保证 GPU 看到 flag 时数据已经全部落在 HBM 里（可能还在 GPU 的 PCIe 入口 buffer 里）。解决办法是 proxy 在通知 GPU 之前对刚收到的 buffer 做一次 **RDMA READ**（本地 loopback QP，读回几个字节）：READ 的响应必须等之前所有到达该地址的写都可见，这样 READ 完成即意味着数据已就位。
+网卡把数据 DMA 写进显存后，向 CPU（proxy 线程）写完成；proxy 更新 flag，GPU kernel 看到 flag 去读数据。PCIe 上"数据写到 GPU"与"完成写到 CPU"是两条不同的路径，PCIe 的顺序模型不保证 GPU 看到 flag 时数据已经全部落在 HBM 里（可能还在 GPU 的 PCIe 入口 buffer 里）。解决办法是 proxy 在通知 GPU 之前对刚收到的 buffer 做一次 **RDMA READ**（本地 loopback QP，读回 1 字节）：READ 的响应必须等之前所有到达该地址的写都可见，这样 READ 完成即意味着数据已就位。
 
 竞争的双方是"数据到 HBM"与"CQE 到 CPU"这两条互不保序的 PCIe 路径，flush 用一次 non-posted 读把它们串起来：
 
@@ -739,7 +741,7 @@ sequenceDiagram
     NIC->>HBM: RDMA WRITE 数据（PCIe posted write）<br/>可能还停在 GPU 的 PCIe 入口 buffer
     NIC->>PX: CQE RECV_RDMA_WITH_IMM<br/>另一条 PCIe 路径，写到主机内存的 CQ
     Note over NIC,PX: 两条路径互不保序<br/>CPU 看到 CQE 时，数据未必已经落到 HBM
-    PX->>NIC: ncclIbIflush：对 loopback QP post 一个 RDMA READ<br/>读回刚收的 buffer 开头几字节
+    PX->>NIC: ncclIbIflush：对 loopback QP post 一个 RDMA READ<br/>读回刚收的 buffer 开头 1 字节
     NIC->>HBM: PCIe 读（non-posted）<br/>响应必须等此前所有到达该地址的写可见
     HBM-->>NIC: 读响应
     NIC->>PX: CQE RDMA READ 完成，等价于"数据已在 HBM"
@@ -749,6 +751,8 @@ sequenceDiagram
 ```
 
 这就是 `ncclIbIflush` 的 `IBV_WR_RDMA_READ` 与 `gpuFlush.qp`（一个连到自己的 QP，`ncclIbAccept` 里 `ncclIbRtrQp(..., rCommDev->gpuFlush.qp.qp->qp_num, ...)` 目标 QPN 是自己）。`rComm->flushEnabled` 在 GDR 可用且 `NCCL_GDR_FLUSH_DISABLE` 为 0 时置 1。`paths.cc` 的 `ncclTopoNeedFlush` 进一步决定要不要真的 flush：`cudaCompCap >= 90`（Hopper）时不需要，Hopper 的 PCIe 实现保证了顺序；C2C 平台数据走 PCIe、flag 走 C2C 的组合要强制 flush；`NCCL_NET_FORCE_FLUSH` 可强制。GDRCopy 提供了另一种 flush 方式（`NCCL_GDRCOPY_FLUSH_ENABLE`，用 CPU 经 BAR1 读一下显存），下一章讲。
+
+{% include anim.html name="rdma-and-gpudirect-flush-steps" title="GDR 接收后 flush 的逐步演示（Ampere 接收方，512 KiB 进 slot 0，flush 读 1 字节）" %}
 
 延迟的账：一次 loopback RDMA READ 约 1–2 µs，在每个接收的关键路径上。这是 Ampere 上跨机小消息比 Hopper 多出一两微秒的原因之一。
 

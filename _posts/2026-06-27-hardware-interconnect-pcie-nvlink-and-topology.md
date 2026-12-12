@@ -5,7 +5,7 @@ title: "通信与互联（02）：硬件互联——PCIe、NVLink、NVSwitch 与
 subtitle: "Hardware Interconnect: PCIe, NVLink, NVSwitch and Network Topology"
 tags: [NCCL, RDMA, GPU, AI, AI-Infra]
 catalog: true
-updated: 2026-12-10
+updated: 2026-12-12
 ---
 
 [《集合通信原语与代价模型》](/collective-communication-primitives-and-cost-model.html)把一次通信的时间写成 $$T = \alpha + S/\beta$$：α 是固定开销，β 是带宽，S 是字节数；ring all_reduce 在 n 个参与者上的时间是 $$T_{\text{ring}} = 2(n-1)\,\alpha + \frac{2(n-1)}{n}\cdot\frac{S}{\beta}$$。这个模型能算出"8 卡 1 GB 的 all_reduce 在单向 25 GB/s 的链路上大约 70 ms"，但它有两个空位：α 和 β 是多少，取决于数据走的是哪条链路。同一台机器上，两张 GPU 之间的 β（单向）可能是 450 GB/s，也可能是 25 GB/s，也可能只有 10 GB/s，差 40 倍；α 可能是 2 微秒，也可能是 20 微秒。哪一个成立，由硬件拓扑决定。
@@ -895,7 +895,7 @@ flowchart TB
   Q2 -- "否：PHB / SYS、ACS、平台白名单外" --> P3["<b>SHM transport</b><br/>• src/transport/shm.cc<br/>• A 写主机共享内存，B 再读回<br/>• PCIe 走两遍，延迟约翻倍"]
   Q1 -- "否" --> Q3{"A–NIC 路径等级 ≤ NCCL_NET_GDR_LEVEL（默认 PXB）<br/>且 nvidia-peermem 已加载、网卡支持？"}
   Q3 -- "是" --> N1["<b>GPUDirect RDMA</b><br/>• 网卡直接 DMA 显存<br/>• 日志：via NET/IB/n/GDRDMA"]
-  Q3 -- "否" --> N2["<b>host staging</b><br/>• D2H 拷到 pinned buffer，网卡再从主机内存 DMA<br/>• 每方向多一次 PCIe 传输与 5–10 µs"]
+  Q3 -- "否" --> N2["<b>host staging</b><br/>• kernel 经 PCIe 直接读写主机 pinned buffer，网卡再从主机内存 DMA<br/>• 每方向多一次 PCIe 传输与 5–10 µs"]
   classDef fast fill:#e3f2e1,stroke:#4a8a3a;
   classDef slow fill:#fbe9e7,stroke:#c0392b;
   class P1,P2,N1 fast;
@@ -905,7 +905,7 @@ flowchart TB
 有三种情况数据不能从源 GPU 直接到目的地，必须先落到主机内存的一块 **staging buffer** 再被搬走：
 
 - **节点内、P2P 不可用**：决策树左边的「否」分支，原因是路径越过了 `NCCL_P2P_LEVEL`，或者 ACS、平台白名单让 `cudaDeviceCanAccessPeer` 返回 0。NCCL 用 SHM transport（`src/transport/shm.cc`）：源 GPU 把数据写进主机共享内存，目的 GPU 再从那里读走。数据在 PCIe 上走了两遍（一次上行写到内存、一次下行读回来），还占用内存带宽；两次 PCIe 传输用两条不同的链路（源和目的各自的 x16），所以带宽上限约等于一条 PCIe 链路的带宽，但延迟翻倍、CPU 内存带宽被占用。
-- **节点间、GPUDirect RDMA 不可用**：决策树右边的「否」分支，原因是 `nvidia-peermem` 没加载、路径越过了 `NCCL_NET_GDR_LEVEL`，或者网卡不支持。此时 NCCL 先把数据从显存拷到主机 pinned buffer（一次 PCIe D2H），再由网卡从主机内存 DMA 发出（一次 PCIe 从内存到网卡）；接收侧反过来。每个方向多一次 PCIe 传输和一次主机内存往返，带宽被限制在单条 PCIe 链路以内并与其他流量竞争，α 多出一次拷贝的延迟和 proxy 线程发起拷贝的开销。`NCCL_DEBUG=INFO` 里 `via NET/IB/0` 后面没有 `/GDRDMA`，就是这条路径。
+- **节点间、GPUDirect RDMA 不可用**：决策树右边的「否」分支，原因是 `nvidia-peermem` 没加载、路径越过了 `NCCL_NET_GDR_LEVEL`，或者网卡不支持。此时 NCCL 把网络 buffer 直接分配在主机 pinned 内存里（`src/transport/net.cc` 的 `sendProxyConnect` / `recvProxyConnect`；发送侧 LL 协议的 buffer 开了 GDR 也放在主机内存）：发送侧 GPU kernel 经 PCIe 直接把数据写进这块 buffer，再由网卡从主机内存 DMA 发出（一次 PCIe 从内存到网卡）；接收侧反过来，网卡写进主机内存，kernel 经 PCIe 直接读。中间没有单独的 D2H 拷贝，proxy 线程也不搬数据。每个方向多一次 PCIe 传输和一次主机内存往返，带宽被限制在单条 PCIe 链路以内并与其他流量竞争，α 多出的是 kernel 跨 PCIe 读写主机内存的延迟。`NCCL_DEBUG=INFO` 里 `via NET/IB/0` 后面没有 `/GDRDMA`，就是这条路径。
 - **本来就在主机上的数据**：数据加载、CPU 侧的 tensor、`dist.all_reduce` 一个 CPU tensor（Gloo 后端）。
 
 ### 3. 什么时候可以绕过：两本账

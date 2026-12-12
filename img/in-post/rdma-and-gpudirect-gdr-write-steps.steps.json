@@ -1,0 +1,142 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "caption": "① GPU kernel 把 512 KiB 写进 HBM 里 channel buffer 的 slot 0，再经 PCIe 把主机内存里的 tail 往前推。路径 C 的图没画这一步：数据一直在 GPU 里。",
+   "show": [
+    "g-l0",
+    "g-d1",
+    "g-t1"
+   ]
+  },
+  {
+   "caption": "proxy 线程轮询到 tail 前进、connFifo 里登记了大小，对这 524288 字节调 isend。ncclIbIsend 先确认接收方经 FIFO 给的目标地址和 rkey 已经到了（上面的 FIFO 时序），没到就返回 NULL，下一轮再试。",
+   "code": "if (connFifo[buffSlot].size != -1 && (*recvTail > tail || p == NCCL_PROTO_LL)) {",
+   "show": [
+    "g-l1",
+    "g-p2"
+   ],
+   "merge": {
+    "g-p2": [
+     "g-t1"
+    ]
+   }
+  },
+  {
+   "caption": "② ncclIbMultiSend 填 WR：WQE0 是 RDMA WRITE，524288 字节，send_flags = 0；IB 默认开 adaptive routing，消息大于 8192 字节，于是再补一个 0 字节的 RDMA WRITE WITH IMM（imm_data = 524288）当 WQE1。ibv_post_send 把两条 WQE 写进主机内存里的 SQ，核只是在写内存。",
+   "code": "wr->opcode = IBV_WR_RDMA_WRITE;",
+   "show": [
+    "g-l2",
+    "g-p3",
+    "g-w0",
+    "g-w1"
+   ],
+   "move": {
+    "g-w0": "g-p2",
+    "g-w1": "g-p2"
+   }
+  },
+  {
+   "caption": "③ 写门铃：驱动先把 SQ 的生产者计数写进主机内存里的 doorbell record，再对网卡的门铃页（UAR）做一次 MMIO 写，经 root complex 和 PCIe switch 到网卡。这次一下 post 了两条 WR，走普通门铃，网卡要回头读 WQE；只 post 一条小 WR 时，mlx5 可以走 BlueFlame，把整条 WQE 经 MMIO 直接写给网卡，省掉 ④。",
+   "show": [
+    "g-l3",
+    "g-dbr",
+    "g-uar"
+   ],
+   "move": {
+    "g-uar": "g-p3"
+   },
+   "merge": {
+    "g-dbr": [
+     "g-w0",
+     "g-w1"
+    ]
+   }
+  },
+  {
+   "caption": "④ 网卡收到门铃，按 QP 上下文里记的 SQ 位置，DMA 读回 WQE0 和 WQE1（主机内存 → root complex → switch → 网卡）。",
+   "show": [
+    "g-l4",
+    "g-n0",
+    "g-n1"
+   ],
+   "move": {
+    "g-n0": "g-w0",
+    "g-n1": "g-w1"
+   }
+  },
+  {
+   "caption": "⑤ 网卡用 WQE0 的 lkey 查 MPT / MTT，把显存地址翻成 BAR1 里的总线地址，再对 BAR1 发 PCIe 读：524288 字节从 HBM 上到 PCIe switch，在 switch 内转给网卡，不上 root complex，不进主机内存。",
+   "code": "comm->sges[r].lkey = reqs[r]->send.lkeys[devIndex];",
+   "show": [
+    "g-l5",
+    "g-mtt",
+    "g-rd",
+    "g-bar"
+   ],
+   "move": {
+    "g-rd": "g-d1"
+   },
+   "merge": {
+    "g-mtt": [
+     "g-n0"
+    ]
+   }
+  },
+  {
+   "caption": "⑥ 网卡按路径 MTU 切包（MTU 4096 时 128 个），后面跟着 WQE1 那个 0 字节的 WITH IMM，发上网线。PSN、ACK、重传都在网卡里做。",
+   "show": [
+    "g-l6",
+    "g-pk"
+   ],
+   "merge": {
+    "g-pk": [
+     "g-rd",
+     "g-n1"
+    ]
+   }
+  },
+  {
+   "caption": "对端网卡用包里的 rkey 查自己的 MPT / MTT，把数据写进对端 GPU 的 channel buffer（接收方向也是 GDR）；WITH IMM 消耗对端预先 post 的那个 0 SGE recv WR，在对端 CQ 里出一个 IBV_WC_RECV_RDMA_WITH_IMM。对端网卡回 ACK。",
+   "code": "comm->wrs[r].wr.rdma.rkey = slots[r].rkeys[qp->remDevIdx];",
+   "show": [
+    "g-l7",
+    "g-rw"
+   ],
+   "merge": {
+    "g-rw": [
+     "g-pk"
+    ]
+   }
+  },
+  {
+   "caption": "⑦ ACK 确认了全部包，本端网卡写一个 CQE 进 CQ。WQE0 的 send_flags 是 0，不出完成；只有最后一个 WR 是 signaled，两条 WR 只出这一个 CQE（opcode IBV_WC_RDMA_WRITE，wr_id 指回本次请求）。",
+   "code": "lastWr->send_flags = IBV_SEND_SIGNALED;",
+   "show": [
+    "g-l8",
+    "g-cqe",
+    "g-ack"
+   ],
+   "merge": {
+    "g-cqe": [
+     "g-rw"
+    ]
+   }
+  },
+  {
+   "caption": "⑧ proxy 在 ncclIbTest 里自旋 ibv_poll_cq，一次最多取 4 个，取到这个 CQE，请求完成；proxy 把 sendHead 往前推，kernel 看到后可以往 slot 0 写下一批。核全程只碰 SQ、doorbell record、门铃页和 CQ，没碰数据。",
+   "code": "NCCLCHECK(wrap_ibv_poll_cq(r->devBases[i]->cq, 4, wcs, &wrDone));",
+   "show": [
+    "g-l9",
+    "g-poll",
+    "g-head",
+    "g-free"
+   ],
+   "merge": {
+    "g-poll": [
+     "g-cqe"
+    ]
+   }
+  }
+ ]
+}

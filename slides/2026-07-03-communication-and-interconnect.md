@@ -296,6 +296,26 @@ flowchart LR
 
 <!-- v -->
 
+### 路径 C 上一次 RDMA WRITE：核写 WQE、门铃、轮询，网卡搬数据
+
+![路径 C 上一次 RDMA WRITE 的全流程：GPU、proxy 线程、主机内存、网卡与对端逐步做了什么](/img/in-post/rdma-and-gpudirect-gdr-write-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /rdma-and-gpudirect.html 六.4，原文里这张图可以逐步播放。一次发送 512 KiB（4 MiB buffer 分 8 个 step），1 张 IB 网卡、1 个 QP。IB 默认开 adaptive routing，消息大于 8192 字节，所以 ncclIbMultiSend 一次 post 两个 WR：WQE0 是 RDMA WRITE 524288 字节、send_flags = 0；WQE1 是 0 字节的 WRITE WITH IMM，imm_data = 524288、signaled。门铃先写主机内存里的 doorbell record，再 MMIO 写 UAR；网卡 DMA 读回两条 WQE，按 lkey 查 MTT、经 BAR1 读 HBM，在 switch 内转发，MTU 4096 时切成 128 个包。对端按 rkey 写显存、回 ACK，本端只为 WQE1 出一个 CQE，proxy ibv_poll_cq 取到后推 sendHead。
+</aside>
+
+<!-- v -->
+
+### flush：数据停在 PCIe 入口，CQE 先到 CPU
+
+![GDR 接收后的 flush：数据停在 PCIe 入口、CQE 先到 CPU，一次 RDMA READ 把两条路串起来](/img/in-post/rdma-and-gpudirect-flush-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /rdma-and-gpudirect.html 八.4，原文里这张图可以逐步播放。Ampere 接收方，GDR 收 512 KiB 进 slot 0：posted 写可能还停在 GPU 的 PCIe 入口，CQE 已经写进主机内存的 CQ。proxy 调 ncclIbIflush，对 loopback QP 发一个 1 字节的 RDMA READ；non-posted 读不能越过之前的 posted 写，读响应回来时数据已在 HBM，proxy 才推 tail。Hopper（cudaCompCap ≥ 90）needFlush = 0，省掉这次约 1–2 µs 的 READ；C2C 平台（GPU 到网卡不超过 PXB、到 CPU 走 C2C）仍强制 flush。
+</aside>
+
+<!-- v -->
+
 ### 零拷贝的前提：一段内存先要被注册
 
 ![内存注册做了什么：一段 MR 在应用、内核与网卡里的三份表示](/img/in-post/rdma-and-gpudirect-mr-translation.svg){: style="max-height: 400px"}
