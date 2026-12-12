@@ -1,0 +1,146 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "caption": "发送方负责 rank j 的 warp 里，lane 0 先读一次接收方写回的 head = 0，用自己缓存的 tail 算已用槽位 0 − 0 = 0；空位 8 ≥ 一批 3 个，可以写。",
+   "code": "int num_used_slots = cached_channel_tail_idx - ld_volatile_global(channel_head_idx.buffer());",
+   "show": [
+    "h1",
+    "hd1"
+   ]
+  },
+  {
+   "caption": "每个 token 取槽 tail % 8：t0、t1、t2 经 NVLink 远程写进接收方显存的槽 0、1、2（数据、源下标、top-k 一起写）。",
+   "code": "int dst_slot_idx = (cached_channel_tail_idx ++) % num_recv_buffer_tokens;",
+   "show": [
+    "q1-0",
+    "q1-1",
+    "q1-2"
+   ],
+   "move": {
+    "q1-0": "x-0",
+    "q1-1": "x-1",
+    "q1-2": "x-2"
+   }
+  },
+  {
+   "caption": "一批写完，bar.sync 让负责 rank j 的几个 warp 对齐，再由其中一个 lane 用 release 语义把 tail = 3 写到接收方：对方看到新 tail 时，槽里的数据已经可见。",
+   "code": "st_release_sys_global(channel_tail_idx.buffer(), cached_channel_tail_idx);",
+   "show": [
+    "tl1"
+   ]
+  },
+  {
+   "caption": "接收方本地轮询 tail，用 acquire 语义读到 3，与自己的 head 0 不同，本次有 3 − 0 = 3 个 token。轮询读的是本卡显存，不跨 NVLink。",
+   "code": "cached_channel_tail_idx = ld_acquire_sys_global(channel_tail_idx.buffer());",
+   "show": [
+    "h2",
+    "tl2"
+   ]
+  },
+  {
+   "caption": "把槽 0–2 拷到 recv_x 的最终位置 10、11、12：起点 10 = rank_prefix_matrix 给的 4 + channel_prefix_matrix 给的 6，同一来源 rank 的 token 落成连续一段。",
+   "code": "auto shifted_recv_x_int4 = recv_x + static_cast<int64_t>(total_offset + chunk_idx) * hidden_int4;",
+   "show": [
+    "r-10",
+    "r-11",
+    "r-12"
+   ],
+   "move": {
+    "r-10": "q1-0",
+    "r-11": "q1-1",
+    "r-12": "q1-2"
+   }
+  },
+  {
+   "caption": "拷完后 head 前进到 3，由最后一个接收 warp 写回；这里用的是 relaxed 写，发送方晚一点看到只会多等一会儿。槽 0–2 空出来了。",
+   "code": "st_relaxed_sys_global(channel_head_idx.buffer(), cached_channel_head_idx);",
+   "show": [
+    "hd2"
+   ]
+  },
+  {
+   "caption": "发送方再读 head = 3，已用 3 − 3 = 0；t3–t5 写进槽 3、4、5，推 tail = 6。",
+   "code": "int dst_slot_idx = (cached_channel_tail_idx ++) % num_recv_buffer_tokens;",
+   "show": [
+    "h3",
+    "q3-3",
+    "q3-4",
+    "q3-5",
+    "hd3",
+    "tl3"
+   ],
+   "move": {
+    "q3-3": "x-3",
+    "q3-4": "x-4",
+    "q3-5": "x-5"
+   }
+  },
+  {
+   "caption": "接收方还没来取，发送方读到的 head 仍是 3：已用 6 − 3 = 3，空位 5 ≥ 3，继续写。t6、t7 进槽 6、7，t8 的槽号 8 % 8 = 0，回绕到槽 0；tail = 9。",
+   "code": "int dst_slot_idx = (cached_channel_tail_idx ++) % num_recv_buffer_tokens;",
+   "show": [
+    "h4",
+    "q4-6",
+    "q4-7",
+    "q4-0",
+    "hd4",
+    "tl4"
+   ],
+   "move": {
+    "q4-6": "x-6",
+    "q4-7": "x-7",
+    "q4-0": "x-8"
+   }
+  },
+  {
+   "caption": "再读 head 还是 3：已用 9 − 3 = 6，空位只有槽 1、2 两个，不够一批 3 个，lane 0 停在 while 里自旋（超时就 trap）。",
+   "code": "if (num_recv_buffer_tokens - num_used_slots >= num_max_send_tokens)",
+   "show": [
+    "h5",
+    "hd5",
+    "spin5"
+   ]
+  },
+  {
+   "caption": "接收方读到 tail = 9，本次 9 − 3 = 6 个：槽 3–7 和回绕的槽 0，按 (head + i) % 8 依次拷到 recv_x[13..18]；head 推到 9。",
+   "code": "cached_channel_tail_idx = ld_acquire_sys_global(channel_tail_idx.buffer());",
+   "show": [
+    "h6",
+    "tl6",
+    "hd6",
+    "r-13",
+    "r-14",
+    "r-15",
+    "r-16",
+    "r-17",
+    "r-18"
+   ],
+   "move": {
+    "r-13": "q3-3",
+    "r-14": "q3-4",
+    "r-15": "q3-5",
+    "r-16": "q4-6",
+    "r-17": "q4-7",
+    "r-18": "q4-0"
+   }
+  },
+  {
+   "caption": "发送方读到 head = 9，已用 9 − 9 = 0，跳出自旋：t9–t11 写进槽 1、2、3，tail = 12。12 个 token 发完，接收方读到 tail = 12 后再拷最后 3 个。",
+   "code": "int dst_slot_idx = (cached_channel_tail_idx ++) % num_recv_buffer_tokens;",
+   "show": [
+    "h7",
+    "q7-1",
+    "q7-2",
+    "q7-3",
+    "hd7",
+    "tl7"
+   ],
+   "move": {
+    "q7-1": "x-9",
+    "q7-2": "x-10",
+    "q7-3": "x-11"
+   }
+  }
+ ]
+}

@@ -1,0 +1,185 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "caption": "t0 选了 e0、e2：warp 0 和 warp 1 的 lane 0 各对本地的 atomic_counter_per_expert 做 atomicAdd，领到 e0 的槽 0、e2 的槽 0，然后把消息写进目标 rank 上 [本地专家][src 0][槽] 的位置：e0 在本 rank，直接拷；e2 在 rank 1，走 IBGDA put。",
+   "code": "int slot_idx = lane_id == 0 ? atomicAdd(atomic_counter_per_expert + dst_expert_idx, 1) : 0;",
+   "show": [
+    "k-0-0",
+    "k-0-1",
+    "rx-0-0",
+    "rx-2-0"
+   ],
+   "move": {
+    "rx-0-0": "tok-0",
+    "rx-2-0": "tok-0"
+   }
+  },
+  {
+   "caption": "t1 选了 e2、e3：e2 的计数器已是 1，领到槽 1；e3 领槽 0。两条都跨节点，由各自的 warp 调 nvshmemi_ibgda_put_nbi_warp，QP 号就是目标专家的本地序号。",
+   "code": "nvshmemi_ibgda_put_nbi_warp(dst_ptr, src_ptr, num_bytes_per_msg, dst_rank, dst_expert_local_idx, lane_id, slot_idx);",
+   "show": [
+    "k-1-0",
+    "k-1-1",
+    "rx-2-1",
+    "rx-3-0"
+   ],
+   "move": {
+    "rx-2-1": "tok-1",
+    "rx-3-0": "tok-1"
+   }
+  },
+  {
+   "caption": "t2 选了 e0、e2：e0 领槽 1（本 rank，UNROLLED_WARP_COPY 直写），e2 领槽 2。rank 0 本地的槽号计数器停在 e0 = 2、e1 = 0、e2 = 3、e3 = 1。",
+   "code": "UNROLLED_WARP_COPY(8, lane_id, num_int4_per_msg, dst_int4_ptr, src_int4_ptr, ld_nc_global, st_na_global);",
+   "show": [
+    "k-2-0",
+    "k-2-1",
+    "cnt-0",
+    "cnt-1",
+    "cnt-2",
+    "cnt-3",
+    "rx-0-1",
+    "rx-2-2"
+   ],
+   "move": {
+    "rx-0-1": "tok-2",
+    "rx-2-2": "tok-2"
+   }
+  },
+  {
+   "caption": "完成计数器先由 SM 0 的最后一个 warp 给每个专家加 TAG = 1024：这一笔表示「计数 warp 已经开始工作」。",
+   "code": "atomic_add_release_global(atomic_finish_counter_per_expert + i, FINISHED_SUM_TAG);",
+   "show": [
+    "f1-0",
+    "f1-1",
+    "f1-2",
+    "f1-3"
+   ]
+  },
+  {
+   "caption": "每个 SM 的最后一个 warp 只数自己负责的专家：扫一遍 topk_idx，得出 rank 0 发给 e0、e1、e2、e3 的 token 数 2、0、3、1，记进 shared memory，再给完成计数器加 TAG − sum。",
+   "code": "atomic_add_release_global(atomic_finish_counter_per_expert + i, FINISHED_SUM_TAG - sum);",
+   "show": [
+    "f2-0",
+    "f2-1",
+    "f2-2",
+    "f2-3"
+   ]
+  },
+  {
+   "caption": "token warp 每发完一条（写完或 put 提交后）就给该专家的完成计数器加 1：这一行就是步骤 1–3 里那些发送各加的 1。加法次序不定，所以只看合计。",
+   "code": "lane_id == 0 ? atomic_add_release_global(atomic_finish_counter_per_expert + dst_expert_idx, 1) : 0;",
+   "show": [
+    "f3-0",
+    "f3-1",
+    "f3-2",
+    "f3-3"
+   ],
+   "merge": {
+    "f3-0": [
+     "k-0-0",
+     "k-2-0"
+    ],
+    "f3-2": [
+     "k-0-1",
+     "k-1-0",
+     "k-2-1"
+    ],
+    "f3-3": [
+     "k-1-1"
+    ]
+   }
+  },
+  {
+   "caption": "三笔相加，四个专家都到 2048 = 2·TAG。以 e2 为例：1024 + 1021 + 3。只有计数 warp 加过 TAG − sum、并且 3 条都发完，合计才是 2·TAG；计数 warp 还没数完时，发送再多也凑不到这个数。",
+   "code": "while (ld_acquire_global(atomic_finish_counter_per_expert + responsible_expert_idx) != FINISHED_SUM_TAG * 2);",
+   "show": [
+    "fs-0",
+    "fs-1",
+    "fs-2",
+    "fs-3"
+   ],
+   "merge": {
+    "fs-0": [
+     "f1-0",
+     "f2-0",
+     "f3-0"
+    ],
+    "fs-1": [
+     "f1-1",
+     "f2-1",
+     "f3-1"
+    ],
+    "fs-2": [
+     "f1-2",
+     "f2-2",
+     "f3-2"
+    ],
+    "fs-3": [
+     "f1-3",
+     "f2-3",
+     "f3-3"
+    ]
+   }
+  },
+  {
+   "caption": "负责 e2 的 warp group（每个专家一个）里 sub-warp 0 的 lane 0 一直在等这个数，等到后向 rank 1 的 rdma_recv_count[e2 的本地序号 0][src 0] 原子加 −3 − 1 = −4。",
+   "code": "nvshmemi_ibgda_amo_nonfetch_add(reinterpret_cast<int*>(dst_ptr), -num_tokens_sent - 1, dst_rank, dst_expert_local_idx);",
+   "show": [
+    "rc-2"
+   ],
+   "move": {
+    "rc-2": "fs-2"
+   }
+  },
+  {
+   "caption": "其他专家各自等自己的完成计数器，不等别的专家：e0 发了 2 个，写 −3；e1 一个没发，写 −1；e3 写 −2。rank 0 上的 e0、e1 用 st_release 直写，e3 走 IBGDA 原子加。",
+   "code": "st_release_sys_global(reinterpret_cast<int*>(dst_p2p_ptr), -num_tokens_sent - 1);",
+   "show": [
+    "rc-0",
+    "rc-1",
+    "rc-3"
+   ],
+   "move": {
+    "rc-0": "fs-0",
+    "rc-1": "fs-1",
+    "rc-3": "fs-3"
+   }
+  },
+  {
+   "caption": "rank 1 上负责 (e2, src 0) 的 warp group，sub-warp 1 的 lane 0 用 acquire 语义自旋，读到 −4 不再是 0，解出 n = −(−4) − 1 = 3。",
+   "code": "while ((num_recv_tokens = ld_acquire_sys_global(rdma_recv_count + local_expert_idx * num_ranks + src_rank)) == 0);",
+   "show": [
+    "w-e2"
+   ]
+  },
+  {
+   "caption": "它对 packed_recv_count[0] 做 atomicAdd(3)，领到输出起点 0（若 src 1 的计数先到，起点就排在它后面）；sub-warp 们把槽 0–2 拷到 packed_recv_x[0][0..2]。",
+   "code": "recv_token_begin_idx = atomicAdd(packed_recv_count + local_expert_idx, num_recv_tokens);",
+   "show": [
+    "prc",
+    "px-0",
+    "px-1",
+    "px-2"
+   ],
+   "move": {
+    "px-0": "rx-2-0",
+    "px-1": "rx-2-1",
+    "px-2": "rx-2-2"
+   },
+   "merge": {
+    "prc": [
+     "w-e2"
+    ]
+   }
+  },
+  {
+   "caption": "rank 0 上 (e1, src 0) 读到 −1，解出 n = 0：计数已经到了，确实一个 token 都没有，直接结束。若直接写 0，接收方就分不清「没有 token」和「计数还没到」。",
+   "code": "num_recv_tokens = -num_recv_tokens - 1;",
+   "show": [
+    "w-e1"
+   ]
+  }
+ ]
+}

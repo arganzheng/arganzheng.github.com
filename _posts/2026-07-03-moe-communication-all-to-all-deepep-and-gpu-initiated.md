@@ -455,8 +455,10 @@ flowchart TB
 
 图里的八个槽位是这条队列在某一瞬间的样子：tail 指向发送方下一个要写的槽，head 指向接收方下一个要读的槽，两者之间是已经写好、等着被取走的 token，其余都是空位。发送方在写之前先读一次 head，算出已用槽位数 `tail − head`，剩余空位够一批（`num_max_nvl_chunked_send_tokens`）才继续，不够就自旋等——这也是 `Config` 的构造函数里 `num_max_nvl_chunked_send_tokens < num_max_nvl_chunked_recv_tokens` 那条断言的来源。源码的注释把归属写得很直白：senders are responsible for tails, and receivers are responsible for heads, stored on the receiver side。
 
+{% include anim.html name="moe-communication-nvl-queue-steps" title="channel 队列上发送方推 tail、接收方推 head 的逐步演示（缩小为 8 个槽、每批 3 个 token）" %}
+
 > [!NOTE] Java 经验参照：ArrayBlockingQueue 与 channel 队列
-> `ArrayBlockingQueue` 是一个定长数组加两个下标：生产者写 `putIndex`、消费者读 `takeIndex`，下标到头回到 0，满了生产者等、空了消费者等。这里的 channel 队列是同一个结构：`channel_tail_idx` 是 `putIndex`，`channel_head_idx` 是 `takeIndex`，容量是 `num_max_nvl_chunked_recv_tokens` 个 token，槽位同样按容量取模循环使用。对不上的地方有两处，而且都是这套设计的要点：队列的内存在**消费者**那一侧，生产者是跨 NVLink 的远程写，所以消费者轮询 tail 从不跨链路；满与空的判定没有锁、没有 `Condition`，靠自旋读对方的下标加 release / acquire 的内存序来保证。
+> `ArrayBlockingQueue` 是一个定长数组加两个下标：生产者写 `putIndex`、消费者读 `takeIndex`，下标到头回到 0，满了生产者等、空了消费者等。这里的 channel 队列是同一个结构：`channel_tail_idx` 是 `putIndex`，`channel_head_idx` 是 `takeIndex`，容量是 `num_max_nvl_chunked_recv_tokens` 个 token，槽位同样按容量取模循环使用。对不上的地方有两处，而且都是这套设计的要点：队列的内存在**消费者**那一侧，生产者是跨 NVLink 的远程写，所以消费者轮询 tail 从不跨链路；满与空的判定没有锁、没有 `Condition`，靠自旋读对方的下标：tail 用 release 写、acquire 读，保证接收方看到新 tail 时槽里的数据已经写完；head 只用 relaxed 写回，发送方晚一点看到只会多等一会儿。
 
 `Config` 的五个字段就是这套队列的参数：`num_sms`、`num_max_nvl_chunked_send_tokens` / `num_max_nvl_chunked_recv_tokens`、`num_max_rdma_chunked_send_tokens` / `num_max_rdma_chunked_recv_tokens`。`Buffer.get_dispatch_config(num_ranks)` / `get_combine_config` 是按 rank 数（2、4、8、16、24、32、64、128、144、160）查表的默认值，源码注释写着 `TODO: automatically tune`、README 建议在自己的集群上跑 tests 调优。不在表里的 rank 数直接 `assert` 失败。
 
@@ -534,9 +536,11 @@ low-latency kernel（`internode_ll.cu`）的设计目标是把这三项也拿掉
 
 `internode_ll.cu` 的 `dispatch<kUseFP8, kUseUE8M0, kHidden>` 是一个 kernel 两个阶段，用 `phases` 位掩码选择执行哪些（`configs.cuh`：`LOW_LATENCY_SEND_PHASE 1`、`LOW_LATENCY_RECV_PHASE 2`）：
 
-**send 阶段**。block 数与 warp 分组由 host 侧算出：`num_warp_groups = ceil(num_experts / num_device_sms)`、`num_warps_per_group = 32 / num_warp_groups`、`num_sms = ceil(num_experts / num_warp_groups)`——256 个专家在 132 个 SM 的 H100 上是 2 个 warp group、128 个 block，每个 warp group 负责一个专家。block 里前 `num_warps - 1` 个 warp 按 token 循环（`token_idx = sm_id; token_idx += num_sms`）：读一个 token 的 BF16 行，`kUseFP8` 时每 128 个通道 warp 内归约 amax、算 scale、转 FP8，写进本地 RDMA 发送 buffer 的一个消息槽（16 字节头放源 token 下标）；然后第 `warp_id < num_topk` 个 warp 各负责该 token 的一个目标专家：算出目标 rank 与目标专家的本地序号、目标槽位地址 `rdma_recv_x + dst_expert_local_idx × num_ranks × max_tokens × msg + rank × max_tokens × msg + slot × msg`，`nvshmemi_get_p2p_ptr` 非零（NVLink 可达）就 `UNROLLED_WARP_COPY` 直接写对端显存，否则 `nvshmemi_ibgda_put_nbi_warp(dst_ptr, src_ptr, num_bytes_per_msg, dst_rank, dst_expert_local_idx, lane_id, slot_idx)`。最后一个 warp 统计每个专家的发送数，全部发完后（`atomic_finish_counter_per_expert` 到位）对每个目标 (rank, expert) 发计数：远端 `nvshmemi_ibgda_amo_nonfetch_add(rdma_recv_count + ..., -num_tokens_sent - 1, dst_rank, dst_expert_local_idx)`，NVLink 对端 `st_release_sys_global`。
+**send 阶段**。block 数与 warp 分组由 host 侧算出：`num_warp_groups = ceil(num_experts / num_device_sms)`、`num_warps_per_group = 32 / num_warp_groups`、`num_sms = ceil(num_experts / num_warp_groups)`——256 个专家在 132 个 SM 的 H100 上是 2 个 warp group、128 个 block，每个 warp group 负责一个专家。block 里前 `num_warps - 1` 个 warp 按 token 循环（`token_idx = sm_id; token_idx += num_sms`）：读一个 token 的 BF16 行，`kUseFP8` 时每 128 个通道 warp 内归约 amax、算 scale、转 FP8，写进本地 RDMA 发送 buffer 的一个消息槽（16 字节头放源 token 下标）；然后第 `warp_id < num_topk` 个 warp 各负责该 token 的一个目标专家：算出目标 rank 与目标专家的本地序号、目标槽位地址 `rdma_recv_x + dst_expert_local_idx × num_ranks × max_tokens × msg + rank × max_tokens × msg + slot × msg`，`nvshmemi_get_p2p_ptr` 非零（NVLink 可达）就 `UNROLLED_WARP_COPY` 直接写对端显存，否则 `nvshmemi_ibgda_put_nbi_warp(dst_ptr, src_ptr, num_bytes_per_msg, dst_rank, dst_expert_local_idx, lane_id, slot_idx)`。block 的最后一个 warp 只做统计：扫一遍 `topk_idx`，数出本 block 负责的专家各要发多少 token，记进 shared memory，并给该专家的完成计数器 `atomic_finish_counter_per_expert` 加 `FINISHED_SUM_TAG - sum`（SM 0 的最后一个 warp 还给每个专家加一次 `FINISHED_SUM_TAG`，token warp 每发完一条加 1，三笔凑齐才等于 `FINISHED_SUM_TAG * 2`）。计数由负责该专家的 warp group 发出：它的 sub-warp 0、lane 0 只等这个专家自己的完成计数器到 `FINISHED_SUM_TAG * 2`，不等其他专家，然后向目标 (rank, expert) 发计数：远端 `nvshmemi_ibgda_amo_nonfetch_add(rdma_recv_count + ..., -num_tokens_sent - 1, dst_rank, dst_expert_local_idx)`，NVLink 对端 `st_release_sys_global`。
 
 **recv 阶段**。每个 warp group 负责一个 (本地专家, 来源 rank)：一个 lane 用 `ld_acquire_sys_global` 自旋等 `rdma_recv_count` 非零（`clock64()` 计时，累加进 `dispatch_wait_recv_cost_stats[src_rank]`——第八章排障要用），解码出 token 数，`atomicAdd(packed_recv_count + local_expert_idx, n)` 领一段输出下标，然后把这些槽里的消息拷到 `packed_recv_x[local_expert][...]`——输出直接就是**按本地专家分组**的 `[num_local_experts, num_ranks × max_tokens, hidden]` 布局，`packed_recv_layout_range` 记录每个来源 rank 落在哪一段，`packed_recv_src_info` 记录源 token 下标供 combine 回送。不需要再 permute。
+
+{% include anim.html name="moe-communication-ll-count-steps" title="LL dispatch 领槽号、凑齐完成计数器、发 −n−1、接收方解码的逐步演示（缩小为 2 个 rank、每 rank 2 个专家、3 个 token、top-2）" %}
 
 **hook**。`Buffer::low_latency_dispatch`（`deep_ep.cpp`）里：
 
@@ -561,7 +565,7 @@ flowchart TB
         C{"nvshmemi_get_p2p_ptr 非零？"}
         D["<b>NVLink 可达</b><br/>UNROLLED_WARP_COPY 直写对端显存"]
         E["<b>nvshmemi_ibgda_put_nbi_warp</b><br/>• warp 自己写 WQE、敲 doorbell<br/>• qp_id = dst_expert_local_idx"]
-        F["<b>最后一个 warp：本 rank 全部发完后</b><br/>对每个 (dst_rank, expert) 原子加<br/>rdma_recv_count = -num_sent - 1"]
+        F["<b>负责该专家的 warp group：等本专家发完</b><br/>• 完成计数器到 2 × FINISHED_SUM_TAG<br/>• 向 (dst_rank, expert) 原子加 rdma_recv_count = -num_sent - 1"]
         A --> B --> C
         C -- "是" --> D --> F
         C -- "否" --> E --> F
@@ -625,7 +629,9 @@ nvshmemi_ibgda_put_nbi_warp(uint64_t req_rptr, uint64_t req_lptr, size_t bytes, 
 }
 ```
 
-`ibgda_submit_requests` 先 `__threadfence()` 保证 WQE 写完，用 `atomicCAS` 等到前面的槽位都已填好（多个 warp 并发占槽，提交必须按序），然后 `ibgda_post_send`：`ibgda_update_dbr` 用 `st_na_release` 把新的生产者下标写进 doorbell record，`ibgda_ring_db` 把一个 8 字节的控制段（`opmod_idx_opcode`、`qpn_ds`）`st_na_release` 到 `qp->tx_wq.bf`——这就是映射进 GPU 地址空间的**网卡 doorbell 寄存器**。默认情况下不是每条消息都敲门（`kNumRequestInBatch = 4`，每 4 条敲一次，`kAlwaysDoPostSend` 强制），`state->use_async_postsend` 为真时（CPU-assisted 模式）只更新 `prod_idx`，由 CPU 去敲。完成检查是 `ibgda_poll_cq`：GPU 轮询 CQ 里的 wqe counter，`nvshmemi_ibgda_quiet` 等到本 QP 的 `prod_idx` 全部完成。
+`ibgda_submit_requests` 先 `__threadfence()` 保证 WQE 写完，用 `atomicCAS` 等到前面的槽位都已填好（多个 warp 并发占槽，提交必须按序），然后 `ibgda_post_send`：`ibgda_update_dbr` 用 `st_na_release` 把新的生产者下标写进 doorbell record，`ibgda_ring_db` 把一个 8 字节的控制段（`opmod_idx_opcode`、`qpn_ds`）`st_na_release` 到 `qp->tx_wq.bf`——这就是映射进 GPU 地址空间的**网卡 doorbell 寄存器**。默认情况下不是每条消息都敲门（`kNumRequestInBatch = 4`，每 4 条敲一次，`kAlwaysDoPostSend` 强制）。LL dispatch 传进来的 `message_idx` 就是 `slot_idx`，最后不满 4 条的那几条不单独敲：随后的计数原子加走同一条 QP（`qp_id` 同为目标专家的本地序号），`nvshmemi_ibgda_amo_nonfetch_add` 用 `ibgda_submit_requests<true>` 必定 post，`atomicMax` 把 `prod_idx` 推过前面所有写好的 WQE，一次门铃把它们一起交出。`state->use_async_postsend` 为真时（CPU-assisted 模式）只更新 `prod_idx`，由 CPU 去敲。完成检查是 `ibgda_poll_cq`：GPU 轮询 CQ 里的 wqe counter，`nvshmemi_ibgda_quiet` 等到本 QP 的 `prod_idx` 全部完成。
+
+{% include anim.html name="moe-communication-ibgda-doorbell-steps" title="多个 warp 在一条 QP 上占 WQE 槽、按序提交、每 4 条敲一次门铃的逐步演示（缩小为 8 个 WQE 槽、5 条消息）" %}
 
 这段代码回答了《RDMA 与 GPUDirect》和《NCCL 架构》留下的问题：**GPU 为什么"不能"驱动网卡，以及现在为什么能**。不能，是因为 QP 的队列、DBR 和 doorbell 页原本只映射给 CPU，verbs 库是 CPU 侧代码；能，是因为 IBGDA 让 NVSHMEM 在初始化时用 DevX 把这三样东西的地址交给 GPU（doorbell 页要经 `PeerMappingOverride` 允许 GPU 写另一个 PCIe 设备的 BAR），之后 GPU 线程对它们的 store 就是 PCIe 上的写事务，与 CPU 写没有区别。
 

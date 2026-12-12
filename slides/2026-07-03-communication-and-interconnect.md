@@ -733,6 +733,36 @@ flowchart LR
 
 <!-- v -->
 
+### channel 队列：发送方推 tail，接收方推 head
+
+![NVLink channel 队列的 head / tail：8 个槽、每批 3 个 token 的逐步过程](/img/in-post/moe-communication-nvl-queue-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /moe-communication-all-to-all-deepep-and-gpu-initiated.html 四.3，原文里这张图可以逐步播放。缩小为 8 个槽、每批 3 个（真实 8 rank 配置每批 6、容量 256）：发送方读 head = 0、写槽 0–2、tail = 3；接收方读到 tail = 3，拷到 recv_x[10..12]（10 = rank_prefix_matrix 的 4 + channel_prefix_matrix 的 6），head = 3；发送方再写到 tail = 9（槽 6、7、0 回绕），已用 6、空位 2 < 3 自旋；接收方取走 6 个、head = 9，发送方继续。tail 是 release / acquire，head 只用 relaxed 写回。
+</aside>
+
+<!-- v -->
+
+### LL dispatch：计数随数据走
+
+![LL dispatch 的计数随数据走：领槽号、完成计数器到 2·TAG、发 −n−1、接收方解码](/img/in-post/moe-communication-ll-count-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /moe-communication-all-to-all-deepep-and-gpu-initiated.html 五.2，原文里这张图可以逐步播放。rank 0 的 3 个 token、top-2：atomicAdd 领槽号，写进对端 [本地专家][src][槽]；完成计数器 = TAG + (TAG − sum) + 每条 +1，到 2048 = 2·TAG 才发计数，由负责该专家的 warp group 发、只等本专家。e0、e1、e2、e3 发 2、0、3、1 个，写 −3、−1、−4、−2；接收方读到 −4 解出 3，atomicAdd packed_recv_count 领起点 0；−1 表示「到了，但 0 个」。
+</aside>
+
+<!-- v -->
+
+### IBGDA：warp 占 WQE、按序提交、批量敲门铃
+
+![IBGDA：warp 占 WQE 槽、按序提交、每 4 条消息敲一次门铃](/img/in-post/moe-communication-ibgda-doorbell-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /moe-communication-all-to-all-deepep-and-gpu-initiated.html 五.4，原文里这张图可以逐步播放。warp A、B 原子加 resv_head 领 WQE 0、1；B 先写完也要等 A 把 ready_head 推到 1。message 0–2 不敲门铃，message 3 时 (3 + 1) % 4 = 0：atomicMax prod_idx → 4、写 DBR、写 BF 门铃，网卡经 PCIe 取 WQE 0–3。message 4 不敲，随后的计数 AMO 占 WQE 5、必定 post，prod_idx → 6，一次门铃把 4、5 一起交出。
+</aside>
+
+<!-- v -->
+
 
 ### 要点
 

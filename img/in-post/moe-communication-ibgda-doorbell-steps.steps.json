@@ -1,0 +1,145 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "caption": "两个 token 发往同一个专家，两个 warp 都走这条 QP。各自的 lane 0 调 ibgda_reserve_wqe_slots，对 resv_head 原子加 1：A 拿到 0，B 拿到 1，resv_head = 2。随后 lane 们并行填各自的 WQE。",
+   "code": "base_wqe_idx = ibgda_reserve_wqe_slots(qp, num_wqes);",
+   "show": [
+    "h1",
+    "q1-0",
+    "q1-1",
+    "v1-0",
+    "v1-1",
+    "v1-2"
+   ],
+   "move": {
+    "q1-0": "w-0",
+    "q1-1": "w-1"
+   }
+  },
+  {
+   "caption": "B 的 WQE 先写完，__threadfence 之后用 atomicCAS(ready_head, 1, 2) 提交，但 ready_head 还是 0：前面的 WQE 0 没写好，B 在这里自旋。",
+   "code": "while (atomicCAS(ready_idx, base_wqe_idx, new_wqe_idx) != base_wqe_idx);",
+   "show": [
+    "h2",
+    "q2-1",
+    "spin2",
+    "v2-0",
+    "v2-1",
+    "v2-2",
+    "spin2t"
+   ],
+   "move": {
+    "q2-1": "q1-1"
+   }
+  },
+  {
+   "caption": "A 写完，CAS(0 → 1) 成功；B 的 CAS(1 → 2) 紧接着成功，ready_head = 2。两条消息的 message_idx 是 0、1，(i + 1) % 4 都不为 0，都不 post：prod_idx 仍是 0，网卡还不知道有活。",
+   "code": "if (kAlwaysDoPostSend or (message_idx + 1) % kNumRequestInBatch == 0)",
+   "show": [
+    "h3",
+    "q3-0",
+    "v3-0",
+    "v3-1",
+    "v3-2"
+   ],
+   "move": {
+    "q3-0": "q1-0"
+   }
+  },
+  {
+   "caption": "第 3 个 token 的 warp C：message_idx = 2，占 WQE 2，CAS 2 → 3。(2 + 1) % 4 ≠ 0，还是不敲。",
+   "code": "if (kAlwaysDoPostSend or (message_idx + 1) % kNumRequestInBatch == 0)",
+   "show": [
+    "h4",
+    "q4-2",
+    "v4-0",
+    "v4-1",
+    "v4-2"
+   ],
+   "move": {
+    "q4-2": "w-2"
+   }
+  },
+  {
+   "caption": "warp D：message_idx = 3，CAS 3 → 4 后 (3 + 1) % 4 = 0，进 ibgda_post_send：先 atomicMax 把 prod_idx 从 0 推到 4（quiet 靠它知道要等到哪）。",
+   "code": "old_prod_idx = atomicMax(reinterpret_cast<unsigned long long int*>(&mvars->tx_wq.prod_idx), new_prod_idx);",
+   "show": [
+    "h5",
+    "q5-3",
+    "v5-0",
+    "v5-1",
+    "v5-2"
+   ],
+   "move": {
+    "q5-3": "w-3"
+   }
+  },
+  {
+   "caption": "prod_idx 变大了，于是把 4 写进门铃记录 DBR（显存里），再把 8 字节控制段（含 prod_idx 4 和 QP 号）写到映射进 GPU 地址空间的网卡 BF 寄存器：这是一次跨 PCIe 的写。",
+   "code": "st_na_release(bf_ptr, *(reinterpret_cast<uint64_t*>(&ctrl_seg)));",
+   "show": [
+    "v5-3"
+   ],
+   "merge": {
+    "v5-3": [
+     "v5-2"
+    ]
+   }
+  },
+  {
+   "caption": "网卡看到 prod_idx 到 4，经 PCIe 从 GPU 显存读 WQE 0–3，按里面的地址 DMA 读 4 个 token 的数据，发出 4 个 RDMA WRITE。CPU 一直不在路径上。",
+   "show": [
+    "h6",
+    "q6-0",
+    "q6-1",
+    "q6-2",
+    "q6-3"
+   ],
+   "move": {
+    "q6-3": "q5-3"
+   }
+  },
+  {
+   "caption": "第 5 个 token 的 warp E：message_idx = 4，CAS 4 → 5，(4 + 1) % 4 ≠ 0，不 post。prod_idx 仍是 4，WQE 4 写好了但网卡不知道。",
+   "code": "if (kAlwaysDoPostSend or (message_idx + 1) % kNumRequestInBatch == 0)",
+   "show": [
+    "h7",
+    "q7-4",
+    "v7-0",
+    "v7-1",
+    "v7-2"
+   ],
+   "move": {
+    "q7-4": "w-4"
+   }
+  },
+  {
+   "caption": "5 个 token 都发完，负责该专家的 warp group 发计数 −5 − 1 = −6：nvshmemi_ibgda_amo_nonfetch_add 在同一条 QP 上占 WQE 5，用 submit<true> 必定 post，prod_idx 4 → 6，一次门铃把 WQE 4、5 一起交出。",
+   "code": "ibgda_submit_requests<true>(qp, my_wqe_idx, 1);",
+   "show": [
+    "h8",
+    "q8-5",
+    "v8-0",
+    "v8-1",
+    "v8-2",
+    "v8-3"
+   ],
+   "move": {
+    "q8-5": "w-amo"
+   }
+  },
+  {
+   "caption": "网卡读 WQE 4、5：第 5 个 token 的 RDMA WRITE 和计数的原子加按提交顺序发出。剩下不满 4 条的消息不需要单独敲门铃，同一条 QP 上随后那次必定 post 的计数 AMO 会把它们一起交出。",
+   "show": [
+    "h9",
+    "q9-4",
+    "q9-5"
+   ],
+   "move": {
+    "q9-4": "q7-4",
+    "q9-5": "q8-5"
+   }
+  }
+ ]
+}
