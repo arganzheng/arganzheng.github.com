@@ -141,6 +141,7 @@ Table: 一次 all_reduce 牵着的对象：谁创建、活在哪、活多久、�
 | 八 | 错误处理与超时 | watchdog 每 100 ms 做什么<br/>超时后的四种处置<br/>heartbeat monitor<br/>timeout 参数到底约束什么 |
 | 九 | 对照 | Gloo、UCC、vLLM 的 PyNccl；对称内存与 NCCL 的关系 |
 | 十 | 小结 | 要点、检查项、源码位置、comm-probe 的 `overlap_bench.py` |
+| 十一 | 自测 | 5 道题，答案折叠在题后 |
 
 Table: 本文的章节安排
 

@@ -595,6 +595,8 @@ AxisInfo 的独特之处在于它是**按张量维度**的：LLVM 的分析作�
 5. 消费公式：alignment = min(divisibility / 元素字节数, contiguity)；向量宽度 = min(128 bit 能装几个, alignment, layout 给的连续数)；mask 的 constancy 再取一次 min。`M % 16 == 0` 通过 `cmp` 的 constancy 规则影响 store 的谓词数。
 6. 丢信息的常见写法：运行时值做乘数或模数、两个 `arange` 相加、不对齐的切片指针、循环增量不对齐。`tl.multiple_of` 恢复的只是被它直接标注的那个值。
 
+AxisInfo 给出了每个访存指针"每线程最多能连续拿几个元素"的上界。但 TTIR 里的张量还没有任何线程的概念——`tensor<128x32xbf16>` 只是 4096 个元素。下一篇进入 Triton 编译器最核心的一层：**layout**。每个张量类型带上一个 encoding 属性，精确规定 4096 个元素在 4 个 warp、128 个线程、每线程若干寄存器之间怎样分布；`#blocked`、`#slice`、`#nvidia_mma`、`#dot_op`、`#shared` 各是什么；Triton 3.x 用 $$\mathbb{F}_2$$ 上的线性映射（Linear Layout）把它们统一成一种数学对象；`ConvertTritonToTritonGPU` 怎样给每个张量选初始 layout；Coalesce 怎样拿本篇的 alignment 为 load / store 重选 layout。
+
 ## 十一、自测
 
 1. `offs = tl.arange(0, 64) * 2`，`ptrs = x_ptr + offs`（f32，`x_ptr` 对齐 16）。`offs` 与 `ptrs` 的 contiguity / divisibility 各是多少？每线程能连续拿几个元素？
@@ -633,10 +635,6 @@ AxisInfo 的独特之处在于它是**按张量维度**的：LLVM 的分析作�
    <details markdown="1"><summary>答案</summary>
    `multiple_of` 把 `x` 定义 op 上的 `tt.divisibility` 设为 16，AxisInfo 直接采用，影响 Coalesce 的 layout 选择和 load / store 的向量宽度——提示错误时编译器会生成对未对齐地址的 128 bit 访存，运行时结果错误或非法地址错误。`assume` 生成 `llvm.intr.assume`，只被 LLVM 后端的优化用到（可能改善标量地址运算的指令选择），对 Triton 层的 layout 与向量化没有影响；提示错误在 LLVM 里同样是未定义行为，但通常影响更小。两者都不是运行时检查。
    </details>
-
-## 下一篇
-
-AxisInfo 给出了每个访存指针"每线程最多能连续拿几个元素"的上界。但 TTIR 里的张量还没有任何线程的概念——`tensor<128x32xbf16>` 只是 4096 个元素。下一篇进入 Triton 编译器最核心的一层：**layout**。每个张量类型带上一个 encoding 属性，精确规定 4096 个元素在 4 个 warp、128 个线程、每线程若干寄存器之间怎样分布；`#blocked`、`#slice`、`#nvidia_mma`、`#dot_op`、`#shared` 各是什么；Triton 3.x 用 $$\mathbb{F}_2$$ 上的线性映射（Linear Layout）把它们统一成一种数学对象；`ConvertTritonToTritonGPU` 怎样给每个张量选初始 layout；Coalesce 怎样拿本篇的 alignment 为 load / store 重选 layout。
 
 [^q0]: 沿使用者的推理链：`tt.get_program_id` 没有 visitor，落到悲观值 [1] [1] [1]；`arith.constant 1024` 的 divisibility 是 1024；`arith.muli %pid, %c1024` 按乘法规则 divisibility = 1 × 1024 = 1024（`pid` 不连续，不按 1 计），contiguity 1；`tt.splat` 把它变成 tensor，constancy = 1024、divisibility 1024、contiguity 1；`tt.make_range {0, 1024}` 是 contiguity 1024、divisibility $$2^{30}$$、constancy 1；`arith.addi` 的 contiguity = max(gcd(const(lhs)=1024, contig(rhs)=1024), gcd(contig(lhs)=1, const(rhs)=1)) = 1024，divisibility 走"至少一边不连续、且有一边连续"的分支 = gcd(1024, $$2^{30}$$, 结果 contiguity 1024 × 1) = 1024。所以 `offs`：contiguity 1024、divisibility 1024。`test-alignment.mlir` 的 `@store_constant_align` 是同一条链在 128 上的实例，结果 [128] [128] [1]。详见[第四章 §2、§3](#四传递函数每种-op-的规则)与[第七章](#七信息怎么丢)。
 

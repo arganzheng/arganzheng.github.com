@@ -535,6 +535,8 @@ class Qwen2ForCausalLM(LlamaForCausalLM): ...
 - loss 不在建模文件里：按类名分派到 `ForCausalLMLoss`，升 fp32、垫 `-100` 左移一位、`ignore_index=-100`、`num_items_in_batch` 修梯度累积。
 - 读新模型先读 `modular_*.py`。
 
+本篇的前向在 `logits` 处结束。推理时接下来发生的事——temperature、top-k、top-p、repetition penalty 各是一个 `LogitsProcessor`，停止条件是 `StoppingCriteria`，`generate` 怎么在 prefill 与 decode 之间切换 `logits_to_keep`、怎么把 `DynamicCache` 传下去——是 `generation/utils.py` 那 4000 行的内容。下一篇沿 `model.generate(**inputs, max_new_tokens=32, do_sample=True, top_p=0.9)` 走一遍。
+
 ## 十、自测
 
 1. 一个 Hub 仓库的 `config.json` 里 `"model_type": "qwen2"`、`"architectures": ["Qwen2ForSequenceClassification"]`。`AutoModelForCausalLM.from_pretrained` 会实例化哪个类？加载时会出现哪类键？
@@ -566,9 +568,5 @@ class Qwen2ForCausalLM(LlamaForCausalLM): ...
    <details markdown="1"><summary>答案</summary>
    垫一个 `-100` 后左移，`shift_labels` 的前 $$p-1$$ 个是 `-100`（原第 $$1..p-1$$ 位的 label 左移到 $$0..p-2$$），末位也是 `-100`，有效位置 $$T - p$$ 个（位置 $$p-1 \ldots T-2$$ 的 logits 预测原第 $$p \ldots T-1$$ 位的 token），`reduction="mean"` 对它们平均。传入 `num_items_in_batch` 时改为 `reduction="sum"` 再除以它——Trainer 传的是整个梯度累积周期里所有小 batch 的有效 token 总数，使每个 token 的权重相同。
    </details>
-
-## 下一篇
-
-本篇的前向在 `logits` 处结束。推理时接下来发生的事——temperature、top-k、top-p、repetition penalty 各是一个 `LogitsProcessor`，停止条件是 `StoppingCriteria`，`generate` 怎么在 prefill 与 decode 之间切换 `logits_to_keep`、怎么把 `DynamicCache` 传下去——是 `generation/utils.py` 那 4000 行的内容。下一篇沿 `model.generate(**inputs, max_new_tokens=32, do_sample=True, top_p=0.9)` 走一遍。
 
 [^q0]: 加载六步：`AutoConfig` 读 `config.json` 取 `model_type` → `modeling_auto.py` 的表查到 `Qwen2ForCausalLM`（惰性导入）→ 解析 `model.safetensors`（或 index + 分片）→ `torch.device("meta")` 下 `cls(config)` 建骨架 → `safe_open` mmap 按名字填权重、归类 missing / unexpected / mismatched → `tie_weights`、初始化缺失键、`eval()`。前向：`Qwen2ForCausalLM.forward` → `Qwen2Model.forward`（`embed_tokens` → `create_causal_mask` → `rotary_emb` 算一次 cos / sin → 24 × `DecoderLayer`：RMSNorm → `Attention`（q/k/v_proj → RoPE → `cache.update` → `ALL_ATTENTION_FUNCTIONS[sdpa]` → o_proj）→ 残差 → RMSNorm → MLP → 残差 → `norm`）→ `lm_head` → `loss_function` 按类名分派到 `loss/loss_utils.py` 的 `ForCausalLMLoss`（升 fp32、垫 `-100` 左移、`ignore_index`）。详见[第三章](#三权重怎么装进去)至[第七章](#七从-logits-到-loss)。

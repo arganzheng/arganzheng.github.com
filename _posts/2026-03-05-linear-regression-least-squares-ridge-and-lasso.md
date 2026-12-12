@@ -904,6 +904,8 @@ Table: 加州房价——每一步的训练 / 测试 RMSE（美元）与 $$R^2$$
 
 配套代码：本文全部数字与图由 [`classical-ml/02_linear_regression.py`](https://github.com/arganzheng/ai-learning-labs/blob/main/classical-ml/02_linear_regression.py)（`line` / `surface` / `gd` / `scaling` / `collinear` / `paths` / `geometry` / `wd` / `smooth` / `robust` / `step` / `solvers` / `soft` / `align` 十四个子实验）与 [`case_02_housing_regression.py`](https://github.com/arganzheng/ai-learning-labs/blob/main/classical-ml/case_02_housing_regression.py)（第九章案例）产生，CPU 上半分钟跑完。
 
+下一篇把线性回归的输出过一个 sigmoid，变成预测概率的**逻辑回归**——每一个神经网络分类头的原型；然后证明奖励模型就是一个作用在"两个回答的特征差"上的逻辑回归，它的准确率上限由标注一致性决定。
+
 ## 十一、自测
 
 1. 三个点 $$(0, 1), (1, 3), (2, 4)$$，用第三章的两个方程手算最小二乘直线。
@@ -969,10 +971,6 @@ Table: 加州房价——每一步的训练 / 测试 RMSE（美元）与 $$R^2$$
    先对齐损失写法：平均式的 $$\lambda = 0.01$$ 对应求和式 `alpha` $$= n\lambda$$（$$n$$ 是训练样本数），不是 0.01；再查截距——scikit-learn 不惩罚截距，PyTorch 的 `weight_decay` 默认连 bias 一起衰减；最后查 PyTorch 的损失是否带 $$\frac{1}{2}$$ 或 `mean` / `sum`（第六章第 5 节的换算表）。
 
    </details>
-
-## 下一篇
-
-下一篇把线性回归的输出过一个 sigmoid，变成预测概率的**逻辑回归**——每一个神经网络分类头的原型；然后证明奖励模型就是一个作用在"两个回答的特征差"上的逻辑回归，它的准确率上限由标注一致性决定。
 
 [^q0]: 它解的是正规方程 $$X^T X w = X^T y$$——对残差平方和求导令为零得到的一个 $$d \times d$$ 线性方程组；几何上是把 $$y$$ 投影到特征张成的平面。因为损失是二次的、碗只有一个底，所以一步能解出；$$d > n$$ 或特征共线时 $$X^T X$$ 不可逆，要加 Ridge。详见[第三章](#三闭式解)。
 [^q1]: 损失是一个碗，但通常是一条斜的窄沟：陡的方向限制学习率（上限 $$2 / \lambda_{\max}$$，20 个点的直线是 0.027），缓的方向要走很远——条件数越大越慢；超过上限就在沟壁间越跳越高、发散。特征量纲不同（条件数 540 万）与特征共线是两种典型的坏地形，标准化与 Ridge 分别修它们。详见[第四章](#四梯度下降)、[第五章](#五地形不好走的两种情形)。

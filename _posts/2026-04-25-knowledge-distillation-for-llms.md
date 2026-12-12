@@ -386,7 +386,7 @@ Table: 公开蒸馏配方
 
 `trl` 的 `GKDTrainer` 把第二到四章的选项压成三个参数：
 
-```python title="trl 的 GKDTrainer：lmbda、beta 与 seq_kd"
+```python title="trl 的 GKDTrainer：lmbda、beta 与 temperature"
 from trl import GKDTrainer, GKDConfig
 
 cfg = GKDConfig(

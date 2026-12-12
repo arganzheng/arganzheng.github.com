@@ -555,6 +555,8 @@ Eigenfaces 在 1990 年代是最好的人脸识别方法，今天没有人这样
 
 配套代码：本文全部数字与图由 [`classical-ml/08_dimensionality_reduction.py`](https://github.com/arganzheng/ai-learning-labs/blob/main/classical-ml/08_dimensionality_reduction.py) 产生（`geometry` / `pca` / `reconstruct` / `svd` / `tsne` / `anisotropy` / `spectrum` / `scaling` / `neighbors` / `faces` 十个子实验；第八章案例由 [`case_08_eigenfaces.py`](https://github.com/arganzheng/ai-learning-labs/blob/main/classical-ml/case_08_eigenfaces.py) 产生，首次运行下载 4 MB；句向量复用上一篇的 `out/sentence_embeddings.npz`，权重谱读本地缓存的 Qwen2.5-0.5B）；新增 UMAP 对照使用 `umap-learn==0.5.7`，首次模型/数据下载及编译缓存会增加耗时。
 
+下一篇讲无监督学习在数据工程里最重要的一个应用：万亿 token 的近似去重——Jaccard、MinHash 的无偏估计、LSH 的 S 曲线，以及"Jaccard 大于 0.7 视为重复"是怎么定出来的。
+
 ## 十、自测
 
 1. 为什么 PCA 前要减均值？不减会怎样？
@@ -604,10 +606,6 @@ Eigenfaces 在 1990 年代是最好的人脸识别方法，今天没有人这样
    同时看原始向量对的余弦分布、均值向量与 PCA 谱。首成分占比 26% 表示中心化后的变化集中，但没有通用的“正常应多小”阈值；单靠它不能判定窄锥，也不能决定删除几个方向。
 
    </details>
-
-## 下一篇
-
-下一篇讲无监督学习在数据工程里最重要的一个应用：万亿 token 的近似去重——Jaccard、MinHash 的无偏估计、LSH 的 S 曲线，以及"Jaccard 大于 0.7 视为重复"是怎么定出来的。
 
 [^q0]: 它找的是投影后方差最大、等价地重建误差最小的方向（勾股定理：投影长度² + 残差² = 常数）。对中心化数据 $$X_c = U\Sigma V^T$$，协方差矩阵 $$C = X_c^T X_c / (n-1) = V \frac{\Sigma^2}{n-1} V^T$$ 恰好是特征分解——$$V$$ 的列是主成分方向、$$\sigma^2/(n-1)$$ 是方差，所以 PCA 就是 SVD；三种算法前 3 个方差全是 179.01 / 163.72 / 141.79。详见[第二章](#二pca-的几何)、[第四章](#四三个名字一件事)。
 [^q1]: 先用 PCA 的解释方差看有效维度（手写数字 64 维里 29 维解释 95%），画图时先 PCA 到 30–50 维再 t-SNE / UMAP 到 2 维。PCA 前两维只能分开差别最大的类（KNN 0.60），t-SNE 能把十类各成一团（0.98），但这些 KNN 数字仅是整图诊断；t-SNE/UMAP 不保证局部每一对或全局距离不失真，须在原空间及多组参数下核查。UMAP 可以变换新点，但不等价于 PCA 的可重建线性投影。详见[第六章](#六画在二维上)。

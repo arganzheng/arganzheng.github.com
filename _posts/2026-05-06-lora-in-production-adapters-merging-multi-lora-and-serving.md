@@ -268,6 +268,8 @@ Table: LoRA 上线前的检查项
 - multi-LoRA 服务：8B 上 50 个客户是 20 GB 对 800 GB；显存按 `max_loras × max_lora_rank` 预留，kernel 按 adapter 分组做瘦 GEMM。
 - 新 token 学不会是因为 embedding 冻结；`trainable_token_indices` 几 KB 修好，`modules_to_save` 要 136M。
 
+三篇正文到此结束：低秩假设与四本账、每个旋钮的对照数字、从 adapter 文件到 multi-LoRA 服务。[系列总结](/lora-series-recap-and-self-test.html)把三篇压成一张速查表，拎出贯穿三篇的四条线、列常见误区，再给一套通关自测。
+
 ## 九、自测
 
 1. 一个 8B 模型全部线性层 $$r = 32$$ 的 adapter 多大？BF16 底座多大？50 个客户各一个 adapter，两种服务方案各占多少存储？
@@ -305,7 +307,3 @@ Table: LoRA 上线前的检查项
    <details markdown="1"><summary>答案</summary>
    加载报错（rank 超过槽位）。改成 64 后槽位是 $$4 \times 167.8\text{M} \times 2 = 1.34$$ GB，原来是 $$4 \times 41.9\text{M} \times 2 = 0.34$$ GB，多 1 GB，从 KV cache 里扣——即使其他三个客户都是 $$r = 16$$，槽位也按最大秩预留。
    </details>
-
-## 下一篇
-
-三篇正文到此结束：低秩假设与四本账、每个旋钮的对照数字、从 adapter 文件到 multi-LoRA 服务。[系列总结](/lora-series-recap-and-self-test.html)把三篇压成一张速查表，拎出贯穿三篇的四条线、列常见误区，再给一套通关自测。

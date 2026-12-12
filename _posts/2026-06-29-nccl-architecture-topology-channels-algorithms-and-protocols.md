@@ -206,6 +206,7 @@ $$
 | 九 | 执行期 | ncclEnqueueCheck → group → plan → 一个 kernel<br/>primitives<br/>proxy 线程<br/>send/recv 配对 |
 | 十 | 读日志 | INFO 日志的格式与逐行解读<br/>改拓扑文件观察决策变化<br/>排障检查清单 |
 | 十一 | 小结 | 要点、检查项、源码位置、comm-probe 增量 `nccl_log_reader.py` |
+| 十二 | 自测 | 5 道题，答案折叠在题后 |
 
 Table: 本文的章节安排
 

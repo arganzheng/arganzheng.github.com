@@ -421,8 +421,6 @@ Table: 跨步缓存在四个引擎里的实现对照
 
 Table: 跨步缓存的规则与数字小结
 
-### 下一篇
-
 图像上 attention 只占 20%，缓存跳的是整步。到视频，$$N$$ 到十万、attention 占七成以上，冗余的另一种形态出现了：不是步与步之间，而是**token 与 token 之间**——大部分 token 对彼此的注意力接近零。[《视频：长序列 attention》](/video-diffusion-long-sequence-attention-and-sparsity.html)讨论视频的长序列 attention 账与稀疏化。
 
 ## 十、自测

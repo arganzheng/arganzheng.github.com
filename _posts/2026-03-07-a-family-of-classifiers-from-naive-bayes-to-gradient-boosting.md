@@ -847,6 +847,8 @@ Table: 三个案例并排
 
 配套代码：本文全部数字与图由 [`classical-ml/04_naive_bayes_knn_and_trees.py`](https://github.com/arganzheng/ai-learning-labs/blob/main/classical-ml/04_naive_bayes_knn_and_trees.py)（`compare` / `grid` / `bayes` / `nb` / `knn` / `curse` / `tree` / `depth` / `mnb` / `knn_rules` / `split` / `grow` / `diag` 十三个子实验）与 [`case_04_nb_knn_tree.py`](https://github.com/arganzheng/ai-learning-labs/blob/main/classical-ml/case_04_nb_knn_tree.py)（第六章三个案例，首次运行下载 MNIST 12 MB + 泰坦尼克 100 KB）产生，CPU 上两分钟内跑完。
 
+下一篇讲 SVM：同样是画一条直线分两类，它选的是**离两类都最远**的那条（最大间隔）；再用核技巧把直线变弯——在第一章那张图里画出平滑曲线的就是它。
+
 ## 八、自测
 
 1. 先验 $$P(\text{垃圾}) = 0.3$$，"中奖"在垃圾邮件里出现概率 0.5、正常邮件里 0.02。含"中奖"的邮件是垃圾邮件的概率？
@@ -896,10 +898,6 @@ Table: 三个案例并排
    过拟合；限制深度（本文深度 6 最好）、叶子最少样本数 / 剪枝、集成（随机森林，[《集成》](/ensembles-random-forest-and-gradient-boosting.html)）。
 
    </details>
-
-## 下一篇
-
-下一篇讲 SVM：同样是画一条直线分两类，它选的是**离两类都最远**的那条（最大间隔）；再用核技巧把直线变弯——在第一章那张图里画出平滑曲线的就是它。
 
 [^q0]: 朴素 = 假设特征在给定类别下彼此独立，于是 $$P(x \mid c) = \prod_j P(x_j \mid c)$$，取对数相加。不成立时同一份证据被重复计数、概率过度自信：总表里它 0.837 输给逻辑回归 0.853，去掉 4 个冗余特征后 0.852 反超。分类只要顺序对，所以它常常仍然够用。详见[第二章](#二朴素贝叶斯算概率)。
 [^q1]: KNN 的本质是"找最相似的几个"——这就是检索：RAG 找最近的 $$k$$ 段文本、few-shot 选最像的示例、去重先召回候选对、污染检测找最近的训练样本。代价是预测时要算与全部样本的距离（$$O(n)$$），近似最近邻索引降到 $$O(\log n)$$；前提是先有好的低维 embedding，否则维度灾难让所有距离都差不多。详见[第三章](#三knn找邻居)。

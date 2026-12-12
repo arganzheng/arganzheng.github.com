@@ -894,6 +894,8 @@ Table: 同一个 matmul 谁做决定
 7. 每次 lowering 丢掉信息，所以每个优化要做在信息还在的最高一层；渐进式下降就是为每类优化准备一层 IR。Triton 的 TTIR / TTGIR 分界线是"layout 何时进入类型"。
 8. 标量 IR 丢掉了张量语义——融合、layout、匹配矩阵指令、内存规划、自动微分都做不了；GPU 又多出"线程映射"这一维。ML 编译器分图编译器、kernel 编译器、通用后端三类，Triton 是第二类，建在 MLIR（基础设施）和 LLVM（后端）上。
 
+这一篇建立了词汇：IR、SSA、数据流分析、pass、lowering。这些词最成熟的实现是 LLVM，它也是 Triton、TVM、XLA 最后都要落到的那一层。下一篇讲 LLVM 本身：IR 的完整结构、pass manager、后端的三件事（指令选择、调度、寄存器分配），以及 GPU 特有的部分——NVPTX 后端怎样表示地址空间和 `nvvm` intrinsic，PTX 为什么是"虚拟"的，`ptxas` 作为第二个编译器决定了什么。
+
 ## 十一、自测
 
 1. 下面的 CFG：`A → B`，`A → C`，`B → D`，`C → D`，`D → E`。写出每个块的直接支配者，以及 DF(B)、DF(C)、DF(D)。
@@ -925,10 +927,6 @@ Table: 同一个 matmul 谁做决定
    <details markdown="1"><summary>答案</summary>
    前者做不到、后者能做：把 `a @ b` 匹配到 `mma.sync` / `wgmma`（标量循环里识别矩阵乘几乎不可能，`tt.dot` 一个 op 直接选指令）；或者把 `+ c` 和 `relu` 融合进 GEMM 的 epilogue（在 TTGIR 上它们是同一个 kernel 里累加器 layout 上的逐元素 op）。两者都做不到：如果 `out` 接下来要喂给另一个 matmul，决定"这两个 matmul 要不要合成一个 kernel、`out` 要不要落回 HBM"——这需要看到两个 kernel 之外的图，是 Inductor / XLA 这类图编译器的融合决策；一个 Triton kernel 只知道自己。
    </details>
-
-## 下一篇
-
-这一篇建立了词汇：IR、SSA、数据流分析、pass、lowering。这些词最成熟的实现是 LLVM，它也是 Triton、TVM、XLA 最后都要落到的那一层。下一篇讲 LLVM 本身：IR 的完整结构、pass manager、后端的三件事（指令选择、调度、寄存器分配），以及 GPU 特有的部分——NVPTX 后端怎样表示地址空间和 `nvvm` intrinsic，PTX 为什么是"虚拟"的，`ptxas` 作为第二个编译器决定了什么。
 
 [^q0]: LLVM 上的优化指**标量层**的改写：`fmul + fadd → fma` 的指令组合、把最内层循环的若干次标量运算打包成 SIMD 的向量化、循环展开、不变量外提、寄存器级的复制传播——全部以"一个线程的一条指令流"为对象，依赖 SSA 的 use-def 链和 CFG 上的数据流分析。Triton 上的优化指**张量层**的改写：为 `tensor<128x64xf32>` 选每线程持有哪些元素的 layout（Coalesce）、消除 layout 转换（RemoveLayoutConversions）、把 `tt.dot` 匹配到 Tensor Core 指令（AccelerateMatmul）、把 K 循环的 load 提前若干迭代（Pipeline）、把三个逐元素 op 放进同一个 kernel 而不落回显存——以"一个块级张量运算"为对象，依赖的是 shape、layout 和 AxisInfo 这类张量级的信息。详见[第八章](#八lowering-与渐进式下降)与[第九章](#九ml-为什么需要自己的编译器)。
 

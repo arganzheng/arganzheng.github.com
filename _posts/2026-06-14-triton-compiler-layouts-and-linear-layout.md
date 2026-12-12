@@ -508,6 +508,8 @@ Coalesce **只改 load / store 自己**（① ② ③ 是它的手法：前后�
 6. Coalesce 按 AxisInfo 的 contiguity 定 `order`、按 alignment 定 `sizePerThread[order[0]]`（≤ 128 bit），同切片同 order 的访存取最大值共享，store 再取 min 自己的值，智能构造其余参数，前后插 `convert_layout` 只改 load / store 自己。A tile 得到 `[1, 8], [8, 4], [4, 1]`，一个 warp 一趟 8 行 × 64 字节。
 7. shared layout 描述下标 → 偏移：`#swizzled_shared` 的 `vec / perPhase / maxPhase` 是编译器为 `ldmatrix` 算出的 XOR 参数，`#nvmma_shared` 是 Hopper 硬件定义的布局；`memdesc` 是 shared memory 张量的类型。
 
+Coalesce 之后，一个 K 迭代里有 8 个 `convert_layout`，`tt.dot` 的累加器还在一个为 FMA 准备的 `#blocked` 上。下一篇讲把这些收拾干净的几个 pass：`RemoveLayoutConversions` 怎样沿 def-use 链前向传播 layout、后向重物化以消掉转换，它的代价模型何时接受重算；`AccelerateMatmul` 怎样按架构选 MMA 版本、把累加器换成 `#mma`、给操作数定 `#dot_op` 的 `kWidth`；`OptimizeDotOperands` 怎样把转置折进 `ldmatrix.trans`；`OptimizeThreadLocality` 怎样让规约多在寄存器里完成——以及为什么最后 epilogue 那一个 `convert_layout` 消不掉。
+
 ## 九、自测
 
 1. `#ttg.blocked<{sizePerThread = [2, 2], threadsPerWarp = [4, 8], warpsPerCTA = [2, 2], order = [1, 0]}>` 作用在 `tensor<32x32xf32>` 上。一趟覆盖多大的 tile？每线程几个寄存器？元素 `(5, 6)` 在哪个线程的哪个寄存器？
@@ -539,10 +541,6 @@ Coalesce **只改 load / store 自己**（① ② ③ 是它的手法：前后�
    <details markdown="1"><summary>答案</summary>
    两个原因。(1) **信息**：规约的 lowering 必须知道输入的哪些线程 / 寄存器持有同一行的元素才能决定"线程内加 → shuffle → shared memory"的分工；`#slice` 把父 layout 完整保留，lowering 直接从父 layout 的基向量读出这些信息；一个独立的 `#blocked` 丢掉了与输入的对应关系。(2) **零成本**：`#slice` 的语义"父 layout 压掉一维"恰好是规约完成后数据自然所在的位置（同一行的线程都持有该行的结果，是复制），不需要任何数据移动；同理 `expand_dims` 的输入取结果的 `#slice` 也是零移动。若结果取别的 layout，规约后还要一次 `convert_layout`。[《layout 优化与 Tensor Core 路径》](/triton-compiler-layout-optimization-and-tensor-cores.html) `RemoveLayoutConversions` 大量依赖"`slice` 与 `expand_dims` 互为逆"这个性质来推 layout。
    </details>
-
-## 下一篇
-
-Coalesce 之后，一个 K 迭代里有 8 个 `convert_layout`，`tt.dot` 的累加器还在一个为 FMA 准备的 `#blocked` 上。下一篇讲把这些收拾干净的几个 pass：`RemoveLayoutConversions` 怎样沿 def-use 链前向传播 layout、后向重物化以消掉转换，它的代价模型何时接受重算；`AccelerateMatmul` 怎样按架构选 MMA 版本、把累加器换成 `#mma`、给操作数定 `#dot_op` 的 `kWidth`；`OptimizeDotOperands` 怎样把转置折进 `ldmatrix.trans`；`OptimizeThreadLocality` 怎样让规约多在寄存器里完成——以及为什么最后 epilogue 那一个 `convert_layout` 消不掉。
 
 [^q0]: 默认 layout 由 `getDefaultBlockedEncoding` 给出 `sizePerThread = [1, 1]`、`order = [1, 0]`，智能构造在 `[64, 64]`、4 warp 上推出 `threadsPerWarp = [1, 32]`、`warpsPerCTA = [2, 2]`；tile `[2, 64]` 铺满 `[64, 64]` 需要 32 趟，所以寄存器维 5 位。基向量（输出 `(行, 列)`）：`lane` 的 5 位分别是 (0,1) (0,2) (0,4) (0,8) (0,16)——lane 号就是列号的低 5 位；`warp` 位 1 是 (0,32)、位 2 是 (1,0)；`register` 的 5 位是 (2,0) (4,0) (8,0) (16,0) (32,0)——寄存器号是行号的第 1–5 位。共 12 个输入位到 12 个输出位的双射。`triton-tensor-layout` 打出的表核对：行 0 是 T0…T63 的寄存器 0，行 1 是 T64…T127 的寄存器 0，行 2 是 T0…T63 的寄存器 1。详见[第四章 §3](#四linear-layout)。
 

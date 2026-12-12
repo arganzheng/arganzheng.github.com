@@ -702,6 +702,8 @@ Table: 多模态三笔账的公式与量级
 
 配套代码：[`transformer-and-llm/llm_cost_08_multimodal.py`](https://github.com/arganzheng/ai-learning-labs/blob/main/transformer-and-llm/llm_cost_08_multimodal.py)；各表的数字由 [`vlm_cost_numbers.py`](https://github.com/arganzheng/ai-learning-labs/blob/main/transformer-and-llm/vlm_cost_numbers.py) 算出。
 
+到这里，现代 LLM 结构系列讲完了今天的模型在归一化、位置、FFN、attention、专家、训练目标、解码流程，以及多模态输入理解与输出生成上各改了什么、为什么、带来什么成本。还剩一个所有篇目都默认的前提没有打开：每个数占 2 字节。[《浮点格式、数值稳定性与混合精度》](/floating-point-formats-and-mixed-precision.html)讲这 2 字节里存了什么、为什么是 BF16、换成 FP16 / FP8 会在哪里出数值问题、训练时为什么还要一份 FP32 的主权重——它也是通向预训练系列与量化专题的交接处。
+
 ## 十二、自测
 
 1. Qwen2-VL 处理一张 $$1344 \times 896$$ 的文档图与一张 $$224 \times 224$$ 的缩略图，各多少 token？
@@ -743,10 +745,6 @@ Table: 多模态三笔账的公式与量级
    Emu3 论文给出的 512×512 图像含 4096 个离散 token，因此自回归输出需要 4096 个 token 步，KV 字节还要乘该模型每 token 的配置。Transfusion 的 16 是图像 patch 数，不是去噪迭代数；Qwen2.5-Omni 报告 Talker 自回归语音 token 与滑窗 DiT，但没有给出统一 tokens-per-second，所以这两者不能据此写固定成本。
 
    </details>
-
-## 下一篇
-
-到这里，现代 LLM 结构系列讲完了今天的模型在归一化、位置、FFN、attention、专家、训练目标、解码流程，以及多模态输入理解与输出生成上各改了什么、为什么、带来什么成本。还剩一个所有篇目都默认的前提没有打开：每个数占 2 字节。[《浮点格式、数值稳定性与混合精度》](/floating-point-formats-and-mixed-precision.html)讲这 2 字节里存了什么、为什么是 BF16、换成 FP16 / FP8 会在哪里出数值问题、训练时为什么还要一份 FP32 的主权重——它也是通向预训练系列与量化专题的交接处。
 
 [^q0]: 约 **1369** 个：Qwen2-VL 每 $$14 \times 14$$ 像素一个 patch、2×2 merge 后每 $$28 \times 28$$ 像素一个 token，$$(1024/28)^2 \approx 1369$$。token 数由 connector 的合并比例与图片分辨率决定，与文本长度无关。详见[第二章](#二从像素到-patchvision-encoder-的账)、[第三章](#三connector谁决定-image-token-数)。
 [^q1]: encoder 一次性 11.8 TFLOP、compute-bound、与 batch 无关；connector 几乎不花；decoder 的 prefill 190 TFLOP 与同样长度的文本一样；真正长期占用的是 **image token 在 decoder 里的 KV**——1369 个 token × 每 token 320 KiB（70B 规格）≈ 428 MiB，活到请求结束。详见[第二章](#二从像素到-patchvision-encoder-的账)、[第四章](#四image-token-在-decoder-里真正的账)。

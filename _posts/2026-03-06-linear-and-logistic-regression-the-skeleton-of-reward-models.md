@@ -679,6 +679,8 @@ Table: 垃圾短信识别——测试集 1,115 条
 
 配套代码：本文全部数字与图由 [`classical-ml/03_logistic_regression_and_reward_model.py`](https://github.com/arganzheng/ai-learning-labs/blob/main/classical-ml/03_logistic_regression_and_reward_model.py)（`sigmoid` / `gradient` / `boundary` / `cancer` / `softmax` / `reward` / `noise` / `step` / `stable` / `pair` / `calib` 十一个子实验）与 [`case_03_sms_spam.py`](https://github.com/arganzheng/ai-learning-labs/blob/main/classical-ml/case_03_sms_spam.py)（第九章案例，首次运行下载 200 KB 数据）产生，CPU 上十几秒跑完。
 
+下一篇放下"线性边界"这个限制，看三个思路完全不同的分类器——朴素贝叶斯（算概率）、KNN（找邻居）、决策树（问问题）——各自怎么工作、边界长什么样，并亲手实现它们。
+
 ## 十一、自测
 
 1. $$z = w^T x + b = 2$$，模型预测正类的概率是多少？$$z = -2$$ 呢？
@@ -728,10 +730,6 @@ Table: 垃圾短信识别——测试集 1,115 条
    已接近上限（75%），继续训只会拟合噪声；该改进标注一致性、清理分歧大的对、或按类别看哪里差。
 
    </details>
-
-## 下一篇
-
-下一篇放下"线性边界"这个限制，看三个思路完全不同的分类器——朴素贝叶斯（算概率）、KNN（找邻居）、决策树（问问题）——各自怎么工作、边界长什么样，并亲手实现它们。
 
 [^q0]: 把线性部分 $$z = w^T x + b$$ 过一个 sigmoid $$\sigma(z) = 1/(1 + e^{-z})$$ 压到 $$(0,1)$$ 就是概率；loss 换成交叉熵 $$-[y \log p + (1-y)\log(1-p)]$$——它是伯努利分布的最大似然，越自信地错罚得越重，而且它配 sigmoid 的梯度恰好是 $$(p - y)x$$，与线性回归同形，不会梯度消失。详见[第二章](#二从数到概率)、[第三章](#三交叉熵)。
 [^q1]: 奖励模型 = 逻辑回归作用在两个回答的特征差上、无偏置——$$P(A \succ B) = \sigma(w^T(x_A - x_B))$$，loss 是 $$-\log\sigma(r_A - r_B)$$，与 $$\sigma(w^T x + b)$$ + 交叉熵是同一个模型；深度学习只改变了特征 $$x$$ 从哪来。详见[第七章](#七奖励模型--逻辑回归)。

@@ -66,10 +66,10 @@ flowchart TB
     R -- "能：确定、免费" --> RR["规则打分"]
     R -- "不能：「解释清楚吗」「忠实吗」" --> J["<b>LLM-as-judge 打分</b><br/>• rubric<br/>• pairwise 换序去偏"]
     J --> C{"judge 校准过吗？"}
-    C -- "抽 30–50 条与人比，一致率 ≥ 85%" --> OK["可用"]
-    C -- "一致率不够" --> H["<b>人</b>：重标、改 rubric、换 judge 模型"]
+    C -- "人工校准集上与人比，Cohen's kappa ≥ 0.61" --> OK["可用"]
+    C -- "kappa 不够（< 0.61）" --> H["<b>人</b>：重标、改 rubric、换 judge 模型"]
     H --> J
-    OK -. "每次改 judge 的 prompt / 模型重新校准；<br/>人之间也要量一致率（两个 80% 正确的人只有 68% 一致）" .-> C
+    OK -. "每次改 judge 的 prompt / 模型重新校准；<br/>标注者之间也要先量 kappa（双标注者 κ ≥ 0.6）" .-> C
 
 ```
 

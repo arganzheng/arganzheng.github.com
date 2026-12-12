@@ -170,6 +170,7 @@ Table: 路径上的每一段：带宽由什么决定、在哪里查、本文数�
 | 八 | 集群拓扑 | fat-tree 与超额订阅<br/>rail-optimized<br/>对调度的意义 |
 | 九 | 测一测 | nvbandwidth、p2pBandwidthLatencyTest、`ib_write_bw` 各测哪一段；数字该长什么样 |
 | 十 | 小结 | 要点、检查项、源码位置、comm-probe 的 `topo_map.py` |
+| 十一 | 自测 | 5 道题，答案折叠在题后 |
 
 Table: 本文的章节安排
 

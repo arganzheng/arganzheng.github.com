@@ -640,6 +640,8 @@ def TritonGPU_Dialect : Dialect {
 7. `RankedTensorType` 的 encoding 槽位承载 layout；类型不可变，所以改 layout = 建 `convert_layout` 新值 + 替换使用。`#ttg.blocked` 用 `AttrDef` 声明四个数组参数。
 8. `TT_LoadOp` 的定义展示了全部机制：自定义 trait 保 shape / layout 一致、`AttrSizedOperandSegments` 处理可选操作数、三个接口（谓词、内存效应、类型推断）、`TypesMatchWith` 约束、`oilist` 汇编格式、手写 canonicalizer。
 
+这一篇的 IR 是静态的：怎么表示、怎么声明、怎么验证。下一篇讲怎么**改**它——MLIR 提供三种变换机制，Triton 的每个 pass 都属于其中一种：pass 基础设施（`OperationPass`、PassManager 的嵌套、analysis 的缓存与失效）；pattern rewrite（`RewritePattern` + greedy driver，canonicalize 与 `Combine` 都是它，还有声明式的 DRR 与 PDLL）；dialect conversion（`ConversionTarget`、`TypeConverter`、`applyPartialConversion`——把无 layout 的张量全部换成带 layout 的、把 TTGIR 全部换成 LLVM 方言，都要用它，且为什么 greedy rewrite 做不了这件事）。最后用 `mlir-opt` 把一个 `linalg.matmul` 逐步下降到 LLVM 方言，并写一个最小的 C++ pass 挂进 `mlir-opt`。
+
 ## 十一、自测
 
 1. 用通用形式写出 `%r = arith.select %c, %a, %b : i32`（`%c: i1`）。它有几个操作数、几个结果、几个 Region、几个固有属性？
@@ -671,10 +673,6 @@ def TritonGPU_Dialect : Dialect {
    <details markdown="1"><summary>答案</summary>
    理由：(1) 参数属性——`tt.divisibility` 等要挂在函数参数上并参与 `ModuleAxisInfoAnalysis` 的跨函数传播，Triton 需要控制这些属性的验证与打印；(2) kernel 与设备函数的区分（`public` / `private` 可见性、`noinline` 属性、Triton 特有的调用约定与返回类型规则），以及 `ttg` 方言级别的模块属性（`ttg.num-warps`）与函数的配合。MLIR 的 inliner 不认识 `tt.call` 的名字，它通过接口工作：`CallOpInterface`（这是一个调用、目标是哪个符号）、`CallableOpInterface`（被调对象的 Region 在哪）、以及方言实现的 `DialectInlinerInterface`（`TritonDialect` 回答"任何 op 都可以内联进任何 Region"、并处理返回值的接回）。实现了这些接口，通用 inliner 就能用。
    </details>
-
-## 下一篇
-
-这一篇的 IR 是静态的：怎么表示、怎么声明、怎么验证。下一篇讲怎么**改**它——MLIR 提供三种变换机制，Triton 的每个 pass 都属于其中一种：pass 基础设施（`OperationPass`、PassManager 的嵌套、analysis 的缓存与失效）；pattern rewrite（`RewritePattern` + greedy driver，canonicalize 与 `Combine` 都是它，还有声明式的 DRR 与 PDLL）；dialect conversion（`ConversionTarget`、`TypeConverter`、`applyPartialConversion`——把无 layout 的张量全部换成带 layout 的、把 TTGIR 全部换成 LLVM 方言，都要用它，且为什么 greedy rewrite 做不了这件事）。最后用 `mlir-opt` 把一个 `linalg.matmul` 逐步下降到 LLVM 方言，并写一个最小的 C++ pass 挂进 `mlir-opt`。
 
 [^q0]: 四样信息，来自三个接口和一个工具函数。(1) **哪里是循环、循环体是哪个 Region、哪些值是循环自己定义的**（归纳变量、iter_args）：`LoopLikeOpInterface` 的 `getLoopBody()` / `getLoopInductionVars()` / `getRegionIterArgs()`——`scf.for` 实现了它，所以不需要从 CFG 找回边。(2) **一个 op 的操作数是否都定义在循环外**：`LoopLikeOpInterface::isDefinedOutsideOfLoop(value)`（或已被判定不变的循环内值）。(3) **这个 op 有没有内存副作用**：`MemoryEffectsOpInterface`——`arith.muli` 是 `Pure`（无效应），可提；`memref.load` 报告读效应，MLIR 的通用 LICM 不做别名分析，即使地址不变也不提（第六章的例子里 load 留在了循环内）。(4) **提前执行是否安全**：`ConditionallySpeculatable`——`divsi` 可能除零，循环零次时外提会凭空执行，不提。Triton 的 `TritonLICM` 在同样接口上放松了 (3)：地址不变的 `tt.load` 也提，因为 Triton 语义假定 load 与 store 不别名，且它额外证明循环至少执行一次。详见[第六章 §2](#六trait-与-interface)。
 

@@ -178,6 +178,7 @@ Table: 一条 agent 轨迹活着时，三个地方各住着什么、等环境时
 | 七 | 环境账与 GPU 账 | 把 CPU·小时与沙箱并发加进账本 |
 | 八 | verl 的实现 | AgentLoop、LLMServerClient、RewardLoop、uni-agent |
 | 九 | 小结 | 要点、速查表、下一篇 |
+| 十 | 自测 | 5 道题，答案折叠在题后 |
 
 Table: 本文的章节安排
 

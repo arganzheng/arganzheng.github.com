@@ -341,6 +341,8 @@ for piece in streamer:        # 主线程边打印
 - 循环里 prefill 与 decode 是同一个 `forward`：第一次喂整段并 `logits_to_keep=1`，之后每次 `input_ids[:, -1:]` + cache；`_update_model_kwargs_for_generation` 给 `attention_mask` 加一列；`DeferredStopCheck` 把 GPU→CPU 同步推迟一步。
 - 流式输出只是 `streamer.put` / `end` 两个钩子 + 一个线程。
 
+`generate` 的输入是 `input_ids`，输出也是 `input_ids`——文本在两端。把 `messages=[{"role": "user", "content": ...}]` 变成带 `<|im_start|>` 的 token 序列、把训练数据从 Arrow 文件流到 `collate_fn`、给 SFT 造出 prompt 位置全是 `-100` 的 `labels`，是 `tokenizers` 与 `datasets` 两个库的事。下一篇沿 `tok.apply_chat_template(messages, tokenize=True)` 与 `load_dataset(...).map(...)` 读。
+
 ## 九、自测
 
 1. `model.generate(**inputs, temperature=0.2)`，不传 `do_sample`。输出是确定性的还是随机的？`temperature` 起作用了吗？
@@ -372,9 +374,5 @@ for piece in streamer:        # 主线程边打印
    <details markdown="1"><summary>答案</summary>
    `DeferredStopCheck` 需要在 cache 上开 `activate_past_recording`（记录每步写入以便回滚多跑的那一步）；如果在 prefill 之前就开，prefill 期间写入的整段 prompt 的 k、v 都会被额外记录一份——对滑窗或线性 attention 这类本来会丢弃大部分状态的模型，这是一次巨大的、不必要的显存峰值。所以先 prefill、再决定。
    </details>
-
-## 下一篇
-
-`generate` 的输入是 `input_ids`，输出也是 `input_ids`——文本在两端。把 `messages=[{"role": "user", "content": ...}]` 变成带 `<|im_start|>` 的 token 序列、把训练数据从 Arrow 文件流到 `collate_fn`、给 SFT 造出 prompt 位置全是 `-100` 的 `labels`，是 `tokenizers` 与 `datasets` 两个库的事。下一篇沿 `tok.apply_chat_template(messages, tokenize=True)` 与 `load_dataset(...).map(...)` 读。
 
 [^q0]: `_prepare_generation_config` 把仓库 `generation_config.json` 的默认值与 kwargs 合并成 `GenerationConfig`，不认识的 kwargs 转给 `forward`；`_get_logits_processor` 按非空字段依次 `append`：`RepetitionPenaltyLogitsProcessor`（若设）→ `TemperatureLogitsWarper` → `TopKLogitsWarper` → `TopPLogitsWarper`（后三个仅 `do_sample=True` 时）；`_get_stopping_criteria` 装 `MaxLengthCriteria`、`EosTokenCriteria`（`torch.isin`，支持多个 eos）、可选 `StopStringCriteria`。循环：`_prefill` 整段前向（`logits_to_keep=1`）拿到 cache；每步 `prepare_inputs_for_generation` 切 `input_ids[:, -1:]` + cache → `forward` → `logits[:, -1].float()` → processors → `multinomial(softmax)` 或 `argmax` → `cat` → `unfinished &= ~criteria(input_ids)`，停了的序列填 pad 继续跟跑，全停时退出。详见[第三章](#三变换-logits-的一串函数)至[第五章](#五循环本身)。

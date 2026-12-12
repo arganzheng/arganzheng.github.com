@@ -181,6 +181,7 @@ flowchart TB
 | 六 | 算力账 | 6N 的来源<br/>注意力的 s² 项与因果 mask<br/>`num_floating_point_operations()` 对照<br/>三档模型 FLOP/token 与 step 下限 |
 | 七 | MFU 与 HFU | PaLM 的定义<br/>重计算为什么抬高 HFU 不抬高 MFU<br/>同一例子算两遍<br/>参考水平<br/>Megatron 的 TFLOP/s/GPU 日志 |
 | 八 | 小结 | 要点、符号与公式速查、源码位置、train-ledger 的第一批文件 |
+| 九 | 自测 | 5 道题，答案折叠在题后 |
 
 Table: 本文的章节安排
 

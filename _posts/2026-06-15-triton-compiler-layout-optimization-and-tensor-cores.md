@@ -380,6 +380,8 @@ Table: warpsPerCTA = [2, 2] 时 P·V 转换的开销
 5. epilogue 的 `#mma → #blocked` 消不掉：两端分别被 `dot`（硬件 fragment）和 `store`（合并访存）锚住，`dot` 不可重物化，冲突消解让 `truncf` 留在 `#mma`；hoist 让它搬 bf16 而非 f32。它的 scratch 16 KB，复用流水线缓冲的地址。
 6. attention 的 `P` 从 `#mma` 到 `#dot_op<{parent = #mma, kWidth = 2}>` 在 `warpsPerCTA = [4, 1]` 下是纯寄存器重排（C 与 A fragment 的 lane 位相同），`[2, 2]` 下要过 shared memory——所以 `warpsPerTileV2` 对链式 dot 把 warp 全放在 M 上。
 
+到此为止，IR 的 layout 已经定下：load 用 `#blocked`、`dot` 用 `#mma` 与 `#dot_op`、epilogue 一次转换。但循环还是朴素的"load → dot → load → dot"：每次迭代等 load 完成再算。下一篇讲循环变换：软件流水怎样被分解成 `AssignLatencies`（给 load 标提前几个迭代）、`ScheduleLoops`（给每个 op 分 stage）、`Pipeline`（按调度展开：`num_stages` 个 shared memory 缓冲、`async_copy`、`async_wait`、prologue / epilogue）三步；为什么最终 TTGIR 里 `num_stages = 3` 对应两个缓冲、K = 32 被拆成两个 16 的子切片；Hopper 的 TMA 与 `wgmma` 怎样把"异步"推到硬件；warp specialization 怎样把 load 与 MMA 交给不同的 warp；Blackwell 的 `tcgen05` 与 TMEM；以及 Gluon——把这一切交回给程序员的显式 layout 语言。
+
 ## 七、自测
 
 1. 一个 kernel 里 `x = tl.load(ptrs)`（大张量）后接 `y = x * 2.0`、`tl.store(out_ptrs, y)`，两个指针张量的 AxisInfo 相同。Coalesce 之后有几个 `convert_layout`？`RemoveLayoutConversions` 之后呢？
@@ -411,10 +413,6 @@ Table: warpsPerCTA = [2, 2] 时 P·V 转换的开销
    <details markdown="1"><summary>答案</summary>
    职责分离：`AccelerateMatmul` 是一个 pattern（局部改写），只看得见 `dot` 自己；load 与 dot 之间可能隔着 dtype 转换、缩放、mask、甚至另一个 `dot`，改上游需要全局的 def-use 分析——那正是 `RemoveLayoutConversions` 的工作。而且 load 的 `#blocked` 是 Coalesce 为合并访存选的锚点 layout，**不能**改成 `#dot_op`（`#dot_op` 的 fragment 布局不是合并访存友好的）——两者之间的转换在 Ampere 上本来就必须存在（经 shared memory 的 `ldmatrix`），流水化之后由 `local_load` 承担。"局部改写 + 前后隔离 + 全局清理"是 Triton 所有 layout pass 的统一写法，让每个 pass 保持简单、正确性靠 verifier 与 `RemoveLayoutConversions` 的不变量保证。
    </details>
-
-## 下一篇
-
-到此为止，IR 的 layout 已经定下：load 用 `#blocked`、`dot` 用 `#mma` 与 `#dot_op`、epilogue 一次转换。但循环还是朴素的"load → dot → load → dot"：每次迭代等 load 完成再算。下一篇讲循环变换：软件流水怎样被分解成 `AssignLatencies`（给 load 标提前几个迭代）、`ScheduleLoops`（给每个 op 分 stage）、`Pipeline`（按调度展开：`num_stages` 个 shared memory 缓冲、`async_copy`、`async_wait`、prologue / epilogue）三步；为什么最终 TTGIR 里 `num_stages = 3` 对应两个缓冲、K = 32 被拆成两个 16 的子切片；Hopper 的 TMA 与 `wgmma` 怎样把"异步"推到硬件；warp specialization 怎样把 load 与 MMA 交给不同的 warp；Blackwell 的 `tcgen05` 与 TMEM；以及 Gluon——把这一切交回给程序员的显式 layout 语言。
 
 [^q0]: 一端是 `tt.dot`：`isLayoutAnchor` 对 `DotOpInterface` 返回真，它的结果 layout 是 `#mma`——Tensor Core 指令 `mma.m16n8k16` 的 C fragment 在各 lane 寄存器里的硬件规定布局，任何 pass 不能改；`canBeRemat` 对 `dot` 返回假，后向重物化的切片到它就断，无法把 `truncf(acc)` 在 `#blocked1` 下重算。另一端是 `tt.store`：张量 16384 个元素 ≥ 128 线程，`isExpensiveLoadOrStore` 为真，是锚点，layout 是 Coalesce 按 AxisInfo 选的 `#blocked1 = <{[1, 8], [2, 16], [4, 1]}>`——每线程 8 个连续 bf16 一条 128 bit store。两个锚之间只有 `truncf`，前向传播让它收到两个 layout，冲突消解规则对非访存 op 偏向 `#mma`，于是转换落在 store 的操作数处；`hoistConvertOnTopOfExtOrBroadcast` 把它排在 `truncf` 之后（搬 bf16 而非 f32）。[《layout 系统与 Linear Layout》](/triton-compiler-layouts-and-linear-layout.html) §四.6 的判定：`#mma` 的行低位在 lane 位、`#blocked1` 的行在 lane 高位与 warp 位，`quotient(warp)` 失败，只能走 shared memory，scratch 16 KB，复用流水线缓冲的地址。详见[第二章 §2、§4](#二removelayoutconversions)与[第五章 §1](#五剩下的那一个)。
 

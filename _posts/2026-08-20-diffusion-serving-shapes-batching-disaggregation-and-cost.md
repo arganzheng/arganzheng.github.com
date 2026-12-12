@@ -436,8 +436,6 @@ Table: 服务机制在四个引擎里的实现对照
 
 Table: 扩散服务的规则与数字小结
 
-### 下一篇
-
 前七篇每篇末尾的对照表指向三个引擎的文件与类。下一篇把它们串起来：同一个 `/v1/images/generations` 请求在 SGLang Diffusion、vLLM-Omni、xDiT 里各经过哪些进程、哪些类、哪些函数——进程模型、pipeline 抽象、并行组、attention 后端、缓存 hook、调度器、API 层，以及三者在哪一段做了不同的选择、为什么。
 
 ## 十二、自测

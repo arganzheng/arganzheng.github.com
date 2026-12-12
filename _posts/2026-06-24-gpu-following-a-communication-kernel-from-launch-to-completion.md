@@ -16,7 +16,7 @@ date: 2026-06-24
 
 ## 一、总览
 
-本文跟着一个通信 kernel 走一遍，按它经过的顺序讲 GPU。CPU 把它排进一条 stream，调用立刻返回，stream 和 event 决定它什么时候开始跑（第二章）；轮到它时，它的 block 被放到一个个 SM 上执行，和同一张卡上的计算 kernel 分 SM（第三章）；跑起来以后它读写各级存储，指针背后可能是显存、主机内存或别的卡（第四章）；通信 kernel 的特别之处在于要直接读写另一张卡、另一个进程的显存，这要先把对方的显存映射进来（第五章）；两边的 kernel 靠写 flag 交接数据，写的顺序和可见性由 GPU 的内存模型保证（第六章）；最后，它完成、卡住或出错时，从外面怎样看（第七章）。
+本文跟着一个通信 kernel 走一遍，按它经过的顺序讲 GPU。CPU 把它排进一条 stream，调用立刻返回，stream 和 event 决定它什么时候开始跑（第二章）；轮到它时，它的 block 被放到一个个 SM 上执行，和同一张卡上的计算 kernel 分 SM（第三章）；跑起来以后它读写各级存储，指针背后可能是显存、主机内存或别的卡（第四章）；通信 kernel 的特别之处在于要直接读写另一张卡、另一个进程的显存，这要先把对方的显存映射进来（第五章）；两边的 kernel 靠写 flag 交接数据，写的顺序和可见性由 GPU 的内存模型保证（第六章）；最后，它完成、卡住或出错时，从外面怎样看（第七章）。第四到六章是一组，都在讲内存：本卡的各级存储、别的卡的显存，以及两边写同一块内存时的顺序与可见性。
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
@@ -24,14 +24,17 @@ date: 2026-06-24
 flowchart TB
   A["<b>发起（第二章）</b><br/>• CPU 与 GPU 异步执行<br/>• stream 与硬件队列<br/>• event 与同步、启动开销与 CUDA Graph"]
   B["<b>执行（第三章）</b><br/>• 编程模型：grid、block、线程<br/>• 硬件：SM 与 warp<br/>• 映射：block 落到 SM、线程落到 warp<br/>• 通信 kernel 和计算 kernel 分 SM<br/>• 一张卡给几个进程用"]
-  C["<b>读写内存（第四章）</b><br/>• 寄存器、shared memory、L2、HBM<br/>• 统一地址空间里的几种指针<br/>• 分配与缓存分配器<br/>• copy engine 与 SM 搬数据"]
-  D["<b>访问别的卡（第五章）</b><br/>• peer access<br/>• 跨进程：IPC 句柄与 cuMem<br/>• 多播与对称内存"]
-  E["<b>和对端交接（第六章）</b><br/>• 自旋等 flag<br/>• 作用域与 fence<br/>• 原子写的粒度：LL 与 LL128<br/>• 跨 NVLink、PCIe、网卡的可见性"]
+  subgraph MEM["内存：本卡、别的卡与对端交接（第四到六章）"]
+    direction TB
+    C["<b>读写内存（第四章）</b><br/>• 寄存器、shared memory、L2、HBM<br/>• 统一地址空间里的几种指针<br/>• 分配与缓存分配器<br/>• copy engine 与 SM 搬数据"]
+    D["<b>访问别的卡（第五章）</b><br/>• peer access<br/>• 跨进程：IPC 句柄与 cuMem<br/>• 多播与对称内存"]
+    E["<b>和对端交接（第六章）</b><br/>• 自旋等 flag<br/>• 作用域与 fence<br/>• 原子写的粒度：LL 与 LL128<br/>• 跨 NVLink、PCIe、网卡的可见性"]
+    C -->|"数据在别的卡、别的进程"| D
+    D -->|"直接写对方的显存，还要告诉对方写完了"| E
+  end
   F["<b>完成、卡住或出错（第七章）</b><br/>• nvidia-smi 的字段<br/>• Xid 错误<br/>• 卡住的 kernel 怎样看"]
   A -->|"轮到它了，block 要放到 SM 上"| B
   B -->|"线程跑起来，读写各级存储"| C
-  C -->|"数据在别的卡、别的进程"| D
-  D -->|"直接写对方的显存，还要告诉对方写完了"| E
   E -->|"等不到 flag 就一直转"| F
   classDef go fill:#e3f2fd,stroke:#1565c0;
   classDef run fill:#fff8e1,stroke:#f9a825;

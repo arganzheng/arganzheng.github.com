@@ -366,6 +366,8 @@ attributes #0 = { "amdgpu-flat-work-group-size"="1,256" "amdgpu-agpr-alloc"="0" 
 6. 加载惰性：`cuModuleLoadData`、`cuFuncGetAttribute`、> 48 KB shared memory opt-in。launcher 是按签名运行时生成并编译的 C：解包、`data_ptr`、`params[]`、`cuLaunchKernelEx`（block = `32 × num_warps`、grid.x × `num_ctas`、集群 / PDL / cooperative 属性），constexpr 与特化为 1 的参数不传，scratch 追加。
 7. AMD：`ttir → ttgir → llir → amdgcn → hsaco`，layout 通用 pass 全部共用，`accelerate_matmul` 产 `#amd_mfma`，自己的流水器与 `block_pingpong`、`buffer_ops`、`in_thread_transpose`、`optimize_epilogue`；`make_llir` 的 `-O3` 带 TargetMachine；LLVM 直出 ISA（`NumVgprs` / `ScratchSize` / `Occupancy` 编译时可见）、进程内 lld 链接，无第二个编译器。gfx942 实测：wave 64、MFMA 32×32×8、144 VGPR、0 spill、24 条 `s_waitcnt`。
 
+Triton 走完了。下一篇换一条路：TVM。它的出发点与 Triton 相反——不是"用户定 tile、编译器定 layout"，而是 Halide 血统的"算法与调度分离"：用户（或搜索器）用调度原语显式写出完整的循环嵌套、每一层的存储位置、线程绑定；编译器负责把调度**忠实地**变成代码。看 TE 与 TensorIR 的调度原语、`sch.split / reorder / bind / cache_read / tensorize` 怎样一步步把一个 GEMM 变成 Tensor Core kernel，MetaSchedule 怎样在这个空间里搜索，Relax 图层与 MLC-LLM；然后把 Triton、TVM、XLA / StableHLO、IREE、Inductor、CUTLASS / CuTe 放进同一张设计空间表：谁决定什么、搜索空间多大、编译器可能做错的风险放在哪里。
+
 ## 九、自测
 
 1. 一个 kernel 有参数 `(x_ptr, y_ptr, n, scale: float, BLOCK: tl.constexpr)`。用户以 `n = 1000`、`1024`、`1`，`scale = 0.5`、`1.0`，`BLOCK = 256`、`512` 的所有组合调用 12 次。产生几个缓存目录？
@@ -397,10 +399,6 @@ attributes #0 = { "amdgpu-flat-work-group-size"="1,256" "amdgpu-agpr-alloc"="0" 
    <details markdown="1"><summary>答案</summary>
    AMD 流水器的缓冲数同样是 stage 差：`num_stages = 3` → 2 个缓冲 → 2 × (8 + 8) KB = 32 KB（`#amd_rotating_shared` 的环形布局按缓冲数扩展）。默认更低的原因：gfx942 的 global load 进寄存器再 `ds_write`（无 `cp.async` 直入 LDS），多一级流水意味着更多在飞的 load **目标寄存器**（每级 A + B 每 lane 8 + 16 个 bf16 = 12 个 VGPR）而不只是 LDS；VGPR 上限 512 / lane 但占用率随之下降（本例已是 144 个、Occupancy 3）。`block_pingpong` 用两组 wave 交替来掩盖延迟，部分替代了深流水。gfx950 起有 `buffer_load … lds` 直入 LDS，`TRITON_HIP_USE_ASYNC_COPY` 打开后情形接近 NVIDIA。
    </details>
-
-## 下一篇
-
-Triton 走完了。下一篇换一条路：TVM。它的出发点与 Triton 相反——不是"用户定 tile、编译器定 layout"，而是 Halide 血统的"算法与调度分离"：用户（或搜索器）用调度原语显式写出完整的循环嵌套、每一层的存储位置、线程绑定；编译器负责把调度**忠实地**变成代码。看 TE 与 TensorIR 的调度原语、`sch.split / reorder / bind / cache_read / tensorize` 怎样一步步把一个 GEMM 变成 Tensor Core kernel，MetaSchedule 怎样在这个空间里搜索，Relax 图层与 MLC-LLM；然后把 Triton、TVM、XLA / StableHLO、IREE、Inductor、CUTLASS / CuTe 放进同一张设计空间表：谁决定什么、搜索空间多大、编译器可能做错的风险放在哪里。
 
 [^q0]: 缓存目录名是五成分 key（`triton_key`、`src.hash`、`backend.hash`、`options.hash`、登记的环境变量）SHA-256 的 base32。**不同的 `BLOCK_SIZE`**：constexpr 实参进 `src.hash()` 的 `constants`，每个值一个目录。**stride 为 1 与不为 1**：[《从 Python AST 到 TTIR》](/triton-compiler-frontend-python-ast-to-ttir.html)讲的特化——等于 1 的整数被提升为 constexpr（`equal_to_1`），其余按是否 16 的倍数挂 `tt.divisibility`，都进 `src.hash()`，所以 stride = 1、stride 为 16 的倍数、stride 为其他值是三个目录（若三种都出现）。**A100 与 H100**：`backend.hash()` 是 `f'{ptxas_version}-{arch}'`，`arch` 80 与 90 不同，各一个目录（产物也确实不同：`#mma` 版本、`wgmma`）。三种变化相乘：2 × 3 × 2 最多 12 个目录，每个目录一套完整产物（`.source` / `.ttir` / `.ttgir` / `.llir` / `.ptx` / `.cubin` / `.json` 与组文件）。`JITFunction.device_caches` 是它们在进程内的镜像。详见[第三章 §1、§2](#三缓存-key)。
 

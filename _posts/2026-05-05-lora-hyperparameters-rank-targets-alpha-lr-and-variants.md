@@ -285,6 +285,8 @@ Table: 任务与资源 → LoRA 配置
 - DoRA 幅度方向分开训，小 $$r$$ 收益大、$$r = 16$$ 上与 LoRA 相同，每步慢 27%。
 - QLoRA = NF4 + 双重量化 + 分页优化器，只动冻结权重那本账，每步慢（文献常见 30–50%），精度几乎不掉。
 
+配置定了、训完了，手里是一个几十 MB 的 adapter 目录。[《工程》](/lora-in-production-adapters-merging-multi-lora-and-serving.html)回答它怎么存、怎么装回去、合并前后差多少、换量化底座差多少、多个 adapter 怎么切换与合成、一个底座服务几十个客户的账怎么算、DPO 为什么不用再放参考模型、新 token 为什么学不会。
+
 ## 十一、自测
 
 1. 从 $$r = 16$$、$$\alpha = 32$$ 改成 $$r = 128$$，$$\alpha$$ 不变、lr 不变。scaling 从多少变成多少？会发生什么？两种修法各是什么？
@@ -322,7 +324,3 @@ Table: 任务与资源 → LoRA 配置
    <details markdown="1"><summary>答案</summary>
    QLoRA 慢在每个线性层前向与反向都要把 NF4 块反量化成 BF16（带宽操作，一个额外 kernel），约慢 30–50%。DoRA 慢在每步要显式构造 $$W + BA$$ 并算列范数，是一个 $$d_{out} \times d_{in}$$ 的完整矩阵操作，相当于每个矩阵多算一次 $$BA$$ 的展开，通常比 QLoRA 的反量化更贵。
    </details>
-
-## 下一篇
-
-配置定了、训完了，手里是一个几十 MB 的 adapter 目录。[《工程》](/lora-in-production-adapters-merging-multi-lora-and-serving.html)回答它怎么存、怎么装回去、合并前后差多少、换量化底座差多少、多个 adapter 怎么切换与合成、一个底座服务几十个客户的账怎么算、DPO 为什么不用再放参考模型、新 token 为什么学不会。

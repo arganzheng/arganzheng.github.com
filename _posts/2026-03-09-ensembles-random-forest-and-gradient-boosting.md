@@ -641,6 +641,8 @@ Table: 梯度提升的学习率与轮数
 
 配套代码：本文全部数字与图由 [`classical-ml/06_ensembles_and_gradient_boosting.py`](https://github.com/arganzheng/ai-learning-labs/blob/main/classical-ml/06_ensembles_and_gradient_boosting.py)（`bagging` / `forest` / `boost_steps` / `boost_hand` / `lr` / `importance` / `tabular` / `budget` / `variance` / `logit` / `early` / `forest_cost` 十二个子实验）与 [`case_06_adult_income.py`](https://github.com/arganzheng/ai-learning-labs/blob/main/classical-ml/case_06_adult_income.py)（第九章案例，首次运行下载 4 MB）产生，CPU 上两三分钟跑完。
 
+前六篇的模型都需要标签。下一篇开始讲**没有标签**时能做什么：聚类——怎么知道一个几十 T 的语料里有哪些主题、各占多少。
+
 ## 十一、自测
 
 1. 决策树训练准确率 100%、测试 83%，随机森林训练也 100%、测试 92%。为什么训练准确率一样测试差这么多？
@@ -706,10 +708,6 @@ Table: 梯度提升的学习率与轮数
    $$\sum(y - p) = 0.2 + 0.2 - 0.8 = -0.4$$，$$\sum p(1 - p) = 3 \times 0.16 = 0.48$$，叶子值 $$-0.4 / 0.48 = -0.833$$（再乘学习率）；加到 logit $$F$$ 上，概率是最后 $$\sigma(F)$$。
 
    </details>
-
-## 下一篇
-
-前六篇的模型都需要标签。下一篇开始讲**没有标签**时能做什么：聚类——怎么知道一个几十 T 的语料里有哪些主题、各占多少。
 
 [^q0]: 一棵不限深度的树偏差小、方差大——换几个训练点结构就变。平均 $$B$$ 棵各用重采样数据训的树，方差按近似 $$1/B$$ 下降（实测 0.094 → 0.007），偏差不变；每棵树仍 100% 拟合自己的数据，但投票结果不再随某几个点乱跳——过拟合的表现（方差）被平均掉了。随机森林再让每个节点只看部分特征，树彼此更不相关，降得更多。详见[第二章](#二bagging很多棵树平均)、[第三章](#三随机森林)。
 [^q1]: 模型是树的累加 $$F_t = F_{t-1} + \eta h_t$$。把 $$n$$ 个预测值 $$F(x_i)$$ 看成参数，loss 下降最快的方向是负梯度 $$-\partial \ell / \partial F(x_i)$$；平方损失下它恰好是残差 $$y_i - F(x_i)$$。所以"拟合残差"= 用一棵树逼近负梯度、再乘学习率走一步——是在函数空间里做梯度下降。换 loss 只换负梯度（分类：$$y - p$$）。详见[第四章](#四梯度提升)。

@@ -85,7 +85,7 @@ flowchart LR
     R -- "能：确定免费" --> RR["规则打分"]
     R -- "不能" --> J["<b>LLM judge</b><br/>rubric、去偏"]
     J --> C{"校准过吗？"}
-    C -- "一致率 ≥ 85%" --> OK["可用"]
+    C -- "与人比 kappa ≥ 0.61" --> OK["可用"]
     C -- "不够" --> H["<b>人</b>：重标、改 rubric"]
     H --> J
     OK -. "改 judge 重校准" .-> C

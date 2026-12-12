@@ -447,6 +447,8 @@ elif self.loss_type == "dapo": ...
 - DPO：chosen / rejected 拼一个 batch 前向；参考模型 = 独立模型 / `disable_adapter()` / 预计算；`dpo_loss` 的 `sigmoid` 分支就是 $$-\log\sigma(\beta\Delta)$$，`loss_type` 列表可组合。
 - GRPO：采样（transformers 或 vLLM）→ `reward_funcs` → 组内减均值除标准差 → PPO 裁剪（`epsilon_low/high`）+ 可选 KL → `loss_type` 决定按什么归一。
 
+四篇正文到此结束：模型怎么加载与前向、怎么生成、数据怎么变成 `input_ids` 与 `labels`、LoRA 与三种 loss 各在哪一行。总结篇把它们压成一张「问题 → 文件 → 函数」的索引表，回顾贯穿五个库的几条设计线（注册表 + 字符串键、Rust / Arrow 内核 + Python 壳、`-100` 一个约定串起三个库、`disable_adapter` 一个上下文省一份模型），再给一套自测。
+
 ## 九、自测
 
 1. `LoraConfig(target_modules=["q_proj", "v_proj"])` 与 `target_modules="q_proj|v_proj"` 有什么不同？哪一种能匹配到 `model.layers.3.self_attn.q_proj`？
@@ -478,9 +480,5 @@ elif self.loss_type == "dapo": ...
    <details markdown="1"><summary>答案</summary>
    优势 $$= (1 - 1) / (0 + 10^{-4}) = 0$$，8 条的 `per_token_loss` 全为 0，梯度贡献为零（只占了采样与前向的算力）。DAPO 的 dynamic sampling 把全对 / 全错的组丢掉、补采样直到 batch 里都是有区分度的组。`beta=0` 时不加 KL 项，`GRPOTrainer.__init__` 里 `self.ref_model = None`，连参考模型的前向都不做——省一次前向与一份权重（LoRA 下是 `disable_adapter` 的那次前向）。
    </details>
-
-## 下一篇
-
-四篇正文到此结束：模型怎么加载与前向、怎么生成、数据怎么变成 `input_ids` 与 `labels`、LoRA 与三种 loss 各在哪一行。总结篇把它们压成一张「问题 → 文件 → 函数」的索引表，回顾贯穿五个库的几条设计线（注册表 + 字符串键、Rust / Arrow 内核 + Python 壳、`-100` 一个约定串起三个库、`disable_adapter` 一个上下文省一份模型），再给一套自测。
 
 [^q0]: `get_peft_model` → `PeftModel` → `LoraModel.inject_adapter`：`named_modules` 逐个用 `target_modules` 匹配（`all-linear` 先展开成所有 `nn.Linear` 减 `lm_head`），命中的 `setattr` 换成 `lora.Linear(base_layer)`，`update_layer` 建 `lora_A`（`[r, in]`，kaiming）、`lora_B`（`[out, r]`，零）、`scaling = α/r`，最后冻结不带 `lora_` 的参数。`SFTTrainer._prepare_dataset`：套模板 / 拼 prompt+completion 得 `input_ids` 与 `assistant_masks` / `completion_mask`，一次 `map` 跑 `build_labels`——所有 mask 位为 1 则 `labels = input_ids`，否则 `-100`；collator 只 pad（labels 填 `-100`）。`dpo_loss`：`-F.logsigmoid(beta * ((chosen_logps - ref_chosen_logps) - (rejected_logps - ref_rejected_logps)))`。GRPO：`advantages = (rewards - 组均值) / (组标准差 + 1e-4)`，`_compute_loss` 里 `coef_1 = exp(logπ − logπ_old)`、`coef_2 = clamp(coef_1, 1−ε_low, 1+ε_high)`、`-min(coef_1·A, coef_2·A) + β·KL`，按 `loss_type` 归一。详见[第二章](#二peft找到要换的层)至[第七章](#七trlgrpo)。

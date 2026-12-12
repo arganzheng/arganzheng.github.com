@@ -623,6 +623,8 @@ Table: Combine.cpp 的 pattern
 8. TTIR 用 MLIR 内建 `tensor` 类型（元素可为 `!tt.ptr`），只定义 MLIR 没有的 op（指针、访存、`dot`、带 Region 的 `reduce` / `scan`、程序坐标），算术全部借 `arith` / `math`，控制流借 `scf`。
 9. `make_ttir` 八个 pass：内联 → （<sm90）描述符改指针 → canonicalize → `Combine`（`addptr` 链合并、`dot + add` 折叠等）→ 广播重排 → CSE → 删死函数 → 循环展开。全部是 pattern rewrite，全部是把用户写法规范成后续 pass 认得的形状。
 
+前端产出的 TTIR 里，函数参数上挂着 `tt.divisibility = 16`，`stride_ak = 1` 已经折叠进了地址运算，`a_ptrs` 仍是隔着 `broadcast` 的两个 `addptr`。这些信息接下来要被一个分析消费：对 IR 里每一个整数和指针张量，沿每一维推出它的元素值有什么规律——最大 2 幂因子是多少、连续递增的段有多长、相等的段有多长。这个分析叫 `AxisInfo`，[《layout 系统与 Linear Layout》](/triton-compiler-layouts-and-linear-layout.html)的 Coalesce 靠它选 layout，[《TritonGPU 到 LLVM 的下降》](/triton-compiler-lowering-tritongpu-to-llvm.html)的 load / store lowering 靠它决定向量宽度。下一篇专讲它：三个属性的精确定义、每种 op 的传递规则、它建在 MLIR 数据流框架上的方式，以及信息是怎样在一次不经意的运算里丢掉的。
+
 ## 八、自测
 
 1. 同一个 `matmul_kernel`，依次用以下实参调用，每次 `M, N, K` 都是 16 的倍数，其余参数不变：(a) `stride_ak = 1`；(b) `stride_ak = 2`；(c) `stride_ak = 32`；(d) `stride_ak = 1` 但 `a` 的 `data_ptr` 不是 16 的倍数。一共编译几次？
@@ -660,10 +662,6 @@ Table: Combine.cpp 的 pattern
    <details markdown="1"><summary>答案</summary>
    编译产物按 `cache_key` 缓存，任何影响生成代码的输入都必须进 key。`constexpr` 全局变量的值会被烧进 IR，所以 `DependenciesFinder` 把它的值记进 `used_global_vals` 并混入 hash，且每次 `run` 检查值未变；普通全局变量的值同样会影响代码，但它可变、又不在 key 里，允许引用会导致缓存返回按旧值编译的 kernel——所以直接禁止（`TRITON_ALLOW_NON_CONSTEXPR_GLOBALS=1` 可以关掉检查，但不承诺长期支持）。模块引用只是命名空间，不影响代码，不进 key。`@triton.jit` 函数的引用进 key：`DependenciesFinder` 递归取被调函数的 `cache_key`（源码哈希），改了子函数源码主 kernel 的 key 就变。
    </details>
-
-## 下一篇
-
-前端产出的 TTIR 里，函数参数上挂着 `tt.divisibility = 16`，`stride_ak = 1` 已经折叠进了地址运算，`a_ptrs` 仍是隔着 `broadcast` 的两个 `addptr`。这些信息接下来要被一个分析消费：对 IR 里每一个整数和指针张量，沿每一维推出它的元素值有什么规律——最大 2 幂因子是多少、连续递增的段有多长、相等的段有多长。这个分析叫 `AxisInfo`，[《layout 系统与 Linear Layout》](/triton-compiler-layouts-and-linear-layout.html)的 Coalesce 靠它选 layout，[《TritonGPU 到 LLVM 的下降》](/triton-compiler-lowering-tritongpu-to-llvm.html)的 load / store lowering 靠它决定向量宽度。下一篇专讲它：三个属性的精确定义、每种 op 的传递规则、它建在 MLIR 数据流框架上的方式，以及信息是怎样在一次不经意的运算里丢掉的。
 
 [^q0]: 分两条路。**`constexpr` 的值**：binder 对标注了 `tl.constexpr` 的参数直接产出 `("constexpr", 值)`，`_pack_args` 把它放进 `ASTSource.constants`（按参数位置索引），`ast_to_ttir` 用 `constexpr_type(value)` 把它作为参数"类型"交给 `CodeGenerator`——在函数体里引用 `BLOCK_M` 得到的是 Python 整数 128，参与运算时在 Python 层折叠，与张量运算时物化为 `arith.constant`，作为 shape 时直接进入 `tensor<128x…>` 类型。**16 的倍数**：`native_specialize_impl`（`specialize.cc`）对整数实参检查 `(val & 15) == 0`、对张量检查 `(data_ptr & 15) == 0`，命中则 `spec_key = "D"`；`_pack_args` 经 `BaseBackend.parse_attr` 把 `"D"` 变成 `[["tt.divisibility", 16]]` 放进 `ASTSource.attrs`；`ASTFunction.serialize` 在生成 `tt.func` 时把它挂成对应形参的属性 `%M: i32 {tt.divisibility = 16 : i32}`。另有一条：等于 1 的整数被 binder 直接提升为 `("constexpr", 1)`，走第一条路。两条路的结果都进入特化 key，所以不同的对齐 / 常量组合编译成不同的 kernel。详见[第三章](#三调用时特化缓存与-astsource)与[第四章](#四翻译codegenerator-怎样把-ast-变成-ir)。
 

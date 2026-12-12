@@ -80,23 +80,6 @@ flowchart TB
 
 ```
 
-
-```mermaid
-%% 图：一次混合检索的路径：两路各 top-50（召回时就做元数据过滤）→ RRF top-20 → rerank top-5
-flowchart LR
-    Q["查询"] -->|embedding| V
-    Q -->|分词| I
-    subgraph F["元数据过滤（权限、时间）"]
-        direction TB
-        V["向量索引（ANN）"]
-        I["倒排索引（BM25）"]
-    end
-    V -->|top-50| R["<b>两路合并</b><br/>RRF 融合"]
-    I -->|top-50| R
-    R -->|top-20| K["<b>rerank</b><br/>（cross-encoder）"]
-    K -->|top-5| C["进入上下文"]
-```
-
 四段：**两路召回**（向量抓语义、BM25 抓精确）各取几十个候选，**融合**（RRF）合成一个列表，**精排**（rerank）对前几十个逐一打分取前几个，**过滤**在两路召回时就做（权限、时间）。每一段是本文一章。
 
 ### 2. 本文的章节安排

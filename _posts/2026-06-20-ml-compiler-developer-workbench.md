@@ -318,6 +318,8 @@ Triton 每隔几周把 `cmake/llvm-info.json` 的 `llvm_hash` 推进到 LLVM mai
 6. 加 pass 七步（`Passes.td` → `.cpp` → CMake → `passes.cc` → `compiler.py` → lit → 全量测试）；加 pattern 守 rewriter 纪律、正反用例；layout 改动先过 C++ 单元测试再肉眼核 `triton-tensor-layout`，端到端需 GPU。
 7. 读 PR 倒序：lit diff（行为）→ `.td`（接口）→ C++（实现）→ `compiler.py`（顺序）；CODEOWNERS 定子系统；LLVM bump PR 是学 MLIR API 演化的材料，以 pin 的头文件为准。
 
+系列总结与通关自测：把十三篇的每一站压成一张表——每一站的输入 IR、输出 IR、关键分析、可观察的开关；重答总纲提出的十四个问题；然后是一套跨篇的综合题：给一段 Triton kernel 与它的 TTGIR / PTX，指出每一个编译决定是哪个 pass 凭什么信息做的。
+
 ## 九、自测
 
 1. `MLIR_ENABLE_DUMP=1` 对一个 Gluon kernel 会 dump 多少个 pass？为什么比 `tl` kernel 少得多？
@@ -349,9 +351,5 @@ Triton 每隔几周把 `cmake/llvm-info.json` 的 `llvm_hash` 推进到 LLVM mai
    <details markdown="1"><summary>答案</summary>
    文件：`TritonGPUAttrDefs.td`（`AttrDef`，参数、`mnemonic`、`DistributedEncoding` 基类、`genVerifyDecl`）；`lib/Dialect/TritonGPU/IR/Dialect.cpp`（`verify`、parse / print、`DistributedEncodingTrait` 的接口方法）；`LinearLayoutConversions.cpp`（`toLinearLayout`——最核心的一处，之后转换代价判定、`emitIndices`、`reduce` 三级、`convert_layout` 三条路全自动可用）；`AccelerateMatmul.cpp` 或对应 pass 让某个 op 选到这个 layout；若有专用指令则 `TritonGPUToLLVM` 里加 lowering pattern（`DotOpToLLVM/`）；`python/src/ir.cc` 若要从 Python / Gluon 构造它则加绑定，Gluon 的 `_layouts.py` 加类。测试：`LinearLayoutConversionsTest.cpp` 加基向量表用例（无 GPU、最先写）；`test/TritonGPU/` 加该 layout 出现的 lit（`accelerate-matmul.mlir` 风格）；`test/Conversion/` 加 lowering 的 lit；`triton-tensor-layout` 核对；最后 `test_core.py` 的 `convert2d` 参数化加入它，GPU 上跑。
    </details>
-
-## 下一篇
-
-系列总结与通关自测：把十三篇的每一站压成一张表——每一站的输入 IR、输出 IR、关键分析、可观察的开关；重答总纲提出的十四个问题；然后是一套跨篇的综合题：给一段 Triton kernel 与它的 TTGIR / PTX，指出每一个编译决定是哪个 pass 凭什么信息做的。
 
 [^q0]: 八步，前七步不需要 GPU 也能做大半。① 固定复现（`TRITON_ALWAYS_COMPILE=1`、固定输入、缩形状），改 `num_stages` / dtype / `num_warps` 各一次看是否相关。② 排除后端：`DISABLE_LLVM_OPT=1` 或 `disable_ptxas_opt` 让结果变对则不是 Triton 的 pass。③ `TRITON_KERNEL_DUMP=1` 拿每级 IR。④ `TRITON_INTERPRET=1` 跑解释器——它绕过全部 pass，也错就是 kernel / 前端问题。⑤ `MLIR_ENABLE_DUMP=1` 拿 72 份逐 pass 的 IR，取中点 X：用 `triton-opt` 把 `make_ttgir` 剩余 pass 跑完（或直接是阶段边界）后 `triton.compile("X.ttgir")` 编到底跑一次比对，对则错误在 X 之后、错则在之前，约 7 轮锁定 pass P。⑥ diff P 前后的 IR 找出改错的 op。⑦ 最小化：只保留 P 的输入层级 IR，删无数据依赖的 op、load 换成带 layout 的函数参数、缩 shape 与 `num_warps`，直到 `triton-opt --P` 仍复现且 verifier 通过，通常 10–30 行。⑧ 写 lit：`// RUN: triton-opt %s -P | FileCheck %s`，`CHECK` 写**正确**的期望，确认在当前代码上失败、修复后通过；分析类错误用 `-verify-diagnostics` + `expected-remark`。崩溃类错误另有捷径：保存 MLIR 打印的 reproducer，`triton-opt repro.mlir --run-reproducer`。详见[第四章](#四定位一个错误)与[第五章](#五写一个-lit-测试)。

@@ -608,6 +608,8 @@ flowchart TB
 6. 数据流框架：`DataFlowSolver` + `Lattice<V>` + `SparseForwardDataFlowAnalysis::visitOperation`；`--sccp` 是它的内置实例（配合 `DeadCodeAnalysis`），AxisInfo 是 Triton 的实例。
 7. 一个 Triton pass 的链：`Passes.td` → tblgen 生成基类与工厂 → `.cpp` 写 `runOnOperation` → `passes.cc` 一行宏绑到 Python → `compiler.py` 调用；`triton-opt` 注册同一批，命令行名与 Python 名一一对应。
 
+前四篇讲完了通用机制。从下一篇起进入 Triton 编译器，按流水线顺序七篇：先是前端——`@triton.jit` 的函数怎样从 Python AST 变成 TTIR：`JITFunction` 保存源码而不执行，调用时怎样从实参算出特化 key，`CodeGenerator` 作为 `ast.NodeVisitor` 怎样把每个语法节点变成一次 builder 调用，`constexpr` 何时折叠何时物化，`for` 怎样变成 `scf.for`，以及 `make_ttir` 那八个 pass——它们全部是本篇讲的 pattern rewrite。
+
 ## 九、自测
 
 1. 一条 pattern 在 `matchAndRewrite` 里写了 `op->erase()` 而不是 `rewriter.eraseOp(op)`。在 greedy driver 下会出什么问题？在 Dialect Conversion 下呢？
@@ -639,10 +641,6 @@ flowchart TB
    <details markdown="1"><summary>答案</summary>
    格元素：整数 k ∈ {0, 1, …, 63} ∪ {⊥}（未初始化），k 越大越精确；常量 c 的初值是 c 的最大 2 幂因子的指数（0 的特殊处理：取上限）。`join(k1, k2) = min(k1, k2)`（更保守），⊥ 与任何值 join 得那个值。`addi`：`min(k1, k2)`（两个 2^k 的倍数之和仍是 2^min 的倍数）。`muli`：`k1 + k2`（饱和到上限）。函数参数按属性初始化，否则 0。它就是 AxisInfo 的 **divisibility 在标量上的版本**（AxisInfo 记的是 2^k 本身而不是 k，gcd 对应 min，乘法对应 `multiplyDivisor`），少了 contiguity 与 constancy 两个配角——所以它算不出 `splat + arange` 的连续性，也就无法支持向量化决定。
    </details>
-
-## 下一篇
-
-前四篇讲完了通用机制。从下一篇起进入 Triton 编译器，按流水线顺序七篇：先是前端——`@triton.jit` 的函数怎样从 Python AST 变成 TTIR：`JITFunction` 保存源码而不执行，调用时怎样从实参算出特化 key，`CodeGenerator` 作为 `ast.NodeVisitor` 怎样把每个语法节点变成一次 builder 调用，`constexpr` 何时折叠何时物化，`for` 怎样变成 `scf.for`，以及 `make_ttir` 那八个 pass——它们全部是本篇讲的 pattern rewrite。
 
 [^q0]: 因为 greedy rewrite 的隐含前提是"每一步改写之后 IR 仍然合法、被替换的值类型不变"，而加 layout 是一次**全局的类型替换**：`tt.load` 的结果类型一变，它的使用者 `tt.dot` 的操作数与结果类型就不一致（`TypesMatchWith d == c` 立刻违反）；先改 `tt.dot` 则它的操作数还没转；`scf.for` 的 iter_args、Region 的 Block 参数、`yield` 操作数、结果四处分属三个 op 却必须同时换。不存在一个让每步都合法的改写顺序。Dialect Conversion 允许中间状态类型不一致：pattern 通过 adaptor 拿到已转换的操作数，类型对不上处由 materialization 桥接（Triton 用 `ttg.convert_layout`），所有改动被记录而不立即执行，结束时按 ConversionTarget 的合法性检查一次性提交或整体回滚，`convertRegionTypes` 同步换 Block 参数类型。详见[第四章 §1、§4](#四dialect-conversion)。
 

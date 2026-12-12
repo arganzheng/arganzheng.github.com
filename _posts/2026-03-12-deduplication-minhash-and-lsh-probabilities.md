@@ -574,6 +574,8 @@ Table: 注入的近重复按改动比例的召回
 
 配套代码：本文全部数字与图由 [`classical-ml/09_minhash_lsh.py`](https://github.com/arganzheng/ai-learning-labs/blob/main/classical-ml/09_minhash_lsh.py) 产生（`tiny` / `estimate` / `error` / `scurve` / `dedup` / `semantic` / `trace` / `family` / `retain` 九个子实验，纯 NumPy；第九章案例由 [`case_09_wikitext_dedup.py`](https://github.com/arganzheng/ai-learning-labs/blob/main/classical-ml/case_09_wikitext_dedup.py) 产生，wikitext-2 通过 `datasets` 下载约 4 MB；`semantic` 复用[《聚类》](/unsupervised-learning-kmeans-pca-and-embedding-clusters.html)的句向量），CPU 上一分钟内跑完。
 
+下一篇是本系列最后一篇正文：评估——混淆矩阵、阈值的权衡、AUC、类别不平衡、校准、交叉验证、配对检验、多重比较，以及每一个在 LLM 评测里的陷阱。
+
 ## 十一、自测
 
 1. 两段 100 个词的文本有 90 个词级 5-gram 相同、各自有 10 个不同，Jaccard 是多少？
@@ -631,10 +633,6 @@ Table: 注入的近重复按改动比例的召回
    连通分量：{A, B, C} 一个分量，留一篇（如 A），C 被删——但 C 与 A 并不相似。贪心按 A, B, C：留 A，B 与 A 重复删掉，C 与 A 不重复留下，结果 {A, C}；换成 B, A, C 的顺序则只留 B。连通分量删得多且与顺序无关，贪心少删但依赖顺序。
 
    </details>
-
-## 下一篇
-
-下一篇是本系列最后一篇正文：评估——混淆矩阵、阈值的权衡、AUC、类别不平衡、校准、交叉验证、配对检验、多重比较，以及每一个在 LLM 评测里的陷阱。
 
 [^q0]: 在 n-gram 集合上用 Jaccard 度量。「Jaccard > 0.7 视为重复」不是拍脑袋——它是 LSH 的 S 曲线 $$P = 1 - (1 - s^r)^b$$ 过 50% 的位置：FineWeb 的 $$b = 14, r = 8$$ 给出 $$(1 - 0.5^{1/14})^{1/8} \approx 0.685$$；2000 段文本上实测的召回逐点贴着这条曲线。字面之外的"意思相同"要靠 embedding 的语义去重。详见[第二章](#二jaccard)、[第四章](#四lsh)、[第七章](#七三层去重)。
 [^q1]: 反过来定——先定想要的阈值与陡度，再解出 $$(b, r)$$；$$r$$ 大更严、$$b$$ 大更松；$$k = br$$ 个签名的存储是 512 字节一段。详见[第四章](#四lsh)、[第八章](#八工程上的几件事)。

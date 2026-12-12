@@ -114,7 +114,7 @@ GELU     f'(H) = [-0.0833, 0.8675, 1.0852] -> G_H = [-0.0250, -0.1735, +0.5426]
 
 ![四种激活函数在同一组 \\(H\\)、\\(G_A\\) 上的 \\(f'(H)\\) 与 \\(G_H\\) 格子对照](/img/in-post/activation-backward-fprime.svg)
 
-sigmoid 与 tanh 的 $$f'$$ 处处小于 1，越深连乘越小（第二章）；ReLU 在负位置直接把梯度挡成 0，单元全负时就再也收不到梯度（第三章）；GELU 在 H=-1 处 $$f'$$ 甚至略小于 0，但保留了连续变化。
+sigmoid 的 $$f'$$ 最大只有 0.25，tanh 的 $$f'$$ 只在 0 点等于 1、离开 0 就小于 1，越深连乘越小（第二章）；ReLU 在负位置直接把梯度挡成 0，单元全负时就再也收不到梯度（第三章）；GELU 在 H=-1 处 $$f'$$ 甚至略小于 0，但保留了连续变化。
 
 ## 二、Sigmoid 与 tanh：平滑，但会饱和
 
@@ -439,6 +439,8 @@ Table: 单个 ReLU 单元在 lr=0.6 下的一步 SGD
 
 配套代码：[`case_activation_functions.py`](https://github.com/arganzheng/ai-learning-labs/blob/main/deep-learning-foundations/case_activation_functions.py)——生成曲线并复现六种激活的初始化梯度、三种子固定步数训练与死亡 ReLU 示例。
 
+激活函数回答了层与层之间怎样引入非线性；接下来要让这些梯度在深网络里不消失、不爆炸。《[深度学习基础（05）：训练为什么不稳定——初始化、归一化与残差](/initialization-normalization-and-residual.html)》从方差传播与 ReLU 的因子 2 开始。
+
 ## 十一、自测
 
 1. 100 层 Linear 之间都没有激活函数时，为什么它们仍可折叠成一层？
@@ -504,10 +506,6 @@ Table: 单个 ReLU 单元在 lr=0.6 下的一步 SGD
    乘 $$f'(H)$$。ReLU 的 $$f'(H)=(0,1,1)$$，所以 $$G_H=(0,-0.2,0.5)$$——负位置的梯度被直接挡成 0。
 
    </details>
-
-## 下一篇
-
-激活函数回答了层与层之间怎样引入非线性；接下来要让这些梯度在深网络里不消失、不爆炸。《[深度学习基础（05）：训练为什么不稳定——初始化、归一化与残差](/initialization-normalization-and-residual.html)》从方差传播与 ReLU 的因子 2 开始。
 
 [^q0]: 多层线性变换的矩阵连乘仍是线性变换；加入 bias 后，仿射变换的复合仍然仿射。详见《[深度学习基础（03）：反向传播——手推一个两层网络](/backpropagation-by-hand.html)》的「两层网络前向」。
 [^q1]: Sigmoid / tanh 平滑但会饱和；ReLU 让正半轴梯度直通；GELU 与 SiLU 使用平滑门控；GLU 家族再用一个分支控制另一个分支。本文分别讨论它们的公式、梯度与代价。

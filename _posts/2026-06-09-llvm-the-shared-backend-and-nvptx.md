@@ -682,6 +682,8 @@ flowchart TB
 7. AMDGPU 后端是完整后端：LLVM 直接分配 VGPR、插 `s_waitcnt`、打印 `Occupancy`，没有第二个编译器。
 8. Triton 的 `make_llir` 是"MLIR LLVM 方言 → `llvm::Module` → datalayout → libdevice → O3"，`make_ptx` 是 `translate_to_asm` 加两个正则，`make_cubin` 是一次 `ptxas` 子进程调用。Triton 用的 LLVM 是自己 fork 上 pin 的一个 main 分支 commit。
 
+LLVM 有一层 IR、一套 pass 基础设施，服务于所有前端。MLIR 把这套基础设施泛化：IR 的"内容"由方言定义，IR 的"形状"（Operation、Region、Block、Value、Type、Attribute）由框架定义，pass、pattern、打印、解析、验证全部通用。Triton 的 TTIR 和 TTGIR 就是两个 MLIR 方言，Triton 编译器的每一行 C++ 都在操作 MLIR 的数据结构。下一篇讲这些数据结构：Operation 为什么是唯一的单位，Region 怎样让循环和函数都成为 Op，ODS 怎样用 TableGen 声明一个 Op 并生成它的 C++ 类，Trait 与 Interface 怎样让 pass 不依赖具体 Op——最后对照读 `TritonOps.td` 里 `tt.load` 的定义。
+
 ## 十一、自测
 
 1. 下面两行 LLVM IR 在 NVPTX 上分别生成什么访存指令？`%p` 是 `ptr addrspace(1)`，目标 sm_80。
@@ -718,10 +720,6 @@ flowchart TB
    <details markdown="1"><summary>答案</summary>
    可能不同：SASS 指令集、延迟表、寄存器分配器的策略随架构变化，`ptxas` 对不同 `--gpu-name` 会做不同的调度与分配（且 PTX `.target` 也要匹配，否则报错）。缓存 key 含 `ptxas` 版本是因为**同一份 PTX 在不同版本的 `ptxas` 下生成不同的 cubin**——升级 CUDA 工具链后旧 cubin 不一定最优甚至可能触发不同的 bug，key 里带版本保证换了 `ptxas` 就重新编译；`arch` 在 key 里则是因为 cubin 只对一代架构有效。
    </details>
-
-## 下一篇
-
-LLVM 有一层 IR、一套 pass 基础设施，服务于所有前端。MLIR 把这套基础设施泛化：IR 的"内容"由方言定义，IR 的"形状"（Operation、Region、Block、Value、Type、Attribute）由框架定义，pass、pattern、打印、解析、验证全部通用。Triton 的 TTIR 和 TTGIR 就是两个 MLIR 方言，Triton 编译器的每一行 C++ 都在操作 MLIR 的数据结构。下一篇讲这些数据结构：Operation 为什么是唯一的单位，Region 怎样让循环和函数都成为 Op，ODS 怎样用 TableGen 声明一个 Op 并生成它的 C++ 类，Trait 与 Interface 怎样让 pass 不依赖具体 Op——最后对照读 `TritonOps.td` 里 `tt.load` 的定义。
 
 [^q0]: `ptxas` 做的。LLVM 的 NVPTX 后端是所有 LLVM 后端里唯一不做寄存器分配的：它输出的 PTX 用无限多的类型化虚拟寄存器（`.reg .b32 %r<N>`，每个 SSA 值一个名字），把 PTX → SASS 的指令选择、真正的指令调度和寄存器分配全部留给 NVIDIA 的闭源工具 `ptxas`。物理寄存器不够时 `ptxas` 把值 spill 到 local memory（地址空间 5，物理上在 global memory，走 L1 / L2），`ptxas -v` 的 `spill stores / spill loads` 报告这一点。对照 AMDGPU 后端：LLVM 自己分配 VGPR、直接打印 `NumVgprs` 与 `Occupancy`，没有第二个编译器。详见[第四章](#四后端三件事)与[第七章](#七ptxas第二个编译器)。
 

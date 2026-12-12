@@ -528,6 +528,8 @@ Table: 各编译器的设计空间对照
 7. Relax 图层 → legalize → 融合的 PrimFunc → DLight / MetaSchedule → 多后端 VM，MLC-LLM 靠它跨 CUDA / Metal / Vulkan / WebGPU。
 8. 设计空间是一条轴：编译器决定一切（XLA、IREE、Inductor）— 用户定 tile（Triton）— 用户定一切（TVM 调度、CUTLASS、Gluon）；风险随位置从"编译器启发式"移向"作者水平与可移植性"。搜索空间的大小取决于正确性由谁保证：原语级形式化检查让 TVM 搜 10⁶，pass 不变量让 Triton 只能列几十个。
 
+十二篇讲完了机制与设计空间，下一篇讲手：编译器开发者的工作台——怎样构建 Triton、跑三层测试、看每一级 IR、二分定位一个错误的 pass、把它缩成 20 行 lit 测试、加一个 pass、读一个 PR。本系列所有真实 IR 都是在这台没有 NVIDIA GPU 的 Mac 上用这些工具跑出来的。
+
 ## 十一、自测
 
 1. 把 §四的调度改成先 `decompose_reduction` 再 `vectorize(j1)`（对 `Y_update` 的内层）会被拒绝。写出一个**也能**把 `Y_update` 内层向量化的合法顺序，并说明为什么合法。
@@ -559,10 +561,6 @@ Table: 各编译器的设计空间对照
    <details markdown="1"><summary>答案</summary>
    Inductor 层：`torch._inductor.config.max_autotune`（让它在 cuBLAS / Triton 模板 / CUTLASS 间测时）、`max_autotune_gemm_backends`、模板的 config 表（`mm_configs`，可打补丁）、`coordinate_descent_tuning`；融合策略几乎不可干预。Triton 层：生成的 kernel 源码可以 `TORCH_LOGS=output_code` 拿到、手改后用 `TRITON_KERNEL_OVERRIDE` 或直接作为自定义 kernel 替换（`torch.library` 自定义算子）；编译器启发式本身不可干预，只有 `num_warps / num_stages` 等选项。TVM 路线：Relax 层 `FuseOps` 的模式表；调度层——DLight 换规则或写自定义规则（改一行 `i_factors`）、MetaSchedule 加预算或改 schedule rule、或直接手写调度并 `MetaScheduleApplyDatabase` 注入；lowering 无旋钮也无需旋钮。TVM 把可干预的位置放在调度这一层且全部显式，Inductor / Triton 的干预点分散在两层且都不完整——这就是"轴的位置决定风险位置"的实例。
    </details>
-
-## 下一篇
-
-十二篇讲完了机制与设计空间，下一篇讲手：编译器开发者的工作台——怎样构建 Triton、跑三层测试、看每一级 IR、二分定位一个错误的 pass、把它缩成 20 行 lit 测试、加一个 pass、读一个 PR。本系列所有真实 IR 都是在这台没有 NVIDIA GPU 的 Mac 上用这些工具跑出来的。
 
 [^q0]: **Triton**：用户侧的搜索空间是 `autotune` 的 config 列表——`BLOCK_M × BLOCK_N × BLOCK_K × num_warps × num_stages` 的一个手选子集，典型 10–50 个；编译器对每个 config 做全部 layout / 流水 / 指令决定，没有第二层搜索。**TVM MetaSchedule**：空间是带采样点的 trace，`sample_perfect_tile` 对一个长 256 的循环切四层有 155 种取值（有序 2 的幂因子分解、最内 ≤ 32），三个循环相乘再乘展开因子的 `sample_categorical` 与 `compute_at` 位置采样与多个设计空间，**10⁴–10⁶** 条候选 trace；GPU 上 `MultiLevelTilingTensorCore` 再乘 Tensor Core 分块与 stage。手写调度与 Gluon、CUTLASS 没有自动搜索——空间由作者的经验圈定。XLA / Inductor 在编译器内部对 GEMM 做几十个候选的 autotune。详见[第七章 §2](#七dlight-与-metaschedule)与[第九章](#九设计空间对照)。
 

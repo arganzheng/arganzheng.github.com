@@ -131,6 +131,7 @@ KV 传输回到带宽的账，但和梯度 all_reduce 又不一样：
 | 七 | 看一看：KVConnector 与传输层 | scheduler / worker 分工、NixlConnector 的注册与握手与 READ 与通知、NIXL 与 UCX、Mooncake Transfer Engine、host buffer 路径 |
 | 八 | 测一测与比一比 | TP `all_reduce` 延迟异常与 KV 传输慢的排障检查项 |
 | 九 | 本文小结与 comm-probe 增量 | `tp_ar_bench.py` 与 `kv_xfer/` |
+| 十 | 自测 | 5 道题，答案折叠在题后 |
 
 Table: 本文的章节安排
 

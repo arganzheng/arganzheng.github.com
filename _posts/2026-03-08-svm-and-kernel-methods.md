@@ -643,6 +643,8 @@ Table: MNIST 上从线性到核方法——今天的重跑与 1998 年的对照
 
 配套代码：本文全部数字与图由 [`classical-ml/05_svm_and_kernels.py`](https://github.com/arganzheng/ai-learning-labs/blob/main/classical-ml/05_svm_and_kernels.py)（`margin` / `hinge` / `primal` / `softc` / `kernel` / `rbf` / `attention` / `scale` / `dual` / `cscale` / `cost` / `analogy` 十二个子实验）与 [`case_05_svm_mnist.py`](https://github.com/arganzheng/ai-learning-labs/blob/main/classical-ml/case_05_svm_mnist.py)（第八章案例 `grid` / `table` / `cost`，全量 RBF-SVM 约 4 分钟）产生。
 
+下一篇回到决策树：一棵树方差极大、天生过拟合，但**很多棵树**平均起来（随机森林）或一棵接一棵地修正前面的错（梯度提升）就成了表格数据上至今最强的模型——然后算一笔账：给 15T token 打质量分为什么用它们而不是 LLM。
+
 ## 十、自测
 
 1. 一个 SVM 有 1000 个训练点、12 个支持向量。删掉 500 个非支持向量的点重新训练，边界会变吗？
@@ -708,10 +710,6 @@ Table: MNIST 上从线性到核方法——今天的重跑与 1998 年的对照
    $$\alpha_+ = \alpha_- = \alpha$$；内积 $$4, 0, 0$$，目标 $$2\alpha - \frac{1}{2}\alpha^2 \cdot 4 = 2\alpha - 2\alpha^2$$，$$\alpha = 1/2$$；$$w = \frac{1}{2}(2, 0) = (1, 0)$$，间隔 $$1/\lVert w \rVert = 1$$——两点距离 2 的一半。
 
    </details>
-
-## 下一篇
-
-下一篇回到决策树：一棵树方差极大、天生过拟合，但**很多棵树**平均起来（随机森林）或一棵接一棵地修正前面的错（梯度提升）就成了表格数据上至今最强的模型——然后算一笔账：给 15T token 打质量分为什么用它们而不是 LLM。
 
 [^q0]: 间隔 = 直线到两侧最近点的距离 $$= 1/\lVert w \rVert$$；间隔最大的直线离两类都最远，新点稍微偏一点也不会越界，泛化更稳。这个解只由落在间隔边界上的支持向量决定（60 个点里 2 个），其余点删掉不影响；写成 loss 就是 hinge $$\max(0, 1 - yf(x))$$——间隔够 1 的点 loss 恰好为零。详见[第二章](#二最大间隔)、[第三章](#三hinge-loss-与手写-svm)。
 [^q1]: SVM 的求解与预测里数据只以两两内积出现。把内积换成核函数 $$K(x, x') = \phi(x)^T\phi(x')$$，就等于把数据先映射到高维 $$\phi$$ 再画直线——投回原空间是曲线；而 $$K$$ 直接算出高维内积的值（RBF 核只是一个指数），从不构造 $$\phi$$（RBF 对应无穷维）。圆环数据：线性 0.58，RBF 核 1.00。详见[第五章](#五核技巧)。

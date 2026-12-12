@@ -121,7 +121,7 @@ Table: 接入一个模型时产生的对象及其生命周期
 
 本文跟着一个模型走：从 Hugging Face 的 checkpoint 和 `config.json` 出发，经过配置解释、注册表找类、能力声明、权重装配，一直到它第一次 forward 时 attention 落到哪个 kernel。每经过一个抽象，就问一句：哪一类模型变化停在这里，哪一类会穿过去。
 
-先在第二章把"差异怎样往下捅穿"画成一张矩阵；第三章沿接入链路逐个看 vLLM 的抽象，[《请求形态的扩展》](/request-shapes-multi-lora-and-multimodal.html)用到的 `SupportsLoRA`、`SupportsMultiModal` 在第三章第 3 节讲完整；第四、五章看这些抽象怎样演进、在哪里失效；第六章把前面的东西排成接入一个新模型的施工顺序和验收阶梯；第七章用 DeepSeek 的 MLA、MoE、MTP 三个特性逐一对照，看它们分别落在哪一层、对应哪段源码。
+第二章把"差异怎样往下捅穿"画成一张矩阵；[《请求形态的扩展》](/request-shapes-multi-lora-and-multimodal.html)用到的 `SupportsLoRA`、`SupportsMultiModal` 在第三章第 3 节讲完整。
 
 ### 4. 本文的章节安排
 
@@ -134,6 +134,7 @@ Table: 接入一个模型时产生的对象及其生命周期
 | 六 | 新模型接入的完整路径 | 差异分析与复用决策<br/>写模型文件<br/>验收阶梯：从注册测试到分布式与性能 |
 | 七 | DeepSeek 架构的工程适配 | MLA、MoE、MTP 各自落在哪一层、对应哪段源码<br/>决策矩阵<br/>通用层、特化层与验证层 |
 | 八 | 本文小结 | 三层适配模型与推理引擎的核心竞争力 |
+| 九 | 自测 | 7 道题，答案折叠在题后 |
 
 Table: 本文的章节安排
 

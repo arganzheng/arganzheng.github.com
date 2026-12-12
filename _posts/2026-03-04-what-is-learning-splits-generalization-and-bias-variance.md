@@ -713,6 +713,8 @@ CV 选出 k=10，和事后在留出地区上最好的 k=30 相差不大（61,564
 
 配套代码：本文全部数字与图由 [`classical-ml/01_learning_and_generalization.py`](https://github.com/arganzheng/ai-learning-labs/blob/main/classical-ml/01_learning_and_generalization.py)（`fit` / `learncurve` / `split` / `groups` / `contamination` / `leak` / `biasvar` / `cv` / `pipeline` 九个子实验）与 [`case_01_housing_split.py`](https://github.com/arganzheng/ai-learning-labs/blob/main/classical-ml/case_01_housing_split.py)（第九章案例，第一次运行下载约 1 MB 数据）产生，CPU 上一分钟跑完。
 
+下一篇讲最简单的模型——线性回归：本文 `fit_poly` 里那一行 `lstsq` 到底解了什么方程，为什么它有闭式解，梯度下降怎么走到同一个答案，以及给系数加惩罚（Ridge / Lasso）之后曲线怎么变平滑。
+
 ## 十一、自测
 
 1. 训练误差 0.05、验证误差 0.30，是欠拟合还是过拟合？该往哪个方向调？
@@ -778,10 +780,6 @@ CV 选出 k=10，和事后在留出地区上最好的 k=30 相差不大（61,564
    两步都在验证折 / 测试集上 fit 了，都违反"统计量只来自训练折"；但 PCA 只用 $$X$$（像第三章第 5 节里的填补、标准化，泄漏通常小），用 $$y$$ 挑特征那一步让验证折的 $$y$$ 参与了选列，是把 CV 分数抬高的主因——对应实验里 0.32 → 0.53。正确做法是把两步都装进 `Pipeline`，在每折内重新 fit。
 
    </details>
-
-## 下一篇
-
-下一篇讲最简单的模型——线性回归：本文 `fit_poly` 里那一行 `lstsq` 到底解了什么方程，为什么它有闭式解，梯度下降怎么走到同一个答案，以及给系数加惩罚（Ridge / Lasso）之后曲线怎么变平滑。
 
 [^q0]: 先问测试集是不是还是测试集。它一旦参与过任何决策（挑配置、挑 checkpoint）就变成了验证集，分数带选择偏差——20 个测试点上挑最好的配置平均乐观 0.255；LLM 上另一种形态是污染——测试题在预训练语料里，8-gram 重叠能查出原文（重叠率 0.77）、查不出改写（0.05）。检查的办法是换一份没参与过决策、确认不在语料里的题重测。详见[第三章](#三划分)、[第五章](#五测试集泄漏)。
 [^q1]: RM 是在有限偏好数据上拟合的分类器，它在数据分布外的判断不受约束——就像 15 次多项式在没有训练点的右端乱甩；RL 在它上面做优化就是专门去找它判断错的地方——在一个过拟合的评估器上做优化，经典机器学习叫「在验证集上选模型」，这里叫 reward hacking。80% 是分布内的准确率，说不了分布外的事。详见[第四章](#四过拟合与欠拟合)、[第八章](#八reward-hacking)。

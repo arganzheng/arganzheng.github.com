@@ -501,6 +501,8 @@ Gluon 的意义超出"专家模式"：它是**编译器边界的制度化**。Tr
 5. warp specialization：`ttg.warp_specialize` 的默认区（4 warp，循环期空转、做 epilogue）+ partition0（1 warp，MMA 循环）+ partition1（2 warp，TMA 循环），环形缓冲的"满 / 空"两组 mbarrier 握手，分区 `IsolatedFromAbove`、显式传参、`requestedRegisters` 让出寄存器；只对 `warp_specialize=True` 的循环启用，Blackwell 上稳定。
 6. Gluon：与 Triton 共用前端、类型系统、TTGIR → LLVM 与运行时，但 layout、shared memory、mbarrier、TMA、`wgmma` / `tcgen05`、warp specialization 全部显式，跳过全部自动 layout 与调度 pass。它把"编译器边界"制度化在 TTGIR 层。
 
+TTGIR 到此定型：layout、shared memory 缓冲、异步拷贝、barrier、Tensor Core 指令的 op 形式全部就位。下一篇讲最后一次大下降——`TritonGPUToLLVM`：一个 `tensor<128x32xbf16, #blocked>` 怎样变成每线程一个 32 元的 `!llvm.struct`，Linear Layout 怎样在编译期展开成每个寄存器的地址算术；`tt.load` 怎样按 AxisInfo 发出 `ld.global.v4` 与谓词；`tt.reduce` 的三级下降；`tt.dot` 怎样变成 `mma.sync` 的内联 PTX、`ldmatrix` 怎样按 `#swizzled_shared` 算地址；`convert_layout` 的三条路径；`AllocateSharedMemory` 怎样给 `memdesc` 分偏移并复用，`Membar` 分析怎样决定在哪插 `bar.sync`——那些 IR 里从未写出的 barrier 从哪来。
+
 ## 九、自测
 
 1. `num_stages = 4`、有一层间接寻址（`a = tl.load(a_ptr + tl.load(idx_ptr + k))`）的循环。两层 load 各提前几个迭代？各需要几个缓冲？如果内层 load 每线程只有 2 字节呢？
@@ -532,10 +534,6 @@ Gluon 的意义超出"专家模式"：它是**编译器边界的制度化**。Tr
    <details markdown="1"><summary>答案</summary>
    前端 `semantic` 层在做 `x + y` 时检查两个操作数的 layout，不一致直接报编译错误（Gluon 不隐式插 `convert_layout`——那正是它要避免的自动决定）。用户要显式 `y = gl.convert_layout(y, layout_A)`（生成 `ttg.convert_layout`，代价按[《layout 系统与 Linear Layout》](/triton-compiler-layouts-and-linear-layout.html)的判定），或者一开始就用同一个 layout load。`gl.AutoLayout` 是唯一的例外：标为 auto 的张量由 `ResolveAutoEncodings` pass 从使用者反推 layout——这是 Gluon 保留的极少量自动推断，用于减少样板。
    </details>
-
-## 下一篇
-
-TTGIR 到此定型：layout、shared memory 缓冲、异步拷贝、barrier、Tensor Core 指令的 op 形式全部就位。下一篇讲最后一次大下降——`TritonGPUToLLVM`：一个 `tensor<128x32xbf16, #blocked>` 怎样变成每线程一个 32 元的 `!llvm.struct`，Linear Layout 怎样在编译期展开成每个寄存器的地址算术；`tt.load` 怎样按 AxisInfo 发出 `ld.global.v4` 与谓词；`tt.reduce` 的三级下降；`tt.dot` 怎样变成 `mma.sync` 的内联 PTX、`ldmatrix` 怎样按 `#swizzled_shared` 算地址；`convert_layout` 的三条路径；`AllocateSharedMemory` 怎样给 `memdesc` 分偏移并复用，`Membar` 分析怎样决定在哪插 `bar.sync`——那些 IR 里从未写出的 barrier 从哪来。
 
 [^q0]: prologue 里 **2 次** load（每次 A、B 各一个 `async_copy_global_to_local` + `commit_group`）：迭代 0 与迭代 1 的，各带一个"该迭代存在吗"的 mask；shared memory 里 **2 个缓冲**（`memdesc<2x128x32>`、`memdesc<2x32x128>`）——`AssignLatencies` 给 load 的 latency 是 `(3 − 1) / 1 = 2`，`ScheduleLoops` 把 load 放 stage 0、`dot` 放 stage 2，`LowerLoops` 的缓冲数 = stage 差 = 2，不是 `num_stages`；循环体里 **`async_wait {num = 2}` 等的是最老的一批**：`num` 是允许仍在飞的 commit group 数，每迭代 A、B 共 2 组，允许 2 组在飞即允许下一迭代的 load 未完成、要求本迭代的已到达。此外 `Prefetch` 把 K = 32 拆成两个 16 的子块，每轮两条 `dot`，`scf.for` 有 15 个 iter_args。详见[第二章](#二软件流水的分解)与[第三章](#三ampere-上的产物)。
 

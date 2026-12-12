@@ -187,6 +187,7 @@ Table: dispatch 的通信矩阵：`C[i][j]` = rank i 发给 rank j 的 token 拷
 | 七 | 框架里的封装：Megatron 的三种 token dispatcher（AllGather、AllToAll、Flex）；vLLM 的 all2all 后端、各 manager 的 dispatch / combine、EP 与 DP / TP 的组合、与《推理侧的通信》里 custom all-reduce 的分工、EPLB |
 | 八 | 测一测与比一比：专家热点如何体现为通信时间、DeepEP 的 SM 数与 Config、NVSHMEM 环境变量、检查清单 |
 | 九 | 本文小结：要点、源码位置、comm-probe 的 `moe_a2a_model.py` 与 `a2a_bench.py` |
+| 十 | 自测：5 道题，答案折叠在题后 |
 
 Table: 本文的章节安排
 

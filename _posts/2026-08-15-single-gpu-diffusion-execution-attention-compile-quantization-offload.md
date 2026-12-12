@@ -464,8 +464,6 @@ Table: 单卡优化机制在四个引擎里的实现对照
 
 Table: 单卡扩散执行的规则与数字小结
 
-### 下一篇
-
 单卡把 $$\eta$$ 从 0.31 推到 0.5 以上之后，下一个大项是账上的 $$T$$：28 步里有多少步的网络输出与上一步几乎相同、可以不算？[《跨步冗余》](/timestep-redundancy-caching-and-step-skipping.html)讨论跨步冗余——TeaCache、First-Block Cache、Cache-DiT 一族的缓存与跳步，它们把"$$T$$"换成"$$T_\text{full} + T_\text{hit} \cdot \epsilon$$"。
 
 ## 十、自测

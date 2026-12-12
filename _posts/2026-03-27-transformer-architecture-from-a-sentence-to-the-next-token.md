@@ -1144,6 +1144,8 @@ Table: GPT-2 small 的参数量逐项：embedding 占 31.6%，FFN 占每层的 6
 
 配套脚本 `attention_by_hand.py`（[ai-learning-labs/transformer-and-llm](https://github.com/arganzheng/ai-learning-labs/tree/main/transformer-and-llm)）打印本文六步手算的每一个中间矩阵、对拍 PyTorch、做换序实验、测 $$\sqrt{d}$$ 表；`tools/gen_gpt2_attention_heatmap.py` 生成第六章那张 GPT-2 真实 attention 图。
 
+本篇画的是静态的结构。[《一个 token 的旅程》](/transformer-token-journey-training-and-inference.html)让数据流过这些方框：训练时一句话的 $$T$$ 个位置怎么同时算出 $$T$$ 个 loss、反向传播沿哪条路走回来；推理时 prefill 与 decode 有什么不同、KV cache 为什么能让每一步只算一个 token。
+
 ## 十二、自测
 
 1. 原始 Transformer decoder 的 cross-attention 中，Q、K、V 分别来自哪里？GPT-2 为什么没有这一子层？
@@ -1205,10 +1207,6 @@ Table: GPT-2 small 的参数量逐项：embedding 占 31.6%，FFN 占每层的 6
 
    t2 在头 1 上的 query 是 $$(0, 0)$$，与任何 key 的内积都是 0，三个分数相同，softmax 后平均分配。多头时每个头在自己的 2 维上单独做 softmax，得到的是另一组权重；单头是在 4 维上一起打分、只做一次 softmax，所以结果不同——多头不是单头计算的拆分。见[第六章第 6 节](#6-多头12-个头各看各的)。
    </details>
-
-## 下一篇
-
-本篇画的是静态的结构。[《一个 token 的旅程》](/transformer-token-journey-training-and-inference.html)让数据流过这些方框：训练时一句话的 $$T$$ 个位置怎么同时算出 $$T$$ 个 loss、反向传播沿哪条路走回来；推理时 prefill 与 decode 有什么不同、KV cache 为什么能让每一步只算一个 token。
 
 [^q0]: 六种部件：**embedding 查表**（编号 → 向量，否则编号只是任意整数）；**位置信息**（attention 是集合运算，不加它分不清词序）；**attention**（唯一让 token 互相看的地方：$$\text{softmax}(QK^T/\sqrt d + M)V$$，去掉它每个 token 只能看自己）；**FFN**（逐 token 的非线性变换，去掉它整个模型是线性的、存不了知识）；**残差 + LayerNorm**（去掉残差深了训不动，去掉 LayerNorm 残差流尺度失控）；最后 **lm_head** 把向量变成词表上的分数。详见[第四](#四token-embedding把编号变成向量)至[第九章](#九lm_head把向量变成词表上的分数)。
 

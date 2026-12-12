@@ -318,6 +318,8 @@ def _getitem(self, key, **kwargs):
 - `map` 逐批取、调函数、`ArrowWriter` 写新文件；文件名是 fingerprint（上游 fingerprint + 变换 + 参数 + `dill` 序列化的函数的哈希），这是"第二次不花时间"和"为什么每次重跑"的同一个机制；`batched=True` 是最大的性能开关；`shuffle` / `select` 只改索引。
 - `__getitem__` = `query_table` 零拷贝切 Arrow + formatter；streaming 是惰性迭代器链；变长 padding 在 `collate_fn` 里、纯 Python。
 
+数据到了 `input_ids` 与 `attention_mask`，模型能算 logits 与 loss，缺的是"训"这个动作：冻结基座、挂上 LoRA、按 prompt 长度把 `labels` 置 `-100`、packing、每步的 `compute_loss`——以及 DPO 那十几行 loss、GRPO 的组内归一化优势。下一篇读 `peft/tuners/lora/layer.py` 与 `trl/trainer/{sft,dpo,grpo}_trainer.py`。
+
 ## 九、自测
 
 1. `len(tok)`、`tok.vocab_size`、`model.config.vocab_size` 对 Qwen2.5-0.5B 分别是 151665、151643、151936。三个数各是什么？训练时给 tokenizer 加了 10 个新特殊 token，哪个数会变、模型要不要动？
@@ -349,9 +351,5 @@ def _getitem(self, key, **kwargs):
    <details markdown="1"><summary>答案</summary>
    `render_jinja_template` 检查模板里有没有 `{% raw %}{% generation %}{% endraw %}`，Qwen2.5 的模板没有 → `ValueError`。两条路：换一个加了 `{% raw %}{% generation %}{% endraw %}…{% raw %}{% endgeneration %}{% endraw %}` 包住 assistant 内容的模板（`tok.chat_template = ...`）；或不用模板级 mask，把数据整理成 `prompt` / `completion` 两列，让 trl 的 collator 按 prompt 长度置 `-100`（下一篇）。
    </details>
-
-## 下一篇
-
-数据到了 `input_ids` 与 `attention_mask`，模型能算 logits 与 loss，缺的是"训"这个动作：冻结基座、挂上 LoRA、按 prompt 长度把 `labels` 置 `-100`、packing、每步的 `compute_loss`——以及 DPO 那十几行 loss、GRPO 的组内归一化优势。下一篇读 `peft/tuners/lora/layer.py` 与 `trl/trainer/{sft,dpo,grpo}_trainer.py`。
 
 [^q0]: `apply_chat_template`：Python 侧 `render_jinja_template` 用沙箱 Jinja 把 `messages` 渲染成一个带 `<|im_start|>` 的字符串（`add_generation_prompt` 决定末尾补不补 `<|im_start|>assistant\n`），再 `self(rendered)` → `_batch_encode_plus` → `self._tokenizer.encode_batch` 进入 Rust：normalizer（NFC）→ pre_tokenizer（正则切词 + 字节级）→ BPE 合并 → post_processor → `Encoding`，回到 Python 包成 `BatchEncoding`。`load_dataset(...).map(fn)`：`load.py` 选 builder → `download_and_prepare` 落成 `.arrow` → `Dataset` 是 mmap 的 Arrow 表视图 → `map` 先按 fingerprint（上游 fingerprint + "map" + 参数 + `dill` 序列化的 `fn` 的哈希）算缓存文件名，命中则直接打开，否则 `_map_single` 按批取、调 `fn`、`ArrowWriter` 写文件；`num_proc` 按行号分片多进程。第二次相同的 `map` 命中同名缓存文件，只做校验与打开。详见[第二章](#二tokenizerjson-里的五段)、[第四章](#四chat-template)、[第六章](#六map-与-fingerprint)。

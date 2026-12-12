@@ -11,7 +11,6 @@ updated: 2026-12-11
 
 > **NOTE** 本文基于 vLLM v0.27.1（tag `6e448d0`, 2026-08-11）源码剖析。文中文件路径、类名和函数名均以该版本为准；vLLM 迭代很快，阅读时请以你手上的版本对照。
 
-
 [《鸟瞰 vLLM》](/vllm-request-lifecycle-overview.html)的全景图把几个核心问题放在一张图里。先从调度开始：这一轮 GPU 给谁用，每个请求推进多少 token？KV Cache 会随生成 token 增长，Scheduler 按 block 申请空间；详细管理留到[《KV Cache》](/kv-cache-memory-core.html)。
 
 > **GPU 这一轮到底给谁用？[^q0] 每个请求这一轮应该推进多少？[^q1]**
@@ -51,47 +50,45 @@ flowchart TB
 
 ## 一、总览：调度要回答的五个问题
 
-### 1. 一轮调度的主线
+### 1. 本篇主线
 
-五个问题并不是五个独立的机制，而是同一轮调度里先后要做的几件事：先定这一轮的计算额度，再按「已经在跑的优先、新来的用剩下的额度」分配，分配不到显存时才动抢占，最后把结果打成一份订单交给执行层。本篇按这条线组织：
+调度要同时守两种资源：每一步能算多少 token（计算额度），以及 KV cache 还剩多少块（显存）。第二到五章沿计算额度一层层推进：先让 batch 能动态变化，再让单个请求也能拆开，然后讲每轮的额度怎么分，最后看三类需求怎么共用这份额度；第六章讲另一种资源，显存不够时准入与抢占怎么做。
 
 ```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 460}}}%%
-%% 图：本篇主线：一轮调度从定预算到产出 SchedulerOutput
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：本篇主线：第二到五章沿计算额度推进，第六章处理显存约束
 flowchart TB
-    S["<b>一轮开始：定这一轮的 token 预算（第四章）</b><br/>• 预算是这一步最多处理多少 token<br/>• 它是计算额度，不是请求数"] --> R["<b>先推进 running 里的请求（第二章）</b><br/>• decode 每个要 1 个 token<br/>• 投机解码要 1+K 个<br/>• 请求随时加入、随时离开"]
-    R --> ALLOC{"要新块时<br/>KV 池还有吗？"}
-    ALLOC -->|有| W["<b>剩余预算分给 waiting（第三章）</b><br/>• 先查前缀缓存，命中的不用算<br/>• 剩下的按预算切块<br/>• 分不到块就停止接纳"]
-    ALLOC -->|没有| PRE["<b>抢占最晚到的那个（第六章）</b><br/>• KV 全部归还、已算 token 清零<br/>• 回到等待队列（FCFS 在队头）<br/>• 本轮抢占过就不接新请求"]
-    PRE --> W
-    W --> MIX["<b>三类需求统一表示（第五章）</b><br/>• prefill 一块、decode 一个、投机 1+K 个<br/>• 对调度器只是「本轮推进几个 token」"]
-    MIX --> OUT["<b>产出 SchedulerOutput</b><br/>• 谁跑、跑几个 token、块号在哪<br/>• 新请求带全量，老请求只带增量"]
-    OUT --> UPD["<b>执行后更新，进入下一轮</b><br/>• num_computed_tokens 往前走<br/>• 到终态的请求释放 KV"]
-    UPD -.->|"下一轮重新定预算"| S
+    subgraph CMP["计算额度：每一轮推进多少 token（第二到五章）"]
+        direction TB
+        C2["<b>Continuous Batching（第二章）</b><br/>• 静态 batch 要等最慢的那个请求<br/>• 请求随时加入、随时离开"]
+        C3["<b>Chunked Prefill（第三章）</b><br/>• 一条长 prompt 一轮吃不完<br/>• 按额度切块，分几轮走完"]
+        C4["<b>Token Budget（第四章）</b><br/>• 每轮一个 token 额度，边分边减<br/>• running 先拿，waiting 用剩下的<br/>• schedule() 的两个循环与源码"]
+        C5["<b>Mixed Batch（第五章）</b><br/>• prefill 一块、decode 一个、投机 1+K 个<br/>• SchedulerOutput 与 EngineCore 的三个线程"]
+        C2 -->|"batch 能动了，单个请求也要能拆"| C3
+        C3 -->|"拆多少，由每轮的额度决定"| C4
+        C4 -->|"三类需求都折算成「推进几个 token」"| C5
+    end
+    subgraph MEM["显存：KV cache 不够时（第六章）"]
+        C6["<b>Admission Control 与 Preemption（第六章）</b><br/>• 分不到块就停止接纳<br/>• 抢占最晚到的请求，重算或换出<br/>• LIFO 与 watermark"]
+    end
+    C4 -->|"额度够而 KV 块不够"| C6
     classDef budget fill:#eef5ff,stroke:#5880b4,color:#1d3557
     classDef mem fill:#eff9f4,stroke:#4b9477,color:#1f4a37
-    classDef bad fill:#ffebee,stroke:#c62828,color:#5a1a1a
-    classDef out fill:#ffffff,stroke:#a9b6c4,color:#243447
-    class S,R,MIX budget
-    class W mem
-    class PRE bad
-    class OUT,UPD out
+    class C2,C3,C4,C5 budget
+    class C6 mem
 ```
 
 **说明**：
 
-- **定这一轮的 token 预算**（[第四章第 2 节](#2-每一轮首先确定-token-budget)）：预算是一个每轮重置的局部额度，边分边减；它管「这一步算多少」，不管「能不能装下」。
-- **先推进 running 里的请求**（[第二章](#二continuous-batching为什么-batch-必须动态变化)）：顺序是固定的——已经接纳的请求先拿额度，所以它们不会被后来的新请求饿死；这就是 Continuous Batching 的全部内容。
-- **要新块时 KV 池还有吗**（[第四章第 8 节](#8-token-budget-与-kv-cache-是两个不同维度的约束)）：这是本篇最重要的一个分叉——预算和 KV 是两个独立的约束，预算有余而块不够是常态。
-- **剩余预算分给 waiting**（[第三章](#三chunked-prefill为什么一个-request-也不能一次吃完)）：新请求先查前缀缓存（命中的 token 一个都不用算），剩下的按预算切块，一条长 prompt 因此分几轮走完。
-- **抢占最晚到的那个**（[第六章](#六admission-control-与-preemptionkv-cache-不够怎么办)）：抢占的代价是丢掉已经算好的 KV、下次重算，所以本轮一旦抢占过就不再接纳新请求——否则刚腾出来的块马上又被新请求占走。
-- **三类需求统一表示**（[第五章](#五mixed-batch为什么-prefilldecode-与-speculative-可以共存)）：Mixed Batch 不是把三种 batch 拼起来，而是三类需求本来就都被折算成「本轮推进几个 token」这一个数。
-- **产出 SchedulerOutput**（[第五章第 4 节](#4-scheduleroutput调度完成后发生什么)）：这是控制面交给数据面的唯一载荷，全是整数和列表。
-- **执行后更新**（[第四章第 3 节](#3-request-还需要推进多少)）：`num_computed_tokens` 是贯穿本篇的那个数——它决定下一轮这个请求还要推进多少。
+- **Continuous Batching**（[第二章](#二continuous-batching为什么-batch-必须动态变化)）：batch 的成员每一步都可以变，已结束的请求立刻让位，新请求立刻补进来。
+- **Chunked Prefill**（[第三章](#三chunked-prefill为什么一个-request-也不能一次吃完)）：动态的粒度再细到单个请求，一条长 prompt 拆成几块，免得它一轮占满额度、卡住所有 decode。
+- **Token Budget**（[第四章](#四token-budgetscheduler-每一轮到底怎么分配)）：本篇的中心。每轮一个 token 额度，按 running 优先的顺序分完；这一章也把一轮 `schedule()` 的完整流程和源码走一遍。
+- **Mixed Batch**（[第五章](#五mixed-batch为什么-prefilldecode-与-speculative-可以共存)）：prefill、decode、投机解码在调度器眼里都只是「本轮推进几个 token」，所以能放进同一个 batch；结果打包成 `SchedulerOutput` 交给执行层。
+- **Admission Control 与 Preemption**（[第六章](#六admission-control-与-preemptionkv-cache-不够怎么办)）：额度管「算多少」，KV 块管「装不装得下」；块不够时停止接纳新请求，必要时抢占已经在跑的请求。
 
 ### 2. 调度里的几个对象：谁创建、活在哪一侧、活多久、谁能看见
 
-上图每个方框背后都有一个具体对象。它们的寿命差别很大——有的跟实例一样长，有的只活一轮；后面各章就只是在这些对象上加操作：
+一轮调度里的每一步背后都有一个具体对象（[第四章](#四token-budgetscheduler-每一轮到底怎么分配)开头的流程图）。它们的寿命差别很大——有的跟实例一样长，有的只活一轮；后面各章就只是在这些对象上加操作：
 
 | 对象 | 谁创建 | 活在哪一侧 | 活多久 | 谁能看见 | 本篇章节 |
 |---|---|---|---|---|---|
@@ -138,6 +135,7 @@ Table: 从五个问题到 vLLM 调度的定义
 | 五 | Mixed Batch | Prefill、Decode 与 Speculative 为什么可以共存；SchedulerOutput<br/>调度循环跑在哪里：EngineCoreProc 的三个线程与 `step()` |
 | 六 | Admission Control 与 Preemption | KV Cache 不够时：准入、抢占、重算 vs 换出、LIFO 与 Watermark |
 | 七 | 本文小结 | 从“Batch 调度”到“资源调度” |
+| 八 | 自测 | 用本篇的机制解释几个调度现象 |
 
 Table: 本文的章节安排
 
@@ -194,7 +192,6 @@ Continuous Batching 解决的是不同 Request 之间如何动态加入和退出
 
 例如一个 32K token 的 Prompt。
 
-
 如果一次性完成 Prefill，那么第一轮里就只有 `[A: Prefill 32K]` 这一项工作，A 可能长时间占用 GPU。
 
 此时其他已经处于 Decode 状态的请求：
@@ -244,7 +241,6 @@ Table: 长 Prompt 切与不切的两条后果
 
 > **Chunked Prefill 将一个巨大的 Prefill 工作量拆成多个可调度的 token 额度，使 Scheduler 可以在长 Prompt 与 Decode 请求之间重新分配 GPU 计算资源。**
 
-
 ### 3. `long_prefill_token_threshold`
 
 在 vLLM 中，可以通过 `long_prefill_token_threshold` 限制一次 Prefill 可以推进的 token 数量。
@@ -282,6 +278,41 @@ Continuous Batching 让 Request 可以动态加入和退出，Chunked Prefill �
 
 > **这一轮 GPU 最多处理多少 token？这些 token 应该分给哪些 Request？**
 
+第二到六章讲的五个机制不是各自独立的，而是同一轮 `schedule()` 里先后要做的几件事：先定这一轮的计算额度，再按「已经在跑的优先、新来的用剩下的额度」分配，分配不到显存时才动抢占，最后把结果打成一份订单交给执行层。下图把它们放回一轮里：
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 460}}}%%
+%% 图：一轮调度：从定预算到产出 SchedulerOutput，五个机制各在哪一步
+flowchart TB
+    S["<b>一轮开始：定这一轮的 token 预算（第四章）</b><br/>• 预算是这一步最多处理多少 token<br/>• 它是计算额度，不是请求数"] --> R["<b>先推进 running 里的请求（第二章）</b><br/>• decode 每个要 1 个 token<br/>• 投机解码要 1+K 个<br/>• 请求随时加入、随时离开"]
+    R --> ALLOC{"要新块时<br/>KV 池还有吗？"}
+    ALLOC -->|有| W["<b>剩余预算分给 waiting（第三章）</b><br/>• 先查前缀缓存，命中的不用算<br/>• 剩下的按预算切块<br/>• 分不到块就停止接纳"]
+    ALLOC -->|没有| PRE["<b>抢占最晚到的那个（第六章）</b><br/>• KV 全部归还、已算 token 清零<br/>• 回到等待队列（FCFS 在队头）<br/>• 本轮抢占过就不接新请求"]
+    PRE --> W
+    W --> MIX["<b>三类需求统一表示（第五章）</b><br/>• prefill 一块、decode 一个、投机 1+K 个<br/>• 对调度器只是「本轮推进几个 token」"]
+    MIX --> OUT["<b>产出 SchedulerOutput</b><br/>• 谁跑、跑几个 token、块号在哪<br/>• 新请求带全量，老请求只带增量"]
+    OUT --> UPD["<b>执行后更新，进入下一轮</b><br/>• num_computed_tokens 往前走<br/>• 到终态的请求释放 KV"]
+    UPD -.->|"下一轮重新定预算"| S
+    classDef budget fill:#eef5ff,stroke:#5880b4,color:#1d3557
+    classDef mem fill:#eff9f4,stroke:#4b9477,color:#1f4a37
+    classDef bad fill:#ffebee,stroke:#c62828,color:#5a1a1a
+    classDef out fill:#ffffff,stroke:#a9b6c4,color:#243447
+    class S,R,MIX budget
+    class W mem
+    class PRE bad
+    class OUT,UPD out
+```
+
+**说明**：
+
+- **定这一轮的 token 预算**（本章[第 2 节](#2-每一轮首先确定-token-budget)）：预算是一个每轮重置的局部额度，边分边减；它管「这一步算多少」，不管「能不能装下」。
+- **先推进 running 里的请求**（[第二章](#二continuous-batching为什么-batch-必须动态变化)）：顺序是固定的——已经接纳的请求先拿额度，所以它们不会被后来的新请求饿死；这就是 Continuous Batching 的全部内容。
+- **要新块时 KV 池还有吗**（本章[第 8 节](#8-token-budget-与-kv-cache-是两个不同维度的约束)）：这是本篇最重要的一个分叉——预算和 KV 是两个独立的约束，预算有余而块不够是常态。
+- **剩余预算分给 waiting**（[第三章](#三chunked-prefill为什么一个-request-也不能一次吃完)）：新请求先查前缀缓存（命中的 token 一个都不用算），剩下的按预算切块，一条长 prompt 因此分几轮走完。
+- **抢占最晚到的那个**（[第六章](#六admission-control-与-preemptionkv-cache-不够怎么办)）：抢占的代价是丢掉已经算好的 KV、下次重算，所以本轮一旦抢占过就不再接纳新请求——否则刚腾出来的块马上又被新请求占走。
+- **三类需求统一表示**（[第五章](#五mixed-batch为什么-prefilldecode-与-speculative-可以共存)）：Mixed Batch 不是把三种 batch 拼起来，而是三类需求本来就都被折算成「本轮推进几个 token」这一个数。
+- **产出 SchedulerOutput**（[第五章第 4 节](#4-scheduleroutput调度完成后发生什么)）：这是控制面交给数据面的唯一载荷，全是整数和列表。
+- **执行后更新**（本章[第 3 节](#3-request-还需要推进多少)）：`num_computed_tokens` 是贯穿本篇的那个数——它决定下一轮这个请求还要推进多少。
 
 ### 1. Request 是调度对象，Token 是调度资源
 
@@ -314,7 +345,6 @@ flowchart LR
 
 > **以 Request 为对象，以 token 为资源，决定每个 Request 本轮推进多少 token。**
 
-
 ### 2. 每一轮首先确定 Token Budget
 
 Scheduler 首先需要确定：
@@ -336,7 +366,6 @@ Scheduler 首先需要确定：
 
 这就是 Scheduler 最核心的资源分配问题。
 
-
 ### 3. Request 还需要推进多少？
 
 Scheduler 需要知道：
@@ -347,7 +376,6 @@ Scheduler 需要知道：
 
 - num_tokens_with_spec
 - num_computed_tokens
-
 
 **`num_computed_tokens`**
 
@@ -371,7 +399,6 @@ v0.27.1 默认开启的异步调度（`AsyncScheduler`，pooling 模型等不兼
 因此，Scheduler 可以计算 `remaining_tokens = num_tokens_with_spec + num_output_placeholders - num_computed_tokens`（同步调度时占位数恒为 0，下文的概念代码省略这一项），也就是：
 
 > **这个 Request 当前还需要多少 token 的计算额度。**
-
 
 ### 4. `num_new_tokens`：本轮真正分配多少？
 
@@ -419,7 +446,6 @@ flowchart TB
     class A,B,C request
     class L memory
 ```
-
 
 ### 5. 用一个完整例子看懂 `schedule()`
 
@@ -492,7 +518,6 @@ Table: 一轮 512 预算在 A、B、C、D 间的分配
 > **从 Scheduler 的角度，Prefill、Decode 并不是两套完全独立的调度算法，而只是不同 Request 在当前 iteration 中具有不同的 token 推进需求。**
 
 Prefill 和 Decode 依然是非常重要的性能分析概念，但它们并不意味着 Scheduler 内部必须存在两个完全独立的“Prefill Scheduler”和“Decode Scheduler”。
-
 
 ### 7. Scheduler 的核心源码逻辑
 
@@ -679,7 +704,6 @@ flowchart TB
 
 > **计算 Request 当前需要推进多少 token，并在本轮剩余 Token Budget 和其他资源约束下决定实际推进多少。**
 
-
 ### 8. Token Budget 与 KV Cache 是两个不同维度的约束
 
 Scheduler 同时受到两类资源约束：
@@ -780,7 +804,6 @@ Table: Token Budget 与 max_num_seqs 哪个先生效
 
 > **多个不同类型的 Request 在同一个 Token Budget 下同时获得 token 推进额度。**
 
-
 ### 1. 一轮 GPU 中可以同时有什么？
 
 假设当前 Token Budget = 512，系统中有：
@@ -820,7 +843,6 @@ Table: 一轮 512 预算里 Prefill、Decode、Speculative 共存
 
 这就是 Mixed Batch。
 
-
 ### 2. Mixed Batch 并不是三种 Batch 拼起来
 
 不要理解成「先各自组出 Prefill Batch、Decode Batch、Speculative Batch，再把三者拼成一个 Mixed Batch」。更准确的理解是：
@@ -828,7 +850,6 @@ Table: 一轮 512 预算里 Prefill、Decode、Speculative 共存
 ![Mixed Batch 是同一份预算下的统一分配](/img/in-post/scheduler-mixed-batch-one-budget.svg)
 
 > **Scheduler 只有一套统一的 token 分配逻辑，而 Prefill、Decode、Speculative 只是不同 Request 在这一轮产生了不同的 token 推进需求。**
-
 
 ### 3. Speculative Decoding 为什么可以自然融入？
 
@@ -951,7 +972,6 @@ EngineCoreProc                               vllm/v1/engine/core.py
 - **内存约束**
   - KV Cache Blocks
 
-
 ### 1. Admission Control：不是所有 Request 都能立即进入 Running
 
 假设 GPU 的 KV Cache 已经几乎被 Running Requests 占满，Free Blocks 所剩无几。
@@ -970,7 +990,6 @@ EngineCoreProc                               vllm/v1/engine/core.py
 这就是 Admission Control：
 
 > **先判断“GPU 有没有能力接纳这个 Request”，再决定是否让它进入 Running。**
-
 
 ### 2. KV Cache 不够：Preemption
 
@@ -1111,7 +1130,6 @@ flowchart TB
 2. **`WAITING_FOR_REMOTE_KVS`** 是 PD 分离里 Decode 实例的门槛：块已经分配、`num_computed_tokens` 也已预先记上，但 KV 没到齐之前不能进模型计算。到齐后若整个 prompt 都命中，`_update_waiting_for_remote_kv()` 把 `num_computed_tokens` 退一格，让最后一个输入 token 重算一次以得到采样用的 logits。它的完整交接流程在[《PD 分离》第三章](/prefill-decode-disaggregation.html#三状态如何交接从请求契约到-kv-transfer)。
 3. **`WAITING_FOR_STREAMING_REQ`** 停下的会话不在 `running` 里，却仍占着 model runner 的一个请求槽位，所以 waiting 循环判断名额时用的是 `len(self.running) + self.num_waiting_for_streaming_input`，它们会挤占 `max_num_seqs`。
 
-
 ### 3. Recomputation vs Swapping
 
 从实现策略上，可以将抢占后的处理方式分为两类：
@@ -1152,7 +1170,6 @@ request.num_computed_tokens = 0
 
 > **从 Scheduler 的角度，这个 Request 后续需要重新计算。**
 
-
 ### 4. 为什么 Recomputation 不一定像想象中那么昂贵？
 
 抢占一次就释放全部 KV Cache，恢复时要把整条 Prompt 重新 Prefill 一遍。理论上确实是白算了，但 Prefix Cache 会改变实际成本。
@@ -1168,7 +1185,6 @@ request.num_computed_tokens = 0
 > **Prefix Cache 可以显著降低 Recomputation 的实际代价。**
 
 这也是为什么 KV Cache、Prefix Cache 和 Scheduler 并不是三个互相独立的模块，而是共同参与请求生命周期管理。
-
 
 ### 5. LIFO Preemption 与重新入队
 
@@ -1227,7 +1243,6 @@ Table: A、B、C、D 四个请求的抢占与恢复逐步表
 * 三个容器都只存 `Request` 的引用，抢占就是把 D 的引用从 `running` 队尾搬到 `waiting` 下标 0；
 * `num_tokens` 不变，已经生成的 2 个 token 还在；`num_computed_tokens` 归零，所以恢复时要推进的是 62 个 token；
 * D 的 4 个块从 `req_to_blocks` 摘下、还给 `BlockPool`，前 3 个满块在被别人占用之前哈希仍能查到，这就是 step 4 命中的 48 个 token。
-
 
 ### 6. Watermark：给 KV Cache 留一点安全余量
 
@@ -1327,7 +1342,6 @@ flowchart TB
 3. **Token Budget**：Scheduler 为每个 iteration 设置一个 token 数量上限，以控制本轮 GPU 的最大调度工作量；在此基础上，再结合 Request 的 token 推进需求和 KV Cache 可用空间，决定每个 Request 实际推进多少 token。
 4. **Mixed Batch**：Prefill、Decode 和 Speculative Decode 可以在同一轮自然共存，因为它们最终都被统一表示成 token 推进需求。
 5. **Admission Control + Preemption**：Token Budget 解决“算多少”，KV Cache 管理解决“能不能装下”。
-
 
 <details markdown="1">
 <summary><b>📂 本章源码导航</b></summary>
