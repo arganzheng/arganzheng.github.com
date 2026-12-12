@@ -565,6 +565,8 @@ TE 在 `TransformerEngineBaseModule.prepare_forward` 里处理这件事：
 
 所以 Megatron-LM 在打开 FP8 时不用自己的 `CheckpointFunction`，而用 TE 的 `checkpoint`（经 `te_checkpoint` 调用）：只有 TE 知道哪段前向处在「第二遍」，要换回旧 scale。**能被重放，不只是随机数的事；任何在两遍前向之间会变的状态都要暂存**。
 
+{% include anim.html name="training-side-operators-recompute-state-steps" title="重计算前后 RNG 状态与 FP8 scale 暂存、换回、恢复的逐步演示（只画一个 RNG 状态和一个 scale）" %}
+
 ## 六、融合优化器与三级回退
 
 > **Megatron-LM 的优化器为什么在三个库之间回退？退到最后一级会失去什么？[^q4]**

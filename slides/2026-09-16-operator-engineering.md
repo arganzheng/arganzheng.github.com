@@ -125,6 +125,16 @@ flowchart LR
 
 <!-- v -->
 
+### 调用两次：每次都选 vs 编译期选一次
+
+![同一行 RMSNorm 调用两次：不开编译与开编译经过的站](/img/in-post/anatomy-of-an-operator-dispatch-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /anatomy-of-an-operator.html 二.3，原文里这张图可以逐步播放。不开编译：构造时 `dispatch_forward` 选定 `forward_cuda`，之后每次调用都走五站：批不变检查、`_inner_call`、`IrOp.dispatch` 按 `["vllm_c", "native"]` 选中 `vllm_c`、`torch.ops._C.rms_norm` 在 Dispatcher 按 CUDA 键查表、CUDA kernel。开编译：编译期 `VllmIRLoweringPass` 用 Fake 张量调用一次 `IrOp.dispatch`，优先级表 `["native"]`，替换成原语、Inductor 融合成 Triton kernel；之后每次调用只启动这个 kernel。
+</aside>
+
+<!-- v -->
+
 ### 常见误区
 
 - 「算子 = kernel」——没有契约就没法判断新实现对不对
@@ -277,6 +287,16 @@ TE delayed scaling 的状态每个线性层前向 [1024, 3]、反向 [1024, 2]�
 
 - 「Megatron 的 SwiGLU 用 `torch.compile` 生成，属于框架层」——定义由 Megatron 维护、随它发版，属于引擎专属层
 - 「FP8 保存只省显存、没有代价」——没有 scale，饱和与下溢会进梯度
+
+<!-- v -->
+
+### 重计算：RNG 与 scale 换回第一遍的值
+
+![重计算前后 RNG 状态与 FP8 scale 的暂存和恢复](/img/in-post/training-side-operators-recompute-state-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /training-side-operators.html 五.2–五.3，原文里这张图可以逐步播放。TE v2.18 的 `checkpoint`：第一遍前向存 RNG 副本 S0，`copy_forward_fp8_meta_tensors_for_recompute` 把 scale 224 连同 amax 历史克隆进队列；之后 RNG 前进到 S5、scale 更新为 448 / 3.2 = 140。反向重算前记下 S5、换回 S0，`get_old_fp8_meta_tensors_for_recompute` 另存 140、取回 224，重算出的 y′ 与 y 一致；结束时 `restore_fp8_meta_tensors` 写回 140，RNG 恢复成 S5。
+</aside>
 
 <!-- v -->
 

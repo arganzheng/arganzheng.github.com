@@ -212,6 +212,8 @@ flowchart TB
 - 不开编译时，选择发生在**每一次调用**里；开编译时，选择发生在**编译期**，运行时只剩下 Inductor 生成的 kernel；
 - 同一块 H100 上，两种运行方式默认跑的不是同一个 RMSNorm kernel：一个是手写的 CUDA kernel，一个是 Inductor 生成的 Triton kernel。为什么开编译时默认选参考实现，是[《算子的实现路线》](/operator-implementation-routes.html)一篇的问题，本文只需要知道这个选择由一张优先级表决定。
 
+{% include anim.html name="anatomy-of-an-operator-dispatch-steps" title="同一行 RMSNorm 调用两次：不开编译每次都选、开编译只在编译期选一次的逐步演示" %}
+
 两条路径共用的对象，按职责分成六类，就是本文的六个组成部分。下面一章讲一个。
 
 ## 三、契约：名字、schema、参考语义、容忍度

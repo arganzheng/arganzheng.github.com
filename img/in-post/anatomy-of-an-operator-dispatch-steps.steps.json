@@ -1,0 +1,137 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "caption": "构造 RMSNorm 时，CustomOp 的 dispatch_forward 选定这个实例以后一直调用的方法。不开编译时 custom_ops = all，CUDA 上选中 forward_cuda。这一步只在构造时做一次。",
+   "code": "return self.forward_cuda",
+   "show": [
+    "e-ctor"
+   ]
+  },
+  {
+   "caption": "开编译时 custom_ops = none，这个 CustomOp 被关掉，dispatch_forward 直接返回 forward_native，forward_cuda 里的批不变检查不再经过。",
+   "code": "return self.maybe_compile(self.forward_native, enable=compile_native)",
+   "show": [
+    "c-ctor"
+   ]
+  },
+  {
+   "caption": "编译期：torch wrap 打开，ir.ops.rms_norm 调用的是 PyTorch 算子 torch.ops.vllm_ir.rms_norm。Dynamo 追踪时把它记成图里的一个节点，靠 Fake 实现推出输出的形状和数据类型，不打断图。",
+   "code": "return self.torch_op(*args, **kwargs)",
+   "show": [
+    "c-node"
+   ]
+  },
+  {
+   "caption": "VllmIRLoweringPass 找到这个节点，用节点参数的 Fake 张量调用 IrOp.dispatch。开编译时 CUDA 的默认优先级表是 [native]，选中 native。",
+   "code": "ir_op_impl = ir_op.dispatch(*fake_args)",
+   "show": [
+    "c-dp"
+   ],
+   "merge": {
+    "c-dp": [
+     "c-node"
+    ]
+   }
+  },
+  {
+   "caption": "pass 把 native 的函数体追踪成一串 PyTorch 原语（转 fp32、平方、求均值、rsqrt、乘），替换掉这个节点。",
+   "show": [
+    "c-prim"
+   ],
+   "merge": {
+    "c-prim": [
+     "c-dp"
+    ]
+   }
+  },
+  {
+   "caption": "Inductor 把这串原语和前后的加残差、量化等操作一起融合，生成一个 Triton kernel。选哪个实现，到这里已经定了。",
+   "show": [
+    "c-kn"
+   ],
+   "merge": {
+    "c-kn": [
+     "c-prim"
+    ]
+   }
+  },
+  {
+   "caption": "第 1 次调用，不开编译：forward 调构造时选好的 forward_cuda，查批不变模式（没打开），转到 forward_native。ir.ops.rms_norm 的 torch wrap 关闭，直接进 _inner_call，不经过 PyTorch 的 Dispatcher。",
+   "code": "return self._inner_call(*args, **kwargs)",
+   "show": [
+    "e1-fc",
+    "e1-ir"
+   ],
+   "merge": {
+    "e1-fc": [
+     "e-ctor"
+    ]
+   }
+  },
+  {
+   "caption": "IrOp.dispatch 按优先级表 [vllm_c, native] 逐个检查：vllm_c 的 supports_args 通过（没有 variance_size，weight 与 x 同数据类型），选中 vllm_c。",
+   "code": "if impl.supports_args(*args, **kwargs):",
+   "show": [
+    "e1-dp"
+   ],
+   "merge": {
+    "e1-dp": [
+     "e1-ir"
+    ]
+   }
+  },
+  {
+   "caption": "vllm_c 的函数体分配输出张量，调用 torch.ops._C.rms_norm：这里才第一次进入 PyTorch 的 Dispatcher，按 CUDA 这个 DispatchKey 找到 C++ 函数，启动 layernorm_kernels.cu 里的 kernel。",
+   "code": "torch.ops._C.rms_norm(output, x, weight, epsilon)",
+   "show": [
+    "e1-op",
+    "e1-kn"
+   ],
+   "merge": {
+    "e1-op": [
+     "e1-dp"
+    ]
+   }
+  },
+  {
+   "caption": "第 1 次调用，开编译：运行的是编译好的图，直接启动编译期生成的 Triton kernel；forward_native 和 IrOp.dispatch 在运行时都不再经过。",
+   "show": [
+    "c1-kn"
+   ],
+   "move": {
+    "c1-kn": "c-kn"
+   }
+  },
+  {
+   "caption": "第 2 次调用，不开编译：五站原样再走一遍。批不变检查、_inner_call、优先级循环、Dispatcher 查表，每次调用都重来一次。",
+   "show": [
+    "e2-fc",
+    "e2-ir",
+    "e2-dp",
+    "e2-op",
+    "e2-kn"
+   ],
+   "move": {
+    "e2-ir": "e1-ir",
+    "e2-dp": "e1-dp",
+    "e2-op": "e1-op",
+    "e2-kn": "e1-kn"
+   },
+   "merge": {
+    "e2-fc": [
+     "e-ctor"
+    ]
+   }
+  },
+  {
+   "caption": "第 2 次调用，开编译：还是只启动这一个 kernel。不开编译时选择发生在每一次调用里，开编译时只在编译期选一次；两条路径默认跑的也不是同一个 kernel。",
+   "show": [
+    "c2-kn"
+   ],
+   "move": {
+    "c2-kn": "c-kn"
+   }
+  }
+ ]
+}

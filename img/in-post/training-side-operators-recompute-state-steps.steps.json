@@ -1,0 +1,103 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "caption": "第一遍前向进入 TE 的 checkpoint：_CheckpointFunction.forward 先复制 CPU、CUDA 和 tracker 里全部命名的 RNG 状态。此刻 model-parallel-rng 是 S0，副本存进 ctx。",
+   "code": "ctx.fwd_cuda_rng_state_tracker = get_rng_state_tracker().get_states()",
+   "show": [
+    "l-1",
+    "rs-1"
+   ],
+   "move": {
+    "rs-1": "rc-0"
+   }
+  },
+  {
+   "caption": "这一层里的 TE 模块在 prepare_forward 里发现自己处在重计算区域的第一遍：copy_forward_fp8_meta_tensors_for_recompute 把 amax_history 和 scale = 224 各克隆一份，放进队列。",
+   "code": "qstate.fp8_tensors_recompute_buffer[-1].append(to_copy)",
+   "show": [
+    "l-2",
+    "ss-2"
+   ],
+   "move": {
+    "ss-2": "sc-0"
+   }
+  },
+  {
+   "caption": "no_grad 下跑这一层：dropout 消耗随机数，状态从 S0 变成 S1；量化用 scale 224。只保存这一层的输入，输出 y 交给下一层。",
+   "show": [
+    "l-3",
+    "rc-3",
+    "out-3"
+   ],
+   "merge": {
+    "out-3": [
+     "rc-0",
+     "sc-0"
+    ]
+   }
+  },
+  {
+   "caption": "后面的层继续前向、反向，model-parallel-rng 一路前进到 S5。这一步前向结束、退出 FP8 上下文时，delayed scaling 按 amax 3.2 把 scale 更新成 448 / 3.2 = 140。",
+   "show": [
+    "l-4",
+    "rc-4",
+    "sc-4"
+   ]
+  },
+  {
+   "caption": "梯度传回这一层，_CheckpointFunction.backward 先记下当前的全部 RNG 状态（S5），再把 ctx 里第一遍的副本写回：当前回到 S0。",
+   "code": "get_rng_state_tracker().set_states(ctx.fwd_cuda_rng_state_tracker)",
+   "show": [
+    "l-5",
+    "rs-5",
+    "rc-5"
+   ],
+   "move": {
+    "rs-5": "rc-4",
+    "rc-5": "rs-1"
+   }
+  },
+  {
+   "caption": "重算这一遍处在 recompute 阶段，prepare_forward 调 get_old_fp8_meta_tensors_for_recompute：先把更新后的 140 另存为 updated_scale_fwd，再从队列取出第一遍的 224 写回模块。",
+   "code": "fp8_meta[\"scaling_fwd\"].scale.copy_(stashed_fp8_meta[1])",
+   "show": [
+    "l-6",
+    "ss-6",
+    "sc-6"
+   ],
+   "move": {
+    "ss-6": "sc-4",
+    "sc-6": "ss-2"
+   }
+  },
+  {
+   "caption": "enable_grad 下再跑一遍这一层：RNG 从 S0 出发，dropout 掩码和第一遍相同；量化也用 224。重算出的 y′ 与 y 逐位一致。",
+   "code": "outputs = ctx.run_function(*detached_inputs, **ctx.kwargs)",
+   "show": [
+    "l-7",
+    "rc-7",
+    "out-7"
+   ],
+   "merge": {
+    "out-7": [
+     "rc-5",
+     "sc-6"
+    ]
+   }
+  },
+  {
+   "caption": "模块的 end_forward 里 restore_fp8_meta_tensors 把 140 写回；_CheckpointFunction 退出重算前把 RNG 恢复成 S5。后面的层看到的状态和没有重算时一样，接着对 y′ 求反向。",
+   "code": "fp8_meta[\"scaling_fwd\"].scale.copy_(fp8_meta[\"updated_scale_fwd\"])",
+   "show": [
+    "l-8",
+    "sc-8",
+    "rc-8"
+   ],
+   "move": {
+    "sc-8": "ss-6",
+    "rc-8": "rs-5"
+   }
+  }
+ ]
+}
