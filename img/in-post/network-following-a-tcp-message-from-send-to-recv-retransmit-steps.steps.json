@@ -1,0 +1,166 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "caption": "窗口够大（初始 cwnd 10 段），发送端把 5 段连着发出去，snd_nxt = 7240。5 段都留在重传队列里，等确认才释放。",
+   "show": [
+    "l-1",
+    "r1-s1",
+    "r1-s2",
+    "r1-s3",
+    "r1-s4",
+    "r1-s5",
+    "r1-sp",
+    "r1-w"
+   ]
+  },
+  {
+   "caption": "段 1 的序号 0 正是接收端等的 rcv_nxt，按序放进 sk_receive_queue，rcv_nxt = 1448，回 ACK 1448。",
+   "code": "eaten = tcp_queue_rcv(sk, skb, &fragstolen);",
+   "show": [
+    "l-2",
+    "r2-w",
+    "r2-rctx",
+    "r2-a1",
+    "r2-rn"
+   ],
+   "move": {
+    "r2-a1": "r1-s1"
+   }
+  },
+  {
+   "caption": "ACK 1448 回到发送端：snd_una 从 0 移到 1448，段 1 从重传队列释放。这就是窗口左沿的右移（第 4 节）。",
+   "code": "tcp_rtx_queue_unlink_and_free(skb, sk);",
+   "show": [
+    "l-3",
+    "r3-sctx",
+    "r3-s1",
+    "r3-sp",
+    "r3-w"
+   ],
+   "merge": {
+    "r3-sp": [
+     "r2-w"
+    ]
+   }
+  },
+  {
+   "caption": "段 2 在路上被丢。段 3 的序号 2896 大于 rcv_nxt 1448，进乱序队列（红黑树 out_of_order_queue），回的 ACK 还是 1448，带 SACK 块 2896–4344 告诉发送端「这一段收到了」。",
+   "code": "tcp_data_queue_ofo(sk, skb);",
+   "show": [
+    "l-4",
+    "r4-w",
+    "r4-rctx",
+    "r4-o3",
+    "r4-rn"
+   ],
+   "move": {
+    "r4-o3": "r1-s3"
+   }
+  },
+  {
+   "caption": "段 4 接在段 3 后面，内核通常把它并进同一个 skb（tcp_ooo_try_coalesce），SACK 块扩成 2896–5792；第 2 个重复 ACK 1448。",
+   "code": "if (tcp_ooo_try_coalesce(sk, tp->ooo_last_skb,",
+   "show": [
+    "l-5",
+    "r5-w",
+    "r5-rctx",
+    "r5-o4",
+    "r5-rn"
+   ],
+   "move": {
+    "r5-o4": "r1-s4"
+   }
+  },
+  {
+   "caption": "段 5 同样进乱序队列，SACK 块 2896–7240；第 3 个重复 ACK 1448。接收端的 rcv_nxt 一直停在 1448。",
+   "code": "tcp_sack_new_ofo_skb(sk, seq, end_seq);",
+   "show": [
+    "l-6",
+    "r6-w",
+    "r6-rctx",
+    "r6-o5",
+    "r6-rn"
+   ],
+   "move": {
+    "r6-o5": "r1-s5"
+   }
+  },
+  {
+   "caption": "前两个重复 ACK 回到发送端，SACK 把段 3、4 标成已收到，sacked_out = 2。还没到 tcp_reordering（默认 3），RACK 给段 2 留 min_rtt/4 的重排窗口，先不判丢：包可能只是乱序。",
+   "code": "return min((tcp_min_rtt(tp) >> 2) * tp->rack.reo_wnd_steps,",
+   "show": [
+    "l-7",
+    "r7-sctx",
+    "r7-s3",
+    "r7-s4",
+    "r7-sp",
+    "r7-w"
+   ],
+   "merge": {
+    "r7-s3": [
+     "r4-w"
+    ],
+    "r7-s4": [
+     "r5-w"
+    ]
+   }
+  },
+  {
+   "caption": "第 3 个重复 ACK：sacked_out = 3，达到 tcp_reordering，RACK 的重排窗口降为 0，比段 3、4、5 先发的段 2 判丢；进入快速恢复、拥塞窗口砍一截，立即重传段 2，不等 RTO。",
+   "code": "if (tp->sacked_out >= tp->reordering &&",
+   "show": [
+    "l-8",
+    "r8-sctx",
+    "r8-s2",
+    "r8-s5",
+    "r8-sp",
+    "r8-w"
+   ],
+   "merge": {
+    "r8-s5": [
+     "r6-w"
+    ]
+   }
+  },
+  {
+   "caption": "重传的段 2 到达，序号 1448 等于 rcv_nxt，按序入队；空洞补上，tcp_ofo_queue 把乱序队列里接得上的 2896–7240 搬进 sk_receive_queue，rcv_nxt = 7240，立即回 ACK 7240。",
+   "code": "tcp_ofo_queue(sk);",
+   "show": [
+    "l-9",
+    "r9-w",
+    "r9-rctx",
+    "r9-a2",
+    "r9-a3",
+    "r9-a4",
+    "r9-a5",
+    "r9-rn"
+   ],
+   "move": {
+    "r9-a2": "r8-s2",
+    "r9-a3": "r4-o3",
+    "r9-a4": "r5-o4",
+    "r9-a5": "r6-o5"
+   }
+  },
+  {
+   "caption": "ACK 7240 回到发送端：snd_una 从 1448 跳到 7240，段 2–5 一起释放，发送缓冲区腾出 5792 字节，窗口左沿右移 4 段，可以接着发新数据。整个过程只多了一个来回。",
+   "code": "tp->snd_una = ack;",
+   "show": [
+    "l-10",
+    "r10-sctx",
+    "r10-s2",
+    "r10-s3",
+    "r10-s4",
+    "r10-s5",
+    "r10-sp",
+    "r10-w"
+   ],
+   "merge": {
+    "r10-sp": [
+     "r9-w"
+    ]
+   }
+  }
+ ]
+}

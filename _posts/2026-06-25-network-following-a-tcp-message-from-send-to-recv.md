@@ -138,15 +138,15 @@ sequenceDiagram
   Note over C: connect() 立刻返回 Connection refused
   Note over C,S: 失败二：SYN 被防火墙丢掉，或者路由不通
   C->>S: SYN
-  C->>S: SYN（隔一会儿重发，间隔逐渐拉长）
-  Note over C: 默认重试 6 次，约 131 秒后返回 Connection timed out
+  C->>S: SYN（先每隔 1 秒重发 5 次，之后间隔翻倍）
+  Note over C: 默认重发 10 次，约 131 秒后返回 Connection timed out
 ```
 
 **说明**：
 
 - **握手之后才有连接**：三个包走完，两端的 socket 都进入 `ESTABLISHED`。服务端内核在握手完成时就把连接放进监听 socket 的队列，应用调用 `accept()` 取走；队列的上限由 `listen` 的参数和 `net.core.somaxconn`（默认 4096）决定。
 - **拒绝（RST）**：对方机器在，但那个端口上没有进程在 `listen`，对方内核回一个 RST（reset，复位）包，`connect` 马上失败，报 `Connection refused`。在训练里最常见的原因是 rank 0 还没起来，或者 `MASTER_PORT` 两边写得不一样。
-- **没有回音（超时）**：SYN 发出去没有任何回应，内核隔一会儿重发一次、间隔逐渐拉长，默认重发 6 次（`net.ipv4.tcp_syn_retries`），按内核文档约 131 秒后放弃，报 `Connection timed out`。原因是包根本没到对方，或者回不来：防火墙丢弃、地址写错、走错了网卡（第三章）。
+- **没有回音（超时）**：SYN 发出去没有任何回应，内核隔一会儿重发一次：默认重发 10 次（`net.ipv4.tcp_syn_retries` 的 6 次，加上 `net.ipv4.tcp_syn_linear_timeouts` 的 4 次，见 [`net/ipv4/tcp_timer.c`](https://github.com/torvalds/linux/blob/v6.12/net/ipv4/tcp_timer.c#L258)），前 5 次每隔 1 秒，之后间隔按 2、4、8、16、32 秒翻倍，最后一次重发在约 67 秒，按内核文档约 131 秒后放弃，报 `Connection timed out`。原因是包根本没到对方，或者回不来：防火墙丢弃、地址写错、走错了网卡（第三章）。
 - **两种失败指向不同的地方**：refused 说明网络是通的，问题在对方进程；timed out 说明网络这一段就不通，先查地址和路由。NCCL 的 socket 连接对这两种错误都会重试（`socketConnectCheck`，[`src/misc/socket.cc`](https://github.com/NVIDIA/nccl/blob/v2.28.9-1/src/misc/socket.cc)）：每次失败后睡 100 ms × 已重试次数，最多 34 次（`NCCL_SOCKET_RETRY_CNT`、`NCCL_SOCKET_RETRY_SLEEP_MSEC`）。refused 这种立即返回的错误，重试满 34 次合计约一分钟，所以 rank 0 晚起来几十秒不会出错。
 
 ### 4. 在本系列里：TCPStore 与 NCCL 的 bootstrap
@@ -326,7 +326,7 @@ Table: 同一个网卡端口在各层的名字
 TCP 给发出的每个字节编一个**序号**（sequence number），每段带着自己第一个字节的序号。接收端回 **ACK**（acknowledgment，确认），里面写「下一个我想要的序号」，意思是这之前的都收到了。发送端收到 ACK 才把对应的数据从发送队列里删掉。
 
 ```mermaid
-%% 图：序号与确认：第 2 段丢了，接收端每收到后面的段都重复确认 2896；发送端收到三个重复确认就立即重传第 2 段，接收端补齐后一次确认到 7240
+%% 图：序号与确认：第 2 段丢了，接收端每收到后面的段都重复确认 1448；发送端收到三个重复确认就立即重传第 2 段，接收端补齐后一次确认到 7240
 sequenceDiagram
   participant S as 发送端（rank 8 的内核）
   participant R as 接收端（rank 0 的内核）
@@ -344,11 +344,13 @@ sequenceDiagram
   R->>S: ACK 7240（段 2 到 5 都齐了）
 ```
 
+{% include anim.html name="network-following-a-tcp-message-from-send-to-recv-retransmit-steps" title="同一个例子的逐步演示：发送端重传队列里 snd_una 的滑动，接收端的乱序队列与 SACK（缩小为 5 段）" %}
+
 **说明**：
 
 - **ACK 是累计的**：ACK 1448 的意思是「1448 之前的字节都收到了」。段 3、4、5 到了也不能确认，因为中间缺了段 2；接收端先把它们存着，等段 2 补上再一起确认。
-- **快速重传**：发送端连续收到三个重复的 ACK，就知道某一段丢了，后面的段在陆续到达，于是立即重传，延迟只多一个来回。
-- **超时重传**：如果丢的是最后几段，后面没有段来触发重复 ACK，发送端只能等重传定时器（RTO，Retransmission Timeout）超时。RTO 按测得的 RTT（Round-Trip Time，往返时间）算，但 Linux 下最小 200 ms。数据中心里一个来回只有几十微秒，一次超时重传就让这条消息慢了几千倍。
+- **快速重传**：发送端连续收到三个重复的 ACK，就知道某一段丢了，后面的段在陆续到达，于是立即重传，延迟只多一个来回。Linux 6.12 默认用 RACK 判丢（`net.ipv4.tcp_recovery = 1`），经典的「数重复 ACK」规则在这时是关掉的（[`tcp_time_to_recover`](https://github.com/torvalds/linux/blob/v6.12/net/ipv4/tcp_input.c#L2385) 里的 `!tcp_is_rack(sk)`）；它看重复 ACK 里带的 SACK 块：被 SACK 的段数达到 `net.ipv4.tcp_reordering`（默认 3）时，重排窗口降为 0，前面没确认的段立即判丢（[`tcp_rack_reo_wnd`](https://github.com/torvalds/linux/blob/v6.12/net/ipv4/tcp_recovery.c#L16)）。所以本例里同样是第三个重复 ACK 触发重传。
+- **超时重传**：如果丢的是最后几段，后面没有段来触发重复 ACK。Linux 默认先发尾部丢失探测（TLP，`net.ipv4.tcp_early_retrans = 3`）：约 2 个 RTT 加 2 ms 后重发最后一段，对端回的 SACK 再暴露前面的空洞；只剩一段在途时，这个探测要等 2 个 RTT 加 200 ms（[`tcp_schedule_loss_probe`](https://github.com/torvalds/linux/blob/v6.12/net/ipv4/tcp_output.c#L2891)）。探测也没用，就只能等重传定时器（RTO，Retransmission Timeout）超时。RTO 按测得的 RTT（Round-Trip Time，往返时间）算，但 Linux 下最小 200 ms。数据中心里一个来回只有几十微秒，一次超时重传就让这条消息慢了几千倍。
 - **为什么丢包这么贵**：TCP 还把丢包当作网络拥塞的信号，丢一次就把发送速率砍掉一截（下一节）。所以 TCP 在偶尔丢包的网络上也能工作，只是吞吐和尾延迟变差；RDMA 的重传机制更粗（丢一个包，后面的全部重发），所以要求网络基本不丢包（[《RDMA 与 GPUDirect》第六章](/rdma-and-gpudirect.html#4-无损与拥塞信用流控-vs-pfc--ecn)）。
 
 ### 4. 窗口：一次能有多少数据在路上
@@ -628,7 +630,7 @@ ss -ltn                    # 本机所有在 LISTEN 的端口
 - **进内核**
   - `send` 返回只说明数据拷进了内核，要等对端 ACK 才算送到。
   - MTU 1500 时每段 1448 字节数据，1 MB 约 725 段；MTU 9000 时 118 段。
-  - 序号加累计 ACK；三个重复 ACK 触发快速重传，否则等 RTO，Linux 下最少 200 ms。
+  - 序号加累计 ACK；第三个重复 ACK（SACK 了 3 段）触发快速重传；最后一段丢了要等尾部探测或 RTO，约 200 ms。
   - 在途数据受接收窗口和拥塞窗口限制，要跑满链路需要带宽时延积那么大的窗口；新连接和空闲后的连接都从 10 段起步。
 - **出主机**
   - 每个包是一个 skb，经 qdisc 进按 CPU 选的发送队列。
@@ -666,7 +668,7 @@ ss -ltn                    # 本机所有在 LISTEN 的端口
 
    <details markdown="1"><summary>答案</summary>
 
-   refused：包到了对方机器，对方内核回了 RST，说明网络是通的，只是 29500 上没有进程在 listen（rank 0 没起来、已退出，或端口不一致）。timed out：SYN 发出后没有任何回应，默认重试 6 次约 131 秒后放弃，说明包没到或回不来，先查地址、路由、防火墙。
+   refused：包到了对方机器，对方内核回了 RST，说明网络是通的，只是 29500 上没有进程在 listen（rank 0 没起来、已退出，或端口不一致）。timed out：SYN 发出后没有任何回应，默认重发 10 次、约 131 秒后放弃，说明包没到或回不来，先查地址、路由、防火墙。
 
    </details>
 
@@ -706,7 +708,7 @@ ss -ltn                    # 本机所有在 LISTEN 的端口
 
    <details markdown="1"><summary>答案</summary>
 
-   要等 RTO 超时，Linux 下最少 200 ms。快速重传靠三个重复 ACK 触发，而重复 ACK 要靠后面的段到达才会产生；最后一段丢了，后面没有段，接收端就不会发重复 ACK。
+   约 200 ms。只剩这一段在途时，Linux 的尾部丢失探测（TLP）要等 2 个 RTT 加 200 ms 才重发它；关掉 TLP 就等 RTO，Linux 下最少也是 200 ms。快速重传靠三个重复 ACK 触发，而重复 ACK 要靠后面的段到达才会产生；最后一段丢了，后面没有段，接收端就不会发重复 ACK。
 
    </details>
 
@@ -736,5 +738,5 @@ ss -ltn                    # 本机所有在 LISTEN 的端口
 
 [^q0]: 不一定。`send` 是一次系统调用，把数据从用户 buffer 拷进内核里这个 socket 的发送缓冲区就返回，返回值是拷进去的字节数。之后由内核切段、交给网卡发出；对端回了覆盖这些字节的 ACK，才说明对端内核收到了，内核也到这时才把这份数据从发送队列里删掉。详见[第四章](#四进内核发送缓冲区与-tcp-的可靠传输)。
 [^q1]: 由路由表决定：内核拿目的地址按最长前缀匹配找到一行，那一行写着出口 network interface 和源地址，`ip route get <地址>` 直接给出结果。NCCL 的 bootstrap 和 Socket 传输要先挑一张网卡、把它的地址报给别的 rank；没设 `NCCL_SOCKET_IFNAME` 时按 `ib*`、与 `NCCL_COMM_ID` 同子网、非 docker/lo/virbr、docker、lo 的顺序挑，各机器网卡配置不一致或挑中了管理网口时，别的 rank 就连不到或很慢。详见[第三章](#三选路network-interfaceip-地址与路由表)。
-[^q2]: 100 Gb/s 是 12.5 GB/s 单向；MTU 1500 时每帧线上 1538 字节只有 1448 字节是数据，上限约 11.8 GB/s 单向，MTU 9000 时约 12.4 GB/s。单条连接通常先受限于一个核（约 42 Gb/s）。丢一个包，有后续段时靠三个重复 ACK 快速重传，多一个来回；没有后续段时要等 RTO，最少 200 ms；同时拥塞窗口被砍，吞吐要一段时间才恢复。详见[第四章](#四进内核发送缓冲区与-tcp-的可靠传输)和[第六章](#六过网络以太网帧交换机与排队)。
+[^q2]: 100 Gb/s 是 12.5 GB/s 单向；MTU 1500 时每帧线上 1538 字节只有 1448 字节是数据，上限约 11.8 GB/s 单向，MTU 9000 时约 12.4 GB/s。单条连接通常先受限于一个核（约 42 Gb/s）。丢一个包，有后续段时靠三个重复 ACK 快速重传，多一个来回；没有后续段时要等尾部探测或 RTO，约 200 ms；同时拥塞窗口被砍，吞吐要一段时间才恢复。详见[第四章](#四进内核发送缓冲区与-tcp-的可靠传输)和[第六章](#六过网络以太网帧交换机与排队)。
 [^q3]: 发送端 CPU：系统调用、把数据拷进内核、TCP 协议处理（切段、序号、重传定时器）、写描述符敲门铃。接收端 CPU：处理中断和 NAPI 轮询、TCP 协议处理、唤醒应用线程、把数据拷给应用。RDMA 拿掉了系统调用和内核协议栈（应用在用户态直接写网卡队列、轮询完成）、两次拷贝（网卡直接读写注册过的应用 buffer）和 CPU 上的协议处理（网卡做分段、确认、重传）；网络里的排队和丢包没有拿掉。详见[第七章](#七到对端中断napi-与-recv)和[第八章](#八这条路的代价与-rdma-拿掉了哪几段)。

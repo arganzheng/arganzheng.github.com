@@ -121,6 +121,16 @@ flowchart LR
 TCP：系统调用、拷进内核、协议栈、中断与 NAPI、唤醒、拷给应用，每一段都在主机里，都是微秒量级；网络一跳空载约 1 µs。RDMA：用户态直接写描述符敲门铃，网卡直接读写注册过的应用 buffer，分段确认重传由网卡做，内核这一列空了。没拿掉的是网络里的排队和丢包。原文 /network-following-a-tcp-message-from-send-to-recv.html 第八章。
 </aside>
 
+<!-- v -->
+
+### 丢一段：乱序队列、SACK 与快速重传
+
+![TCP 丢一段后的快速重传：发送端重传队列与接收端乱序队列](/img/in-post/network-following-a-tcp-message-from-send-to-recv-retransmit-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /network-following-a-tcp-message-from-send-to-recv.html 四.3，原文里这张图可以逐步播放。5 段各 1448 字节，序号 0、1448、2896、4344、5792，段 2 丢失。段 3、4、5 进乱序队列，每到一段回一次 ACK 1448，SACK 块扩到 2896–7240。Linux 6.12 默认用 RACK：sacked_out 到 3（tcp_reordering 默认 3）时判段 2 丢失、立即重传；补齐后一次 ACK 7240，snd_una 从 1448 跳到 7240，段 2–5 一起释放。只多一个来回；最后一段丢了要等尾部探测或 RTO，约 200 ms。
+</aside>
+
 ---
 
 ## 01 · α-β 模型：1 GB 与 64 KB 是两本不同的账
@@ -686,6 +696,16 @@ flowchart LR
 
 <aside class="notes" markdown="1">
 decode 每层两次几十 KB 的 all_reduce，带宽项可以忽略，全是固定开销和串行握手。custom AR 一次 barrier 加一次读，省的就是这些步数。
+</aside>
+
+<!-- v -->
+
+### flag 同步：start 与 end 为什么要两组
+
+![custom all-reduce 的 flag 同步：barrier_at_start 与 barrier_at_end](/img/in-post/inference-communication-custom-all-reduce-and-kv-transfer-flag-barrier-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /inference-communication-custom-all-reduce-and-kv-transfer.html 三.2，原文里这张图可以逐步播放。world_size = 4、block 0，进入时 _flag = 6：start 用 7、end 用 8。每个 rank 写一行、读一列；rank 2 迟到时其余三列卡在残留的 5。rank 0 先进 barrier_at_end 写 8：若与 start 共用数组，会把 rank 2 还没读到的 7 盖成 8，rank 2 永远自旋，所以要两组计数器。一次调用 _flag 加 2，start 里残留的是 f − 2。
 </aside>
 
 <!-- v -->

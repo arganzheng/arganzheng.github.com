@@ -319,7 +319,9 @@ block 里前 `ngpus` 个线程各负责一个对端：线程 i 把 `flag` 写到
 ![barrier_at_start 的 flag 矩阵：block b、world_size = 4，行是写入者 rank，列是 Signal 所在的 rank；rank 0 写第 0 行、读第 0 列](/img/in-post/inference-communication-flag-matrix.svg)
 
 - 每个 rank 写一行 = 线程 i 向 rank i 做一次远端 store（i = 自己时是本地）；读一列 = 线程 i 自旋 volatile load 本地槽位 `[i]`。
-- `end[b]` 是另一张同形矩阵；`_flag[b]` 每轮 +1，上一轮残留的 f-1 不会误触发。
+- `end[b]` 是另一张同形矩阵；`_flag[b]` 每次 barrier +1，一次调用里 start、end 各一次，共 +2。start 期望 f 时，start 矩阵里残留的是上一次调用写的 f − 2（f − 1 是上一次调用写进 end 矩阵的值），不会误触发。
+
+{% include anim.html name="inference-communication-custom-all-reduce-and-kv-transfer-flag-barrier-steps" title="一次调用里 start 与 end 两次 flag 交换的逐步演示（缩小为 world_size = 4、block 0）" %}
 
 > [!NOTE] Java 经验参照：volatile 自旋与 release / acquire
 > 用一个标志位让一方写、另一方在循环里反复读到它变化，这个形状和 Java 里拿一个 volatile 字段做线程间等待是一样的：两边都不能让编译器把循环里的读优化成一次。对不上的是内存序。Java 的 volatile 读写自带 release / acquire 语义，写标志之前的全部修改对读到标志的线程都可见；CUDA 的 `st.volatile.global` / `ld.volatile.global` 只保证不缓存、不被优化掉，不保证前面的数据写已经对对端可见。所以源码在两处用了不同的原语：`barrier_at_start` 是 kernel 里第一次同步、前面没有要公开的写入，用便宜的 volatile 版本（注释写明"不需要为之前的访存提供可见性保证"）；two-shot 中间那次同步要等 reduce_scatter 的结果对所有对端可见，必须换成 `st.release.sys` / `ld.acquire.sys`，相当于 Java 里把普通写换成 `VarHandle.setRelease` 再配 `getAcquire`。

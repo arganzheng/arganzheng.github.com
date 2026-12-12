@@ -1,0 +1,318 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "caption": "rank 0、1、3 先进 barrier_at_start：flag = _flag[0] + 1 = 7。线程 i 把 7 写进 rank i 的 start[0][本 rank]，一次经 NVLink 的远端 store；在矩阵上就是每个 rank 写自己那一行。",
+   "code": "st_flag_volatile(peer_counter_ptr, flag);",
+   "show": [
+    "l-1",
+    "r1-t",
+    "r1-si",
+    "r1-s00",
+    "r1-s01",
+    "r1-s02",
+    "r1-s03",
+    "r1-s10",
+    "r1-s11",
+    "r1-s12",
+    "r1-s13",
+    "r1-s20",
+    "r1-s21",
+    "r1-s22",
+    "r1-s23",
+    "r1-s30",
+    "r1-s31",
+    "r1-s32",
+    "r1-s33"
+   ],
+   "move": {
+    "r1-s00": "r0-f0",
+    "r1-s01": "r0-f0",
+    "r1-s02": "r0-f0",
+    "r1-s03": "r0-f0",
+    "r1-s10": "r0-f1",
+    "r1-s11": "r0-f1",
+    "r1-s12": "r0-f1",
+    "r1-s13": "r0-f1",
+    "r1-s30": "r0-f3",
+    "r1-s31": "r0-f3",
+    "r1-s32": "r0-f3",
+    "r1-s33": "r0-f3"
+   }
+  },
+  {
+   "caption": "写完各自读自己那一列：线程 i 自旋读本地 start[0][i]。第 [2] 行还是上一次调用留下的 5，不等于 7，三个已到的 rank 都卡在这里。",
+   "code": "while (ld_flag_volatile(self_counter_ptr) != flag);",
+   "show": [
+    "l-2",
+    "r2-t",
+    "r2-si",
+    "r2-s00",
+    "r2-s01",
+    "r2-s02",
+    "r2-s03",
+    "r2-s10",
+    "r2-s11",
+    "r2-s12",
+    "r2-s13",
+    "r2-s20",
+    "r2-s21",
+    "r2-s22",
+    "r2-s23",
+    "r2-s30",
+    "r2-s31",
+    "r2-s32",
+    "r2-s33"
+   ]
+  },
+  {
+   "caption": "rank 2 迟到，也写 7。4 列都凑齐，各 rank 的线程依次读到 7，退出自旋。",
+   "code": "auto peer_counter_ptr = &sg.signals[threadIdx.x]->start[blockIdx.x][rank];",
+   "show": [
+    "l-3",
+    "r3-t",
+    "r3-si",
+    "r3-s00",
+    "r3-s01",
+    "r3-s02",
+    "r3-s03",
+    "r3-s10",
+    "r3-s11",
+    "r3-s12",
+    "r3-s13",
+    "r3-s20",
+    "r3-s21",
+    "r3-s22",
+    "r3-s23",
+    "r3-s30",
+    "r3-s31",
+    "r3-s32",
+    "r3-s33"
+   ],
+   "move": {
+    "r3-s20": "r0-f2",
+    "r3-s21": "r0-f2",
+    "r3-s22": "r0-f2",
+    "r3-s23": "r0-f2"
+   }
+  },
+  {
+   "caption": "__syncthreads 等 block 里的线程都过了自旋，线程 0 把 _flag[0] 记成 7。随后做 reduce-scatter，数据流见前面「两阶段 All-Reduce」那张动画。",
+   "code": "if (threadIdx.x == 0) self_sg->_flag[blockIdx.x] = flag;",
+   "show": [
+    "l-4",
+    "r4-t",
+    "r4-f0",
+    "r4-f1",
+    "r4-f2",
+    "r4-f3"
+   ],
+   "merge": {
+    "r4-f0": [
+     "r3-s00",
+     "r3-s10",
+     "r3-s20",
+     "r3-s30"
+    ],
+    "r4-f1": [
+     "r3-s01",
+     "r3-s11",
+     "r3-s21",
+     "r3-s31"
+    ],
+    "r4-f2": [
+     "r3-s02",
+     "r3-s12",
+     "r3-s22",
+     "r3-s32"
+    ],
+    "r4-f3": [
+     "r3-s03",
+     "r3-s13",
+     "r3-s23",
+     "r3-s33"
+    ]
+   }
+  },
+  {
+   "caption": "rank 0 先算完，进 barrier_at_end：flag = 7 + 1 = 8。虚影演示：若 end 与 start 共用一个数组，rank 0 写的 8 会盖掉 rank 2 列 [0] 的 7；rank 2 的线程 0 若还没读到 7，就永远等不到，整个 kernel 卡死。这就是源码注释说要两组计数器的原因。",
+   "code": "// sync point. Thus, peer GPU may write counter+1 while current GPU is busy",
+   "show": [
+    "l-5",
+    "r5-t",
+    "r5-si",
+    "r5-s00",
+    "r5-s01",
+    "r5-s02",
+    "r5-s03",
+    "r5-s10",
+    "r5-s11",
+    "r5-s12",
+    "r5-s13",
+    "r5-s20",
+    "r5-s21",
+    "r5-s22",
+    "r5-s23",
+    "r5-s30",
+    "r5-s31",
+    "r5-s32",
+    "r5-s33",
+    "r5-g"
+   ],
+   "merge": {
+    "r5-s00": [
+     "r4-f0"
+    ],
+    "r5-s01": [
+     "r4-f0"
+    ],
+    "r5-s02": [
+     "r4-f0"
+    ],
+    "r5-s03": [
+     "r4-f0"
+    ]
+   }
+  },
+  {
+   "caption": "实际 rank 0 写的是 end 数组的第 [0] 行，start 里的 7 不受影响。它读自己的 end 列，[1] [2] [3] 还是 6，自旋等。非最终同步用 release / acquire，保证 reduce-scatter 的结果先对对端可见。",
+   "code": "st_flag_release(peer_counter_ptr, flag);",
+   "show": [
+    "l-6",
+    "r6-t",
+    "r6-ei",
+    "r6-e00",
+    "r6-e01",
+    "r6-e02",
+    "r6-e03",
+    "r6-e10",
+    "r6-e11",
+    "r6-e12",
+    "r6-e13",
+    "r6-e20",
+    "r6-e21",
+    "r6-e22",
+    "r6-e23",
+    "r6-e30",
+    "r6-e31",
+    "r6-e32",
+    "r6-e33"
+   ],
+   "merge": {
+    "r6-e00": [
+     "r4-f0"
+    ],
+    "r6-e01": [
+     "r4-f0"
+    ],
+    "r6-e02": [
+     "r4-f0"
+    ],
+    "r6-e03": [
+     "r4-f0"
+    ]
+   }
+  },
+  {
+   "caption": "rank 1、2、3 也算完，各写一行 8。end 的 4 列凑齐，各 rank 退出自旋。",
+   "code": "while (ld_flag_acquire(self_counter_ptr) != flag);",
+   "show": [
+    "l-7",
+    "r7-t",
+    "r7-ei",
+    "r7-e00",
+    "r7-e01",
+    "r7-e02",
+    "r7-e03",
+    "r7-e10",
+    "r7-e11",
+    "r7-e12",
+    "r7-e13",
+    "r7-e20",
+    "r7-e21",
+    "r7-e22",
+    "r7-e23",
+    "r7-e30",
+    "r7-e31",
+    "r7-e32",
+    "r7-e33"
+   ],
+   "merge": {
+    "r7-e10": [
+     "r4-f1"
+    ],
+    "r7-e11": [
+     "r4-f1"
+    ],
+    "r7-e12": [
+     "r4-f1"
+    ],
+    "r7-e13": [
+     "r4-f1"
+    ],
+    "r7-e20": [
+     "r4-f2"
+    ],
+    "r7-e21": [
+     "r4-f2"
+    ],
+    "r7-e22": [
+     "r4-f2"
+    ],
+    "r7-e23": [
+     "r4-f2"
+    ],
+    "r7-e30": [
+     "r4-f3"
+    ],
+    "r7-e31": [
+     "r4-f3"
+    ],
+    "r7-e32": [
+     "r4-f3"
+    ],
+    "r7-e33": [
+     "r4-f3"
+    ]
+   }
+  },
+  {
+   "caption": "_flag[0] = 8，进入 all-gather。一次调用两次 barrier，_flag 加 2：下次调用 start 期望 9，start 里残留的是这次的 7（= 9 − 2）；end 期望 10，残留 8。都不等于期望值，不会误触发。",
+   "code": "if (threadIdx.x == 0) self_sg->_flag[blockIdx.x] = flag;",
+   "show": [
+    "l-8",
+    "r8-t",
+    "r8-f0",
+    "r8-f1",
+    "r8-f2",
+    "r8-f3"
+   ],
+   "merge": {
+    "r8-f0": [
+     "r7-e00",
+     "r7-e10",
+     "r7-e20",
+     "r7-e30"
+    ],
+    "r8-f1": [
+     "r7-e01",
+     "r7-e11",
+     "r7-e21",
+     "r7-e31"
+    ],
+    "r8-f2": [
+     "r7-e02",
+     "r7-e12",
+     "r7-e22",
+     "r7-e32"
+    ],
+    "r8-f3": [
+     "r7-e03",
+     "r7-e13",
+     "r7-e23",
+     "r7-e33"
+    ]
+   }
+  }
+ ]
+}
