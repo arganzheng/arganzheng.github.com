@@ -910,7 +910,7 @@ flowchart TB
 
 ### 3. 什么时候可以绕过：两本账
 
-绕过主机内存的两个机制是 GPUDirect P2P（节点内 NVLink 或 PCIe 直接访问对端显存）和 GPUDirect RDMA（网卡直接 DMA 显存），它们的共同条件是**路径不经过 CPU 的 root complex 或至少不跨 socket**。带宽账：绕过后节点内走 NVLink 是单向几百 GB/s 对经主机内存的单向十几到几十 GB/s；节点间 GDR 让网卡直读显存，PCIe 一次通过，可以跑满单向 50 GB/s 的 NDR，不绕过时受 PCIe 双次传输和内存带宽限制，通常只能到网卡速率的一半到三分之二（非实测，量级）。延迟账：每多一次经主机内存的拷贝多 5–10 µs（DMA 启动 + 完成通知 + proxy 线程调度），对几十 KB 的小消息这就是总时间的翻倍。
+绕过主机内存的两个机制是 GPUDirect P2P（节点内 NVLink 或 PCIe 直接访问对端显存）和 GPUDirect RDMA（网卡直接 DMA 显存），它们的共同条件是**路径不经过 CPU 的 root complex 或至少不跨 socket**。带宽账：绕过后节点内走 NVLink 是单向几百 GB/s 对经主机内存的单向十几到几十 GB/s；节点间 GDR 让网卡直读显存，PCIe 一次通过，可以跑满单向 50 GB/s 的 NDR，不绕过时受 PCIe 双次传输和内存带宽限制，通常只能到网卡速率的一半到三分之二（非实测，量级）。延迟账：每多一次经主机内存的中转多 5–10 µs（kernel 跨 PCIe 读写主机内存的往返），对几十 KB 的小消息这就是总时间的翻倍。
 
 NVLink 路径上没有任何主机内存参与，这也是它 α 小的原因之一。
 
@@ -1094,7 +1094,7 @@ Table: 比一比：差距的解释与检查清单
 - 8 卡配 8 张网卡、每张网卡的速率约为 GPU PCIe 链路的 78%（HDR/4.0、NDR/5.0、800G/6.0 都是这个比例），每张 GPU 与自己的网卡同 switch。整机 NVLink 交换容量是网卡总带宽的 7–9 倍（单向标称 450 GB/s 对 50 GB/s 是 9 倍，按 NCCL 可用估算 371 GB/s 是 7.4 倍），这是分层算法的物理依据。RoCE v2 必须配 PFC + ECN，否则 Go-Back-N 重传让带宽崩塌。
 - `nvidia-smi topo -m` 的六个等级 `NV#`/`PIX`/`PXB`/`PHB`/`NODE`/`SYS` 与 NCCL `src/graph/topo.h` 的 `PATH_NVL`/`PATH_PIX`/`PATH_PXB`/`PATH_PHB`/`PATH_SYS` 一一对应；`NCCL_P2P_LEVEL` 与 `NCCL_NET_GDR_LEVEL` 的默认边界都是 `PXB`，即"不跨 CPU"。NCCL 为 GPU 选网卡的规则是"带宽最大、其次路径最近"（`ncclTopoGetLocal`），所以 GPU0 选 `PIX` 的 NIC0 而不是 `SYS` 的 NIC4。
 - NUMA 亲和影响的是 proxy 线程与 host staging buffer，不影响 NVLink 路径。NCCL 默认取"进程亲和 ∩ GPU 所属节点 CPU"，交集为空时放弃；`NCCL_IGNORE_CPU_AFFINITY=1` 强制用 GPU 的；`NCCL_PROXY_CPUSET` 钉 proxy 线程。
-- 数据必须经主机内存的两种情况：节点内 P2P 不可用（走 SHM）、节点间 GDR 不可用（走 host staging）。两者都多一次 PCIe 传输和 5–10 µs 的拷贝延迟。
+- 数据必须经主机内存的两种情况：节点内 P2P 不可用（走 SHM）、节点间 GDR 不可用（走 host staging）。两者都多一次 PCIe 传输和 5–10 µs 的延迟。
 - 集群级：fat-tree 的超额订阅让跨 leaf 的 β 不再是常数；rail-optimized 把同编号 GPU 的流量收在同一台 leaf 下一跳完成，NCCL 用 PXN 经 NVLink 转发跨 rail 流量；任务应整机、同 leaf 组分配，GPU–NIC 映射必须一致。
 - 工具分段：nvbandwidth 测 PCIe 与 NVLink，p2pBandwidthLatencyTest 对比 P2P 开关，ib_write_bw/ib_read_bw/ib_write_lat 测网卡到网卡；nccl-tests 测整条路径（[《nccl-tests、调优与排障》](/nccl-tests-tuning-and-debugging-hangs.html)）。
 

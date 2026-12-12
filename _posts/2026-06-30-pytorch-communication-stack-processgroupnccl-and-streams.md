@@ -636,7 +636,7 @@ PyTorch 的 CUDA Caching Allocator 按 stream 管理块：一个 tensor 在 stre
 ```python title="跨 stream 的 use-after-free 例子"
 t = torch.randn(N, device="cuda")          # 在当前 stream 分配
 work = dist.all_reduce(t, async_op=True)    # NCCL stream 将读写 t
-del t                                       # 引用归零，块回到当前 stream 的空闲池
+del t                                       # 假设再无别的引用：块回到当前 stream 的空闲池
 u = torch.empty(N, device="cuda")           # 立刻拿到同一块
 u.fill_(0)                                  # 当前 stream 上的 kernel，与 NCCL kernel 并发写同一地址
 ```
