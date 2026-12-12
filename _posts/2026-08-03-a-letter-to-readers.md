@@ -3,7 +3,7 @@ layout: post
 title: "致读者的一封信"
 subtitle: "这里写什么、怎么读、怎么告诉我哪里不对"
 catalog: true
-updated: 2026-10-13
+updated: 2026-12-12
 tags: [博客, GitHub]
 pinned: true
 ---
@@ -59,6 +59,10 @@ flowchart LR
     classDef c fill:#f6f8fa,stroke:#d0d7de,color:#24292f;
     class A,B,C,D,E c;
 ```
+
+- **逐步演示**：讲算法、数据结构、软硬件怎么配合的地方，有的图下面带一条播放条。点「播放」或「下一步」，数据一格一格地动起来，每一步下面有一句说明和对应的那行代码；← → 逐步，空格播放 / 暂停，进度条可以点着跳。没开始播放时，图上是全部走完的样子，可以当普通的图看。试试这张，它来自[《GPU Kernel 工程（04）：共享内存与 reduction——softmax、LayerNorm 与 online softmax》](/shared-memory-reduction-and-softmax.html)，演示一行数据怎么在 16 个线程之间求和：
+
+{% include anim.html name="shared-memory-reduction-and-softmax-row-path" title="按行归约的数据路径逐步演示（缩小为 4 warp × 4 lane、d = 32）" %}
 
 - **公式**用 KaTeX 渲染，比如 Ring AllReduce 每张卡的通信量是 $$2\frac{N-1}{N}S$$，与卡数 $$N$$ 基本无关。
 
