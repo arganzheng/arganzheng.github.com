@@ -387,6 +387,8 @@ $$
 \text{row} = \text{lane} \bmod 16, \qquad \text{col} = 8 \cdot \lfloor \text{lane} / 16 \rfloor
 $$
 
+{% include anim.html name="tensor-cores-cutlass-and-cute-ldmatrix-steps" title="ldmatrix.x4 把 16×16 A 子块逐个 8×8 矩阵装进 r0..r3 的逐步演示" %}
+
 B fragment 稍有不同。`mma` 要求 B 是 $$K \times N$$ 列主序，即寄存器里是同一列 $$n$$ 的相邻两个 $$k$$。如果 B 在 shared memory 里按 **$$N \times K$$ 行主序**存放（每行是一个 $$n$$、沿 $$k$$ 连续），那么把它看成"行 = $$n$$、列 = $$k$$"的矩阵，`ldmatrix`（非转置）载入的 $$8 \times 8$$ 块给线程 `lane` 的就是 $$n = \text{lane}/4$$、$$k = (\text{lane}\%4) \cdot 2, +1$$——正是 `b0` 的布局。一条 `.x4` 可以装两个 n8 tile 的 `b0, b1`：
 
 - lane 0–7 提供 $$n$$ 0–7、$$k$$ 0；
@@ -819,6 +821,8 @@ Ampere kernel 中每个 warp 既搬数据又算矩阵，两种工作交织在同
 10. producer 对 stage 0 `expect_tx` + TMA load tile 2。
 
 如此往复：producer 永远领先 STAGES-1 个 tile，consumer 永远有一组 wgmma 在飞。
+
+{% include anim.html name="tensor-cores-cutlass-and-cute-warp-spec-steps" title="producer 与 consumer 围着 2 个 stage 的 10 个事件的逐步演示" %}
 
 > [!NOTE] Java 经验参照：有界环形缓冲区
 > `full[s]` / `empty[s]` 加 STAGES 个 stage，结构上就是 `ArrayBlockingQueue`：定长数组 `items` 当环形 buffer，`putIndex` / `takeIndex` 走到末尾回到 0（≈ `kt % STAGES`），生产者在 `notFull` 上等（≈ `wait empty[s]`），消费者在 `notEmpty` 上等（≈ `wait full[s]`）。对不上的有三处：`ArrayBlockingQueue` 用一把 `ReentrantLock` 保护元素计数，mbarrier 没有锁，用 phase 位翻转表示「这一轮满了 / 空了」；`full[s]` 除了等 producer arrive，还要等 TMA 写完的字节数归零，Java 里「放进去」与「数据到了」是同一件事；consumer 不取走元素，而要等异步的 wgmma 读完一个 stage 才释放它，所以每轮释放的是上一个 stage。

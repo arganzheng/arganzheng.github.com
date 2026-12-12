@@ -1,0 +1,129 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "caption": "producer 对 stage 0 先 expect_tx 告诉 full[0]「要来 32768 字节」，再发两条 TMA 装 A、B。整个 block 只有这 1 个线程在发指令。",
+   "code": "mbarrier.arrive.expect_tx(full[s], bytes_A + bytes_B);  tma_load(...);",
+   "show": [
+    "l-1",
+    "r1-P",
+    "r1-S0"
+   ],
+   "move": {
+    "r1-S0": "g-0"
+   }
+  },
+  {
+   "caption": "stage 1 同样：expect_tx + TMA tile 1。两个 tile 同时在途。",
+   "code": "tma_load(smem_A[s], tmap_A, {kt*BK, bm}, full[s]);",
+   "show": [
+    "l-2",
+    "r2-P",
+    "r2-S1"
+   ],
+   "move": {
+    "r2-S1": "g-1"
+   }
+  },
+  {
+   "caption": "kt = 2 要用 stage 0，但 tile 0 还没被读，producer 在 empty[0] 上等。",
+   "code": "mbarrier.wait(empty[s], phase);   // 等 consumer 释放",
+   "show": [
+    "l-3",
+    "r3-P"
+   ]
+  },
+  {
+   "caption": "TMA 写完 A、B，tx-count 归零，arrival 也已到，full[0] 翻转：tile 0 到齐。",
+   "code": "// full[0]: pending arrivals = 0, tx-count = 0 → phase 翻转",
+   "show": [
+    "l-4",
+    "r4-S0"
+   ],
+   "merge": {
+    "r4-S0": [
+     "r1-S0"
+    ]
+   }
+  },
+  {
+   "caption": "consumer 等到 full[0]，对 stage 0 发 BK / 16 = 4 条 wgmma，commit 成一组。wgmma 直接从 shared 读操作数，不经过寄存器。",
+   "code": "mbarrier.wait(full[s], phase);  wgmma.mma_async(...) ×4;  wgmma.commit_group;",
+   "show": [
+    "l-5",
+    "r5-C"
+   ],
+   "merge": {
+    "r5-C": [
+     "r4-S0"
+    ]
+   }
+  },
+  {
+   "caption": "tile 1 到齐，full[1] 翻转。",
+   "code": "// full[1] 翻转",
+   "show": [
+    "l-6",
+    "r6-S1"
+   ],
+   "merge": {
+    "r6-S1": [
+     "r2-S1"
+    ]
+   }
+  },
+  {
+   "caption": "consumer 对 stage 1 发 wgmma。wait_group 1 保留一组在飞，等到的是上一组：stage 0 的 wgmma 已经读完。",
+   "code": "wgmma.commit_group;  wgmma.wait_group 1;",
+   "show": [
+    "l-7",
+    "r7-C"
+   ],
+   "merge": {
+    "r7-C": [
+     "r6-S1",
+     "r5-C"
+    ]
+   }
+  },
+  {
+   "caption": "consumer 释放上一个 stage：arrive empty[0]。",
+   "code": "mbarrier.arrive(empty[(kt - 1) % STAGES]);",
+   "show": [
+    "l-8",
+    "r8-C",
+    "r8-S0"
+   ],
+   "merge": {
+    "r8-S0": [
+     "r7-C"
+    ]
+   }
+  },
+  {
+   "caption": "empty[0] 翻转，producer 从等待里醒来。",
+   "code": "mbarrier.wait(empty[s], phase);   // 返回",
+   "show": [
+    "l-9",
+    "r9-P"
+   ],
+   "merge": {
+    "r9-P": [
+     "r8-S0"
+    ]
+   }
+  },
+  {
+   "caption": "producer 对 stage 0 发 tile 2，覆盖已经读完的 tile 0。此后如此往复：producer 领先 STAGES − 1 个 tile，consumer 始终有一组 wgmma 在飞。",
+   "code": "mbarrier.arrive.expect_tx(full[s], ...);  tma_load(...);   // kt = 2, s = 0",
+   "show": [
+    "l-10",
+    "r10-P",
+    "r10-S0"
+   ],
+   "move": {
+    "r10-S0": "g-2"
+   }
+  }
+ ]
+}

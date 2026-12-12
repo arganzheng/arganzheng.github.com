@@ -473,6 +473,26 @@ flowchart LR
 原文 /tensor-cores-cutlass-and-cute.html。三列的差别就是累加器归属、装载指令、swizzle 由谁负责；Hopper 省掉了寄存器这一跳。
 </aside>
 
+<!-- v -->
+
+### ldmatrix.x4：一条指令装好 A fragment
+
+![ldmatrix.x4 把 16×16 A 子块装成 32 个 lane 的 r0..r3](/img/in-post/tensor-cores-cutlass-and-cute-ldmatrix-steps.svg){: style="max-height: 480px"}
+
+<aside class="notes" markdown="1">
+原文 /tensor-cores-cutlass-and-cute.html 三.3，原文里这张图可以逐步播放。每个 lane 给一行地址：row = lane mod 16，col = 8 × ⌊lane / 16⌋；第 i 个 8×8 矩阵的第 r 行拆成 4 对，分给 lane 4r..4r+3 的 r_i。lane 5 拿到 A[1][2..3]、A[9][2..3]、A[1][10..11]、A[9][10..11]，正好是 a0..a3。
+</aside>
+
+<!-- v -->
+
+### warp specialization：producer / consumer 围着 stage 转
+
+![producer 与 consumer 围着 2 个 stage 的 10 个事件](/img/in-post/tensor-cores-cutlass-and-cute-warp-spec-steps.svg){: style="max-height: 480px"}
+
+<aside class="notes" markdown="1">
+原文 /tensor-cores-cutlass-and-cute.html 五.3，原文里这张图可以逐步播放。full[s]：producer expect_tx + TMA 写完，tx-count 归零才翻转；empty[s]：consumer wgmma.wait_group 1 确认上一 stage 读完后 arrive。producer 领先 STAGES − 1 个 tile，consumer 始终有一组 wgmma 在飞。
+</aside>
+
 ---
 
 ## 07 · Triton：块级编程与编译器的边界
