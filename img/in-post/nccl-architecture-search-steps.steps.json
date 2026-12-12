@@ -1,0 +1,194 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "caption": "getTotalBw 把每卡 NVL 链路带宽相加，totalBw = 240；maxBw 是 GPU→GPU 路径带宽 240。A100 用 speedArrayIntra，第一档 40 ≤ maxBw，从 40 开始。",
+   "code": "while ((speedArray[speedIndex] > maxBw || speedArray[speedIndex]*graph->minChannels > totalBw) && speedIndex < nspeeds-1) speedIndex++;",
+   "show": [
+    "s0-l",
+    "s0-0",
+    "s0-1",
+    "s0-2",
+    "s0-3",
+    "s0-4",
+    "s0-5",
+    "s0-6",
+    "s0-7",
+    "s0-r"
+   ]
+  },
+  {
+   "caption": "第一条 ring 先按 PCI 顺序 0→1→…→7→0 试。每一跳 GPU a → NVS → GPU b，在 a 的出链路和 b 的入链路上各扣 40：余量 240 → 200。",
+   "code": "SUB_ROUND(link->bw, fwBw);",
+   "show": [
+    "r0-l",
+    "r0-0",
+    "r0-1",
+    "r0-2",
+    "r0-3",
+    "r0-4",
+    "r0-5",
+    "r0-6",
+    "r0-7",
+    "r0-r"
+   ],
+   "move": {
+    "r0-0": "s0-0",
+    "r0-1": "s0-1",
+    "r0-2": "s0-2",
+    "r0-3": "s0-3",
+    "r0-4": "s0-4",
+    "r0-5": "s0-5",
+    "r0-6": "s0-6",
+    "r0-7": "s0-7"
+   }
+  },
+  {
+   "caption": "sameChannels = 1，第二条直接重放上一条的顺序，余量 160。每找到一条都比已存的解更好（nChannels × bw 更大），复制到 graph。",
+   "code": "NCCLCHECK(ncclTopoReplayGetGpu(system, graph, -1, &g));",
+   "show": [
+    "r1-l",
+    "r1-0",
+    "r1-1",
+    "r1-2",
+    "r1-3",
+    "r1-4",
+    "r1-5",
+    "r1-6",
+    "r1-7",
+    "r1-r"
+   ],
+   "move": {
+    "r1-0": "r0-0",
+    "r1-1": "r0-1",
+    "r1-2": "r0-2",
+    "r1-3": "r0-3",
+    "r1-4": "r0-4",
+    "r1-5": "r0-5",
+    "r1-6": "r0-6",
+    "r1-7": "r0-7"
+   }
+  },
+  {
+   "caption": "第 3、4 条：余量 120、80。",
+   "code": "SUB_ROUND(link->bw, fwBw);",
+   "show": [
+    "r2-l",
+    "r2-0",
+    "r2-1",
+    "r2-2",
+    "r2-3",
+    "r2-4",
+    "r2-5",
+    "r2-6",
+    "r2-7",
+    "r2-r",
+    "r3-l",
+    "r3-0",
+    "r3-1",
+    "r3-2",
+    "r3-3",
+    "r3-4",
+    "r3-5",
+    "r3-6",
+    "r3-7",
+    "r3-r"
+   ]
+  },
+  {
+   "caption": "第 5、6 条：余量 40、0。6 条 ring 正好用完每条链路的 240。",
+   "code": "SUB_ROUND(link->bw, fwBw);",
+   "show": [
+    "r4-l",
+    "r4-0",
+    "r4-1",
+    "r4-2",
+    "r4-3",
+    "r4-4",
+    "r4-5",
+    "r4-6",
+    "r4-7",
+    "r4-r",
+    "r5-l",
+    "r5-0",
+    "r5-1",
+    "r5-2",
+    "r5-3",
+    "r5-4",
+    "r5-5",
+    "r5-6",
+    "r5-7",
+    "r5-r"
+   ]
+  },
+  {
+   "caption": "第 7 条走不出 GPU 0（余量 0 < 40）。graph 里 6 × 40 = 240 ≥ totalBw，直接跳到 done，第一个 pass 不再放宽、也不降速。",
+   "code": "if (graph->nChannels*graph->bwInter >= system->totalBw) goto done;",
+   "show": [
+    "f-l",
+    "f-x",
+    "f-r"
+   ],
+   "merge": {
+    "f-r": [
+     "r5-r",
+     "s0-r"
+    ]
+   }
+  },
+  {
+   "caption": "done：bwIntra = 40 ≥ 25，A100 的 ccMin = 80 不触发 sm90 起的例外，channel 复制一倍到 12 条，每条带宽除以 2，得到 12 × 20，总量仍是 240。",
+   "code": "graph->bwIntra /= DIVUP(dupChannels, graph->nChannels);",
+   "show": [
+    "d-l",
+    "d-0",
+    "d-1",
+    "d-2",
+    "d-3",
+    "d-4",
+    "d-5",
+    "d-6",
+    "d-7",
+    "d-8",
+    "d-9",
+    "d-10",
+    "d-11",
+    "d-r"
+   ],
+   "merge": {
+    "d-r": [
+     "f-r"
+    ]
+   }
+  },
+  {
+   "caption": "第二个 pass 以 minChannels = 12 试高一档 30：每条链路最多 240 / 30 = 8 条，不到 12 条的解一律不采用。这一档就用完 256 次搜索预算（time = 0），不再往上试 40。",
+   "code": "if (graph->nChannels < graph->minChannels) return ncclSuccess;",
+   "show": [
+    "p2-l",
+    "p2-0",
+    "p2-1",
+    "p2-2",
+    "p2-3",
+    "p2-4",
+    "p2-5",
+    "p2-6",
+    "p2-7",
+    "p2-r"
+   ]
+  },
+  {
+   "caption": "保留 DupChannels 之后的 12 × 20，ncclTopoPrintGraph 打出 A100 日志里常见的这一行。",
+   "code": "INFO(NCCL_GRAPH, \"Pattern %d, crossNic %d, nChannels %d, bw %f/%f, type %s/%s, sameChannels %d\", graph->pattern, graph->crossNic, graph->nChannels, graph->bwIntra, graph->bwInter, topoPathTypeStr[graph->typeIntra], topoPathTypeStr[graph->typeInter], graph->sameChannels);",
+   "show": [
+    "o-l",
+    "o-x"
+   ],
+   "merge": {
+    "o-x": [
+     "d-r"
+    ]
+   }
+  }
+ ]
+}

@@ -404,6 +404,26 @@ T(S) = lat + S / (1000 × bw)，六个组合的 lat 与算法带宽都是原文�
 
 <!-- v -->
 
+### A100 ×8 的 ring 搜索：6 × 40 复制成 12 × 20
+
+![8 卡 A100 + NVSwitch 的 ring 搜索：6 条 40 GB/s 复制成 12 条 20 GB/s](/img/in-post/nccl-architecture-search-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /nccl-architecture-topology-channels-algorithms-and-protocols.html 五.2，原文里这张图可以逐步播放。每卡 12 条 NVLink × 20 = 240 GB/s，totalBw = 240。speed 从 40 开始，每条 ring 在每条链路上扣 40，余量 200、160、120、80、40、0，共 6 条；6 × 40 = 240 ≥ totalBw，第一个 pass 结束。`ncclTopoDupChannels`（bwIntra 40 ≥ 25）复制成 12 条、每条 20。第二个 pass 试 30，最多 8 条不到 12 条，不采用。日志里的 `nChannels 12, bw 20.0/20.0` 就是这么来的。
+</aside>
+
+<!-- v -->
+
+### proxy 的三个游标：posted、transmitted、done
+
+![发送侧一个 sub 的 posted、transmitted、done 逐步推进](/img/in-post/nccl-architecture-proxy-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /nccl-architecture-topology-channels-algorithms-and-protocols.html 九.5，原文里这张图可以逐步播放。Tree + Simple（sliceSteps = 1），专用 buffer，base = 16、nsteps = 10，maxDepth = min(8, 16 / nsubs) = 8。proxy 先把 posted 推到 8，窗口满；GPU 先填 connFifo size 再写 tail = 17；proxy 看到 size ≠ −1 且 tail 前进才 isend；GPU 写到 tail = 24 后在 step 8 等 head；test 完成后 size 复位、done = 1、head = base + done = 17，slot 0 交回 GPU 装 step 8，slot 1 随后装 step 9。Ring + Simple 的 all_reduce 每次走 2 个 slot。
+</aside>
+
+<!-- v -->
+
 
 ### 要点
 

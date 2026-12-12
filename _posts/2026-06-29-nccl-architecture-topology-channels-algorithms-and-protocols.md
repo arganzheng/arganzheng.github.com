@@ -95,7 +95,7 @@ flowchart TB
   T -. "查表取最小" .-> E
   C -. "channel、连接、buffer" .-> K
   K -- "节点内：直接写对端显存" --> NVL["<b>NVLink / PCIe P2P（第六章）</b><br/>P2P 不可用时经主机共享内存 SHM 中转"]
-  K -- "跨机：写满一个 slot，tail 加一" --> PX["<b>proxy 线程（第九章）</b><br/>GPU 不能提交 RDMA，CPU 线程替它 isend / test，只靠 head / tail 同步"]
+  K -- "跨机：写满一个 slot，tail 前进" --> PX["<b>proxy 线程（第九章）</b><br/>GPU 不能提交 RDMA，CPU 线程替它 isend / test，只靠 head / tail 同步"]
   PX --> NIC["<b>网卡</b><br/>开了 GPUDirect RDMA 就直接读显存"]
   NVL --> PEER["<b>对端 GPU 显存（第八章）</b><br/>两本账在这条路径上相加"]
   NIC --> PEER
@@ -237,12 +237,12 @@ flowchart TB
 
 1. 每个 rank 创建自己的监听 socket，把地址发给 root（uniqueId 里的那个地址）。rank 数超过 `NCCL_UID_STAGGER_THRESHOLD`（默认 256）时按 `NCCL_UID_STAGGER_RATE` 错开连接时间，避免几千个 rank 同时砸向 root。
 2. root 收齐所有 rank 的地址后，把 rank $$r+1$$ 的地址发给 rank $$r$$。于是每个 rank 只知道自己的下一跳，形成一个 TCP **环**。
-3. 之后所有 `bootstrapAllGather` 都在这个环上做：每个 rank 把数据发给 next、从 prev 收，转 $$n-1$$ 圈。这是 $$O(n)$$ 步的朴素实现，只在初始化用，不追求性能。
+3. 之后所有 `bootstrapAllGather` 都在这个环上做：默认的 TCP 实现（`socketRingAllGather`）每一步同时向 next 和 prev 各发一份、从两边各收一份，$$\lfloor n/2 \rfloor$$ 步收齐（$$n$$ 为偶数时最后一步只走一个方向）；`NCCL_OOB_NET_ENABLE=1` 改走 net 插件时（`netRingAllGather`）是单向的 $$n-1$$ 步，正好一圈。这是 $$O(n)$$ 步的朴素实现，只在初始化用，不追求性能。
 
 四个 rank 时的三步如下图。root 只在第 1、2 步出现，第 3 步起它和别人一样只跟自己的 prev / next 说话：
 
 ```mermaid
-%% 图：bootstrap 建环的三步：各 rank 把监听地址报给 root，root 回给每个 rank 下一跳的地址，之后所有 AllGather 都在这个环上转 n−1 圈
+%% 图：bootstrap 建环的三步：各 rank 把监听地址报给 root，root 回给每个 rank 下一跳的地址，之后所有 AllGather 都在这个环上双向进行
 flowchart TB
   subgraph S1["第 1 步：各 rank 把自己的监听地址发给 root"]
     direction TB
@@ -259,9 +259,9 @@ flowchart TB
     R2 -- "rank 3 的地址" --> B2["rank 2 记下 next = 3"]
     R2 -- "rank 0 的地址" --> B3["rank 3 记下 next = 0"]
   end
-  subgraph S3["第 3 步：此后的 bootstrapAllGather 只在环上转 n−1 圈"]
+  subgraph S3["第 3 步：此后的 bootstrapAllGather 只在环上双向收发，⌊n/2⌋ 步"]
     direction LR
-    C0["rank 0"] --> C1["rank 1"] --> C2["rank 2"] --> C3["rank 3"] --> C0
+    C0["rank 0"] <--> C1["rank 1"] <--> C2["rank 2"] <--> C3["rank 3"] <--> C0
   end
   S1 ~~~ S2
   S2 ~~~ S3
@@ -604,8 +604,8 @@ float sm90SpeedArrayInter[] = { 48.0, 45.0, 42.0, 40.0, 30.0, 24.0, 22.0, 20.0, 
 
 1. 从表里第一个不超过 `system->maxBw` 的速度开始，把 `bwIntra = bwInter = speed`。
 2. `ncclTopoSearchRec` 做深度优先回溯：从第一个 GPU（或先选一个 NIC）出发，每一步沿路径类型 ≤ `typeIntra` 且剩余带宽 ≥ `speed` 的链路走到下一个 GPU（`ncclTopoFollowPath` 会从沿途链路上"扣掉"这份带宽），ring 要求走完所有 GPU 回到起点，tree 要求走完所有 GPU。找到一条就记为一个 channel，继续找下一条，直到带宽扣完或到 `maxChannels`。搜索有步数预算（`NCCL_SEARCH_TIMEOUT` 等），到了就放弃这个分枝。
-3. `time == -1` 表示找到了"完美解"（channel 数 × 带宽 ≥ `totalBw`），停止。否则**第一个 pass** 依次放宽：允许各 channel 不同（`sameChannels=0`）→ 换更简单的 tree pattern → 允许更差的 `typeIntra`/`typeInter` → 允许 crossNic（进出不同 NIC，`NCCL_CROSS_NIC`）→ 降一档速度重来。
-4. 有解后进入**第二个 pass**：`ncclTopoDupChannels` 在带宽够高时（`bwIntra >= 25`）把 channel 复制一倍、每条带宽减半；然后尝试升一档速度看能不能保持同样的 channel 数。
+3. 两种情况算找到了"完美解"、停止：`time == -1`（channel 数达到 `maxChannels`），或已存的解 channel 数 × 带宽 ≥ `totalBw`。否则**第一个 pass** 依次放宽：允许各 channel 不同（`sameChannels=0`）→ 换更简单的 tree pattern → 允许更差的 `typeIntra`/`typeInter` → 允许 crossNic（进出不同 NIC，`NCCL_CROSS_NIC`）→ 降一档速度重来。
+4. 有解后进入**第二个 pass**：`ncclTopoDupChannels` 在带宽够高时（`bwIntra >= 25`；sm90 起 `bwIntra < 50` 且已多于 4 条时不复制）把 channel 复制一倍、每条带宽减半；然后尝试升一档速度看能不能保持同样的 channel 数，凑不够就不采用，搜索预算用完或升到最高档为止。
 5. 完全找不到时退化为"按 GPU 编号顺序的 1 条 ring，带宽 0.1"，并打 `Could not find a path for pattern %d, falling back to simple order`。
 
 ```mermaid
@@ -613,7 +613,7 @@ float sm90SpeedArrayInter[] = { 48.0, 45.0, 42.0, 40.0, 30.0, 24.0, 22.0, 20.0, 
 flowchart TB
   S0["<b>起点</b><br/>• 从 speedArray 取第一个 ≤ maxBw 的速度<br/>• bwIntra = bwInter = speed，sameChannels = 1"]
   S1["<b>ncclTopoSearchRec：DFS 回溯</b><br/>• 沿 type ≤ typeIntra 且余量 ≥ speed 的链路走遍所有 GPU<br/>• 每找到一条就从链路上扣带宽、记一个 channel"]
-  Q1{"nChannels × speed ≥ totalBw?<br/>(完美解，time == -1)"}
+  Q1{"完美解?<br/>nChannels × bw ≥ totalBw<br/>或 time == -1"}
   RL["<b>第一个 pass：按顺序只放宽一项</b><br/>1. 允许各 channel 不同 (sameChannels = 0)<br/>2. 换更简单的 tree pattern<br/>3. 放宽 typeIntra / typeInter<br/>4. 允许 crossNic (进出不同 NIC)<br/>5. speed 降一档"]
   QANY{"放宽项用尽：<br/>有过任何解?"}
   P2["<b>第二个 pass</b><br/>• bwIntra ≥ 25 时 ncclTopoDupChannels：channel ×2、带宽 ÷2<br/>• 再试升一档速度，能保持 channel 数就采用"]
@@ -636,7 +636,9 @@ flowchart TB
   class Q1,QANY q;
 ```
 
-结果由 `ncclTopoPrintGraph` 打出：`Pattern 4, crossNic 0, nChannels 12, bw 20.000000/20.000000, type NVL/PIX, sameChannels 1`，后面每行一个 channel 的 GPU 顺序（多机时首尾带 NET）。以 8 卡 A100 + NVSwitch 为例，GPU→NVS 链路 240 GB/s，`speedArrayIntra` 从 40 开始：40 一条只能放 6 条（240/40）、不到 totalBw；降到 20 可以放 12 条 = 240，命中 `nChannels*bwInter >= totalBw`，得到 **12 条 20 GB/s 的 ring**。这就是 A100 机器日志里常见的 `nChannels 12, bw 20.0/20.0` 的来源。
+结果由 `ncclTopoPrintGraph` 打出：`Pattern 4, crossNic 0, nChannels 12, bw 20.000000/20.000000, type NVL/PIX, sameChannels 1`，后面每行一个 channel 的 GPU 顺序（多机时首尾带 NET）。以 8 卡 A100 + NVSwitch 为例，GPU→NVS 链路 240 GB/s（12 条 NVLink × 20），`totalBw` 也是 240，`speedArrayIntra` 从 40 开始：每条 ring 在每条链路上扣 40，正好放下 6 条，6 × 40 = 240 命中 `nChannels*bwInter >= totalBw`，第一个 pass 就此结束；`ncclTopoDupChannels` 再把 6 条复制成 12 条、每条带宽减半；第二个 pass 试 30，每条链路最多放 8 条，凑不够 12 条，最终得到 **12 条 20 GB/s 的 ring**。这就是 A100 机器日志里常见的 `nChannels 12, bw 20.0/20.0` 的来源。
+
+{% include anim.html name="nccl-architecture-search-steps" title="8 卡 A100 + NVSwitch 的 ring 搜索：6 条 40 GB/s 复制成 12 条 20 GB/s 的逐步演示" %}
 
 ### 3. 从节点内图到全局 ring 与 tree：connect.cc
 
@@ -857,6 +859,8 @@ flowchart TB
 2. 接收方看到 `tail` 前进就读那个 slot，读完把 `head` 加一。
 3. 发送方要等到 `step < head + 8` 才能写——也就是空闲 slot 数 = `head + 8 − tail`。
 
+这里的「加一」按一次写一个 slot（`sliceSteps` = 1）说。Ring + Simple 的 all_reduce 一次写 2 个 slot（`ALLREDUCE_SLICESTEPS` = `NCCL_STEPS / 4`），`tail`、`head` 每次加 2，写之前要等 `step + 2 ≤ head + 8`。
+
 ![一条连接的 Simple buffer：8 个 slot 与 head 和 tail 计数器，head = 2、tail = 5 时 slot 2 到 4 在飞、slot 5 起可写](/img/in-post/nccl-architecture-steps-fifo.svg)
 
 这是一个深度为 8 的流水线：任意时刻最多 8 个 slot 在飞。跨机时 proxy 线程也按同样的 `head`/`tail` 协议与 GPU 交互（[第九章](#九执行期enqueuekernel-与-proxy)）。`NCCL_BUFFSIZE` 调大只对"链路带宽 × 往返延迟 > 8 × 512 KiB"的场景有意义，比如长距离 RoCE；一般不动。
@@ -889,7 +893,7 @@ const char* ncclProtoStr[NCCL_NUM_PROTOCOLS] = { "LL", "LL128", "Simple" };
 | Ring | [《集合通信原语与代价模型》](/collective-communication-primitives-and-cost-model.html)里的 ring：reduce_scatter + all_gather 各 n-1 步（`runRing`） | 带宽最优，延迟 O(n) |
 | CollNetDirect | 节点内每个 GPU 直接和"head"交换，head 通过 collnet 插件（IB SHARP）在交换机里归约 | 最多 8 GPU/节点 |
 | CollNetChain | 节点内是一条链，链头走 collnet | |
-| NVLS | NVLink SHARP：Hopper 起，NVSwitch 内做归约；数据写到多播地址，交换机归约后多播回来 | 约 2.18 引入；单机直接用，多机与 collnet 组合（NVLS 节点内 + SHARP 节点间） |
+| NVLS | NVLink SHARP：Hopper 起，NVSwitch 内做归约；数据写到多播地址，交换机归约后多播回来 | 2.17 引入；单机直接用，多机与 collnet 组合（NVLS 节点内 + SHARP 节点间） |
 | NVLSTree | 节点内 NVLS + 节点间 tree | 多机且没有 SHARP 时的 NVLS 路径 |
 | PAT | Parallel Aggregated Trees（约 2.23 引入）：log 步数的 Bruck 类算法，解决大规模下 ring 的 O(n) 延迟 | 只用于 all_gather / reduce_scatter，只在每节点 1 GPU 时启用（`ncclPatEnable`: nNodes == nRanks） |
 
@@ -907,7 +911,7 @@ Table: 七种算法各自的形状与适用范围
 
 协议决定"一个 GPU 怎么知道对端已经写完了一块数据"。三种协议是三种同步机制，代价不同。
 
-**Simple**（`src/device/prims_simple.h`）。数据和控制分离：发送方把数据写进对端 buffer 的一个 slot（512 KiB），然后**内存屏障**（`fence_acq_rel_sys`，系统范围的 acquire-release fence），再把 `tail` 计数器加一（`st_relaxed_sys_global`）。接收方轮询 `tail`（`ld_volatile_global`），看到前进了就知道整个 slot 的数据已经可见。一次同步覆盖 512 KiB，摊销后同步开销接近零，**带宽效率 ≈ 100%**。代价是那个 fence：它要等本 GPU 之前所有的写对系统可见（跨 PCIe/NVLink/网卡），在 NVLink 上是微秒级，再加上接收方轮询到 flag 的往返，是三种协议里**延迟最高**的——NCCL 自己的调优表给 NVLink 的每步延迟就是 Simple 3.4–4.0 µs 对 LL 0.6 µs（`src/graph/tuning.cc` 的 `hwLatencies`）。
+**Simple**（`src/device/prims_simple.h`）。数据和控制分离：发送方把数据写进对端 buffer 的一个 slot（512 KiB），然后**内存屏障**（`fence_acq_rel_sys`，系统范围的 acquire-release fence），再推进 `tail` 计数器（`st_relaxed_sys_global`）。接收方轮询 `tail`（`ld_volatile_global`），看到前进了就知道整个 slot 的数据已经可见。一次同步覆盖 512 KiB，摊销后同步开销接近零，**带宽效率 ≈ 100%**。代价是那个 fence：它要等本 GPU 之前所有的写对系统可见（跨 PCIe/NVLink/网卡），在 NVLink 上是微秒级，再加上接收方轮询到 flag 的往返，是三种协议里**延迟最高**的——NCCL 自己的调优表给 NVLink 的每步延迟就是 Simple 3.4–4.0 µs 对 LL 0.6 µs（`src/graph/tuning.cc` 的 `hwLatencies`）。
 
 **LL**（Low Latency，`src/device/prims_ll.h`）。把 flag 和数据打包在一起：
 
@@ -927,9 +931,9 @@ do {
 ```
 {% endraw %}
 
-16 字节的 store 在 GPU 上是原子的，所以接收方看到 flag 对了，同一行里的 8 字节数据一定也对了——**不需要 fence**，也不需要单独的 `tail` 往返。flag 就是 step 编号（`NCCL_LL_FLAG(step+1)`），单调递增，接收方不必清零。代价显而易见：每 16 字节只有 8 字节是数据，**带宽效率 50%**。它是**延迟最低**的协议，用于小消息。`ncclLLFifoLine` 的注释还解释了 flag 为什么放在数据**后面**：网络可能不是原子地送达 16 字节，但 IB/RDMA 保证 8 字节原子、socket 保证顺序，flag 在后就不会"flag 到了数据没到"。
+16 字节的 store 在 GPU 上是原子的，所以接收方看到 flag 对了，同一行里的 8 字节数据一定也对了——**不需要 fence**，也不需要单独的 `tail` 往返。发送方仍按 `head` 流控：`waitSend` 等到 `head + 8 > step` 才写下一个 slot。flag 就是 step 编号（`NCCL_LL_FLAG(step+1)`），单调递增，接收方不必清零。代价显而易见：每 16 字节只有 8 字节是数据，**带宽效率 50%**。它是**延迟最低**的协议，用于小消息。`ncclLLFifoLine` 的注释还解释了 flag 为什么放在数据**后面**：网络可能不是原子地送达 16 字节，但 IB/RDMA 保证 8 字节原子、socket 保证顺序，flag 在后就不会"flag 到了数据没到"。
 
-**LL128**（`src/device/prims_ll128.h`）。LL 的思路，但把粒度放大到 128 字节：一个 warp 的 8 个线程各持 16 字节组成一个 128 字节的 line，其中 **120 字节数据 + 8 字节 flag**（`NCCL_LL128_LINESIZE 128`、`NCCL_LL128_DATAELEMS 15`，即 15 个 8 字节数据 + 1 个 8 字节 flag；`flagThread = (tid % 8) == 7`，每 8 个线程里第 8 个的高 8 字节存 flag）。接收方只检查 flag 那 8 字节。这依赖一个硬件保证：**128 字节的写在 NVLink 上按顺序、整体可见**——flag 可见时同一 line 的 120 字节一定可见。PCIe 不给这个保证，所以 LL128 只在 NVLink 路径上启用（下一小节）；发送到网络时 proxy 在 sysmem 里要逐 line 检查 flag（`sendProxyProgress` 里对 LL128 的特殊处理）。**带宽效率 120/128 = 93.75%**（调优模型用 0.92），延迟介于 LL 和 Simple 之间。它需要 `__threadfence`（Hopper 上 `__threadfence_system`）只在跨 step 边界处做一次（`postSend`），比 Simple 每 slot 一次 fence 便宜的原因是它的 step 更小、且数据自身带 flag 不需要接收方额外一次 `tail` 往返。
+**LL128**（`src/device/prims_ll128.h`）。LL 的思路，但把粒度放大到 128 字节：一个 warp 的 8 个线程各持 16 字节组成一个 128 字节的 line，其中 **120 字节数据 + 8 字节 flag**（`NCCL_LL128_LINESIZE 128`、`NCCL_LL128_DATAELEMS 15`，即 15 个 8 字节数据 + 1 个 8 字节 flag；`flagThread = (tid % 8) == 7`，每 8 个线程里第 8 个的高 8 字节存 flag）。接收方只检查 flag 那 8 字节。这依赖一个硬件保证：**128 字节的写在 NVLink 上按顺序、整体可见**——flag 可见时同一 line 的 120 字节一定可见。PCIe 不给这个保证，所以 LL128 只在 NVLink 路径上启用（下一小节）；发送到网络时 proxy 在 sysmem 里要逐 line 检查 flag（`sendProxyProgress` 里对 LL128 的特殊处理）。**带宽效率 120/128 = 93.75%**（调优模型用 0.92），延迟介于 LL 和 Simple 之间。节点内 P2P 时发送方不做 fence、也不写 `tail`，接收方只认 flag；只有连接带 `connFifo`（走 proxy / 网络）时，`postSend` 才在每个 step 末尾做一次 `__threadfence`（Hopper 上 `__threadfence_system`）再推 `tail`，让 proxy 知道这个 slot 可以发。发送方和 LL 一样按 `head` 流控（`waitSend`）。比 Simple 便宜的原因是数据自身带 flag，接收方不用等一次 `tail` 往返。
 
 两种"数据自带 flag"的 line 布局对照如下——效率 50% 与 93.75% 就是从格子数直接读出来的：
 
@@ -1309,8 +1313,8 @@ do {
 
 NET transport 的 `sendProxyProgress`（`src/transport/net.cc`）对每个 channel 的每个 sub 维护三个游标 `posted`（已放给 GPU 写的 slot）、`transmitted`（已交给网卡的）、`done`（网卡已完成的），每一轮：
 
-1. `posted < done + maxDepth` 时向前推 `posted`（专用 buffer 的 `maxDepth` 是 8，共享 buffer 是 `min(8, 16 / nsubs)`）。ring / tree 用的专用 buffer 这一步不写 `head`；send/recv 默认用的共享 buffer 才在这一步写 `sendMem->head = base + posted − NCCL_STEPS`，告诉 GPU 有新 slot 可写；
-2. 看 `recvMem->tail`（GPU 写完一个 slot 后推进），如果 `connFifo[slot].size != -1` 说明 GPU 填好了这个 slot（LL/LL128 在 sysmem 时还要逐 line 验 flag），调 `ncclNet->isend`；
+1. `posted < done + maxDepth` 时向前推 `posted`（`maxDepth = min(8, 16 / nsubs)`，专用、共享 buffer 用同一个式子）。ring / tree 用的专用 buffer 这一步不写 `head`；send/recv 默认用的共享 buffer 才在这一步写 `sendMem->head = base + posted − NCCL_STEPS`，告诉 GPU 有新 slot 可写；
+2. 看 `recvMem->tail`（GPU 写完一个 slot 后推进），如果 `connFifo[slot].size != -1` 说明 GPU 填好了这个 slot（LL 不看 `tail`，直接逐 line 验 flag；LL128 在 sysmem 时也要逐 line 验 flag），调 `ncclNet->isend`；
 3. 对 `done < transmitted` 的请求调 `ncclNet->test`，完成了就推 `done`；专用 buffer 在这一步写 `sendMem->head = base + done`，GPU 可以复用该 slot。
 
 接收侧 `recvProxyProgress` 对称：先 `irecv` 把 slot 交给网卡，完成后（GDR 时可能还要 `iflush` 确保数据对 GPU 可见）推 `recvMem->tail` 让 GPU 去读。所有 GPU–proxy 之间的同步都靠 `head`/`tail` 这两个 64 位计数器，位于 GPU 能读写的内存里（`gdcSync` 开着时用 GDRCopy 让 CPU 直接写显存里的计数器，省一次 PCIe 往返——[《RDMA 与 GPUDirect》的「GDRCopy 与 GPUDirect 家族」一节](/rdma-and-gpudirect.html#九gdrcopy-与-gpudirect-家族)讲的 GDRCopy 用途）。
@@ -1321,9 +1325,11 @@ NET transport 的 `sendProxyProgress`（`src/transport/net.cc`）对每个 chann
 
 - 画的是 ring / tree 用的专用 buffer、Simple 协议、`sliceSteps` = 1 的情形。三个游标都是 op 内的步数，加上 `base`（这个 op 的起始步）再对 8 取模才是 slot。
 - 蓝色是 `done` 到 `transmitted`，等网卡完成，`requests` 里有请求句柄（发完不清，其余 slot 可能留着旧句柄，proxy 不看）；橙色是 `transmitted` 到 `tail − base`，GPU 已写完、等 `isend`；绿色到 `posted` 为止，归 GPU 写。
-- slot 7 的 `size` 已经填了而 `tail` 还没推到，所以 proxy 发送前要同时看 `size != -1` 和 `tail > base + transmitted` 两个条件。
+- slot 7 的 `size` 已经填了而 `tail` 还没推到，所以 Simple 和 LL128 下 proxy 发送前要同时看 `size != -1` 和 `tail > base + transmitted` 两个条件（LL 不看 `tail`，改为逐 line 验 flag）。
 - `posted − done` = 8，窗口已满；`done` 再前进一步，slot 2 才能重新交给 GPU。专用 buffer 下 proxy 写给 GPU 的 `head` 是 `base + done`。
 - 三个游标只有 proxy 读写，GPU 看到的只有 `head`、`tail` 与 `connFifo`。
+
+{% include anim.html name="nccl-architecture-proxy-steps" title="发送侧一个 sub 的 posted、transmitted、done 的逐步演示（Tree + Simple，nsteps 缩小为 10）" %}
 
 一个 slot 从发送端 GPU 写入到接收端 GPU 读走，五个参与者之间谁等谁：
 

@@ -1,0 +1,294 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "caption": "op 开始：base = 16，三个游标清零。上一个 op 结束时 head = tail = 16，所以 GPU 这时就能写 8 个 slot（step 0–7）。",
+   "code": "sub->posted = sub->transmitted = sub->done = 0;",
+   "show": [
+    "p-l1",
+    "p-s1-0",
+    "p-s1-1",
+    "p-s1-2",
+    "p-s1-3",
+    "p-s1-4",
+    "p-s1-5",
+    "p-s1-6",
+    "p-s1-7",
+    "p-c1-posted",
+    "p-c1-tail",
+    "p-c1-trans",
+    "p-c1-done",
+    "p-c1-head"
+   ]
+  },
+  {
+   "caption": "proxy 第 1 轮：posted 0 < nsteps 10，也 < done + maxDepth = 0 + 8，posted 推到 1。maxDepth = min(8, 16 / nsubs) = 8，专用、共享 buffer 同一个式子。推完这一步就 continue，本轮不再看发送和完成。",
+   "code": "if (sub->posted < sub->nsteps && sub->posted < sub->done + maxDepth) {",
+   "show": [
+    "p-l2",
+    "p-s2-0",
+    "p-s2-1",
+    "p-s2-2",
+    "p-s2-3",
+    "p-s2-4",
+    "p-s2-5",
+    "p-s2-6",
+    "p-s2-7",
+    "p-c2-posted",
+    "p-c2-tail",
+    "p-c2-trans",
+    "p-c2-done",
+    "p-c2-head"
+   ],
+   "move": {
+    "p-c2-posted": "p-c1-posted"
+   }
+  },
+  {
+   "caption": "再过 7 轮，posted = 8，posted − done = 8，窗口满了，在 done 前进之前不会再推。专用 buffer 推 posted 不写 head，slot 的颜色不变：GPU 能不能写只看 head。",
+   "code": "sub->posted += args->sliceSteps;",
+   "show": [
+    "p-l3",
+    "p-s3-0",
+    "p-s3-1",
+    "p-s3-2",
+    "p-s3-3",
+    "p-s3-4",
+    "p-s3-5",
+    "p-s3-6",
+    "p-s3-7",
+    "p-c3-posted",
+    "p-c3-tail",
+    "p-c3-trans",
+    "p-c3-done",
+    "p-c3-head"
+   ],
+   "move": {
+    "p-c3-posted": "p-c2-posted"
+   }
+  },
+  {
+   "caption": "GPU 在 waitPeer 里比较 head + 8 = 24 ≥ step + 1 = 17，不用等；写数据之前先把字节数填进 connFifo[0].size（原来是 −1）。",
+   "code": "connFifo[step%NCCL_STEPS].size = nelts*sizeof(T);",
+   "show": [
+    "p-l4",
+    "p-s4-0",
+    "p-s4-1",
+    "p-s4-2",
+    "p-s4-3",
+    "p-s4-4",
+    "p-s4-5",
+    "p-s4-6",
+    "p-s4-7",
+    "p-c4-posted",
+    "p-c4-tail",
+    "p-c4-trans",
+    "p-c4-done",
+    "p-c4-head"
+   ]
+  },
+  {
+   "caption": "slot 0 写完，postPeer 先 fence，再把 tail 写成 17（step += StepPerSlice）。size 早于 tail 可见，proxy 必须两样都看。",
+   "code": "st_relaxed_sys_global(connStepPtr, step);",
+   "show": [
+    "p-l5",
+    "p-s5-0",
+    "p-s5-1",
+    "p-s5-2",
+    "p-s5-3",
+    "p-s5-4",
+    "p-s5-5",
+    "p-s5-6",
+    "p-s5-7",
+    "p-c5-posted",
+    "p-c5-tail",
+    "p-c5-trans",
+    "p-c5-done",
+    "p-c5-head"
+   ],
+   "merge": {
+    "p-c5-tail": [
+     "p-s4-0"
+    ]
+   }
+  },
+  {
+   "caption": "proxy 检查 slot 0：transmitted 0 < posted 8，size ≠ −1，tail 17 > base + transmitted = 16，调 isend，transmitted = 1。LL 不看 tail，改为逐 line 验 flag。",
+   "code": "if (connFifo[buffSlot].size != -1 && (*recvTail > tail || p == NCCL_PROTO_LL)) {",
+   "show": [
+    "p-l6",
+    "p-s6-0",
+    "p-s6-1",
+    "p-s6-2",
+    "p-s6-3",
+    "p-s6-4",
+    "p-s6-5",
+    "p-s6-6",
+    "p-s6-7",
+    "p-c6-posted",
+    "p-c6-tail",
+    "p-c6-trans",
+    "p-c6-done",
+    "p-c6-head"
+   ],
+   "merge": {
+    "p-c6-trans": [
+     "p-c5-tail",
+     "p-s5-0"
+    ]
+   }
+  },
+  {
+   "caption": "GPU 接着写 step 1–7，tail = 24。下一步 step 8 要回到 slot 0：head + 8 = 24 < 25，GPU 在 waitPeer 里自旋，slot 0 还在网卡手里。",
+   "code": "while (connStepCache + (isSendNotRecv ? NCCL_STEPS : 0) < step + StepPerSlice) {",
+   "show": [
+    "p-l7",
+    "p-s7-0",
+    "p-s7-1",
+    "p-s7-2",
+    "p-s7-3",
+    "p-s7-4",
+    "p-s7-5",
+    "p-s7-6",
+    "p-s7-7",
+    "p-c7-posted",
+    "p-c7-tail",
+    "p-c7-trans",
+    "p-c7-done",
+    "p-c7-head"
+   ],
+   "merge": {
+    "p-c7-tail": [
+     "p-s6-1",
+     "p-s6-7"
+    ]
+   }
+  },
+  {
+   "caption": "proxy 每轮 isend 一个 slot，7 轮后 transmitted = 8 = done + 8，发送也到了窗口上限。8 个请求句柄存在 sub->requests[slot] 里。",
+   "code": "NCCLCHECK(proxyState->ncclNet->isend(resources->netSendComm, buff, size, resources->tpRank, sub->sendMhandle, phandle, sub->requests+buffSlot));",
+   "show": [
+    "p-l8",
+    "p-s8-0",
+    "p-s8-1",
+    "p-s8-2",
+    "p-s8-3",
+    "p-s8-4",
+    "p-s8-5",
+    "p-s8-6",
+    "p-s8-7",
+    "p-c8-posted",
+    "p-c8-tail",
+    "p-c8-trans",
+    "p-c8-done",
+    "p-c8-head"
+   ],
+   "merge": {
+    "p-c8-trans": [
+     "p-c7-tail",
+     "p-c7-trans"
+    ]
+   }
+  },
+  {
+   "caption": "test 报告 slot 0 发完：先把 size 复位为 −1，再 done = 1，专用 buffer 在这里写 head = base + done = 17。slot 0 交回 GPU，下一次装 step 8。",
+   "code": "*sendHead = sub->base + sub->done;",
+   "show": [
+    "p-l9",
+    "p-s9-0",
+    "p-s9-1",
+    "p-s9-2",
+    "p-s9-3",
+    "p-s9-4",
+    "p-s9-5",
+    "p-s9-6",
+    "p-s9-7",
+    "p-c9-posted",
+    "p-c9-tail",
+    "p-c9-trans",
+    "p-c9-done",
+    "p-c9-head"
+   ],
+   "merge": {
+    "p-c9-done": [
+     "p-s8-0"
+    ]
+   }
+  },
+  {
+   "caption": "done 前进后 posted 8 < done + 8 = 9，proxy 推 posted = 9。GPU 读到 head = 17，17 + 8 ≥ 25，写 step 8 进 slot 0，tail = 25。",
+   "code": "connStepCache = loadStepValue(connStepPtr);",
+   "show": [
+    "p-l10",
+    "p-s10-0",
+    "p-s10-1",
+    "p-s10-2",
+    "p-s10-3",
+    "p-s10-4",
+    "p-s10-5",
+    "p-s10-6",
+    "p-s10-7",
+    "p-c10-posted",
+    "p-c10-tail",
+    "p-c10-trans",
+    "p-c10-done",
+    "p-c10-head"
+   ],
+   "merge": {
+    "p-s10-0": [
+     "p-c9-head"
+    ]
+   }
+  },
+  {
+   "caption": "slot 1 也发完：size 复位，done = 2，head = 18。",
+   "code": "connFifo[buffSlot].size = -1;",
+   "show": [
+    "p-l11",
+    "p-s11-0",
+    "p-s11-1",
+    "p-s11-2",
+    "p-s11-3",
+    "p-s11-4",
+    "p-s11-5",
+    "p-s11-6",
+    "p-s11-7",
+    "p-c11-posted",
+    "p-c11-tail",
+    "p-c11-trans",
+    "p-c11-done",
+    "p-c11-head"
+   ],
+   "merge": {
+    "p-c11-done": [
+     "p-s10-1"
+    ]
+   }
+  },
+  {
+   "caption": "posted = 10 = nsteps，不再推；GPU 写 step 9 进 slot 1，tail = 26。之后 isend step 8、9，test 到 done = 10 = nsteps，这个 sub 结束（args->done++）。",
+   "code": "if (sub->done == sub->nsteps) {",
+   "show": [
+    "p-l12",
+    "p-s12-0",
+    "p-s12-1",
+    "p-s12-2",
+    "p-s12-3",
+    "p-s12-4",
+    "p-s12-5",
+    "p-s12-6",
+    "p-s12-7",
+    "p-c12-posted",
+    "p-c12-tail",
+    "p-c12-trans",
+    "p-c12-done",
+    "p-c12-head"
+   ],
+   "merge": {
+    "p-s12-1": [
+     "p-c11-head"
+    ]
+   }
+  }
+ ]
+}
