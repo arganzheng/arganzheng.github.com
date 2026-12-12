@@ -314,15 +314,15 @@ flowchart TB
 
 | 共用字段 | 中国：GB 45438-2025 的 `AIGC` 元数据 | EU：以 C2PA 内容凭证为例 |
 |---|---|---|
-| 是否 AI 生成 | `Label`：服务提供者写 `1`（属于生成合成内容）；`2`、`3` 只由传播平台使用 | 动作断言里的 `digitalSourceType` 取 IPTC 的 `trainedAlgorithmicMedia` |
+| 是否 AI 生成 | `Label`：`"1"` 属于、`"2"` 可能、`"3"` 疑似为生成合成内容；服务提供者写 `"1"`，「可能」「疑似」对应《标识办法》第六条里传播平台核验不到隐式标识时的两种情形（用户声明、检测到生成痕迹） | 动作断言里的 `digitalSourceType` 取 IPTC 的 `trainedAlgorithmicMedia` |
 | 服务提供者 | `ContentProducer`：服务提供者的名称或编码 | manifest 的签名证书与 `claim_generator` |
-| 内容编号 | `ProduceID`：制作平台用于溯源的唯一编号 | 写进 manifest 的自定义断言 |
-| 完整性保护 | `ReservedCode1`：预留，可放保护内容与标识完整性的信息（如哈希） | manifest 的数字签名 |
-| 传播平台 | `ContentPropagator`、`PropagateID`：由传播平台写 | 无对应字段 |
+| 内容编号 | `ProduceID`：服务提供者对该内容的唯一编号 | 写进 manifest 的自定义断言 |
+| 完整性保护 | `ReservedCode1`：预留字段 1，服务提供者可放保护内容与标识完整性的信息（附录 F.4 的示例是一串摘要值） | manifest 的数字签名 |
+| 传播平台 | `ContentPropagator`、`PropagateID`：传播平台的名称或编码、它对该内容的编号；服务提供者首次写入时，这两项与 `ContentProducer`、`ProduceID` 相同（附录 E 注 1）。`ReservedCode2` 是传播平台的预留字段 | 无对应字段 |
 
 Table: 共用字段在两个法域的落点
 
-字段名与取值依据阿里云内容安全文档对 GB 45438-2025 附录 E 的转述（[AIGC 图片标识添加指南](https://help.aliyun.com/zh/sase/getting-started/aigc-image-logo-add-guide)），实现前要对照标准原文核对。表里最后一行说明两边不只是格式不同：中国给传播平台单独留了字段和义务，EU 没有对应的角色。
+字段名与取值依据 GB 45438-2025 附录 E（规范性）：元数据里的扩展字段名要包含 `AIGC`，值是一个 JSON 字符串 `{"AIGC": {"Label": …, "ContentProducer": …, "ProduceID": …, "ReservedCode1": …, "ContentPropagator": …, "PropagateID": …, "ReservedCode2": …}}`，七个值都是字符串，且基本只用单字节可打印字符（`"` 要转义）；一个文件里只能保留一份（6.1 c）。表里最后一行说明两边不只是格式不同：中国给传播平台单独留了字段和义务，EU 没有对应的角色。
 
 **例子**：一个同时面向中国与欧盟用户的产品，四种生成内容按同一条生成事件记录分流，结论各不相同：
 

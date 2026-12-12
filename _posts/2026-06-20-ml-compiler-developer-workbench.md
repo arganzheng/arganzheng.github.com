@@ -166,11 +166,11 @@ Table: 更低层的 dump 开关与工具
 回答核心问题。用户给了 `repro.py`：某个 `(M, N, K)` 下 `matmul_kernel` 的结果与 `torch.matmul` 不符。
 
 ```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 560}}}%%
+%%{init: {"flowchart": {"wrappingWidth": 640}}}%%
 %% 图：结果不符的二分步骤：固定复现 → 排除 LLVM / ptxas → dump 每级 IR → 用解释器验证 TTIR 语义 → 二分 pass
 flowchart TB
     s0["<b>① 固定复现</b><br/>• TRITON_ALWAYS_COMPILE=1、固定输入（seed）、缩到最小形状与 num_warps<br/>• 判断是否与 num_stages / 架构 / dtype 相关（各改一个）"]
-    s1["<b>② 排除后端</b><br/>• DISABLE_LLVM_OPT=1 结果对了？→ LLVM 优化的锅（罕见，LLVM_IR_ENABLE_DUMP 二分 pass）<br/>• disable_ptxas_opt 结果对了？→ ptxas 的锅（报 NVIDIA）"]
+    s1["<b>② 排除后端</b><br/>• DISABLE_LLVM_OPT=1 结果对了？→ LLVM 优化的锅（罕见）<br/>◦ 用 LLVM_IR_ENABLE_DUMP 二分 pass<br/>• disable_ptxas_opt 结果对了？→ ptxas 的锅（报 NVIDIA）"]
     s2["<b>③ 拿到每级 IR</b><br/>TRITON_KERNEL_DUMP=1 → ~/.triton/dump/&lt;src.hash&gt;/{ttir,ttgir,llir,ptx}"]
     s3["<b>④ 用解释器验证 TTIR 语义</b><br/>• TRITON_INTERPRET=1 python repro.py<br/>• 解释器直接执行 Python 语义，不经过任何 pass；它也错 → 是用户 kernel 或前端的问题"]
     s4["<b>⑤ 二分 pass</b><br/>• MLIR_ENABLE_DUMP 拿到 72 份 IR<br/>• 取中间某一份 X.ttgir，triton.compile('X.ttgir') 从那里编到底、跑、比对<br/>• 对 → 错误在 X 之后；错 → 在 X 之前<br/>• log2(72) ≈ 6.2，7 轮"]
@@ -197,7 +197,7 @@ flowchart TB
 用户报告的另一类问题是变慢：同一个 `matmul_kernel`、同一组 `(M, N, K)`，Triton 从版本 A 升到版本 B 之后变慢了。它和[第四章](#四定位一个错误)的路线对称，难处在判据：「结果对不对」有 `torch.matmul` 当参照，「快不快」只有两次计时，而计时有噪声、要 GPU、还受 autotune 的选择影响。所以要先把变慢确认成一个可复现的数，再把它翻译成 IR 里一个看得见的结构差异；有了这个差异，后面的二分和[第四章](#四定位一个错误)一样，多数步骤不需要 GPU。
 
 ```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 560}}}%%
+%%{init: {"flowchart": {"wrappingWidth": 640}}}%%
 %% 图：性能回归的定位步骤：确认变慢 → 基线对比 → 归因到 TTGIR 行 → 定位到 pass 与 commit → 固定成 lit 测试
 flowchart TB
     p0["<b>① 确认变慢（需要 GPU）</b><br/>• A、B 两个环境，同一块卡、同一组 shape<br/>• TRITON_PRINT_AUTOTUNING=1 看两边选的 config；不同就先固定 config 再比<br/>• do_bench 取中位数与分位数；proton-viewer --diff-profile 比两份 profile"]

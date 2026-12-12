@@ -664,7 +664,7 @@ void kr(int *restrict p, int *restrict q, int n) {   // 同一个循环，参数
 
 ![p 与 q 别名时外提 load p[0] 改变结果](/img/in-post/compiler-skeleton-ir-ssa-and-passes-licm-alias.svg)
 
-在 Intel Mac、Apple clang 14.0.0 上把原循环和手工外提后的版本各跑一次，输出与图一致：
+用 x86-64 clang 23.1.0（在 Compiler Explorer 上编译运行，`-O0`、`-O1` 结果相同）把原循环和手工外提后的版本各跑一次，输出与图一致：
 
 ```text
 k:       2 4 4
@@ -677,28 +677,28 @@ hoisted: 2 2 2
 - **MustAlias**：一定是同一地址；
 - **MayAlias**：不知道。编译器必须按会重叠处理，load 留在循环里。
 
-`k` 的两个指针参数从哪来都可能，答案只能是 MayAlias。`restrict` 是程序员的承诺：通过 `p` 访问的内存不会经由别的指针访问，clang 把它翻译成 LLVM 参数上的 `noalias` 属性。同一环境下 `clang -O1 -fno-unroll-loops -fno-vectorize -S -emit-llvm alias.c` 的输出，只保留相关的块，其余用 `...` 代替（Apple clang 14 基于较早的 LLVM，指针还写成 `i32*`，本文其余输出出自 LLVM 23，写作 `ptr`）：
+`k` 的两个指针参数从哪来都可能，答案只能是 MayAlias。`restrict` 是程序员的承诺：通过 `p` 访问的内存不会经由别的指针访问，clang 把它翻译成 LLVM 参数上的 `noalias` 属性。同一个 clang 23.1.0 上 `clang -g0 -O1 -fno-unroll-loops -fno-vectorize -S -emit-llvm alias.c` 的输出，只保留相关的块，其余用 `...` 代替：
 
 ```llvm title="k 与 kr 在 -O1 之后的循环"
-define void @k(i32* nocapture readonly %0, i32* nocapture %1, i32 %2) local_unnamed_addr #0 {
+define dso_local void @k(ptr nofree noundef readonly captures(none) %0, ptr nofree noundef writeonly captures(none) %1, i32 noundef %2) local_unnamed_addr #0 {
   ...
 8:
   %9 = phi i64 [ 0, %5 ], [ %13, %8 ]
-  %10 = load i32, i32* %0, align 4, !tbaa !6
+  %10 = load i32, ptr %0, align 4, !tbaa !9
   %11 = shl nsw i32 %10, 1
-  %12 = getelementptr inbounds i32, i32* %1, i64 %9
-  store i32 %11, i32* %12, align 4, !tbaa !6
+  %12 = getelementptr inbounds nuw [4 x i8], ptr %1, i64 %9
+  store i32 %11, ptr %12, align 4, !tbaa !9
   ...
-define void @kr(i32* noalias nocapture readonly %0, i32* noalias nocapture %1, i32 %2) local_unnamed_addr #0 {
+define dso_local void @kr(ptr noalias nofree noundef readonly captures(none) %0, ptr noalias nofree noundef writeonly captures(none) %1, i32 noundef %2) local_unnamed_addr #0 {
   ...
 5:
-  %6 = load i32, i32* %0, align 4, !tbaa !6
+  %6 = load i32, ptr %0, align 4, !tbaa !9
   %7 = shl nsw i32 %6, 1
   ...
 10:
   %11 = phi i64 [ 0, %5 ], [ %13, %10 ]
-  %12 = getelementptr inbounds i32, i32* %1, i64 %11
-  store i32 %7, i32* %12, align 4, !tbaa !6
+  %12 = getelementptr inbounds nuw [4 x i8], ptr %1, i64 %11
+  store i32 %7, ptr %12, align 4, !tbaa !9
 ```
 
 **说明**：

@@ -34,7 +34,7 @@ flowchart TB
     subgraph OPT["优化（第五、六章）"]
         direction TB
         C5["<b>梯度下降与学习率（第五章）</b><br/>• $$\theta \leftarrow \theta - \eta\nabla L$$<br/>• 最陡方向的曲率决定学习率上限<br/>• 随机梯度、warmup 与调度、鞍点"]
-        C6["<b>拉格朗日乘子（第六章）</b><br/>• 带约束的极值：等高线与约束线相切<br/>• 《熵、交叉熵与 KL》的闭式解，《统计推断与拟合》的 Chinchilla"]
+        C6["<b>拉格朗日乘子（第六章）</b><br/>• 带约束的极值：等高线与约束线相切<br/>• 《熵、交叉熵与 KL》的闭式解<br/>• 《统计推断与拟合》的 Chinchilla"]
     end
     subgraph RL["强化学习（第七、八章）"]
         direction TB
