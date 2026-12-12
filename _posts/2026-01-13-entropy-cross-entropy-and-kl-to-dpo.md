@@ -236,7 +236,7 @@ $$
 
 其中 $$Z(x) = \sum_y \pi_{\text{ref}}(y \mid x) \exp(r(x, y)/\beta)$$ 是让概率和为 1 的归一化常数。读它：**最优策略 = 参考模型 × 按奖励指数加权**。奖励高的回答被放大，$$\beta$$ 小时放大得猛，$$\beta$$ 大时几乎不动。
 
-推导只用拉格朗日乘子（[《导数、梯度与链式法则》](/derivatives-gradients-chain-rule-and-policy-gradient.html)第七章会讲这个工具）与 $$\log$$ 的性质，几行可以完成，建议自己推一次：把目标写成 $$\sum_y \pi(y)[r(y) - \beta\log\pi(y) + \beta\log\pi_{\text{ref}}(y)]$$，加约束 $$\sum_y \pi(y) = 1$$，对 $$\pi(y)$$ 求导令为零。
+推导只用拉格朗日乘子（[《导数、梯度与链式法则》](/derivatives-gradients-chain-rule-and-policy-gradient.html#六拉格朗日乘子)第六章会讲这个工具）与 $$\log$$ 的性质，几行可以完成，建议自己推一次：把目标写成 $$\sum_y \pi(y)[r(y) - \beta\log\pi(y) + \beta\log\pi_{\text{ref}}(y)]$$，加约束 $$\sum_y \pi(y) = 1$$，对 $$\pi(y)$$ 求导令为零。
 
 ### 2. 反解奖励
 

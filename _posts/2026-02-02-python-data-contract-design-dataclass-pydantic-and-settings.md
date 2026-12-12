@@ -21,7 +21,33 @@ updated: 2026-11-18
 
 ## 一、总览
 
-本篇沿着一份推理配置的生命周期展开：启动代码读取配置，Pydantic 解析并校验，调度器消费内部对象，API 或运维工具再把它导出。先看数据在哪一步跨过边界，再选承载它的类型。
+本篇按「`@dataclass` 不校验 → Pydantic 补上校验 → 契约怎么进出 → 配置是契约的特例 → 选型」组织。第二章的 `@dataclass` 消掉了模板代码，但不校验；第三章的 Pydantic 把类型和约束变成可执行的解析与校验；第四章讲契约怎么从 YAML / JSON 读进来、怎么导出、怎么生成 Schema；第五章讲来源是环境变量和 `.env` 的配置；第六章把前四章收成选型原则：边界用 Pydantic 校验一次，内部用 `@dataclass` 传递。第七章是 Java 对照速查。
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：本篇主线：dataclass 的局限引出 Pydantic，再讲契约的进出与配置，最后收成选型原则
+flowchart TB
+    C2["<b>dataclass（第二章）</b><br/>• 由类型标注生成 __init__、__repr__、__eq__<br/>• __post_init__ 手工校验及其局限<br/>• frozen 与 slots"]
+    C3["<b>Pydantic（第三章）</b><br/>• 一处声明：静态检查、运行时校验、Schema<br/>• 类型强制转换与 Field 约束<br/>• ValidationError 聚合全部错误"]
+    C4["<b>序列化、反序列化与 Schema（第四章）</b><br/>• model_dump / model_dump_json 导出<br/>• model_json_schema 与 OpenAPI<br/>• 解析 YAML / JSON 配置文件"]
+    C5["<b>BaseSettings（第五章）</b><br/>• 从环境变量和 .env 读取<br/>• 先定来源与优先级，再校验<br/>• 多环境配置"]
+    C6["<b>选型（第六章）</b><br/>• TypedDict、dataclass、Pydantic 对比<br/>• 选型决策树<br/>• 边界校验一次，内部自由传递"]
+    C7["<b>附：Java 对照（第七章）</b><br/>• Java 技术栈与 Python 工具逐项对应"]
+    C2 -->|"不校验，外部数据挡不住"| C3
+    C3 -->|"契约还要能读进来、导出去"| C4
+    C4 -->|"来源换成环境变量和 .env"| C5
+    C5 -->|"三种载体各放在哪"| C6
+    C6 -->|"对照 Java 的技术栈"| C7
+```
+
+**说明**：
+
+- **dataclass**：`@dataclass` 由类型标注生成构造函数等样板方法，但不校验字段；`__post_init__` 能补手工校验，字段一多就难维护（[第二章](#二dataclass标准库的数据类)）。
+- **Pydantic**：`BaseModel` 把类型和 `Field` 约束变成可执行的解析与校验，一次报出所有错误；同一个类定义同时服务静态检查、运行时校验和 Schema 生成（[第三章](#三pydantic带校验的数据模型)）。
+- **序列化、反序列化与 Schema**：契约还包括怎么进来、怎么出去、怎么被外部理解：`model_dump` 导出，`model_json_schema` 生成 Schema，配置文件读成 dict 后交给 `model_validate`（[第四章](#四序列化反序列化与-schema-生成)）。
+- **BaseSettings**：配置的数据源是环境变量和 `.env`，内容全是字符串；先按优先级选定来源，再校验，失败就在启动时退出（[第五章](#五basesettings配置即契约)）。
+- **选型**：外部数据用 Pydantic，内部传递用 `@dataclass`，已有且可信的 dict 用 `TypedDict` 约束形状（[第六章](#六选型边界校验一次内部自由传递)）。
+- **Java 对照**：Java 里由 `record`、Bean Validation、Jackson、`@ConfigurationProperties` 拼起来的职责，在 Python 里各对应哪个工具（[第七章](#七附java-与-python-数据契约对照)）。
 
 ### 1. 在三篇地图上的位置
 
@@ -30,6 +56,8 @@ updated: 2026-11-18
 本篇讲图里最下面那格。它**使用**前两格的能力，但组织轴不同：前两格沿着"类型信息如何流动"，这一格沿着"程序的数据结构如何设计"。
 
 ### 2. 一份推理配置从输入到消费
+
+一份推理配置的生命周期是：启动代码读取配置，Pydantic 解析并校验，调度器消费内部对象，API 或运维工具再把它导出。先看数据在哪一步跨过边界，再选承载它的类型。
 
 后面的例子用 `model_name="llama-3"`、`max_tokens="32"` 这组配置：文件或 HTTP 请求带来的 `"32"` 还是字符串，调度器需要的是受范围约束的整数；服务端口则由 `Settings()` 在启动时从环境变量等来源取得。
 
@@ -55,14 +83,18 @@ flowchart TB
 
 | 章 | 主题 | 内容 |
 |---|---|---|
-| 二 | 工程落地：数据契约设计 | dataclass、Pydantic、序列化与 Schema、BaseSettings、选型指南 |
-| 三 | 附录 | 类型工具选择决策树；Java 与 Python 数据契约对照 |
-| 四 | 本文小结 |  |
-| 五 | 自测 | 3 道题 |
+| 二 | dataclass：标准库的数据类 | 从 `__init__` 到 `@dataclass`<br/>`__post_init__` 手工校验<br/>`frozen` 与 `slots` |
+| 三 | Pydantic：带校验的数据模型 | 一处声明三处受益<br/>类型强制转换<br/>`Field` 约束<br/>`ValidationError`<br/>vLLM 请求模型 |
+| 四 | 序列化、反序列化与 Schema 生成 | `model_dump`<br/>`model_json_schema` 与 OpenAPI<br/>解析 YAML / JSON 配置 |
+| 五 | BaseSettings：配置即契约 | `.env`<br/>优先级、前缀与 Fail-Fast<br/>多环境配置<br/>Spring 对比 |
+| 六 | 选型：边界校验一次，内部自由传递 | 三者对比<br/>选型决策树<br/>核心原则 |
+| 七 | 附：Java 与 Python 数据契约对照 |  |
+| 八 | 本文小结 |  |
+| 九 | 自测 | 3 道题 |
 
 Table: 本文的章节安排
 
-## 二、工程落地：数据契约设计
+## 二、dataclass：标准库的数据类
 
 同样是数据契约，输入来源和消费方不同，校验位置也不同：
 
@@ -73,40 +105,11 @@ Table: 本文的章节安排
 
 在 Java 里这件事由多个技术栈拼起来：Lombok / `record` 消除模板代码，Bean Validation 做校验，Jackson 做序列化，`@ConfigurationProperties` 做配置绑定。Python 则高度收敛——`@dataclass` 和 Pydantic 两个工具覆盖了绝大部分场景。
 
-```python title='一个 Pydantic 模型 InferenceConfig：Literal、Annotated 与 Field 约束'
-from pydantic import BaseModel, Field
-from typing import Annotated, Literal
+本篇使用 Python 3.10–3.12 的常见写法，Pydantic API 均按 v2；`BaseSettings` 来自独立的 `pydantic-settings` 包。
 
-class InferenceConfig(BaseModel):
-    model_name: str
-    backend: Literal["cuda", "rocm", "cpu"]
-    max_tokens: Annotated[int, Field(ge=1, le=32768)] = 2048
-    temperature: Annotated[float, Field(ge=0.0, le=2.0)] = 1.0
-    top_p: float = 1.0
-```
+> **前置阅读**：如果你想先搞清楚 `@dataclass` 和 Pydantic **怎么**读到类型注解、`exec` 代码生成和元类分别在什么时机介入，见[《类型信息的分发与消费》第四章](/python-type-information-distribution-and-consumption.html#四类型信息消费层下动态消费运行时如何读取类型注解)「类型信息消费层（下）：动态消费」的"框架如何消费注解"一节。本篇只讲用法与取舍。
 
-**说明**（这一个类定义同时提供）：
-
-1. **静态类型检查**：mypy/pyright 能检查代码中对 `InferenceConfig` 字段的使用；
-2. **运行时校验**：通过普通构造或 `model_validate()` 进入模型的数据，会按约束解析、转换并校验（`ge=1`、`le=32768`）；
-3. **文档 / Schema 生成**：把模型用于 FastAPI 路由后，框架将其 Schema 纳入 OpenAPI 文档。
-
-这就是"数据契约"的价值——一处声明，三处受益。而它能成立，靠的正是[《类型信息的分发与消费》第四章](/python-type-information-distribution-and-consumption.html#四类型信息消费层下动态消费运行时如何读取类型注解)讲的机制。
-
-```python title='同一份 InferenceConfig：输入字符串变成内部整数'
-config = InferenceConfig.model_validate(
-    {"model_name": "llama-3", "backend": "cuda", "max_tokens": "32"}
-)
-print(config.max_tokens, type(config.max_tokens).__name__)  # 32 int
-```
-
-这里使用 Python 3.10–3.12 的常见写法，Pydantic API 均按 v2；`BaseSettings` 来自独立的 `pydantic-settings` 包。
-
-> **前置阅读**：如果你想先搞清楚 `@dataclass` 和 Pydantic **怎么**读到类型注解、`exec` 代码生成和元类分别在什么时机介入，见[《类型信息的分发与消费》第四章](/python-type-information-distribution-and-consumption.html#四类型信息消费层下动态消费运行时如何读取类型注解)「类型信息消费层（下）：动态消费」的"框架如何消费注解"一节。本章只讲用法与取舍。
-
-### 1. dataclass：标准库的数据类
-
-**从原生 `__init__` 到 `@dataclass`**
+### 1. 从原生 `__init__` 到 `@dataclass`
 
 最传统的写法是显式定义构造函数：
 
@@ -162,7 +165,7 @@ print(user == User(1, "Alice", "alice@example.com"))   # True
 >
 > 默认的 Python dataclass 可以修改字段，不等于 record；两者也都不会仅凭字段类型声明完成外部 JSON 的解析和业务校验。
 
-**`__post_init__` 手工校验及其局限**
+### 2. `__post_init__` 手工校验及其局限
 
 `@dataclass` **不按字段注解做运行时类型校验**——它主要把注解当作生成方法的字段清单，也会特殊识别 `ClassVar`、`InitVar` 等标记。所以下面这行不会报错：
 
@@ -202,7 +205,7 @@ class User:
 > [!NOTE] 与 Java 对照：载体声明不自动校验
 > Java record 可以在构造器里手写校验，但仅声明 record 或使用 Lombok `@Data` 不会自动校验外部输入。Bean Validation 与 Python 的 Pydantic 都是在载体之外安排约束和执行时机，触发方式有所不同。
 
-**`frozen` 与 `slots`**
+### 3. `frozen` 与 `slots`
 
 ```python title='frozen=True 与 slots=True 两个常用参数'
 from dataclasses import dataclass
@@ -232,11 +235,40 @@ class RequestContext:
 
 > `__slots__` 的内存收益取决于对象数量和字段类型，详见[《Python 内存管理与优化》](/python-memory-management-and-optimization.html)。
 
-### 2. Pydantic：带校验的数据模型
+## 三、Pydantic：带校验的数据模型
 
 Pydantic 是 FastAPI 常用的运行时数据校验库，把数据建模、类型转换、校验和导出放在同一模型上。它覆盖了 Java record、Bean Validation、Jackson 的部分职责，具体触发条件仍需分别理解。
 
-**BaseModel 基础与类型强制转换**
+### 1. 一处声明，三处受益：InferenceConfig
+
+```python title='一个 Pydantic 模型 InferenceConfig：Literal、Annotated 与 Field 约束'
+from pydantic import BaseModel, Field
+from typing import Annotated, Literal
+
+class InferenceConfig(BaseModel):
+    model_name: str
+    backend: Literal["cuda", "rocm", "cpu"]
+    max_tokens: Annotated[int, Field(ge=1, le=32768)] = 2048
+    temperature: Annotated[float, Field(ge=0.0, le=2.0)] = 1.0
+    top_p: float = 1.0
+```
+
+**说明**（这一个类定义同时提供）：
+
+1. **静态类型检查**：mypy/pyright 能检查代码中对 `InferenceConfig` 字段的使用；
+2. **运行时校验**：通过普通构造或 `model_validate()` 进入模型的数据，会按约束解析、转换并校验（`ge=1`、`le=32768`）；
+3. **文档 / Schema 生成**：把模型用于 FastAPI 路由后，框架将其 Schema 纳入 OpenAPI 文档。
+
+这就是"数据契约"的价值——一处声明，三处受益。而它能成立，靠的正是[《类型信息的分发与消费》第四章](/python-type-information-distribution-and-consumption.html#四类型信息消费层下动态消费运行时如何读取类型注解)讲的机制。
+
+```python title='同一份 InferenceConfig：输入字符串变成内部整数'
+config = InferenceConfig.model_validate(
+    {"model_name": "llama-3", "backend": "cuda", "max_tokens": "32"}
+)
+print(config.max_tokens, type(config.max_tokens).__name__)  # 32 int
+```
+
+### 2. BaseModel 基础与类型强制转换
 
 ```python title='一个 Pydantic BaseModel：User 带 EmailStr'
 from pydantic import BaseModel, EmailStr
@@ -268,7 +300,7 @@ User(id="abc", name="Bob", email="not-an-email")
 1. `EmailStr` 需要安装可选依赖 `email-validator`（可用 `pip install 'pydantic[email]'`）。
 2. 普通字段校验能**聚合多个错误**，而不是遇到第一个就中断——这正是[《类型信息的分发与消费》第四章](/python-type-information-distribution-and-consumption.html#四类型信息消费层下动态消费运行时如何读取类型注解)提到的"收集所有错误路径"。
 
-**Field：默认值与约束**
+### 3. Field：默认值与约束
 
 `Field()` 用来表达注解本身表达不了的约束（范围、长度、正则）：
 
@@ -290,7 +322,7 @@ class User(BaseModel):
     age: int = Field(default=18, ge=0, le=120)
 ```
 
-约束也可以写在 `Annotated` 里，这是 Pydantic v2 更推荐的形式，因为它让类型和元数据分离得更干净（见[《类型表达与 typing 工具箱》第二章](/python-type-expression-and-the-typing-toolbox.html#二类型表达从基础注解到-typing-工具箱)「类型信息提供层（上）：类型表达」的 `Annotated` 一节）：
+约束也可以写在 `Annotated` 里，这是 Pydantic v2 更推荐的形式，因为它让类型和元数据分离得更干净（见[《类型表达与 typing 工具箱》的「Annotated：给类型附加元数据」一节](/python-type-expression-and-the-typing-toolbox.html#1-annotated给类型附加元数据)）：
 
 ```python title='约束写进 Annotated：Pydantic v2 推荐形式'
 from typing import Annotated
@@ -319,7 +351,7 @@ class UserProfile(BaseModel):
 
 Pydantic 的普通构造路径默认校验，但**可以绕过**：`model_construct()` 用于已可信数据；`model_copy(update=...)` 的更新值不重新校验；字段赋值默认也不重校验，需要时开启 `ConfigDict(validate_assignment=True)`。默认还允许部分类型转换，严格边界可使用 `model_validate(raw, strict=True)`。这些都是库行为，不是 Python 注解的语言保证。
 
-**ValidationError 与错误聚合**
+### 4. ValidationError 与错误聚合
 
 Pydantic 抛出的 `ValidationError` 是结构化的，可以直接转成 API 响应：
 
@@ -344,7 +376,7 @@ except ValidationError as e:
 
 `loc` 是字段路径，嵌套模型时会是 `("items", 0, "name")` 这样的元组，能精确定位到出错位置。FastAPI 会把请求校验错误包装成响应；模型其他位置抛出的 `ValidationError` 不会都自动变成 HTTP 422。
 
-**AI-Infra 实例**
+### 5. AI-Infra 实例：vLLM 的请求模型
 
 ```python title='AI-Infra 实例：vLLM 的 ChatCompletionRequest'
 # 结构摘录：省略 vLLM 的导入、基类定义与路由依赖，不是独立脚本
@@ -366,11 +398,11 @@ async def create_chat_completion(request: ChatCompletionRequest):
 > [!NOTE] 与 Java 对照：请求体、校验与文档
 > Spring MVC 常用 `@RequestBody` 解析 JSON、`@Valid` 触发校验，再由 springdoc 生成文档。FastAPI 集中读取函数签名和 Pydantic 模型来组织这些步骤，框架仍需注册路由，并维护模型未表达的业务约束。
 
-### 3. 序列化、反序列化与 Schema 生成
+## 四、序列化、反序列化与 Schema 生成
 
 数据契约不只是"在内存里长什么样"，还包括**怎么进来、怎么出去、怎么被外部理解**。这是 Pydantic 相比 `@dataclass` 的另一个主要优势。
 
-**model_dump 与 model_dump_json**
+### 1. model_dump 与 model_dump_json
 
 ```python title='model_dump 与 model_dump_json'
 config = InferenceConfig(model_name="llama-3", backend="cuda")
@@ -413,7 +445,7 @@ except TypeError as exc:
 > [!NOTE] 与 Java 对照：对象转 JSON
 > `model_dump_json()` 的用途接近 Jackson 的 `ObjectMapper.writeValueAsString()`；字段选择可以用模型配置或导出参数表达。`model_dump()` 默认返回 Python 对象，可能仍含 `datetime`，不等于已经得到 JSON。
 
-**model_json_schema 与 OpenAPI**
+### 2. model_json_schema 与 OpenAPI
 
 ```python title='model_json_schema 生成的 JSON Schema'
 import pprint
@@ -447,7 +479,7 @@ pprint.pprint(InferenceConfig.model_json_schema(), width=88, sort_dicts=False)
 > [!NOTE] 与 Java 对照：Schema 生成
 > springdoc 可以读取 Java 类型和部分 Bean Validation 约束生成 Schema，需要额外描述时再加 Swagger 注解。两边都应检查生成结果，自定义校验规则不会自动完整翻译成跨语言契约。
 
-**解析 YAML / JSON 配置文件**
+### 3. 解析 YAML / JSON 配置文件
 
 AI-Infra 项目大量使用 YAML 配置（vLLM 的引擎参数、DeepSpeed 的并行策略、训练任务的超参）。裸读 YAML 得到的是一个 `dict[str, Any]`，类型信息全丢——这正是数据契约要解决的问题。
 
@@ -505,11 +537,11 @@ class ServingConfig(BaseModel):
 yaml.safe_dump(config.model_dump(mode="json"))
 ```
 
-### 4. BaseSettings：配置即契约
+## 五、BaseSettings：配置即契约
 
 配置是数据契约的一个特例：数据源是环境变量和 `.env` 文件，内容全是字符串，需要解析成强类型对象。`pydantic-settings` 提供的 `BaseSettings` 专门做这件事。
 
-**基本用法与 .env**
+### 1. 基本用法与 .env
 
 ```python title='BaseSettings：从环境变量与 .env 解析成强类型 Settings'
 from pydantic import PostgresDsn
@@ -527,7 +559,6 @@ class Settings(BaseSettings):
     # 2. 配置读取行为
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8")
 
-
 # 实例化时自动读取环境变量和 .env 文件
 settings = Settings()
 
@@ -541,7 +572,7 @@ PORT=9000
 DATABASE_URL=postgresql://user:pass@localhost:5432/dbname
 ```
 
-**优先级、前缀与 Fail-Fast**
+### 2. 优先级、前缀与 Fail-Fast
 
 - **大小写不敏感**（默认）：类里定义 `PORT`，环境变量写成 `port=1234` 也能识别。
 - **优先级**（由高到低）：
@@ -584,7 +615,7 @@ flowchart TB
     CHECK -- "是" --> SETTINGS["<b>构建 Settings 对象</b><br/>交给服务启动代码"]
 ```
 
-**多环境配置**
+### 3. 多环境配置
 
 指定多个 `.env` 文件，右边的覆盖左边的：
 
@@ -623,7 +654,7 @@ class Settings(BaseSettings):
 settings = Settings()
 ```
 
-**对比 Spring `@ConfigurationProperties`**
+### 4. 对比 Spring `@ConfigurationProperties`
 
 两者目的相同——把松散的配置字符串映射为强类型对象——但实现差异明显：
 
@@ -638,14 +669,14 @@ settings = Settings()
 
 Table: Pydantic BaseSettings 与 Spring @ConfigurationProperties 的对比
 
-### 5. 选型指南：dataclass vs Pydantic vs TypedDict
+## 六、选型：边界校验一次，内部自由传递
 
-**三者对比**
+### 1. TypedDict、dataclass 与 Pydantic 对比
 
 | 特性 | TypedDict | dataclass | Pydantic |
 |---|---|---|---|
 | 运行时类型 | 普通 `dict` | 自定义类实例 | 自定义类实例 |
-| 运行时校验 | 无 | 无（除非手写 `__post_init__`） | 普通构造默认校验；绕过路径见上文 |
+| 运行时校验 | 无 | 无（除非手写 `__post_init__`） | 普通构造默认校验；绕过路径见[第三章](#3-field默认值与约束) |
 | 类型转换 | 无 | 无 | 默认允许部分转换（`"1"` → `1`），可开启严格模式 |
 | 类型检查 | 静态 | 静态 | 静态 + 运行时 |
 | 性能开销 | 零（就是 dict） | 极低 | 有（校验成本） |
@@ -655,7 +686,7 @@ Table: Pydantic BaseSettings 与 Spring @ConfigurationProperties 的对比
 
 Table: TypedDict、dataclass、Pydantic 三者对比
 
-**决策树**
+### 2. 选型决策树
 
 ```mermaid
 %% 图：数据契约选型决策树：外部数据用 Pydantic，内部传递用 dataclass，只约束形状用 TypedDict
@@ -677,11 +708,26 @@ flowchart TB
     class S,M,F,D,SL,TD a
 ```
 
-**核心原则：边界校验一次，内部自由传递**
+决策树只回答用什么类型承载一组数据。字段取值怎么约束、运行时类型检查交给谁，按下表选：
+
+| 问题 | 条件 | 选用 |
+|---|---|---|
+| 需要约束参数值？ | 几个固定字符串 | `Literal` |
+| ^^ | 枚举类型 + 穷尽检查 | `Enum` + `assert_never` |
+| ^^ | 数值范围 / 格式 | `Annotated` + Pydantic `Field` |
+| 需要运行时类型检查？ | 数据建模 + 校验 | Pydantic |
+| ^^ | 函数级防御 | beartype |
+| ^^ | 简单分支判断 | `isinstance` |
+
+Table: 字段取值约束与运行时类型检查的选用
+
+接口、泛型与多签名不属于数据契约的选型：接口（ABC / `Protocol`）见[《类型表达与 typing 工具箱》的「类与接口」一章](/python-type-expression-and-the-typing-toolbox.html#六类与接口typecabc-与-protocol)，泛型（`TypeVar`、`Generic[T]`）见[「泛型」一章](/python-type-expression-and-the-typing-toolbox.html#四泛型typevargeneric-与变型)，装饰器保留签名（`ParamSpec`）见[「函数类型」一章](/python-type-expression-and-the-typing-toolbox.html#五函数类型callableparamspec-与-concatenate)，多签名（`@overload`）见[「收窄与多签名」一章](/python-type-expression-and-the-typing-toolbox.html#八收窄与多签名typeguardtypeis-与-overload)。
+
+### 3. 核心原则：边界校验一次，内部自由传递
 
 **在系统边界用 Pydantic 校验一次，内部传递 `@dataclass` 对象。**
 
-这正是[《类型信息的分发与消费》第四章](/python-type-information-distribution-and-consumption.html#四类型信息消费层下动态消费运行时如何读取类型注解)「静态与运行时的协作边界」中信任边界（Trust Boundary）模式在数据建模上的体现，对应第一章的输入分支。校验结论只覆盖当时检查的值和约束；后续修改、跨进程消息或另一套外部接口，可能形成新的边界。
+这正是[《类型信息的分发与消费》第四章](/python-type-information-distribution-and-consumption.html#四类型信息消费层下动态消费运行时如何读取类型注解)「静态与运行时的协作边界」中信任边界（Trust Boundary）模式在数据建模上的体现，对应[总览数据流图](#2-一份推理配置从输入到消费)里的输入分支。校验结论只覆盖当时检查的值和约束；后续修改、跨进程消息或另一套外部接口，可能形成新的边界。
 
 例如把前面的 `InferenceConfig` 转成调度器只读的参数：
 
@@ -709,33 +755,7 @@ API 层用 Pydantic、引擎内部选轻量结构是常见做法，但不能据�
 
 `attrs` 同样是成熟选择，支持转换器、校验器等能力；已有项目依赖它时，不必为了统一工具而迁移。选型要看现有模型能力和热路径的实际成本。
 
-## 三、附录：选型决策树与 Java 数据契约对照
-### 1. 类型工具选择决策树
-
-| 问题 | 条件 | 选用 |
-|---|---|---|
-| 需要定义数据结构？ | 数据来自外部（API/JSON/YAML/用户输入） | Pydantic `BaseModel` |
-| ^^ | 数据来自环境变量 / `.env` | Pydantic `BaseSettings` |
-| ^^ | 数据本身就是 dict，只想约束形状 | `TypedDict` |
-| ^^ | 内部传递，需要限制字段重新赋值 | `@dataclass(frozen=True)` / `NamedTuple`（浅层限制） |
-| ^^ | 内部传递，实例数量极大 | `@dataclass(slots=True)` |
-| ^^ | 内部传递，其他 | `@dataclass` |
-| 需要定义接口？ | 你控制实现类的代码 | ABC（抽象基类） |
-| ^^ | 你不控制实现类的代码 | `Protocol` |
-| 需要约束参数值？ | 几个固定字符串 | `Literal` |
-| ^^ | 枚举类型 + 穷尽检查 | `Enum` + `assert_never` |
-| ^^ | 数值范围 / 格式 | `Annotated` + Pydantic `Field` |
-| 需要泛型？ | 简单的"输入输出类型一致" | `TypeVar` |
-| ^^ | 自定义泛型容器 | `Generic[T]` |
-| ^^ | 装饰器保留签名 | `ParamSpec` |
-| 函数有多种调用方式？ | — | `@overload` |
-| 需要运行时类型检查？ | 数据建模 + 校验 | Pydantic |
-| ^^ | 函数级防御 | beartype |
-| ^^ | 简单分支判断 | `isinstance` |
-
-Table: 类型工具选择决策树
-
-### 2. Java 与 Python 数据契约对照
+## 七、附：Java 与 Python 数据契约对照
 
 | 场景 | Java | Python |
 |---|---|---|
@@ -755,7 +775,7 @@ Table: Java 与 Python 数据契约对照
 
 这张表是跨主题速查。配置绑定使用独立包 `pydantic-settings`；接口、枚举等也不是 Pydantic 的专属能力，各工具的触发条件仍按正文对应小节理解。
 
-## 四、本文小结
+## 八、本文小结
 
 回头看这三篇，Python 的类型系统其实是一条链路：**注解把类型意图写下来，存根和 `py.typed` 把它分发出去，mypy 和 Pydantic 在两端各自消费它，最后落到数据契约上变成可执行的约束。**
 
@@ -769,7 +789,7 @@ Java 的编译期类型检查由语言工具链完成，JSON 解析和 Bean Vali
 
 这些工具不必一次全记住，知道每个工具解决什么问题，在真实代码中遇到时能查到、能读懂、能用对。
 
-## 五、自测
+## 九、自测
 
 1. `@dataclass` 与 Pydantic `BaseModel` 各该用在什么位置？为什么？
 
@@ -795,4 +815,4 @@ Java 的编译期类型检查由语言工具链完成，JSON 解析和 Bean Vali
 
    </details>
 
-[^q0]: 原则是**边界要校验，内部要干净**：外部数据进门（HTTP 请求、配置文件、环境变量、消息）用 Pydantic 解析并校验，内部按需改用 `@dataclass`（或 `attrs`）传递，靠 mypy 检查类型使用。`TypedDict` 适合给已有且可信的 `dict` 加静态形状约束，不执行运行时校验。校验结论依赖对象之后未被非法修改；新的外部入口仍要重新建立信任。序列化由契约类的 `model_dump` / `asdict` 派生，配置由 `BaseSettings` 读取并校验，避免另写一套字段清单。
+[^q0]: 原则是**边界要校验，内部要干净**：外部数据进门（HTTP 请求、配置文件、环境变量、消息）用 Pydantic 解析并校验，内部按需改用 `@dataclass`（或 `attrs`）传递，靠 mypy 检查类型使用。`TypedDict` 适合给已有且可信的 `dict` 加静态形状约束，不执行运行时校验。校验结论依赖对象之后未被非法修改；新的外部入口仍要重新建立信任。序列化由契约类的 `model_dump` / `asdict` 派生，配置由 `BaseSettings` 读取并校验，避免另写一套字段清单（[第二章](#二dataclass标准库的数据类)、[第三章](#三pydantic带校验的数据模型)、[第四章](#四序列化反序列化与-schema-生成)、[第五章](#五basesettings配置即契约)、[第六章](#六选型边界校验一次内部自由传递)）。

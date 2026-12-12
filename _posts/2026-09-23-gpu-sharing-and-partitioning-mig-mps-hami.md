@@ -14,13 +14,49 @@ updated: 2026-12-04
 
 这就是本篇的问题：**一张 GPU 怎样才能安全地给多个工作负载用？[^q0]**"安全"有三个含义——显存隔离（一个进程的 OOM 不影响另一个）、算力隔离（一个进程的高负载不拖慢另一个）、故障隔离（一个进程触发的 GPU 错误不带倒另一个）。不同的共享机制在这三条上做到的程度完全不同，价格也不同：从"什么都不做"到 MIG 的硬件分区，隔离越强，灵活性和总利用率就越低。
 
-NVIDIA 与开源社区给出了四层答案：不隔离的裸共享、驱动层的时间片、CUDA [MPS](# "tip: Multi-Process Service，CUDA 的多进程服务：多个进程的 CUDA 调用经一个 server 进程提交到同一个 GPU context，可以给每个客户端设显存上限和 SM 比例。第二章第 3 节。") 的进程合并、MIG 的硬件分区；在 K8s 上，时间片与 MPS 通过 NVIDIA device plugin 的 `sharing` 配置暴露成可请求的资源，[HAMi](# "tip: Heterogeneous AI Computing Virtualization Middleware，CNCF 孵化项目：在容器里拦截 CUDA 调用，按 MB 限显存、按百分比限算力，并带一个按剩余显存选卡的调度器扩展。第五章。") 这类第三方方案在时间片之上加显存与算力配额，MIG 通过 GPU Operator 的 MIG Manager 与 device plugin 的 `migStrategy` 接入。本篇逐一拆开这四层的机制、它们在 K8s 里的接线方式、对推理引擎吞吐的影响，最后回答总纲给本篇的核心问题：
+NVIDIA 与开源社区给出了四层答案：不隔离的裸共享、驱动层的时间片、CUDA [MPS](# "tip: Multi-Process Service，CUDA 的多进程服务：多个进程的 CUDA 调用经一个 server 进程提交到同一个 GPU context，可以给每个客户端设显存上限和 SM 比例。第二章第 4 节。") 的进程合并、MIG 的硬件分区；在 K8s 上，时间片与 MPS 通过 NVIDIA device plugin 的 `sharing` 配置暴露成可请求的资源，[HAMi](# "tip: Heterogeneous AI Computing Virtualization Middleware，CNCF 孵化项目：在容器里拦截 CUDA 调用，按 MB 限显存、按百分比限算力，并带一个按剩余显存选卡的调度器扩展。第五章。") 这类第三方方案在时间片之上加显存与算力配额，MIG 通过 GPU Operator 的 MIG Manager 与 device plugin 的 `migStrategy` 接入。本篇逐一拆开这四层的机制、它们在 K8s 里的接线方式、对推理引擎吞吐的影响，最后回答总纲给本篇的核心问题：
 
 > **同一张 A100 40 GB 上跑三个小模型的推理服务，用 MIG `3g.20gb` + `3g.20gb`、用 HAMi 按显存切三份、用时间片开三个副本——三种方案在隔离性、总吞吐、故障影响范围上各自怎样？[^q1] 哪种方案下一个服务的 OOM 会拖垮另外两个？[^q2]**
 
 本篇源码与配置以 NVIDIA k8s-device-plugin v0.20.0、NVIDIA GPU Operator v26.7.0、mig-parted / k8s-mig-manager v0.15.0、HAMi v2.10.0、Kubernetes v1.37.0、vLLM v0.28.0（仅 CLI 参数）为准。MIG 的几何约束、MPS 的语义、[NCCL](# "tip: NVIDIA Collective Communications Library，多卡之间做 all_reduce 等集合通信的库，分布式训练和多卡推理都靠它。") 对 MIG 的支持等硬件与驱动层事实，来自 NVIDIA 的 MIG 用户指南与 MPS 文档，正文中标为"以 NVIDIA 文档为准"，不写成实测。
 
 ## 一、总览：四层共享机制与 HAMi
+
+本篇按「机制 → 接线 → 影响」组织。第二章从 CUDA context 讲起：一个进程在 GPU 上的状态都挂在 context 上，四个共享层次的差别就是各自改了 context 的什么。第三到五章是三种机制在 K8s 里的接线，彼此是并列的选项：MIG、device plugin 的 `sharing` 配置（时间片与 MPS）、HAMi。第六章看切分对引擎吞吐的影响并给出决策树，第七章用它回答核心问题；第八章是每种机制的代价，含虚拟机场景的商业 vGPU；第九章是实践。
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：本篇主线：从 CUDA context 推出四个共享层次，三种接线并列，再看对引擎的影响、回答核心问题，最后是代价与实践
+flowchart TB
+    C2["<b>共享的四个层次（第二章）</b><br/>• CUDA context：页表只管访问，不管配额<br/>• 时间片不改 context，MPS 合并 context<br/>• MIG 先在硬件上切开，再各建 context<br/>• 四层对照：隔离、开销、故障域"]
+    G35["<b>K8s 里的三种接线（第三到五章）</b><br/>• MIG（第三章）<br/>◦ slice、profile 与合法几何<br/>◦ mig.config 标签 → mig-parted → device plugin<br/>• 时间片与 MPS（第四章）<br/>◦ device plugin 的 sharing 配置，节点级生效<br/>◦ MPS 控制守护进程<br/>• HAMi（第五章）<br/>◦ gpumem / gpucores 请求模型<br/>◦ libvgpu.so 拦截层与 scheduler extender"]
+    C6["<b>切分对引擎的影响与决策树（第六章）</b><br/>• 1/7 的实例不等于 1/7 的吞吐<br/>• decode 看带宽份额，prefill 看 SM 份额<br/>• 按负载类型选方案的决策树"]
+    C7["<b>回答核心问题（第七章）</b><br/>• 一张 A100 40 GB、三个小模型<br/>• MIG、HAMi、时间片三种方案对照<br/>• 哪种方案下一个 OOM 会拖垮另外两个"]
+    C8["<b>代价与边界（第八章）</b><br/>• 每种机制引入的新问题<br/>• 共同的边界：训练不切分，一个节点池一种策略<br/>• 虚拟机场景：商业 vGPU"]
+    C9["<b>实践（第九章）</b><br/>• MIG 配置与 HAMi 两服务共卡<br/>• 时间片 ConfigMap，压测与 OOM 演练"]
+    C2 -->|"每个层次在 K8s 里怎么接上"| G35
+    G35 -->|"切开之后，引擎的吞吐剩多少"| C6
+    C6 -->|"用决策树看三个小模型"| C7
+    C7 -->|"每种方案要付的代价"| C8
+    C8 -->|"落到配置与压测"| C9
+    classDef mech fill:#e3f2fd,stroke:#1565c0;
+    classDef wire fill:#fff3e0,stroke:#ef6c00;
+    classDef eff fill:#e8f5e9,stroke:#2e7d32;
+    classDef cost fill:#fdecea,stroke:#c62828;
+    class C2 mech;
+    class G35 wire;
+    class C6,C7 eff;
+    class C8,C9 cost;
+```
+
+**说明**：
+
+- **共享的四个层次**：context 之间只隔离访问，不隔离显存配额和算力；时间片、MPS、MIG、HAMi 各改了 context 的不同部分，四层对照表给出隔离强度、开销与故障域（[第二章](#二共享的四个层次)）。
+- **K8s 里的三种接线**：三章是并列的选项。MIG 由节点标签触发 mig-parted 改几何，device plugin 按 `migStrategy` 上报（[第三章](#三mig硬件分区与-k8s-的接线)）；时间片与 MPS 由 device plugin 的 `sharing` 配置把一张卡报成 N 份（[第四章](#四时间片与-mpsdevice-plugin-的-sharing-配置)）；HAMi 在容器里拦截 CUDA 调用补上显存与算力配额（[第五章](#五hami软件层的显存与算力配额)）。
+- **切分对引擎的影响与决策树**：实例拿到的 SM 与带宽份额不成比例，吞吐由瓶颈决定；决策树按负载类型和硬件选方案（[第六章](#六切分对引擎的影响与决策树)）。
+- **回答核心问题**：三种方案在隔离、总吞吐、故障范围上的对照；时间片下一个服务的 OOM 会拖垮另外两个（[第七章](#七回答核心问题三个小模型与一张-a100)）。
+- **代价与边界**：几何刚性、排空型变更、软件隔离的边界；租户边界是虚拟机时用商业 vGPU（[第八章](#八代价与边界)）。
+- **实践**：MIG、HAMi、时间片三种配置与一个压测脚本（[第九章](#九实践mini-platformshare)）。
 
 ### 1. 引擎的需求
 
@@ -40,49 +76,25 @@ Kubernetes 用 device plugin 把 GPU 表达为**整数个扩展资源**：节点
 2. **不可超卖**：一个设备 ID 同时只属于一个容器。kubelet 不知道 GPU 可以时间片共享，也无法表达"给这个容器 20 GB 显存"。
 3. **没有属性**：device plugin 上报的只有 ID 与健康状态，调度器看不到显存大小、已用显存、SM 数量，无法按"剩余显存 ≥ 20 GB"选卡。[《容器里的 GPU》](/gpu-in-containers-driver-cuda-device-plugin.html)讲的 [DRA](# "tip: Dynamic Resource Allocation，动态资源分配：K8s 用 API 对象描述设备的属性与容量，Pod 按条件申请，调度器按属性分配，用来取代只能计数的 device plugin。") 在 v1.37 上补了属性与部分切分语义（本篇第五章第 5 节），但 NVIDIA 官方栈的主流路径仍是 device plugin。
 
-所以所有共享方案在 K8s 侧的做法都是同一个技巧的变体：**让一张物理卡在 device plugin 里上报成 N 个逻辑设备**（时间片、MPS、HAMi 是把同一张卡复制 N 份，MIG 是每个 [GI](# "tip: GPU Instance，MIG 切出来的一个实例，有自己的 SM、L2、显存与带宽。第二章第 4 节。") 上报一个设备），让整数计数模型继续工作，再在底层用某种机制（驱动时间片、MPS、软件拦截、硬件分区）决定这 N 个逻辑设备如何分享物理卡。差别在于底层机制提供多强的隔离。
+所以所有共享方案在 K8s 侧的做法都是同一个技巧的变体：**让一张物理卡在 device plugin 里上报成 N 个逻辑设备**（时间片、MPS、HAMi 是把同一张卡复制 N 份，MIG 是每个 [GI](# "tip: GPU Instance，MIG 切出来的一个实例，有自己的 SM、L2、显存与带宽。第二章第 5 节。") 上报一个设备），让整数计数模型继续工作，再在底层用某种机制（驱动时间片、MPS、软件拦截、硬件分区）决定这 N 个逻辑设备如何分享物理卡。差别在于底层机制提供多强的隔离。
 
-### 3. CUDA context：进程在一张 GPU 上的那份状态
-
-一个进程第一次调用 CUDA 时（PyTorch 里通常是第一次把张量放到 `cuda:0`），驱动在这张卡上为它建一个 CUDA context。此后这个进程在这张卡上的一切都挂在 context 上；进程退出，context 销毁，挂在上面的显存一起释放。一个进程用一张卡通常只有一个 context（CUDA Runtime 的 primary context，进程里的线程共用）。可以这么理解：context 之于 GPU，相当于进程之于 CPU。
-
-![一张 GPU 上三个进程各一个 CUDA context：context 里挂着什么、显存页归谁、SM 此刻在跑谁](/img/in-post/gpu-sharing-and-partitioning-mig-mps-hami-cuda-contexts.svg)
-
-**说明**：
-
-- context 里挂着四样东西：
-  1. 页表：这个进程看到的 GPU 虚拟地址映射到哪些显存页；
-  2. 显存分配：`cudaMalloc` 分到的块，vLLM 的权重和 KV cache 都在这里；
-  3. module：加载到卡上的 kernel 代码；
-  4. stream：进程提交了、还没执行的 kernel 排成的队列。
-- **页表只管能不能访问，不管能分多少。**A 的指针在 B 的页表里没有映射，B 读不到 A 的数据；但驱动不给 context 设显存上限，A 可以一直分到把 40 GB 用完，B 的下一次分配就 OOM。
-- **SM 在 context 之间轮流用。**默认计算模式下，不同 context 的 kernel 不会同时跑在 SM 上，驱动按时间片切换，切换时保存与恢复正在跑的 kernel 的状态。
-- **出错的影响可能跨 context。**一个 context 触发致命错误（Xid）时，驱动有时要重置整张卡，同卡其他 context 一起失败。
-
-下一节全局图里的四种做法，就是对这三件事各改了什么：
-
-- **时间片**：什么都不改，就是上图；device plugin 只是把一张卡报成 N 份。
-- **MPS**：把几个进程的工作合进 MPS server 的一个 context，kernel 可以同时跑在不同的 SM 上；server 在分配时检查每个客户端的显存上限。
-- **MIG**：先把卡在硬件上切成几个 GPU Instance，每个进程在自己那一份上建 context，SM、显存都是各用各的。
-- **HAMi**：context 的安排和时间片一样；容器里的 `libvgpu.so` 拦下显存分配和 kernel 提交，在 context 之外补上显存上限和算力节流。
-
-### 4. 平台的机制（全局图）
+### 3. 平台的机制（全局图）
 
 ![同一张 A100 40 GB 上的四种共享做法：时间片、MPS、MIG、HAMi 各把什么切开](/img/in-post/gpu-sharing-and-partitioning-mig-mps-hami-four-schemes.svg)
 
 **说明**：
 
-- 图用第八章的题设：一张 A100 40 GB，三个推理服务。每行左边是 Pod 请求的资源名，中间是三个服务的进程与 CUDA context，右边是 40 GB 显存的分法。
+- 图用第七章的题设：一张 A100 40 GB，三个推理服务。每行左边是 Pod 请求的资源名，中间是三个服务的进程与 CUDA context，右边是 40 GB 显存的分法。
 - 时间片和 HAMi 各有三个 context，由驱动轮转；MPS 把三个客户端合进 server 的一个 context；MIG 把卡分成两个 GPU Instance，第三个服务没有位置。
 - 显存条上的虚线是软件上限（越界的分配被拒绝），粗实线是硬件隔离。时间片的显存条上没有线：三个 12 GB 是各服务自己把 `--gpu-memory-utilization` 压到 0.3 得到的，没有人强制。
 - 三个 7B [FP16](# "tip: 16 位浮点格式，每个参数 2 字节；7B 参数的权重约 14 GB。INT4 量化后每个参数半字节，约 4 GB。") 服务各要 15–18 GB，12–13 GB 的份额放不下，能放三个的三行都以量化权重或换 80 GB 卡为前提。
-- 逐项对照（隔离、开销、配置位置、硬件要求）在第二章第 5 节的表里。
+- 逐项对照（隔离、开销、配置位置、硬件要求）在第二章第 6 节的表里。
 
 第三方方案还有 HAMi：软件拦截（`libvgpu.so`）在时间片之上加显存与算力配额，资源名是 `nvidia.com/gpu` + `nvidia.com/gpumem` + `nvidia.com/gpucores`，调度器扩展按剩余显存选卡。
 
 HAMi 不是第五层，而是**在时间片之上用软件补上显存与算力配额**：显存上限和 MPS 一样是分配时拒绝，越界者自己失败；故障域和时间片一样是整卡。请求模型比两者都细（按 MB 而不是按 1/N），而且不要求节点级统一配置。这四层加 HAMi 构成本篇的全部选项。
 
-### 5. 切分之后多出什么对象，改它们各要付什么
+### 4. 切分之后多出什么对象，改它们各要付什么
 
 每种切分会在系统里留下一个配置对象，这个对象住在哪一层、改它要停什么，决定了一个集群能多频繁地调整切分比例。
 
@@ -110,27 +122,50 @@ Table: 四种切分各自留下的配置对象，以及改一次要付什么
 
 **4、MIG 重配是一次跨档位的动作，而它几乎不可观测。**它要同时动硬件（销毁重建 GI）、节点服务（先停 DCGM 一类的 GPU 客户端）和 Pod（驱逐），但没有任何 API 对象描述这个过程——只有 `mig.config.state` 这一个标签在跳。排这类故障时第一件事就是看它停在哪个值上。
 
-### 6. 本文的章节安排
+### 5. 本文的章节安排
 
 | 章 | 主题 | 内容 |
 |---|---|---|
-| 二 | 四个层次 | 每一层的机制、隔离强度、故障域、开销；为什么"不隔离"也是一个选项 |
+| 二 | 四个层次 | CUDA context 里挂着什么<br/>每一层的机制、隔离强度、故障域、开销<br/>为什么"不隔离"也是一个选项 |
 | 三 | MIG | GI/CI 与几何约束<br/>A100/H100 的 profile<br/>改配置为什么要清空 GPU<br/>K8s 接线：MIG Manager → `mig.config` 标签 → mig-parted → device plugin single/mixed<br/>NCCL 与 MIG<br/>怎么查、怎么修 |
 | 四 | 时间片与 MPS | device plugin 的 sharing 配置（完整 ConfigMap）<br/>节点级生效与互斥<br/>renameByDefault / failRequestsGreaterThanOne<br/>MPS 控制守护进程做了什么<br/>怎么查、怎么修 |
 | 五 | HAMi | 请求模型（gpumem / gpucores）与完整 Pod<br/>`libvgpu.so` 拦截层与算力节流策略<br/>scheduler extender 与打分策略<br/>与官方插件互斥<br/>动态 MIG<br/>共享的演进与 DRA 切分语义<br/>怎么查、怎么修 |
-| 六 | 商业 vGPU | NVIDIA vGPU 在虚拟机场景的位置，为什么容器场景不是主流 |
-| 七 | 对引擎的影响 | 1/7 的 MIG 实例 ≠ 1/7 的吞吐<br/>memory-bound 与 compute-bound 的差别<br/>决策树 |
-| 八 | 核心问题 | 三方案对照表；哪种方案下一个 OOM 会拖垮另外两个 |
-| 九 | 代价与边界 | 四栏表；每种机制引入的新问题；什么场景不该用 |
-| 十 | 实践 | mini-platform/share/：MIG 配置、HAMi 两服务共卡、时间片 ConfigMap、压测与 OOM 演练 |
-| 十一 | 小结 | 要点 |
-| 十二 | 自测 | 5 道题 |
+| 六 | 对引擎的影响 | 1/7 的 MIG 实例 ≠ 1/7 的吞吐<br/>memory-bound 与 compute-bound 的差别<br/>决策树 |
+| 七 | 核心问题 | 三方案对照表；哪种方案下一个 OOM 会拖垮另外两个 |
+| 八 | 代价与边界 | 四栏表<br/>每种机制引入的新问题<br/>虚拟机场景：商业 vGPU，为什么容器场景不是主流 |
+| 九 | 实践 | mini-platform/share/：MIG 配置、HAMi 两服务共卡、时间片 ConfigMap、压测与 OOM 演练 |
+| 十 | 小结 | 要点 |
+| 十一 | 自测 | 5 道题 |
 
 Table: 本文的章节安排
 
 ## 二、共享的四个层次
 
-### 1. 不隔离：多进程直接共用
+### 1. CUDA context：进程在一张 GPU 上的那份状态
+
+一个进程第一次调用 CUDA 时（PyTorch 里通常是第一次把张量放到 `cuda:0`），驱动在这张卡上为它建一个 CUDA context。此后这个进程在这张卡上的一切都挂在 context 上；进程退出，context 销毁，挂在上面的显存一起释放。一个进程用一张卡通常只有一个 context（CUDA Runtime 的 primary context，进程里的线程共用）。可以这么理解：context 之于 GPU，相当于进程之于 CPU。
+
+![一张 GPU 上三个进程各一个 CUDA context：context 里挂着什么、显存页归谁、SM 此刻在跑谁](/img/in-post/gpu-sharing-and-partitioning-mig-mps-hami-cuda-contexts.svg)
+
+**说明**：
+
+- context 里挂着四样东西：
+  1. 页表：这个进程看到的 GPU 虚拟地址映射到哪些显存页；
+  2. 显存分配：`cudaMalloc` 分到的块，vLLM 的权重和 KV cache 都在这里；
+  3. module：加载到卡上的 kernel 代码；
+  4. stream：进程提交了、还没执行的 kernel 排成的队列。
+- **页表只管能不能访问，不管能分多少。**A 的指针在 B 的页表里没有映射，B 读不到 A 的数据；但驱动不给 context 设显存上限，A 可以一直分到把 40 GB 用完，B 的下一次分配就 OOM。
+- **SM 在 context 之间轮流用。**默认计算模式下，不同 context 的 kernel 不会同时跑在 SM 上，驱动按时间片切换，切换时保存与恢复正在跑的 kernel 的状态。
+- **出错的影响可能跨 context。**一个 context 触发致命错误（Xid）时，驱动有时要重置整张卡，同卡其他 context 一起失败。
+
+[总览全局图](#3-平台的机制全局图)里的四种做法，就是对这三件事各改了什么，本章后面几节逐层展开：
+
+- **时间片**：什么都不改，就是上图；device plugin 只是把一张卡报成 N 份。
+- **MPS**：把几个进程的工作合进 MPS server 的一个 context，kernel 可以同时跑在不同的 SM 上；server 在分配时检查每个客户端的显存上限。
+- **MIG**：先把卡在硬件上切成几个 GPU Instance，每个进程在自己那一份上建 context，SM、显存都是各用各的。
+- **HAMi**：context 的安排和时间片一样；容器里的 `libvgpu.so` 拦下显存分配和 kernel 提交，在 context 之外补上显存上限和算力节流。
+
+### 2. 不隔离：多进程直接共用
 
 CUDA 从来不禁止多个进程同时打开一张 GPU。默认计算模式（`Default`）下，每个进程创建自己的 CUDA context，驱动在这些 context 之间做时间片轮转。所以"不隔离"和"时间片"在硬件层面是同一件事——差别只在 K8s 侧：不隔离指的是绕过 device plugin，在 Pod 里用 `hostPath` 挂 `/dev/nvidia*` 或直接设 `NVIDIA_VISIBLE_DEVICES`，让 kubelet 完全不知道这个 Pod 用了 GPU。
 
@@ -142,7 +177,7 @@ CUDA 从来不禁止多个进程同时打开一张 GPU。默认计算模式（`D
 >
 > 在 CPU 世界里"隔离"是部署方式的免费附赠，在 GPU 世界里它是一个要单独选型、单独付代价的功能——而本篇四层里只有 MIG 是硬件级的那种隔离。
 
-### 2. 时间片：驱动层的轮转
+### 3. 时间片：驱动层的轮转
 
 多个 CUDA context 共享一张 GPU 时，驱动按时间片调度：一个 context 的 kernel 跑完一个片就切换到下一个，切换时保存与恢复上下文状态。这是 GPU 的默认行为，不需要任何配置。它的性质：
 
@@ -153,7 +188,7 @@ CUDA 从来不禁止多个进程同时打开一张 GPU。默认计算模式（`D
 
 时间片适合的场景是**算力需求稀疏、互相不在乎**的负载：开发环境的 notebook、偶尔跑一下的测试、夜间批处理。它不适合两个都在线的推理服务。
 
-### 3. MPS：进程合并到一个 context
+### 4. MPS：进程合并到一个 context
 
 CUDA Multi-Process Service 换了一种思路：不让多个 context 轮转，而是起一个 MPS server 进程，所有客户端进程的 CUDA 调用经 server 代理，在**一个** GPU context 里并发执行。多个客户端的 kernel 可以真正同时跑在不同的 SM 上，没有 context 切换。Volta 起的 MPS 给每个客户端独立的 GPU 地址空间，并提供两个限制手段（以 NVIDIA MPS 文档为准）：
 
@@ -197,7 +232,7 @@ flowchart TB
 
 MPS 的另一个硬性前提：GPU 要设为 `EXCLUSIVE_PROCESS` 计算模式，只允许 MPS server 一个进程直接打开它。这意味着**MPS 与直接使用 GPU 的进程互斥**，也意味着开关 MPS 要先清空 GPU 上的进程。
 
-### 4. MIG：硬件分区
+### 5. MIG：硬件分区
 
 Multi-Instance GPU 是 Ampere 及更新架构的数据中心 GPU（A30、A100、H100、H200、B200 等）的硬件特性：把一张 GPU 划成最多 7 个 **GPU Instance（GI）**，每个 GI 拥有独立的 SM 集合、独立的 L2 cache slice、独立的显存分区与显存控制器（因此带宽也独立）、独立的 copy engine 等。GI 之间没有任何共享的执行资源，一个 GI 上的进程无论做什么——占满 SM、打满带宽、触发致命错误——另一个 GI 都不受影响。这是四层中唯一提供**硬件级**显存、算力、故障三重隔离的机制。
 
@@ -209,7 +244,7 @@ MIG 的代价来自"硬"：分区几何是固定的枚举（第三章），改�
 
 ![时间片、MPS、MIG 下 kernel 在 SM 上的占用](/img/in-post/gpu-sharing-and-partitioning-mig-mps-hami-sm-occupancy.svg)
 
-### 5. 四层对照
+### 6. 四层对照
 
 | | 不隔离 | 时间片 | MPS | MIG |
 |---|---|---|---|---|
@@ -227,7 +262,7 @@ MIG 的代价来自"硬"：分区几何是固定的枚举（第三章），改�
 
 Table: 四层共享机制的对照（从左到右隔离由弱到强）
 
-"与其他机制"一列有两个细节：device plugin 的 README 明确"Time-slicing and MPS are mutually exclusive"、"Sharing with MPS is currently not supported on devices with MIG enabled"；而时间片可以叠在 MIG 设备上——README 列出 A100 上可时间片化的资源包括 `nvidia.com/mig-1g.5gb` 等。第八章回答核心问题时会用到这一点。
+"与其他机制"一列有两个细节：device plugin 的 README 明确"Time-slicing and MPS are mutually exclusive"、"Sharing with MPS is currently not supported on devices with MIG enabled"；而时间片可以叠在 MIG 设备上——README 列出 A100 上可时间片化的资源包括 `nvidia.com/mig-1g.5gb` 等。第七章回答核心问题时会用到这一点。
 
 ## 三、MIG：硬件分区与 K8s 的接线
 
@@ -324,7 +359,7 @@ NVIDIA MIG 用户指南写明 MIG 实例之间**不支持 GPU 到 GPU 的 P2P**�
 
 **怎么修**：
 
-- 改切法前先 `kubectl drain` 节点，等 `mig.config.state` 变为 `success` 再 `uncordon`（第十章第 1 节）；
+- 改切法前先 `kubectl drain` 节点，等 `mig.config.state` 变为 `success` 再 `uncordon`（第九章第 1 节）；
 - 需要同节点混合几何（部分卡切、部分卡不切），用 `mixed` 策略，配置里按 `devices` 分组；
 - 想让用户请求不变、又不想全节点统一几何，`single` 做不到，只能分节点池。
 
@@ -447,7 +482,7 @@ spec:
 三个要点，全部来自 README "Shared Access to GPUs" 一节（含 "With CUDA Time-Slicing"）：
 
 1. **节点级生效**："the same sharing method is applied to all GPUs on a node. You cannot configure sharing on a per-GPU basis"。一台机器要么全部时间片，要么全部不。
-2. **没有隔离**：plugin "simply creates 10 references to each GPU and indiscriminately hands them out"。显存、算力、故障域与第二章第 2 节描述的裸时间片完全相同。
+2. **没有隔离**：plugin "simply creates 10 references to each GPU and indiscriminately hands them out"。显存、算力、故障域与第二章第 3 节描述的裸时间片完全相同。
 3. **可叠在 MIG 上**：`resources[].name` 可以是 `nvidia.com/mig-1g.5gb` 这类 `mixed` 策略产生的资源，即一个 GI 再切成若干时间片副本。
 
 ### 3. MPS：ConfigMap 与控制守护进程
@@ -735,7 +770,7 @@ flowchart TB
 4. **extender Bind**：先对节点加锁（`hami.io/mutex.lock` 注解），写 Pod 注解 `hami.io/bind-phase=allocating`，再调 API 绑定。
 5. **节点上 HAMi device plugin 的 Allocate**：读 `hami.io/vgpu-devices-to-allocate` 得知该给哪张卡多少显存 → 注入环境变量与挂载；成功后 `bind-phase` 置 `success`，释放节点锁。
 
-这条链路上"每张卡还剩多少"的账分散在注解、调度器内存和容器里，用第十章 `hami/pod.yaml` 的两个服务（24000 MB / 40% 与 40000 MB / 60%，同一张 80 GB 卡）画出来：
+这条链路上"每张卡还剩多少"的账分散在注解、调度器内存和容器里，用第九章 `hami/pod.yaml` 的两个服务（24000 MB / 40% 与 40000 MB / 60%，同一张 80 GB 卡）画出来：
 
 ![HAMi 的每卡账本：节点注解、Pod 注解、调度器里的 DeviceUsage 与容器里的环境变量](/img/in-post/gpu-sharing-and-partitioning-mig-mps-hami-hami-ledger.svg)
 
@@ -788,7 +823,7 @@ NVIDIA 官方 DRA driver 与 HAMi-DRA（本文未检出，其 `DeviceClass` 与�
 **怎么查**：
 
 - **Pod 一直 Pending**：`kubectl get pod <名字> -o jsonpath='{.spec.schedulerName}'` 应是 `hami-scheduler`；节点上有没有 `hami.io/node-nvidia-register` 注解（没有说明 HAMi 的 device plugin 没落到这台节点，多半是缺 `gpu=on` 标签）；再看 hami-scheduler Pod 的日志里 Filter 为什么没通过。
-- **两个 Pod 落在哪张卡上**：Pod 注解 `hami.io/vgpu-devices-allocated` 里是 `UUID,类型,显存,算力`（第十章第 2 节）。
+- **两个 Pod 落在哪张卡上**：Pod 注解 `hami.io/vgpu-devices-allocated` 里是 `UUID,类型,显存,算力`（第九章第 2 节）。
 - **OOM 还在蔓延**：容器里 `env | grep CUDA_DEVICE_MEMORY_LIMIT` 应有值，`cat /etc/ld.so.preload` 应是 `libvgpu.so` 那一行。缺了多半是容器设了 `CUDA_DISABLE_CONTROL=true`。
 - **vLLM 的预留不对**：容器里 `torch.cuda.mem_get_info()` 返回的总量就是 vLLM 计算预留的基数，HAMi 下应约等于 `gpumem`。
 - **延迟随邻居波动**：容器里 `env | grep -E 'CUDA_DEVICE_SM_LIMIT|GPU_CORE_UTILIZATION_POLICY'` 看份额和策略（后者只在策略不是 `default` 时注入）；再把服务的 P99 与这张卡的 `DCGM_FI_PROF_DRAM_ACTIVE`（显存接口忙碌的时间占比，dcgm-exporter 默认采集）放在一起看，同涨说明是带宽之争，`gpucores` 管不了。
@@ -803,19 +838,7 @@ NVIDIA 官方 DRA driver 与 HAMi-DRA（本文未检出，其 `DeviceClass` 与�
 
 HAMi 让每个 Pod 按 MB 写显存配额、按百分比写算力份额：webhook 把 Pod 交给自己的调度器扩展，扩展按每张卡的剩余显存选卡并写进注解，节点上的 device plugin 照注解注入上限并预加载 `libvgpu.so`，拦截库在分配时拒绝越界、在查询时按配额改写总量，算力按 `gpuCorePolicy` 节流（默认只在邻居活跃时）。显存 OOM 被关在越界的容器里，但带宽与 L2 不切，故障域仍是整卡。它与官方 device plugin 互斥；DRA 的可分区设备与可消耗容量是同一件事的原生表达。
 
-## 六、商业 vGPU：虚拟机场景的对照
-
-NVIDIA vGPU（含面向计算的 vCS/vComputeServer 许可）在 hypervisor 层把一张物理 GPU 切成若干虚拟 GPU 分给虚拟机：每个 vGPU 有固定的显存配额（按 profile，如 A100 的 `A100-10C`），算力按时间片或 MIG 后端调度；需要宿主机安装 vGPU Manager 驱动、虚拟机内安装 guest 驱动，并购买许可。它解决的是**虚拟机之间**的 GPU 共享——VDI、云厂商的 GPU 实例、多租户强隔离场景。
-
-容器场景下它不是主流，原因有三：
-
-1. 容器与宿主机共享内核与驱动，不存在 hypervisor 这一层来做切分；
-2. vGPU 的时间片后端在隔离上并不比 MIG 强，在灵活性上不如 HAMi；
-3. 许可成本与运维复杂度都高于开源方案。
-
-GPU Operator 对它的支持面向 [KubeVirt](# "tip: 在 K8s 上以 Pod 的形式运行虚拟机的项目。") 这类"K8s 上跑虚拟机"的场景：`ClusterPolicy.spec.sandboxWorkloads`、`spec.vgpuManager`，节点标签 `nvidia.com/gpu.workload.config` 取 `container` / `vm-passthrough` / `vm-vgpu`；device plugin 侧的 GFD 会在虚拟机内打出 `nvidia.com/vgpu.present`、`nvidia.com/vgpu.host-driver-version` 标签（README "Catalog of Labels"）。如果平台的租户边界是虚拟机而不是命名空间，vGPU 是那一层的答案；本系列的主线是容器，不再展开。
-
-## 七、切分对引擎的影响与决策树
+## 六、切分对引擎的影响与决策树
 
 ### 1. 1/7 的实例不等于 1/7 的吞吐
 
@@ -865,7 +888,7 @@ flowchart TB
 
 一条横切的原则：**共享节点池与独占节点池分开**。时间片和 MPS 是节点级配置，MIG 是节点池级规划，HAMi 的 device plugin 与官方插件互斥——这三个事实都指向同一个结论：一台节点只能有一种共享策略，把策略绑在节点池标签上，让调度器（[《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html)的 Kueue `ResourceFlavor`，即按节点标签划出的一类卡，配额按它分开记；或 Volcano 队列）按池分派。
 
-## 八、回答核心问题：三个小模型与一张 A100
+## 七、回答核心问题：三个小模型与一张 A100
 
 题设：一张 A100 40 GB，三个小模型的推理服务（假定每个 7B 级、FP16 权重约 14 GB、单服务显存需求 15–18 GB 含 KV cache），三种方案。三个服务合计 45–54 GB，超过整卡的 40 GB，所以下表里能放三个的两列都以量化权重或换 80 GB 卡为前提；表比较的是三种方案的隔离与故障范围。
 
@@ -890,7 +913,7 @@ Table: 三个小模型与一张 A100 的三种方案
 
 题设本身也暴露了一个几何陷阱：`3g.20gb + 3g.20gb` 装不下三个服务。如果三个服务确实都要跑而又要 MIG 的隔离，现实的做法是把其中两个对延迟要求低的服务放到同一个 `3g.20gb` 上再叠时间片（`sharing.timeSlicing.resources[].name: nvidia.com/mig-3g.20gb, replicas: 2`）——这两个之间没有显存隔离，但与第三个服务之间有；或者换 80 GB 卡用 `3g.40gb × 2 + 1g.10gb` 之类的混合几何。
 
-## 九、代价与边界
+## 八、代价与边界
 
 ### 1. 引擎需求 → K8s 空缺 → 平台机制 → 代价
 
@@ -941,7 +964,19 @@ Table: 引擎需求、K8s 空缺、平台机制与代价
 - **利用率的收益上限由负载的互补性决定**。两个都在高峰打满算力的服务共卡，任何机制都只是让它们各拿一半；共享的收益来自负载的时间错峰与资源维度互补（一个吃显存不吃算力，一个反之）。平台在决定切分之前，应先用[《可观测、成本与 FinOps》](/ai-platform-observability-cost-and-finops.html)的 `SM_ACTIVE` 与 `FB_USED` 曲线确认这种互补确实存在。
 - **切分让成本分摊与容量规划复杂化**：账单要按 GI、按 `gpumem` 而不是按卡算，队列配额要按 profile 或按显存 MB 设（Kueue 的写法见[《AI 任务调度》](/ai-job-scheduling-gang-queue-topology.html#2-五个对象)）——这些都要在调度器的队列配置与[《可观测、成本与 FinOps》](/ai-platform-observability-cost-and-finops.html)的成本模型里同步改。
 
-## 十、实践：`mini-platform/share/`
+### 3. 虚拟机场景：商业 vGPU
+
+NVIDIA vGPU（含面向计算的 vCS/vComputeServer 许可）在 hypervisor 层把一张物理 GPU 切成若干虚拟 GPU 分给虚拟机：每个 vGPU 有固定的显存配额（按 profile，如 A100 的 `A100-10C`），算力按时间片或 MIG 后端调度；需要宿主机安装 vGPU Manager 驱动、虚拟机内安装 guest 驱动，并购买许可。它解决的是**虚拟机之间**的 GPU 共享——VDI、云厂商的 GPU 实例、多租户强隔离场景。
+
+容器场景下它不是主流，原因有三：
+
+1. 容器与宿主机共享内核与驱动，不存在 hypervisor 这一层来做切分；
+2. vGPU 的时间片后端在隔离上并不比 MIG 强，在灵活性上不如 HAMi；
+3. 许可成本与运维复杂度都高于开源方案。
+
+GPU Operator 对它的支持面向 [KubeVirt](# "tip: 在 K8s 上以 Pod 的形式运行虚拟机的项目。") 这类"K8s 上跑虚拟机"的场景：`ClusterPolicy.spec.sandboxWorkloads`、`spec.vgpuManager`，节点标签 `nvidia.com/gpu.workload.config` 取 `container` / `vm-passthrough` / `vm-vgpu`；device plugin 侧的 GFD 会在虚拟机内打出 `nvidia.com/vgpu.present`、`nvidia.com/vgpu.host-driver-version` 标签（README "Catalog of Labels"）。如果平台的租户边界是虚拟机而不是命名空间，vGPU 是那一层的答案；本系列的主线是容器，不再展开。
+
+## 九、实践：`mini-platform/share/`
 
 本篇给 `mini-platform/` 加 `share/` 目录，包含 MIG、HAMi、时间片三种配置与一个压测脚本。MIG 部分需要 A30 / A100 / H100 等支持 MIG 的卡；HAMi 与时间片在任何 NVIDIA 卡上都能跑。所有 manifest 用 GPU Operator v26.7.0、k8s-device-plugin v0.20.0、HAMi v2.10.0 的字段。
 
@@ -1178,9 +1213,9 @@ echo "== phase 4: A after drill";             bench "$A" a-after 16
 - **phase 3**：MIG 下分配器在 B 的 GI 显存用尽处停下（约 20 GB 减 B 已用），A 完全无感。HAMi 下分配器在 `gpumem: 40000` 的配额处被拦截库拒绝，B 的 vLLM 自身也可能因后续分配失败而报错，A 不受影响。时间片下分配器会吃掉**整卡**剩余的全部显存——A 的 vLLM 因为 KV cache 已预留，可能仍能服务已有请求，但任何新的分配（CUDA graph 捕获、临时缓冲、重启）都会 OOM，`a-during-drill` 的错误率或延迟应明显异常；若 A 和 B 是同时启动的，时间片下**谁先完成预留谁活**，另一个在启动阶段就 OOM——这就是"无隔离"的含义。若 B 触发的是非法访问一类 Xid 错误而非 OOM，HAMi 与时间片下 A 都会一起死，只有 MIG 幸免。
 - **phase 4**：MIG 与 HAMi 下 A 恢复到 phase 1 的水平；时间片下若 A 已死则需要重启。
 
-跑完三种方案后，把 `results/{mig,hami,ts}/*.json` 里的 `p99_ttft_ms`、`p99_tpot_ms`、`output_throughput` 三列并排，再加上三次 OOM 演练的结果，就是两个服务在三种方案下的实测对照。它的规模与第八章不同（两个服务，HAMi 用 80 GB 卡），用来检验第八章的定性结论：谁的 OOM 波及邻居、谁的吞吐随邻居波动。
+跑完三种方案后，把 `results/{mig,hami,ts}/*.json` 里的 `p99_ttft_ms`、`p99_tpot_ms`、`output_throughput` 三列并排，再加上三次 OOM 演练的结果，就是两个服务在三种方案下的实测对照。它的规模与第七章不同（两个服务，HAMi 用 80 GB 卡），用来检验第七章的定性结论：谁的 OOM 波及邻居、谁的吞吐随邻居波动。
 
-## 十一、本文小结
+## 十、本文小结
 
 - 共享的四层是不隔离、时间片、MPS、MIG。K8s 侧都要让一张卡上报成 N 个逻辑设备：时间片与 MPS 由 device plugin 复制 N 份，MIG 每个 GI 上报一个设备。不隔离与时间片在硬件上是同一件事（多个 context 轮转，无隔离），MPS 是软显存上限 + SM 比例、均分，MIG 是硬件分区（独立 SM / L2 / 显存 / 带宽，单进程）。HAMi 在时间片之上用 `libvgpu.so` 拦截 CUDA 驱动 API，提供按 MB 的显存配额与算力节流（默认只在同卡有其他活跃任务时节流），故障域仍是整卡。
 - MIG 几何是枚举：A100 7 个计算 slice、8 个显存 slice，`3g.20gb × 2` 用尽显存 slice 并浪费一个计算 slice。改几何要清空 GPU；开关 MIG 模式要重置。MIG 实例之间不支持 P2P 与 CUDA IPC，NCCL 不可用，训练不切分。
@@ -1191,7 +1226,7 @@ echo "== phase 4: A after drill";             bench "$A" a-after 16
 - 核心问题：时间片下一个服务的 OOM 会拖垮另外两个；HAMi 把 OOM 限制在越界容器内但 Xid 仍是整卡；MIG 两者都隔离在 GI 内——而 `3g.20gb × 2` 只能放两个服务。
 - 决策：训练不切；有 SLA 的推理在 MIG 卡上用 MIG、需要弹性用 HAMi；同模型相同副本可用 MPS；开发环境用时间片。一个节点池一种策略。
 
-## 十二、自测
+## 十一、自测
 
 1. A100 的 MIG 有几个计算 slice、几个显存 slice？`3g.20gb × 2` 用了多少、浪费什么？能再放一个 `1g.5gb` 吗？
 
@@ -1233,6 +1268,6 @@ echo "== phase 4: A after drill";             bench "$A" a-after 16
 
    </details>
 
-[^q0]: 靠隔离与利用率之间的取舍，K8s 侧都是让一张卡在 device plugin 里上报成 N 个逻辑设备，底层机制不同：**不隔离与时间片**（驱动级轮转，无隔离）、**MPS**（软显存上限 + SM 比例均分，同模型相同副本）、**MIG**（硬件分区：独立的 SM、L2、显存与带宽）；**HAMi** 在时间片之上用 `libvgpu.so` 拦截 CUDA 驱动 API，加按 MB 的显存配额与算力节流，故障域仍是整卡。「安全」的程度取决于显存是否有硬边界、故障域是整卡还是分区、带宽与 L2 是否被切。决策：训练不切；有 SLA 的推理在 MIG 卡上用 MIG、需要弹性用 HAMi；开发环境用时间片；一个节点池一种策略。详见[第二章](#二共享的四个层次)、[第七章](#七切分对引擎的影响与决策树)。
-[^q1]: **MIG `3g.20gb × 2`**：隔离性最好，故障域是 GI，一个服务 OOM 或 Xid 只影响自己；总吞吐份额由瓶颈决定——decode 看显存 slice 比例 1/2，prefill 看计算 slice 3/7；但 A100 只有 7 个计算 slice、8 个显存 slice，`3g.20gb × 2` 用尽显存 slice 且浪费一个计算 slice，**只能放两个服务**，第三个没地方；改几何要清空 GPU，MIG 实例间无 P2P（[第三章](#三mig硬件分区与-k8s-的接线)）。**HAMi 按显存切三份**：超过配额的 `cudaMalloc` 在越界容器内失败，OOM 被限制在自己；但不切带宽、不切 L2，延迟随邻居波动；故障域仍是整卡——一个 Xid 三个全挂；总吞吐通常比 MIG 高（[第五章](#五hami软件层的显存与算力配额)）。**时间片三个副本**：无任何隔离，显存先到先得，context 切换有开销；40 GB 卡上三个 7B FP16 服务合计超过整卡，这一种和 HAMi 那一种都以量化权重或换 80 GB 卡为前提（[第四章](#四时间片与-mpsdevice-plugin-的-sharing-配置)）。vLLM 的 `--gpu-memory-utilization` 在 MIG 与 HAMi 下自动按配额算，时间片与 MPS 下要手动调。详见[第八章](#八回答核心问题三个小模型与一张-a100)。
-[^q2]: **时间片**：显存是先到先得、没有配额，一个服务 OOM 时 `cudaMalloc` 失败的可能是任何一个——一个服务的 OOM 会拖垮另外两个。MPS 有软显存上限，越界的分配只让越界者失败；致命错误时受影响的客户端被终止，MPS server 自身崩溃才会带走全部客户端；HAMi 把 OOM 限制在越界容器内；MIG 连 Xid 都隔离。详见[第四章](#四时间片与-mpsdevice-plugin-的-sharing-配置)、[第八章](#八回答核心问题三个小模型与一张-a100)。
+[^q0]: 靠隔离与利用率之间的取舍，K8s 侧都是让一张卡在 device plugin 里上报成 N 个逻辑设备，底层机制不同：**不隔离与时间片**（驱动级轮转，无隔离）、**MPS**（软显存上限 + SM 比例均分，同模型相同副本）、**MIG**（硬件分区：独立的 SM、L2、显存与带宽）；**HAMi** 在时间片之上用 `libvgpu.so` 拦截 CUDA 驱动 API，加按 MB 的显存配额与算力节流，故障域仍是整卡。「安全」的程度取决于显存是否有硬边界、故障域是整卡还是分区、带宽与 L2 是否被切。决策：训练不切；有 SLA 的推理在 MIG 卡上用 MIG、需要弹性用 HAMi；开发环境用时间片；一个节点池一种策略。详见[第二章](#二共享的四个层次)、[第六章](#六切分对引擎的影响与决策树)。
+[^q1]: **MIG `3g.20gb × 2`**：隔离性最好，故障域是 GI，一个服务 OOM 或 Xid 只影响自己；总吞吐份额由瓶颈决定——decode 看显存 slice 比例 1/2，prefill 看计算 slice 3/7；但 A100 只有 7 个计算 slice、8 个显存 slice，`3g.20gb × 2` 用尽显存 slice 且浪费一个计算 slice，**只能放两个服务**，第三个没地方；改几何要清空 GPU，MIG 实例间无 P2P（[第三章](#三mig硬件分区与-k8s-的接线)）。**HAMi 按显存切三份**：超过配额的 `cudaMalloc` 在越界容器内失败，OOM 被限制在自己；但不切带宽、不切 L2，延迟随邻居波动；故障域仍是整卡——一个 Xid 三个全挂；总吞吐通常比 MIG 高（[第五章](#五hami软件层的显存与算力配额)）。**时间片三个副本**：无任何隔离，显存先到先得，context 切换有开销；40 GB 卡上三个 7B FP16 服务合计超过整卡，这一种和 HAMi 那一种都以量化权重或换 80 GB 卡为前提（[第四章](#四时间片与-mpsdevice-plugin-的-sharing-配置)）。vLLM 的 `--gpu-memory-utilization` 在 MIG 与 HAMi 下自动按配额算，时间片与 MPS 下要手动调。详见[第七章](#七回答核心问题三个小模型与一张-a100)。
+[^q2]: **时间片**：显存是先到先得、没有配额，一个服务 OOM 时 `cudaMalloc` 失败的可能是任何一个——一个服务的 OOM 会拖垮另外两个。MPS 有软显存上限，越界的分配只让越界者失败；致命错误时受影响的客户端被终止，MPS server 自身崩溃才会带走全部客户端；HAMi 把 OOM 限制在越界容器内；MIG 连 Xid 都隔离。详见[第四章](#四时间片与-mpsdevice-plugin-的-sharing-配置)、[第七章](#七回答核心问题三个小模型与一张-a100)。

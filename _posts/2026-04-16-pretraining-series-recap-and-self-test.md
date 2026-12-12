@@ -11,7 +11,7 @@ updated: 2026-11-23
 
 五篇正文回答了一个问题：**一个基座模型是怎么训出来的，每个训练决定花多少**。[《一次预训练是怎么跑起来的》](/pretraining-end-to-end-from-web-pages-to-a-model.html)在一台笔记本上把一次预训练从原始网页到模型完整跑一遍，[《分词与词表》](/tokenizer-vocabulary-and-token-efficiency.html)算 tokenizer 的账，[《Scaling law》](/scaling-laws-and-compute-optimal-training.html)算算力怎么分给参数与数据，[《预训练数据工程》](/pretraining-data-pipeline-dedup-filtering-and-mixture.html)算 15T token 从哪来、丢掉的是什么，[《训练配方与稳定性》](/pretraining-recipe-and-training-stability.html)算超参表里每个数字的来历与训练为什么会崩。五篇合起来，是[《现代 LLM 结构》](/llm-architecture-evolution-roadmap-from-gpt2.html)那张成本表的训练侧。
 
-第二到第五篇每篇的第一章都是「先讲明白」——不算账、只用图和小实验把这一篇的对象讲给没接触过的读者（三种切法与 BPE 逐步图、幂律与 iso-FLOP、一篇网页清洗前后与配比曲线、学习率调坏了长什么样与一次真实的 spike）；账本从第二章起。本文不讲新内容，做三件事：
+第二到第五篇的每个机制都先用图和小实验讲给没接触过的读者，再算账（三种切法与 BPE 逐步图、幂律与 iso-FLOP、一篇网页清洗前后与配比曲线、学习率调坏了长什么样与一次真实的 spike），例子放在它讲的那一章里。本文不讲新内容，做三件事：
 
 1. 把五篇压成一张表与五段回顾。
 2. 把贯穿全系列的几条线拎出来。

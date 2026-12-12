@@ -119,7 +119,7 @@ Table: 全系列的记账符号
 
 Table: 三档 Llama 3 模型的尺寸
 
-$$N$$ 由第八章的 `ledger/model.py` 按每层 $$2h^2 + 2h\cdot h_{kv} + 3hf + 2h$$、加两份 $$Vh$$ 的 embedding（输入与输出不共享）算出，与官方公布的参数量一致到小数点后一位。
+$$N$$ 由[第八章](#八train-ledger用代码把本篇的账算一遍)的 `ledger/model.py` 按每层 $$2h^2 + 2h\cdot h_{kv} + 3hf + 2h$$、加两份 $$Vh$$ 的 embedding（输入与输出不共享）算出，与官方公布的参数量一致到小数点后一位。
 
 ### 4. 本文的章节安排
 
@@ -152,12 +152,15 @@ flowchart TB
     OVH --> FIT
     FIT -- "放不下：切到多卡或用算力换激活" --> NEXT["<b>并行策略与重计算</b><br/>《并行策略全景》"]
     FIT -- "放得下，才有实测 step 时间" --> UTIL
+    UTIL -- "第三到七章的公式写成代码，三档模型跑一遍、逐项对数" --> LED["<b>train-ledger：用代码把本篇的账算一遍（第八章）</b><br/>• model / memory / flops 三个文件，不依赖 torch<br/>• 输出三档模型的字节、FLOP/token、step 下限<br/>• 70B 例子复现 MFU 41.3%、HFU 42.3% / 55.1%"]
     classDef by fill:#e3f2fd,stroke:#1565c0
     classDef fl fill:#fff3e0,stroke:#b45309
     classDef io fill:#eceff1,stroke:#546e7a
+    classDef led fill:#e8f5e9,stroke:#2e7d32
     class ST,RES,ACT,OVH by
     class SIX,UTIL fl
     class IN,NEXT io
+    class LED led
 ```
 
 **说明**：
@@ -170,6 +173,7 @@ flowchart TB
 - **常驻 + 激活 + 开销是否 ≤ 每卡可用显存**：字节账的全部输出就是这一个判断。
 - **算力账：6N 与注意力项**：每 token 的 FLOP 由 6N 加一个随序列长增长的注意力项组成，再除以卡数与峰值得到 step 时间下限（[第六章](#六算力账6n-与注意力项)）。
 - **MFU 与 HFU**：下限与实测的比值；两个口径的差只在重计算算不算（[第七章](#七mfu-与-hfu)）。
+- **train-ledger：用代码把本篇的账算一遍**：第三到七章的公式写成三个不依赖 torch 的文件，跑出的数字与正文各章的表逐项对上（[第八章](#八train-ledger用代码把本篇的账算一遍)）。
 - **并行策略与重计算**：放不下时的出路，也是本篇之后每一篇的入口（[《并行策略全景》](/parallelism-strategies-which-state-to-shard.html)）。
 
 | 章 | 主题 | 内容 |
@@ -180,8 +184,9 @@ flowchart TB
 | 五 | 显存之外的开销 | CUDA context 与库 workspace<br/>NCCL buffer<br/>caching allocator 的 reserved 与碎片<br/>80 GB 的预算表 |
 | 六 | 算力账 | 6N 的来源<br/>注意力的 s² 项与因果 mask<br/>`num_floating_point_operations()` 对照<br/>三档模型 FLOP/token 与 step 下限 |
 | 七 | MFU 与 HFU | PaLM 的定义<br/>重计算为什么抬高 HFU 不抬高 MFU<br/>同一例子算两遍<br/>参考水平<br/>Megatron 的 TFLOP/s/GPU 日志 |
-| 八 | 小结 | 要点、符号与公式速查、源码位置、train-ledger 的第一批文件 |
-| 九 | 自测 | 5 道题，答案折叠在题后 |
+| 八 | train-ledger：用代码算账 | `ledger/model.py`、`memory.py`、`flops.py` 与 `cli.py`<br/>三档模型的输出<br/>与第三至七章逐项对账 |
+| 九 | 小结 | 要点、符号与公式速查、源码位置 |
+| 十 | 自测 | 5 道题，答案折叠在题后 |
 
 Table: 本文的章节安排
 
@@ -393,7 +398,7 @@ def num_bytes_per_parameter(data_parallel_size):
 
 ![四种精度组合下每参数字节的条形图，每格宽度与字节数成正比：bf16 参数 + bf16 梯度 = 2 + 2 + [4 + 4 + 4] = 16 → 4 + 12/d；bf16 参数 + fp32 梯度 = 2 + 4 + [4 + 4 + 4] = 18 → 6 + 12/d；fp16 参数 + fp16 梯度 = 2 + 2 + [4 + 4 + 4 + 4] = 20 → 4 + 16/d；fp32 参数 + fp32 梯度 = 4 + 4 + [4 + 4] = 16 → 8 + 8/d。红色括号内是分布式优化器按 DP 度 d 切分的部分](/img/in-post/training-state-bytes-per-parameter.svg)
 
-`report_theoretical_memory()` 在训练日志里把这个数与激活估算一起打印（`training.py` 的 `training_log()` 在第一次报告显存时调用它，随后 `report_memory()` 打印 `torch.cuda.memory_allocated()` 等实测值），理论与实测并排，是[《三个框架对比》](/megatron-deepspeed-torchtitan-architecture-and-source-guide.html)的[「train-ledger 三框架对账」](/megatron-deepspeed-torchtitan-architecture-and-source-guide.html#3-train-ledger-三框架对账)要用的工具。
+`report_theoretical_memory()` 在训练日志里把这个数与激活估算一起打印（`training.py` 的 `training_log()` 在第一次报告显存时调用它，随后 `report_memory()` 打印 `torch.cuda.memory_allocated()` 等实测值），理论与实测并排，是[《三个框架对比》](/megatron-deepspeed-torchtitan-architecture-and-source-guide.html)的[「train-ledger：三框架的常驻显存与通信对账」](/megatron-deepspeed-torchtitan-architecture-and-source-guide.html#九train-ledger三框架的常驻显存与通信对账)要用的工具。
 
 ### 5. 三档模型的常驻状态
 
@@ -660,7 +665,7 @@ Table: 一张 H100 的显存预算
 
 ### 5. 对账的工具
 
-Megatron 的 `report_memory()`（`megatron/training/utils/common_utils.py`）在第一次报告时打印 `memory_allocated` / `max_memory_allocated` / `memory_reserved` / `max_memory_reserved` 四个数，`--log-device-memory-used` 时再加 `torch.cuda.device_memory_used()`——三层数字一次看全：张量、allocator、驱动。与它并排打印的 `report_theoretical_memory()` 给理论值。两者的差按本章的四类逐项归因，就是《三个框架对比》的[「train-ledger 三框架对账」](/megatron-deepspeed-torchtitan-architecture-and-source-guide.html#3-train-ledger-三框架对账)用的方法。`torch.cuda.memory._record_memory_history()` 加 `memory_snapshot()`（Megatron 的 `--record-memory-history` 打开记录、`--memory-snapshot-path` 指定 pickle 路径，`training_log()` 在日志间隔 dump）能进一步给出每个 block 是哪行代码分配的，是碎片与泄漏排查的工具。
+Megatron 的 `report_memory()`（`megatron/training/utils/common_utils.py`）在第一次报告时打印 `memory_allocated` / `max_memory_allocated` / `memory_reserved` / `max_memory_reserved` 四个数，`--log-device-memory-used` 时再加 `torch.cuda.device_memory_used()`——三层数字一次看全：张量、allocator、驱动。与它并排打印的 `report_theoretical_memory()` 给理论值。两者的差按本章的四类逐项归因，就是《三个框架对比》的[「train-ledger：三框架的常驻显存与通信对账」](/megatron-deepspeed-torchtitan-architecture-and-source-guide.html#九train-ledger三框架的常驻显存与通信对账)用的方法。`torch.cuda.memory._record_memory_history()` 加 `memory_snapshot()`（Megatron 的 `--record-memory-history` 打开记录、`--memory-snapshot-path` 指定 pickle 路径，`training_log()` 在日志间隔 dump）能进一步给出每个 block 是哪行代码分配的，是碎片与泄漏排查的工具。
 
 ## 六、算力账：6N 与注意力项
 
@@ -871,7 +876,7 @@ Table: 全量重计算下的 HFU 计算
 
 Table: 选择性重计算下的额外 FLOP
 
-同一个 4.5 s，三个数字：MFU 41.3%、HFU 42.3% 或 55.1%。用第八章的 `cli.py --model 70b --tokens 4194304 --gpus 1024 --step-time 4.5` 可以复现这三个数。对训练团队有意义的只有 41.3%——它直接换算成"这 15T token 要跑多少天"；55.1% 只说明 GPU 忙不忙，不说明忙得有没有用。
+同一个 4.5 s，三个数字：MFU 41.3%、HFU 42.3% 或 55.1%。用[第八章](#八train-ledger用代码把本篇的账算一遍)的 `cli.py --model 70b --tokens 4194304 --gpus 1024 --step-time 4.5` 可以复现这三个数。对训练团队有意义的只有 41.3%——它直接换算成"这 15T token 要跑多少天"；55.1% 只说明 GPU 忙不忙，不说明忙得有没有用。
 
 ### 4. 参考水平
 
@@ -903,89 +908,22 @@ throughput = num_floating_point_operations(args, batch_size, ...) / (
 
 分子是第六章的模型 FLOP（不含重计算），所以这个数除以峰值就是 MFU：430 TFLOP/s/GPU 在 H100 上是 43%。`compute_throughputs_and_append_to_progress_log()` 另外维护整个任务从启动以来的累计吞吐（`Job throughput` 与 `Cumulative throughput`），把 checkpoint、重启、故障的时间都摊进去——这是[《容错与弹性》](/fault-tolerance-and-elastic-training.html)的[「故障率数学：从 MTBF 到有效训练时间」](/fault-tolerance-and-elastic-training.html#二故障率数学从-mtbf-到有效训练时间)一章的一个原始数据源。
 
-## 八、本文小结
-
-### 1. 要点回顾
-
-- 训练的全部状态是四样：参数、梯度、优化器状态、激活。前三样是 $$N$$ 的线性函数，常驻或每 step 满一次；激活是每 micro-batch token 数的线性函数，前向堆高、反向释放。激活峰值在前向末，梯度峰值在反向末，两者不同时。
-- bf16 混合精度 + Adam 每参数 16 字节：bf16 参数 2 + bf16 梯度 2 + fp32 主参数 4 + fp32 一阶矩 4 + 二阶矩 4。fp32 主参数不是冗余——bf16 的 0.4% 相对精度存不下 $$10^{-5}$$ 量级的更新。Megatron 默认 fp32 累加梯度，18 字节（2 + 4 + 12），分布式优化器下 $$6 + 12/N_d$$。
-- 三档模型的常驻状态：8B 128 GB、70B 1.13 TB、405B 6.49 TB。8B 单卡也放不下；70B 至少 15 张 H100 的显存；405B 的数就是它 checkpoint 的量级。
-- 激活每层 $$sbh(34 + 5as/h)$$（Korthikanti et al. 2022）；34 = 10（TP 切不开）+ 24（TP 切得开）；$$5as/h$$ 是分数矩阵，FlashAttention 不物化它，条件是用融合 kernel、注意力 dropout 不落地。$$s = 8192$$、$$b = 1$$：8B 每层 1.14 GB、70B 2.28 GB、405B 4.56 GB；不用 Flash 则各乘 10 倍。logits 一条序列 6.3 GB。
-- Megatron 的 `compute_activation_memory()` 用 $$18 + 4f/h$$（SP + 选择性重计算），`compute_activation_memory_without_sp()` 用 $$10 + 24/t$$；两者都不含 $$5as/h$$。
-- 80 GB 的卡：CUDA context 0.5–1 GiB、NCCL 1–3 GiB、库 workspace、allocator 碎片 5–15%、安全边际——留给张量的约 68–74 GiB。`memory_allocated` < `memory_reserved` < 驱动看到的占用，三层数字分别对应张量、allocator、进程。
-- 每参数每 token 6 FLOP（前向 2、dgrad 2、wgrad 2），严格是参与 GEMM 的参数 $$N_{\text{GEMM}}$$（含输出层，不含输入 embedding），与总参数量 $$N$$ 差约 1.5%，工程上不区分；注意力分数每层每 token $$12sh$$，因果减半为 $$6sh$$。70B、$$s = 8192$$：449 GFLOP/token；一条序列在一张 H100 上下限 3.72 s；4M token/step、1024 卡下限 1.86 s。
-- MFU（PaLM）= 观测 token/s × 模型 FLOP/token ÷（卡数 × 峰值），不含重计算；HFU 含重计算。全量重计算 HFU = 4/3 MFU。同一个 4.5 s：MFU 41.3%、HFU 42.3%（选择性）或 55.1%（全量）。Megatron 论文 A100 上 52%（含重计算），PaLM 46.2% MFU，Llama 3 405B 38–43% MFU；千卡 H100 dense 40% 以上是好成绩。
-- Megatron 的 `num_floating_point_operations()` 用 3 × 2 的因子、因果减半、按 $$\sum L_i^2$$ 算注意力、不含重计算；日志里的 TFLOP/s/GPU 除以峰值就是 MFU。
-
-### 2. 符号与公式速查
-
-**符号**
-
-| 符号 | 含义 |
-|---|---|
-| N · s · b · h · a · L · f · V | 参数量 · 序列长 · micro-batch · 隐藏维 · 头数 · 层数 · FFN 维 · 词表 |
-| N_d · N_t · N_p · N_c · N_e | 数据 / 张量 / 流水 / 上下文 / 专家并行度 |
-| m · B | 梯度累积步数 · global batch（token）= s·b·m·N_d |
-| δ · M | 一次 checkpoint 的开销时间 · 集群 MTBF |
-
-Table: 符号速查
-
-**字节**
-
-| 项 | 公式 |
-|---|---|
-| 常驻状态（bf16 + Adam） | 16N = 2N 参数 + 2N 梯度 + 12N（fp32 主参数 + m + v） |
-| 常驻状态（fp32 梯度，Megatron） | 18N = 2N + 4N + 12N；分布式优化器 (6 + 12/N_d)N |
-| 激活 / 层 / micro-batch | sbh(34 + 5as/h)<br/>FlashAttention → 34sbh<br/>TP+SP → 34sbh/N_t<br/>34 = 10 + 24 |
-| logits | s·b·V·(2 + 4) |
-| 每卡可用 | ≈ 总容量 − context − NCCL − workspace − 碎片 − 边际 ≈ 70 GiB（80 GB 卡） |
-
-Table: 字节公式速查
-
-**FLOP 与时间**
-
-| 项 | 公式 |
-|---|---|
-| FLOP / token | 6N + 6Lsh（因果；全 mask 为 12Lsh），N = 参与 GEMM 的参数 ≈ N |
-| step 下限 | T ≥ B × FLOP/token ÷ (N_GPU × 峰值) |
-| MFU | tokens/s × FLOP/token ÷ (N_GPU × 峰值)，不含重计算 |
-| HFU | MFU × 硬件 FLOP / 模型 FLOP<br/>全量重计算 × 4/3<br/>选择性 × (1 + 2Lsh / FLOP/token) |
-| 参考 | H100 989 TFLOPS（bf16 dense，标称）<br/>A100 312<br/>千卡 dense 好成绩 ≥ 40% MFU |
-
-Table: FLOP 与时间公式速查
-
-**三档模型 @ s = 8192, b = 1**
-
-| 模型 | N | 16N | 激活/层 | 全部激活 + logits | FLOP/token | 单卡单序列下限 |
-|---|---:|---:|---:|---:|---:|---:|
-| 8B | 8.03 B | 128 GB | 1.14 GB | 42.8 GB | 51 GFLOP | 0.43 s |
-| 70B | 70.55 B | 1.13 TB | 2.28 GB | 188.8 GB | 449 GFLOP | 3.72 s |
-| 405B | 405.85 B | 6.49 TB | 4.56 GB | 581.3 GB | 2524 GFLOP | 20.9 s |
-
-Table: 三档模型在 s = 8192 下的速查数字
-
-### 3. 本篇涉及的源码位置
-
-| 路径 | 内容 |
-|---|---|
-| Megatron Core 0.18.0 `megatron/training/theoretical_memory_usage.py` | `compute_weight_and_optimizer_memory()`：按结构公式算参数量、最重分片，内部 `num_bytes_per_parameter()` 返回 18 或 $$6 + 12/d$$<br/>`compute_activation_memory()`（SP + 选择性重计算，每层 $$18 + 4f/h$$，除以 TP）<br/>`compute_activation_memory_without_sp()`（每层 $$10 + 24/t$$，×1.05）<br/>`report_theoretical_memory()` 按 `sequence_parallel` / `recompute_granularity` 选分支 |
-| Megatron Core 0.18.0 `docs/user-guide/features/dist_optimizer.md` | 每参数字节表：fp16 20 / $$4 + 16/d$$，bf16 18 / $$6 + 12/d$$，fp32 16 / $$8 + 8/d$$ |
-| Megatron Core 0.18.0 `megatron/training/training.py` | `num_floating_point_operations()` 及内层 `transformer_flops()`（因子 3 × 2、SwiGLU 3、因果 /2、按 $$\sum L_i^2$$ 算注意力、不含重计算）<br/>`training_log()` 计算 `throughput`（TFLOP/s/GPU）、在 `--log-memory-to-tensorboard` 时记录 `torch.cuda.memory_stats()` 的 `reserved_bytes` / `allocated_bytes`、首次报告时调用 `report_theoretical_memory()` 与 `report_memory()`<br/>`compute_throughputs_and_append_to_progress_log()` |
-| Megatron Core 0.18.0 `megatron/training/utils/common_utils.py` | `report_memory()`：allocated / max allocated / reserved / max reserved（/ device memory used） |
-| Megatron Core 0.18.0 `megatron/training/arguments.py` | `validate_args()`：bf16 下默认 `accumulate_allreduce_grads_in_fp32 = True`（18 字节的来源），`--grad-reduce-in-bf16` 关闭 |
-| Megatron Core 0.18.0 `megatron/core/distributed/distributed_data_parallel.py`、`param_and_grad_buffer.py` | 反向 hook `param.main_grad.add_(param.grad.data)`；`_ParamAndGradBuffer` 的连续梯度 buffer，dtype 由 `grad_reduce_in_fp32` 决定 |
-| Megatron Core 0.18.0 `megatron/core/transformer/transformer_config.py` | `TransformerConfig.recompute_granularity` / `recompute_method` / `recompute_num_layers` |
-| PyTorch 2.13.0 `torch/cuda/memory.py` | `memory_stats()`（键 `allocated_bytes` / `reserved_bytes` / `active_bytes` / `inactive_split_bytes` / `requested_bytes` / `num_alloc_retries` / `num_ooms`）、`memory_allocated()`、`memory_reserved()`、`max_memory_allocated()`、`mem_get_info()`、`memory_summary()`、`_record_memory_history()` |
-| PyTorch 2.13.0 `c10/core/AllocatorConfig.h`、`AllocatorConfig.cpp` | `kMinBlockSize` 512、`kSmallSize` 1 MiB、`kSmallBuffer` 2 MiB、`kMinLargeAlloc` 10 MiB、`kRoundLarge` 2 MiB、`large_segment_size()` 默认 20 MiB；环境变量 `PYTORCH_ALLOC_CONF`（旧名 `PYTORCH_CUDA_ALLOC_CONF`）与 `expandable_segments` 等选项 |
-| PyTorch 2.13.0 `c10/cuda/CUDACachingAllocator.cpp` | caching allocator 本体：segment / block、小池与大池、expandable segments |
-| PyTorch 2.13.0 `aten/src/ATen/cuda/CublasHandlePool.cpp` | `getChosenWorkspaceSize()`：Hopper / Blackwell 默认 32 MiB cuBLAS workspace，`CUBLAS_WORKSPACE_CONFIG` 覆盖 |
-| train-ledger `ledger/model.py`、`ledger/memory.py`、`ledger/flops.py`、`cli.py` | 本篇增量，见下 |
-
-Table: 本篇涉及的源码位置
-
-### 4. train-ledger 本篇增量
+## 八、train-ledger：用代码把本篇的账算一遍
 
 练手项目 `train-ledger/` 的第一批文件是本篇公式的可执行版本：输入模型结构、精度、优化器、micro-batch、每 step token 数、卡数与峰值算力，输出四种状态的字节数、FLOP/token、step 时间下限、MFU 与 HFU。它不依赖 torch，后面各篇会持续给它加文件（[《并行策略全景》](/parallelism-strategies-which-state-to-shard.html)加 `ledger/parallel.py`，它 import 的正是这里的 `ModelSpec`、`StateBytes` 与 `state_bytes()`）。配套的 `01_state_toys.py` 在 CPU 上用真实张量把同一笔账量出来，子命令 `bytes` / `activations` / `flops` / `timeline` 的输出已分别贴在第三、四、六章里，`timeline` 还给第二章的时间线提供了曲线形状。
+
+### 1. 接口
+
+| 文件 | 输入 | 输出 | 对应正文 |
+|---|---|---|---|
+| `ledger/model.py` | 层数、隐藏维、头数、K/V 头数、FFN 维、词表、序列长 | `ModelSpec`，其 `params` 就是参数量 $$N$$ | 总览「记账符号」的三档模型表 |
+| `ledger/memory.py` | `ModelSpec`、精度、优化器、micro-batch | `state_bytes()`：参数、梯度、优化器状态三项字节<br/>`activation_bytes_per_layer()`：一层激活<br/>`activation_bytes()`：全部层加 logits | 第三、四章 |
+| `ledger/flops.py` | `ModelSpec`、每 step token 数、卡数、峰值、实测 step 时间 | `flops_per_token()`、`step_time_lower_bound()`、`mfu()`、`hfu()` | 第六、七章 |
+| `cli.py` | 命令行参数 | 一档或三档模型的账 | — |
+
+Table: train-ledger 第一批文件的接口
+
+### 2. 代码
 
 `ledger/model.py`——模型规格与参数量：
 
@@ -1189,7 +1127,7 @@ def step_time_lower_bound(model: ModelSpec, tokens_per_step: int, n_gpus: int,
     return tokens_per_step * flops_per_token(model) / (n_gpus * peak_flops * mfu_target)
 ```
 
-`cli.py`——把三者串起来：
+`cli.py`——把三者串起来。`report()` 对一档模型逐行打印上面几个函数的结果，每一行对应下一节输出里的一行：
 
 ```python title="cli.py：把三者串起来"
 #!/usr/bin/env python3
@@ -1231,47 +1169,35 @@ def report(m, a):
                   f"MFU {mfu(m, tps, a.gpus, a.peak):.1%}  HFU(selective) "
                   f"{hfu(m, tps, a.gpus, a.peak, 'selective'):.1%}  HFU(full) {hfu(m, tps, a.gpus, a.peak, 'full'):.1%}")
     print()
-
-
-if __name__ == "__main__":
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--model", choices=list(MODELS))
-    ap.add_argument("--precision", default="bf16")
-    ap.add_argument("--optimizer", default="adam")
-    ap.add_argument("--micro-batch", type=int, default=1)
-    ap.add_argument("--tokens", type=int, default=0, help="tokens per step (global batch)")
-    ap.add_argument("--gpus", type=int, default=0)
-    ap.add_argument("--peak", type=float, default=H100_SXM_BF16_DENSE)
-    ap.add_argument("--mfu", type=float, default=0.4)
-    ap.add_argument("--step-time", type=float, default=0.0, help="observed seconds per step")
-    args = ap.parse_args()
-    for name in ([args.model] if args.model else MODELS):
-        report(MODELS[name](), args)
 ```
+
+`cli.py` 的 `__main__` 部分只用 argparse 读九个参数，再对选中的模型逐个调用 `report()`，这里不贴：`--model`（`8b` / `70b` / `405b`，缺省三档都算）、`--precision`（缺省 `bf16`）、`--optimizer`（`adam`）、`--micro-batch`（1）、`--tokens`（每 step token 数）、`--gpus`、`--peak`（缺省 H100 的 989e12）、`--mfu`（目标 MFU，缺省 0.4）、`--step-time`（实测秒 / step）。
+
+### 3. 输出与对账
 
 运行 `python cli.py` 输出三档模型的账（`ledger/` 目录下要有一个空的 `__init__.py`）：
 
 ```text title="python cli.py 的输出：三档模型的账"
 == llama3-8b: L=32 h=4096 a=32 kv=8 f=14336 V=128256 s=8192
-  Psi = 8.03 B   (bf16 + adam: 16 B/param)
+  N = 8.03 B   (bf16 + adam: 16 B/param)
   params   16.06 GB  grads   16.06 GB  optim   96.36 GB  resident  128.48 GB
   activation/layer (b=1):    1.14 GB flash |   11.88 GB materialised scores | all layers + logits   42.81 GB
   FLOPs/token: 6N = 48 GFLOP, with causal attention = 51 GFLOP;  one 8192-token sequence on one H100 >= 0.43 s
 
 == llama3-70b: L=80 h=8192 a=64 kv=8 f=28672 V=128256 s=8192
-  Psi = 70.55 B   (bf16 + adam: 16 B/param)
+  N = 70.55 B   (bf16 + adam: 16 B/param)
   params  141.11 GB  grads  141.11 GB  optim  846.64 GB  resident    1.13 TB
   activation/layer (b=1):    2.28 GB flash |   23.76 GB materialised scores | all layers + logits  188.84 GB
   FLOPs/token: 6N = 423 GFLOP, with causal attention = 449 GFLOP;  one 8192-token sequence on one H100 >= 3.72 s
 
 == llama3-405b: L=126 h=16384 a=128 kv=8 f=53248 V=128256 s=8192
-  Psi = 405.85 B   (bf16 + adam: 16 B/param)
+  N = 405.85 B   (bf16 + adam: 16 B/param)
   params  811.71 GB  grads  811.71 GB  optim    4.87 TB  resident    6.49 TB
   activation/layer (b=1):    4.56 GB flash |   47.51 GB materialised scores | all layers + logits  581.29 GB
   FLOPs/token: 6N = 2435 GFLOP, with causal attention = 2524 GFLOP;  one 8192-token sequence on one H100 >= 20.91 s
 ```
 
-第七章的例子：
+第七章的例子（70B、1024 卡、4.5 s/step），以及 Megatron 默认的 18 字节：
 
 ```text title="cli.py 算第七章的例子：70B、1024 卡、4.5 s/step"
 $ python cli.py --model 70b --tokens 4194304 --gpus 1024 --step-time 4.5
@@ -1280,9 +1206,25 @@ $ python cli.py --model 70b --tokens 4194304 --gpus 1024 --step-time 4.5
   observed 4.5 s/step = 932 K tokens/s -> MFU 41.3%  HFU(selective) 42.3%  HFU(full) 55.1%
 
 $ python cli.py --model 70b --precision bf16-fp32grad
-  Psi = 70.55 B   (bf16-fp32grad + adam: 18 B/param)
+  N = 70.55 B   (bf16-fp32grad + adam: 18 B/param)
   params  141.11 GB  grads  282.21 GB  optim  846.64 GB  resident    1.27 TB
 ```
+
+70B 这一档的输出与正文各章的数字：
+
+| 输出项 | 输出值 | 正文出处 |
+|---|---:|---|
+| `resident`（bf16 + Adam） | 1.13 TB | 第三章第 5 节，16N 列 |
+| `resident`（`bf16-fp32grad`） | 1.27 TB | 第三章第 5 节，18N 列 |
+| `activation/layer` flash | 2.28 GB | 第四章第 3 节，34sbh 每层 |
+| `materialised scores` | 23.76 GB | 第四章第 3 节，2.28 + 21.5（5as²b 每层） |
+| `all layers + logits` | 188.84 GB | 第四章第 3 节，188.8 GB |
+| `FLOPs/token` | 449 GFLOP | 第六章第 4 节 |
+| 一条序列、一张 H100 的下限 | 3.72 s | 第六章第 4 节 |
+| 4 Mi token、1024 卡的下限 | 1.86 s | 第六章第 4 节 |
+| MFU / HFU（选择性）/ HFU（全量） | 41.3% / 42.3% / 55.1% | 第七章第 3 节 |
+
+Table: cli.py 的 70B 输出与正文的对账
 
 **说明**：
 
@@ -1292,9 +1234,89 @@ $ python cli.py --model 70b --precision bf16-fp32grad
 - `flops_per_token()` 的 `causal=True` 与 Megatron 一致；`recompute_factor()` 的 `"selective"` 只算注意力分数的重算，与 FlashAttention 内建的重算是同一项。
 - 这个脚本没有并行维度：它算的是"整个模型放在一张无限大的卡上"的账。[《并行策略全景》](/parallelism-strategies-which-state-to-shard.html)给它加上 TP/PP/DP/CP/EP 与 ZeRO 级别，回答这 1.13 TB 怎么切、切了之后每 step 要搬多少字节。
 
+## 九、本文小结
+
+### 1. 要点回顾
+
+- 训练的全部状态是四样：参数、梯度、优化器状态、激活。前三样是 $$N$$ 的线性函数，常驻或每 step 满一次；激活是每 micro-batch token 数的线性函数，前向堆高、反向释放。激活峰值在前向末，梯度峰值在反向末，两者不同时。
+- bf16 混合精度 + Adam 每参数 16 字节：bf16 参数 2 + bf16 梯度 2 + fp32 主参数 4 + fp32 一阶矩 4 + 二阶矩 4。fp32 主参数不是冗余——bf16 的 0.4% 相对精度存不下 $$10^{-5}$$ 量级的更新。Megatron 默认 fp32 累加梯度，18 字节（2 + 4 + 12），分布式优化器下 $$6 + 12/N_d$$。
+- 三档模型的常驻状态：8B 128 GB、70B 1.13 TB、405B 6.49 TB。8B 单卡也放不下；70B 至少 15 张 H100 的显存；405B 的数就是它 checkpoint 的量级。
+- 激活每层 $$sbh(34 + 5as/h)$$（Korthikanti et al. 2022）；34 = 10（TP 切不开）+ 24（TP 切得开）；$$5as/h$$ 是分数矩阵，FlashAttention 不物化它，条件是用融合 kernel、注意力 dropout 不落地。$$s = 8192$$、$$b = 1$$：8B 每层 1.14 GB、70B 2.28 GB、405B 4.56 GB；不用 Flash 则各乘 10 倍。logits 一条序列 6.3 GB。
+- Megatron 的 `compute_activation_memory()` 用 $$18 + 4f/h$$（SP + 选择性重计算），`compute_activation_memory_without_sp()` 用 $$10 + 24/t$$；两者都不含 $$5as/h$$。
+- 80 GB 的卡：CUDA context 0.5–1 GiB、NCCL 1–3 GiB、库 workspace、allocator 碎片 5–15%、安全边际——留给张量的约 68–74 GiB。`memory_allocated` < `memory_reserved` < 驱动看到的占用，三层数字分别对应张量、allocator、进程。
+- 每参数每 token 6 FLOP（前向 2、dgrad 2、wgrad 2），严格是参与 GEMM 的参数 $$N_{\text{GEMM}}$$（含输出层，不含输入 embedding），与总参数量 $$N$$ 差约 1.5%，工程上不区分；注意力分数每层每 token $$12sh$$，因果减半为 $$6sh$$。70B、$$s = 8192$$：449 GFLOP/token；一条序列在一张 H100 上下限 3.72 s；4M token/step、1024 卡下限 1.86 s。
+- MFU（PaLM）= 观测 token/s × 模型 FLOP/token ÷（卡数 × 峰值），不含重计算；HFU 含重计算。全量重计算 HFU = 4/3 MFU。同一个 4.5 s：MFU 41.3%、HFU 42.3%（选择性）或 55.1%（全量）。Megatron 论文 A100 上 52%（含重计算），PaLM 46.2% MFU，Llama 3 405B 38–43% MFU；千卡 H100 dense 40% 以上是好成绩。
+- Megatron 的 `num_floating_point_operations()` 用 3 × 2 的因子、因果减半、按 $$\sum L_i^2$$ 算注意力、不含重计算；日志里的 TFLOP/s/GPU 除以峰值就是 MFU。
+
+### 2. 符号与公式速查
+
+**符号**
+
+| 符号 | 含义 |
+|---|---|
+| N · s · b · h · a · L · f · V | 参数量 · 序列长 · micro-batch · 隐藏维 · 头数 · 层数 · FFN 维 · 词表 |
+| N_d · N_t · N_p · N_c · N_e | 数据 / 张量 / 流水 / 上下文 / 专家并行度 |
+| m · B | 梯度累积步数 · global batch（token）= s·b·m·N_d |
+| δ · M | 一次 checkpoint 的开销时间 · 集群 MTBF |
+
+Table: 符号速查
+
+**字节**
+
+| 项 | 公式 |
+|---|---|
+| 常驻状态（bf16 + Adam） | 16N = 2N 参数 + 2N 梯度 + 12N（fp32 主参数 + m + v） |
+| 常驻状态（fp32 梯度，Megatron） | 18N = 2N + 4N + 12N；分布式优化器 (6 + 12/N_d)N |
+| 激活 / 层 / micro-batch | sbh(34 + 5as/h)<br/>FlashAttention → 34sbh<br/>TP+SP → 34sbh/N_t<br/>34 = 10 + 24 |
+| logits | s·b·V·(2 + 4) |
+| 每卡可用 | ≈ 总容量 − context − NCCL − workspace − 碎片 − 边际 ≈ 70 GiB（80 GB 卡） |
+
+Table: 字节公式速查
+
+**FLOP 与时间**
+
+| 项 | 公式 |
+|---|---|
+| FLOP / token | 6N + 6Lsh（因果；全 mask 为 12Lsh），N = 参与 GEMM 的参数 ≈ N |
+| step 下限 | T ≥ B × FLOP/token ÷ (N_GPU × 峰值) |
+| MFU | tokens/s × FLOP/token ÷ (N_GPU × 峰值)，不含重计算 |
+| HFU | MFU × 硬件 FLOP / 模型 FLOP<br/>全量重计算 × 4/3<br/>选择性 × (1 + 2Lsh / FLOP/token) |
+| 参考 | H100 989 TFLOPS（bf16 dense，标称）<br/>A100 312<br/>千卡 dense 好成绩 ≥ 40% MFU |
+
+Table: FLOP 与时间公式速查
+
+**三档模型 @ s = 8192, b = 1**
+
+| 模型 | N | 16N | 激活/层 | 全部激活 + logits | FLOP/token | 单卡单序列下限 |
+|---|---:|---:|---:|---:|---:|---:|
+| 8B | 8.03 B | 128 GB | 1.14 GB | 42.8 GB | 51 GFLOP | 0.43 s |
+| 70B | 70.55 B | 1.13 TB | 2.28 GB | 188.8 GB | 449 GFLOP | 3.72 s |
+| 405B | 405.85 B | 6.49 TB | 4.56 GB | 581.3 GB | 2524 GFLOP | 20.9 s |
+
+Table: 三档模型在 s = 8192 下的速查数字
+
+### 3. 本篇涉及的源码位置
+
+| 路径 | 内容 |
+|---|---|
+| Megatron Core 0.18.0 `megatron/training/theoretical_memory_usage.py` | `compute_weight_and_optimizer_memory()`：按结构公式算参数量、最重分片，内部 `num_bytes_per_parameter()` 返回 18 或 $$6 + 12/d$$<br/>`compute_activation_memory()`（SP + 选择性重计算，每层 $$18 + 4f/h$$，除以 TP）<br/>`compute_activation_memory_without_sp()`（每层 $$10 + 24/t$$，×1.05）<br/>`report_theoretical_memory()` 按 `sequence_parallel` / `recompute_granularity` 选分支 |
+| Megatron Core 0.18.0 `docs/user-guide/features/dist_optimizer.md` | 每参数字节表：fp16 20 / $$4 + 16/d$$，bf16 18 / $$6 + 12/d$$，fp32 16 / $$8 + 8/d$$ |
+| Megatron Core 0.18.0 `megatron/training/training.py` | `num_floating_point_operations()` 及内层 `transformer_flops()`（因子 3 × 2、SwiGLU 3、因果 /2、按 $$\sum L_i^2$$ 算注意力、不含重计算）<br/>`training_log()` 计算 `throughput`（TFLOP/s/GPU）、在 `--log-memory-to-tensorboard` 时记录 `torch.cuda.memory_stats()` 的 `reserved_bytes` / `allocated_bytes`、首次报告时调用 `report_theoretical_memory()` 与 `report_memory()`<br/>`compute_throughputs_and_append_to_progress_log()` |
+| Megatron Core 0.18.0 `megatron/training/utils/common_utils.py` | `report_memory()`：allocated / max allocated / reserved / max reserved（/ device memory used） |
+| Megatron Core 0.18.0 `megatron/training/arguments.py` | `validate_args()`：bf16 下默认 `accumulate_allreduce_grads_in_fp32 = True`（18 字节的来源），`--grad-reduce-in-bf16` 关闭 |
+| Megatron Core 0.18.0 `megatron/core/distributed/distributed_data_parallel.py`、`param_and_grad_buffer.py` | 反向 hook `param.main_grad.add_(param.grad.data)`；`_ParamAndGradBuffer` 的连续梯度 buffer，dtype 由 `grad_reduce_in_fp32` 决定 |
+| Megatron Core 0.18.0 `megatron/core/transformer/transformer_config.py` | `TransformerConfig.recompute_granularity` / `recompute_method` / `recompute_num_layers` |
+| PyTorch 2.13.0 `torch/cuda/memory.py` | `memory_stats()`（键 `allocated_bytes` / `reserved_bytes` / `active_bytes` / `inactive_split_bytes` / `requested_bytes` / `num_alloc_retries` / `num_ooms`）、`memory_allocated()`、`memory_reserved()`、`max_memory_allocated()`、`mem_get_info()`、`memory_summary()`、`_record_memory_history()` |
+| PyTorch 2.13.0 `c10/core/AllocatorConfig.h`、`AllocatorConfig.cpp` | `kMinBlockSize` 512、`kSmallSize` 1 MiB、`kSmallBuffer` 2 MiB、`kMinLargeAlloc` 10 MiB、`kRoundLarge` 2 MiB、`large_segment_size()` 默认 20 MiB；环境变量 `PYTORCH_ALLOC_CONF`（旧名 `PYTORCH_CUDA_ALLOC_CONF`）与 `expandable_segments` 等选项 |
+| PyTorch 2.13.0 `c10/cuda/CUDACachingAllocator.cpp` | caching allocator 本体：segment / block、小池与大池、expandable segments |
+| PyTorch 2.13.0 `aten/src/ATen/cuda/CublasHandlePool.cpp` | `getChosenWorkspaceSize()`：Hopper / Blackwell 默认 32 MiB cuBLAS workspace，`CUBLAS_WORKSPACE_CONFIG` 覆盖 |
+| train-ledger `ledger/model.py`、`ledger/memory.py`、`ledger/flops.py`、`cli.py` | 本篇公式的可执行版本，代码、输出与对账见[第八章](#八train-ledger用代码把本篇的账算一遍) |
+
+Table: 本篇涉及的源码位置
+
 > **每种并行都在"复制"和"切分"之间做交换：复制多占显存，切分多花通信。给定一个模型和一个集群的拓扑，每个维度的通信量是多少、走哪条链路、和计算能不能重叠？**
 
-## 九、自测
+## 十、自测
 
 1. 8B、70B、405B 三档模型 bf16 + Adam 的常驻训练状态各多少？分别至少要几张 80 GB 的 H100 才放得下状态本身？
 

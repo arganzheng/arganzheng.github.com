@@ -121,23 +121,11 @@ flowchart TB
 
 Table: 从项目声明到运行环境的交付对象
 
-### 2. 本文的边界与版本基线
-
-以下内容属于其他篇，本文只做交叉引用，不重复展开：
-
-- **测试**（pytest、fixture、mock、覆盖率）与**日志配置** → [《单元测试、问题定位与调试实践》](/python-unit-testing-troubleshooting-and-debugging.html)
-- **异步与并发**（asyncio、GIL、事件循环）→ [《并发、异步与任务协作》](/python-concurrency-asynchrony-and-task-collaboration.html)
-- **类型检查配置**（mypy / pyright）与**类型信息分发**（`py.typed`、PEP 561）→ [《类型系统（中）——类型信息的分发与消费》](/python-type-information-distribution-and-consumption.html)
-- **`import` 机制、`sys.path` 与 src 布局** → [《模块与导入系统》](/python-modules-and-the-import-system.html)
-- **入口点做插件发现** → [《Python 的动态机制及工程实践》](/python-reflection-metaprogramming-and-plugin-architecture.html)
-
-> **示例约定**：工具链以 Python 3.11–3.12、uv 0.5、PyTorch 2.4、setuptools 75 为基线；NGC 镜像示例使用镜像自带的 Python / torch，版本由镜像清单另行确定，不能把它当成 PyTorch 2.4 的同义物。GPU 兼容性仍需在目标节点验证。
-
-### 3. 本文的章节安排
+### 2. 本文的章节安排
 
 | 章 | 主题 | 内容 |
 |---|---|---|
-| 二 | `pyproject.toml`：项目元数据的单一入口 | [project]、可选依赖与分组、scripts 入口、build-system、工具配置聚合、对照 Maven |
+| 二 | `pyproject.toml`：项目元数据的单一入口 | 示例约定（工具链版本）、[project]、可选依赖与分组、scripts 入口、build-system、工具配置聚合、对照 Maven |
 | 三 | 虚拟环境与解释器隔离 | 为什么比 Java 更依赖隔离、venv 操作、隔离解决不了什么、conda vs venv |
 | 四 | 依赖管理与可复现构建 | 对照 Maven 的五件事、抽象依赖与锁定依赖、`requirements.txt` 的局限、工具选型、版本上界、供应链安全 |
 | 五 | AI-Infra 的依赖难题 | +cu121 本地版本、index-url 与 extra-index-url、CUDA 兼容矩阵、锁文件跨平台失效、把 torch 摘出去 |
@@ -155,7 +143,11 @@ Table: 本文的章节安排
 
 Python 曾经有过 `setup.py`、`setup.cfg`、`requirements.txt`、`Pipfile`、`MANIFEST.in` 并存的混乱时期。PEP 518 / 621 之后，`pyproject.toml` 成为标准的单一配置入口——它的地位相当于 Maven 的 `pom.xml`。
 
-### 1. `[project]` 段：项目元数据
+### 1. 示例约定：工具链版本
+
+工具链以 Python 3.11–3.12、uv 0.5、PyTorch 2.4、setuptools 75 为基线；NGC 镜像示例使用镜像自带的 Python / torch，版本由镜像清单另行确定，不能把它当成 PyTorch 2.4 的同义物。GPU 兼容性仍需在目标节点验证。
+
+### 2. `[project]` 段：项目元数据
 
 ```toml title="[project] 段：名称、版本、依赖与 Python 版本"
 [project]
@@ -184,7 +176,7 @@ dependencies = [
 > [!NOTE] 与 Java 对照：依赖声明与解释器要求
 > `dependencies` 的职责接近 Maven 的 `<dependencies>`。`requires-python` 是安装兼容条件，不会安装解释器，也不等于 `maven.compiler.source`；Java 的源码级别、目标字节码和实际 JDK 同样需要分别配置。
 
-### 2. 可选依赖与依赖分组
+### 3. 可选依赖与依赖分组
 
 开发工具不应该进入生产环境。有两种表达方式，含义不同：
 
@@ -217,7 +209,7 @@ dev = [
 > [!NOTE] 与 Java 对照：extras 与开发依赖
 > `dependency-groups` 和 Maven test scope 都能把测试工具与运行依赖分开，但 Python 分组由 uv 等工具消费。extras 是用户主动选择的一组附加依赖（`pkg[s3]`），不等于 Maven 用 `<optional>true</optional>` 限制依赖的传递。
 
-### 3. `[project.scripts]`：命令行入口
+### 4. `[project.scripts]`：命令行入口
 
 ```toml title="[project.scripts] 声明两个命令行入口"
 [project.scripts]
@@ -247,7 +239,7 @@ def main() -> None:
 > [!NOTE] 与 Java 对照：命令入口
 > 用途接近 `Main-Class` 或 appassembler 生成的启动脚本；Python 安装器为命令生成包装脚本，调用指定的零参数函数，解释器仍来自安装它的环境。
 
-### 4. `[build-system]`：构建后端
+### 5. `[build-system]`：构建后端
 
 ```toml title="[build-system] 用 setuptools"
 [build-system]
@@ -278,7 +270,7 @@ where = ["src"]
 
 > src 布局的原理和它与 `import` 机制的关系，见[《模块与导入系统》](/python-modules-and-the-import-system.html)的"项目布局、测试与 editable 安装"一章。
 
-### 5. 工具配置的聚合
+### 6. 工具配置的聚合
 
 `pyproject.toml` 的另一个价值是把散落的工具配置集中起来。原先 Ruff 要 `.ruff.toml`、mypy 要 `mypy.ini`、pytest 要 `pytest.ini`，现在都能写在一处：
 
@@ -306,7 +298,7 @@ markers = ["slow: marks tests as slow"]
 
 > `[tool.mypy]` 的详细配置和渐进式引入策略见[《类型系统（中）——类型信息的分发与消费》](/python-type-information-distribution-and-consumption.html)；`[tool.pytest.ini_options]` 的 marker 与 `asyncio_mode` 见[《单元测试、问题定位与调试实践》](/python-unit-testing-troubleshooting-and-debugging.html)。
 
-### 6. 对照 Maven：像什么，不像什么
+### 7. 对照 Maven：像什么，不像什么
 
 **像的部分**：都是项目元数据 + 依赖声明 + 构建配置的单一入口，都用声明式格式，都支持插件/后端扩展。
 

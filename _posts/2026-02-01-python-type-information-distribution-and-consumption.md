@@ -508,7 +508,7 @@ reveal_type(identity(42))
 
 类型注解在运行时**默认被忽略**——Python 解释器不会因为 `x: int = "hello"` 而报错。但注解本身是保留在对象上的，任何代码都可以在运行时把它读出来加以利用：有的用来生成代码（`@dataclass`），有的用来生成校验器（Pydantic），有的用来做即时检查（beartype）。
 
-这一节关注的是**机制**：运行时工具通过什么途径拿到注解、在什么时机拿、拿到之后做了什么。至于用这些工具**怎么设计数据结构**（建模、校验、序列化、配置），是[《数据契约设计》第二章](/python-data-contract-design-dataclass-pydantic-and-settings.html#二工程落地数据契约设计)「工程落地：数据契约设计」的主题。
+这一节关注的是**机制**：运行时工具通过什么途径拿到注解、在什么时机拿、拿到之后做了什么。至于用这些工具**怎么设计数据结构**（建模、校验、序列化、配置），是[《数据契约设计》](/python-data-contract-design-dataclass-pydantic-and-settings.html)的主题。
 
 ### 1. isinstance、`__annotations__` 与 get_type_hints()：原生能力
 
@@ -711,7 +711,7 @@ print(type(User))               # <class 'pydantic._internal._model_construction
 print(User.__pydantic_core_schema__ is not None)   # True
 ```
 
-上面 `type(User)` 打印出 `ModelMetaclass` 而不是 `type`，正是[《类型表达与 typing 工具箱》第二章](/python-type-expression-and-the-typing-toolbox.html#二类型表达从基础注解到-typing-工具箱) §7 "类的类型是 `type`，自定义元类则是 `type` 的子类"那条规则的直接体现。`User` 这个**类对象**是 `ModelMetaclass` 的实例；它能传给接受 `type[BaseModel]` 的函数，则是因为 `User` 是 `BaseModel` 的子类——前者说的是类由谁创建，后者说的是类之间的继承关系。
+上面 `type(User)` 打印出 `ModelMetaclass` 而不是 `type`，正是[《类型表达与 typing 工具箱》的「`type[C]`：类对象本身」一节](/python-type-expression-and-the-typing-toolbox.html#1-typec类对象本身)里 "类的类型是 `type`，自定义元类则是 `type` 的子类"那条规则的直接体现。`User` 这个**类对象**是 `ModelMetaclass` 的实例；它能传给接受 `type[BaseModel]` 的函数，则是因为 `User` 是 `BaseModel` 的子类——前者说的是类由谁创建，后者说的是类之间的继承关系。
 
 > 元类本身的机制（`type` 的三参数形式、`__new__` 的拦截时机、与 `__init_subclass__` 的取舍）在[《Python 的动态机制及工程实践》](/python-reflection-metaprogramming-and-plugin-architecture.html)的"元类：控制类的创建过程"一节有完整展开，这里只关注它作为注解消费者的角色。
 
@@ -731,7 +731,7 @@ Table: @dataclass 与 Pydantic BaseModel 消费注解的两条路线
 > [!NOTE] 与 Java 对照：Lombok 与 Bean Validation
 > `@dataclass` 的作用接近 Lombok：根据字段声明补出构造器等方法，不校验值。Pydantic 的位置接近 Hibernate Validator，按声明的约束在运行时校验，但它还会做类型转换和 JSON Schema 生成，不是一一对应。时机也不同：Lombok 在编译期改 AST，`@dataclass` 在 `class` 语句执行完后、运行时生成方法。
 
-> **接下来**：这一节讲的是"框架怎么读注解"。至于**用**这些框架怎么设计数据结构——什么时候该用 `dataclass`、什么时候该上 Pydantic、如何做序列化和配置管理——见[《数据契约设计》第二章](/python-data-contract-design-dataclass-pydantic-and-settings.html#二工程落地数据契约设计)「工程落地：数据契约设计」。
+> **接下来**：这一节讲的是"框架怎么读注解"。至于**用**这些框架怎么设计数据结构——什么时候该用 `dataclass`、什么时候该上 Pydantic、如何做序列化和配置管理——见[《数据契约设计》](/python-data-contract-design-dataclass-pydantic-and-settings.html)。
 
 
 ### 3. beartype 与其他运行时检查工具

@@ -22,6 +22,57 @@ updated: 2026-09-15
 
 ## 一、总览：从数学到模型的三步
 
+本篇先讲文生图模型的三个工程决定：在哪个空间扩散、用什么网络、文本怎么进来（第二到四章）；再讲训练：配方细节与后训练（第五、六章）；然后是推理：一张图的成本结构说明为什么加速靠减少步数（第七、八章）；最后把整套图像做法推广到视频（第九章）。
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：本篇主线：三个工程决定 → 训练配方与后训练 → 成本结构与采样加速 → 推广到视频
+flowchart TB
+    subgraph DEC["三个工程决定（第二至四章）"]
+        direction TB
+        C2["<b>Latent diffusion（第二章）</b><br/>• VAE 把图压到 48× 小的 latent<br/>• 感知压缩交给 VAE，扩散只学语义"]
+        C3["<b>从 U-Net 到 DiT（第三章）</b><br/>• patchify + adaLN-Zero，FID 随 GFLOPs 下降<br/>• MMDiT：文本与图像 token 双流、联合 attention"]
+        C4["<b>文本编码器（第四章）</b><br/>• CLIP 文本塔 → T5-XXL → LLM<br/>• recaption：数据侧的杠杆"]
+        C2 -->|"latent 切成 patch 交给什么网络"| C3
+        C3 -->|"文本 token 从哪来"| C4
+    end
+    subgraph TRN["训练（第五、六章）"]
+        direction TB
+        C5["<b>配方细节（第五章）</b><br/>• 多宽高比 bucket、微条件<br/>• 数据过滤、两阶段分辨率"]
+        C6["<b>扩散的后训练（第六章）</b><br/>• 美学微调、Diffusion-DPO<br/>• 奖励微调与可验证奖励"]
+        C5 -->|"预训练之后对齐偏好"| C6
+    end
+    subgraph INF["推理（第七、八章）"]
+        direction TB
+        C7["<b>成本结构（第七章）</b><br/>• 一张图 = 步数 × 4096 token 的大 batch 前向<br/>• compute-bound，没有 token 级 KV cache"]
+        C8["<b>采样加速（第八章）</b><br/>• 求解器：DPM-Solver、UniPC 10–20 步<br/>• 步数蒸馏：LCM、Turbo、DMD2 到 1–4 步"]
+        C7 -->|"每步已跑满算力，只能减步数"| C8
+    end
+    C9["<b>视频生成（第九章）</b><br/>• 3D VAE + 时空 patch + 全 3D attention<br/>• 5 秒 720p 约 100K token，attention 主导成本"]
+    C4 -->|"三个部件定了，怎么训"| C5
+    C6 -->|"训好了，一张图花多少"| C7
+    C8 -->|"整套图像做法推广到时空 patch"| C9
+    classDef dec fill:#e3f2fd,stroke:#1565c0;
+    classDef trn fill:#e8f5e9,stroke:#2e7d32;
+    classDef inf fill:#fff3e0,stroke:#ef6c00;
+    classDef vid fill:#f3e5f5,stroke:#7b1fa2;
+    class C2,C3,C4 dec;
+    class C5,C6 trn;
+    class C7,C8 inf;
+    class C9 vid;
+```
+
+**说明**：
+
+- **Latent diffusion**：像素空间把算力花在人眼不分辨的高频细节上，VAE 先压一次，扩散在小 48 倍的 latent 上做；代价是 VAE 的瓶颈（[第二章](#二latent-diffusion)）。
+- **从 U-Net 到 DiT**：Transformer 让扩散也有 scaling law，MMDiT 让文本进入同一个 attention（[第三章](#三从-u-net-到-dit)）。
+- **文本编码器**：文本塔决定模型对 prompt 的理解深度；recaption 从数据侧让条件变强（[第四章](#四文本编码器)）。
+- **配方细节**：多宽高比、微条件、数据过滤、两阶段分辨率，都是便宜的数据侧补偿（[第五章](#五配方细节)）。
+- **扩散的后训练**：SFT、DPO、RM + RL、可验证奖励在扩散上各有对应，Diffusion-DPO 用 ELBO 代替似然（[第六章](#六扩散的后训练)）。
+- **成本结构**：扩散一张图的 FLOPs 是 LLM 一次回答的几十到几百倍，时间却相近，服务系统因此和 LLM 长得不一样（[第七章](#七成本结构)）。
+- **采样加速**：不重训的求解器到 10 步左右，再少就要蒸馏；蒸馏的上限是教师，评测不能只看 FID（[第八章](#八采样加速)）。
+- **视频生成**：patch 推广到时空 patch，token 数是图片的几十倍，是当前算力最密集的生成任务（[第九章](#九视频生成)）。
+
 ### 1. 主流文生图模型的配方
 
 | 模型 | 年 | latent | 网络 | 参数 | 文本编码器 | 预测目标 | 调度 | 数据 |
@@ -83,10 +134,10 @@ flowchart TB
 | 三 | U-Net 到 DiT | U-Net 的结构与条件注入<br/>DiT 的 patchify、adaLN-Zero、scaling 结果<br/>PixArt 的 cross-attn<br/>MMDiT 的双流 |
 | 四 | 文本编码器 | CLIP 文本塔 vs T5 vs LLM<br/>77 token 的限制<br/>多编码器拼接<br/>recaption 为什么是数据侧最重要的改进 |
 | 五 | 配方细节 | 多尺寸 / 多宽高比训练<br/>微条件（SDXL）<br/>分辨率平移<br/>数据过滤与美学分 |
-| 六 | 采样加速 | 求解器（DPM-Solver）<br/>步数蒸馏（progressive、consistency、LCM）<br/>对抗蒸馏（ADD / Turbo）<br/>rectified flow 的优势<br/>1–4 步的现状 |
+| 六 | 扩散的后训练 | 偏好对齐（Diffusion-DPO）<br/>奖励微调<br/>与 LLM 后训练的对照 |
 | 七 | 成本结构 | 训练与采样的账<br/>与 LLM 的对比<br/>对服务系统的含义 |
-| 八 | 视频生成 | 3D VAE<br/>时空 patch<br/>DiT 的时空 attention<br/>Sora / Wan / HunyuanVideo / CogVideoX 的配方<br/>成本 |
-| 九 | 扩散的后训练 | 偏好对齐（Diffusion-DPO）<br/>奖励微调<br/>与 LLM 后训练的对照 |
+| 八 | 采样加速 | 求解器（DPM-Solver）<br/>步数蒸馏（progressive、consistency、LCM）<br/>对抗蒸馏（ADD / Turbo）<br/>rectified flow 的优势<br/>1–4 步的现状 |
+| 九 | 视频生成 | 3D VAE<br/>时空 patch<br/>DiT 的时空 attention<br/>Sora / Wan / HunyuanVideo / CogVideoX 的配方<br/>成本 |
 | 十 | 动手（建议） | SD / SDXL / SD3 的 guidance 与步数扫描 |
 | 十一 | 本文小结 |  |
 | 十二 | 自测 | 5 道题 |
@@ -248,27 +299,30 @@ LAION-5B 经过：CLIP 图文相似度阈值（去掉不匹配的）、美学分
 
 上一篇第四章讲了时间步随分辨率的平移。实践中还有**两阶段分辨率**：先在 $$256^2$$ 预训练（便宜、学语义），再在 $$1024^2$$ 微调（学细节）；SD3 与 FLUX 都这样做。高分辨率阶段的数据量可以少一个量级。
 
-## 六、采样加速
+## 六、扩散的后训练
 
-### 1. 更好的求解器
+### 1. 与 LLM 后训练的对应
 
-不重训、只改采样器：DDIM（50 步）→ DPM-Solver / DPM-Solver++（Lu 等 2022：利用概率流 ODE 的半线性结构——线性部分解析积分、非线性部分高阶近似——10–20 步达到 DDIM 50 步质量）→ UniPC（预测—校正）。这些是 `diffusers` 里默认的采样器。极限约 10 步——再少，ODE 的离散化误差主导。
+扩散模型的"后训练"发展出与 [L5](/post-training-from-sft-to-verifiable-rewards.html) 平行的一套：
 
-### 2. 步数蒸馏
+| LLM | 扩散 | 备注 |
+|---|---|---|
+| SFT on 高质量数据 | 美学微调（PixArt 阶段 3、SDXL refiner、Emu 的 2000 张精选图） | Emu（Meta 2023）：几千张高质量图的微调显著提升美学 |
+| DPO | **Diffusion-DPO**（Wallace 等 2023）：偏好对（人类选的好 / 差图），把 DPO 的目标推广到扩散的 ELBO 上 | Pick-a-Pic 数据集；SDXL-DPO 在人类偏好上显著提升 |
+| RM + RL | 奖励微调：用 ImageReward / HPS / PickScore 一类的偏好模型做奖励，ReFL / DRaFT 直接对生成图的奖励反传梯度（通过采样链）；DDPO 用 PPO | 奖励过优化（reward hacking）同样存在——图变得"过度美化" |
+| RLVR | 可验证奖励：OCR 检查文字渲染、检测器检查物体数量与位置、VQA 模型检查 prompt 遵循（GenEval 式） | 2025 年的 Flow-GRPO、DanceGRPO 把 GRPO 搬到 flow matching 模型上 |
 
-要到 1–4 步，需要训练一个新模型：
+Table: 扩散模型后训练与 LLM 后训练的对应
 
-- **Progressive distillation**（Salimans & Ho 2022）：学生学习用一步模拟教师的两步；反复，每轮步数减半。$$1000 \to 4$$ 需要 8 轮。质量在 4 步以下明显下降。
-- **Consistency models**（Song 等 2023）：让网络学一个"一致性函数"$$f(x_t, t) = x_0$$——ODE 轨迹上任何一点都映射到同一个终点。训练时要求相邻两个时间点的输出一致（consistency distillation 用教师给出相邻点；consistency training 不用教师）。一步生成可用，多步（2–4）更好。**LCM**（Latent Consistency Models，Luo 等 2023）把它用在 SD 的 latent 上，4 步生成质量接近 SD 25 步；LCM-LoRA 让蒸馏只训一个 LoRA、可插到任何 SD 微调模型上。
-- **对抗蒸馏**（ADD，Sauer 等 2023；SDXL-Turbo）：学生一步生成的图既要接近教师的多步结果（蒸馏损失）又要骗过一个判别器（对抗损失，判别器用 DINOv2 特征）。1 步可用、4 步很好；对抗损失让细节锐利但多样性降低。**LADD**（潜空间对抗蒸馏）把判别器放到 latent 空间，是 SD3-Turbo 的方法。
-- **Rectified flow 的 reflow**（上一篇第三章）：让轨迹变直，1–2 步；InstaFlow 用它把 SD 1.5 蒸到 1 步。
-- **分布匹配蒸馏**（DMD，Yin 等 2024）：让学生的输出分布匹配教师的分布（用两个分数网络估计 KL 梯度），1 步；DMD2 去掉了回归损失、加 GAN，是 2024 年 1 步生成的最强方法之一。
+### 2. Diffusion-DPO 的形式
 
-FLUX.1-schnell 是 FLUX.1 经过（未公开细节的）对抗蒸馏的 1–4 步版本；FLUX.1-dev 是 guidance 蒸馏（去掉 CFG 的两倍成本）但保持 28 步。
+DPO 的目标需要 $$\log \pi(y \mid x)$$，扩散模型的似然不可直接算，用 ELBO 替代：对偏好对 $$(x^w, x^l)$$，在同一个 $$t$$ 与噪声下比较两者的去噪误差，
 
-### 3. 蒸馏的代价
+$$
+\mathcal{L} = -\mathbb{E} \log \sigma\Big( -\beta T\, \omega(t) \big[ (\lVert \epsilon^w - \epsilon_\theta(x^w_t) \rVert^2 - \lVert \epsilon^w - \epsilon_{ref}(x^w_t) \rVert^2) - (\lVert \epsilon^l - \epsilon_\theta(x^l_t) \rVert^2 - \lVert \epsilon^l - \epsilon_{ref}(x^l_t) \rVert^2) \big] \Big)
+$$
 
-蒸馏模型的质量上限是教师；1 步模型的多样性与细节通常低于教师的多步；蒸馏本身要几千到几万 GPU 小时（比预训练便宜一到两个量级）；蒸馏后的模型对 guidance scale 与负 prompt 的响应变了（guidance 已经烤进去了）。以及一个与 [L6](/efficient-inference-and-compression-for-llms.html) 平行的教训：**蒸馏的评测要用人类偏好或 GenEval 一类的组合评测，FID 不够**——FID 对 1 步模型的模式坍缩不敏感。
+即"让模型相对参考模型在好图上的去噪误差降得比在差图上多"。它继承了 DPO 的全部性质（《[后训练（04）：离线 RL：从 RLHF 目标推出 DPO 及其变体](/offline-rl-dpo-and-its-family.html)》），包括似然同降与过优化。
 
 ## 七、成本结构
 
@@ -310,7 +364,31 @@ Table: LLM 服务与扩散服务的差别
 
 这些差别的展开属于 Infra 地图的范畴。扩散模型的"推理优化"与 [L6](/efficient-inference-and-compression-for-llms.html) 讲的 LLM 推理优化几乎没有重叠——L6 的六篇里只有量化的部分适用。
 
-## 八、视频生成
+## 八、采样加速
+
+第七章的账是步数 × 每步前向，每步已经是 compute-bound 的大 GEMM，所以模型侧最大的杠杆是减少步数：先换求解器，再做步数蒸馏。
+
+### 1. 更好的求解器
+
+不重训、只改采样器：DDIM（50 步）→ DPM-Solver / DPM-Solver++（Lu 等 2022：利用概率流 ODE 的半线性结构——线性部分解析积分、非线性部分高阶近似——10–20 步达到 DDIM 50 步质量）→ UniPC（预测—校正）。这些是 `diffusers` 里默认的采样器。极限约 10 步——再少，ODE 的离散化误差主导。
+
+### 2. 步数蒸馏
+
+要到 1–4 步，需要训练一个新模型：
+
+- **Progressive distillation**（Salimans & Ho 2022）：学生学习用一步模拟教师的两步；反复，每轮步数减半。$$1000 \to 4$$ 需要 8 轮。质量在 4 步以下明显下降。
+- **Consistency models**（Song 等 2023）：让网络学一个"一致性函数"$$f(x_t, t) = x_0$$——ODE 轨迹上任何一点都映射到同一个终点。训练时要求相邻两个时间点的输出一致（consistency distillation 用教师给出相邻点；consistency training 不用教师）。一步生成可用，多步（2–4）更好。**LCM**（Latent Consistency Models，Luo 等 2023）把它用在 SD 的 latent 上，4 步生成质量接近 SD 25 步；LCM-LoRA 让蒸馏只训一个 LoRA、可插到任何 SD 微调模型上。
+- **对抗蒸馏**（ADD，Sauer 等 2023；SDXL-Turbo）：学生一步生成的图既要接近教师的多步结果（蒸馏损失）又要骗过一个判别器（对抗损失，判别器用 DINOv2 特征）。1 步可用、4 步很好；对抗损失让细节锐利但多样性降低。**LADD**（潜空间对抗蒸馏）把判别器放到 latent 空间，是 SD3-Turbo 的方法。
+- **Rectified flow 的 reflow**（上一篇第三章）：让轨迹变直，1–2 步；InstaFlow 用它把 SD 1.5 蒸到 1 步。
+- **分布匹配蒸馏**（DMD，Yin 等 2024）：让学生的输出分布匹配教师的分布（用两个分数网络估计 KL 梯度），1 步；DMD2 去掉了回归损失、加 GAN，是 2024 年 1 步生成的最强方法之一。
+
+FLUX.1-schnell 是 FLUX.1 经过（未公开细节的）对抗蒸馏的 1–4 步版本；FLUX.1-dev 是 guidance 蒸馏（去掉 CFG 的两倍成本）但保持 28 步。
+
+### 3. 蒸馏的代价
+
+蒸馏模型的质量上限是教师；1 步模型的多样性与细节通常低于教师的多步；蒸馏本身要几千到几万 GPU 小时（比预训练便宜一到两个量级）；蒸馏后的模型对 guidance scale 与负 prompt 的响应变了（guidance 已经烤进去了）。以及一个与 [L6](/efficient-inference-and-compression-for-llms.html) 平行的教训：**蒸馏的评测要用人类偏好或 GenEval 一类的组合评测，FID 不够**——FID 对 1 步模型的模式坍缩不敏感。
+
+## 九、视频生成
 
 ### 1. 时空 patch
 
@@ -339,31 +417,6 @@ Table: 视频生成模型的配方对照
 
 HunyuanVideo 13B 生成 5 秒 720p：token 数约 $$\big((129 - 1)/4 + 1\big) \times (720/16) \times (1280/16) = 33 \times 45 \times 80 \approx 119K$$ 个（patch 2 后），50 步，每步线性项 $$2 \times 6.8B \times 119K \approx 1.6$$ PFLOPs（每个 token 只经过双流块的一条流与单流块，约 6.8B 参数，而不是全部 13B），attention 项 $$4 L N^2 d = 4 \times 60 \times 119K^2 \times 3072 \approx 10.5$$ PFLOPs——是线性项的 6 倍多，一步约 12 PFLOPs，50 步总计约 600 PFLOPs——FLUX 一张图按同一口径（每 token 约 6.45B 参数，含 attention 项）约 2.1 PFLOPs，视频是它的近 300 倍，单卡 H100 二十多分钟，实际都在多卡序列并行上跑。视频生成是 attention 主导的负载，这笔账的系统含义在 Infra 地图的 12[《多模态与生成模型的推理基础设施》](/diffusion-model-inference-infrastructure.html)里展开。视频生成是当前算力最密集的生成任务，也是步数蒸馏（CausVid、Self-Forcing 一类的自回归 + 蒸馏）最迫切的领域。
 
-## 九、扩散的后训练
-
-### 1. 与 LLM 后训练的对应
-
-扩散模型的"后训练"发展出与 [L5](/post-training-from-sft-to-verifiable-rewards.html) 平行的一套：
-
-| LLM | 扩散 | 备注 |
-|---|---|---|
-| SFT on 高质量数据 | 美学微调（PixArt 阶段 3、SDXL refiner、Emu 的 2000 张精选图） | Emu（Meta 2023）：几千张高质量图的微调显著提升美学 |
-| DPO | **Diffusion-DPO**（Wallace 等 2023）：偏好对（人类选的好 / 差图），把 DPO 的目标推广到扩散的 ELBO 上 | Pick-a-Pic 数据集；SDXL-DPO 在人类偏好上显著提升 |
-| RM + RL | 奖励微调：用 ImageReward / HPS / PickScore 一类的偏好模型做奖励，ReFL / DRaFT 直接对生成图的奖励反传梯度（通过采样链）；DDPO 用 PPO | 奖励过优化（reward hacking）同样存在——图变得"过度美化" |
-| RLVR | 可验证奖励：OCR 检查文字渲染、检测器检查物体数量与位置、VQA 模型检查 prompt 遵循（GenEval 式） | 2025 年的 Flow-GRPO、DanceGRPO 把 GRPO 搬到 flow matching 模型上 |
-
-Table: 扩散模型后训练与 LLM 后训练的对应
-
-### 2. Diffusion-DPO 的形式
-
-DPO 的目标需要 $$\log \pi(y \mid x)$$，扩散模型的似然不可直接算，用 ELBO 替代：对偏好对 $$(x^w, x^l)$$，在同一个 $$t$$ 与噪声下比较两者的去噪误差，
-
-$$
-\mathcal{L} = -\mathbb{E} \log \sigma\Big( -\beta T\, \omega(t) \big[ (\lVert \epsilon^w - \epsilon_\theta(x^w_t) \rVert^2 - \lVert \epsilon^w - \epsilon_{ref}(x^w_t) \rVert^2) - (\lVert \epsilon^l - \epsilon_\theta(x^l_t) \rVert^2 - \lVert \epsilon^l - \epsilon_{ref}(x^l_t) \rVert^2) \big] \Big)
-$$
-
-即"让模型相对参考模型在好图上的去噪误差降得比在差图上多"。它继承了 DPO 的全部性质（《[后训练（04）：离线 RL：从 RLHF 目标推出 DPO 及其变体](/offline-rl-dpo-and-its-family.html)》），包括似然同降与过优化。
-
 ## 十、动手（建议）
 
 用 `diffusers`，一张 24 GB 卡：
@@ -388,11 +441,11 @@ $$
 | 文本编码器 | CLIP（对齐、词袋）→ T5-XXL（语言）→ LLM | Imagen：换 T5 比放大扩散更有效 |
 | recaption | 密集 caption 让条件变强；推理时 prompt 扩写 | DALL-E 3 95% 合成 |
 | 配方 | bucket 多宽高比<br/>微条件（尺寸、裁剪）<br/>美学过滤<br/>两阶段分辨率<br/>分辨率平移 | 数据质量 > 结构 |
+| 后训练 | 美学微调<br/>Diffusion-DPO（ELBO 替代似然）<br/>奖励微调<br/>可验证奖励 + GRPO | 与 L5 平行，含 reward hacking |
+| 成本 | SD 1.5 80 T / 3 s<br/>FLUX 2.8 P / 12 s<br/>7B LLM 1000 token 14 T / 25 s | 扩散 compute-bound、无自回归 KV、按步数 / 分辨率组 batch |
 | 求解器 | DPM-Solver / UniPC 10–20 步 | 不重训的极限 |
 | 步数蒸馏 | progressive → consistency（LCM 4 步）→ 对抗（Turbo 1–4 步）→ DMD2（1 步） | 上限是教师<br/>多样性降<br/>FID 不够评 |
-| 成本 | SD 1.5 80 T / 3 s<br/>FLUX 2.8 P / 12 s<br/>7B LLM 1000 token 14 T / 25 s | 扩散 compute-bound、无自回归 KV、按步数 / 分辨率组 batch |
 | 视频 | 3D VAE（4× 时间、8× 空间）+ 时空 patch + 全 3D attention；5 s 720p ≈ 100K token | HunyuanVideo 13B ≈ 600 P（attention 占八成以上），同口径下 FLUX 的近 300× |
-| 后训练 | 美学微调<br/>Diffusion-DPO（ELBO 替代似然）<br/>奖励微调<br/>可验证奖励 + GRPO | 与 L5 平行，含 reward hacking |
 
 Table: Latent diffusion 与 DiT 的规则小结
 
@@ -440,4 +493,4 @@ Table: Latent diffusion 与 DiT 的规则小结
 
 [^q0]: 因为像素空间的扩散把大部分算力花在人眼不分辨的高频细节上，而 VAE 能用一次确定性的解码重建这些细节——扩散只需在 48 倍小的空间里学语义与结构，训练算力降一个量级；代价是 VAE 的瓶颈，SD3 用 16 通道放宽它。详见[第二章](#二latent-diffusion)。
 [^q1]: 赢在 **scaling**：把 latent 切成 patch 用标准 Transformer 处理后，FID 随 GFLOPs 平滑下降、与参数怎么分配无关，工程师知道「加算力就变好」，而 U-Net 的多尺度结构没有这样的规律；MMDiT 进一步让文本 token 进入同一个 attention 与图像深度交互。详见[第三章](#三从-u-net-到-dit)。
-[^q2]: 一张 FLUX 图是 2.8 PFLOPs、一次 7B LLM 回答是 14 TFLOPs，相差 200 倍，时间却相近——因为扩散每步是 4096 个 token 的并行前向、compute-bound、MFU 高，LLM 每步是 1 个 token、memory-bound、MFU 1%；所以扩散没有自回归的 KV cache、不需要 token 级 continuous batching，它的加速手段是把 50 步蒸成 4 步。详见[第六章](#六采样加速)、[第七章](#七成本结构)。
+[^q2]: 一张 FLUX 图是 2.8 PFLOPs、一次 7B LLM 回答是 14 TFLOPs，相差 200 倍，时间却相近——因为扩散每步是 4096 个 token 的并行前向、compute-bound、MFU 高，LLM 每步是 1 个 token、memory-bound、MFU 1%；所以扩散没有自回归的 KV cache、不需要 token 级 continuous batching，它的加速手段是把 50 步蒸成 4 步。详见[第七章](#七成本结构)、[第八章](#八采样加速)。详见[第六章](#八采样加速)、[第七章](#七成本结构)。

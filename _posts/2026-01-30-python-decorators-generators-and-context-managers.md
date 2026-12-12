@@ -25,7 +25,7 @@ updated: 2026-11-18
 
 | 写法 | 建立在什么之上 |
 | :--- | :--- |
-| 装饰器 | 闭包（[《作用域与闭包》](/python-scopes-and-closures.html)）+ 描述符（[《对象模型与协议》的「描述符协议：属性查找的可编程点」一节](/python-object-model-and-protocols.html#4-描述符协议属性查找的可编程点)） |
+| 装饰器 | 闭包（[《作用域与闭包》](/python-scopes-and-closures.html)）+ 描述符（[《对象模型与协议》的「描述符协议：属性查找的可编程点」一节](/python-object-model-and-protocols.html#3-描述符协议属性查找的可编程点)） |
 | 生成器 | 帧（[《代码如何被执行》](/python-execution-model-code-objects-functions-and-frames.html)）+ 迭代协议（[《对象模型与协议》的「迭代协议：可迭代对象与迭代器」一节](/python-object-model-and-protocols.html#3-迭代协议可迭代对象与迭代器)） |
 | 上下文管理器 | 特殊方法 `__enter__` / `__exit__`；`contextlib` 的实现又建立在生成器之上 |
 
@@ -73,7 +73,7 @@ Table: 本文的章节安排
 
 ## 二、装饰器：用闭包和描述符改写调用路径
 
-`runner.py` 里的 `@registered("runner")` 让 `Runner` 在被定义的同时进入注册表。装饰器的全部机制在前面已经准备好了：函数是对象（[《代码如何被执行》](/python-execution-model-code-objects-functions-and-frames.html)），闭包能记住参数（[《作用域与闭包》](/python-scopes-and-closures.html)），类属性上的函数是描述符（[《对象模型与协议》的「描述符协议：属性查找的可编程点」一节](/python-object-model-and-protocols.html#4-描述符协议属性查找的可编程点)）。
+`runner.py` 里的 `@registered("runner")` 让 `Runner` 在被定义的同时进入注册表。装饰器的全部机制在前面已经准备好了：函数是对象（[《代码如何被执行》](/python-execution-model-code-objects-functions-and-frames.html)），闭包能记住参数（[《作用域与闭包》](/python-scopes-and-closures.html)），类属性上的函数是描述符（[《对象模型与协议》的「描述符协议：属性查找的可编程点」一节](/python-object-model-and-protocols.html#3-描述符协议属性查找的可编程点)）。
 
 ### 1. 基本机制
 
@@ -230,7 +230,7 @@ class Runner:
 - `wrapper(*args, **kwargs)` 的 `args[0]` 是 `self`/`cls`——因为 `wrapper` 作为普通函数放在类上，本身就是非数据描述符，绑定后 `self` 会正常传入。这是函数式装饰器能"透明"用于方法的原因。
 - §2 那种用类实现的装饰器**不能**透明用于方法：`LogCall` 实例没有 `__get__`，不是描述符，`obj.method` 得到的是 `LogCall` 实例本身，调用时不会传 `self`（报 `TypeError: S.m() missing 1 required positional argument: 'self'`）。要修复就给 `LogCall` 加一个 `__get__`，返回 `functools.partial(self, obj)` 或 `types.MethodType(self, obj)`。
 
-[《对象模型与协议》的「类与对象模型」一章](/python-object-model-and-protocols.html#二类与对象模型对象如何被创建和查找)的知识在这里直接决定了代码能不能跑。
+[《对象模型与协议》的「属性查找」一章](/python-object-model-and-protocols.html#三属性查找objattr-的算法与描述符)的知识在这里直接决定了代码能不能跑。
 
 ### 7. 同步与异步装饰器
 
@@ -295,7 +295,7 @@ flowchart TB
     END --> CLOSED["<b>GEN_CLOSED</b><br/>g.gi_frame 为 None"]
 ```
 
-调用生成器函数不执行函数体，只创建一个生成器对象，它内部保留帧状态（可通过 `g.gi_frame` 观察）；第一次 `next()` 才开始执行；到 `yield` 处暂停，帧里的局部变量、指令位置全部保留（`g.gi_frame.f_locals` 可以直接看到）；函数体结束时通过 `StopIteration` 告知消费者。生成器的帧在两次 `next()` 之间仍然可恢复，这是惰性执行的基础。生成器同时实现了 `__iter__`（返回自己）和 `__next__`，所以它是[《对象模型与协议》的「对象协议」一章](/python-object-model-and-protocols.html#三对象协议语法背后的特殊方法)意义上的迭代器，可以直接放进 `for`。
+调用生成器函数不执行函数体，只创建一个生成器对象，它内部保留帧状态（可通过 `g.gi_frame` 观察）；第一次 `next()` 才开始执行；到 `yield` 处暂停，帧里的局部变量、指令位置全部保留（`g.gi_frame.f_locals` 可以直接看到）；函数体结束时通过 `StopIteration` 告知消费者。生成器的帧在两次 `next()` 之间仍然可恢复，这是惰性执行的基础。生成器同时实现了 `__iter__`（返回自己）和 `__next__`，所以它是[《对象模型与协议》的「对象协议」一章](/python-object-model-and-protocols.html#五对象协议语法背后的特殊方法)意义上的迭代器，可以直接放进 `for`。
 
 再用一个局部变量看“保留”的到底是什么：
 
@@ -571,9 +571,9 @@ class Runner:
 
 `runner = Runner(model)`：
 
-1. `Runner` 是类对象，调用它执行 `type.__call__(Runner, model)`（[《对象模型与协议》的「对象创建：`__new__`、`__init__` 与 `type.__call__`」一节](/python-object-model-and-protocols.html#7-对象创建__new____init__-与-type__call__)）；
+1. `Runner` 是类对象，调用它执行 `type.__call__(Runner, model)`（[《对象模型与协议》的「对象创建：`__new__`、`__init__` 与 `type.__call__`」一节](/python-object-model-and-protocols.html#2-对象创建__new____init__-与-type__call__)）；
 2. `Runner.__new__(Runner)` 分配实例（未重写，走 `object.__new__`）；
-3. [`Runner.__init__(instance, model)`](#init) 执行：`self.model = model`、`self.inference = True`，两次赋值走默认 `__setattr__`，写入实例 `__dict__`（[《对象模型与协议》的「实例属性与类属性」一节](/python-object-model-and-protocols.html#2-实例属性与类属性)）；
+3. [`Runner.__init__(instance, model)`](#init) 执行：`self.model = model`、`self.inference = True`，两次赋值走默认 `__setattr__`，写入实例 `__dict__`（[《对象模型与协议》的「实例属性与类属性」一节](/python-object-model-and-protocols.html#1-实例属性与类属性)）；
 4. 返回实例，名称 `runner` 绑定到它。
 
 ### 3. 调用阶段
@@ -581,8 +581,8 @@ class Runner:
 `output = runner(batch)`：
 
 1. 解释器在 `type(runner)` 上查找 `__call__` 槽位（[《对象模型与协议》的「语法到特殊方法的映射，且在类型上查找」一节](/python-object-model-and-protocols.html#1-语法到特殊方法的映射且在类型上查找)），找到 [`Runner.__call__`](#call)；
-2. 函数作为非数据描述符被绑定，`self = runner`（[《对象模型与协议》的「方法绑定、`classmethod`、`staticmethod`、`property`：描述符的四种形态」一节](/python-object-model-and-protocols.html#5-方法绑定classmethodstaticmethodproperty描述符的四种形态)），创建新的执行帧（[《执行模型》的「执行帧与调用栈」一章](/python-execution-model-code-objects-functions-and-frames.html#四执行帧与调用栈)）；
-3. `self.inference`：类 MRO 上没有同名描述符，实例 `__dict__` 中命中（[《对象模型与协议》的「属性查找算法：`object.__getattribute__`」一节](/python-object-model-and-protocols.html#3-属性查找算法object__getattribute__) 的 ③ 实例字典）；
+2. 函数作为非数据描述符被绑定，`self = runner`（[《对象模型与协议》的「方法绑定、`classmethod`、`staticmethod`、`property`：描述符的四种形态」一节](/python-object-model-and-protocols.html#4-方法绑定classmethodstaticmethodproperty描述符的四种形态)），创建新的执行帧（[《执行模型》的「执行帧与调用栈」一章](/python-execution-model-code-objects-functions-and-frames.html#四执行帧与调用栈)）；
+3. `self.inference`：类 MRO 上没有同名描述符，实例 `__dict__` 中命中（[《对象模型与协议》的「属性查找算法：`object.__getattribute__`」一节](/python-object-model-and-protocols.html#2-属性查找算法object__getattribute__) 的 ③ 实例字典）；
 4. `InferenceContext()` 创建上下文管理器实例；
 5. `with context:` 调用 [`__enter__`](#ctx)，打印 `enter inference mode`（第四章 §1）；
 6. `self.model(batch)`：`model` 是什么类型就走什么类型的 `__call__`——如果是 `nn.Module`，进入 `_wrapped_call_impl` → hooks → `forward`（[《对象模型与协议》的「可调用对象：`__call__`」一节](/python-object-model-and-protocols.html#2-可调用对象__call__)）；

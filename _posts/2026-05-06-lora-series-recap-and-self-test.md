@@ -17,26 +17,26 @@ updated: 2026-11-23
 
 | 问题 | 答案 | 在哪篇 |
 |---|---|---|
-| LoRA 的公式 | $$y = Wx + \frac{\alpha}{r}BAx$$，$$A \in \mathbb{R}^{r \times d_{in}}$$ 随机、$$B \in \mathbb{R}^{d_{out} \times r}$$ 为零，$$W$$ 冻结 | 01 §2 |
-| 两个梯度 | $$\partial \mathcal{L}/\partial B = sG(Ax)^\top$$，$$\partial \mathcal{L}/\partial A = sB^\top Gx^\top$$<br/>没人算 $$\partial \mathcal{L}/\partial W$$<br/>$$\partial \mathcal{L}/\partial x = W^\top G + \cdots$$ 必须穿过 $$W$$ | 01 §2.2 |
-| 可训练参数 | $$r(d_{in} + d_{out})$$ 每矩阵；0.5B 全部线性层 $$r=16$$ 是 8.8M（1.78%），8B 是 41.9M（0.52%） | 01 §3.1 |
-| 训练状态 | $$2N_{total} + 14N_{trainable}$$ 字节；8B：120 GiB → 15.5 GiB，96% 是冻结权重 | 01 §3.2 |
-| 计算量 | 每 token 约 $$4N$$ 对全量 $$6N$$，只省 1/3<br/>kernel 数翻三倍<br/>激活值一分不省 | 01 §3.3–3.5 |
-| ΔW 低秩吗 | 全量微调的 $$\Delta W$$ 本身高秩，但截到秩 16 装回去效果几乎不掉 | 01 §4 |
-| $$r$$ | 4 → 16 收益大，16 → 64 收益小，遗忘随之增大 | 02 §2 |
-| `target_modules` | `all-linear`（不含 lm_head、embedding）比只挂 attention 重要，比加 $$r$$ 重要 | 02 §3 |
-| $$\alpha$$ | scaling $$= \alpha/r$$，与 lr 是一个旋钮的两面：越大学得越猛、忘得越多<br/>固定 $$\alpha$$ 加大 $$r$$ 会压掉更新<br/>$$\alpha = 2r$$ 或 rsLoRA（$$\alpha/\sqrt r$$） | 02 §4 |
-| lr | $$10^{-4} \sim 5 \times 10^{-4}$$，比全量大 10–20 倍；太大会遗忘 | 02 §5 |
-| 初始化 | PiSSA / OLoRA / CorDA 改底座、发布要转换<br/>EVA 不改底座<br/>LoftQ 只对 QLoRA | 02 §6 |
-| DoRA | 幅度方向分开训，小 $$r$$ 收益大（$$r = 16$$ 上与 LoRA 相同），每步要构造 $$W + BA$$、慢 27% | 02 §7 |
-| QLoRA | NF4（正态分位数 16 格点）+ 双重量化（0.127 bit/参数）+ 分页优化器；只动冻结权重那本账 | 02 §8 |
-| adapter 文件 | 只有 $$A$$、$$B$$（BF16 下 0.5B 17 MB、8B 84 MB）；必须与训练时的底座配对，`base_model_name_or_path` 不校验 | 03 §1 |
-| 合并 | $$W \mathrel{+}= sBA$$，logits 差在舍入量级<br/>BF16 下要在 FP32 里加<br/>合并后与底座一样大 | 03 §2 |
-| 换精度 | FP32 ↔ NF4、先合并再量化：差别与量化误差同量级，要重测 | 03 §3 |
-| 多 adapter | `set_adapter` 零拷贝；合成不同任务用 `cat`/`svd`，`linear` 有交叉项 | 03 §4 |
-| 参考模型 | `disable_adapter()` 就是训练开始时的策略；trl 里 `ref_model=None` | 03 §4.3 |
-| 服务 | 8B 50 个客户：合并 800 GB 对 multi-LoRA 20 GB；显存按 `max_loras × max_lora_rank` 预留 | 03 §5 |
-| 新 token | embedding 冻结所以学不会；`trainable_token_indices` 几 KB，`modules_to_save` 136M | 03 §6 |
+| LoRA 的公式 | $$y = Wx + \frac{\alpha}{r}BAx$$，$$A \in \mathbb{R}^{r \times d_{in}}$$ 随机、$$B \in \mathbb{R}^{d_{out} \times r}$$ 为零，$$W$$ 冻结 | 01 §3 |
+| 两个梯度 | $$\partial \mathcal{L}/\partial B = sG(Ax)^\top$$，$$\partial \mathcal{L}/\partial A = sB^\top Gx^\top$$<br/>没人算 $$\partial \mathcal{L}/\partial W$$<br/>$$\partial \mathcal{L}/\partial x = W^\top G + \cdots$$ 必须穿过 $$W$$ | 01 §3.2 |
+| 可训练参数 | $$r(d_{in} + d_{out})$$ 每矩阵；0.5B 全部线性层 $$r=16$$ 是 8.8M（1.78%），8B 是 41.9M（0.52%） | 01 §4.1 |
+| 训练状态 | $$2N_{total} + 14N_{trainable}$$ 字节；8B：120 GiB → 15.5 GiB，96% 是冻结权重 | 01 §4.2 |
+| 计算量 | 每 token 约 $$4N$$ 对全量 $$6N$$，只省 1/3<br/>kernel 数翻三倍<br/>激活值一分不省 | 01 §4.3–4.5 |
+| ΔW 低秩吗 | 全量微调的 $$\Delta W$$ 本身高秩，但截到秩 16 装回去效果几乎不掉 | 01 §5 |
+| $$r$$ | 4 → 16 收益大，16 → 64 收益小，遗忘随之增大 | 02 §3 |
+| `target_modules` | `all-linear`（不含 lm_head、embedding）比只挂 attention 重要，比加 $$r$$ 重要 | 02 §4 |
+| $$\alpha$$ | scaling $$= \alpha/r$$，与 lr 是一个旋钮的两面：越大学得越猛、忘得越多<br/>固定 $$\alpha$$ 加大 $$r$$ 会压掉更新<br/>$$\alpha = 2r$$ 或 rsLoRA（$$\alpha/\sqrt r$$） | 02 §5 |
+| lr | $$10^{-4} \sim 5 \times 10^{-4}$$，比全量大 10–20 倍；太大会遗忘 | 02 §6 |
+| 初始化 | PiSSA / OLoRA / CorDA 改底座、发布要转换<br/>EVA 不改底座<br/>LoftQ 只对 QLoRA | 02 §7 |
+| DoRA | 幅度方向分开训，小 $$r$$ 收益大（$$r = 16$$ 上与 LoRA 相同），每步要构造 $$W + BA$$、慢 27% | 02 §8 |
+| QLoRA | NF4（正态分位数 16 格点）+ 双重量化（0.127 bit/参数）+ 分页优化器；只动冻结权重那本账 | 02 §9 |
+| adapter 文件 | 只有 $$A$$、$$B$$（BF16 下 0.5B 17 MB、8B 84 MB）；必须与训练时的底座配对，`base_model_name_or_path` 不校验 | 03 §2 |
+| 合并 | $$W \mathrel{+}= sBA$$，logits 差在舍入量级<br/>BF16 下要在 FP32 里加<br/>合并后与底座一样大 | 03 §4 |
+| 换精度 | FP32 ↔ NF4、先合并再量化：差别与量化误差同量级，要重测 | 03 §5 |
+| 多 adapter | `set_adapter` 零拷贝；合成不同任务用 `cat`/`svd`，`linear` 有交叉项 | 03 §6 |
+| 参考模型 | `disable_adapter()` 就是训练开始时的策略；trl 里 `ref_model=None` | 03 §6.3 |
+| 服务 | 8B 50 个客户：合并 800 GB 对 multi-LoRA 20 GB；显存按 `max_loras × max_lora_rank` 预留 | 03 §7 |
+| 新 token | embedding 冻结所以学不会；`trainable_token_indices` 几 KB，`modules_to_save` 136M | 03 §3 |
 
 Table: 三篇正文的速查表
 
@@ -90,19 +90,19 @@ $$W' = W + \frac{\alpha}{r}BA$$。[《低秩假设》](/lora-low-rank-hypothesis
 
 | 误区 | 事实 | 在哪篇 |
 |---|---|---|
-| "LoRA 可训练参数少 100 倍，所以训练快 100 倍" | 只省对权重的梯度；对输入的梯度照算，FLOPs 只省 1/3，kernel 数翻三倍，CPU 上甚至更慢 | 01 §3.3、§3.5 |
-| "LoRA 省显存，长序列也不怕" | 激活值一分不省，batch 4 × 512 的激活已经比 LoRA 全部训练状态大；长序列仍要梯度检查点 | 01 §3.4 |
-| "$$\Delta W$$ 是低秩的，所以 LoRA 等价于全量" | $$\Delta W$$ 高秩，有用部分低秩；知识注入与继续预训练上 LoRA 明显不如全量 | 01 §4、§6 |
-| "$$r$$ 越大越好" | 边际收益递减，遗忘增大；固定 $$\alpha$$ 时大 $$r$$ 还会被 $$\alpha/r$$ 压掉更新 | 02 §2、§4 |
-| "只挂 q、v 就够了（论文这么做的）" | 论文是 2021 年 GPT-3 的设定；QLoRA 之后的共识是全部线性层更重要 | 02 §3 |
-| "LoRA 用全量的 lr" | 要大 10–20 倍；$$10^{-5}$$ 下 80 步几乎学不到东西 | 02 §5 |
-| "LoRA 不会遗忘" | lr 合适时忘得少，因为学得也少；lr $$10^{-3}$$ 下遗忘超过全量 | 02 §5 |
-| "PiSSA 的 adapter 可以直接发布" | 它对着改过的 $$W_{res}$$ 学，装到原始 $$W$$ 上会坏；要转换 | 02 §6、03 §1.3 |
-| "adapter 写了 `base_model_name_or_path`，装错底座会报错" | 不校验，形状对得上就能加载；换底座效果不可预测 | 03 §1 |
-| "BF16 模型直接 `W += ΔW` 合并" | $$\Delta W$$ 小于 $$W$$ 的一个 ulp，大部分丢失；要在 FP32 里加 | 03 §2 |
-| "两个 adapter 用 `linear` 加权就是两个任务都会" | 有交叉项 $$B_1A_2 + B_2A_1$$；不同任务用 `cat`/`svd` | 03 §4.2 |
-| "LoRA 训 DPO 要再放一份参考模型" | `disable_adapter()` 就是参考模型，8B 省 16 GB | 03 §4.3 |
-| "加了新 token，LoRA 训一训就会用了" | embedding 与 lm_head 冻结，新 token 那一行永远不动 | 03 §6 |
+| "LoRA 可训练参数少 100 倍，所以训练快 100 倍" | 只省对权重的梯度；对输入的梯度照算，FLOPs 只省 1/3，kernel 数翻三倍，CPU 上甚至更慢 | 01 §4.3、§4.5 |
+| "LoRA 省显存，长序列也不怕" | 激活值一分不省，batch 4 × 512 的激活已经比 LoRA 全部训练状态大；长序列仍要梯度检查点 | 01 §4.4 |
+| "$$\Delta W$$ 是低秩的，所以 LoRA 等价于全量" | $$\Delta W$$ 高秩，有用部分低秩；知识注入与继续预训练上 LoRA 明显不如全量 | 01 §5、§6 |
+| "$$r$$ 越大越好" | 边际收益递减，遗忘增大；固定 $$\alpha$$ 时大 $$r$$ 还会被 $$\alpha/r$$ 压掉更新 | 02 §3、§5 |
+| "只挂 q、v 就够了（论文这么做的）" | 论文是 2021 年 GPT-3 的设定；QLoRA 之后的共识是全部线性层更重要 | 02 §4 |
+| "LoRA 用全量的 lr" | 要大 10–20 倍；$$10^{-5}$$ 下 80 步几乎学不到东西 | 02 §6 |
+| "LoRA 不会遗忘" | lr 合适时忘得少，因为学得也少；lr $$10^{-3}$$ 下遗忘超过全量 | 02 §6 |
+| "PiSSA 的 adapter 可以直接发布" | 它对着改过的 $$W_{res}$$ 学，装到原始 $$W$$ 上会坏；要转换 | 02 §7、03 §2.3 |
+| "adapter 写了 `base_model_name_or_path`，装错底座会报错" | 不校验，形状对得上就能加载；换底座效果不可预测 | 03 §2 |
+| "BF16 模型直接 `W += ΔW` 合并" | $$\Delta W$$ 小于 $$W$$ 的一个 ulp，大部分丢失；要在 FP32 里加 | 03 §4 |
+| "两个 adapter 用 `linear` 加权就是两个任务都会" | 有交叉项 $$B_1A_2 + B_2A_1$$；不同任务用 `cat`/`svd` | 03 §6.2 |
+| "LoRA 训 DPO 要再放一份参考模型" | `disable_adapter()` 就是参考模型，8B 省 16 GB | 03 §6.3 |
+| "加了新 token，LoRA 训一训就会用了" | embedding 与 lm_head 冻结，新 token 那一行永远不动 | 03 §3 |
 
 Table: 常见误区
 
@@ -145,25 +145,25 @@ Table: 常见误区
 6. 一个团队用 $$r = 8$$、只挂 q v、lr $$10^{-5}$$、$$\alpha = 8$$ 训了 3 个 epoch，说"LoRA 效果比全量差很多"。按三篇的内容，列出至少四个该检查的地方，按可能性排序。
 
    <details markdown="1"><summary>答案</summary>
-   ① lr $$10^{-5}$$ 对 LoRA 太小（02 §5，最常见）；② 只挂 q v，MLP 没动（02 §3）；③ $$r = 8$$、$$\alpha = 8$$ scaling 只有 1（02 §4，与 lr 叠加更小）；④ 若任务是知识注入或领域差得远，低秩假设本身不成立（01 §6）；⑤ 若加了新 token，embedding 没训（03 §6）。先把配置改成默认起点（$$r = 16$$、all-linear、$$\alpha = 32$$、lr $$10^{-4}$$）再比。
+   ① lr $$10^{-5}$$ 对 LoRA 太小（02 §6，最常见）；② 只挂 q v，MLP 没动（02 §4）；③ $$r = 8$$、$$\alpha = 8$$ scaling 只有 1（02 §5，与 lr 叠加更小）；④ 若任务是知识注入或领域差得远，低秩假设本身不成立（01 §6）；⑤ 若加了新 token，embedding 没训（03 §3）。先把配置改成默认起点（$$r = 16$$、all-linear、$$\alpha = 32$$、lr $$10^{-4}$$）再比。
    </details>
 
 7. 用 QLoRA（NF4 底座）训好一个 adapter，线上想用 BF16 底座并合并后交给 vLLM。写出步骤，并说明每一步的数值等价程度与要测什么。
 
    <details markdown="1"><summary>答案</summary>
-   ① 加载 BF16 底座 + adapter（adapter 是对 NF4 底座学的，装到 BF16 上差别与底座量化误差同量级，03 §3）；② 在验证集上算一次 loss，与训练日志比（03 §2.1）；③ `merge_and_unload`，FP32 里加再转 BF16（03 §2.2）；④ 合并前后 logits 差应在 $$10^{-5}$$ 以下；⑤ 若线上要 INT4/FP8，对合并后的模型再量化并重测。若差别不可接受，改用 NF4 底座 + adapter 不合并的方案服务。
+   ① 加载 BF16 底座 + adapter（adapter 是对 NF4 底座学的，装到 BF16 上差别与底座量化误差同量级，03 §5）；② 在验证集上算一次 loss，与训练日志比（03 §4.1）；③ `merge_and_unload`，FP32 里加再转 BF16（03 §4.2）；④ 合并前后 logits 差应在 $$10^{-5}$$ 以下；⑤ 若线上要 INT4/FP8，对合并后的模型再量化并重测。若差别不可接受，改用 NF4 底座 + adapter 不合并的方案服务。
    </details>
 
 8. 一个底座要服务 30 个客户，其中 25 个是"改口吻"的小 adapter（$$r = 8$$），5 个是"加领域知识"的大需求。给出方案与依据。
 
    <details markdown="1"><summary>答案</summary>
-   25 个口吻 adapter 走 multi-LoRA（低秩假设成立，01 §6；$$r = 8$$ 够，可加 DoRA，02 §7；服务账 03 §5）。5 个知识需求先用大 $$r$$ + all-linear + 数据回放试，验证集与遗忘都要看（02 §2、§5）；不够就全量微调各出一个模型，单独部署。两类不要用 `linear` 合成（03 §4.2）。
+   25 个口吻 adapter 走 multi-LoRA（低秩假设成立，01 §6；$$r = 8$$ 够，可加 DoRA，02 §8；服务账 03 §7）。5 个知识需求先用大 $$r$$ + all-linear + 数据回放试，验证集与遗忘都要看（02 §3、§6）；不够就全量微调各出一个模型，单独部署。两类不要用 `linear` 合成（03 §6.2）。
    </details>
 
 9. LoRA 训 GRPO，`beta > 0`。参考模型的 logits 怎么来？与 DPO 比，这里省下的显存与算力各是多少？如果 GRPO 中途把 adapter `merge` 进底座会发生什么？
 
    <details markdown="1"><summary>答案</summary>
-   `disable_adapter()` 下再前向一次（03 §4.3）。省一份模型显存（8B 16 GB）与一份权重读取，不省参考前向的计算——DPO 同理。中途 merge 后，"关掉 adapter"得到的不再是初始策略而是当前策略，KL 项恒为 0，参考模型形同虚设。
+   `disable_adapter()` 下再前向一次（03 §6.3）。省一份模型显存（8B 16 GB）与一份权重读取，不省参考前向的计算——DPO 同理。中途 merge 后，"关掉 adapter"得到的不再是初始策略而是当前策略，KL 项恒为 0，参考模型形同虚设。
    </details>
 
 ### C. 面试题

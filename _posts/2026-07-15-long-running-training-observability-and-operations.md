@@ -58,6 +58,7 @@ flowchart TB
   SLOW --> LOC
   LOC --> OPS
   COST -.->|"清单与复盘反过来决定下次采什么"| COL
+  COST -->|"前几章的采集、告警与流程落成文件，先演练一次 hang"| LED["<b>train-ledger：指标导出、告警与 hang 演练（第八章）</b><br/>• jsonl_exporter.py 把每 rank 的 JSONL 变成 Prometheus 指标<br/>• alerts.yml 与 panels.md：第五章的规则与面板<br/>• fr_hang_drill.py 验证 dump 拿得到、读得懂"]
   classDef collect fill:#e3f2fd,stroke:#1e6bb8;
   classDef judge fill:#fff8e1,stroke:#c58a00;
   classDef tool fill:#e8f5e9,stroke:#2e7d32;
@@ -66,6 +67,8 @@ flowchart TB
   class AL,Q judge;
   class HANG,SLOW,LOC tool;
   class OPS,COST ops;
+  classDef led fill:#f3e5f5,stroke:#6a1b9a;
+  class LED led;
 ```
 
 **说明**：
@@ -78,6 +81,7 @@ flowchart TB
 - **结论的粒度**：两条路径都要收敛到「某个 rank 的某次操作」或「某张卡的某个计数器」，停在「集群好像变慢了」上无法处置。
 - **运维流程**：开训清单保证信号在事故前就存在，runbook 把结论变成命令，复盘把检测与恢复的时间拆开（[第六章](#六运维流程)）。
 - **成本视角**：把一次事故和一项改进都折成 GPU 小时，决定先修哪一项（[第七章](#七成本视角)）。
+- **train-ledger：指标导出、告警与 hang 演练**：第二章的采集落成一个 JSONL exporter，第五章的规则与面板落成 `alerts.yml` 与 `panels.md`，再在 8 卡上故意制造一次 hang，验证第三章的 dump 与分析在自己的部署里走得通（[第八章](#八train-ledger指标导出告警规则与一次-hang-演练)）。
 
 这条链路上流动的不是模型状态，而是**观测数据本身**。它们的生命周期差别很大：有的只活在一个进程的内存里、写满就被覆盖，有的是节点上的文件、进程死了还在。排障时最常见的失败不是"没有这个指标"，而是"需要看它的时候它已经不存在了"，或者"只有卡住的那个进程自己看得见"：
 
@@ -187,8 +191,9 @@ DeepSpeed 这一列后文不再展开：它的计时与监控概念与 Megatron 
 | 五 | 告警设计 | page 与 record 的边界 · 规则表 · 抑制与合并 · 任务状态与告警的对应 |
 | 六 | 运维流程 | 开训检查清单 · 值班手册 · 复盘模板 |
 | 七 | 成本视角 | GPU 小时的换算 · 用它排优先级 |
-| 八 | 本文小结 | 要点 · 源码位置 · train-ledger 的 dash/ 与 `runbook.md` · Flight Recorder hang 演练 |
-| 九 | 自测 | 5 道题 |
+| 八 | train-ledger：指标导出、告警规则与一次 hang 演练 | `dash/jsonl_exporter.py`<br/>`dash/alerts.yml` 与 `panels.md`<br/>`chaos/fr_hang_drill.py` 与读法<br/>`runbook.md`<br/>train-ledger 的八个增量 |
+| 九 | 本文小结 | 要点 · 源码位置 |
+| 十 | 自测 | 5 道题 |
 
 Table: 本文的章节安排
 
@@ -264,7 +269,7 @@ Table: memory_stats 里本篇用到的键
 
 第二个来源是**每 rank 的阶段计时**。Megatron 的 `Timers` 在 `log_option='all'` 下给出每 rank 每阶段的时间，但要经过一次 all-gather 并打在一行里，千卡下这一行有一千个数字。torchtitan v0.3.0 的做法更适合大规模：`torchtitan/observability/structured_logger/` 是一个每 rank 写 JSONL 的结构化日志器，`init_structured_logger(source, output_dir)` 在每个进程里初始化一次，`log_trace_span("fwd_bwd")` 作为上下文管理器或装饰器写出 `fwd_bwd_start` / `fwd_bwd_end` 两条记录，`log_trace_instant()` 写点事件，`log_trace_scalar({...})` 写数值，`set_step(step)` 让之后的每条记录带上 step 号。`Trainer` 里已经埋好的 span 有 `step`、`fetching_batch`、`post_dataloading_process`、`fwd_bwd`、`optim`、`collect_dist_metrics`，以及初始化阶段的 `torch_distributed_init`、`model_parallelism_init`；数值有 `local_valid_tokens`、`global_valid_tokens`。每条记录由 `jsonl_handler.py` 的 `TraceJsonlFormatter` 写成一行 JSON，字段含 `rank`、`source`、`step`、`relative_step`、`time_us`、`log_type_name`（如 `fwd_bwd_end`）、`caller`（文件:行:函数），文件名为 `structured_logs/{source}.global_rank_{rank}.{时间戳}-{随机}.jsonl`。`gantt_generator.py` 的 `generate_gantt_trace(log_dir, output_path)` 把一个目录下所有 rank 的 JSONL 合成一个 Chrome trace JSON，在 Perfetto 里打开就是一张**所有 rank 同一时间轴的甘特图**——`fwd_bwd` 在哪个 rank 上总是最长、`fetching_batch` 在哪个 rank 上偶尔冒出来，一眼可见。配置项是 `DebugConfig.enable_structured_logging`（默认 `True`），自定义后端通过环境变量 `TITAN_STRUCT_LOGGER_HANDLERS` 指定 handler 工厂。
 
-这套东西的设计原则可以照搬：**每 rank 一个文件、追加写、不阻塞训练、事后合并**。它不做任何跨 rank 通信，所以不会成为新的 hang 源；它的数据粒度是"阶段"而不是"kernel"，所以文件大小可控（每 step 十几行）。它没有 Prometheus 后端，第八章的 `dash/` 会补一个。
+这套东西的设计原则可以照搬：**每 rank 一个文件、追加写、不阻塞训练、事后合并**。它不做任何跨 rank 通信，所以不会成为新的 hang 源；它的数据粒度是"阶段"而不是"kernel"，所以文件大小可控（每 step 十几行）。它没有 Prometheus 后端，[第八章](#八train-ledger指标导出告警规则与一次-hang-演练)的 `dash/` 会补一个。
 
 第三个来源是 CPU 侧：dataloader 的队列深度（`torch.utils.data.DataLoader` 没有直接暴露，torchtitan 用 `data_loading(s)` 间接反映）、进程的 CPU 利用率与 RSS（node exporter 的 `process_*` 或 cgroup 指标）、NCCL proxy 线程与 dataloader worker 是否在争同一批核。
 
@@ -883,7 +888,7 @@ Table: page 与 record 的边界
 
 ### 2. 规则
 
-Prometheus 规则的形式（完整文件见第八章的 `dash/alerts.yml`）：
+Prometheus 规则的形式（完整文件见[第八章](#八train-ledger指标导出告警规则与一次-hang-演练)的 `dash/alerts.yml`）：
 
 {% raw %}
 ```yaml title="三条 page 规则的核心表达式"
@@ -1028,7 +1033,7 @@ Table: 开训前的检查清单
 
 ### 2. 值班手册
 
-runbook 的形式是"症状 → 五分钟内的检查 → 处置 → 升级条件"，每个症状一节，每一步给出具体的命令或查询，而不是原则。骨架（完整模板在第八章的 `runbook.md`）：
+runbook 的形式是"症状 → 五分钟内的检查 → 处置 → 升级条件"，每个症状一节，每一步给出具体的命令或查询，而不是原则。骨架（[第八章](#八train-ledger指标导出告警规则与一次-hang-演练)的 `runbook.md` 按它写满五个症状）：
 
 ```text title="runbook 骨架：step 停止"
 症状：step 停止（TrainingStepStalled）
@@ -1126,71 +1131,11 @@ Table: 三项优化的投入与月度收益
 
 数字是假设下的估算，比例是可靠的：**可观测与运维的投入回收期以天计**，而它们常常是训练团队最后才做的事。
 
-## 八、本文小结
+## 八、train-ledger：指标导出、告警规则与一次 hang 演练
 
-### 1. 要点回顾
+本篇给练手项目加最后三件东西：指标导出与告警（`dash/`）、hang 演练（`chaos/fr_hang_drill.py`）和值班手册（`runbook.md`）。
 
-- **三层指标**：任务层（loss · grad norm · lr · token/s · MFU · step 时间与抖动 · step 是否前进）一份；进程层（每 rank 阶段时间 · 通信等待 · memory_stats · 数据队列）每 rank 一份；硬件层（温度 · 功耗 · 时钟 · XID · ECC · 行重映射 · 链路错误）每卡一份。"step 是否前进"是 hang 唯一可靠信号。
-- **采集**：Megatron 是 Timers（max/minmax/all，minmax 是 straggler 第一道探测）· `training_log()` · StragglerDetector；torchtitan 是 `MetricsProcessor.log()`（mfu = flops/token × tps / `get_peak_flops()`，FP8 时为 N/A）· 每 rank JSONL 的 structured_logger · gantt_generator；memory_stats 的 inactive_split_bytes / num_alloc_retries 看碎片；DCGM 的 DEV_* / PROF_* 看硬件。
-- **分工**：TB/W&B 按 step 看曲线；Prometheus 按时间与 rank 告警；训练进程写 JSONL、sidecar 暴露，避免千个抓取目标。
-- **观测对象的寿命**：JSONL、dump 文件、trace 是节点上的文件，进程死了还在；Flight Recorder 的环形缓冲、`memory_stats` 的计数器、watchdog 的心跳只活在进程内存里，不 dump 出来就随进程消失；"最近一次 step 完成的时间戳"必须由训练进程之外的东西读。
-- **每 rank**：torchrun --log-dir/--redirects/--tee/--local-ranks-filter；c10d 日志的 `[PG ID x Rank z]` 前缀；rank → host/GPU 映射表。
-- **Flight Recorder**：2.13.0 默认开（TORCH_FR_BUFFER_SIZE=2000，TORCH_NCCL_DUMP_ON_TIMEOUT=true，ENABLE_MONITORING=true）；要做的是把 TORCH_FR_DUMP_TEMP_FILE 指到可收集的路径、缓冲加大到 2 万、ASYNC_ERROR_HANDLING 保持 3。链路：watchdog 超时 → broadcastDumpSignal（TCPStore）→ 各 rank monitor 线程 dumpDebuggingInfo → DebugInfoWriter。手动：TORCH_NCCL_DEBUG_INFO_PIPE_FILE 命名管道 / `_dump_nccl_trace()`；分析：torchfrtrace → missing ranks / Culprit rank。
-- **FR 的边界**：只能发现通信层面的不一致；"No errors found" → 转硬件路径（dmesg XID、DCGM、IB 计数器）。
-- **py-spy**：`py-spy dump --pid --native`，只读无副作用；多数 rank 停在 wait、少数停在别处 → 少数是嫌疑人。
-- **DEBUG=DETAIL**：ProcessGroupWrapper 在发起前校验类型与形状；只用于 8 卡复现，不上生产。
-- **性能回归**：四个嫌疑各一个决定性指标：inactive_split_bytes / stdout 字节数 / data_loading(%) / SM_CLOCK；两份 trace 用 mfu_breakdown 做差。
-- **告警**：page：step 停止 · NaN · 连续重启失败 · checkpoint 失败 · 有效训练时间跌破 · MFU 掉 15% · XID/DBE；其余 record；按 job 聚合、抑制成串。
-- **流程**：开训清单 13 项（FR 演练与 page 通路测试最常被跳过）；runbook 症状 → 五分钟检查 → 处置 → 升级；复盘写检测时间与恢复分解。
-- **成本**：假设 2.5 $/卡时：1024 卡一天 6.1 万美元；1 MFU 点 ≈ 30 天任务的 0.7 天；告警 + runbook 每次事故省 ~30 min ≈ 512 GPU 小时。
-
-### 2. 本篇涉及的源码位置
-
-| 项目 | 路径 | 关键符号 / 内容 |
-|---|---|---|
-| PyTorch v2.13.0 | `torch/csrc/distributed/c10d/FlightRecorder.hpp` | `FlightRecorder<EventType>`：Entry（各字段）· record / update_state / retire_id / dump / dump_json · getCollectiveTrace / getPgConfig / getPgStatus<br/>DebugInfoWriter：write / getWriter / registerWriter<br/>version_val "2.10"<br/>TORCH_INCLUDE_STACK_TRACE / TORCH_INCLUDE_ONLY_ACTIVE<br/>dump_fr_trace / dump_fr_trace_json |
-|  | `torch/csrc/distributed/c10d/FlightRecorder.cpp` | DebugInfoWriter::getWriter 的默认路径（`$XDG_CACHE_HOME\|$HOME/.cache/torch/comm_lib_trace_rank_`）<br/>TORCH_FR_DUMP_TEMP_FILE / TORCH_NCCL_DEBUG_INFO_TEMP_FILE / TORCH_FR_DUMP_DYNAMIC_FILE_NAME |
-|  | `torch/csrc/distributed/c10d/FlightRecorderDetail.hpp` · `FlightRecorderCuda.cpp` | 模板实现；CUDA event 特化 |
-|  | `torch/csrc/distributed/c10d/ProcessGroupNCCL.hpp` | 环境变量定义：TORCH_NCCL_DUMP_ON_TIMEOUT / ENABLE_MONITORING / HEARTBEAT_TIMEOUT_SEC / TRACE_BUFFER_SIZE / WAIT_TIMEOUT_DUMP_MILSEC / COORD_CHECK_MILSEC / PROPAGATE_ERROR / DESYNC_DEBUG / ASYNC_ERROR_HANDLING / ENABLE_TIMING / LOG_CPP_STACK_ON_UNCLEAN_SHUTDOWN<br/>DumpPipe<br/>ErrorHandlingMode<br/>kProcessGroupNCCLDefaultTimeout（10 min）<br/>HeartbeatMonitor · Watchdog · DesyncDebugger |
-|  | `torch/csrc/distributed/c10d/ProcessGroupNCCL.cpp` | 构造函数读 traceBufferSize_ / debugInfoPipeFile_<br/>HeartbeatMonitor 构造函数的默认值<br/>HeartbeatMonitor::runLoop<br/>Watchdog::runLoop 的超时分支<br/>broadcastDumpSignal<br/>dumpDebuggingInfo<br/>getNCCLWatchdogTimeoutErrorMsg |
-|  | `torch/csrc/distributed/c10d/init.cpp` | `_dump_nccl_trace` / `_dump_nccl_trace_json` 的 Python 绑定 |
-|  | `torch/csrc/distributed/c10d/debug.cpp` · `debug.h` | TORCH_DISTRIBUTED_DEBUG 解析；DebugLevel |
-|  | `torch/csrc/distributed/c10d/ProcessGroupWrapper.hpp/.cpp` | DETAIL 下的发起前校验 |
-|  | `torch/distributed/distributed_c10d.py` | DETAIL 时包装 ProcessGroupWrapper |
-|  | `torch/distributed/flight_recorder/fr_trace.py` | main（torchfrtrace 入口，setup.py console_scripts） |
-|  | `torch/distributed/flight_recorder/components/config_manager.py` | JobConfig：全部命令行参数 |
-|  | `torch/distributed/flight_recorder/components/loader.py` | read_dir / read_dump / _determine_prefix |
-|  | `torch/distributed/flight_recorder/components/builder.py` | build_db / build_groups_memberships / build_collectives / transform_ft |
-|  | `torch/distributed/flight_recorder/components/types.py` | MatchState / MatchInfo / Op.match / EntryState.log / Database / Collective / NCCLCall / Group / Membership |
-|  | `torch/distributed/flight_recorder/components/utils.py` | error_analysis（四种情况）· just_print_entries · align_trace_from_beginning · check_no_missing_dump_files · check_version |
-|  | `torch/cuda/memory.py` | memory_stats（各键的文档）· reset_peak_memory_stats · _record_memory_history · _snapshot · _dump_snapshot · memory_summary |
-|  | `torch/distributed/run.py` | --log-dir / --redirects / --tee / --local-ranks-filter |
-| Megatron Core 0.18.0 | `megatron/core/timers.py` | TimerBase / DummyTimer / Timer / Timers：__call__ · _get_elapsed_time_all_ranks · _get_global_min_max_time · log · write |
-|  | `megatron/training/training.py` | training_log（timers_to_log 两级 · elapsed time per iteration · throughput per GPU · memory_stats 四项 · print_rank_last）<br/>train_step 返回 grad_norm / num_zeros_in_grad；stimer（StragglerDetector 单例）· stimer.report |
-|  | `megatron/training/config/training_config.py` | log_interval · timing_log_level · timing_log_option · log_throughput · log_timers_to_tensorboard · log_memory_to_tensorboard · log_memory_interval · log_params_norm · log_num_zeros_in_grad · log_max_attention_logit · log_energy |
-|  | `megatron/training/config/common_config.py` | record_memory_history |
-|  | `megatron/training/config/resilience_config.py` | StragglerDetectionConfig：log_straggler · straggler_ctrlr_port · straggler_minmax_count · disable_straggler_on_startup |
-|  | `megatron/core/utils.py` | StragglerDetector（configure / report） |
-|  | `megatron/training/utils/common_utils.py` | report_memory · print_rank_last |
-|  | `megatron/training/ft_integration.py` | RankMonitorClient 的接入（心跳，[《容错与弹性》](/fault-tolerance-and-elastic-training.html)） |
-| torchtitan v0.3.0 | `torchtitan/components/metrics.py` | DeviceMemoryMonitor.get_peak_stats · BaseLogger / TensorBoardLogger / WandBLogger / LoggerContainer · _get_metrics_rank · MetricsProcessor（Config：log_freq / enable_tensorboard / enable_wandb / save_for_all_ranks；log；log_validation） |
-|  | `torchtitan/tools/utils.py` | get_peak_flops（按设备名查标称峰值；lspci 区分 SXM/PCIe/NVL） |
-|  | `torchtitan/trainer.py` | ntokens_since_last_log / data_loading_times 的累加<br/>dist_sum / dist_max 归约 loss<br/>isfinite 检查<br/>sl.log_trace_span 埋点 |
-|  | `torchtitan/observability/structured_logger/structured_logging.py` | init_structured_logger · log_trace_span · log_trace_instant · log_trace_scalar · LogType · event_extra · TraceEventsOnlyFilter |
-|  | `torchtitan/observability/structured_logger/step_state.py` | set_step · add_step_tag · get_step |
-|  | `torchtitan/observability/structured_logger/jsonl_handler.py` | TraceJsonlFormatter · TraceJsonlHandler（文件名格式）· register_jsonl_handler；TITAN_STRUCT_LOGGER_HANDLERS |
-|  | `torchtitan/observability/structured_logger/gantt_generator.py` | generate_gantt_trace（JSONL → Chrome trace） |
-|  | `torchtitan/distributed/utils.py` | init_distributed：强制 TORCH_NCCL_ASYNC_ERROR_HANDLING=3；按 CommConfig 设 TORCH_FR_BUFFER_SIZE / TORCH_NCCL_DUMP_ON_TIMEOUT / TORCH_FR_DUMP_TEMP_FILE |
-|  | `torchtitan/config/configs.py` | CommConfig：init_timeout_seconds（300）· train_timeout_seconds（100）· trace_buf_size（20000）· save_traces_folder · save_traces_file_prefix<br/>DebugConfig.enable_structured_logging |
-|  | `torchtitan/tools/profiler.py` | Profiler.Config（[《千卡配置实战》](/thousand-gpu-configuration-and-mfu-tuning.html)） |
-| DeepSpeed 0.19.2 | `deepspeed/utils/timer.py` · `deepspeed/monitor/` · `deepspeed/profiling/flops_profiler/` | SynchronizedWallClockTimer · ThroughputTimer<br/>tensorboard/wandb/comet/csv monitor<br/>flops profiler |
-| 工具 |  | torchfrtrace · py-spy dump · nsys profile --capture-range=cudaProfilerApi · dcgm-exporter · perfquery · Prometheus / Alertmanager / Grafana |
-
-Table: 本篇涉及的源码位置
-
-### 3. train-ledger 本篇增量：`dash/`、`runbook.md` 与 hang 演练
-
-本篇给练手项目加最后三件东西：
+### 1. 文件与分工
 
 ```text title="train-ledger/dash/ 目录"
 train-ledger/
@@ -1203,7 +1148,9 @@ train-ledger/
   runbook.md             值班手册骨架（第六章第 2 节的五个症状）
 ```
 
-**`dash/jsonl_exporter.py`**：[《训练稳定性与数据管线》](/training-stability-and-data-pipeline.html)的 `signals/logger.py` 每 step 追加一行 JSON（`t`、`step`、`rank`、`loss`、`grad_norm`、`param_norm`、`lr`、`loss_scale`、`skipped`、`num_zeros_in_grad`、`max_attn_logit`、`consumed_samples`），每 rank 一个文件；本篇给它再加一组性能与显存字段——`step_time_s`、`tps`、`mfu`、`data_wait_s`，以及从 `torch.cuda.memory_stats()` 取的 `mem_allocated_peak`、`mem_reserved_peak`、`mem_inactive_split`、`num_alloc_retries`——《训练稳定性与数据管线》只管数值信号，这些字段属于本篇的三层指标。exporter 在每个节点上跑一个，tail 该节点所有 rank 的文件，把最新一行的数值字段变成带 `rank` 标签的 gauge，另外维护 `train_last_step_completed_timestamp_seconds` 与 `train_loss_is_finite`——前者是 hang 告警的依据，后者把 NaN 变成一个能告警的 0/1。它只依赖 `prometheus_client`：
+### 2. 指标导出：`dash/jsonl_exporter.py`
+
+`dash/jsonl_exporter.py` 读的 JSONL 来自[《训练稳定性与数据管线》](/training-stability-and-data-pipeline.html)的 `signals/logger.py`：每 step 追加一行 JSON（`t`、`step`、`rank`、`loss`、`grad_norm`、`param_norm`、`lr`、`loss_scale`、`skipped`、`num_zeros_in_grad`、`max_attn_logit`、`consumed_samples`），每 rank 一个文件；本篇给它再加一组性能与显存字段——`step_time_s`、`tps`、`mfu`、`data_wait_s`，以及从 `torch.cuda.memory_stats()` 取的 `mem_allocated_peak`、`mem_reserved_peak`、`mem_inactive_split`、`num_alloc_retries`——《训练稳定性与数据管线》只管数值信号，这些字段属于本篇的三层指标。exporter 在每个节点上跑一个，tail 该节点所有 rank 的文件，把最新一行的数值字段变成带 `rank` 标签的 gauge，另外维护 `train_last_step_completed_timestamp_seconds` 与 `train_loss_is_finite`——前者是 hang 告警的依据，后者把 NaN 变成一个能告警的 0/1。它只依赖 `prometheus_client`：
 
 ```python title="dash/jsonl_exporter.py"
 #!/usr/bin/env python3
@@ -1288,7 +1235,9 @@ if __name__ == "__main__":
 
 它有意不做聚合：Prometheus 端用 `max by (job)`、`topk`、`quantile` 做。一个节点 8 个 rank、每 step 十几个字段，指标量很小。
 
-**`dash/alerts.yml`**：完整规则。`{% raw %}`…`{% endraw %}` 包住的是 Alertmanager 模板：
+### 3. 告警规则与面板：`dash/alerts.yml` 与 `panels.md`
+
+下面是完整规则。`{% raw %}`…`{% endraw %}` 包住的是 Alertmanager 模板：
 
 {% raw %}
 ```yaml title="dash/alerts.yml：完整告警规则"
@@ -1368,7 +1317,7 @@ groups:
 
 `train_restart_total`、`train_ckpt_failed_total`、`train_effective_fraction`、`train_mfu_baseline` 四个指标由[《分布式 checkpoint》](/distributed-checkpoint-format-async-save-and-resharding.html)与[《容错与弹性》](/fault-tolerance-and-elastic-training.html)的组件（checkpoint、`ledger/availability.py`）与启动脚本写进 JSONL——基准 MFU 是开训清单里"MFU 基准"那一步的输出，作为常量写入。Alertmanager 侧配 `group_by: [job]`、`group_wait: 30s`，并加两条 inhibit：`TrainingRestartLoop` 抑制 `TrainingStepStalled`，`GpuXidError` 抑制同一 `Hostname` 的 `GpuClockLow`。
 
-**`dash/panels.md`**：Grafana 面板清单，一行一块，按三层排。不给 JSON dashboard（太长且与 Grafana 版本耦合），给查询：
+`dash/panels.md` 是 Grafana 面板清单，一行一块，按三层排。不给 JSON dashboard（太长且与 Grafana 版本耦合），给查询：
 
 | 层 | 面板 | 查询 | 显示 |
 |---|---|---|---|
@@ -1394,7 +1343,9 @@ groups:
 
 Table: dash/panels.md：Grafana 面板清单（按任务层、进程层、硬件层、事件排）
 
-**`chaos/fr_hang_drill.py`**：8 卡 hang 演练。目的不是测 FR 能不能工作，而是**测你的部署能不能拿到 dump 并读懂它**。脚本让 rank 5 在第 3 步发起一个与其他 rank 不同的集合通信（`--mode size`：同样 all_reduce 但尺寸不同；`--mode skip`：干脆不发，直接进下一次），超时设成 30 秒，dump 路径指到当前目录的 `fr_dumps/`：
+### 4. hang 演练：`chaos/fr_hang_drill.py`
+
+`chaos/fr_hang_drill.py` 是一次 8 卡 hang 演练。目的不是测 FR 能不能工作，而是**测你的部署能不能拿到 dump 并读懂它**。脚本让 rank 5 在第 3 步发起一个与其他 rank 不同的集合通信（`--mode size`：同样 all_reduce 但尺寸不同；`--mode skip`：干脆不发，直接进下一次），超时设成 30 秒，dump 路径指到当前目录的 `fr_dumps/`：
 
 ```python title="chaos/fr_hang_drill.py：8 卡 hang 演练"
 #!/usr/bin/env python3
@@ -1449,7 +1400,11 @@ if __name__ == "__main__":
 
 再做一个变体：不设 `TORCH_FR_DUMP_TEMP_FILE`，看默认路径落在哪（容器里通常是 `/root/.cache/torch/comm_lib_trace_rank_*`），进程退出后它还在不在——多数团队的第一次真实 hang 就是这样丢掉了 dump。
 
-**`runbook.md`**：第六章第 2 节五个症状的骨架，每个症状四段（检查 / 处置 / 升级 / 相关面板与告警），加一节"环境速查"（dump 路径、日志路径、rank → host 映射表的位置、排除列表怎么改、如何触发重启），和一节"联系人"。它是一份活文档：每次复盘的行动项里有一类就是"更新 runbook 第 X 节"。
+### 5. 值班手册：`runbook.md`
+
+`runbook.md` 是第六章第 2 节五个症状的骨架，每个症状四段（检查 / 处置 / 升级 / 相关面板与告警），加一节"环境速查"（dump 路径、日志路径、rank → host 映射表的位置、排除列表怎么改、如何触发重启），和一节"联系人"。它是一份活文档：每次复盘的行动项里有一类就是"更新 runbook 第 X 节"。
+
+### 6. train-ledger 的八个增量
 
 到这里，train-ledger 的八个增量合在一起（随文给出、由读者自行保存成对应文件，不是一个已发布的软件包）：
 
@@ -1459,7 +1414,71 @@ if __name__ == "__main__":
 - `signals/` 记录数值信号；
 - `dash/` 与 `runbook.md` 把它们变成一个能值班的系统。
 
-## 九、自测
+## 九、本文小结
+
+### 1. 要点回顾
+
+- **三层指标**：任务层（loss · grad norm · lr · token/s · MFU · step 时间与抖动 · step 是否前进）一份；进程层（每 rank 阶段时间 · 通信等待 · memory_stats · 数据队列）每 rank 一份；硬件层（温度 · 功耗 · 时钟 · XID · ECC · 行重映射 · 链路错误）每卡一份。"step 是否前进"是 hang 唯一可靠信号。
+- **采集**：Megatron 是 Timers（max/minmax/all，minmax 是 straggler 第一道探测）· `training_log()` · StragglerDetector；torchtitan 是 `MetricsProcessor.log()`（mfu = flops/token × tps / `get_peak_flops()`，FP8 时为 N/A）· 每 rank JSONL 的 structured_logger · gantt_generator；memory_stats 的 inactive_split_bytes / num_alloc_retries 看碎片；DCGM 的 DEV_* / PROF_* 看硬件。
+- **分工**：TB/W&B 按 step 看曲线；Prometheus 按时间与 rank 告警；训练进程写 JSONL、sidecar 暴露，避免千个抓取目标。
+- **观测对象的寿命**：JSONL、dump 文件、trace 是节点上的文件，进程死了还在；Flight Recorder 的环形缓冲、`memory_stats` 的计数器、watchdog 的心跳只活在进程内存里，不 dump 出来就随进程消失；"最近一次 step 完成的时间戳"必须由训练进程之外的东西读。
+- **每 rank**：torchrun --log-dir/--redirects/--tee/--local-ranks-filter；c10d 日志的 `[PG ID x Rank z]` 前缀；rank → host/GPU 映射表。
+- **Flight Recorder**：2.13.0 默认开（TORCH_FR_BUFFER_SIZE=2000，TORCH_NCCL_DUMP_ON_TIMEOUT=true，ENABLE_MONITORING=true）；要做的是把 TORCH_FR_DUMP_TEMP_FILE 指到可收集的路径、缓冲加大到 2 万、ASYNC_ERROR_HANDLING 保持 3。链路：watchdog 超时 → broadcastDumpSignal（TCPStore）→ 各 rank monitor 线程 dumpDebuggingInfo → DebugInfoWriter。手动：TORCH_NCCL_DEBUG_INFO_PIPE_FILE 命名管道 / `_dump_nccl_trace()`；分析：torchfrtrace → missing ranks / Culprit rank。
+- **FR 的边界**：只能发现通信层面的不一致；"No errors found" → 转硬件路径（dmesg XID、DCGM、IB 计数器）。
+- **py-spy**：`py-spy dump --pid --native`，只读无副作用；多数 rank 停在 wait、少数停在别处 → 少数是嫌疑人。
+- **DEBUG=DETAIL**：ProcessGroupWrapper 在发起前校验类型与形状；只用于 8 卡复现，不上生产。
+- **性能回归**：四个嫌疑各一个决定性指标：inactive_split_bytes / stdout 字节数 / data_loading(%) / SM_CLOCK；两份 trace 用 mfu_breakdown 做差。
+- **告警**：page：step 停止 · NaN · 连续重启失败 · checkpoint 失败 · 有效训练时间跌破 · MFU 掉 15% · XID/DBE；其余 record；按 job 聚合、抑制成串。
+- **流程**：开训清单 13 项（FR 演练与 page 通路测试最常被跳过）；runbook 症状 → 五分钟检查 → 处置 → 升级；复盘写检测时间与恢复分解。
+- **成本**：假设 2.5 $/卡时：1024 卡一天 6.1 万美元；1 MFU 点 ≈ 30 天任务的 0.7 天；告警 + runbook 每次事故省 ~30 min ≈ 512 GPU 小时。
+
+### 2. 本篇涉及的源码位置
+
+| 项目 | 路径 | 关键符号 / 内容 |
+|---|---|---|
+| PyTorch v2.13.0 | `torch/csrc/distributed/c10d/FlightRecorder.hpp` | `FlightRecorder<EventType>`：Entry（各字段）· record / update_state / retire_id / dump / dump_json · getCollectiveTrace / getPgConfig / getPgStatus<br/>DebugInfoWriter：write / getWriter / registerWriter<br/>version_val "2.10"<br/>TORCH_INCLUDE_STACK_TRACE / TORCH_INCLUDE_ONLY_ACTIVE<br/>dump_fr_trace / dump_fr_trace_json |
+|  | `torch/csrc/distributed/c10d/FlightRecorder.cpp` | DebugInfoWriter::getWriter 的默认路径（`$XDG_CACHE_HOME\|$HOME/.cache/torch/comm_lib_trace_rank_`）<br/>TORCH_FR_DUMP_TEMP_FILE / TORCH_NCCL_DEBUG_INFO_TEMP_FILE / TORCH_FR_DUMP_DYNAMIC_FILE_NAME |
+|  | `torch/csrc/distributed/c10d/FlightRecorderDetail.hpp` · `FlightRecorderCuda.cpp` | 模板实现；CUDA event 特化 |
+|  | `torch/csrc/distributed/c10d/ProcessGroupNCCL.hpp` | 环境变量定义：TORCH_NCCL_DUMP_ON_TIMEOUT / ENABLE_MONITORING / HEARTBEAT_TIMEOUT_SEC / TRACE_BUFFER_SIZE / WAIT_TIMEOUT_DUMP_MILSEC / COORD_CHECK_MILSEC / PROPAGATE_ERROR / DESYNC_DEBUG / ASYNC_ERROR_HANDLING / ENABLE_TIMING / LOG_CPP_STACK_ON_UNCLEAN_SHUTDOWN<br/>DumpPipe<br/>ErrorHandlingMode<br/>kProcessGroupNCCLDefaultTimeout（10 min）<br/>HeartbeatMonitor · Watchdog · DesyncDebugger |
+|  | `torch/csrc/distributed/c10d/ProcessGroupNCCL.cpp` | 构造函数读 traceBufferSize_ / debugInfoPipeFile_<br/>HeartbeatMonitor 构造函数的默认值<br/>HeartbeatMonitor::runLoop<br/>Watchdog::runLoop 的超时分支<br/>broadcastDumpSignal<br/>dumpDebuggingInfo<br/>getNCCLWatchdogTimeoutErrorMsg |
+|  | `torch/csrc/distributed/c10d/init.cpp` | `_dump_nccl_trace` / `_dump_nccl_trace_json` 的 Python 绑定 |
+|  | `torch/csrc/distributed/c10d/debug.cpp` · `debug.h` | TORCH_DISTRIBUTED_DEBUG 解析；DebugLevel |
+|  | `torch/csrc/distributed/c10d/ProcessGroupWrapper.hpp/.cpp` | DETAIL 下的发起前校验 |
+|  | `torch/distributed/distributed_c10d.py` | DETAIL 时包装 ProcessGroupWrapper |
+|  | `torch/distributed/flight_recorder/fr_trace.py` | main（torchfrtrace 入口，setup.py console_scripts） |
+|  | `torch/distributed/flight_recorder/components/config_manager.py` | JobConfig：全部命令行参数 |
+|  | `torch/distributed/flight_recorder/components/loader.py` | read_dir / read_dump / _determine_prefix |
+|  | `torch/distributed/flight_recorder/components/builder.py` | build_db / build_groups_memberships / build_collectives / transform_ft |
+|  | `torch/distributed/flight_recorder/components/types.py` | MatchState / MatchInfo / Op.match / EntryState.log / Database / Collective / NCCLCall / Group / Membership |
+|  | `torch/distributed/flight_recorder/components/utils.py` | error_analysis（四种情况）· just_print_entries · align_trace_from_beginning · check_no_missing_dump_files · check_version |
+|  | `torch/cuda/memory.py` | memory_stats（各键的文档）· reset_peak_memory_stats · _record_memory_history · _snapshot · _dump_snapshot · memory_summary |
+|  | `torch/distributed/run.py` | --log-dir / --redirects / --tee / --local-ranks-filter |
+| Megatron Core 0.18.0 | `megatron/core/timers.py` | TimerBase / DummyTimer / Timer / Timers：__call__ · _get_elapsed_time_all_ranks · _get_global_min_max_time · log · write |
+|  | `megatron/training/training.py` | training_log（timers_to_log 两级 · elapsed time per iteration · throughput per GPU · memory_stats 四项 · print_rank_last）<br/>train_step 返回 grad_norm / num_zeros_in_grad；stimer（StragglerDetector 单例）· stimer.report |
+|  | `megatron/training/config/training_config.py` | log_interval · timing_log_level · timing_log_option · log_throughput · log_timers_to_tensorboard · log_memory_to_tensorboard · log_memory_interval · log_params_norm · log_num_zeros_in_grad · log_max_attention_logit · log_energy |
+|  | `megatron/training/config/common_config.py` | record_memory_history |
+|  | `megatron/training/config/resilience_config.py` | StragglerDetectionConfig：log_straggler · straggler_ctrlr_port · straggler_minmax_count · disable_straggler_on_startup |
+|  | `megatron/core/utils.py` | StragglerDetector（configure / report） |
+|  | `megatron/training/utils/common_utils.py` | report_memory · print_rank_last |
+|  | `megatron/training/ft_integration.py` | RankMonitorClient 的接入（心跳，[《容错与弹性》](/fault-tolerance-and-elastic-training.html)） |
+| torchtitan v0.3.0 | `torchtitan/components/metrics.py` | DeviceMemoryMonitor.get_peak_stats · BaseLogger / TensorBoardLogger / WandBLogger / LoggerContainer · _get_metrics_rank · MetricsProcessor（Config：log_freq / enable_tensorboard / enable_wandb / save_for_all_ranks；log；log_validation） |
+|  | `torchtitan/tools/utils.py` | get_peak_flops（按设备名查标称峰值；lspci 区分 SXM/PCIe/NVL） |
+|  | `torchtitan/trainer.py` | ntokens_since_last_log / data_loading_times 的累加<br/>dist_sum / dist_max 归约 loss<br/>isfinite 检查<br/>sl.log_trace_span 埋点 |
+|  | `torchtitan/observability/structured_logger/structured_logging.py` | init_structured_logger · log_trace_span · log_trace_instant · log_trace_scalar · LogType · event_extra · TraceEventsOnlyFilter |
+|  | `torchtitan/observability/structured_logger/step_state.py` | set_step · add_step_tag · get_step |
+|  | `torchtitan/observability/structured_logger/jsonl_handler.py` | TraceJsonlFormatter · TraceJsonlHandler（文件名格式）· register_jsonl_handler；TITAN_STRUCT_LOGGER_HANDLERS |
+|  | `torchtitan/observability/structured_logger/gantt_generator.py` | generate_gantt_trace（JSONL → Chrome trace） |
+|  | `torchtitan/distributed/utils.py` | init_distributed：强制 TORCH_NCCL_ASYNC_ERROR_HANDLING=3；按 CommConfig 设 TORCH_FR_BUFFER_SIZE / TORCH_NCCL_DUMP_ON_TIMEOUT / TORCH_FR_DUMP_TEMP_FILE |
+|  | `torchtitan/config/configs.py` | CommConfig：init_timeout_seconds（300）· train_timeout_seconds（100）· trace_buf_size（20000）· save_traces_folder · save_traces_file_prefix<br/>DebugConfig.enable_structured_logging |
+|  | `torchtitan/tools/profiler.py` | Profiler.Config（[《千卡配置实战》](/thousand-gpu-configuration-and-mfu-tuning.html)） |
+| DeepSpeed 0.19.2 | `deepspeed/utils/timer.py` · `deepspeed/monitor/` · `deepspeed/profiling/flops_profiler/` | SynchronizedWallClockTimer · ThroughputTimer<br/>tensorboard/wandb/comet/csv monitor<br/>flops profiler |
+| 工具 |  | torchfrtrace · py-spy dump · nsys profile --capture-range=cudaProfilerApi · dcgm-exporter · perfquery · Prometheus / Alertmanager / Grafana |
+
+Table: 本篇涉及的源码位置
+
+train-ledger 的 `dash/`、`chaos/fr_hang_drill.py` 与 `runbook.md`：指标导出、告警规则、面板与一次 hang 演练，见[第八章](#八train-ledger指标导出告警规则与一次-hang-演练)。
+
+## 十、自测
 
 1. 为什么“step 是否前进”是 hang 唯一可靠的信号？loss 曲线不行吗？
 

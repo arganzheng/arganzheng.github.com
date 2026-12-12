@@ -12,7 +12,80 @@ catalog: true
 
 > **如果把 100 层 Linear 叠起来，为什么它仍只能表示一个线性 / 仿射变换？[^q0] sigmoid、ReLU、GELU 和 SwiGLU 分别解决了什么问题？[^q1]**
 
-## 一、总览：为什么需要非线性
+## 一、总览
+
+本篇按激活函数要解决的问题排列。第二章先说明为什么需要非线性，以及反向经过激活时只做一件事：上游梯度逐元素乘 $$f'$$。第三到七章沿 $$f'$$ 这条线走：sigmoid 与 tanh 平滑但会饱和；ReLU 让正半轴 $$f'=1$$，负半轴却挡成 0；修补版给负半轴留一点梯度；GELU、SiLU 把硬截断换成平滑门控；GLU 家族再把门做成另一个分支。第八、九章把这些函数放在一起看：逐元素算子的成本与融合，公式、名字与来龙去脉的对照。第十章在同一个 20 层 MLP 上实测。
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：本篇主线：没有非线性多层会折叠成一层，反向时激活只乘 f′；从饱和到门控五章逐个修上一个的问题，再看成本、对照与实测
+flowchart TB
+    C2["<b>为什么需要非线性（第二章）</b><br/>• 多层 Linear 折叠成一层，5 个 ReLU 拼出 $$x^2$$<br/>• 反向时上游梯度逐元素乘 $$f'$$"]
+    subgraph EVO["从饱和到门控（第三至七章）"]
+        direction TB
+        C3["<b>Sigmoid 与 tanh（第三章）</b><br/>• sigmoid 的 $$f'$$ 最大 0.25，tanh 只在 0 点等于 1<br/>• 两端饱和，深层连乘梯度消失"]
+        C4["<b>ReLU（第四章）</b><br/>• 正半轴 $$f'=1$$，计算简单、输出稀疏<br/>• 负半轴挡成 0，单元会死"]
+        C5["<b>ReLU 的修补（第五章）</b><br/>• Leaky ReLU、PReLU、ELU<br/>• 负半轴留一点梯度"]
+        C6["<b>平滑激活：GELU 与 SiLU（第六章）</b><br/>• $$x\Phi(x)$$、$$x\sigma(x)$$：软门控<br/>• GPT-2 的 tanh 近似 gelu_new"]
+        C7["<b>GLU 家族（第七章）</b><br/>• 门分支控制值分支，SwiGLU 的门是 SiLU<br/>• 三张投影矩阵，宽度取约 2/3"]
+        C3 -->|"连乘的因子小于 1：让正半轴 f′ = 1"| C4
+        C4 -->|"死亡单元：负半轴留一点路"| C5
+        C5 -->|"0 点的折角：换成平滑曲线"| C6
+        C6 -->|"门由输入自己决定：换成另一组投影"| C7
+    end
+    subgraph SUM["代价与对照（第八、九章）"]
+        direction TB
+        C8["<b>成本与融合（第八章）</b><br/>• 逐元素激活访存受限<br/>• 融合省中间张量，反向要保存什么"]
+        C9["<b>常见激活函数对照（第九章）</b><br/>• 公式、导数、值域、开销<br/>• 名字的读法，从饱和到门控的来龙去脉"]
+        C8 -->|"各函数并排放"| C9
+    end
+    C10["<b>案例：深层 MNIST MLP（第十章）</b><br/>• 20 层、六种激活、三个种子<br/>• sigmoid 停在随机水平，ReLU 死亡率约 12%"]
+    C2 -->|"激活只乘 f′：f′ 小于 1 会怎样"| C3
+    C7 -->|"门控多一次读写与保存"| C8
+    C9 -->|"放进同一个深层 MLP 实测"| C10
+    classDef why fill:#fff3e0,stroke:#ef6c00;
+    classDef evo fill:#e3f2fd,stroke:#1565c0;
+    classDef sum fill:#e8f5e9,stroke:#2e7d32;
+    classDef case fill:#fdecea,stroke:#c62828;
+    class C2 why;
+    class C3,C4,C5,C6,C7 evo;
+    class C8,C9 sum;
+    class C10 case;
+```
+
+**说明**：
+
+- **为什么需要非线性**：没有激活，任意多层 Linear 都折叠成一层；有了 ReLU，折点能拼出曲线。反向经过激活时，上游梯度逐元素乘 $$f'(H)$$，后面每一章都从这个 $$f'$$ 看（[第二章](#二为什么需要非线性)）。
+- **Sigmoid 与 tanh**：平滑可导，但两端饱和；sigmoid 的 $$f'$$ 最大 0.25，10 层 MLP 首层梯度缩了约 35 万倍（[第三章](#三sigmoid-与-tanh平滑但会饱和)）。
+- **ReLU**：正半轴 $$f'=1$$ 不再缩梯度；对所有输入都为负的单元收不到梯度，即 dead ReLU（[第四章](#四relu简单稀疏也可能死亡)）。
+- **ReLU 的修补**：Leaky ReLU、PReLU、ELU 在负半轴留一条小梯度（[第五章](#五relu-的修补负半轴留一点路)）。
+- **平滑激活**：GELU、SiLU 用平滑的软门控代替 0 点的硬截断，负半轴保留连续变化（[第六章](#六平滑激活gelu-与-silu)）。
+- **GLU 家族**：门看的是另一组投影 $$xW$$，SwiGLU 是现代 LLM FFN 的默认，三张矩阵、约 2/3 宽度维持参数量（[第七章](#七glu-家族用一个分支控制另一个分支)）。
+- **成本与融合**：逐元素激活约 1.25 FLOPs/byte，受带宽限制；融合省掉中间张量，SwiGLU 反向要存 40 MB 而不是 16 MB（[第八章](#八成本与融合算得少不代表花时少)）。
+- **常见激活函数对照**：公式、导数、值域、开销一张表，名字的全称与读法一张表，各函数的提出背景与遗留问题一张表（[第九章](#九常见激活函数对照公式名字与来龙去脉)）。
+- **案例**：同一个 20 层 MLP 换六种激活，sigmoid 训不动，SiLU 在这组设置下略好（[第十章](#十案例六种激活函数跑同一个深层-mlp)）。
+
+### 1. 本文的章节安排
+
+| 章 | 主题 | 内容 |
+|---|---|---|
+| 二 | 为什么需要非线性 | 多层 Linear 折叠成一层<br/>5 个 ReLU 拼出 $$x^2$$<br/>激活函数与激活值<br/>反向时梯度乘 $$f'$$ |
+| 三 | Sigmoid 与 tanh | 饱和、梯度消失、输出是否以 0 为中心 |
+| 四 | ReLU | ReLU 为什么取代 sigmoid<br/>单元为什么会死<br/>它与 Kaiming 初始化如何配合 |
+| 五 | ReLU 的修补 | Leaky ReLU、PReLU、ELU 怎样为负半轴保留梯度 |
+| 六 | 平滑激活 | GELU、SiLU 与 GPT-2 使用的 tanh 近似 |
+| 七 | GLU 家族 | GLU 与各变体怎样用门控分支筛选值分支 |
+| 八 | 成本与融合 | 逐元素读写、kernel fusion、反向所需的保存 |
+| 九 | 对照 | 公式、导数、值域、代价与代表模型<br/>名字速查：缩写、全称与读法<br/>来龙去脉：从饱和到门控 |
+| 十 | 案例：深层 MNIST MLP | 初始梯度、固定步数准确率、ReLU 死亡单元 |
+| 十一 | 本文小结 |  |
+| 十二 | 自测 | 8 道题 |
+
+Table: 本文各章主题与内容
+
+## 二、为什么需要非线性
+
+### 1. 多层 Linear 折叠成一层
 
 线性层负责混合输入维度；激活函数打破线性，才让层叠起来的网络表示复杂函数。若每层之间没有非线性，任意多层 Linear 都能折叠成一个 Linear（带 bias 时是[仿射变换](# "tip: 线性变换再加一个平移：$y=xW+b$。纯线性变换 $y=xW$ 一定把原点映到原点；加上 bias 后直线、平面可以整体挪开，不必再穿过原点，但直的仍是直的，不会弯。两个仿射层复合仍是仿射：$(xW_1+b_1)W_2+b_2=x(W_1W_2)+(b_1W_2+b_2)$。")）。
 
@@ -27,6 +100,8 @@ catalog: true
 
 ![两层 Linear 与折叠成一层算出同一个结果](/img/in-post/activation-fold.svg)
 
+### 2. ReLU 用折点拼出曲线
+
 既然折叠不损失任何东西，非线性带来的表达能力体现在哪？看 ReLU 怎样把曲线拼出来：在 $$[-2,2]$$ 上用 5 个 hinge 函数 $$\operatorname{ReLU}(x-c)$$（$$c=-2,-1,0,1,2$$）加一个偏置，最小二乘拟合 $$x^2$$，toy 实测最大误差 0.1667；纯线性最优拟合是一条水平线，最大误差 2.6660。
 
 ```text
@@ -39,66 +114,13 @@ catalog: true
 
 每个 ReLU 单元贡献一个折点，单元越多折线越贴近曲线——这就是「非线性让层数有意义」的具体形态。$$x^2$$ 在对称区间上的最佳直线逼近是水平线 $$y\approx1.33$$（$$\mathbb{E}[x^2]=4/3$$），所以纯线性怎么调都弯不过来。
 
+### 3. 激活函数与激活值
+
 激活**函数** $$f$$ 是那一步非线性本身（ReLU、GELU…），激活**值** $$a$$ 是某层过 $$f$$ 之后的输出。$$f$$ 作用在加权和 $$z = Wx + b$$ 上，不直接作用在 $$x$$ 上，下图是一组具体数字：
 
 ![一层 = 线性 + 激活：\\(x\\) 经线性得 \\(z\\)，再过 \\(f\\) 得激活值 \\(a\\)，\\(a\\) 传给下一层](/img/in-post/activation-one-layer.svg)
 
 「激活」的第三个意思——训练显存里为反向保存的全部张量——在《[大规模训练工程（01）：训练状态的解剖](/training-state-anatomy-memory-and-mfu.html)》的「三个意思」图里展开；本篇说的激活函数和激活值是前两种。
-
-本篇从 sigmoid 与 tanh 的饱和讲起，经 ReLU 及其修补，走到平滑激活，再到现代 FFN 常用的门控变体。最后把曲线、梯度、参数形状和真实训练放在一起对照。
-
-### 1. 本文的章节安排
-
-| 章 | 主题 | 内容 |
-|---|---|---|
-| 二 | Sigmoid 与 tanh | 饱和、梯度消失、输出是否以 0 为中心 |
-| 三 | ReLU | ReLU 为什么取代 sigmoid<br/>单元为什么会死<br/>它与 Kaiming 初始化如何配合 |
-| 四 | ReLU 的修补 | Leaky ReLU、PReLU、ELU 怎样为负半轴保留梯度 |
-| 五 | 平滑激活 | GELU、SiLU 与 GPT-2 使用的 tanh 近似 |
-| 六 | GLU 家族 | GLU 与各变体怎样用门控分支筛选值分支 |
-| 七 | 成本与融合 | 逐元素读写、kernel fusion、反向所需的保存 |
-| 八 | 对照表 | 公式、导数、值域、代价与代表模型 |
-| 九 | 案例：深层 MNIST MLP | 初始梯度、固定步数准确率、ReLU 死亡单元 |
-| 十 | 本文小结 |  |
-| 十一 | 自测 | 8 道题 |
-
-Table: 本文各章主题与内容
-
-### 2. 名字速查：缩写、全称与读法
-
-激活函数的名字大多是缩写拼起来的：**LU 结尾 = Linear Unit（线性单元）**，前缀说明怎么改；**GLU 结尾 = Gated Linear Unit（门控线性单元）**，前缀说明门用的是哪个函数。读法没有统一标准，下表列英文社区的常见读法。
-
-| 缩写 | 英文全称 | 中文名 | 常见读法 | 一句话 |
-|---|---|---|---|---|
-| sigmoid | logistic sigmoid | S 形函数 | /ˈsɪɡmɔɪd/，“西格莫伊德” | 压到 $$(0,1)$$ |
-| tanh | hyperbolic tangent | 双曲正切 | /tæntʃ/ “坦曲”，或逐字母 T-A-N-H | 压到 $$(-1,1)$$ |
-| ReLU | Rectified Linear Unit | 修正线性单元 | /ˈrɛl.juː/，“瑞-路” | 负数归零 |
-| Leaky ReLU | Leaky Rectified Linear Unit | 带泄漏的 ReLU | “利基 瑞路” | 负半轴留小斜率 |
-| PReLU | Parametric ReLU | 参数化 ReLU | “P-瑞路” | 负半轴斜率可学 |
-| ELU | Exponential Linear Unit | 指数线性单元 | 逐字母 E-L-U，或 /ˈiː.luː/ | 负半轴用指数 |
-| GELU | Gaussian Error Linear Unit | 高斯误差线性单元 | /ˈdʒɛl.uː/，“杰-路” | 乘正态 CDF |
-| SiLU | Sigmoid Linear Unit | sigmoid 加权线性单元 | /ˈsaɪ.luː/，“赛-路” | 乘 sigmoid |
-| Swish | （不是缩写） | — | /swɪʃ/，“斯威什” | SiLU 加可学 $$\beta$$ |
-| GLU | Gated Linear Unit | 门控线性单元 | 逐字母 G-L-U，或 /ɡluː/ “glue” | 一支乘另一支的门 |
-| ReGLU / GEGLU | ReLU-GLU / GELU-GLU | ReLU 门 / GELU 门的 GLU | “瑞-glue” / “吉-glue” | 门换成 ReLU / GELU |
-| SwiGLU | Swish-GLU | Swish 门的 GLU | /ˈswɪɡ.luː/，“斯威-glue” | 门换成 SiLU（Swish，$$\beta=1$$） |
-| FFN / MLP | Feed-Forward Network / Multi-Layer Perceptron | 前馈网络 / 多层感知机 | 逐字母读 | 见第六章 |
-
-Table: 激活函数缩写、全称与读法
-
-### 3. 来龙去脉：从饱和到门控
-
-| 时间 | 激活函数（论文） | 当时的问题 | 怎么解决 | 效果 | 引入或遗留问题 | 主要应用模型 / 场景 |
-|---|---|---|---|---|---|---|
-| 早期 | [Sigmoid / tanh](https://www.nature.com/articles/323533a0)（Rumelhart、Hinton 与 Williams，1986） | 需要可导的非线性让反向传播可用 | sigmoid 与 tanh 平滑可导<br/>tanh 输出以 0 为中心 | 反向传播在多层网络上可用<br/>sigmoid 的门控特性后来被 LSTM 沿用 | 两端饱和<br/>sigmoid 最大导数为 0.25、输出非零中心，深层连乘时梯度容易消失 | 早期 MLP<br/>[LSTM](https://www.bioinf.jku.at/publications/older/2604.pdf) 的门（sigmoid）与候选状态（tanh）<br/>今天 sigmoid 主要用于二分类输出和各种门 |
-| 2010–2012 | [ReLU](https://proceedings.mlr.press/v15/glorot11a/glorot11a.pdf)（[Nair 与 Hinton，2010](https://icml.cc/Conferences/2010/papers/432.pdf)<br/>Glorot 等，2011<br/>[Krizhevsky 等，2012](https://proceedings.neurips.cc/paper/2012/file/c399862d3b9d6b76c8436e924a68c45b-Paper.pdf)） | sigmoid / tanh 饱和导致深层梯度消失、训练慢 | 正半轴导数为 1<br/>计算简单且输出稀疏 | AlexNet 报告四层 CNN 在 CIFAR-10 达到 25% 训练误差，比 tanh 网络快 6 倍 | 负半轴可能产生死亡单元<br/>零点不可导，输出非零中心且无上界 | CNN（AlexNet、[ResNet](https://arxiv.org/abs/1512.03385)）<br/>[原始 Transformer](https://arxiv.org/abs/1706.03762) 的 FFN |
-| 2013–2015 | [Leaky ReLU](https://ai.stanford.edu/~amaas/papers/relu_hybrid_icml2013_final.pdf)（Maas 等，2013） / [PReLU](https://arxiv.org/abs/1502.01852)（He 等，2015） / [ELU](https://arxiv.org/abs/1511.07289)（Clevert 等，2015） | ReLU 死亡单元、输出非零中心 | 负半轴保留梯度<br/>PReLU 学习斜率，ELU 的负值让激活均值更接近零 | 效果随任务而变，没有统一赢家 | Leaky ReLU 需选斜率<br/>PReLU 增加参数<br/>ELU 需算指数 | Leaky ReLU：[DCGAN](https://arxiv.org/abs/1511.06434) 判别器等 GAN<br/>PReLU：He 等的 ImageNet 模型<br/>ELU 在主流大模型里少见 |
-| 2016 | [GELU](https://arxiv.org/abs/1606.08415)（Hendrycks 与 Gimpel，2016） | ReLU 在 0 点硬截断、不光滑 | 用输入大小进行平滑软门控 | 成为 BERT、GPT-2、ViT FFN / MLP 的默认 | 需计算正态 CDF 或 tanh 近似<br/>曲线非单调 | [BERT](https://huggingface.co/google-bert/bert-base-uncased/blob/main/config.json)、GPT-2、[ViT](https://arxiv.org/abs/2010.11929) 的 FFN / MLP |
-| 2016 | [GLU](https://arxiv.org/abs/1612.08083)（Dauphin 等，2016） | 卷积语言模型需要像 LSTM 门一样控制信息流 | 用 sigmoid 门控制值分支 | 在 GCNN 上验证门控卷积可行，后来成为 GLU 变体的母版 | 相比不分门控的卷积层多一张投影矩阵 | 门控卷积语言模型（GCNN） |
-| 2017 | [SiLU](https://arxiv.org/abs/1702.03118)（Elfwing 等，2017） / [Swish](https://arxiv.org/abs/1710.05941)（Ramachandran 等，2017） | 与 GELU 同：ReLU 在 0 点硬截断、不光滑 | SiLU 用 sigmoid 加权输入<br/>Swish 用同款曲线、把斜率做成可学习的 $$\beta$$ | Swish 的 $$\beta=1$$ 在 Mobile NASNet-A、Inception-ResNet-v2 的 ImageNet top-1 分别提升 0.9、0.6 个百分点 | 需计算 sigmoid 与乘法<br/>曲线非单调<br/>可学习的 $$\beta$$ 会增加参数 | [EfficientNet](https://arxiv.org/abs/1905.11946) 等 CNN<br/>SwiGLU 的门 |
-| 2020 | GLU 变体：[Bilinear、ReGLU、GEGLU、SwiGLU](https://arxiv.org/abs/2002.05202)（Shazeer，2020，《GLU Variants Improve Transformer》） | 在固定参数预算下进一步提升 Transformer FFN 质量 | 把 GLU 的 sigmoid 门分别换成恒等、ReLU、GELU、SiLU，得到四种变体 | T5 的预训练表中 GEGLU、SwiGLU 的 held-out log-perplexity 最低<br/>论文未解释效果，作者称归于 “divine benevolence” | FFN 从两张矩阵变成三张投影矩阵（门、值、输出，见第六章）<br/>为了参数量不变，中间宽度缩为约 2/3 | GEGLU：[T5 v1.1](https://huggingface.co/google/t5-v1_1-base/blob/main/config.json)、[Gemma](https://arxiv.org/abs/2403.08295)（2024，写作 GeGLU）<br/>SwiGLU：[PaLM](https://arxiv.org/abs/2204.02311)（2022）、[LLaMA](https://arxiv.org/abs/2302.13971)（2023）、Llama 3、Qwen2.5 等，成为开源 LLM FFN 的默认 |
-
-Table: 激活函数的提出背景、效果与遗留问题
 
 ### 4. 激活函数在反向传播里做什么
 
@@ -114,9 +136,9 @@ GELU     f'(H) = [-0.0833, 0.8675, 1.0852] -> G_H = [-0.0250, -0.1735, +0.5426]
 
 ![四种激活函数在同一组 \\(H\\)、\\(G_A\\) 上的 \\(f'(H)\\) 与 \\(G_H\\) 格子对照](/img/in-post/activation-backward-fprime.svg)
 
-sigmoid 的 $$f'$$ 最大只有 0.25，tanh 的 $$f'$$ 只在 0 点等于 1、离开 0 就小于 1，越深连乘越小（第二章）；ReLU 在负位置直接把梯度挡成 0，单元全负时就再也收不到梯度（第三章）；GELU 在 H=-1 处 $$f'$$ 甚至略小于 0，但保留了连续变化。
+sigmoid 的 $$f'$$ 最大只有 0.25，tanh 的 $$f'$$ 只在 0 点等于 1、离开 0 就小于 1，越深连乘越小（第三章）；ReLU 在负位置直接把梯度挡成 0，单元全负时就再也收不到梯度（第四章）；GELU 在 H=-1 处 $$f'$$ 甚至略小于 0，但保留了连续变化。
 
-## 二、Sigmoid 与 tanh：平滑，但会饱和
+## 三、Sigmoid 与 tanh：平滑，但会饱和
 
 Sigmoid 把任意实数压进 $$(0,1)$$：
 
@@ -157,9 +179,9 @@ Table: 10 层 MLP（宽 64、batch 256）首末层的 Linear 权重梯度范数
 
 ![10 层 MLP 逐层梯度范数：sigmoid 一路衰减，tanh 与 ReLU 基本平](/img/in-post/activation-vanishing.svg)
 
-sigmoid 从第 10 层到第 1 层缩了约 35 万倍，第一层几乎收不到梯度——第九章的 20 层案例里 sigmoid 准确率停在随机水平，就是这条曲线的直接后果。tanh 同样是饱和函数，这里却 10 层基本不衰减：它输出零中心，配合 Xavier 初始化预激活大多落在 0 附近的近线性区，$$f'\approx1$$；sigmoid 的 $$f'$$ 上限只有 0.25，输出又非零中心，连乘就一路缩下去。
+sigmoid 从第 10 层到第 1 层缩了约 35 万倍，第一层几乎收不到梯度——第十章的 20 层案例里 sigmoid 准确率停在随机水平，就是这条曲线的直接后果。tanh 同样是饱和函数，这里却 10 层基本不衰减：它输出零中心，配合 Xavier 初始化预激活大多落在 0 附近的近线性区，$$f'\approx1$$；sigmoid 的 $$f'$$ 上限只有 0.25，输出又非零中心，连乘就一路缩下去。
 
-## 三、ReLU：简单、稀疏，也可能死亡
+## 四、ReLU：简单、稀疏，也可能死亡
 
 $$
 \operatorname{ReLU}(x)=\max(0,x), \qquad
@@ -186,19 +208,19 @@ ReLU 让对称、零均值的信号有一半落到 0，初始化时需要补回�
 
 ![ReLU 函数与零梯度区](/img/in-post/activation-relu.webp)
 
-## 四、ReLU 的修补：负半轴留一点路
+## 五、ReLU 的修补：负半轴留一点路
 
 - **Leaky ReLU**：负半轴改为 $$\alpha x$$，例如 $$\alpha=0.01$$。它保留一条小梯度，不需要学习额外参数。
 - **PReLU**：把 $$\alpha$$ 设成可学习参数，让模型自己选负半轴斜率。
 - **ELU**：负半轴用 $$\alpha(e^x-1)$$，输出下界为 $$-\alpha$$；它能产生负值，但需要指数运算。
 
-三者都保留了 ReLU 的正半轴直通梯度，又避免负半轴完全没有梯度。现代 Transformer FFN 更常选 GELU 或 SiLU；门控形式见第六章。
+三者都保留了 ReLU 的正半轴直通梯度，又避免负半轴完全没有梯度。现代 Transformer FFN 更常选 GELU 或 SiLU；门控形式见第七章。
 
 ![Leaky ReLU、PReLU 与 ELU 的函数和导数](/img/in-post/activation-relu-variants.webp)
 
 灰色细线是 ReLU 参考。为了看清负半轴，图中 Leaky ReLU 取 $$\alpha=0.1$$，PReLU 取初始值 $$\alpha=0.25$$，ELU 取 $$\alpha=1$$。
 
-## 五、平滑激活：GELU 与 SiLU
+## 六、平滑激活：GELU 与 SiLU
 
 GELU 用标准正态分布的累积分布函数 $$\Phi$$ 给输入做软门控：
 
@@ -232,7 +254,7 @@ $$
 
 ![GELU、SiLU 与 ReLU 参照及其导数；右：tanh 近似 gelu_new 与精确 GELU 之差](/img/in-post/activation-smooth.webp)
 
-## 六、GLU 家族：用一个分支控制另一个分支
+## 七、GLU 家族：用一个分支控制另一个分支
 
 ### 1. 先看普通 FFN：它就是一个两层 MLP
 
@@ -245,7 +267,7 @@ $$
 x\in\mathbb{R}^{d},\;W_1\in\mathbb{R}^{d\times d_{\mathrm{ff}}},\;W_2\in\mathbb{R}^{d_{\mathrm{ff}}\times d}
 $$
 
-$$W_1$$ 升维（GPT-2 是 768 → 3072），$$g$$ 是 ReLU 或 GELU，$$W_2$$ 再降回 $$d$$。只有一层 Linear 时中间没有激活的位置，按第一章的结论它只是一个仿射变换；所以要有非线性，FFN 至少是两层。
+$$W_1$$ 升维（GPT-2 是 768 → 3072），$$g$$ 是 ReLU 或 GELU，$$W_2$$ 再降回 $$d$$。只有一层 Linear 时中间没有激活的位置，按第二章的结论它只是一个仿射变换；所以要有非线性，FFN 至少是两层。
 
 ![Transformer block 的链：LayerNorm、Attention、残差、LayerNorm、放大的 FFN 内部 gate/up 过 SiLU 再 down](/img/in-post/activation-ffn-position.svg)
 
@@ -306,7 +328,7 @@ $$
 \operatorname{FFN}_{\mathrm{SwiGLU}}(x)=\bigl(\operatorname{SiLU}(xW)\odot xV\bigr)\,W_2
 $$
 
-普通 FFN 的两张矩阵（$$W_1$$ 升维、$$W_2$$ 降维）变成了三张：门投影 $$W$$、值投影 $$V$$、输出投影 $$W_2$$。本文前面表格里说的“三张矩阵”都指这三张。同三张矩阵在不同代码库里有不同名字：
+普通 FFN 的两张矩阵（$$W_1$$ 升维、$$W_2$$ 降维）变成了三张：门投影 $$W$$、值投影 $$V$$、输出投影 $$W_2$$。本文说的“三张矩阵”都指这三张。同三张矩阵在不同代码库里有不同名字：
 
 | 本文记号（Shazeer 2020） | 作用 | 按功能命名 | Llama 官方代码 | Hugging Face |
 |---|---|---|---|---|
@@ -344,7 +366,7 @@ class SwiGLUFFN(nn.Module):
 
 这些结构的参数量与 FFN 宽度怎么算，见《现代 LLM 结构（01）：从 GPT-2 到 Llama——五处改动与参数量》的「[GELU 两矩阵 FFN → SwiGLU 三矩阵](/gpt2-to-llama-five-changes-and-parameter-count.html)」。
 
-## 七、成本与融合：算得少，不代表花时少
+## 八、成本与融合：算得少，不代表花时少
 
 逐元素激活常是**访存受限**：对一个 BF16 元素，读输入 2 字节、写输出 2 字节；若只做几次算术，计算强度大约只有 1.25 FLOPs/byte。以 $$[T,d_{\mathrm{ff}}]=[4096,11008]$$ 为例，一次读写约 $$4096\times11008\times4 \approx 180$$ MB，按每元素 5 次普通运算估算约 226 MFLOPs。
 
@@ -369,7 +391,9 @@ Table: 各激活函数反向时保存的张量与显存（输入 4096×1024 fp32
 
 ReLU、sigmoid、tanh 的反向只看输出就够（ReLU 用输出正负当掩码），所以存输出；GELU 与 SiLU 的 $$f'$$ 要用输入原值，所以存输入。SwiGLU 是一段组合：SiLU 存自己的输入（门分支），逐元素乘再把两个操作数都存下来（SiLU 输出和值分支）——一份 16 MB 的激活在那里变成 40 MB，这层账在「反向所需的保存」里常被漏算。
 
-## 八、常见激活函数对照
+## 九、常见激活函数对照：公式、名字与来龙去脉
+
+### 1. 公式、导数与开销
 
 导数里的 $$\phi$$、$$\Phi$$ 分别是标准正态密度与累积分布；门控行的 $$g$$ 表示对应的 ReLU、GELU 或 SiLU。
 
@@ -391,7 +415,43 @@ Table: 常见激活函数的公式、导数与应用
 
 表里的“相对开销”只比较激活与逐元素门控；大模型 FFN 的总耗时还取决于矩阵乘法、融合和硬件。
 
-## 九、案例：六种激活函数跑同一个深层 MLP
+### 2. 名字：缩写、全称与读法
+
+激活函数的名字大多是缩写拼起来的：**LU 结尾 = Linear Unit（线性单元）**，前缀说明怎么改；**GLU 结尾 = Gated Linear Unit（门控线性单元）**，前缀说明门用的是哪个函数。读法没有统一标准，下表列英文社区的常见读法。
+
+| 缩写 | 英文全称 | 中文名 | 常见读法 | 一句话 |
+|---|---|---|---|---|
+| sigmoid | logistic sigmoid | S 形函数 | /ˈsɪɡmɔɪd/，“西格莫伊德” | 压到 $$(0,1)$$ |
+| tanh | hyperbolic tangent | 双曲正切 | /tæntʃ/ “坦曲”，或逐字母 T-A-N-H | 压到 $$(-1,1)$$ |
+| ReLU | Rectified Linear Unit | 修正线性单元 | /ˈrɛl.juː/，“瑞-路” | 负数归零 |
+| Leaky ReLU | Leaky Rectified Linear Unit | 带泄漏的 ReLU | “利基 瑞路” | 负半轴留小斜率 |
+| PReLU | Parametric ReLU | 参数化 ReLU | “P-瑞路” | 负半轴斜率可学 |
+| ELU | Exponential Linear Unit | 指数线性单元 | 逐字母 E-L-U，或 /ˈiː.luː/ | 负半轴用指数 |
+| GELU | Gaussian Error Linear Unit | 高斯误差线性单元 | /ˈdʒɛl.uː/，“杰-路” | 乘正态 CDF |
+| SiLU | Sigmoid Linear Unit | sigmoid 加权线性单元 | /ˈsaɪ.luː/，“赛-路” | 乘 sigmoid |
+| Swish | （不是缩写） | — | /swɪʃ/，“斯威什” | SiLU 加可学 $$\beta$$ |
+| GLU | Gated Linear Unit | 门控线性单元 | 逐字母 G-L-U，或 /ɡluː/ “glue” | 一支乘另一支的门 |
+| ReGLU / GEGLU | ReLU-GLU / GELU-GLU | ReLU 门 / GELU 门的 GLU | “瑞-glue” / “吉-glue” | 门换成 ReLU / GELU |
+| SwiGLU | Swish-GLU | Swish 门的 GLU | /ˈswɪɡ.luː/，“斯威-glue” | 门换成 SiLU（Swish，$$\beta=1$$） |
+| FFN / MLP | Feed-Forward Network / Multi-Layer Perceptron | 前馈网络 / 多层感知机 | 逐字母读 | 见第七章 |
+
+Table: 激活函数缩写、全称与读法
+
+### 3. 来龙去脉：从饱和到门控
+
+| 时间 | 激活函数（论文） | 当时的问题 | 怎么解决 | 效果 | 引入或遗留问题 | 主要应用模型 / 场景 |
+|---|---|---|---|---|---|---|
+| 早期 | [Sigmoid / tanh](https://www.nature.com/articles/323533a0)（Rumelhart、Hinton 与 Williams，1986） | 需要可导的非线性让反向传播可用 | sigmoid 与 tanh 平滑可导<br/>tanh 输出以 0 为中心 | 反向传播在多层网络上可用<br/>sigmoid 的门控特性后来被 LSTM 沿用 | 两端饱和<br/>sigmoid 最大导数为 0.25、输出非零中心，深层连乘时梯度容易消失 | 早期 MLP<br/>[LSTM](https://www.bioinf.jku.at/publications/older/2604.pdf) 的门（sigmoid）与候选状态（tanh）<br/>今天 sigmoid 主要用于二分类输出和各种门 |
+| 2010–2012 | [ReLU](https://proceedings.mlr.press/v15/glorot11a/glorot11a.pdf)（[Nair 与 Hinton，2010](https://icml.cc/Conferences/2010/papers/432.pdf)<br/>Glorot 等，2011<br/>[Krizhevsky 等，2012](https://proceedings.neurips.cc/paper/2012/file/c399862d3b9d6b76c8436e924a68c45b-Paper.pdf)） | sigmoid / tanh 饱和导致深层梯度消失、训练慢 | 正半轴导数为 1<br/>计算简单且输出稀疏 | AlexNet 报告四层 CNN 在 CIFAR-10 达到 25% 训练误差，比 tanh 网络快 6 倍 | 负半轴可能产生死亡单元<br/>零点不可导，输出非零中心且无上界 | CNN（AlexNet、[ResNet](https://arxiv.org/abs/1512.03385)）<br/>[原始 Transformer](https://arxiv.org/abs/1706.03762) 的 FFN |
+| 2013–2015 | [Leaky ReLU](https://ai.stanford.edu/~amaas/papers/relu_hybrid_icml2013_final.pdf)（Maas 等，2013） / [PReLU](https://arxiv.org/abs/1502.01852)（He 等，2015） / [ELU](https://arxiv.org/abs/1511.07289)（Clevert 等，2015） | ReLU 死亡单元、输出非零中心 | 负半轴保留梯度<br/>PReLU 学习斜率，ELU 的负值让激活均值更接近零 | 效果随任务而变，没有统一赢家 | Leaky ReLU 需选斜率<br/>PReLU 增加参数<br/>ELU 需算指数 | Leaky ReLU：[DCGAN](https://arxiv.org/abs/1511.06434) 判别器等 GAN<br/>PReLU：He 等的 ImageNet 模型<br/>ELU 在主流大模型里少见 |
+| 2016 | [GELU](https://arxiv.org/abs/1606.08415)（Hendrycks 与 Gimpel，2016） | ReLU 在 0 点硬截断、不光滑 | 用输入大小进行平滑软门控 | 成为 BERT、GPT-2、ViT FFN / MLP 的默认 | 需计算正态 CDF 或 tanh 近似<br/>曲线非单调 | [BERT](https://huggingface.co/google-bert/bert-base-uncased/blob/main/config.json)、GPT-2、[ViT](https://arxiv.org/abs/2010.11929) 的 FFN / MLP |
+| 2016 | [GLU](https://arxiv.org/abs/1612.08083)（Dauphin 等，2016） | 卷积语言模型需要像 LSTM 门一样控制信息流 | 用 sigmoid 门控制值分支 | 在 GCNN 上验证门控卷积可行，后来成为 GLU 变体的母版 | 相比不分门控的卷积层多一张投影矩阵 | 门控卷积语言模型（GCNN） |
+| 2017 | [SiLU](https://arxiv.org/abs/1702.03118)（Elfwing 等，2017） / [Swish](https://arxiv.org/abs/1710.05941)（Ramachandran 等，2017） | 与 GELU 同：ReLU 在 0 点硬截断、不光滑 | SiLU 用 sigmoid 加权输入<br/>Swish 用同款曲线、把斜率做成可学习的 $$\beta$$ | Swish 的 $$\beta=1$$ 在 Mobile NASNet-A、Inception-ResNet-v2 的 ImageNet top-1 分别提升 0.9、0.6 个百分点 | 需计算 sigmoid 与乘法<br/>曲线非单调<br/>可学习的 $$\beta$$ 会增加参数 | [EfficientNet](https://arxiv.org/abs/1905.11946) 等 CNN<br/>SwiGLU 的门 |
+| 2020 | GLU 变体：[Bilinear、ReGLU、GEGLU、SwiGLU](https://arxiv.org/abs/2002.05202)（Shazeer，2020，《GLU Variants Improve Transformer》） | 在固定参数预算下进一步提升 Transformer FFN 质量 | 把 GLU 的 sigmoid 门分别换成恒等、ReLU、GELU、SiLU，得到四种变体 | T5 的预训练表中 GEGLU、SwiGLU 的 held-out log-perplexity 最低<br/>论文未解释效果，作者称归于 “divine benevolence” | FFN 从两张矩阵变成三张投影矩阵（门、值、输出，见第六章）<br/>为了参数量不变，中间宽度缩为约 2/3 | GEGLU：[T5 v1.1](https://huggingface.co/google/t5-v1_1-base/blob/main/config.json)、[Gemma](https://arxiv.org/abs/2403.08295)（2024，写作 GeGLU）<br/>SwiGLU：[PaLM](https://arxiv.org/abs/2204.02311)（2022）、[LLaMA](https://arxiv.org/abs/2302.13971)（2023）、Llama 3、Qwen2.5 等，成为开源 LLM FFN 的默认 |
+
+Table: 激活函数的提出背景、效果与遗留问题
+
+## 十、案例：六种激活函数跑同一个深层 MLP
 
 三个随机种子都在 MNIST 上比较同一个 20 层、宽度 256 的 MLP。每种激活使用相同的 Kaiming-normal 初始化、Adam 学习率 $$10^{-3}$$、batch 128 和 250 个更新步；训练子集 12,000 张，测试准确率在标准 MNIST 测试集 10,000 张上计算。
 
@@ -408,7 +468,7 @@ Table: 常见激活函数的公式、导数与应用
 
 Table: 六种激活函数在相同深层 MLP 预算下的结果
 
-sigmoid 第一层的梯度只有 $$3.94\times10^{-10}$$，第二十层仍约为 $$1.01$$。这是第二章所说导数连乘在训练里的直接表现：梯度传回输入端时几乎消失，准确率均值 10.64%，仍在十分类的随机水平附近。
+sigmoid 第一层的梯度只有 $$3.94\times10^{-10}$$，第二十层仍约为 $$1.01$$。这是第三章所说导数连乘在训练里的直接表现：梯度传回输入端时几乎消失，准确率均值 10.64%，仍在十分类的随机水平附近。
 
 tanh 的导数在 0 附近约为 1，输出也以 0 为中心；梯度没有像 sigmoid 那样一路缩小，因此这个固定预算下能训练到约 90%。
 
@@ -429,7 +489,7 @@ ReLU、LeakyReLU 与 GELU 的准确率范围重叠，三次运行不足以区分
 
 Table: 单个 ReLU 单元在 lr=0.6 下的一步 SGD
 
-## 十、本文小结
+## 十一、本文小结
 
 - 没有非线性时，深层线性 / 仿射层仍可折叠成一层；激活函数让网络真正增加表达能力。
 - Sigmoid 与 tanh 会饱和；Sigmoid 的最大导数是 0.25，ReLU 正半轴导数为 1，但可能产生死亡单元。
@@ -441,7 +501,7 @@ Table: 单个 ReLU 单元在 lr=0.6 下的一步 SGD
 
 激活函数回答了层与层之间怎样引入非线性；接下来要让这些梯度在深网络里不消失、不爆炸。《[深度学习基础（05）：训练为什么不稳定——初始化、归一化与残差](/initialization-normalization-and-residual.html)》从方差传播与 ReLU 的因子 2 开始。
 
-## 十一、自测
+## 十二、自测
 
 1. 100 层 Linear 之间都没有激活函数时，为什么它们仍可折叠成一层？
 
@@ -507,5 +567,5 @@ Table: 单个 ReLU 单元在 lr=0.6 下的一步 SGD
 
    </details>
 
-[^q0]: 多层线性变换的矩阵连乘仍是线性变换；加入 bias 后，仿射变换的复合仍然仿射。详见《[深度学习基础（03）：反向传播——手推一个两层网络](/backpropagation-by-hand.html)》的「两层网络前向」。
-[^q1]: Sigmoid / tanh 平滑但会饱和；ReLU 让正半轴梯度直通；GELU 与 SiLU 使用平滑门控；GLU 家族再用一个分支控制另一个分支。本文分别讨论它们的公式、梯度与代价。
+[^q0]: 多层线性变换的矩阵连乘仍是线性变换；加入 bias 后，仿射变换的复合仍然仿射。两层的例子里 $$xW_1W_2$$ 与 $$x(W_1W_2)$$ 都得 $$(4,3)$$。详见[第二章](#二为什么需要非线性)，矩阵乘法的推导见《[深度学习基础（03）：反向传播——手推一个两层网络](/backpropagation-by-hand.html)》的「两层网络前向」。
+[^q1]: Sigmoid / tanh 给出平滑可导的非线性，但会饱和（sigmoid 的 $$f'$$ 最大 0.25）；ReLU 让正半轴梯度直通（$$f'=1$$），代价是负半轴单元可能死亡；GELU 与 SiLU 用平滑门控代替 0 点的硬截断；SwiGLU 等 GLU 变体再用一个分支控制另一个分支，三张矩阵、约 2/3 宽度。详见[第三章](#三sigmoid-与-tanh平滑但会饱和)、[第四章](#四relu简单稀疏也可能死亡)、[第六章](#六平滑激活gelu-与-silu)、[第七章](#七glu-家族用一个分支控制另一个分支)。

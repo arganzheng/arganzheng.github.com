@@ -34,7 +34,7 @@ updated: 2026-12-11
 
 后面每一章的显存表、通信时间线、checkpoint 差别，都能从这一句话推出来。
 
-本文按「从哪里来 → 跑起来什么样 → 代码里长什么样 → 怎么选」组织：第二章讲三条技术路线各自怎么走到今天，第三、四章看一个 step 里显存与通信的形状，第五、六、七章把分片、进程组、流水线调度三处代码并排读，第八章回到选型。
+本文按「从哪里来 → 跑起来什么样 → 代码里长什么样 → 怎么选」组织：第二章讲三条技术路线各自怎么走到今天，第三、四章看一个 step 里显存与通信的形状，第五、六、七章把分片、进程组、流水线调度三处代码并排读，第八章回到选型，第九章在 8 卡上把三个框架的常驻显存与通信量和账本对一遍。
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
@@ -59,12 +59,15 @@ flowchart TB
     C2 -->|"三种出发点先在显存上显形"| C3
     C4 -->|"这两种形状由什么样的分片决定"| C5
     C7 -->|"三处差异合起来怎么选"| C8
+    C8 -->|"三种住法在 8 卡上实测，与账本逐项对上"| LED["<b>train-ledger：三框架的常驻显存与通信对账（第九章）</b><br/>• 同一个 Llama 3.2 1B 形状，三个框架各用最自然的 8 卡配置<br/>• 先用账本算常驻：4.5 GB、3.0 GB、2.47 GB<br/>• probe_memory.py 读 memory_stats 与 NCCL kernel 次数"]
     classDef hist fill:#e3f2fd,stroke:#1565c0
     classDef run fill:#fff3e0,stroke:#b45309
     classDef code fill:#e8f5e9,stroke:#2e7d32
     class C2,C8 hist
     class C3,C4 run
     class C5,C6,C7 code
+    classDef led fill:#f3e5f5,stroke:#6a1b9a
+    class LED led
 ```
 
 **说明**：
@@ -76,6 +79,7 @@ flowchart TB
 - **进程组**：同样 8 张卡，三种数据结构给出三套分组，但 rank 排布的约定一致（[第六章](#六进程组同样-8-张卡三种分组)）。
 - **1F1B**：同一个调度分别写成过程式三段循环、一串 PipeInstruction 指令流、一张按时间步排的动作表，决定了改调度要动哪一层（[第七章](#七1f1b调度写死在哪一层)）。
 - **怎么选**：先看模型能不能改写成框架自己的层，再看更看重极限 MFU 还是并行策略的可组合性（[第八章](#八怎么选)）。
+- **train-ledger：三框架对账**：同一个小模型在三个框架里各跑一次，step 边界读到的常驻显存和每 step 的集合通信次数，与[《并行策略全景》](/parallelism-strategies-which-state-to-shard.html)账本的预测逐项对账，前面几章的显存与通信数字都出自这里（[第九章](#九train-ledger三框架的常驻显存与通信对账)）。
 
 三个框架的差异不是平行的九个格子：它们回答的是同一个问题，分叉在第一层，到了"谁发起通信"这一层 DeepSpeed 与 torchtitan 其实走同一条路，到了 checkpoint 又因为容器不同再次分开。第二到第五、第八章的这四层画在一起是：
 
@@ -185,6 +189,21 @@ Megatron 与 DeepSpeed 诞生于 DeviceMesh 和 DTensor 之前，各自手写了
 
 源码引用版本：Megatron Core core_v0.18.0、DeepSpeed v0.19.2、torchtitan v0.3.0、PyTorch v2.13.0。各框架的目录地图与逐文件导读在[《Megatron-LM》](/megatron-lm-architecture-and-source-guide.html#六源码导读)、[《DeepSpeed》](/deepspeed-architecture-and-source-guide.html#六源码导读按优化器状态切)、[《torchtitan》](/torchtitan-architecture-and-source-guide.html#六源码导读用原生原语组合)各自的「源码导读」一章；torchtitan 一处与旧版用法不同：v0.2.x 用 TOML 文件配置一次运行，v0.3.0 已经不是——`torchtitan/config/README.md` 明确说一次运行由一个返回 `Trainer.Config` 的 Python 函数描述，本篇引用的配置写法都是 v0.3.0 的。
 
+| 章 | 主题 | 内容 |
+|---|---|---|
+| 二 | 来龙去脉 | 三条技术路线的演进<br/>都在往「分片成为数据的属性」靠 |
+| 三 | 显存 | 一条平线和两条锯齿<br/>完整 bf16 参数什么时候占、占多少 |
+| 四 | 通信 | 两大块（2N）与每层三小块（3N） |
+| 五 | 分片在内存里长什么样 | 字节区间、`ds_tensor`、`DTensor` |
+| 六 | 进程组 | 全局注册表、委托、DeviceMesh 视图 |
+| 七 | 1F1B | 三段循环、指令流、动作表 |
+| 八 | 怎么选 | 能不能改写成框架的层<br/>极限 MFU 还是可组合性 |
+| 九 | train-ledger：三框架的常驻显存与通信对账 | 用到的文件<br/>先算再跑的预期<br/>三个 run 的配置<br/>`probe_memory.py`<br/>对账的三项 |
+| 十 | 本文小结 | 要点 · 源码位置 |
+| 十一 | 自测 | 题目与答案 |
+
+Table: 本文的章节安排
+
 ## 二、来龙去脉：三条线怎么走到今天
 
 三个框架长成三种样子，是因为它们各自由一条独立的技术路线演进而来，每次演进都在解决当时新的规模瓶颈。三条线各自的完整年表在三篇源码导读的「来龙去脉」一章：[《Megatron-LM》](/megatron-lm-architecture-and-source-guide.html#二来龙去脉)、[《DeepSpeed》](/deepspeed-architecture-and-source-guide.html#二来龙去脉)、[《torchtitan》](/torchtitan-architecture-and-source-guide.html#二来龙去脉)。这张泳道图只把每个节点压成一个短标签放在一起看。
@@ -250,11 +269,11 @@ Table: 三条时序并排：一个 DP 组内的一个参数
 
 ![DP 通信的两种形状](/img/in-post/compare-f4-communication.svg){: .clickable alt="三条泳道各分前向、反向两半：Megatron 在反向末尾一次 RS 梯度、下一步前向前一次 AG 参数两大块（每卡约 1.1 GB，2N）；DeepSpeed 和 torchtitan 每层 前向 AG / 反向 AG / 反向 RS 三小块（每卡 7.9 GB / 3.51 GB，3N）。"}
 
-图里的每卡字节数取 train-ledger 8 卡配置（[第九章](#九本文小结)有完整对账）：
+图里的每卡字节数取 train-ledger 8 卡配置（[第九章](#九train-ledger三框架的常驻显存与通信对账)有完整对账）：
 
 - **Megatron**：每 step 发出 RS(fp32 梯度 1.5 GB) + AG(bf16 参数 0.75 GB)，$$N_d = 2$$ 各摊一半约 1.1 GB。
 - **DeepSpeed**：三次通信各 3 GB，ring 系数 7/8，约 7.9 GB。
-- **torchtitan**：3.51 GB，算式在第九章逐项展开（其中 tied 的 embedding/norm/lm_head 单元不 reshard，反向不再取回，比纯 $$3N$$ 少一点）。
+- **torchtitan**：3.51 GB，算式在[第九章](#九train-ledger三框架的常驻显存与通信对账)逐项展开（其中 tied 的 embedding/norm/lm_head 单元不 reshard，反向不再取回，比纯 $$3N$$ 少一点）。
 
 混精度和 Adam 的字节账（每参数常驻 16 字节，fp32 梯度累加时 18 字节）在[《训练任务的状态解剖》的「混合精度的字节账」](/training-state-anatomy-memory-and-mfu.html#三混合精度的字节账16-与-18)推导过，通信量公式在[《并行策略全景》](/parallelism-strategies-which-state-to-shard.html#二数据并行与-zero切优化器状态梯度参数)。
 
@@ -475,60 +494,11 @@ Table: 三框架取舍表
 
 三者都在往同一个方向走：分片正在成为数据的属性，而不是框架的秘密。
 
-## 九、本文小结
+## 九、train-ledger：三框架的常驻显存与通信对账
 
-### 1. 要点回顾
+在 8 张卡上用三个框架各跑一次同一个 Llama 风格的小模型（取 Llama 3.2 1B 的形状：16 层、$$h = 2048$$、32 头 / 8 个 K/V 头、FFN 8192、词表 128256、$$s = 8192$$），每个框架用它最自然的 8 卡配置，然后用 `probe_memory.py` 读每卡的 `torch.cuda.memory_stats()`、用 `torch.profiler` 数每 step 各类集合通信的次数与时间，和[《并行策略全景》](/parallelism-strategies-which-state-to-shard.html)的 `ledger.parallel.place()` 的预测对账。一处口径要说明：Megatron、DeepSpeed 两份配置不绑定 embedding 与输出层（$$N = 1{,}498{,}482{,}688$$），torchtitan 沿用 v0.3.0 `_1b()` 的默认 `enable_weight_tying=True`（$$N = 1{,}235{,}814{,}400$$，见[《torchtitan》](/torchtitan-architecture-and-source-guide.html#6-一个-bf16-参数的一生torchtitan)），对比时注明。
 
-- **主线**：一个 bf16 参数住在哪里
-  - Megatron 常驻完整，是 buffer 的视图
-  - DeepSpeed Stage 3 常驻 1/N_d 碎片，用到时 hook 取回
-  - torchtitan 不常驻，由 fp32 分片 unshard 出 bf16
-- **fp32 主参数**
-  - Megatron：优化器私有的 1/N_d 拷贝
-  - DeepSpeed：扁平 fp32 分区
-  - torchtitan：就是 fp32 分片本身
-- **每参数常驻字节**
-  - Megatron：2 + 4 + 12/N_d（默认 fp32 梯度）
-  - DeepSpeed：(16 或 18)/N_d，另加临时的一层
-  - torchtitan：16/N_d，另加临时的一层
-- **通信**
-  - Megatron：RS + AG = 2N，AG 与下一步前向重叠
-  - DeepSpeed / torchtitan：AG + AG + RS = 3N，不 reshard 则回到 2N
-- **进程组**
-  - Megatron：RankGenerator(order) 填模块级全局变量
-  - DeepSpeed：委托 mpu，没有就克隆整个世界
-  - torchtitan：DeviceMesh `_unflatten` 成几张视图
-- **Megatron 的四件事**
-  - _ParamAndGradBuffer 两段连续内存 + bucket group
-  - DDP hook 累加 main_grad，bucket 满则 RS
-  - DistributedOptimizer 按字节区间分片
-  - 调度经 config 回调与 DDP 交互
-- **DeepSpeed 的四件事**
-  - engine 包裹 module
-  - ZeRO 优化器包裹用户优化器
-  - Stage 1/2 扁平分区 + IPG bucket
-  - Stage 3 ds_tensor + 四个 module hook + 参数协调器（trace 预取）
-- **torchtitan 的三件事**
-  - meta 构造 → parallelize → to_empty
-  - ShardingConfig 声明 TP，distribute_tensor + redistribute 实现
-  - fully_shard 每层一个单元，MixedPrecisionPolicy 决定 bf16
-- **all-gather 的三种实现**：通信量相同，表示决定可组合性
-  - Stage 3：每参数 ds_tensor + coalesced
-  - FSDP1：FlatParameter 一次
-  - FSDP2：每参数 DTensor 拷进连续 buffer 一次
-- **1F1B 的三种写法**
-  - Megatron：过程式三段循环
-  - DeepSpeed：TrainSchedule 指令生成器
-  - PyTorch：_Action 表
-- **趋势**：Megatron-FSDP（ShardingStrategy 四级）、DeepSpeed 的 DeviceMesh、torchtitan 的 ShardingConfig——分片正在成为数据的属性
-
-### 2. 本篇涉及的源码位置
-
-各框架的完整源码位置表在[《Megatron-LM》](/megatron-lm-architecture-and-source-guide.html#八本文小结)、[《DeepSpeed》](/deepspeed-architecture-and-source-guide.html#七本文小结)、[《torchtitan》](/torchtitan-architecture-and-source-guide.html#八本文小结)的「本文小结」里，本篇不再重复。
-
-### 3. train-ledger 三框架对账
-
-**做什么**：在 8 张卡上用三个框架各跑一次同一个 Llama 风格的小模型（取 Llama 3.2 1B 的形状：16 层、$$h = 2048$$、32 头 / 8 个 K/V 头、FFN 8192、词表 128256、$$s = 8192$$），每个框架用它最自然的 8 卡配置，然后用 `probe_memory.py` 读每卡的 `torch.cuda.memory_stats()`、用 `torch.profiler` 数每 step 各类集合通信的次数与时间，和[《并行策略全景》](/parallelism-strategies-which-state-to-shard.html)的 `ledger.parallel.place()` 的预测对账。一处口径要说明：Megatron、DeepSpeed 两份配置不绑定 embedding 与输出层（$$N = 1{,}498{,}482{,}688$$），torchtitan 沿用 v0.3.0 `_1b()` 的默认 `enable_weight_tying=True`（$$N = 1{,}235{,}814{,}400$$，见[《torchtitan》](/torchtitan-architecture-and-source-guide.html#6-一个-bf16-参数的一生torchtitan)），对比时注明。用到的五个文件：
+### 1. 用到的文件
 
 | `train-ledger/` 下的文件 | 内容 |
 |---|---|
@@ -540,7 +510,9 @@ Table: 三框架取舍表
 
 Table: train-ledger 三框架对账用到的文件
 
-**预期（先算再跑）**。用 `ledger.parallel.report()` 对三个配置各算一遍，常驻状态（不含激活与临时 all-gather）大致是：
+### 2. 预期：先算再跑
+
+用 `ledger.parallel.report()` 对三个配置各算一遍，常驻状态（不含激活与临时 all-gather）大致是：
 
 | 配置 | N_local | 参数（常驻） | 梯度（常驻） | 优化器状态 | 常驻合计 | 每 step DP 系通信（每卡发出） | 其余 |
 |---|---|---|---|---|---|---|---|
@@ -566,7 +538,7 @@ Table: torchtitan FSDP4×TP2 每 step 的 DP 通信逐项
 
 （Megatron 的 TP 通信按 $$m = 8$$、每 stage 8 层、SP 下每层 all-gather + reduce-scatter 各两次算；torchtitan 无 PP，一次前向就是 `local_batch_size = 2` 的整批，TP 通信按 16 层算。）跑出来的 `allocated_bytes.all.peak` 会比常驻合计大很多——差额是激活、临时 all-gather 的完整层、NCCL buffer 与 allocator 碎片，本篇只要求**常驻部分对得上**（用 step 之间的 `allocated_bytes.all.current` 读，此时激活已释放），激活与峰值的对账留给[《千卡配置实战》](/thousand-gpu-configuration-and-mfu-tuning.html)。
 
-<details markdown="1"><summary>三个 run 的配置与探针代码（run.sh / ds_config.json / train_ds.py / ledger_llama3_1b.py / probe_memory.py）</summary>
+### 3. 三个 run 的配置
 
 **Megatron 配置**（`runs/megatron/run.sh`，参数名以 0.18.0 `arguments.py` 与 `training/config/` 为准）：
 
@@ -706,7 +678,9 @@ def llama3_1b_fsdp4_tp2() -> Trainer.Config:
 
 `MetricsProcessor` 每次 `log()` 都调用 `DeviceMemoryMonitor.get_peak_stats()` 输出 `max_active_gib`、`max_reserved_gib` 与 `num_alloc_retries`；`Profiler` 在第 20 步附近写 chrome trace。要对比 HSDP，加 `data_parallel_replicate_degree=2, data_parallel_shard_degree=2`。
 
-**probe_memory.py**：三个框架都能挂的探针。Megatron 与 torchtitan 自带内存日志与 profiler，探针在那里只作为独立的对照；DeepSpeed 的脚本里它是主要的观测手段。
+### 4. 探针：`probe_memory.py`
+
+`probe_memory.py` 是三个框架都能挂的探针。Megatron 与 torchtitan 自带内存日志与 profiler，探针在那里只作为独立的对照；DeepSpeed 的脚本里它是主要的观测手段。
 
 ```python title="probe_memory.py：内存与集合通信探针"
 """train-ledger / probe_memory.py -- per-rank memory + collective-communication probe.
@@ -800,7 +774,7 @@ def compare_with_ledger(probe_json: str, model, cfg, precision="bf16", optimizer
     print("  ledger per-step comm by kind:", {k: fmt(v) for k, v in pl.by_kind().items()})
 ```
 
-对账分三项。
+### 5. 对账的三项
 
 **1、常驻。** 取稳态各步 `resident_before` 的最小值（step 边界、激活已释放）与 ledger 的 `per_gpu` 三项之和比较。Megatron 应当接近 4.5 GB 加上 fp32 梯度 buffer 未清零的部分（`zero_grad_buffer()` 只置零不释放，所以它一直在）；DeepSpeed 与 torchtitan 应当接近 3 GB，若 DeepSpeed 明显更高，看 `stage3_param_persistence_threshold` 下有多少参数被标成 `ds_persist`。
 
@@ -814,11 +788,62 @@ def compare_with_ledger(probe_json: str, model, cfg, precision="bf16", optimizer
 
 三份 probe 放在一起，[《并行策略全景》](/parallelism-strategies-which-state-to-shard.html#3-五元组与两条链路)那张五元组表的每一行都有了一个可以指认的 kernel 名和一个可以对照的字节数。[《千卡配置实战》](/thousand-gpu-configuration-and-mfu-tuning.html)把这些数字变成时间：给定模型与集群，如何推出 TP / PP / DP / micro-batch 的取值，以及跑出来的 MFU 缺的那几个点去了哪里。
 
-</details>
+## 十、本文小结
+
+### 1. 要点回顾
+
+- **主线**：一个 bf16 参数住在哪里
+  - Megatron 常驻完整，是 buffer 的视图
+  - DeepSpeed Stage 3 常驻 1/N_d 碎片，用到时 hook 取回
+  - torchtitan 不常驻，由 fp32 分片 unshard 出 bf16
+- **fp32 主参数**
+  - Megatron：优化器私有的 1/N_d 拷贝
+  - DeepSpeed：扁平 fp32 分区
+  - torchtitan：就是 fp32 分片本身
+- **每参数常驻字节**
+  - Megatron：2 + 4 + 12/N_d（默认 fp32 梯度）
+  - DeepSpeed：(16 或 18)/N_d，另加临时的一层
+  - torchtitan：16/N_d，另加临时的一层
+- **通信**
+  - Megatron：RS + AG = 2N，AG 与下一步前向重叠
+  - DeepSpeed / torchtitan：AG + AG + RS = 3N，不 reshard 则回到 2N
+- **进程组**
+  - Megatron：RankGenerator(order) 填模块级全局变量
+  - DeepSpeed：委托 mpu，没有就克隆整个世界
+  - torchtitan：DeviceMesh `_unflatten` 成几张视图
+- **Megatron 的四件事**
+  - _ParamAndGradBuffer 两段连续内存 + bucket group
+  - DDP hook 累加 main_grad，bucket 满则 RS
+  - DistributedOptimizer 按字节区间分片
+  - 调度经 config 回调与 DDP 交互
+- **DeepSpeed 的四件事**
+  - engine 包裹 module
+  - ZeRO 优化器包裹用户优化器
+  - Stage 1/2 扁平分区 + IPG bucket
+  - Stage 3 ds_tensor + 四个 module hook + 参数协调器（trace 预取）
+- **torchtitan 的三件事**
+  - meta 构造 → parallelize → to_empty
+  - ShardingConfig 声明 TP，distribute_tensor + redistribute 实现
+  - fully_shard 每层一个单元，MixedPrecisionPolicy 决定 bf16
+- **all-gather 的三种实现**：通信量相同，表示决定可组合性
+  - Stage 3：每参数 ds_tensor + coalesced
+  - FSDP1：FlatParameter 一次
+  - FSDP2：每参数 DTensor 拷进连续 buffer 一次
+- **1F1B 的三种写法**
+  - Megatron：过程式三段循环
+  - DeepSpeed：TrainSchedule 指令生成器
+  - PyTorch：_Action 表
+- **趋势**：Megatron-FSDP（ShardingStrategy 四级）、DeepSpeed 的 DeviceMesh、torchtitan 的 ShardingConfig——分片正在成为数据的属性
+
+### 2. 本篇涉及的源码位置
+
+各框架的完整源码位置表在[《Megatron-LM》](/megatron-lm-architecture-and-source-guide.html#八本文小结)、[《DeepSpeed》](/deepspeed-architecture-and-source-guide.html#七本文小结)、[《torchtitan》](/torchtitan-architecture-and-source-guide.html#八本文小结)的「本文小结」里，本篇不再重复。
+
+train-ledger 三框架对账用到的配置、探针与预期数字见[第九章](#九train-ledger三框架的常驻显存与通信对账)。
 
 > **一个 70B dense 模型，1024 张 H100，序列长 8192，global batch 4M token。TP、PP、DP 各多少？micro-batch 多大？要不要重计算？预期 MFU 多少？跑出来只有 32%，缺的 10 个点去了哪里？**
 
-## 十、自测
+## 十一、自测
 
 1. 三个框架里 fp32 主参数各在哪？每参数常驻字节各多少（$$N_d$$ 路数据并行）？
 

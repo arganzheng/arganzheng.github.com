@@ -209,7 +209,7 @@ torchtitan 的调用链从用户配置向下进入模型并行化、FSDP 与张�
 
 ## 四、最小任务：runs/titan
 
-train-ledger 里的练手配置是 FSDP 4 × TP 2，模型取 Llama 3.2 1B 的形状（16 层、$$h=2048$$、32 个 attention 头 / 8 个 K/V 头、FFN 8192、词表 128256、序列长 $$s=8192$$）。《三个框架对比》的[「train-ledger 三框架对账」](/megatron-deepspeed-torchtitan-architecture-and-source-guide.html#3-train-ledger-三框架对账)一节里，Megatron、DeepSpeed 两份按未绑定 embedding/head 的参数数计，torchtitan 行与本篇一样按 v0.3.0 `_1b()` 的 tied 配置计数。以下保留配置函数，键名来自 torchtitan v0.3.0：
+train-ledger 里的练手配置是 FSDP 4 × TP 2，模型取 Llama 3.2 1B 的形状（16 层、$$h=2048$$、32 个 attention 头 / 8 个 K/V 头、FFN 8192、词表 128256、序列长 $$s=8192$$）。《三个框架对比》的[「train-ledger：三框架的常驻显存与通信对账」](/megatron-deepspeed-torchtitan-architecture-and-source-guide.html#九train-ledger三框架的常驻显存与通信对账)一节里，Megatron、DeepSpeed 两份按未绑定 embedding/head 的参数数计，torchtitan 行与本篇一样按 v0.3.0 `_1b()` 的 tied 配置计数。以下保留配置函数，键名来自 torchtitan v0.3.0：
 
 ```python title="runs/titan/ledger_llama3_1b.py"
 """train-ledger / runs/titan/ledger_llama3_1b.py -- Llama 3.2 1B shape, 8 GPUs: FSDP 4 x TP 2.

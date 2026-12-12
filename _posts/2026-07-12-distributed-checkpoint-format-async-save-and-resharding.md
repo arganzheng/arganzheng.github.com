@@ -51,6 +51,7 @@ flowchart TB
     C3 -->|"分片写要一套格式和协议"| C4
     C6 -->|"同一套机制在框架里的样子"| FW
     FW -->|"能存、能读之后，定存在哪、多久存一次"| C9
+    C9 -->|"Young 公式写成代码，第六、五章的两个结论在 8 卡上测一遍"| LED["<b>train-ledger：算间隔、测异步与重分片（第十章）</b><br/>• checkpoint_interval.py 打印第九章那张 δ 表<br/>• async_dcp.py 比 sync / async / async_pinned 的阻塞时间<br/>• reshard_check.py 换 DP×TP 布局加载，比参数与 loss"]
     classDef what fill:#fdecea,stroke:#c62828;
     classDef dcp fill:#e3f2fd,stroke:#1565c0;
     classDef fw fill:#e8f5e9,stroke:#2e7d32;
@@ -59,6 +60,8 @@ flowchart TB
     class C4,C5,C6 dcp;
     class FW fw;
     class C9 ops;
+    classDef led fill:#f3e5f5,stroke:#6a1b9a;
+    class LED led;
 ```
 
 **说明**：
@@ -71,6 +74,7 @@ flowchart TB
 - **Megatron 的 dist_checkpointing**：用 `ShardedTensor` 记全局坐标，底层写入走 DCP（[第七章](#七megatron-的-dist_checkpointing)）。
 - **DeepSpeed 与 torchtitan**：DeepSpeed 每 rank 一份 `torch.save`、换配置要离线转换；torchtitan 直接包 DCP（[第八章](#八deepspeed-与-torchtitan)）。
 - **多级存储与存多久一次**：本地 NVMe 加邻居复制缩短恢复，Young 公式由停顿时间和故障间隔算出最优间隔（[第九章](#九多级存储与存多久一次)）。
+- **train-ledger：算间隔、测异步与重分片**：`ledger/checkpoint_interval.py` 算出第九章的 δ 表，`ckpt/` 下两个 torchrun 脚本在 8 卡上验证第六章的阻塞时间与第五章的换布局加载（[第十章](#十train-ledger算保存间隔测异步保存与重分片加载)）。
 
 ### 1. 一次 checkpoint 的主线：从 state_dict 到 load
 
@@ -146,8 +150,9 @@ DeepSpeed 这一列后文只在第八章展开一节：它的 checkpoint 是"每
 | 七 | Megatron 的 `dist_checkpointing` | ShardedTensor<br/>`serialization.save/load`<br/>strategies<br/>分布式优化器的四种分片<br/>CheckpointConfig 参数族 |
 | 八 | DeepSpeed 与 torchtitan | CheckpointEngine 与 universal checkpoint；torchtitan CheckpointManager 怎么包 DCP |
 | 九 | 多级存储与存多久一次 | 本地 NVMe → PFS<br/>邻居恢复<br/>Young 公式推导<br/>代入 Llama 3<br/>校验、保留、版本兼容 |
-| 十 | 本文小结 | 要点 · 源码位置 · train-ledger 的 ckpt/ 与 `ledger/checkpoint_interval.py` |
-| 十一 | 自测 | 5 道题 |
+| 十 | train-ledger：算保存间隔，测异步保存与重分片加载 | `ledger/checkpoint_interval.py` 与输出<br/>`ckpt/async_dcp.py` 三种保存模式<br/>`ckpt/reshard_check.py` 换布局加载 |
+| 十一 | 本文小结 | 要点 · 源码位置 |
+| 十二 | 自测 | 5 道题 |
 
 Table: 本文的章节安排
 
@@ -839,7 +844,7 @@ $$
 
 ### 3. 代入 Llama 3
 
-Llama 3 论文的 54 天、419 次意外中断给出 $$M \approx 54 \times 24 / 419 \approx 3.09$$ 小时。用第十章的 `ledger/checkpoint_interval.py` 算几个 δ：
+Llama 3 论文的 54 天、419 次意外中断给出 $$M \approx 54 \times 24 / 419 \approx 3.09$$ 小时。用[第十章](#十train-ledger算保存间隔测异步保存与重分片加载)的 `ledger/checkpoint_interval.py` 算几个 δ：
 
 | δ | τ_opt | 最小浪费 | 每次故障期望损失 | 每天保存次数 | 对应的实现 |
 |---|---|---|---|---|---|
@@ -881,90 +886,9 @@ Megatron 的 `cleanup_old_non_persistent_checkpoint()` 只管一级本地 checkp
 
 实践原则是：checkpoint 目录里必须能找到写它的框架 commit 与配置；升级框架前先用新版本加载旧 checkpoint 跑 10 步比对 loss。`DefaultLoadPlanner(allow_partial_load=True)` 与 Megatron 的 `dist_ckpt_strictness=log_unexpected` 是处理"新版本多了一个 buffer"这类小差异的开关。
 
-## 十、本文小结
+## 十、train-ledger：算保存间隔，测异步保存与重分片加载
 
-### 1. 要点回顾
-
-- **内容**：参数 + 优化器（m, v, fp32 主参数 = 参数的 6 倍）+ 调度器 + 数据位置 + RNG + 步数（+ 配置）；缺一样就不是精确恢复。优化器状态必须按参数 FQN 重编址（`get_optimizer_state_dict` / `get_flat_optim_state_dict` / `make_sharded_optimizer_tensor`）。
-- **字节**：训练态 16 B/参数，落盘 14（Megatron）或 12（FSDP2）；405B → 5.7 TB；与并行配置无关。
-- **单文件**：rank-0 汇总撞三堵墙：主机内存放不下、单网卡 114 s、单写入者 19–95 min → δ 十分钟量级 → 浪费 1/3。
-- **分片写**：每卡 350 MB（405B/16K）；由 PFS 聚合带宽决定，秒级；DP 副本去重；计划阶段的集合通信要缓存。
-- **DCP**：save = `local_step` → `reduce_scatter` → `write_data` → `all_reduce`；Planner 决定谁写什么、Storage 写文件、Metadata 记全局形状与块坐标。`.metadata` 最后原子写入 = 提交标记；磁盘上没有 rank / TP / PP，只有全局坐标。
-- **重分片**：load 时每个本地块 ∩ 磁盘块 → `ReadItem`；`resharding.py` 逐维算交集，`planner_helpers` 扫描线；零通信。条件：同 FQN、同全局形状、块带全局坐标；PP 变需展平 key；Megatron 分布式优化器需 `fully_reshardable`；DeepSpeed 需 universal。
-- **异步**：δ 从写入时间变 staging 时间；`DefaultStager` 四个开关（默认全 False）；线程受 GIL、进程要 `/dev/shm`。staging 内存 = 每卡唯一字节 ×（1–2）：8B/8 卡是每卡 12 GB，千卡反而轻；等 staging 放在 `optimizer.step` 前。
-- **Megatron**：`ShardedTensor` 手写全局坐标；`torch_dist` = DCP 文件 + `common.pt` + `metadata.json`；FullyParallelSave 分摊写；nvrx / mcore 异步。
-- **DeepSpeed**：CheckpointEngine（Torch / Fast / Decoupled）；ZeRO 文件绑 DP 度；`ds_to_universal` 离线合并成全局再切。
-- **torchtitan**：`CheckpointManager` 包 `dcp.async_save`；`async_with_pinned_mem` = PROCESS executor + 全 True 的 `StagingOptions`；gloo 组；`keep_latest_k`。
-- **Young**：τ_opt = sqrt(2δM)，最小浪费 sqrt(2δ/M)；M ≈ 3.1 h 时 δ = 10 min → 33%，δ = 2 s → 1.9%；异步不是优化是必需。
-- **多级**：本地 NVMe + 邻居副本（`replication_jump`）秒级、PFS 持久；校验靠提交标记 + fsync + 加载验证；保留三层；版本三层。
-
-### 2. 本篇涉及的源码位置
-
-| 路径 | 关键符号 / 内容 |
-|---|---|
-| **PyTorch v2.13.0** | |
-| `torch/distributed/` `checkpoint/` `state_dict_saver.py` | save / async_save / _save_state_dict<br/>AsyncCheckpointerType<br/>AsyncSaveResponse<br/>_stateful_to_state_dict<br/>local_step / global_step / write_data / finish_checkpoint |
-| `torch/distributed/` `checkpoint/` `state_dict_loader.py` | load；local_step / global_step / read_data |
-| `torch/distributed/` `checkpoint/planner.py` | SavePlanner / LoadPlanner<br/>SavePlan / LoadPlan<br/>WriteItem / ReadItem<br/>WriteItemType / TensorWriteData |
-| `torch/distributed/` `checkpoint/` `default_planner.py` | DefaultSavePlanner（flatten、dedup、enable_plan_caching）/ DefaultLoadPlanner（allow_partial_load）<br/>_EmptyStateDictLoadPlanner<br/>create_default_local_save_plan / create_default_local_load_plan<br/>_validate_global_plan |
-| `torch/distributed/` `checkpoint/` `_dedup_save_plans.py` | dedup_save_plans |
-| `torch/distributed/` `checkpoint/` `planner_helpers.py` | create_read_items_for_chunk_list（扫描线）<br/>_create_write_items_for_dtensor<br/>_create_chunk_from_dtensor |
-| `torch/distributed/` `checkpoint/` `resharding.py` | _check_shard_metadata_pair_overlap；_shards_get_overlap_region_wrt_saved_tensor |
-| `torch/distributed/` `checkpoint/storage.py` | StorageWriter / StorageReader；WriteResult |
-| `torch/distributed/` `checkpoint/` `filesystem.py` | FileSystemWriter（继承 _FileSystemWriter + BlockingAsyncStager）/ FileSystemReader<br/>thread_count / single_file_per_rank / sync_files / per_thread_copy_ahead / cache_staged_state_dict<br/>_split_by_size_and_type<br/>_write_files_from_queue<br/>finish 的 .metadata 原子写<br/>DEFAULT_SUFFIX<br/>CURRENT_DCP_VERSION<br/>SerializationFormat |
-| `torch/distributed/` `checkpoint/metadata.py` | Metadata / TensorStorageMetadata / ChunkStorageMetadata / BytesStorageMetadata / TensorProperties / MetadataIndex / StorageMeta |
-| `torch/distributed/` `checkpoint/staging.py` | AsyncStager<br/>StagingOptions<br/>DefaultStager<br/>BlockingAsyncStager<br/>_ReplicationStager |
-| `torch/distributed/` `checkpoint/` `_state_dict_stager.py` | StateDictStager（按 storage 缓存的 pinned / shared CPU 副本） |
-| `torch/distributed/` `checkpoint/` `_async_executor.py` | _AsyncCheckpointExecutor |
-| `torch/distributed/` `checkpoint/` `_async_thread_executor.py` | _ThreadBasedAsyncCheckpointExecutor；save_wrapper |
-| `torch/distributed/` `checkpoint/` `_async_process_executor.py` | _ProcessBasedAsyncCheckpointExecutor<br/>_AsyncCheckpointProcess<br/>_ProcessGroupInitInfo |
-| `torch/distributed/` `checkpoint/` `state_dict.py` | StateDictOptions<br/>get_model_state_dict / get_optimizer_state_dict / get_state_dict<br/>set_model_state_dict / set_optimizer_state_dict / set_state_dict<br/>_init_optim_state |
-| `torch/distributed/` `checkpoint/stateful.py` | Stateful |
-| `torch/distributed/` `checkpoint/` `hf_storage.py` | HuggingFaceStorageWriter / HuggingFaceStorageReader |
-| `torch/distributed/` `checkpoint/` `format_utils.py` | dcp_to_torch_save / torch_save_to_dcp；BroadcastingTorchSaveReader |
-| `torch/distributed/` `checkpoint/` `_pg_transport.py` | PGTransport（进程组直传 state_dict，内部 API） |
-| **Megatron Core 0.18.0** | |
-| `megatron/core/` `dist_checkpointing/` `mapping.py` | ShardedTensor（from_rank_offsets、replica_id、flattened_range）/ ShardedObject / ShardedTensorFactory / LocalNonpersistentObject；is_main_replica |
-| `megatron/core/` `dist_checkpointing/` `serialization.py` | save / load / load_common_state_dict / load_tensors_metadata / load_sharded_metadata |
-| `megatron/core/` `dist_checkpointing/` `core.py` | CheckpointingConfig；metadata.json |
-| `megatron/core/` `dist_checkpointing/` `strategies/` `common.py` | common.pt 的读写 |
-| `megatron/core/` `dist_checkpointing/` `strategies/` `base.py` | SaveShardedStrategy / LoadShardedStrategy / AsyncSaveShardedStrategy；get_default_strategy |
-| `megatron/core/` `dist_checkpointing/` `strategies/` `torch.py` | TorchDistSaveShardedStrategy / TorchDistLoadShardedStrategy<br/>MCoreSavePlanner / MCoreLoadPlanner<br/>mcore_to_pyt_state_dict<br/>get_async_strategy |
-| `megatron/core/` `dist_checkpointing/` `strategies/` `filesystem_async.py` | FileSystemWriterAsync |
-| `megatron/core/` `dist_checkpointing/` `strategies/` `fully_parallel.py` | FullyParallelSaveStrategyWrapper / FullyParallelLoadStrategyWrapper； distribute_main_replicas_with_precomputed_distribution |
-| `megatron/core/` `dist_checkpointing/` `strategies/` `async_utils.py` | AsyncRequest<br/>TemporalAsyncCaller / PersistentAsyncCaller<br/>AsyncCallsQueue<br/>_set_process_qos<br/>_disable_gc |
-| `megatron/core/` `dist_checkpointing/` `strategies/` `state_dict_saver.py` | save_state_dict_async_plan / save_state_dict_async_finalize；verify_global_md_reuse |
-| `megatron/core/` `dist_checkpointing/` `strategies/` `nvrx.py` | has_nvrx_async_support；make_nvrx_async_request |
-| `megatron/core/` `dist_checkpointing/` `optimizer.py` | get_param_id_to_sharded_param_map<br/>make_sharded_optimizer_tensor<br/>optim_state_to_sharding_state |
-| `megatron/core/` `dist_checkpointing/` `validation.py` | StrictHandling<br/>validate_sharding_integrity<br/>save_integrity_manifest / verify_integrity_manifest |
-| `megatron/core/` `optimizer/` `distrib_optimizer.py` | DistributedOptimizer.sharded_state_dict；sharded_param_state_dp_reshardable / _fully_reshardable / _fs_model_space / _dp_zero |
-| `megatron/training/` `checkpointing.py` | save_checkpoint / load_checkpoint / generate_state_dict / get_rng_state / _load_base_checkpoint / _get_checkpoint_format / get_checkpoint_tracker_filename / read_metadata / check_checkpoint_args / fix_query_key_value_ordering / maybe_save_dataloader_state / cleanup_old_non_persistent_checkpoint |
-| `megatron/training/` `async_utils.py` | schedule_async_save / maybe_finalize_async_save / init_persistent_async_worker |
-| `megatron/training/` `config/` `training_config.py` | CheckpointConfig（ckpt_format / async_save / async_strategy / fully_parallel_save / …） |
-| `megatron/training/` `argument_utils.py` | ArgumentGroupFactory：字段 → CLI |
-| `megatron/training/` `training.py` | LocalCheckpointManager / CliqueReplicationStrategy 的接入（nvidia-resiliency-ext） |
-| **DeepSpeed 0.19.2** | |
-| `deepspeed/runtime/` `checkpoint_engine/` `checkpoint_engine.py` | CheckpointEngine；CheckpointCommitInfo |
-| `deepspeed/runtime/` `checkpoint_engine/` `utils.py` | create_checkpoint_engine |
-| `deepspeed/runtime/` `checkpoint_engine/` `*_checkpoint_engine.py` | torch / fast / decoupled / nebula / datastates 五种实现 |
-| `deepspeed/runtime/` `model_checkpointing/` `constants.py` | CHECKPOINT_FORMAT（writer 的 JSON 字段）<br/>CheckpointWriterType<br/>CheckpointDataParallel |
-| `deepspeed/runtime/` `engine.py` | save_checkpoint / load_checkpoint / _get_ckpt_name / _get_zero_ckpt_name / load_universal_checkpoint |
-| `deepspeed/checkpoint/` `ds_to_universal.py` | extract_zero_shards / merge_tp_slices / merge_zero3_slices / dump_param_fragment |
-| `deepspeed/checkpoint/` `universal_checkpoint.py` | load_hp_checkpoint_state；enable_universal_checkpoint |
-| `deepspeed/checkpoint/` `deepspeed_checkpoint.py` / `zero_checkpoint.py` / `reshape_meg_2d.py` | DeepSpeedCheckpoint / ZeROCheckpoint / 重排规则 |
-| **torchtitan v0.3.0** | |
-| `torchtitan/components/` `checkpointer/base.py` | BaseCheckpointManager（Config：interval / keep_latest_k / exclude_from_loading …）<br/>ModelWrapper<br/>purge_thread |
-| `torchtitan/components/` `checkpointer/dcp.py` | CheckpointManager（Config.async_mode）<br/>AsyncMode<br/>dcp_save / dcp_load / _save / _load / _maybe_wait_for_staging / _wait_for_saving / _purge_stale_checkpoints / _create_checkpoint_id |
-| `torchtitan/components/` `checkpointer/` `torch_checkpointing.py` | TorchCheckpointingManager（另一实现） |
-| `torchtitan/components/` `checkpoint.py` | 兼容性重导出 |
-| `torchtitan/components/` `optimizer/` `optimizer.py` | OptimizersContainer.state_dict / load_state_dict |
-| `torchtitan/components/` `optimizer/utils.py` | init_optim_state / get_flat_optim_state_dict / load_flat_optim_state_dict |
-| `torchtitan/components/` `dataloader.py` | ParallelAwareDataloader（StatefulDataLoader） |
-| `torchtitan/trainer.py` | Trainer 实现 Stateful（step / ntokens_seen）<br/>train_step 里 maybe_wait_for_staging 的位置<br/>train 里 save |
-
-Table: 本篇涉及的源码位置
-
-### 3. train-ledger 本篇增量：`ckpt/` 与 `ledger/checkpoint_interval.py`
+### 1. 文件与分工
 
 ```text title="train-ledger/ckpt/ 目录"
 train-ledger/
@@ -975,7 +899,9 @@ train-ledger/
     reshard_check.py         用另一套 DP×TP 布局加载同一份 checkpoint；比对参数、比对同一 batch 的 loss
 ```
 
-**`ledger/checkpoint_interval.py`** 是第九章那张表的来源，无 torch 依赖，`python3 ledger/checkpoint_interval.py` 直接跑：
+### 2. 保存间隔：`ledger/checkpoint_interval.py`
+
+`ledger/checkpoint_interval.py` 是第九章那张表的来源，无 torch 依赖，`python3 ledger/checkpoint_interval.py` 直接跑：
 
 ```python title="ledger/checkpoint_interval.py"
 # train-ledger/ledger/checkpoint_interval.py — Young 公式与每次故障的期望损失（无 torch 依赖）
@@ -1059,9 +985,13 @@ Llama 3 集群 MTBF ≈ 3.09 h
 1024 卡、单卡 MTBF 2 年：集群 MTBF 17.1 h
 ```
 
+输出与第九章第 3 节的表逐行对应：表里的 τ_opt 与每次故障期望损失是这里取整到分钟（60.9 → 61 min、40.5 → 40 min），开销与每天保存次数相同。
+
 [《容错与弹性》](/fault-tolerance-and-elastic-training.html)的 `ledger/availability.py` 会 import 这里的 `CheckpointPlan`，把检测、重启、加载时间 R 加进去得到完整的有效训练时间。
 
-**`ckpt/async_dcp.py`** 在单节点 8 卡上测第六章的两个数：`async_save` 返回前的阻塞时间（≈ staging）与 `future.result()` 的总时间，以及保存期间与平时的 step 时间差。模型故意用小的（几亿参数），让现象而不是 I/O 绝对量成为主角：
+### 3. 异步保存：`ckpt/async_dcp.py`
+
+`ckpt/async_dcp.py` 在单节点 8 卡上测第六章的两个数：`async_save` 返回前的阻塞时间（≈ staging）与 `future.result()` 的总时间，以及保存期间与平时的 step 时间差。模型故意用小的，让现象而不是 I/O 绝对量成为主角。`Model` 是 embedding → 24 个残差 MLP 块（`x + w2(relu(w1(x)))`，$$h = 2048$$、中间宽度 $$4h$$、无 bias）→ 输出头，词表 32000，共约 9.4 亿参数；`Block` / `Model` 两个类只是这个玩具模型的定义，这里不贴：
 
 ```python title="ckpt/async_dcp.py"
 # train-ledger/ckpt/async_dcp.py — torchrun --nproc_per_node 8 ckpt/async_dcp.py --mode {sync,async,async_pinned}
@@ -1074,25 +1004,6 @@ from torch.distributed.checkpoint.state_dict_saver import AsyncCheckpointerType
 from torch.distributed.checkpoint.stateful import Stateful
 from torch.distributed.device_mesh import init_device_mesh
 from torch.distributed.fsdp import fully_shard
-
-class Block(nn.Module):
-    def __init__(self, h):
-        super().__init__()
-        self.w1, self.w2 = nn.Linear(h, 4 * h, bias=False), nn.Linear(4 * h, h, bias=False)
-    def forward(self, x):
-        return x + self.w2(torch.relu(self.w1(x)))
-
-class Model(nn.Module):
-    def __init__(self, h=2048, layers=24, vocab=32000):
-        super().__init__()
-        self.emb = nn.Embedding(vocab, h)
-        self.blocks = nn.ModuleList(Block(h) for _ in range(layers))
-        self.head = nn.Linear(h, vocab, bias=False)
-    def forward(self, x):
-        x = self.emb(x)
-        for b in self.blocks:
-            x = b(x)
-        return self.head(x)
 
 class AppState(Stateful):                       # 第四章第 5 节的模式
     def __init__(self, model, opt, extra):
@@ -1175,12 +1086,14 @@ if __name__ == "__main__":
 三个模式要比的是同一组量落在哪一侧（绝对数字随机器与存储而异，这里只说方向）：
 
 1. **`sync`**：`blocking` 等于全部写入时间，`step_during_save` 没有意义。
-2. **`async`**：`blocking` 是同步 staging 的时间（这个模型每卡约 0.6 GB 的 fp32 参数 + 矩，不 pin 的拷贝要几百毫秒），`step_during_save` 高于 `step_before`——线程式写入在 GIL 上与训练争。
+2. **`async`**：`blocking` 是同步 staging 的时间（这个模型每卡约 1.4 GB 的 fp32 参数 + 两个矩，不 pin 的拷贝要几百毫秒），`step_during_save` 高于 `step_before`——线程式写入在 GIL 上与训练争。
 3. **`async_pinned`**：`blocking` 降到几十毫秒（拷贝在后台 stream 上、只在 `opt.step` 前等），`step_during_save` 的上浮更小（写入在另一个进程），代价是 `pinned_host`（`torch.cuda.host_memory_stats()` 报告的 pinned 分配量）多出一份常驻副本。
 
 把 `--steps` 与 `--save-at` 拉大、每隔几步存一次，可以直接测出"后台写入时间"这个异步保存的间隔下限。
 
-**`ckpt/reshard_check.py`** 验证第五章：用不同的 DP×TP 布局加载 `async_dcp.py` 存的 checkpoint，比对参数与 loss。用 `--nproc_per_node 8` 跑，`--tp` 取 1、2、4；也可以用 `--nproc_per_node 6` 跑 `--tp 1`，重现"15 个节点而不是 16 个"的那种不整除分片：
+### 4. 重分片加载：`ckpt/reshard_check.py`
+
+`ckpt/reshard_check.py` 验证第五章：用不同的 DP×TP 布局加载 `async_dcp.py` 存的 checkpoint，比对参数与 loss。用 `--nproc_per_node 8` 跑，`--tp` 取 1、2、4；也可以用 `--nproc_per_node 6` 跑 `--tp 1`，重现"15 个节点而不是 16 个"的那种不整除分片：
 
 ```python title="ckpt/reshard_check.py"
 # train-ledger/ckpt/reshard_check.py — torchrun --nproc_per_node N ckpt/reshard_check.py --tp T --ckpt /tmp/ledger_ckpt/step-100
@@ -1247,11 +1160,96 @@ if __name__ == "__main__":
 
 `--tp 1`、`--tp 2`、`--tp 4` 三次运行打印的 `loss_on_fixed_batch` 应在 bf16 噪声内相同（TP 改变 GEMM 的归约顺序，最后几位会不同），`mismatched` 应为空；`--nproc_per_node 6 --tp 1` 走的是本文[「交集是怎么算的」](#2-交集是怎么算的)那种"一个本地块跨两个磁盘块"的路径。想看 `ReadItem` 长什么样，给 `dcp.load` 传一个继承 `DefaultLoadPlanner`、在 `create_local_plan()` 里打印 `plan.items` 的 planner 即可。做完这两步，读者手上有：一个能量化"异步保存到底省了多少、代价在哪"的脚本，和一个能证明"换布局加载后模型没变"的脚本——[《容错与弹性》](/fault-tolerance-and-elastic-training.html)的 chaos 演练（kill 一个 rank 后用少一个节点的配置重启）直接复用它们。
 
+## 十一、本文小结
+
+### 1. 要点回顾
+
+- **内容**：参数 + 优化器（m, v, fp32 主参数 = 参数的 6 倍）+ 调度器 + 数据位置 + RNG + 步数（+ 配置）；缺一样就不是精确恢复。优化器状态必须按参数 FQN 重编址（`get_optimizer_state_dict` / `get_flat_optim_state_dict` / `make_sharded_optimizer_tensor`）。
+- **字节**：训练态 16 B/参数，落盘 14（Megatron）或 12（FSDP2）；405B → 5.7 TB；与并行配置无关。
+- **单文件**：rank-0 汇总撞三堵墙：主机内存放不下、单网卡 114 s、单写入者 19–95 min → δ 十分钟量级 → 浪费 1/3。
+- **分片写**：每卡 350 MB（405B/16K）；由 PFS 聚合带宽决定，秒级；DP 副本去重；计划阶段的集合通信要缓存。
+- **DCP**：save = `local_step` → `reduce_scatter` → `write_data` → `all_reduce`；Planner 决定谁写什么、Storage 写文件、Metadata 记全局形状与块坐标。`.metadata` 最后原子写入 = 提交标记；磁盘上没有 rank / TP / PP，只有全局坐标。
+- **重分片**：load 时每个本地块 ∩ 磁盘块 → `ReadItem`；`resharding.py` 逐维算交集，`planner_helpers` 扫描线；零通信。条件：同 FQN、同全局形状、块带全局坐标；PP 变需展平 key；Megatron 分布式优化器需 `fully_reshardable`；DeepSpeed 需 universal。
+- **异步**：δ 从写入时间变 staging 时间；`DefaultStager` 四个开关（默认全 False）；线程受 GIL、进程要 `/dev/shm`。staging 内存 = 每卡唯一字节 ×（1–2）：8B/8 卡是每卡 12 GB，千卡反而轻；等 staging 放在 `optimizer.step` 前。
+- **Megatron**：`ShardedTensor` 手写全局坐标；`torch_dist` = DCP 文件 + `common.pt` + `metadata.json`；FullyParallelSave 分摊写；nvrx / mcore 异步。
+- **DeepSpeed**：CheckpointEngine（Torch / Fast / Decoupled）；ZeRO 文件绑 DP 度；`ds_to_universal` 离线合并成全局再切。
+- **torchtitan**：`CheckpointManager` 包 `dcp.async_save`；`async_with_pinned_mem` = PROCESS executor + 全 True 的 `StagingOptions`；gloo 组；`keep_latest_k`。
+- **Young**：τ_opt = sqrt(2δM)，最小浪费 sqrt(2δ/M)；M ≈ 3.1 h 时 δ = 10 min → 33%，δ = 2 s → 1.9%；异步不是优化是必需。
+- **多级**：本地 NVMe + 邻居副本（`replication_jump`）秒级、PFS 持久；校验靠提交标记 + fsync + 加载验证；保留三层；版本三层。
+
+### 2. 本篇涉及的源码位置
+
+| 路径 | 关键符号 / 内容 |
+|---|---|
+| **PyTorch v2.13.0** | |
+| `torch/distributed/` `checkpoint/` `state_dict_saver.py` | save / async_save / _save_state_dict<br/>AsyncCheckpointerType<br/>AsyncSaveResponse<br/>_stateful_to_state_dict<br/>local_step / global_step / write_data / finish_checkpoint |
+| `torch/distributed/` `checkpoint/` `state_dict_loader.py` | load；local_step / global_step / read_data |
+| `torch/distributed/` `checkpoint/planner.py` | SavePlanner / LoadPlanner<br/>SavePlan / LoadPlan<br/>WriteItem / ReadItem<br/>WriteItemType / TensorWriteData |
+| `torch/distributed/` `checkpoint/` `default_planner.py` | DefaultSavePlanner（flatten、dedup、enable_plan_caching）/ DefaultLoadPlanner（allow_partial_load）<br/>_EmptyStateDictLoadPlanner<br/>create_default_local_save_plan / create_default_local_load_plan<br/>_validate_global_plan |
+| `torch/distributed/` `checkpoint/` `_dedup_save_plans.py` | dedup_save_plans |
+| `torch/distributed/` `checkpoint/` `planner_helpers.py` | create_read_items_for_chunk_list（扫描线）<br/>_create_write_items_for_dtensor<br/>_create_chunk_from_dtensor |
+| `torch/distributed/` `checkpoint/` `resharding.py` | _check_shard_metadata_pair_overlap；_shards_get_overlap_region_wrt_saved_tensor |
+| `torch/distributed/` `checkpoint/storage.py` | StorageWriter / StorageReader；WriteResult |
+| `torch/distributed/` `checkpoint/` `filesystem.py` | FileSystemWriter（继承 _FileSystemWriter + BlockingAsyncStager）/ FileSystemReader<br/>thread_count / single_file_per_rank / sync_files / per_thread_copy_ahead / cache_staged_state_dict<br/>_split_by_size_and_type<br/>_write_files_from_queue<br/>finish 的 .metadata 原子写<br/>DEFAULT_SUFFIX<br/>CURRENT_DCP_VERSION<br/>SerializationFormat |
+| `torch/distributed/` `checkpoint/metadata.py` | Metadata / TensorStorageMetadata / ChunkStorageMetadata / BytesStorageMetadata / TensorProperties / MetadataIndex / StorageMeta |
+| `torch/distributed/` `checkpoint/staging.py` | AsyncStager<br/>StagingOptions<br/>DefaultStager<br/>BlockingAsyncStager<br/>_ReplicationStager |
+| `torch/distributed/` `checkpoint/` `_state_dict_stager.py` | StateDictStager（按 storage 缓存的 pinned / shared CPU 副本） |
+| `torch/distributed/` `checkpoint/` `_async_executor.py` | _AsyncCheckpointExecutor |
+| `torch/distributed/` `checkpoint/` `_async_thread_executor.py` | _ThreadBasedAsyncCheckpointExecutor；save_wrapper |
+| `torch/distributed/` `checkpoint/` `_async_process_executor.py` | _ProcessBasedAsyncCheckpointExecutor<br/>_AsyncCheckpointProcess<br/>_ProcessGroupInitInfo |
+| `torch/distributed/` `checkpoint/` `state_dict.py` | StateDictOptions<br/>get_model_state_dict / get_optimizer_state_dict / get_state_dict<br/>set_model_state_dict / set_optimizer_state_dict / set_state_dict<br/>_init_optim_state |
+| `torch/distributed/` `checkpoint/stateful.py` | Stateful |
+| `torch/distributed/` `checkpoint/` `hf_storage.py` | HuggingFaceStorageWriter / HuggingFaceStorageReader |
+| `torch/distributed/` `checkpoint/` `format_utils.py` | dcp_to_torch_save / torch_save_to_dcp；BroadcastingTorchSaveReader |
+| `torch/distributed/` `checkpoint/` `_pg_transport.py` | PGTransport（进程组直传 state_dict，内部 API） |
+| **Megatron Core 0.18.0** | |
+| `megatron/core/` `dist_checkpointing/` `mapping.py` | ShardedTensor（from_rank_offsets、replica_id、flattened_range）/ ShardedObject / ShardedTensorFactory / LocalNonpersistentObject；is_main_replica |
+| `megatron/core/` `dist_checkpointing/` `serialization.py` | save / load / load_common_state_dict / load_tensors_metadata / load_sharded_metadata |
+| `megatron/core/` `dist_checkpointing/` `core.py` | CheckpointingConfig；metadata.json |
+| `megatron/core/` `dist_checkpointing/` `strategies/` `common.py` | common.pt 的读写 |
+| `megatron/core/` `dist_checkpointing/` `strategies/` `base.py` | SaveShardedStrategy / LoadShardedStrategy / AsyncSaveShardedStrategy；get_default_strategy |
+| `megatron/core/` `dist_checkpointing/` `strategies/` `torch.py` | TorchDistSaveShardedStrategy / TorchDistLoadShardedStrategy<br/>MCoreSavePlanner / MCoreLoadPlanner<br/>mcore_to_pyt_state_dict<br/>get_async_strategy |
+| `megatron/core/` `dist_checkpointing/` `strategies/` `filesystem_async.py` | FileSystemWriterAsync |
+| `megatron/core/` `dist_checkpointing/` `strategies/` `fully_parallel.py` | FullyParallelSaveStrategyWrapper / FullyParallelLoadStrategyWrapper； distribute_main_replicas_with_precomputed_distribution |
+| `megatron/core/` `dist_checkpointing/` `strategies/` `async_utils.py` | AsyncRequest<br/>TemporalAsyncCaller / PersistentAsyncCaller<br/>AsyncCallsQueue<br/>_set_process_qos<br/>_disable_gc |
+| `megatron/core/` `dist_checkpointing/` `strategies/` `state_dict_saver.py` | save_state_dict_async_plan / save_state_dict_async_finalize；verify_global_md_reuse |
+| `megatron/core/` `dist_checkpointing/` `strategies/` `nvrx.py` | has_nvrx_async_support；make_nvrx_async_request |
+| `megatron/core/` `dist_checkpointing/` `optimizer.py` | get_param_id_to_sharded_param_map<br/>make_sharded_optimizer_tensor<br/>optim_state_to_sharding_state |
+| `megatron/core/` `dist_checkpointing/` `validation.py` | StrictHandling<br/>validate_sharding_integrity<br/>save_integrity_manifest / verify_integrity_manifest |
+| `megatron/core/` `optimizer/` `distrib_optimizer.py` | DistributedOptimizer.sharded_state_dict；sharded_param_state_dp_reshardable / _fully_reshardable / _fs_model_space / _dp_zero |
+| `megatron/training/` `checkpointing.py` | save_checkpoint / load_checkpoint / generate_state_dict / get_rng_state / _load_base_checkpoint / _get_checkpoint_format / get_checkpoint_tracker_filename / read_metadata / check_checkpoint_args / fix_query_key_value_ordering / maybe_save_dataloader_state / cleanup_old_non_persistent_checkpoint |
+| `megatron/training/` `async_utils.py` | schedule_async_save / maybe_finalize_async_save / init_persistent_async_worker |
+| `megatron/training/` `config/` `training_config.py` | CheckpointConfig（ckpt_format / async_save / async_strategy / fully_parallel_save / …） |
+| `megatron/training/` `argument_utils.py` | ArgumentGroupFactory：字段 → CLI |
+| `megatron/training/` `training.py` | LocalCheckpointManager / CliqueReplicationStrategy 的接入（nvidia-resiliency-ext） |
+| **DeepSpeed 0.19.2** | |
+| `deepspeed/runtime/` `checkpoint_engine/` `checkpoint_engine.py` | CheckpointEngine；CheckpointCommitInfo |
+| `deepspeed/runtime/` `checkpoint_engine/` `utils.py` | create_checkpoint_engine |
+| `deepspeed/runtime/` `checkpoint_engine/` `*_checkpoint_engine.py` | torch / fast / decoupled / nebula / datastates 五种实现 |
+| `deepspeed/runtime/` `model_checkpointing/` `constants.py` | CHECKPOINT_FORMAT（writer 的 JSON 字段）<br/>CheckpointWriterType<br/>CheckpointDataParallel |
+| `deepspeed/runtime/` `engine.py` | save_checkpoint / load_checkpoint / _get_ckpt_name / _get_zero_ckpt_name / load_universal_checkpoint |
+| `deepspeed/checkpoint/` `ds_to_universal.py` | extract_zero_shards / merge_tp_slices / merge_zero3_slices / dump_param_fragment |
+| `deepspeed/checkpoint/` `universal_checkpoint.py` | load_hp_checkpoint_state；enable_universal_checkpoint |
+| `deepspeed/checkpoint/` `deepspeed_checkpoint.py` / `zero_checkpoint.py` / `reshape_meg_2d.py` | DeepSpeedCheckpoint / ZeROCheckpoint / 重排规则 |
+| **torchtitan v0.3.0** | |
+| `torchtitan/components/` `checkpointer/base.py` | BaseCheckpointManager（Config：interval / keep_latest_k / exclude_from_loading …）<br/>ModelWrapper<br/>purge_thread |
+| `torchtitan/components/` `checkpointer/dcp.py` | CheckpointManager（Config.async_mode）<br/>AsyncMode<br/>dcp_save / dcp_load / _save / _load / _maybe_wait_for_staging / _wait_for_saving / _purge_stale_checkpoints / _create_checkpoint_id |
+| `torchtitan/components/` `checkpointer/` `torch_checkpointing.py` | TorchCheckpointingManager（另一实现） |
+| `torchtitan/components/` `checkpoint.py` | 兼容性重导出 |
+| `torchtitan/components/` `optimizer/` `optimizer.py` | OptimizersContainer.state_dict / load_state_dict |
+| `torchtitan/components/` `optimizer/utils.py` | init_optim_state / get_flat_optim_state_dict / load_flat_optim_state_dict |
+| `torchtitan/components/` `dataloader.py` | ParallelAwareDataloader（StatefulDataLoader） |
+| `torchtitan/trainer.py` | Trainer 实现 Stateful（step / ntokens_seen）<br/>train_step 里 maybe_wait_for_staging 的位置<br/>train 里 save |
+
+Table: 本篇涉及的源码位置
+
+train-ledger 的 `ledger/checkpoint_interval.py` 与 `ckpt/async_dcp.py`、`ckpt/reshard_check.py`：保存间隔的账与 8 卡上的两个验证脚本，见[第十章](#十train-ledger算保存间隔测异步保存与重分片加载)。
+
 checkpoint 解决的是"状态怎么安全落盘、怎么灵活装回"。但 Young 公式里的 M 是给定的，δ 之外的 R——从故障发生到训练恢复的检测、重启、加载时间——本篇一直放在括号里。[《容错与弹性》](/fault-tolerance-and-elastic-training.html)把它们拿出来：一千张卡平均几小时坏一张，每次从发现到恢复要多久，哪一段最该缩短。
 
 > **一千张卡平均每几小时坏一张。每次故障从发现到恢复训练要多久？其中检测、重启、加载 checkpoint、回退重算各占多少？把有效训练时间从 85% 提到 95%，最该缩短的是哪一段？**
 
-## 十一、自测
+## 十二、自测
 
 1. 405B 模型 checkpoint 落盘多少字节？rank-0 单文件写与 16K 卡分片写各要多久（量级）？
 

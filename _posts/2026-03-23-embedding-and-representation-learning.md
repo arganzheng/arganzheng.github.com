@@ -252,7 +252,7 @@ embedding 和 tokenizer 是流水线上的两道工序：
 - **tokenizer 是先训练再冻结的**。BPE 的训练是数相邻符号对的合并次数，没有梯度、没有网络；冻结之后它只是一件查表工具。词表大小 $$V$$ 就是 embedding 表的行数。
 - **两者是绑死的**。换一个 tokenizer，编号全变，原来的表就是一堆没有意义的行。
 - **加特殊 token 就是加行**。给 chat template 加 `<|im_start|>` 这类记号时，要在表尾追加新行并初始化、随训练学出来。
-- **词这个单位是会移动的**。Word2Vec 时代用空格切词再按频率截断词表；第六章会看到 fastText 与 BPE 怎么把这条边界模糊掉。五种文本表示方式的对照见《[预训练（02）：分词与词表：BPE、词表大小与 token 效率](/tokenizer-vocabulary-and-token-efficiency.html)》「2. 文本怎么变成数字：五种表示方式，以及 LLM 为什么选"子词 + embedding"」。
+- **词这个单位是会移动的**。Word2Vec 时代用空格切词再按频率截断词表；第六章会看到 fastText 与 BPE 怎么把这条边界模糊掉。五种文本表示方式的对照见《[预训练（02）：分词与词表：BPE、词表大小与 token 效率](/tokenizer-vocabulary-and-token-efficiency.html)》「3. 文本怎么变成数字：五种表示方式，以及 LLM 为什么选"子词 + embedding"」。
 
 ### GPT-2 的词表矩阵有多大？
 

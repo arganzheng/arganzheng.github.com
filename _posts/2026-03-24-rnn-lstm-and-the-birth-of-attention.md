@@ -10,7 +10,7 @@ updated: 2026-10-13
 
 Attention 不是为 Transformer 发明的。2014 年它被加到一个循环神经网络的翻译模型上，目的很具体：encoder 把整句话压进一个固定长度的向量，句子长了向量装不下，翻译质量随句长下降——attention 让 decoder 每生成一个词都回头看 encoder 的全部隐状态，绕过这个瓶颈。三年后 Vaswani 等发现，有了 attention 之后循环本身可以不要了。
 
-所以理解 RNN 的意义在于理解 attention 解决了什么。本篇按这条线走：循环网络怎么处理序列，它的梯度在时间上怎么传播（《[深度学习基础（05）：训练为什么不稳定——初始化、归一化与残差](/initialization-normalization-and-residual.html)》「梯度作为 Jacobian 的乘积」在时间维上的版本），为什么记不住 20 步之外的东西，LSTM 的门控为什么能记更远——以及那个门在数学上就是残差连接——然后是 seq2seq 的瓶颈、attention 的原始形式，最后是 RNN 的两个致命缺点与 Transformer 的回答。四个实验各对应一段。全篇的核心问题是：
+所以理解 RNN 的意义在于理解 attention 解决了什么。本篇按这条线走：循环网络怎么处理序列，它的梯度在时间上怎么传播（《[深度学习基础（05）：训练为什么不稳定——初始化、归一化与残差](/initialization-normalization-and-residual.html#3-jacobian-的连乘与谱范数)》「Jacobian 的连乘与谱范数」在时间维上的版本），为什么记不住 20 步之外的东西，LSTM 的门控为什么能记更远——以及那个门在数学上就是残差连接——然后是 seq2seq 的瓶颈、attention 的原始形式，最后是 RNN 的两个致命缺点与 Transformer 的回答。四个实验各对应一段。全篇的核心问题是：
 
 > **RNN 为什么记不住 20 步之外的东西？[^q0] LSTM 的遗忘门与残差连接是什么关系？[^q1] attention 最初是为了解决什么问题被发明的，它又为什么最终取代了发明它的 RNN？[^q2]**
 
@@ -150,7 +150,7 @@ $$
 \frac{\partial L}{\partial h_t} = \left( \prod_{k=t+1}^{T} J_k^T \right) \frac{\partial L}{\partial h_T}, \qquad J_k = \frac{\partial h_k}{\partial h_{k-1}} = \text{diag}\!\left(1 - h_k^2\right) W
 $$
 
-$$T - t$$ 个 Jacobian 的乘积，每个是"tanh 的导数（在 $$(0, 1]$$ 之间）乘同一个 $$W$$"。《[深度学习基础（05）：训练为什么不稳定——初始化、归一化与残差](/initialization-normalization-and-residual.html)》的「梯度作为 Jacobian 的乘积」逐步分析过这个现象：乘积的范数由 $$W$$ 的谱范数与 tanh 导数的乘积决定，系统性地小于 1 就指数衰减，大于 1 就指数爆炸。而这里比 MLP 更糟——$$W$$ 每一步都是同一个，没有"不同层的偏差互相抵消"的运气。
+$$T - t$$ 个 Jacobian 的乘积，每个是"tanh 的导数（在 $$(0, 1]$$ 之间）乘同一个 $$W$$"。《[深度学习基础（05）：训练为什么不稳定——初始化、归一化与残差](/initialization-normalization-and-residual.html#3-jacobian-的连乘与谱范数)》的「Jacobian 的连乘与谱范数」逐步分析过这个现象：乘积的范数由 $$W$$ 的谱范数与 tanh 导数的乘积决定，系统性地小于 1 就指数衰减，大于 1 就指数爆炸。而这里比 MLP 更糟——$$W$$ 每一步都是同一个，没有"不同层的偏差互相抵消"的运气。
 
 ### 2. 实测：梯度随距离的衰减
 

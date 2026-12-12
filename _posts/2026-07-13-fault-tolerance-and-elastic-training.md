@@ -82,6 +82,7 @@ flowchart TB
     R3 --> LD
     LD --> ACC
     ISO --> ACC
+    ACC -->|"代价公式写成代码算三个场景，四类故障在 8 卡上各演练一次"| LED["<b>train-ledger：算有效时间、演练四类故障（第十章）</b><br/>• availability.py 算出第二章的三场景表与主导项<br/>• chaos/：kill、拖慢、篡改梯度、杀一个副本组<br/>• 每个演练对着第三至九章的一条路径看日志"]
     classDef bad fill:#ffebee,stroke:#c62828;
     classDef step fill:#e3f2fd,stroke:#1565c0;
     classDef slow fill:#fff3e0,stroke:#b45309;
@@ -90,6 +91,8 @@ flowchart TB
     class DET,ISO,R1,R2,R3 step;
     class ST,SD slow;
     class LD,ACC ok;
+    classDef led fill:#f3e5f5,stroke:#6a1b9a;
+    class LED led;
 ```
 
 **说明**：
@@ -106,6 +109,7 @@ flowchart TB
 - **坏卡隔离与开训前自检**（[第七章](#七坏卡隔离与开训前自检)）：归因的产出不是重启，而是让同一张卡不再参与下一轮。
 - **回到哪个 checkpoint**：加载时间 $$T_l$$ 与回退量 $$\tau/2$$ 由[《分布式 checkpoint》](/distributed-checkpoint-format-async-save-and-resharding.html)的保存方式和间隔决定，本篇只用它的结论。
 - **这次故障的代价**（[第二章](#二故障率数学从-mtbf-到有效训练时间)）：四段时间乘以故障频率就是有效训练时间的损失，这笔账决定前面每一个选择值不值得。
+- **train-ledger：算有效时间、演练四类故障**：`ledger/availability.py` 把第二章的公式写成代码，`chaos/` 的四个 8 卡演练把崩溃、straggler、SDC 和副本组弹性各走一遍，读出每一段时间有多长（[第十章](#十train-ledger算有效训练时间演练四类故障)）。
 
 ### 2. 容错机制里的几个对象：谁创建、活在哪、活多久、谁能看见
 
@@ -205,8 +209,9 @@ Table: 三框架在容错面上的对照
 | 七 | 坏卡隔离与预检 | 从日志到排除列表 · `gpu_sniff_test` · NVRx 健康检查 |
 | 八 | straggler | 成因 · 计算时间 vs 等待时间 · Megatron StragglerDetector · NVRx attribution/straggler · what-if 论文的结论 |
 | 九 | SDC 与确定性 | 为什么危险 · 冗余与校验 · RerunStateMachine 的机制与三种模式 · `fault_injector` · 确定性 |
-| 十 | 本文小结 | 要点 · 源码位置 · train-ledger 的 `ledger/availability.py` 与 chaos/ |
-| 十一 | 自测 | 5 道题 |
+| 十 | train-ledger：算有效训练时间，演练四类故障 | `ledger/availability.py` 与三个场景的输出<br/>`chaos/` 四个演练：kill 一个 rank、拖慢一个 rank、篡改一个梯度、torchft 两个副本组 |
+| 十一 | 本文小结 | 要点 · 源码位置 · 从"不倒"到"不飞" |
+| 十二 | 自测 | 5 道题 |
 
 Table: 本文的章节安排
 
@@ -282,7 +287,7 @@ Table: 同步保存与异步 staging 下的最优 checkpoint 间隔与开销
 
 ### 4. 把 Llama 3 的数字代进去
 
-用第十章的 `ledger/availability.py`（无 torch 依赖）算三个场景，1024 卡与 16K 卡各一行，单卡 MTBF 统一取 5 万小时（Llama 3 反推值），τ 取 Young 最优：
+用[第十章](#十train-ledger算有效训练时间演练四类故障)的 `ledger/availability.py`（无 torch 依赖）算三个场景，1024 卡与 16K 卡各一行，单卡 MTBF 统一取 5 万小时（Llama 3 反推值），τ 取 Young 最优：
 
 | 场景 | 参数 | 1024 卡（M = 48.8 h） | 16K 卡（M = 3.05 h） |
 |---|---|---|---|
@@ -439,7 +444,7 @@ while True:
 2. 重启计数是 agent 本地的：每个 agent 各自数自己的 `_remaining_restarts`，通过 rendezvous 同步的是"要不要重新集合"而不是"还剩几次"。
 3. "有新节点在等"也触发重启——这就是弹性的入口：`--nnodes=min:max` 时，一个节点退出后其余节点在 min 以上仍可继续，一个节点回来后大家重启一次把它接进来。
 
-重启后的进程能拿到一些环境变量（`local_elastic_agent.py` 的 `_start_workers()` 设置）：`TORCHELASTIC_RESTART_COUNT`（第几次重启）、`TORCHELASTIC_MAX_RESTARTS`、`TORCHELASTIC_RUN_ID`，以及照常的 `RANK / LOCAL_RANK / WORLD_SIZE / MASTER_ADDR / MASTER_PORT / GROUP_RANK`。**训练脚本不需要知道自己是不是被重启的**——它只需要"启动时若有 checkpoint 就加载"这一条逻辑，这是所有自动重启方案对应用代码的唯一要求。第十章 `chaos/kill_rank.py` 用 `TORCHELASTIC_RESTART_COUNT` 决定只在第一次运行时制造故障。
+重启后的进程能拿到一些环境变量（`local_elastic_agent.py` 的 `_start_workers()` 设置）：`TORCHELASTIC_RESTART_COUNT`（第几次重启）、`TORCHELASTIC_MAX_RESTARTS`、`TORCHELASTIC_RUN_ID`，以及照常的 `RANK / LOCAL_RANK / WORLD_SIZE / MASTER_ADDR / MASTER_PORT / GROUP_RANK`。**训练脚本不需要知道自己是不是被重启的**——它只需要"启动时若有 checkpoint 就加载"这一条逻辑，这是所有自动重启方案对应用代码的唯一要求。[第十章](#十train-ledger算有效训练时间演练四类故障)的 `chaos/kill_rank.py` 用 `TORCHELASTIC_RESTART_COUNT` 决定只在第一次运行时制造故障。
 
 ### 3. rendezvous：c10d / etcd 后端、`min:max` 与四个超时
 
@@ -753,7 +758,7 @@ HSDP 路径是 torchtitan v0.3.0 的 `torchtitan/experiments/torchft/`，四个�
 
 **4、`trainer.py`：把上面三件装进训练循环。** `FaultTolerantTrainer` 在 `init_distributed()` 里用 `config.fault_tolerance.build()` 构造 `TorchFTManager`，`train_step()` 里加入 `should_commit` 语义，`train()` 用 `maybe_semi_sync_training()` 上下文包住训练循环；配置函数是 `llama3/config_registry.py` 的 `llama3_torchft_debugmodel()`。
 
-README 的例子是 8 卡单机两副本组、每组 FSDP 4 卡：先起 Lighthouse，再起两个 torchtitan 实例——`NGPU=4 CUDA_VISIBLE_DEVICES=0,1,2,3 MODULE=torchft.llama3 CONFIG=llama3_torchft_debugmodel ./run_train.sh --fault_tolerance.enable --fault_tolerance.replica_id=0 --fault_tolerance.group_size=2 --parallelism.data_parallel_shard_degree=4`，另一个 `replica_id=1`、`CUDA_VISIBLE_DEVICES=4,5,6,7`。杀掉其中一个实例，另一个继续训练（DP 度从 2 变 1，梯度按 `num_participants` 归一化）；重新拉起被杀的实例，它从活着的那个拉参数后重新加入。第十章 `chaos/` 的第四个演练就是它。
+README 的例子是 8 卡单机两副本组、每组 FSDP 4 卡：先起 Lighthouse，再起两个 torchtitan 实例——`NGPU=4 CUDA_VISIBLE_DEVICES=0,1,2,3 MODULE=torchft.llama3 CONFIG=llama3_torchft_debugmodel ./run_train.sh --fault_tolerance.enable --fault_tolerance.replica_id=0 --fault_tolerance.group_size=2 --parallelism.data_parallel_shard_degree=4`，另一个 `replica_id=1`、`CUDA_VISIBLE_DEVICES=4,5,6,7`。杀掉其中一个实例，另一个继续训练（DP 度从 2 变 1，梯度按 `num_participants` 归一化）；重新拉起被杀的实例，它从活着的那个拉参数后重新加入。[第十章](#十train-ledger算有效训练时间演练四类故障)`chaos/` 的第四个演练就是它。
 
 ### 6. LocalSGD / DiLoCo 在容错语境下的位置
 
@@ -983,119 +988,9 @@ flowchart TB
 
 确定性的代价是性能：FlashAttention 的反向、某些 scatter/index op、融合 kernel 的确定性版本都更慢，`NCCL_ALGO` 固定后通信也可能变慢。生产训练通常不开全局确定性，而是保证**控制流确定 + 数据顺序确定 + 校验带 tolerance**——这正是 `RerunStateMachine` 文档里那两条假设的工程含义。
 
-## 十、本文小结
+## 十、train-ledger：算有效训练时间，演练四类故障
 
-### 1. 要点回顾
-
-- **故障率**
-  - M = M_gpu / N；
-  - Llama 3：16K 卡 54 天 419 次意外中断 → M ≈ 3.1 h，反推单卡 ≈ 5 万小时；
-  - 归因：78% 硬件、58.7% GPU、1.4% SDC；
-  - 结果：>90% 有效训练时间，只有 3 次需要显著人工介入。
-- **有效时间**
-  - G = (1 − (T_d + T_r + T_l + τ/2)/M) / (1 + δ/τ)，τ_opt = √(2δM) 是忽略前三项的一阶最优；
-  - 16K 卡同步保存，怎么选 τ 都亏 20% 以上（71%）；
-  - 改异步保存 → 87%，主导项变成 T_d；
-  - 再压检测与重启 → 94%；
-  - 1024 卡上三个场景差别很小。
-- **顺序**：先 δ（同步改异步），再 T_d（hang 的检测从 10 分钟到 1 分钟），再 T_r（进程重启 → 进程内重启），T_l 最后。
-- **三类故障**
-  - 显式：秒级；
-  - 隐式：只能靠超时（NCCL watchdog 10 min · HeartbeatMonitor 8 min · NVRx section 分钟级 · inprocess `soft_timeout` 60 s）；
-  - 静默：靠校验。
-- **检测**
-  - `TORCH_NCCL_ASYNC_ERROR_HANDLING=3` 把超时变成显式错误；
-  - NVRx RankMonitor：每 rank 一个监视进程，心跳或 section 两种上报方式；
-  - Megatron `ft_integration` 三个 section：setup / step / checkpointing，`--calc-ft-timeouts` 按观测值自动算超时。
-- **重启**
-  - 调用链：torchrun → `LaunchConfig` → `LocalElasticAgent`；
-  - `_invoke_run` 循环：某 worker FAILED 且有剩余 restarts → 全部重启；`--max-restarts` 默认 0；
-  - rendezvous：c10d（TCPStore，无外部服务）或 etcd（高可用）；min:max + last_call 30 s、join 600 s、心跳 5 s 一次、15 s 无心跳剔除；
-  - 进程重启 2–5 分钟：进程 + CUDA + NCCL comm init + 数据集，NCCL comm 是千卡下最不可控的一项。
-- **进程内重启**
-  - NVRx `inprocess.Wrapper`：abort 解开通信 → finalize → health_check → rank_assignment → 重进训练函数，进程不退出；
-  - Megatron `inprocess_restart.py`：`Tree` 按节点预留热备、`destroy_state` 销毁全局单例、`AbortTransformerEngine`；
-  - 与 `ft_launcher` 两层嵌套：里层秒级处理大多数故障，外层分钟级兜底。
-- **弹性**
-  - torchft 把每个 DP 副本当作独立的失败单元；
-  - Lighthouse（Rust）的 quorum：fast quorum / min_replicas / 半数防脑裂 / join_timeout 等 straggler；
-  - Manager：`start_quorum`（异步，重配进程组、拉参数 heal）→ `allreduce`（吞错、按参与数归一）→ `should_commit`（副本内一致才 step）；
-  - HSDP 集成走 `ManagedProcessGroup` + FSDP 的 `set_all_reduce_hook`，torchtitan 在 `experiments/torchft`；
-  - LocalSGD / DiLoCo 把 quorum 频率降到每 H 步一次。
-- **隔离与预检**
-  - 归因到 rank / 节点 → 重启时排除它；
-  - `gpu_sniff_test` 五个微基准跨 rank 找 outlier；
-  - NVRx 的 GPU / NVLink / NIC / 存储健康检查在启动与重启前跑。
-- **straggler**
-  - 判据：计算时间长、等待时间短；
-  - Megatron `StragglerDetector`（CUDA event + 温度 / 频率 / 功耗）；
-  - NVRx `Detector`（CUPTI，relative 与 individual 两种分数）；
-  - what-if 论文：42.5% 的任务慢 ≥ 10%、尾部任务浪费 45% 的资源，多数 straggler 不是硬件而是序列长度与 stage 不均——先看是不是每步换 rank。
-- **SDC**
-  - 校验点在梯度 reduce 之前；
-  - `RerunStateMachine`：可疑 → 原地重跑（不同 = 瞬时）→ 存盘换卡重跑（不同 = 持久，相同 = 非硬件）；
-  - 三种模式：disabled / validate_results / report_determinism_stats；
-  - `RerunErrorInjector` 做演练，`fault_injector` 能注入 12 种故障。
-- **确定性**
-  - 控制流必须确定，计算可以带 tolerance；
-  - 全局确定性（`use_deterministic_algorithms` + 固定 `NCCL_ALGO`）很慢，只在校准与排查时开。
-
-### 2. 本篇涉及的源码位置
-
-| 项目 | 路径 | 关键符号 / 内容 |
-|---|---|---|
-| PyTorch v2.13.0 | `torch/csrc/distributed/c10d/ProcessGroupNCCL.hpp` | kProcessGroupNCCLDefaultTimeout（10 min）<br/>ErrorHandlingMode<br/>TORCH_NCCL_ASYNC_ERROR_HANDLING / BLOCKING_WAIT / ENABLE_MONITORING / HEARTBEAT_TIMEOUT_SEC / COORD_CHECK_MILSEC / PROPAGATE_ERROR 定义 |
-|  | `torch/csrc/distributed/c10d/ProcessGroupNCCL.cpp` | WorkNCCL::checkTimeout<br/>Watchdog::runLoop<br/>HeartbeatMonitor::runLoop<br/>各 getCvar 默认值 |
-|  | `torch/distributed/run.py` | get_args_parser（`--nnodes` / `--rdzv-*` / `--max-restarts` / `--monitor-interval` / `--standalone`）<br/>parse_min_max_nnodes<br/>config_from_args<br/>main |
-|  | `torch/distributed/launcher/api.py` | LaunchConfig<br/>elastic_launch<br/>launch_agent |
-|  | `torch/distributed/elastic/agent/server/api.py` | WorkerSpec / WorkerGroup / WorkerState<br/>SimpleElasticAgent：\_invoke_run、\_rendezvous、 \_restart_workers、\_monitor_workers、\_exit_barrier |
-|  | `torch/distributed/elastic/agent/server/local_elastic_agent.py` | LocalElasticAgent：\_start_workers（TORCHELASTIC_RESTART_COUNT / MAX_RESTARTS / RUN_ID）、\_monitor_workers |
-|  | `torch/distributed/elastic/rendezvous/api.py` | RendezvousHandler<br/>RendezvousInfo<br/>RendezvousParameters<br/>RendezvousHandlerRegistry |
-|  | `torch/distributed/elastic/rendezvous/dynamic_rendezvous.py` | DynamicRendezvousHandler<br/>RendezvousTimeout（join 600 / last_call 30 / close 30 / heartbeat 5）<br/>RendezvousSettings<br/>\_RendezvousState<br/>\_DistributedRendezvousOpExecutor<br/>\_RendezvousJoinOp |
-|  | `torch/distributed/elastic/rendezvous/c10d_rendezvous_backend.py` | C10dRendezvousBackend<br/>create_backend |
-|  | `torch/distributed/elastic/rendezvous/etcd_rendezvous_backend.py` | EtcdRendezvousBackend |
-|  | `torch/distributed/elastic/rendezvous/static_tcp_rendezvous.py` | 静态 rendezvous（`--rdzv-backend` 默认 static） |
-| NVRx v0.6.0 | `fault_tolerance/launcher.py` | ft_launcher 入口 main<br/>LocalElasticAgent（NVRx 版）<br/>`--ft-*` 参数 |
-|  | `fault_tolerance/rank_monitor_server.py` · `rank_monitor_client.py` | RankMonitorServer（每 local rank 一个子进程）<br/>RankMonitorClient：send_heartbeat / start_section / end_section |
-|  | `fault_tolerance/config.py` · `timeouts_calc.py` | FaultToleranceConfig<br/>TimeoutsCalc（safety_factor 5.0） |
-|  | `fault_tolerance/rank_monitor_state_machine.py` | RankMonitorState / RankMonitorStateMachine |
-|  | `inprocess/wrap.py` | Wrapper（全部超时参数与顺序约束）<br/>CallWrapper |
-|  | `inprocess/abort.py` · `finalize.py` · `initialize.py` · `health_check.py` | AbortTorchDistributed / AbortTransformerEngine<br/>ThreadedFinalize<br/>RetryController<br/>CudaHealthCheck / FaultCounter / ChainedGPU / NVL / NicHealthCheck |
-|  | `inprocess/rank_assignment.py` | ActivateAllRanks / ShiftRanks / FillGaps / Tree / Layer / LayerFlag / MaxActiveWorldSize |
-|  | `inprocess/monitor_thread.py` · `monitor_process.py` · `progress_watchdog.py` | MonitorThread（RankShouldRestart）<br/>MonitorProcess<br/>ProgressWatchdog |
-|  | `inprocess/nested_restarter.py` | NestedRestarterHandlingStarting / HandlingCompleted / Finalized / Aborted |
-|  | `attribution/straggler/straggler.py` · `reporting.py` · `cupti.py` | Detector（initialize / detection_section / wrap_callables / generate_report）<br/>Report / ReportGenerator<br/>CuptiManager |
-|  | `shared_utils/health_check.py` | GPUHealthCheck / NVLHealthCheck / NicHealthCheck / NicLinkStateHealthCheck / DistributedStorageHealthCheck / NodeHealthCheck |
-|  | `shared_utils/inject_fault.py` | Fault 枚举<br/>inject_fault |
-| Megatron Core 0.18.0 | `megatron/training/ft_integration.py` | setup<br/>on_training_step_start/end<br/>on_checkpointing_start/end<br/>\_maybe_update_timeouts<br/>maybe_setup_simulated_fault |
-|  | `megatron/training/inprocess_restart.py` | inprocess_restart<br/>maybe_wrap_for_inprocess_restart<br/>maybe_force_nccl_backend_init<br/>destroy_state |
-|  | `megatron/training/arguments.py` | \_add_inprocess_restart_args（`--inprocess-*` / `--enable-ft-package` / `--calc-ft-timeouts`）<br/>`--check-for-large-grads`<br/>`--no-check-for-nan-in-loss-and-grad`<br/>deterministic_mode 的断言 |
-|  | `megatron/training/config/resilience_config.py` | RerunStateMachineConfig（rerun_mode / error_injection_rate / error_injection_type / check_for_spiky_loss）<br/>StragglerDetectionConfig |
-|  | `megatron/core/rerun_state_machine.py` | RerunStateMachine：should_run_forward_backward / validate_result / should_checkpoint_and_exit / is_unexpectedly_large<br/>RerunMode / RerunState / RerunDiagnostic / RerunValidationStatus<br/>RerunDataIterator<br/>RerunErrorInjector<br/>QuickStats |
-|  | `megatron/core/distributed/param_and_grad_buffer.py` | 梯度 reduce 前的 validate_result 调用（NaN/Inf/large grads） |
-|  | `pretrain_gpt.py` | loss 函数里的 validate_result（isnan / isinf / spiky loss） |
-|  | `megatron/core/fault_injector.py` | FaultInjectorConfig<br/>get_fault_ranks / get_fault / get_fault_delay / setup_fault_injection |
-|  | `megatron/core/utils.py` | StragglerDetector：configure / start_method / stop_method / elapsed / report |
-|  | `megatron/training/gpu_sniff_test.py` · `training.py` | run_gpu_sniff_test<br/>\_run_gpu_sniff_test<br/>gpu_sniff_test_interval |
-|  | `megatron/core/model_parallel_config.py` | deterministic_mode |
-| torchft v0.2.0 | `src/lighthouse.rs` · `src/bin/lighthouse.rs` | Lighthouse<br/>LighthouseOpt（min_replicas / join_timeout_ms / quorum_tick_ms / heartbeat_timeout_ms）<br/>quorum_compute<br/>\_quorum_tick |
-|  | `src/manager.rs` | ManagerServer 的 quorum 响应：max_step / heal / recover_src_* / recover_dst_replica_ranks |
-|  | `proto/torchft.proto` | LighthouseService（Quorum / Heartbeat）<br/>ManagerService（Quorum / CheckpointMetadata / ShouldCommit / Kill） |
-|  | `torchft/manager.py` | Manager：start_quorum / wait_quorum / \_async_quorum / allreduce / should_commit / report_error / state_dict<br/>WorldSizeMode<br/>TORCHFT_LIGHTHOUSE / TORCHFT_*\_TIMEOUT_SEC 环境变量 |
-|  | `torchft/process_group.py` | ProcessGroup（configure / abort / errored）<br/>ProcessGroupWrapper<br/>ProcessGroupGloo / NCCL / XCCL<br/>ProcessGroupBaby*<br/>ManagedProcessGroup<br/>ErrorSwallowingProcessGroupWrapper |
-|  | `torchft/ddp.py` · `optim.py` · `data.py` | DistributedDataParallel（comm hook → manager.allreduce）<br/>OptimizerWrapper（zero_grad → start_quorum，step → should_commit）<br/>DistributedSampler |
-|  | `torchft/checkpointing/` | CheckpointTransport<br/>HTTPTransport<br/>PGTransport |
-|  | `torchft/local_sgd.py` | LocalSGD<br/>DiLoCo<br/>\_StreamingDiLoCoFragment |
-|  | `torchft/collectives.py` | allreduce_quantized |
-| torchtitan v0.3.0 | `torchtitan/experiments/torchft/manager.py` | TorchFTManager（Config：enable / process_group / replica_id / group_size / min_replica_size / semi_sync_method）<br/>get_dp_info<br/>maybe_set_all_reduce_hook<br/>maybe_semi_sync_training |
-|  | `torchtitan/experiments/torchft/optimizer.py` · `checkpoint.py` | TorchFTOptimizersContainer<br/>TorchFTCheckpointManager |
-|  | `torchtitan/experiments/torchft/trainer.py` · `llama3/config_registry.py` | FaultTolerantTrainer<br/>llama3_torchft_debugmodel |
-|  | `torchtitan/distributed/utils.py` · `config/configs.py` | debug.deterministic 的实现<br/>batch_invariant |
-| DeepSpeed 0.19.2 | `deepspeed/elasticity/elastic_agent.py` · `elasticity.py` | DSElasticAgent<br/>compute_elastic_config（仅提及） |
-
-Table: 本篇涉及的源码位置
-
-### 3. train-ledger 本篇增量：`ledger/availability.py` 与 `chaos/`
+### 1. 文件与分工
 
 ```text title="train-ledger/chaos/ 目录"
 train-ledger/
@@ -1108,6 +1003,8 @@ train-ledger/
     corrupt_grad.py     演练 3：某 rank 的梯度 hook 里放大一个梯度；用全局梯度范数与每 rank 范数比对拦下，并用确定性重算比对归因
     torchft_demo.sh     演练 4：Lighthouse + 两个副本组（torchft train_ddp.py 或 torchtitan experiments/torchft），杀一个再拉起
 ```
+
+### 2. 有效训练时间：`ledger/availability.py`
 
 `ledger/availability.py` 完整如下（第二章第 4 节的表就是它的输出整理而来）：
 
@@ -1245,7 +1142,9 @@ $ python ledger/availability.py --delta 10 --detect 60 --restart 30 --load 60   
   opt     3.05 h  tau    7.8 min  goodput  94.49%  | ckpt  2.02  detect  0.55  restart  0.27  load  0.55  rollback  2.13  | dominant: rollback
 ```
 
-`dominant` 一列就是"最该缩短哪一段"的机器答案：场景 A 是回退（τ 被 δ 逼大了），场景 B 是检测，场景 C 回到回退——此时再想提升只能靠更频繁的 checkpoint（要 δ 更小）或更少的故障（坏卡隔离）。读者可以把自己集群的实际中断频率、checkpoint 停顿、超时配置代进去，得到自己的主导项。
+`dominant` 一列就是"最该缩短哪一段"的机器答案：场景 A 是回退（τ 被 δ 逼大了），场景 B 是检测，场景 C 回到回退——此时再想提升只能靠更频繁的 checkpoint（要 δ 更小）或更少的故障（坏卡隔离）。输出与第二章第 4 节的三场景表逐格对应：τ_opt、G 与各主导项的百分比都是这里取一位小数。读者可以把自己集群的实际中断频率、checkpoint 停顿、超时配置代进去，得到自己的主导项。
+
+### 3. 四个故障演练：`chaos/`
 
 `chaos/` 的四个演练只给关键片段与预期日志形状（不给精确时间——它们随机器变化）。公共部分 `common.py`：几层 `Linear` 的模型、DDP、每 `--ckpt-every` 步 `torch.save` 到本地目录、启动时若目录里有 checkpoint 就加载（模型、优化器、step、RNG），并用 `TORCHELASTIC_RESTART_COUNT` 判断是不是重启后的运行。
 
@@ -1343,13 +1242,127 @@ NGPU=4 CUDA_VISIBLE_DEVICES=4,5,6,7 TORCHFT_LIGHTHOUSE=http://localhost:29510 MO
 
 四个演练做完，读者对第二章公式里的每一项都有了一次"亲眼看到它多长"的经验：T_d 在显式与隐式故障下差两个量级，T_r 在进程重启与副本组切换下差两个量级，回退由 τ 决定，而 SDC 的校验点必须在梯度 reduce 之前。
 
-### 4. 从"不倒"到"不飞"
+## 十一、本文小结
+
+### 1. 要点回顾
+
+- **故障率**
+  - M = M_gpu / N；
+  - Llama 3：16K 卡 54 天 419 次意外中断 → M ≈ 3.1 h，反推单卡 ≈ 5 万小时；
+  - 归因：78% 硬件、58.7% GPU、1.4% SDC；
+  - 结果：>90% 有效训练时间，只有 3 次需要显著人工介入。
+- **有效时间**
+  - G = (1 − (T_d + T_r + T_l + τ/2)/M) / (1 + δ/τ)，τ_opt = √(2δM) 是忽略前三项的一阶最优；
+  - 16K 卡同步保存，怎么选 τ 都亏 20% 以上（71%）；
+  - 改异步保存 → 87%，主导项变成 T_d；
+  - 再压检测与重启 → 94%；
+  - 1024 卡上三个场景差别很小。
+- **顺序**：先 δ（同步改异步），再 T_d（hang 的检测从 10 分钟到 1 分钟），再 T_r（进程重启 → 进程内重启），T_l 最后。
+- **三类故障**
+  - 显式：秒级；
+  - 隐式：只能靠超时（NCCL watchdog 10 min · HeartbeatMonitor 8 min · NVRx section 分钟级 · inprocess `soft_timeout` 60 s）；
+  - 静默：靠校验。
+- **检测**
+  - `TORCH_NCCL_ASYNC_ERROR_HANDLING=3` 把超时变成显式错误；
+  - NVRx RankMonitor：每 rank 一个监视进程，心跳或 section 两种上报方式；
+  - Megatron `ft_integration` 三个 section：setup / step / checkpointing，`--calc-ft-timeouts` 按观测值自动算超时。
+- **重启**
+  - 调用链：torchrun → `LaunchConfig` → `LocalElasticAgent`；
+  - `_invoke_run` 循环：某 worker FAILED 且有剩余 restarts → 全部重启；`--max-restarts` 默认 0；
+  - rendezvous：c10d（TCPStore，无外部服务）或 etcd（高可用）；min:max + last_call 30 s、join 600 s、心跳 5 s 一次、15 s 无心跳剔除；
+  - 进程重启 2–5 分钟：进程 + CUDA + NCCL comm init + 数据集，NCCL comm 是千卡下最不可控的一项。
+- **进程内重启**
+  - NVRx `inprocess.Wrapper`：abort 解开通信 → finalize → health_check → rank_assignment → 重进训练函数，进程不退出；
+  - Megatron `inprocess_restart.py`：`Tree` 按节点预留热备、`destroy_state` 销毁全局单例、`AbortTransformerEngine`；
+  - 与 `ft_launcher` 两层嵌套：里层秒级处理大多数故障，外层分钟级兜底。
+- **弹性**
+  - torchft 把每个 DP 副本当作独立的失败单元；
+  - Lighthouse（Rust）的 quorum：fast quorum / min_replicas / 半数防脑裂 / join_timeout 等 straggler；
+  - Manager：`start_quorum`（异步，重配进程组、拉参数 heal）→ `allreduce`（吞错、按参与数归一）→ `should_commit`（副本内一致才 step）；
+  - HSDP 集成走 `ManagedProcessGroup` + FSDP 的 `set_all_reduce_hook`，torchtitan 在 `experiments/torchft`；
+  - LocalSGD / DiLoCo 把 quorum 频率降到每 H 步一次。
+- **隔离与预检**
+  - 归因到 rank / 节点 → 重启时排除它；
+  - `gpu_sniff_test` 五个微基准跨 rank 找 outlier；
+  - NVRx 的 GPU / NVLink / NIC / 存储健康检查在启动与重启前跑。
+- **straggler**
+  - 判据：计算时间长、等待时间短；
+  - Megatron `StragglerDetector`（CUDA event + 温度 / 频率 / 功耗）；
+  - NVRx `Detector`（CUPTI，relative 与 individual 两种分数）；
+  - what-if 论文：42.5% 的任务慢 ≥ 10%、尾部任务浪费 45% 的资源，多数 straggler 不是硬件而是序列长度与 stage 不均——先看是不是每步换 rank。
+- **SDC**
+  - 校验点在梯度 reduce 之前；
+  - `RerunStateMachine`：可疑 → 原地重跑（不同 = 瞬时）→ 存盘换卡重跑（不同 = 持久，相同 = 非硬件）；
+  - 三种模式：disabled / validate_results / report_determinism_stats；
+  - `RerunErrorInjector` 做演练，`fault_injector` 能注入 12 种故障。
+- **确定性**
+  - 控制流必须确定，计算可以带 tolerance；
+  - 全局确定性（`use_deterministic_algorithms` + 固定 `NCCL_ALGO`）很慢，只在校准与排查时开。
+
+### 2. 本篇涉及的源码位置
+
+| 项目 | 路径 | 关键符号 / 内容 |
+|---|---|---|
+| PyTorch v2.13.0 | `torch/csrc/distributed/c10d/ProcessGroupNCCL.hpp` | kProcessGroupNCCLDefaultTimeout（10 min）<br/>ErrorHandlingMode<br/>TORCH_NCCL_ASYNC_ERROR_HANDLING / BLOCKING_WAIT / ENABLE_MONITORING / HEARTBEAT_TIMEOUT_SEC / COORD_CHECK_MILSEC / PROPAGATE_ERROR 定义 |
+|  | `torch/csrc/distributed/c10d/ProcessGroupNCCL.cpp` | WorkNCCL::checkTimeout<br/>Watchdog::runLoop<br/>HeartbeatMonitor::runLoop<br/>各 getCvar 默认值 |
+|  | `torch/distributed/run.py` | get_args_parser（`--nnodes` / `--rdzv-*` / `--max-restarts` / `--monitor-interval` / `--standalone`）<br/>parse_min_max_nnodes<br/>config_from_args<br/>main |
+|  | `torch/distributed/launcher/api.py` | LaunchConfig<br/>elastic_launch<br/>launch_agent |
+|  | `torch/distributed/elastic/agent/server/api.py` | WorkerSpec / WorkerGroup / WorkerState<br/>SimpleElasticAgent：\_invoke_run、\_rendezvous、 \_restart_workers、\_monitor_workers、\_exit_barrier |
+|  | `torch/distributed/elastic/agent/server/local_elastic_agent.py` | LocalElasticAgent：\_start_workers（TORCHELASTIC_RESTART_COUNT / MAX_RESTARTS / RUN_ID）、\_monitor_workers |
+|  | `torch/distributed/elastic/rendezvous/api.py` | RendezvousHandler<br/>RendezvousInfo<br/>RendezvousParameters<br/>RendezvousHandlerRegistry |
+|  | `torch/distributed/elastic/rendezvous/dynamic_rendezvous.py` | DynamicRendezvousHandler<br/>RendezvousTimeout（join 600 / last_call 30 / close 30 / heartbeat 5）<br/>RendezvousSettings<br/>\_RendezvousState<br/>\_DistributedRendezvousOpExecutor<br/>\_RendezvousJoinOp |
+|  | `torch/distributed/elastic/rendezvous/c10d_rendezvous_backend.py` | C10dRendezvousBackend<br/>create_backend |
+|  | `torch/distributed/elastic/rendezvous/etcd_rendezvous_backend.py` | EtcdRendezvousBackend |
+|  | `torch/distributed/elastic/rendezvous/static_tcp_rendezvous.py` | 静态 rendezvous（`--rdzv-backend` 默认 static） |
+| NVRx v0.6.0 | `fault_tolerance/launcher.py` | ft_launcher 入口 main<br/>LocalElasticAgent（NVRx 版）<br/>`--ft-*` 参数 |
+|  | `fault_tolerance/rank_monitor_server.py` · `rank_monitor_client.py` | RankMonitorServer（每 local rank 一个子进程）<br/>RankMonitorClient：send_heartbeat / start_section / end_section |
+|  | `fault_tolerance/config.py` · `timeouts_calc.py` | FaultToleranceConfig<br/>TimeoutsCalc（safety_factor 5.0） |
+|  | `fault_tolerance/rank_monitor_state_machine.py` | RankMonitorState / RankMonitorStateMachine |
+|  | `inprocess/wrap.py` | Wrapper（全部超时参数与顺序约束）<br/>CallWrapper |
+|  | `inprocess/abort.py` · `finalize.py` · `initialize.py` · `health_check.py` | AbortTorchDistributed / AbortTransformerEngine<br/>ThreadedFinalize<br/>RetryController<br/>CudaHealthCheck / FaultCounter / ChainedGPU / NVL / NicHealthCheck |
+|  | `inprocess/rank_assignment.py` | ActivateAllRanks / ShiftRanks / FillGaps / Tree / Layer / LayerFlag / MaxActiveWorldSize |
+|  | `inprocess/monitor_thread.py` · `monitor_process.py` · `progress_watchdog.py` | MonitorThread（RankShouldRestart）<br/>MonitorProcess<br/>ProgressWatchdog |
+|  | `inprocess/nested_restarter.py` | NestedRestarterHandlingStarting / HandlingCompleted / Finalized / Aborted |
+|  | `attribution/straggler/straggler.py` · `reporting.py` · `cupti.py` | Detector（initialize / detection_section / wrap_callables / generate_report）<br/>Report / ReportGenerator<br/>CuptiManager |
+|  | `shared_utils/health_check.py` | GPUHealthCheck / NVLHealthCheck / NicHealthCheck / NicLinkStateHealthCheck / DistributedStorageHealthCheck / NodeHealthCheck |
+|  | `shared_utils/inject_fault.py` | Fault 枚举<br/>inject_fault |
+| Megatron Core 0.18.0 | `megatron/training/ft_integration.py` | setup<br/>on_training_step_start/end<br/>on_checkpointing_start/end<br/>\_maybe_update_timeouts<br/>maybe_setup_simulated_fault |
+|  | `megatron/training/inprocess_restart.py` | inprocess_restart<br/>maybe_wrap_for_inprocess_restart<br/>maybe_force_nccl_backend_init<br/>destroy_state |
+|  | `megatron/training/arguments.py` | \_add_inprocess_restart_args（`--inprocess-*` / `--enable-ft-package` / `--calc-ft-timeouts`）<br/>`--check-for-large-grads`<br/>`--no-check-for-nan-in-loss-and-grad`<br/>deterministic_mode 的断言 |
+|  | `megatron/training/config/resilience_config.py` | RerunStateMachineConfig（rerun_mode / error_injection_rate / error_injection_type / check_for_spiky_loss）<br/>StragglerDetectionConfig |
+|  | `megatron/core/rerun_state_machine.py` | RerunStateMachine：should_run_forward_backward / validate_result / should_checkpoint_and_exit / is_unexpectedly_large<br/>RerunMode / RerunState / RerunDiagnostic / RerunValidationStatus<br/>RerunDataIterator<br/>RerunErrorInjector<br/>QuickStats |
+|  | `megatron/core/distributed/param_and_grad_buffer.py` | 梯度 reduce 前的 validate_result 调用（NaN/Inf/large grads） |
+|  | `pretrain_gpt.py` | loss 函数里的 validate_result（isnan / isinf / spiky loss） |
+|  | `megatron/core/fault_injector.py` | FaultInjectorConfig<br/>get_fault_ranks / get_fault / get_fault_delay / setup_fault_injection |
+|  | `megatron/core/utils.py` | StragglerDetector：configure / start_method / stop_method / elapsed / report |
+|  | `megatron/training/gpu_sniff_test.py` · `training.py` | run_gpu_sniff_test<br/>\_run_gpu_sniff_test<br/>gpu_sniff_test_interval |
+|  | `megatron/core/model_parallel_config.py` | deterministic_mode |
+| torchft v0.2.0 | `src/lighthouse.rs` · `src/bin/lighthouse.rs` | Lighthouse<br/>LighthouseOpt（min_replicas / join_timeout_ms / quorum_tick_ms / heartbeat_timeout_ms）<br/>quorum_compute<br/>\_quorum_tick |
+|  | `src/manager.rs` | ManagerServer 的 quorum 响应：max_step / heal / recover_src_* / recover_dst_replica_ranks |
+|  | `proto/torchft.proto` | LighthouseService（Quorum / Heartbeat）<br/>ManagerService（Quorum / CheckpointMetadata / ShouldCommit / Kill） |
+|  | `torchft/manager.py` | Manager：start_quorum / wait_quorum / \_async_quorum / allreduce / should_commit / report_error / state_dict<br/>WorldSizeMode<br/>TORCHFT_LIGHTHOUSE / TORCHFT_*\_TIMEOUT_SEC 环境变量 |
+|  | `torchft/process_group.py` | ProcessGroup（configure / abort / errored）<br/>ProcessGroupWrapper<br/>ProcessGroupGloo / NCCL / XCCL<br/>ProcessGroupBaby*<br/>ManagedProcessGroup<br/>ErrorSwallowingProcessGroupWrapper |
+|  | `torchft/ddp.py` · `optim.py` · `data.py` | DistributedDataParallel（comm hook → manager.allreduce）<br/>OptimizerWrapper（zero_grad → start_quorum，step → should_commit）<br/>DistributedSampler |
+|  | `torchft/checkpointing/` | CheckpointTransport<br/>HTTPTransport<br/>PGTransport |
+|  | `torchft/local_sgd.py` | LocalSGD<br/>DiLoCo<br/>\_StreamingDiLoCoFragment |
+|  | `torchft/collectives.py` | allreduce_quantized |
+| torchtitan v0.3.0 | `torchtitan/experiments/torchft/manager.py` | TorchFTManager（Config：enable / process_group / replica_id / group_size / min_replica_size / semi_sync_method）<br/>get_dp_info<br/>maybe_set_all_reduce_hook<br/>maybe_semi_sync_training |
+|  | `torchtitan/experiments/torchft/optimizer.py` · `checkpoint.py` | TorchFTOptimizersContainer<br/>TorchFTCheckpointManager |
+|  | `torchtitan/experiments/torchft/trainer.py` · `llama3/config_registry.py` | FaultTolerantTrainer<br/>llama3_torchft_debugmodel |
+|  | `torchtitan/distributed/utils.py` · `config/configs.py` | debug.deterministic 的实现<br/>batch_invariant |
+| DeepSpeed 0.19.2 | `deepspeed/elasticity/elastic_agent.py` · `elasticity.py` | DSElasticAgent<br/>compute_elastic_config（仅提及） |
+
+Table: 本篇涉及的源码位置
+
+train-ledger 的 `ledger/availability.py` 与 `chaos/` 四个演练见[第十章](#十train-ledger算有效训练时间演练四类故障)。
+
+### 3. 从"不倒"到"不飞"
 
 到这里，硬件层面的长时问题——坏、慢、错——都有了检测与恢复的路径。但训练还可能在硬件一切正常的情况下失败：第 137,000 步 loss 从 2.1 跳到 4.8，没有任何 rank 报错、没有 straggler、梯度范数校验也没拦下什么。这是[《训练稳定性与数据管线》](/training-stability-and-data-pipeline.html)的问题：数值为什么会跑飞，哪些信号必须在事前记录，数据管线如何做到精确回放让"回退到 spike 前 100 步、跳过后面 200 个 batch"成为可能。
 
 > **第 137,000 步 loss 从 2.1 跳到 4.8。是数据、学习率、还是数值精度？要回答这个问题，需要哪些信号在事前就被记录下来，需要哪些状态能被精确回放？**
 
-## 十一、自测
+## 十二、自测
 
 1. 单卡 MTBF 5 万小时，16K 卡集群平均多久坏一次？1024 卡呢？
 

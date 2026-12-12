@@ -191,7 +191,7 @@ Table: DeepSpeed 的核心对象：谁创建、活在哪一侧、活多久、谁
 
 ## 四、最小任务：runs/deepspeed
 
-train-ledger 里的练手配置是 ZeRO-3、DP 8，模型形状沿用同一个 Llama 3.2 1B。三个框架并排的对账与预期数字在《三个框架对比》的[「train-ledger 三框架对账」](/megatron-deepspeed-torchtitan-architecture-and-source-guide.html#3-train-ledger-三框架对账)，这里只留 DeepSpeed 这份配置（`runs/deepspeed/ds_config.json`，键名以 0.19.2 `runtime/constants.py` 与 `zero/config.py` 为准）：
+train-ledger 里的练手配置是 ZeRO-3、DP 8，模型形状沿用同一个 Llama 3.2 1B。三个框架并排的对账与预期数字在《三个框架对比》的[「train-ledger：三框架的常驻显存与通信对账」](/megatron-deepspeed-torchtitan-architecture-and-source-guide.html#九train-ledger三框架的常驻显存与通信对账)，这里只留 DeepSpeed 这份配置（`runs/deepspeed/ds_config.json`，键名以 0.19.2 `runtime/constants.py` 与 `zero/config.py` 为准）：
 
 ```json title="runs/deepspeed/ds_config.json"
 {

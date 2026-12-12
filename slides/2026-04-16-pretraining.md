@@ -25,7 +25,7 @@ transition: slide
 同一套方法：推导 → 代入 Llama 3 与 DeepSeek-V3 → 解释数字；**第一篇先把整条流水线实跑一遍**。
 
 <aside class="notes" markdown="1">
-总纲：/pretraining-from-tokenizer-to-training-recipe.html。第一篇是端到端实跑（MacBook，两个 Common Crawl WET 文件），后四篇每篇先有一章「先讲明白」入门层，再算账。
+总纲：/pretraining-from-tokenizer-to-training-recipe.html。第一篇是端到端实跑（MacBook，两个 Common Crawl WET 文件），后四篇的每个机制先用图和小实验讲明白，再算账。
 </aside>
 
 ---

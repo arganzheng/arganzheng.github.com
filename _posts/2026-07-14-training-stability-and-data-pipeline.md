@@ -58,12 +58,15 @@ flowchart TB
     C2 -->|"坏数据或优化器状态的指纹"| C4
     C3 -. "改配置后重训一段" .-> C5
     C4 -. "把位置往前拨" .-> C7
+    C4 -->|"信号、回放与处置三件事写成脚本，在 8 卡上演练一遍"| LED["<b>train-ledger：信号、回放与一次 spike 处置（第八章）</b><br/>• signals/logger.py 每步写 JSONL，plot.py 标出候选 spike<br/>• data/replay_check.py 校验中断恢复后样本序列不变<br/>• 注入坏 batch，按第四章回退加跳过"]
     classDef dline fill:#deebf7,stroke:#2e75b6;
     classDef sline fill:#e2efda,stroke:#548235;
     classDef fixn fill:#fde9d9,stroke:#c0504d;
     class C6,C7 dline;
     class C5,C2 sline;
     class C3,C4 fixn;
+    classDef led fill:#f3e5f5,stroke:#6a1b9a;
+    class LED led;
 ```
 
 **说明**：
@@ -74,6 +77,7 @@ flowchart TB
 - **loss spike：现象与成因**：两条线在这里汇合——信号给出形态与前兆，数据管线给出「这一步各 rank 拿了哪些样本」，两样齐了才能把五种成因分开；判定的顺序见[「归因的方法」](#7-归因的方法)的决策树（[第二章](#二loss-spike现象与成因)）。
 - **预防：数值与配置侧**：六种手段都作用在单步更新上，目标是让更新的量级不越过稳定区；改的是配置与结构，常常要回退到异常开始之前重训一段（[第三章](#三预防)）。
 - **处理：回退与跳过**：改的是数据位置而不是模型，所以它的可行性完全取决于数据线最后那一环（[第四章](#四处理回退与跳过)）。
+- **train-ledger：信号、回放与一次 spike 处置**：第五章的信号、第七章的可恢复要求和第四章的处置流程各写成一个脚本，注入一个坏 batch 把整条链走一遍（[第八章](#八train-ledger记信号校验数据回放演练一次-spike-处置)）。
 
 ### 2. 本篇涉及的对象：谁创建、活在哪、活多久、谁能看见
 
@@ -165,8 +169,9 @@ Table: 三框架在稳定性与数据面上的对照
 | 五 | 必须记录的信号 | 清单 · 正常与异常形态 · Megatron `training_log` / torchtitan MetricsProcessor / DeepSpeed 的对应 |
 | 六 | 数据管线（上）：存储与索引 | 离线 vs 在线 · `.bin`/`.idx` 格式 · document/sample/shuffle 三索引与缓存 · 混合与多阶段 · 打包与 `cu_seqlens` · DeepSpeed 课程学习 |
 | 七 | 数据管线（下）：加载与恢复 | 流式读取 · 可恢复的三条要求 · Megatron / torchtitan / DeepSpeed 的恢复语义 · 数据等待与 MFU |
-| 八 | 本文小结 | 要点 · 源码位置 · train-ledger 的 signals/ 与 `data/replay_check.py` · 回答核心问题 |
-| 九 | 自测 | 5 道题 |
+| 八 | train-ledger：记信号、校验数据回放、演练一次 spike 处置 | `signals/logger.py` 与 `plot.py`<br/>`data/replay_check.py` 与要验证的组合<br/>坏 batch 注入与回退 + 跳过演练 |
+| 九 | 本文小结 | 要点 · 源码位置 · 回答核心问题 |
+| 十 | 自测 | 5 道题 |
 
 Table: 本文的章节安排
 
@@ -871,7 +876,175 @@ torchtitan 的 `batch_generator()` 用 `time.perf_counter()` 包住 `next(data_i
 
 粗算一下：一张 H100 上 Llama 3 8B、$$s = 8192$$、$$b = 1$$，一个 micro-batch 的前向反向约 0.3–0.4 s；DataLoader 只要能在这段时间里从任何地方读出 8192 个 token（int32 下 32 KB）就够了——本地 mmap 是微秒级，对象存储的一次范围请求是几十毫秒级，都远小于预算。**数据等待几乎从不是带宽问题，而是并发与调度问题**：worker 太少、在线 tokenize 太慢、worker 与 NCCL proxy 线程争同一批核（《容错与弹性》的[「straggler：没有故障但有人拖慢所有人」](/fault-tolerance-and-elastic-training.html#八straggler没有故障但有人拖慢所有人)列的成因之一）。
 
-## 八、本文小结
+## 八、train-ledger：记信号、校验数据回放、演练一次 spike 处置
+
+### 1. 文件与分工
+
+```text title="train-ledger/signals/ 与 data/ 目录"
+train-ledger/
+  ledger/               《训练任务的状态解剖》《并行策略全景》《容错与弹性》已给的账本
+  sweep/  mfu_breakdown.py   《千卡配置实战》
+  ckpt/                 《分布式 checkpoint》
+  chaos/                《容错与弹性》
+  signals/
+    logger.py           每步信号 → JSONL；纯 PyTorch 循环直接调用，torchtitan 用 hook 接
+    plot.py             读 JSONL，画 loss / grad norm / param norm / max logit 四联图并标出 spike
+  data/
+    replay_check.py     中断 + 恢复后各 rank 的样本 id 序列 == 不中断运行；构造坏 batch；演练回退 + 跳过
+```
+
+### 2. 每步信号：`signals/logger.py` 与 `plot.py`
+
+`signals/logger.py` 只依赖标准库与 torch，一个进程一个文件，每步一行 JSON。它做三件框架通常不做的事：算 clip 前的 grad norm（用 `torch.nn.utils.get_total_norm`，与 torchtitan 同一函数）、算 param norm、从注意力模块的 hook 里取 logit 最大值。
+
+```python title="signals/logger.py：每步数值信号写 JSONL"
+# train-ledger/signals/logger.py
+"""Per-step numerical signal logger -> JSONL.  One file per rank.
+
+用法（纯 PyTorch 循环）：
+    sig = SignalLogger("signals/rank0.jsonl", model, rank=0)
+    sig.attach_attention_hooks(model, module_filter=lambda n, m: n.endswith("attention"))
+    for step, batch in enumerate(loader):
+        loss = model(batch).loss; loss.backward()
+        gn = torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)     # 返回 clip 前范数
+        opt.step(); sched.step(); opt.zero_grad()
+        sig.log(step, loss=loss.item(), grad_norm=gn.item(), lr=sched.get_last_lr()[0],
+                consumed_samples=(step + 1) * global_batch, skipped=0, loss_scale=None)
+"""
+import json, math, time
+import torch
+
+
+class SignalLogger:
+    def __init__(self, path, model, rank=0, flush_every=1):
+        self.f = open(path, "a", buffering=1)
+        self.model, self.rank, self.flush_every = model, rank, flush_every
+        self._max_logit = torch.zeros((), device="cuda") if torch.cuda.is_available() else torch.zeros(())
+        self._hooks = []
+
+    # --- 注意力 logit 最大值：在 softmax 之前的 scores 上挂 hook ---------------------------------
+    def attach_attention_hooks(self, model, module_filter):
+        """module_filter(name, module) -> bool；被选中的模块需在 forward 返回值或属性里暴露 scores。
+        这里演示最通用的一种：模块把 q、k 作为 forward 的前两个输入（(b, a, s, d)），hook 自己算 max(q·k^T/sqrt(d))。
+        对 FlashAttention / TE fused attention 拿不到 scores，用 Megatron 的 log_max_attention_logit 代替。"""
+        def pre_hook(mod, args):
+            q, k = args[0], args[1]
+            with torch.no_grad():
+                s = torch.einsum("bahd,bakd->bahk", q[:, :, :512].float(), k[:, :, :512].float()) / math.sqrt(q.shape[-1])
+                self._max_logit = torch.maximum(self._max_logit, s.amax())
+        for name, m in model.named_modules():
+            if module_filter(name, m):
+                self._hooks.append(m.register_forward_pre_hook(pre_hook))
+
+    # --- 参数范数与梯度里零的个数 ------------------------------------------------------------------
+    @torch.no_grad()
+    def param_norm(self):
+        return torch.nn.utils.get_total_norm([p.detach() for p in self.model.parameters()], 2.0).item()
+
+    @torch.no_grad()
+    def num_zeros_in_grad(self):
+        n = 0
+        for p in self.model.parameters():
+            if p.grad is not None:
+                n += (p.grad.numel() - torch.count_nonzero(p.grad)).item()
+        return n
+
+    def log(self, step, *, loss, grad_norm, lr, consumed_samples, skipped=0, loss_scale=None, extra=None):
+        rec = {
+            "t": time.time(), "step": step, "rank": self.rank,
+            "loss": loss, "grad_norm": grad_norm, "param_norm": self.param_norm(),
+            "lr": lr, "loss_scale": loss_scale, "skipped": skipped,
+            "num_zeros_in_grad": self.num_zeros_in_grad(),
+            "max_attn_logit": float(self._max_logit) if self._hooks else None,
+            "consumed_samples": consumed_samples,
+        }
+        if extra: rec.update(extra)
+        self.f.write(json.dumps(rec) + "\n")
+        self._max_logit.zero_()
+
+    def close(self):
+        for h in self._hooks: h.remove()
+        self.f.close()
+```
+
+在 torchtitan 里接入的方式是包一层 `train_step`：torchtitan v0.3.0 的 `Trainer.train_step()` 在 `clip_grad_norm_` 之后拿到 `grad_norm`，在 `metrics_processor.log()` 之前算 `global_avg_loss`；最省事的做法是继承 `Trainer`、重写 `train_step()` 调父类后从 `self.metrics_processor` 的最近一次 `log()` 参数里取值——或者更简单地在 `MetricsProcessor.log()` 上打 monkey patch，把 `step / global_avg_loss / global_max_loss / grad_norm / extra_metrics["n_tokens_seen"]` 抄一份到 `SignalLogger`，再补 `param_norm()`。`num_zeros_in_grad()` 要在 `optimizers.step()` 之前调（之后梯度可能被 `zero_grad(set_to_none=True)` 清掉），所以 patch 的位置在 `clip_grad_norm_` 之后、`optimizers.step()` 之前——这一段在 `train_step()` 内部，只能靠子类重写。
+
+`signals/plot.py` 读一个或多个 rank 的 JSONL，画四联图，并用第五章的规则标出候选 spike。下面只留读数与找 spike 的部分；画图是 matplotlib 的四个子图（loss、clip 前 grad norm、param norm、max attention logit，共用 step 轴，每个候选 spike 画一条红色竖线，存成 `signals.png`），这里不贴：
+
+```python title="signals/plot.py：按 grad norm 找候选 spike（节选）"
+# train-ledger/signals/plot.py — python plot.py signals/rank0.jsonl [--spike-factor 3] [--window 50]
+import argparse, json, statistics
+
+ap = argparse.ArgumentParser()
+ap.add_argument("files", nargs="+"); ap.add_argument("--spike-factor", type=float, default=3.0)
+ap.add_argument("--window", type=int, default=50)
+a = ap.parse_args()
+
+rows = [json.loads(l) for f in a.files for l in open(f)]
+rows.sort(key=lambda r: (r["step"], r["rank"]))
+steps = sorted({r["step"] for r in rows})
+by = lambda k: [statistics.fmean(r[k] for r in rows if r["step"] == s and r[k] is not None) for s in steps]
+loss, gn, pn, lg = by("loss"), by("grad_norm"), by("param_norm"), by("max_attn_logit") if rows[0].get("max_attn_logit") is not None else None
+
+# spike 候选：grad norm 超过前 window 步中位数的 spike_factor 倍
+spikes = []
+for i in range(a.window, len(steps)):
+    med = statistics.median(gn[i - a.window:i])
+    if gn[i] > a.spike_factor * med:
+        spikes.append(steps[i])
+
+print(f"{len(spikes)} spike candidates: {spikes[:20]}{' ...' if len(spikes) > 20 else ''}")
+```
+
+用它做第二章第 7 节那张归因表：spike 前 param norm 的斜率有没有变（LR）、grad norm 有没有低平台（优化器状态）、max logit 有没有单调上升（logit 增长）、spike 步是否孤立（bf16 / 坏数据）。
+
+### 3. 数据回放校验：`data/replay_check.py`
+
+`data/replay_check.py` 三个子命令，都在 8 卡上用 `torchrun` 跑，只依赖 torch 与一个"能报告样本 id"的 dataset。样本 id 是什么由框架决定：Megatron 用 `GPTDataset` 的样本号（`shuffle_index` 之前的 idx，也就是 sampler 产出的整数）；torchtitan 用 `HuggingFaceTextDataset` 的 `_sample_idx` 加 buffer 长度（需要 dataset 在返回的 dict 里多带一个 `sample_id` 字段——练手项目里改一行）。核心校验只有一个：
+
+```python title="data/replay_check.py：replay / resume / check"
+# train-ledger/data/replay_check.py（核心部分）
+"""
+replay   跑 N 步，每步把本 rank 拿到的 sample_id 追加到 ids_uninterrupted_rank{r}.txt
+resume   跑 K 步存 ckpt，kill 掉进程，从 ckpt 恢复再跑 N-K 步；两段的 sample_id 拼起来写 ids_resumed_rank{r}.txt
+check    逐 rank 比较两份文件：长度相等、逐项相等；任一 rank 不等即失败，打印第一个分歧位置
+"""
+import sys, torch, torch.distributed as dist
+
+
+def record_ids(loader, steps, path, id_key="sample_id"):
+    with open(path, "a") as f:
+        it = iter(loader)
+        for _ in range(steps):
+            batch = next(it)
+            ids = batch[id_key].flatten().tolist()
+            f.write(" ".join(map(str, ids)) + "\n")
+
+
+def check(world_size, a="ids_uninterrupted", b="ids_resumed"):
+    ok = True
+    for r in range(world_size):
+        x = open(f"{a}_rank{r}.txt").read().split(); y = open(f"{b}_rank{r}.txt").read().split()
+        if x != y:
+            ok = False
+            k = next((i for i, (p, q) in enumerate(zip(x, y)) if p != q), min(len(x), len(y)))
+            print(f"rank {r}: MISMATCH at sample #{k}: uninterrupted={x[k:k+3]} resumed={y[k:k+3]} (len {len(x)} vs {len(y)})")
+    # 再查 rank 间：同一 step 的样本不应重复（DP 切片不相交）
+    per_step = zip(*[open(f"{a}_rank{r}.txt").read().splitlines() for r in range(world_size)])
+    for s, lines in enumerate(per_step):
+        ids = [i for l in lines for i in l.split()]
+        if len(ids) != len(set(ids)):
+            ok = False; print(f"step {s}: duplicate sample ids across ranks")
+    print("OK" if ok else "FAILED"); return ok
+```
+
+`resume` 子命令的中断要用 `kill -9`，不能用优雅退出——优雅退出可能让 DataLoader worker 把预取的 batch 交付出去，掩盖第七章第 2 节的第 ② 条问题。要验证的组合：Megatron `--dataloader-type single`（应当通过）、torchtitan `num_workers=0`（应当通过）、torchtitan `num_workers=4` 且 `snapshot_every_n_steps` 与 checkpoint 间隔不对齐（应当**失败**，这就是 `trainer.py` 里那个乘积的意义）、Megatron 恢复时改 DP 大小（应当通过，位置是整数）、torchtitan 恢复时改 DP 大小（应当被 `world_size` 断言拒绝）。
+
+### 4. 坏 batch 与回退 + 跳过演练
+
+用同一个脚本的第四个子命令 `inject`：在第 $$T$$ 步把某个 DP rank 的 batch 换成 8192 个同一 token（重复 token 是最容易构造的"坏数据"，loss 会极低而梯度方向极偏），或换成均匀随机的 token（loss 接近 $$\ln V$$，梯度极大）；用 `signals/` 记录，确认 grad norm 在第 $$T$$ 步跳起、`global_max_loss` 指向被注入的 rank；然后按第四章的流程：找到 $$T$$ 前最近的 checkpoint、Megatron 加 `--iterations-to-skip T`（或 torchtitan 手工丢弃一个 batch）重启，用 `replay_check` 确认恢复后的样本序列在 $$T$$ 处正好少了一个 global batch、其余完全一致，并且 spike 不再出现。做完这三样，读者手上有：一份能画出五种成因指纹的信号记录、一个能证明"数据顺序精确恢复"的校验器、以及一次完整的 spike 处置演练。
+
+## 九、本文小结
 
 ### 1. 要点回顾
 
@@ -952,174 +1125,9 @@ torchtitan 的 `batch_generator()` 用 `time.perf_counter()` 包住 `next(data_i
 
 Table: 本篇涉及的源码位置
 
-### 3. train-ledger 本篇增量：`signals/` 与 `data/replay_check.py`
+train-ledger 的 `signals/` 与 `data/replay_check.py`：每步信号、数据回放校验与一次 spike 处置演练，见[第八章](#八train-ledger记信号校验数据回放演练一次-spike-处置)。
 
-```text title="train-ledger/signals/ 与 data/ 目录"
-train-ledger/
-  ledger/               《训练任务的状态解剖》《并行策略全景》《容错与弹性》已给的账本
-  sweep/  mfu_breakdown.py   《千卡配置实战》
-  ckpt/                 《分布式 checkpoint》
-  chaos/                《容错与弹性》
-  signals/
-    logger.py           每步信号 → JSONL；纯 PyTorch 循环直接调用，torchtitan 用 hook 接
-    plot.py             读 JSONL，画 loss / grad norm / param norm / max logit 四联图并标出 spike
-  data/
-    replay_check.py     中断 + 恢复后各 rank 的样本 id 序列 == 不中断运行；构造坏 batch；演练回退 + 跳过
-```
-
-**`signals/logger.py`。** 只依赖标准库与 torch，一个进程一个文件，每步一行 JSON。它做三件框架通常不做的事：算 clip 前的 grad norm（用 `torch.nn.utils.get_total_norm`，与 torchtitan 同一函数）、算 param norm、从注意力模块的 hook 里取 logit 最大值。
-
-```python title="signals/logger.py：每步数值信号写 JSONL"
-# train-ledger/signals/logger.py
-"""Per-step numerical signal logger -> JSONL.  One file per rank.
-
-用法（纯 PyTorch 循环）：
-    sig = SignalLogger("signals/rank0.jsonl", model, rank=0)
-    sig.attach_attention_hooks(model, module_filter=lambda n, m: n.endswith("attention"))
-    for step, batch in enumerate(loader):
-        loss = model(batch).loss; loss.backward()
-        gn = torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)     # 返回 clip 前范数
-        opt.step(); sched.step(); opt.zero_grad()
-        sig.log(step, loss=loss.item(), grad_norm=gn.item(), lr=sched.get_last_lr()[0],
-                consumed_samples=(step + 1) * global_batch, skipped=0, loss_scale=None)
-"""
-import json, math, time
-import torch
-
-
-class SignalLogger:
-    def __init__(self, path, model, rank=0, flush_every=1):
-        self.f = open(path, "a", buffering=1)
-        self.model, self.rank, self.flush_every = model, rank, flush_every
-        self._max_logit = torch.zeros((), device="cuda") if torch.cuda.is_available() else torch.zeros(())
-        self._hooks = []
-
-    # --- 注意力 logit 最大值：在 softmax 之前的 scores 上挂 hook ---------------------------------
-    def attach_attention_hooks(self, model, module_filter):
-        """module_filter(name, module) -> bool；被选中的模块需在 forward 返回值或属性里暴露 scores。
-        这里演示最通用的一种：模块把 q、k 作为 forward 的前两个输入（(b, a, s, d)），hook 自己算 max(q·k^T/sqrt(d))。
-        对 FlashAttention / TE fused attention 拿不到 scores，用 Megatron 的 log_max_attention_logit 代替。"""
-        def pre_hook(mod, args):
-            q, k = args[0], args[1]
-            with torch.no_grad():
-                s = torch.einsum("bahd,bakd->bahk", q[:, :, :512].float(), k[:, :, :512].float()) / math.sqrt(q.shape[-1])
-                self._max_logit = torch.maximum(self._max_logit, s.amax())
-        for name, m in model.named_modules():
-            if module_filter(name, m):
-                self._hooks.append(m.register_forward_pre_hook(pre_hook))
-
-    # --- 参数范数与梯度里零的个数 ------------------------------------------------------------------
-    @torch.no_grad()
-    def param_norm(self):
-        return torch.nn.utils.get_total_norm([p.detach() for p in self.model.parameters()], 2.0).item()
-
-    @torch.no_grad()
-    def num_zeros_in_grad(self):
-        n = 0
-        for p in self.model.parameters():
-            if p.grad is not None:
-                n += (p.grad.numel() - torch.count_nonzero(p.grad)).item()
-        return n
-
-    def log(self, step, *, loss, grad_norm, lr, consumed_samples, skipped=0, loss_scale=None, extra=None):
-        rec = {
-            "t": time.time(), "step": step, "rank": self.rank,
-            "loss": loss, "grad_norm": grad_norm, "param_norm": self.param_norm(),
-            "lr": lr, "loss_scale": loss_scale, "skipped": skipped,
-            "num_zeros_in_grad": self.num_zeros_in_grad(),
-            "max_attn_logit": float(self._max_logit) if self._hooks else None,
-            "consumed_samples": consumed_samples,
-        }
-        if extra: rec.update(extra)
-        self.f.write(json.dumps(rec) + "\n")
-        self._max_logit.zero_()
-
-    def close(self):
-        for h in self._hooks: h.remove()
-        self.f.close()
-```
-
-在 torchtitan 里接入的方式是包一层 `train_step`：torchtitan v0.3.0 的 `Trainer.train_step()` 在 `clip_grad_norm_` 之后拿到 `grad_norm`，在 `metrics_processor.log()` 之前算 `global_avg_loss`；最省事的做法是继承 `Trainer`、重写 `train_step()` 调父类后从 `self.metrics_processor` 的最近一次 `log()` 参数里取值——或者更简单地在 `MetricsProcessor.log()` 上打 monkey patch，把 `step / global_avg_loss / global_max_loss / grad_norm / extra_metrics["n_tokens_seen"]` 抄一份到 `SignalLogger`，再补 `param_norm()`。`num_zeros_in_grad()` 要在 `optimizers.step()` 之前调（之后梯度可能被 `zero_grad(set_to_none=True)` 清掉），所以 patch 的位置在 `clip_grad_norm_` 之后、`optimizers.step()` 之前——这一段在 `train_step()` 内部，只能靠子类重写。
-
-**`signals/plot.py`。** 读一个或多个 rank 的 JSONL，画四联图，并用第五章的规则标出候选 spike：
-
-```python title="signals/plot.py：四联图与候选 spike"
-# train-ledger/signals/plot.py — python plot.py signals/rank0.jsonl [--spike-factor 3] [--window 50]
-import argparse, json, statistics
-import matplotlib.pyplot as plt
-
-ap = argparse.ArgumentParser()
-ap.add_argument("files", nargs="+"); ap.add_argument("--spike-factor", type=float, default=3.0)
-ap.add_argument("--window", type=int, default=50)
-a = ap.parse_args()
-
-rows = [json.loads(l) for f in a.files for l in open(f)]
-rows.sort(key=lambda r: (r["step"], r["rank"]))
-steps = sorted({r["step"] for r in rows})
-by = lambda k: [statistics.fmean(r[k] for r in rows if r["step"] == s and r[k] is not None) for s in steps]
-loss, gn, pn, lg = by("loss"), by("grad_norm"), by("param_norm"), by("max_attn_logit") if rows[0].get("max_attn_logit") is not None else None
-
-# spike 候选：grad norm 超过前 window 步中位数的 spike_factor 倍
-spikes = []
-for i in range(a.window, len(steps)):
-    med = statistics.median(gn[i - a.window:i])
-    if gn[i] > a.spike_factor * med:
-        spikes.append(steps[i])
-
-fig, axes = plt.subplots(4 if lg else 3, 1, sharex=True, figsize=(12, 10))
-for ax, (name, y) in zip(axes, [("loss", loss), ("grad norm (pre-clip)", gn), ("param norm", pn)] + ([("max attention logit", lg)] if lg else [])):
-    ax.plot(steps, y, lw=0.8); ax.set_ylabel(name)
-    for s in spikes: ax.axvline(s, color="r", alpha=0.3, lw=0.8)
-axes[-1].set_xlabel("step")
-print(f"{len(spikes)} spike candidates: {spikes[:20]}{' ...' if len(spikes) > 20 else ''}")
-plt.tight_layout(); plt.savefig("signals.png", dpi=120)
-```
-
-用它做第二章第 7 节那张归因表：spike 前 param norm 的斜率有没有变（LR）、grad norm 有没有低平台（优化器状态）、max logit 有没有单调上升（logit 增长）、spike 步是否孤立（bf16 / 坏数据）。
-
-**`data/replay_check.py`。** 三个子命令，都在 8 卡上用 `torchrun` 跑，只依赖 torch 与一个"能报告样本 id"的 dataset。样本 id 是什么由框架决定：Megatron 用 `GPTDataset` 的样本号（`shuffle_index` 之前的 idx，也就是 sampler 产出的整数）；torchtitan 用 `HuggingFaceTextDataset` 的 `_sample_idx` 加 buffer 长度（需要 dataset 在返回的 dict 里多带一个 `sample_id` 字段——练手项目里改一行）。核心校验只有一个：
-
-```python title="data/replay_check.py：replay / resume / check"
-# train-ledger/data/replay_check.py（核心部分）
-"""
-replay   跑 N 步，每步把本 rank 拿到的 sample_id 追加到 ids_uninterrupted_rank{r}.txt
-resume   跑 K 步存 ckpt，kill 掉进程，从 ckpt 恢复再跑 N-K 步；两段的 sample_id 拼起来写 ids_resumed_rank{r}.txt
-check    逐 rank 比较两份文件：长度相等、逐项相等；任一 rank 不等即失败，打印第一个分歧位置
-"""
-import sys, torch, torch.distributed as dist
-
-
-def record_ids(loader, steps, path, id_key="sample_id"):
-    with open(path, "a") as f:
-        it = iter(loader)
-        for _ in range(steps):
-            batch = next(it)
-            ids = batch[id_key].flatten().tolist()
-            f.write(" ".join(map(str, ids)) + "\n")
-
-
-def check(world_size, a="ids_uninterrupted", b="ids_resumed"):
-    ok = True
-    for r in range(world_size):
-        x = open(f"{a}_rank{r}.txt").read().split(); y = open(f"{b}_rank{r}.txt").read().split()
-        if x != y:
-            ok = False
-            k = next((i for i, (p, q) in enumerate(zip(x, y)) if p != q), min(len(x), len(y)))
-            print(f"rank {r}: MISMATCH at sample #{k}: uninterrupted={x[k:k+3]} resumed={y[k:k+3]} (len {len(x)} vs {len(y)})")
-    # 再查 rank 间：同一 step 的样本不应重复（DP 切片不相交）
-    per_step = zip(*[open(f"{a}_rank{r}.txt").read().splitlines() for r in range(world_size)])
-    for s, lines in enumerate(per_step):
-        ids = [i for l in lines for i in l.split()]
-        if len(ids) != len(set(ids)):
-            ok = False; print(f"step {s}: duplicate sample ids across ranks")
-    print("OK" if ok else "FAILED"); return ok
-```
-
-`resume` 子命令的中断要用 `kill -9`，不能用优雅退出——优雅退出可能让 DataLoader worker 把预取的 batch 交付出去，掩盖第七章第 2 节的第 ② 条问题。要验证的组合：Megatron `--dataloader-type single`（应当通过）、torchtitan `num_workers=0`（应当通过）、torchtitan `num_workers=4` 且 `snapshot_every_n_steps` 与 checkpoint 间隔不对齐（应当**失败**，这就是 `trainer.py` 里那个乘积的意义）、Megatron 恢复时改 DP 大小（应当通过，位置是整数）、torchtitan 恢复时改 DP 大小（应当被 `world_size` 断言拒绝）。
-
-**坏 batch 与回退 + 跳过演练。** 用同一个脚本的第四个子命令 `inject`：在第 $$T$$ 步把某个 DP rank 的 batch 换成 8192 个同一 token（重复 token 是最容易构造的"坏数据"，loss 会极低而梯度方向极偏），或换成均匀随机的 token（loss 接近 $$\ln V$$，梯度极大）；用 `signals/` 记录，确认 grad norm 在第 $$T$$ 步跳起、`global_max_loss` 指向被注入的 rank；然后按第四章的流程：找到 $$T$$ 前最近的 checkpoint、Megatron 加 `--iterations-to-skip T`（或 torchtitan 手工丢弃一个 batch）重启，用 `replay_check` 确认恢复后的样本序列在 $$T$$ 处正好少了一个 global batch、其余完全一致，并且 spike 不再出现。做完这三样，读者手上有：一份能画出五种成因指纹的信号记录、一个能证明"数据顺序精确恢复"的校验器、以及一次完整的 spike 处置演练。
-
-### 4. 回答核心问题
+### 3. 回答核心问题
 
 > 第 137,000 步 loss 从 2.1 跳到 4.8。是数据、学习率、还是数值精度？
 
@@ -1133,7 +1141,7 @@ def check(world_size, a="ids_uninterrupted", b="ids_resumed"):
 
 > **凌晨三点告警：step 时间从 12 秒变成 40 秒，没有报错。十分钟内你要判断是 straggler、数据、通信、还是硬件降频。你需要的每一个信号，在开训前有没有采集？**
 
-## 九、自测
+## 十、自测
 
 1. loss 单步从 2.1 跳到 4.8，下一步回到 2.1——最可能是哪两种成因？怎么区分？
 

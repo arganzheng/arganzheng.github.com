@@ -188,15 +188,11 @@ $$
 
 这就是[《集合通信原语与代价模型》](/collective-communication-primitives-and-cost-model.html)的 $$\alpha + S/\beta$$，只不过 α 和 β 是按算法、协议和这台机器的拓扑分别算出来的。带宽的账决定 `bw`：图搜索的每 channel 带宽 × channel 数 × 协议效率 × 算法的 busbw 到 algbw 的换算比。延迟的账决定 `lat`：基础延迟 + 步数 × 每步硬件延迟。第八章会逐项拆。
 
-### 3. 版本与目录说明
-
-本篇以 NCCL 源码树的 v2.28.9-1 tag 为准。这个版本的 `src/` 里除了本篇主要读的 `init.cc`、`bootstrap.cc`、`graph/`、`transport/`、`enqueue.cc`、`group.cc`、`proxy.cc`、`device/` 之外，还有几个较新的目录：`src/register/`（用户 buffer 注册，让 kernel 直接读写用户 buffer 而不经中转 buffer）、`src/scheduler/`（对称内存路径的调度）、`src/ras/`（RAS 子系统，运行时诊断）、`src/plugin/`（net / tuner / profiler / env 四类插件的加载）、`src/symmetric` 与 `src/device/symmetric/`（对称内存 kernel）。它们不在本篇主线上，涉及处顺带提及。
-
-### 4. 本文的章节安排
+### 3. 本文的章节安排
 
 | 章 | 主题 | 内容 |
 |---|---|---|
-| 二 | 初始化 | uniqueId 里有什么<br/>bootstrap 怎么建环<br/>`NCCL_SOCKET_IFNAME` 控制哪一段 |
+| 二 | 初始化 | 版本与源码目录说明<br/>uniqueId 里有什么<br/>bootstrap 怎么建环<br/>`NCCL_SOCKET_IFNAME` 控制哪一段 |
 | 三 | 拓扑探测 | XML 树的节点类型<br/>从 /sys 与 NVML 读什么<br/>链路带宽常数<br/>`NCCL_TOPO_DUMP_FILE` 样例 |
 | 四 | 路径计算 | BFS 与 path type 合成规则<br/>LOC…SYS 词表<br/>`NCCL_P2P_LEVEL` / `NCCL_NET_GDR_LEVEL` 如何用它 |
 | 五 | 图搜索 | ncclTopoGraph 的输入输出<br/>两个 pass 的搜索<br/>double binary tree<br/>`NCCL_GRAPH_DUMP_FILE` 样例 |
@@ -212,7 +208,11 @@ Table: 本文的章节安排
 
 ## 二、初始化：uniqueId 与 bootstrap
 
-### 1. ncclGetUniqueId 里装的是什么
+### 1. 版本与目录说明
+
+本篇以 NCCL 源码树的 v2.28.9-1 tag 为准。这个版本的 `src/` 里除了本篇主要读的 `init.cc`、`bootstrap.cc`、`graph/`、`transport/`、`enqueue.cc`、`group.cc`、`proxy.cc`、`device/` 之外，还有几个较新的目录：`src/register/`（用户 buffer 注册，让 kernel 直接读写用户 buffer 而不经中转 buffer）、`src/scheduler/`（对称内存路径的调度）、`src/ras/`（RAS 子系统，运行时诊断）、`src/plugin/`（net / tuner / profiler / env 四类插件的加载）、`src/symmetric` 与 `src/device/symmetric/`（对称内存 kernel）。它们不在本篇主线上，涉及处顺带提及。
+
+### 2. ncclGetUniqueId 里装的是什么
 
 `ncclUniqueId` 是一个 128 字节的不透明结构（`NCCL_UNIQUE_ID_BYTES`，`src/nccl.h.in`）。`ncclGetUniqueId`（`src/init.cc`）调用 `bootstrapGetUniqueId`（`src/bootstrap.cc`）：由 rank 0 所在进程创建一个监听 socket，把它的地址和一个随机 magic 写进这 128 字节。这就是为什么它必须由一个进程生成、再通过带外渠道（MPI broadcast、PyTorch 的 TCPStore、文件）发给所有 rank——它是所有 rank 找到彼此的唯一线索。
 
@@ -231,7 +231,7 @@ flowchart TB
 
 监听在哪张网卡上由两件事决定：如果设置了 `NCCL_COMM_ID`（形如 `ip:port`），`bootstrapNetInit` 用 `ncclFindInterfaceMatchSubnet` 找同一子网的接口；否则 `ncclFindInterfaces` 按 `NCCL_SOCKET_IFNAME`（`src/misc/socket.cc`）挑选。`NCCL_SOCKET_IFNAME` 影响的只是 **bootstrap 和 Socket transport** 走哪张网卡，不影响 IB 数据面（IB 的选择由 `NCCL_IB_HCA` 控制，见[《nccl-tests、调优与排障》的「调优参数按作用层分类」一节](/nccl-tests-tuning-and-debugging-hangs.html#五调优参数按作用层分类)）。多网卡机器上 bootstrap 走错网卡（比如走到 docker0 或没有路由的管理网）是"初始化 hang"的经典原因，日志里对应的一行是 `Bootstrap: Using eth0:10.0.0.1<0>`。
 
-### 2. bootstrap 环与 AllGather
+### 3. bootstrap 环与 AllGather
 
 `bootstrapInit`（`src/bootstrap.cc`）的流程：
 
@@ -271,7 +271,7 @@ flowchart TB
 
 bootstrap 还提供 `bootstrapSend/Recv`（点对点，按需建 socket）和 `bootstrapIntraNodeAllGather`（节点内子集），后面拓扑融合和 transport 连接信息交换都靠它们。默认走 TCP；`NCCL_OOB_NET_ENABLE=1` 可以改走 net 插件（比如 IB），这是新版本加的。
 
-### 3. initTransportsRank 的两次 AllGather
+### 4. initTransportsRank 的两次 AllGather
 
 `initTransportsRank`（`src/init.cc`）开头的注释直接写了它的骨架：
 

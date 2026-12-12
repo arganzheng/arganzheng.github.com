@@ -39,25 +39,19 @@ updated: 2026-12-11
 %% 图：本篇主线：先在副本之间切（数据并行系），再把一份模型按矩阵、序列、层、专家切开（模型并行系），最后组合成多维并行
 flowchart TB
     C2["<b>数据并行与 ZeRO（第二章）</b><br/>• DP 什么都不切，通信 2N<br/>• ZeRO-1/2/3 依次切优化器状态、梯度、参数<br/>• FSDP1 与 FSDP2、HSDP"]
-    subgraph MP["模型并行系：把一份模型切开（第三至六章）"]
-        direction TB
-        C3["<b>张量并行与序列并行（第三章）</b><br/>• 列切与行切的配对，每层 2 + 2 次 all-reduce<br/>• 在关键路径上，锁在节点内<br/>• SP 把 all-reduce 拆成 AG + RS"]
-        C4["<b>上下文并行（第四章）</b><br/>• Ring Attention：K/V 沿环流动<br/>• Ulysses：按头 all-to-all，GQA 的影响"]
-        C5["<b>流水线并行（第五章）</b><br/>• 气泡率 (p − 1)/m<br/>• 1F1B、interleaved、zero-bubble"]
-        C6["<b>专家并行（第六章）</b><br/>• 路由 → dispatch → 专家 → combine<br/>• all-to-all 通信量与负载不均"]
-        C3 -->|"序列很长时，注意力本身也要切"| C4
-        C4 -->|"每卡仍放不下全部层"| C5
-        C5 -->|"MoE 的专家参数另切一维"| C6
-    end
+    MP["<b>模型并行系：把一份模型切开（第三至六章）</b><br/>• 张量并行与序列并行（第三章）<br/>◦ 列切与行切的配对，每层 2 + 2 次 all-reduce<br/>◦ 在关键路径上，锁在节点内<br/>◦ SP 把 all-reduce 拆成 AG + RS<br/>• 上下文并行（第四章）<br/>◦ Ring Attention：K/V 沿环流动<br/>◦ Ulysses：按头 all-to-all，GQA 的影响<br/>• 流水线并行（第五章）<br/>◦ 气泡率 (p − 1)/m<br/>◦ 1F1B、interleaved、zero-bubble<br/>• 专家并行（第六章）<br/>◦ 路由 → dispatch → 专家 → combine<br/>◦ all-to-all 通信量与负载不均"]
     C7["<b>组合：多维并行与 Llama 3 405B（第七章）</b><br/>• 五元组大表<br/>• 组合顺序 TP → CP → PP → DP<br/>• Llama 3 405B 代入、三框架对照"]
-    C2 -->|"副本放不下一份模型，就切模型本身"| C3
-    C6 -->|"各维叠成一个配置"| C7
+    C2 -->|"副本放不下一份模型，就切模型本身"| MP
+    MP -->|"各维叠成一个配置"| C7
+    C7 -->|"五元组和 405B 代入写成代码，六组配置跑一遍"| LED["<b>train-ledger：用代码把本篇的账算一遍（第八章）</b><br/>• ledger/parallel.py：ParallelConfig → 每卡状态与通信<br/>• 405B 三组、70B 三组配置的输出<br/>• 只用 FSDP 训 405B：每卡每 step 在 IB 上搬 2.2 TB"]
     classDef dp fill:#e3f2fd,stroke:#1565c0;
     classDef mp fill:#e8f5e9,stroke:#2e7d32;
     classDef comb fill:#fff3e0,stroke:#ef6c00;
+    classDef led fill:#f3e5f5,stroke:#6a1b9a;
     class C2 dp;
-    class C3,C4,C5,C6 mp;
+    class MP mp;
     class C7 comb;
+    class LED led;
 ```
 
 **说明**：
@@ -68,6 +62,7 @@ flowchart TB
 - **流水线并行**：按层切，通信最小，代价是气泡（[第五章](#五流水线并行)）。
 - **专家并行**：只切专家那部分参数，通信换成 all-to-all，量随路由和负载不均浮动（[第六章](#六专家并行)）。
 - **组合**：各维的通信量、链路和能否重叠放进同一张表，得出 TP → CP → PP → DP 的组合顺序，代入 Llama 3 405B（[第七章](#七组合多维并行与-llama-3-405b)）。
+- **train-ledger**：把各维的切分和通信写成 `ledger/parallel.py`，算出 405B 与 70B 六组配置的每卡状态、通信量和气泡，与第七章的表逐项对上（[第八章](#八train-ledger用代码把本篇的账算一遍)）。
 
 ### 1. 符号与记账口径
 
@@ -224,8 +219,9 @@ Table: 本篇涉及的核心对象：创建者、所在侧、生命周期与可�
 | 五 | 流水线并行 | GPipe → 1F1B → interleaved → zero-bubble<br/>气泡率 (p-1)/m 的推导<br/>通信量最小 |
 | 六 | 专家并行 | 专家的状态形态<br/>一个 token 的旅程：路由 → dispatch → 专家 → combine<br/>all-to-all 通信量<br/>负载不均、容量因子与辅助损失<br/>分块流水把 all-to-all 藏起来<br/>EP 与 DP/TP 的组合<br/>4 个进程亲手跑一遍 |
 | 七 | 组合与实例 | 五元组大表<br/>组合顺序 TP → CP → PP → DP 及原因<br/>Llama 3 405B 代入<br/>原语对应表<br/>三框架对照 |
-| 八 | 小结 | 要点、源码位置、train-ledger 的 `ledger/parallel.py` |
-| 九 | 自测 | 7 道题 |
+| 八 | train-ledger：用代码算账 | `ledger/parallel.py` 的接口与代码<br/>405B 三组、70B 三组配置的输出<br/>与第七章的对账：为什么 ZeRO-3 替代不了模型并行 |
+| 九 | 小结 | 要点、源码位置 |
+| 十 | 自测 | 7 道题 |
 
 Table: 本文的章节安排
 
@@ -1120,50 +1116,25 @@ Table: 通信原语与并行策略的对应
 
 可以这么记：**all-reduce 给复制的状态用，all-gather / reduce-scatter 给分片的状态用，all-to-all 给按路由或按维度转置的激活用，send/recv 给流水和环用**。看到一个训练任务的通信 profile 里各原语的占比，就能反推它的并行配置。
 
-## 八、本文小结
-
-### 1. 要点回顾
-
-- 并行策略是**状态的放置方案**：四种状态（参数、梯度、优化器状态、激活）× 六种切法，每一个"切"对应一种通信。DP 系（DP/ZeRO/FSDP）决定同一参数的副本之间如何分工，模型并行系（TP/PP/CP/EP）决定一份模型如何切开，两者正交，真实配置是乘积。
-- **DP** 什么都不切、通信 $$2N$$，与 $$N_d$$ 无关、可与反向重叠。**ZeRO-1** 切优化器状态（拿掉 74% 显存）、**ZeRO-2** 再切梯度，通信仍是 $$2N$$（all-reduce = reduce-scatter + all-gather）。**ZeRO-3** 切参数，通信 $$3N$$：前向 all-gather 新增 $$N$$，反向 all-gather 新增 $$N$$，省掉优化器后的 all-gather $$N$$，净增 $$N$$；不 reshard 则回到 $$2N$$、显存等于 ZeRO-2。
-- **FSDP1** 把一层拍平成 `FlatParameter`；**FSDP2** 每参数一个 `Shard(0)` 的 DTensor，通信次数相同、可组合性质变。**HSDP** 组内 ZeRO-3 走 NVLink、组间 all-reduce 只剩 $$2N/N_s$$，代价是显存只省 $$N_s$$ 倍。
-- **TP** 列切 + 行切配对，每层前向 2 次、反向 2 次 all-reduce，载荷是激活 $$sbh$$；参数/梯度/优化器状态的切分免费；通信在关键路径上、不可重叠，所以锁在 NVLink 内、$$N_t \le 8$$。**SP** 把 all-reduce 拆成 all-gather + reduce-scatter，通信不变、层边界激活再切 $$1/N_t$$，总是随 TP 打开。
-- **CP** 切注意力本身。Ring Attention 点对点传 K/V，每层 $$\approx 12sbh_{kv}$$、与 $$N_c$$ 无关、可重叠、可跨节点、$$N_c$$ 无上限；Ulysses 每层 8 次 all-to-all $$\approx 16sbh/N_c$$，随 $$N_c$$ 下降但 $$N_c \le$$ K/V 头数 $$/ N_t$$。GQA + TP 下 Ring 是唯一选择。
-- **PP** 按层切，通信最小（$$2m$$ 个层边界张量，点对点、可重叠），代价是气泡 $$\frac{p-1}{m}$$（相对理想时间）、$$\frac{p-1}{m+p-1}$$（占总时间）。1F1B 不减气泡、把激活从 $$O(m)$$ 降到 $$O(p)$$；interleaved 用 $$v$$ 个 virtual stage 把气泡降到 $$\frac{p-1}{vm}$$、通信乘 $$v$$；zero-bubble 把反向拆成 $$B$$ 与 $$W$$、用 $$W$$ 填气泡。
-- **EP** 切专家：路由 → 按目标卡排序 → dispatch（all-to-all）→ 本地专家 grouped GEMM → combine（split 互换的 all-to-all）→ 加权求和；反向原路返回，每层 2 + 2 次 all-to-all、载荷 token × $$k$$ × $$h$$，$$N_e(N_e-1)$$ 条流、在关键路径上，分块流水能藏一部分；负载不均 $$\rho$$ 同时乘在通信与计算上，容量因子 $$C = \lceil \text{CF} \cdot Tk/E \rceil$$ 定上界、辅助损失或偏置调路由；$$N_e$$ 从 $$N_d$$ 里划出，专家参数的 DP 组是 $$N_d/N_e$$。
-- **训练 vs 推理**：推理只有权重与 KV cache 两种状态，ZeRO 系整个消失、DP 退化成多实例、TP 切 KV cache 且每个 decode step 都在关键路径上（在意延迟而非带宽）、PP 用并发请求而不是 micro-batch 填气泡。推理侧的并行是本篇的子集。
-- 本篇的每个机制都能在**一台笔记本的 4 个 CPU 进程**上用 gloo 后端真跑（[`ai-learning-labs/large-scale-training/02_parallelism_toys.py`](https://github.com/arganzheng/ai-learning-labs/blob/main/large-scale-training/02_parallelism_toys.py)）：RS + AG = AR、TP 的 f / g、Ring Attention 的 send/recv + online softmax、GPipe 的激活前传梯度回传、EP 的两次 all-to-all，前向与反向都与单进程逐格相等。
-- **组合顺序** TP → CP → PP → DP：TP 不可重叠必须节点内；CP 决定每卡序列长；PP 是放下参数的最后一道闸、通信最小可放最远；DP 用满其余的卡、逻辑上包着一切。物理 rank 排布把 PP 放最远（Megatron 默认 `"tp-cp-ep-dp-pp"`）。
-- **Llama 3 405B**（TP 8 / PP 16 / DP 128，$$s$$ = 8K）：每卡常驻 13 GB、在途激活可达 73 GB；每 step TP 220 GB NVLink、DP 12.6 GB IB、PP 1 GB IB；$$m = 16$$、$$v = 1$$ 的气泡 48% 与 38–43% MFU 不相容，stage 必须再切。长上下文档 CP = 16 只多 47 GB 可重叠的 IB 通信，GQA 是原因。
-
-### 2. 本篇涉及的源码位置
-
-| 路径 | 内容 |
-|---|---|
-| PyTorch 2.13.0 `torch/distributed/fsdp/_fully_shard/_fully_shard.py` | `fully_shard()`：per-parameter `Shard(0)` DTensor 分片<br/>`mesh` 为 2D 时是 HSDP<br/>`reshard_after_forward` 在 $$2N$$ 与 $$3N$$ 之间切换（可为整数：重分片到更小的组）<br/>`FSDPModule` |
-| PyTorch 2.13.0 `torch/distributed/fsdp/_fully_shard/_fsdp_param.py`、`_fsdp_param_group.py` | `FSDPParam`（单个参数的 sharded / unsharded 状态）<br/>`FSDPParamGroup` 的 `unshard()` / `reshard()` / `post_backward()`<br/>`FSDPCommContext` 的 all-gather / reduce-scatter / all-reduce 三条 stream |
-| PyTorch 2.13.0 `torch/distributed/fsdp/_fully_shard/_fsdp_collectives.py`、`_fsdp_api.py`、`_fsdp_common.py` | `foreach_all_gather()`、`foreach_reduce()`（一组参数拼成一次集合通信）<br/>`MixedPrecisionPolicy`、`DataParallelMeshDims`<br/>`HSDPMeshInfo` |
-| PyTorch 2.13.0 `torch/distributed/fsdp/fully_sharded_data_parallel.py`、`_flat_param.py`、`api.py` | FSDP1：`FullyShardedDataParallel`、`FlatParameter` / `FlatParamHandle`、`ShardingStrategy`（`FULL_SHARD` / `SHARD_GRAD_OP` / `NO_SHARD` / `HYBRID_SHARD`） |
-| PyTorch 2.13.0 `torch/distributed/tensor/parallel/style.py`、`api.py` | `ColwiseParallel`（权重 `Shard(0)`、输出 `Shard(-1)`）、`RowwiseParallel`（权重 `Shard(1)`、输入 `Shard(-1)`、输出 `Replicate()`）、`SequenceParallel`；`parallelize_module()` |
-| PyTorch 2.13.0 `torch/distributed/pipelining/schedules.py` | `ScheduleGPipe`、`Schedule1F1B`（`PipelineScheduleSingle`）<br/>`ScheduleInterleaved1F1B`、`ScheduleLoopedBFS`、`ScheduleInterleavedZeroBubble`、`ScheduleZBVZeroBubble`、`ScheduleDualPipeV`（`PipelineScheduleMulti` / `_PipelineScheduleRuntime`）<br/>`get_schedule_class()` |
-| PyTorch 2.13.0 `torch/distributed/tensor/experimental/_context_parallel/_attention.py`、`_load_balancer.py` | `context_parallel()`、`_templated_ring_attention()`、`_AllToAllRotater` / `_AllGatherRotater`、`set_rotate_method()`；`_HeadTailLoadBalancer` |
-| PyTorch 2.13.0 `torch/distributed/device_mesh.py` | `DeviceMesh`、`init_device_mesh()`；`DeviceMesh.__getitem__` 按名取子 mesh、`_flatten()` 合并维度——HSDP 与多维组合的底座 |
-| PyTorch 2.13.0 `torch/csrc/distributed/c10d/reducer.hpp` | `kDefaultBucketBytesCap`（DDP 25 MiB bucket） |
-| Megatron Core 0.18.0 `megatron/core/tensor_parallel/layers.py` | `ColumnParallelLinear`（`gather_output`）、`RowParallelLinear`（`input_is_parallel`）、`LinearWithGradAccumulationAndAsyncCommunication`（反向 all-reduce 与权重梯度 GEMM 重叠） |
-| Megatron Core 0.18.0 `megatron/core/tensor_parallel/mappings.py` | `_CopyToModelParallelRegion` / `_ReduceFromModelParallelRegion`（无 SP 的共轭对）；`_GatherFromSequenceParallelRegion` / `_ReduceScatterToSequenceParallelRegion`（SP 的共轭对） |
-| Megatron Core 0.18.0 `megatron/core/parallel_state.py` | `initialize_model_parallel()` 默认 `order="tp-cp-ep-dp-pp"`、`RankGenerator`；`get_data_parallel_group(with_context_parallel=True)` |
-| Megatron Core 0.18.0 `megatron/core/pipeline_parallel/schedules.py` | `forward_backward_pipelining_without_interleaving()`（1F1B）、`forward_backward_pipelining_with_interleaving()`、`get_forward_backward_func()`；`get_tensor_shapes()`（SP 时 PP 载荷除以 $$N_t$$） |
-| Megatron Core 0.18.0 `megatron/core/transformer/moe/token_dispatcher.py`、`moe_utils.py` | `MoEAlltoAllTokenDispatcher`、`MoEAllGatherTokenDispatcher`、`MoEFlexTokenDispatcher`；`switch_load_balancing_loss_func()`、`get_capacity()` |
-| [`ai-learning-labs/large-scale-training/02_parallelism_toys.py`](https://github.com/arganzheng/ai-learning-labs/blob/main/large-scale-training/02_parallelism_toys.py) | 本篇的 toy：`zero` / `tp` / `ring` / `ulysses` / `pp` / `ep` / `bubble` / `mesh`，4 个 CPU 进程 + gloo，十秒跑完 |
-| train-ledger `ledger/parallel.py` | 本篇增量，见下 |
-
-Table: 本篇涉及的源码位置
-
-### 3. train-ledger 本篇增量：ledger/parallel.py
+## 八、train-ledger：用代码把本篇的账算一遍
 
 [《训练任务的状态解剖》](/training-state-anatomy-memory-and-mfu.html) 的账本给出一个模型的四类状态字节数；本篇给它加上并行维度：输入 `ParallelConfig(tp, pp, dp, cp, ep, zero_stage, …)`，输出每卡常驻状态与每 step 各并行维度、各原语的通信字节数，以及 PP 气泡率。它只依赖《训练任务的状态解剖》的 `ledger.model.ModelSpec` 与 `ledger.memory.state_bytes()`，不依赖 torch。
 
-```python title="ledger/parallel.py：并行即状态放置"
+### 1. 接口
+
+| 对象 | 字段或函数 | 对应正文 |
+|---|---|---|
+| `ParallelConfig`（输入） | `tp`、`pp`、`dp`、`cp`、`ep`：五个并行度<br/>`zero_stage`、`reshard_after_forward`、`hsdp_shard`：DP 一侧切到哪一级<br/>`sequence_parallel`、`cp_kind`：SP 开关，Ring 还是 Ulysses<br/>`micro_batch`、`num_microbatches`、`vp`：PP 的 $$b$$、$$m$$、$$v$$ | 第二至六章 |
+| `Placement.per_gpu`（输出） | 每卡的参数、梯度、优化器状态字节（`StateBytes`） | 第二章第 4 节、第七章第 3 节 |
+| `Placement.comms`（输出） | 每条 `Comm`：维度、原语、链路、每卡每 step 发出的字节、能否重叠 | 第七章第 1 节五元组大表 |
+| `Placement.bubble_fraction`（输出） | PP 气泡占总时间的份额 | 第五章第 2 节 |
+| 依赖 | [《训练任务的状态解剖》](/training-state-anatomy-memory-and-mfu.html)的 `ModelSpec`、`StateBytes`、`state_bytes()` | — |
+
+Table: ledger/parallel.py 的接口
+
+### 2. 代码
+
+```python title="ledger/parallel.py（一）：原语的字节数与并行配置"
 """train-ledger / ledger/parallel.py -- parallelism as state placement.
 
 Input : ModelSpec + StateBytes (from article 1) + ParallelConfig
@@ -1262,8 +1233,13 @@ class Placement:
         for c in self.comms:
             out[c.kind] = out.get(c.kind, 0.0) + c.bytes
         return out
+```
 
+**说明**：
 
+- 通信量按第一章的口径计算：`coll_bytes` 返回每卡**发出**的字节数，all-reduce 用 $$2(n-1)/n$$、其余三个集合原语用 $$(n-1)/n$$。
+
+```python title="ledger/parallel.py（二）：每卡常驻状态、一层激活与气泡率"
 def _shard_factors(cfg: ParallelConfig) -> tuple[float, float, float]:
     """(params, grads, optim) divisors from the ZeRO stage over the DP replicas."""
     n = cfg.grad_replicas if cfg.hsdp_shard is None else cfg.hsdp_shard
@@ -1309,8 +1285,14 @@ def pp_bubble_fraction(p: int, m: int, vp: int = 1) -> float:
         return 0.0
     bubble = (p - 1) / vp
     return bubble / (m + bubble)
+```
 
+**说明**：
 
+- 气泡率返回的是占总时间的份额 $$\frac{(p-1)/v}{m + (p-1)/v}$$。
+- 这里的激活估算只给一层、一个 micro-batch 的数，在途 micro-batch 数与重计算策略是 [《千卡配置实战》](/thousand-gpu-configuration-and-mfu-tuning.html) 的内容。
+
+```python title="ledger/parallel.py（三）：place() 逐维度记通信"
 def place(model: ModelSpec, st: StateBytes, cfg: ParallelConfig) -> Placement:
     L_stage = model.layers / cfg.pp
     m = cfg.num_microbatches
@@ -1370,35 +1352,18 @@ def place(model: ModelSpec, st: StateBytes, cfg: ParallelConfig) -> Placement:
 
     return Placement(per_gpu_state(model, st, cfg), comms,
                      pp_bubble_fraction(cfg.pp, m, cfg.vp), tok)
+```
 
+**说明**：
 
-def fmt(b: float) -> str:
-    for unit in ("B", "KB", "MB", "GB", "TB"):
-        if abs(b) < 1024 or unit == "TB":
-            return f"{b:8.2f} {unit}"
-        b /= 1024
-    return f"{b:.2f} TB"
+- TP 的 all-gather + reduce-scatter 对与一次 all-reduce 等价，所以 SP 打开时只是把同一份量拆成两行记。
+- CP 的 K/V 块用 `kv_heads`（GQA）并除以 TP；`ModelSpec` 若没有 `kv_heads` 字段则退化为 MHA。
+- DP 一段用的是本卡的 $$N_{\text{local}}$$——TP/PP 切了之后 DP 组内交换的只是本卡那一份；`grad_replicas` 是 $$N_d \times N_c$$，因为 CP 各卡持有同一份参数。
+- HSDP 通过 `hsdp_shard` 打开，多出一行组间 all-reduce。
 
+`report()` 调 `state_bytes()` 与 `place()`，按下一节输出的格式逐行打印：配置一行、每卡状态一行、一层激活一行、气泡率一行、每条 `Comm` 一行、按链路分的合计一行；`fmt()` 按二进制单位（1024）换算。这两个函数只管打印，这里不贴。文件末尾用它们跑六组配置：
 
-def report(model: ModelSpec, cfg: ParallelConfig, precision: str = "bf16", optimizer: str = "adam") -> None:
-    st = state_bytes(model, precision, optimizer)
-    pl = place(model, st, cfg)
-    print(f"{model.name}: tp={cfg.tp} cp={cfg.cp} pp={cfg.pp} dp={cfg.dp} ep={cfg.ep} "
-          f"zero={cfg.zero_stage} sp={cfg.sequence_parallel} mb={cfg.micro_batch} m={cfg.num_microbatches} "
-          f"-> {cfg.world} GPUs")
-    g = pl.per_gpu
-    print(f"  per-GPU state : params {fmt(g.params_bytes)}  grads {fmt(g.grads_bytes)}  "
-          f"optim {fmt(g.optim_bytes)}  total {fmt(g.params_bytes + g.grads_bytes + g.optim_bytes)}")
-    print(f"  activation/layer/GPU (flash, 1 mb): {fmt(activation_bytes_per_layer(model, cfg))}"
-          f"   layers/stage {model.layers / cfg.pp:.1f}   tokens/GPU/mb {pl.tokens_per_gpu_per_mb}")
-    print(f"  PP bubble fraction: {pl.bubble_fraction:.3f}")
-    for c in pl.comms:
-        print(f"  {c.dim:3s} {c.kind:15s} {c.link:7s} {fmt(c.bytes)}  overlap={c.overlap}")
-    print(f"  total per GPU per step: {fmt(pl.total_bytes())}"
-          f"  (nvlink {fmt(sum(c.bytes for c in pl.comms if c.link == 'nvlink'))},"
-          f" ib {fmt(sum(c.bytes for c in pl.comms if c.link == 'ib'))})")
-
-
+```python title="ledger/parallel.py（四）：六组配置"
 if __name__ == "__main__":
     from ledger.model import llama3_405b, llama3_70b
 
@@ -1419,19 +1384,11 @@ if __name__ == "__main__":
         report(llama3_70b(), cfg)
 ```
 
-**说明**：
-
-- 通信量按第一章的口径计算：`coll_bytes` 返回每卡**发出**的字节数，all-reduce 用 $$2(n-1)/n$$、其余三个集合原语用 $$(n-1)/n$$。
-- TP 的 all-gather + reduce-scatter 对与一次 all-reduce 等价，所以 SP 打开时只是把同一份量拆成两行记。
-- CP 的 K/V 块用 `kv_heads`（GQA）并除以 TP；`ModelSpec` 若没有 `kv_heads` 字段则退化为 MHA。
-- DP 一段用的是本卡的 $$N_{\text{local}}$$——TP/PP 切了之后 DP 组内交换的只是本卡那一份；`grad_replicas` 是 $$N_d \times N_c$$，因为 CP 各卡持有同一份参数。
-- HSDP 通过 `hsdp_shard` 打开，多出一行组间 all-reduce。
-- 气泡率返回的是占总时间的份额 $$\frac{(p-1)/v}{m + (p-1)/v}$$。
-- 这里的激活估算只给一层、一个 micro-batch 的数，在途 micro-batch 数与重计算策略是 [《千卡配置实战》](/thousand-gpu-configuration-and-mfu-tuning.html) 的内容。
+### 3. 输出与对账
 
 运行输出（`python -m ledger.parallel`，`ledger/model.py` 里的 `llama3_405b()` / `llama3_70b()` 是 [《训练任务的状态解剖》](/training-state-anatomy-memory-and-mfu.html) 定义的模型规格，`kv_heads=8`；字节数为二进制单位）：
 
-```text title="python -m ledger.parallel 的输出：405B 与 70B 两种配置"
+```text title="python -m ledger.parallel 的输出：405B 与 70B 的六组配置"
 llama3-405b: tp=8 cp=1 pp=16 dp=128 ep=1 zero=1 sp=True mb=1 m=16 -> 16384 GPUs
   per-GPU state : params     5.91 GB  grads     5.91 GB  optim   283.49 MB  total    12.09 GB
   activation/layer/GPU (flash, 1 mb):   544.00 MB   layers/stage 7.9   tokens/GPU/mb 8192
@@ -1494,9 +1451,48 @@ llama3-70b: tp=1 cp=1 pp=1 dp=1024 ep=1 zero=3 sp=True mb=1 m=1 -> 1024 GPUs
 
 这个脚本给出的是**每卡显存与通信量**，还没有时间。把通信量换成时间需要链路带宽与重叠效率，把气泡率换成 MFU 需要 micro-batch 大小与重计算策略——这些是 [《千卡配置实战》](/thousand-gpu-configuration-and-mfu-tuning.html) 的内容。而在此之前，先要看清三个框架各自是怎么把本篇的每一行变成代码的。
 
+## 九、本文小结
+
+### 1. 要点回顾
+
+- 并行策略是**状态的放置方案**：四种状态（参数、梯度、优化器状态、激活）× 六种切法，每一个"切"对应一种通信。DP 系（DP/ZeRO/FSDP）决定同一参数的副本之间如何分工，模型并行系（TP/PP/CP/EP）决定一份模型如何切开，两者正交，真实配置是乘积。
+- **DP** 什么都不切、通信 $$2N$$，与 $$N_d$$ 无关、可与反向重叠。**ZeRO-1** 切优化器状态（拿掉 74% 显存）、**ZeRO-2** 再切梯度，通信仍是 $$2N$$（all-reduce = reduce-scatter + all-gather）。**ZeRO-3** 切参数，通信 $$3N$$：前向 all-gather 新增 $$N$$，反向 all-gather 新增 $$N$$，省掉优化器后的 all-gather $$N$$，净增 $$N$$；不 reshard 则回到 $$2N$$、显存等于 ZeRO-2。
+- **FSDP1** 把一层拍平成 `FlatParameter`；**FSDP2** 每参数一个 `Shard(0)` 的 DTensor，通信次数相同、可组合性质变。**HSDP** 组内 ZeRO-3 走 NVLink、组间 all-reduce 只剩 $$2N/N_s$$，代价是显存只省 $$N_s$$ 倍。
+- **TP** 列切 + 行切配对，每层前向 2 次、反向 2 次 all-reduce，载荷是激活 $$sbh$$；参数/梯度/优化器状态的切分免费；通信在关键路径上、不可重叠，所以锁在 NVLink 内、$$N_t \le 8$$。**SP** 把 all-reduce 拆成 all-gather + reduce-scatter，通信不变、层边界激活再切 $$1/N_t$$，总是随 TP 打开。
+- **CP** 切注意力本身。Ring Attention 点对点传 K/V，每层 $$\approx 12sbh_{kv}$$、与 $$N_c$$ 无关、可重叠、可跨节点、$$N_c$$ 无上限；Ulysses 每层 8 次 all-to-all $$\approx 16sbh/N_c$$，随 $$N_c$$ 下降但 $$N_c \le$$ K/V 头数 $$/ N_t$$。GQA + TP 下 Ring 是唯一选择。
+- **PP** 按层切，通信最小（$$2m$$ 个层边界张量，点对点、可重叠），代价是气泡 $$\frac{p-1}{m}$$（相对理想时间）、$$\frac{p-1}{m+p-1}$$（占总时间）。1F1B 不减气泡、把激活从 $$O(m)$$ 降到 $$O(p)$$；interleaved 用 $$v$$ 个 virtual stage 把气泡降到 $$\frac{p-1}{vm}$$、通信乘 $$v$$；zero-bubble 把反向拆成 $$B$$ 与 $$W$$、用 $$W$$ 填气泡。
+- **EP** 切专家：路由 → 按目标卡排序 → dispatch（all-to-all）→ 本地专家 grouped GEMM → combine（split 互换的 all-to-all）→ 加权求和；反向原路返回，每层 2 + 2 次 all-to-all、载荷 token × $$k$$ × $$h$$，$$N_e(N_e-1)$$ 条流、在关键路径上，分块流水能藏一部分；负载不均 $$\rho$$ 同时乘在通信与计算上，容量因子 $$C = \lceil \text{CF} \cdot Tk/E \rceil$$ 定上界、辅助损失或偏置调路由；$$N_e$$ 从 $$N_d$$ 里划出，专家参数的 DP 组是 $$N_d/N_e$$。
+- **训练 vs 推理**：推理只有权重与 KV cache 两种状态，ZeRO 系整个消失、DP 退化成多实例、TP 切 KV cache 且每个 decode step 都在关键路径上（在意延迟而非带宽）、PP 用并发请求而不是 micro-batch 填气泡。推理侧的并行是本篇的子集。
+- 本篇的每个机制都能在**一台笔记本的 4 个 CPU 进程**上用 gloo 后端真跑（[`ai-learning-labs/large-scale-training/02_parallelism_toys.py`](https://github.com/arganzheng/ai-learning-labs/blob/main/large-scale-training/02_parallelism_toys.py)）：RS + AG = AR、TP 的 f / g、Ring Attention 的 send/recv + online softmax、GPipe 的激活前传梯度回传、EP 的两次 all-to-all，前向与反向都与单进程逐格相等。
+- **组合顺序** TP → CP → PP → DP：TP 不可重叠必须节点内；CP 决定每卡序列长；PP 是放下参数的最后一道闸、通信最小可放最远；DP 用满其余的卡、逻辑上包着一切。物理 rank 排布把 PP 放最远（Megatron 默认 `"tp-cp-ep-dp-pp"`）。
+- **Llama 3 405B**（TP 8 / PP 16 / DP 128，$$s$$ = 8K）：每卡常驻 13 GB、在途激活可达 73 GB；每 step TP 220 GB NVLink、DP 12.6 GB IB、PP 1 GB IB；$$m = 16$$、$$v = 1$$ 的气泡 48% 与 38–43% MFU 不相容，stage 必须再切。长上下文档 CP = 16 只多 47 GB 可重叠的 IB 通信，GQA 是原因。
+
+### 2. 本篇涉及的源码位置
+
+| 路径 | 内容 |
+|---|---|
+| PyTorch 2.13.0 `torch/distributed/fsdp/_fully_shard/_fully_shard.py` | `fully_shard()`：per-parameter `Shard(0)` DTensor 分片<br/>`mesh` 为 2D 时是 HSDP<br/>`reshard_after_forward` 在 $$2N$$ 与 $$3N$$ 之间切换（可为整数：重分片到更小的组）<br/>`FSDPModule` |
+| PyTorch 2.13.0 `torch/distributed/fsdp/_fully_shard/_fsdp_param.py`、`_fsdp_param_group.py` | `FSDPParam`（单个参数的 sharded / unsharded 状态）<br/>`FSDPParamGroup` 的 `unshard()` / `reshard()` / `post_backward()`<br/>`FSDPCommContext` 的 all-gather / reduce-scatter / all-reduce 三条 stream |
+| PyTorch 2.13.0 `torch/distributed/fsdp/_fully_shard/_fsdp_collectives.py`、`_fsdp_api.py`、`_fsdp_common.py` | `foreach_all_gather()`、`foreach_reduce()`（一组参数拼成一次集合通信）<br/>`MixedPrecisionPolicy`、`DataParallelMeshDims`<br/>`HSDPMeshInfo` |
+| PyTorch 2.13.0 `torch/distributed/fsdp/fully_sharded_data_parallel.py`、`_flat_param.py`、`api.py` | FSDP1：`FullyShardedDataParallel`、`FlatParameter` / `FlatParamHandle`、`ShardingStrategy`（`FULL_SHARD` / `SHARD_GRAD_OP` / `NO_SHARD` / `HYBRID_SHARD`） |
+| PyTorch 2.13.0 `torch/distributed/tensor/parallel/style.py`、`api.py` | `ColwiseParallel`（权重 `Shard(0)`、输出 `Shard(-1)`）、`RowwiseParallel`（权重 `Shard(1)`、输入 `Shard(-1)`、输出 `Replicate()`）、`SequenceParallel`；`parallelize_module()` |
+| PyTorch 2.13.0 `torch/distributed/pipelining/schedules.py` | `ScheduleGPipe`、`Schedule1F1B`（`PipelineScheduleSingle`）<br/>`ScheduleInterleaved1F1B`、`ScheduleLoopedBFS`、`ScheduleInterleavedZeroBubble`、`ScheduleZBVZeroBubble`、`ScheduleDualPipeV`（`PipelineScheduleMulti` / `_PipelineScheduleRuntime`）<br/>`get_schedule_class()` |
+| PyTorch 2.13.0 `torch/distributed/tensor/experimental/_context_parallel/_attention.py`、`_load_balancer.py` | `context_parallel()`、`_templated_ring_attention()`、`_AllToAllRotater` / `_AllGatherRotater`、`set_rotate_method()`；`_HeadTailLoadBalancer` |
+| PyTorch 2.13.0 `torch/distributed/device_mesh.py` | `DeviceMesh`、`init_device_mesh()`；`DeviceMesh.__getitem__` 按名取子 mesh、`_flatten()` 合并维度——HSDP 与多维组合的底座 |
+| PyTorch 2.13.0 `torch/csrc/distributed/c10d/reducer.hpp` | `kDefaultBucketBytesCap`（DDP 25 MiB bucket） |
+| Megatron Core 0.18.0 `megatron/core/tensor_parallel/layers.py` | `ColumnParallelLinear`（`gather_output`）、`RowParallelLinear`（`input_is_parallel`）、`LinearWithGradAccumulationAndAsyncCommunication`（反向 all-reduce 与权重梯度 GEMM 重叠） |
+| Megatron Core 0.18.0 `megatron/core/tensor_parallel/mappings.py` | `_CopyToModelParallelRegion` / `_ReduceFromModelParallelRegion`（无 SP 的共轭对）；`_GatherFromSequenceParallelRegion` / `_ReduceScatterToSequenceParallelRegion`（SP 的共轭对） |
+| Megatron Core 0.18.0 `megatron/core/parallel_state.py` | `initialize_model_parallel()` 默认 `order="tp-cp-ep-dp-pp"`、`RankGenerator`；`get_data_parallel_group(with_context_parallel=True)` |
+| Megatron Core 0.18.0 `megatron/core/pipeline_parallel/schedules.py` | `forward_backward_pipelining_without_interleaving()`（1F1B）、`forward_backward_pipelining_with_interleaving()`、`get_forward_backward_func()`；`get_tensor_shapes()`（SP 时 PP 载荷除以 $$N_t$$） |
+| Megatron Core 0.18.0 `megatron/core/transformer/moe/token_dispatcher.py`、`moe_utils.py` | `MoEAlltoAllTokenDispatcher`、`MoEAllGatherTokenDispatcher`、`MoEFlexTokenDispatcher`；`switch_load_balancing_loss_func()`、`get_capacity()` |
+| [`ai-learning-labs/large-scale-training/02_parallelism_toys.py`](https://github.com/arganzheng/ai-learning-labs/blob/main/large-scale-training/02_parallelism_toys.py) | 本篇的 toy：`zero` / `tp` / `ring` / `ulysses` / `pp` / `ep` / `bubble` / `mesh`，4 个 CPU 进程 + gloo，十秒跑完 |
+| train-ledger `ledger/parallel.py` | 并行配置 → 每卡状态与通信量，代码、输出与对账见[第八章](#八train-ledger用代码把本篇的账算一遍) |
+
+Table: 本篇涉及的源码位置
+
 > **一个 bf16 参数在 Megatron-LM、DeepSpeed、torchtitan 里各自存在哪里、什么时候被 all-gather、什么时候被释放、它的 fp32 主副本在哪张卡上？**
 
-## 九、自测
+## 十、自测
 
 1. DP、ZeRO-1、ZeRO-2、ZeRO-3 各切什么？每 step 的通信量各多少（以参数量 $$N$$ 计）？
 

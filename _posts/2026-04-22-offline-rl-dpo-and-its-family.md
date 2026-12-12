@@ -20,21 +20,83 @@ updated: 2026-09-14
 
 ## 一、总览：把奖励折进策略
 
-### 1. DPO 真的不需要奖励模型吗
+本篇先离线、再把在线加回来。第二到四章都在一份固定的偏好数据上：第二章从 RLHF 目标推出 DPO 的 loss，看它的梯度；第三章讲推导付出的代价，隐式奖励只在数据分布上有定义，由此出现似然同降、过优化、长度和参考选择四个问题；第四章把变体按「改了 loss 的哪一项」排开。第五、六章把采样加回来一点：半在线的三种形态与「on-policy 数据」这个 2024 年的共识，再对照 DPO 与 PPO 的实证比较。第七章算 DPO 的成本。第八、九章收束到三件套对照表第二版与公开配方，第十章用 `DPOTrainer` 跑一遍。
 
-[《在线 RL》](/online-rl-ppo-grpo-and-the-rlhf-trio.html)的目标 $$\max_\pi \mathbb{E}[r(x, y)] - \beta\, \text{KL}(\pi \| \pi_{ref})$$ 对每个 prompt 有闭式解：
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：本篇主线：在固定偏好数据上推出 DPO、看它的失效与变体，再把采样加回来与 PPO 对照，算成本，最后收束到对照表、配方与动手
+flowchart TB
+    subgraph OFF["离线：只用一份偏好数据（第二至四章）"]
+        direction TB
+        C2["<b>推导（第二章）</b><br/>• 闭式解 → 反解奖励 → 代入 Bradley-Terry<br/>• $$Z(x)$$ 抵消，奖励模型消失<br/>• 隐式奖励 $$\beta\log(\pi_\theta/\pi_{ref})$$"]
+        C3["<b>隐式奖励的失效（第三章）</b><br/>• 似然同降、过优化、长度、参考的选择<br/>• 根源：只约束数据覆盖的地方"]
+        C4["<b>一族变体（第四章）</b><br/>• 隐式奖励、成对与否、loss 形状、要不要参考<br/>• IPO、KTO、ORPO、SimPO、RPO 各改一两项"]
+        C2 -->|"推导的代价"| C3
+        C3 -->|"每种失效各有变体去修"| C4
+    end
+    subgraph ONL["把在线加回来（第五、六章）"]
+        direction TB
+        C5["<b>半在线（第五章）</b><br/>• 拒绝采样 + SFT、迭代 DPO、在线 DPO<br/>• on-policy 数据比换 loss 更重要"]
+        C6["<b>DPO 与 PPO（第六章）</b><br/>• PPO 上限略高，DPO 性价比高<br/>• 推理、代码要探索，用在线方法"]
+        C5 -->|"在线 DPO 已是在线 RL：与 PPO 比"| C6
+    end
+    C7["<b>成本（第七章）</b><br/>• 每 token $$8N$$，10 万对 8B 约 9 GPU 小时<br/>• 参考可预计算，LoRA 下参考免费"]
+    subgraph FIN["收束（第八、九章）"]
+        direction TB
+        C8["<b>三件套对照表第二版（第八章）</b><br/>• 奖励、参考、价值模型、采样、模型数"]
+        C9["<b>公开配方（第九章）</b><br/>• Zephyr、Tülu、Llama 3、Qwen2.5、Nemotron"]
+        C8 -->|"大厂怎么组合"| C9
+    end
+    C10["<b>动手：DPOTrainer（第十章）</b><br/>• loss_type、rpo_alpha、预计算参考<br/>• 该看的五条曲线"]
+    C4 -->|"换 loss 不如换数据：把采样加回来"| C5
+    C6 -->|"性价比的那本账"| C7
+    C7 -->|"成本、采样、参考并排成表"| C8
+    C9 -->|"用 trl 跑起来"| C10
+    classDef off fill:#e3f2fd,stroke:#1565c0;
+    classDef onl fill:#e8f5e9,stroke:#2e7d32;
+    classDef cost fill:#fff3e0,stroke:#ef6c00;
+    classDef fin fill:#ede7f6,stroke:#5e35b1;
+    classDef lab fill:#fdecea,stroke:#c62828;
+    class C2,C3,C4 off;
+    class C5,C6 onl;
+    class C7 cost;
+    class C8,C9 fin;
+    class C10 lab;
+```
 
-$$
-\pi^*(y \mid x) = \frac{1}{Z(x)}\, \pi_{ref}(y \mid x)\, \exp\!\left(\frac{r(x, y)}{\beta}\right)
-$$
+**说明**：
 
-反解出 $$r(x, y) = \beta \log \frac{\pi^*(y \mid x)}{\pi_{ref}(y \mid x)} + \beta \log Z(x)$$。把它代入[《偏好数据与奖励模型》](/preference-data-and-reward-models.html)的 Bradley-Terry，$$Z(x)$$ 在同一 prompt 的两个回答相减时抵消，得到 DPO 的 loss：
+- **推导**：KL 约束下最优策略是参考按 $$e^{r/\beta}$$ 重新加权，反解出奖励、代入 Bradley-Terry，配分函数相减抵消，剩下只含策略与参考对数比的 loss（[第二章](#二推导)）。
+- **隐式奖励的失效**：DPO 的约束都在偏好对上，对上没有的地方由参考说了算；似然同降、过优化、长度、参考不匹配都从这里来（[第三章](#三隐式奖励的失效)）。
+- **一族变体**：把 loss 拆成四个部件，每个变体改一到两项；变体之间的差距通常小于数据的差距（[第四章](#四一族变体各改了哪一项)）。
+- **半在线**：拒绝采样 + SFT、迭代 DPO、在线 DPO 依次把采样的回边收紧；DPO 是一个 loss，不是一种训练范式（[第五章](#五半在线把采样加回来一点)）。
+- **DPO 与 PPO**：实证比较、什么时候选哪个、数据效率（[第六章](#六dpo-与-ppo)）。
+- **成本**：一轮 DPO 的 FLOPs、显存与迭代形态的成本，最后与 PPO / GRPO 并排（[第七章](#七成本)）。
+- **三件套对照表第二版**：在《在线 RL》的表上加离线一族，采样一列有在线、半在线、离线三种值（[第八章](#八三件套对照表第二版)）。
+- **公开配方**：各家怎么组合 DPO、RPO 与在线方法（[第九章](#九公开配方)）。
+- **动手**：`DPOTrainer` 的骨架，以及按第三章的失效方式该看的曲线（[第十章](#十动手dpotrainer-的骨架与该看的曲线)）。
 
-$$
-\mathcal{L}_{DPO} = -\mathbb{E}_{(x, y_w, y_l)} \left[ \log \sigma\!\left( \beta \log \frac{\pi_\theta(y_w \mid x)}{\pi_{ref}(y_w \mid x)} - \beta \log \frac{\pi_\theta(y_l \mid x)}{\pi_{ref}(y_l \mid x)} \right) \right]
-$$
+### 1. 本文的章节安排
 
-推导只有四步，奖励模型在第三步消失：
+| 章 | 主题 | 内容 |
+|---|---|---|
+| 二 | 推导 | 四步路线图<br/>变分问题的闭式解<br/>反解奖励<br/>$$Z(x)$$ 抵消<br/>DPO 的 loss 与梯度<br/>$$\beta$$ 的含义<br/>隐式奖励 |
+| 三 | 隐式奖励的失效 | 似然同降<br/>过优化随 KL 的规律<br/>长度<br/>参考的选择<br/>共同根源：分布外 |
+| 四 | 一族变体 | IPO、KTO、ORPO、SimPO、cDPO / rDPO、RPO、TDPO 各改哪一项；一张表 |
+| 五 | 半在线 | 拒绝采样 + SFT<br/>迭代 DPO<br/>在线 DPO<br/>为什么 on-policy 数据重要 |
+| 六 | DPO 与 PPO | 实证比较<br/>数据效率与上限<br/>什么时候选哪个 |
+| 七 | 成本 | 一轮 DPO 的 FLOPs 与显存<br/>预计算参考对数概率<br/>LoRA 下的参考<br/>与 PPO / GRPO 并排 |
+| 八 | 三件套对照表（第二版） |  |
+| 九 | 公开配方 | Zephyr、Tülu 2 / 3、Llama 3、Qwen2.5、Nemotron |
+| 十 | 动手 | `DPOTrainer` 的骨架与该看的曲线 |
+| 十一 | 本文小结 |  |
+| 十二 | 自测 | 5 道题 |
+
+Table: 本文的章节安排
+
+## 二、推导
+
+推导从[《在线 RL》](/online-rl-ppo-grpo-and-the-rlhf-trio.html)的目标 $$\max_\pi \mathbb{E}[r(x, y)] - \beta\, \text{KL}(\pi \| \pi_{ref})$$ 出发，只有四步，奖励模型在第三步消失：
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
@@ -51,46 +113,6 @@ flowchart TB
     class A,B,C,D,E step
     class RM gone
 ```
-
-**DPO 不是没有奖励，而是把奖励用策略与参考的对数比隐式表达了**：$$\hat r_\theta(x, y) = \beta \log \frac{\pi_\theta(y \mid x)}{\pi_{ref}(y \mid x)}$$。训练 DPO 就是在训练一个参数化为"策略 / 参考"的奖励模型，同时策略本身就是这个奖励下的最优策略。
-
-代价在于 **这个隐式奖励只在偏好数据的分布上被约束**。RM 对任意输入都给一个分（虽然分布外不可靠），DPO 的隐式奖励在没见过的回答上可以是任何值——策略在数据之外的行为不受偏好数据控制，只受参考策略控制。这是 DPO 比 PPO 更容易过拟合、以及"chosen 与 rejected 的概率同时下降"这一现象的根源。
-
-| | PPO / GRPO | DPO |
-|---|---|---|
-| 模型数 | 4 / 3 | **2**（参考的对数概率可离线预计算 → 1） |
-| 采样 | 每步从当前策略 | 不采样 |
-| 奖励 | 显式 RM | 隐式：$$\beta \log(\pi_\theta / \pi_{ref})$$ |
-| 数据 | prompt | (prompt, chosen, rejected) |
-| 8B 规格显存 | 288 / 160 GB | 128 GB（LoRA：约 20 GB） |
-| 一轮 10 万对的算力 | 数百到千 GPU 小时 | 约 10 GPU 小时 |
-| 上限 | 高（能用 on-policy 探索） | 受数据分布限制 |
-
-Table: PPO / GRPO 与 DPO 的对比
-
-### 2. 本文的路线
-
-先推闭式解与 DPO 的 loss、看它的梯度；再讲它的失效方式——似然同降、过优化、长度、分布外；再把变体按"改了哪一项"排开；然后是半在线的三种形态与"on-policy 数据"这个 2024 年的共识；再对照 DPO 与 PPO 的实证比较、算 DPO 的成本；最后是三件套对照表第二版与公开配方。
-
-### 3. 本文的章节安排
-
-| 章 | 主题 | 内容 |
-|---|---|---|
-| 二 | 推导 | 变分问题的闭式解<br/>反解奖励<br/>$$Z(x)$$ 抵消<br/>DPO 的 loss 与梯度<br/>$$\beta$$ 的含义 |
-| 三 | 隐式奖励的失效 | 似然同降<br/>过优化随 KL 的规律<br/>长度<br/>参考的选择<br/>分布外 |
-| 四 | 一族变体 | IPO、KTO、ORPO、SimPO、cDPO / rDPO、RPO、TDPO 各改哪一项；一张表 |
-| 五 | 半在线 | 拒绝采样 + SFT<br/>迭代 DPO<br/>在线 DPO<br/>为什么 on-policy 数据重要 |
-| 六 | DPO 与 PPO | 实证比较<br/>数据效率与上限<br/>什么时候选哪个 |
-| 七 | 成本 | 一轮 DPO 的 FLOPs 与显存<br/>预计算参考对数概率<br/>LoRA 下的参考 |
-| 八 | 三件套对照表（第二版） |  |
-| 九 | 公开配方 | Zephyr、Tülu 2 / 3、Llama 3、Qwen2.5、Nemotron |
-| 十 | 动手 | `DPOTrainer` 的骨架与该看的曲线 |
-| 十一 | 本文小结 |  |
-| 十二 | 自测 | 5 道题 |
-
-Table: 本文的章节安排
-
-## 二、推导
 
 ### 1. KL 约束下的最优策略
 
@@ -134,7 +156,13 @@ $$
 P(y_w \succ y_l \mid x) = \sigma\!\left( \beta \log \frac{\pi^*(y_w \mid x)}{\pi_{ref}(y_w \mid x)} - \beta \log \frac{\pi^*(y_l \mid x)}{\pi_{ref}(y_l \mid x)} \right)
 $$
 
-现在偏好概率**只由策略与参考决定**。把 $$\pi^*$$ 换成待训练的 $$\pi_\theta$$，对偏好数据做最大似然，就是第一章的 $$\mathcal{L}_{DPO}$$。RM 训练与 DPO 是同一个逻辑回归——只是 RM 用一个独立的网络参数化 $$r$$，DPO 用 $$\beta \log(\pi_\theta / \pi_{ref})$$ 参数化它。
+现在偏好概率**只由策略与参考决定**。把 $$\pi^*$$ 换成待训练的 $$\pi_\theta$$，对偏好数据做最大似然，就得到 DPO 的 loss：
+
+$$
+\mathcal{L}_{DPO} = -\mathbb{E}_{(x, y_w, y_l)} \left[ \log \sigma\!\left( \beta \log \frac{\pi_\theta(y_w \mid x)}{\pi_{ref}(y_w \mid x)} - \beta \log \frac{\pi_\theta(y_l \mid x)}{\pi_{ref}(y_l \mid x)} \right) \right]
+$$
+
+RM 训练与 DPO 是同一个逻辑回归——只是 RM 用一个独立的网络参数化 $$r$$，DPO 用 $$\beta \log(\pi_\theta / \pi_{ref})$$ 参数化它。
 
 [《偏好数据与奖励模型》](/preference-data-and-reward-models.html)的 RM 训练 + [《在线 RL》](/online-rl-ppo-grpo-and-the-rlhf-trio.html)的 RL 两步，被 DPO 合成了一步，且**这一步的最优解与两步的最优解相同**（在 Bradley-Terry 假设成立、且策略族足够大的前提下）。这是 DPO 论文的核心定理。
 
@@ -153,6 +181,8 @@ $$
 - **$$\beta$$**：既是整体的梯度尺度，又在权重的 $$\sigma$$ 里决定"多大的对数比差距算排好了"：$$\beta$$ 小时 $$\sigma$$ 的输入小、权重长期接近 0.5、策略可以走得远；$$\beta$$ 大时对数比稍有差距权重就归零，策略被钉在参考附近。默认 0.1；Zephyr 用 0.01，Llama 3 用 0.1。
 
 ### 5. DPO 是什么
+
+**DPO 不是没有奖励，而是把奖励用策略与参考的对数比隐式表达了**：$$\hat r_\theta(x, y) = \beta \log \frac{\pi_\theta(y \mid x)}{\pi_{ref}(y \mid x)}$$。训练 DPO 就是在训练一个参数化为"策略 / 参考"的奖励模型，同时策略本身就是这个奖励下的最优策略。
 
 综合起来，DPO 的一步做三件事：
 
@@ -192,7 +222,7 @@ $$\pi_{ref}$$ 通常是 SFT 模型。DPO 的推导本身不要求偏好数据从
 
 ### 5. 四个问题的共同根源
 
-以上四个问题的共同根源：**DPO 的一切约束都在偏好对上，对上没有的地方由参考策略说了算**。这不是缺陷而是设计——它就是用这个换掉了采样与 RM。
+以上四个问题的共同根源：**DPO 的一切约束都在偏好对上，对上没有的地方由参考策略说了算**，也就是说，隐式奖励只在偏好数据的分布上被约束。RM 对任意输入都给一个分（虽然分布外不可靠），DPO 的隐式奖励在没见过的回答上可以是任何值——策略在数据之外的行为不受偏好数据控制，只受参考策略控制。这是 DPO 比 PPO 更容易过拟合、以及"chosen 与 rejected 的概率同时下降"这一现象的根源。这不是缺陷而是设计——它就是用这个换掉了采样与 RM。
 
 ## 四、一族变体：各改了哪一项
 
@@ -335,6 +365,20 @@ DPO 用每对数据一次（几个 epoch），PPO 用每个 prompt 生成新样�
 ### 3. 迭代形态的成本
 
 迭代 DPO 每轮加一次 rollout（$$K$$ 条 × prompt 数 × $$2N$$）与一次 RM 打分，与[《在线 RL》](/online-rl-ppo-grpo-and-the-rlhf-trio.html)里 GRPO 一步的生成账相同，只是轮数少（6 轮对几百步）。Llama 3 六轮的总 rollout 量与一次中等规模的 GRPO 训练相当，但可以离线、批量、用最优化的推理引擎跑——不需要训练循环里的推理引擎，这是它在系统上比在线 RL 简单的地方。
+
+### 4. 与 PPO / GRPO 并排
+
+| | PPO / GRPO | DPO |
+|---|---|---|
+| 模型数 | 4 / 3 | **2**（参考的对数概率可离线预计算 → 1） |
+| 采样 | 每步从当前策略 | 不采样 |
+| 奖励 | 显式 RM | 隐式：$$\beta \log(\pi_\theta / \pi_{ref})$$ |
+| 数据 | prompt | (prompt, chosen, rejected) |
+| 8B 规格显存 | 288 / 160 GB | 128 GB（LoRA：约 20 GB） |
+| 一轮 10 万对的算力 | 数百到千 GPU 小时 | 约 10 GPU 小时 |
+| 上限 | 高（能用 on-policy 探索） | 受数据分布限制 |
+
+Table: PPO / GRPO 与 DPO 的对比
 
 ## 八、三件套对照表（第二版）
 

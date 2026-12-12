@@ -19,6 +19,8 @@ date: 2026-06-06
 
 > **把[《访存合并与 elementwise kernel》](/memory-coalescing-and-elementwise-kernels.html)的 elementwise kernel 迁到昇腾上，哪些概念一对一映射、哪些没有对应物？[^q0] 为什么 Ascend C 要你显式写出搬入、计算、搬出三段，而 CUDA 不用？[^q1]**
 
+**这一篇没有真机数据。** 写作环境没有 CANN、没有昇腾设备，因此：样例没有在本地编译，CPU 调试、仿真、NPU 三种模式都没有运行，没有吞吐、带宽或双缓冲收益的实测数字。配套工程里能在普通 CPU 上跑的只有一个 NumPy 分块账本（[第九章](#九概念映射总表与迁移清单)），它验证切分覆盖与数据契约，不验证队列同步，也不是 CPU 调试的替代品。凡是性能判断，本篇只给机制和应该怎么测，不给数字——这与系列里写 CUDA kernel 的各篇先算下界、再测实际的做法不同，是必须说明的缺口。
+
 ## 一、总览
 
 本文按一个 CUDA 程序员迁移时遇到的先后次序组织：先把 CANN 的各层与 CUDA 工具链对上号（第二章），再看硬件上计算单元与核内存储长什么样（第三章），然后逐段读一个 Add 算子（第四章）。读这份代码会卡在两处：核内 buffer 的分配与段间同步（第五章）、数据怎么切给多核和多个 tile（第六章）。往外一层是 host 侧怎么启动、怎么验证（第七章），往上一层是 GEMM 为什么要换成高阶 API（第八章），最后汇总一张概念映射表和迁移清单（第九章）。
@@ -123,17 +125,11 @@ Table: 本篇几个对象的分配者、所在存储、寿命与可见范围
 
 本篇使用的 Vector 张量计算接口操作核内 buffer，核外的 Global Memory 必须由搬运单元显式搬进来。于是 CUDA 里一个线程"直接读一个全局地址再加一下"的写法在 Ascend C 里不存在，取而代之的是 `CopyIn → Compute → CopyOut` 三段，和一套管理核内 buffer 与段间同步的队列。这是最大的结构性差异；其余概念（多核切分、分块、双缓冲、host 侧 launch）在 CUDA 里都有对应物，只是名字和显式程度不同。
 
-### 2. 版本基线与实现边界
-
-本篇的代码与结论钉在两个版本上：文档是 CANN 8.0.0 商业版的 [Kernel Launch 开发指南](https://www.hiascend.com/document/detail/en/canncommercial/800/opdevg/Ascendcopdevg/atlas_ascendc_10_0005.html)，样例是它链接的 [Ascend/samples `v0.2-8.0.0.beta1`](https://gitee.com/ascend/samples/tree/v0.2-8.0.0.beta1/operator/ascendc/0_introduction/3_add_kernellaunch/AddKernelInvocationNeo)（commit `46e5879`）。配套工程收录在 [ai-learning-labs 的 `gpu-kernel-engineering/ascend-add/`](https://github.com/arganzheng/ai-learning-labs/tree/main/gpu-kernel-engineering/ascend-add)：`vendor/` 是原样收录的官方样例（Apache-2.0，版权归 Huawei），外加一个确定性输入生成器与逐元素验证器。
-
-**这一篇没有真机数据。** 写作环境没有 CANN、没有昇腾设备，因此：样例没有在本地编译，CPU 调试、仿真、NPU 三种模式都没有运行，没有吞吐、带宽或双缓冲收益的实测数字。配套工程里能在普通 CPU 上跑的只有一个 NumPy 分块账本（[第九章](#九概念映射总表与迁移清单)），它验证切分覆盖与数据契约，不验证队列同步，也不是 CPU 调试的替代品。凡是性能判断，本篇只给机制和应该怎么测，不给数字——这与系列里写 CUDA kernel 的各篇先算下界、再测实际的做法不同，是必须说明的缺口。
-
-### 3. 本文的章节安排
+### 2. 本文的章节安排
 
 | 章 | 主题 | 内容 |
 |---|---|---|
-| 二 | CANN 的分层 | 与 CUDA 工具链的层层对照、Kernel Launch 与框架接入两条路 |
+| 二 | CANN 的分层 | 版本基线（CANN 8.0.0 与样例 commit）、与 CUDA 工具链的层层对照、Kernel Launch 与框架接入两条路 |
 | 三 | AI Core | Vector 与 Cube、耦合与分离架构、核内存储层次与搬运单元 |
 | 四 | 一个 Add 的全文 | 官方样例逐段读：`Init`、`Process`、三段流水 |
 | 五 | TPipe 与 TQue | 核内 buffer 的分配与段间同步，为什么它不是 warp |
@@ -147,6 +143,8 @@ Table: 本篇几个对象的分配者、所在存储、寿命与可见范围
 Table: 本文的章节安排
 
 ## 二、CANN 的分层：与 CUDA 工具链对照
+
+本篇的代码与结论钉在两个版本上：文档是 CANN 8.0.0 商业版的 [Kernel Launch 开发指南](https://www.hiascend.com/document/detail/en/canncommercial/800/opdevg/Ascendcopdevg/atlas_ascendc_10_0005.html)，样例是它链接的 [Ascend/samples `v0.2-8.0.0.beta1`](https://gitee.com/ascend/samples/tree/v0.2-8.0.0.beta1/operator/ascendc/0_introduction/3_add_kernellaunch/AddKernelInvocationNeo)（commit `46e5879`）。配套工程收录在 [ai-learning-labs 的 `gpu-kernel-engineering/ascend-add/`](https://github.com/arganzheng/ai-learning-labs/tree/main/gpu-kernel-engineering/ascend-add)：`vendor/` 是原样收录的官方样例（Apache-2.0，版权归 Huawei），外加一个确定性输入生成器与逐元素验证器。
 
 CUDA 这个词在日常使用里至少指四样东西：一门语言（CUDA C++）、一套运行时 API（`cudaMalloc`、`cudaMemcpy`、`<<<>>>`）、一组库（cuBLAS、cuDNN）、一个驱动。昇腾侧的 CANN（Compute Architecture for Neural Networks）也是这样一个合称，层次大致可以这样对上：
 

@@ -23,38 +23,43 @@ updated: 2026-11-18
 
 ## 一、总览
 
-### 1. 例子与依赖关系
+本篇按 `Runner(model)` → `runner.model` → `runner(batch)` 的先后组织。第二到四章是对象模型：第二章讲类和实例怎么被创建；第三章讲 `obj.attr` 的查找算法，方法绑定、`property` 依赖描述符协议，所以描述符放在这一章讲，而不是拖到对象协议之后；第四章展开查找第 ① 步所沿的 MRO，以及继承与组合怎么选。第五章是对象协议：`runner(batch)`、`for`、`[]` 不是属性访问，交给类型上的特殊方法。装饰器、生成器和上下文管理器都建立在这些机制之上，放在[《装饰器、生成器与上下文管理器》](/python-decorators-generators-and-context-managers.html)。
 
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：本篇主线：类与实例怎么创建、属性怎么查找、查找沿的 MRO 怎么排，最后是不走属性查找的语法
+flowchart TB
+    subgraph OM["对象模型（第二到四章）"]
+        direction TB
+        C2["<b>类与实例的创建（第二章）</b><br/>• class 语句执行类体，元类 type 造出类对象<br/>• Runner(model)：type.__call__ 先 __new__ 再 __init__"]
+        C3["<b>属性查找（第三章）</b><br/>• 实例字典与类字典各存各的<br/>• object.__getattribute__ 的固定查找顺序<br/>• 描述符：方法绑定、classmethod、property<br/>• 查找失败后才调 __getattr__"]
+        C4["<b>继承（第四章）</b><br/>• C3 线性化排出 MRO<br/>• super() 找实例 MRO 中的下一个类<br/>• Mixin 只放横向能力，业务依赖用组合"]
+        C2 -->|"实例造好，接着读 runner.model"| C3
+        C3 -->|"查找第 ① 步沿 MRO 走，多继承时怎么排"| C4
+    end
+    subgraph OP["对象协议（第五章）"]
+        direction TB
+        C5["<b>对象协议（第五章）</b><br/>• 调用、for、#91;#93;、真值、== 各对应一个特殊方法<br/>• 在类型上查找，跳过实例字典"]
+    end
+    C4 -->|"runner(batch)、for、#91;#93; 不走属性查找"| C5
+    classDef om fill:#e3f2fd,stroke:#1565c0;
+    classDef op fill:#e8f5e9,stroke:#2e7d32;
+    class C2,C3,C4 om;
+    class C5 op;
+```
 
-例子仍是[《代码如何被执行》](/python-execution-model-code-objects-functions-and-frames.html)里的 `runner.py`——一个用了装饰器注册表、上下文管理器、`__call__` 与生成器的极简推理组件：
+**说明**：
 
-```python title='runner.py：装饰器注册表、上下文管理器、__call__ 与生成器'
-# runner.py
-from contextlib import nullcontext
+- **类与实例的创建**：`class` 是运行时语句，执行类体后由元类 `type` 造出类对象；`Runner(model)` 调用类对象，`type.__call__` 先调 `__new__` 造出实例、再调 `__init__` 填充它（[第二章](#二类与实例的创建)）。
+- **属性查找**：`obj.attr` 是一个固定算法：先查类型 MRO 上的数据描述符，再查实例字典，再查非数据描述符与普通类属性，失败后才调 `__getattr__`；方法、`property` 都是描述符在这个算法里的分支（[第三章](#三属性查找objattr-的算法与描述符)）。
+- **继承**：查找第 ① 步沿 `__mro__` 走。多继承的顺序由 C3 线性化排出，`super()` 调的是实例 MRO 中当前类之后的下一个；横向能力用 Mixin，业务依赖用组合（[第四章](#四继承mro协作式-super-与-mixin)）。
+- **对象协议**：调用、`for`、`[]`、真值、`==` 这些语法由解释器在类型上查特殊方法，跳过实例字典（[第五章](#五对象协议语法背后的特殊方法)）。
 
-REGISTRY = {}
+### 1. 例子：Runner 从定义到调用
 
+例子仍是[《代码如何被执行》](/python-execution-model-code-objects-functions-and-frames.html)里的 `runner.py`——一个用了装饰器注册表、上下文管理器、`__call__` 与生成器的极简推理组件，全文见那一篇。本篇用到的是其中的 `Runner` 类：
 
-def registered(name):                        # 带参数的装饰器：registered("runner") 先被调用，返回下面的 decorator
-    def decorator(cls):                      # 真正的装饰器：拿到被装饰的类 Runner，登记后原样返回
-        if name in REGISTRY:
-            raise ValueError(f"duplicate registration: {name}")
-        REGISTRY[name] = cls
-        return cls
-
-    return decorator
-
-
-class InferenceContext:                      # 上下文管理器：进入/退出推理模式
-    def __enter__(self):
-        print("enter inference mode")
-        return self
-
-    def __exit__(self, exc_type, exc, tb):
-        print("exit inference mode")
-        return False
-
-
+```python title='runner.py 里的 Runner 类：__init__、__call__ 与生成器'
 @registered("runner")
 class Runner:
     def __init__(self, model, inference=True):
@@ -97,33 +102,33 @@ flowchart TB
 
 下表列的是链路上运行中的对象；除了 code object 可写入 `.pyc`，它们不是磁盘上的另一份代码文件。
 
-| 对象 | 什么时候产生 | 保存在哪里 | Java 对照 |
+| 对象 | 什么时候产生 | 保存在哪里 | 详见 |
 | :--- | :--- | :--- | :--- |
-| 类对象 `Runner` | 执行类体后，由元类创建 | 进程内存；模块字典里的 `Runner`、注册表等引用它；类的 `__dict__` 提供属性映射的只读视图 | `Class<?>` 可反映类的运行时信息，但普通 Java 类不是执行 `class` 语句时创建的 |
-| 实例 `runner` | 调用 `Runner(model)` 时 | 进程内存；普通实例的状态在 `__dict__`，使用 `__slots__` 的类也可放在槽位中 | `new Runner(model)` 创建的堆对象 |
-| 函数 `Runner.__dict__["stream"]` | 类体执行到 `def stream` 时 | 类属性映射引用它；`__code__` 指向此前已编译的 code object | 类的方法有字节码，但不是 Python 这种可直接取出、替换的函数对象 |
-| 绑定方法 `runner.stream` | 通过实例读取类上的函数属性时 | 临时的方法对象，持有 `__self__` 和 `__func__`；赋给变量后可继续存活 | `runner::stream` 的绑定方法引用可类比，但需要函数式接口作为目标类型 |
-| 描述符，如 `property`、`Typed(int)` | 构造该对象并放入类属性时 | 描述符对象由类引用；它管理的值可存在实例字典、槽位或其他存储中 | getter/setter 只能类比用途；Java 没有同样的属性访问协议 |
-| 生成器 `g` | 调用含 `yield` 的函数时 | 生成器对象保留暂停执行所需的帧状态，包括局部变量和指令位置 | 手写 `Iterator` 把进度存进字段；Java 没有对应的生成器函数语法 |
+| 类对象 `Runner` | 执行类体后，由元类创建 | 进程内存；模块字典里的 `Runner`、注册表等引用它；类的 `__dict__` 提供属性映射的只读视图 | [第二章](#1-类也是对象type-创建类) |
+| 实例 `runner` | 调用 `Runner(model)` 时 | 进程内存；普通实例的状态在 `__dict__`，使用 `__slots__` 的类也可放在槽位中 | [第二章](#2-对象创建__new____init__-与-type__call__) |
+| 函数 `Runner.__dict__["stream"]` | 类体执行到 `def stream` 时 | 类属性映射引用它；`__code__` 指向此前已编译的 code object | [第二章](#1-类也是对象type-创建类) |
+| 绑定方法 `runner.stream` | 通过实例读取类上的函数属性时 | 临时的方法对象，持有 `__self__` 和 `__func__`；赋给变量后可继续存活 | [第三章](#4-方法绑定classmethodstaticmethodproperty描述符的四种形态) |
+| 描述符，如 `property`、`Typed(int)` | 构造该对象并放入类属性时 | 描述符对象由类引用；它管理的值可存在实例字典、槽位或其他存储中 | [第三章](#3-描述符协议属性查找的可编程点) |
+| 生成器 `g` | 调用含 `yield` 的函数时 | 生成器对象保留暂停执行所需的帧状态，包括局部变量和指令位置 | [《装饰器、生成器与上下文管理器》](/python-decorators-generators-and-context-managers.html) |
 
-Table: 类、实例、函数、绑定方法、描述符与生成器的产生时机和保存位置
-
-第二章的方法绑定、`property` 依赖描述符协议，所以描述符放在第二章内部讲，而不是拖到对象协议之后。装饰器、生成器和上下文管理器都建立在这两章之上，放在[《装饰器、生成器与上下文管理器》](/python-decorators-generators-and-context-managers.html)。
+Table: 类、实例、函数、绑定方法、描述符与生成器的产生时机、保存位置与所在章节
 
 ### 2. 本文的章节安排
 
 | 章 | 主题 | 内容 |
 |---|---|---|
-| 二 | 类与对象模型：对象如何被创建和查找 | `type`、属性查找算法、描述符、方法绑定与三种内建描述符、`__getattr__`、`__new__` / `__init__`、MRO 与 `super`、Mixin 与组合 |
-| 三 | 对象协议：语法背后的特殊方法 | `__call__`、迭代协议、`__getitem__`、真值、`__eq__` / `__hash__` |
-| 四 | 本文小结 |  |
-| 五 | 自测 | 4 道题 |
+| 二 | 类与实例的创建 | `type` 创建类；`type.__call__` 依次调 `__new__`、`__init__` |
+| 三 | 属性查找：`obj.attr` 的算法与描述符 | 实例与类的 `__dict__`<br/>属性查找算法<br/>描述符<br/>方法绑定与三种内建描述符<br/>`__getattr__` |
+| 四 | 继承：MRO、协作式 `super()` 与 Mixin | C3 线性化<br/>协作式 `super()`<br/>Mixin 与组合 |
+| 五 | 对象协议：语法背后的特殊方法 | `__call__`<br/>迭代协议<br/>`__getitem__`<br/>真值<br/>`__eq__` / `__hash__` |
+| 六 | 本文小结 |  |
+| 七 | 自测 | 4 道题 |
 
 Table: 本文的章节安排
 
-## 二、类与对象模型：对象如何被创建和查找
+## 二、类与实例的创建
 
-模块被导入、顶层代码执行时，`class Runner:` 语句创建了一个类对象。接下来 `Runner(model)` 创建实例，`runner.model`、`runner.stream` 读取属性。这一章回答的核心问题只有一个：**`obj.attr` 到底做了什么**。方法绑定、`property`、`classmethod`、`__getattr__`、`nn.Module` 把子模块藏在 `_modules` 里却能用 `self.linear` 访问——全部是这一个算法的不同分支。
+模块被导入、顶层代码执行时，`class Runner:` 语句创建了一个类对象；接下来 `Runner(model)` 调用这个类对象，创建实例。
 
 ### 1. 类也是对象：`type` 创建类
 
@@ -137,7 +142,6 @@ Table: 本文的章节安排
 class Runner:
     def run(self, batch):
         return batch
-
 
 print(type(Runner))                       # <class 'type'>
 print(Runner.__mro__)                     # (<class 'Runner'>, <class 'object'>)
@@ -153,7 +157,7 @@ Runner = type("Runner", (object,), {"run": lambda self, batch: batch})
 
 由这两段代码得到两个事实：
 
-1. **类的 `__dict__` 里存的方法就是普通函数对象**（后面 §5 解释它如何变成"方法"）。
+1. **类的 `__dict__` 里存的方法就是普通函数对象**（[第三章「方法绑定」一节](#4-方法绑定classmethodstaticmethodproperty描述符的四种形态)解释它如何变成"方法"）。
 2. **类由 `type` 创建**，所以替换 `type` 为自定义元类就能干预类的创建——`nn.Module` 没有用元类，但许多 ORM、配置框架和 `abc.ABC` 用了。
 
 元类的用法在[《Python 的动态机制及工程实践》](/python-reflection-metaprogramming-and-plugin-architecture.html)展开，这里只需知道它是 `class` 语句的第 2 步。
@@ -161,14 +165,50 @@ Runner = type("Runner", (object,), {"run": lambda self, batch: batch})
 > [!NOTE] 与 Java 对照：类对象与实例
 > Java 的 `Runner.class` 得到 `Class<Runner>`，`new Runner(...)` 创建实例；Python 的 `Runner` 本身就是可调用的类对象，默认由 `type` 创建。两边都有类的运行时信息，但 Python 的类体是会执行的代码：里面的赋值、`def` 和装饰器会在执行类定义时产生对象，而不是每次创建实例时重做。
 
-### 2. 实例属性与类属性
+### 2. 对象创建：`__new__`、`__init__` 与 `type.__call__`
+
+`Runner(model)` 是对**类对象**的调用；这里的元类是默认的 `type`，因此由 `type.__call__` 组织创建过程。省略底层槽位调用与返回值校验后，可以概括为：
+
+```python title='type.__call__ 的简化伪代码：__new__ 再 __init__'
+def __call__(cls, *args, **kwargs):          # 说明创建顺序，不是底层实现
+    obj = cls.__new__(cls, *args, **kwargs)  # 分配并返回实例
+    if isinstance(obj, cls):               # __new__ 可返回 cls 的子类实例
+        type(obj).__init__(obj, *args, **kwargs)  # 按返回对象的类型初始化；必须返回 None
+    return obj
+```
+
+`__new__` 被特殊处理为静态方法，不需要显式写 `@staticmethod`，负责“造出对象”；`__init__` 负责“填充对象”。重写 `__new__` 的场景很少：不可变类型（`int`、`tuple`、`str`）的子类化必须在 `__new__` 里改值，因为 `__init__` 拿到的已经是造好的不可变对象；单例、实例缓存、根据参数返回不同子类的工厂类也在这里做。其他情况只写 `__init__`。
+
+如果 `__new__` 返回的不是 `cls` 的实例，`__init__` 不会被调用——这是"工厂类"模式的机制基础。
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：类调用与实例调用的两条不同路径
+flowchart TB
+    C["<b>Runner(model)</b><br/>调用类对象"] --> T["元类 type.__call__"]
+    T --> N["<b>Runner.__new__</b><br/>分配并返回对象 obj"]
+    N --> CHECK{"obj 是 Runner 的实例？"}
+    CHECK -- "是" --> INIT["<b>调用 __init__</b><br/>• 按 obj 的实际类型调用<br/>• 初始化后返回 obj"]
+    CHECK -- "否" --> RET["<b>直接返回 obj</b><br/>不调用 __init__"]
+    O["<b>runner(batch)</b><br/>调用已有实例"] --> CALL["<b>类型上的 Runner.__call__</b><br/>执行业务逻辑，不是创建 Runner"]
+```
+
+两条路径里都有 `__call__`，但接收者不同：前者由元类负责造实例，后者由实例的类型负责执行模型调用。
+
+> [!NOTE] 与 Java 对照：分配与初始化
+> Java 的 `new Runner(...)` 把分配对象和执行构造器连在一起；Python 在协议上分成 `__new__` 返回对象、`__init__` 初始化对象。因此 `__init__` 不是分配内存的构造步骤，不能用 `return another_object` 换掉实例；这类替换发生在 `__new__` 或工厂函数里。
+
+## 三、属性查找：`obj.attr` 的算法与描述符
+
+实例创建以后，`runner.model`、`runner.stream` 读取属性。这一章回答的核心问题只有一个：**`obj.attr` 到底做了什么**。方法绑定、`property`、`classmethod`、`__getattr__`、`nn.Module` 把子模块藏在 `_modules` 里却能用 `self.linear` 访问——全部是这一个算法的不同分支。
+
+### 1. 实例属性与类属性
 
 实例有自己的 `__dict__`，类有类的 `__dict__`：
 
 ```python title='实例 __dict__ 与类 __dict__ 各是各的'
 class Demo:
     value = 10
-
 
 obj = Demo()
 print(obj.__dict__)                     # {}            实例字典是空的，value 在类上
@@ -194,7 +234,7 @@ flowchart TB
 > [!NOTE] 与 Java 对照：类属性不等于 static 字段
 > Java 用 `static` 区分类字段与实例字段；Python 按数据描述符、实例字典、其余类属性的优先级读取。`Demo.value` 改类属性，`obj.value = 20` 在这个例子里却会新建同名实例属性，并不修改 `Demo.value`。可变的类属性又会被实例共享，不能仅凭写法 `obj.value` 判断数据属于谁。
 
-### 3. 属性查找算法：`object.__getattribute__`
+### 2. 属性查找算法：`object.__getattribute__`
 
 **MRO（Method Resolution Order，方法解析顺序）就是查找类属性时依次检查哪些类**，不只用于找方法。单继承时很好理解：
 
@@ -202,22 +242,19 @@ flowchart TB
 class Base:
     value = 10
 
-
 class Child(Base):
     pass
-
 
 print([cls.__name__ for cls in Child.__mro__])  # ['Child', 'Base', 'object']
 print(Child().value)                           # 10：Child 没有，再找 Base
 ```
 
-这里先按 `Child → Base → object` 的顺序逐个查类的 `__dict__` 就够了；多继承时如何排出这个顺序，以及 `super()` 怎么沿它继续找，放在本章 §8 展开。**MRO 决定类之间的先后，下面的算法决定类属性和实例属性谁优先。**
+这里先按 `Child → Base → object` 的顺序逐个查类的 `__dict__` 就够了；多继承时如何排出这个顺序，以及 `super()` 怎么沿它继续找，放在[第四章](#四继承mro协作式-super-与-mixin)展开。**MRO 决定类之间的先后，下面的算法决定类属性和实例属性谁优先。**
 
 `obj.attr` 默认调用 `type(obj).__getattribute__(obj, "attr")`，对普通对象它的逻辑是：
 
 ```python title='object.__getattribute__ 的等价伪代码：六步查找顺序'
 MISSING = object()                              # 与合法的类属性值 None 区分
-
 
 def __getattribute__(obj, name):                 # 默认查找算法的简化伪代码
     cls = type(obj)
@@ -272,7 +309,6 @@ class LookupDemo:
     def run(self):
         return "from class method"
 
-
 obj = LookupDemo()
 obj.__dict__.update(
     value="from instance dict",
@@ -294,7 +330,7 @@ print(obj.count)             # 10：实例没有，才返回普通类属性
 
 这个顺序设计的意图：`property` 这类需要**控制读写**的东西必须不能被实例字典绕过，所以放最前；方法这类**只提供默认行为**的东西允许被实例覆盖（monkey patch 单个对象的方法就靠这一点），所以放实例字典之后。
 
-### 4. 描述符协议：属性查找的可编程点
+### 3. 描述符协议：属性查找的可编程点
 
 算法里的 ②（数据描述符）和 ④（非数据描述符）都在调用一个东西的 `__get__`。凡是定义了 `__get__`、`__set__` 或 `__delete__` 之一的对象，放在**类属性**位置上，就是描述符：
 
@@ -321,7 +357,6 @@ class Typed:
             raise TypeError(f"{self.name} expects {self.expected_type.__name__}, got {type(value).__name__}")
         obj.__dict__[self.name] = value
 
-
 class Config:
     batch_size = Typed(int)
     device = Typed(str)
@@ -330,27 +365,25 @@ class Config:
         self.batch_size = batch_size          # 触发 Typed.__set__
         self.device = device
 
-
 config = Config(32, "cuda")
 config.batch_size = "big"                    # TypeError: batch_size expects int, got str
 ```
 
 描述符必须放在类上才生效——算法第 ① 步（沿类的 MRO 查找）只查类，实例字典里的对象即便有 `__get__` 也不会被调用。
 
-`__slots__` 是描述符的一个内建应用：`class S: __slots__ = ("a",)` 会让 `type` 为每个槽位在类上创建一个 `member_descriptor`（数据描述符），直接读写实例的固定内存偏移。若基类没有提供实例字典，且槽位里没有 `"__dict__"`，这种实例就没有 `__dict__`；子类不声明 `__slots__` 时又会获得字典。第五篇讨论内存时会回到它。
+`__slots__` 是描述符的一个内建应用：`class S: __slots__ = ("a",)` 会让 `type` 为每个槽位在类上创建一个 `member_descriptor`（数据描述符），直接读写实例的固定内存偏移。若基类没有提供实例字典，且槽位里没有 `"__dict__"`，这种实例就没有 `__dict__`；子类不声明 `__slots__` 时又会获得字典。[《内存管理与优化》](/python-memory-management-and-optimization.html)讨论内存时会回到它。
 
 > [!NOTE] 与 Java 对照：描述符接管的是访问语法
 > Java 的字段访问和 getter/setter 调用是两种写法；Python 的描述符能让 `config.batch_size`、`config.batch_size = 32` 分别执行 `__get__`、`__set__`。类上保存的是管理访问的 `Typed` 对象，本例中的整数值仍在各个实例字典里，不是所有实例共用一个值。
 
-### 5. 方法绑定、`classmethod`、`staticmethod`、`property`：描述符的四种形态
+### 4. 方法绑定、`classmethod`、`staticmethod`、`property`：描述符的四种形态
 
-有了 §3 的算法和 §4 的协议，"方法"就不再需要单独解释：**函数对象实现了 `__get__`**，所以它是非数据描述符。
+有了 §2 的算法和 §3 的协议，"方法"就不再需要单独解释：**函数对象实现了 `__get__`**，所以它是非数据描述符。
 
 ```python title='函数是非数据描述符：通过类访问得函数，通过实例访问得绑定方法'
 class Runner3:
     def run(self, batch):
         return batch
-
 
 r3 = Runner3()
 print(Runner3.run)          # <function Runner3.run at 0x...>          通过类访问：__get__(None, cls) 返回函数本身
@@ -392,7 +425,6 @@ class K:
     @property
     def p(self): return "p"
 
-
 print(type(K.__dict__["c"]), type(K.__dict__["s"]), type(K.__dict__["p"]))
 # <class 'classmethod'> <class 'staticmethod'> <class 'property'>
 print(hasattr(classmethod, "__set__"), hasattr(staticmethod, "__set__"), hasattr(property, "__set__"))
@@ -422,9 +454,7 @@ Table: 函数、classmethod、staticmethod、property 的 __get__ 行为
       def from_config(cls, config):
           return cls(model=config["model"], device=config.get("device", "cpu"))
 
-
   class GPURunner(Runner): ...
-
 
   cfg = {"model": "demo", "device": "cuda"}
   print(type(GPURunner.from_config(cfg)).__name__)  # GPURunner
@@ -433,14 +463,14 @@ Table: 函数、classmethod、staticmethod、property 的 __get__ 行为
   对象尚未存在，所以不能是实例方法；需要构造"当前类或子类"，所以不该写死 `Runner(...)`——`cls(...)` 自动跟随继承。
 
 - **`staticmethod` 只是命名空间归属**。既不需要实例也不需要类的函数，放在类里是为了表达"逻辑上属于它"；很多时候放模块级更简单。
-- **`property` 是数据描述符**，所以 §3 的实验中它赢过实例字典。它适合"看起来像字段、实际需要计算或校验"的场景；不适合隐藏昂贵操作——调用方看到 `runner.device` 不会预期它去查询硬件。
+- **`property` 是数据描述符**，所以 §2 的实验中它赢过实例字典。它适合"看起来像字段、实际需要计算或校验"的场景；不适合隐藏昂贵操作——调用方看到 `runner.device` 不会预期它去查询硬件。
 
 > [!NOTE] 与 Java 对照：classmethod 与静态工厂
 > Java 的 `GPURunner.fromConfig(cfg)` 若继承的是 `Runner` 的静态工厂，方法体里的 `new Runner(...)` 不会自动变成 `new GPURunner(...)`。Python 的 `GPURunner.from_config(cfg)` 则自动把 `GPURunner` 绑定给 `cls`，所以 `cls(...)` 创建子类实例。Java 要实现类似工厂，可以显式传构造器 `GPURunner::new`；区别在于由调用方传入，而不是由属性查找注入。
 
-### 6. `__getattr__` 与 `__getattribute__`：查找失败后的钩子
+### 5. `__getattr__` 与 `__getattribute__`：查找失败后的钩子
 
-§3 算法的第 ⑥ 步（都没找到，抛 `AttributeError`）：`__getattribute__` 抛出 `AttributeError` 之后，如果类定义了 `__getattr__`，解释器会调用它作为最后手段。
+§2 算法的第 ⑥ 步（都没找到，抛 `AttributeError`）：`__getattribute__` 抛出 `AttributeError` 之后，如果类定义了 `__getattr__`，解释器会调用它作为最后手段。
 
 ```python title='__getattr__ 只在查找失败后被调用'
 class Cfg:
@@ -450,7 +480,6 @@ class Cfg:
     def __getattr__(self, name):
         print("  __getattr__ called for", name)
         return None
-
 
 c = Cfg()
 print(c.a)      # 1                                —— 正常查找命中，__getattr__ 不参与
@@ -469,7 +498,6 @@ class P:
 
     def __getattr__(self, name):
         return f"fallback({name})"
-
 
 print(P().v)    # fallback(v)
 ```
@@ -490,7 +518,6 @@ def __setattr__(self, name, value):
     else:
         super().__setattr__(name, value)                                  # 普通属性才进 __dict__
 
-
 # Module.__getattr__ 的骨架
 def __getattr__(self, name):
     if name in self.__dict__["_parameters"]: return self.__dict__["_parameters"][name]
@@ -499,7 +526,7 @@ def __getattr__(self, name):
     raise AttributeError(f"'{type(self).__name__}' object has no attribute '{name}'")
 ```
 
-于是 `self.linear = nn.Linear(4, 4)` 被 `__setattr__` 截获，写进 `_modules`；之后 `self.linear` 走 §3 的算法在类和实例字典都找不到，落到 `__getattr__`，从 `_modules` 取回。这就是 `parameters()`、`state_dict()`、`.to(device)` 能够递归遍历所有子模块的原因——它们只需遍历三个字典，而不需要扫描 `__dict__` 猜哪些属性是模块。代价是每次访问子模块都多走一次失败查找加一次 Python 级函数调用，所以在热路径上 PyTorch 自己也会先把 `self.linear` 取到局部变量。
+于是 `self.linear = nn.Linear(4, 4)` 被 `__setattr__` 截获，写进 `_modules`；之后 `self.linear` 走 §2 的算法在类和实例字典都找不到，落到 `__getattr__`，从 `_modules` 取回。这就是 `parameters()`、`state_dict()`、`.to(device)` 能够递归遍历所有子模块的原因——它们只需遍历三个字典，而不需要扫描 `__dict__` 猜哪些属性是模块。代价是每次访问子模块都多走一次失败查找加一次 Python 级函数调用，所以在热路径上 PyTorch 自己也会先把 `self.linear` 取到局部变量。
 
 注意，`linear` 不直接在实例字典里，不等于三个注册字典也不在：`self.__dict__["_modules"]` 持有的就是子模块注册表。
 
@@ -516,42 +543,11 @@ flowchart TB
 
 模块级也有同样的钩子（PEP 562）：在模块顶层定义 `__getattr__(name)`，访问不存在的模块属性时会被调用。`torch/__init__.py` 用它做两件事——对已废弃的名字发出 `DeprecationWarning` 后返回替代品，以及对少数子模块做惰性导入（第一次访问时才 `importlib.import_module`）。
 
-### 7. 对象创建：`__new__`、`__init__` 与 `type.__call__`
+## 四、继承：MRO、协作式 `super()` 与 Mixin
 
-`Runner(model)` 是对**类对象**的调用；这里的元类是默认的 `type`，因此由 `type.__call__` 组织创建过程。省略底层槽位调用与返回值校验后，可以概括为：
+### 1. MRO 与协作式 `super()`
 
-```python title='type.__call__ 的简化伪代码：__new__ 再 __init__'
-def __call__(cls, *args, **kwargs):          # 说明创建顺序，不是底层实现
-    obj = cls.__new__(cls, *args, **kwargs)  # 分配并返回实例
-    if isinstance(obj, cls):               # __new__ 可返回 cls 的子类实例
-        type(obj).__init__(obj, *args, **kwargs)  # 按返回对象的类型初始化；必须返回 None
-    return obj
-```
-
-`__new__` 被特殊处理为静态方法，不需要显式写 `@staticmethod`，负责“造出对象”；`__init__` 负责“填充对象”。重写 `__new__` 的场景很少：不可变类型（`int`、`tuple`、`str`）的子类化必须在 `__new__` 里改值，因为 `__init__` 拿到的已经是造好的不可变对象；单例、实例缓存、根据参数返回不同子类的工厂类也在这里做。其他情况只写 `__init__`。
-
-如果 `__new__` 返回的不是 `cls` 的实例，`__init__` 不会被调用——这是"工厂类"模式的机制基础。
-
-```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
-%% 图：类调用与实例调用的两条不同路径
-flowchart TB
-    C["<b>Runner(model)</b><br/>调用类对象"] --> T["元类 type.__call__"]
-    T --> N["<b>Runner.__new__</b><br/>分配并返回对象 obj"]
-    N --> CHECK{"obj 是 Runner 的实例？"}
-    CHECK -- "是" --> INIT["<b>调用 __init__</b><br/>• 按 obj 的实际类型调用<br/>• 初始化后返回 obj"]
-    CHECK -- "否" --> RET["<b>直接返回 obj</b><br/>不调用 __init__"]
-    O["<b>runner(batch)</b><br/>调用已有实例"] --> CALL["<b>类型上的 Runner.__call__</b><br/>执行业务逻辑，不是创建 Runner"]
-```
-
-两条路径里都有 `__call__`，但接收者不同：前者由元类负责造实例，后者由实例的类型负责执行模型调用。
-
-> [!NOTE] 与 Java 对照：分配与初始化
-> Java 的 `new Runner(...)` 把分配对象和执行构造器连在一起；Python 在协议上分成 `__new__` 返回对象、`__init__` 初始化对象。因此 `__init__` 不是分配内存的构造步骤，不能用 `return another_object` 换掉实例；这类替换发生在 `__new__` 或工厂函数里。
-
-### 8. 继承、MRO 与协作式 `super()`
-
-属性查找算法第 ① 步"沿 `cls.__mro__` 查找"，MRO（Method Resolution Order）就是这个顺序。单继承时它就是从子类到 `object` 的链；多继承时由 C3 线性化算法计算，保证子类先于父类、多个父类之间保持声明顺序：
+[第三章的属性查找算法](#2-属性查找算法object__getattribute__)第 ① 步"沿 `cls.__mro__` 查找"，沿的就是 MRO。单继承时它就是从子类到 `object` 的链；多继承时由 C3 线性化算法计算，保证子类先于父类、多个父类之间保持声明顺序：
 
 ```python title='多继承的 MRO：C(A, B) 找到 A.run 就停'
 class A:
@@ -559,7 +555,6 @@ class A:
 class B:
     def run(self): return ["B"]
 class C(A, B): pass
-
 
 print([k.__name__ for k in C.__mro__], C().run())    # ['C', 'A', 'B', 'object'] ['A']
 ```
@@ -576,7 +571,6 @@ class Metrics:
     def run(self):
         result = super().run(); result.append("metrics"); return result
 class Run(Logging, Metrics, Base): pass
-
 
 print([k.__name__ for k in Run.__mro__])   # ['Run', 'Logging', 'Metrics', 'Base', 'object']
 print(Run().run())                         # ['base', 'metrics', 'logging']
@@ -604,7 +598,7 @@ flowchart TB
 > [!NOTE] 与 Java 对照：super 不是固定的父类名称
 > Java 单继承加接口；`super.method()` 从当前类的直接父类一侧查找，不会沿多个类组成的协作链继续分派。两个无继承关系接口的同名 default 方法冲突时，需要实现类显式选择。Python 的 `super()` 则按实际实例的 MRO，从当前类之后继续查找：上面的 `Logging` 没有继承 `Metrics`，却能经由 `super().run()` 调到它。
 
-### 9. Mixin 与组合
+### 2. Mixin 与组合
 
 Mixin 是协作式多继承的一种受限用法：一个只提供横向能力（日志、指标、序列化）、不代表完整实体、不持有业务依赖的类，被放在基类列表前部：
 
@@ -612,7 +606,6 @@ Mixin 是协作式多继承的一种受限用法：一个只提供横向能力�
 class LoggingMixin:
     def log(self, message):
         print(f"[LOG] {message}")
-
 
 class Runner(LoggingMixin, BaseRunner):
     def run(self):
@@ -642,9 +635,9 @@ class InferenceRunner:
 
 Table: 继承与组合的选择规则
 
-## 三、对象协议：语法背后的特殊方法
+## 五、对象协议：语法背后的特殊方法
 
-第二章解释了 `obj.attr`。但 `runner(batch)`、`for x in loader`、`batch[0]`、`if tensor:`、`with ctx:` 这些**不是**属性访问的语法，Python 也是交给对象自己决定的——通过一组以双下划线命名的特殊方法。这一章讨论其中最常见的几个；`with` 和 `yield` 留给[《装饰器、生成器与上下文管理器》](/python-decorators-generators-and-context-managers.html)。
+[第三章](#三属性查找objattr-的算法与描述符)解释了 `obj.attr`。但 `runner(batch)`、`for x in loader`、`batch[0]`、`if tensor:`、`with ctx:` 这些**不是**属性访问的语法，Python 也是交给对象自己决定的——通过一组以双下划线命名的特殊方法。这一章讨论其中最常见的几个；`with` 和 `yield` 留给[《装饰器、生成器与上下文管理器》](/python-decorators-generators-and-context-managers.html)。
 
 ### 1. 语法到特殊方法的映射，且在类型上查找
 
@@ -658,17 +651,16 @@ Table: 继承与组合的选择规则
 | `x == y`、`hash(x)` | `__eq__`、`__hash__` |
 | `x + y` | `__add__`，失败时尝试 `y.__radd__` |
 | `with x:` | `__enter__`、`__exit__` |
-| `obj.attr` | `__getattribute__`、`__getattr__`（第二章） |
+| `obj.attr` | `__getattribute__`、`__getattr__`（第三章） |
 
 Table: 语法到特殊方法的映射
 
-与第二章的属性查找不同，**特殊方法由解释器直接在类型上查找，跳过实例字典**。
+与第三章的属性查找不同，**特殊方法由解释器直接在类型上查找，跳过实例字典**。
 
 ```python title='特殊方法在类型上查找：实例上的 __call__ 被跳过'
 class C:
     def __call__(self):
         return "type-level"
-
 
 c = C()
 c.__call__ = lambda: "instance-level"
@@ -680,7 +672,7 @@ print(c.__call__())     # instance-level    —— 普通属性访问才看实�
 
 ### 2. 可调用对象：`__call__`
 
-实现 `__call__` 的实例可以像函数一样被调用。第一章的 `Runner.__call__` 就是这样让 `runner(batch)` 成立的。相比函数，可调用对象能同时携带配置、缓存、依赖和生命周期状态，因此模型、推理器、预处理器、Hook、Loss 大多是可调用对象。
+实现 `__call__` 的实例可以像函数一样被调用。总览里 `Runner` 类的 `__call__` 就是这样让 `runner(batch)` 成立的。相比函数，可调用对象能同时携带配置、缓存、依赖和生命周期状态，因此模型、推理器、预处理器、Hook、Loss 大多是可调用对象。
 
 `nn.Module` 是最典型的例子。`model(x)` 不直接调 `forward`，而是 `Module.__call__`——在 PyTorch 2.9.0 中它被赋值为 `_wrapped_call_impl`（`torch/nn/modules/module.py`）：先检查有没有 `torch.compile` 生成的编译版本，再进入 `_call_impl`；`_call_impl` 在没有任何 hook 注册时直接调用 `forward`，否则依次执行 forward pre-hooks、`forward`、forward hooks，并处理 backward hooks 的挂载。所以直接调 `model.forward(x)` 会绕过全部 hook——这就是文档要求"调用模块而不是 forward"的机制原因。
 
@@ -707,7 +699,6 @@ while True:
 lst = [1, 2]
 print(iter(lst) is lst)                 # False   列表每次 iter() 返回一个新迭代器，可反复遍历
 
-
 class CountDown:                        # 既是可迭代对象又是迭代器
     def __init__(self, start): self.current = start
     def __iter__(self): return self
@@ -715,7 +706,6 @@ class CountDown:                        # 既是可迭代对象又是迭代器
         if self.current <= 0: raise StopIteration
         self.current -= 1
         return self.current + 1
-
 
 c = CountDown(2)
 print(list(c), list(c))                 # [2, 1] []    —— 第二次遍历是空的：迭代器耗尽后不会重置
@@ -734,7 +724,6 @@ print(list(c), list(c))                 # [2, 1] []    —— 第二次遍历是
 class Batch:
     def __init__(self, values): self.values = values
     def __getitem__(self, index): return self.values[index]
-
 
 batch = Batch([1, 2, 3])
 print(batch[0], batch[1:])              # 1 [2, 3]     —— 切片对象 slice(1, None, None) 原样传给 __getitem__
@@ -755,7 +744,6 @@ class User:
     def __init__(self, uid): self.uid = uid
     def __eq__(self, other): return isinstance(other, User) and self.uid == other.uid
 
-
 print(User.__hash__)     # None
 {User(1)}                # TypeError: unhashable type: 'User'
 ```
@@ -765,20 +753,22 @@ print(User.__hash__)     # None
 > [!NOTE] 与 Java 对照：equals / hashCode 契约
 > Java 的 `equals` / `hashCode` 也要求相等对象具有相同哈希值，`HashMap`、`HashSet` 都依赖它。不同的是 Python 在类只重写 `__eq__` 时会自动禁用继承来的默认哈希；Java 不会替开发者禁用 `hashCode()`，需要自己保证两者一致。Python 的 `==` 对应值比较，`is` 对应身份比较，不要把它们与 Java 引用上的 `==` 混淆。
 
-## 四、本文小结
+## 六、本文小结
 
 | 机制 | 要点 |
 |---|---|
-| <span style="white-space:nowrap">类与对象模型</span> | 默认由 `type` 创建类；属性读取优先级：有 `__get__` 的数据描述符 → 实例字典 → 非数据描述符或普通类属性；抛出 `AttributeError` 后才尝试 `__getattr__`<br/>方法、`classmethod`、`staticmethod`、`property` 通过描述符决定绑定或取值 |
+| <span style="white-space:nowrap">类与实例的创建</span> | 默认由 `type` 创建类；`Runner(model)` 经 `type.__call__` 先 `__new__` 再 `__init__` |
+| 属性查找 | 属性读取优先级：有 `__get__` 的数据描述符 → 实例字典 → 非数据描述符或普通类属性；抛出 `AttributeError` 后才尝试 `__getattr__`<br/>方法、`classmethod`、`staticmethod`、`property` 通过描述符决定绑定或取值 |
+| 继承 | `super()` 调的是实例 MRO 中当前类之后的下一个；Mixin 只放横向能力，业务依赖用组合 |
 | 对象协议 | 语法交给类型上的特殊方法；特殊方法跳过实例字典 |
 
 Table: 对象模型与对象协议的要点
 
 | 开头的写法 | 背后的机制 | 在哪一节 |
 |---|---|---|
-| `model(x)` 走 `__call__`，中间插入 hooks | 调用语法查的是**类型**上的 `__call__`；`nn.Module.__call__` = `_wrapped_call_impl` → pre-hooks → `forward` → hooks，所以 `model.forward(x)` 绕过全部 hook | 三 §1、§2 |
-| `for batch in loader` | `for` 先调用 `iter(loader)` 开始本轮迭代，再反复 `next()`；DataLoader 可新建迭代器，也可在 persistent worker 模式下复用并重置 | 三 §3 |
-| `self.linear = nn.Linear(4, 4)` 登记到 `_modules` | `Module.__setattr__` 拦截赋值写进 `_modules`（不进 `__dict__`），读取时属性查找算法在类和实例字典都找不到，落到 `__getattr__` 从 `_modules` 取回 | 二 §3、§6 |
+| `model(x)` 走 `__call__`，中间插入 hooks | 调用语法查的是**类型**上的 `__call__`；`nn.Module.__call__` = `_wrapped_call_impl` → pre-hooks → `forward` → hooks，所以 `model.forward(x)` 绕过全部 hook | 五 §1、§2 |
+| `for batch in loader` | `for` 先调用 `iter(loader)` 开始本轮迭代，再反复 `next()`；DataLoader 可新建迭代器，也可在 persistent worker 模式下复用并重置 | 五 §3 |
+| `self.linear = nn.Linear(4, 4)` 登记到 `_modules` | `Module.__setattr__` 拦截赋值写进 `_modules`（不进 `__dict__`），读取时属性查找算法在类和实例字典都找不到，落到 `__getattr__` 从 `_modules` 取回 | 三 §2、§5 |
 
 Table: 开头三行代码背后的机制
 
@@ -790,7 +780,7 @@ Table: 开头三行代码背后的机制
 
 配套代码：本文验证各个结论用的小脚本（描述符优先级、可调用对象）在 [ai-learning-labs/python-for-ai-infra/01-language-mechanisms](https://github.com/arganzheng/ai-learning-labs/tree/main/python-for-ai-infra/01-language-mechanisms)，只依赖标准库。
 
-## 五、自测
+## 七、自测
 
 1. `model(x)` 与 `model.forward(x)` 为什么不等价？
 
@@ -824,4 +814,4 @@ Table: 开头三行代码背后的机制
 
    </details>
 
-[^q0]: 两层。（1）对象模型：类由 `type` 创建——`Runner(model)` 先调元类 `type.__call__`，依次 `__new__` 分配、`__init__` 初始化；`obj.attr` 是一个固定算法——先查类型 MRO 上的数据描述符，再查实例 `__dict__`，再查非数据描述符与类属性，最后 `__getattr__`；方法就是函数这个非数据描述符绑定实例的结果（[第二章](#二类与对象模型对象如何被创建和查找)）。（2）对象协议：语法交给对象自己决定靠**特殊方法**——`runner(batch)` 查类型上的 `__call__`，`for` 查 `__iter__` / `__next__`，`[]` 查 `__getitem__`，而且是在类型上查、跳过实例字典（[第三章](#三对象协议语法背后的特殊方法)）。
+[^q0]: 两层。（1）对象模型：类由 `type` 创建——`Runner(model)` 先调元类 `type.__call__`，依次 `__new__` 分配、`__init__` 初始化；`obj.attr` 是一个固定算法——先查类型 MRO 上的数据描述符，再查实例 `__dict__`，再查非数据描述符与类属性，最后 `__getattr__`；方法就是函数这个非数据描述符绑定实例的结果（[第二章](#二类与实例的创建)、[第三章](#三属性查找objattr-的算法与描述符)）。（2）对象协议：语法交给对象自己决定靠**特殊方法**——`runner(batch)` 查类型上的 `__call__`，`for` 查 `__iter__` / `__next__`，`[]` 查 `__getitem__`，而且是在类型上查、跳过实例字典（[第五章](#五对象协议语法背后的特殊方法)）。

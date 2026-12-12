@@ -21,54 +21,50 @@ updated: 2026-09-14
 
 ## 一、总览：一张超参表与三个机制
 
-### 1. 学习率与 batch 的数字是怎么定的
+本篇先讲配方，再讲稳定。第二到四章是配方的三组决定，按"优化什么 → 怎么走 → 走多快随时间怎么变"排：第二章目标函数（交叉熵及 MTP、FIM、跨文档掩码），第三章优化器与超参（AdamW 的四个数、batch、峰值 lr 随规模、$$\mu$$P、weight decay、warmup），第四章调度（cosine、WSD、退火）。第五、六章是训练能不能一直走下去：第五章讲稳定性的三个机制、六个开关、spike 的处理与 checkpoint 间隔，章末用 405B 训练的一天把它们串起来；第六章讲训练时该看哪七条曲线，提前发现问题。第七章是主体训完之后把上下文拉长的附加阶段，第八章两个脚本在 CPU 上复现四件事：三种调度的对比、batch 与最优 lr 的关系、attention logit 随 lr 的增长与 QK-norm 的作用、z-loss 对 $$\log Z$$ 的抑制。
 
-配方可以分成三组决定：
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：本篇主线：配方的三组决定（优化什么、怎么走、走多快），稳定性与监控让训练一直走下去，最后是长上下文阶段与动手
+flowchart TB
+    subgraph RCP["配方（第二到四章）"]
+        direction TB
+        C2["<b>目标函数（第二章）</b><br/>• 交叉熵与它的单位、梯度<br/>• MTP、代码的 FIM<br/>• 文档打包与跨文档掩码"]
+        C3["<b>优化器与超参（第三章）</b><br/>• AdamW 的四个数，Muon<br/>• batch：梯度噪声尺度与 ramp<br/>• 峰值 lr 随规模、$$\mu$$P、weight decay、warmup"]
+        C4["<b>调度（第四章）</b><br/>• cosine、WSD、多段<br/>• 为什么中途的 loss 不可比<br/>• 衰减段配高质量数据"]
+        C2 -->|"优化什么定了，接着是怎么走"| C3
+        C3 -->|"峰值 lr 定了，随时间怎么变"| C4
+    end
+    subgraph STB["稳定与监控（第五、六章）"]
+        direction TB
+        C5["<b>稳定性（第五章）</b><br/>• 三个机制、六个开关<br/>• spike 的处理与代价<br/>• 硬件故障与 checkpoint 间隔；405B 的一天"]
+        C6["<b>监控：七条曲线（第六章）</b><br/>• 梯度范数先于 loss 报警<br/>• attention logit、log Z、参数范数<br/>• 与 scaling 预测的差、各领域验证 loss"]
+        C5 -->|"spike 有前兆，要提前看见"| C6
+    end
+    C7["<b>长上下文继续预训练（第七章）</b><br/>• 8K 分几步扩到 128K<br/>• attention 占比 4% → 40%，要 context parallel"]
+    C8["<b>实践：两个脚本（第八章）</b><br/>• 调度、batch × lr、spike、z-loss 四个子实验<br/>• 配方的账"]
+    C4 -->|"能不能一直走下去"| C5
+    C6 -->|"主体训完，再把上下文拉长"| C7
+    C7 -->|"把前面的数各跑一遍"| C8
+    classDef rcp fill:#e3f2fd,stroke:#1565c0;
+    classDef stb fill:#fdecea,stroke:#c62828;
+    classDef ext fill:#fff3e0,stroke:#ef6c00;
+    classDef hands fill:#e8f5e9,stroke:#2e7d32;
+    class C2,C3,C4 rcp;
+    class C5,C6 stb;
+    class C7 ext;
+    class C8 hands;
+```
 
-| 组 | 决定 | 公开配方的取值范围 | 依据 |
-|---|---|---|---|
-| 目标 | next-token 交叉熵<br/>是否加 MTP<br/>代码是否加 FIM<br/>文档打包时是否跨文档 attention | MTP 权重 0.3 → 0.1（DeepSeek-V3）<br/>代码 FIM 率 50%<br/>Llama 3 掩码跨文档，DeepSeek 不掩 | 第三章 |
-| 优化 | AdamW $$\beta = (0.9, 0.95)$$、wd 0.1、clip 1.0<br/>峰值 lr<br/>batch 与其增长<br/>warmup<br/>调度形状 | lr 6e-5 到 3e-4，随模型变大而变小<br/>batch 3M 到 63M token，训练中增大<br/>warmup 0.4–0.9% 的步数<br/>cosine → 10% 或 WSD | 第三、四章 |
-| 稳定 | QK-norm、z-loss、初始化、weight decay 的排除项、Adam 的 $$\epsilon$$、spike 的处理流程 | 2024 年后 QK-norm 成为默认；z-loss $$10^{-4}$$ | 第六章 |
+**说明**：
 
-Table: 预训练配方的三组决定
-
-稳定性归结为三个机制，各有一个可以监控的量和一个开关：
-
-| 机制 | 监控什么 | 现象 | 开关 |
-|---|---|---|---|
-| attention logit 增长 | $$\max \lvert q \cdot k \rvert / \sqrt{d_{head}}$$ | logit 到几十上百，softmax 饱和成 one-hot，这一头的梯度归零，loss 先变差再尖峰 | QK-norm（Q、K 各过一个 norm）<br/>Gemma 2 的 soft-cap<br/>Kimi K2 的 QK-Clip |
-| 输出 logit 漂移 | $$\lvert \log Z \rvert$$（lm_head 的 logsumexp） | 归一化常数自由漂移，logits 整体变大，低精度下溢出 | z-loss $$10^{-4} \log^2 Z$$ |
-| 单步更新过大 | 梯度范数、参数范数 | 一个坏 batch 或 Adam 二阶矩的瞬时失配让一步走得太远 | 梯度裁剪<br/>warmup<br/>较小的 $$\beta_2$$<br/>回滚并跳过 batch |
-
-Table: 训练稳定性的三个机制、监控量与开关
-
-DeepSeek-V3 报告了"零不可恢复 spike"，但没有把它归因到上表某几个开关——报告明确写的是 FP8 训练里的分块量化与高精度累加（《现代 LLM 结构》的《浮点格式、数值稳定性与混合精度》）、MLA 里对压缩 latent 做的 RMSNorm（不是逐 head 的 QK-norm）、以及一套常规的 warmup / 裁剪配置；上表是各家配方的汇总，不是 V3 的清单。Kimi K2 在 15.5T token 上零 spike 靠的是 QK-Clip。**稳定性在 2024 年后从"运气"变成了"配置"**。
-
-### 2. 本文的路线
-
-第二章先不讲公式：把[《一次预训练是怎么跑起来的》](/pretraining-end-to-end-from-web-pages-to-a-model.html)里 MacBook 实训的配方和 Llama 3 405B 的放在同一张表上，用四条曲线看学习率调坏了长什么样，把那次训练里真实发生的小 spike 放大解剖，再用一段叙事讲 405B 训练的一天。第三章起是账本：先讲目标函数与它的几个变体；再讲优化器超参——batch、lr、warmup、weight decay 各自的依据，以及它们随规模的经验律与 $$\mu$$P；再讲调度曲线的三种形状与为什么 2024 年转向 WSD；再讲稳定性的三个机制与六个开关，spike 发生后的处理流程、硬件故障与 checkpoint 频率的账；再讲长上下文继续预训练这个附加阶段；最后是训练时该看哪几条曲线。配套实验在 CPU 上复现四件事：三种调度的对比、batch 与最优 lr 的关系、attention logit 随 lr 的增长与 QK-norm 的作用、z-loss 对 $$\log Z$$ 的抑制。
-
-### 3. 本文的章节安排
-
-| 章 | 主题 | 内容 |
-|---|---|---|
-| 二 | 先讲明白 | 配方就是那十几个数（MacBook 与 405B 的同一张表）<br/>学习率调坏了长什么样（四条曲线）<br/>一次真实训练里的小 spike 放大看<br/>spike 的解剖——三条曲线同步看、QK-norm<br/>z-loss<br/>405B 训练的一天 |
-| 三 | 目标函数 | 交叉熵与它的单位和梯度<br/>MTP<br/>FIM<br/>文档打包与跨文档 attention |
-| 四 | 优化器与超参 | AdamW 的四个数与 Muon<br/>batch 与梯度噪声尺度、硬件给的下界<br/>峰值 lr 随规模<br/>DeepSeek 的经验律<br/>$$\mu$$P 的规则表<br/>weight decay 的时间尺度<br/>warmup |
-| 五 | 调度 | cosine、WSD、DeepSeek-V3 的四段<br/>衰减段的形状与长度<br/>为什么中途的 loss 不可比<br/>退火 |
-| 六 | 稳定性 | 三个机制、六个开关、norm 的位置、spike 的处理与代价、硬件故障与 checkpoint 间隔、低精度 |
-| 七 | 长上下文继续预训练 | Llama 3 的六步与 DeepSeek-V3 的两步；attention 占比与并行 |
-| 八 | 监控 | 该看的七条曲线与它们的含义 |
-| 九 | 实践 | `training_recipe_lab.py`、`llm_cost_12_recipe.py` |
-| 十 | 本文小结 |  |
-| 十一 | 自测 | 5 道题 |
-
-Table: 本文的章节安排
-
-## 二、先讲明白：配方是什么、训练为什么会崩
-
-这一章不推公式。先把"配方"这个词落到一张表上，再用四条实跑的曲线看学习率调坏了长什么样，然后把[《一次预训练是怎么跑起来的》](/pretraining-end-to-end-from-web-pages-to-a-model.html)那次 12 分钟训练里**真实发生的一次小 spike** 放大解剖，最后讲一天里一次 405B 的训练会经历什么。
+- **目标函数**：next-token 交叉熵的单位与梯度是稳定性讨论的起点；MTP、FIM 与跨文档掩码是三个变体（[第二章](#二目标函数)）。
+- **优化器与超参**：AdamW 的 $$\beta_2 = 0.95$$、wd 0.1、裁剪 1.0 几乎通用；batch 由梯度噪声尺度与硬件下界定，峰值 lr 随宽度下降，$$\mu$$P 让它不随宽度变（[第三章](#三优化器与超参)）。
+- **调度**：cosine 必须事先定总步数，WSD 的常数段 checkpoint 可以随时衰减出一个完整模型；衰减段是换高质量数据的时机（[第四章](#四调度)）。
+- **稳定性**：attention logit 增长、输出 logit 漂移、单步更新过大三个机制，各有一个监控量和开关；spike 发生后回退跳过，硬件故障靠 checkpoint 间隔兜底（[第五章](#五稳定性)）。
+- **监控**：七条曲线里梯度范数和注意力熵最早报警，loss 与 scaling 预测的差、各领域验证 loss 看数据与配比（[第六章](#六监控该看的七条曲线)）。
+- **长上下文继续预训练**：主阶段用 4K–8K，最后分步扩到 128K，长文档为主并保留短数据（[第七章](#七长上下文继续预训练)）。
+- **实践：两个脚本**：`training_recipe_lab.py` 的四个子实验与 `llm_cost_12_recipe.py`（[第八章](#八实践两个脚本)）。
 
 ### 1. 配方就是那十几个数
 
@@ -91,89 +87,45 @@ Table: 同一张配方表的两个规模
 
 两列的**形状一模一样**——十一个数字，各家的取值差不多：$$\beta_2 = 0.95$$、weight decay 0.1、裁剪 1.0、cosine 到 10% 几乎是所有公开配方的默认；差别只在学习率、batch、warmup 这三个随规模变的数。这篇文章后面的账，就是把这三个数"为什么是这个值、换了会怎样"算清楚，以及一件表里看不见的事：**训练为什么会崩、怎么让它不崩**。
 
-### 2. 学习率：太小、太大、没有 warmup 长什么样
+### 2. 三组决定与三个机制
 
-学习率（lr）是每一步参数移动的步长。太小走不到，太大走过头——这两句话人人会说，但曲线长什么样？在配套脚本的字符级小模型上（`recipe_intuition.py`，$$d = 64$$、2 层、600 步、其余配方相同）跑四种设置：
+配方可以分成三组决定：
 
-![四条 train loss 曲线：合适的 lr 2e-3 最低；lr 太小（2e-4）降得慢、终点高 0.6；lr 太大（1e-1）前期快但终点高 0.08 且抖；太大又没有 warmup 的那条第 5 步冲到 8.65——比初始 loss 5.13 还高——然后才回来，终点最差](/img/in-post/pretrain-05-lr-gone-wrong.svg)
+| 组 | 决定 | 公开配方的取值范围 | 依据 |
+|---|---|---|---|
+| 目标 | next-token 交叉熵<br/>是否加 MTP<br/>代码是否加 FIM<br/>文档打包时是否跨文档 attention | MTP 权重 0.3 → 0.1（DeepSeek-V3）<br/>代码 FIM 率 50%<br/>Llama 3 掩码跨文档，DeepSeek 不掩 | 第二章 |
+| 优化 | AdamW $$\beta = (0.9, 0.95)$$、wd 0.1、clip 1.0<br/>峰值 lr<br/>batch 与其增长<br/>warmup<br/>调度形状 | lr 6e-5 到 3e-4，随模型变大而变小<br/>batch 3M 到 63M token，训练中增大<br/>warmup 0.4–0.9% 的步数<br/>cosine → 10% 或 WSD | 第三、四章 |
+| 稳定 | QK-norm、z-loss、初始化、weight decay 的排除项、Adam 的 $$\epsilon$$、spike 的处理流程 | 2024 年后 QK-norm 成为默认；z-loss $$10^{-4}$$ | 第五章 |
 
-| 设置 | 第 5 步 loss | 末 train loss | val loss | 曲线的样子 |
-|---|---:|---:|---:|---|
-| 合适：lr $$2 \times 10^{-3}$$，warmup 30 步 | 4.94 | 2.152 | 2.072 | 平滑、最低 |
-| 太小：lr $$2 \times 10^{-4}$$（1/10） | 5.11 | 2.757 | 2.648 | 同样 600 步，落后 0.6——**没学完** |
-| 太大：lr $$10^{-1}$$（50 倍），有 warmup | 3.57 | 2.234 | 2.155 | 前 50 步比谁都快，之后抖、终点高 0.08——**走过头** |
-| 太大且没有 warmup：第 1 步就是 $$10^{-1}$$ | **8.65** | 2.304 | 2.222 | 第 5 步冲到初始 loss 之上，梯度范数 5.1（平时 < 1） |
+Table: 预训练配方的三组决定
 
-Table: 四种学习率设置在同一个小模型上的结果
+稳定性归结为三个机制，各有一个可以监控的量和一个开关：
 
-**说明**：
+| 机制 | 监控什么 | 现象 | 开关 |
+|---|---|---|---|
+| attention logit 增长 | $$\max \lvert q \cdot k \rvert / \sqrt{d_{head}}$$ | logit 到几十上百，softmax 饱和成 one-hot，这一头的梯度归零，loss 先变差再尖峰 | QK-norm（Q、K 各过一个 norm）<br/>Gemma 2 的 soft-cap<br/>Kimi K2 的 QK-Clip |
+| 输出 logit 漂移 | $$\lvert \log Z \rvert$$（lm_head 的 logsumexp） | 归一化常数自由漂移，logits 整体变大，低精度下溢出 | z-loss $$10^{-4} \log^2 Z$$ |
+| 单步更新过大 | 梯度范数、参数范数 | 一个坏 batch 或 Adam 二阶矩的瞬时失配让一步走得太远 | 梯度裁剪<br/>warmup<br/>较小的 $$\beta_2$$<br/>回滚并跳过 batch |
 
-- **太小的代价是确定的**：同样的步数，loss 高 0.6。真实训练里"lr 太小"最常见的表现不是崩，是曲线看着正常但终点比同规模的模型差一截、而且没人知道为什么。第四章第 3 节讲公开配方的 lr 全部落在同一条随宽度下降的线上——不在线上的多半是太小。
-- **太大的代价是不确定的**：这个 fp32 的小模型没有崩，只是终点差 0.08、曲线抖。大模型、低精度、更深的网络上，同样的"太大"会变成第 3–4 节的 spike。
-- **warmup 防的是开头**。Adam 用前几步的梯度估计"每个参数平时的梯度多大"（二阶矩 $$v$$），第 1 步只有一个样本，估计极不准；这时候就用峰值 lr，一步走飞，loss 冲到比乱猜还高。warmup 让前 1% 的步数从小步开始，等 $$v$$ 估准了再放开。[《一次预训练是怎么跑起来的》](/pretraining-end-to-end-from-web-pages-to-a-model.html)实训的 59 步 warmup、Llama 3 的 8,000 步，都是这个作用。
+Table: 训练稳定性的三个机制、监控量与开关
 
-### 3. 一次真实训练里的小 spike
+### 3. 本文的章节安排
 
-[《一次预训练是怎么跑起来的》](/pretraining-end-to-end-from-web-pages-to-a-model.html)那次 12 分钟的训练，日志里有一行不一样：
-
-```text title="第一篇训练日志里 step 833 的 spike"
-step   784  train 5.053  val 5.016  |g|  0.51  max qk  41.4
-step   833  train 5.645  val 5.017  |g|  6.99  max qk  23.6     ← 这里
-step   882  train 5.060  val 4.936  |g|  0.54  max qk  45.1
-```
-
-放大看那一段（`recipe_intuition.py` 的第四张图，数据来自 `pretrain_e2e/data/train_hist.json`）：
-
-![step 833 附近三条曲线：train loss 从 5.05 跳到 5.65 又回到 5.06，val 没动；梯度范数从 0.5 冲到 6.99（裁剪阈值 1.0 的 7 倍）又回到 0.5；attention logit 最大值从 41 掉到 24 再回到 45](/img/in-post/pretrain-05-real-spike.svg)
-
-这一步的 batch 让梯度范数冲到平时的 **14 倍**，loss 高了 0.6。**梯度裁剪**把这一步的更新按回范数 1.0——参数只被推了正常的一步，而不是 7 倍的一步——所以下一次记录时一切如常，val loss 完全没有受影响。这是一次被挡住的 spike：一个"坏 batch"（或者是数据里一段异常文本，或者是参数当时的状态恰好对这批数据敏感）撞上了裁剪这道护栏。
-
-**没有护栏会怎样？** 7 倍的更新把参数推到一个 loss 更高的地方，下一步的梯度更大，再推更远——几十步之内 loss 从 5 涨到 8、涨到 20，模型回到"乱猜"，这就是大模型日志里那种直上直下的 loss spike。PaLM 540B 报告了约 20 次，每次的处理是回退到几百步前的 checkpoint、跳过那几百个 batch 重来（第六章第 4 节算它的代价：405B 上一次约 2.7 千 GPU 小时）。DeepSeek-V3 与 Kimi K2 报告的"零不可恢复 spike"，就是所有这种事都被护栏挡住了。
-
-### 4. spike 的解剖：三条曲线一起看
-
-裁剪是最后一道护栏。spike 的**根源**在更早的地方，要同时看三条曲线才看得见。用配套脚本把学习率故意调到 $$10^{-1}$$（合适值的 50 倍）、关掉裁剪，训一个 4 层的小模型，同步记录 train loss、attention logit 最大值、梯度范数，再开 QK-norm 对照：
-
-![三张图，红线无 QK-norm、绿线有：train loss 红线终点 2.75、绿线 2.45；attention logit 最大值红线 300 步内涨到 12,592、绿线钉在 22；梯度范数红线后期系统性高于绿线](/img/in-post/pretrain-05-spike-anatomy.svg)
-
-中间那张是关键。attention 的分数是 $$q \cdot k / \sqrt{d}$$，没有上界；学习率大时 $$W_Q$$、$$W_K$$ 越训越大，分数从个位数涨到 **12,592**。分数一大，softmax 就变成 one-hot——每个位置只看一个 token——而 softmax 在饱和处的梯度是 0（$$p(1 - p) \to 0$$），这一头**停止学习**了。模型带着一群"死掉"的 head 继续训，loss 比正常高 0.3（左图红线），梯度范数系统性地更大、更抖（右图）——这是**spike 前的状态**："能跑，但越来越差"。真正的尖峰发生在某个坏 batch 把一个饱和的 head 突然翻转的时候；fp32 的两百万参数模型上翻不动，几十 B 参数、BF16 的模型上就翻得动。
-
-绿线是加了 **QK-norm** 的同一个实验：$$q$$ 和 $$k$$ 在点积之前各过一个归一化层，分数的上界被钉在 $$O(\sqrt d)$$——300 步里最大值 22，loss 终点 2.45，比无 QK-norm 好 0.3。这是 2024 年后 QK-norm 成为默认配置的原因；第六章第 2 节讲它和另外两个机制（输出 logit 漂移、单步更新过大）的细节，第六章第 3 节讲六个开关。
-
-**spike 不是一条曲线上的事**。只看 loss，看到的是"突然坏了"；同时看 attention logit 和梯度范数，看到的是"几百步前就开始不对了"。第八章的七条曲线就是从这里来的。
-
-### 5. 另一个漏水的地方：输出 logits 的漂移与 z-loss
-
-模型最后一层输出 4096 个 logits，softmax 之后是概率。softmax 有一个自由度：所有 logits 加同一个常数，概率不变，loss 不变——所以交叉熵对这个方向**没有梯度**，logits 的整体水平（用 $$\log Z$$，归一化常数的对数来度量）可以自由漂移。它漂大了，BF16 / FP8 下更容易溢出，softmax 对微小扰动也更敏感。
-
-![三条 log Z 绝对值的曲线：无 z-loss 时从 5 漂到 6.3；系数 1e-4 时到 6.1；系数 1e-2 时被压到 0.5——三者的 val loss 是 1.963 / 1.964 / 1.982](/img/in-post/pretrain-05-zloss.svg)
-
-**z-loss**（PaLM）在 loss 上加一项 $$10^{-4} \cdot \log^2 Z$$，把它往 0 拉。系数 $$10^{-4}$$ 时 loss 只差 0.001——几乎免费，所以能默认开着；夸张到 $$10^{-2}$$ 才看得出效果（曲线被压到 0.5）和代价（loss 差 0.02）。这是"稳定性开关"的典型形状：**平时看不出它在干什么，出事时它挡了一下**。
-
-### 6. 405B 训练的一天
-
-把上面的东西放到真实规模，一次 405B 训练里的一天大概是这样（数字来自 Llama 3 技术报告 3.3 节与第六章第 5 节的计算，时间线是按这些数字拼出来的典型一天，不是某一天的记录）：
-
-| 时刻 | 发生了什么 | 对应本文哪一节 |
+| 章 | 主题 | 内容 |
 |---|---|---|
-| 00:00 | 16,384 张 H100 在跑第 61 万步，每步 16M token、约 5 秒；每 4–5 分钟写一次 checkpoint（5.7 TB，3 秒） | 第六章第 5 节：Young–Daly 公式给的间隔 |
-| 02:40 | 一张 GPU 报 Xid 错误，整个作业停下。自动重启，从 2 分钟前的 checkpoint 恢复；丢了约 2 分钟的算力加 5 分钟重启 | 硬件是中断的主因：54 天 466 次，平均每 3 小时一次 |
-| 05:10 | 又一次：这次是一台机器的 HBM 报错 | 78% 的中断与硬件有关 |
-| 09:30 | 值班的人看到某一层的 attention logit 最大值从 30 爬到了 80，loss 还没变——记一笔，加密监控 | 第 4 节：logit 增长是 spike 的前兆 |
-| 11:15 | 梯度范数连续几十步爬升，然后 loss 跳了 5%。回退到 200 步前的 checkpoint，跳过接下来 300 个 batch 重跑，loss 回到原轨迹——损失约 20 分钟 × 16K 卡 ≈ 5 千 GPU 小时 | 第六章第 4 节：spike 的处理流程与代价 |
-| 14:00 | 一次没有任何数据原因的 loss 尖峰；回退重跑同一批数据没有复现——是一张卡算错了数（静默数据损坏），换卡 | 第六章第 5 节：SDC 与 spike 的区分 |
-| 18:00 | 每隔几百 B token 的例行评测：在几个 benchmark 上跑当前 checkpoint，与 scaling law 的预测曲线对照，在 ±0.01 内 | 第八章：七条曲线之二 |
-| 24:00 | 一天结束：约 8 次中断、一次 spike、一次 SDC，有效训练时间 90% 以上；这一天训了约 1.6 万步、0.26T token——全程 15.6T 的 1.7%，还有 53 天 | |
+| 二 | 目标函数 | 交叉熵与它的单位和梯度<br/>MTP<br/>FIM<br/>文档打包与跨文档 attention |
+| 三 | 优化器与超参 | AdamW 的四个数与 Muon<br/>batch 与梯度噪声尺度、硬件给的下界<br/>学习率调坏了长什么样（四条曲线）<br/>峰值 lr 随规模与 DeepSeek 的经验律<br/>$$\mu$$P 的规则表<br/>weight decay 的时间尺度<br/>warmup |
+| 四 | 调度 | cosine、WSD、DeepSeek-V3 的四段<br/>衰减段的形状与长度<br/>为什么中途的 loss 不可比<br/>退火 |
+| 五 | 稳定性 | spike 是什么（一次真实训练里的小 spike）<br/>三个机制（三条曲线同步看、QK-norm、z-loss）<br/>六个开关与 norm 的位置<br/>spike 的处理与代价<br/>硬件故障与 checkpoint 间隔<br/>低精度<br/>405B 训练的一天 |
+| 六 | 监控 | 该看的七条曲线与它们的含义 |
+| 七 | 长上下文继续预训练 | Llama 3 的六步与 DeepSeek-V3 的两步；attention 占比与并行 |
+| 八 | 实践：两个脚本 | `training_recipe_lab.py`、`llm_cost_12_recipe.py` |
+| 九 | 本文小结 |  |
+| 十 | 自测 | 5 道题 |
 
-Table: 405B 训练的典型一天
+Table: 本文的章节安排
 
-这张表说明了为什么"配方"和"稳定性"是一篇文章：配方决定训练**往哪走、走多快**，稳定性决定它**能不能一直走下去**。一天 8 次中断是正常运营，不是事故；每 4 分钟一次 checkpoint 让每次中断只丢 2 分钟；spike 一天一次也在预算内，QK-norm、z-loss、裁剪、warmup 这些开关让它变成"一天一次"而不是"一天十次"。
-
-### 7. 这一章之后
-
-到这里，配方表长什么样、学习率调坏了长什么样、spike 从哪来怎么挡、一天的训练在经历什么，都有了图。后面的章节把每一行算出来：第三章目标函数（交叉熵的单位、MTP、跨文档掩码），第四章优化器与超参（batch 由梯度噪声决定、lr 随宽度降、$$\mu$$P、warmup 多长），第五章调度（cosine、WSD、为什么中途的 loss 不可比），第六章稳定性的三个机制与六个开关、spike 的处理、checkpoint 间隔，第七章长上下文，第八章监控的七条曲线。
-
-## 三、目标函数
+## 二、目标函数
 
 ### 1. 交叉熵与它的单位
 
@@ -194,7 +146,7 @@ $$
 目标 token 的 logit 被拉高 $$1 - p_{x_t}$$，其余全部被压低 $$p_j$$。两个后果在后面反复出现：
 
 1. 从未作为目标出现过的 token 只受"压低"（[《分词与词表》](/tokenizer-vocabulary-and-token-efficiency.html)的欠训练 token）。
-2. logits 整体加一个常数不改变 $$p$$，所以这个方向上没有梯度、$$\log Z$$ 可以自由漂移（第六章的 z-loss）。
+2. logits 整体加一个常数不改变 $$p$$，所以这个方向上没有梯度、$$\log Z$$ 可以自由漂移（第五章的 z-loss）。
 
 平均的分母也是一个决定。按 token 平均（上式）时，一个 batch 里长文档的 token 与短文档的 token 权重相同；按序列平均再按 batch 平均时，短文档的每个 token 权重更大。预训练一律按 token 平均——打包后的序列长度固定，两者相同；后训练里两者不同，后训练系列的《SFT：指令数据、chat template、loss mask 与参数高效微调》会回到这个问题。
 
@@ -214,9 +166,9 @@ $$
 
 ### 4. 文档打包与跨文档 attention
 
-训练序列是固定长度（4K、8K）的，文档长短不一，标准做法是把文档首尾相接打包进序列，用 `<eos>` 分隔（[《预训练数据工程》](/pretraining-data-pipeline-dedup-filtering-and-mixture.html)第七章）。问题是 attention 会跨过 `<eos>` 看到上一篇无关文档。两种处理：Llama 3 用**文档级掩码**，每个 token 只能 attend 到同一文档内的位置（论文称对短序列影响不大，但对长上下文阶段重要——否则模型会学到"很远的位置是无关的"这一在长文档上错误的先验）；DeepSeek-V3 **不掩**，让模型自己学会忽略前一篇。前者需要 attention kernel 支持可变长度的块对角掩码（FlashAttention 的 varlen 接口），后者更简单、GEMM 更规整。这是一个"算法上更干净"与"系统上更快"之间的取舍，两种选择都训出了好模型。掩码还有一个副作用：块对角掩码下 attention 的有效长度是文档长度而非序列长度，平均文档 1000 token 时 8K 序列的 attention FLOPs 只有满掩码的八分之一——[《Scaling law》](/scaling-laws-and-compute-optimal-training.html)的 $$M = 72Ld^2 + 12Lds$$ 里第二项要按文档长度算。
+训练序列是固定长度（4K、8K）的，文档长短不一，标准做法是把文档首尾相接打包进序列，用 `<eos>` 分隔（[《预训练数据工程》](/pretraining-data-pipeline-dedup-filtering-and-mixture.html)第六章）。问题是 attention 会跨过 `<eos>` 看到上一篇无关文档。两种处理：Llama 3 用**文档级掩码**，每个 token 只能 attend 到同一文档内的位置（论文称对短序列影响不大，但对长上下文阶段重要——否则模型会学到"很远的位置是无关的"这一在长文档上错误的先验）；DeepSeek-V3 **不掩**，让模型自己学会忽略前一篇。前者需要 attention kernel 支持可变长度的块对角掩码（FlashAttention 的 varlen 接口），后者更简单、GEMM 更规整。这是一个"算法上更干净"与"系统上更快"之间的取舍，两种选择都训出了好模型。掩码还有一个副作用：块对角掩码下 attention 的有效长度是文档长度而非序列长度，平均文档 1000 token 时 8K 序列的 attention FLOPs 只有满掩码的八分之一——[《Scaling law》](/scaling-laws-and-compute-optimal-training.html)的 $$M = 72Ld^2 + 12Lds$$ 里第二项要按文档长度算。
 
-## 四、优化器与超参
+## 三、优化器与超参
 
 ### 1. AdamW 的四个数
 
@@ -232,11 +184,11 @@ $$
 
 **说明**：
 
-- **$$\beta_2 = 0.95$$ 而不是默认的 0.999**：二阶矩的窗口从约 1000 步缩到约 20 步（$$1 / (1 - \beta_2)$$），对梯度尺度的突变反应更快——一个坏 batch 让 $$v$$ 迅速变大、更新迅速变小。代价是 $$v$$ 的估计噪声更大。这是稳定性开关之一（第六章）。
-- **weight decay 0.1 是"解耦"的**：每步参数乘 $$(1 - \eta \lambda)$$，$$\eta = 3 \times 10^{-4}$$ 时每步收缩 $$3 \times 10^{-5}$$，50 万步累计效果显著。它不作用于 norm 的增益与 bias；OLMo 2 与多数 2024 年后的配方也**不对 embedding 做 weight decay**——embedding 的每一行只在该 token 出现时才有梯度，罕见 token 的行会被 decay 单向拉向 0。第 6 节算它的时间尺度。
+- **$$\beta_2 = 0.95$$ 而不是默认的 0.999**：二阶矩的窗口从约 1000 步缩到约 20 步（$$1 / (1 - \beta_2)$$），对梯度尺度的突变反应更快——一个坏 batch 让 $$v$$ 迅速变大、更新迅速变小。代价是 $$v$$ 的估计噪声更大。这是稳定性开关之一（第五章）。
+- **weight decay 0.1 是"解耦"的**：每步参数乘 $$(1 - \eta \lambda)$$，$$\eta = 3 \times 10^{-4}$$ 时每步收缩 $$3 \times 10^{-5}$$，50 万步累计效果显著。它不作用于 norm 的增益与 bias；OLMo 2 与多数 2024 年后的配方也**不对 embedding 做 weight decay**——embedding 的每一行只在该 token 出现时才有梯度，罕见 token 的行会被 decay 单向拉向 0。第 5 节算它的时间尺度。
 - **$$\epsilon$$**：默认 $$10^{-8}$$，Llama 2 用 $$10^{-5}$$。Wortsman 等 2023 指出模型变大时梯度变小，当 $$\sqrt{v}$$ 落到 $$\epsilon$$ 量级以下，更新 $$m / (\sqrt{v} + \epsilon)$$ 被 $$\epsilon$$ 压没——这是一种"参数不再更新"的不稳定，对策是随规模减小 $$\epsilon$$。
 
-Kimi K2 是显著的例外：用 **Muon**（Jordan 等 2024）替代 AdamW。Muon 只对二维的矩阵参数（各个 $$W$$）工作：取动量 $$M_t$$，用几步 Newton–Schulz 迭代把它近似**正交化**——把 $$M_t = U \Sigma V^\top$$ 换成 $$U V^\top$$，所有奇异值拉成 1——再乘 $$0.2 \sqrt{\max(d_{in}, d_{out})}$$ 使更新的 RMS 与 Adam 相当。直觉是：Adam 按元素归一化，Muon 按**矩阵的方向**归一化，让更新在所有奇异方向上等量前进，而不是被几个主方向主导。它的 token 效率比 AdamW 高（Kimi 报告约 1.15 倍，在 Moonlight 的 scaling 实验里更高），优化器状态只有动量一份（Adam 的一半）。但正交化的更新让 $$W_Q$$、$$W_K$$ 的谱范数增长更快，attention logit 更容易爆——因此 K2 配套了 QK-Clip（第六章），合称 MuonClip。embedding、lm_head 与一维参数仍用 AdamW。
+Kimi K2 是显著的例外：用 **Muon**（Jordan 等 2024）替代 AdamW。Muon 只对二维的矩阵参数（各个 $$W$$）工作：取动量 $$M_t$$，用几步 Newton–Schulz 迭代把它近似**正交化**——把 $$M_t = U \Sigma V^\top$$ 换成 $$U V^\top$$，所有奇异值拉成 1——再乘 $$0.2 \sqrt{\max(d_{in}, d_{out})}$$ 使更新的 RMS 与 Adam 相当。直觉是：Adam 按元素归一化，Muon 按**矩阵的方向**归一化，让更新在所有奇异方向上等量前进，而不是被几个主方向主导。它的 token 效率比 AdamW 高（Kimi 报告约 1.15 倍，在 Moonlight 的 scaling 实验里更高），优化器状态只有动量一份（Adam 的一半）。但正交化的更新让 $$W_Q$$、$$W_K$$ 的谱范数增长更快，attention logit 更容易爆——因此 K2 配套了 QK-Clip（第五章），合称 MuonClip。embedding、lm_head 与一维参数仍用 AdamW。
 
 ### 2. batch：梯度噪声尺度与 ramp
 
@@ -263,6 +215,24 @@ batch 还有一个来自硬件的**下界**。16 384 张卡训 405B，TP 8 × PP
 配套实验（`batch_lr` 子实验）在同样 token 总量下扫 batch × lr：batch 越大最优 lr 越大，且同样 token 数下大 batch 的最好 loss 更差（8 → 64 时 1.83 → 2.28）——每个 token 的更新次数少了，这个玩具模型的 $$B_{noise}$$ 很小。lr 随 batch 怎么变？SGD 是线性（batch 翻倍 lr 翻倍），Adam 的理论与实验（Malladi 等 2022）都指向**平方根**——batch 翻倍 lr 乘 $$\sqrt 2$$，实验里 4 种 batch 的最优 lr 大致符合。
 
 ### 3. 峰值学习率随规模
+
+学习率（lr）是每一步参数移动的步长。太小走不到，太大走过头——这两句话人人会说，但曲线长什么样？在配套脚本的字符级小模型上（`recipe_intuition.py`，$$d = 64$$、2 层、600 步、其余配方相同）跑四种设置：
+
+![四条 train loss 曲线：合适的 lr 2e-3 最低；lr 太小（2e-4）降得慢、终点高 0.6；lr 太大（1e-1）前期快但终点高 0.08 且抖；太大又没有 warmup 的那条第 5 步冲到 8.65——比初始 loss 5.13 还高——然后才回来，终点最差](/img/in-post/pretrain-05-lr-gone-wrong.svg)
+
+| 设置 | 第 5 步 loss | 末 train loss | val loss | 曲线的样子 |
+|---|---:|---:|---:|---|
+| 合适：lr $$2 \times 10^{-3}$$，warmup 30 步 | 4.94 | 2.152 | 2.072 | 平滑、最低 |
+| 太小：lr $$2 \times 10^{-4}$$（1/10） | 5.11 | 2.757 | 2.648 | 同样 600 步，落后 0.6——**没学完** |
+| 太大：lr $$10^{-1}$$（50 倍），有 warmup | 3.57 | 2.234 | 2.155 | 前 50 步比谁都快，之后抖、终点高 0.08——**走过头** |
+| 太大且没有 warmup：第 1 步就是 $$10^{-1}$$ | **8.65** | 2.304 | 2.222 | 第 5 步冲到初始 loss 之上，梯度范数 5.1（平时 < 1） |
+
+Table: 四种学习率设置在同一个小模型上的结果
+
+**说明**：
+
+- **太小的代价是确定的**：同样的步数，loss 高 0.6。真实训练里"lr 太小"最常见的表现不是崩，是曲线看着正常但终点比同规模的模型差一截、而且没人知道为什么。下面的表里，公开配方的 lr 全部落在同一条随宽度下降的线上——不在线上的多半是太小。
+- **太大的代价是不确定的**：这个 fp32 的小模型没有崩，只是终点差 0.08、曲线抖。大模型、低精度、更深的网络上，同样的"太大"会变成第五章的 spike。
 
 公开配方的峰值 lr（`llm_cost_12_recipe.py`）：
 
@@ -313,9 +283,11 @@ $$\eta = 3 \times 10^{-4}$$、$$\lambda = 0.1$$ 时 $$\tau = 33\text{K}$$ 步—
 
 ### 6. warmup
 
-lr 从 0 线性升到峰值。Adam 的二阶矩 $$v$$ 在前几十步还是几个样本的平均，估计很差，直接用峰值 lr 的更新方向是噪声——这是 warmup 的必要性（《[深度学习基础（06）：优化器——从 SGD 到 AdamW 与学习率调度](/optimizers-from-sgd-to-adamw.html)》）。公开配方的 warmup 占总步数不到 1%：Llama 3 405B 8000 / 975K = 0.8%，Llama 2 2000 / 500K = 0.4%，DeepSeek-V3 2000 / 235K = 0.9%。它以步数而不是 token 数定，因为它服务的是优化器状态而不是数据。warmup 的第二个作用是让第六章的三个机制在训练最脆弱的阶段（初始化附近，attention 还没学会分散、logit 范数还小但梯度大）不被大 lr 触发；OLMo 与 Wortsman 的消融都显示更长的 warmup 能容忍更大的峰值 lr。
+lr 从 0 线性升到峰值。Adam 的二阶矩 $$v$$ 在前几十步还是几个样本的平均，估计很差，直接用峰值 lr 的更新方向是噪声——这是 warmup 的必要性（《[深度学习基础（06）：优化器——从 SGD 到 AdamW 与学习率调度](/optimizers-from-sgd-to-adamw.html)》）。公开配方的 warmup 占总步数不到 1%：Llama 3 405B 8000 / 975K = 0.8%，Llama 2 2000 / 500K = 0.4%，DeepSeek-V3 2000 / 235K = 0.9%。它以步数而不是 token 数定，因为它服务的是优化器状态而不是数据。warmup 的第二个作用是让第五章的三个机制在训练最脆弱的阶段（初始化附近，attention 还没学会分散、logit 范数还小但梯度大）不被大 lr 触发；OLMo 与 Wortsman 的消融都显示更长的 warmup 能容忍更大的峰值 lr。
 
-## 五、调度
+第 3 节那四条曲线里，太大又没有 warmup 的那条第 5 步 loss 冲到 8.65，比初始 loss 5.13 还高：第 1 步只有一个样本，$$v$$ 估计极不准，这时候就用峰值 lr，一步走飞。warmup 让前 1% 的步数从小步开始，等 $$v$$ 估准了再放开。[《一次预训练是怎么跑起来的》](/pretraining-end-to-end-from-web-pages-to-a-model.html)实训的 59 步 warmup、Llama 3 的 8,000 步，都是这个作用。
+
+## 四、调度
 
 ### 1. 三种形状
 
@@ -327,7 +299,7 @@ lr 从 0 线性升到峰值。Adam 的二阶矩 $$v$$ 在前几十步还是几�
 
 Table: 学习率调度的三种形状
 
-cosine 的公式是 $$\eta_t = \eta_{min} + \frac{1}{2}(\eta_{max} - \eta_{min})(1 + \cos(\pi t / T))$$，$$T$$ 是总步数——它必须事先知道。上一节的图把三种形状画在一起。cosine 与 WSD 的终点接近，但过程完全不同：cosine 从第一步就在降 lr，WSD 在衰减前一直是峰值。
+cosine 的公式是 $$\eta_t = \eta_{min} + \frac{1}{2}(\eta_{max} - \eta_{min})(1 + \cos(\pi t / T))$$，$$T$$ 是总步数——它必须事先知道。第三章第 2 节的图把三种形状画在一起。cosine 与 WSD 的终点接近，但过程完全不同：cosine 从第一步就在降 lr，WSD 在衰减前一直是峰值。
 
 ### 2. 衰减段的形状与长度
 
@@ -335,19 +307,35 @@ WSD 的衰减段有两个自由度。**长度**：Hägele 等 2024 的系统比�
 
 ### 3. 为什么中途的 loss 不可比
 
-这是一个独立于[《Scaling law》](/scaling-laws-and-compute-optimal-training.html)里 Kaplan / Chinchilla 分歧的方法论问题（Porian 等 2024 检验后认为衰减不是那个分歧的主因，见该篇 §三.4），但对怎么做 scaling 实验很重要。cosine 调度下，训到 50% 的 checkpoint 的 lr 仍是峰值的 55%，它的 loss 里包含"还没退火"的成分——同样的 token 数如果单独跑一个完整的 cosine，loss 会低得多。所以 cosine 下的中途 checkpoint **不能**用来画 $$L(D)$$ 曲线、不能用来比较数据配比、不能作为"训一半的模型"发布。WSD 解决了这三件事：常数段的任何 checkpoint 拿出来衰减 10–20% 就是一个完整训练的等价物。MiniCPM 报告 WSD 的终点不差于 cosine，且用这个性质在同一次训练里得到了多个 $$D$$ 的 scaling law 数据点；Hägele 等把它做成了"一次训练画一条 scaling 曲线"的标准方法，把它的实验成本降了一个数量级。
+这是一个独立于[《Scaling law》](/scaling-laws-and-compute-optimal-training.html)里 Kaplan / Chinchilla 分歧的方法论问题（Porian 等 2024 检验后认为衰减不是那个分歧的主因，见该篇第二章第 5 节），但对怎么做 scaling 实验很重要。cosine 调度下，训到 50% 的 checkpoint 的 lr 仍是峰值的 55%，它的 loss 里包含"还没退火"的成分——同样的 token 数如果单独跑一个完整的 cosine，loss 会低得多。所以 cosine 下的中途 checkpoint **不能**用来画 $$L(D)$$ 曲线、不能用来比较数据配比、不能作为"训一半的模型"发布。WSD 解决了这三件事：常数段的任何 checkpoint 拿出来衰减 10–20% 就是一个完整训练的等价物。MiniCPM 报告 WSD 的终点不差于 cosine，且用这个性质在同一次训练里得到了多个 $$D$$ 的 scaling law 数据点；Hägele 等把它做成了"一次训练画一条 scaling 曲线"的标准方法，把它的实验成本降了一个数量级。
 
 配套实验（`schedule` 子实验，1500 步）：cosine 终点 1.578，WSD 1.464，常数 1.536；WSD 在前 80% 与常数完全同一条轨迹，最后 20% 的衰减把它拉到三者最低。常数比 cosine 好是这个玩具设置的特例（步数少、lr 偏低，cosine 大部分时间 lr 太小）——真实规模下两者终点接近；但 WSD 的衰减段带来的骤降是普遍现象。
 
 ### 4. 退火与数据
 
-衰减段是换数据配比的时机（[《预训练数据工程》](/pretraining-data-pipeline-dedup-filtering-and-mixture.html)第六章）：Llama 3 在最后 40B token 退火数学与代码，MiniCPM 在 WSD 的衰减段混入高质量与指令数据，DeepSeek-V3 的最后两段常数 lr 对应它的后期数据。原理上，lr 小的时候模型对数据的"记忆"更精细而"遗忘"更少，高质量数据放在这里效率最高；反过来，退火段之前的常数段可以承受更"脏"的数据。[《预训练数据工程》](/pretraining-data-pipeline-dedup-filtering-and-mixture.html)说退火段 loss 的骤降"一半来自 lr、一半来自数据"，两者在配方里是同一个决定。
+衰减段是换数据配比的时机（[《预训练数据工程》](/pretraining-data-pipeline-dedup-filtering-and-mixture.html)第五章）：Llama 3 在最后 40B token 退火数学与代码，MiniCPM 在 WSD 的衰减段混入高质量与指令数据，DeepSeek-V3 的最后两段常数 lr 对应它的后期数据。原理上，lr 小的时候模型对数据的"记忆"更精细而"遗忘"更少，高质量数据放在这里效率最高；反过来，退火段之前的常数段可以承受更"脏"的数据。[《预训练数据工程》](/pretraining-data-pipeline-dedup-filtering-and-mixture.html)说退火段 loss 的骤降"一半来自 lr、一半来自数据"，两者在配方里是同一个决定。
 
-## 六、稳定性
+## 五、稳定性
 
 ### 1. spike 是什么
 
 训练 loss 曲线突然上跳（几个百分点到几倍），然后要么回落、要么继续上升直到发散。PaLM 540B 报告了约 20 次；同样的 batch 单独重跑不出问题，说明**不是数据本身坏，而是数据与当时参数状态的组合**。一次 spike 的直接代价（`llm_cost_12_recipe.py`）：按 PaLM 的处理——回退到约 100 步前的 checkpoint、跳过 200–500 个 batch——重算的是那 100 步（跳过的 batch 不重算，是放弃了那部分数据），在 405B 规格上约 10 分钟 × 16K 卡 ≈ 2.7 千 GPU 小时，外加人盯曲线的时间与被跳过的 200–500 个 batch 的数据。DeepSeek-V3 与 Kimi K2 报告的"零 spike"就是省掉了这些。
+
+**例子**：[《一次预训练是怎么跑起来的》](/pretraining-end-to-end-from-web-pages-to-a-model.html)那次 12 分钟的训练，日志里有一行不一样：
+
+```text title="《一次预训练是怎么跑起来的》训练日志里 step 833 的 spike"
+step   784  train 5.053  val 5.016  |g|  0.51  max qk  41.4
+step   833  train 5.645  val 5.017  |g|  6.99  max qk  23.6     ← 这里
+step   882  train 5.060  val 4.936  |g|  0.54  max qk  45.1
+```
+
+放大看那一段（`recipe_intuition.py` 的第四张图，数据来自 `pretrain_e2e/data/train_hist.json`）：
+
+![step 833 附近三条曲线：train loss 从 5.05 跳到 5.65 又回到 5.06，val 没动；梯度范数从 0.5 冲到 6.99（裁剪阈值 1.0 的 7 倍）又回到 0.5；attention logit 最大值从 41 掉到 24 再回到 45](/img/in-post/pretrain-05-real-spike.svg)
+
+这一步的 batch 让梯度范数冲到平时的 **14 倍**，loss 高了 0.6。**梯度裁剪**把这一步的更新按回范数 1.0——参数只被推了正常的一步，而不是 7 倍的一步——所以下一次记录时一切如常，val loss 完全没有受影响。这是一次被挡住的 spike：一个"坏 batch"（或者是数据里一段异常文本，或者是参数当时的状态恰好对这批数据敏感）撞上了裁剪这道护栏。
+
+**没有护栏会怎样？** 7 倍的更新把参数推到一个 loss 更高的地方，下一步的梯度更大，再推更远——几十步之内 loss 从 5 涨到 8、涨到 20，模型回到"乱猜"，这就是大模型日志里那种直上直下的 loss spike。DeepSeek-V3 与 Kimi K2 报告的"零不可恢复 spike"，就是所有这种事都被护栏挡住了。
 
 spike 在小模型上很难复现，这是它长期被当作"玄学"的原因。Wortsman 等 2023 的贡献是找到一组**小规模代理**：把 lr 调到远超最优的范围、去掉 warmup 或裁剪、用低精度、加深层数，小模型就会表现出大模型的两种主要不稳定，而且开关在小模型上有效就在大模型上有效。下面的三个机制与配套实验都建立在这个方法上。
 
@@ -362,9 +350,23 @@ spike 在小模型上很难复现，这是它长期被当作"玄学"的原因。
 
 Table: 有无 QK-norm 在不同峰值 lr 下的 loss 与最大 attention logit
 
+裁剪是最后一道护栏。spike 的**根源**在更早的地方，要同时看三条曲线才看得见。把上表 $$10^{-1}$$ 那一列（合适值的 50 倍、不裁剪、4 层）的训练过程画出来，同步记录 train loss、attention logit 最大值、梯度范数，再开 QK-norm 对照：
+
+![三张图，红线无 QK-norm、绿线有：train loss 红线终点 2.75、绿线 2.45；attention logit 最大值红线 300 步内涨到 12,592、绿线钉在 22；梯度范数红线后期系统性高于绿线](/img/in-post/pretrain-05-spike-anatomy.svg)
+
+中间那张是关键。attention 的分数是 $$q \cdot k / \sqrt{d}$$，没有上界；学习率大时 $$W_Q$$、$$W_K$$ 越训越大，分数从个位数涨到 **12,592**。分数一大，softmax 就变成 one-hot——每个位置只看一个 token——而 softmax 在饱和处的梯度是 0（$$p(1 - p) \to 0$$），这一头**停止学习**了。模型带着一群"死掉"的 head 继续训，loss 比正常高 0.3（左图红线），梯度范数系统性地更大、更抖（右图）——这是**spike 前的状态**："能跑，但越来越差"。真正的尖峰发生在某个坏 batch 把一个饱和的 head 突然翻转的时候；fp32 的两百万参数模型上翻不动，几十 B 参数、BF16 的模型上就翻得动。
+
+绿线是加了 **QK-norm** 的同一个实验：$$q$$ 和 $$k$$ 在点积之前各过一个归一化层，分数的上界被钉在 $$O(\sqrt d)$$——300 步里最大值 22，loss 终点 2.45，比无 QK-norm 好 0.3。
+
 没有约束时 logit 随 lr 涨四个数量级，loss 随之变差——训练"能跑但越来越差"，这是大模型 spike 前的状态（fp32 的两百万参数模型不会真的发散，spike 本身要在低精度、大 batch、深层上才容易复现）。**QK-norm**（Q 与 K 在点积前各过一个 LayerNorm / RMSNorm，Henry 等 2020；Dehghani 等 2023 在 ViT-22B 上确立）把 logit 钉在 $$O(\sqrt{d_{head}})$$——归一化后 $$\lvert q \rvert, \lvert k \rvert \approx \sqrt{d_{head}}$$（乘上可学的增益），点积最大 $$d_{head}$$，除以 $$\sqrt{d_{head}}$$ 后上界是 $$\sqrt{d_{head}} \times$$ 增益——loss 对 lr 的敏感度大幅下降：同样的 lr 范围内 loss 只从 2.19 到 2.45。这也是 Wortsman 论文的核心图：有 QK-norm 时"loss 随 lr"的曲线在大范围内是平的，没有时是一个窄谷。**平的曲线意味着 lr 不必调得很准**——这是 QK-norm 在 2024 年成为默认的实际原因，比"防 spike"更日常。
 
-**输出 logit 漂移。** 第三章的梯度说明 lm_head 的 logits 有一个自由度：整体加一个常数不改变 softmax，交叉熵对这个方向没有梯度。训练中这个常数（$$\log Z$$，logsumexp）会漂移，logits 整体变大，BF16 / FP8 下更容易溢出，也让 softmax 对微小扰动更敏感。**z-loss**（PaLM）加一项 $$10^{-4} \cdot \log^2 Z$$，它对 logits 的梯度是 $$2 \times 10^{-4} \log Z \cdot p_j$$——把 $$\log Z$$ 按在 0 附近，且系数极小时对主 loss 几乎无影响。配套实验（`zloss` 子实验）：无 z-loss 时 $$\lvert \log Z \rvert$$ 从 5.1 漂到 6.3；$$10^{-4}$$ 的系数在 600 步内影响很小（5.1 → 6.1，loss 差 0.001）；$$10^{-2}$$ 的夸张系数把它压到 0.4，loss 差 0.02。$$10^{-4}$$ 几乎无代价，所以能默认开着。
+**spike 不是一条曲线上的事**。只看 loss，看到的是"突然坏了"；同时看 attention logit 和梯度范数，看到的是"几百步前就开始不对了"。第六章的七条曲线就是从这里来的。
+
+**输出 logit 漂移。** 第二章的梯度说明 lm_head 的 logits 有一个自由度：整体加一个常数不改变 softmax，交叉熵对这个方向没有梯度。训练中这个常数（$$\log Z$$，logsumexp）会漂移，logits 整体变大，BF16 / FP8 下更容易溢出，也让 softmax 对微小扰动更敏感。**z-loss**（PaLM）加一项 $$10^{-4} \cdot \log^2 Z$$，它对 logits 的梯度是 $$2 \times 10^{-4} \log Z \cdot p_j$$——把 $$\log Z$$ 按在 0 附近，且系数极小时对主 loss 几乎无影响。配套实验（`zloss` 子实验）：无 z-loss 时 $$\lvert \log Z \rvert$$ 从 5.1 漂到 6.3；$$10^{-4}$$ 的系数在 600 步内影响很小（5.1 → 6.1，loss 差 0.001）；$$10^{-2}$$ 的夸张系数把它压到 0.4，loss 差 0.02。$$10^{-4}$$ 几乎无代价，所以能默认开着。
+
+![三条 log Z 绝对值的曲线：无 z-loss 时从 5 漂到 6.3；系数 1e-4 时到 6.1；系数 1e-2 时被压到 0.5——三者的 val loss 是 1.963 / 1.964 / 1.982](/img/in-post/pretrain-05-zloss.svg)
+
+$$10^{-4}$$ 的系数几乎免费，$$10^{-2}$$ 才看得出效果（曲线被压到 0.5）和代价（loss 差 0.02）。这是"稳定性开关"的典型形状：**平时看不出它在干什么，出事时它挡了一下**。
 
 **单步更新过大。** 一个梯度异常大的 batch，或 Adam 的 $$v$$ 还没跟上梯度尺度的突变，让某一步的参数移动远超正常——这是 spike 最直接的触发。Takase 等 2023 追到一个具体来源：embedding 的梯度是稀疏的，罕见 token 的行长期没有梯度，$$v$$ 衰减到极小，该 token 一出现，$$g / \sqrt{v}$$ 就是一个巨大的更新；紧接着的 LayerNorm 把这个异常放大到后面所有层。他们的对策是把 embedding 按 $$\sqrt d$$ 缩放并用小初始化（Gemma 系列对 embedding 乘 $$\sqrt d$$ 也是这个理由）。更一般的开关：**梯度裁剪** 1.0 把梯度范数封顶；较小的 $$\beta_2$$ 让 $$v$$ 更快跟上；warmup 覆盖了 $$v$$ 最不准的阶段。
 
@@ -384,6 +386,8 @@ Table: 训练稳定性的六个开关
 **norm 的位置**是第七个、结构层面的开关。Pre-norm（norm 在子层输入，GPT-2 起的默认）比 post-norm 稳定得多，但残差流的范数随深度单调增长，深层的子层输出相对残差流越来越小（"深层不干活"）。OLMo 2 与 Swin-v2 的做法是**对子层的输出做 norm 再加回残差**（$$x + \text{Norm}(f(x))$$），保留 pre-norm 的稳定性，同时约束每层往残差里加的量；Gemma 2 / 3 两头都做（输入与输出各一个 norm）。OLMo 2（2024 年末）把这些整理成一份"稳定性配方"并逐项消融：QK-norm、z-loss、重排 norm、不 decay embedding、全部 0.02 初始化——每项单独看收益不大，合起来让 7B 模型在 4T token 上 loss 曲线里的尖峰几乎消失。
 
 Kimi K2 加了一个新开关 **QK-Clip**：训练中监控每个 head 的最大 attention logit，超过阈值 $$\tau = 100$$ 时按 $$\sqrt{\tau / \max}$$ 直接缩小该 head 的 $$W_Q$$、$$W_K$$——比 QK-norm 更"外科手术"，只在需要时干预，且不改变前向结构（推理时不多一个 norm）。K2 报告触发 QK-Clip 的 head 只在训练早期出现，几万步后不再触发——它是一个自动关闭的保险。
+
+DeepSeek-V3 报告了"零不可恢复 spike"，但没有把它归因到上表某几个开关——报告明确写的是 FP8 训练里的分块量化与高精度累加（《现代 LLM 结构》的《浮点格式、数值稳定性与混合精度》）、MLA 里对压缩 latent 做的 RMSNorm（不是逐 head 的 QK-norm）、以及一套常规的 warmup / 裁剪配置；上表是各家配方的汇总，不是 V3 的清单。Kimi K2 在 15.5T token 上零 spike 靠的是 QK-Clip。**稳定性在 2024 年后从"运气"变成了"配置"**。
 
 ### 4. spike 发生后
 
@@ -406,7 +410,7 @@ flowchart TB
     class S,R warn;
 ```
 
-回退要求 checkpoint 要密——下一节算多密。自动化版本：检测到梯度范数超过滑动均值若干倍就跳过这一步（skip-step），一些训练框架内置了它。它以"每一步都可能被跳过"为代价换来无人值守；代价的另一面是要区分"梯度尖峰"与"loss 尖峰"，前者常是后者的先导（第八章）。
+回退要求 checkpoint 要密——下一节算多密。自动化版本：检测到梯度范数超过滑动均值若干倍就跳过这一步（skip-step），一些训练框架内置了它。它以"每一步都可能被跳过"为代价换来无人值守；代价的另一面是要区分"梯度尖峰"与"loss 尖峰"，前者常是后者的先导（第六章）。
 
 ### 5. 硬件故障与 checkpoint 间隔
 
@@ -423,6 +427,45 @@ $$\delta$$ 是写一次 checkpoint 的时间。405B 的完整训练状态是 14 
 ### 6. 低精度与稳定性
 
 FP8 训练（DeepSeek-V3）把稳定性的门槛提高了：E4M3 的最大值 448，attention logit 到几百就出界，激活里的离群值让 per-tensor 缩放失效。DeepSeek-V3 的对策在《现代 LLM 结构》的《浮点格式、数值稳定性与混合精度》讲过——激活按 $$1 \times 128$$、权重按 $$128 \times 128$$ 分块量化，累加每 128 个元素提升到 FP32，且 embedding、lm_head、norm、attention 的 softmax 与 MoE 路由保持高精度。这些让 FP8 下的 14.8T token 没有出现不可恢复的 spike。低精度不是稳定性的敌人，但它把上面每个开关的必要性都放大了一档：BF16 训练里 logit 到 1000 只是"学得差"，FP8 里若不经缩放直接 cast 就超出 E4M3 的 448（结果按 cast 模式饱和到最大值或成 NaN/inf）——所以 V3 的 attention 分数根本不走 FP8，quantize 时也总是先按块求 amax 再缩放，raw logit 从不直接碰 448 这个上限；把 448 当"logit 不能超过的阈值"是误读。
+
+### 7. 405B 训练的一天
+
+把上面的东西放到真实规模，一次 405B 训练里的一天大概是这样（数字来自 Llama 3 技术报告 3.3 节与第 5 节的计算，时间线是按这些数字拼出来的典型一天，不是某一天的记录）：
+
+| 时刻 | 发生了什么 | 对应本文哪一节 |
+|---|---|---|
+| 00:00 | 16,384 张 H100 在跑第 61 万步，每步 16M token、约 5 秒；每 4–5 分钟写一次 checkpoint（5.7 TB，3 秒） | 第 5 节：Young–Daly 公式给的间隔 |
+| 02:40 | 一张 GPU 报 Xid 错误，整个作业停下。自动重启，从 2 分钟前的 checkpoint 恢复；丢了约 2 分钟的算力加 5 分钟重启 | 硬件是中断的主因：54 天 466 次，平均每 3 小时一次 |
+| 05:10 | 又一次：这次是一台机器的 HBM 报错 | 78% 的中断与硬件有关 |
+| 09:30 | 值班的人看到某一层的 attention logit 最大值从 30 爬到了 80，loss 还没变——记一笔，加密监控 | 第 2 节：logit 增长是 spike 的前兆 |
+| 11:15 | 梯度范数连续几十步爬升，然后 loss 跳了 5%。回退到 200 步前的 checkpoint，跳过接下来 300 个 batch 重跑，loss 回到原轨迹——损失约 20 分钟 × 16K 卡 ≈ 5 千 GPU 小时 | 第 4 节：spike 的处理流程与代价 |
+| 14:00 | 一次没有任何数据原因的 loss 尖峰；回退重跑同一批数据没有复现——是一张卡算错了数（静默数据损坏），换卡 | 第 5 节：SDC 与 spike 的区分 |
+| 18:00 | 每隔几百 B token 的例行评测：在几个 benchmark 上跑当前 checkpoint，与 scaling law 的预测曲线对照，在 ±0.01 内 | 第六章：七条曲线之二 |
+| 24:00 | 一天结束：约 8 次中断、一次 spike、一次 SDC，有效训练时间 90% 以上；这一天训了约 1.6 万步、0.26T token——全程 15.6T 的 1.7%，还有 53 天 | |
+
+Table: 405B 训练的典型一天
+
+这张表说明了为什么"配方"和"稳定性"是一篇文章：配方决定训练**往哪走、走多快**，稳定性决定它**能不能一直走下去**。一天 8 次中断是正常运营，不是事故；每 4 分钟一次 checkpoint 让每次中断只丢 2 分钟；spike 一天一次也在预算内，QK-norm、z-loss、裁剪、warmup 这些开关让它变成"一天一次"而不是"一天十次"。
+
+## 六、监控：该看的七条曲线
+
+[《一次预训练是怎么跑起来的》](/pretraining-end-to-end-from-web-pages-to-a-model.html)实训记录的七条曲线长这样（`pretrain_e2e/step7_train.py`）——下表每一行都能在图里找到对应的那一格：
+
+![七条曲线：train/val loss、学习率、梯度范数、参数范数、attention logit 最大值、吞吐、train − val；step 833 处梯度范数的尖峰与 loss 的小跳是第五章第 1 节解剖的那次](/img/in-post/pretrain-e2e-7-curves.svg)
+
+| 曲线 | 正常形态 | 异常与含义 |
+|---|---|---|
+| 训练 loss | 平滑下降，对数坐标下近似直线 | 尖峰：spike<br/>平台：lr 太小或数据重复<br/>周期性波动：数据顺序有结构 |
+| loss 与 scaling 预测的差 | 在预测曲线 ±0.01 内 | 持续偏高：数据管线或数值问题（[《Scaling law》](/scaling-laws-and-compute-optimal-training.html)第五章） |
+| 梯度范数 | warmup 后下降，然后缓慢平稳 | 持续上升：预警，通常先于 loss spike；突然的尖峰：坏 batch 或 SDC |
+| 参数范数 | 缓慢增长后被 weight decay 平衡 | 持续增长：wd 太小或没作用在该组参数上 |
+| 最大 attention logit / 注意力熵 | logit $$O(10)$$；熵平稳 | logit 涨到 100+ 或熵骤降：logit 增长，QK-norm 缺失或失效 |
+| $$\lvert \log Z \rvert$$ | 接近 0（有 z-loss）或缓慢漂移 | 快速增长：输出 logit 漂移 |
+| 各领域验证 loss | 同步下降 | 某领域不降：配比或数据问题；某领域突然下降：可能污染 |
+
+Table: 预训练监控的七条曲线
+
+前三条每步都有；后四条要额外记录，成本可忽略。经验规律是**梯度范数先于 loss 报警**——spike 前几百步梯度范数常已开始爬升；注意力熵再早一些。把这些量按层、按 head 记录（而不只是全局最大值），能直接指出是哪一层出的问题——QK-Clip 就是把这种监控做成了自动干预。
 
 ## 七、长上下文继续预训练
 
@@ -443,27 +486,7 @@ Table: Llama 3 405B 与 DeepSeek-V3 的长上下文继续预训练
 
 按 FLOPs 算这个阶段比 5% 多：405B 在 128K 上 attention 占每 token FLOPs 的 40%（8K 时 4%，[《Scaling law》](/scaling-laws-and-compute-optimal-training.html)的 $$s / 6d$$），所以 800B token 的长上下文阶段约相当于主阶段 8% 的算力。系统上它需要**序列并行 / context parallel**——一条 128K 序列的激活（《现代 LLM 结构》的《前向的算量与访存量》：每层 $$s \times d \times$$ 若干字节）单卡放不下，要把序列切到多张卡上，attention 通过 ring 或 all-to-all 交换 K、V。这是长上下文阶段与主阶段在 Infra 上最大的不同，也是它被放在最后、只跑 5% token 的第二个原因。
 
-## 八、监控：该看的七条曲线
-
-[《一次预训练是怎么跑起来的》](/pretraining-end-to-end-from-web-pages-to-a-model.html)实训记录的七条曲线长这样（`pretrain_e2e/step7_train.py`）——下表每一行都能在图里找到对应的那一格：
-
-![七条曲线：train/val loss、学习率、梯度范数、参数范数、attention logit 最大值、吞吐、train − val；step 833 处梯度范数的尖峰与 loss 的小跳是第二章第 3 节解剖的那次](/img/in-post/pretrain-e2e-7-curves.svg)
-
-| 曲线 | 正常形态 | 异常与含义 |
-|---|---|---|
-| 训练 loss | 平滑下降，对数坐标下近似直线 | 尖峰：spike<br/>平台：lr 太小或数据重复<br/>周期性波动：数据顺序有结构 |
-| loss 与 scaling 预测的差 | 在预测曲线 ±0.01 内 | 持续偏高：数据管线或数值问题（[《Scaling law》](/scaling-laws-and-compute-optimal-training.html)第六章） |
-| 梯度范数 | warmup 后下降，然后缓慢平稳 | 持续上升：预警，通常先于 loss spike；突然的尖峰：坏 batch 或 SDC |
-| 参数范数 | 缓慢增长后被 weight decay 平衡 | 持续增长：wd 太小或没作用在该组参数上 |
-| 最大 attention logit / 注意力熵 | logit $$O(10)$$；熵平稳 | logit 涨到 100+ 或熵骤降：logit 增长，QK-norm 缺失或失效 |
-| $$\lvert \log Z \rvert$$ | 接近 0（有 z-loss）或缓慢漂移 | 快速增长：输出 logit 漂移 |
-| 各领域验证 loss | 同步下降 | 某领域不降：配比或数据问题；某领域突然下降：可能污染 |
-
-Table: 预训练监控的七条曲线
-
-前三条每步都有；后四条要额外记录，成本可忽略。经验规律是**梯度范数先于 loss 报警**——spike 前几百步梯度范数常已开始爬升；注意力熵再早一些。把这些量按层、按 head 记录（而不只是全局最大值），能直接指出是哪一层出的问题——QK-Clip 就是把这种监控做成了自动干预。
-
-## 九、实践：两个脚本
+## 八、实践：两个脚本
 
 ### 1. `training_recipe_lab.py`：四个子实验
 
@@ -500,7 +523,7 @@ total = loss + z_loss * (log_z ** 2).mean()
 
 纯标准库：五个公开配方的超参表与推出的步数、每步时间；DeepSeek 的 lr / batch 经验律在六个算力点上的值与真实配方的对照；四个模型的 checkpoint 字节数与每小时一次的写带宽；PaLM 式回滚在 405B 规格上的 GPU 小时；长上下文阶段 attention 的 FLOPs 占比。`RECIPES` 列表可以加新模型。`tools/gen_schedule_svg.py` 画本文的图。
 
-## 十、本文小结
+## 九、本文小结
 
 | 项 | 规则 / 公式 | 数字 |
 |---|---|---|
@@ -519,7 +542,7 @@ Table: 预训练配方的规则与数字小结
 
 配套代码：[`transformer-and-llm/training_recipe_lab.py`](https://github.com/arganzheng/ai-learning-labs/blob/main/transformer-and-llm/training_recipe_lab.py)（四个子实验，PyTorch CPU）、[`llm_cost_12_recipe.py`](https://github.com/arganzheng/ai-learning-labs/blob/main/transformer-and-llm/llm_cost_12_recipe.py)（配方的账）、[`tools/gen_schedule_svg.py`](https://github.com/arganzheng/ai-learning-labs/blob/main/transformer-and-llm/tools/gen_schedule_svg.py)（本文的图）。两个系列共十二版 `llm_cost.py` 与各篇实验的脚本、运行输出都在 [ai-learning-labs/transformer-and-llm](https://github.com/arganzheng/ai-learning-labs/tree/main/transformer-and-llm)。
 
-## 十一、自测
+## 十、自测
 
 1. 按 DeepSeek 的经验律 $$\eta = 0.31 C^{-0.125}$$，$$C = 10^{22}$$ 与 $$10^{25}$$ 的峰值学习率各约多少？
 
@@ -561,5 +584,5 @@ Table: 预训练配方的规则与数字小结
 
    </details>
 
-[^q0]: 峰值学习率随宽度减小——$$\mu$$P 给 $$\propto 1/d$$、DeepSeek 的经验律 $$0.31 C^{-0.125}$$，7B 3e-4 → 70B 1.5e-4 → 405B 8e-5，GPT-3 175B 的 6e-5 在同一条线上；DeepSeek-V3 的 2.2e-4 高是因为 MoE 的激活参数只有 37B、且用了更大的 batch。batch 由临界 batch 定：梯度噪声尺度 $$\text{tr}(\Sigma)/\lvert G \rvert^2$$ 随训练增大，所以 ramp——405B 从 4M 到 8M 到 16M，V3 从 12.6M 到 63M；硬件下界是数据并行副本数 × 序列长度。warmup 按步数定（总步数的 0.4–0.9%），weight decay 0.1 对应时间尺度 $$1/(\eta\lambda)$$ 约 7–13% 的训练。详见[第四章](#四优化器与超参)、[第五章](#五调度)。
-[^q1]: FP8 分块量化 + 每 128 项提升到 FP32 累加（防低精度累加的噪声）；梯度裁剪 1.0（防单步过大）；$$\beta_2 = 0.95$$（让 $$v$$ 跟上尺度变化）；无辅助 loss 的负载均衡（防专家坍缩）；对 attention logit 的控制——QK-norm 一类防 logit 随学习率涨到上万（实验：无 QK-norm 时 logit 到 12592、loss 2.23 → 2.75）；z-loss 防 $$\log Z$$ 漂移；加上每 4–5 分钟一次的 checkpoint 让 spike 回退便宜。详见[第六章](#六稳定性)、[第八章](#八监控该看的七条曲线)。
+[^q0]: 峰值学习率随宽度减小——$$\mu$$P 给 $$\propto 1/d$$、DeepSeek 的经验律 $$0.31 C^{-0.125}$$，7B 3e-4 → 70B 1.5e-4 → 405B 8e-5，GPT-3 175B 的 6e-5 在同一条线上；DeepSeek-V3 的 2.2e-4 高是因为 MoE 的激活参数只有 37B、且用了更大的 batch。batch 由临界 batch 定：梯度噪声尺度 $$\text{tr}(\Sigma)/\lvert G \rvert^2$$ 随训练增大，所以 ramp——405B 从 4M 到 8M 到 16M，V3 从 12.6M 到 63M；硬件下界是数据并行副本数 × 序列长度。warmup 按步数定（总步数的 0.4–0.9%），weight decay 0.1 对应时间尺度 $$1/(\eta\lambda)$$ 约 7–13% 的训练。详见[第三章](#三优化器与超参)、[第四章](#四调度)。
+[^q1]: FP8 分块量化 + 每 128 项提升到 FP32 累加（防低精度累加的噪声）；梯度裁剪 1.0（防单步过大）；$$\beta_2 = 0.95$$（让 $$v$$ 跟上尺度变化）；无辅助 loss 的负载均衡（防专家坍缩）；对 attention logit 的控制——QK-norm 一类防 logit 随学习率涨到上万（实验：无 QK-norm 时 logit 到 12592、loss 2.23 → 2.75）；z-loss 防 $$\log Z$$ 漂移；加上每 4–5 分钟一次的 checkpoint 让 spike 回退便宜。详见[第五章](#五稳定性)、[第六章](#六监控该看的七条曲线)。

@@ -20,6 +20,8 @@ date: 2026-06-05
 
 > **同一个 GEMM，换一种写法，程序员要亲手做的决定少了哪些、交给了谁？[^q0] 这六种写法各由谁生成 PTX、换来什么、锁定什么，一个新 kernel 该用哪一种？[^q1]**
 
+**本文没有 GPU 实测**：代码片段节选自[第二章「范围与版本」一节](#1-范围与版本)所列各项目的官方示例或源码，不比较各写法的运行速度，只比较它们把哪些决定交给了谁。
+
 ## 一、总览
 
 本文按**程序员写到哪一层**来组织：第二章先把一个 GEMM 要做的七个决定列出来，第三到第七章从最底层的写法往上走，每种写法看它把哪几个决定留给程序员、交给了谁；第八章把六种写法并排，第九章回答怎么选。
@@ -28,7 +30,7 @@ date: 2026-06-05
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：本篇主线：从一个 GEMM 的七个决定，到六种写法各自接手哪些，再到怎么选
 flowchart TB
-    C2["<b>同一个 GEMM 的七个决定（第二章）</b><br/>• tile、线程映射、搬运、swizzle、fragment、mma、流水<br/>• CUDA C++ 全部手写：约 150 行"]
+    C2["<b>同一个 GEMM 的七个决定（第二章）</b><br/>• tile、线程映射、搬运、swizzle、fragment、mma、流水<br/>• CUDA C++ 全部手写：约 150 行<br/>• 范围：A100 上的 BF16 GEMM，六种写法各钉一个版本"]
     W["<b>五种写法各接手哪些决定（第三到七章）</b><br/>• CUTLASS / CuTe C++（第三章）<br/>◦ 决定写成模板参数，CollectiveBuilder 补齐<br/>◦ nvcc 提前编译，按架构出一份<br/>• CuTe DSL（第四章）<br/>◦ 同一套 Layout、Atom、TiledMma，写在 Python 里<br/>◦ MLIR 编到 PTX，运行时 JIT<br/>• Triton（第五章）<br/>◦ 只写 block 级张量运算<br/>◦ 编译器选 layout、流水、指令<br/>• TileLang（第六章）<br/>◦ 块级写法，但显式分配 shared / fragment<br/>◦ 编译器推断布局，生成 CUDA C++<br/>• ThunderKittens（第七章）<br/>◦ C++ 头文件库，tile 是类型<br/>◦ 库排 fragment 与 swizzle，程序员排 warp 分工与流水"]
     subgraph CMP["并排与选择（第八、九章）"]
         direction TB
@@ -51,7 +53,7 @@ flowchart TB
 
 **说明**：
 
-- [第二章](#二同一个-gemm-要做的七个决定)：以[《Tensor Core、CUTLASS 与 CuTe》](/tensor-cores-cutlass-and-cute.html)的 BF16 GEMM 为基准，把它拆成七个决定；CUDA C++ 七个都手写；
+- [第二章](#二同一个-gemm-要做的七个决定)：先给出六种写法的版本与示例出处；再以[《Tensor Core、CUTLASS 与 CuTe》](/tensor-cores-cutlass-and-cute.html)的 BF16 GEMM 为基准，把它拆成七个决定；CUDA C++ 七个都手写；
 - [第三章](#三cutlass--cute-c把决定写成类型)：CUTLASS C++ 把每个决定变成一个类型参数，3.x 的 `CollectiveBuilder` 还能按架构自动选其中几个；
 - [第四章](#四cute-dsl同一套-cute写在-python-里)：CuTe DSL 和 CuTe C++ 是同构的，程序员仍然声明每一级的线程—值布局，换掉的是语言和编译方式；
 - [第五章](#五triton块级编译器接手)：Triton 只让程序员写到 block tile，下面全部交给编译器；
@@ -81,6 +83,25 @@ flowchart TB
 
 Table: 同一个 GEMM 里的几样对象在各种写法中由谁产生、何时确定
 
+### 1. 本文的章节安排
+
+| 章 | 主题 | 内容 |
+|---|---|---|
+| 二 | 同一个 GEMM 要做的七个决定 | 范围与六种写法的版本、七个决定、CUDA C++ 的写法 |
+| 三 | CUTLASS / CuTe C++ | 决定写成类型、`CollectiveBuilder`、提前编译 |
+| 四 | CuTe DSL | Atom 与 TiledMma、主循环、两阶段编译、vLLM 里的 FlashAttention 4 |
+| 五 | Triton | 块级张量代码、编译器接手的部分、编译路径 |
+| 六 | TileLang | `T.Kernel`、`alloc_shared` / `alloc_fragment`、`T.Pipelined`、布局推断、vLLM 的 mHC |
+| 七 | ThunderKittens | 共享 tile 与寄存器 tile、`warp::mma_AB`、Hopper 上的生产者—消费者模板 |
+| 八 | 六种写法并排 | 七个决定由谁做、谁生成 PTX、换来与锁定 |
+| 九 | 怎么选 | 决策树、每多一种写法的成本 |
+| 十 | 本文小结 |  |
+| 十一 | 自测 | 6 道题 |
+
+Table: 本文的章节安排
+
+## 二、同一个 GEMM 要做的七个决定
+
 ### 1. 范围与版本
 
 六种写法都只看 NVIDIA 上的 BF16 / FP16 GEMM，硬件基线仍是 A100（sm_80），Hopper / Blackwell 的特性随文标注。版本如下，均为 2026-05-20 之前发布的：
@@ -96,26 +117,7 @@ Table: 同一个 GEMM 里的几样对象在各种写法中由谁产生、何时�
 
 Table: 本文六种写法的版本与示例出处
 
-**本文没有 GPU 实测**：代码片段节选自上表各项目的官方示例或源码，不比较各写法的运行速度，只比较它们把哪些决定交给了谁。
-
-### 2. 本文的章节安排
-
-| 章 | 主题 | 内容 |
-|---|---|---|
-| 二 | 同一个 GEMM 要做的七个决定 | 七个决定、CUDA C++ 的写法 |
-| 三 | CUTLASS / CuTe C++ | 决定写成类型、`CollectiveBuilder`、提前编译 |
-| 四 | CuTe DSL | Atom 与 TiledMma、主循环、两阶段编译、vLLM 里的 FlashAttention 4 |
-| 五 | Triton | 块级张量代码、编译器接手的部分、编译路径 |
-| 六 | TileLang | `T.Kernel`、`alloc_shared` / `alloc_fragment`、`T.Pipelined`、布局推断、vLLM 的 mHC |
-| 七 | ThunderKittens | 共享 tile 与寄存器 tile、`warp::mma_AB`、Hopper 上的生产者—消费者模板 |
-| 八 | 六种写法并排 | 七个决定由谁做、谁生成 PTX、换来与锁定 |
-| 九 | 怎么选 | 决策树、每多一种写法的成本 |
-| 十 | 本文小结 |  |
-| 十一 | 自测 | 6 道题 |
-
-Table: 本文的章节安排
-
-## 二、同一个 GEMM 要做的七个决定
+### 2. 七个决定与 CUDA C++ 的写法
 
 [《Tensor Core、CUTLASS 与 CuTe》的「实践：Ampere BF16 GEMM」一章](/tensor-cores-cutlass-and-cute.html#四实践ampere-bf16-gemm)手写了一个 BF16 GEMM：block tile 128 × 128 × 32，8 个 warp 按 2 × 4 排布，3 级 `cp.async` 流水，`ldmatrix` 装 fragment，`mma.sync.m16n8k16` 累加。把这个 kernel 拆开，写它的人做了七个决定：
 
