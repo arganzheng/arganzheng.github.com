@@ -436,13 +436,23 @@ $$
 \approx\boxed{80\text{ MiB}}
 $$
 
-这是**逻辑通信量**；实际链路传输量还取决于 All-Reduce 算法。例如 Ring All-Reduce 单卡的传输量约为：
+这是**逻辑通信量**；实际链路传输量还取决于 All-Reduce 算法。把 All-Reduce 拆成 Reduce-Scatter 和 All-Gather 两个阶段（NCCL 的 Ring All-Reduce 是它沿环逐段转发的实现），每张卡要收发的数据量约为：
 
 $$
 2\frac{N-1}{N}V
 $$
 
-TP=8 时约为 $$1.75V$$。
+TP=8 时约为 $$1.75V$$。只要加法由 GPU 自己做，这就是每张卡最少的收发量：自己那份部分和里有 $$\frac{N-1}{N}$$ 要交给别的卡去加，别的卡加好的 $$\frac{N-1}{N}$$ 又要取回来。
+
+{% include anim.html name="multi-gpu-scaling-strategies-two-stage-allreduce-steps" title="两阶段 All-Reduce（Reduce-Scatter + All-Gather）的逐步演示（缩小为 TP = 4、每卡 4 段、每段 1 个数）" %}
+
+上面这个例子（H100、TP=8、一次 512 KiB）在 vLLM v0.27.1 里实际并不走 NCCL 的 Ring。`CudaCommunicator.all_reduce()`（`vllm/distributed/device_communicators/cuda_communicator.py`）按顺序试几种实现，第一个接得住的就用；默认配置下 CUDA 上依次是：
+
+- **`CustomAllreduce`**：上限查 `all_reduce_utils.py` 的 `CUSTOM_ALL_REDUCE_MAX_SIZES`，H100（`"9.0"`）上 TP=8 是 256 KiB，512 KiB 不接；TP=4 是 32 MiB，同样 512 KiB 的张量就由它处理，而且 kernel 正好选 `cross_device_reduce_2stage`（TP=4 时小于 512 KiB 才用一阶段，见 `csrc/custom_all_reduce.cuh`），即上图的两阶段：每张卡通过 P2P 直接读其他卡对应的那一段，不是沿环转发。
+- **torch 对称内存 `SymmMemCommunicator`**（`symm_mem.py`）：H100 上限 64 MiB（`SYMM_MEM_ALL_REDUCE_MAX_SIZES`），TP=8 的 512 KiB 落在这里；TP 为 4、6、8 时调 `torch.ops.symm_mem.multimem_all_reduce_`，用 NVSwitch 的 multimem 指令让加法在交换机里完成。
+- 都不接（例如超过 64 MiB）才交给 `pynccl`，由 NCCL 按拓扑和消息大小在 Ring、Tree、NVLS 等算法里选。
+
+所以 $$2\frac{N-1}{N}V$$ 用来估算链路上的数据量，不代表这个例子走的是 Ring。
 
 ### 6. 为什么 TP 更适合机内高速互联场景？
 
@@ -1583,16 +1593,20 @@ graph LR
     G3 -->|"$$K_3 V_3$$"| G0
 ```
 
-以 GPU 0 为例，它持有本地 Q，分四步凑出全局注意力：
+以 GPU 0 为例，它持有本地 Q，K/V 按图中箭头方向每步前进一站，GPU 0 收到的是上游 GPU 3 转来的块：
 
 | Step | 到达 GPU 0 的 K/V | GPU 0 做什么 |
 |---|---|---|
 | 1 | 本地的 K₀、V₀ | 算局部注意力 |
-| 2 | K₁、V₁，环形通信传来 | 继续累加注意力结果 |
-| 3 | K₂、V₂ | 继续累加 |
-| 4 | K₃、V₃ | 完成全局注意力计算 |
+| 2 | K₃、V₃，GPU 3 传来 | 继续累加注意力结果 |
+| 3 | K₂、V₂，GPU 3 转来（原属 GPU 2） | 继续累加 |
+| 4 | K₁、V₁，GPU 3 转来（原属 GPU 1） | 本地 Q 与全序列的 K/V 都算过一遍 |
 
-Table: Ring Attention：GPU 0 的四步
+Table: Ring Attention：GPU 0 的四步（不带因果 mask）
+
+这张表按不带 mask 的双向注意力写。Decoder 模型的因果注意力里，GPU 0 持有最前一段 $$t_1$$–$$t_{16000}$$，后面三段 token 它都看不到：第 2–4 步到达的 K₃V₃、K₂V₂、K₁V₁ 整块被 mask，GPU 0 只有第 1 步在算；GPU 3 持有最后一段，四步都要算。四张卡的计算量约为 0.5 : 1.5 : 2.5 : 3.5（对角块只算下三角一半），GPU 3 算完之前其他卡只能等。zigzag 切分就是为了解决这个负载不均：把序列切成 8 块，GPU $$i$$ 拿第 $$i$$ 块和第 $$7-i$$ 块，每张卡各有一前一后两段，被 mask 掉的量大致相同。
+
+{% include anim.html name="multi-gpu-scaling-strategies-ring-attention-steps" title="Ring Attention 中 K/V 沿环传递、(m, l, O) 在线合并的逐步演示（缩小为 4 卡各 1 个 token、head_dim = 1，带因果 mask）" %}
 
 这个"分块算 + 在线累加"的套路，和[《GPU 执行》](/gpu-execution-kernels-and-graphs.html)里的 FlashAttention 是**同一个数学技巧**（Online Softmax），只不过一个跨的是 SRAM 与 HBM，另一个跨的是 GPU 与 GPU。
 
@@ -1632,6 +1646,11 @@ CP 并不会消除全局注意力的计算和通信需求。由于每个 GPU 都
 - **DCP（Decode Context Parallelism）**：主要用于 Decode 阶段，在逐 token 生成过程中对上下文相关的计算进行并行化。
 
 Prefill 阶段通常具有较大的序列长度和计算量，更适合通过序列切分提升吞吐；Decode 阶段则具有逐步生成、通信频繁的特点，需要针对 KV Cache 访问和跨 GPU 同步进行优化。
+
+vLLM v0.27.1 里两者都没有用 Ring Attention 那样的环形传递：
+
+- **DCP**：每张卡只存一部分 token 的 KV Cache，decode 时各自对本地那段 KV 算出部分注意力输出和它的 LSE（log-sum-exp），再由 `vllm/v1/attention/ops/common.py` 的 `cp_lse_ag_out_rs()` 合并：先 All-Gather 所有卡的 LSE，`correct_attn_out()` 按全局 LSE 修正本卡的部分结果，最后 Reduce-Scatter 相加，每张卡拿回自己那部分 head 的输出。这和上面的在线合并是同一个公式，只是一次集合通信合并 N 份，不用沿环走 N−1 步。`dcp_comm_backend="a2a"` 时换成一次 All-to-All（`dcp_alltoall.py` 的 `dcp_a2a_lse_reduce()`）。
+- **PCP**：只支持 MLA 模型、要求 Model Runner V2；各卡 prefill 自己那段 token，再用 All-Gather 把各卡的 K/V 收齐写进 KV Cache（`vllm/model_executor/layers/attention/pcp.py`）。
 
 总体而言，Context Parallelism 通过“切分上下文、局部计算、全局通信”的方式，将超长序列处理扩展到多个 GPU。它特别适用于 64K～1M tokens 等超长上下文场景，是突破单卡序列长度和 KV Cache 显存限制的重要技术。
 

@@ -796,7 +796,27 @@ flowchart TB
 3. 只适合 NVLink / NVSwitch 互联的同机多卡
 
 <aside class="notes" markdown="1">
-原文：[/multi-gpu-scaling-strategies.html#5-tp-的代价通信](/multi-gpu-scaling-strategies.html#5-tp-的代价通信)。列切的输出分片正好是行切的输入分片，中间不用通信，只有行切的部分和要在末尾求和；Attention 和 MLP 各一对「列切 → 行切」，所以每层两次。算例：batch 32、Decode $$S=1$$、$$H=8192$$、BF16，一次 512 KiB；80 层 × 2 次 = 160 次，一步约 80 MiB 逻辑通信量；Ring All-Reduce 单卡实际传输约 $$2\frac{N-1}{N}V$$，TP=8 时约 $$1.75V$$。所有卡要等 All-Reduce 完成才能算下一层，对带宽和延迟都敏感，跨机时改用 PP、DP、EP 减少高频同步。
+原文：[/multi-gpu-scaling-strategies.html#5-tp-的代价通信](/multi-gpu-scaling-strategies.html#5-tp-的代价通信)。列切的输出分片正好是行切的输入分片，中间不用通信，只有行切的部分和要在末尾求和；Attention 和 MLP 各一对「列切 → 行切」，所以每层两次。算例：batch 32、Decode $$S=1$$、$$H=8192$$、BF16，一次 512 KiB；80 层 × 2 次 = 160 次，一步约 80 MiB 逻辑通信量；两阶段（Reduce-Scatter + All-Gather）算法单卡实际传输约 $$2\frac{N-1}{N}V$$，TP=8 时约 $$1.75V$$；但 v0.27.1 在 H100 上这个 512 KiB 并不走 NCCL Ring：TP=8 时 CustomAllreduce 上限 256 KiB 不接，由 torch SymmMem 的 `multimem_all_reduce_` 在 NVSwitch 里规约。所有卡要等 All-Reduce 完成才能算下一层，对带宽和延迟都敏感，跨机时改用 PP、DP、EP 减少高频同步。
+</aside>
+
+<!-- v -->
+
+### 两阶段 All-Reduce：每卡传约 2(N−1)/N · V
+
+![两阶段 All-Reduce：缩小成 TP = 4、每卡 4 段](/img/in-post/multi-gpu-scaling-strategies-two-stage-allreduce-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /multi-gpu-scaling-strategies.html 三.5，原文里这张图可以逐步播放。TP = 4，部分和切 4 段：阶段 1 Reduce-Scatter，GPU r 读 4 张卡的第 r 段相加，得到 22、20、20、18；阶段 2 All-Gather，每卡从 GPU s 取回第 s 段。每卡两阶段各读 3 段，共 1.5 V = 2(N − 1)/N · V，N = 8 时 1.75 V。vLLM v0.27.1、H100：TP = 4 时小于 32 MiB 走 CustomAllreduce，512 KiB 及以上用 `cross_device_reduce_2stage`，就是这张图的分工；TP = 8 时小于 256 KiB 走 CustomAllreduce，256 KiB – 64 MiB 走 torch SymmMem 的 multimem，更大才交给 NCCL。
+</aside>
+
+<!-- v -->
+
+### CP：Ring Attention 与因果 mask 的负载不均
+
+![Ring Attention：4 卡各 1 个 token、带因果 mask](/img/in-post/multi-gpu-scaling-strategies-ring-attention-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /multi-gpu-scaling-strategies.html 六.2，原文里这张图可以逐步播放。K/V 沿 GPU 0 → 1 → 2 → 3 → 0 每步前进一站，GPU 0 依次拿到 K₀V₀、K₃V₃、K₂V₂、K₁V₁；每卡累加器 (m, l, O) 在线合并。因果 mask 下块号大于本卡的块整块跳过，四卡分别算 1、2、3、4 块，GPU 3 最忙，zigzag 切分用来拉平。GPU 3 的累加器 (1, 1, 6) → (1, 1.37, 6.74) → (2, 1.50, 10.48) → (2, 1.87, 11.95)，o = 6.39。vLLM v0.27.1 没有 Ring Attention：DCP 用 `cp_lse_ag_out_rs()` 一次 All-Gather LSE + Reduce-Scatter 合并，PCP 用 All-Gather 收齐 K/V。
 </aside>
 
 ---
