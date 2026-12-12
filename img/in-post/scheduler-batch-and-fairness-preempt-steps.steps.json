@@ -1,0 +1,213 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "caption": "step 1：waiting 循环接纳 D，一次 Prefill 完 60 个 token，从空闲队列头取 4 块 6、7、8、9（第 4 块只写了 12 个）。空闲 5→1；采样出 1 个 token，num_tokens = 61。",
+   "code": "self.running.append(request)",
+   "show": [
+    "r1-lab",
+    "r1-run-0",
+    "r1-run-1",
+    "r1-run-2",
+    "r1-run-3",
+    "r1-free-0",
+    "r1-dblk-0",
+    "r1-dblk-1",
+    "r1-dblk-2",
+    "r1-dblk-3",
+    "r1-comp",
+    "r1-ntok"
+   ],
+   "move": {
+    "r1-run-3": "r0-wait-0",
+    "r1-dblk-0": "r0-free-0",
+    "r1-dblk-1": "r0-free-1",
+    "r1-dblk-2": "r0-free-2",
+    "r1-dblk-3": "r0-free-3"
+   },
+   "merge": {
+    "r1-comp": [
+     "r0-ntok"
+    ]
+   }
+  },
+  {
+   "caption": "step 2：B 生成的 token 跨入新块，从队头取走块 10，空闲 1→0。D 这轮 Decode 1 个：已算 61，总数 62，仍在第 4 块里。",
+   "show": [
+    "r2-lab",
+    "r2-run-0",
+    "r2-run-1",
+    "r2-run-2",
+    "r2-run-3",
+    "r2-dblk-0",
+    "r2-dblk-1",
+    "r2-dblk-2",
+    "r2-dblk-3",
+    "r2-comp",
+    "r2-ntok"
+   ],
+   "move": {
+    "r2-run-1": "r1-free-0"
+   }
+  },
+  {
+   "caption": "step 3：running 循环按 A、B、C 的顺序走，A、B 不缺块；C 跨块要新块，allocate_slots 返回 None。",
+   "code": "if new_blocks is not None:",
+   "show": [
+    "r3-lab",
+    "r3-run-0",
+    "r3-run-1",
+    "r3-run-2",
+    "r3-run-3",
+    "r3-dblk-0",
+    "r3-dblk-1",
+    "r3-dblk-2",
+    "r3-dblk-3",
+    "r3-comp",
+    "r3-ntok"
+   ]
+  },
+  {
+   "caption": "FCFS 下牺牲者是 running 队尾：pop 出来的是 D，不是缺块的 C。D 的 4 块倒序归还：块 9 没写满、没有 hash，prepend 到队头；8、7、6 是满块，append 到队尾。",
+   "code": "preempted_req = self.running.pop()",
+   "show": [
+    "r4-lab",
+    "r4-run-0",
+    "r4-run-1",
+    "r4-run-2",
+    "r4-free-0",
+    "r4-free-1",
+    "r4-free-2",
+    "r4-free-3",
+    "r4-comp",
+    "r4-ntok"
+   ],
+   "move": {
+    "r4-free-0": "r3-dblk-3",
+    "r4-free-1": "r3-dblk-2",
+    "r4-free-2": "r3-dblk-1",
+    "r4-free-3": "r3-dblk-0"
+   }
+  },
+  {
+   "caption": "_preempt_request 把 D 改成 PREEMPTED、num_computed_tokens 清零，prepend_request 放到 waiting 队头；num_tokens 仍是 62，已生成的 2 个 token 不丢。",
+   "code": "self.waiting.prepend_request(request)",
+   "show": [
+    "r5-lab",
+    "r5-run-0",
+    "r5-run-1",
+    "r5-run-2",
+    "r5-wait-0",
+    "r5-free-0",
+    "r5-free-1",
+    "r5-free-2",
+    "r5-free-3",
+    "r5-comp",
+    "r5-ntok"
+   ],
+   "move": {
+    "r5-wait-0": "r3-run-3"
+   },
+   "merge": {
+    "r5-comp": [
+     "r4-comp"
+    ]
+   }
+  },
+  {
+   "caption": "C 再试 allocate_slots，从队头拿到块 9，正是 D 的未满尾块；块 6、7、8 留在队尾，hash 还在。本轮有抢占，waiting 循环不执行。",
+   "code": "new_blocks = self.kv_cache_manager.allocate_slots(",
+   "show": [
+    "r6-lab",
+    "r6-run-0",
+    "r6-run-1",
+    "r6-run-2",
+    "r6-wait-0",
+    "r6-free-0",
+    "r6-free-1",
+    "r6-free-2",
+    "r6-comp",
+    "r6-ntok"
+   ],
+   "move": {
+    "r6-run-2": "r5-free-0"
+   }
+  },
+  {
+   "caption": "这一轮跑完，A 生成最后一个 token、完成，未满的块 1 也插到空闲队列头。空闲 0→4。",
+   "code": "self.free_block_queue.prepend_n(blocks_without_hash)",
+   "show": [
+    "r7-lab",
+    "r7-run-0",
+    "r7-run-1",
+    "r7-wait-0",
+    "r7-free-0",
+    "r7-free-1",
+    "r7-free-2",
+    "r7-free-3",
+    "r7-comp",
+    "r7-ntok"
+   ],
+   "move": {
+    "r7-free-0": "r6-run-0"
+   }
+  },
+  {
+   "caption": "step 4：D 在 waiting 队头被重新接纳。命中上限是 num_tokens − 1 = 61，3 个满块 6、7、8 的 hash 都还在，命中 3 × 16 = 48 个 token。",
+   "code": "max_cache_hit_length = request.num_tokens - 1",
+   "show": [
+    "r8-lab",
+    "r8-run-0",
+    "r8-run-1",
+    "r8-wait-0",
+    "r8-free-0",
+    "r8-free-1",
+    "r8-free-2",
+    "r8-free-3",
+    "r8-dblk-0",
+    "r8-dblk-1",
+    "r8-dblk-2",
+    "r8-comp",
+    "r8-ntok"
+   ],
+   "move": {
+    "r8-dblk-0": "r7-free-3",
+    "r8-dblk-1": "r7-free-2",
+    "r8-dblk-2": "r7-free-1"
+   },
+   "merge": {
+    "r8-comp": [
+     "r7-free-3",
+     "r7-free-2",
+     "r7-free-1"
+    ]
+   }
+  },
+  {
+   "caption": "allocate_slots 把 6、7、8 从空闲队列摘下，再从队头取块 1 放第 49–62 个 token：只重算 62 − 48 = 14 个。空闲 4→0，下一次跨块又要抢占。",
+   "code": "num_new_tokens = request.num_tokens - num_computed_tokens",
+   "show": [
+    "r9-lab",
+    "r9-run-0",
+    "r9-run-1",
+    "r9-run-2",
+    "r9-dblk-0",
+    "r9-dblk-1",
+    "r9-dblk-2",
+    "r9-dblk-3",
+    "r9-comp",
+    "r9-ntok"
+   ],
+   "move": {
+    "r9-run-2": "r8-wait-0",
+    "r9-dblk-3": "r8-free-0"
+   },
+   "merge": {
+    "r9-comp": [
+     "r8-comp",
+     "r8-ntok"
+    ]
+   }
+  }
+ ]
+}

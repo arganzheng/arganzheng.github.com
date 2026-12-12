@@ -495,6 +495,8 @@ Table: 一轮 512 预算在 A、B、C、D 间的分配
 - C → 1
 - D → 110
 
+{% include anim.html name="scheduler-batch-and-fairness-budget-steps" title="schedule() 两个循环依次扣减 512 的 Token Budget 的逐步演示（A 400、B 1、C 1、D 110）" %}
+
 ### 6. Decode 为什么也是同一个调度模型？
 
 假设 Request B 的 `num_computed_tokens = 100`、`num_tokens_with_spec = 101`，那么 `remaining_tokens = 101 - 100 = 1`，B 本轮推进 1 个 token——这就是普通 Decode。
@@ -580,7 +582,7 @@ def schedule(self, throttle_prefills=False):
         )
 
         num_new_tokens = (
-            req.num_tokens_with_spec
+            req.num_tokens
             - num_computed
         )
 
@@ -1234,6 +1236,8 @@ Table: A、B、C、D 四个请求的抢占与恢复逐步表
 * step 3 抢占发生后，即使预算还剩很多、waiting 里还有别的新请求，第二个循环也不会执行（`if not preempted_reqs`）；
 * step 4 中 D 需要重算的是 60 个 Prompt token 加上 step 1、2 已经生成的 2 个 token，共 62 个；其中 3 个整块（48 token）的 hash 仍在 Block Pool 里可以命中（Prefix Cache 的细节见[《KV Cache》](/kv-cache-memory-core.html)），所以 `num_new_tokens = 14` 而不是 62——这就是 §4 说的"Recomputation 不一定那么贵"；
 * step 5 空闲块归零，说明 step 4 的接纳其实已经把系统推到了悬崖边，下一节的 Watermark 正是为了在 step 4 就拒绝这次接纳。
+
+{% include anim.html name="scheduler-batch-and-fairness-preempt-steps" title="step 1–4 中抢占 D、倒序归还块、前缀命中后只重算 14 个 token 的逐步演示（block = 16，只画 10 个块）" %}
 
 ![抢占 D 前后的三个请求容器与 Request D 的字段](/img/in-post/scheduler-preempt-queues.svg)
 

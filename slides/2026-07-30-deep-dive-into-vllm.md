@@ -557,6 +557,26 @@ flowchart TB
 原文：[/scheduler-batch-and-fairness.html](/scheduler-batch-and-fairness.html)。Continuous Batching、Chunked Prefill 与 Mixed Batch 都是同一资源调度模型的结果；KV 不足时按策略抢占并重算。没有 prefill / decode 两个阶段：每轮让 `num_computed_tokens` 追上 `num_tokens_with_spec`（prompt + 已生成 + 投机 token）。两者是精确等式：普通 decode 时 `num_tokens_with_spec = num_computed_tokens + 1`（上一轮采出的 token 正是这一轮的输入），带 k 个 draft 时是 `+ 1 + k`；默认开启的异步调度下用 `num_output_placeholders` 记已调度、结果未回的 token，`num_tokens_with_spec + num_output_placeholders = num_computed_tokens + 1`。调度循环跑在 EngineCoreProc 的主线程里，另有输入、输出两个线程收发 ZMQ 消息，见[第五章第 5 节](/scheduler-batch-and-fairness.html#5-调度循环跑在哪里enginecoreproc-的三个线程与-step)。
 </aside>
 
+<!-- v -->
+
+### 一轮 512 的 Token Budget 怎样分完
+
+![schedule() 中 512 的 Token Budget 依次分给 A、B、C、D](/img/in-post/scheduler-batch-and-fairness-budget-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /scheduler-batch-and-fairness.html 四.5，原文里这张图可以逐步播放。running 循环：A 还差 400，min(400, 512) = 400，预算剩 112；B、C 各推进 1，剩 111、110。本轮没有抢占才进 waiting 循环：D 的 Prompt 300、未命中，min(300, 110) = 110，预算归零，`while … token_budget > 0` 停下。本轮 512 = 400 + 1 + 1 + 110，一个 Mixed Batch。
+</aside>
+
+<!-- v -->
+
+### LIFO 抢占：D 让出块，恢复时只重算 14 个
+
+![LIFO 抢占与重新入队：A、B、C、D 四个请求的队列、空闲块和 D 的计数](/img/in-post/scheduler-batch-and-fairness-preempt-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /scheduler-batch-and-fairness.html 六.5，原文里这张图可以逐步播放。block = 16，空闲 5 块。step 1 D Prefill 60 个 token 占 4 块；step 2 B 跨块，空闲为 0；step 3 C 跨块分配失败，`running.pop()` 抢占的是队尾的 D 而不是 C；D 的块倒序归还，未满尾块没有 hash、插到空闲队列头，马上被 C 拿走，3 个满块留在队尾；D 的 `num_computed_tokens` 清零、放到 waiting 队头；A 完成，空闲 4 块。step 4 D 的 62 个 token 命中前 48 个（上限 num_tokens − 1 = 61，按块对齐），只重算 14 个，空闲又归零。
+</aside>
+
 ---
 
 ## 05 · KV Cache：管理增长中的状态
