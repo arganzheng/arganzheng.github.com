@@ -272,6 +272,9 @@ at all, and titles / alt text: `docs/agents/writing.md`.
   smaller left-aligned note list.
 - A subgraph with no edge to the outside is laid out on its own and Mermaid flips its direction
   (TB → LR): give every such container `direction TB` / `LR` explicitly.
+- Edges in a 主线 figure join chapter boxes, not subgraphs: never retarget an edge at the
+  subgraph to keep its label off the subgraph title. The loader moves such labels
+  (`clearClusterTitles()` in `_includes/rich-content.html`).
 - SVG-text exports (公众号 / 富文本 / Word / 下载 SVG) drop `<b>` and turn `$$…$$` into Unicode
   text; only the HTML export keeps styled titles and KaTeX.
 - The 放大 lightbox applies to content images >= 200 px natural width not inside `<a>`.

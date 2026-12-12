@@ -178,6 +178,11 @@ search, themes, the service worker, or anything in `js/*.js`, `less/*.less`, `_i
 - `nodeTitles()` (`TITLE_RE`) → `span.mmd-title`; lists → `span.mmd-list` / `.mmd-li` /
   `.mmd-note`. Formulas are measured at their container's size (title 1.1em, note 0.9em); KaTeX in
   diagrams is 1.05em (`.mermaid .katex`, `.mm-probe .katex`). Authoring: `docs/agents/figures.md`.
+- Subgraph titles: `liftClusterLabels()` draws each title above the edges on a backing of the
+  subgraph fill; `clearClusterTitles()` then moves an edge label that touches a title to just
+  above the subgraph's top border, else slides the title to the left / right end of its row,
+  else draws the label over the title. Geometry is read from SVG attributes (`translate()`), so
+  diagrams that are not displayed yet are handled too.
 - Loader class names must not collide with other site CSS (`.mm-title` is the mindmap's, hence
   `mmd-`).
 - Exports (`WechatExport.mermaidToPng` / `mermaidToSvg`) re-render with `htmlLabels: false`
