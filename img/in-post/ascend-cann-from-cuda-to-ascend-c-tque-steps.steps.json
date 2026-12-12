@@ -1,0 +1,120 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "caption": "CopyIn(0) 向 inQueueX 申请空间：buffer 0 从没被用过，AllocTensor 不用等；DataCopy 把 xGm 的 tile 0（128 个 half）交给 MTE2 搬进 buffer 0。",
+   "code": "AscendC::LocalTensor<half> xLocal = inQueueX.AllocTensor<half>();",
+   "show": [
+    "l-1",
+    "r1-C",
+    "r1-B0"
+   ],
+   "move": {
+    "r1-B0": "g-0"
+   }
+  },
+  {
+   "caption": "Compute(0) 的 DeQue 发 wait：tile 0 还没搬完，Vector 这边被挡住。这是写后读依赖：搬运没写完，计算不能读。",
+   "code": "AscendC::LocalTensor<half> xLocal = inQueueX.DeQue<half>();",
+   "show": [
+    "l-2",
+    "r2-V"
+   ]
+  },
+  {
+   "caption": "MTE2 写完 tile 0，CopyIn(0) 里 EnQue 发的 set 生效，buffer 0 交给下游。",
+   "code": "inQueueX.EnQue(xLocal);",
+   "show": [
+    "l-3",
+    "r3-B0"
+   ],
+   "merge": {
+    "r3-B0": [
+     "r1-B0"
+    ]
+   }
+  },
+  {
+   "caption": "DeQue 等到了 set，放行；Vector 以 buffer 0 为源操作数做 Add。",
+   "code": "AscendC::Add(zLocal, xLocal, yLocal, TILE_LENGTH);",
+   "show": [
+    "l-4",
+    "r4-V"
+   ],
+   "merge": {
+    "r4-V": [
+     "r3-B0",
+     "r2-V"
+    ]
+   }
+  },
+  {
+   "caption": "CopyIn(1) 申请到的是 buffer 1：buffer 0 还被 Add 占着，但队列里有第二块，AllocTensor 不用等。搬入 tile 1 与 Add tile 0 之间没有依赖，MTE2 和 Vector 可以同时在干活。",
+   "code": "AscendC::DataCopy(xLocal, xGm[progress * TILE_LENGTH], TILE_LENGTH);",
+   "show": [
+    "l-5",
+    "r5-C",
+    "r5-B1"
+   ],
+   "move": {
+    "r5-B1": "g-1"
+   }
+  },
+  {
+   "caption": "tile 1 写完，EnQue 的 set 生效。此时 Compute(1) 还排在 Add tile 0 后面，没人来取。",
+   "code": "inQueueX.EnQue(xLocal);",
+   "show": [
+    "l-6",
+    "r6-B1"
+   ],
+   "merge": {
+    "r6-B1": [
+     "r5-B1"
+    ]
+   }
+  },
+  {
+   "caption": "CopyIn(2) 轮到 buffer 0（tile 2 → 2 % 2 = 0）。AllocTensor 的 wait 要等这块的读者交还：Add tile 0 还在读，被挡住。这是读后写依赖：上一轮还在读，下一轮不能覆盖。",
+   "code": "AscendC::LocalTensor<half> xLocal = inQueueX.AllocTensor<half>();",
+   "show": [
+    "l-7",
+    "r7-C"
+   ]
+  },
+  {
+   "caption": "Add tile 0 读完，Compute(0) 的 FreeTensor 发 set：buffer 0 可以重复写。",
+   "code": "inQueueX.FreeTensor(xLocal);",
+   "show": [
+    "l-8",
+    "r8-B0"
+   ],
+   "merge": {
+    "r8-B0": [
+     "r4-V"
+    ]
+   }
+  },
+  {
+   "caption": "两边同时放行：AllocTensor 拿到 buffer 0，MTE2 把 tile 2 搬进来；Compute(1) 的 DeQue 等的 set 在第 6 步已经到了，不用等就读 buffer 1。之后 16 轮照此交替。",
+   "code": "AscendC::DataCopy(xLocal, xGm[progress * TILE_LENGTH], TILE_LENGTH);",
+   "show": [
+    "l-9",
+    "r9-C",
+    "r9-B0",
+    "r9-V"
+   ],
+   "move": {
+    "r9-B0": "g-2"
+   },
+   "merge": {
+    "r9-C": [
+     "r8-B0",
+     "r7-C"
+    ],
+    "r9-V": [
+     "r6-B1"
+    ]
+   }
+  }
+ ]
+}

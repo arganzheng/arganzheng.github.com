@@ -413,7 +413,11 @@ flowchart LR
     B --> O["输出 buffer：搬回结果 i"]
 ```
 
-图中只画数据与复用依赖，不代表实测时间或固定串行顺序。GM→UB 与 UB→GM 也不是同一个搬运方向；即使输入只有一个 buffer，不同输出队列的搬出也未必与下一次搬入完全串行。**边界**：
+图中只画数据与复用依赖，不代表实测时间或固定串行顺序。GM→UB 与 UB→GM 也不是同一个搬运方向；即使输入只有一个 buffer，不同输出队列的搬出也未必与下一次搬入完全串行。
+
+{% include anim.html name="ascend-cann-from-cuda-to-ascend-c-tque-steps" title="inQueueX 两块 buffer 的 set / wait 怎样放行、怎样挡住的逐步演示（缩小为前 3 个 tile，只讲依赖不画耗时）" %}
+
+**边界**：
 
 - 重叠的前提是两个单元都有活干。搬运远长于计算（大尺寸流式 Add 常见的情况；这个固定小样例也可能主要受启动与 cache 影响）时，加深队列只能把计算藏进搬运，总时间仍由搬运决定——和[《访存合并与 elementwise kernel》](/memory-coalescing-and-elementwise-kernels.html)"到了带宽墙只能减字节"是同一条道理；
 - 深度加倍要么占用更多核内空间，要么（像这个样例）把单块变小；单块变小本身可能降低搬运效率；

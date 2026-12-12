@@ -1,0 +1,137 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "caption": "两个 warp 同时开始：warp 0 拿 block_idx = 0，warp 1 拿 block_idx = 1，各查一次 block table，得到物理块 7 和 2。",
+   "code": "const int64_t physical_block_number = static_cast<int64_t>(block_table[block_idx]);",
+   "show": [
+    "l-1",
+    "r1-w0",
+    "r1-w1"
+   ],
+   "move": {
+    "r1-w0": "bt-0",
+    "r1-w1": "bt-1"
+   }
+  },
+  {
+   "caption": "各自跳到物理块读 K：warp 的 16 个 thread group 对应块内 16 个 token，每组 2 个线程合算一个 token 的 128 维；同一时刻 16 个 group 读的是 16 个 token 的同一段 16 B，连在一起 256 B。",
+   "code": "const cache_t* k_ptr = k_cache + physical_block_number * kv_block_stride +",
+   "show": [
+    "l-2",
+    "r2-w0",
+    "r2-w1"
+   ],
+   "move": {
+    "r2-w0": "pk-7",
+    "r2-w1": "pk-2"
+   }
+  },
+  {
+   "caption": "组内 shuffle 得到点积，每组 0 号线程把 logit 写进 shared 的 logits[]：下标按逻辑 token 顺序，与物理块号无关。",
+   "code": "logits[token_idx - start_token_idx] = mask ? 0.f : qk;",
+   "show": [
+    "l-3",
+    "r3-w0",
+    "r3-w1"
+   ],
+   "merge": {
+    "r3-w0": [
+     "q",
+     "r2-w0"
+    ],
+    "r3-w1": [
+     "q",
+     "r2-w1"
+    ]
+   }
+  },
+  {
+   "caption": "block_idx 各加 NUM_WARPS = 2：warp 0 查 block_table[2] = 5，warp 1 查 block_table[3] = 4。",
+   "code": "block_idx += NUM_WARPS) {",
+   "show": [
+    "l-4",
+    "r4-w0",
+    "r4-w1"
+   ],
+   "move": {
+    "r4-w0": "bt-2",
+    "r4-w1": "bt-3"
+   }
+  },
+  {
+   "caption": "再跳到物理块 5 和 4。块与块之间地址随机，块内 16 个 token 仍是连续读。",
+   "code": "k_vecs[j] = *reinterpret_cast<const K_vec*>(k_ptr + offset1 * BLOCK_SIZE * x + offset2);",
+   "show": [
+    "l-5",
+    "r5-w0",
+    "r5-w1"
+   ],
+   "move": {
+    "r5-w0": "pk-5",
+    "r5-w1": "pk-4"
+   }
+  },
+  {
+   "caption": "warp 0 写 logits[32:48]。warp 1 的最后一块只有 token 48–59 有效：token 60–63 的 logit 写 0，qk_max 不更新。",
+   "code": "const bool mask = token_idx >= seq_len;",
+   "show": [
+    "l-6",
+    "r6-w0",
+    "r6-w1"
+   ],
+   "merge": {
+    "r6-w0": [
+     "q",
+     "r5-w0"
+    ],
+    "r6-w1": [
+     "q",
+     "r5-w1"
+    ]
+   }
+  },
+  {
+   "caption": "seq_len = 60 向上取整是 4 个块，end_block_idx = 4；下一轮 block_idx 为 4 和 5，两个 warp 都退出 QK 循环。",
+   "code": "for (int block_idx = start_block_idx + warp_idx; block_idx < end_block_idx;",
+   "show": [
+    "l-7",
+    "r7-w0",
+    "r7-w1"
+   ]
+  },
+  {
+   "caption": "每个 warp 先在 warp 内 shuffle 归约 qk_max（mask 从 16 减到 THREAD_GROUP_SIZE = 2），lane 0 写进 red_smem[warp_idx]。",
+   "code": "red_smem[warp_idx] = qk_max;",
+   "show": [
+    "l-8",
+    "r8-w0",
+    "r8-w1"
+   ],
+   "merge": {
+    "r8-w0": [
+     "r3-w0",
+     "r6-w0"
+    ],
+    "r8-w1": [
+     "r3-w1",
+     "r6-w1"
+    ]
+   }
+  },
+  {
+   "caption": "__syncthreads 之后，前 NUM_WARPS 个 lane 读 red_smem 再 shuffle 一次，得到全序列最大值并广播；softmax 段用它算 e^(x − m)。",
+   "code": "qk_max = VLLM_SHFL_SYNC(qk_max, 0);",
+   "show": [
+    "l-9",
+    "r9"
+   ],
+   "merge": {
+    "r9": [
+     "r8-w0",
+     "r8-w1"
+    ]
+   }
+  }
+ ]
+}

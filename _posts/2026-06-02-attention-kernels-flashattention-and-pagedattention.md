@@ -527,6 +527,8 @@ for (int block_idx = start_block_idx + warp_idx; block_idx < end_block_idx;
 }
 ```
 
+{% include anim.html name="attention-kernels-paged-v1-qk-steps" title="QK 段两个 warp 轮流查 block table、跳到物理块读 K 的逐步演示（缩小为 2 个 warp、seq_len = 60）" %}
+
 ![K cache 一个 (block, kv_head) 内的布局](/img/in-post/attention-kernels-kcache-layout.svg)
 
 注意 K cache 的布局 `[num_blocks, num_kv_heads, head_size/x, block_size, x]`，其中 `x = 16 / sizeof(cache_t)`（BF16 时 8）。它把 head dim 拆成 `head_size/x` 组，每组 `x` 个元素，**同一 token 的 `x` 个连续元素放在一起**（最内维），而 `block_size` 个 token 在倒数第二维。这样一个 thread group 读一个 token 的第 `offset1` 组时，读到的是 16 字节连续数据；同一个 warp 的 16 个 group 读 16 个 token 的同一组，地址是连续的 16 × 16 = 256 字节——正好是 2 条 cache line，完美合并。这是 KV cache 布局要服从 kernel 访存模式的直接例子，也是为什么这个布局被叫作 "x-major"。

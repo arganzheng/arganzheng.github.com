@@ -581,6 +581,16 @@ flowchart LR
 
 <!-- v -->
 
+### PagedAttention v1：warp 轮流查 block table，跳到散落的物理块读 K
+
+![paged_attention_v1 QK 段：2 个 warp 轮流查 block table、跳到物理块读 K（缩小为 2 个 warp、seq_len = 60）](/img/in-post/attention-kernels-paged-v1-qk-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /attention-kernels-flashattention-and-pagedattention.html 六.2，原文里这张图可以逐步播放。block_table[s] = [7, 2, 5, 4]，seq_len = 60，BLOCK_SIZE = 16：warp 0 处理逻辑块 0、2（物理块 7、5），warp 1 处理 1、3（物理块 2、4），`block_idx += NUM_WARPS`；token 60–63 被 mask 写 0；两个 warp 的 qk_max 经 red_smem 归约。真实是 4 个 warp，每个 warp 16 个 thread group 对应一个块的 16 个 token。
+</aside>
+
+<!-- v -->
+
 ### 标准三个 kernel 往返 HBM vs 一个 kernel
 
 ```mermaid
@@ -766,6 +776,16 @@ Table: CUDA 与 Ascend C 的核心映射
 <aside class="notes" markdown="1">
 原文 /ascend-cann-from-cuda-to-ascend-c.html。版本钉 CANN 8.0.0 文档链接的 samples tag v0.2-8.0.0.beta1；本文环境没有 CANN / NPU。
 分离架构：AI Vector 核有 MTE2、MTE3、Vector、Scalar 四个执行单元和 GM、UB 两种存储；AI Cube 核有 MTE1、MTE2、Cube、Scalar 四个执行单元，以及 L1、L0A、L0B、L0C、BT、Fixpipe Buffer 加 GM。
+</aside>
+
+<!-- v -->
+
+### TQue 双缓冲：两块 buffer 的 set / wait 怎么放行、怎么挡住
+
+![TQue 双缓冲：inQueueX 两块 buffer 的 9 个依赖事件（缩小为前 3 个 tile，只讲依赖不画耗时）](/img/in-post/ascend-cann-from-cuda-to-ascend-c-tque-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /ascend-cann-from-cuda-to-ascend-c.html 六.3，原文里这张图可以逐步播放。EnQue 发 set、DeQue 发 wait 挡写后读；AllocTensor 发 wait、FreeTensor 发 set 挡读后写。tile 0、2 用 buffer 0，tile 1 用 buffer 1：CopyIn(1) 不等 Compute(0)；CopyIn(2) 要等 Add tile 0 读完、FreeTensor 发 set。每块 128 个 half（256 B），每核 16 轮。
 </aside>
 
 <!-- v -->
