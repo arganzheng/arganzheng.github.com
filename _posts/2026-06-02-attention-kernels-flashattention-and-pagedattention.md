@@ -281,6 +281,8 @@ $$
 
 对照[「记号与两个需要重述的结论」一节](#1-记号与两个需要重述的结论)的 online softmax 递推，$$l_i$$ 的更新一模一样；$$O_i$$ 的更新只是把标量 $$e^{x_i - m_{\text{new}}}$$ 换成了矩阵 $$\tilde P_{ij}$$，把"加一个数"换成了"加一个 GEMM 结果 $$\tilde P_{ij} V_j$$"。旧的 $$O_i$$ 是以旧最大值 $$m_i$$ 为基准算出来的，最大值变大后需要乘上 $$e^{m_i - m_{\text{new}}} \le 1$$ 修正——这就是 `diag(...)`。
 
+{% include anim.html name="attention-kernels-flash-online-tiles" title="一个 block 沿 K/V tile 更新 (m, l, O) 的逐步演示（缩小为 2 行 Q、2 个 tile、d = 1）" %}
+
 整个过程中，$$S_{ij}$$ 和 $$\tilde P_{ij}$$ 只在寄存器与 shared memory 中存在，从未写到 HBM。$$N \times N$$ 的矩阵被压成了 $$B_r \times B_c$$ 的 tile，用完即弃。
 
 ### 3. HBM 流量：O(N²d²/M)

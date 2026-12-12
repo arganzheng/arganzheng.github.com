@@ -346,6 +346,16 @@ flowchart LR
 
 <!-- v -->
 
+### online softmax：4 个 lane 两两合并 (m, l)
+
+![online softmax 在 warp 内并行合并 (m, l)（缩小为 4 个 lane、d = 8）](/img/in-post/shared-memory-reduction-and-softmax-online-merge.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /shared-memory-reduction-and-softmax.html 七.3，原文里这张图可以逐步播放。x = [1, 3, 2, 5, 0, 4, 6, 1]，lane t 持有 x[t] 与 x[t + 4]。局部 (m, l)：(1, 1.3679)、(4, 1.3679)、(6, 1.0183)、(5, 1.0183)；off = 2 合并时 max 小的一方乘 e^(Δm)，lane 0 是 1.3679 × e⁻⁵ + 1.0183 ≈ 1.0275；off = 1 之后 4 个 lane 都是 (6, 1.5873)。真实 32 个 lane 合并 5 步。
+</aside>
+
+<!-- v -->
+
 
 ### 批不变：规约顺序随 batch 变
 
@@ -497,6 +507,16 @@ flowchart LR
 
 <aside class="notes" markdown="1">
 原文 /attention-kernels-flashattention-and-pagedattention.html。FLOPs 略多；decode 每步读全部 KV，分页只改地址不改字节。
+</aside>
+
+<!-- v -->
+
+### 两行 Q 扫过两个 K/V tile：(m, l, O) 怎么 rescale
+
+![一个 block 沿 K/V tile 更新 (m, l, O)（缩小为 2 行 Q、2 个 tile、d = 1）](/img/in-post/attention-kernels-flash-online-tiles.svg){: style="max-height: 470px"}
+
+<aside class="notes" markdown="1">
+原文 /attention-kernels-flashattention-and-pagedattention.html 三.2，原文里这张图可以逐步播放。Q = [1, −1]，K = [1, 3, 2, 5]，V = [10, 20, 30, 40]。第 0 行 tile 1 后 m = 3、l ≈ 1.1353、O ≈ 21.35；tile 2 把 max 刷新成 5，α = e⁻² ≈ 0.1353，旧的 l、O 乘 α 后再加本块，l ≈ 1.2034、O ≈ 44.38，输出 36.88。第 1 行 max 不变，α = 1，输出 16.09。
 </aside>
 
 <!-- v -->
