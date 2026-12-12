@@ -1928,6 +1928,8 @@ sequenceDiagram
 
 > NCCL 提供通用、高度成熟的多 GPU 通信底座；`CustomAllreduce` 则针对固定拓扑和特定消息规模，压缩通用通信库在调度、缓冲区管理和同步上的额外开销。
 
+在 CUDA 上，两者之间还有一层 torch 对称内存（`SymmMemCommunicator`）：`CudaCommunicator.all_reduce()` 依次试 `CustomAllreduce`、对称内存、`pynccl`，第一个接得住的就用。H100 上 `CustomAllreduce` 接不住的消息（例如 TP=8 时超过 256 KiB）只要不超过 64 MiB，就由对称内存的 `multimem_all_reduce_` 在 NVSwitch 里完成加法，再大才交给 NCCL，见[「TP 的代价：通信」](#5-tp-的代价通信)。
+
 具体支持的 GPU 数量、架构和启用条件可能随 vLLM 版本变化，实际使用时应以对应版本的源码和运行时检查结果为准。
 
 **2.5 NCCL 的调试与调优入口**
@@ -2176,7 +2178,7 @@ Table: 分布式源码导航
 - TP 的 Column/Row 切分成对出现，每层需要 All-Reduce 同步，通信最频繁且在关键路径上，所以优先放在 NVLink 互联的卡之间；PP 只在 Stage 边界传递激活、能容忍更高延迟，适合跨机，但要面对流水线气泡，且 KV Cache 会随层被切到不同 Stage。
 - EP 的执行流程是 Router → All-to-All Dispatch → 本地 Expert 计算 → All-to-All Combine；主要瓶颈是 All-to-All 通信量、负载不均衡与小批次 GEMM 效率，常见优化包括 Token 重排、Grouped GEMM、通信与计算重叠、拓扑感知和热门 Expert 复制；EP 与 TP 可组合，通常 `TP × EP = 总 GPU 数`。
 - CP 用与 FlashAttention 同源的 Online Softmax 在 GPU 之间做"分块算 + 在线累加"，适合 64K～1M token 的超长上下文，序列较短或带宽不足时收益会被通信抵消。
-- 通信优化不能只看链路峰值带宽，要看数据走哪条物理链路、是否在关键路径、消息大小、是否引入全局同步、能否与计算重叠、拓扑是否与并行策略匹配；NCCL 是默认底座，`CustomAllreduce` 针对小张量场景。
+- 通信优化不能只看链路峰值带宽，要看数据走哪条物理链路、是否在关键路径、消息大小、是否引入全局同步、能否与计算重叠、拓扑是否与并行策略匹配；NCCL 是默认底座，`CustomAllreduce` 针对小张量场景，中等大小的消息在 H100 上由 torch 对称内存在 NVSwitch 里规约。
 - 定位通信问题的顺序是：确认物理拓扑 → 确认 NCCL 识别结果 → 用 NCCL Tests 区分通信库问题与应用问题 → 按消息规模区分延迟问题与带宽问题；目标是降低通信在完整推理路径中的可见时间，而不是让某次 All-Reduce 的基准数字最大。
 
 ## 十、自测
@@ -2222,4 +2224,4 @@ Table: 分布式源码导航
    </details>
 
 [^q0]: 由问题决定：单层放不下用 **TP**（层内按行 / 列切，每层一次 all-reduce）；单层放得下但整个模型太大用 **PP**（按层切成 stage，边界传激活）；MoE 专家太多用 **EP**（按专家切，all-to-all dispatch / combine）；上下文太长用 **CP**（按序列切，online softmax 跨卡累加）；装得下但要更多吞吐用 **DP**（整体复制，永远在最外层）。KV 状态跟着切法走：TP 下每卡持有全部 token 的 $$1/N_t$$ 个 KV head（GQA 8 头 TP8 每卡 1 头）；PP 下 KV 随层分到不同 stage；CP 下按 token 段分；DP 下各副本独立的 KV 池——所以 DP 副本之间的 prefix cache 不共享。详见[第二](#二dp-data-parallelism)至[七章](#七混合并行策略汇总)。
-[^q1]: **代价**：TP 的 all-reduce 每层都在关键路径上、通信最频繁，必须放在 NVLink 内；PP 只在 stage 边界通信、能容忍高延迟、适合跨机，但有流水线气泡且要足够多的并发请求填满；EP 的瓶颈是 all-to-all 通信量、负载不均与小批次 grouped GEMM 效率；CP 在序列短或带宽不足时收益被通信抵消。**通信优化**不看链路峰值而看：数据走哪条物理链路、是否在关键路径、消息多大、是否引入全局同步、能否与计算重叠、拓扑是否匹配；NCCL 是底座，小张量用 `CustomAllreduce`；定位顺序：物理拓扑 → NCCL 识别结果 → nccl-tests 区分库与应用 → 按消息大小分延迟 / 带宽问题。详见[第七章](#七混合并行策略汇总)、[第八章](#八通信优化推理系统的性能深水区)。
+[^q1]: **代价**：TP 的 all-reduce 每层都在关键路径上、通信最频繁，必须放在 NVLink 内；PP 只在 stage 边界通信、能容忍高延迟、适合跨机，但有流水线气泡且要足够多的并发请求填满；EP 的瓶颈是 all-to-all 通信量、负载不均与小批次 grouped GEMM 效率；CP 在序列短或带宽不足时收益被通信抵消。**通信优化**不看链路峰值而看：数据走哪条物理链路、是否在关键路径、消息多大、是否引入全局同步、能否与计算重叠、拓扑是否匹配；NCCL 是底座，小张量用 `CustomAllreduce`，H100 上 64 MiB 以内它接不住的交给 torch 对称内存（NVSwitch multimem），再大才走 NCCL；定位顺序：物理拓扑 → NCCL 识别结果 → nccl-tests 区分库与应用 → 按消息大小分延迟 / 带宽问题。详见[第七章](#七混合并行策略汇总)、[第八章](#八通信优化推理系统的性能深水区)。
