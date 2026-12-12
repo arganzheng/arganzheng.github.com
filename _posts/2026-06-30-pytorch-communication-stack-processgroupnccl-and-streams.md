@@ -477,7 +477,7 @@ flowchart TB
     Q{"asyncOp？"}
     A1["<b>② 内部 stream</b><br/>• ncclStream = ncclStreams_#91;'0'#93;<br/>• syncStream：当前 stream record ncclEvents_#91;'0'#93;，内部 stream 等它"]
     A0["<b>② 当前 stream</b><br/>• ncclStream 就是当前 stream<br/>• 不需要 event"]
-    W["<b>③ initWork</b><br/>• 构造 WorkNCCL：seq_ 加一、workStartTime_ = now<br/>• asyncOp 时把 inputs、outputs stash 进 shelf"]
+    W["<b>③ initWork</b><br/>• 构造 WorkNCCL：seq_ = seqCollective_（collective() 开头已加一）、workStartTime_ = now<br/>• asyncOp 时把 inputs、outputs stash 进 shelf"]
     F["<b>④ fn(...)</b><br/>• ncclAllReduce(..., comm, ncclStream)<br/>• 只入队，C10D_NCCL_CHECK_TIMEOUT 包着"]
     E["<b>⑤ record ncclEndEvent_</b><br/>• 记在 ncclStream 上，kernel 之后"]
     N["<b>⑥ workEnqueue</b><br/>• 先 unstash shelvesToUnstash_ 里的旧 shelf<br/>• work 进 workMetaList_，交给 watchdog<br/>• coalescing 或 CUDA Graph 捕获时跳过"]
@@ -543,6 +543,8 @@ sequenceDiagram
 ```
 
 图里有两个时间轴：CPU 的箭头是入队顺序，全部在毫秒级内完成；GPU 的虚线箭头是实际执行，可能在 CPU 已经跑到很后面时才发生。CPU 侧的"all_reduce 返回"与 GPU 侧的"NCCL kernel 开始"之间没有任何因果关系——前者只保证 kernel 已在队列里。
+
+{% include anim.html name="pytorch-communication-stack-processgroupnccl-and-streams-stash-steps" title="async all_reduce 期间 CPU、当前 stream、NCCL stream 与块 B 持有者的逐步演示（缩小为单个 rank、一块 4 MB）" %}
 
 NCCL kernel "开始执行"还有一层：即使本 rank 的 NCCL stream 轮到了它，kernel 内部的第一步是与 peer 握手（[《NCCL 架构》的「transport 与 channel」一节](/nccl-architecture-topology-channels-algorithms-and-protocols.html#六transport-与-channel)讲的 channel 上的 flag 等待），如果其他 rank 的同一次集合通信还没被启动，本 rank 的 kernel 会占着 SM 自旋等待。这是 "straggler 拖慢全局" 与 "一个 rank hang 导致全体 hang" 的物理机制。
 
@@ -656,7 +658,7 @@ u.fill_(0)                                  # 当前 stream 上的 kernel，与 
 
 ### 3. 现方案：stash 到 `TensorShelf`
 
-现在的方案是不告诉 allocator 任何事情，而是**让 `WorkNCCL` 多持有一份引用**。`collective()` 里 `work->stashed_for_allocator_safety_->stash(inputs / outputs)`，`synchronizeStream()` 里先 `ncclEndEvent_->block(currentStream)` 再 `unstash()`。顺序就是安全性的全部：unstash 之后引用归零、块回到当前 stream 的空闲池，但当前 stream 已经被插了"等 NCCL 完成"的屏障，任何复用这块内存的 kernel 都排在 NCCL kernel 之后。
+现在的方案是不告诉 allocator 任何事情，而是**让 `WorkNCCL` 多持有一份引用**。`collective()` 里 `work->stashed_for_allocator_safety_->stash(inputs / outputs)`，`synchronizeStream()` 里先 `ncclEndEvent_->block(currentStream)` 再 `unstash()`。顺序就是安全性的全部：unstash 之后 shelf 不再持有引用，块一旦回到当前 stream 的空闲池，当前 stream 已经被插了"等 NCCL 完成"的屏障，任何复用这块内存的 kernel 都排在 NCCL kernel 之后。用户手里的 `work` 也持有这个 tensor（all_reduce 的输出就是 `t`，`collective()` 把它存进 `work->outputs_` 和 future），所以块要等 `wait()` 之后 `work` 也释放才回池；shelf 防的是另一种情况：`work` 在 `wait()` 之前就被丢掉，watchdog 手里那份 `WorkNCCL` 拷贝不带 `outputs_`，只剩 shelf 留着块。
 
 用上一节那段代码的时间线对比两种情况（横轴是时间，stream 行上的色块是 GPU 上实际执行的 kernel，斜线块是 stream 在等 event，CPU 一行是入队顺序）：
 

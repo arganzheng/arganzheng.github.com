@@ -510,6 +510,16 @@ block 不会被抢占，优先级只决定下一个空出来的 SM 给谁。`TOR
 
 <!-- v -->
 
+### async all_reduce 逐时刻：两条 stream 与块 B 的持有者
+
+![async all_reduce 时 CPU、当前 stream、NCCL stream 与块 B 持有者的逐时刻变化](/img/in-post/pytorch-communication-stack-processgroupnccl-and-streams-stash-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /pytorch-communication-stack-processgroupnccl-and-streams.html 四.3，原文里这张图可以逐步播放。块 B = 0x7f3a00000000、4 MB。all_reduce 返回时 B 有 3 个持有者：t、work（`outputs_` 与 future）、shelf；`del t` 后剩 2 个，u 拿到另一块 C。`wait()` 先在当前 stream 上插对 `ncclEndEvent_` 的等待，再 unstash，剩 work 1 个；`del work` 后 B 才回池，v 拿到 B，v.fill_ 排在屏障后，NCCL kernel 完成才执行。
+</aside>
+
+<!-- v -->
+
 ### 推理为什么绕开 ProcessGroupNCCL
 
 ![PyNccl 与 ProcessGroupNCCL 的一次 all_reduce：少走了哪几步](/img/in-post/pytorch-communication-stack-processgroupnccl-and-streams-pynccl-vs-pg.svg){: style="max-height: 440px"}
@@ -584,6 +594,16 @@ block 不会被抢占，优先级只决定下一个空出来的 SM 给谁。`TOR
 ### 六类 hang：4 个 rank 各停在哪里
 
 ![六类 hang：4 个 rank 各停在哪里](/img/in-post/nccl-tests-tuning-and-debugging-hangs-six-hangs.svg){: style="max-height: 440px"}
+
+<!-- v -->
+
+### rank 2 少调一次：账本、hang 与 fr_trace 配对
+
+![rank 2 少调一次 all_reduce：Flight Recorder 账本、hang、dump 与 fr_trace 配对](/img/in-post/nccl-tests-tuning-and-debugging-hangs-fr-skip-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /nccl-tests-tuning-and-debugging-hangs.html 六.5，原文里这张图可以逐步播放。seq 4 = [1M]、5 = [2M]、6 = [3M]；rank 2 跳过 [2M]，它的 [3M] 记在 seq 5。NCCL kernel 不带序号，三个 [2M] 与 [3M] 配成第 5 次，字节数对不上，全体自旋；10 分钟后每个 rank 超时、dump。fr_trace 从 rank 0 的第一条起按 `collective_seq_id` 找对手：seq 4 FULLY_MATCHED，seq 5 SIZE_OR_SYNTAX_MISMATCH，culprit = rank 2，之后不再配对。每次都是 [1M] 时一路配对成功（数据已错位），到 seq 7 rank 2 缺条目才 hang。
+</aside>
 
 <!-- v -->
 

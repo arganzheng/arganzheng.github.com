@@ -1,0 +1,121 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "caption": "t = torch.randn(N) 在当前 stream 上分配块 B（4 MB），randn 入队后 GPU 开始执行。此时 B 只有一个持有者：Python 变量 t。",
+   "show": [
+    "c1",
+    "cur1",
+    "h1"
+   ]
+  },
+  {
+   "caption": "dist.all_reduce(t, async_op=True) 进入 collective()：seqCollective_ 加一，ncclStream 取内部 stream；syncStream 在当前 stream 上 record ncclEvents_[key]（排在 randn 之后），再让 NCCL stream 等这个 event。",
+   "code": "syncStream(device, ncclEvents_[key], ncclStream);",
+   "show": [
+    "c2",
+    "cur2",
+    "n2"
+   ]
+  },
+  {
+   "caption": "initWork 构造 WorkNCCL，collective() 把 outputs 存进 work->outputs_ 和 future（all_reduce 的输出就是 t），再把 inputs、outputs stash 进 shelf：B 的持有者 1 → 3。",
+   "code": "work->stashed_for_allocator_safety_->stash(inputs);",
+   "show": [
+    "c3",
+    "h3"
+   ],
+   "merge": {
+    "h3": [
+     "h1",
+     "c2"
+    ]
+   }
+  },
+  {
+   "caption": "fn 调 ncclAllReduce(..., comm, ncclStream)：AllReduce kernel 排进 NCCL stream，排在对 ncclEvents_ 的等待之后。这一步只入队，CPU 不等 GPU。",
+   "code": "fn(inputs[0], outputs[0], comm, ncclStream),",
+   "show": [
+    "c4",
+    "n4"
+   ]
+  },
+  {
+   "caption": "NCCL stream 上 record ncclEndEvent_，排在 kernel 之后；workEnqueue 把 work 的一份拷贝放进 workMetaList_ 交给 watchdog（拷贝不带 outputs_，只共享 shelf），all_reduce 返回 work。这时 GPU 可能还在跑 randn。",
+   "code": "work->ncclEndEvent_->record(ncclStream);",
+   "show": [
+    "c5",
+    "n5",
+    "cur5"
+   ]
+  },
+  {
+   "caption": "del t：持有者 3 → 2，还剩 work 和 shelf，B 不回池。u = torch.empty(N) 从池里拿到的是另一块 C，u.fill_(0) 在当前 stream 上写 C，和 NCCL kernel 不碰同一块显存。",
+   "show": [
+    "c6",
+    "cur6",
+    "h6"
+   ],
+   "move": {
+    "h6": "h3"
+   }
+  },
+  {
+   "caption": "GPU 上 randn 跑完，ncclEvents_ 触发，NCCL stream 放行，AllReduce kernel 开始：先与其他 rank 握手，别的 rank 还没到就占着 SM 自旋。",
+   "show": [
+    "cur7",
+    "n7"
+   ],
+   "move": {
+    "cur7": "cur1",
+    "n7": "n2"
+   }
+  },
+  {
+   "caption": "work.wait() 走 synchronizeStream()：在当前 stream 上插一个对 ncclEndEvent_ 的等待（cudaStreamWaitEvent），CPU 立即往下走。",
+   "code": "ncclEndEvent_->block(currentStream);",
+   "show": [
+    "c8",
+    "cur8"
+   ]
+  },
+  {
+   "caption": "屏障插好之后才 unstash（源码注释：THIS MUST HAPPEN AFTER THE BLOCKING CALL ABOVE）：shelf 放手，持有者 2 → 1，只剩 work。",
+   "code": "stashed_for_allocator_safety_->unstash();",
+   "show": [
+    "c9",
+    "h9"
+   ],
+   "move": {
+    "h9": "h6"
+   }
+  },
+  {
+   "caption": "del work：最后一个持有者没了，B 回到当前 stream 的空闲池；v = torch.empty(N) 拿到 B。v.fill_(1) 入队在当前 stream 上，排在 ⑧ 的屏障后面，NCCL kernel 没完成它就不会开始。",
+   "show": [
+    "c10",
+    "h10",
+    "cur10"
+   ],
+   "move": {
+    "h10": "h9"
+   }
+  },
+  {
+   "caption": "NCCL kernel 完成，ncclEndEvent_ 触发，当前 stream 的屏障解除，v.fill_ 这时才写 B。B 从 t 换到 v，中间没有两条 stream 同时写它。",
+   "show": [
+    "n11",
+    "cur11"
+   ],
+   "move": {
+    "n11": "n4"
+   },
+   "merge": {
+    "cur11": [
+     "cur8",
+     "n5"
+    ]
+   }
+  }
+ ]
+}

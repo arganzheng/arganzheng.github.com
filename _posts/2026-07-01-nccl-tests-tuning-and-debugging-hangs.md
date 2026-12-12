@@ -597,7 +597,7 @@ NCCL 的环境变量绝大多数经 `NCCL_PARAM` 宏定义（`src/include/param.
 
 ### 4. 缓冲：`NCCL_BUFFSIZE`
 
-`NCCL_BUFFSIZE`（`src/init.cc`）是每个 channel 每个方向的 Simple 协议 buffer，默认 `DEFAULT_BUFFSIZE` = 4 MiB，分成 `NCCL_STEPS` 个 slot 做流水。它决定了跨机传输的每一步在途字节数：跨机 α ≈ 10 µs、β = 50 GB/s 时，一个 4 MiB 的 buffer 分 8 步、每步 512 KB，在途数据 512 KB / 50 GB/s ≈ 10 µs，刚好覆盖一步的延迟。长距离（跨机房、高延迟 RoCE）链路上带宽平台上不去、且 `ib_write_bw` 正常，可以试 8 MiB 或 16 MiB；节点内 NVLink 上改它几乎没有效果。`NCCL_LL_BUFFSIZE`、`NCCL_LL128_BUFFSIZE` 同理但更少需要动。
+`NCCL_BUFFSIZE`（`src/init.cc`）是每个 channel 每个方向的 Simple 协议 buffer，默认 `DEFAULT_BUFFSIZE` = 4 MiB，分成 `NCCL_STEPS` 个 slot 做流水。它决定了一条连接上最多有多少字节在途：发送方最多比对端确认过的进度超前 `NCCL_STEPS` = 8 个 slot（`src/device/prims_simple.h` 的 `waitPeer`），也就是整块 4 MiB。线路不空转要求在途字节不少于 β × 延迟：跨机 α ≈ 10 µs、β = 50 GB/s 时是 500 KB，约一个 512 KB 的 slot；整块 4 MiB 按 50 GB/s 能盖住约 84 µs 的延迟。长距离（跨机房、高延迟 RoCE）链路上延迟超过这个量级，带宽平台上不去、且 `ib_write_bw` 正常，可以试 8 MiB 或 16 MiB；节点内 NVLink 上改它几乎没有效果。`NCCL_LL_BUFFSIZE`、`NCCL_LL128_BUFFSIZE` 同理但更少需要动。
 
 ![NCCL_BUFFSIZE：8 个 slot 流水，在途数据要盖住一步延迟](/img/in-post/nccl-tests-tuning-and-debugging-hangs-buffsize.svg)
 
@@ -674,7 +674,7 @@ Table: 参数分类：该动、少动、几乎不动
 
 [《NCCL 架构：拓扑探测、channel、算法与协议》的「执行期：enqueue、kernel 与 proxy」一节](/nccl-architecture-topology-channels-algorithms-and-protocols.html#九执行期enqueuekernel-与-proxy)讲过 NCCL kernel 的工作方式：每个 channel 的 block 在 device 内存的 flag 上自旋，等对端把数据和 flag 写过来；数据到了就处理、再向下一跳写。**没有任何一处有超时**——kernel 不知道"对端应该在多久内到"，也没有心跳。[《PyTorch 的通信栈》的「stream 语义」一节](/pytorch-communication-stack-processgroupnccl-and-streams.html#四stream-语义一次-all_reduce-的-streamevent-之舞)讲过 CPU 侧：`ncclAllReduce` 在 enqueue 之后立即返回，Python 线程继续往下走，直到下一个需要 GPU 结果的同步点（`.item()`、`torch.cuda.synchronize()`、下一步的 `loss.backward()` 隐含的依赖）才阻塞在 `cudaStreamSynchronize` 或 event 等待上。
 
-于是一个 rank 少调一次 all_reduce 的后果是：其他 63 个 rank 的 kernel 在等它的数据，它们的 CPU 线程阻塞在同步点，日志停在同一行；而它自己已经跑到下一次 all_reduce 并阻塞在那里——它的 kernel 在等其他人。所有人都在等，没有人会报错。唯一会打破这个僵局的是 ProcessGroupNCCL 的 watchdog：每个 `WorkNCCL` 从创建起计时，超过 `opTimeout_` 就判定 timeout（`WorkNCCL::checkTimeout`），日志里出现 `Watchdog caught collective operation timeout: WorkNCCL(SeqNum=…, OpType=ALLREDUCE, NumelIn=…, NumelOut=…, Timeout(ms)=600000) ran for 600xxx milliseconds before timing out.`——这条会在**每一个** rank 上出现，因为每个 rank 都有一个等不到的 work。
+于是一个 rank 少调一次 all_reduce 的后果是：它的下一次 all_reduce 在 communicator 上与其他 63 个 rank 的这一次配成一对——NCCL kernel 不带序号，各 rank 按入队顺序配对。两次大小不同（多数情况）时收发字节数对不上，所有 kernel 都在 flag 上自旋，CPU 线程阻塞在同步点，日志停在同一行；每次大小都相同时这一次会"成功"（错位的两步数据加在一起），错位一路延续到最后一次：别人多出的那次 all_reduce 没有对手，这时才 hang。所有人都在等，没有人会报错。唯一会打破这个僵局的是 ProcessGroupNCCL 的 watchdog：每个 `WorkNCCL` 从创建起计时，超过 `opTimeout_` 就判定 timeout（`WorkNCCL::checkTimeout`），日志里出现 `Watchdog caught collective operation timeout: WorkNCCL(SeqNum=…, OpType=ALLREDUCE, NumelIn=…, NumelOut=…, Timeout(ms)=600000) ran for 600xxx milliseconds before timing out.`——这条会在**每一个** rank 上出现，因为每个 rank 都有一个等不到的 work。
 
 所以 hang 的排查等价于回答一个问题：**是所有 rank 都在等同一个不存在的东西（网络/硬件/死进程），还是有一个 rank 在等别的东西（调用不一致）？** 前者看基础设施，后者看代码。
 
@@ -807,7 +807,7 @@ python -m torch.distributed.flight_recorder.fr_trace /shared/fr_dumps/${JOB_ID}/
 #   -o db.pkl                        导出扁平数据库
 ```
 
-它的算法：把每个 rank 的条目按 PG 分组、按 `collective_seq_id` 排序，然后对每个 PG 从最小的序号开始，取所有 rank 在该序号上的条目互相比对（`utils.py` 的 `match_one_event`），得到 `types.py` 里的 `MatchState`，一共六种：
+它的算法（`builder.py` 的 `build_collectives`）：先把各 rank 的条目按 `record_id` 截到共同的起点（`align_trace_from_beginning`），然后贪心配对：每轮取第一个 rank 剩下的第一条 entry，到其他 rank 里找同一 PG、同一 `collective_seq_id` 的条目逐个比对（`utils.py` 的 `check_current_entry_match` 调 `match_one_event`），配齐的一组移出，再取下一条。一个 PG 出现第一处不匹配之后，后面的条目不再算配对成功（源码注释：配对可能已经错位），只记成 NCCLCall。比对结果是 `types.py` 里的 `MatchState`，一共六种：
 
 | MatchState | 含义 | 对应 hang 类别 |
 |---|---|---|
@@ -855,7 +855,9 @@ Table: ② 类 E-卡住（环境）：rank 5 比别人少一条，且它的最�
 
 Table: ③ 类 F（网络 / 硬件）：全部 rank 完全一致，都停在 seq 6、都是 S
 
-类 B 有一种歧义：如果每一步的 all_reduce 大小完全相同，跳过一次的 rank 在后续每个序号上的形状都与别人一致，匹配会一路 `FULLY_MATCHED`，直到最后一个序号上别人有条目、它没有——这时报的是 `COLLECTIVE_STATE_MISMATCH` 或缺失条目，指向同一个 rank，只是不能告诉你它是在哪一步跳过的。真实训练里 DDP bucket、FSDP 各层参数的形状各不相同，所以这个歧义很少出现；第十章 `hang_lab/` 的脚本故意让每步大小不同，就是为了让匹配结果无歧义。
+类 B 有一种歧义：如果每一步的 all_reduce 大小完全相同，跳过一次的 rank 在后续每个序号上的形状都与别人一致，匹配会一路 `FULLY_MATCHED`，直到最后一个序号上别人有条目、它没有——这时报的是缺失条目（`Not all ranks joining collective`），指向同一个 rank，只是不能告诉你它是在哪一步跳过的。真实训练里 DDP bucket、FSDP 各层参数的形状各不相同，所以这个歧义很少出现；第十章 `hang_lab/` 的脚本故意让每步大小不同，就是为了让匹配结果无歧义。
+
+{% include anim.html name="nccl-tests-tuning-and-debugging-hangs-fr-skip-steps" title="rank 2 少调一次 all_reduce：Flight Recorder 账本、hang、dump 与 fr_trace 配对的逐步演示（缩小为 4 个 rank）" %}
 
 ### 6. `TORCH_NCCL_DESYNC_DEBUG`
 
