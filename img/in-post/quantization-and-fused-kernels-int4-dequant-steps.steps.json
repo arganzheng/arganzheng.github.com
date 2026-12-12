@@ -1,0 +1,128 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "caption": "lop3 一条指令算 (q & 0x000f000f) | 0x64006400：两个半字各留最低 4 bit（e0 = 5、e4 = 14），塞进 FP16 1024 的尾数，得 0x640E6405。按 FP16 读，低半字 0x6405 = 1029，高半字 0x640E = 1038，没有 int → float 的 cvt。",
+   "code": "int lo = lop3<(0xf0 & 0xcc) | 0xaa>(q, LO, EX);",
+   "show": [
+    "l-lo",
+    "lo-y",
+    "lo-x",
+    "op-1"
+   ],
+   "merge": {
+    "lo-y": [
+     "q-4"
+    ],
+    "lo-x": [
+     "q-0"
+    ]
+   }
+  },
+  {
+   "caption": "一条 __hsub2 同时减两个半字的 0x6408 = 1032 = 1024 + 8：去掉 magic 1024，再减零点 8。e0：1029 − 1032 = −3；e4：1038 − 1032 = 6。",
+   "code": "frag_b[0] = __hsub2(*reinterpret_cast<half2*>(&lo), *reinterpret_cast<const half2*>(&SUB));",
+   "show": [
+    "l-f00",
+    "f00-y",
+    "f00-x",
+    "op-2"
+   ],
+   "merge": {
+    "f00-y": [
+     "lo-y"
+    ],
+    "f00-x": [
+     "lo-x"
+    ]
+   }
+  },
+  {
+   "caption": "掩码换成 0x00f000f0，取 bit 4..7（e1 = 9、e5 = 0）。它们落在尾数第 4..7 位，表示的值是 1024 + 16q：0x6490 = 1168，0x6400 = 1024。",
+   "code": "int hi = lop3<(0xf0 & 0xcc) | 0xaa>(q, HI, EX);",
+   "show": [
+    "l-hi",
+    "hi-y",
+    "hi-x",
+    "op-3"
+   ],
+   "merge": {
+    "hi-y": [
+     "q-5"
+    ],
+    "hi-x": [
+     "q-1"
+    ]
+   }
+  },
+  {
+   "caption": "__hfma2 乘 0x2c00 = 1/16、加 0xd480 = −72（= −(1024/16 + 8)），一条指令同时去掉 16 倍、magic 和零点：1168 / 16 − 72 = 1，1024 / 16 − 72 = −8。这次调用到此结束：4 个元素、4 条指令，写满 frag_b[0]、frag_b[1] 两个 half2。",
+   "code": "frag_b[1] = __hfma2(*reinterpret_cast<half2*>(&hi), *reinterpret_cast<const half2*>(&MUL), *reinterpret_cast<const half2*>(&ADD));",
+   "show": [
+    "l-f01",
+    "f01-y",
+    "f01-x",
+    "op-4"
+   ],
+   "merge": {
+    "f01-y": [
+     "hi-y"
+    ],
+    "f01-x": [
+     "hi-x"
+    ]
+   }
+  },
+  {
+   "caption": "灰色的 e2、e3、e6、e7 这次没碰。调用方（marlin_template.h）把 q 右移 8 位：它们挪到 bit 0..7 与 16..23，得 0x00320EB7，正好是 dequant 读的位置。",
+   "code": "b_quant_1 = b_quant_0 >> 8;",
+   "show": [
+    "l-q2",
+    "q2-0",
+    "q2-1",
+    "q2-2",
+    "q2-3",
+    "q2-4",
+    "q2-5",
+    "q2-6",
+    "q2-7",
+    "q2-hex"
+   ],
+   "move": {
+    "q2-0": "q-2",
+    "q2-1": "q-3",
+    "q2-4": "q-6",
+    "q2-5": "q-7"
+   }
+  },
+  {
+   "caption": "对 q >> 8 再调一次同一个 dequant，结果写进 frag_b1：e2、e6 → −1、−6，e3、e7 → 3、−5。一个 int32 的 8 个 INT4 共用 2 次调用、8 条指令（加 1 次移位），解成 4 个 half2。",
+   "code": "dequant_data(b_quant_1, reinterpret_cast<scalar_32bit_t*>(&frag_b1));",
+   "show": [
+    "l-f10",
+    "f10-y",
+    "f10-x",
+    "op-6a",
+    "l-f11",
+    "f11-y",
+    "f11-x",
+    "op-6b",
+    "sum"
+   ],
+   "merge": {
+    "f10-y": [
+     "q2-4"
+    ],
+    "f10-x": [
+     "q2-0"
+    ],
+    "f11-y": [
+     "q2-5"
+    ],
+    "f11-x": [
+     "q2-1"
+    ]
+   }
+  }
+ ]
+}

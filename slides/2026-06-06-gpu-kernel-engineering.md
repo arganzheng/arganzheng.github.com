@@ -649,6 +649,16 @@ flowchart TB
 
 <!-- v -->
 
+### INT4 反量化：magic number 代替 cvt
+
+![一个 int32 的 8 个 INT4 经 lop3、hsub2、hfma2 解成 4 个 half2](/img/in-post/quantization-and-fused-kernels-int4-dequant-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /quantization-and-fused-kernels.html 二.4，原文里这张图可以逐步播放。q = 0x320EB795，e0..e7 = 5, 9, 7, 11, 14, 0, 2, 3。lo = (q & 0x000f000f) | 0x64006400 = 0x640E6405，按 FP16 读是 1029、1038，hsub2 减 1032 得 −3、6；hi = 0x64006490 是 1168、1024，hfma2 乘 1/16 加 −72 得 1、−8。一次 dequant 只解 4 个元素（4 条指令）；调用方 q >> 8 = 0x00320EB7 再调一次，解出 e2、e6、e3、e7 = −1、−6、3、−5。
+</aside>
+
+<!-- v -->
+
 ### decoder layer 的其余融合
 
 | 融合 | 每元素字节 |
@@ -657,6 +667,16 @@ flowchart TB
 | RMSNorm + FP8 量化 | 7 → 3 B |
 | SiLU × up（SwiGLU 激活） | 三读一写 → 两读一写 |
 | RoPE + KV 写入 | 省一次往返；Llama-3-8B、T = 8192 时 q 与 k 共 160 MiB 读写，A100 下界约 84 µs |
+
+<!-- v -->
+
+### moe_align_block_size：一次计数排序
+
+![moe_align_block_size 计数、上取整、前缀和、原子散写（缩小为 T = 5、k = 2、E = 3、block_size = 4）](/img/in-post/quantization-and-fused-kernels-moe-align-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /quantization-and-fused-kernels.html 六.3，原文里这张图可以逐步播放。topk_ids 扁平后 [0, 2, 1, 0, 0, 1, 2, 0, 0, 1]；计数 5、3、2，上取整到 4 的倍数 8、4、4，exclusive 前缀和 0、8、12、16，num_tokens_post_pad = 16；expert_ids = [0, 0, 1, 2, −1]（缓冲区 cdiv(19, 4) = 5 个 tile）。第二个 kernel 对 cumsum_buffer[e] 原子加 1 拿位置，sorted_token_ids = 0 3 4 7 8 · · · | 2 5 9 · | 1 6 · ·，pad 位填 numel = 10。
+</aside>
 
 <!-- v -->
 

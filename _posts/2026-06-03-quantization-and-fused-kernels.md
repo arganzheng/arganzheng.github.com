@@ -205,7 +205,7 @@ INT4 没有 CUDA 类型。8 个 INT4 装进一个 `uint32_t`，第 $$j$$ 个元�
 Marlin 和 FasterTransformer 用的技巧是**不做整数到浮点的 `cvt`，而是直接把 4 位塞进一个 FP16 的尾数**。FP16 的 1024（十进制）编码是 `0x6400`：指数 $$2^{10}$$，尾数全 0。若把一个 4 位整数 $$q$$（0 到 15）放进这个编码的尾数低 4 位，得到 `0x6400 | q`，它表示的 FP16 值恰好是 $$1024 + q$$（因为尾数最低位的权重是 $$2^{10} \times 2^{-10} = 1$$）。于是 $$q = \text{fp16}(0x6400 \mid q) - 1024$$，两个 FP16 打包在一个 32 位寄存器里，一次处理两个元素：
 
 ```cpp title="Marlin dequant.h：lop3 + magic number 解 INT4"
-// csrc/quantization/marlin/dequant.h（v0.20.0）：把 int32 里的 8 个 INT4 解成 4 个 half2
+// csrc/quantization/marlin/dequant.h（v0.20.0）：解 q 里 4 个 INT4，写 2 个 half2
 // 这里的 lop3 是 PTX 的三输入逻辑运算：一条指令完成 (q & MASK) | EX
 template <>
 __device__ inline void dequant<half2, vllm::kU4B8.id(), false>(int q,
@@ -235,10 +235,13 @@ __device__ inline void dequant<half2, vllm::kU4B8.id(), false>(int q,
 1. `lo` 取每个 16 位半字的低 4 位（第 0、4 个元素），或上 `0x6400` 得到 $$1024 + q$$。
 2. `SUB = 0x6408` 是 FP16 的 $$1032 = 1024 + 8$$，一次 `__hsub2` 同时完成"减 1024"和"减零点 8"。例：$$q = 5$$ 时 `0x6405` 是 1029，减 1032 得 $$-3 = 5 - 8$$。
 3. `hi` 取 bit 4 到 7（第 1、5 个元素），它们在尾数里的位置高了 4 位，表示的值是 $$1024 + 16q$$；`MUL = 0x2c00` 是 FP16 的 $$1/16$$，`ADD = 0xd480` 是 $$-72 = -(1024/16 + 8)$$，一次 `__hfma2` 完成 $$(1024 + 16q)/16 - 72 = q - 8$$。同样 $$q = 5$$：$$1104 / 16 - 72 = -3$$。
+4. 一次调用只解 4 个元素，写满 `frag_b[0]`、`frag_b[1]`。另外 4 个（第 2、3、6、7 个）由调用方右移 8 位后再调一次：`marlin_template.h` 里 `b_quant_1 = b_quant_0 >> 8;`，两次调用分别写 `frag_b0`、`frag_b1`，一个 int32 的 8 个 INT4 解成 4 个 half2。
+
+{% include anim.html name="quantization-and-fused-kernels-int4-dequant-steps" title="一个 int32 的 8 个 INT4 经 lop3、hsub2、hfma2 解成 4 个 half2 的逐步演示" %}
 
 **四个元素、四条指令**（两条 `lop3`、一条 `hsub2`、一条 `hfma2`，均摊每元素一条），再乘 scale 是每两个元素一条 `hmul2`。BF16 版本同理，只是"magic"常数换成 `0x4300`（BF16 的 128，尾数 7 位，最低位权重 1）。这一招只用整数逻辑与 FP16 算术，比逐元素的 `cvt` + 减法 + 乘法（每元素 3 到 4 条）快得多，且不占用 Tensor Core。
 
-注意它假设权重的位排列已被预先打乱成"第 0、4 个元素在低半字，第 1、5 个在高半字"这种交错顺序——这就是 Marlin 需要 **repack** 步骤的原因之一。
+注意解出的顺序是 (e0, e4)、(e1, e5)、(e2, e6)、(e3, e7)：同一个 half2 的两个值来自相隔 16 bit 的两格。它假设权重已被预先按这个交错顺序摆好，mma fragment 需要的相邻两个权重放在 e0、e4 这样的位置——这就是 Marlin 需要 **repack** 步骤的原因之一。
 
 ## 三、Weight-only 量化 GEMM（W4A16）
 
@@ -909,7 +912,11 @@ router logits 一行只有 $$E$$ 个数（8 到 256），一个 block 一行太�
   }
 ```
 
-第四步 `_count_and_sort_expert_tokens`（另一个 kernel，多 block 并行）再扫一遍 `topk_ids`，对每个 $$i$$ 用 `atomicAdd(&cumsum[expert_id], 1)` 拿到它在该 expert 段内的位置，写 `sorted_token_ids[pos] = i`。这是一个计数排序（counting sort），两遍扫描，$$O(Tk + E)$$；同一 expert 内的 token 顺序由原子操作的到达顺序决定，不稳定，但 GEMM 不在乎。`moe_permute_unpermute_op.cu` 提供另一条路径：用 CUB 的 radix sort 对 `topk_ids` 排序得到 `permuted_idx`，然后 `expandInputRowsKernel` 真的把 $$x$$ 的行按排序结果**物化**成 `permuted_input [T*k, d]`（gather，多写一份 $$Tk \cdot d \cdot 2$$ 字节），供 CUTLASS grouped GEMM 这类需要每个 expert 的输入连续的实现使用；`finalizeMoeRoutingKernel` 是它的逆——按 `inv_permuted_idx` gather 回来并乘 `topk_weights` 求和。Triton 的 `fused_moe_kernel` 则不物化，直接用 `sorted_token_ids` 做间接寻址：
+第四步 `_count_and_sort_expert_tokens`（另一个 kernel，多 block 并行）再扫一遍 `topk_ids`，对每个 $$i$$ 用 `atomicAdd(&cumsum[expert_id], 1)` 拿到它在该 expert 段内的位置，写 `sorted_token_ids[pos] = i`。这是一个计数排序（counting sort），两遍扫描，$$O(Tk + E)$$；同一 expert 内的 token 顺序由原子操作的到达顺序决定，不稳定，但 GEMM 不在乎。
+
+{% include anim.html name="quantization-and-fused-kernels-moe-align-steps" title="moe_align_block_size 计数、上取整、前缀和、原子散写的逐步演示（缩小为 T = 5、k = 2、E = 3、block_size = 4）" %}
+
+`moe_permute_unpermute_op.cu` 提供另一条路径：用 CUB 的 radix sort 对 `topk_ids` 排序得到 `permuted_idx`，然后 `expandInputRowsKernel` 真的把 $$x$$ 的行按排序结果**物化**成 `permuted_input [T*k, d]`（gather，多写一份 $$Tk \cdot d \cdot 2$$ 字节），供 CUTLASS grouped GEMM 这类需要每个 expert 的输入连续的实现使用；`finalizeMoeRoutingKernel` 是它的逆——按 `inv_permuted_idx` gather 回来并乘 `topk_weights` 求和。Triton 的 `fused_moe_kernel` 则不物化，直接用 `sorted_token_ids` 做间接寻址：
 
 ```python title="fused_moe_kernel 用 sorted_token_ids 间接寻址"
 # vllm/model_executor/layers/fused_moe/fused_moe.py（v0.20.0）fused_moe_kernel 摘要
