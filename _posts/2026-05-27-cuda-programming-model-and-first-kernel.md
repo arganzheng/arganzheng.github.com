@@ -216,14 +216,15 @@ vector_add_f32<<<grid, block>>>(d_a, d_b, d_c, n);
 
 对应关系要分三栏看：左栏是芯片上真有的电路，右栏是写代码时用的名字，中间一栏是硬件出厂就定死、程序员改不了的执行规则。warp 属于中间一栏：
 
-![三层结构的三栏对照：物理硬件、硬件定死的执行机制、CUDA 编程模型，warp 不是电路，也没有内建变量](/img/in-post/cuda-programming-model-and-first-kernel-hw-sw-layers.svg)
+![三层结构的三栏对照（A100）：物理硬件、硬件定死的执行机制、CUDA 编程模型，warp 不是电路，也没有内建变量](/img/in-post/cuda-programming-model-and-first-kernel-hw-sw-layers.svg)
 
 **说明**：
 
-- **warp 不是一块电路**。芯片上找不到一块叫 warp 的区域，也没有「32 个 CUDA Core 固定绑成一组」：A100 每个分区只有 16 个 FP32 单元，一条 warp 的 FP32 指令要分 2 拍才发完。真实存在的是 warp 调度器和它为每个驻留 warp 保存的状态（下一条指令、active mask）。「32 个线程一起取指、一起发射、访存一起合并」是硬件定死的规则，所以图里两个 warp 框画成虚线。
+- **warp 不是一块电路**。芯片上找不到一块叫 warp 的区域，也没有「32 个 CUDA Core 固定绑成一组」：A100 每个分区只有 16 个 FP32 单元，一条 warp 的 FP32 指令要分 2 拍才发完。真实存在的是 warp 调度器和它为每个驻留 warp 保存的状态（各线程的 PC、active mask；PC 为什么是每线程一份，见[「独立线程调度」一节](#3-独立线程调度volta-之后不能再假定-lockstep)）。「32 个线程一起取指、一起发射、访存一起合并」是硬件定死的规则，所以 warp 放在中间一栏。
 - **lane 也不是一个 CUDA Core**：它是 warp 里的第 0–31 号位置，有自己的一份寄存器。32 个 lane 的数据由分区里的 16 个 FP32 单元分两拍算完，lane 和执行单元不是一一对应的。
 - **shared memory 的容量有三个数**：A100 每个 SM 有 192 KB 片上 SRAM，由 L1 和 shared memory 共用，其中最多 164 KB 可以划给 shared memory；单个 block 默认最多用 48 KB，要用更多必须先调用 `cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, bytes)` 申请（A100 上限 163 KB）。
-- **右栏的 warp 加了括号**：CUDA C++ 没有 `warpIdx` 这样的内建变量，warp 号要自己算；多维 block 要先把线程坐标线性化成 `linear_tid` 再除以 32（[「block 在硬件上如何切成 warp」一节](#5-block-在硬件上如何切成-warp)）。warp 内的线程要交换数据，用 `__shfl_down_sync` 这类带 `_sync` 后缀的原语（[「独立线程调度」一节](#3-独立线程调度volta-之后不能再假定-lockstep)）。
+- **block 之间不能同步**指普通 launch。用 `cudaLaunchCooperativeKernel` 启动、且整个 grid 能同时驻留在 GPU 上时，可以用 Cooperative Groups 的 `grid.sync()` 让所有 block 对齐，本系列不用。
+- **右栏的 warp 加了括号、画成虚线**：CUDA C++ 没有 `warpIdx` 这样的内建变量，warp 号要自己算；多维 block 要先把线程坐标线性化成 `linear_tid` 再除以 32（[「block 在硬件上如何切成 warp」一节](#5-block-在硬件上如何切成-warp)）。warp 内的线程要交换数据，用 `__shfl_down_sync` 这类带 `_sync` 后缀的原语（[「独立线程调度」一节](#3-独立线程调度volta-之后不能再假定-lockstep)）。
 
 | 概念 | 谁决定 | 典型大小 | 能做什么 / 不能做什么 |
 |---|---|---|---|
