@@ -33,7 +33,7 @@ flowchart TB
         C2["<b>host、device 与 kernel（第二章）</b><br/>• 两个处理器、两个地址空间<br/>• 三个函数限定符<br/>• 发射一个 kernel"]
         C3["<b>线程层级（第三章）</b><br/>• grid、block、thread 与内建变量<br/>• 边界检查为什么不可省<br/>• block 与 grid 大小怎么选<br/>• block 如何切成 warp"]
         C4["<b>设备内存与数据搬运（第四章）</b><br/>• cudaMalloc、cudaMemcpy、cudaFree<br/>• PyTorch 为什么不直接用它们"]
-        C5["<b>stream、event 与异步语义（第五章）</b><br/>• kernel launch 立即返回<br/>• stream 内有序，stream 间可并发<br/>• event 计时与依赖"]
+        C5["<b>stream、event 与异步语义（第五章）</b><br/>• kernel launch 立即返回<br/>• stream 内有序，stream 间可并发<br/>• 默认 stream 与其他 stream 互相同步<br/>• event 计时与依赖"]
         C6["<b>错误处理（第六章）</b><br/>• 同步错误与异步错误<br/>• CUDA_CHECK 宏<br/>• compute-sanitizer"]
         C7["<b>编译：nvcc 做了什么（第七章）</b><br/>• host、device 分离编译<br/>• -gencode 与 fatbin<br/>• compute_XX 与 sm_XX，前向兼容"]
         C2 -->|"kernel 只写一个线程，线程怎样编号"| C3
@@ -59,7 +59,7 @@ flowchart TB
 - **host、device 与 kernel**：CPU 和 GPU 各有地址空间，数据要显式拷贝；`__global__` 函数只写一个线程做什么，CPU 用 `<<<…>>>` 发射（[第二章](#二hostdevice-与-kernel)）。
 - **线程层级**：一次 launch 是一个 grid，block 整块落到一个 SM；grid 向上取整所以要边界检查，block 线性化后每 32 个线程切成一个 warp（[第三章](#三线程层级gridblockthread)）。
 - **设备内存与数据搬运**：显存的分配、拷贝、释放三个调用，以及 PyTorch 为什么用 Caching Allocator 代替它们（[第四章](#四设备内存与数据搬运)）。
-- **stream、event 与异步语义**：launch 只是把命令放进 stream；计时要用 event 记下的 GPU 时间戳（[第五章](#五streamevent-与异步语义)）。
+- **stream、event 与异步语义**：launch 只是把命令放进 stream；不指定 stream 的工作进入默认 stream，它和其他阻塞式 stream 互相等待；计时要用 event 记下的 GPU 时间戳（[第五章](#五streamevent-与异步语义)）。
 - **错误处理**：越界这类异步错误要到下一个同步点才报出，而且是粘性的；每个调用包一层检查，越界用 compute-sanitizer 定位（[第六章](#六错误处理)）。
 - **编译**：nvcc 把 device 代码编成 PTX 和 SASS 打包进 fatbin，运行时 driver 挑匹配的 SASS 或 JIT 编译 PTX（[第七章](#七编译nvcc-做了什么)）。
 - **warp 的执行方式**：每条指令带一个 active mask，warp 内分支两路都走；Volta 之后不能假定 lockstep（[第八章](#八warp-的执行方式)）。
@@ -126,13 +126,13 @@ Table: CUDA 程序里几类对象的创建时机、存放位置、寿命与可�
 | 二 | host、device 与 kernel | 两个处理器、两个地址空间<br/>三个函数限定符<br/>发射一个 kernel |
 | 三 | 线程层级：grid、block、thread | 三层结构与内建变量<br/>边界检查为什么不可省<br/>block 与 grid 大小怎么选<br/>block 如何切成 warp |
 | 四 | 设备内存与数据搬运 | cudaMalloc / cudaMemcpy / cudaFree，以及 PyTorch 为什么不直接用它们 |
-| 五 | stream、event 与异步语义 | kernel launch 是异步的<br/>stream<br/>event 的计时与依赖<br/>cudaDeviceSynchronize 的代价 |
+| 五 | stream、event 与异步语义 | kernel launch 是异步的<br/>stream<br/>默认 stream 与其他 stream 的同步<br/>event 的计时与依赖<br/>cudaDeviceSynchronize 的代价 |
 | 六 | 错误处理 | 同步错误与异步错误<br/>一个 `CUDA_CHECK` 宏<br/>compute-sanitizer |
 | 七 | 编译：nvcc 做了什么 | host/device 分离编译<br/>-arch / -gencode 与 fatbin<br/>`compute_XX` 与 `sm_XX`<br/>两个必备的编译选项 |
 | 八 | warp 的执行方式 | 一条指令一个 mask<br/>分支发散的代价<br/>独立线程调度<br/>active mask 与部分 warp |
 | 九 | 第一个 kernel 的测量 | 先算理论<br/>L2 flush 为什么必要<br/>完整 C++ 程序与 bench 脚手架<br/>PyTorch 侧等价脚手架<br/>结果应该落在哪里 |
 | 十 | 本文小结 | 要点回顾与速查表 |
-| 十一 | 自测 | 5 道题 |
+| 十一 | 自测 | 6 道题 |
 
 Table: 本文的章节安排
 
@@ -140,7 +140,7 @@ Table: 本文的章节安排
 
 ### 1. 两个处理器、两个地址空间
 
-一个 CUDA 程序同时运行在两个处理器上。**host** 是 CPU 和它的内存；**device** 是 GPU 和它的显存（[HBM](# "tip: High Bandwidth Memory，高带宽内存；A100 SXM 80GB 用的是 HBM2e")）。两边有各自独立的地址空间：host 上的指针不能在 GPU 上解引用，反之亦然。数据要从一边到另一边，必须显式拷贝（或者使用统一内存/pinned 内存这类机制，本系列不展开）。
+一个 CUDA 程序同时运行在两个处理器上。**host** 是 CPU 和它的内存；**device** 是 GPU 和它的显存（[HBM](# "tip: High Bandwidth Memory，高带宽内存；A100 SXM 80GB 用的是 HBM2e")）。两边有各自独立的地址空间：host 上的指针不能在 GPU 上解引用，反之亦然。数据要从一边到另一边，必须显式拷贝（[统一内存](# "tip: Unified Memory，cudaMallocManaged 分配的内存 host 和 device 都能用同一个指针访问，由 driver 按页在两边迁移")可以让 driver 代为迁移，本系列不展开）。
 
 控制流始终在 host 上。CPU 负责分配显存、拷贝数据、发起 GPU 上的计算、等待结果。GPU 上的计算从 **kernel** 开始：kernel 是用 `__global__` 标记、由 CPU"发射"（launch）出去的函数（kernel 也能由 GPU 上的另一个 kernel 发射，即动态并行，本系列不用）；kernel 里调用的 `__device__` 函数也在 GPU 上运行，但不能单独发射：
 
@@ -212,9 +212,18 @@ vector_add_f32<<<grid, block>>>(d_a, d_b, d_c, n);
 
 ### 1. 三层结构与内建变量
 
-一次 kernel launch 启动一个 **grid**；grid 由若干 **block** 组成；block 由若干 **thread** 组成。这三个名字对应[《GPU 为什么这样设计》](/gpu-architecture-and-roofline.html)讲的硬件层级：grid 撒满整卡，一个 block 整块落到一个 SM 上、不迁移，block 内的线程由 SM 按线性编号每 32 个连续线程切成一个 warp，每个线程是 warp 里的一个 lane：
+一次 kernel launch 启动一个 **grid**；grid 由若干 **block** 组成；block 由若干 **thread** 组成。这三个名字对应[《GPU 为什么这样设计》](/gpu-architecture-and-roofline.html)讲的硬件层级：grid 撒满整卡，一个 block 整块落到一个 SM 上、不迁移，block 内的线程由 SM 按线性编号每 32 个连续线程切成一个 warp，每个线程是 warp 里的一个 lane。
 
-![三层结构与硬件位置：Grid → Block → Thread 对应整卡 → SM → lane，warp 没有内建变量](/img/in-post/cuda-programming-model-and-first-kernel-hw-sw-layers.svg)
+对应关系要分三栏看：左栏是芯片上真有的电路，右栏是写代码时用的名字，中间一栏是硬件出厂就定死、程序员改不了的执行规则。warp 属于中间一栏：
+
+![三层结构的三栏对照：物理硬件、硬件定死的执行机制、CUDA 编程模型，warp 不是电路，也没有内建变量](/img/in-post/cuda-programming-model-and-first-kernel-hw-sw-layers.svg)
+
+**说明**：
+
+- **warp 不是一块电路**。芯片上找不到一块叫 warp 的区域，也没有「32 个 CUDA Core 固定绑成一组」：A100 每个分区只有 16 个 FP32 单元，一条 warp 的 FP32 指令要分 2 拍才发完。真实存在的是 warp 调度器和它为每个驻留 warp 保存的状态（下一条指令、active mask）。「32 个线程一起取指、一起发射、访存一起合并」是硬件定死的规则，所以图里两个 warp 框画成虚线。
+- **lane 也不是一个 CUDA Core**：它是 warp 里的第 0–31 号位置，有自己的一份寄存器。32 个 lane 的数据由分区里的 16 个 FP32 单元分两拍算完，lane 和执行单元不是一一对应的。
+- **shared memory 的容量有三个数**：A100 每个 SM 有 192 KB 片上 SRAM，由 L1 和 shared memory 共用，其中最多 164 KB 可以划给 shared memory；单个 block 默认最多用 48 KB，要用更多必须先调用 `cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, bytes)` 申请（A100 上限 163 KB）。
+- **右栏的 warp 加了括号**：CUDA C++ 没有 `warpIdx` 这样的内建变量，warp 号要自己算；多维 block 要先把线程坐标线性化成 `linear_tid` 再除以 32（[「block 在硬件上如何切成 warp」一节](#5-block-在硬件上如何切成-warp)）。warp 内的线程要交换数据，用 `__shfl_down_sync` 这类带 `_sync` 后缀的原语（[「独立线程调度」一节](#3-独立线程调度volta-之后不能再假定-lockstep)）。
 
 | 概念 | 谁决定 | 典型大小 | 能做什么 / 不能做什么 |
 |---|---|---|---|
@@ -254,7 +263,7 @@ if (row < M && col < N) out[row * N + col] = ...;
 
 grid 大小是向上取整算出来的，所以最后一个 block 里通常有一部分线程对应的索引 $$i \ge n$$。没有 `if (i < n)`，这些线程会越界读写，后果从静默地写坏相邻缓冲区到 `cudaErrorIllegalAddress` 都有可能，而且——后面第六章会讲——这个错误不会在 launch 时报出来。
 
-唯一可以省掉边界检查的情形是 host 侧已经保证 $$n$$ 是 block 大小的整数倍，且这个保证写成了 `assert` 或 `TORCH_CHECK`。
+唯一可以省掉边界检查的情形是 host 侧已经保证 $$n$$ 是 block 大小的整数倍，且这个保证写成了 `assert` 或 `TORCH_CHECK`（PyTorch C++ 的检查宏，条件不成立时抛出带说明的异常）。
 
 ### 3. block 大小怎么选
 
@@ -262,7 +271,7 @@ grid 大小是向上取整算出来的，所以最后一个 block 里通常有�
 
 - **必须是 32 的倍数。** block 在硬件上被切成 warp，每 32 个线程一个；block 大小 100 会得到 4 个 warp，其中最后一个只有 4 个线程有效，剩下 28 个 lane 的执行槽位白白浪费。
 - **128–256 是最常见的选择。** 上限是 1024。太小（比如 32）会让每个 SM 上驻留的 block 数触到"每 SM 最多 32 个 block"的限制，从而无法填满每 SM 2048 线程的容量；太大则让 block 成为粗粒度的调度单位，寄存器和 shared memory 的分配也更难与 SM 的容量匹配。
-- **与 occupancy 的关系。** 一个 SM 能同时驻留多少个 block，由寄存器（65536 个 / SM）、shared memory、最大 32 block/SM、最大 2048 线程/SM 四个上限中最紧的那个决定；block 大小是这个计算的输入之一，具体展开留给[《访存合并与 elementwise kernel》](/memory-coalescing-and-elementwise-kernels.html)的[「grid-stride loop 与占用率」一章](/memory-coalescing-and-elementwise-kernels.html#四grid-stride-loop-与占用率)。
+- **与 occupancy 的关系。** occupancy 是一个 SM 上实际驻留的 warp 数占上限 64 的比例（[《GPU 为什么这样设计》的「驻留」一节](/gpu-architecture-and-roofline.html#4-驻留2048-个线程64-个-warp32-个-block)）。一个 SM 能同时驻留多少个 block，由寄存器（65536 个 / SM）、shared memory、最大 32 block/SM、最大 2048 线程/SM 四个上限中最紧的那个决定；block 大小是这个计算的输入之一，具体展开留给[《访存合并与 elementwise kernel》](/memory-coalescing-and-elementwise-kernels.html)的[「grid-stride loop 与占用率」一章](/memory-coalescing-and-elementwise-kernels.html#四grid-stride-loop-与占用率)。
 
 对一维 elementwise kernel，256 是一个几乎不会错的起点。
 
@@ -312,9 +321,9 @@ $$
 - `block (16, 16)`：`linear = x + 16y` → 每两行合成一个 warp，共 8 个 warp；`warp 0 = (0..15, 0) ∪ (0..15, 1)`，`warp 1 = (0..15, 2) ∪ (0..15, 3)`，…
 - `block (8, 8)`：`linear = x + 8y` → 64 线程 = 2 个 warp，每个 warp 覆盖 4 行。
 
-这个划分决定了"哪 32 个线程会同时发出访存请求"，进而决定访存能否合并、shared memory 会不会 bank conflict——[《访存合并与 elementwise kernel》](/memory-coalescing-and-elementwise-kernels.html)与[《共享内存与 reduction》](/shared-memory-reduction-and-softmax.html)的核心。二维 block 里如果把行方向放在 `y`、列方向放在 `x`，那么 (16, 16) 的 block 里一个 warp 会跨两行；对行主序矩阵，这意味着一个 warp 的 32 个访问落在两段各 64 字节的连续地址上，而不是一段 128 字节。是好是坏取决于具体 kernel，但必须先知道这件事在发生。
+这个划分决定了"哪 32 个线程会同时发出访存请求"，进而决定访存能否合并、shared memory 会不会 [bank conflict](# "tip: shared memory 分成 32 个 bank，同一 warp 的多个线程同一拍访问同一 bank 的不同地址时只能排队，详见《共享内存与 reduction》")——[《访存合并与 elementwise kernel》](/memory-coalescing-and-elementwise-kernels.html)与[《共享内存与 reduction》](/shared-memory-reduction-and-softmax.html)的核心。二维 block 里如果把行方向放在 `y`、列方向放在 `x`，那么 (16, 16) 的 block 里一个 warp 会跨两行；对行主序矩阵，这意味着一个 warp 的 32 个访问落在两段各 64 字节的连续地址上，而不是一段 128 字节。是好是坏取决于具体 kernel，但必须先知道这件事在发生。
 
-同一个 block 内的线程可以通过 shared memory 通信、用 `__syncthreads()` 同步；不同 block 之间没有这两种手段（除了原子操作与 Hopper 的 cluster）。block 一旦开始执行就不会迁移到别的 SM，且 SM 会等到 block 内所有 warp 结束才释放它占的资源。
+同一个 block 内的线程可以通过 shared memory 通信、用 `__syncthreads()` 同步；不同 block 之间没有这两种手段（除了原子操作与 Hopper 的 [cluster](# "tip: thread block cluster，Hopper（sm_90）引入：几个 block 保证同时调度到相邻的 SM 上，可以互相读写对方的 shared memory")）。block 一旦开始执行就不会迁移到别的 SM，且 SM 会等到 block 内所有 warp 结束才释放它占的资源。
 
 ## 四、设备内存与数据搬运
 
@@ -330,7 +339,61 @@ CUDA_CHECK(cudaMemcpy(h_c, d_c, bytes, cudaMemcpyDeviceToHost));       // device
 CUDA_CHECK(cudaFree(d_a));
 ```
 
-`cudaMalloc` 返回的是 device 地址空间里的指针，只能传给 kernel 或 CUDA API，不能在 host 上解引用。`cudaMemcpy` 对 host 来说是**同步**的——但同步到什么程度按方向不同（CUDA 12.6 Runtime API 的 sync-behavior 页）：
+代码里的 `CUDA_CHECK` 不是 CUDA 自带的，而是本文定义的一个宏：检查调用返回的错误码，不是 `cudaSuccess` 就打印文件、行号和错误名后退出。为什么每个调用都要包一层、宏怎么写，见[「一个 `CUDA_CHECK` 宏」一节](#2-一个-cuda_check-宏)。
+
+`cudaMalloc` 返回的是 device 地址空间里的指针，只能传给 kernel 或 CUDA API，不能在 host 上解引用。
+
+`cudaMemcpy` 的行为还取决于 host 一侧的内存是哪一种。host 内存分两种：
+
+- **pageable 内存**：`malloc`、`new`、`std::vector` 分配的普通内存。操作系统可以随时把这些页换出到磁盘，或者挪到别的物理页上。本文程序里的 `h_a`、`h_b`、`h_c` 都是这种。
+- **pinned 内存**（锁页内存）：用 `cudaMallocHost` / `cudaHostAlloc` 分配，或用 `cudaHostRegister` 把已有的一段内存登记成锁页。这些页锁在物理内存里，物理地址不会变。
+
+GPU 上的拷贝引擎用 [DMA](# "tip: Direct Memory Access，直接内存访问：拷贝引擎自己按物理地址读写 host 内存，不占用 CPU") 按物理地址搬数据，只能直接读 pinned 内存。从 pageable 内存拷贝要多走一步：
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 300}}}%%
+%% 图：pageable 与 pinned host 内存的 H2D 拷贝路径：pageable 先由 CPU 拷进 driver 的 pinned staging buffer，再由 DMA 搬到显存
+flowchart LR
+    classDef h fill:#fef3c7,stroke:#b45309
+    classDef d fill:#dbeafe,stroke:#1d4ed8
+    subgraph PG["pageable：malloc / new / std::vector"]
+        direction TB
+        P1["<b>h_a：pageable 页</b><br/>• 可能被换出或挪走"]:::h -->|"① CPU memcpy"| P2["<b>staging buffer</b><br/>• driver 自己的 pinned 内存"]:::h
+        P2 -->|"② DMA 经 PCIe"| P3["<b>d_a：显存 HBM</b>"]:::d
+    end
+    subgraph PN["pinned：cudaMallocHost / cudaHostRegister"]
+        direction TB
+        Q1["<b>h_a：pinned 页</b><br/>• 锁在物理内存里"]:::h -->|"DMA 经 PCIe 直接读"| Q3["<b>d_a：显存 HBM</b>"]:::d
+    end
+    PG ~~~ PN
+```
+
+**说明**：
+
+- **`cudaMemcpy` 没有 pageable / pinned 参数**，runtime 按 host 指针自己判断。64 位系统上 host 和 device 共用一个虚拟地址空间（[UVA](# "tip: Unified Virtual Addressing，统一虚拟寻址：host 内存和各张卡的显存分在同一个 64 位虚拟地址空间的不同区间，看地址就知道它属于谁")），`cudaMallocHost` 分配的、`cudaHostRegister` 登记的地址区间都记在 driver 里，查不到的就是 pageable。`cudaPointerGetAttributes` 能看到同样的判断（见下面的代码）。
+- **staging buffer** 是 driver 预先分配的一块 pinned 内存。pageable 数据先由 CPU 拷进去，再交给 DMA，所以 pageable 拷贝多占一次 CPU 拷贝，也不能和 kernel 真正重叠执行。
+- **pinned 内存的代价**：锁住的物理内存操作系统不能再调度，分得太多会挤占系统内存，分配本身也比 `malloc` 慢得多。一般只给反复传输的缓冲区用，例如 PyTorch `DataLoader(pin_memory=True)` 的输出。
+
+```cpp title="同一个 cudaMemcpy，runtime 按指针区分 pageable 与 pinned"
+float* h_pageable = (float*)malloc(bytes);     // pageable
+float* h_pinned = nullptr;
+CUDA_CHECK(cudaMallocHost(&h_pinned, bytes));   // pinned
+
+cudaPointerAttributes attr;
+// attr.type == cudaMemoryTypeUnregistered
+CUDA_CHECK(cudaPointerGetAttributes(&attr, h_pageable));
+// attr.type == cudaMemoryTypeHost
+CUDA_CHECK(cudaPointerGetAttributes(&attr, h_pinned));
+
+// 经 staging buffer
+CUDA_CHECK(cudaMemcpy(d_a, h_pageable, bytes, cudaMemcpyHostToDevice));
+// DMA 直接读
+CUDA_CHECK(cudaMemcpy(d_a, h_pinned, bytes, cudaMemcpyHostToDevice));
+CUDA_CHECK(cudaFreeHost(h_pinned));
+free(h_pageable);
+```
+
+`cudaMemcpy` 对 host 来说是**同步**的，但同步到什么程度要看方向和内存种类（CUDA 12.6 Runtime API 的「API synchronization behavior」页）。表里的「stream 同步」指等默认 stream 上之前提交的工作做完，stream 见[第五章](#五streamevent-与异步语义)：
 
 | 方向 | `cudaMemcpy` 什么时候返回 |
 |---|---|
@@ -341,7 +404,7 @@ CUDA_CHECK(cudaFree(d_a));
 
 Table: 同步版 `cudaMemcpy` 按拷贝方向的返回时机
 
-它隐含的是"与默认流上之前的工作有序"，不是"等待所有 GPU 工作完成"。异步版本 `cudaMemcpyAsync` 需要配合 pinned host 内存才真正异步。
+它隐含的是"与默认 stream 上之前的工作有序"，不是"等待所有 GPU 工作完成"。异步版本 `cudaMemcpyAsync` 需要配合 pinned host 内存才真正异步：源是 pageable 内存时，它同样要先经过 staging buffer，对 host 可能是同步的。
 
 还有 `cudaMemset` / `cudaMemsetAsync`，把一段显存填成某个字节值；本篇会用它来做 L2 flush。
 
@@ -349,7 +412,7 @@ Table: 同步版 `cudaMemcpy` 按拷贝方向的返回时机
 
 PyTorch 的每个 CUDA Tensor 的 Storage 背后并不是一次 `cudaMalloc`。原因是：**`cudaMalloc` 和 `cudaFree` 慢（微秒到毫秒级），并且 `cudaFree` 隐含一次设备同步**——它要等 GPU 上所有正在运行的工作结束，才能安全地回收这块内存。一个训练步里有成千次 Tensor 的创建与销毁，每次都同步会把 CPU-GPU 流水彻底打断。
 
-所以 PyTorch 用 **Caching Allocator**（`c10/cuda/CUDACachingAllocator.cpp`，v2.10.0）：向驱动申请大块显存后自己切分和复用，Tensor 释放时只是把块还回缓存池而不调 `cudaFree`。这也是为什么 `del` 一个 Tensor 后 `nvidia-smi` 显示的显存占用不会下降。本系列不展开分配器的机制；kernel 开发者需要知道的只是：从 PyTorch 拿到的 `data_ptr()` 是分配器切出来的一段地址，**分配的起点**对齐是 512 字节（分配器的最小粒度），但 `data_ptr()` 是起点加 `storage_offset`——`x[1:]` 这样的连续切片 `is_contiguous()` 为 True、指针却只偏了 2 字节（CPU 上验证：base % 16 == 0，view % 16 == 2）。所以向量化访存前要在运行时检查指针对齐，不能"放心"（[《访存合并与 elementwise kernel》的「对齐要求、`reinterpret_cast` 与尾部处理」一节](/memory-coalescing-and-elementwise-kernels.html#3-对齐要求reinterpret_cast-与尾部处理)会做这个检查）。
+所以 PyTorch 用 **Caching Allocator**（`c10/cuda/CUDACachingAllocator.cpp`，v2.10.0）：向驱动申请大块显存后自己切分和复用，Tensor 释放时只是把块还回缓存池而不调 `cudaFree`。这也是为什么 `del` 一个 Tensor 后 `nvidia-smi` 显示的显存占用不会下降。本系列不展开分配器的机制；kernel 开发者需要知道的只是：从 PyTorch 拿到的 `data_ptr()` 是分配器切出来的一段地址，**分配的起点**对齐是 512 字节（分配器的最小粒度），但 `data_ptr()` 是起点加 [`storage_offset`](# "tip: Tensor 的第一个元素相对底层 Storage 起点偏移了多少个元素；切片、view 只改它和 strides，不拷贝数据")——`x[1:]` 这样的连续切片 `is_contiguous()` 为 True、指针却只偏了 2 字节（CPU 上验证：base % 16 == 0，view % 16 == 2）。所以[向量化访存](# "tip: 一条指令读写 16 字节（如 float4），而不是 4 字节；要求地址按 16 字节对齐，详见《访存合并与 elementwise kernel》")前要在运行时检查指针对齐，不能"放心"（[《访存合并与 elementwise kernel》的「对齐要求、`reinterpret_cast` 与尾部处理」一节](/memory-coalescing-and-elementwise-kernels.html#3-对齐要求reinterpret_cast-与尾部处理)会做这个检查）。
 
 ## 五、stream、event 与异步语义
 
@@ -365,7 +428,7 @@ vector_add_f32<<<grid, block>>>(d_a, d_b, d_c, n);
 auto t1 = std::chrono::steady_clock::now();   // 只测到了 launch 的开销，kernel 可能还没开始
 ```
 
-正确的方法有两种：在 `t1` 之前加 `cudaDeviceSynchronize()`（粗糙），或者用 CUDA event 让 GPU 自己给时间戳（推荐，见第 3 小节）。
+正确的方法有两种：在 `t1` 之前加 `cudaDeviceSynchronize()`（粗糙），或者用 CUDA event 让 GPU 自己给时间戳（推荐，见[「event」一节](#4-eventgpu-侧的时间戳与依赖)）。
 
 ```mermaid
 %% 图：kernel launch 是异步的：CPU 连续发射三个 kernel 立即返回，cudaDeviceSynchronize() 才等它们完成
@@ -400,8 +463,6 @@ sequenceDiagram
 
 **stream** 是 GPU 上的一条有序工作队列。同一 stream 里的操作（kernel、memcpy、memset）严格按提交顺序执行；不同 stream 之间没有顺序保证，可以并发。
 
-不指定 stream 时，工作进入**默认 stream**（legacy default stream，编号 0）。它有一个特殊性质：与所有其他阻塞式 stream 互相同步——默认 stream 上的操作要等其他 stream 上已提交的工作完成，反之亦然。这让它安全但不适合并发。
-
 创建自己的 stream：
 
 ```cpp title="创建自己的 stream 并只等它"
@@ -416,9 +477,47 @@ CUDA_CHECK(cudaStreamDestroy(stream));
 
 ![同一 stream 与多 stream 的时间线](/img/in-post/2026-05-12-cuda-programming-model-and-first-kernel-stream-timelines.svg)
 
-在 PyTorch 扩展里，永远用 `at::cuda::getCurrentCUDAStream()` 拿当前 stream 再传给 launch，否则你的 kernel 会跑在默认 stream 上，与 PyTorch 自己的 stream 之间失去顺序保证（或者因默认 stream 的全局同步语义拖慢一切）。
+第三条时间线里默认 stream 为什么会把并发变回串行，下一节展开。
 
-### 3. event：GPU 侧的时间戳与依赖
+### 3. 默认 stream 与其他 stream 的同步
+
+launch 时不给第 4 个参数（`kernel<<<grid, block>>>`），或者调用不带 stream 参数的 API（`cudaMemcpy`），工作进入**默认 stream**：编号 0（代码里写 `0` 或 `nullptr`），全称 legacy default stream。它和其他 stream 一样，自己内部按提交顺序串行；特殊之处在于它和别的 stream 之间也有顺序。
+
+先分清两类 stream：
+
+- **阻塞式 stream**：`cudaStreamCreate(&s)` 创建的 stream，默认就是这一类。「阻塞」指它会被默认 stream 挡住，不是指它阻塞 CPU。
+- **非阻塞 stream**：`cudaStreamCreateWithFlags(&s, cudaStreamNonBlocking)` 创建，和默认 stream 之间没有任何隐式同步。
+
+看一个例子：四个 kernel 依次提交到四条 stream。
+
+```cpp title="四个 kernel 提交到 s1、默认 stream、s2、s3"
+cudaStream_t s1, s2, s3;
+CUDA_CHECK(cudaStreamCreate(&s1));                                  // 阻塞式
+CUDA_CHECK(cudaStreamCreate(&s2));                                  // 阻塞式
+CUDA_CHECK(cudaStreamCreateWithFlags(&s3, cudaStreamNonBlocking));  // 非阻塞
+
+kernel_a<<<grid, block, 0, s1>>>(...);
+kernel_b<<<grid, block>>>(...);          // 默认 stream
+kernel_c<<<grid, block, 0, s2>>>(...);
+kernel_d<<<grid, block, 0, s3>>>(...);
+```
+
+![legacy 默认 stream 与其他 stream 的同步：B 等之前提交的 A，之后提交的 C 等 B，非阻塞 stream 上的 D 不受影响](/img/in-post/cuda-programming-model-and-first-kernel-default-stream.svg)
+
+**说明**：
+
+- **向前等**：B 在默认 stream 上，要等**在它之前**提交到所有阻塞式 stream 的工作（这里是 s1 上的 A）做完才开始，哪怕 A 和 B 没有任何数据关系。
+- **向后挡**：C 在 B **之后**提交到阻塞式的 s2，要等 B 做完才开始。所以 A → B → C 串成了一条线，本可以并发的 A 和 C 也错开了。
+- **非阻塞 stream 不参与**：D 在 s3 上，不等 A、B、C，提交后就能和 A 一起跑。
+- **等待发生在 GPU 一侧**：四次 launch 都立刻返回，CPU 一点都不等，这和 `cudaDeviceSynchronize` 不是一回事。
+
+这条规则让只用默认 stream 写的代码不用操心和其他 stream 的顺序；代价是只要有一个操作落到默认 stream 上，多 stream 的并发就在那里断开。
+
+还有一种默认 stream：用 `nvcc --default-stream per-thread` 编译（或在包含 CUDA 头文件之前定义宏 `CUDA_API_PER_THREAD_DEFAULT_STREAM`），每个 host 线程得到自己的默认 stream。它和自己创建的普通 stream 一样，不再与其他 stream 隐式同步；但它不算非阻塞 stream，程序里如果还显式用了 legacy 默认 stream（`cudaStreamLegacy`），两者之间仍然互相同步（CUDA 12.6 Runtime API 的「Stream synchronization behavior」页）。
+
+**PyTorch 扩展要传当前 stream**：永远用 `at::cuda::getCurrentCUDAStream()` 拿当前 stream 再传给 launch。PyTorch 默认的当前 stream 就是 legacy 默认 stream，不传时碰巧一致；但用户一旦写了 `with torch.cuda.stream(s):`，`s` 来自 PyTorch 的 stream 池，池里的 stream 都用 `cudaStreamNonBlocking` 创建（`c10/cuda/CUDAStream.cpp` 的 `kDefaultFlags`，v2.10.0）。这时你的 kernel 落在默认 stream 上，和 `s` 之间没有任何顺序：前一个算子还没把输入写完，你的 kernel 就可能开始读。
+
+### 4. event：GPU 侧的时间戳与依赖
 
 **event** 是插进 stream 里的一个标记。GPU 执行到它时记录当前时间，CPU 可以等待它，也可以查两个 event 之间的时间差：
 
@@ -442,13 +541,13 @@ CUDA_CHECK(cudaEventElapsedTime(&ms, start, stop));   // 毫秒，分辨率约 0
 
 event 还可以用于 stream 之间建立依赖（`cudaStreamWaitEvent`），本系列用到的地方不多。
 
-### 4. `cudaDeviceSynchronize` 的代价
+### 5. `cudaDeviceSynchronize` 的代价
 
 `cudaDeviceSynchronize()` 让 CPU 阻塞直到 GPU 上**所有** stream 的所有工作完成。它简单、可靠，是调试时定位错误的最直接手段。但在生产代码里它是最昂贵的一类调用：
 
 - CPU 停止发射新工作，GPU 队列被排空；
 - GPU 做完最后一个 kernel 后必须等 CPU 醒来、再发射下一个 kernel、再等 launch 延迟——中间几微秒到几十微秒 GPU 是空的；
-- 一个 decode step 里有几百个小 kernel，每个只跑十几微秒，任何一次同步造成的气泡都与 kernel 本身同量级。
+- LLM 推理的一个 [decode step](# "tip: 生成阶段的一步：为每个请求产生一个新 token，要把整个模型的每一层各跑一遍") 里有几百个小 kernel，每个只跑十几微秒，任何一次同步造成的空档（气泡）都与 kernel 本身同量级。
 
 PyTorch 里 `.item()`、`.cpu()`、打印一个 CUDA Tensor 都隐含这种同步；这也是 `torch.cuda.set_sync_debug_mode` 存在的原因。kernel 开发者的原则：**只在 benchmark 与调试代码里同步，正式路径里让 stream 自己排序。**
 
@@ -507,7 +606,7 @@ launch 之后的习惯写法是 `CUDA_CHECK(cudaGetLastError());`。PyTorch 里�
 
 ### 3. `compute-sanitizer`
 
-`compute-sanitizer ./vector_add` 会在 kernel 里每次越界访问、未初始化读、竞争条件（`--tool racecheck`）处精确报出线程坐标与源码行（需要 `-lineinfo`）。它比"等到下一次同步点看到一个 illegal address"快一个数量级，写新 kernel 时先过一遍是划算的。
+`compute-sanitizer ./vector_add` 会在 kernel 里每次越界访问、未初始化读、竞争条件（`--tool racecheck`，检查 shared memory 上多个线程没有同步的读写）处精确报出线程坐标与源码行（需要 `-lineinfo`，见[「两个必备的编译选项」一节](#4-两个必备的编译选项)）。它比"等到下一次同步点看到一个 illegal address"快一个数量级，写新 kernel 时先过一遍是划算的。
 
 ## 七、编译：nvcc 做了什么
 
@@ -530,7 +629,143 @@ flowchart LR
     FATBIN -- 嵌入 --> OBJECT
 ```
 
-**PTX** 是一种与具体 GPU 无关的虚拟指令集，类似汇编语言的文本；**SASS** 是某一代 GPU 的真实机器码。同一段 PTX 可以被汇编成不同代 GPU 的 SASS。运行时，driver 从可执行文件里嵌入的 fatbin 中挑出与当前 GPU 匹配的那份 SASS 加载；如果没有匹配的 SASS 但有 PTX，就即时编译（JIT）。
+图里 device 一路先后出现五个名字。用本文的 `vector_add_f32`、`nvcc -O3 -arch=sm_80` 来认：
+
+| 名字 | 是什么 | 由谁产出 | 本例里的样子 |
+|---|---|---|---|
+| PTX | Parallel Thread Execution，NVIDIA 定义的虚拟指令集：不绑定某一代 GPU，寄存器数量不限 | nvcc 的前端 NVVM（基于 LLVM） | 一段文本，见下面的代码块 |
+| ptxas | PTX 汇编器：给指令分配真实寄存器、安排指令顺序，输出某一代 GPU 的机器码 | CUDA Toolkit 自带的程序，nvcc 自动调用 | `-Xptxas -v` 让它打印寄存器用量 |
+| SASS | 某一代 GPU 的真实机器码，换一代 GPU 指令编码就不同 | ptxas | sm_80 的 22 条指令 |
+| cubin | CUDA binary：装一份 SASS 的 ELF 文件，附带 kernel 名、参数布局、寄存器数等元数据 | ptxas | 一个 sm_80 的 cubin |
+| fatbin | fat binary：把几份 cubin 和 PTX 装在一起的容器，嵌进 host 目标文件 | nvcc 调用的 `fatbinary` 工具 | 一份 sm_80 的 cubin 加一份 compute_80 的 PTX |
+
+Table: nvcc device 一路的五个产物
+
+下面是 NVCC 12.6.2 为 `vector_add_f32` 生成的 PTX（在 Compiler Explorer 上编译，`-O3 -arch=sm_80`）：
+
+```text title="vector_add_f32 的 PTX（NVCC 12.6.2，-O3 -arch=sm_80）"
+.visible .entry _Z14vector_add_f32PKfS0_Pfm(
+	.param .u64 _Z14vector_add_f32PKfS0_Pfm_param_0,
+	.param .u64 _Z14vector_add_f32PKfS0_Pfm_param_1,
+	.param .u64 _Z14vector_add_f32PKfS0_Pfm_param_2,
+	.param .u64 _Z14vector_add_f32PKfS0_Pfm_param_3
+)
+{
+	// !ref ptx-params +3
+	ld.param.u64 	%rd2, [_Z14vector_add_f32PKfS0_Pfm_param_0];
+	ld.param.u64 	%rd3, [_Z14vector_add_f32PKfS0_Pfm_param_1];
+	ld.param.u64 	%rd4, [_Z14vector_add_f32PKfS0_Pfm_param_2];
+	ld.param.u64 	%rd5, [_Z14vector_add_f32PKfS0_Pfm_param_3];
+	// !ref ptx-index +5
+	mov.u32 	%r1, %ctaid.x;
+	mov.u32 	%r2, %ntid.x;
+	mul.wide.u32 	%rd6, %r1, %r2;
+	mov.u32 	%r3, %tid.x;
+	cvt.u64.u32 	%rd7, %r3;
+	add.s64 	%rd1, %rd6, %rd7;
+	// !ref ptx-guard +1
+	setp.ge.u64 	%p1, %rd1, %rd5;
+	@%p1 bra 	$L__BB0_2;
+	cvta.to.global.u64 	%rd8, %rd2;
+	shl.b64 	%rd9, %rd1, 2;
+	add.s64 	%rd10, %rd8, %rd9;
+	cvta.to.global.u64 	%rd11, %rd3;
+	add.s64 	%rd12, %rd11, %rd9;
+	// !ref ptx-load +1
+	ld.global.nc.f32 	%f1, [%rd12];
+	ld.global.nc.f32 	%f2, [%rd10];
+	// !ref ptx-add
+	add.f32 	%f3, %f2, %f1;
+	cvta.to.global.u64 	%rd13, %rd4;
+	add.s64 	%rd14, %rd13, %rd9;
+	// !ref ptx-store
+	st.global.f32 	[%rd14], %f3;
+$L__BB0_2:
+	ret;
+}
+```
+
+对照源码：
+
+- [四个参数](#ptx-params)先从参数空间读进 `%rd2`–`%rd5`。
+- [全局索引](#ptx-index)：`%ctaid.x`、`%ntid.x`、`%tid.x` 就是 `blockIdx.x`、`blockDim.x`、`threadIdx.x`；`mul.wide.u32` 把两个 32 位数乘成 64 位，对应源码里先转 `size_t` 再乘。
+- [边界检查](#ptx-guard)：`setp.ge.u64` 算 `i >= n`，结果放进谓词寄存器 `%p1`，为真就跳到末尾的 `ret`。
+- [两次读](#ptx-load)用 `ld.global.nc`：`.nc` 走只读缓存路径，编译器敢这么做，是因为 `a`、`b` 带了 `const` 和 `__restrict__`。然后[相加](#ptx-add)、[写回](#ptx-store)。
+- `%r`、`%rd`、`%f`、`%p` 都是虚拟寄存器，想用多少用多少；真实寄存器到 ptxas 那一步才分配。
+
+ptxas 把这段 PTX 汇编成 sm_80 的 SASS（末尾一条自跳转的 `BRA` 和几条 `NOP` 是对齐填充，不会执行，这里略去）：
+
+```text title="vector_add_f32 的 SASS（sm_80）"
+_Z14vector_add_f32PKfS0_Pfm:
+ IMAD.MOV.U32 R1, RZ, RZ, c[0x0][0x28]
+ // !ref sass-index +3
+ S2R R2, SR_TID.X
+ IMAD.MOV.U32 R3, RZ, RZ, RZ
+ S2R R5, SR_CTAID.X
+ IMAD.WIDE.U32 R2, R5, c[0x0][0x0], R2
+ // !ref sass-guard +2
+ ISETP.GE.U32.AND P0, PT, R2, c[0x0][0x178], PT
+ ISETP.GE.U32.AND.EX P0, PT, R3, c[0x0][0x17c], PT, P0
+ @P0 EXIT
+ IMAD.SHL.U32 R6, R2.reuse, 0x4, RZ
+ SHF.L.U64.HI R0, R2, 0x2, R3
+ ULDC.64 UR4, c[0x0][0x118]
+ IADD3 R4, P0, R6.reuse, c[0x0][0x160], RZ
+ IADD3 R2, P1, R6, c[0x0][0x168], RZ
+ IADD3.X R5, R0.reuse, c[0x0][0x164], RZ, P0, !PT
+ IADD3.X R3, R0, c[0x0][0x16c], RZ, P1, !PT
+ // !ref sass-load +1
+ LDG.E.CONSTANT R5, [R4.64]
+ LDG.E.CONSTANT R2, [R2.64]
+ IADD3 R6, P0, R6, c[0x0][0x170], RZ
+ IADD3.X R7, R0, c[0x0][0x174], RZ, P0, !PT
+ // !ref sass-fadd
+ FADD R9, R2, R5
+ // !ref sass-store
+ STG.E [R6.64], R9
+ EXIT
+```
+
+对照 PTX：
+
+- [全局索引](#sass-index)：`S2R` 从特殊寄存器读出 `threadIdx.x`（`SR_TID.X`）和 `blockIdx.x`（`SR_CTAID.X`），一条 `IMAD.WIDE.U32` 算出 64 位的 `i`。PTX 里的四条指令在这里合成了一条乘加。
+- 操作数里的 `c[0x0][…]` 是 constant bank 0：`c[0x0][0x0]` 是 `blockDim.x`；kernel 的四个参数 `a`、`b`、`c`、`n` 依次在 `0x160`、`0x168`、`0x170`、`0x178`，各 8 字节。[「两个必备的编译选项」一节](#4-两个必备的编译选项)里 `-Xptxas -v` 打印的 `cmem[0]` 就是这块。
+- [边界检查](#sass-guard)：两条 `ISETP` 分别比较 `i` 的低 32 位和高 32 位，越界的线程直接 `EXIT`。
+- [读](#sass-load)、[加](#sass-fadd)、[写](#sass-store)是 `LDG`、`FADD`、`STG`，`G` 表示 global memory；`LDG.E.CONSTANT` 就是 PTX 里的 `.nc`。
+- 寄存器换成了真实的 `R0`–`R9`；ptxas 报告这个 kernel 一共用 12 个寄存器。
+
+host 一路和 device 一路在两处接上：三尖括号被改写成调用一个同名的桩函数，桩函数里调 `cudaLaunchKernel`；fatbin 作为一段数据嵌进可执行文件，程序启动时由 `__cudaRegisterFatBinary` 交给 CUDA runtime。同一次编译的 host 汇编（x86-64）节选，`...` 处省略的是参数打包：
+
+```text title="host 汇编节选：桩函数与 fatbin 注册（NVCC 12.6.2，x86-64）"
+_Z14vector_add_f32PKfS0_Pfm:
+        ...
+        call    __cudaPopCallConfiguration
+        ...
+        call    cudaLaunchKernel
+        ...
+_ZL24__sti____cudaRegisterAllv:
+        ...
+        movl    $_ZL15__fatDeviceText, %edi
+        call    __cudaRegisterFatBinary
+        ...
+        call    __cudaRegisterFunction
+        ...
+_ZL15__fatDeviceText:
+        .long   1180844977
+        .long   1
+        .quad   fatbinData
+```
+
+把这些拼起来，就是可执行文件里 fatbin 的样子：
+
+![-arch=sm_80 编出的可执行文件：fatbin 嵌在 .nv_fatbin 段里，装一份 sm_80 的 cubin 和一份 compute_80 的 PTX](/img/in-post/cuda-programming-model-and-first-kernel-fatbin-layout.svg)
+
+**说明**：
+
+- `__fatDeviceText` 的第一个字 1180844977 就是 0x466243B1，fatbin 包装头的魔数；后面是版本号 1 和指向 `fatbinData` 的指针。Linux 上包装头放在 `.nvFatBinSegment` 段，`fatbinData` 放在 `.nv_fatbin` 段。
+- `-arch=sm_80` 的 fatbin 里有两样东西：sm_80 的 cubin 和 compute_80 的 PTX，为什么是这两样见下一节。
+- 运行时 driver 从 fatbin 里挑：A100 有匹配的 cubin，直接加载其中的 SASS；H100（sm_90）找不到匹配的 cubin，driver 就把 PTX 当场编译成 sm_90 的 SASS，这叫即时编译（JIT）。完整的挑选规则在[「`compute_XX` 与 `sm_XX` 的区别，以及前向兼容」一节](#3-compute_xx-与-sm_xx-的区别以及前向兼容)。
+- 想看一个可执行文件里装了什么：`cuobjdump --list-elf --list-ptx ./vector_add` 列出 cubin 和 PTX，`cuobjdump -sass ./vector_add` 反汇编出上面那样的 SASS。
 
 ### 2. `-arch`、`-gencode` 与 fatbin
 
@@ -564,7 +799,7 @@ PyTorch 的 wheel 就是这样构建的（`TORCH_CUDA_ARCH_LIST` 环境变量控
 
 **说明**：
 
-- `compute_XX` 是**虚拟架构**，决定生成的 PTX 可以用哪些指令特性（比如 `compute_80` 才有 `cp.async` 和 BF16 的 `mma`）；
+- `compute_XX` 是**虚拟架构**，决定生成的 PTX 可以用哪些指令特性（比如 `compute_80` 才有 [`cp.async`](# "tip: 从 global memory 异步拷贝到 shared memory 的指令，拷贝期间线程可以继续执行，详见《GEMM——从 naive 到分块》") 和 BF16 的 [`mma`](# "tip: warp 级矩阵乘加指令，由 Tensor Core 执行，详见《Tensor Core、CUTLASS 与 CuTe》")）；
 - `sm_XX` 是**真实架构**，决定 SASS 给哪一代 GPU 用。
 
 `arch=compute_80,code=sm_80` 的意思是"按 compute_80 的特性集生成 PTX，再把它汇编成 sm_80 的机器码"。`code=compute_80` 则是"把 PTX 本身也放进 fatbin"。
@@ -604,19 +839,21 @@ flowchart TD
 
 `--ptxas-options=-v`（或 `-Xptxas -v`）让 ptxas 打印每个 kernel 的资源用量：
 
-```text title="-Xptxas -v 打印的资源用量"
+```text title="-Xptxas -v 打印的资源用量（NVCC 12.6.2，Compiler Explorer）"
+ptxas info    : 0 bytes gmem
 ptxas info    : Compiling entry function '_Z14vector_add_f32PKfS0_Pfm' for 'sm_80'
 ptxas info    : Function properties for _Z14vector_add_f32PKfS0_Pfm
     0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads
-ptxas info    : Used 16 registers, 380 bytes cmem[0]
+ptxas info    : Used 12 registers, used 0 barriers, 384 bytes cmem[0]
 ```
 
-（具体寄存器数随 CUDA 版本略有不同，vector add 这样的 kernel 通常在十几个。）四个数字要看：
+寄存器数随 CUDA 版本略有不同。要看的数字：
 
-- **registers**：每线程用了多少寄存器，直接决定 occupancy 上限。每 SM 65536 个寄存器，一个用 R 个寄存器、T 个线程的 block 最多能驻留 $$\lfloor 65536 / (R \cdot T) \rfloor$$ 个（还受其他限制）。R = 16、T = 256 时是 16，早已超过其他上限；R = 128 时只剩 2 个 block、512 线程，占 SM 容量的 25%。
+- **registers**：每线程用了多少寄存器，直接决定 occupancy 上限。每 SM 65536 个寄存器，一个用 R 个寄存器、T 个线程的 block 最多能驻留 $$\lfloor 65536 / (R \cdot T) \rfloor$$ 个（还受其他限制）。R = 12、T = 256 时这一项允许 21 个（按每 warp 256 个寄存器的分配粒度取整后是 16 个），远超 2048 线程上限对应的 8 个，不构成限制；R = 128 时只剩 2 个 block、512 线程，占 SM 容量的 25%。
+- **cmem[0]**：constant bank 0 的用量。kernel 参数就放在这里，上一节 SASS 里的 `c[0x0][0x160]`–`c[0x0][0x178]` 读的就是它。
 - **spill stores / loads**：寄存器不够时编译器把变量溢出到 local memory（实际在 L1/L2/HBM）。非零就要警惕，[《GEMM——从 naive 到分块》](/gemm-from-naive-to-tiled.html)会反复看这个数字。
 - **stack frame**：非零通常意味着递归、大数组或未内联的函数调用。
-- **smem**：静态 shared memory 用量，本篇的 kernel 没有，从[《共享内存与 reduction》](/shared-memory-reduction-and-softmax.html)开始有。
+- **smem**：静态 shared memory 用量。本篇的 kernel 不用 shared memory，所以输出里没有这一项；从[《共享内存与 reduction》](/shared-memory-reduction-and-softmax.html)开始会出现 `bytes smem`。
 
 本系列所有 CUDA 示例的默认编译命令：
 
@@ -628,7 +865,7 @@ nvcc -O3 -arch=sm_80 -lineinfo --ptxas-options=-v -o vector_add vector_add.cu
 
 ### 1. 一条指令、32 个线程、一个 mask
 
-warp 是硬件调度和执行的单位。一个 warp 调度器每个周期选出一个就绪的 warp，发射它的下一条指令，这条指令同时作用于 32 个线程的数据（SIMT，单指令多线程）。每条指令带一个 32 位的 **active mask**，哪些 lane 真正执行这条指令由 mask 决定。
+warp 是硬件调度和执行的单位。一个 warp 调度器每个周期选出一个就绪的 warp，发射它的下一条指令，这条指令同时作用于 32 个线程的数据（SIMT，单指令多线程，见[《GPU 为什么这样设计》的「warp」一节](/gpu-architecture-and-roofline.html#1-warp32-个线程同一条指令各自的数据simt)）。每条指令带一个 32 位的 **active mask**，哪些 lane 真正执行这条指令由 mask 决定。
 
 程序员写的是"每个线程做什么"，硬件执行的是"每个 warp 做什么"。两者一致的前提是 warp 内 32 个线程走的是同一条路径。当它们不一致时，就出现了**分支发散**（branch divergence）。
 
@@ -667,9 +904,36 @@ if (i < n) c[i] = a[i] + b[i];       // 只有最后一个 warp 可能发散，�
 
 ### 3. 独立线程调度：Volta 之后不能再假定 lockstep
 
-Volta（sm_70）之前，一个 warp 只有一个程序计数器（PC），32 个线程严格 lockstep：发散的两路是串行执行的，`if` 之后必定会合。很多早期代码依赖这个隐式保证做"warp 同步编程"——比如 shared memory reduction 的最后几步不加 `__syncthreads()`，因为"反正同一个 warp 里的线程是同步的"。
+Volta（sm_70）之前，一个 warp 的 32 个线程共用一个程序计数器（PC，下一条要执行的指令地址），步调完全一致，这叫 lockstep：任何一拍，32 个线程要么执行同一条指令，要么被 mask 掉。发散时，硬件用一个分支栈记下另一路和汇合点，一路走完再走另一路，到汇合点必定汇合。
 
-从 Volta 开始，硬件给**每个线程**维护独立的 PC 和调用栈——这叫**独立线程调度**（Independent Thread Scheduling）。目的是让发散路径之间可以交错执行、允许在发散分支里做线程间的生产者-消费者同步而不死锁。代价是：**编译器和硬件不再保证发散后的线程何时、是否会合。** 上面那种不加同步的 reduction 从"恰好正确"变成"可能读到没写完的值"。
+从 Volta 开始，硬件给**每个线程**维护独立的 PC 和调用栈，这叫**独立线程调度**（Independent Thread Scheduling）。一个 warp 每拍仍然只发一条指令，但这条指令发给哪些线程，由调度器按 PC 把线程凑成一组来决定。下面两张图用 NVIDIA V100 白皮书（2017）「Independent Thread Scheduling」一节的例子：
+
+```cpp title="Volta 前后对比用的发散代码"
+if (threadIdx.x < 4) { A; B; }   // lane 0–3
+else                 { X; Y; }   // lane 4–31
+Z;
+```
+
+先看状态存在哪里。图里是 lane 0–3 正要执行 B 的那一刻：
+
+![Volta 前后 warp 的执行状态（示意）：之前整个 warp 一个 PC、一个 mask、一个分支栈；之后每个线程有自己的 PC 和调用栈](/img/in-post/cuda-programming-model-and-first-kernel-its-state.svg)
+
+**说明**：
+
+- **Volta 之前**：整个 warp 只有一个 PC，当前是 B，active mask 只开 lane 0–3。else 一路（从 X 开始，lane 4–31）和汇合点 Z 压在分支栈里，if 一路走完才弹出来执行。分支栈的具体格式 NVIDIA 没有公开，图里是示意。
+- **Volta 起**：每个 lane 记着自己走到了哪里，lane 0–3 在 B，lane 4–31 已经走到 Y。调度器每拍挑出 PC 相同的一组线程发射，两路因此可以交错推进。
+
+再看同一段代码怎样执行：
+
+![同一段发散代码在 Volta 前后的执行顺序：之前两路串行、if 之后必定汇合；之后两路可交错，要靠 __syncwarp() 显式汇合](/img/in-post/cuda-programming-model-and-first-kernel-its-timeline.svg)
+
+**说明**：
+
+- **Volta 之前**：先 A、B，再 X、Y，Z 一定由 32 个 lane 一起执行。
+- **Volta 起，不加同步**：A、X、B、Y 可以交错（图里是一种可能的顺序）。编译器和硬件不保证在 Z 之前汇合，Z 可能被两组线程分两次执行。
+- **Volta 起，Z 之前加 `__syncwarp()`**：32 个 lane 都到达这里才往下走，Z 又由全 warp 一起执行。
+
+改成这样，是为了让一个 warp 内的线程能做生产者-消费者同步。例如 lane 0 在 if 一路里自旋，等 else 一路的 lane 5 写一个标志：Volta 之前，if 一路不走完，else 一路永远轮不到，程序死锁；Volta 起 lane 5 可以插进来执行，把标志写上。代价是：**编译器和硬件不再保证发散后的线程何时、是否会合。** 很多早期代码依赖 lockstep 做"warp 同步编程"，比如 shared memory reduction 的最后几步不加 `__syncthreads()`，理由是"反正同一个 warp 里的线程是同步的"。这种写法从"恰好正确"变成了"可能读到没写完的值"。
 
 因此 CUDA 9 起所有 warp 级原语都换成了带 `_sync` 后缀、显式接收 mask 的版本：
 
@@ -679,6 +943,9 @@ v = __shfl_down_sync(0xffffffffu, v, 16);
 unsigned ballot = __ballot_sync(0xffffffffu, pred);
 __syncwarp();                     // 等价于 __syncwarp(0xffffffff)：warp 内的内存屏障 + 会合点
 ```
+
+- `__shfl_down_sync(mask, v, 16)`：每个 lane 取回 lane 号比自己大 16 的那个 lane 的 `v`，数据在寄存器之间直接交换，不经过 shared memory。
+- `__ballot_sync(mask, pred)`：每个 lane 投一票 `pred`，返回一个 32 位整数，第 k 位是 lane k 的票。
 
 不带 `_sync` 的旧版本（`__shfl`、`__ballot`、`__any`）已被标记废弃并在新架构上移除。规则很简单：**凡是假定"warp 内其他线程已经执行到某处"的地方，都要有一个 `_sync` 原语或 `__syncwarp()` 把这个假定写出来。**
 
@@ -699,7 +966,7 @@ if (i < n) { v = __shfl_down_sync(mask, v, 1); }
 // lane+1，而 lane+1 不在 mask 里——取回的值是未定义的（Programming Guide 7.22）
 
 // 正确：让全 warp 都执行 shuffle，越界 lane 用单位元参与，谁用结果由 i < n 决定
-float v_all = (i < n) ? v : 0.0f;              // 越界 lane 带单位元
+float v_all = (i < n) ? v : 0.0f;              // 越界 lane 带单位元（求和时是 0）
 float got = __shfl_down_sync(0xffffffffu, v_all, 1);
 if (i < n) v = got;
 ```
@@ -1020,11 +1287,12 @@ Table: vector add 没跑满带宽的四个来源
 - CUDA 程序跨两个处理器与两个地址空间。`__global__` 函数是 kernel，描述单个线程的工作；host 用 `<<<grid, block, shmem, stream>>>` 发射，launch 立即返回。
 - 线程按 grid → block → thread 三层组织；全局索引 $$i = \text{blockIdx.x} \cdot \text{blockDim.x} + \text{threadIdx.x}$$，边界检查不可省。block 取 32 的倍数、常用 128–256；grid = ceil(n / block)。
 - block 被线性化后每 32 个线程切成一个 warp，`x` 是变化最快的维度；二维 block (16, 16) 的一个 warp 跨两行。
+- `cudaMemcpy` 没有 pageable / pinned 参数，runtime 按 host 指针判断；pageable 内存要先拷进 driver 的 pinned staging buffer 再 DMA。
 - `cudaMalloc/cudaFree` 慢且 `cudaFree` 隐含同步，所以 PyTorch 用 Caching Allocator。
-- stream 是有序队列，event 是 GPU 侧时间戳；用 event 计时，不要用 CPU 时钟；`cudaDeviceSynchronize` 打断 CPU-GPU 流水，只在调试与 benchmark 里用。
+- stream 是有序队列，event 是 GPU 侧时间戳；不指定 stream 的工作进入 legacy 默认 stream，它与阻塞式 stream 互相等待，PyTorch 扩展里要传 `getCurrentCUDAStream()`；用 event 计时，不要用 CPU 时钟；`cudaDeviceSynchronize` 打断 CPU-GPU 流水，只在调试与 benchmark 里用。
 - 异步错误在下一次同步点才报出、且粘性不可恢复；每个 CUDA 调用包 `CUDA_CHECK`，launch 后查 `cudaGetLastError`，调试用 `CUDA_LAUNCH_BLOCKING=1` 与 `compute-sanitizer`。
-- nvcc 分离编译 host 与 device；`-arch=sm_80` = SASS + PTX；SASS 同大版本内向前兼容，PTX 靠 JIT 跨大版本；`compute_XX` 是虚拟架构、`sm_XX` 是真实架构；`-lineinfo` 与 `--ptxas-options=-v` 常开。
-- warp 内分支发散时两路都走、以 mask 屏蔽；Volta 之后线程有独立 PC，不能假定 lockstep，warp 内通信必须用 `_sync` 原语或 `__syncwarp()`。
+- nvcc 分离编译 host 与 device；device 代码 → PTX（虚拟指令集）→ ptxas → SASS，SASS 装进 cubin，再和 PTX 一起打包成 fatbin 嵌进可执行文件；`-arch=sm_80` = SASS + PTX；SASS 同大版本内向前兼容，PTX 靠 JIT 跨大版本；`compute_XX` 是虚拟架构、`sm_XX` 是真实架构；`-lineinfo` 与 `--ptxas-options=-v` 常开。
+- warp 内分支发散时两路都走、以 mask 屏蔽；Volta 之后线程有独立 PC 和调用栈，发散的两路可以交错执行，不能假定 lockstep，warp 内通信必须用 `_sync` 原语或 `__syncwarp()`。
 - vector add：先算下界（3 GiB / 2.0 TB/s ≈ 1.6 ms），再测（通常 1.7–2.0 ms），差距来自 DRAM 物理开销（可达带宽约 85–92%）、launch 与尾部、SM 填充不足、每线程工作量太小。
 
 ### 2. 速查表
@@ -1111,7 +1379,15 @@ Table: vector add 数字（A100，`n = 2^28`）
 
    </details>
 
-5. `-arch=sm_80` 编出的二进制在 H100（sm_90）上能跑吗？`-arch=compute_80` 呢？
+5. 依次提交：s1 上的 kernel A、默认 stream 上的 kernel B、s2 上的 kernel C，s1、s2 都用 `cudaStreamCreate` 创建。三个 kernel 的执行顺序是什么？s2 改用 `cudaStreamNonBlocking` 创建呢？
+
+   <details markdown="1"><summary>答案</summary>
+
+   A → B → C 串行：B 在 legacy 默认 stream 上，要等之前提交到阻塞式 stream 的 A 做完；C 在 B 之后提交到阻塞式的 s2，要等 B 做完。s2 改成非阻塞后，C 不再等 B，可以和 A 并发；B 仍然等 A。三次 launch 都不阻塞 CPU。
+
+   </details>
+
+6. `-arch=sm_80` 编出的二进制在 H100（sm_90）上能跑吗？`-arch=compute_80` 呢？
 
    <details markdown="1"><summary>答案</summary>
 
