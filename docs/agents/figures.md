@@ -119,6 +119,8 @@ at all, and titles / alt text: `docs/agents/writing.md`.
   `node tools/mermaid-wrapped-items.cjs <url>…` lists wrapped `.mmd-li` items and titles;
   `node tools/mermaid-natural-size.cjs <url>…` prints each figure's natural size (wider than
   835 px = scaled down).
+- `SITE=<site> node tools/mermaid-title-overlap.cjs <slug>…` counts edge labels that touch or
+  overlap a subgraph title (prints the figure caption and the two texts, then `TOTAL`); expect 0.
 - Series-deck diagrams are exempt from the list rule (too tall on a 1280×720 slide). Deck
   diagram sizing: `docs/agents/decks.md`.
 

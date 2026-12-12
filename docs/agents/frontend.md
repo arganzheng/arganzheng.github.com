@@ -182,7 +182,9 @@ search, themes, the service worker, or anything in `js/*.js`, `less/*.less`, `_i
   subgraph fill; `clearClusterTitles()` then moves an edge label that touches a title to just
   above the subgraph's top border, else slides the title to the left / right end of its row,
   else draws the label over the title. Geometry is read from SVG attributes (`translate()`), so
-  diagrams that are not displayed yet are handled too.
+  diagrams that are not displayed yet are handled too. Verify a change to it with
+  `tools/mermaid-title-overlap.cjs` over the posts that have subgraphs (`grep -l '^\s*subgraph'`),
+  before and after: the total must not rise.
 - Loader class names must not collide with other site CSS (`.mm-title` is the mindmap's, hence
   `mmd-`).
 - Exports (`WechatExport.mermaidToPng` / `mermaidToSvg`) re-render with `htmlLabels: false`
