@@ -181,6 +181,12 @@ async function check(slug) {
     // a snapshot taken while the reload is still in flight has no images and no diagrams — keep waiting
     if (out.pending === 0 && out.ready === 'complete' && out.populated && !out.href.includes('about:blank')) break;
   }
+  // step-through animations (js/anim.js): every step of every img[data-steps] must draw
+  let anim = { n: 0, errs: [] };
+  {
+    const r = await send('Runtime.evaluate', { returnByValue: true, awaitPromise: true, expression: `(async()=>{const n=document.querySelectorAll('img[data-steps]').length;if(!n)return JSON.stringify({n:0,errs:[]});for(let i=0;i<40&&!window.StepAnim;i++)await new Promise(r=>setTimeout(r,250));if(!window.StepAnim)return JSON.stringify({n,errs:['js/anim.js never loaded']});return JSON.stringify({n,errs:await window.StepAnim.check()});})()` });
+    try { anim = JSON.parse(r.result.value); } catch { anim = { n: -1, errs: ['animation check did not run'] }; }
+  }
   // dark pass: contrast < 4.5 on visible text -> FAIL (decks only; posts keep their own theme handling)
   let contrast = [];
   if (slug.startsWith('slides/')) {
@@ -211,7 +217,7 @@ async function check(slug) {
       } catch { /* lint unavailable — skip */ }
     }
   }
-  const status = out.href.endsWith(`/${slug}.html`) && !out.errs && !out.pending && out.ok === out.mermaid && !out.brokenImgs.length && !out.zeroImgs.length && !out.katexErrors.length && !out.rawMd.length && !out.overflow.length && !out.hoverflow.length && !out.overlap.length && !out.smalltext.length && !(out.gap||[]).length && !contrast.length && !mlint.length ? 'PASS' : 'FAIL';
+  const status = out.href.endsWith(`/${slug}.html`) && !out.errs && !out.pending && out.ok === out.mermaid && !out.brokenImgs.length && !out.zeroImgs.length && !anim.errs.length && !out.katexErrors.length && !out.rawMd.length && !out.overflow.length && !out.hoverflow.length && !out.overlap.length && !out.smalltext.length && !(out.gap||[]).length && !contrast.length && !mlint.length ? 'PASS' : 'FAIL';
   console.log(`\n== ${slug} [${status}]`);
   if (!out.href.endsWith(`/${slug}.html`)) console.log(`page never loaded (${out.href || 'blank'}) — is ${SITE} up? start jekyll serve or set SITE=<url>`);
   console.log(`mermaid=${out.mermaid} ok=${out.ok} errs=${out.errs} pending=${out.pending} brokenImgs=${out.brokenImgs.length} zeroImgs=${out.zeroImgs.length} katexErrors=${out.katexErrors.length}`);
@@ -229,6 +235,8 @@ async function check(slug) {
   if (out.rawMd.length) console.log('rawMd (an image line swallowed into a table cell — a `|` in the alt text; use 「」or 竖线 instead):', JSON.stringify(out.rawMd));
   // loaded but laid out at 0 px wide: an SVG with viewBox but no width/height inside the shrink-wrapped .fig-media
   if (out.zeroImgs.length) console.log('zeroImgs (loaded, rendered 0 px wide — svg root needs width/height):', JSON.stringify(out.zeroImgs));
+  if (anim.n) console.log(`anims=${anim.n} animErrs=${anim.errs.length}`);
+  if (anim.errs.length) console.log('animErrs (step-through animation: an id in <name>.steps.json is missing from the svg, or a step does not draw):', JSON.stringify(anim.errs));
   if (out.errTexts.length) console.log('errTexts:', out.errTexts);
   if (out.brokenExternalImgs.length) console.log('WARN broken external images (not failing; hotlinks rot):', JSON.stringify(out.brokenExternalImgs));
   console.log('sizes:', JSON.stringify(out.sizes));

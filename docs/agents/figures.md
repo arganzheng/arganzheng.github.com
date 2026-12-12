@@ -195,6 +195,36 @@ at all, and titles / alt text: `docs/agents/writing.md`.
   `http://localhost:4000/img/in-post/<name>.svg` in the CDP Chrome, screenshot, view the PNG. No
   text may cross a box or the canvas edge.
 
+## Step-through animations
+
+- Use one when the point is how data moves over time across storage levels or threads (a
+  reduction, a shuffle, a pipeline) and a static figure would need the reader to replay it in
+  their head. Topology, layouts and comparisons stay static figures.
+- One animation = `img/in-post/<post-slug>-<name>.svg` + `<post-slug>-<name>.steps.json`,
+  embedded on its own line with
+  `{% include anim.html name="<post-slug>-<name>" title="图题" %}`. Player:
+  `js/anim.js` (format in its header), loaded only on pages that have one.
+- The SVG is the finished state and must read as a static figure on its own (no JS, RSS, print,
+  exports and decks show it): give each stage its own row instead of overwriting a cell; a slot
+  that really is overwritten is drawn a second time with both values. All hand-SVG rules and
+  checks above apply to it.
+- Every element a step reveals is a `<g id>`; the step table lists per step `show` (ids),
+  `move` (id → the element it flies in from), `merge` (id → the elements whose values combine
+  into it: use it wherever a value is computed from other threads' values, so the motion shows
+  who is added to whom), `fx` (connectors that fade after the step),
+  `caption` (one or two sentences, with the concrete numbers on screen) and optionally `code`
+  (the one source line the step corresponds to). Elements no step shows are scenery.
+- Shrink the example until every number can be checked by hand (4 warp × 4 lane, not 32), use
+  real values, and state the real scale in the figure.
+- Follow the post's code step by step; a step the code has but the animation leaves out is
+  named in a caption.
+- The generator writes both files (`~/Desktop/blog-compare/_tools/svg-gen/`); never hand-edit
+  ids in one of them only.
+- Checks: `python3 tools/anim-lint.py` (in `npm run check`);
+  `node tools/check-render.cjs <slug>` must print `animErrs=0`; eyeball every step with
+  `~/Desktop/blog-compare/_tools/shot-anim.cjs`.
+- The post's deck shows the SVG as a plain image.
+
 ## matplotlib series figures (`ai-learning-labs`)
 
 - Drawn in `ai-learning-labs` (`deep-learning-foundations/_plot.py` + each post's

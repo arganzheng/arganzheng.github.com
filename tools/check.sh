@@ -11,6 +11,7 @@
 #    (one such draft aborts the whole build, and _site silently stays stale under jekyll serve)
 # 1b. Q&A footnotes: every [^qN] marker has exactly one definition, numbered in reading order
 # 1c. tools/*.test.rb — unit tests of the _plugins/ text transforms (tools/run-tests.sh)
+# 1d. step-through animations: img/in-post/*.steps.json ids exist in the svg next to it (tools/anim-lint.py)
 # 2. css/argan-blog{,.min}.css are exactly what less/ compiles to (npm run css)
 # 3. js/blog.min.js is exactly what js/*.js bundle to (npm run js)
 # 4. jekyll build --future --unpublished --strict_front_matter -> _site-check (must print "done in";
@@ -41,6 +42,9 @@ ruby tools/glossary-check.rb && ok "glossary terms consistent and reachable" || 
 
 step "Plugin unit tests (tools/*.test.rb)"
 tools/run-tests.sh && ok "all test suites pass" || bad "a plugin test failed — see above (tools/run-tests.sh <file> reruns one)"
+
+step "Step-through animations (img/in-post/*.steps.json)"
+python3 tools/anim-lint.py && ok "every step table matches its svg and is used by a post" || bad "fix the step table or regenerate the svg — see above"
 
 step "css/ is built from less/"
 tools/build-css.sh --check >/dev/null 2>&1 && ok "css/argan-blog{,.min}.css match less/" || bad "css/ is stale or hand-edited — run: npm run css"

@@ -97,6 +97,13 @@ search, themes, the service worker, or anything in `js/*.js`, `less/*.less`, `_i
   `.outline-backdrop` created by `toc.js`, styles at the end of `less/theme-overrides.less`);
   ≥ 1200px stays a sticky column. It is CSS plus a `matchMedia` branch in `initCollapse`.
 - `js/section-fold.js`: h2/h3 fold controls; TOC and anchor navigation must reveal folded targets.
+- `js/anim.js` (not in the bundle; `js/figures.js` loads it when the page has an
+  `img[data-steps]`, hash from `data-anim-v` in `footer.html`): step-through animations. It adds
+  `.sa-bar` under the figure's `.fig-media` and, on first use, an `<object class="sa-stage">` of
+  the same SVG that hides the `<img>` (`.fig-media.sa-live`); the SVG is scripted through
+  `contentDocument`, never inlined (its styles, ids and embedded fonts would leak into the page).
+  `.sa-bar` / `.sa-stage` are excluded from annotations and stripped by the exports, which keep
+  the `<img>`. Styles: `less/anim.less`. Authoring: `docs/agents/figures.md`.
 - `js/diagram-zoom.js`: lightbox for Mermaid diagrams and content images (>= 200 px natural width,
   not inside `<a>`), `window.DiagramZoom.open(el)`. Open it only from the 放大 button
   `js/figures.js` puts in `.fig-tools`: never by clicking the picture (a caption-selecting drag

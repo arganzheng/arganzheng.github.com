@@ -1,0 +1,10 @@
+{%- comment -%}
+Step-through animation (js/anim.js). Usage, on its own line in a post:
+
+    {% include anim.html name="<post-slug>-<name>" title="图题" %}
+
+Needs img/in-post/<name>.svg (the finished state) and img/in-post/<name>.steps.json.
+Emits a normal Markdown image, so the caption, numbering, RSS and exports work as for any figure.
+{%- endcomment -%}
+{%- capture anim_steps -%}/img/in-post/{{ include.name }}.steps.json{%- endcapture %}
+![{{ include.title }}](/img/in-post/{{ include.name }}.svg){: data-steps="{{ anim_steps }}?v={{ anim_steps | asset_v }}"}
