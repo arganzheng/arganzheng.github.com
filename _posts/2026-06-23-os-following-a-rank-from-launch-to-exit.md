@@ -238,7 +238,7 @@ grep -E 'VmRSS|VmLck|VmPin' /proc/<pid>/status   # 实际占用的物理内存�
 
 ### 3. 缺页：物理页什么时候才有
 
-`malloc` 一块 1 GB 的内存，进程的内存占用并不会马上涨 1 GB。分配函数只是在页表里登记「这段虚拟地址归你」，并不分配物理页。物理页是在某个线程第一次访问这一页时，由**缺页**处理补上的：
+`malloc` 一块 1 GB 的内存，进程的内存占用并不会马上涨 1 GB。分配函数只是让内核在进程的地址空间里记下「这段虚拟地址归你」（一段 VMA，大块内存经 `mmap` 建），页表项还没有建，更不分配物理页。物理页是在某个线程第一次访问这一页时，由**缺页**处理补上的：
 
 ```mermaid
 %% 图：第一次写一个还没有物理页的地址：MMU 报缺页，内核分配物理页、填页表，指令重新执行
@@ -262,6 +262,8 @@ sequenceDiagram
 - **代价**：一次缺页要进内核、分配并清零一页，是微秒级。一块大 buffer 第一次写的时候，每 4 KB 都要来一次，这就是「第一次跑慢、之后快」的一个来源。
 - **first touch**：物理页分配在**触发缺页的线程当时所在的 NUMA 节点**上。所以 buffer 落在哪个节点，取决于谁第一次写它；NCCL 为此在初始化时先把线程切到 GPU 附近的核再分配，见[《机器》第三章](/gpu-server-how-the-parts-work-together.html#三cpu内存与-numa)。
 - **读也会触发**：第一次读一个从没写过的匿名页，内核把它映射到一个全零的共享页上；等第一次写时才真正分配。所以决定位置的是第一次写。
+
+{% include anim.html name="os-following-a-rank-from-launch-to-exit-fault-steps" title="第一次写 buf[0]：TLB 不命中、走四级页表、缺页补页、重新执行的逐步演示（物理页号为示意）" %}
 
 ### 4. 换出与迁移：物理页会变
 
@@ -591,7 +593,7 @@ CPython 有一把全局解释器锁 **GIL**（Global Interpreter Lock）：一�
 - **谁会重排**：编译器可能把两条写调换顺序；CPU 有写缓冲，一条写可能晚一点才对别的核可见；GPU 和 ARM 的内存模型比 x86 更宽松。只要两条访问在本线程看来互不依赖，就可能被重排。
 - **release / acquire**：生产者用 **release** 语义写 flag，保证它之前的所有写入在 flag 之前对别人可见；消费者用 **acquire** 语义读 flag，保证读到 flag 之后的读不会被提前。两者配对，数据就一定是新的。C++ 里是 `std::atomic` 的 `memory_order_release` / `memory_order_acquire`，Java 里 `volatile` 的写和读就有这个语义。
 - **fence**：一条单独的屏障指令，不附着在某个变量上，效果是「屏障前的访问不会和屏障后的访问交换顺序」。GPU 上的 `__threadfence_system()`、CPU 上的 `std::atomic_thread_fence` 都是。
-- **在本系列里**：NCCL 的 [LL](# "tip: Low Latency，NCCL 给小消息用的协议") 协议把数据和 flag 打包在同一次 8 字节写里，避免这个问题；Simple 协议用 fence 加 flag；vLLM custom all-reduce 的 barrier、DeepEP 的 head / tail 也都是这套写法。跨 PCIe 时还有一层：网卡写进显存的数据，GPU 不一定马上看到，所以 GPUDirect RDMA 接收完要再读一次做 flush（[《RDMA 与 GPUDirect》](/rdma-and-gpudirect.html)）。
+- **在本系列里**：NCCL 的 [LL](# "tip: Low Latency，NCCL 给小消息用的协议") 协议把 8 字节数据拆成两个 4 字节，各配一个 4 字节 flag，凑成 16 字节用一条写指令写下，读方看到两个 flag 都对上，数据也就一定到了，避免这个问题；Simple 协议用 fence 加 flag；vLLM custom all-reduce 的 barrier、DeepEP 的 head / tail 也都是这套写法。跨 PCIe 时还有一层：网卡写进显存的数据，GPU 不一定马上看到，所以 GPUDirect RDMA 接收完要再读一次做 flush（[《RDMA 与 GPUDirect》](/rdma-and-gpudirect.html)）。
 
 ### 6. 缓存一致性与伪共享
 

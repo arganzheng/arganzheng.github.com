@@ -93,6 +93,26 @@ flowchart LR
 
 <!-- v -->
 
+### 描述符环与完成队列：CPU 只写描述符和门铃
+
+![描述符环与完成队列：写描述符、敲门铃、网卡读和写完成、轮询按有效位认新记录，绕环后有效位翻转，最后队列满](/img/in-post/gpu-server-how-the-parts-work-together-ring-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /gpu-server-how-the-parts-work-together.html 五.2 与六.2，原文里这张图可以逐步播放。发送队列 8 格，head = tail = 2；CPU 写描述符 2–5，tail = 6，MMIO 把 6 写进门铃；网卡 DMA 读描述符 2 和数据、发出，head = 3，DMA 写 CQ[3] 有效位 1，轮询线程在 ci = 3 读到 1 = 期望位 1，处理，ci = 4。CPU 写 6、7、0、1，tail 绕回 2；CQ[7] 之后 ci 绕回 0，期望位翻成 0，CQ[0] 里上一圈的旧记录（有效位 1）不被当成新的，不用清零。最后 tail = 7、head = 0，再加一就撞上：队列满。
+</aside>
+
+<!-- v -->
+
+### 第一次写 buf[0]：走页表、缺页、重新执行
+
+![第一次写 buf[0]：TLB 不命中、四级页表走到空表项、缺页补页、重新执行后 TLB 命中](/img/in-post/os-following-a-rank-from-launch-to-exit-fault-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /os-following-a-rank-from-launch-to-exit.html 三.2 与三.3，原文里这张图可以逐步播放。0x7f8040403010 切成 255 / 1 / 2 / 3 和偏移 0x010；TLB 不命中，CR3 → L1[255] → L2[1] → L3[2] → L4[3]，第 4 级表项为空：malloc 只建了 VMA。缺页：查 VMA 合法，在当前核的 NUMA 节点分配一页清零（first touch），set_pte_at 填表项；重新执行写，物理地址 0x15010（物理页号为示意），TLB 记下这一项，下一次直接命中。
+</aside>
+
+<!-- v -->
+
 ### 一条 TCP 消息：RDMA 拿掉了哪几段
 
 ![同一条路径的两种走法：TCP 与 RDMA](/img/in-post/net-basics-rdma-bypass.svg){: style="max-height: 440px"}

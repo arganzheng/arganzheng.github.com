@@ -1,0 +1,166 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "caption": "buf 的虚拟地址 0x7f8040403010 按位切开：位 47–39 是 255，38–30 是 1，29–21 是 2，20–12 是 3，低 12 位是页内偏移 0x010。前四段各 9 位，分别是四级表里的下标。",
+   "code": "#define pgd_index(a)  (((a) >> PGDIR_SHIFT) & (PTRS_PER_PGD - 1))",
+   "show": [
+    "f0",
+    "f1",
+    "f2",
+    "f3",
+    "f4"
+   ],
+   "merge": {
+    "f0": [
+     "va"
+    ],
+    "f1": [
+     "va"
+    ],
+    "f2": [
+     "va"
+    ],
+    "f3": [
+     "va"
+    ],
+    "f4": [
+     "va"
+    ]
+   }
+  },
+  {
+   "caption": "线程第一次写 buf[0]。MMU 先拿虚拟页号 0x7f8040403 查核里的 TLB：这一页从没访问过，不命中。",
+   "show": [
+    "tlb1",
+    "n-tlb1"
+   ],
+   "merge": {
+    "tlb1": [
+     "va"
+    ]
+   }
+  },
+  {
+   "caption": "MMU 从 CR3 取出第 1 级表所在的物理页 4，用下标 255 读出一项（一次内存访问），它指向物理页 9 的第 2 级表。",
+   "show": [
+    "t0"
+   ],
+   "merge": {
+    "t0": [
+     "cr3",
+     "f0"
+    ]
+   }
+  },
+  {
+   "caption": "用下标 1 读第 2 级表，得到物理页 12 的第 3 级表。",
+   "show": [
+    "t1"
+   ],
+   "merge": {
+    "t1": [
+     "t0",
+     "f1"
+    ]
+   }
+  },
+  {
+   "caption": "用下标 2 读第 3 级表，得到物理页 15 的第 4 级表。",
+   "show": [
+    "t2"
+   ],
+   "merge": {
+    "t2": [
+     "t1",
+     "f2"
+    ]
+   }
+  },
+  {
+   "caption": "用下标 3 读第 4 级表：这一项是空的（P 位为 0），malloc 只建了 VMA，没有填页表项。MMU 报缺页异常，线程停在这条写指令上。",
+   "show": [
+    "t3"
+   ],
+   "merge": {
+    "t3": [
+     "t2",
+     "f3"
+    ]
+   }
+  },
+  {
+   "caption": "进内核。CR2 里是出错的地址 0x7f8040403010。内核在进程的 VMA 里找到 malloc 经 mmap 建的那一段（1 GB 加一页块头），可写，所以这是合法访问，只是物理页还没有；不在任何 VMA 里或者写了只读段，才是 SIGSEGV。",
+   "code": "vma = lock_vma_under_rcu(mm, address);",
+   "show": [
+    "pf",
+    "vma"
+   ],
+   "move": {
+    "pf": "t3"
+   },
+   "merge": {
+    "vma": [
+     "va"
+    ]
+   }
+  },
+  {
+   "caption": "handle_mm_fault 用同样的四个下标在内核里走一遍页表，缺哪级表页先分配哪级（这里都在），到第 4 级表后进 do_anonymous_page。这是写访问，要一页自己的物理页：在当前核所在的 NUMA 节点 0 分配，整页清零（示意为物理页 21）。这就是 first touch。",
+   "code": "folio = vma_alloc_zeroed_movable_folio(vma, vmf->address);",
+   "show": [
+    "walk",
+    "page"
+   ],
+   "merge": {
+    "walk": [
+     "vma",
+     "t3"
+    ]
+   }
+  },
+  {
+   "caption": "填页表项：第 4 级表第 3 项写成「物理页 21，P = 1，可写」。之前这一项不存在，所以不用让任何核的 TLB 作废。",
+   "code": "set_pte_at(vma->vm_mm, vmf->address, vmf->pte, entry);",
+   "show": [
+    "pte"
+   ],
+   "merge": {
+    "pte": [
+     "page",
+     "t3"
+    ]
+   }
+  },
+  {
+   "caption": "从缺页返回，CPU 重新执行那条写。TLB 里没有这一页（P 为 0 的项不会被缓存），MMU 再走一遍四级表，这次第 4 级给出物理页 21：21 × 4096 + 0x010 = 0x15010。写进去，TLB 记下这一项。",
+   "show": [
+    "re",
+    "re2",
+    "tlb2"
+   ],
+   "merge": {
+    "re": [
+     "tlb1"
+    ],
+    "re2": [
+     "pte",
+     "f4"
+    ],
+    "tlb2": [
+     "pte"
+    ]
+   }
+  },
+  {
+   "caption": "之后再写 buf[0]：TLB 命中，0x7f8040403 直接翻成物理页 21，不读页表、不进内核。1 GB 的 buffer 每个 4 KB 页第一次写时都要走一遍 ①–③。",
+   "show": [
+    "hit",
+    "n-hit"
+   ],
+   "move": {
+    "hit": "tlb2"
+   }
+  }
+ ]
+}

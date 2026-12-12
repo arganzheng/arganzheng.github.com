@@ -446,7 +446,7 @@ sequenceDiagram
   CPU->>MEM: ⑦ 读完成队列（中断唤醒，或一直轮询），回收 buffer
 ```
 
-CPU 在这七步里只做了 ①、② 和 ⑦，数据本身一个字节也没经过 CPU。RDMA 的 Work Queue 与 Completion Queue 就是这套结构，只是由用户态直接操作（第七章，以及[《RDMA 与 GPUDirect》](/rdma-and-gpudirect.html#1-work-requestcompletion-queue-与轮询)）。
+CPU 在这七步里只做了 ①、② 和 ⑦，数据本身一个字节也没经过 CPU。RDMA 的 Work Queue 与 Completion Queue 就是这套结构，只是由用户态直接操作（第七章，以及[《RDMA 与 GPUDirect》](/rdma-and-gpudirect.html#1-work-requestcompletion-queue-与轮询)）。门铃的写法有一处不同：Mellanox（mlx5）网卡的新队尾下标写在主机内存里的一个 doorbell record 中，MMIO 写进门铃寄存器的是这条描述符（WQE）的前 8 字节；小的 WQE 也可以整条直接写进去（BlueFlame），网卡省掉一次 DMA 读描述符。
 
 ### 3. 设备用的是总线地址
 
@@ -502,6 +502,8 @@ P2P 事务在 PCIe 树上走哪条路（同一个 switch 内转发，还是上�
 
 - **延迟**：设备一写完，下一次循环就能看到，没有打断和唤醒，亚微秒级。
 - **代价**：这个核一直在转，100% 占用，不能干别的；它一旦被别的进程抢走，完成就没人处理了。
+
+{% include anim.html name="gpu-server-how-the-parts-work-together-ring-steps" title="描述符环与完成队列的逐步演示：写描述符、敲门铃、网卡处理、轮询完成，绕环与队列满（缩小为各 8 格）" %}
 
 本系列里到处是轮询：RDMA 的 `ibv_poll_cq`，NCCL proxy 线程的主循环，以及 GPU kernel 自己在显存里自旋等一个 flag（NCCL 的 [LL](# "tip: Low Latency，NCCL 给小消息用的协议：数据和标志位一起写，接收方自旋等标志位") 协议、[vLLM](# "tip: 开源的大模型推理引擎") 的 custom all-reduce、[DeepEP](# "tip: DeepSeek 开源的 MoE 专家并行通信库")）。最后这种在 GPU 上的轮询，原理和这里一样，在 GPU 那一篇讲。
 
