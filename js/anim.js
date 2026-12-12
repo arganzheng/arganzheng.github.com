@@ -13,6 +13,8 @@
  *   { "version": 1, "steps": [ { "caption": "…", "code": "…",
  *       "show": ["id", …],            // elements that appear in this step
  *       "move": { "id": "fromId" },   // of those, the ones that fly in from another element
+ *       "merge": { "id": ["fromA", "fromB"] },  // of those, the ones several values combine into:
+ *                                     // a copy of each source flies to the element, which then appears
  *       "fx":   ["id", …] } ] }       // of those, connectors that fade once the step is over
  *
  * An element no step shows is scenery: always visible. Step 0 is the finished
@@ -31,7 +33,7 @@
   var REDUCED = window.matchMedia ? window.matchMedia('(prefers-reduced-motion: reduce)') : { matches: false };
   var SVG_CSS = '.sa{transition:opacity .35s ease,transform .7s cubic-bezier(.4,0,.2,1)}' +
     '.sa-new>rect{stroke:#d9480f;stroke-width:2.2}.sa-old{opacity:.32}.sa-off{opacity:0}' +
-    '.sa-jump,.sa-still .sa{transition:none!important}';
+    '.sa-ghost>rect{stroke:#d9480f;stroke-width:2.2}.sa-jump,.sa-still .sa{transition:none!important}';
   var ICONS = {
     play: '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path fill="currentColor" d="M4 2.5v11l9.5-5.5z"/></svg>',
     pause: '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path fill="currentColor" d="M3.5 2.5h3v11h-3zM9.5 2.5h3v11h-3z"/></svg>'
@@ -167,6 +169,11 @@
             Object.keys(s.move || {}).forEach(function (id) {
               if (!doc.getElementById(s.move[id])) self.problems.push(self.url + ': step ' + (i + 1) + ' moves "' + id + '" from unknown id "' + s.move[id] + '"');
             });
+            Object.keys(s.merge || {}).forEach(function (id) {
+              (s.merge[id] || []).forEach(function (src) {
+                if (!doc.getElementById(src)) self.problems.push(self.url + ': step ' + (i + 1) + ' merges unknown id "' + src + '" into "' + id + '"');
+              });
+            });
           });
           self.media.classList.add('sa-live');
           resolve();
@@ -186,16 +193,39 @@
   Player.prototype.draw = function (k, fly) {
     var self = this, doc = this.doc, still = REDUCED.matches;
     this.root.classList.toggle('sa-still', still);
+    // copies still in flight from the previous step
+    (this.ghosts || []).forEach(function (g) { if (g.parentNode) g.parentNode.removeChild(g); });
+    (this.ghostTimers || []).forEach(clearTimeout);
+    this.ghosts = []; this.ghostTimers = [];
+    var step = k > 0 && this.steps[k - 1];
+    var merge = (fly && !still && step && step.merge) || {};
     Object.keys(this.nodes).forEach(function (id) {
       var n = self.nodes[id], at = self.at[id];
-      n.style.transform = ''; n.style.transitionDelay = '';
+      // a merge target waits for its sources to land (set before anything forces a style pass)
+      n.style.transform = ''; n.style.transitionDelay = merge[id] ? '620ms' : '';
       n.classList.toggle('sa-off', k > 0 && at > k);
       n.classList.toggle('sa-new', k > 0 && at === k && !self.fxAt[id]);
       n.classList.toggle('sa-old', k > 0 && at < k && !!self.fxAt[id]);
     });
-    var step = k > 0 && this.steps[k - 1];
-    if (!fly || still || !step || !step.move) return;
-    var ids = Object.keys(step.move), moved = [];
+    if (!fly || still || !step || !(step.move || step.merge)) return;
+    var ids = Object.keys(step.move || {}), moved = [], ghosts = [];
+    // merge: a copy of every source flies to the target, which fades in as they land
+    Object.keys(step.merge || {}).forEach(function (id) {
+      var n = self.nodes[id];
+      if (!n) return;
+      var b = centre(n);
+      (step.merge[id] || []).forEach(function (src) {
+        var from = doc.getElementById(src);
+        if (!from) return;
+        var a = centre(from), g = from.cloneNode(true);
+        g.removeAttribute('id');
+        g.setAttribute('class', 'sa sa-ghost');
+        g.style.transform = '';
+        self.root.appendChild(g);
+        ghosts.push([g, 'translate(' + (b.x - a.x) + 'px,' + (b.y - a.y) + 'px)']);
+        self.ghosts.push(g);
+      });
+    });
     ids.forEach(function (id, i) {
       var n = self.nodes[id], from = doc.getElementById(step.move[id]);
       if (!n || !from) return;
@@ -205,6 +235,11 @@
       moved.push([n, Math.min(i * 18, 360)]);
     });
     void this.root.getBoundingClientRect();   // commit the start positions
+    ghosts.forEach(function (g) { g[0].style.transform = g[1]; });
+    if (ghosts.length) {
+      this.ghostTimers.push(setTimeout(function () { ghosts.forEach(function (g) { g[0].classList.add('sa-off'); }); }, 700));
+      this.ghostTimers.push(setTimeout(function () { ghosts.forEach(function (g) { if (g[0].parentNode) g[0].parentNode.removeChild(g[0]); }); }, 1150));
+    }
     moved.forEach(function (m) {
       m[0].classList.remove('sa-jump');
       m[0].style.transitionDelay = m[1] + 'ms';

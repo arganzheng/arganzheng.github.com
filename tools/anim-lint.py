@@ -5,7 +5,8 @@
     tools/anim-lint.py <file>…    # only these step tables
 
 For each <name>.steps.json: <name>.svg exists next to it; every id a step shows / moves from
-exists in the svg; no id is shown by two steps; `move` / `fx` ids are among that step's `show`;
+exists in the svg; no id is shown by two steps; `move` / `merge` / `fx` ids are among that step's
+`show`;
 every step has a caption; a post or deck uses it via `{% include anim.html name="<name>" %}`.
 The headless pass (each step really draws) is `node tools/check-render.cjs <slug>`.
 """
@@ -47,6 +48,14 @@ def lint(path):
                 errs.append(f'step {n}: move source "{src}" is not in {os.path.basename(svg)}')
             elif seen.get(src, 0) >= n:
                 errs.append(f'step {n}: move source "{src}" is not visible before this step')
+        for i, srcs in (s.get('merge') or {}).items():
+            if i not in show:
+                errs.append(f'step {n}: merge "{i}" is not in this step\'s show')
+            for src in srcs:
+                if src not in ids:
+                    errs.append(f'step {n}: merge source "{src}" is not in {os.path.basename(svg)}')
+                elif seen.get(src, 0) >= n:
+                    errs.append(f'step {n}: merge source "{src}" is not visible before this step')
         for i in s.get('fx') or []:
             if i not in show:
                 errs.append(f'step {n}: fx "{i}" is not in this step\'s show')

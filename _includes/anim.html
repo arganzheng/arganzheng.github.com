@@ -6,4 +6,5 @@ Step-through animation (js/anim.js). Usage, on its own line in a post:
 Needs img/in-post/<name>.svg (the finished state) and img/in-post/<name>.steps.json.
 Emits a normal Markdown image, so the caption, numbering, RSS and exports work as for any figure.
 {%- endcomment -%}
-![{{ include.title }}](/img/in-post/{{ include.name }}.svg){: data-steps="/img/in-post/{{ include.name }}.steps.json"}
+{%- capture anim_steps -%}/img/in-post/{{ include.name }}.steps.json{%- endcapture %}
+![{{ include.title }}](/img/in-post/{{ include.name }}.svg){: data-steps="{{ anim_steps }}?v={{ anim_steps | asset_v }}"}

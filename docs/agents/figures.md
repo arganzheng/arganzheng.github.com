@@ -209,7 +209,9 @@ at all, and titles / alt text: `docs/agents/writing.md`.
   that really is overwritten is drawn a second time with both values. All hand-SVG rules and
   checks above apply to it.
 - Every element a step reveals is a `<g id>`; the step table lists per step `show` (ids),
-  `move` (id → the element it flies in from), `fx` (connectors that fade after the step),
+  `move` (id → the element it flies in from), `merge` (id → the elements whose values combine
+  into it: use it wherever a value is computed from other threads' values, so the motion shows
+  who is added to whom), `fx` (connectors that fade after the step),
   `caption` (one or two sentences, with the concrete numbers on screen) and optionally `code`
   (the one source line the step corresponds to). Elements no step shows are scenery.
 - Shrink the example until every number can be checked by hand (4 warp × 4 lane, not 32), use
