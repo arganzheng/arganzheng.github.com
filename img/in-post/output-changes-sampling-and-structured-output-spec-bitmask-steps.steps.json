@@ -1,0 +1,180 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "caption": "请求不在 prefill 中，从当前状态 S0（已输出 {\"n\":）开始：先按 S0 填 row 0，即 d1 那个位置的掩码，只允许数字。",
+   "code": "self._fill_bitmasks(((grammar, cumulative_index, apply_bitmask),))",
+   "show": [
+    "fa-0",
+    "bm-0"
+   ],
+   "merge": {
+    "bm-0": [
+     "st-0"
+    ]
+   }
+  },
+  {
+   "caption": "假设 d1 = 4 会被接受，accept_tokens 把 FSM 推进到 S1，state_advancements = 1。",
+   "code": "accepted = grammar.accept_tokens(req_id, [token])",
+   "show": [
+    "st-1",
+    "acc-1"
+   ],
+   "merge": {
+    "st-1": [
+     "st-0",
+     "d-0"
+    ]
+   },
+   "fx": [
+    "acc-1"
+   ]
+  },
+  {
+   "caption": "按 S1 填 row 1：数字和 } 都允许（整数可以继续，也可以收尾）。",
+   "code": "self._fill_bitmasks(((grammar, cumulative_index, apply_bitmask),))",
+   "show": [
+    "fa-1",
+    "bm-1"
+   ],
+   "merge": {
+    "bm-1": [
+     "st-1"
+    ]
+   }
+  },
+  {
+   "caption": "再假设 d2 = 2 被接受，推进到 S2，state_advancements = 2。",
+   "code": "accepted = grammar.accept_tokens(req_id, [token])",
+   "show": [
+    "st-2",
+    "acc-2"
+   ],
+   "merge": {
+    "st-2": [
+     "st-1",
+     "d-1"
+    ]
+   },
+   "fx": [
+    "acc-2"
+   ]
+  },
+  {
+   "caption": "按 S2 填 row 2，允许的集合与 row 1 相同，但它对应的是 d3 那个位置。",
+   "code": "self._fill_bitmasks(((grammar, cumulative_index, apply_bitmask),))",
+   "show": [
+    "fa-2",
+    "bm-2"
+   ],
+   "merge": {
+    "bm-2": [
+     "st-2"
+    ]
+   }
+  },
+  {
+   "caption": "假设 d3 = } 被接受，推进到 S3：对象已闭合，state_advancements = 3。",
+   "code": "accepted = grammar.accept_tokens(req_id, [token])",
+   "show": [
+    "st-3",
+    "acc-3"
+   ],
+   "merge": {
+    "st-3": [
+     "st-2",
+     "d-2"
+    ]
+   },
+   "fx": [
+    "acc-3"
+   ]
+  },
+  {
+   "caption": "三个 draft 走完，再填 bonus 行 row 3。S3 还没吃到 EOS，is_terminated() 仍是 False，照常填：只允许 EOS。",
+   "code": "self._fill_bitmasks(((grammar, cumulative_index, bonus_apply),))",
+   "show": [
+    "fa-3",
+    "bm-3"
+   ],
+   "merge": {
+    "bm-3": [
+     "st-3"
+    ]
+   }
+  },
+  {
+   "caption": "四行填完，rollback(3) 把三次假设推进全部撤销，FSM 回到 S0。这一步之内 FSM 被推进 3 次、回退 3 次，CPU 成本随 K 线性增长。",
+   "code": "grammar.rollback(state_advancements)",
+   "show": [
+    "st-rb",
+    "rb",
+    "rbn"
+   ],
+   "merge": {
+    "st-rb": [
+     "st-3",
+     "st-2",
+     "st-1"
+    ]
+   }
+  },
+  {
+   "caption": "GPU 上每个位置的 logits 先被对应的行挖掉非法 token。d1、d2 被接受，d3 = } 被拒（拒绝来自概率比，} 本身合法），recovered token 按 row 2 掩码后的分布采到 7；没有全部接受，bonus 不输出。",
+   "code": "recovered_token_ids = sample_recovered_tokens(",
+   "show": [
+    "rs-0",
+    "rs-1",
+    "rs-2",
+    "rs-3"
+   ],
+   "merge": {
+    "rs-0": [
+     "bm-0",
+     "d-0"
+    ],
+    "rs-1": [
+     "bm-1",
+     "d-1"
+    ],
+    "rs-2": [
+     "bm-2",
+     "d-2"
+    ],
+    "rs-3": [
+     "bm-3"
+    ]
+   }
+  },
+  {
+   "caption": "这个请求本步的输出是 generated_token_ids = [4, 2, 7]。调度器 update_from_output 据此算 num_accepted = 3 − 1 = 2、num_rejected = 1，把 num_computed_tokens 减 1。",
+   "code": "num_accepted = max(len(generated_token_ids) - num_sampled, 0)",
+   "show": [
+    "gen",
+    "fin-n"
+   ],
+   "merge": {
+    "gen": [
+     "rs-0",
+     "rs-1",
+     "rs-2"
+    ]
+   }
+  },
+  {
+   "caption": "accept_tokens 用实际输出的 3 个 token（2 个接受的 draft + 1 个 recovered）把 FSM 从 S0 推进到 {\"n\":427；返回 False 的话请求会被置为 FINISHED_ERROR。",
+   "code": "if advance_token_ids and not grammar.accept_tokens(",
+   "show": [
+    "st-fin",
+    "fin-acc"
+   ],
+   "merge": {
+    "st-fin": [
+     "st-rb",
+     "gen"
+    ]
+   }
+  }
+ ]
+}

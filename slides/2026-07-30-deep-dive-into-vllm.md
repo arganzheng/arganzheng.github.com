@@ -974,6 +974,26 @@ You are Qwen, created by Alibaba Cloud. ...
 
 <!-- v -->
 
+### Sampler 流水线：先共用、再分叉、按行合流
+
+![Sampler 的流水线：batch 2 行、词表 6 个 token 逐段处理](/img/in-post/output-changes-sampling-and-structured-output-sampler-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /output-changes-sampling-and-structured-output.html 二.2，原文里这张图可以逐步播放。r0 greedy、`logit_bias` 给 t3 加 1.5：1 + 1.5 = 2.5 超过 t1 的 2，greedy 从 t1 变成 t3，所以 bias 排在 greedy 之前。r1 的 t2 扣 presence 0.5：2.4 → 1.9；温度 0.8 后 top-k = 3 砍掉 t1、t4、t5，top-p = 0.9 再砍 t3（升序累加 0.074 ≤ 0.1）；除以 Exp(1) 噪声后 1.018 > 0.659，抽到 t2。greedy 行温度先换成 1，也被抽了一次（t0），最后 `torch.where` 按温度取 greedy，得到 [3, 2]。
+</aside>
+
+<!-- v -->
+
+### 投机解码下：每个 draft 位置一行 bitmask
+
+![投机解码下沿 draft 逐行填 bitmask、rollback、再按实际输出推进](/img/in-post/output-changes-sampling-and-structured-output-spec-bitmask-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /output-changes-sampling-and-structured-output.html 三.4，原文里这张图可以逐步播放。grammar `{"n": <整数>}`，已输出 `{"n":`，draft [4, 2, }]：按 S0 填 row 0（只允许数字），`accept_tokens` 假设推进到 S1、S2 填 row 1、row 2（数字和 }），推进到 S3 填 bonus 行（只允许 EOS），然后 `rollback(3)`。GPU 上接受 4、2，拒绝 }，recovered token 按 row 2 采到 7；调度器 num_accepted = 2、num_rejected = 1，`accept_tokens([4, 2, 7])` 推进到 `{"n":427`。
+</aside>
+
+<!-- v -->
+
 ### 多卡与 PD 下：谁采样、grammar 在哪编译
 
 - **TP**：logits all-gather 到每个 rank，各 rank 用同一种子各自采样，只有 `output_rank` 回复
