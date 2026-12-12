@@ -850,7 +850,7 @@ ptxas info    : Used 12 registers, used 0 barriers, 384 bytes cmem[0]
 
 寄存器数随 CUDA 版本略有不同。要看的数字：
 
-- **registers**：每线程用了多少寄存器，直接决定 occupancy 上限。每 SM 65536 个寄存器，一个用 R 个寄存器、T 个线程的 block 最多能驻留 $$\lfloor 65536 / (R \cdot T) \rfloor$$ 个（还受其他限制）。R = 12、T = 256 时这一项允许 21 个（按每 warp 256 个寄存器的分配粒度取整后是 16 个），远超 2048 线程上限对应的 8 个，不构成限制；R = 128 时只剩 2 个 block、512 线程，占 SM 容量的 25%。
+- **registers**：每线程用了多少寄存器，直接决定 occupancy 上限。每 SM 65536 个寄存器，一个用 R 个寄存器、T 个线程的 block 最多能驻留 $$\lfloor 65536 / (R \cdot T) \rfloor$$ 个（还受其他限制）。R = 12、T = 256 时这一项允许 21 个（按每 warp 256 个寄存器的分配粒度取整后是 16 个），远超 2048 线程上限对应的 8 个，不构成限制；R = 128 时只剩 2 个 block、512 线程，占 SM 容量的 25%。寄存器文件怎样按 warp 切分，见[《GPU 为什么这样设计》的「驻留」一节](/gpu-architecture-and-roofline.html#4-驻留2048-个线程64-个-warp32-个-block)。
 - **cmem[0]**：constant bank 0 的用量。kernel 参数就放在这里，上一节 SASS 里的 `c[0x0][0x160]`–`c[0x0][0x178]` 读的就是它。
 - **spill stores / loads**：寄存器不够时编译器把变量溢出到 local memory（实际在 L1/L2/HBM）。非零就要警惕，[《GEMM——从 naive 到分块》](/gemm-from-naive-to-tiled.html)会反复看这个数字。
 - **stack frame**：非零通常意味着递归、大数组或未内联的函数调用。
@@ -972,6 +972,16 @@ float got = __shfl_down_sync(0xffffffffu, v_all, 1);
 if (i < n) v = got;
 ```
 
+假设最后一个 warp 里只有 lane 0–27 满足 `i < n`，三种写法的区别：
+
+![最后一个 warp 只有 lane 0–27 满足 i < n 时，__shfl_down_sync(mask, v, 1) 的三种写法](/img/in-post/cuda-programming-model-and-first-kernel-partial-warp-shfl.svg)
+
+**说明**：
+
+- **错误写法**错在 mask：它声明 32 个 lane 都参与，lane 28–31 却根本走不到这条指令。
+- **半对写法**的 mask 是对的，问题在数据：`shfl_down` 让 lane 27 读 lane 28 的 `v`，而 lane 28 没有参与，读回的值没有定义。
+- **正确写法**让 32 个 lane 都执行 shuffle，越界的 lane 带上不影响结果的值（求和时是 0），用不用结果再由 `i < n` 决定。
+
 `__activemask()` 返回"此刻哪些 lane 恰好活跃"，看起来像是 mask 的现成答案，但它**不是**同步点：独立线程调度下，两个本应一起到达的 lane 可能一先一后，`__activemask()` 只报告先到的那些。用 `__ballot_sync` 在一个明确的会合点算 mask 才是正确做法。
 
 对本篇的 vector add 这一切都用不上——它没有线程间通信。但[《共享内存与 reduction》](/shared-memory-reduction-and-softmax.html)的[「warp 级原语与原子操作」一章](/shared-memory-reduction-and-softmax.html#五warp-级原语与原子操作)会立刻用到。
@@ -992,7 +1002,11 @@ BF16 版本每个数组 512 MiB、总流量 1.5 GiB，下界约 0.8 ms。FLOPs �
 
 ### 2. L2 flush 为什么必要
 
-A100 有 40 MB L2。如果 benchmark 的工作集小于 40 MB（比如 $$n = 2^{20}$$ 的 float 数组，三个共 12 MB），第一次运行把数据从 HBM 搬进 L2，**第二次及以后的运行直接命中 L2**——L2 带宽是 HBM 的数倍，测出的"带宽"会远超 2.0 TB/s，是虚高的。而在真实工作负载里，一个 elementwise kernel 的输入通常是上一个 kernel 刚写出来的、可能在 L2 里也可能不在，取决于中间隔了多少其他 kernel——最保守、最可复现的假设是**不在**。
+A100 有 40 MB L2（HBM 和 SM 之间的一级共享缓存，详见[《GPU 为什么这样设计》的「内存层次」一章](/gpu-architecture-and-roofline.html#五内存层次容量带宽延迟)）。如果 benchmark 的工作集小于 40 MB（比如 $$n = 2^{20}$$ 的 float 数组，三个共 12 MB），第一次运行把数据从 HBM 搬进 L2，**第二次及以后的运行直接命中 L2**——L2 带宽是 HBM 的数倍，测出的"带宽"会远超 2.0 TB/s，是虚高的。而在真实工作负载里，一个 elementwise kernel 的输入通常是上一个 kernel 刚写出来的、可能在 L2 里也可能不在，取决于中间隔了多少其他 kernel——最保守、最可复现的假设是**不在**。
+
+以 $$n = 2^{20}$$、工作集 12 MB 为例，连续几次计时：
+
+![L2 flush 的作用（示意）：工作集 12 MB 小于 40 MB 的 L2，不 flush 时第二次起读的是 L2；每次先写 128 MB 才能每次都从 HBM 读](/img/in-post/cuda-programming-model-and-first-kernel-l2-flush.svg)
 
 解决方法：在每次计时迭代之前，对一块**至少 2 倍 L2 大小**的缓冲区做一次 `cudaMemsetAsync`，把 L2 里的旧数据全部逐出。A100 取 128 MB（H100 L2 是 50 MB，128 MB 同样够用）。memset 在同一 stream 上排在 kernel 之前，`start` event 记录在 memset 之后，所以它的时间不会被算进去。
 
@@ -1006,7 +1020,54 @@ A100 有 40 MB L2。如果 benchmark 的工作集小于 40 MB（比如 $$n = 2^{
 
 ### 3. 完整的 C++ 程序与 `bench` 脚手架
 
-下面是完整可编译的程序，包含 FP32 与 BF16 两个 kernel、`CUDA_CHECK`、事件计时、warmup、多次迭代取中位数、L2 flush。函数名 `bench(fn, warmup, iters, flush_l2)` 会被后面所有篇复用。
+`bench(fn, warmup, iters, flush_l2)` 是本篇留给后面所有篇复用的计时函数，核心是下面两个函数：
+
+```cpp title="flush_l2 与 bench：计时脚手架的核心"
+// 对一块 128 MB（≥ 2 × A100 L2）的缓冲区做 memset，把 L2 中的数据全部逐出。
+static void flush_l2(cudaStream_t stream) {
+  static void* buf = nullptr;
+  static const size_t bytes = 128u << 20;
+  if (buf == nullptr) CUDA_CHECK(cudaMalloc(&buf, bytes));
+  // !ref flush-memset
+  CUDA_CHECK(cudaMemsetAsync(buf, 0, bytes, stream));
+}
+
+// fn(stream) 负责在给定 stream 上发射待测 kernel。返回中位数毫秒。
+template <typename Fn>
+float bench(Fn&& fn, int warmup = 10, int iters = 100, bool flush = true,
+            cudaStream_t stream = 0) {
+  cudaEvent_t start, stop;
+  CUDA_CHECK(cudaEventCreate(&start));
+  CUDA_CHECK(cudaEventCreate(&stop));
+
+  // !ref bench-warmup +2
+  for (int i = 0; i < warmup; ++i) fn(stream);
+  CUDA_CHECK(cudaGetLastError());                 // 捕获 launch 配置错误
+  CUDA_CHECK(cudaStreamSynchronize(stream));      // 捕获 warmup 中的异步错误
+
+  std::vector<float> times(iters);
+  for (int i = 0; i < iters; ++i) {
+    // !ref bench-record +4
+    if (flush) flush_l2(stream);
+    CUDA_CHECK(cudaEventRecord(start, stream));
+    fn(stream);
+    CUDA_CHECK(cudaEventRecord(stop, stream));
+    CUDA_CHECK(cudaEventSynchronize(stop));
+    CUDA_CHECK(cudaEventElapsedTime(&times[i], start, stop));
+  }
+  CUDA_CHECK(cudaGetLastError());
+
+  CUDA_CHECK(cudaEventDestroy(start));
+  CUDA_CHECK(cudaEventDestroy(stop));
+  // !ref bench-median +1
+  std::sort(times.begin(), times.end());
+  return times[iters / 2];
+}
+```
+
+完整程序还包括 FP32 与 BF16 两个 kernel、`CUDA_CHECK`、`main` 里的分配、拷贝和正确性抽查，复现时直接编译：
+
+<details markdown="1"><summary>展开完整程序 vector_add.cu（约 140 行）</summary>
 
 ```cpp title="vector_add.cu：完整程序与 bench 脚手架"
 // vector_add.cu
@@ -1151,17 +1212,60 @@ int main() {
 }
 ```
 
+</details>
+
 **说明**：
 
-- **warmup**：第一次 launch 包含上下文初始化、模块加载（可能触发 JIT）、GPU 从低功耗状态升频等一次性开销，可能比稳态慢几倍到几十倍。10 次 warmup 足以进入稳态。
-- **中位数而不是平均值**：GPU 计时的噪声是单边的——偶尔会有某次迭代因为时钟调整、其他进程抢占等原因慢很多，几乎不会有异常快的。平均值被这些离群点拉高，中位数不受影响。报告分布（最小值、中位数、P90）比一个数更好，[《剖析、测试与贡献》的「benchmark 方法」一章](/kernel-profiling-testing-and-contribution.html#九benchmark-方法)会回到这个话题。
-- **event 记录在 flush 之后**：确保 memset 的时间不计入。
+- **[warmup](#bench-warmup)**：第一次 launch 包含上下文初始化、模块加载（可能触发 JIT）、GPU 从低功耗状态升频等一次性开销，可能比稳态慢几倍到几十倍。10 次 warmup 足以进入稳态。
+- **[中位数](#bench-median)而不是平均值**：GPU 计时的噪声是单边的——偶尔会有某次迭代因为时钟调整、其他进程抢占等原因慢很多，几乎不会有异常快的。平均值被这些离群点拉高，中位数不受影响。报告分布（最小值、中位数、P90）比一个数更好，[《剖析、测试与贡献》的「benchmark 方法」一章](/kernel-profiling-testing-and-contribution.html#九benchmark-方法)会回到这个话题。
+- **[event 记录在 flush 之后](#bench-record)**：[flush](#flush-memset) 是对 128 MB 缓冲区的一次 `cudaMemsetAsync`，和 kernel 排在同一条 stream 上；`start` 记在它之后，memset 的时间不计入。
 - **只在 warmup 后同步一次**：`cudaEventSynchronize(stop)` 每次迭代都会等 GPU，本身就是同步点，能捕获异步错误；额外的 `cudaStreamSynchronize` 只是让 warmup 阶段的错误更早暴露。
-- **BF16 版本用 `__hadd`**：`cuda_bf16.h` 提供的 BF16 加法内建函数；在 sm_80 及以上是原生指令，在更老的架构上会展开成 FP32 转换再加。PyTorch 和 vLLM 的 BF16 elementwise 通常先转 float 计算再转回去，精度更好，[《访存合并与 elementwise kernel》的「`float4`、`__nv_bfloat162` 与 `int4`」一节](/memory-coalescing-and-elementwise-kernels.html#2-float4__nv_bfloat162-与-int4)会讨论两者的选择。
+- **完整程序里的 BF16 版本用 `__hadd`**：`cuda_bf16.h` 提供的 BF16 加法内建函数；在 sm_80 及以上是原生指令，在更老的架构上会展开成 FP32 转换再加。PyTorch 和 vLLM 的 BF16 elementwise 通常先转 float 计算再转回去，精度更好，[《访存合并与 elementwise kernel》的「`float4`、`__nv_bfloat162` 与 `int4`」一节](/memory-coalescing-and-elementwise-kernels.html#2-float4__nv_bfloat162-与-int4)会讨论两者的选择。
 
 ### 4. Python/PyTorch 侧的等价脚手架
 
 同一个 kernel 用 `torch.utils.cpp_extension.load_inline` 接进 PyTorch，用 `torch.cuda.Event` 计时。这是本系列后面测试正确性（`torch.testing.assert_close`）与对照 PyTorch 自带算子的标准方式。
+
+PyTorch 一侧的关键是把 kernel 包成一个接收 Tensor 的 C++ 函数：
+
+```cpp title="vector_add：PyTorch 扩展里的 launch 函数"
+torch::Tensor vector_add(torch::Tensor a, torch::Tensor b) {
+  // !ref ext-check +1
+  TORCH_CHECK(a.is_cuda() && b.is_cuda(), "inputs must be CUDA tensors");
+  TORCH_CHECK(a.device() == b.device(), "inputs must be on the same device");
+  // !ref ext-guard
+  const c10::cuda::CUDAGuard guard(a.device());   // 多卡时把当前 device 切到输入所在卡
+  TORCH_CHECK(a.is_contiguous() && b.is_contiguous(), "inputs must be contiguous");
+  TORCH_CHECK(a.scalar_type() == torch::kBFloat16 && b.scalar_type() == torch::kBFloat16,
+              "inputs must be bf16");
+  TORCH_CHECK(a.sizes() == b.sizes(), "shape mismatch");
+  auto c = torch::empty_like(a);
+  size_t n = a.numel();
+  if (n == 0) return c;
+  const int block = 256;
+  const unsigned grid = (unsigned)((n + block - 1) / block);
+  // !ref ext-stream +1
+  cudaStream_t stream = at::cuda::getCurrentCUDAStream();
+  vector_add_bf16<<<grid, block, 0, stream>>>(
+      reinterpret_cast<const __nv_bfloat16*>(a.data_ptr<at::BFloat16>()),
+      reinterpret_cast<const __nv_bfloat16*>(b.data_ptr<at::BFloat16>()),
+      reinterpret_cast<__nv_bfloat16*>(c.data_ptr<at::BFloat16>()), n);
+  // !ref ext-launch-check
+  C10_CUDA_KERNEL_LAUNCH_CHECK();
+  return c;
+}
+```
+
+**说明**：
+
+- [检查输入](#ext-check)用 `TORCH_CHECK`：条件不成立就抛出带说明的 Python 异常，而不是让 kernel 读到错误的数据。
+- [`CUDAGuard`](#ext-guard) 把当前 device 切到输入所在的卡，多卡时 kernel 才会发到对的 GPU 上。
+- [取当前 stream 并传给 launch](#ext-stream)，原因见[「默认 stream 与其他 stream 的同步」一节](#3-默认-stream-与其他-stream-的同步)。
+- [`C10_CUDA_KERNEL_LAUNCH_CHECK()`](#ext-launch-check) 相当于 `CUDA_CHECK(cudaGetLastError())`，出错时抛出 C++ 异常。
+
+完整脚本还包括 `load_inline` 编译、Python 版的 `bench` 和与 `torch.add` 的对照：
+
+<details markdown="1"><summary>展开完整脚本 bench_vector_add.py（约 90 行）</summary>
 
 ```python title="bench_vector_add.py：load_inline 与 torch.cuda.Event"
 # bench_vector_add.py
@@ -1254,15 +1358,21 @@ if __name__ == "__main__":
               f"  (lower bound {traffic / 2.0e12 * 1e3:.3f} ms @ 2.0 TB/s)")
 ```
 
-`torch.testing.assert_close` 对 BF16 的默认容差是 rtol = 1.6e-2、atol = 1e-5。这里两边都是单次 BF16 加法（`torch.add` 内部先转 float 再舍回 BF16，`__hadd` 在 sm_80 上直接做 BF16 加法并舍入），结果按 IEEE 舍入到最近的 BF16，通常逐位相同；即使因为舍入路径差异有 1 ulp 的不同，也远在容差内。
+</details>
+
+`torch.testing.assert_close` 对 BF16 的默认容差是 rtol = 1.6e-2、atol = 1e-5。这里两边都是单次 BF16 加法（`torch.add` 内部先转 float 再舍回 BF16，`__hadd` 在 sm_80 上直接做 BF16 加法并舍入），结果按 IEEE 舍入到最近的 BF16，通常逐位相同；即使因为舍入路径差异有 1 [ulp](# "tip: unit in the last place，最后一位有效数字的一个单位，即相邻两个可表示浮点数的间距") 的不同，也远在容差内。
 
 也可以直接用 `triton.testing.do_bench(fn, warmup=..., rep=...)`，它内部做的事和上面的 `bench` 一样（默认也用 256 MB 的缓冲区 flush L2），并支持返回分位数。
 
 ### 5. 结果应该落在哪里，为什么跑不满
 
-理论下界 1.6 ms、带宽 2.0 TB/s。读者在 A100 上跑上面的程序，FP32 版本的中位数通常会落在 **1.7–2.0 ms**，等效带宽 **1.6–1.9 TB/s**，即标称值的 **80–92%**；BF16 版本在 0.85–1.0 ms 附近。`torch.add` 会稍好一点，因为 ATen 的 elementwise kernel 做了向量化访存（[《访存合并与 elementwise kernel》](/memory-coalescing-and-elementwise-kernels.html)的主题）。差距去了哪里，可以分成四个部分：
+理论下界 1.6 ms、带宽 2.0 TB/s。读者在 A100 上跑上面的程序，FP32 版本的中位数通常会落在 **1.7–2.0 ms**，等效带宽 **1.6–1.9 TB/s**，即标称值的 **80–92%**；BF16 版本在 0.85–1.0 ms 附近。`torch.add` 会稍好一点，因为 ATen 的 elementwise kernel 做了向量化访存（[《访存合并与 elementwise kernel》](/memory-coalescing-and-elementwise-kernels.html)的主题）。差距去了哪里，可以分成四个部分。先把几个时间画在一条轴上：
 
-**（1）可达带宽本身低于标称值。** 2.0 TB/s 是 HBM 接口的峰值数据率。DRAM 需要周期性刷新（refresh），行切换有时序约束，读写方向切换（read-write turnaround）有惩罚，每个事务还带协议开销。这些让**任何 kernel** 都只能达到标称值的约 **85–92%**——这就是"可达带宽"（achievable bandwidth）。用 `nvbandwidth` 或简单的 `cudaMemcpyDeviceToDevice` 测出的设备内拷贝带宽就是这个数字，它才是 elementwise kernel 应当对照的实际屋顶。以 1.75–1.85 TB/s 计，3 GiB 的实际下界是 1.74–1.84 ms。**所以一个跑到 1.8 ms 的 vector add 已经几乎贴着实际屋顶了**——这是本篇最重要的一个校准。
+![FP32 vector add（3 GiB）在 A100 上的时间：理论下界 1.61 ms、实际屋顶 1.74–1.84 ms、常见实测 1.7–2.0 ms（示意）](/img/in-post/cuda-programming-model-and-first-kernel-gap-sources.svg)
+
+下面逐个说明四个来源：
+
+**（1）可达带宽本身低于标称值。** 2.0 TB/s 是 HBM 接口的峰值数据率。DRAM 需要周期性刷新（refresh），行切换有时序约束，读写方向切换（read-write turnaround）有惩罚，每个事务还带协议开销。这些让**任何 kernel** 都只能达到标称值的约 **85–92%**——这就是"可达带宽"（achievable bandwidth）。用 [`nvbandwidth`](# "tip: NVIDIA 开源的带宽测试工具，测 host 与 device 之间、device 内部、多卡之间各种拷贝方式的实际带宽") 或简单的 `cudaMemcpyDeviceToDevice` 测出的设备内拷贝带宽就是这个数字，它才是 elementwise kernel 应当对照的实际屋顶。以 1.75–1.85 TB/s 计，3 GiB 的实际下界是 1.74–1.84 ms。**所以一个跑到 1.8 ms 的 vector add 已经几乎贴着实际屋顶了**——这是本篇最重要的一个校准。
 
 **（2）launch 开销与尾部效应。** 一次 kernel launch 从 GPU 收到命令到第一个 warp 开始执行有几微秒的延迟；kernel 末尾，最后一波 block 结束时 SM 逐渐空闲，硬件不能瞬间填满——这叫尾部效应（tail effect）。两者合计在几微秒到十几微秒量级，对一个 1.6 ms 的 kernel 只占 1% 以下；但对一个 10 µs 的小 kernel（decode 阶段的典型情形）就是 50%。这是为什么小 kernel 永远跑不出高带宽、也是为什么融合（[《访存合并与 elementwise kernel》的「融合：90% 之后」一章](/memory-coalescing-and-elementwise-kernels.html#七融合90-之后)、[《量化与融合 kernel》](/quantization-and-fused-kernels.html)）重要。
 
@@ -1279,7 +1389,7 @@ if __name__ == "__main__":
 
 Table: vector add 没跑满带宽的四个来源
 
-回到核心问题：**vector add 的五行 kernel 跑出了理论带宽的 80–90%，没跑满的部分主要是 DRAM 本身的物理开销（不可消除）、加上每线程一个元素造成的访存并发不足（《访存合并与 elementwise kernel》消除）。** 一个只有五行的 kernel 能到这个水平，是因为它的访存模式恰好是理想的：warp 内 32 个线程读 32 个相邻的 float，正好是 128 字节一条 cache line。[《访存合并与 elementwise kernel》的「一个 warp 的内存请求发生了什么」一章](/memory-coalescing-and-elementwise-kernels.html#二一个-warp-的内存请求发生了什么)会说明这个"恰好"背后的规则，以及打破它的代价。
+回到核心问题：**vector add 的五行 kernel 跑出了理论带宽的 80–90%，没跑满的部分主要是 DRAM 本身的物理开销（不可消除）、加上每线程一个元素造成的访存并发不足（《访存合并与 elementwise kernel》消除）。** 一个只有五行的 kernel 能到这个水平，是因为它的访存模式恰好是理想的：warp 内 32 个线程读 32 个相邻的 float，正好是 128 字节一条 [cache line](# "tip: 缓存与内存之间搬运数据的最小单位；A100 的 L1 / L2 cache line 是 128 字节，分成 4 个 32 字节的 sector")。[《访存合并与 elementwise kernel》的「一个 warp 的内存请求发生了什么」一章](/memory-coalescing-and-elementwise-kernels.html#二一个-warp-的内存请求发生了什么)会说明这个"恰好"背后的规则，以及打破它的代价。
 
 ## 十、本文小结
 

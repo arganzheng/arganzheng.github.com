@@ -212,6 +212,30 @@ flowchart LR
 
 <!-- v -->
 
+### 默认 stream 会切断并发
+
+**默认 stream 上的 B 等之前的 A，之后提交的 C 又等 B**
+
+![legacy 默认 stream 与其他 stream 的同步](/img/in-post/cuda-programming-model-and-first-kernel-default-stream.svg){: style="max-height: 440px"}
+
+<aside class="notes" markdown="1">
+原文 /cuda-programming-model-and-first-kernel.html 「默认 stream 与其他 stream 的同步」一节。不指定 stream 的工作进入 legacy 默认 stream，它和 cudaStreamCreate 创建的阻塞式 stream 互相等待；cudaStreamNonBlocking 的 stream 不受影响。PyTorch stream 池里的 stream 都是 non-blocking 的，所以扩展里必须传 getCurrentCUDAStream()，否则是数据竞争。
+</aside>
+
+<!-- v -->
+
+### fatbin 里装了什么
+
+**有匹配的 cubin 直接加载 SASS，没有就把 PTX JIT 成 SASS**
+
+![-arch=sm_80 编出的可执行文件里的 fatbin](/img/in-post/cuda-programming-model-and-first-kernel-fatbin-layout.svg){: style="max-height: 440px"}
+
+<aside class="notes" markdown="1">
+原文 /cuda-programming-model-and-first-kernel.html 「host 与 device 分离编译」一节。device 代码 → PTX（虚拟指令集）→ ptxas → SASS，SASS 装进 cubin；-arch=sm_80 的 fatbin 是一份 sm_80 cubin 加一份 compute_80 PTX，嵌在可执行文件的 .nv_fatbin 段里。vector_add_f32 的 SASS 22 条指令、12 个寄存器（NVCC 12.6.2）。
+</aside>
+
+<!-- v -->
+
 ### 没跑满带宽的四个来源
 
 | 来源 | 量级 | 能不能消除 |
