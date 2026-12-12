@@ -21,7 +21,11 @@ Series members / dates / pinned checkouts: `docs/agents/series.md`.
   how one chapter leads to the next; a lead paragraph saying why the post is organised this way;
   then **说明** with a linked item per box. Chapters that belong together (the post's own
   grouping) sit in a `subgraph` titled with the group and its chapter range, coloured by
-  `classDef` per group (template: `2026-06-28-rdma-and-gpudirect`). A content figure that only
+  `classDef` per group (template: `2026-06-28-rdma-and-gpudirect`). Exception: chapters that
+  are parallel alternatives (strategies, frameworks or methods covered one by one, e.g. TP /
+  PP / EP / CP) are not chained, which would read as a sequence: they share one box titled with
+  the group and its chapter range, one `• ` item per chapter with `（第N章）`, its points as `◦ `
+  sub-items. A content figure that only
   labels nodes with chapter numbers is not a 主线; content figures already in the 总览 stay where
   they are unless they add nothing. If the chapters do not form a line worth drawing, fix the
   organisation with the author first; never draw a figure over a bad structure.

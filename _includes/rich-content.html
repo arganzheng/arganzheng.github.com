@@ -167,7 +167,10 @@
       // span.mmd-list.mmd-note — notes on the formulas, one size down
       // (2026-11-16, 「说明文字缩小一号左对齐，以无序列表的形式」).
       var LABEL_RE = /([(\[{>\/\\]\s*")([^"]*)(")/g;
-      var ITEM_RE = /^\s*(?:•|\d+\.)\s/;
+      // `◦ ` is a second-level item under the `• ` line above it (indented one
+      // level, one size down), e.g. a chapter line with its points under it.
+      var ITEM_RE = /^\s*(?:•|◦|\d+\.)\s/;
+      var SUB_RE = /^\s*◦\s/;
       function nodeLists(source) {
         return source.replace(LABEL_RE, function (m, open, body, close) {
           var head = '', rest = body;
@@ -181,7 +184,7 @@
           if (!items.every(function (l) { return ITEM_RE.test(l); })) return m;
           return open + head + lines.slice(0, first).join('<br/>') +
             "<span class='mmd-list" + (first ? ' mmd-note' : '') + "'>" + items.map(function (l) {
-              return "<span class='mmd-li'>" + l.trim() + '</span>';
+              return "<span class='mmd-li" + (SUB_RE.test(l) ? ' mmd-li2' : '') + "'>" + l.trim() + '</span>';
             }).join('') + '</span>' + close;
         });
       }
