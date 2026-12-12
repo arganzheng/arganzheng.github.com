@@ -102,6 +102,10 @@ at all, and titles / alt text: `docs/agents/writing.md`.
   2. one body line listing separate things joined by 「 · 」「、」「；」
      (`融合 · 内存规划 · 代码生成`) → one `• ` item each;
   3. two or more lines with no title → add `<b>标题</b>` and list the rest.
+- Second level: a `◦ ` line is a sub-item of the `• ` line above it (indented one level, one
+  size down; `span.mmd-li2`). Use it where one box lists several things that each have their
+  own points, e.g. parallel chapters merged into one 主线 box: `• 张量并行（第三章）` then
+  `◦ 每层两次 all-reduce`. Every body line still needs a marker.
 - Leave alone: a title with a single short body line (stays centred), a single-line box, `{}`
   diamonds, edge labels, a line that is one chain or expression (`mm → add → relu`,
   `i → max(add(i), 0)`: one item, never split at the arrows).
