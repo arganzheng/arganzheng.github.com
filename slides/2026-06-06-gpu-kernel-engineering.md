@@ -407,6 +407,26 @@ Table: 六个版本的瓶颈迁移
 原文 /gemm-from-naive-to-tiled.html。百分比是对 FP32 峰值 19.5 TFLOPS 的比例。
 </aside>
 
+<!-- v -->
+
+### shared 分块：一个 block 沿 K 走两段
+
+![v2 shared memory 分块（缩小为 BM = BN = BK = 2、K = 4）](/img/in-post/gemm-from-naive-to-tiled-smem-tiles.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /gemm-from-naive-to-tiled.html 四.1，原文里这张图可以逐步播放。A 条带 [[1, 2, 1, 0], [0, 1, 2, 1]]，B 条带 [[1, 0], [2, 1], [0, 1], [1, 2]]。每段：加载 → 同步 → 每线程 BK 次 FMA → 同步；第 0 段后 acc = [[5, 2], [2, 1]]，第 1 段后 [[5, 3], [3, 5]]。As 的每个数被同一行 BN 个线程用到，这就是分块省下的全局读取。
+</aside>
+
+<!-- v -->
+
+### cp.async：S = 3 的环形 buffer 逐轮轮转
+
+![cp.async 三 stage 环形 buffer（K 方向 5 个 tile）](/img/in-post/gemm-from-naive-to-tiled-cp-async-ring.svg){: style="max-height: 400px"}
+
+<aside class="notes" markdown="1">
+原文 /gemm-from-naive-to-tiled.html 六.2，原文里这张图可以逐步播放。prologue 发出 tile 0、1；第 t 轮 wait_group(1) + 同步等 tile t 落地，把 tile t + 2 发进上一轮刚算完的 buffer，再算 tile t。没有新 tile 时也 commit 空 group，保证 wait_group(1) 在最后一轮仍等到 tile 4。
+</aside>
+
 ---
 
 ## 06 · Tensor Core、CUTLASS 与 CuTe

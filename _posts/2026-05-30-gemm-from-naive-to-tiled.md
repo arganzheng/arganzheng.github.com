@@ -367,6 +367,8 @@ L1 的命中率并不高（$$B$$ 是 64 MiB 的流式访问，一个 SM 上的 b
 
 共 K/BK 段。每个 A 元素进 shared 一次后被 BN 个输出用到，每个 B 元素被 BM 个输出用到。
 
+{% include anim.html name="gemm-from-naive-to-tiled-smem-tiles" title="一个 block 沿 K 分段载入 As、Bs 并累加的逐步演示（缩小为 BM = BN = BK = 2、K = 4）" %}
+
 全局读取量这样算：每个 tile 沿 $$K$$ 读取 $$(BM + BN) \cdot K$$ 个元素，共 $$\frac{M}{BM} \cdot \frac{N}{BN}$$ 个 tile：
 
 $$
@@ -702,6 +704,8 @@ compute tile t from buffer t mod S
 Table: S = 3 环形 buffer 的逐轮状态
 
 规律：第 t 轮算 `buf[t mod 3]`，往 `buf[(t-1) mod 3]`（上一轮刚算完的）里填 tile t+2；永远有 S-1 = 2 个 tile 在途，每轮 1 次 `__syncthreads()`。
+
+{% include anim.html name="gemm-from-naive-to-tiled-cp-async-ring" title="S = 3 环形 buffer 逐轮发出、等待、计算的逐步演示（K 方向 5 个 tile）" %}
 
 每个 tile 只有一次 `__syncthreads()`。shared 用量：
 

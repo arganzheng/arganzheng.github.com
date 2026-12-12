@@ -1,0 +1,140 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "caption": "prologue：发出 tile 0、tile 1 的 cp.async，各 commit 成一个 group。拷贝不经过寄存器，发出后线程立刻往下走。",
+   "code": "for (s = 0; s < STAGES - 1; ++s) { load_stage(s, s * BK); cp_async_commit(); }",
+   "show": [
+    "l-p",
+    "r110-b0",
+    "r110-b1"
+   ],
+   "move": {
+    "r110-b0": "g-0",
+    "r110-b1": "g-1"
+   }
+  },
+  {
+   "caption": "wait_group(1)：最多允许 1 个 group 没完成。在途的是 tile 0、tile 1 两个，要等到只剩 1 个，较早的 tile 0 一定已经落地；再 __syncthreads()，tile 0 对所有线程可见。",
+   "code": "cp_async_wait<STAGES - 2>();  __syncthreads();",
+   "show": [
+    "l-0",
+    "r144-b0",
+    "r144-b1"
+   ]
+  },
+  {
+   "caption": "发出 tile 2 → buf2，然后算 tile 0。现在 tile 1、tile 2 两个在途，加载和计算重叠。",
+   "code": "if (nt < num_tiles) load_stage(nt % STAGES, nt * BK);  cp_async_commit();",
+   "show": [
+    "r144-b2",
+    "acc-0"
+   ],
+   "move": {
+    "r144-b2": "g-2"
+   },
+   "merge": {
+    "acc-0": [
+     "r144-b0"
+    ]
+   }
+  },
+  {
+   "caption": "wait_group(1) 等到 tile 1 落地（tile 2 可以继续在途）。这次 __syncthreads() 还保证所有线程都算完了 tile 0，buf0 可以复用。",
+   "code": "cp_async_wait<STAGES - 2>();  __syncthreads();",
+   "show": [
+    "l-1",
+    "r178-b1",
+    "r178-b2"
+   ]
+  },
+  {
+   "caption": "tile 3 写进刚释放的 buf0，即 (t + S − 1) mod S = (t − 1) mod S。算 tile 1。每轮只同步一次。",
+   "code": "if (nt < num_tiles) load_stage(nt % STAGES, nt * BK);  cp_async_commit();",
+   "show": [
+    "r178-b0",
+    "acc-1"
+   ],
+   "move": {
+    "r178-b0": "g-3"
+   },
+   "merge": {
+    "acc-1": [
+     "r178-b1",
+     "acc-0"
+    ]
+   }
+  },
+  {
+   "caption": "t = 2：tile 2 落地，buf1 里的 tile 1 已经算完，空出来。",
+   "code": "cp_async_wait<STAGES - 2>();  __syncthreads();",
+   "show": [
+    "l-2",
+    "r212-b2",
+    "r212-b0"
+   ]
+  },
+  {
+   "caption": "tile 4 → buf1，算 tile 2。规律：第 t 轮算 buf[t mod 3]，往上一轮刚算完的 buf 里填 tile t + 2。",
+   "code": "if (nt < num_tiles) load_stage(nt % STAGES, nt * BK);  cp_async_commit();",
+   "show": [
+    "r212-b1",
+    "acc-2"
+   ],
+   "move": {
+    "r212-b1": "g-4"
+   },
+   "merge": {
+    "acc-2": [
+     "r212-b2",
+     "acc-1"
+    ]
+   }
+  },
+  {
+   "caption": "t = 3：tile 3 落地。后面已经没有 tile 5 可发。",
+   "code": "cp_async_wait<STAGES - 2>();  __syncthreads();",
+   "show": [
+    "l-3",
+    "r246-b0",
+    "r246-b1"
+   ]
+  },
+  {
+   "caption": "没有 tile 5 了，也照样 commit 一个空 group，让「最近 S − 2 个 group 之外都已完成」这个计数不变。算 tile 3。",
+   "code": "if (nt < num_tiles) load_stage(nt % STAGES, nt * BK);  cp_async_commit();",
+   "show": [
+    "r246-b2",
+    "acc-3"
+   ],
+   "merge": {
+    "acc-3": [
+     "r246-b0",
+     "acc-2"
+    ]
+   }
+  },
+  {
+   "caption": "t = 4：要等的 tile 4 后面只有上一轮的空 group。空 group 立刻算完成，wait_group(1) 就会一直等到 tile 4 落地。",
+   "code": "cp_async_wait<STAGES - 2>();  __syncthreads();",
+   "show": [
+    "l-4",
+    "r280-b1"
+   ]
+  },
+  {
+   "caption": "再 commit 一个空 group，算 tile 4，K 方向走完。整个过程只有 prologue 的两次加载没被计算挡住。",
+   "code": "if (nt < num_tiles) load_stage(nt % STAGES, nt * BK);  cp_async_commit();",
+   "show": [
+    "r280-b0",
+    "acc-4"
+   ],
+   "merge": {
+    "acc-4": [
+     "r280-b1",
+     "acc-3"
+    ]
+   }
+  }
+ ]
+}
