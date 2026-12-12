@@ -88,7 +88,7 @@ flowchart TB
 | KV 的复用索引 | 块哈希表，块为单位（默认 16 个 token） | 基数树，token 为单位（页大小默认 1） | 命中粒度不同：一段只差几个 token 的前缀，SGLang 能命中到更细的位置 | 第五章 |
 | 「这个请求占了哪些 KV」 | 请求持一张块表，随订单下发整数块号 | 一张矩阵记每请求每 token 的槽号 | vLLM 的执行侧只拿到块号，不知道命中与否；SGLang 同进程，调度与执行看到同一份结构 | 第五章第 2 节 |
 | 前缀是否命中这件事 | **执行侧完全不知情**，只是少收到几个要算的 token | 同进程，调度与执行共享同一棵树 | 决定了「能不能在执行侧按命中情况做优化」——vLLM 不能，SGLang 可以 | 第五章第 3 节 |
-| CPU / GPU 重叠用的占位 | 异步调度：提前一步排下一轮 | overlap 调度：用占位 token 顶住，等真结果回填 | 两条路都要处理「下一轮排的时候这一轮的采样结果还没回来」，但一个在调度侧补、一个在执行侧补 | 第四章第 4 节 |
+| CPU / GPU 重叠用的占位 | 异步调度：提前一步排下一轮，调度器只记占位个数 | overlap 调度：下一轮的 `input_ids` 先留空，forward 入口按 `req_pool_idx` 从 GPU 缓冲取回 | 两条路都要处理「下一轮排的时候这一轮的采样结果还没回来」，真 token 都不回 CPU：vLLM 的 worker 按上一轮的 batch 位置拷，SGLang 按请求在 `req_to_token` 里的行号取 | 第四章第 4 节 |
 | PD 的配对决策 | 在**外部** proxy 里 | 在随仓库发布的网关里 | 决定了这份决策能不能和引擎内部的状态（KV 在哪、队列多长）共享 | 第八章 |
 
 Table: 同一批对象在两套系统里的位置、寿命与可见范围
@@ -113,7 +113,7 @@ Table: 同一批对象在两套系统里的位置、寿命与可见范围
 | 显存不够时 | 抢占：弹出 `running` 尾部请求，置 `PREEMPTED` 回 waiting 重算 | 撤回：`retract_decode` 按策略挑请求回 waiting，并把 `new_token_ratio` 调高 |
 | KV 复用结构 | 块哈希表 `BlockPool.cached_block_hash_to_block`，块粒度（默认 16 token） | 基数树 `RadixCache`，token 粒度（`page_size` 默认 1，可按页对齐） |
 | KV 物理布局 | 每层 `[num_blocks, block_size, …]`，请求持 block table | 每层 `[pool_size, …]` 的 token 槽；`req_to_token` 矩阵记每请求每 token 的槽号 |
-| CPU / GPU 重叠 | `async_scheduling`：无冲突选项时默认开 | overlap scheduler：默认开（`FutureMap` 占位 token） |
+| CPU / GPU 重叠 | `async_scheduling`：无冲突选项时默认开 | overlap scheduler：默认开（`FutureMap` 按 `req_pool_idx` 中转上一轮的 token） |
 | CUDA Graph | `FULL_AND_PIECEWISE`，与 `torch.compile` 配合 | 按 decode / prefill 分别配置，`FULL` / `BREAKABLE` / `TC_PIECEWISE` |
 | 多卡 | TP / PP / EP / DP，EPLB，DBO | TP / PP / EP / DP，DP attention，EPLB，TBO，`DataParallelController` |
 | PD 分离 | `KVConnector` 抽象（NIXL / LMCache / Mooncake / …），proxy 由外部提供 | `disaggregation/` 内置 P / D 两套队列，transfer backend Mooncake / NIXL / Mori / Ascend，gateway 原生路由 |
@@ -285,8 +285,10 @@ SGLang 的 `Scheduler.get_next_batch_to_run()` 是另一种形状：
 
 两边都要解决[《GPU 执行》第二章第 3 节](/gpu-execution-kernels-and-graphs.html#3-一步之内的时序cpu-与-gpu-在哪里等谁)的问题：GPU 跑这一轮时 CPU 在干什么。
 
-- vLLM 的 `async_scheduling`（`v1/core/sched/async_scheduler.py`）：调度器在上一轮采样结果回来之前就排下一轮，用占位 token 代替还没出来的那个 token。v0.27.1 的默认是 `None`，由 `config/vllm.py` 决定——没有冲突选项（pooling 模型、不支持的投机方法、不支持的 executor 等）时**开启**。
-- SGLang 的 overlap scheduler（`Scheduler.event_loop_overlap()`，默认开，`--disable-overlap-schedule` 关闭）：`FutureMap`（`managers/overlap_utils.py`）给下一轮 batch 的 `input_ids` 填**负的 future 下标**，GPU 侧在 forward 入口 `resolve_forward_inputs` 时从 `output_tokens_buf` 取回上一轮刚采出的 token；调度线程维护一个 `result_queue`，GPU 跑第 N 轮时 CPU 处理第 N−1 轮的结果、准备第 N+1 轮。
+- vLLM 的 `async_scheduling`（`v1/core/sched/async_scheduler.py`）：调度器在上一轮采样结果回来之前就排下一轮，给请求记一个占位（`num_output_placeholders`）代替还没出来的那个 token；worker 在 `_prepare_input_ids()` 里把上一轮留在 GPU 上的 `prev_sampled_token_ids` 拷进 `input_ids`，结果回到调度器时占位减掉。v0.27.1 的默认是 `None`，由 `config/vllm.py` 决定——没有冲突选项（pooling 模型、不支持的投机方法、不支持的 executor 等）时**开启**。
+- SGLang 的 overlap scheduler（`Scheduler.event_loop_overlap()`，默认开，`--disable-overlap-schedule` 关闭）：`FutureMap`（`managers/overlap_utils.py`）是一块按 `req_pool_idx` 编址的 GPU 缓冲 `output_tokens_buf`：第 N 轮采出的 token 由 `stash()` 写进 `output_tokens_buf[req_pool_indices]`，第 N+1 轮 batch 的 `input_ids` 留成 `None`，forward 入口 `resolve_forward_inputs()` 直接取 `output_tokens_buf[batch.req_pool_indices]`，同一个请求的 `req_pool_idx` 两轮不变，不用另记下标；调度线程维护一个 `result_queue`，GPU 跑第 N 轮时 CPU 处理第 N−1 轮的结果、准备第 N+1 轮。
+
+{% include anim.html name="vllm-vs-sglang-overlap-steps" title="SGLang overlap scheduler 与 vLLM 异步调度把上一轮 token 交给下一轮的逐步演示（缩小为 2 个请求、3 轮）" %}
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 260}}}%%
@@ -317,7 +319,7 @@ flowchart TB
 | 准入保守度 | 无（分到块就进） | `schedule_conservativeness` × `new_token_ratio` |
 | 显存不够 | 抢占（重算） | 撤回（重算） |
 | CPU / GPU 重叠 | `async_scheduling`（无冲突时默认开） | overlap scheduler（默认开） |
-| 异步调度的占位 | 占位 token，采样后回填 | `FutureMap` 负下标，GPU 侧解析 |
+| 异步调度的占位 | 调度器记占位个数，worker 从上一轮的 GPU 张量拷入 token | `input_ids` 留空，forward 入口取 `output_tokens_buf[req_pool_indices]` |
 
 Table: 调度旋钮对照
 
@@ -342,7 +344,9 @@ SGLang 把同一件事拆成三个对象（`mem_cache/`）：
 - **`ReqToTokenPool`**：一张 `[max_running_requests, max_context_len]` 的 `int32` 矩阵 `req_to_token`，第 i 行是第 i 个在役请求每个位置的槽号。它就是 vLLM 的 block table，只是按 token 而不是按块记。
 - **`RadixCache`**（`radix_cache.py`）：基数树。`TreeNode` 的 `key` 是一段 token（`RadixKey`，可带 `extra_key` 与 `cache_salt`），`value` 是这段 token 的槽号张量，另有 `lock_ref`（在役请求对这段前缀的锁计数）、`last_access_time`、`hit_count`、`priority`。
 
-一个请求的路径：进入 waiting 时 `Req.init_next_round_input()` 调 `tree_cache.match_prefix()`——`_match_prefix_helper` 从根沿 `children` 走，key 按 `page_size` 取第一页做字典键，节点匹配一半就 `_split_node`；命中的槽号成为 `prefix_indices`，对应节点 `inc_lock_ref`。prefill 时 `ScheduleBatch.prepare_for_extend()` 只为 `prefix_indices` 之后的 token 向 allocator 要新槽，写进 `req_to_token`。请求结束 `cache_finished_req()`：把 `origin_input_ids + output_ids` 按页对齐做成 key，`insert()` 进树（与已有节点重叠的部分释放重复的槽），再 `dec_lock_ref`。驱逐 `evict()` 只看 `lock_ref == 0` 的叶子，按 `EvictionStrategy`（`evict_policy.py`：LRU / LFU / FIFO / MRU）排优先级，从叶子往根剥。
+一个请求的路径：进入 waiting 时 `Req.init_next_round_input()` 调 `tree_cache.match_prefix()`——`_match_prefix_helper` 从根沿 `children` 走，key 按 `page_size` 取第一页做字典键，节点匹配一半就 `_split_node`；命中的槽号成为 `prefix_indices`，对应节点 `inc_lock_ref`。prefill 时 `ScheduleBatch.prepare_for_extend()` 只为 `prefix_indices` 之后的 token 向 allocator 要新槽，写进 `req_to_token`。prefill 跑完、请求还要 decode 时，`cache_unfinished_req()` 先把已算的部分插进树，锁挪到新节点，后到的请求不必等它结束就能命中。请求结束 `cache_finished_req()`：把 `origin_input_ids + output_ids` 按页对齐做成 key，`insert()` 进树（与已有节点重叠的部分释放重复的槽），再 `dec_lock_ref`。驱逐 `evict()` 只看 `lock_ref == 0` 的叶子，按 `EvictionStrategy`（`evict_policy.py`：LRU / LFU / FIFO / MRU）排优先级，从叶子往根剥。
+
+{% include anim.html name="vllm-vs-sglang-radix-steps" title="SGLang 的槽、req_to_token 与基数树随三个请求变化的逐步演示（缩小为 page_size = 1、12 个槽）" %}
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 260}}}%%

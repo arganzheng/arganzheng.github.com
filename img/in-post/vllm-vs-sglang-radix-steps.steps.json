@@ -1,0 +1,203 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "caption": "r1 = a b c d e 进 waiting，init_next_round_input 调 match_prefix（最多匹配前 4 个，最后一个要重算出 logits）。树里只有根，命中 0 个，last_node 是根。",
+   "code": "value, last_node = self._match_prefix_helper(self.root_node, key)",
+   "show": [
+    "b1",
+    "b1-miss"
+   ]
+  },
+  {
+   "caption": "prefill 前 alloc_for_extend：ReqToTokenPool 从空闲行尾部取出行 4；allocator 从 free_pages 头部取 5 个槽 1–5，写进 req_to_token 第 4 行。空闲槽剩 6–12。",
+   "code": "select_index = self.free_pages[:need_size]",
+   "show": [
+    "q1-lab",
+    "q1-0",
+    "q1-1",
+    "q1-2",
+    "q1-3",
+    "q1-4",
+    "fl1-lab",
+    "fl1-6",
+    "fl1-7",
+    "fl1-8",
+    "fl1-9",
+    "fl1-10",
+    "fl1-11",
+    "fl1-12"
+   ],
+   "move": {
+    "q1-0": "f0-1",
+    "q1-1": "f0-2",
+    "q1-2": "f0-3",
+    "q1-3": "f0-4",
+    "q1-4": "f0-5"
+   }
+  },
+  {
+   "caption": "prefill 跑完，r1 还要 decode：cache_unfinished_req 把 a b c d e 插进树，根下新节点的 value 是第 4 行的槽 1–5；锁从根挪到新节点，lock_ref = 1。",
+   "code": "new_node.value = value.clone()",
+   "show": [
+    "n1-A",
+    "e1-A",
+    "c1-A"
+   ],
+   "move": {
+    "n1-A": "q1-2"
+   }
+  },
+  {
+   "caption": "r2 = a b c x y 到达。match_prefix 从根走到 a b c d e，只对上 3 个，_split_node 把它切成 a b c（槽 1 2 3）和子节点 d e（槽 4 5），两者都继承 lock_ref = 1。槽 1 2 3 成为 r2 的 prefix_indices。",
+   "code": "new_node = self._split_node(child.key, child, prefix_len)",
+   "show": [
+    "b2",
+    "n2-B",
+    "e2-B",
+    "n2-A",
+    "e2-A",
+    "c2-B",
+    "c2-A"
+   ],
+   "move": {
+    "n2-A": "n1-A"
+   },
+   "merge": {
+    "n2-B": [
+     "n1-A"
+    ]
+   }
+  },
+  {
+   "caption": "PrefillAdder 收下 r2，inc_lock_ref(a b c)：从 last_node 往根逐个加 1，a b c 变成 2；d e 不在 r2 的路径上，仍是 1。",
+   "code": "result = self.tree_cache.inc_lock_ref(req.last_node)",
+   "show": [
+    "c2-B2"
+   ]
+  },
+  {
+   "caption": "alloc_for_extend：r2 拿到行 3；前 3 列直接抄 prefix_indices（槽 1 2 3），只为 x y 向 allocator 要 2 个新槽：6、7。空闲槽剩 8–12。",
+   "code": "out_cache_loc = alloc_token_slots(batch.tree_cache, batch.extend_num_tokens)",
+   "show": [
+    "q2-lab",
+    "q2-0",
+    "q2-1",
+    "q2-2",
+    "q2-3",
+    "q2-4",
+    "fl2-lab",
+    "fl2-8",
+    "fl2-9",
+    "fl2-10",
+    "fl2-11",
+    "fl2-12"
+   ],
+   "move": {
+    "q2-0": "n2-B",
+    "q2-1": "n2-B",
+    "q2-2": "n2-B",
+    "q2-3": "fl1-6",
+    "q2-4": "fl1-7"
+   }
+  },
+  {
+   "caption": "r2 prefill 完，cache_unfinished_req 插入 a b c x y：a b c 整段命中，只在它下面新建 x y（槽 6 7）。r2 的锁从 a b c 挪到 x y：先 dec 再 inc，x y = 1，a b c 仍是 2。",
+   "code": "self.inc_lock_ref(new_last_node)",
+   "show": [
+    "n2-C",
+    "e2-C",
+    "c2-C"
+   ],
+   "move": {
+    "n2-C": "q2-3"
+   }
+  },
+  {
+   "caption": "r1 结束，cache_finished_req：a b c d e 已全在树里，没有重复的槽要释放；dec_lock_ref(d e) 一路减到根，d e 变 0、a b c 变 1。行 4 还给 ReqToTokenPool。d e 无锁、没有孩子，进 evictable_leaves。",
+   "code": "self.dec_lock_ref(req.last_node)",
+   "show": [
+    "b3",
+    "t3",
+    "n3-A",
+    "c3-A",
+    "q3",
+    "fl3-lab",
+    "fl3-8",
+    "fl3-9",
+    "fl3-10",
+    "fl3-11",
+    "fl3-12"
+   ]
+  },
+  {
+   "caption": "r3 = p q r s t u 到达，未命中。要 6 个槽，free_pages 只有 5 个，evict_from_tree_cache 只驱逐差额 1 个。无锁叶子只有 d e：x y 和 a b c 被 r2 锁着。",
+   "code": "tree_cache.evict(EvictParams(num_tokens=num_tokens - available_size))",
+   "show": [
+    "b4",
+    "t4",
+    "e4-A",
+    "n4-Ab",
+    "c4-A"
+   ],
+   "move": {
+    "n4-Ab": "n3-A"
+   }
+  },
+  {
+   "caption": "按 LRU 从堆里弹出 d e：free_segment 把槽 4 5 接到 free_pages 尾部，_delete_leaf 把它从 a b c 的孩子里摘掉。已驱逐 2 个 ≥ 1，停止；a b c 还有孩子 x y，不进堆。",
+   "code": "self._delete_leaf(x)",
+   "show": [
+    "c4-gone",
+    "x4-A",
+    "fl4-lab",
+    "fl4-8",
+    "fl4-9",
+    "fl4-10",
+    "fl4-11",
+    "fl4-12",
+    "fl4-4",
+    "fl4-5"
+   ],
+   "move": {
+    "fl4-4": "n4-Ab",
+    "fl4-5": "n4-Ab"
+   }
+  },
+  {
+   "caption": "allocator 从 free_pages 头部取 6 个：槽 8 9 10 11 12 4，写进 req_to_token 第 4 行；空闲行 1 2 4 从尾部取，正好是 r1 用过的那一行。空闲槽只剩 5。",
+   "code": "select_index = self.free_slots[-need_size:]",
+   "show": [
+    "fl5-lab",
+    "fl5-5",
+    "q4-lab",
+    "q4-0",
+    "q4-1",
+    "q4-2",
+    "q4-3",
+    "q4-4",
+    "q4-5"
+   ],
+   "move": {
+    "q4-0": "fl4-8",
+    "q4-1": "fl4-9",
+    "q4-2": "fl4-10",
+    "q4-3": "fl4-11",
+    "q4-4": "fl4-12",
+    "q4-5": "fl4-4"
+   }
+  },
+  {
+   "caption": "r3 prefill 完，cache_unfinished_req 在根下插入 p q r s t u（槽 8–12、4），lock_ref = 1。树里现在有 a b c → x y 和 p q r s t u 两条路径，12 个槽用掉 11 个。",
+   "code": "node.children[child_key] = new_node",
+   "show": [
+    "n4-D",
+    "e4-D",
+    "c4-D"
+   ],
+   "move": {
+    "n4-D": "q4-2"
+   }
+  }
+ ]
+}

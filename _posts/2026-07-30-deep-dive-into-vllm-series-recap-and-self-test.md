@@ -280,7 +280,7 @@ forward 之前先过一层翻译：`GPUModelRunner.execute_model()` 的前半段
 
 - 调度默认：vLLM `max_num_batched_tokens` 8192 / 2048 按硬件、`max_num_seqs` 1024 / 256；SGLang `max_prefill_tokens` 16384、`chunked_prefill_size` 2048 ~ 16384 按显存档位、`schedule_policy` 默认 `fcfs`（另有 `lpm`、`dfs-weight`、`lof`、`priority`）。
 - KV 粒度：vLLM 块 16 token、哈希链 `sha256`；SGLang `page_size` 默认 1，`req_to_token` 是 `[max_running_requests, max_context_len]` 的 `int32` 矩阵。
-- 重叠：vLLM `async_scheduling` 无冲突选项时默认开；SGLang overlap scheduler 默认开，`FutureMap` 用负下标占位。
+- 重叠：vLLM `async_scheduling` 无冲突选项时默认开；SGLang overlap scheduler 默认开，`FutureMap` 按 `req_pool_idx` 中转上一轮采出的 token，下一轮 `input_ids` 留空、forward 入口再取。
 - 多卡：SGLang DP attention 要求 `dp_size == tp_size`、`attn_tp_size = tp_size / dp_size / cp_size`；两边都有 EPLB，SGLang TBO 对应 vLLM DBO（`dbo_decode_token_threshold` 32）。
 - benchmark 至少七个变量：模型、硬件、输入 / 输出长度分布、并发、prefix cache 命中率、attention / 采样 backend、默认值；用自己的 trace、同一口径配置、`vllm bench serve` 与 `sglang.bench_serving` 各测一遍。
 

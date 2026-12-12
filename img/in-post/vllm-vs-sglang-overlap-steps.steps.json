@@ -1,0 +1,120 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "caption": "第 1 轮：调度线程组好 prefill batch 1，run_batch 把它发到 forward_stream 后立刻返回。prefill 的 input_ids 从 CPU 上的 prefill_input_ids_cpu 异步拷到 GPU。",
+   "code": "prefill_gpu = batch.prefill_input_ids_cpu.to(batch.device, non_blocking=True)",
+   "show": [
+    "c0a",
+    "in0",
+    "g0"
+   ]
+  },
+  {
+   "caption": "forward 1 采出 17、5，stash 按 req_pool_idx 写进 output_tokens_buf[3]、[4]，全在 GPU 上。同时 CPU 不等它，已经在组 batch 2：两个请求下一步该喂什么 token 还不知道，input_ids 留成 None。",
+   "code": "self.future_map.stash(future_indices, payload)",
+   "show": [
+    "b0-3",
+    "b0-4",
+    "c0b"
+   ],
+   "move": {
+    "b0-3": "g0",
+    "b0-4": "g0"
+   }
+  },
+  {
+   "caption": "第 2 轮：forward 2 排在 forward 1 后面，入口 resolve_forward_inputs 用 batch 的 req_pool_indices = [3, 4] 去 output_tokens_buf 取，input_ids = [17, 5]，token 不回 CPU。",
+   "code": "batch.input_ids = future_map.output_tokens_buf[batch.req_pool_indices]",
+   "show": [
+    "in1-0",
+    "in1-1",
+    "g1"
+   ],
+   "move": {
+    "in1-0": "b0-3",
+    "in1-1": "b0-4"
+   }
+  },
+  {
+   "caption": "GPU 跑 forward 2 的同时，CPU 从 result_queue 弹出 batch 1，等它的 D2H 拷贝（copy_stream）完成，处理 17、5：追加到请求、查停止条件、发给 detokenizer。forward 2 采出 42、23，写回同两格。",
+   "code": "self.process_batch_result(tmp_batch, tmp_result)",
+   "show": [
+    "c1a",
+    "b1-3",
+    "b1-4"
+   ],
+   "move": {
+    "c1a": "g0",
+    "b1-3": "g1",
+    "b1-4": "g1"
+   }
+  },
+  {
+   "caption": "CPU 组 batch 3，input_ids 照样留空；第 3 轮 forward 3 入口从同两格取到 [42, 23]。同一个请求的 req_pool_idx 一路不变，所以不需要另记下标。",
+   "code": "batch.input_ids = None",
+   "show": [
+    "c1b",
+    "in2-0",
+    "in2-1",
+    "g2"
+   ],
+   "move": {
+    "in2-0": "b1-3",
+    "in2-1": "b1-4"
+   }
+  },
+  {
+   "caption": "GPU 跑第 N 轮时，CPU 处理第 N−1 轮的结果（这里是 42、23）、准备第 N+1 轮。代价是停止条件晚一轮才生效：请求在第 N 轮已经停了，第 N+1 轮可能多算一步。",
+   "code": "tmp_batch, tmp_result = self.result_queue.popleft()",
+   "show": [
+    "c2a",
+    "b2-3",
+    "b2-4",
+    "c2b"
+   ],
+   "move": {
+    "c2a": "g1",
+    "b2-3": "g2",
+    "b2-4": "g2"
+   }
+  },
+  {
+   "caption": "vLLM 第 1 步：调度器排完第 1 步，给每个请求的 num_output_placeholders 加 1（0 → 1）。worker 执行完，把采出的 17、5 留在 GPU 上，记作 prev_sampled_token_ids。",
+   "code": "self.input_batch.prev_sampled_token_ids = sampled_token_ids",
+   "show": [
+    "v-s1",
+    "v-w1",
+    "v-p0",
+    "v-p1"
+   ]
+  },
+  {
+   "caption": "第 1 步的结果还在路上，调度器已排第 2 步，占位 1 → 2。worker 在 _prepare_input_ids 里按上一步的 batch 位置，把 prev_sampled_token_ids 拷进 input_ids：batch 没变时就是一次切片拷贝。",
+   "code": "self.input_ids.gpu[:num_common_tokens].copy_(",
+   "show": [
+    "v-s2",
+    "v-in0",
+    "v-in1",
+    "v-w2"
+   ],
+   "move": {
+    "v-in0": "v-p0",
+    "v-in1": "v-p1"
+   }
+  },
+  {
+   "caption": "第 1 步的 17、5 回到调度器，追加到请求，占位减掉回来的个数：2 → 1。两边都不让 token 先回 CPU 再下发；vLLM 按 batch 位置对齐，SGLang 按 req_pool_idx 对齐。",
+   "code": "request.num_output_placeholders -= len(new_token_ids)",
+   "show": [
+    "v-o1"
+   ],
+   "merge": {
+    "v-o1": [
+     "v-p0",
+     "v-p1"
+    ]
+   }
+  }
+ ]
+}
