@@ -1,0 +1,175 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "caption": "单独跑：num_tokens = 1 < 256，block 取 1024 个线程（图里 4 个）。第 1 轮每个线程读第 threadIdx.x 格。",
+   "code": "variance += x * x;   // i = threadIdx.x, threadIdx.x + blockDim.x, …",
+   "show": [
+    "p4-lr0",
+    "p4-r0-0",
+    "p4-r0-1",
+    "p4-r0-2",
+    "p4-r0-3"
+   ],
+   "move": {
+    "p4-r0-0": "p4-x0",
+    "p4-r0-1": "p4-x1",
+    "p4-r0-2": "p4-x2",
+    "p4-r0-3": "p4-x3"
+   }
+  },
+  {
+   "caption": "第 2 轮：每个线程跨 blockDim.x 再读一格。线程 0 的 256 + 1 = 257 落在 256 和 258 正中间，舍入回尾数为偶的 256。",
+   "code": "variance += x * x;   // i = threadIdx.x, threadIdx.x + blockDim.x, …",
+   "show": [
+    "p4-lr1",
+    "p4-r1-0",
+    "p4-r1-1",
+    "p4-r1-2",
+    "p4-r1-3"
+   ],
+   "merge": {
+    "p4-r1-0": [
+     "p4-r0-0",
+     "p4-x4"
+    ],
+    "p4-r1-1": [
+     "p4-r0-1",
+     "p4-x5"
+    ],
+    "p4-r1-2": [
+     "p4-r0-2",
+     "p4-x6"
+    ],
+    "p4-r1-3": [
+     "p4-r0-3",
+     "p4-x7"
+    ]
+   }
+  },
+  {
+   "caption": "BlockReduce 合并各线程的部分和：256 + 2 = 258，2 + 2 = 4。",
+   "code": "variance = BlockReduce(reduceStore).Reduce(variance, CubAddOp{}, blockDim.x);",
+   "show": [
+    "p4-ll0",
+    "p4-m0-0",
+    "p4-m0-1"
+   ],
+   "merge": {
+    "p4-m0-0": [
+     "p4-r1-0",
+     "p4-r1-1"
+    ],
+    "p4-m0-1": [
+     "p4-r1-2",
+     "p4-r1-3"
+    ]
+   }
+  },
+  {
+   "caption": "再合并一次：258 + 4 = 262。",
+   "code": "variance = BlockReduce(reduceStore).Reduce(variance, CubAddOp{}, blockDim.x);",
+   "show": [
+    "p4-ll1",
+    "p4-m1-0"
+   ],
+   "merge": {
+    "p4-m1-0": [
+     "p4-m0-0",
+     "p4-m0-1"
+    ]
+   }
+  },
+  {
+   "caption": "同一行混在 300 个 token 的 prefill 里：num_tokens ≥ 256，block 只有 256 个线程（图里 2 个），每个线程要读 4 格。",
+   "code": "const int max_block_size = batch_invariant_launch ? 1024 : ((num_tokens < 256) ? 1024 : 256);",
+   "show": [
+    "p2-lr0",
+    "p2-r0-0",
+    "p2-r0-1"
+   ],
+   "move": {
+    "p2-r0-0": "p2-x0",
+    "p2-r0-1": "p2-x1"
+   }
+  },
+  {
+   "caption": "第 2 轮：线程 0 又遇到 256 + 1，舍入回 256。",
+   "code": "variance += x * x;   // i = threadIdx.x, threadIdx.x + blockDim.x, …",
+   "show": [
+    "p2-lr1",
+    "p2-r1-0",
+    "p2-r1-1"
+   ],
+   "merge": {
+    "p2-r1-0": [
+     "p2-r0-0",
+     "p2-x2"
+    ],
+    "p2-r1-1": [
+     "p2-r0-1",
+     "p2-x3"
+    ]
+   }
+  },
+  {
+   "caption": "第 3 轮：还是 256 + 1 → 256；线程 1 已累加到 3。",
+   "code": "variance += x * x;   // i = threadIdx.x, threadIdx.x + blockDim.x, …",
+   "show": [
+    "p2-lr2",
+    "p2-r2-0",
+    "p2-r2-1"
+   ],
+   "merge": {
+    "p2-r2-0": [
+     "p2-r1-0",
+     "p2-x4"
+    ],
+    "p2-r2-1": [
+     "p2-r1-1",
+     "p2-x5"
+    ]
+   }
+  },
+  {
+   "caption": "第 4 轮：线程 0 的三个 1 全被舍掉，停在 256；线程 1 是 4。",
+   "code": "variance += x * x;   // i = threadIdx.x, threadIdx.x + blockDim.x, …",
+   "show": [
+    "p2-lr3",
+    "p2-r3-0",
+    "p2-r3-1"
+   ],
+   "merge": {
+    "p2-r3-0": [
+     "p2-r2-0",
+     "p2-x6"
+    ],
+    "p2-r3-1": [
+     "p2-r2-1",
+     "p2-x7"
+    ]
+   }
+  },
+  {
+   "caption": "只有两个部分和，合并一次：256 + 4 = 260。",
+   "code": "variance = BlockReduce(reduceStore).Reduce(variance, CubAddOp{}, blockDim.x);",
+   "show": [
+    "p2-ll0",
+    "p2-m0-0"
+   ],
+   "merge": {
+    "p2-m0-0": [
+     "p2-r3-0",
+     "p2-r3-1"
+    ]
+   }
+  },
+  {
+   "caption": "同一行数，262 和 260：变的只是同批里还有多少 token。批不变模式把 block 固定为 1024，两边都走左栏。",
+   "code": "const int max_block_size = batch_invariant_launch ? 1024 : ((num_tokens < 256) ? 1024 : 256);",
+   "show": [
+    "cmp"
+   ]
+  }
+ ]
+}

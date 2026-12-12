@@ -268,6 +268,16 @@ TE delayed scaling 的状态每个线性层前向 [1024, 3]、反向 [1024, 2]�
 - 「Megatron 的 SwiGLU 用 `torch.compile` 生成，属于框架层」——定义由 Megatron 维护、随它发版，属于引擎专属层
 - 「FP8 保存只省显存、没有代价」——没有 scale，饱和与下溢会进梯度
 
+<!-- v -->
+
+### delayed scaling：一次尖峰管 history_len 步
+
+![delayed scaling：amax 历史滚动与 scale 更新（历史缩小为 4 行）](/img/in-post/training-side-operators-delayed-scaling-steps.svg){: style="max-height: 420px"}
+
+<aside class="notes" markdown="1">
+原文 /training-side-operators.html 七.1，原文里这张图可以逐步播放。scale 来自历史：第 t 步的尖峰 3.2 × 224 = 717 饱和；写进第 0 行后历史最大 3.2，新 scale = 448 / 3.2 = 140；滚动时整体上移一行、本步值移到最后一行、第 0 行清零（TE v2.18 `delayed_scaling.cu`）。尖峰要滚 4 次才被挤掉，真实 history_len 1024。
+</aside>
+
 ---
 
 ## 05 · 训练算子与推理算子的对比
@@ -422,6 +432,16 @@ W4A16 若用反量化兜底，Llama-3-8B 线性层每个 decode 步的权重访�
 三种不一致：同实现随 batch 组成、不同实现之间、精度格式。判别顺序：固定 batch → 确认精度格式 → 各自和高精度参考比，在容忍度内就是规约顺序的噪声。
 批相关来源：`rms_norm` 按 token 数选 1024 或 256 线程，Triton attention 请求少时把 KV 切 16 段，cuBLAS split-K。
 Hopper：cuBLASLt workspace 1 KiB、`CUBLAS_WORKSPACE_CONFIG=:16:8` 关 split-K；Ampere：把 `mm`、`addmm`、`matmul`、`linear` 换成 Triton persistent matmul。
+</aside>
+
+<!-- v -->
+
+### rms_norm：token 数变了，累加顺序就变了
+
+![rms_norm 按 token 数选线程数：同一行平方和的两种累加顺序](/img/in-post/numerical-contracts-and-train-inference-consistency-rmsnorm-steps.svg){: style="max-height: 420px"}
+
+<aside class="notes" markdown="1">
+原文 /numerical-contracts-and-train-inference-consistency.html 三.1，原文里这张图可以逐步播放。平方值 [256, 1 ×7]，bf16 逐次舍入：单独跑 block 1024 线程（画成 4 个），部分和 256、2、2、2 → 262；混在 300 个 token 里 block 256 线程（画成 2 个），线程 0 的三个 1 都被舍掉，256 + 4 → 260。批不变模式把 block 固定为 1024。
 </aside>
 
 <!-- v -->

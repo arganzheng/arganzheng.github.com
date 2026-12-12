@@ -719,6 +719,8 @@ flowchart TB
 - `reduce_amax` 默认为真：同一组里的卡先对 amax 取最大，各卡的 scale 保持一致；
 - Megatron-LM 自己的 `TransformerConfig` 默认 `fp8_amax_history_len = 1`、`fp8_amax_compute_algo = "most_recent"`，示例脚本改成了 TE 配方的默认值 1024 与 `max`。历史越长，scale 越保守，越不容易因为某一步的尖峰溢出。
 
+{% include anim.html name="training-side-operators-delayed-scaling-steps" title="delayed scaling 逐步更新 amax 历史与 scale 的演示（历史缩小为 4 行）" %}
+
 ### 2. get_extra_state：状态怎样进 checkpoint
 
 `nn.Module` 的 `state_dict()` 只收参数和 buffer。`fp8_meta` 里的张量两者都不是，要进 checkpoint，得走 PyTorch 留的另一个口子：模块实现 `get_extra_state()`，它的返回值以 `<模块名>._extra_state` 为键放进 `state_dict`；加载时调用 `set_extra_state()`。TE 的实现：

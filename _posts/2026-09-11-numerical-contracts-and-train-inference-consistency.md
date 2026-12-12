@@ -219,7 +219,7 @@ dim3 grid(num_tokens);
 
 把第二章的 8 个数当作一行的平方值，用 4 个和 2 个线程代表 1024 和 256 个线程：
 
-![vllm_c 的 rms_norm kernel 按 num_tokens 选线程数时同一行平方和的累加顺序（示意）](/img/in-post/numerical-contracts-and-train-inference-consistency-rmsnorm-block.svg)
+{% include anim.html name="numerical-contracts-and-train-inference-consistency-rmsnorm-steps" title="vllm_c 的 rms_norm kernel 按 num_tokens 选线程数时同一行平方和的累加顺序（逐步演示）" %}
 
 **说明**：
 
