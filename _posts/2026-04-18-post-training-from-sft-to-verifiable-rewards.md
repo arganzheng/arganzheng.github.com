@@ -9,7 +9,7 @@ catalog: true
 
 ## 内容简介
 
-《后训练：从 SFT 到可验证奖励》是一组共八篇的系列文章，对应[《AI 算法工程师学习地图》](/ai-algorithm-engineer-learning-roadmap.html)的第 L5 层。它面向已经理解 Transformer 与预训练（L4，[《Transformer 原理与实现》](/transformer-and-llm-structure-implementation-and-evolution.html)四篇 + [《现代 LLM 结构》](/llm-architecture-evolution-roadmap-from-gpt2.html)十篇）、准备把一个基座模型变成能对话、会推理、符合偏好的模型的读者，讲的是**后训练的每一种方法在优化什么目标、改了哪个组件、花多少钱、怎么证明它变好了**。
+《后训练：从 SFT 到可验证奖励》是一组共八篇的系列文章，对应[《AI 算法工程师学习地图》](/ai-algorithm-engineer-learning-roadmap.html)的第 L5 层。它面向已经理解 Transformer 与预训练（[《Transformer 原理与实现》](/transformer-and-llm-structure-implementation-and-evolution.html)四篇 + [《现代 LLM 结构》](/llm-architecture-evolution-roadmap-from-gpt2.html)十篇）、准备把一个基座模型变成能对话、会推理、符合偏好的模型的读者，讲的是**后训练的每一种方法在优化什么目标、改了哪个组件、花多少钱、怎么证明它变好了**。
 
 它回答的问题是：
 
@@ -84,7 +84,7 @@ PPO、GRPO、RLOO、REINFORCE++、DAPO、GSPO；DPO、IPO、KTO、ORPO、SimPO�
 
 ### 每一步都能算账，而账很少被算
 
-一轮 GRPO 训练生成多少 token？一个 8B 模型跑 PPO 要几张卡？标 10 万对偏好数据要多少人时，用 AI 反馈替代能省多少、损失多少？蒸馏 800K 条推理样本的教师推理成本是多少？这些数字决定一个团队能不能做某种方法，但论文很少写，教程几乎不写。本系列把 L4 的算账方法带进来：每种方法一张成本表。
+一轮 GRPO 训练生成多少 token？一个 8B 模型跑 PPO 要几张卡？标 10 万对偏好数据要多少人时，用 AI 反馈替代能省多少、损失多少？蒸馏 800K 条推理样本的教师推理成本是多少？这些数字决定一个团队能不能做某种方法，但论文很少写，教程几乎不写。本系列把《现代 LLM 结构》的算账方法带进来：每种方法一张成本表。
 
 ### 现有材料的断层
 
@@ -112,7 +112,7 @@ PPO、GRPO、RLOO、REINFORCE++、DAPO、GSPO；DPO、IPO、KTO、ORPO、SimPO�
 
 ### Infra 工程师，想知道 RL 后训练在系统上要什么
 
-rollout 引擎与训练器共置、权重同步、生成与训练的算力配比——这些 Infra 地图 11 [《RL 后训练基础设施》](/rl-post-training-infrastructure.html)讨论的负载，其算法需求在[《在线 RL》](/online-rl-ppo-grpo-and-the-rlhf-trio.html)与[《推理模型与可验证奖励》](/reasoning-models-and-verifiable-rewards.html)：为什么 RL 训练的大头是推理、为什么 GRPO 让 batch 里的序列长度方差极大、为什么 on-policy 与 off-policy 对权重同步的要求不同。
+rollout 引擎与训练器共置、权重同步、生成与训练的算力配比——这些[《RL 后训练基础设施》](/rl-post-training-infrastructure.html)讨论的负载，其算法需求在[《在线 RL》](/online-rl-ppo-grpo-and-the-rlhf-trio.html)与[《推理模型与可验证奖励》](/reasoning-models-and-verifiable-rewards.html)：为什么 RL 训练的大头是推理、为什么 GRPO 让 batch 里的序列长度方差极大、为什么 on-policy 与 off-policy 对权重同步的要求不同。
 
 
 ## 系列的整体主线
@@ -164,7 +164,7 @@ rollout 引擎与训练器共置、权重同步、生成与训练的算力配比
 
 ### 2. 偏好数据与奖励模型：Bradley-Terry、pairwise loss 与 reward hacking
 
-第二篇造出后面所有方法都需要的东西：一个把"人觉得这个回答更好"变成可微标量的模型。它是 L2 层"奖励模型本质上是一个分类器"那句话的展开。
+第二篇造出后面所有方法都需要的东西：一个把"人觉得这个回答更好"变成可微标量的模型。它是《LLM 时代的经典机器学习》里"奖励模型本质上是一个分类器"那句话的展开。
 
 这一篇会覆盖：
 
@@ -350,9 +350,9 @@ Table: 贯穿全系列的单卡后训练流水线
 
 ### 前置要求
 
-- L4 的[《现代 LLM 结构》](/llm-architecture-evolution-roadmap-from-gpt2.html)：参数量与训练状态的账（[《从 GPT-2 到 Llama》](/gpt2-to-llama-five-changes-and-parameter-count.html)、[《前向的算量与访存量》](/transformer-flops-bytes-and-roofline.html)、[《浮点格式、数值稳定性与混合精度》](/floating-point-formats-and-mixed-precision.html)）；LoRA 与 SFT 的实践不在这两个系列；
+- [《现代 LLM 结构》](/llm-architecture-evolution-roadmap-from-gpt2.html)：参数量与训练状态的账（[《从 GPT-2 到 Llama》](/gpt2-to-llama-five-changes-and-parameter-count.html)、[《前向的算量与访存量》](/transformer-flops-bytes-and-roofline.html)、[《浮点格式、数值稳定性与混合精度》](/floating-point-formats-and-mixed-precision.html)）；LoRA 与 SFT 的实践不在这两个系列；
 - L3 的[《深度学习基础》](/deep-learning-foundations.html)：交叉熵与 softmax 的梯度（[《损失函数》](/loss-functions-from-mse-to-dpo.html)）、AdamW 与学习率调度（[《优化器》](/optimizers-from-sgd-to-adamw.html)）、过拟合与多 epoch（[《正则化与泛化》](/regularization-and-generalization.html)）；
-- L2 经典机器学习系列的逻辑回归、分类器的评估（准确率、置信区间）——奖励模型就是逻辑回归；
+- 《LLM 时代的经典机器学习》系列的逻辑回归、分类器的评估（准确率、置信区间）——奖励模型就是逻辑回归；
 - 会用 `transformers` 加载模型与 tokenizer、写一个训练循环；用过或看过 `trl` 的任意一个 trainer 更好。
 
 不要求：学过强化学习（[《在线 RL》](/online-rl-ppo-grpo-and-the-rlhf-trio.html)从策略梯度讲起）；有多卡。
@@ -361,7 +361,7 @@ Table: 贯穿全系列的单卡后训练流水线
 
 - 方法与配方以 **InstructGPT**（2022）、**Llama 3**（2024）、**Tülu 3**（2024）、**DeepSeek-R1**（2025）、**Qwen3**（2025）的公开报告为主要对象，Kimi K2 与 gpt-oss 作为 2025 年后半的对照；
 - 实验用 **Qwen2.5-0.5B / 1.5B**（base 与 Instruct），偏好数据用 **UltraFeedback** 的子集，可验证奖励用 **GSM8K**；工具用 `trl`、`peft`、`lm-evaluation-harness`，版本以配套仓库的 `requirements.txt` 为准，均为文章发表前的稳定版；
-- 显存与算力的账以 7B / 8B dense 模型、H100 80 GB 为基线（与 L4 系列一致），token 与 GPU 小时为理论估算，用于量级判断；
+- 显存与算力的账以 7B / 8B dense 模型、H100 80 GB 为基线（与《现代 LLM 结构》一致），token 与 GPU 小时为理论估算，用于量级判断；
 - 论文引用以第一作者与年份标注。
 
 

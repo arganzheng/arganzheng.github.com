@@ -1034,7 +1034,7 @@ flowchart TB
 ![AI Serving Operating System 的计算、状态与编排层次](/img/in-post/future-of-serving-infra-ai-serving-os-layers.svg){: style="max-height: 400px"}
 
 <aside class="notes" markdown="1">
-原文：[/future-of-serving-infra.html](/future-of-serving-infra.html)。未来系统还要管理可编排计算、可迁移状态、可恢复请求、异构资源和动态执行计划；vLLM 当前代表 Runtime 层。
+原文：[/future-of-serving-infra.html](/future-of-serving-infra.html)。未来系统还要管理可编排计算、可迁移状态、可恢复请求、异构资源和动态执行计划；vLLM 当前代表 Runtime 层。多阶段执行不止 PD：encoder 独立成池（交给 P 的 encoder 输出比 KV 小约 20 倍）、多模型级联与路由，每个阶段各出一份执行计划；多租户时 Goodput 里每个租户各一项 SLO。
 </aside>
 
 ---

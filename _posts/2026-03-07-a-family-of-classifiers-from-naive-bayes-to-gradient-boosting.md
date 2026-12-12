@@ -152,7 +152,7 @@ $$
 
 ![两个特征各一张图：平均半径上，良性肿瘤的直方图集中在 12 附近（拟合的正态曲线 μ = 12.15, σ = 1.78），恶性的集中在 17 附近（μ = 17.46, σ = 3.20），两条曲线有重叠；平均凹点数上两类分得更开（良性 μ = 0.03，恶性 μ = 0.09）](/img/in-post/classical-ml-04-nb-gaussians.svg)
 
-"正态分布"就是上一篇第八章那条钟形曲线，它由两个数决定：均值 $$\mu$$（曲线中心）与标准差 $$\sigma$$（曲线多宽），密度公式 $$\frac{1}{\sqrt{2\pi}\sigma} \exp\big(-\frac{(x - \mu)^2}{2\sigma^2}\big)$$。从数据估 $$\mu, \sigma$$ 就是算良性肿瘤的平均半径的均值和标准差——"训练"只是算两个统计量。一个新样本的平均半径是 15，代进两条曲线：良性那条（$$\mu = 12.15, \sigma = 1.78$$）在 15 处的密度是 0.062，恶性那条（$$\mu = 17.46, \sigma = 3.20$$）是 0.093——15 离恶性的中心更近（按各自的宽度衡量），这个特征就以 0.093 : 0.062 投恶性一票；30 个特征各投一票（取对数相加），加上先验，谁大归谁。
+"正态分布"就是[《逻辑回归与奖励模型》](/linear-and-logistic-regression-the-skeleton-of-reward-models.html)第八章那条钟形曲线，它由两个数决定：均值 $$\mu$$（曲线中心）与标准差 $$\sigma$$（曲线多宽），密度公式 $$\frac{1}{\sqrt{2\pi}\sigma} \exp\big(-\frac{(x - \mu)^2}{2\sigma^2}\big)$$。从数据估 $$\mu, \sigma$$ 就是算良性肿瘤的平均半径的均值和标准差——"训练"只是算两个统计量。一个新样本的平均半径是 15，代进两条曲线：良性那条（$$\mu = 12.15, \sigma = 1.78$$）在 15 处的密度是 0.062，恶性那条（$$\mu = 17.46, \sigma = 3.20$$）是 0.093——15 离恶性的中心更近（按各自的宽度衡量），这个特征就以 0.093 : 0.062 投恶性一票；30 个特征各投一票（取对数相加），加上先验，谁大归谁。
 
 ### 4. 十五行实现
 
@@ -354,7 +354,7 @@ Table: 维度灾难：不同维度下最近与最远距离的比值
 
 KNN 的本质是"找最相似的几个"，这件事在 LLM 工作里到处都是——只是名字换成了**检索**：
 
-1. **embedding 检索 / RAG**：查询的 embedding 找最近的 $$k$$ 段文本放进 prompt（应用地图 L3）；
+1. **embedding 检索 / RAG**：查询的 embedding 找最近的 $$k$$ 段文本放进 prompt（应用地图的《检索与知识接入》）；
 2. **few-shot 示例选择**：挑与当前问题最相似的几个示例；
 3. **去重的候选召回**（[《去重》](/deduplication-minhash-and-lsh-probabilities.html)）：先用相似度找出可能重复的对；
 4. **训练数据的影响分析**：哪些训练样本离这个测试样本最近——污染检测的一种做法。
@@ -847,7 +847,7 @@ Table: 三个案例并排
 
 配套代码：本文全部数字与图由 [`classical-ml/04_naive_bayes_knn_and_trees.py`](https://github.com/arganzheng/ai-learning-labs/blob/main/classical-ml/04_naive_bayes_knn_and_trees.py)（`compare` / `grid` / `bayes` / `nb` / `knn` / `curse` / `tree` / `depth` / `mnb` / `knn_rules` / `split` / `grow` / `diag` 十三个子实验）与 [`case_04_nb_knn_tree.py`](https://github.com/arganzheng/ai-learning-labs/blob/main/classical-ml/case_04_nb_knn_tree.py)（第六章三个案例，首次运行下载 MNIST 12 MB + 泰坦尼克 100 KB）产生，CPU 上两分钟内跑完。
 
-下一篇讲 SVM：同样是画一条直线分两类，它选的是**离两类都最远**的那条（最大间隔）；再用核技巧把直线变弯——在第一章那张图里画出平滑曲线的就是它。
+《SVM 与核方法》讲 SVM：同样是画一条直线分两类，它选的是**离两类都最远**的那条（最大间隔）；再用核技巧把直线变弯——在第一章那张图里画出平滑曲线的就是它。
 
 ## 八、自测
 

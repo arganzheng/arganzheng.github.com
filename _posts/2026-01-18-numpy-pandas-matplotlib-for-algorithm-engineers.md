@@ -263,7 +263,7 @@ Table: 常见公式的 einsum 写法
 
 ### 1. 30 行 NumPy 实现
 
-把 L0 的公式 $$\text{Attention}(Q, K, V) = \text{softmax}(QK^T / \sqrt{d_k})\,V$$ 加上 causal mask（每个位置只能看自己和前面的）写出来：
+把《算法工程师的数学》里的公式 $$\text{Attention}(Q, K, V) = \text{softmax}(QK^T / \sqrt{d_k})\,V$$ 加上 causal mask（每个位置只能看自己和前面的）写出来：
 
 ```python title='30 行 NumPy 实现的 causal attention'
 def softmax(x, axis=-1):
@@ -304,7 +304,7 @@ np.abs(out_np - out_pt).max()     # 2.65e-07
  [0.01 0.12 0.05 0.12 0.12 0.16 0.23 0.19]]
 ```
 
-$$2.65 \times 10^{-7}$$ 是 float32 的舍入误差量级——两个实现一致。权重矩阵读起来：第 0 行只能看自己（1.0），第 $$t$$ 行只有前 $$t + 1$$ 个非零，每行和为 1。**"与参考实现对数值"是验证任何手写算子的标准方法**，L3 系列的梯度检查、Infra 系列的 kernel 验证用的都是这一招；标准是误差在浮点精度量级（float32 约 $$10^{-6}$$，float64 约 $$10^{-12}$$），不是"看起来差不多"。
+$$2.65 \times 10^{-7}$$ 是 float32 的舍入误差量级——两个实现一致。权重矩阵读起来：第 0 行只能看自己（1.0），第 $$t$$ 行只有前 $$t + 1$$ 个非零，每行和为 1。**"与参考实现对数值"是验证任何手写算子的标准方法**，《深度学习基础》系列的梯度检查、Infra 系列的 kernel 验证用的都是这一招；标准是误差在浮点精度量级（float32 约 $$10^{-6}$$，float64 约 $$10^{-12}$$），不是"看起来差不多"。
 
 这 30 行是 PyTorch 里 `F.scaled_dot_product_attention` 做的事的数学版；真实实现（FlashAttention）不会显式构造 $$[T, T]$$ 的 $$S$$——那是 Infra 06 系列的内容。
 
@@ -512,7 +512,7 @@ Table: NumPy、Pandas、Matplotlib 与 PyTorch 的边界
 
    </details>
 
-下一篇把形状直觉搬到 PyTorch 上：五个核心对象、二十行训练循环、Autograd 要知道的三件事，训一个字符级小 Transformer。
+《PyTorch 使用层（上）》把形状直觉搬到 PyTorch 上：五个核心对象、二十行训练循环、Autograd 要知道的三件事，训一个字符级小 Transformer。
 
 [^q0]: 能。把公式里每个张量的下标写出来：只出现在左边的字母被求和、两边都有的被保留、右边的顺序就是输出形状——$$\text{softmax}(QK^T)V$$ 是 `"bhtd,bhsd->bhts"` 与 `"bhts,bhsd->bhtd"` 两行；30 行 NumPy 与 PyTorch 对到 $$10^{-7}$$。详见[第四章](#四reshapetranspose-与-einsum)、[第五章](#五手写-causal-attention)。
 [^q1]: 能。`groupby` 按类别算准确率并带上 `ci95`，`merge` 按题号对齐 baseline，`query` 筛出「baseline 对、新模型错」的题。详见[第六章](#六pandas评测的错误分析)。

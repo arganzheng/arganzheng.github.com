@@ -10,7 +10,7 @@ date: 2026-03-16
 
 训练代码里 `loss.backward()` 的前提是 loss 存在——是一个标量、可求导、而且"更小"恰好意味着"模型更好"。把任务翻译成这样一个数，这件事本身有将近两百年的历史：最小二乘、最大似然、交叉熵、Huber、focal、InfoNCE、DPO，每一个损失函数背后都是同一个问题的回答——**「好」在这件事上到底怎么量化**。
 
-上一篇《[深度学习基础（01）：深度模型演进史——从感知机到 Transformer](/evolution-of-deep-models-from-perceptron-to-transformer.html)》把网络结构从感知机追到 Transformer；这一篇回到所有结构共有的那一端：输出之后、反向传播之前，那个决定"往哪调"的数是怎么写出来的。
+《[深度学习基础（01）：深度模型演进史——从感知机到 Transformer](/evolution-of-deep-models-from-perceptron-to-transformer.html)》把网络结构从感知机追到 Transformer；这一篇回到所有结构共有的那一端：输出之后、反向传播之前，那个决定"往哪调"的数是怎么写出来的。
 
 最大似然 → 交叉熵的推导在《[算法工程师的数学（05）：从最大似然到交叉熵——第一个要会推的 loss](/from-maximum-likelihood-to-cross-entropy.html)》；DPO 的 KL 视角在《[算法工程师的数学（06）：熵、交叉熵与 KL——从困惑度到 DPO](/entropy-cross-entropy-and-kl-to-dpo.html)》；各损失的代码手写在《[面试手撕代码（17）：手撕损失函数与训练算法](/coding-interview-losses-and-training-algorithms.html)》。本篇管的是**为什么选它**、**梯度长什么样**、以及**曲线不对时往哪查**。全篇的核心问题是：
 
@@ -76,7 +76,7 @@ flowchart TB
 
 Table: 任务 → loss → 概率假设
 
-上表还能往右再延两列：每种任务输出层怎么配、loss 对输出 logit 的梯度长什么样——后者正是反向传播的起点（下一篇）。下图里五类任务各配了一个正文里的具体数字例。
+上表还能往右再延两列：每种任务输出层怎么配、loss 对输出 logit 的梯度长什么样——后者正是反向传播的起点（《反向传播》）。下图里五类任务各配了一个正文里的具体数字例。
 
 ![横排五行：任务 → 输出层 → loss → 对 logit 的梯度，每行一个数字例——回归 \\(e=2.0\\) 给 grad \\(4.0\\)，分类 \\(-\log 0.62=0.478\\) 对应 \\(p-y\\)，LM 初始 \\(\ln V=10.82\\)，InfoNCE 5.96，DPO \\(-\log 0.532=0.630\\)](/img/in-post/dl-loss-overview.svg)
 

@@ -10,7 +10,7 @@ updated: 2026-12-11
 
 > **更新 @2026-12-11**：本文所在系列按学习地图的阅读顺序排到这个日期，版本没有回退：文中引用的 Triton v3.8.0（2026-08-28）发布于本文日期之后。
 
-到上一篇为止，matmul kernel 的 layout 已经定好，但循环还是朴素的：每次迭代先等 A、B 从 global memory 到达，再喂 Tensor Core，再发下一次 load。GPU 的访存延迟几百个时钟，Tensor Core 一条 `mma` 十几个时钟——朴素循环里 Tensor Core 绝大部分时间在等。《GPU Kernel 工程》的《访存合并与 elementwise kernel》《Triton——块级编程与编译器的边界》从用户视角讲过解法：**软件流水**——第 i 次迭代算的时候，第 i+1、i+2 次的数据已经在路上。那两篇给的是 `num_stages` 这个旋钮和"编译器会做"的承诺。这一篇打开编译器，看它怎么做：把一个 `scf.for` 变成带 prologue、多缓冲、异步拷贝、显式等待的循环，要经过哪几个决定，每个决定在哪个 pass 里。
+到[《Triton 编译器（四）》](/triton-compiler-layout-optimization-and-tensor-cores.html)为止，matmul kernel 的 layout 已经定好，但循环还是朴素的：每次迭代先等 A、B 从 global memory 到达，再喂 Tensor Core，再发下一次 load。GPU 的访存延迟几百个时钟，Tensor Core 一条 `mma` 十几个时钟——朴素循环里 Tensor Core 绝大部分时间在等。《GPU Kernel 工程》的《访存合并与 elementwise kernel》《Triton——块级编程与编译器的边界》从用户视角讲过解法：**软件流水**——第 i 次迭代算的时候，第 i+1、i+2 次的数据已经在路上。那两篇给的是 `num_stages` 这个旋钮和"编译器会做"的承诺。这一篇打开编译器，看它怎么做：把一个 `scf.for` 变成带 prologue、多缓冲、异步拷贝、显式等待的循环，要经过哪几个决定，每个决定在哪个 pass 里。
 
 然后是硬件把"异步"接过去的部分。Ampere 的 `cp.async` 让 load 异步；Hopper 加了 TMA（一条指令搬一个 tile）、`wgmma`（异步的、操作数在 shared memory 里的 Tensor Core 指令）、mbarrier（硬件计数的同步对象）；Blackwell 再加 `tcgen05`（单线程发起的 MMA）和 Tensor Memory（累加器不再占寄存器）。每一代都把更多的"编排"交给硬件，编译器要生成的 IR 形状也随之改变。**warp specialization** 是这条路的自然终点：不同的 warp 做不同的事——有的只发 load，有的只发 MMA——生产者 / 消费者用 mbarrier 握手。
 
@@ -176,7 +176,7 @@ if (canUseAsyncCp || isTMALoad(op)) {
 
 ## 三、Ampere 上的产物
 
-上一篇结尾的 matmul（`sm_80`、`num_warps = 4`、`num_stages = 3`）流水化后的 TTGIR，删掉地址运算后按执行顺序读：
+[《Triton 编译器（四）》](/triton-compiler-layout-optimization-and-tensor-cores.html)结尾的 matmul（`sm_80`、`num_warps = 4`、`num_stages = 3`）流水化后的 TTGIR，删掉地址运算后按执行顺序读：
 
 ```mlir title="Ampere 上流水化后的 TTGIR"
 %a = ttg.local_alloc : () -> !ttg.memdesc<2x128x32xbf16, #shared, #smem, mutable>        // ① 2 个缓冲
@@ -258,7 +258,7 @@ scf.for ... {
 
 ### 1. `wgmma`：操作数在 shared memory，指令是异步的
 
-`#mma` 变成 `versionMajor = 3`、`instrShape = [16, 128, 16]`（一个 warp group——4 个 warp——一条 `wgmma.mma_async.m64n128k16`；`warpsPerCTA = [4, 1]` 是 warp group 的形状）。`tt.dot` 变成 **`ttng.warp_group_dot`**，操作数类型是 `!ttg.memdesc`——**直接从 shared memory 读**，没有 `local_load`、没有 `#dot_op` 寄存器、没有 `ldmatrix`。这是上一篇 `AccelerateMatmul` v3 路径 `getSharedMemoryMMAOperand` 的产物。
+`#mma` 变成 `versionMajor = 3`、`instrShape = [16, 128, 16]`（一个 warp group——4 个 warp——一条 `wgmma.mma_async.m64n128k16`；`warpsPerCTA = [4, 1]` 是 warp group 的形状）。`tt.dot` 变成 **`ttng.warp_group_dot`**，操作数类型是 `!ttg.memdesc`——**直接从 shared memory 读**，没有 `local_load`、没有 `#dot_op` 寄存器、没有 `ldmatrix`。这是[《Triton 编译器（四）》](/triton-compiler-layout-optimization-and-tensor-cores.html) `AccelerateMatmul` v3 路径 `getSharedMemoryMMAOperand` 的产物。
 
 `isAsync = true`：`wgmma.mma_async` 发出后立刻返回，结果在 `wgmma.wait_group` 之后才可用。`ttng.warp_group_dot_wait %acc, %a, %b {pendings = 1}` 就是这个 wait——`pendings = 1` 允许一条 `wgmma` 还在飞，即**本次的 MMA 与下次的 load / wait 重叠**；操作数 `%a_81, %b_82` 也传进 wait，表示"这两个缓冲在 wait 之前不能被覆盖"。循环后 `pendings = 0` 收尾。
 
@@ -326,7 +326,7 @@ ttng.async_tma_store_wait {pendings = 0 : i32}
 - ③ TMA 拷贝指令带着 barrier 的地址：`cp.async.bulk.tensor.2d.shared::cluster.global.mbarrier::complete_tx::bytes`——**由一个线程发出**（lowering 时用 `elect.sync` 或 `tid == 0` 谓词），硬件按描述符搬整个 tile，不占用任何线程的寄存器或指令槽。对比 `cp.async`：128 个线程各发一条搬 16 字节。
 - ⑤ `wait_barrier %bar, %phase`：消费者（做 MMA 的 warp group）在这里自旋，直到 barrier 的 phase 位等于期待值。phase 是 iter_args 里那个 `%acc_15`，每用完一轮缓冲翻一次——**同一个 barrier 被反复使用**，phase 区分"这是第几次翻转"。所以：**等的一方是 MMA warp，被等的一方是 TMA 引擎**；prologue 里发的两次 TMA 对应 barrier 0、1 的第一次翻转。
 - ④ iter_args 从 15 个降到 4 个：没有 token、没有预取的操作数、没有缓冲视图——TMA + `wgmma` 把"数据在哪、到没到"全部交给硬件对象（描述符、mbarrier、`wgmma` 的 wait group）管理，编译器只剩下缓冲下标和 phase 两个计数器。
-- ⑧ epilogue 也换了：累加器先 `local_alloc` 进 shared memory（`#nvmma_shared`，这一步就是上一篇那个 `#mma → #blocked` 的转换的替身——目标从寄存器 layout 变成了 shared memory 布局），`fence_async_shared` 保证写完，`async_tma_copy_local_to_global` 一条指令写回整个 `[128, 128]` tile，`async_tma_store_wait` 收尾。**store 的合并访存问题在 TMA 下消失了**——TMA 引擎自己按描述符做地址生成。
+- ⑧ epilogue 也换了：累加器先 `local_alloc` 进 shared memory（`#nvmma_shared`，这一步就是[《Triton 编译器（四）》](/triton-compiler-layout-optimization-and-tensor-cores.html)那个 `#mma → #blocked` 的转换的替身——目标从寄存器 layout 变成了 shared memory 布局），`fence_async_shared` 保证写完，`async_tma_copy_local_to_global` 一条指令写回整个 `[128, 128]` tile，`async_tma_store_wait` 收尾。**store 的合并访存问题在 TMA 下消失了**——TMA 引擎自己按描述符做地址生成。
 
 **说明**：同一份源码在 `sm_90` 上打开 `warp_specialize=True`，Triton v3.8.0 的编译器在 `async_tma_copy_global_to_local` 的 verifier 处报错（描述符块与张量元素数不匹配）——Hopper 的自动 warp specialization 在这个配置下还不成熟。下面 Blackwell 的例子能跑通。
 
@@ -348,7 +348,7 @@ ttng.wait_barrier %acc_2, %c0_i32
 %acc_13 = ttng.tmem_load %acc_4 : !ttg.memdesc<128x128xf32, #tmem, ...> -> tensor<128x128xf32, #linear>   // ④ 读回寄存器
 ```
 
-1. ① **Tensor Memory**（TMEM）：Blackwell 每个 SM 新增的 256 KB 片上存储，专门放 MMA 的累加器。`#ttng.tensor_memory_encoding<blockM = 128, blockN = 128, colStride = 1>` 描述 tile 在 TMEM 的 128 行 × 512 列（每列 32 位）里怎么放；`metadata["tmem_size"] = 128` 是占用的列数。**累加器不再占寄存器**——上一篇算的"`[128, 128]` f32 累加器每线程 128 个寄存器"在 Blackwell 上归零，寄存器可以全给 epilogue 和别的用途。
+1. ① **Tensor Memory**（TMEM）：Blackwell 每个 SM 新增的 256 KB 片上存储，专门放 MMA 的累加器。`#ttng.tensor_memory_encoding<blockM = 128, blockN = 128, colStride = 1>` 描述 tile 在 TMEM 的 128 行 × 512 列（每列 32 位）里怎么放；`metadata["tmem_size"] = 128` 是占用的列数。**累加器不再占寄存器**——[《Triton 编译器（四）》](/triton-compiler-layout-optimization-and-tensor-cores.html)算的"`[128, 128]` f32 累加器每线程 128 个寄存器"在 Blackwell 上归零，寄存器可以全给 epilogue 和别的用途。
 2. ② `tcgen05.mma`：由**单个线程**发起（`elect.sync` 选一个），操作数 A、B 在 shared memory（描述符），累加器 D 在 TMEM（地址），`%arg28` 是 `use_acc`（第一次迭代为 false 即"清零累加"，省掉显式 `tmem_store` 的开销——IR 里那个 iter_arg `%arg28 = %false` 就是它）。指令异步执行，完成时 ③ `tc_gen5_commit` 让它到达一个 mbarrier。**MMA 从"warp 集体执行的指令"变成了"一个线程提交给引擎的任务"**——这是 warp specialization 在 Blackwell 上自然的原因：既然一个线程就能发 MMA，让一个 warp 专门干这个即可。
 3. ④ `tmem_load` 把结果读回寄存器，layout 是一个 `#linear`（`tcgen05.ld` 的 32x32b 等形状规定的、用 `#ttg.linear` 直接写出基向量的布局），然后照常 `convert_layout` / store。
 
@@ -501,7 +501,7 @@ Gluon 的意义超出"专家模式"：它是**编译器边界的制度化**。Tr
 5. warp specialization：`ttg.warp_specialize` 的默认区（4 warp，循环期空转、做 epilogue）+ partition0（1 warp，MMA 循环）+ partition1（2 warp，TMA 循环），环形缓冲的"满 / 空"两组 mbarrier 握手，分区 `IsolatedFromAbove`、显式传参、`requestedRegisters` 让出寄存器；只对 `warp_specialize=True` 的循环启用，Blackwell 上稳定。
 6. Gluon：与 Triton 共用前端、类型系统、TTGIR → LLVM 与运行时，但 layout、shared memory、mbarrier、TMA、`wgmma` / `tcgen05`、warp specialization 全部显式，跳过全部自动 layout 与调度 pass。它把"编译器边界"制度化在 TTGIR 层。
 
-TTGIR 到此定型：layout、shared memory 缓冲、异步拷贝、barrier、Tensor Core 指令的 op 形式全部就位。下一篇讲最后一次大下降——`TritonGPUToLLVM`：一个 `tensor<128x32xbf16, #blocked>` 怎样变成每线程一个 32 元的 `!llvm.struct`，Linear Layout 怎样在编译期展开成每个寄存器的地址算术；`tt.load` 怎样按 AxisInfo 发出 `ld.global.v4` 与谓词；`tt.reduce` 的三级下降；`tt.dot` 怎样变成 `mma.sync` 的内联 PTX、`ldmatrix` 怎样按 `#swizzled_shared` 算地址；`convert_layout` 的三条路径；`AllocateSharedMemory` 怎样给 `memdesc` 分偏移并复用，`Membar` 分析怎样决定在哪插 `bar.sync`——那些 IR 里从未写出的 barrier 从哪来。
+TTGIR 到此定型：layout、shared memory 缓冲、异步拷贝、barrier、Tensor Core 指令的 op 形式全部就位。《Triton 编译器（六）》讲最后一次大下降——`TritonGPUToLLVM`：一个 `tensor<128x32xbf16, #blocked>` 怎样变成每线程一个 32 元的 `!llvm.struct`，Linear Layout 怎样在编译期展开成每个寄存器的地址算术；`tt.load` 怎样按 AxisInfo 发出 `ld.global.v4` 与谓词；`tt.reduce` 的三级下降；`tt.dot` 怎样变成 `mma.sync` 的内联 PTX、`ldmatrix` 怎样按 `#swizzled_shared` 算地址；`convert_layout` 的三条路径；`AllocateSharedMemory` 怎样给 `memdesc` 分偏移并复用，`Membar` 分析怎样决定在哪插 `bar.sync`——那些 IR 里从未写出的 barrier 从哪来。
 
 ## 九、自测
 

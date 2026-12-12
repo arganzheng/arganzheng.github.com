@@ -464,7 +464,7 @@ loss 就是第三章第 2 节的 $$-\log \sigma(r_w - r_l)$$；数据是消息�
 Table: 奖励模型的规则与数字小结
 
 
-RM 造好了，下一篇用它改策略：采样、打分、更新——PPO 的四个模型与 GRPO 的三个。
+RM 造好了，《在线 RL》用它改策略：采样、打分、更新——PPO 的四个模型与 GRPO 的三个。
 
 配套资料：本篇没有配套实验；第八章的 `RewardTrainer` 骨架与清单可以直接在 [ai-learning-labs/post-training](https://github.com/arganzheng/ai-learning-labs/tree/main/post-training) 里[《SFT》](/sft-data-chat-template-loss-mask-and-peft.html)的环境上跑。
 

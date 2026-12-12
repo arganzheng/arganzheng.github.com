@@ -8,7 +8,7 @@ catalog: true
 updated: 2026-10-13
 ---
 
-[L2 经典机器学习系列](/classical-machine-learning-in-the-llm-era.html)讲过经典机器学习的第一定律：模型容量超过数据量就会过拟合。一个 160 万参数的网络在 4000 个样本上训练，按这条定律应该背下每一个样本、在测试集上一败涂地。第九章的实验里它做到了前半句——训练错误率 0.0%——却没有做到后半句：测试错误率 14.5%，是所有宽度里**最好**的。而一个参数只有样本两倍的小网络，测试错误率 43%。
+[《LLM 时代的经典机器学习》系列](/classical-machine-learning-in-the-llm-era.html)讲过经典机器学习的第一定律：模型容量超过数据量就会过拟合。一个 160 万参数的网络在 4000 个样本上训练，按这条定律应该背下每一个样本、在测试集上一败涂地。第九章的实验里它做到了前半句——训练错误率 0.0%——却没有做到后半句：测试错误率 14.5%，是所有宽度里**最好**的。而一个参数只有样本两倍的小网络，测试错误率 43%。
 
 这个现象——参数越多泛化越好，越过某个点之后——在 2017 年前后被系统地记录下来（Zhang 等 2017；Belkin 等 2019），它推翻的不是"过拟合"这个概念，而是"容量"这个度量。本篇讲三件事：为什么深网络在参数远多于样本时不过拟合（隐式正则化与 double descent）；显式正则化手段各自在做什么（dropout、weight decay、早停、label smoothing）；以及什么时候过拟合会回来——因为它一定会回来，SFT 训几个 epoch 之后模型开始逐字背答案，就是它。全篇的核心问题是：
 
@@ -278,7 +278,7 @@ Table: 五种显式正则化手段总览
 
 ![Srivastava 等 2014《Dropout》图 1：左边是一个两层隐藏层的标准网络，右边是训练时随机丢掉一部分神经元（画 ×）之后的"瘦网络"——每个 batch 用一个不同的瘦网络。图片版权归原作者，此处为教学评述引用](/img/in-post/dl-paper-dropout-fig1.webp)
 
-**集成视角。** 每个 batch 用的是一个随机子网络，$$n$$ 个神经元有 $$2^n$$ 个子网络，训练在同时训所有子网络的一个加权平均；推理时用完整网络，近似于这 $$2^n$$ 个子网络的集成（L2 经典机器学习的《什么是学习》：集成降方差）。
+**集成视角。** 每个 batch 用的是一个随机子网络，$$n$$ 个神经元有 $$2^n$$ 个子网络，训练在同时训所有子网络的一个加权平均；推理时用完整网络，近似于这 $$2^n$$ 个子网络的集成（《LLM 时代的经典机器学习》的《什么是学习》：集成降方差）。
 
 **噪声视角。** Dropout 给激活注入乘性噪声，逼迫每个神经元不依赖特定的其他神经元（防止"共适应"），学到的特征更冗余、更稳健。这和分布式系统里混沌工程随机杀掉节点是同一件事——训练时随机让一部分神经元"宕机"，剩下的必须能独立把任务做完，于是没有任何一个特征能成为单点。区别在于混沌工程验证的是既有系统的冗余，dropout 是在训练过程中**逼出**冗余；推理时所有神经元都在，相当于一个从未同时演练过的满配集群，inverted dropout 的 $$1/(1-p)$$ 缩放就是为了让满配时的输出尺度与演练时一致。
 
@@ -448,7 +448,7 @@ Table: 小语言模型 2 万字符逐 epoch 的 loss 与记忆率
 - LLM 预训练**不用 dropout、只训一个 epoch**，因为在数据主导区间里容量是瓶颈；数据受限时重复到 4 个 epoch 以内几乎无损，之后收益递减（Muennighoff 等 2023）。
 - 过拟合在 **SFT 与奖励模型**上回来：小语言模型实验里 2 万字符时第 16 个 epoch 起 held-out loss 回升、逐字记忆率升到 10%；20 万字符拐点在第 8 个 epoch；200 万字符 10 个 epoch 未到拐点。
 - 诊断：训练 / 验证 gap、held-out 拐点、**测试 loss 涨而准确率不变 = 过度自信**、记忆探针。
-- 下一篇进入结构史：[《深度学习基础（08）：CNN——从 LeNet 到 ResNet，再到 ViT》](/cnn-from-lenet-to-resnet-and-vit.html)，看卷积网络解决了什么、ResNet 留下了什么、ViT 怎么把图切成 token。
+- 《CNN》进入结构史：[《深度学习基础（08）：CNN——从 LeNet 到 ResNet，再到 ViT》](/cnn-from-lenet-to-resnet-and-vit.html)，看卷积网络解决了什么、ResNet 留下了什么、ViT 怎么把图切成 token。
 
 配套代码：[`deep-learning-foundations/04_regularization.py`](https://github.com/arganzheng/ai-learning-labs/blob/main/deep-learning-foundations/04_regularization.py)——`dd` / `reg` / `lm` 三个子实验，完整跑约 15 分钟，`--quick` 两分钟；字符级语料用的是 Python 自带的标准库源码，不需要下载。第三、五章的曲线由 [`case_04_regularization_plots.py`](https://github.com/arganzheng/ai-learning-labs/blob/main/deep-learning-foundations/case_04_regularization_plots.py) 画出，第一、三、四、五、七章的概念图与工作实例由 [`case_04_concept_figures.py`](https://github.com/arganzheng/ai-learning-labs/blob/main/deep-learning-foundations/case_04_concept_figures.py) 画出（不需要训练）。第五章两个数字小实验（多项式 + L2、inverted dropout 的 mask 与缩放）由 [`case_07_reg_toys.py`](https://github.com/arganzheng/ai-learning-labs/blob/main/deep-learning-foundations/case_07_reg_toys.py) 跑出并配图。
 

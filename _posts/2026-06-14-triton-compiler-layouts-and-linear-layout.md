@@ -7,7 +7,7 @@ tags: [Compiler, MLIR, Triton, GPU, AI-Infra]
 catalog: true
 ---
 
-到上一篇为止，matmul kernel 的 IR 里没有"线程"这个概念：`tensor<128x32xbf16>` 就是 4096 个元素，`tt.load` 就是"把这 4096 个元素读进来"。GPU 上执行它的是 4 个 warp、128 个线程，每个线程要负责 32 个元素——**哪个线程负责哪 32 个**，是编译器必须做、而 TTIR 完全没有表达的决定。这一篇讲 Triton 表达和推理这个决定的机制：**layout**。
+到[《Triton 编译器（二）》](/triton-compiler-ttir-analysis-axisinfo.html)为止，matmul kernel 的 IR 里没有"线程"这个概念：`tensor<128x32xbf16>` 就是 4096 个元素，`tt.load` 就是"把这 4096 个元素读进来"。GPU 上执行它的是 4 个 warp、128 个线程，每个线程要负责 32 个元素——**哪个线程负责哪 32 个**，是编译器必须做、而 TTIR 完全没有表达的决定。这一篇讲 Triton 表达和推理这个决定的机制：**layout**。
 
 Triton 编译器区别于 nvcc、也区别于大多数 MLIR 编译器的地方就在这里。nvcc 把线程映射完全交给程序员（`threadIdx.x` 是你写的）；IREE / XLA 这类编译器把它藏在 lowering 的某个 pass 里。Triton 把它做成**类型的一部分**：`tensor<128x32xbf16, #blocked<…>>` 里的 `#blocked<…>` 精确规定了 4096 个元素在 4 个 warp × 32 个 lane × 每线程若干寄存器之间的分布。所有后续 pass 都能看到它、改它、对它推理。Triton 3.x 又把所有种类的 layout 统一成一种数学对象——GF(2) 上的线性映射（Linear Layout），layout 之间的转换、组合、比较都变成矩阵运算。
 
@@ -476,7 +476,7 @@ flowchart TB
 %69 = ttg.convert_layout %68 : tensor<128x128xf32, #blocked8> -> tensor<128x128xf32, #blocked>
 ```
 
-Coalesce **只改 load / store 自己**（① ② ③ 是它的手法：前后各一个 `convert_layout`），不管别人。于是一个 K 迭代里有 8 个 `convert_layout`：A、B 两个 load 各带进来一对（%59 %61、%62 %64），另外 4 个（%65 %66 %67 %69）是 `ConvertTritonToTritonGPU` 给 `tt.dot` 留下的。③ 把刚 load 进来的 A 从 coalesced layout 转回默认，%65 又把它转到 `#dot_op`——两次转换，中间那个默认 layout 毫无用处。这是**局部决定的必然结果**：每个 pass 只保证自己的 op 拿到想要的 layout，用 `convert_layout` 与外界隔离。把这些转换消掉、让 layout 沿 def-use 链传播到一致，是下一篇 `RemoveLayoutConversions` 的工作。最终 TTGIR 里循环体只剩两个 `convert_layout`（A、B 从 load 的 `#blocked` 到 `#dot_op`——这两个在 Ampere 上会变成经 shared memory 的 `ldmatrix` 路径，[《layout 优化与 Tensor Core 路径》](/triton-compiler-layout-optimization-and-tensor-cores.html)），累加器直接生在 `#mma` 上。
+Coalesce **只改 load / store 自己**（① ② ③ 是它的手法：前后各一个 `convert_layout`），不管别人。于是一个 K 迭代里有 8 个 `convert_layout`：A、B 两个 load 各带进来一对（%59 %61、%62 %64），另外 4 个（%65 %66 %67 %69）是 `ConvertTritonToTritonGPU` 给 `tt.dot` 留下的。③ 把刚 load 进来的 A 从 coalesced layout 转回默认，%65 又把它转到 `#dot_op`——两次转换，中间那个默认 layout 毫无用处。这是**局部决定的必然结果**：每个 pass 只保证自己的 op 拿到想要的 layout，用 `convert_layout` 与外界隔离。把这些转换消掉、让 layout 沿 def-use 链传播到一致，是《Triton 编译器（四）》 `RemoveLayoutConversions` 的工作。最终 TTGIR 里循环体只剩两个 `convert_layout`（A、B 从 load 的 `#blocked` 到 `#dot_op`——这两个在 Ampere 上会变成经 shared memory 的 `ldmatrix` 路径，[《layout 优化与 Tensor Core 路径》](/triton-compiler-layout-optimization-and-tensor-cores.html)），累加器直接生在 `#mma` 上。
 
 ## 七、shared memory 的 layout
 
@@ -508,7 +508,7 @@ Coalesce **只改 load / store 自己**（① ② ③ 是它的手法：前后�
 6. Coalesce 按 AxisInfo 的 contiguity 定 `order`、按 alignment 定 `sizePerThread[order[0]]`（≤ 128 bit），同切片同 order 的访存取最大值共享，store 再取 min 自己的值，智能构造其余参数，前后插 `convert_layout` 只改 load / store 自己。A tile 得到 `[1, 8], [8, 4], [4, 1]`，一个 warp 一趟 8 行 × 64 字节。
 7. shared layout 描述下标 → 偏移：`#swizzled_shared` 的 `vec / perPhase / maxPhase` 是编译器为 `ldmatrix` 算出的 XOR 参数，`#nvmma_shared` 是 Hopper 硬件定义的布局；`memdesc` 是 shared memory 张量的类型。
 
-Coalesce 之后，一个 K 迭代里有 8 个 `convert_layout`，`tt.dot` 的累加器还在一个为 FMA 准备的 `#blocked` 上。下一篇讲把这些收拾干净的几个 pass：`RemoveLayoutConversions` 怎样沿 def-use 链前向传播 layout、后向重物化以消掉转换，它的代价模型何时接受重算；`AccelerateMatmul` 怎样按架构选 MMA 版本、把累加器换成 `#mma`、给操作数定 `#dot_op` 的 `kWidth`；`OptimizeDotOperands` 怎样把转置折进 `ldmatrix.trans`；`OptimizeThreadLocality` 怎样让规约多在寄存器里完成——以及为什么最后 epilogue 那一个 `convert_layout` 消不掉。
+Coalesce 之后，一个 K 迭代里有 8 个 `convert_layout`，`tt.dot` 的累加器还在一个为 FMA 准备的 `#blocked` 上。《Triton 编译器（四）》讲把这些收拾干净的几个 pass：`RemoveLayoutConversions` 怎样沿 def-use 链前向传播 layout、后向重物化以消掉转换，它的代价模型何时接受重算；`AccelerateMatmul` 怎样按架构选 MMA 版本、把累加器换成 `#mma`、给操作数定 `#dot_op` 的 `kWidth`；`OptimizeDotOperands` 怎样把转置折进 `ldmatrix.trans`；`OptimizeThreadLocality` 怎样让规约多在寄存器里完成——以及为什么最后 epilogue 那一个 `convert_layout` 消不掉。
 
 ## 九、自测
 

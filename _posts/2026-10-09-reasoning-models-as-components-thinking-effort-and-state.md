@@ -168,7 +168,7 @@ flowchart TB
 
 ### 3. 用量字段
 
-要把思考 token 单独记下来。OpenAI 在 `usage.output_tokens_details.reasoning_tokens`；Anthropic 把它算进 `output_tokens`（思考块的 token 数可以从返回的块估算）；Gemini 在 `usage_metadata.thoughts_token_count`；DeepSeek 在 `completion_tokens_details.reasoning_tokens`。[《API 契约（一）》的「一个中间层的最小设计」一节](/llm-api-contract-messages-tools-structured-output-and-streaming.html#八一个中间层的最小设计)里的"归一化用量"要把这第五类 token 加进去——否则你只看到"输出 token 涨了"，不知道是模型话多了还是想多了。仪表盘上把"思考 / 回答"分开画，多数团队第一次看到这张图会发现思考占输出的 70% 以上。
+要把思考 token 单独记下来。OpenAI 在 `usage.output_tokens_details.reasoning_tokens`；Anthropic 把它算进 `output_tokens`（思考块的 token 数可以从返回的块估算）；Gemini 在 `usage_metadata.thoughts_token_count`；DeepSeek 在 `completion_tokens_details.reasoning_tokens`。[《API 契约（一）》的「一个中间层的最小设计」一节](/llm-api-contract-messages-tools-structured-output-and-streaming.html#八一个中间层的最小设计)里的"归一化用量"要把这第五类 token 加进去——否则你只看到"输出 token 涨了"，不知道是模型话多了还是想多了。仪表盘上把"思考 / 回答"分开画。
 
 ## 三、effort：一个旋钮，三条曲线
 
@@ -250,7 +250,7 @@ Table: 四家推理状态的传递机制
 在 Chat Completions 时代，应用随意编辑历史：删掉几轮省 token、把长工具结果换成摘要、合并两条消息。推理状态让这些操作有了约束，"修改历史中间内容"要列为禁止操作：
 
 - **不能只删思考块保留其他**：Anthropic 会拒绝或（配置为丢弃时）丢掉与历史不一致的块，模型退化为"忘了刚才怎么想"。
-- **不能改动思考块之前的内容**：Fable 5.1 的历史校验意味着替换更早一轮的工具结果为摘要，会让后面所有 thinking block 失效。要压缩历史，只能在一个**新的**思考链开始处做——例如在一次工具循环完全结束、模型给出最终回答之后，再对整段历史做摘要（L2 上下文工程的"压缩"要在这些边界上做，L4 的 compaction 也是）。
+- **不能改动思考块之前的内容**：Fable 5.1 的历史校验意味着替换更早一轮的工具结果为摘要，会让后面所有 thinking block 失效。要压缩历史，只能在一个**新的**思考链开始处做——例如在一次工具循环完全结束、模型给出最终回答之后，再对整段历史做摘要（《Prompt 与上下文工程》的"压缩"要在这些边界上做，《工具、Agent 与 harness》的 compaction 也是）。
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 300}}}%%

@@ -476,7 +476,7 @@ FLOPs 相同，时间不同。训练的前向反向是大矩阵乘，MFU 40%；�
 - **KV cache**：4096 条 × 1300 token × 128 KiB（Llama-3-8B 规格）= **650 GiB**（约 698 GB），一张卡放不下，8 张 80 GB 卡的 596 GiB 也放不下（还没算权重），要分几波生成、开 prefix 共享（同一 prompt 的 $$G$$ 条回答共用 prompt 部分的 KV），或用更大的推理集群；
 - **引擎切换**：训练框架与推理引擎（vLLM / SGLang）共置时，每步要把显存从训练状态切到 KV cache 再切回，加权重同步。
 
-把 MFU 差别代进去：生成 $$6.6 \times 10^{16}$$ FLOPs 在 15% MFU 下约 450 GPU·秒，训练 $$2 \times 10^{17}$$ 在 40% 下约 500 GPU·秒，两个前向约 330 GPU·秒——生成已占三分之一，再加长尾与切换，**一半以上的墙钟时间在生成**是常态。verl、OpenRLHF 的论文都报告 rollout 占 60–80%。这是 Infra 地图 11 [《RL 后训练基础设施》](/rl-post-training-infrastructure.html)的全部由来：优化 RL 后训练 = 优化训练循环里的推理引擎。
+把 MFU 差别代进去：生成 $$6.6 \times 10^{16}$$ FLOPs 在 15% MFU 下约 450 GPU·秒，训练 $$2 \times 10^{17}$$ 在 40% 下约 500 GPU·秒，两个前向约 330 GPU·秒——生成已占三分之一，再加长尾与切换，**一半以上的墙钟时间在生成**是常态。verl、OpenRLHF 的论文都报告 rollout 占 60–80%。这是[《RL 后训练基础设施》](/rl-post-training-infrastructure.html)的全部由来：优化 RL 后训练 = 优化训练循环里的推理引擎。
 
 ### 4. on-policy 与权重同步
 
@@ -610,7 +610,7 @@ trainer.train()
 Table: 在线 RL 的公式与数字小结
 
 
-这一篇的方法全部从当前策略采样。下一篇不采样：从一份固定的偏好数据直接推出 loss——DPO 及其一族。
+这一篇的方法全部从当前策略采样。《离线 RL》不采样：从一份固定的偏好数据直接推出 loss——DPO 及其一族。
 
 配套资料：本篇没有配套实验；第九章的骨架可在 [ai-learning-labs/post-training](https://github.com/arganzheng/ai-learning-labs/tree/main/post-training) 里[《SFT》](/sft-data-chat-template-loss-mask-and-peft.html)的环境上配一张 16–24 GB 的 GPU 运行。
 

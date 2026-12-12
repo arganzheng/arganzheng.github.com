@@ -45,7 +45,7 @@ flowchart TB
         direction TB
         C6["<b>多架构（第六章）</b><br/>• 编译期 __CUDA_ARCH__ 与 fatbin<br/>• 运行期按 compute capability 选择"]
         C7["<b>接入 PyTorch（第七章）</b><br/>• TORCH_LIBRARY schema 与 CUDA 实现<br/>• register_fake<br/>• opcheck"]
-        C8["<b>正确性测试（第八章）</b><br/>• 参考实现与 tolerance<br/>• 边界 shape 与非连续输入<br/>• 完整的 pytest 测试文件"]
+        C8["<b>正确性测试（第八章）</b><br/>• 参考实现与 tolerance<br/>• 边界 shape 与非连续输入<br/>• 完整的 pytest 测试文件<br/>• compute-sanitizer 查越界、竞争与未初始化读"]
         C9["<b>benchmark 方法（第九章）</b><br/>• warmup、L2 flush、事件计时、中位数<br/>• 与 baseline 比、回归阈值<br/>• 完整的 benchmark 脚本"]
         C10["<b>接入 vLLM（第十章）</b><br/>• csrc 的组织与注册<br/>• Python 侧的后端选择<br/>• tests/kernels 的组织"]
         C11["<b>一个 kernel PR 的完整流程（第十一章）</b><br/>• 先讨论，再写<br/>• PR 里要有什么<br/>• review 关注什么<br/>• CI 的硬件矩阵"]
@@ -70,7 +70,7 @@ flowchart TB
 - **从指标到优化方向**：SOL 把 kernel 分成 memory、compute、latency-bound 三类，三类的改法互斥；核心问题的判断顺序在这里给出（[第五章](#五从指标到优化方向)）。
 - **多架构**：nvcc 为每个目标架构各编一份 SASS 放进 fatbin，host 函数按 compute capability 选入口，Hopper-only 路径要有 fallback（[第六章](#六多架构)）。
 - **接入 PyTorch**：schema 与 fake kernel 让 `torch.compile` 不 graph break，`opcheck` 检查注册是否一致；之后模型代码、测试和 benchmark 都调 `torch.ops.my_ops.rms_norm`（[第七章](#七接入-pytorchtorch_libraryfake-kernel-与-opcheck)）。
-- **正确性测试**：FP32 参考实现、按 dtype 的 tolerance、边界 shape 与非连续输入的参数化，加上多组 shape 的 opcheck（[第八章](#八正确性测试)）。
+- **正确性测试**：FP32 参考实现、按 dtype 的 tolerance、边界 shape 与非连续输入的参数化，加上多组 shape 的 opcheck；越界、shared memory 竞争与未初始化读不一定改变输出，再把同一份测试放在 compute-sanitizer 下跑（[第八章](#八正确性测试)）。
 - **benchmark 方法**：warmup、L2 flush、事件计时与中位数给出可复现的数字，与 baseline 比的回归阈值守住以后不变慢（[第九章](#九benchmark-方法)）。
 - **接入 vLLM**：注册进 `torch.ops._C` 后，还要在层、量化方法或 attention 后端里写「什么时候选它」，测试放进 `tests/kernels/`（[第十章](#十接入-vllm)）。
 - **一个 kernel PR 的完整流程**：先在 issue / RFC 里讨论，PR 带 before/after 表与测试命令，过 review 和 CI 的硬件矩阵（[第十一章](#十一一个-kernel-pr-的完整流程)）。
@@ -157,12 +157,12 @@ Table: kernel 产物与剖析产物的产生时机、存放位置、寿命与读
 | 五 | 从指标到优化方向 | 决策树<br/>回答核心问题：occupancy 25%、long scoreboard 60% |
 | 六 | 多架构 | 编译期 `__CUDA_ARCH__` 与 fatbin<br/>运行期按 compute capability 选择 |
 | 七 | 接入 PyTorch | 为什么要注册成算子<br/>C++ 侧 `TORCH_LIBRARY` + `TORCH_LIBRARY_IMPL`<br/>Python 侧编译加载、fake kernel 与 opcheck |
-| 八 | 正确性测试 | 参考实现与 tolerance<br/>边界 shape 与非连续输入<br/>完整的 pytest 测试文件 |
+| 八 | 正确性测试 | 参考实现与 tolerance<br/>边界 shape 与非连续输入<br/>完整的 pytest 测试文件<br/>compute-sanitizer：tolerance 比对看不见的错误 |
 | 九 | benchmark 方法 | 测什么怎么测<br/>与 baseline 比与回归阈值<br/>完整的 benchmark 脚本 |
 | 十 | 接入 vLLM | csrc 的组织与注册<br/>Python 侧的后端选择<br/>vLLM tests/kernels 的组织 |
 | 十一 | 一个 kernel PR 的完整流程 | 先讨论再写<br/>PR 里要有什么<br/>review 关注什么<br/>CI 的硬件矩阵 |
 | 十二 | 本文小结 | |
-| 十三 | 自测 | 5 道题 |
+| 十三 | 自测 | 6 道题 |
 
 Table: 本文的章节安排
 
@@ -1027,6 +1027,57 @@ def test_rms_norm_opcheck(rows, d, layout):
 
 运行 `pytest -v test_rms_norm.py`。参数化后第一个测试有 $$4 \times 5 \times 4 = 80$$ 个用例，每个几毫秒；加上边界、dtype 拒绝、大元素数与 opcheck，一分钟以内。这份文件覆盖了[「边界 shape、非连续输入与其他维度」一节](#2-边界-shape非连续输入与其他维度)清单里除"多架构"之外的所有项——多架构靠在不同机器上跑同一份文件。
 
+### 4. compute-sanitizer：tolerance 比对看不见的错误
+
+`assert_close` 只比较 `out` 里的值。有三类错误不一定改变这些值：
+
+1. 读写越界，但落在合法的显存里；
+2. shared memory 的竞争，在这一次调度里恰好没发生；
+3. 读了没初始化的显存，而它恰好是个像样的数。
+
+它们能通过上面整份测试，换一个 shape、一块卡或一个进程里的分配顺序再出错。`compute-sanitizer` 按访问记录查这些错误，不看结果对不对。它的基本用法（加 `-lineinfo` 后报出线程坐标与源码行）见[《CUDA 编程模型与第一个 kernel》的「compute-sanitizer」一节](/cuda-programming-model-and-first-kernel.html#3-compute-sanitizer)。
+
+| 工具（`--tool`） | 查什么 | tolerance 比对为什么看不出来 |
+|---|---|---|
+| `memcheck`（默认） | global、local、shared memory 的越界与未对齐访问；加 `--leak-check full` 还报没释放的分配 | 越界读到的是邻近的真实数据或分配余量，结果只偏一点；越界写落在没被比较的内存上 |
+| `racecheck` | shared memory 上的 [WAW、WAR、RAW](# "tip: 写后写、读后写、写后读：同一地址被两个线程访问、至少一次是写、中间没有同步，结果取决于谁先到") hazard（只查 shared） | 竞争要在特定的 warp 先后次序下才写坏值，测试那一次多半没碰上 |
+| `initcheck` | 读了没被 kernel、`cudaMemcpy` 或 `cudaMemset` 写过的 global memory | 没初始化的显存里常常是 0 或上一个 tensor 留下的值，碰巧能对上 |
+| `synccheck` | `__syncthreads()`、`__syncwarp()` 等同步原语用错，比如放在只有部分线程走到的分支里 | 这类用法的行为没有定义，在测试那块卡上可能照常跑完 |
+
+Table: compute-sanitizer 的四个工具与它们查的错误
+
+![tolerance 比对看不见的两类错误：全局内存多读与 shared memory 竞争](/img/in-post/kernel-profiling-testing-and-contribution-sanitizer-blind-spots.svg)
+
+**越界读：把[第七章](#2-c-侧torch_library--torch_library_impl)的平方和循环写成 `i <= d`。** 每个 block 多读一个元素 `xr[d]`：
+
+- 行 0 到 5 读到的是下一行的第一个元素。它在 `x` 之内，任何工具都不会报；平方和多了一项 $$x^2$$，`inv` 相对变化约 $$x^2 / (2\,\mathrm{ss})$$。$$d = 769$$ 时 $$\mathrm{ss} \approx 769$$，典型的 $$x^2 \approx 1$$ 只带来 0.07% 的偏差，$$\lvert x \rvert = 4$$ 也只有 1%，都在 `rtol=1.6e-2, atol=1e-2` 之内；$$d = 8$$ 时同样一项是 6%，测试才会失败。
+- 最后一行多读 2 字节，越过了 `x` 的数据末尾。`x` 有 $$7 \times 769 \times 2 = 10766$$ 字节，PyTorch 的缓存分配器按 512 字节取整成 11264 字节的块（`c10/core/AllocatorConfig.h` 的 `kMinBlockSize = 512`），小于 1 MiB 的块都切自 2 MiB 的段（`kSmallBuffer`），整段是一次 `cudaMalloc`。memcheck 只认识 `cudaMalloc` 给出的边界，这 2 字节落在段内，不报。
+
+所以在 PyTorch 进程里跑 memcheck 要先关掉缓存分配器。PyTorch v2.10.0 的文档（`docs/source/notes/cuda.rst`）写明：缓存分配器会干扰显存检查工具，调试显存错误时设 `PYTORCH_NO_CUDA_MEMORY_CACHING=1`。这样每个 tensor 各自一次 `cudaMalloc`，最后一行那 2 字节就落在 `x` 的分配之外。另一个盲区：Compute Sanitizer 文档指出，global memory 的缓冲区可以在虚拟地址上首尾相接地分配，越过第一个缓冲区末尾的访问直接落进第二个，不算越界。数据大小恰好是分配粒度的倍数时就会这样，测试矩阵里 769、5125 这类奇数宽度让末尾留出余量。
+
+**shared memory 竞争：一个 block 循环处理多行。** rows 远大于 SM 数时，常把 kernel 改成 `for (long long row = blockIdx.x; row < rows; row += gridDim.x)`，一个 block 处理多行，`red[]` 在行与行之间复用。若循环末尾不加 `__syncthreads()`，warp 0 可能已经进入下一行、把自己的部分和写进 `red[0]`，而 warp 7 还没读出上一行的 `red[0]`（图下半）。这要 warp 7 在 barrier 2 之后迟迟没被调度才会发生，测试里几乎碰不上；racecheck 看到「读 `red[0]` 与下一次写 `red[0]` 之间没有 barrier」就报 WAR hazard，不需要它真的发生。[《共享内存与 reduction》的 `block_reduce_sum`](/shared-memory-reduction-and-softmax.html#1-warp_reduce_sum--block_reduce_sum-模板) 开头那次 `__syncthreads()` 防的就是这个。
+
+**未初始化读：工作区用 `at::empty` 而不是 `at::zeros`。** 一行很长、拆给几个 block 用 `atomicAdd` 往同一个 FP32 工作区里累加平方和时，工作区必须先清零。用 `at::empty` 分配，读到的是这块显存上一次被谁用过：单独跑一个用例时可能恰好是 0，测试通过；在服务进程里复用了缓存块就算错。initcheck 报出对这块 global memory 的未初始化读；同样要关掉缓存分配器，否则上一个 tensor 写过的字节都算「已初始化」。
+
+用法是把 pytest 整个包在 `compute-sanitizer` 下，跑一个缩小的子集（sanitizer 下每个 kernel 慢很多，超过 INT32 元素数的那个用例要排除）：
+
+```bash title="在 compute-sanitizer 下跑正确性测试"
+# 越界与未对齐访问
+PYTORCH_NO_CUDA_MEMORY_CACHING=1 compute-sanitizer --tool memcheck --error-exitcode 1 \
+    python -m pytest -x -q test_rms_norm.py -k "not int32"
+# shared memory 竞争（只查 shared，不需要关缓存分配器）
+compute-sanitizer --tool racecheck --error-exitcode 1 python -m pytest -x -q test_rms_norm.py -k "matches_reference"
+# 未初始化的 global memory 读
+PYTORCH_NO_CUDA_MEMORY_CACHING=1 compute-sanitizer --tool initcheck --error-exitcode 1 \
+    python -m pytest -x -q test_rms_norm.py -k "matches_reference"
+```
+
+**说明**：
+
+- `my_ops.py` 编译时已带 `-lineinfo`，报错能落到 `my_ops.cu` 的源码行。
+- `--error-exitcode 1`：程序本身成功退出、但查出了错误时返回 1（默认返回 0），这样可以直接作为 CI 的一步。sanitizer 对整个 Python 进程生效，PyTorch 自己的 kernel 也一起被查。
+- 它查的是访问是否合法，不是结果是否正确：数值错误仍然靠前三节的参考实现与 tolerance，两者互补。
+
 ## 九、benchmark 方法
 
 ### 1. 测什么、怎么测
@@ -1449,7 +1500,7 @@ vLLM 的 CI 跑在 Buildkite 上，`.buildkite/test_areas/kernels.yaml` 把 `tes
 - **occupancy 25% + long scoreboard 60%** 的判断顺序：SOL 是否已满 → occupancy 的限制因素（寄存器 / shared / grid）→ 不论如何加 ILP → 改完重测；
 - **多架构**靠 `__CUDA_ARCH__` 编译期分支、fatbin、运行时按 compute capability 分派与 Hopper-only 路径的 fallback；
 - **接入 PyTorch** 靠 `TORCH_LIBRARY` schema、`register_fake` 与 `opcheck`；
-- **正确性**靠 FP32 参考实现、按 dtype 的 tolerance、边界 shape 与非连续输入的参数化；
+- **正确性**靠 FP32 参考实现、按 dtype 的 tolerance、边界 shape 与非连续输入的参数化，再在 compute-sanitizer（关掉缓存分配器）下跑同一份测试，查值比对看不见的越界、竞争与未初始化读；
 - **benchmark** 靠 warmup、L2 flush、事件计时、中位数与分布、带宽利用率列、与 baseline 比的回归阈值；
 - **接入 vLLM** 靠 `csrc/` → `ops.h` → `torch_bindings.cpp` → `CMakeLists.txt` → `_custom_ops.py` → 层/方法类里的选择逻辑；
 - **PR** 靠先讨论、before/after 表、多 GPU、测试命令、精度评测、AI 辅助声明与 pre-commit。
@@ -1493,6 +1544,7 @@ Table: ncu 各 section 的关键指标与判断
 - 固定随机种子；原地算子先跑参考再跑 kernel
 - opcheck 在多组 shape/stride 上通过；torch.compile fullgraph=True 不 break
 - 多架构（至少 sm_80 与 sm_90）
+- `PYTORCH_NO_CUDA_MEMORY_CACHING=1` 下跑 memcheck、initcheck，再跑 racecheck，`--error-exitcode 1`
 
 kernel PR 清单：
 
@@ -1544,6 +1596,14 @@ kernel PR 清单：
    <details markdown="1"><summary>答案</summary>
 
    `csrc/` 放 kernel、`csrc/ops.h` 声明、`torch_bindings.cpp` 注册 schema、`CMakeLists.txt` 加源文件与架构、`vllm/_custom_ops.py` 包装、在对应层 / 方法类里加选择逻辑；PR 要有 before / after 性能表（多 GPU）、测试命令、精度评测、AI 辅助声明，pre-commit 通过，最好先在 issue / RFC 里讨论过。
+
+   </details>
+
+6. RMSNorm kernel 的平方和循环把 `i < d` 写成了 `i <= d`，[「完整的 pytest 测试文件」一节](#3-完整的-pytest-测试文件)的测试在 $$d = 769$$ 的用例上可以全部通过。为什么？直接跑 `compute-sanitizer --tool memcheck` 能查出来吗？
+
+   <details markdown="1"><summary>答案</summary>
+
+   多读的一项让平方和多出 $$x^2$$，`inv` 只变约 $$x^2 / (2 \times 769)$$，典型值 0.07%，远小于 rtol 1.6e-2；前几行多读的是下一行的真实数据，最后一行多读 2 字节落在缓存分配器按 512 字节取整的余量里。直接跑查不出来：缓存分配器开着时 memcheck 只认识 2 MiB 段这次 `cudaMalloc`，要设 `PYTORCH_NO_CUDA_MEMORY_CACHING=1`，最后一行的越界读才会被报出；前几行的多读在 `x` 之内，任何工具都报不出，只有 $$d = 8$$ 这类小宽度的数值比对会失败。
 
    </details>
 

@@ -467,7 +467,7 @@ trainer.train()
 Table: DPO 的公式与规则小结
 
 
-到此，用**学出来的**奖励改策略的两条路都讲完了。下一篇换奖励的来源：不学，直接验——规则奖励下的 RL 如何训出长思维链。
+到此，用**学出来的**奖励改策略的两条路都讲完了。《推理模型与可验证奖励》换奖励的来源：不学，直接验——规则奖励下的 RL 如何训出长思维链。
 
 配套资料：本篇没有配套实验；第十章的骨架可在 [ai-learning-labs/post-training](https://github.com/arganzheng/ai-learning-labs/tree/main/post-training) 里[《SFT》](/sft-data-chat-template-loss-mask-and-peft.html)的环境上用 LoRA 在单卡运行。
 

@@ -441,7 +441,7 @@ find_package(Torch REQUIRED)
 **说明**：
 
 1. `CMAKE_CXX_STANDARD 17`：vLLM 0.15 和 PyTorch 2.10 一样用 C++17 编译，与本系列一致。
-2. `TORCH_SUPPORTED_VERSION_CUDA "2.9.1"`：vLLM v0.15.0 钉的是 torch 2.9.1（`pyproject.toml` 和 `requirements/` 里的版本与此保持同步），注释说版本不匹配只是警告而不是错误——`find_package(Torch)` 之后它会比较 `Torch_VERSION` 与这个值。这就是"扩展项目要钉住 libtorch 版本"的具体做法：ABI 契约（第七篇）意味着 vLLM 的 `.so` 只对它编译时那个 libtorch 版本负责。
+2. `TORCH_SUPPORTED_VERSION_CUDA "2.9.1"`：vLLM v0.15.0 钉的是 torch 2.9.1（`pyproject.toml` 和 `requirements/` 里的版本与此保持同步），注释说版本不匹配只是警告而不是错误——`find_package(Torch)` 之后它会比较 `Torch_VERSION` 与这个值。这就是"扩展项目要钉住 libtorch 版本"的具体做法：ABI 契约（[《与 Python 之间》](/cpp-pybind11-python-c-api-and-abi.html)）意味着 vLLM 的 `.so` 只对它编译时那个 libtorch 版本负责。
 
 `append_cmake_prefix_path` 定义在 `cmake/utils.cmake`，就是"问 Python 要路径"：
 

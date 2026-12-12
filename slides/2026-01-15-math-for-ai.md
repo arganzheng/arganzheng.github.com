@@ -110,7 +110,7 @@ flowchart LR
 | 4096 个 token | 137 GFLOPs |
 | 一层七个矩阵 | 218M 参数，**81% 在 MLP** |
 | 全模型 | 8.03B 参数，一个 token 前向约 15 GFLOPs |
-| 训练总算力 | $$C \approx 6ND$$（第八篇 Chinchilla 直接沿用） |
+| 训练总算力 | $$C \approx 6ND$$（[《统计推断与拟合》](/statistical-inference-and-fitting-scaling-laws.html) Chinchilla 直接沿用） |
 
 <!-- v -->
 
@@ -195,7 +195,7 @@ flowchart LR
 
 ### 要点
 
-- 评测每道题对错是伯努利 → 第八篇的标准误；next-token 是类别分布；初始化与扩散是高斯
+- 评测每道题对错是伯努利 → [《统计推断与拟合》](/statistical-inference-and-fitting-scaling-laws.html)的标准误；next-token 是类别分布；初始化与扩散是高斯
 
 <!-- v -->
 
@@ -443,7 +443,7 @@ $$
 
 ---
 
-## L0 的出口标准：八个公式
+## 本系列的出口标准：八个公式
 
 | # | 公式 | 出处 | 篇 |
 |---|---|---|---|

@@ -512,7 +512,7 @@ Table: 同一条流水线在两个规模上
 
    </details>
 
-下一篇从流水线的第四步——tokenizer——开始展开：BPE 到底怎么合并、词表大小怎么定、Llama 3 为什么用 128K、同一句中文在不同词表下为什么差两倍 token。
+《分词与词表》从流水线的第四步——tokenizer——开始展开：BPE 到底怎么合并、词表大小怎么定、Llama 3 为什么用 128K、同一句中文在不同词表下为什么差两倍 token。
 
 配套代码：[`transformer-and-llm/pretrain_e2e/`](https://github.com/arganzheng/ai-learning-labs/tree/main/transformer-and-llm/pretrain_e2e)——`step1_raw.py` 到 `step8_eval.py` 八步各一个脚本，`trainer.py` 是带七条曲线的训练循环，`run_all.sh` 一键跑完；数据第一次运行时自动下载（两个 Common Crawl WET 文件，约 215 MB）；每步的完整输出在 `expected/`，其中 `step7_train_2x128.txt` 是第七章里的对照训练。
 

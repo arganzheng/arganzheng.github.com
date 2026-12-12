@@ -320,7 +320,7 @@ flowchart TB
 <aside class="notes" markdown="1">
 原文 /thousand-gpu-configuration-and-mfu-tuning.html。s = 8192、global batch 4M。
 结论原文：推导顺序 **TP → PP → DP → CP**；每卡 token 少时选 **PP + ZeRO-1 不选 FSDP**（FSDP128 每卡每 step 175 GB 节点间通信、3.5 s 盖不住）；MFU 损失拆成七项各自标价，先修配置错误。
-显存口径（与第一篇对账）：唯一的硬约束是**静态状态 + 在途激活 + 8 GB 开销 ≤ 80 GB**，那 8 GB 是 CUDA context、NCCL buffer、库 workspace 与分配器碎片的预留，约占一成，所以留给张量的是 72 GB（约 67 GiB）。候选 A 的「约 49 GB」已含这 8 GB。
+显存口径（与[《训练任务的状态解剖》](/training-state-anatomy-memory-and-mfu.html)对账）：唯一的硬约束是**静态状态 + 在途激活 + 8 GB 开销 ≤ 80 GB**，那 8 GB 是 CUDA context、NCCL buffer、库 workspace 与分配器碎片的预留，约占一成，所以留给张量的是 72 GB（约 67 GiB）。候选 A 的「约 49 GB」已含这 8 GB。
 七项的顺序：① PP 气泡 ② 未重叠通信 ③ 重计算 ④ 数据等待 ⑤ kernel 效率 ⑥ CPU 发射开销 ⑦ straggler。前六项一份 trace 能测，第七项要多 rank trace 比计算时长的 max − median。④ 与 ⑥ 都是「GPU 全空」，只差 CPU 线程当时在不在 DataLoader 里；② 与 ⑦ 都是「通信 kernel 很长」，只差是带宽不够还是在等别人。
 第六章那张「32% 是怎么来的」拆解表是**构造的示例**，用来演示拆解方法，不是实测。
 </aside>

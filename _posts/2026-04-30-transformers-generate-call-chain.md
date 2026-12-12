@@ -11,7 +11,7 @@ updated: 2026-09-30
 
 > **更新 @2026-09-30**：本文对着 **transformers 5.17.0** 的 `generation/` 目录读（`utils.py` 4250 行、`logits_process.py` 3222 行、`stopping_criteria.py` 643 行、`configuration_utils.py` 1892 行），配套脚本在 `ai-learning-labs/hf-source-reading/`，模型用本地缓存的 Qwen2.5-0.5B。路径与名字以该版本为准，不引用行号。
 
-上一篇的前向在 `logits` 处结束：`[B, T, 151936]` 个分数。推理时接下来的每一件事——把最后一个位置的分数变成一个 token、把它拼回去、再前向一次——都在 `model.generate(...)` 里。这个函数是 transformers 最常被调用、也最常被抱怨"看不懂"的函数：`generate` 本身 400 行，它调的 `_sample` 300 行，分散在四个文件里的 `LogitsProcessor` 有五十多个类。
+[《transformers 模型侧》](/transformers-from-pretrained-to-forward-and-loss.html)的前向在 `logits` 处结束：`[B, T, 151936]` 个分数。推理时接下来的每一件事——把最后一个位置的分数变成一个 token、把它拼回去、再前向一次——都在 `model.generate(...)` 里。这个函数是 transformers 最常被调用、也最常被抱怨"看不懂"的函数：`generate` 本身 400 行，它调的 `_sample` 300 行，分散在四个文件里的 `LogitsProcessor` 有五十多个类。
 
 骨架是四段：**一份配置 → 一串对 logits 的变换 → 一串停止条件 → 一个 while 循环**。`temperature=0.7, top_k=50, top_p=0.9` 这三个参数各自对应十行代码——《[算法工程师的数学（05）：从最大似然到交叉熵——第一个要会推的 loss](/from-maximum-likelihood-to-cross-entropy.html)》讲的采样公式，代码里就是这几行。
 
@@ -98,7 +98,7 @@ Table: 本文的章节安排
 
 ### 1. 三层优先级
 
-`generate` 的第一件实事是 `self._prepare_generation_config(generation_config, **kwargs)`。它的注释写明了优先级：**调用时的 kwargs > 模型的 `self.generation_config` > 全局默认值**。`self.generation_config` 是 `from_pretrained` 收尾时（上一篇第三章的 `adjust_generation_fn`）从仓库的 `generation_config.json` 读出来的——Qwen2.5-0.5B 的是：
+`generate` 的第一件实事是 `self._prepare_generation_config(generation_config, **kwargs)`。它的注释写明了优先级：**调用时的 kwargs > 模型的 `self.generation_config` > 全局默认值**。`self.generation_config` 是 `from_pretrained` 收尾时（[《transformers 模型侧》](/transformers-from-pretrained-to-forward-and-loss.html)第三章的 `adjust_generation_fn`）从仓库的 `generation_config.json` 读出来的——Qwen2.5-0.5B 的是：
 
 ```text title="Qwen2.5-0.5B 的 generation_config.json"
 {'max_new_tokens': 2048, 'do_sample': False, 'bos_token_id': 151643, 'eos_token_id': 151643}
@@ -292,9 +292,9 @@ while self._has_unfinished_sequences(...):
     ...
 ```
 
-`_prefill` 把整段 prompt 喂给 `forward`（`generate` 之前已经在 `model_kwargs` 里塞了 `logits_to_keep=1`——上一篇第七章那个参数，prefill 只算最后一个位置的 logits），返回的 `outputs.past_key_values` 就是装满 prompt 的 cache。之后每一步 `prepare_inputs_for_generation` 做的事是 `input_ids[:, -1:]`——**只切最后一个 token**，其余从 cache 里来。《[Transformer 原理与实现（02）：一个 token 的旅程——训练线与推理线](/transformer-token-journey-training-and-inference.html)》讲的 prefill / decode 两阶段，在代码里是"同一个 `forward`、第一次喂整段、之后每次喂一个"。
+`_prefill` 把整段 prompt 喂给 `forward`（`generate` 之前已经在 `model_kwargs` 里塞了 `logits_to_keep=1`——[《transformers 模型侧》](/transformers-from-pretrained-to-forward-and-loss.html)第七章那个参数，prefill 只算最后一个位置的 logits），返回的 `outputs.past_key_values` 就是装满 prompt 的 cache。之后每一步 `prepare_inputs_for_generation` 做的事是 `input_ids[:, -1:]`——**只切最后一个 token**，其余从 cache 里来。《[Transformer 原理与实现（02）：一个 token 的旅程——训练线与推理线](/transformer-token-journey-training-and-inference.html)》讲的 prefill / decode 两阶段，在代码里是"同一个 `forward`、第一次喂整段、之后每次喂一个"。
 
-`_update_model_kwargs_for_generation` 在两步之间做簿记：把 `outputs.past_key_values` 放回 `model_kwargs`，给 `attention_mask` 在末尾 `cat` 一列 1（padding 的 batch 需要它），`cache_position` 加一。`position_ids` 不在这里算——上一篇说过，模型自己从 `cache.get_seq_length()` 推。
+`_update_model_kwargs_for_generation` 在两步之间做簿记：把 `outputs.past_key_values` 放回 `model_kwargs`，给 `attention_mask` 在末尾 `cat` 一列 1（padding 的 batch 需要它），`cache_position` 加一。`position_ids` 不在这里算——《transformers 模型侧》说过，模型自己从 `cache.get_seq_length()` 推。
 
 ### 2. `.to(copy=True)` 与 `DeferredStopCheck`
 
@@ -341,7 +341,7 @@ for piece in streamer:        # 主线程边打印
 - 循环里 prefill 与 decode 是同一个 `forward`：第一次喂整段并 `logits_to_keep=1`，之后每次 `input_ids[:, -1:]` + cache；`_update_model_kwargs_for_generation` 给 `attention_mask` 加一列；`DeferredStopCheck` 把 GPU→CPU 同步推迟一步。
 - 流式输出只是 `streamer.put` / `end` 两个钩子 + 一个线程。
 
-`generate` 的输入是 `input_ids`，输出也是 `input_ids`——文本在两端。把 `messages=[{"role": "user", "content": ...}]` 变成带 `<|im_start|>` 的 token 序列、把训练数据从 Arrow 文件流到 `collate_fn`、给 SFT 造出 prompt 位置全是 `-100` 的 `labels`，是 `tokenizers` 与 `datasets` 两个库的事。下一篇沿 `tok.apply_chat_template(messages, tokenize=True)` 与 `load_dataset(...).map(...)` 读。
+`generate` 的输入是 `input_ids`，输出也是 `input_ids`——文本在两端。把 `messages=[{"role": "user", "content": ...}]` 变成带 `<|im_start|>` 的 token 序列、把训练数据从 Arrow 文件流到 `collate_fn`、给 SFT 造出 prompt 位置全是 `-100` 的 `labels`，是 `tokenizers` 与 `datasets` 两个库的事。《tokenizers 与 datasets》沿 `tok.apply_chat_template(messages, tokenize=True)` 与 `load_dataset(...).map(...)` 读。
 
 ## 九、自测
 

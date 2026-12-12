@@ -13,7 +13,7 @@ Anthropic 的多 agent 研究系统报告 agent 用的 token 约是聊天的 4 �
 
 本篇要回答的核心问题是：
 
-> **L2 的卸载 / 清理 / 压缩在 Codex 与 DeepSeek Harness 里各是什么模块，怎么配合？[^q0] plan / todo / goal 作为复述机制怎么实现？[^q1] 子 agent 有哪三种形态，各在什么情况下用、成本多少？[^q2]**
+> **《Prompt 与上下文工程》的卸载 / 清理 / 压缩在 Codex 与 DeepSeek Harness 里各是什么模块，怎么配合？[^q0] plan / todo / goal 作为复述机制怎么实现？[^q1] 子 agent 有哪三种形态，各在什么情况下用、成本多少？[^q2]**
 
 ## 一、总览
 
@@ -66,7 +66,7 @@ flowchart TB
 
 ```
 
-| L2 的策略 | Codex | DeepSeek Harness | Claude Code |
+| 《Prompt 与上下文工程》的策略 | Codex | DeepSeek Harness | Claude Code |
 |---|---|---|---|
 | 卸载（大结果出上下文留引用） | 工具返回的截断与 `view_image` 一类按需读取 | **`spill` 包组**：存储服务 + 本地后端 + 结果策略，返回带取回指引的定位符 | 子 agent 隔离大量读取；工具返回截断 |
 | 清理（删已消费的工具返回） | 会话记忆压缩优先于摘要（《Prompt 与上下文工程》的[《上下文预算与压缩》](/context-budgeting-offloading-and-compaction.html)） | `compaction-tool-result-pruner`：压缩前先修剪超大工具输出 | 微压缩旧工具返回 |
@@ -74,7 +74,7 @@ flowchart TB
 | 复述（目标回末尾） | `plan` 工具处理器、`get_context_remaining` 让模型看剩余预算 | `plan`（记录式规划）、`todo`（`todo_write` 工具）、`goal`（会话目标） | todo 工具、CLAUDE.md 重注入 |
 | 隔离（子 agent） | `multi_agents` / `multi_agents_v2` 处理器、`agent-roles` crate | `subagent` 包组七种后端 | subagent / agent teams |
 
-Table: L2 的上下文策略在三个 harness 里的实现
+Table: 《Prompt 与上下文工程》的上下文策略在三个 harness 里的实现
 
 ### 2. 本文的章节安排
 
@@ -283,7 +283,7 @@ Table: 委派子 agent 在不同情形下是否值得
 
 ### 3. 调试
 
-子 agent 让 trace 变成一棵树（会话 → 子会话 → 步骤——[《可靠性、评测与运营 agent》](/agent-reliability-evaluation-and-operations.html)、L5），失败可能发生在子 agent 里而主 agent 只看到"任务失败"或一个误导性的摘要。每个子 agent 的完整轨迹要能从日志追到（DeepSeek Harness 的"发现每个创建的子 agent"是 `subagent` 接缝的一部分）。
+子 agent 让 trace 变成一棵树（会话 → 子会话 → 步骤——[《可靠性、评测与运营 agent》](/agent-reliability-evaluation-and-operations.html)、《评测、可观测与可追溯》），失败可能发生在子 agent 里而主 agent 只看到"任务失败"或一个误导性的摘要。每个子 agent 的完整轨迹要能从日志追到（DeepSeek Harness 的"发现每个创建的子 agent"是 `subagent` 接缝的一部分）。
 
 ## 七、本文小结
 
@@ -306,10 +306,10 @@ Table: 委派子 agent 在不同情形下是否值得
 1. 一个 agent 的工具经常返回 30K token 的日志。Codex 的"无大于 10K token 的项"规则与 DeepSeek Harness 的 `spill` 各会怎么处理？
 
    <details markdown="1"><summary>答案</summary>
-   Codex：处理器按上限截断输出（行数 / 字节），超出部分不进上下文，模型需要时用范围参数或专门工具再读——规则是代码审查层面的硬约束。DeepSeek Harness：`spill` 的结果策略判断超阈值，存储服务把全文存到本地后端，上下文里只留带取回指引的定位符（`spill://…`、行数、预览），模型用读取工具按需取回；后端与策略可替换。两者都是 L2 的"卸载"。详见[第二章](#二卸载与清理)。
+   Codex：处理器按上限截断输出（行数 / 字节），超出部分不进上下文，模型需要时用范围参数或专门工具再读——规则是代码审查层面的硬约束。DeepSeek Harness：`spill` 的结果策略判断超阈值，存储服务把全文存到本地后端，上下文里只留带取回指引的定位符（`spill://…`、行数、预览），模型用读取工具按需取回；后端与策略可替换。两者都是《Prompt 与上下文工程》的"卸载"。详见[第二章](#二卸载与清理)。
    </details>
 
-2. 为什么 `compaction-tool-result-pruner` 要在压缩**之前**运行？这对应 L2 的哪条原则？
+2. 为什么 `compaction-tool-result-pruner` 要在压缩**之前**运行？这对应《Prompt 与上下文工程》的哪条原则？
 
    <details markdown="1"><summary>答案</summary>
    先修剪超大的、已被消费的工具输出，要压缩的历史就少，摘要调用更便宜、损失更小；且修剪是可恢复的（内容可再取）而摘要是有损的。对应《Prompt 与上下文工程》的[《上下文预算与压缩》](/context-budgeting-offloading-and-compaction.html)"代价递增：清理在压缩之前"。详见[第二章](#二卸载与清理)、[第三章](#三压缩)。

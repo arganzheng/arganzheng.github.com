@@ -8,7 +8,7 @@ catalog: true
 updated: 2026-11-16
 ---
 
-两个都发生过的场景。第一个：一次改动通过了 CI 里全部四百个测试，上线半小时后服务 OOM——测试里把模型客户端 mock 成了一个立刻返回的函数，真实客户端在超时后会把请求留在一个重试队列里，而那个队列没有上限；测试全绿，因为它测的根本不是上线跑的那条路。第二个：一个训练任务的进程"卡住"了——CPU 0%、GPU 0%、日志停在四十分钟前、进程没有崩，`kill -9` 之前没有人知道它停在哪一行；事后发现是一个集合通信在等一个已经退出的 rank。
+两个都发生过的场景。第一个：一次改动通过了 CI 里全部四百个测试，上线半小时后服务 OOM——测试里把模型客户端 mock 成了一个立刻返回的函数，真实客户端在超时后会把请求留在一个重试队列里，而那个队列没有上限；测试全绿，因为它测的根本不是上线跑的那条路。第二个：一个训练任务的进程"卡住"了——日志停在四十分钟前，`nvidia-smi` 里 GPU 利用率却一直是满格（通信 kernel 在卡上自旋，等一个不会来的对端），进程没有崩，`kill -9` 之前没有人知道它停在哪一行；事后发现是一个集合通信在等一个已经退出的 rank。
 
 AI-Infra 的 Python 代码——异步调度、动态 batch、多后端切换、插件加载、资源生命周期——正确性没法靠读出来：逻辑对但时序错、类型对但运行时的值不对、不报错但内存一直涨、不崩溃但卡死。这些在 code review 里看不见，只能靠工具：测试要测到真实路径（mock 到哪一层、异步的超时与取消怎么断言），出了问题要能从一个现象走到一行代码（卡死的进程当下的栈在哪、内存涨在哪个分配点、时间花在哪个函数）。
 
@@ -18,7 +18,7 @@ AI-Infra 的 Python 代码——异步调度、动态 batch、多后端切换、
 
 ## 一、总览
 
-全文按测试、定位、运行时诊断三组工具的顺序展开：先用 pytest、fixture、Mock、pytest-asyncio 和 monkeypatch 把测试写对（第二到第六章），再用 pdb、logging、traceback 和 inspect 定位逻辑问题（第七到第十章），然后用 tracemalloc、faulthandler、cProfile 诊断运行时的内存、卡死与热点（第十一到第十三章），最后用 pytest-cov 检查修复后的回归测试覆盖到了哪些分支，并把所有工具收敛成一张按症状选工具的决策树（第十四、十五章）。第十六章是 Java 工具的跨主题速查。
+全文按测试、定位、运行时诊断三组工具的顺序展开：先用 pytest、fixture、Mock、pytest-asyncio 和 monkeypatch 把测试写对（第二到第六章），再用 pdb、logging、traceback 和 inspect 定位逻辑问题（第七到第十章），然后用 tracemalloc、faulthandler、cProfile 诊断运行时的内存、卡死与热点，事先什么都没装、进程又不能重启时用 py-spy 从进程外查看（第十一到第十四章），最后用 pytest-cov 检查修复后的回归测试覆盖到了哪些分支，并把所有工具收敛成一张按症状选工具的决策树（第十五、十六章）。第十七章是 Java 工具的跨主题速查。
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
@@ -46,33 +46,35 @@ flowchart TB
         C8 -->|"报错时看完整的因果链"| C9
         C9 -->|"栈里是 wrapper，找真实对象"| C10
     end
-    subgraph R["运行时诊断：要运行时证据（第十一到十三章）"]
+    subgraph R["运行时诊断：要运行时证据（第十一到十四章）"]
         direction TB
         C11["<b>使用 tracemalloc 定位 Python 内存增长（第十一章）</b><br/>• 请求前后快照对比，找到分配行"]
         C12["<b>使用 faulthandler 排查卡死（第十二章）</b><br/>• 不崩溃、无日志时转储线程栈"]
         C13["<b>使用 cProfile 判断 Python 热点（第十三章）</b><br/>• 定位 Python 层的耗时函数"]
+        C14["<b>使用 py-spy 查看运行中的进程（第十四章）</b><br/>• 不改代码、不重启，从进程外读栈<br/>• dump 看卡点，top / record 采样找热点"]
         C11 -->|"不涨内存，却卡住了"| C12
         C12 -->|"没卡住，只是慢"| C13
+        C13 -->|"事先没预埋，进程也不能重启"| C14
     end
-    subgraph F["收束（第十四、十五章）"]
+    subgraph F["收束（第十五、十六章）"]
         direction TB
-        C14["<b>用 pytest-cov 检查测试覆盖范围（第十四章）</b><br/>• 分支覆盖与 term-missing"]
-        C15["<b>调试决策树（第十五章）</b><br/>• 按症状选工具的速查表"]
-        C14 -->|"所有工具收成一张表"| C15
+        C15["<b>用 pytest-cov 检查测试覆盖范围（第十五章）</b><br/>• 分支覆盖与 term-missing"]
+        C16["<b>调试决策树（第十六章）</b><br/>• 按症状选工具的速查表"]
+        C15 -->|"所有工具收成一张表"| C16
     end
-    C16["<b>附：Java 与 Python 测试调试工具对照（第十六章）</b><br/>• JUnit、Mockito、jstack 等的对应工具"]
+    C17["<b>附：Java 与 Python 测试调试工具对照（第十七章）</b><br/>• JUnit、Mockito、jstack 等的对应工具"]
     C6 -->|"测试失败，或线上报告症状"| C7
     C10 -->|"原因不在逻辑里，要运行时证据"| C11
-    C13 -->|"修复后补回归测试，检查覆盖"| C14
-    C15 --> C16
+    C14 -->|"修复后补回归测试，检查覆盖"| C15
+    C16 --> C17
     classDef test fill:#e3f2fd,stroke:#1565c0,color:#222
     classDef dbg fill:#e8f5e9,stroke:#2e7d32,color:#222
     classDef rt fill:#fdecea,stroke:#c62828,color:#222
     classDef fin fill:#fff3e0,stroke:#ef6c00,color:#222
     class C2,C3,C4,C5,C6 test
     class C7,C8,C9,C10 dbg
-    class C11,C12,C13 rt
-    class C14,C15,C16 fin
+    class C11,C12,C13,C14 rt
+    class C15,C16,C17 fin
 ```
 
 **说明**：
@@ -89,9 +91,10 @@ flowchart TB
 - **tracemalloc**：请求前后各拍一张快照，按分配行比较增长量（[第十一章](#十一使用-tracemalloc-定位-python-内存增长)）。
 - **faulthandler**：进程卡死、不崩溃也没有日志时，转储每个线程的 Python 栈（[第十二章](#十二使用-faulthandler-排查卡死)）。
 - **cProfile**：找出 Python 层耗时最多的函数（[第十三章](#十三使用-cprofile-判断-python-热点)）。
-- **pytest-cov**：看分支覆盖，用 term-missing 列出没有走到的行（[第十四章](#十四用-pytest-cov-检查测试覆盖范围)）。
-- **调试决策树**：按症状给出首选工具和命令（[第十五章](#十五调试决策树)）。
-- **附：Java 对照**：JUnit、Mockito、JaCoCo、jstack 等在 Python 里的对应工具（[第十六章](#十六附java-与-python-测试调试工具对照)）。
+- **py-spy**：事先没预埋、进程不能重启时，从另一个进程读出目标进程每个线程的栈；`dump` 看卡在哪一行，`top` / `record` 采样找热点（[第十四章](#十四使用-py-spy-查看运行中的进程)）。
+- **pytest-cov**：看分支覆盖，用 term-missing 列出没有走到的行（[第十五章](#十五用-pytest-cov-检查测试覆盖范围)）。
+- **调试决策树**：按症状给出首选工具和命令（[第十六章](#十六调试决策树)）。
+- **附：Java 对照**：JUnit、Mockito、JaCoCo、jstack 等在 Python 里的对应工具（[第十七章](#十七附java-与-python-测试调试工具对照)）。
 
 ### 1. 本文覆盖的工具
 
@@ -99,7 +102,7 @@ flowchart TB
 
 - **测试**：`pytest`、`unittest.mock`、`pytest-asyncio`、`pytest-cov`；
 - **调试**：`pdb`、`logging`、`traceback`、`inspect`；
-- **运行时诊断**：`tracemalloc`、`faulthandler`、`cProfile`。
+- **运行时诊断**：`tracemalloc`、`faulthandler`、`cProfile`、`py-spy`。
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
@@ -110,7 +113,7 @@ flowchart TB
     C --> D[执行测试并采集覆盖率]
     D -- 测试失败 --> F["<b>开发者定位</b><br/>• pdb<br/>• logging<br/>• traceback<br/>• inspect"]
     E[线上监控或用户报告症状] --> F
-    F -- 需要运行时证据 --> G["<b>工程师采集诊断数据</b><br/>• tracemalloc 内存<br/>• faulthandler 栈<br/>• cProfile 耗时"]
+    F -- 需要运行时证据 --> G["<b>工程师采集诊断数据</b><br/>• tracemalloc 内存<br/>• faulthandler 栈<br/>• cProfile 耗时<br/>• py-spy 进程外读栈"]
     F -- 原因已明确 --> H[修复并补回归测试]
     G --> H
     H --> B
@@ -134,11 +137,12 @@ flowchart TB
 | 十一 | 使用 tracemalloc 定位 Python 内存增长 | 快照对比找到分配来源 |
 | 十二 | 使用 faulthandler 排查卡死 | 转储线程栈 |
 | 十三 | 使用 cProfile 判断 Python 热点 | 定位 Python 层性能热点 |
-| 十四 | 用 pytest-cov 检查测试覆盖范围 | 分支覆盖与 term-missing |
-| 十五 | 调试决策树 | 按症状选工具的速查表 |
-| 十六 | 附：Java 与 Python 测试调试工具对照 |  |
-| 十七 | 本文小结 |  |
-| 十八 | 自测 | 5 道题 |
+| 十四 | 使用 py-spy 查看运行中的进程 | 从进程外读栈的原理<br/>`dump` 查卡死<br/>`top` / `record` 采样<br/>与 faulthandler、cProfile 对照<br/>权限与容器 |
+| 十五 | 用 pytest-cov 检查测试覆盖范围 | 分支覆盖与 term-missing |
+| 十六 | 调试决策树 | 按症状选工具的速查表 |
+| 十七 | 附：Java 与 Python 测试调试工具对照 |  |
+| 十八 | 本文小结 |  |
+| 十九 | 自测 | 6 道题 |
 
 Table: 本文的章节安排
 
@@ -1281,7 +1285,7 @@ faulthandler.register(signal.SIGUSR1, all_threads=True)
 - 服务看似存活但没有处理请求。
 
 > [!NOTE] 与 Java 对照：faulthandler 与线程转储
-> `jstack` / `kill -3` 常用于获取 JVM 线程现场；`faulthandler` 也能提供线程栈，但通常需要预先启用定时或用户信号转储。Python 3.10–3.12 的这些接口主要给出 Python 栈，不是完整的原生栈或 asyncio Task 清单；线程卡在 C/CUDA 内部时，还需原生调试器或专用分析器。
+> `jstack` / `kill -3` 常用于获取 JVM 线程现场；`faulthandler` 也能提供线程栈，但通常需要预先启用定时或用户信号转储。Python 3.10–3.12 的这些接口主要给出 Python 栈，不是完整的原生栈或 asyncio Task 清单；线程卡在 C/CUDA 内部时，还需原生调试器或专用分析器。事先没有预埋时，最接近 `jstack <pid>` 的是 `py-spy dump --pid`（[第十四章](#十四使用-py-spy-查看运行中的进程)）。
 
 ## 十三、使用 cProfile 判断 Python 热点
 
@@ -1315,9 +1319,119 @@ stats.print_stats(20)
 - 过多的属性访问；
 - 不必要的对象转换。
 
-如果主要时间消耗在 C/CUDA 调用中，`cProfile` 只能看到 Python 等待调用的表面，不能替代底层运行时分析工具。
+如果主要时间消耗在 C/CUDA 调用中，`cProfile` 只能看到 Python 等待调用的表面，不能替代底层运行时分析工具。程序已经在线上运行、不能用 `cProfile` 重新启动时，用 `py-spy record` 采样（[第十四章](#十四使用-py-spy-查看运行中的进程)）。
 
-## 十四、用 pytest-cov 检查测试覆盖范围
+## 十四、使用 py-spy 查看运行中的进程
+
+faulthandler 要在进程启动前预埋，cProfile 要用它来启动程序。引言里的第二个场景两样都没有：训练进程已经跑了几个小时，没有注册任何信号转储，日志停在四十分钟前，重启就丢了现场。[py-spy](https://github.com/benfred/py-spy) 从另一个进程读目标进程的内存，把每个线程的 Python 栈还原出来，不改代码、不重启、不在目标进程里执行任何东西。下文以 py-spy [v0.4.1](https://github.com/benfred/py-spy/releases/tag/v0.4.1)（2025-07-31 发布，README 列出支持 CPython 3.3–3.13）为准，命令行参数对照该 tag 的 `src/config.rs`。
+
+### 1. py-spy 怎么从进程外读栈
+
+![py-spy 从进程外读出 Python 栈](/img/in-post/python-unit-testing-py-spy-remote-read.svg)
+
+**说明**：
+
+- **起点是 `_PyRuntime`**：解释器带符号表时，py-spy 按符号找到它的地址；符号被剥掉时，扫描 BSS 段里布局像 `PyInterpreterState` 的地址（py-spy README「How does py-spy work?」）。
+- **线程是一条链表**：`PyInterpreterState.threads.head` 指向最新创建的线程，沿 `PyThreadState.next` 走到 `NULL`，就拿到所有线程；`native_thread_id` 是操作系统看到的线程号（CPython 3.12 `Include/internal/pycore_interp.h`、`Include/cpython/pystate.h`）。
+- **帧也是一条链表**：3.12 里从 `PyThreadState.cframe->current_frame` 找到栈顶的 `_PyInterpreterFrame`，沿 `previous` 走到栈底。每一帧的 `f_code` 给出文件名和函数名，`prev_instr` 是正在执行的字节码，用代码对象的 `co_linetable` 换算成行号（`Include/internal/pycore_frame.h`）。
+- **每个版本一套布局**：这些结构的字段偏移随 CPython 版本变化，py-spy 用 bindgen 为每个版本生成一套 Rust 结构定义，按目标进程的版本选用。
+- **读内存的系统调用**：Linux 用 `process_vm_readv`，macOS 用 `vm_read`，Windows 用 `ReadProcessMemory`。默认每次取样前暂停目标进程、读完继续；`--nonblocking` 不暂停，代价是偶尔读到前后不一致的帧（README「How can I avoid pausing the Python program?」）。
+- **faulthandler 走的是同一条链**：`Python/traceback.c` 的 `_Py_DumpTracebackThreads` 从 `PyInterpreterState_ThreadHead` 开始，逐个线程沿 `cframe->current_frame` 和 `previous` 写出栈。区别在于谁来走：faulthandler 的信号处理函数和看门狗线程在目标进程里，所以必须事先装好；py-spy 在进程外，什么时候想看就什么时候 attach。
+
+### 2. dump：卡死的进程停在哪一行
+
+```bash title="py-spy dump 的常用参数"
+py-spy dump --pid 12345                  # 每个线程当前的 Python 栈
+py-spy dump --pid 12345 --locals         # 同时打印每一帧的参数和局部变量（-ll 更详细）
+py-spy dump --pid 12345 --native         # 连同 C/C++ 扩展的帧
+py-spy dump --pid 12345 --subprocesses   # 连同所有子进程
+py-spy dump --pid 12345 --json           # JSON 输出，便于脚本比较
+```
+
+输出的格式（按 v0.4.1 `src/dump.rs` 的打印语句整理，尖括号是占位，不是某次运行的输出）：
+
+```text title="py-spy dump 的输出格式"
+Process <pid>: <命令行>
+Python v<版本> (<解释器路径>)
+
+Thread <线程号> (<idle | active | active+gil>): "<线程名>"
+    <函数名> (<文件>:<行号>)
+    <调用者函数名> (<文件>:<行号>)
+    ...
+```
+
+每个线程一段，栈顶在上；括号里的状态是 py-spy 向操作系统查到的线程活动（Linux 读 `/proc/<pid>/stat`），`gil` 表示该线程此刻持有 GIL。`dump` 不过滤空闲线程，所有线程都会列出来，这正是排查卡死需要的。
+
+回到引言的训练任务，用 `torchrun` 启动的四个 rank，其中一个已经退出：
+
+1. 找到 `torchrun` 的 pid，执行 `sudo py-spy dump --pid <torchrun 的 pid> --subprocesses`，每个 worker 进程各输出一段，段首是它的 pid 和命令行。
+2. 读每个存活 rank 的 `MainThread`，看它的栈从训练代码的哪一行进入等待。gloo 这类 CPU 后端的集合通信在调用处同步等待，栈会停在 `dist.all_reduce` 那一行（再往上是 `torch/distributed/distributed_c10d.py` 里的几层函数）；NCCL 后端的集合通信只把 kernel 排进 CUDA 流就返回，CPU 要到下一个需要 GPU 结果的地方才停下来，比如 `loss.item()`。线程状态是 `idle`（在 C++ 里等待，不占 CPU）。三个存活 rank 停在同一处，输出里少了一个 rank，等的就是它。
+3. 加 `--locals` 看 `train_step` 那一帧的局部变量，确认三个 rank 卡在同一个 step。
+4. 要看 Python 帧下面停在哪个 C++ 函数里，加 `--native`。v0.4.1 只在 Linux（x86-64、ARM）和 Windows x86-64 上支持 `--native`，而且不能和 `--nonblocking` 同时用。
+
+`dump` 看到的是线程的栈。asyncio 服务里，挂起在 `await` 上的 Task 不在任何线程的帧链上，`dump` 看不到它们；事件循环线程如果停在某个同步调用里（第五章说的阻塞事件循环），`dump` 能直接指出是哪一行。要列出挂起的 Task，用 asyncio 自己的 `asyncio.all_tasks()` 和 `Task.print_stack()`。
+
+### 3. top 与 record：采样看时间花在哪
+
+```bash title="py-spy top 与 record"
+py-spy top --pid 12345                                         # 类似 Unix top，实时刷新各函数的耗时占比
+py-spy record -o profile.svg --pid 12345 --duration 60         # 采样 60 秒，输出火焰图
+py-spy record -o profile.json --format speedscope --pid 12345  # speedscope 格式
+py-spy record -o profile.svg -- python serve.py                # 由 py-spy 启动程序（不需要 root）
+```
+
+`record` 默认每秒采样 100 次（`--rate`），`--duration` 默认不限、按 Ctrl-C 结束；`--format` 可选 `flamegraph`（默认）、`speedscope`、`chrometrace`、`raw`。每次采样取一次所有线程的栈，最后按「栈出现的次数」统计：采 60 秒、每秒 100 次，每个线程是 6000 个样本，某个函数出现在其中 1500 个样本的栈上，就说明大约 25% 的时间在它（或它调用的函数）里。采样间隔是 10 毫秒，单次调用远短于 10 毫秒的函数只在调用足够多时才会被采到，比例仍是对的。
+
+决定样本里留下什么的几个参数：
+
+- **`--idle`**：`record` 和 `top` 默认丢掉空闲线程的样本。对一个卡死的进程（所有线程都在等），不加 `--idle` 的火焰图几乎是空的：查卡死用 `dump`，或者 `record --idle`。
+- **`--gil`**：只保留持有 GIL 的线程的样本，用来看「谁在争 GIL」；`top` 视图里另有一列 `%GIL`。C 扩展在长时间计算时会释放 GIL（PyTorch 的算子绑定在调用 C++ 前释放 GIL），加 `--gil` 后这些计算就从样本里消失了，所以它不能用来回答「时间花在哪」。
+- **`--subprocesses`**：DataLoader worker、`multiprocessing` 进程池、gunicorn worker 都是子进程，加上它 py-spy 会跟踪新建的子进程，火焰图里每个子进程挂在父进程下面。
+- **`--native`**：把 C/C++ 扩展的帧也采进来，能看到时间落在扩展里的哪个函数（平台限制同上）。
+
+### 4. 与 faulthandler、cProfile 对照
+
+| 对比项 | faulthandler | py-spy dump | py-spy top / record | cProfile |
+|---|---|---|---|---|
+| 在哪运行 | 目标进程内（信号处理函数、看门狗线程） | 另一个进程 | 另一个进程 | 目标进程内（每次调用、返回都进钩子） |
+| 事先要做什么 | `enable()` / `register()` / `dump_traceback_later()` | 无 | 无 | 用 `python -m cProfile` 启动，或在代码里 `enable()` |
+| 能否查已在运行的进程 | 只有事先装好才行 | 能 | 能 | 不能 |
+| 得到什么 | 一次栈快照 | 一次栈快照（可带局部变量） | 统计：各函数在样本中的占比 | 精确的调用次数与累计时间 |
+| 覆盖哪些线程 | 所有线程 | 所有线程，标出 idle / active / gil | 默认只算活跃线程 | 只算调用 `enable()` 的那个线程 |
+| 原生帧 | 没有 | `--native` | `--native` | 只看到 C 函数的调用入口 |
+| 对目标进程的影响 | 只在转储时 | 读栈时短暂暂停 | 每秒暂停 `--rate` 次，`--nonblocking` 可不暂停 | 每次调用都多执行钩子，调用越密集额外开销越大 |
+| 权限 | 无 | 需要 ptrace 权限 | 需要 ptrace 权限（自己启动的子进程除外） | 无 |
+
+Table: faulthandler、py-spy、cProfile 对照
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：按进程状态与事先准备选择 faulthandler、py-spy 或 cProfile
+flowchart TB
+    A{"进程还在跑吗？"} -- 卡住了 --> B{"事先预埋了 faulthandler？"}
+    A -- 在跑，但慢 --> E{"能重启、能改启动命令？"}
+    B -- 是 --> C["<b>faulthandler</b><br/>• kill -USR1 进程号<br/>• 或等定时转储"]
+    B -- 否 --> D["<b>py-spy dump</b><br/>• 所有线程当前的栈<br/>• --locals、--native、--subprocesses"]
+    E -- 能，要精确调用次数 --> F["<b>cProfile</b><br/>• python -m cProfile -o profile.out"]
+    E -- 不能，或在线上 --> G["<b>py-spy top / record</b><br/>• 采样，不重启<br/>• 卡死时加 --idle"]
+```
+
+### 5. 权限：ptrace、容器与 macOS
+
+py-spy 读的是另一个进程的内存，操作系统按调试器的规则检查权限（README「When do you need to run as sudo?」及 Docker、Kubernetes 两节）：
+
+- **Linux**：默认 attach 一个不是自己子进程的进程需要 root，即 `sudo py-spy dump --pid <pid>`；由 py-spy 启动的程序（`py-spy record -- python serve.py`）是它的子进程，不需要 root。这条限制来自 Yama 的 [`kernel.yama.ptrace_scope`](https://www.kernel.org/doc/html/latest/admin-guide/LSM/Yama.html)：1 表示只能 ptrace 自己的后代进程，0 放开到同一用户的所有进程。
+- **Docker**：容器默认的 seccomp 配置拦截 `process_vm_readv`，容器里的 root 也会报权限错误。启动容器时加 `--cap-add SYS_PTRACE`（改完要重启容器），或者在宿主机上对容器里的进程运行 py-spy。
+- **Kubernetes**：默认不给 `SYS_PTRACE`。在容器的 `securityContext.capabilities.add` 里加上它（会重建 Pod，卡死的现场也就没了）；不想重建时，用临时容器 attach 到正在运行的 Pod：`kubectl debug --profile=general --target=<容器名> <pod 名> --image=python:3.12-slim -it -- bash`，在里面装 py-spy 再 dump。
+- **macOS**：总是要 root；`/usr/bin` 下的系统 Python 受 SIP（System Integrity Protection）保护，root 也读不了，要换用其他发行版的 Python 或在 virtualenv 里运行。
+
+线上排查依赖这条路径，所以权限要在出事前准备好：训练与推理镜像里装上 py-spy，部署配置里给调试容器留好 `SYS_PTRACE`。
+
+### 6. 热点不在 Python 层时
+
+py-spy 和 cProfile 都只看得到 CPU 上的执行。GPU kernel 是异步执行的：Python 线程把 kernel 放进队列就返回，等到 `.item()`、`.cpu()` 或 `torch.cuda.synchronize()` 才停下来等 GPU。火焰图里这类同步点占了大块时间，说明 CPU 在等 GPU，真正的耗时要到 GPU 时间线上看：交给 `torch.profiler` 或 NVIDIA Nsight Systems，它们记录每个 kernel 的起止时间，能看出 GPU 是在忙还是在等 CPU 喂数据。反过来，火焰图里时间集中在 tokenize、数据增强、序列化这类纯 Python 代码上，GPU 却很空闲，瓶颈就在 Python 这一侧，用本章的工具继续往下查。
+
+## 十五、用 pytest-cov 检查测试覆盖范围
 
 运行：
 
@@ -1350,7 +1464,7 @@ htmlcov/index.html
 
 覆盖率高不等于测试质量高。如果测试只执行成功路径，分支覆盖率仍然可能不足。
 
-## 十五、调试决策树
+## 十六、调试决策树
 
 遇到问题时，根据症状选择工具：
 
@@ -1364,13 +1478,15 @@ htmlcov/index.html
 | 测试通过但不确定覆盖了哪些分支 | pytest-cov | `pytest --cov=src --cov-report=term-missing` |
 | Python 进程 RSS 持续增长 | tracemalloc | `PYTHONTRACEMALLOC=25 python app.py` |
 | 进程卡死，不崩溃也无日志 | faulthandler | 预埋 `dump_traceback_later(10, repeat=True)` 或 Unix 用户信号转储 |
+| 进程卡死，事先什么都没预埋 | py-spy dump | `sudo py-spy dump --pid <pid> --subprocesses` |
 | Python 层响应变慢 | cProfile | `python -m cProfile -s cumulative script.py` |
+| 线上进程变慢，不能重启 | py-spy record / top | `sudo py-spy record -o profile.svg --pid <pid> --duration 60` |
 | 需要快速验证单个函数 | pytest -q | `pytest -q tests/test_backend.py::test_xxx` |
 | 需要静态检查类型和风格 | ruff + mypy | `ruff check . && mypy src/` |
 
 Table: 调试决策树：症状、首选工具与命令
 
-## 十六、附：Java 与 Python 测试调试工具对照
+## 十七、附：Java 与 Python 测试调试工具对照
 
 下表用于跨主题速查，不表示工具一一等价；使用边界见各章的就近对照。
 
@@ -1385,16 +1501,16 @@ Table: 调试决策树：症状、首选工具与命令
 | 共享 fixture | `@ExtendWith` / `@TestConfiguration` | `conftest.py` |
 | 覆盖率 | JaCoCo | `pytest-cov`（基于 coverage.py） |
 | 调试器 | IDE debugger / jdb | pdb / `breakpoint()` |
-| 性能分析 | JMH / async-profiler | cProfile / pstats |
+| 性能分析 | JMH / async-profiler | cProfile / pstats；采样式对应 async-profiler 的是 py-spy record |
 | 堆分析 | VisualVM / Eclipse MAT | tracemalloc / objgraph |
-| 线程转储 | jstack / `kill -3` | faulthandler |
+| 线程转储 | jstack / `kill -3` | faulthandler（预埋）/ py-spy dump（事后 attach） |
 | 日志框架 | SLF4J + Logback | logging |
 | 静态检查 | SpotBugs / Error Prone | ruff / mypy / pyright |
 | 测试分类 | `@Tag("slow")` | `@pytest.mark.slow` / 自定义 marker |
 
 Table: Java 与 Python 测试调试工具对照
 
-## 十七、本文小结
+## 十八、本文小结
 
 本文聚焦 Python 工程中最常见的测试和调试工具：
 
@@ -1409,12 +1525,13 @@ Table: Java 与 Python 测试调试工具对照
 - 使用 `tracemalloc` 定位 Python 对象增长；
 - 使用 `faulthandler` 排查卡死和线程栈；
 - 使用 `cProfile` 定位 Python 层性能热点；
+- 使用 `py-spy` 在不改代码、不重启的前提下查看运行中进程的栈和热点；
 - 使用 `pytest-cov` 检查分支覆盖情况。
 
 本文的核心不是建立完整的测试理论，而是让开发者在遇到问题时能够快速执行：
 
 ```mermaid
-%% 图：测试失败的排查流程：从复现到修复，按症状选 pdb / logging / inspect / tracemalloc / faulthandler / cProfile
+%% 图：测试失败的排查流程：从复现到修复，按症状选 pdb / logging / inspect / tracemalloc / faulthandler / py-spy / cProfile
 graph TD
     A[复现问题] --> B[查看失败堆栈]
     B --> C{能定位原因?}
@@ -1425,15 +1542,15 @@ graph TD
     F --> G{仍无法定位?}
     G -- 动态调用问题 --> I[inspect 检查对象]
     G -- 内存增长 --> J[tracemalloc 分析]
-    G -- 进程卡死 --> K[faulthandler 转储线程栈]
-    G -- 性能热点 --> L[cProfile 分析]
+    G -- 进程卡死 --> K[faulthandler 或 py-spy dump 转储线程栈]
+    G -- 性能热点 --> L[cProfile 或 py-spy record 分析]
     I --> H
     J --> H
     K --> H
     L --> H
 ```
 
-## 十八、自测
+## 十九、自测
 
 1. 测试一个 `async def` 的请求处理函数“5 秒内会超时并抛 `TimeoutError`”，要用哪几样东西？真等 5 秒吗？
 
@@ -1455,7 +1572,7 @@ graph TD
 
    <details markdown="1"><summary>答案</summary>
 
-   `faulthandler.dump_traceback_later()` 提前注册或 `faulthandler.register(signal.SIGUSR1)`，卡死时发信号把每个线程的 Python 栈打到 stderr；没有预埋的话用 `py-spy dump --pid`。原生栈用 `gdb -p` + `py-bt`。
+   `faulthandler.dump_traceback_later()` 提前注册或 `faulthandler.register(signal.SIGUSR1)`，卡死时发信号把每个线程的 Python 栈打到 stderr；没有预埋的话用 `py-spy dump --pid <pid>`，它从另一个进程读出所有线程的栈，不用重启（Linux 上 attach 非子进程要 root，容器里要 `SYS_PTRACE`）；多进程训练加 `--subprocesses`，要看 C++ 帧加 `--native`，或用 `gdb -p` + `py-bt`。见[第十二章](#十二使用-faulthandler-排查卡死)、[第十四章](#十四使用-py-spy-查看运行中的进程)。
 
    </details>
 
@@ -1475,4 +1592,12 @@ graph TD
 
    </details>
 
-[^q0]: **验证行为**：`pytest` 的参数化、异常与边界测试，`fixture` 管理资源，`Mock` / `AsyncMock` / `monkeypatch` 隔离外部依赖（模型、GPU、网络），`pytest-asyncio` 测协程、超时与取消，`pytest-cov` 看分支有没有被覆盖；测试要能在没有 GPU 的 CI 上跑，就必须把设备相关的部分隔到边界后面（[第二](#二用-pytest-编写单元测试)至[六章](#六使用-monkeypatch-修改运行环境)、[第十四章](#十四用-pytest-cov-检查测试覆盖范围)）。**出问题从哪里下手**，按现象选工具：异步时序错乱 → `pytest-asyncio` 复现、`asyncio` debug 模式看未 await 的协程与慢回调；Mock 用错 → `AsyncMock` 与 `Mock` 的差别、`patch` 的作用域与目标路径（[第四章](#四用-mock-隔离模型后端和外部服务)、[第五章](#五异步代码测试)）；动态调用找不到实现 → `inspect` 看签名、`__wrapped__`、注册表内容与模块身份（[第十章](#十使用-inspect-排查动态调用问题)）；内存增长 → `tracemalloc` 快照对比、`memray`、`memory_summary()`（[第十一章](#十一使用-tracemalloc-定位-python-内存增长)）；进程卡死 → `faulthandler` 预埋信号 dump 全部线程栈，或 `py-spy dump`（[第十二章](#十二使用-faulthandler-排查卡死)）；慢 → `cProfile` 看 Python 热点、`torch.profiler` 看 GPU 是否在等 CPU（[第十三章](#十三使用-cprofile-判断-python-热点)）。贯穿的两条：`logging` 带上任务 / 请求上下文，`raise ... from e` 保留异常链——没有这两样，上面的工具拿到的都是残缺的现场（[第八章](#八日志从调试打印到生产配置)、[第九章](#九检查异常链和调用栈)）。[第十五章](#十五调试决策树)是一张决策树。
+6. 一个推理服务卡住不响应，你执行 `sudo py-spy record -o hang.svg --pid <pid> --duration 30`，火焰图几乎是空的。为什么？该怎么看？
+
+   <details markdown="1"><summary>答案</summary>
+
+   `record`（和 `top`）默认丢掉空闲线程的样本，而卡死的进程里所有线程都在等锁、等 I/O 或等 GPU，状态是 idle，所以几乎没有样本留下。看卡在哪里用 `py-spy dump --pid <pid>`：它不过滤空闲线程，列出每个线程当前的栈并标出 idle / active / gil；或者给 `record` 加 `--idle`。见[第十四章](#十四使用-py-spy-查看运行中的进程)。
+
+   </details>
+
+[^q0]: **验证行为**：`pytest` 的参数化、异常与边界测试，`fixture` 管理资源，`Mock` / `AsyncMock` / `monkeypatch` 隔离外部依赖（模型、GPU、网络），`pytest-asyncio` 测协程、超时与取消，`pytest-cov` 看分支有没有被覆盖；测试要能在没有 GPU 的 CI 上跑，就必须把设备相关的部分隔到边界后面（[第二](#二用-pytest-编写单元测试)至[六章](#六使用-monkeypatch-修改运行环境)、[第十五章](#十五用-pytest-cov-检查测试覆盖范围)）。**出问题从哪里下手**，按现象选工具：异步时序错乱 → `pytest-asyncio` 复现、`asyncio` debug 模式看未 await 的协程与慢回调；Mock 用错 → `AsyncMock` 与 `Mock` 的差别、`patch` 的作用域与目标路径（[第四章](#四用-mock-隔离模型后端和外部服务)、[第五章](#五异步代码测试)）；动态调用找不到实现 → `inspect` 看签名、`__wrapped__`、注册表内容与模块身份（[第十章](#十使用-inspect-排查动态调用问题)）；内存增长 → `tracemalloc` 快照对比、`memray`、`memory_summary()`（[第十一章](#十一使用-tracemalloc-定位-python-内存增长)）；进程卡死 → `faulthandler` 预埋信号 dump 全部线程栈（[第十二章](#十二使用-faulthandler-排查卡死)），事先没预埋就用 `py-spy dump --pid` 从进程外读栈（[第十四章](#十四使用-py-spy-查看运行中的进程)）；慢 → `cProfile` 看 Python 热点（[第十三章](#十三使用-cprofile-判断-python-热点)），线上不能重启时用 `py-spy record` 采样（[第十四章](#十四使用-py-spy-查看运行中的进程)），`torch.profiler` 看 GPU 是否在等 CPU。贯穿的两条：`logging` 带上任务 / 请求上下文，`raise ... from e` 保留异常链——没有这两样，上面的工具拿到的都是残缺的现场（[第八章](#八日志从调试打印到生产配置)、[第九章](#九检查异常链和调用栈)）。[第十六章](#十六调试决策树)是一张决策树。

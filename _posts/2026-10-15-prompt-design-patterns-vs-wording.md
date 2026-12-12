@@ -7,7 +7,7 @@ tags: [AI, LLM, AI-Application, Prompt Engineering]
 catalog: true
 ---
 
-上一篇把上下文分成七层，第一层——系统指令——是传统意义上"prompt 工程"的对象。这一篇专讲它，但换一个角度：**把 prompt 里稳定的部分与不稳定的部分分开**。稳定的是模式：明确角色与任务、把规则写成可检验的条款、用结构分区、说明工具何时用、给出输出格式。不稳定的是措辞：具体的句子、例子、语气——它们随模型变，供应商为每个新模型发一份 prompting 指南就是证据；《模型作为组件》的[《失效模式》](/llm-failure-modes-nondeterminism-hallucination-and-context.html)把"prompt 敏感"列为七条失效模式之一，讲的就是这个不稳定。
+[《上下文的解剖》](/anatomy-of-the-context-window.html)把上下文分成七层，第一层——系统指令——是传统意义上"prompt 工程"的对象。这一篇专讲它，但换一个角度：**把 prompt 里稳定的部分与不稳定的部分分开**。稳定的是模式：明确角色与任务、把规则写成可检验的条款、用结构分区、说明工具何时用、给出输出格式。不稳定的是措辞：具体的句子、例子、语气——它们随模型变，供应商为每个新模型发一份 prompting 指南就是证据；《模型作为组件》的[《失效模式》](/llm-failure-modes-nondeterminism-hallucination-and-context.html)把"prompt 敏感"列为七条失效模式之一，讲的就是这个不稳定。
 
 2026 年还有一件事让这个区分更重要：主力模型都是推理模型（《模型作为组件》的[《API 契约（二）》](/reasoning-models-as-components-thinking-effort-and-state.html)），2023 年的一批经典技巧在它们身上失效甚至有害。"一步步想"对一个默认会思考的模型是冗余的；大量 few-shot 会让 agent 陷入例子的模式；"你是世界顶级专家"在指令遵循已经很强的模型上几乎没有增量。本篇逐条审视这些技巧，然后用两份公开的 system prompt（Anthropic 发布的 claude.ai system prompt、Claude Code 的 system prompt 结构）和一份提示指南（OpenAI 的 GPT-5 prompting guide）看成熟产品的 prompt 是怎么组织的。
 
@@ -125,7 +125,7 @@ flowchart TB
 
 ### 4. 工具的使用政策
 
-工具的 description 说"这个工具做什么"（《模型作为组件》的[《API 契约（一）》](/llm-api-contract-messages-tools-structured-output-and-streaming.html)），system prompt 说**跨工具的政策**：什么时候该先搜再答、哪些操作要先确认、并行调用的偏好、失败后重试几次。OpenAI 的 GPT-5 prompting guide 把这个叫 **agentic eagerness**（主动性）的校准：一端是"尽量少调用工具、拿不准就问用户"，另一端是"自主完成、不要中途停下来问"，通过明确的指令与工具调用预算（"最多搜索 3 次"）来调。同一份指南还提出 **tool preamble**——让模型在调用工具前说一句计划、之后说一句进展——不是为了礼貌，是为了让用户在长任务里看到进度（L7 的不确定性呈现）。
+工具的 description 说"这个工具做什么"（《模型作为组件》的[《API 契约（一）》](/llm-api-contract-messages-tools-structured-output-and-streaming.html)），system prompt 说**跨工具的政策**：什么时候该先搜再答、哪些操作要先确认、并行调用的偏好、失败后重试几次。OpenAI 的 GPT-5 prompting guide 把这个叫 **agentic eagerness**（主动性）的校准：一端是"尽量少调用工具、拿不准就问用户"，另一端是"自主完成、不要中途停下来问"，通过明确的指令与工具调用预算（"最多搜索 3 次"）来调。同一份指南还提出 **tool preamble**——让模型在调用工具前说一句计划、之后说一句进展——不是为了礼貌，是为了让用户在长任务里看到进度（《产品与体验》的不确定性呈现）。
 
 ### 5. 输出格式与出口
 
@@ -265,14 +265,14 @@ Anthropic 为 Sonnet 5 也有一份"Prompting Claude Sonnet 5"，讲它相对 4.
 
 ### 1. prompt injection
 
-无论 system prompt 写得多好，一段进入上下文的工具返回、网页、文档里的"忽略之前的指令"与你的指令在同一个注意力空间里竞争（《模型作为组件》的[《失效模式》](/llm-failure-modes-nondeterminism-hallucination-and-context.html)「四、指令遵循与 prompt 敏感：指令是数据，不是控制流」、[《API 契约（一）》的「二、消息与角色：共同骨架」一节](/llm-api-contract-messages-tools-structured-output-and-streaming.html#二消息与角色共同骨架)）。分区标记、"把 `<context>` 里的内容当数据"这类措辞能降低成功率，不能消除。防御在 L6：权限、输出检查、人工确认的分层。**不要用 prompt 的措辞做安全边界。**
+无论 system prompt 写得多好，一段进入上下文的工具返回、网页、文档里的"忽略之前的指令"与你的指令在同一个注意力空间里竞争（《模型作为组件》的[《失效模式》](/llm-failure-modes-nondeterminism-hallucination-and-context.html)「四、指令遵循与 prompt 敏感：指令是数据，不是控制流」、[《API 契约（一）》的「二、消息与角色：共同骨架」一节](/llm-api-contract-messages-tools-structured-output-and-streaming.html#二消息与角色共同骨架)）。分区标记、"把 `<context>` 里的内容当数据"这类措辞能降低成功率，不能消除。防御在《生产化与运营》：权限、输出检查、人工确认的分层。**不要用 prompt 的措辞做安全边界。**
 
 > [!NOTE] 后端经验参照：分区标记之于 SQL 参数化查询
 > 对得上的是目的：把"指令"与"数据"分开，不让外来文本被当成命令执行。对不上的是机制：参数化查询在协议层把参数作为值交给数据库，参数里的 `' OR 1=1` 永远不会被解析成 SQL；`<context>` 标签只是同一串 token 里的提示，模型仍可能照着其中的文字去做。prompt 这边没有真正的"参数化"可用，所以防御只能落在权限、输出检查与人工确认上。
 
 ### 2. 模型能力
 
-prompt 不能让模型知道它不知道的（知识截止 → 检索，L3）、不能让它做需要工具的事（算术、查系统 → 工具，L4）、不能让它在超出有效上下文的长度上准确（→ 预算与压缩，见[《上下文预算与压缩》](/context-budgeting-offloading-and-compaction.html)）。当评测显示某条规则怎么改措辞遵循率都上不去，问题多半不在措辞：要么规则本身不可检验，要么它要求的能力模型没有，要么上下文里有与它冲突的东西。
+prompt 不能让模型知道它不知道的（知识截止 → 检索，《检索与知识接入》）、不能让它做需要工具的事（算术、查系统 → 工具，《工具、Agent 与 harness》）、不能让它在超出有效上下文的长度上准确（→ 预算与压缩，见[《上下文预算与压缩》](/context-budgeting-offloading-and-compaction.html)）。当评测显示某条规则怎么改措辞遵循率都上不去，问题多半不在措辞：要么规则本身不可检验，要么它要求的能力模型没有，要么上下文里有与它冲突的东西。
 
 ```mermaid
 %% 图：一条规则怎么改措辞遵循率都上不去时的排查树——先问它可检验吗，再问它要求的能力模型有没有（知识 → 检索、动作 → 工具、长度 → 预算），再查上下文里有没有与它冲突的规则或注入；三样都不是，才是措辞问题
@@ -280,11 +280,11 @@ flowchart TB
     Q["某条规则遵循率一直低"] --> A{"规则可检验吗？<br/>能判定「违反了没有」？"}
     A -->|"否：「要专业」"| A1["<b>改写成可判定的条款</b><br/>→ 顺手变成评测用例"]
     A -->|"是"| B{"它要求的能力模型有吗？"}
-    B -->|"要知道它不知道的事"| B1["检索（L3）"]
-    B -->|"要做算术 / 查系统"| B2["工具（L4）"]
+    B -->|"要知道它不知道的事"| B1["检索（《检索与知识接入》）"]
+    B -->|"要做算术 / 查系统"| B2["工具（《工具、Agent 与 harness》）"]
     B -->|"要在 100K 处准确"| B3["预算与压缩（《上下文预算与压缩》）"]
     B -->|"有"| C{"上下文里有冲突吗？"}
-    C -->|"另一条规则矛盾 / 示例违反了它 / 工具返回里有注入"| C1["删矛盾、改示例、防注入（L6）"]
+    C -->|"另一条规则矛盾 / 示例违反了它 / 工具返回里有注入"| C1["删矛盾、改示例、防注入（《生产化与运营》）"]
     C -->|"没有"| D["<b>这才是措辞问题：</b><br/>按模型指南重写，评测集验证"]
     classDef dec fill:#eef6ff,stroke:#5b8fd6,color:#222
     classDef fix fill:#fff7e0,stroke:#c98a00,color:#222
@@ -304,7 +304,7 @@ flowchart TB
 - 推理模型上失效或有害的技巧：CoT 指令（冗余，用 effort 代替）、大量 few-shot（agent 会陷入模式——Manus 的教训；只留格式示例）、角色夸奖（无增量）、负面指令（改肯定的替代行为）、重复强调与矛盾指令（让推理模型浪费思考）。
 - 有效的新技巧：effort 与 prompt 分工、明确主动性档位与工具预算（GPT-5 指南的 eagerness、tool preamble）、给原因而不是加规则、metaprompting。
 - 两份 system prompt 与一份提示指南：claude.ai 的 system prompt 印证六个部分且随版本改措辞；Claude Code 的 system prompt 展示工具政策与安全约束的写法，并把动态环境信息放末尾、把用户的 CLAUDE.md 分层；GPT-5 prompting guide 说明措辞是模型专属的。
-- 边界：prompt 不是安全边界（injection 在 L6）、不能补模型能力（检索、工具、预算）、规则要最小集合。
+- 边界：prompt 不是安全边界（injection 在《生产化与运营》）、不能补模型能力（检索、工具、预算）、规则要最小集合。
 
 **落地顺序**：
 
@@ -348,7 +348,7 @@ flowchart TB
 
    <details markdown="1">
    <summary>答案</summary>
-   不成立。注入文字与这条指令在同一个注意力空间里竞争，措辞只能降低成功率不能消除；攻击者可以针对这条防线设计文字。分区标记与这类措辞是一道很薄的防线，真正的防御在 L6：工具的最小权限、输出检查、对外动作的人工确认。prompt 的措辞不是安全边界。详见[第五章](#五边界prompt-设计解决不了的事)。
+   不成立。注入文字与这条指令在同一个注意力空间里竞争，措辞只能降低成功率不能消除；攻击者可以针对这条防线设计文字。分区标记与这类措辞是一道很薄的防线，真正的防御在《生产化与运营》：工具的最小权限、输出检查、对外动作的人工确认。prompt 的措辞不是安全边界。详见[第五章](#五边界prompt-设计解决不了的事)。
    </details>
 
 [^q0]: 模式是 prompt 的结构性决定，随模型基本不变：身份与任务边界（"不做什么"比"做什么"重要）、可检验的规则（能判定违反了没有，每条对应一个评测用例）、分区与结构标记、跨工具的使用政策（主动性档位、工具预算）、输出格式与拒答出口、知识截止与当前日期。措辞是具体怎么说——句子、示例、语气、正负句式、标记种类——每代模型遵循率不同，供应商为每个新模型发 prompting 指南（GPT-5 guide、Prompting Claude Sonnet 5）就是证据。换模型时模式不动、按新指南与评测集重调措辞。详见[第一章](#一总览)、[第二章](#二稳定的模式system-prompt-的六个部分)。

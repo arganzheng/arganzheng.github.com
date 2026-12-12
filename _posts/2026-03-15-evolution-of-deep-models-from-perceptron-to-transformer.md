@@ -36,7 +36,7 @@ flowchart TB
     subgraph G3["第三轮：深度学习成为主流（第七、八章）"]
         direction TB
         C7["<b>第三次兴起前夜（第七章）</b><br/>• 逐层预训练、ImageNet、GPU<br/>• ReLU 与 Glorot 初始化"]
-        C8["<b>2012–2017（第八章）</b><br/>• AlexNet、ResNet、BatchNorm<br/>• Word2Vec、seq2seq + attention、GAN<br/>• Transformer"]
+        C8["<b>2012 年之后（第八章）</b><br/>• AlexNet、ResNet、BatchNorm<br/>• Word2Vec、seq2seq + attention、GAN<br/>• Transformer<br/>• BERT、GPT 系列、scaling law、指令微调与 RLHF"]
         C7 -->|"数据、算力与训练方法同时到位"| C8
     end
     C9["<b>结构对照表（第九章）</b><br/>• 结构假设、参数共享、训练并行度<br/>• 汇入 Transformer 的主干"]
@@ -66,7 +66,7 @@ flowchart TB
 - **第二轮 ① 兴起**：反向传播让隐藏层可训练，卷积和循环网络把结构先验写进连接；更长的计算路径带来梯度消失（[第五章](#五第二次兴起19801995)）。
 - **第二轮 ② 寒冬**：小数据、手工特征下 SVM 更容易训练与分析，深层网络卡在饱和与初始化（[第六章](#六第二次寒冬19952006)）。
 - **第三轮 ① 前夜**：逐层预训练、ImageNet、GPU、ReLU 与初始化方法陆续到位（[第七章](#七第三次兴起前夜20062011)）。
-- **第三轮 ② 成为主流**：AlexNet 之后视觉、词向量、seq2seq + attention 各自发展，2017 年汇成 Transformer（[第八章](#八20122017深度学习成为主流)）。
+- **第三轮 ② 成为主流**：AlexNet 之后视觉、词向量、seq2seq + attention 各自发展，2017 年汇成 Transformer；之后 BERT 与 GPT 各取 Transformer 的一半做预训练，GPT 一支经放大、指令微调与 RLHF 走到 ChatGPT（[第八章](#八2012-年之后深度学习成为主流)）。
 - **结构对照表**：把各结构的假设、参数共享与训练并行度放在一张表里，并说明哪些分支汇入 Transformer（[第九章](#九对照表)）。
 - **XOR 实验**：感知机、ADALINE 与两层 MLP 在同一组四个点上训练，H=2 的 MLP 只有 13/20 个种子成功（[第十章](#十案例感知机adaline-与-mlp-跑-xor)）。
 
@@ -76,18 +76,16 @@ flowchart TB
 
 本文讲历史与动机；感知机、ADALINE 和 XOR 先用小例子建立直觉，反向传播、激活、初始化、优化器和各类结构的推导留给系列后续篇章。
 
-时间线尾部的 GPT-3 来自 Brown 等人 2020 年的论文；ChatGPT 则在 2022 年由 OpenAI 面向公众发布。[GPT-3 原论文](https://arxiv.org/abs/2005.14165)；[ChatGPT 发布说明](https://openai.com/index/chatgpt/)
-
 | 章 | 主题 | 要回答的问题 |
 |---|---|---|
-| 一 | 总览：三起两落 | 从 1943 到 2017 的演进时间线、三次兴起与两次寒冬<br/>本文与系列各篇如何分工？ |
+| 一 | 总览：三起两落 | 从 1943 到 2022 的演进时间线、三次兴起与两次寒冬<br/>本文与系列各篇如何分工？ |
 | 二 | 理论前史（1943–1956） | 逻辑单元、联结学习与人工智能议程如何相遇？ |
 | 三 | 第一次兴起（1957–1969） | 感知机如何从实验室模型变成可训练机器？ |
 | 四 | 第一次寒冬（1969–1980） | 线性边界之外的问题是什么，寒冬又为何不能归因于一本书？ |
 | 五 | 第二次兴起（1980–1995） | 卷积、反向传播与循环网络分别加入了什么归纳偏置？ |
 | 六 | 第二次寒冬（1995–2006） | 为什么小数据时代的 SVM 更容易训练与分析？ |
 | 七 | 第三次兴起前夜（2006–2011） | 逐层预训练如何重燃深层网络，又遇到了什么替代方案？ |
-| 八 | 2012–2017：深度学习成为主流 | 大数据、GPU、共享结构与 attention 如何合流？ |
+| 八 | 2012 年之后：深度学习成为主流 | 大数据、GPU、共享结构与 attention 如何合流？<br/>Transformer 之后怎样走到大语言模型？ |
 | 九 | 对照表 | 这些结构沿时间先后交换了哪些假设？ |
 | 十 | 案例：感知机、ADALINE 与 MLP 跑 XOR | 实际训练和表示能力有什么区别？ |
 | 十一 | 本文小结 | 哪些历史结论值得带走？ |
@@ -212,7 +210,7 @@ LeNet-5 将卷积、子采样与分类层组织成可训练的手写文档识别
 
 ReLU 用 $$\max(0,x)$$ 替代饱和的 sigmoid / tanh，在正半轴保留非零导数；Nair 与 Hinton 通过实验展示了它对深层特征学习的帮助。[ReLU 原论文](https://icml.cc/Conferences/2010/papers/432.pdf) Glorot 与 Bengio 提出按层的输入输出规模设定初始化方差，帮助信号尺度在前向和反向传播中保持得更稳定。[原论文](https://proceedings.mlr.press/v9/glorot10a.html) 这些改进没有消除深层训练的一切困难，却减少了“模型有表达能力、梯度却到不了前面”的概率。
 
-## 八、2012–2017：深度学习成为主流
+## 八、2012 年之后：深度学习成为主流
 
 ### GPU 与 ImageNet：AlexNet 的组合拳
 
@@ -236,6 +234,41 @@ AlexNet 的关键不是单一新层，而是几件事在同一个系统里配合
 
 原论文报告 WMT14 英德任务达到 28.4 BLEU；英法任务的 big 模型达到 41.8 BLEU，并在 8 块 P100 上训练 3.5 天。它说明 attention-only 架构在翻译质量和训练并行度上都具有竞争力，不等于没有成本：标准全注意力仍随序列长度产生平方级计算与内存项。架构细节见《[Transformer 原理与实现：从论文到手搓 GPT-2](/transformer-and-llm-structure-implementation-and-evolution.html)》系列总览。
 
+### 2017 之后：从 Transformer 到大语言模型
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：2017 年之后：Transformer 分成两条预训练路线，decoder 一支经放大、指令微调与 RLHF 走到 ChatGPT
+flowchart TB
+    T["<b>Transformer（2017）</b><br/>• encoder + decoder，为翻译设计"]
+    B["<b>BERT（2018）</b><br/>• 只取 encoder，双向注意力<br/>• 掩码语言模型预训练，再按任务微调"]
+    G["<b>GPT → GPT-2 → GPT-3（2018–2020）</b><br/>• 只取 decoder，因果掩码，预测下一个 token<br/>• 约 1.2 亿 → 15 亿 → 1750 亿参数<br/>• 提示里给几个例子，代替按任务微调"]
+    S["<b>scaling law（2020、2022）</b><br/>• loss 随参数、数据、算力按幂律下降<br/>• 定算力下参数与 token 同比例增长"]
+    P["<b>指令微调与 RLHF（2021–2022）</b><br/>• FLAN：任务改写成指令再微调<br/>• InstructGPT：SFT → 奖励模型 → PPO"]
+    C["<b>ChatGPT（2022）</b><br/>• 按 InstructGPT 的方法训练的对话助手"]
+    T -->|"取 encoder"| B
+    T -->|"取 decoder"| G
+    G -->|"放大多少、参数与数据怎么分"| S
+    S -->|"预训练模型只会续写"| P
+    P --> C
+    classDef base fill:#f5f5f5,stroke:#616161;
+    classDef pre fill:#e3f2fd,stroke:#1565c0;
+    classDef post fill:#e8f5e9,stroke:#2e7d32;
+    class T base;
+    class B,G,S pre;
+    class P,C post;
+```
+
+**两条预训练路线。** Transformer 原论文是 encoder–decoder 结构，任务是翻译。2018 年的两项工作各取一半，在无标注文本上预训练：OpenAI 的 GPT（Radford 等）只用 decoder，在 BooksCorpus 上用「预测下一个 token」预训练一个 12 层模型，再对每个下游任务微调；Google 的 BERT（Devlin 等）只用 encoder，随机遮住输入中 15% 的 token 让模型利用左右两侧的上下文猜回来（掩码语言模型），3.4 亿参数的 BERT-large 把 GLUE 分数推到 80.5（绝对提高 7.7 个点）。两者都是「先预训练、再微调」——第七章逐层预训练的思路，换成了 Transformer 和不需要人工标注的自监督目标。[GPT 原论文](https://cdn.openai.com/research-covers/language-unsupervised/language_understanding_paper.pdf)；[BERT 原论文](https://arxiv.org/abs/1810.04805)
+
+**decoder 一支靠放大。** GPT-2（2019）有 15 亿参数，在约 800 万个网页、40 GB 文本（WebText）上训练，不微调就能直接做阅读理解、翻译、摘要等任务；GPT-3（2020）有 1750 亿参数、训练约 3000 亿 token，在提示里给几个示例就能做新任务（few-shot，即 in-context learning），不再为每个任务更新权重。[GPT-2 原论文](https://cdn.openai.com/better-language-models/language_models_are_unsupervised_multitask_learners.pdf)；[GPT-3 原论文](https://arxiv.org/abs/2005.14165)
+
+**放大的依据是 scaling law。** Kaplan 等（2020）测得语言模型的测试 loss 分别随参数量、数据量、算力按幂律下降，趋势跨越七个数量级以上；Hoffmann 等（2022）在固定算力下重新拟合，结论是参数与训练 token 应同比例增长：70B 参数、1.4T token 的 Chinchilla（约每个参数 20 个 token）胜过 280B 参数的 Gopher 与 175B 的 GPT-3。[Kaplan 等原论文](https://arxiv.org/abs/2001.08361)；[Chinchilla 原论文](https://arxiv.org/abs/2203.15556)
+
+**从续写到按指令回答。** 预训练模型只会续写：给它一个问题，它可能接着写出更多问题。把它变成助手还要两步训练。指令微调把大量 NLP 任务改写成自然语言指令再微调：FLAN（Wei 等，2021）在 60 多个数据集上微调 137B 的模型，零样本在 25 个评测集的 20 个上超过 175B 的 GPT-3。RLHF（reinforcement learning from human feedback，基于人类反馈的强化学习）让人给模型的几个回答排序，用排序训练一个奖励模型，再用强化学习（PPO）按奖励更新模型；InstructGPT（Ouyang 等，2022）按「监督微调（SFT）→ 奖励模型 → PPO」三步训练，标注者更偏好 13 亿参数 InstructGPT 的回答，而不是 1750 亿参数的 GPT-3。2022 年 11 月 OpenAI 发布的 ChatGPT 用的是与 InstructGPT 相同的方法，只是数据收集的设置有差别。[FLAN 原论文](https://arxiv.org/abs/2109.01652)；[InstructGPT 原论文](https://arxiv.org/abs/2203.02155)；[ChatGPT 发布说明](https://openai.com/index/chatgpt/)
+
+2017 年之后，结构的主干基本固定为 Transformer，变化转到了规模、数据和训练目标上。这些模型依赖的部件——损失、反向传播、激活、初始化与归一化、优化器、正则化——就是本系列后续各篇的内容。
+
 ## 九、对照表
 
 | 模型 | 年份 | 结构假设 | 参数共享 | 并行度（训练时） | 典型任务 |
@@ -255,6 +288,8 @@ AlexNet 的关键不是单一新层，而是几件事在同一个系统里配合
 | GAN | 2014 | 生成器与判别器对抗 | 两个网络各自共享 | 中 | 数据生成 |
 | ResNet | 2015 | 残差路径近似恒等映射 | 空间共享 | 高 | 大规模视觉识别 |
 | Transformer | 2017 | 内容相关的全局注意力 | 位置间共享投影参数 | 序列位置并行 | 翻译、语言建模 |
+| BERT | 2018 | 双向注意力，掩码语言模型 | 位置间共享投影参数 | 序列位置并行 | 预训练表示 + 任务微调 |
+| GPT 系列 | 2018–2020 | 因果掩码注意力，预测下一个 token | 位置间共享投影参数 | 训练时序列位置并行，生成时逐 token | 语言建模、少样本提示 |
 
 Table: 结构假设、参数共享与训练并行度按模型原始论文所述归纳
 
@@ -281,6 +316,7 @@ ADALINE 用全批量梯度下降、学习率 0.1 训练 500 轮，最终权重�
 - 理论模型先说明神经网络能表示逻辑，感知机和 ADALINE 再把“从样例调整权重”变成可运行的学习过程。
 - XOR 暴露了单线性边界的表达限制；隐藏层解决表示问题，反向传播与初始化解决一部分优化问题。
 - CNN、Embedding、RNN、attention、GAN 与 Transformer 是并行发展的结构分支，不是所有深度学习都通向同一终点。
+- 2017 年之后结构主干固定为 Transformer：BERT 取 encoder、GPT 取 decoder；GPT-2、GPT-3 靠放大，scaling law 给出参数与数据的配比；指令微调与 RLHF 把只会续写的预训练模型变成 ChatGPT 这样的助手。
 - 每次兴起都依赖结构、数据、算法与算力共同到位；**能表示 ≠ 能学会**。
 
 ## 十二、自测
@@ -341,6 +377,14 @@ ADALINE 用全批量梯度下降、学习率 0.1 训练 500 轮，最终权重�
 
    </details>
 
+8. BERT 与 GPT 各取了 Transformer 的哪一半、用什么目标预训练？GPT-3 已有 1750 亿参数，为什么还要指令微调与 RLHF？
+
+   <details markdown="1"><summary>答案</summary>
+
+   BERT 取 encoder，用掩码语言模型（遮住 15% 的 token，用两侧上下文猜回来）；GPT 取 decoder，用因果掩码预测下一个 token。预训练模型只会续写，不会按指令回答：FLAN 的指令微调让 137B 模型零样本在 25 个评测集的 20 个上超过 GPT-3；InstructGPT 经 SFT → 奖励模型 → PPO 后，标注者更偏好 13 亿参数 InstructGPT 的回答而不是 1750 亿参数的 GPT-3（第八章）。
+
+   </details>
+
 [^q0]: 单层感知机的决策边界是一条直线。XOR 要求 $$b\le0$$、$$w_1+b>0$$、$$w_2+b>0$$、$$w_1+w_2+b\le0$$，中间两式相加得 $$w_1+w_2+b>-b\ge0$$，与最后一式矛盾，所以不存在这样的直线，100 轮实测也没有一轮零误分。详见[第四章](#四第一次寒冬19691980)、[第十章](#十案例感知机adaline-与-mlp-跑-xor)。
-[^q1]: 1986 年的反向传播让隐藏层权重能被逐层调整，多层网络可以训练；但「能表示」不等于「能学会」（H = 2 的 MLP 跑 XOR 只有 13/20 个种子成功），算力、数据与训练稳定性仍有限。2006 年逐层预训练重燃深层网络；2012 年之后大规模数据、GPU、ReLU、dropout、Batch Normalization 与残差合起来，深层网络的训练才成为主流。详见[第五章](#五第二次兴起19801995)、[第七章](#七第三次兴起前夜20062011)、[第八章](#八20122017深度学习成为主流)。
-[^q2]: MLP 提供可学习的非线性组合，Embedding 提供离散符号的向量接口，attention 来自 seq2seq 的内容对齐，残差路径来自 ResNet；Transformer 用 self-attention 直接连接序列中的位置，去掉了循环与卷积。详见[第八章](#八20122017深度学习成为主流)、[第九章](#九对照表)。
+[^q1]: 1986 年的反向传播让隐藏层权重能被逐层调整，多层网络可以训练；但「能表示」不等于「能学会」（H = 2 的 MLP 跑 XOR 只有 13/20 个种子成功），算力、数据与训练稳定性仍有限。2006 年逐层预训练重燃深层网络；2012 年之后大规模数据、GPU、ReLU、dropout、Batch Normalization 与残差合起来，深层网络的训练才成为主流。详见[第五章](#五第二次兴起19801995)、[第七章](#七第三次兴起前夜20062011)、[第八章](#八2012-年之后深度学习成为主流)。
+[^q2]: MLP 提供可学习的非线性组合，Embedding 提供离散符号的向量接口，attention 来自 seq2seq 的内容对齐，残差路径来自 ResNet；Transformer 用 self-attention 直接连接序列中的位置，去掉了循环与卷积。详见[第八章](#八2012-年之后深度学习成为主流)、[第九章](#九对照表)。

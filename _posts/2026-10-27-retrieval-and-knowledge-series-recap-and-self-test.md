@@ -37,7 +37,7 @@ flowchart TB
 |---|---|---|---|
 | [第一篇：进上下文还是进权重](/knowledge-in-context-or-in-weights.html) | 知识该进哪里？ | 微调不是灌知识的工具（不可靠、遗忘、不可引用、不可更新与过滤）<br/>知识类型表六行<br/>默认顺序 prompt → few-shot → 检索 / 工具 → 微调 → 继续预训练，每步在评测集上证明前一步不够 | *Fine-Tuning or Retrieval?*：检索显著优于微调<br/>四问（会变？有 schema？要引用？按用户不同？）任一为是不进权重<br/>RAFT 微调"怎么用检索" |
 | [第二篇：三类检索](/three-kinds-of-retrieval-lexical-vector-structured.html) | 用 grep、向量还是 SQL？ | 按前提选：词法三前提（精确标识符、可枚举、能迭代）<br/>向量解决词汇不匹配<br/>结构化独占关系<br/>coding agent 的分歧是过期税由写路径还是读路径付 | Claude Code 放弃向量库、Anthropic"从 agentic 搜索开始"<br/>Cursor Merkle 树 + 块哈希缓存 + turbopuffer<br/>Cody 5.3 移除 embedding<br/>embedding 是点不是边 |
-| [第三篇：解析与分块](/document-parsing-and-chunking-for-retrieval.html) | 检索失败的上游在哪？ | 三个梯级（规则 → 布局模型 → VLM）先低后高<br/>三个静默失败（阅读顺序、表格、页眉页脚）<br/>按结构切、父子块<br/>contextual retrieval<br/>权限进元数据 | PaddleOCR-VL-1.6 0.9B 参数 OmniDocBench 96.34 > Gemini 3 Pro 92.91 > GPT-5.2 86.59<br/>Mistral OCR 4 每千页 \$4<br/>Anthropic 失败率 −49% / −67%<br/>块 200–800 token |
+| [第三篇：解析与分块](/document-parsing-and-chunking-for-retrieval.html) | 检索失败的上游在哪？ | 三个梯级（规则 → 布局模型 → VLM）先低后高<br/>图表、幻灯片可不解析，直接检索页面图像（ColPali）<br/>三个静默失败（阅读顺序、表格、页眉页脚）<br/>按结构切、父子块<br/>contextual retrieval<br/>权限进元数据 | PaddleOCR-VL-1.6 0.9B 参数 OmniDocBench 96.34 > Gemini 3 Pro 92.91 > GPT-5.2 86.59<br/>Mistral OCR 4 每千页 \$4<br/>Anthropic 失败率 −49% / −67%<br/>块 200–800 token |
 | [第四篇：索引、混合与 rerank](/indexing-hybrid-search-and-reranking.html) | 怎么存、怎么找？ | MTEB 缩范围自己的查询集决定，换模型 = 全量重建<br/>百万级 HNSW + 现有数据库<br/>BM25 + 向量用 RRF<br/>rerank 性价比最高<br/>权限在召回时过滤 | Qwen3-Embedding-8B 70.58<br/>Gemini Embedding 2K vs Cohere v4 128K<br/>RRF $$k = 60$$<br/>top-50 → RRF → top-20 → rerank → top-5 |
 | [第五篇：流水线到 agentic](/from-rag-pipelines-to-agentic-retrieval.html) | 一次检索还是让模型自己查？ | 流水线可预测、召回压力高、无多跳<br/>agentic 召回压力低、多跳、成本不定<br/>中间有改写 / HyDE / 多查询 / 路由 / 自检<br/>最常见是级联 | 工具返回摘要 + 引用不返全文<br/>步数上限必配<br/>内置 file search 是服务端工具，失去权限与分块控制 |
 | [第六篇：结构化知识](/structured-knowledge-sql-ontology-and-graphrag.html) | 关系在哪里？ | text-to-SQL 企业级只有两成，用语义层<br/>本体 = 对象 + 关系 + 动作 + 权限，是 harness 不是检索<br/>GraphRAG 答全局与多跳，索引贵几十到几百倍，LazyGraphRAG 推到查询时 | Spider 2.0 两成左右<br/>四道门（语法、只读、成本、超时）<br/>全局 / 多跳比例低于一成不建图 |
@@ -208,7 +208,7 @@ Table: 本文的章节安排
 [《进上下文还是进权重》](/knowledge-in-context-or-in-weights.html)的知识类型表是入口，[《三类检索》](/three-kinds-of-retrieval-lexical-vector-structured.html)按前提选，[《结构化知识》](/structured-knowledge-sql-ontology-and-graphrag.html)的三种结构化手段按问题类型选，[《从流水线到 agentic retrieval》](/from-rag-pipelines-to-agentic-retrieval.html)的两种形态按三问选。每一处决策都是"这份知识 / 这个问题属于哪一类"，方法随类型定。
 
 ```mermaid
-%% 图：全系列的决策入口——先问这件事是事实还是行为（第一篇），事实再问有没有 schema（第六篇：SQL / 本体 / 图）、满足词法三前提吗（第二篇：grep / BM25 还是向量），再问问题形态是定位型还是多跳探索（第五篇：流水线还是 agentic）；行为走 few-shot → SKILL.md → 微调；每一步的方法都随类型定
+%% 图：全系列的决策入口——先问这件事是事实还是行为（《进上下文还是进权重》），事实再问有没有 schema（《结构化知识》：SQL / 本体 / 图）、满足词法三前提吗（《三类检索》：grep / BM25 还是向量），再问问题形态是定位型还是多跳探索（《从流水线到 agentic retrieval》：流水线还是 agentic）；行为走 few-shot → SKILL.md → 微调；每一步的方法都随类型定
 flowchart TB
     Q["模型不知道的这件事"] --> T{"事实还是行为？（一）"}
     T -->|"行为：怎么说、怎么做"| B["few-shot → SKILL.md → 微调（行为）"]
@@ -236,14 +236,14 @@ flowchart TB
 ```mermaid
 %% 图：检索质量失败在上游：知识类型决定检索类型，解析分块决定库里有什么，索引决定怎么找，recall@50 低先看解析分块
 flowchart TB
-    T["知识类型（第一篇）"] -->|"决定"| K["检索类型（第二篇）· 结构化方式（第六篇）"]
-    K --> P["解析 · 分块 · 元数据（第三篇）"]
-    P -->|"决定库里有什么"| IDX["索引 · 混合 · rerank（第四篇）"]
-    IDX -->|"决定怎么找"| R50["recall@50 / @5（第七篇）"]
+    T["知识类型（《进上下文还是进权重》）"] -->|"决定"| K["检索类型（《三类检索》）· 结构化方式（《结构化知识》）"]
+    K --> P["解析 · 分块 · 元数据（《文档解析与分块》）"]
+    P -->|"决定库里有什么"| IDX["索引 · 混合 · rerank（《索引、混合检索与 rerank》）"]
+    IDX -->|"决定怎么找"| R50["recall@50 / @5（《检索评测与运营》）"]
     P -->|"权限进元数据"| PERM["检索时过滤 · 不该看到查询集"]
     IDX --> PERM
-    F["形态：流水线 / agentic（第五篇）"] -->|"决定检索次数与上下文增长"| COST["成本与延迟（《成本与延迟的账》 · 《上下文预算与压缩》）"]
-    R50 --> GEN["固定检索下的生成质量（第七篇）"]
+    F["形态：流水线 / agentic（《从流水线到 agentic retrieval》）"] -->|"决定检索次数与上下文增长"| COST["成本与延迟（《成本与延迟的账》·《上下文预算与压缩》）"]
+    R50 --> GEN["固定检索下的生成质量（《检索评测与运营》）"]
     GEN --> E2E["端到端"]
     R50 --> E2E
 
@@ -416,19 +416,19 @@ Table: 常见误区与正确说法
    6. 配套换 Qwen3-Reranker 一起评；
    7. contextual 前缀的生成成本用 prompt caching 控制；
    8. 权限元数据在新块上完整；
-   9. 更新 L2 的预算（块大小变了）。
+   9. 更新《Prompt 与上下文工程》的预算（块大小变了）。
    </details>
 
 4. 一个 text-to-SQL 数据分析 agent 在演示数据库上 90% 正确，接入真实数仓后 25%。用[《结构化知识》](/structured-knowledge-sql-ontology-and-graphrag.html)诊断，用[《从流水线到 agentic retrieval》](/from-rag-pipelines-to-agentic-retrieval.html)与[《检索评测与运营》](/retrieval-evaluation-and-operations.html)设计验证与评测。
 
    <details markdown="1"><summary>答案</summary>
-   诊断：真实数仓的列名不可读、业务规则隐含在报表 SQL 里、多表关系未声明、同名异义——模型不知道该查什么，这与 Spider 2.0 上前沿模型只有两成一致。改：建语义层（最常查的 50 个指标 / 维度 / 实体 / 关系），模型对语义层生成查询，权限在语义层；概念多时先检索相关概念再组合（[《从流水线到 agentic retrieval》](/from-rag-pipelines-to-agentic-retrieval.html)的检索找对象）。验证：生成的查询过语法 / 只读 / 成本 / 超时四道门，结果回模型自检（L4 工具循环）。评测：从真实 BI 查询采（问题，正确 SQL 或结果）50–100 条，按执行结果匹配率评，分"找对概念"与"组合正确"两层；在线看零结果率、超时率、用户修改查询的比例。
+   诊断：真实数仓的列名不可读、业务规则隐含在报表 SQL 里、多表关系未声明、同名异义——模型不知道该查什么，这与 Spider 2.0 上前沿模型只有两成一致。改：建语义层（最常查的 50 个指标 / 维度 / 实体 / 关系），模型对语义层生成查询，权限在语义层；概念多时先检索相关概念再组合（[《从流水线到 agentic retrieval》](/from-rag-pipelines-to-agentic-retrieval.html)的检索找对象）。验证：生成的查询过语法 / 只读 / 成本 / 超时四道门，结果回模型自检（《工具、Agent 与 harness》的工具循环）。评测：从真实 BI 查询采（问题，正确 SQL 或结果）50–100 条，按执行结果匹配率评，分"找对概念"与"组合正确"两层；在线看零结果率、超时率、用户修改查询的比例。
    </details>
 
-5. 把本系列七篇与 L1 的七条失效模式、L2 的六篇对应起来：检索主要对付哪几条失效？检索结果作为上下文的一层受 L2 哪几篇约束？
+5. 把本系列七篇与《模型作为组件》的七条失效模式、《Prompt 与上下文工程》的六篇对应起来：检索主要对付哪几条失效？检索结果作为上下文的一层受《Prompt 与上下文工程》哪几篇约束？
 
    <details markdown="1"><summary>答案</summary>
-   失效：幻觉（检索给依据与引用——[《文档解析与分块》](/document-parsing-and-chunking-for-retrieval.html)、[《索引、混合检索与 rerank》](/indexing-hybrid-search-and-reranking.html)与[《检索评测与运营》](/retrieval-evaluation-and-operations.html)的 faithfulness）、知识截止（会变的事实随时查——[《进上下文还是进权重》](/knowledge-in-context-or-in-weights.html)、[《从流水线到 agentic retrieval》](/from-rag-pipelines-to-agentic-retrieval.html)的工具）、越界（本体把动作约束住——[《结构化知识》](/structured-knowledge-sql-ontology-and-graphrag.html)）、上下文标称 ≠ 有效（检索让模型只看相关的几块而不是全文——[《三类检索》](/three-kinds-of-retrieval-lexical-vector-structured.html)）。L2 约束（都在《Prompt 与上下文工程》里）：[《上下文的解剖》](/anatomy-of-the-context-window.html)（检索结果是 ⑤ 层，占多少预算）、[《上下文预算与压缩》](/context-budgeting-offloading-and-compaction.html)（agentic 检索的返回要卸载、旧结果要清理）、[《prompt caching 与上下文的排列》](/prompt-caching-and-context-layout.html)（检索结果放动态段末尾，否则毁缓存前缀）、[《prompt 当代码管》](/prompts-as-code-versioning-evals-and-context-vs-retrieval.html)（全放 / 检索 / agentic 的决策表是本系列的入口）、[《结构化输出》](/structured-output-constrained-decoding-and-schema-design.html)（元数据路由用结构化输出抽过滤条件）。
+   失效：幻觉（检索给依据与引用——[《文档解析与分块》](/document-parsing-and-chunking-for-retrieval.html)、[《索引、混合检索与 rerank》](/indexing-hybrid-search-and-reranking.html)与[《检索评测与运营》](/retrieval-evaluation-and-operations.html)的 faithfulness）、知识截止（会变的事实随时查——[《进上下文还是进权重》](/knowledge-in-context-or-in-weights.html)、[《从流水线到 agentic retrieval》](/from-rag-pipelines-to-agentic-retrieval.html)的工具）、越界（本体把动作约束住——[《结构化知识》](/structured-knowledge-sql-ontology-and-graphrag.html)）、上下文标称 ≠ 有效（检索让模型只看相关的几块而不是全文——[《三类检索》](/three-kinds-of-retrieval-lexical-vector-structured.html)）。《Prompt 与上下文工程》的约束（都在《Prompt 与上下文工程》里）：[《上下文的解剖》](/anatomy-of-the-context-window.html)（检索结果是 ⑤ 层，占多少预算）、[《上下文预算与压缩》](/context-budgeting-offloading-and-compaction.html)（agentic 检索的返回要卸载、旧结果要清理）、[《prompt caching 与上下文的排列》](/prompt-caching-and-context-layout.html)（检索结果放动态段末尾，否则毁缓存前缀）、[《prompt 当代码管》](/prompts-as-code-versioning-evals-and-context-vs-retrieval.html)（全放 / 检索 / agentic 的决策表是本系列的入口）、[《结构化输出》](/structured-output-constrained-decoding-and-schema-design.html)（元数据路由用结构化输出抽过滤条件）。
    </details>
 
 ### C. 面试题（7 题）
@@ -494,7 +494,7 @@ Table: 常见误区与正确说法
 
    1. 双塔 embedding 让查询与文档独立编码、无交互，为了能预计算；cross-encoder 把（查询，文档）一起过模型、有交互、精确得多，但不能预计算；
    2. 所以只用于 top-20 的精排，几十到几百毫秒；
-   3. 收益：精度明显提升（Anthropic：失败率 −49% → −67%），且让进上下文的块从 10 降到 5，直接省 L2 预算与 L1 的钱，很多团队发现它的提升大于换 embedding；
+   3. 收益：精度明显提升（Anthropic：失败率 −49% → −67%），且让进上下文的块从 10 降到 5，直接省《Prompt 与上下文工程》的预算与《模型作为组件》的钱，很多团队发现它的提升大于换 embedding；
    4. 不能做：全库打分（不可行）、补救召回没捞到的文档（recall@50 低它无能为力）、替代权限过滤；
    5. agentic 检索里收益变小（模型自己多轮筛）。
 
@@ -514,9 +514,9 @@ Table: 常见误区与正确说法
    3. 多做的：
       - 三类检索做成工具且描述写清适用；
       - 工具返回摘要 + 引用不返全文、有上限、暴露过滤、内部做权限、失败给建议、缓存；
-      - 上下文的卸载与清理（L2）；
-      - 步数与 token 上限、循环检测（L4）；
-      - trace 每轮查了什么（L5）；
+      - 上下文的卸载与清理（《Prompt 与上下文工程》）；
+      - 步数与 token 上限、循环检测（《工具、Agent 与 harness》）；
+      - trace 每轮查了什么（《评测、可观测与可追溯》）；
       - 成本按任务看 p50 / p95。
 
    **追问方向**：内置 file search 能不能用（原型可以，权限与控制不行）；agentic 下 rerank 还要不要（轻量即可）。
@@ -532,7 +532,7 @@ Table: 常见误区与正确说法
 
    1. 账户信息是结构化数据，不进向量库；
    2. 只查：SQL + 语义层（"可用余额"、"近 90 天活跃"写一次），权限在语义层，生成的查询过四道门；
-   3. 要操作（转账、冻结、改限额）：本体——对象（客户、账户）、关系、动作（有类型、有校验、有权限、有审批、带审计），agent 只能通过动作改数据，"能做的错事"被结构性压小，不可逆动作走确认门（L4）；
+   3. 要操作（转账、冻结、改限额）：本体——对象（客户、账户）、关系、动作（有类型、有校验、有权限、有审批、带审计），agent 只能通过动作改数据，"能做的错事"被结构性压小，不可逆动作走确认门（《工具、Agent 与 harness》）；
    4. 非结构化的部分（合同、对话记录）走检索，权限进元数据召回时过滤；
    5. 从语义层加两三类核心对象的动作起步，不必先建完整本体；
    6. 评测含"不该看到"查询集与动作的权限测试。
@@ -577,13 +577,13 @@ Table: 掌握程度的判据
 
 本系列讲的是私域知识怎么进入模型：进上下文还是进权重、用哪一类检索、怎么解析分块与索引、怎么评、怎么运营。模型本身怎么训、向量检索怎么部署、agent 循环怎么跑、评测方法论本身，都紧邻这一层而不在本系列范围内。往外走有这些方向：
 
-- **微调的方法**——SFT / LoRA / DPO（Direct Preference Optimization，直接用偏好对训练模型的对齐方法） / 继续预训练属于[算法地图](/ai-algorithm-engineer-learning-roadmap.html) L5；本系列只讲何时该微调与它不能做什么。
+- **微调的方法**——SFT / LoRA / DPO（Direct Preference Optimization，直接用偏好对训练模型的对齐方法） / 继续预训练属于[算法地图](/ai-algorithm-engineer-learning-roadmap.html)的[《后训练》](/post-training-from-sft-to-verifiable-rewards.html)与[《LoRA 专题》](/lora-for-sft-from-low-rank-hypothesis-to-serving.html)系列；本系列只讲何时该微调与它不能做什么。
 - **embedding 模型怎么训**——对比学习属于算法地图；本系列只讲怎么选、怎么评。
 - **向量检索的算力与部署**——属于 [Infra 地图](/ai-infra-learning-roadmap.html)；本系列只讲索引结构的选择依据。
-- **agent 循环本身**——工具调用循环的运行时、权限与沙箱、durable execution、子 agent，以及 coding agent 与本体驱动业务 agent 两个 harness 案例的全貌，见 [L4《工具、Agent 与 harness》](/tools-agents-and-harness.html)；本系列[《从流水线到 agentic retrieval》](/from-rag-pipelines-to-agentic-retrieval.html)把检索做成了 agent 的工具、[《结构化知识》](/structured-knowledge-sql-ontology-and-graphrag.html)把本体叫作 harness，但只讲检索作为工具的设计要求，不讲循环控制与权限模型。
-- **评测方法论本身**——judge 的偏差与校准、评测集的运营、trace 的结构、录制回放，见 [L5《评测、可观测与可追溯》](/evaluation-observability-and-traceability.html)；本系列[《检索评测与运营》](/retrieval-evaluation-and-operations.html)用了 LLM-as-judge、评测集与 trace，只讲检索专属的指标与分开评的原则。
-- **生产化与运营**——prompt injection 的分层防御（Slack AI 事件的另一半）、网关、成本预算、发布与回滚，见 [L6《生产化与运营》](/production-and-operations-for-ai-applications.html)。
-- **前置**——[L1《模型作为组件》](/model-as-a-component.html)是本系列"失效模式"（幻觉、知识截止）与"选型方法"（榜单缩范围、评测集决定）的出处；[L2《Prompt 与上下文工程》](/prompt-and-context-engineering.html)讲检索结果作为上下文一层的预算、位置与卸载，是本系列反复引用的前置。
+- **agent 循环本身**——工具调用循环的运行时、权限与沙箱、durable execution、子 agent，以及 coding agent 与本体驱动业务 agent 两个 harness 案例的全貌，见 [《工具、Agent 与 harness》](/tools-agents-and-harness.html)；本系列[《从流水线到 agentic retrieval》](/from-rag-pipelines-to-agentic-retrieval.html)把检索做成了 agent 的工具、[《结构化知识》](/structured-knowledge-sql-ontology-and-graphrag.html)把本体叫作 harness，但只讲检索作为工具的设计要求，不讲循环控制与权限模型。
+- **评测方法论本身**——judge 的偏差与校准、评测集的运营、trace 的结构、录制回放，见 [《评测、可观测与可追溯》](/evaluation-observability-and-traceability.html)；本系列[《检索评测与运营》](/retrieval-evaluation-and-operations.html)用了 LLM-as-judge、评测集与 trace，只讲检索专属的指标与分开评的原则。
+- **生产化与运营**——prompt injection 的分层防御（Slack AI 事件的另一半）、网关、成本预算、发布与回滚，见 [《生产化与运营》](/production-and-operations-for-ai-applications.html)。
+- **前置**——[《模型作为组件》](/model-as-a-component.html)是本系列"失效模式"（幻觉、知识截止）与"选型方法"（榜单缩范围、评测集决定）的出处；[《Prompt 与上下文工程》](/prompt-and-context-engineering.html)讲检索结果作为上下文一层的预算、位置与卸载，是本系列反复引用的前置。
 - **地图定位**——本系列在整张地图上的位置（L3）见[《AI 应用工程师学习地图》](/ai-application-engineer-learning-roadmap.html)，三张地图的分工见[《AI 全栈学习地图》](/ai-fullstack-learning-roadmap.html)。
 
 回到总纲：[《检索与知识接入：私域知识怎么进入模型》](/retrieval-and-knowledge-access.html)。

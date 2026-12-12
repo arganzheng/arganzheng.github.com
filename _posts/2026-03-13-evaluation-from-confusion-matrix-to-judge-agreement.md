@@ -653,7 +653,7 @@ Table: 随机森林 vs 梯度提升的 5 折配对比较
 
 配套代码：本文全部数字与图由 [`classical-ml/10_evaluation.py`](https://github.com/arganzheng/ai-learning-labs/blob/main/classical-ml/10_evaluation.py)（`metrics` / `threshold` / `imbalance` / `calibration` / `kappa` / `cv` / `bootstrap` / `paired` / `multiple` / `ties` / `protocol` / `cvdep` / `cluster` / `judgebias` 十四个子实验）与 [`case_10_bank_marketing.py`](https://github.com/arganzheng/ai-learning-labs/blob/main/classical-ml/case_10_bank_marketing.py)（第十章案例，首次运行下载 1 MB）产生，CPU 上两分钟内跑完。
 
-下一篇是系列总结与通关自测：把十篇的核心问题、一句话结论、必记数字放在一起，再用一套自测检验是否真的能用这些工具想 LLM 的问题。
+[《系列总结与通关自测》](/classical-ml-series-recap-and-self-test.html)是系列总结与通关自测：把十篇的核心问题、一句话结论、必记数字放在一起，再用一套自测检验是否真的能用这些工具想 LLM 的问题。
 
 ## 十二、自测
 

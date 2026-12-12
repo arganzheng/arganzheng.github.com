@@ -79,6 +79,7 @@ AxisInfo 传播 contiguity / divisibility / constancy。
 |---|---|
 | **SSA 让 def-use 成为数据结构**，φ 在汇合处 | `mem2reg` 后 `sum` 变成两个 φ |
 | 数据流分析 = 格 + 传递函数 + 不动点 | pass 的「变换 → 清理」节奏；`-O2` 是 119 项 pass、126 次 dump |
+| LICM 外提 load 要靠别名分析 | `restrict` → `noalias` 才外提；`TritonLICM` 不做别名分析，循环里没有写才外提 `tt.load` |
 
 ---
 
@@ -353,10 +354,11 @@ def add(x_ptr, y_ptr, n, BLOCK: tl.constexpr):
 | `--run-reproducer` | 崩溃复现 |
 | `TRITON_INTERPRET=1` | 编译器 bug 还是 kernel bug 的分界线 |
 | lit 两种断言 | `CHECK` 精确 / `CHECK-DAG` 无序 |
+| `USE_IR_LOC=ttgir` | 性能回归：采样按 TTGIR 行归因，再 `git bisect run` |
 
 <aside class="notes" markdown="1">
 原文 /ml-compiler-developer-workbench.html。
-结论原文：macOS 可构建**，假 `ptxas` 编到 PTX；lit 277 文件 9.5 s、gtest 毫秒、pytest 需 GPU；`MLIR_ENABLE_DUMP` 72 份；二分八步；加 pass 七步；读 PR 倒序——**改编译器不必有 GPU**。
+结论原文：macOS 可构建**，假 `ptxas` 编到 PTX；lit 277 文件 9.5 s、gtest 毫秒、pytest 需 GPU；`MLIR_ENABLE_DUMP` 72 份；二分八步；性能回归先固定 config、把变慢翻译成 TTGIR 的结构差异，`USE_IR_LOC=ttgir` 下用 Proton / Nsight Compute 归因，再逐 pass 对比、`git bisect run`；加 pass 七步；读 PR 倒序——**改编译器不必有 GPU**。
 </aside>
 
 <!-- v -->

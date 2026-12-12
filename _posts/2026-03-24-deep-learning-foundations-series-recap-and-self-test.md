@@ -346,11 +346,11 @@ flowchart TB
     VAN --> NORM["归一化：前向方差拉回 1"]
     VAN --> RES["残差：I + J 的恒等通路"]
     RES --> GROW["残差流方差增长 → 需归一化 + $$1/\sqrt{2L}$$"]
-    RES --> LSTM["LSTM 遗忘门 = 时间上的残差，$$b_f = 1$$（第十篇）"]
+    RES --> LSTM["LSTM 遗忘门 = 时间上的残差，$$b_f = 1$$（《RNN》）"]
     RES --> PRE["Pre-Norm / ResNet-v2 pre-activation（第五、八篇）"]
     NORM --> SCALE["尺度不变性 → 有效学习率由范数决定"]
     SCALE --> WD["AdamW weight decay = 范数平衡点（第六、七篇）"]
-    ADAM["Adam 步长 ≈ $$\eta$$、与梯度无关（第六篇）"] --> WARM["warmup、$$\beta_2 = 0.95$$、$$\eta$$ 随宽度 $$\propto 1/n_{in}$$"]
+    ADAM["Adam 步长 ≈ $$\eta$$、与梯度无关（《优化器》）"] --> WARM["warmup、$$\beta_2 = 0.95$$、$$\eta$$ 随宽度 $$\propto 1/n_{in}$$"]
 ```
 
 ## 四、常见误区
@@ -667,7 +667,7 @@ Table: 掌握程度的判据
 十篇讲的是"训练一个深网络时会发生什么"。几个方向紧邻但不在范围内，以及它们在哪个系列里：
 
 - **Transformer 本身**：attention 的变体、位置编码、MoE、参数量与 FLOPs 的完整推导，在[《现代 LLM 结构：从 GPT-2 到今天的演进》](/llm-architecture-evolution-roadmap-from-gpt2.html)。本系列的[《RNN》](/rnn-lstm-and-the-birth-of-attention.html)止于"attention 为什么被发明、为什么取代 RNN"，那个系列从这里接手，不再问"为什么这样设计"，而是问"这样设计每一步花多少钱"。
-- **预训练配方**：学习率、batch、warmup 的具体数值怎么随规模定，scaling law，数据配比。属于 L4，本系列只讲每个开关的原理与诊断。
+- **预训练配方**：学习率、batch、warmup 的具体数值怎么随规模定，scaling law，数据配比。属于《预训练》系列，本系列只讲每个开关的原理与诊断。
 - **框架内部**：Autograd 引擎、Dispatcher、分布式通信、混合精度的实现，属于 Infra 地图的[《PyTorch 深度实践：从 Tensor 到深度学习运行时》](/deep-dive-into-pytorch.html)。本系列只到"框架在做什么"。
 - **数值格式**：bf16 / fp8 的位布局、混合精度为什么能工作，在《现代 LLM 结构》的《浮点格式、数值稳定性与混合精度》。
 - **泛化理论**：VC 维、Rademacher 复杂度、PAC-Bayes。本系列只讲现象与实践中的正则化手段，不做理论。

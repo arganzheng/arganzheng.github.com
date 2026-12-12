@@ -22,10 +22,10 @@ transition: slide
 | 过滤多严 | token 量 ↔ 质量；配比 = epoch 数 | 04 |
 | 学习率与 batch | 收敛速度 ↔ 稳定性 | 05 |
 
-同一套方法：推导 → 代入 Llama 3 与 DeepSeek-V3 → 解释数字；**第一篇先把整条流水线实跑一遍**。
+同一套方法：推导 → 代入 Llama 3 与 DeepSeek-V3 → 解释数字；**[《一次预训练是怎么跑起来的》](/pretraining-end-to-end-from-web-pages-to-a-model.html)先把整条流水线实跑一遍**。
 
 <aside class="notes" markdown="1">
-总纲：/pretraining-from-tokenizer-to-training-recipe.html。第一篇是端到端实跑（MacBook，两个 Common Crawl WET 文件），后四篇的每个机制先用图和小实验讲明白，再算账。
+总纲：/pretraining-from-tokenizer-to-training-recipe.html。《一次预训练是怎么跑起来的》是端到端实跑（MacBook，两个 Common Crawl WET 文件），后四篇的每个机制先用图和小实验讲明白，再算账。
 </aside>
 
 ---
@@ -296,7 +296,7 @@ flowchart TB
 
 ### 配方表：MacBook 与 405B 是同一张表
 
-| | 第一篇（MacBook，12 分钟） | Llama 3 405B（16K 张 H100，54 天） | DeepSeek-V3 |
+| | [《一次预训练是怎么跑起来的》](/pretraining-end-to-end-from-web-pages-to-a-model.html)（MacBook，12 分钟） | Llama 3 405B（16K 张 H100，54 天） | DeepSeek-V3 |
 |---|---|---|---|
 | 模型 · 数据 | 4 层 × 192，2.61M；10.9M × 3 epoch | 126 层 × 16384，405B；15.6T × 1 | 37B 激活；14.8T |
 | 峰值 lr | 1.15e-3 | 8e-5 | 2.2e-4 |

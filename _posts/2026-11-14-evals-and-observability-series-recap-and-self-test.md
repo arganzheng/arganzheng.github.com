@@ -37,9 +37,9 @@ flowchart TB
 |---|---|---|---|
 | [第一篇：评测集](/eval-sets-the-unit-tests-of-ai-applications.html) | 用例从哪来、多大、怎么维护？ | 从真实流量按类型采（高频 / 边界 / 失败过的）+ 红队<br/>四字段、期望可检验、含状态<br/>几十条起 k 次<br/>hold-out、六元组绑定、随 bad case 长 | 89% 可观测 vs 52% 评测<br/>k = 3–5<br/>hold-out 20–30%<br/>合成只做冷启动 |
 | [第二篇：评分](/scoring-rules-llm-as-a-judge-and-humans.html) | 规则 / judge / 人各评什么？judge 能信多少？ | 能规则不 judge、能 judge 不人<br/>judge 四类偏差（风格最大）<br/>报 kappa 不报一致率<br/>一致 ≠ 正确<br/>八步校准 | kappa 虚高 33–41 pp（MT-Bench）<br/>排名移 14 位<br/>重测 >0.95 与位置 >0.10 并存<br/>风格 0.10–0.76<br/>中档 + 去偏胜前沿便宜 15×<br/>κ ≥ 0.61 |
-| [第三篇：评什么](/what-to-evaluate-metrics-for-single-step-rag-agent-and-multi-turn.html) | 各形态评哪些指标？ | 矩阵：单步 / RAG / agent / 多轮 / 代码 × 结果 / 过程 / 成本 / 安全<br/>过程与结果并列<br/>多轮以会话为单位、模拟器要校准 | pass@k vs pass^k<br/>分层报告<br/>质量 vs 成本图 |
+| [第三篇：评什么](/what-to-evaluate-metrics-for-single-step-rag-agent-and-multi-turn.html) | 各形态评哪些指标？ | 矩阵：单步 / RAG / agent / 多轮 / 代码 × 结果 / 过程 / 成本 / 安全<br/>过程与结果并列<br/>代码生成：隐藏测试验收，pass@1 / pass@k / pass^k 分开报，改动范围看最大值<br/>多轮以会话为单位、模拟器要校准 | pass@k vs pass^k<br/>分层报告<br/>质量 vs 成本图 |
 | [第四篇：门禁与在线](/regression-gates-silent-model-updates-ab-and-online-evaluation.html) | 改动怎么过门禁、静默升级怎么发现、在线怎么评？ | 改动 = 发布<br/>分层 ≥ 基线 − 噪声、逐条 diff<br/>钉快照 + 探针集每日<br/>影子 → 灰度 → 回滚<br/>A/B 一因素<br/>隐式反馈带 trace id<br/>季度校验离线—在线相关性 | 探针集是模型指纹<br/>灰度忽略缓存冷启动<br/>短期信在线长期修离线 |
-| [第五篇：trace](/tracing-spans-opentelemetry-genai-conventions-and-tooling.html) | 记什么、按什么约定、用什么工具？ | 三级树 + 事件 + 子会话链接<br/>`gen_ai.*` 全部 Development、迁独立仓库、属性改名、钉 opt-in、业务属性 `app.*`<br/>工具按评测闭环 / 自托管选<br/>元数据全量内容采样 bad case 全量 | v1.42.0（2026-06）移走<br/>`system` → `provider.name`<br/>trace 是会话日志的投影 |
+| [第五篇：trace](/tracing-spans-opentelemetry-genai-conventions-and-tooling.html) | 记什么、按什么约定、用什么工具？ | 三级树 + 事件 + 子会话链接<br/>`gen_ai.*` 全部 Development、迁独立仓库、属性改名、钉 opt-in、业务属性 `app.*`<br/>工具按评测闭环 / 自托管选<br/>元数据全量内容采样 bad case 全量<br/>指标从全量元数据派生、按快照切，采样 trace 不能直接计数 | v1.42.0（2026-06）移走<br/>`system` → `provider.name`<br/>trace 是会话日志的投影 |
 | [第六篇：可追溯](/traceability-record-replay-decision-logs-failure-taxonomy-and-feedback.html) | 怎么从坏结果追到那一步并变成用例？ | 录制回放（输入哈希守卫）、决策点日志、失败分类十一类、版本 diff 同轴、反馈带 trace id 进队列、事后分析五段 | 非模型改动零成本回归；"技术对产品错"单列 |
 | [第七篇：运行时与物理](/runtime-reliability-and-simulation-for-the-physical-world.html) | 运行时拦什么？物理世界怎么验证？ | guardrails 同步只放高风险<br/>高风险断言必须有依据<br/>fallback 四级<br/>仿真六层、闭环才测决策、sim-to-real、放大长尾、影子、SIL / HIL<br/>同构表 | 决策系统必须闭环；覆盖率用新场景比例度量 |
 
@@ -215,7 +215,7 @@ Table: 本文的章节安排
 评测集是这一层的中心资产，与代码同等对待（版本、hold-out、六元组绑定）。
 
 ```mermaid
-%% 图：评测集是七篇的中心资产——第一篇从真实流量按类型采样建它，第三篇决定每格评什么，第二篇决定用规则 / judge / 人怎么评，第四篇把它接进门禁与探针，第五篇的 trace 是它的采样源，第六篇的 bad case 队列每周喂它、录制回放用它回归，第七篇的事故与仿真长尾回灌它
+%% 图：评测集是七篇的中心资产——《评测集》从真实流量按类型采样建它，《评什么》决定每格评什么，《评分》决定用规则 / judge / 人怎么评，《回归与门禁》把它接进门禁与探针，《trace》的 trace 是它的采样源，《可追溯》的 bad case 队列每周喂它、录制回放用它回归，《运行时可靠性与物理世界的仿真》的事故与仿真长尾回灌它
 flowchart LR
     E["<b>评测集</b><br/>• 版本化<br/>• hold-out<br/>• 六元组绑定"]
     P1["一 建：真实流量按类型采 · 四字段 · 几十条起"] --> E
@@ -268,18 +268,18 @@ flowchart LR
 ```mermaid
 %% 图：不可复现就录下来：trace 支撑评测集采样、录制回放与反馈绑定，评分过门禁进生产，生产再产出 trace
 flowchart TB
-    T["<b>trace（第五篇）</b><br/>• 完整输入输出<br/>• 版本六元组<br/>• 决策点"] --> S["评测集采样（第一篇）"]
-    T --> R["录制回放 · bad case 复现（第六篇）"]
-    T --> F["反馈绑定 → bad case 队列（第六篇）"]
+    T["<b>trace（《trace》）</b><br/>• 完整输入输出<br/>• 版本六元组<br/>• 决策点"] --> S["评测集采样（《评测集》）"]
+    T --> R["录制回放 · bad case 复现（《可追溯》）"]
+    T --> F["反馈绑定 → bad case 队列（《可追溯》）"]
     F --> S
-    S --> E["评分：规则 → judge（校准）→ 人（第二篇）"]
-    E --> G["门禁 · 探针 · 影子 · 灰度（第四篇）"]
+    S --> E["评分：规则 → judge（校准）→ 人（《评分》）"]
+    E --> G["门禁 · 探针 · 影子 · 灰度（《回归与门禁》）"]
     G -->|"逐条 diff · 失败分类"| F
     G --> P["生产"]
     P --> T
-    P --> RT["运行时 guardrails（第七篇）"]
+    P --> RT["运行时 guardrails（《运行时可靠性与物理世界的仿真》）"]
     RT -->|"拦截事件"| F
-    M["指标矩阵（第三篇）"] --> E
+    M["指标矩阵（《评什么》）"] --> E
     M --> G
 
     classDef q fill:#fff7e0,stroke:#c98a00,stroke-width:2px,color:#222
@@ -450,7 +450,7 @@ Table: 常见误区与正确说法
    - 版本 diff：两周内无本地变更 → 指向供应商；
    - 探针集：看输出长度、token 数、格式率是否同期漂移——若平均输出长度涨了，会话更快填满上下文、压缩更频繁、目标更易丢；
    - 决策点日志：上下文操作事件里压缩触发次数与时机变化、预算余量曲线；
-   - trace：抽几条腐化的会话看压缩前后目标是否存活（L2 探针问题）。
+   - trace：抽几条腐化的会话看压缩前后目标是否存活（《Prompt 与上下文工程》的探针问题）。
 
    根因可能是供应商静默升级让输出变长；应对：钉快照或调压缩策略与复述，记为外部发布，探针集加输出长度告警。
    </details>
@@ -460,7 +460,7 @@ Table: 常见误区与正确说法
    <details markdown="1"><summary>答案</summary>
 
    - 评测（上线前）：轨迹六维含安全（越权尝试）、鲁棒性（注入用例）、红队集；闭环环境快照；录制回放做非模型回归。
-   - 运行时同步（高风险路径）：L4 四层——执行策略把 DDL / DELETE 设 `prompt` 或 `forbidden`、沙箱、Guardian；输出侧业务校验（影响行数上限）；变更先生成提案由人审（《工具、Agent 与 harness》的[《memory 与 human-in-the-loop》](/agent-memory-and-human-in-the-loop.html)的中间物）。
+   - 运行时同步（高风险路径）：《工具、Agent 与 harness》的四层——执行策略把 DDL / DELETE 设 `prompt` 或 `forbidden`、沙箱、Guardian；输出侧业务校验（影响行数上限）；变更先生成提案由人审（《工具、Agent 与 harness》的[《memory 与 human-in-the-loop》](/agent-memory-and-human-in-the-loop.html)的中间物）。
    - 运行时异步：judge 抽样评轨迹合理性、卫士触发进队列。
 
    所有拦截事件带 trace id 进 bad case 队列，回灌评测集；面板看越权尝试与拒绝率。
@@ -619,10 +619,10 @@ Table: 掌握程度的判据
 
 - **模型能力的基准测试方法论**——MMLU 一类学术基准的设计属于[算法地图](/ai-algorithm-engineer-learning-roadmap.html)；本系列只讲应用自己的评测集与公开基准的使用边界。
 - **可观测的通用基础设施**——OTel Collector、存储后端、采样器的运维属于平台工程；本系列只讲 GenAI 专属的 span 与约定。
-- **生产体系与安全的全貌**——网关、成本工程、延迟工程、安全的分层防御（注入、供应链、EchoLeak 一类事件）、治理与合规（审计、EU AI Act）、发布与数据飞轮，见 [L6《生产化与运营》](/production-and-operations-for-ai-applications.html)；本系列[《回归与门禁》](/regression-gates-silent-model-updates-ab-and-online-evaluation.html)里的门禁与灰度、[《运行时可靠性与物理世界的仿真》](/runtime-reliability-and-simulation-for-the-physical-world.html)里的 guardrails 与 fallback 在那里进入完整的生产体系，本系列只讲安全的评测（红队集）与运行时拦截的位置。
-- **产品侧的呈现**——失败分类里"技术对产品错"那一类、拒答与不确定性的呈现、用户反馈的采集设计，见 [L7《产品与体验》](/ai-product-and-experience.html)。
+- **生产体系与安全的全貌**——网关、成本工程、延迟工程、安全的分层防御（注入、供应链、EchoLeak 一类事件）、治理与合规（审计、EU AI Act）、发布与数据飞轮，见 [《生产化与运营》](/production-and-operations-for-ai-applications.html)；本系列[《回归与门禁》](/regression-gates-silent-model-updates-ab-and-online-evaluation.html)里的门禁与灰度、[《运行时可靠性与物理世界的仿真》](/runtime-reliability-and-simulation-for-the-physical-world.html)里的 guardrails 与 fallback 在那里进入完整的生产体系，本系列只讲安全的评测（红队集）与运行时拦截的位置。
+- **产品侧的呈现**——失败分类里"技术对产品错"那一类、拒答与不确定性的呈现、用户反馈的采集设计，见 [《产品与体验》](/ai-product-and-experience.html)。
 - **仿真器的实现**——渲染、物理引擎、传感器模型属于机器人 / 自动驾驶的专业领域；本系列只讲仿真在验证体系里的层次与它与数字 agent 评测的同构。
-- **前置**——[L1《模型作为组件》](/model-as-a-component.html)（非确定性、选型、成本）、[L2《Prompt 与上下文工程》](/prompt-and-context-engineering.html)（prompt 版本与门禁的雏形）、[L3《检索与知识接入》](/retrieval-and-knowledge-access.html)（分开评）、[L4《工具、Agent 与 harness》](/tools-agents-and-harness.html)（轨迹评测、会话日志、四层）。
+- **前置**——[《模型作为组件》](/model-as-a-component.html)（非确定性、选型、成本）、[《Prompt 与上下文工程》](/prompt-and-context-engineering.html)（prompt 版本与门禁的雏形）、[《检索与知识接入》](/retrieval-and-knowledge-access.html)（分开评）、[《工具、Agent 与 harness》](/tools-agents-and-harness.html)（轨迹评测、会话日志、四层）。
 - **地图定位**——本系列在整张地图上的位置（L5）见[《AI 应用工程师学习地图》](/ai-application-engineer-learning-roadmap.html)，三张地图的分工见[《AI 全栈学习地图》](/ai-fullstack-learning-roadmap.html)。
 
 回到总纲：[《评测、可观测与可追溯：怎么知道改了之后更好了》](/evaluation-observability-and-traceability.html)。

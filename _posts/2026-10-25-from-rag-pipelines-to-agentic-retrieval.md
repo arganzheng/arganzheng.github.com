@@ -169,7 +169,7 @@ flowchart TB
 
 ### 1. 形态
 
-检索做成一个或几个**工具**（《模型作为组件》的[《API 契约（一）》](/llm-api-contract-messages-tools-structured-output-and-streaming.html)的工具调用协议）：`search_docs(query, filters)`、`grep(pattern, path)`、`sql(query)`、`read(doc_id, range)`。模型在 agent 循环里（L4）自己决定：先用哪个、查什么词、看到结果后是回答还是再查、要不要换检索类型。[《三类检索》](/three-kinds-of-retrieval-lexical-vector-structured.html)里的 coding agent 是它最成熟的实例：grep 找字面 → 读文件 → 发现线索 → 再 grep → LSP 找引用，几轮到几十轮。深度研究产品是另一端：几十次网页搜索与阅读、逐步收窄、最后综合成报告。
+检索做成一个或几个**工具**（《模型作为组件》的[《API 契约（一）》](/llm-api-contract-messages-tools-structured-output-and-streaming.html)的工具调用协议）：`search_docs(query, filters)`、`grep(pattern, path)`、`sql(query)`、`read(doc_id, range)`。模型在 agent 循环里（《工具、Agent 与 harness》）自己决定：先用哪个、查什么词、看到结果后是回答还是再查、要不要换检索类型。[《三类检索》](/three-kinds-of-retrieval-lexical-vector-structured.html)里的 coding agent 是它最成熟的实例：grep 找字面 → 读文件 → 发现线索 → 再 grep → LSP 找引用，几轮到几十轮。深度研究产品是另一端：几十次网页搜索与阅读、逐步收窄、最后综合成报告。
 
 ### 2. 它换到了什么
 
@@ -183,8 +183,8 @@ flowchart TB
 - **成本与延迟不定**：一个任务 1 轮还是 30 轮由模型决定；《模型作为组件》的[《成本与延迟的账》](/token-cost-and-latency-ledger-for-llm-applications.html)讲的"按任务看分布"在这里是必需的——p95 常是 p50 的 5–10 倍。
 - **上下文增长**：每轮的检索结果进入上下文，《Prompt 与上下文工程》的[《上下文的解剖》](/anatomy-of-the-context-window.html)的 $$S + (k-1)(r + o)$$ 里 $$r$$ 就是它；《Prompt 与上下文工程》的[《上下文预算与压缩》](/context-budgeting-offloading-and-compaction.html)的卸载（大结果写文件留引用）、清理（旧结果删掉）、预算（每轮返回上限）在 agentic 检索里是必需品不是选项。
 - **工具描述决定行为**：模型用不用对工具、用对参数，取决于描述（《模型作为组件》的[《API 契约（一）》的「工具调用是一个协议」一节](/llm-api-contract-messages-tools-structured-output-and-streaming.html#三工具调用是一个协议)）："search_docs：对制度、合同等非结构化文档做语义检索，适合自然语言问题；已知条款编号时用 grep_docs；查客户 / 订单等结构化数据用 sql"——不写清，模型会用向量搜编号、用 SQL 搜段落。
-- **循环控制**：步数上限、token 预算、循环检测、"没有进展"的判断——L4 运行时的责任。没有上限的 agentic 检索会在找不到答案时无限换词。
-- **可预测性低**：同一个问题两次走的路径不同（《模型作为组件》的[《失效模式》](/llm-failure-modes-nondeterminism-hallucination-and-context.html)的非确定性）；调试靠 trace（L5）：每一轮查了什么、返回了什么、为什么决定再查。
+- **循环控制**：步数上限、token 预算、循环检测、"没有进展"的判断——《工具、Agent 与 harness》里运行时的责任。没有上限的 agentic 检索会在找不到答案时无限换词。
+- **可预测性低**：同一个问题两次走的路径不同（《模型作为组件》的[《失效模式》](/llm-failure-modes-nondeterminism-hallucination-and-context.html)的非确定性）；调试靠 trace（《评测、可观测与可追溯》）：每一轮查了什么、返回了什么、为什么决定再查。
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 360}}}%%
@@ -286,7 +286,7 @@ flowchart TB
 
 ### 2. 与《Prompt 与上下文工程》的[《prompt 当代码管》](/prompts-as-code-versioning-evals-and-context-vs-retrieval.html)的决策表接上
 
-L2 给了全放上下文 / 流水线检索 / agentic 三选一的四个维度（语料大小、变化频率、查询类型、缓存后成本）；本篇补的是后两者之间怎么选、以及中间的渐进路。合起来：
+《Prompt 与上下文工程》给了全放上下文 / 流水线检索 / agentic 三选一的四个维度（语料大小、变化频率、查询类型、缓存后成本）；本篇补的是后两者之间怎么选、以及中间的渐进路。合起来：
 
 - 小而稳定全放；
 - 大语料 + 定位型 → 流水线 + 改写 + 混合 + rerank；
@@ -357,8 +357,8 @@ L2 给了全放上下文 / 流水线检索 / agentic 三选一的四个维度（
 
     - 工具描述写清每类检索适合什么（否则模型用向量搜编号、用 SQL 搜段落）；
     - 每次返回摘要 + 引用而非全文（全文另取——卸载）、有数量上限与分页、暴露元数据过滤、工具内部按用户做权限、失败返回建议、同一查询缓存；
-    - 上下文预算——每轮结果进上下文，L2 的卸载与清理必需；
-    - 循环控制——步数上限、token 预算、循环检测、无进展判断（L4）；
+    - 上下文预算——每轮结果进上下文，《Prompt 与上下文工程》的卸载与清理必需；
+    - 循环控制——步数上限、token 预算、循环检测、无进展判断（《工具、Agent 与 harness》）；
     - 可观测——每轮查了什么返回了什么进 trace；
     - 成本按任务看分布。
 

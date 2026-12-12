@@ -76,7 +76,7 @@ flowchart TB
         S1["_prepare_dataset：messages → apply_chat_template（可带 assistant_masks）/ prompt+completion → completion_mask"]
         S2["build_labels：labels[i] = input_ids[i] if 所有 mask 位为 1 else -100；可选 pack_dataset（bfd）"]
         S3["DataCollatorForLanguageModeling：pad input_ids 用 pad_id、pad labels 用 -100；padding_free 时拼成一行 + position_ids"]
-        S4["compute_loss → model(**inputs) → 第一篇的 ForCausalLMLoss；记录 token 准确率与熵"]
+        S4["compute_loss → model(**inputs) → 《transformers 模型侧》的 ForCausalLMLoss；记录 token 准确率与熵"]
         S1 --> S2 --> S3 --> S4
     end
     subgraph D["trl：DPOTrainer.dpo_loss / GRPOTrainer._compute_loss"]
@@ -245,7 +245,7 @@ def unmerge(self):
 | 格式 | 列 | 怎么变成 `input_ids` | loss mask 来源 |
 |---|---|---|---|
 | 语言模型 | `text` | 直接 tokenize | 无（全部位置算 loss） |
-| 对话 | `messages`（list of `{role, content}`） | `apply_chat_template(messages, tokenize=True)`；`assistant_only_loss=True` 时加 `return_assistant_tokens_mask=True` → `assistant_masks` 列 | 模板里的 `{% raw %}{% generation %}{% endraw %}`（上一篇第四章） |
+| 对话 | `messages`（list of `{role, content}`） | `apply_chat_template(messages, tokenize=True)`；`assistant_only_loss=True` 时加 `return_assistant_tokens_mask=True` → `assistant_masks` 列 | 模板里的 `{% raw %}{% generation %}{% endraw %}`（[《tokenizers 与 datasets》](/tokenizers-and-datasets-from-messages-to-input-ids.html)第四章） |
 | prompt / completion | `prompt`、`completion`（字符串或各自的 messages） | 分别 tokenize，拼接；`completion_mask` = prompt 位置 0、completion 位置 1 | 拼接边界 |
 
 Table: SFTTrainer 的三种数据格式与 loss mask 来源

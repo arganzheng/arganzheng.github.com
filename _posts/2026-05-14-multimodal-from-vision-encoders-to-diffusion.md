@@ -10,7 +10,7 @@ updated: 2026-11-11
 
 ## 内容简介
 
-《多模态：从视觉编码器到扩散模型》是一组共九篇正文加一篇总结的系列文章，对应[《AI 算法工程师学习地图》](/ai-algorithm-engineer-learning-roadmap.html)的第 L7 层。它面向已经理解《Transformer 原理与实现》与《现代 LLM 结构》（L4）、做过后训练（L5）的读者，回答两个问题：**图片、视频、语音怎么进入一个语言模型[^q0]**，以及**图像与视频的生成为什么是另一套数学[^q1]**。
+《多模态：从视觉编码器到扩散模型》是一组共九篇正文加一篇总结的系列文章，对应[《AI 算法工程师学习地图》](/ai-algorithm-engineer-learning-roadmap.html)的第 L7 层。它面向已经理解《Transformer 原理与实现》与《现代 LLM 结构》、做过后训练（《后训练》系列）的读者，回答两个问题：**图片、视频、语音怎么进入一个语言模型[^q0]**，以及**图像与视频的生成为什么是另一套数学[^q1]**。
 
 "多模态"下面有两条几乎独立的线。**理解线**把其他模态编码成 token 送进 LLM：一个视觉编码器（ViT）把图片变成几百个向量，一个 connector 把它们对齐到 LLM 的输入空间，LLM 像处理文本一样处理它们——这条线是 LLM 的扩展，用的是 L4、L5 的全部方法，新增的是编码器、connector 与对齐训练。**生成线**从噪声出发逐步去噪得到图片：扩散模型有自己的目标函数（去噪 / score matching / flow matching）、自己的结构（U-Net → DiT）、自己的采样过程（几十步迭代）与成本结构（无 KV cache、compute-bound）——这条线与 LLM 共享 Transformer 与 scaling 的经验，但数学是新的。两条线在 2025 年开始交汇：自回归图像生成用 LLM 的方式生成图像 token；统一模型让一个 Transformer 既理解又生成。
 
@@ -50,7 +50,7 @@ Table: 系列九篇的主题、所属线与回答的问题
 
 2025 年发布的主要模型几乎都是多模态的：GPT-4o、Gemini 2.5、Claude 的视觉能力、Qwen2.5-VL / Qwen2.5-Omni、Llama 3.2 Vision、Gemma 3、InternVL 3、Kimi-VL。"纯文本 LLM"正在变成一个历史阶段。一个算法工程师如果只懂文本，读不懂当前一半的技术报告。
 
-### 理解线是 L4 + L5 的直接延伸，但有自己的坑
+### 理解线是 Transformer 与后训练的直接延伸，但有自己的坑
 
 VLM 的 LLM 部分与文本模型完全一样，后训练方法（SFT、DPO、RL）也一样。新的东西集中在三处：编码器与 connector 的设计（一张图占多少 token、信息保留多少）、分辨率的处理（固定 vs 动态、tile vs 原生）、训练阶段的安排（先对齐 connector 还是一起训）。这三处决定了 VLM 的成本与上限，且每一处的选择在各家的报告里差别很大——LLaVA 的一个 MLP 与 BLIP-2 的 Q-Former（早期 Qwen-VL 用的是单层 cross-attention resampler，同一类）相差几倍的 token 数；InternVL 的 tile 与 Qwen2-VL 的原生分辨率是两种哲学。系列的前三篇把这些选择放在同一把尺子上。
 
@@ -58,7 +58,7 @@ VLM 的 LLM 部分与文本模型完全一样，后训练方法（SFT、DPO、RL
 
 ### 生成线的数学是新的
 
-扩散模型不是 LLM 的变体。它的目标函数从变分下界或 score matching 推出，采样是解一个微分方程，结构从 U-Net 演化到 DiT，guidance 是一个对条件分布的重加权。这些在 L0–L5 里没有出现过。但它与 LLM 共享很多经验——Transformer 的 scaling、数据质量的决定性、蒸馏加速采样——理解了这一部分，就能读懂从 Stable Diffusion 到 FLUX、从 Sora 到 Wan 的整条线。
+扩散模型不是 LLM 的变体。它的目标函数从变分下界或 score matching 推出，采样是解一个微分方程，结构从 U-Net 演化到 DiT，guidance 是一个对条件分布的重加权。这些在前面的系列里没有出现过。但它与 LLM 共享很多经验——Transformer 的 scaling、数据质量的决定性、蒸馏加速采样——理解了这一部分，就能读懂从 Stable Diffusion 到 FLUX、从 Sora 到 Wan 的整条线。
 
 ### 两条线在交汇
 
@@ -71,7 +71,7 @@ VLM 的材料多是各家的技术报告（各说各的选择，没有横向比�
 
 ## 适合哪些读者？
 
-### 读完 L4、L5，准备做多模态的算法学习者
+### 读完《现代 LLM 结构》《后训练》，准备做多模态的算法学习者
 
 主要读者。按顺序读；理解线（一到五）与生成线（六到八）可以只走一条，[《自回归图像生成与统一模型》](/autoregressive-image-generation-and-unified-models.html)需要两条都读过。
 

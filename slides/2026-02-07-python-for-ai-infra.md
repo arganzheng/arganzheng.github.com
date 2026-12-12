@@ -127,11 +127,13 @@ flowchart TB
 | 在哪一层翻译 | 模块或服务的公共接口处 |
 | 怎么保留根因 | `raise X from exc`，记在 `__cause__` |
 | 记录后怎么抛 | 裸 `raise`；`raise exc` 多一层 traceback |
+| 一次失败多个 | `except*` 按类型拆组；边界上 `split` 后翻译成一个 |
 
 <aside class="notes" markdown="1">
 原文 /python-exceptions-and-failure-propagation.html。
 结论原文：异常沿帧链 `f_back` 向上传播，每离开一帧先执行这一帧里活动的 `finally` 和 `__exit__`；只记录不重抛是反模式。
 补充要点：`__exit__` 返回真值会抑制异常；只记录不重抛时 Worker 带着不一致的状态继续跑，分布式训练里表现为某个 rank 悄悄掉队。
+一组异常（第七章）：`TaskGroup` 里几个子任务同时失败，父协程收到 `ExceptionGroup`，`except BackendError:` 接不住；`except*` 每个子句最多执行一次，没认领的部分继续往外抛，子句里再抛的异常与剩余部分合并成新组；要交给调用方单个异常，在边界用普通 `except ExceptionGroup`，`split(BackendError)` 后 `raise NoBackendError(...) from eg`，不认识的裸 `raise`。
 </aside>
 
 ---
@@ -195,6 +197,23 @@ flowchart LR
 
 <!-- v -->
 
+## 契约演进：一次改名分三次发布
+
+**先双读，再写新名，最后删旧名；跳过双读，旧读方静默丢字段**
+
+| 阶段 | 读方接受 | 写方写出 |
+|---|---|---|
+| 1. 双读 | 新名、旧名（`AliasChoices`） | 旧名 |
+| 2. 写新名 | 新名、旧名 | 新名 |
+| 3. 删旧名 | 新名 | 新名 |
+
+<aside class="notes" markdown="1">
+原文 /python-data-contract-design-dataclass-pydantic-and-settings.html 第五章。例子：OpenAI 把 `max_tokens` 废弃、改用 `max_completion_tokens`。
+补充要点：新字段要带默认值，新客户端发给旧服务端时结果取决于旧服务端的 `extra` 策略（`ignore` 静默丢弃、`forbid` 报错、`allow` 收下）；废弃字段用 `Field(deprecated=...)`，读到它时发 `DeprecationWarning`；多版本并存用 `version` 字段做判别联合，入口处把旧版本升级成新版本。
+</aside>
+
+<!-- v -->
+
 ## 要点
 
 **`get_type_hints()` 比 `__annotations__` 多做四件事（补 `Optional` 限 3.10 及之前）**
@@ -232,6 +251,24 @@ flowchart TB
 原文 /python-concurrency-asynchrony-and-task-collaboration.html。
 线程：GIL 等待时释放；asyncio：事件循环；进程：每进程一把 GIL。
 结论原文：**线程管阻塞 I/O**，**进程绕开 GIL**，**asyncio 管大量 I/O 协作**；背压、超时、取消、批处理是过载时的稳定手段。
+</aside>
+
+<!-- v -->
+
+### 定位瓶颈：先拆延迟，再看资源，最后看栈
+
+**GPU 利用率 30% 不是算力瓶颈：七成时间没有 kernel 在跑**
+
+| 情形 | 涨的段 | 读数 |
+|---|---|---|
+| 纯 Python 占满 GIL | 预处理、后处理 | 一个核满；py-spy GIL% 近 100% |
+| 事件循环被占住 | 所有段一起涨 | loop lag 到秒级 |
+| GPU 算力满 | GPU 执行 | `utilization.gpu` 近 100% |
+| GPU 等 CPU | 排队 | GPU 利用率低，CPU 一个核满 |
+| 网络 / 下游 | 发送、下游调用 | 本进程都闲，下游延迟高 |
+
+<aside class="notes" markdown="1">
+原文第八章。三步：把请求延迟拆成段看负载上来时哪段在涨 → 看那一段对应资源的读数 → 用 py-spy、asyncio debug 模式看栈确认，再进决策树选模型。CPU、GPU 都闲时也可能是自己的连接池、`Semaphore`、`max_workers` 太小，请求在上限前排队。
 </aside>
 
 <!-- v -->
@@ -305,7 +342,7 @@ flowchart TB
 | 机制 | 数 |
 |---|---|
 | 引用计数 | 归零立即释放；循环靠分代 GC，阈值 (700, 10, 10) |
-| pymalloc | 管 ≤ 512 字节；arena 256 KB / pool 4 KB |
+| pymalloc | 管 ≤ 512 字节；64 位 3.10+ arena 1 MiB / pool 16 KiB |
 | 小整数缓存 | −5 到 256 |
 | torch | `memory_reserved` ≥ `memory_allocated`；差值是缓存分配器 |
 
@@ -323,6 +360,7 @@ flowchart TB
 | 要点 | 细节 |
 |---|---|
 | 定位：**先分三类**（仍被引用 / 分配器保留 / 原生或设备持有）再找源 | `tracemalloc`、`gc.get_referrers`、`torch.cuda.memory_summary` |
+| RSS 涨、tracemalloc 不涨：看 memray 的 heap 与 resident | heap 跟着涨 = 原生活跃分配；heap 平、resident 涨 = 已释放未归还（Linux / glibc 用 `malloc_trim(0)` 验证） |
 
 <!-- v -->
 
@@ -341,7 +379,8 @@ flowchart TB
 |---|---|
 | 协程没被等待 | `pytest -W error::RuntimeWarning`；`Mock` 不能 `await`，用 `AsyncMock` |
 | Mock 没生效 | 替换「被测模块里实际用的名字」，不是定义处 |
-| 进程卡死 / 段错误 | `python -X faulthandler`、`py-spy dump` |
+| 段错误、卡死（预埋过） | `python -X faulthandler` |
+| 没预埋、不能重启 | `py-spy dump --pid` 看栈；`py-spy record --pid` 采样 |
 | 内存增长 | `PYTHONTRACEMALLOC=25` 记录分配栈 |
 | 动态调用看不到 | `inspect`、`sys.settrace`、结构化日志 |
 

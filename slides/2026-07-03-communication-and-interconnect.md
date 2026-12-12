@@ -71,7 +71,7 @@ flowchart LR
 ```
 
 <aside class="notes" markdown="1">
-总纲「一次 all_reduce 的数据路径」那张全篇机制图的精简版：每一篇负责这条路径上的一段，第六篇的测量与排障贯穿全程。
+总纲「一次 all_reduce 的数据路径」那张全篇机制图的精简版：每一篇负责这条路径上的一段，[《nccl-tests、调优与排障》](/nccl-tests-tuning-and-debugging-hangs.html)的测量与排障贯穿全程。
 </aside>
 
 ---

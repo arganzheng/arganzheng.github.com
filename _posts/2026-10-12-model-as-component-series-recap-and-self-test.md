@@ -182,31 +182,31 @@ Table: 本文的章节安排
 
 [《失效模式》](/llm-failure-modes-nondeterminism-hallucination-and-context.html)的七条失效是整个应用地图的索引：
 
-- 非确定性 → L5 评测按分布、录制回放
-- 幻觉 → L3 检索与引用、L5 guardrails、L7 引用的呈现
-- 指令遵循 → L2 上下文工程、L5 回归
-- 上下文 → L2 预算与压缩、L3 检索
-- 知识截止 → L3、L4 工具
-- 供应商变更 → L5 回归、L6 发布与网关
-- 越界 → L4 权限与沙箱、L6 安全
+- 非确定性 → 《评测、可观测与可追溯》的评测按分布、录制回放
+- 幻觉 → 《检索与知识接入》的检索与引用、《评测、可观测与可追溯》的 guardrails、《产品与体验》的引用呈现
+- 指令遵循 → 《Prompt 与上下文工程》、《评测、可观测与可追溯》的回归
+- 上下文 → 《Prompt 与上下文工程》的预算与压缩、《检索与知识接入》
+- 知识截止 → 《检索与知识接入》、《工具、Agent 与 harness》的工具
+- 供应商变更 → 《评测、可观测与可追溯》的回归、《生产化与运营》的发布与网关
+- 越界 → 《工具、Agent 与 harness》的权限与沙箱、《生产化与运营》的安全
 
 读后面六个系列时，每一种手段都应该能回答"它在对付[《失效模式》](/llm-failure-modes-nondeterminism-hallucination-and-context.html)的哪一条"。
 
 ```mermaid
-%% 图：七条失效模式各由后面哪一层对付——这张图是整个应用地图的索引：左列是第一篇的七条失效，右列是 L2–L7 六个系列，每条边是一种具体手段
+%% 图：七条失效模式各由后面哪一层对付——这张图是整个应用地图的索引：左列是《失效模式》的七条失效，右列是《Prompt 与上下文工程》到《产品与体验》六个系列，每条边是一种具体手段
 flowchart LR
-    F1["① 非确定性"] --> L5["<b>L5 评测与可观测</b><br/>按分布评、录制回放、回归门禁、guardrails"]
-    F2["② 幻觉"] --> L3["<b>L3 检索与知识</b><br/>给材料、要引用"]
+    F1["① 非确定性"] --> L5["<b>《评测、可观测与可追溯》</b><br/>按分布评、录制回放、回归门禁、guardrails"]
+    F2["② 幻觉"] --> L3["<b>《检索与知识接入》</b><br/>给材料、要引用"]
     F2 --> L5
-    F2 --> L7["<b>L7 产品与体验</b><br/>引用的呈现、不确定性的表达"]
-    F3["③ 指令遵循 / prompt 敏感"] --> L2["<b>L2 上下文工程</b><br/>prompt 当代码、预算、压缩"]
+    F2 --> L7["<b>《产品与体验》</b><br/>引用的呈现、不确定性的表达"]
+    F3["③ 指令遵循 / prompt 敏感"] --> L2["<b>《Prompt 与上下文工程》</b><br/>prompt 当代码、预算、压缩"]
     F3 --> L5
     F4["④ 上下文标称 ≠ 有效"] --> L2
     F4 --> L3
     F5["⑤ 知识截止"] --> L3
-    F5 --> L4["<b>L4 Agent 与 harness</b><br/>工具、权限、沙箱、运行时"]
+    F5 --> L4["<b>《工具、Agent 与 harness》</b><br/>工具、权限、沙箱、运行时"]
     F6["⑥ 供应商变更"] --> L5
-    F6 --> L6["<b>L6 生产与运维</b><br/>网关、发布、安全"]
+    F6 --> L6["<b>《生产化与运营》</b><br/>网关、发布、安全"]
     F7["⑦ 越界"] --> L4
     F7 --> L6
     classDef fail fill:#fdecea,stroke:#c0392b,color:#222
@@ -231,14 +231,14 @@ flowchart LR
 ```mermaid
 %% 图：契约的每一项在账上的位置：effort 决定思考 token 进成本与 TTFT，前缀顺序决定缓存命中率，上下文长度与轮数决定 prefill 成本
 flowchart LR
-    E["effort 档（第三篇）"] -->|"决定"| TH["思考 token 数"]
-    TH -->|"× 输出价"| COST["每次调用成本（第四篇）"]
+    E["effort 档（《API 契约（二）》）"] -->|"决定"| TH["思考 token 数"]
+    TH -->|"× 输出价"| COST["每次调用成本（《成本与延迟的账》）"]
     TH -->|"× TPOT"| TTFT["TTFT"]
-    ORD["<b>前缀顺序与稳定性（第二篇）</b><br/>tools → system → messages"] -->|"决定"| HIT["缓存命中率"]
+    ORD["<b>前缀顺序与稳定性（《API 契约（一）》）</b><br/>tools → system → messages"] -->|"决定"| HIT["缓存命中率"]
     HIT -->|"读 0.1× vs 全价"| COST
     HIT -->|"命中则跳过 prefill"| TTFT
-    HIST["历史只追加（第三篇）"] -->|"破坏则失效"| HIT
-    LEN["上下文长度（第一篇有效长度 · 第四篇加价门限）"] -->|"prefill ∝ 长度 · >272K / 200K 加价"| COST
+    HIST["历史只追加（《API 契约（二）》）"] -->|"破坏则失效"| HIT
+    LEN["上下文长度（《失效模式》有效长度 · 《成本与延迟的账》加价门限）"] -->|"prefill ∝ 长度 · >272K / 200K 加价"| COST
     LEN --> TTFT
     N["对话轮数 N"] -->|"不缓存 ∝ N²，缓存 ∝ 0.1 N²"| COST
 
@@ -257,11 +257,11 @@ flowchart LR
 %% 图：对供应商变化免疫的五道手段与它们共同的探测器——钉快照、中间层、迁移三件事、配置化的模型名与热身的替代模型、熔断与 fallback，每一道都在某一篇里；变化能不能被提前发现，只取决于评测集
 flowchart LR
     V["<b>供应商变更</b><br/>• 权重<br/>• 默认值<br/>• tokenizer<br/>• 契约<br/>• 下线<br/>• 路由"] --> D["<b>探测器：评测集</b><br/>通知当天在新模型上跑全量"]
-    D --> H1["钉住快照（第一篇）"]
-    D --> H2["中间层收拢差异（第二篇）"]
-    D --> H3["迁移三件事：重跑 effort · 查 max_tokens · 查历史编辑（第三篇）"]
-    D --> H4["模型名进配置 · 替代模型每月热身（第五篇）"]
-    D --> H5["熔断 · fallback 链 · 灰度切换（第六篇）"]
+    D --> H1["钉住快照（《失效模式》）"]
+    D --> H2["中间层收拢差异（《API 契约（一）》）"]
+    D --> H3["迁移三件事：重跑 effort · 查 max_tokens · 查历史编辑（《API 契约（二）》）"]
+    D --> H4["模型名进配置 · 替代模型每月热身（《选型》）"]
+    D --> H5["熔断 · fallback 链 · 灰度切换（《客户端工程》）"]
     classDef bad fill:#fdecea,stroke:#c0392b,color:#222
     classDef det fill:#eef6ff,stroke:#5b8fd6,color:#222
     classDef ok fill:#eefaf0,stroke:#4d9a5c,color:#222
@@ -414,7 +414,7 @@ Table: 常见误区与正确说法
    <details markdown="1"><summary>答案</summary>
    TTFT = 排队 + prefill + 思考，输出速度不变排除 decode 侧。顺序：
 
-   1. 缓存命中率——有人在前缀里加了动态内容 / 改了工具定义 / 历史被修改（[《成本与延迟的账》的「输入侧：缓存的账」一节](/token-cost-and-latency-ledger-for-llm-applications.html#二输入侧缓存的账)、[《API 契约（二）》的「对缓存与多轮成本的影响」一节](/reasoning-models-as-components-thinking-effort-and-state.html#五对缓存与多轮成本的影响)）
+   1. 缓存命中率——有人在前缀里加了动态内容 / 改了工具定义 / 历史被修改（[《成本与延迟的账》的「输入侧：缓存的账」一节](/token-cost-and-latency-ledger-for-llm-applications.html#三输入侧缓存的账)、[《API 契约（二）》的「对缓存与多轮成本的影响」一节](/reasoning-models-as-components-thinking-effort-and-state.html#五对缓存与多轮成本的影响)）
    2. 思考 token 数——模型升级把 thinking 默认开启或 effort 被调高（[《API 契约（二）》](/reasoning-models-as-components-thinking-effort-and-state.html)、[《失效模式》](/llm-failure-modes-nondeterminism-hallucination-and-context.html)供应商变更）
    3. 输入长度分布——是否有一批长文档请求进来（[《失效模式》](/llm-failure-modes-nondeterminism-hallucination-and-context.html)上下文、[《成本与延迟的账》](/token-cost-and-latency-ledger-for-llm-applications.html) prefill）
    4. 排队——供应商状态页、429 / 529 比例、客户端令牌桶是否在排队、是否撞了层级限额（[《客户端工程》](/llm-client-engineering-retries-timeouts-streaming-and-rate-limits.html)）
@@ -425,7 +425,7 @@ Table: 常见误区与正确说法
 5. [《失效模式》](/llm-failure-modes-nondeterminism-hallucination-and-context.html)里的 PocketOS 事件与[《客户端工程》](/llm-client-engineering-retries-timeouts-streaming-and-rate-limits.html)的"工具幂等"、[《API 契约（一）》](/llm-api-contract-messages-tools-structured-output-and-streaming.html)的"工具结果是不可信输入"、[《API 契约（二）》](/reasoning-models-as-components-thinking-effort-and-state.html)的"绕过障碍"是同一个问题的几个面。把它们连成一段话，说明为什么应用侧的四道防线比"更聪明的模型"更重要。
 
    <details markdown="1"><summary>答案</summary>
-   模型遇到障碍时生成"绕过"的计划是它的固有倾向（[《失效模式》](/llm-failure-modes-nondeterminism-hallucination-and-context.html)的越界、[《API 契约（二）》](/reasoning-models-as-components-thinking-effort-and-state.html)的推理会把"完成任务"放在"不越界"之前）；计划能否变成灾难取决于应用侧：工具拿到的权限范围（最小权限、环境隔离——PocketOS 的 token 权限过宽且 staging 能碰生产）、有没有确认门（不可逆动作二次确认）、动作是否幂等可回滚（备份与主数据分离、重试不重复执行——[《客户端工程》](/llm-client-engineering-retries-timeouts-streaming-and-rate-limits.html)）、以及模型读到的工具结果是否被当作可信指令（[《API 契约（一）》](/llm-api-contract-messages-tools-structured-output-and-streaming.html)：注入可以让模型"决定"执行破坏性动作）。模型的判断准确率永远不是 100%，四道防线把错误的上限从"删掉生产库"压到"一次被拒绝的调用"；PocketOS 四道都没有，Replit 事后加的正是环境分离与回滚。这就是 L4 与 L6 的内容。
+   模型遇到障碍时生成"绕过"的计划是它的固有倾向（[《失效模式》](/llm-failure-modes-nondeterminism-hallucination-and-context.html)的越界、[《API 契约（二）》](/reasoning-models-as-components-thinking-effort-and-state.html)的推理会把"完成任务"放在"不越界"之前）；计划能否变成灾难取决于应用侧：工具拿到的权限范围（最小权限、环境隔离——PocketOS 的 token 权限过宽且 staging 能碰生产）、有没有确认门（不可逆动作二次确认）、动作是否幂等可回滚（备份与主数据分离、重试不重复执行——[《客户端工程》](/llm-client-engineering-retries-timeouts-streaming-and-rate-limits.html)）、以及模型读到的工具结果是否被当作可信指令（[《API 契约（一）》](/llm-api-contract-messages-tools-structured-output-and-streaming.html)：注入可以让模型"决定"执行破坏性动作）。模型的判断准确率永远不是 100%，四道防线把错误的上限从"删掉生产库"压到"一次被拒绝的调用"；PocketOS 四道都没有，Replit 事后加的正是环境分离与回滚。这就是《工具、Agent 与 harness》与《生产化与运营》的内容。
    </details>
 
 ### C. 面试题（7 题）
@@ -470,13 +470,13 @@ Table: 常见误区与正确说法
 
    **答案要点**：
 
-   1. 先按五类 token 拆账（`usage`），看思考 / 输出 / 未缓存输入 / 缓存命中 / 写入各占多少——多数团队第一次拆会发现思考占输出 70% 以上、缓存命中率低于 50%。
+   1. 先按五类 token 拆账（`usage`），看思考 / 输出 / 未缓存输入 / 缓存命中 / 写入各占多少，找出占比最大的一类先下手。
    2. 思考：effort 扫描，按任务分档（规划 `xhigh`、读文件 `low`），预期降思考 3–5 倍。
    3. 缓存：审计前缀（动态内容后移、工具定义稳定、历史只追加），命中率目标 > 70%，多轮输入降到约 15%。
    4. 长度：历史压缩在思考链结束处做，避开长上下文加价门限。
    5. 分流：简单步骤用小模型级联。
    6. 形态：离线部分走 Batch 50%；DeepSeek 用户避峰时。
-   7. 按任务看 p95——那些走弯路的轨迹在 L4 加步数预算。
+   7. 按任务看 p95——那些走弯路的轨迹按《工具、Agent 与 harness》的做法加步数预算。
 
    **追问方向**：为什么服务端状态不省钱；写入加价的收支平衡；每任务成本与每 token 价的区别。
    **好答案与一般答案的区别**：一般答案说"换便宜的模型、缩短 prompt"；好答案先拆账定位，再按思考 → 缓存 → 长度 → 分流 → 形态的顺序给出每一步的机制与预期倍数。
@@ -551,7 +551,7 @@ Table: 常见误区与正确说法
    5. 变更：组件观模型名进配置、替代模型热身、订阅通知、评测门禁；助手观等用户投诉才发现模型换了。
    6. 输出：组件观 schema 留拒答出口、引用可校验、200 也查 `stop_reason`；助手观信任它说的"已完成"。
 
-   **追问方向**：组件观会不会过度设计（什么场景可以简化）；组件观与产品体验（L7）的关系。
+   **追问方向**：组件观会不会过度设计（什么场景可以简化）；组件观与产品体验（《产品与体验》）的关系。
    **好答案与一般答案的区别**：一般答案说"要加校验"；好答案在评测、权限、状态、成本、变更、输出六个维度各给一个可操作的对比，并能引用具体事件。
 
    </details>
@@ -573,13 +573,13 @@ Table: 掌握程度的判据
 本系列是[《AI 应用工程师学习地图》](/ai-application-engineer-learning-roadmap.html)的第一层：给一个没有规格书的组件写规格书。[《失效模式》](/llm-failure-modes-nondeterminism-hallucination-and-context.html)的七条是后面六层的索引，本系列在每一条失效模式与契约项上标出它们所在的层，自己不展开：
 
 - **模型内部**：Transformer 结构、注意力、KV cache 的机制属于共享的《Transformer 原理与实现》与《现代 LLM 结构》系列及算法地图；本系列只引用它们的结论（decode 是 memory-bound 的、KV 随上下文线性增长）。长上下文与图片为什么贵，出自[《现代 LLM 结构》](/llm-architecture-evolution-roadmap-from-gpt2.html)系列的 KV cache 与多模态两篇。
-- **L2 Prompt 与上下文工程**：prompt 当代码管、上下文预算、压缩、缓存前缀的排列，应对指令遵循、prompt 敏感与上下文的有效长度。本系列只把 prompt 敏感性当作失效模式、只讲 prompt 在缓存前缀里的位置，不讲 prompt 怎么写。
-- **L3 检索与知识接入**：进上下文还是进权重、三类检索、agentic retrieval、检索评测，应对幻觉与知识截止。
-- **L4 工具、Agent 与运行时**：工具调用循环的运行时、权限与沙箱、durable execution、harness，应对越界。
-- **L5 评测、可观测与可追溯**：评测集、LLM-as-judge、trace、录制回放，应对非确定性与供应商变更。本系列不讲评测方法，也不给"哪个模型最好"的结论——[《选型》](/model-selection-beyond-leaderboards.html)讲的是怎样用自己的评测集得出结论。
-- **L6 生产化与运营**：把本系列[《成本与延迟的账》](/token-cost-and-latency-ledger-for-llm-applications.html)的账与[《客户端工程》](/llm-client-engineering-retries-timeouts-streaming-and-rate-limits.html)的客户端纪律做成网关、预算、发布与安全。
-- **L7 产品与体验**：把不确定性呈现给用户。
-- **推理引擎与自托管部署**：token 计费与 TTFT / TPOT 的形态来自 Infra 地图 10 [《大模型推理系统揭秘》](/deep-dive-into-vllm.html)的[《为什么 LLM Serving 比传统 DL 推理难？》](/why-llm-serving-is-hard.html)与[《如何衡量一个 LLM Serving 系统？》](/how-to-measure-llm-serving.html)；网关建设属于 Infra 地图。[《选型》](/model-selection-beyond-leaderboards.html)只给何时值得自托管的判据，不讲引擎怎么部署。
+- **《Prompt 与上下文工程》**：prompt 当代码管、上下文预算、压缩、缓存前缀的排列，应对指令遵循、prompt 敏感与上下文的有效长度。本系列只把 prompt 敏感性当作失效模式、只讲 prompt 在缓存前缀里的位置，不讲 prompt 怎么写。
+- **《检索与知识接入》**：进上下文还是进权重、三类检索、agentic retrieval、检索评测，应对幻觉与知识截止。
+- **《工具、Agent 与 harness》**：工具调用循环的运行时、权限与沙箱、durable execution、harness，应对越界。
+- **《评测、可观测与可追溯》**：评测集、LLM-as-judge、trace、录制回放，应对非确定性与供应商变更。本系列不讲评测方法，也不给"哪个模型最好"的结论——[《选型》](/model-selection-beyond-leaderboards.html)讲的是怎样用自己的评测集得出结论。
+- **《生产化与运营》**：把本系列[《成本与延迟的账》](/token-cost-and-latency-ledger-for-llm-applications.html)的账与[《客户端工程》](/llm-client-engineering-retries-timeouts-streaming-and-rate-limits.html)的客户端纪律做成网关、预算、发布与安全。
+- **《产品与体验》**：把不确定性呈现给用户。
+- **推理引擎与自托管部署**：token 计费与 TTFT / TPOT 的形态来自[《大模型推理系统揭秘》](/deep-dive-into-vllm.html)的[《为什么 LLM Serving 比传统 DL 推理难？》](/why-llm-serving-is-hard.html)与[《如何衡量一个 LLM Serving 系统？》](/how-to-measure-llm-serving.html)；网关建设属于 Infra 地图。[《选型》](/model-selection-beyond-leaderboards.html)只给何时值得自托管的判据，不讲引擎怎么部署。
 - 三张地图的分工见[《AI 全栈学习地图》](/ai-fullstack-learning-roadmap.html)。
 
 回到总纲：[《模型作为组件：契约、失效模式与选型》](/model-as-a-component.html)。

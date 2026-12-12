@@ -165,19 +165,19 @@ flowchart TB
 flowchart TB
     subgraph P1[" "]
         direction LR
-        M1["检索到的块（L3）"] --> U1["引用：定位到原文段落"]
+        M1["检索到的块（《检索与知识接入》）"] --> U1["引用：定位到原文段落"]
     end
     subgraph P2[" "]
         direction LR
-        M2["不确定 / 拒答（L2）"] --> U2["置信度用行为：「我不确定」、反问"]
+        M2["不确定 / 拒答（《Prompt 与上下文工程》）"] --> U2["置信度用行为：「我不确定」、反问"]
     end
     subgraph P3[" "]
         direction LR
-        M3["步骤与审批（L4）"] --> U3["步骤可见、审批带理由"]
+        M3["步骤与审批（《工具、Agent 与 harness》）"] --> U3["步骤可见、审批带理由"]
     end
     subgraph P4[" "]
         direction LR
-        M4["流式输出（L1）"] --> U4["首字 1 秒、进度可见"]
+        M4["流式输出（《模型作为组件》）"] --> U4["首字 1 秒、进度可见"]
     end
     P1 ~~~ P2 ~~~ P3 ~~~ P4
 ```

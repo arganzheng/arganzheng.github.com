@@ -526,7 +526,7 @@ Table: 掌握程度的判据
 
 十一篇讲的是 PyTorch 本身：编程模型、算子系统、编译器、性能与分布式运行时、工程体系。几个紧邻的方向不在范围内，总纲的边界一节已经列出——Python 语言本身（CPython 的对象模型、GIL）、C++ 语言本身（模板、RAII、静态注册）、单个 CUDA Kernel 的内部优化（共享内存、Tensor Core 编程）、LLM 推理系统（Continuous Batching、KV Cache、Prefill / Decode 分离）。本系列覆盖它们依赖的基础，不讨论它们自身的设计。
 
-- [《AI 算法工程师学习地图》](/ai-algorithm-engineer-learning-roadmap.html) L1 的[《算法工程师的工具箱》](/tooling-for-ai-algorithm-engineers.html)讲 PyTorch 的"用"——五个对象、二十行训练循环、显存的账——本系列讲"改"。没读过前者的读者可以回去补"用"的那一半。
+- [《AI 算法工程师学习地图》](/ai-algorithm-engineer-learning-roadmap.html)的[《算法工程师的工具箱》](/tooling-for-ai-algorithm-engineers.html)讲 PyTorch 的"用"——五个对象、二十行训练循环、显存的账——本系列讲"改"。没读过前者的读者可以回去补"用"的那一半。
 - 本系列在 Infra 地图上的位置与它前后的系列，见[《AI-Infra 工程师学习地图》](/ai-infra-learning-roadmap.html)；三张地图如何拼在一起，见[《AI 全栈学习地图》](/ai-fullstack-learning-roadmap.html)。
 
 回到总纲：[《PyTorch 深度实践：从 Tensor 到深度学习运行时》](/deep-dive-into-pytorch.html)。

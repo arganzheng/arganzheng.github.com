@@ -9,13 +9,13 @@ catalog: true
 
 ## 内容简介
 
-《LLM 时代的经典机器学习：只讲它在哪里重现》是一组共十篇正文的系列文章，对应[《AI 算法工程师学习地图》](/ai-algorithm-engineer-learning-roadmap.html)的第 L2 层（机器学习基础）。它面向读完 [L0 数学](/math-for-ai-algorithm-engineers.html)与 [L1 工具箱](/tooling-for-ai-algorithm-engineers.html)、准备进入深度学习与 LLM 的读者，讲的是**经典机器学习里那些在大模型时代仍然每天在用的概念——它们是什么、在 LLM 工作里以什么形态重现、以及一个能算出来的数字**。每个概念都从一个具体的小例子讲起、配一张图、给出十几行能跑的核心代码、再对到 LLM 上——假设读者没有学过任何机器学习。
+《LLM 时代的经典机器学习：只讲它在哪里重现》是一组共十篇正文的系列文章，对应[《AI 算法工程师学习地图》](/ai-algorithm-engineer-learning-roadmap.html)的第 L2 层（机器学习基础）。它面向读完 [《算法工程师的数学》](/math-for-ai-algorithm-engineers.html)与 [《算法工程师的工具箱》](/tooling-for-ai-algorithm-engineers.html)、准备进入深度学习与 LLM 的读者，讲的是**经典机器学习里那些在大模型时代仍然每天在用的概念——它们是什么、在 LLM 工作里以什么形态重现、以及一个能算出来的数字**。每个概念都从一个具体的小例子讲起、配一张图、给出十几行能跑的核心代码、再对到 LLM 上——假设读者没有学过任何机器学习。
 
 它回答的问题是：
 
 > **LLM 工作里的哪些问题其实是经典机器学习的老问题？它们的经典解法在 LLM 上还成立吗？[^q0]**
 
-"经典机器学习"——线性模型、SVM、决策树、K-Means、交叉验证——在大模型时代最常被跳过。理由听起来成立：今天没有人用 SVM 做 NLP 了，Transformer 也不需要特征工程。但跳过它的人会在 L5 遇到一组熟悉的麻烦：奖励模型训了两个 epoch 之后 RL 开始"钻空子"；benchmark 上涨了 5 个点结果发现测试题在训练数据里；judge 模型给长回答打高分；数据过滤器把某一类文本全滤掉了。这些问题在经典机器学习里各有一个名字——过拟合、测试集泄漏、评估偏差、分类器的类别不平衡——并且有一套成熟的处理方法。
+"经典机器学习"——线性模型、SVM、决策树、K-Means、交叉验证——在大模型时代最常被跳过。理由听起来成立：今天没有人用 SVM 做 NLP 了，Transformer 也不需要特征工程。但跳过它的人会在后训练（《后训练》系列）遇到一组熟悉的麻烦：奖励模型训了两个 epoch 之后 RL 开始"钻空子"；benchmark 上涨了 5 个点结果发现测试题在训练数据里；judge 模型给长回答打高分；数据过滤器把某一类文本全滤掉了。这些问题在经典机器学习里各有一个名字——过拟合、测试集泄漏、评估偏差、分类器的类别不平衡——并且有一套成熟的处理方法。
 
 所以这一层的价值不在"模型"而在**方法论**。本系列不按教科书的顺序复述算法，而是反过来：把 LLM 工作里实际出现的经典机器学习列出来，每一处从概念本身讲起（假设读者没学过），说明它在 LLM 上的重现、要懂到什么程度、以及一个用 scikit-learn 几十行就能跑出来的数字。
 
@@ -84,7 +84,7 @@ SVM 与 LDA 退场了，但"测试集只能看一次"、"参数远多于样本�
 
 ## 适合哪些读者？
 
-### 从零开始、准备进 L3 的读者
+### 从零开始、准备读《深度学习基础》的读者
 
 你读完了 L0 与 L1，还没学过任何机器学习。本系列是"什么是学习"的第一课：过拟合、泛化、评估这些概念在这里第一次出现，之后 L3 的深度网络、L5 的后训练都在用它们。
 
@@ -370,7 +370,7 @@ Table: 各篇平行的阅读线
 
 ### 前置要求
 
-- [L0 数学](/math-for-ai-algorithm-engineers.html)：
+- [《算法工程师的数学》](/math-for-ai-algorithm-engineers.html)：
   - [《内积、范数与余弦相似度》](/inner-product-norms-and-cosine-similarity.html)的范数（Ridge / Lasso）
   - [《正交与旋转、特征值与 SVD》](/orthogonal-rotation-svd-and-low-rank.html)的 SVD（PCA）
   - [《概率入门》](/probability-basics-language-model-as-conditional-distribution.html)的贝叶斯公式
@@ -378,7 +378,7 @@ Table: 各篇平行的阅读线
   - [《熵、交叉熵与 KL》](/entropy-cross-entropy-and-kl-to-dpo.html)的 Bradley-Terry
   - [《导数、梯度与链式法则》](/derivatives-gradients-chain-rule-and-policy-gradient.html)的梯度下降
   - [《统计推断与拟合》](/statistical-inference-and-fitting-scaling-laws.html)的置信区间
-- [L1 工具箱](/tooling-for-ai-algorithm-engineers.html)的[《数据科学三剑客》](/numpy-pandas-matplotlib-for-algorithm-engineers.html)：NumPy 与 Pandas 的基本操作；scikit-learn 的接口（`fit` / `predict` / `score`）在本系列的[《什么是学习》](/what-is-learning-splits-generalization-and-bias-variance.html)里用一段话介绍。
+- [《算法工程师的工具箱》](/tooling-for-ai-algorithm-engineers.html)的[《数据科学三剑客》](/numpy-pandas-matplotlib-for-algorithm-engineers.html)：NumPy 与 Pandas 的基本操作；scikit-learn 的接口（`fit` / `predict` / `score`）在本系列的[《什么是学习》](/what-is-learning-splits-generalization-and-bias-variance.html)里用一段话介绍。
 
 不要求：学过任何机器学习课程；有 GPU。
 

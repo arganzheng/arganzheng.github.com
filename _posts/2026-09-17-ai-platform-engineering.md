@@ -247,7 +247,8 @@ Table: 各篇的主要对象，按寿命从长到短
 - Deployment 与 ReplicaSet、Job 与 Indexed Job、StatefulSet、DaemonSet，以及它们怎样建出 Pod；
 - Pod 网络：每个 Pod 一个 IP，CNI 怎样建 veth、分地址，跨节点的 overlay 与直接路由，NetworkPolicy，以及第二张网卡为什么要靠 Multus；
 - Service、EndpointSlice 与 Headless Service；requests 与装箱、标签与污点、优先级与 ResourceQuota；
-- emptyDir、hostPath 与 PVC；ServiceAccount 与 RBAC；HPA、KEDA 与 Cluster Autoscaler。
+- emptyDir、hostPath 与 PVC；ConfigMap 与 Secret 的注入方式和更新语义，Secret 为什么不等于加密；
+- ServiceAccount 与 RBAC；HPA、KEDA 与 Cluster Autoscaler。
 
 核心问题是：
 

@@ -103,7 +103,7 @@ verl 的核心目录是本系列的源码阅读线。读完后你应该能在 `v
 | ^^ | [《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html) | 只有异步才有的样本过期（staleness 上限 · 部分 rollout · 重要性比与训推不一致 · 样本缓冲与流式数据） |
 | 三、负载升级 | [《Agentic rollout》](/agentic-rollout-multi-turn-tools-sandboxes-and-environment-services.html) | 生成作业里多了环境之后系统怎么变（agent loop · 几千容器的沙箱集群 · 长尾轨迹调度 · reward 服务化 · 环境账与 GPU 账） |
 | 四、落地 | [《verl 源码导读》](/verl-source-walkthrough-from-a-grpo-config-to-every-worker.html) | 一步在 verl 里走一整圈，经过哪些函数、进程与链路；末尾对照 slime 与 AReaL（单控制器 · worker 组 · rollout server · checkpoint engine · 样本通路 · 两个反例的分歧点） |
-| ^^ | [《配置、可观测与排障》](/rl-post-training-configuration-observability-and-troubleshooting.html) | 从账推配置，从信号推原因（GPU 配比 · 两套并行配置 · 全步 MFU · RL 状态的 checkpoint · 确定性 · 常见故障） |
+| ^^ | [《配置、可观测与排障》](/rl-post-training-configuration-observability-and-troubleshooting.html) | 从账推配置，从信号推原因（GPU 配比 · 两套并行配置 · 全步 MFU · RL 状态的 checkpoint · 确定性 · 开训前的冒烟检查 · 常见故障） |
 
 Table: Ray 前置篇与 RL 正文的四个部分
 
@@ -420,6 +420,7 @@ Table: 一个 RL 作业跑起来后，一组 GPU 与它周边住着的九样东�
 - 全步 MFU：把三段的 FLOPs 除以全部 GPU 的峰值 × 墙钟，得到整个 RL 步的利用率——它才是要优化的数字；逐项拆解损失（rollout 长尾、切换、同步、训练 MFU、环境等待）；
 - **RL 状态的 checkpoint**：除了训练状态，还有样本缓冲、数据集位置、rollout 引擎里正在生成的请求、异步下的策略版本表；恢复时重放还是丢弃进行中的 rollout；异步 trainer 的恢复语义；
 - **确定性**：RL 的 reward 曲线对随机性极敏感，排障的前提是两次运行能对齐——vLLM 的确定性推理、训练侧的确定性算法、采样种子；"bitwise 对齐的 reward 曲线"是可以做到的，代价是什么；
+- **开训前的冒烟检查**：权重同步校验（名字与字节对账、第 0 步逐参数与快照比、固定 prompt greedy 对比）、同步形态下的训推一致性基线、小配置的确定性回归、恢复演练与告警演练；
 - 常见故障：跨引擎的 NCCL 进程组 hang（训练与推理各自的通信在同一批卡上交叉）、权重同步中途的显存峰值 OOM、sleep / wake_up 之后的 CUDA graph 失效、训推 logprob 差异过大导致的 NaN 与 reward 崩塌、沙箱泄漏耗尽 CPU 集群、Ray 的对象存储溢出；每一类的信号与排查路径；
 - 可观测：三段各自的 token/s 与 GPU 时间、每步的切换与同步耗时、off-policy 指标、rollout 长度分布与长尾、MoE 的专家负载均衡、环境的排队与失败率；哪些该告警；
 - 异步的信号与诊断：staleness 分布、$$\rho$$ 的分布、被裁掉的比例、缓冲区深度、两侧的等待时间、训练器与推理引擎两侧 logprob 的差（verl / slime 把它做成了测试项）；换成异步后 reward 曲线的斜率变缓，怎样用这些信号区分 staleness、训推不一致与缓冲区淘汰规则；

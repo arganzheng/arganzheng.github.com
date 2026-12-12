@@ -177,7 +177,7 @@ judge 的四类偏差与 2026 年的数字：**位置**（偏爱先出现或后�
 - **RAG**（《检索与知识接入》的[《检索评测与运营》](/retrieval-evaluation-and-operations.html)）：检索侧 recall@k / MRR / nDCG，生成侧 faithfulness / answer relevance / 引用正确率，固定检索评生成，三个数字定位；
 - **agent**（《工具、Agent 与 harness》的[《可靠性、评测与运营 agent》](/agent-reliability-evaluation-and-operations.html)）：结果、效率（步数 / token / 美元 / 墙钟）、过程正确性、安全（越权尝试）、鲁棒性（面对工具错误与注入）、部分结果质量；
 - **多轮对话**：任务完成、策略遵循（τ-bench 式）、轮数、用户模拟器的设计与它的局限；
-- **安全**：注入抵抗率（红队集）、越权、敏感信息泄漏（L3 的"不该看到"集）。
+- **安全**：注入抵抗率（红队集）、越权、敏感信息泄漏（《检索与知识接入》的"不该看到"集）。
 
 横切：
 
@@ -233,7 +233,7 @@ judge 的四类偏差与 2026 年的数字：**位置**（偏爱先出现或后�
 运行时：
 
 - **guardrails**——输入侧（注入检测、敏感信息、越界请求）、输出侧（schema 与业务校验、敏感信息、引用存在性、在线 judge 抽样拦截）；
-- **置信度与拒答**（《Prompt 与上下文工程》的[《结构化输出》](/structured-output-constrained-decoding-and-schema-design.html)的出口、L7 的呈现）；
+- **置信度与拒答**（《Prompt 与上下文工程》的[《结构化输出》](/structured-output-constrained-decoding-and-schema-design.html)的出口、《产品与体验》的呈现）；
 - **幻觉检测的实际手段**（引用对照、自一致性采样、事实核对工具）与它们的成本；
 - **fallback**（《模型作为组件》的[《客户端工程》](/llm-client-engineering-retries-timeouts-streaming-and-rate-limits.html)的方向性：推理状态不可跨供应商）。
 
@@ -274,7 +274,7 @@ Table: 各篇实践建议的内容
 
 ### 前置要求
 
-- L1–L4——本系列是它们反复引用的"评测集"、"judge"、"trace"的展开；
+- 《模型作为组件》《Prompt 与上下文工程》《检索与知识接入》《工具、Agent 与 harness》——本系列是它们反复引用的"评测集"、"judge"、"trace"的展开；
 - 统计基础：Cohen's kappa、置信区间、敏感度 / 特异度不需要解释。
 
 ### 版本与事实基线
@@ -326,7 +326,7 @@ judge 的具体数字来自特定论文的特定设置（模型、基准、rubri
 
 Table: 读完系列后应能回答的追问
 
-这就是 L5 要建立的能力：**让每一次改动都能被证明更好或更差，让每一次失败都能被追到那一步**——其他六层的所有工作，都靠这一层变成工程而不是猜测。
+这就是 本系列 要建立的能力：**让每一次改动都能被证明更好或更差，让每一次失败都能被追到那一步**——其他六层的所有工作，都靠这一层变成工程而不是猜测。
 
 [^q0]: 七篇各答一问。评测集：从真实流量采（高频、边界、失败过的），几十条起、几百条看趋势，每条有可检验的期望，hold-out、版本化、与 prompt / 模型 / 工具集版本绑定，每周从 bad case 补（[《评测集》](/eval-sets-the-unit-tests-of-ai-applications.html)）。评分：规则（格式、schema、匹配、测试通过）优先，需要判断的用 LLM-as-judge，人做校准集与抽检；judge 的偏差——风格 0.10–0.76 最大、位置 >0.10、冗长因模型 −0.12 到 +0.44、自我偏好——用人工校准集算 Cohen's kappa ≥ 0.61、交换顺序重评、长度匹配对照来校准（[《评分》](/scoring-rules-llm-as-a-judge-and-humans.html)）。指标矩阵：单步看准确率 / 格式 / 拒答正确率，RAG 看 recall@k 与 faithfulness，agent 看结果 + 步数 / 成本 / 越权 / 鲁棒性，每题跑 $$k$$ 次报分布（[《评什么》](/what-to-evaluate-metrics-for-single-step-rag-agent-and-multi-turn.html)）。门禁：每个改动跑评测集 × $$k$$、逐条 diff、不低于当前版本减噪声；静默升级靠每日探针集与钉快照；在线靠 A/B、隐式 / 显式反馈与离线 - 在线相关性校验（[《回归与门禁》](/regression-gates-silent-model-updates-ab-and-online-evaluation.html)）。trace：会话 → 任务 → 步骤三级，每个模型 / 工具 / 检索 span 记完整输入输出与版本、usage；OTel GenAI 约定 2026 年仍全部 Development、可用但要锁版本（[《trace》](/tracing-spans-opentelemetry-genai-conventions-and-tooling.html)）。追责：录制回放、决策点日志、失败分类、版本 diff、反馈绑定 trace id（[《可追溯》](/traceability-record-replay-decision-logs-failure-taxonomy-and-feedback.html)）。物理世界：场景仿真、日志回放、数字孪生、世界模型、闭环与影子模式替代真实测试（[《运行时可靠性与物理世界的仿真》](/runtime-reliability-and-simulation-for-the-physical-world.html)）。
 [^q1]: 来源：真实流量采样——高频（平均质量）、边界（长输入、多轮、数字与专名、多语言）、失败过的（点踩、重试、放弃、转人工）；上线前用内部试用与客服工单代替。规模：几十条能区分改动好坏、几百条能看趋势、按类型分层，每条跑 $$k$$ 次。每条 = 输入（含上下文与状态：RAG 固定检索结果，agent 要环境快照）+ 期望（精确答案 / 可接受集合 / 评分标准 / 验收脚本）+ 元数据（类型、难度、来源、日期）。防过拟合：hold-out 子集不参与迭代；维护：每周从 bad case 补、版本化并与 prompt / 模型 / 工具集 / 检索配置版本绑定、清理过期用例。合成数据能用但只做冷启动与覆盖检查——问法不像真人，会高估 recall、低估歧义，不作决策依据。

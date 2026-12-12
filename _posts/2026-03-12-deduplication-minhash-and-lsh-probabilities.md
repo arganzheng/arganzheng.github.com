@@ -574,7 +574,7 @@ Table: 注入的近重复按改动比例的召回
 
 配套代码：本文全部数字与图由 [`classical-ml/09_minhash_lsh.py`](https://github.com/arganzheng/ai-learning-labs/blob/main/classical-ml/09_minhash_lsh.py) 产生（`tiny` / `estimate` / `error` / `scurve` / `dedup` / `semantic` / `trace` / `family` / `retain` 九个子实验，纯 NumPy；第九章案例由 [`case_09_wikitext_dedup.py`](https://github.com/arganzheng/ai-learning-labs/blob/main/classical-ml/case_09_wikitext_dedup.py) 产生，wikitext-2 通过 `datasets` 下载约 4 MB；`semantic` 复用[《聚类》](/unsupervised-learning-kmeans-pca-and-embedding-clusters.html)的句向量），CPU 上一分钟内跑完。
 
-下一篇是本系列最后一篇正文：评估——混淆矩阵、阈值的权衡、AUC、类别不平衡、校准、交叉验证、配对检验、多重比较，以及每一个在 LLM 评测里的陷阱。
+《评估》是本系列最后一篇正文：评估——混淆矩阵、阈值的权衡、AUC、类别不平衡、校准、交叉验证、配对检验、多重比较，以及每一个在 LLM 评测里的陷阱。
 
 ## 十一、自测
 

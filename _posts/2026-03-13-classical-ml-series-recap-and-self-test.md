@@ -27,8 +27,8 @@ flowchart TB
     L3 --> L5["05 SVM 与核方法：核 = 相似度加权 → attention"]
     L4 --> L6["06 集成：随机森林、梯度提升（第一篇：只降方差）"]
     L4 --> L7["07 聚类：K-Means、DBSCAN（KNN 的距离）"]
-    L7 --> L8["08 降维：PCA = SVD、embedding 各向异性（第二篇的最小二乘）"]
-    L8 --> L9["09 去重：MinHash、LSH 的 S 曲线（第三篇的伯努利）"]
+    L7 --> L8["08 降维：PCA = SVD、embedding 各向异性（《线性回归》的最小二乘）"]
+    L8 --> L9["09 去重：MinHash、LSH 的 S 曲线（《逻辑回归与奖励模型》的伯努利）"]
     L6 & L5 --> L10["10 评估：混淆矩阵、校准、judge 一致率（第一、三篇）"]
 ```
 
@@ -198,7 +198,7 @@ Table: 本文的章节安排
 
 ### 4. 梯度下降这条线：从一个碗到函数空间
 
-[《线性回归》](/linear-regression-least-squares-ridge-and-lasso.html)在二维碗上把梯度下降看清：学习率上限 $$2/\lambda_{\max}$$、条件数、标准化让碗变圆、SGD 的噪声与 batch。[《逻辑回归与奖励模型》](/linear-and-logistic-regression-the-skeleton-of-reward-models.html)的逻辑回归没有闭式解只能 GD，梯度形式 $$(p - y)x$$ 不变；[《SVM 与核方法》](/svm-and-kernel-methods.html)的 hinge 用次梯度；[《集成》](/ensembles-random-forest-and-gradient-boosting.html)的梯度提升把参数从向量 $$w$$ 换成函数 $$F$$，每一步的更新量用一棵树表示——"拟合残差"就是"沿负梯度走一步"；[《聚类》](/unsupervised-learning-kmeans-pca-and-embedding-clusters.html) K-Means 的两步是坐标下降、也到局部最优。L3 的深度学习优化器是这条线的延续。
+[《线性回归》](/linear-regression-least-squares-ridge-and-lasso.html)在二维碗上把梯度下降看清：学习率上限 $$2/\lambda_{\max}$$、条件数、标准化让碗变圆、SGD 的噪声与 batch。[《逻辑回归与奖励模型》](/linear-and-logistic-regression-the-skeleton-of-reward-models.html)的逻辑回归没有闭式解只能 GD，梯度形式 $$(p - y)x$$ 不变；[《SVM 与核方法》](/svm-and-kernel-methods.html)的 hinge 用次梯度；[《集成》](/ensembles-random-forest-and-gradient-boosting.html)的梯度提升把参数从向量 $$w$$ 换成函数 $$F$$，每一步的更新量用一棵树表示——"拟合残差"就是"沿负梯度走一步"；[《聚类》](/unsupervised-learning-kmeans-pca-and-embedding-clusters.html) K-Means 的两步是坐标下降、也到局部最优。《深度学习基础》的优化器是这条线的延续。
 
 ### 5. 相似度这条线：从欧氏距离到 attention
 
@@ -481,9 +481,9 @@ Table: 掌握程度的判据
 
 - **不推导**：SVM 的对偶与 KKT 条件、EM 算法的收敛、XGBoost 的二阶展开、核方法的再生核 Hilbert 空间、PAC 学习理论。它们是很好的数学练习，但不在最小集里；想看严格版本翻 Bishop 或 ESL。
 - **深度学习基础**（L3）：神经网络、反向传播、优化器、正则化在深度网络里的具体形态。那里的过拟合、正则化、学习率、评估全是本系列的概念换了一个模型；本系列只到"逻辑回归是分类头的原型、softmax 回归是输出层"。
-- **后训练算法本身**（L5）：奖励模型怎么训、RLHF 怎么做、DPO 是什么。本系列只到"奖励模型是逻辑回归、会过拟合、上限是标注一致性"。
-- **预训练的数据工程**（L4）：怎么抓、怎么清洗、配比怎么定，在预训练系列的《预训练数据工程：从 Common Crawl 到 15T token，去重、过滤与配比的账》。本系列只给它用到的分类器、聚类、去重三个工具。
-- **深度无监督学习**（L7）：自编码器、VAE、VQ-VAE，在多模态系列。
+- **后训练算法本身**（《后训练》系列）：奖励模型怎么训、RLHF 怎么做、DPO 是什么。本系列只到"奖励模型是逻辑回归、会过拟合、上限是标注一致性"。
+- **预训练的数据工程**（《预训练》系列）：怎么抓、怎么清洗、配比怎么定，在预训练系列的《预训练数据工程：从 Common Crawl 到 15T token，去重、过滤与配比的账》。本系列只给它用到的分类器、聚类、去重三个工具。
+- **深度无监督学习**（《多模态》系列）：自编码器、VAE、VQ-VAE，在多模态系列。
 - **本系列的前置**：[L0 数学](/math-for-ai-algorithm-engineers.html)（范数、SVD、贝叶斯公式、交叉熵、Bradley-Terry、梯度下降、置信区间）与 [L1 工具箱](/tooling-for-ai-algorithm-engineers.html)（NumPy、Pandas、scikit-learn 的接口）。标准误、置信区间、p 值的定义在《[算法工程师的数学（08）：统计推断与拟合——评测的置信区间与 scaling law](/statistical-inference-and-fitting-scaling-laws.html)》，[《评估》](/evaluation-from-confusion-matrix-to-judge-agreement.html)里的配对检验与多重比较直接用了它。
 - **地图定位**：这些系列在[《AI 算法工程师学习地图》](/ai-algorithm-engineer-learning-roadmap.html)的 L3 至 L7 层各有总纲。
 

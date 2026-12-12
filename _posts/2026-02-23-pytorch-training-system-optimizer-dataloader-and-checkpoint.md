@@ -71,7 +71,7 @@ for inputs, targets in loader:
     optimizer.step()
 ```
 
-文中的代码片段都假定先执行了下面这段准备代码（`Net` 的定义与上一篇相同）：
+文中的代码片段都假定先执行了下面这段准备代码（`Net` 的定义与[《nn.Module》](/pytorch-nn-module-registration-traversal-and-call.html)相同）：
 
 <details markdown="1"><summary>公共准备代码：import、Net 的定义、一个固定的 batch</summary>
 

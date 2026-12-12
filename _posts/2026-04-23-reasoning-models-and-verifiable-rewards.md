@@ -404,7 +404,7 @@ GSM8K 的答案是整数，等价判断简单；MATH 要做符号归一（`math-
 Table: 推理模型的规则与数字小结
 
 
-规则奖励到此覆盖了单轮的推理。下一篇把它推到多轮：模型的动作里出现真实的工具调用，奖励延后到整条轨迹结束。
+规则奖励到此覆盖了单轮的推理。《Agent 与工具调用的 RL》把它推到多轮：模型的动作里出现真实的工具调用，奖励延后到整条轨迹结束。
 
 配套资料：本篇没有配套实验；第九章的骨架可在 [ai-learning-labs/post-training](https://github.com/arganzheng/ai-learning-labs/tree/main/post-training) 里[《SFT》](/sft-data-chat-template-loss-mask-and-peft.html)的环境上配一张 16–24 GB 的 GPU 运行。
 

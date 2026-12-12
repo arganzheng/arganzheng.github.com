@@ -616,7 +616,7 @@ $$k = 16$$ 时文件是原来的 1/6、已经能看；$$k = 64$$ 几乎看不出
 
 配套代码：本文全部数字与图由 [`classical-ml/07_clustering.py`](https://github.com/arganzheng/ai-learning-labs/blob/main/classical-ml/07_clustering.py) 产生（`iterate` / `kmeans` / `choose_k` / `init` / `dbscan` / `hierarchical` / `corpus` / `edge` / `expand` / `linkage` 十个子实验；第八章案例由 [`case_07_customer_segments.py`](https://github.com/arganzheng/ai-learning-labs/blob/main/classical-ml/case_07_customer_segments.py) 产生，首次运行下载 23 MB 的交易表；语料与句向量在同目录 `_sentences.py`，第一次运行加载本地缓存的 Qwen2.5-0.5B，之后读 `out/sentence_embeddings.npz`）；模型与真实数据需首次下载，运行时长随硬件和缓存而变。
 
-聚类回答"有哪些堆"，下一篇回答另一个问题：896 维的句向量怎么"看"？**降维**——PCA 找方差最大的方向、它与 SVD 的关系、解释方差告诉你数据的有效维度；t-SNE / UMAP 画出好看的二维图；以及本文那批句向量里藏着的一个陷阱——任意两句的余弦相似度都在 0.5 以上。
+聚类回答"有哪些堆"，《降维》回答另一个问题：896 维的句向量怎么"看"？**降维**——PCA 找方差最大的方向、它与 SVD 的关系、解释方差告诉你数据的有效维度；t-SNE / UMAP 画出好看的二维图；以及本文那批句向量里藏着的一个陷阱——任意两句的余弦相似度都在 0.5 以上。
 
 ## 十、自测
 

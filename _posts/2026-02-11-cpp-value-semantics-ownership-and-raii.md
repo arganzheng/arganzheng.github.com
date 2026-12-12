@@ -2821,7 +2821,7 @@ Table: demo 每一步之后的句柄、引用计数与堆上的动作
 
 **持有链**：`Tensor`（值）→ `intrusive_ptr<TensorImpl>` → `TensorImpl`（实体）→ `Storage`（值）→ `intrusive_ptr<StorageImpl>` → `StorageImpl`（实体）→ `DataPtr`（独占）→ `unique_ptr<void, DeleterFnPtr>` → 删除器 → `free`/`cudaFree`/缓存池。`Allocator*` 在旁边非拥有地站着。`at::Tensor y = x;` 只是让两个 8 字节句柄指向同一个 `TensorImpl`，数据在最后一个句柄（包括所有 view 的 `TensorImpl`、所有 Python 包装对象）析构的那一刻释放。
 
-下一篇进入模板：`AT_DISPATCH_FLOATING_TYPES` 里的 `scalar_t` 从哪里来，`data_ptr<scalar_t>()` 的 `<>` 为什么和 Java 泛型完全不是一回事，以及 `IntArrayRef`、`std::optional`、lambda 这些"轻量视图"类型如何与本篇的所有权规则配合。
+《模板与泛型编程》进入模板：`AT_DISPATCH_FLOATING_TYPES` 里的 `scalar_t` 从哪里来，`data_ptr<scalar_t>()` 的 `<>` 为什么和 Java 泛型完全不是一回事，以及 `IntArrayRef`、`std::optional`、lambda 这些"轻量视图"类型如何与本篇的所有权规则配合。
 
 配套代码：本文的 14 个小例子（含故意编不过的 const 例子与故意 double free 的 `Buffer`）在 [ai-learning-labs/cpp-for-ai-infra/02-value-semantics-and-raii](https://github.com/arganzheng/ai-learning-labs/tree/main/cpp-for-ai-infra/02-value-semantics-and-raii)，mini-c10 的头文件与 `main.cpp` 在 [`cpp-for-ai-infra/minic10`](https://github.com/arganzheng/ai-learning-labs/tree/main/cpp-for-ai-infra/minic10)，`make run` 一键编译运行。
 

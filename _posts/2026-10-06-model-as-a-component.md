@@ -17,9 +17,9 @@ catalog: true
 
 > **模型这个组件的契约是什么？它以哪些方式失效？花多少钱、多慢？怎么在几十个候选里选一个？调用它的客户端要处理哪些其他第三方服务没有的失败？[^q0]**
 
-答案分五部分。**[失效模式](/llm-failure-modes-nondeterminism-hallucination-and-context.html)**：非确定性、幻觉、指令遵循不稳、上下文长度带来的"中间遗忘"与"上下文腐化"、知识截止、对 prompt 微小改动的敏感——每一条都不是 bug，是这类组件的固有性质，后面六层的每一种工程手段都是对其中某一条的应对。**API 契约**（[《API 契约（一）》](/llm-api-contract-messages-tools-structured-output-and-streaming.html)与[《API 契约（二）》](/reasoning-models-as-components-thinking-effort-and-state.html)）：消息与角色、工具调用、结构化输出、流式、多模态输入，以及推理模型带来的新维度——thinking / effort、跨轮保留的推理状态——这些在 OpenAI、Anthropic、Google、DeepSeek 四家的 API 里已经收敛成一套共同骨架，差异在细节，而细节决定成本与正确性。**[成本与延迟的账](/token-cost-and-latency-ledger-for-llm-applications.html)**：按 token 计费的四种价格（输入、缓存命中、缓存写入、输出）、批处理与峰谷折价、长上下文的加价门限、首 token 延迟与逐 token 速度的来源——这是后面 L6 做成本与延迟优化的账本。**[选型](/model-selection-beyond-leaderboards.html)**：为什么公开榜单不能直接用来选模型、怎样用自己的评测集选、闭源 API 与开源自托管的判据、大小模型分流、embedding 与 rerank 的选法，以及供应商的弃用周期怎样进入你的选型决策。**[客户端工程](/llm-client-engineering-retries-timeouts-streaming-and-rate-limits.html)**：重试、超时、幂等、限流、流式解析、token 计数——与调用任何不稳定的第三方服务相同的部分，和模型 API 独有的失败类型（内容过滤、上下文超限、工具调用格式错、推理超预算）。
+答案分五部分。**[失效模式](/llm-failure-modes-nondeterminism-hallucination-and-context.html)**：非确定性、幻觉、指令遵循不稳、上下文长度带来的"中间遗忘"与"上下文腐化"、知识截止、对 prompt 微小改动的敏感——每一条都不是 bug，是这类组件的固有性质，后面六层的每一种工程手段都是对其中某一条的应对。**API 契约**（[《API 契约（一）》](/llm-api-contract-messages-tools-structured-output-and-streaming.html)与[《API 契约（二）》](/reasoning-models-as-components-thinking-effort-and-state.html)）：消息与角色、工具调用、结构化输出、流式、多模态输入，以及推理模型带来的新维度——thinking / effort、跨轮保留的推理状态——这些在 OpenAI、Anthropic、Google、DeepSeek 四家的 API 里已经收敛成一套共同骨架，差异在细节，而细节决定成本与正确性。**[成本与延迟的账](/token-cost-and-latency-ledger-for-llm-applications.html)**：按 token 计费的四种价格（输入、缓存命中、缓存写入、输出）、批处理与峰谷折价、长上下文的加价门限、首 token 延迟与逐 token 速度的来源——这是后面《生产化与运营》的做成本与延迟优化的账本。**[选型](/model-selection-beyond-leaderboards.html)**：为什么公开榜单不能直接用来选模型、怎样用自己的评测集选、闭源 API 与开源自托管的判据、大小模型分流、embedding 与 rerank 的选法，以及供应商的弃用周期怎样进入你的选型决策。**[客户端工程](/llm-client-engineering-retries-timeouts-streaming-and-rate-limits.html)**：重试、超时、幂等、限流、流式解析、token 计数——与调用任何不稳定的第三方服务相同的部分，和模型 API 独有的失败类型（内容过滤、上下文超限、工具调用格式错、推理超预算）。
 
-系列的组织原则是**先知道病，再学药**：L2 到 L6 的每一种工程手段——上下文工程、检索、评测、guardrails、网关——都是对《失效模式》里某一条失效模式的应对。读完本系列，读者应该能对一个模型 API 写出一份像数据库文档那样的组件规格：它保证什么、不保证什么、失败的形态、每次调用的成本区间，以及替换它的代价。
+系列的组织原则是**先知道病，再学药**：《Prompt 与上下文工程》到《生产化与运营》的每一种工程手段——上下文工程、检索、评测、guardrails、网关——都是对《失效模式》里某一条失效模式的应对。读完本系列，读者应该能对一个模型 API 写出一份像数据库文档那样的组件规格：它保证什么、不保证什么、失败的形态、每次调用的成本区间，以及替换它的代价。
 
 
 ## 缩写
@@ -90,18 +90,18 @@ demo 到产品之间的那些问题——为什么有时候答错、为什么慢
 
 | 篇 | 主题 | 建立的东西 | 后面哪一层用它 |
 |---|---|---|---|
-| 1 | 失效模式 | 一张失效模式表：非确定性、幻觉、指令遵循、上下文长度、知识截止、prompt 敏感、自主行为的越界 | L2–L6 的每种手段都是对其中一条的应对 |
-| 2 | API 契约（一） | 四家 API 的共同骨架：消息与角色、工具调用、结构化输出、流式、多模态输入、状态管理 | L2 上下文工程、L4 工具与 Agent |
-| 3 | API 契约（二） | 推理模型的新维度：thinking / effort、推理 token 的计费、跨轮保留的推理状态与它对缓存的影响 | L4 Agent 循环、L6 成本 |
-| 4 | 成本与延迟 | 一次调用的成本公式与延迟分解<br/>四家价目的对照<br/>缓存、批处理、峰谷、长上下文加价 | L6 成本与延迟优化 |
-| 5 | 选型 | 榜单的失真机制<br/>用自己的评测集选<br/>闭源 vs 开源、大小分流、embedding / rerank<br/>弃用周期 | L5 评测、L6 发布 |
-| 6 | 客户端工程 | 重试、超时、幂等、限流、流式解析、token 计数、错误分类 | L6 生产化、L4 运行时 |
+| 1 | 失效模式 | 一张失效模式表：非确定性、幻觉、指令遵循、上下文长度、知识截止、prompt 敏感、自主行为的越界 | 《Prompt 与上下文工程》到《生产化与运营》的每种手段都是对其中一条的应对 |
+| 2 | API 契约（一） | 四家 API 的共同骨架：消息与角色、工具调用、结构化输出、流式、多模态输入、状态管理 | 《Prompt 与上下文工程》、《工具、Agent 与 harness》 |
+| 3 | API 契约（二） | 推理模型的新维度：thinking / effort、推理 token 的计费、跨轮保留的推理状态与它对缓存的影响 | 《工具、Agent 与 harness》的 Agent 循环、《生产化与运营》的成本 |
+| 4 | 成本与延迟 | 一次调用的成本公式与延迟分解<br/>四家价目的对照<br/>缓存、批处理、峰谷、长上下文加价 | 《生产化与运营》的成本与延迟优化 |
+| 5 | 选型 | 榜单的失真机制<br/>用自己的评测集选<br/>闭源 vs 开源、大小分流、embedding / rerank<br/>弃用周期 | 《评测、可观测与可追溯》、《生产化与运营》的发布 |
+| 6 | 客户端工程 | 重试、超时、幂等、限流、流式解析、token 计数、错误分类 | 《生产化与运营》、《工具、Agent 与 harness》的运行时 |
 
 Table: 六篇的主题与建立的东西
 
 三条贯穿全系列的线：
 
-- **每一条失效模式对应一种工程应对。** 非确定性 → 评测要跑多次、看分布（L5）；幻觉 → 检索与引用（L3）、guardrails（L5）；上下文腐化 → 上下文预算与压缩（L2）；知识截止 → 检索与工具（L3、L4）；自主行为越界 → 权限与沙箱（L4）。[《失效模式》](/llm-failure-modes-nondeterminism-hallucination-and-context.html)建立这张对应表，后面几层填内容。
+- **每一条失效模式对应一种工程应对。** 非确定性 → 评测要跑多次、看分布（《评测、可观测与可追溯》）；幻觉 → 检索与引用（《检索与知识接入》）、guardrails（《评测、可观测与可追溯》）；上下文腐化 → 上下文预算与压缩（《Prompt 与上下文工程》）；知识截止 → 检索与工具（《检索与知识接入》、《工具、Agent 与 harness》）；自主行为越界 → 权限与沙箱（《工具、Agent 与 harness》）。[《失效模式》](/llm-failure-modes-nondeterminism-hallucination-and-context.html)建立这张对应表，后面几层填内容。
 - **契约的每一项都有成本含义。** 消息的排列决定缓存能不能命中；工具定义放在哪里决定前缀是否稳定；thinking 的 effort 决定输出 token 数；结构化输出注入的 schema 也算 token。[《API 契约（一）》](/llm-api-contract-messages-tools-structured-output-and-streaming.html)与[《API 契约（二）》](/reasoning-models-as-components-thinking-effort-and-state.html)讲契约时同时标出它在[《成本与延迟的账》](/token-cost-and-latency-ledger-for-llm-applications.html)里的位置。
 - **供应商会变，应用要对变化免疫。** 模型名要可配置、版本要钉住、评测集要能在供应商发通知的当天跑出回归、客户端要能在一个模型下线时切到替代模型。[《选型》](/model-selection-beyond-leaderboards.html)与[《客户端工程》](/llm-client-engineering-retries-timeouts-streaming-and-rate-limits.html)讲怎样做到。
 
@@ -161,13 +161,13 @@ Table: 六篇的主题与建立的东西
 - 长上下文的加价门限（OpenAI 272K 以上输入 2×、输出 1.5×，Gemini 3.1 Pro 200K 以上翻倍）；
 - 多轮对话不做缓存时成本随轮数二次增长的推导。
 
-延迟部分把 TTFT 分解为排队 + prefill + 思考，逐 token 速度归到 decode 的 memory-bound 性质（只需要 Infra 地图 10 系列前两篇的结论）。
+延迟部分把 TTFT 分解为排队 + prefill + 思考，逐 token 速度归到 decode 的 memory-bound 性质（只需要《大模型推理系统揭秘》系列里[《为什么 LLM Serving 比传统 DL 推理难？》](/why-llm-serving-is-hard.html)与[《如何衡量一个 LLM Serving 系统？》](/how-to-measure-llm-serving.html)的结论）。
 
 ### 5. 选型：榜单、评测集与供应商的弃用周期
 
 > 核心问题：**为什么不能按榜单选模型？自己的评测集要多大才能做选型？闭源 API 与开源自托管怎么判断？大小模型分流的账怎么算？供应商的弃用周期怎样进入选型？[^q5]**
 
-[《选型》](/model-selection-beyond-leaderboards.html)按选型漏斗的顺序走：硬约束先过滤，榜单只缩短名单，决定在自己的评测集与每任务成本上做。榜单为什么失真：The Leaderboard Illusion（NeurIPS 2025）审计了 Chatbot Arena——一家供应商在 Llama 4 发布前私测了 27 个变体、只公布最好的分数，闭源模型获得的对战数据远多于开源模型，Arena 分数因此测量的是"对 Arena 分布的过拟合"而不是通用能力；静态 benchmark 则有污染问题——训练数据里包含了测试题。结论是**榜单用来缩小候选范围，选型用自己的评测集**，几十条真实问题就能开始，几百条能看趋势。其余的判据：闭源 vs 开源自托管（数据不能出域、规模到了自托管更便宜的临界点、需要开源模型的特定能力——这些判断的成本一半在 Infra 地图 10 / 15），推理 vs 非推理模型、大小模型分流（用小模型处理简单请求，路由的准确率与省下的钱），embedding 与 rerank 的选法（MTEB 的局限、语言与领域、维度与延迟）。还有一章讲**弃用周期作为选型维度**：OpenAI 2026 年 4 月与 6 月两轮通知共下线二十多个模型快照（7 月 23 日、10 月 23 日、12 月 11 日三批），Anthropic 承诺每个模型至少一年不退役，DeepSeek 在 4 天预告后把 V4-Pro 的流量整体路由到 V4.1 Flash；选型时要问"这个模型名钉住的是什么、供应商能在多短时间内换掉它"。
+[《选型》](/model-selection-beyond-leaderboards.html)按选型漏斗的顺序走：硬约束先过滤，榜单只缩短名单，决定在自己的评测集与每任务成本上做。榜单为什么失真：The Leaderboard Illusion（NeurIPS 2025）审计了 Chatbot Arena——一家供应商在 Llama 4 发布前私测了 27 个变体、只公布最好的分数，闭源模型获得的对战数据远多于开源模型，Arena 分数因此测量的是"对 Arena 分布的过拟合"而不是通用能力；静态 benchmark 则有污染问题——训练数据里包含了测试题。结论是**榜单用来缩小候选范围，选型用自己的评测集**，几十条真实问题就能开始，几百条能看趋势。其余的判据：闭源 vs 开源自托管（数据不能出域、规模到了自托管更便宜的临界点、需要开源模型的特定能力——这些判断的成本一半在[《大模型推理系统揭秘》](/deep-dive-into-vllm.html)与[《AI 平台工程》](/ai-platform-engineering.html)两个系列），推理 vs 非推理模型、大小模型分流（用小模型处理简单请求，路由的准确率与省下的钱），embedding 与 rerank 的选法（MTEB 的局限、语言与领域、维度与延迟）。还有一章讲**弃用周期作为选型维度**：OpenAI 2026 年 4 月与 6 月两轮通知共下线二十多个模型快照（7 月 23 日、10 月 23 日、12 月 11 日三批），Anthropic 承诺每个模型至少一年不退役，DeepSeek 在 4 天预告后把 V4-Pro 的流量整体路由到 V4.1 Flash；选型时要问"这个模型名钉住的是什么、供应商能在多短时间内换掉它"。
 
 ### 6. 客户端工程：重试、超时、幂等、限流与流式解析
 
@@ -259,7 +259,7 @@ Table: 本系列的版本与价目基线
 
 Table: 读完系列后应能回答的追问
 
-这份能力就是这一层要建立的**组件观**。有了它，L2 到 L7 的每一种工程手段都有了明确的目标：它在对付[《失效模式》](/llm-failure-modes-nondeterminism-hallucination-and-context.html)里的哪一条、在[《成本与延迟的账》](/token-cost-and-latency-ledger-for-llm-applications.html)里换的是什么。
+这份能力就是这一层要建立的**组件观**。有了它，《Prompt 与上下文工程》到《产品与体验》的每一种工程手段都有了明确的目标：它在对付[《失效模式》](/llm-failure-modes-nondeterminism-hallucination-and-context.html)里的哪一条、在[《成本与延迟的账》](/token-cost-and-latency-ledger-for-llm-applications.html)里换的是什么。
 
 [^q0]: 答案分五部分，各对应一篇：
 

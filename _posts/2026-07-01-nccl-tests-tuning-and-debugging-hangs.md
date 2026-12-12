@@ -1363,7 +1363,7 @@ Table: 三种情形下 fr_trace.py 的预期输出与判读
 
 每个脚本都在 60 秒 timeout 后自动 dump 并退出，剧本第 4 步只是为了不等。这三个脚本练的是"各 rank 最后一次操作一致还是不一致"这个判据、以及 py-spy 与 Flight Recorder 各自能回答什么问题——这是第九章决策树 hang 分支的全部基础。
 
-到这里，训练侧的通信从理论到测量到排障已经闭环。下一篇[《推理侧的通信：custom all-reduce 与 KV 传输》](/inference-communication-custom-all-reduce-and-kv-transfer.html)转向推理：decode 阶段每层一次几十 KB 的 TP all_reduce，纯延迟主导，NCCL 的固定开销成了主要成本；PD 分离的 KV 传输是点对点大块搬运，不需要归约也不需要 NCCL。两个场景都要用本篇的方法测、用《集合通信原语与代价模型》的模型算，但答案会不一样。
+到这里，训练侧的通信从理论到测量到排障已经闭环。[《推理侧的通信：custom all-reduce 与 KV 传输》](/inference-communication-custom-all-reduce-and-kv-transfer.html)转向推理：decode 阶段每层一次几十 KB 的 TP all_reduce，纯延迟主导，NCCL 的固定开销成了主要成本；PD 分离的 KV 传输是点对点大块搬运，不需要归约也不需要 NCCL。两个场景都要用本篇的方法测、用《集合通信原语与代价模型》的模型算，但答案会不一样。
 
 > **8 卡 TP 的 decode，每层一次 128 KB 的 all_reduce，NCCL 要 30 微秒，custom all-reduce 要 10 微秒。这 20 微秒省在哪里？为什么这个方法不能用在训练的梯度同步上？**
 

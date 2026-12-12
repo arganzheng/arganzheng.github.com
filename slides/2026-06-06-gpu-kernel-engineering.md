@@ -292,7 +292,7 @@ m = \max(m_a, m_b),\qquad l = l_a e^{m_a - m} + l_b e^{m_b - m}
 $$
 
 <aside class="notes" markdown="1">
-原文 /shared-memory-reduction-and-softmax.html。online softmax 的合并公式是 FlashAttention 的核心（第八篇）。
+原文 /shared-memory-reduction-and-softmax.html。online softmax 的合并公式是 FlashAttention 的核心（[《Attention Kernel》](/attention-kernels-flashattention-and-pagedattention.html)）。
 结论原文：4096 维 RMSNorm 是 memory-bound 的，naive 慢 10 倍是**归约的形态**；shared 汇总跨 warp 的部分和，**warp shuffle 在寄存器里 5 步完成 warp 内归约**，sync 10 次 → 1 次；online softmax 让一次遍历就够。
 </aside>
 
@@ -557,7 +557,7 @@ flowchart TB
 <aside class="notes" markdown="1">
 原文 /kernel-profiling-testing-and-contribution.html。
 结论原文：ncu 先看 **Speed-of-Light**：访存或算力任一接近 90% 就什么都不用改；**两者都低才是 latency-bound**，再看占用率的限制因素、加 ILP、改完重测。
-补充要点：测试：BF16 rtol 1.6e-2；边界 shape 0、1、769、5125（非 2 的幂、非 tile 倍数）；接入：`TORCH_LIBRARY` + `register_fake` + `opcheck`——才能进 compile 与 vLLM
+补充要点：测试：BF16 rtol 1.6e-2；边界 shape 0、1、769、5125（非 2 的幂、非 tile 倍数）；值比对看不见越界、shared memory 竞争与未初始化读，同一份 pytest 再放在 compute-sanitizer 下跑（memcheck / initcheck 要设 `PYTORCH_NO_CUDA_MEMORY_CACHING=1`，否则 2 MiB 段内的越界不报）；接入：`TORCH_LIBRARY` + `register_fake` + `opcheck`——才能进 compile 与 vLLM
 每个 profiler 数字都要有参照：fused add+RMSNorm 的理论下界是 134 µs，实测 180 µs 就是 74% 带宽，可以接受；实测 400 µs 一定有问题。ncu 默认把时钟锁在基频，报告里的 duration 比 benchmark 慢一些，两者不要直接比。
 </aside>
 

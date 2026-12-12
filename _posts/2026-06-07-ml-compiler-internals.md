@@ -101,7 +101,7 @@ Triton 的 `third_party/` 目录是它的后端插件机制：NVIDIA 和 AMD 各
 %%{init: {"flowchart": {"wrappingWidth": 620}}}%%
 %% 图：一个 Triton kernel 的六层下降，以及每一层由哪一篇打开
 flowchart TB
-  BASE["<b>通用机制：前四篇给出全系列的词汇</b><br/>• 《编译器的骨架》：IR、SSA、数据流分析、pass、渐进式下降<br/>• 《LLVM》：LLVM IR、NVPTX 后端、ptxas<br/>• 《MLIR（上）》：Operation、Region、Dialect、ODS<br/>• 《MLIR（下）》：Pass、Pattern Rewrite、Dialect Conversion"]
+  BASE["<b>通用机制：前四篇给出全系列的词汇</b><br/>• 《编译器的骨架》：IR、SSA、数据流分析、pass、渐进式下降<br/>• 《LLVM》 IR、NVPTX 后端、ptxas<br/>• 《MLIR（上）》：Operation、Region、Dialect、ODS<br/>• 《MLIR（下）》：Pass、Pattern Rewrite、Dialect Conversion"]
   TTIR["<b>Python AST → TTIR：块级张量语义，还没有线程</b><br/>• 《从 Python AST 到 TTIR》：@triton.jit 存下源码，调用时按实参算特化 key；AST 节点逐个变成 tt.load / tt.dot / tt.reduce<br/>• 《AxisInfo》：divisibility、contiguity、constancy——后面每一个向量化决定的输入"]
   TTGIR["<b>TTGIR：layout 进入类型</b><br/>• 《layout 系统与 Linear Layout》：「每个线程持有哪几个元素」第一次被写进 IR<br/>• 写在类型里而不是 pass 的内部状态里，于是每个 pass 都能看到它、改写它"]
   OPT["<b>TTGIR 上的优化：性能是在这一层决定的</b><br/>• 《layout 优化与 Tensor Core 路径》：消 convert_layout，把 tl.dot 接到 mma.sync / wgmma / tcgen05<br/>• 《软件流水》：循环拆成三段、异步拷贝、warp specialization；Gluon 是跳过这些自动决定的正式出口"]

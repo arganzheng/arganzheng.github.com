@@ -8,7 +8,7 @@ catalog: true
 updated: 2026-12-09
 ---
 
-上一篇[《硬件互联：PCIe、NVLink、NVSwitch 与网络拓扑》](/hardware-interconnect-pcie-nvlink-and-topology.html)给出了节点间链路的物理上限：一张 NDR InfiniBand 网卡 400 Gb/s，约 50 GB/s 单向；一张 HDR 200 Gb/s，约 25 GB/s。也给出了它挂在哪里：每张 GPU 配一张网卡，两者在同一个 PCIe switch 下（`nvidia-smi topo -m` 里的 `PIX` 或 `PXB`），走 PCIe 4.0 x16（单向约 32 GB/s）或 PCIe 5.0 x16（单向约 64 GB/s）。这些数字是链路的能力，不是软件能拿到的带宽。软件拿到多少，取决于数据从显存到网线之间经过了什么。
+[《硬件互联：PCIe、NVLink、NVSwitch 与网络拓扑》](/hardware-interconnect-pcie-nvlink-and-topology.html)给出了节点间链路的物理上限：一张 NDR InfiniBand 网卡 400 Gb/s，约 50 GB/s 单向；一张 HDR 200 Gb/s，约 25 GB/s。也给出了它挂在哪里：每张 GPU 配一张网卡，两者在同一个 PCIe switch 下（`nvidia-smi topo -m` 里的 `PIX` 或 `PXB`），走 PCIe 4.0 x16（单向约 32 GB/s）或 PCIe 5.0 x16（单向约 64 GB/s）。这些数字是链路的能力，不是软件能拿到的带宽。软件拿到多少，取决于数据从显存到网线之间经过了什么。
 
 TCP/IP 的路径上有内核协议栈、至少两次内存拷贝和一个必须参与每个包收发的 CPU。这条路径在 10 Gb/s 时代设计得很合理，到 400 Gb/s 时代它的每一段都成了瓶颈：拷贝吃掉内存带宽，协议处理吃掉 CPU 核，中断和上下文切换吃掉延迟。RDMA（Remote Direct Memory Access）把这三件事全部从路径上拿掉：网卡直接读写应用的内存，内核不参与数据面，CPU 只负责下发请求和收完成通知。GPUDirect RDMA 再进一步，让"应用的内存"可以是显存——网卡的 DMA 引擎直接读写 GPU 的 HBM，主机内存彻底退出数据面。
 
@@ -644,7 +644,7 @@ InfiniBand 的链路层信用机制保证不丢：接收方按 buffer 空间发�
 
 ### 1. 网卡怎么 DMA 到显存
 
-PCIe 上任何设备都可以向另一个设备的 BAR（Base Address Register）窗口发起读写事务——这是 PCIe P2P，上一篇讲过。GPU 把一部分显存映射进它的 BAR1（A100 / H100 的 BAR1 大小与显存相当，需要 Large BAR 支持），网卡的 DMA 引擎向 BAR1 里的地址发 PCIe 读写，就直接访问了显存。数据在 PCIe switch 内从网卡的下行口转到 GPU 的下行口，不上 root complex，不进主机内存。
+PCIe 上任何设备都可以向另一个设备的 BAR（Base Address Register）窗口发起读写事务——这是 PCIe P2P，[《硬件互联》](/hardware-interconnect-pcie-nvlink-and-topology.html)讲过。GPU 把一部分显存映射进它的 BAR1（A100 / H100 的 BAR1 大小与显存相当，需要 Large BAR 支持），网卡的 DMA 引擎向 BAR1 里的地址发 PCIe 读写，就直接访问了显存。数据在 PCIe switch 内从网卡的下行口转到 GPU 的下行口，不上 root complex，不进主机内存。
 
 问题在于软件：`ibv_reg_mr` 拿到一个地址，要 pin 页、查物理地址。显存的虚拟地址在 CPU 的页表里没有物理页——它是 GPU 的地址空间。所以 RDMA 驱动需要一个"如何把这个地址翻译成 BAR1 里的总线地址"的插件，有两条路：
 
@@ -1133,7 +1133,7 @@ int main(int argc, char **argv) {
 2. 显存版在 `PIX` 亲和下应与主机内存版接近，换到 `SYS` 亲和的 GPU 后带宽下降、甚至 `ibv_reg_mr` 或 WRITE 失败——这就是 `NCCL_NET_GDR_LEVEL` 默认值的实证。
 3. 把 `-s` 从 8 字节扫到 256 MB，画出的曲线小消息端是 α（约 2 µs 一次 WRITE + 完成），大消息端逼近 min(NIC, PCIe)，与[《集合通信原语与代价模型》](/collective-communication-primitives-and-cost-model.html)的 `cost_model.py` 的 α-β 拐点对照：$$S^* = \alpha \beta \approx 2\,\mu s \times 50\ \text{GB/s} = 100\ \text{KB}$$——小于 100 KB 的消息在这条链路上是延迟主导的。
 
-下一篇进入 NCCL 本身。本篇讲清了网卡能做什么、一次 RDMA WRITE 怎么发出去；[《NCCL 架构：拓扑探测、channel、算法与协议》](/nccl-architecture-topology-channels-algorithms-and-protocols.html)讲 NCCL 如何把 8 卡 × N 节点的 GPU、NVLink、PCIe、网卡组织成若干条 ring 和 tree，为每条建立 P2P / SHM / NET 传输，选算法、选协议、切 channel，让 proxy 线程替 GPU 驱动本篇的 `ncclIbIsend` / `ncclIbIrecv`：
+《NCCL 架构》进入 NCCL 本身。本篇讲清了网卡能做什么、一次 RDMA WRITE 怎么发出去；[《NCCL 架构：拓扑探测、channel、算法与协议》](/nccl-architecture-topology-channels-algorithms-and-protocols.html)讲 NCCL 如何把 8 卡 × N 节点的 GPU、NVLink、PCIe、网卡组织成若干条 ring 和 tree，为每条建立 P2P / SHM / NET 传输，选算法、选协议、切 channel，让 proxy 线程替 GPU 驱动本篇的 `ncclIbIsend` / `ncclIbIrecv`：
 
 > **同一次 8 卡 all_reduce，NCCL 在 NVSwitch 机器上选了 NVLS + Simple，在没有 NVSwitch 的 NVLink 机器上选了 Ring + LL128，在纯 PCIe 机器上只剩 Simple / LL，跨 32 台机器时选了 Tree。它是根据什么做出这三个不同决定的？强行用 `NCCL_ALGO=Ring` 会付出什么？**
 

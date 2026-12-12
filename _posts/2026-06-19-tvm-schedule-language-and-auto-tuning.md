@@ -528,7 +528,7 @@ Table: 各编译器的设计空间对照
 7. Relax 图层 → legalize → 融合的 PrimFunc → DLight / MetaSchedule → 多后端 VM，MLC-LLM 靠它跨 CUDA / Metal / Vulkan / WebGPU。
 8. 设计空间是一条轴：编译器决定一切（XLA、IREE、Inductor）— 用户定 tile（Triton）— 用户定一切（TVM 调度、CUTLASS、Gluon）；风险随位置从"编译器启发式"移向"作者水平与可移植性"。搜索空间的大小取决于正确性由谁保证：原语级形式化检查让 TVM 搜 10⁶，pass 不变量让 Triton 只能列几十个。
 
-十二篇讲完了机制与设计空间，下一篇讲手：编译器开发者的工作台——怎样构建 Triton、跑三层测试、看每一级 IR、二分定位一个错误的 pass、把它缩成 20 行 lit 测试、加一个 pass、读一个 PR。本系列所有真实 IR 都是在这台没有 NVIDIA GPU 的 Mac 上用这些工具跑出来的。
+十二篇讲完了机制与设计空间，《编译器开发者的工作台》讲手：编译器开发者的工作台——怎样构建 Triton、跑三层测试、看每一级 IR、二分定位一个错误的 pass、把它缩成 20 行 lit 测试、加一个 pass、读一个 PR。本系列所有真实 IR 都是在这台没有 NVIDIA GPU 的 Mac 上用这些工具跑出来的。
 
 ## 十一、自测
 

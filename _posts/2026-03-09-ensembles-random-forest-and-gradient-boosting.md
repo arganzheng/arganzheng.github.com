@@ -641,7 +641,7 @@ Table: 梯度提升的学习率与轮数
 
 配套代码：本文全部数字与图由 [`classical-ml/06_ensembles_and_gradient_boosting.py`](https://github.com/arganzheng/ai-learning-labs/blob/main/classical-ml/06_ensembles_and_gradient_boosting.py)（`bagging` / `forest` / `boost_steps` / `boost_hand` / `lr` / `importance` / `tabular` / `budget` / `variance` / `logit` / `early` / `forest_cost` 十二个子实验）与 [`case_06_adult_income.py`](https://github.com/arganzheng/ai-learning-labs/blob/main/classical-ml/case_06_adult_income.py)（第九章案例，首次运行下载 4 MB）产生，CPU 上两三分钟跑完。
 
-前六篇的模型都需要标签。下一篇开始讲**没有标签**时能做什么：聚类——怎么知道一个几十 T 的语料里有哪些主题、各占多少。
+前六篇的模型都需要标签。《聚类》开始讲**没有标签**时能做什么：聚类——怎么知道一个几十 T 的语料里有哪些主题、各占多少。
 
 ## 十一、自测
 

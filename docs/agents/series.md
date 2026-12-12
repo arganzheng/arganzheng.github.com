@@ -62,7 +62,9 @@ Facts that live in the repo are not repeated here. Read them there:
   spare day after 算法 L1, PyTorch, 算法 L3, 预训练, 算法 L7 and 开源贡献. `coding-interview` sits in 2025-12, before the maps.
 - Infra numbers follow this order: 01 Python, 02 C++, 03 PyTorch, 04 Transformer, 05 现代 LLM
   结构, 06 GPU Kernel, 07 ML 编译器 (选修), 08 通信, 09 大规模训练, 10 vLLM, 11 RL, 12 多模态推理,
-  13 多模态训练, 14 算子工程, 15 平台, 16 开源贡献 (横切). Prose cites them as 「Infra 地图 NN」.
+  13 多模态训练, 14 算子工程, 15 平台, 16 开源贡献 (横切). These numbers belong to the
+  roadmap posts; body prose names the series (《大模型推理系统揭秘》, linked when it is earlier), never
+  「Infra 地图 NN」.
 - Keep a series contiguous (daily posts are fine): overview, then body posts, then the recap on
   the last body day. Do not interleave two series.
 - Inserting a series means re-dating (and renumbering in `series.yml`) every later series so

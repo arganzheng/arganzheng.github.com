@@ -11,22 +11,22 @@ catalog: true
 
 《Prompt 与上下文工程：模型这一步该看到什么》是一组共六篇的系列文章，是[《AI 应用工程师学习地图》](/ai-application-engineer-learning-roadmap.html)第二层（L2）的正文。它接在 L1《模型作为组件》之后：L1 讲清了模型这个组件怎么失效、接口是什么、花多少钱；L2 讲**你放进去的东西**——模型在每一步看到的上下文由什么组成、怎么写、怎么约束它的输出、长了怎么办、怎么排列才能命中缓存、怎么像代码一样管理它。
 
-"prompt 工程"这个词到 2026 年已经不够用。生产系统里模型每一步看到的不是一段 prompt，是一个由 system 指令、工具定义、技能说明、对话历史、检索结果、工具返回、记忆片段拼成的**上下文**，几万到几十万 token；一个 agent 任务平均要几十次模型调用，输入与输出 token 的比例接近 100 : 1（Manus 的公开数字）。决定每一步"模型看到什么、看多少、按什么顺序"，是一门有明确机制、有可测指标、有公开最佳实践的工程——Anthropic 把它叫 context engineering，定义是"在推理时为模型策划并维护最优 token 集合的一组策略"。本系列采用这个框架，但从应用工程师的角度写：每一项策略在 L1 的失效模式表上对付哪一条、在 L1 的账上换的是什么。
+"prompt 工程"这个词到 2026 年已经不够用。生产系统里模型每一步看到的不是一段 prompt，是一个由 system 指令、工具定义、技能说明、对话历史、检索结果、工具返回、记忆片段拼成的**上下文**，几万到几十万 token；一个 agent 任务平均要几十次模型调用，输入与输出 token 的比例接近 100 : 1（Manus 的公开数字）。决定每一步"模型看到什么、看多少、按什么顺序"，是一门有明确机制、有可测指标、有公开最佳实践的工程——Anthropic 把它叫 context engineering，定义是"在推理时为模型策划并维护最优 token 集合的一组策略"。本系列采用这个框架，但从应用工程师的角度写：每一项策略在《模型作为组件》的失效模式表上对付哪一条、在《模型作为组件》的账上换的是什么。
 
 它回答的问题是：
 
 > **模型这一步该看到什么、看多少、按什么顺序？怎么让输出可解析、可稳定？上下文长了怎么办？怎么排列才能让缓存命中？怎么像管代码一样管 prompt？[^q0]**
 
-答案分六篇。**[《上下文的解剖》](/anatomy-of-the-context-window.html)**：一次请求里模型看到的一切分几层、各占多少 token、各由谁维护，用 Claude Code 公开的"上下文窗口时间线"与 Manus 的数字做实例，并说明为什么"注意力预算"是有限的（《模型作为组件》的[《失效模式》](/llm-failure-modes-nondeterminism-hallucination-and-context.html)的有效上下文问题在这里变成一个设计约束）。**[《prompt 设计》](/prompt-design-patterns-vs-wording.html)**分开 prompt 里稳定的部分——模式——与不稳定的部分——措辞：2026 年推理模型上哪些经典技巧（few-shot、"一步步想"）失效甚至有害，公开的 system prompt（Anthropic 发布的 claude.ai system prompt、Claude Code 的 system prompt 结构）长什么样，供应商的模型专属 prompting 指南在说什么。**[《结构化输出》](/structured-output-constrained-decoding-and-schema-design.html)**：约束解码的机制（Outlines、XGrammar、llguidance 一类在 vLLM 里的实现，四家 API 的 strict 模式），schema 的设计模式（推理字段在前、拒答出口、枚举收窄），失败的修复与重试，流式部分 JSON。**[《上下文预算与压缩》](/context-budgeting-offloading-and-compaction.html)**是本系列最重要的一篇：给每一部分定配额，超了先卸载（Deep Agents 的 20K token 卸载规则、Manus 的"文件系统即上下文"）、再清理工具结果（Anthropic API 的 context editing）、再压缩（Claude Code 在约 83.5% 处的 auto-compact 与它保留什么、Codex 的两级压缩与服务端加密的 `/responses/compact`、Anthropic 服务端 compaction 的 150K 默认阈值），用子 agent 隔离探索性上下文，用 todo 文件"复述"目标防止漂移。**[《prompt caching 与上下文的排列》](/prompt-caching-and-context-layout.html)**：Anthropic 的显式断点怎么分层放、OpenAI 与 DeepSeek 的自动前缀缓存要什么条件、Gemini 的显式缓存对象与存储费；Manus 的三条规则——前缀稳定、只追加、确定性序列化——以及"屏蔽工具而不是删除工具"这类反直觉的做法；命中率作为生产 agent 的第一指标。**[《prompt 当代码管》](/prompts-as-code-versioning-evals-and-context-vs-retrieval.html)**：放版本库还是 prompt 注册表（Langfuse 的版本与标签、OpenAI 在 Assistants API 关闭后的 Prompts 对象、promptfoo），与模型版本绑定，每次改动跑评测集，用标签做 A/B 与回滚；AGENTS.md 与 SKILL.md 这两个 2025–2026 年成为跨工具标准的 prompt 工件；最后回答"全放上下文、检索、还是 agentic retrieval"的决策，把话题交给 L3。
+答案分六篇。**[《上下文的解剖》](/anatomy-of-the-context-window.html)**：一次请求里模型看到的一切分几层、各占多少 token、各由谁维护，用 Claude Code 公开的"上下文窗口时间线"与 Manus 的数字做实例，并说明为什么"注意力预算"是有限的（《模型作为组件》的[《失效模式》](/llm-failure-modes-nondeterminism-hallucination-and-context.html)的有效上下文问题在这里变成一个设计约束）。**[《prompt 设计》](/prompt-design-patterns-vs-wording.html)**分开 prompt 里稳定的部分——模式——与不稳定的部分——措辞：2026 年推理模型上哪些经典技巧（few-shot、"一步步想"）失效甚至有害，公开的 system prompt（Anthropic 发布的 claude.ai system prompt、Claude Code 的 system prompt 结构）长什么样，供应商的模型专属 prompting 指南在说什么。**[《结构化输出》](/structured-output-constrained-decoding-and-schema-design.html)**：约束解码的机制（Outlines、XGrammar、llguidance 一类在 vLLM 里的实现，四家 API 的 strict 模式），schema 的设计模式（推理字段在前、拒答出口、枚举收窄），失败的修复与重试，流式部分 JSON。**[《上下文预算与压缩》](/context-budgeting-offloading-and-compaction.html)**是本系列最重要的一篇：给每一部分定配额，超了先卸载（Deep Agents 的 20K token 卸载规则、Manus 的"文件系统即上下文"）、再清理工具结果（Anthropic API 的 context editing）、再压缩（Claude Code 在约 83.5% 处的 auto-compact 与它保留什么、Codex 的两级压缩与服务端加密的 `/responses/compact`、Anthropic 服务端 compaction 的 150K 默认阈值），用子 agent 隔离探索性上下文，用 todo 文件"复述"目标防止漂移。**[《prompt caching 与上下文的排列》](/prompt-caching-and-context-layout.html)**：Anthropic 的显式断点怎么分层放、OpenAI 与 DeepSeek 的自动前缀缓存要什么条件、Gemini 的显式缓存对象与存储费；Manus 的三条规则——前缀稳定、只追加、确定性序列化——以及"屏蔽工具而不是删除工具"这类反直觉的做法；命中率作为生产 agent 的第一指标。**[《prompt 当代码管》](/prompts-as-code-versioning-evals-and-context-vs-retrieval.html)**：放版本库还是 prompt 注册表（Langfuse 的版本与标签、OpenAI 在 Assistants API 关闭后的 Prompts 对象、promptfoo），与模型版本绑定，每次改动跑评测集，用标签做 A/B 与回滚；AGENTS.md 与 SKILL.md 这两个 2025–2026 年成为跨工具标准的 prompt 工件；最后回答"全放上下文、检索、还是 agentic retrieval"的决策，把话题交给《检索与知识接入》。
 
-系列的组织原则：**每一项上下文策略都是在 L1 的失效模式与账之间做交换**：
+系列的组织原则：**每一项上下文策略都是在《模型作为组件》的失效模式与账之间做交换**：
 
 - 压缩用一次推理的成本换有效上下文；
 - 缓存用前缀的稳定性换 90% 的输入折价；
 - 结构化输出用 schema 的约束换解析的确定性；
 - few-shot 用 token 换遵循率。
 
-六篇的每一篇都把新引入的手段记回 L1 的两张表。
+六篇的每一篇都把新引入的手段记回《模型作为组件》的两张表。
 
 
 ## 缩写
@@ -55,7 +55,7 @@ catalog: true
 
 ## 适合哪些读者？
 
-### 读完 L1、准备做第一个上下文超过一屏的应用的工程师
+### 读完《模型作为组件》、准备做第一个上下文超过一屏的应用的工程师
 
 你知道模型会失效、知道 token 怎么计费；现在要决定 system prompt 写什么、检索结果放哪、历史留几轮。本系列给你一张预算表与一套排列规则。
 
@@ -74,7 +74,7 @@ catalog: true
 
 ## 系列的整体主线
 
-| 篇 | 主题 | 建立的东西 | 对付 L1 的哪条失效 | 在 L1 的账上换什么 |
+| 篇 | 主题 | 建立的东西 | 对付《模型作为组件》的哪条失效 | 在《模型作为组件》的账上换什么 |
 |---|---|---|---|---|
 | 1 | 上下文的解剖 | 一次请求的分层与 token 构成；注意力预算 | 上下文标称 ≠ 有效 | 建立预算的基线 |
 | 2 | prompt 设计 | 稳定的模式 vs 不稳定的措辞<br/>2026 年的失效技巧<br/>公开 system prompt 的结构 | 指令遵循与 prompt 敏感 | token 换遵循率 |
@@ -104,7 +104,7 @@ Table: 六篇的主题与建立的东西
 
 > 核心问题：**哪些 prompt 技巧在 2026 年的模型上仍然有效、哪些已经失效甚至有害？公开的 system prompt 长什么样？为什么 prompt 要当代码不当文案？[^q2]**
 
-先分层：**模式**（角色与任务的明确陈述、把规则写成可检验的条款、用结构标记分区、给出输出格式、说明工具何时用）是稳定的；**措辞**（具体的句子、例子的选择、语气）是不稳定的——换模型要重调，供应商为每个新模型发 prompting 指南就是证据。然后逐条审视经典技巧：few-shot 在推理模型上何时仍有用（格式与风格）、何时有害（Manus 的经验：模型会模仿例子的模式陷入重复，要引入结构化的变化）；"一步步想"对推理模型是冗余的，OpenAI 与 Anthropic 都建议去掉；负面指令为什么低效、正面替代怎么写；对推理模型的 effort 与 prompt 的关系。用公开材料做实例：Anthropic 发布的 claude.ai 各版本 system prompt（它的结构、它怎样处理知识截止与拒答）、Claude Code system prompt 的分区（语气、工具使用政策、安全约束）、OpenAI 的 GPT-5 prompting guide 里"agentic eagerness"与"tool preamble"两个概念。最后是边界：prompt injection 不是 prompt 设计能解决的（L6）。
+先分层：**模式**（角色与任务的明确陈述、把规则写成可检验的条款、用结构标记分区、给出输出格式、说明工具何时用）是稳定的；**措辞**（具体的句子、例子的选择、语气）是不稳定的——换模型要重调，供应商为每个新模型发 prompting 指南就是证据。然后逐条审视经典技巧：few-shot 在推理模型上何时仍有用（格式与风格）、何时有害（Manus 的经验：模型会模仿例子的模式陷入重复，要引入结构化的变化）；"一步步想"对推理模型是冗余的，OpenAI 与 Anthropic 都建议去掉；负面指令为什么低效、正面替代怎么写；对推理模型的 effort 与 prompt 的关系。用公开材料做实例：Anthropic 发布的 claude.ai 各版本 system prompt（它的结构、它怎样处理知识截止与拒答）、Claude Code system prompt 的分区（语气、工具使用政策、安全约束）、OpenAI 的 GPT-5 prompting guide 里"agentic eagerness"与"tool preamble"两个概念。最后是边界：prompt injection 不是 prompt 设计能解决的（《生产化与运营》）。
 
 ### 3. 结构化输出：约束解码、schema 设计与失败修复
 
@@ -136,7 +136,7 @@ Table: 六篇的主题与建立的东西
 
 > 核心问题：**prompt 放版本库还是注册表？怎么与模型版本绑定？改一个词要跑什么？AGENTS.md 与 SKILL.md 是什么、怎么写？什么时候全放上下文、什么时候检索？[^q6]**
 
-工件：prompt 在版本库里（与代码同步发布、代码审查、diff 可见）还是在注册表里（Langfuse 的不可变版本加可移动标签——`production` / `staging` / `prod-a`，运行时按标签取，改 prompt 不用重新部署；OpenAI 在 Assistants API 关闭后把 Assistants 的"指令 + 工具"束改成只能在控制台创建的 Prompts 对象并建议把 id 放进源码，Prompts 对象本身于 2026-06-03 宣布弃用）；两种做法的取舍与混合。流程：每个 prompt 版本绑定模型版本与参数（effort、`max_tokens`）；改动即发布——跑评测集（《模型作为组件》的[《选型》](/model-selection-beyond-leaderboards.html)的评测集，L5 的方法）、看格式遵循率与任务指标、灰度、可回滚；A/B 用标签随机分流并把 trace 绑到版本。两个跨工具的 prompt 工件：**AGENTS.md**（2025 年 8 月发布的开放格式，六万多个开源项目采用，2025 年 11 月起由 Linux 基金会下的 Agentic AI Foundation 管理——项目的常驻指令：结构、命令、硬规则）与 **SKILL.md**（Anthropic 2025 年 10 月发布、12 月开放为标准，`name` ≤ 64 字符、`description` ≤ 1,024 字符，四十多个客户端支持，`.agents/skills/` 成为中立目录——按需加载的技能，只有描述常驻、正文用到时才进上下文，这正是第四章"渐进披露"的实例）；它们的写法与陷阱（Claude Code 读 CLAUDE.md 不原生读 AGENTS.md、路径不统一）。最后的决策表：**全放上下文**（小而稳定的资料 + 缓存）、**流水线检索**（大语料、高并发问答）、**agentic retrieval**（复杂任务、模型自己决定查什么）——按语料大小、变化频率、查询类型、缓存后的成本四个维度选，交给 L3。
+工件：prompt 在版本库里（与代码同步发布、代码审查、diff 可见）还是在注册表里（Langfuse 的不可变版本加可移动标签——`production` / `staging` / `prod-a`，运行时按标签取，改 prompt 不用重新部署；OpenAI 在 Assistants API 关闭后把 Assistants 的"指令 + 工具"束改成只能在控制台创建的 Prompts 对象并建议把 id 放进源码，Prompts 对象本身于 2026-06-03 宣布弃用）；两种做法的取舍与混合。流程：每个 prompt 版本绑定模型版本与参数（effort、`max_tokens`）；改动即发布——跑评测集（《模型作为组件》的[《选型》](/model-selection-beyond-leaderboards.html)的评测集，《评测、可观测与可追溯》的方法）、看格式遵循率与任务指标、灰度、可回滚；A/B 用标签随机分流并把 trace 绑到版本。两个跨工具的 prompt 工件：**AGENTS.md**（2025 年 8 月发布的开放格式，六万多个开源项目采用，2025 年 11 月起由 Linux 基金会下的 Agentic AI Foundation 管理——项目的常驻指令：结构、命令、硬规则）与 **SKILL.md**（Anthropic 2025 年 10 月发布、12 月开放为标准，`name` ≤ 64 字符、`description` ≤ 1,024 字符，四十多个客户端支持，`.agents/skills/` 成为中立目录——按需加载的技能，只有描述常驻、正文用到时才进上下文，这正是第四章"渐进披露"的实例）；它们的写法与陷阱（Claude Code 读 CLAUDE.md 不原生读 AGENTS.md、路径不统一）。最后的决策表：**全放上下文**（小而稳定的资料 + 缓存）、**流水线检索**（大语料、高并发问答）、**agentic retrieval**（复杂任务、模型自己决定查什么）——按语料大小、变化频率、查询类型、缓存后的成本四个维度选，交给《检索与知识接入》。
 
 ### 7. 系列总结与通关自测
 
@@ -163,7 +163,7 @@ Table: 各篇实践建议的内容
 
 ### 前置要求
 
-- L1《模型作为组件》六篇——本系列大量引用它的失效模式表、契约细节与成本公式，不重复推导；
+- 《模型作为组件》六篇——本系列大量引用它的失效模式表、契约细节与成本公式，不重复推导；
 - 调过任何一家的 API，写过至少一个 system prompt。
 
 ### 版本与事实基线
@@ -179,7 +179,7 @@ Table: 各篇实践建议的内容
 | LangChain Deep Agents | 公开的卸载与截断阈值 |
 | DeepSeek Harness | v0.1 developer preview（2026-08-13）的 SDK 文档中的压缩配置 |
 | AGENTS.md | 开放格式（2025-08）与 Agentic AI Foundation（2025-12） |
-| 研究 | Lost in the Middle、Context Rot、NoLiMa（L1 已引）<br/>*Let Me Speak Freely?*（2024）<br/>Outlines / XGrammar / llguidance 的论文与实现 |
+| 研究 | Lost in the Middle、Context Rot、NoLiMa（《模型作为组件》已引）<br/>*Let Me Speak Freely?*（2024）<br/>Outlines / XGrammar / llguidance 的论文与实现 |
 
 Table: 本系列的版本与事实基线
 
@@ -212,11 +212,11 @@ Table: 本系列的版本与事实基线
 | 工具返回 50K token，该卸载、清理还是压缩？压缩后 CLAUDE.md 还在吗？ | [《上下文预算与压缩》](/context-budgeting-offloading-and-compaction.html) |
 | 命中率 30%，是哪一层在破坏前缀？ | [《prompt caching 与上下文的排列》](/prompt-caching-and-context-layout.html) |
 | 改了 system prompt 的一个词，上线前要做什么？ | [《prompt 当代码管》](/prompts-as-code-versioning-evals-and-context-vs-retrieval.html) |
-| 这份资料该全放、检索还是让 agent 自己查？ | [《prompt 当代码管》](/prompts-as-code-versioning-evals-and-context-vs-retrieval.html) → L3 |
+| 这份资料该全放、检索还是让 agent 自己查？ | [《prompt 当代码管》](/prompts-as-code-versioning-evals-and-context-vs-retrieval.html) → 《检索与知识接入》 |
 
 Table: 读完系列后应能回答的追问
 
-这就是 L2 要建立的能力：**把"模型看到什么"当作一个有预算、有顺序、有版本的工程对象来设计**，而不是一段文案。
+这就是 本系列 要建立的能力：**把"模型看到什么"当作一个有预算、有顺序、有版本的工程对象来设计**，而不是一段文案。
 
 [^q0]: 六篇各答一问，归成五组：
 

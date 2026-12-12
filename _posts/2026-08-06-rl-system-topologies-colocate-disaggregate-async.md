@@ -525,11 +525,11 @@ Table: 三种形态的墙钟、MFU 与配比公式速查
 
 ### 3. 下一篇
 
-三种形态里有两种（共置，以及分离形态的训练池兼职 rollout）要在同一张卡上让训练状态与 KV 池轮流占据显存。[《负载画像》](/rl-step-ledger-flops-bytes-seconds.html)算过搬的字节数（8B 每卡 2.3 GB、32B 9 GB、DeepSeek-V3 规格 47 GB），但没有算它带的隐性代价：推理引擎的 KV 池要重新分配、CUDA graph 要不要重捕获、prefix cache 全部失效、训练器的 allocator 与推理引擎的 allocator 在同一块显存上交替留下的碎片。下一篇进入 vLLM 的 sleep mode 与 `CuMemAllocator`、FSDP 的 offload 路径，把一次切换的每个动作、每条链路、每一秒算出来：
+三种形态里有两种（共置，以及分离形态的训练池兼职 rollout）要在同一张卡上让训练状态与 KV 池轮流占据显存。[《负载画像》](/rl-step-ledger-flops-bytes-seconds.html)算过搬的字节数（8B 每卡 2.3 GB、32B 9 GB、DeepSeek-V3 规格 47 GB），但没有算它带的隐性代价：推理引擎的 KV 池要重新分配、CUDA graph 要不要重捕获、prefix cache 全部失效、训练器的 allocator 与推理引擎的 allocator 在同一块显存上交替留下的碎片。《共置》进入 vLLM 的 sleep mode 与 `CuMemAllocator`、FSDP 的 offload 路径，把一次切换的每个动作、每条链路、每一秒算出来：
 
 > **一个 32B 模型在 8 卡共置。每步开始生成前要把 16 字节/参数的训练状态搬走、把 KV 池建起来，训练前再反过来。每个动作搬多少字节、走哪条链路、要几秒？步时间 5 分钟时这是 2% 还是 20%？**
 
-下一篇：共置——训练器与推理引擎在同一组 GPU 上共存。
+《共置》——训练器与推理引擎在同一组 GPU 上共存。
 
 **实践建议**：用《负载画像》的 `rl_ledger.py` 算出你的任务在全部卡上的 $$T_{thr}$$、$$T_{tail}$$、$$T_{train}$$，代进本篇第五章的三个公式，得到三种形态的墙钟与最优配比；再在 8 卡上分别用 `sync` 与 `colocate_async` 各跑 20 步，对比 `timing_s/gen` 与 reward 曲线——前者的差就是你的长尾，后者的差就是异步的代价。
 

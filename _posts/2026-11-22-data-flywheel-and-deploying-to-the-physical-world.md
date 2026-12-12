@@ -67,7 +67,7 @@ flowchart TB
     F --> Q["<b>bad case 队列</b><br/>• owner<br/>• SLA<br/>• 分类<br/>• 去重"]
     Q --> E["<b>评测集</b><br/>• 每周补<br/>• hold-out<br/>• 版本绑定"]
     E --> I["<b>改进</b><br/>• prompt<br/>• 检索<br/>• 工具描述<br/>• 策略<br/>• 路由"]
-    I --> G["<b>门禁 → 影子 → 灰度</b><br/>（《回归与门禁》 · 《发布工程》）"]
+    I --> G["<b>门禁 → 影子 → 灰度</b><br/>（《回归与门禁》·《发布工程》）"]
     G --> U
     E -->|"几千条真实（输入，理想输出）对"| FT["<b>微调小模型</b><br/>行为优化：编译规则、降成本、提一致性"]
     FT --> G
@@ -108,10 +108,10 @@ Table: 本文的章节安排
 
 | 环 | 做什么 | 常卡在哪 | 出处 |
 |---|---|---|---|
-| 反馈 | 隐式（采纳、修改后提交、重试、放弃、追问、转人工、引用点击）、显式（点踩、评分）、系统（错误、卫士、拒答、越权） | **没有 trace id**——反馈是一句无法处理的抱怨；产品里没有反馈入口或入口太远 | 《评测、可观测与可追溯》的[《回归与门禁》](/regression-gates-silent-model-updates-ab-and-online-evaluation.html)、[《可追溯》](/traceability-record-replay-decision-logs-failure-taxonomy-and-feedback.html)；L7 |
+| 反馈 | 隐式（采纳、修改后提交、重试、放弃、追问、转人工、引用点击）、显式（点踩、评分）、系统（错误、卫士、拒答、越权） | **没有 trace id**——反馈是一句无法处理的抱怨；产品里没有反馈入口或入口太远 | 《评测、可观测与可追溯》的[《回归与门禁》](/regression-gates-silent-model-updates-ab-and-online-evaluation.html)、[《可追溯》](/traceability-record-replay-decision-logs-failure-taxonomy-and-feedback.html)；《产品与体验》 |
 | bad case 队列 | owner、SLA、分类（十一类）、去重计数、状态 | **没有 owner**——进了表没人看；不分类——不知道该改哪层 | 《评测、可观测与可追溯》的[《可追溯》](/traceability-record-replay-decision-logs-failure-taxonomy-and-feedback.html) |
 | 评测集 | 每周从队列补 5–10 条、hold-out、六元组绑定 | **评测集不长**——还是上线时的 50 条；合成集替代真实 | 《评测、可观测与可追溯》的[《评测集》](/eval-sets-the-unit-tests-of-ai-applications.html) |
-| 改进 | 按失败类改对应的层：prompt（L2）、检索（L3）、工具描述与策略（L4）、路由与级联（L1、[《成本工程》](/cost-engineering-from-the-bill-to-cost-per-task.html)） | 改错层（幻觉去调 prompt 而根因是检索）；改动不过门禁直接上 | 《评测、可观测与可追溯》的[《可追溯》](/traceability-record-replay-decision-logs-failure-taxonomy-and-feedback.html)的分类学 |
+| 改进 | 按失败类改对应的层：prompt（《Prompt 与上下文工程》）、检索（《检索与知识接入》）、工具描述与策略（《工具、Agent 与 harness》）、路由与级联（《模型作为组件》、[《成本工程》](/cost-engineering-from-the-bill-to-cost-per-task.html)） | 改错层（幻觉去调 prompt 而根因是检索）；改动不过门禁直接上 | 《评测、可观测与可追溯》的[《可追溯》](/traceability-record-replay-decision-logs-failure-taxonomy-and-feedback.html)的分类学 |
 | 门禁与发布 | 《评测、可观测与可追溯》的[《回归与门禁》](/regression-gates-silent-model-updates-ab-and-online-evaluation.html)、[《发布工程》](/release-engineering-for-ai-features-switches-pinning-runbooks-and-slos.html) | 跳过——"小改动不用评" | [《发布工程》](/release-engineering-for-ai-features-switches-pinning-runbooks-and-slos.html) |
 | 使用 | 新版本产生新反馈 | 在线指标没接——不知道改了有没有用 | 《评测、可观测与可追溯》的[《回归与门禁》](/regression-gates-silent-model-updates-ab-and-online-evaluation.html) |
 
@@ -301,7 +301,7 @@ flowchart TB
 
 ## 七、同构与差异
 
-| 数字世界（[《发布工程》](/release-engineering-for-ai-features-switches-pinning-runbooks-and-slos.html)、L5） | 物理世界 | 差异 |
+| 数字世界（[《发布工程》](/release-engineering-for-ai-features-switches-pinning-runbooks-and-slos.html)、《评测、可观测与可追溯》） | 物理世界 | 差异 |
 |---|---|---|
 | 门禁（评测集 × k） | 仿真 + 安全案例 | 后者是结构化论证与监管工件，通过门槛更严 |
 | 影子模式 | 影子模式 | 同构 |

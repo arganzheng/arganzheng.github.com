@@ -33,7 +33,7 @@ updated: 2026-12-11
 | [10 下降到 LLVM](/triton-compiler-lowering-tritongpu-to-llvm.html) | tile 级 op 怎样变成每线程指令？ | 张量 → 每线程 struct<br/>`applyLinearLayout` 把基向量 XOR 成地址算术<br/>`load` 按 `vec` 发谓词 `ld.global.vN`<br/>`reduce` 三级由规约维落在 register / lane / warp 位决定<br/>`mma.sync` 内联汇编与 `ldmatrix`<br/>`convert_layout` 三条路<br/>`AllocateSharedMemory` 着色复用<br/>`Membar` 区间相交插 barrier | rowsum：7 加 + 5 shuffle + 16 字节<br/>matmul 64 条 `mma.sync`、26 条 `ldmatrix`、24 条 `cp.async`、10 个 barrier<br/>流水线缓冲 32 KB、epilogue scratch 16 KB 复用其中一段、`ttg.shared = 32768` |
 | [11 缓存与运行时](/triton-compiler-ptx-cubin-cache-runtime-and-amd.html) | 编译流水线怎样组织、产物去哪、AMD 有什么不同？ | `compile()` 按阶段表逐级、`metadata` 累积、缓存组原子<br/>key 五成分<br/>dump / override<br/>惰性加载、运行时生成的 C launcher、`cuLaunchKernelEx`<br/>AMD：layout pass 共用、`#amd_mfma`、自己的流水器、LLVM 直出 ISA、无第二编译器 | `triton_key` 含 `libtriton.so` 哈希<br/>34 个元数据字段<br/>block = `32 × num_warps`<br/>gfx942：wave 64、MFMA 32×32×8、144 VGPR、0 spill、`Occupancy 3` |
 | [12 TVM](/tvm-schedule-language-and-auto-tuning.html) | 另一条路怎么走？ | 算法 / 调度分离<br/>block 是算法、循环是调度<br/>原语带形式化前置条件<br/>DLight 规则 = Triton 自动决定的显式版<br/>MetaSchedule 搜带采样点的 trace<br/>设计空间是一条轴 | CPU 1089 → 52 μs<br/>Metal 700 GFLOP/s<br/>DLight `storage_align(…, 16, 8)` 代替 swizzle<br/>MetaSchedule 空间 10⁴–10⁶ vs Triton autotune 几十个 |
-| [13 工作台](/ml-compiler-developer-workbench.html) | 怎样改它、测它、定位它？ | macOS 可构建，假 `ptxas` 编到 PTX<br/>lit 277 文件 9.5 s、gtest 毫秒、pytest 需 GPU<br/>`MLIR_ENABLE_DUMP` 72 份<br/>二分八步<br/>lit 两种断言<br/>加 pass 七步<br/>读 PR 倒序 | `lit < 20`<br/>`--run-reproducer`<br/>`TRITON_INTERPRET=1` 是编译器 / kernel 的分界线 |
+| [13 工作台](/ml-compiler-developer-workbench.html) | 怎样改它、测它、定位它？ | macOS 可构建，假 `ptxas` 编到 PTX<br/>lit 277 文件 9.5 s、gtest 毫秒、pytest 需 GPU<br/>`MLIR_ENABLE_DUMP` 72 份<br/>二分八步<br/>性能回归：固定 config → TTGIR 结构差异 → `USE_IR_LOC=ttgir` 归因 → `git bisect run`<br/>lit 两种断言<br/>加 pass 七步<br/>读 PR 倒序 | `lit < 20`<br/>`--run-reproducer`<br/>`TRITON_INTERPRET=1` 是编译器 / kernel 的分界线 |
 
 Table: 十三篇的核心问题、结论与必记
 
@@ -125,7 +125,7 @@ Table: 本文的章节安排
 
 ### 13. 第十三篇：工作台
 
-**结论**：Triton 编译器在 macOS 上可构建，假 `ptxas` 让 `compile()` 跑到 PTX，AMD 路径无需工具；三层测试的成本差三个量级；`MLIR_ENABLE_DUMP` 给出完整 pass 表；二分定位八步、大半不需要 GPU；lit 的两种断言与最小化原则；加 pass 七步；读 PR 倒序。**总纲的问题**：固定复现 → 排除 LLVM / `ptxas` → dump 每级 IR → 解释器判界 → 用 `triton.compile("X.ttgir")` 二分 72 份 IR → 锁定 pass、diff → 最小化到 10–30 行 → 写 lit 并确认先失败。
+**结论**：Triton 编译器在 macOS 上可构建，假 `ptxas` 让 `compile()` 跑到 PTX，AMD 路径无需工具；三层测试的成本差三个量级；`MLIR_ENABLE_DUMP` 给出完整 pass 表；二分定位八步、大半不需要 GPU；性能回归先固定 config 确认变慢，再翻译成两份 TTGIR 的结构差异，用 `USE_IR_LOC=ttgir` 的采样确认、逐 pass 对比与 `git bisect run` 定位；lit 的两种断言与最小化原则；加 pass 七步；读 PR 倒序。**总纲的问题**：固定复现 → 排除 LLVM / `ptxas` → dump 每级 IR → 解释器判界 → 用 `triton.compile("X.ttgir")` 二分 72 份 IR → 锁定 pass、diff → 最小化到 10–30 行 → 写 lit 并确认先失败。
 
 **常见误解**：改编译器必须有 GPU；lit 测试要从 Python 生成（模板明说那不是最小）；pytest 是唯一的测试层。
 

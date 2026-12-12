@@ -19,7 +19,7 @@ date: 2026-05-23 20:00:00
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 150}}}%%
-%% 图：多模态系列全景：理解线与生成线在第九篇交汇
+%% 图：多模态系列全景：理解线与生成线在《自回归图像生成与统一模型》交汇
 flowchart TB
     subgraph U["理解线：其他模态 → token → LLM"]
         direction TB

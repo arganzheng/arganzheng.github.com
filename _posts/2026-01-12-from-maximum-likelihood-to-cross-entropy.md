@@ -8,7 +8,7 @@ catalog: true
 updated: 2026-09-30
 ---
 
-训练日志里跳动的那个数字——loss 从 11 降到 2 点几——是什么？它从哪来？为什么是那个公式？这一篇给出完整的答案：从上一篇"语言模型是条件分布"的定义出发，用一个自然的原则（**让训练数据出现的概率最大**），三步推出它。这三步是后面所有 loss 的模板：SFT、奖励模型、DPO 都是同一个式子换一个概率。然后讲模型是怎么把一堆实数变成概率的（softmax），以及温度、top-k、top-p 在这个分布上做了什么。
+训练日志里跳动的那个数字——loss 从 11 降到 2 点几——是什么？它从哪来？为什么是那个公式？这一篇给出完整的答案：从[《概率入门》](/probability-basics-language-model-as-conditional-distribution.html)"语言模型是条件分布"的定义出发，用一个自然的原则（**让训练数据出现的概率最大**），三步推出它。这三步是后面所有 loss 的模板：SFT、奖励模型、DPO 都是同一个式子换一个概率。然后讲模型是怎么把一堆实数变成概率的（softmax），以及温度、top-k、top-p 在这个分布上做了什么。
 
 这一篇是全系列最重要的一篇之一：**loss 是训练的全部驱动力**——模型的每一次参数更新，都是朝着"让这个数变小"的方向走的。不理解它，就看不懂训练曲线、看不懂 SFT 为什么要 mask、看不懂奖励模型和 DPO 的公式为什么长那样。所以本文不吝篇幅：每一步都有一个能手算的例子，文中所有数字与图都由配套脚本 [`math-for-ai/05_mle_to_cross_entropy.py`](https://github.com/arganzheng/ai-learning-labs/blob/main/math-for-ai/05_mle_to_cross_entropy.py) 跑出（输出在 `expected/`）。
 
@@ -74,7 +74,7 @@ flowchart TB
 | 步 | 问题 | 回答 | 章 |
 |---|---|---|---|
 | 起点 | 模型有一堆参数 $$\theta$$，训练数据摆在面前，$$\theta$$ 该取什么？ | **最大似然**：取让训练数据出现概率最大的那个 | 二 |
-| 对象 | 语言模型的"训练数据出现的概率"是什么 | 逐 token 条件概率的乘积（上一篇的链式法则） | 三 |
+| 对象 | 语言模型的"训练数据出现的概率"是什么 | 逐 token 条件概率的乘积（[《概率入门》](/probability-basics-language-model-as-conditional-distribution.html)的链式法则） | 三 |
 | 推导 | 从"概率最大"到训练日志里那个 loss | 取对数 → 取负 → 除以 token 数，得到每 token 负对数似然 $$-\frac{1}{T}\sum_t \log p_\theta(x_t \mid x_{<t})$$，别名交叉熵 | 四 |
 | 推广 | SFT、奖励模型、DPO 的 loss 从哪来 | 同一个 $$-\log$$，换里面的概率 | 五 |
 | 检查 | 训练第一步 loss 应该是多少 | $$\ln V$$；偏离说明有 bug | 六 |
@@ -152,7 +152,7 @@ float64 能表示的最小正数约 $$2.2 \times 10^{-308}$$，而 $$0.01^{1000}
 
 ### 1. 三个 token 的玩具模型
 
-硬币只有正反两面、每次抛不看历史。语言模型是它的加强版：词表有 $$V$$ 面（Llama-3 是 128,256 面），而且**每一步的概率取决于前面已经出现的 token**。上一篇把它写成 $$p_\theta(x_t \mid x_{<t})$$：给定前文，下一个 token 的分布。
+硬币只有正反两面、每次抛不看历史。语言模型是它的加强版：词表有 $$V$$ 面（Llama-3 是 128,256 面），而且**每一步的概率取决于前面已经出现的 token**。[《概率入门》](/probability-basics-language-model-as-conditional-distribution.html)把它写成 $$p_\theta(x_t \mid x_{<t})$$：给定前文，下一个 token 的分布。
 
 用一个能手算的规模看清楚：词表只有三个 token `a` `b` `c`，模型只看上一个 token（这叫二元模型，bigram），于是"参数 $$\theta$$"就是一张 3 × 3 的表——行是上一个 token，列是下一个 token 的概率。两个候选参数：
 
@@ -174,7 +174,7 @@ Table: 候选参数 $$\theta_2$$——接近"什么都不知道"
 
 ### 2. 一句话的概率
 
-训练数据是一句话：`a b a c a b`。它在某个 $$\theta$$ 下"出现的概率"是多少？上一篇的链式法则：整句的概率 = 第一个 token 的概率 × 第二个在第一个之后的概率 × 第三个在前两个之后的概率 × ……（第一个 token 没有前文，这里略去不算）。每个位置查一次表，把查到的数乘起来：
+训练数据是一句话：`a b a c a b`。它在某个 $$\theta$$ 下"出现的概率"是多少？[《概率入门》](/probability-basics-language-model-as-conditional-distribution.html)的链式法则：整句的概率 = 第一个 token 的概率 × 第二个在第一个之后的概率 × 第三个在前两个之后的概率 × ……（第一个 token 没有前文，这里略去不算）。每个位置查一次表，把查到的数乘起来：
 
 ![训练句子 a b a c a b：θ₁ 与 θ₂ 在每个位置给"真实的下一个 token"的概率，以及逐位相乘的结果](/img/in-post/math-05-toy-lm-likelihood.svg)
 
@@ -239,7 +239,7 @@ $$
 
 ### 4. 为什么叫交叉熵
 
-同一个量还有另一个名字：**交叉熵**（cross-entropy）。下一篇会给出信息论的定义：用分布 $$q$$ 去编码来自分布 $$p$$ 的数据，平均要花的码长是
+同一个量还有另一个名字：**交叉熵**（cross-entropy）。《熵、交叉熵与 KL》会给出信息论的定义：用分布 $$q$$ 去编码来自分布 $$p$$ 的数据，平均要花的码长是
 
 $$
 H(p, q) = -\sum_x p(x)\log q(x)
@@ -255,9 +255,9 @@ $$
 |---|---|---|
 | 预训练 | $$p_\theta(x_t \mid x_{<t})$$，对**全部** token 求和 | 上面的推导 |
 | SFT（监督微调） | 同上，但**只对回答部分**求和 | prompt 部分的 token 不算 loss——用一个 0/1 的 **loss mask** 乘上去。模型只学"怎么回答"，不学"怎么提问" |
-| 奖励模型 | $$P(y_w \succ y_l) = \sigma(r(y_w) - r(y_l))$$ | 把 $$p_\theta$$ 换成"回答 A 比回答 B 好"的概率（下一篇 Bradley-Terry）；loss 是 $$-\log\sigma(r_w - r_l)$$ |
-| DPO | 奖励模型的概率里 $$r$$ 再换成 $$\beta\log\frac{\pi_\theta}{\pi_{\text{ref}}}$$ | 下一篇推出 |
-| 分类（L2） | $$p_\theta(\text{真实类别} \mid \text{输入})$$ | 逻辑回归、任何分类头 |
+| 奖励模型 | $$P(y_w \succ y_l) = \sigma(r(y_w) - r(y_l))$$ | 把 $$p_\theta$$ 换成"回答 A 比回答 B 好"的概率（《熵、交叉熵与 KL》 Bradley-Terry）；loss 是 $$-\log\sigma(r_w - r_l)$$ |
+| DPO | 奖励模型的概率里 $$r$$ 再换成 $$\beta\log\frac{\pi_\theta}{\pi_{\text{ref}}}$$ | 《熵、交叉熵与 KL》推出 |
+| 分类（《LLM 时代的经典机器学习》） | $$p_\theta(\text{真实类别} \mid \text{输入})$$ | 逻辑回归、任何分类头 |
 
 Table: 同一个负对数似然模板下的各种 loss
 
@@ -323,7 +323,7 @@ Table: 一个小模型上四种情况的 loss 轨迹
 
 ### 1. 从 logits 到概率
 
-模型最后一层输出的是 $$V$$ 个**实数**（可正可负、不归一），叫 **logits**，记作 $$z = (z_1, \dots, z_V)$$。上一篇说分布要非负、和为 1，logits 都不满足。**softmax** 把它们变成分布：
+模型最后一层输出的是 $$V$$ 个**实数**（可正可负、不归一），叫 **logits**，记作 $$z = (z_1, \dots, z_V)$$。[《概率入门》](/probability-basics-language-model-as-conditional-distribution.html)说分布要非负、和为 1，logits 都不满足。**softmax** 把它们变成分布：
 
 $$
 p_j = \frac{e^{z_j}}{\sum_{k=1}^{V} e^{z_k}}
@@ -389,7 +389,7 @@ Table: 同一组 logits，直接算 softmax 溢出成 NaN，先减最大值则�
 
 Table: GPT-2 在一个"确定"位置与一个"开放"位置的输出分布（␣ 表示 token 自带的前导空格）
 
-第一个位置下一个词几乎只有一个可能，GPT-2 把 96.6% 押在 `␣America` 上；第二个位置可以接很多种说法（`␣the capital of the French Republic`、`␣a gritty bastion of French`、`␣Paris`……），概率摊到了上千个 token 上，第一名只有 8.5%。**困惑度**（下一篇）度量的就是这种平均的分散程度：确定的位置贡献接近 0 的 loss，开放的位置贡献几个 nat。
+第一个位置下一个词几乎只有一个可能，GPT-2 把 96.6% 押在 `␣America` 上；第二个位置可以接很多种说法（`␣the capital of the French Republic`、`␣a gritty bastion of French`、`␣Paris`……），概率摊到了上千个 token 上，第一名只有 8.5%。**困惑度**（《熵、交叉熵与 KL》）度量的就是这种平均的分散程度：确定的位置贡献接近 0 的 loss，开放的位置贡献几个 nat。
 
 ## 八、温度与采样
 
@@ -469,7 +469,7 @@ Table: 一条 nanoGPT 训练日志的三行与它们的含义
 
 **四个读法**：
 
-1. **困惑度**（perplexity，PPL）$$= e^{\text{loss}}$$，读作"模型在每个位置像是在 PPL 个等可能的选项里猜"。从 64 猜到 5，是这次训练做的全部事情。下一篇给它信息论的定义。
+1. **困惑度**（perplexity，PPL）$$= e^{\text{loss}}$$，读作"模型在每个位置像是在 PPL 个等可能的选项里猜"。从 64 猜到 5，是这次训练做的全部事情。《熵、交叉熵与 KL》给它信息论的定义。
 2. **bits/char** $$= \text{loss} / \ln 2$$。2.4 bit/字符——作为对比，英文文本用 gzip 压缩约 2–2.5 bit/字符，好的大模型能到 1 bit 以下。**语言模型就是压缩器**，loss 就是压缩率。
 3. **train 与 val 的差距**：前 500 步两条线重合（模型还没能力记住训练集），之后 train 持续低于 val 且差距拉大——模型开始记住训练集特有的东西。这个规模的数据（1M 字符）配 0.8M 参数，继续训会过拟合；《LLM 时代的经典机器学习》的[《什么是学习》](/what-is-learning-splits-generalization-and-bias-variance.html)讲划分与泛化的判据。
 4. **下降速度**：前 250 步从 4.17 掉到 2.85（每步 0.005），后 250 步从 1.72 掉到 1.66（每步 0.0002）——loss 曲线几乎总是这个形状：先快后慢，双对数坐标上近似直线（[《统计推断与拟合》](/statistical-inference-and-fitting-scaling-laws.html)的幂律）。
@@ -545,7 +545,7 @@ Table: 一条 nanoGPT 训练日志的三行与它们的含义
 
    </details>
 
-下一篇进入信息论：熵、交叉熵、KL 三个量的定义与关系，KL 的方向与"对齐降低多样性"是什么关系，以及从 KL 约束的最优策略一路推出 DPO。
+《熵、交叉熵与 KL》进入信息论：熵、交叉熵、KL 三个量的定义与关系，KL 的方向与"对齐降低多样性"是什么关系，以及从 KL 约束的最优策略一路推出 DPO。
 
 配套代码：[`math-for-ai/05_mle_to_cross_entropy.py`](https://github.com/arganzheng/ai-learning-labs/blob/main/math-for-ai/05_mle_to_cross_entropy.py)——硬币似然曲线、玩具语言模型、下溢演示、softmax 对拍与溢出、nanoGPT 首步 loss 与三种 bug、GPT-2 上的温度 / top-k / top-p、Qwen2.5 chat 模板的 loss mask、奖励模型曲线、读日志；本文全部图与数字由它生成，输出在 `expected/`。
 

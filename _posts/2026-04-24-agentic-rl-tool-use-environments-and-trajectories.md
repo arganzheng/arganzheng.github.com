@@ -398,7 +398,7 @@ gantt
 
 B 跑完就进缓冲区，它腾出的槽位立刻开始 D；训练器凑够一批就更新，不等 A。A 跨过两次更新，它的三段分别由 v1、v2、v3 生成，所以 $$\log \pi_{old}$$ 要按段记下生成它的版本；到更新 3 时 A 的第一段已落后两个版本，下一段说的落后步数上限 $$k$$ 管的就是这个距离。
 
-最后一条是 off-policy 的来源，修正靠[《在线 RL》](/online-rl-ppo-grpo-and-the-rlhf-trio.html)的重要性比（按轮算，每轮记录生成它的策略版本的 $$\log \pi_{old}$$）与限制"落后步数"（缓冲区里超过 $$k$$ 步的轨迹丢弃）。$$k$$ = 1–4 在多数报告里几乎无损（按轮的比值只修每轮自己那一段，整条轨迹的 off-policy 程度是各轮之积，$$k$$ 大了仍会偏）。**Infra 地图 11 [《RL 后训练基础设施》](/rl-post-training-infrastructure.html)的最难部分——异步 rollout、多版本权重、按轮的 off-policy 修正——是被 Agent 环境逼出来的**，单轮 RLVR 只是让它变得划算，多轮让它变得必需。
+最后一条是 off-policy 的来源，修正靠[《在线 RL》](/online-rl-ppo-grpo-and-the-rlhf-trio.html)的重要性比（按轮算，每轮记录生成它的策略版本的 $$\log \pi_{old}$$）与限制"落后步数"（缓冲区里超过 $$k$$ 步的轨迹丢弃）。$$k$$ = 1–4 在多数报告里几乎无损（按轮的比值只修每轮自己那一段，整条轨迹的 off-policy 程度是各轮之积，$$k$$ 大了仍会偏）。**[《RL 后训练基础设施》](/rl-post-training-infrastructure.html)的最难部分——异步 rollout、多版本权重、按轮的 off-policy 修正——是被 Agent 环境逼出来的**，单轮 RLVR 只是让它变得划算，多轮让它变得必需。
 
 ### 3. 一步的账：环境与模型
 
@@ -525,7 +525,7 @@ def rollout(policy, tok, task, max_turns=6):
 Table: Agent RL 的规则与公式小结
 
 
-到此，用奖励改策略的全部形态讲完了：学出来的奖励（二、三、四篇）、验证出来的奖励（五、六篇）。下一篇讲奖励的第三种来源——另一个模型的分布：蒸馏。
+到此，用奖励改策略的全部形态讲完了：学出来的奖励（二、三、四篇）、验证出来的奖励（五、六篇）。《蒸馏》讲奖励的第三种来源——另一个模型的分布：蒸馏。
 
 配套资料：本篇没有配套实验；第十章的骨架可在 [ai-learning-labs/post-training](https://github.com/arganzheng/ai-learning-labs/tree/main/post-training) 里[《SFT》](/sft-data-chat-template-loss-mask-and-peft.html)的环境上配一张 16–24 GB 的 GPU 运行。
 

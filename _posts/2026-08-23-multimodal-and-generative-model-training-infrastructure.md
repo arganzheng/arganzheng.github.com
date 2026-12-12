@@ -85,7 +85,7 @@ Table: LLM 训练与多模态 / 生成模型训练在系统上的差别
 
 ### 现有材料的断层
 
-- **算法侧的材料**（算法地图 L7[《多模态》](/multimodal-from-vision-encoders-to-diffusion.html)系列）讲 VLM 的结构与对齐训练、扩散的数学与训练配方，系统成本只算到「一张图多少 FLOPs」；
+- **算法侧的材料**（算法地图[《多模态》](/multimodal-from-vision-encoders-to-diffusion.html)系列）讲 VLM 的结构与对齐训练、扩散的数学与训练配方，系统成本只算到「一张图多少 FLOPs」；
 - **大规模训练的材料**（本地图的[《大规模训练工程》](/large-scale-training-from-parallelism-to-fault-tolerance.html)）以 LLM 为对象，数据管线一篇讲的是文本的离线分词与打包；
 - **框架文档**告诉你每个开关是什么（`--freeze-ViT`、`--packing-seq-length`、`prompt_dropout_prob`、`--cache_latents`），不告诉你给定模型与数据该怎样选、各自的代价是多少；
 - **论文与技术报告**（各家视频模型、VLM 的报告）各讲一套自己的数据管线和并行配置，口径各不相同，无法直接比较。

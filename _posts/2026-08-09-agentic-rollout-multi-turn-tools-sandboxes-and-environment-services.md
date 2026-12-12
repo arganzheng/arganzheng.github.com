@@ -521,11 +521,11 @@ VLM（vision-language model，视觉语言模型） 的 Agent（GUI 操作、网
 
 ### 3. 下一篇
 
-前八篇把机制讲完了：结构与编程模型、样本通路、权重同步、账、形态、显存换手、异步、环境。每一个机制在 verl 里都有实现，但到现在为止只是"落点"——一个文件名、一个函数名。下一篇从 `main_ppo` 的入口开始，按"一个配置文件怎样变成一组 Ray worker、一步训练怎样在它们之间流动"的顺序把这些落点串成一条线：单控制器、worker 组与分发装饰器、资源池与共置、rollout server、checkpoint engine、replay buffer、agent loop；末尾用一节看 slime（少一层抽象）与 AReaL（异步优先）在这条线的哪几段做了不同的选择：
+前八篇把机制讲完了：结构与编程模型、样本通路、权重同步、账、形态、显存换手、异步、环境。每一个机制在 verl 里都有实现，但到现在为止只是"落点"——一个文件名、一个函数名。《verl 源码导读》从 `main_ppo` 的入口开始，按"一个配置文件怎样变成一组 Ray worker、一步训练怎样在它们之间流动"的顺序把这些落点串成一条线：单控制器、worker 组与分发装饰器、资源池与共置、rollout server、checkpoint engine、replay buffer、agent loop；末尾用一节看 slime（少一层抽象）与 AReaL（异步优先）在这条线的哪几段做了不同的选择：
 
 > **一步在 verl 里走一整圈：一条样本从推理引擎进训练器，一个 bf16 参数从优化器更新完成到推理引擎用它生成下一个 token，各经过哪些函数、哪些进程、哪条链路？slime 和 AReaL 在这一圈的哪一段做了不同的选择？**
 
-下一篇：verl 源码导读——从一个 GRPO 配置追到每个 worker。
+《verl 源码导读》——从一个 GRPO 配置追到每个 worker。
 
 **实践建议**：不需要 SWE-bench 规模。用 verl 的 `tool_agent_loop` 接一个最小的沙箱工具（一个容器池 + 一个 `execute` 跑 `python -c`），在 8 卡上用小模型跑几十步的多轮 RL；记三条曲线：每步的环境时间分布（各轨迹的墙钟直方图）、推理引擎的前缀缓存命中率（vLLM 日志里周期打印的 prefix cache hit rate，或 Prometheus 的 `vllm:prefix_cache_hits` / `vllm:prefix_cache_queries`）、GPU 的空闲比例（`rollouter/idle_ratio` 或 nvidia-smi 的采样）。然后把在飞轨迹数翻倍，看命中率掉多少、prefill 时间涨多少——那就是本篇第三章第 2 节的账在你的配置下的样子。
 

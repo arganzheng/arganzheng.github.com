@@ -1281,7 +1281,7 @@ flowchart TB
     OV["<b>SpeculativeConfig.hf_config_override</b><br/>• model_type → deepseek_mtp<br/>• architectures → DeepSeekMTPModel<br/>• n_predict = num_nextn_predict_layers"]
     R["<b>ModelRegistry</b><br/>• _SPECULATIVE_DECODING_MODELS<br/>• DeepSeekMTPModel → deepseek_mtp.DeepSeekMTP"]
     D["<b>Draft 模型 DeepSeekMTP</b><br/>• 只加载 MTP 层的权重<br/>• 与 target 共享 embedding、lm_head"]
-    P["<b>EagleProposer</b><br/>串行跑 K 步 draft，第六篇"]
+    P["<b>EagleProposer</b><br/>串行跑 K 步 draft，《GPU 执行》"]
     CK --> T
     CK --> OV --> R --> D
     T -->|"最后一层 hidden states"| P

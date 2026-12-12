@@ -80,7 +80,7 @@ flowchart LR
 ![web Pod 从创建到 Ready：五个时刻的关键字段](/img/in-post/kubernetes-native-baseline-pod-lifecycle.svg){: style="max-height: 440px"}
 
 <aside class="notes" markdown="1">
-原文：[《读本系列需要的 Kubernetes 最小集》](/kubernetes-native-baseline-for-ai-workloads.html)。按概念讲：对象与控制器、Pod、工作负载、Pod 网络、Service、调度、存储、权限、扩缩容，每个概念一张图一个例子，不需要 GPU。
+原文：[《读本系列需要的 Kubernetes 最小集》](/kubernetes-native-baseline-for-ai-workloads.html)。按概念讲：对象与控制器、Pod、工作负载、Pod 网络、Service、调度、存储、配置与密钥、权限、扩缩容，每个概念一张图一个例子，不需要 GPU。
 图：创建 → 调度（绑定、PodScheduled）→ 建沙箱（PodReadyToStartContainers）→ 容器启动（Running 但未 Ready）→ readinessProbe 通过（Ready）。Running 不等于 Ready；Indexed Job 只编号，调度器逐个放 Pod；配额、落位与就绪是三关。
 Pod 是 API 里的对象；节点上从外到内是沙箱、容器、进程：一个沙箱（runc 下是 pause 进程加它占住的网络、IPC、UTS 命名空间和 /dev/shm），一个或多个容器，每个容器一个主进程。cgroup 不属于沙箱：kubelet 建 Pod 级 cgroup，pause 和每个容器在它下面各有一个子 cgroup。
 </aside>
@@ -533,6 +533,7 @@ READ 与 WRITE 用同一套 MR、QP、CQ：读请求不带数据，B 的网卡�
 ### 常见误区
 
 - 「阈值调准了就不会过配」——反应式的结构性代价
+- 「缩容删掉一个组，在途请求会自己写完」——vLLM `--shutdown-timeout` 默认 0，SIGTERM 即中止；要 `preStop` sleep + 排空 + 足够长的宽限期
 
 ---
 

@@ -114,7 +114,7 @@ SGLang 与 vLLM 两个 LLM serving 主项目都把扩散 / 全模态并入了自
 - **理解类的材料**（[《大模型推理系统揭秘》的《请求形态的扩展：multi-LoRA 与多模态》](/request-shapes-multi-lora-and-multimodal.html)、[《现代 LLM 结构》的《多模态：vision encoder 的算量与 image token 的 KV 代价》](/multimodal-vision-encoder-cost-and-image-token-kv.html)）分别讲引擎里的机制与一张图的成本，没有把编码段放进一个服务的账：多图与视频让首 token 延迟涨多少、缓存命中省多少、编码阶段什么时候值得单独部署；
 - **论文**（xDiT / PipeFusion、DistriFusion、TeaCache、SVDQuant、Sparse VideoGen、Radial Attention、CausVid、Self-Forcing）各讲一个机制与它的加速比，不讲这些机制怎样叠加、在一张账上各占多少、什么时候互斥；
 - **框架文档**告诉你每个 flag 是什么（`--ulysses-degree`、`--enable-cfg-parallel`、`--enable-teacache`），不告诉你给定模型、分辨率与 GPU 该选哪个、为什么；
-- **算法侧的材料**（算法地图 L7《多模态》系列里讲扩散的三篇——[《扩散模型（上）：DDPM》](/diffusion-models-ddpm-score-matching-and-flow-matching.html)、[《扩散模型（下）：score matching、flow matching 与 classifier-free guidance》](/score-matching-flow-matching-and-classifier-free-guidance.html)、[《Latent diffusion、DiT 与文生图配方》](/latent-diffusion-dit-and-text-to-image-recipes.html)）讲扩散的数学、模型结构与训练配方，成本只算到"一张图多少 FLOPs"；
+- **算法侧的材料**（算法地图《多模态》系列里讲扩散的三篇——[《扩散模型（上）：DDPM》](/diffusion-models-ddpm-score-matching-and-flow-matching.html)、[《扩散模型（下）：score matching、flow matching 与 classifier-free guidance》](/score-matching-flow-matching-and-classifier-free-guidance.html)、[《Latent diffusion、DiT 与文生图配方》](/latent-diffusion-dit-and-text-to-image-recipes.html)）讲扩散的数学、模型结构与训练配方，成本只算到"一张图多少 FLOPs"；
 - **一线经验**散在三个引擎的 benchmark 页、issue 与博客里，用的模型、分辨率、GPU 各不相同，无法直接比较。
 
 本系列想填补的是从"能用 vLLM 起一个 VLM 服务""能用 diffusers 跑出一张图"到"能解释一个带图请求的首 token 为什么慢、能为一个生成服务选引擎、定并行度、开哪些加速、解释它的每张图为什么花这么多秒、这么多钱"之间的那段路。
@@ -178,16 +178,16 @@ flowchart TB
 
 十篇与它们各自覆盖的内容：
 
-1. [《理解类负载》](/vlm-inference-what-an-image-costs-in-llm-serving.html)：理解类负载 —— 一张图在 LLM serving 里多花了什么（编码器的算量账 · 多图与视频让 prefill 膨胀 · 图像 token 的 KV · 编码结果缓存 · 编码阶段单独部署）
-2. [《负载画像》](/diffusion-inference-workload-anatomy-and-cost-ledger.html)：负载画像 —— 一次生成的三段：FLOPs、显存、时间账（token 数公式 · 线性项与 attention 项 · 为什么单请求就 compute-bound · 与 LLM 的对照 · 四个放大器）
-3. [《单卡执行》](/single-gpu-diffusion-execution-attention-compile-quantization-offload.html)：单卡执行 —— 换 MFU：attention 后端、编译、量化、offload（FA3 / SageAttention · torch.compile 与 CUDA graph · FP8 / SVDQuant INT4 · 三段的 offload · VAE 分块）
-4. [《跨步冗余》](/timestep-redundancy-caching-and-step-skipping.html)：跨步冗余 —— 换 FLOPs 的系数：缓存与跳步（相邻步为什么相似 · TeaCache / FBCache / Cache-DiT 一族 · 命中率 → 加速比 · 与 CFG / SP / 少步的交互）
+1. [《理解类负载》](/vlm-inference-what-an-image-costs-in-llm-serving.html) —— 一张图在 LLM serving 里多花了什么（编码器的算量账 · 多图与视频让 prefill 膨胀 · 图像 token 的 KV · 编码结果缓存 · 编码阶段单独部署）
+2. [《负载画像》](/diffusion-inference-workload-anatomy-and-cost-ledger.html) —— 一次生成的三段：FLOPs、显存、时间账（token 数公式 · 线性项与 attention 项 · 为什么单请求就 compute-bound · 与 LLM 的对照 · 四个放大器）
+3. [《单卡执行》](/single-gpu-diffusion-execution-attention-compile-quantization-offload.html) —— 换 MFU：attention 后端、编译、量化、offload（FA3 / SageAttention · torch.compile 与 CUDA graph · FP8 / SVDQuant INT4 · 三段的 offload · VAE 分块）
+4. [《跨步冗余》](/timestep-redundancy-caching-and-step-skipping.html) —— 换 FLOPs 的系数：缓存与跳步（相邻步为什么相似 · TeaCache / FBCache / Cache-DiT 一族 · 命中率 → 加速比 · 与 CFG / SP / 少步的交互）
 5. [《视频：长序列 attention》](/video-diffusion-long-sequence-attention-and-sparsity.html)：视频 —— attention 占七成之后：长序列的账与稀疏化（3D VAE 与时空 patch · 十万 token 的 4·L·N²·d · Sparse VideoGen / Radial / STA · Amdahl）
-6. [《多卡并行》](/multi-gpu-diffusion-parallelism-usp-cfg-pipefusion.html)：多卡并行 —— 用通信换墙钟：为什么不是张量并行（Ulysses / Ring / USP · CFG 并行 · PipeFusion 与 DistriFusion · Parallel VAE · NVLink vs PCIe）
-7. [《少步与自回归》](/few-step-and-autoregressive-video-generation-systems.html)：少步与自回归 —— 改步数这个乘数：蒸馏之后与流式之后（4 步 / 1 步的账 · 哪些优化失效 · StreamDiffusion · CausVid / Self-Forcing 与 KV cache 的回归）
-8. [《serving 形态》](/diffusion-serving-shapes-batching-disaggregation-and-cost.html)：serving 形态 —— 请求、批、三段分离、附件、异步任务与成本（batch 为什么几乎不提吞吐 · 时长可预测的调度 · 文本编码器 / DiT / VAE 分离 · LoRA / ControlNet · /v1/videos）
+6. [《多卡并行》](/multi-gpu-diffusion-parallelism-usp-cfg-pipefusion.html) —— 用通信换墙钟：为什么不是张量并行（Ulysses / Ring / USP · CFG 并行 · PipeFusion 与 DistriFusion · Parallel VAE · NVLink vs PCIe）
+7. [《少步与自回归》](/few-step-and-autoregressive-video-generation-systems.html) —— 改步数这个乘数：蒸馏之后与流式之后（4 步 / 1 步的账 · 哪些优化失效 · StreamDiffusion · CausVid / Self-Forcing 与 KV cache 的回归）
+8. [《serving 形态》](/diffusion-serving-shapes-batching-disaggregation-and-cost.html) —— 请求、批、三段分离、附件、异步任务与成本（batch 为什么几乎不提吞吐 · 时长可预测的调度 · 文本编码器 / DiT / VAE 分离 · LoRA / ControlNet · /v1/videos）
 9. [《三个引擎的对照》](/diffusion-engines-compared-sglang-diffusion-vllm-omni-xdit.html)：三个引擎的对照导读 —— 同一张图的请求在 SGLang Diffusion、vLLM-Omni、xDiT 里各走过什么（进程模型 · pipeline 抽象 · 并行组 · attention 后端 · 缓存 hook · 调度器 · API 层 · 分歧点）
-10. [《配置、评测与排障》](/diffusion-inference-configuration-evaluation-and-troubleshooting.html)：配置、评测与排障 —— 从一张卡的推导到一条伪影的排查 配置推导顺序 · 性能与质量的评测方法 · 确定性 · 常见故障
+10. [《配置、评测与排障》](/diffusion-inference-configuration-evaluation-and-troubleshooting.html) —— 从一张卡的推导到一条伪影的排查 配置推导顺序 · 性能与质量的评测方法 · 确定性 · 常见故障
 
 三条交织的线索：
 

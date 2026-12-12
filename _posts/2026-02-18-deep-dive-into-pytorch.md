@@ -63,7 +63,7 @@ flowchart TB
 
 > **PyTorch 如何把张量计算表达成可求导、可扩展、可优化、可分布式执行的深度学习系统？[^q0]**
 
-[《AI 算法工程师学习地图》](/ai-algorithm-engineer-learning-roadmap.html) L1 的[《算法工程师的工具箱》](/tooling-for-ai-algorithm-engineers.html)讲 PyTorch 的"用"——五个对象、二十行训练循环、显存的账——本系列讲"改"：Dispatcher、Autograd 引擎、编译、分布式。算法方向的读者按需读。
+[《AI 算法工程师学习地图》](/ai-algorithm-engineer-learning-roadmap.html)的[《算法工程师的工具箱》](/tooling-for-ai-algorithm-engineers.html)讲 PyTorch 的"用"——五个对象、二十行训练循环、显存的账——本系列讲"改"：Dispatcher、Autograd 引擎、编译、分布式。算法方向的读者按需读。
 
 ## 缩写
 

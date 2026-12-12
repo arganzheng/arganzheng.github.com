@@ -225,7 +225,7 @@ $$
 \min_{a, b} \sum_i (y_i - a x_i - b)^2
 $$
 
-对 $$a, b$$ 求导令为零（上一篇的工具），得到闭式解：
+对 $$a, b$$ 求导令为零（[《导数、梯度与链式法则》](/derivatives-gradients-chain-rule-and-policy-gradient.html)的工具），得到闭式解：
 
 $$
 a = \frac{\sum_i (x_i - \bar x)(y_i - \bar y)}{\sum_i (x_i - \bar x)^2}, \qquad b = \bar y - a \bar x
@@ -253,7 +253,7 @@ $$
 
 ### 3. 非线性拟合
 
-$$L(N, D) = E + A/N^\alpha + B/D^\beta$$ 有五个未知常数，且不能整体取对数变成直线（有常数项 $$E$$）。这类问题用**非线性最小二乘**：从一个初始猜测出发，用梯度法迭代地调五个常数让残差平方和最小——就是上一篇的梯度下降用在"拟合"上。Chinchilla 实际用的是 Huber loss（对离群点不那么敏感的平方和变体）和 L-BFGS 优化器，但这些细节不重要，重要的是：**拟合就是最小化一个 loss，与训练模型是同一件事**。
+$$L(N, D) = E + A/N^\alpha + B/D^\beta$$ 有五个未知常数，且不能整体取对数变成直线（有常数项 $$E$$）。这类问题用**非线性最小二乘**：从一个初始猜测出发，用梯度法迭代地调五个常数让残差平方和最小——就是[《导数、梯度与链式法则》](/derivatives-gradients-chain-rule-and-policy-gradient.html)的梯度下降用在"拟合"上。Chinchilla 实际用的是 Huber loss（对离群点不那么敏感的平方和变体）和 L-BFGS 优化器，但这些细节不重要，重要的是：**拟合就是最小化一个 loss，与训练模型是同一件事**。
 
 ## 六、scaling law 算例
 
@@ -311,7 +311,7 @@ Table: 8B 模型在两种数据量下的 Chinchilla 预测 loss
 
 ![L(N, D) 的等 loss 线（灰）与三条等算力线 6ND = 1e21 / 1e23 / 1e25（彩）；每条等算力线上 loss 最小的点是它与某条等 loss 线相切的地方；三个最优点连成一条斜线](/img/in-post/math-08-chinchilla-isoflop.svg)
 
-灰线是 $$L$$ 相等的点（等 loss 线），彩线是算力相等的点（$$6ND = C$$，双对数坐标上是斜率 −1 的直线）。沿一条等算力线走——参数多一点、数据少一点，或反过来——loss 先降后升，最低点是它与等 loss 线**相切**的地方，与上一篇拉格朗日乘子那张图是同一个几何。这是上一篇第七章的带约束极值：
+灰线是 $$L$$ 相等的点（等 loss 线），彩线是算力相等的点（$$6ND = C$$，双对数坐标上是斜率 −1 的直线）。沿一条等算力线走——参数多一点、数据少一点，或反过来——loss 先降后升，最低点是它与等 loss 线**相切**的地方，与[《导数、梯度与链式法则》](/derivatives-gradients-chain-rule-and-policy-gradient.html)拉格朗日乘子那张图是同一个几何。这是《导数、梯度与链式法则》第七章的带约束极值：
 
 $$
 \mathcal{L}(N, D, \lambda) = E + \frac{A}{N^\alpha} + \frac{B}{D^\beta} - \lambda\,(6ND - C)

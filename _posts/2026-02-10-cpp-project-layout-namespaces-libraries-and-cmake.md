@@ -1158,7 +1158,7 @@ Table: 本篇补上的机制：命名空间
 
 Java 工程师需要放弃的第三个直觉：**"一个包就是一个 jar"**——命名空间、目录、库是三个独立的维度，PyTorch 只是让它们大致对齐。
 
-下一篇[《值、引用与所有权》](/cpp-value-semantics-ownership-and-raii.html)进入对象模型：`at::Tensor y = x;` 之后 `y` 和 `x` 是什么关系，数据什么时候被释放。
+[《值、引用与所有权》](/cpp-value-semantics-ownership-and-raii.html)进入对象模型：`at::Tensor y = x;` 之后 `y` 和 `x` 是什么关系，数据什么时候被释放。
 
 ## 八、自测
 

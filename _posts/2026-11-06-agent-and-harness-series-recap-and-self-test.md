@@ -41,12 +41,12 @@ flowchart TB
 | [第一篇：最小循环](/anatomy-of-the-agent-loop.html) | 循环的最小形态与失控点？ | 40 行 + 四个卫士 + 两个出口才能上生产<br/>Codex 三层（`submission_loop` → turn → 编排器），DeepSeek Harness 日志驱动<br/>能用工作流就不用 agent | 编排器：审批 → 沙箱首试 → `never` / `on-request` 不升级；"模型可见 ⟺ 已记录" |
 | [第二篇：工具与 MCP](/tool-calling-mcp-tool-search-and-programmatic-tool-calling.html) | 工具的生态协议？ | MCP 2026-07-28 无状态核心、扩展框架、授权加固<br/>描述从模型视角写<br/>tool search 换预算付缓存<br/>PTC 让中间结果不进上下文 | AAIF 治理、SDK 十亿下载<br/>DCR → CIMD<br/>`resource` 绑定受众<br/>四家的 PTC<br/>二十个以上工具用 tool search |
 | [第三篇：运行时](/agent-runtime-sessions-persistence-and-durable-execution.html) | 第三种服务形态？ | 事件溯源会话日志是核心<br/>durable execution<br/>挂起释放 worker<br/>托管 / 库 / 自托管三种交付 | Agents API 2026-09-10、九家沙箱、无额外费、86% 失败响应减少；resume / fork / replay 同一流 |
-| [第四篇：上下文与子 agent](/long-horizon-context-management-and-subagents.html) | L2 策略的实现？子 agent？ | `spill` / 截断规则 → 修剪 → `compact*` / `compaction` 五包<br/>plan / todo / goal<br/>子 agent 三形态<br/>DeepSeek Harness 能拉起 Claude Code 与 Codex | 多 agent 约 15 倍 token<br/>"无 >10K token 的项"<br/>subagent vs agent teams 表 |
+| [第四篇：上下文与子 agent](/long-horizon-context-management-and-subagents.html) | 《Prompt 与上下文工程》策略的实现？子 agent？ | `spill` / 截断规则 → 修剪 → `compact*` / `compaction` 五包<br/>plan / todo / goal<br/>子 agent 三形态<br/>DeepSeek Harness 能拉起 Claude Code 与 Codex | 多 agent 约 15 倍 token<br/>"无 >10K token 的项"<br/>subagent vs agent teams 表 |
 | [第五篇：权限与沙箱](/permissions-sandboxes-and-security-boundaries-for-agents.html) | 怎么压低错误上限？ | 四层缺一不可：权限档、审批策略、执行策略（`execpolicy` Starlark + Guardian）、沙箱（三平台）<br/>Claude Code 六步 deny 高于一切<br/>PocketOS 五环三环在基础设施 | `:read-only` / `:workspace` / `:danger-full-access`<br/>allow / prompt / forbidden 带 `match` / `not_match`<br/>审批疲劳用策略化授权 |
 | [第六篇：源码对照](/coding-agent-harness-comparison-codex-deepseek-harness-claude-code.html) | 四个 harness 各怎么选？ | 十二维表<br/>取舍主轴是状态在对象 / 日志、压缩加密 / 可读、权限策略语言 / 规则 / 插件、沙箱原生 / 接缝、模型耦合深 / 浅<br/>三种交付形态 | Rust 单核 vs TS 一切皆插件 vs 闭源 + SDK vs Python 轻量；Minimal 模式 |
 | [第七篇：多 agent](/multi-agent-orchestration-handoff-and-a2a.html) | 何时需要、哪种模式？ | 三个理由（隔离、并行、专业化）<br/>orchestrator-workers / handoff / 层级<br/>agent teams 实验<br/>MCP 管工具 A2A 管 agent | 15 倍<br/>缓存不共享<br/>trace 是树<br/>三层评测 |
 | [第八篇：记忆与人](/agent-memory-and-human-in-the-loop.html) | 会话之外靠什么？ | 记忆是检索（写 / 取 / 忘、带来源）<br/>六级人机分工每级换验证<br/>本体把验证前移到结构 | 25 KB<br/>六级表<br/>风险五级<br/>提案先于落库 |
-| [第九篇：可靠性与评测](/agent-reliability-evaluation-and-operations.html) | 可靠吗？怎么运营？ | 十类失败只一类是异常<br/>幂等 / 预算 / 部分结果 / 校验<br/>轨迹评测六维<br/>基准只缩范围<br/>三级 trace + 面板十项 + 门禁 | Terminal-Bench 90.6 / 30.0 / 31.2；demo 到生产十二行清单 |
+| [第九篇：可靠性与评测](/agent-reliability-evaluation-and-operations.html) | 可靠吗？怎么运营？ | 十类失败只一类是异常<br/>规则 + judge 打类、抽检校准<br/>幂等 / 预算 / 部分结果 / 校验<br/>轨迹评测六维<br/>基准只缩范围<br/>三级 trace + 面板十项 + 门禁 | Terminal-Bench 90.6 / 30.0 / 31.2；demo 到生产十二行清单 |
 
 Table: 九篇的核心问题、结论与必记
 
@@ -148,7 +148,7 @@ Table: 本文的章节安排
 
 ### 9. 第九篇：可靠性与评测
 
-**结论**：十类失败一类异常；幂等（`call_id` / 业务键、"已存在"不算失败）、四种预算同一出口、部分结果格式、"已完成"要佐证；轨迹评测六维、评测集从 trace 采固定环境、录制回放；基准四局限只缩范围；三级 trace + 决策点日志、面板十项、在线 judge、变更门禁；demo 到生产十二行。
+**结论**：十类失败一类异常；检测时规则能判的不调模型，探针与异常动作给候选、其余交 judge，根因优先，judge 的标签抽检算 kappa 后才上面板；幂等（`call_id` / 业务键、"已存在"不算失败）、四种预算同一出口、部分结果格式、"已完成"要佐证；轨迹评测六维、评测集从 trace 采固定环境、录制回放；基准四局限只缩范围；三级 trace + 决策点日志、面板十项、在线 judge、变更门禁；demo 到生产十二行。
 
 **常见误解**：
 
@@ -163,7 +163,7 @@ Table: 本文的章节安排
 模型只做两件事——决定下一步、读结果。[《最小 agent 循环的解剖》](/anatomy-of-the-agent-loop.html)立框，其余七篇各填一格：协议、运行时、上下文、权限、协调、记忆与人、可靠性。[《源码级对照》](/coding-agent-harness-comparison-codex-deepseek-harness-claude-code.html)的十二维表就是这个框的一次实例化。
 
 ```mermaid
-%% 图：模型只做两件事，其余全是 harness——中间是模型：决定下一步、读结果；围着它的一圈是九篇各填的格：循环与卫士（一）、工具协议（二）、运行时与日志（三）、上下文管理（四）、权限与沙箱（五）、多 agent 协调（七）、记忆与人（八）、可靠性与运营（九）；第六篇用十二维表把这一圈实例化到四个 harness
+%% 图：模型只做两件事，其余全是 harness——中间是模型：决定下一步、读结果；围着它的一圈是九篇各填的格：循环与卫士（一）、工具协议（二）、运行时与日志（三）、上下文管理（四）、权限与沙箱（五）、多 agent 协调（七）、记忆与人（八）、可靠性与运营（九）；《源码级对照》用十二维表把这一圈实例化到四个 harness
 flowchart TB
     subgraph H["harness：循环之外的一切"]
         direction TB
@@ -198,11 +198,11 @@ harness 的首要价值是压低上限，其次才是让模型更能干。
 ```mermaid
 %% 图：能自动验证到什么程度就能自主到什么程度：验证能力决定自主级别，权限范围决定错误上限，两者共同决定审批粒度
 flowchart TB
-    V["验证能力（测试 · 策略 · 本体规则 · 评测）"] -->|"决定"| A["自主级别（第八篇六级）"]
-    P["权限范围（第五篇四层）"] -->|"决定"| U["错误上限"]
+    V["验证能力（测试 · 策略 · 本体规则 · 评测）"] -->|"决定"| A["自主级别（《memory 与 human-in-the-loop》六级）"]
+    P["权限范围（《权限、沙箱与安全边界》四层）"] -->|"决定"| U["错误上限"]
     A --> R["审批粒度（分级 · 批一类 · Guardian）"]
     U --> R
-    L["会话日志（第三篇）"] -->|"支撑"| T["轨迹评测 · 录制回放 · 树状 trace（第九篇）"]
+    L["会话日志（《agent 运行时》）"] -->|"支撑"| T["轨迹评测 · 录制回放 · 树状 trace（《可靠性、评测与运营 agent》）"]
     T -->|"回归与在线 judge"| V
     C["上下文管理（第四篇）· 子 agent（第四、七篇）"] -->|"决定"| B["预算与成本（15×）"]
     B --> R
@@ -372,7 +372,7 @@ Table: 常见误区与正确说法
 1. 一个团队要做"自动处理客户退款申请"的 agent：读申请与订单 → 查政策 → 判断 → 执行退款 → 通知客户。用[《最小 agent 循环的解剖》](/anatomy-of-the-agent-loop.html)、[《权限、沙箱与安全边界》](/permissions-sandboxes-and-security-boundaries-for-agents.html)与[《memory 与 human-in-the-loop》](/agent-memory-and-human-in-the-loop.html)设计它的循环、权限与自主级别。
 
    <details markdown="1"><summary>答案</summary>
-   循环：主体是工作流（五步固定），"查政策"一步嵌一个有步数上限的检索循环（L3）；四个卫士与部分结果出口。权限：读申请、订单、政策只读自动；"执行退款"是不可逆对外动作——执行策略 `prompt`，金额超过阈值二次确认或 `forbidden` 走人工；"通知客户"是对外发送——确认；工具是本体式的动作（`refund(order, amount)` 有校验：金额 ≤ 订单额、订单状态允许、发起人有权限）而不是裸支付 API；凭据不在 agent 可读处、退款 token 只能退款。自主级别：起步在 3 级（判断自动、退款确认），积累评测后对小额、政策明确的用规则批一类（4 级），大额永远确认；退款先生成提案再由人批量审阅（5 级的中间物）。
+   循环：主体是工作流（五步固定），"查政策"一步嵌一个有步数上限的检索循环（《检索与知识接入》）；四个卫士与部分结果出口。权限：读申请、订单、政策只读自动；"执行退款"是不可逆对外动作——执行策略 `prompt`，金额超过阈值二次确认或 `forbidden` 走人工；"通知客户"是对外发送——确认；工具是本体式的动作（`refund(order, amount)` 有校验：金额 ≤ 订单额、订单状态允许、发起人有权限）而不是裸支付 API；凭据不在 agent 可读处、退款 token 只能退款。自主级别：起步在 3 级（判断自动、退款确认），积累评测后对小额、政策明确的用规则批一类（4 级），大额永远确认；退款先生成提案再由人批量审阅（5 级的中间物）。
    </details>
 
 2. 一个 coding agent 在第 30 步删了一个不该删的目录。用[《权限、沙箱与安全边界》](/permissions-sandboxes-and-security-boundaries-for-agents.html)的四层与[《可靠性、评测与运营 agent》](/agent-reliability-evaluation-and-operations.html)的失败分类分析：哪层失守、属于哪类失败、事后要改什么。
@@ -393,17 +393,17 @@ Table: 常见误区与正确说法
    代码有测试、lint、类型检查——自动验证循环让 agent 几十步自主并能走到后台 PR（5–6 级）。业务动作没有测试、错误直接影响客户——验证只能靠人，停在逐个确认。自动驾驶不可逆且验证成本极高——每升一级 SAE 要重建验证体系（仿真、影子模式），所以花十几年。本体把业务动作的验证前移到结构（类型、规则、权限、提案）——不是事后跑测试而是事前约束，让业务 agent 有了"部分自动验证"，能到 4–5 级。
    </details>
 
-5. 把本系列九篇对应到 L1 的七条失效模式与 L2、L3 的关键结论：每篇主要防哪条、用了前面哪些层的东西。
+5. 把本系列九篇对应到《模型作为组件》的七条失效模式与《Prompt 与上下文工程》、《检索与知识接入》的关键结论：每篇主要防哪条、用了前面哪些层的东西。
 
    <details markdown="1"><summary>答案</summary>
-   1. [《最小 agent 循环的解剖》](/anatomy-of-the-agent-loop.html)：防非确定性的死循环（卫士），用 L1 工具协议；
+   1. [《最小 agent 循环的解剖》](/anatomy-of-the-agent-loop.html)：防非确定性的死循环（卫士），用《模型作为组件》的工具协议；
    2. [《工具调用与 MCP》](/tool-calling-mcp-tool-search-and-programmatic-tool-calling.html)：防指令遵循（用错工具）与上下文（定义占预算），用《模型作为组件》的[《API 契约（一）》](/llm-api-contract-messages-tools-structured-output-and-streaming.html)、《Prompt 与上下文工程》的[《prompt caching 与上下文的排列》](/prompt-caching-and-context-layout.html)缓存；
    3. [《agent 运行时》](/agent-runtime-sessions-persistence-and-durable-execution.html)：防"任务丢了"与供应商锁定，用《模型作为组件》的[《API 契约（二）》](/reasoning-models-as-components-thinking-effort-and-state.html)推理状态（重放不重跑）；
    4. [《长任务的上下文管理与子 agent》](/long-horizon-context-management-and-subagents.html)：防上下文标称 ≠ 有效与预算耗尽，是《Prompt 与上下文工程》的[《上下文预算与压缩》](/context-budgeting-offloading-and-compaction.html)的实现，子 agent 用《Prompt 与上下文工程》的[《上下文的解剖》](/anatomy-of-the-context-window.html)隔离；
    5. [《权限、沙箱与安全边界》](/permissions-sandboxes-and-security-boundaries-for-agents.html)：防越界，是《模型作为组件》的[《失效模式》](/llm-failure-modes-nondeterminism-hallucination-and-context.html) PocketOS 的答案，工具返回不可信来自《模型作为组件》的[《API 契约（一）》](/llm-api-contract-messages-tools-structured-output-and-streaming.html)；
    6. [《源码级对照》](/coding-agent-harness-comparison-codex-deepseek-harness-claude-code.html)：综合；
    7. [《多 agent》](/multi-agent-orchestration-handoff-and-a2a.html)：防预算耗尽（15 倍），缓存不共享来自《Prompt 与上下文工程》的[《prompt caching 与上下文的排列》](/prompt-caching-and-context-layout.html)；
-   8. [《memory 与 human-in-the-loop》](/agent-memory-and-human-in-the-loop.html)：防不可逆错误（人）与知识截止（记忆是 L3 的检索，本体是《检索与知识接入》的[《结构化知识》](/structured-knowledge-sql-ontology-and-graphrag.html)）；
+   8. [《memory 与 human-in-the-loop》](/agent-memory-and-human-in-the-loop.html)：防不可逆错误（人）与知识截止（记忆是《检索与知识接入》的检索，本体是《检索与知识接入》的[《结构化知识》](/structured-knowledge-sql-ontology-and-graphrag.html)）；
    9. [《可靠性、评测与运营 agent》](/agent-reliability-evaluation-and-operations.html)：验证全部，评测集方法来自《模型作为组件》的[《选型》](/model-selection-beyond-leaderboards.html)、《检索与知识接入》的[《检索评测与运营》](/retrieval-evaluation-and-operations.html)。
    </details>
 
@@ -552,13 +552,13 @@ Table: 掌握程度的判据
 
 本系列讲的是模型之外的一切：循环、工具的协议、运行时、长任务的上下文与子 agent、权限与沙箱、多 agent、记忆与人机分工、可靠性。agent 的能力怎么训出来、检索怎么取、评测方法论本身、注入的完整防御体系、这些步骤怎么呈现给用户，都紧邻这一层而不在本系列范围内。往外走有这些方向：
 
-- **agent 能力的训练**——工具调用数据、多轮环境、RL 属于[算法地图](/ai-algorithm-engineer-learning-roadmap.html) L5；RL 的 rollout 基础设施属于 [Infra 地图](/ai-infra-learning-roadmap.html) 10。
-- **检索**——agentic retrieval 的实现、三类检索、解析分块与检索评测属于 [L3《检索与知识接入》](/retrieval-and-knowledge-access.html)，它同时是本系列的前置（检索作为工具、本体）；本系列只把检索当作一类工具。
-- **评测方法论本身**——评测集怎么建与运营、judge 怎么校准、trace 的结构与 OpenTelemetry GenAI 语义约定、失败分类学、物理世界的仿真，见 [L5《评测、可观测与可追溯》](/evaluation-observability-and-traceability.html)；本系列的[《可靠性、评测与运营 agent》](/agent-reliability-evaluation-and-operations.html)用了轨迹评测、trace、录制回放与在线 judge，只讲 agent 专属的轨迹评测。
-- **prompt injection 的完整防御体系**——分层防御，连着网关、成本预算、发布与回滚、治理与审计，见 [L6《生产化与运营》](/production-and-operations-for-ai-applications.html)；本系列[《权限、沙箱与安全边界》](/permissions-sandboxes-and-security-boundaries-for-agents.html)里的"工具返回不可信"是它的输入，讲它只讲权限与沙箱设计的那一面。
-- **agent 的产品形态**——步骤怎么呈现给用户、审批的交互设计、后台 agent 的形态、信任的建立与校准，见 [L7《产品与体验》](/ai-product-and-experience.html)。
+- **agent 能力的训练**——工具调用数据、多轮环境、RL 属于[算法地图](/ai-algorithm-engineer-learning-roadmap.html)的[《后训练》](/post-training-from-sft-to-verifiable-rewards.html)系列；RL 的 rollout 基础设施属于 [Infra 地图](/ai-infra-learning-roadmap.html)的[《RL 后训练基础设施》](/rl-post-training-infrastructure.html)系列。
+- **检索**——agentic retrieval 的实现、三类检索、解析分块与检索评测属于 [《检索与知识接入》](/retrieval-and-knowledge-access.html)，它同时是本系列的前置（检索作为工具、本体）；本系列只把检索当作一类工具。
+- **评测方法论本身**——评测集怎么建与运营、judge 怎么校准、trace 的结构与 OpenTelemetry GenAI 语义约定、失败分类学、物理世界的仿真，见 [《评测、可观测与可追溯》](/evaluation-observability-and-traceability.html)；本系列的[《可靠性、评测与运营 agent》](/agent-reliability-evaluation-and-operations.html)用了轨迹评测、trace、录制回放与在线 judge，只讲 agent 专属的轨迹评测。
+- **prompt injection 的完整防御体系**——分层防御，连着网关、成本预算、发布与回滚、治理与审计，见 [《生产化与运营》](/production-and-operations-for-ai-applications.html)；本系列[《权限、沙箱与安全边界》](/permissions-sandboxes-and-security-boundaries-for-agents.html)里的"工具返回不可信"是它的输入，讲它只讲权限与沙箱设计的那一面。
+- **agent 的产品形态**——步骤怎么呈现给用户、审批的交互设计、后台 agent 的形态、信任的建立与校准，见 [《产品与体验》](/ai-product-and-experience.html)。
 - **物理世界的 agent**——自动驾驶的 harness 在地图里作为对照案例，本系列只在[《memory 与 human-in-the-loop》](/agent-memory-and-human-in-the-loop.html)的人机分工里引用它的 SAE 分级。
-- **前置**——[L1《模型作为组件》](/model-as-a-component.html)（工具调用协议、失效模式、推理状态、成本）、[L2《Prompt 与上下文工程》](/prompt-and-context-engineering.html)（预算、压缩、缓存），以及上面提到的 L3。
+- **前置**——[《模型作为组件》](/model-as-a-component.html)（工具调用协议、失效模式、推理状态、成本）、[《Prompt 与上下文工程》](/prompt-and-context-engineering.html)（预算、压缩、缓存），以及上面提到的《检索与知识接入》。
 - **地图定位**——本系列在整张地图上的位置（L4）见[《AI 应用工程师学习地图》](/ai-application-engineer-learning-roadmap.html)，三张地图的分工见[《AI 全栈学习地图》](/ai-fullstack-learning-roadmap.html)。
 
 回到总纲：[《工具、Agent 与 harness：模型怎么从回答变成做事》](/tools-agents-and-harness.html)。

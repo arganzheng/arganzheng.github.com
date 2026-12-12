@@ -162,7 +162,7 @@ Table: 架构视图中的位置与学习层的对应
 |---|---|---|
 | 失效模式 | 非确定性（同一输入不同输出）、幻觉（自信地编造）、指令遵循不稳、上下文窗口上限与"中间遗忘"、知识截止、对 prompt 微小改动的敏感 | 每一条都对应后面某一层的应对手段；先知道病，再学药 |
 | API 契约 | 消息与角色（system / user / assistant / tool）、tool calling、structured output（JSON schema）、多模态输入（图片 / 音频 / 文件）、流式输出、prompt caching、批处理接口、推理模型的 reasoning 参数 | OpenAI 兼容格式已是事实标准，自托管引擎（vLLM 等）也提供同一接口；学一次，处处可用 |
-| 成本与延迟形态 | 按输入 / 输出 token 计费，输出贵数倍<br/>缓存命中的输入折价<br/>首 token 延迟（TTFT）与逐 token 速度<br/>长上下文让 TTFT 线性增长<br/>推理模型的"思考"token 既花钱又花时间 | 这是 L6 成本与延迟优化的账本；理解 prefill / decode 的差别只需要 Infra 地图 10 前两篇的结论 |
+| 成本与延迟形态 | 按输入 / 输出 token 计费，输出贵数倍<br/>缓存命中的输入折价<br/>首 token 延迟（TTFT）与逐 token 速度<br/>长上下文让 TTFT 线性增长<br/>推理模型的"思考"token 既花钱又花时间 | 这是 L6 成本与延迟优化的账本；理解 prefill / decode 的差别只需要 Infra 地图《大模型推理系统揭秘》系列里[《为什么 LLM Serving 比传统 DL 推理难？》](/why-llm-serving-is-hard.html)与[《如何衡量一个 LLM Serving 系统？》](/how-to-measure-llm-serving.html)的结论 |
 | 模型选型 | 闭源 API vs 开源自托管<br/>推理模型 vs 非推理模型<br/>大模型 vs 小模型分流<br/>embedding 模型与 rerank 模型<br/>多模态能力<br/>上下文长度<br/>排行榜的局限（污染、与自己任务的相关性） | 选型的正确方法是用自己的评测集（L5）跑一遍，不是看榜 |
 | 客户端工程 | 重试与退避、超时、幂等、速率限制、SDK 与直接 HTTP、流式解析（SSE）、tokenizer 计数 | 与调用任何不稳定的第三方服务相同，但失败类型更多（内容过滤、上下文超限、工具调用格式错） |
 
@@ -525,7 +525,7 @@ Table: 评测驱动开发的六条纪律
 ### 选修
 
 - **微调作为应用手段**：决策在 L3 第 1 节；这里补充执行——数据准备（从 trace 与反馈里筛高质量样本）、评测集先于训练、微调后的回归与版本管理。微调的**方法**（SFT、LoRA、DPO、蒸馏）属于[算法地图](/ai-algorithm-engineer-learning-roadmap.html) L5。
-- **自托管推理**：数据不能出域、成本到了自托管更便宜的规模、需要开源模型的特定能力。部署与优化属于 [Infra 地图](/ai-infra-learning-roadmap.html) 09《大模型推理系统揭秘》；应用工程师要会的是判断何时值得、以及自托管带来的接口与能力差异。
+- **自托管推理**：数据不能出域、成本到了自托管更便宜的规模、需要开源模型的特定能力。部署与优化属于 [Infra 地图](/ai-infra-learning-roadmap.html)的[《大模型推理系统揭秘》](/deep-dive-into-vllm.html)系列；应用工程师要会的是判断何时值得、以及自托管带来的接口与能力差异。
 - **语音与多模态交互**：语音输入输出（ASR / TTS / 实时语音 API）、图片与文档理解在产品里的用法、多模态对上下文成本的影响（一张图几百到几千 token）。
 - **端侧模型**：小模型在设备上运行的场景（隐私、离线、延迟）、能力边界、与云端模型的分工。
 
@@ -551,7 +551,7 @@ Table: 评测驱动开发的六条纪律
 
 Table: 应用地图与另两张地图的重叠主题分工
 
-三张地图的交点：应用工程师读 [Infra 地图 10 前两篇](/deep-dive-into-vllm.html)能理解 token 计费与延迟形态的来源；读[现代 LLM 结构系列](/llm-architecture-evolution-roadmap-from-gpt2.html)的 KV cache 与多模态两篇能理解长上下文与图片为什么贵。反过来，Infra 与算法工程师读本图能知道自己的产出被怎样使用、评测与反馈从哪里来。
+三张地图的交点：应用工程师读 Infra 地图[《大模型推理系统揭秘》](/deep-dive-into-vllm.html)系列的[《为什么 LLM Serving 比传统 DL 推理难？》](/why-llm-serving-is-hard.html)与[《如何衡量一个 LLM Serving 系统？》](/how-to-measure-llm-serving.html)能理解 token 计费与延迟形态的来源；读[现代 LLM 结构系列](/llm-architecture-evolution-roadmap-from-gpt2.html)的 KV cache 与多模态两篇能理解长上下文与图片为什么贵。反过来，Infra 与算法工程师读本图能知道自己的产出被怎样使用、评测与反馈从哪里来。
 
 
 ## 已有的文章与系列

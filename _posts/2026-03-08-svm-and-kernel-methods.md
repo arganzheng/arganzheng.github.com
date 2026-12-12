@@ -542,9 +542,9 @@ $$n$$ 乘 16，支持向量乘 10.3、预测时间乘 10.3，核矩阵从 8 MB �
 
 ## 八、案例：MNIST 手写数字——重跑 1998 年那张表
 
-**问题与数据**：MNIST 是 1998 年 LeCun、Bottou、Bengio、Haffner 为了**比较分类器**造的数据集：60,000 张训练、10,000 张测试的手写数字，28×28 像素。他们那篇论文的表 1 至今是最常被引用的一张对比表——线性分类器 12.0%、K-NN 5.0%、SVM 1.1%、LeNet-5 0.95%——SVM 和卷积网络在这张表上打平，是"SVM 时代"开始的地方。上一篇第六章跑了 KNN 那一行，这一章把线性、KNN、核 SVM 三行在今天的笔记本上重跑一遍，数字对着 1998 年的看。
+**问题与数据**：MNIST 是 1998 年 LeCun、Bottou、Bengio、Haffner 为了**比较分类器**造的数据集：60,000 张训练、10,000 张测试的手写数字，28×28 像素。他们那篇论文的表 1 至今是最常被引用的一张对比表——线性分类器 12.0%、K-NN 5.0%、SVM 1.1%、LeNet-5 0.95%——SVM 和卷积网络在这张表上打平，是"SVM 时代"开始的地方。[《三个基础分类器》](/a-family-of-classifiers-from-naive-bayes-to-gradient-boosting.html)第六章跑了 KNN 那一行，这一章把线性、KNN、核 SVM 三行在今天的笔记本上重跑一遍，数字对着 1998 年的看。
 
-**思路**：三层模型对应本篇的三层——线性（第三章的 hinge + L2，也放一个 softmax 回归做对照）、邻居（上一篇）、核（第五章的 RBF）。核 SVM 有两个超参：$$C$$（第四章：允许多少点越过间隔）和 $$\gamma$$（第五章：每个点的影响范围），先在 10,000 张的子集上做网格搜索，再把选出的配置放到全量 60,000 张上训。
+**思路**：三层模型对应本篇的三层——线性（第三章的 hinge + L2，也放一个 softmax 回归做对照）、邻居（《三个基础分类器》）、核（第五章的 RBF）。核 SVM 有两个超参：$$C$$（第四章：允许多少点越过间隔）和 $$\gamma$$（第五章：每个点的影响范围），先在 10,000 张的子集上做网格搜索，再把选出的配置放到全量 60,000 张上训。
 
 ```mermaid
 %% 图：MNIST 上三层模型——线性、邻居、核，各一行
@@ -643,7 +643,7 @@ Table: MNIST 上从线性到核方法——今天的重跑与 1998 年的对照
 
 配套代码：本文全部数字与图由 [`classical-ml/05_svm_and_kernels.py`](https://github.com/arganzheng/ai-learning-labs/blob/main/classical-ml/05_svm_and_kernels.py)（`margin` / `hinge` / `primal` / `softc` / `kernel` / `rbf` / `attention` / `scale` / `dual` / `cscale` / `cost` / `analogy` 十二个子实验）与 [`case_05_svm_mnist.py`](https://github.com/arganzheng/ai-learning-labs/blob/main/classical-ml/case_05_svm_mnist.py)（第八章案例 `grid` / `table` / `cost`，全量 RBF-SVM 约 4 分钟）产生。
 
-下一篇回到决策树：一棵树方差极大、天生过拟合，但**很多棵树**平均起来（随机森林）或一棵接一棵地修正前面的错（梯度提升）就成了表格数据上至今最强的模型——然后算一笔账：给 15T token 打质量分为什么用它们而不是 LLM。
+《集成》回到决策树：一棵树方差极大、天生过拟合，但**很多棵树**平均起来（随机森林）或一棵接一棵地修正前面的错（梯度提升）就成了表格数据上至今最强的模型——然后算一笔账：给 15T token 打质量分为什么用它们而不是 LLM。
 
 ## 十、自测
 

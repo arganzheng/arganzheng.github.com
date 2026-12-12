@@ -34,7 +34,7 @@ flowchart TB
     C --> W3["<b>改权重表示</b><br/>03 训练后量化"] --> W4["04 量化感知训练与低比特评测"]
     C --> K5["<b>改 KV（05）</b><br/>• 量化<br/>• 驱逐<br/>• 稀疏 attention"]
     C --> P6["<b>改结构（06）</b><br/>• 剪枝<br/>• 深度缩放<br/>• 小模型"]
-    W4 & P6 -. "恢复靠蒸馏（后训练第七篇）" .-> X["评测：退化集中在困惑度看不到的地方"]
+    W4 & P6 -. "恢复靠蒸馏（《后训练》的《蒸馏》）" .-> X["评测：退化集中在困惑度看不到的地方"]
     D2 & K5 -.-> X
 
 ```
@@ -49,7 +49,7 @@ flowchart TB
 | [第二篇：投机解码：草稿、接受率与树](/speculative-decoding-drafters-acceptance-and-trees.html) | 为什么 EAGLE 的接受率高于 Medusa 而草稿成本差不多？一个 70B 模型该用什么草稿？ | 接受率 $$= 1 - \text{TV}(p, q)$$，训草稿就是蒸馏<br/>EAGLE 赢在条件依赖与特征输入<br/>树用宽度换深度但受 ridge 约束<br/>投机是延迟工具不是吞吐工具 | $$\mathbb{E}[\text{tokens}] = \frac{1 - \alpha^{\gamma+1}}{1 - \alpha}$$、speedup $$= \mathbb{E}/(\gamma c + 1)$$<br/>$$c \approx 0.02$$–$$0.05$$<br/>接受长度 Medusa 2.5–3 → EAGLE 3.8–4.5 → EAGLE-3 5–6.5<br/>MTP 接受率 85–90%、约 1.8×<br/>$$B \cdot N_{tree} \lesssim \text{ridge}$$ |
 | [第三篇：训练后量化：误差模型、GPTQ、AWQ 与旋转](/post-training-quantization-gptq-awq-and-rotation.html) | 一个 4-bit 模型比 16-bit 慢在哪、快在哪？为什么同样是 4 bit 有的模型无损、有的崩掉？ | 快在 memory-bound 的 decode、慢在 prefill 与大 batch<br/>崩掉几乎总是分布形状——权重重尾与激活的固定通道离群<br/>GPTQ 补偿、AWQ 保护、SmoothQuant 迁移、旋转摊平 | 舍入误差方差 $$\Delta^2/12$$，每少 1 bit ×4<br/>group 内一个 $$15\sigma$$ 权重让 INT4 的 $$\Delta = 2\sigma$$<br/>g128 有效 4.156 bit、元数据 4%<br/>Hadamard 把 1000 摊成约 17<br/>QuaRot 70B W4A4KV4 困惑度 3.32 → 3.73<br/>70B 权重 141 → 39.8 GB |
 | [第四篇：量化感知训练、低比特与量化模型的评测](/quantization-aware-training-low-bit-and-evaluating-quantized-models.html) | 困惑度只升 0.1 的 4-bit 模型，在什么任务上会掉 5 个点？怎么在部署前发现？ | 困惑度是所有 token 的平均，任务由关键 token 的 argmax 决定<br/>先掉的是多步推理、长上下文、多语言与指令细节<br/>逐 token KL 是直接度量<br/>QAT 在末段以全精度的自己为教师把退化压回一半 | STE：$$\hat{w} = w + \text{sg}(Q(w) - w)$$<br/>Llama-3-8B W4：PPL +0.36、MMLU −1–2、GSM8K −3–6、needle −10 以上<br/>4-bit 均值 KL 0.01–0.05 nat、超 0.1 明显<br/>NF4 双重量化 4.127 bit<br/>末段 QAT 用最后 5–10% token<br/>Gemma 3 QAT 5000 步 |
-| [第五篇：KV cache 压缩：量化、驱逐与稀疏 attention](/kv-cache-compression-quantization-eviction-and-sparse-attention.html) | 128K 上下文的 KV 从 40 GB 压到 10 GB，哪种办法在哪类任务上安全？ | key 有固定通道离群、value 没有，所以 key per-channel、value per-token<br/>FP8 KV 永远是第一步<br/>驱逐假设"过去不重要 = 将来不重要"，在问题未知、信息密度高的任务上不成立 | 70B 每 token KV 320 KiB、128K 为 40 GiB → FP8 20 → INT4 12.5（元数据 25%，实际 3.2×）→ +SnapKV 25% 3.1 GiB<br/>KIVI 2 bit：key per-token 崩掉、per-channel +0.1<br/>sink 吃 30–50% 注意力<br/>NSA 64K 下 KV 读取 ÷ 11 |
+| [第五篇：KV cache 压缩：量化、驱逐与稀疏 attention](/kv-cache-compression-quantization-eviction-and-sparse-attention.html) | 128K 上下文的 KV 从 40 GiB 压到 10 GiB，哪种办法在哪类任务上安全？ | key 有固定通道离群、value 没有，所以 key per-channel、value per-token<br/>FP8 KV 永远是第一步<br/>驱逐假设"过去不重要 = 将来不重要"，在问题未知、信息密度高的任务上不成立 | 70B 每 token KV 320 KiB、128K 为 40 GiB → FP8 20 → INT4 12.5（元数据 25%，实际 3.2×）→ +SnapKV 25% 3.1 GiB<br/>KIVI 2 bit：key per-token 崩掉、per-channel +0.1<br/>sink 吃 30–50% 注意力<br/>NSA 64K 下 KV 读取 ÷ 11 |
 | [第六篇：剪枝、深度缩放与小模型配方](/pruning-depth-scaling-and-small-model-recipes.html) | 剪掉 25% 的层困惑度只升 0.3，为什么下游任务掉一半？蒸馏能恢复多少？ | 中后层是残差流上的小修正，删掉对平均预测影响小、对关键位置的多步组合与后训练能力破坏大；剪枝必须蒸馏恢复，赢的是 token 效率不是精度上限 | OBS 重要性 $$w_q^2 / [H^{-1}]_{qq}$$<br/>Wanda $$\lvert w_{ij} \rvert \cdot \lVert X_j \rVert$$<br/>中后层余弦相似度 0.85–0.95<br/>悬崖 70B 约 40%、13B 约 30%<br/>Minitron 15B → 8B 用 94B token 对从头 8T，省 85×（论文口径至多 40×）<br/>蒸馏比继续预训练高 3–4 MMLU 点<br/>2:4 稀疏 GEMM 1.3–1.8× |
 
 Table: 六篇的核心问题、结论与必记公式
@@ -138,7 +138,7 @@ Table: 本文的章节安排
 
 ### 5. 第五篇：KV cache 压缩：量化、驱逐与稀疏 attention
 
-**核心问题**：128K 上下文的 KV 从 40 GB 压到 10 GB，哪种办法在哪类任务上安全？
+**核心问题**：128K 上下文的 KV 从 40 GiB 压到 10 GiB，哪种办法在哪类任务上安全？
 
 **结论**：三条路对分布的影响从小到大：量化是可控噪声，驱逐是任务依赖的有损近似，训练时稀疏在推理时是精确的但要重训。KV 的数值结构决定量化粒度：key 继承 hidden state 的通道级离群、且 RoPE 不改变每对维度的范数，value 没有系统性离群；key 的误差进 logits 被 softmax 指数放大，value 的误差被 attention 权重平均抑制——所以 KIVI 对 key 沿 token 分组 per-channel、对 value per-token，2 bit 下粒度选错崩掉、选对困惑度只升 0.1。FP8 / INT8 KV 几乎在所有任务上无损，是多数部署该最先开的选项（看后端支持与 scale 校准）。驱逐的成因链：softmax 强制权重和为 1，很多 head 在很多位置不需要关注任何东西，第一个 token 全序列可见、被 massive activation 做成"垃圾桶"——这就是 attention sink，驱逐它即崩。H2O 按累计注意力留 top-k、偏向早出现的 token；SnapKV 在 prefill 后用观察窗（问题）选 25%，问题已知的 QA 上近无损；PyramidKV 按层分配。它们在 needle 上失败的机制是：needle 在被读到时就是"不重要"的。一般原则：基于注意力的驱逐假设"过去不重要的将来也不重要"，只在问题已知、只依赖近期、或输入冗余大时成立。NSA（压缩 / 选择 / 滑窗三分支加门控）与 MoBA（key 均值点积选块）是训练时的结构决定，精确且把 KV 读取减少一个量级。
 
@@ -184,7 +184,7 @@ Table: 本文的章节安排
 
 每 token 的成本 = （权重字节 + KV 字节）/ 带宽 ÷ 每次前向产出的 token 数 + 算力项。[《投机解码》](/speculative-decoding-drafters-acceptance-and-trees.html)改分母：一次前向产出 $$\mathbb{E}[\text{tokens}]$$ 个 token，但验证 $$N_{tree}$$ 个位置"几乎免费"只在 $$B \cdot N_{tree} \lesssim \text{ridge}$$ 内成立——batch 8 × 64 节点 = 512 已过 H100 的 ridge（295）。[《训练后量化》](/post-training-quantization-gptq-awq-and-rotation.html)改权重字节：W4A16 除以 4，但 GEMM 仍是 BF16、dequant 是额外算力，所以收益止于 memory-bound 区间，prefill 与大 batch 上反而变慢；要让算力项也变，得用 W8A8 / FP8 / W4A4。[《KV cache 压缩》](/kv-cache-compression-quantization-eviction-and-sparse-attention.html)改 KV 字节：Llama-3-70B 在约 40K 上下文时 KV 读取超过权重读取，此后 KV 量化的边际收益大于权重量化；驱逐与稀疏改的是 KV 的数量而不是每元素字节。[《剪枝、深度缩放与小模型配方》](/pruning-depth-scaling-and-small-model-recipes.html)改参数数量：结构化剪枝在任何硬件上兑现，非结构化 50% 在 GPU 上不变快，2:4 只在 compute-bound 区间有效、decode 字节只到 5/8。
 
-叠加的规则由此而来，总纲预告、[《KV cache 压缩》](/kv-cache-compression-quantization-eviction-and-sparse-attention.html)第八章与[《剪枝、深度缩放与小模型配方》](/pruning-depth-scaling-and-small-model-recipes.html)第八章落实：量化后的模型做投机，两者消耗的是同一段 memory-bound 余量，转折 batch 变小；KV 量化让长上下文下投机的验证成本减半；剪枝后再量化，两种误差不相加而是相乘——剪后模型对同样 W4 的困惑度增量大 1.5–2 倍。同一个 Roofline 决定了每条线的边界，也决定了它们叠加时谁先撞墙。
+叠加的规则由此而来，总纲预告、[《KV cache 压缩》](/kv-cache-compression-quantization-eviction-and-sparse-attention.html)第七章与[《剪枝、深度缩放与小模型配方》](/pruning-depth-scaling-and-small-model-recipes.html)第八章落实：量化后的模型做投机，两者消耗的是同一段 memory-bound 余量，转折 batch 变小；KV 量化让长上下文下投机的验证成本减半；剪枝后再量化，两种误差不相加而是相乘——剪后模型对同样 W4 的困惑度增量大 1.5–2 倍。同一个 Roofline 决定了每条线的边界，也决定了它们叠加时谁先撞墙。
 
 ### 3. 离群值与同一套二阶数学
 
@@ -453,7 +453,7 @@ Table: 掌握程度的判据
 - **系统侧的推理优化**（PagedAttention、continuous batching、chunked prefill、PD 分离、prefix caching、投机与结构化输出在引擎里的实现）在[《大模型推理系统揭秘》](/deep-dive-into-vllm.html)；量化 kernel、在线 Hadamard 与 GEMM 的融合、2:4 与 FP8 的硬件细节在[《GPU Kernel 工程》](/gpu-kernel-engineering.html)。
 - **成本公式与训练时就决定的结构选择**（Roofline、KV cache 的账、投机解码的基本形式、浮点格式，以及 GQA、MLA、MoE、sliding window 的成本账）是本系列的前提，在[《现代 LLM 结构》](/llm-architecture-evolution-roadmap-from-gpt2.html)——结构的成本账集中在[《Attention 变体与 KV cache》](/attention-variants-and-kv-cache.html)、[《长上下文的成本与结构手段》](/long-context-cost-and-structural-remedies.html)、[《MoE 的路由、激活参数量与通信形态》](/moe-compute-and-communication.html)三篇，建模动机散在各篇；本系列在它的结论上继续，不重复推导，只在[《KV cache 压缩》](/kv-cache-compression-quantization-eviction-and-sparse-attention.html)讨论训好之后对 KV 的处理时回指这些结构。
 - **蒸馏的方法与评测方法论**：logits 级 KL、on-policy 蒸馏在 《[后训练（07）：蒸馏：logits 级、序列级与 on-policy](/knowledge-distillation-for-llms.html)》，benchmark 的方差与污染在[《后训练：从 SFT 到可验证奖励》](/post-training-from-sft-to-verifiable-rewards.html)——本系列的[《投机解码》](/speculative-decoding-drafters-acceptance-and-trees.html)、[《量化感知训练、低比特与量化模型的评测》](/quantization-aware-training-low-bit-and-evaluating-quantized-models.html)、[《剪枝、深度缩放与小模型配方》](/pruning-depth-scaling-and-small-model-recipes.html)三篇把蒸馏当恢复精度的工具引用，每篇的"怎么评"都是它的应用。
-- **扩散模型的推理加速**（步数蒸馏、一致性模型）是另一套数学，放在 L7 多模态系列的《扩散模型（上）：DDPM》。
+- **扩散模型的推理加速**（步数蒸馏、一致性模型）是另一套数学，放在《多模态》系列的《扩散模型（上）：DDPM》。
 - **硬件相关的格式细节**（FP8 的 E4M3 / E5M2、Tensor Core 对 2:4 的支持）在[现代 LLM 结构的《浮点格式、数值稳定性与混合精度》](/floating-point-formats-and-mixed-precision.html)与 GPU Kernel 系列；本系列只用它们的结论。
 - **KL 与总变差距离**等信息论基础在[《算法工程师的数学》](/math-for-ai-algorithm-engineers.html)——[《投机解码》](/speculative-decoding-drafters-acceptance-and-trees.html)的总变差距离与[《量化感知训练、低比特与量化模型的评测》](/quantization-aware-training-low-bit-and-evaluating-quantized-models.html)的 KL 都来自那里。
 - 本系列在整张地图上的位置（L6）见[《AI 算法工程师学习地图》](/ai-algorithm-engineer-learning-roadmap.html)。

@@ -369,7 +369,7 @@ Table: 视频 attention 机制在四个引擎里的实现对照
 
 Table: 视频扩散的规则与数字小结
 
-单卡的六倍到头了，Wan 的一步仍要 5 秒、50 步 4 分钟，激活 14 GiB 挤在权重旁边。下一篇把请求切到多张卡上：为什么 LLM 的张量并行在这里不划算、序列并行（Ulysses / Ring / USP）与 CFG 并行怎样切、PipeFusion 怎样利用[《跨步冗余》](/timestep-redundancy-caching-and-step-skipping.html)的时间冗余在 PCIe 与以太网上做流水线、Parallel VAE 怎样解决 107 GiB 的解码峰值。
+单卡的六倍到头了，Wan 的一步仍要 5 秒、50 步 4 分钟，激活 14 GiB 挤在权重旁边。《多卡并行》把请求切到多张卡上：为什么 LLM 的张量并行在这里不划算、序列并行（Ulysses / Ring / USP）与 CFG 并行怎样切、PipeFusion 怎样利用[《跨步冗余》](/timestep-redundancy-caching-and-step-skipping.html)的时间冗余在 PCIe 与以太网上做流水线、Parallel VAE 怎样解决 107 GiB 的解码峰值。
 
 ## 十一、自测
 

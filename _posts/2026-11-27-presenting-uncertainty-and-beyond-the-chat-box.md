@@ -60,26 +60,26 @@ flowchart TB
 flowchart TB
     subgraph P1[" "]
         direction LR
-        M1["检索到的块（L3）"] --> U1["引用：点开定位到原文段落，粒度到句子"]
+        M1["检索到的块（《检索与知识接入》）"] --> U1["引用：点开定位到原文段落，粒度到句子"]
     end
     subgraph P2[" "]
         direction LR
-        M2["模型的不确定 / 拒答出口（L2）"] --> U2["置信度用行为不用数字：「我不确定」、给两个选项、反问一句"]
+        M2["模型的不确定 / 拒答出口（《Prompt 与上下文工程》）"] --> U2["置信度用行为不用数字：「我不确定」、给两个选项、反问一句"]
     end
     subgraph P3[" "]
         direction LR
-        M3["agent 的步骤与审批（L4）"] --> U3["步骤流可见、审批带理由与影响范围、diff 式审阅"]
+        M3["agent 的步骤与审批（《工具、Agent 与 harness》）"] --> U3["步骤流可见、审批带理由与影响范围、diff 式审阅"]
     end
     subgraph P4[" "]
         direction LR
-        M4["流式输出（L1）"] --> U4["首字 1 秒出现、进度可见"]
+        M4["流式输出（《模型作为组件》）"] --> U4["首字 1 秒出现、进度可见"]
     end
     P1 ~~~ P2 ~~~ P3 ~~~ P4
 ```
 
 | 呈现 | 背后的机制 | 层 |
 |---|---|---|
-| 引用可点开 | 检索的块 id 与来源文档、引用正确率 | L3、L5 |
+| 引用可点开 | 检索的块 id 与来源文档、引用正确率 | 《检索与知识接入》、《评测、可观测与可追溯》 |
 | 不确定用行为表达 | 拒答出口、自一致性、judge | 《Prompt 与上下文工程》的[《结构化输出》](/structured-output-constrained-decoding-and-schema-design.html)、《评测、可观测与可追溯》的[《运行时可靠性与物理世界的仿真》](/runtime-reliability-and-simulation-for-the-physical-world.html) |
 | 拒答说缺什么 | 结构化输出的出口字段与原因 | 《Prompt 与上下文工程》的[《结构化输出》](/structured-output-constrained-decoding-and-schema-design.html) |
 | 首字前的骨架、token 流、步骤流、进度 | 流式事件、运行时的事件流 | 《模型作为组件》的[《API 契约（一）》](/llm-api-contract-messages-tools-structured-output-and-streaming.html)、《工具、Agent 与 harness》的[《agent 运行时》](/agent-runtime-sessions-persistence-and-durable-execution.html)、《生产化与运营》的[《延迟工程》](/latency-engineering-from-ttft-to-multi-step-agents.html) |

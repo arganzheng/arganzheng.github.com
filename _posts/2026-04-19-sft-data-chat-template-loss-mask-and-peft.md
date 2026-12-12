@@ -528,7 +528,7 @@ model = get_peft_model(model, peft_cfg)
 Table: SFT 的规则与数字小结
 
 
-SFT 训出的模型会按格式回答，但"好回答"与"坏回答"它分不出来——它只见过标注好的正例。下一篇造出能分好坏的东西：偏好数据与奖励模型。
+SFT 训出的模型会按格式回答，但"好回答"与"坏回答"它分不出来——它只见过标注好的正例。《偏好数据与奖励模型》造出能分好坏的东西：偏好数据与奖励模型。
 
 配套代码：[`post-training/01_sft.py`](https://github.com/arganzheng/ai-learning-labs/blob/main/post-training/01_sft.py)、[`ptlab.py`](https://github.com/arganzheng/ai-learning-labs/blob/main/post-training/ptlab.py)；运行输出在 `expected/01_sft.txt`。
 

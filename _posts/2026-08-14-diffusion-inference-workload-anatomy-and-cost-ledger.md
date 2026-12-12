@@ -805,7 +805,7 @@ $$
 
 ### 4. 下一篇
 
-账算清了，下一篇开始在上面做第一类交换：不改 FLOPs、只改 $$\eta$$ 与字节——attention 后端、`torch.compile`、FP8 / INT4 量化、三段的 offload 与 VAE 分块，看单卡能把 FLUX 的 167 ms 压到多少、把 31.5 GiB 压到多少。
+账算清了，《单卡执行》开始在上面做第一类交换：不改 FLOPs、只改 $$\eta$$ 与字节——attention 后端、`torch.compile`、FP8 / INT4 量化、三段的 offload 与 VAE 分块，看单卡能把 FLUX 的 167 ms 压到多少、把 31.5 GiB 压到多少。
 
 ## 十一、自测
 

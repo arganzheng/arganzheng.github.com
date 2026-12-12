@@ -8,7 +8,7 @@ catalog: true
 updated: 2026-11-18
 ---
 
-上一篇用 CUDA Core 把 GEMM 的分块结构讲透了，本篇把它"接"到另一种计算单元上。那个结构是：
+[《GEMM》](/gemm-from-naive-to-tiled.html)用 CUDA Core 把 GEMM 的分块结构讲透了，本篇把它"接"到另一种计算单元上。那个结构是：
 
 - 一个 thread block 负责输出矩阵 $$C$$ 的一个 $$BM \times BN$$ 的 tile，沿 $$K$$ 维以 $$BK$$ 为步长循环；
 - 每一步把 $$A$$ 的 $$BM \times BK$$ 子块和 $$B$$ 的 $$BK \times BN$$ 子块搬进 shared memory，全局读取量从 naive 的 $$2MNK$$ 个元素降为 $$MNK \cdot (1/BM + 1/BN)$$，$$BM = BN = 128$$ 时减少 128 倍（$$2 / (2/128)$$）；
@@ -1286,7 +1286,7 @@ Table: CUTLASS 3.x 层次与本篇手写 kernel 的对应
 - **未 swizzle 的 ldmatrix（64 B 行）**：4 路 bank conflict；128 B 行 8 路
 - **Hopper setmaxnreg 典型分配**：producer 40 / consumer 232 x 2，(40+232+232) x 128 = 64512 <= 65536
 
-到这里，GEMM 这条线已经从 naive 走到了 Tensor Core 的手写实现和 CUTLASS 的组装方式。下一篇换一种完全不同的写法：Triton 把线程、fragment、ldmatrix、swizzle 全部藏进编译器，程序员只写 block 级的张量运算。它藏掉了什么、藏不掉什么，是下一篇的问题：
+到这里，GEMM 这条线已经从 naive 走到了 Tensor Core 的手写实现和 CUTLASS 的组装方式。《Triton》换一种完全不同的写法：Triton 把线程、fragment、ldmatrix、swizzle 全部藏进编译器，程序员只写 block 级的张量运算。它藏掉了什么、藏不掉什么，是《Triton》的问题：
 
 > **Triton 的 matmul 比手写 CUDA 少 80% 的代码，性能只差 10%。那 10% 在哪里？什么场景下这 10% 值得手写？**
 

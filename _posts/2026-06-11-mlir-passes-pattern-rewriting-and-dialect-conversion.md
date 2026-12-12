@@ -7,7 +7,7 @@ tags: [Compiler, MLIR, LLVM, Triton, AI-Infra]
 catalog: true
 ---
 
-上一篇的 IR 是静态的。这一篇讲怎么改它。MLIR 提供三种变换机制，复杂度递增：**pass** 是变换的作用单位（"对这个 Op 做一次什么"）；**pattern rewrite** 是局部改写（"看到这个形状就换成那个形状"，类型不变）；**dialect conversion** 是全局的类型与方言替换（"把所有 A 方言的 op 换成 B 方言的、所有 X 类型换成 Y 类型"，中间状态可能类型不一致）。Triton 编译器的每一个 pass 都属于其中一种，分辨它属于哪一种，是读它的第一步。
+[《MLIR（上）》](/mlir-ir-structure-dialects-and-ods.html)的 IR 是静态的。这一篇讲怎么改它。MLIR 提供三种变换机制，复杂度递增：**pass** 是变换的作用单位（"对这个 Op 做一次什么"）；**pattern rewrite** 是局部改写（"看到这个形状就换成那个形状"，类型不变）；**dialect conversion** 是全局的类型与方言替换（"把所有 A 方言的 op 换成 B 方言的、所有 X 类型换成 Y 类型"，中间状态可能类型不一致）。Triton 编译器的每一个 pass 都属于其中一种，分辨它属于哪一种，是读它的第一步。
 
 第四种东西不改 IR，但几乎每个变换都依赖它：**数据流分析框架**。[《AxisInfo》](/triton-compiler-ttir-analysis-axisinfo.html)的 AxisInfo 建在它上面，本篇把框架本身讲清楚。
 
@@ -142,7 +142,7 @@ $ mlir-opt ... --mlir-timing sccp.mlir
 
 ### 1. 一条 pattern
 
-pattern 是"匹配一个 op 附近的形状，改写成另一个形状"的最小单元。上一篇的 `mul x, 2^k → shl x, k`，完整写出来：
+pattern 是"匹配一个 op 附近的形状，改写成另一个形状"的最小单元。[《MLIR（上）》](/mlir-ir-structure-dialects-and-ods.html)的 `mul x, 2^k → shl x, k`，完整写出来：
 
 ```cpp title="MulPow2ToShift：一条 pattern"
 struct MulPow2ToShift : public OpRewritePattern<arith::MulIOp> {
@@ -207,7 +207,7 @@ flowchart TB
 
 `canonicalize` pass = greedy driver + 所有已注册 op 的 canonicalization pattern（ODS `hasCanonicalizer` 手写的 `getCanonicalizationPatterns`）+ 所有 `fold` + DCE + region simplification（删空 block、合并只有一个前驱的 block、删无用的 block 参数）。它是 MLIR 流水线里出现最频繁的 pass，Triton 的 `make_ttgir` 里跑七次。
 
-它比 LLVM 的 `instcombine` **弱**。上一篇的例子：
+它比 LLVM 的 `instcombine` **弱**。[《MLIR（上）》](/mlir-ir-structure-dialects-and-ods.html)的例子：
 
 ```mlir title="canonicalize 的输入"
 %a = arith.addi %c3, %c4 : i32          // 3 + 4
@@ -480,7 +480,7 @@ scf.for %arg3 = %c0 to %c4 step %c1 {
 
 这一步是[《编译器的骨架》](/compiler-skeleton-ir-ssa-and-passes.html) §八说的"丢信息"最直观的一次：`linalg.matmul` 一个 op 里的"这是矩阵乘"到这里变成了三层循环加标量乘加，再往下没有任何 pass 知道它曾是矩阵乘。Triton 的 `tt.dot` 不走这条路——它保持为一个 op 直到 `DotOpToLLVM` 直接变成 `mma.sync`。
 
-**第二步**：`--convert-scf-to-cf`（Region → Block + 跳转，上一篇 §七.2）。
+**第二步**：`--convert-scf-to-cf`（Region → Block + 跳转，[《MLIR（上）》](/mlir-ir-structure-dialects-and-ods.html) §七.2）。
 
 **第三步**：`--convert-to-llvm --reconcile-unrealized-casts`（Dialect Conversion：`arith` / `cf` / `func` / `memref` 全部 → `llvm`，然后消掉桥接 cast）：
 
@@ -608,7 +608,7 @@ flowchart TB
 6. 数据流框架：`DataFlowSolver` + `Lattice<V>` + `SparseForwardDataFlowAnalysis::visitOperation`；`--sccp` 是它的内置实例（配合 `DeadCodeAnalysis`），AxisInfo 是 Triton 的实例。
 7. 一个 Triton pass 的链：`Passes.td` → tblgen 生成基类与工厂 → `.cpp` 写 `runOnOperation` → `passes.cc` 一行宏绑到 Python → `compiler.py` 调用；`triton-opt` 注册同一批，命令行名与 Python 名一一对应。
 
-前四篇讲完了通用机制。从下一篇起进入 Triton 编译器，按流水线顺序七篇：先是前端——`@triton.jit` 的函数怎样从 Python AST 变成 TTIR：`JITFunction` 保存源码而不执行，调用时怎样从实参算出特化 key，`CodeGenerator` 作为 `ast.NodeVisitor` 怎样把每个语法节点变成一次 builder 调用，`constexpr` 何时折叠何时物化，`for` 怎样变成 `scf.for`，以及 `make_ttir` 那八个 pass——它们全部是本篇讲的 pattern rewrite。
+前四篇讲完了通用机制。从《Triton 编译器（一）》起进入 Triton 编译器，按流水线顺序七篇：先是前端——`@triton.jit` 的函数怎样从 Python AST 变成 TTIR：`JITFunction` 保存源码而不执行，调用时怎样从实参算出特化 key，`CodeGenerator` 作为 `ast.NodeVisitor` 怎样把每个语法节点变成一次 builder 调用，`constexpr` 何时折叠何时物化，`for` 怎样变成 `scf.for`，以及 `make_ttir` 那八个 pass——它们全部是本篇讲的 pattern rewrite。
 
 ## 九、自测
 

@@ -16,15 +16,15 @@ updated: 2026-11-16
 
 ## 一、总览
 
-上面三个问题贯穿全文。三种执行模型都受同一个约束，所以第二章先讲并发与并行的区别、三种模型按同一组维度的对比，以及 Python 并发的底层约束 GIL。第一个问题——瓶颈在哪——决定选哪种执行模型，本文第三、四、五章分别展开线程、进程和 asyncio 三种模型，每一章都按同样的顺序讲：怎么启动任务、任务之间怎么协作（队列、同步原语、上下文）、这种模型的边界在哪（能不能取消、怎么停机）。第二个问题——任务如何协作——的答案就分布在这三章的"协作"小节里，同一个概念（Future、有界队列、Semaphore）会出现三次，后两次只讲和线程版的差别。第三个问题——过载时如何保持稳定——在第六章用批处理、流式、GPU 混合并发这些 AI-Infra 的组合模式回答，那时三种模型都已具备，可以看它们如何拼在一起。最后收敛成常见错误（第七章）和一棵决策树（第八章）。
+上面三个问题贯穿全文。三种执行模型都受同一个约束，所以第二章先讲并发与并行的区别、三种模型按同一组维度的对比，以及 Python 并发的底层约束 GIL。第一个问题——瓶颈在哪——决定选哪种执行模型，本文第三、四、五章分别展开线程、进程和 asyncio 三种模型，每一章都按同样的顺序讲：怎么启动任务、任务之间怎么协作（队列、同步原语、上下文）、这种模型的边界在哪（能不能取消、怎么停机）。第二个问题——任务如何协作——的答案就分布在这三章的"协作"小节里，同一个概念（Future、有界队列、Semaphore）会出现三次，后两次只讲和线程版的差别。第三个问题——过载时如何保持稳定——在第六章用批处理、流式、GPU 混合并发这些 AI-Infra 的组合模式回答，那时三种模型都已具备，可以看它们如何拼在一起。随后是常见错误（第七章）。第八章回到第一个问题本身：瓶颈怎么测出来——把请求延迟拆成段，再看 CPU 与 GIL、事件循环、GPU、网络与下游各自的读数。最后收敛成一棵决策树（第九章）。
 
-开头的网关会反复出现：请求协程接收输入，必要时交给进程池预处理；有界队列把请求交给攒批任务；专用线程调用推理引擎，结果经 Future 回到请求协程。**提交触发工作，队列容量决定能否继续接单，Future 完成触发恢复，超时或断连触发取消与引擎清理**。第八章的选型图负责选模型，各章的机制图负责解释这些交接。
+开头的网关会反复出现：请求协程接收输入，必要时交给进程池预处理；有界队列把请求交给攒批任务；专用线程调用推理引擎，结果经 Future 回到请求协程。**提交触发工作，队列容量决定能否继续接单，Future 完成触发恢复，超时或断连触发取消与引擎清理**。第九章的选型图负责选模型，各章的机制图负责解释这些交接。
 
 对 Java 工程师来说，本文的阅读顺序有一个便利：第三章的线程模型与 `java.util.concurrent` 几乎一一对应，Future、`BlockingQueue`、`Semaphore`、`ThreadLocal` 都能直接对上；第四章的进程则对照独立 JVM 间的数据与状态交接；第五章的 asyncio 则要对照虚拟线程和 Reactor 来理解。先在熟悉的地方把概念立起来，再看另外两种模型改变了什么。
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
-%% 图：本篇主线：GIL 是三种执行模型的前提，线程、进程、asyncio 按同一顺序展开，再组合成 AI-Infra 服务，最后收束成常见错误与决策树
+%% 图：本篇主线：GIL 是三种执行模型的前提，线程、进程、asyncio 按同一顺序展开，再组合成 AI-Infra 服务，最后收束成常见错误、瓶颈定位与决策树
 flowchart TB
     C2["<b>并发、并行与 GIL（第二章）</b><br/>• 并发是交替推进，并行是同时执行<br/>• 三种执行模型按同一组维度对比<br/>• GIL：同一时刻只有一个线程执行字节码<br/>• Java 与 Python 并发概念速查表"]
     subgraph M["三种执行模型：启动、协作、边界（第三至五章）"]
@@ -35,13 +35,15 @@ flowchart TB
         C3 -- "纯 Python 计算用不上多核" --> C4
         C4 -- "几千个连接，线程和进程都太贵" --> C5
     end
-    subgraph U["组合与收束（第六至八章）"]
+    subgraph U["组合与收束（第六至九章）"]
         direction TB
         C6["<b>AI-Infra 组合模式（第六章）</b><br/>• 异步批处理<br/>• 异步流式处理<br/>• Python 异步与底层 GPU 运行时<br/>• 后台任务与资源监控"]
         C7["<b>常见错误与改进方式（第七章）</b><br/>• 把所有任务都改成异步<br/>• 协程里调用同步网络库<br/>• 无限制创建 Task<br/>• 没有超时，忽略取消"]
-        C8["<b>并发决策树（第八章）</b><br/>• 确定主要瓶颈<br/>• 确认依赖库的接口类型<br/>• 设计容量边界<br/>• 设计故障传播"]
+        C8["<b>定位瓶颈（第八章）</b><br/>• 把请求延迟拆成段<br/>• CPU 与 GIL：py-spy top<br/>• 事件循环：loop lag 与 debug 模式<br/>• GPU：利用率与 kernel 空隙<br/>• 网络与下游服务<br/>• 用开头的网关走一遍"]
+        C9["<b>并发决策树（第九章）</b><br/>• 确定主要瓶颈<br/>• 确认依赖库的接口类型<br/>• 设计容量边界<br/>• 设计故障传播"]
         C6 -- "组合起来最容易犯的错" --> C7
-        C7 -- "收成按瓶颈选模型的四步" --> C8
+        C7 -- "这些错都出在没先测瓶颈" --> C8
+        C8 -- "测出的瓶颈进入决策树第一步" --> C9
     end
     C2 -- "等待时 GIL 会释放，先看线程" --> C3
     C5 -- "三种模型一起用，用有界队列连接" --> C6
@@ -50,7 +52,7 @@ flowchart TB
     classDef use fill:#e8f5e9,stroke:#2e7d32,color:#222
     class C2 base
     class C3,C4,C5 model
-    class C6,C7,C8 use
+    class C6,C7,C8,C9 use
 ```
 
 **说明**：
@@ -61,7 +63,8 @@ flowchart TB
 - **asyncio**：一个线程里的事件循环调度成千上万个协程，在 `await` 处切换；一个同步调用会卡住整个循环，阻塞代码经 `to_thread` / `run_in_executor` 交给线程池或进程池（[第五章](#五asyncio单线程内的-m1-调度)）。
 - **AI-Infra 组合模式**：asyncio 收请求、线程跑推理、进程池做预处理，用有界队列、Future 和背压连起来，回答过载时怎么保持稳定（[第六章](#六ai-infra-组合模式三种模型一起用)）。
 - **常见错误与改进方式**：六个反例，每个给出改法（[第七章](#七常见错误与改进方式)）。
-- **并发决策树**：按瓶颈、依赖库接口、容量边界、故障传播四步选模型并设计边界（[第八章](#八一个实用的并发决策树)）。
+- **定位瓶颈**：先把请求延迟拆成段找到在涨的那段，再看对应资源的读数（py-spy 的 GIL%、loop lag、`utilization.gpu`、下游延迟），最后看栈确认；开头的网关按这三步走一遍（[第八章](#八定位瓶颈cpugpu网络还是外部服务)）。
+- **并发决策树**：按瓶颈、依赖库接口、容量边界、故障传播四步选模型并设计边界（[第九章](#九一个实用的并发决策树)）。
 
 ### 1. 本文的章节安排
 
@@ -73,9 +76,10 @@ flowchart TB
 | 五 | asyncio：单线程内的 M:1 调度 | 1 为什么需要第三种模型<br/>2 事件循环：调度核心与阻塞陷阱<br/>3 协程、Task 与 Future<br/>4 TaskGroup：结构化并发<br/>5 超时、取消与异常传播<br/>6 ContextVars：跨 await 传递上下文<br/>7 `asyncio.Queue` 与背压策略<br/>8 asyncio 的同步原语：与线程版的三个差别<br/>9 Sync/Async Bridge：`to_thread`、`run_in_executor`、FastAPI 的分流；虚拟线程对照见 §1 |
 | 六 | AI-Infra 组合模式：三种模型一起用 | 1 异步批处理：连接并发与 GPU 利用率<br/>2 异步流式处理<br/>3 混合并发：Python 异步与底层 GPU 运行时<br/>4 后台任务与资源监控 |
 | 七 | 常见错误与改进方式 | 1 把所有任务都改成异步<br/>2 在协程中调用同步网络库<br/>3 无限制创建 Task<br/>4 没有设置超时<br/>5 忽略取消<br/>6 把异步当成低延迟保证 |
-| 八 | 一个实用的并发决策树 | 1 确定主要瓶颈<br/>2 确认依赖库的接口类型<br/>3 设计容量边界<br/>4 设计故障传播 |
-| 九 | 本文小结 |  |
-| 十 | 自测 | 5 道题 |
+| 八 | 定位瓶颈：CPU、GPU、网络还是外部服务 | 1 四类瓶颈各自的信号<br/>2 把一个请求的延迟拆成段<br/>3 CPU 与 GIL：线程在算还是在等<br/>4 事件循环被占住：loop lag 与 asyncio debug 模式<br/>5 GPU：在算还是在等 CPU<br/>6 网络与外部服务：在等谁<br/>7 用开头的网关走一遍 |
+| 九 | 一个实用的并发决策树 | 1 确定主要瓶颈<br/>2 确认依赖库的接口类型<br/>3 设计容量边界<br/>4 设计故障传播 |
+| 十 | 本文小结 |  |
+| 十一 | 自测 | 7 道题 |
 
 Table: 本文的章节安排
 
@@ -1010,6 +1014,8 @@ async def monitor_loop_lag(interval: float = 0.5) -> None:
             logger.warning("event loop lag: %.3fs", lag)
 ```
 
+lag 的读数为什么能反映事件循环被占住多久，以及它怎么和 CPU、GPU 的读数一起判断瓶颈，见[第八章](#八定位瓶颈cpugpu网络还是外部服务)。
+
 ### 3. 协程、Task 与 Future
 
 在 `asyncio` 中，需要区分几个概念。它们和第三章的 `concurrent.futures.Future` 有相似的接口，但是**另一套类型**，不能互相 `await` 或 `result()`——5.9 节的 `run_in_executor` 就是两套 Future 之间的转换器。
@@ -1251,7 +1257,7 @@ if __name__ == "__main__":
 这里仍是 `run_pipeline` 中的两个角色，只把真实 I/O 换成标准库等待。一次失败时异常组只有一项；若多个子任务在取消生效前都抛出异常，`except*` 可以按类型分别处理。
 
 
-`ExceptionGroup` + `except*` 让你能按类型分别处理**一组**并发异常。Java 侧可用自定义聚合异常或 `addSuppressed()` 表达多重错误，但没有等价的语言级分组处理语法；默认 Joiner 也不会自动把所有失败组成 Python 式异常组。
+`ExceptionGroup` + `except*` 让你能按类型分别处理**一组**并发异常。`except*` 怎么拆组、子句里再抛会怎样、怎么在错误边界把一组翻译成一个业务异常，见[《异常处理与失败传播》的「一组异常：`ExceptionGroup` 与 `except*`」一章](/python-exceptions-and-failure-propagation.html#七一组异常exceptiongroup-与-except)。Java 侧可用自定义聚合异常或 `addSuppressed()` 表达多重错误，但没有等价的语言级分组处理语法；默认 Joiner 也不会自动把所有失败组成 Python 式异常组。
 
 **3. 成熟度相反。** Python 的 `TaskGroup` 自 3.11 起就是**稳定 API**，vLLM、FastAPI 生态已经在生产里大量使用；Java 的 `StructuredTaskScope` 预览了五轮仍未转正，API 每个版本都在变。所以从 Java 迁过来的人反而会发现 Python 这块更能直接用。
 
@@ -2423,20 +2429,7 @@ Table: 进入 native 层：Python + PyTorch 与 Java + JNI / Panama
 - 通过批处理和设备级调度提高 GPU 利用率；
 - 使用指标区分排队时间、CPU 预处理时间、GPU 执行时间和结果传输时间。
 
-一个请求的总延迟可以拆解为：
-
-```text title="一个请求总延迟的七段拆解"
-总延迟 =
-    排队时间
-  + 预处理时间
-  + Host 到 Device 传输时间
-  + GPU 执行时间
-  + Device 到 Host 传输时间
-  + 后处理时间
-  + 网络发送时间
-```
-
-如果只观察接口总耗时，就很难判断瓶颈到底在哪里。
+只看接口总耗时，判断不了瓶颈在哪一段。一个请求的延迟怎么拆成排队、预处理、传输、GPU 执行、后处理、网络发送几段，各段对应哪种资源，见[第八章](#八定位瓶颈cpugpu网络还是外部服务)。
 
 ### 4. 后台任务与资源监控
 
@@ -2588,9 +2581,255 @@ async def limited_process(item: dict) -> None:
 
 异步改善的是并发组织方式，不是物理执行时间。
 
-## 八、一个实用的并发决策树
+## 八、定位瓶颈：CPU、GPU、网络还是外部服务
+
+> **开头的网关压到每秒 200 个请求时 p99 8 秒、GPU 利用率只有 30%，第一步该看什么？[^q3]**
+
+第九章决策树的第一步是「确定主要瓶颈」。前面几章讲了每种模型在哪类瓶颈下有用，这一章讲瓶颈怎么测出来。判别分三步，每一步缩小一次范围：
+
+1. **拆延迟**：把一个请求的耗时拆成段，看负载上来时涨的是哪一段（第 2 节）；
+2. **看资源**：那一段对应的资源满了没有：CPU 与 GIL（第 3 节）、事件循环线程（第 4 节）、GPU（第 5 节）、网络与下游服务（第 6 节）；
+3. **看栈**：用 py-spy、asyncio debug 模式确认占着资源的是哪一段代码，再进第九章选模型。
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 300}}}%%
+%% 图：定位瓶颈的三步：拆延迟找到涨的段，看该段资源的读数，再看栈确认是哪段代码
+flowchart TB
+    SYM["<b>症状</b><br/>• p99 上涨<br/>• 吞吐上不去"] --> SEG["<b>拆延迟（第 2 节）</b><br/>• 各段分别计时<br/>• 看负载上来时哪段在涨"]
+    SEG --> Q{"涨的是哪一段？"}
+    Q -- "预处理、后处理" --> CPU["<b>CPU 与 GIL（第 3 节）</b><br/>• 进程 CPU 是否顶在一个核<br/>• py-spy top 的 GIL% 与 Active%"]
+    Q -- "所有段一起涨" --> LOOP["<b>事件循环（第 4 节）</b><br/>• 心跳协程测 loop lag<br/>• debug 模式的慢回调警告"]
+    Q -- "排队、GPU 执行" --> GPU["<b>GPU（第 5 节）</b><br/>• utilization.gpu<br/>• profiler 里 kernel 之间的空隙"]
+    Q -- "网络发送、下游调用" --> NET["<b>网络与下游（第 6 节）</b><br/>• 下游自己的延迟<br/>• 连接池与并发上限前的等待"]
+    CPU & LOOP & GPU & NET --> STK["<b>看栈确认</b><br/>• py-spy dump / top / record<br/>• 定位到函数后进第九章选模型"]
+```
+
+### 1. 四类瓶颈各自的信号
+
+瓶颈落在四类资源上：CPU（Python 代码本身）、GPU、网络、外部服务。CPU 和 GPU 各有两种表现，一共六种情形：
+
+| 情形 | 延迟里涨的段 | 资源读数 | 线程与事件循环的样子 | 对应的改法 |
+| :--- | :--- | :--- | :--- | :--- |
+| 纯 Python 计算占满 GIL | 预处理、后处理；它前面的排队段跟着涨 | 进程 CPU 顶在约一个核（100%），加线程不涨 | py-spy top：GIL% 接近 100%，热点是 Python 函数 | 进程池（第四章） |
+| 事件循环被同步调用占住 | 所有段一起多出同一段时间 | 同步 I/O 时 CPU 不高，同步计算时一个核满 | loop lag 到秒级；debug 模式报慢回调 | `to_thread` / 异步客户端（5.9 节） |
+| GPU 算力满 | GPU 执行段随 batch 增大，排队段涨 | `utilization.gpu` 接近 100% | Python 线程大多在等 | 批处理与设备调度（6.1 节） |
+| GPU 等 CPU | 排队段涨，GPU 执行段本身不长 | `utilization.gpu` 低，CPU 有一个核满 | profiler 里 kernel 之间有空隙 | 把 CPU 段移出推理路径（第四章、6.3 节） |
+| 网络 | 网络发送段 | 网卡吞吐接近上限；CPU、GPU 都闲 | 线程停在 socket 读写上 | asyncio 管连接（第五章） |
+| 外部服务 | 下游调用段 | 下游自己的延迟指标高；本进程都闲 | 协程都挂在下游客户端的 `await` 上 | 超时、并发上限（5.5、5.8 节） |
+
+Table: 六种瓶颈情形的信号与对应的改法
+
+**说明**：
+
+- 「两样都闲」不一定是在等外部：自己设的连接池、`Semaphore`、`max_workers` 太小时，请求在上限前排队，下游的延迟却不高。第 6 节专门区分这两种情况。
+- 第一行和第四行常常同时出现：纯 Python 段占满 GIL，推理线程拿不到 GIL 去提交下一批 kernel，GPU 就空着。开头的网关正是这样（第 7 节）。
+
+### 2. 把一个请求的延迟拆成段
+
+6.3 节的组合里，一个请求依次经过排队、CPU、GPU、网络，下游服务也算一段：
+
+```text title="一个请求总延迟的分段拆解"
+总延迟 =
+    排队时间
+  + 预处理时间
+  + Host 到 Device 传输时间
+  + GPU 执行时间
+  + Device 到 Host 传输时间
+  + 后处理时间
+  + 网络发送时间
+  + 下游服务调用时间（请求还要调鉴权、向量库、另一个模型时）
+```
+
+| 段 | 花在哪 | 对应的资源 |
+| :--- | :--- | :--- |
+| 排队 | 在有界队列、批处理器里等前面的请求 | 不是资源本身：反映它后面最慢的一段 |
+| 预处理、后处理 | tokenize、JSON 拼装等 Python 代码 | CPU，受 GIL 约束 |
+| Host ↔ Device 传输 | `.to("cuda")`、`.cpu()` | PCIe 与主机内存（pinned 与否） |
+| GPU 执行 | kernel | GPU |
+| 网络发送 | 写回客户端 | 网络 |
+| 下游服务调用 | 等别的服务返回 | 外部服务 |
+
+Table: 延迟各段与对应的资源
+
+请求协程里按段打点，每段写进一个直方图（`observe` 是指标库的写入函数）：
+
+```python title="请求协程按段打点"
+import time
+
+
+class Laps:
+    """一个请求的分段计时：每调一次 lap，记下距上一次打点的秒数。"""
+
+    def __init__(self) -> None:
+        self.last = time.perf_counter()
+        self.segs: dict[str, float] = {}
+
+    def lap(self, name: str) -> None:
+        now = time.perf_counter()
+        self.segs[name] = now - self.last
+        self.last = now
+
+
+async def handle(req: dict) -> dict:
+    laps = Laps()
+    ids = await preprocess(req)          # tokenize、拼装输入
+    laps.lap("preprocess")
+    out = await batcher.submit(ids)      # 6.1 节的 BatchProcessor：排队 + 攒批 + 推理
+    laps.lap("queue_and_infer")
+    body = postprocess(out)
+    laps.lap("postprocess")
+    observe(laps.segs)
+    return body
+```
+
+**说明**：
+
+- 协程里每一段的读数都包含「结果就绪后等事件循环来恢复它」的时间。事件循环被占住 3 秒，每个正在等待的请求的当前段都会多出这 3 秒，所以「所有段一起涨」指向事件循环，不指向某一种资源。
+- `queue_and_infer` 还要再拆：`BatchProcessor.run` 取出一项时，用入队时刻算出排队段；GPU 段在推理线程里用 CUDA 事件量。
+
+`time.perf_counter()` 包住 `model(inputs)` 量到的是 CPU 提交 kernel 的时间：kernel 是异步执行的，Python 调用返回时 GPU 可能还没算完。GPU 段要用一对计时事件，在 6.3 节的推理线程里这样写：
+
+```python title="推理线程里用一对 CUDA 事件量 GPU 段"
+start = torch.cuda.Event(enable_timing=True)
+done = torch.cuda.Event(enable_timing=True)
+
+with torch.no_grad(), torch.cuda.stream(stream):
+    start.record(stream)
+    gpu_inputs = host_inputs.to("cuda", non_blocking=True)
+    outputs = model(gpu_inputs)
+    host_result = torch.empty_like(outputs, device="cpu", pin_memory=True)
+    host_result.copy_(outputs, non_blocking=True)
+    done.record(stream)
+
+done.synchronize()
+gpu_ms = start.elapsed_time(done)   # H2D + kernel + D2H，单位毫秒
+```
+
+两个事件都记在同一条 stream 上，`elapsed_time` 是 GPU 执行到这两个事件之间的时间，包括两次拷贝和全部 kernel。
+
+### 3. CPU 与 GIL：线程在算还是在等
+
+纯 Python 计算的瓶颈有一个特征：进程 CPU 顶在约 100%（一个核），而不是「核数 × 100%」，开多少线程都不变。原因是第二章的 GIL：同一时刻只有一个线程执行字节码，其余线程在等 GIL，等的时候在操作系统看来是睡眠状态。
+
+确认要看线程在 GIL 上的状态，用 [py-spy](https://github.com/benfred/py-spy/tree/v0.4.1)（v0.4.1）。它从进程外读目标进程的内存来取栈，不用改代码、不用重启：
+
+```bash title="py-spy 实时查看网关进程的热点"
+py-spy top --pid 12345
+```
+
+`top` 的表头有一行 `GIL: …%, Active: …%, Threads: …`（`src/console_viewer.rs`）：
+
+- **GIL%**：采样时刻有线程持有 GIL 的比例。同一时刻最多一个线程持有，所以不超过 100%。
+- **Active%**：各线程处于运行状态的采样按线程累加，几个线程同时在跑时会超过 100%。
+
+| GIL% | Active% | 读法 |
+| :--- | :--- | :--- |
+| 接近 100% | 不比 GIL% 高多少 | 一个线程在跑 Python，其余在等 GIL：纯 Python 计算瓶颈，加线程没用 |
+| 低 | 远超 100% | 多个线程在跑但不持 GIL：释放 GIL 的原生代码（NumPy、torch 算子）在并行 |
+| 低 | 低 | 线程大多在睡：在等 I/O、锁或队列，看第 4、6 节 |
+
+Table: py-spy top 的 GIL% 与 Active% 的读法
+
+两个参数改变采样的范围（`record` 和 `top` 都支持）：
+
+- `--gil`：只保留持有 GIL 的线程的栈，火焰图里只剩真正在执行 Python 的代码。README 提醒它会漏掉释放了 GIL 仍在计算的扩展代码。
+- `--idle`：把 py-spy 判为空闲的线程的栈也收进来。默认不收，查等待型瓶颈（线程停在哪个 `recv`、哪把锁上）时要加。
+
+`py-spy dump`（打出每个线程此刻的栈）、`record`（采样一段时间出火焰图）的用法，以及容器里需要的 `SYS_PTRACE` 权限，在[《单元测试、问题定位与调试实践》的「使用 py-spy 查看运行中的进程」一章](/python-unit-testing-troubleshooting-and-debugging.html#十四使用-py-spy-查看运行中的进程)里讲。
+
+### 4. 事件循环被占住：loop lag 与 asyncio debug 模式
+
+5.2 节的心跳协程每 0.5 秒 `await asyncio.sleep(0.5)` 一次，醒来时实际经过的时间减去 0.5 就是 lag。lag 为什么能反映「事件循环被占住多久」，要看 `sleep` 的定时器存在哪、什么时候才被取出（CPython 3.12 `Lib/asyncio/base_events.py`）：
+
+1. `asyncio.sleep(0.5)` 调 `loop.call_later`，生成一个 `TimerHandle`，`_when` 是到期时刻，压进最小堆 `self._scheduled`；
+2. 事件循环线程每一轮执行 `BaseEventLoop._run_once`：先 `self._selector.select(timeout)` 取就绪的 I/O，`_process_events` 把它们的回调追加到 `self._ready`；
+3. 再从堆顶弹出所有已到期的定时器（`_when` 早于当前时刻），追加到 `self._ready`；
+4. 最后按顺序 `popleft` 执行 `_ready` 里的回调，其中包括恢复各个 Task 的那一步。
+
+定时器到期只是一个时刻，取出它要等线程回到第 3 步。线程卡在第 4 步的某一个回调里（协程里的同步调用就在这一步执行），堆里到期的定时器、内核里已就绪的 socket 都没人处理：
+
+![同步调用占住事件循环线程时心跳定时器的迟到](/img/in-post/python-concurrency-asynchrony-and-task-collaboration-loop-lag-timeline.svg)
+
+**说明**：
+
+- 心跳在 0 s 登记了 `_when = 0.5` 的定时器，线程 3.2 s 才回到 `_run_once`，lag = 3.2 − 0 − 0.5 = 2.7 s。lag 量的是「线程离开 `_run_once` 多久」，不区分它在做同步 I/O 还是在算。
+- 请求 B 的响应 0.6 s 就到了内核，读回调 3.2 s 才进 `_ready`，所以第 2 节说所有段一起涨。
+- `_when = 5.0` 的定时器（请求 C 的超时）还没到期，留在堆里。
+
+lag 只说明事件循环被占住了，不说明被谁占住。debug 模式回答这个问题：第 4 步执行每个回调时计时，超过 `loop.slow_callback_duration`（默认 0.1 秒）就打一条 `Executing <…> took … seconds` 警告，`<…>` 是那个回调，Task 的一步会显示出它的协程名。开启方式有四种（[asyncio 开发指南](https://docs.python.org/3.12/library/asyncio-dev.html#debug-mode)）：
+
+- 环境变量 `PYTHONASYNCIODEBUG=1`；
+- Python 开发模式 `python -X dev`；
+- `asyncio.run(main(), debug=True)`；
+- `loop.set_debug(True)`。
+
+debug 模式会给每个回调计时、记录创建位置，开销不小，线上只适合短时间打开。线上常驻用心跳；心跳报警时用 `py-spy dump` 看事件循环线程的栈：停在 `socket.recv`、`ssl` 读写里是同步 I/O，停在 Python 计算函数里是同步计算。
+
+### 5. GPU：在算还是在等 CPU
+
+`nvidia-smi` 的 GPU 利用率（`utilization.gpu`）的定义是：过去一个采样周期里，有一个或多个 kernel 在 GPU 上执行的时间比例，采样周期在 1/6 秒到 1 秒之间，因产品而异（[nvidia-smi 文档](https://docs.nvidia.com/deploy/nvidia-smi/index.html)）。由此得出两点：
+
+- 30% 表示 70% 的时间一个 kernel 都没在跑，不是「70% 的 SM 空着」：GPU 在等下一批工作。
+- 100% 也不表示算力用满：只要有一个 kernel 在跑就算，哪怕它只占了几个 SM。
+
+```bash title="每秒打印一次 GPU 利用率与显存"
+nvidia-smi --query-gpu=utilization.gpu,memory.used --format=csv -l 1
+```
+
+利用率低时，要看 GPU 空着的那段时间 CPU 在干什么。`torch.profiler` 同时录 CPU 和 GPU 两条时间线：
+
+```python title="用 torch.profiler 录几批推理的 CPU 与 GPU 时间线"
+from torch.profiler import ProfilerActivity, profile
+
+with profile(activities=[ProfilerActivity.CPU, ProfilerActivity.CUDA]) as prof:
+    for batch in batches[:5]:
+        run_batch(batch)
+prof.export_chrome_trace("trace.json")   # 用 ui.perfetto.dev 打开
+```
+
+| GPU 那一行 | CPU 那一行 | 结论 |
+| :--- | :--- | :--- |
+| kernel 首尾相接 | 提交完就在等 | GPU 算力瓶颈：调 batch、换更快的 kernel |
+| kernel 之间有空隙 | 空隙里在跑 Python（预处理、拼 batch） | GPU 等 CPU：把这段 CPU 工作移出推理路径 |
+| kernel 之间有空隙 | 空隙里没有事 | 推理线程在等新请求：瓶颈在推理线程之前，回到第 2 节看排队段 |
+
+Table: torch.profiler 时间线的三种读法
+
+profiler 只录它所在进程的 Python 调用。网关的推理线程和事件循环在同一个进程里，能录到；预处理放在进程池里时，要在 worker 进程里另外录。
+
+### 6. 网络与外部服务：在等谁
+
+CPU 不满、GPU 不满、loop lag 也正常，请求却慢，多半在等：等网络把数据送出去，或等下游服务返回。这时第 2 节的网络发送段或下游调用段在涨，进程内的 Task 大多挂在下游客户端的 `await` 上（`asyncio.all_tasks()` 加 `task.get_stack()` 能数出来），py-spy 加 `--idle` 能看到线程停在 socket 读写上。
+
+还要区分是下游慢，还是自己设的上限太紧：
+
+| 下游自己的延迟 | 本进程里，拿到连接或许可之前的等待 | 结论 |
+| :--- | :--- | :--- |
+| 涨 | 不涨 | 下游慢：设超时（5.5 节），必要时降级或熔断 |
+| 不涨 | 涨 | 自己的上限太紧：连接池、`Semaphore`（5.8 节）、`max_workers` 小于实际并发 |
+| 不涨 | 不涨 | 不在这一层：回到第 2 节看其他段 |
+
+Table: 下游慢与自身上限太紧的区分
+
+下游调用段要拆成「拿到连接或许可前的等待」和「请求发出后的等待」两段计时，第二种情况才看得出来：只量一个总数时，两种情况的读数一样。
+
+网络本身成为瓶颈，常见于流式返回大量 token 或传大张量：网络发送段涨，网卡吞吐接近上限，CPU、GPU 都闲。这时加并发没用，要减少传输量（压缩、只传增量）或扩带宽。
+
+### 7. 用开头的网关走一遍
+
+开头的网关有三处问题：tokenize 与 JSON 拼装是纯 Python；某个协程里调了同步的 `requests.get`；换成多进程后每个进程各加载一份 5 GB 的模型。按前面的方法查，每个问题会落在一类信号上：
+
+1. **GPU 先排除算力瓶颈**：`utilization.gpu` 30%，GPU 七成时间没有 kernel 在跑。profiler 里 kernel 之间会有空隙，空隙里 CPU 那一行在跑 tokenize，推理线程拿不到 GIL 去提交下一批：GPU 在等 CPU（第 5 节）。
+2. **CPU 段在涨**：分段直方图里预处理段会随并发上涨，后面的请求在队列里等。py-spy top 的 GIL% 接近 100%，Active% 不比它高多少，热点在 tokenize 和 JSON 拼装：32 个线程同一时刻只有一个在跑（第 3 节）。改法是只把预处理交给进程池（第四章），模型仍只在推理进程里加载一份，不再把整个服务复制成多进程。
+3. **偶发的整体卡顿**：所有段会同时多出约 3 秒，心跳报出秒级 lag，debug 模式的慢回调警告指向调了 `requests.get` 的那个协程（第 4 节）。改法是换异步客户端，或用 `asyncio.to_thread()` 包住（5.9 节）。
+
+三处问题对应决策树的三个分支：纯 Python 计算走进程，同步 I/O 走线程或异步客户端，GPU 留在专用推理线程里，用有界队列连起来，就是第六章的组合。
+
+## 九、一个实用的并发决策树
 
 ### 1. 确定主要瓶颈
+
+瓶颈怎么测出来见[第八章](#八定位瓶颈cpugpu网络还是外部服务)；这里按测出的结果选模型。
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 200}}}%%
@@ -2639,10 +2878,11 @@ flowchart TB
 - 服务退出时，哪些任务必须完成？
 - 重试是否可能造成重复执行？
 
-## 九、本文小结：并发的核心是控制复杂性
+## 十、本文小结：并发的核心是控制复杂性
 
 Python 并发编程的难点，并不在于记住 `async def`、`await` 或线程池 API，而在于建立正确的系统模型：
 
+- 分段计时、py-spy、loop lag、GPU 利用率回答瓶颈在哪，先测再选模型；
 - 线程解决部分阻塞 I/O 问题；
 - 进程解决部分 CPU 并行问题；
 - asyncio 解决大量 I/O 任务的协作问题；
@@ -2678,7 +2918,7 @@ Python 并发编程的难点，并不在于记住 `async def`、`await` 或线�
 
 配套代码：线程池与进程池的 cancel / timeout / shutdown / `contextvars` / `BrokenProcessPool` 行为验证脚本在 [ai-learning-labs/python-for-ai-infra/03-concurrency](https://github.com/arganzheng/ai-learning-labs/tree/main/python-for-ai-infra/03-concurrency)。
 
-## 十、自测
+## 十一、自测
 
 1. GIL 之下多线程对哪类任务有效、哪类无效？为什么调 `torch` 的算子时多线程仍能并行？
 
@@ -2720,6 +2960,23 @@ Python 并发编程的难点，并不在于记住 `async def`、`await` 或线�
 
    </details>
 
-[^q0]: 瓶颈在哪决定用什么：阻塞 I/O 与外部服务用线程或 asyncio（等待时释放 GIL / 让出事件循环）；纯 Python 的 CPU 计算用进程（绕开 GIL，代价是序列化）；GPU 调用需核对具体库是否释放 GIL；线程并发提交不等于设备计算重叠。判断办法是先测：CPU 满而 GPU 闲是 Python 侧瓶颈，GPU 满是算力瓶颈，两者都闲多半在等网络或外部服务。详见[第二章](#二并发并行与-gil)的 GIL、[第三](#三线程java-工程师最熟悉的模型)至[五章](#五asyncio单线程内的-m1-调度)与[第八章](#八一个实用的并发决策树)的决策树。
+6. `nvidia-smi` 显示 GPU 利用率 30%，能说明 70% 的 SM 空着吗？下一步看什么？
+
+   <details markdown="1"><summary>答案</summary>
+
+   不能。`utilization.gpu` 是采样周期内有 kernel 在执行的时间比例，30% 表示 70% 的时间一个 kernel 都没在跑，与占了多少 SM 无关。下一步用 `torch.profiler` 看 kernel 之间的空隙里 CPU 在干什么：在跑 Python 预处理就是 GPU 等 CPU；什么都没跑就是推理线程在等新请求，回到分段延迟看排队段。
+
+   </details>
+
+7. 心跳协程报出 2.7 秒的 loop lag，进程 CPU 却不高。最可能是什么原因？用什么确认？
+
+   <details markdown="1"><summary>答案</summary>
+
+   某个协程里有同步 I/O（例如 `requests.get`）：线程在等网络，不占 CPU，但一直没回到 `_run_once`，到期的定时器和就绪的 socket 都没人处理。确认：debug 模式的 `Executing <Task …> took … seconds` 警告给出是哪个协程；或 `py-spy dump` 看事件循环线程停在 `socket.recv` / `ssl` 读写里。改法是换异步客户端或 `asyncio.to_thread()`。
+
+   </details>
+
+[^q0]: 瓶颈在哪决定用什么：阻塞 I/O 与外部服务用线程或 asyncio（等待时释放 GIL / 让出事件循环）；纯 Python 的 CPU 计算用进程（绕开 GIL，代价是序列化）；GPU 调用需核对具体库是否释放 GIL；线程并发提交不等于设备计算重叠。判断办法是先测：把请求延迟拆成段，看负载上来时哪段在涨，再看对应资源——进程 CPU 顶在一个核且 py-spy 的 GIL% 接近 100% 是纯 Python 瓶颈，所有段一起涨、loop lag 到秒级是事件循环被同步调用占住，`utilization.gpu` 接近 100% 是 GPU 算力瓶颈，CPU、GPU 都闲多半在等网络或外部服务（或自己的并发上限太紧）。详见[第二章](#二并发并行与-gil)的 GIL、[第三](#三线程java-工程师最熟悉的模型)至[五章](#五asyncio单线程内的-m1-调度)、[第八章](#八定位瓶颈cpugpu网络还是外部服务)的判别方法与[第九章](#九一个实用的并发决策树)的决策树。
 [^q1]: 大量 I/O 任务用 asyncio 的单线程 M:1 调度；任务之间用队列解耦；用 `TaskGroup` 让任务有归属、异常以 `ExceptionGroup` 传播；超时与取消（`asyncio.timeout()`，`CancelledError` 是 `BaseException`）管理生命周期。AI-Infra 里三种模型常一起用：事件循环接请求、线程池跑阻塞调用、进程池做 CPU 预处理。详见[第五章](#五asyncio单线程内的-m1-调度)、[第六章](#六ai-infra-组合模式三种模型一起用)。
 [^q2]: 靠背压：有界队列让生产者在 `put` 处等待，异步生成器天然有背压；超时让等太久的请求退出而不是堆积；批处理把并发请求凑成 batch 送 GPU，让吞吐随并发上升、而不是让延迟无限增长。无界队列 + 无超时是最常见的「内存慢慢涨、延迟慢慢长」的来源。详见[第六章](#六ai-infra-组合模式三种模型一起用)、[第七章](#七常见错误与改进方式)。
+[^q3]: 先拆延迟，再看资源：GPU 利用率 30% 表示七成时间没有 kernel 在跑，不是算力瓶颈；分段计时里预处理段随并发上涨、py-spy top 的 GIL% 接近 100%，说明 tokenize 与 JSON 拼装这段纯 Python 占着 GIL，GPU 在等 CPU；所有段偶尔同时多出约 3 秒、心跳报秒级 lag，说明有协程里的同步 `requests.get` 占住了事件循环。前者把预处理交给进程池，后者换异步客户端或 `to_thread`。详见[第八章](#八定位瓶颈cpugpu网络还是外部服务)。

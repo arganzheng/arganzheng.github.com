@@ -9,7 +9,7 @@ catalog: true
 
 ## 内容简介
 
-《检索与知识接入：私域知识怎么进入模型》是一组共七篇的系列文章，是[《AI 应用工程师学习地图》](/ai-application-engineer-learning-roadmap.html)第三层（L3）的正文。前两层讲清了模型这个组件怎么失效、花多少钱（L1），以及它每一步看到的上下文怎么组织（L2）；L2 的最后一篇把一个决策留给了这一层——**这份资料该全放进上下文、检索、还是让 agent 自己查**。本系列从这个决策的上游开始：通用模型不知道你的业务，私域知识有两条路进入它——**放进上下文**（检索、工具查询）或**放进权重**（微调、继续预训练）——先决定走哪条路，再讲检索本身。
+《检索与知识接入：私域知识怎么进入模型》是一组共七篇的系列文章，是[《AI 应用工程师学习地图》](/ai-application-engineer-learning-roadmap.html)第三层（L3）的正文。前两层讲清了模型这个组件怎么失效、花多少钱（《模型作为组件》），以及它每一步看到的上下文怎么组织（《Prompt 与上下文工程》）；《Prompt 与上下文工程》的最后一篇[《prompt 当代码管》](/prompts-as-code-versioning-evals-and-context-vs-retrieval.html)把一个决策留给了这一层——**这份资料该全放进上下文、检索、还是让 agent 自己查**。本系列从这个决策的上游开始：通用模型不知道你的业务，私域知识有两条路进入它——**放进上下文**（检索、工具查询）或**放进权重**（微调、继续预训练）——先决定走哪条路，再讲检索本身。
 
 "RAG = 向量数据库"是 2023 年的印象。到 2026 年，检索有三类各有适用条件、生产系统通常混用：**词法 / 精确**（grep、BM25）——Claude Code 团队公开说他们从向量库起步后放弃了它，因为对代码这类有精确标识符、单仓库、能多轮迭代的语料，agent 拿着 grep 自己搜"通常效果更好"，还避开了索引的过期、安全与维护问题；Cursor 则相反，用 Merkle 树同步、按块哈希缓存 embedding、把向量存在远端——两个最好的 coding agent 在架构层面的分歧，分歧点不是语义与词法谁准，是**谁付过期税**。**向量 / 语义**——企业文档、用户问法与文档措辞不一致、千万级语料，仍然是它的场地；embedding 模型的选择（Qwen3-Embedding、Voyage、Gemini Embedding、Cohere Embed v4 各有长处）、混合检索与 rerank 是这一类的工程。**结构化**——SQL、API、知识图谱、本体：解决的是"agent 该对什么对象执行什么动作"与关系推理，Palantir Ontology、GraphRAG 一类属于这里，它们不替代前两类。
 
@@ -17,9 +17,9 @@ catalog: true
 
 > **私域知识该进上下文还是进权重？三类检索各适合什么，coding agent 为什么只用 grep？文档怎么解析与切块？embedding 与 rerank 怎么选？检索什么时候该从流水线变成 agent 的工具？结构化知识怎么接？怎么知道检索出了问题还是生成出了问题？[^q0]**
 
-七篇沿这条线走。**[《进上下文还是进权重》](/knowledge-in-context-or-in-weights.html)**先决定路：按知识的类型（会变的事实、结构化业务数据、非结构化文档、领域术语、流程性技能、海量领域语料）选接入方式，说明为什么微调不是灌知识的工具、默认顺序为什么是 prompt → few-shot → 检索 / 工具 → 微调。**[《三类检索》](/three-kinds-of-retrieval-lexical-vector-structured.html)**用 coding agent 的架构分歧做主线实例：Claude Code、Codex、Cline 的 agentic grep 与 Cursor、Windsurf 的向量索引各自换了什么、为什么把 grep 的经验搬到企业文档上会失败、为什么 embedding 存的是相似不是关系（问"谁调用了 chargeCard"向量索引给你长得像的，不是调用者）。**[《文档解析与分块》](/document-parsing-and-chunking-for-retrieval.html)**讲文档处理：解析的三个梯级（规则抽取 → 布局模型 Docling / Marker / MinerU → 视觉语言模型 Mistral OCR 4 / PaddleOCR-VL——0.9B 参数的开放模型在 OmniDocBench 上 96.34 分超过 Gemini 3 Pro 的 92.91 与 GPT-5.2 的 86.59）、三个静默失败（阅读顺序、表格、页眉页脚）、分块策略、Anthropic 的 contextual retrieval（给每块加上下文让检索失败率降 49%、加 rerank 降 67%）、元数据里的权限。**[《索引、混合检索与 rerank》](/indexing-hybrid-search-and-reranking.html)**讲索引与检索：embedding 模型的选法（MTEB 的局限——版本不可比、二元相关性、榜单领先者未必是生产默认）、向量索引（HNSW / IVF、量化、过滤）、向量库的选择、BM25 + 向量的混合与 RRF、cross-encoder rerank 为什么是性价比最高的一步、增量更新与删除、**权限过滤必须在检索时做**。**[《从流水线到 agentic retrieval》](/from-rag-pipelines-to-agentic-retrieval.html)**：固定的 query → top-k → 生成 与"检索是 agent 的一个工具、模型自己决定查什么查几轮"各适合什么，query 改写、多跳、供应商内置的 file search，以及 agentic 检索对工具描述与上下文预算（L2）的要求。**[《结构化知识》](/structured-knowledge-sql-ontology-and-graphrag.html)**：text-to-SQL 的真实水平与语义层的必要、本体作为业务世界的 harness（对象、属性、关系、动作、权限）、GraphRAG 与 LazyGraphRAG 解决什么（全局性问题、关系）、图谱构建的成本。**[《检索评测与运营》](/retrieval-evaluation-and-operations.html)**：检索与生成分开评（recall@k、MRR、nDCG vs faithfulness、answer relevance、context precision）、评测集从真实查询采样、在线信号、索引新鲜度、权限泄漏作为一个评测项（Slack AI 与 Copilot 的公开事件）。
+七篇沿这条线走。**[《进上下文还是进权重》](/knowledge-in-context-or-in-weights.html)**先决定路：按知识的类型（会变的事实、结构化业务数据、非结构化文档、领域术语、流程性技能、海量领域语料）选接入方式，说明为什么微调不是灌知识的工具、默认顺序为什么是 prompt → few-shot → 检索 / 工具 → 微调。**[《三类检索》](/three-kinds-of-retrieval-lexical-vector-structured.html)**用 coding agent 的架构分歧做主线实例：Claude Code、Codex、Cline 的 agentic grep 与 Cursor、Windsurf 的向量索引各自换了什么、为什么把 grep 的经验搬到企业文档上会失败、为什么 embedding 存的是相似不是关系（问"谁调用了 chargeCard"向量索引给你长得像的，不是调用者）。**[《文档解析与分块》](/document-parsing-and-chunking-for-retrieval.html)**讲文档处理：解析的三个梯级（规则抽取 → 布局模型 Docling / Marker / MinerU → 视觉语言模型 Mistral OCR 4 / PaddleOCR-VL——0.9B 参数的开放模型在 OmniDocBench 上 96.34 分超过 Gemini 3 Pro 的 92.91 与 GPT-5.2 的 86.59）、三个静默失败（阅读顺序、表格、页眉页脚）、分块策略、Anthropic 的 contextual retrieval（给每块加上下文让检索失败率降 49%、加 rerank 降 67%）、元数据里的权限。**[《索引、混合检索与 rerank》](/indexing-hybrid-search-and-reranking.html)**讲索引与检索：embedding 模型的选法（MTEB 的局限——版本不可比、二元相关性、榜单领先者未必是生产默认）、向量索引（HNSW / IVF、量化、过滤）、向量库的选择、BM25 + 向量的混合与 RRF、cross-encoder rerank 为什么是性价比最高的一步、增量更新与删除、**权限过滤必须在检索时做**。**[《从流水线到 agentic retrieval》](/from-rag-pipelines-to-agentic-retrieval.html)**：固定的 query → top-k → 生成 与"检索是 agent 的一个工具、模型自己决定查什么查几轮"各适合什么，query 改写、多跳、供应商内置的 file search，以及 agentic 检索对工具描述与上下文预算（《Prompt 与上下文工程》）的要求。**[《结构化知识》](/structured-knowledge-sql-ontology-and-graphrag.html)**：text-to-SQL 的真实水平与语义层的必要、本体作为业务世界的 harness（对象、属性、关系、动作、权限）、GraphRAG 与 LazyGraphRAG 解决什么（全局性问题、关系）、图谱构建的成本。**[《检索评测与运营》](/retrieval-evaluation-and-operations.html)**：检索与生成分开评（recall@k、MRR、nDCG vs faithfulness、answer relevance、context precision）、评测集从真实查询采样、在线信号、索引新鲜度、权限泄漏作为一个评测项（Slack AI 与 Copilot 的公开事件）。
 
-系列的组织原则：**先决定要不要检索、检索哪一类，再讲怎么做**。[《进上下文还是进权重》](/knowledge-in-context-or-in-weights.html)与[《三类检索》](/three-kinds-of-retrieval-lexical-vector-structured.html)是决策，第三到六篇是实现，[《检索评测与运营》](/retrieval-evaluation-and-operations.html)是验证。每篇都把手段接回 L1 的失效模式（检索对付的是幻觉与知识截止）与 L2 的上下文预算（检索结果是上下文的一层，取多少、放哪由 L2 决定）。
+系列的组织原则：**先决定要不要检索、检索哪一类，再讲怎么做**。[《进上下文还是进权重》](/knowledge-in-context-or-in-weights.html)与[《三类检索》](/three-kinds-of-retrieval-lexical-vector-structured.html)是决策，第三到六篇是实现，[《检索评测与运营》](/retrieval-evaluation-and-operations.html)是验证。每篇都把手段接回《模型作为组件》的失效模式（检索对付的是幻觉与知识截止）与《Prompt 与上下文工程》的上下文预算（检索结果是上下文的一层，取多少、放哪由《Prompt 与上下文工程》决定）。
 
 
 ## 缩写
@@ -71,13 +71,13 @@ RAG 是你的主战场。[《文档解析与分块》](/document-parsing-and-chu
 
 ## 系列的整体主线
 
-| 篇 | 主题 | 建立的东西 | 对付 L1 的哪条失效 | 与 L2 的关系 |
+| 篇 | 主题 | 建立的东西 | 对付《模型作为组件》的哪条失效 | 与《Prompt 与上下文工程》的关系 |
 |---|---|---|---|---|
 | 1 | 进上下文还是进权重 | 知识类型 → 接入方式的表；默认顺序 | 幻觉、知识截止 | 决定检索结果这一层存在与否 |
 | 2 | 三类检索 | 词法 / 向量 / 结构化的适用条件；coding agent 的分歧 | 幻觉（找到依据） | 检索类型决定结果的形态与预算 |
 | 3 | 解析与分块 | 三个梯级<br/>三个静默失败<br/>分块策略<br/>contextual retrieval<br/>元数据 | 幻觉（依据的质量） | 块是上下文的单位 |
 | 4 | 索引、混合与 rerank | embedding 选法<br/>索引结构<br/>混合 + RRF<br/>rerank<br/>权限过滤 | 幻觉 | top-k 与排序决定放多少、放哪 |
-| 5 | 流水线到 agentic | 两种形态的适用<br/>query 改写<br/>多跳<br/>内置 file search | 知识截止（会变的事实随时查） | agentic 检索受 L2 预算与卸载约束 |
+| 5 | 流水线到 agentic | 两种形态的适用<br/>query 改写<br/>多跳<br/>内置 file search | 知识截止（会变的事实随时查） | agentic 检索受《Prompt 与上下文工程》的预算与卸载约束 |
 | 6 | 结构化知识 | text-to-SQL 与语义层<br/>本体<br/>GraphRAG | 幻觉（关系推理） | 结构化结果的呈现 |
 | 7 | 评测与运营 | 检索 / 生成分开评<br/>评测集<br/>在线信号<br/>权限泄漏 | 供应商变更（embedding 换代） | 与《Prompt 与上下文工程》的[《prompt 当代码管》](/prompts-as-code-versioning-evals-and-context-vs-retrieval.html)的门禁同构 |
 
@@ -105,7 +105,7 @@ Table: 七篇的主题与建立的东西
 - 流程性技能 → 示例 + 工具，不够再 SFT；
 - 海量领域语料的整体适应 → 继续预训练（贵，且仍要配检索给事实与引用）。
 
-默认顺序与每一步的代价（越靠后越贵、越不灵活、越难追溯）；RAFT 一类"微调让模型更会用检索结果"的方法作为两条路的结合。微调的方法属于算法地图 L5，应用工程师要会的是这张表。
+默认顺序与每一步的代价（越靠后越贵、越不灵活、越难追溯）；RAFT 一类"微调让模型更会用检索结果"的方法作为两条路的结合。微调的方法属于算法地图的[《后训练》](/post-training-from-sft-to-verifiable-rewards.html)与[《LoRA 专题》](/lora-for-sft-from-low-rank-hypothesis-to-serving.html)系列，应用工程师要会的是这张表。
 
 ### 2. 三类检索：词法、向量、结构化——coding agent 为什么只用 grep
 
@@ -135,19 +135,19 @@ embedding 选型与《模型作为组件》的[《选型》](/model-selection-be
 
 > 核心问题：**固定流水线与 agentic retrieval 各适合什么？query 改写、多跳、多查询各解决什么？供应商内置的 file search 在协议上是什么？agentic 检索对工具描述与上下文预算有什么要求？[^q5]**
 
-经典流水线 query → embedding → top-k → 塞进 prompt → 生成，优点是延迟可控、成本固定、适合高并发问答；缺点是一次没找到就没找到，查询与文档不匹配时靠改写。改进：query 改写与扩展（HyDE 让模型先写一个假想答案再检索）、多查询、按元数据路由。agentic retrieval 把检索变成 agent 的工具：模型决定查什么、用哪类（grep 还是向量还是 SQL）、查几轮、结果够不够——召回压力小了（一次没找到换词再查），对工具描述（《模型作为组件》的[《API 契约（一）》](/llm-api-contract-messages-tools-structured-output-and-streaming.html)）、上下文预算与卸载（《Prompt 与上下文工程》的[《上下文预算与压缩》](/context-budgeting-offloading-and-compaction.html)）、循环控制（L4）的要求高了。深度研究一类产品是它的极端形态。供应商内置的 file search（OpenAI Responses 的 file search、Gemini 的 file search）在协议上是服务端工具（《模型作为组件》的[《API 契约（一）》的「工具调用是一个协议」一节](/llm-api-contract-messages-tools-structured-output-and-streaming.html#三工具调用是一个协议)）：省事，但你失去了分块、embedding、权限、排序的控制权。决策表：高并发定位型问答 → 流水线；复杂多跳 → agentic；小而稳定 → 全放上下文（《Prompt 与上下文工程》的[《prompt 当代码管》](/prompts-as-code-versioning-evals-and-context-vs-retrieval.html)）。
+经典流水线 query → embedding → top-k → 塞进 prompt → 生成，优点是延迟可控、成本固定、适合高并发问答；缺点是一次没找到就没找到，查询与文档不匹配时靠改写。改进：query 改写与扩展（HyDE 让模型先写一个假想答案再检索）、多查询、按元数据路由。agentic retrieval 把检索变成 agent 的工具：模型决定查什么、用哪类（grep 还是向量还是 SQL）、查几轮、结果够不够——召回压力小了（一次没找到换词再查），对工具描述（《模型作为组件》的[《API 契约（一）》](/llm-api-contract-messages-tools-structured-output-and-streaming.html)）、上下文预算与卸载（《Prompt 与上下文工程》的[《上下文预算与压缩》](/context-budgeting-offloading-and-compaction.html)）、循环控制（《工具、Agent 与 harness》）的要求高了。深度研究一类产品是它的极端形态。供应商内置的 file search（OpenAI Responses 的 file search、Gemini 的 file search）在协议上是服务端工具（《模型作为组件》的[《API 契约（一）》的「工具调用是一个协议」一节](/llm-api-contract-messages-tools-structured-output-and-streaming.html#三工具调用是一个协议)）：省事，但你失去了分块、embedding、权限、排序的控制权。决策表：高并发定位型问答 → 流水线；复杂多跳 → agentic；小而稳定 → 全放上下文（《Prompt 与上下文工程》的[《prompt 当代码管》](/prompts-as-code-versioning-evals-and-context-vs-retrieval.html)）。
 
 ### 6. 结构化知识：SQL、本体与 GraphRAG
 
 > 核心问题：**text-to-SQL 的真实水平如何、为什么需要语义层？本体解决的是什么问题？GraphRAG 什么时候值得、成本多少？[^q6]**
 
-有 schema 的数据不走向量库。text-to-SQL 在企业真实 schema 上的准确率远低于 demo（Spider 2.0 一类企业级基准上前沿模型只有两成左右），原因是列名不可读、隐含的业务规则、多表关系——解法是**语义层**：把表映射成业务概念（"活跃客户"的定义写一次），模型对语义层而不是对裸表生成查询。**本体**更进一步：对象（客户、订单、设备）、属性、关系、每类对象允许的**动作**与权限——Palantir Foundry 的 Ontology 与其上的 AIP 是代表；它不是检索技术，是业务世界的 harness（L4 会从 agent 的角度再讲一次）：agent 看到的是"这个客户的这几笔订单"，能做的是有类型、有校验、有权限的动作。**GraphRAG**（Microsoft 2024）从文档抽取实体与关系建图、对社区做摘要，回答"这批文档整体说了什么"这类全局性问题——向量检索答不了；成本是建图时对全部文档跑一遍模型，LazyGraphRAG 把大部分工作推到查询时以降低索引成本；LightRAG 一类轻量变体。判断：需要关系推理或全局综合时才建图，多数定位型问答不需要。
+有 schema 的数据不走向量库。text-to-SQL 在企业真实 schema 上的准确率远低于 demo（Spider 2.0 一类企业级基准上前沿模型只有两成左右），原因是列名不可读、隐含的业务规则、多表关系——解法是**语义层**：把表映射成业务概念（"活跃客户"的定义写一次），模型对语义层而不是对裸表生成查询。**本体**更进一步：对象（客户、订单、设备）、属性、关系、每类对象允许的**动作**与权限——Palantir Foundry 的 Ontology 与其上的 AIP 是代表；它不是检索技术，是业务世界的 harness（《工具、Agent 与 harness》会从 agent 的角度再讲一次）：agent 看到的是"这个客户的这几笔订单"，能做的是有类型、有校验、有权限的动作。**GraphRAG**（Microsoft 2024）从文档抽取实体与关系建图、对社区做摘要，回答"这批文档整体说了什么"这类全局性问题——向量检索答不了；成本是建图时对全部文档跑一遍模型，LazyGraphRAG 把大部分工作推到查询时以降低索引成本；LightRAG 一类轻量变体。判断：需要关系推理或全局综合时才建图，多数定位型问答不需要。
 
 ### 7. 检索评测与运营
 
 > 核心问题：**怎么分清是没找到还是找到了没说对？检索与生成各评什么？评测集从哪来？上线后看什么？权限泄漏怎么评？[^q7]**
 
-检索侧：recall@k（正确文档在前 k 个里的比例）、MRR、nDCG（分级相关性），评测集是（查询，相关文档）对——从真实查询采样、人工标相关文档，几十条就能开始；生成侧：faithfulness（答案的每个断言被检索到的材料支持）、answer relevance、context precision / recall（RAGAS 一类框架的定义）——用 LLM-as-judge 并与人工校准（L5）。分开评的意义：recall 低改检索（解析、分块、embedding、混合），faithfulness 低改生成（prompt、引用约束、guardrails）。在线信号：点击 / 采纳引用、追问率、"没找到"的比例、人工转接。运营：索引新鲜度（文档更新到可检索的延迟）、增量重建、embedding 模型换代的全量重建计划、成本（embedding 调用、向量库、rerank）。**权限泄漏作为评测项**：2024 年 Slack AI 被演示通过注入从私有频道抽取数据，Microsoft 365 Copilot 的 SharePoint 过度共享问题让企业发现"能搜到"暴露了本就配置错误的权限——用一组"不该看到"的查询定期测。
+检索侧：recall@k（正确文档在前 k 个里的比例）、MRR、nDCG（分级相关性），评测集是（查询，相关文档）对——从真实查询采样、人工标相关文档，几十条就能开始；生成侧：faithfulness（答案的每个断言被检索到的材料支持）、answer relevance、context precision / recall（RAGAS 一类框架的定义）——用 LLM-as-judge 并与人工校准（《评测、可观测与可追溯》）。分开评的意义：recall 低改检索（解析、分块、embedding、混合），faithfulness 低改生成（prompt、引用约束、guardrails）。在线信号：点击 / 采纳引用、追问率、"没找到"的比例、人工转接。运营：索引新鲜度（文档更新到可检索的延迟）、增量重建、embedding 模型换代的全量重建计划、成本（embedding 调用、向量库、rerank）。**权限泄漏作为评测项**：2024 年 Slack AI 被演示通过注入从私有频道抽取数据，Microsoft 365 Copilot 的 SharePoint 过度共享问题让企业发现"能搜到"暴露了本就配置错误的权限——用一组"不该看到"的查询定期测。
 
 ### 8. 系列总结与通关自测
 
@@ -175,7 +175,7 @@ Table: 各篇实践建议的内容
 
 ### 前置要求
 
-- L1《模型作为组件》与 L2《Prompt 与上下文工程》——本系列直接引用失效模式表、成本公式、上下文分层与缓存规则；
+- 《模型作为组件》与《Prompt 与上下文工程》——本系列直接引用失效模式表、成本公式、上下文分层与缓存规则；
 - 后端基础：数据库、全文索引、API 的概念不需要解释。
 
 ### 版本与事实基线
@@ -229,7 +229,7 @@ Table: 本系列的版本与事实基线
 
 Table: 读完系列后应能回答的追问
 
-这就是 L3 要建立的能力：**把"让模型知道自己的业务"从一个含糊的愿望变成一组可选择、可实现、可评测的接入方式**。
+这就是 本系列 要建立的能力：**把"让模型知道自己的业务"从一个含糊的愿望变成一组可选择、可实现、可评测的接入方式**。
 
 [^q0]: 七篇各答一问：
 

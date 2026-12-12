@@ -10,7 +10,7 @@ updated: 2026-10-18
 
 ## 内容简介
 
-《高效推理与压缩（算法侧）》是一组共六篇的系列文章，对应[《AI 算法工程师学习地图》](/ai-algorithm-engineer-learning-roadmap.html)的第 L6 层。它面向已经理解 Transformer 的成本结构（L4，[《现代 LLM 结构》](/llm-architecture-evolution-roadmap-from-gpt2.html)）、并且做过或准备做后训练（L5，[《后训练》](/post-training-from-sft-to-verifiable-rewards.html)）的读者，回答的是一个部署前必然遇到的问题：**不改硬件、不改推理引擎，怎么让同一个模型更快、更小、更便宜——以及每种办法让模型的输出改变了多少[^q0]**。
+《高效推理与压缩（算法侧）》是一组共六篇的系列文章，对应[《AI 算法工程师学习地图》](/ai-algorithm-engineer-learning-roadmap.html)的第 L6 层。它面向已经理解 Transformer 的成本结构（[《现代 LLM 结构》](/llm-architecture-evolution-roadmap-from-gpt2.html)）、并且做过或准备做后训练（[《后训练》](/post-training-from-sft-to-verifiable-rewards.html)）的读者，回答的是一个部署前必然遇到的问题：**不改硬件、不改推理引擎，怎么让同一个模型更快、更小、更便宜——以及每种办法让模型的输出改变了多少[^q0]**。
 
 "推理优化"这个词下面混着两类完全不同的东西。一类改变**模型或解码过程**：量化把权重从 16 bit 变成 4 bit，投机解码让一次前向产出多个 token，KV 驱逐丢掉一部分缓存，剪枝删掉一部分参数。另一类改变**调度与内存管理**：PagedAttention、continuous batching、chunked prefill、PD 分离。前一类是算法工程师的工作——每一种都要回答"输出分布变了没有、变了多少、在哪类输入上变得最多"；后一类是推理引擎的工作，模型不知道它们的存在，输出分布也不因它们改变。这个系列只讲前一类；后一类在 Infra 地图的[《大模型推理系统揭秘》](/deep-dive-into-vllm.html)系列里。
 
@@ -54,12 +54,12 @@ Table: 系列六篇各改成本公式的哪一项
 
 ### 现有材料的断层
 
-量化、投机解码、KV 压缩、剪枝各有几十篇论文和几个流行的工具，但很少被放在一起讲清楚彼此的关系：量化与投机解码可以叠加，但转折 batch 变小；KV 量化与 KV 驱逐解决的是同一个内存问题的不同侧面；剪枝之后必须蒸馏，而蒸馏是 L5 的方法。工具的文档（AutoGPTQ、llama.cpp、bitsandbytes）讲怎么用，不讲为什么这样做、什么时候不该用。这个系列试图补上"为什么"与"什么时候"。
+量化、投机解码、KV 压缩、剪枝各有几十篇论文和几个流行的工具，但很少被放在一起讲清楚彼此的关系：量化与投机解码可以叠加，但转折 batch 变小；KV 量化与 KV 驱逐解决的是同一个内存问题的不同侧面；剪枝之后必须蒸馏，而蒸馏是《后训练》讲的方法。工具的文档（AutoGPTQ、llama.cpp、bitsandbytes）讲怎么用，不讲为什么这样做、什么时候不该用。这个系列试图补上"为什么"与"什么时候"。
 
 
 ## 适合哪些读者？
 
-### 读完 L4、L5，准备把模型部署出去的算法学习者
+### 读完《现代 LLM 结构》《后训练》，准备把模型部署出去的算法学习者
 
 这是主要读者。你知道模型的 FLOPs 与字节怎么算，做过 SFT 或 DPO，现在要把一个 7B 或 70B 的模型放到有限的 GPU 上服务，或者放到端侧。你需要知道每种压缩方法在数学上做了什么、在哪类输入上会出问题、怎么在自己的评测集上验证。系列按顺序读。
 
@@ -156,7 +156,7 @@ PTQ 到 4 bit 是当前的舒适区；再往下（3 bit、2 bit、三值）或�
 
 **核心内容**：KV 的数值结构——key 的离群值集中在固定通道、value 没有——所以 KIVI 对 key 按通道、对 value 按 token 量化；KV 量化到 2 bit 的误差怎么影响 attention 分数（softmax 前的误差被放大）；驱逐——StreamingLLM 的 attention sink 现象与解释（[《现代 LLM 结构》的长上下文篇](/long-context-cost-and-structural-remedies.html)已介绍现象，这里讲为什么第一个 token 会成为 sink）、H2O 的累计注意力打分、SnapKV 用 prompt 尾部的注意力选 KV、PyramidKV 按层分配预算；驱逐在"大海捞针"上的失败与原因；token 合并；跨层共享 KV（CLA、YOCO）；训练时就稀疏的 attention——NSA 与 MoBA 的块选择、它们怎么让选择可微、与推理时的一致性；prompt 压缩（LLMLingua 一类）作为另一条路。
 
-**要回答的问题**：128K 上下文的 KV 从 40 GB 压到 10 GB，哪种办法在哪类任务上安全？[^q8]
+**要回答的问题**：128K 上下文的 KV 从 40 GiB 压到 10 GiB，哪种办法在哪类任务上安全？[^q8]
 
 ### 6. 剪枝、深度缩放与小模型配方
 

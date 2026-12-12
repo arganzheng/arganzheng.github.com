@@ -21,23 +21,25 @@ updated: 2026-11-18
 
 ## 一、总览
 
-本篇按「`@dataclass` 不校验 → Pydantic 补上校验 → 契约怎么进出 → 配置是契约的特例 → 选型」组织。第二章的 `@dataclass` 消掉了模板代码，但不校验；第三章的 Pydantic 把类型和约束变成可执行的解析与校验；第四章讲契约怎么从 YAML / JSON 读进来、怎么导出、怎么生成 Schema；第五章讲来源是环境变量和 `.env` 的配置；第六章把前四章收成选型原则：边界用 Pydantic 校验一次，内部用 `@dataclass` 传递。第七章是 Java 对照速查。
+本篇按「`@dataclass` 不校验 → Pydantic 补上校验 → 契约怎么进出 → 契约怎么随版本演进 → 配置是契约的特例 → 选型」组织。第二章的 `@dataclass` 消掉了模板代码，但不校验；第三章的 Pydantic 把类型和约束变成可执行的解析与校验；第四章讲契约怎么从 YAML / JSON 读进来、怎么导出、怎么生成 Schema；第五章讲字段改名、增删和多版本并存时，新旧读写方怎么都不出错；第六章讲来源是环境变量和 `.env` 的配置；第七章把前面几章收成选型原则：边界用 Pydantic 校验一次，内部用 `@dataclass` 传递。第八章是 Java 对照速查。
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
-%% 图：本篇主线：dataclass 的局限引出 Pydantic，再讲契约的进出与配置，最后收成选型原则
+%% 图：本篇主线：dataclass 的局限引出 Pydantic，再讲契约的进出、演进与配置，最后收成选型原则
 flowchart TB
     C2["<b>dataclass（第二章）</b><br/>• 由类型标注生成 __init__、__repr__、__eq__<br/>• __post_init__ 手工校验及其局限<br/>• frozen 与 slots"]
     C3["<b>Pydantic（第三章）</b><br/>• 一处声明：静态检查、运行时校验、Schema<br/>• 类型强制转换与 Field 约束<br/>• ValidationError 聚合全部错误"]
     C4["<b>序列化、反序列化与 Schema（第四章）</b><br/>• model_dump / model_dump_json 导出<br/>• model_json_schema 与 OpenAPI<br/>• 解析 YAML / JSON 配置文件"]
-    C5["<b>BaseSettings（第五章）</b><br/>• 从环境变量和 .env 读取<br/>• 先定来源与优先级，再校验<br/>• 多环境配置"]
-    C6["<b>选型（第六章）</b><br/>• TypedDict、dataclass、Pydantic 对比<br/>• 选型决策树<br/>• 边界校验一次，内部自由传递"]
-    C7["<b>附：Java 对照（第七章）</b><br/>• Java 技术栈与 Python 工具逐项对应"]
+    C5["<b>契约演进（第五章）</b><br/>• 改名分三阶段：双读、写新名、删旧名<br/>• 别名 AliasChoices 与 serialization_alias<br/>• 新增字段的默认值与 extra 策略<br/>• 废弃字段与版本号判别联合"]
+    C6["<b>BaseSettings（第六章）</b><br/>• 从环境变量和 .env 读取<br/>• 先定来源与优先级，再校验<br/>• 多环境配置"]
+    C7["<b>选型（第七章）</b><br/>• TypedDict、dataclass、Pydantic 对比<br/>• 选型决策树<br/>• 边界校验一次，内部自由传递"]
+    C8["<b>附：Java 对照（第八章）</b><br/>• Java 技术栈与 Python 工具逐项对应"]
     C2 -->|"不校验，外部数据挡不住"| C3
     C3 -->|"契约还要能读进来、导出去"| C4
-    C4 -->|"来源换成环境变量和 .env"| C5
-    C5 -->|"三种载体各放在哪"| C6
-    C6 -->|"对照 Java 的技术栈"| C7
+    C4 -->|"字段名和形状会随版本变"| C5
+    C5 -->|"来源换成环境变量和 .env"| C6
+    C6 -->|"三种载体各放在哪"| C7
+    C7 -->|"对照 Java 的技术栈"| C8
 ```
 
 **说明**：
@@ -45,9 +47,10 @@ flowchart TB
 - **dataclass**：`@dataclass` 由类型标注生成构造函数等样板方法，但不校验字段；`__post_init__` 能补手工校验，字段一多就难维护（[第二章](#二dataclass标准库的数据类)）。
 - **Pydantic**：`BaseModel` 把类型和 `Field` 约束变成可执行的解析与校验，一次报出所有错误；同一个类定义同时服务静态检查、运行时校验和 Schema 生成（[第三章](#三pydantic带校验的数据模型)）。
 - **序列化、反序列化与 Schema**：契约还包括怎么进来、怎么出去、怎么被外部理解：`model_dump` 导出，`model_json_schema` 生成 Schema，配置文件读成 dict 后交给 `model_validate`（[第四章](#四序列化反序列化与-schema-生成)）。
-- **BaseSettings**：配置的数据源是环境变量和 `.env`，内容全是字符串；先按优先级选定来源，再校验，失败就在启动时退出（[第五章](#五basesettings配置即契约)）。
-- **选型**：外部数据用 Pydantic，内部传递用 `@dataclass`，已有且可信的 dict 用 `TypedDict` 约束形状（[第六章](#六选型边界校验一次内部自由传递)）。
-- **Java 对照**：Java 里由 `record`、Bean Validation、Jackson、`@ConfigurationProperties` 拼起来的职责，在 Python 里各对应哪个工具（[第七章](#七附java-与-python-数据契约对照)）。
+- **契约演进**：写方和读方不能同时升级，一次改名拆成双读、写新名、删旧名三次发布；新增字段要有默认值，`extra` 策略决定旧服务端怎么对待新字段；结构大改时用版本号字段 + 判别联合，在入口升级到最新版本（[第五章](#五契约演进字段改名增删与多版本并存)）。
+- **BaseSettings**：配置的数据源是环境变量和 `.env`，内容全是字符串；先按优先级选定来源，再校验，失败就在启动时退出（[第六章](#六basesettings配置即契约)）。
+- **选型**：外部数据用 Pydantic，内部传递用 `@dataclass`，已有且可信的 dict 用 `TypedDict` 约束形状（[第七章](#七选型边界校验一次内部自由传递)）。
+- **Java 对照**：Java 里由 `record`、Bean Validation、Jackson、`@ConfigurationProperties` 拼起来的职责，在 Python 里各对应哪个工具（[第八章](#八附java-与-python-数据契约对照)）。
 
 ### 1. 在三篇地图上的位置
 
@@ -86,11 +89,12 @@ flowchart TB
 | 二 | dataclass：标准库的数据类 | 从 `__init__` 到 `@dataclass`<br/>`__post_init__` 手工校验<br/>`frozen` 与 `slots` |
 | 三 | Pydantic：带校验的数据模型 | 一处声明三处受益<br/>类型强制转换<br/>`Field` 约束<br/>`ValidationError`<br/>vLLM 请求模型 |
 | 四 | 序列化、反序列化与 Schema 生成 | `model_dump`<br/>`model_json_schema` 与 OpenAPI<br/>解析 YAML / JSON 配置 |
-| 五 | BaseSettings：配置即契约 | `.env`<br/>优先级、前缀与 Fail-Fast<br/>多环境配置<br/>Spring 对比 |
-| 六 | 选型：边界校验一次，内部自由传递 | 三者对比<br/>选型决策树<br/>核心原则 |
-| 七 | 附：Java 与 Python 数据契约对照 |  |
-| 八 | 本文小结 |  |
-| 九 | 自测 | 3 道题 |
+| 五 | 契约演进：字段改名、增删与多版本并存 | 改名的三个阶段<br/>`AliasChoices` 与 `serialization_alias`<br/>新增字段与 `extra` 策略<br/>废弃字段<br/>版本号与判别联合 |
+| 六 | BaseSettings：配置即契约 | `.env`<br/>优先级、前缀与 Fail-Fast<br/>多环境配置<br/>Spring 对比 |
+| 七 | 选型：边界校验一次，内部自由传递 | 三者对比<br/>选型决策树<br/>核心原则 |
+| 八 | 附：Java 与 Python 数据契约对照 |  |
+| 九 | 本文小结 |  |
+| 十 | 自测 | 4 道题 |
 
 Table: 本文的章节安排
 
@@ -537,7 +541,276 @@ class ServingConfig(BaseModel):
 yaml.safe_dump(config.model_dump(mode="json"))
 ```
 
-## 五、BaseSettings：配置即契约
+## 五、契约演进：字段改名、增删与多版本并存
+
+> **一个字段要改名，客户端、服务端和磁盘上的旧配置文件不可能同时升级，怎么改才不打断其中任何一方？[^q1]**
+
+前几章的契约都是某一时刻的形状。实际系统里契约一直在变：OpenAI 兼容 API 不断加字段，引擎参数改名，旧版本写下的配置文件还要被新版本读。写方和读方分属不同进程、不同团队、不同发布节奏，一次改动要让「旧写新读」和「新写旧读」两个方向都不出错。
+
+本章用一次真实的改名串起来：OpenAI Chat Completions API 把 `max_tokens` 标为废弃，改用 `max_completion_tokens`（[API 参考](https://developers.openai.com/api/reference/resources/chat)：「This value is now deprecated in favor of max_completion_tokens」）。前面的 `InferenceConfig` 也跟着改。本章代码按 Pydantic 2.12.5（2025-11-26 发布）运行，环境是 Python 3.12.16、macOS x86_64。
+
+### 1. 改名分三个阶段：先双读，再写新名，最后删旧名
+
+读方能接受新名之前，写方不能写新名；写方都不再写旧名之前，读方不能删旧名。所以一次改名要拆成三次发布：
+
+| 阶段 | 读方接受的键 | 写方写出的键 | 进入下一阶段的条件 |
+|---|---|---|---|
+| 改名前 | `max_tokens` | `max_tokens` | — |
+| 1. 双读 | `max_completion_tokens`、`max_tokens` | `max_tokens` | 所有读方都已升级到阶段 1 |
+| 2. 写新名 | `max_completion_tokens`、`max_tokens` | `max_completion_tokens` | 日志里再也看不到旧名，旧配置文件已迁移 |
+| 3. 删旧名 | `max_completion_tokens` | `max_completion_tokens` | — |
+
+Table: 一次字段改名的三个阶段
+
+任何相邻两个阶段的进程同时在线，读方都认得写方写出的键。跳过阶段 1 直接写新名，还没升级的读方就读不到这个字段：默认 `extra="ignore"` 时它被静默丢弃、取回默认值 2048，没有任何报错。
+
+### 2. 别名：一个字段，两个输入键，一个输出键
+
+阶段 1 的 `InferenceConfig` 只有一个字段 `max_completion_tokens`，用 `validation_alias` 接受两个输入键，用 `serialization_alias` 决定导出时写哪个键：
+
+```python title='阶段 1 的 InferenceConfig：AliasChoices 双读，serialization_alias 仍写旧名'
+from typing import Annotated, Literal
+from pydantic import AliasChoices, BaseModel, Field
+
+class InferenceConfig(BaseModel):          # 省去 top_p
+    model_name: str
+    backend: Literal["cuda", "rocm", "cpu"]
+    max_completion_tokens: Annotated[int, Field(ge=1, le=32768)] = Field(
+        default=2048,
+        validation_alias=AliasChoices("max_completion_tokens", "max_tokens"),
+        serialization_alias="max_tokens",
+    )
+    temperature: Annotated[float, Field(ge=0.0, le=2.0)] = 1.0
+
+old = InferenceConfig.model_validate(
+    {"model_name": "llama-3", "backend": "cuda", "max_tokens": "32"})
+new = InferenceConfig.model_validate(
+    {"model_name": "llama-3", "backend": "cuda", "max_completion_tokens": 64})
+print(old.max_completion_tokens, new.max_completion_tokens)
+print(new.model_dump())
+print(new.model_dump(by_alias=True))
+both = InferenceConfig.model_validate(
+    {"model_name": "llama-3", "backend": "cuda",
+     "max_completion_tokens": 64, "max_tokens": 32})
+print(both.max_completion_tokens)
+print(InferenceConfig.model_json_schema()["properties"].keys())
+print(InferenceConfig.model_json_schema(mode="serialization")["properties"].keys())
+```
+
+```text title="运行输出（Python 3.12.16，Pydantic 2.12.5）"
+32 64
+{'model_name': 'llama-3', 'backend': 'cuda', 'max_completion_tokens': 64, 'temperature': 1.0}
+{'model_name': 'llama-3', 'backend': 'cuda', 'max_tokens': 64, 'temperature': 1.0}
+64
+dict_keys(['model_name', 'backend', 'max_completion_tokens', 'temperature'])
+dict_keys(['model_name', 'backend', 'max_tokens', 'temperature'])
+```
+
+![改名过渡期：两个输入键落到同一字段，按 by_alias 导出新名或旧名](/img/in-post/python-data-contract-design-rename-aliases.svg)
+
+**说明**：
+
+- **双读**：`AliasChoices` 按列出的顺序找键，先找到的生效。旧请求只有 `max_tokens`，命中第 2 个键，字符串 `"32"` 照常转成 `int`；两个键都带时取第 1 个，所以 `both` 是 64。
+- **内部只有一个名字**：调度器等内部代码只读 `config.max_completion_tokens`，不用关心请求里写的是哪个键。
+- **导出键由调用方选**：`model_dump()` 默认 `by_alias=False`，用字段名；`by_alias=True` 才用 `serialization_alias`。阶段 1 里写给旧读方的代码（写配置文件、调用旧 Worker）要传 `by_alias=True`，或在模型上设 `ConfigDict(serialize_by_alias=True)` 让它成为默认（[Pydantic 文档：Alias](https://pydantic.dev/docs/validation/2.12/concepts/alias/)）。
+- **文档里只有第一个键**：校验模式的 JSON Schema 只列出 `AliasChoices` 的第一个键 `max_completion_tokens`，旧名不会出现在 OpenAPI 文档里：新客户端照文档写，只会用新名。
+
+进入阶段 2 时删掉 `serialization_alias="max_tokens"`，导出改用字段名；阶段 3 再把 `validation_alias` 删掉，字段只认 `max_completion_tokens`。每一步只改一行。
+
+### 3. 新增字段：默认值与 `extra` 策略
+
+新增字段同样有两个方向。旧客户端不知道新字段，不会发：新字段必须有默认值，否则旧请求全部校验失败。新客户端发给还没升级的旧服务端：结果取决于旧服务端模型的 `extra` 配置（第四章用过 `extra="forbid"`）。
+
+```python title='新客户端多带一个 seed：旧服务端三种 extra 策略的结果'
+from typing import Literal
+from pydantic import BaseModel, ConfigDict, ValidationError
+
+body = {"model_name": "llama-3", "backend": "cuda", "seed": 7}  # 新客户端多带 seed
+
+for policy in ("ignore", "forbid", "allow"):
+    class OldServerConfig(BaseModel):          # 旧服务端：还不认识 seed
+        model_config = ConfigDict(extra=policy)
+        model_name: str
+        backend: Literal["cuda", "rocm", "cpu"]
+    try:
+        cfg = OldServerConfig.model_validate(body)
+        print(policy, cfg.model_dump(), cfg.model_extra)
+    except ValidationError as e:
+        err = e.errors()[0]
+        print(policy, err["type"], err["loc"], err["msg"])
+
+class NewServerConfig(BaseModel):              # 新服务端：seed 有默认值
+    model_name: str
+    backend: Literal["cuda", "rocm", "cpu"]
+    seed: int | None = None
+
+print(NewServerConfig.model_validate({"model_name": "llama-3", "backend": "cuda"}))
+```
+
+```text title="运行输出（Python 3.12.16，Pydantic 2.12.5）"
+ignore {'model_name': 'llama-3', 'backend': 'cuda'} None
+forbid extra_forbidden ('seed',) Extra inputs are not permitted
+allow {'model_name': 'llama-3', 'backend': 'cuda', 'seed': 7} {'seed': 7}
+model_name='llama-3' backend='cuda' seed=None
+```
+
+| 旧服务端的 `extra` | 新客户端带 `seed=7` 的结果 | 适合的边界 |
+|---|---|---|
+| `"ignore"`（默认） | 校验通过，`seed` 被丢弃；客户端以为固定了随机种子，结果却不可复现 | 只读不写、多余字段确实无害的场景 |
+| `"forbid"` | `extra_forbidden`，请求被拒（FastAPI 返回 422） | 自己控制的配置文件：拼错的键立刻暴露 |
+| `"allow"` | 校验通过，`seed` 存进 `model_extra`，但服务端代码不会读它 | 对外 API：接受多余字段，同时记日志 |
+
+Table: 新客户端发给旧服务端：三种 extra 策略的结果
+
+vLLM 的对外 API 选的是第三种，再加一条日志，让「被忽略的字段」至少在服务端看得见。v0.15.0 里所有 OpenAI 协议模型的基类：
+
+```python title='vLLM v0.15.0 的 OpenAIBaseModel：extra="allow"，并记录被忽略的字段'
+# vllm/entrypoints/openai/engine/protocol.py（摘录）
+class OpenAIBaseModel(BaseModel):
+    # OpenAI API does allow extra fields
+    model_config = ConfigDict(extra="allow")
+
+    @model_validator(mode="wrap")
+    @classmethod
+    def __log_extra_fields__(cls, data, handler):
+        result = handler(data)
+        ...
+        # field_names = 所有字段名及其 alias
+        if any(k not in field_names for k in data):
+            logger.warning(
+                "The following fields were present in the request but ignored: %s",
+                data.keys() - field_names,
+            )
+        return result
+```
+
+删除字段是新增的反方向：旧客户端还在发被删的字段。服务端若是 `extra="forbid"`，删字段当天这些请求就全部变成 422；所以删除前先走下一节的废弃流程。
+
+### 4. 废弃字段：先兼容读，再告警，最后删除
+
+改名还有另一种做法，vLLM v0.15.0 的 `ChatCompletionRequest` 就是这么做的：新旧两个字段都保留，旧字段标 `deprecated`，使用处取「新字段或旧字段」：
+
+```python title='vLLM v0.15.0：max_tokens 标为 deprecated，使用处合并两个字段'
+# vllm/entrypoints/openai/chat_completion/protocol.py（摘录）
+class ChatCompletionRequest(OpenAIBaseModel):
+    max_tokens: int | None = Field(
+        default=None,
+        deprecated="max_tokens is deprecated in favor of "
+        "the max_completion_tokens field",
+    )
+    max_completion_tokens: int | None = None
+
+# vllm/entrypoints/openai/engine/serving.py（摘录）
+# TODO(#9845): remove max_tokens when field dropped from OpenAI API
+max_tokens = request.max_completion_tokens or request.max_tokens
+```
+
+`deprecated` 在什么时候起作用，用一个缩小的模型跑一下：
+
+```python title='Field(deprecated=...)：校验时不告警，读属性时告警，Schema 里标 deprecated'
+import warnings
+from pydantic import BaseModel, Field
+
+class ChatRequest(BaseModel):
+    max_tokens: int | None = Field(
+        default=None,
+        deprecated="max_tokens 已废弃，请改用 max_completion_tokens",
+    )
+    max_completion_tokens: int | None = None
+
+warnings.simplefilter("always")
+req = ChatRequest.model_validate({"max_tokens": 32})  # 校验时不告警
+print("validated")
+limit = req.max_completion_tokens or req.max_tokens   # 读旧字段时告警
+print(limit)
+print(ChatRequest.model_json_schema()["properties"]["max_tokens"])
+```
+
+```text title="运行输出（Python 3.12.16，Pydantic 2.12.5；第 2、3 行是 stderr）"
+validated
+deprecate.py:14: DeprecationWarning: max_tokens 已废弃，请改用 max_completion_tokens
+  limit = req.max_completion_tokens or req.max_tokens   # 读旧字段时告警
+32
+{'anyOf': [{'type': 'integer'}, {'type': 'null'}], 'default': None, 'deprecated': True, 'title': 'Max Tokens'}
+```
+
+**说明**：
+
+- **告警发给服务端开发者，不发给客户端**：`DeprecationWarning` 在服务端代码读 `req.max_tokens` 时发出，提醒的是写服务端的人「这里还在用旧字段」。发旧字段的客户端收不到任何信号。
+- **客户端从文档知道**：JSON Schema 里多了 `'deprecated': True`，FastAPI 生成的 OpenAPI 文档会把这个字段标成已废弃。要让调用方在运行时知道，得自己做：记一条带客户端标识的日志，或在响应里加提示。
+- **删除时机看数据**：日志里旧字段的出现次数归零（或者像 vLLM 那样，等上游 API 真的删掉这个字段），才进入阶段 3 删除。
+
+两种改名做法对比：
+
+- **方案一：一个字段 + `AliasChoices`**（上一节）。内部只有一个名字，使用处不用合并；但模型不记得请求用的是哪个键，没法按旧名单独告警或计数，Schema 也不标废弃。
+- **方案二：两个字段 + `deprecated`**（vLLM 的做法）。能知道请求用了旧名，Schema 标废弃，读旧字段时有告警；代价是每个使用处都要写「新或旧」的合并，两个字段的约束要各写一遍，漏合并的地方会只读到其中一个。
+
+### 5. 多版本并存：版本号字段与判别联合
+
+改名、增删字段累积多了，或者字段结构整体变了（拆成嵌套对象、单位改了），就不再适合靠别名过渡，而是让同一入口同时接受几个完整版本：每个版本一个模型，文件里写明 `version`，Pydantic 先读 `version` 再选模型。
+
+```python title='版本号字段 + 判别联合：读 V1 / V2 两种配置，统一升级成 V2'
+from typing import Annotated, Literal
+from pydantic import BaseModel, Field, TypeAdapter, ValidationError
+
+class ConfigV1(BaseModel):
+    version: Literal[1]
+    model_name: str
+    max_tokens: int = Field(default=2048, ge=1)
+
+class ConfigV2(BaseModel):
+    version: Literal[2]
+    model_name: str
+    max_completion_tokens: int = Field(default=2048, ge=1)
+    seed: int | None = None
+
+AnyConfig = Annotated[ConfigV1 | ConfigV2, Field(discriminator="version")]
+adapter = TypeAdapter(AnyConfig)
+
+def load(raw: dict) -> ConfigV2:
+    cfg = adapter.validate_python(raw)
+    if isinstance(cfg, ConfigV1):              # 旧文件：读进来后升级成 V2
+        cfg = ConfigV2(version=2, model_name=cfg.model_name,
+                       max_completion_tokens=cfg.max_tokens)
+    return cfg
+
+print(load({"version": 1, "model_name": "llama-3", "max_tokens": 32}))
+print(load({"version": 2, "model_name": "llama-3", "max_completion_tokens": 64}))
+for raw in ({"version": 3, "model_name": "llama-3"}, {"model_name": "llama-3"}):
+    try:
+        load(raw)
+    except ValidationError as e:
+        err = e.errors()[0]
+        print(err["type"], err["loc"], err["msg"])
+```
+
+```text title="运行输出（Python 3.12.16，Pydantic 2.12.5）"
+version=2 model_name='llama-3' max_completion_tokens=32 seed=None
+version=2 model_name='llama-3' max_completion_tokens=64 seed=None
+union_tag_invalid () Input tag '3' found using 'version' does not match any of the expected tags: 1, 2
+union_tag_not_found () Unable to extract tag using discriminator 'version'
+```
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 400}}}%%
+%% 图：load() 按 version 选模型、把旧版本升级成 V2 的路径
+flowchart TB
+    RAW["<b>配置 dict</b><br/>来自 YAML / JSON"] --> TAG{"version 是几？"}
+    TAG -- "1" --> V1["<b>按 ConfigV1 校验</b><br/>• 字段 max_tokens"]
+    TAG -- "2" --> V2["<b>按 ConfigV2 校验</b><br/>• 字段 max_completion_tokens、seed"]
+    TAG -- "3 / 缺失" --> ERR["<b>ValidationError</b><br/>• union_tag_invalid<br/>• union_tag_not_found"]
+    V1 --> UP["<b>升级函数</b><br/>max_tokens → max_completion_tokens"]
+    UP --> OUT["<b>ConfigV2</b><br/>内部代码只认这一个版本"]
+    V2 --> OUT
+```
+
+**说明**：
+
+- **判别字段决定走哪个模型**：`Field(discriminator="version")` 让 Pydantic 先取 `version`，再只按对应的那个模型校验。未知版本报 `union_tag_invalid`，缺 `version` 报 `union_tag_not_found`，错误直接指出版本号的问题。不加 `discriminator` 时，Pydantic 把每个成员都试一遍，同样的 `version: 3` 会得到两条 `literal_error`，分别来自 `ConfigV1` 和 `ConfigV2`（[Pydantic 文档：Discriminated Unions](https://pydantic.dev/docs/validation/2.12/concepts/unions/)）。
+- **升级在边界做一次**：`load()` 把 V1 升成 V2 再返回，调度器等内部代码只面对最新版本。这和第七章「边界校验一次」是同一个原则：版本差异只在入口处理一次。
+- **旧版本模型冻结不改**：`ConfigV1` 描述的是已经写在磁盘上的旧文件，以后不再改它；新需求只进最新版本的模型。
+
+## 六、BaseSettings：配置即契约
 
 配置是数据契约的一个特例：数据源是环境变量和 `.env` 文件，内容全是字符串，需要解析成强类型对象。`pydantic-settings` 提供的 `BaseSettings` 专门做这件事。
 
@@ -669,7 +942,7 @@ settings = Settings()
 
 Table: Pydantic BaseSettings 与 Spring @ConfigurationProperties 的对比
 
-## 六、选型：边界校验一次，内部自由传递
+## 七、选型：边界校验一次，内部自由传递
 
 ### 1. TypedDict、dataclass 与 Pydantic 对比
 
@@ -755,7 +1028,7 @@ API 层用 Pydantic、引擎内部选轻量结构是常见做法，但不能据�
 
 `attrs` 同样是成熟选择，支持转换器、校验器等能力；已有项目依赖它时，不必为了统一工具而迁移。选型要看现有模型能力和热路径的实际成本。
 
-## 七、附：Java 与 Python 数据契约对照
+## 八、附：Java 与 Python 数据契约对照
 
 | 场景 | Java | Python |
 |---|---|---|
@@ -775,21 +1048,20 @@ Table: Java 与 Python 数据契约对照
 
 这张表是跨主题速查。配置绑定使用独立包 `pydantic-settings`；接口、枚举等也不是 Pydantic 的专属能力，各工具的触发条件仍按正文对应小节理解。
 
-## 八、本文小结
+## 九、本文小结
 
-回头看这三篇，Python 的类型系统其实是一条链路：**注解把类型意图写下来，存根和 `py.typed` 把它分发出去，mypy 和 Pydantic 在两端各自消费它，最后落到数据契约上变成可执行的约束。**
+本篇的结论：
 
-Java 的编译期类型检查由语言工具链完成，JSON 解析和 Bean Validation 仍需各自的运行时框架；Python 的注解本身不强制检查，由静态工具和 Pydantic 等库分别消费。Pydantic v2 构建校验 Schema 并交给 `pydantic-core` 执行，这仍然是库提供的约束，不是把注解变成了 Python 语言的强制类型系统。
+1. **`@dataclass` 只生成方法，不校验**：它把注解当字段清单，`id="abc"` 照样构造成功；`__post_init__` 能补手工校验，但不转换类型、不聚合错误，还要和注解各写一遍（第二章）。
+2. **Pydantic 让一个类同时服务三方**：mypy 读它做静态检查，`model_validate` 按它解析、转换并一次报出全部错误，`model_json_schema` 按它生成 Schema；`model_construct`、`model_copy(update=...)`、字段赋值是不校验的旁路（第三章）。
+3. **契约包括进出**：YAML / JSON 读成 dict 后交给 `model_validate`，嵌套自动构建，配置错误在启动时暴露；自己控制的配置文件用 `extra="forbid"` 抓拼错的键（第四章）。
+4. **契约要能演进**：改名分双读、写新名、删旧名三次发布，`AliasChoices` 双读、`serialization_alias` 控制导出键；新增字段带默认值，对外 API 用 `extra="allow"` 加日志接住新客户端；废弃字段先标 `deprecated` 再删；结构大改用版本号判别联合，在入口升级到最新版本（第五章）。
+5. **配置也是契约**：`BaseSettings` 先按优先级选来源，再校验，选中的值非法时不回退到低优先级的来源（第六章）。
+6. **边界校验一次，内部自由传递**：外部数据进门时用 Pydantic，内部传递用 `@dataclass`，已有且可信的 dict 用 `TypedDict` 约束形状；不要在每 token 的热路径上反复校验（第七章）。
 
-对 AI-Infra 工程，落到实践上是三条：
+回看类型系统这三篇：[《类型表达与 typing 工具箱》](/python-type-expression-and-the-typing-toolbox.html)讲注解怎么写，[《类型信息的分发与消费》](/python-type-information-distribution-and-consumption.html)讲存根和 `py.typed` 怎么分发、mypy 和运行时库怎么消费，本篇把消费端的能力落成数据契约。注解本身不强制任何检查，约束来自消费它的工具：静态检查靠 mypy，运行时校验靠 Pydantic 这样的库。所以注解要写（先给人和 IDE 读，将来上 mypy 不用回头补），边界要校验，热路径要干净。
 
-1. **注解要写**，哪怕暂时不上 mypy——它首先是给人读的；
-2. **边界要校验**，用 Pydantic 挡住所有外部输入，让错误在启动时或入口处暴露；
-3. **热路径要干净**，内部传递用 `@dataclass`，不要在每 token 的循环里反复做运行时检查。
-
-这些工具不必一次全记住，知道每个工具解决什么问题，在真实代码中遇到时能查到、能读懂、能用对。
-
-## 九、自测
+## 十、自测
 
 1. `@dataclass` 与 Pydantic `BaseModel` 各该用在什么位置？为什么？
 
@@ -815,4 +1087,14 @@ Java 的编译期类型检查由语言工具链完成，JSON 解析和 Bean Vali
 
    </details>
 
-[^q0]: 原则是**边界要校验，内部要干净**：外部数据进门（HTTP 请求、配置文件、环境变量、消息）用 Pydantic 解析并校验，内部按需改用 `@dataclass`（或 `attrs`）传递，靠 mypy 检查类型使用。`TypedDict` 适合给已有且可信的 `dict` 加静态形状约束，不执行运行时校验。校验结论依赖对象之后未被非法修改；新的外部入口仍要重新建立信任。序列化由契约类的 `model_dump` / `asdict` 派生，配置由 `BaseSettings` 读取并校验，避免另写一套字段清单（[第二章](#二dataclass标准库的数据类)、[第三章](#三pydantic带校验的数据模型)、[第四章](#四序列化反序列化与-schema-生成)、[第五章](#五basesettings配置即契约)、[第六章](#六选型边界校验一次内部自由传递)）。
+4. 服务端把 `max_tokens` 改名为 `max_completion_tokens`，改完的新客户端已经只发新名。还没升级的旧服务端，模型里只有 `max_tokens: int = 2048`、`extra` 用默认值。新客户端发来 `{"max_completion_tokens": 64}`，旧服务端用多少作为生成上限？要让这次改名不出这个问题，发布顺序应该怎么排？
+
+   <details markdown="1"><summary>答案</summary>
+
+   用 2048。默认 `extra="ignore"`，旧服务端不认识 `max_completion_tokens`，把它静默丢弃，`max_tokens` 取默认值，没有任何报错。正确顺序是先让所有读方双读（`AliasChoices("max_completion_tokens", "max_tokens")`），读方全部升级后写方才改写新名，最后确认没人再发旧名时删掉旧名。
+
+   </details>
+
+[^q0]: 原则是**边界要校验，内部要干净**：外部数据进门（HTTP 请求、配置文件、环境变量、消息）用 Pydantic 解析并校验，内部按需改用 `@dataclass`（或 `attrs`）传递，靠 mypy 检查类型使用。`TypedDict` 适合给已有且可信的 `dict` 加静态形状约束，不执行运行时校验。校验结论依赖对象之后未被非法修改；新的外部入口仍要重新建立信任。序列化由契约类的 `model_dump` / `asdict` 派生，配置由 `BaseSettings` 读取并校验，避免另写一套字段清单（[第二章](#二dataclass标准库的数据类)、[第三章](#三pydantic带校验的数据模型)、[第四章](#四序列化反序列化与-schema-生成)、[第六章](#六basesettings配置即契约)、[第七章](#七选型边界校验一次内部自由传递)）。
+
+[^q1]: 拆成三次发布：先让所有读方双读（`validation_alias=AliasChoices(新名, 旧名)`，导出仍用 `serialization_alias` 写旧名）；读方全部升级后，写方改写新名；日志里旧名归零、旧配置文件迁移完，再删掉旧名。任意相邻两个阶段的进程同时在线，读方都认得写方写的键。新增字段要带默认值，旧服务端的 `extra` 策略决定新字段是被静默丢弃、拒绝还是保留；结构大改时用 `version` 字段 + 判别联合，在入口把旧版本升级到最新版本（[第五章](#五契约演进字段改名增删与多版本并存)）。

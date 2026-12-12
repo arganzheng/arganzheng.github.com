@@ -113,7 +113,7 @@ Table: 本文的章节安排
 
 Table: tokenizer.json 的五段与 Qwen2.5 的配置
 
-[L4 预训练系列的《分词与词表：BPE、词表大小与 token 效率》](/tokenizer-vocabulary-and-token-efficiency.html)讲了 BPE 的算法与词表设计，这里补代码层面的两点。
+[《预训练》系列的《分词与词表：BPE、词表大小与 token 效率》](/tokenizer-vocabulary-and-token-efficiency.html)讲了 BPE 的算法与词表设计，这里补代码层面的两点。
 
 ### 2. `Ġ` 与字节级
 
@@ -174,7 +174,7 @@ attention_mask: [[1, 0, 0, 0],                    [1, 1, 1, 1]]
 padding_side: right
 ```
 
-`pad_token` 是 `<|endoftext|>`（Qwen2.5 没有单独的 pad，与 eos 同一个 id）；`attention_mask` 的 0 就是上一篇 `create_causal_mask` 里 `padding_mask_function` 读的东西。**`padding_side` 是 tokenizer 的属性**，训练默认右填充；decode-only 模型做 batch 推理要**左填充**（`tok.padding_side = "left"`），否则最后一个位置是 pad、`generate` 取 `logits[:, -1]` 取到的是 pad 位置的预测——上一篇 `generate` 里那个"检测到右填充"的警告就是查这个。
+`pad_token` 是 `<|endoftext|>`（Qwen2.5 没有单独的 pad，与 eos 同一个 id）；`attention_mask` 的 0 就是[《generate》](/transformers-generate-call-chain.html) `create_causal_mask` 里 `padding_mask_function` 读的东西。**`padding_side` 是 tokenizer 的属性**，训练默认右填充；decode-only 模型做 batch 推理要**左填充**（`tok.padding_side = "left"`），否则最后一个位置是 pad、`generate` 取 `logits[:, -1]` 取到的是 pad 位置的预测——《generate》 `generate` 里那个"检测到右填充"的警告就是查这个。
 
 ## 四、chat template
 
@@ -208,7 +208,7 @@ if return_assistant_tokens_mask and not re.search(r"\{\%-?\s*generation\s*-?\%\}
 ```
 {% endraw %}
 
-配套脚本对 Qwen2.5-0.5B 的模板跑这条正则：**False**——它没有这个标记。这就是下一篇 `SFTTrainer(assistant_only_loss=True)` 在 Qwen2.5 上会报错、要先换一个带 `{% raw %}{% generation %}{% endraw %}` 的模板的原因；SFT 的 loss mask 有两种来源，这是第一种，另一种（`prompt` / `completion` 格式）在下一篇。
+配套脚本对 Qwen2.5-0.5B 的模板跑这条正则：**False**——它没有这个标记。这就是《peft 与 trl》 `SFTTrainer(assistant_only_loss=True)` 在 Qwen2.5 上会报错、要先换一个带 `{% raw %}{% generation %}{% endraw %}` 的模板的原因；SFT 的 loss mask 有两种来源，这是第一种，另一种（`prompt` / `completion` 格式）在《peft 与 trl》。
 
 ## 五、`load_dataset` 到 Arrow
 
@@ -307,7 +307,7 @@ def _getitem(self, key, **kwargs):
 
 ### 3. 到 `collate_fn`
 
-`Dataset` 的一条是 dict，`DataLoader` 的 `collate_fn` 把 $$B$$ 个 dict 拼成一个 dict of 张量——变长序列要 padding，这一步 datasets 不管，是 `transformers.DataCollatorWithPadding`（调 `tok.pad`）或 trl 的 collator（下一篇：在这里造 `labels` 与 loss mask）。`tok.pad` 在 Python 里做（把列表补到最长），不进 Rust——所以 collate 是数据管线里少数纯 Python 的热点，`num_workers` 开多个进程就是为了它。
+`Dataset` 的一条是 dict，`DataLoader` 的 `collate_fn` 把 $$B$$ 个 dict 拼成一个 dict of 张量——变长序列要 padding，这一步 datasets 不管，是 `transformers.DataCollatorWithPadding`（调 `tok.pad`）或 trl 的 collator（《peft 与 trl》：在这里造 `labels` 与 loss mask）。`tok.pad` 在 Python 里做（把列表补到最长），不进 Rust——所以 collate 是数据管线里少数纯 Python 的热点，`num_workers` 开多个进程就是为了它。
 
 ## 八、本文小结
 
@@ -318,7 +318,7 @@ def _getitem(self, key, **kwargs):
 - `map` 逐批取、调函数、`ArrowWriter` 写新文件；文件名是 fingerprint（上游 fingerprint + 变换 + 参数 + `dill` 序列化的函数的哈希），这是"第二次不花时间"和"为什么每次重跑"的同一个机制；`batched=True` 是最大的性能开关；`shuffle` / `select` 只改索引。
 - `__getitem__` = `query_table` 零拷贝切 Arrow + formatter；streaming 是惰性迭代器链；变长 padding 在 `collate_fn` 里、纯 Python。
 
-数据到了 `input_ids` 与 `attention_mask`，模型能算 logits 与 loss，缺的是"训"这个动作：冻结基座、挂上 LoRA、按 prompt 长度把 `labels` 置 `-100`、packing、每步的 `compute_loss`——以及 DPO 那十几行 loss、GRPO 的组内归一化优势。下一篇读 `peft/tuners/lora/layer.py` 与 `trl/trainer/{sft,dpo,grpo}_trainer.py`。
+数据到了 `input_ids` 与 `attention_mask`，模型能算 logits 与 loss，缺的是"训"这个动作：冻结基座、挂上 LoRA、按 prompt 长度把 `labels` 置 `-100`、packing、每步的 `compute_loss`——以及 DPO 那十几行 loss、GRPO 的组内归一化优势。《peft 与 trl》读 `peft/tuners/lora/layer.py` 与 `trl/trainer/{sft,dpo,grpo}_trainer.py`。
 
 ## 九、自测
 
@@ -349,7 +349,7 @@ def _getitem(self, key, **kwargs):
 5. 用 Qwen2.5-0.5B 跑 `apply_chat_template(..., return_assistant_tokens_mask=True)` 会怎样？想拿到 assistant mask 有哪两条路？
 
    <details markdown="1"><summary>答案</summary>
-   `render_jinja_template` 检查模板里有没有 `{% raw %}{% generation %}{% endraw %}`，Qwen2.5 的模板没有 → `ValueError`。两条路：换一个加了 `{% raw %}{% generation %}{% endraw %}…{% raw %}{% endgeneration %}{% endraw %}` 包住 assistant 内容的模板（`tok.chat_template = ...`）；或不用模板级 mask，把数据整理成 `prompt` / `completion` 两列，让 trl 的 collator 按 prompt 长度置 `-100`（下一篇）。
+   `render_jinja_template` 检查模板里有没有 `{% raw %}{% generation %}{% endraw %}`，Qwen2.5 的模板没有 → `ValueError`。两条路：换一个加了 `{% raw %}{% generation %}{% endraw %}…{% raw %}{% endgeneration %}{% endraw %}` 包住 assistant 内容的模板（`tok.chat_template = ...`）；或不用模板级 mask，把数据整理成 `prompt` / `completion` 两列，让 trl 的 collator 按 prompt 长度置 `-100`（《peft 与 trl》）。
    </details>
 
 [^q0]: `apply_chat_template`：Python 侧 `render_jinja_template` 用沙箱 Jinja 把 `messages` 渲染成一个带 `<|im_start|>` 的字符串（`add_generation_prompt` 决定末尾补不补 `<|im_start|>assistant\n`），再 `self(rendered)` → `_batch_encode_plus` → `self._tokenizer.encode_batch` 进入 Rust：normalizer（NFC）→ pre_tokenizer（正则切词 + 字节级）→ BPE 合并 → post_processor → `Encoding`，回到 Python 包成 `BatchEncoding`。`load_dataset(...).map(fn)`：`load.py` 选 builder → `download_and_prepare` 落成 `.arrow` → `Dataset` 是 mmap 的 Arrow 表视图 → `map` 先按 fingerprint（上游 fingerprint + "map" + 参数 + `dill` 序列化的 `fn` 的哈希）算缓存文件名，命中则直接打开，否则 `_map_single` 按批取、调 `fn`、`ArrowWriter` 写文件；`num_proc` 按行号分片多进程。第二次相同的 `map` 命中同名缓存文件，只做校验与打开。详见[第二章](#二tokenizerjson-里的五段)、[第四章](#四chat-template)、[第六章](#六map-与-fingerprint)。

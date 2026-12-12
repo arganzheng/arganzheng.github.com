@@ -3355,7 +3355,7 @@ Table: demo 注册后各槽位的 KernelFunction 与对应的调用步骤
 
 **核心问题**：`Dispatcher::call` 算 `DispatchKeySet` → `OperatorEntry::lookup` 一次数组下标拿到 `KernelFunction` → `KernelFunction::call<Return, Args...>` 把 `void*` cast 回精确签名做一次间接调用 → 内联的包装链直达 kernel 函数体。全程无虚调用。签名一致性由注册时和 `typed<>()` 时的 `CppSignature` 检查保证。
 
-下一篇进入宏和静态注册：`TORCH_LIBRARY_IMPL(aten, CPU, m)` 这一行怎么在 `main` 之前跑起来、把本篇的 `KernelFunction` 塞进 `OperatorEntry`，`TORCH_CHECK` 为什么必须是宏，以及 torchgen 生成的那些文件长什么样。mini-c10 的 `register_add_kernels()` 会被 `MINI_LIBRARY_IMPL` 取代。
+《宏、静态注册与代码生成》进入宏和静态注册：`TORCH_LIBRARY_IMPL(aten, CPU, m)` 这一行怎么在 `main` 之前跑起来、把本篇的 `KernelFunction` 塞进 `OperatorEntry`，`TORCH_CHECK` 为什么必须是宏，以及 torchgen 生成的那些文件长什么样。mini-c10 的 `register_add_kernels()` 会被 `MINI_LIBRARY_IMPL` 取代。
 
 ## 十三、自测
 

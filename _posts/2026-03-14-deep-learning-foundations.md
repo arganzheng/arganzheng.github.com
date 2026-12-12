@@ -9,7 +9,7 @@ catalog: true
 
 ## 内容简介
 
-《深度学习基础：从反向传播到残差》是一组十篇正文加一篇总结的系列文章，对应[《AI 算法工程师学习地图》](/ai-algorithm-engineer-learning-roadmap.html)的第 L3 层。它面向已经有 [L0 数学](/math-for-ai-algorithm-engineers.html)、[L1 工具](/tooling-for-ai-algorithm-engineers.html)、[L2 经典机器学习](/classical-machine-learning-in-the-llm-era.html)基础、准备进入 Transformer 与 LLM 的读者，讲的是**训练一个深度神经网络时会发生什么、为什么、以及怎么算出来**。
+《深度学习基础：从反向传播到残差》是一组十篇正文加一篇总结的系列文章，对应[《AI 算法工程师学习地图》](/ai-algorithm-engineer-learning-roadmap.html)的第 L3 层。它面向已经有 [《算法工程师的数学》](/math-for-ai-algorithm-engineers.html)、[《算法工程师的工具箱》](/tooling-for-ai-algorithm-engineers.html)、[《LLM 时代的经典机器学习》](/classical-machine-learning-in-the-llm-era.html)基础、准备进入 Transformer 与 LLM 的读者，讲的是**训练一个深度神经网络时会发生什么、为什么、以及怎么算出来**。
 
 它回答的问题是：
 
@@ -29,7 +29,7 @@ Transformer 的每一层都靠这条恒等通路，Pre-Norm 与 Post-Norm 的全
 
 | | 问题 | 内容 | 篇 |
 |---|---|---|---|
-| 演进史 | 深度模型怎样走到 Transformer | 感知机、ADALINE、XOR、两次寒冬、逐层预训练与结构演进 | [《深度模型演进史》](/evolution-of-deep-models-from-perceptron-to-transformer.html) |
+| 演进史 | 深度模型怎样走到 Transformer | 感知机、ADALINE、XOR、两次寒冬、逐层预训练与结构演进<br/>2017 年之后：BERT、GPT 系列、scaling law、指令微调与 RLHF | [《深度模型演进史》](/evolution-of-deep-models-from-perceptron-to-transformer.html) |
 | 动力学一 | 「好」怎样写成一个可求导的数 | 损失函数：MSE / 交叉熵、focal、label smoothing、InfoNCE、DPO | [《损失函数》](/loss-functions-from-mse-to-dpo.html) |
 | 动力学二 | 梯度怎么流 | 反向传播、链式法则、激活存储、反向为什么是前向的两倍 | [《反向传播》](/backpropagation-by-hand.html) |
 | 动力学三 | 深层网络为什么需要非线性 | sigmoid / tanh 的饱和、ReLU 的稀疏与死亡、GELU / SiLU、GLU 门控 | [《激活函数》](/activation-functions-from-sigmoid-to-swiglu.html) |
@@ -279,7 +279,7 @@ Table: 贯穿十篇的三条线索
 - Momentum：梯度的指数移动平均，在一致的方向上加速、在震荡的方向上抵消；Nesterov 的修正；
 - Adam：一阶矩 $$m$$ 与二阶矩 $$v$$，更新量 $$m / \sqrt{v}$$ 让每个参数有自己的有效学习率；偏差修正为什么必须；$$\beta_1 = 0.9$$、$$\beta_2 = 0.95$$（LLM 常用，而不是默认的 0.999）各自意味着多长的记忆窗；$$\epsilon$$ 的作用；
 - AdamW 与 $$L_2$$ 正则的区别：在 loss 里加 $$\frac{\lambda}{2}\|w\|^2$$ 会被 $$1/\sqrt{v}$$ 缩放，而 decoupled weight decay 直接对参数衰减；两者在 Adam 下不等价的推导；LLM 常用 $$\lambda = 0.1$$；
-- 优化器状态的账：Adam 每参数两个 fp32 状态 8 字节，加 fp32 主权重 4 字节，是 L1 工具箱的《PyTorch 使用层（下）》"16 字节 / 参数"里的 12；8-bit Adam、Adafactor 等减状态的方法各省多少；
+- 优化器状态的账：Adam 每参数两个 fp32 状态 8 字节，加 fp32 主权重 4 字节，是《算法工程师的工具箱》的《PyTorch 使用层（下）》"16 字节 / 参数"里的 12；8-bit Adam、Adafactor 等减状态的方法各省多少；
 - 学习率调度：warmup 为什么必不可少（$$v$$ 的估计在早期不可靠、更新量过大）、cosine 衰减、WSD（warmup-stable-decay）、衰减到峰值的 10% 还是 0；典型的峰值学习率量级（$$3 \times 10^{-4}$$ 级别的预训练、$$10^{-5}$$ 级别的 SFT）与它们和模型宽度的关系；
 - 梯度裁剪：按全局范数裁剪到 1.0 在做什么，为什么它是 loss spike 的第一道防线；梯度范数曲线怎么读；
 - 二阶方法与新优化器：Shampoo、Muon、SOPHIA 一类的动机（用更多曲率信息换更少步数），到知道它们存在、知道它们与 Adam 的差别在哪即可。
@@ -296,11 +296,11 @@ Table: 贯穿十篇的三条线索
 
 这一篇会覆盖：
 
-- 经典视角回顾（L2 经典机器学习系列）：容量、偏差 - 方差、过拟合；它在深网络上失效的地方——参数量早已超过样本量，按经典理论应该严重过拟合；
+- 经典视角回顾（《LLM 时代的经典机器学习》系列）：容量、偏差 - 方差、过拟合；它在深网络上失效的地方——参数量早已超过样本量，按经典理论应该严重过拟合；
 - double descent：测试误差随模型容量先降、再升、越过插值阈值后再降；隐式正则化——SGD 倾向找到平坦、低范数的解；
 - 显式正则化：weight decay（作为高斯先验、作为有效学习率的调节）；dropout（训练时随机置零、推理时按期望缩放，等价于集成大量子网络）；早停（等价于对训练轨迹的约束）；数据增强；label smoothing；
 - 为什么 LLM 预训练几乎不用 dropout：数据量远大于模型能记住的量、每个样本只见一次（一个 epoch），过拟合不是主要风险；weight decay 仍保留，主要作用变成控制参数范数与稍稍改善优化；
-- 什么时候过拟合回来：SFT 几千条数据训多个 epoch 后的逐字记忆；奖励模型的过拟合与 reward hacking（L2 经典机器学习系列）；多 epoch 预训练在数据受限时的收益递减（Muennighoff 等 2023：重复到 4 个 epoch 以内几乎无损，之后收益迅速下降）；
+- 什么时候过拟合回来：SFT 几千条数据训多个 epoch 后的逐字记忆；奖励模型的过拟合与 reward hacking（《LLM 时代的经典机器学习》系列）；多 epoch 预训练在数据受限时的收益递减（Muennighoff 等 2023：重复到 4 个 epoch 以内几乎无损，之后收益迅速下降）；
 - 泛化的诊断：训练 loss 与验证 loss 的差、验证 loss 何时开始回升、记忆检测（模型能否逐字复述训练样本）。
 
 核心问题是：
@@ -430,7 +430,7 @@ Table: 各篇平行的论文与资料阅读线
 ### 前置要求
 
 - [L0 数学系列](/math-for-ai-algorithm-engineers.html)的四个分支：链式法则、Jacobian、期望与方差、范数与谱范数的概念；
-- [L1 工具箱系列](/tooling-for-ai-algorithm-engineers.html)的 NumPy 形状与广播，会写二十行 PyTorch 训练循环；
+- [《算法工程师的工具箱》系列](/tooling-for-ai-algorithm-engineers.html)的 NumPy 形状与广播，会写二十行 PyTorch 训练循环；
 - [L2 经典机器学习系列](/classical-machine-learning-in-the-llm-era.html)的过拟合、偏差 - 方差、正则化的概念。
 
 不要求：了解任何具体的初始化、归一化、优化器方法；有 GPU。

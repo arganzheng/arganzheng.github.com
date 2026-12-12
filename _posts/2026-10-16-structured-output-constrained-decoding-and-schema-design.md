@@ -192,7 +192,7 @@ flowchart TB
 
 ### 2. 显式的拒答与不确定出口
 
-strict 模式下模型**必须**产出合法 JSON。没有出口，不该回答的输入也会得到一个看似合理的答案——《模型作为组件》的[《API 契约（一）》](/llm-api-contract-messages-tools-structured-output-and-streaming.html)的例子：乱码输入被分到 A / B / C 之一。每个 schema 都要有出口：分类加 `cannot_classify`，抽取字段允许 `null` 并配 `missing_reason`，判断题加 `insufficient_information`。OpenAI 的结构化输出响应里还有一个独立的 `refusal` 字段——模型因安全原因拒绝时不会硬凑 JSON，解析层要先检查它。
+strict 模式下模型**必须**产出合法 JSON。没有出口，不该回答的输入也会得到一个看似合理的答案——《模型作为组件》的[《API 契约（一）》](/llm-api-contract-messages-tools-structured-output-and-streaming.html)的例子：乱码输入被分到 A / B / C 之一。每个 schema 都要有出口：分类加 `cannot_classify`，抽取字段允许 `null` 并配 `missing_reason`，判断题加 `insufficient_information`。OpenAI 的结构化输出响应里还有一个独立的 `refusal` 字段——模型因安全原因拒绝时不会硬凑 JSON，解析层在确认没有截断之后、解析 JSON 之前检查它（顺序见[「拒答与空值」一节](#6-拒答与空值)）。
 
 ### 3. 枚举替代自由字符串
 
@@ -293,7 +293,7 @@ for raw in samples:
 
 ### 6. 拒答与空值
 
-先查 OpenAI 的 `refusal` 字段；再查 schema 里的出口字段（`cannot_classify`、`null`）；把它们路由到与"正常答案"不同的分支。一个常见 bug 是下游把 `cannot_classify` 当作一个普通类别统计，拒答率被藏在分类分布里。
+顺序是：先查 `stop_reason` / `finish_reason`，再查 OpenAI 的 `refusal` 字段，校验通过后再查 schema 里的出口字段（`cannot_classify`、`null`）；后两种都路由到与"正常答案"不同的分支。`stop_reason` 排第一，因为它说的是这条消息本身完整不完整：被截断的消息，无论里面是 JSON 还是拒答文字，都不能按完整内容解读；OpenAI 结构化输出指南的边界情况示例也是先判断 `incomplete`（`max_output_tokens`）、再看 `refusal`（[Structured Outputs 指南](https://developers.openai.com/api/docs/guides/structured-outputs)）。一个常见 bug 是下游把 `cannot_classify` 当作一个普通类别统计，拒答率被藏在分类分布里。
 
 ```mermaid
 %% 图：解析层的检查顺序——先看 stop_reason 是否截断，再看供应商的 refusal 字段，再用 Pydantic / zod 校 schema，再做业务校验，最后把 schema 里的出口字段（cannot_classify · null）路由到单独分支；业务校验失败带错误信息重试一次，再失败走降级
@@ -330,7 +330,7 @@ flowchart TB
 | 业务校验通过率 | 值在业务允许范围内 | 应用侧校验 |
 | 出口使用率 | `cannot_classify` / `null` 的比例 | 与人工标注的"应拒答"对比：过低是伪装成答案，过高是过度保守 |
 | 截断率 | `stop_reason == max_tokens` 的比例 | 从 usage / stop_reason 统计 |
-| 语义准确率 | 值对不对 | 评测集（《模型作为组件》的[《选型》](/model-selection-beyond-leaderboards.html)、L5） |
+| 语义准确率 | 值对不对 | 评测集（《模型作为组件》的[《选型》](/model-selection-beyond-leaderboards.html)、《评测、可观测与可追溯》） |
 | 顺序效应 | 推理字段前置 vs 后置的准确率差 | 同一评测集两种 schema 对比 |
 
 Table: 结构化输出仍要评的指标
@@ -394,4 +394,4 @@ Table: 结构化输出仍要评的指标
 
 [^q1]: 七个模式：（1）字段顺序即生成顺序——推理 / 证据字段放在结论前，避免"事后辩护"，缓解严格格式对推理的损害（*Let Me Speak Freely?*）；（2）显式出口——`cannot_classify`、`null` 加原因、`insufficient_information`，否则 strict 模式会把拒答伪装成答案，另查 OpenAI 的 `refusal` 字段；（3）可数字段用 enum、值用英文标识符；（4）`description` 与字段名是 prompt，写清含义与出口条件；（5）嵌套 ≤ 3 层、数组 `maxItems`、大抽取拆成多次调用；（6）schema 稳定，动态候选放 prompt 不放 enum；（7）结果用输出 schema、动作用工具 schema，不再用强制工具调用做结构化输出。详见[第三章](#三schema-设计的七个模式)。
 
-[^q2]: schema 保证形状不保证：值的真实性与业务约束、拒答、截断、推理质量。解析层清单：先查 `refusal`（OpenAI）与 `stop_reason`（`max_tokens` 表示截断，strict 下仍会发生——提高上限重试一次或缩小 schema）；用 Pydantic / zod 二次校验类型并做业务校验（金额上限、id 存在、日期合理）；业务校验失败把错误信息放回上下文带错误重试**一次**（instructor 的循环），再失败走降级；JSON 模式 / 提示层次下先做机械修复（去代码块包裹、尾随文字）；流式下用宽容的 partial JSON 解析器增量展示，但业务逻辑等完整；把出口字段路由到与正常答案不同的分支，不让 `cannot_classify` 混进分类分布。监控业务校验通过率、出口使用率、截断率。详见[第四章](#四解析层)、[第五章](#五格式遵循率的评测)。
+[^q2]: schema 保证形状不保证：值的真实性与业务约束、拒答、截断、推理质量。解析层清单：先查 `stop_reason`（`max_tokens` 表示截断，strict 下仍会发生——提高上限重试一次或缩小 schema），再查 `refusal`（OpenAI，有值就走拒答分支、不解析）；用 Pydantic / zod 二次校验类型并做业务校验（金额上限、id 存在、日期合理）；业务校验失败把错误信息放回上下文带错误重试**一次**（instructor 的循环），再失败走降级；JSON 模式 / 提示层次下先做机械修复（去代码块包裹、尾随文字）；流式下用宽容的 partial JSON 解析器增量展示，但业务逻辑等完整；把出口字段路由到与正常答案不同的分支，不让 `cannot_classify` 混进分类分布。监控业务校验通过率、出口使用率、截断率。详见[第四章](#四解析层)、[第五章](#五格式遵循率的评测)。

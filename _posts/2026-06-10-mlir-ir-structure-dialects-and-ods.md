@@ -9,7 +9,7 @@ catalog: true
 
 Triton 编译器的 C++ 部分——`lib/` 目录下五万多行——没有一行在操作"Triton 自己的 IR 数据结构"。它操作的全部是 MLIR 的：`Operation`、`Value`、`Block`、`Region`、`Type`、`Attribute`、`OpBuilder`、`PatternRewriter`。TTIR 和 TTGIR 只是两个**方言**（dialect）：一组用 TableGen 声明的 op、type 和 attribute，MLIR 把它们生成 C++ 类，然后用统一的基础设施去解析、打印、验证、变换。不认识这套数据结构，读 `Coalesce.cpp` 就像读一份没有类型定义的代码。
 
-这一篇讲 MLIR 的**静态结构**：IR 由什么组成、方言是什么、ODS 怎样用一段声明生成几百行 C++、Trait 与 Interface 怎样让 pass 不依赖具体的 op。下一篇讲**变换**：pass、pattern rewrite、dialect conversion。两篇的例子用 Homebrew LLVM 23.1.1 的 `mlir-opt` 和 `mlir-tblgen` 跑，对照读的 Triton 源码是 v3.8.0 的 `TritonOps.td` 与 `TritonGPUAttrDefs.td`。
+这一篇讲 MLIR 的**静态结构**：IR 由什么组成、方言是什么、ODS 怎样用一段声明生成几百行 C++、Trait 与 Interface 怎样让 pass 不依赖具体的 op。《MLIR（下）》讲**变换**：pass、pattern rewrite、dialect conversion。两篇的例子用 Homebrew LLVM 23.1.1 的 `mlir-opt` 和 `mlir-tblgen` 跑，对照读的 Triton 源码是 v3.8.0 的 `TritonOps.td` 与 `TritonGPUAttrDefs.td`。
 
 总纲对这一篇提出的核心问题是：
 
@@ -427,10 +427,10 @@ scf.for %arg5 = %c0 to %arg2 step %c1 {
 
 1. **`LoopLikeOpInterface`**：`scf.for` 实现它，所以 LICM 知道这是一个循环、循环体是哪个 Region、哪些值是归纳变量与 iter_args（这些值定义在循环内，依赖它们的 op 不能外提）。**不需要像 LLVM 那样从 CFG 上找回边和自然循环**——循环是 IR 里的一等对象。
 2. **`isDefinedOutsideOfLoop(value)`**：判断 `%x`、`%y` 是循环外的值，`%i`（Block 参数）不是。
-3. **`MemoryEffectsOpInterface`**：`arith.muli` 是 `Pure`——无内存效应；`memref.load` 报告"读 `%q`"，循环里的 `memref.store` 报告"写 `%p`"。MLIR 的 LICM（`mlir/Transforms/Utils/LoopInvariantCodeMotionUtils.cpp`）只外提**无副作用**的 op，一个有读效应的 load 即使地址不变也不外提——它不做别名分析，不知道 `%p` 与 `%q` 会不会是同一块内存。这是"保守正确"（[《编译器的骨架》](/compiler-skeleton-ir-ssa-and-passes.html) §五.4）。
+3. **`MemoryEffectsOpInterface`**：`arith.muli` 是 `Pure`——无内存效应；`memref.load` 报告"读 `%q`"，循环里的 `memref.store` 报告"写 `%p`"。MLIR 的 LICM（`mlir/Transforms/Utils/LoopInvariantCodeMotionUtils.cpp`）只外提**无副作用**的 op，一个有读效应的 load 即使地址不变也不外提——它不做别名分析，不知道 `%p` 与 `%q` 会不会是同一块内存。这是"保守正确"（[《编译器的骨架》](/compiler-skeleton-ir-ssa-and-passes.html#5-别名分析licm-能不能外提一个-load)）。
 4. **`ConditionallySpeculatable`**：`muli` 是 `AlwaysSpeculatable`（提前执行没有危害）；`arith.divsi` 不是（除零），即使操作数不变也不能外提到循环外——循环可能零次迭代，外提就凭空制造了一次除法。
 
-Triton 的 `TritonLICM`（`lib/Dialect/Triton/Transforms/LoopInvariantCodeMotion.cpp`）在通用版之上多做一件事：把地址不变的 `tt.load` 也外提——它知道 Triton 的语义里 load 与 store 默认不别名（程序员负责），并要求证明循环至少执行一次（否则外提的 load 可能读到非法地址）。它用的接口相同，只是放松了第 3 条。
+Triton 的 `TritonLICM`（`lib/Dialect/Triton/Transforms/LoopInvariantCodeMotion.cpp`）在通用版之上多做一件事：在**整个循环只有读、没有任何写**时，把 `tt.load` 也外提；循环里有一条 `tt.store`，哪怕写的是别的张量，load 也留在循环里。它同样不做别名分析。外提时它把「循环至少执行一次」（`lowerBound < upperBound`）并进 load 的 mask，循环一次都不跑时外提出来的 load 也不会访存。它用的接口相同，只是在「循环里没有写」这个条件下放松了第 3 条。
 
 **这就是接口的意义**：LICM 的实现里没有出现 `scf::ForOp` 或 `arith::MulIOp` 的名字。换成 `affine.for`、换成 Triton 未来任何新的逐元素 op，只要实现了相应接口，同一个 pass 自动适用。Triton 给 `tt.load` 声明 `MemoryEffectsOpInterface`（读 `GlobalMemory` 资源）、给 `tt.store` 声明 `MemWrite<GlobalMemory>`，就是为了让 MLIR 的 CSE / DCE / LICM 正确对待它们：`tt.load` 的结果没人用也不能被 DCE 删吗？能——它只有读效应，读没有副作用；`tt.store` 不能删。
 
@@ -640,7 +640,7 @@ def TritonGPU_Dialect : Dialect {
 7. `RankedTensorType` 的 encoding 槽位承载 layout；类型不可变，所以改 layout = 建 `convert_layout` 新值 + 替换使用。`#ttg.blocked` 用 `AttrDef` 声明四个数组参数。
 8. `TT_LoadOp` 的定义展示了全部机制：自定义 trait 保 shape / layout 一致、`AttrSizedOperandSegments` 处理可选操作数、三个接口（谓词、内存效应、类型推断）、`TypesMatchWith` 约束、`oilist` 汇编格式、手写 canonicalizer。
 
-这一篇的 IR 是静态的：怎么表示、怎么声明、怎么验证。下一篇讲怎么**改**它——MLIR 提供三种变换机制，Triton 的每个 pass 都属于其中一种：pass 基础设施（`OperationPass`、PassManager 的嵌套、analysis 的缓存与失效）；pattern rewrite（`RewritePattern` + greedy driver，canonicalize 与 `Combine` 都是它，还有声明式的 DRR 与 PDLL）；dialect conversion（`ConversionTarget`、`TypeConverter`、`applyPartialConversion`——把无 layout 的张量全部换成带 layout 的、把 TTGIR 全部换成 LLVM 方言，都要用它，且为什么 greedy rewrite 做不了这件事）。最后用 `mlir-opt` 把一个 `linalg.matmul` 逐步下降到 LLVM 方言，并写一个最小的 C++ pass 挂进 `mlir-opt`。
+这一篇的 IR 是静态的：怎么表示、怎么声明、怎么验证。《MLIR（下）》讲怎么**改**它——MLIR 提供三种变换机制，Triton 的每个 pass 都属于其中一种：pass 基础设施（`OperationPass`、PassManager 的嵌套、analysis 的缓存与失效）；pattern rewrite（`RewritePattern` + greedy driver，canonicalize 与 `Combine` 都是它，还有声明式的 DRR 与 PDLL）；dialect conversion（`ConversionTarget`、`TypeConverter`、`applyPartialConversion`——把无 layout 的张量全部换成带 layout 的、把 TTGIR 全部换成 LLVM 方言，都要用它，且为什么 greedy rewrite 做不了这件事）。最后用 `mlir-opt` 把一个 `linalg.matmul` 逐步下降到 LLVM 方言，并写一个最小的 C++ pass 挂进 `mlir-opt`。
 
 ## 十一、自测
 

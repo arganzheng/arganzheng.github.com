@@ -164,7 +164,7 @@ with ContextManagers(model_init_context):
     model = cls(config, *model_args, **model_kwargs)
 ```
 
-`get_init_context` 返回的上下文里有 `torch.device("meta")`。在 meta 设备下调用 `Qwen2ForCausalLM(config)`，所有 `nn.Linear`、`nn.Embedding` 的 `__init__` 照常执行，但张量**只有形状和 dtype，没有存储**——494M 参数的模型此刻占 0 字节。这是为什么加载 8B 模型时进程内存不会先冲到 32 GB 再降下来：骨架不占内存，权重直接从文件填到目标设备。L1 工具箱的《PyTorch 使用层（下）》算的"权重 16 GB"是加载完成后的数字，加载过程没有额外的峰值。
+`get_init_context` 返回的上下文里有 `torch.device("meta")`。在 meta 设备下调用 `Qwen2ForCausalLM(config)`，所有 `nn.Linear`、`nn.Embedding` 的 `__init__` 照常执行，但张量**只有形状和 dtype，没有存储**——494M 参数的模型此刻占 0 字节。这是为什么加载 8B 模型时进程内存不会先冲到 32 GB 再降下来：骨架不占内存，权重直接从文件填到目标设备。《算法工程师的工具箱》的《PyTorch 使用层（下）》算的"权重 16 GB"是加载完成后的数字，加载过程没有额外的峰值。
 
 ### 3. `safe_open`、`get_slice` 与按名字填
 
@@ -502,7 +502,7 @@ def ForCausalLMLoss(logits, labels, vocab_size, num_items_in_batch=None, ignore_
 
 **说明**：
 
-1. **升 fp32**：logits 在 bf16 下过 softmax 会丢精度（L1 工具箱的《PyTorch 使用层（上）》"多出来的四样"之二）。
+1. **升 fp32**：logits 在 bf16 下过 softmax 会丢精度（《算法工程师的工具箱》的《PyTorch 使用层（上）》"多出来的四样"之二）。
 2. **shift**：位置 $$t$$ 的 logits 预测 $$t+1$$ 的 token。实现是在 labels 末尾垫一个 `-100` 再整体左移一位——比 `logits[:, :-1]` 少一次拷贝。配套脚本验证：`labels = input_ids` 时模型的 `loss` 与手算 `cross_entropy(logits[0, :-1], input_ids[0, 1:])` 相等到最后一位，`3.9506`。
 3. **`ignore_index=-100`**：labels 里的 `-100` 不计入——SFT 的 loss mask（[《peft 与 trl》](/peft-and-trl-lora-sft-dpo-grpo-in-source.html)里 trl 造 labels 时把 prompt 位置全填 `-100`）就靠它。
 
@@ -535,7 +535,7 @@ class Qwen2ForCausalLM(LlamaForCausalLM): ...
 - loss 不在建模文件里：按类名分派到 `ForCausalLMLoss`，升 fp32、垫 `-100` 左移一位、`ignore_index=-100`、`num_items_in_batch` 修梯度累积。
 - 读新模型先读 `modular_*.py`。
 
-本篇的前向在 `logits` 处结束。推理时接下来发生的事——temperature、top-k、top-p、repetition penalty 各是一个 `LogitsProcessor`，停止条件是 `StoppingCriteria`，`generate` 怎么在 prefill 与 decode 之间切换 `logits_to_keep`、怎么把 `DynamicCache` 传下去——是 `generation/utils.py` 那 4000 行的内容。下一篇沿 `model.generate(**inputs, max_new_tokens=32, do_sample=True, top_p=0.9)` 走一遍。
+本篇的前向在 `logits` 处结束。推理时接下来发生的事——temperature、top-k、top-p、repetition penalty 各是一个 `LogitsProcessor`，停止条件是 `StoppingCriteria`，`generate` 怎么在 prefill 与 decode 之间切换 `logits_to_keep`、怎么把 `DynamicCache` 传下去——是 `generation/utils.py` 那 4000 行的内容。《generate》沿 `model.generate(**inputs, max_new_tokens=32, do_sample=True, top_p=0.9)` 走一遍。
 
 ## 十、自测
 

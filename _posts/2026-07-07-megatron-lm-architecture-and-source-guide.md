@@ -16,7 +16,7 @@ updated: 2026-12-11
 
 
 
-上一篇（[02《并行策略全景》](/parallelism-strategies-which-state-to-shard.html)）给的是公式：每参数 16 字节、ZeRO-1 的 2N 通信、TP/PP/DP 的组合代价。本篇沿同一条 bf16 参数的生命线往下走，进 Megatron Core 0.18.0 的源码：那段 bf16 参数在显存里是一段连续 buffer 的视图，fp32 主参数是优化器按字节区间切出的私有拷贝，梯度在另一段连续 buffer 里走 reduce-scatter。三个框架并排的对照在 [06《三个框架对比》](/megatron-deepspeed-torchtitan-architecture-and-source-guide.html)，本篇只读 Megatron。
+[《并行策略全景》](/parallelism-strategies-which-state-to-shard.html)给的是公式：每参数 16 字节、ZeRO-1 的 2N 通信、TP/PP/DP 的组合代价。本篇沿同一条 bf16 参数的生命线往下走，进 Megatron Core 0.18.0 的源码：那段 bf16 参数在显存里是一段连续 buffer 的视图，fp32 主参数是优化器按字节区间切出的私有拷贝，梯度在另一段连续 buffer 里走 reduce-scatter。三个框架并排的对照在 [《三个框架对比》](/megatron-deepspeed-torchtitan-architecture-and-source-guide.html)，本篇只读 Megatron。
 
 > **一个 bf16 参数在 Megatron 里存在哪里、什么时候被 all-gather、什么时候被释放、它的 fp32 主副本在哪张卡上？[^q0]**
 
@@ -71,7 +71,7 @@ flowchart TB
 
 ![8 张 GPU 上的 TP、DP、PP 进程组与每卡持有的模型分片](/img/in-post/megatron-f1-8-gpus.svg)
 
-这张图的 8 张卡按 `rank = tp + 2 × dp + 4 × pp` 排号。横向相邻的是 TP 组，两个 stage 里各有两份 DP 副本；上下两排通过 PP 传激活。02《并行策略全景》解释了这些维度为什么这样组合，本文第五章会把 rank 列表算出来。
+这张图的 8 张卡按 `rank = tp + 2 × dp + 4 × pp` 排号。横向相邻的是 TP 组，两个 stage 里各有两份 DP 副本；上下两排通过 PP 传激活。《并行策略全景》解释了这些维度为什么这样组合，本文第五章会把 rank 列表算出来。
 
 这 8 张卡上的一个 step 分六步：
 
@@ -100,11 +100,11 @@ flowchart TB
 
 Table: Llama 3.2 1B 形状下一个 Transformer 层各矩阵的参数数
 
-写成公式就是：Q、K、V、O 四块是 $$2h^2+2h(n_{kv}d_h)$$，SwiGLU 的 gate、up、down 三块是 $$3hf$$，再加两组 RMSNorm 的 $$2h$$，每层共 60,821,504 个参数。02《并行策略全景》[「张量并行与序列并行」](/parallelism-strategies-which-state-to-shard.html#三张量并行与序列并行)一节的切分图能把这些矩阵的切法画出来：列切 / 行切改变每卡持有的矩阵块，不改变全模型的参数总数。
+写成公式就是：Q、K、V、O 四块是 $$2h^2+2h(n_{kv}d_h)$$，SwiGLU 的 gate、up、down 三块是 $$3hf$$，再加两组 RMSNorm 的 $$2h$$，每层共 60,821,504 个参数。《并行策略全景》[「张量并行与序列并行」](/parallelism-strategies-which-state-to-shard.html#三张量并行与序列并行)一节的切分图能把这些矩阵的切法画出来：列切 / 行切改变每卡持有的矩阵块，不改变全模型的参数总数。
 
 - 16 层共 973,144,064 个参数；输入 embedding 和输出层各有 $$vh=262,668,288$$ 个参数，再加模型末尾那一组 RMSNorm 的 2,048 个，总计 1,498,482,688。
 - PP=2 后，每个 stage 约有 749.2M 个参数；TP=2 再把矩阵分成两份，每卡约 374.6M 个参数。
-- bf16 参数占 2 字节、fp32 梯度占 4 字节。令 $$N_d=2$$ 表示 DP 副本数；每个 DP 副本只保存一半 fp32 主参数和 Adam 的 $$m,v$$，这三项共 $$12/N_d=6$$ 字节 / 参数。常驻量约为 $$2+4+12/N_d=12$$ 字节 / 每个 TP 本地参数，约 4.50 GB（4.19 GiB）/ 卡。字节口径与 [01《训练任务的状态解剖》](/training-state-anatomy-memory-and-mfu.html)一致：bf16 参数 + fp32 梯度 + fp32 主参数和 Adam 的 m、v。
+- bf16 参数占 2 字节、fp32 梯度占 4 字节。令 $$N_d=2$$ 表示 DP 副本数；每个 DP 副本只保存一半 fp32 主参数和 Adam 的 $$m,v$$，这三项共 $$12/N_d=6$$ 字节 / 参数。常驻量约为 $$2+4+12/N_d=12$$ 字节 / 每个 TP 本地参数，约 4.50 GB（4.19 GiB）/ 卡。字节口径与 [《训练任务的状态解剖》](/training-state-anatomy-memory-and-mfu.html)一致：bf16 参数 + fp32 梯度 + fp32 主参数和 Adam 的 m、v。
 
 把上面六步落到源码上，就是一个 step 在 Megatron 里的调用主线。下图按调用顺序排，每个节点标出它在本文哪一章展开：
 
@@ -134,7 +134,7 @@ flowchart TB
 - **`finalize_model_grads()`**（[第六章第 3 节](#3-ddp-与-paramandgradbuffer两段连续内存)）：梯度通信的汇合点，也是 embedding 这类"同一份参数存在于多个 PP stage"的参数做额外归约的地方。
 - **`optimizer.step()`**（[第六章第 4 节](#4-distributedoptimizerzero-1-的-megatron-写法)）：只更新本 rank 负责的那一段 fp32 主参数，再把更新后的 bf16 分片 all-gather 成完整参数交给下一 step。
 
-03 只读 Megatron；三框架的异同和取舍放在 [06《三个框架对比》](/megatron-deepspeed-torchtitan-architecture-and-source-guide.html)。
+本篇只读 Megatron；三框架的异同和取舍放在 [《三个框架对比》](/megatron-deepspeed-torchtitan-architecture-and-source-guide.html)。
 
 ## 二、来龙去脉
 
@@ -226,7 +226,7 @@ torchrun --nproc_per_node 8 pretrain_gpt.py \
 - **并行与批次**：TP=2、PP=2、`--sequence-parallel`；`--use-distributed-optimizer` 打开 ZeRO-1，两个 `--overlap-*` 让梯度 reduce-scatter / 参数 all-gather 与计算重叠。`--global-batch-size 16`、micro-batch=1、DP=2 决定每个 DP 副本每 step 有 8 个 micro-batch。
 - **精度、优化器和记录**：bf16、学习率、Adam beta、梯度裁剪和 weight decay 控制训练；mock data 和 NullTokenizer 让示例不依赖语料；profiler 与 TensorBoard 记录 step 和显存。
 
-令 $$p$$ 表示 PP stage 数、$$m$$ 表示每个 DP 副本每 step 的 micro-batch 数。这里 PP=2、每 step 有 $$m=8$$ 个 micro-batch。气泡占比按 pipeline 的 $$ (p-1)/(m+p-1) $$ 计算；这里 $$p=2$$，所以是 $$1/(8+1)=11\%$$。这个近似式和气泡推导见 02《并行策略全景》的[「流水线并行」](/parallelism-strategies-which-state-to-shard.html#五流水线并行)一节。
+令 $$p$$ 表示 PP stage 数、$$m$$ 表示每个 DP 副本每 step 的 micro-batch 数。这里 PP=2、每 step 有 $$m=8$$ 个 micro-batch。气泡占比按 pipeline 的 $$ (p-1)/(m+p-1) $$ 计算；这里 $$p=2$$，所以是 $$1/(8+1)=11\%$$。这个近似式和气泡推导见 《并行策略全景》的[「流水线并行」](/parallelism-strategies-which-state-to-shard.html#五流水线并行)一节。
 
 `--log-memory-to-tensorboard` 让 `training_log()` 每步写 `mem-reserved-bytes`、`mem-allocated-bytes`、`mem-max-allocated-bytes`；`--use-pytorch-profiler` 让 `train()` 在第 20–22 步用 `torch.profiler.profile` 记录，trace 写到 tensorboard 目录。要用 `--use-megatron-fsdp --data-parallel-sharding-strategy optim_grads_params` 换成 ZeRO-3 对比，只需去掉 PP 并改 `--ckpt-format fsdp_dtensor`。
 
@@ -253,7 +253,7 @@ PP: [[0, 4], [1, 5], [2, 6], [3, 7]]
 
 `megatron/core/parallel_state.py` 是一个由模块级全局变量组成的注册表：`_TENSOR_MODEL_PARALLEL_GROUP`、`_DATA_PARALLEL_GROUP`、`_DATA_PARALLEL_GROUP_WITH_CP` 等几十个变量，各配一个 `get_*_group()` 读取函数。填这些变量的是 `initialize_model_parallel()`，它的签名里有 TP、PP、VP、CP、EP 各维度的大小，以及决定 rank 排布的 `order`，默认 `"tp-cp-ep-dp-pp"`。
 
-排布由 `RankGenerator` 类完成。它接收各维度大小与 `order` 字符串，`get_ranks(token)` 对一个形如 `"tp"`、`"dp-cp"`、`"tp-ep-pp"` 的 token 调用 `generate_masked_orthogonal_rank_groups()`：把世界大小按 `order` 拆成一个多维网格，token 里出现的维度是"变化的"、其余维度是"固定的"，枚举固定维度的每一种取值，就得到一个进程组的 rank 列表。所以 `"tp-cp-ep-dp-pp"` 的含义是 TP 变化最快（相邻 rank、同节点）、PP 变化最慢——02《并行策略全景》的[「组合：多维并行与 Llama 3 405B」](/parallelism-strategies-which-state-to-shard.html#七组合多维并行与-llama-3-405b)一节解释过这个顺序：TP 的通信不可重叠、必须走 NVLink，PP 的通信量最小、可以放在最慢的链路上。
+排布由 `RankGenerator` 类完成。它接收各维度大小与 `order` 字符串，`get_ranks(token)` 对一个形如 `"tp"`、`"dp-cp"`、`"tp-ep-pp"` 的 token 调用 `generate_masked_orthogonal_rank_groups()`：把世界大小按 `order` 拆成一个多维网格，token 里出现的维度是"变化的"、其余维度是"固定的"，枚举固定维度的每一种取值，就得到一个进程组的 rank 列表。所以 `"tp-cp-ep-dp-pp"` 的含义是 TP 变化最快（相邻 rank、同节点）、PP 变化最慢——《并行策略全景》的[「组合：多维并行与 Llama 3 405B」](/parallelism-strategies-which-state-to-shard.html#七组合多维并行与-llama-3-405b)一节解释过这个顺序：TP 的通信不可重叠、必须走 NVLink，PP 的通信量最小、可以放在最慢的链路上。
 
 同一张 8 卡网格，token 里出现的维度"变化"、其余"固定"，一次枚举就得到一组进程组；[05 的进程组](/torchtitan-architecture-and-source-guide.html#五进程组paralleldims-与-devicemesh)里的 `DeviceMesh` 视图 `("pp", "dp_shard", "tp")` 给出的正是同一张网格，只是"哪些卡在一组"改由 mesh 的索引语义回答。
 
@@ -301,10 +301,10 @@ Table: Megatron Core 的目录地图：文件、主要对象与本文对应位�
 
 **问题**：矩阵切成 TP 分片后，梯度如何还原为完整模型需要的形状？
 
-**直觉**：Megatron 把列切、行切和它们的反向通信写成 `autograd.Function`。02《并行策略全景》的[列切 / 行切图](/parallelism-strategies-which-state-to-shard.html#三张量并行与序列并行)和 [f / g 共轭图](/parallelism-strategies-which-state-to-shard.html#三张量并行与序列并行)先把矩阵形状画出来。这里看参数如何带着切分信息进入优化器。
+**直觉**：Megatron 把列切、行切和它们的反向通信写成 `autograd.Function`。《并行策略全景》的[列切 / 行切图](/parallelism-strategies-which-state-to-shard.html#三张量并行与序列并行)和 [f / g 共轭图](/parallelism-strategies-which-state-to-shard.html#三张量并行与序列并行)先把矩阵形状画出来。这里看参数如何带着切分信息进入优化器。
 
 
-这里 $$N_t$$ 表示 TP 组的卡数。列切、行切和矩阵形状的推导见 02《并行策略全景》。`tensor_parallel/layers.py` 的 `ColumnParallelLinear`（权重按输出维切、`gather_output` 控制是否 all-gather 输出）与 `RowParallelLinear`（权重按输入维切、`input_is_parallel` 表示输入已分布、输出 all-reduce 或 reduce-scatter），以及 `mappings.py` 里每种通信作为一个 `autograd.Function` 出现、前向与反向互为共轭。与"参数的一生"有关的细节有两点。
+这里 $$N_t$$ 表示 TP 组的卡数。列切、行切和矩阵形状的推导见 《并行策略全景》。`tensor_parallel/layers.py` 的 `ColumnParallelLinear`（权重按输出维切、`gather_output` 控制是否 all-gather 输出）与 `RowParallelLinear`（权重按输入维切、`input_is_parallel` 表示输入已分布、输出 all-reduce 或 reduce-scatter），以及 `mappings.py` 里每种通信作为一个 `autograd.Function` 出现、前向与反向互为共轭。与"参数的一生"有关的细节有两点。
 
 1、TP 分片的参数是**普通的 `nn.Parameter`**，形状就是切开后的形状（`ColumnParallelLinear.weight` 是 `[out/N_t, in]`），只是多了几个属性：`set_tensor_model_parallel_attributes()` 在参数上标 `tensor_model_parallel=True`、`partition_dim`、`partition_stride`。checkpoint、优化器、梯度裁剪靠这些属性知道哪些参数是切开的（裁剪时只算一次）、哪些是 TP 组内复制的（LayerNorm、bias 等，`param_is_not_tensor_parallel_duplicate()` 判断）。这和 DTensor 用 placement 携带同样信息形成对照。
 
@@ -331,7 +331,7 @@ WL: [0, 12), W2: [12, 16), W1: [16, 22)；视图共享 param_data
 
 Megatron 的 `distributed/distributed_data_parallel.py` 的 `DistributedDataParallel` 与 PyTorch 自带的 DDP 同名但不是同一个东西。它的构造函数做四件事。
 
-**1、把需要梯度的参数按 dtype 分组。** 用 `group_params_for_buffers()` 按 `(param_dtype, grad_dtype, is_expert_parallel)` 分组。`grad_dtype` 在 `grad_reduce_in_fp32=True` 时是 fp32——`--bf16` 下 `arguments.py` 默认把 `accumulate_allreduce_grads_in_fp32` 置为 True（除非 `--grad-reduce-in-bf16`），所以 bf16 训练的梯度默认是 fp32 累加、fp32 归约：这就是 01《训练任务的状态解剖》[「混合精度的字节账：16 与 18」](/training-state-anatomy-memory-and-mfu.html#三混合精度的字节账16-与-18)一节里 18 字节那一档。
+**1、把需要梯度的参数按 dtype 分组。** 用 `group_params_for_buffers()` 按 `(param_dtype, grad_dtype, is_expert_parallel)` 分组。`grad_dtype` 在 `grad_reduce_in_fp32=True` 时是 fp32——`--bf16` 下 `arguments.py` 默认把 `accumulate_allreduce_grads_in_fp32` 置为 True（除非 `--grad-reduce-in-bf16`），所以 bf16 训练的梯度默认是 fp32 累加、fp32 归约：这就是 《训练任务的状态解剖》[「混合精度的字节账：16 与 18」](/training-state-anatomy-memory-and-mfu.html#三混合精度的字节账16-与-18)一节里 18 字节那一档。
 
 **2、每组分配一段参数内存和一段梯度内存。** 每组建一个 `_ParamAndGradBuffer`（`param_and_grad_buffer.py`）：分配一段连续的 `param_data`（参数 dtype）和一段 `grad_data`（梯度 dtype），把组内每个参数的 `.data` 替换成 `param_data` 里对应位置的视图、给每个参数挂一个 `main_grad` 属性指向 `grad_data` 里对应位置的视图。参数在 buffer 里按**反向顺序**排列（后面的层在前面），这样反向传播时梯度从 buffer 头部开始依次就位。
 
@@ -350,7 +350,7 @@ Megatron 的 `distributed/distributed_data_parallel.py` 的 `DistributedDataPara
 - 反向：bucket 内梯度全部就位 → reduce-scatter(`grad_data[bucket]`)，本 rank 段即归约结果。
 - step：fp32 主参数分片 → `param_data[本 rank 段]`（转 bf16）→ all-gather 拼回完整。
 
-前几个 micro-batch 的反向不触发通信：`no_sync()` 上下文（由调度函数通过 `config.no_sync_func` 调用）把 `is_last_microbatch` 置 False，hook 只累加不发送。这就是 02《并行策略全景》[「数据并行与 ZeRO」](/parallelism-strategies-which-state-to-shard.html#二数据并行与-zero切优化器状态梯度参数)一节里"梯度 bucket 与反向计算重叠"的实现。
+前几个 micro-batch 的反向不触发通信：`no_sync()` 上下文（由调度函数通过 `config.no_sync_func` 调用）把 `is_last_microbatch` 置 False，hook 只累加不发送。这就是 《并行策略全景》[「数据并行与 ZeRO」](/parallelism-strategies-which-state-to-shard.html#二数据并行与-zero切优化器状态梯度参数)一节里"梯度 bucket 与反向计算重叠"的实现。
 
 > [!NOTE] Java 经验参照：gradient bucket 与批量刷盘
 >
@@ -428,7 +428,7 @@ rank0 all-gather 后 param_data sum=-4.6088
 
 Table: 一个 bf16 参数的一生：Megatron
 
-**常驻**：bf16 参数 $$2N_{\text{local}}$$（完整）、fp32 梯度 $$4N_{\text{local}}$$（完整）、fp32 主参数 + m + v $$12N_{\text{local}}/N_d$$。**通信**：每 step 一次 reduce-scatter（fp32 梯度，与反向重叠）+ 一次 all-gather（bf16 参数，与下一 step 前向重叠）——正是 02《并行策略全景》里 ZeRO-1 的 $$2N$$。**从不释放**：bf16 参数与 fp32 梯度 buffer 在整个训练期间常驻，这是 Megatron 显存最"稳"（碎片最少）但也最"贵"的地方。
+**常驻**：bf16 参数 $$2N_{\text{local}}$$（完整）、fp32 梯度 $$4N_{\text{local}}$$（完整）、fp32 主参数 + m + v $$12N_{\text{local}}/N_d$$。**通信**：每 step 一次 reduce-scatter（fp32 梯度，与反向重叠）+ 一次 all-gather（bf16 参数，与下一 step 前向重叠）——正是 《并行策略全景》里 ZeRO-1 的 $$2N$$。**从不释放**：bf16 参数与 fp32 梯度 buffer 在整个训练期间常驻，这是 Megatron 显存最"稳"（碎片最少）但也最"贵"的地方。
 
 
 
@@ -471,7 +471,7 @@ pretrain()
 
 **说明**：
 
-1. `train_step()` 被 `rerun_state_machine.should_run_forward_backward()` 的 while 循环包着——这是 09《容错与弹性》[「SDC 与确定性」](/fault-tolerance-and-elastic-training.html#九sdc-与确定性)一节讲的重跑机制的入口，正常情况下只跑一次。
+1. `train_step()` 被 `rerun_state_machine.should_run_forward_backward()` 的 while 循环包着——这是 《容错与弹性》[「SDC 与确定性」](/fault-tolerance-and-elastic-training.html#九sdc-与确定性)一节讲的重跑机制的入口，正常情况下只跑一次。
 2. 调度函数不知道 DDP 的存在，它通过 `config` 上的四个回调（`no_sync_func`、`grad_sync_func`、`param_sync_func`、`finalize_model_grads_func`）与 DDP 交互，所以 `schedules.py` 能在没有 DDP 的场合（推理、测试）复用。
 3. `training_log()` 在 `--log-memory-to-tensorboard` 时直接读 `torch.cuda.memory_stats()` 的 `reserved_bytes.all.current`、`allocated_bytes.all.current`、`allocated_bytes.all.peak` 写 TensorBoard——本篇练手项目的 `probe_memory.py` 读的是同一组键。
 
@@ -573,7 +573,7 @@ cooldown: for i in range(num_warmup_microbatches):
 
 Megatron 把模型结构、进程组和训练时序连成一套实现：TP 切层内矩阵，PP 切层，DP 处理副本间的数据；`_ParamAndGradBuffer` 把参数和梯度放进连续内存，DistributedOptimizer 按 buffer 区间切主参数与 Adam 状态。本文的 8 卡 toy 验证了 rank 列表、梯度 reduce-scatter / 参数 all-gather 和 1F1B 顺序。
 
-三框架的机制对照、取舍表和 train-ledger 对账在 [06《三个框架对比》](/megatron-deepspeed-torchtitan-architecture-and-source-guide.html)。
+三框架的机制对照、取舍表和 train-ledger 对账在 [《三个框架对比》](/megatron-deepspeed-torchtitan-architecture-and-source-guide.html)。
 
 本篇涉及的源码位置（Megatron Core 0.18.0，另见各节目录地图）：
 

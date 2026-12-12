@@ -169,7 +169,7 @@ latent 32 维：压缩  2.0 倍，重建 MSE 0.0025，保留方差 96.6%
 
 ![上排六张原始手写数字 0–5，下排是各自压成 16 个数再解码的重建：形状与笔画都在，边缘略模糊](/img/in-post/multimodal-08-pca-vae.svg)
 
-16 维保留 85% 的方差，重建的数字都认得出、只是边缘略糊——这正是"感知压缩"：丢掉的是像素级的锐利度。然后把上一篇的 DDPM 原样搬到这 16 维的 latent 上（只把 `dim=2` 改成 16，把 latent 除以它的标准差归一到单位方差——SD 的 scale factor 0.18215 做的是同一件事）：
+16 维保留 85% 的方差，重建的数字都认得出、只是边缘略糊——这正是"感知压缩"：丢掉的是像素级的锐利度。然后把[《扩散模型（下）》](/score-matching-flow-matching-and-classifier-free-guidance.html)的 DDPM 原样搬到这 16 维的 latent 上（只把 `dim=2` 改成 16，把 latent 除以它的标准差归一到单位方差——SD 的 scale factor 0.18215 做的是同一件事）：
 
 ```python title="在 16 维 latent 上跑上一篇的 DDPM"
 pca = PCA(16).fit(X64)                                 # 「VAE」：编码器 = 投影到前 16 个主成分，解码器 = 乘回去加均值
@@ -234,7 +234,7 @@ $$
 h \leftarrow h + \alpha \cdot \text{Attn}\big(\gamma \cdot \text{LN}(h) + \beta\big), \qquad (\gamma, \beta, \alpha) = \text{MLP}(\text{emb}(t) + \text{emb}(c))
 $$
 
-读法：[LayerNorm](# "tip: 层归一化：把一个向量减均值、除标准差，再乘一个缩放 γ、加一个平移 β。普通的 LN 里 γ、β 是固定的可学习参数；adaLN 让它们随条件变——同一个网络在 t = 900 与 t = 10 时表现得像两个不同的网络") 的缩放 $$\gamma$$ 与平移 $$\beta$$ 不再是固定参数，而是由"现在是第几步、要生成什么类别"算出来的；$$\alpha$$ 是残差分支的开关，控制这一层的输出加进去多少。"Zero"指 $$\alpha$$ 的 MLP 初始化为零——每个 block 初始是恒等映射，训练稳定（与 GPT-2 的残差缩放初始化同理）。上一篇的 toy MLP 把时间 $$t$$ 编码后直接拼在输入上，是最简陋的条件注入；adaLN 是让条件在每一层都能调节网络行为的精细版本。相比把条件作为额外 token 拼进序列（in-context）或 cross-attention，adaLN 更便宜（不增加序列长度、不增加 attention）且效果最好。
+读法：[LayerNorm](# "tip: 层归一化：把一个向量减均值、除标准差，再乘一个缩放 γ、加一个平移 β。普通的 LN 里 γ、β 是固定的可学习参数；adaLN 让它们随条件变——同一个网络在 t = 900 与 t = 10 时表现得像两个不同的网络") 的缩放 $$\gamma$$ 与平移 $$\beta$$ 不再是固定参数，而是由"现在是第几步、要生成什么类别"算出来的；$$\alpha$$ 是残差分支的开关，控制这一层的输出加进去多少。"Zero"指 $$\alpha$$ 的 MLP 初始化为零——每个 block 初始是恒等映射，训练稳定（与 GPT-2 的残差缩放初始化同理）。[《扩散模型（下）》](/score-matching-flow-matching-and-classifier-free-guidance.html)的 toy MLP 把时间 $$t$$ 编码后直接拼在输入上，是最简陋的条件注入；adaLN 是让条件在每一层都能调节网络行为的精细版本。相比把条件作为额外 token 拼进序列（in-context）或 cross-attention，adaLN 更便宜（不增加序列长度、不增加 attention）且效果最好。
 
 **scaling 结果**：DiT-S/B/L/XL × patch 8/4/2 共 12 个配置，FID 与前向 GFLOPs 的关系是一条平滑的曲线——**同样的 GFLOPs 无论怎么分配（更深、更宽、更小的 patch）FID 接近**。DiT-XL/2（675M，119 GFLOPs）在 ImageNet $$256^2$$ 上 FID 2.27，当时的 SOTA。这条 scaling 曲线是 DiT 取代 U-Net 的根本原因：它告诉工程师"要更好就加算力"，而 U-Net 没有这样简单的规律。FID 与参数量、深度、宽度、patch 大小的具体分配无关、只看总算力，这是 LLM 的 scaling law 在扩散上的重现。
 
@@ -291,13 +291,13 @@ LAION-5B 经过：CLIP 图文相似度阈值（去掉不匹配的）、美学分
 
 ### 4. 分辨率平移与两阶段
 
-上一篇第四章讲了时间步随分辨率的平移。实践中还有**两阶段分辨率**：先在 $$256^2$$ 预训练（便宜、学语义），再在 $$1024^2$$ 微调（学细节）；SD3 与 FLUX 都这样做。高分辨率阶段的数据量可以少一个量级。
+[《扩散模型（下）》](/score-matching-flow-matching-and-classifier-free-guidance.html)第四章讲了时间步随分辨率的平移。实践中还有**两阶段分辨率**：先在 $$256^2$$ 预训练（便宜、学语义），再在 $$1024^2$$ 微调（学细节）；SD3 与 FLUX 都这样做。高分辨率阶段的数据量可以少一个量级。
 
 ## 六、扩散的后训练
 
 ### 1. 与 LLM 后训练的对应
 
-扩散模型的"后训练"发展出与 [L5](/post-training-from-sft-to-verifiable-rewards.html) 平行的一套：
+扩散模型的"后训练"发展出与[《后训练》](/post-training-from-sft-to-verifiable-rewards.html) 平行的一套：
 
 | LLM | 扩散 | 备注 |
 |---|---|---|
@@ -356,7 +356,7 @@ Table: 主流文生图模型的采样算力与时间
 
 Table: LLM 服务与扩散服务的差别
 
-这些差别的展开属于 Infra 地图的范畴。扩散模型的"推理优化"与 [L6](/efficient-inference-and-compression-for-llms.html) 讲的 LLM 推理优化几乎没有重叠——L6 的六篇里只有量化的部分适用。
+这些差别的展开属于 Infra 地图的范畴。扩散模型的"推理优化"与[《高效推理与压缩》](/efficient-inference-and-compression-for-llms.html)讲的 LLM 推理优化几乎没有重叠——它的六篇里只有量化的部分适用。
 
 ## 八、采样加速
 
@@ -373,14 +373,14 @@ Table: LLM 服务与扩散服务的差别
 - **Progressive distillation**（Salimans & Ho 2022）：学生学习用一步模拟教师的两步；反复，每轮步数减半。$$1000 \to 4$$ 需要 8 轮。质量在 4 步以下明显下降。
 - **Consistency models**（Song 等 2023）：让网络学一个"一致性函数"$$f(x_t, t) = x_0$$——ODE 轨迹上任何一点都映射到同一个终点。训练时要求相邻两个时间点的输出一致（consistency distillation 用教师给出相邻点；consistency training 不用教师）。一步生成可用，多步（2–4）更好。**LCM**（Latent Consistency Models，Luo 等 2023）把它用在 SD 的 latent 上，4 步生成质量接近 SD 25 步；LCM-LoRA 让蒸馏只训一个 LoRA、可插到任何 SD 微调模型上。
 - **对抗蒸馏**（ADD，Sauer 等 2023；SDXL-Turbo）：学生一步生成的图既要接近教师的多步结果（蒸馏损失）又要骗过一个判别器（对抗损失，判别器用 DINOv2 特征）。1 步可用、4 步很好；对抗损失让细节锐利但多样性降低。**LADD**（潜空间对抗蒸馏）把判别器放到 latent 空间，是 SD3-Turbo 的方法。
-- **Rectified flow 的 reflow**（上一篇第三章）：让轨迹变直，1–2 步；InstaFlow 用它把 SD 1.5 蒸到 1 步。
+- **Rectified flow 的 reflow**（[《扩散模型（下）》](/score-matching-flow-matching-and-classifier-free-guidance.html)第三章）：让轨迹变直，1–2 步；InstaFlow 用它把 SD 1.5 蒸到 1 步。
 - **分布匹配蒸馏**（DMD，Yin 等 2024）：让学生的输出分布匹配教师的分布（用两个分数网络估计 KL 梯度），1 步；DMD2 去掉了回归损失、加 GAN，是 2024 年 1 步生成的最强方法之一。
 
 FLUX.1-schnell 是 FLUX.1 经过（未公开细节的）对抗蒸馏的 1–4 步版本；FLUX.1-dev 是 guidance 蒸馏（去掉 CFG 的两倍成本）但保持 28 步。
 
 ### 3. 蒸馏的代价
 
-蒸馏模型的质量上限是教师；1 步模型的多样性与细节通常低于教师的多步；蒸馏本身要几千到几万 GPU 小时（比预训练便宜一到两个量级）；蒸馏后的模型对 guidance scale 与负 prompt 的响应变了（guidance 已经烤进去了）。以及一个与 [L6](/efficient-inference-and-compression-for-llms.html) 平行的教训：**蒸馏的评测要用人类偏好或 GenEval 一类的组合评测，FID 不够**——FID 对 1 步模型的模式坍缩不敏感。
+蒸馏模型的质量上限是教师；1 步模型的多样性与细节通常低于教师的多步；蒸馏本身要几千到几万 GPU 小时（比预训练便宜一到两个量级）；蒸馏后的模型对 guidance scale 与负 prompt 的响应变了（guidance 已经烤进去了）。以及一个与[《高效推理与压缩》](/efficient-inference-and-compression-for-llms.html) 平行的教训：**蒸馏的评测要用人类偏好或 GenEval 一类的组合评测，FID 不够**——FID 对 1 步模型的模式坍缩不敏感。
 
 ## 九、视频生成
 
@@ -422,8 +422,6 @@ HunyuanVideo 13B 生成 5 秒 720p：token 数约 $$\big((129 - 1)/4 + 1\big) \t
 
 该看的：$$w$$ 增大时一致性升、多样性降、$$w = 12$$ 出现过饱和；SD3 在 $$w = 4$$ 已好而 SD 1.5 需要 7.5；步数 20 与 50 的差别是否可见；蒸馏模型多样性是否更低；16ch VAE 的文字重建是否明显好；FLUX 的 FLOPs 是 LLM 的两个量级而时间相近。不引用任何未跑过的数字。
 
-配套代码：第二章的 PCA-VAE、latent 里的 DDPM 与两张图由 [`multimodal/08_latent_diffusion_toy.py`](https://github.com/arganzheng/ai-learning-labs/blob/main/multimodal/08_latent_diffusion_toy.py) 产生（`vae` / `latent` / `cost`），CPU 一分钟。其余数字来自各模型的技术报告与论文。
-
 ## 十一、本文小结
 
 | 项 | 规则 | 备注 |
@@ -442,6 +440,8 @@ HunyuanVideo 13B 生成 5 秒 720p：token 数约 $$\big((129 - 1)/4 + 1\big) \t
 | 视频 | 3D VAE（4× 时间、8× 空间）+ 时空 patch + 全 3D attention；5 s 720p ≈ 100K token | HunyuanVideo 13B ≈ 600 P（attention 占八成以上），同口径下 FLUX 的近 300× |
 
 Table: Latent diffusion 与 DiT 的规则小结
+
+配套代码：第二章的 PCA-VAE、latent 里的 DDPM 与两张图由 [`multimodal/08_latent_diffusion_toy.py`](https://github.com/arganzheng/ai-learning-labs/blob/main/multimodal/08_latent_diffusion_toy.py) 产生（`vae` / `latent` / `cost`），CPU 一分钟。其余数字来自各模型的技术报告与论文。
 
 ## 十二、自测
 

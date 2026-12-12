@@ -7,7 +7,7 @@ tags: [AI, LLM, Machine Learning]
 catalog: true
 ---
 
-上一篇的句向量有 896 维，一个 LLM 的 hidden state 有 4096 维。人看不了 896 维的东西，但可以问两个问题：这些维度里**真正有信息的有几个**？能不能把它们**画在纸上**？**降维**回答这两个问题。主角是 **PCA**（主成分分析）——找数据方差最大的几个方向，把数据投影上去。它简单到四行代码，但连着三件后面反复出现的事：它就是 《[算法工程师的数学（03）：正交与旋转、特征值与 SVD——从 RoPE 到 LoRA](/orthogonal-rotation-svd-and-low-rank.html)》的 SVD；它给出的"有效维度"是 LoRA 低秩假设的直觉来源；用它看一眼 embedding，会发现一个让"余弦相似度 0.8"失去含义的陷阱。
+[《聚类》](/unsupervised-learning-kmeans-pca-and-embedding-clusters.html)的句向量有 896 维，一个 LLM 的 hidden state 有 4096 维。人看不了 896 维的东西，但可以问两个问题：这些维度里**真正有信息的有几个**？能不能把它们**画在纸上**？**降维**回答这两个问题。主角是 **PCA**（主成分分析）——找数据方差最大的几个方向，把数据投影上去。它简单到四行代码，但连着三件后面反复出现的事：它就是 《[算法工程师的数学（03）：正交与旋转、特征值与 SVD——从 RoPE 到 LoRA](/orthogonal-rotation-svd-and-low-rank.html)》的 SVD；它给出的"有效维度"是 LoRA 低秩假设的直觉来源；用它看一眼 embedding，会发现一个让"余弦相似度 0.8"失去含义的陷阱。
 
 全篇的核心问题是：
 
@@ -303,7 +303,7 @@ Table: 特征分解、SVD 与 PCA 算出的同一组方差
 
 "能量"就是奇异值的平方和（对数据矩阵它是总方差）；"解释 90% 能量需要的秩"是前多少个奇异值的平方加起来占到 90%——与手写数字那张累计曲线是同一个量，只是对象从数据矩阵换成了权重矩阵。
 
-真实权重的谱比随机矩阵衰减得快——它不是随机的，有结构——但 $$W$$ 本身**远不是低秩的**（90% 的能量要 299 维）。**LoRA 的低秩假设说的不是 $$W$$，而是微调的改动 $$\Delta W$$**：一次微调只教模型少数几件新事，改动集中在少数方向上，所以 $$\Delta W = BA$$、$$r = 8$$–64 就够。这是比"数据是低维的"更强的一个假设，已被实践反复验证（L5 后训练系列讲它的训练细节）。
+真实权重的谱比随机矩阵衰减得快——它不是随机的，有结构——但 $$W$$ 本身**远不是低秩的**（90% 的能量要 299 维）。**LoRA 的低秩假设说的不是 $$W$$，而是微调的改动 $$\Delta W$$**：一次微调只教模型少数几件新事，改动集中在少数方向上，所以 $$\Delta W = BA$$、$$r = 8$$–64 就够。这是比"数据是低维的"更强的一个假设，已被实践反复验证（《后训练》系列讲它的训练细节）。
 
 ## 六、画在二维上
 
@@ -401,7 +401,7 @@ t-SNE / UMAP 更强调局部邻域，但连“同团就是近邻”也不是无�
 
 ### 1. 任意两句话都很像
 
-回到上一篇那 78 句话的 896 维句向量（Qwen2.5-0.5B 最后一层 mean pooling）。算任意两句的余弦相似度：
+回到[《聚类》](/unsupervised-learning-kmeans-pca-and-embedding-clusters.html)那 78 句话的 896 维句向量（Qwen2.5-0.5B 最后一层 mean pooling）。算任意两句的余弦相似度：
 
 ![两张直方图：原始向量上，不同主题的句子对（灰）与同主题的句子对（红）的余弦全部落在 0.5–1.0 之间、大量重叠；减均值后，不同主题对集中在 −0.4 到 0.2、同主题对集中在 0.3 到 0.9，两个分布明显分开](/img/in-post/classical-ml-08-anisotropy.svg)
 
@@ -553,9 +553,9 @@ Eigenfaces 在 1990 年代是最好的人脸识别方法，今天没有人这样
 
 - **案例 Eigenfaces**：400 张 4,096 维人脸，前 50 个主成分解释 88%、50 个数重建出眼镜和胡子；前几个特征脸抓的是光照不是身份；PCA 50 + SVM 认人 0.94（像素 0.96——PCA 为的是 80 倍的压缩不是精度）；whiten 后留 150 维的 1-NN 为 0.80；对白化的控制变量对照说明它会改变距离权重，不能凭此认定全部低方差方向都是噪声。
 
-配套代码：本文全部数字与图由 [`classical-ml/08_dimensionality_reduction.py`](https://github.com/arganzheng/ai-learning-labs/blob/main/classical-ml/08_dimensionality_reduction.py) 产生（`geometry` / `pca` / `reconstruct` / `svd` / `tsne` / `anisotropy` / `spectrum` / `scaling` / `neighbors` / `faces` 十个子实验；第八章案例由 [`case_08_eigenfaces.py`](https://github.com/arganzheng/ai-learning-labs/blob/main/classical-ml/case_08_eigenfaces.py) 产生，首次运行下载 4 MB；句向量复用上一篇的 `out/sentence_embeddings.npz`，权重谱读本地缓存的 Qwen2.5-0.5B）；新增 UMAP 对照使用 `umap-learn==0.5.7`，首次模型/数据下载及编译缓存会增加耗时。
+配套代码：本文全部数字与图由 [`classical-ml/08_dimensionality_reduction.py`](https://github.com/arganzheng/ai-learning-labs/blob/main/classical-ml/08_dimensionality_reduction.py) 产生（`geometry` / `pca` / `reconstruct` / `svd` / `tsne` / `anisotropy` / `spectrum` / `scaling` / `neighbors` / `faces` 十个子实验；第八章案例由 [`case_08_eigenfaces.py`](https://github.com/arganzheng/ai-learning-labs/blob/main/classical-ml/case_08_eigenfaces.py) 产生，首次运行下载 4 MB；句向量复用[《聚类》](/unsupervised-learning-kmeans-pca-and-embedding-clusters.html)的 `out/sentence_embeddings.npz`，权重谱读本地缓存的 Qwen2.5-0.5B）；新增 UMAP 对照使用 `umap-learn==0.5.7`，首次模型/数据下载及编译缓存会增加耗时。
 
-下一篇讲无监督学习在数据工程里最重要的一个应用：万亿 token 的近似去重——Jaccard、MinHash 的无偏估计、LSH 的 S 曲线，以及"Jaccard 大于 0.7 视为重复"是怎么定出来的。
+《去重》讲无监督学习在数据工程里最重要的一个应用：万亿 token 的近似去重——Jaccard、MinHash 的无偏估计、LSH 的 S 曲线，以及"Jaccard 大于 0.7 视为重复"是怎么定出来的。
 
 ## 十、自测
 

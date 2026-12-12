@@ -7,17 +7,17 @@ tags: [AI, LLM, AI-Application, Observability, OpenTelemetry, Tracing]
 catalog: true
 ---
 
-前四篇讲评测，后两篇讲可观测与可追溯。trace 是它们的数据源：评测集从 trace 里采、bad case 带 trace id、门禁的逐条 diff 要能打开那一条的完整轨迹、供应商静默升级要从 trace 的指标里看出来。这一篇讲 trace **记什么、怎么组织、按什么约定、用什么工具、敏感数据与成本怎么处理**。
+前四篇讲评测，后两篇讲可观测与可追溯。trace 是它们的数据源：评测集从 trace 里采、bad case 带 trace id、门禁的逐条 diff 要能打开那一条的完整轨迹、供应商静默升级要从 trace 的指标里看出来。这一篇讲 trace **记什么、怎么组织、按什么约定、用什么工具、敏感数据与成本怎么处理**，以及怎么从 trace 得到面板与告警的指标。
 
 OpenTelemetry 的 GenAI 语义约定让各家可观测工具共享一种 trace 形状——但到 2026 年中它**全部仍是 Development 状态**（没有一个 `gen_ai.*` 的 span、事件、指标、属性标为 Stable），2026 年 6 月刚从核心仓库迁入独立的 `semantic-conventions-genai`，属性名在版本间会变（`gen_ai.system` → `gen_ai.provider.name`），主流框架同时发出几代属性。"用标准"的正确姿势是：按约定打点、钉住版本、把改名当破坏性变更、在后端归一。
 
 本篇要回答的核心问题是：
 
-> **trace 记什么、怎么组织成三级树，每种 span 的属性是什么？[^q0] OpenTelemetry GenAI 语义约定的现状与正确用法是什么？[^q1] 工具怎么选、要不要自建，敏感数据、采样与成本怎么处理？[^q2]**
+> **trace 记什么、怎么组织成三级树，每种 span 的属性是什么？[^q0] OpenTelemetry GenAI 语义约定的现状与正确用法是什么？[^q1] 工具怎么选、要不要自建，敏感数据、采样与成本怎么处理？[^q2] 面板和告警的指标怎么从 trace 里来，采样过的 trace 能不能直接拿来数？[^q3]**
 
 ## 一、总览
 
-本篇按一条 trace 从产生到落库的顺序组织。下面第 1 节先给出 trace 的形状：会话、任务、span 三级树。第二、三章讲打点：每种 span 记什么属性，按 OpenTelemetry GenAI 约定怎么命名；第四、五章讲落库：送进哪种工具或自建后端，敏感数据、采样、保留与成本怎么处理。
+本篇按一条 trace 从产生到落库的顺序组织。下面第 1 节先给出 trace 的形状：会话、任务、span 三级树。第二、三章讲打点：每种 span 记什么属性，按 OpenTelemetry GenAI 约定怎么命名；第四、五章讲落库：送进哪种工具或自建后端，敏感数据、采样、保留与成本怎么处理；第六章讲用：从落库的 span 派生指标，画成面板、配上告警。
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
@@ -35,11 +35,15 @@ flowchart TB
         C5["<b>敏感数据、采样、保留与成本（第五章）</b><br/>• 分级、脱敏、访问控制<br/>• 元数据全量，内容按比例，bad case 全量<br/>• 内容进对象存储"]
         C4 -- "存进去的数据要管" --> C5
     end
+    C6["<b>从 trace 到指标、面板与告警（第六章）</b><br/>• 从 span 元数据派生指标，按版本标签切<br/>• 采样 trace 不能直接计数，按权重回推<br/>• 阈值告警、变化告警，连回 bad case"]
     C3 -- "按约定打的点送进后端" --> C4
+    C5 -- "元数据全量、内容采样：指标从哪算" --> C6
     classDef inst fill:#e3f2fd,stroke:#1565c0
     classDef store fill:#fff3e0,stroke:#b45309
+    classDef use fill:#eefaf0,stroke:#4d9a5c
     class C2,C3 inst
     class C4,C5 store
+    class C6 use
 ```
 
 **说明**：
@@ -48,6 +52,7 @@ flowchart TB
 - **打点 ② OpenTelemetry GenAI 语义约定**：约定让各家后端读同一种 trace，但它全部仍是 Development，属性会改名；按约定打点、钉版本、在 Collector 里归一，业务属性放 `app.*`（[第三章](#三opentelemetry-genai-语义约定)）。
 - **落库 ① 工具与自建**：按评测闭环、自托管、成本、技术栈选工具，或用 OTel SDK + Collector + 存储 + 面板自建；trace 从会话日志导出，不另写一套（[第四章](#四工具与自建)）。
 - **落库 ② 敏感数据、采样、保留与成本**：元数据全量长保留，内容按比例采样、脱敏、短保留，bad case 的内容全量必存（[第五章](#五敏感数据采样保留与成本)）。
+- **从 trace 到指标、面板与告警**：成本、TTFT、截断率等指标从全量元数据派生，按 `gen_ai.response.model` 与 prompt 版本切开才看得出谁变了；存了内容的 trace 偏向 bad case，不能直接计数；告警连回 trace 与 bad case 队列（[第六章](#六从-trace-到指标面板与告警)）。
 
 ### 1. 三级树
 
@@ -91,8 +96,9 @@ flowchart TB
 | [三、OpenTelemetry GenAI 语义约定](#三opentelemetry-genai-语义约定) | OpenTelemetry GenAI 约定的内容与现状 |
 | [四、工具与自建](#四工具与自建) | 候选、自建的最小集、与会话日志的关系 |
 | [五、敏感数据、采样、保留与成本](#五敏感数据采样保留与成本) | 敏感数据、采样、成本 |
-| [六、本文小结](#六本文小结) | 要点回顾、落地顺序 |
-| [七、自测](#七自测) | 5 道题 |
+| [六、从 trace 到指标、面板与告警](#六从-trace-到指标面板与告警) | 派生指标、按版本标签切、采样 trace 不能直接计数、面板、告警 |
+| [七、本文小结](#七本文小结) | 要点回顾、落地顺序 |
+| [八、自测](#八自测) | 6 道题 |
 
 Table: 本文的章节安排
 
@@ -338,7 +344,160 @@ flowchart TB
 
 一条模型调用 span 含完整输入几十 KB；一个 50 步 agent 会话几 MB；每天十万会话就是几百 GB / 天。内容走对象存储 + 引用、元数据进列式库、按保留期分层——比"全部进 trace 后端"便宜一个量级。工具按 trace 量计费时先算账。
 
-## 六、本文小结
+## 六、从 trace 到指标、面板与告警
+
+trace 记下来之后，大部分时候没人逐条去看：面板看的是从 span 聚合出来的指标，告警盯的也是它们。引言里说的「供应商静默升级要从 trace 的指标里看出来」，《回归与门禁》的在线信号，《可追溯》的失败分类分布，都是这一章的产物。例子沿用第二章的 `refund-bot`。
+
+### 1. 从 span 派生哪些指标
+
+每个指标都从某种 span 的某几个属性算出来，而且几乎都只用元数据——第五章说过元数据是全量保存的，所以这些指标是全量算的。
+
+| 指标 | 从哪种 span、哪几个属性 | 怎么算 | 看什么 |
+|---|---|---|---|
+| 每任务成本 | 模型调用 span 的 usage 五项，挂到 turn span 上汇总 | usage × 带日期的价目，按 turn 求和，看 p50 / p95 | 弯路变多、上下文变长 |
+| 缓存命中率 | 模型调用 span 的缓存读 token、输入 token | 缓存读 ÷（缓存读 + 未缓存输入） | 前缀被改坏 |
+| TTFT、总时长 p50 / p95 | 模型调用 span 的 TTFT 与时长；OTel 的 `gen_ai.client.operation.duration` | 按桶取分位数 | 供应商变慢、思考变多 |
+| 截断率 | 模型调用 span 的 `gen_ai.response.finish_reasons` | 结束原因为长度上限的比例 | `max_tokens` 不够、模型变啰嗦 |
+| 格式失败率 | 解析失败的事件（挂在 turn 上） | 失败次数 ÷ 需要结构化输出的调用数 | prompt 或模型改了输出形状 |
+| 工具错误率 | 工具调用 span 的 `error.type` | 按工具名分组的错误比例 | 下游服务坏了 |
+| 拒答率 | turn span 的状态 | 状态为拒答的比例 | 安全策略或模型变严 / 变松 |
+| 卫士触发率 | turn 上的卫士事件 | 按卫士类型计数 ÷ 任务数 | 死循环、预算耗尽变多 |
+
+Table: 从 span 派生的指标
+
+OTel GenAI 约定里已经有两个现成的客户端指标：`gen_ai.client.token.usage`（按 `gen_ai.token.type` 分输入、输出）和 `gen_ai.client.operation.duration`；其余的要自己从 span 聚合。
+
+### 2. 按版本标签切
+
+同一个指标，不切的时候是一条线，切开之后才知道是谁变了。切分的维度就是第二章会话级记的版本六元组，加上模型调用 span 上供应商回报的 `gen_ai.response.model`：
+
+- **`gen_ai.response.model`**：请求里写的是别名时，供应商实际用的快照只在响应里；静默升级在这个维度上表现为一个新值出现；
+- **`app.prompt_version`、`app.toolset`**：自己发布的版本，灰度时新旧两条线并排；
+- **租户、功能**：成本与配额（《生产化与运营》）。
+
+![span 元数据聚合成按快照切的时间序列](/img/in-post/tracing-spans-opentelemetry-genai-conventions-and-tooling-spans-to-series.svg)
+
+`refund-bot` 两个小时的模型调用 span，每分钟约 170 条；13:00 供应商把别名背后的快照从 `snap-0901` 换成了 `snap-1015`，请求一个字没改。下面的代码生成这两小时的 span 元数据（示意数据，固定随机种子），按快照切出截断率和 TTFT p95，再演示只拿存了内容的 trace 去数会错多少：
+
+```python title="从 span 元数据算按快照切的指标，以及采样 trace 为什么不能直接数"
+import random
+from statistics import quantiles
+
+rng = random.Random(7)
+RATE = 0.05                                   # 正常 trace 的内容采样率
+
+# 两小时、每分钟约 170 个轮次的模型调用 span（只看元数据，全量都有）
+spans = []
+for minute in range(120):
+    model = "snap-0901" if minute < 60 else "snap-1015"       # 13:00 供应商换了快照
+    for _ in range(170):
+        long = model == "snap-1015" and rng.random() < 0.6
+        ttft = rng.lognormvariate(6.4 if not long else 6.8, 0.35)   # 毫秒
+        trunc = rng.random() < (0.008 if model == "snap-0901" else 0.031)
+        bad = trunc or rng.random() < 0.015                           # 截断、错误、差评
+        spans.append({"minute": minute, "gen_ai.response.model": model, "ttft_ms": ttft,
+                      "finish_reason": "length" if trunc else "stop", "bad": bad,
+                      # !ref keep
+                      "content_kept": bad or rng.random() < RATE})
+
+def p95(xs):
+    return quantiles(xs, n=20)[-1]
+
+# ① 全量元数据：按快照切
+for m in ("snap-0901", "snap-1015"):
+    rows = [s for s in spans if s["gen_ai.response.model"] == m]
+    trunc = sum(s["finish_reason"] == "length" for s in rows) / len(rows)
+    print(f"{m}: {len(rows)} 次调用，截断率 {trunc:.1%}，TTFT p95 {p95([s['ttft_ms'] for s in rows]):.0f} ms")
+
+# ② 只用存了内容的 trace 直接数
+kept = [s for s in spans if s["content_kept"]]
+naive = sum(s["finish_reason"] == "length" for s in kept) / len(kept)
+# !ref weight
+w = [1 if s["bad"] else 1 / RATE for s in kept]
+weighted = sum(wi for wi, s in zip(w, kept) if s["finish_reason"] == "length") / sum(w)
+full = sum(s["finish_reason"] == "length" for s in spans) / len(spans)
+print(f"存了内容的 trace {len(kept)} 条，直接数截断率 {naive:.1%}；加权 {weighted:.1%}；全量元数据 {full:.1%}")
+```
+
+在 macOS 12、Python 3.9 上运行的输出：
+
+```text
+snap-0901: 10200 次调用，截断率 0.9%，TTFT p95 1086 ms
+snap-1015: 10200 次调用，截断率 3.4%，TTFT p95 1482 ms
+存了内容的 trace 1674 条，直接数截断率 26.2%；加权 2.3%；全量元数据 2.1%
+```
+
+**说明**：
+
+- 按快照切开，截断率从 0.9% 到 3.4%、TTFT p95 从 1,086 ms 到 1,482 ms，换快照的时间点和指标跳变的时间点对得上；不切的话，两小时的截断率是 2.1%，只是「有点高」。
+- 这两个数都从元数据算：20,400 条 span 每条都有 `finish_reason` 和 TTFT，不依赖内容有没有被存下来。
+
+### 3. 采样 trace 不能直接做全量计数
+
+第五章的采样策略是元数据全量、内容按 5% 抽、bad case 内容全存。[这条规则](#keep)让存了内容的 trace 天然偏向 bad case：例子里存了内容的 1,674 条，截断率直接数是 26.2%，是真实值 2.1% 的十几倍。
+
+- **计数和比例从元数据算**：调用数、截断率、错误率、成本，都用全量的元数据；
+- **只能从内容算的指标按权重回推**：比如 judge 在内容上打的「答非所问率」。每条存了内容的 trace 带上它被保存的概率，按倒数加权（[权重](#weight)：bad case 是 1，正常的是 1 ÷ 5% = 20）。例子里加权后是 2.3%，与全量的 2.1% 差在抽样误差；
+- **两个前提**：采样决定要记在 trace 上（`app.sample_rate` 一类属性），否则事后算不出权重；从 span 生成指标的那一步要放在尾采样之前（例如 OTel Collector 的 spanmetrics connector 接在采样处理器前面），否则指标是在采样后的数据上算的。
+
+### 4. 面板
+
+面板按「出了事先看哪」排，一行一个问题，每张图都按版本标签切：
+
+| 行 | 图 | 切分 |
+|---|---|---|
+| 质量 | 截断率、格式失败率、拒答率、在线 judge 分（加权） | `gen_ai.response.model`、`app.prompt_version` |
+| 延迟 | TTFT 与总时长 p50 / p95 | `gen_ai.response.model`、模型提供方 |
+| 成本 | 每任务成本 p50 / p95、缓存命中率 | 功能、租户、`app.prompt_version` |
+| agent | 卫士触发率、工具错误率、失败分类分布（《可追溯》） | 工具名、任务类型 |
+| 版本 | 每个快照 / prompt 版本的流量占比 | — |
+
+Table: 一个应用的面板布局
+
+最后一行「版本」是给前面几行对时间线用的：任何一条线跳了，先看这一行在同一时刻有没有出现新值。
+
+### 5. 告警
+
+告警分两种，规则不同：
+
+1. **阈值告警**：指标越过一条固定的线，例如截断率 15 分钟内高于 2%、TTFT p95 高于 SLO、工具错误率高于 5%。线按评测集上的基线与业务容忍度定。
+2. **变化告警**：指标与自己的历史比，例如截断率比前 7 天同时段高 3 倍、每任务成本 p95 比昨天高 50%；以及维度上出现新值——`gen_ai.response.model` 出现一个没见过的快照，本身就是一条告警，不用等指标变坏。
+
+例子里 13:00 会先后触发两条：`gen_ai.response.model` 出现新值 `snap-1015`（立刻），截断率超过 2%（第一个 15 分钟窗口结束时）。
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：从 span 到告警：元数据在尾采样之前聚合成按版本切的时间序列，面板画它、告警盯它；告警触发后用同一组标签去捞 trace，内容只在存了的那部分里看，bad case 进队列
+flowchart TB
+    SP["<b>span 元数据（全量）</b><br/>• usage、TTFT、finish_reason、error.type<br/>• gen_ai.response.model、app.prompt_version"]
+    SP --> MET["<b>派生指标（尾采样之前）</b><br/>• 按 10 分钟桶 × 版本标签分组<br/>• 计数、比例、分位数"]
+    SP --> SAMP["<b>尾采样</b><br/>• bad case 内容全存<br/>• 其余按 5%，记下采样率"]
+    MET --> PANEL["<b>面板</b><br/>质量、延迟、成本、agent、版本五行"]
+    MET --> AL{"告警"}
+    AL -->|"阈值：截断率 > 2%"| Q["<b>按同一组标签捞 trace</b><br/>• snap-1015、13:00 之后<br/>• 打开存了内容的那些"]
+    AL -->|"变化：出现新快照"| Q
+    SAMP --> Q
+    Q --> BQ["<b>bad case 队列</b><br/>《可追溯》：定位、修、变成用例"]
+    classDef n fill:#fff7e0,stroke:#c98a00,color:#222
+    classDef d fill:#eef6ff,stroke:#5b8fd6,color:#222
+    classDef o fill:#eefaf0,stroke:#4d9a5c,color:#222
+    classDef r fill:#fdecea,stroke:#c0392b,color:#222
+    class SP,SAMP n
+    class MET,PANEL d
+    class AL,Q r
+    class BQ o
+```
+
+告警要连到 trace：告警消息里带上切分标签和时间窗，点开就是这一组 span 的列表；其中存了内容的直接打开，bad case 进[《可追溯》](/traceability-record-replay-decision-logs-failure-taxonomy-and-feedback.html)的队列。确认是供应商换了快照之后，下一步是[《回归与门禁》](/regression-gates-silent-model-updates-ab-and-online-evaluation.html)：在评测集上对新快照重跑，决定钉回旧快照还是接受新行为。
+
+### 6. 小结
+
+- 面板与告警的指标几乎都从 span 元数据派生：成本、缓存命中率、TTFT 与时长、截断率、格式失败率、工具错误率、拒答率、卫士触发率。
+- 每个指标按版本标签切：`gen_ai.response.model` 上出现新值就是静默升级，`app.prompt_version` 让灰度两条线并排。
+- 存了内容的 trace 偏向 bad case，直接数会把比例放大十几倍；计数用全量元数据，只能从内容算的指标按采样率的倒数加权，采样率要记在 trace 上，指标在尾采样之前生成。
+- 告警分阈值与变化两种，维度出现新值本身是告警；告警带标签和时间窗，连回 trace 与 bad case 队列。
+
+## 七、本文小结
 
 - 三级树：会话（版本六元组、权限档、总成本）→ 任务（输入输出、状态、反馈）→ span（模型调用：完整输入输出、五项 usage、effort、stop_reason、TTFT；工具：参数结果沙箱审批幂等 id；检索：查询候选排序块 id）+ 事件（压缩、卸载、卫士、审批、决策点）+ 子会话链接。
 - OTel GenAI 约定：
@@ -347,6 +506,7 @@ flowchart TB
   - 用法：按约定打点、钉版本、改名当破坏性变更、后端归一、业务属性用 `app.*`。
 - 工具：Langfuse、LangSmith、Phoenix、Braintrust、Helicone、APM 模块，按评测闭环 / 自托管 / 成本 / 栈选；自建最小集；trace 是会话日志的可观测投影。
 - 敏感数据分级脱敏访问控制短保留不记凭据；元数据全量、内容按比例、bad case 全量；内容进对象存储。
+- 指标从全量元数据派生（成本、命中率、TTFT、截断率、格式失败、工具错误、拒答、卫士），按 `gen_ai.response.model` 与 `app.*` 版本切；存了内容的 trace 偏向 bad case，例子里直接数截断率 26.2%、真实 2.1%，只能从内容算的指标按采样率倒数加权；告警分阈值与变化两种，新快照出现即告警，连回 bad case 队列。
 
 **落地顺序**：
 
@@ -355,8 +515,9 @@ flowchart TB
 3. 选工具看评测闭环与自托管，从开源起步；trace 与会话日志一份数据两种视图（[第四章](#四工具与自建)）。
 4. 内容脱敏、分级、短保留，元数据全量长保留，bad case 内容全量（[第五章](#五敏感数据采样保留与成本)）。
 5. 算 trace 的账：内容进对象存储、元数据进列式库（[第五章](#五敏感数据采样保留与成本)）。
+6. 在尾采样之前从 span 派生指标，面板按版本标签切，给 `gen_ai.response.model` 出现新值配告警（[第六章](#六从-trace-到指标面板与告警)）。
 
-## 七、自测
+## 八、自测
 
 1. 一条模型调用 span 只记了输入输出的前 500 字符与总 token 数。[《可追溯》](/traceability-record-replay-decision-logs-failure-taxonomy-and-feedback.html)里讲的哪些事做不了？
 
@@ -388,8 +549,16 @@ flowchart TB
    《工具、Agent 与 harness》的[《agent 运行时》](/agent-runtime-sessions-persistence-and-durable-execution.html)的事件溯源日志已含每步的输入输出、工具、审批、压缩——它是运行时的状态与事实来源；trace 需要的就是这些内容按 OTel 形状组织，可以从日志导出 span。两套会不一致（日志里有的 trace 里没有、时间戳与 id 对不上）、双倍存储、bad case 在两处找。一份数据两种视图。详见[第四章](#四工具与自建)。
    </details>
 
+6. 团队用「最近 24 小时存了内容的 trace」算拒答率，得到 18%，而用户投诉不多。内容采样策略是正常 trace 抽 5%、bad case（含拒答）全存。这个 18% 能信吗？该怎么算？
+
+   <details markdown="1"><summary>答案</summary>
+   不能。拒答属于 bad case，内容全存；正常 trace 只存了 5%，分母被缩小了约 20 倍，比例被放大。拒答率是计数，应从全量元数据算（turn span 的状态）；只能从内容算的指标，按保存概率的倒数加权（bad case 权重 1、正常 20），前提是采样率记在 trace 上、指标在尾采样之前生成。详见[第六章](#六从-trace-到指标面板与告警)。
+   </details>
+
 [^q0]: 三级树：会话 span 记用户 / 租户、版本六元组（prompt、模型快照、工具集、检索配置、harness、权限档）、时间、总成本；任务 / 轮次 span 记用户输入、最终输出、状态（完成 / 部分 / 失败 / 拒答）、成本、时长、用户反馈；模型调用 span 记完整输入（或 prompt 版本 + 历史事件 id 的可重建引用）、完整输出含思考块、usage 五项（输入 / 输出 / 缓存读 / 缓存写 / 推理）、模型 id 与快照、effort、temperature、stop_reason、TTFT 与总时长、错误与重试、供应商请求 id；工具 span 记名称、参数、结果或卸载引用、耗时、沙箱与拒绝、审批请求与决定、幂等 id、错误；检索 span 记改写前后查询、过滤含权限、两路候选与分数、RRF 与 rerank 后排序、进上下文的块 id、零结果；事件挂在 turn 上——压缩、卸载、卫士、审批、决策点；子会话 id 双向链接成森林。详见[第一章](#一总览)、[第二章](#二每种-span-记什么)。
 
 [^q1]: 内容：span 名 `{operation} {model}`、操作（chat / embeddings / execute_tool / invoke_agent / create_agent / 检索 / 记忆）、`gen_ai.provider.name` 作风味判别、请求响应用量属性（2026 年加缓存与推理 token）、agent 属性（id / name / version）、工具属性、内容事件（默认可关）、时长 / 用量 / TTFT / 流式指标。现状（2026-09）：约定迁入独立仓库 `semantic-conventions-genai`（核心 v1.42.0 于 2026-06 移走全部 GenAI 内容）；所有 GenAI 专属元素仍 Development、无一 Stable；属性改名 `gen_ai.system` → `gen_ai.provider.name`，`invoke_agent` 拆 client / internal，`execute_tool` 命名收紧；`OTEL_SEMCONV_STABILITY_OPT_IN` 切换新旧约定；span 扩展到整个 agent 循环；OpenInference 映射、Langfuse Python SDK v3 基于 OTel 构建。用法：按约定打点、钉版本、改名当破坏性变更、框架混发几代时在后端归一、业务属性放 `app.*` 不塞 `gen_ai.*`。详见[第三章](#三opentelemetry-genai-语义约定)。
 
 [^q2]: 工具：Langfuse（开源自托管、OTel、trace + prompt 管理 + 评测）、LangSmith（LangChain 栈）、Arize Phoenix（开源、OpenInference）、Braintrust（trace 到评测闭环）、Helicone（网关式）、APM 的 LLM 模块；按评测闭环、自托管、成本（按 trace 量计费）、栈选，多从开源起步。自建最小集：OTel SDK → Collector → ClickHouse / 对象存储 → Grafana，加完整内容存储、采样查询、bad case 队列；理由是合规与规模成本。trace 是会话日志的可观测投影，一份数据两种视图。敏感数据：元数据与内容分级、采集侧脱敏 PII、内容访问控制、内容短保留元数据长保留、工具参数里的凭据打点前抹掉、支持用户删除。采样：元数据全量、内容 1–10%、bad case（负反馈、错误、卫士、越权、拒答）内容全量，尾采样优于头采样。成本：每会话几 MB 内容、十万会话几百 GB / 天——内容进对象存储存引用、元数据进列式库、按保留期分层。详见[第四章](#四工具与自建)、[第五章](#五敏感数据采样保留与成本)。
+
+[^q3]: 面板与告警的指标几乎都从 span 元数据派生，而元数据是全量的：每任务成本（usage 五项 × 价目，按 turn 求和）、缓存命中率、TTFT 与总时长 p50 / p95（OTel 有 `gen_ai.client.operation.duration`、`gen_ai.client.token.usage`）、截断率（`finish_reasons`）、格式失败率、工具错误率（`error.type`）、拒答率、卫士触发率；每个都按 `gen_ai.response.model`、`app.prompt_version` 等版本标签切，静默升级表现为响应快照出现新值、指标在同一时刻跳变（例子里截断率 0.9% → 3.4%、TTFT p95 1,086 → 1,482 ms）。采样过的 trace 不能直接计数：bad case 内容全存、其余 5%，存了内容的那部分偏向 bad case，例子里直接数截断率 26.2%、真实 2.1%；计数用元数据，只能从内容算的指标按保存概率倒数加权（加权后 2.3%），采样率要记在 trace 上、指标要在尾采样之前生成。告警分阈值与变化两种，维度出现新值本身是告警，告警带标签与时间窗连回 trace 和 bad case 队列。详见[第六章](#六从-trace-到指标面板与告警)。

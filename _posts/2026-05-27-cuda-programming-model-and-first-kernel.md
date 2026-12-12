@@ -8,7 +8,7 @@ catalog: true
 updated: 2026-11-18
 ---
 
-上一篇[《GPU 为什么这样设计——硬件结构与 Roofline》](/gpu-architecture-and-roofline.html)建立了本系列的分析框架，用到的结论可以压缩成三个数字。GPU 的基本执行单位是 **warp**：32 个线程共用一个指令流，一条指令同时作用在 32 个数据上。以 A100 SXM 80GB 为默认分析对象（标称值）：HBM2e 带宽约 **2.0 TB/s**，BF16 Tensor Core 算力 312 TFLOPS，两者相除得到 Roofline 的拐点（ridge point）：
+[《GPU 为什么这样设计——硬件结构与 Roofline》](/gpu-architecture-and-roofline.html)建立了本系列的分析框架，用到的结论可以压缩成三个数字。GPU 的基本执行单位是 **warp**：32 个线程共用一个指令流，一条指令同时作用在 32 个数据上。以 A100 SXM 80GB 为默认分析对象（标称值）：HBM2e 带宽约 **2.0 TB/s**，BF16 Tensor Core 算力 312 TFLOPS，两者相除得到 Roofline 的拐点（ridge point）：
 
 $$
 \text{ridge} = \frac{312 \times 10^{12}\ \text{FLOP/s}}{2.0 \times 10^{12}\ \text{byte/s}} \approx 156\ \text{FLOP/byte}
@@ -16,7 +16,7 @@ $$
 
 算术强度低于 156 FLOP/byte 的计算，时间下界由字节数决定：$$T \ge \text{bytes} / (2.0\ \text{TB/s})$$；高于它的，由 FLOPs 决定。一个 BF16 的 elementwise 加法 $$y = x + b$$，每元素读 4 字节、写 2 字节、做 1 次 FLOP，算术强度 $$1/6 \approx 0.17$$，距拐点差三个数量级，是彻底的 memory-bound——它的时间只由要搬多少字节决定。
 
-这一篇写这个 kernel。上一篇从硬件一侧讲了 SM、warp 和 block，并在[「硬件层级与编程模型名字的对应」一节](/gpu-architecture-and-roofline.html#3-硬件层级与编程模型名字的对应)给出了硬件层级与 grid / block / thread 的对应图；本篇从这些名字出发，把 CUDA 编程模型讲清楚：代码在哪里运行、线程如何组织和编号、内存在哪里、什么时候真正开始执行、错误什么时候报出来、编译器把源码变成了什么。这些是后面八篇每一段代码都依赖的基础。然后回答总纲提出的核心问题：
+这一篇写这个 kernel。[《GPU 为什么这样设计》](/gpu-architecture-and-roofline.html)从硬件一侧讲了 SM、warp 和 block，并在[「硬件层级与编程模型名字的对应」一节](/gpu-architecture-and-roofline.html#3-硬件层级与编程模型名字的对应)给出了硬件层级与 grid / block / thread 的对应图；本篇从这些名字出发，把 CUDA 编程模型讲清楚：代码在哪里运行、线程如何组织和编号、内存在哪里、什么时候真正开始执行、错误什么时候报出来、编译器把源码变成了什么。这些是后面八篇每一段代码都依赖的基础。然后回答总纲提出的核心问题：
 
 > **vector add 的 kernel 只有五行，它跑出了理论带宽的多少？[^q0] 没跑满的部分去了哪里？[^q1]**
 
@@ -212,7 +212,7 @@ vector_add_f32<<<grid, block>>>(d_a, d_b, d_c, n);
 
 ### 1. 三层结构与内建变量
 
-一次 kernel launch 启动一个 **grid**；grid 由若干 **block** 组成；block 由若干 **thread** 组成。这三个名字对应上一篇讲的硬件层级：grid 撒满整卡，一个 block 整块落到一个 SM 上、不迁移，block 内的线程由 SM 按线性编号每 32 个连续线程切成一个 warp，每个线程是 warp 里的一个 lane：
+一次 kernel launch 启动一个 **grid**；grid 由若干 **block** 组成；block 由若干 **thread** 组成。这三个名字对应[《GPU 为什么这样设计》](/gpu-architecture-and-roofline.html)讲的硬件层级：grid 撒满整卡，一个 block 整块落到一个 SM 上、不迁移，block 内的线程由 SM 按线性编号每 32 个连续线程切成一个 warp，每个线程是 warp 里的一个 lane：
 
 ![三层结构与硬件位置：Grid → Block → Thread 对应整卡 → SM → lane，warp 没有内建变量](/img/in-post/cuda-programming-model-and-first-kernel-hw-sw-layers.svg)
 
@@ -246,7 +246,7 @@ int row = blockIdx.y * blockDim.y + threadIdx.y;   // 沿 M
 if (row < M && col < N) out[row * N + col] = ...;
 ```
 
-注意 `x` 对应最内层、连续变化的维度。这不是随意约定：下一节会看到同一 warp 里的线程是沿 `threadIdx.x` 连续编号的，而下一篇[《访存合并与 elementwise kernel》](/memory-coalescing-and-elementwise-kernels.html)会说明让相邻线程访问相邻地址是 memory-bound kernel 的第一要求。
+注意 `x` 对应最内层、连续变化的维度。这不是随意约定：下一节会看到同一 warp 里的线程是沿 `threadIdx.x` 连续编号的，而[《访存合并与 elementwise kernel》](/memory-coalescing-and-elementwise-kernels.html)会说明让相邻线程访问相邻地址是 memory-bound kernel 的第一要求。
 
 上面 `vector_add_f32` 里把 `blockDim.x` 转成 `size_t` 再乘，是因为 `blockIdx.x * blockDim.x` 是两个 `unsigned int` 相乘，元素数超过 $$2^{32}$$ 时会溢出。本篇 $$n = 2^{28}$$ 不会触发，但养成习惯比事后排查便宜。
 
@@ -1000,7 +1000,7 @@ if __name__ == "__main__":
 
 **（3）grid 太小时 SM 未填满。** 本篇 grid 有一百万个 block，不存在这个问题。但如果 $$n$$ 只有 $$10^5$$，grid 只有 400 个 block，每个 SM 摊到不到 4 个 block、不到 1024 线程——占 SM 容量的一半，在飞的访存请求数不够，带宽自然上不去。[《GPU 为什么这样设计——硬件结构与 Roofline》](/gpu-architecture-and-roofline.html)的[「延迟隐藏靠 warp 切换，而不是乱序执行」一节](/gpu-architecture-and-roofline.html#2-延迟隐藏靠-warp-切换而不是乱序执行)讲的"GPU 靠并发隐藏延迟"在这里变成了具体的数字：一个 SM 要维持接近满带宽，需要足够多的字节在飞（bytes in flight ≈ 带宽 × 延迟；2 TB/s × 约 600 ns 的 HBM 延迟 ≈ 1.2 MB，摊到 108 个 SM 每个约 11 KB），每线程只发一个 4 字节的读请求时，需要几千个线程同时驻留才能凑够。
 
-**（4）每线程一个元素，warp 数不足以隐藏延迟。** 这与（3）相关但不同。即使 grid 足够大，每个线程的工作也只是"读 8 字节、写 4 字节、结束"。一个 warp 发出加载请求后要等约几百个周期才能拿到数据，期间调度器必须切到别的 warp；而每个 warp 从开始到结束只发三条访存指令，warp 的生命周期太短，调度器频繁地在 block 退出和新 block 进驻之间切换，SM 的实际并发访存量达不到上限。解决方法是让每个线程做更多事：用 `float4` 一次读 16 字节（向量化访存），用 grid-stride loop 让一个线程处理多个元素。这两个手段是下一篇[《访存合并与 elementwise kernel》](/memory-coalescing-and-elementwise-kernels.html)的主线，它们能把 elementwise kernel 从 80% 推到可达带宽的 95% 以上。
+**（4）每线程一个元素，warp 数不足以隐藏延迟。** 这与（3）相关但不同。即使 grid 足够大，每个线程的工作也只是"读 8 字节、写 4 字节、结束"。一个 warp 发出加载请求后要等约几百个周期才能拿到数据，期间调度器必须切到别的 warp；而每个 warp 从开始到结束只发三条访存指令，warp 的生命周期太短，调度器频繁地在 block 退出和新 block 进驻之间切换，SM 的实际并发访存量达不到上限。解决方法是让每个线程做更多事：用 `float4` 一次读 16 字节（向量化访存），用 grid-stride loop 让一个线程处理多个元素。这两个手段是[《访存合并与 elementwise kernel》](/memory-coalescing-and-elementwise-kernels.html)的主线，它们能把 elementwise kernel 从 80% 推到可达带宽的 95% 以上。
 
 | 来源 | 在本篇 FP32、$$n = 2^{28}$$ 上的量 | 能否消除 | 怎么处理 |
 |---|---|---|---|

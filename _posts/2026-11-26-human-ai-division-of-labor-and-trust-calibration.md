@@ -186,7 +186,7 @@ flowchart TB
 
 | 手段 | 做什么 | 校准的方向 | 对应的层 |
 |---|---|---|---|
-| **显示依据** | 引用可点开定位原文<br/>"因为你之前说过…"<br/>工具返回的摘要可展开 | 降过度（能核对）、升不足（有来源） | L3 引用正确率、《工具、Agent 与 harness》的[《memory 与 human-in-the-loop》](/agent-memory-and-human-in-the-loop.html)记忆来源、[《不确定性的呈现与非对话形态》](/presenting-uncertainty-and-beyond-the-chat-box.html) |
+| **显示依据** | 引用可点开定位原文<br/>"因为你之前说过…"<br/>工具返回的摘要可展开 | 降过度（能核对）、升不足（有来源） | 《检索与知识接入》的引用正确率、《工具、Agent 与 harness》的[《memory 与 human-in-the-loop》](/agent-memory-and-human-in-the-loop.html)记忆来源、[《不确定性的呈现与非对话形态》](/presenting-uncertainty-and-beyond-the-chat-box.html) |
 | **显示不确定** | 不确定时给候选并说差别、说"我不确定"、拒答说缺什么 | 降过度 | 《Prompt 与上下文工程》的[《结构化输出》](/structured-output-constrained-decoding-and-schema-design.html)出口、[《不确定性的呈现与非对话形态》](/presenting-uncertainty-and-beyond-the-chat-box.html) |
 | **可撤销** | undo、git、草稿、提案先于生效 | 升不足（试错代价低）、降过度的代价 | 《工具、Agent 与 harness》的[《memory 与 human-in-the-loop》](/agent-memory-and-human-in-the-loop.html)中间物 |
 | **可核对的呈现** | diff 而不是整段替换<br/>结构化而不是一段话<br/>变更预览 | 降过度（看得见变了什么） | [《不确定性的呈现与非对话形态》](/presenting-uncertainty-and-beyond-the-chat-box.html) |
@@ -308,7 +308,7 @@ xychart-beta
 3. 一个内部知识库问答上线两周，周活从 40% 掉到 8%。访谈说"问了几次都不对就不用了"。诊断与修法？
 
    <details markdown="1"><summary>答案</summary>
-   信任不足：第一次体验在边界外（用户问了开放问题或知识库没覆盖的），且可能没有引用让用户判断对错。修：onboarding 引导任务选边界内的（"查报销标准"这类有明确答案的）、拒答时说缺什么与下一步（而不是错答）、引用可点开、展示同事的成功用法、检查 L3 的召回与覆盖（可能真的没找到——那是 L3 的问题不是信任问题，用《检索与知识接入》的[《检索评测与运营》](/retrieval-evaluation-and-operations.html)的三个数字分）。详见[第三章](#三信任不足)、[第六章](#六让不信任的用户开始用)。
+   信任不足：第一次体验在边界外（用户问了开放问题或知识库没覆盖的），且可能没有引用让用户判断对错。修：onboarding 引导任务选边界内的（"查报销标准"这类有明确答案的）、拒答时说缺什么与下一步（而不是错答）、引用可点开、展示同事的成功用法、检查《检索与知识接入》的召回与覆盖（可能真的没找到——那是《检索与知识接入》的问题不是信任问题，用《检索与知识接入》的[《检索评测与运营》](/retrieval-evaluation-and-operations.html)的三个数字分）。详见[第三章](#三信任不足)、[第六章](#六让不信任的用户开始用)。
    </details>
 
 4. 为什么高风险动作的核对要"结构性"而不能依赖用户自觉？举两个结构性手段。

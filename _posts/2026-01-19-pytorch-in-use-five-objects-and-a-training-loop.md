@@ -10,7 +10,7 @@ updated: 2026-12-02
 
 PyTorch 的使用层只需要掌握五个对象：
 
-1. **`Tensor`**：数据与形状。上一篇的 ndarray 加上"在哪个设备上"和"要不要求导"。
+1. **`Tensor`**：数据与形状。[《数据科学三剑客》](/numpy-pandas-matplotlib-for-algorithm-engineers.html)的 ndarray 加上"在哪个设备上"和"要不要求导"。
 2. **Autograd**：自动求导。前向时记下计算图，`backward()` 沿图反向算出每个参数的梯度。
 3. **`nn.Module`**：参数的容器与前向逻辑。一个模型、一层、一个 MLP 都是它。
 4. **`Dataset` / `DataLoader`**：取数与组 batch。前者定义"第 $$i$$ 条是什么"，后者负责打乱、拼 batch、多进程预取。
@@ -107,7 +107,7 @@ Table: 本文的章节安排
 
 ### 1. 从 ndarray 到 Tensor
 
-上一篇的形状规则、轴、广播、reshape / transpose、einsum 在 Tensor 上**原样成立**（`torch.einsum` 的写法完全一样），dtype 的概念也一样。Tensor 多出来的是两件事：数据可以在 GPU 上，以及可以被求导。
+[《数据科学三剑客》](/numpy-pandas-matplotlib-for-algorithm-engineers.html)的形状规则、轴、广播、reshape / transpose、einsum 在 Tensor 上**原样成立**（`torch.einsum` 的写法完全一样），dtype 的概念也一样。Tensor 多出来的是两件事：数据可以在 GPU 上，以及可以被求导。
 
 ```python title='Tensor 比 ndarray 多的两件事：device 与 requires_grad'
 x = torch.zeros(32, 128, 4096, dtype=torch.bfloat16, device="cuda", requires_grad=False)
@@ -326,7 +326,7 @@ class TinyGPT(nn.Module):
         return self.head(self.ln(x))                               # logits [B, T, vocab]
 ```
 
-L4 的 `modeling_llama.py` 是同样的结构放大版：`LlamaModel` → `LlamaDecoderLayer` → `LlamaAttention` / `LlamaMLP`，多了 RoPE、RMSNorm、GQA 与 SwiGLU，骨架一样。840,448 这个数怎么来的：`tok` 与 `pos` 各 $$128 \times 128 = 16{,}384$$；每个 Block 里 `qkv` $$128 \times 384 = 49{,}152$$、`proj` $$16{,}384$$、两个 LayerNorm 各 $$256$$、MLP $$128 \times 512 + 512 + 512 \times 128 + 128 = 131{,}712$$，合计 $$197{,}760$$，4 层 $$791{,}040$$；最后的 `ln` 256、`head` 16,384。加起来 $$16{,}384 \times 2 + 791{,}040 + 256 + 16{,}384 = 840{,}448$$。这是 《[算法工程师的数学（01）：向量、矩阵与形状——一个 token 过一层要算多少](/vectors-matrices-shapes-and-flops.html)》"从结构算参数量"的最小练习。
+`transformers` 里的 `modeling_llama.py` 是同样的结构放大版：`LlamaModel` → `LlamaDecoderLayer` → `LlamaAttention` / `LlamaMLP`，多了 RoPE、RMSNorm、GQA 与 SwiGLU，骨架一样。840,448 这个数怎么来的：`tok` 与 `pos` 各 $$128 \times 128 = 16{,}384$$；每个 Block 里 `qkv` $$128 \times 384 = 49{,}152$$、`proj` $$16{,}384$$、两个 LayerNorm 各 $$256$$、MLP $$128 \times 512 + 512 + 512 \times 128 + 128 = 131{,}712$$，合计 $$197{,}760$$，4 层 $$791{,}040$$；最后的 `ln` 256、`head` 16,384。加起来 $$16{,}384 \times 2 + 791{,}040 + 256 + 16{,}384 = 840{,}448$$。这是 《[算法工程师的数学（01）：向量、矩阵与形状——一个 token 过一层要算多少](/vectors-matrices-shapes-and-flops.html)》"从结构算参数量"的最小练习。
 
 ## 五、Dataset、DataLoader 与 Optimizer
 
@@ -469,7 +469,7 @@ print(f"验证 loss {val_loss:.3f}  (PPL {math.exp(val_loss):.1f})")
 - [`.to(DEV, non_blocking=True)`](#to-dev)：数据搬到 GPU，`non_blocking=True` 让拷贝与前一步的计算重叠（第二章）。
 - [`torch.autocast(..., bfloat16)`](#autocast)：这段里的矩阵乘在 bf16 上跑、reduction 留 fp32——混合精度，[《PyTorch 使用层（下）》](/pytorch-in-use-mixed-precision-memory-ledger-and-multi-gpu.html)讲；数值格式在 《[现代 LLM 结构（10）：浮点格式、数值稳定性与混合精度](/floating-point-formats-and-mixed-precision.html)》。`enabled=DEV == "cuda"` 是因为 CPU 没有 bf16 硬件路径，开了慢 30 倍（第 6 节）。
 - [`model(x)`](#forward)：前向，走 `__call__` → `forward`（第四章），得到 `[B, T, V]` 的 logits。
-- [`cross_entropy(logits.view(-1, V).float(), y.view(-1))`](#loss)：三个细节。`view(-1, V)` 把 `[B, T, V]` 展平成 `[B·T, V]`，因为 `cross_entropy` 要二维输入（上一篇的 reshape）；`.float()` 让 softmax + log 在 fp32 上算，避免 bf16 下溢出和精度损失（《[算法工程师的数学（05）：从最大似然到交叉熵——第一个要会推的 loss](/from-maximum-likelihood-to-cross-entropy.html)》：softmax 的数值）；SFT 时还要加 `ignore_index=-100`——labels 里**你自己标成** −100 的位置不算 loss，这就是 **SFT 的 loss mask**（《[算法工程师的数学（05）：从最大似然到交叉熵——第一个要会推的 loss](/from-maximum-likelihood-to-cross-entropy.html)》「四、三步推出 loss」）。注意 `ignore_index` 只是"跳过值为 −100 的位置"，它不知道哪些是 prompt、哪些是 padding：把 prompt 与 padding 写成 −100 是数据处理（collator / 模板）那一步的事，这一行只负责跳过。还有 labels 与 logits 的**错位**：位置 $$t$$ 的 logits 预测的是 $$x_{t+1}$$，所以要么 labels 整体左移一位（HF 的 `labels=input_ids` 是模型内部帮你 shift），要么自己 `logits[:, :-1]` 对 `labels[:, 1:]`——上面的玩具循环里 `x`、`y` 已经是错开一位取的。`cross_entropy` 算的就是 《[算法工程师的数学（05）：从最大似然到交叉熵——第一个要会推的 loss](/from-maximum-likelihood-to-cross-entropy.html)》的每 token 负对数似然：内部做 log-softmax，取真实 label 那一位取负，对所有非 −100 的位置平均。
+- [`cross_entropy(logits.view(-1, V).float(), y.view(-1))`](#loss)：三个细节。`view(-1, V)` 把 `[B, T, V]` 展平成 `[B·T, V]`，因为 `cross_entropy` 要二维输入（[《数据科学三剑客》](/numpy-pandas-matplotlib-for-algorithm-engineers.html)的 reshape）；`.float()` 让 softmax + log 在 fp32 上算，避免 bf16 下溢出和精度损失（《[算法工程师的数学（05）：从最大似然到交叉熵——第一个要会推的 loss](/from-maximum-likelihood-to-cross-entropy.html)》：softmax 的数值）；SFT 时还要加 `ignore_index=-100`——labels 里**你自己标成** −100 的位置不算 loss，这就是 **SFT 的 loss mask**（《[算法工程师的数学（05）：从最大似然到交叉熵——第一个要会推的 loss](/from-maximum-likelihood-to-cross-entropy.html)》「四、三步推出 loss」）。注意 `ignore_index` 只是"跳过值为 −100 的位置"，它不知道哪些是 prompt、哪些是 padding：把 prompt 与 padding 写成 −100 是数据处理（collator / 模板）那一步的事，这一行只负责跳过。还有 labels 与 logits 的**错位**：位置 $$t$$ 的 logits 预测的是 $$x_{t+1}$$，所以要么 labels 整体左移一位（HF 的 `labels=input_ids` 是模型内部帮你 shift），要么自己 `logits[:, :-1]` 对 `labels[:, 1:]`——上面的玩具循环里 `x`、`y` 已经是错开一位取的。`cross_entropy` 算的就是 《[算法工程师的数学（05）：从最大似然到交叉熵——第一个要会推的 loss](/from-maximum-likelihood-to-cross-entropy.html)》的每 token 负对数似然：内部做 log-softmax，取真实 label 那一位取负，对所有非 −100 的位置平均。
 - [`loss.backward()`](#backward)：反向传播，梯度累加到每个参数的 `.grad`（第三章第二件事；《[算法工程师的数学（07）：导数、梯度与链式法则——softmax 的梯度与策略梯度](/derivatives-gradients-chain-rule-and-policy-gradient.html)》链式法则）。
 - [`clip_grad_norm_(..., 1.0)`](#clip)：算所有梯度拼起来的总范数，超过 1.0 就整体缩放到 1.0——**梯度裁剪**，防 loss spike（《[深度学习基础（06）：优化器——从 SGD 到 AdamW 与学习率调度](/optimizers-from-sgd-to-adamw.html)》）。返回值是裁剪前的范数，值得打出来看。
 - [`opt.step(); sched.step(); opt.zero_grad(set_to_none=True)`](#update)：三件事一行。`opt.step()`——AdamW 用 `.grad` 更新参数（《[深度学习基础（06）：优化器——从 SGD 到 AdamW 与学习率调度](/optimizers-from-sgd-to-adamw.html)》）；`sched.step()`——学习率按曲线走一步（《[算法工程师的数学（07）：导数、梯度与链式法则——softmax 的梯度与策略梯度](/derivatives-gradients-chain-rule-and-policy-gradient.html)》「六、梯度下降与学习率」）；`opt.zero_grad(set_to_none=True)`——清梯度，置 `None` 而不是填 0，省一次显存写。清零放在 `step` 之后而不是 `backward` 之前，是为了让第三章说的梯度累积只改这一行的位置就能实现。
@@ -521,7 +521,7 @@ step  999  loss 2.022  lr 3.00e-05  grad_norm 0.31   53.6s
 
 ## 七、本文小结
 
-- PyTorch 使用层是**五个对象**：Tensor（ndarray + device + requires_grad）、Autograd、`nn.Module`、`Dataset` / `DataLoader`、`Optimizer`。上一篇的形状规则在 Tensor 上原样成立。
+- PyTorch 使用层是**五个对象**：Tensor（ndarray + device + requires_grad）、Autograd、`nn.Module`、`Dataset` / `DataLoader`、`Optimizer`。[《数据科学三剑客》](/numpy-pandas-matplotlib-for-algorithm-engineers.html)的形状规则在 Tensor 上原样成立。
 - **Autograd 三件事**：前向记图；`backward()` 把梯度**累加**到 `.grad`（所以要 `zero_grad`，也因此梯度累积不需要额外代码）；`no_grad` 下不建图（推理评测必加）。默认反向后释放图，每次前向建新图。`w.grad = 20` 是链式法则三个局部导数 $$10 \times 1 \times 2$$ 的乘积。
 - **`nn.Module`**：`__setattr__` 把赋给 `self` 的 Module / Parameter 注册进 `_modules` / `_parameters`（`super().__init__()` 必须调；Python list 不注册，要用 `ModuleList`），`forward` 只写前向；`state_dict()` 是"属性路径 → Tensor"的有序字典，含参数与 buffer、不含结构，checkpoint 就是它。
 - **`DataLoader`**：Sampler 出下标 → worker 子进程 `__getitem__` + `collate_fn` → 队列 → 主进程；**`Optimizer.step()`** 用 `.grad` 更新，调度器不是第二个优化器，只负责每步改 `param_groups[i]["lr"]`。
@@ -572,6 +572,6 @@ step  999  loss 2.022  lr 3.00e-05  grad_norm 0.31   53.6s
 
    </details>
 
-下一篇讲这个训练循环要多少资源：混合精度在 GPU 上为什么快、显存的账（每参数 16 字节）、激活与 checkpointing、以及多卡怎么启用。
+《PyTorch 使用层（下）》讲这个训练循环要多少资源：混合精度在 GPU 上为什么快、显存的账（每参数 16 字节）、激活与 checkpointing、以及多卡怎么启用。
 
 [^q0]: **能**。五个对象各站一个位置：`Dataset` / `DataLoader` 取数组 batch，`nn.Module` 前向算 logits，`cross_entropy` 算 loss，Autograd 反向把梯度累加到 `.grad`，`Optimizer.step()` 更新参数（[第一章](#一总览)的环，[第二](#二tensor)至[五章](#五datasetdataloader-与-optimizer)逐个展开）。二十行里每一行都对应一个概念：`autocast` 是混合精度、`.float()` 是 softmax 的数值、`ignore_index=-100` 是 SFT 的 loss mask、`clip_grad_norm_` 是梯度裁剪、`zero_grad(set_to_none=True)` 是 Autograd 的累加语义、`.item()` 每 100 步一次是避免同步。84 万参数的字符级 Transformer 在 CPU 上一分钟从 PPL 128 到 9.6，第一步 loss 5.07 $$\approx \ln 128$$ 是 《[算法工程师的数学（05）：从最大似然到交叉熵——第一个要会推的 loss](/from-maximum-likelihood-to-cross-entropy.html)》那个检查（[第六章](#六二十行训练循环训一个小-transformer)）。

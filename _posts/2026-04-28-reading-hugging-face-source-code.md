@@ -15,7 +15,7 @@ updated: 2026-10-18
 
 它回答的问题是：
 
-> **`AutoModelForCausalLM.from_pretrained`、`model.generate`、`tok.apply_chat_template`、`load_dataset(...).map`、`get_peft_model`、`SFTTrainer` / `DPOTrainer` / `GRPOTrainer`——工具箱的《Hugging Face 生态》那六行代码的每一行，执行时经过了哪些文件的哪些函数？L0 的公式与 L4 / L5 的结构图，各对应源码里的哪几行？[^q0]**
+> **`AutoModelForCausalLM.from_pretrained`、`model.generate`、`tok.apply_chat_template`、`load_dataset(...).map`、`get_peft_model`、`SFTTrainer` / `DPOTrainer` / `GRPOTrainer`——工具箱的《Hugging Face 生态》那六行代码的每一行，执行时经过了哪些文件的哪些函数？《算法工程师的数学》里的公式与《Transformer 原理与实现》《后训练》里的结构图，各对应源码里的哪几行？[^q0]**
 
 Hugging Face 的五个库加起来几十万行，本系列不通读，只沿**一次 LoRA SFT 会走到的调用链**读：模型怎么加载、一次前向怎么走到 loss、`generate` 的循环长什么样、文本怎么变成 `input_ids`、数据怎么从 Arrow 文件到一个 batch、LoRA 怎么挂到 `nn.Linear` 上、SFT 的 `-100` 在哪一步填、DPO 与 GRPO 的公式各是哪十几行。每一篇的写法相同：先用一张调用链图给出骨架，再逐段贴源码——只贴那一段真正在做事的几行，其余用文件名 + 函数名指路——最后把它与本地图前面各层的公式或结构图对上。
 
@@ -62,7 +62,7 @@ transformers 有 518 个模型目录，但 decoder-only 语言模型几乎全是
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 290}}}%%
-%% 图：四篇沿一次 LoRA SFT 的数据流：第三篇的 tokenizers / datasets 造 input_ids 与 labels，第一篇的 transformers 模型算前向与 loss，第四篇的 peft 挂 LoRA、trl 给三种 Trainer，第二篇的 generate 是推理侧的出口
+%% 图：四篇沿一次 LoRA SFT 的数据流：《tokenizers 与 datasets》的 tokenizers / datasets 造 input_ids 与 labels，《transformers 模型侧》的 transformers 模型算前向与 loss，《peft 与 trl》的 peft 挂 LoRA、trl 给三种 Trainer，《generate》的 generate 是推理侧的出口
 flowchart LR
     D["<b>03 tokenizers · datasets</b><br/>• messages → input_ids / labels<br/>• Arrow 文件 → collate_fn"] --> M["<b>01 transformers 模型侧</b><br/>• from_pretrained → nn.Module<br/>• forward → logits → ForCausalLMLoss"]
     M --> G["<b>02 generate</b><br/>• LogitsProcessor 一串<br/>• _sample 的 while 循环"]
@@ -153,7 +153,7 @@ flowchart TB
 | `model.generate(**inputs, do_sample=True, top_p=0.9)` | `generation/utils.py` | `_sample` 循环里的 `multinomial` 与 `stopping_criteria` | 《[算法工程师的数学（05）：从最大似然到交叉熵——第一个要会推的 loss](/from-maximum-likelihood-to-cross-entropy.html)》「七、softmax」的采样公式 | 02 |
 | `tok.apply_chat_template(messages)` / `load_dataset(name).map(fn)` | `tokenization_utils_tokenizers.py`、`utils/chat_template_utils.py` / `arrow_dataset.py`、`load.py` | Rust 的 `encode_batch` / `ArrowWriter` 与 `collate_fn` | 《预训练》的[《分词与词表》](/tokenizer-vocabulary-and-token-efficiency.html)的 BPE | 03 |
 | `get_peft_model(model, LoraConfig(...))` | `peft/mapping_func.py` → `tuners/lora/model.py` → `tuners/lora/layer.py` | `Linear.forward` 的一行 | 《[算法工程师的数学（03）：正交与旋转、特征值与 SVD——从 RoPE 到 LoRA](/orthogonal-rotation-svd-and-low-rank.html)》的 $$W + BA$$ | 04 |
-| `SFTTrainer(...).train()`（及 DPO / GRPO） | `trl/trainer/sft_trainer.py`、`dpo_trainer.py`、`grpo_trainer.py` | `build_labels`、`dpo_loss`、`_compute_loss` | [后训练系列](/post-training-from-sft-to-verifiable-rewards.html)第一、三、四篇 | 04 |
+| `SFTTrainer(...).train()`（及 DPO / GRPO） | `trl/trainer/sft_trainer.py`、`dpo_trainer.py`、`grpo_trainer.py` | `build_labels`、`dpo_loss`、`_compute_loss` | [后训练系列](/post-training-from-sft-to-verifiable-rewards.html)的《SFT》《在线 RL》《离线 RL》 | 04 |
 
 Table: 六行代码各自的入口、终点与对应的前置篇
 
@@ -168,7 +168,7 @@ Table: 六行代码各自的入口、终点与对应的前置篇
 | 工具箱《Hugging Face 生态》的六行代码 | 跑过一次，知道 `config.json` / `tokenizer.json` / `safetensors` 各是什么 | [工具箱的《Hugging Face 生态》](/hugging-face-ecosystem-six-libraries-and-a-lora-sft.html) |
 | `nn.Module`、`state_dict`、`DataLoader` | 知道键名从属性路径来、`collate_fn` 做什么 | [工具箱的《PyTorch 使用层（上）》](/pytorch-in-use-five-objects-and-a-training-loop.html) |
 | Transformer 的结构 | 能画出一个 decoder block，知道 RoPE、GQA、KV cache 各在哪 | 《[Transformer 原理与实现（01）：Transformer 长什么样——从一句话到下一个 token](/transformer-architecture-from-a-sentence-to-the-next-token.html)》 |
-| SFT / DPO / GRPO 的目标函数 | 认得 $$-\log\sigma(\beta\Delta)$$ 与 $$(R - \text{mean}) / \text{std}$$ | [后训练系列](/post-training-from-sft-to-verifiable-rewards.html)第一、三、四篇 |
+| SFT / DPO / GRPO 的目标函数 | 认得 $$-\log\sigma(\beta\Delta)$$ 与 $$(R - \text{mean}) / \text{std}$$ | [后训练系列](/post-training-from-sft-to-verifiable-rewards.html)的《SFT》《在线 RL》《离线 RL》 |
 
 Table: 读本系列需要的前置
 

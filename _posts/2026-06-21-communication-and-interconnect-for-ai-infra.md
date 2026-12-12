@@ -102,22 +102,22 @@ NCCL 的 `src/`、PyTorch 的 `torch/csrc/distributed/c10d/`、vLLM 的 `vllm/di
 ```mermaid
 %% 图：一次 all_reduce 的数据路径、各篇的分工与两本账的分界
 flowchart TB
-    PY["<b>dist.all_reduce(t)（第五篇）</b><br/>• 进 c10d，拿到一个 Work 对象<br/>• 排进 ProcessGroupNCCL 自己的 stream，与计算 stream 用 event 相连"]
-    HOST["<b>NCCL host 侧：ncclAllReduce（第四篇）</b><br/>• 查调优表选算法：Ring、Tree、NVLS<br/>• 选协议：Simple、LL、LL128<br/>• 切 channel 并入队：一次 kernel，每 channel 一个 block"]
-    DEV["<b>NCCL 设备侧 kernel（第四篇）</b><br/>• 每个 block 按自己那条 ring 或 tree 收发<br/>• 数据切成 chunk，边收边归约"]
-    NVL["<b>节点内：NVLink 与 NVSwitch（第二篇）</b><br/>• 每 GPU 单向：A100 300 GB/s、H100 450 GB/s<br/>• NVSwitch 让任意两卡全带宽互通<br/>• 没有 NVLink 时退到 PCIe 或主机共享内存"]
+    PY["<b>dist.all_reduce(t)（《PyTorch 的通信栈》）</b><br/>• 进 c10d，拿到一个 Work 对象<br/>• 排进 ProcessGroupNCCL 自己的 stream，与计算 stream 用 event 相连"]
+    HOST["<b>NCCL host 侧：ncclAllReduce（《NCCL 架构》）</b><br/>• 查调优表选算法：Ring、Tree、NVLS<br/>• 选协议：Simple、LL、LL128<br/>• 切 channel 并入队：一次 kernel，每 channel 一个 block"]
+    DEV["<b>NCCL 设备侧 kernel（《NCCL 架构》）</b><br/>• 每个 block 按自己那条 ring 或 tree 收发<br/>• 数据切成 chunk，边收边归约"]
+    NVL["<b>节点内：NVLink 与 NVSwitch（《硬件互联》）</b><br/>• 每 GPU 单向：A100 300 GB/s、H100 450 GB/s<br/>• NVSwitch 让任意两卡全带宽互通<br/>• 没有 NVLink 时退到 PCIe 或主机共享内存"]
     subgraph INTER["节点间：CPU 发起、网卡搬运"]
-        PROXY["<b>proxy 线程（第四篇）</b><br/>• kernel 不能自己向网卡提交请求<br/>• CPU 线程替它提交、轮询完成"]
-        NIC["<b>PCIe 与网卡（第二篇）</b><br/>• x16（16 条 lane）单向：PCIe 4.0 约 32 GB/s、5.0 约 64 GB/s<br/>• GPU 与网卡在同一个 PCIe switch 下最优"]
-        IBN["<b>InfiniBand 或 RoCE（第三篇）</b><br/>• 单边 RDMA WRITE，对端 CPU 不参与<br/>• 开了 GPUDirect RDMA 网卡直读显存，否则先经主机内存"]
+        PROXY["<b>proxy 线程（《NCCL 架构》）</b><br/>• kernel 不能自己向网卡提交请求<br/>• CPU 线程替它提交、轮询完成"]
+        NIC["<b>PCIe 与网卡（《硬件互联》）</b><br/>• x16（16 条 lane）单向：PCIe 4.0 约 32 GB/s、5.0 约 64 GB/s<br/>• GPU 与网卡在同一个 PCIe switch 下最优"]
+        IBN["<b>InfiniBand 或 RoCE（《RDMA 与 GPUDirect》）</b><br/>• 单边 RDMA WRITE，对端 CPU 不参与<br/>• 开了 GPUDirect RDMA 网卡直读显存，否则先经主机内存"]
         PROXY --> NIC --> IBN
     end
-    PEER["<b>对端与返程（第三篇、第四篇）</b><br/>• 对端网卡写进显存，kernel 归约后再发下一跳<br/>• 全部 chunk 完成后记 event，计算 stream 等它"]
-    ACC{"<b>时间花在哪本账上（第一篇）</b><br/>消息大小落在 α-β 拐点的哪一侧"}
+    PEER["<b>对端与返程（《RDMA 与 GPUDirect》、《NCCL 架构》）</b><br/>• 对端网卡写进显存，kernel 归约后再发下一跳<br/>• 全部 chunk 完成后记 event，计算 stream 等它"]
+    ACC{"<b>时间花在哪本账上（《集合通信原语与代价模型》）</b><br/>消息大小落在 α-β 拐点的哪一侧"}
     BW["<b>带宽的账</b><br/>• 时间 ≈ 字节数 / 瓶颈链路带宽<br/>• 看算法的带宽效率、协议开销、channel 数<br/>• 手段是换链路、换算法、把小消息合并成大消息"]
     LAT["<b>延迟的账</b><br/>• 时间 ≈ 每跳延迟 × 跳数<br/>• 看步数、握手次数、kernel 启动、proxy 响应<br/>• 链路带宽再大也不起作用"]
-    BYPASS["<b>延迟账逼出来的两条旁路</b><br/>• 节点内小消息：CUDA IPC 直接读写对端显存，不进 NCCL（第七篇）<br/>• MoE 的 all_to_all：warp 自己写 WQE 敲网卡 doorbell，不经 proxy（第八篇）"]
-    TOOL["<b>贯穿整条路径的测量与排障（第六篇）</b><br/>• nccl-tests 的 busbw 曲线对上 α-β 的拐点<br/>• NCCL_DEBUG 看决策，Flight Recorder 找掉队的 rank"]
+    BYPASS["<b>延迟账逼出来的两条旁路</b><br/>• 节点内小消息：CUDA IPC 直接读写对端显存，不进 NCCL（《推理侧的通信》）<br/>• MoE 的 all_to_all：warp 自己写 WQE 敲网卡 doorbell，不经 proxy（《MoE 的通信》）"]
+    TOOL["<b>贯穿整条路径的测量与排障（《nccl-tests、调优与排障》）</b><br/>• nccl-tests 的 busbw 曲线对上 α-β 的拐点<br/>• NCCL_DEBUG 看决策，Flight Recorder 找掉队的 rank"]
     PY --> HOST --> DEV
     DEV --> NVL
     DEV --> INTER

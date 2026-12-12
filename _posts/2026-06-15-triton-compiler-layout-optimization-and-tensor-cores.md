@@ -7,9 +7,9 @@ tags: [Compiler, MLIR, Triton, GPU, AI-Infra]
 catalog: true
 ---
 
-上一篇结束时，matmul kernel 的 TTGIR 里有 **23 个** `ttg.convert_layout`。它们来自两个各自为政的决定：`ConvertTritonToTritonGPU` 给每个张量一个默认 layout、给 `expand_dims` 与 `tt.dot` 的操作数各插一次转换；Coalesce 给每个 load / store 一个访存友好的 layout、在前后各插一次转换。每个 pass 只保证自己的 op 拿到想要的 layout，用 `convert_layout` 与外界隔离。而每个 `convert_layout` 都可能是一次 shared memory 往返加两个 barrier。
+[《Triton 编译器（三）》](/triton-compiler-layouts-and-linear-layout.html)结束时，matmul kernel 的 TTGIR 里有 **23 个** `ttg.convert_layout`。它们来自两个各自为政的决定：`ConvertTritonToTritonGPU` 给每个张量一个默认 layout、给 `expand_dims` 与 `tt.dot` 的操作数各插一次转换；Coalesce 给每个 load / store 一个访存友好的 layout、在前后各插一次转换。每个 pass 只保证自己的 op 拿到想要的 layout，用 `convert_layout` 与外界隔离。而每个 `convert_layout` 都可能是一次 shared memory 往返加两个 barrier。
 
-这一篇讲把它们收拾干净的几个 pass。`RemoveLayoutConversions` 把 23 个消到 3 个；`AccelerateMatmul` 把 `tt.dot` 的累加器换成 Tensor Core 的 `#mma` layout、操作数换成 `#dot_op`，顺手又加回 4 个；`RemoveLayoutConversions` 再跑一次，回到 3 个；流水化之后（下一篇）剩 1 个——在 epilogue，`#mma → #blocked`，写回之前。这一个消不掉，原因见第五章。
+这一篇讲把它们收拾干净的几个 pass。`RemoveLayoutConversions` 把 23 个消到 3 个；`AccelerateMatmul` 把 `tt.dot` 的累加器换成 Tensor Core 的 `#mma` layout、操作数换成 `#dot_op`，顺手又加回 4 个；`RemoveLayoutConversions` 再跑一次，回到 3 个；流水化之后（《Triton 编译器（五）》）剩 1 个——在 epilogue，`#mma → #blocked`，写回之前。这一个消不掉，原因见第五章。
 
 总纲对这一篇提出的核心问题是：
 
@@ -65,7 +65,7 @@ flowchart LR
     class c2,c4,c5 hot
 ```
 
-数字来自对上一篇的 `after_coalesce.ttgir` 逐个 pass 跑 `triton-opt` 得到的 IR（`rg -c convert_layout`），每一步的 IR 都可以自己复现。
+数字来自对[《Triton 编译器（三）》](/triton-compiler-layouts-and-linear-layout.html)的 `after_coalesce.ttgir` 逐个 pass 跑 `triton-opt` 得到的 IR（`rg -c convert_layout`），每一步的 IR 都可以自己复现。
 
 | 章 | 主题 | 内容 |
 |---|---|---|
@@ -84,7 +84,7 @@ Table: 本文的章节安排
 
 ### 1. Coalesce 之后的多余转换
 
-Coalesce 之后的循环体（上一篇 §六.2）：
+Coalesce 之后的循环体（[《Triton 编译器（三）》](/triton-compiler-layouts-and-linear-layout.html) §六.2）：
 
 ![Coalesce 之后循环体里的多余转换](/img/in-post/triton-compiler-layout-optimization-coalesce-redundant-converts.svg)
 
@@ -305,7 +305,7 @@ Table: OptimizeDotOperands 的四条 pattern
 
 针对 **`tt.reduce`** 的 layout 选择。条件（`runOnOperation` 里的一长串检查）：规约在最内维；输入是 `#blocked`；输入直接来自 `tt.load`；规约结果只被一个 `scf.for` 的 yield 使用、累加器初值是常量——即 `for k: acc += tl.sum(tl.load(...), axis=1)` 这种 softmax / layernorm 里的行归约循环。
 
-改写：把输入 reshape 成 3D、给一个 3D 的 `#blocked`，使规约维的元素**全部在同一个线程的寄存器里**（`sizePerThread` 在规约维等于该维长度 / 线程数），循环内的规约变成纯线程内累加，把跨 lane / 跨 warp 的规约推到循环**之后**只做一次。这是上一篇自测第 2 题的答案在编译器里的实现：规约的三级通信里，前两级的代价与规约维在 layout 里落在哪种输入位上直接相关。
+改写：把输入 reshape 成 3D、给一个 3D 的 `#blocked`，使规约维的元素**全部在同一个线程的寄存器里**（`sizePerThread` 在规约维等于该维长度 / 线程数），循环内的规约变成纯线程内累加，把跨 lane / 跨 warp 的规约推到循环**之后**只做一次。这是[《Triton 编译器（三）》](/triton-compiler-layouts-and-linear-layout.html)自测第 2 题的答案在编译器里的实现：规约的三级通信里，前两级的代价与规约维在 layout 里落在哪种输入位上直接相关。
 
 ## 五、剩下的那一个
 
@@ -380,7 +380,7 @@ Table: warpsPerCTA = [2, 2] 时 P·V 转换的开销
 5. epilogue 的 `#mma → #blocked` 消不掉：两端分别被 `dot`（硬件 fragment）和 `store`（合并访存）锚住，`dot` 不可重物化，冲突消解让 `truncf` 留在 `#mma`；hoist 让它搬 bf16 而非 f32。它的 scratch 16 KB，复用流水线缓冲的地址。
 6. attention 的 `P` 从 `#mma` 到 `#dot_op<{parent = #mma, kWidth = 2}>` 在 `warpsPerCTA = [4, 1]` 下是纯寄存器重排（C 与 A fragment 的 lane 位相同），`[2, 2]` 下要过 shared memory——所以 `warpsPerTileV2` 对链式 dot 把 warp 全放在 M 上。
 
-到此为止，IR 的 layout 已经定下：load 用 `#blocked`、`dot` 用 `#mma` 与 `#dot_op`、epilogue 一次转换。但循环还是朴素的"load → dot → load → dot"：每次迭代等 load 完成再算。下一篇讲循环变换：软件流水怎样被分解成 `AssignLatencies`（给 load 标提前几个迭代）、`ScheduleLoops`（给每个 op 分 stage）、`Pipeline`（按调度展开：`num_stages` 个 shared memory 缓冲、`async_copy`、`async_wait`、prologue / epilogue）三步；为什么最终 TTGIR 里 `num_stages = 3` 对应两个缓冲、K = 32 被拆成两个 16 的子切片；Hopper 的 TMA 与 `wgmma` 怎样把"异步"推到硬件；warp specialization 怎样把 load 与 MMA 交给不同的 warp；Blackwell 的 `tcgen05` 与 TMEM；以及 Gluon——把这一切交回给程序员的显式 layout 语言。
+到此为止，IR 的 layout 已经定下：load 用 `#blocked`、`dot` 用 `#mma` 与 `#dot_op`、epilogue 一次转换。但循环还是朴素的"load → dot → load → dot"：每次迭代等 load 完成再算。《Triton 编译器（五）》讲循环变换：软件流水怎样被分解成 `AssignLatencies`（给 load 标提前几个迭代）、`ScheduleLoops`（给每个 op 分 stage）、`Pipeline`（按调度展开：`num_stages` 个 shared memory 缓冲、`async_copy`、`async_wait`、prologue / epilogue）三步；为什么最终 TTGIR 里 `num_stages = 3` 对应两个缓冲、K = 32 被拆成两个 16 的子切片；Hopper 的 TMA 与 `wgmma` 怎样把"异步"推到硬件；warp specialization 怎样把 load 与 MMA 交给不同的 warp；Blackwell 的 `tcgen05` 与 TMEM；以及 Gluon——把这一切交回给程序员的显式 layout 语言。
 
 ## 七、自测
 
@@ -399,7 +399,7 @@ Table: warpsPerCTA = [2, 2] 时 P·V 转换的开销
 3. `RemoveLayoutConversions` 的冲突消解规则是"访存 op 保 `#blocked`、其他偏 `#mma`"。构造一个这条规则给出次优结果的例子。
 
    <details markdown="1"><summary>答案</summary>
-   `acc = tl.dot(a, b)` 之后 `y = acc + bias`（`bias` 由 `tl.load` 加载、`[1, N]` 广播）再 `tl.store(out, y)`：`bias` 的 load 是小张量（`N < 128` 时不是锚点）或大张量（是锚点，`#blocked`）。若是锚点，`y` 收到 `#mma`（来自 dot）与 `#blocked`（来自 bias 的 load 经 broadcast）两个 layout，规则偏 `#mma`，于是 `bias` 那条链要 `convert` 到 `#mma`——把一个 `[1, N]` 的小张量转到 `#mma` 再 broadcast，比在 `#blocked` 下 broadcast 后转换更便宜（hoist 会处理 broadcast），通常没问题；但若 `y` 还要接一个非逐元素的 op（如 `tl.sum(y, axis=0)`）且其结果喂 store，`#mma` 下的规约跨 lane 位与 warp 位多（上一篇自测 2），在 `#blocked` 下更便宜——规则不看规约代价，这里选 `#mma` 就是次优。源码注释也承认这是 "Hacky resolve"。
+   `acc = tl.dot(a, b)` 之后 `y = acc + bias`（`bias` 由 `tl.load` 加载、`[1, N]` 广播）再 `tl.store(out, y)`：`bias` 的 load 是小张量（`N < 128` 时不是锚点）或大张量（是锚点，`#blocked`）。若是锚点，`y` 收到 `#mma`（来自 dot）与 `#blocked`（来自 bias 的 load 经 broadcast）两个 layout，规则偏 `#mma`，于是 `bias` 那条链要 `convert` 到 `#mma`——把一个 `[1, N]` 的小张量转到 `#mma` 再 broadcast，比在 `#blocked` 下 broadcast 后转换更便宜（hoist 会处理 broadcast），通常没问题；但若 `y` 还要接一个非逐元素的 op（如 `tl.sum(y, axis=0)`）且其结果喂 store，`#mma` 下的规约跨 lane 位与 warp 位多（[《Triton 编译器（三）》](/triton-compiler-layouts-and-linear-layout.html)自测 2），在 `#blocked` 下更便宜——规则不看规约代价，这里选 `#mma` 就是次优。源码注释也承认这是 "Hacky resolve"。
    </details>
 
 4. `[64, 256]` 的 `tt.dot` 结果、`num_warps = 8`，v2。`getMmaV2WarpsPerCTA` 给出什么？如果改成 `[256, 64]`？

@@ -2504,7 +2504,7 @@ grep -n "fmul\|\tmul\tx8, x8, x9" mul.s
 
 **lambda**：闭包类型唯一、可内联；`[&]` 引用捕获不延长寿命，同步且不逃逸时安全（`AT_DISPATCH` 的 IIFE、`parallel_for` 的 `#pragma omp parallel` 同步块），要存起来或异步时按值/初始化捕获；泛型 lambda 的 `operator()` 是模板；模板参数传 lambda 零开销、`std::function` 类型擦除有代价但可跨 `.so`。
 
-下一篇进入多态：`AT_DISPATCH` 解决了"按 dtype 选 kernel"，但"按设备（CPU/CUDA）选 kernel"是运行期的事，PyTorch 的 Dispatcher 用虚函数、函数指针、`std::function` 和手写类型擦除（`c10::KernelFunction`）把任意签名的 kernel 装进统一的表里。为什么 `TensorImpl` 有虚函数而 `Tensor` 没有，为什么 `KernelFunction` 同时有 boxed 和 unboxed 两条路径，`IValue` 和 Java 的 `Object` 有什么不同——这些是[《多态与类型擦除》](/cpp-polymorphism-and-type-erasure.html)的内容。
+《多态与类型擦除》进入多态：`AT_DISPATCH` 解决了"按 dtype 选 kernel"，但"按设备（CPU/CUDA）选 kernel"是运行期的事，PyTorch 的 Dispatcher 用虚函数、函数指针、`std::function` 和手写类型擦除（`c10::KernelFunction`）把任意签名的 kernel 装进统一的表里。为什么 `TensorImpl` 有虚函数而 `Tensor` 没有，为什么 `KernelFunction` 同时有 boxed 和 unboxed 两条路径，`IValue` 和 Java 的 `Object` 有什么不同——这些是[《多态与类型擦除》](/cpp-polymorphism-and-type-erasure.html)的内容。
 
 ## 十四、自测
 

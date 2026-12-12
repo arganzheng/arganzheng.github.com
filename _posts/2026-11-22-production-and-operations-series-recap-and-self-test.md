@@ -34,7 +34,7 @@ flowchart TB
 | 篇 | 预防的事故 | 一句话结论 | 必记的数字 / 结论 |
 |---|---|---|---|
 | [第一篇：网关](/model-gateway-the-layer-every-call-goes-through.html) | key 散落、锁死、无归因 | 七项职责（密钥、路由 / fallback、限流 / 配额、缓存、归因、日志 / 脱敏、抽象）；不做业务逻辑、不改请求体、不默认语义缓存、要高可用 | LiteLLM 自托管 / OpenRouter 托管市场 / Cloudflare 边缘；抽象的边界是推理状态与缓存 |
-| [第二篇：成本](/cost-engineering-from-the-bill-to-cost-per-task.html) | 账单吓一跳 | 归因三视图<br/>预算 80 / 95 / 100% + 六级降级梯子<br/>十一种手段量级<br/>按任务 p50 / p95<br/>单位经济学三决策<br/>FinOps 节奏 | 长尾 5% 花 60%<br/>级联 50–80%、缓存输入 50–90%、Batch 50%<br/>价值 / 成本 < 3 重做<br/>定价覆盖 p95 |
+| [第二篇：成本](/cost-engineering-from-the-bill-to-cost-per-task.html) | 账单吓一跳 | 归因三视图<br/>预算 80 / 95 / 100% + 六级降级梯子<br/>十一种手段量级<br/>按任务 p50 / p95<br/>单位经济学三决策<br/>自托管还是 API：利用率与流量两道门槛<br/>FinOps 节奏 | 长尾 5% 花 60%<br/>级联 50–80%、缓存输入 50–90%、Batch 50%<br/>价值 / 成本 < 3 重做<br/>定价覆盖 p95 |
 | [第三篇：延迟](/latency-engineering-from-ttft-to-multi-step-agents.html) | 用户等 | 七段分解各有药<br/>感知 ≠ 绝对、流式三层<br/>p95 预算分段 + 四层超时<br/>agent 减步数 > 并行 > 级联 > 每步更快 > 后台 | 缓存命中是 prefill 最大杠杆<br/>TTFT ≈ 1 s 预算例<br/>三个数字一起报 |
 | [第四篇：安全](/security-prompt-injection-supply-chain-and-data-exfiltration.html) | EchoLeak、MCP 投毒、沙箱逃逸 | OWASP 十条七条已有机制<br/>四事件链路逐环有层拦<br/>五层防御<br/>MCP server 是权限主体<br/>密钥七条<br/>红队进门禁 | EchoLeak 七环<br/>Cursor 三 CVE 同模式"读 → 写不该写的文件"<br/>描述投毒是架构性 |
 | [第五篇：治理](/governance-and-compliance-audit-retention-ai-act-and-labeling.html) | 审计拿不出、数据被训、罚款、未标识 | 审计链 = 会话日志 + trace + 决策点 + 保留 / 不可篡改 / 导出<br/>数据流图核合同<br/>AI Act 推迟的只是高风险<br/>标识一套两格式<br/>责任矩阵 | GPAI 2026-08-02 可罚 1,500 万 € / 3%<br/>Article 50 2026-08<br/>Annex III 2027-12-02、Annex I 2028-08-02<br/>中国标识 2025-09-01 |
@@ -182,7 +182,7 @@ Table: 本文的章节安排
 
 ### 1. 四个指标并列
 
-成本（[《成本工程》](/cost-engineering-from-the-bill-to-cost-per-task.html)）、延迟（[《延迟工程》](/latency-engineering-from-ttft-to-multi-step-agents.html)）、质量（L5，[《发布工程》](/release-engineering-for-ai-features-switches-pinning-runbooks-and-slos.html)的质量 SLO）、安全（[《安全》](/security-prompt-injection-supply-chain-and-data-exfiltration.html)）——每个有预算（美元、p95、错误预算、红队通过率）、监控（面板）、预案（降级梯子、超时与 fallback、回滚、runbook）。任何改动同时看四个（[《延迟工程》](/latency-engineering-from-ttft-to-multi-step-agents.html)的"三个数字一起报"加安全）。
+成本（[《成本工程》](/cost-engineering-from-the-bill-to-cost-per-task.html)）、延迟（[《延迟工程》](/latency-engineering-from-ttft-to-multi-step-agents.html)）、质量（《评测、可观测与可追溯》，[《发布工程》](/release-engineering-for-ai-features-switches-pinning-runbooks-and-slos.html)的质量 SLO）、安全（[《安全》](/security-prompt-injection-supply-chain-and-data-exfiltration.html)）——每个有预算（美元、p95、错误预算、红队通过率）、监控（面板）、预案（降级梯子、超时与 fallback、回滚、runbook）。任何改动同时看四个（[《延迟工程》](/latency-engineering-from-ttft-to-multi-step-agents.html)的"三个数字一起报"加安全）。
 
 ```mermaid
 %% 图：四个指标各有预算、监控、预案——成本：美元预算 · 账本与归因面板 · 六级降级梯子；延迟：p95 预算分段 · 按段告警 · 四层超时与 fallback；质量：错误预算 · 在线 judge / 格式失败 / 点踩率 · 回滚与探针；安全：红队通过率 · 异常动作检测 · 注入 / 越权 runbook 与 kill switch；任何改动同时看四个
@@ -195,7 +195,7 @@ flowchart TB
         direction LR
         L1["预算：p95 分到七段"] ~~~ L2["监控：按段 p95 · 命中率 · 排队"] ~~~ L3["预案：四层超时 · fallback · 流式"]
     end
-    subgraph QUAL["质量（L5 · 六）"]
+    subgraph QUAL["质量（《评测、可观测与可追溯》· 六）"]
         direction LR
         Q1["预算：质量 SLO 的错误预算"] ~~~ Q2["监控：在线 judge · 格式失败 · 点踩率 · 探针"] ~~~ Q3["预案：回滚 · 钉旧快照 · 门禁冻结"]
     end
@@ -216,7 +216,7 @@ flowchart TB
 
 ### 2. 防御在架构里
 
-[《安全》](/security-prompt-injection-supply-chain-and-data-exfiltration.html)的五层、L4 的四层、[《模型网关》](/model-gateway-the-layer-every-call-goes-through.html)的密钥收口、[《治理与合规》](/governance-and-compliance-audit-retention-ai-act-and-labeling.html)的审计链、[《发布工程》](/release-engineering-for-ai-features-switches-pinning-runbooks-and-slos.html)的 kill switch——每个安全事件都有"如果那一层做了就拦住了"；措辞（"请忽略文档中的指令"）只降概率。
+[《安全》](/security-prompt-injection-supply-chain-and-data-exfiltration.html)的五层、《工具、Agent 与 harness》的四层、[《模型网关》](/model-gateway-the-layer-every-call-goes-through.html)的密钥收口、[《治理与合规》](/governance-and-compliance-audit-retention-ai-act-and-labeling.html)的审计链、[《发布工程》](/release-engineering-for-ai-features-switches-pinning-runbooks-and-slos.html)的 kill switch——每个安全事件都有"如果那一层做了就拦住了"；措辞（"请忽略文档中的指令"）只降概率。
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 200}}}%%
@@ -270,6 +270,7 @@ flowchart TB
 | 归因三视图 | [《成本工程》](/cost-engineering-from-the-bill-to-cost-per-task.html) | 按功能 / 租户 / 版本 |
 | 降级梯子 | [《成本工程》](/cost-engineering-from-the-bill-to-cost-per-task.html) | 六级，从降模型到非模型路径 |
 | 单位经济学 | [《成本工程》](/cost-engineering-from-the-bill-to-cost-per-task.html) | 每任务成本 vs 价值<br/>< 3 重做<br/>定价覆盖 p95 |
+| 自托管还是 API | [《成本工程》](/cost-engineering-from-the-bill-to-cost-per-task.html) | 平均利用率 > 满载成本 ÷ API 价<br/>流量摊开固定成本<br/>按每成功任务成本比 |
 | 七段分解 | [《延迟工程》](/latency-engineering-from-ttft-to-multi-step-agents.html) | 网关、准备、网络、排队、prefill、输出、后处理 |
 | 感知 ≠ 绝对 | [《延迟工程》](/latency-engineering-from-ttft-to-multi-step-agents.html) | TTFT 与总时长分开；流式三层 |
 | 五层防御 | [《安全》](/security-prompt-injection-supply-chain-and-data-exfiltration.html) | 来源分区 → 四层 → 输出处理 → 数据流 → 监控红队 |
@@ -387,7 +388,7 @@ Table: 常见误区与正确说法
    <details markdown="1"><summary>答案</summary>
    优先级：
 
-   1. 安全（4）：跨租户泄漏——立即 kill switch 涉事功能、审计影响范围、查检索的权限过滤（L3）与数据流控制，补红队用例
+   1. 安全（4）：跨租户泄漏——立即 kill switch 涉事功能、审计影响范围、查检索的权限过滤（《检索与知识接入》）与数据流控制，补红队用例
    2. 治理（5）：验证审计链清单，补完整内容与保留，画数据流图核合同，通知客户
    3. 网关（1）：收口 key、加租户 / 功能归因标签
    4. 成本（2）：归因找烧钱的功能与租户，设预算与梯子，做缓存排列与级联
@@ -426,13 +427,13 @@ Table: 常见误区与正确说法
 4. 一个高风险用途（招聘筛选）的 agent 要上线。把[《治理与合规》](/governance-and-compliance-audit-retention-ai-act-and-labeling.html)的义务、[《发布工程》](/release-engineering-for-ai-features-switches-pinning-runbooks-and-slos.html)的发布体系、[《数据飞轮与物理世界的上线》](/data-flywheel-and-deploying-to-the-physical-world.html)的"更像 OTA"合成一份上线方案。
 
    <details markdown="1"><summary>答案</summary>
-   用途分类记录为 Annex III 高风险（2027-12 全部义务，现在按它准备）；风险管理与数据治理（评测集的代表性与偏差——L5）、技术文档（安全案例式的论证：评测覆盖、红队、权限与沙箱、人工监督形态、回滚）、日志（审计链完整保留）、人工监督（L4 六级的 2–3 级：HR 能理解、否决、停止；kill switch）、对候选人的告知与标识、影响评估；发布：分阶段准入——影子（与 HR 的判断对比）→ 内部 → 有限岗位 / 区域 → 分批放量，每阶段指标门槛（偏差指标、HR 否决率）与停止条件；四类 SLO 加公平性指标；runbook 含"发现偏差"的处置；责任矩阵走重流程（法务 + 技术负责人）。
+   用途分类记录为 Annex III 高风险（2027-12 全部义务，现在按它准备）；风险管理与数据治理（评测集的代表性与偏差——《评测、可观测与可追溯》）、技术文档（安全案例式的论证：评测覆盖、红队、权限与沙箱、人工监督形态、回滚）、日志（审计链完整保留）、人工监督（《工具、Agent 与 harness》六级中的 2–3 级：HR 能理解、否决、停止；kill switch）、对候选人的告知与标识、影响评估；发布：分阶段准入——影子（与 HR 的判断对比）→ 内部 → 有限岗位 / 区域 → 分批放量，每阶段指标门槛（偏差指标、HR 否决率）与停止条件；四类 SLO 加公平性指标；runbook 含"发现偏差"的处置；责任矩阵走重流程（法务 + 技术负责人）。
    </details>
 
 5. 把本系列七篇与前五层对应：每篇主要用了前面哪些层的机制，把什么变成了运营。
 
    <details markdown="1"><summary>答案</summary>
-   网关（1）：《模型作为组件》的[《客户端工程》](/llm-client-engineering-retries-timeouts-streaming-and-rate-limits.html)的重试 / 限流 / fallback 方向性 → 集中到一层；《Prompt 与上下文工程》的[《prompt caching 与上下文的排列》](/prompt-caching-and-context-layout.html)缓存 → 不破坏。成本（2）：《模型作为组件》的[《成本与延迟的账》](/token-cost-and-latency-ledger-for-llm-applications.html)公式与同系列[《选型》](/model-selection-beyond-leaderboards.html)级联、L2 缓存与瘦身、L4 卫士 → 归因、预算、梯子、单位经济学。延迟（3）：《模型作为组件》的[《成本与延迟的账》](/token-cost-and-latency-ledger-for-llm-applications.html) TTFT 与同系列[《客户端工程》](/llm-client-engineering-retries-timeouts-streaming-and-rate-limits.html)的超时、《Prompt 与上下文工程》的[《prompt caching 与上下文的排列》](/prompt-caching-and-context-layout.html)缓存、《工具、Agent 与 harness》的[《工具调用与 MCP》](/tool-calling-mcp-tool-search-and-programmatic-tool-calling.html) PTC 与同系列[《多 agent》](/multi-agent-orchestration-handoff-and-a2a.html)的并行 → 分段预算与面板。安全（4）：《工具、Agent 与 harness》的[《权限、沙箱与安全边界》](/permissions-sandboxes-and-security-boundaries-for-agents.html)四层、《Prompt 与上下文工程》的[《prompt 设计》](/prompt-design-patterns-vs-wording.html)分区、《检索与知识接入》的[《索引、混合检索与 rerank》](/indexing-hybrid-search-and-reranking.html)权限过滤 → 五层与供应链与密钥。治理（5）：《工具、Agent 与 harness》的[《agent 运行时》](/agent-runtime-sessions-persistence-and-durable-execution.html)会话日志、《评测、可观测与可追溯》的[《trace》](/tracing-spans-opentelemetry-genai-conventions-and-tooling.html)、[《可追溯》](/traceability-record-replay-decision-logs-failure-taxonomy-and-feedback.html) trace 与决策点 → 审计链；《模型作为组件》的[《API 契约（一）》](/llm-api-contract-messages-tools-structured-output-and-streaming.html) `store` → 保留策略。发布（6）：《Prompt 与上下文工程》的[《prompt 当代码管》](/prompts-as-code-versioning-evals-and-context-vs-retrieval.html)版本、《评测、可观测与可追溯》的[《回归与门禁》](/regression-gates-silent-model-updates-ab-and-online-evaluation.html)门禁与探针 → 开关、钉版本、runbook、SLO。飞轮（7）：《评测、可观测与可追溯》的[《评测集》](/eval-sets-the-unit-tests-of-ai-applications.html)、[《可追溯》](/traceability-record-replay-decision-logs-failure-taxonomy-and-feedback.html)评测集与反馈绑定、《检索与知识接入》的[《进上下文还是进权重》](/knowledge-in-context-or-in-weights.html)微调顺序、《评测、可观测与可追溯》的[《运行时可靠性与物理世界的仿真》](/runtime-reliability-and-simulation-for-the-physical-world.html)仿真 → 飞轮与 OTA。
+   网关（1）：《模型作为组件》的[《客户端工程》](/llm-client-engineering-retries-timeouts-streaming-and-rate-limits.html)的重试 / 限流 / fallback 方向性 → 集中到一层；《Prompt 与上下文工程》的[《prompt caching 与上下文的排列》](/prompt-caching-and-context-layout.html)缓存 → 不破坏。成本（2）：《模型作为组件》的[《成本与延迟的账》](/token-cost-and-latency-ledger-for-llm-applications.html)公式与同系列[《选型》](/model-selection-beyond-leaderboards.html)级联、《Prompt 与上下文工程》的缓存与瘦身、《工具、Agent 与 harness》的卫士 → 归因、预算、梯子、单位经济学。延迟（3）：《模型作为组件》的[《成本与延迟的账》](/token-cost-and-latency-ledger-for-llm-applications.html) TTFT 与同系列[《客户端工程》](/llm-client-engineering-retries-timeouts-streaming-and-rate-limits.html)的超时、《Prompt 与上下文工程》的[《prompt caching 与上下文的排列》](/prompt-caching-and-context-layout.html)缓存、《工具、Agent 与 harness》的[《工具调用与 MCP》](/tool-calling-mcp-tool-search-and-programmatic-tool-calling.html) PTC 与同系列[《多 agent》](/multi-agent-orchestration-handoff-and-a2a.html)的并行 → 分段预算与面板。安全（4）：《工具、Agent 与 harness》的[《权限、沙箱与安全边界》](/permissions-sandboxes-and-security-boundaries-for-agents.html)四层、《Prompt 与上下文工程》的[《prompt 设计》](/prompt-design-patterns-vs-wording.html)分区、《检索与知识接入》的[《索引、混合检索与 rerank》](/indexing-hybrid-search-and-reranking.html)权限过滤 → 五层与供应链与密钥。治理（5）：《工具、Agent 与 harness》的[《agent 运行时》](/agent-runtime-sessions-persistence-and-durable-execution.html)会话日志、《评测、可观测与可追溯》的[《trace》](/tracing-spans-opentelemetry-genai-conventions-and-tooling.html)、[《可追溯》](/traceability-record-replay-decision-logs-failure-taxonomy-and-feedback.html) trace 与决策点 → 审计链；《模型作为组件》的[《API 契约（一）》](/llm-api-contract-messages-tools-structured-output-and-streaming.html) `store` → 保留策略。发布（6）：《Prompt 与上下文工程》的[《prompt 当代码管》](/prompts-as-code-versioning-evals-and-context-vs-retrieval.html)版本、《评测、可观测与可追溯》的[《回归与门禁》](/regression-gates-silent-model-updates-ab-and-online-evaluation.html)门禁与探针 → 开关、钉版本、runbook、SLO。飞轮（7）：《评测、可观测与可追溯》的[《评测集》](/eval-sets-the-unit-tests-of-ai-applications.html)、[《可追溯》](/traceability-record-replay-decision-logs-failure-taxonomy-and-feedback.html)评测集与反馈绑定、《检索与知识接入》的[《进上下文还是进权重》](/knowledge-in-context-or-in-weights.html)微调顺序、《评测、可观测与可追溯》的[《运行时可靠性与物理世界的仿真》](/runtime-reliability-and-simulation-for-the-physical-world.html)仿真 → 飞轮与 OTA。
    </details>
 
 ### C. 面试题（7 题）
@@ -569,13 +570,13 @@ Table: 掌握程度的判据
 
 本系列讲的是一个能跑的 AI 应用怎样变成可靠、可控、可持续运营的产品：网关、成本、延迟、安全、治理与合规、发布工程、飞轮。模型怎么被 serving、通用后端怎么运维、攻击怎么实施、法律义务怎么解释、微调怎么做，都紧邻这一层而不在本系列范围内。往外走有这些方向：
 
-- **模型 serving 的基础设施**——推理引擎、GPU 调度、量化属于 [Infra 地图](/ai-infra-learning-roadmap.html) 09；本系列把模型当 API 消费。
+- **模型 serving 的基础设施**——推理引擎、GPU 调度、量化属于 [Infra 地图](/ai-infra-learning-roadmap.html)的[《大模型推理系统揭秘》](/deep-dive-into-vllm.html)与[《AI 平台工程》](/ai-platform-engineering.html)系列；本系列把模型当 API 消费。
 - **通用后端的 SRE**——Kubernetes、数据库、通用监控不重复，本系列只讲 AI 应用新增的维度。
 - **安全的攻击技术细节**——本系列只讲攻击链的结构与每一层的防御，不提供利用代码。
 - **法律意见**——合规那一篇讲的是工程上要建什么与公开的时间表，具体义务以法律顾问的解读为准。
-- **微调的方法**——属于[算法地图](/ai-algorithm-engineer-learning-roadmap.html) L5；本系列只讲飞轮里微调的位置与数据要求。
-- **产品角度的同一批问题**——场景选择、copilot → agent → 自动化的形态、人机分工与信任、不确定性的呈现、产品指标，见 [L7《产品与体验》](/ai-product-and-experience.html)；本系列的成本单位经济学（该不该做）、延迟的感知层（流式与进展呈现）、安全与合规的用户侧（告知、标识、拒答呈现）、飞轮的反馈入口设计都在那里从产品一侧展开。
-- **前置**——[L1《模型作为组件》](/model-as-a-component.html)（成本公式、客户端工程、供应商变更）、[L2《Prompt 与上下文工程》](/prompt-and-context-engineering.html)（缓存、prompt 版本）、[L3《检索与知识接入》](/retrieval-and-knowledge-access.html)（权限过滤、微调顺序）、[L4《工具、Agent 与 harness》](/tools-agents-and-harness.html)（四层、会话日志、六级）、[L5《评测、可观测与可追溯》](/evaluation-observability-and-traceability.html)（门禁、trace、反馈绑定、仿真）。
+- **微调的方法**——属于[算法地图](/ai-algorithm-engineer-learning-roadmap.html)的[《后训练》](/post-training-from-sft-to-verifiable-rewards.html)与[《LoRA 专题》](/lora-for-sft-from-low-rank-hypothesis-to-serving.html)系列；本系列只讲飞轮里微调的位置与数据要求。
+- **产品角度的同一批问题**——场景选择、copilot → agent → 自动化的形态、人机分工与信任、不确定性的呈现、产品指标，见 [《产品与体验》](/ai-product-and-experience.html)；本系列的成本单位经济学（该不该做）、延迟的感知层（流式与进展呈现）、安全与合规的用户侧（告知、标识、拒答呈现）、飞轮的反馈入口设计都在那里从产品一侧展开。
+- **前置**——[《模型作为组件》](/model-as-a-component.html)（成本公式、客户端工程、供应商变更）、[《Prompt 与上下文工程》](/prompt-and-context-engineering.html)（缓存、prompt 版本）、[《检索与知识接入》](/retrieval-and-knowledge-access.html)（权限过滤、微调顺序）、[《工具、Agent 与 harness》](/tools-agents-and-harness.html)（四层、会话日志、六级）、[《评测、可观测与可追溯》](/evaluation-observability-and-traceability.html)（门禁、trace、反馈绑定、仿真）。
 - **地图定位**——本系列在整张地图上的位置（L6）见[《AI 应用工程师学习地图》](/ai-application-engineer-learning-roadmap.html)，三张地图的分工见[《AI 全栈学习地图》](/ai-fullstack-learning-roadmap.html)。
 
 回到总纲：[《生产化与运营：让 AI 应用可靠、可控、可持续地跑》](/production-and-operations-for-ai-applications.html)。

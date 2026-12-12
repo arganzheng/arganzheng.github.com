@@ -18,7 +18,7 @@ Python 在这类系统里不做最重的数值计算，它做的是组织请求�
 
 ## 一、总览
 
-全文按"对象 → 复制 → 缓冲区与数据布局 → 运行时边界 → 回收机制 → 生命周期 → 排查与实践"的顺序展开：先弄清一个 Python 对象占多少内存、赋值和切片何时产生副本，再看缓冲区协议和 NumPy/PyTorch 的数据布局如何决定隐式复制，然后划清 Python 内存、原生内存与 GPU 显存的边界，接着讨论引用计数、循环 GC、pymalloc 与缓存导致的生命周期问题，最后给出排查方法，用一个审查案例走一遍，再收成设计原则与检查清单。
+全文按"对象 → 复制 → 缓冲区与数据布局 → 运行时边界 → 回收机制 → 生命周期 → 排查与实践"的顺序展开：先弄清一个 Python 对象占多少内存、赋值和切片何时产生副本，再看缓冲区协议和 NumPy/PyTorch 的数据布局如何决定隐式复制，然后划清 Python 内存、原生内存与 GPU 显存的边界，接着讨论引用计数、循环 GC、pymalloc 与缓存导致的生命周期问题，最后给出排查方法：先在 Python 层查已登记的分配与引用，再往下查 `tracemalloc` 看不到的原生分配与分配器保留，用一个审查案例走一遍，再收成设计原则与检查清单。
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
@@ -43,25 +43,27 @@ flowchart TB
         C9["<b>缓存与对象生命周期（第九章）</b><br/>• 无界缓存、闭包、Task 与异常延长寿命<br/>• 非所有权关系用弱引用"]
         C8 -->|"引用不断，对象就不还"| C9
     end
-    subgraph PRA["排查与实践（第十到十二章）"]
+    subgraph PRA["排查与实践（第十到十三章）"]
         direction TB
-        C10["<b>排查方法（第十章）</b><br/>• 先区分三类增长<br/>• tracemalloc、引用检查、进程级与 GPU 显存"]
-        C11["<b>一个内存审查案例（第十一章）</b><br/>• 逐项审查一段 predict<br/>• 在明确的边界完成必要转换"]
-        C12["<b>设计原则与检查清单（第十二章）</b><br/>• 对象、复制、数据、生命周期、运行时五个层面<br/>• 优先降低峰值"]
-        C10 -->|"用在一段代码上"| C11
-        C11 -->|"收成原则与清单"| C12
+        C10["<b>排查方法（第十章）</b><br/>• 先区分三类增长<br/>• tracemalloc、引用检查、GPU 显存"]
+        C11["<b>原生内存与分配器保留（第十一章）</b><br/>• 四种读数各量 RSS 的哪一段<br/>• memray 分开活跃分配与已释放未归还<br/>• pymalloc、glibc 各自留着的内存"]
+        C12["<b>一个内存审查案例（第十二章）</b><br/>• 逐项审查一段 predict<br/>• 在明确的边界完成必要转换"]
+        C13["<b>设计原则与检查清单（第十三章）</b><br/>• 对象、复制、数据、生命周期、运行时五个层面<br/>• 优先降低峰值"]
+        C10 -->|"tracemalloc 看不到的那部分"| C11
+        C11 -->|"用在一段代码上"| C12
+        C12 -->|"收成原则与清单"| C13
     end
-    C13["<b>附：Java 对照（第十三章）</b><br/>• 回收、视图、外部资源、排查工具逐项对照"]
+    C14["<b>附：Java 对照（第十四章）</b><br/>• 回收、视图、外部资源、排查工具逐项对照"]
     C2 -->|"表示每换一次，内存从哪来"| C3
     C7 -->|"内存分出去了，何时还"| C8
     C9 -->|"还不回来时怎么查"| C10
-    C12 -->|"对照 Java 的内存职责"| C13
+    C13 -->|"对照 Java 的内存职责"| C14
     classDef src fill:#e3f2fd,stroke:#1565c0;
     classDef rel fill:#e8f5e9,stroke:#2e7d32;
     classDef pra fill:#fff3e0,stroke:#ef6c00;
     class C3,C4,C5,C6,C7 src;
     class C8,C9 rel;
-    class C10,C11,C12 pra;
+    class C10,C11,C12,C13 pra;
 ```
 
 **说明**：
@@ -74,10 +76,11 @@ flowchart TB
 - **Python 与原生运行时的边界**：`tracemalloc` 看到的只是 Python 登记的分配，进程 RSS、原生缓冲区与 GPU 显存要分别看（[第七章](#七python-与原生运行时的内存边界)）。
 - **引用计数、GC 与分配器**：引用计数归零即释放，循环引用等循环 GC；释放的小对象内存可能留在 pymalloc 的 arena 里，RSS 不降（[第八章](#八引用计数垃圾回收与内存分配器)）。
 - **缓存与对象生命周期**：无界缓存、闭包、回调、Task 与异常对象都能让大对象一直被引用（[第九章](#九缓存引用与对象生命周期)）。
-- **排查方法**：先区分仍被引用、分配器保留、原生或设备持有三类增长，再用对应层级的工具找来源（[第十章](#十常见内存问题的排查方法)）。
-- **一个内存审查案例**：把前面各章用在一段列表 → 数组 → 张量 → 列表的 `predict` 上（[第十一章](#十一一个简单的内存审查案例)）。
-- **设计原则与检查清单**：五个层面各一条原则和一组检查问题，再加上峰值内存（[第十二章](#十二设计原则与检查清单)）。
-- **Java 对照**：回收、数值表示、视图、外部资源、allocator 与排查工具在 Java 与 Python 里各由谁负责（[第十三章](#十三附java-与-python-内存管理对照)）。
+- **排查方法**：先区分仍被引用、分配器保留、原生或设备持有三类增长，在 Python 层用 `tracemalloc` 与引用检查找来源，显存另看 allocator 统计（[第十章](#十常见内存问题的排查方法)）。
+- **原生内存与分配器保留**：RSS 涨而 `tracemalloc` 不涨时，用 memray 的 heap 与 resident 两条线分开「活跃分配」和「已释放未归还」，再分别查 pymalloc 与 glibc 留着的内存，回答引言里那 280 MB 在哪（[第十一章](#十一原生内存与分配器保留找回-rss-里的-280-mb)）。
+- **一个内存审查案例**：把前面各章用在一段列表 → 数组 → 张量 → 列表的 `predict` 上（[第十二章](#十二一个简单的内存审查案例)）。
+- **设计原则与检查清单**：五个层面各一条原则和一组检查问题，再加上峰值内存（[第十三章](#十三设计原则与检查清单)）。
+- **Java 对照**：回收、数值表示、视图、外部资源、allocator 与排查工具在 Java 与 Python 里各由谁负责（[第十四章](#十四附java-与-python-内存管理对照)）。
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 300}}}%%
@@ -112,12 +115,13 @@ flowchart TB
 | 七 | Python 与原生运行时的内存边界 | Python 内存≠进程内存<br/>CPU 内存与 GPU 显存<br/>.cpu()/.numpy()/.tolist() |
 | 八 | 引用计数、垃圾回收与内存分配器 | 引用计数<br/>循环 GC<br/>`__del__` 的陷阱<br/>pymalloc |
 | 九 | 缓存、引用与对象生命周期 | 无界缓存<br/>闭包与回调<br/>任务与异常对象<br/>弱引用 |
-| 十 | 常见内存问题的排查方法 | 三类增长<br/>`sys.getsizeof`<br/>tracemalloc<br/>引用检查<br/>进程级与 GPU 显存诊断 |
-| 十一 | 一个简单的内存审查案例 | 对一段 predict 代码逐项审查 |
-| 十二 | 设计原则与检查清单 | 对象<br/>复制<br/>数据<br/>生命周期<br/>运行时<br/>降低峰值 |
-| 十三 | 附：Java 与 Python 内存管理对照 |  |
-| 十四 | 本文小结 |  |
-| 十五 | 自测 | 5 道题 |
+| 十 | 常见内存问题的排查方法 | 三类增长<br/>`sys.getsizeof`<br/>tracemalloc<br/>引用检查<br/>GPU 显存诊断 |
+| 十一 | 原生内存与分配器保留：找回 RSS 里的 280 MB | 四种读数各量哪一段<br/>RSS 与 tracemalloc 同一时间线<br/>memray<br/>pymalloc 保留<br/>glibc arena 与 `malloc_trim`<br/>判别流程 |
+| 十二 | 一个简单的内存审查案例 | 对一段 predict 代码逐项审查 |
+| 十三 | 设计原则与检查清单 | 对象<br/>复制<br/>数据<br/>生命周期<br/>运行时<br/>降低峰值 |
+| 十四 | 附：Java 与 Python 内存管理对照 |  |
+| 十五 | 本文小结 |  |
+| 十六 | 自测 | 6 道题 |
 
 Table: 本文的章节安排
 
@@ -1199,7 +1203,7 @@ del model
 - 第二类需要理解分配器行为；
 - 第三类需要使用对应原生库的诊断工具。
 
-不能仅凭 RSS 上升就判断发生了内存泄漏。
+不能仅凭 RSS 上升就判断发生了内存泄漏。本章的工具查 Python 层（第一类）和显存；CPU 侧的第二、三类，即 RSS 涨而 `tracemalloc` 不涨的部分，在[第十一章](#十一原生内存与分配器保留找回-rss-里的-280-mb)单独讲。
 
 ### 2. 使用 `sys.getsizeof()` 时要注意边界
 
@@ -1302,22 +1306,7 @@ objgraph.show_backrefs(obj, max_depth=5, filename="refs.png")
 
 垃圾回收工具适合辅助诊断，但不应替代生命周期设计。
 
-### 5. 观察进程级内存
-
-进程 RSS 能够反映操作系统视角下的常驻内存，但不能直接告诉你增长来自哪里。
-
-实际排查通常需要结合：
-
-- Python 分配追踪；
-- 进程 RSS；
-- 原生库统计；
-- GPU 内存统计；
-- 请求数量和缓存大小；
-- 长时间压力测试。
-
-只有将这些指标放在同一时间线上，才能判断问题属于 Python 对象、原生内存还是设备缓存。
-
-### 6. GPU 显存诊断
+### 5. GPU 显存诊断
 
 对于使用 PyTorch 的 AI-Infra 服务，GPU 显存问题需要使用专门的工具：
 
@@ -1348,7 +1337,179 @@ print(torch.cuda.memory_summary())
 nvidia-smi --query-gpu=memory.used,memory.free --format=csv -l 1
 ```
 
-## 十一、一个简单的内存审查案例
+## 十一、原生内存与分配器保留：找回 RSS 里的 280 MB
+
+引言里的服务：RSS 每小时涨 300 MB，`tracemalloc` 只涨 20 MB。那 20 MB 用第十章的快照对比和引用检查就能找到分配点和持有者；剩下的 280 MB 在 `tracemalloc` 看不到的地方。[第七章](#1-python-内存不等于进程内存)列过这些地方，[第八章](#4-pymalloccpython-的内存分配器)讲过 pymalloc 为什么不把内存还给操作系统。这一章把它们变成能逐项排除的判别步骤：每一步换一个读数，看它是否跟着 RSS 一起涨。
+
+判别要分开两种状态，它们在 RSS 里看起来一样：
+
+- **活跃分配**：内存已经 `malloc`（或 `mmap`）出去、还没 `free`，有一段代码（Python 对象、C++ 对象、原生缓冲区）还拿着它。无界缓存挂着的 CPU 张量就属于这一种。
+- **已释放未归还**：程序已经 `free` 了，分配器把这块内存留在自己手里等下次复用，没有交还内核。RSS 照样算它，任何统计「活跃分配」的工具都看不到它。
+
+前者要找持有者，后者要调分配器；搞混了，要么在代码里找一个不存在的泄漏，要么拿分配器参数去掩盖一个真实的引用。
+
+### 1. 四种读数各量 RSS 的哪一段
+
+![进程 RSS 的分层与 tracemalloc、memray、RSS 各自覆盖的范围](/img/in-post/python-memory-management-and-optimization-rss-layers.svg)
+
+**说明**：
+
+- **`tracemalloc`** 只记经 Python 分配接口（pymalloc、`PyMem_*`）分配出去、仍然活着的 block，加上 NumPy 主动登记的数据缓冲区。pymalloc 留着的空闲 block 和空 pool 它看不到，PyTorch 的 CPU Storage 也不在里面。
+- **memray 的 heap**：memray 拦截的是系统分配器的调用（`malloc` / `free`、`posix_memalign`、`mmap` / `munmap` 等），heap 是这些调用里分配了、还没释放的总量。pymalloc 的 arena 是用 `mmap` 整块向内核要的（CPython 3.12 `Objects/obmalloc.c` 的 `_PyMem_ArenaAlloc`），所以默认模式下一个 arena 整块算进 heap，不管里面的 block 有没有在用。用 `PYTHONMALLOC=malloc` 关掉 pymalloc 后，每个 Python 对象直接走 `malloc`，heap 里就只剩真正活着的对象。
+- **PyTorch CPU 张量**的数据在 Linux / macOS 上由 c10 的 `alloc_cpu` 调 `posix_memalign` 分配，释放时调 `free`（PyTorch v2.10.0 `c10/core/impl/alloc_cpu.cpp`）。它不进 `tracemalloc`，但进 memray 的 heap；`free` 之后这块内存是否还给内核，由 glibc 决定。
+- **glibc 已 `free` 的块**：memray 记为已释放，`tracemalloc` 不知道它，只有 RSS 还算着它。
+- **线程栈、共享库代码、文件映射**不经过上面任何一个分配器，要看 `/proc/<pid>/smaps`。
+- **显存不在 RSS 里**（[第七章](#2-cpu-内存与-gpu-显存是不同的资源)）。它在 GPU 上有同样的两种状态：`memory_allocated()` 是活跃张量，`memory_reserved()` 再加上缓存池里已释放未归还的块，`nvidia-smi` 还含 CUDA context 与库工作区（[第十章](#5-gpu-显存诊断)）。
+
+### 2. 把 RSS 与 `tracemalloc` 放在同一条时间线上
+
+RSS 只能说明涨了多少，说明不了涨在哪一段。第一步是让 RSS 和 `tracemalloc` 在同一个时刻各记一次，看两者的差是否也在涨：
+
+```python title="每 1000 个请求记一行 RSS 与 tracemalloc 当前值（Linux）"
+import logging
+import tracemalloc
+
+log = logging.getLogger("mem")
+
+
+def rss_bytes() -> int:
+    # /proc/self/status 的 VmRSS 一行，单位 kB
+    with open("/proc/self/status") as f:
+        for line in f:
+            if line.startswith("VmRSS:"):
+                return int(line.split()[1]) * 1024
+    raise RuntimeError("VmRSS not found")
+
+
+tracemalloc.start()
+
+
+def on_request_done(n: int) -> None:
+    if n % 1000 == 0:
+        traced, _peak = tracemalloc.get_traced_memory()
+        rss = rss_bytes()
+        log.info("requests=%d rss=%d traced=%d gap=%d",
+                 n, rss, traced, rss - traced)
+```
+
+**说明**：
+
+- `gap` 就是要找的那段：引言的服务里它每小时涨 280 MB。用 GPU 的服务在同一行再记 `torch.cuda.memory_allocated()` 与 `memory_reserved()`，免得把显存和 RSS 混在一起解释。
+- 要看的是 `gap` 随请求数的形状：一直往上走，才值得往下查；涨到一个平台后不再涨，说明分配器留着的空间在被复用，不是在累积。
+- `tracemalloc` 本身拖慢分配、多占内存，放在压测环境开，不在线上常开；macOS 没有 `/proc`，用 `ps -o rss= -p <pid>`（单位 KB）读同一个数。
+
+### 3. 用 memray 分开活跃分配与已释放未归还
+
+[memray](https://bloomberg.github.io/memray/) 是 Bloomberg 开源的内存分析器，下面按 v1.19.1（2025-10-16）。它只支持 CPython；Linux 上体验最好，macOS 11 以上也支持但原生调用栈常常不完整，不支持 Windows（见其文档 [Supported environments](https://bloomberg.github.io/memray/supported_environments.html)）。
+
+```bash title="memray 记录与出报告"
+# 从头跑服务：--native 同时记 C/C++ 调用栈，-o 指定输出文件
+memray run --native -o serve.bin serve.py
+
+# 已经在跑的进程：attach（需要 gdb 或 lldb 和 ptrace 权限，进程环境里装了 memray）
+memray attach --native -o serve.bin <pid>
+
+# 火焰图报告：顶部同时画 heap size 与 resident size 两条线
+memray flamegraph serve.bin
+
+# 只看到结束时还没释放的分配（配合 PYTHONMALLOC=malloc 运行）
+memray flamegraph --leaks serve.bin
+
+# 汇总：分配次数、大小分布、MALLOC / MMAP 等分配类型、最大的分配点
+memray stats serve.bin
+```
+
+**说明**：
+
+- **heap 与 resident 两条线**是这一章的核心读数。heap 是 memray 看到的活跃分配，resident 就是 RSS。memray 文档专门讲了两者为什么对不上：`malloc` 返回时页还没真正分配，写入后 resident 才涨；`free` 之后 heap 立刻降，resident 要等分配器把页还给内核才降（[Memory overview](https://bloomberg.github.io/memray/memory.html)）。
+- **两条线一起涨**：涨的是活跃分配。看火焰图里增长的那条栈：停在 pymalloc 分配 arena 的位置，是 pymalloc 在攒 arena（下一节）；停在 `alloc_cpu`、某个扩展库的 `malloc`，就是原生缓冲区有人拿着，上面的 Python 帧说明是哪段代码要的，再按[第九章](#九缓存引用与对象生命周期)找谁还引用着它。
+- **heap 平、resident 涨**：程序已经释放了，内存还留在进程里。CPU 侧最常见的就是 glibc 留着的块（第 5 节）。
+- **`--leaks`** 列出跟踪结束时仍未释放的分配。默认模式下 pymalloc 的 arena 也会被当成「泄漏」，所以文档要求配合 `PYTHONMALLOC=malloc` 运行；`--trace-python-allocators` 是另一种做法，能分清哪些分配来自 Python 分配器，代价是记录文件大得多、跑得更慢。
+- **`--native` 的报告要在采集的那台机器上生成**：memray 要读进程当时加载的共享库来还原符号名。`attach` 是往运行中的进程注入代码，文档建议只在开发机上用；它也只记 attach 之后的分配，查的又正是「之后还在涨的部分」，正好够用。
+
+### 4. pymalloc 留着的 arena：`sys._debugmallocstats()`
+
+memray 的 heap 涨在 pymalloc 的 arena 上时，问题是 arena 里的 block 到底在不在用。CPython 自己能回答这个问题：
+
+```python title="打印 pymalloc 的 arena、pool、block 统计（输出到 stderr）"
+import sys
+
+sys._debugmallocstats()
+```
+
+**说明**：
+
+- 输出里要对照看几行：`# arenas allocated current`（现在手里有几个 arena）、`# bytes in allocated blocks`（在用的 block）、`# bytes in available blocks`（空闲 block）和 `unused pools`（空 pool）。这几行的名字来自 CPython 3.12 `Objects/obmalloc.c` 的 `_PyObject_DebugMallocStats`；函数名带下划线，是 CPython 的实现细节，其他解释器没有。
+- 在用的 block 少、空闲 block 和空 pool 多，就是[第八章](#4-pymalloccpython-的内存分配器)说的情况：arena 里还剩少数存活对象，整块还不回去。这不是泄漏，处理方向是降低峰值时的小对象数量（[第三章](#三python-对象模型与内存开销)的 `__slots__`、用数组代替 `list[float]`），而不是找持有者。
+- pymalloc 的 arena 是 `mmap` 来的、用 `munmap` 还，不经过 glibc 的 `free`，所以下一节的 `malloc_trim` 管不到它。
+
+### 5. glibc 留着的块：arena 与 `malloc_trim`（仅 Linux / glibc）
+
+heap 平、resident 涨，在 Linux 上最常见的原因是 glibc 的 malloc 留着已 `free` 的块。下面的行为都是 glibc 的（版本按 2.39，`malloc/arena.c`、`malloc/malloc.c`），macOS 的系统分配器是另一套实现，没有这些参数，也没有 `malloc_trim`。
+
+**glibc 为什么留着**：
+
+- **多个 arena**：多线程程序里，glibc 让线程分散到多个 arena 上分配，减少锁争用。arena 个数的上限默认是 CPU 核数的 8 倍（64 位；`NARENAS_FROM_NCORES`），可以用环境变量 `MALLOC_ARENA_MAX` 设上限。主 arena 以外的每个 arena 按 64 MiB 一段向内核要地址空间（`HEAP_MAX_SIZE`），碰过的页才算进 RSS。
+- **free 的块回空闲链表**：`free` 之后的块回到所属 arena 的空闲链表等着复用。主堆只有堆顶连续空闲超过 `M_TRIM_THRESHOLD`（默认 128 KiB）时才自动收缩，夹在中间的空闲块不会自动还。
+- **mmap 阈值会上调**：不小于 `M_MMAP_THRESHOLD`（初始 128 KiB）的请求走 `mmap`，`free` 时直接 `munmap`，立刻还给内核。但这个阈值是动态的：释放一块比当前阈值大、又不超过 `DEFAULT_MMAP_THRESHOLD_MAX`（64 位 32 MiB）的 mmap 块后，阈值上调到这块的大小，之后同样大小的请求改从 arena 分配，释放后就留在 arena 里。几百 KB 到几十 MB 的 CPU 张量和临时缓冲区正好落在这个区间。
+
+参数含义见 [mallopt(3)](https://man7.org/linux/man-pages/man3/mallopt.3.html)。判断这一段是不是 glibc 留着的，可以直接让它还一次，看 RSS 降多少：
+
+```python title="malloc_trim(0) 前后各读一次 RSS（仅 Linux / glibc）"
+import ctypes
+
+libc = ctypes.CDLL("libc.so.6")
+
+before = rss_bytes()          # 第 2 节的函数
+released = libc.malloc_trim(0)
+after = rss_bytes()
+print(f"released={released} dropped={before - after}")
+```
+
+**说明**：
+
+- [malloc_trim(3)](https://man7.org/linux/man-pages/man3/malloc_trim.3.html) 返回 1 表示确实还给了内核，0 表示没有能还的；glibc 2.8 起它会遍历所有 arena，把整页空闲的部分用 `madvise` 还掉。参数 0 表示堆顶只留最少的空间。
+- `dropped` 和 `gap` 的增长量相当：那段就是 glibc 留着的已释放内存，代码里没有泄漏。`released=0`、RSS 几乎不动：不是 glibc 的空闲块，回到 `/proc/<pid>/smaps` 看匿名页、文件映射与线程栈。
+- 在 macOS 上 `ctypes.CDLL(None).malloc_trim` 直接报 `symbol not found`，这一步只在 Linux / glibc 上做。
+
+确认是 glibc 保留之后，有三种处理方式：
+
+1. **限制 arena 个数**：启动前设 `MALLOC_ARENA_MAX=2` 之类的小值（环境变量要在进程第一次分配内存之前生效），空闲块集中在少数 arena 里更容易复用；代价是线程争用同一个 arena 的锁。
+2. **在空闲时调 `malloc_trim(0)`**：它要遍历所有 arena，放在请求间隙或定时任务里，不放在热路径上。
+3. **换分配器**：用 `LD_PRELOAD` 换成 jemalloc 或 tcmalloc。jemalloc 5.3.0 默认约 10 秒把未用的脏页还给内核（`opt.dirty_decay_ms`，见 [jemalloc 手册](https://jemalloc.net/jemalloc.3.html)）。换完用第 2 节的同一组读数重新跑一遍，看 `gap` 的形状有没有变平，不要只看一次 RSS。
+
+### 6. 判别流程：那 280 MB 在哪
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：RSS 涨而 tracemalloc 不涨时的判别流程
+flowchart TB
+    S["<b>症状</b><br/>• RSS 每小时涨 300 MB<br/>• tracemalloc 只涨 20 MB"]
+    T["<b>tracemalloc 里的 20 MB</b><br/>• 快照对比找分配点<br/>• 引用检查找持有者（第十章）"]
+    M{"memray 的 heap 线<br/>是否跟着 RSS 涨？"}
+    P{"增长的栈停在<br/>pymalloc 的 arena？"}
+    PY["<b>pymalloc 保留</b><br/>• sys._debugmallocstats 看空闲 block 与空 pool<br/>• 降低峰值时的小对象数量"]
+    NA["<b>原生活跃分配</b><br/>• --native 栈找分配者：alloc_cpu、扩展库<br/>• 找谁还引用着（第九章）"]
+    TR{"malloc_trim(0) 后<br/>RSS 明显下降？"}
+    GL["<b>glibc 保留</b><br/>• MALLOC_ARENA_MAX、空闲时 trim<br/>• 或换 jemalloc、tcmalloc"]
+    MP["<b>其他映射</b><br/>• /proc/pid/smaps 看匿名页与文件映射<br/>• 线程栈、共享库"]
+    S -->|"tracemalloc 看得见的部分"| T
+    S -->|"剩下的 280 MB"| M
+    M -->|"一起涨"| P
+    P -->|"是"| PY
+    P -->|"否"| NA
+    M -->|"heap 平、resident 涨"| TR
+    TR -->|"是（仅 glibc）"| GL
+    TR -->|"否"| MP
+```
+
+**说明**：
+
+- 那 280 MB 最终落在四个地方之一：原生活跃分配、pymalloc 保留、glibc 保留、其他映射。只有第一种要在代码里找持有者；后三种是分配器或内核的行为，改的是对象数量、分配器参数或分配器本身。
+- 几种可以同时存在。每处理一种，回到第 2 节的时间线看 `gap` 的斜率降了多少，而不是只看 RSS 有没有回到启动时的水平。
+- 显存不在这条线上：GPU 的「活跃 vs 保留」看 `memory_allocated()` 与 `memory_reserved()`，见[第十章](#5-gpu-显存诊断)。
+
+## 十二、一个简单的内存审查案例
 
 假设服务中存在如下代码：
 
@@ -1408,7 +1569,7 @@ def predict(array: np.ndarray):
 
 > 尽量在明确的边界完成必要转换，并避免在链路中反复改变数据表示。
 
-## 十二、设计原则与检查清单
+## 十三、设计原则与检查清单
 
 在优化一条 Python AI-Infra 请求路径时，可以按下面五个层面依次检查，每个层面先是原则，再是检查问题；最后一节讲峰值。
 
@@ -1501,7 +1662,7 @@ def predict(array: np.ndarray):
 
 - Python 内存是否与原生内存混淆？
 - CPU 内存是否与 GPU 显存混淆？
-- 释放引用后，底层分配器是否仍保留内存？
+- 释放引用后，底层分配器是否仍保留内存（判别方法见[第十一章](#十一原生内存与分配器保留找回-rss-里的-280-mb)）？
 - 是否使用了正确层级的监控和诊断工具？
 
 ### 6. 优先降低峰值，而不只是降低平均占用
@@ -1521,7 +1682,7 @@ AI-Infra 服务经常受到峰值内存限制。即使平均内存占用正常�
 - 转换过程中的临时副本；
 - 失败和超时路径上的资源释放。
 
-## 十三、附：Java 与 Python 内存管理对照
+## 十四、附：Java 与 Python 内存管理对照
 
 这里仅保留跨主题的查阅入口，具体对象、复制、GC 与设备边界已在相应小节就近对照。
 
@@ -1538,7 +1699,7 @@ AI-Infra 服务经常受到峰值内存限制。即使平均内存占用正常�
 
 Table: Java 与 Python 的内存职责速查
 
-## 十四、本文小结
+## 十五、本文小结
 
 Python 内存管理的核心，不只是调用 `del` 或手动触发垃圾回收，而是理解以下几个层次：
 
@@ -1570,11 +1731,11 @@ Python 内存管理的核心，不只是调用 `del` 或手动触发垃圾回收
 - 用显式边界识别复制行为
 - 用视图和缓冲区减少不必要的分配
 - 用有界缓存控制长期占用
-- 用分层工具定位内存来源
+- 用分层工具定位内存来源：先分「活跃分配」与「已释放未归还」，再找持有者或调分配器
 
 当 Python 专注于组织和管理，而连续数据、底层缓冲区和设备资源由合适的原生运行时负责时，系统才能在保持工程灵活性的同时，避免不必要的内存开销。
 
-## 十五、自测
+## 十六、自测
 
 1. 一个 `torch.Tensor` 对象的内存分成哪几块、各由谁管理？
 
@@ -1616,4 +1777,12 @@ Python 内存管理的核心，不只是调用 `del` 或手动触发垃圾回收
 
    </details>
 
-[^q0]: **先分清所有权与量尺**：Python 包装对象通过引用连接 ndarray / Tensor 的原生存储，视图、缓存、闭包、Task 与 traceback 都可能延长它的寿命；普通对象及时销毁是 CPython 的常见行为，不是语言保证（[第三章](#三python-对象模型与内存开销)、[第四章](#四复制视图与对象共享)、[第九章](#九缓存引用与对象生命周期)）。`tracemalloc` 看已登记分配，现代 NumPy 自管数据会主动接入，PyTorch 原生 Storage 与设备分配需要其他统计；GPU 显存不计入 CPU RSS，`nvidia-smi` 也不等于 `memory_reserved()`（[第五章](#五缓冲区协议与底层内存共享)、[第七章](#七python-与原生运行时的内存边界)）。**副本与保留要一起看**：基本切片和支持条件下的 `numpy()` / `from_numpy()` 共享，`torch.tensor()`、`clone()` 与 `.tolist()` 创建新表示；连续性、dtype、设备变化还会触发复制（[第六章](#六数据布局与隐式复制)、[第十一章](#十一一个简单的内存审查案例)）。**增长时先分层**：对齐活动分配、引用链、RSS、设备 allocated / reserved 的时间线，再判断保留、碎片或泄漏；GC 与 allocator 策略需核对完整版本（[第八章](#八引用计数垃圾回收与内存分配器)、[第十章](#十常见内存问题的排查方法)、[第十二章](#十二设计原则与检查清单)）。
+6. Linux 上的服务 RSS 持续上涨，`tracemalloc` 不涨；memray 报告里 heap 线是平的，resident 线在涨。调用一次 `malloc_trim(0)` 返回 1，RSS 降下来的量和 RSS 与 `tracemalloc` 之差的增长量相当。这是泄漏吗？下一步做什么？
+
+   <details markdown="1"><summary>答案</summary>
+
+   不是泄漏。heap 平说明程序已经 `free` 了这些内存，`malloc_trim(0)` 能把它还掉，说明它是 glibc 留在 arena 空闲链表里的已释放内存。处理分配器而不是找持有者：设 `MALLOC_ARENA_MAX` 限制 arena 个数、在空闲时调 `malloc_trim(0)`，或用 `LD_PRELOAD` 换 jemalloc / tcmalloc，再用 RSS 与 `tracemalloc` 的同一条时间线确认差值不再累积。见第十一章。
+
+   </details>
+
+[^q0]: **先分清所有权与量尺**：Python 包装对象通过引用连接 ndarray / Tensor 的原生存储，视图、缓存、闭包、Task 与 traceback 都可能延长它的寿命；普通对象及时销毁是 CPython 的常见行为，不是语言保证（[第三章](#三python-对象模型与内存开销)、[第四章](#四复制视图与对象共享)、[第九章](#九缓存引用与对象生命周期)）。`tracemalloc` 看已登记分配，现代 NumPy 自管数据会主动接入，PyTorch 原生 Storage 与设备分配需要其他统计；GPU 显存不计入 CPU RSS，`nvidia-smi` 也不等于 `memory_reserved()`（[第五章](#五缓冲区协议与底层内存共享)、[第七章](#七python-与原生运行时的内存边界)）。**副本与保留要一起看**：基本切片和支持条件下的 `numpy()` / `from_numpy()` 共享，`torch.tensor()`、`clone()` 与 `.tolist()` 创建新表示；连续性、dtype、设备变化还会触发复制（[第六章](#六数据布局与隐式复制)、[第十二章](#十二一个简单的内存审查案例)）。**增长时先分层**：对齐活动分配、引用链、RSS、设备 allocated / reserved 的时间线，再判断保留、碎片或泄漏；GC 与 allocator 策略需核对完整版本（[第八章](#八引用计数垃圾回收与内存分配器)、[第十章](#十常见内存问题的排查方法)、[第十三章](#十三设计原则与检查清单)）。RSS 涨而 `tracemalloc` 不涨时，memray 的 heap 跟着涨是活跃分配（栈停在 pymalloc arena 是 pymalloc 保留，否则是原生缓冲区有人拿着），heap 平而 resident 涨是已释放未归还，Linux / glibc 上用 `malloc_trim(0)` 前后的 RSS 验证（[第十一章](#十一原生内存与分配器保留找回-rss-里的-280-mb)）。

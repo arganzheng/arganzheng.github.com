@@ -224,13 +224,14 @@ flowchart TB
 - KIVI 2 bit：key per-token 崩掉、per-channel +0.1
 - 约 40K 上下文时 KV 读取超过权重读取——此后 KV 量化的边际收益大于权重量化
 - 驱逐只在问题已知（SnapKV）、只依赖近期（StreamingLLM）或输入冗余大时安全；needle 是试金石
+- prompt 压缩在 prefill 前删字：LongLLMLingua 按问题分预算，NQ 答案在第 10 篇时 4× 压缩 54.1 → 71.2；与 KV 量化相乘（128K → 32K，INT4 3.1 GiB），但改写前缀、前缀缓存失效
 
 <!-- v -->
 
 
 ### 常见误区
 
-- 训练时稀疏（NSA / MoBA）回到「不变」：模型从来就只看那些块；NSA 64K 下 KV 读取 ÷ 11
+- 训练时结构（NSA / MoBA 稀疏、CLA / YOCO 跨层共享）回到「不变」：模型从来就只看那些块、只读那一份 KV；NSA 64K 下 KV 读取 ÷ 11
 
 ---
 

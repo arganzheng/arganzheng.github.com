@@ -152,7 +152,7 @@ attributes #0 = { nounwind "nvvm.reqntid"="128" }
 @global_smem = external addrspace(3) global [0 x i8], align 16
 ```
 
-9 个用户参数之后多了两个指针：**global scratch**（`tt.experimental_tensormap_create`、大规模 `scan` 等需要 global memory 暂存时用；本例 `readnone`——没用）和 **profile scratch**（Proton 插桩用）。`FuncOpToLLVM` 加上它们，运行时 launcher（下一篇）负责传。`"nvvm.reqntid" = "128"`：`num_warps × 32`，告诉 `ptxas` block 恰好 128 线程（[《LLVM》](/llvm-the-shared-backend-and-nvptx.html) §五说的函数属性）。`@global_smem` 是**唯一**的 shared memory 符号，大小 0（"external"），实际大小在启动时以动态 shared memory 传入（`metadata["shared"]`）——所有缓冲都是它上面的偏移。
+9 个用户参数之后多了两个指针：**global scratch**（`tt.experimental_tensormap_create`、大规模 `scan` 等需要 global memory 暂存时用；本例 `readnone`——没用）和 **profile scratch**（Proton 插桩用）。`FuncOpToLLVM` 加上它们，运行时 launcher（《Triton 编译器（七）》）负责传。`"nvvm.reqntid" = "128"`：`num_warps × 32`，告诉 `ptxas` block 恰好 128 线程（[《LLVM》](/llvm-the-shared-backend-and-nvptx.html) §五说的函数属性）。`@global_smem` 是**唯一**的 shared memory 符号，大小 0（"external"），实际大小在启动时以动态 shared memory 传入（`metadata["shared"]`）——所有缓冲都是它上面的偏移。
 
 ## 三、公共机制
 
@@ -471,7 +471,7 @@ Table: matmul 里 10 个 barrier 的来源
 7. `AllocateSharedMemory`：收集显式缓冲与 op 的 scratch，Liveness 算活跃区间，`calculateStarts` 定初始 offset（不同时活跃的复用地址），干涉图 first-fit 着色把还冲突的挪开；`allocation.offset` 与 `ttg.shared`。matmul 的流水线缓冲 32 KB、epilogue scratch 16 KB、不重叠、总量 32 KB。
 8. `Membar`：沿程序顺序（虚拟块上的不动点）维护自上一个 barrier 以来的读写区间，新访问与之 RAW / WAR / WAW 相交就在前面插 `gpu.barrier`；`MemWaitOpTrait` 的 op 后也插，除非访存之前还有同步点。matmul 的 10 个 barrier 由此推出，只有 `convert_layout` 内部的由 lowering 自己发。
 
-LLVM 方言的 MLIR 经 `translateModuleToLLVMIR` 变成 LLVM IR、过 `-O3`、由 NVPTX 后端变成 PTX、由 `ptxas` 变成 cubin——[《LLVM》](/llvm-the-shared-backend-and-nvptx.html)已讲过这三步的机制。下一篇讲剩下的部分：Triton 编译流水线在 Python 侧的**组织**——`compile()` 的阶段循环、缓存 key 的每一个成分、`.json` 元数据里每个字段的来源与用途、生成的 C launcher 怎样把 Python 参数变成 `cuLaunchKernel`、`CompiledKernel` 的加载与 `n_regs / n_spills`；`TRITON_KERNEL_OVERRIDE` 与 `TRITON_KERNEL_DUMP`；然后把 AMD 后端（`third_party/amd`）的流水线并排放在旁边：同一个 TTIR、不同的 layout（`#mfma`）、不同的 pass 列表、`llc` 直出 ISA 与 `hsaco`。
+LLVM 方言的 MLIR 经 `translateModuleToLLVMIR` 变成 LLVM IR、过 `-O3`、由 NVPTX 后端变成 PTX、由 `ptxas` 变成 cubin——[《LLVM》](/llvm-the-shared-backend-and-nvptx.html)已讲过这三步的机制。《Triton 编译器（七）》讲剩下的部分：Triton 编译流水线在 Python 侧的**组织**——`compile()` 的阶段循环、缓存 key 的每一个成分、`.json` 元数据里每个字段的来源与用途、生成的 C launcher 怎样把 Python 参数变成 `cuLaunchKernel`、`CompiledKernel` 的加载与 `n_regs / n_spills`；`TRITON_KERNEL_OVERRIDE` 与 `TRITON_KERNEL_DUMP`；然后把 AMD 后端（`third_party/amd`）的流水线并排放在旁边：同一个 TTIR、不同的 layout（`#mfma`）、不同的 pass 列表、`llc` 直出 ISA 与 `hsaco`。
 
 ## 十一、自测
 

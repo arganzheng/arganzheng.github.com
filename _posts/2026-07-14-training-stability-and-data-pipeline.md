@@ -895,7 +895,11 @@ train-ledger/
 
 ### 2. 每步信号：`signals/logger.py` 与 `plot.py`
 
-`signals/logger.py` 只依赖标准库与 torch，一个进程一个文件，每步一行 JSON。它做三件框架通常不做的事：算 clip 前的 grad norm（用 `torch.nn.utils.get_total_norm`，与 torchtitan 同一函数）、算 param norm、从注意力模块的 hook 里取 logit 最大值。
+`signals/logger.py` 只依赖标准库与 torch，一个进程一个文件，每步一行 JSON。它做三件框架通常不做的事：
+
+1. 算 clip 前的 grad norm（用 `torch.nn.utils.get_total_norm`，与 torchtitan 同一函数）；
+2. 算 param norm；
+3. 从注意力模块的 hook 里取 logit 最大值。
 
 ```python title="signals/logger.py：每步数值信号写 JSONL"
 # train-ledger/signals/logger.py

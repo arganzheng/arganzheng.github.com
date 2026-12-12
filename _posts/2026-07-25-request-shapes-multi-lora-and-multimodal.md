@@ -200,7 +200,7 @@ flowchart TB
     tmpl["<b>safe_apply_chat_template()</b><br/>• resolve_chat_template() 选模板<br/>• Jinja 渲染出 prompt 文本<br/>• add_generation_prompt 补上助手轮开头"]
     tok["<b>tokenize_prompts_async()</b><br/>• 文本 → token id<br/>• add_special_tokens=False"]
     mm["<b>_process_multimodal()</b><br/>• HF processor：一个占位 → N 个<br/>• 产出 PlaceholderRange（第四章）"]
-    adj["<b>Parser.adjust_request()</b><br/>按 tool_choice 写入结构化输出约束（第十篇）"]
+    adj["<b>Parser.adjust_request()</b><br/>按 tool_choice 写入结构化输出约束（《输出在变》）"]
     ip["<b>InputProcessor.process_inputs()</b><br/>• 合并 generation_config 的停止 token<br/>• 组装 mm_features"]
     req --> chk --> parse --> tmpl --> tok --> mm --> adj --> ip
   end

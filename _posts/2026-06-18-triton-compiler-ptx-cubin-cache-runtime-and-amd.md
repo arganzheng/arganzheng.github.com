@@ -366,7 +366,7 @@ attributes #0 = { "amdgpu-flat-work-group-size"="1,256" "amdgpu-agpr-alloc"="0" 
 6. 加载惰性：`cuModuleLoadData`、`cuFuncGetAttribute`、> 48 KB shared memory opt-in。launcher 是按签名运行时生成并编译的 C：解包、`data_ptr`、`params[]`、`cuLaunchKernelEx`（block = `32 × num_warps`、grid.x × `num_ctas`、集群 / PDL / cooperative 属性），constexpr 与特化为 1 的参数不传，scratch 追加。
 7. AMD：`ttir → ttgir → llir → amdgcn → hsaco`，layout 通用 pass 全部共用，`accelerate_matmul` 产 `#amd_mfma`，自己的流水器与 `block_pingpong`、`buffer_ops`、`in_thread_transpose`、`optimize_epilogue`；`make_llir` 的 `-O3` 带 TargetMachine；LLVM 直出 ISA（`NumVgprs` / `ScratchSize` / `Occupancy` 编译时可见）、进程内 lld 链接，无第二个编译器。gfx942 实测：wave 64、MFMA 32×32×8、144 VGPR、0 spill、24 条 `s_waitcnt`。
 
-Triton 走完了。下一篇换一条路：TVM。它的出发点与 Triton 相反——不是"用户定 tile、编译器定 layout"，而是 Halide 血统的"算法与调度分离"：用户（或搜索器）用调度原语显式写出完整的循环嵌套、每一层的存储位置、线程绑定；编译器负责把调度**忠实地**变成代码。看 TE 与 TensorIR 的调度原语、`sch.split / reorder / bind / cache_read / tensorize` 怎样一步步把一个 GEMM 变成 Tensor Core kernel，MetaSchedule 怎样在这个空间里搜索，Relax 图层与 MLC-LLM；然后把 Triton、TVM、XLA / StableHLO、IREE、Inductor、CUTLASS / CuTe 放进同一张设计空间表：谁决定什么、搜索空间多大、编译器可能做错的风险放在哪里。
+Triton 走完了。《TVM》换一条路：TVM。它的出发点与 Triton 相反——不是"用户定 tile、编译器定 layout"，而是 Halide 血统的"算法与调度分离"：用户（或搜索器）用调度原语显式写出完整的循环嵌套、每一层的存储位置、线程绑定；编译器负责把调度**忠实地**变成代码。看 TE 与 TensorIR 的调度原语、`sch.split / reorder / bind / cache_read / tensorize` 怎样一步步把一个 GEMM 变成 Tensor Core kernel，MetaSchedule 怎样在这个空间里搜索，Relax 图层与 MLC-LLM；然后把 Triton、TVM、XLA / StableHLO、IREE、Inductor、CUTLASS / CuTe 放进同一张设计空间表：谁决定什么、搜索空间多大、编译器可能做错的风险放在哪里。
 
 ## 九、自测
 

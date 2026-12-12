@@ -7,7 +7,7 @@ tags: [Compiler, LLVM, CUDA, GPU, AI-Infra]
 catalog: true
 ---
 
-上一篇的词汇——IR、SSA、pass、lowering——最成熟的工业实现是 LLVM。它也是几乎所有 ML 编译器最后都要落到的一层：Triton 的 `make_llir` 产出 LLVM IR，XLA 的 GPU 后端产出 LLVM IR，TVM 的 CPU 与 CUDA 路径产出 LLVM IR，Inductor 的 CPU 路径产出 C++ 再交给 clang（也就是 LLVM）。读 Triton 的 `.llir` dump 时，哪些东西是 Triton 决定的、哪些是 LLVM 决定的、哪些要到 `ptxas` 才决定，不理解 LLVM 这一层就分不清。
+[《编译器的骨架》](/compiler-skeleton-ir-ssa-and-passes.html)的词汇——IR、SSA、pass、lowering——最成熟的工业实现是 LLVM。它也是几乎所有 ML 编译器最后都要落到的一层：Triton 的 `make_llir` 产出 LLVM IR，XLA 的 GPU 后端产出 LLVM IR，TVM 的 CPU 与 CUDA 路径产出 LLVM IR，Inductor 的 CPU 路径产出 C++ 再交给 clang（也就是 LLVM）。读 Triton 的 `.llir` dump 时，哪些东西是 Triton 决定的、哪些是 LLVM 决定的、哪些要到 `ptxas` 才决定，不理解 LLVM 这一层就分不清。
 
 这一篇讲 LLVM 本身的三层——IR、中端、后端——然后专讲 GPU 特有的部分：NVPTX 后端怎样表示地址空间和 GPU 内建函数，PTX 为什么是"虚拟"的，`ptxas` 作为第二个编译器决定了什么。所有例子用 Homebrew 的 LLVM 23.1.1（`clang`、`opt`、`llc`）在没有 GPU 的机器上跑出来。
 
@@ -682,7 +682,7 @@ flowchart TB
 7. AMDGPU 后端是完整后端：LLVM 直接分配 VGPR、插 `s_waitcnt`、打印 `Occupancy`，没有第二个编译器。
 8. Triton 的 `make_llir` 是"MLIR LLVM 方言 → `llvm::Module` → datalayout → libdevice → O3"，`make_ptx` 是 `translate_to_asm` 加两个正则，`make_cubin` 是一次 `ptxas` 子进程调用。Triton 用的 LLVM 是自己 fork 上 pin 的一个 main 分支 commit。
 
-LLVM 有一层 IR、一套 pass 基础设施，服务于所有前端。MLIR 把这套基础设施泛化：IR 的"内容"由方言定义，IR 的"形状"（Operation、Region、Block、Value、Type、Attribute）由框架定义，pass、pattern、打印、解析、验证全部通用。Triton 的 TTIR 和 TTGIR 就是两个 MLIR 方言，Triton 编译器的每一行 C++ 都在操作 MLIR 的数据结构。下一篇讲这些数据结构：Operation 为什么是唯一的单位，Region 怎样让循环和函数都成为 Op，ODS 怎样用 TableGen 声明一个 Op 并生成它的 C++ 类，Trait 与 Interface 怎样让 pass 不依赖具体 Op——最后对照读 `TritonOps.td` 里 `tt.load` 的定义。
+LLVM 有一层 IR、一套 pass 基础设施，服务于所有前端。MLIR 把这套基础设施泛化：IR 的"内容"由方言定义，IR 的"形状"（Operation、Region、Block、Value、Type、Attribute）由框架定义，pass、pattern、打印、解析、验证全部通用。Triton 的 TTIR 和 TTGIR 就是两个 MLIR 方言，Triton 编译器的每一行 C++ 都在操作 MLIR 的数据结构。《MLIR（上）》讲这些数据结构：Operation 为什么是唯一的单位，Region 怎样让循环和函数都成为 Op，ODS 怎样用 TableGen 声明一个 Op 并生成它的 C++ 类，Trait 与 Interface 怎样让 pass 不依赖具体 Op——最后对照读 `TritonOps.td` 里 `tt.load` 的定义。
 
 ## 十一、自测
 

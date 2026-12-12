@@ -158,7 +158,7 @@ Table: 本文的章节安排
 边界随模型移动，所以指标的回流让找边界的判断可更新。
 
 ```mermaid
-%% 图：边界这条线怎么穿过五篇——第一篇按任务粒度用评测集量出边界内 / 上 / 外；第二篇按边界选形态（内：可自动化；上：人机协作；外：只给材料）；第三篇在边界处校准信任（内放手、外核对）；第四篇在边界外诚实呈现不确定与拒答；第五篇用绕过行为与负信号重新定位边界；边界随模型移动，回流让判断可更新
+%% 图：边界这条线怎么穿过五篇——《场景选择》按任务粒度用评测集量出边界内 / 上 / 外；《形态》按边界选形态（内：可自动化；上：人机协作；外：只给材料）；《人机分工与信任校准》在边界处校准信任（内放手、外核对）；《不确定性的呈现与非对话形态》在边界外诚实呈现不确定与拒答；《产品指标与回流》用绕过行为与负信号重新定位边界；边界随模型移动，回流让判断可更新
 flowchart TB
     P1["<b>一 找边界</b><br/>• 拆到任务<br/>• 评测集量<br/>• 三分"] --> P2["<b>二 按边界选形态</b><br/>• 内：自动化 / 后台<br/>• 上：人机协作<br/>• 外：只给材料"]
     P2 --> P3["<b>三 在边界处校准信任</b><br/>• 内：放手<br/>• 外：结构性核对"]
@@ -182,7 +182,7 @@ flowchart TB
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 378}}}%%
-%% 图：诚实对着三个方向——对用户：第三篇的八种手段与第四篇的三原则让用户看到真实的能力与不确定（不隐藏不确定、不隐藏能力）；对团队自己：第五篇的反指标不用消息数与生成占比骗自己，自报与实测两个都报；对决策者：第一篇的审外推——引用的数字来自哪些任务、被用到了哪些任务
+%% 图：诚实对着三个方向——对用户：《人机分工与信任校准》的八种手段与《不确定性的呈现与非对话形态》的三原则让用户看到真实的能力与不确定（不隐藏不确定、不隐藏能力）；对团队自己：《产品指标与回流》的反指标不用消息数与生成占比骗自己，自报与实测两个都报；对决策者：《场景选择》的审外推——引用的数字来自哪些任务、被用到了哪些任务
 flowchart TB
     H["诚实：让人看到真实"]
     H --> U["<b>对用户（三 · 四）</b><br/>• 显示依据<br/>• 显示不确定<br/>• 可核对<br/>• 拒答说缺什么<br/>• 不隐藏不确定（→ 过度信任）<br/>• 不隐藏能力（→ 信任不足）"]
@@ -197,12 +197,12 @@ flowchart TB
 ```mermaid
 %% 图：产品与体验的闭环：评测量出锯齿状边界，边界决定形态，形态决定信任校准与呈现，指标回流让边界移动
 flowchart TB
-    T["<b>任务拆分 + 评测集</b><br/>（第一篇 · L5）"] -->|"量出"| B["锯齿状边界"]
-    B -->|"边界内 / 上 / 外"| F["<b>形态选择（第二篇）</b><br/>• copilot<br/>• agent<br/>• 后台<br/>• 自动化"]
-    F -->|"人在哪看结果"| TR["<b>信任校准（第三篇）</b><br/>八手段"]
-    TR -->|"让用户看到"| P["<b>呈现（第四篇）</b><br/>• 引用<br/>• 行为梯子<br/>• 拒答<br/>• 步骤<br/>• 审批<br/>• diff"]
-    P --> M["<b>指标（第五篇）</b><br/>• 北极星<br/>• 护栏<br/>• 信任象限"]
-    M -->|"绕过 · 负信号 · 正例"| R["回流（L5 · L6）"]
+    T["<b>任务拆分 + 评测集</b><br/>（《场景选择》·《评测、可观测与可追溯》）"] -->|"量出"| B["锯齿状边界"]
+    B -->|"边界内 / 上 / 外"| F["<b>形态选择（《形态》）</b><br/>• copilot<br/>• agent<br/>• 后台<br/>• 自动化"]
+    F -->|"人在哪看结果"| TR["<b>信任校准（《人机分工与信任校准》）</b><br/>八手段"]
+    TR -->|"让用户看到"| P["<b>呈现（《不确定性的呈现与非对话形态》）</b><br/>• 引用<br/>• 行为梯子<br/>• 拒答<br/>• 步骤<br/>• 审批<br/>• diff"]
+    P --> M["<b>指标（《产品指标与回流》）</b><br/>• 北极星<br/>• 护栏<br/>• 信任象限"]
+    M -->|"绕过 · 负信号 · 正例"| R["回流（《评测、可观测与可追溯》·《生产化与运营》）"]
     R -->|"边界移动"| T
 
     classDef q fill:#fff7e0,stroke:#c98a00,stroke-width:2px,color:#222
@@ -354,7 +354,7 @@ Table: 常见误区与正确说法
 5. 把本系列五篇与前六层对应：每篇把前面哪些机制翻译成了产品决策。
 
    <details markdown="1"><summary>答案</summary>
-   场景（1）：L1 失效模式与选型评测集 → 四维度与量边界；《生产化与运营》的[《成本工程》](/cost-engineering-from-the-bill-to-cost-per-task.html)单位经济学 → 价值维度。形态（2）：《工具、Agent 与 harness》的[《memory 与 human-in-the-loop》](/agent-memory-and-human-in-the-loop.html)六级 → 形态梯子；《工具、Agent 与 harness》的[《agent 运行时》](/agent-runtime-sessions-persistence-and-durable-execution.html)运行时与《Prompt 与上下文工程》的[《上下文预算与压缩》](/context-budgeting-offloading-and-compaction.html)上下文管理 → 后台 agent 成立的条件；《工具、Agent 与 harness》的[《memory 与 human-in-the-loop》](/agent-memory-and-human-in-the-loop.html)中间物 → 审阅落点。信任（3）：L3 引用正确率与《工具、Agent 与 harness》的[《memory 与 human-in-the-loop》](/agent-memory-and-human-in-the-loop.html)记忆来源 → 显示依据；《工具、Agent 与 harness》的[《权限、沙箱与安全边界》](/permissions-sandboxes-and-security-boundaries-for-agents.html)确认门与审批 → 结构性核对；《工具、Agent 与 harness》的[《memory 与 human-in-the-loop》](/agent-memory-and-human-in-the-loop.html)问人 → 推信号。呈现（4）：《Prompt 与上下文工程》的[《结构化输出》](/structured-output-constrained-decoding-and-schema-design.html)出口 → 拒答与行为梯子；《工具、Agent 与 harness》的[《权限、沙箱与安全边界》](/permissions-sandboxes-and-security-boundaries-for-agents.html) `justification` → 审批三要素；《工具、Agent 与 harness》的[《agent 运行时》](/agent-runtime-sessions-persistence-and-durable-execution.html)事件流与 L5 决策点 → 步骤分层；《Prompt 与上下文工程》的[《结构化输出》](/structured-output-constrained-decoding-and-schema-design.html)与《工具、Agent 与 harness》的[《工具调用与 MCP》](/tool-calling-mcp-tool-search-and-programmatic-tool-calling.html) MCP Apps → 生成式 UI；《生产化与运营》的[《延迟工程》](/latency-engineering-from-ttft-to-multi-step-agents.html)感知延迟 → 流式与骨架。指标（5）：《评测、可观测与可追溯》的[《评什么》](/what-to-evaluate-metrics-for-single-step-rag-agent-and-multi-turn.html)会话单位与同系列[《回归与门禁》](/regression-gates-silent-model-updates-ab-and-online-evaluation.html)的在线信号 → 矩阵；《评测、可观测与可追溯》的[《可追溯》](/traceability-record-replay-decision-logs-failure-taxonomy-and-feedback.html)反馈绑定与《生产化与运营》的[《数据飞轮与物理世界的上线》](/data-flywheel-and-deploying-to-the-physical-world.html)飞轮 → 回流；《生产化与运营》的[《成本工程》](/cost-engineering-from-the-bill-to-cost-per-task.html) → 成本 vs 价值。
+   场景（1）：《模型作为组件》的失效模式与选型评测集 → 四维度与量边界；《生产化与运营》的[《成本工程》](/cost-engineering-from-the-bill-to-cost-per-task.html)单位经济学 → 价值维度。形态（2）：《工具、Agent 与 harness》的[《memory 与 human-in-the-loop》](/agent-memory-and-human-in-the-loop.html)六级 → 形态梯子；《工具、Agent 与 harness》的[《agent 运行时》](/agent-runtime-sessions-persistence-and-durable-execution.html)运行时与《Prompt 与上下文工程》的[《上下文预算与压缩》](/context-budgeting-offloading-and-compaction.html)上下文管理 → 后台 agent 成立的条件；《工具、Agent 与 harness》的[《memory 与 human-in-the-loop》](/agent-memory-and-human-in-the-loop.html)中间物 → 审阅落点。信任（3）：《检索与知识接入》的引用正确率与《工具、Agent 与 harness》的[《memory 与 human-in-the-loop》](/agent-memory-and-human-in-the-loop.html)记忆来源 → 显示依据；《工具、Agent 与 harness》的[《权限、沙箱与安全边界》](/permissions-sandboxes-and-security-boundaries-for-agents.html)确认门与审批 → 结构性核对；《工具、Agent 与 harness》的[《memory 与 human-in-the-loop》](/agent-memory-and-human-in-the-loop.html)问人 → 推信号。呈现（4）：《Prompt 与上下文工程》的[《结构化输出》](/structured-output-constrained-decoding-and-schema-design.html)出口 → 拒答与行为梯子；《工具、Agent 与 harness》的[《权限、沙箱与安全边界》](/permissions-sandboxes-and-security-boundaries-for-agents.html) `justification` → 审批三要素；《工具、Agent 与 harness》的[《agent 运行时》](/agent-runtime-sessions-persistence-and-durable-execution.html)事件流与《评测、可观测与可追溯》的决策点 → 步骤分层；《Prompt 与上下文工程》的[《结构化输出》](/structured-output-constrained-decoding-and-schema-design.html)与《工具、Agent 与 harness》的[《工具调用与 MCP》](/tool-calling-mcp-tool-search-and-programmatic-tool-calling.html) MCP Apps → 生成式 UI；《生产化与运营》的[《延迟工程》](/latency-engineering-from-ttft-to-multi-step-agents.html)感知延迟 → 流式与骨架。指标（5）：《评测、可观测与可追溯》的[《评什么》](/what-to-evaluate-metrics-for-single-step-rag-agent-and-multi-turn.html)会话单位与同系列[《回归与门禁》](/regression-gates-silent-model-updates-ab-and-online-evaluation.html)的在线信号 → 矩阵；《评测、可观测与可追溯》的[《可追溯》](/traceability-record-replay-decision-logs-failure-taxonomy-and-feedback.html)反馈绑定与《生产化与运营》的[《数据飞轮与物理世界的上线》](/data-flywheel-and-deploying-to-the-physical-world.html)飞轮 → 回流；《生产化与运营》的[《成本工程》](/cost-engineering-from-the-bill-to-cost-per-task.html) → 成本 vs 价值。
    </details>
 
 ### C. 面试题（7 题）
@@ -373,7 +373,7 @@ Table: 常见误区与正确说法
    6. 决策可逆；
    7. 鸿沟五来源估计划。
 
-   **追问方向**：怎么量边界（L5 评测集）；成功案例的共同点（可核对可撤销）。
+   **追问方向**：怎么量边界（《评测、可观测与可追溯》的评测集）；成功案例的共同点（可核对可撤销）。
    **好答案与一般答案的区别**：一般答案说"看有没有价值"；好答案给四维度、边界的实验数字、外推的错误与三分决策。
 
    </details>
@@ -513,7 +513,7 @@ Table: 掌握程度的判据
 
 Table: 应用地图七层的一句话
 
-七层的一条主线：**模型是一个会出错的组件（L1），所以要控制它看到什么（L2）、给它可靠的知识（L3）、给它做事的边界（L4）、证明改动更好（L5）、在生产里管住成本质量延迟安全（L6）、最后在"它会出错"的前提下做产品（L7）**。每一层都是对同一个前提的一次工程回应。
+七层的一条主线：**模型是一个会出错的组件（《模型作为组件》），所以要控制它看到什么（《Prompt 与上下文工程》）、给它可靠的知识（《检索与知识接入》）、给它做事的边界（《工具、Agent 与 harness》）、证明改动更好（《评测、可观测与可追溯》）、在生产里管住成本质量延迟安全（《生产化与运营》）、最后在"它会出错"的前提下做产品（本系列）**。每一层都是对同一个前提的一次工程回应。
 
 本系列讲的是在"组件会出错"的前提下怎么做产品决策：场景、形态、信任、呈现、指标。通用的产品方法论、设计学科的细节、商业模式、组织变革，都紧邻这一层而不在本系列范围内。往外走有这些方向：
 

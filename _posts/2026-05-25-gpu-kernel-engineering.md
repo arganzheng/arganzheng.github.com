@@ -48,8 +48,8 @@ Table: 系列覆盖的 kernel 类型
 %%{init: {"flowchart": {"wrappingWidth": 260}}}%%
 %% 图：kernel 优化的对象与路径——存储层级、Roofline 判定与两侧的手段（括号里是篇号）
 flowchart TB
-    HW["硬件（第一篇）：A100 有 108 个 SM，每个 SM 最多驻留 64 个 warp，延迟靠零开销的 warp 切换隐藏"]
-    subgraph MEM["字节走过的路：从 HBM 到计算单元（第一篇）"]
+    HW["硬件（《GPU 为什么这样设计》）：A100 有 108 个 SM，每个 SM 最多驻留 64 个 warp，延迟靠零开销的 warp 切换隐藏"]
+    subgraph MEM["字节走过的路：从 HBM 到计算单元（《GPU 为什么这样设计》）"]
         direction TB
         HBM["HBM：80 GB、约 2 TB/s、400–800 周期，kernel 的字节账只算这一层"]
         L2["L2：40 MB、约 200 周期，重读命中这里 HBM 流量才降下来"]
@@ -58,15 +58,15 @@ flowchart TB
         CORE["计算单元：CUDA Core 逐元素 FMA，Tensor Core 一条指令一个小矩阵乘加、吞吐是前者的 16 倍"]
         HBM --> L2 --> SMEM --> REG --> CORE
     end
-    JUDGE{"<b>Roofline 判定（第一篇）</b><br/>算术强度在 ridge 的哪一侧"}
-    MB["<b>低于 ridge：时间由字节决定</b><br/>• 合并与向量化，每线程搬 16 字节（第三篇）<br/>• shared 汇总 + warp shuffle 做归约（第四篇）<br/>• 让字节变少：融合、低精度、KV 量化（第九篇）"]
-    CB["<b>高于 ridge：时间由 FLOPs 决定</b><br/>• shared 分块 + 寄存器分块把强度提上去（第五篇）<br/>• fragment、ldmatrix、cp.async / TMA 流水（第六篇）"]
-    ATT["<b>Attention：两侧各占一半（第八篇）</b><br/>• prefill：tiling 不物化中间矩阵，拉回 FLOPs 一侧<br/>• decode：每步读全部 KV，只能减字节、填满 SM"]
-    WRITE["<b>写法</b><br/>• CUDA C++ 从线程写起（第二篇）<br/>• Triton 以块为单位写，编译器接手（第七篇）<br/>• 六种写法并排（第十一篇）"]
+    JUDGE{"<b>Roofline 判定（《GPU 为什么这样设计》）</b><br/>算术强度在 ridge 的哪一侧"}
+    MB["<b>低于 ridge：时间由字节决定</b><br/>• 合并与向量化，每线程搬 16 字节（《访存合并与 elementwise kernel》）<br/>• shared 汇总 + warp shuffle 做归约（《共享内存与 reduction》）<br/>• 让字节变少：融合、低精度、KV 量化（《量化与融合 kernel》）"]
+    CB["<b>高于 ridge：时间由 FLOPs 决定</b><br/>• shared 分块 + 寄存器分块把强度提上去（《GEMM》）<br/>• fragment、ldmatrix、cp.async / TMA 流水（《Tensor Core、CUTLASS 与 CuTe》）"]
+    ATT["<b>Attention：两侧各占一半（《Attention Kernel》）</b><br/>• prefill：tiling 不物化中间矩阵，拉回 FLOPs 一侧<br/>• decode：每步读全部 KV，只能减字节、填满 SM"]
+    WRITE["<b>写法</b><br/>• CUDA C++ 从线程写起（《CUDA 编程模型与第一个 kernel》）<br/>• Triton 以块为单位写，编译器接手（《Triton》）<br/>• 六种写法并排（《Kernel DSL 的版图》）"]
     subgraph OUT["写完之后"]
         direction LR
-        ENG["<b>做成产品（第十篇）</b><br/>• 先算下界，再用 Nsight 解释差距<br/>• 测试、benchmark、多架构、接入框架"]
-        PORT["<b>换一套硬件（第十二篇）</b><br/>• 算法不变量留下<br/>• 访存与同步重写：搬入 / 计算 / 搬出三段"]
+        ENG["<b>做成产品（《剖析、测试与贡献》）</b><br/>• 先算下界，再用 Nsight 解释差距<br/>• 测试、benchmark、多架构、接入框架"]
+        PORT["<b>换一套硬件（《从 CUDA 到昇腾》）</b><br/>• 算法不变量留下<br/>• 访存与同步重写：搬入 / 计算 / 搬出三段"]
     end
     HW --> MEM --> JUDGE
     JUDGE -->|"低"| MB

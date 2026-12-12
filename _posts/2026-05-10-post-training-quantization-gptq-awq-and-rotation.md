@@ -206,7 +206,7 @@ $$
 
 这张表回答了"什么时候该用 W4A16"：**单请求或小 batch 的延迟敏感服务**（本地部署、交互式应用），以及**为了放进一张卡**。高吞吐、大 batch 的服务里，它对 decode 的帮助随 batch 变小，对 prefill 是负的。实际测到的 decode 加速通常在 3 倍左右而非 4 倍，差在几处：lm_head 常保留 FP16（1.05 GB，占 4.27 GB 的四分之一）、KV cache 读取不随权重量化减少、group 元数据、kernel 效率——都能用上面的模型逐项归因。
 
-把它与另一种 decode 加速——投机解码（《现代 LLM 结构》的[《投机解码》](/speculative-decoding-draft-verify-and-payoff.html)，本系列上一篇再深入）——画在同一条 $$T(m)$$ 曲线上（对数坐标）：量化把 memory-bound 的平台**向下**移，投机解码把工作点**向右**推，两者的收益都止于平台与斜线的交点：
+把它与另一种 decode 加速——投机解码（《现代 LLM 结构》的[《投机解码》](/speculative-decoding-draft-verify-and-payoff.html)，本系列[《投机解码》](/speculative-decoding-drafters-acceptance-and-trees.html)再深入）——画在同一条 $$T(m)$$ 曲线上（对数坐标）：量化把 memory-bound 的平台**向下**移，投机解码把工作点**向右**推，两者的收益都止于平台与斜线的交点：
 
 ![Llama-3-8B 在 H100 上的 T(m) 曲线：BF16 与 W4A16 两条平台、共同的 compute 斜线，量化下移平台、投机右移工作点](/img/in-post/quantization-speculative-decoding-and-lora-time-model.svg)
 
@@ -310,7 +310,7 @@ $$
 \Delta \mathcal{L} \approx \nabla \mathcal{L}^\top \delta + \frac{1}{2} \delta^\top \mathbf{H}_{\mathcal{L}} \delta
 $$
 
-训好的模型在极小点附近，一阶项约为零，剩下二阶项——loss 的 Hessian 决定哪些方向的扰动贵。整个模型的 Hessian 不可计算，所有方法都退到**逐层**的代理：让每层的输出尽量不变（第三节的 $$\lVert EX \rVert^2$$），这等价于假设 loss 对每层输出的 Hessian 是单位阵。这个代理在多数层上够用，在敏感层上不够——这是逐层 PTQ 的极限，也是 QAT（下一篇）存在的理由。
+训好的模型在极小点附近，一阶项约为零，剩下二阶项——loss 的 Hessian 决定哪些方向的扰动贵。整个模型的 Hessian 不可计算，所有方法都退到**逐层**的代理：让每层的输出尽量不变（第三节的 $$\lVert EX \rVert^2$$），这等价于假设 loss 对每层输出的 Hessian 是单位阵。这个代理在多数层上够用，在敏感层上不够——这是逐层 PTQ 的极限，也是 QAT（《量化感知训练、低比特与量化模型的评测》）存在的理由。
 
 ## 四、RTN 为什么到 4 bit 就不够
 
@@ -337,7 +337,7 @@ $$g = 128$$ 是 GPTQ / AWQ 的默认：元数据开销 4%，误差已经比 per-
 
 ### 3. RTN 还剩什么用
 
-RTN 在 INT8 per-channel 下几乎无损、零成本，是 W8A16 与 FP8 的默认；在 INT4 per-group 下作为 baseline——任何方法都应该比它好，比它好多少是方法的价值。它也是 QAT 的起点（下一篇）。
+RTN 在 INT8 per-channel 下几乎无损、零成本，是 W8A16 与 FP8 的默认；在 INT4 per-group 下作为 baseline——任何方法都应该比它好，比它好多少是方法的价值。它也是 QAT 的起点（《量化感知训练、低比特与量化模型的评测》）。
 
 ## 五、GPTQ：补偿输出误差
 
@@ -465,7 +465,7 @@ $$
 
 从约 6.7B 起，激活在**固定的少数 hidden 维度**上系统性地出现几十到几百倍于其他维度的值。后续研究（Sun 等 2024 "massive activations"；Bondarenko 等 2023）进一步区分了离群值的类型：
 
-- **massive activations** 出现在残差流的少数维度、少数 token 位置（第一个 token、分隔符、某些低语义 token）上，值可达数千，它们的作用类似一个**常数偏置**——attention 通过它们实现"不关注任何东西"（attention sink，下一篇 KV 那里再讲）。它们由 LayerNorm 的放大与 attention 的 softmax 共同造成：模型学到用一个极大的固定值来控制 softmax 的分配。
+- **massive activations** 出现在残差流的少数维度、少数 token 位置（第一个 token、分隔符、某些低语义 token）上，值可达数千，它们的作用类似一个**常数偏置**——attention 通过它们实现"不关注任何东西"（attention sink，《量化感知训练、低比特与量化模型的评测》 KV 那里再讲）。它们由 LayerNorm 的放大与 attention 的 softmax 共同造成：模型学到用一个极大的固定值来控制 softmax 的分配。
 - **通道级离群**（outlier features）是另一类：某些 hidden 维度在所有 token 上都比其他维度大 20–100 倍。它们对应 LayerNorm 的 $$\gamma$$ 参数里的大值——归一化之后被 $$\gamma$$ 放大。这类离群随模型规模增长，在 6.7B 附近"相变"（Dettmers 等 2022 的观察：离群维度的数量与影响在这个规模突然增加）。
 
 两类离群值都让 per-tensor 或 per-token 的激活量化失效：一个 token 向量里有一个 1000、其余是 1，INT8 的 $$\Delta = 1000/127 \approx 8$$，其余全部量化为零。
@@ -579,7 +579,7 @@ Table: 整数与浮点的低比特格式
 
 ### 2. 微缩放（microscaling）
 
-MXFP4 / NVFP4 的"块 + 块 scale"结构就是本文第四章的 per-group，只是 group 更小（32 或 16）且 scale 本身是低比特的（E8M0 是 8 bit 的 2 的幂；E4M3 是 8 bit）。元数据开销：MXFP4 每权重 $$4 + 8/32 = 4.25$$ bit；NVFP4 $$4 + 8/16 = 4.5$$ bit。小 group 让离群值的影响局限在 16–32 个元素内，这是 FP4 在没有旋转的情况下也能工作的原因（gpt-oss 以 MXFP4 发布权重，OpenAI 的报告是几乎无损——但那是训练时就在 MXFP4 上做了 QAT 的结果，下一篇）。
+MXFP4 / NVFP4 的"块 + 块 scale"结构就是本文第四章的 per-group，只是 group 更小（32 或 16）且 scale 本身是低比特的（E8M0 是 8 bit 的 2 的幂；E4M3 是 8 bit）。元数据开销：MXFP4 每权重 $$4 + 8/32 = 4.25$$ bit；NVFP4 $$4 + 8/16 = 4.5$$ bit。小 group 让离群值的影响局限在 16–32 个元素内，这是 FP4 在没有旋转的情况下也能工作的原因（gpt-oss 以 MXFP4 发布权重，OpenAI 的报告是几乎无损——但那是训练时就在 MXFP4 上做了 QAT 的结果，《量化感知训练、低比特与量化模型的评测》）。
 
 ### 3. GGUF 的 k-quants
 
@@ -655,7 +655,7 @@ Table: Llama-3.1-70B 各量化配置的权重字节
 
 - 配置：BF16（基线）、RTN W4 g128、GPTQ W4 g128（act-order 开）、AWQ W4 g128；可选 GPTQ W4 g32 与 W8A8（SmoothQuant + 动态 per-token）。
 - 校准：`open_platypus` 或 `ultrachat` 的 256 条对话，用 chat template。
-- 评测：WikiText-2 困惑度；MMLU（5-shot）；GSM8K（8-shot）；一个长上下文任务（RULER 的 needle 子集，32K）；以及对基线的**逐 token KL**（同一批 prompt 上，量化模型与 BF16 模型 logits 的 KL 均值——下一篇会讲为什么它是更好的度量）。
+- 评测：WikiText-2 困惑度；MMLU（5-shot）；GSM8K（8-shot）；一个长上下文任务（RULER 的 needle 子集，32K）；以及对基线的**逐 token KL**（同一批 prompt 上，量化模型与 BF16 模型 logits 的 KL 均值——《量化感知训练、低比特与量化模型的评测》会讲为什么它是更好的度量）。
 - 速度：vLLM 在 batch 1 / 16 / 64 下的 decode 吞吐与 prefill 时间。
 
 该看的：RTN 与 GPTQ / AWQ 的困惑度差；哪个 benchmark 先掉、掉多少（预期：长上下文与 GSM8K 比 MMLU 敏感）；g32 比 g128 多恢复多少；W4A16 在 batch 64 与 prefill 上是否比 BF16 慢；KL 与各 benchmark 退化的相关性。

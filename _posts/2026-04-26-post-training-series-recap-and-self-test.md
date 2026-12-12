@@ -469,10 +469,10 @@ Table: 掌握程度的判据
 
 八篇讲的是"从一个训好的基座出发，怎么把它变成对话、推理、Agent 模型并证明它变好了"。以下内容与它紧邻，但不在范围内：
 
-- **预训练与模型的成本账**：tokenizer、scaling law、参数量与训练状态、$$6ND$$、数据工程、训练配方与稳定性，在 L4《现代 LLM 结构》的[《从 GPT-2 到 Llama》](/gpt2-to-llama-five-changes-and-parameter-count.html)、[《前向的算量与访存量》](/transformer-flops-bytes-and-roofline.html)、[《浮点格式、数值稳定性与混合精度》](/floating-point-formats-and-mixed-precision.html)，以及[《预训练：从 tokenizer 到训练配方》](/pretraining-from-tokenizer-to-training-recipe.html)；交叉熵与 softmax 的梯度、AdamW 与调度、过拟合与多 epoch 在 L3 的[《深度学习基础》](/deep-learning-foundations.html)。本系列从一个训好的基座开始。
-- **RL 训练系统的实现**：rollout 引擎与训练器的共置、权重同步、显存切换、算力配比的工程（verl、OpenRLHF、slime 的内部）。属于 Infra 地图 11 [《RL 后训练基础设施》](/rl-post-training-infrastructure.html)。本系列的[《在线 RL》](/online-rl-ppo-grpo-and-the-rlhf-trio.html)、[《推理模型与可验证奖励》](/reasoning-models-and-verifiable-rewards.html)与[《Agent 与工具调用的 RL》](/agentic-rl-tool-use-environments-and-trajectories.html)只讲算法对系统的要求与成本量级。
-- **推理侧的算法优化**：解码策略、投机解码、量化、KV 压缩。属于 L6，见[《高效推理与压缩（算法侧）》](/efficient-inference-and-compression-for-llms.html)。[《推理模型与可验证奖励》](/reasoning-models-and-verifiable-rewards.html)的 test-time compute 只讲"用推理算力换准确率"的曲线，不讲怎么让推理更快。
-- **多模态后训练**：视觉指令微调、多模态偏好数据。属于 L7，见《多模态：从视觉编码器到扩散模型》的[《VLM 的训练》](/vlm-training-recipe-data-stages-and-evaluation.html)。方法与本系列相同，数据与评测不同。
+- **预训练与模型的成本账**：tokenizer、scaling law、参数量与训练状态、$$6ND$$、数据工程、训练配方与稳定性，在《现代 LLM 结构》的[《从 GPT-2 到 Llama》](/gpt2-to-llama-five-changes-and-parameter-count.html)、[《前向的算量与访存量》](/transformer-flops-bytes-and-roofline.html)、[《浮点格式、数值稳定性与混合精度》](/floating-point-formats-and-mixed-precision.html)，以及[《预训练：从 tokenizer 到训练配方》](/pretraining-from-tokenizer-to-training-recipe.html)；交叉熵与 softmax 的梯度、AdamW 与调度、过拟合与多 epoch 在[《深度学习基础》](/deep-learning-foundations.html)。本系列从一个训好的基座开始。
+- **RL 训练系统的实现**：rollout 引擎与训练器的共置、权重同步、显存切换、算力配比的工程（verl、OpenRLHF、slime 的内部）。属于[《RL 后训练基础设施》](/rl-post-training-infrastructure.html)。本系列的[《在线 RL》](/online-rl-ppo-grpo-and-the-rlhf-trio.html)、[《推理模型与可验证奖励》](/reasoning-models-and-verifiable-rewards.html)与[《Agent 与工具调用的 RL》](/agentic-rl-tool-use-environments-and-trajectories.html)只讲算法对系统的要求与成本量级。
+- **推理侧的算法优化**：解码策略、投机解码、量化、KV 压缩。见[《高效推理与压缩（算法侧）》](/efficient-inference-and-compression-for-llms.html)。[《推理模型与可验证奖励》](/reasoning-models-and-verifiable-rewards.html)的 test-time compute 只讲"用推理算力换准确率"的曲线，不讲怎么让推理更快。
+- **多模态后训练**：视觉指令微调、多模态偏好数据。见《多模态：从视觉编码器到扩散模型》的[《VLM 的训练》](/vlm-training-recipe-data-stages-and-evaluation.html)。方法与本系列相同，数据与评测不同。
 - **实验方法论**（可证伪的假设、小规模外推、控制随机性与复现）在算法地图的横切导读[《算法工程师的实验方法论》](/experimental-methodology-for-ai-algorithm-engineers.html)——[《评测》](/evaluating-llms-benchmarks-judges-and-contamination.html)的统计只是它的一角。
 - **安全与对齐的规范性问题**：什么算有害、拒答的边界、红队方法论。本系列只讲把任何一种偏好训进模型的技术，不讨论偏好本身应该是什么。
 - **Agent 框架与产品层**：编排框架、记忆、多 Agent 协作、prompt 设计。[《Agent 与工具调用的 RL》](/agentic-rl-tool-use-environments-and-trajectories.html)只讲怎么用 RL 把工具调用训进模型；在模型之上怎么搭 Agent 属于应用地图。

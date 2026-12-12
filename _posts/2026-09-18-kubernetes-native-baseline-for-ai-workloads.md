@@ -2,25 +2,25 @@
 layout: post
 series: ai-platform-engineering
 title: "AI 平台工程（00·上）：读本系列需要的 Kubernetes 最小集"
-subtitle: "Kubernetes for AI Workloads: Objects, Pods, Workloads, Services, Scheduling and Storage"
+subtitle: "Kubernetes for AI Workloads: Objects, Pods, Workloads, Services, Scheduling, Storage and Configuration"
 tags: [Kubernetes, AI-Infra]
 catalog: true
 date: 2026-09-18
 ---
 
-本系列后面讲的 Kueue、Volcano、HAMi、KServe，都是在 Kubernetes 的几样原生概念上加东西：对象与控制器、Pod、工作负载、Pod 网络、Service、调度、存储和权限。本文把这几样逐个讲清楚，每个概念配一张图和一个能在普通集群里跑的例子。已熟悉 Kubernetes 概念、扩展机制和日常配置排障的读者，可以跳过本文和后两篇，直接从[《引擎的需求清单与平台的整体架构》](/ai-platform-engine-requirements-and-architecture.html)读起。
+本系列后面讲的 Kueue、Volcano、HAMi、KServe，都是在 Kubernetes 的几样原生概念上加东西：对象与控制器、Pod、工作负载、Pod 网络、Service、调度、存储、配置与密钥和权限。本文把这几样逐个讲清楚，每个概念配一张图和一个能在普通集群里跑的例子。已熟悉 Kubernetes 概念、扩展机制和日常配置排障的读者，可以跳过本文和后两篇，直接从[《引擎的需求清单与平台的整体架构》](/ai-platform-engine-requirements-and-architecture.html)读起。
 
-> **Kubernetes 怎样把一份 YAML 变成节点上运行的进程？[^q0] 两台节点上的 Pod，怎样直接用对方的 IP 通信？[^q1] Pod 在跑，为什么不接流量？[^q2] 两个有编号的 Pod 为什么不一定同时启动？[^q3] 换一个 Pod，原来的数据还在吗？[^q4]**
+> **Kubernetes 怎样把一份 YAML 变成节点上运行的进程？[^q0] 两台节点上的 Pod，怎样直接用对方的 IP 通信？[^q1] Pod 在跑，为什么不接流量？[^q2] 两个有编号的 Pod 为什么不一定同时启动？[^q3] 换一个 Pod，原来的数据还在吗？[^q4] 改了 ConfigMap，容器里为什么还是旧值？[^q5]**
 
 示例使用 Kubernetes v1.37.0 的稳定 API。需要一个能运行普通 Linux 容器的集群，以及创建 Namespace（命名空间）、Deployment、Service、Job 和 PVC 的权限；不需要 GPU，也不需要集群额外安装网关或扩容组件。
 
 ## 一、总览
 
-本文按概念之间的依赖排序：先讲所有对象共有的结构和让对象生效的控制器，再讲最小的运行单位 Pod；然后是管理 Pod 的工作负载、Pod 的 IP 从哪来和包怎样走、给 Pod 引流量的 Service、决定 Pod 放在哪台节点的调度、Pod 用的存储；最后是身份权限和扩缩容。后一章只用到前面讲过的概念。
+本文按概念之间的依赖排序：先讲所有对象共有的结构和让对象生效的控制器，再讲最小的运行单位 Pod；然后是管理 Pod 的工作负载、Pod 的 IP 从哪来和包怎样走、给 Pod 引流量的 Service、决定 Pod 放在哪台节点的调度、Pod 用的存储、Pod 读的配置与密钥；最后是身份权限和扩缩容。后一章只用到前面讲过的概念。
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
-%% 图：本篇主线：先讲对象、控制器和 Pod，再讲围绕 Pod 的五样原生机制，最后是权限和扩缩容
+%% 图：本篇主线：先讲对象、控制器和 Pod，再讲围绕 Pod 的六样原生机制，最后是权限和扩缩容
 flowchart TB
     subgraph GA["基础：对象与 Pod（第二、三章）"]
         direction TB
@@ -28,32 +28,34 @@ flowchart TB
         C3["<b>Pod（第三章）</b><br/>• 共享网络和卷的一组容器<br/>• phase、conditions、三种 probe"]
         C2 -->|"控制器最后建出来的是 Pod"| C3
     end
-    subgraph GB["围绕 Pod 的五样机制（第四至八章）"]
+    subgraph GB["围绕 Pod 的六样机制（第四至九章）"]
         direction TB
         C4["<b>工作负载（第四章）</b><br/>• Deployment、Job、StatefulSet、DaemonSet<br/>• 谁来建 Pod，什么时候补"]
         C5["<b>Pod 网络（第五章）</b><br/>• 每个 Pod 一个 IP，不做 NAT<br/>• CNI、veth、跨节点的一个包"]
         C6["<b>Service（第六章）</b><br/>• EndpointSlice 与 DNS<br/>• Headless Service 让 ranks 互相找到"]
         C7["<b>调度（第七章）</b><br/>• requests 与 allocatable<br/>• 污点与容忍、抢占、ResourceQuota"]
         C8["<b>存储（第八章）</b><br/>• emptyDir、hostPath<br/>• PVC、PV、StorageClass、CSI"]
+        C9["<b>配置与密钥（第九章）</b><br/>• ConfigMap、Secret 作环境变量或卷<br/>• 改了之后何时生效，Secret 不等于加密"]
         C4 -->|"副本建出来，各有一个 IP"| C5
         C5 -->|"Pod IP 会变，要一个稳定入口"| C6
         C6 -->|"Pod 放到哪台节点"| C7
         C7 -->|"换了节点，数据还在不在"| C8
+        C8 -->|"卷之外，配置和密钥也要进 Pod"| C9
     end
-    subgraph GC["权限与扩缩容（第九、十章）"]
+    subgraph GC["权限与扩缩容（第十、十一章）"]
         direction TB
-        C9["<b>身份与权限（第九章）</b><br/>• Namespace 划范围<br/>• ServiceAccount + RBAC"]
-        C10["<b>扩缩容（第十章）</b><br/>• HPA、KEDA 管副本数<br/>• Cluster Autoscaler 管节点数"]
-        C9 -->|"副本数和节点数按负载自动增减"| C10
+        C10["<b>身份与权限（第十章）</b><br/>• Namespace 划范围<br/>• ServiceAccount + RBAC"]
+        C11["<b>扩缩容（第十一章）</b><br/>• HPA、KEDA 管副本数<br/>• Cluster Autoscaler 管节点数"]
+        C10 -->|"副本数和节点数按负载自动增减"| C11
     end
     C3 -->|"直接建的 Pod 没了不会补"| C4
-    C8 -->|"Pod 里的进程要访问 API server"| C9
+    C9 -->|"谁能读 Secret、谁能访问 API server"| C10
     classDef base fill:#e3f2fd,stroke:#1565c0;
     classDef pod fill:#e8f5e9,stroke:#2e7d32;
     classDef ops fill:#fff3e0,stroke:#ef6c00;
     class C2,C3 base;
-    class C4,C5,C6,C7,C8 pod;
-    class C9,C10 ops;
+    class C4,C5,C6,C7,C8,C9 pod;
+    class C10,C11 ops;
 ```
 
 **说明**：
@@ -65,8 +67,9 @@ flowchart TB
 - **围绕 Pod ③ Service**：Pod 会被替换、IP 会变，Service 用 selector 选 Pod、给一组 Pod 一个稳定地址；Headless Service 给每个 Pod 一个 DNS 名字（[第六章](#六service给一组-pod-一个稳定地址)）。
 - **围绕 Pod ④ 调度**：按 requests 和节点剩余量装箱，标签、污点与容忍决定资格，配额在创建时检查（[第七章](#七调度pod-放到哪台节点)）。
 - **围绕 Pod ⑤ 存储**：`emptyDir` 跟 Pod、`hostPath` 跟节点、PVC 跟后端，决定换一个 Pod 后数据还在不在（[第八章](#八存储换一个-pod数据还在不在)）。
-- **权限与扩缩容 ① 身份与权限**：Namespace 划名字和配额的范围，Pod 里的进程用 ServiceAccount 的身份访问 API server，RBAC 给它授权（[第九章](#九身份与权限namespaceserviceaccount-与-rbac)）。
-- **权限与扩缩容 ② 扩缩容**：HPA、KEDA 决定要几个 Pod，Cluster Autoscaler 看节点放不放得下（[第十章](#十扩缩容hpakeda-与-cluster-autoscaler)）。
+- **围绕 Pod ⑥ 配置与密钥**：ConfigMap 和 Secret 作环境变量或卷注入，环境变量只在建容器时取一次、卷原地更新；Secret 只是 base64，能在命名空间里建 Pod 的人就能读到（[第九章](#九配置与密钥configmap-与-secret)）。
+- **权限与扩缩容 ① 身份与权限**：Namespace 划名字和配额的范围，Pod 里的进程用 ServiceAccount 的身份访问 API server，RBAC 给它授权（[第十章](#十身份与权限namespaceserviceaccount-与-rbac)）。
+- **权限与扩缩容 ② 扩缩容**：HPA、KEDA 决定要几个 Pod，Cluster Autoscaler 看节点放不放得下（[第十一章](#十一扩缩容hpakeda-与-cluster-autoscaler)）。
 
 | 章 | 概念 | 例子 |
 |---|---|---|
@@ -77,10 +80,11 @@ flowchart TB
 | 六 | Service、EndpointSlice、DNS<br/>Headless Service<br/>Ingress、Gateway API | `web` 的稳定地址<br/>`ranks` 互相找到对方 |
 | 七 | requests / limits 与 allocatable<br/>nodeSelector、亲和性、污点<br/>优先级与抢占、ResourceQuota | 只让带容忍的 Pod 上 GPU 节点 |
 | 八 | emptyDir、hostPath<br/>PVC、PV、StorageClass、CSI | checkpoint 卷 |
-| 九 | Namespace、ServiceAccount、RBAC | 一个只能读 Pod 的身份 |
-| 十 | HPA、KEDA、Cluster Autoscaler | — |
-| 十一 | 本文小结 | — |
-| 十二 | 自测 | 7 道题 |
+| 九 | ConfigMap、Secret 的两种注入方式<br/>更新语义：环境变量、卷、subPath<br/>Secret 存在哪、谁能读 | `trainer` 的 `train-config`<br/>`hf-token` |
+| 十 | Namespace、ServiceAccount、RBAC | 一个只能读 Pod 的身份 |
+| 十一 | HPA、KEDA、Cluster Autoscaler | — |
+| 十二 | 本文小结 | — |
+| 十三 | 自测 | 9 道题 |
 
 Table: 本文的章节安排
 
@@ -1151,7 +1155,159 @@ checkpoint 写入带宽、权重分发这些问题在[《存储与 checkpoint I/
 - PVC 是申请，StorageClass 指定 CSI 驱动，驱动建出 PV 并绑定。
 - 能否多节点同时挂载、删 PVC 后数据是否保留，看访问模式和 `reclaimPolicy`。
 
-## 九、身份与权限：Namespace、ServiceAccount 与 RBAC
+## 九、配置与密钥：ConfigMap 与 Secret
+
+镜像里只放程序，超参数、日志级别、下载权重用的 token 这些随环境变化的东西，放在两种对象里：ConfigMap 放普通配置，Secret 放密钥。两者的写法和注入方式几乎一样，差别在谁能读、存在哪。后面各篇里，device plugin 的时间片配置、MIG 的切分方案是 ConfigMap，推理服务拉权重的 HF token、模型网关的 API key 是 Secret。
+
+### 1. 两种注入方式：环境变量与卷
+
+给第八章的 `trainer` 加一份配置（下面只写和配置有关的部分）：日志级别走环境变量，训练超参数是一个 YAML 文件，以卷挂到 `/etc/train`。
+
+```yaml title="trainer-config.yaml：一个 ConfigMap，两种方式注入同一个 Pod"
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: train-config
+  namespace: ai-basics
+data:
+  LOG_LEVEL: info
+  train.yaml: |
+    lr: 3.0e-4
+    save_every: 500
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: trainer
+  namespace: ai-basics
+spec:
+  volumes:
+  - name: cfg
+    configMap:
+      name: train-config
+      items: [{key: train.yaml, path: train.yaml}]
+  containers:
+  - name: main
+    image: busybox:1.37.0
+    command: [sh, -c, 'while true; do echo "LOG_LEVEL=$LOG_LEVEL"; cat /etc/train/train.yaml; sleep 10; done']
+    env:
+    - name: LOG_LEVEL
+      valueFrom:
+        configMapKeyRef: {name: train-config, key: LOG_LEVEL}
+    volumeMounts:
+    - {name: cfg, mountPath: /etc/train}
+```
+
+**说明**：
+
+- **环境变量**：`valueFrom.configMapKeyRef` 取一个键；`envFrom` 把整个 ConfigMap 的键都变成环境变量。kubelet 建容器时读 ConfigMap，把值写进交给容器运行时的容器配置，进程从自己的环境里读到。引用的 ConfigMap 或键不存在时，容器建不出来，状态是 `CreateContainerConfigError`。
+- **卷**：`configMap` 卷把每个键投成一个文件，文件名是键、内容是值；`items` 只挑其中几个键，这里只投 `train.yaml`。ConfigMap 卷的实现是节点上 Pod 卷目录里的一组普通文件。
+- **大小上限**：一个 ConfigMap 或 Secret 的数据合计不超过 1 MiB（`MaxSecretSize`，两者共用），放不下的配置（比如分词器文件）该放卷或镜像。
+
+### 2. 改了 ConfigMap，容器什么时候看到
+
+把 `train-config` 的 `LOG_LEVEL` 改成 `debug`、`lr` 改成 `1.0e-4` 再 `kubectl apply`，`trainer` 的输出里 `lr` 过一会儿变了，`LOG_LEVEL` 一直是 `info`。三种用法的更新语义不同：
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：改了 ConfigMap 之后，环境变量、configMap 卷和 subPath 三条路各发生什么
+flowchart TB
+    A["<b>kubectl apply 新的 train-config</b><br/>• API server 存下新版本"]
+    K["<b>节点上的 kubelet</b><br/>• watch 到新版本，更新本地缓存"]
+    E["<b>环境变量</b><br/>• 运行中的容器不受影响<br/>• 下一次建容器时才取到新值"]
+    V["<b>configMap 卷</b><br/>• 下一次同步这个 Pod 时重写（默认 1 到 1.5 分钟）<br/>• 写新时间戳目录 → 换 ..data → 删旧目录"]
+    SP["<b>subPath 挂载</b><br/>• 启动时绑定挂载的是当时那个文件<br/>• 之后永远是旧内容"]
+    APP{"进程会不会重读文件？"}
+    OK["<b>生效</b>"]
+    NO["<b>不生效</b><br/>• 要重建 Pod"]
+    A --> K
+    K --> E
+    K --> V
+    K --> SP
+    V --> APP
+    APP -->|"每次用时读，或监视 ..data"| OK
+    APP -->|"只在启动时读一次"| NO
+    classDef stale fill:#fdecea,stroke:#c62828;
+    classDef fresh fill:#e6f4ea,stroke:#2e7d32;
+    class E,SP,NO stale;
+    class V,OK fresh;
+```
+
+卷里的文件怎样在原地换掉，看目录里的符号链接（kubelet 的 [`AtomicWriter`](https://github.com/kubernetes/kubernetes/blob/v1.37.0/pkg/volume/util/atomic_writer.go)）：
+
+![改 train-config 前后，trainer 容器里环境变量、configMap 卷和 subPath 各看到什么](/img/in-post/kubernetes-native-baseline-configmap-update.svg)
+
+**说明**：
+
+- **环境变量只在建容器时取一次。**值已经写进进程的环境，改 ConfigMap 碰不到它。要让 `LOG_LEVEL` 变成 `debug`，得让容器重新建出来；Deployment 管的 Pod 用 `kubectl rollout restart deployment/<名字>` 按滚动的方式换一遍。
+- **卷里的文件是原地换的。**`/etc/train/train.yaml` 是指向 `..data/train.yaml` 的符号链接，`..data` 又指向一个带时间戳的隐藏目录。kubelet 更新时先写好一个新的时间戳目录，再把 `..data` 原子地改名指过去，最后删掉旧目录。进程读到的要么全是旧版本，要么全是新版本，不会读到写了一半的文件。
+- **卷的更新有延迟。**kubelet 默认 watch ConfigMap（`configMapAndSecretChangeDetectionStrategy: Watch`），但只在下一次同步这个 Pod 时重写卷。同步周期 `syncFrequency` 默认 1 分钟，每次再加最多 50% 的随机抖动，所以从 apply 到文件变化最长约一分半。
+- **文件换了，进程不一定重读。**多数训练脚本只在启动时读一次配置，文件换了也没用；要热更新，程序要每次用时重读，或者用 inotify 监视 `..data`。
+- **`subPath` 跟不上更新。**用 `subPath: train.yaml` 把单个文件挂到 `/app/train.yaml`，容器启动时绑定挂载的是当时时间戳目录里的那个文件；`..data` 换了，它还指着旧文件。
+- **`immutable: true` 让 ConfigMap 不能再改。**kubelet 不再 watch 它，集群里 ConfigMap 很多时能减轻 API server 的负担。要换配置就建一个新名字（常带内容的哈希后缀），改 Pod 模板去引用它；Pod 模板变了，Deployment 会按滚动更新换掉所有 Pod，改动有记录，也能回滚。
+
+device plugin 的时间片配置是 ConfigMap，插件只在启动时读它，所以[《GPU 共享与切分》](/gpu-sharing-and-partitioning-mig-mps-hami.html)里改了 ConfigMap 要重启插件。
+
+### 3. Secret：同样的注入方式，不等于加密
+
+Secret 的注入方式和 ConfigMap 一样：`secretKeyRef` / `envFrom` 作环境变量，或者 `secret` 卷。推理服务从 Hugging Face 拉权重要一个 token：
+
+```bash title="建一个 Secret，再把它读回来"
+kubectl -n ai-basics create secret generic hf-token --from-literal=HF_TOKEN=hf_example
+kubectl -n ai-basics get secret hf-token -o jsonpath='{.data.HF_TOKEN}'
+kubectl -n ai-basics get secret hf-token -o jsonpath='{.data.HF_TOKEN}' | base64 -d
+```
+
+第二条打出的是 `aGZfZXhhbXBsZQ==`，第三条解出来就是 `hf_example`。`data` 里的值只是 base64 编码，不是加密：能读这个对象的人就能拿到原文。
+
+一个 Secret 的值会出现在这些地方，每一处都要单独保护：
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：Secret hf-token 的值存在哪里、谁能读到
+flowchart TB
+    subgraph CP["控制面"]
+        direction TB
+        API["<b>API server</b><br/>• 对象里的 data 是 base64，不是密文"]
+        ETCD["<b>etcd</b><br/>• 默认按原样存（identity）<br/>• 配了 EncryptionConfiguration 才落盘加密"]
+        API -->|"写入"| ETCD
+    end
+    subgraph WHO["谁能读到原文"]
+        direction TB
+        R1["<b>有 get / list secrets 权限的身份</b><br/>• list 也返回值，不只是名字"]
+        R2["<b>能在这个命名空间建 Pod 的身份</b><br/>• 把任意 Secret 挂进自己的 Pod 再读出来<br/>• 能建 Deployment、Job 也算"]
+        R3["<b>能直接读 etcd 或其备份的人</b>"]
+    end
+    subgraph NODE["节点"]
+        direction TB
+        KL["<b>kubelet</b><br/>• 只取本节点 Pod 用到的 Secret"]
+        TMP["<b>secret 卷</b><br/>• tmpfs，在内存里，不写节点磁盘"]
+        ENV["<b>环境变量</b><br/>• kubectl exec 进容器能看到<br/>• 子进程会继承"]
+        KL --> TMP
+        KL --> ENV
+    end
+    API -->|"Pod 用到时下发"| KL
+    R1 -.->|"读对象"| API
+    R2 -.->|"挂进 Pod"| KL
+    R3 -.->|"读存储"| ETCD
+```
+
+**说明**：
+
+- **API server 和 etcd**：`data` 只是 base64。etcd 里默认也是原样存放：API server 的 [`EncryptionConfiguration`](https://kubernetes.io/docs/tasks/administer-cluster/encrypt-data/)（`--encryption-provider-config`）默认的 `identity` 不加密，要配 `aescbc`、`aesgcm`、`secretbox` 或 `kms` 才落盘加密。
+- **谁能读到原文**：RBAC 里对 `secrets` 有 `get` 或 `list` 的身份能直接读。容易漏的是第二条：能在一个命名空间里建 Pod（包括建 Deployment、Job 让控制器去建 Pod）的人，可以把这个命名空间的任何 Secret 挂进自己的 Pod 读出来（[Kubernetes 文档](https://kubernetes.io/docs/concepts/configuration/secret/)的警告）。所以 Secret 的边界其实是命名空间：不同团队的密钥放在不同命名空间，再用下一章的 Role 限制谁能在里面建 Pod。
+- **节点**：kubelet 只拿本节点 Pod 引用的 Secret；`secret` 卷是内存里的 tmpfs（实现是 `medium: Memory` 的 `emptyDir`，见 [`secret.go`](https://github.com/kubernetes/kubernetes/blob/v1.37.0/pkg/volume/secret/secret.go)），不写节点磁盘。作环境变量时，进程环境里一直有这个值，`kubectl exec … env` 能看到，子进程会继承。
+- **更新语义同 ConfigMap**：环境变量不变，卷原地换，`subPath` 跟不上，也能设 `immutable: true`。
+
+Secret 还有几种带固定字段的类型：`kubernetes.io/dockerconfigjson` 存私有镜像仓库的登录信息，Pod 的 `imagePullSecrets` 引用它；`kubernetes.io/tls` 存证书和私钥，Ingress / Gateway 的 HTTPS 用它。不写 `type` 时是 `Opaque`，内容随意。
+
+### 4. 小结
+
+- ConfigMap 放普通配置，Secret 放密钥；都能作环境变量或卷注入，合计不超过 1 MiB。
+- 环境变量在建容器时取一次；卷经 `..data` 符号链接原地换，默认最长约一分半；`subPath` 跟不上。文件换了，进程还要重读才生效。
+- Secret 只是 base64：etcd 要另配落盘加密，能在命名空间里建 Pod 的人能读到其中任何 Secret。
+
+## 十、身份与权限：Namespace、ServiceAccount 与 RBAC
 
 Namespace 给对象名字划范围、给配额划范围，但不隔离网络：不同命名空间的 Pod 默认可以互相访问，要隔离得另配 NetworkPolicy。
 
@@ -1213,7 +1369,7 @@ flowchart LR
 - **Role 限一个命名空间，ClusterRole 管全集群。**控制器要读所有命名空间的 Pod，就用 ClusterRole 加 ClusterRoleBinding。
 - **先分清是哪个身份没权限。**用户 `kubectl apply` 被拒和 Pod 里的进程读不到 API 是两个身份；报错里的 `User "system:serviceaccount:…"` 说明是后者。
 
-## 十、扩缩容：HPA、KEDA 与 Cluster Autoscaler
+## 十一、扩缩容：HPA、KEDA 与 Cluster Autoscaler
 
 扩容分两层：先决定要几个 Pod，再看节点够不够放这些 Pod。
 
@@ -1244,7 +1400,7 @@ Table: 三个扩缩容组件的分工
 
 实验结束，确认没有往 `ai-basics` 放入其他对象后，运行 `kubectl delete namespace ai-basics`；第七章打过的节点标签和污点用 `kubectl label node <节点名> accelerator-` 和 `kubectl taint node <节点名> dedicated-` 去掉。
 
-## 十一、本文小结
+## 十二、本文小结
 
 - **对象与控制器**
   - 组件只和 API server 通信；对象分 metadata、spec、status。
@@ -1261,10 +1417,15 @@ Table: 三个扩缩容组件的分工
   - selector 选 Pod，EndpointSlice 记录 ready 的后端；Headless Service 给每个 Pod 一个 DNS 名字。
 - **调度**
   - 按 requests 和单台节点的剩余量装箱；标签、污点与容忍决定资格；配额在创建时检查。
-- **存储、权限、扩缩容**
-  - `emptyDir` 跟 Pod、`hostPath` 跟节点、PVC 跟后端；ServiceAccount + RBAC 授权；HPA / KEDA 管副本，Cluster Autoscaler 管节点。
+- **存储**
+  - `emptyDir` 跟 Pod、`hostPath` 跟节点、PVC 跟后端。
+- **配置与密钥**
+  - ConfigMap、Secret 作环境变量或卷注入；环境变量建容器时取一次，卷经 `..data` 原地更新，`subPath` 跟不上。
+  - Secret 只是 base64；etcd 落盘加密要另配，能在命名空间里建 Pod 的人能读到其中的 Secret。
+- **权限、扩缩容**
+  - ServiceAccount + RBAC 授权；HPA / KEDA 管副本，Cluster Autoscaler 管节点。
 
-## 十二、自测
+## 十三、自测
 
 1. 用户改了 Deployment 的镜像，`metadata.generation` 已经变成 5，`status.observedGeneration` 还是 4，说明什么？
 
@@ -1322,8 +1483,25 @@ Table: 三个扩缩容组件的分工
 
    </details>
 
+8. `train-config` 改了 `LOG_LEVEL` 和 `train.yaml` 之后过了两分钟，容器没有重启。`$LOG_LEVEL`、`/etc/train/train.yaml`（configMap 卷）和用 `subPath` 挂的 `/app/train.yaml` 各是新值还是旧值？
+
+   <details markdown="1"><summary>答案</summary>
+
+   `$LOG_LEVEL` 是旧值：环境变量只在建容器时取一次。`/etc/train/train.yaml` 是新值：kubelet 在一到一分半钟内的下一次同步里写好新的时间戳目录，再把 `..data` 换过去（进程要重读文件才用得上）。`/app/train.yaml` 是旧值：`subPath` 绑定挂载的是启动时那个文件。
+
+   </details>
+
+9. 一个提交脚本的身份在 `team-a` 里能建 Deployment，但 Role 里没有对 `secrets` 的任何权限。它能拿到 `team-a` 里 `hf-token` 的原文吗？
+
+   <details markdown="1"><summary>答案</summary>
+
+   能。它可以建一个 Deployment，让 Pod 以卷或环境变量引用 `hf-token`，再从容器的输出里读出来；能在命名空间里建 Pod（直接或经控制器）就能读到其中任何 Secret。限制办法是把密钥放进别的命名空间，或者不给它建工作负载的权限。
+
+   </details>
+
 [^q0]: `kubectl apply` 把对象写进 API server（存在 etcd）；Deployment Controller 建 ReplicaSet，ReplicaSet Controller 按模板建 Pod；调度器给 Pod 选节点并写入 `spec.nodeName`；那台节点的 kubelet 看到后让 containerd 建沙箱和容器，再把状态写回 Pod。每一步都是一个组件 watch 对象、做决定、写回对象。详见[第二章](#二对象与控制器kubernetes-怎样工作)和[第三章](#三pod最小的运行单位)。
 [^q1]: Kubernetes 只要求每个 Pod 一个集群内唯一的 IP、Pod 之间不做 NAT，实现交给 CNI 插件。建沙箱时 containerd 调 CNI：建一对 veth，一端放进 Pod 改名 eth0，从本节点网段分一个地址。同节点的包经网桥 cni0 直达；跨节点时，flannel 的 VXLAN 后端把整个包封装进节点 IP 之间的 UDP 包（端口 8472），对端解开后内层地址不变；直接路由方案则在路由表里把对方网段指向对方节点。详见[第五章](#五pod-网络每个-pod-一个-ip)。
-[^q2]: Running 只说明容器已创建且在运行。Service 只把流量给 `Ready` 的 Pod，`Ready` 要求所有容器的 readinessProbe 通过；EndpointSlice 里该地址的 `ready` 跟随它变化。详见[第三章](#三pod最小的运行单位)和[第五章](#六service给一组-pod-一个稳定地址)。
-[^q3]: Indexed Job 只给每个 Pod 一个编号，Job Controller 按 `parallelism` 一次建出这些 Pod；调度器逐个给 Pod 选节点，不为整个 Job 同时预留位置，放不下的那个就 Pending。详见[第四章](#四工作负载谁来创建和替换-pod)和[第六章](#七调度pod-放到哪台节点)。
-[^q4]: 看卷的类型：`emptyDir` 随 Pod 消失；`hostPath` 只在新 Pod 落到同一台节点时读得到；PVC 可以被新 Pod 重新挂上，但还要满足访问模式，删 PVC 后数据是否保留看 `reclaimPolicy`。详见[第七章](#八存储换一个-pod数据还在不在)。
+[^q2]: Running 只说明容器已创建且在运行。Service 只把流量给 `Ready` 的 Pod，`Ready` 要求所有容器的 readinessProbe 通过；EndpointSlice 里该地址的 `ready` 跟随它变化。详见[第三章](#三pod最小的运行单位)和[第六章](#六service给一组-pod-一个稳定地址)。
+[^q3]: Indexed Job 只给每个 Pod 一个编号，Job Controller 按 `parallelism` 一次建出这些 Pod；调度器逐个给 Pod 选节点，不为整个 Job 同时预留位置，放不下的那个就 Pending。详见[第四章](#四工作负载谁来创建和替换-pod)和[第七章](#七调度pod-放到哪台节点)。
+[^q4]: 看卷的类型：`emptyDir` 随 Pod 消失；`hostPath` 只在新 Pod 落到同一台节点时读得到；PVC 可以被新 Pod 重新挂上，但还要满足访问模式，删 PVC 后数据是否保留看 `reclaimPolicy`。详见[第八章](#八存储换一个-pod数据还在不在)。
+[^q5]: 环境变量是 kubelet 建容器时从 ConfigMap 取的值，写进了进程的环境，运行中的容器不会变，要等容器重新建出来（Deployment 用 `kubectl rollout restart`）。以卷挂的文件会变：kubelet 在下一次同步 Pod 时（默认 1 到 1.5 分钟）写好新的时间戳目录，再把 `..data` 符号链接原子地换过去；但用 `subPath` 挂的单个文件跟不上，而进程若只在启动时读一次配置，文件换了也不生效。详见[第九章](#九配置与密钥configmap-与-secret)。

@@ -713,7 +713,7 @@ CV 选出 k=10，和事后在留出地区上最好的 k=30 相差不大（61,564
 
 配套代码：本文全部数字与图由 [`classical-ml/01_learning_and_generalization.py`](https://github.com/arganzheng/ai-learning-labs/blob/main/classical-ml/01_learning_and_generalization.py)（`fit` / `learncurve` / `split` / `groups` / `contamination` / `leak` / `biasvar` / `cv` / `pipeline` 九个子实验）与 [`case_01_housing_split.py`](https://github.com/arganzheng/ai-learning-labs/blob/main/classical-ml/case_01_housing_split.py)（第九章案例，第一次运行下载约 1 MB 数据）产生，CPU 上一分钟跑完。
 
-下一篇讲最简单的模型——线性回归：本文 `fit_poly` 里那一行 `lstsq` 到底解了什么方程，为什么它有闭式解，梯度下降怎么走到同一个答案，以及给系数加惩罚（Ridge / Lasso）之后曲线怎么变平滑。
+《线性回归》讲最简单的模型——线性回归：本文 `fit_poly` 里那一行 `lstsq` 到底解了什么方程，为什么它有闭式解，梯度下降怎么走到同一个答案，以及给系数加惩罚（Ridge / Lasso）之后曲线怎么变平滑。
 
 ## 十一、自测
 

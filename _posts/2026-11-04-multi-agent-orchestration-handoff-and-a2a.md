@@ -258,7 +258,7 @@ flowchart TB
 
 ### 3. 调试
 
-trace 从一条链变成一棵树（甚至图）：主会话 → 子会话 → 步骤。要能从主 agent 的一个错误结论追到是哪个 worker 的哪一步产生的——每个子会话的完整轨迹进日志（[《agent 运行时》](/agent-runtime-sessions-persistence-and-durable-execution.html)），跨会话的引用（子会话 id）进主会话的事件。L5 讲轨迹评测与可视化；这里的要求是**日志结构支持树**。DeepSeek Harness 的 `subagent` 接缝里"发现每个创建的子 agent"、Codex 的 `agent-graph-store` 都是为此。
+trace 从一条链变成一棵树（甚至图）：主会话 → 子会话 → 步骤。要能从主 agent 的一个错误结论追到是哪个 worker 的哪一步产生的——每个子会话的完整轨迹进日志（[《agent 运行时》](/agent-runtime-sessions-persistence-and-durable-execution.html)），跨会话的引用（子会话 id）进主会话的事件。《评测、可观测与可追溯》讲轨迹评测与可视化；这里的要求是**日志结构支持树**。DeepSeek Harness 的 `subagent` 接缝里"发现每个创建的子 agent"、Codex 的 `agent-graph-store` 都是为此。
 
 ### 4. 评测
 
@@ -266,7 +266,7 @@ trace 从一条链变成一棵树（甚至图）：主会话 → 子会话 → �
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
-%% 图：多 agent 的三层评测——先单独评每个角色（worker 给定子任务能不能完成，便宜、可复用单 agent 评测集），再评协调（lead 的分解是否合理、综合是否忠实于 worker 的返回），最后端到端；一次退化先看哪一层掉了，与 L3「检索与生成分开评」同一思路
+%% 图：多 agent 的三层评测——先单独评每个角色（worker 给定子任务能不能完成，便宜、可复用单 agent 评测集），再评协调（lead 的分解是否合理、综合是否忠实于 worker 的返回），最后端到端；一次退化先看哪一层掉了，与《检索与知识接入》「检索与生成分开评」同一思路
 flowchart TB
     E1["<b>① 角色能力</b><br/>• 每个 worker 单独跑子任务评测集<br/>• 便宜<br/>• 单 agent 方法"] --> E2["<b>② 协调</b><br/>• 给定同一任务：分解是否合理（覆盖、独立、粒度）<br/>• 给定同一批 worker 返回：综合是否忠实"]
     E2 --> E3["<b>③ 端到端</b><br/>• 全系统跑真实任务<br/>• 15 倍 token，少跑、按分布看"]

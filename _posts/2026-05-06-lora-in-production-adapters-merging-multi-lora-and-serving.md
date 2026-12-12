@@ -10,7 +10,15 @@ updated: 2026-10-10
 
 > **更新 @2026-09-30**：实验用 peft 0.21.1、transformers 5.17.0、bitsandbytes 0.50.2、PyTorch 2.14（CPU），模型 Qwen2.5-0.5B，adapter 是[《选参》](/lora-hyperparameters-rank-targets-alpha-lr-and-variants.html)训出的 `r16_all`（$$r = 16$$ 全部线性层）与 `r16_attn`（$$r = 16$$ 只挂 attention）。配套脚本 `ai-learning-labs/lora/03_deploy.py`（子实验 `files` / `merge` / `quant` / `multi` / `tokens`）。
 
-前两篇回答了"为什么"与"怎么配"，训出来的东西是一个目录：`adapter_config.json` 加一个几十 MB 的 `adapter_model.safetensors`。本文回答从这个目录到线上服务之间的每一个问题：文件里有什么、为什么新加的特殊 token 学不会、装回去与训练结束时是否一致、合并前后差多少、换一个量化过的底座差多少、两个 adapter 能不能同时挂或加起来、一个底座服务几十个客户的显存怎么算、为什么 DPO 用了 LoRA 就不用再放参考模型。
+前两篇回答了"为什么"与"怎么配"，训出来的东西是一个目录：`adapter_config.json` 加一个几十 MB 的 `adapter_model.safetensors`。本文回答从这个目录到线上服务之间的每一个问题：
+
+1. **adapter 文件里有什么，能装到哪些底座上？[^q0]**
+2. **为什么新加的特殊 token 学不会？[^q1]**
+3. **装回去与训练结束时是否一致，合并前后差多少？[^q2]**
+4. **换一个量化过的底座差多少？[^q3]**
+5. **两个 adapter 能不能同时挂，或者加起来？[^q4]**
+6. **一个底座服务几十个客户，显存怎么算？[^q5]**
+7. **为什么 DPO 用了 LoRA 就不用再放参考模型？[^q6]**
 
 ## 一、总览
 
@@ -368,3 +376,11 @@ Table: LoRA 上线前的检查项
    <details markdown="1"><summary>答案</summary>
    加载报错（rank 超过槽位）。改成 64 后槽位是 $$4 \times 167.8\text{M} \times 2 = 1.34$$ GB，原来是 $$4 \times 41.9\text{M} \times 2 = 0.34$$ GB，多 1 GB，从 KV cache 里扣——即使其他三个客户都是 $$r = 16$$，槽位也按最大秩预留。
    </details>
+
+[^q0]: 一个 `adapter_config.json`（$$r$$、`lora_alpha`、`target_modules`、底座名等）加一个只存各线性层 $$A$$、$$B$$ 的 `adapter_model.safetensors`：0.5B 上 336 个张量，BF16 下 17 MB；8B 上 84 MB。文件里没有 $$W$$，所以只能装回训练时的那个底座（同一权重换 BF16 / FP32 / NF4 可以，效果要重测）；换版本、换模型时形状对得上也能加载，`base_model_name_or_path` 不校验，结果不可预测。PiSSA / OLoRA 的 adapter 对着改过的 $$W_{res}$$，发布前要转换成对原始 $$W$$ 的普通 LoRA（秩变成 $$2r$$）。详见[第二章](#二adapter-文件里有什么)。
+[^q1]: LoRA 只挂线性层，`embed_tokens` 与 `lm_head` 冻结，adapter 默认也不保存它们，新 token 那一行从初始化到训完一个字节都不动（实测训一步改动为 0）。修法是 `trainable_token_indices={"embed_tokens": [id]}`，只训那几行（0.5B 上每行 896 个参数，一步改动 $$10^{-3}$$），或 `modules_to_save=["embed_tokens", "lm_head"]` 训整张表的副本（多 272M 参数，adapter 从 17 MB 变成 560 MB）。详见[第三章](#三新加的-token-为什么学不会)。
+[^q2]: 一致：装回去在验证集上的回复 loss 与训练结束时相同（都是 2.3943）。合并是 $$W \leftarrow W + \frac{\alpha}{r} BA$$，前后 logits 最大差 $$3.28 \times 10^{-4}$$（logits 量级 10），是 FP32 舍入；BF16 权重要升到 FP32 加完再转回，否则 $$\Delta W$$ 的有效位会丢。合并后 CPU 上一次前向 65 → 53 ms，模型与底座一样大。详见[第四章](#四加载与合并数值上等价到什么程度)。
+[^q3]: 与底座的量化误差同量级：FP32 → NF4 底座训练前差 0.084；FP32 上训的 adapter 在 FP32 底座上带来 −0.099，装到 NF4 底座上仍带来 −0.092（2.4860），先合并再 NF4 量化是 2.4854；对着 NF4 底座训的 QLoRA adapter 在 NF4 上是 2.4663，好 0.02。adapter 不失效，但换精度后要在验证集上重测。详见[第五章](#五量化底座与-adapter-的失配)。
+[^q4]: 能同时挂：每个 `lora.Linear` 按 adapter 名存一组 $$A$$、$$B$$，`set_adapter` 只改激活列表，零拷贝切换，切过去的验证 loss 与那次训练当场算的相同（2.3943 / 2.4113）。能加：`add_weighted_adapter` 的 `cat` 精确等于 $$\sum B_i A_i$$（秩变成 $$\sum r_i$$），`svd` 先求和再截秩，`linear` 算的是 $$(\sum w_i B_i)(\sum w_i A_i)$$、带交叉项，只适合同一任务的 checkpoint。两个同任务 adapter 合成后落在两者之间（2.3992 / 2.4065 / 2.4063），不好于较好的那个。详见[第六章](#六多个-adapter切换合成参考模型)。
+[^q5]: 一个底座加 $$N$$ 个 adapter：8B、50 个客户是 16 GB + 50 × 84 MB ≈ 20 GB，合并成 50 份模型是 800 GB；同一个 batch 里可以混多个客户，vLLM 用 SGMV / BGMV kernel 按 adapter 分组做瘦矩阵乘。显存按 `max_loras × max_lora_rank` 预留槽位：8B 全部线性层、`max_loras=8`、`max_lora_rank=64` 是 $$8 \times 167.8\text{M} \times 2$$ B ≈ 2.7 GB，从 KV cache 的预算里扣。详见[第七章](#七multi-lora-服务的账)。
+[^q6]: LoRA 训练开始时 $$B = 0$$，策略就是底座本身，所以参考模型 $$\pi_{ref}$$ 就是关掉 adapter 的同一个模型：`with model.disable_adapter()` 下验证回复 loss 是 2.4936，与底座逐位相同。`trl` 在模型是 `PeftModel` 且没传 `ref_model` 时就这样做，8B 上省一整份 16 GB 的权重；参考前向本身没有省。详见[第六章](#六多个-adapter切换合成参考模型)。

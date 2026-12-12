@@ -114,7 +114,7 @@ Table: nn.Module 的四个机制
 
 Table: 本文的章节安排
 
-Optimizer、DataLoader、训练循环、混合精度和 checkpoint 在下一篇[《训练系统》](/pytorch-training-system-optimizer-dataloader-and-checkpoint.html)。
+Optimizer、DataLoader、训练循环、混合精度和 checkpoint 在[《训练系统》](/pytorch-training-system-optimizer-dataloader-and-checkpoint.html)。
 
 ## 二、实例里有什么：三张登记表
 

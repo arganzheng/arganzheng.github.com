@@ -502,7 +502,7 @@ Table: 常见误区与正确说法
 
    <details markdown="1"><summary>答案</summary>
 
-   《GEMM》：128×128 对 HBM 的 $$I = 32$$，FP32 ridge 10，compute-bound。《Tensor Core》：Tensor Core 把 ridge 推到 156，$$I = 32$$ 回到斜线左边，需要更大的复用——128×128×32 的 k-tile 与 64×64 warp tile——以及 L2 挡掉重读。[《Triton》](/triton-block-level-programming.html)：GROUP_SIZE_M swizzle 让一波 108 个 program 的工作集从约 36 MiB 压到约 22 MiB 装进 40 MB L2，实际 HBM 流量接近 100.7 MB 的最小值；[《硬件结构与 Roofline》](/gpu-architecture-and-roofline.html)早已说明 GEMM 只有 tile 足够大、L2 复用足够时才真正 compute-bound。
+   《GEMM》：128×128 对 HBM 的 $$I = 32$$，FP32 ridge 10，compute-bound。《Tensor Core》 把 ridge 推到 156，$$I = 32$$ 回到斜线左边，需要更大的复用——128×128×32 的 k-tile 与 64×64 warp tile——以及 L2 挡掉重读。[《Triton》](/triton-block-level-programming.html)：GROUP_SIZE_M swizzle 让一波 108 个 program 的工作集从约 36 MiB 压到约 22 MiB 装进 40 MB L2，实际 HBM 流量接近 100.7 MB 的最小值；[《硬件结构与 Roofline》](/gpu-architecture-and-roofline.html)早已说明 GEMM 只有 tile 足够大、L2 复用足够时才真正 compute-bound。
 
    </details>
 

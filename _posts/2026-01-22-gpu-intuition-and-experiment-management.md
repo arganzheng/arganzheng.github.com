@@ -70,7 +70,8 @@ Table: H100 的两个数字：算力与带宽
 | 四 | 显存的四块 | 训练与推理各是哪块大<br/>KV cache<br/>OOM 归因 |
 | 五 | kernel、stream 与 profiler | 三个概念；读一张 profiler 表 |
 | 六 | 实验管理 | 最小记录的七项<br/>工具各管哪项<br/>随机性 |
-| 七 | 自测 | 五道题 |
+| 七 | 本文小结 | 规则与数字小结表<br/>落地顺序 |
+| 八 | 自测 | 五道题 |
 
 Table: 本文的章节安排
 
@@ -131,7 +132,7 @@ prefill 把 prompt 的 4096 个 token 一起过模型。算力用第二章那条
 - 把 FFN 做大（$$d_{ff}$$ 翻倍）：参数与 FLOPs 同比涨，decode 每 token 多读一倍权重——memory-bound 的时间翻倍；
 - 换成 MoE（每 token 只激活一部分专家）：FLOPs 降、**全部专家的权重都要驻留在显存里**；每步实际读多少取决于 batch——batch 1 只读被选中的几个专家，batch 大了几乎所有专家都会被某个 token 选中、读的字节趋近全部权重——所以"稀疏省算量不省显存、大 batch 下也不省访存"（《[现代 LLM 结构（06）：MoE 的路由、激活参数量与通信形态](/moe-compute-and-communication.html)》）；
 - 上下文变长：attention 的 $$QK^T$$ 与 $$T^2$$ 成正比，KV cache 与 $$T$$ 成正比（下一章）；
-- 量化到 4 bit：decode 读的字节降到 1/4，memory-bound 的时间也降到 1/4——这是量化对推理有效的根本原因（L6）。
+- 量化到 4 bit：decode 读的字节降到 1/4，memory-bound 的时间也降到 1/4——这是量化对推理有效的根本原因（《高效推理与压缩》）。
 
 ## 四、显存的四块
 
@@ -140,23 +141,23 @@ prefill 把 prompt 的 4096 个 token 一起过模型。算力用第二章那条
 | 块 | 大小由什么决定 | 训练 | 推理 |
 |---|---|---|---|
 | 权重 | 参数量 × 字节 / 参数 | bf16 2 字节 | bf16 2 字节；量化后 1 或 0.5 |
-| 梯度与优化器状态 | 可训练参数量 × 14 字节（上一篇：梯度 2 + fp32 主权重 4 + AdamW 两个矩 8）。两者放在一块是因为它们都只在训练时存在、都随**可训练**参数量线性增长——LoRA 把这一块从 8B 缩到 41.9M 的原因就在这里 | 全量微调时的大头 | 无 |
+| 梯度与优化器状态 | 可训练参数量 × 14 字节（[《Hugging Face 生态》](/hugging-face-ecosystem-six-libraries-and-a-lora-sft.html)：梯度 2 + fp32 主权重 4 + AdamW 两个矩 8）。两者放在一块是因为它们都只在训练时存在、都随**可训练**参数量线性增长——LoRA 把这一块从 8B 缩到 41.9M 的原因就在这里 | 全量微调时的大头 | 无 |
 | 激活 | batch × 序列长度 × 层数 × hidden；反向要保存 | 长序列大 batch 时的大头；checkpointing 可换 | 只有当前层，很小 |
 | KV cache | batch × 序列长度 × 层数 × $$2 \times n_{kv} \times d_{head}$$ × 字节 | 无 | 长上下文、高并发时的大头；GQA / MLA 就是为了压它 |
 
 Table: 显存的四块：大小由什么决定
 
-前三块上一篇讲过。第四块 **KV cache** 是推理特有的：生成第 $$t$$ 个 token 时要看前面所有 token 的 key 与 value（《[算法工程师的数学（04）：概率入门——语言模型是一个条件分布](/probability-basics-language-model-as-conditional-distribution.html)》：条件不变、缓存有效），所以把它们存下来。每个 token、每层存 $$2 \times n_{kv} \times d_{head}$$ 个数；Llama-3-8B（$$n_{kv} = 8$$、$$d_{head} = 128$$、32 层、bf16）：每个 token $$2 \times 8 \times 128 \times 32 \times 2 = 131$$ KB，一个 8K 的上下文 1 GB，并发 64 个这样的请求 64 GB——**比权重还大**。这就是 GQA（Llama-3 用 8 个 kv 头而不是 32 个，KV cache 缩到 1/4）与 MLA（DeepSeek）的动机。精确公式在《现代 LLM 结构》的[《Attention 变体与 KV cache》](/attention-variants-and-kv-cache.html)。
+前三块《Hugging Face 生态》讲过。第四块 **KV cache** 是推理特有的：生成第 $$t$$ 个 token 时要看前面所有 token 的 key 与 value（《[算法工程师的数学（04）：概率入门——语言模型是一个条件分布](/probability-basics-language-model-as-conditional-distribution.html)》：条件不变、缓存有效），所以把它们存下来。每个 token、每层存 $$2 \times n_{kv} \times d_{head}$$ 个数；Llama-3-8B（$$n_{kv} = 8$$、$$d_{head} = 128$$、32 层、bf16）：每个 token $$2 \times 8 \times 128 \times 32 \times 2 = 131$$ KB，一个 8K 的上下文 1 GB，并发 64 个这样的请求 64 GB——**比权重还大**。这就是 GQA（Llama-3 用 8 个 kv 头而不是 32 个，KV cache 缩到 1/4）与 MLA（DeepSeek）的动机。精确公式在《现代 LLM 结构》的[《Attention 变体与 KV cache》](/attention-variants-and-kv-cache.html)。
 
 ### 2. OOM 归因
 
-一个 OOM，先问它落在哪一块——用上一篇的表加上这里的 KV cache，按"改了什么之后开始 OOM"倒推：
+一个 OOM，先问它落在哪一块——用[《Hugging Face 生态》](/hugging-face-ecosystem-six-libraries-and-a-lora-sft.html)的表加上这里的 KV cache，按"改了什么之后开始 OOM"倒推：
 
 - **参数量没变、batch 没变、只是序列变长了** → 训练时是激活（与序列长度成正比，长序列下还有 $$T^2$$ 的 attention 分数矩阵），推理时是 KV cache（每个 token 131 KB，8K 上下文 1 GB）。对策：训练开 gradient checkpointing 或减 batch；推理减并发或换 GQA / 量化 KV。
 - **换了优化器**（比如 SGD → AdamW，或加了 8-bit 优化器又拿掉） → 优化器状态。AdamW 每个可训练参数 8 字节，SGD 是 0。
 - **加了 LoRA 还是 OOM** → 不是参数与状态的问题——LoRA 已经把那一块缩到几十 MB——看激活。LoRA 不减少激活：前向经过的层一样多、保存的中间量一样大。对策同第一条。
 - **训练能跑、生成时 OOM** → 两种可能：忘了 `torch.no_grad()`，每一步的中间量都被保存等 backward；或者并发太高，KV cache 把显存吃满。
-- **第一步就 OOM、什么都没改** → 权重本身放不下：算一下参数量 × 字节 / 参数，看这张卡够不够；不够就换更小的模型、量化、或多卡（上一篇）。
+- **第一步就 OOM、什么都没改** → 权重本身放不下：算一下参数量 × 字节 / 参数，看这张卡够不够；不够就换更小的模型、量化、或多卡（《Hugging Face 生态》）。
 
 这张表能解释绝大多数 OOM；剩下的用第五章的 profiler 看每个算子的显存变化。
 
@@ -238,9 +239,33 @@ seed 1:      3.378334 → 与 seed 0 差 0.1404，这就是'单个数字不算�
 
 这一章是横切"实验方法论"的物质基础——方法论讲"怎么设计实验才能得出可信的结论"，这里讲"用什么工具把实验记下来"。工具很便宜（W&B 一行 `wandb.init`、Hydra 一个装饰器），贵的是习惯：**每次实验先想"三个月后怎么复现它"**。
 
+## 七、本文小结
+
+| 项 | 规则 | 数字（H100、Llama-3-8B bf16） |
+|---|---|---|
+| 两个上限 | 算术强度低于 ridge 受带宽限制，高于受算力限制 | 989 TFLOPS、3.35 TB/s，ridge ≈ 295 FLOP/字节 |
+| decode | 每个权重只做 2 次 FLOP，强度 ≈ batch；batch 到 ridge 之前时间几乎不变 | batch 1：4.8 ms、209 token/s；batch 128：26,700 token/s |
+| prefill 与训练 | 权重读一次被所有 token 共享，受算力限制；效率看 MFU | 4096 token 的 prefill 66 TFLOP、约 67 ms；好的训练 MFU 40–50% |
+| 显存四块 | 权重、梯度与优化器状态、激活、KV cache；OOM 先问落在哪一块 | 可训练参数每个 14 字节；KV cache 每 token 131 KB，8K 上下文 1 GB |
+| profiler | 矩阵乘与 attention 应占大头；小算子多是 launch 开销；GPU 时间要同步后再量 | 小 Transformer 一步：`mm` 25%、attention 前后向 26% |
+| 实验记录 | run id、commit、配置、数据版本、seed、环境、指标七项 | 换 seed，20 步训练的 loss 差 0.14 |
+
+Table: GPU 直觉与实验管理的规则与数字小结
+
+- 「为什么慢」先放到 Roofline 上：decode 受带宽限制，量化与大 batch 有效，算力再高也没用；prefill 与训练受算力限制，看 MFU。
+- 「为什么 OOM」按改了什么倒推到四块之一：序列变长是激活或 KV cache，换优化器是优化器状态，第一步就 OOM 是权重。
+- 「能不能复现」取决于当时记没记：七项写进一个 JSON，复现就是重跑一条命令；单个 seed 的数字不算结论。
+
+**落地顺序**：
+
+1. 遇到慢：先算这一段的算术强度，和 ridge 比，判断该加 batch、量化，还是看 MFU。
+2. 遇到 OOM：按「改了什么」对到显存四块之一，再决定减 batch、开 checkpointing、换优化器或换卡。
+3. 要知道时间花在哪：用 `torch.profiler` 跑一步，看矩阵乘与 attention 是否占大头。
+4. 每次实验启动时写下七项记录，至少跑两个 seed。
+
 配套代码：本文的数字（batch 与吞吐的几个点、profiler 表、一次实验记录）由 [`algorithm-tooling/05_profiler_and_record.py`](https://github.com/arganzheng/ai-learning-labs/blob/main/algorithm-tooling/05_profiler_and_record.py) 产生，CPU 可跑；复现时去拉它，读本文不需要。
 
-## 七、自测
+## 八、自测
 
 1. 一张卡带宽 2 TB/s、算力 500 TFLOPS：ridge 是多少？一个 70B bf16 模型 batch 1 decode 的时间下限？
 

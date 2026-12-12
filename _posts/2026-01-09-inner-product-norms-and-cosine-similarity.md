@@ -8,7 +8,7 @@ catalog: true
 updated: 2026-09-17
 ---
 
-上一篇说一个 token 是一个向量。这一篇回答：**两个向量怎么比较？[^q0]**"这个 token 该看那个 token 多少"（attention）、"这段文本和查询有多相关"（检索）、"这两张图和这两句话配不配"（CLIP）、"量化后的权重离原来差多远"（压缩）、"参数是不是太大了"（正则化）——五个看起来不同的问题，用的是同一套只有三个词的语言：**内积、范数、余弦相似度**。
+[《向量、矩阵与形状》](/vectors-matrices-shapes-and-flops.html)说一个 token 是一个向量。这一篇回答：**两个向量怎么比较？[^q0]**"这个 token 该看那个 token 多少"（attention）、"这段文本和查询有多相关"（检索）、"这两张图和这两句话配不配"（CLIP）、"量化后的权重离原来差多远"（压缩）、"参数是不是太大了"（正则化）——五个看起来不同的问题，用的是同一套只有三个词的语言：**内积、范数、余弦相似度**。
 
 全篇的核心问题是：
 
@@ -86,7 +86,7 @@ $$
 \langle a, b \rangle = a^T b = \sum_{i=1}^{d} a_i b_i
 $$
 
-$$a^T b$$ 这个写法用上一篇的形状规则读：$$a^T$$ 是 $$[1, d]$$，$$b$$ 是 $$[d, 1]$$，乘起来是 $$[1, 1]$$——一个标量。所以**内积是矩阵乘法的最小情形**：一行乘一列。
+$$a^T b$$ 这个写法用[《向量、矩阵与形状》](/vectors-matrices-shapes-and-flops.html)的形状规则读：$$a^T$$ 是 $$[1, d]$$，$$b$$ 是 $$[d, 1]$$，乘起来是 $$[1, 1]$$——一个标量。所以**内积是矩阵乘法的最小情形**：一行乘一列。
 
 **例子**：$$a = (1, 2, 3)$$，$$b = (4, -1, 2)$$，$$\langle a, b \rangle = 1 \cdot 4 + 2 \cdot (-1) + 3 \cdot 2 = 8$$。
 
@@ -120,7 +120,7 @@ $$
 S = QK^T \in \mathbb{R}^{T \times T}, \qquad S_{ij} = q_i^T k_j
 $$
 
-用形状规则：$$[T, d_h] \times [d_h, T] \to [T, T]$$，一张 $$T \times T$$ 的表，第 $$i$$ 行是第 $$i$$ 个 token 对所有 token 的分数。上一篇第三章说"矩阵乘法的第三种看法是相似度表"，说的就是它。
+用形状规则：$$[T, d_h] \times [d_h, T] \to [T, T]$$，一张 $$T \times T$$ 的表，第 $$i$$ 行是第 $$i$$ 个 token 对所有 token 的分数。[《向量、矩阵与形状》](/vectors-matrices-shapes-and-flops.html)第三章说"矩阵乘法的第三种看法是相似度表"，说的就是它。
 
 $$S$$ 随后除以 $$\sqrt{d_h}$$ 再过 softmax 变成概率。为什么要除：内积是 $$d_h$$ 项之和，$$d_h$$ 越大、和的典型大小越大（每一项随机正负时，和的量级约为 $$\sqrt{d_h}$$ 倍的单项），$$d_h = 128$$ 时分数会比 $$d_h = 1$$ 时大约 11 倍，直接过 softmax 就会一头独大；除以 $$\sqrt{d_h}$$ 正好把这个增长抵消——这就是 "scaled dot-product attention" 里 scaled 的含义。[《概率入门》](/probability-basics-language-model-as-conditional-distribution.html)用方差把这句话算清楚，[《从最大似然到交叉熵》](/from-maximum-likelihood-to-cross-entropy.html)解释 softmax。
 
@@ -267,7 +267,7 @@ $$
 |---|---|---|---|---|
 | 长度 / 归一化 | $$\lVert a \rVert_2$$，$$\hat a = a / \lVert a \rVert$$ | **一个向量**有多长；除掉它只剩方向 | $$a = (3, 4)$$，$$\lVert a \rVert = 5$$，$$\hat a = (0.6, 0.8)$$ | 余弦相似度、QK-norm、LayerNorm / RMSNorm 的分母 |
 | 正则化项 | $$\frac{\lambda}{2} \lVert W \rVert_F^2$$，$$\lVert w \rVert_1$$ | **参数本身**有多大——加进 loss 里，告诉优化器"别让参数长太大" | 一个 $$4096 \times 4096$$ 的权重，元素典型大小 0.02，$$\lVert W \rVert_F^2 \approx 1677 \text{万} \times 0.02^2 \approx 6700$$ | weight decay、Lasso |
-| 误差度量 | $$\lVert W - \hat W \rVert_F$$，$$\lVert WX - \hat W X \rVert_F$$ | **两个东西的差**有多大——原件与近似件之间的距离 | int8 量化一行 4096 个权重，每个误差约 $$\pm 0.0002$$，$$\lVert w - \hat w \rVert_2 \approx 0.0002 \times \sqrt{4096} \approx 0.013$$ | 量化误差、低秩近似误差（下一篇） |
+| 误差度量 | $$\lVert W - \hat W \rVert_F$$，$$\lVert WX - \hat W X \rVert_F$$ | **两个东西的差**有多大——原件与近似件之间的距离 | int8 量化一行 4096 个权重，每个误差约 $$\pm 0.0002$$，$$\lVert w - \hat w \rVert_2 \approx 0.0002 \times \sqrt{4096} \approx 0.013$$ | 量化误差、低秩近似误差（《正交与旋转、特征值与 SVD》） |
 
 Table: 范数的三个身份：量的对象不同、出现的位置不同
 
@@ -323,7 +323,7 @@ Table: 范数的三个身份：量的对象不同、出现的位置不同
 
    </details>
 
-下一篇讲矩阵的两种"好性质"：正交（保持内积——RoPE 为什么能编码相对位置）与低秩（少数方向解释全部——LoRA 为什么能用半个百分点的参数微调）。
+《正交与旋转、特征值与 SVD》讲矩阵的两种"好性质"：正交（保持内积——RoPE 为什么能编码相对位置）与低秩（少数方向解释全部——LoRA 为什么能用半个百分点的参数微调）。
 
 [^q0]: 用三个词：**内积**（同时含方向与大小）、**范数**（只量大小）、**余弦相似度**（只比方向，等于内积除以两个长度）。attention、检索、CLIP、量化误差、正则化五个问题用的都是这三样。详见[第二](#二内积)至[四章](#四余弦相似度)。
 [^q1]: 三种：内积、范数、余弦相似度。余弦是归一化后的内积，所以向量都归一化之后两者一样。详见[第二](#二内积)至[四章](#四余弦相似度)。

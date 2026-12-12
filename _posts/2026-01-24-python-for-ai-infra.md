@@ -12,7 +12,7 @@ updated: 2026-11-16
 
 《Python 在 AI-Infra：从语言机制到生产交付》包含**十四篇正文，另有一篇总结自测**，分成七个部分（语言机制六篇、类型系统三篇，其余各一篇），面向有后端工程经验（尤其是 Java 背景）、准备转向 AI-Infra 方向的工程师，系统梳理这个方向真正需要的 Python 能力：语言核心机制、类型系统与数据契约、并发与异步、反射与元编程、内存管理、测试与调试、以及工程化交付。
 
-[《AI 算法工程师学习地图》](/ai-algorithm-engineer-learning-roadmap.html) L1 的[《算法工程师的工具箱》](/tooling-for-ai-algorithm-engineers.html)只讲训练代码里用到的 Python 子集；想看语言机制与运行时的算法工程师，可以按需读本系列。
+[《AI 算法工程师学习地图》](/ai-algorithm-engineer-learning-roadmap.html)的[《算法工程师的工具箱》](/tooling-for-ai-algorithm-engineers.html)只讲训练代码里用到的 Python 子集；想看语言机制与运行时的算法工程师，可以按需读本系列。
 
 这个系列不是 Python 语法教程，也不是技巧集合，而是试图回答一个问题：
 

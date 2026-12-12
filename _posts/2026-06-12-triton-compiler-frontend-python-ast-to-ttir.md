@@ -623,7 +623,7 @@ Table: Combine.cpp 的 pattern
 8. TTIR 用 MLIR 内建 `tensor` 类型（元素可为 `!tt.ptr`），只定义 MLIR 没有的 op（指针、访存、`dot`、带 Region 的 `reduce` / `scan`、程序坐标），算术全部借 `arith` / `math`，控制流借 `scf`。
 9. `make_ttir` 八个 pass：内联 → （<sm90）描述符改指针 → canonicalize → `Combine`（`addptr` 链合并、`dot + add` 折叠等）→ 广播重排 → CSE → 删死函数 → 循环展开。全部是 pattern rewrite，全部是把用户写法规范成后续 pass 认得的形状。
 
-前端产出的 TTIR 里，函数参数上挂着 `tt.divisibility = 16`，`stride_ak = 1` 已经折叠进了地址运算，`a_ptrs` 仍是隔着 `broadcast` 的两个 `addptr`。这些信息接下来要被一个分析消费：对 IR 里每一个整数和指针张量，沿每一维推出它的元素值有什么规律——最大 2 幂因子是多少、连续递增的段有多长、相等的段有多长。这个分析叫 `AxisInfo`，[《layout 系统与 Linear Layout》](/triton-compiler-layouts-and-linear-layout.html)的 Coalesce 靠它选 layout，[《TritonGPU 到 LLVM 的下降》](/triton-compiler-lowering-tritongpu-to-llvm.html)的 load / store lowering 靠它决定向量宽度。下一篇专讲它：三个属性的精确定义、每种 op 的传递规则、它建在 MLIR 数据流框架上的方式，以及信息是怎样在一次不经意的运算里丢掉的。
+前端产出的 TTIR 里，函数参数上挂着 `tt.divisibility = 16`，`stride_ak = 1` 已经折叠进了地址运算，`a_ptrs` 仍是隔着 `broadcast` 的两个 `addptr`。这些信息接下来要被一个分析消费：对 IR 里每一个整数和指针张量，沿每一维推出它的元素值有什么规律——最大 2 幂因子是多少、连续递增的段有多长、相等的段有多长。这个分析叫 `AxisInfo`，[《layout 系统与 Linear Layout》](/triton-compiler-layouts-and-linear-layout.html)的 Coalesce 靠它选 layout，[《TritonGPU 到 LLVM 的下降》](/triton-compiler-lowering-tritongpu-to-llvm.html)的 load / store lowering 靠它决定向量宽度。《Triton 编译器（二）》专讲它：三个属性的精确定义、每种 op 的传递规则、它建在 MLIR 数据流框架上的方式，以及信息是怎样在一次不经意的运算里丢掉的。
 
 ## 八、自测
 

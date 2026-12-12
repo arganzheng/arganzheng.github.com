@@ -197,7 +197,7 @@ $$
 \text{Cov}(g_B) \approx \frac{1}{B}\, \Sigma, \qquad \Sigma = \text{Cov}_i(\nabla \ell_i)
 $$
 
-一步 SGD $$\theta \leftarrow \theta - \eta g_B$$ 于是等于"沿真梯度走 $$\eta$$，再加一个方差为 $$\eta^2 \Sigma / B$$ 的随机扰动"。噪声不全是坏事——它帮助逃离鞍点、有正则化效果（下一篇）——但它决定了 $$\eta$$ 的上限：噪声的尺度 $$\eta / \sqrt{B}$$ 太大，参数就在最优点附近乱跳而不收敛。
+一步 SGD $$\theta \leftarrow \theta - \eta g_B$$ 于是等于"沿真梯度走 $$\eta$$，再加一个方差为 $$\eta^2 \Sigma / B$$ 的随机扰动"。噪声不全是坏事——它帮助逃离鞍点、有正则化效果（《正则化与泛化》）——但它决定了 $$\eta$$ 的上限：噪声的尺度 $$\eta / \sqrt{B}$$ 太大，参数就在最优点附近乱跳而不收敛。
 
 ### 2. 线性 scaling 规则
 
@@ -318,7 +318,7 @@ $$\epsilon$$（默认 $$10^{-8}$$）防止除零，也在 $$\sqrt{v} \ll \epsilo
 
 ### 4. 代价
 
-两个与参数同形状的状态，fp32 下 8 字节 / 参数。加上混合精度训练里的 fp32 主权重（现代 LLM 结构的《浮点格式、数值稳定性与混合精度》）4 字节，就是 [L1 工具箱系列](/tooling-for-ai-algorithm-engineers.html)那张显存账里 16 字节的 12。Llama-3-8B：$$m$$ 与 $$v$$ 共 $$8.03 \times 10^9 \times 8 = 64$$ GB。第九章的小网络也一样：参数 795 KiB，Adam 状态 1590 KiB。
+两个与参数同形状的状态，fp32 下 8 字节 / 参数。加上混合精度训练里的 fp32 主权重（现代 LLM 结构的《浮点格式、数值稳定性与混合精度》）4 字节，就是 [《算法工程师的工具箱》系列](/tooling-for-ai-algorithm-engineers.html)那张显存账里 16 字节的 12。Llama-3-8B：$$m$$ 与 $$v$$ 共 $$8.03 \times 10^9 \times 8 = 64$$ GB。第九章的小网络也一样：参数 795 KiB，Adam 状态 1590 KiB。
 
 ## 五、AdamW 与 L2 正则的区别
 
@@ -356,7 +356,7 @@ $$W_1$$ 的梯度很小（$$\sqrt{v}$$ 均值约 $$10^{-3}$$），而 $$\lambda\
 
 ### 1. Warmup 为什么必不可少
 
-第四章第 2 节给了根本原因：Adam 训练初期 $$v$$ 不可靠，更新量取最大值 $$\eta \cdot \text{sign}(g)$$。此时如果 $$\eta$$ 就是峰值，所有参数同时以最大步长向各自梯度的方向跳，深网络里这会立刻把上一篇建立的平衡打破。Warmup 在前几百到几千步把 $$\eta$$ 从 0 线性升到峰值，给 $$v$$ 时间学到真实尺度。上一篇的 Post-Norm 初期梯度大，是 warmup 的第二个理由。
+第四章第 2 节给了根本原因：Adam 训练初期 $$v$$ 不可靠，更新量取最大值 $$\eta \cdot \text{sign}(g)$$。此时如果 $$\eta$$ 就是峰值，所有参数同时以最大步长向各自梯度的方向跳，深网络里这会立刻把[《训练为什么不稳定》](/initialization-normalization-and-residual.html)建立的平衡打破。Warmup 在前几百到几千步把 $$\eta$$ 从 0 线性升到峰值，给 $$v$$ 时间学到真实尺度。《训练为什么不稳定》的 Post-Norm 初期梯度大，是 warmup 的第二个理由。
 
 第九章在 64 层 Pre-Norm 网络上、Adam $$\beta_2 = 0.95$$：
 
@@ -591,7 +591,7 @@ Table: 线性 scaling 规则的完整数字
 - **调度**：warmup 让 $$v$$ 先学到尺度（$$\eta = 10^{-2}$$ 无 warmup 时 loss 冲到 4.59，有则 1.26）；cosine 衰减到 10%；WSD 更灵活；衰减阶段是 loss 大幅下降的阶段；峰值 $$\eta$$ 随宽度减小，$$\mu$$P 把它做成规则。
 - **裁剪**到全局范数 1.0 限制步长上界，SGD 下一个坏 batch 不裁剪 loss 跳 6 倍，裁剪后无感；Adam 下损伤小但可见；梯度范数曲线是第二重要的诊断曲线。
 - 混合精度 + AdamW 的 16 字节 / 参数里 12 字节是优化器的；8-bit Adam、Adafactor 各省多少；Muon 一类用更多曲率信息换步数。
-- 下一篇：有了能稳定训练的网络与优化器，为什么参数比样本多得多却不过拟合——以及什么时候会。
+- 《正则化与泛化》：有了能稳定训练的网络与优化器，为什么参数比样本多得多却不过拟合——以及什么时候会。
 
 配套代码：[`deep-learning-foundations/03_optimizers.py`](https://github.com/arganzheng/ai-learning-labs/blob/main/deep-learning-foundations/03_optimizers.py)——六个实验各是一个子命令（`compare` / `bias` / `warmup` / `adamw` / `scaling` / `clip`）；[`case_03_optimizers_mnist.py`](https://github.com/arganzheng/ai-learning-labs/blob/main/deep-learning-foundations/case_03_optimizers_mnist.py) 画学习率扫描、warmup 与调度曲线；[`case_06_optimizer_toys.py`](https://github.com/arganzheng/ai-learning-labs/blob/main/deep-learning-foundations/case_06_optimizer_toys.py)——本篇各节的玩具（`one-step` / `bias-correction` / `grad-accum` / `warmup`）与配图；优化器实现在 `dlf/optim.py`。
 

@@ -10,7 +10,7 @@ updated: 2026-12-11
 
 > **更新 @2026-12-11**：本文所在系列按学习地图的阅读顺序排到这个日期，版本没有回退：文中引用的 SGLang v0.5.19（2026-09-03）发布于本文日期之后。
 
-上一篇算出 FLUX.1-dev 一步 74 TFLOPs、eager 下 MFU 只有 0.31。这一篇讨论**不改变这 74 TFLOPs**（或改变得可控）的全部单卡手段：让同样的 FLOPs 跑得更快（换 attention 后端、编译、量化到 FP8 / INT4 用更快的 Tensor Core），以及让 31.5 GiB 的权重装进 24 GB 的卡（三段的 offload、逐层 offload、VAE 分块）。它们在账上改的是 $$\eta$$ 与字节，不是 FLOPs 的公式。
+[《负载画像》](/diffusion-inference-workload-anatomy-and-cost-ledger.html)算出 FLUX.1-dev 一步 74 TFLOPs、eager 下 MFU 只有 0.31。这一篇讨论**不改变这 74 TFLOPs**（或改变得可控）的全部单卡手段：让同样的 FLOPs 跑得更快（换 attention 后端、编译、量化到 FP8 / INT4 用更快的 Tensor Core），以及让 31.5 GiB 的权重装进 24 GB 的卡（三段的 offload、逐层 offload、VAE 分块）。它们在账上改的是 $$\eta$$ 与字节，不是 FLOPs 的公式。
 
 单卡优化的顺序是先**装下**（offload、VAE 分块），再**无损地算快**（attention 后端、编译、融合 kernel——输出与基线 bit-exact 或只有浮点漂移），最后做**有损**的（FP8、INT4、8-bit attention——输出可见地变了，需要质量预算）。前两段并不全是 bit-exact：VAE 分块在 tile 重叠区做线性混合，SGLang 也把一部分融合 fast path 标为近似。三个引擎的文档都把 flag 分成无损、有损两栏，本文也按这个顺序。
 

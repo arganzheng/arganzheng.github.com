@@ -432,7 +432,7 @@ $$n$$ 条链的成本是 $$n$$ 倍的解码 token，prefill 通过 prefix 共享
 Table: 解码策略的规则与公式小结
 
 
-下一篇讲唯一不改变输出分布的加速方法：投机解码——从《现代 LLM 结构》的[《投机解码》](/speculative-decoding-draft-verify-and-payoff.html)的证明出发，讨论怎么把接受率提上去。
+《投机解码》讲唯一不改变输出分布的加速方法：投机解码——从《现代 LLM 结构》的[《投机解码》](/speculative-decoding-draft-verify-and-payoff.html)的证明出发，讨论怎么把接受率提上去。
 
 ## 十一、自测
 

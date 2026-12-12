@@ -10,7 +10,11 @@ updated: 2026-10-10
 
 > **更新 @2026-09-30**：实验用 peft 0.21.1、trl 1.14.1、transformers 5.17.0、bitsandbytes 0.50.2、PyTorch 2.14（CPU，8 线程），模型 Qwen2.5-0.5B（base），数据 HuggingFaceH4/no_robots。配套脚本 `ai-learning-labs/lora/02_knobs.py`，`--list` 列出全部配置名；正文给出每种配置的数字。
 
-`LoraConfig(r=16, lora_alpha=32, target_modules="all-linear", lora_dropout=0.05)` 加 `learning_rate=2e-4`——这一行出现在几乎每个 SFT 脚本里。本文把它拆成一个个旋钮，每个旋钮回到 $$W' = W + \frac{\alpha}{r} BA$$ 里的位置，然后用同一份数据、同样 80 步的对照实验给一组数字：秩 $$r$$、挂哪些矩阵、$$\alpha$$ 与 rsLoRA、学习率与 LoRA+、初始化家族（PiSSA / OLoRA / EVA / LoftQ）、DoRA、QLoRA。最后是全部十三种配置并排的一张表，和一张按任务与资源选配置的表。
+`LoraConfig(r=16, lora_alpha=32, target_modules="all-linear", lora_dropout=0.05)` 加 `learning_rate=2e-4`——这一行出现在几乎每个 SFT 脚本里。
+
+> **这一行里的每个数——$$r$$、`target_modules`、`lora_alpha`、`learning_rate`——各对应 $$W' = W + \frac{\alpha}{r} BA$$ 的哪一部分，该怎么取？[^q0] QLoRA、DoRA、PiSSA 这些变体各改了公式里的哪一项，换来什么、付出什么？[^q1]**
+
+本文把这一行拆成一个个旋钮，每个旋钮回到 $$W' = W + \frac{\alpha}{r} BA$$ 里的位置，然后用同一份数据、同样 80 步的对照实验给一组数字：秩 $$r$$、挂哪些矩阵、$$\alpha$$ 与 rsLoRA、学习率与 LoRA+、初始化家族（PiSSA / OLoRA / EVA / LoftQ）、DoRA、QLoRA。最后是全部十三种配置并排的一张表，和一张按任务与资源选配置的表。
 
 ## 一、总览
 
@@ -393,3 +397,6 @@ Table: 任务与资源 → LoRA 配置
    <details markdown="1"><summary>答案</summary>
    QLoRA 慢在每个线性层前向与反向都要把 NF4 块反量化成 BF16（带宽操作，一个额外 kernel），约慢 30–50%。DoRA 慢在每步要显式构造 $$W + BA$$ 并算列范数，是一个 $$d_{out} \times d_{in}$$ 的完整矩阵操作，相当于每个矩阵多算一次 $$BA$$ 的展开，通常比 QLoRA 的反量化更贵。
    </details>
+
+[^q0]: $$r$$ 是 $$BA$$ 的秩，即容量：$$r = 4 \to 16$$ 验证回复 loss 2.4141 → 2.3943，$$16 \to 64$$ 不再改善（2.3958），遗忘却从 +0.0107 涨到 +0.0436，取 16。`target_modules` 决定挂在哪些 $$W$$ 上：从只挂 attention 到全部线性层（2.4113 → 2.3943）与把 $$r$$ 从 16 提到 64 都是参数翻 4 倍，前者有收益、后者没有；`all-linear` 不含 `lm_head` 与 embedding。`lora_alpha` 经 $$\alpha / r$$ 成为不训练的缩放常数，与学习率是同一个旋钮的两面：用 $$\alpha = 2r$$（scaling 固定为 2）或 `use_rslora=True`（$$\alpha / \sqrt r$$），改 $$r$$ 时看一眼 scaling 变成多少。学习率比全量大 10–20 倍（$$10^{-4} \sim 5 \times 10^{-4}$$）：$$10^{-5}$$ 时 80 步只学到一半，$$10^{-3}$$ 时遗忘 +0.0907、是全量的 4 倍。默认起点 $$r = 16$$、`all-linear`、$$\alpha = 32$$、lr $$1 \sim 2 \times 10^{-4}$$。详见[第三章](#三秩-r从-4-到-64-差多少)、[第四章](#四target_modules只挂-attention-还是全部线性层)、[第五章](#五alpha-与-rslora缩放常数怎么随-r-变)、[第六章](#六学习率与-lora)，按任务与资源的选择表在[第十章](#十全表与选择表)。
+[^q1]: PiSSA 改的是 $$A$$、$$B$$ 的起点：用 $$W$$ 的前 $$r$$ 个奇异方向初始化，同时把底座改成 $$W_{res} = W - B_0 A_0$$，发布 adapter 前要转换；本实验里它更差（验证回复 loss 2.4152 对 2.3943，遗忘 +0.0526 对 +0.0107），因为它先动的是预训练模型最主要的方向。DoRA 改的是 $$W$$ 的分解：$$W' = m \odot (W + \frac{\alpha}{r}BA) / \lVert W + \frac{\alpha}{r}BA \rVert_c$$，只对方向挂 LoRA，每步要显式构造 $$W + BA$$；$$r = 16$$ 上与 LoRA 相同（2.3942），每步慢 27%，收益在小 $$r$$。QLoRA 改的是冻结的 $$W$$：NF4 + 双重量化约 4.13 bit / 参数，只动冻结权重那本账，8B 权重侧不到 5.2 GB；0.5B 上底座量化误差使验证回复 loss 为 2.4663，CPU 上每步慢 6%。详见[第七章](#七初始化家族pissaoloraevaloftqcorda)、[第八章](#八dora把幅度与方向分开)、[第九章](#九qlora把冻结权重量化到-4-bit)。

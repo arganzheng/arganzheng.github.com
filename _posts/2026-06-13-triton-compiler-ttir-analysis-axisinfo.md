@@ -7,7 +7,7 @@ tags: [Compiler, MLIR, Triton, GPU, AI-Infra]
 catalog: true
 ---
 
-上一篇结束时，matmul kernel 的 TTIR 已经就位：函数参数上挂着 `tt.divisibility = 16`，`stride_ak = 1` 折叠进了地址运算，`a_ptrs` 由隔着 `broadcast` 的两个 `addptr` 算出。这些信息接下来要被**一个分析**消费。它决定[《layout 系统与 Linear Layout》](/triton-compiler-layouts-and-linear-layout.html)的 Coalesce 给每个 load / store 选什么 layout，决定[《TritonGPU 到 LLVM 的下降》](/triton-compiler-lowering-tritongpu-to-llvm.html)的 lowering 把一条 `tt.load` 变成一条 `ld.global.v4.b32` 还是四条 `ld.global.b32`，决定一个带 mask 的 store 能不能用一个谓词覆盖八个元素。它叫 `AxisInfo`。
+[《Triton 编译器（一）》](/triton-compiler-frontend-python-ast-to-ttir.html)结束时，matmul kernel 的 TTIR 已经就位：函数参数上挂着 `tt.divisibility = 16`，`stride_ak = 1` 折叠进了地址运算，`a_ptrs` 由隔着 `broadcast` 的两个 `addptr` 算出。这些信息接下来要被**一个分析**消费。它决定[《layout 系统与 Linear Layout》](/triton-compiler-layouts-and-linear-layout.html)的 Coalesce 给每个 load / store 选什么 layout，决定[《TritonGPU 到 LLVM 的下降》](/triton-compiler-lowering-tritongpu-to-llvm.html)的 lowering 把一条 `tt.load` 变成一条 `ld.global.v4.b32` 还是四条 `ld.global.b32`，决定一个带 mask 的 store 能不能用一个谓词覆盖八个元素。它叫 `AxisInfo`。
 
 Triton 用户接触过它的两个末端：一头是 `tl.multiple_of(x, 16)` 这种提示，一头是 dump 出来的 TTGIR 里 `sizePerThread = [8]` 还是 `[1]`。中间那段——编译器怎样从"`M` 是 16 的倍数"推到"`c_ptrs` 沿第 1 维每 8 个元素对齐到 16 字节"——是这一篇的内容。它也是[《编译器的骨架》](/compiler-skeleton-ir-ssa-and-passes.html)讲的数据流分析在 Triton 里最重要的实例。
 
@@ -512,7 +512,7 @@ Table: 常见的信息杀手写法
 
 ## 八、工具：把每个值的 AxisInfo 打出来
 
-`triton-opt -test-print-alignment` 对输入的每个 op 以 remark 形式打印结果值的 AxisInfo，lit 测试用 `expected-remark @below` 核对。对上一篇拿到的 matmul TTIR 直接跑：
+`triton-opt -test-print-alignment` 对输入的每个 op 以 remark 形式打印结果值的 AxisInfo，lit 测试用 `expected-remark @below` 核对。对[《Triton 编译器（一）》](/triton-compiler-frontend-python-ast-to-ttir.html)拿到的 matmul TTIR 直接跑：
 
 ```bash title="用 triton-opt 打印 AxisInfo"
 triton-opt matmul_kernel.ttir -test-print-alignment -o /dev/null 2>&1 | head -60
@@ -549,7 +549,7 @@ triton-opt matmul_kernel.ttir -test-print-alignment -o /dev/null 2>&1 | head -60
 - `%16` / `%17`：两个 `broadcast`——被广播的维得到 constancy 32 / 128；
 - `%18`：**`a_ptrs`**。第 1 维：contiguity = gcd(const 32, contig 32) = 32；divisibility = gcd(16, $$2^{30}$$ × 2, 32 × 2) = 16。第 0 维：contiguity 1；divisibility = gcd(16, 1 × 2) = **2**——沿 M 方向相邻两行的指针相差 `stride_am` 个元素，行首的对齐只能保证到一个 bf16。
 
-消费者的读数：`getAlignment(%18)` 沿 `order[0] = 1`：maxMultiple = 16 / 2 = 8，maxContig = 32，alignment = **8**——每线程 8 个 bf16 = 一条 128 bit load。这正是下一篇 Coalesce 给 `a_ptrs` 的 `#blocked<{sizePerThread = [1, 8], …}>` 里那个 8 的来源。
+消费者的读数：`getAlignment(%18)` 沿 `order[0] = 1`：maxMultiple = 16 / 2 = 8，maxContig = 32，alignment = **8**——每线程 8 个 bf16 = 一条 128 bit load。这正是《Triton 编译器（三）》 Coalesce 给 `a_ptrs` 的 `#blocked<{sizePerThread = [1, 8], …}>` 里那个 8 的来源。
 
 ```text title="循环体与写回部分的 AxisInfo"
 %47 = tt.addptr %arg10, %cst_0                              => contiguity = [1, 32], divisibility = [2, 16], constancy = [1, 1]     ; a_ptrs += 32
@@ -595,7 +595,7 @@ AxisInfo 的独特之处在于它是**按张量维度**的：LLVM 的分析作�
 5. 消费公式：alignment = min(divisibility / 元素字节数, contiguity)；向量宽度 = min(128 bit 能装几个, alignment, layout 给的连续数)；mask 的 constancy 再取一次 min。`M % 16 == 0` 通过 `cmp` 的 constancy 规则影响 store 的谓词数。
 6. 丢信息的常见写法：运行时值做乘数或模数、两个 `arange` 相加、不对齐的切片指针、循环增量不对齐。`tl.multiple_of` 恢复的只是被它直接标注的那个值。
 
-AxisInfo 给出了每个访存指针"每线程最多能连续拿几个元素"的上界。但 TTIR 里的张量还没有任何线程的概念——`tensor<128x32xbf16>` 只是 4096 个元素。下一篇进入 Triton 编译器最核心的一层：**layout**。每个张量类型带上一个 encoding 属性，精确规定 4096 个元素在 4 个 warp、128 个线程、每线程若干寄存器之间怎样分布；`#blocked`、`#slice`、`#nvidia_mma`、`#dot_op`、`#shared` 各是什么；Triton 3.x 用 $$\mathbb{F}_2$$ 上的线性映射（Linear Layout）把它们统一成一种数学对象；`ConvertTritonToTritonGPU` 怎样给每个张量选初始 layout；Coalesce 怎样拿本篇的 alignment 为 load / store 重选 layout。
+AxisInfo 给出了每个访存指针"每线程最多能连续拿几个元素"的上界。但 TTIR 里的张量还没有任何线程的概念——`tensor<128x32xbf16>` 只是 4096 个元素。《Triton 编译器（三）》进入 Triton 编译器最核心的一层：**layout**。每个张量类型带上一个 encoding 属性，精确规定 4096 个元素在 4 个 warp、128 个线程、每线程若干寄存器之间怎样分布；`#blocked`、`#slice`、`#nvidia_mma`、`#dot_op`、`#shared` 各是什么；Triton 3.x 用 $$\mathbb{F}_2$$ 上的线性映射（Linear Layout）把它们统一成一种数学对象；`ConvertTritonToTritonGPU` 怎样给每个张量选初始 layout；Coalesce 怎样拿本篇的 alignment 为 load / store 重选 layout。
 
 ## 十一、自测
 

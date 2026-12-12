@@ -39,7 +39,7 @@ flowchart TB
     subgraph GF["副本形态（第二、三章）"]
         direction TB
         C2["<b>四种部署形态（第二章）</b><br/>• 单 Pod 单卡、单 Pod 多卡<br/>• 多 Pod 一副本、PD 分离<br/>• 就绪的定义"]
-        C3["<b>LeaderWorkerSet（第三章）</b><br/>• group、leader、worker 模型<br/>• TP=8 × PP=2 的完整示例、DisaggregatedSet"]
+        C3["<b>LeaderWorkerSet（第三章）</b><br/>• group、leader、worker 模型<br/>• TP=8 × PP=2 的完整示例、DisaggregatedSet<br/>• 按组 drain：缩容、升级时排空流式请求"]
         C2 -->|"多 Pod 一副本要一个对象来表达"| C3
     end
     subgraph GC["Serving 控制面（第四至六章）"]
@@ -75,7 +75,7 @@ flowchart TB
 **说明**：
 
 - **副本形态 ① 四种部署形态**：一个副本可能是一个 Pod 的一部分卡，也可能是两台机器上的一组 Pod；各用什么 K8s 对象，什么时候算就绪（[第二章](#二推理服务的四种部署形态)）。
-- **副本形态 ② LeaderWorkerSet**：把「N 个 Pod 是一个副本」写成对象，按组重启、滚动和扩缩；PD 分离用 DisaggregatedSet（[第三章](#三leaderworkerset多-pod-一副本)）。
+- **副本形态 ② LeaderWorkerSet**：把「N 个 Pod 是一个副本」写成对象，按组重启、滚动和扩缩，缩容或升级删掉一个组时先排空它的流式请求；PD 分离用 DisaggregatedSet（[第三章](#三leaderworkerset多-pod-一副本)）。
 - **控制面 ① KServe**：用户写一个 `LLMInferenceService`，控制器展开成 LWS 或 Deployment、HTTPRoute、InferencePool，再由 storage-initializer 加载权重（[第四章](#四kserveinferenceservice-与-llminferenceservice)）。
 - **控制面 ② Triton 与 Ray Serve**：Triton 用 model repository 在一个进程里服务多个模型，Ray Serve 用 Python 代码描述服务拓扑（[第五章](#五triton-与-ray-serve另两种组织方式)）。
 - **控制面 ③ llm-d**：Router、InferencePool、Model Server 三个概念和它的配方，KServe 的 `LLMInferenceService` 嵌入的就是这套（[第六章](#六llm-d-v090)）。
@@ -93,7 +93,7 @@ flowchart TB
 - **负载状态在引擎内部。** 请求排在 vLLM 调度器的等待队列里（`vllm:num_requests_waiting`），KV cache 占用率（`vllm:kv_cache_usage_perc`）决定还能接多少并发。CPU 利用率与这两个数字几乎无关。
 - **PD 分离时两类副本的负载模型不同。** prefill 是算力受限、按输入 token 数扩缩；decode 是显存与延迟受限、按并发请求数扩缩。
 - **升级要按副本组滚动。** 换镜像时不能一个 Pod 一个 Pod 地滚——把一个 TP 组里的一半进程换成新版本，整个组就坏了。
-- **请求是有状态的流。** 一个请求可能跑几十秒并流式返回，缩容时要 drain 而不是直接杀。
+- **请求是有状态的流。** 一个请求可能跑几十秒并流式返回，缩容时要 drain 而不是直接杀（[第三章第 6 节](#6-按组-drain缩容与升级时排空在途请求)）。
 
 ### 2. K8s 的空缺
 
@@ -166,7 +166,7 @@ Table: 一个推理副本就位时，各处出现的东西
 
 **2、冷启动就是 Pod 档的东西要重建，节点档没缓存的也要现拉。**Pod 档三样：显存里的权重、编译产物、空的 KV block 池；节点没缓存时还要现拉两样节点档的：镜像和权重——再加上调度，正是那 8 分钟。能跨 Pod 保住的只有两样：节点磁盘上的缓存，和挂到卷上的 compile cache。所以**"缩短冷启动"翻译过来就是：把尽量多的东西从 Pod 档搬到节点档**。第七章那些手段（预拉镜像、`LocalModelCache`、持久化编译缓存）全是这一件事的不同做法。
 
-**3、最短的两行决定了扩缩容的质量上限。**扩容的提前量不能小于"信号链路约 1 分钟加上冷启动 8 分钟"，缩容的 grace period 不能小于最长的在途请求。两头都远大于 K8s 的默认值，这也是为什么第七、八章讲的不是"怎么配 HPA"，而是"怎么比需求早 9 分钟以上知道"。
+**3、最短的两行决定了扩缩容的质量上限。**扩容的提前量不能小于"信号链路约 1 分钟加上冷启动 8 分钟"，缩容的 grace period 不能小于最长的在途请求（怎么排空见[第三章第 6 节](#6-按组-drain缩容与升级时排空在途请求)）。两头都远大于 K8s 的默认值，这也是为什么第七、八章讲的不是"怎么配 HPA"，而是"怎么比需求早 9 分钟以上知道"。
 
 **4、唯一一个丢了不报错、只变慢的是缓存。**KV block 池清空之后服务照样正确，只是 TTFT 变长、吞吐下降。它在指标上看得见，在告警上通常看不见——一次滚动升级之后"没坏但是慢了"，多半就是这一行。
 
@@ -175,7 +175,7 @@ Table: 一个推理副本就位时，各处出现的东西
 | 章 | 主题 |
 |---|---|
 | 二 | 四种部署形态：单 Pod 单卡 / 单 Pod 多卡 / 多 Pod 一副本 / PD 分离，各用什么 K8s 对象；就绪的定义 |
-| 三 | LeaderWorkerSet：group / leader / worker 模型，size、restartPolicy、rolloutStrategy、subGroupPolicy、networkConfig 逐条<br/>完整的多节点 vLLM YAML<br/>DisaggregatedSet<br/>scale 子资源 |
+| 三 | LeaderWorkerSet：group / leader / worker 模型，size、restartPolicy、rolloutStrategy、subGroupPolicy、networkConfig 逐条<br/>完整的多节点 vLLM YAML<br/>DisaggregatedSet<br/>scale 子资源<br/>按组 drain：缩容与升级时排空在途请求 |
 | 四 | KServe：InferenceService 三段式与 Knative / Standard 两种模式<br/>LLMInferenceService 字段与完整示例<br/>控制器生成什么、llm-d 如何被嵌入<br/>storage-initializer 与权重加载路径 |
 | 五 | Triton 与 Ray Serve：model repository 与 `config.pbtxt`、dynamic batching、ensemble、vLLM backend；Ray Serve 编程模型与 RayService |
 | 六 | llm-d `v0.9.0`：Router（proxy + EPP）、InferencePool、Model Server 三概念<br/>交付物<br/>well-lit paths<br/>与 KServe 的关系 |
@@ -439,6 +439,46 @@ llm-d v0.9.0 的 PD 分离与 wide-EP 路径都提供了 DisaggregatedSet 版本
 ### 5. 扩缩容接口
 
 `LeaderWorkerSet` 类型上的 kubebuilder 标记声明了 scale 子资源：`specpath=.spec.replicas, statuspath=.status.replicas, selectorpath=.status.hpaPodSelector`。`replicas` 字段的注释解释了设计：HPA 通过 `hpaPodSelector` 只看到 **leader Pod**，"所以实际上 HPA 看的是 leader 的指标；leader 可以聚合组内指标并作为一个汇总的自定义指标暴露"。对 vLLM 这正好：指标端点在 leader 的 API server 上，`vllm:num_requests_waiting` 天然是整个副本的数字。缩容时删除 leader 与它的 worker StatefulSet，整组一起消失。
+
+### 6. 按组 drain：缩容与升级时排空在途请求
+
+缩容删掉一个 group，滚动升级换掉一个 group，都从删除这个 group 的 leader Pod 开始：缩容时 leader StatefulSet 删掉序号最大的 leader Pod，升级时它按 `partition` 逐个删掉旧版本的 leader Pod 再按新模板重建。这时 leader 上还挂着几条流式请求，每条可能还要写一两分钟。要让它们写完，三件事都得对：新请求不再进来、引擎肯等在途请求、worker 在这段时间里一直活着。
+
+下面以第 3 节的 `vllm-405b` 从 2 个 group 缩到 1 个为例，删掉的是 group 1（leader `vllm-405b-1`、worker `vllm-405b-1-1`）：
+
+![缩掉 group 1 时一组 Pod 的排空时间线（示意）](/img/in-post/serving-platforms-group-drain-timeline.svg)
+
+**说明**：
+
+- **请求入口先摘掉 leader。**leader Pod 一有 `deletionTimestamp`，EndpointSlice 就把它的地址标成 `ready: false`、`terminating: true`，Service 不再给它新连接；llm-d-router v0.10.0 的 EPP 判断 Pod 能否接请求时，有 `deletionTimestamp` 的直接算不就绪（`pkg/epp/util/pod/pod.go` 的 `IsPodReady`），不再选它。但摘除和 kubelet 发 SIGTERM 是并行发生的，网关、kube-proxy 看到变化要几秒；`preStop` 里 sleep 几秒，让入口先摘干净再发信号。
+- **vLLM 默认不等在途请求。**v0.28.0 的 `--shutdown-timeout` 默认 0：API server 收到 SIGTERM 后，EngineCore 把所有未完成的请求以 `FINISHED_ABORTED` 结束，流式响应提前结束（`vllm/v1/engine/core.py` 的 `_handle_shutdown`）。设成大于 0 才进入 drain：新到的请求直接拒绝，已在跑的继续 step，没有剩余工作就退出，最多等这么多秒。
+- **worker 比 leader 活得久。**worker StatefulSet 的 `ownerReferences` 指向 leader Pod（LWS `pkg/controllers/pod_controller.go` 的 `setControllerReferenceWithStatefulSet`）。StatefulSet 控制器删 Pod 用默认的后台级联，leader Pod 在优雅终止期间对象还在，垃圾回收器把这条 owner 引用当作有效的，不删 worker StatefulSet；等 leader 的 Pod 对象真正删掉，才回收 worker StatefulSet 和它的 Pod。所以在途请求生成到最后一个 token 时，rank 1 还在。
+- **宽限期按最长的流式请求定。**`terminationGracePeriodSeconds` 从删除那一刻算起，`preStop` 的时间也算在里面；到期 kubelet 发 SIGKILL，不管请求写没写完。所以 leader 的宽限期要大于 `preStop` sleep 加 `--shutdown-timeout`，`--shutdown-timeout` 要大于最长的流式请求。worker 收到 SIGTERM 时已经没有请求，用默认的 30 秒就行。
+
+落到第 3 节的 YAML 上，只改 leader 模板的三处（数值示意：假设 `max_tokens` 上限 4096、每个 token 30 ms，最长一条约 2 分钟）：
+
+```yaml title="leaderTemplate 里为排空加的三处"
+    leaderTemplate:
+      spec:
+        terminationGracePeriodSeconds: 180     # > 10 s sleep + 150 s drain，留余量
+        containers:
+        - name: vllm
+          args:
+          - >-
+            vllm serve /models/Llama-3.1-405B-Instruct
+            ...
+            --shutdown-timeout 150
+          lifecycle:
+            preStop:
+              sleep: {seconds: 10}             # 先让 EndpointSlice / EPP 摘掉这个 leader
+```
+
+`preStop` 的 `sleep` 动作是 v1.37 里的稳定字段，镜像里不需要有 `sleep` 命令。
+
+两个容易漏掉的情形：
+
+1. **节点维护不要直接 `kubectl drain`。**它驱逐节点上的每个 Pod；驱逐的若是某个 group 的 worker，`RecreateGroupOnPodRestart` 会立刻以前台级联删掉 leader，worker StatefulSet 和 leader 一起被删，上面的顺序全被绕过，这个 group 的在途请求全断。先 `kubectl cordon` 节点，再删落在这台节点上的那些 group 的 leader Pod，让它们按上面的顺序排空后到别的节点上重建，最后再 drain。
+2. **排空中的 group 占着卡却不接新请求。**它在宽限期里仍占着 16 张卡，同名的新 leader 要等旧 Pod 对象删掉才建得出来。缩容时这几分钟里能接新请求的只剩 group 0；滚动升级时这段空档由 `maxSurge: 1` 多起的那个 group 补上。缩容的节奏（第七章的稳定窗口、每次缩几个）要把这段时间算进去。
 
 ## 四、KServe：InferenceService 与 LLMInferenceService
 
@@ -1105,6 +1145,7 @@ Table: 扩缩容结论：指标、阈值、提前多久
 | Python 逻辑重、多阶段、进程间传大对象 | 无 | Ray Serve deployment 图 + `RayService`（`serveConfigV2`、`rayClusterConfig`、`upgradeStrategy`） | 多一个 Ray 控制面（head、GCS、autoscaler）<br/>升级是整集群切换<br/>三层扩缩容延迟叠加 |
 | 按引擎内部状态扩缩 | HPA 只认 CPU/内存；缩零在 v1.37 是 beta | KEDA `ScaledObject`：prometheus / cron 触发、`AverageValue`、behavior、fallback；EPP 汇总指标 | 领先阈值 = 峰值过配<br/>滞后阈值 = 排队<br/>缩零 = 冷启动暴露给用户<br/>多一个 KEDA 与 Prometheus 依赖 |
 | 140 GB 权重在 Pod 起来前到位 | 镜像不含权重；无原生预取 | storage-initializer（`s3://` `hf://`）、`pvc://` 直挂、`oci://` modelcar / image volume、`LocalModelCache` | 下载路径每副本重复拉<br/>PVC 依赖并行文件系统<br/>OCI 镜像巨大、版本管理复杂<br/>预热占用节点盘 |
+| 请求是有状态的流，缩容、升级要先排空 | Pod 删除即发 SIGTERM，不知道还有几条流在写；按 Pod 驱逐会拆散一个组 | 一个组的 drain 顺序：`preStop` sleep 等入口摘除，vLLM `--shutdown-timeout` 排空，`terminationGracePeriodSeconds` 兜底；worker StatefulSet 的 owner 引用让 worker 活到 leader 删除之后 | 排空中的组占卡不接请求，缩容要多等几分钟<br/>宽限期按最长请求定，节点维护要先按组迁走、不能直接 drain |
 | 按副本组滚动升级、不中断 | Deployment 滚动按 Pod | LWS `rolloutStrategy`（`partition`、`maxSurge`）<br/>RayService `NewCluster*`<br/>KServe `canary` / `router.route.group+weight` | `maxSurge` 期间双倍 GPU<br/>`partition` 需要人工推进<br/>canary 需要网关分流 |
 
 Table: 引擎需求、K8s 空缺、平台机制与代价
@@ -1222,6 +1263,7 @@ if __name__ == "__main__":
 
 - **四种形态**：单 Pod 单卡 / 单 Pod 多卡 → Deployment；多 Pod 一副本 → LeaderWorkerSet；PD → 两组对象或 DisaggregatedSet
 - **LeaderWorkerSet**：group = leader + workers，size、RecreateGroupOnPodRestart、RollingUpdate 按 group、subGroupPolicy、Shared / UniquePerReplica 子域；注入 `LWS_LEADER_ADDRESS` / `LWS_GROUP_SIZE` / `LWS_WORKER_INDEX`；scale 子资源只看 leader（hpaPodSelector）
+- **按组 drain**：删组从删 leader Pod 开始；`preStop` sleep 让 EndpointSlice / EPP 先摘除，vLLM `--shutdown-timeout` 大于 0 才排空（默认 0 是直接中止），`terminationGracePeriodSeconds` 大于两者之和；worker 靠 owner 引用活到 leader 删除之后；节点维护先删 leader、再 drain 节点
 - **DisaggregatedSet**：独立 API group `disaggregatedset.x-k8s.io/v1`；roles（每个是 LWS 模板）、slices、placementPolicy；scaling.mode External → DisaggregatedSetRoleScaler 给 HPA/KEDA 分别驱动
 - **KServe InferenceService**：predictor / transformer / explainer / canary；模式 Knative / Standard / ModelMesh；autoscalerClass hpa / kpa / external / keda；kserve-vllmserver runtime，modelFormat vLLM
 - **KServe LLMInferenceService**：model.uri、parallelism、template / worker、prefill、`router{gateway,route,scheduler}`、scaling.wva、baseRefs；控制器按形状合并 `kserve-config-llm-*` 生成 Deployment / LWS + InferencePool + EPP + HTTPRoute
@@ -1296,6 +1338,14 @@ Table: 本篇涉及的 CRD 与源码位置
    <details markdown="1"><summary>答案</summary>
 
    前者是通用的 predictor / transformer / explainer 模型服务；后者是 LLM 专用：`model.uri`、`parallelism`、`prefill`（PD）、`router{gateway, route, scheduler}`、`scaling.wva`，控制器按形状生成 Deployment 或 LWS + InferencePool + EPP + HTTPRoute，把网关与调度器一起拉起来。
+
+   </details>
+
+6. `vllm-405b` 从 2 个 group 缩到 1 个，group 1 上有一条还要写 90 秒的流式请求。只用第 3 节的 YAML（没有 `preStop`、没有 `--shutdown-timeout`、宽限期默认 30 秒），这条请求会怎样？要它写完，最少改哪几处？worker `vllm-405b-1-1` 会不会先被删？
+
+   <details markdown="1"><summary>答案</summary>
+
+   leader 一收到 SIGTERM，vLLM 按 `--shutdown-timeout 0` 直接中止所有在途请求，这条流立刻断掉，30 秒的宽限期也用不上。要它写完：leader 加 `--shutdown-timeout`（大于 90 秒）、`terminationGracePeriodSeconds` 大于 `preStop` 加 drain 的时间，再加一个几秒的 `preStop` sleep，让 EndpointSlice 和 EPP 先摘掉这个 leader。worker 不会先被删：worker StatefulSet 的 owner 是 leader Pod，leader 的 Pod 对象删掉之前，垃圾回收器不回收它。
 
    </details>
 

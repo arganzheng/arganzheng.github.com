@@ -14,13 +14,13 @@ Python 是动态类型语言，但这不意味着"无类型"。自 Python 3.5 �
 
 与 Java 把类型声明、编译检查、`.class` 文件携带类型信息、运行时反射合为一体不同，Python 的类型系统由两个协作层构成——**类型信息提供层**和**类型信息消费层**。而在这两层之上，还有一层工程落地：用它们构建**数据契约**。
 
-类型系统这三篇围绕的核心问题是：
+类型系统这三篇沿着一条链路展开：Python 的类型信息从哪里来、被谁消费，又如何在系统边界上落成可执行的数据契约。这条链路太长，一篇放不下，所以拆成三篇：本篇讲类型表达——`typing` 工具箱里每个工具解决什么问题；[《类型信息的分发与消费》](/python-type-information-distribution-and-consumption.html)讲类型信息怎么分发、被谁消费——存根与 `py.typed`、mypy / pyright、运行时怎么读注解；[《数据契约设计》](/python-data-contract-design-dataclass-pydantic-and-settings.html)讲用这些能力构建数据契约——dataclass、Pydantic、序列化与配置。
 
-> **Python 的类型信息从哪里来、被谁消费，又如何在系统边界上落成可执行的数据契约？[^q0]**
+本篇是上篇：**类型表达**，围绕的核心问题是：
 
-这条链路太长，一篇放不下，所以拆成三篇：本篇讲类型表达——`typing` 工具箱里每个工具解决什么问题；[《类型信息的分发与消费》](/python-type-information-distribution-and-consumption.html)讲类型信息怎么分发、被谁消费——存根与 `py.typed`、mypy / pyright、运行时怎么读注解；[《数据契约设计》](/python-data-contract-design-dataclass-pydantic-and-settings.html)讲用这些能力构建数据契约——dataclass、Pydantic、序列化与配置。
+> **「可能没有」「只能取这几个值」「输出类型随输入变化」「装饰器不能丢签名」「有固定键的 dict」——这些类型意图各用 `typing` 里的哪个工具写下来？写下来的注解在运行时又做了什么？[^q0]**
 
-本篇是上篇：**类型表达**。`typing` 模块的每个工具都会说明它解决什么问题、怎么用、Java 中对应什么、在 AI Infra 真实项目中长什么样。
+`typing` 模块的每个工具都会说明它解决什么问题、怎么用、Java 中对应什么、在 AI Infra 真实项目中长什么样。
 
 ## 一、总览
 
@@ -1506,7 +1506,7 @@ Python 有三种主流的"结构化数据"定义方式：`TypedDict`（约束字
 
 `TypedDict` 与后两者的根本区别在于：**它不创建新的对象类型**。`MovieRecord` 在运行时就是一个普通 `dict`，类型约束只对静态检查器生效。所以如果数据本身已经是 dict（JSON API 返回值、配置文件解析结果），用 `TypedDict` 约束形状最自然；如果需要创建新的结构化对象，则用 `dataclass` 或 Pydantic。
 
-> 三者的完整对比、选型决策树以及"边界校验、内部传递"的工程模式，见[《数据契约设计》的「选型」一章](/python-data-contract-design-dataclass-pydantic-and-settings.html#六选型边界校验一次内部自由传递)。
+> 三者的完整对比、选型决策树以及"边界校验、内部传递"的工程模式，见[《数据契约设计》的「选型」一章](/python-data-contract-design-dataclass-pydantic-and-settings.html#七选型边界校验一次内部自由传递)。
 
 **用 TypedDict 约束 `**kwargs`（3.12+）**
 
@@ -2073,4 +2073,4 @@ Table: Java 与 Python 类型系统对照
 
    </details>
 
-[^q0]: **从哪里来**：开发者写在函数签名与类属性上的注解，解释器只把它存进 `__annotations__`，不检查也不转换；第三方库通过 stub（`.pyi`）与 `py.typed` 标记把类型信息随包分发（本篇[第二到九章](#二基础注解变量函数与容器)、[《类型信息的分发与消费》第二章](/python-type-information-distribution-and-consumption.html#二类型载体与分发存根typeshed-与-pytyped)）。**被谁消费**：人（当文档读）、IDE、静态检查器 mypy / pyright（不运行代码就推断与报错），以及运行时主动读注解的库——`dataclasses` 据此生成 `__init__`，Pydantic 据此生成校验器，FastAPI 据此解析请求（[《类型信息的分发与消费》第三章](/python-type-information-distribution-and-consumption.html#三类型信息消费层上静态分析与推理)、[《类型信息的分发与消费》第四章](/python-type-information-distribution-and-consumption.html#四类型信息消费层下动态消费运行时如何读取类型注解)）。**怎么落成数据契约**：在系统边界（配置文件、HTTP 请求、外部输入）用 Pydantic 模型把「类型 + 约束」变成可执行的解析与校验，错误在启动或入口处暴露；内部热路径用 `@dataclass` 传递、不做运行时检查（[《数据契约设计》第六章](/python-data-contract-design-dataclass-pydantic-and-settings.html#六选型边界校验一次内部自由传递)）。这条链路在 Python 里是拆开的，每一环都可以只用一部分，所以要自己决定在哪里投入：注解要写、边界要校验、热路径要干净。
+[^q0]: **按意图选工具**：「可能没有」「几种之一」写 `T | None`、`Union`，「只能取这几个值」写 `Literal`，关掉检查用 `Any`，不可能出现的值用 `Never` 做穷尽检查（[第三章](#三可能性与边界unionoptionalliteralany-与-never)）；输出类型随输入变化用 `TypeVar` / `Generic`，`bound` 与约束限定范围，只读容器可以协变（[第四章](#四泛型typevargeneric-与变型)）；可调用对象的签名写 `Callable`，装饰器要保住原函数签名用 `ParamSpec`，在前面加参数再配 `Concatenate`（[第五章](#五函数类型callableparamspec-与-concatenate)）；类对象本身写 `type[C]`，接口用 `ABC`（显式继承）或 `Protocol`（只看结构）（[第六章](#六类与接口typecabc-与-protocol)）；有固定键的 dict 写 `TypedDict`（[第七章](#七typeddict字典的类型约束)）；让自定义判断函数也能收窄用 `TypeGuard` / `TypeIs`，一个函数有几种调用签名用 `overload`（[第八章](#八收窄与多签名typeguardtypeis-与-overload)）；给类型挂框架读取的元数据用 `Annotated`，`Final`、`ClassVar`、`Self`、`TypeAlias`、`cast`、`TYPE_CHECKING` 各解决一个具体问题（[第九章](#九其他常用工具从-annotated-到-type_checking)）。**运行时做了什么**：几乎什么都不做，解释器只把注解存进 `__annotations__`，不检查也不转换（[第二章](#二基础注解变量函数与容器)）；读它的是 mypy / pyright 这类静态检查器，以及 `dataclasses`、Pydantic、FastAPI 这些运行时主动读注解的库（[《类型信息的分发与消费》第三章](/python-type-information-distribution-and-consumption.html#三类型信息消费层上静态分析与推理)、[第四章](/python-type-information-distribution-and-consumption.html#四类型信息消费层下动态消费运行时如何读取类型注解)）。

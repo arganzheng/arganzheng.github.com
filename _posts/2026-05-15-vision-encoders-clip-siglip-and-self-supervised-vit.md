@@ -100,7 +100,7 @@ Table: 视觉编码器按监督信号分类
 | 八 | 分辨率与 token | patch 大小、分辨率、位置编码的插值；高分辨率的两种路径 |
 | 九 | 编码器该多大 | 分辨率 > 参数量 > 数据的消融证据<br/>300M–700M 为什么够<br/>联合训练与无编码器怎样改变这个优先级 |
 | 十 | 选型对照 | CLIP-L、SigLIP-SO400M、InternViT-6B、DINOv2-L、AIMv2 的参数、分辨率、训练数据与在 VLM 里的表现 |
-| 十一 | 动手（建议） | 盲点小测试；配套代码 |
+| 十一 | 动手（建议） | 盲点小测试 |
 | 十二 | 本文小结 |  |
 | 十三 | 自测 | 5 道题 |
 
@@ -425,8 +425,6 @@ Table: 视觉编码器选型对照
 
 再取 DINOv2-L 对同一批图输出 patch 特征，做 PCA 到 3 维着色可视化，与 CLIP 的 patch 特征对比。
 
-配套代码：本文第二、三、四章的全部数字与四张图由 [`multimodal/01_vision_encoders_and_contrastive.py`](https://github.com/arganzheng/ai-learning-labs/blob/main/multimodal/01_vision_encoders_and_contrastive.py) 产生（`patchify` / `infonce` / `toy` / `temperature` / `sigmoid` 五个子实验），CPU 上几秒跑完、不下载任何模型。第五章以后的数字来自文献。
-
 该看的：计数在 4 以上是否接近随机；空间关系是否接近 50%；Winoground 图文得分是否接近 25%（随机）；词序打乱后相似度是否仍 > 0.9；DINOv2 的 PCA 是否按物体部件着色而 CLIP 的不是。不引用任何未跑过的数字——上述是文献报告的形态，实验的意义是亲眼看到。
 
 ## 十二、本文小结
@@ -447,6 +445,8 @@ Table: 视觉编码器选型对照
 | 取层 | CLIP 用倒数第二层 | 最后一层过度全局化 |
 
 Table: 视觉编码器的规则与公式小结
+
+配套代码：本文第二、三、四章的全部数字与四张图由 [`multimodal/01_vision_encoders_and_contrastive.py`](https://github.com/arganzheng/ai-learning-labs/blob/main/multimodal/01_vision_encoders_and_contrastive.py) 产生（`patchify` / `infonce` / `toy` / `temperature` / `sigmoid` 五个子实验），CPU 上几秒跑完、不下载任何模型。第五章以后的数字来自文献。
 
 ## 十三、自测
 

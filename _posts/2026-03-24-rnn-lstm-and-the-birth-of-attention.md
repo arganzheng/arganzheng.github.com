@@ -100,7 +100,7 @@ Table: 本文的章节安排
 | 2013 | Graves | 用 RNN 生成文本和手写 | 深层 LSTM 的字符级语言模型（第八章的案例就是它） | Karpathy 2015 的 char-rnn 让它人尽皆知 | 生成能做了，不等长的输入输出仍要专门结构 |
 | 2014 | Sutskever 等<br/>Cho 等，seq2seq | 机器翻译：输入和输出是两个不同长度的序列 | **编码器–解码器**（第五章）：整句压成一个向量再展开 | 第一个端到端的神经机器翻译 | 一个向量装不下长句，翻译质量随句长掉 |
 | 2015 | Bahdanau、Cho、Bengio | 一个向量装不下长句，翻译质量随句长掉 | **attention**（第六章）：解码每一步回头看编码器的所有位置，按相关性加权 | 路径长度从 $$T$$ 变成 1，长句翻译质量救回来了 | 还带着 RNN 的串行，GPU 喂不饱 |
-| 2017 | Vaswani 等，Transformer | RNN 串行、GPU 喂不饱<br/>attention 既然能看所有位置，还要循环干什么 | 去掉循环、只留 attention（第七章） | L4 系列的全部内容由此而来 | RNN 推理时 $$O(1)$$ 内存的优点也丢了——Mamba / RWKV 想拿回来 |
+| 2017 | Vaswani 等，Transformer | RNN 串行、GPU 喂不饱<br/>attention 既然能看所有位置，还要循环干什么 | 去掉循环、只留 attention（第七章） | 《Transformer 原理与实现》的全部内容由此而来 | RNN 推理时 $$O(1)$$ 内存的优点也丢了——Mamba / RWKV 想拿回来 |
 
 Table: 循环网络与 attention 的来历
 

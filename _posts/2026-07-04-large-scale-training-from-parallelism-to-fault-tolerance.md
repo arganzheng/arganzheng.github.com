@@ -113,13 +113,13 @@ Table: Megatron-LM、DeepSpeed 与 torchtitan 的取舍
 %% 图：从模型与集群规格到真实吞吐的量与量依赖
 flowchart TB
     SPEC["<b>模型与集群规格</b><br/>• 参数量、层数、隐藏维、头数、序列长<br/>• 卡数、单卡 80 GB、BF16 约 989 TFLOPS<br/>• 节点内 NVLink、节点间 InfiniBand"]
-    MEM["<b>每卡字节数与每 token FLOP（第一篇）</b><br/>• 参数、梯度、优化器状态：每参数 16 或 18 字节<br/>• 激活：$$sbh(34 + 5as/h)$$<br/>• 算力：每 token $$6N$$ FLOP"]
-    MTBF["<b>集群平均故障间隔 $$M$$（第九篇）</b><br/>• 单卡 MTBF 除以卡数<br/>• 检测、重启、隔离各花多久"]
-    SHARD["<b>切分方案与通信量（第二篇）</b><br/>• 哪种状态被切、切成几份<br/>• 每 step 每卡的通信字节数<br/>• 走 NVLink 还是 InfiniBand"]
+    MEM["<b>每卡字节数与每 token FLOP（《训练任务的状态解剖》）</b><br/>• 参数、梯度、优化器状态：每参数 16 或 18 字节<br/>• 激活：$$sbh(34 + 5as/h)$$<br/>• 算力：每 token $$6N$$ FLOP"]
+    MTBF["<b>集群平均故障间隔 $$M$$（《容错与弹性》）</b><br/>• 单卡 MTBF 除以卡数<br/>• 检测、重启、隔离各花多久"]
+    SHARD["<b>切分方案与通信量（《并行策略全景》）</b><br/>• 哪种状态被切、切成几份<br/>• 每 step 每卡的通信字节数<br/>• 走 NVLink 还是 InfiniBand"]
     FRAME["<b>分片边界与进程组（第三到六篇）</b><br/>• 连续 buffer、ds_tensor、DTensor 三种住法<br/>• 何时 all-gather、何时释放"]
-    MFU["<b>MFU 与 step 时间（第七篇）</b><br/>• 气泡率 $$(p-1)/m$$、未重叠的通信、重计算<br/>• 配置的落点：TP、PP、DP、micro-batch"]
-    CKPT["<b>checkpoint 开销 $$\delta$$（第八篇）</b><br/>• 写多少字节由分片布局决定<br/>• 异步保存只暴露 staging 那一段"]
-    TAU["<b>checkpoint 间隔 $$\tau \approx \sqrt{2\delta M}$$</b><br/>• 故障后的期望回退是 $$\tau/2$$<br/>• 回退能落到哪一步，取决于数据与随机状态能否重放（第十篇）"]
+    MFU["<b>MFU 与 step 时间（《千卡配置实战》）</b><br/>• 气泡率 $$(p-1)/m$$、未重叠的通信、重计算<br/>• 配置的落点：TP、PP、DP、micro-batch"]
+    CKPT["<b>checkpoint 开销 $$\delta$$（《分布式 checkpoint》）</b><br/>• 写多少字节由分片布局决定<br/>• 异步保存只暴露 staging 那一段"]
+    TAU["<b>checkpoint 间隔 $$\tau \approx \sqrt{2\delta M}$$</b><br/>• 故障后的期望回退是 $$\tau/2$$<br/>• 回退能落到哪一步，取决于数据与随机状态能否重放（《训练稳定性与数据管线》）"]
     EFF["<b>有效训练时间（第九、十、十一篇）</b><br/>• 有用训练时间除以总时间<br/>• 检测时间 + 重启时间 + 回退损失 + straggler"]
     COST["<b>真实吞吐</b><br/>• MFU × 有效训练时间<br/>• 每个 token 的 GPU 小时与金额"]
 

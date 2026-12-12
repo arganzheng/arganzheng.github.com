@@ -125,13 +125,13 @@ Table: 本文的章节安排
 [《上下文的解剖》](/anatomy-of-the-context-window.html)建立预算的物理基础（$$n^2$$、Context Rot），[《prompt 设计》](/prompt-design-patterns-vs-wording.html)让 system prompt 精炼（最小规则集、删冗余技巧、few-shot 只留格式），[《结构化输出》](/structured-output-constrained-decoding-and-schema-design.html)让 schema 精炼（限深度、稳定），[《上下文预算与压缩》](/context-budgeting-offloading-and-compaction.html)给每层配额与处理顺序，[《prompt 当代码管》](/prompts-as-code-versioning-evals-and-context-vs-retrieval.html)的 SKILL.md 把渐进披露做成标准。共同的问题只有一个：这一段值不值得占这份注意力。
 
 ```mermaid
-%% 图：预算这条线在六篇里的落点——第一篇给物理基础（n² 注意力、Context Rot），第二篇精炼 system prompt，第三篇精炼 schema，第四篇给每层配额与处理顺序，第六篇把渐进披露做成 SKILL.md 标准；每一篇都在回答同一个问题：这一段值不值得占这份注意力
+%% 图：预算这条线在六篇里的落点——《上下文的解剖》给物理基础（n² 注意力、Context Rot），《prompt 设计》精炼 system prompt，《结构化输出》精炼 schema，《上下文预算与压缩》给每层配额与处理顺序，《prompt 当代码管》把渐进披露做成 SKILL.md 标准；每一篇都在回答同一个问题：这一段值不值得占这份注意力
 flowchart LR
-    Q["这一段值不值得占这份注意力？"] --> P1["<b>第一篇：为什么有限</b><br/>• n²<br/>• 位置效应<br/>• Context Rot"]
-    Q --> P2["<b>第二篇：system prompt 精炼</b><br/>• 最小规则集<br/>• 删「一步步想」<br/>• few-shot 只留格式"]
-    Q --> P3["<b>第三篇：schema 精炼</b><br/>• 限深度<br/>• 稳定<br/>• 枚举"]
-    Q --> P4["<b>第四篇：每层配额</b><br/>隔离 → 卸载 → 清理 → 压缩"]
-    Q --> P6["<b>第六篇：渐进披露成标准</b><br/>SKILL.md 只常驻 description"]
+    Q["这一段值不值得占这份注意力？"] --> P1["<b>《上下文的解剖》：为什么有限</b><br/>• n²<br/>• 位置效应<br/>• Context Rot"]
+    Q --> P2["<b>《prompt 设计》：system prompt 精炼</b><br/>• 最小规则集<br/>• 删「一步步想」<br/>• few-shot 只留格式"]
+    Q --> P3["<b>《结构化输出》：schema 精炼</b><br/>• 限深度<br/>• 稳定<br/>• 枚举"]
+    Q --> P4["<b>《上下文预算与压缩》：每层配额</b><br/>隔离 → 卸载 → 清理 → 压缩"]
+    Q --> P6["<b>《prompt 当代码管》：渐进披露成标准</b><br/>SKILL.md 只常驻 description"]
     classDef q fill:#eef6ff,stroke:#5b8fd6,color:#222
     classDef p fill:#fff7e0,stroke:#c98a00,color:#222
     class Q q
@@ -145,15 +145,15 @@ flowchart LR
 ```mermaid
 %% 图：顺序即成本：变化频率决定排列，排列同时决定缓存命中率、注意力利用与压缩后存活，最后落到成本与 TTFT
 flowchart TB
-    FREQ["变化频率（第一篇的七层）"] -->|"决定"| LAYOUT["排列：稳定在前、动态在后、只追加"]
-    LAYOUT -->|"前缀稳定"| HIT["缓存命中率（第五篇）"]
-    LAYOUT -->|"关键内容在两端"| ATT["注意力利用（第一篇位置效应）"]
-    LAYOUT -->|"常驻层不在历史里"| SURV["压缩后存活（第四篇）"]
+    FREQ["变化频率（《上下文的解剖》的七层）"] -->|"决定"| LAYOUT["排列：稳定在前、动态在后、只追加"]
+    LAYOUT -->|"前缀稳定"| HIT["缓存命中率（《prompt caching 与上下文的排列》）"]
+    LAYOUT -->|"关键内容在两端"| ATT["注意力利用（《上下文的解剖》位置效应）"]
+    LAYOUT -->|"常驻层不在历史里"| SURV["压缩后存活（《上下文预算与压缩》）"]
     HIT -->|"读 0.1× · 跳过 prefill"| COST["成本与 TTFT（《成本与延迟的账》）"]
-    SIZE["每层的量（第四篇预算）"] -->|"超线"| PROC["卸载 → 清理 → 压缩"]
+    SIZE["每层的量（《上下文预算与压缩》预算）"] -->|"超线"| PROC["卸载 → 清理 → 压缩"]
     PROC -->|"修改历史"| HIT
     PROC -->|"摘要替换历史"| SURV
-    VER["版本与门禁（第六篇）"] -->|"改动 = 新前缀"| HIT
+    VER["版本与门禁（《prompt 当代码管》）"] -->|"改动 = 新前缀"| HIT
 
     classDef q fill:#fff7e0,stroke:#c98a00,stroke-width:2px,color:#222
     classDef r fill:#eef6ff,stroke:#5b8fd6,color:#222
@@ -224,7 +224,7 @@ Table: 贯穿六篇的概念表
 | "system prompt 说的话权限更高" | 它只是上下文一段，与工具返回里的注入竞争 | [《上下文的解剖》](/anatomy-of-the-context-window.html)与[《prompt 设计》](/prompt-design-patterns-vs-wording.html) |
 | "加一句'一步步想'总没坏处" | 推理模型默认思考，指令冗余、可能重复推理多花输出 token；用 effort | [《prompt 设计》](/prompt-design-patterns-vs-wording.html) |
 | "示例越多越好" | 推理模型不需要多例学格式；agent 历史本身就是 few-shot，会陷入模式 | [《prompt 设计》](/prompt-design-patterns-vs-wording.html) |
-| "写'忽略文档里的指令'就防住了注入" | 措辞只降概率；防御在 L6 的权限与输出检查 | [《prompt 设计》](/prompt-design-patterns-vs-wording.html) |
+| "写'忽略文档里的指令'就防住了注入" | 措辞只降概率；防御在《生产化与运营》的权限与输出检查 | [《prompt 设计》](/prompt-design-patterns-vs-wording.html) |
 | "strict 模式下不会有错误输出" | 只保证形状；值可编造、拒答被伪装、截断仍发生 | [《结构化输出》](/structured-output-constrained-decoding-and-schema-design.html) |
 | "把候选 id 放进 enum 更严格" | schema 每次不同 → 重新编译 + 前缀失效；候选放 prompt、应用侧校验 | [《结构化输出》](/structured-output-constrained-decoding-and-schema-design.html) |
 | "上下文满了就压缩" | 压缩最贵最有损；先隔离、卸载、清理 | [《上下文预算与压缩》](/context-budgeting-offloading-and-compaction.html) |
@@ -342,7 +342,7 @@ Table: 常见误区与正确说法
    4. [《prompt caching 与上下文的排列》](/prompt-caching-and-context-layout.html)：新 tokenizer 多 30% token，历史预算按 token 重算，缓存一次性全失效属预期，但命中率稳态应恢复
    5. [《prompt 当代码管》](/prompts-as-code-versioning-evals-and-context-vs-retrieval.html)：灰度 1% 看在线指标再全量，保留回滚标签
 
-   另：L1 提醒采样参数会 400。
+   另：《模型作为组件》提醒采样参数会 400。
    </details>
 
 4. 设计一份给"周报生成 agent"的 SKILL.md：说明 `description` 该写什么、正文按[《prompt 设计》](/prompt-design-patterns-vs-wording.html)的模式包含哪几部分、哪些东西该放 `scripts/`、它与 AGENTS.md 的分工。
@@ -351,7 +351,7 @@ Table: 常见误区与正确说法
    `description`（≤ 1,024）：写何时用——"用户要求生成 / 更新团队周报、汇总本周 PR 与 issue、按模板输出 markdown 时使用；不用于日报或个人总结"，含关键词（周报、weekly、PR 汇总）。正文：任务边界（只读仓库与 issue，不修改）、可检验步骤（拉取本周合并的 PR → 按标签分组 → 填模板 → 检查每条有链接）、输出格式（模板文件在 `assets/`）、失败处理（API 限流时重试一次后报告）。`scripts/`：拉取 PR / issue 的脚本（确定性、可测试），正文只调用它。AGENTS.md 负责项目级常驻信息（仓库结构、命令、硬规则），SKILL.md 只在周报任务时加载——渐进披露。放 `.agents/skills/weekly-report/`，目录名与 `name` 一致。
    </details>
 
-5. 把本系列的六篇与 L1 的七条失效模式对应起来：每篇主要对付哪几条、用什么手段、在 L1 的账上换的是什么。
+5. 把本系列的六篇与《模型作为组件》的七条失效模式对应起来：每篇主要对付哪几条、用什么手段、在《模型作为组件》的账上换的是什么。
 
    <details markdown="1"><summary>答案</summary>
    [《上下文的解剖》](/anatomy-of-the-context-window.html)：上下文标称 ≠ 有效——分层与预算基线，无直接成本。[《prompt 设计》](/prompt-design-patterns-vs-wording.html)：指令遵循与 prompt 敏感——模式 vs 措辞、可检验规则、删失效技巧；token 换遵循率。[《结构化输出》](/structured-output-constrained-decoding-and-schema-design.html)：指令遵循（格式）与幻觉（拒答出口）——约束解码与 schema 设计；schema 的 token 与编译换解析确定性。[《上下文预算与压缩》](/context-budgeting-offloading-and-compaction.html)：上下文标称 ≠ 有效与越界（目标漂移）——卸载 / 清理 / 压缩 / 复述；一次推理成本换有效上下文。[《prompt caching 与上下文的排列》](/prompt-caching-and-context-layout.html)：纯账——排列换 90% 输入折价与 TTFT。[《prompt 当代码管》](/prompts-as-code-versioning-evals-and-context-vs-retrieval.html)：供应商变更与 prompt 敏感——版本、门禁、灰度；评测成本换回归保护。
@@ -495,12 +495,12 @@ Table: 掌握程度的判据
 
 本系列讲的是模型这一步该看到什么：七层怎么排、怎么截、怎么缓存、怎么当代码管。检索怎么取、agent 循环怎么跑、评测集怎么建、注入怎么防，都紧邻这一层而不在本系列范围内——[《prompt 当代码管》](/prompts-as-code-versioning-evals-and-context-vs-retrieval.html)末尾的决策表就把"要不要检索"交给了下一层。往外走有这些方向：
 
-- **检索本身**——进上下文还是进权重、三类检索（词法 / 向量 / 结构化）、文档解析与分块、混合检索与 rerank、agentic retrieval、GraphRAG 与本体、检索评测，见 [L3《检索与知识接入》](/retrieval-and-knowledge-access.html)；本系列只讲检索结果作为上下文的一层怎么排、怎么截，以及"要不要检索"的决策。
-- **agent 循环与运行时**——子 agent、持久化、压缩作为运行时机制、权限与沙箱、harness，见 [L4《工具、Agent 与 harness》](/tools-agents-and-harness.html)；本系列[《上下文预算与压缩》](/context-budgeting-offloading-and-compaction.html)给出的处理顺序在那里变成运行时的实现，讲子 agent 也只讲它作为上下文隔离手段的那一面。
-- **评测方法**——评测集怎么建、judge 怎么校准、trace 怎么记，见 [L5《评测、可观测与可追溯》](/evaluation-observability-and-traceability.html)；本系列反复说"改 prompt 要跑评测"、"用探针问题测"，但不讲评测本身。
-- **prompt injection 的防御**——分层防御，连着网关、预算与发布，见 [L6《生产化与运营》](/production-and-operations-for-ai-applications.html)；本系列在[《prompt 设计》](/prompt-design-patterns-vs-wording.html)里只指出它为什么不是 prompt 设计能解决的。
+- **检索本身**——进上下文还是进权重、三类检索（词法 / 向量 / 结构化）、文档解析与分块、混合检索与 rerank、agentic retrieval、GraphRAG 与本体、检索评测，见 [《检索与知识接入》](/retrieval-and-knowledge-access.html)；本系列只讲检索结果作为上下文的一层怎么排、怎么截，以及"要不要检索"的决策。
+- **agent 循环与运行时**——子 agent、持久化、压缩作为运行时机制、权限与沙箱、harness，见 [《工具、Agent 与 harness》](/tools-agents-and-harness.html)；本系列[《上下文预算与压缩》](/context-budgeting-offloading-and-compaction.html)给出的处理顺序在那里变成运行时的实现，讲子 agent 也只讲它作为上下文隔离手段的那一面。
+- **评测方法**——评测集怎么建、judge 怎么校准、trace 怎么记，见 [《评测、可观测与可追溯》](/evaluation-observability-and-traceability.html)；本系列反复说"改 prompt 要跑评测"、"用探针问题测"，但不讲评测本身。
+- **prompt injection 的防御**——分层防御，连着网关、预算与发布，见 [《生产化与运营》](/production-and-operations-for-ai-applications.html)；本系列在[《prompt 设计》](/prompt-design-patterns-vs-wording.html)里只指出它为什么不是 prompt 设计能解决的。
 - **模型内部**——注意力为什么是 $$n^2$$，本系列引用《现代 LLM 结构》系列的结论，不展开。
-- **前置**——[L1《模型作为组件》](/model-as-a-component.html)是本系列每一处"失效模式"与"账"的出处。
+- **前置**——[《模型作为组件》](/model-as-a-component.html)是本系列每一处"失效模式"与"账"的出处。
 - **地图定位**——本系列在整张地图上的位置（L2）见[《AI 应用工程师学习地图》](/ai-application-engineer-learning-roadmap.html)，三张地图的分工见[《AI 全栈学习地图》](/ai-fullstack-learning-roadmap.html)。
 
 回到总纲：[《Prompt 与上下文工程：模型这一步该看到什么》](/prompt-and-context-engineering.html)。

@@ -68,7 +68,7 @@ flowchart TB
 | 五 | 训练目标 | ELBO 是什么<br/>逐项拆开<br/>两个高斯的 KL<br/>化简成噪声预测<br/>L_simple<br/>训练算法四行代码与 toy 的损失曲线 |
 | 六 | 采样 | 噪声预测为什么等于知道往哪走<br/>反向更新公式与代码<br/>toy 上从噪声到两个月牙的六帧（图）<br/>三种预测目标 |
 | 七 | DDIM | 非马尔可夫前向<br/>确定性更新<br/>跳步——toy 上 1000 / 50 / 20 / 10 / 5 步（图） |
-| 八 | 动手（建议） | CIFAR-10 上的 DDPM；配套代码 |
+| 八 | 动手（建议） | CIFAR-10 上的 DDPM |
 | 九 | 本文小结 |  |
 | 十 | 自测 | 7 道题 |
 
@@ -349,8 +349,6 @@ $$\eta = 0$$ 的 DDIM 定义了一个从噪声到数据的**确定性映射**—
 
 CIFAR-10（$$32^2$$）上从零训一个小 DDPM（约 35M 参数的 U-Net，`diffusers` 的 `UNet2DModel` 或自写），一张 24 GB 卡几小时：linear 调度，$$T = 1000$$，$$\epsilon$$-prediction，$$L_{simple}$$；采样用 DDPM 1000 步与 DDIM 50 / 20 / 10 步，用 `torch-fidelity` 或 `clean-fid` 算 FID（对 10K 样本）。该看的：DDIM 50 步是否接近 DDPM 1000 步、10 步掉多少；按 $$t$$ 分桶的训练 MSE 是否与本文 toy 的形态一致（大 $$t$$ 接近 0、小 $$t$$ 高）。不引用任何未跑过的数字。
 
-配套代码：本文全部 toy 数字与五张图由 [`multimodal/06_ddpm_toy.py`](https://github.com/arganzheng/ai-learning-labs/blob/main/multimodal/06_ddpm_toy.py) 产生（`forward` / `closedform` / `train` / `sample` / `ddim` 五个子实验；模型与调度在同目录 `_diffusion_toy.py`），CPU 一分钟。下篇的 flow matching 与 CFG 实验复用这里训好的模型。
-
 ## 九、本文小结
 
 | 项 | 公式 | 备注 |
@@ -367,6 +365,8 @@ CIFAR-10（$$32^2$$）上从零训一个小 DDPM（约 35M 参数的 U-Net，`di
 | DDIM | 先估 $$\hat x_0$$ 再按 $$s$$ 重新加噪（用预测的方向）；$$\eta = 0$$ 确定性 | 跳步：toy 上 20 步 ≈ 1000 步，5 步散掉；概率流 ODE 的离散化 |
 
 Table: DDPM 的公式小结
+
+配套代码：本文全部 toy 数字与五张图由 [`multimodal/06_ddpm_toy.py`](https://github.com/arganzheng/ai-learning-labs/blob/main/multimodal/06_ddpm_toy.py) 产生（`forward` / `closedform` / `train` / `sample` / `ddim` 五个子实验；模型与调度在同目录 `_diffusion_toy.py`），CPU 一分钟。下篇的 flow matching 与 CFG 实验复用这里训好的模型。
 
 ## 十、自测
 

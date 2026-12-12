@@ -49,7 +49,7 @@ flowchart TB
 | [第十篇：并发、异步与任务协作](/python-concurrency-asynchrony-and-task-collaboration.html) | 瓶颈在哪？任务怎么协作？下游跟不上时系统怎么稳？ | 按瓶颈选模型不按 API 流行度：线程管阻塞 I/O，进程绕开 GIL，asyncio 管大量 I/O 协作；背压、超时、取消、批处理是过载时的稳定手段 | 线程池默认 $$\min(32, \text{cpu} + 4)$$<br/>OS 线程约 8 MB 栈、协程几 KB<br/>`fork` 只复制调用线程，3.14 起 Linux 默认 `forkserver`<br/>`/dev/shm` 默认 64 MB<br/>队列默认无界、`asyncio.Lock` 不可重入、`CancelledError` 是 `BaseException`<br/>FastAPI `def` 端点线程池 40 |
 | [第十一篇：Python 的动态机制及工程实践](/python-reflection-metaprogramming-and-plugin-architecture.html) | 运行时怎么访问和改造程序结构？怎么用它做插件系统与路由，又不失控？ | 反射观察、元编程改造、动态加载导入<br/>插件化 = 注册表 + 发现 + 契约 + 边界<br/>动态机制只在启动时"选择"，热路径避免重复反射与校验 | 侵入性递增：显式注册 → 装饰器 → 描述符 → `__init_subclass__` → 元类<br/>`getattr` ≈ 23 ns（2.3×）、`inspect.signature` ≈ 3700 ns（约 370×）<br/>三种发现机制<br/>用户输入能选名字、不能造名字 |
 | [第十二篇：内存管理与优化](/python-memory-management-and-optimization.html) | 哪些内存归 Python、哪些在原生缓冲区或设备上？哪些操作复制或延长生命周期？增长怎么定位？ | 内存问题多数不是"泄漏"而是"被意外长期持有"；Python 归还内存是分层的，对象释放不等于 RSS 下降 | CPython 引用计数归零立即释放，循环靠分代 GC，3.12 及之前阈值 `(700, 10, 10)`（3.13 起默认值与分代方式有变）<br/>pymalloc 管 ≤ 512 字节，3.10+ 64 位 arena 1 MiB / pool 16 KiB（更早 256 KiB / 4 KiB）<br/>小整数 −5 到 256 缓存<br/>`memory_reserved` ≥ `memory_allocated`<br/>先分三类再找源 |
-| [第十三篇：单元测试、问题定位与调试实践](/python-unit-testing-troubleshooting-and-debugging.html) | 怎么验证行为符合预期？异步时序、Mock、动态调用、内存、卡死各用哪个工具？ | 工具不难，难在按症状选工具<br/>日志要分调试期与生产期<br/>`raise ... from` 与带上下文的日志是所有工具的前提 | `Mock` 不能 `await`、要用 `AsyncMock`<br/>替换"被测模块里实际用的名字"<br/>logger 与 handler 两道级别关卡<br/>库只建 logger 不配输出<br/>`python -X faulthandler`、`PYTHONTRACEMALLOC=25`、`pytest -W error::RuntimeWarning` |
+| [第十三篇：单元测试、问题定位与调试实践](/python-unit-testing-troubleshooting-and-debugging.html) | 怎么验证行为符合预期？异步时序、Mock、动态调用、内存、卡死各用哪个工具？ | 工具不难，难在按症状选工具<br/>日志要分调试期与生产期<br/>`raise ... from` 与带上下文的日志是所有工具的前提 | `Mock` 不能 `await`、要用 `AsyncMock`<br/>替换"被测模块里实际用的名字"<br/>logger 与 handler 两道级别关卡<br/>库只建 logger 不配输出<br/>`python -X faulthandler`、`PYTHONTRACEMALLOC=25`、`pytest -W error::RuntimeWarning`<br/>没预埋时 `py-spy dump --pid` 从进程外读栈 |
 | [第十四篇：项目工程化与生产交付](/python-engineering-and-production-delivery.html) | 依赖怎么声明和锁定、环境怎么隔离、质量怎么把关、制品怎么打包、镜像怎么分层？ | Python 把 Java 里由框架和编译器强制的事交还给你：锁文件进 CI、torch 由项目锁或受控基础镜像管理、静态检查是编译器的替代品 | `pip install torch` 2 GB+、环境 5–8 GB、镜像 8–12 GB<br/>装 torch 用 `--index-url` 不用 `--extra-index-url`<br/>CUDA 三层、同大版本向前兼容<br/>GPU 服务每 GPU 一个 worker（4 × 14 GB = 56 GB）<br/>CI 用 `uv sync --locked`，镜像里 `--frozen`<br/>tag 不能是 `latest` |
 
 Table: 十四篇的核心问题、结论与必记判据
@@ -213,6 +213,7 @@ Table: 本文的章节安排
 
 - Pydantic 校验默认发生、是 `__init__` 的一部分且会转换（`"1"` → `1`）、错误一次性全部报出（`loc` 是字段路径，FastAPI 拿它生成 422）；Java 的 Bean Validation 要 `@Valid` 触发才发生。
 - `BaseSettings` 优先级：显式传入 > 环境变量 > `.env` > 默认值；`Settings()` 那一瞬间失败。
+- 字段改名分三次发布：读方先双读（`AliasChoices(新名, 旧名)`），写方再写新名，最后删旧名；跳过双读时，默认 `extra="ignore"` 的旧服务端把新名静默丢弃、取回默认值。
 - `@dataclass(slots=True)`（3.10+）用于实例数量极大的内部对象。
 
 **常见误解**："`@dataclass` 就是 Lombok"——Lombok 在编译期改 AST，`@dataclass` 在运行时 `exec` 字符串生成方法，而且不校验字段类型。
@@ -225,6 +226,7 @@ Table: 本文的章节安排
 
 **必记**：
 
+- 定位瓶颈三步：拆延迟（各段分别计时，所有段一起涨指向事件循环被占住）→ 看资源（py-spy top 的 GIL% 接近 100% 是纯 Python 瓶颈；`utilization.gpu` 是有 kernel 在跑的时间比例，30% 即七成时间 GPU 空着）→ 看栈确认。
 - `ThreadPoolExecutor` 默认 `max_workers = min(32, os.cpu_count() + 4)`；`ProcessPoolExecutor` 默认 `os.cpu_count()`（3.13 起 `os.process_cpu_count()`，尊重 cgroup）。一个 OS 线程约 8 MB 虚拟内存栈、一个协程几 KB，所以大规模并发 I/O 的答案是 asyncio 不是线程池。
 - `fork` 快但只复制调用线程，父进程有多线程或已初始化 CUDA 时可能死锁（`Cannot re-initialize CUDA in forked subprocess`）；`spawn` 重新导入主模块，所以要 `if __name__ == "__main__":`；Python 3.14 把 Linux 默认从 `fork` 改成 `forkserver`。
 - 进程间传 1 GB 数组 = 1 GB 序列化 + 1 GB 管道拷贝 + 1 GB 反序列化；大数据走 `shared_memory`，谁 `create` 谁 `unlink`。DataLoader 的 worker 是主进程的完整拷贝，`fork` 的 copy-on-write 因引用计数写入而失效；容器 `/dev/shm` 默认 64 MB，不够就 `Bus error`。
@@ -265,6 +267,7 @@ Table: 本文的章节安排
 - 复制判据：`x[::2]`、`x.view(-1)`、`x.numpy()` 不复制；`clone()` 总是复制；`contiguous()` 只在不连续时复制；`.tolist()` 把连续数组变回大量 Python 对象，是推理服务里内存与延迟问题的常见来源。
 - `torch.cuda.memory_reserved()` 通常大于 `memory_allocated()`——缓存分配器保留已释放的块以复用，不是泄漏；`nvidia-smi` 看到的还包括 CUDA context 本身几百 MB；`empty_cache()` 可归还但让下次分配变慢。
 - 排查先分三类：仍被业务对象引用（`tracemalloc` 快照对比、`gc.get_referrers`、`objgraph`）、分配器保留（理解 pymalloc，不指望 RSS 回到初始值）、原生或设备持有（`memray`、`memory_summary()`、`nvidia-smi`）；把这些指标放在同一时间线上才能判断。
+- RSS 涨而 `tracemalloc` 不涨：memray 的 heap 跟着涨是活跃分配（栈停在 pymalloc arena 是 pymalloc 保留，用 `sys._debugmallocstats()` 核对），heap 平而 resident 涨是已释放未归还；Linux / glibc 上 `malloc_trim(0)` 后 RSS 明显下降即为 glibc 保留，处理方式是 `MALLOC_ARENA_MAX`、空闲时 trim 或换 jemalloc / tcmalloc。pymalloc 的 arena 用 `mmap` 申请，`malloc_trim` 管不到它。
 
 **常见误解**："对象不可达、`gc.collect()` 也执行了，RSS 却没降，所以有泄漏"——arena 中只要还有存活对象就不归还 OS，这是分配器保留。另一个："`nvidia-smi` 显示 60 GB 但 `memory_allocated()` 只有 30 GB，另外 30 GB 漏了"——那是 caching allocator 缓存的空闲块加 CUDA context，`memory_reserved − memory_allocated` 就是它。
 
@@ -511,7 +514,7 @@ Table: 常见误区与正确说法
 
    <details markdown="1"><summary>答案</summary>
 
-   《内存管理与优化》：先分三类——`tracemalloc` 两次快照 `compare_to` 看 Python 分配点是否同步增长；涨而 `tracemalloc` 不涨是原生或 pymalloc arena 保留（`memray`、`malloc_trim`）；`memory_reserved` 涨是 CUDA 缓存或碎片（`memory_summary()`）。《单元测试、问题定位与调试实践》：`PYTHONTRACEMALLOC=25` 启动、`gc.get_referrers` / `objgraph.show_backrefs` 找谁还引用着，`weakref.ref` 断言对象已释放。《并发、异步与任务协作》：检查无界 `asyncio.Queue`、没被 `await` 清理的 Task、`except ... as e` 持有的 traceback——这些在语义上都是"合理的引用"，只是活得比预期长。
+   《内存管理与优化》：先分三类——`tracemalloc` 两次快照 `compare_to` 看 Python 分配点是否同步增长；涨而 `tracemalloc` 不涨，用 `memray` 的 heap 与 resident 两条线分开原生活跃分配与已释放未归还：pymalloc arena 保留看 `sys._debugmallocstats()`，glibc 保留用 `malloc_trim(0)` 前后的 RSS 验证（仅 Linux / glibc）；`memory_reserved` 涨是 CUDA 缓存或碎片（`memory_summary()`）。《单元测试、问题定位与调试实践》：`PYTHONTRACEMALLOC=25` 启动、`gc.get_referrers` / `objgraph.show_backrefs` 找谁还引用着，`weakref.ref` 断言对象已释放。《并发、异步与任务协作》：检查无界 `asyncio.Queue`、没被 `await` 清理的 Task、`except ... as e` 持有的 traceback——这些在语义上都是"合理的引用"，只是活得比预期长。
 
    </details>
 

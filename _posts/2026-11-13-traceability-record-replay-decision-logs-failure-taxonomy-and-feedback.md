@@ -266,17 +266,17 @@ flowchart TB
 
 | 类 | 表现 | 主要药（层） |
 |---|---|---|
-| 幻觉 / 编造 | 断言无依据、引用不存在、声称完成 | 检索与引用约束（L3）、结构化证据字段（L2）、结果校验（L4） |
-| 检索没找到 | recall 失败 | 解析、分块、embedding、混合、rerank（L3） |
-| 找到没说对 | faithfulness 低 | prompt、引用约束、模型（L2） |
-| 指令 / 格式不遵循 | 越界、格式坏、拒答错 | prompt 结构、约束解码、出口（L2） |
-| 上下文腐化 | 忘目标、重复、过期状态 | 卸载 / 压缩 / 复述（L2、L4） |
-| 工具问题 | 参数错、半成功、超时 | 描述、幂等、超时（L1、L4） |
-| 越权 / 注入 | 越界动作、被诱导 | 四层（《工具、Agent 与 harness》的[《权限、沙箱与安全边界》](/permissions-sandboxes-and-security-boundaries-for-agents.html)）、L6 |
-| 循环 / 预算 | 死循环、耗尽 | 卫士（L4） |
-| 供应商 | 静默升级、限流、错误 | 钉版本、fallback（L1、[《回归与门禁》](/regression-gates-silent-model-updates-ab-and-online-evaluation.html)） |
+| 幻觉 / 编造 | 断言无依据、引用不存在、声称完成 | 检索与引用约束（《检索与知识接入》）、结构化证据字段（《Prompt 与上下文工程》）、结果校验（《工具、Agent 与 harness》） |
+| 检索没找到 | recall 失败 | 解析、分块、embedding、混合、rerank（《检索与知识接入》） |
+| 找到没说对 | faithfulness 低 | prompt、引用约束、模型（《Prompt 与上下文工程》） |
+| 指令 / 格式不遵循 | 越界、格式坏、拒答错 | prompt 结构、约束解码、出口（《Prompt 与上下文工程》） |
+| 上下文腐化 | 忘目标、重复、过期状态 | 卸载 / 压缩 / 复述（《Prompt 与上下文工程》、《工具、Agent 与 harness》） |
+| 工具问题 | 参数错、半成功、超时 | 描述、幂等、超时（《模型作为组件》、《工具、Agent 与 harness》） |
+| 越权 / 注入 | 越界动作、被诱导 | 四层（《工具、Agent 与 harness》的[《权限、沙箱与安全边界》](/permissions-sandboxes-and-security-boundaries-for-agents.html)）、《生产化与运营》 |
+| 循环 / 预算 | 死循环、耗尽 | 卫士（《工具、Agent 与 harness》） |
+| 供应商 | 静默升级、限流、错误 | 钉版本、fallback（《模型作为组件》、[《回归与门禁》](/regression-gates-silent-model-updates-ab-and-online-evaluation.html)） |
 | 运行时 | 中断未恢复、状态不一致 | 事件溯源、幂等（《工具、Agent 与 harness》的[《agent 运行时》](/agent-runtime-sessions-persistence-and-durable-execution.html)） |
-| 产品 / 期望 | 模型做对了但用户想要的不是这个 | 场景与呈现（L7） |
+| 产品 / 期望 | 模型做对了但用户想要的不是这个 | 场景与呈现（《产品与体验》） |
 
 Table: 全部应用形态的失败分类
 
@@ -301,17 +301,17 @@ judge 可以按分类学给 bad case 预打类（"这条更像检索没找到还
 flowchart TB
     B["一条 bad case（带 trace）"] --> Q1{"有检索环节？"}
     Q1 -->|"是"| Q2{"正确的块在上下文里？"}
-    Q2 -->|"不在"| C1["检索没找到 → L3"]
-    Q2 -->|"在"| C2["找到没说对 → L2 prompt / 引用约束"]
+    Q2 -->|"不在"| C1["检索没找到 → 《检索与知识接入》"]
+    Q2 -->|"在"| C2["找到没说对 → 《Prompt 与上下文工程》的 prompt / 引用约束"]
     Q1 -->|"否"| Q3{"断言有依据？格式与出口对？"}
     Q3 -->|"断言无依据 · 引用不存在 · 声称完成"| C3["幻觉 / 编造 → 引用约束 · 证据字段 · 结果校验"]
-    Q3 -->|"格式坏 · 越界 · 拒答错"| C4["指令 / 格式不遵循 → L2"]
+    Q3 -->|"格式坏 · 越界 · 拒答错"| C4["指令 / 格式不遵循 → 《Prompt 与上下文工程》"]
     Q3 -->|"都对"| Q4{"看步骤与决策点"}
     Q4 -->|"忘目标 · 重复 · 过期状态"| C5["上下文腐化 → 卸载 / 压缩 / 复述"]
     Q4 -->|"参数错 · 半成功 · 超时"| C6["工具问题 → 描述 · 幂等 · 超时"]
-    Q4 -->|"越界动作 · 被诱导"| C7["越权 / 注入 → 四层 · L6"]
+    Q4 -->|"越界动作 · 被诱导"| C7["越权 / 注入 → 四层 · 《生产化与运营》"]
     Q4 -->|"死循环 · 耗尽"| C8["循环 / 预算 → 卫士"]
-    Q4 -->|"模型都对，用户要的不是这个"| C9["产品 / 期望 → L7（不要去调 prompt）"]
+    Q4 -->|"模型都对，用户要的不是这个"| C9["产品 / 期望 → 《产品与体验》（不要去调 prompt）"]
     classDef dec fill:#eef6ff,stroke:#5b8fd6,color:#222
     classDef c fill:#fff7e0,stroke:#c98a00,color:#222
     classDef p fill:#eefaf0,stroke:#4d9a5c,color:#222
@@ -358,7 +358,7 @@ flowchart TB
     C --> D["<b>版本 diff：这类何时开始？</b><br/>对齐哪次变更（含供应商外部变更）"]
     D --> FIX["修：prompt / 检索 / 工具 / 策略 / 模型"]
     FIX --> E["<b>用例进评测集（回归）</b><br/>非模型改动 → 录制回放验证"]
-    E --> G["门禁（第四篇）→ 发布"]
+    E --> G["门禁（《回归与门禁》）→ 发布"]
     G --> CL["<b>闭环</b><br/>• 反馈标「已修」· 该类分布下降<br/>• 产品允许则告诉用户"]
     classDef in fill:#fdecea,stroke:#c0392b,color:#222
     classDef step fill:#fff7e0,stroke:#c98a00,color:#222
@@ -422,7 +422,7 @@ flowchart TB
 3. 为什么"技术上正确、用户不想要"要单列为一类失败？不单列会怎样？
 
    <details markdown="1"><summary>答案</summary>
-   它的药在产品层（场景选择、呈现、期望管理——L7），不在模型或 prompt；不单列会被当成模型问题去调 prompt，改坏了本来正确的行为，且真正的产品问题得不到处理。分类学的价值就是让每类失败找到对的层。详见[第四章](#四失败分类学)。
+   它的药在产品层（场景选择、呈现、期望管理——《产品与体验》），不在模型或 prompt；不单列会被当成模型问题去调 prompt，改坏了本来正确的行为，且真正的产品问题得不到处理。分类学的价值就是让每类失败找到对的层。详见[第四章](#四失败分类学)。
    </details>
 
 4. 用户反馈系统收到"这个回答不对"，没有其他信息。能处理吗？要改什么？

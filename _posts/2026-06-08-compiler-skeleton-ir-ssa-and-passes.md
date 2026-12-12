@@ -33,7 +33,7 @@ flowchart TB
     subgraph GPASS["pass：在 IR 上推理与改写（第五到七章）"]
         direction TB
         C5["<b>数据流分析（第五章）</b><br/>• 格、传递函数、汇合、不动点<br/>• 活跃变量与常量传播两个实例"]
-        C6["<b>经典优化（第六章）</b><br/>• 常量折叠、CSE、DCE、LICM、内联<br/>• 每个在 opt 上跑一遍<br/>• canonicalization"]
+        C6["<b>经典优化（第六章）</b><br/>• 常量折叠、CSE、DCE、LICM、内联<br/>• LICM 外提 load 要靠别名分析<br/>• 每个在 opt 上跑一遍<br/>• canonicalization"]
         C7["<b>pass 与 pass manager（第七章）</b><br/>• pass 的粒度，analysis 与 transform<br/>• pipeline 是一个有序列表"]
         C5 -->|"推理的结果拿来改写 IR"| C6
         C6 -->|"许多改写排成一条 pipeline"| C7
@@ -58,7 +58,7 @@ flowchart TB
 - **IR 的形态**：优化用的 IR 是线性的三地址码，按跳转切成基本块，基本块组成 CFG（[第三章](#三ir-的形态)）。
 - **SSA**：每个值只有一个定义，use-def 链变成 O(1) 的查找；φ 放在支配边界上（[第四章](#四ssa)）。
 - **数据流分析**：格 + 传递函数 + 汇合 + 不动点迭代，是在 IR 上做推理的通用方法（[第五章](#五数据流分析)）。
-- **经典优化**：每个优化依赖某种分析的结果，在 `sum` 函数上用 `opt` 各跑一遍（[第六章](#六经典优化每个在-opt-上跑一遍)）。
+- **经典优化**：每个优化依赖某种分析的结果，在 `sum` 函数上用 `opt` 各跑一遍；LICM 要把 load 提出循环，还得靠别名分析证明循环里的 store 写不到它（[第六章](#六经典优化每个在-opt-上跑一遍)）。
 - **pass 与 pass manager**：analysis 的失效是 pass 基础设施的核心问题；Triton 的 `make_ttir` / `make_ttgir` / `make_llir` 就是三条 pipeline（[第七章](#七pass-与-pass-manager)）。
 - **lowering 与渐进式下降**：每次下降都丢信息，渐进式下降为每类优化准备一层 IR（[第八章](#八lowering-与渐进式下降)）。
 - **ML 为什么需要自己的编译器**：标量 IR 丢掉了张量语义，GPU 又多出线程映射这一维（[第九章](#九ml-为什么需要自己的编译器)）。
@@ -82,7 +82,7 @@ int sum(int *a, int n) {
 | 三 | IR 的形态 | AST、三地址码、基本块与 CFG<br/>`clang -emit-llvm` 看一段 `-O0` 的 IR<br/>IR 的三个设计维度 |
 | 四 | SSA | 定义、φ 函数、支配树与支配边界、`mem2reg`、SSA 的退出；Sea of Nodes |
 | 五 | 数据流分析 | 格、传递函数、汇合、不动点<br/>活跃变量与常量传播两个实例<br/>稀疏分析 |
-| 六 | 经典优化 | 常量折叠、CSE、DCE、LICM、内联、强度削减，各在 `opt` 上跑一遍；canonicalization |
+| 六 | 经典优化 | 常量折叠、CSE、DCE、LICM、内联、强度削减，各在 `opt` 上跑一遍<br/>别名分析：LICM 能不能外提一个 load<br/>canonicalization |
 | 七 | pass 与 pass manager | 粒度、analysis 与 transform、失效；pipeline 是一个列表 |
 | 八 | lowering | 每层丢掉什么信息<br/>一步到位与渐进式下降<br/>nvcc 的两级后端 |
 | 九 | ML 为什么要自己的编译器 | 张量层特有的优化<br/>三类 ML 编译器<br/>家谱 |
@@ -639,9 +639,78 @@ exit:                                             ; preds = %loop
 }
 ```
 
-`%inv = mul %x, %y` 从 `loop` 搬到了 `entry`：它的两个操作数都在循环外定义，它本身没有副作用，所以可以移到循环前面只算一次。LICM（Loop Invariant Code Motion）需要先知道"哪里是循环"（用支配树找回边和自然循环），再判断"哪些值不依赖循环"（操作数都在循环外定义或本身不变）。MLIR 上因为 `scf.for` 保留了循环结构，第一步免了；Triton 有自己的 `TritonLICM`（`lib/Dialect/Triton/Transforms/LoopInvariantCodeMotion.cpp`），比 MLIR 通用版多处理了一件事——把不变的 `tt.load` 提出循环时要证明地址不变且循环至少执行一次。
+`%inv = mul %x, %y` 从 `loop` 搬到了 `entry`：它的两个操作数都在循环外定义，它本身没有副作用，所以可以移到循环前面只算一次。LICM（Loop Invariant Code Motion）需要先知道"哪里是循环"（用支配树找回边和自然循环），再判断"哪些值不依赖循环"（操作数都在循环外定义或本身不变）。MLIR 上因为 `scf.for` 保留了循环结构，第一步免了。上面的 `%inv` 是纯算术；循环里的 load 能不能外提，还要看循环里的 store 会不会写到它读的地址，这是下一节的别名分析。
 
-### 5. 内联
+### 5. 别名分析：LICM 能不能外提一个 load
+
+把上一节的循环换成 C，乘数从参数改成从内存读：
+
+```c title="alias.c：load p[0] 与 store q[i]"
+void k(int *p, int *q, int n) {
+  for (int i = 0; i < n; i++) {
+    int x = p[0] * 2;   // p[0] 的地址与 i 无关
+    q[i] = x;
+  }
+}
+void kr(int *restrict p, int *restrict q, int n) {   // 同一个循环，参数加 restrict
+  for (int i = 0; i < n; i++) {
+    int x = p[0] * 2;
+    q[i] = x;
+  }
+}
+```
+
+`p[0]` 的地址在循环里不变，但它的**值**不一定不变：如果 `q` 和 `p` 指向同一块内存，`q[0] = x` 就改写了 `p[0]`。用 `k(a, a, 3)` 调用、`a` 初值 `{1, 0, 0}`：
+
+![p 与 q 别名时外提 load p[0] 改变结果](/img/in-post/compiler-skeleton-ir-ssa-and-passes-licm-alias.svg)
+
+在 Intel Mac、Apple clang 14.0.0 上把原循环和手工外提后的版本各跑一次，输出与图一致：
+
+```text
+k:       2 4 4
+hoisted: 2 2 2
+```
+
+外提把 load 从每次迭代的 store 之后挪到了整个循环之前；只有循环里没有任何 store 会写到这个地址时，结果才不变。回答「这条 store 会不会写到那个地址」的就是**别名分析**（alias analysis）。它对两个内存访问给出三种答案：
+
+- **NoAlias**：一定不重叠，可以随意交换先后；
+- **MustAlias**：一定是同一地址；
+- **MayAlias**：不知道。编译器必须按会重叠处理，load 留在循环里。
+
+`k` 的两个指针参数从哪来都可能，答案只能是 MayAlias。`restrict` 是程序员的承诺：通过 `p` 访问的内存不会经由别的指针访问，clang 把它翻译成 LLVM 参数上的 `noalias` 属性。同一环境下 `clang -O1 -fno-unroll-loops -fno-vectorize -S -emit-llvm alias.c` 的输出，只保留相关的块，其余用 `...` 代替（Apple clang 14 基于较早的 LLVM，指针还写成 `i32*`，本文其余输出出自 LLVM 23，写作 `ptr`）：
+
+```llvm title="k 与 kr 在 -O1 之后的循环"
+define void @k(i32* nocapture readonly %0, i32* nocapture %1, i32 %2) local_unnamed_addr #0 {
+  ...
+8:
+  %9 = phi i64 [ 0, %5 ], [ %13, %8 ]
+  %10 = load i32, i32* %0, align 4, !tbaa !6
+  %11 = shl nsw i32 %10, 1
+  %12 = getelementptr inbounds i32, i32* %1, i64 %9
+  store i32 %11, i32* %12, align 4, !tbaa !6
+  ...
+define void @kr(i32* noalias nocapture readonly %0, i32* noalias nocapture %1, i32 %2) local_unnamed_addr #0 {
+  ...
+5:
+  %6 = load i32, i32* %0, align 4, !tbaa !6
+  %7 = shl nsw i32 %6, 1
+  ...
+10:
+  %11 = phi i64 [ 0, %5 ], [ %13, %10 ]
+  %12 = getelementptr inbounds i32, i32* %1, i64 %11
+  store i32 %7, i32* %12, align 4, !tbaa !6
+```
+
+**说明**：
+
+- `@k` 的循环块 `%8` 里，load 和 `* 2`（`shl`）都还在；`@kr` 的参数带 `noalias`，两条指令都到了循环前的块 `%5`，循环块 `%10` 里只剩 store。
+- `@k` 里连 `shl` 也没有外提：LICM 只外提操作数都在循环外（或已被外提）的指令，`shl` 的操作数是循环里的 load，load 不动它就不动。
+- 上一节命令里的 `loop-mssa(licm)` 说的就是这件事：LICM 借助 MemorySSA 查一个 load 在循环里有没有可能被改写的 store，MemorySSA 的答案来自别名分析。
+- LLVM 的别名信息有几个来源：参数和返回值上的 `noalias`；不同的 `alloca` 与全局变量互不重叠；同一基址上常量偏移不重叠的访问；C/C++ 的类型规则（`!tbaa` 元数据，`int` 的 store 不会改写 `float` 的 load，上面两条访问都是 `int`，帮不上忙）。
+
+Triton 的 `TritonLICM`（v3.8.0 `lib/Dialect/Triton/Transforms/LoopInvariantCodeMotion.cpp`）不做别名分析，规则更粗：非 load 的 op 要无副作用、可以投机执行才外提；`tt.load` 只在**整个循环只有读、没有任何写**时才外提，循环里有一条 `tt.store` 就一个 load 都不动。外提时它还把「循环至少执行一次」（`lowerBound < upperBound`）并进 load 的 mask，循环一次都不跑时外提出来的 load 也不会访存。matmul 的 K 循环里只有 load、store 在循环之后，正好满足这个条件。
+
+### 6. 内联
 
 ```bash title="inline.ll 与 inline"
 cat > inline.ll <<'EOF'
@@ -668,7 +737,7 @@ define i32 @m(i32 %a) {
 
 调用被替换成函数体的副本（`%r.i` 的 `.i` 后缀是内联器给复制进来的值加的），`@sq` 因为是 `internal` 且不再被引用而被删掉。内联本身不省多少时间，它的价值是**打开优化的边界**：内联之后 `%x` 就是 `%a`，其他所有分析都能穿过原来的函数调用。C2 的性能大半来自内联（这也是为什么方法大小超过 `FreqInlineSize` 会显著影响性能）。Triton 走极端：`make_ttir` 的第一个 pass 是 inliner，**把所有 `@triton.jit` 子函数内联进 kernel**，之后的所有分析和优化都不需要考虑函数调用——AxisInfo 不需要过程间传播、layout 不需要跨函数一致（[《从 Python AST 到 TTIR》](/triton-compiler-frontend-python-ast-to-ttir.html)）。
 
-### 6. 经典优化一览
+### 7. 经典优化一览
 
 | 优化 | 做什么 | 依赖的分析 | LLVM pass | HotSpot C2 对应 | Triton 对应 |
 |---|---|---|---|---|---|
@@ -682,7 +751,7 @@ define i32 @m(i32 %a) {
 
 Table: 经典优化、依赖的分析与三家实现
 
-### 7. canonicalization：让模式匹配有唱和
+### 8. canonicalization：让模式匹配有唱和
 
 上面 `x * 8` 变成 `x << 3` 不只是快一点——它是**规范化**（canonicalization）：把语义等价的多种写法统一成一种，让后面的 pass 只需匹配一种形状。没有它，每个 pass 都要同时认得 `mul x, 8`、`shl x, 3`、`mul 8, x`。LLVM 的 `instcombine` 兼任规范化器；MLIR 把它独立成 `canonicalize` pass，每个 Op 可以声明自己的规范化 pattern，而且**流水线里几乎每隔几个 pass 就跑一次**——Triton 的 `make_ttgir` 里 `add_canonicalizer` 出现了七次。规范化与优化的区别在目标：优化求"更好"，规范化求"唯一"，哪怕规范形式偶尔略慢，也换来所有后续 pass 的简单。
 
@@ -889,12 +958,12 @@ Table: 同一个 matmul 谁做决定
 2. 优化用的 IR 是线性的三地址码，按跳转切成基本块，基本块组成 CFG。IR 的三个设计维度——抽象层级、控制流是否结构化、线性还是图——决定了它能做什么优化；LLVM IR 选了低层、非结构化、线性。
 3. SSA 让每个值只有一个定义，use-def 链变成 O(1)，常量传播 / CSE / DCE / 复制传播都退化成查找。φ 放在定义点的支配边界上；`mem2reg` 把 `-O0` 的 `alloca` 提升成 SSA；MLIR 用块参数代替 φ，`scf.for` 的 iter_args 是同一机制。
 4. 数据流分析 = 格 + 传递函数 + 汇合 + 不动点迭代；SSA 上可以做成沿 use-def 边的稀疏分析。活跃变量（后向、并集）和常量传播（前向、三层格）是两个原型；Triton 的 AxisInfo 是 MLIR 稀疏前向框架上的一个实例。
-5. 经典优化各自依赖特定的分析；canonicalization 不求更好只求唯一，为后面所有模式匹配减负；内联打开优化边界，Triton 把所有子函数无条件内联。
+5. 经典优化各自依赖特定的分析；LICM 外提 load 要靠别名分析证明循环里的 store 写不到它（`restrict` / `noalias` 给出这个信息），Triton 的 `TritonLICM` 不做别名分析，只在循环里没有写操作时外提 `tt.load`；canonicalization 不求更好只求唯一，为后面所有模式匹配减负；内联打开优化边界，Triton 把所有子函数无条件内联。
 6. pass 有粒度（模块 / 函数 / 循环 / 任意 Op）和两种类型（analysis / transform），analysis 的失效是 pass 基础设施的核心问题；一条 pipeline 就是一个有序列表，`compiler.py` 里的 `make_ttir` / `make_ttgir` / `make_llir` 就是 Triton 编译器的定义。
 7. 每次 lowering 丢掉信息，所以每个优化要做在信息还在的最高一层；渐进式下降就是为每类优化准备一层 IR。Triton 的 TTIR / TTGIR 分界线是"layout 何时进入类型"。
 8. 标量 IR 丢掉了张量语义——融合、layout、匹配矩阵指令、内存规划、自动微分都做不了；GPU 又多出"线程映射"这一维。ML 编译器分图编译器、kernel 编译器、通用后端三类，Triton 是第二类，建在 MLIR（基础设施）和 LLVM（后端）上。
 
-这一篇建立了词汇：IR、SSA、数据流分析、pass、lowering。这些词最成熟的实现是 LLVM，它也是 Triton、TVM、XLA 最后都要落到的那一层。下一篇讲 LLVM 本身：IR 的完整结构、pass manager、后端的三件事（指令选择、调度、寄存器分配），以及 GPU 特有的部分——NVPTX 后端怎样表示地址空间和 `nvvm` intrinsic，PTX 为什么是"虚拟"的，`ptxas` 作为第二个编译器决定了什么。
+这一篇建立了词汇：IR、SSA、数据流分析、pass、lowering。这些词最成熟的实现是 LLVM，它也是 Triton、TVM、XLA 最后都要落到的那一层。《LLVM》讲 LLVM 本身：IR 的完整结构、pass manager、后端的三件事（指令选择、调度、寄存器分配），以及 GPU 特有的部分——NVPTX 后端怎样表示地址空间和 `nvvm` intrinsic，PTX 为什么是"虚拟"的，`ptxas` 作为第二个编译器决定了什么。
 
 ## 十一、自测
 
@@ -904,10 +973,10 @@ Table: 同一个 matmul 谁做决定
    idom(B) = A，idom(C) = A，idom(D) = A（到 D 的路径可以经 B 也可以经 C，所以 B、C 都不支配 D；A 是离 D 最近的必经块），idom(E) = D。DF(B) = {D}（B 支配它自己这个 D 的前驱，但不严格支配 D）；DF(C) = {D}；DF(D) = ∅（D 的后继 E 被 D 严格支配）。若变量 v 在 B 和 C 各赋值一次，它的 φ 放在 D，且只放一个。
    </details>
 
-2. 一个循环体里有 `x = p[0] * 2`，`p` 是指针参数，循环里有一条 `q[i] = ...` 的 store。LICM 能不能把 `x` 的计算移出循环？需要什么额外信息？
+2. Triton 的一个 `scf.for` 循环里有一条与循环无关的 `tt.load`（地址不随迭代变化），循环末尾还有一条 `tt.store`，写的是另一个输出张量。`TritonLICM` 会把这个 load 提出循环吗？LLVM 的 `licm` 在同样的情况下靠什么决定？
 
    <details markdown="1"><summary>答案</summary>
-   `* 2` 本身可以外提，但 `p[0]` 的 load 能不能外提取决于 `q[i]` 的 store 会不会写到 `p[0]`——这是**别名分析**的问题。没有信息时编译器必须假设可能别名，只能外提乘法、不能外提 load。C 里加 `restrict`、LLVM 里 `noalias` 属性、Triton 里所有 `tl.load` 默认假设不与 store 别名（这是 Triton 语义的一部分，程序员对自己的 kernel 负责），都是在提供这个信息。这就是 `TritonLICM` 能把不变的 `tt.load` 提出循环的原因。
+   不会。`TritonLICM` 不做别名分析，只有整个循环没有写操作时才外提 `tt.load`；循环里有 `tt.store`，哪怕写的是别的张量，load 也留在循环里。LLVM 的 `licm` 借助 MemorySSA 与别名分析逐对判断：store 与 load 是 NoAlias（例如参数带 `noalias`、两个不同的 `alloca`）就可以外提，MayAlias 就不能（[「别名分析：LICM 能不能外提一个 load」一节](#5-别名分析licm-能不能外提一个-load)）。
    </details>
 
 3. 常量传播的格是 ⊥ < 常量 < ⊤。一个 φ 有三个入边，分别带来 ⊥、5、5。φ 的结果是什么？如果第三条边带来 7 呢？为什么 ⊥ 与 5 汇合得到 5 而不是 ⊤？

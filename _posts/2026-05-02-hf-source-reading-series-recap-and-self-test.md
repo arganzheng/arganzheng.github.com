@@ -364,14 +364,14 @@ Table: 掌握程度的判据
 
 ## 六、下一步
 
-本系列只读那六行代码在五个库里走到的调用链。往前，它读的每一段代码都对应地图里的一篇公式或结构图：模型侧对应 [L4 Transformer 系列](/transformer-and-llm-structure-implementation-and-evolution.html)第一篇，`generate` 对应 《[算法工程师的数学（05）：从最大似然到交叉熵——第一个要会推的 loss](/from-maximum-likelihood-to-cross-entropy.html)》第七章，LoRA 对应 《[算法工程师的数学（03）：正交与旋转、特征值与 SVD——从 RoPE 到 LoRA](/orthogonal-rotation-svd-and-low-rank.html)》，三种 loss 对应[后训练系列](/post-training-from-sft-to-verifiable-rewards.html)。往后的两条路，以及这几个库里没有读到的部分，从下面进：
+本系列只读那六行代码在五个库里走到的调用链。往前，它读的每一段代码都对应地图里的一篇公式或结构图：模型侧对应[《Transformer 原理与实现》](/transformer-and-llm-structure-implementation-and-evolution.html)系列的[《Transformer 长什么样》](/transformer-architecture-from-a-sentence-to-the-next-token.html)，`generate` 对应 《[算法工程师的数学（05）：从最大似然到交叉熵——第一个要会推的 loss](/from-maximum-likelihood-to-cross-entropy.html)》第七章，LoRA 对应 《[算法工程师的数学（03）：正交与旋转、特征值与 SVD——从 RoPE 到 LoRA](/orthogonal-rotation-svd-and-low-rank.html)》，三种 loss 对应[后训练系列](/post-training-from-sft-to-verifiable-rewards.html)。往后的两条路，以及这几个库里没有读到的部分，从下面进：
 
 - **transformers 的其余目录。**`models/` 里 encoder、多模态（`Qwen2VLForConditionalGeneration` 的 `pixel_values` 怎么进 `inputs_embeds`）、`integrations/`（flash attention、bitsandbytes 量化的 `Linear4bit`）、`trainer.py`（trl 的三个 Trainer 都继承它：训练循环、梯度累积、`num_items_in_batch` 的来源）。
 - **accelerate。**`device_map="auto"` 的切分与 `dispatch_model`、多卡下 `Trainer` 的 DDP（Distributed Data Parallel，每卡一份完整模型） / FSDP（Fully Sharded Data Parallel，把参数、梯度、优化器状态切到各卡的数据并行） 包装——[Infra 地图](/ai-infra-learning-roadmap.html)的分布式训练系列。
 - **peft 的其他 tuner。**`tuners/` 目录下 DoRA（Weight-Decomposed Low-Rank Adaptation，把权重拆成幅度和方向）、AdaLoRA（Adaptive LoRA，按重要性给各层自适应分配秩的 LoRA 变体）、IA3（Infused Adapter by Inhibiting and Amplifying Inner Activations，只学几个逐元素缩放激活的向量）、prompt tuning，结构与 `lora/` 相同：一个 `Config`、一个 `Model`、一个 `Layer`。
 - **trl 的其他 Trainer。**`PPOTrainer`（带 value head）、`RewardTrainer`、`KTOTrainer`、`OnlineDPOTrainer`，以及 GRPO 的 vLLM 采样后端（`use_vllm=True`，`vllm_client.py`）。
 - **datasets 的 streaming。**`IterableDataset` 与 `iterable_dataset.py`：不落 Arrow、边下边用，`shuffle` 变成缓冲区随机——预训练规模的数据只能这样读。
-- **推理侧。**第二篇的 `_sample` 是静态 batch、Python 循环、每层 `cat` 的 KV cache——[vLLM 源码系列](/deep-dive-into-vllm.html)读 continuous batching 与 PagedAttention 怎么把这三件事各换掉一个。
+- **推理侧。**[《generate》](/transformers-generate-call-chain.html)的 `_sample` 是静态 batch、Python 循环、每层 `cat` 的 KV cache——[vLLM 源码系列](/deep-dive-into-vllm.html)读 continuous batching 与 PagedAttention 怎么把这三件事各换掉一个。
 - **训练侧。**[《peft 与 trl》](/peft-and-trl-lora-sft-dpo-grpo-in-source.html)的 `GRPOTrainer` 采样与训练在同一进程——[verl 源码导读](/verl-source-walkthrough-from-a-grpo-config-to-every-worker.html)读 rollout 与 actor 分到不同 worker 之后同一条 GRPO loss 长什么样。
 - 本系列在整张地图上的位置（L4–L5 的深入篇）见[《AI 算法工程师学习地图》](/ai-algorithm-engineer-learning-roadmap.html)。
 

@@ -190,7 +190,7 @@ VQ 训练的顽疾：只有一小部分码字被使用（码本利用率 10–30
 
 ### 3. VQGAN：重建质量的突破
 
-VQ-VAE 的重建模糊——MSE 损失对高频不敏感。VQGAN（Esser 等 2021）加了 LPIPS 感知损失与 patch 判别器的对抗损失（正是上一篇 SD VAE 的四项损失，SD 的 VAE 就是 VQGAN 去掉量化的连续版本），重建变得锐利。$$f = 16$$、$$K = 1024$$ 或 16384 是标准配置；$$f = 8$$ 重建更好但 token 数翻 4 倍。
+VQ-VAE 的重建模糊——MSE 损失对高频不敏感。VQGAN（Esser 等 2021）加了 LPIPS 感知损失与 patch 判别器的对抗损失（正是[《Latent diffusion、DiT 与文生图配方》](/latent-diffusion-dit-and-text-to-image-recipes.html) SD VAE 的四项损失，SD 的 VAE 就是 VQGAN 去掉量化的连续版本），重建变得锐利。$$f = 16$$、$$K = 1024$$ 或 16384 是标准配置；$$f = 8$$ 重建更好但 token 数翻 4 倍。
 
 ### 4. 无码本量化：FSQ 与 LFQ
 
@@ -342,7 +342,7 @@ Janus（DeepSeek 2024）的核心论点：理解需要**高层语义**、生成�
 
 ### 4. 路线三：AR + 扩散混合（Transfusion、BAGEL）
 
-Transfusion（Zhou 等 2024，Meta）：一个 Transformer，文本 token 用 next-token 的交叉熵，图像用 VAE 的**连续** latent patch，在同一个序列里、用**扩散 loss**（预测噪声）训练；图像 patch 之间双向 attention、文本因果。生成图像时在序列的图像位置上跑扩散的多步去噪（每步一次 Transformer 前向，文本部分的 KV 缓存）。它把上一篇的 latent diffusion 与 LLM 放进了同一组权重，7B 模型在文生图上达到 SDXL 水平、文本能力与同规模 Llama 相当。理解侧用的也是 VAE latent（通过扩散训练学到的表示），弱于 SigLIP 特征。
+Transfusion（Zhou 等 2024，Meta）：一个 Transformer，文本 token 用 next-token 的交叉熵，图像用 VAE 的**连续** latent patch，在同一个序列里、用**扩散 loss**（预测噪声）训练；图像 patch 之间双向 attention、文本因果。生成图像时在序列的图像位置上跑扩散的多步去噪（每步一次 Transformer 前向，文本部分的 KV 缓存）。它把[《Latent diffusion、DiT 与文生图配方》](/latent-diffusion-dit-and-text-to-image-recipes.html)的 latent diffusion 与 LLM 放进了同一组权重，7B 模型在文生图上达到 SDXL 水平、文本能力与同规模 Llama 相当。理解侧用的也是 VAE latent（通过扩散训练学到的表示），弱于 SigLIP 特征。
 
 Show-o（2024）：类似的混合，但图像侧用 MaskGIT 式的离散 mask 预测而不是连续扩散。
 

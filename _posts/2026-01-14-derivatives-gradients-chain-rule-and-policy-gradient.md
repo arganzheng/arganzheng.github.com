@@ -18,7 +18,7 @@ updated: 2026-09-30
 
 ## 一、总览
 
-本篇按「先有梯度，再沿梯度走，最后对期望求梯度」组织。第二、三章是工具：导数与梯度，以及把局部导数串起来的链式法则。第四章用它们推出第一个结果：有标签时，softmax + 交叉熵的梯度是 $$p - y$$。第五章讲有了梯度怎么走一步：梯度下降与学习率。第六章的拉格朗日乘子是另一件独立的工具，解带约束的极值，服务上一篇的闭式解和下一篇的 Chinchilla，后面两章不依赖它。第七章推第二个结果：没有标签只有分数时，对期望求导得到策略梯度，它的训练沿用第五章的更新规则；第八章在一个真模型上把它跑一遍。
+本篇按「先有梯度，再沿梯度走，最后对期望求梯度」组织。第二、三章是工具：导数与梯度，以及把局部导数串起来的链式法则。第四章用它们推出第一个结果：有标签时，softmax + 交叉熵的梯度是 $$p - y$$。第五章讲有了梯度怎么走一步：梯度下降与学习率。第六章的拉格朗日乘子是另一件独立的工具，解带约束的极值，服务[《熵、交叉熵与 KL》](/entropy-cross-entropy-and-kl-to-dpo.html)的闭式解和《统计推断与拟合》的 Chinchilla，后面两章不依赖它。第七章推第二个结果：没有标签只有分数时，对期望求导得到策略梯度，它的训练沿用第五章的更新规则；第八章在一个真模型上把它跑一遍。
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
@@ -34,7 +34,7 @@ flowchart TB
     subgraph OPT["优化（第五、六章）"]
         direction TB
         C5["<b>梯度下降与学习率（第五章）</b><br/>• $$\theta \leftarrow \theta - \eta\nabla L$$<br/>• 最陡方向的曲率决定学习率上限<br/>• 随机梯度、warmup 与调度、鞍点"]
-        C6["<b>拉格朗日乘子（第六章）</b><br/>• 带约束的极值：等高线与约束线相切<br/>• 上一篇的闭式解，下一篇的 Chinchilla"]
+        C6["<b>拉格朗日乘子（第六章）</b><br/>• 带约束的极值：等高线与约束线相切<br/>• 《熵、交叉熵与 KL》的闭式解，《统计推断与拟合》的 Chinchilla"]
     end
     subgraph RL["强化学习（第七、八章）"]
         direction TB
@@ -88,7 +88,7 @@ Table: 本文的对象：三件工具与它们的几何含义
 | 三 | 链式法则与 Jacobian | 复合函数、向量情形、计算图<br/>手算 / autograd / 有限差分三方对拍<br/>反向传播是它的逐层套用 |
 | 四 | softmax + 交叉熵的梯度 | 两步推出 $$p - y$$；它说明的三件事 |
 | 五 | 梯度下降与学习率 | 更新规则、三种学习率的轨迹、随机梯度的噪声、warmup、凸与鞍点 |
-| 六 | 拉格朗日乘子 | 带约束的极值：等高线与约束线相切；上一篇闭式解与下一篇 Chinchilla 用的工具 |
+| 六 | 拉格朗日乘子 | 带约束的极值：等高线与约束线相切；[《熵、交叉熵与 KL》](/entropy-cross-entropy-and-kl-to-dpo.html)闭式解与《统计推断与拟合》 Chinchilla 用的工具 |
 | 七 | 期望的梯度：策略梯度 | 为什么不能直接求、log-derivative trick、REINFORCE<br/>**10 个 token 的玩具策略**：精确梯度 vs 采样估计、baseline 为什么降方差、GRPO 的偏差、四种方法的训练曲线<br/>PPO / GRPO 各改哪一步 |
 | 八 | 案例：在一个真模型上做最小的 RL | 莎士比亚 nanoGPT + 元音奖励：奖励涨、模型坏、KL 惩罚 |
 | 九 | 本文小结 |  |
@@ -373,7 +373,7 @@ Table: 学习率过大与过小的现象及应对
 
 ## 六、拉格朗日乘子
 
-上一篇的闭式解与下一篇的 Chinchilla 都要解一个**带约束的极值**问题："在 $$g(\theta) = c$$ 的条件下最大化 $$f(\theta)$$"。工具是**拉格朗日乘子**：构造
+[《熵、交叉熵与 KL》](/entropy-cross-entropy-and-kl-to-dpo.html)的闭式解与《统计推断与拟合》的 Chinchilla 都要解一个**带约束的极值**问题："在 $$g(\theta) = c$$ 的条件下最大化 $$f(\theta)$$"。工具是**拉格朗日乘子**：构造
 
 $$
 \mathcal{L}(\theta, \lambda) = f(\theta) - \lambda\,(g(\theta) - c)
@@ -385,7 +385,7 @@ $$
 
 ![xy 的等高线与约束线 x + y = 10：在 (2, 8) 处等高线 xy = 16 穿过约束线，沿线走还能变大；在 (5, 5) 处等高线 xy = 25 与约束线相切，∇f = (5, 5) 与 ∇g = (1, 1) 平行](/img/in-post/math-07-lagrange.svg)
 
-在 $$(2, 8)$$，$$xy = 16$$ 的等高线**穿过**约束线——说明沿着约束线往一边走能到更高的等高线，还没到最优。在 $$(5, 5)$$，$$xy = 25$$ 的等高线与约束线**相切**——再沿约束线走任何方向都只能到更低的等高线。相切意味着两条线在这一点的法向量平行，也就是 $$\nabla f \parallel \nabla g$$：$$\nabla f = (y, x) = (5, 5)$$，$$\nabla g = (1, 1)$$，倍数 $$\lambda = 5$$。用公式算：$$\mathcal{L} = xy - \lambda(x + y - 10)$$，$$\partial_x: y = \lambda$$，$$\partial_y: x = \lambda$$，所以 $$x = y = 5$$——与几何、与笨办法三者一致。下一篇用它在"算力 $$C = 6ND$$ 固定"下最小化 loss $$L(N, D)$$，得到 Chinchilla 的 $$D/N \approx 20$$；上一篇的 $$\pi^* \propto \pi_{\text{ref}} e^{r/\beta}$$ 也是它在约束 $$\sum_y \pi(y) = 1$$ 下解出来的。
+在 $$(2, 8)$$，$$xy = 16$$ 的等高线**穿过**约束线——说明沿着约束线往一边走能到更高的等高线，还没到最优。在 $$(5, 5)$$，$$xy = 25$$ 的等高线与约束线**相切**——再沿约束线走任何方向都只能到更低的等高线。相切意味着两条线在这一点的法向量平行，也就是 $$\nabla f \parallel \nabla g$$：$$\nabla f = (y, x) = (5, 5)$$，$$\nabla g = (1, 1)$$，倍数 $$\lambda = 5$$。用公式算：$$\mathcal{L} = xy - \lambda(x + y - 10)$$，$$\partial_x: y = \lambda$$，$$\partial_y: x = \lambda$$，所以 $$x = y = 5$$——与几何、与笨办法三者一致。《统计推断与拟合》用它在"算力 $$C = 6ND$$ 固定"下最小化 loss $$L(N, D)$$，得到 Chinchilla 的 $$D/N \approx 20$$；《熵、交叉熵与 KL》的 $$\pi^* \propto \pi_{\text{ref}} e^{r/\beta}$$ 也是它在约束 $$\sum_y \pi(y) = 1$$ 下解出来的。
 
 ## 七、期望的梯度：策略梯度
 
@@ -429,7 +429,7 @@ $$
 
 当梯度。这就是**策略梯度定理**的最简形式，用它的算法叫 **REINFORCE**。
 
-读它：$$\nabla_\theta \log \pi_\theta(y_i)$$ 是"让回答 $$y_i$$ 的概率增大的方向"（正是上一篇 MLE 的梯度——把 $$y_i$$ 当训练数据）；乘上奖励 $$R(y_i)$$：**奖励高的回答，往增大它概率的方向走得多；奖励低（负）的，反向走**。策略梯度就是"按奖励加权的最大似然"。
+读它：$$\nabla_\theta \log \pi_\theta(y_i)$$ 是"让回答 $$y_i$$ 的概率增大的方向"（正是[《熵、交叉熵与 KL》](/entropy-cross-entropy-and-kl-to-dpo.html) MLE 的梯度——把 $$y_i$$ 当训练数据）；乘上奖励 $$R(y_i)$$：**奖励高的回答，往增大它概率的方向走得多；奖励低（负）的，反向走**。策略梯度就是"按奖励加权的最大似然"。
 
 #### 一个能算出精确答案的玩具
 
@@ -506,7 +506,7 @@ Table: REINFORCE、PPO、GRPO 的 baseline 来源与更新限制
 
 ### 5. 与 DPO 的关系
 
-上一篇的 DPO 不走这条路：它把 RL 目标的最优解反解出来，直接在偏好数据上做监督学习，不需要采样、不需要估计期望的梯度。代价是只能用离线的偏好对，不能像策略梯度那样在训练中不断从当前策略采新样本并用验证器打分——这是"离线 vs 在线"的根本差别，L5 展开。
+[《熵、交叉熵与 KL》](/entropy-cross-entropy-and-kl-to-dpo.html)的 DPO 不走这条路：它把 RL 目标的最优解反解出来，直接在偏好数据上做监督学习，不需要采样、不需要估计期望的梯度。代价是只能用离线的偏好对，不能像策略梯度那样在训练中不断从当前策略采新样本并用验证器打分——这是"离线 vs 在线"的根本差别，L5 展开。
 
 ## 八、案例：在一个真模型上做最小的 RL
 
@@ -557,7 +557,7 @@ Table: 两个 run 的奖励、val loss 与生成样本
 
 **它会找最省事的路——reward hacking。** 想要的是"元音多一点的莎士比亚"，模型学到的是"全写 i"。奖励函数说什么它就优化什么，不多不少；val loss 从 1.72 涨到 6.8（比随机初始化的 4.17 还差）说明它已经完全不会写英文了。真实的 RLHF 里奖励模型是一个神经网络，它的漏洞比"元音比例"隐蔽得多，但被钻的方式是一样的——这是后训练系列反复讨论的核心风险。
 
-**KL 惩罚是刹车。** $$\beta = 0.5$$ 时模型在"奖励"和"别离原来的自己太远"之间折中：它学会了多用 `too`、`you`、`soo`、`a`、`I` 这些元音多的词，奖励 0.38 → 0.61，文本还大致是英文，val loss 只涨到 3.2。这正是上一篇"KL 约束下的最优策略 $$\pi^* \propto \pi_{\text{ref}} e^{r/\beta}$$"在实践中的样子：$$\beta$$ 越大越像参考模型、奖励涨得越慢；$$\beta$$ 越小奖励涨得越快、模型坏得越快。PPO 的裁剪、GRPO 的 KL 项、DPO 里的 $$\beta$$ 都是这个刹车的不同实现。
+**KL 惩罚是刹车。** $$\beta = 0.5$$ 时模型在"奖励"和"别离原来的自己太远"之间折中：它学会了多用 `too`、`you`、`soo`、`a`、`I` 这些元音多的词，奖励 0.38 → 0.61，文本还大致是英文，val loss 只涨到 3.2。这正是[《熵、交叉熵与 KL》](/entropy-cross-entropy-and-kl-to-dpo.html)"KL 约束下的最优策略 $$\pi^* \propto \pi_{\text{ref}} e^{r/\beta}$$"在实践中的样子：$$\beta$$ 越大越像参考模型、奖励涨得越慢；$$\beta$$ 越小奖励涨得越快、模型坏得越快。PPO 的裁剪、GRPO 的 KL 项、DPO 里的 $$\beta$$ 都是这个刹车的不同实现。
 
 这个实验的 lr、$$\beta$$、步数是试了两三组之后定的——$$\text{lr} = 3 \times 10^{-4}$$ 时 $$\beta = 0.1$$ 也在 10 步内坍缩成 `oooo`。RL 对超参数的敏感远超监督学习，这也是后训练系列会用整整一篇讲"怎么让 RL 训练稳定"的原因。
 
@@ -567,9 +567,13 @@ Table: 两个 run 的奖励、val loss 与生成样本
 - **链式法则**：复合函数的导数是局部导数的乘积；向量情形是 Jacobian 的矩阵乘法（用形状规则检查）；计算图上"每条路径相乘、不同路径相加"（手算 (5, 4) = autograd = 有限差分）；**反向传播**是从 loss 往输入逐层套用它，工程上直接算"上游梯度 × Jacobian"而不构造 Jacobian。
 - **softmax + 交叉熵的梯度 $$= p - y$$**：两步推出（$$\partial\log p_j / \partial z_k = \delta_{jk} - p_k$$，对 $$y$$ 加权）；梯度有界、预测越准越小、所有 logits 都收到；换 $$y$$ 为软分布就是蒸馏的梯度。
 - **梯度下降** $$\theta \leftarrow \theta - \eta\nabla L$$；学习率上限由最陡方向的曲率决定（曲率 6 → $$\eta < 1/3$$，0.34 发散）；随机梯度的噪声方差 $$\propto 1/B$$，小 batch 在碗底乱撞；warmup 与衰减；非凸 loss 有鞍点，随机性足以逃离。
-- **拉格朗日乘子**解带约束的极值：最优点处目标的等高线与约束线相切、$$\nabla f \parallel \nabla g$$；$$\mathcal{L} = f - \lambda(g - c)$$，是上一篇闭式解与下一篇 Chinchilla 的工具。
+- **拉格朗日乘子**解带约束的极值：最优点处目标的等高线与约束线相切、$$\nabla f \parallel \nabla g$$；$$\mathcal{L} = f - \lambda(g - c)$$，是[《熵、交叉熵与 KL》](/entropy-cross-entropy-and-kl-to-dpo.html)闭式解与《统计推断与拟合》 Chinchilla 的工具。
 - **策略梯度**：期望里的分布依赖参数，用 $$\nabla\pi = \pi\nabla\log\pi$$ 把它变回期望，$$\nabla J = \mathbb{E}[R(y)\nabla\log\pi_\theta(y)]$$——按奖励加权的最大似然。玩具实验：采样估计无偏（均值 0.051 vs 精确 0.050）但方差大（std 0.144）；减 **baseline** 得到**优势**，期望不变（$$\mathbb{E}[\nabla\log\pi] = 0$$）、方差减半（0.070），减错了反而更大（0.898）；奖励整体抬高 10 分，不减 baseline 的 REINFORCE 有 7/20 的种子坍缩。GRPO 用组内均值当 baseline，估计缩 $$1 - 1/G$$ 倍（有偏）但除以 std 后收敛最快；RLOO 无偏；PPO 用价值网络估 baseline 并裁剪。
 - **在真模型上做 RL**：元音奖励 + GRPO 骨架，10 步把奖励从 0.38 推到 0.97——然后全写 `i`，val loss 1.72 → 6.8（reward hacking）；加 $$\beta = 0.5$$ 的 KL 惩罚，奖励到 0.61、文本仍是英文。奖励函数说什么模型就优化什么；KL 是刹车。
+
+本系列最后一篇[《统计推断与拟合》](/statistical-inference-and-fitting-scaling-laws.html)讲：怎么判断评测上差 3 个点是不是噪声，以及 scaling law 的曲线是怎么从一组实验点拟出来的。
+
+配套代码：[`math-for-ai/07_gradients_and_policy_gradient.py`](https://github.com/arganzheng/ai-learning-labs/blob/main/math-for-ai/07_gradients_and_policy_gradient.py)（割线、梯度场、链式法则三方对拍、$$p - y$$、玩具策略的全部实验、学习率轨迹、拉格朗日）与 [`07_rl_on_nanogpt.py`](https://github.com/arganzheng/ai-learning-labs/blob/main/math-for-ai/07_rl_on_nanogpt.py)（第八章，需要先按《Transformer 原理与实现》的《手搓 GPT（下）》训出莎士比亚 checkpoint）；输出在 `expected/`。
 
 ## 十、自测
 
@@ -628,10 +632,6 @@ Table: 两个 run 的奖励、val loss 与生成样本
    全写空格（或几乎全是空格）——奖励最大的输出往往是退化的。设计奖励时要问："**让这个分数最高的输出是什么？那是要的东西吗？**"如果答案是"不想"，要么改奖励（比如加长度、流畅度的约束），要么靠 KL 惩罚把模型按在参考分布附近。
 
    </details>
-
-最后一篇讲统计推断与拟合：怎么判断评测上差 3 个点是不是噪声，以及 scaling law 的曲线是怎么从一组实验点拟出来的。
-
-配套代码：[`math-for-ai/07_gradients_and_policy_gradient.py`](https://github.com/arganzheng/ai-learning-labs/blob/main/math-for-ai/07_gradients_and_policy_gradient.py)（割线、梯度场、链式法则三方对拍、$$p - y$$、玩具策略的全部实验、学习率轨迹、拉格朗日）与 [`07_rl_on_nanogpt.py`](https://github.com/arganzheng/ai-learning-labs/blob/main/math-for-ai/07_rl_on_nanogpt.py)（第八章，需要先按《Transformer 原理与实现》的《手搓 GPT（下）》训出莎士比亚 checkpoint）；输出在 `expected/`。
 
 [^q0]: 能。链式法则说复合函数的导数是局部导数的乘积，向量情形是 Jacobian 的矩阵乘（用形状规则检查）；反向传播就是从 loss 往输入逐层套用它。最重要的一个局部导数是 softmax + 交叉熵：$$\partial L / \partial z = p - y$$，两步推出，有界、预测越准越小。详见[第三章](#三链式法则与-jacobian)、[第四章](#四softmax--交叉熵的梯度)。
 [^q1]: 能。$$J = \mathbb{E}_{y \sim \pi_\theta}[R(y)]$$ 里分布本身依赖参数，用 $$\nabla \pi = \pi \nabla \log \pi$$ 把梯度写回期望，得到策略梯度 $$\mathbb{E}[R(y) \nabla \log \pi_\theta(y)]$$——按奖励加权的最大似然；减一个 baseline 期望不变、方差降低，PPO 用价值网络估它、GRPO 用组内均值。详见[第七章](#七期望的梯度策略梯度)，[第八章](#八案例在一个真模型上做最小的-rl)在 nanoGPT 上跑了一遍。

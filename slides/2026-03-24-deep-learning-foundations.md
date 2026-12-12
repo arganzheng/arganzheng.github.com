@@ -81,7 +81,7 @@ flowchart LR
 **结构分支并行演进，不是所有深度学习都通向同一终点。**
 
 <aside class="notes" markdown="1">
-原文：[/evolution-of-deep-models-from-perceptron-to-transformer.html](/evolution-of-deep-models-from-perceptron-to-transformer.html)。
+原文：[/evolution-of-deep-models-from-perceptron-to-transformer.html](/evolution-of-deep-models-from-perceptron-to-transformer.html)。时间线尾部：2018 年 BERT 取 encoder、GPT 取 decoder 做预训练；GPT-2（15 亿）、GPT-3（1750 亿）靠放大，scaling law 给出参数与数据的配比；指令微调与 RLHF（InstructGPT：SFT → 奖励模型 → PPO）把只会续写的模型变成助手，2022 年的 ChatGPT 用的是同一套方法。
 </aside>
 
 ---
@@ -156,12 +156,12 @@ flowchart LR
 
 ## 04 · 激活函数：非线性也决定梯度能否通过
 
-**20 层 MLP 上，sigmoid 测试准确率 10.64%，tanh 为 90.48%。**
+**10 层 MLP 反向一次：sigmoid 首层梯度只有末层的 2.87×10⁻⁶，tanh 与 ReLU 基本不衰减。**
 
 ![sigmoid、tanh 与 ReLU 的梯度传播对比](/img/in-post/activation-vanishing.svg){: style="max-height: 400px"}
 
 <aside class="notes" markdown="1">
-原文：[/activation-functions-from-sigmoid-to-swiglu.html](/activation-functions-from-sigmoid-to-swiglu.html)。相同 20 层、宽度 256、250 更新步；sigmoid 梯度消失并停在随机水平。激活的选择也影响 FFN 的门控结构。
+原文：[/activation-functions-from-sigmoid-to-swiglu.html](/activation-functions-from-sigmoid-to-swiglu.html)。图与标题是同一个实验：10 层、宽 64、batch 256 的 MLP，sigmoid / tanh 用 Xavier 初始化、ReLU 用 Kaiming 初始化，反向一次后逐层看 Linear 权重梯度范数；sigmoid 第 1 层 5.53e-07、第 10 层 0.193。这条衰减在训练里的后果见原文第十章的 20 层案例（宽 256、250 更新步）：sigmoid 测试准确率 10.64%，停在随机水平，tanh 为 90.48%。激活的选择也影响 FFN 的门控结构。
 </aside>
 
 <!-- v -->

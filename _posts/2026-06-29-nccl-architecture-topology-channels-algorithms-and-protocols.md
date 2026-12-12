@@ -1676,7 +1676,7 @@ if __name__ == '__main__':
 - `table-min` 是同一张表里的最小值及其组合——两者不同就说明有 `NCCL_ALGO`/`NCCL_PROTO` 或 tuner 插件在干预；
 - `alpha-beta ring` 是《集合通信原语与代价模型》的模型用《硬件互联》实测的 α、β 算的 ring 理论时间——它与 `nccl-model` 的差距是"NCCL 的经验常数 vs 你机器的实际链路"，与《nccl-tests、调优与排障》里 nccl-tests 实测的差距是"模型 vs 现实"。
 
-下一篇往上走一层：PyTorch 是如何使用 NCCL 的。本篇讲清了 `ncclAllReduce` 返回时 kernel 只是被放进了 stream，那么框架侧的"异步"、"重叠"、"wait"到底各自意味着什么？
+《PyTorch 的通信栈》往上走一层：PyTorch 是如何使用 NCCL 的。本篇讲清了 `ncclAllReduce` 返回时 kernel 只是被放进了 stream，那么框架侧的"异步"、"重叠"、"wait"到底各自意味着什么？
 
 > **`work = dist.all_reduce(t, async_op=True)` 返回时，通信开始了吗？`work.wait()` 返回时，通信完成了吗？在此期间修改 `t` 会发生什么？**
 

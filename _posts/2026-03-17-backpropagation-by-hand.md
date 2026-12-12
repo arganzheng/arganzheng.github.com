@@ -14,7 +14,7 @@ updated: 2026-10-13
 2. **反向矩阵乘的计算量约为前向的两倍**：连接到训练 FLOPs 等于 $$6ND$$；
 3. **前向中间结果要留到反向使用**：解释激活显存与重算。
 
-上一篇《[深度学习基础（02）：损失函数——怎样把「好」写成一个可求导的数](/loss-functions-from-mse-to-dpo.html)》给出了优化目标；本篇从梯度怎样计算开始。
+《[深度学习基础（02）：损失函数——怎样把「好」写成一个可求导的数](/loss-functions-from-mse-to-dpo.html)》给出了优化目标；本篇从梯度怎样计算开始。
 
 本文用一个两层 MLP（Linear、ReLU、Linear、softmax、交叉熵）把这些规则推到底。它足够小，每一步形状都能写清楚；又足够完整，Transformer 里的 Linear、激活函数、norm 和 loss 反向都遵循同样的链式法则。
 
@@ -678,7 +678,7 @@ MNIST 上的 97.6% 是小型基线，卷积、初始化、归一化、优化器�
 - 梯度检查比较解析梯度与中心差分，步长和浮点精度都会影响误差。
 - Autograd 记录计算图、调用算子 backward、管理保存张量，并累加叶子梯度。
 
-下一篇《[深度学习基础（04）：激活函数——从 sigmoid 到 SwiGLU](/activation-functions-from-sigmoid-to-swiglu.html)》继续看激活函数如何改变反向梯度；后续再讨论初始化、归一化与残差。
+《[深度学习基础（04）：激活函数——从 sigmoid 到 SwiGLU](/activation-functions-from-sigmoid-to-swiglu.html)》继续看激活函数如何改变反向梯度；后续再讨论初始化、归一化与残差。
 
 配套代码：[`case_03_backprop_toys.py`](https://github.com/arganzheng/ai-learning-labs/blob/main/deep-learning-foundations/case_03_backprop_toys.py) 可运行本文的小例子、梯度检查和图；MNIST 训练脚本为 [`case_01_mnist_mlp.py`](https://github.com/arganzheng/ai-learning-labs/blob/main/deep-learning-foundations/case_01_mnist_mlp.py)。
 

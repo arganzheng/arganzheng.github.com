@@ -306,7 +306,7 @@ Table: 三个模型在不同采样步数下的误差
 
 ![3 行 4 列的散点图：第一行 DDIM——1 步是满屏乱点，2 步是一个斜条，5 步一团，20 步才是月牙；第二行 flow matching——1 步缩成一个点，2 步一个椒盐团，5 步月牙初现，20 步清晰；第三行 reflow——1 步就是两个清晰的月牙，之后几乎不变](/img/in-post/multimodal-07-few-steps.svg)
 
-reflow 后**一步**就生成出两个月牙（0.030），而 DDIM 一步是灾难、flow matching 一步全缩到均值——这就是"轨迹直 = 步数少"的全部含义。每轮 reflow 让边缘轨迹更直，几轮后可以 1–2 步采样。SD3 与 FLUX 没有做 reflow，但直线参数化本身已经让它们在 20–30 步达到 DDPM 50 步的质量（上表 5 步一列：0.041 vs 0.099），且更容易做后续的步数蒸馏（下一篇）。
+reflow 后**一步**就生成出两个月牙（0.030），而 DDIM 一步是灾难、flow matching 一步全缩到均值——这就是"轨迹直 = 步数少"的全部含义。每轮 reflow 让边缘轨迹更直，几轮后可以 1–2 步采样。SD3 与 FLUX 没有做 reflow，但直线参数化本身已经让它们在 20–30 步达到 DDPM 50 步的质量（上表 5 步一列：0.041 vs 0.099），且更容易做后续的步数蒸馏（《Latent diffusion、DiT 与文生图配方》）。
 
 此外，直线路径下 $$t$$ 的语义直接——$$t = 0.5$$ 就是"一半数据一半噪声"——调度设计更直观（第四章）。
 
@@ -419,7 +419,7 @@ SD 1.x / 2.x：7.5；SDXL：5–7；SD3：3.5–7（rectified flow 下常用的 
 
 ### 1. 训练
 
-每个训练样本一次前向 + 反向，在一个随机的 $$t$$ 上。网络是 U-Net 或 DiT（下一篇），一次前向的 FLOPs 由输入的空间尺寸决定：SD 1.5 的 U-Net（860M）在 $$64^2 \times 4$$ 的 latent 上约 0.8 TFLOPs 前向；DiT-XL/2（675M）在 $$32^2 \times 4$$（$$256^2$$ 图）上约 0.12 TFLOPs，在 $$64^2$$（$$512^2$$）上约 0.5。训练 SD 1.5 的公开数字：约 15 万 A100 小时（LAION-2B 子集，几个 epoch）；DiT-XL/2 $$256^2$$ 7M 步 × batch 256 = 18 亿样本。扩散模型每个样本只在**一个** $$t$$ 上算——比语言模型"每个 token 都算 loss"的样本效率低，需要更多 epoch。
+每个训练样本一次前向 + 反向，在一个随机的 $$t$$ 上。网络是 U-Net 或 DiT（《Latent diffusion、DiT 与文生图配方》），一次前向的 FLOPs 由输入的空间尺寸决定：SD 1.5 的 U-Net（860M）在 $$64^2 \times 4$$ 的 latent 上约 0.8 TFLOPs 前向；DiT-XL/2（675M）在 $$32^2 \times 4$$（$$256^2$$ 图）上约 0.12 TFLOPs，在 $$64^2$$（$$512^2$$）上约 0.5。训练 SD 1.5 的公开数字：约 15 万 A100 小时（LAION-2B 子集，几个 epoch）；DiT-XL/2 $$256^2$$ 7M 步 × batch 256 = 18 亿样本。扩散模型每个样本只在**一个** $$t$$ 上算——比语言模型"每个 token 都算 loss"的样本效率低，需要更多 epoch。
 
 ### 2. 采样
 
@@ -440,7 +440,7 @@ $$
 
 SD 1.5：50 步 × 2 × 0.8 = 80 TFLOPs，A100 上约 2–3 秒；SDXL（2.6B U-Net，$$128^2$$ latent）：约 5 倍。若换用 guidance distillation，可以省掉每步第二份预测；少步蒸馏和更高阶 ODE solver 则减少网络调用次数。这两种优化分别减少“每步算几次”和“总共走几步”，细节留给后续的蒸馏章节。
 
-与 LLM 对比：生成 1000 个 token 的 7B LLM 是 $$2 \times 7B \times 1000 = 14$$ TFLOPs 的算力但 memory-bound、约 20–30 秒；一张 SD 图是它的 5 倍 FLOPs 却只要 3 秒——扩散模型的每步是一次大 batch 的 GEMM（整张图的所有 patch 并行），**compute-bound、没有 KV cache、没有自回归的串行**。这是扩散模型服务与 LLM 服务形态不同的根源，下一篇展开。
+与 LLM 对比：生成 1000 个 token 的 7B LLM 是 $$2 \times 7B \times 1000 = 14$$ TFLOPs 的算力但 memory-bound、约 20–30 秒；一张 SD 图是它的 5 倍 FLOPs 却只要 3 秒——扩散模型的每步是一次大 batch 的 GEMM（整张图的所有 patch 并行），**compute-bound、没有 KV cache、没有自回归的串行**。这是扩散模型服务与 LLM 服务形态不同的根源，《Latent diffusion、DiT 与文生图配方》展开。
 
 ## 七、动手（建议）
 

@@ -343,7 +343,7 @@ flowchart TB
 
 ### 2. 性价比
 
-流水线：两路召回各 50 → RRF → top-20 → rerank → top-5 进上下文。rerank 只对 20 个候选打分，延迟几十到几百毫秒（托管 API）或更少（本地小模型），换来的是 top-5 的精度明显提升——Anthropic 的实验里加 rerank 让失败率从 −49% 再降到 −67%；很多团队的经验是 rerank 带来的提升大于换 embedding 模型。它还**减少进入上下文的块数**：没有 rerank 时为了保证召回要放 top-10，有了 rerank 放 top-3 到 5 就够——直接省 L2 的预算与 L1 的钱。
+流水线：两路召回各 50 → RRF → top-20 → rerank → top-5 进上下文。rerank 只对 20 个候选打分，延迟几十到几百毫秒（托管 API）或更少（本地小模型），换来的是 top-5 的精度明显提升——Anthropic 的实验里加 rerank 让失败率从 −49% 再降到 −67%；很多团队的经验是 rerank 带来的提升大于换 embedding 模型。它还**减少进入上下文的块数**：没有 rerank 时为了保证召回要放 top-10，有了 rerank 放 top-3 到 5 就够——直接省《Prompt 与上下文工程》的预算与《模型作为组件》的钱。
 
 ### 3. 候选
 

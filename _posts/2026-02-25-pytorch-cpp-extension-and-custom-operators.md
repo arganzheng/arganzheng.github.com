@@ -1568,7 +1568,7 @@ flowchart TB
 
 Table: 本篇涉及的源码位置
 
-下一篇[《编译执行与图优化》](/pytorch-compilation-and-graph-optimization.html)进入编译器：
+[《编译执行与图优化》](/pytorch-compilation-and-graph-optimization.html)进入编译器：
 
 > **当算子已经是 PyTorch 眼中的一个整体节点后，`torch.compile` 如何捕获包含它的 Python 程序，并把多个算子融合成更少的 Kernel？**
 
