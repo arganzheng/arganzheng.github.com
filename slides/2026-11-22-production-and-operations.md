@@ -163,7 +163,7 @@ flowchart TB
     M --> P["② 权限与沙箱四层"]
     P --> O["③ 输出处理<br/>脱敏 · 执行前检查"]
     O --> D["④ 数据流控制<br/>敏感数据不出边界"]
-    D --> R["⑤ 监控与红队"]
+    D --> R["⑤ 监控与事件响应"]
     R -.->|"新链路"| IN
 
     classDef step fill:#fff7e0,stroke:#c98a00,stroke-width:2px,color:#222

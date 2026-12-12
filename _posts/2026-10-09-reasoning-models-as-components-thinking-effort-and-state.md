@@ -22,29 +22,28 @@ catalog: true
 
 ## 一、总览
 
-本篇沿思考这一维度展开：第二章讲思考在协议上是什么、怎么计费；第三章讲控制思考量的 effort；第四章讲思考作为跨轮状态要原样送回；第五章看它对缓存与多轮成本的影响；第六章是迁移到 2026 年的模型时默认值带来的风险，第七章是实践建议。
+本篇沿思考这一维度展开：第二章讲思考在协议上是什么、怎么计费；第三章讲控制思考量的 effort；第四章讲思考作为跨轮状态要原样送回；第五章看它对缓存与多轮成本的影响；第六章是迁移到 2026 年的模型时默认值带来的风险：前四章讲的每一项在新模型上的默认值都变了。
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
-%% 图：本篇主线：思考是什么、量由谁控制、作为状态怎样跨轮、对缓存的影响，再到迁移风险与实践
+%% 图：本篇主线：思考是什么、量由谁控制、作为状态怎样跨轮、对缓存的影响，再到迁移时的默认值风险
 flowchart TB
-    C2["<b>思考在协议上是什么（第二章）</b><br/>• 三种可见性<br/>• 按输出价计费、用量字段"]
-    C3["<b>effort（第三章）</b><br/>• 质量、成本、延迟三条曲线<br/>• 过度思考、逐消息调整"]
-    C4["<b>跨轮的推理状态（第四章）</b><br/>• 四家的四种机制<br/>• 编辑历史的约束、ZDR 的两难"]
-    C5["<b>对缓存与多轮成本的影响（第五章）</b><br/>• 思考 token 不在缓存里<br/>• 什么会让缓存失效"]
+    subgraph G1["思考这一维度（第二至五章）"]
+        direction TB
+        C2["<b>思考在协议上是什么（第二章）</b><br/>• 三种可见性<br/>• 按输出价计费、用量字段"]
+        C3["<b>effort（第三章）</b><br/>• 质量、成本、延迟三条曲线<br/>• 过度思考、逐消息调整"]
+        C4["<b>跨轮的推理状态（第四章）</b><br/>• 四家的四种机制<br/>• 编辑历史的约束、ZDR 的两难"]
+        C5["<b>对缓存与多轮成本的影响（第五章）</b><br/>• 思考 token 不在缓存里<br/>• 什么会让缓存失效"]
+        C2 -->|"思考的量由一个旋钮控制"| C3
+        C3 -->|"思考的产物还要带到下一轮"| C4
+        C4 -->|"带回来的历史怎样进缓存"| C5
+    end
     C6["<b>迁移时的默认值风险（第六章）</b><br/>thinking 默认开启、参数被拒、功能收窄"]
-    C7["<b>实践建议（第七章）</b><br/>• 思考 token 单独记账、effort 扫描<br/>• 历史只追加、fallback 看方向"]
-    C2 -->|"思考的量由一个旋钮控制"| C3
-    C3 -->|"思考的产物还要带到下一轮"| C4
-    C4 -->|"带回来的历史怎样进缓存"| C5
     C5 -->|"这些默认值在新模型上都变了"| C6
-    C6 -->|"落到中间层和评测上"| C7
     classDef think fill:#e3f2fd,stroke:#1565c0;
     classDef risk fill:#fdecea,stroke:#c62828;
-    classDef act fill:#e8f5e9,stroke:#2e7d32;
     class C2,C3,C4,C5 think;
     class C6 risk;
-    class C7 act;
 ```
 
 **说明**：
@@ -54,7 +53,6 @@ flowchart TB
 - **跨轮的推理状态**：签名块、加密的 reasoning item、thought signature 都要原样送回，DeepSeek 反而不能送回；它约束了编辑历史与跨模型 fallback（[第四章](#四跨轮的推理状态)）。
 - **缓存与多轮成本**：思考 token 本身不进缓存，历史里的思考块进缓存前缀，改顶层参数会让缓存失效（[第五章](#五对缓存与多轮成本的影响)）。
 - **迁移风险**：thinking 默认开启、`budget_tokens` 移除、采样参数被拒、Chat Completions 的功能收窄（[第六章](#六迁移时的默认值风险)）。
-- **实践建议**：思考 token 单独记账、每类任务跑一次 effort 扫描、历史只追加、按「思考 + 回答」重设 `max_tokens` 等六条（[第七章](#七实践建议)）。
 
 ### 1. 四家的推理维度
 
@@ -103,9 +101,8 @@ flowchart TB
 | [四、跨轮的推理状态](#四跨轮的推理状态) | 跨轮的推理状态——四家的机制与它对"编辑历史"、"跨模型 fallback"的约束 |
 | [五、对缓存与多轮成本的影响](#五对缓存与多轮成本的影响) | 思考 token 不在缓存里、什么会让缓存失效、Responses 与 Chat Completions 的缓存差别 |
 | [六、迁移时的默认值风险](#六迁移时的默认值风险) | 从非推理模型迁移时默认值带来的风险 |
-| [七、实践建议](#七实践建议) | 6 条做法：把思考 token 单独记账、每类任务跑一次 effort 扫描、历史只追加等 |
-| [八、本文小结](#八本文小结) | 要点 |
-| [九、自测](#九自测) | 5 道题 |
+| [七、本文小结](#七本文小结) | 要点、落地顺序 |
+| [八、自测](#八自测) | 5 道题 |
 
 Table: 本文的章节安排
 
@@ -147,7 +144,7 @@ xychart-beta
     bar [0.004, 0.003, 0.0005, 0.004, 0.040, 0.0005]
 ```
 
-`max_tokens` 的含义随之变化：它是思考加回答的**总**上限。一个在非推理模型上设 `max_tokens = 1024` 刚好够输出一段 JSON 的应用，迁到推理模型后，思考用掉 900 个，回答被截断，JSON 不完整——`stop_reason` 是 `max_tokens`。Anthropic 的 Sonnet 5 迁移指南把这一条单列出来提醒。
+`max_tokens` 的含义随之变化：它是思考加回答的**总**上限。一个在非推理模型上设 `max_tokens = 1024` 刚好够输出一段 JSON 的应用，迁到推理模型后，思考用掉 900 个，回答被截断，JSON 不完整——`stop_reason` 是 `max_tokens`。Anthropic 的 Sonnet 5 迁移指南把这一条单列出来提醒。`max_tokens` 要按「思考 + 回答」重设，并持续监控 `stop_reason == max_tokens` 的比例。
 
 ```mermaid
 %% 图：max_tokens = 1024 在两类模型上的含义——非推理模型上 1024 全给回答，JSON 完整；推理模型上思考先用掉 900，回答只剩 124 被截断，stop_reason 是 max_tokens
@@ -171,7 +168,7 @@ flowchart TB
 
 ### 3. 用量字段
 
-要把思考 token 单独记下来。OpenAI 在 `usage.output_tokens_details.reasoning_tokens`；Anthropic 把它算进 `output_tokens`（思考块的 token 数可以从返回的块估算）；Gemini 在 `usage_metadata.thoughts_token_count`；DeepSeek 在 `completion_tokens_details.reasoning_tokens`。[《API 契约（一）》的「一个中间层的最小设计」一节](/llm-api-contract-messages-tools-structured-output-and-streaming.html#八一个中间层的最小设计)里的"归一化用量"要把这第五类 token 加进去——否则你只看到"输出 token 涨了"，不知道是模型话多了还是想多了。
+要把思考 token 单独记下来。OpenAI 在 `usage.output_tokens_details.reasoning_tokens`；Anthropic 把它算进 `output_tokens`（思考块的 token 数可以从返回的块估算）；Gemini 在 `usage_metadata.thoughts_token_count`；DeepSeek 在 `completion_tokens_details.reasoning_tokens`。[《API 契约（一）》的「一个中间层的最小设计」一节](/llm-api-contract-messages-tools-structured-output-and-streaming.html#八一个中间层的最小设计)里的"归一化用量"要把这第五类 token 加进去——否则你只看到"输出 token 涨了"，不知道是模型话多了还是想多了。仪表盘上把"思考 / 回答"分开画，多数团队第一次看到这张图会发现思考占输出的 70% 以上。
 
 ## 三、effort：一个旋钮，三条曲线
 
@@ -195,7 +192,7 @@ OpenAI 的 GPT-6 Astra 也是 `low` 到 `max` 五档，另有 `reasoning.mode: p
 
 ### 2. 三条曲线
 
-选档的方法只有一个：在你自己的评测集上（做法见[《选型》的「自己的评测集」一节](/model-selection-beyond-leaderboards.html#三自己的评测集)）把每一档跑一遍，画三条曲线——**质量**（任务指标）、**成本**（每任务美元）、**延迟**（TTFT 与总时长）随 effort 的变化。典型形状：
+选档的方法只有一个：在你自己的评测集上（做法见[《选型》的「自己的评测集」一节](/model-selection-beyond-leaderboards.html#五自己的评测集)）把每一档跑一遍，画三条曲线——**质量**（任务指标）、**成本**（每任务美元）、**延迟**（TTFT 与总时长）随 effort 的变化。典型形状：
 
 - 质量曲线在某一档之后**饱和**：简单任务在 `low` 就饱和，复杂 agent 任务到 `xhigh` 还在涨。Anthropic 发布 Opus 5 时给出的正是这种"性能随 effort 变化"的图，并建议"从默认 `high` 开始，质量不掉就往下调省 token，最难的任务往上调"。
 - 成本曲线**单调上升**且在高档陡增——思考 token 随难度非线性增长。
@@ -250,7 +247,7 @@ Table: 四家推理状态的传递机制
 
 ### 3. 编辑历史的约束
 
-在 Chat Completions 时代，应用随意编辑历史：删掉几轮省 token、把长工具结果换成摘要、合并两条消息。推理状态让这些操作有了约束：
+在 Chat Completions 时代，应用随意编辑历史：删掉几轮省 token、把长工具结果换成摘要、合并两条消息。推理状态让这些操作有了约束，"修改历史中间内容"要列为禁止操作：
 
 - **不能只删思考块保留其他**：Anthropic 会拒绝或（配置为丢弃时）丢掉与历史不一致的块，模型退化为"忘了刚才怎么想"。
 - **不能改动思考块之前的内容**：Fable 5.1 的历史校验意味着替换更早一轮的工具结果为摘要，会让后面所有 thinking block 失效。要压缩历史，只能在一个**新的**思考链开始处做——例如在一次工具循环完全结束、模型给出最终回答之后，再对整段历史做摘要（L2 上下文工程的"压缩"要在这些边界上做，L4 的 compaction 也是）。
@@ -273,11 +270,11 @@ flowchart TB
     class CUT ok
     class X bad
 ```
-- **旧模型读不了新模型的思考块**：Fable 5.1 的 thinking block 只有它自己或更新的模型能读；早期模型收到会被 API 丢弃。做跨模型 fallback（Fable 5.1 超时切到 Opus 5）时，携带 Fable 5.1 思考块的历史在 Opus 5 上会失去推理状态；反向（Opus 5 → Fable 5.1）可以。fallback 策略要考虑方向。
+- **旧模型读不了新模型的思考块**：Fable 5.1 的 thinking block 只有它自己或更新的模型能读；早期模型收到会被 API 丢弃。做跨模型 fallback（Fable 5.1 超时切到 Opus 5）时，携带 Fable 5.1 思考块的历史在 Opus 5 上会失去推理状态；反向（Opus 5 → Fable 5.1）可以。fallback 策略要考虑方向，中间层要记录每条历史是哪个模型生成的。
 
 ### 4. 服务端状态与 ZDR 的两难
 
-OpenAI 的 `previous_response_id` 让推理状态的搬运完全透明，但依赖服务端存储（[《API 契约（一）》的「状态：谁保存对话」一节](/llm-api-contract-messages-tools-structured-output-and-streaming.html#六状态谁保存对话)：默认 30 天）。合规要求 Zero Data Retention 的组织不能用它，要改成无状态模式：每次请求带完整历史，并用 `include` 要回加密的 reasoning item 随请求往返。请求体变大，但推理状态不丢。**两种模式的成本相同**（输入 token 都是全量计费），差别在谁传、谁存。
+OpenAI 的 `previous_response_id` 让推理状态的搬运完全透明，但依赖服务端存储（[《API 契约（一）》的「状态：谁保存对话」一节](/llm-api-contract-messages-tools-structured-output-and-streaming.html#六状态谁保存对话)：默认 30 天）。合规要求 Zero Data Retention 的组织不能用它，要改成无状态模式：每次请求带完整历史，并用 `include` 要回加密的 reasoning item 随请求往返。请求体变大，但推理状态不丢；不要为了省事关掉推理状态的往返。**两种模式的成本相同**（输入 token 都是全量计费），差别在谁传、谁存。
 
 ## 五、对缓存与多轮成本的影响
 
@@ -337,16 +334,7 @@ OpenAI 声称 Responses 在 agent 场景下比 Chat Completions 有更好的缓�
 2. 检查 `max_tokens`。
 3. 检查历史编辑逻辑是否触碰思考块。
 
-## 七、实践建议
-
-1. **把思考 token 单独记账**：中间层的用量归一化加上 `reasoning_tokens`，仪表盘上把"思考 / 回答"分开画。多数团队第一次看到这张图会发现思考占输出的 70% 以上。
-2. **每类任务跑一次 effort 扫描**：评测集 × 各档 → 质量 / 成本 / TTFT 三条曲线，取质量饱和的最低档。简单任务放一组用例专测过度思考。
-3. **历史只追加**：把"修改历史中间内容"列为禁止操作；压缩只在一个思考链结束后对整段做。
-4. **fallback 考虑方向**：新 → 旧模型会丢推理状态；在中间层记录每条历史是哪个模型生成的。
-5. **`max_tokens` 按"思考 + 回答"重设**，并监控 `stop_reason == max_tokens` 的比例。
-6. **ZDR 组织用无状态模式并携带加密推理状态**，不要为了省事关掉推理状态的往返。
-
-## 八、本文小结
+## 七、本文小结
 
 - 推理模型在可见输出前生成思考 token：按输出价计费、占 TTFT、`max_tokens` 含它；四家的可见性不同（DeepSeek 完整返回、Anthropic 原样 / 加密块、OpenAI 默认不返回、Gemini 摘要），但都不适合作为可解释性或审计依据。
 - effort 是一个倾向而非预算，控制思考 token 的量级；同一任务 `low` 与 `high` 的账单可以差 6 倍。选档靠评测集上的质量 / 成本 / 延迟三条曲线，不同任务用不同档，"越高越好"不成立。
@@ -354,7 +342,17 @@ OpenAI 声称 Responses 在 agent 场景下比 Chat Completions 有更好的缓�
 - 思考 token 不进缓存；历史里的思考块进缓存前缀；改顶层参数会让缓存失效，Anthropic 的逐消息 effort 是例外。
 - 2026 年迁移的最大风险是默认值：thinking 默认开启、`budget_tokens` 移除、采样参数被拒、Chat Completions 的功能收窄。迁移要重跑 effort 扫描、重设 `max_tokens`、检查历史编辑逻辑。
 
-## 九、自测
+**落地顺序**：
+
+1. 中间层的用量归一化加上 `reasoning_tokens`，仪表盘把思考与回答分开画（[第二章](#二思考在协议上是什么)）。
+2. `max_tokens` 按「思考 + 回答」重设，监控 `stop_reason == max_tokens` 的比例（[第二章](#二思考在协议上是什么)）。
+3. 每类任务在评测集上跑一次 effort 扫描，取质量饱和的最低档，简单用例专测过度思考（[第三章](#三effort一个旋钮三条曲线)）。
+4. 历史只追加，压缩只在一条思考链结束后对整段做（[第四章](#四跨轮的推理状态)、[第五章](#五对缓存与多轮成本的影响)）。
+5. fallback 考虑方向（新模型切到旧模型会丢推理状态），中间层记录每条历史由哪个模型生成（[第四章](#四跨轮的推理状态)）。
+6. ZDR 组织用无状态模式，带上加密的推理状态往返（[第四章](#四跨轮的推理状态)）。
+7. 迁移到新模型时按第六章逐项核对默认值（[第六章](#六迁移时的默认值风险)）。
+
+## 八、自测
 
 1. 一个意图分类接口从 Claude Sonnet 4.6 迁到 Sonnet 5，请求体没变（无 `thinking` 字段，`max_tokens: 200`）。上线后出现两类问题，各是什么原因？
 

@@ -22,7 +22,7 @@ catalog: true
 
 ## 一、总览
 
-本篇按行为变化从哪来、在哪一段被拦下组织。第二、三章在离线拦：第二章是自己的改动过门禁，第三章是供应商在你不动的时候换了模型，用探针集发现；第四到六章到线上：第四章用影子模式和灰度把新版本放进真实流量，第五章用 A/B 和在线信号判断它好不好，第六章处理离线分数与在线指标不一致；第七章收成做法。
+本篇按行为变化从哪来、在哪一段被拦下组织。第二、三章在离线拦：第二章是自己的改动过门禁，第三章是供应商在你不动的时候换了模型，用探针集发现；第四到六章到线上：第四章用影子模式和灰度把新版本放进真实流量，第五章用 A/B 和在线信号判断它好不好，第六章处理离线分数与在线指标不一致。
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
@@ -30,7 +30,7 @@ catalog: true
 flowchart TB
     subgraph GO["离线：拦住行为变化（第二、三章）"]
         direction TB
-        C2["<b>门禁（第二章）</b><br/>• 什么触发：改动 = 发布<br/>• 判据、噪声阈值、逐条 diff<br/>• CI 的形态与记录"]
+        C2["<b>门禁（第二章）</b><br/>• 什么触发：改动 = 发布<br/>• 判据、逐条 diff 的门禁函数、噪声阈值<br/>• CI 的形态与记录"]
         C3["<b>供应商静默升级（第三章）</b><br/>• 钉快照、探针集每日跑<br/>• 退化时切旧快照或 fallback"]
         C2 -- "你没改，模型也会变" --> C3
     end
@@ -42,25 +42,20 @@ flowchart TB
         C4 -- "在线指标怎么判好坏" --> C5
         C5 -- "与离线分数对不上时" --> C6
     end
-    C7["<b>实践建议（第七章）</b><br/>• 逐条比较的门禁函数<br/>• 6 条做法"]
     C3 -- "过了离线，上真实流量" --> C4
-    C6 -- "收成上手的做法" --> C7
     classDef off fill:#e3f2fd,stroke:#1565c0
     classDef on fill:#fff3e0,stroke:#b45309
-    classDef prac fill:#f5f5f5,stroke:#616161
     class C2,C3 off
     class C4,C5,C6 on
-    class C7 prac
 ```
 
 **说明**：
 
-- **离线 ① 门禁**：任何改变模型行为的东西都触发门禁；判据是分层质量不低于基线减噪声阈值、逐条 diff、形式与成本不退化、红队通过，结果记六元组（[第二章](#二门禁)）。
+- **离线 ① 门禁**：任何改变模型行为的东西都触发门禁；判据是分层质量不低于基线减噪声阈值、逐条 diff（列出修好和弄坏的用例）、形式与成本不退化、红队通过，结果记六元组（[第二章](#二门禁)）。
 - **离线 ② 供应商静默升级**：同一模型名下的行为会变，钉住带日期的快照、每天跑一个探针集当模型指纹，告警后全量评测并切回旧快照（[第三章](#三供应商静默升级)）。
 - **线上 ① 影子模式与灰度**：高风险改动先与旧版本并跑只记录，再按标签放 1–5% 流量，退化就把标签指回去（[第四章](#四影子模式与灰度)）。
 - **线上 ② A/B 与在线评测**：按用户固定分组、一次只变一个因素；采纳、修改、重试、放弃等信号都带 trace id 落库，在线 judge 抽样跑并另做校准（[第五章](#五ab-与在线评测)）。
 - **线上 ③ 离线与在线**：分布过时、指标选错、judge 在线失准、在线噪声是四种原因；季度校验相关性，短期信在线、长期修离线（[第六章](#六离线与在线)）。
-- **实践建议**：门禁逐条列出修好和弄坏的用例，再按 6 条做法接进发布流程（[第七章](#七实践建议)）。
 
 ### 1. 从改动到生产
 
@@ -88,14 +83,13 @@ flowchart TB
 
 | 章 | 内容 |
 |---|---|
-| [二、门禁](#二门禁) | 什么触发、判据、噪声阈值、CI 的形态、记录 |
+| [二、门禁](#二门禁) | 什么触发、判据、逐条 diff、噪声阈值、CI 的形态、记录 |
 | [三、供应商静默升级](#三供应商静默升级) | 问题、检测、应对 |
 | [四、影子模式与灰度](#四影子模式与灰度) | 影子模式、灰度、回滚 |
 | [五、A/B 与在线评测](#五ab-与在线评测) | A/B、在线信号、在线 judge |
 | [六、离线与在线](#六离线与在线) | 不一致的四种原因、相关性校验、信谁 |
-| [七、实践建议](#七实践建议) | 6 条做法：列触发清单、门禁输出四样、钉快照 + 探针集每日跑等 |
-| [八、本文小结](#八本文小结) | 要点回顾 |
-| [九、自测](#九自测) | 5 道题 |
+| [七、本文小结](#七本文小结) | 要点回顾、落地顺序 |
+| [八、自测](#八自测) | 5 道题 |
 
 Table: 本文的章节安排
 
@@ -119,7 +113,40 @@ Table: 本文的章节安排
 
 Table: 回归门禁的判据
 
-### 3. 噪声阈值
+### 3. 逐条 diff：列出修好与弄坏的用例
+
+新版本总分更高不等于可以发：要逐条对比，把「修好的」和「弄坏的」分开列：
+
+```python title="gate：逐条比较新旧版本，列出修好与弄坏的用例"
+def gate(baseline: dict[str, bool], candidate: dict[str, bool], max_regressions: int = 0) -> bool:
+    """逐条比较同一批用例在旧版本与新版本上的结果。看的是哪些用例翻了，不只是总分。"""
+    fixed = sorted(case for case in baseline if not baseline[case] and candidate[case])
+    broken = sorted(case for case in baseline if baseline[case] and not candidate[case])
+    old, new = sum(baseline.values()), sum(candidate.values())
+    print(f"通过数 {old} → {new}（共 {len(baseline)} 条）")
+    print(f"  修好 {len(fixed)} 条：{fixed}")
+    print(f"  弄坏 {len(broken)} 条：{broken}")
+    passed = len(broken) <= max_regressions
+    verdict = "通过" if passed else f"不通过，弄坏的用例超过 {max_regressions} 条，逐条看 diff 再决定"
+    print("  门禁：" + verdict)
+    return passed
+
+# 旧版本 20 条里错 3 条，新版本错 2 条
+baseline = {f"case-{i:02d}": i not in (3, 7, 12) for i in range(1, 21)}
+candidate = {f"case-{i:02d}": i not in (7, 15) for i in range(1, 21)}
+gate(baseline, candidate)
+```
+
+```text title="运行输出（Python 3.12，只用标准库）"
+通过数 17 → 18（共 20 条）
+  修好 2 条：['case-03', 'case-12']
+  弄坏 1 条：['case-15']
+  门禁：不通过，弄坏的用例超过 0 条，逐条看 diff 再决定
+```
+
+总分从 17 涨到 18，却有一条原来通过的用例被弄坏了。只看总分，这次改动会被当成纯改进放行；门禁应该拦下来，让人看 `case-15` 的 diff 之后再决定。模型输出有随机性时，每条用例跑 k 次、按多数或全部通过来定「过」，再做这个比较。
+
+### 4. 噪声阈值
 
 两个版本各跑 k 次的均值差要大于噪声才算变化。粗略：基线自身重跑两次的差就是噪声的量级；或从 k 次的标准差算均值的标准误 $$\sigma / \sqrt{k}$$，阈值取两个标准误。评测集小、k 小时阈值大——这是"几十条起、k = 3–5"的代价，也是评测集要长的理由。
 
@@ -136,11 +163,11 @@ xychart-beta
 
 蓝线是基线均值 + 两个标准误（0.894）。新版 A 的 0.885 在线下——是噪声；新版 B 的 0.905 在线上——是变化。
 
-### 4. CI 的形态
+### 5. CI 的形态
 
 promptfoo、Braintrust、Langfuse 的评测运行、或自写脚本：配置列出评测集版本、prompt 版本、模型、judge、阈值；命令输出分层指标、逐条 diff、成本；阈值不过 CI 失败。运行时间：100 条 × 5 次 × 几秒 = 几分钟到十几分钟（可并行）；成本几美元。agent 评测慢（每条几分钟）——用录制回放处理非模型改动（[《可追溯》](/traceability-record-replay-decision-logs-failure-taxonomy-and-feedback.html)），只在改 prompt / 模型时全量重跑。
 
-### 5. 记录
+### 6. 记录
 
 每次门禁的结果是一条记录：六元组（评测集 × prompt × 模型快照 × 工具集 × 检索配置 × judge / rubric）+ 分层指标 + 成本 + 逐条 diff 的链接。它是[《可追溯》](/traceability-record-replay-decision-logs-failure-taxonomy-and-feedback.html)里"版本 diff"的数据源。
 
@@ -273,47 +300,7 @@ xychart-beta
 
 红线是 judge 分（校准过）的变化对应的在线变化——单调上升，可以做门禁；蓝线是 ROUGE 的变化对应的在线变化——乱跳，不能。
 
-## 七、实践建议
-
-**门禁看的是哪几条翻了。** 新版本总分更高不等于可以发：要逐条对比，把「修好的」和「弄坏的」分开列：
-
-```python title="gate：逐条比较新旧版本，列出修好与弄坏的用例"
-def gate(baseline: dict[str, bool], candidate: dict[str, bool], max_regressions: int = 0) -> bool:
-    """逐条比较同一批用例在旧版本与新版本上的结果。看的是哪些用例翻了，不只是总分。"""
-    fixed = sorted(case for case in baseline if not baseline[case] and candidate[case])
-    broken = sorted(case for case in baseline if baseline[case] and not candidate[case])
-    old, new = sum(baseline.values()), sum(candidate.values())
-    print(f"通过数 {old} → {new}（共 {len(baseline)} 条）")
-    print(f"  修好 {len(fixed)} 条：{fixed}")
-    print(f"  弄坏 {len(broken)} 条：{broken}")
-    passed = len(broken) <= max_regressions
-    verdict = "通过" if passed else f"不通过，弄坏的用例超过 {max_regressions} 条，逐条看 diff 再决定"
-    print("  门禁：" + verdict)
-    return passed
-
-# 旧版本 20 条里错 3 条，新版本错 2 条
-baseline = {f"case-{i:02d}": i not in (3, 7, 12) for i in range(1, 21)}
-candidate = {f"case-{i:02d}": i not in (7, 15) for i in range(1, 21)}
-gate(baseline, candidate)
-```
-
-```text title="运行输出（Python 3.12，只用标准库）"
-通过数 17 → 18（共 20 条）
-  修好 2 条：['case-03', 'case-12']
-  弄坏 1 条：['case-15']
-  门禁：不通过，弄坏的用例超过 0 条，逐条看 diff 再决定
-```
-
-总分从 17 涨到 18，却有一条原来通过的用例被弄坏了。只看总分，这次改动会被当成纯改进放行；门禁应该拦下来，让人看 `case-15` 的 diff 之后再决定。模型输出有随机性时，每条用例跑 k 次、按多数或全部通过来定「过」，再做这个比较。
-
-1. **列触发清单**：所有会改变模型行为的东西都进门禁，包括 judge 与 rubric 的改动。
-2. **门禁输出四样**：分层指标与阈值、逐条 diff、成本延迟、红队通过率；hold-out 为准。
-3. **钉快照 + 探针集每日跑**：几十条敏感用例，记分数、格式率、输出长度、TTFT，漂移告警。
-4. **高风险改动先影子再灰度**；灰度期忽略头几分钟的缓存冷启动；回滚前确认旧版本依赖可用。
-5. **A/B 一次一个因素**，按用户固定分组；隐式信号全部带 trace id 落库。
-6. **季度校验离线—在线相关性**，不相关的离线指标从门禁里撤。
-
-## 八、本文小结
+## 七、本文小结
 
 - 改动 = 发布：prompt、模型 / effort、schema、工具集、检索配置、上下文参数、harness、judge / rubric 都触发门禁。
 - 门禁判据：分层质量 ≥ 基线 − 噪声阈值（从 k 次方差或基线重跑差算）、逐条 diff、形式不退化、成本延迟不超、红队通过、hold-out 为准、judge 已校准；结果记六元组。
@@ -322,7 +309,16 @@ gate(baseline, candidate)
 - A/B 一次一因素、按用户固定分组；在线信号隐式（采纳、修改、重试、追问、放弃、转人工、点击）、显式（稀疏有偏）、系统（格式、重试、拒答、卫士、成本），全带 trace id；在线 judge 抽样并另校准。
 - 离线与在线不一致的四原因（分布过时、指标错、judge 失准、噪声）；季度校验相关性；短期信在线、长期修离线。
 
-## 九、自测
+**落地顺序**：
+
+1. 列触发清单：所有会改变模型行为的东西都进门禁，包括 judge 与 rubric（[第二章](#二门禁)）。
+2. 门禁输出分层指标与阈值、逐条 diff、成本延迟、红队通过率，以 hold-out 为准（[第二章](#二门禁)）。
+3. 钉快照，探针集每日跑，漂移告警（[第三章](#三供应商静默升级)）。
+4. 高风险改动先影子再灰度，回滚前确认旧版本依赖可用（[第四章](#四影子模式与灰度)）。
+5. A/B 一次一个因素、按用户固定分组，隐式信号全部带 trace id 落库（[第五章](#五ab-与在线评测)）。
+6. 季度校验离线—在线相关性，不相关的离线指标从门禁里撤（[第六章](#六离线与在线)）。
+
+## 八、自测
 
 1. 团队改了 judge 的 rubric 让它更严，同一批输出的分数从 4.1 掉到 3.6，于是回滚了上周的 prompt 改动。哪里错了？
 

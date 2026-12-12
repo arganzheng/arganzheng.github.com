@@ -17,11 +17,11 @@ catalog: true
 
 ## 一、总览
 
-本篇按**一个工具从接入到被调用的顺序**来组织。第二章讲工具怎么接进来：MCP 是事实标准，2026-07-28 版改成了无状态核心；第三章讲接进来的工具怎么写给模型看：描述和结果都是 prompt；第四、五章是工具太多以后的两个新机制，tool search 解决定义占的上下文，程序化工具调用解决中间结果占的上下文；第六章是落地做法。
+本篇按**一个工具从接入到被调用的顺序**来组织。第二章讲工具怎么接进来：MCP 是事实标准，2026-07-28 版改成了无状态核心；第三章讲接进来的工具怎么写给模型看：描述和结果都是 prompt；第四、五章是工具太多以后的两个新机制，tool search 解决定义占的上下文，程序化工具调用解决中间结果占的上下文。
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
-%% 图：本篇主线：工具经 MCP 接入，描述写给模型看，工具一多先按需加载定义，再让中间结果不进上下文，最后落到做法
+%% 图：本篇主线：工具经 MCP 接入，描述写给模型看，工具一多先按需加载定义，再让中间结果不进上下文
 flowchart TB
     C2["<b>MCP 2026-07-28（第二章）</b><br/>• client 对多个 server，借鉴 LSP<br/>• 无状态核心、扩展框架、授权加固"]
     C3["<b>工具描述与它的位置（第三章）</b><br/>• 描述是 prompt，从模型的视角写<br/>• 跨工具的政策放系统提示<br/>• 结果的形状也是契约"]
@@ -31,16 +31,12 @@ flowchart TB
         C5["<b>程序化工具调用（第五章）</b><br/>• 模型写程序在沙箱里调多个工具<br/>• 只把最终结果送回上下文"]
         C4 -->|"定义省下了，中间结果还在上下文里"| C5
     end
-    C6["<b>实践建议（第六章）</b><br/>• 业务工具做成 MCP server<br/>• 描述审计、按工具数决定是否上 tool search"]
     C2 -->|"接进来的工具，模型靠描述来选"| C3
     C3 -->|"工具一多，定义本身占满上下文"| C4
-    C5 -->|"落到做法"| C6
     classDef src fill:#e3f2fd,stroke:#1565c0;
     classDef many fill:#e8f5e9,stroke:#2e7d32;
-    classDef prac fill:#fff3e0,stroke:#ef6c00;
     class C2,C3 src;
     class C4,C5 many;
-    class C6 prac;
 ```
 
 **说明**：
@@ -49,7 +45,6 @@ flowchart TB
 - **工具描述与它的位置**：名字、描述、参数 schema 都是模型读的文本，要从模型的视角写；跨工具的政策放系统提示，返回结果的形状同样要为模型设计（[第三章](#三工具描述与它的位置)）。
 - **tool search**：十几个 MCP server 的完整 schema 每一步都在上下文里；按需加载只常驻名字，换来预算、缓存前缀和选择准确率，付出多一步和缓存外的定义（[第四章](#四tool-search)）。
 - **程序化工具调用**：多步数据处理的中间结果不再逐轮进上下文，由模型写的程序在沙箱里处理；代价落在沙箱、可观测和审批粒度上（[第五章](#五程序化工具调用)）。
-- **实践建议**：业务工具做成 MCP server、做描述审计、工具超过二十个上 tool search、多步数据处理试程序化调用、每个 server 当权限主体（[第六章](#六实践建议)）。
 
 ### 1. 工具的四个来源
 
@@ -62,7 +57,7 @@ flowchart TB
         S1["应用自己写的函数"] --- S2["<b>MCP server</b><br/>（别人写的，按协议接入）"] --- S3["<b>供应商内置</b><br/>（web search 等）"] --- S4["<b>技能 / 脚本</b><br/>（SKILL.md）"]
     end
     SRC --> REG["工具注册表：名字 · 描述 · 参数 schema"]
-    REG -- "全部塞进上下文<br/>几十个工具 = 几千到上万 token" --> CTX1["② 工具定义层（第一篇）"]
+    REG -- "全部塞进上下文<br/>几十个工具 = 几千到上万 token" --> CTX1["② 工具定义层（《上下文的解剖》）"]
     REG -- "tool search：只放名字<br/>用到时再加载完整 schema" --> CTX2["按需加载的定义"]
     CTX1 & CTX2 --> MD["模型：返回 tool_call"]
     MD -- "程序化工具调用：写一段程序调多个工具，<br/>中间结果不进上下文" --> EX["执行层"]
@@ -89,9 +84,8 @@ Table: 工具的四个来源
 | [三、工具描述与它的位置](#三工具描述与它的位置) | 工具描述与它在系统提示里的位置 |
 | [四、tool search](#四tool-search) | 问题、做法、代价、什么时候用 |
 | [五、程序化工具调用](#五程序化工具调用) | 问题、做法、它换到了什么、它付的代价、什么时候用 |
-| [六、实践建议](#六实践建议) | 5 条做法：业务工具做成 MCP server、描述审计、工具超过二十个时上 tool search等 |
-| [七、本文小结](#七本文小结) | 要点回顾 |
-| [八、自测](#八自测) | 5 道题 |
+| [六、本文小结](#六本文小结) | 要点回顾、落地顺序 |
+| [七、自测](#七自测) | 5 道题 |
 
 Table: 本文的章节安排
 
@@ -169,7 +163,7 @@ flowchart TB
 - **用 MCP 接外部工具是默认**：主流 harness 都是 MCP client（Codex 的 `codex-mcp` / `rmcp-client` crate，DeepSeek Harness 的 `mcp` 包组，Claude Code 原生）；自己写的业务工具也可以做成 MCP server 让多个 agent 复用。
 - **检查 server 的规范版本**：2026-07-28 有破坏性变更，旧 server 在新 client 上可能要改。
 - **远程 server 必须做授权**：HTTP 传输的 server 应实现 OAuth 2.1 流程，token 带 `resource`、server 校验受众；stdio 的 server 从环境取凭据、不做 OAuth。
-- **安全**：MCP 规范的安全章节写得直白——它"通过任意数据访问与代码执行路径实现强大能力"，一个恶意或被攻陷的 server 就是一个注入源与数据出口。工具返回是不可信输入（《模型作为组件》的[《API 契约（一）》](/llm-api-contract-messages-tools-structured-output-and-streaming.html)）；server 的权限要按最小原则给（[《权限、沙箱与安全边界》](/permissions-sandboxes-and-security-boundaries-for-agents.html)）。
+- **安全**：MCP 规范的安全章节写得直白——它"通过任意数据访问与代码执行路径实现强大能力"，一个恶意或被攻陷的 server 就是一个注入源与数据出口。工具返回是不可信输入（《模型作为组件》的[《API 契约（一）》](/llm-api-contract-messages-tools-structured-output-and-streaming.html)）；每个 server 当作一个权限主体，权限按最小原则给（[《权限、沙箱与安全边界》](/permissions-sandboxes-and-security-boundaries-for-agents.html)）。
 
 ## 三、工具描述与它的位置
 
@@ -298,17 +292,9 @@ flowchart LR
 
 ### 5. 什么时候用
 
-多步数据处理、批量操作、需要在工具结果之间做确定性计算的任务。单步查询、每步都要人看的任务不用。
+多步数据处理、批量操作、需要在工具结果之间做确定性计算的任务。单步查询、每步都要人看的任务不用。上线前拿同一任务比较传统调用与 PTC 的 token、模型轮数和正确率，并确认沙箱与 trace 能覆盖程序内的调用。
 
-## 六、实践建议
-
-1. **业务工具做成 MCP server**（按 2026-07-28 版，HTTP 传输带 OAuth、`resource` 绑定受众），让多个 agent 复用；检查已接入的 server 的规范版本。
-2. **描述审计**：从模型的视角重写每个工具的描述——做什么、参数、什么时候用与不用、返回什么；去掉实现词汇。
-3. **工具超过二十个时上 tool search**，同时看未缓存 token 的绝对量而不只是命中率；十个以内全部常驻。
-4. **有多步数据处理的任务试 PTC**：比较同一任务传统调用与 PTC 的 token、轮数、正确率；确认沙箱与 trace 能覆盖程序内的调用。
-5. **每个 MCP server 当作一个权限主体**：最小权限、工具返回视为不可信输入（[《权限、沙箱与安全边界》](/permissions-sandboxes-and-security-boundaries-for-agents.html)、L6）。
-
-## 七、本文小结
+## 六、本文小结
 
 - 工具四个来源（自定义、MCP、供应商服务端、harness 内置）在模型眼里相同，差别在执行位置、权限落点、定义占的上下文。
 - MCP 2026-07-28：无状态核心（去掉 `initialize` 与会话 id，协商放进每请求）、多轮往返请求、扩展框架（Tasks、Apps、Skills over MCP、企业授权，默认关闭、独立版本）、授权加固（`iss` 校验、`resource` 绑定受众、DCR 弃用改 CIMD）、十二个月弃用政策；由 Agentic AI Foundation 治理，SDK 各过十亿下载，注册表仍预览。
@@ -316,7 +302,15 @@ flowchart LR
 - tool search：定义按需加载，解决预算、前缀失效、选择准确率；代价是按需定义不在缓存里、多一步、依赖描述质量；二十个以上工具用。
 - 程序化工具调用：模型写程序在沙箱里调多个工具、只回结果——Anthropic PTC、OpenAI GPT-5.6（ZDR 兼容）、Cloudflare Code Mode、DeepSeek Harness Code 模式 / `ptc-runtime`、Codex `code-mode`；换到预算、确定性、延迟、隐私，付出沙箱、可观测、模型编码能力、审批粒度。
 
-## 八、自测
+**落地顺序**：
+
+1. 业务工具做成 MCP server（2026-07-28 版，HTTP 传输带 OAuth、`resource` 绑定受众），检查已接入 server 的规范版本（[第二章](#二mcp-2026-07-28)）。
+2. 做一次描述审计：从模型的视角重写每个工具的描述，去掉实现词汇（[第三章](#三工具描述与它的位置)）。
+3. 工具超过二十个上 tool search，看未缓存 token 的绝对量；十个以内全部常驻（[第四章](#四tool-search)）。
+4. 多步数据处理的任务试 PTC，先和传统调用比 token、轮数、正确率（[第五章](#五程序化工具调用)）。
+5. 每个 MCP server 当作一个权限主体：最小权限，返回视为不可信输入（[第二章](#二mcp-2026-07-28)、[《权限、沙箱与安全边界》](/permissions-sandboxes-and-security-boundaries-for-agents.html)）。
+
+## 七、自测
 
 1. 2026-07-28 版 MCP 去掉了 `initialize` 握手与 `Mcp-Session-Id`。这解决了什么部署问题？付出了什么？
 

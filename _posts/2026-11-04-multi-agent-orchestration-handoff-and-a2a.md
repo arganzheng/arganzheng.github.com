@@ -17,27 +17,23 @@ catalog: true
 
 ## 一、总览
 
-本篇按**先问要不要、再讲怎么组织、最后算代价**来组织。下面「三个理由」一节是门槛，三个理由都不成立就不用多 agent；第二至四章是三种模式，每种配一个代表实现：orchestrator-workers 并行分解，handoff 串行移交，层级把 orchestrator 递归下去，agent teams 是对等互通的实验形态；第五章跨出一个组织，看 agent 到 agent 的协议 A2A；第六章算成本、讲失败传播、调试与评测；第七章是落地做法。
+本篇按**先问要不要、再讲怎么组织、最后算代价**来组织。下面「三个理由」一节是门槛，三个理由都不成立就不用多 agent；第二至四章是三种模式，每种配一个代表实现：orchestrator-workers 并行分解，handoff 串行移交，层级把 orchestrator 递归下去，agent teams 是对等互通的实验形态；第五章跨出一个组织，看 agent 到 agent 的协议 A2A；第六章算成本、讲失败传播、调试与评测。
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
-%% 图：本篇主线：三种多 agent 模式由简到繁，再跨出组织看 A2A，然后算成本与调试代价，最后落到做法
+%% 图：本篇主线：三种多 agent 模式由简到繁，再跨出组织看 A2A，然后算成本与调试代价
 flowchart TB
     PAT["<b>三种模式（第二至四章）</b><br/>• orchestrator-workers（第二章）<br/>◦ 主 agent 分解、并行派发、综合<br/>◦ 代表：Anthropic 的多 agent 研究系统<br/>• handoff（第三章）<br/>◦ 控制权串行移交，同一时刻一个 agent<br/>◦ 代表：OpenAI Agents SDK<br/>• 层级与 agent teams（第四章）<br/>◦ 层级：worker 再往下派，限深度<br/>◦ agent teams：对等互通、共享任务列表<br/>◦ 什么情形用哪种"]
     C5["<b>A2A（第五章）</b><br/>• agent card 与任务生命周期<br/>• MCP 管工具，A2A 管 agent"]
     C6["<b>成本与调试（第六章）</b><br/>• 约 15 倍 token 从哪来<br/>• 失败是组合的，trace 是树<br/>• 角色、协调、端到端三层评测"]
-    C7["<b>实践建议（第七章）</b><br/>• 先写下哪个理由成立<br/>• 从 orchestrator-workers 起步"]
     PAT -->|"跨出一个组织，agent 之间怎么委派"| C5
     C5 -->|"不论哪种组织方式，代价都要算"| C6
-    C6 -->|"落到做法"| C7
     classDef pat fill:#e3f2fd,stroke:#1565c0;
     classDef proto fill:#e8f5e9,stroke:#2e7d32;
     classDef cost fill:#fdecea,stroke:#c62828;
-    classDef prac fill:#fff3e0,stroke:#ef6c00;
     class PAT pat;
     class C5 proto;
     class C6 cost;
-    class C7 prac;
 ```
 
 **说明**：
@@ -47,7 +43,6 @@ flowchart TB
 - **层级与 agent teams**：层级是递归的 orchestrator，深度要有上限；agent teams 让队友直接通信，用于子任务有依赖的情形；本章末尾的表给出每种情形该用哪种（[第四章](#四层级与-agent-teams)）。
 - **A2A**：跨厂商的 agent 到 agent 协议，与 MCP 分工互补；组织内部用 harness 自己的子 agent 机制就够（[第五章](#五a2a)）。
 - **成本与调试**：多 agent 约 15 倍于聊天的 token，失败会在 agent 之间组合放大；trace 要能追成树，评测分三层（[第六章](#六成本与调试)）。
-- **实践建议**：先写下三个理由中的哪一个成立，从 orchestrator-workers 起步，每个 agent 独立预算与卫士（[第七章](#七实践建议)）。
 
 ### 1. 三个理由
 
@@ -99,9 +94,8 @@ flowchart TB
 | [四、层级与 agent teams](#四层级与-agent-teams) | 层级、Claude Code 的 agent teams、什么时候用哪种 |
 | [五、A2A](#五a2a) | 是什么、与 MCP 的分工、现状 |
 | [六、成本与调试](#六成本与调试) | 15 倍从哪来、失败传播、调试、评测 |
-| [七、实践建议](#七实践建议) | 8 条做法：先写下三个理由中的哪一个成立、从 orchestrator-workers 起步、handoff 只用于阶段性专业化等 |
-| [八、本文小结](#八本文小结) | 要点回顾 |
-| [九、自测](#九自测) | 5 道题 |
+| [七、本文小结](#七本文小结) | 要点回顾、落地顺序 |
+| [八、自测](#八自测) | 5 道题 |
 
 Table: 本文的章节安排
 
@@ -285,25 +279,25 @@ flowchart TB
     class E3 c
 ```
 
-## 七、实践建议
-
-1. **先写下三个理由中的哪一个成立**，写不出就不做多 agent；先试卸载、并行工具调用、按阶段屏蔽工具。
-2. **从 orchestrator-workers 起步**：主 agent 分解 → subagent 并行 → 综合；派发指令按 Anthropic 的经验写（目标、格式、来源、边界）；worker 返回证据与引用。
-3. **handoff 只用于阶段性专业化**，并明确上下文传全部还是摘要。
-4. **agent teams 一类对等通信只在子任务有依赖时用**，先尝试重新分解让它们独立。
-5. **每个 agent 独立预算与卫士，整体有美元与步数上限**；按任务看 p50 / p95。
-6. **日志结构支持树**：子会话 id 进主会话事件，每个子会话完整轨迹可追。
-7. **分三层评测**：角色能力、协调、端到端。
-8. **组织内不需要 A2A**；跨组织互操作时再看，MCP 管工具、A2A 管 agent。
-
-## 八、本文小结
+## 七、本文小结
 
 - 多 agent 只为三个理由：上下文隔离、并行、专业化；每个理由都有更便宜的替代（卸载、并行工具调用、屏蔽工具）先试；纪律是先用一个 agent 加更好的工具。
 - 三种模式：orchestrator-workers（主分解派发综合、worker 不互通——Anthropic 研究系统：派发指令具体、按复杂度定规模、lead 先想、并行省墙钟、约 15 倍 token）；handoff（控制权串行移交、每个 agent 聚焦——OpenAI Agents SDK；上下文传全部还是摘要要设计）；层级（递归的 orchestrator——GPT-5.6 ultra、Responses multi-agent beta；限深度）；Claude Code 的 agent teams 是对等互通、共享任务列表的实验形态，用于子任务有依赖的情形。
 - A2A：agent 到 agent 的跨厂商协议（agent card、任务生命周期），MCP 是 agent 到工具；组织内用 harness 自己的子 agent 机制，跨组织再看 A2A，协议层未收敛。
 - 成本 15 倍（独立提示与工具、缓存不共享、主读全部摘要、失败重做）；失败是组合的（每 agent 独立预算与卫士、结果要证据、协调层超时与死锁检测）；trace 是树；评测分角色 / 协调 / 端到端三层。
 
-## 九、自测
+**落地顺序**：
+
+1. 先写下三个理由中哪一个成立，写不出就不做多 agent，先试卸载、并行工具调用、按阶段屏蔽工具（[第一章](#1-三个理由)）。
+2. 从 orchestrator-workers 起步：派发指令写清目标、格式、来源、边界，worker 返回证据与引用（[第二章](#二orchestrator-workers)）。
+3. handoff 只用于阶段性专业化，并定好上下文传全部还是摘要（[第三章](#三handoff)）。
+4. 对等通信只在子任务有依赖时用，先试重新分解让它们独立（[第四章](#四层级与-agent-teams)）。
+5. 每个 agent 独立预算与卫士，整体有美元与步数上限，按任务看 p50 / p95（[第六章](#六成本与调试)）。
+6. 日志结构支持树：子会话 id 进主会话事件，每个子会话完整轨迹可追（[第六章](#六成本与调试)）。
+7. 分角色能力、协调、端到端三层评测（[第六章](#六成本与调试)）。
+8. 组织内不上 A2A，跨组织互操作时再看（[第五章](#五a2a)）。
+
+## 八、自测
 
 1. 一个"读 20 份合同、抽取关键条款、生成对比表"的任务，团队设计了 5 个对等 agent 互相讨论。评价并给出更好的设计。
 

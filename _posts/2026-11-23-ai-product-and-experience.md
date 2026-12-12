@@ -23,7 +23,7 @@ catalog: true
 
 它回答的问题是：
 
-> **哪些场景该做 AI 产品、哪些不该，demo 与产品之间的鸿沟是什么？copilot、agent、自动化三种形态怎么选，2026 年为什么后台 agent 成了主流？人机分工怎么定、信任怎么校准？不确定性怎么呈现、非对话形态有哪些？产品指标量什么、怎么回流到系统？[^q0]**
+> **哪些场景该做 AI 产品、哪些不该，demo 与产品之间的鸿沟是什么？copilot、同步 agent、后台 agent、自动化四种形态怎么选，2026 年为什么后台 agent 成了主流？人机分工怎么定、信任怎么校准？不确定性怎么呈现、非对话形态有哪些？产品指标量什么、怎么回流到系统？[^q0]**
 
 **[《场景选择》](/choosing-ai-scenarios-the-jagged-frontier-and-the-demo-to-product-gap.html)**：
 
@@ -137,9 +137,9 @@ Table: 五篇的主题与建立的东西
 
 ### 2. 形态：copilot、agent 与自动化——后台 agent 为什么成了主流
 
-> 核心问题：**三种形态怎么选？2024–2026 年形态怎么演进的，后台 agent 为什么成了主流？同一产品怎么多形态并存？[^q2]**
+> 核心问题：**四种形态怎么选？2024–2026 年形态怎么演进的，后台 agent 为什么成了主流？同一产品怎么多形态并存？[^q2]**
 
-梯子：**copilot**（人主导、AI 建议、人逐条接受——补全、对话里的建议、草稿）→ **agent**（AI 主导执行、人监督——编辑器内的多步修改、审批门、结果审阅）→ **自动化**（无人在环，有退路——《工具、Agent 与 harness》的[《memory 与 human-in-the-loop》](/agent-memory-and-human-in-the-loop.html)的第六级）。它是 L4 六级人机分工的产品侧：每升一级把哪类验证交给系统（《工具、Agent 与 harness》的[《memory 与 human-in-the-loop》](/agent-memory-and-human-in-the-loop.html)的判据"能自动验证到什么程度就能自主到什么程度"）。演进：2021–2023 补全（Copilot）→ 2023–2024 对话（ChatGPT 形态进产品）→ 2024–2025 编辑器内 agent（Cursor Composer、Claude Code、Codex CLI）→ 2025–2026 **后台 agent**（Codex cloud、Claude Code on the web、Cursor 后台 agent、Devin、Agents API 的"跑几天的 agent"）：提任务、走开、回来审 PR。为什么它成了主流：**异步交付**把用户的等待变成并行（《生产化与运营》的[《延迟工程》](/latency-engineering-from-ttft-to-multi-step-agents.html)的感知延迟归零）、**PR / 草稿 / 提案是天然的审阅落点**（《工具、Agent 与 harness》的[《memory 与 human-in-the-loop》](/agent-memory-and-human-in-the-loop.html)的可审阅中间物——人在环上有地方站）、模型能力到了能独立跑几十步的水平、成本随任务价值可接受（《生产化与运营》的[《成本工程》](/cost-engineering-from-the-bill-to-cost-per-task.html)）。决策表：任务粒度小且高频 → copilot（补全、内联建议）；任务有明确验收且可撤销 → agent（编辑器内或后台）；任务可自动验证且可回滚、错误代价低 → 自动化；任务边界外 → 只做辅助或不做。同一产品多形态并存（Cursor：Tab 补全 + 对话 + Composer agent + 后台 agent），按任务切换；形态的切换点是产品设计的核心决策。业务侧的对应：客服的"AI 先答、人处理例外"（Klarna 的混合模式）是 copilot 与 agent 的并存；本体驱动的业务 agent 的"提案先于落库"是后台 agent 的业务版。
+梯子：**copilot**（人主导、AI 建议、人逐条接受——补全、对话里的建议、草稿）→ **同步 agent**（AI 主导执行、人在旁监督——编辑器内的多步修改、审批门）→ **后台 agent**（人提任务后走开，回来审阅交付物——PR、草稿、报告）→ **自动化**（无人在环，有退路——《工具、Agent 与 harness》的[《memory 与 human-in-the-loop》](/agent-memory-and-human-in-the-loop.html)的第六级）。它是 L4 六级人机分工的产品侧：每升一级把哪类验证交给系统（《工具、Agent 与 harness》的[《memory 与 human-in-the-loop》](/agent-memory-and-human-in-the-loop.html)的判据"能自动验证到什么程度就能自主到什么程度"）。演进：2021–2023 补全（Copilot）→ 2023–2024 对话（ChatGPT 形态进产品）→ 2024–2025 编辑器内 agent（Cursor Composer、Claude Code、Codex CLI）→ 2025–2026 **后台 agent**（Codex cloud、Claude Code on the web、Cursor 后台 agent、Devin、Agents API 的"跑几天的 agent"）：提任务、走开、回来审 PR。为什么它成了主流：**异步交付**把用户的等待变成并行（《生产化与运营》的[《延迟工程》](/latency-engineering-from-ttft-to-multi-step-agents.html)的感知延迟归零）、**PR / 草稿 / 提案是天然的审阅落点**（《工具、Agent 与 harness》的[《memory 与 human-in-the-loop》](/agent-memory-and-human-in-the-loop.html)的可审阅中间物——人在环上有地方站）、模型能力到了能独立跑几十步的水平、成本随任务价值可接受（《生产化与运营》的[《成本工程》](/cost-engineering-from-the-bill-to-cost-per-task.html)）。决策表：任务粒度小且高频 → copilot（补全、内联建议）；任务有明确验收且可撤销 → agent（编辑器内或后台）；任务可自动验证且可回滚、错误代价低 → 自动化；任务边界外 → 只做辅助或不做。同一产品多形态并存（Cursor：Tab 补全 + 对话 + Composer agent + 后台 agent），按任务切换；形态的切换点是产品设计的核心决策。业务侧的对应：客服的"AI 先答、人处理例外"（Klarna 的混合模式）是 copilot 与 agent 的并存；本体驱动的业务 agent 的"提案先于落库"是后台 agent 的业务版。
 
 ### 3. 人机分工与信任校准
 
@@ -182,9 +182,9 @@ Table: 五篇的主题与建立的东西
 
 ## 贯穿全系列的实践线
 
-本系列不设配套实验。每篇末尾有一节**实践建议**：
+本系列不设配套实验。每篇的「本文小结」末尾有一份**落地顺序**：
 
-| 篇 | 实践建议的内容 |
+| 篇 | 落地顺序的内容 |
 |---|---|
 | 1 | 把你的场景拆到任务粒度，按四维度打分，画出边界；找出正在被外推的数字 |
 | 2 | 对每个任务选形态，标出人看结果的位置；找出该变成后台 agent 的任务 |
@@ -192,7 +192,7 @@ Table: 五篇的主题与建立的东西
 | 4 | 审一遍呈现：引用可点开吗、拒答说了缺什么吗、审批说了为什么与影响吗、变更是 diff 吗；找一个该非对话化的功能 |
 | 5 | 选北极星与护栏，砍虚荣指标<br/>做一次自报 vs 实测<br/>接指标回流 |
 
-Table: 各篇实践建议的内容
+Table: 各篇落地顺序的内容
 
 
 ## 前置要求与说明

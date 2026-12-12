@@ -162,8 +162,8 @@ Runner = type("Runner", (object,), {"run": lambda self, batch: batch})
 
 元类的用法在[《Python 的动态机制及工程实践》](/python-reflection-metaprogramming-and-plugin-architecture.html)展开，这里只需知道它是 `class` 语句的第 2 步。
 
-> [!NOTE] 与 Java 对照：类对象与实例
-> Java 的 `Runner.class` 得到 `Class<Runner>`，`new Runner(...)` 创建实例；Python 的 `Runner` 本身就是可调用的类对象，默认由 `type` 创建。两边都有类的运行时信息，但 Python 的类体是会执行的代码：里面的赋值、`def` 和装饰器会在执行类定义时产生对象，而不是每次创建实例时重做。
+> [!NOTE] 与 Java 对照：类对象、函数对象与实例
+> Java 的 `Runner.class` 得到 `Class<Runner>`，`new Runner(...)` 创建实例；Python 的 `Runner` 本身就是可调用的类对象，默认由 `type` 创建。两边都有类的运行时信息，但 Python 的类体是会执行的代码：里面的赋值、`def` 和装饰器会在执行类定义时产生对象，而不是每次创建实例时重做。`def` 产生的函数对象放在类的 `__dict__` 里，可以直接取出、替换；Java 类的方法也有字节码，但不是这种可直接取出、替换的函数对象。
 
 ### 2. 对象创建：`__new__`、`__init__` 与 `type.__call__`
 
@@ -714,7 +714,7 @@ print(list(c), list(c))                 # [2, 1] []    —— 第二次遍历是
 `torch.utils.data.DataLoader` 是可迭代对象——每个 epoch 的 `for batch in loader` 都重新调用 `iter(loader)`，开始一轮迭代。默认情况下会创建新迭代器，多 worker 模式也会重建 worker；但 `persistent_workers=True` 且 `num_workers > 0` 时，会复用迭代器及 worker，并重置本轮迭代状态。不能因此笼统地说“每次都创建新对象”；应在每个 epoch 重新向 loader 请求迭代，而不是继续对上一轮已经耗尽的迭代器调用 `next()`。
 
 > [!NOTE] 与 Java 对照：Iterable 与 Iterator
-> Java 的 `Iterable<T>.iterator()`、`Iterator<T>.hasNext()/next()` 与这里的两层角色相近；Python 用 `iter()`、`next()` 和 `StopIteration`，没有单独的 `hasNext()`。Java 要声明实现接口，Python 的运行时协议不要求继承特定基类。能否重复遍历，取决于 `iter(x)` 如何提供或重置迭代状态，不是只看有没有 `__iter__`。
+> Java 的 `Iterable<T>.iterator()`、`Iterator<T>.hasNext()/next()` 与这里的两层角色相近；Python 用 `iter()`、`next()` 和 `StopIteration`，没有单独的 `hasNext()`。Java 要声明实现接口，Python 的运行时协议不要求继承特定基类。能否重复遍历，取决于 `iter(x)` 如何提供或重置迭代状态，不是只看有没有 `__iter__`。上面的 `CountDown` 是 Java 式的写法：手写迭代器，把进度存进字段；Python 还可以写含 `yield` 的生成器函数，由生成器对象保留暂停时的帧状态（局部变量与指令位置），见[《装饰器、生成器与上下文管理器》](/python-decorators-generators-and-context-managers.html)。Java 没有对应的生成器函数语法。
 
 还有一条历史兼容规则：没有 `__iter__` 但有 `__getitem__` 的对象也可迭代——解释器从 0 开始调 `__getitem__` 直到 `IndexError`。`Dataset` 子类只实现 `__getitem__` 和 `__len__` 就能被 `for` 遍历，靠的就是它。
 

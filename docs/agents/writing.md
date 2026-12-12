@@ -38,6 +38,8 @@ Series members / dates / pinned checkouts: `docs/agents/series.md`.
 - Alternatives are 方案一 / 方案二 / …, each stating what it solves and what it does not; never
   「近似」.
 - A chapter's 小结 is its own last subsection (`### N. 小结`), never a bold line inside another.
+- No 「实践建议」 chapter that restates the body: runnable code goes into the chapter it
+  implements; take-away steps go at the end of 本文小结 as `**落地顺序**：` + numbered list.
 - No 「源码与字段」 `<details>` folds: what explains a figure, a field the reader writes, how to
   configure a component or how a mechanism works goes in the main text.
 - 配套代码: the lab path appears once, in a 「配套代码」 paragraph after 本文小结, nowhere earlier.

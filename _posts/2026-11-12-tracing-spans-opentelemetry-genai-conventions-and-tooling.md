@@ -17,15 +17,15 @@ OpenTelemetry 的 GenAI 语义约定让各家可观测工具共享一种 trace �
 
 ## 一、总览
 
-本篇按一条 trace 从产生到落库的顺序组织。下面第 1 节先给出 trace 的形状：会话、任务、span 三级树。第二、三章讲打点：每种 span 记什么属性，按 OpenTelemetry GenAI 约定怎么命名；第四、五章讲落库：送进哪种工具或自建后端，敏感数据、采样、保留与成本怎么处理；第六章收成做法。
+本篇按一条 trace 从产生到落库的顺序组织。下面第 1 节先给出 trace 的形状：会话、任务、span 三级树。第二、三章讲打点：每种 span 记什么属性，按 OpenTelemetry GenAI 约定怎么命名；第四、五章讲落库：送进哪种工具或自建后端，敏感数据、采样、保留与成本怎么处理。
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
-%% 图：本篇主线：先定每种 span 记什么、按 OTel GenAI 约定命名，再定送进哪个后端、哪些内容留多久，最后是做法
+%% 图：本篇主线：先定每种 span 记什么、按 OTel GenAI 约定命名，再定送进哪个后端、哪些内容留多久
 flowchart TB
     subgraph GI["打点：记什么、怎么命名（第二、三章）"]
         direction TB
-        C2["<b>每种 span 记什么（第二章）</b><br/>• 模型调用、工具调用、检索<br/>• 事件、会话与任务、子 agent"]
+        C2["<b>每种 span 记什么（第二章）</b><br/>• 模型调用、工具调用、检索<br/>• 事件、会话与任务、子 agent<br/>• 手搓一棵 span 树"]
         C3["<b>OpenTelemetry GenAI 语义约定（第三章）</b><br/>• gen_ai.* 的 span、事件、指标、属性<br/>• 2026 年全部仍是 Development<br/>• 钉版本、改名当破坏性变更"]
         C2 -- "属性按什么名字记" --> C3
     end
@@ -35,24 +35,19 @@ flowchart TB
         C5["<b>敏感数据、采样、保留与成本（第五章）</b><br/>• 分级、脱敏、访问控制<br/>• 元数据全量，内容按比例，bad case 全量<br/>• 内容进对象存储"]
         C4 -- "存进去的数据要管" --> C5
     end
-    C6["<b>实践建议（第六章）</b><br/>• 手搓一棵 span 树<br/>• 5 条做法"]
     C3 -- "按约定打的点送进后端" --> C4
-    C5 -- "收成上手的做法" --> C6
     classDef inst fill:#e3f2fd,stroke:#1565c0
     classDef store fill:#fff3e0,stroke:#b45309
-    classDef prac fill:#f5f5f5,stroke:#616161
     class C2,C3 inst
     class C4,C5 store
-    class C6 prac
 ```
 
 **说明**：
 
-- **打点 ① 每种 span 记什么**：模型调用记完整输入输出、五项 usage、快照、effort、stop_reason 与 TTFT；工具、检索、事件、会话与子 agent 各有自己的属性，缺一项就有一件事做不了（[第二章](#二每种-span-记什么)）。
+- **打点 ① 每种 span 记什么**：模型调用记完整输入输出、五项 usage、快照、effort、stop_reason 与 TTFT；工具、检索、事件、会话与子 agent 各有自己的属性，缺一项就有一件事做不了；几十行代码手搓一棵 span 树，能看清这些记录怎么挂成树（[第二章](#二每种-span-记什么)）。
 - **打点 ② OpenTelemetry GenAI 语义约定**：约定让各家后端读同一种 trace，但它全部仍是 Development，属性会改名；按约定打点、钉版本、在 Collector 里归一，业务属性放 `app.*`（[第三章](#三opentelemetry-genai-语义约定)）。
 - **落库 ① 工具与自建**：按评测闭环、自托管、成本、技术栈选工具，或用 OTel SDK + Collector + 存储 + 面板自建；trace 从会话日志导出，不另写一套（[第四章](#四工具与自建)）。
 - **落库 ② 敏感数据、采样、保留与成本**：元数据全量长保留，内容按比例采样、脱敏、短保留，bad case 的内容全量必存（[第五章](#五敏感数据采样保留与成本)）。
-- **实践建议**：先用几十行代码手搓一棵 span 树看清 trace 记的是什么，再按 5 条做法接进系统（[第六章](#六实践建议)）。
 
 ### 1. 三级树
 
@@ -92,13 +87,12 @@ flowchart TB
 
 | 章 | 内容 |
 |---|---|
-| [二、每种 span 记什么](#二每种-span-记什么) | 模型调用、工具调用、检索、事件、会话与任务、子 agent |
+| [二、每种 span 记什么](#二每种-span-记什么) | 模型调用、工具调用、检索、事件、会话与任务、子 agent、手搓一棵 span 树 |
 | [三、OpenTelemetry GenAI 语义约定](#三opentelemetry-genai-语义约定) | OpenTelemetry GenAI 约定的内容与现状 |
 | [四、工具与自建](#四工具与自建) | 候选、自建的最小集、与会话日志的关系 |
 | [五、敏感数据、采样、保留与成本](#五敏感数据采样保留与成本) | 敏感数据、采样、成本 |
-| [六、实践建议](#六实践建议) | 5 条做法：按三级树打点、用、选工具看评测闭环与自托管等 |
-| [七、本文小结](#七本文小结) | 要点回顾 |
-| [八、自测](#八自测) | 5 道题 |
+| [六、本文小结](#六本文小结) | 要点回顾、落地顺序 |
+| [七、自测](#七自测) | 5 道题 |
 
 Table: 本文的章节安排
 
@@ -144,6 +138,62 @@ flowchart LR
     class A1,A2,A3,A4,A5 a
     class U1,U2,U3,U4,U5 u
 ```
+
+### 7. 手搓一棵 span 树
+
+接 SDK 之前先看清 trace 记的是什么：每一步一条记录，带名字、父节点、耗时和属性。属性名用的是 OpenTelemetry GenAI 语义约定里的键（[第三章](#三opentelemetry-genai-语义约定)；约定仍在 Development 阶段，接入前核对当前版本）：
+
+```python title="一个 with 语句一条 span：agent 调用、模型调用、工具执行"
+import contextlib
+import json
+
+clock_ms = 0          # 手动推进的时钟，代替真实耗时；接到真实系统时换成 time.perf_counter()
+
+spans, stack = [], []
+
+
+@contextlib.contextmanager
+def span(name: str, **attributes):
+    record = {"name": name, "parent": stack[-1] if stack else None,
+              "attributes": attributes, "order": len(spans) + len(stack)}
+    stack.append(name)
+    start = clock_ms
+    try:
+        yield record                                  # 调用方可以在结束前补属性，比如 token 数
+    finally:
+        record["ms"] = clock_ms - start
+        stack.pop()
+        spans.append(record)
+
+
+CHAT = {"gen_ai.operation.name": "chat", "gen_ai.request.model": "your-model"}
+IN, OUT = "gen_ai.usage.input_tokens", "gen_ai.usage.output_tokens"
+
+with span("invoke_agent refund-bot", **{"gen_ai.operation.name": "invoke_agent"}):
+    with span("chat", **CHAT) as s:
+        clock_ms += 1200                              # 这里是模型调用
+        s["attributes"].update({IN: 1820, OUT: 64})
+    with span("execute_tool lookup_order", **{"gen_ai.operation.name": "execute_tool"}):
+        clock_ms += 80                                # 这里是工具执行
+    with span("chat", **CHAT) as s:
+        clock_ms += 2100
+        s["attributes"].update({IN: 1990, OUT: 120})
+
+for record in sorted(spans, key=lambda r: r["order"]):
+    indent = "" if record["parent"] is None else "  "
+    tokens = {k.split(".")[-1]: v for k, v in record["attributes"].items() if "usage" in k}
+    usage = json.dumps(tokens) if tokens else ""
+    print(f"{indent}{record['name']}  {record['ms']} ms  {usage}".rstrip())
+```
+
+```text title="运行输出（Python 3.12，只用标准库）"
+invoke_agent refund-bot  3380 ms
+  chat  1200 ms  {"input_tokens": 1820, "output_tokens": 64}
+  execute_tool lookup_order  80 ms
+  chat  2100 ms  {"input_tokens": 1990, "output_tokens": 120}
+```
+
+一次 agent 调用拆成了两次模型调用加一次工具执行，每一段的耗时和 token 数都在；多数排障要回答的就是「时间和钱花在哪一步」。时间用手动推进的时钟代替，所以输出是确定的；换成真实时钟、把 `spans` 交给 OpenTelemetry 的导出器，就是真正的 trace。
 
 ## 三、OpenTelemetry GenAI 语义约定
 
@@ -288,69 +338,7 @@ flowchart TB
 
 一条模型调用 span 含完整输入几十 KB；一个 50 步 agent 会话几 MB；每天十万会话就是几百 GB / 天。内容走对象存储 + 引用、元数据进列式库、按保留期分层——比"全部进 trace 后端"便宜一个量级。工具按 trace 量计费时先算账。
 
-## 六、实践建议
-
-**手搓一棵 span 树。** 接 SDK 之前先看清 trace 记的是什么：每一步一条记录，带名字、父节点、耗时和属性。属性名用的是 OpenTelemetry GenAI 语义约定里的键（约定仍在 Development 阶段，接入前核对当前版本）：
-
-```python title="一个 with 语句一条 span：agent 调用、模型调用、工具执行"
-import contextlib
-import json
-
-clock_ms = 0          # 手动推进的时钟，代替真实耗时；接到真实系统时换成 time.perf_counter()
-
-spans, stack = [], []
-
-
-@contextlib.contextmanager
-def span(name: str, **attributes):
-    record = {"name": name, "parent": stack[-1] if stack else None,
-              "attributes": attributes, "order": len(spans) + len(stack)}
-    stack.append(name)
-    start = clock_ms
-    try:
-        yield record                                  # 调用方可以在结束前补属性，比如 token 数
-    finally:
-        record["ms"] = clock_ms - start
-        stack.pop()
-        spans.append(record)
-
-
-CHAT = {"gen_ai.operation.name": "chat", "gen_ai.request.model": "your-model"}
-IN, OUT = "gen_ai.usage.input_tokens", "gen_ai.usage.output_tokens"
-
-with span("invoke_agent refund-bot", **{"gen_ai.operation.name": "invoke_agent"}):
-    with span("chat", **CHAT) as s:
-        clock_ms += 1200                              # 这里是模型调用
-        s["attributes"].update({IN: 1820, OUT: 64})
-    with span("execute_tool lookup_order", **{"gen_ai.operation.name": "execute_tool"}):
-        clock_ms += 80                                # 这里是工具执行
-    with span("chat", **CHAT) as s:
-        clock_ms += 2100
-        s["attributes"].update({IN: 1990, OUT: 120})
-
-for record in sorted(spans, key=lambda r: r["order"]):
-    indent = "" if record["parent"] is None else "  "
-    tokens = {k.split(".")[-1]: v for k, v in record["attributes"].items() if "usage" in k}
-    usage = json.dumps(tokens) if tokens else ""
-    print(f"{indent}{record['name']}  {record['ms']} ms  {usage}".rstrip())
-```
-
-```text title="运行输出（Python 3.12，只用标准库）"
-invoke_agent refund-bot  3380 ms
-  chat  1200 ms  {"input_tokens": 1820, "output_tokens": 64}
-  execute_tool lookup_order  80 ms
-  chat  2100 ms  {"input_tokens": 1990, "output_tokens": 120}
-```
-
-一次 agent 调用拆成了两次模型调用加一次工具执行，每一段的耗时和 token 数都在；多数排障要回答的就是「时间和钱花在哪一步」。时间用手动推进的时钟代替，所以输出是确定的；换成真实时钟、把 `spans` 交给 OpenTelemetry 的导出器，就是真正的 trace。
-
-1. **按三级树打点**，模型 span 记完整输入输出（或可重建的引用）、五项 usage、effort、stop_reason、TTFT；工具 span 记沙箱与审批；会话记版本六元组。
-2. **用 `gen_ai.*` 命名 + `app.*` 业务属性**，钉 `OTEL_SEMCONV_STABILITY_OPT_IN`，框架升级时 diff 属性名，后端做归一映射。
-3. **选工具看评测闭环与自托管**；从开源起步；trace 与会话日志一份数据两种视图。
-4. **内容脱敏、分级、短保留；元数据全量长保留；bad case 内容全量**。
-5. **算 trace 的账**：内容进对象存储、元数据进列式库。
-
-## 七、本文小结
+## 六、本文小结
 
 - 三级树：会话（版本六元组、权限档、总成本）→ 任务（输入输出、状态、反馈）→ span（模型调用：完整输入输出、五项 usage、effort、stop_reason、TTFT；工具：参数结果沙箱审批幂等 id；检索：查询候选排序块 id）+ 事件（压缩、卸载、卫士、审批、决策点）+ 子会话链接。
 - OTel GenAI 约定：
@@ -360,7 +348,15 @@ invoke_agent refund-bot  3380 ms
 - 工具：Langfuse、LangSmith、Phoenix、Braintrust、Helicone、APM 模块，按评测闭环 / 自托管 / 成本 / 栈选；自建最小集；trace 是会话日志的可观测投影。
 - 敏感数据分级脱敏访问控制短保留不记凭据；元数据全量、内容按比例、bad case 全量；内容进对象存储。
 
-## 八、自测
+**落地顺序**：
+
+1. 按三级树打点：模型 span 记完整输入输出（或可重建的引用）、五项 usage、effort、stop_reason、TTFT，工具 span 记沙箱与审批，会话记版本六元组（[第二章](#二每种-span-记什么)）。
+2. 用 `gen_ai.*` 命名、`app.*` 放业务属性，钉 `OTEL_SEMCONV_STABILITY_OPT_IN`，框架升级时 diff 属性名，后端做归一映射（[第三章](#三opentelemetry-genai-语义约定)）。
+3. 选工具看评测闭环与自托管，从开源起步；trace 与会话日志一份数据两种视图（[第四章](#四工具与自建)）。
+4. 内容脱敏、分级、短保留，元数据全量长保留，bad case 内容全量（[第五章](#五敏感数据采样保留与成本)）。
+5. 算 trace 的账：内容进对象存储、元数据进列式库（[第五章](#五敏感数据采样保留与成本)）。
+
+## 七、自测
 
 1. 一条模型调用 span 只记了输入输出的前 500 字符与总 token 数。[《可追溯》](/traceability-record-replay-decision-logs-failure-taxonomy-and-feedback.html)里讲的哪些事做不了？
 

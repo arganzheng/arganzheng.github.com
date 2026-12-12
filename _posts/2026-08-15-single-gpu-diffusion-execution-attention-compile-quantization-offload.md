@@ -105,26 +105,7 @@ $$t_\text{step} = g \cdot \text{FLOPs}_\text{fwd} / (\text{峰值} \cdot \eta)$$
     class Q lossy
 ```
 
-FLUX.1-dev 1024² 28 步，从 eager 基线出发逐项叠加（H100 与 4090 两列；H100 的 eager / compile 是 xDiT 实测，其余按各方法公开的加速比合成，标为估算）：
-
-| 叠加到 | H100 每步 | H100 28 步 | 4090 每步 | 4090 28 步 | 显存（DiT 段） | 输出 |
-|---|---|---|---|---|---|---|
-| bf16 eager，FA2 | 240 ms | 6.71 s（实测） | 放不下：需 offload，约 1.5 s | ~40 s | 22.5 GiB | 基线 |
-| + `torch.compile` | 154 ms | 4.30 s（实测） | ~1.2 s | ~33 s | 同 | 浮点漂移（SSIM 0.98 级，参考值） |
-| + FA3（Hopper） | ~140 ms | ~3.9 s（估） | — | — | 同 | 无损 |
-| + FP8 线性层 | ~105 ms | ~2.9 s（估） | — | — | 11 GiB | 有损：轻微 |
-| + SVDQuant INT4（W4A4） | Hopper 不支持 | — | ~0.45 s | ~12 s（Nunchaku：4090 上比 W4A16 快 3×） | 6.5 GiB | 有损：可见但小 |
-| + SageAttention INT8 | ~95 ms | ~2.7 s（估） | 再快 5–10% | | 同 | 有损：轻微 |
-
-Table: 六种手段逐项叠加的账
-
-表里"输出"一列的 PSNR / SSIM 都是对同 seed 基线图的距离，第七章第 5 节解释这几个数怎么读。
-
-**结论**：
-
-- **编译是最大的一项无损收益**（1.56×）：扩散是形状固定、步数固定、每步相同的负载，几乎是 `torch.compile` 的理想用例；eager 下 GEMM 之外的几十个小算子占了近一半时间。
-- **量化的收益来自 Tensor Core 峰值，不来自字节**：FLUX 单请求已经 compute-bound，权重从 22 GiB 变 11 GiB 本身不提速；提速的是 FP8 Tensor Core 的 2× 吞吐。这与 LLM decode 里"权重减半 → 时间减半"的逻辑相反。
-- **24 GB 卡上的问题首先是装下**：不量化要靠 offload（慢 3–5 倍，因为每步搬 22 GiB 权重过 PCIe），量化到 INT4 之后 6.5 GiB 常驻，才谈得上快。
+按这个顺序逐项叠加的时间、显存与画质见[第八章](#八叠加顺序与收益表)第 2 节。
 
 ### 2. 占显存的九样东西，哪些搬得走
 
@@ -448,16 +429,26 @@ flowchart TB
 
 ### 2. FLUX.1-dev 1024² 28 步
 
-| 配置 | H100 每步 | 28 步 | 4090 28 步 | DiT 段显存 | 对基线 PSNR | 来源 |
-|---|---|---|---|---|---|---|
-| bf16 eager FA2 | 240 ms | 6.71 s | ~40 s（offload） | 22.5 GiB | — | xDiT |
-| + compile | 154 ms | 4.30 s | ~33 s | 22.5 GiB | ≈ 40 dB（参考值） | xDiT |
-| + FA3 | ~140 ms | ~3.9 s | — | 同 | bit-exact 级 | 估（attention 20% × 1.7） |
-| + FP8 W8A8 | ~105 ms | ~2.9 s | — | 11.3 GiB | ~36 dB | 估（GEMM 部分 1.4×） |
-| SVDQuant INT4 + compile | Hopper 无收益 | — | ~12 s | 6.5 GiB | ~30 dB | Nunchaku（4090：3× vs W4A16） |
-| + SageAttention | ~95 ms | ~2.7 s | ~11 s | 同 | ~32 dB | 估 |
+从 eager 基线出发逐项叠加，H100 与 4090 两列；H100 的 eager / compile 是 xDiT 实测，其余按各方法公开的加速比合成，标为估：
+
+| 配置 | H100 每步 | H100 28 步 | 4090 每步 | 4090 28 步 | DiT 段显存 | 输出（对基线 PSNR） | 来源 |
+|---|---|---|---|---|---|---|---|
+| bf16 eager，FA2 | 240 ms | 6.71 s | 放不下：需 offload，约 1.5 s | ~40 s | 22.5 GiB | 基线 | xDiT 实测 |
+| + `torch.compile` | 154 ms | 4.30 s | ~1.2 s | ~33 s | 22.5 GiB | 浮点漂移：≈ 40 dB、SSIM 0.98 级（参考值） | xDiT 实测 |
+| + FA3（Hopper） | ~140 ms | ~3.9 s | — | — | 同 | 无损：bit-exact 级 | 估（attention 20% × 1.7） |
+| + FP8 W8A8 线性层 | ~105 ms | ~2.9 s | — | — | 11.3 GiB | 有损，轻微：~36 dB | 估（GEMM 部分 1.4×） |
+| SVDQuant INT4（W4A4）+ compile | Hopper 无收益 | — | ~0.45 s | ~12 s | 6.5 GiB | 有损，可见但小：~30 dB | Nunchaku（4090 上比 W4A16 快 3×） |
+| + SageAttention INT8 | ~95 ms | ~2.7 s | 再快 5–10% | ~11 s | 同 | 有损，轻微：~32 dB | 估 |
 
 Table: FLUX.1-dev 1024² 28 步各配置的时间与显存
+
+表里"输出"一列的 PSNR / SSIM 都是对同 seed 基线图的距离，第七章第 5 节解释这几个数怎么读。
+
+**结论**：
+
+- **编译是最大的一项无损收益**（1.56×）：扩散是形状固定、步数固定、每步相同的负载，几乎是 `torch.compile` 的理想用例；eager 下 GEMM 之外的几十个小算子占了近一半时间。
+- **量化的收益来自 Tensor Core 峰值，不来自字节**：FLUX 单请求已经 compute-bound，权重从 22 GiB 变 11 GiB 本身不提速；提速的是 FP8 Tensor Core 的 2× 吞吐。这与 LLM decode 里"权重减半 → 时间减半"的逻辑相反。
+- **24 GB 卡上的问题首先是装下**：不量化要靠逐层 offload（每步慢约 6 倍：154 ms 的计算变成 0.9 s 的搬运，每步搬 22 GiB 权重过 PCIe），量化到 INT4 之后 6.5 GiB 常驻，才谈得上快。
 
 ### 3. Wan2.1-14B 720p 81 帧 50 步（单卡，实际几乎不这样跑）
 

@@ -15,6 +15,37 @@ catalog: true
 
 ## 一、总览
 
+本篇按「网关做什么 → 怎么得到它 → 它不做什么」展开。第二章逐项讲七项职责，每项对应一类事故。第三、四章讲怎么得到这样一层：先看市面上的选项各是什么定位，现成的不满足时再自建。第五章划出边界：网关不碰业务逻辑、不改请求体，agent 运行时在它之上。
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：本篇主线：七项职责定义网关做什么，选项与自建回答怎么得到它，边界划出它不做什么
+flowchart TB
+    C2["<b>七项职责（第二章）</b><br/>• 认证与密钥、路由与 fallback、限流与配额<br/>• 缓存、成本归因、日志与脱敏、供应商抽象<br/>• 按 token 限流：预扣再结算"]
+    subgraph GET["怎么得到这一层（第三、四章）"]
+        direction TB
+        C3["<b>选项与定位（第三章）</b><br/>• LiteLLM、OpenRouter、Cloudflare AI Gateway<br/>• Portkey / Helicone、云网关、自建<br/>• 七条判据"]
+        C4["<b>自建（第四章）</b><br/>• 理由：合规、特殊路由、规模<br/>• 最小集：反向代理 + 七项<br/>• 混合：薄自建层 + LiteLLM"]
+        C3 -->|"现成的不满足时"| C4
+    end
+    C5["<b>网关的边界（第五章）</b><br/>• 不做业务逻辑、不改请求体<br/>• 不替应用决定 fallback 语义<br/>• agent 运行时在网关之上"]
+    C2 -->|"这七件事谁来做"| C3
+    C4 -->|"选型也好、自建也好，都要守住"| C5
+    classDef duty fill:#eef6ff,stroke:#5b8fd6,color:#222;
+    classDef get fill:#fff7e0,stroke:#c98a00,color:#222;
+    classDef edge fill:#eefaf0,stroke:#4d9a5c,color:#222;
+    class C2 duty;
+    class C3,C4 get;
+    class C5 edge;
+```
+
+**说明**：
+
+- **七项职责**：应用只拿网关凭据、只写逻辑模型名；路由与 fallback、按 token 的限流、缓存、归因、脱敏都在网关一处做，供应商抽象只统一公分母（[第二章](#二七项职责)）。
+- **选项与定位**：自托管的 LiteLLM、托管的 OpenRouter、边缘的 Cloudflare AI Gateway、以可观测为主的 Portkey / Helicone、云网关，按自托管、延迟、覆盖、归因粒度等七条判据选（[第三章](#三选项与定位)）。
+- **自建**：合规、特殊路由或规模要求自建时，最小集是一个反向代理加七项；常见的是薄自建层做合规相关的事，后面接 LiteLLM（[第四章](#四自建)）。
+- **网关的边界**：不碰 prompt 组装与检索、不改请求体、不替应用决定 fallback 语义、不默认语义缓存，自身要高可用；工具执行与权限在 agent 运行时里（[第五章](#五网关的边界)）。
+
 ### 1. 七项职责
 
 ```mermaid
@@ -25,7 +56,7 @@ flowchart TB
         direction LR
         A1["客服"] --- A2["搜索"] --- A3["报告 agent"] --- A4["…"]
     end
-    APPS -- "逻辑模型名 chat-default<br/>网关凭据（按服务 / 租户发）" --> GW["<b>模型网关</b><br/>1. 认证与密钥<br/>2. 路由与 fallback<br/>3. 限流与配额<br/>4. 成本归因<br/>5. 日志 / trace<br/>6. 缓存<br/>7. 内容检查"]
+    APPS -- "逻辑模型名 chat-default<br/>网关凭据（按服务 / 租户发）" --> GW["<b>模型网关</b><br/>1. 认证与密钥<br/>2. 路由与 fallback<br/>3. 限流与配额<br/>4. 缓存<br/>5. 成本归因<br/>6. 日志与脱敏<br/>7. 供应商抽象"]
     GW -- "供应商 key 只在这里" --> P1["OpenAI"] & P2["Anthropic"] & P3["自托管 vLLM"]
     GW -. "限流时统一退避，不是十二个服务各自重试" .-> P1
 
@@ -48,13 +79,12 @@ Table: 网关的七项职责
 
 | 章 | 内容 |
 |---|---|
-| [二、七项职责](#二七项职责) | 认证与密钥、路由与 fallback、限流与配额、缓存、成本归因、日志与脱敏、供应商抽象 |
+| [二、七项职责](#二七项职责) | 认证与密钥、路由与 fallback、限流与配额（按 token 的令牌桶）、缓存、成本归因、日志与脱敏、供应商抽象 |
 | [三、选项与定位](#三选项与定位) | 网关选项与定位 |
 | [四、自建](#四自建) | 理由、最小集、混合 |
 | [五、网关的边界](#五网关的边界) | 不该做、与 harness 的关系 |
-| [六、实践建议](#六实践建议) | 7 条做法：收口、凭据分发、归因标签等 |
-| [七、本文小结](#七本文小结) | 全篇要点 |
-| [八、自测](#八自测) | 5 道题，答案折叠在题后 |
+| [六、本文小结](#六本文小结) | 全篇要点、落地顺序 |
+| [七、自测](#七自测) | 5 道题，答案折叠在题后 |
 
 Table: 本文的章节安排
 
@@ -101,8 +131,55 @@ flowchart TB
 
 三个维度：**RPM / TPM**（供应商给的总配额，网关按租户 / 功能分配，防止一个功能打爆整体——《模型作为组件》的[《客户端工程》](/llm-client-engineering-retries-timeouts-streaming-and-rate-limits.html)的令牌桶集中到这里）、**美元预算**（按租户 / 功能的日 / 月上限，接近告警、超过降级——[《成本工程》](/cost-engineering-from-the-bill-to-cost-per-task.html)）、**并发**（agent 的长会话占连接）。发前数 token（《模型作为组件》的[《客户端工程》](/llm-client-engineering-retries-timeouts-streaming-and-rate-limits.html)）在网关做一次即可。
 
+按 token 限流要预扣再结算，这是网关与普通 API 网关最不一样的地方：一次请求花多少要等响应回来才知道，所以进门时按上限预扣，结束后把没用完的还回去：
+
+```python title="TokenBudget：按 token 的令牌桶，预扣与结算"
+class TokenBudget:
+    """按 token 而不是按请求限流：请求进来时先按上限预扣，响应回来后按实际用量结算。"""
+
+    def __init__(self, tokens_per_minute: int):
+        self.capacity = self.available = tokens_per_minute
+        self.rate = tokens_per_minute / 60          # 每秒补回多少
+        self.last = 0.0
+
+    def _refill(self, now: float) -> None:
+        self.available = min(self.capacity, self.available + (now - self.last) * self.rate)
+        self.last = now
+
+    def reserve(self, now: float, input_tokens: int, max_output_tokens: int) -> int | None:
+        self._refill(now)
+        need = input_tokens + max_output_tokens     # 输出还没生成，只能按上限预扣
+        if need > self.available:
+            return None                             # 返回 429，带上 Retry-After
+        self.available -= need
+        return need
+
+    def settle(self, reserved: int, actual_tokens: int) -> None:
+        self.available += reserved - actual_tokens  # 把没用完的预扣额度还回去
+
+
+budget = TokenBudget(tokens_per_minute=60_000)
+requests = [(0, 20_000, 8_000, 500), (1, 20_000, 8_000, 700), (2, 20_000, 8_000, 0)]
+for now, inp, max_out, used_out in requests:      # 到达时刻、输入、输出上限、实际输出
+    reserved = budget.reserve(now, inp, max_out)
+    if reserved is None:
+        print(f"t={now}s 拒绝：需要 {inp + max_out}，只剩 {budget.available:.0f}")
+        continue
+    print(f"t={now}s 放行：预扣 {reserved}，剩 {budget.available:.0f}", end="")
+    budget.settle(reserved, inp + used_out)
+    print(f" → 实际用 {inp + used_out}，结算后剩 {budget.available:.0f}")
+```
+
+```text title="运行输出（Python 3.12，只用标准库）"
+t=0s 放行：预扣 28000，剩 32000 → 实际用 20500，结算后剩 39500
+t=1s 放行：预扣 28000，剩 12500 → 实际用 20700，结算后剩 19800
+t=2s 拒绝：需要 28000，只剩 20800
+```
+
+第三个请求被拒，不是因为额度真的用完了（前两个请求实际只用了 41,200），而是因为预扣是按 `max_output_tokens` 的上限算的。上限设得越大，被预扣占住的额度越多，所以 `max_output_tokens` 要按实际需要给。多实例部署时，`available` 要放进共享存储并用原子操作增减。
+
 > [!NOTE] 后端经验参照：模型网关之于 API 网关
-> 认证、按调用方发凭据、路由、限流、统一日志，和 Kong / Envoy 一类 API 网关是同一套职责，已有的 API 网关也常是自建模型网关的底座。对不上的有三处：一次请求花多少要等响应回来才知道，限流只能按上限预扣、事后结算（[第六章](#六实践建议)的 `TokenBudget`）；网关不能改写请求体，否则毁掉供应商侧的 prompt caching；fallback 的目标不是等价副本，换一家供应商会丢掉推理状态、工具方言也不同。
+> 认证、按调用方发凭据、路由、限流、统一日志，和 Kong / Envoy 一类 API 网关是同一套职责，已有的 API 网关也常是自建模型网关的底座。对不上的有三处：一次请求花多少要等响应回来才知道，限流只能按上限预扣、事后结算（上面的 `TokenBudget`）；网关不能改写请求体，否则毁掉供应商侧的 prompt caching；fallback 的目标不是等价副本，换一家供应商会丢掉推理状态、工具方言也不同。
 
 ### 4. 缓存
 
@@ -231,71 +308,24 @@ flowchart TB
     class X1 bad
 ```
 
-## 六、实践建议
-
-**按 token 限流，预扣再结算。** 网关与普通 API 网关最不一样的地方：一次请求花多少要等响应回来才知道，所以进门时按上限预扣，结束后把没用完的还回去：
-
-```python title="TokenBudget：按 token 的令牌桶，预扣与结算"
-class TokenBudget:
-    """按 token 而不是按请求限流：请求进来时先按上限预扣，响应回来后按实际用量结算。"""
-
-    def __init__(self, tokens_per_minute: int):
-        self.capacity = self.available = tokens_per_minute
-        self.rate = tokens_per_minute / 60          # 每秒补回多少
-        self.last = 0.0
-
-    def _refill(self, now: float) -> None:
-        self.available = min(self.capacity, self.available + (now - self.last) * self.rate)
-        self.last = now
-
-    def reserve(self, now: float, input_tokens: int, max_output_tokens: int) -> int | None:
-        self._refill(now)
-        need = input_tokens + max_output_tokens     # 输出还没生成，只能按上限预扣
-        if need > self.available:
-            return None                             # 返回 429，带上 Retry-After
-        self.available -= need
-        return need
-
-    def settle(self, reserved: int, actual_tokens: int) -> None:
-        self.available += reserved - actual_tokens  # 把没用完的预扣额度还回去
-
-
-budget = TokenBudget(tokens_per_minute=60_000)
-requests = [(0, 20_000, 8_000, 500), (1, 20_000, 8_000, 700), (2, 20_000, 8_000, 0)]
-for now, inp, max_out, used_out in requests:      # 到达时刻、输入、输出上限、实际输出
-    reserved = budget.reserve(now, inp, max_out)
-    if reserved is None:
-        print(f"t={now}s 拒绝：需要 {inp + max_out}，只剩 {budget.available:.0f}")
-        continue
-    print(f"t={now}s 放行：预扣 {reserved}，剩 {budget.available:.0f}", end="")
-    budget.settle(reserved, inp + used_out)
-    print(f" → 实际用 {inp + used_out}，结算后剩 {budget.available:.0f}")
-```
-
-```text title="运行输出（Python 3.12，只用标准库）"
-t=0s 放行：预扣 28000，剩 32000 → 实际用 20500，结算后剩 39500
-t=1s 放行：预扣 28000，剩 12500 → 实际用 20700，结算后剩 19800
-t=2s 拒绝：需要 28000，只剩 20800
-```
-
-第三个请求被拒，不是因为额度真的用完了（前两个请求实际只用了 41,200），而是因为预扣是按 `max_output_tokens` 的上限算的。上限设得越大，被预扣占住的额度越多，所以 `max_output_tokens` 要按实际需要给。多实例部署时，`available` 要放进共享存储并用原子操作增减。
-
-1. **收口**：所有模型调用改走网关（逻辑模型名），供应商 key 从所有应用的环境变量里移除。
-2. **凭据分发**：每个服务 / 功能一个网关凭据，带模型白名单与配额。
-3. **归因标签**：每次调用带租户 / 功能 / prompt 版本 / 环境，usage 进账本——[《成本工程》](/cost-engineering-from-the-bill-to-cost-per-task.html)的起点。
-4. **fallback 链声明**：每个逻辑模型名配 fallback 链，标注哪些请求不可跨供应商。
-5. **脱敏与 trace 在网关**：OTel 输出，PII 与凭据抹除。
-6. **不改请求体、不默认语义缓存、透传缓存标记**。
-7. **高可用**：网关按核心基础设施对待。
-
-## 七、本文小结
+## 六、本文小结
 
 - 网关是所有模型调用经过的一层，七项职责：认证与密钥（key 只在网关）、路由与 fallback（逻辑模型名、方向性、熔断）、限流与配额（RPM / TPM / 美元 / 并发按租户功能分）、缓存（精确可用、语义慎用、不破坏供应商侧缓存）、成本归因（标签 + usage + 价目表）、日志与脱敏（trace 出口）、供应商抽象（公分母，推理与缓存的差异是边界）。
 - 选项：LiteLLM（自托管全功能）、OpenRouter（托管多模型市场）、Cloudflare AI Gateway（边缘）、Portkey / Helicone（可观测为主）、云网关、自建；按自托管、延迟、覆盖、归因粒度、trace 集成、专属特性透传、成本选。
 - 自建的理由是合规、特殊路由、规模；最小集是反向代理 + 七项；常见混合是薄自建层 + LiteLLM。
 - 边界：不做业务逻辑、不改请求体、不替应用决定 fallback 语义、不默认语义缓存、必须高可用；运行时与权限在网关之上。
 
-## 八、自测
+**落地顺序**：
+
+1. 收口：所有模型调用改走网关、只写逻辑模型名，供应商 key 从各应用的环境变量里移除（[「认证与密钥」一节](#1-认证与密钥)）。
+2. 每个服务 / 功能发一个网关凭据，带模型白名单与配额（[「认证与密钥」一节](#1-认证与密钥)）。
+3. 每次调用带租户 / 功能 / prompt 版本 / 环境标签，usage 进账本，这是[《成本工程》](/cost-engineering-from-the-bill-to-cost-per-task.html)的起点（[「成本归因」一节](#5-成本归因)）。
+4. 每个逻辑模型名配 fallback 链，标出哪些请求不可跨供应商（[「路由与 fallback」一节](#2-路由与-fallback)）。
+5. 脱敏与 OTel trace 放在网关，PII 与凭据在这里抹除（[「日志与脱敏」一节](#6-日志与脱敏)）。
+6. 不改请求体、不默认开语义缓存、透传缓存标记（[「不该做」一节](#1-不该做)）。
+7. 网关按核心基础设施做高可用（[「不该做」一节](#1-不该做)）。
+
+## 七、自测
 
 1. 一个团队用网关做了语义缓存，把"退货要多久"与"退款要多久"命中同一答案。问题与修法？
 

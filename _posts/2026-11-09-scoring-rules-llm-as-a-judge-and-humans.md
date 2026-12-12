@@ -17,44 +17,39 @@ judge 是一个**测量仪器**，仪器要先被测量。2026 年两项大规�
 
 ## 一、总览
 
-本篇按三层评分组织：第二章是第一层规则，第三到五章是第二层 LLM-as-judge，第六章是第三层人，第七章收成做法。judge 占三章，因为它是默认手段，也最容易被误信：第三章先量它偏在哪，第四章用一套协议校准它，第五章再按校准的结果设计 rubric、去偏和选型。
+本篇按三层评分组织：第二章是第一层规则，第三到五章是第二层 LLM-as-judge，第六章是第三层人。judge 占三章，因为它是默认手段，也最容易被误信：第三章先量它偏在哪，第四章用一套协议校准它，第五章再按校准的结果设计 rubric、去偏和选型。
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
-%% 图：本篇主线：规则先判能判的，剩下的交给先量偏差、再校准、再设计的 judge，人做校准与裁决，最后是做法
+%% 图：本篇主线：规则先判能判的，剩下的交给先量偏差、再校准、再设计的 judge，人做校准与裁决
 flowchart TB
     C2["<b>规则（第二章）</b><br/>• 结构化输出让大量判定规则化<br/>• 先把一条期望的规则部分拆出来"]
     subgraph GJ["LLM-as-judge（第三至五章）"]
         direction TB
         C3["<b>judge 的偏差（第三章）</b><br/>• 位置、风格、冗长、自我偏好<br/>• 一致率虚高，一致不是正确"]
-        C4["<b>校准协议（第四章）</b><br/>• 八步最小协议<br/>• 敏感度 / 特异度反推真实通过率<br/>• 多久重校"]
+        C4["<b>校准协议（第四章）</b><br/>• 八步最小协议<br/>• 从四格计数算 kappa<br/>• 敏感度 / 特异度反推真实通过率<br/>• 多久重校"]
         C5["<b>judge 的设计（第五章）</b><br/>• rubric、pointwise 与 pairwise<br/>• 去偏、选 judge、成本"]
         C3 -- "偏差要逐项量出来" --> C4
         C4 -- "按校准结果设计与选型" --> C5
     end
     C6["<b>人的位置（第六章）</b><br/>• 校准集、抽检、裁决、发现新失效<br/>• 人之间也要量 kappa"]
-    C7["<b>实践建议（第七章）</b><br/>• 从 2×2 表算 kappa<br/>• 6 条上手做法"]
     C2 -- "规则判不了的交给 judge" --> C3
     C5 -- "judge 的标准从人来" --> C6
-    C6 -- "收成上手的做法" --> C7
     classDef rule fill:#e8f5e9,stroke:#2e7d32
     classDef judge fill:#e3f2fd,stroke:#1565c0
     classDef human fill:#fff3e0,stroke:#b45309
-    classDef prac fill:#f5f5f5,stroke:#616161
     class C2 rule
     class C3,C4,C5 judge
     class C6 human
-    class C7 prac
 ```
 
 **说明**：
 
 - **规则**：字段、枚举、容差、引用 id、测试通过都能用规则判，免费且确定；判不了的先拆出规则部分，剩下的才交给 judge（[第二章](#二规则)）。
 - **judge ① 偏差**：四类偏差里风格最大；精确匹配一致率相对 kappa 虚高，重测稳定也可能稳定地错（[第三章](#三judge-的偏差)）。
-- **judge ② 校准协议**：做门禁前走八步，量 kappa 和四类偏差，用敏感度与特异度反推真实通过率，模型、rubric 或任务分布变了就重校（[第四章](#四校准协议)）。
+- **judge ② 校准协议**：做门禁前走八步，从四格计数算 kappa、量四类偏差，用敏感度与特异度反推真实通过率，模型、rubric 或任务分布变了就重校（[第四章](#四校准协议)）。
 - **judge ③ 设计**：rubric 短而具体、先理由后分；门禁用 pointwise，对比用 pairwise；中档模型加去偏胜过前沿 judge（[第五章](#五judge-的设计)）。
 - **人的位置**：标校准集、抽检、裁决争议、发现 rubric 没覆盖的失效；标注者之间 kappa 不够时先修指南（[第六章](#六人的位置)）。
-- **实践建议**：用十行代码从四格计数算 kappa，再按 6 条做法把 judge 接进门禁（[第七章](#七实践建议)）。
 
 ### 1. 三层评分
 
@@ -90,12 +85,11 @@ Table: 三层评分的对照
 |---|---|
 | [二、规则](#二规则) | 能用规则的比想象多、规则的边界 |
 | [三、judge 的偏差](#三judge-的偏差) | judge 的四类偏差与报告陷阱 |
-| [四、校准协议](#四校准协议) | 最小协议、校准偏移的算术、多久重校 |
+| [四、校准协议](#四校准协议) | 最小协议、从四格计数算 kappa、校准偏移的算术、多久重校 |
 | [五、judge 的设计](#五judge-的设计) | rubric、pairwise vs pointwise、去偏、选型 |
 | [六、人的位置](#六人的位置) | 三件事、人也要量、成本与组织 |
-| [七、实践建议](#七实践建议) | 6 条做法：先把能规则化的规则化、标 100 条校准集、门禁用 pointwise + 校准后的通过率等 |
-| [八、本文小结](#八本文小结) | 要点回顾 |
-| [九、自测](#九自测) | 5 道题 |
+| [七、本文小结](#七本文小结) | 要点回顾、落地顺序 |
+| [八、自测](#八自测) | 5 道题 |
 
 Table: 本文的章节安排
 
@@ -107,7 +101,7 @@ Table: 本文的章节安排
 
 ### 2. 规则的边界
 
-规则判不了"这段解释清楚吗"、"这个摘要忠实吗"、"这条回复的语气合适吗"、"这个轨迹走了弯路吗"。这些交给 judge——但先问一遍能不能拆出规则部分（摘要里的每个数字是否出现在原文里是规则；摘要是否抓住重点是 judge）。
+规则判不了"这段解释清楚吗"、"这个摘要忠实吗"、"这条回复的语气合适吗"、"这个轨迹走了弯路吗"。这些交给 judge——但先问一遍能不能拆出规则部分（摘要里的每个数字是否出现在原文里是规则；摘要是否抓住重点是 judge）。落到评测集上，就是审一遍已有的期望，能改成 schema、集合或脚本判定的都改掉。
 
 ```mermaid
 %% 图：把一条「评这个摘要」的期望拆成规则部分与 judge 部分——数字是否都出现在原文、引用的条目 id 是否存在、长度是否在范围、有没有禁用词、schema 是否合法，全是规则（免费、确定）；只剩「抓住重点了吗」「忠实吗」交给 judge；能拆出来的越多，judge 要管的越少、偏差影响越小
@@ -185,7 +179,7 @@ xychart-beta
 
 Table: judge 校准的最小协议
 
-任何一步没过：该轴上的结论"建在假设上"；决定性的对送 jury（多个 judge 投票）或人。
+任何一步没过：该轴上的结论"建在假设上"；决定性的对送 jury（多个 judge 投票）或人。起步可以标 100 条校准集，跑完八步，把得到的 kappa、四类偏差、敏感度 / 特异度写进评测文档。
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
@@ -208,7 +202,37 @@ flowchart TB
     class X bad
 ```
 
-### 2. 校准偏移的算术
+### 2. 从四格计数算 kappa
+
+第 2 步要的 kappa，把 judge 与人工在校准集上的判定数成 2×2 表的四格，十行就能算出来：
+
+```python title="cohen_kappa：从四格计数算一致率与 kappa"
+def cohen_kappa(both_good: int, human_only: int, judge_only: int, both_bad: int) -> None:
+    """四个数是 2×2 表的四格：人与 judge 都判好 / 只有人判好 / 只有 judge 判好 / 都判坏。"""
+    n = both_good + human_only + judge_only + both_bad
+    agree = (both_good + both_bad) / n                              # 观察到的一致率
+    human_good = (both_good + human_only) / n
+    judge_good = (both_good + judge_only) / n
+    chance = human_good * judge_good + (1 - human_good) * (1 - judge_good)   # 碰巧一致的概率
+    kappa = (agree - chance) / (1 - chance)
+    print(f"一致率 {agree:.0%}  人判好 {human_good:.0%}  judge 判好 {judge_good:.0%}"
+          f"  机遇一致 {chance:.2f}  kappa {kappa:.2f}")
+
+
+cohen_kappa(80, 0, 20, 0)      # 永远说「好」的 judge
+cohen_kappa(79, 1, 11, 9)      # 一致率 88%，但偏向说「好」
+cohen_kappa(76, 4, 4, 16)      # 一致率 92%，两边判好的比例相同
+```
+
+```text title="运行输出（Python 3.12，只用标准库）"
+一致率 80%  人判好 80%  judge 判好 100%  机遇一致 0.80  kappa 0.00
+一致率 88%  人判好 80%  judge 判好 90%  机遇一致 0.74  kappa 0.54
+一致率 92%  人判好 80%  judge 判好 80%  机遇一致 0.68  kappa 0.75
+```
+
+第二行就是[第三章](#三judge-的偏差)图里的那个 judge：一致率 88%，kappa 只有 0.54，够不上 0.61。第三行一致率只高 4 个点，kappa 却到了 0.75——差别在于它没有偏向说「好」。校准时把四格计数留下来，比只留一个一致率有用。
+
+### 3. 校准偏移的算术
 
 judge 对"好"的敏感度 $$s$$（真好被判好的比例）、特异度 $$t$$（真坏被判坏的比例），观察到的通过率 $$p_{obs}$$，真实通过率
 
@@ -238,7 +262,7 @@ flowchart TB
     class OBS r
 ```
 
-### 3. 多久重校
+### 4. 多久重校
 
 judge 的模型升级、rubric 改动、任务分布变化（新类型的用例）——任一发生就重校。每季度用新采的用例补校准集。
 
@@ -267,7 +291,7 @@ Table: pointwise 与 pairwise 的对照
 
 ### 4. 选 judge
 
-结论与《模型作为组件》的[《选型》](/model-selection-beyond-leaderboards.html)同构：**去偏策略比 judge 的大小重要**——Gemini 2.5 Flash + 组合去偏（κ = 0.549，≈ 0.001 美元）胜过 Claude Sonnet 4 同策略（≈ 0.015 美元），便宜 15 倍。选法：两三个候选在你的校准集上跑第四章的协议，选 kappa 高、偏差小、便宜的；避免与被评模型同家族（或至少加跨家族对照）；judge 的模型版本钉住（它也会静默变——[《回归与门禁》](/regression-gates-silent-model-updates-ab-and-online-evaluation.html)）。
+结论与《模型作为组件》的[《选型》](/model-selection-beyond-leaderboards.html)同构：**去偏策略比 judge 的大小重要**——Gemini 2.5 Flash + 组合去偏（κ = 0.549，≈ 0.001 美元）胜过 Claude Sonnet 4 同策略（≈ 0.015 美元），便宜 15 倍。选法：两三个候选（含一个中档模型 + 组合去偏）在你的校准集上跑第四章的协议，选 kappa 高、偏差小、便宜的；避免与被评模型同家族（或至少加跨家族对照）；judge 的模型版本钉住（它也会静默变——[《回归与门禁》](/regression-gates-silent-model-updates-ab-and-online-evaluation.html)）。
 
 ```mermaid
 %% 图：去偏策略比 judge 的大小重要——Gemini 2.5 Flash 加组合去偏（交换顺序 · 长度匹配 · 忽略格式 · 遮蔽来源 · 先理由后分）κ = 0.549、每次约 0.001 美元；Claude Sonnet 4 同策略约 0.015 美元、κ 更低；中档模型 + 去偏比前沿模型便宜 15 倍且更准
@@ -304,44 +328,7 @@ xychart-beta
 
 专家时间是最贵的资源：把他们用在 rubric 制定、校准集、裁决上；常规抽检可以由训练过的标注者做；用户反馈作为弱标注补充。
 
-## 七、实践建议
-
-**从 2×2 表算 kappa。** 把 judge 与人工在校准集上的判定数成四格，十行就能算出 Cohen's kappa：
-
-```python title="cohen_kappa：从四格计数算一致率与 kappa"
-def cohen_kappa(both_good: int, human_only: int, judge_only: int, both_bad: int) -> None:
-    """四个数是 2×2 表的四格：人与 judge 都判好 / 只有人判好 / 只有 judge 判好 / 都判坏。"""
-    n = both_good + human_only + judge_only + both_bad
-    agree = (both_good + both_bad) / n                              # 观察到的一致率
-    human_good = (both_good + human_only) / n
-    judge_good = (both_good + judge_only) / n
-    chance = human_good * judge_good + (1 - human_good) * (1 - judge_good)   # 碰巧一致的概率
-    kappa = (agree - chance) / (1 - chance)
-    print(f"一致率 {agree:.0%}  人判好 {human_good:.0%}  judge 判好 {judge_good:.0%}"
-          f"  机遇一致 {chance:.2f}  kappa {kappa:.2f}")
-
-
-cohen_kappa(80, 0, 20, 0)      # 永远说「好」的 judge
-cohen_kappa(79, 1, 11, 9)      # 一致率 88%，但偏向说「好」
-cohen_kappa(76, 4, 4, 16)      # 一致率 92%，两边判好的比例相同
-```
-
-```text title="运行输出（Python 3.12，只用标准库）"
-一致率 80%  人判好 80%  judge 判好 100%  机遇一致 0.80  kappa 0.00
-一致率 88%  人判好 80%  judge 判好 90%  机遇一致 0.74  kappa 0.54
-一致率 92%  人判好 80%  judge 判好 80%  机遇一致 0.68  kappa 0.75
-```
-
-第二行就是[第三章](#三judge-的偏差)图里的那个 judge：一致率 88%，kappa 只有 0.54，够不上 0.61。第三行一致率只高 4 个点，kappa 却到了 0.75——差别在于它没有偏向说「好」。校准时把四格计数留下来，比只留一个一致率有用。
-
-1. **先把能规则化的规则化**：审一遍评测集的期望，能改成 schema / 集合 / 脚本判定的都改。
-2. **标 100 条校准集**（双标注者，kappa ≥ 0.6），跑第四章的八步协议，得到你的 judge 的 kappa、四类偏差、敏感度 / 特异度；写进评测文档。
-3. **门禁用 pointwise + 校准后的通过率**，对比用 pairwise + 交换 + 长度匹配。
-4. **试两三个候选 judge**（含一个中档模型 + 组合去偏），按 kappa 与成本选；钉版本。
-5. **rubric 短而具体、要求先理由后分数、忽略格式、版本化**。
-6. **抽检 5–10% 进面板**；judge 模型升级、rubric 改、任务分布变时重校。
-
-## 八、本文小结
+## 七、本文小结
 
 - 三层：规则（确定免费优先）→ judge（需要判断处，先校准）→ 人（校准、抽检、裁决、发现）。
 - judge 四类偏差：位置（>0.10 在部分生产 judge）、风格（0.10–0.76，最大且最少研究）、冗长（异质：有偏长有偏短有中性）、自我偏好；另有校准偏移与 rubric 漂移。
@@ -354,7 +341,16 @@ cohen_kappa(76, 4, 4, 16)      # 一致率 92%，两边判好的比例相同
 - 设计：rubric 短具体、先理由后分、忽略格式、版本化；门禁 pointwise、对比 pairwise；去偏组合显著；中档 + 去偏胜前沿且便宜 15 倍；钉 judge 版本。
 - 人：三件事加发现新失效；人之间也要量 kappa；专家用在 rubric、校准、裁决。
 
-## 九、自测
+**落地顺序**：
+
+1. 审一遍评测集的期望，能规则化的都规则化（[第二章](#二规则)）。
+2. 标 100 条校准集（双标 κ ≥ 0.6），跑八步协议，留下四格计数与 kappa、四类偏差、敏感度 / 特异度（[第四章](#四校准协议)）。
+3. 门禁用 pointwise + 校正后的通过率，对比用 pairwise + 交换顺序 + 长度匹配（[第五章](#五judge-的设计)）。
+4. 试两三个候选 judge（含一个中档模型 + 组合去偏），按 kappa 与成本选，钉版本（[第五章](#五judge-的设计)）。
+5. rubric 短而具体、先理由后分、忽略格式、版本化（[第五章](#五judge-的设计)）。
+6. 抽检 5–10% 进面板；judge 模型升级、rubric 改、任务分布变时重校（[第四章](#四校准协议)、[第六章](#六人的位置)）。
+
+## 八、自测
 
 1. 一个 judge 与人工的精确匹配一致率 88%，团队据此用它做门禁。为什么这个数字不足以决定？该报什么？
 

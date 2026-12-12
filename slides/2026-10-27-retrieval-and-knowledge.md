@@ -139,7 +139,7 @@ flowchart LR
         P -->|"扫描"| R3["③ 视觉 OCR"]
         R1 & R2 & R3 --> S["结构化文本"]
     end
-    S --> C["分块+前缀"] --> M["元数据"] --> I["索引（第四篇）"]
+    S --> C["分块+前缀"] --> M["元数据"] --> I["索引"]
 
     classDef step fill:#fff7e0,stroke:#c98a00,stroke-width:2px,color:#222
     classDef dec fill:#eef6ff,stroke:#5b8fd6,color:#222

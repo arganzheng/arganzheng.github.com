@@ -17,7 +17,7 @@ catalog: true
 
 ## 一、总览
 
-本篇先讲块怎么存，再沿一次查询的路径讲块怎么找回来，最后讲两件贯穿索引全程的约束。第二、三章是存：embedding 模型把块变成向量，索引结构与向量库把向量存好；第四、五章是取：两路召回加 RRF 融合，再用 rerank 精排；第六、七章是约束：权限在召回时就过滤，块会更新、删除，换模型要全量重建；第八章是落地做法。
+本篇先讲块怎么存，再沿一次查询的路径讲块怎么找回来，最后讲两件贯穿索引全程的约束。第二、三章是存：embedding 模型把块变成向量，索引结构与向量库把向量存好；第四、五章是取：两路召回加 RRF 融合，再用 rerank 精排；第六、七章是约束：权限在召回时就过滤，块会更新、删除，换模型要全量重建。
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
@@ -31,7 +31,7 @@ flowchart TB
     end
     subgraph GQ["取：一次查询的路径（第四、五章）"]
         direction TB
-        C4["<b>混合检索（第四章）</b><br/>• 向量抓语义、BM25 抓精确<br/>• RRF 只按名次融合"]
+        C4["<b>混合检索（第四章）</b><br/>• 向量抓语义、BM25 抓精确<br/>• RRF 只按名次融合<br/>• 十行 RRF、pgvector 上的两路查询"]
         C5["<b>rerank（第五章）</b><br/>• cross-encoder：查询与文档有交互<br/>• top-20 精排到 top-5"]
         C4 -->|"融合后的前 20 个还不够准"| C5
     end
@@ -41,29 +41,24 @@ flowchart TB
         C7["<b>更新、删除与重建（第七章）</b><br/>• 增量更新与软删除<br/>• 换模型全量重建，双写切换"]
         C6 -->|"ACL 会变，块也会变"| C7
     end
-    C8["<b>实践建议（第八章）</b><br/>• 十行 RRF、pgvector 上的两路查询<br/>• 先测基线，再加混合与 rerank"]
     C3 -->|"单靠向量一路，型号、函数名抓不住"| C4
     C5 -->|"召回、融合、精排之前，哪些块根本不该进候选"| C6
-    C7 -->|"按杠杆大小排出先后"| C8
     classDef store fill:#fff3e0,stroke:#b45309
     classDef query fill:#e3f2fd,stroke:#1565c0
     classDef rule fill:#fdecea,stroke:#c0392b
-    classDef use fill:#e8f5e9,stroke:#2e7d32
     class C2,C3 store
     class C4,C5 query
     class C6,C7 rule
-    class C8 use
 ```
 
 **说明**：
 
 - **存 ① embedding 模型**：榜单缩范围，自己的查询集决定；换模型等于全量重建，版本稳定性比榜单名次重要（[第二章](#二embedding-模型)）。
 - **存 ② 向量索引与向量库**：百万级以下 HNSW 加标量量化够用，向量库先用已有的 PostgreSQL 或 Elasticsearch（[第三章](#三向量索引与向量库)）。
-- **取 ① 混合检索**：两路各取几十个候选，覆盖对方的盲区；RRF 只用名次，不用调权重（[第四章](#四混合检索)）。
+- **取 ① 混合检索**：两路各取几十个候选，覆盖对方的盲区；RRF 只用名次，不用调权重，十行代码就能写完，两路的权限条件写在各自的查询里（[第四章](#四混合检索)）。
 - **取 ② rerank**：只对融合后的前 20 个逐一打分，是整条流水线上性价比最高的一步，还能减少进上下文的块数（[第五章](#五rerank)）。
 - **约束 ① 权限过滤**：权限条件写进两路召回的查询本身，不在融合、精排或生成之后筛（[第六章](#六权限过滤)）。
 - **约束 ② 更新、删除与重建**：块 id 用内容哈希，删除要经得起审计，换模型、改分块、改前缀都要全量重建（[第七章](#七更新删除与重建)）。
-- **实践建议**：七条做法按杠杆排序，embedding 选型放最后（[第八章](#八实践建议)）。
 
 ### 1. 一次检索的路径
 
@@ -80,7 +75,7 @@ flowchart TB
 
 ```
 
-四段：**两路召回**（向量抓语义、BM25 抓精确）各取几十个候选，**融合**（RRF）合成一个列表，**精排**（rerank）对前几十个逐一打分取前几个，**过滤**在两路召回时就做（权限、时间）。每一段是本文一章。
+四段：**两路召回**（向量抓语义、BM25 抓精确）各取几十个候选，**融合**（RRF）合成一个列表，**精排**（rerank）对前几十个逐一打分取前几个，**过滤**在两路召回时就做（权限、时间）。
 
 ### 2. 本文的章节安排
 
@@ -88,13 +83,12 @@ flowchart TB
 |---|---|
 | [二、embedding 模型](#二embedding-模型) | 候选（2026 年 9 月）、MTEB 为什么不能直接用、判据、怎么评 |
 | [三、向量索引与向量库](#三向量索引与向量库) | 索引结构、向量库 |
-| [四、混合检索](#四混合检索) | 混合检索与 RRF |
+| [四、混合检索](#四混合检索) | 为什么要两路、RRF、十行 RRF、pgvector 上的两路查询、三路 |
 | [五、rerank](#五rerank) | 为什么双塔不够、性价比、候选、什么时候不需要 |
 | [六、权限过滤](#六权限过滤) | 权限过滤与元数据 |
 | [七、更新、删除与重建](#七更新删除与重建) | 增量更新、删除的合规含义、全量重建 |
-| [八、实践建议](#八实践建议) | 7 条做法：建检索评测集、加 BM25 混合 + RRF、加 rerank等 |
-| [九、本文小结](#九本文小结) | 要点回顾 |
-| [十、自测](#十自测) | 5 道题 |
+| [八、本文小结](#八本文小结) | 要点回顾与落地顺序 |
+| [九、自测](#九自测) | 5 道题 |
 
 Table: 本文的章节安排
 
@@ -141,7 +135,7 @@ Table: 选 embedding 模型的判据
 
 ### 4. 怎么评
 
-从真实查询里采 50–200 条，人工标注每条的相关块（即[《检索评测与运营》](/retrieval-evaluation-and-operations.html)里的检索评测集），对候选模型算 recall@5 / @20 与 MRR。多数团队会发现：三个候选的差距小于"加 BM25 混合"或"加 rerank"带来的提升——**模型选型不是这一层的主要杠杆**。
+从真实查询里采 50–200 条，人工标注每条的相关块（即[《检索评测与运营》](/retrieval-evaluation-and-operations.html)里的检索评测集），对候选模型算 recall@5 / @20 与 MRR。多数团队会发现：三个候选的差距小于"加 BM25 混合"或"加 rerank"带来的提升——**模型选型不是这一层的主要杠杆**。所以先用纯向量的 recall@5 作基线，依次加混合、加 rerank，最后在混合 + rerank 的配置下比两三个 embedding 候选。
 
 ```mermaid
 %% 图：这一层各个杠杆的量级（示意，以纯 embedding 的 recall@5 = 70 为基线）——换一个榜单更高的 embedding 模型通常只动 2–3 个点；加 BM25 混合与 RRF 动 6–8 个点；加 rerank 再动 8–10 个点；把 embedding 选型当主要杠杆是这一层最常见的用力方向错误
@@ -249,7 +243,74 @@ flowchart LR
     class R,O1,O2,O3 r
 ```
 
-### 3. 三路
+### 3. 十行 RRF
+
+[上一节](#2-rrf不用调权重的融合)的融合公式写成代码如下，输入用的就是那一节算例里的两路名次：
+
+```python title="rrf：只用名次的两路融合"
+def rrf(rankings: dict[str, list[str]], k: int = 60) -> list[tuple[str, float]]:
+    """rankings：每一路检索给出的文档 id 列表，按名次从前到后。只用名次，不看各路的原始分数。"""
+    score: dict[str, float] = {}
+    for docs in rankings.values():
+        for rank, doc in enumerate(docs, start=1):
+            score[doc] = score.get(doc, 0.0) + 1 / (k + rank)
+    return sorted(score.items(), key=lambda item: -item[1])
+
+
+fused = rrf({
+    "向量": ["D1", "D2", "D5"],
+    "BM25": ["D3", "D7", "D1"],
+})
+for doc, s in fused:
+    print(f"{doc}  {s:.4f}")
+```
+
+```text title="运行输出（Python 3.12，只用标准库）"
+D1  0.0323
+D3  0.0164
+D2  0.0161
+D7  0.0161
+D5  0.0159
+```
+
+D1 两路都在前三，得分 0.0323，是只在一路出现的文档的两倍；D3、D2、D7 的分数与上一节的算例一致。两路的原始分数（余弦 0.83 与 BM25 的 12.7）从头到尾没有出现在代码里。
+
+### 4. pgvector 上的两路查询
+
+RRF 的输入是两路各自的名次。下面是 PostgreSQL + pgvector 上的最小写法，权限过滤（`acl && $2`）写在两路各自的 `WHERE` 里，而不是融合之后再筛。这一段**没有在本文的环境里运行**（需要一个装了 pgvector 的数据库），按 pgvector 的文档语法写成，上线前请先在自己的库上验证：
+
+```sql title="pgvector 上的混合检索：建表、索引与两路查询（未运行）"
+-- 需要 PostgreSQL 加 pgvector 扩展；向量维度按所用 embedding 模型改
+CREATE EXTENSION IF NOT EXISTS vector;
+
+CREATE TABLE chunks (
+    id        bigserial PRIMARY KEY,
+    doc_id    bigint NOT NULL,
+    acl       text[] NOT NULL,                      -- 能看这一块的用户组
+    body      text   NOT NULL,
+    tsv       tsvector GENERATED ALWAYS AS (to_tsvector('simple', body)) STORED,
+    embedding vector(1024)
+);
+CREATE INDEX ON chunks USING hnsw (embedding vector_cosine_ops);
+CREATE INDEX ON chunks USING gin (tsv);
+CREATE INDEX ON chunks USING gin (acl);
+
+-- 向量路：$1 是问题的 embedding，$2 是当前用户所属的组
+SELECT id FROM chunks
+WHERE acl && $2
+ORDER BY embedding <=> $1
+LIMIT 20;
+
+-- 词法路：$3 是问题原文
+SELECT id FROM chunks
+WHERE acl && $2 AND tsv @@ plainto_tsquery('simple', $3)
+ORDER BY ts_rank(tsv, plainto_tsquery('simple', $3)) DESC
+LIMIT 20;
+```
+
+`'simple'` 分词配置不会切中文，中文语料要换成装好的中文分词扩展，或者把词法路交给 Elasticsearch / OpenSearch。带过滤条件时 HNSW 可能返回不足 20 条，要对着[第六章](#六权限过滤)的权限过滤检查召回。
+
+### 5. 三路
 
 BGE-M3 一类模型同时输出稠密向量、稀疏（学习到的词权重，类似 SPLADE（SParse Lexical AnD Expansion model，学出词权重的稀疏检索模型））与多向量（ColBERT 式）；三路 RRF 在多语言语料上常再提一截。代价是索引与查询成本三倍。
 
@@ -333,80 +394,7 @@ Cohere Rerank、Voyage rerank、Qwen3-Reranker（开放，0.6B / 4B / 8B）、BG
 > [!NOTE] 后端经验参照：换 embedding 模型之于不停机的数据迁移
 > 对得上的是流程：和在线改表结构、换存储引擎一样，新索引后台回填、双写、校验通过后切读流量、旧索引保留一段时间可回滚。对不上的有两点：校验不是逐行比对数据是否一致，而是在评测集上比召回；新旧向量不在同一个空间，不能让一部分块用新模型、一部分用旧模型混在一个索引里查。
 
-## 八、实践建议
-
-**先跑一段：十行 RRF。** [第四章](#四混合检索)的融合公式写成代码如下，输入用的就是那一节算例里的两路名次：
-
-```python title="rrf：只用名次的两路融合"
-def rrf(rankings: dict[str, list[str]], k: int = 60) -> list[tuple[str, float]]:
-    """rankings：每一路检索给出的文档 id 列表，按名次从前到后。只用名次，不看各路的原始分数。"""
-    score: dict[str, float] = {}
-    for docs in rankings.values():
-        for rank, doc in enumerate(docs, start=1):
-            score[doc] = score.get(doc, 0.0) + 1 / (k + rank)
-    return sorted(score.items(), key=lambda item: -item[1])
-
-
-fused = rrf({
-    "向量": ["D1", "D2", "D5"],
-    "BM25": ["D3", "D7", "D1"],
-})
-for doc, s in fused:
-    print(f"{doc}  {s:.4f}")
-```
-
-```text title="运行输出（Python 3.12，只用标准库）"
-D1  0.0323
-D3  0.0164
-D2  0.0161
-D7  0.0161
-D5  0.0159
-```
-
-D1 两路都在前三，得分 0.0323，是只在一路出现的文档的两倍；D3、D2、D7 的分数与第四章的算例一致。两路的原始分数（余弦 0.83 与 BM25 的 12.7）从头到尾没有出现在代码里。
-
-两路名次从哪来：下面是 PostgreSQL + pgvector 上的最小写法，权限过滤（`acl && $2`）写在两路各自的 `WHERE` 里，而不是融合之后再筛。这一段**没有在本文的环境里运行**（需要一个装了 pgvector 的数据库），按 pgvector 的文档语法写成，上线前请先在自己的库上验证：
-
-```sql title="pgvector 上的混合检索：建表、索引与两路查询（未运行）"
--- 需要 PostgreSQL 加 pgvector 扩展；向量维度按所用 embedding 模型改
-CREATE EXTENSION IF NOT EXISTS vector;
-
-CREATE TABLE chunks (
-    id        bigserial PRIMARY KEY,
-    doc_id    bigint NOT NULL,
-    acl       text[] NOT NULL,                      -- 能看这一块的用户组
-    body      text   NOT NULL,
-    tsv       tsvector GENERATED ALWAYS AS (to_tsvector('simple', body)) STORED,
-    embedding vector(1024)
-);
-CREATE INDEX ON chunks USING hnsw (embedding vector_cosine_ops);
-CREATE INDEX ON chunks USING gin (tsv);
-CREATE INDEX ON chunks USING gin (acl);
-
--- 向量路：$1 是问题的 embedding，$2 是当前用户所属的组
-SELECT id FROM chunks
-WHERE acl && $2
-ORDER BY embedding <=> $1
-LIMIT 20;
-
--- 词法路：$3 是问题原文
-SELECT id FROM chunks
-WHERE acl && $2 AND tsv @@ plainto_tsquery('simple', $3)
-ORDER BY ts_rank(tsv, plainto_tsquery('simple', $3)) DESC
-LIMIT 20;
-```
-
-`'simple'` 分词配置不会切中文，中文语料要换成装好的中文分词扩展，或者把词法路交给 Elasticsearch / OpenSearch。带过滤条件时 HNSW 可能返回不足 20 条，要对着第六章的权限过滤一节检查召回。
-
-1. **建检索评测集**（50–200 条真实查询 + 标注的相关块），先测纯向量的 recall@5 作为基线。
-2. **加 BM25 混合 + RRF**，再测；多数语料上这一步的提升大于换模型。
-3. **加 rerank**（top-20 → top-5），再测；同时把进入上下文的块数从 10 降到 5，看成本与质量。
-4. **embedding 选型放最后**：在混合 + rerank 的配置下比两三个候选，判据加上上下文长度、Matryoshka、版本稳定性、出域。
-5. **向量库先用现有的**：PostgreSQL + pgvector 到百万级；已有 Elasticsearch 就用它做混合。
-6. **权限过滤进召回**：块带 ACL、查询带主体、过滤下推；写"不该看到"的测试。
-7. **规划重建**：块 id 用内容哈希、软删除加重建窗口、换模型走双写切换。
-
-## 九、本文小结
+## 八、本文小结
 
 - embedding 选型与模型选型同构：MTEB 版本不可比、二元相关性抹平差异（ZeroEntropy 分级重评后排名变化）、聚合分掩盖任务方差、领域不在分布里——榜单缩范围，自己的查询集决定；判据是语言领域、上下文长度（2K 到 128K）、维度与 Matryoshka、多模态、开放 vs API、**版本稳定性（换模型 = 全量重建）**。
 - 索引：百万级以下 HNSW + 标量量化；亿级 IVF / 磁盘方案；带过滤的搜索要测。向量库：先用现有的（pgvector、Elasticsearch），千万级或复杂过滤再上专用库。
@@ -415,7 +403,17 @@ LIMIT 20;
 - 权限在两路召回时过滤，元数据带 ACL、过滤下推、与源系统同步；多租户用分区。
 - 更新：块 id 用哈希，HNSW 软删除要重建窗口，删除要经得起审计；换模型 / 改分块 / 改前缀要全量重建，走双写切换。
 
-## 十、自测
+**落地顺序**：
+
+1. 建检索评测集（50–200 条真实查询 + 标注的相关块），先测纯向量的 recall@5 作基线（[「怎么评」一节](#4-怎么评)）。
+2. 加 BM25 混合 + RRF，再测（[第四章](#四混合检索)）。
+3. 加 rerank（top-20 → top-5），同时把进上下文的块从 10 降到 5，看成本与质量（[第五章](#五rerank)）。
+4. embedding 选型放最后，在混合 + rerank 的配置下比两三个候选（[「判据」一节](#3-判据)）。
+5. 向量库先用现有的：pgvector 到百万级，已有 Elasticsearch 就用它做混合（[「向量库」一节](#2-向量库)）。
+6. 权限过滤进召回：块带 ACL、查询带主体、过滤下推，写「不该看到」的测试（[第六章](#六权限过滤)）。
+7. 规划重建：块 id 用内容哈希、软删除加重建窗口、换模型走双写切换（[第七章](#七更新删除与重建)）。
+
+## 九、自测
 
 1. 一个团队在 MTEB 上选了榜首模型，上线后中文合同检索效果不如原来的 BGE-M3。可能原因有哪几个？
 

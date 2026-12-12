@@ -17,39 +17,34 @@ catalog: true
 
 ## 一、总览
 
-本篇按**运行时要提供的几件事、再到谁来提供**来组织。第一章的对照表说明 agent 运行时为什么是第三种服务形态；第二至四章是运行时自己要做的：第二章是核心数据结构——事件溯源的会话日志，第三章在日志上做崩溃后续跑（durable execution），第四章在日志上做挂起、唤醒、事件流、中断与会话隔离；第五章看这些能力的三种交付形态各把哪些层交给谁；第六章是落地做法。
+本篇按**运行时要提供的几件事、再到谁来提供**来组织。第一章的对照表说明 agent 运行时为什么是第三种服务形态；第二至四章是运行时自己要做的：第二章是核心数据结构——事件溯源的会话日志，第三章在日志上做崩溃后续跑（durable execution），最后一节用一段能跑的代码演示事件日志加幂等键怎样挺过「执行之后、记结果之前」的崩溃；第四章在日志上做挂起、唤醒、事件流、中断与会话隔离；第五章看这些能力的三种交付形态各把哪些层交给谁。
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
-%% 图：本篇主线：会话日志是核心数据结构，崩溃续跑和挂起唤醒都建在它上面，再看三种交付形态由谁提供这些能力，最后落到做法
+%% 图：本篇主线：会话日志是核心数据结构，崩溃续跑和挂起唤醒都建在它上面，再看三种交付形态由谁提供这些能力
 flowchart TB
     subgraph RT["运行时自己要做的（第二至四章）"]
         direction TB
         C2["<b>事件溯源的会话日志（第二章）</b><br/>• 只追加，状态从日志派生<br/>• 模型可见 ⟺ 已记录<br/>• DeepSeek Harness 的日志、Codex 的 rollout"]
-        C3["<b>durable execution（第三章）</b><br/>• 每步持久化，崩溃后从断点续跑<br/>• LangGraph checkpoint、Temporal、自己实现的最小集"]
-        C4["<b>挂起、唤醒与事件流（第四章）</b><br/>• 等人时释放 worker<br/>• 事件流从日志推前端<br/>• 中断与取消、会话隔离"]
+        C3["<b>durable execution（第三章）</b><br/>• 每步持久化，崩溃后从断点续跑<br/>• LangGraph checkpoint、Temporal、自己实现的最小集<br/>• 事件日志 + 幂等键：不漏做、不重做"]
+        C4["<b>挂起、唤醒、事件流与会话隔离（第四章）</b><br/>• 等人时释放 worker<br/>• 事件流从日志推前端<br/>• 中断与取消、会话隔离"]
         C2 -->|"日志落了盘，崩溃后从哪一步继续"| C3
         C3 -->|"等人、等事件时不占进程"| C4
     end
     C5["<b>三种交付形态（第五章）</b><br/>• 托管运行时：OpenAI Agents API<br/>• 库：Agents SDK、Claude Agent SDK、LangGraph<br/>• 自托管 harness：DeepSeek Harness"]
-    C6["<b>实践建议（第六章）</b><br/>• 会话改成 append-only 事件日志<br/>• 崩溃测试、挂起释放 worker"]
     C4 -->|"这些能力由谁提供"| C5
-    C5 -->|"落到做法"| C6
     classDef rt fill:#e3f2fd,stroke:#1565c0;
     classDef deliver fill:#e8f5e9,stroke:#2e7d32;
-    classDef prac fill:#fff3e0,stroke:#ef6c00;
     class C2,C3,C4 rt;
     class C5 deliver;
-    class C6 prac;
 ```
 
 **说明**：
 
 - **事件溯源的会话日志**：把模型看到和做的一切按顺序追加成不可变事件，持久化、任意步重放、分叉三个问题一起解决（[第二章](#二事件溯源的会话日志)）。
-- **durable execution**：工作流引擎的老概念，每步的输入、输出、决定落盘，崩溃后从最后一个持久化点继续；agent 借用时重放记录的模型输出，不重跑模型（[第三章](#三durable-execution)）。
-- **挂起、唤醒与事件流**：审批和外部事件让会话挂起、释放 worker；前端只是日志事件流的订阅者；中断在步骤边界进入，每个会话有自己的沙箱、凭据和预算（[第四章](#四挂起唤醒与事件流)）。
+- **durable execution**：工作流引擎的老概念，每步的输入、输出、决定落盘，崩溃后从最后一个持久化点继续；agent 借用时重放记录的模型输出，不重跑模型；日志保证不漏做，幂等键保证不重做（[第三章](#三durable-execution)）。
+- **挂起、唤醒、事件流与会话隔离**：审批和外部事件让会话挂起、释放 worker；前端只是日志事件流的订阅者；中断在步骤边界进入，每个会话有自己的沙箱、凭据和预算（[第四章](#四挂起唤醒事件流与会话隔离)）。
 - **三种交付形态**：托管运行时把 harness 交给供应商、绑定它的模型；库把原语交给你、运行时自己搭；自托管 harness 全部可换、自己运维（[第五章](#五三种交付形态)）。
-- **实践建议**：会话改成 append-only 事件日志、做崩溃测试、挂起要释放 worker 等（[第六章](#六实践建议)）。
 
 ### 1. 三种服务形态
 
@@ -76,12 +71,11 @@ Table: 三种服务形态的对照
 | 章 | 内容 |
 |---|---|
 | [二、事件溯源的会话日志](#二事件溯源的会话日志) | 为什么是日志、DeepSeek Harness：日志是状态、Codex：rollout 与 thread-store、日志里要有什么、日志的成本 |
-| [三、durable execution](#三durable-execution) | durable execution——从工作流引擎学什么 |
-| [四、挂起、唤醒与事件流](#四挂起唤醒与事件流) | 挂起等人、等外部事件、事件流推前端、中断与取消、会话隔离 |
+| [三、durable execution](#三durable-execution) | 概念、LangGraph 的 checkpoint、Temporal、自己实现的最小集、事件日志与幂等键的崩溃演示 |
+| [四、挂起、唤醒、事件流与会话隔离](#四挂起唤醒事件流与会话隔离) | 挂起等人、等外部事件、事件流推前端、中断与取消、会话隔离 |
 | [五、三种交付形态](#五三种交付形态) | 三种交付形态各换了什么 |
-| [六、实践建议](#六实践建议) | 6 条做法：把会话改成 append-only 事件日志、崩溃测试、挂起要释放 worker等 |
-| [七、本文小结](#七本文小结) | 要点回顾 |
-| [八、自测](#八自测) | 5 道题 |
+| [六、本文小结](#六本文小结) | 要点回顾、落地顺序 |
+| [七、自测](#七自测) | 5 道题 |
 
 Table: 本文的章节安排
 
@@ -201,7 +195,69 @@ sequenceDiagram
     W2->>LOG: 步 10：工具结果 → 继续
 ```
 
-## 四、挂起、唤醒与事件流
+### 5. 事件日志加幂等键：崩溃在执行之后、记结果之前
+
+最小集里「崩溃后从日志继续」最容易出错的是这种情况：工具已经执行了，结果还没写进日志，进程就没了。下面用内存里的 SQLite 当日志、一个列表当「真正发出去的邮件」：
+
+```python title="append-only 事件日志与幂等键：崩溃在「执行之后、记结果之前」"
+import json
+import sqlite3
+
+db = sqlite3.connect(":memory:")
+db.execute("CREATE TABLE events (seq INTEGER PRIMARY KEY AUTOINCREMENT,"
+           " session TEXT, kind TEXT, call_id TEXT, data TEXT)")
+sent = []                                         # 假装的外部世界：真正发出去的邮件
+
+
+def append(session, kind, call_id, data):         # 只追加，不改不删
+    db.execute("INSERT INTO events (session, kind, call_id, data) VALUES (?, ?, ?, ?)",
+               (session, kind, call_id, json.dumps(data, ensure_ascii=False)))
+    db.commit()
+
+
+def send_email(call_id, to):                      # 工具自己用 call_id 去重：同一个 id 只发一次
+    if call_id not in [c for c, _ in sent]:
+        sent.append((call_id, to))
+    return {"status": "sent", "to": to}
+
+
+def execute(session, call_id, args, crash_before_result=False):
+    done = db.execute("SELECT data FROM events WHERE session=? AND kind='result' AND call_id=?",
+                      (session, call_id)).fetchone()
+    if done:                                      # 日志里已有结果：直接取，不再执行
+        return json.loads(done[0]), "取自日志"
+    append(session, "intent", call_id, args)      # ① 先记下打算做什么
+    result = send_email(call_id, **args)          # ② 执行，把 call_id 当幂等键传给工具
+    if crash_before_result:
+        raise SystemError("进程在写结果之前崩溃")
+    append(session, "result", call_id, result)    # ③ 再记下结果
+    return result, "新执行"
+
+
+try:
+    execute("s1", "c9", {"to": "a@example.com"}, crash_before_result=True)
+except SystemError as e:
+    print("第一次：", e)
+print("恢复后重放：", execute("s1", "c9", {"to": "a@example.com"}))
+print("再重放一次：", execute("s1", "c9", {"to": "a@example.com"}))
+print("实际发出的邮件：", sent)
+log = db.execute("SELECT kind, call_id FROM events ORDER BY seq").fetchall()
+print("日志：", log)
+```
+
+```text title="运行输出（Python 3.12，只用标准库）"
+第一次： 进程在写结果之前崩溃
+恢复后重放： ({'status': 'sent', 'to': 'a@example.com'}, '新执行')
+再重放一次： ({'status': 'sent', 'to': 'a@example.com'}, '取自日志')
+实际发出的邮件： [('c9', 'a@example.com')]
+日志： [('intent', 'c9'), ('intent', 'c9'), ('result', 'c9')]
+```
+
+恢复后日志里只有意图、没有结果，无法判断邮件到底发没发，所以只能再执行一次（日志里出现第二条 intent）；邮件没有重复发出，靠的是工具一侧用 `call_id` 去重。**日志保证不漏做，幂等键保证不重做，两样缺一不可。** 第三次重放直接从日志取结果。`rm`、`shell` 这类没法做成幂等的工具不能自动重放，恢复时要停下来问人。
+
+放到真实运行时上做同一个崩溃测试：在第 10 步杀掉进程，重启后从日志恢复并继续，确认未完成的工具调用没有重复执行。
+
+## 四、挂起、唤醒、事件流与会话隔离
 
 ### 1. 挂起等人
 
@@ -293,6 +349,8 @@ flowchart LR
 
 Table: 托管、库与自托管 harness 的选择判据
 
+拿不准时先用托管或库做原型，但日志格式自己定，将来换形态时会话能迁过去。
+
 [《源码级对照》](/coding-agent-harness-comparison-codex-deepseek-harness-claude-code.html)把三种形态与四个 harness 的十二个维度放在一起。
 
 ```mermaid
@@ -320,87 +378,29 @@ flowchart LR
     class H4,H5,S1,S2,S3,S4,S5,D1,D2,D3,D4,D5 y
 ```
 
-## 六、实践建议
-
-**意图、执行、结果三步，加一次崩溃。** 「崩溃后从日志继续」里最容易出错的是这种情况：工具已经执行了，结果还没写进日志，进程就没了。下面用内存里的 SQLite 当日志、一个列表当「真正发出去的邮件」：
-
-```python title="append-only 事件日志与幂等键：崩溃在「执行之后、记结果之前」"
-import json
-import sqlite3
-
-db = sqlite3.connect(":memory:")
-db.execute("CREATE TABLE events (seq INTEGER PRIMARY KEY AUTOINCREMENT,"
-           " session TEXT, kind TEXT, call_id TEXT, data TEXT)")
-sent = []                                         # 假装的外部世界：真正发出去的邮件
-
-
-def append(session, kind, call_id, data):         # 只追加，不改不删
-    db.execute("INSERT INTO events (session, kind, call_id, data) VALUES (?, ?, ?, ?)",
-               (session, kind, call_id, json.dumps(data, ensure_ascii=False)))
-    db.commit()
-
-
-def send_email(call_id, to):                      # 工具自己用 call_id 去重：同一个 id 只发一次
-    if call_id not in [c for c, _ in sent]:
-        sent.append((call_id, to))
-    return {"status": "sent", "to": to}
-
-
-def execute(session, call_id, args, crash_before_result=False):
-    done = db.execute("SELECT data FROM events WHERE session=? AND kind='result' AND call_id=?",
-                      (session, call_id)).fetchone()
-    if done:                                      # 日志里已有结果：直接取，不再执行
-        return json.loads(done[0]), "取自日志"
-    append(session, "intent", call_id, args)      # ① 先记下打算做什么
-    result = send_email(call_id, **args)          # ② 执行，把 call_id 当幂等键传给工具
-    if crash_before_result:
-        raise SystemError("进程在写结果之前崩溃")
-    append(session, "result", call_id, result)    # ③ 再记下结果
-    return result, "新执行"
-
-
-try:
-    execute("s1", "c9", {"to": "a@example.com"}, crash_before_result=True)
-except SystemError as e:
-    print("第一次：", e)
-print("恢复后重放：", execute("s1", "c9", {"to": "a@example.com"}))
-print("再重放一次：", execute("s1", "c9", {"to": "a@example.com"}))
-print("实际发出的邮件：", sent)
-log = db.execute("SELECT kind, call_id FROM events ORDER BY seq").fetchall()
-print("日志：", log)
-```
-
-```text title="运行输出（Python 3.12，只用标准库）"
-第一次： 进程在写结果之前崩溃
-恢复后重放： ({'status': 'sent', 'to': 'a@example.com'}, '新执行')
-再重放一次： ({'status': 'sent', 'to': 'a@example.com'}, '取自日志')
-实际发出的邮件： [('c9', 'a@example.com')]
-日志： [('intent', 'c9'), ('intent', 'c9'), ('result', 'c9')]
-```
-
-恢复后日志里只有意图、没有结果，无法判断邮件到底发没发，所以只能再执行一次（日志里出现第二条 intent）；邮件没有重复发出，靠的是工具一侧用 `call_id` 去重。**日志保证不漏做，幂等键保证不重做，两样缺一不可。** 第三次重放直接从日志取结果。`rm`、`shell` 这类没法做成幂等的工具不能自动重放，恢复时要停下来问人。
-
-1. **把会话改成 append-only 事件日志**：列第二章第 4 节的事件类，每一类一个事件；历史从日志派生，不再持有可变对象。
-2. **崩溃测试**：在第 10 步杀掉进程，重启后从日志恢复并继续；确认未完成的工具调用不重复执行（幂等 id）。
-3. **挂起要释放 worker**：审批与等外部事件时会话标为等待、worker 归还；监控"等待中的会话数"。
-4. **前端从日志订阅**：断开重连后从日志补齐，任务不依赖连接。
-5. **按会话限流与预算**，日志按会话分区，敏感字段脱敏与保留期。
-6. **选交付形态**：用第五章的表；不确定时先用托管或库做原型，日志格式自己定，以便将来迁移。
-
-## 七、本文小结
+## 六、本文小结
 
 - agent 运行时是第三种服务形态：分钟到小时、模型决定控制流、每步持久化、可挂起等人、并发单位是会话、失败多不是异常、瓶颈在 API 配额与等待中的会话数；最接近的老概念是 durable execution + actor + 沙箱。
 - 核心数据结构是事件溯源的会话日志：只追加、状态派生——持久化、任意步重放、分叉三个问题一起解决。DeepSeek Harness 的不变量"模型可见 ⟺ 已记录"，resume / fork / search / replay 在同一事件流上，会话格式有版本且不认识的事件拒绝加载；Codex 的 `rollout` / `thread-store`，从 rollout 恢复是外部兼容面。
-- durable execution：每步持久化、崩溃后续跑、等待不占进程；LangGraph 的 checkpoint 与 `interrupt`，Temporal 一类引擎（activity + signal），或自己实现的最小集（落盘、重建、幂等、挂起、调度）。
+- durable execution：每步持久化、崩溃后续跑、等待不占进程；LangGraph 的 checkpoint 与 `interrupt`，Temporal 一类引擎（activity + signal），或自己实现的最小集（落盘、重建、幂等、挂起、调度）；日志保证不漏做，幂等键保证不重做，没法幂等的工具恢复时停下来问人。
 - 挂起要释放 worker，等待中的会话是容量指标；事件流从日志推前端（Codex app-server 的操作 / 事件通道），断开不影响任务；中断在步骤边界；会话隔离与按会话的预算。
 - 三种交付形态：Agents API（托管 harness、你选沙箱、九家合作方、无额外费用、绑 OpenAI 模型、日志在供应商侧）、SDK（控制权在你、运行时自己搭）、自托管 harness（全部可换、多模型、自己运维）。
 
-## 八、自测
+**落地顺序**：
+
+1. 把会话改成 append-only 事件日志：按日志事件表每类一个事件，历史从日志派生，不再持有可变对象（[第二章](#二事件溯源的会话日志)）。
+2. 做崩溃测试：在执行之后、记结果之前杀掉进程，确认恢复后不漏做、不重做（[第三章](#三durable-execution)）。
+3. 挂起时释放 worker，监控「等待中的会话数」（[第四章](#四挂起唤醒事件流与会话隔离)）。
+4. 前端从日志订阅，断开重连后从日志补齐（[第四章](#四挂起唤醒事件流与会话隔离)）。
+5. 按会话限流与预算，日志按会话分区，敏感字段脱敏并设保留期（[第二章](#二事件溯源的会话日志)、[第四章](#四挂起唤醒事件流与会话隔离)）。
+6. 按选择判据定交付形态，日志格式自己定（[第五章](#五三种交付形态)）。
+
+## 七、自测
 
 1. 用第一章的表解释：为什么用 FastAPI 一类 Web 框架直接写 agent 会在"用户关了页面"与"服务重启"两件事上撞墙？
 
    <details markdown="1"><summary>答案</summary>
-   Web 框架的并发单位是请求、状态在请求生命周期里：连接断开请求就结束（任务随连接消失），进程重启内存状态清空（任务从头开始）。agent 的并发单位是会话、一次调用分钟到小时、每步要持久化——需要日志 + 可恢复的执行 + 与连接解耦的事件流，即 durable execution 的形态。详见[第一章](#一总览)、[第四章](#四挂起唤醒与事件流)。
+   Web 框架的并发单位是请求、状态在请求生命周期里：连接断开请求就结束（任务随连接消失），进程重启内存状态清空（任务从头开始）。agent 的并发单位是会话、一次调用分钟到小时、每步要持久化——需要日志 + 可恢复的执行 + 与连接解耦的事件流，即 durable execution 的形态。详见[第一章](#一总览)、[第四章](#四挂起唤醒事件流与会话隔离)。
    </details>
 
 2. "模型可见 ⟺ 已记录"排除了哪类实现？它让哪四个功能共用一套存储？
@@ -418,7 +418,7 @@ print("日志：", log)
 4. 一个审批请求让 worker 线程阻塞等待用户点击，平均等 40 分钟。100 个并发会话需要多少 worker？正确做法是什么？
 
    <details markdown="1"><summary>答案</summary>
-   阻塞等待下每个等待中的会话占一个 worker，100 个并发会话就要 100 个 worker 大部分在空等。正确做法：把审批请求写进日志、会话标为等待、释放 worker；用户批准后由任意 worker 重新加载会话继续。worker 数按"活跃执行中的会话"定，"等待中的会话数"单独作为容量指标。详见[第四章](#四挂起唤醒与事件流)。
+   阻塞等待下每个等待中的会话占一个 worker，100 个并发会话就要 100 个 worker 大部分在空等。正确做法：把审批请求写进日志、会话标为等待、释放 worker；用户批准后由任意 worker 重新加载会话继续。worker 数按"活跃执行中的会话"定，"等待中的会话数"单独作为容量指标。详见[第四章](#四挂起唤醒事件流与会话隔离)。
    </details>
 
 5. 一个合规要求会话日志留在自己数据中心、且要能换模型供应商的团队，三种交付形态各排除掉哪个理由？

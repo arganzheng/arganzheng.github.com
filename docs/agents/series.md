@@ -164,7 +164,7 @@ Facts that live in the repo are not repeated here. Read them there:
 - Never cite a number that was not run. A post without a run lab has a 「动手（建议）」 section
   (skeleton + the curves to watch) and takes numbers from papers / tech reports only.
 - The author asked to stop writing companion experiments (RL posts 2–9, application series):
-  such posts end with a prose 实践建议 instead.
+  application-map posts follow the 实践建议 rule in their section below.
 - Honest toy results are kept as teaching points (flow-matching trajectories curvier than DDIM
   before reflow; a count-based next-token model giving half-recognizable digits).
 - Communication / parallelism toys without a GPU: `torch.distributed` with the `gloo` backend
@@ -351,7 +351,11 @@ Only what the repo does not show. Series are named by key.
 ### Application-map series (`model-as-component` … `product-and-experience`)
 
 - One series per layer L1 → L7. Rules that differ from the Infra series:
-  - No labs. Every body post ends with a prose `## 实践建议` before 本文小结.
+  - No labs and no `## 实践建议` chapter. A runnable snippet goes into the chapter whose mechanism it
+    implements (as a `### N.` section named for what it does); the take-away steps go at the end of
+    本文小结 as `**落地顺序**：` + a numbered list, one sentence per item linked to its chapter; a
+    step with detail the body lacks puts that detail into the body. Only a snippet that is a
+    complete task spanning several chapters gets its own chapter, titled 「动手：…」.
   - Numbers come from vendor docs / pricing pages, papers, court records and news reports,
     each dated.
   - The version rule covers API fields, model names and prices: cite only what was public
@@ -359,7 +363,7 @@ Only what the repo does not show. Series are named by key.
   - Body posts run 10–16k chars (tables and worked examples, no padding).
 - `model-as-component` is the template: intro with `[^q0–3]` → `## 一、总览` (table + one
   Mermaid where the structure is real) → body chapters, each with 机制 / 证据 / 检测 /
-  应对所在的层 → `## 实践建议` → 本文小结 → 自测 (5) → footnotes.
+  应对所在的层 → 本文小结 (ending with 落地顺序) → 自测 (5) → footnotes.
 - `agent-and-harness` 06 compares Codex `codex-rs` / DeepSeek Harness `dsh` / Claude Code /
   OpenHarness at source level. Clones: `/Users/argan/Code/codex`,
   `/Users/argan/Code/deepseek-harness`. Cite crate / package / module names, never line

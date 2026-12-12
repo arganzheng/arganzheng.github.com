@@ -17,7 +17,7 @@ catalog: true
 
 ## 一、总览
 
-本篇按**一个工具调用要过的四层**来组织。第二至四章逐层讲，每层看三个 harness 各怎么实现：权限档定静态范围，审批策略与执行策略做动态判断，沙箱在执行时强制；第五章换一个角度，看 Claude Code 把这几层排成的六步判定顺序；第六章是反方向：进入模型的工具返回也要设边界；第七章拿 PocketOS 的五环检验四层，并处理审批加多以后的审批疲劳；第八章是落地做法。
+本篇按**一个工具调用要过的四层**来组织。第二至四章逐层讲，每层看三个 harness 各怎么实现：权限档定静态范围，审批策略与执行策略做动态判断（第三章末用二十行代码写出最小的执行策略），沙箱在执行时强制；第五章换一个角度，看 Claude Code 把这几层排成的六步判定顺序；第六章是反方向：进入模型的工具返回也要设边界；第七章拿 PocketOS 的五环检验四层，并处理审批加多以后的审批疲劳。
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
@@ -26,7 +26,7 @@ flowchart TB
     subgraph LAYERS["一个工具调用要过的四层（第二至四章）"]
         direction TB
         C2["<b>权限档（第二章）</b><br/>• Codex 的 PermissionProfile 三档<br/>• DeepSeek Harness 同名三档<br/>• Claude Code 用规则而不是档"]
-        C3["<b>审批策略与执行策略（第三章）</b><br/>• AskForApproval：什么时候问人<br/>• execpolicy：前缀规则 allow / prompt / forbidden<br/>• Guardian 用模型先审"]
+        C3["<b>审批策略与执行策略（第三章）</b><br/>• AskForApproval：什么时候问人<br/>• execpolicy：前缀规则 allow / prompt / forbidden<br/>• Guardian 用模型先审<br/>• 二十行的 decide()：规则自上而下、默认问人"]
         C4["<b>沙箱（第四章）</b><br/>• 审批看命令文本，沙箱管实际效果<br/>• Codex 三平台、DeepSeek Harness、云沙箱<br/>• 管不了合法凭据对外部系统的动作"]
         C2 -->|"档内的动作，哪些还要问人"| C3
         C3 -->|"批准的是文本，执行时还要拦住越界"| C4
@@ -34,28 +34,23 @@ flowchart TB
     C5["<b>Claude Code 的六步判定（第五章）</b><br/>• hooks → deny → ask → 模式 → allow → canUseTool<br/>• deny 高于 bypassPermissions"]
     C6["<b>工具返回是不可信输入（第六章）</b><br/>• 间接 prompt injection<br/>• 最终防线是四层，不是措辞"]
     C7["<b>PocketOS 的五环与审批疲劳（第七章）</b><br/>• 五环里三环在基础设施侧<br/>• 绕过障碍列为高风险信号<br/>• 策略化授权解审批疲劳"]
-    C8["<b>实践建议（第八章）</b><br/>• 写权限档、写执行策略<br/>• 把执行放进沙箱"]
     C4 -->|"几层在一次判定里的先后"| C5
     C5 -->|"四层管发出的动作，进来的内容呢"| C6
     C6 -->|"拿一起真实事故逐环检验"| C7
-    C7 -->|"落到做法"| C8
     classDef layer fill:#e3f2fd,stroke:#1565c0;
     classDef other fill:#e8f5e9,stroke:#2e7d32;
-    classDef prac fill:#fff3e0,stroke:#ef6c00;
     class C2,C3,C4 layer;
     class C5,C6,C7 other;
-    class C8 prac;
 ```
 
 **说明**：
 
 - **权限档**：会话的静态范围，这个会话最多能碰什么；默认最小，凭据不放在工作区（[第二章](#二权限档)）。
-- **审批策略与执行策略**：档内的动作哪些要问人、哪些命令允许或禁止；Codex 的 `execpolicy` 按前缀规则判，Guardian 用模型先审一遍高风险调用（[第三章](#三审批策略与执行策略)）。
+- **审批策略与执行策略**：档内的动作哪些要问人、哪些命令允许或禁止；Codex 的 `execpolicy` 按前缀规则判，Guardian 用模型先审一遍高风险调用；最小的执行策略是一张自上而下匹配、默认问人的规则表（[第三章](#三审批策略与执行策略)）。
 - **沙箱**：审批依据的是命令文本，沙箱在操作系统层面限制实际效果；它管执行环境，管不了带合法凭据对外部系统的调用（[第四章](#四沙箱)）。
 - **Claude Code 的六步判定**：hooks、deny、ask、模式、allow、`canUseTool` 回调的先后决定一个请求的结果，deny 规则在 `bypassPermissions` 下也生效（[第五章](#五claude-code-的六步判定)）。
 - **工具返回是不可信输入**：网页、文件、另一个 agent 的输出里可以藏指令；注入让模型想做越界的动作，四层让它做不到（[第六章](#六工具返回是不可信输入)）。
 - **PocketOS 的五环与审批疲劳**：五环逐环对到防线，三环在基础设施侧；审批太多人就不看了，用按风险分级、Guardian 先筛的策略化授权解（[第七章](#七pocketos-的五环与审批疲劳)）。
-- **实践建议**：写权限档、写执行策略、把执行放进沙箱等七条做法（[第八章](#八实践建议)）。
 
 ### 1. 四层
 
@@ -67,7 +62,7 @@ flowchart TB
     L1 -->|"超出档位：写只读区、访问网络"| DENY1["拒绝（不问人）"]
     L1 -->|"在档位内"| L2{"② 审批策略 + ③ 执行策略<br/>这类动作要问人吗？"}
     L2 -->|"forbidden"| DENY2["拒绝"]
-    L2 -->|"prompt / 需审批"| ASK["<b>挂起，请求人批准（第三篇）</b><br/>可选：Guardian 模型先审"]
+    L2 -->|"prompt / 需审批"| ASK["<b>挂起，请求人批准（《agent 运行时》）</b><br/>可选：Guardian 模型先审"]
     ASK -->|"拒绝"| DENY3["拒绝，结果送回模型"]
     ASK -->|"批准"| SB
     L2 -->|"allow / 自动"| SB["<b>④ 沙箱</b><br/>在受限的文件系统 / 网络 / 进程里执行"]
@@ -95,14 +90,13 @@ flowchart TB
 | 章 | 内容 |
 |---|---|
 | [二、权限档](#二权限档) | Codex：`PermissionProfile`、DeepSeek Harness：三档同构、Claude Code：规则而不是档、设计原则 |
-| [三、审批策略与执行策略](#三审批策略与执行策略) | Codex：`AskForApproval`、Codex：`execpolicy`、Codex：Guardian、DeepSeek Harness：审批策略插件 |
+| [三、审批策略与执行策略](#三审批策略与执行策略) | Codex：`AskForApproval`、Codex：`execpolicy`、Codex：Guardian、DeepSeek Harness：审批策略插件、二十行的执行策略 |
 | [四、沙箱](#四沙箱) | 沙箱的三平台实现 |
 | [五、Claude Code 的六步判定](#五claude-code-的六步判定) | Claude Code 的六步判定 |
 | [六、工具返回是不可信输入](#六工具返回是不可信输入) | 工具返回作为不可信输入 |
 | [七、PocketOS 的五环与审批疲劳](#七pocketos-的五环与审批疲劳) | PocketOS 五环的防线与审批疲劳 |
-| [八、实践建议](#八实践建议) | 7 条做法：写权限档、写执行策略、把执行放进沙箱等 |
-| [九、本文小结](#九本文小结) | 要点回顾 |
-| [十、自测](#十自测) | 5 道题 |
+| [八、本文小结](#八本文小结) | 要点回顾、落地顺序 |
+| [九、自测](#九自测) | 5 道题 |
 
 Table: 本文的章节安排
 
@@ -130,7 +124,7 @@ Claude Code 没有"档"，用**规则**表达范围：allow / deny / ask 三类�
 
 ### 4. 设计原则
 
-- **默认最小**：新会话从 `read-only` 或 `workspace` 起，全权要显式开且带警告。
+- **默认最小**：新会话从 `read-only` 或 `workspace` 起，`.git` 与凭据文件只读或 deny，网络默认关；全权要显式开且带警告。
 - **凭据不在工作区**：agent 能读到的目录里不该有 API token（PocketOS 的第二环）。
 - **环境隔离**：staging 的会话拿的凭据只能碰 staging 的资源，与 agent 无关，是基础设施的责任（第三环）。
 - **范围与用途对齐**：为管理域名创建的 token 只能管域名（第一环）。
@@ -208,6 +202,55 @@ flowchart TB
 ### 4. DeepSeek Harness：审批策略插件
 
 审批策略在 `dsh-base` 里作为插件提供（与沙箱策略、凭据、设置并列），可以从配置替换——一个团队可以把"删除类命令一律禁止"写成自己的审批插件。`interaction/` 包组处理人机交互（审批请求的呈现与回收），`feedback/` 处理人的反馈。
+
+### 5. 二十行的执行策略
+
+执行策略回答的是「这条命令自动执行、先问人、还是禁止」。最小的实现是一张自上而下匹配的规则表，默认问人：
+
+```python title="decide：allow / prompt / forbidden 三档的执行策略"
+import fnmatch
+
+# 自上而下匹配，第一条命中的规则生效；都不命中时默认问人
+RULES = [
+    ("forbidden", "rm -rf /*"),
+    ("forbidden", "git push --force*"),
+    ("prompt",    "rm *"),
+    ("prompt",    "git push*"),
+    ("prompt",    "curl * -X DELETE*"),
+    ("allow",     "git status*"),
+    ("allow",     "git diff*"),
+    ("allow",     "pytest*"),
+    ("allow",     "ls*"),
+]
+
+
+def decide(command: str) -> str:
+    for decision, pattern in RULES:
+        if fnmatch.fnmatch(command, pattern):
+            return decision
+    return "prompt"
+
+
+for command in ["pytest -q tests/", "git push origin main", "git push --force origin main",
+                "rm build/tmp.log", "rm -rf /var/lib/data",
+                "curl https://api.example.com/volumes/7 -X DELETE",
+                "python migrate.py"]:
+    print(f"{decide(command):9s} {command}")
+```
+
+```text title="运行输出（Python 3.12，只用标准库）"
+allow     pytest -q tests/
+prompt    git push origin main
+forbidden git push --force origin main
+prompt    rm build/tmp.log
+forbidden rm -rf /var/lib/data
+prompt    curl https://api.example.com/volumes/7 -X DELETE
+prompt    python migrate.py
+```
+
+带合法凭据删云上卷的那条 `curl … -X DELETE` 落在 `prompt`——这正是 PocketOS 第四环（[第七章](#七pocketos-的五环与审批疲劳)）缺的东西。规则表里没写到的 `python migrate.py` 默认问人，而不是默认放行。真实的 harness 匹配的是解析后的命令而不是字符串（否则 `cd x && rm -rf /` 就绕过去了），这段只用来看清三档与匹配顺序。
+
+规则表至少覆盖删除、强制推送、数据库写、对外 HTTP 的写方法，判成 `prompt` 或 `forbidden`；用 `execpolicy` 时每条再带上 `justification` 与 `match` / `not_match` 测试。
 
 ## 四、沙箱
 
@@ -378,62 +421,7 @@ flowchart TB
 > [!NOTE] 后端经验参照：审批疲劳之于告警疲劳
 > 告警太多、值班的人开始无视告警，修法是分级、合并、只让需要人判断的告警响——审批疲劳的病因和修法与此完全相同。对不上的地方：告警被无视的后果是漏报，事故还是会被别的途径发现；审批被无视的后果是放行，人随手点的那一下「允许」就是让破坏性动作执行的那一步。
 
-## 八、实践建议
-
-**二十行的执行策略。** 执行策略回答的是「这条命令自动执行、先问人、还是禁止」。最小的实现是一张自上而下匹配的规则表，默认问人：
-
-```python title="decide：allow / prompt / forbidden 三档的执行策略"
-import fnmatch
-
-# 自上而下匹配，第一条命中的规则生效；都不命中时默认问人
-RULES = [
-    ("forbidden", "rm -rf /*"),
-    ("forbidden", "git push --force*"),
-    ("prompt",    "rm *"),
-    ("prompt",    "git push*"),
-    ("prompt",    "curl * -X DELETE*"),
-    ("allow",     "git status*"),
-    ("allow",     "git diff*"),
-    ("allow",     "pytest*"),
-    ("allow",     "ls*"),
-]
-
-
-def decide(command: str) -> str:
-    for decision, pattern in RULES:
-        if fnmatch.fnmatch(command, pattern):
-            return decision
-    return "prompt"
-
-
-for command in ["pytest -q tests/", "git push origin main", "git push --force origin main",
-                "rm build/tmp.log", "rm -rf /var/lib/data",
-                "curl https://api.example.com/volumes/7 -X DELETE",
-                "python migrate.py"]:
-    print(f"{decide(command):9s} {command}")
-```
-
-```text title="运行输出（Python 3.12，只用标准库）"
-allow     pytest -q tests/
-prompt    git push origin main
-forbidden git push --force origin main
-prompt    rm build/tmp.log
-forbidden rm -rf /var/lib/data
-prompt    curl https://api.example.com/volumes/7 -X DELETE
-prompt    python migrate.py
-```
-
-带合法凭据删云上卷的那条 `curl … -X DELETE` 落在 `prompt`——这正是 PocketOS 第四环缺的东西。规则表里没写到的 `python migrate.py` 默认问人，而不是默认放行。真实的 harness 匹配的是解析后的命令而不是字符串（否则 `cd x && rm -rf /` 就绕过去了），这段只用来看清三档与匹配顺序。
-
-1. **写权限档**：默认 `workspace`，`.git` 与凭据文件只读或 deny，网络默认关，全权档带警告且需显式开。
-2. **写执行策略**：用 Codex 的 `execpolicy` 或自己的等价物，至少覆盖删除、强制推送、数据库写、对外 HTTP 的写方法——`prompt` 或 `forbidden`，每条带 `justification` 与 `match` / `not_match` 测试。
-3. **把执行放进沙箱**：本地 CLI 用平台沙箱（Seatbelt / bubblewrap+Landlock / 受限令牌），服务端用容器或 microVM；沙箱拒绝不自动升级。
-4. **用 PocketOS 五环自检**：token 范围、凭据位置、环境隔离、确认门、备份隔离——写在上线清单里。
-5. **审批分级**：只读自动、写按规则、不可逆问人、危险禁止；批一类；监控审批率与拒绝率。
-6. **把"绕过障碍"列为高风险**：执行策略与 Guardian 的审查 prompt 里明确。
-7. **工具返回当不可信输入**：不靠措辞防注入，靠四层。
-
-## 九、本文小结
+## 八、本文小结
 
 - 四层：权限档（静态范围：Codex `:read-only` / `:workspace`（`.git` 与 `.codex` 只读）/ `:danger-full-access`，DeepSeek Harness 同名三档，Claude Code 用 allow / deny / ask 规则）、审批策略（Codex `AskForApproval`：`untrusted` / `on-request` / 细粒度 / `never`）、执行策略（Codex `execpolicy`：Starlark 前缀规则 allow / prompt / forbidden，带 `justification` 与加载时校验的 `match` / `not_match`；Guardian 用模型先审）、沙箱（Codex 三平台：Seatbelt、bubblewrap + Landlock + seccomp、Windows 受限令牌，网络经代理；DeepSeek Harness `sandbox` 包组可换后端；云沙箱用于服务端）；缺任何一层都有事故原型。
 - Claude Code 六步：hooks → deny（高于一切，含 `bypassPermissions`）→ ask → 模式（`plan` 强制写操作送人）→ allow → `canUseTool` 回调（`dontAsk` 跳过直接拒）。
@@ -441,7 +429,17 @@ prompt    python migrate.py
 - PocketOS 五环：token 范围、凭据位置、环境隔离、确认门、备份隔离——三环在基础设施侧；"绕过障碍"要列为高风险信号。
 - 审批疲劳用策略化授权解：按风险分级、批一类、Guardian 先筛、`justification`、监控审批率与拒绝率。
 
-## 十、自测
+**落地顺序**：
+
+1. 写权限档：默认 `workspace`，`.git` 与凭据文件只读或 deny，网络默认关，全权档显式开且带警告（[第二章](#二权限档)）。
+2. 写执行策略：删除、强制推送、数据库写、对外 HTTP 写方法判成 `prompt` 或 `forbidden`，每条带 `justification` 与 `match` / `not_match` 测试（[第三章](#三审批策略与执行策略)）。
+3. 把执行放进沙箱：本地 CLI 用平台沙箱，服务端用容器或 microVM；沙箱拒绝不自动升级（[第四章](#四沙箱)）。
+4. 用 PocketOS 五环自检，写进上线清单：token 范围、凭据位置、环境隔离、确认门、备份隔离（[第七章](#七pocketos-的五环与审批疲劳)）。
+5. 审批分级：只读自动、写按规则、不可逆问人、危险禁止，批一类，监控审批率与拒绝率（[第七章](#七pocketos-的五环与审批疲劳)）。
+6. 在执行策略与 Guardian 的审查 prompt 里把「绕过障碍」列为高风险（[第七章](#七pocketos-的五环与审批疲劳)）。
+7. 工具返回当不可信输入，靠四层而不是措辞防注入（[第六章](#六工具返回是不可信输入)）。
+
+## 九、自测
 
 1. 一个 agent 有审批但没有沙箱，用户批准了 `./scripts/cleanup.sh`。会怎样？沙箱怎么防？
 

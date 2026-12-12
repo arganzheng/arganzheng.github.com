@@ -17,11 +17,11 @@ Anthropic 的多 agent 研究系统报告 agent 用的 token 约是聊天的 4 �
 
 ## 一、总览
 
-本篇按**先在一个窗口里省，再把工作挪到别的窗口**来组织。第二至四章是主窗口里的手段，按《上下文预算与压缩》的策略逐个看它们在三个 harness 里的实现：卸载与清理不调模型，压缩要调一次模型，复述把目标留在模型近端；第五、六章是隔离手段里最重要的子 agent：第五章讲三种形态，第六章算它的成本、讲什么时候值得用；第七章是落地做法。
+本篇按**先在一个窗口里省，再把工作挪到别的窗口**来组织。第二至四章是主窗口里的手段，按《上下文预算与压缩》的策略逐个看它们在三个 harness 里的实现：卸载与清理不调模型，压缩要调一次模型，复述把目标留在模型近端；第五、六章是隔离手段里最重要的子 agent：第五章讲三种形态，第六章算它的成本、讲什么时候值得用。
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
-%% 图：本篇主线：主窗口里先卸载与清理、再压缩、用复述对抗漂移；窗口装不下时用子 agent 隔离，再算子 agent 的成本，最后落到做法
+%% 图：本篇主线：主窗口里先卸载与清理、再压缩、用复述对抗漂移；窗口装不下时用子 agent 隔离，再算子 agent 的成本
 flowchart TB
     subgraph WIN["主窗口里的手段（第二至四章）"]
         direction TB
@@ -37,15 +37,11 @@ flowchart TB
         C6["<b>子 agent 的成本与取舍（第六章）</b><br/>• 多 agent 约 15 倍 token<br/>• 隔离、并行、专业化三个理由<br/>• trace 变成一棵树"]
         C5 -->|"主窗口省下了，账单没省"| C6
     end
-    C7["<b>实践建议（第七章）</b><br/>• 给运行时接卸载、清理、压缩三条线<br/>• 子 agent 先做只读的探索型"]
     C4 -->|"一个窗口装不下的工作，交给子 agent"| C5
-    C6 -->|"落到做法"| C7
     classDef win fill:#e3f2fd,stroke:#1565c0;
     classDef sub fill:#e8f5e9,stroke:#2e7d32;
-    classDef prac fill:#fff3e0,stroke:#ef6c00;
     class C2,C3,C4 win;
     class C5,C6 sub;
-    class C7 prac;
 ```
 
 **说明**：
@@ -55,7 +51,6 @@ flowchart TB
 - **复述**：把目标与进度作为结构化事件留在模型可见的近端，对抗漂移，也是压缩的现成材料（[第四章](#四复述)）。
 - **子 agent 的三种形态**：子 agent 在自己的上下文里干活，只把摘要带回；三家各有 spawn、fork、进程外等形态，DeepSeek Harness 还能把 Claude Code、Codex 拉起来当子 agent（[第五章](#五子-agent-的三种形态)）。
 - **子 agent 的成本与取舍**：子 agent 的 token 只是不进主窗口，账单上都在；只在隔离、并行、专业化三个理由之一成立时用，调试要能沿日志追到每个子 agent（[第六章](#六子-agent-的成本与取舍)）。
-- **实践建议**：接卸载、清理、压缩三条线，让模型看到预算，把目标做成事件，子 agent 先做只读的探索型（[第七章](#七实践建议)）。
 
 ### 1. 策略到实现
 
@@ -63,7 +58,7 @@ flowchart TB
 %%{init: {"flowchart": {"wrappingWidth": 360}}}%%
 %% 图：长任务上下文管理的代价阶梯：隔离 → 卸载 → 清理 → 压缩
 flowchart TB
-    A["<b>隔离</b>：子 agent 在自己的上下文里干活，只把摘要带回来<br/>代价几乎为零"] --> B["<b>卸载</b>：大的工具返回存到外面，上下文里留一个可取回的定位符<br/>（DeepSeek Harness 的 spill）"]
+    A["<b>隔离</b>：子 agent 在自己的上下文里干活，只把摘要带回来<br/>对主窗口代价几乎为零（账单另算，见第六章）"] --> B["<b>卸载</b>：大的工具返回存到外面，上下文里留一个可取回的定位符<br/>（DeepSeek Harness 的 spill）"]
     B --> C["<b>清理</b>：读过的、过期的工具输出直接修剪掉<br/>（compaction-tool-result-pruner）"]
     C --> D["<b>压缩</b>：用一次模型调用把旧历史摘要成一段<br/>最贵、最有损、缓存全失效（Codex compact*，Claude Code auto-compact）"]
     style A fill:#eefaf0,stroke:#4d9a5c
@@ -90,9 +85,8 @@ Table: L2 的上下文策略在三个 harness 里的实现
 | [四、复述](#四复述) | 三个包、Codex 的 `plan` 与 `get_context_remaining`、Claude Code |
 | [五、子 agent 的三种形态](#五子-agent-的三种形态) | 为什么、Claude Code：subagent 与 agent teams、Codex：`multi_agents`、DeepSeek Harness：七种后端、子 agent 的上下文设计 |
 | [六、子 agent 的成本与取舍](#六子-agent-的成本与取舍) | 15 倍、什么时候值得、调试 |
-| [七、实践建议](#七实践建议) | 6 条做法：给运行时接 L2 的三条线、让模型看到预算、把目标做成事件等 |
-| [八、本文小结](#八本文小结) | 要点回顾 |
-| [九、自测](#九自测) | 5 道题 |
+| [七、本文小结](#七本文小结) | 要点回顾、落地顺序 |
+| [八、自测](#八自测) | 5 道题 |
 
 Table: 本文的章节安排
 
@@ -161,7 +155,10 @@ flowchart LR
         K1["微压缩旧工具返回"] --> K2["<b>83.5% 处 auto-compact</b><br/>结构化摘要替换历史"] --> K3["CLAUDE.md · 自动记忆从磁盘重注入"]
     end
     CX ~~~ DS ~~~ CC
-    N["共同点：多步可组合 · 结果进日志 · 在思考链边界触发（《API 契约（二）》）"]
+    N["<b>三家的共同点</b><br/>• 多步可组合<br/>• 结果进日志<br/>• 在思考链边界触发（《API 契约（二）》）"]
+    CX -.- N
+    DS -.- N
+    CC -.- N
     classDef cheap fill:#eefaf0,stroke:#4d9a5c,color:#222
     classDef sum fill:#fff7e0,stroke:#c98a00,color:#222
     classDef fb fill:#f0f0f0,stroke:#888,color:#222
@@ -180,7 +177,7 @@ DeepSeek Harness 把 Manus 的 todo.md（《Prompt 与上下文工程》的[《�
 
 ### 2. Codex 的 `plan` 与 `get_context_remaining`
 
-`tools/handlers/plan.rs` 让模型写与更新计划；`get_context_remaining.rs` 让模型**看到自己还剩多少上下文预算**——这个设计把预算变成模型的输入，让它自己决定何时收敛、何时卸载。Codex 的会话记忆压缩靠的就是这些结构化的任务状态。
+`tools/handlers/plan.rs` 让模型写与更新计划；`get_context_remaining.rs` 让模型**看到自己还剩多少上下文预算**——这个设计把预算变成模型的输入，让它自己决定何时收敛、何时卸载。没有这类工具的 harness，可以在系统提示里注入剩余预算，效果要看模型是否因此更早收敛。Codex 的会话记忆压缩靠的就是这些结构化的任务状态。
 
 ### 3. Claude Code
 
@@ -282,27 +279,29 @@ xychart-beta
 
 Table: 委派子 agent 在不同情形下是否值得
 
+第一次上子 agent，从只读的探索型开始：spawn 型、受限的工具子集、返回结构化摘要；上线前对比同一任务用与不用子 agent 的主窗口 token 和端到端成本，后者通常更高。
+
 ### 3. 调试
 
 子 agent 让 trace 变成一棵树（会话 → 子会话 → 步骤——[《可靠性、评测与运营 agent》](/agent-reliability-evaluation-and-operations.html)、L5），失败可能发生在子 agent 里而主 agent 只看到"任务失败"或一个误导性的摘要。每个子 agent 的完整轨迹要能从日志追到（DeepSeek Harness 的"发现每个创建的子 agent"是 `subagent` 接缝的一部分）。
 
-## 七、实践建议
-
-1. **给运行时接 L2 的三条线**：卸载阈值（spill 或截断 + 定位符）、清理（压缩前修剪）、压缩（在思考链边界、写进日志、有回退模型）。
-2. **让模型看到预算**：提供一个 `get_context_remaining` 类工具或在系统提示里注入剩余预算，观察模型是否更早收敛。
-3. **把目标做成事件**：plan / todo / goal 进日志、每步可见，作为压缩的材料。
-4. **子 agent 先做只读的探索型**：spawn、受限工具、返回结构化摘要；比较主窗口 token 与端到端成本。
-5. **每个子 agent 有自己的预算与卫士**，轨迹可从父会话追到。
-6. **试一次跨 harness 委派**：用 DeepSeek Harness 的 `subagent-claude-code` 或自己的 ACP 桥接，把一个子任务交给另一家 harness，看结果格式与成本。
-
-## 八、本文小结
+## 七、本文小结
 
 - 策略到实现：卸载——DeepSeek Harness 的 `spill` 包组（存储 + 后端 + 策略，返回定位符）、Codex 的截断与"无大于 10K token 的项"规则；清理——`compaction-tool-result-pruner`、Codex 会话记忆压缩、Claude Code 微压缩；压缩——Codex `compact*` 模块族（本地 / 远程加密 v2 / 预算 / 回退）、DeepSeek Harness `compaction` 五个包（自动 / 命令 / 修剪 / 图片卸载）、Claude Code 83.5%；都是多步可组合、写进日志、在思考链边界触发。
 - 复述：DeepSeek Harness 的 `plan` / `todo` / `goal` 三个包把目标与进度做成模型近端的事件；Codex 的 `plan` 与 `get_context_remaining`（让模型看到剩余预算）；Claude Code 的 todo 与 CLAUDE.md 重注入。
 - 子 agent 三种形态：Claude Code 的 subagent（结果回主 agent、token 低）与 agent teams（独立、互通、共享任务列表、token 高、实验）；Codex 的 `multi_agents` / `agent-roles` 与 GPT-5.6 ultra；DeepSeek Harness 七种后端——spawn / fork（继承历史）/ 驱动 / SDK / ACP / **Claude Code / Codex**——harness 互操作已是事实。
 - 成本：多 agent 约 15 倍 token；只在隔离、并行、专业化三个理由之一成立时用；子 agent 的效果取决于派发指令与返回摘要；trace 是树。
 
-## 九、自测
+**落地顺序**：
+
+1. 给运行时接三条线：卸载阈值（spill 或截断 + 定位符）、压缩前的清理、压缩（思考链边界触发、写进日志、有回退模型）（[第二章](#二卸载与清理)、[第三章](#三压缩)）。
+2. 让模型看到剩余预算，观察它是否更早收敛（[第四章](#四复述)）。
+3. 把目标做成事件：plan / todo / goal 进日志、每步可见（[第四章](#四复述)）。
+4. 子 agent 先做只读的探索型，对比主窗口 token 与端到端成本（[第六章](#六子-agent-的成本与取舍)）。
+5. 每个子 agent 有自己的预算与卫士，轨迹能从父会话追到（[第五章](#五子-agent-的三种形态)、[第六章](#六子-agent-的成本与取舍)）。
+6. 试一次跨 harness 委派：用 DeepSeek Harness 的 `subagent-claude-code` 或自己的 ACP 桥接把一个子任务交给另一家 harness，看结果格式与成本（[第五章](#五子-agent-的三种形态)）。
+
+## 八、自测
 
 1. 一个 agent 的工具经常返回 30K token 的日志。Codex 的"无大于 10K token 的项"规则与 DeepSeek Harness 的 `spill` 各会怎么处理？
 

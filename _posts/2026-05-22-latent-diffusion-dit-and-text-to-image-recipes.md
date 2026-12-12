@@ -20,7 +20,7 @@ updated: 2026-09-15
 
 > **为什么在 latent 空间做？[^q0] DiT 相比 U-Net 赢在哪？[^q1] 一张图的生成成本与一次 LLM 推理怎么比？[^q2]**
 
-## 一、总览：从数学到模型的三步
+## 一、总览：三个工程决定、训练、推理与视频
 
 本篇先讲文生图模型的三个工程决定：在哪个空间扩散、用什么网络、文本怎么进来（第二到四章）；再讲训练：配方细节与后训练（第五、六章）；然后是推理：一张图的成本结构说明为什么加速靠减少步数（第七、八章）；最后把整套图像做法推广到视频（第九章）。
 
@@ -118,20 +118,12 @@ flowchart TB
 - 文本编码器从 CLIP 到 T5 / LLM
 - 数据从原始 alt-text 到 recaption
 
-### 2. 为什么在 latent 空间、DiT 赢在哪
-
-**在 latent 空间做**，因为像素空间的扩散把大部分算力花在了**感知上不重要的高频细节**上——一张 $$1024^2$$ 图的三百万个像素里，决定"这是什么"的是低频的结构与中频的纹理，最高频的细节（噪点、精确的边缘位置）人眼几乎不分辨，却占了像素空间扩散最后几十步的全部工作。VAE 把这部分交给一个确定性的解码器（一次前向重建细节），扩散只在 $$48\times$$ 更小的 latent 上做语义与结构。Rombach 等 2022 的实验：latent 扩散用 1/10 的训练算力达到像素扩散的 FID，采样快 10 倍以上。代价是 VAE 的瓶颈——它重建不出的东西（小文字、精细纹理、手指）扩散模型也生成不出——SD3 把 latent 从 4 通道增到 16 通道，正是为了放宽这个瓶颈。
-
-**DiT 赢在 scaling**。U-Net 的归纳偏置（卷积的局部性、多尺度的跳连）在小规模上是优势，在大规模上是限制：它的算力不容易均匀地花在所有位置的全局交互上，且结构复杂、难以按 LLM 的方式放大。DiT 把 latent 切成 patch 变成序列，用标准 Transformer 处理——Peebles & Xie 2023 的核心结果是 **FID 随 Transformer 的 GFLOPs 平滑下降**，与参数量、深度、宽度、patch 大小的具体分配无关，只看总算力；这是 LLM 的 scaling law 在扩散上的重现。此外 DiT 让文本可以作为**同一序列里的 token** 参与（MMDiT），而不是 U-Net 里的 cross-attention 旁路——文本与图像的交互更深。
-
-**成本对比**：SD 1.5 一张 $$512^2$$ 图 50 步 CFG = 80 TFLOPs，A100 上 2–3 秒；SDXL $$1024^2$$ 约 400 TFLOPs、10 秒；FLUX.1-dev（12B，$$1024^2$$，28 步，guidance 蒸馏无需 ×2）约 $$2 \times 12B \times 4096 \times 28 \approx 2.8$$ PFLOPs、H100 上 10–15 秒。一次 7B LLM 生成 1000 token 是 14 TFLOPs 但 memory-bound、20–30 秒。**扩散一张图的 FLOPs 是 LLM 一次回答的 5–200 倍，时间却相近或更短**——因为扩散的每步是一个 4096 token 的大 batch 前向（compute-bound，MFU 高），LLM 的每步是 1 个 token（memory-bound，MFU 1%）。两者的服务系统因此长得不一样：扩散不需要 KV cache 与 continuous batching，需要的是步数蒸馏与算力。第七章展开。
-
-### 3. 本文的章节安排
+### 2. 本文的章节安排
 
 | 章 | 主题 | 内容 |
 |---|---|---|
-| 二 | Latent diffusion | 为什么像素空间贵（一张账）<br/>用 PCA 当"VAE"在 16 维 latent 里跑一遍 DDPM、生成手写数字（代码 + 图）<br/>VAE 的结构与训练（重建 + KL + 感知 + 对抗）<br/>压缩率与通道数<br/>VAE 的瓶颈 |
-| 三 | U-Net 到 DiT | U-Net 的结构与条件注入<br/>DiT 的 patchify、adaLN-Zero、scaling 结果<br/>PixArt 的 cross-attn<br/>MMDiT 的双流 |
+| 二 | Latent diffusion | 为什么像素空间贵（一张账）<br/>感知压缩与语义压缩分开：latent 扩散省多少（Rombach 的实验）<br/>用 PCA 当"VAE"在 16 维 latent 里跑一遍 DDPM、生成手写数字（代码 + 图）<br/>VAE 的结构与训练（重建 + KL + 感知 + 对抗）<br/>压缩率与通道数<br/>VAE 的瓶颈 |
+| 三 | U-Net 到 DiT | U-Net 的结构与条件注入<br/>DiT 的 patchify、adaLN-Zero、scaling 结果（DiT 赢在哪）<br/>PixArt 的 cross-attn<br/>MMDiT 的双流 |
 | 四 | 文本编码器 | CLIP 文本塔 vs T5 vs LLM<br/>77 token 的限制<br/>多编码器拼接<br/>recaption 为什么是数据侧最重要的改进 |
 | 五 | 配方细节 | 多尺寸 / 多宽高比训练<br/>微条件（SDXL）<br/>分辨率平移<br/>数据过滤与美学分 |
 | 六 | 扩散的后训练 | 偏好对齐（Diffusion-DPO）<br/>奖励微调<br/>与 LLM 后训练的对照 |
@@ -161,6 +153,8 @@ Table: 像素空间与 latent 空间的代价对比
 Transformer 的 attention 成本随序列长度平方增长，262144 个 token 的 attention 是 4096 个的 4096 倍——像素空间的 DiT 根本跑不起来。
 
 Rombach 等 2022（Latent Diffusion Models）的观察：图像生成的"感知压缩"与"语义压缩"可以分开。前者（去掉人眼不分辨的高频细节）是一个确定性的、容易学的任务，用[自编码器](# "tip: autoencoder：两个网络，编码器把输入压成一个短向量（latent），解码器从短向量重建输入，训练目标是重建误差最小。VAE（variational autoencoder）在此基础上让 latent 服从一个概率分布并加 KL 正则")一次完成；后者（学分布、生成结构与内容）是难的任务，交给扩散——在压缩后的空间里做。
+
+一张 $$1024^2$$ 图的三百万个像素里，决定"这是什么"的是低频的结构与中频的纹理，最高频的细节（噪点、精确的边缘位置）人眼几乎不分辨，却占了像素空间扩散最后几十步的全部工作。VAE 把这部分交给一个确定性的解码器（一次前向重建细节），扩散只在 $$48\times$$ 更小的 latent 上做语义与结构。Rombach 等 2022 的实验：latent 扩散用 1/10 的训练算力达到像素扩散的 FID，采样快 10 倍以上。代价是 VAE 的瓶颈：它重建不出的东西扩散模型也生成不出（第 4、5 节）。
 
 ### 2. 缩小版的 latent diffusion：PCA 当 VAE，16 维里做扩散
 
@@ -230,7 +224,7 @@ REPA（Yu 等 2024）发现让 DiT 的中间表示对齐一个预训练视觉编
 
 SD 的 U-Net：编码路径逐级下采样（$$64 \to 32 \to 16 \to 8$$），解码路径逐级上采样，同尺度之间有跳连；每级是若干 ResBlock（卷积）+ Transformer block（self-attention 在空间位置上 + cross-attention 到文本 embedding）。时间步 $$t$$ 经正弦编码与 MLP 后**加**到每个 ResBlock 的特征上；文本经 cross-attention 注入。860M 参数里 attention 占大头，且 $$64^2$$ 尺度上的 self-attention（4096 个位置）是最贵的部分——SDXL 把 attention 移到 $$32^2$$ 与 $$16^2$$ 尺度以降低成本。
 
-U-Net 的优势是多尺度的归纳偏置（卷积擅长局部纹理、跳连保留细节），在数据少、模型小时有效。劣势：结构复杂、难以系统地放大（放大哪一级？加多少 block？）、算力分配不均（高分辨率层只有卷积、低分辨率层才有 attention）。
+U-Net 的优势是多尺度的归纳偏置（卷积擅长局部纹理、跳连保留细节），在数据少、模型小时有效，在大规模上反成限制。劣势：结构复杂、难以按 LLM 的方式系统地放大（放大哪一级？加多少 block？）、算力分配不均（高分辨率层只有卷积、低分辨率层才有 attention，算力不容易均匀地花在所有位置的全局交互上）。
 
 ### 2. DiT：patchify + adaLN-Zero
 
@@ -242,7 +236,7 @@ $$
 
 读法：[LayerNorm](# "tip: 层归一化：把一个向量减均值、除标准差，再乘一个缩放 γ、加一个平移 β。普通的 LN 里 γ、β 是固定的可学习参数；adaLN 让它们随条件变——同一个网络在 t = 900 与 t = 10 时表现得像两个不同的网络") 的缩放 $$\gamma$$ 与平移 $$\beta$$ 不再是固定参数，而是由"现在是第几步、要生成什么类别"算出来的；$$\alpha$$ 是残差分支的开关，控制这一层的输出加进去多少。"Zero"指 $$\alpha$$ 的 MLP 初始化为零——每个 block 初始是恒等映射，训练稳定（与 GPT-2 的残差缩放初始化同理）。上一篇的 toy MLP 把时间 $$t$$ 编码后直接拼在输入上，是最简陋的条件注入；adaLN 是让条件在每一层都能调节网络行为的精细版本。相比把条件作为额外 token 拼进序列（in-context）或 cross-attention，adaLN 更便宜（不增加序列长度、不增加 attention）且效果最好。
 
-**scaling 结果**：DiT-S/B/L/XL × patch 8/4/2 共 12 个配置，FID 与前向 GFLOPs 的关系是一条平滑的曲线——**同样的 GFLOPs 无论怎么分配（更深、更宽、更小的 patch）FID 接近**。DiT-XL/2（675M，119 GFLOPs）在 ImageNet $$256^2$$ 上 FID 2.27，当时的 SOTA。这条 scaling 曲线是 DiT 取代 U-Net 的根本原因：它告诉工程师"要更好就加算力"，而 U-Net 没有这样简单的规律。
+**scaling 结果**：DiT-S/B/L/XL × patch 8/4/2 共 12 个配置，FID 与前向 GFLOPs 的关系是一条平滑的曲线——**同样的 GFLOPs 无论怎么分配（更深、更宽、更小的 patch）FID 接近**。DiT-XL/2（675M，119 GFLOPs）在 ImageNet $$256^2$$ 上 FID 2.27，当时的 SOTA。这条 scaling 曲线是 DiT 取代 U-Net 的根本原因：它告诉工程师"要更好就加算力"，而 U-Net 没有这样简单的规律。FID 与参数量、深度、宽度、patch 大小的具体分配无关、只看总算力，这是 LLM 的 scaling law 在扩散上的重现。
 
 ### 3. PixArt：DiT + 文本
 
@@ -250,7 +244,7 @@ DiT 的原始版本只有类别条件。PixArt-α（Chen 等 2023）加 cross-at
 
 ### 4. MMDiT：双流
 
-SD3（Esser 等 2024）的 MMDiT 让文本与图像 token 在**同一个 self-attention** 里交互，而不是文本作为 cross-attention 的 key / value：
+SD3（Esser 等 2024）的 MMDiT 让文本与图像 token 在**同一个 self-attention** 里交互，而不是文本作为 cross-attention 的 key / value——cross-attention 只是一条旁路，同一个 attention 里文本与图像的交互更深：
 
 - 文本 token（来自 T5 与 CLIP，投影到 $$d$$）与图像 patch token 拼成一个序列。
 - 每个 block 里，两种 token 有**各自的**权重（各自的 QKV 投影、MLP、adaLN）——"双流"——但 attention 是在拼接后的序列上**联合**计算的（Q、K、V 拼接后做一次 attention）。
@@ -345,7 +339,7 @@ $$
 
 Table: 主流文生图模型的采样算力与时间
 
-对比 LLM：7B 模型生成 1000 token 约 14 TFLOPs、batch 1 时 20–30 秒（memory-bound，每步读 14 GB 权重）。FLUX 一张图是它的 200 倍 FLOPs、时间却只有一半——**扩散的每步是 4096 个 token 的并行前向**（一次大 batch 的 GEMM，MFU 可到 50% 以上），LLM 的每步是 1 个 token（MFU ~1%）。
+对比 LLM：7B 模型生成 1000 token 约 14 TFLOPs、batch 1 时 20–30 秒（memory-bound，每步读 14 GB 权重）。扩散一张图的 FLOPs 是它的 5–200 倍，时间却相近或更短：FLUX.1-dev（guidance 蒸馏，无需 CFG 的 ×2）约 $$2 \times 12B \times 4096 \times 28 \approx 2.8$$ PFLOPs，是它的 200 倍，时间却只有一半——**扩散的每步是 4096 个 token 的并行前向**（一次大 batch 的 GEMM，MFU 可到 50% 以上），LLM 的每步是 1 个 token（MFU ~1%）。
 
 ### 3. 对服务系统的含义
 
@@ -493,4 +487,4 @@ Table: Latent diffusion 与 DiT 的规则小结
 
 [^q0]: 因为像素空间的扩散把大部分算力花在人眼不分辨的高频细节上，而 VAE 能用一次确定性的解码重建这些细节——扩散只需在 48 倍小的空间里学语义与结构，训练算力降一个量级；代价是 VAE 的瓶颈，SD3 用 16 通道放宽它。详见[第二章](#二latent-diffusion)。
 [^q1]: 赢在 **scaling**：把 latent 切成 patch 用标准 Transformer 处理后，FID 随 GFLOPs 平滑下降、与参数怎么分配无关，工程师知道「加算力就变好」，而 U-Net 的多尺度结构没有这样的规律；MMDiT 进一步让文本 token 进入同一个 attention 与图像深度交互。详见[第三章](#三从-u-net-到-dit)。
-[^q2]: 一张 FLUX 图是 2.8 PFLOPs、一次 7B LLM 回答是 14 TFLOPs，相差 200 倍，时间却相近——因为扩散每步是 4096 个 token 的并行前向、compute-bound、MFU 高，LLM 每步是 1 个 token、memory-bound、MFU 1%；所以扩散没有自回归的 KV cache、不需要 token 级 continuous batching，它的加速手段是把 50 步蒸成 4 步。详见[第七章](#七成本结构)、[第八章](#八采样加速)。详见[第六章](#八采样加速)、[第七章](#七成本结构)。
+[^q2]: 一张 FLUX 图是 2.8 PFLOPs、一次 7B LLM 回答是 14 TFLOPs，相差 200 倍，时间却相近——因为扩散每步是 4096 个 token 的并行前向、compute-bound、MFU 高，LLM 每步是 1 个 token、memory-bound、MFU 1%；所以扩散没有自回归的 KV cache、不需要 token 级 continuous batching，它的加速手段是把 50 步蒸成 4 步。详见[第七章](#七成本结构)、[第八章](#八采样加速)。
