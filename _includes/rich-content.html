@@ -48,7 +48,111 @@
         for (var p = cluster.parentNode; p && p !== svg; p = p.parentNode) {
           if (p.classList && p.classList.contains('root')) { root = p; break; }
         }
+        label.__cluster = cluster;
         root.appendChild(label);
+      });
+      clearClusterTitles(svg);
+    }
+
+    /*
+     * An edge from outside a subgraph to a box inside it gets its label at
+     * the midpoint, which is often the subgraph's title row: the two texts
+     * then touch or overlap. For each title hit by an edge label: move the
+     * label up so it sits just above the subgraph's top border; if that spot
+     * is taken, slide the title to the left or right end of its row; if
+     * neither works, draw the label over the title. Geometry comes from the
+     * SVG attributes (Mermaid positions everything with translate()), so it
+     * also works for diagrams that are not displayed yet (folded sections,
+     * later slides).
+     */
+    function clearClusterTitles(svg) {
+      function shift(el) {
+        var x = 0, y = 0;
+        for (var p = el; p && p !== svg; p = p.parentNode) {
+          var m = /translate\(\s*([-\d.e]+)[ ,]+([-\d.e]+)/.exec((p.getAttribute && p.getAttribute('transform')) || '');
+          if (m) { x += +m[1]; y += +m[2]; }
+        }
+        return { x: x, y: y };
+      }
+      function box(el) {
+        // el: a rect or foreignObject; its x/y/width/height plus the translates above it
+        var w = +el.getAttribute('width') || 0, h = +el.getAttribute('height') || 0;
+        if (w < 1 || h < 1) return null;
+        var s = shift(el);
+        var x = s.x + (+el.getAttribute('x') || 0), y = s.y + (+el.getAttribute('y') || 0);
+        return { l: x, t: y, r: x + w, b: y + h };
+      }
+      function hit(a, b, pad) {
+        return a.l - pad < b.r && b.l < a.r + pad && a.t - pad < b.b && b.t < a.b + pad;
+      }
+      function moveBy(el, dx, dy) {
+        var t = el.getAttribute('transform') || '';
+        var m = /translate\(\s*([-\d.e]+)[ ,]+([-\d.e]+)\s*\)/.exec(t);
+        if (m) {
+          el.setAttribute('transform', t.replace(m[0], 'translate(' + (+m[1] + dx) + ', ' + (+m[2] + dy) + ')'));
+        } else {
+          el.setAttribute('transform', 'translate(' + dx + ', ' + dy + ') ' + t);
+        }
+      }
+      function first(el, sel) { return el.querySelector(sel); }
+
+      var labels = [];
+      Array.prototype.forEach.call(svg.querySelectorAll('g.edgeLabel'), function (g) {
+        var fo = first(g, 'foreignObject');
+        var b = fo && box(fo);
+        if (b) labels.push({ g: g, fo: fo, b: b });
+      });
+      if (!labels.length) return;
+      var nodes = [];
+      Array.prototype.forEach.call(svg.querySelectorAll('g.node'), function (g) {
+        var shape = first(g, 'rect, polygon, path, circle');
+        var b = shape && shape.tagName === 'rect' ? box(shape) : null;
+        if (!b && shape && shape.getAttribute('points')) {
+          var xs = [], ys = [];
+          shape.getAttribute('points').trim().split(/[\s]+/).forEach(function (pt) {
+            var c = pt.split(','); xs.push(+c[0]); ys.push(+c[1]);
+          });
+          var s = shift(shape);
+          b = { l: s.x + Math.min.apply(null, xs), r: s.x + Math.max.apply(null, xs),
+                t: s.y + Math.min.apply(null, ys), b: s.y + Math.max.apply(null, ys) };
+        }
+        if (!b) { var fo = first(g, 'foreignObject'); b = fo && box(fo); }
+        if (b) nodes.push(b);
+      });
+      var titles = [];
+      Array.prototype.forEach.call(svg.querySelectorAll('g.cluster'), function (cluster) {
+        var rect = first(cluster, 'rect');
+        var label = first(cluster, '.cluster-label') ||
+          Array.prototype.filter.call(svg.querySelectorAll('.cluster-label'), function (l) {
+            return l.__cluster === cluster;
+          })[0];
+        var fo = label && first(label, 'foreignObject');
+        var tb = fo && box(fo), rb = rect && box(rect);
+        if (tb && rb) titles.push({ label: label, b: tb, rect: rb });
+      });
+
+      function free(b, skip) {
+        if (nodes.some(function (n) { return hit(b, n, 2); })) return false;
+        if (titles.some(function (t) { return t !== skip && hit(b, t.b, 2); })) return false;
+        return !labels.some(function (o) { return o !== skip && hit(b, o.b, 2); });
+      }
+
+      titles.forEach(function (t) {
+        var over = labels.filter(function (o) { return hit(t.b, o.b, 2); });
+        var stuck = [];
+        over.forEach(function (o) {
+          var dy = t.rect.t - 4 - o.b.b;
+          var nb = { l: o.b.l, r: o.b.r, t: o.b.t + dy, b: o.b.b + dy };
+          if (dy < 0 && free(nb, o)) { moveBy(o.g, 0, dy); o.b = nb; } else stuck.push(o);
+        });
+        if (!stuck.length) return;
+        var w = t.b.r - t.b.l;
+        var slid = [t.rect.l + 8 - t.b.l, t.rect.r - 8 - w - t.b.l].some(function (dx) {
+          var nb = { l: t.b.l + dx, r: t.b.r + dx, t: t.b.t, b: t.b.b };
+          if (Math.abs(dx) < 1 || stuck.some(function (o) { return hit(nb, o.b, 2); })) return false;
+          moveBy(t.label, dx, 0); t.b = nb; return true;
+        });
+        if (!slid) stuck.forEach(function (o) { t.label.parentNode.appendChild(o.g); });
       });
     }
 
