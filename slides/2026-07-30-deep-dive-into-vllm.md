@@ -591,6 +591,16 @@ flowchart TB
 
 <!-- v -->
 
+### Prefix Cache 走一遍：五个请求共用一段 system prompt
+
+![五个请求走过 block_size 为 4 的块池：块表、哈希表与 free_block_queue 的逐时刻快照](/img/in-post/kv-cache-memory-core-prefix-walk-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /kv-cache-memory-core.html 四.3，原文里这张图可以逐步播放。block_size 4，可分配块 1–8，system prompt 2 个整块（h1、h2）。B 命中 h1 h2，touch 后块 1、2 的 ref_cnt 为 2；A 完成按 4 3 2 1 反序归还，没 hash 的块 4 插到 head、带 hash 的块 3 追加到 tail；C 命中 h1 h2 h3A，块 3 从链表里摘出，新块取块 4；D 要 4 块取走 6 7 8 5，取块 5 时删掉 h3B；E 只命中 2 块、还要 2 块而空闲为 0，`allocate_slots` 返回 None。
+</aside>
+
+<!-- v -->
+
 ### 混合 KV：滑窗组只留窗口里的块
 
 ![同一个请求在全注意力组和滑窗组里的块表随时间的变化](/img/in-post/kv-cache-memory-core-hybrid-block-tables.svg){: style="max-height: 400px"}
@@ -779,6 +789,16 @@ flowchart TB
 
 <aside class="notes" markdown="1">
 原文：[/prefill-decode-disaggregation.html](/prefill-decode-disaggregation.html)。分离后 P、D 两侧仍各自管理本地计算与内存；Connector 管状态交接，外围编排连接请求与池级资源。
+</aside>
+
+<!-- v -->
+
+### 一次交接的时间线：可寻址不等于可读，算完不等于可回收
+
+![PD 分离一次 NIXL pull 交接：P 源块、KV 传输与 D 目标块和请求状态的逐时刻变化](/img/in-post/prefill-decode-disaggregation-handoff-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /prefill-decode-disaggregation.html 三.1.3，原文里这张图可以逐步播放。prompt 40 token、block_size 16，3 块：P 的源块 17 18 19 从 t1 保留到 t6；D 在 t2 分到 5 6 7、请求进入 `WAITING_FOR_REMOTE_KVS`，READ 完成（t4）才可读；`_update_waiting_for_remote_kv` 把 `num_computed_tokens` 从 40 退到 39，状态改回 `WAITING`（抢占过的改回 `PREEMPTED`），t5 重算第 40 个 token 得到首 token。t2～t6 同一份 KV 同时占两侧显存。
 </aside>
 
 ---

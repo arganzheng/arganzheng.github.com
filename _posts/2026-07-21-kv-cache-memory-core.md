@@ -463,12 +463,14 @@ hit_length = len(computed_blocks) * block_size
 | t2 | A 继续 decode：第 12 个 token 写满块 3，登记 h3A<br/>第 13 个 token 新分块 4 | A：1 2 3 4 | + h3A→3 | 5 6 7 8 |
 | t3 | B 到达：S + b1 b2，共 10 token<br/>上限 9 token → 最多查 2 块，h1、h2 都命中<br/>需 1 个新块 + 0 个空闲命中块，容量够<br/>touch 块 1、2（ref_cnt 2），新分块 5 | A：1 2 3 4<br/>B：1 2 5 | 不变 | 6 7 8 |
 | t4 | A 完成，按 4 3 2 1 反序归还<br/>块 4 没有 hash → 插到 head<br/>块 3 有 hash → 追加到 tail<br/>块 1、2 还被 B 用（ref_cnt 1） | B：1 2 5 | 不变 | 4 6 7 8 3* |
-| t5 | C 到达（A 那段对话的下一轮）：S + a1..a4 + c1，共 13 token<br/>h1 h2 h3A 全中，12 个 token 免算<br/>需 1 个新块 + 1 个空闲命中块（块 3）= 2 ≤ 5<br/>块 3 从链表中间摘出；新块取 head 的块 4，它没有 hash，无需驱逐 | B：1 2 5<br/>C：1 2 3 4 | 不变 | 6 7 8 |
+| t5 | C 到达（A 那段对话的下一轮）：S + a1..a4 + c1，共 13 token<br/>h1 h2 h3A 全中，12 个 token 免算<br/>需 1 个新块 + 1 个空闲命中块（块 3）= 2 ≤ 5<br/>块 3 直接从链表里摘出（它此刻在 tail，摘哪一块都是 O(1)）；新块取 head 的块 4，它没有 hash，无需驱逐 | B：1 2 5<br/>C：1 2 3 4 | 不变 | 6 7 8 |
 | t6 | B 完成（13 token，KV 写到第 12 个，块 5 已写满并登记 h3B）<br/>按 5 2 1 反序归还：块 5 追加到 tail，块 1、2 还被 C 用 | C：1 2 3 4 | + h3B→5 | 6 7 8 5* |
-| t7 | D 到达：前缀完全不同的 14 token，要 4 块<br/>popleft 6 7 8 5*；分到块 5 时摘掉 h3B | C：1 2 3 4<br/>D：6 7 8 5 | h1 h2 h3A<br/>（h3B 被驱逐） | 空 |
+| t7 | D 到达：前缀完全不同的 14 token，要 4 块<br/>popleft 6 7 8 5*；分到块 5 时摘掉 h3B<br/>`cache_blocks` 登记 D 的 3 个满块 | C：1 2 3 4<br/>D：6 7 8 5 | − h3B（被驱逐）<br/>+ hD1→6、hD2→7、hD3→8 | 空 |
 | t8 | E 到达（B 那段对话的下一轮）：S + b1..b4 + e1，共 13 token<br/>h1、h2 命中，h3B 未命中<br/>还要 2 个新块，空闲 0 → `allocate_slots` 返回 None，E 等待 | 不变 | 不变 | 空 |
 
 Table: block_size 为 4 的块池上，五个请求的 Prefix Cache 状态
+
+{% include anim.html name="kv-cache-memory-core-prefix-walk-steps" title="五个请求走过块池时，块表、哈希表与 free_block_queue 的逐步演示（block_size 为 4，可分配块 1–8）" %}
 
 **说明**：
 

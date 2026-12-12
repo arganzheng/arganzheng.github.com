@@ -377,6 +377,8 @@ P 的 block 17 和 D 的 block 17 只是各自池里的编号，不代表同一�
 
 Table: 一次交接的三条时间线：P、KV 传输、D
 
+{% include anim.html name="prefill-decode-disaggregation-handoff-steps" title="一次 NIXL pull 交接中 P 源块、KV 传输与 D 目标块和请求状态的逐步演示（prompt 40 token，block_size 16，3 块）" %}
+
 Decode 最早在 t5 开始；P 的源块到 t6 才释放：两侧同时占着这份 KV。P 在 t1 就已经“做完了”，源块却要一直保留到 t6；D 在 t2 就拿到了目标块，却要到 t4 才能读、t5 才能算。t2～t6 这段时间内，同一份 KV 同时占用 P 与 D 的显存，这就是后文容量模型里“待交接 KV”与“接收预留”两项的来源。
 
 这几条约束解释了为什么普通的“调用 P，然后调用 D”还不够。RPC 编排连接的是服务调用，Connector 还要连接显存状态的有效期。
@@ -705,7 +707,7 @@ Worker 通过 `get_finished()` 等入口提供完成信息，放入 `KVConnector
 
 这些字段表达的是 Connector 对上层提供的生命周期语义，不是同一种成功凭证。正常 READ 完成后，P 需要收到远端不再依赖源块的通知；但在本版本的 NIXL 中，**租约过期也会进入 `finished_sending`**，不能把这个集合里的每个请求都解释为远端已成功且安全地读完。
 
-Scheduler 的 `_try_promote_blocked_waiting_request()` 检查接收完成集合，调用 `_update_waiting_for_remote_kv()`。成功路径可将有效块登记为本地缓存；只有配置启用相应缓存机制时，后续请求才能通过该缓存复用。
+Scheduler 的 `_try_promote_blocked_waiting_request()` 检查接收完成集合，调用 `_update_waiting_for_remote_kv()`，再把状态从 `WAITING_FOR_REMOTE_KVS` 改回 `WAITING`；请求之前被抢占过（`num_preemptions` 非零）则改回 `PREEMPTED`。成功路径可将有效块登记为本地缓存；只有配置启用相应缓存机制时，后续请求才能通过该缓存复用。
 
 对于完整 prompt 命中，源码有这个处理：
 
