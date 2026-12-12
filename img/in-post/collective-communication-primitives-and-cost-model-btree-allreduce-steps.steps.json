@@ -1,0 +1,98 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "caption": "reduce 第 1 步：叶子 r1、r3 把自己的值发给 r2，r5、r7 发给 r6（叶子走 directSend，只发不收）。r2 = 3 + 2 + 4 = 9，r6 = 7 + 6 + 8 = 21：一个内部节点一步要从两个孩子各收一块。",
+   "code": "prims.directRecvReduceDirectSend(offset, offset, nelem);",
+   "show": [
+    "sum-2",
+    "sum-6"
+   ],
+   "merge": {
+    "sum-2": [
+     "own-2",
+     "own-1",
+     "own-3"
+    ],
+    "sum-6": [
+     "own-6",
+     "own-5",
+     "own-7"
+    ]
+   }
+  },
+  {
+   "caption": "第 2 步：r2、r6 把部分和发给 r4，r4 = 5 + 9 + 21 = 35。r4 同样从两个孩子各收一块，入向是出向的两倍。",
+   "code": "prims.directRecvReduceDirectSend(offset, offset, nelem);",
+   "show": [
+    "sum-4"
+   ],
+   "merge": {
+    "sum-4": [
+     "own-4",
+     "sum-2",
+     "sum-6"
+    ]
+   }
+  },
+  {
+   "caption": "第 3 步：r4 把 35 发给根 r0，r0 = 1 + 35 = 36，即 1 + 2 + … + 8。根只有一个孩子，收完直接写出结果并开始往下发。",
+   "code": "prims.directRecvReduceCopyDirectSend(offset, offset, nelem, /*doPost=*/true);",
+   "show": [
+    "sum-0"
+   ],
+   "merge": {
+    "sum-0": [
+     "own-0",
+     "sum-4"
+    ]
+   }
+  },
+  {
+   "caption": "broadcast 第 1 步：r0 把结果 36 发给 r4。broadcast 阶段只拷贝不相加。",
+   "code": "prims.directRecvCopyDirectSend(offset, offset, nelem);",
+   "show": [
+    "bc-0",
+    "bc-4"
+   ],
+   "move": {
+    "bc-0": "sum-0",
+    "bc-4": "sum-0"
+   }
+  },
+  {
+   "caption": "第 2 步：r4 把 36 同时发给 r2 和 r6：一块收进来、两块发出去，出向是入向的两倍。",
+   "code": "prims.directRecvCopyDirectSend(offset, offset, nelem);",
+   "show": [
+    "bc-2",
+    "bc-6"
+   ],
+   "move": {
+    "bc-2": "bc-4",
+    "bc-6": "bc-4"
+   }
+  },
+  {
+   "caption": "第 3 步：r2 发给 r1、r3，r6 发给 r5、r7，叶子只收不发。6 步之后 8 个 rank 都是 36，步数是 2 log₂ 8 = 6，ring 要 14 步。",
+   "code": "prims.directRecv(offset, nelem);",
+   "show": [
+    "bc-1",
+    "bc-3",
+    "bc-5",
+    "bc-7"
+   ],
+   "move": {
+    "bc-1": "bc-2",
+    "bc-3": "bc-2",
+    "bc-5": "bc-6",
+    "bc-7": "bc-6"
+   }
+  },
+  {
+   "caption": "链路负载：内部节点在 reduce 阶段入向 2 块、broadcast 阶段出向 2 块，叶子在两个阶段各有一个方向空着。数据量为 S 时瓶颈方向合计 4S，带宽项 4S / β，是 ring 的两倍。",
+   "show": [
+    "tally"
+   ]
+  }
+ ]
+}

@@ -426,11 +426,11 @@ ring 的思想是把 rank 0 的活分给所有人：数据切成 $$n$$ 块，每
 
 Table: ring reduce_scatter 初始状态：4 个 rank 各 4 块
 
-规则：第 $$s$$ 步（$$s = 1, \dots, n-1$$）rank $$r$$ 把自己手上第 $$(r - s + 1) \bmod n$$ 块的**当前部分和**发给下游，同时从上游收到第 $$(r - s) \bmod n$$ 块的部分和，加到自己那块上。用 `{0,1}` 表示"已累加了 rank 0 和 rank 1 的贡献"：
+规则：第 $$s$$ 步（$$s = 1, \dots, n-1$$）rank $$r$$ 把自己手上第 $$(r - s + 1) \bmod n$$ 块的**当前部分和**发给下游，同时从上游收到第 $$(r - s) \bmod n$$ 块的部分和，加到自己那块上。
 
-![reduce_scatter 第 1–3 步：部分和沿环传递。箭头上是发给下游的块和它的部分和，方框里是收到后更新的那一块；第 3 步后每个 rank 各有一块完整](/img/in-post/collective-communication-primitives-and-cost-model-ring-reduce-scatter-steps.svg)
+{% include anim.html name="collective-communication-primitives-and-cost-model-ring-allreduce-steps" title="ring all_reduce 的逐步演示（缩小为 4 个 rank × 4 块、每块 1 个数）：reduce_scatter 3 步，all_gather 3 步" %}
 
-上面每步只列了发生变化的那一块。把第 3 步结束时 4 个 rank 手上全部 16 块的状态摊开看，能看出 ring 的流水线结构——每一列（同一块）在 4 个 rank 上恰好是 1、2、3、4 份贡献的"阶梯"，完整的那份落在对角线上：
+动画里 rank r 第 k 块的值取 4r + k + 1，每一行只画这一步有变化的那一块；第 4–6 步是下一节的 all_gather。用 `{0,1}` 表示"已累加了 rank 0 和 rank 1 的贡献"，把第 3 步结束时 4 个 rank 手上全部 16 块的状态摊开看，能看出 ring 的流水线结构——每一列（同一块）在 4 个 rank 上恰好是 1、2、3、4 份贡献的"阶梯"，完整的那份落在对角线上：
 
 ![第 3 步结束时 16 块的完整状态：阶梯与对角线。底色越深累加的 rank 越多，✓ 为已含全部 4 个 rank 贡献的块](/img/in-post/collective-communication-primitives-and-cost-model-ring-reduce-scatter-state.svg)
 
@@ -445,11 +445,7 @@ $$
 
 ### 3. all_gather 阶段
 
-接下来的 $$n-1$$ 步，每个 rank 把手上刚完成的那块沿环传下去，收到的完整块直接覆盖本地对应位置（不再归约），再把它继续传给下游：
-
-![all_gather 第 4–6 步：完整块沿环覆盖。箭头上是发给下游的完整块，方框里是这一步结束时持有的完整块，第 6 步 all_reduce 完成](/img/in-post/collective-communication-primitives-and-cost-model-ring-all-gather-steps.svg)
-
-用 rank × 块 的网格看这三步，完整块（#）从 reduce_scatter 留下的对角线开始，每步沿环向下游多铺一格，直到铺满：
+接下来的 $$n-1$$ 步，每个 rank 把手上刚完成的那块沿环传下去，收到的完整块直接覆盖本地对应位置（不再归约），再把它继续传给下游，即上面动画的第 4–6 步。用 rank × 块 的网格看这三步，完整块（#）从 reduce_scatter 留下的对角线开始，每步沿环向下游多铺一格，直到铺满：
 
 ![rank × 块网格：完整块从对角线铺满。第 3、4、5、6 步后的状态，深绿为这一步新收到的块](/img/in-post/collective-communication-primitives-and-cost-model-ring-all-gather-grid.svg)
 
@@ -541,6 +537,8 @@ ring 的延迟随 $$n$$ 线性增长，因为环上每一步只能把信息往�
 - 这是 NCCL 实际使用的形状：rank 0 为根、只有一个孩子，其余节点按编号二进制里最低位 1 的位置决定层级；奇数 rank 全是叶子
 
 步数 $$2\lceil\log_2 n\rceil$$：8 卡 6 步（对 14 步），1024 卡 20 步（对 2046 步）。1024 卡、α = 10 µs 时延迟项从 20 ms 降到 200 µs，差 100 倍。这是 tree 存在的全部理由。
+
+{% include anim.html name="collective-communication-primitives-and-cost-model-btree-allreduce-steps" title="二叉树 all_reduce 的逐步演示（缩小为 8 个 rank、每个 rank 1 个数）：reduce 3 步，broadcast 3 步" %}
 
 ### 2. 朴素二叉树的带宽账：为什么只有一半
 

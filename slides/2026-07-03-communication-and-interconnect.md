@@ -185,6 +185,26 @@ flowchart LR
 
 <!-- v -->
 
+### ring all_reduce：3 步 reduce_scatter + 3 步 all_gather
+
+![ring all_reduce：缩小成 4 个 rank × 4 块](/img/in-post/collective-communication-primitives-and-cost-model-ring-allreduce-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /collective-communication-primitives-and-cost-model.html 五.2–五.3，原文里这张图可以逐步播放。4 个 rank，rank r 第 k 块取 4r + k + 1：reduce_scatter 第 s 步 rank r 发第 (r − s + 1) mod 4 块的部分和，下游加上自己那块，3 步后 rank r 持有完整的第 (r + 1) mod 4 块；all_gather 3 步把完整块沿环传下去，4 个 rank 都得到 [28, 32, 36, 40]。每个 rank 每步收发各 S/4，共 1.5 S = 2(n − 1)/n · S，n = 8 时 1.75 S。
+</aside>
+
+<!-- v -->
+
+### 二叉树 all_reduce：内部节点一个方向扛 2S
+
+![二叉树 all_reduce：缩小成 8 个 rank、每个 rank 1 个数](/img/in-post/collective-communication-primitives-and-cost-model-btree-allreduce-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /collective-communication-primitives-and-cost-model.html 六.1–六.2，原文里这张图可以逐步播放。树形是 NCCL 2.28.9 `ncclGetBtree` 给 8 个 rank 建的那棵，rank r 的值取 r + 1：reduce 3 步 r2 = 9、r6 = 21、r4 = 35、r0 = 36，broadcast 3 步原路发回。内部节点 reduce 阶段入向 2 块、broadcast 阶段出向 2 块，带宽项 4S / β，是 ring 的两倍；NCCL 默认 `runTreeSplit` 一半线程 reduce、一半 broadcast，按块流水同时进行，图里按阶段拆开画。
+</aside>
+
+<!-- v -->
+
 ### ring 与 tree：卡数一多，小消息差 100 倍
 
 **1 GB 时两者接近，64 KB 时 ring 随 n 线性涨、tree 按 log₂ n 涨**
