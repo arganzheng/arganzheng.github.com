@@ -35,20 +35,10 @@ updated: 2026-12-04
 %% 图：本篇主线：从逐 Pod 调度的死锁出发，经两条 gang 与配额路线、拓扑与抢占、任务表达与对照，回答借用、抢占、等待
 flowchart TB
     C2["<b>为什么会死锁（第二章）</b><br/>• 逐 Pod 调度的时间线<br/>• gang 的定义与 minMember"]
-    subgraph GR["gang 与配额的两条路线（第三至五章）"]
-        direction TB
-        C3["<b>Volcano（第三章）</b><br/>• Job → PodGroup → Queue<br/>• Session、action 与 plugin 流水线"]
-        C4["<b>Kueue（第四章）</b><br/>• Workload → LocalQueue → ClusterQueue<br/>• cohort 借用、suspend、抢占策略"]
-        C5["<b>两种哲学的对比（第五章）</b><br/>• 拦在 Pod 存在之后 vs 之前<br/>• 什么场景选哪个"]
-        C3 -->|"换一个调度器之外的做法"| C4
-        C4 -->|"两条路线放在一起比"| C5
-    end
-    subgraph GN["另两条需求（第六、七章）"]
-        direction TB
-        C6["<b>拓扑感知调度（第六章）</b><br/>• Kueue TAS、Volcano HyperNode<br/>• 标签从哪里来"]
-        C7["<b>抢占、优先级与 checkpoint（第七章）</b><br/>• 抢占的代价模型<br/>• 三层优先级的交互"]
-        C6 -->|"凑齐了也放对了，还会被踢走"| C7
-    end
+    GR["<b>gang 与配额的两条路线（第三、四章）</b><br/>• Volcano（第三章）<br/>◦ Job → PodGroup → Queue<br/>◦ Session、action 与 plugin 流水线<br/>• Kueue（第四章）<br/>◦ Workload → LocalQueue → ClusterQueue<br/>◦ cohort 借用、suspend、抢占策略"]
+    C5["<b>两种哲学的对比（第五章）</b><br/>• 拦在 Pod 存在之后 vs 之前<br/>• 什么场景选哪个"]
+    GR -->|"两条路线放在一起比"| C5
+    GN["<b>另两条需求（第六、七章）</b><br/>• 拓扑感知调度（第六章）<br/>◦ Kueue TAS、Volcano HyperNode<br/>◦ 标签从哪里来<br/>• 抢占、优先级与 checkpoint（第七章）<br/>◦ 抢占的代价模型<br/>◦ 三层优先级的交互"]
     subgraph GT["任务表达与对照（第八、九章）"]
         direction TB
         C8["<b>Kubeflow Trainer（第八章）</b><br/>• TrainJob、TrainingRuntime、JobSet<br/>• 与 Volcano、Kueue 的对接"]
@@ -58,9 +48,9 @@ flowchart TB
     C10["<b>回答核心问题（第十章）</b><br/>借用、抢占、等待在三个系统里各怎样"]
     C11["<b>代价与边界（第十一章）</b><br/>每个机制引入的新问题"]
     C12["<b>实践（第十二章）</b><br/>• Kueue 两队列 cohort、TrainJob<br/>• Volcano 对照、从 suspended 到 admitted"]
-    C2 -->|"gang 必须在调度器层面做"| C3
-    C5 -->|"同时性之外，还要放得近、被踢得少"| C6
-    C7 -->|"用户提交的作业怎样变成这些对象"| C8
+    C2 -->|"gang 必须在调度器层面做"| GR
+    C5 -->|"同时性之外，还要放得近、被踢得少"| GN
+    GN -->|"用户提交的作业怎样变成这些对象"| C8
     C9 -->|"三个系统放在一起回答"| C10
     C10 -->|"每个机制要付什么"| C11
     C11 -->|"在 mini-platform 里跑一遍"| C12
@@ -70,8 +60,8 @@ flowchart TB
     classDef expr fill:#fff3e0,stroke:#ef6c00;
     classDef wrap fill:#f5f5f5,stroke:#616161;
     class C2 why;
-    class C3,C4,C5 route;
-    class C6,C7 need;
+    class GR,C5 route;
+    class GN need;
     class C8,C9 expr;
     class C10,C11,C12 wrap;
 ```

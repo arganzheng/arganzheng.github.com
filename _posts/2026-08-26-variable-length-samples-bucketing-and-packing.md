@@ -33,14 +33,7 @@ LLM 训练里，样本的形状不是问题：预训练把文档流切成一段�
 %% 图：本篇主线：从样本形状不齐到各卡一样忙
 flowchart TB
     C2["<b>形状不齐从哪来（第二章）</b><br/>• 图像：token 数随面积，256 到 4,096<br/>• 视频：再乘时长，1,560 到 75,600<br/>• VLM：图像数乘原始分辨率，0 到上万"]
-    subgraph WAYS["处理形状不齐的三种办法（第三至五章）"]
-        direction TB
-        C3["<b>统一裁成方块（第三章）</b><br/>• torchtitan FLUX：短边缩到 256，长边随机裁<br/>• 张量规整、各卡等量，代价是构图与宽高比"]
-        C4["<b>分桶（第四章）</b><br/>• diffusers：11 个等像素预算的宽高比桶<br/>• 各桶 token 数相差不到 1.2%，各卡近似等量<br/>• 桶越细，缓冲区越大、冷门桶越难凑满"]
-        C5["<b>序列打包（第五章）</b><br/>• Energon 每个进程攒一批候选，FFD 装箱<br/>• Qwen3-VL 与 Wan 的配方：一包是一个 micro-batch"]
-        C3 -- "不丢构图：同形状放一起" --> C4
-        C4 -- "形状太多凑不满：拼成一条" --> C5
-    end
+    WAYS["<b>处理形状不齐的三种办法（第三至五章）</b><br/>• 统一裁成方块（第三章）<br/>◦ torchtitan FLUX：短边缩到 256，长边随机裁<br/>◦ 张量规整、各卡等量，代价是构图与宽高比<br/>• 分桶（第四章）<br/>◦ diffusers：11 个等像素预算的宽高比桶<br/>◦ 各桶 token 数相差不到 1.2%，各卡近似等量<br/>◦ 桶越细，缓冲区越大、冷门桶越难凑满<br/>• 序列打包（第五章）<br/>◦ Energon 每个进程攒一批候选，FFD 装箱<br/>◦ Qwen3-VL 与 Wan 的配方：一包是一个 micro-batch"]
     subgraph AFTER["打包之后补的两件事（第六、七章）"]
         direction TB
         C6["<b>文档边界与变长 attention（第六章）</b><br/>• cu_seqlens 与 cu_seqlens_padded，THD 布局<br/>• 视觉塔按帧一套，Wan 的 cross-attention 另一套"]
@@ -48,15 +41,15 @@ flowchart TB
         C6 -- "token 一样多，算量不一样" --> C7
     end
     C8["<b>三个框架的对照（第八章）</b><br/>• torchtitan、Megatron-Bridge、diffusers 各做到哪一步"]
-    C2 -- "最省事：全裁成一个形状" --> C3
-    C5 -- "拼起来的样本要隔开" --> C6
+    C2 -- "最省事：全裁成一个形状" --> WAYS
+    WAYS -- "拼起来的样本要隔开" --> C6
     C7 -- "三个框架各做到哪一步" --> C8
     classDef src fill:#fff3e0,stroke:#b45309;
     classDef ways fill:#e3f2fd,stroke:#1565c0;
     classDef after fill:#e8f5e9,stroke:#2e7d32;
     classDef cmp fill:#f5f5f5,stroke:#616161;
     class C2 src;
-    class C3,C4,C5 ways;
+    class WAYS ways;
     class C6,C7 after;
     class C8 cmp;
 ```

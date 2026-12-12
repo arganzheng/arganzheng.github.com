@@ -34,26 +34,17 @@ LLM serving 用多卡有两个理由：权重放不下（70B 的 140 GB 要切�
 %% 图：本篇主线：从多卡的目的出发，讲四种刀法，再补上 VAE 与权重分片，最后混合并行选型与实现对照
 flowchart TB
     C2["<b>多卡的目的（第二章）</b><br/>• 切一个请求为延迟，吞吐永远是 DP 最优<br/>• scaling 为什么不到线性"]
-    subgraph GK["四种刀法（第三到六章）"]
-        direction TB
-        C3["<b>张量并行（第三章）</b><br/>• 每层两次 all-reduce<br/>• 切权重是唯一优势"]
-        C4["<b>序列并行（第四章）</b><br/>• Ulysses 换 head，Ring 传 K / V<br/>• USP：两者的组合"]
-        C5["<b>CFG 并行与 data parallel（第五章）</b><br/>• 两个分支两组卡，每步交换一次预测<br/>• 8 卡 CFG 2 × Ulysses 4 的编组"]
-        C6["<b>PipeFusion 与 DistriFusion（第六章）</b><br/>• 用上一步的 K / V 代替本步通信<br/>• patch 级流水线"]
-        C3 -->|"通信最多，换成只在 attention 前后交换"| C4
-        C4 -->|"CFG 的两次前向本来就独立"| C5
-        C5 -->|"跨节点时 SP 的通信也太贵"| C6
-    end
+    GK["<b>四种刀法（第三到六章）</b><br/>• 张量并行（第三章）<br/>◦ 每层两次 all-reduce<br/>◦ 切权重是唯一优势<br/>• 序列并行（第四章）<br/>◦ Ulysses 换 head，Ring 传 K / V<br/>◦ USP：两者的组合<br/>• CFG 并行与 data parallel（第五章）<br/>◦ 两个分支两组卡，每步交换一次预测<br/>◦ 8 卡 CFG 2 × Ulysses 4 的编组<br/>• PipeFusion 与 DistriFusion（第六章）<br/>◦ 用上一步的 K / V 代替本步通信<br/>◦ patch 级流水线"]
     C7["<b>Parallel VAE 与 FSDP（第七章）</b><br/>• VAE 解码沿高度切条带<br/>• 权重分片作为显存策略"]
     C8["<b>混合并行与选型（第八章）</b><br/>• 各并行度的乘积 = 卡数<br/>• NVLink、PCIe、跨节点各用什么<br/>• 视频上 SP 是必需"]
     C9["<b>实现对照与实践（第九章）</b><br/>• 三个引擎的并行组<br/>• 实践建议"]
-    C2 -->|"先看 LLM 的做法为什么不划算"| C3
-    C6 -->|"DiT 之外：VAE 峰值与权重"| C7
+    C2 -->|"先看 LLM 的做法为什么不划算"| GK
+    GK -->|"DiT 之外：VAE 峰值与权重"| C7
     C7 -->|"几种切法乘起来配成卡数"| C8
     C8 -->|"各引擎里怎么配"| C9
     classDef gk fill:#e3f2fd,stroke:#1565c0;
     classDef other fill:#fff3e0,stroke:#ef6c00;
-    class C3,C4,C5,C6 gk;
+    class GK gk;
     class C2,C7,C8,C9 other;
 ```
 

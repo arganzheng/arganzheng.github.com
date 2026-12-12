@@ -38,12 +38,7 @@ flowchart TB
         C2 -->|"用四层指标定义三个数"| C3
         C3 -->|"这些数怎样收上来、留多久"| C4
     end
-    subgraph GW["两类负载（第五、六章）"]
-        direction TB
-        C5["<b>训练任务的可观测（第五章）</b><br/>• 任务级 GPU 时间线、每 rank step 时间<br/>• checkpoint 耗时与通信 / 计算比"]
-        C6["<b>推理服务的 SLO 与容量（第六章）</b><br/>• TTFT、TPOT 与 goodput<br/>• 从 SLO 反推容量"]
-        C5 -->|"换到推理服务"| C6
-    end
+    GW["<b>两类负载（第五、六章）</b><br/>• 训练任务的可观测（第五章）<br/>◦ 任务级 GPU 时间线、每 rank step 时间<br/>◦ checkpoint 耗时与通信 / 计算比<br/>• 推理服务的 SLO 与容量（第六章）<br/>◦ TTFT、TPOT 与 goodput<br/>◦ 从 SLO 反推容量"]
     subgraph GC["算账：成本与 FinOps（第七至九章）"]
         direction TB
         C7["<b>成本模型（第七章）</b><br/>• GPU 小时 × 单价、分摊维度<br/>• OpenCost、三种隐性成本"]
@@ -55,8 +50,8 @@ flowchart TB
     C10["<b>核心问题（第十章）</b><br/>50 个百分点的分解，每项对应哪一篇"]
     C11["<b>代价与边界（第十一章）</b><br/>采集开销、基数、归因误差"]
     C12["<b>实践（第十二章）</b><br/>mini-platform/obs/ 与 cost/"]
-    C4 -->|"管线上的数，分到两类负载上看"| C5
-    C6 -->|"从看见到算账"| C7
+    C4 -->|"管线上的数，分到两类负载上看"| GW
+    GW -->|"从看见到算账"| C7
     C9 -->|"用三段的数分解差距"| C10
     C10 -->|"这一层自己要付什么"| C11
     C11 -->|"在 mini-platform 里跑一遍"| C12
@@ -65,7 +60,7 @@ flowchart TB
     classDef cost fill:#fff3e0,stroke:#ef6c00;
     classDef wrap fill:#f5f5f5,stroke:#616161;
     class C2,C3,C4 see;
-    class C5,C6 wl;
+    class GW wl;
     class C7,C8,C9 cost;
     class C10,C11,C12 wrap;
 ```

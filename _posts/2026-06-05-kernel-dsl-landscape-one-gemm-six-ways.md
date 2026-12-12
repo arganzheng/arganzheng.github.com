@@ -29,33 +29,23 @@ date: 2026-06-05
 %% 图：本篇主线：从一个 GEMM 的七个决定，到六种写法各自接手哪些，再到怎么选
 flowchart TB
     C2["<b>同一个 GEMM 的七个决定（第二章）</b><br/>• tile、线程映射、搬运、swizzle、fragment、mma、流水<br/>• CUDA C++ 全部手写：约 150 行"]
-    subgraph W["五种写法各接手哪些决定（第三到七章）"]
-        direction TB
-        C3["<b>CUTLASS / CuTe C++（第三章）</b><br/>• 决定写成模板参数，CollectiveBuilder 补齐<br/>• nvcc 提前编译，按架构出一份"]
-        C4["<b>CuTe DSL（第四章）</b><br/>• 同一套 Layout、Atom、TiledMma，写在 Python 里<br/>• MLIR 编到 PTX，运行时 JIT"]
-        C5["<b>Triton（第五章）</b><br/>• 只写 block 级张量运算<br/>• 编译器选 layout、流水、指令"]
-        C6["<b>TileLang（第六章）</b><br/>• 块级写法，但显式分配 shared / fragment<br/>• 编译器推断布局，生成 CUDA C++"]
-        C7["<b>ThunderKittens（第七章）</b><br/>• C++ 头文件库，tile 是类型<br/>• 库排 fragment 与 swizzle，程序员排 warp 分工与流水"]
-        C3 -->|"同一套抽象换成 Python"| C4
-        C5 -->|"存储层级、流水交还程序员"| C6
-        C3 -->|"只要 tile 原语"| C7
-    end
+    W["<b>五种写法各接手哪些决定（第三到七章）</b><br/>• CUTLASS / CuTe C++（第三章）<br/>◦ 决定写成模板参数，CollectiveBuilder 补齐<br/>◦ nvcc 提前编译，按架构出一份<br/>• CuTe DSL（第四章）<br/>◦ 同一套 Layout、Atom、TiledMma，写在 Python 里<br/>◦ MLIR 编到 PTX，运行时 JIT<br/>• Triton（第五章）<br/>◦ 只写 block 级张量运算<br/>◦ 编译器选 layout、流水、指令<br/>• TileLang（第六章）<br/>◦ 块级写法，但显式分配 shared / fragment<br/>◦ 编译器推断布局，生成 CUDA C++<br/>• ThunderKittens（第七章）<br/>◦ C++ 头文件库，tile 是类型<br/>◦ 库排 fragment 与 swizzle，程序员排 warp 分工与流水"]
     subgraph CMP["并排与选择（第八、九章）"]
         direction TB
         C8["<b>六种写法并排（第八章）</b><br/>• 七个决定各由谁做<br/>• 谁生成 PTX、换来什么、锁定什么"]
         C9["<b>怎么选（第九章）</b><br/>• 硬件覆盖、极限性能、迭代速度<br/>• 每多一种写法的工程成本"]
         C8 -->|"七个决定各归谁清楚了，按约束选"| C9
     end
-    C2 -->|"从全部手写开始"| C3
-    C2 -->|"从块往下全交给编译器"| C5
-    C4 -->|"五种写法放到同一张表里"| C8
-    C6 --> C8
-    C7 --> C8
+    C2 -->|"从全部手写开始"| W
+    C2 -->|"从块往下全交给编译器"| W
+    W -->|"五种写法放到同一张表里"| C8
+    W --> C8
+    W --> C8
     classDef base fill:#e3f2fd,stroke:#1565c0
     classDef way fill:#fff3e0,stroke:#b45309
     classDef cmp fill:#e8f5e9,stroke:#2e7d32
     class C2 base
-    class C3,C4,C5,C6,C7 way
+    class W way
     class C8,C9 cmp
 ```
 

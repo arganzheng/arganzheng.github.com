@@ -26,21 +26,16 @@ updated: 2026-12-04
 %% 图：本篇主线：先给三类需求定位存储方案，再算 checkpoint 写和权重读两条大流量，最后是代价与实践
 flowchart TB
     C2["<b>三类需求与方案定位（第二章）</b><br/>• 数据集、checkpoint、权重三种 I/O 画像<br/>• 并行文件系统、对象存储、缓存层，CSI 挂载"]
-    subgraph GF["两条大流量（第三、四章）"]
-        direction TB
-        C3["<b>checkpoint I/O 的算术（第三章）</b><br/>• 70B 的状态有多大、要多少聚合带宽<br/>• 分片与异步各改变哪个数"]
-        C4["<b>推理侧的权重分发（第四章）</b><br/>• 扩容时间被 I/O 主导<br/>• 三种方案与 GPUDirect Storage"]
-        C3 -->|"训练侧的写，换到推理侧的读"| C4
-    end
+    GF["<b>两条大流量（第三、四章）</b><br/>• checkpoint I/O 的算术（第三章）<br/>◦ 70B 的状态有多大、要多少聚合带宽<br/>◦ 分片与异步各改变哪个数<br/>• 推理侧的权重分发（第四章）<br/>◦ 扩容时间被 I/O 主导<br/>◦ 三种方案与 GPUDirect Storage"]
     C5["<b>代价与边界（第五章）</b><br/>每个机制引入的新问题"]
     C6["<b>实践（第六章）</b><br/>RWX PVC 与 dcp-bench.py"]
-    C2 -->|"写得最猛的一类先算账"| C3
-    C4 -->|"每个机制要付什么"| C5
+    C2 -->|"写得最猛的一类先算账"| GF
+    GF -->|"每个机制要付什么"| C5
     C5 -->|"在 mini-platform 里测一遍"| C6
     classDef base fill:#f5f5f5,stroke:#616161;
     classDef flow fill:#e3f2fd,stroke:#1565c0;
     class C2,C5,C6 base;
-    class C3,C4 flow;
+    class GF flow;
 ```
 
 **说明**：

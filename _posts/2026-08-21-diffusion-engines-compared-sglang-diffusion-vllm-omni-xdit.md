@@ -27,22 +27,15 @@ updated: 2026-12-11
 %% 图：本篇主线：从共同的底座 diffusers 出发，沿同一个请求走三条路，再逐机制对照，最后看分歧点
 flowchart TB
     C2["<b>diffusers：共同的底座（第二章）</b><br/>• pipeline、模型、调度器、hook 四个接口<br/>• 三个引擎各拿了什么"]
-    subgraph GP["同一个请求的三条路（第三到五章）"]
-        direction TB
-        C3["<b>SGLang Diffusion 的一条路（第三章）</b><br/>• HTTP 主进程 → rank 0 的 Scheduler → GPUWorker<br/>• pipeline 是 stage 列表"]
-        C4["<b>vLLM-Omni 的一条路（第四章）</b><br/>• Orchestrator → stage 0 的 DiffusionEngine<br/>• 扩散是全模态流水线里的一种 stage"]
-        C5["<b>xDiT 的一条路（第五章）</b><br/>• torchrun 起各 rank<br/>• 包装 diffusers pipeline 而不是重写"]
-        C3 -->|"同一个请求换到 vLLM-Omni"| C4
-        C4 -->|"再换到没有服务层的 xDiT"| C5
-    end
+    GP["<b>同一个请求的三条路（第三到五章）</b><br/>• SGLang Diffusion 的一条路（第三章）<br/>◦ HTTP 主进程 → rank 0 的 Scheduler → GPUWorker<br/>◦ pipeline 是 stage 列表<br/>• vLLM-Omni 的一条路（第四章）<br/>◦ Orchestrator → stage 0 的 DiffusionEngine<br/>◦ 扩散是全模态流水线里的一种 stage<br/>• xDiT 的一条路（第五章）<br/>◦ torchrun 起各 rank<br/>◦ 包装 diffusers pipeline 而不是重写"]
     C6["<b>逐机制对照（第六章）</b><br/>• 并行组、attention 后端、缓存 hook<br/>• offload、量化、LoRA、warmup"]
     C7["<b>分歧点（第七章）</b><br/>• 三种取向来自三种出发点<br/>• 三个共同点，该选哪个"]
-    C2 -->|"在底座上，三家各走了哪条路"| C3
-    C5 -->|"把前七篇的机制对到三条路上"| C6
+    C2 -->|"在底座上，三家各走了哪条路"| GP
+    GP -->|"把前七篇的机制对到三条路上"| C6
     C6 -->|"差别背后的选择"| C7
     classDef gp fill:#e3f2fd,stroke:#1565c0;
     classDef other fill:#fff3e0,stroke:#ef6c00;
-    class C3,C4,C5 gp;
+    class GP gp;
     class C2,C6,C7 other;
 ```
 

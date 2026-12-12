@@ -35,18 +35,13 @@ flowchart TB
         C4 -->|"用到的 shuffle 与原子操作的全家族"| C5
         C5 -->|"按行归约时，一行交给谁"| C6
     end
-    subgraph G2["两类真实 kernel（第七、八章）"]
-        direction TB
-        C7["<b>softmax（第七章）</b><br/>• 为什么要减 max<br/>• 三遍与两遍<br/>• online softmax 的推导"]
-        C8["<b>LayerNorm 与 RMSNorm（第八章）</b><br/>• 均方在 FP32 累加<br/>• Welford 与相消<br/>• fused residual + RMSNorm"]
-        C7 -->|"同一套归约，换成均值与方差"| C8
-    end
+    G2["<b>两类真实 kernel（第七、八章）</b><br/>• softmax（第七章）<br/>◦ 为什么要减 max<br/>◦ 三遍与两遍<br/>◦ online softmax 的推导<br/>• LayerNorm 与 RMSNorm（第八章）<br/>◦ 均方在 FP32 累加<br/>◦ Welford 与相消<br/>◦ fused residual + RMSNorm"]
     C9["<b>读源码（第九章）</b><br/>• vLLM rms_norm_kernel<br/>• PyTorch SoftMax.cu 的分派<br/>• PyTorch Reduce.cuh 的三级结构"]
     C10["<b>实践：RMSNorm 与 online softmax（第十章）</b><br/>• warp、block reduce 模板<br/>• RMSNorm 一行一个 block，softmax 一行一个 warp<br/>• 对照测试与预期量级"]
     C11["<b>批不变（第十一章）</b><br/>• 浮点加法不满足结合律<br/>• 规约顺序随 batch 变的三个来源<br/>• 规约顺序固定的 RMSNorm 与代价"]
     C2 -->|"差距在哪，用什么手段补"| C3
-    C6 -->|"手段齐了，写真实算子"| C7
-    C8 -->|"生产代码怎么写"| C9
+    C6 -->|"手段齐了，写真实算子"| G2
+    G2 -->|"生产代码怎么写"| C9
     C9 -->|"自己写一遍"| C10
     C10 -->|"容差之外，还要求逐位相同"| C11
     classDef lb fill:#fdecea,stroke:#c62828
@@ -55,7 +50,7 @@ flowchart TB
     classDef code fill:#fff3e0,stroke:#b45309
     class C2 lb
     class C3,C4,C5,C6 g1
-    class C7,C8 g2
+    class G2 g2
     class C9,C10,C11 code
 ```
 

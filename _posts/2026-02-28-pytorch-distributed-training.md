@@ -31,25 +31,12 @@ DDP、ZeRO 的三个阶段、FSDP、张量并行、流水线并行、上下文�
 %% 图：本篇主线：通信底座 → 各并行策略 → 组合与选择 → 运行时与工程 → 完整案例
 flowchart TB
     C2["<b>通信底座（第二章）</b><br/>• SPMD 执行模型<br/>• 进程组与后端<br/>• 集合通信原语与 α + β 成本模型"]
-    subgraph STRAT["并行策略：五类状态复制还是分片（第三至八章）"]
-        direction TB
-        C3["<b>DDP（第三章）</b><br/>• 只分片数据<br/>• Reducer 把 all_reduce 藏进反向<br/>• DDP 不省显存"]
-        C4["<b>ZeRO 与 FSDP（第四章）</b><br/>• 分片参数、梯度、优化器状态<br/>• FSDP2、prefetch、HSDP、offload"]
-        C5["<b>TP（第五章）</b><br/>• 切一层内部：列并行与行并行<br/>• Sequence Parallel<br/>• 异步 TP"]
-        C6["<b>PP（第六章）</b><br/>• 切层与层之间<br/>• 气泡与训练调度<br/>• 负载均衡"]
-        C7["<b>CP（第七章）</b><br/>• 切序列<br/>• Ring Attention"]
-        C8["<b>EP（第八章）</b><br/>• 切 expert<br/>• dispatch 与 combine 两次 all_to_all"]
-        C3 -- "显存不够，把状态也分片" --> C4
-        C4 -- "单层放不下，切开一层内部" --> C5
-        C5 -- "TP 限在节点内，跨节点按层切" --> C6
-        C6 -- "序列太长，激活放不下" --> C7
-        C7 -- "MoE 的 expert 太多" --> C8
-    end
+    STRAT["<b>并行策略：五类状态复制还是分片（第三至八章）</b><br/>• DDP（第三章）<br/>◦ 只分片数据<br/>◦ Reducer 把 all_reduce 藏进反向<br/>◦ DDP 不省显存<br/>• ZeRO 与 FSDP（第四章）<br/>◦ 分片参数、梯度、优化器状态<br/>◦ FSDP2、prefetch、HSDP、offload<br/>• TP（第五章）<br/>◦ 切一层内部：列并行与行并行<br/>◦ Sequence Parallel<br/>◦ 异步 TP<br/>• PP（第六章）<br/>◦ 切层与层之间<br/>◦ 气泡与训练调度<br/>◦ 负载均衡<br/>• CP（第七章）<br/>◦ 切序列<br/>◦ Ring Attention<br/>• EP（第八章）<br/>◦ 切 expert<br/>◦ dispatch 与 combine 两次 all_to_all"]
     C9["<b>组合与选择（第九章）</b><br/>• 训练与推理的不同重心<br/>• 决策顺序<br/>• 多维并行的 mesh"]
     C10["<b>运行时与工程（第十章）</b><br/>• torchrun、数据切分、Checkpoint<br/>• 多机拓扑与通信性能<br/>• hang 排查、加卡为何不线性"]
     C11["<b>完整案例（第十一章）</b><br/>• DDP 8 卡<br/>• 模型放大后换 FSDP2<br/>• 4 机 32 卡"]
-    C2 -- "原语有了，最简单的组合" --> C3
-    C8 -- "多种策略怎样叠在一起" --> C9
+    C2 -- "原语有了，最简单的组合" --> STRAT
+    STRAT -- "多种策略怎样叠在一起" --> C9
     C9 -- "在真实集群上启动、存盘、排障" --> C10
     C10 -- "从 8 卡走到 4 机" --> C11
     classDef comm fill:#fde7c8,stroke:#c98a00,color:#222
@@ -58,7 +45,7 @@ flowchart TB
     classDef ops fill:#eef4fb,stroke:#5b8dc9,color:#222
     classDef case fill:#f4f4f4,stroke:#888,color:#222
     class C2 comm
-    class C3,C4,C5,C6,C7,C8 strat
+    class STRAT strat
     class C9 combo
     class C10 ops
     class C11 case

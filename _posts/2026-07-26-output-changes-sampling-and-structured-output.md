@@ -39,12 +39,7 @@ updated: 2026-12-11
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：本篇主线：两类变化分开讲，再放回多卡和同一步里，最后解析输出
 flowchart TB
-    subgraph KIND["两类输出变化，各在单卡上被吸收（第二、三章）"]
-        direction TB
-        C2["<b>采样语义（第二章）</b><br/>• 参数从请求到张量，按行存在常驻 batch 里<br/>• Sampler 以「是否改变 argmax」组织的流水线<br/>• LogitsProcessor 接口与 penalties 的代价"]
-        C3["<b>输出约束（第三章）</b><br/>• 约束生效的四个位置与后端抽象<br/>• 调度器进程编译 grammar、每步填 bitmask<br/>• 与投机解码、reasoning 模式的配合"]
-        C2 -- "改分布之外，还要挖掉不合法的 token" --> C3
-    end
+    KIND["<b>两类输出变化，各在单卡上被吸收（第二、三章）</b><br/>• 采样语义（第二章）<br/>◦ 参数从请求到张量，按行存在常驻 batch 里<br/>◦ Sampler 以「是否改变 argmax」组织的流水线<br/>◦ LogitsProcessor 接口与 penalties 的代价<br/>• 输出约束（第三章）<br/>◦ 约束生效的四个位置与后端抽象<br/>◦ 调度器进程编译 grammar、每步填 bitmask<br/>◦ 与投机解码、reasoning 模式的配合"]
     subgraph PUT["放回真实部署（第四、五章）"]
         direction TB
         C4["<b>多卡与 PD 分离（第四章）</b><br/>• TP 每个 rank 都采样，PP 只有末 stage 采样<br/>• 掩码随 RPC 送到每个 worker<br/>• PD 两侧各编译一次 grammar"]
@@ -52,12 +47,12 @@ flowchart TB
         C4 -- "同时打开时，一步之内谁先谁后" --> C5
     end
     C6["<b>输出解析（第六章）</b><br/>• 同一串 token 切成 content、reasoning、tool_calls<br/>• 约束在前、解析在后"]
-    C3 -- "两类变化放到多卡与两个实例上" --> C4
+    KIND -- "两类变化放到多卡与两个实例上" --> C4
     C5 -- "token 采出之后，切成响应字段" --> C6
     classDef kind fill:#eef5ff,stroke:#5880b4
     classDef put fill:#fff8e1,stroke:#f9a825
     classDef parse fill:#eff9f4,stroke:#4b9477
-    class C2,C3 kind
+    class KIND kind
     class C4,C5 put
     class C6 parse
 ```

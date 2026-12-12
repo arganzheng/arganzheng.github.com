@@ -46,23 +46,18 @@ flowchart TB
         C4 -->|"磁盘上带全局坐标的块怎样读回"| C5
         C5 -->|"格式定了，再把写入挪到后台"| C6
     end
-    subgraph FW["三个框架的实现（第七、八章）"]
-        direction TB
-        C7["<b>Megatron 的 dist_checkpointing（第七章）</b><br/>• ShardedTensor 与 strategies<br/>• 分布式优化器的四种分片"]
-        C8["<b>DeepSpeed 与 torchtitan（第八章）</b><br/>• CheckpointEngine 与 universal checkpoint<br/>• CheckpointManager 怎么包 DCP"]
-        C7 -->|"另外两个框架"| C8
-    end
+    FW["<b>三个框架的实现（第七、八章）</b><br/>• Megatron 的 dist_checkpointing（第七章）<br/>◦ ShardedTensor 与 strategies<br/>◦ 分布式优化器的四种分片<br/>• DeepSpeed 与 torchtitan（第八章）<br/>◦ CheckpointEngine 与 universal checkpoint<br/>◦ CheckpointManager 怎么包 DCP"]
     C9["<b>多级存储与存多久一次（第九章）</b><br/>• 本地 NVMe → PFS、邻居恢复<br/>• Young 公式代入 Llama 3<br/>• 校验、保留、版本兼容"]
     C3 -->|"分片写要一套格式和协议"| C4
-    C6 -->|"同一套机制在框架里的样子"| C7
-    C8 -->|"能存、能读之后，定存在哪、多久存一次"| C9
+    C6 -->|"同一套机制在框架里的样子"| FW
+    FW -->|"能存、能读之后，定存在哪、多久存一次"| C9
     classDef what fill:#fdecea,stroke:#c62828;
     classDef dcp fill:#e3f2fd,stroke:#1565c0;
     classDef fw fill:#e8f5e9,stroke:#2e7d32;
     classDef ops fill:#fff3e0,stroke:#ef6c00;
     class C2,C3 what;
     class C4,C5,C6 dcp;
-    class C7,C8 fw;
+    class FW fw;
     class C9 ops;
 ```
 

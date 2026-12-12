@@ -23,22 +23,15 @@ catalog: true
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：本篇主线：三种把结构交给模型的方式，从已有 schema 到从文档抽结构，再与向量、词法检索组合
 flowchart TB
-    subgraph GT["三种结构化接入（第二至四章）"]
-        direction TB
-        C2["<b>text-to-SQL 与语义层（第二章）</b><br/>• 企业级基准上只有两成左右<br/>• 业务概念定义一次，编译成 SQL"]
-        C3["<b>本体（第三章）</b><br/>• 对象导航替代 join<br/>• 有校验、有权限的动作：业务侧的 harness"]
-        C4["<b>GraphRAG（第四章）</b><br/>• 抽实体关系建图、社区摘要<br/>• LazyGraphRAG 把工作推到查询时"]
-        C2 -->|"不只查数，还要对对象做动作"| C3
-        C3 -->|"结构不在数据库里，在大量文档里"| C4
-    end
+    GT["<b>三种结构化接入（第二至四章）</b><br/>• text-to-SQL 与语义层（第二章）<br/>◦ 企业级基准上只有两成左右<br/>◦ 业务概念定义一次，编译成 SQL<br/>• 本体（第三章）<br/>◦ 对象导航替代 join<br/>◦ 有校验、有权限的动作：业务侧的 harness<br/>• GraphRAG（第四章）<br/>◦ 抽实体关系建图、社区摘要<br/>◦ LazyGraphRAG 把工作推到查询时"]
     C5["<b>组合（第五章）</b><br/>• 检索找对象，结构化查数据<br/>• 结构化结果聚合后进上下文"]
     C6["<b>实践建议（第六章）</b><br/>• 不对裸 schema 做 text-to-SQL<br/>• 从小本体起步，建图前先数问题"]
-    C4 -->|"三种都不替代向量与词法检索，怎么配合"| C5
+    GT -->|"三种都不替代向量与词法检索，怎么配合"| C5
     C5 -->|"从哪一步做起"| C6
     classDef kind fill:#e3f2fd,stroke:#1565c0
     classDef mix fill:#fff3e0,stroke:#b45309
     classDef use fill:#e8f5e9,stroke:#2e7d32
-    class C2,C3,C4 kind
+    class GT kind
     class C5 mix
     class C6 use
 ```

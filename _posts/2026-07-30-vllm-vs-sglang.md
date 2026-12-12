@@ -39,24 +39,17 @@ flowchart TB
         S3["<b>③ KV 存在哪张表（第五章）</b><br/>• vLLM：块为单位、哈希链定位、请求持块表<br/>• SGLang：token 槽为单位、基数树定位、矩阵记槽号"]
         S4["<b>④ GPU 上谁执行（第六章）</b><br/>• runner 与 worker 的位置不同<br/>• attention 后端与图捕获的配置方式不同"]
         S5["<b>⑤ 多卡怎么切（第七章）</b><br/>• 共同的那一组几乎一样<br/>• 分叉在 DeepSeek 式大规模 MoE 带来的那一组"]
-        subgraph OUTER["⑥ 多实例与周边（第八到十章）"]
-            direction TB
-            S8["<b>PD 分离与多级缓存（第八章）</b><br/>• vLLM：一个 KVConnector 抽象加多个实现，路由交给外部<br/>• SGLang：P / D 两套队列内置，网关原生路由<br/>• 多级缓存：connector 还是内置 HiRadixCache"]
-            S9["<b>解码的扩展（第九章）</b><br/>• 投机解码、结构化输出、LoRA、多模态按清单对照<br/>• 两边都有，差别在清单与默认值"]
-            S10["<b>API 与生态（第十章）</b><br/>• 入口、硬件、模型清单、指标<br/>• 网关的归属：外部项目还是随仓库发布"]
-            S8 -- "实例内的能力清单" --> S9
-            S9 -- "仓库之外：入口与生态" --> S10
-        end
+        OUTER["<b>⑥ 多实例与周边（第八到十章）</b><br/>• PD 分离与多级缓存（第八章）<br/>◦ vLLM：一个 KVConnector 抽象加多个实现，路由交给外部<br/>◦ SGLang：P / D 两套队列内置，网关原生路由<br/>◦ 多级缓存：connector 还是内置 HiRadixCache<br/>• 解码的扩展（第九章）<br/>◦ 投机解码、结构化输出、LoRA、多模态按清单对照<br/>◦ 两边都有，差别在清单与默认值<br/>• API 与生态（第十章）<br/>◦ 入口、硬件、模型清单、指标<br/>◦ 网关的归属：外部项目还是随仓库发布"]
         S1 -- "进了调度器，先排队" --> S2
         S2 -- "排上了，KV 放在哪" --> S3
         S3 -- "表备好，交给 GPU" --> S4
         S4 -- "一张卡放不下" --> S5
-        S5 -- "再往外：多实例与周边" --> S8
+        S5 -- "再往外：多实例与周边" --> OUTER
     end
     ATTR["<b>每处差异归成三类</b><br/>• 出发点：显存碎片 vs 前缀复用，痕迹改不掉（第二章）<br/>• 定位：执行层 vs 带编排，决定什么在仓库里<br/>• 时间差：两边都在补，下个版本可能就没了"]
     CH["<b>怎么选：按工作负载（第十一章）</b><br/>• 先问负载的前缀复用率、上下文长度、是不是 MoE<br/>• 一张吞吐图里至少藏着七个变量，不能直接搬"]
     C2 -- "带着出发点，看同一个请求怎么走" --> S1
-    S10 -- "六处分叉看完，给差异归类" --> ATTR
+    OUTER -- "六处分叉看完，给差异归类" --> ATTR
     ATTR -- "只有出发点与定位进选型结论" --> CH
     classDef origin fill:#f5f5f5,stroke:#616161;
     classDef stage fill:#e3f2fd,stroke:#1565c0;
@@ -65,7 +58,7 @@ flowchart TB
     classDef pick fill:#e8f5e9,stroke:#2e7d32;
     class C2 origin;
     class S1,S2,S3,S4,S5 stage;
-    class S8,S9,S10 outer;
+    class OUTER outer;
     class ATTR attr;
     class CH pick;
 ```

@@ -28,23 +28,18 @@ updated: 2026-12-08
 %% 图：本篇主线：长上下文的三项成本，两类结构手段怎样改写它们，最后落到推理系统上
 flowchart TB
     C2["<b>长上下文的成本（第二章）</b><br/>• attention 算量与权重算量的交叉点<br/>• prefill 的二次项：128K 请求的 11 秒<br/>• KV cache 的线性项<br/>• s² 的 logits 矩阵"]
-    subgraph REM["谁改写成本：两类结构手段（第三、四章）"]
-        direction TB
-        C3["<b>缩短成本的结构手段（第三章）</b><br/>• sliding window，全局层与局部层交错<br/>• attention sink 与 StreamingLLM<br/>• 稀疏 attention 与 DSA<br/>• 每种手段把成本改成了什么函数"]
-        C4["<b>换掉 attention（第四章）</b><br/>• KV cache 换成递归状态<br/>• Mamba 与 delta rule<br/>• 递归、并行、分块三种算法<br/>• 混合架构的层比例，Qwen3-Next 的状态估算"]
-        C3 -->|"不再逐 token 留 K、V"| C4
-    end
+    REM["<b>谁改写成本：两类结构手段（第三、四章）</b><br/>• 缩短成本的结构手段（第三章）<br/>◦ sliding window，全局层与局部层交错<br/>◦ attention sink 与 StreamingLLM<br/>◦ 稀疏 attention 与 DSA<br/>◦ 每种手段把成本改成了什么函数<br/>• 换掉 attention（第四章）<br/>◦ KV cache 换成递归状态<br/>◦ Mamba 与 delta rule<br/>◦ 递归、并行、分块三种算法<br/>◦ 混合架构的层比例，Qwen3-Next 的状态估算"]
     C5["<b>对 Infra 的影响汇总（第五章）</b><br/>• 并发数<br/>• TTFT、chunked prefill 与序列并行"]
     C6["<b>实践（第六章）</b><br/>• llm_cost.py 上下文长度扫描"]
-    C2 -->|"在 attention 里少看一些 token"| C3
-    C4 -->|"改写后的成本落到系统指标上"| C5
+    C2 -->|"在 attention 里少看一些 token"| REM
+    REM -->|"改写后的成本落到系统指标上"| C5
     C5 -->|"用脚本扫一遍上下文长度"| C6
     classDef cost fill:#fff3e0,stroke:#b45309;
     classDef arch fill:#e3f2fd,stroke:#1565c0;
     classDef sys fill:#e8f5e9,stroke:#2e7d32;
     classDef prac fill:#f5f5f5,stroke:#616161;
     class C2 cost;
-    class C3,C4 arch;
+    class REM arch;
     class C5 sys;
     class C6 prac;
 ```

@@ -45,20 +45,15 @@ updated: 2026-12-11
 %% 图：本篇主线：先把请求压成 token id，再看打破假设的两种扩展，最后把两者叠在一起
 flowchart TB
     C2["<b>从 messages 到 token id（第二章）</b><br/>• 渲染流水线：HTTP 请求到 EngineCoreRequest<br/>• chat template、content format 与工具定义<br/>• 模板与模型不配时的故障"]
-    subgraph EXT["打破假设的两种扩展（第三、四章）"]
-        direction TB
-        C3["<b>multi-LoRA（第三章）</b><br/>• 同 batch 异构 adapter 的 kernel<br/>• 槽位与 LRU、显存账<br/>• 映射进入调度与 KV、CUDA graph"]
-        C4["<b>多模态（第四章）</b><br/>• processor 复用与缓存、占位符与 embedding 合并<br/>• encoder 的独立执行、预算与缓存<br/>• 多模态 prefix cache、显存账"]
-        C3 -->|"另一种扩展：一部分 embedding 不是查表得来的"| C4
-    end
+    EXT["<b>打破假设的两种扩展（第三、四章）</b><br/>• multi-LoRA（第三章）<br/>◦ 同 batch 异构 adapter 的 kernel<br/>◦ 槽位与 LRU、显存账<br/>◦ 映射进入调度与 KV、CUDA graph<br/>• 多模态（第四章）<br/>◦ processor 复用与缓存、占位符与 embedding 合并<br/>◦ encoder 的独立执行、预算与缓存<br/>◦ 多模态 prefix cache、显存账"]
     C5["<b>两个扩展叠加（第五章）</b><br/>• LoRA + 多模态<br/>• 留给《硬件解耦》与《PD 分离》的问题<br/>• 两个扩展的开销对照"]
-    C2 -->|"token id 备好，同一个 batch 每行乘不同权重"| C3
-    C4 -->|"两种扩展同时打开"| C5
+    C2 -->|"token id 备好，同一个 batch 每行乘不同权重"| EXT
+    EXT -->|"两种扩展同时打开"| C5
     classDef inp fill:#eef5ff,stroke:#5880b4;
     classDef ext fill:#fff8e1,stroke:#f9a825;
     classDef out fill:#eff9f4,stroke:#4b9477;
     class C2 inp;
-    class C3,C4 ext;
+    class EXT ext;
     class C5 out;
 ```
 

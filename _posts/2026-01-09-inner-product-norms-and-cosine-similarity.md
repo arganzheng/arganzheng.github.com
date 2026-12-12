@@ -30,17 +30,12 @@ flowchart TB
         C2 -->|"向量和自己做内积，开方是长度"| C3
         C3 -->|"用长度把大小除掉"| C4
     end
-    subgraph G2["范数的两种用法（第五、六章）"]
-        direction TB
-        C5["<b>范数作为正则化项（第五章）</b><br/>• weight decay<br/>• L1 为什么产生稀疏"]
-        C6["<b>范数作为误差度量（第六章）</b><br/>• 量化误差<br/>• GPTQ 最小化的是另一个范数"]
-        C5 -->|"从约束参数到度量误差"| C6
-    end
-    C4 -->|"回到范数，看它在训练里的身份"| C5
+    G2["<b>范数的两种用法（第五、六章）</b><br/>• 范数作为正则化项（第五章）<br/>◦ weight decay<br/>◦ L1 为什么产生稀疏<br/>• 范数作为误差度量（第六章）<br/>◦ 量化误差<br/>◦ GPTQ 最小化的是另一个范数"]
+    C4 -->|"回到范数，看它在训练里的身份"| G2
     classDef three fill:#e3f2fd,stroke:#1565c0;
     classDef use fill:#e8f5e9,stroke:#2e7d32;
     class C2,C3,C4 three;
-    class C5,C6 use;
+    class G2 use;
 ```
 
 **说明**：

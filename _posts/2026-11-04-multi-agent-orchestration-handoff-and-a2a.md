@@ -23,25 +23,18 @@ catalog: true
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：本篇主线：三种多 agent 模式由简到繁，再跨出组织看 A2A，然后算成本与调试代价，最后落到做法
 flowchart TB
-    subgraph PAT["三种模式（第二至四章）"]
-        direction TB
-        C2["<b>orchestrator-workers（第二章）</b><br/>• 主 agent 分解、并行派发、综合<br/>• 代表：Anthropic 的多 agent 研究系统"]
-        C3["<b>handoff（第三章）</b><br/>• 控制权串行移交，同一时刻一个 agent<br/>• 代表：OpenAI Agents SDK"]
-        C4["<b>层级与 agent teams（第四章）</b><br/>• 层级：worker 再往下派，限深度<br/>• agent teams：对等互通、共享任务列表<br/>• 什么情形用哪种"]
-        C2 -->|"并行分解之外，还有串行的专业化"| C3
-        C3 -->|"一层放不下、子任务之间有依赖"| C4
-    end
+    PAT["<b>三种模式（第二至四章）</b><br/>• orchestrator-workers（第二章）<br/>◦ 主 agent 分解、并行派发、综合<br/>◦ 代表：Anthropic 的多 agent 研究系统<br/>• handoff（第三章）<br/>◦ 控制权串行移交，同一时刻一个 agent<br/>◦ 代表：OpenAI Agents SDK<br/>• 层级与 agent teams（第四章）<br/>◦ 层级：worker 再往下派，限深度<br/>◦ agent teams：对等互通、共享任务列表<br/>◦ 什么情形用哪种"]
     C5["<b>A2A（第五章）</b><br/>• agent card 与任务生命周期<br/>• MCP 管工具，A2A 管 agent"]
     C6["<b>成本与调试（第六章）</b><br/>• 约 15 倍 token 从哪来<br/>• 失败是组合的，trace 是树<br/>• 角色、协调、端到端三层评测"]
     C7["<b>实践建议（第七章）</b><br/>• 先写下哪个理由成立<br/>• 从 orchestrator-workers 起步"]
-    C4 -->|"跨出一个组织，agent 之间怎么委派"| C5
+    PAT -->|"跨出一个组织，agent 之间怎么委派"| C5
     C5 -->|"不论哪种组织方式，代价都要算"| C6
     C6 -->|"落到做法"| C7
     classDef pat fill:#e3f2fd,stroke:#1565c0;
     classDef proto fill:#e8f5e9,stroke:#2e7d32;
     classDef cost fill:#fdecea,stroke:#c62828;
     classDef prac fill:#fff3e0,stroke:#ef6c00;
-    class C2,C3,C4 pat;
+    class PAT pat;
     class C5 proto;
     class C6 cost;
     class C7 prac;
