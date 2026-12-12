@@ -855,6 +855,26 @@ flowchart TB
 
 <!-- v -->
 
+### multi-LoRA kernel：点名单、gather、shrink、expand
+
+![multi-LoRA kernel 从点名单元数据到 shrink、expand（6 个 token、max_loras = 3）](/img/in-post/request-shapes-multi-lora-and-multimodal-lora-kernel-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /request-shapes-multi-lora-and-multimodal.html 三.2，原文里这张图可以逐步播放。token_lora_mapping = [1, 1, 2, −1, −1, 1]：稳定排序得点名单 [3, 4, 0, 1, 5, 2]；unique 得 active_lora_ids = [−1, 1, 2, −1]、num_tokens_per_lora = [2, 3, 1, 0]；前缀和 lora_token_start_loc = [0, 2, 5, 6, 0]。grid 第三维默认 max_loras + 1 = 4，lora_idx 0 和 3 读到 −1 直接 return；开 specialize_active_lora 时取不同值个数 3，向上取到捕获档位 [1, 2, 4] 里的 4。lora_idx 1 gather 第 0、1、5 行，lora_idx 2 gather 第 2 行；shrink 写 fp32 buffer（乘 scale），expand 乘 B 后加回 y，第 3、4 行只有基座 Wx。
+</aside>
+
+<!-- v -->
+
+### adapter 在磁盘、CPU 层、GPU 槽位之间换入换出
+
+![adapter 在磁盘、CPU LRU 与 GPU 槽位之间换入换出（max_loras = 2、max_cpu_loras = 3）](/img/in-post/request-shapes-multi-lora-and-multimodal-lora-lru-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /request-shapes-multi-lora-and-multimodal.html 三.3，原文里这张图可以逐步播放。请求流 a；b；a,b；c；a；d。GPU 层淘汰只把 lora_index_to_id 置 None，旧权重留在槽里，到下次换入才 reset_lora 清零；adapter 仍在 CPU 层，所以步 5 的 a 只 H2D、不读盘。CPU 层淘汰才真正丢弃：步 6 先读盘校验 d（CPU 侧暂时 4 个），再淘汰最旧的 b。读盘 4 次（步 1、2、4、6），只 H2D 1 次（步 5），零拷贝 1 次（步 3）。
+</aside>
+
+<!-- v -->
+
 ### 多模态：图片 token 的 KV 成本
 
 ![占位区间、embedding 掩码、encoder 输出下标与 chunk 窗口对齐](/img/in-post/request-shapes-multi-lora-and-multimodal-placeholder-align.svg){: style="max-height: 400px"}

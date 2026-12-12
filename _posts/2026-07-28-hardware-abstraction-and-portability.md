@@ -410,18 +410,39 @@ def get_attn_backend(
 可以用一个简化后的伪代码表示：
 
 ```python title="CudaPlatform.get_attn_backend_cls 的伪代码"
+def _get_backend_priorities(use_mla, capability, use_non_causal, ...):
+    if use_mla:
+        ...  # MLA 另有一张表，按 capability 10.x / 12.x / 其他分
+    if capability.major == 10 and not use_non_causal:  # B200 / GB200 等，causal
+        return [FLASHINFER, FLASH_ATTN, TRITON_ATTN, FLEX_ATTENTION, TURBOQUANT]
+    return [FLASH_ATTN, FLASHINFER, TRITON_ATTN, FLEX_ATTENTION, TURBOQUANT]  # 含 H100
+
 class CudaPlatform(Platform):
 
     @classmethod
-    def get_attn_backend_cls(cls, config):
-        if supports_flashinfer(config):
-            return FlashInferBackend
+    def get_attn_backend_cls(cls, selected_backend, config):
+        capability = cls.get_device_capability()
 
-        if supports_flash_attention(config):
-            return FlashAttentionBackend
+        if selected_backend is not None:  # --attention-backend 指定了：只校验它
+            reasons = selected_backend.validate_configuration(capability, config)
+            if reasons:
+                raise ValueError(reasons)
+            return selected_backend
 
-        return TritonAttentionBackend
+        valid, invalid_reasons = [], {}
+        for priority, backend in enumerate(_get_backend_priorities(...)):
+            reasons = backend.validate_configuration(capability, config)
+            if reasons:  # head size、dtype、kv_cache_dtype、block size 等不支持
+                invalid_reasons[backend] = (priority, reasons)
+            else:
+                valid.append((priority, backend))
+
+        if not valid:
+            raise ValueError(f"No valid attention backend ... Reasons: {invalid_reasons}")
+        return min(valid)[1]  # 校验通过的里面，优先级最高的
 ```
+
+H100 上的默认顺序是 FlashAttention 第一、FlashInfer 第二，只有 compute capability 10.x 上的 causal attention 才把 FlashInfer 排在最前。排在前面的后端校验不过（比如 `kv_cache_dtype=fp8_e5m2`，FlashAttention 只接受 `fp8` / `fp8_e4m3`），就轮到下一个；被拒的原因都记在 `invalid_reasons` 里，全部不合法时报错信息逐个列出，用户设了 `--block-size` 而挤掉了更高优先级的后端时也据此打一条 warning。
 
 这并不意味着所有平台都必须把选择逻辑写成同样的形式。平台可以根据自己的能力返回合适的实现。
 
@@ -554,11 +575,11 @@ Attention 之所以被单独抽象出来，不只是因为它名字特殊，而�
 
 因此，Attention 往往需要根据运行配置动态选择后端。
 
-例如，同一块 GPU 上：
+例如，同一块 H100 上：
 
-- **某种 head size + FP16 + prefill**：FlashAttention
-- **某种 head size + FP8 KV Cache + decode**：FlashInfer
-- **特殊模型结构或不满足优化条件**：Triton 或通用实现
+- **BF16、常见 head size**：FlashAttention
+- **KV Cache 用 `fp8_e5m2`**：FlashAttention 校验不过，换成 FlashInfer
+- **特殊模型结构或前两者都不满足**：Triton 或通用实现
 
 而 RMSNorm、RoPE 等算子，很多时候可以通过平台扩展直接绑定。它们也可能存在多个实现，但通常不需要像 Attention 一样根据大量运行时条件进行复杂选择。
 

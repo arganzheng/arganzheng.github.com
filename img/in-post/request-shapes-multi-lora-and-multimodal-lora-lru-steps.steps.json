@@ -1,0 +1,197 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "caption": "请求 a：CPU 缓存里没有，先从磁盘读 adapter_config.json 和 safetensors 成 LoRAModel 放进 CPU 层；activate_adapter 找第一个空槽（槽 0），对每个 LoRA 层 set_lora 拷进去。",
+   "code": "lora_request.lora_int_id not in self.list_adapters()",
+   "show": [
+    "l-1",
+    "req1",
+    "cpu1-0",
+    "cpu1-1",
+    "cpu1-2",
+    "act1-0",
+    "act1-1",
+    "idx1-0",
+    "idx1-1",
+    "wt1-0",
+    "wt1-1",
+    "cost1"
+   ],
+   "move": {
+    "cpu1-0": "disk-a",
+    "wt1-0": "disk-a"
+   }
+  },
+  {
+   "caption": "请求 b：同样读盘进 CPU 层，第一个空槽是槽 1，lora_index_to_id[1] = b，再逐层 H2D。",
+   "code": "self.lora_index_to_id[index] = lora_model.id",
+   "show": [
+    "l-2",
+    "req2",
+    "cpu2-0",
+    "cpu2-1",
+    "cpu2-2",
+    "act2-0",
+    "act2-1",
+    "idx2-0",
+    "idx2-1",
+    "wt2-0",
+    "wt2-1",
+    "cost2"
+   ],
+   "move": {
+    "cpu2-1": "disk-b",
+    "wt2-1": "disk-b"
+   }
+  },
+  {
+   "caption": "a、b 两层都命中：不读盘、不拷贝，只把两个 LRU 里的 a、b 挪到最新一端。",
+   "code": "self._active_adapters.touch(lora_id)",
+   "show": [
+    "l-3",
+    "req3",
+    "cpu3-0",
+    "cpu3-1",
+    "cpu3-2",
+    "act3-0",
+    "act3-1",
+    "idx3-0",
+    "idx3-1",
+    "wt3-0",
+    "wt3-1",
+    "cost3"
+   ]
+  },
+  {
+   "caption": "请求 c：读盘进 CPU 层（3 个，没超容量）。GPU 层已满 2 个，remove_oldest 弹出最久未用的 a，回调只把 lora_index_to_id[0] 置 None；槽 0 里 A(a)、B(a) 原样留着，a 也还在 CPU 层。",
+   "code": "self._active_adapters.remove_oldest()",
+   "show": [
+    "l-4",
+    "req4",
+    "cpu4-0",
+    "cpu4-1",
+    "cpu4-2",
+    "act4-0",
+    "act4-1",
+    "idx4-0",
+    "idx4-1",
+    "wt4-0",
+    "wt4-1",
+    "cost4"
+   ],
+   "move": {
+    "cpu4-2": "disk-c"
+   }
+  },
+  {
+   "caption": "c 进第一个空槽（槽 0）：set_lora 先 reset_lora(0) 清零，再把 CPU 层 c 的 A、B 拷进去。",
+   "code": "self.lora_index_to_id[index] = lora_model.id",
+   "show": [
+    "l-5",
+    "req5",
+    "cpu5-0",
+    "cpu5-1",
+    "cpu5-2",
+    "act5-0",
+    "act5-1",
+    "idx5-0",
+    "idx5-1",
+    "wt5-0",
+    "wt5-1",
+    "cost5"
+   ],
+   "move": {
+    "wt5-0": "cpu4-2"
+   }
+  },
+  {
+   "caption": "请求 a：CPU 层命中，不读盘，a 挪到最新一端（b、c、a）。GPU 层满，最久未用的是 b：槽 1 置 None，A(b)、B(b) 还在槽里。",
+   "code": "self._adapter_manager.get_adapter(lora_request.lora_int_id) is not None",
+   "show": [
+    "l-6",
+    "req6",
+    "cpu6-0",
+    "cpu6-1",
+    "cpu6-2",
+    "act6-0",
+    "act6-1",
+    "idx6-0",
+    "idx6-1",
+    "wt6-0",
+    "wt6-1",
+    "cost6"
+   ],
+   "move": {
+    "cpu6-2": "cpu5-0"
+   }
+  },
+  {
+   "caption": "a 从 CPU 层逐层 H2D 进槽 1。步 4 被挤出 GPU 的 a 这次只花一次拷贝，省掉了读盘。",
+   "code": "module.set_lora(",
+   "show": [
+    "l-7",
+    "req7",
+    "cpu7-0",
+    "cpu7-1",
+    "cpu7-2",
+    "act7-0",
+    "act7-1",
+    "idx7-0",
+    "idx7-1",
+    "wt7-0",
+    "wt7-1",
+    "cost7"
+   ],
+   "move": {
+    "wt7-1": "cpu6-2"
+   }
+  },
+  {
+   "caption": "请求 d：先读盘、校验 d（rank 不超过 max_lora_rank），成功之后才淘汰旧的，所以 CPU 侧短暂有 4 个 adapter；d 此时已在主机内存、还没登记进 _registered_adapters（红框），加载失败时 b 不会被白白丢掉。",
+   "code": "lora = self._load_adapter(lora_request)",
+   "show": [
+    "l-8",
+    "req8",
+    "cpu8-0",
+    "cpu8-1",
+    "cpu8-2",
+    "cpu8-3",
+    "act8-0",
+    "act8-1",
+    "idx8-0",
+    "idx8-1",
+    "wt8-0",
+    "wt8-1",
+    "cost8"
+   ],
+   "move": {
+    "cpu8-3": "disk-d"
+   }
+  },
+  {
+   "caption": "CPU 层淘汰最旧的 b，b 的权重这才真正丢弃；d 进 CPU 层。GPU 层弹出最久未用的 c，槽 0 先置 None，再 reset_lora 并拷入 d。整段读盘 4 次（步 1、2、4、6），只 H2D 1 次（步 5），零拷贝 1 次（步 3）。",
+   "code": "self._adapter_manager.remove_oldest_adapter()",
+   "show": [
+    "l-9",
+    "req9",
+    "cpu9-0",
+    "cpu9-1",
+    "cpu9-2",
+    "act9-0",
+    "act9-1",
+    "idx9-0",
+    "idx9-1",
+    "wt9-0",
+    "wt9-1",
+    "cost9"
+   ],
+   "move": {
+    "cpu9-0": "cpu8-1",
+    "cpu9-1": "cpu8-2",
+    "cpu9-2": "cpu8-3",
+    "wt9-0": "cpu8-3"
+   }
+  }
+ ]
+}

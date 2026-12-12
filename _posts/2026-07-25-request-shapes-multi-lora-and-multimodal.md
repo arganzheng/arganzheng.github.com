@@ -407,6 +407,8 @@ Table: LoRA 的两个 Triton kernel
 
 结果：y 第 0、1、5 行 `+= B₁·(A₁·x)`，第 2 行 `+= B₂·(A₂·x)`，第 3、4 行只有基座输出。
 
+{% include anim.html name="request-shapes-multi-lora-and-multimodal-lora-kernel-steps" title="multi-LoRA kernel 从点名单到 shrink、expand 的逐步演示（6 个 token、max_loras = 3）" %}
+
 对应到 kernel 源码里的关键几行（`_lora_shrink_kernel`；不想看代码的读者可以跳过这段，前面的图已经是全部原理）：
 
 ```python title="_lora_shrink_kernel 的关键几行"
@@ -424,7 +426,7 @@ ram = tl.load(token_indices_sorted_by_lora_ids + lora_m_indices_start + cta_m_of
                                                        # 这个 CTA（= program）要处理的原始行号（gather）
 ```
 
-于是一次 launch、grid 大小 `[M/BLOCK_M × N/BLOCK_N × SPLIT_K, num_slices, max_loras + 1]`（第一维是普通分块 GEMM 的 tile 编号，第二维是切片，第三维就是上面的 `lora_idx`），每个 program 用 `ram` 从原始 `x` 里 gather 自己那几行——**不需要真的把 token 按 adapter 重排**，只是按排序后的索引读。`SLICE_NUM` 维度让 QKV、gate/up 这种合并的投影（`MergedQKVParallelLinearWithLoRA`、`MergedColumnParallelLinearWithLoRA`）一次 launch 处理多个切片。
+于是一次 launch、grid 大小 `[M/BLOCK_M × N/BLOCK_N × SPLIT_K, num_slices, max_loras + 1]`（第一维是普通分块 GEMM 的 tile 编号，第二维是切片，第三维就是上面的 `lora_idx`；`max_loras + 1` 是默认值，开 `specialize_active_lora` 后改取本步 `token_lora_mapping` 里不同值的个数（−1 也算一个），再向上取到 CUDA graph 的捕获档位（2 的幂与 `max_loras + 1`），例子里 3 个值取到 4，见第 7 节），每个 program 用 `ram` 从原始 `x` 里 gather 自己那几行——**不需要真的把 token 按 adapter 重排**，只是按排序后的索引读。`SLICE_NUM` 维度让 QKV、gate/up 这种合并的投影（`MergedQKVParallelLinearWithLoRA`、`MergedColumnParallelLinearWithLoRA`）一次 launch 处理多个切片。
 
 调用链：`BaseLinearLayerWithLoRA.apply()`（`vllm/lora/layers/base_linear.py`）→ 基座 `quant_method.apply()` 出 `output` → `punica_wrapper.add_lora_linear(output, x, lora_a_stacked, lora_b_stacked, ...)`（`PunicaWrapperGPU`）→ 分配 fp32 `buffer [num_slices, tokens, r]` → `add_shrink()` → `add_expand()`。**每个带 LoRA 的线性层每步多两次 kernel launch 加一块 fp32 中间缓冲**——第 4 节算账时会回到这里。
 
@@ -479,13 +481,13 @@ Table: 两层 LRU 下一段请求流的换入换出
 
 读磁盘：步 1、2、4、6；只 H2D：步 5；零拷贝：步 3。GPU 层的淘汰只是把槽位标成空（旧权重到下一个 adapter 换入这个槽时才清零），adapter 仍留在 CPU 层（步 4 的 a 在步 5 免去了磁盘读）；CPU 层的淘汰才真正丢弃权重。第 6 节会说明这些加载都发生在 `execute_model` 里、整个 batch 同步等待。
 
-![一次换入前后的槽位与两层 LRU](/img/in-post/request-shapes-lora-slots.svg)
+{% include anim.html name="request-shapes-multi-lora-and-multimodal-lora-lru-steps" title="adapter 在磁盘、CPU 层与 GPU 槽位之间换入换出的逐步演示（max_loras = 2、max_cpu_loras = 3）" %}
 
 **说明**：
 
-- 三列是上表步 5 的三个时刻（`max_loras=2`、`max_cpu_loras=3`）；
-- CPU 层全程是 a、b、c 三个 `LoRAModel`，只有 LRU 序变了，所以不用读磁盘；
-- `remove_oldest()` 改的是两本账：`_active_adapters` 去掉 b，`lora_index_to_id[1]` 变成 `None`；
+- 每一行是一步结束时的状态；上表步 4、5、6 各拆成两行：步 4、5 先淘汰再换入，步 6 先加载再淘汰；
+- 上表步 5 是第 5–7 行：CPU 层全程是 a、b、c 三个 `LoRAModel`，只有 LRU 序变了，所以不用读磁盘；
+- `remove_oldest()` 改的是两本账：`_active_adapters` 去掉 b，`lora_index_to_id[1]` 变成 `None`，槽 1 里的 A(b)、B(b) 原样留着；
 - `set_lora(1, …)` 对 a 覆盖到的每个 LoRA 层先 `reset_lora(1)` 清零，再把 a 的 A、B 拷进第 0 维下标为 1 的那一块，张量本身不重新分配；a 没有权重的层只 `reset_lora(1)`，图里没有画。
 
 每一步的映射由 `LoRAModelRunnerMixin.set_active_loras()`（`vllm/v1/worker/lora_model_runner_mixin.py`）驱动：`InputBatch.make_lora_inputs()` 从 `request_lora_mapping[req_index]` 展开出 `token_lora_mapping`（每个调度 token 一个）和 `prompt_lora_mapping`（每个采样位置一个，给 `LogitsProcessorWithLoRA` 用），打包成 `LoRAMapping` → `set_active_adapters()` → `LoRAModelManager._set_adapter_mapping()` → `punica_wrapper.update_metadata()` → `LoRAKernelMeta.prepare_tensors()`。注意这条链上有一次**编号换算**：`InputBatch` 与 `LoRAMapping` 里放的是 adapter 的 `lora_int_id`（0 表示无 LoRA），到 `punica_wrapper/utils.py` 的 `convert_mapping()` 才按 `lora_index_to_id` 反查成**槽位下标**（−1 表示无 LoRA）——kernel 只认槽位（就是第 2 节那张三种编号对照表的第一行到第二行）。
@@ -550,12 +552,12 @@ Table: multi-LoRA 的计算与 launch 开销
 |---|---|---|
 | 没开 LoRA | `[0]` | 一套 |
 | `cudagraph_specialize_lora=True`（默认） | `[0, max_loras + 1]`，即"无 LoRA"和"有 LoRA"各一套 | **图的数量翻倍**，捕获时间与显存也翻倍 |
-| 再开 `specialize_active_lora=True` | `[0] + 2 的幂次直到 max_loras + [max_loras + 1]` | `get_captured_lora_counts()`；kernel grid 的第三维按活跃 adapter 数取整到上一个 2 的幂，少跑空 program |
+| 再开 `specialize_active_lora=True` | `[0] + 2 的幂次直到 max_loras + [max_loras + 1]` | `get_captured_lora_counts()`；kernel grid 的第三维按本步不同槽位值的个数（−1 也算）向上取到最近的捕获档位，少跑空 program |
 | `cudagraph_specialize_lora=False` | 只录 `[max_loras + 1]` | 无 LoRA 的 batch 也走带 LoRA 路径的图，kernel 靠 `lora_id == -1` 早退 |
 
 Table: 有无 LoRA 时录的 CUDA graph
 
-默认选择是多录一套图，换来"纯基座请求不付 LoRA 的 launch 成本"。`_lora_shrink_kernel` 开头那个 `if lora_id == -1: return` 是让同一张图能安全跑在"部分请求无 LoRA"的 batch 上的保证——grid 始终按 `max_loras + 1` 开，没用到的 adapter 维度整片早退。
+默认选择是多录一套图，换来"纯基座请求不付 LoRA 的 launch 成本"。`_lora_shrink_kernel` 开头那个 `if lora_id == -1: return` 是让同一张图能安全跑在"部分请求无 LoRA"的 batch 上的保证——grid 默认按 `max_loras + 1` 开，没用到的 adapter 维度整片早退。
 
 ### 8. 量化模型 + LoRA
 
