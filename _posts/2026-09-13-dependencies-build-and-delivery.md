@@ -495,6 +495,8 @@ class JitSpecNvcc(JitSpec):
 - [设了 `FLASHINFER_DISABLE_JIT`](#disable)，到这里就抛 `MissingJITCacheError`：生产环境可以用它禁止现场编译，保证跑的只是预编译好的二进制；
 - [否则调用 `build()`](#build)：生成 `build.ninja`，由 ninja 调用 `nvcc` 编出 `.so`，再用 TVM FFI 加载。
 
+{% include anim.html name="dependencies-build-and-delivery-flashinfer-lock-steps" title="3 个 worker 同时加载 sampling 模块时抢文件锁、只编译一次的逐步演示（张量并行 8 卡时是 8 个 worker）" %}
+
 `sampling` 模块的三个路径都由同一个对象算出来：
 
 ![FlashInfer 加载 sampling 模块时查找的目录，升级 0.6.16.post3 到 0.6.18 前后](/img/in-post/dependencies-build-and-delivery-flashinfer-dirs.svg)

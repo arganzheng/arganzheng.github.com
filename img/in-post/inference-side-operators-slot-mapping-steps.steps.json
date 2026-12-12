@@ -1,0 +1,166 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "caption": "Triton kernel 处理 token 0（请求 A，位置 20）：20 // 16 = 1、20 % 16 = 4；拿 1 当列号去查 A 那一行 block_table，得到块 3。",
+   "code": "block_indices = positions // (block_size * CP_SIZE)",
+   "show": [
+    "bi-0",
+    "bo-0",
+    "bn-0"
+   ],
+   "move": {
+    "bi-0": "pos-0",
+    "bo-0": "pos-0",
+    "bn-0": "bt-A-1"
+   }
+  },
+  {
+   "caption": "块号 × 16 + 块内偏移：3 × 16 + 4 = 52，写进 slot_mapping[0]。",
+   "code": "slot_ids = block_numbers * block_size + block_offsets",
+   "show": [
+    "slot-0"
+   ],
+   "merge": {
+    "slot-0": [
+     "bn-0",
+     "bo-0"
+    ]
+   }
+  },
+  {
+   "caption": "token 1（B，位置 5）落在第 0 列，块 5；token 2（C，位置 16）正好跨进第 1 列，查到调度器本步新分给 C 的块 9。",
+   "code": "block_numbers = tl.load(",
+   "show": [
+    "bi-1",
+    "bo-1",
+    "bn-1",
+    "bi-2",
+    "bo-2",
+    "bn-2"
+   ],
+   "move": {
+    "bi-1": "pos-1",
+    "bo-1": "pos-1",
+    "bn-1": "bt-B-0",
+    "bi-2": "pos-2",
+    "bo-2": "pos-2",
+    "bn-2": "bt-C-1"
+   }
+  },
+  {
+   "caption": "5 × 16 + 5 = 85，9 × 16 + 0 = 144。三个真实 token 的 slot 算完。",
+   "code": "tl.store(slot_mapping_ptr + offset, slot_ids, mask=offset < end_idx)",
+   "show": [
+    "slot-1",
+    "slot-2"
+   ],
+   "merge": {
+    "slot-1": [
+     "bn-1",
+     "bo-1"
+    ],
+    "slot-2": [
+     "bn-2",
+     "bo-2"
+    ]
+   }
+  },
+  {
+   "caption": "最后一个 program 把真实 token 数之后、为 CUDA Graph 补齐的位置填成 PAD_ID = -1。",
+   "code": "tl.store(slot_mapping_ptr + offset, PAD_ID, mask=offset < max_num_tokens)",
+   "show": [
+    "slot-3"
+   ]
+  },
+  {
+   "caption": "每层的 reshape_and_cache_flash：一个 CUDA block 处理一个 token。slot 52 拆回块 3、第 4 格，token 0 的 K、V 写到那里。写入端只看 slot_mapping，不碰 block_table。",
+   "code": "const int64_t block_idx = slot_idx / block_size;",
+   "show": [
+    "wl-0",
+    "kv-0"
+   ],
+   "move": {
+    "kv-0": "slot-0"
+   },
+   "merge": {
+    "wl-0": [
+     "slot-0"
+    ]
+   }
+  },
+  {
+   "caption": "token 1、2 同样：85 → 块 5 第 5 格，144 → 块 9 第 0 格（块 9 的第一个 token）。",
+   "code": "const int64_t slot_idx = slot_mapping[token_idx];",
+   "show": [
+    "wl-1",
+    "kv-1",
+    "wl-2",
+    "kv-2"
+   ],
+   "move": {
+    "kv-1": "slot-1",
+    "kv-2": "slot-2"
+   },
+   "merge": {
+    "wl-1": [
+     "slot-1"
+    ],
+    "wl-2": [
+     "slot-2"
+    ]
+   }
+  },
+  {
+   "caption": "补齐的 token 3 读到 -1，整个 CUDA block 直接返回，KV cache 不动。",
+   "code": "if (slot_idx < 0) {",
+   "show": [
+    "wl-3"
+   ],
+   "merge": {
+    "wl-3": [
+     "slot-3"
+    ]
+   }
+  },
+  {
+   "caption": "同一层的 attention 读 A：按 block_table 先读块 7 的 16 个 token，再读块 3 的前 5 个，共 seq_lens = 21；本步刚写的 52 已在里面。",
+   "code": "block_table=block_table,",
+   "show": [
+    "rd-A-0",
+    "rd-A-1"
+   ],
+   "merge": {
+    "rd-A-0": [
+     "bt-A-0"
+    ],
+    "rd-A-1": [
+     "bt-A-1",
+     "kv-0"
+    ]
+   }
+  },
+  {
+   "caption": "B 读块 5 的前 6 个；C 读块 2 的 16 个和块 9 的 1 个，共 17。写按 token 寻址，读按块寻址。",
+   "code": "seqused_k=seqused_k,",
+   "show": [
+    "rd-B-0",
+    "rd-C-0",
+    "rd-C-1"
+   ],
+   "merge": {
+    "rd-B-0": [
+     "bt-B-0",
+     "kv-1"
+    ],
+    "rd-C-0": [
+     "bt-C-0"
+    ],
+    "rd-C-1": [
+     "bt-C-1",
+     "kv-2"
+    ]
+   }
+  }
+ ]
+}

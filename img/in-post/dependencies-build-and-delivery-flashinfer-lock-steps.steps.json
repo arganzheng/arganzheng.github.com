@@ -1,0 +1,108 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "caption": "三个 worker 同时第一次调用 top_k_top_p_sampling_from_logits，各自进 build_and_load。先不加锁地 try_load：它只认 jit-cache 包里的 aot_path，没装这个包，三个都返回 None。",
+   "code": "cached = self.try_load()",
+   "show": [
+    "l-1",
+    "r1-W0",
+    "r1-W1",
+    "r1-W2"
+   ]
+  },
+  {
+   "caption": "三个 worker 去拿 <JIT_DIR>/tmp/sampling.lock。worker 0 拿到，另外两个阻塞在 FileLock 上。",
+   "code": "with FileLock(self.lock_path, thread_local=False):",
+   "show": [
+    "l-2",
+    "r2-W0",
+    "r2-W1",
+    "r2-W2",
+    "r2-L"
+   ]
+  },
+  {
+   "caption": "worker 0 在锁里再 try_load 一次，仍是 None；FLASHINFER_DISABLE_JIT 没设，往下调 build()。",
+   "code": "if os.environ.get(\"FLASHINFER_DISABLE_JIT\"):",
+   "show": [
+    "l-3",
+    "r3-W0",
+    "r3-W1",
+    "r3-W2"
+   ]
+  },
+  {
+   "caption": "build() 写出 build.ninja，再跑 ninja：nvcc 编 sampling.cu、renorm.cu、flashinfer_sampling_binding.cu，链接成 <JIT_DIR>/sampling/sampling.so。这是唯一一次真正的编译。",
+   "code": "run_ninja(self.build_dir, self.ninja_path, verbose)",
+   "show": [
+    "l-4",
+    "r4-W0",
+    "r4-W1",
+    "r4-W2",
+    "r4-D"
+   ],
+   "merge": {
+    "r4-D": [
+     "r3-W0"
+    ]
+   }
+  },
+  {
+   "caption": "worker 0 用 TVM FFI 加载刚编好的 .so，退出 with 块放锁。等锁的进程轮询抢锁，谁先抢到不固定，这里是 worker 1。",
+   "code": "return tvm_ffi.load_module(str(so_path or self.jit_library_path))",
+   "show": [
+    "l-5",
+    "r5-W0",
+    "r5-W1",
+    "r5-W2",
+    "r5-L"
+   ],
+   "move": {
+    "r5-W0": "r4-D",
+    "r5-L": "r2-L"
+   }
+  },
+  {
+   "caption": "worker 1 的 try_load 还是 None：JIT 目录里的 .so 新不新它不判断，交给 ninja。build() 写 build.ninja 时内容相同就不动文件，ninja 比对时间戳发现产物已是最新，什么也不做。",
+   "code": "self.build()",
+   "show": [
+    "l-6",
+    "r6-W1",
+    "r6-W2"
+   ],
+   "merge": {
+    "r6-W1": [
+     "r4-D"
+    ]
+   }
+  },
+  {
+   "caption": "worker 1 加载同一个 sampling.so，放锁；worker 2 拿到锁。",
+   "code": "return self.load()",
+   "show": [
+    "l-7",
+    "r7-W1",
+    "r7-W2",
+    "r7-L"
+   ],
+   "move": {
+    "r7-W1": "r4-D",
+    "r7-L": "r5-L"
+   }
+  },
+  {
+   "caption": "worker 2 同样：try_load 为 None，ninja 无事可做，加载同一个 .so，放锁。8 个 worker 时后 7 个都这样依次过锁，编译只发生一次。",
+   "code": "self.build()",
+   "show": [
+    "l-8",
+    "r8-W2",
+    "r8-L"
+   ],
+   "move": {
+    "r8-W2": "r4-D",
+    "r8-L": "r7-L"
+   }
+  }
+ ]
+}

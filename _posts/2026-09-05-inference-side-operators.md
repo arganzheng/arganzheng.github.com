@@ -510,6 +510,8 @@ flowchart TB
 - `slot_mapping` 只在每步开始时算一次，32 层共用；每层各调一次写入和一次 attention；
 - **写入用 slot_mapping，读取用 block_table**：写的是本步的几个 token，按 token 寻址最直接；读的是一个请求的全部历史，按块寻址才能让 kernel 一次搬一整块。
 
+{% include anim.html name="inference-side-operators-slot-mapping-steps" title="slot_mapping 的合成、KV 写入与按 block_table 读回的逐步演示（KV cache 只画用到的 5 个块）" %}
+
 ### 4. KV cache 的代价
 
 一个 token 在一层里存 8 个 KV head 的 K、V 各 128 个 bf16：8 × 2 × 128 × 2 = 4096 字节；32 层共 128 KiB。

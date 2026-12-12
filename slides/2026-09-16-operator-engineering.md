@@ -227,6 +227,16 @@ slot = `block_table[req, pos // 16]` × 16 + `pos % 16`，补齐行写 -1，`res
 误区：「logits 对每个 token 都算」——只对每个请求的最后一个 token 算。「decode 加大 batch 会更慢」——带宽受限时读权重的下限不变，batch 64 → 128 吞吐接近翻倍。
 </aside>
 
+<!-- v -->
+
+### slot_mapping：写按 slot，读按 block_table
+
+![slot_mapping：合成 slot、按 slot 写入 KV cache、按 block_table 读回](/img/in-post/inference-side-operators-slot-mapping-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /inference-side-operators.html 四.3，原文里这张图可以逐步播放。位置 20、5、16 → slot 3×16+4 = 52、5×16+5 = 85、9×16+0 = 144，补齐行 -1；`reshape_and_cache_flash` 把 slot 拆回块号与偏移写入，-1 直接返回。attention 按 `block_table` 读回：A 读块 7 的 16 个和块 3 的 5 个共 21 个，B 读 6 个，C 读 16 + 1 = 17 个。
+</aside>
+
 ---
 
 ## 04 · 训练侧算子
@@ -524,6 +534,16 @@ dense 模型训推之间逐 token logprob 差在 1e-4 到 1e-3。
 三层 ABI：Python（`cp38-abi3`，DeepGEMM 的 pybind11 绑定例外）、libtorch（`_C_stable_libtorch` 兼容 PyTorch ≥ 2.11）、CUDA 工具包与 GPU 架构。架构列表决定体积：CUDA 12.9 的版本为 500 MiB 少编两个架构。
 升 FlashInfer 0.6.16.post3 → 0.6.18 改四处：`requirements/cuda.txt` 两行、`docker/Dockerfile` 的 `FLASHINFER_VERSION`、重新生成 `docker/versions.json`；三个包版本必须逐字一致，否则 `import flashinfer` 抛 `RuntimeError`。
 误区：「`pip install vllm` 就带了 FlashInfer 的全部 kernel」——只带源码包，没有 `nvcc` 时 `has_flashinfer()` 为假。
+</aside>
+
+<!-- v -->
+
+### FlashInfer 模块加载：一把文件锁，只编一次
+
+![FlashInfer 加载 sampling 模块：3 个 worker 抢文件锁，第一个编译、其余直接加载](/img/in-post/dependencies-build-and-delivery-flashinfer-lock-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /dependencies-build-and-delivery.html 四.1，原文里这张图可以逐步播放。没装 `flashinfer-jit-cache` 时 `try_load` 只认 `aot_path`，每个 worker 都返回 None、都去拿 `tmp/sampling.lock`；第一个拿到的跑 ninja + nvcc 编出 `sampling.so`，后面的依次拿锁，`build()` 里 ninja 发现产物已是最新、什么也不做，加载同一个 `.so`。张量并行 8 卡时是 1 次编译 + 7 次空跑（FlashInfer v0.6.18 `jit/core.py`）。
 </aside>
 
 ---
