@@ -380,18 +380,18 @@ SM 会等到 block 内所有 warp 结束才释放它占用的寄存器和 shared
 
 ### 3. 硬件层级与编程模型名字的对应
 
-把本章和上一章拼起来，硬件一侧从整卡到一个执行 lane 有四层；CUDA 编程模型给其中每一层起了一个名字。[《CUDA 编程模型与第一个 kernel》](/cuda-programming-model-and-first-kernel.html)会从这些名字出发写代码，这里先把对应关系画出来：
+把本章和上一章拼起来，对应关系要分三栏看：左栏是芯片上真有的电路，从整卡、SM、warp 调度器到执行单元；右栏是 CUDA 编程模型给的名字；中间一栏是硬件出厂就定死、程序员改不了的执行规则，block 的派发与驻留、warp、lane 都在这一栏。warp 不是一块电路：芯片上没有「32 个 CUDA Core 绑成一组」的区域，真实存在的是 warp 调度器和它为每个驻留 warp 保存的状态，「32 个线程一起取指、发射、合并访存」是调度器定死的规则。[《CUDA 编程模型与第一个 kernel》](/cuda-programming-model-and-first-kernel.html)会从右栏的名字出发写代码，这里先把对应关系画出来：
 
-![硬件四层（GPU → SM → warp → lane）与 CUDA 编程模型名字（grid → block → — → thread）的对应](/img/in-post/gpu-architecture-and-roofline-hw-sw-mapping.svg)
+![三层结构的三栏对照（A100）：物理硬件、硬件定死的执行机制、CUDA 编程模型，warp 不是电路，也没有内建变量](/img/in-post/gpu-architecture-and-roofline-hw-sw-mapping.svg)
 
-| 硬件层 | 编程模型里的名字 | 关系 |
-|---|---|---|
-| 整块 GPU（108 个 SM） | **Grid** | 一次 launch 的全部 block 撒满整卡；block 间无序、无同步、无共享内存 |
-| 一个 SM | **Block** | 整块落到一个 SM，不迁移；block 内共享 shared memory，可在屏障上对齐 |
-| 一个 warp（32 lane） | （无名字） | block 落到 SM 时，SM 按线性编号每 32 个连续线程切一组<br/>同一条指令<br/>分歧时串行<br/>访存按 warp 合并 |
-| 一个 lane | **Thread** | 有自己的寄存器、编号和分支路径 |
+| 电路 | 硬件定死的执行规则 | 编程模型里的名字 | 关系 |
+|---|---|---|---|
+| 整块 GPU（108 个 SM） | block 派发 | **Grid** | 一次 launch 的全部 block 撒满整卡；block 间无序、无同步、无共享内存 |
+| SM | block 驻留 | **Block** | 整块落到一个 SM，不迁移；block 内共享 shared memory，可在屏障上对齐 |
+| warp 调度器 | warp（32 个线程） | （无名字） | block 落到 SM 时，SM 按线性编号每 32 个连续线程切一组<br/>同一条指令<br/>分歧时串行<br/>访存按 warp 合并 |
+| 执行单元（每分区 16 个 FP32 单元） | lane | **Thread** | 有自己的寄存器、编号和分支路径；32 个 lane 由 16 个 FP32 单元分两拍算完 |
 
-Table: 硬件层级与编程模型名字的对应
+Table: 电路、硬件定死的执行规则与编程模型名字的对应
 
 **block 是硬件分派的单位、也是程序员手里最小的"可协作"单位；warp 是硬件调度的单位，程序员看不见但必须时刻记着；SM 是执行这些 warp 的地方；SIMT 是 warp 内部的执行方式**。后面几篇所有优化，本质上都是在这几层之间对齐：让一个 warp 的 32 个 lane 访问连续地址、走同一条分支；让一个 block 的数据在 shared memory 里被复用；让一次 launch 有足够多的 block 填满 108 个 SM。
 
