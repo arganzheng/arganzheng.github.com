@@ -326,11 +326,18 @@ class CUDAGraphMode(enum.Enum):
 
 "按 batch size 分桶提前录好"具体是怎么做的？图里 kernel 的形状是固定的，所以不可能给每一个可能的 batch 大小都录一张图；vLLM 的做法是只在一组离散的 `cudagraph_capture_sizes` 上录图，运行时把实际 batch **向上 pad** 到最近的桶：
 
-```python title="cudagraph_capture_sizes 的默认生成规则"
-# vllm/config/compilation.py
-cudagraph_capture_sizes = [1, 2, 4] + list(range(8, 256, 8)) + list(range(256, max_size + 1, 16))
-# max_size = max_cudagraph_capture_size，默认 min(max_num_seqs * 2, 512)
+```python title="vllm.py：cudagraph_capture_sizes 的默认生成规则"
+# vllm/config/vllm.py：VllmConfig._set_cudagraph_sizes()（简化）
+max_size = min(max_num_seqs * (1 + num_speculative_tokens) * 2, 512)
+max_size = min(max_num_batched_tokens, max_size)  # 即 max_cudagraph_capture_size
+sizes = [1, 2, 4] + list(range(8, min(max_size + 1, 256), 8)) \
+        + list(range(256, max_size + 1, 16))
+if max_num_batched_tokens <= max_size and max_num_batched_tokens not in sizes:
+    sizes.append(max_num_batched_tokens)          # 一步的 token 上限也录一档
+cudagraph_capture_sizes = sorted(set(sizes))
 ```
+
+默认 `max_num_seqs` 是 256（70 GB 以上、非 A100 的卡如 H100 是 1024），不开投机时 `max_size` 都是 512，共 51 档；`max_num_batched_tokens`（默认 2048 或 8192）比 512 大，不追加。
 
 本质上这是查字典：启动时按 key 把图录好存进去，运行时拼出同样的 key 查表、replay。
 
@@ -355,6 +362,8 @@ cudagraph_capture_sizes = [1, 2, 4] + list(range(8, 256, 8)) + list(range(256, m
 - 每一步只改 buffer 的内容，不换地址，图里录下的输入指针因此一直有效；
 - 5 个请求用 8 档时，第 5–7 格是 pad：`positions` 和 `seq_lens` 填 0，`slot_mapping` 填 −1；
 - `input_addresses` 只收捕获时按位置传入的张量地址：`GPUModelRunner` 用关键字参数调模型，FULL 的 entry 里是空列表；PIECEWISE 各段按位置传参，里面才有地址，`VLLM_LOGGING_LEVEL` 为 DEBUG 时在 replay 前核对。
+
+{% include anim.html name="gpu-execution-kernels-and-graphs-cudagraph-dispatch-steps" title="一次 dispatch 的逐步演示：5 个 decode 请求命中 FULL 图，13 token 混合 batch 退到 PIECEWISE，600 token 走 NONE（capture sizes 与 buffer 只画几档）" %}
 
 被 pad 出来的行喂的是占位 token，算完直接丢弃；换来的是任意 batch 大小都能命中一张已录好的图。桶在 8 以上按 8 步进、256 以上按 16 步进，正是因为 batch 越大，多算几行的相对开销越可以忽略；而 1、2、4 单独成桶，是因为小 batch 下 pad 一行就是 25%~100% 的浪费。`dispatch()` 最终返回的 `BatchDescriptor(num_tokens, num_reqs, uniform)` 就是查图用的 key——decode batch 带 `uniform=True` 去查 FULL 图，查不到就退化为去掉 `num_reqs` 和 `uniform` 的宽松 key 查 PIECEWISE 图，再查不到才走 eager。
 
@@ -1347,6 +1356,8 @@ request.num_computed_tokens -= num_rejected                    # 被拒的位置
 
 1. `s` 这个"上一步采出的 token"在 step t 才写 KV，所以每步的输入总是 `1 + K` 个而不是 `K` 个；
 2. 被拒位置的 KV 没有任何清理动作，正确性完全靠 `num_computed_tokens` 这个游标——prefix cache 的 `cache_blocks()` 也以它为界只缓存已计算的完整块，脏槽位因此不会被别的请求命中。
+
+{% include anim.html name="gpu-execution-kernels-and-graphs-spec-rollback-steps" title="draft 进预算、预留 lookahead、游标回退再覆盖的逐步演示（一个请求，K = 3，N 取 20）" %}
 
 同一处还调用 `make_spec_decoding_stats()` 累积 `SpecDecodingStats`（`vllm/v1/spec_decode/metrics.py`）：`num_drafts`、`num_draft_tokens`、`num_accepted_tokens`，以及**按位置**的 `num_accepted_tokens_per_pos` / `num_draft_tokens_per_pos`。它随 `SchedulerStats` 回到前端，`SpecDecodingLogging.log()` 定期打印一行：
 

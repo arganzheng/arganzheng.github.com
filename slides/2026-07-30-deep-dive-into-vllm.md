@@ -671,6 +671,16 @@ flowchart TB
 
 <!-- v -->
 
+### CUDA Graph 的一次 dispatch：取档、查键、replay
+
+![CUDA Graph 的一次 dispatch：取档、查键、写固定 buffer、replay，以及 PIECEWISE 和 NONE 两种退路](/img/in-post/gpu-execution-kernels-and-graphs-cudagraph-dispatch-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /gpu-execution-kernels-and-graphs.html 三.2，原文里这张图可以逐步播放。默认 max_cudagraph_capture_size = 512，共 51 档。5 个纯 decode 请求：pad[5] = 8，拼出 (8, 8, True) 命中 FULL；前 5 格写本步的值，第 5–7 格 positions、seq_lens 填 0，slot_mapping 填 -1，input_ids 留旧值；replay G8，后 3 行输出丢弃。13 token 的混合 batch 取 16 档，(16, 16, False) 不在 FULL 键里，抹掉 num_reqs 得 (16, None, False) 命中 PIECEWISE。600 token 超过 512，返回 NONE，整步 eager。
+</aside>
+
+<!-- v -->
+
 ### 线性注意力层：decode 走递归，prefill 走分块
 
 ![线性注意力的递归、并行、分块三种算法](/img/in-post/long-context-cost-linear-attention-three-forms.svg){: style="max-height: 380px"}
@@ -715,6 +725,16 @@ flowchart TB
 
 <aside class="notes" markdown="1">
 原文：[/gpu-execution-kernels-and-graphs.html#4-调度器与-kvdraft-进预算预留-lookahead-槽位按接受数回滚](/gpu-execution-kernels-and-graphs.html#4-调度器与-kvdraft-进预算预留-lookahead-槽位按接受数回滚)。① draft 进 token 预算：带 K 个 draft 的请求本轮推进 1+K 个 token，预算紧时 draft 被截断；chunked prefill 中的请求不调度 draft。② `allocate_slots(..., num_lookahead_tokens)` 为 draft 模型下一步写 KV 预留槽位：EAGLE / MTP / draft model 为 K，n-gram 为 0；例子里 K=3、每卡每 token 40 KB，只预留 120 KB，代价是更早碰到 watermark。③ step 后按接受数回滚，正确性靠 `num_computed_tokens` 这个游标，prefix cache 也以它为界，脏槽位不会被命中。EAGLE / MTP 开启时 prefix cache 命中的最后一块会被主动丢掉（125 块变 124 块），留一个位置真正跑 forward 产生 hidden state。model runner 一次 forward 算 K+1 个位置，`RejectionSampler` 得到 `[batch, K+1]`，被拒位置填 -1。
+</aside>
+
+<!-- v -->
+
+### 游标回退再覆盖：被拒的 KV 不清理
+
+![投机解码在调度器里：draft 进预算、预留 lookahead、按接受数回滚游标，下一步覆盖脏槽位](/img/in-post/gpu-execution-kernels-and-graphs-spec-rollback-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /gpu-execution-kernels-and-graphs.html 六.4，原文里这张图可以逐步播放。K = 3，step t 之前已算 20 个位置：输入 s d1 d2 d3 放在 20–23，num_new_tokens = 4，预留 24–26，游标 20 + 4 = 24。d1 接受、d2 被拒并重采 r2：num_accepted = 2 − 1 = 1，num_rejected = 3 − 1 = 2，游标退回 22，槽位 22、23 的 KV 不清理。step t+1 输入 r2 d1' d2' d3' 放在 22–25，r2 盖掉 d2、d1' 盖掉 d3，游标 26。
 </aside>
 
 <!-- v -->

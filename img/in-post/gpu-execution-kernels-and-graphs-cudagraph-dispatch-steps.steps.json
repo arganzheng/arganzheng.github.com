@@ -1,0 +1,123 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "caption": "5 个请求各 1 个 token，num_tokens = 5，没超过上限 512。_bs_to_padded_graph_size 是启动时算好的表，5 落在 4 和 8 两档之间，取上面那档 8。",
+   "code": "num_tokens_padded = self._bs_to_padded_graph_size[num_tokens]",
+   "show": [
+    "p1"
+   ],
+   "merge": {
+    "p1": [
+     "in-5",
+     "sz-8"
+    ]
+   }
+  },
+  {
+   "caption": "纯 decode：num_reqs = 8 // 1 = 8（不超过 max_num_seqs = 1024），拼出 (8, 8, True)。先在 FULL 键里找，命中，运行模式 FULL，用整张图 G8。",
+   "code": "if batch_desc_to_check in self.cudagraph_keys[CUDAGraphMode.FULL]:",
+   "show": [
+    "d1",
+    "m1"
+   ],
+   "merge": {
+    "d1": [
+     "p1"
+    ],
+    "m1": [
+     "fk-8"
+    ]
+   }
+  },
+  {
+   "caption": "_prepare_inputs 把 5 个 token 的值写进固定 buffer 的前 5 格：input_ids 从 CPU 拷过来，positions、seq_lens、slot_mapping 在 GPU 上算好写入。只改内容，不换地址。",
+   "code": "self.input_ids.copy_to_gpu(total_num_scheduled_tokens)",
+   "show": [
+    "b-ids",
+    "b-pos",
+    "b-seq",
+    "b-slot"
+   ],
+   "move": {
+    "b-ids": "src-ids",
+    "b-pos": "src-pos",
+    "b-seq": "src-seq",
+    "b-slot": "src-slot"
+   }
+  },
+  {
+   "caption": "第 5–7 格是 pad：positions 清 0，seq_lens 从第 5 个请求起清 0，slot_mapping 填 -1（写 KV 时跳过）；input_ids 不清，留着上一步的旧值，反正这几行的输出不要。",
+   "code": "slot_mapping[num_tokens_unpadded:num_tokens_padded].fill_(-1)",
+   "show": [
+    "pd-ids",
+    "pd-pos",
+    "pd-seq",
+    "pd-slot"
+   ]
+  },
+  {
+   "caption": "CUDAGraphWrapper 用 (8, 8, True) 取出 entry，replay G8。图里录的是这几段 buffer 的首地址，8 行一起算，第 5–7 行算完丢弃。",
+   "code": "entry.cudagraph.replay()",
+   "show": [
+    "rp"
+   ],
+   "merge": {
+    "rp": [
+     "m1",
+     "b-ids",
+     "b-pos",
+     "b-slot"
+    ]
+   }
+  },
+  {
+   "caption": "混合 batch：13 取到 16 档；不是纯 decode，num_reqs 取 min(16, max_num_seqs) = 16，拼出 (16, 16, False)。FULL 键里 16 档是 (16, 16, True)，对不上。",
+   "code": "num_reqs = min(num_tokens_padded, max_num_seqs)",
+   "show": [
+    "p2",
+    "d2"
+   ],
+   "merge": {
+    "p2": [
+     "in-13",
+     "sz-16"
+    ],
+    "d2": [
+     "fk-16"
+    ]
+   }
+  },
+  {
+   "caption": "把 num_reqs 抹成 None、uniform 改成 False，得到 (16, None, False)，在 PIECEWISE 键里命中：attention 在图外 eager，其余各段逐段 replay。",
+   "code": "batch_desc_to_check = replace(batch_desc, num_reqs=None, uniform=False)",
+   "show": [
+    "r2",
+    "m2"
+   ],
+   "merge": {
+    "r2": [
+     "d2"
+    ],
+    "m2": [
+     "pk-16"
+    ]
+   }
+  },
+  {
+   "caption": "600 个 token 超过 max_cudagraph_capture_size = 512，dispatch 一开头就返回 NONE 和 BatchDescriptor(600)：不 pad、不查键，整步 eager。",
+   "code": "or num_tokens > max_size",
+   "show": [
+    "p3",
+    "d3",
+    "m3"
+   ],
+   "merge": {
+    "p3": [
+     "in-600",
+     "sz-512"
+    ]
+   }
+  }
+ ]
+}
