@@ -1,0 +1,165 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "caption": "MOV R1 先设栈指针（这个 kernel 用不到栈）。两条 S2R 读特殊寄存器：R4 = blockIdx.x = 3，R3 = threadIdx.x = 37。",
+   "code": "int i = blockIdx.x * blockDim.x + threadIdx.x;",
+   "show": [
+    "l-1",
+    "r1-S",
+    "r1-V0",
+    "r1-V1"
+   ]
+  },
+  {
+   "caption": "IMAD 把 R4、常量 bank 里的 blockDim.x = 256 和 R3 乘加：i = 3 × 256 + 37 = 805，覆盖进 R4。",
+   "code": "int i = blockIdx.x * blockDim.x + threadIdx.x;",
+   "show": [
+    "l-2",
+    "r2-S",
+    "r2-V"
+   ],
+   "merge": {
+    "r2-V": [
+     "r1-V0",
+     "cb-0",
+     "r1-V1"
+    ]
+   }
+  },
+  {
+   "caption": "ISETP 拿 i = 805 和 c[0x0][0x160] 里的 n = 1,000,000 比，P0 = (i ≥ n) 为假；@P0 EXIT 对这个线程不生效。",
+   "code": "if (i < n) y[i] = a * x[i] + y[i];",
+   "show": [
+    "l-3",
+    "r3-S",
+    "r3-V"
+   ],
+   "merge": {
+    "r3-V": [
+     "r2-V",
+     "cb-160"
+    ]
+   }
+  },
+  {
+   "caption": "HFMA2.MMA 借一条 FP16 指令拼出整数 4（sizeof(float)）放进 R5；ULDC.64 把全局内存描述符读进 uniform 寄存器 UR4:UR5，整个 warp 只读一份。",
+   "code": "if (i < n) y[i] = a * x[i] + y[i];",
+   "show": [
+    "l-4",
+    "r4-S",
+    "r4-V0",
+    "r4-V1"
+   ],
+   "merge": {
+    "r4-V1": [
+     "cb-118"
+    ]
+   }
+  },
+  {
+   "caption": "两条 IMAD.WIDE 算 64 位地址：&x[805] = x + 805 × 4 = x + 3220 放进 R2:R3，&y[805] 放进 R4:R5。R3、R4、R5 原来的值被覆盖。",
+   "code": "if (i < n) y[i] = a * x[i] + y[i];",
+   "show": [
+    "l-5",
+    "r5-S",
+    "r5-V0",
+    "r5-V1"
+   ],
+   "merge": {
+    "r5-V0": [
+     "r2-V",
+     "r4-V0",
+     "cb-168"
+    ],
+    "r5-V1": [
+     "r2-V",
+     "r4-V0",
+     "cb-170"
+    ]
+   }
+  },
+  {
+   "caption": "两条 LDG 连着发出，记分板把目标寄存器 R2、R7 标为未就绪。32 个 lane 的地址连续，每条 LDG 合并成 4 个 32 字节 sector；第一次读，L1 未命中。",
+   "code": "if (i < n) y[i] = a * x[i] + y[i];",
+   "show": [
+    "l-6",
+    "r6-S",
+    "r6-V",
+    "r6-B",
+    "r6-L1"
+   ],
+   "merge": {
+    "r6-L1": [
+     "r5-V0",
+     "r5-V1"
+    ]
+   }
+  },
+  {
+   "caption": "L2 也未命中，请求到 HBM，约 400–800 周期后才回来。warp 1 的下一条 FFMA 要读 R2、R7，发不出；调度器转去发其他驻留 warp 的指令（这里每个调度器有 16 个）。",
+   "code": "if (i < n) y[i] = a * x[i] + y[i];",
+   "show": [
+    "l-7",
+    "r7-S",
+    "r7-V",
+    "r7-L2",
+    "r7-H"
+   ],
+   "move": {
+    "r7-L2": "r6-L1",
+    "r7-H": "r6-L1"
+   }
+  },
+  {
+   "caption": "数据从 HBM 经 L2、L1TEX 回填，写进 R2 = x[805] = 1.5、R7 = y[805] = 0.25，记分板清掉标记，warp 1 重新可发射。",
+   "code": "if (i < n) y[i] = a * x[i] + y[i];",
+   "show": [
+    "l-8",
+    "r8-S",
+    "r8-V0",
+    "r8-V1",
+    "r8-B",
+    "r8-L1",
+    "r8-L2"
+   ],
+   "move": {
+    "r8-V0": "r7-H",
+    "r8-V1": "r7-H",
+    "r8-L1": "r7-H",
+    "r8-L2": "r7-H"
+   }
+  },
+  {
+   "caption": "FFMA 读 R2、常量 bank 里的 a = 2.0 和 R7：1.5 × 2.0 + 0.25 = 3.25，结果写回 R7。",
+   "code": "if (i < n) y[i] = a * x[i] + y[i];",
+   "show": [
+    "l-9",
+    "r9-S",
+    "r9-V"
+   ],
+   "merge": {
+    "r9-V": [
+     "r8-V0",
+     "cb-164",
+     "r8-V1"
+    ]
+   }
+  },
+  {
+   "caption": "STG 把 R7 = 3.25 写到 &y[805]：经 L1TEX 写进 L2，之后由 L2 写回 HBM。最后 EXIT，线程结束。",
+   "code": "if (i < n) y[i] = a * x[i] + y[i];",
+   "show": [
+    "l-10",
+    "r10-S",
+    "r10-V",
+    "r10-L1",
+    "r10-L2"
+   ],
+   "move": {
+    "r10-L1": "r9-V",
+    "r10-L2": "r9-V"
+   }
+  }
+ ]
+}

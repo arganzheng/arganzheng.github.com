@@ -372,6 +372,8 @@ $$
 
 有两条路：一是提高占用率，让更多 warp 驻留；二是让每个线程连续发出多个独立加载（例如 grid-stride 循环展开两次、或每线程处理两个 `int4`），一个 warp 就有 2–4 条加载在飞，需要的 warp 数按比例减少。后一条路就是 ILP，它对寄存器的要求更高（每个在飞的加载都要一个目标寄存器），但对占用率的要求更低。真实 kernel 通常两者兼用：每线程 2 个 `int4`、每 SM 32 个以上的 warp。
 
+{% include anim.html name="memory-coalescing-and-elementwise-kernels-littles-law-steps" title="请求随时间发出、返回，在飞数量填满延迟的逐步演示（缩小为每时隙接收 2 个请求、延迟 4 个时隙）" %}
+
 ### 3. 占用率的约束
 
 每 SM 最多 2048 个线程（64 个 warp）、32 个 block、65536 个 32-bit 寄存器、164 KB shared memory（A100）。elementwise kernel 不用 shared memory，占用率只受寄存器和 block 数限制。一个线程用 $$R$$ 个寄存器、block 有 $$T$$ 个线程时：

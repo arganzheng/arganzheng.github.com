@@ -150,6 +150,16 @@ nvcc 12.9 -O3 -arch=sm_80：10 个寄存器，256 线程 block，每 SM 8 个 bl
 
 <!-- v -->
 
+### SAXPY 的一个 lane 逐条走 SASS
+
+![SAXPY 的一个 lane 逐条执行 SASS：寄存器、记分板与 LDG / STG 走过的存储](/img/in-post/gpu-architecture-and-roofline-saxpy-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /gpu-architecture-and-roofline.html 五.4，原文里这张图可以逐步播放。block 3、warp 1、lane 5：R4 = 3、R3 = 37，IMAD 得 i = 3 × 256 + 37 = 805；805 < n = 1,000,000，不退出；IMAD.WIDE 算出 &x[805] = x + 3220、&y[805]。两条 LDG 后记分板把 R2、R7 标为未就绪，L1、L2 未命中，请求到 HBM 约 400–800 周期，调度器转去发其他 warp；数据回填后（示意值 x[805] = 1.5、y[805] = 0.25）FFMA 得 1.5 × 2.0 + 0.25 = 3.25，STG 经 L1TEX 写进 L2。
+</aside>
+
+<!-- v -->
+
 ### 常见算子的算术强度
 
 | 算子 | I（FLOP / Byte） | vs ridge 156（A100 BF16） |
@@ -282,6 +292,16 @@ flowchart LR
 
 <aside class="notes" markdown="1">
 原文 /memory-coalescing-and-elementwise-kernels.html。
+</aside>
+
+<!-- v -->
+
+### 在飞请求怎样填满延迟
+
+![请求随时间发出、返回，在飞数量填满延迟（缩小为每时隙接收 2 个请求、延迟 4 个时隙）](/img/in-post/memory-coalescing-and-elementwise-kernels-littles-law-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /memory-coalescing-and-elementwise-kernels.html 四.2，原文里这张图可以逐步播放。内存每时隙接收 2 个请求、延迟 4 个时隙，填满要 2 × 4 = 8 个在飞。4 个 warp 各一条加载：t2、t3 无请求可发，在飞停在 4，带宽 50%；8 个 warp：在飞 2、4、6、8 后稳定在 8；4 个 warp 各两条独立加载（x4[i]、b4[i]）同样到 8。A100 每 SM 约 11 KB：128-bit 加载要 ≈ 22 个 warp，32-bit 要 ≈ 88 个（超过 64），两条 128-bit 要 ≈ 11 个。
 </aside>
 
 <!-- v -->

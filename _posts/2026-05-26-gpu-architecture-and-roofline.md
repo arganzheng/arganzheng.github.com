@@ -696,6 +696,8 @@ Table: SAXPY 的 15 条 SASS：执行部件、寄存器与存储
 
 ![SAXPY 的一个 lane：寄存器里依次存过什么、参数在常量 bank 里、LDG / STG 走过哪些存储](/img/in-post/gpu-architecture-and-roofline-saxpy-registers.svg)
 
+{% include anim.html name="gpu-architecture-and-roofline-saxpy-steps" title="SAXPY 的一个 lane 逐条执行 SASS 的逐步演示（block 3、warp 1、lane 5，x[805]、y[805] 取示意值）" %}
+
 第 11–14 条之间发生的事，按时间顺序：
 
 ```mermaid
