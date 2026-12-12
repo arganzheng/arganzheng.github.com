@@ -1,0 +1,75 @@
+#!/usr/bin/env python3
+"""Static check of step-through animations (js/anim.js).
+
+    tools/anim-lint.py            # every img/in-post/*.steps.json
+    tools/anim-lint.py <file>…    # only these step tables
+
+For each <name>.steps.json: <name>.svg exists next to it; every id a step shows / moves from
+exists in the svg; no id is shown by two steps; `move` / `fx` ids are among that step's `show`;
+every step has a caption; a post or deck uses it via `{% include anim.html name="<name>" %}`.
+The headless pass (each step really draws) is `node tools/check-render.cjs <slug>`.
+"""
+import glob, json, os, re, sys
+
+ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..')
+
+
+def lint(path):
+    errs = []
+    svg = path[:-len('.steps.json')] + '.svg'
+    name = os.path.basename(svg)[:-4]
+    if not os.path.exists(svg):
+        return [f'{svg} is missing']
+    ids = set(re.findall(r'\bid="([^"]+)"', open(svg, encoding='utf-8').read()))
+    try:
+        steps = json.load(open(path, encoding='utf-8')).get('steps') or []
+    except ValueError as e:
+        return [f'not valid JSON: {e}']
+    if not steps:
+        errs.append('no steps')
+    seen = {}
+    for n, s in enumerate(steps, 1):
+        if not (s.get('caption') or '').strip():
+            errs.append(f'step {n}: no caption')
+        show = s.get('show') or []
+        if not show:
+            errs.append(f'step {n}: shows nothing')
+        for i in show:
+            if i not in ids:
+                errs.append(f'step {n}: id "{i}" is not in {os.path.basename(svg)}')
+            if i in seen:
+                errs.append(f'step {n}: id "{i}" is already shown by step {seen[i]}')
+            seen[i] = n
+        for i, src in (s.get('move') or {}).items():
+            if i not in show:
+                errs.append(f'step {n}: move "{i}" is not in this step\'s show')
+            if src not in ids:
+                errs.append(f'step {n}: move source "{src}" is not in {os.path.basename(svg)}')
+            elif seen.get(src, 0) >= n:
+                errs.append(f'step {n}: move source "{src}" is not visible before this step')
+        for i in s.get('fx') or []:
+            if i not in show:
+                errs.append(f'step {n}: fx "{i}" is not in this step\'s show')
+    used = False
+    for f in glob.glob(os.path.join(ROOT, '_posts', '*.md')) + glob.glob(os.path.join(ROOT, 'slides', '*.md')):
+        t = open(f, encoding='utf-8').read()
+        if 'anim.html' in t and re.search(r'include anim\.html[^%]*name="' + re.escape(name) + '"', t):
+            used = True
+            break
+    if not used:
+        errs.append(f'no post or deck includes anim.html name="{name}"')
+    return errs
+
+
+def main():
+    files = sys.argv[1:] or sorted(glob.glob(os.path.join(ROOT, 'img', 'in-post', '*.steps.json')))
+    bad = 0
+    for f in files:
+        for e in lint(f):
+            bad += 1
+            print(f'{os.path.relpath(f, ROOT)}: {e}')
+    return 1 if bad else 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

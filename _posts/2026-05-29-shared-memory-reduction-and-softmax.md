@@ -67,7 +67,11 @@ flowchart TB
 - **实践**：写 warp / block 归约模板、RMSNorm 与 online softmax 两个 kernel，对照参考实现测正确性与带宽（[第十章](#十实践rmsnorm-与-online-softmax)）。
 - **批不变**：规约顺序随 batch 大小和切分方式变，结果就逐位不同；固定拆法能做到批不变，代价是一种拆法跑所有形状（[第十一章](#十一批不变规约顺序与-batch-组成)）。
 
-RMSNorm、softmax、LayerNorm 的 kernel 走的是同一条数据路径：一行从 HBM 读进寄存器，在寄存器里先各自累加，再在 warp 内、block 内两级汇总成一个整行标量，广播回每个线程，最后第二遍写出。下图是这条路径，以及每一步在哪一章展开：
+RMSNorm、softmax、LayerNorm 的 kernel 走的是同一条数据路径：一行从 HBM 读进寄存器，在寄存器里先各自累加，再在 warp 内、block 内两级汇总成一个整行标量，广播回每个线程，最后第二遍写出。
+
+{% include anim.html name="shared-memory-reduction-and-softmax-row-path" title="按行归约的数据路径逐步演示（缩小为 4 warp × 4 lane、d = 32）" %}
+
+下图是这条路径，以及每一步在哪一章展开：
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 320}}}%%

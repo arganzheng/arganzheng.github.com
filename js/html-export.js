@@ -11,7 +11,7 @@
     '.series-nav', '.series-context', '.series-toc', '.pager', '.related-posts',
     '.comment', '.annotation-comments', '.annotation-panel', '.annotation-marker',
     '.annotation-toolbar', '.sec-react', '.heading-fold', '.code-copy',
-    '.fig-feedback', '.fig-tools', '.table-tools', '.table-copy-menu',
+    '.fig-feedback', '.fig-tools', '.sa-bar', '.sa-stage', '.table-tools', '.table-copy-menu',
     '.inline-popover-card', '.post-share', '.post-actions', '.post-license',
     '.post-stale', '.catalog-toggle', '.heading-anchor', 'script', 'style',
     'noscript', '.reversefootnote', '.mermaidTooltip', 'hr[style*="hidden"]'

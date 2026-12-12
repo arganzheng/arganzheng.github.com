@@ -13122,6 +13122,206 @@ html[data-theme="sepia"] .dash .dash-tag {
   background: #e7dabd;
   color: #7a6c58;
 }
+.sa-stage {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  pointer-events: none;
+}
+.fig-media.sa-live > img {
+  display: none;
+}
+.sa-bar {
+  max-width: 760px;
+  margin: 10px auto 0;
+  text-align: left;
+  font-size: 14px;
+  line-height: 1.6;
+}
+.sa-ctl {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.sa-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 30px;
+  padding: 0 10px;
+  border: 1px solid #d0d7de;
+  border-radius: 6px;
+  background: #fff;
+  color: #24292f;
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+}
+.sa-btn:hover:not(:disabled) {
+  border-color: #00788f;
+  color: #00788f;
+}
+.sa-btn:focus-visible {
+  outline: 2px solid #00788f;
+  outline-offset: 1px;
+}
+.sa-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.sa-btn.sa-play {
+  min-width: 68px;
+  justify-content: center;
+  border-color: #00788f;
+  background: #00788f;
+  color: #fff;
+}
+.sa-btn.sa-play:hover:not(:disabled) {
+  background: #006376;
+  color: #fff;
+}
+.sa-prog {
+  display: flex;
+  flex: 1 1 160px;
+  gap: 3px;
+  margin: 0 4px;
+}
+.sa-prog button {
+  position: relative;
+  flex: 1;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+}
+.sa-prog button::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 9px;
+  height: 4px;
+  border-radius: 2px;
+  background: #d0d7de;
+}
+.sa-prog button:hover::before {
+  background: rgba(0, 120, 143, 0.4);
+}
+.sa-prog button.is-done::before {
+  background: rgba(0, 120, 143, 0.55);
+}
+.sa-prog button.is-cur::before {
+  top: 8px;
+  height: 6px;
+  background: #00788f;
+}
+.sa-prog button:focus-visible {
+  outline: 2px solid #00788f;
+  outline-offset: 1px;
+}
+.sa-count {
+  min-width: 46px;
+  color: #6a6a6a;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+.sa-cap {
+  min-height: 5.6em;
+  margin-top: 8px;
+  padding: 8px 12px;
+  border-left: 3px solid #00788f;
+  border-radius: 0 6px 6px 0;
+  background: #f6f8fa;
+  color: #24292f;
+}
+.sa-cap.is-intro {
+  color: #6a6a6a;
+}
+.sa-cap .sa-code {
+  display: block;
+  margin-top: 4px;
+  padding: 0;
+  background: transparent;
+  color: #57606a;
+  font-size: 12.5px;
+  white-space: pre-wrap;
+}
+.sa-cap .sa-code:empty {
+  display: none;
+}
+html[data-theme="dark"] .sa-stage {
+  filter: brightness(0.92);
+}
+html[data-theme="dark"] .sa-btn:not(.sa-play) {
+  border-color: #33363c;
+  background: #1f2125;
+  color: #d3d5d9;
+}
+html[data-theme="dark"] .sa-btn:not(.sa-play):hover:not(:disabled) {
+  border-color: #4cb7cb;
+  color: #4cb7cb;
+}
+html[data-theme="dark"] .sa-prog button::before {
+  background: #33363c;
+}
+html[data-theme="dark"] .sa-prog button:hover::before {
+  background: rgba(76, 183, 203, 0.4);
+}
+html[data-theme="dark"] .sa-prog button.is-done::before {
+  background: rgba(76, 183, 203, 0.5);
+}
+html[data-theme="dark"] .sa-prog button.is-cur::before {
+  background: #4cb7cb;
+}
+html[data-theme="dark"] .sa-count,
+html[data-theme="dark"] .sa-cap.is-intro {
+  color: #969ba4;
+}
+html[data-theme="dark"] .sa-cap {
+  background: #1f2125;
+  color: #d3d5d9;
+}
+html[data-theme="dark"] .sa-cap .sa-code {
+  background: transparent;
+  color: #969ba4;
+}
+html[data-theme="sepia"] .sa-btn:not(.sa-play) {
+  border-color: #dccfb2;
+  background: #efe4cb;
+  color: #3b3124;
+}
+html[data-theme="sepia"] .sa-prog button::before {
+  background: #dccfb2;
+}
+html[data-theme="sepia"] .sa-prog button:hover::before {
+  background: rgba(0, 120, 143, 0.4);
+}
+html[data-theme="sepia"] .sa-prog button.is-done::before {
+  background: rgba(0, 120, 143, 0.55);
+}
+html[data-theme="sepia"] .sa-prog button.is-cur::before {
+  background: #00788f;
+}
+html[data-theme="sepia"] .sa-count,
+html[data-theme="sepia"] .sa-cap.is-intro {
+  color: #7a6c58;
+}
+html[data-theme="sepia"] .sa-cap {
+  background: #efe4cb;
+  color: #3b3124;
+}
+html[data-theme="sepia"] .sa-cap .sa-code {
+  background: transparent;
+  color: #7a6c58;
+}
+@media print {
+  .sa-bar {
+    display: none;
+  }
+}
 /* Per-article offline copies */
 .post-actions .pa-offline {
   color: #2f5f73;

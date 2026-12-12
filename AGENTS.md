@@ -17,7 +17,7 @@ Before doing a task in the left column, read the file on the right in full. Seve
 | Task | Read |
 |---|---|
 | Write or revise any post | `docs/agents/writing.md` |
-| Draw or change a figure (Mermaid, SVG, plot) | `docs/agents/figures.md` |
+| Draw or change a figure (Mermaid, SVG, plot, step-through animation) | `docs/agents/figures.md` |
 | Add / move / split / rename / re-date a series post; series overview or recap; cite pinned source | `docs/agents/series.md` |
 | Write or update a slide deck | `docs/agents/decks.md` |
 | Add or change 随笔 (Moments) | `docs/agents/moments.md` |

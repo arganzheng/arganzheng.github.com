@@ -336,6 +336,16 @@ flowchart LR
 
 <!-- v -->
 
+### 缩小到 4 warp × 4 lane 走一遍
+
+![按行归约的数据路径（缩小为 4 warp × 4 lane、d = 32）](/img/in-post/shared-memory-reduction-and-softmax-row-path.svg)
+
+<aside class="notes" markdown="1">
+原文 /shared-memory-reduction-and-softmax.html 总览，原文里这张图可以逐步播放。32 个 x 分两次读进 16 个线程的 buf[0]、buf[1]，线程 0 的平方和是 3² + (−1)² = 10；warp 内 off = 2、off = 1 两步 shuffle 后四个 warp 的和是 49、28、36、15；lane 0 写 red[wid]，__syncthreads()；线程 0 到 3 读回，warp 0 再归约得 128；线程 0 写回 red[0]，再 __syncthreads()，所有线程读到 128，rstd = rsqrt(128 / 32) = 0.5；第二遍 y = x × 0.5。真实规模是 256 线程、32 lane、shuffle 5 步。
+</aside>
+
+<!-- v -->
+
 
 ### 批不变：规约顺序随 batch 变
 
