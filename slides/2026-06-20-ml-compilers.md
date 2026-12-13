@@ -253,6 +253,26 @@ def add(x_ptr, y_ptr, n, BLOCK: tl.constexpr):
 
 <!-- v -->
 
+### GF(2) 求值：基向量逐位异或
+
+![4 warp × 4 线程、4 × 4 张量：由 L(1,0)、L(2,0)、L(0,1)、L(0,2) 四个基向量异或出 L(3, 3) = (3, 0) 与全表 (t, w ⊕ t)](/img/in-post/triton-compiler-layouts-and-linear-layout-gf2-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /triton-compiler-layouts-and-linear-layout.html 四.2，原文里这张图可以逐步播放。LinearLayout.h 注释的例子：基向量 L(1,0) = (1,1)、L(2,0) = (2,2)、L(0,1) = (0,1)、L(0,2) = (0,2)。t = 3、w = 3 四个位都是 1：(1,1) ⊕ (2,2) = (3,3)，⊕ (0,1) = (3,2)，⊕ (0,2) = (3,0)。其余格子是 L(t,0) ⊕ L(0,w)，全表 (t, w ⊕ t)，一个 swizzle。
+</aside>
+
+<!-- v -->
+
+### 转换代价：跨不跨 warp
+
+![[2, 4] 张量从 A 转到 B：4 个元素跨 warp，quotient(warp) 失败，走 shared memory；转到 C：只在 warp 内的 lane 间交换，剩 {register, lane}，走 shuffle](/img/in-post/triton-compiler-layouts-and-linear-layout-cvt-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /triton-compiler-layouts-and-linear-layout.html 四.6，原文里这张图可以逐步播放。2 warp × 2 lane × 2 寄存器。A → B：[0,2]（T0:1 → T2:0）、[0,3]、[1,0]、[1,1] 跨 warp；B⁻¹A 第三行 (1, 0, 0)，目标 warp 位 = 源 register 位，quotient(warp) 失败，走 shared memory。A → C：C 是单位矩阵，C⁻¹A = A，quotient(warp) 成功，剩 register 与 lane 互换，lane 剥不掉，走 warp 内 shuffle。
+</aside>
+
+<!-- v -->
+
 
 ### 常见误区
 

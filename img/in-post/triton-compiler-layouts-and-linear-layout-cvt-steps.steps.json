@@ -1,0 +1,124 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "caption": "源 layout A：lane 管列低位、register 管列高位、warp 管行。warp 0（T0、T1）持有第 0 行，warp 1（T2、T3）持有第 1 行。",
+   "code": "  LinearLayout srcLayout = toLinearLayout(srcTy);",
+   "show": [
+    "a00",
+    "a01",
+    "a02",
+    "a03",
+    "a10",
+    "a11",
+    "a12",
+    "a13"
+   ]
+  },
+  {
+   "caption": "目标 B：register 管列低位、warp 管列高位、lane 管行。[0, 0]、[1, 3] 原地不动；[0, 1]（T1:0 → T0:1）、[1, 2]（T2:1 → T3:0）换了线程，但还在原来的 warp 里。",
+   "code": "  LinearLayout dstLayout = toLinearLayout(dstTy);",
+   "show": [
+    "b00",
+    "b01",
+    "b12",
+    "b13"
+   ],
+   "move": {
+    "b00": "a00",
+    "b01": "a01",
+    "b12": "a12",
+    "b13": "a13"
+   }
+  },
+  {
+   "caption": "另外 4 个跨 warp（红）：T0:1 的 [0, 2] 到 T2:0，T1:1 的 [0, 3] 到 T2:1，T2:0 的 [1, 0] 到 T1:0，T3:0 的 [1, 1] 到 T1:1。",
+   "show": [
+    "b02",
+    "b03",
+    "b10",
+    "b11"
+   ],
+   "move": {
+    "b02": "a02",
+    "b03": "a03",
+    "b10": "a10",
+    "b11": "a11"
+   }
+  },
+  {
+   "caption": "把这 8 次搬运写成矩阵 B⁻¹A：源位置 → 目标位置。第三行 (1, 0, 0)：目标的 warp 位 = 源的 register 位；第二行：目标 lane = 源 warp。",
+   "code": "  auto comp = dstLayout.invertAndCompose(srcLayout);",
+   "show": [
+    "mB"
+   ]
+  },
+  {
+   "caption": "从最慢的 warp 试 quotient：要求 warp 行是 (0, 0, 1)、warp 列只有这一个 1。这里两条都不满足，quotient 返回空，循环 break，register、lane、warp 都留下，于是走 shared memory。",
+   "code": "    if (!quotient.has_value()) {",
+   "show": [
+    "mBq",
+    "vB"
+   ],
+   "merge": {
+    "vB": [
+     "mB"
+    ]
+   }
+  },
+  {
+   "caption": "换目标 C：register 管列低位、lane 管列高位、warp 管行。[0, 0]、[0, 3]、[1, 0]、[1, 3] 原地不动。",
+   "code": "  LinearLayout dstLayout = toLinearLayout(dstTy);",
+   "show": [
+    "c00",
+    "c03",
+    "c10",
+    "c13"
+   ],
+   "move": {
+    "c00": "a00",
+    "c03": "a03",
+    "c10": "a10",
+    "c13": "a13"
+   }
+  },
+  {
+   "caption": "另外 4 个只在同一 warp 的两个线程之间交换：T0:1 ↔ T1:0（[0, 2] 与 [0, 1]），T2:1 ↔ T3:0（[1, 2] 与 [1, 1]）。没有元素离开自己的 warp。",
+   "show": [
+    "c01",
+    "c02",
+    "c11",
+    "c12"
+   ],
+   "move": {
+    "c01": "a01",
+    "c02": "a02",
+    "c11": "a11",
+    "c12": "a12"
+   }
+  },
+  {
+   "caption": "C 是单位矩阵，C⁻¹A = A：warp 行是 (0, 0, 1)，warp 列也只有这一个 1，quotient(warp) 成功，warp 维被剥掉。",
+   "code": "    comp = *quotient;",
+   "show": [
+    "mC"
+   ]
+  },
+  {
+   "caption": "剩下 register 与 lane 的 2 × 2，是两者互换。再试 lane，lane 行 (1, 0) 不是恒等，break。剩 {register, lane}，且只有 1 对 register↔lane 位互换（源码要求少于 2 对），判为 warp 内 shuffle。",
+   "code": "      SmallVector<StringAttr, 2>{kRegister, kLane}) {",
+   "show": [
+    "mC2",
+    "vC"
+   ],
+   "merge": {
+    "mC2": [
+     "mC"
+    ],
+    "vC": [
+     "mC"
+    ]
+   }
+  }
+ ]
+}
