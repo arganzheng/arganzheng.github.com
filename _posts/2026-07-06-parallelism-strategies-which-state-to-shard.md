@@ -1482,7 +1482,7 @@ llama3-70b: tp=1 cp=1 pp=1 dp=1024 ep=1 zero=3 sp=True mb=1 m=1 -> 1024 GPUs
 | 路径 | 内容 |
 |---|---|
 | PyTorch 2.13.0 `torch/distributed/fsdp/_fully_shard/_fully_shard.py` | `fully_shard()`：per-parameter `Shard(0)` DTensor 分片<br/>`mesh` 为 2D 时是 HSDP<br/>`reshard_after_forward` 在 $$2N$$ 与 $$3N$$ 之间切换（可为整数：重分片到更小的组）<br/>`FSDPModule` |
-| PyTorch 2.13.0 `torch/distributed/fsdp/_fully_shard/_fsdp_param.py`、`_fsdp_param_group.py` | `FSDPParam`（单个参数的 sharded / unsharded 状态）<br/>`FSDPParamGroup` 的 `unshard()` / `reshard()` / `post_backward()`<br/>`FSDPCommContext` 的 all-gather / reduce-scatter / all-reduce 三条 stream |
+| PyTorch 2.13.0 `torch/distributed/fsdp/_fully_shard/_fsdp_param.py`、`_fsdp_param_group.py` | `FSDPParam`（单个参数的 sharded / unsharded 状态）<br/>`FSDPParamGroup` 的 `unshard()` / `reshard()` / `post_backward()`<br/>`FSDPCommContext` 的 all-gather copy-in / all-gather / reduce-scatter / all-reduce 四条 stream |
 | PyTorch 2.13.0 `torch/distributed/fsdp/_fully_shard/_fsdp_collectives.py`、`_fsdp_api.py`、`_fsdp_common.py` | `foreach_all_gather()`、`foreach_reduce()`（一组参数拼成一次集合通信）<br/>`MixedPrecisionPolicy`、`DataParallelMeshDims`<br/>`HSDPMeshInfo` |
 | PyTorch 2.13.0 `torch/distributed/fsdp/fully_sharded_data_parallel.py`、`_flat_param.py`、`api.py` | FSDP1：`FullyShardedDataParallel`、`FlatParameter` / `FlatParamHandle`、`ShardingStrategy`（`FULL_SHARD` / `SHARD_GRAD_OP` / `NO_SHARD` / `HYBRID_SHARD`） |
 | PyTorch 2.13.0 `torch/distributed/tensor/parallel/style.py`、`api.py` | `ColwiseParallel`（权重 `Shard(0)`、输出 `Shard(-1)`）、`RowwiseParallel`（权重 `Shard(1)`、输入 `Shard(-1)`、输出 `Replicate()`）、`SequenceParallel`；`parallelize_module()` |
