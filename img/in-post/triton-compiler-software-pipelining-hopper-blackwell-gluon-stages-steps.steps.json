@@ -1,0 +1,268 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "caption": "AssignLatencies 从 tt.dot 沿 A、B 操作数往回找，找到两个 tt.load，中间没有别的 load，间接层级 0。latency = (num_stages − 1) / (0 + 1) = (3 − 1) / 1 = 2：每个 load 提前 2 个迭代发出。其余 op 不带 latency。",
+   "code": "    unsigned loadLatency = (numStages - 1) / (maxIndirectionLevel + 1);",
+   "show": [
+    "la-L",
+    "lb-L",
+    "cv-L",
+    "dt-L",
+    "ap-L"
+   ],
+   "merge": {
+    "la-L": [
+     "ir-la"
+    ],
+    "lb-L": [
+     "ir-lb"
+    ]
+   }
+  },
+  {
+   "caption": "ScheduleLoops 求每个 op 到 yield 的最长路径，路径长度是沿途 latency 之和：dot 只被 yield 使用，距离 0；convert_layout 只喂 dot，0 + 0 = 0；load 是自己的 2 加上 convert 的 0，等于 2。addptr 不在任何 load 的下游，这里不算。",
+   "code": "    int d = lat + (maxDist < 0 ? 0 : maxDist);",
+   "show": [
+    "dt-D",
+    "cv-D",
+    "la-D",
+    "lb-D",
+    "ap-D"
+   ],
+   "merge": {
+    "dt-D": [
+     "ir-dt"
+    ],
+    "cv-D": [
+     "ir-cv"
+    ],
+    "la-D": [
+     "la-L"
+    ],
+    "lb-D": [
+     "lb-L"
+    ]
+   }
+  },
+  {
+   "caption": "maxDistance = 2，stage = 2 − 距离：load 在 stage 0，convert 与 dot 在 stage 2。stage 数 = 最大 stage + 1 = 3，正好是 num_stages。",
+   "code": "      opToStage[op] = maxDistance - dist;",
+   "show": [
+    "la-S",
+    "lb-S",
+    "cv-S",
+    "dt-S"
+   ],
+   "merge": {
+    "la-S": [
+     "la-D"
+    ],
+    "lb-S": [
+     "lb-D"
+    ],
+    "cv-S": [
+     "cv-D"
+    ],
+    "dt-S": [
+     "dt-D"
+    ]
+   }
+  },
+  {
+   "caption": "cluster 按 stage 倒序建：stage 2 的 op 进 clusters[0]，stage 0 的 load 进 clusters[2]，循环体里先算 dot 再发 load。addptr 产出下一次迭代 load 的地址（经 iter_arg，距离 1），被放到 stage 0 + 1 = 1、load 的 cluster 之前新建的 cluster。stage 1 上只有它。",
+   "code": "              schedule.insertIfAbsent(defOp, stage + 1,",
+   "show": [
+    "cv-C",
+    "dt-C",
+    "la-C",
+    "lb-C",
+    "ap-S",
+    "ap-C",
+    "sc-s2",
+    "sc-s1",
+    "sc-s0"
+   ],
+   "merge": {
+    "cv-C": [
+     "cv-S"
+    ],
+    "dt-C": [
+     "dt-S"
+    ],
+    "la-C": [
+     "la-S"
+    ],
+    "lb-C": [
+     "lb-S"
+    ],
+    "ap-S": [
+     "la-S"
+    ],
+    "ap-C": [
+     "ir-ap"
+    ],
+    "sc-s2": [
+     "ir-cv",
+     "ir-dt"
+    ],
+    "sc-s1": [
+     "ir-ap"
+    ],
+    "sc-s0": [
+     "ir-la",
+     "ir-lb"
+    ]
+   }
+  },
+  {
+   "caption": "LowerLoops：load 在 stage 0，第一个使用者 convert 在 stage 2，stageDiff = 2。sm_80 的 mma.sync 不要额外缓冲，A、B 各分配 2 个缓冲，多出来的第一维是缓冲下标；两个下标 iter_arg 每轮加 1、模 2。",
+   "code": "  return useStage.value() - defStage;",
+   "show": [
+    "lw-al"
+   ],
+   "merge": {
+    "lw-al": [
+     "sc-s0",
+     "sc-s2"
+    ]
+   }
+  },
+  {
+   "caption": "每个 tt.load 拆成两半：async_copy_global_to_local + async_commit_group 留在 load 的 stage 0；async_wait 与 local_load 放进第一个使用者的 stage 2、紧挨 dot。wait 先写 num = 0，真正的数等展开后再算。",
+   "code": "  auto wait = ttg::AsyncWaitOp::create(builder, commit->getResult(0), 0);",
+   "show": [
+    "lw-s2",
+    "lw-s1",
+    "lw-s0"
+   ],
+   "merge": {
+    "lw-s2": [
+     "sc-s0",
+     "sc-s2"
+    ],
+    "lw-s1": [
+     "sc-s1"
+    ],
+    "lw-s0": [
+     "sc-s0",
+     "lw-al"
+    ]
+   }
+  },
+  {
+   "caption": "序言 i = 0：迭代 0 的 stage 0，拷贝进缓冲 0，谓词 0 < K（128）。i = 1：先迭代 0 的 stage 1（addptr，算出迭代 1 的地址），再迭代 1 的 stage 0，进缓冲 1，谓词 32 < K。stage 2 不进序言，序言里没有 dot。",
+   "code": "      int predicateIdx = i - stages[op];",
+   "show": [
+    "g-0-0",
+    "g-0-1",
+    "g-1-0"
+   ],
+   "merge": {
+    "g-0-0": [
+     "lw-s0"
+    ],
+    "g-0-1": [
+     "lw-s1"
+    ],
+    "g-1-0": [
+     "lw-s0"
+    ]
+   }
+  },
+  {
+   "caption": "稳态每轮按 cluster 顺序做三件事。k = 0：迭代 0 的 stage 2（wait、读缓冲 0、dot），迭代 1 的 stage 1，迭代 2 的 stage 0（拷贝进刚读完的缓冲 0，谓词 k < K − 2 × 32，0 < 64）。k = 32 同理：dot 迭代 1，拷贝迭代 3 进缓冲 1。",
+   "code": "      predicates[i] = emitPredicateStageFn(rewriter, newForOp.getInductionVar(),",
+   "show": [
+    "g-0-2",
+    "g-1-1",
+    "g-1-2",
+    "g-2-0",
+    "g-2-1",
+    "g-3-0"
+   ],
+   "merge": {
+    "g-0-2": [
+     "lw-s2"
+    ],
+    "g-1-1": [
+     "lw-s1"
+    ],
+    "g-1-2": [
+     "lw-s2"
+    ],
+    "g-2-0": [
+     "lw-s0"
+    ],
+    "g-2-1": [
+     "lw-s1"
+    ],
+    "g-3-0": [
+     "lw-s0"
+    ]
+   }
+  },
+  {
+   "caption": "k = 64、96 两轮照样做迭代 2、3 的 dot；同一轮的迭代 4、5 已越界，stage 0 的谓词 64 < 64、96 < 64 为假，拷贝被关掉。不剥离 epilogue，迭代 4 的 addptr 是纯计算，照常执行。循环后补一条 async_wait {num = 0}。",
+   "code": "    options.peelEpilogue = false;",
+   "show": [
+    "g-2-2",
+    "g-3-1",
+    "g-3-2",
+    "g-4-0",
+    "g-4-1",
+    "g-5-0",
+    "g-after"
+   ],
+   "merge": {
+    "g-2-2": [
+     "lw-s2"
+    ],
+    "g-3-1": [
+     "lw-s1"
+    ],
+    "g-3-2": [
+     "lw-s2"
+    ],
+    "g-4-0": [
+     "lw-s0"
+    ],
+    "g-4-1": [
+     "lw-s1"
+    ],
+    "g-5-0": [
+     "lw-s0"
+    ]
+   }
+  },
+  {
+   "caption": "对上第三章的 IR：序言的 4 组拷贝是 ③，循环体里 stage 2 的 wait 与 dot 是 ⑦ ⑧，带 mask 的 stage 0 拷贝是 ⑨，循环后的 wait 是 ⑫。updateWaits 数出每个 wait 与它等的 commit 之间至少隔 2 组，num 改成 2。",
+   "code": "    waitOp.setNum(minNumCommits);",
+   "show": [
+    "f0",
+    "f1",
+    "f2",
+    "f3",
+    "f-w"
+   ],
+   "merge": {
+    "f0": [
+     "g-0-0",
+     "g-1-0"
+    ],
+    "f1": [
+     "g-0-2"
+    ],
+    "f2": [
+     "g-2-0"
+    ],
+    "f3": [
+     "g-after"
+    ],
+    "f-w": [
+     "g-0-2"
+    ]
+   }
+  }
+ ]
+}

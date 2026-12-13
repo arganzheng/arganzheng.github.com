@@ -364,6 +364,16 @@ def add(x_ptr, y_ptr, n, BLOCK: tl.constexpr):
 
 <!-- v -->
 
+### 四个 pass 怎样改写 K 循环
+
+![四个 pass 逐步改写 matmul K 循环：latency、stage、cluster，拆成拷贝与等待，再按迭代 × stage 展开](/img/in-post/triton-compiler-software-pipelining-hopper-blackwell-gluon-stages-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /triton-compiler-software-pipelining-hopper-blackwell-gluon.html 二.3–二.5，原文里这张图可以逐步播放。num_stages = 3、K 缩小为 4 次迭代：load 的 latency = (3 − 1) / 1 = 2，到 yield 的距离 2、stage 0；convert 与 dot 距离 0、stage 2；addptr 是 load 地址的距离 1 依赖，进 stage 1，排在 load 的 cluster 之前。LowerLoops：stageDiff = 2 个缓冲，load 拆成 stage 0 的 async_copy + commit 和 stage 2 的 async_wait + local_load。PipelineExpander（不剥离 epilogue）：序言是迭代 0、1 的 stage 0，稳态每轮做迭代 i 的 dot 与迭代 i+2 的拷贝，越界的迭代 4、5 拷贝由谓词 k < K − 64 关掉；updateWaits 把 num 定为 2。
+</aside>
+
+<!-- v -->
+
 
 ### 常见误区
 

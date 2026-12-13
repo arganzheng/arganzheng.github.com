@@ -131,7 +131,7 @@ maxDistance = max over 有 latency 的 op;
 stage(op) = maxDistance - distance(op);           // 离 yield 越远的越早
 ```
 
-`load`（latency 2）→ `dot`（0）→ `yield`：`distance(load) = 2`、`distance(dot) = 0`，`maxDistance = 2`，所以 `stage(load) = 0`、`stage(dot) = 2`。地址递增 `a_ptrs += …` 是 load 的操作数、有距离为 1 的循环依赖，`scheduleDistanceOneDependencies` 把它放在 load 的 stage 且排在前面；其余没被覆盖的 op（如 `truncf`）`scheduleRemainingToLastStage`。
+`load`（latency 2）→ `dot`（0）→ `yield`：`distance(load) = 2`、`distance(dot) = 0`，`maxDistance = 2`，所以 `stage(load) = 0`、`stage(dot) = 2`。地址递增 `a_ptrs += …` 是 load 的操作数、有距离为 1 的循环依赖，`scheduleDistanceOneDependencies` 把它放在 load 的下一个 stage（stage 1）、load 所在 cluster 之前新建的 cluster 里——第 i+1 次迭代的递增算出第 i+2 次 load 的地址，同一轮里先算后用；其余没被覆盖的 op（如 `truncf`）`scheduleRemainingToLastStage`。
 
 **Cluster** 是 stage 内的顺序：同一 stage 的 op 按"哪个先执行"分组。`scheduleKeyOps` 把高 stage 的 op 放在前面的 cluster——**同一次循环体里先算 `dot`（stage 2，属于第 i 次迭代）再发 load（stage 0，属于第 i+2 次）**，让 load 尽早发出、`dot` 尽早等到数据。`scf.if`（如 mask 相关的条件）被推到最后一个 "epilogue cluster"。
 
@@ -170,6 +170,8 @@ if (canUseAsyncCp || isTMALoad(op)) {
 
 `PipelineExpander.cpp` 改自 MLIR 上游 `scf` 方言的 `LoopPipelining`，不含任何 GPU 知识——它只认 stage 属性。
 
+{% include anim.html name="triton-compiler-software-pipelining-hopper-blackwell-gluon-stages-steps" title="四个 pass 逐步改写 matmul K 循环的逐步演示（缩小为 4 次迭代）" %}
+
 ### 6. Prefetch
 
 `make_ttgir` 里 `add_pipeline` 之后的 `add_prefetch`：`dot` 的操作数从 shared memory 到寄存器（`local_load`）本身也有延迟（`ldmatrix` 几十个时钟）。`Prefetch.cpp` 把 `BLOCK_K` 切成 `instrShape` 的 K（16）大小的子块：本轮先 `local_load` 下一个子块、再对当前子块做 `dot`；循环外先取第 0 个子块。IR 里的 `memdesc_subslice %a[0, 0]`、`[0, 16]` 和一轮里两条 `tt.dot` 就是它。
@@ -197,7 +199,7 @@ if (canUseAsyncCp || isTMALoad(op)) {
 %a_52 = ttg.local_load %a_51 token %a_50 : ... -> tensor<128x16xbf16, #ttg.dot_op<{opIdx = 0, parent = #mma, kWidth = 2}>>   // ⑤ Prefetch：第 0 个 K 子块进寄存器
 %b_54 = ttg.local_load %b_53 token %a_50 : ... -> tensor<16x128xbf16, #ttg.dot_op<{opIdx = 1, parent = #mma, kWidth = 2}>>
 %acc_55:15 = scf.for %k = %c0_i32 to %K step %c32_i32 iter_args(%acc_70 = %cst, ..., %a_82 = %a_52, %b_83 = %b_54, ...) {   // ⑥ 15 个 iter_args
-  %a_89 = ttg.async_wait %a_74, %b_76 {num = 2 : i32}                                    // ⑦ 等本次迭代的数据
+  %a_89 = ttg.async_wait %a_74, %b_76 {num = 2 : i32}                                    // ⑦ 本次迭代的数据：上一轮 ⑩ 前的 wait（第 0 轮是 ④）已等到，这里不阻塞
   %a_91 = ttg.local_load %a_90 token %a_80 : memdesc<128x16xbf16> -> #dot_op             //    当前迭代第 1 个 K 子块 [0, 16]
   %b_93 = ttg.local_load %b_92 token %a_81
   %acc_94 = tt.dot %a_82, %b_83, %acc_70 : tensor<128x16xbf16, #dot_op> * tensor<16x128xbf16, #dot_op> -> tensor<128x128xf32, #mma>   // ⑧ dot：第 0 个子块（上轮预取）
@@ -220,7 +222,7 @@ ttg.local_dealloc %a
 
 1. ① **2 个缓冲**：`num_stages = 3` → latency 2 → `stageDiff = 2`。不是 3——`num_stages` 数的是 stage（load 的 stage 0、中间 1、`dot` 的 stage 2），缓冲数是 load 与 `dot` 的 stage 差。
 2. ③ **prologue 里 2 次 load**（每次 A、B 各一组）：迭代 0 与迭代 1 的，分别进缓冲 0 和 1；每次都带一个"这次迭代存在吗"的 mask（② 与 `%acc_39`），K 太小时 load 被谓词掉而不是越界。
-3. ④ ⑦ **`async_wait {num = 2}` 等的是最老的一批**：`num` 是"允许还在飞的 commit group 数"；每次迭代 A、B 各 1 组，允许 2 组在飞 = 允许最近一个迭代的 load 未完成 = 等待再之前那个迭代的到达。循环体里等的是"本次迭代要用的数据"，它在两个迭代前发出。
+3. ④ ⑦ **`async_wait {num = 2}` 等的是最老的一批**：`num` 是"允许还在飞的 commit group 数"；每次迭代 A、B 各 1 组，允许 2 组在飞 = 允许最近一个迭代的 load 未完成 = 等待再之前那个迭代的到达。循环体里真正阻塞的是 ⑩ 之前那个 wait，等的是下一次迭代的数据；⑦ 等的本次迭代数据在上一轮已经到齐。
 4. ⑨ load 发在本轮的 `local_load` 之后，写的正是本轮 `local_load` 刚读完的那个缓冲（迭代 i 的数据在缓冲 i % 2，迭代 i+2 的也是）——**stage 高的先执行**（§二.3 的 cluster 顺序）保证了同一缓冲先读后写（`async_wait` 之后 `LowerLoops` 插的 `local_load` 与本轮 ⑨ 的 `async_copy` 之间的 WAR 由[《TritonGPU 到 LLVM 的下降》](/triton-compiler-lowering-tritongpu-to-llvm.html)的 `Membar` 分析保证）。
 5. ⑤ ⑧ ⑩ ⑪ `Prefetch` 的痕迹：K = 32 拆成两个 16，每轮两条 `dot`，第 0 个子块在上一轮末尾就 `local_load` 好了（作为 iter_arg `%a_82` 传进来）。
 6. ⑥ 15 个 iter_args：累加器 1 + 指针 2 + 缓冲下标 2 + `async` token 4 + 缓冲视图 2 + wait token 2 + 预取操作数 2。
