@@ -1,0 +1,155 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "caption": "草稿模型自回归 γ = 4 步，按 q 抽出 x₁ … x₄ = B、C、A、B，接在位置 99（上一轮产出的 token）后面，占位置 100–103。",
+   "show": [
+    "in-1",
+    "in-2",
+    "in-3",
+    "in-4"
+   ]
+  },
+  {
+   "caption": "目标模型对位置 99–103 做一次前向，得到 5 个分布：位置 99 的 p₁ 用来判定 x₁，……，位置 103 的 p₅ 留给全接受时的 bonus。5 个位置的 KV 也在这次前向里算出来。",
+   "show": [
+    "pd-0",
+    "pd-1",
+    "pd-2",
+    "pd-3",
+    "pd-4"
+   ],
+   "move": {
+    "pd-0": "in-0",
+    "pd-1": "in-1",
+    "pd-2": "in-2",
+    "pd-3": "in-3",
+    "pd-4": "in-4"
+   }
+  },
+  {
+   "caption": "判定 x₁ = B：p/q = 0.3 / 0.2 = 1.5 ≥ 1，u 取多少都接受，产出 B。",
+   "code": "if draft_prob > 0 and target_prob / draft_prob >= uniform_prob:",
+   "show": [
+    "jd-0",
+    "out-0"
+   ],
+   "move": {
+    "out-0": "in-1"
+   },
+   "merge": {
+    "jd-0": [
+     "pd-0",
+     "in-1"
+    ]
+   }
+  },
+  {
+   "caption": "判定 x₂ = C：p/q = 0.2 / 0.1 = 2 ≥ 1，接受，产出 C。",
+   "code": "if draft_prob > 0 and target_prob / draft_prob >= uniform_prob:",
+   "show": [
+    "jd-1",
+    "out-1"
+   ],
+   "move": {
+    "out-1": "in-2"
+   },
+   "merge": {
+    "jd-1": [
+     "pd-1",
+     "in-2"
+    ]
+   }
+  },
+  {
+   "caption": "判定 x₃ = A：p/q = 0.5 / 0.7 = 0.714，抽到 u = 0.9 > 0.714，拒绝。A 被草稿高估，只以 0.714 的概率接受。",
+   "code": "if draft_prob > 0 and target_prob / draft_prob >= uniform_prob:",
+   "show": [
+    "jd-2"
+   ],
+   "merge": {
+    "jd-2": [
+     "pd-2",
+     "in-3"
+    ]
+   }
+  },
+  {
+   "caption": "拒绝后用位置 101 的 p₃、q₃ 求残差 max(0, p − q) = (0, 0.1, 0.1)：只剩目标模型比草稿多出来的那部分概率。",
+   "code": "prob = tl.maximum(target_prob - draft_prob, 0)",
+   "show": [
+    "rs-A",
+    "rs-B",
+    "rs-C"
+   ],
+   "merge": {
+    "rs-A": [
+     "p-A",
+     "q-A"
+    ],
+    "rs-B": [
+     "p-B",
+     "q-B"
+    ],
+    "rs-C": [
+     "p-C",
+     "q-C"
+    ]
+   }
+  },
+  {
+   "caption": "残差加起来 Z = 0.2 = 1 − β，归一化得 (0, 0.5, 0.5)。vLLM 不显式除以 Z，用 argmax(prob / q)（q 是指数分布随机数）等价地按这个比例抽样。",
+   "code": "recovered_id = tl.argmax(prob / q, axis=-1)",
+   "show": [
+    "z",
+    "zn",
+    "nm-A",
+    "nm-B",
+    "nm-C"
+   ],
+   "move": {
+    "nm-A": "rs-A",
+    "nm-B": "rs-B",
+    "nm-C": "rs-C"
+   },
+   "merge": {
+    "z": [
+     "rs-A",
+     "rs-B",
+     "rs-C"
+    ]
+   }
+  },
+  {
+   "caption": "按 (0, 0.5, 0.5) 抽出 y₃ = B，替代 x₃。vLLM 事先给每个草稿位置都算好一个 recovered token，判定到拒绝时才取用。",
+   "code": "token_id = tl.load(recovered_token_ids_ptr + start_idx + pos)",
+   "show": [
+    "yn",
+    "out-2"
+   ],
+   "move": {
+    "out-2": "nm-B"
+   }
+  },
+  {
+   "caption": "x₄ 与 bonus 不再判定。位置 102、103 的 KV 是按作废的 x₃、x₄ 算的，丢弃；KV 保留到 101。本轮产出 B、C、B 三个，y₃ 的 KV 下一轮才算。",
+   "code": "if not rejected:",
+   "show": [
+    "jd-3",
+    "jd-4",
+    "kv-0",
+    "kv-1",
+    "kv-2",
+    "kv-3",
+    "kv-4",
+    "kvn"
+   ],
+   "move": {
+    "kv-1": "in-1",
+    "kv-2": "in-2",
+    "kv-3": "in-3",
+    "kv-4": "in-4"
+   }
+  }
+ ]
+}

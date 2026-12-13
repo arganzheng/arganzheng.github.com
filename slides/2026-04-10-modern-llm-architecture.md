@@ -506,6 +506,16 @@ Table: 投机解码的正确性、收益与边界
 2026 年起草稿模块随检查点发布：DeepSeek 的 DSpark 是 3 个 block，一次前向出 5 个草稿位置，再按当前负载动态决定验证几个。
 </aside>
 
+<!-- v -->
+
+### 一轮里逐个判定：拒绝后从残差分布重采样
+
+![γ = 4 一轮：x₁ = B、x₂ = C 接受，x₃ = A 被拒，从残差 (0, 0.5, 0.5) 抽出 B，KV 保留到位置 101](/img/in-post/speculative-decoding-draft-verify-and-payoff-reject-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /speculative-decoding-draft-verify-and-payoff.html 三.2「算法与分布等式」，原文里这张图可以逐步播放。p = (0.5, 0.3, 0.2)、q = (0.7, 0.2, 0.1)，每个位置用同一组。x₁ = B：p/q = 1.5，接受；x₂ = C：p/q = 2，接受；x₃ = A：p/q = 0.714，u = 0.9 > 0.714，拒绝。残差 (0, 0.1, 0.1)，Z = 0.2 = 1 − β，归一化 (0, 0.5, 0.5)，抽出 B。x₄ 与 bonus 不再判定，KV 保留到 101，102、103 丢弃，本轮产出 3 个。vLLM v0.15.0 的接受条件是 target_prob / draft_prob >= uniform_prob。
+</aside>
+
 ---
 
 ## 09 · 多模态：一张图等于多少 token
