@@ -5,7 +5,10 @@ title: "ML 编译器内部（08）：Triton 编译器（四）——layout 优�
 subtitle: "The Triton Compiler IV: Layout Optimization and the Tensor Core Path"
 tags: [Compiler, MLIR, Triton, GPU, AI-Infra]
 catalog: true
+updated: 2026-12-11
 ---
+
+> **更新 @2026-12-11**：本文所在系列按学习地图的阅读顺序排到这个日期，版本没有回退：文中引用的 Triton v3.8.0（2026-08-28）发布于本文日期之后。
 
 [《Triton 编译器（三）》](/triton-compiler-layouts-and-linear-layout.html)结束时，matmul kernel 的 TTGIR 里有 **23 个** `ttg.convert_layout`。它们来自两个各自为政的决定：`ConvertTritonToTritonGPU` 给每个张量一个默认 layout、给 `expand_dims` 与 `tt.dot` 的操作数各插一次转换；Coalesce 给每个 load / store 一个访存友好的 layout、在前后各插一次转换。每个 pass 只保证自己的 op 拿到想要的 layout，用 `convert_layout` 与外界隔离。而每个 `convert_layout` 都可能是一次 shared memory 往返加两个 barrier。
 

@@ -5,7 +5,10 @@ title: "ML 编译器内部（02）：LLVM——所有 ML 编译器共同的后�
 subtitle: "LLVM: the Backend Every ML Compiler Shares, and Its NVPTX Path"
 tags: [Compiler, LLVM, CUDA, GPU, AI-Infra]
 catalog: true
+updated: 2026-12-11
 ---
+
+> **更新 @2026-12-11**：本文所在系列按学习地图的阅读顺序排到这个日期，版本没有回退：文中引用的 LLVM 23.1.1（2026-09-08）、Triton v3.8.0（2026-08-28）发布于本文日期之后。
 
 [《编译器的骨架》](/compiler-skeleton-ir-ssa-and-passes.html)的词汇——IR、SSA、pass、lowering——最成熟的工业实现是 LLVM。它也是几乎所有 ML 编译器最后都要落到的一层：Triton 的 `make_llir` 产出 LLVM IR，XLA 的 GPU 后端产出 LLVM IR，TVM 的 CPU 与 CUDA 路径产出 LLVM IR，Inductor 的 CPU 路径产出 C++ 再交给 clang（也就是 LLVM）。读 Triton 的 `.llir` dump 时，哪些东西是 Triton 决定的、哪些是 LLVM 决定的、哪些要到 `ptxas` 才决定，不理解 LLVM 这一层就分不清。
 

@@ -5,7 +5,10 @@ title: "ML 编译器内部（06）：Triton 编译器（二）——AxisInfo：�
 subtitle: "The Triton Compiler II: AxisInfo, the Analysis Behind Every Vectorization Decision"
 tags: [Compiler, MLIR, Triton, GPU, AI-Infra]
 catalog: true
+updated: 2026-12-11
 ---
+
+> **更新 @2026-12-11**：本文所在系列按学习地图的阅读顺序排到这个日期，版本没有回退：文中引用的 Triton v3.8.0（2026-08-28）发布于本文日期之后。
 
 [《Triton 编译器（一）》](/triton-compiler-frontend-python-ast-to-ttir.html)结束时，matmul kernel 的 TTIR 已经就位：函数参数上挂着 `tt.divisibility = 16`，`stride_ak = 1` 折叠进了地址运算，`a_ptrs` 由隔着 `broadcast` 的两个 `addptr` 算出。这些信息接下来要被**一个分析**消费。它决定[《layout 系统与 Linear Layout》](/triton-compiler-layouts-and-linear-layout.html)的 Coalesce 给每个 load / store 选什么 layout，决定[《TritonGPU 到 LLVM 的下降》](/triton-compiler-lowering-tritongpu-to-llvm.html)的 lowering 把一条 `tt.load` 变成一条 `ld.global.v4.b32` 还是四条 `ld.global.b32`，决定一个带 mask 的 store 能不能用一个谓词覆盖八个元素。它叫 `AxisInfo`。
 

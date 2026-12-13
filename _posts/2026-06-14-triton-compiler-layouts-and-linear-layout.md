@@ -5,7 +5,10 @@ title: "ML 编译器内部（07）：Triton 编译器（三）——layout 系�
 subtitle: "The Triton Compiler III: the Layout System and Linear Layouts"
 tags: [Compiler, MLIR, Triton, GPU, AI-Infra]
 catalog: true
+updated: 2026-12-11
 ---
+
+> **更新 @2026-12-11**：本文所在系列按学习地图的阅读顺序排到这个日期，版本没有回退：文中引用的 Triton v3.8.0（2026-08-28）发布于本文日期之后。
 
 到[《Triton 编译器（二）》](/triton-compiler-ttir-analysis-axisinfo.html)为止，matmul kernel 的 IR 里没有"线程"这个概念：`tensor<128x32xbf16>` 就是 4096 个元素，`tt.load` 就是"把这 4096 个元素读进来"。GPU 上执行它的是 4 个 warp、128 个线程，每个线程要负责 32 个元素——**哪个线程负责哪 32 个**，是编译器必须做、而 TTIR 完全没有表达的决定。这一篇讲 Triton 表达和推理这个决定的机制：**layout**。
 

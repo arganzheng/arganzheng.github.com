@@ -5,7 +5,10 @@ title: "ML 编译器内部（10）：Triton 编译器（六）——TritonGPU �
 subtitle: "The Triton Compiler VI: Lowering TritonGPU to LLVM"
 tags: [Compiler, MLIR, LLVM, Triton, GPU, CUDA, AI-Infra]
 catalog: true
+updated: 2026-12-11
 ---
+
+> **更新 @2026-12-11**：本文所在系列按学习地图的阅读顺序排到这个日期，版本没有回退：文中引用的 Triton v3.8.0（2026-08-28）发布于本文日期之后。
 
 TTGIR 是一种"每个 op 作用在整个 tile 上"的 IR：`tt.load` 加载一个 `[128, 32]` 的张量，`tt.dot` 乘两个矩阵，`tt.reduce` 规约一整行。LLVM IR 是"每个线程执行标量 / 短向量指令"的 IR。中间这一步——**把 tile 级的 op 变成每个线程的指令序列**——是 Triton 编译器里代码量最大的部分（`lib/Conversion/TritonGPUToLLVM/` 与 `third_party/nvidia/lib/TritonNVIDIAGPUToLLVM/` 合计两万多行），也是前面所有 layout 决定最终"兑现"的地方：layout 说线程 t 的寄存器 r 持有 `T[i, j]`，这一步就要算出 `i`、`j` 是什么、`T[i, j]` 的地址是什么、该发哪条指令。
 

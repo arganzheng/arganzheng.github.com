@@ -5,7 +5,10 @@ title: "ML 编译器内部（04）：MLIR（下）——Pass、Pattern Rewrite �
 subtitle: "MLIR II: Passes, Pattern Rewriting and Dialect Conversion"
 tags: [Compiler, MLIR, LLVM, Triton, AI-Infra]
 catalog: true
+updated: 2026-12-11
 ---
+
+> **更新 @2026-12-11**：本文所在系列按学习地图的阅读顺序排到这个日期，版本没有回退：文中引用的 LLVM 23.1.1（含 MLIR，2026-09-08）、Triton v3.8.0（2026-08-28）发布于本文日期之后。
 
 [《MLIR（上）》](/mlir-ir-structure-dialects-and-ods.html)的 IR 是静态的。这一篇讲怎么改它。MLIR 提供三种变换机制，复杂度递增：**pass** 是变换的作用单位（"对这个 Op 做一次什么"）；**pattern rewrite** 是局部改写（"看到这个形状就换成那个形状"，类型不变）；**dialect conversion** 是全局的类型与方言替换（"把所有 A 方言的 op 换成 B 方言的、所有 X 类型换成 Y 类型"，中间状态可能类型不一致）。Triton 编译器的每一个 pass 都属于其中一种，分辨它属于哪一种，是读它的第一步。
 

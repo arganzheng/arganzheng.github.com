@@ -5,7 +5,10 @@ title: "ML 编译器内部（03）：MLIR（上）——Operation、Region、Dia
 subtitle: "MLIR I: Operation, Region, Dialect, and the ODS That Generates Them"
 tags: [Compiler, MLIR, LLVM, Triton, AI-Infra]
 catalog: true
+updated: 2026-12-11
 ---
+
+> **更新 @2026-12-11**：本文所在系列按学习地图的阅读顺序排到这个日期，版本没有回退：文中引用的 LLVM 23.1.1（2026-09-08）发布于本文日期之后。
 
 Triton 编译器的 C++ 部分——`lib/` 目录下五万多行——没有一行在操作"Triton 自己的 IR 数据结构"。它操作的全部是 MLIR 的：`Operation`、`Value`、`Block`、`Region`、`Type`、`Attribute`、`OpBuilder`、`PatternRewriter`。TTIR 和 TTGIR 只是两个**方言**（dialect）：一组用 TableGen 声明的 op、type 和 attribute，MLIR 把它们生成 C++ 类，然后用统一的基础设施去解析、打印、验证、变换。不认识这套数据结构，读 `Coalesce.cpp` 就像读一份没有类型定义的代码。
 

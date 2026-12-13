@@ -5,7 +5,10 @@ title: "ML 编译器内部（01）：编译器的骨架——IR、SSA 与 pass"
 subtitle: "The Skeleton of a Compiler: IR, SSA and Passes"
 tags: [Compiler, LLVM, MLIR, Triton, AI-Infra]
 catalog: true
+updated: 2026-12-11
 ---
+
+> **更新 @2026-12-11**：本文所在系列按学习地图的阅读顺序排到这个日期，版本没有回退：文中引用的 LLVM 23.1.1（2026-09-08）、Triton v3.8.0（2026-08-28）发布于本文日期之后。
 
 一个 Triton kernel 从 `@triton.jit` 下面的 Python 函数变成 GPU 上跑的 cubin，中间经过六层表示、几十个 pass。要读懂那几十个 pass 各自在做什么，先要有一套词汇：什么是 IR，什么是 SSA，什么是数据流分析，什么是 pass，什么是 lowering。这些词不是 Triton 发明的，它们来自 1970 年代以来的编译器研究，LLVM 把它们做成了工业标准，MLIR 又把它们泛化到任意抽象层级。这一篇把这套词汇讲清楚，每个概念都在一段真实的 LLVM IR 上看一遍。
 
