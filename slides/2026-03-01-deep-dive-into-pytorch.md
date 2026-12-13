@@ -448,6 +448,26 @@ flowchart LR
 补充要点：融合把 5N 访存变 2N；ridge FP32 ≈ 10、BF16 ≈ 156 FLOP/Byte
 </aside>
 
+<!-- v -->
+
+### record_stream：块等 compute_stream 的 Event 才回 pool
+
+![copy_stream 上 3 个 batch 的显存块：wait_stream、record_stream、Event 回收，以及漏写 record_stream 时被提前复用](/img/in-post/pytorch-performance-optimization-and-debugging-record-stream-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /pytorch-performance-optimization-and-debugging.html 七.5，原文里这张图可以逐步播放。3 个 batch 各 4 MiB，落在 copy_stream 的同一个 20 MiB Segment：X0 [0,4)、X1 [4,8)、X2 [8,12)。record_stream 只把 compute 记进 stream_uses；free(X0) 时在 compute_stream 上 record E0，memory_allocated 先减 4 MiB，块不回 pool；分配 b2 时 E0 未完成，切新块 X2；之后的 malloc 查到 E0、E1 完成，X0、X1 合并成 [0,8)。漏写 record_stream：X0 立即回 pool，b2 的 best-fit 拿到 X0，H2D b2 覆盖 model(b0) 正在读的数据。源码 PyTorch v2.10.0 CUDACachingAllocator.cpp free / recordStream / insert_events / process_events。
+</aside>
+
+<!-- v -->
+
+### Caching Allocator：切分、合并与碎片
+
+![20 MiB Segment 依次切出 A4、B3、C5、D3、E2，E 释放合并，G2 再切，B、D 释放后剩三块不相邻的 3 MiB，请求 5 MiB 失败；expandable segments 在尾部映射 20 MiB](/img/in-post/pytorch-performance-optimization-and-debugging-allocator-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /pytorch-performance-optimization-and-debugging.html 八.4，原文里这张图可以逐步播放。请求 4 MiB：> 1 MiB 走大池，< 10 MiB 时 cudaMalloc 20 MiB；best-fit 取够大的最小块，大池剩余 > 1 MiB 才切（expandable 下 ≥ 512 B）；释放时与相邻空闲块合并。终态 allocated 11、reserved 20、三块空闲各 3 MiB，请求 5 MiB 只能再 cudaMalloc 20 MiB（reserved 40、allocated 16），驱动不够就 OOM。expandable：尾部 3 MiB 后映射 20 MiB 合并成 23，从偏移 17 切出 5 MiB，空闲 24 MiB。源码 PyTorch v2.10.0 CUDACachingAllocator.cpp should_split / get_allocation_size / get_free_block / free_block / map_block。
+</aside>
+
 ---
 
 ## 10 · 分布式：五类状态各做一个决定

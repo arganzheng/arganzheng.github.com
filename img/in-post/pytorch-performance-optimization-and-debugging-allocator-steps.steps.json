@@ -1,0 +1,207 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "caption": "请求 A 4 MiB：round_size 按 512 B 取整仍是 4 MiB，大于 kSmallSize（1 MiB）走大池；池里没有块，get_allocation_size 给出 20 MiB（4 MiB < 10 MiB），cudaMalloc 一个 20 MiB Segment，切出 A，剩下 16 MiB 回 pool。",
+   "code": "const size_t alloc_size = get_allocation_size(size);",
+   "show": [
+    "l1",
+    "c1-0",
+    "c1-4",
+    "s1"
+   ]
+  },
+  {
+   "caption": "请求 B 3 MiB：get_free_block 在 pool 里 lower_bound，取够大的最小块（这里只有 16 MiB 那块）；大池只在剩余 > 1 MiB 时切分，剩 13 MiB，切。",
+   "code": "auto it = pool.blocks.lower_bound(&p.search_key);",
+   "show": [
+    "l2",
+    "c2-0",
+    "c2-4",
+    "c2-7",
+    "s2"
+   ],
+   "move": {
+    "c2-4": "c1-4"
+   }
+  },
+  {
+   "caption": "请求 C 5 MiB：同样从剩下的 13 MiB 里切出 5 MiB，剩 8 MiB。allocated 12、reserved 20。",
+   "code": "remaining->size -= size;",
+   "show": [
+    "l3",
+    "c3-0",
+    "c3-4",
+    "c3-7",
+    "c3-12",
+    "s3"
+   ],
+   "move": {
+    "c3-7": "c2-7"
+   }
+  },
+  {
+   "caption": "请求 D 3 MiB：切出后剩 5 MiB。所有块都在同一个 Segment 里首尾相接，prev / next 指针把它们连成链表。",
+   "code": "remaining->size -= size;",
+   "show": [
+    "l4",
+    "c4-0",
+    "c4-4",
+    "c4-7",
+    "c4-12",
+    "c4-15",
+    "s4"
+   ],
+   "move": {
+    "c4-12": "c3-12"
+   }
+  },
+  {
+   "caption": "请求 E 2 MiB：剩 3 MiB，大于 kSmallSize，照切。若剩余 ≤ 1 MiB 就不切，整块交给张量（多出的部分算在 allocated 里）。",
+   "code": "(remaining > kSmallSize);",
+   "show": [
+    "l5",
+    "c5-0",
+    "c5-4",
+    "c5-7",
+    "c5-12",
+    "c5-15",
+    "c5-17",
+    "s5"
+   ],
+   "move": {
+    "c5-15": "c4-15"
+   }
+  },
+  {
+   "caption": "E 释放：free_block 检查 prev（D 在用）和 next（尾部空闲 3 MiB），把尾部并进来，成为一块 5 MiB。allocated 降到 15，reserved 不变：块回 pool，不还给驱动。",
+   "code": "const auto subsumed_size = try_merge_blocks(block, merge_candidate, pool);",
+   "show": [
+    "l6",
+    "c6-0",
+    "c6-4",
+    "c6-7",
+    "c6-12",
+    "c6-15",
+    "s6"
+   ],
+   "merge": {
+    "c6-15": [
+     "c5-15",
+     "c5-17"
+    ]
+   }
+  },
+  {
+   "caption": "请求 G 2 MiB：pool 里唯一够大的是 5 MiB，切出 G，尾部又剩 3 MiB。",
+   "code": "remaining->size -= size;",
+   "show": [
+    "l7",
+    "c7-0",
+    "c7-4",
+    "c7-7",
+    "c7-12",
+    "c7-15",
+    "c7-17",
+    "s7"
+   ],
+   "move": {
+    "c7-15": "c6-15"
+   }
+  },
+  {
+   "caption": "B 释放：前面 A、后面 C 都在用，没有可合并的邻居，留下一个 3 MiB 的空洞。allocated 14。",
+   "code": "const auto subsumed_size = try_merge_blocks(block, merge_candidate, pool);",
+   "show": [
+    "l8",
+    "c8-0",
+    "c8-4",
+    "c8-7",
+    "c8-12",
+    "c8-15",
+    "c8-17",
+    "s8"
+   ]
+  },
+  {
+   "caption": "D 释放：两侧 C、G 都在用，又是一个孤立的 3 MiB。现在 allocated 11、reserved 20，空闲 9 MiB 分成互不相邻的三块。",
+   "code": "const auto subsumed_size = try_merge_blocks(block, merge_candidate, pool);",
+   "show": [
+    "l9",
+    "c9-0",
+    "c9-4",
+    "c9-7",
+    "c9-12",
+    "c9-15",
+    "c9-17",
+    "s9"
+   ]
+  },
+  {
+   "caption": "请求 H 5 MiB：lower_bound 找不到 ≥ 5 MiB 的块。活跃块不能搬动（张量里存的是地址），三个空洞没法拼成连续的 5 MiB。",
+   "code": "if (it == pool.blocks.end() || (*it)->stream != p.stream())",
+   "show": [
+    "l10",
+    "u10-0",
+    "x10-4",
+    "u10-7",
+    "x10-12",
+    "u10-15",
+    "x10-17",
+    "s10"
+   ],
+   "move": {
+    "x10-4": "c9-4",
+    "x10-12": "c9-12",
+    "x10-17": "c9-17"
+   }
+  },
+  {
+   "caption": "只能 alloc_block：get_allocation_size(5 MiB) = 20 MiB，再 cudaMalloc 一个 Segment，reserved 变 40。驱动给不出时先释放整块空闲的 Segment 再试（这里没有），仍失败就 OOM。",
+   "code": "p.err = cudaMallocMaybeCapturing(&ptr, size, p);",
+   "show": [
+    "l11",
+    "g11",
+    "n11-0",
+    "n11-5",
+    "t11"
+   ]
+  },
+  {
+   "caption": "expandable 对照：同样找不到 5 MiB，find_expandable_block 发现尾部空闲 3 MiB 后面就是未映射的地址空间，在那里映射 20 MiB 物理页，map_block 把它和前面的 3 MiB 合并成 23 MiB。",
+   "code": "try_merge_blocks(to_map, to_map->prev, pool);",
+   "show": [
+    "l12",
+    "c12-0",
+    "c12-4",
+    "c12-7",
+    "c12-12",
+    "c12-15",
+    "c12-17",
+    "m12"
+   ],
+   "move": {
+    "c12-17": "c9-17"
+   }
+  },
+  {
+   "caption": "从偏移 17 MiB 切出 H 5 MiB，尾部 3 MiB 被用上。allocated 16、reserved 40、空闲 24 MiB（3 + 3 + 18）；expandable 模式下剩余 ≥ 512 B 就切。",
+   "code": "remaining->size -= size;",
+   "show": [
+    "l13",
+    "c13-0",
+    "c13-4",
+    "c13-7",
+    "c13-12",
+    "c13-15",
+    "c13-17",
+    "c13-22",
+    "t13"
+   ],
+   "move": {
+    "c13-17": "c12-17",
+    "c13-22": "c12-17"
+   }
+  }
+ ]
+}

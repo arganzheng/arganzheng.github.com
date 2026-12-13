@@ -1,0 +1,134 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "caption": "预取 b0：在 copy_stream 上分配 4 MiB。pool 里没有块，cudaMalloc 一个 20 MiB Segment，切出 X0 [0, 4)；H2D 排进 copy_stream，CPU 不等。memory_allocated 4 MiB。",
+   "code": "const size_t alloc_size = get_allocation_size(size);",
+   "show": [
+    "r0",
+    "h0",
+    "x0a"
+   ]
+  },
+  {
+   "caption": "wait_stream 在 copy_stream 上 record 一个 event（此刻只排着 H2D b0），让 compute_stream 之后的工作等它。CPU 不阻塞。",
+   "code": "self.wait_event(stream.record_event())",
+   "show": [
+    "r1",
+    "d0"
+   ]
+  },
+  {
+   "caption": "第 1 个 batch 的拷贝在 wait_stream 之后提交，所以 compute_stream 不会被它挡住。b1 在同一个 Segment 里切出 X1 [4, 8)。",
+   "show": [
+    "r2",
+    "h1",
+    "x1a"
+   ]
+  },
+  {
+   "caption": "record_stream：X0 是在 copy_stream 上分配的，compute_stream 是另一条流，allocator 把它记进 X0 的 stream_uses。它不排任何 GPU 工作，也不建立依赖。",
+   "code": "block->stream_uses.insert(stream);",
+   "show": [
+    "r3",
+    "x0b"
+   ]
+  },
+  {
+   "caption": "model(b0) 排进 compute_stream，在 H2D b0 的 event 之后开始，和 H2D b1 并发。",
+   "show": [
+    "r4",
+    "m0"
+   ]
+  },
+  {
+   "caption": "current = next_batch 丢掉 b0 的引用，free(X0)：memory_allocated 先减到 4 MiB；stream_uses 不为空，于是在 compute_stream 上 record E0（排在 model(b0) 之后），X0 不回 pool。",
+   "code": "insert_events(block);",
+   "show": [
+    "r5",
+    "e0",
+    "x0c"
+   ],
+   "merge": {
+    "x0c": [
+     "x0b"
+    ]
+   }
+  },
+  {
+   "caption": "第 2 轮分配 b2 前，malloc 先 process_events：cudaEventQuery(E0) 还没完成（model(b0) 仍在读 X0），X0 不可用；best-fit 从尾部空闲块切出 X2 [8, 12)，H2D b2 写进新块，和 model(b0) 互不干扰。",
+   "code": "cudaError_t err = C10_CUDA_ERROR_HANDLED(cudaEventQuery(*event));",
+   "show": [
+    "r6",
+    "r7",
+    "d1",
+    "x0q",
+    "h2",
+    "x2a"
+   ]
+  },
+  {
+   "caption": "b1 走同样的路：record_stream 登记 compute，model(b1) 排在 E0 之后，free(X1) 在 compute_stream 上 record E1。X0、X1 都在等 event，memory_allocated 只算 X2 的 4 MiB。",
+   "code": "block->event_count++;",
+   "show": [
+    "r8",
+    "r9",
+    "r10",
+    "x0d",
+    "x1b",
+    "m1",
+    "e1",
+    "x1c"
+   ]
+  },
+  {
+   "caption": "收尾：最后一个 batch 也要 wait_stream 再计算，并 record_stream，否则释放 b2 时同样会被提前复用。",
+   "show": [
+    "r11",
+    "r12",
+    "r13",
+    "d2",
+    "x2b",
+    "m2"
+   ]
+  },
+  {
+   "caption": "之后任意一次 malloc 都先 process_events：E0、E1 已完成，event_count 归零才 free_block。X0 先回 pool，X1 回来时和它合并成 [0, 8)。reserved 一直是 20 MiB。",
+   "code": "if (block->event_count == 0) {",
+   "show": [
+    "r14",
+    "xm"
+   ],
+   "merge": {
+    "xm": [
+     "e0",
+     "e1",
+     "x0d",
+     "x1c"
+    ]
+   }
+  },
+  {
+   "caption": "对照：第 1 轮漏写 record_stream。free(X0) 时 stream_uses 为空，直接 free_block，X0 回到 copy_stream 的 pool；GPU 上 model(b0) 却还没跑完。",
+   "code": "free_block(block, context);",
+   "show": [
+    "cr0",
+    "cm0",
+    "cx0"
+   ]
+  },
+  {
+   "caption": "第 2 轮在 copy_stream 上分配 b2：best-fit 正好拿到 4 MiB 的 X0，H2D b2 写进 model(b0) 正在读的地址。不报错，只是 b0 的前向读到一部分 b2 的数据，结果取决于两条流的快慢，难以复现。",
+   "code": "auto it = pool.blocks.lower_bound(&p.search_key);",
+   "show": [
+    "cr1",
+    "cr2",
+    "ch2",
+    "cx0b"
+   ],
+   "move": {
+    "cx0b": "cx0"
+   }
+  }
+ ]
+}

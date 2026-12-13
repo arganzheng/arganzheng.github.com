@@ -887,7 +887,7 @@ Occupancy 低的 Kernel 即使 AI 合适也达不到 Roofline，因为访存延�
 | `print(tensor)` | 内部调用 `.cpu()` |
 | `if tensor > 0:` | 需要 `bool`，即 `.item()` |
 | `tensor[mask]`（布尔索引）、`torch.nonzero` | 输出 shape 依赖数据，CPU 必须知道 shape 才能分配 |
-| `torch.cuda.empty_cache()` | 等待所有使用中的 Block 释放 |
+| `torch.cuda.empty_cache()` | 等跨 Stream 使用的已释放 Block 上的 Event 完成，再用 `cudaFree` 归还空闲 Segment |
 | 非 pinned memory 的 `.to("cuda")` | 同步拷贝 |
 
 Table: 常见的隐式同步点
@@ -977,7 +977,11 @@ y = model(current)
 4. `current.record_stream(compute_stream)` 告知 allocator 这块显存还在被 compute_stream 使用。它不建立拷贝依赖，也不是给 copy_stream 发命令。
 5. 下一轮对 batch $$i+1$$ 建立同样的等待，再计算它。图上的回环只表示迭代关系；worker 可以提前预取 batch $$i+2$$，不必等 GPU。pinned 源 buffer 在 DMA 完成前不能被写入覆盖。
 
-`wait_stream` 表达跨 Stream 依赖；`record_stream` 解决另一件事：这块显存是在 copy_stream 上分配的，`current = next_batch` 之后 Python 引用一丢，caching allocator 就认为它空闲、可以给 copy_stream 上的下一次分配复用——而 compute_stream 上的前向可能还没读完它。`record_stream` 让 allocator 等 compute_stream 也走过这个点再回收。这两行漏掉任何一行都会产生难以复现的数据错误——这是多 Stream 的主要风险。`DataLoader` 加 `pin_memory` 加 `non_blocking` 在大多数情况下已经足够，显式多 Stream 用于传输时间与计算时间同量级的场景。
+`wait_stream` 表达跨 Stream 依赖；`record_stream` 解决另一件事：这块显存是在 copy_stream 上分配的，`current = next_batch` 之后 Python 引用一丢，caching allocator 就认为它空闲、可以给 copy_stream 上的下一次分配复用——而 compute_stream 上的前向可能还没读完它。`record_stream` 让 allocator 等 compute_stream 也走过这个点再回收。这两行漏掉任何一行都会产生难以复现的数据错误——这是多 Stream 的主要风险。
+
+{% include anim.html name="pytorch-performance-optimization-and-debugging-record-stream-steps" title="copy_stream 上 batch 显存块的生命周期：wait_stream、record_stream 与 Event 回收的逐步演示（缩小为 3 个 batch、每个 4 MiB）" %}
+
+`DataLoader` 加 `pin_memory` 加 `non_blocking` 在大多数情况下已经足够，显式多 Stream 用于传输时间与计算时间同量级的场景。
 
 ### 6. 处方四：消除数据依赖的 shape
 
@@ -1071,7 +1075,7 @@ torch.cuda.reset_peak_memory_stats()
 
 缓存池中的空闲 Block 可能总量足够但没有一块连续的足够大：
 
-![空闲总量足够但没有连续 Block](/img/in-post/pytorch-performance-optimization-and-debugging-fragmented-segment.svg)
+{% include anim.html name="pytorch-performance-optimization-and-debugging-allocator-steps" title="20 MiB Segment 的分配、切分、释放合并直到请求 5 MiB 失败，以及 expandable segments 尾部扩展的逐步演示" %}
 
 OOM 报错信息里能直接看到这个状态：
 
