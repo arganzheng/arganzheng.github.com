@@ -9,7 +9,7 @@ updated: 2026-12-08
 date: 2026-04-04
 ---
 
-> **更新 @2026-12-08**：新增第五章「沿序列方向压缩：DeepSeek-V4 的 CSA 与 HCA」，第七章的 KV 量化一节补上模型自带的低精度 KV。新增内容依据 DeepSeek-V4（2026 年 4 月）与 DeepSeek-V4.1-Flash（2026 年 9 月）的技术报告和官方配置，其余内容仍以发文时的版本为准。
+> **更新 @2026-12-08**：新增第五章「沿序列方向压缩：DeepSeek-V4 的 CSA 与 HCA」，第七章的 KV 量化一节补上模型自带的低精度 KV。新增内容依据 DeepSeek-V4（2026 年 4 月）与 DeepSeek-V4.1-Flash（2026 年 9 月）的技术报告、官方配置与推理代码，其余内容仍以发文时的版本为准。
 
 > **本篇在系列中的位置。** 现代 LLM 结构系列的第四篇。[《从 GPT-2 到 Llama——五处改动与参数量》的「MHA → GQA」一节](/gpt2-to-llama-five-changes-and-parameter-count.html#4-mha--gqa本篇只取-kv-投影宽度)讲了 GQA 为什么让 K/V 投影变窄，[《前向的算量与访存量》](/transformer-flops-bytes-and-roofline.html)给了算术强度与 KV 读取的账，[《位置编码与外推》](/positional-encoding-and-long-context.html)讲了 RoPE；本篇把 MHA → GQA → MQA → MLA 当作一条结构演进讲全，并同时算它们的成本：KV cache 的字节数、并发上限与 kernel 形态。完整地图见[总纲](/llm-architecture-evolution-roadmap-from-gpt2.html)。
 
