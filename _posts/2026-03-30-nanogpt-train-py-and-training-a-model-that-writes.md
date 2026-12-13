@@ -742,7 +742,7 @@ Table: nanoGPT 有的与真实预训练多出来的
 - 实跑：0.8M 参数、2000 步、7 分钟，val loss 4.17（$$= \ln 65$$）→ 1.66（最后一次评估在 step 1750），输出有莎士比亚的格式；train / val 从 1000 步起拉开——过拟合的开始。
 - 改层数：参数量与每步耗时随层数线性增长，loss 收益递减——这三条是后面结构篇与 scaling law 的起点。
 
-配套：`nanogpt/`（vendored 的 `train.py`、`configurator.py`、`sample.py`、`data/shakespeare_char/prepare.py`）、`expected/train_shakespeare_char_{base,L2,L8}.txt`、`expected/sample_shakespeare_char_base.txt`（[ai-learning-labs/transformer-and-llm](https://github.com/arganzheng/ai-learning-labs/tree/main/transformer-and-llm)）。
+配套：`nanogpt/`（nanoGPT 提交 `93a43d9a`（2024-12-09）原样 vendored 的 `train.py`、`configurator.py`、`sample.py`、`data/shakespeare_char/prepare.py`）、`expected/train_shakespeare_char_{base,L2,L8}.txt`、`expected/sample_shakespeare_char_base.txt`（[ai-learning-labs/transformer-and-llm](https://github.com/arganzheng/ai-learning-labs/tree/main/transformer-and-llm)）。
 
 到这里，一个 GPT-2 结构的模型从零到能续写走完了。但今天的 Llama、Qwen、DeepSeek 已经不是 GPT-2 的样子。[《现代 LLM 结构：从 GPT-2 到今天的演进》的总纲](/llm-architecture-evolution-roadmap-from-gpt2.html)先把这个 GPT-2 看成一组可替换的槽位，按时间线和四条演进线排出 2019–2025 年的主要改动；随后的[《现代 LLM 结构（01）：从 GPT-2 到 Llama——五处改动与参数量》](/gpt2-to-llama-five-changes-and-parameter-count.html)再从[《手搓 GPT（上）》的「名字对照」一章](/nanogpt-model-py-line-by-line.html#十一名字对照nanogpthuggingface-gpt-2llama)列出的那五处改动出发——RMSNorm、RoPE、SwiGLU、GQA、去 bias——讲每一处为什么改、改了之后参数怎么数，把 `config.json` 里的六个数字算成 8.03B。
 

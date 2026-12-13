@@ -157,7 +157,7 @@ Table: nanoGPT model.py 的六个类与它们对应的结构
 
 Table: 本文的章节安排
 
-配套：`nanogpt_model.py`（原样 vendored 的 model.py）与 `nanogpt_walkthrough.py`（打印极小配置的全部参数、一次前向的形状、GPT-2 small 的参数量、与 HuggingFace 的 logits 对拍、`generate` 的三种设置）。
+配套：`nanogpt_model.py`（原样 vendored 的 model.py，nanoGPT 提交 `93a43d9a`，2024-12-09）与 `nanogpt_walkthrough.py`（打印极小配置的全部参数、一次前向的形状、GPT-2 small 的参数量、与 HuggingFace 的 logits 对拍、`generate` 的三种设置）。
 
 ## 二、`LayerNorm`：为什么自己写
 

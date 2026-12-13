@@ -84,7 +84,7 @@
  <circle cx="490.0" cy="316.2103333333333" r="2.5" fill="#c0392b" />
  <circle cx="560.0" cy="321.469" r="2.5" fill="#c0392b" />
  <line x1="563.0" y1="321.469" x2="574.0" y2="335.469" stroke="#c0392b" stroke-width="0.8" />
- <text x="576.0" y="339.469" fill="#c0392b" font-size="11" font-weight="400">8 层（1.59M）：val 1.59</text>
+ <text x="576.0" y="339.469" fill="#c0392b" font-size="11" font-weight="400">8 层（1.58M）：val 1.59</text>
  <text x="576" y="140" fill="#333" font-size="11">实线 val、虚线 train；</text>
 <text x="576" y="162" fill="#333" font-size="11">1000 步后虚线都跑到实线下面</text>
 <text x="576" y="184" fill="#333" font-size="11">——过拟合开始</text>
