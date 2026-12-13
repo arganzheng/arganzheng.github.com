@@ -1,0 +1,85 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "caption": "原始 PrimFunc：Y 是 i、j、k 三层 128 的循环，k 在最内层，B[vk, vj] 按列跳读；ReLU（block C）是另一个 128 × 128 的循环。1089 μs。",
+   "show": [
+    "h-1",
+    "n-1",
+    "t-1"
+   ]
+  },
+  {
+   "caption": "split 把 j 换成 j_0（16）与 j_1（8）两层，新循环名是原名加 _0、_1；block Y 的 vj 绑定变成 j_0 * 8 + j_1，block 体不变。此时 k 仍在最内层，文中没有单独测这一步。",
+   "code": "Var var = loop->loop_var.CopyWithSuffix(\"_\" + std::to_string(i)).CopyWithDType(dtype);",
+   "show": [
+    "h-2",
+    "n-2",
+    "t-2"
+   ],
+   "move": {
+    "n-2": "n-1"
+   }
+  },
+  {
+   "caption": "reorder 把 k 提到 j_1 外面：最内层的 j_1 连续访问 8 个 B[k, j] 与 8 个 Y[i, j]。split + reorder 合起来就是文中第 1 步，1089 → 161 μs。",
+   "code": "For new_loop = ConstructNewLoopChain(self, std::move(chain), ordered_loop_srefs, loop_srefs);",
+   "show": [
+    "h-3",
+    "n-3",
+    "t-3"
+   ],
+   "move": {
+    "n-3": "n-2"
+   }
+  },
+  {
+   "caption": "reverse_compute_at 把 C 挪进 j_0 循环，排在 k 循环之后：每个 (i, j_0) 只需要 1 × 8 个 C，vi 那层长度为 1、preserve_unit_loops=False 时不生成，剩下的一层叫 ax0。161 → 156 μs。",
+   "code": "Var var(\"ax\" + std::to_string(loop_vars.size()), PrimType::Int(bits));",
+   "show": [
+    "h-4",
+    "n-4",
+    "t-4"
+   ],
+   "move": {
+    "n-4": "n-3"
+   }
+  },
+  {
+   "caption": "vectorize 把 j_1 改成 T.vectorized(8)；split 把 i 切成 i_0（32）、i_1（4），parallel 把 i_0 改成多线程。三条原语都只改循环，block 不动。156 → 58 μs。",
+   "code": "new_loop->kind = for_kind;",
+   "show": [
+    "h-5",
+    "n-5",
+    "t-5"
+   ],
+   "move": {
+    "n-5": "n-4"
+   }
+  },
+  {
+   "caption": "decompose_reduction 把 T.init 拆成独立的 block Y_init，放在 k 循环之前，它下面的 j_1 复制一份叫 j_1_init（仍是 vectorized）；原 block 改名 Y_update，不再带 init。58 → 52 μs。",
+   "code": "init_block->name_hint = block->name_hint + \"_init\";",
+   "show": [
+    "h-6",
+    "n-6",
+    "t-6"
+   ],
+   "move": {
+    "n-6": "n-5"
+   }
+  },
+  {
+   "caption": "对 Y_update 下的 j_1 再调 vectorize：原语先检查这棵子树的 compact dataflow。Y_update 有规约变量 vk，不是 local complete block（条件 #1）；没有 T.init，也不是 local reduction block（条件 #1），于是抛 ScheduleError，IR 不变。",
+   "code": "CheckSubtreeCompactDataflow(self, loop_sref);",
+   "show": [
+    "h-7",
+    "n-7",
+    "t-7"
+   ],
+   "move": {
+    "n-7": "n-6"
+   }
+  }
+ ]
+}

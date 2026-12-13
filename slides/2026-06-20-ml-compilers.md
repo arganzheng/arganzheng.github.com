@@ -451,6 +451,16 @@ def add(x_ptr, y_ptr, n, BLOCK: tl.constexpr):
 补充要点：两条路的对照：Triton 把决定放进 pass（用户不可见），TVM 把决定放进调度（用户可见、可搜索）
 </aside>
 
+<!-- v -->
+
+### CPU matmul 的五步调度原语
+
+![CPU matmul 五步调度原语：循环嵌套与耗时逐步变化](/img/in-post/tvm-schedule-language-and-auto-tuning-primitives-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /tvm-schedule-language-and-auto-tuning.html 四.1–四.2，原文里这张图可以逐步播放。128³ f32 matmul + ReLU：原始 i、j、k 1089 μs；split j 成 16 × 8 再 reorder 成 i、j_0、k、j_1，161 μs；reverse_compute_at 把 C 挪进 j_0（新循环 ax0），156 μs；vectorize j_1、split i 成 32 × 4、parallel i_0，58 μs；decompose_reduction 拆出 Y_init，52 μs。之后再对 Y_update 的 j_1 调 vectorize：Y_update 有规约变量、又没有 init，compact dataflow 检查不过，ScheduleError。
+</aside>
+
 ---
 
 ## 13 · 编译器开发者的工作台

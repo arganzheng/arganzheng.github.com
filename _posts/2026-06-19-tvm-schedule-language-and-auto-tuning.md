@@ -241,7 +241,9 @@ Definition of a reduction block:
 ...
 ```
 
-`decompose_reduction` 之后 `Y_update` 没有了 `init`，也不是"完整 block"（它读写同一个缓冲），在这个子树上不满足向量化的前提，原语**拒绝执行**并解释了定义。这是 TVM 与 Triton 的一个根本差别：**调度原语带形式化的前置条件检查**（`src/s_tir/schedule/analysis/`：完整 block、规约 block、仿射绑定、支配关系、compact dataflow），不满足就报错而不是生成错误代码。前四步能过是因为向量化在 `decompose_reduction` 之前做——原语的**顺序**也是调度的一部分。
+`decompose_reduction` 之后 `Y_update` 没有了 `init`（不满足规约 block 的条件 #1），也不是"完整 block"（它带规约变量 `vk`，不满足条件 #1；它还读写同一个缓冲），在这个子树上不满足向量化的前提，原语**拒绝执行**并解释了定义。这是 TVM 与 Triton 的一个根本差别：**调度原语带形式化的前置条件检查**（`src/s_tir/schedule/analysis/`：完整 block、规约 block、仿射绑定、支配关系、compact dataflow），不满足就报错而不是生成错误代码。前四步能过是因为向量化在 `decompose_reduction` 之前做——原语的**顺序**也是调度的一部分。
+
+{% include anim.html name="tvm-schedule-language-and-auto-tuning-primitives-steps" title="CPU matmul 五步调度原语与一次被拒绝的 vectorize 的逐步演示（128³，真实规模）" %}
 
 ### 3. 原语一览
 
