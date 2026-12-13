@@ -116,6 +116,16 @@ $$
 
 <!-- v -->
 
+### 训练一步里的激活显存：全部保存、FlashAttention、全量重算
+
+![三种激活保存策略在训练一步里的显存涨落（缩小为 4 层）](/img/in-post/transformer-flops-bytes-and-roofline-activation-memory-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /transformer-flops-bytes-and-roofline.html 八.2，原文里这张图可以逐步播放。Llama-3-8B 形状、8K、micro-batch 1，缩小为 4 层：全部保存每层 11.06 GiB（34sbh 1.06 + 5as²b 10），峰值 44.25 GiB 在前向结束；FlashAttention 每层 1.06 GiB，峰值 4.25 GiB；全量重算每层只存 64 MiB 输入，反向第 4 层重做前向时峰值 3 × 64 MiB + 11.06 GiB = 11.25 GiB，4 次重算合计多一次前向 2N（6N → 8N）。真实 32 层：354 / 34 / 约 2 GiB（加一层后峰值 13 GiB）。
+</aside>
+
+<!-- v -->
+
 
 ### 要点
 

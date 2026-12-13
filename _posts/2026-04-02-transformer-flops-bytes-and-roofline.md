@@ -743,6 +743,10 @@ Korthikanti 等 2022 提出的选择性重算（selective recomputation）是同
 
 Table: 三种激活保存策略的显存与算量（Llama-3-8B，8K 序列，micro-batch 1）
 
+全量重算在 PyTorch 里对应 `torch.utils.checkpoint`。下面动画的 code 行取自 PyTorch v2.10.0 的 `torch/utils/checkpoint.py`（`use_reentrant=True` 时走的 `CheckpointFunction`）：前向在 `no_grad` 下跑、只用 `save_for_backward` 存输入，反向时在 `enable_grad` 下把这一层的前向重跑一遍，再对重跑的输出求梯度。
+
+{% include anim.html name="transformer-flops-bytes-and-roofline-activation-memory-steps" title="三种激活保存策略在训练一步里的显存涨落的逐步演示（缩小为 4 层）" %}
+
 ### 3. MFU 与 HFU
 
 MFU（model FLOPs utilization）定义为模型**理论上需要**的 FLOPs 吞吐与硬件峰值算力的比值：
