@@ -95,7 +95,7 @@ Table: 本文的章节安排
 
 ### 8. 第八篇：layout 优化
 
-**结论**：`RemoveLayoutConversions` 从锚点（昂贵访存、`dot`、atomic、TMA、TMEM）前向传播，冲突时访存保 `#blocked`、其他偏 `#mma`，后向重物化按代价，三种 hoist；`AccelerateMatmul` 选版本、平衡 `warpsPerCTA`、定 `kWidth`；Hopper 操作数进 shared memory。**总纲的问题**：epilogue 的 `#mma → #blocked` 一端是 `dot`（硬件 fragment、不可重物化）、另一端是 `store`（Coalesce 的合并访存 layout、昂贵访存是锚点），中间只有 `truncf`，冲突消解让它留在 `#mma`；attention 的 P 从 `#mma` 到 `#dot_op<{opIdx = 0}>` 在 `warpsPerCTA = [4, 1]` 下是纯寄存器重排（C 与 A fragment 的 lane 位相同），所以 `warpsPerTileV2` 对链式 dot 把 warp 全放 M 上。
+**结论**：`RemoveLayoutConversions` 从锚点（昂贵访存、`dot`、atomic、TMA、TMEM）前向传播，冲突时访存保 `#blocked`、其他偏 `#mma`，后向重物化按代价，三种 hoist；`AccelerateMatmul` 选版本、平衡 `warpsPerCTA`、定 `kWidth`；Hopper 操作数进 shared memory。**总纲的问题**：epilogue 的 `#mma → #blocked` 一端是 `dot`（硬件 fragment、不可重物化）、另一端是 `store`（Coalesce 的合并访存 layout、昂贵访存是锚点），中间只有 `truncf`，前向传播只从 `dot` 往下游带出 `#mma`（`store` 没有结果，传不出 layout），它留在 `#mma`；attention 的 P 从 `#mma` 到 `#dot_op<{opIdx = 0}>` 在 `warpsPerCTA = [4, 1]` 下是纯寄存器重排（C 与 A fragment 的 lane 位相同），所以 `warpsPerTileV2` 对链式 dot（M ≥ N 时）把 warp 全放 M 上。
 
 **常见误解**：`convert_layout` 都是昂贵的（三条路里一条零成本）；`RemoveLayoutConversions` 是 pattern 集（它是 1600 行两阶段算法）；`AccelerateMatmul` 直接改上游 load 的 layout（它只改 `dot` 自己，留给下一次 `RemoveLayoutConversions`）。
 

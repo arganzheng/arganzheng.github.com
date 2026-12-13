@@ -1,0 +1,116 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "caption": "先跑前向传播：函数里没有 load / store / dot，参数 %arg0 是 i32 标量，没有任何锚点，什么也不改。随后的清理删掉没有使用者的 %4。",
+   "code": "    if (auto tensorType = dyn_cast<RankedTensorType>(v.getType())) {",
+   "show": [
+    "r4-R"
+   ]
+  },
+  {
+   "caption": "后向重物化从 %3 开始：从源 %2 往上取切片，目标 #layout1。muli 是逐元素 op，两个操作数也要 #layout1；make_range 可以直接生成任意 layout，切片在这里停。切片 = {%2, %0, %1}，都能重物化。",
+   "code": "      if (canUseResultEncoding(definingOp, encoding))",
+   "show": [
+    "r3-S",
+    "r2-S",
+    "r0-S",
+    "r1-S"
+   ],
+   "merge": {
+    "r2-S": [
+     "ir-r3"
+    ],
+    "r0-S": [
+     "ir-r2"
+    ],
+    "r1-S": [
+     "ir-r2"
+    ]
+   }
+  },
+  {
+   "caption": "比代价：转换按走 shared memory 估，32 × 4096 字节 = 131072；重算只有 muli 计价，4096 字节 × 1（两种 layout 每线程都是 8 个元素），而且 %2 还被 %5 用着，不打折。make_range 不计。4096 ≤ 131072，值得重算。",
+   "code": "  return convertLayoutCost >= rematerialisationCost;",
+   "show": [
+    "r3-C",
+    "r2-C",
+    "r0-C",
+    "r1-C"
+   ],
+   "merge": {
+    "r3-C": [
+     "r3-S"
+    ],
+    "r2-C": [
+     "r2-S"
+    ],
+    "r0-C": [
+     "r0-S"
+    ],
+    "r1-C": [
+     "r1-S"
+    ]
+   }
+  },
+  {
+   "caption": "rewriteSlice 在 #layout1 下把 %0、%1、%2 各克隆一份，%3 的使用者改用 %2'，%3 删除；(%2, #layout1) → %2' 记进重物化表。旧的 %0、%1、%2 还被 %5 用着，暂时留下。",
+   "code": "    Operation *newOp = builder.clone(*op, mapping);",
+   "show": [
+    "r0-R",
+    "r1-R",
+    "r2-R",
+    "r3-R"
+   ],
+   "merge": {
+    "r0-R": [
+     "r0-C"
+    ],
+    "r1-R": [
+     "r1-C"
+    ],
+    "r2-R": [
+     "r2-C"
+    ],
+    "r3-R": [
+     "r3-C"
+    ]
+   }
+  },
+  {
+   "caption": "轮到 %5：切片的第一个值 %2 在表里已有 #layout1 版本 %2'，且 %2' 支配 %5，直接复用，切片为空，代价 0。%5 也换成 %2'。",
+   "code": "    if (domInfo.properlyDominates(remat, user)) {",
+   "show": [
+    "r5-S",
+    "r5-R"
+   ],
+   "merge": {
+    "r5-R": [
+     "r2-R"
+    ]
+   }
+  },
+  {
+   "caption": "清理删掉已无使用者的旧 %0、%1、%2。RUN 行在 pass 之后还跑 -cse，两个相同的 make_range 合成一个，结果就是 CHECK 行：make_range 直接生在 #layout1 上，没有 convert_layout。",
+   "code": "// CHECK: %[[C:.+]] = arith.muli %[[A]], %[[A]] : tensor<1024xi32, [[$target_layout]]>",
+   "show": [
+    "f0",
+    "f1",
+    "f2",
+    "f3"
+   ],
+   "merge": {
+    "f0": [
+     "r0-R",
+     "r1-R"
+    ],
+    "f1": [
+     "r2-R"
+    ],
+    "f2": [
+     "r2-R"
+    ]
+   }
+  }
+ ]
+}

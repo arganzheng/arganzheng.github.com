@@ -247,6 +247,26 @@ def add(x_ptr, y_ptr, n, BLOCK: tl.constexpr):
 
 <!-- v -->
 
+### 后向重物化：combine.mlir 的 @remat
+
+![后向重物化：@remat 的切片、代价比较与重写](/img/in-post/triton-compiler-layout-optimization-and-tensor-cores-remat-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /triton-compiler-layout-optimization-and-tensor-cores.html 二.6，原文里这张图可以逐步播放。1024 个 i32、4 个 warp；#layout0 线程 0 持有 0、128、…、896，#layout1 持有 0–3、512–515。前向传播没有锚点；%3 的后向切片 = muli + 两个 make_range（make_range 处停）。转换代价 32 × 4096 = 131072，重算只计 muli 的 4096（%2 还被 %5 用着），值得重算；%5 复用 %2'；清理与 -cse 之后只剩 make_range、muli、addi，全在 #layout1 上。
+</aside>
+
+<!-- v -->
+
+### 第二次 RemoveLayoutConversions：7 个回到 3 个
+
+![第二次 RemoveLayoutConversions：锚点、前向传播、重写与清理](/img/in-post/triton-compiler-layout-optimization-and-tensor-cores-second-run-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /triton-compiler-layout-optimization-and-tensor-cores.html 二.7 与五.1，原文里这张图可以逐步播放。锚点：两个 load、dot、store（store 没有结果，什么也不登记）。#mma 从 dot 只往下游传：%59 → yield → %arg10 与循环结果 → %55、truncf → store 前的转换；load 的 layout 传到 dot 操作数处停下；没有冲突。重写把 7 个转换都变成恒等，dot 与 store 不重写，getValueAs 在操作数前补回 3 个；清理后剩 3 个。store 前那个的后向切片走到 scf.for 结果就失败。
+</aside>
+
+<!-- v -->
+
 
 ### 常见误区
 

@@ -72,7 +72,7 @@ flowchart LR
 | 二 | RemoveLayoutConversions | 锚点<br/>前向传播<br/>冲突消解<br/>后向重物化与代价模型<br/>三种 hoist<br/>清理<br/>两次运行各做了什么 |
 | 三 | AccelerateMatmul | MMA 版本选择<br/>`warpsPerCTA` 与 `instrShape`<br/>`kWidth`<br/>Ampere 与 Hopper 两条改写路径<br/>`F32DotTC` |
 | 四 | OptimizeDotOperands 与 OptimizeThreadLocality | 转置折进 shared memory 布局；规约维挪进寄存器 |
-| 五 | 剩下的那一个 | epilogue 转换的两个锚<br/>`truncf` 为什么被提到转换前<br/>attention 的 P·V 为什么不需要它——两个实验 |
+| 五 | 剩下的那一个 | epilogue 转换的两个锚<br/>`truncf` 为什么在转换之前<br/>attention 的 P·V 为什么不需要它——两个实验 |
 | 六 | 本文小结 |  |
 | 七 | 自测 | 5 道题 |
 
@@ -137,7 +137,7 @@ for (Attribute e : info.encodings) {
 }
 ```
 
-**访存 op 保住 `#blocked`，其他 op 偏向 `#mma`**。选定之后，其他 layout 的来源处插 `convert_layout`。这条规则决定了 epilogue 那个转换的归属（§五）。
+**访存 op 保住 `#blocked`，其他 op 偏向 `#mma`**。选定之后，其他 layout 的来源处插 `convert_layout`。冲突只在一个值从两个锚点收到不同的 layout 时出现，例如一个逐元素 op 的两个操作数分别来自 `dot` 和一个昂贵的 `load`。本例的 epilogue 用不到这条规则：`store` 没有结果，它的 layout 传不出去（§五.1）。
 
 ### 5. 重写
 
@@ -178,6 +178,8 @@ Table: 后向重物化的代价模型
 
 典型的重物化：`make_range → splat → addi → expand_dims → broadcast → addptr` 这样的地址运算链，全是廉价的整数 op、结果只喂给一个 load，把它们在 load 想要的 layout 下重算一遍，比把算好的指针张量经 shared memory 转一次便宜得多。lit 测试 `combine.mlir` 的 `@remat`：两个 `make_range` 相乘再转 layout，重物化后 `make_range` 直接生在目标 layout 上，转换消失。
 
+{% include anim.html name="triton-compiler-layout-optimization-and-tensor-cores-remat-steps" title="combine.mlir 的 @remat 后向重物化逐步演示（1024 个 i32，真实规模）" %}
+
 > [!NOTE] Java 经验参照：重算还是搬运，寄存器分配器每天在做同一道选择题
 > 「把一段计算在目标 layout 下重算一遍，换掉一次 shared memory 往返」，这道题 JIT 的寄存器分配器做了几十年：一个值活得太久、寄存器不够时，是 spill 到栈上再 reload，还是干脆在用的地方重新算一次（rematerialization）？`ldc`、`iconst`、一次 `getstatic` 这类廉价又无副作用的定义，C2 宁可重算也不 spill——判据和上面这张代价表一模一样：**重算的代价 vs 搬运的代价，再加一条「这个值还有没有别人在用」**。
 > 不同在一个量级和一个范围。量级：那边搬的是 4 字节、省的是一次栈访问；这里搬的是 32 KB、省的是一次整块 shared memory 往返加两道 barrier。范围：C2 只在单个值上重算，而这里重算的是一整条后向切片（`make_range → splat → addi → broadcast → addptr`），所以才需要「切片外还有没有使用者」这一行来判断会不会白算两遍。
@@ -192,13 +194,13 @@ Table: 后向重物化的代价模型
 
 Table: 三种 hoist
 
-本例的 epilogue：`truncf(acc)` 从 f32 到 bf16，然后 `convert` 到 store 的 layout——最终 TTGIR 里是 `%c = arith.truncf %acc : #mma`、`%0 = ttg.convert_layout %c : #mma -> #blocked1`：**先截断再转换**，shared memory 往返搬的是 bf16 而不是 f32，字节数减半。这是第一种 hoist 的功劳。
+本例的 epilogue：`truncf(acc)` 从 f32 到 bf16，然后 `convert` 到 store 的 layout——最终 TTGIR 里是 `%c = arith.truncf %acc : #mma`、`%0 = ttg.convert_layout %c : #mma -> #blocked1`：**先截断再转换**，shared memory 往返搬的是 bf16 而不是 f32，字节数减半。这是前向传播的结果：`#mma` 从 `dot` 穿过 `truncf` 一直传到 `store` 跟前，转换只能补在 `store` 的操作数上（§五.1）。第一种 hoist 只处理 `ExtSI` / `ExtUI` / `ExtF` / `Broadcast` / `ExpandDims` 和变宽的 `FpToFp`，对变窄的 `truncf` 不起作用。
 
 最后 `runDeadIterArgElimination` 删掉重写后不再使用的 iter_args，再跑一遍 `ConvertLayoutOp` 与 `scf.for` / `scf.if` 的 canonicalization 清理。
 
 ### 7. 第二次运行
 
-`AccelerateMatmul` 之后 `RemoveLayoutConversions` 再跑一次（`make_ttgir` 里两次 `add_remove_layout_conversions` 紧挨着 `add_accelerate_matmul` 前后）。`AccelerateMatmul` 把 3 个变成了 7 个：
+`AccelerateMatmul` 之后 `RemoveLayoutConversions` 再跑一次（`make_ttgir` 里两次 `add_remove_layout_conversions` 紧挨着 `add_accelerate_matmul` 前后）。`AccelerateMatmul` 把 3 个变成了 7 个（下面是循环体里的 6 个，第 7 个是循环之后 `store` 前那个 `#blocked → #blocked2`）：
 
 ```mlir title="AccelerateMatmul 之后的 7 个 convert_layout"
 %53 = ttg.convert_layout %51 : #blocked1 -> #ttg.dot_op<{opIdx = 0, parent = #blocked}>          // 原有
@@ -210,7 +212,9 @@ Table: 三种 hoist
 %59 = ttg.convert_layout %58 : tensor<128x128xf32, #mma> -> tensor<128x128xf32, #blocked>       // 新：结果转回
 ```
 
-`AccelerateMatmul` 用的正是"局部改写 + 前后隔离"的手法：新 `dot` 的三个操作数各插一个转换进来、结果插一个转换出去，与外界的 `#blocked` 世界隔离。第二次 `RemoveLayoutConversions` 的前向传播从新的锚点（`dot`，现在是 `#mma`）出发：累加器的 iter_arg 被传播成 `#mma`，`%55` 与 `%59` 变成恒等消掉；`%53 → %56` 的转换链 `#blocked1 → #dot_op<blocked> → #dot_op<mma>` 折成一个。回到 **3 个**：两个 `dot` 操作数、一个 epilogue。
+`AccelerateMatmul` 用的正是"局部改写 + 前后隔离"的手法：新 `dot` 的三个操作数各插一个转换进来、结果插一个转换出去，与外界的 `#blocked` 世界隔离。第二次 `RemoveLayoutConversions` 的前向传播从新的锚点（`dot`，现在是 `#mma`）出发：累加器的 iter_arg 被传播成 `#mma`，`%55` 与 `%59` 变成恒等消掉；`%53 → %56` 的转换链 `#blocked1 → #dot_op<blocked> → #dot_op<mma>` 折成一个；`#mma` 还经循环结果穿过 `truncf` 传到 `store` 跟前，`store` 前那个变成 `#mma → #blocked2`。回到 **3 个**：两个 `dot` 操作数、一个 epilogue。
+
+{% include anim.html name="triton-compiler-layout-optimization-and-tensor-cores-second-run-steps" title="第二次 RemoveLayoutConversions 把 7 个 convert_layout 收回 3 个的逐步演示（只画相关的 op）" %}
 
 ## 三、AccelerateMatmul
 
@@ -247,7 +251,7 @@ while (product(warps) < numWarps) {
 
 对 `[128, 128]`：`reps = [8, 16]` → N 多，`warps = [1, 2]`、`reps = [8, 8]` → 平手偏向 M，`warps = [2, 2]`。所以 `#mma<{warpsPerCTA = [2, 2]}>`：每个 warp 负责 `[64, 64]`，M 方向 4 条 × N 方向 8 条 = 32 条 `m16n8k16`。源码注释说明偏向 M 的理由：A 操作数的 fragment 比 B 大（`m16k16` 比 `k16n8` 多一倍寄存器），M 上多分 warp 让每个 warp 持有的 A 更少。
 
-`warpsPerTileV2` 之前先看有没有**链式 dot**（同一 Region 里另一个 `dot` 消费本 `dot` 的结果——attention 的 `P = softmax(Q Kᵀ)` 喂 `P V`）：有的话让两个 `dot` 的 `warpsPerCTA` 一致，或者全部 warp 放在 M 上（`{numWarps, 1}`）。见 §五.3 的实验。
+`warpsPerTileV2` 调 `getMmaV2WarpsPerCTA` 之前先看有没有**链式 dot**（同一 Region 里另一个 `dot` 与本 `dot` 有数据依赖，`getSlice` 前后两个方向都找——attention 的 `P = softmax(Q Kᵀ)` 喂 `P V`）：另一个 `dot` 已经是 `#mma` 的，直接沿用它的 `warpsPerCTA`；否则全部 warp 放在一维上——`shape[0] >= shape[1]` 时放 M（`{numWarps, 1}`），否则放 N（`{1, numWarps}`）。见 §五.3 的实验。
 
 Hopper 的 `warpsPerTileV3` 另有规则：`wgmma` 以 warp group（4 个 warp）为单位，`instrShape = [16 × 4, N, 16]`，N 可以到 256。
 
@@ -320,13 +324,13 @@ tt.store %c_ptrs_62, %0, %mask_68 : tensor<128x128x!tt.ptr<bf16>, #blocked1>
 
 `#mma` 一端：`tt.dot` 是锚点，它的结果 layout 是硬件规定的 C fragment 布局，任何 pass 都不能改；`#blocked1` 一端：`tt.store` 的张量有 16384 个元素、远大于 128 个线程，`isExpensiveLoadOrStore` 为真，也是锚点，layout 是 Coalesce 按 AxisInfo 选的 `[1, 8]`——每线程 8 个连续 bf16、一条 128 bit store。
 
-两个锚之间只有 `truncf` 一个逐元素 op。前向传播：从 `dot` 传下来 `#mma`，从 `store` 传上来 `#blocked1`（store 的操作数），`%c` 收到两个 layout；冲突消解——`%c` 的定义 op 是 `truncf`，不是访存 op，规则偏向 `#mma`；于是 `truncf` 留在 `#mma`，`store` 的操作数处插 `#mma → #blocked1` 的转换。后向重物化：转换的源是 `truncf(acc)`，`acc` 来自 `dot`——`canBeRemat` 对 `DotOpInterface` 返回 false，切片在这里断掉，无法重物化。三种 hoist 只有第一种适用（`truncf` 已经在转换之前）。**所以它留下了**：两端都是硬件决定的 layout，而这两个硬件决定——Tensor Core 的输出 fragment 与合并访存的线程排布——就是不一样的。
+两个锚之间只有 `truncf` 一个逐元素 op。前向传播只往下游走：`dot` 的 `#mma` 经 `yield` 传到循环结果 `acc`，再穿过 `truncf`；`store` 没有结果，它的 `#blocked1` 传不上来，`%c` 只收到 `#mma` 一个 layout，用不到冲突消解。重写时 `store` 不被重写，`rewriteRegion` 对它的操作数调 `getValueAs`，按原来的 `#blocked1` 补回一个 `#mma → #blocked1` 的转换。后向重物化：转换的源是 `truncf(acc)`，`acc` 是 `scf.for` 的结果，`getConvertBackwardSlice` 不穿过循环结果，切片在这里就失败了；循环里面产出它的是 `dot`，`canBeRemat` 对 `DotOpInterface` 也返回 false。三种 hoist 都不适用：转换之前没有 ext / broadcast，目标也不是 `#dot_op`。**所以它留下了**：两端都是硬件决定的 layout，而这两个硬件决定——Tensor Core 的输出 fragment 与合并访存的线程排布——就是不一样的。
 
 它的代价：`[128, 128]` bf16 = 32 KB 经 shared memory 往返（分两轮搬，每轮的 scratch 是 16 KB；`ttg.shared = 32768` 是流水线的两个缓冲区 `2 × 128 × 32 × 2 + 2 × 32 × 128 × 2 = 32 KB`，scratch 复用其中一段地址，[《TritonGPU 到 LLVM 的下降》](/triton-compiler-lowering-tritongpu-to-llvm.html)的 `AllocateSharedMemory` 会讲复用），三个 barrier。相对整个 kernel（K = 512 时循环 16 次、每次 2 × 8 KB 的 load 加 32 条 `mma`）它是几个百分点的开销，是《GPU Kernel 工程》里说的"那 10%"中可以指名的一块。
 
 ### 2. 能不能不转？
 
-Gluon（[《软件流水》](/triton-compiler-software-pipelining-hopper-blackwell-gluon.html)）里可以：用户直接用 `#mma` layout 做 store——每个 lane 持有的 2 个相邻 bf16 = 32 bit，`st.global.b32`，warp 内 4 个 lane 覆盖一行的 8 列、8 组 lane 覆盖 8 行——每条 store 指令 32 个 lane 写 8 行 × 16 字节，不是合并访存，但省掉了 shared memory 往返。孰优孰劣取决于 epilogue 占比，编译器的固定策略选了合并访存。`hoistConvertOnTopOfExtOrBroadcast` 让它至少搬 bf16 而不是 f32。
+Gluon（[《软件流水》](/triton-compiler-software-pipelining-hopper-blackwell-gluon.html)）里可以：用户直接用 `#mma` layout 做 store——每个 lane 持有的 2 个相邻 bf16 = 32 bit，`st.global.b32`，warp 内 4 个 lane 覆盖一行的 8 列、8 组 lane 覆盖 8 行——每条 store 指令 32 个 lane 写 8 行 × 16 字节，不是合并访存，但省掉了 shared memory 往返。孰优孰劣取决于 epilogue 占比，编译器的固定策略选了合并访存。前向传播让 `truncf` 留在 `#mma`、转换落在它之后，所以至少搬的是 bf16 而不是 f32。
 
 ### 3. 两个实验：attention 的 P·V
 
@@ -369,16 +373,16 @@ Table: warpsPerCTA = [4, 1] 时 P·V 转换的开销
 
 Table: warpsPerCTA = [2, 2] 时 P·V 转换的开销
 
-因为 `#dot_op` 的 A 操作数要求**每个 warp 持有自己 M 块的全部 K**，而 `[2, 2]` 的 `#mma` 把 N（= 下一个 dot 的 K）分在两个 warp 上——数据要跨 warp。这正是 `warpsPerTileV2` 里"链式 dot 全部 warp 放 M 上"那条规则的原因：**为了让 P 的转换是寄存器级的，第一个 dot 的 warp 排布要服从第二个 dot 的需要**。attention kernel 在 Triton 里比 matmul 多一个 `dot`，却少一次 shared memory 往返，靠的是这条规则加 Linear Layout 的判定。
+因为 `#dot_op` 的 A 操作数要求**每个 warp 持有自己 M 块的全部 K**，而 `[2, 2]` 的 `#mma` 把 N（= 下一个 dot 的 K）分在两个 warp 上——数据要跨 warp。这正是 `warpsPerTileV2` 里"链式 dot 全部 warp 放在一维上、M ≥ N 时放 M"那条规则的原因：**为了让 P 的转换是寄存器级的，第一个 dot 的 warp 排布要服从第二个 dot 的需要**。attention kernel 在 Triton 里比 matmul 多一个 `dot`，却少一次 shared memory 往返，靠的是这条规则加 Linear Layout 的判定。
 
 ## 六、本文小结
 
 1. `RemoveLayoutConversions` 是两阶段算法：从锚点（昂贵的 load / store、`dot`、atomic、TMA、TMEM）前向传播 layout，冲突时访存 op 保 `#blocked`、其他偏 `#mma`，按支配顺序重写；对剩下的转换做后向重物化——把源的计算切片在目标 layout 下重算，代价模型比较转换字节数与重算成本（只在切片内使用的 op 免费，load 与 reduce 昂贵）；再做三种 hoist（转换提到 `ext` / `broadcast` 之前、进条件分支、向 `#dot_op` 上推）；最后清理死 iter_args 与恒等转换。
 2. 本例：23 → 3（第一次）；`AccelerateMatmul` 的"前后隔离"加到 7；第二次回到 3——两个 `dot` 操作数、一个 epilogue。
-3. `AccelerateMatmul` 按架构偏好列表选 MMA 版本（Ampere 2、Hopper 3 退 2、Blackwell 5 退 2、消费级 Blackwell 2），不合法时发 remark；`warpsPerCTA` 按 M / N 方向指令重复次数平衡、偏向 M，链式 dot 全放 M；`kWidth = 32 / 原始位宽`；Ampere 路径操作数进寄存器 `#dot_op`，Hopper 路径 B（与来自 load 的 A）进 shared memory 的 `#nvmma_shared` 并换成 `warp_group_dot`。
+3. `AccelerateMatmul` 按架构偏好列表选 MMA 版本（Ampere 2、Hopper 3 退 2、Blackwell 5 退 2、消费级 Blackwell 2），不合法时发 remark；`warpsPerCTA` 按 M / N 方向指令重复次数平衡、偏向 M，链式 dot 沿用已有 `#mma` 的排布，否则全放一维（M ≥ N 时放 M）；`kWidth = 32 / 原始位宽`；Ampere 路径操作数进寄存器 `#dot_op`，Hopper 路径 B（与来自 load 的 A）进 shared memory 的 `#nvmma_shared` 并换成 `warp_group_dot`。
 4. `OptimizeDotOperands` 把转置 / reshape 折进 shared memory 的布局或 `memdesc` 视图；`OptimizeThreadLocality` 为"循环内的行归约"选 3D layout 让规约维落在寄存器里。
-5. epilogue 的 `#mma → #blocked` 消不掉：两端分别被 `dot`（硬件 fragment）和 `store`（合并访存）锚住，`dot` 不可重物化，冲突消解让 `truncf` 留在 `#mma`；hoist 让它搬 bf16 而非 f32。它的 scratch 16 KB，复用流水线缓冲的地址。
-6. attention 的 `P` 从 `#mma` 到 `#dot_op<{parent = #mma, kWidth = 2}>` 在 `warpsPerCTA = [4, 1]` 下是纯寄存器重排（C 与 A fragment 的 lane 位相同），`[2, 2]` 下要过 shared memory——所以 `warpsPerTileV2` 对链式 dot 把 warp 全放在 M 上。
+5. epilogue 的 `#mma → #blocked` 消不掉：两端分别被 `dot`（硬件 fragment）和 `store`（合并访存）锚住，前向传播只从 `dot` 往下游带出 `#mma`（`store` 没有结果，传不出 layout），`truncf` 留在 `#mma`，转换补在 `store` 的操作数前，搬 bf16 而非 f32；后向重物化在循环结果处断开。它的 scratch 16 KB，复用流水线缓冲的地址。
+6. attention 的 `P` 从 `#mma` 到 `#dot_op<{parent = #mma, kWidth = 2}>` 在 `warpsPerCTA = [4, 1]` 下是纯寄存器重排（C 与 A fragment 的 lane 位相同），`[2, 2]` 下要过 shared memory——所以 `warpsPerTileV2` 对链式 dot（M ≥ N 时）把 warp 全放在 M 上。
 
 到此为止，IR 的 layout 已经定下：load 用 `#blocked`、`dot` 用 `#mma` 与 `#dot_op`、epilogue 一次转换。但循环还是朴素的"load → dot → load → dot"：每次迭代等 load 完成再算。《Triton 编译器（五）》讲循环变换：软件流水怎样被分解成 `AssignLatencies`（给 load 标提前几个迭代）、`ScheduleLoops`（给每个 op 分 stage）、`Pipeline`（按调度展开：`num_stages` 个 shared memory 缓冲、`async_copy`、`async_wait`、prologue / epilogue）三步；为什么最终 TTGIR 里 `num_stages = 3` 对应两个缓冲、K = 32 被拆成两个 16 的子切片；Hopper 的 TMA 与 `wgmma` 怎样把"异步"推到硬件；warp specialization 怎样把 load 与 MMA 交给不同的 warp；Blackwell 的 `tcgen05` 与 TMEM；以及 Gluon——把这一切交回给程序员的显式 layout 语言。
 
@@ -414,6 +418,6 @@ Table: warpsPerCTA = [2, 2] 时 P·V 转换的开销
    职责分离：`AccelerateMatmul` 是一个 pattern（局部改写），只看得见 `dot` 自己；load 与 dot 之间可能隔着 dtype 转换、缩放、mask、甚至另一个 `dot`，改上游需要全局的 def-use 分析——那正是 `RemoveLayoutConversions` 的工作。而且 load 的 `#blocked` 是 Coalesce 为合并访存选的锚点 layout，**不能**改成 `#dot_op`（`#dot_op` 的 fragment 布局不是合并访存友好的）——两者之间的转换在 Ampere 上本来就必须存在（经 shared memory 的 `ldmatrix`），流水化之后由 `local_load` 承担。"局部改写 + 前后隔离 + 全局清理"是 Triton 所有 layout pass 的统一写法，让每个 pass 保持简单、正确性靠 verifier 与 `RemoveLayoutConversions` 的不变量保证。
    </details>
 
-[^q0]: 一端是 `tt.dot`：`isLayoutAnchor` 对 `DotOpInterface` 返回真，它的结果 layout 是 `#mma`——Tensor Core 指令 `mma.m16n8k16` 的 C fragment 在各 lane 寄存器里的硬件规定布局，任何 pass 不能改；`canBeRemat` 对 `dot` 返回假，后向重物化的切片到它就断，无法把 `truncf(acc)` 在 `#blocked1` 下重算。另一端是 `tt.store`：张量 16384 个元素 ≥ 128 线程，`isExpensiveLoadOrStore` 为真，是锚点，layout 是 Coalesce 按 AxisInfo 选的 `#blocked1 = <{[1, 8], [2, 16], [4, 1]}>`——每线程 8 个连续 bf16 一条 128 bit store。两个锚之间只有 `truncf`，前向传播让它收到两个 layout，冲突消解规则对非访存 op 偏向 `#mma`，于是转换落在 store 的操作数处；`hoistConvertOnTopOfExtOrBroadcast` 把它排在 `truncf` 之后（搬 bf16 而非 f32）。[《layout 系统与 Linear Layout》](/triton-compiler-layouts-and-linear-layout.html) §四.6 的判定：`#mma` 的行低位在 lane 位、`#blocked1` 的行在 lane 高位与 warp 位，`quotient(warp)` 失败，只能走 shared memory，scratch 16 KB，复用流水线缓冲的地址。详见[第二章 §2、§4](#二removelayoutconversions)与[第五章 §1](#五剩下的那一个)。
+[^q0]: 一端是 `tt.dot`：`isLayoutAnchor` 对 `DotOpInterface` 返回真，它的结果 layout 是 `#mma`——Tensor Core 指令 `mma.m16n8k16` 的 C fragment 在各 lane 寄存器里的硬件规定布局，任何 pass 不能改；后向重物化的切片从 `truncf(acc)` 往上走到循环结果 `acc` 就失败（`getConvertBackwardSlice` 不穿过 `scf.for` 的结果），循环里产出它的 `dot` 也不能重物化（`canBeRemat` 对它返回假），无法把 `truncf(acc)` 在 `#blocked1` 下重算。另一端是 `tt.store`：张量 16384 个元素 ≥ 128 线程，`isExpensiveLoadOrStore` 为真，是锚点，layout 是 Coalesce 按 AxisInfo 选的 `#blocked1 = <{[1, 8], [2, 16], [4, 1]}>`——每线程 8 个连续 bf16 一条 128 bit store。两个锚之间只有 `truncf`：前向传播只往下游走，`dot` 的 `#mma` 穿过 `truncf`，`store` 没有结果、它的 `#blocked1` 传不上来；`store` 不被重写，重写时在它的操作数前补一个 `#mma → #blocked1`，转换因此落在 `truncf` 之后（搬 bf16 而非 f32）。[《layout 系统与 Linear Layout》](/triton-compiler-layouts-and-linear-layout.html) §四.6 的判定：`#mma` 的行低位在 lane 位、`#blocked1` 的行在 lane 高位与 warp 位，`quotient(warp)` 失败，只能走 shared memory，scratch 16 KB，复用流水线缓冲的地址。详见[第二章 §2、§4](#二removelayoutconversions)与[第五章 §1](#五剩下的那一个)。
 
-[^q1]: 因为 `mma.m16n8k16` 的 C fragment 与 A fragment 在 **lane 位上完全相同**：两者都是 lane 高 3 位选 8 行、低 2 位选相邻列对，差别只在寄存器位（C 的两个 n-tile 对应 A 一个 k16 的两半）。所以 `#mma → #dot_op<{opIdx = 0, parent = #mma, kWidth = 2}>` 的 `minimalCvtLayout` 能把 `warp` 与 `lane` 都 `quotient` 掉、只剩 `register`，`cvtReordersRegisters` 为真——每个线程自己重排寄存器，零 shared memory、零 barrier。第五章 §3 的实验证实：`warpsPerCTA = [4, 1]` 下该转换 lower 出的代码里 `st.shared` 与 `nvvm.barrier` 都是 0，而同一张量到 `#blocked` 是 8 条 `st.shared.v4` 加 3 个 barrier。条件是 4 个 warp 全在 M 上：`#dot_op` 的 A 要求每个 warp 持有自己 M 块的**全部 K**，若第一个 dot 用 `[2, 2]` 把 N（第二个 dot 的 K）分到两个 warp，同一实验变成 8 条 `st.shared` 加 15 个 barrier。`warpsPerTileV2` 检测到链式 dot 时把所有 warp 放在 M 上（`{numWarps, 1}`），正是为了保住这条寄存器级路径——这就是 FlashAttention 在 Triton 里 P 不落 shared memory 的机制。详见[第五章 §3](#五剩下的那一个)。
+[^q1]: 因为 `mma.m16n8k16` 的 C fragment 与 A fragment 在 **lane 位上完全相同**：两者都是 lane 高 3 位选 8 行、低 2 位选相邻列对，差别只在寄存器位（C 的两个 n-tile 对应 A 一个 k16 的两半）。所以 `#mma → #dot_op<{opIdx = 0, parent = #mma, kWidth = 2}>` 的 `minimalCvtLayout` 能把 `warp` 与 `lane` 都 `quotient` 掉、只剩 `register`，`cvtReordersRegisters` 为真——每个线程自己重排寄存器，零 shared memory、零 barrier。第五章 §3 的实验证实：`warpsPerCTA = [4, 1]` 下该转换 lower 出的代码里 `st.shared` 与 `nvvm.barrier` 都是 0，而同一张量到 `#blocked` 是 8 条 `st.shared.v4` 加 3 个 barrier。条件是 4 个 warp 全在 M 上：`#dot_op` 的 A 要求每个 warp 持有自己 M 块的**全部 K**，若第一个 dot 用 `[2, 2]` 把 N（第二个 dot 的 K）分到两个 warp，同一实验变成 8 条 `st.shared` 加 15 个 barrier。`warpsPerTileV2` 检测到链式 dot、且 M ≥ N 时把所有 warp 放在 M 上（`{numWarps, 1}`），正是为了保住这条寄存器级路径——这就是 FlashAttention 在 Triton 里 P 不落 shared memory 的机制。详见[第五章 §3](#五剩下的那一个)。

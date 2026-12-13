@@ -1,0 +1,196 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "caption": "锚点：两个 tt.load（指针张量 4096 个元素 ≥ 128 个线程，isExpensiveLoadOrStore 为真）、tt.dot、tt.store（16384 个元素）。initAnchorLayout 只登记锚点的结果：两个 load 登记 #blocked1、#blocked2，dot 登记 #mma；store 没有结果，什么也没登记。函数参数也会登记，但这个 kernel 的参数都是标量。",
+   "code": "      for (auto result : op->getResults()) {",
+   "show": [
+    "l51-A",
+    "l52-A",
+    "d58-A",
+    "st-A"
+   ]
+  },
+  {
+   "caption": "从两个 load 往下游传。使用者是 convert_layout 时，setEncoding 把它的结果 layout 设成源的 layout：%53 拿到 #blocked1，%54 拿到 #blocked2，准备变成恒等转换。",
+   "code": "        dstEncoding = encoding;",
+   "show": [
+    "c53-B",
+    "c54-B"
+   ],
+   "merge": {
+    "c53-B": [
+     "l51-A"
+    ],
+    "c54-B": [
+     "l52-A"
+    ]
+   }
+  },
+  {
+   "caption": "%56、%57 同样拿到源的 layout。它们的使用者是 tt.dot：propagateToUsers 只穿过逐元素 op、reduce / expand_dims 等、convert_layout 和 scf 的 for / yield，dot 不在其中，传播在 dot 的操作数处停下。",
+   "code": "    if (user->hasTrait<OpTrait::SameOperandsAndResultEncoding>() ||",
+   "show": [
+    "c56-B",
+    "c57-B"
+   ],
+   "merge": {
+    "c56-B": [
+     "c53-B"
+    ],
+    "c57-B": [
+     "c54-B"
+    ]
+   }
+  },
+  {
+   "caption": "从 dot 往下游传：%59（#mma → #blocked）也是 convert_layout，结果改设成源的 #mma。",
+   "code": "        dstEncoding = encoding;",
+   "show": [
+    "c59-B"
+   ],
+   "merge": {
+    "c59-B": [
+     "d58-A"
+    ]
+   }
+  },
+  {
+   "caption": "%59 的使用者是 scf.yield：yield 的值同时传给循环结果 %acc 和下一轮的 iter_arg %arg10，两者都拿到 #mma。",
+   "code": "        valuesToPropagate.push_back(parent->getResult(use.getOperandNumber()));",
+   "show": [
+    "arg-B",
+    "acc-B"
+   ],
+   "merge": {
+    "arg-B": [
+     "c59-B"
+    ],
+    "acc-B": [
+     "c59-B"
+    ]
+   }
+  },
+  {
+   "caption": "继续往下：%arg10 的使用者 %55（#blocked → #mma）拿到 #mma；循环之后，%acc 的使用者 truncf 是逐元素 op，结果也是 #mma。",
+   "code": "        user->hasTrait<OpTrait::Elementwise>() ||",
+   "show": [
+    "c55-B",
+    "tc-B"
+   ],
+   "merge": {
+    "c55-B": [
+     "arg-B"
+    ],
+    "tc-B": [
+     "acc-B"
+    ]
+   }
+  },
+  {
+   "caption": "truncf 的使用者是第 7 个 convert，它也拿到 #mma。再往下是 tt.store：没有结果，传播到此结束，store 的 #blocked2 不会往上游传。每个值只收到一个 layout，resolveConflicts 全部跳过，本例没有冲突要消解。",
+   "code": "    if (info.encodings.size() <= 1)",
+   "show": [
+    "c7-B",
+    "st-B"
+   ],
+   "merge": {
+    "c7-B": [
+     "tc-B"
+    ]
+   }
+  },
+  {
+   "caption": "rewriteRegion 先处理函数体：scf.for 的 iter_arg 与结果就地改成 #mma，初值 %cst 后面补一个 #blocked → #mma；truncf 改成 #mma；第 7 个 convert 变成 #mma → #mma 的恒等转换。tt.store 不重写，getValueAs 按它原来的 #blocked2 在操作数前补一个 #mma → #blocked2。",
+   "code": "          Value newOperand = getValueAs(operand.get(), encoding);",
+   "show": [
+    "cst-C",
+    "acc-C",
+    "tc-C",
+    "c7-C",
+    "st-C",
+    "arg-C"
+   ],
+   "merge": {
+    "acc-C": [
+     "acc-B"
+    ],
+    "tc-C": [
+     "tc-B"
+    ],
+    "c7-C": [
+     "c7-B"
+    ],
+    "arg-C": [
+     "arg-B"
+    ]
+   }
+  },
+  {
+   "caption": "再处理循环体：%53、%54、%56、%57、%59 变成恒等转换。tt.dot 不重写，getValueAs 按操作数原来的 layout 补回 #blocked1 → dot_op<0, #mma>、#blocked2 → dot_op<1, #mma>；%55 也不重写，它的操作数 %arg10 原来是 #blocked，于是补一个 #mma → #blocked，%55 再把它转回 #mma。",
+   "code": "          Attribute encoding = getEncodingBeforeRewrite(operand.get());",
+   "show": [
+    "c53-C",
+    "c54-C",
+    "c56-C",
+    "c57-C",
+    "c59-C",
+    "c55-C",
+    "d58-C"
+   ]
+  },
+  {
+   "caption": "cleanupConvertOps：源与目标相同的转换直接删掉；%55 与它前面补的那个合成 #mma → #mma，也删掉；初值前的转换折进常量，%cst 直接生成 #mma。7 个变成 3 个：dot 的两个操作数各一个，store 前一个。",
+   "code": "    if (op->getResultTypes() == op->getOperandTypes()) {",
+   "show": [
+    "cst-D",
+    "c53-D",
+    "c54-D",
+    "c56-D",
+    "c57-D",
+    "c59-D",
+    "c55-D",
+    "c7-D",
+    "arg-D",
+    "acc-D",
+    "tc-D",
+    "d58-D",
+    "st-D"
+   ],
+   "merge": {
+    "cst-D": [
+     "cst-C"
+    ],
+    "c55-D": [
+     "c55-C"
+    ],
+    "d58-D": [
+     "d58-C"
+    ],
+    "st-D": [
+     "st-C"
+    ]
+   }
+  },
+  {
+   "caption": "后向重物化与 hoist 都不再改动：两个 dot 操作数的目标是 #dot_op，backwardRematerialization 一开始就返回；store 前那个的切片从 %c 走到 %acc，%acc 是 scf.for 的结果，getConvertBackwardSlice 直接失败。hoistConvertOnTopOfExtOrBroadcast 找不到 ext / broadcast，hoistConvertDotOperand 的切片里只有 load，也不改。最终 3 个。",
+   "code": "    if (isa_and_nonnull<scf::ForOp, scf::WhileOp, ttg::WarpSpecializeOp>(defOp))",
+   "show": [
+    "fa",
+    "fb",
+    "fc"
+   ],
+   "merge": {
+    "fa": [
+     "d58-D"
+    ],
+    "fb": [
+     "d58-D"
+    ],
+    "fc": [
+     "st-D"
+    ]
+   }
+  }
+ ]
+}
