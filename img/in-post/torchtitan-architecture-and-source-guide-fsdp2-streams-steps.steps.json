@@ -1,0 +1,146 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "caption": "pre_forward(L0) 调 unshard()。前向用独立的两条 all-gather 流：先在 copy-in 流上把本 rank 的 64 个 fp32 分片转成 bf16，拷进 256 个元素的 all-gather buffer 里自己那一段。",
+   "code": "with device_handle.stream(all_gather_copy_in_stream):",
+   "show": [
+    "pf0",
+    "ci0"
+   ]
+  },
+  {
+   "caption": "all-gather 流先 wait_stream(copy-in 流)，再发 all-gather：4 个 rank 各出 64 个，拼成完整 256 个 bf16（512 B），发完在 all-gather 流上 record 一个 event。CPU 只入队，不等。",
+   "code": "all_gather_stream.wait_stream(all_gather_copy_in_stream)",
+   "show": [
+    "ag0",
+    "a-ci0"
+   ],
+   "move": {
+    "ag0": "ci0"
+   }
+  },
+  {
+   "caption": "wait_for_unshard() 让计算流 wait_event(all-gather 的 event)，再在计算流上 copy-out 成 bf16 参数；L0 的前向排在后面。CPU 不等前向算完，post_forward(L0) 随即 reshard。",
+   "code": "device_handle.current_stream().wait_event(all_gather_event)",
+   "show": [
+    "co0",
+    "a-ag0",
+    "f0",
+    "fw0"
+   ],
+   "move": {
+    "co0": "ag0"
+   }
+  },
+  {
+   "caption": "CPU 跑在 GPU 前面：GPU 还在算前向 L0，CPU 已经到了 pre_forward(L1)。unshard(L1) 在 copy-in 流上拷入 L1 的分片，不用等计算流。",
+   "code": "self.unshard(self.unshard_async_op)",
+   "show": [
+    "pf1",
+    "ci1"
+   ]
+  },
+  {
+   "caption": "L1 的 all-gather 在 all-gather 流上发出，和前向 L0 同时跑。这就是隐式预取：没有人显式安排「下一块」，是 hook 的 CPU 时间早于 GPU、加上通信在独立的流上，自然叠出来的。",
+   "code": "return self.all_gather_copy_in_stream, self.all_gather_stream",
+   "show": [
+    "ovf",
+    "ag1",
+    "a-ci1"
+   ],
+   "move": {
+    "ag1": "ci1"
+   }
+  },
+  {
+   "caption": "wait_for_unshard(L1)：先让两条 all-gather 流等 L0 copy-out 的 event 再放掉 L0 的 buffer（下一次拷入不能写进还在读的内存），再让计算流等 L1 的 event、copy-out、算前向 L1。",
+   "code": "self._wait_all_gather_streams_on_event(prev_all_gather_state.event)",
+   "show": [
+    "co1",
+    "a-ag1",
+    "f1",
+    "fw1"
+   ],
+   "move": {
+    "co1": "ag1"
+   }
+  },
+  {
+   "caption": "反向从 L1 开始。前向后已 reshard，pre_backward(L1) 再 unshard 一次，仍走 copy-in 流 + all-gather 流。",
+   "code": "self.unshard(self.unshard_async_op)  # no-op if prefetched",
+   "show": [
+    "pb1",
+    "bci1",
+    "bag1",
+    "a-bci1"
+   ]
+  },
+  {
+   "caption": "计算流等 event、copy-out 之后，_backward_prefetch() 取 post_forward_order[1 − 1] = L0，立刻发 L0 的拷入和 all-gather，赶在反向 L1 入队之前；AG L0 与反向 L1 重叠。",
+   "code": "target = self.comm_ctx.post_forward_order[curr_index - 1]",
+   "show": [
+    "ovb1",
+    "bco1",
+    "a-bag1",
+    "bci0",
+    "bag0",
+    "a-bci0",
+    "bw1",
+    "bb1"
+   ],
+   "move": {
+    "bco1": "bag1"
+   }
+  },
+  {
+   "caption": "post_backward(L1) 调 foreach_reduce()：在计算流上把梯度拷进 256 个 fp32 的 RS 输入，reduce-scatter 流 wait_stream(计算流)，再 reduce-scatter 成本 rank 的 64 个 fp32（1024 B → 256 B），record post-reduce event。",
+   "code": "reduce_scatter_stream.wait_stream(current_stream)",
+   "show": [
+    "qb1",
+    "br1",
+    "brs1",
+    "a-br1"
+   ]
+  },
+  {
+   "caption": "pre_backward(L0)：unshard 直接返回（预取已经发过，_all_gather_result 还在），只剩计算流等 event、copy-out。L0 的反向和 RS L1 同时跑；L0 是第一块，curr_index = 0，不再预取。",
+   "code": "if self._all_gather_result is not None:  # already called, pending wait",
+   "show": [
+    "ovb2",
+    "pb0",
+    "bco0",
+    "a-bag0",
+    "bw0",
+    "bb0"
+   ],
+   "move": {
+    "bco0": "bag0"
+   }
+  },
+  {
+   "caption": "post_backward(L0) 同样拷入、在 reduce-scatter 流上发 RS L0（256 → 64 个 fp32），record 的 event 记进 _last_post_reduce_events，后面的 event 覆盖前面的。",
+   "code": "post_reduce_event = post_reduce_stream.record_event()",
+   "show": [
+    "qb0",
+    "br0",
+    "brs0",
+    "a-br0"
+   ]
+  },
+  {
+   "caption": "反向结束时 root 的回调调 finalize_backward()：计算流 wait_event(reduce-scatter 流上最后一个 post-reduce event)，一个 event 就盖住了 RS L1 和 RS L0；之后的 optimizer.step() 读到的是归约好的梯度分片。",
+   "code": "self.device_handle.current_stream().wait_event(event)",
+   "show": [
+    "fin",
+    "bwt",
+    "a-fin"
+   ],
+   "merge": {
+    "bwt": [
+     "brs0"
+    ]
+   }
+  }
+ ]
+}

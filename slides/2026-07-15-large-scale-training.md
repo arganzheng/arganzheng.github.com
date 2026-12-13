@@ -268,6 +268,16 @@ flowchart LR
 
 <!-- v -->
 
+### FSDP2：四条流、event 与隐式预取
+
+![FSDP2 前向与反向：copy-in、all-gather、计算、reduce-scatter 四条流上的事件，wait_stream 与 wait_event 依赖，AG L1 与前向 L0、AG L0 与反向 L1、RS L1 与反向 L0 重叠](/img/in-post/torchtitan-architecture-and-source-guide-fsdp2-streams-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /torchtitan-architecture-and-source-guide.html 六.4，原文里这张图可以逐步播放。4 rank、两个块、每块一个 16×16 权重，每 rank 分片 64 个元素。`FSDPCommContext.lazy_init()` 建四条流：all_gather_copy_in_stream、all_gather_stream、reduce_scatter_stream、all_reduce_stream（只给 HSDP）。前向：copy-in 流拷入 64 个 bf16，all-gather 流 wait_stream 后 all-gather 成 256 个 bf16 并 record event，计算流 wait_event 后 copy-out、算前向；CPU 跑在 GPU 前面，pre_forward(L1) 的 all-gather 和前向 L0 同时跑，这是隐式预取。反向：pre_backward(L1) 里 `_backward_prefetch()` 取 post_forward_order[0] = L0 提前发 all-gather；post_backward 拷入后 reduce-scatter 流 wait_stream，256 → 64 个 fp32，RS L1 与反向 L0 重叠；finalize_backward 让计算流等最后一个 post-reduce event。torchtitan 的 dense 模型只用隐式预取，开 EP 才设显式预取。
+</aside>
+
+<!-- v -->
+
 
 ### 要点
 

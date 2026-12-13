@@ -436,35 +436,41 @@ Table: `apply_fsdp_to_decoder()` 给模型装上 FSDP 单元的步骤
 装好之后，每个 FSDP 单元在一个 step 里按固定顺序被 hook 触发：
 
 1. `pre_forward()` 调 `unshard()`：`foreach_all_gather()` 把本 rank 的分片复制进连续 buffer，发出一次 all-gather。
-2. `wait_for_unshard()` 等这次通信结束，`foreach_all_gather_copy_out()` 把参数按 `param_dtype` 转成 bf16 并暂挂到 module 上。
+2. `wait_for_unshard()` 让计算流等这次 all-gather 的 event（CPU 不阻塞），`foreach_all_gather_copy_out()` 把参数按 `param_dtype` 转成 bf16 并暂挂到 module 上。
 3. `post_forward()` 调 `reshard()`：释放完整 bf16 参数，恢复 fp32 分片。
 4. 反向前再 unshard 一次，`_backward_prefetch()` 可以提前把下一个单元的通信发出去。
 5. `post_backward()` 用 `foreach_reduce()` 把梯度按 fp32 reduce-scatter，结果写进分片参数的 `.grad`。
 
-这几步的集合通信跑在 `FSDPCommContext` 管理的 all-gather、reduce-scatter、all-reduce 三条 stream 上，与计算流分开，才有重叠的余地。
+这几步的拷入和集合通信跑在 `FSDPCommContext.lazy_init()` 建的四条 stream 上：all-gather 的 copy-in、all-gather、reduce-scatter、all-reduce（只给 HSDP），与计算流分开，才有重叠的余地。
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
-%% 图：FSDP2 的对象关系：fully_shard 装上 FSDPState，FSDPParamGroup 驱动 unshard / reshard，三条专用 stream 做集合通信
+%% 图：FSDP2 的对象关系：fully_shard 装上 FSDPState，FSDPParamGroup 驱动 unshard / reshard，四条专用 stream 做拷入和集合通信
 flowchart TB
     FS["<b>fully_shard(block, mesh, mp_policy)</b><br/>block 的类换成 FSDPTransformerBlock"]
     ST["<b>FSDPState</b><br/>• 注册 _pre_forward hook<br/>• 注册 _post_forward hook<br/>• 注册 _pre_backward hook"]
     PG["<b>FSDPParamGroup</b><br/>unshard / reshard / post_backward"]
     PR["<b>FSDPParam × k（w1 / w2 / w3 ...）</b><br/>• 每个持有一个 DTensor Shard(0) fp32<br/>• unshard 后临时挂上完整 bf16"]
-    AG["<b>all_gather_stream</b><br/>foreach_all_gather：分片转 bf16、<br/>拷进连续 buffer、一次 all-gather"]
+    CI["<b>all_gather_copy_in_stream</b><br/>foreach_all_gather：分片转 bf16、<br/>拷进连续 buffer"]
+    AG["<b>all_gather_stream</b><br/>wait_stream(copy-in 流) 后<br/>发一次 all-gather"]
     RS["<b>reduce_scatter_stream</b><br/>foreach_reduce：bf16 梯度拷进<br/>buffer、fp32 reduce-scatter"]
     AR["<b>all_reduce_stream</b><br/>仅 HSDP：dp_replicate 维 all-reduce"]
     FS --> ST --> PG --> PR
-    PR ~~~ AG
+    PR ~~~ CI
+    CI -- "wait_stream" --> AG
     AG ~~~ RS
     PG <-- "pre_forward / pre_backward: unshard<br/>wait_for_unshard 后 to_unsharded" --> AG
     PG <-- "post_backward<br/>.grad 写回 Shard(0) fp32 分片" --> RS
     RS --> AR
     classDef stream fill:#fde68a,stroke:#b45309;
     classDef shard fill:#e0f2fe,stroke:#0369a1;
-    class AG,RS,AR stream;
+    class CI,AG,RS,AR stream;
     class PR shard;
 ```
+
+通信与计算的重叠靠 stream 和 event：通信流 record event，计算流 `wait_event()`，CPU 一路入队不等 GPU。前向没有人安排「下一块」：CPU 跑在 GPU 前面，hook 走到 `pre_forward(L1)` 时 GPU 还在算 L0，L1 的 all-gather 已经在 all-gather 流上发出，这是隐式预取；反向由 `pre_backward()` 里的 `_backward_prefetch()` 取 `post_forward_order` 里的前一块，提前发它的 all-gather。torchtitan 的 dense 模型就靠这两样：`apply_fsdp_to_decoder()` 在 `ep_degree == 1` 时直接返回，只有开 EP 才用 `set_modules_to_forward_prefetch()` / `set_modules_to_backward_prefetch()` 设显式预取（源码注释：EP 里的 D2H 同步会干扰隐式预取）。
+
+{% include anim.html name="torchtitan-architecture-and-source-guide-fsdp2-streams-steps" title="FSDP2 前向与反向里 copy-in、all-gather、计算、reduce-scatter 四条流上的事件与 event 依赖的逐步演示（缩小为 4 rank、2 个块、每块一个 16×16 权重）" %}
 
 4-rank CPU/gloo toy 的 hook 在实际 Linear 调用时记录到完整 bf16 参数；hook 返回后参数回到 fp32 DTensor 分片。反向梯度仍是 fp32 DTensor；AdamW step 后主参数仍是同一 fp32 分片。
 
