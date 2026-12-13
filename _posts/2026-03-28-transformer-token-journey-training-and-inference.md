@@ -777,6 +777,10 @@ cache["k"], cache["v"] = k, v                            # 存回去，下一步
 att = (q @ k.transpose(-2, -1)) / math.sqrt(d_h)         # q 只有 1 行，k 有全部历史
 ```
 
+下面的动画沿用 5.2 的 $$d = 4$$ 玩具：prefill 写入 3 行 K、V；decode 只送入 $$t_3$$、只算它这一行，k、v 追加成 cache 的第 4 行，前 3 行原样不动。
+
+{% include anim.html name="transformer-token-journey-training-and-inference-kv-append-steps" title="prefill 写入 cache、decode 只算新 token 一行并追加的逐步演示（缩小为 d = 4 单头，prefill 3 个 token、decode 1 个）" %}
+
 **训练不需要 KV cache。** KV cache 省掉的是「同一段前文在相邻两次前向里重复算」的那部分，训练里没有这种重复：
 
 1. 训练的一段数据只前向一次。$$T$$ 个位置的 K、V 在这一次前向里各算一次，同一次前向里就被右边的位置读过了：打分表有 $$T$$ 行，每一行读的都是这一份 K。没有第二次前向来重用它们。

@@ -149,6 +149,16 @@ AdamW：优化器为每个参数存 m（exp_avg）、v（exp_avg_sq）；第 1 �
 
 <!-- v -->
 
+### KV cache 的读写：prefill 写入，decode 追加一行
+
+![d = 4 单头玩具：prefill 把 t0–t2 的 K、V 写进 cache（3 行），decode 只算 t3 一行并追加成第 4 行，q3 与 4 行 K 打分得到 out3](/img/in-post/transformer-token-journey-training-and-inference-kv-append-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /transformer-token-journey-training-and-inference.html 第三章 5.3，原文里这张图可以逐步播放。d = 4 单头、W_V = I：prefill 送入 t0–t2，K 行 (1, 0, 2, 0)、(0, 1, 0, 2)、(1, 1, 1, 1)，V = x 写进 cache（3 × 4），3 × 3 打分表遮 3 格，输出 (1, 0, 1, 0)、(0.12, 0.88, 0.12, 0.88)、(0.73, 0.73, 0.27, 0.27)。decode 送入 t3 = (0, 0, 1, 1)：q3 = (1, 1, 1, 1)，k3 = v3 = (0, 0, 1, 1)，torch.cat 追加成第 4 行（4 × 4），旧行不动；q3 · K = (3, 3, 4, 2)，除以 2 后 softmax 得 (0.235, 0.235, 0.387, 0.143)，out3 = (0.62, 0.62, 0.38, 0.38)。不用 cache 要算 4 × 4 表、遮 6 格，其中 3 行 prefill 已算过。真实形状：玩具模型每层 [1, 2, 3, 4] → [1, 2, 4, 4]；GPT-2 small 12 层 × 12 头 × 64 维。
+</aside>
+
+<!-- v -->
+
 ### 同一张结构图的三种走法
 
 ![训练的前向、prefill、decode 第 1 步在每个方框上的形状：差别集中在位置 embedding 的行号和 attention 里 K、V 的读写](/img/in-post/transformer-02-three-passes-on-structure.svg){: style="max-height: 520px"}
