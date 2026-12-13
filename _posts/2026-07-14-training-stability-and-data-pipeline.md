@@ -321,7 +321,7 @@ $$
 
 每张卡算自己那一片的平方和，在**恰好覆盖所有分片各一次**的进程组上 all-reduce SUM，再开方。麻烦全在"恰好一次"这四个字上：哪些参数在多张卡上有副本（TP 组内复制的 LayerNorm、PP 首尾共享的 embedding、非分布式优化器下 DP 组内完整的梯度副本），哪些参数只在一张卡上有（TP 切开的矩阵、分布式优化器的分片），决定了归约组该是谁、哪些副本该被跳过。
 
-**例子**（"算错一次"的后果）：设三张卡上的本地范数是 3、4、12，阈值 $$c = 1.0$$：
+**例子**（"算错一次"的后果）：设 TP = 2，矩阵 W 按 TP 切成两片，梯度范数 3 和 12；LayerNorm 权重 γ 的梯度范数 4，两个 TP rank 各存一份。三个分片的范数是 3、4、12，阈值 $$c = 1.0$$：
 
 | 分片与汇总量 | 正确：每个分片计一次 | 算错：第 2 个分片在 TP 组内有副本，被计了两次 |
 |---|---:|---:|
@@ -363,6 +363,8 @@ clip 后全局范数  1.000  (max_norm=1.0)
 **1、哪些梯度参与范数。** `optimizer.py` 的 `MegatronOptimizer.get_main_grads_for_grad_norm()` 过滤掉两类会被重复计数的参数：`param_is_not_shared()` 让被首尾 PP stage 共享的 embedding 只算一次，`param_is_not_tensor_parallel_duplicate()` 让 LayerNorm 权重这类在 TP 组内复制的参数只在 TP rank 0 计入。
 
 漏掉这个过滤，$$\|g\|$$ 会被高估——高估多少就是上面那张三分片小表算的那件事，clip 变得过于激进。这是自己写多维并行时最常见的 bug。
+
+{% include anim.html name="training-stability-and-data-pipeline-grad-norm-steps" title="TP = 2 时全局梯度范数的合成与裁剪系数，以及漏掉 TP 副本过滤时的逐步演示（缩小为两个参数）" %}
 
 **2、在哪个组上归约。** 由 `get_grad_stats_parallel_group()` 决定，两种情形：非分布式优化器时，DP 组的梯度 all-reduce 已经完成、每个 DP rank 手里是完整的 DP 平均梯度，所以只需在**模型并行组**（TP × PP）上归约；分布式优化器（`distrib_optimizer.py` 覆盖此方法）时每个 rank 只持有自己那一分片的主梯度，必须在**整个 world** 上归约。Megatron-FSDP 的 DTensor 梯度还要先在 DP 组上归约（`get_data_parallel_group_if_dtensor()`）。
 
@@ -683,6 +685,10 @@ Table: GPTDataset 的三个索引数组
 ### 4. 混合与多阶段
 
 多来源按权重采样由两层实现。`BlendedMegatronDatasetBuilder`（`blended_megatron_dataset_builder.py`）读 `BlendedMegatronDatasetConfig.blend`（`--data-path w1 p1 w2 p2 ...`；不给权重则按各数据集的大小推）或 `blend_per_split`（`--train-data-path` / `--valid-data-path` / `--test-data-path` 各自独立的混合），为每个来源建一个 `GPTDataset`，样本数按 `_get_size_per_split_per_dataset(normalized_weights, target_size, surplus)` 分配——`surplus` 默认 0.005（`--mid-level-dataset-surplus`），多建 0.5% 的样本以吸收采样时的取整误差。然后 `BlendedDataset(datasets, weights, size, config)`（`blended_dataset.py`）造两个索引：`dataset_index[i]`（第 i 个样本来自哪个数据集，int16）与 `dataset_sample_index[i]`（在该数据集内的第几个样本），由 `helpers.cpp` 的 `build_blending_indices()` 生成——一个贪心算法：每一步选"当前实际比例落后于目标比例最多"的数据集，误差始终在一个样本以内，不是随机采样。这两个索引同样进 `path_to_cache`。`--data-path` 只给前缀不给权重时走 `build_exhaustive_blending_indices()`：每个数据集精确取完所有样本。
+
+`build_blending_indices()` 逐个样本选来源：第 i 个样本（i 从 0 起）对每个数据集算差值「权重 × max(i, 1) − 已取样本数」，取差值最大的数据集（同样大取编号小的），把它在该数据集里的序号记进 `dataset_sample_index`，再把它的已取数加 1。
+
+{% include anim.html name="training-stability-and-data-pipeline-blend-steps" title="按权重混合的贪心选法的逐步演示（缩小为 3 个数据集、10 个样本）" %}
 
 **多阶段**（不同训练阶段用不同的混合比例，例如 Llama 3 的 annealing 阶段提高高质量数据的比例）在 0.18.0 里由 `--phase-transition-iterations t1,t2,...` 实现：`training.py` 的 `get_train_valid_test_num_samples()` 按当前 `iteration` 落在哪个阶段计算该阶段的 `train_samples`，`build_train_valid_test_data_loaders()` 把 `consumed_train_samples_in_current_phase` 设成 `(iteration − last_transition) × global_batch_size`——即**每个阶段的数据集从零开始计数**；到达阶段边界时训练保存 checkpoint 并退出（`should_exit` 路径里 `iteration in args.phase_transition_iterations`），由外层脚本换 `--data-path` 重启。`checkpointing.py` 的 `check_checkpoint_args()` 在多阶段下要求 `global_batch_size` 不变（阶段边界按 iteration 换算 sample 依赖它）。**混合比例本身不进 checkpoint**——它在启动参数里；这意味着"恢复时传了不同的 `--data-path`"不会报错，只会悄悄换数据。把启动参数进版本控制（《千卡配置实战》的[「配置纪律」](/thousand-gpu-configuration-and-mfu-tuning.html#八配置纪律)）是唯一的保护。
 

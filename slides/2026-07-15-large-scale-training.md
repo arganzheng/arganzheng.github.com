@@ -562,6 +562,26 @@ flowchart LR
 
 <!-- v -->
 
+### 全局梯度范数：过滤 TP 副本，平方和归约，再开方
+
+![TP = 2 时全局梯度范数的合成与裁剪系数，以及漏掉 TP 副本过滤时的情形](/img/in-post/training-stability-and-data-pipeline-grad-norm-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /training-stability-and-data-pipeline.html 三.1，原文里这张图可以逐步播放。TP = 2：W 切成两片，梯度范数 3 和 12；LayerNorm 权重 γ 范数 4，两个 rank 各一份。get_main_grads_for_grad_norm() 让 γ 只在 TP rank 0 计入：本地平方和 25 和 144，在模型并行组上 all-reduce SUM 得 169，开方 13，系数 1.0 / (13 + 1e-6) = 0.0769，最大取 1，全部参数（含 γ 副本）乘同一系数。漏掉过滤：rank 1 是 160，归约 185，范数 13.60，系数 0.0735，小 4.4%，没有报错。
+</aside>
+
+<!-- v -->
+
+### 按权重混合：每个样本选落后最多的数据集
+
+![按权重混合的贪心选法：权重 0.5 / 0.3 / 0.2 排 10 个样本](/img/in-post/training-stability-and-data-pipeline-blend-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /training-stability-and-data-pipeline.html 六.4，原文里这张图可以逐步播放。helpers.cpp build_blending_indices()：第 i 个样本对每个数据集算「权重 × max(i, 1) − 已取数」，选最大的，同样大取编号小的。权重 0.5 / 0.3 / 0.2、10 个样本：选择序列 0, 1, 2, 0, 1, 0, 2, 0, 1, 0，计数 5 / 3 / 2。确定性贪心，不是随机采样，索引能缓存、能重放；torchtitan 的 InterleavedDataset 是按权重随机选。
+</aside>
+
+<!-- v -->
+
 
 ### 要点
 
