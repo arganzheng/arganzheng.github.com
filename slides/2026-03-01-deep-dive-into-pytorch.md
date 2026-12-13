@@ -211,6 +211,16 @@ flowchart LR
 
 <!-- v -->
 
+### z = x + y：三步位运算、两次查表、再次分发
+
+![z = x + y 的 DispatchKeySet 三步位运算、两次查表与再次分发，最后对比 inference_mode](/img/in-post/pytorch-dispatcher-and-operator-system-add-dispatch-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /pytorch-dispatcher-and-operator-system.html 七.2–4，原文里这张图可以逐步播放。x、y 是 CUDA Tensor，KeySet 都是第 48、37、35、16、1 位（AutocastCUDA、Autograd、ADInplaceOrView、Dense、CUDABit）。① OR 不变；② 加 TLS included（35、26）减 excluded（48）；③ 与 add 的非 fallthrough 掩码做 AND，剩 37、16、1 = {AutogradCUDA, CUDA}。第一次查表：功能下标 37 − 16 + 1 = 22，offset 97，后端下标 1，dispatchTable_[98] = AutogradCUDA。包装建 AddBackward0，用 ks & after_autograd_keyset 去掉第 37 位，剩 {CUDA}；第二次查表：功能下标 1，offset 1，[2] = CUDA。inference_mode 下 excluded 多了 Autograd 一族，③ 直接是 {CUDA}，不进包装。dispatchTable_ 共 138 格。
+</aside>
+
+<!-- v -->
+
 ### 开发态填表、运行态查表：交汇于 Operator Table
 
 ```mermaid

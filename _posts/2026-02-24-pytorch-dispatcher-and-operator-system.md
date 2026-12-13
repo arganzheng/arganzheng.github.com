@@ -1022,7 +1022,7 @@ flowchart TB
 
 例子里先取到的 AutogradCUDA 是功能 Key，它上面登记的是 Codegen 生成的 Autograd 包装。包装做完自己的事后把 Autograd 从 KeySet 里去掉、再查一次表，所以一次 `add` 调用会两次经过 Dispatcher：
 
-![一次 add 调用两次经过 Dispatcher：先命中 AutogradCUDA 包装，去掉 Autograd 后再分发到 CUDA kernel](/img/in-post/pytorch-dispatcher-add-two-dispatches.svg)
+{% include anim.html name="pytorch-dispatcher-and-operator-system-add-dispatch-steps" title="z = x + y 的三步位运算、两次查表与再次分发的逐步演示（只画用到的 7 个位和 dispatchTable_ 里用到的槽位），最后对比 inference_mode" %}
 
 1. Dispatcher：DispatchKeySet = {AutogradCUDA, CUDA}，取最高优先级的 AutogradCUDA，第一次分发到 Autograd 包装。
 2. Autograd 包装：检查 `requires_grad`，创建 `AddBackward0`，保存反向所需的值；用 `ks & after_autograd_keyset` 去掉 Autograd，再次调用 `add.Tensor(x, y)`。同时 `AutoDispatchBelowADInplaceOrView` 把 Autograd 和 ADInplaceOrView 加入 TLS excluded，管的是后端实现里再嵌套调用的算子。
@@ -1092,6 +1092,8 @@ Table: no_grad 与 inference_mode 关掉求导的不同做法
 | ^^ | `inference_mode` | 去掉 ADInplaceOrView 和 BackendSelect 后 `{CUDA}` → 直接 CUDA |
 
 Table: no_grad 与 inference_mode 下 DispatchKeySet 的合并结果
+
+表里 `inference_mode` 那几行按 `x`、`y` 在 `inference_mode` 之外创建来算。在 `inference_mode` 里创建的 Tensor 本身就不带 AutogradCUDA 和 ADInplaceOrView（`TensorImpl.cpp` 的构造函数在 `inference_mode` 下不加这两个 Key），合并结果是 `{BackendSelect, CUDA}`，掩掉 fallthrough 后同样只剩 `{CUDA}`。
 
 在 `torch.no_grad()` 中，Autograd 包装**仍然被命中**——它读到 GradMode 关闭，跳过记录 `grad_fn` 那一步，直接再分发到 CUDA；省的是建图的工作，不是分发的那一跳。`inference_mode` 下三步合并的结果直接是 `{CUDA}`，连进 Autograd 包装的那一跳也省掉，所以比 `no_grad` 快一点；代价是它产出的 Tensor 不能再参与求导。
 

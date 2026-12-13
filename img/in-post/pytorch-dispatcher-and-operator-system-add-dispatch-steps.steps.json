@@ -1,0 +1,209 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "caption": "x、y 各自带 4 个 Key：AutocastCUDA、AutogradCUDA、ADInplaceOrView、CUDA。CUDA = Dense 位 + CUDABit，AutogradCUDA = Autograd 位 + CUDABit，CUDABit 共用，所以只有 5 个 1；y 不需要梯度，KeySet 也一样。",
+   "code": "key_set_ = key_set | getAutogradRelatedKeySetFromBackend(k);",
+   "show": [
+    "rx",
+    "ry"
+   ]
+  },
+  {
+   "caption": "① 把所有输入的 KeySet 做 OR，结果不变。TLS 是线程局部的两个集合：included 默认含 ADInplaceOrView、BackendSelect；excluded 默认是 Autocast 一族（图中只有第 48 位）。",
+   "code": "ts = ts | x.key_set();",
+   "show": [
+    "r1",
+    "rinc",
+    "rexc"
+   ],
+   "merge": {
+    "r1": [
+     "rx",
+     "ry"
+    ]
+   }
+  },
+  {
+   "caption": "② 加上 included（第 26 位 BackendSelect 变成 1），减掉 excluded（第 48 位 AutocastCUDA 变成 0），得 {AutogradCUDA, ADInplaceOrView, BackendSelect, CUDA}。下面一行是 add 的非 fallthrough 掩码。",
+   "code": "return (((ks | local.included_) - local.excluded_) & key_mask);",
+   "show": [
+    "r2",
+    "rmask"
+   ],
+   "merge": {
+    "r2": [
+     "r1",
+     "rinc",
+     "rexc"
+    ]
+   }
+  },
+  {
+   "caption": "③ 与掩码做 AND：ADInplaceOrView 和 BackendSelect 在 add 上是 fallthrough，被掩掉，剩 {AutogradCUDA, CUDA}，即第 37, 16, 1 位。最高的功能位是 37。",
+   "code": "return impl::computeDispatchKeySet(ks, nonFallthroughKeys_);",
+   "show": [
+    "r3"
+   ],
+   "merge": {
+    "r3": [
+     "r2",
+     "rmask"
+    ]
+   }
+  },
+  {
+   "caption": "第一次查表：ks 右移 16 位后最高位是第 22 位，即功能下标 22（Autograd）；它按后端占 16 格，offset 97；后端位只有 CUDABit，后端下标 1；下标 97 + 1 = 98。",
+   "code": "return offset_and_mask.offset + backend_idx;",
+   "show": [
+    "calc1"
+   ],
+   "merge": {
+    "calc1": [
+     "r3"
+    ]
+   }
+  },
+  {
+   "caption": "dispatchTable_[98] 是 AutogradCUDA 槽位，登记着 Codegen 生成的 Autograd 包装。Dispatcher 调用它，同时把 ks 传进去。",
+   "code": "const auto& kernel = dispatchTable_[idx];",
+   "show": [
+    "slot98",
+    "slotarr98",
+    "d1",
+    "a1"
+   ],
+   "merge": {
+    "slot98": [
+     "calc1"
+    ],
+    "d1": [
+     "calc1"
+    ]
+   },
+   "fx": [
+    "slotarr98",
+    "a1"
+   ]
+  },
+  {
+   "caption": "② x 需要梯度，包装创建 AddBackward0，连到输入的 grad_fn，存下 alpha。AutoDispatchBelowADInplaceOrView 把 Autograd 和 ADInplaceOrView 加进 TLS excluded，管的是后端实现里嵌套调用的算子。",
+   "code": "grad_fn = std::shared_ptr<${op}>(new ${op}(${op_ctor}), deleteNode);",
+   "show": [
+    "raft",
+    "w2",
+    "a2",
+    "wait"
+   ],
+   "fx": [
+    "a2"
+   ]
+  },
+  {
+   "caption": "④ 包装不重新合并 KeySet，直接把传进来的 ks 与 after_autograd_keyset（AutogradOther 以下的位）做 AND：第 37 位清掉，剩 {CUDA}，即第 16, 1 位。",
+   "code": "dispatch_key_set = \"ks & c10::after_autograd_keyset\"",
+   "show": [
+    "r4"
+   ],
+   "merge": {
+    "r4": [
+     "r3",
+     "raft"
+    ]
+   }
+  },
+  {
+   "caption": "第二次查表：最高功能位 16，功能下标 1（Dense），offset 1，后端下标 1，下标 1 + 1 = 2。redispatch 直接用这个 KeySet，不再读 TLS。",
+   "code": "op.operatorDef_->op.lookup(currentDispatchKeySet);",
+   "show": [
+    "calc2",
+    "a3"
+   ],
+   "merge": {
+    "calc2": [
+     "r4"
+    ]
+   },
+   "fx": [
+    "a3"
+   ]
+  },
+  {
+   "caption": "③ dispatchTable_[2] 是 CUDA 槽位，这是第二次经过 Dispatcher。",
+   "code": "const auto& kernel = dispatchTable_[idx];",
+   "show": [
+    "slot2",
+    "slotarr2",
+    "d3"
+   ],
+   "merge": {
+    "slot2": [
+     "calc2"
+    ],
+    "d3": [
+     "calc2"
+    ]
+   },
+   "fx": [
+    "slotarr2"
+   ]
+  },
+  {
+   "caption": "④ CUDA 上的实现：at::native::add → TensorIterator → launch CUDA Kernel，算出结果 Tensor。",
+   "show": [
+    "k4",
+    "a4"
+   ],
+   "fx": [
+    "a4"
+   ]
+  },
+  {
+   "caption": "⑤ 结果沿调用栈返回包装（图里直接画到接收方），包装给它挂上 grad_fn = AddBackward0，返回 z。AddBackward0 一直是包装里的局部变量，没有经过 Dispatcher。",
+   "code": "${fn}_history(${differentiable_outputs}, grad_fn);",
+   "show": [
+    "w5",
+    "a5",
+    "z"
+   ],
+   "fx": [
+    "a5"
+   ]
+  },
+  {
+   "caption": "对比 inference_mode：included 去掉 ADInplaceOrView，excluded 加入 Autograd 一族（图中第 37 位；AutogradOther、AutogradNestedTensor 没画）。x、y 在外面创建，KeySet 和上面一样。",
+   "code": "? (prev_keyset.excluded_ | c10::autograd_dispatch_keyset)",
+   "show": [
+    "iinc",
+    "iexc"
+   ]
+  },
+  {
+   "caption": "② 第 37 位被 excluded 减掉，ADInplaceOrView 是输入自带的，仍为 1：得 {ADInplaceOrView, BackendSelect, CUDA}。",
+   "code": "return (((ks | local.included_) - local.excluded_) & key_mask);",
+   "show": [
+    "i2"
+   ],
+   "merge": {
+    "i2": [
+     "r1",
+     "iinc",
+     "iexc"
+    ]
+   }
+  },
+  {
+   "caption": "③ 掩掉两个 fallthrough Key 后只剩 {CUDA}，第一次查表就到 [2] CUDA：省掉进 Autograd 包装的那一跳，也就不会建 AddBackward0。",
+   "show": [
+    "i3",
+    "ifin"
+   ],
+   "merge": {
+    "i3": [
+     "i2",
+     "rmask"
+    ]
+   }
+  }
+ ]
+}
