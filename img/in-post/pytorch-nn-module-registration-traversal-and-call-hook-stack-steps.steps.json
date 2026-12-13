@@ -1,0 +1,102 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "caption": "net(x) 调 Module.__call__，即 _wrapped_call_impl → _call_impl。Net 实例和全局都没有 hook，走快速路径：直接 return forward_call(x)，不进 inner()。",
+   "code": "return forward_call(*args, **kwargs)",
+   "show": [
+    "ar0"
+   ]
+  },
+  {
+   "caption": "Net.forward 里的 self.embed(x) 又是一次 __call__：embed 没有 hook，同样快速路径，(16, 4) → (16, 8)，返回后这一层弹出。",
+   "show": [
+    "ar1"
+   ]
+  },
+  {
+   "caption": "for 循环里 block(x)：blocks[0] 的 _forward_pre_hooks 不为空，走完整路径。pre-hook 循环先遍历全局表、再遍历实例表（本例全局为空），pre_hook 记下 log[0] = ('pre ', 'Block', (16, 8))，返回 None，输入不变。",
+   "code": "args_result = hook(self, args)",
+   "show": [
+    "ar2",
+    "ar3",
+    "alog0"
+   ]
+  },
+  {
+   "caption": "result = forward_call(...) 调 Block.forward；里面的 self.fc(x) 压入第三层 _call_impl。fc 有 forward hook，也走完整路径，Linear.forward 得到 (16, 8)。",
+   "code": "result = forward_call(*args, **kwargs)",
+   "show": [
+    "ar4",
+    "ar5"
+   ]
+  },
+  {
+   "caption": "Linear.forward 返回后执行 fc 的 forward hook：log[1] = ('post', 'Linear', (16, 8))。它返回 None，输出不变；fc 这一层弹出。",
+   "code": "hook_result = hook(self, args, result)",
+   "show": [
+    "ar6",
+    "alog1"
+   ]
+  },
+  {
+   "caption": "self.bn(...) 又是一层 __call__，没有 hook，快速路径；torch.relu 是函数，不经过 __call__；加上残差后 Block.forward 返回 (16, 8)。",
+   "show": [
+    "ar7"
+   ]
+  },
+  {
+   "caption": "回到 blocks[0] 的 _call_impl：forward hook 循环同样先全局后实例，post_hook 记下 log[2] = ('post', 'Block', (16, 8))，然后 blocks[0] 这一层弹出。",
+   "code": "if _global_forward_hooks or self._forward_hooks:",
+   "show": [
+    "ar8",
+    "alog2"
+   ]
+  },
+  {
+   "caption": "blocks[1] 上没有登记 hook，它和里面的 fc、bn 都走快速路径；drop、head 也是，输出 (16, 3)。log 共 3 条，顺序与文中第一行输出一致。",
+   "show": [
+    "ar9",
+    "ar10",
+    "ar11",
+    "asum"
+   ],
+   "merge": {
+    "asum": [
+     "alog0",
+     "alog1",
+     "alog2"
+    ]
+   }
+  },
+  {
+   "caption": "log.clear() 后直接调 blk.forward(net.embed(x))：embed 照常经过 __call__；forward 只是普通方法，栈上没有 blocks[0] 的 _call_impl，它的两个 hook 没有机会执行。里面的 self.fc(x) 仍是 __call__，fc 有 hook，走完整路径。",
+   "show": [
+    "bhd",
+    "br0",
+    "br1",
+    "br2"
+   ]
+  },
+  {
+   "caption": "fc 的 forward hook 照常执行，记下 log[0] = ('post', 'Linear', (16, 8))；fc 这一层弹出。",
+   "code": "hook_result = hook(self, args, result)",
+   "show": [
+    "br3",
+    "blog0"
+   ]
+  },
+  {
+   "caption": "bn、relu、残差照常算完，blk.forward 返回。log 只有 Linear 这一条，与文中第二行输出一致：hook 是 __call__ 里的逻辑，所以调用模型一律写 model(x)。",
+   "show": [
+    "br4",
+    "bsum"
+   ],
+   "merge": {
+    "bsum": [
+     "blog0"
+    ]
+   }
+  }
+ ]
+}

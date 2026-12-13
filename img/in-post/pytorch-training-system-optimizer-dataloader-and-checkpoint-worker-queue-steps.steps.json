@@ -1,0 +1,162 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "caption": "第一次 iter(dl) 调 _reset：send_idx、rcvd_idx 都从 0 开始，cycle 从 worker 0 开始轮流。b0 = [0, 1] 进 w0 的 index_queue，b1 = [2, 3] 进 w1 的，_task_info 记下 0 → (0,)、1 → (1,)。",
+   "code": "self._index_queues[worker_queue_idx].put((self._send_idx, index))",
+   "show": [
+    "lb0",
+    "iq0",
+    "iq1",
+    "ti0_0",
+    "ti0_1",
+    "ct0_0",
+    "ct0_1",
+    "ct0_2"
+   ]
+  },
+  {
+   "caption": "_reset 一共调 prefetch_factor × num_workers = 2 × 2 = 4 次 _try_put_index：b2 进 w0、b3 进 w1。在外 4 个，到上限；之后要等训练循环取走一个才补派。",
+   "code": "for _ in range(self._prefetch_factor * self._num_workers):",
+   "show": [
+    "lb1",
+    "iq2",
+    "iq3",
+    "ti1_0",
+    "ti1_1",
+    "ti1_2",
+    "ti1_3",
+    "ct1_0",
+    "ct1_1",
+    "ct1_2"
+   ]
+  },
+  {
+   "caption": "next() 第 1 次：rcvd_idx = 0，_task_info[0] 只有 (0,)，没有数据，于是阻塞在 _get_data。假设 w1 先做完：读到 (1, b1)，1 ≠ 0，数据追加进 _task_info[1] 暂存，在外减到 3。",
+   "code": "self._task_info[idx] += (data,)",
+   "show": [
+    "lb2",
+    "rq1",
+    "ti2_0",
+    "ti2_1",
+    "ti2_2",
+    "ti2_3",
+    "ct2_0",
+    "ct2_1",
+    "ct2_2"
+   ],
+   "move": {
+    "rq1": "iq1"
+   },
+   "merge": {
+    "ti2_1": [
+     "ti1_1",
+     "iq1"
+    ]
+   }
+  },
+  {
+   "caption": "w0 交回 (0, b0)：idx 等于 rcvd_idx，从 _task_info 里 pop 掉 0，rcvd_idx 变成 1，在外 2。",
+   "code": "worker_id = self._task_info.pop(idx)[0]",
+   "show": [
+    "lb3",
+    "rq0",
+    "ti3_0",
+    "ti3_1",
+    "ti3_2",
+    "ti3_3",
+    "ct3_0",
+    "ct3_1",
+    "ct3_2"
+   ],
+   "move": {
+    "rq0": "iq0"
+   }
+  },
+  {
+   "caption": "_process_data 先补派再返回：cycle 轮到 w0，b4 = [8, 9] 进 w0 的队列（与文中输出的 worker 编号 0、1、0、1、0 一致），send_idx 5，在外 3；然后 b0 交给训练循环。",
+   "code": "self._try_put_index()",
+   "show": [
+    "lb4",
+    "iq4",
+    "ti4_1",
+    "ti4_2",
+    "ti4_3",
+    "ti4_4",
+    "ct4_0",
+    "ct4_1",
+    "ct4_2",
+    "out0"
+   ],
+   "move": {
+    "out0": "rq0"
+   }
+  },
+  {
+   "caption": "next() 第 2 次：_task_info[1] 已经带着数据，直接 pop 交出 b1，不读结果队列，rcvd_idx 2。补派时 sampler 已经用尽，_try_put_index 什么也不派。",
+   "code": "worker_id, data = self._task_info.pop(self._rcvd_idx)",
+   "show": [
+    "lb5",
+    "nop5",
+    "ti5_1",
+    "ti5_2",
+    "ti5_3",
+    "ti5_4",
+    "ct5_0",
+    "ct5_1",
+    "ct5_2",
+    "out1"
+   ],
+   "move": {
+    "out1": "ti2_1"
+   }
+  },
+  {
+   "caption": "第 3–5 次：b2、b3、b4 按序到达（本例假设），每个 idx 都等于 rcvd_idx，到了就交出，rcvd_idx 走到 5，在外降到 0。若 b3 先到，同样先进 _task_info 等 b2。",
+   "code": "data_queue.put((idx, data))",
+   "show": [
+    "lb6",
+    "rq2",
+    "ti6_2",
+    "ti6_3",
+    "ti6_4",
+    "ct6_0",
+    "ct6_1",
+    "ct6_2",
+    "out2",
+    "lb7",
+    "rq3",
+    "ti7_3",
+    "ti7_4",
+    "ct7_0",
+    "ct7_1",
+    "ct7_2",
+    "out3",
+    "lb8",
+    "rq4",
+    "ti8_4",
+    "ct8_0",
+    "ct8_1",
+    "ct8_2",
+    "out4"
+   ],
+   "move": {
+    "rq2": "iq2",
+    "rq3": "iq3",
+    "rq4": "iq4"
+   }
+  },
+  {
+   "caption": "next() 第 6 次：rcvd_idx 5 == send_idx 5，没有待取的 batch，关掉 worker 并抛 StopIteration，for 循环结束。pin_memory=True 时结果还要经 pin_memory 线程转一手，顺序逻辑相同。",
+   "code": "raise StopIteration",
+   "show": [
+    "lb9",
+    "stop",
+    "ct9_0",
+    "ct9_1",
+    "ct9_2",
+    "outstop"
+   ]
+  }
+ ]
+}

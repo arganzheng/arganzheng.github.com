@@ -905,6 +905,8 @@ print(log)
 - 第二行是直接调 `blk.forward(...)` 的记录：`Block` 上的两个 hook 都没有执行。`forward` 只是一个普通方法，hook 是 `__call__` 里的逻辑。里面的 `self.fc(x)` 仍然走 `__call__`，所以 `Linear` 的 hook 还在。
 - 所以调用模型一律写 `model(x)`，不写 `model.forward(x)`。
 
+{% include anim.html name="pytorch-nn-module-registration-traversal-and-call-hook-stack-steps" title="net(x) 里嵌套的模块调用与 hook 日志逐条追加的逐步演示，以及直接调 blk.forward 的对照" %}
+
 hook 登记在实例的 hook 表里（第二章 `__dict__` 里那十一张表），`register_*` 返回一个句柄，用完要移除：
 
 ```python title='移除 hook'

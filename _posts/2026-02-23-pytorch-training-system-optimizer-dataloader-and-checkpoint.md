@@ -471,6 +471,10 @@ print(dl.prefetch_factor)
 - **worker 是进程，不是线程**。Python 的预处理代码受 GIL 限制，多线程不能并行，所以用多进程。代价是 Dataset 对象要复制到每个子进程里，做好的 batch 要经过进程间通信传回主进程（Tensor 的数据放在共享内存里，传的是句柄）。
 - **worker 默认每一轮重新启动**。进程启动和 Dataset 初始化慢的时候，用 `persistent_workers=True` 让它们跨轮保留。
 
+{% include anim.html name="pytorch-training-system-optimizer-dataloader-and-checkpoint-worker-queue-steps" title="两个 worker 时派发、乱序到达、按序交出与补派的逐步演示（Toy(10)、batch_size=2、prefetch_factor=2）" %}
+
+**说明**：b1 比 b0 先到是演示用的假设，上面的输出只能看出派发顺序。主进程用 `_send_idx` 记下一个要派的编号、`_rcvd_idx` 记下一个要交出的编号，提前到的 batch 暂存在 `_task_info` 里，等轮到它再交出。（源码：[`_next_data`](https://github.com/pytorch/pytorch/blob/v2.10.0/torch/utils/data/dataloader.py#L1487)。）
+
 `num_workers` 加大，能并行准备的 batch 变多，同时进程数、主机内存、进程间通信的开销也变大。超过 CPU 核数或者数据源的读取能力之后，再加没有收益。调的办法是逐档测量（0、2、4、8……），看每一步的总耗时和 GPU 利用率什么时候不再改善。
 
 GPU 利用率低，原因可能在这里：数据准备得比 GPU 消费得慢，结果队列空了，GPU 在等下一个 batch。[《性能优化与调试》](/pytorch-performance-optimization-and-debugging.html)讲怎样在 Profiler 的时间线上把「GPU 在等数据」和「GPU 在等 Python」分开。

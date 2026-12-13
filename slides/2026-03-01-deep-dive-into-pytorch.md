@@ -170,6 +170,16 @@ flowchart TB
 
 ![net.double() 之后：_parameters 里的 Parameter 对象不变、只换数据，optimizer 的引用仍有效；_buffers 里的表项指向新 Tensor](/img/in-post/pytorch-module-apply-before-after.svg){: style="max-height: 400px"}
 
+<!-- v -->
+
+### hook 在 `__call__` 里：嵌套调用逐层检查，直接调 `forward` 就跳过
+
+![net(x) 里嵌套的模块调用与 hook 日志：blocks[0] 的 pre-hook、fc 的 forward hook、blocks[0] 的 forward hook 依次记下；直接调 blk.forward 只剩 fc 那一条](/img/in-post/pytorch-nn-module-registration-traversal-and-call-hook-stack-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /pytorch-nn-module-registration-traversal-and-call.html 六.2，原文里这张图可以逐步播放。x 形状 (16, 4)；hook 登记在 blocks[0]（pre 与 post）和 blocks[0].fc（post）上。Net、embed、bn、blocks[1]、drop、head 没有 hook，走快速路径直接 forward；log 依次是 ('pre ', 'Block', (16, 8))、('post', 'Linear', (16, 8))、('post', 'Block', (16, 8))。直接调 blk.forward(net.embed(x)) 时栈上没有 blocks[0] 的 _call_impl，只剩 ('post', 'Linear', (16, 8))。全局 hook 先于实例 hook 执行。源码 torch/nn/modules/module.py `_call_impl`（v2.10.0）。
+</aside>
+
 ---
 
 ## 05 · 训练系统：模型和优化器指向同一批 Parameter
@@ -196,6 +206,16 @@ flowchart LR
     MT --> SD["state_dict"] --> CK["checkpoint"]
     O --> CK
 ```
+
+<!-- v -->
+
+### DataLoader：按派发顺序交出，取走一个才补派一个
+
+![两个 worker 时的派发、乱序到达、按序交出与补派：b1 先到暂存在 _task_info，b0 到了才按序交出并补派 b4](/img/in-post/pytorch-training-system-optimizer-dataloader-and-checkpoint-worker-queue-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /pytorch-training-system-optimizer-dataloader-and-checkpoint.html 三.3，原文里这张图可以逐步播放。Toy(10)、batch_size=2、num_workers=2、prefetch_factor=2：5 个 batch，_reset 先派 2 × 2 = 4 个（b0、b2 给 w0，b1、b3 给 w1）。假设 w1 先交回 b1：1 ≠ rcvd_idx 0，暂存进 _task_info[1]；b0 到了才交出，_process_data 先补派 b4 给 w0 再返回；下一次 next 直接从 _task_info 取 b1。rcvd_idx 走到 5 = send_idx 时抛 StopIteration。源码 torch/utils/data/dataloader.py `_next_data`、`_try_put_index`（v2.10.0）。
+</aside>
 
 ---
 
