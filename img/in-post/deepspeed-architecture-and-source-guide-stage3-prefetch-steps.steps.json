@@ -1,0 +1,216 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "caption": "前向进入 layer0：pre-forward hook 调 fetch_sub_module。W1 是 NOT_AVAILABLE，先发 all-gather（状态 INFLIGHT，handle 记进 inflight 登记表，available 元素数 0 → 12），再在登记表里 pop 出 handle 等它：W1 变 AVAILABLE。活着的参数 48 B。",
+   "code": "self.__inflight_param_registry.pop(param).wait(handle_dependency=not fast_fetch)",
+   "show": [
+    "ev1",
+    "sW1-1",
+    "sW2-1",
+    "reg-1",
+    "n-1",
+    "lv-1"
+   ]
+  },
+  {
+   "caption": "当前层等齐之后才看 trace：trace 已完整，就从队列里取下一层 layer1 的 W2、b 发 all-gather（合成一个 coalesced handle），不等它。available 元素数 12 + 10 = 22，活着的字节 48 + 40 = 88。",
+   "code": "self.__all_gather_params(params_to_prefetch, forward)",
+   "show": [
+    "ev2",
+    "sW1-2",
+    "sW2-2",
+    "reg-2",
+    "n-2",
+    "lv-2"
+   ],
+   "move": {
+    "sW2-2": "sW2-1",
+    "n-2": "n-1",
+    "lv-2": "lv-1"
+   }
+  },
+  {
+   "caption": "layer0 的前向在计算 stream 上读完整 W1；W2、b 的 all-gather 同时在 allgather stream 上走。两层都在显存里，活着的字节停在峰值 88。",
+   "show": [
+    "ev3",
+    "sW1-3",
+    "sW2-3",
+    "reg-3",
+    "n-3",
+    "lv-3"
+   ]
+  },
+  {
+   "caption": "post-forward hook 调 release_sub_module：W1 不是 ds_persist，也没有别的活跃 module 在用，__release_param 调 partition()，param.data 换回空张量。available 元素数 22 − 12 = 10，活着的字节 40。",
+   "code": "param.partition(free_data=free_data)",
+   "show": [
+    "ev4",
+    "sW1-4",
+    "sW2-4",
+    "reg-4",
+    "n-4",
+    "lv-4"
+   ],
+   "move": {
+    "sW1-4": "sW1-3",
+    "n-4": "n-3",
+    "lv-4": "lv-3"
+   }
+  },
+  {
+   "caption": "进入 layer1：W2、b 已是 INFLIGHT，fetch_numel 为 0，不再发 all-gather；只从登记表 pop 出预取时的 handle 等它，W2、b 变 AVAILABLE，登记表清空。随后算 layer1，活着的字节 40。",
+   "code": "if param in self.__inflight_param_registry:",
+   "show": [
+    "ev5",
+    "sW1-5",
+    "sW2-5",
+    "reg-5",
+    "n-5",
+    "lv-5"
+   ],
+   "move": {
+    "sW2-5": "sW2-4",
+    "reg-5": "reg-4"
+   }
+  },
+  {
+   "caption": "layer1 前向结束，release_sub_module 把 W2、b 打回碎片：available 元素数 10 → 0，活着的字节 0。",
+   "code": "self.__n_available_params -= param.ds_numel",
+   "show": [
+    "ev6",
+    "sW1-6",
+    "sW2-6",
+    "reg-6",
+    "n-6",
+    "lv-6"
+   ],
+   "move": {
+    "sW2-6": "sW2-5",
+    "n-6": "n-5",
+    "lv-6": "lv-5"
+   }
+  },
+  {
+   "caption": "反向从 layer1 开始：pre-backward hook 调 fetch_sub_module(forward=False)，W2、b 再 all-gather 一次，等到齐变 AVAILABLE。available 元素数 0 → 10，活着的字节 40。",
+   "code": "param_coordinator.fetch_sub_module(sub_module, forward=False)",
+   "show": [
+    "ev7",
+    "sW1-7",
+    "sW2-7",
+    "reg-7",
+    "n-7",
+    "lv-7"
+   ],
+   "move": {
+    "sW2-7": "sW2-6",
+    "n-7": "n-6",
+    "lv-7": "lv-6"
+   }
+  },
+  {
+   "caption": "按 trace 预取反向的下一层 layer0：W1 发 all-gather、记进登记表，不等。available 元素数 10 + 12 = 22，活着的字节 88，又到峰值。",
+   "code": "self.__n_available_params += all_gather_numel",
+   "show": [
+    "ev8",
+    "sW1-8",
+    "sW2-8",
+    "reg-8",
+    "n-8",
+    "lv-8"
+   ],
+   "move": {
+    "sW1-8": "sW1-7",
+    "n-8": "n-7",
+    "lv-8": "lv-7"
+   }
+  },
+  {
+   "caption": "layer1 反向算出 dW2（8 个）和 db（2 个），各自的梯度 hook 调 reduce_ready_partitions_and_remove_grads：桶里已有 0、8 个，加上都不超过 16，梯度拷进 IPG 桶的连续缓冲，桶里 10 个元素。",
+   "code": "self.__add_grad_to_ipg_bucket(param)",
+   "show": [
+    "ev9",
+    "sW1-9",
+    "sW2-9",
+    "reg-9",
+    "n-9",
+    "lv-9",
+    "ipg9"
+   ]
+  },
+  {
+   "caption": "post-backward hook 调 release_sub_module：W2、b 回到碎片。available 元素数 22 − 10 = 12，活着的字节 48（只剩预取的 W1）。",
+   "code": "self.get_param_coordinator().release_sub_module(sub_module, forward=False)",
+   "show": [
+    "ev10",
+    "sW1-10",
+    "sW2-10",
+    "reg-10",
+    "n-10",
+    "lv-10"
+   ],
+   "move": {
+    "sW2-10": "sW2-9",
+    "n-10": "n-9",
+    "lv-10": "lv-9"
+   }
+  },
+  {
+   "caption": "进入 layer0 反向：W1 已在途，只等。算出 dW1（12 个）进 hook：桶里 10 + 12 > 16，先冲刷桶，在 reduce_and_partition_stream 上对 dW2、db 做 reduce-scatter（__avg_scatter_grads），每个 rank 留自己那 1/4 写进梯度分区；dW1 再进桶。",
+   "code": "grad_partitions_for_rank = reduce_scatter_coalesced(full_grads_for_rank, self.dp_process_group)",
+   "show": [
+    "ev11",
+    "sW1-11",
+    "sW2-11",
+    "reg-11",
+    "n-11",
+    "lv-11",
+    "ipg11"
+   ],
+   "move": {
+    "sW1-11": "sW1-10",
+    "reg-11": "reg-10"
+   },
+   "merge": {
+    "ipg11": [
+     "ipg9"
+    ]
+   }
+  },
+  {
+   "caption": "post-backward hook 释放 W1：available 元素数 12 → 0，活着的字节 0。一层的完整参数在反向里只活到它的梯度算完。",
+   "code": "param.partition(free_data=free_data)",
+   "show": [
+    "ev12",
+    "sW1-12",
+    "sW2-12",
+    "reg-12",
+    "n-12",
+    "lv-12"
+   ],
+   "move": {
+    "sW1-12": "sW1-11",
+    "n-12": "n-11",
+    "lv-12": "lv-11"
+   }
+  },
+  {
+   "caption": "反向结束，backward epilogue 冲刷剩下的桶：dW1 的 12 个元素 reduce-scatter，然后同步 reduce_and_partition_stream。到这里本 rank 只留梯度和参数的 1/4，完整参数一个不剩。",
+   "code": "self.__reduce_and_partition_ipg_grads(comm_dtype)",
+   "show": [
+    "ev13",
+    "sW1-13",
+    "sW2-13",
+    "reg-13",
+    "n-13",
+    "lv-13",
+    "ipg13"
+   ],
+   "merge": {
+    "ipg13": [
+     "ipg11"
+    ]
+   }
+  }
+ ]
+}

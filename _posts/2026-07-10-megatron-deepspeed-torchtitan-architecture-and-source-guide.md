@@ -398,21 +398,26 @@ Table: 三框架进程组管理的对照表
 
 ## 七、1F1B：调度写死在哪一层
 
-同一个 1F1B 调度（[《并行策略全景》的「流水线并行」](/parallelism-strategies-which-state-to-shard.html#五流水线并行)），三个框架各写了一遍，"调度在哪一层被写死"分别是什么？labs toy 拿 PP=2、每 stage m=4 个 micro-batch，三种表示各打一遍：
+同一个 1F1B 调度（[《并行策略全景》的「流水线并行」](/parallelism-strategies-which-state-to-shard.html#五流水线并行)），三个框架各写了一遍，"调度在哪一层被写死"分别是什么？labs toy 拿 PP=2、每 stage m=4 个 micro-batch，三种表示各打一遍（DeepSpeed 那段直接取 v0.19.2 `TrainSchedule.steps()` 的输出）：
 
-```text title="06_compare_toys.py pp 输出"
+```text title="PP = 2、m = 4 的三种调度表示"
 -- Megatron：过程式三段循环产生的序列
   stage0: warmup ['F1'] | steady ['F2', 'B1', 'F3', 'B2', 'F4', 'B3'] | cooldown ['B4']
           序列: F1 F2 B1 F3 B2 F4 B3 B4
   stage1: warmup [] | steady ['F1', 'B1', 'F2', 'B2', 'F3', 'B3', 'F4', 'B4'] | cooldown []
           序列: F1 B1 F2 B2 F3 B3 F4 B4
--- DeepSpeed：TrainSchedule 的 stage0 指令流（按 v0.19.2 schedule.py 的 steps() 生成）
-   LoadMicroBatch(0)       ForwardPass(0)          LoadMicroBatch(1)       ForwardPass(1)
-   SendActivation(0)       RecvGrad(0)             BackwardPass(0)         SendGrad(0)
-   SendActivation(1)       RecvGrad(1)             BackwardPass(1)         SendGrad(1)
-   LoadMicroBatch(2)       ForwardPass(2)          SendActivation(1)       ...
-   ...                                            ReduceTiedGrads()       ReduceGrads()
-   OptimizerStep()
+-- DeepSpeed：TrainSchedule(micro_batches=4, stages=2, stage_id=0).steps()，每个 step 一组指令
+   step 0: LoadMicroBatch(buffer_id=0) ForwardPass(buffer_id=0)
+   step 1: SendActivation(buffer_id=0)
+   step 2: LoadMicroBatch(buffer_id=1) ForwardPass(buffer_id=1)
+   step 3: RecvGrad(buffer_id=0) SendActivation(buffer_id=1) BackwardPass(buffer_id=0)
+   step 4: LoadMicroBatch(buffer_id=0) ForwardPass(buffer_id=0)
+   step 5: RecvGrad(buffer_id=1) SendActivation(buffer_id=0) BackwardPass(buffer_id=1)
+   step 6: LoadMicroBatch(buffer_id=1) ForwardPass(buffer_id=1)
+   step 7: RecvGrad(buffer_id=0) SendActivation(buffer_id=1) BackwardPass(buffer_id=0)
+   step 8:
+   step 9: RecvGrad(buffer_id=1) BackwardPass(buffer_id=1)
+           ReduceTiedGrads() ReduceGrads() OptimizerStep()
 -- PyTorch：真实 Schedule1F1B._get_pipeline_order + _format_pipeline_order（CPU 可生成）
         Rank 0       Rank 1
 Step 0: 0F0          1F1
@@ -421,15 +426,16 @@ Step 2: 0B0          1F2
 Step 3: 0F2          1B1
 Step 4: 0B1          1F3
 Step 5: 0F3          1B2
-Step 6: 0B2          1B3
+Step 6: 0B2          1F4
+Step 7: 0B3          1B3
 Step 8: 0REDUCE_GRAD 1REDUCE_GRAD
 ```
 
 三份输出是同一个调度的三种写法：
 
 - **Megatron**：`forward_backward_pipelining_without_interleaving()` 是过程式三段循环，收发由 `P2PCommunicator` 合成一次 `batch_isend_irecv`。
-- **DeepSpeed**：`TrainSchedule.steps()` 是生成器，每步 yield 一组 `PipeInstruction`，由 `PipelineEngine._exec_schedule` 查表执行。
-- **PyTorch**：`Schedule1F1B` 的过程结构与 Megatron 几乎逐行对应，但调度可以翻译成一张 `_Action` 动作表、由 `_PipelineScheduleRuntime` 解释执行——上面那段是在 CPU 上真实生成的表（两个 rank 各自的 F/B 步序，末行 `REDUCE_GRAD` 是 `_add_reduce_grad` 自动附加的梯度归约）；它跑在 PyTorch 2.14 上，但生成动作表的 `_Action`、`_add_send_recv`、`_add_unshard_reshard`、`_merge_bw` 与 2.13.0 逐字节相同。
+- **DeepSpeed**：`TrainSchedule.steps()` 是生成器，每步 yield 一组 `PipeInstruction`，由 `PipelineEngine._exec_schedule` 查表执行。指令的参数是 `buffer_id`，不是 micro-batch 编号：stage 0 的 `num_pipe_buffers()` 是 2，micro-batch 0–3 按 `micro_batch_id % 2` 轮流用缓冲 0、1；stage 0 没有上游，所以没有 `RecvActivation` 和 `SendGrad`；step 8 是空的，stage 0 在等最后一个 micro-batch 的梯度。
+- **PyTorch**：`Schedule1F1B` 的过程结构与 Megatron 几乎逐行对应，但调度可以翻译成一张 `_Action` 动作表、由 `_PipelineScheduleRuntime` 解释执行——上面那段是 2.13.0 的 `Schedule1F1B._get_pipeline_order()` 在 CPU 上生成的表，末行 `REDUCE_GRAD` 是 `_add_reduce_grad` 自动附加的梯度归约。`_add_reduce_grad` 同时丢掉了表示空等的 `None`，所以 Step 是每个 rank 自己的动作序号，不是两个 rank 对齐的时隙。rank 1 的前向编号 `1F1`…`1F4` 错了一位：最后一个 rank 没有 warmup 前向，稳态循环先 `forward_mb += 1` 再写入，而 m = 4 时并没有 micro-batch 4。这只是这张表的编号，`Schedule1F1B` 真正执行走 `_step_microbatches()`，用自己的 `fwd_mb_index` 从 0 数起，不受影响。
 
 两处代码展开分别在[《Megatron-LM》的「1F1B：Megatron 的过程式写法」](/megatron-lm-architecture-and-source-guide.html#七1f1bmegatron-的过程式写法)和[《torchtitan》的「1F1B：PyTorch 的动作表写法」](/torchtitan-architecture-and-source-guide.html#七1f1bpytorch-的动作表写法)。
 

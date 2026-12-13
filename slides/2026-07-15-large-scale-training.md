@@ -238,6 +238,16 @@ flowchart LR
 
 <!-- v -->
 
+### Stage 3 协调器：按 trace 预取，一层取回、计算、释放
+
+![toy 两层的 Stage 3 协调器逐步状态：ds_status、inflight 登记表、available 元素数、活着的字节与 IPG 桶](/img/in-post/deepspeed-architecture-and-source-guide-stage3-prefetch-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /deepspeed-architecture-and-source-guide.html 六.4，原文里这张图可以逐步播放。toy 两层：layer0 = W1，12 个 fp32 共 48 B；layer1 = W2 + b，10 个共 40 B；预取深度 1。fetch_sub_module 先 all-gather 并等当前层，再按 trace 预取下一层，算完 release。前向活着的字节 48 → 88 → 88 → 40 → 40 → 0，available 元素数 12 → 22 → 22 → 10 → 10 → 0；反向 40 → 88 → 88 → 48 → 48 → 0。反向里 dW2、db 进 IPG 桶（10 个元素），dW1 来时 10 + 12 超过 reduce_bucket_size = 16，先在 reduce_and_partition_stream 上 reduce-scatter dW2、db；epilogue 再 reduce-scatter dW1。第一个 step 只记 trace、不预取。
+</aside>
+
+<!-- v -->
+
 
 ### 要点
 
