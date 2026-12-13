@@ -195,6 +195,16 @@ $$
 
 <!-- v -->
 
+### decode 一步：先写滑窗环形槽，再攒组合成压缩条目
+
+![decode 时滑窗环形槽、CSA 与 HCA 压缩器逐 token 更新（缩小为滑窗 8、HCA 每 8 个一条）](/img/in-post/attention-variants-and-kv-cache-v4-decode-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /attention-variants-and-kv-cache.html 五.3，原文里这张图可以逐步播放。缩小示意：滑窗 8（真实 128）、CSA 每 4 个一条、HCA 每 8 个一条（真实 128）；prefill 0–7 后 decode 8–15。pos 写进滑窗槽 pos % 8，CSA 记在 kv_state 槽 4 + pos % 4；pos 11 时 (11 + 1) % 4 = 0，位置 4–7 的前半维与 8–11 的后半维拼成 8 行 softmax 合成条目 2，RoPE 用位置 8，再把本组挪到上一组；pos 15 合成 CSA 条目 3 与 HCA 条目 1。真实规模下位置 1000：CSA 250 条可选、HCA 7 条、滑窗 873–1000。源码 DeepSeek-V4-Flash inference/model.py（HF commit 60d8d707）。
+</aside>
+
+<!-- v -->
+
 ### MLA：进 cache 的两项
 
 ```mermaid

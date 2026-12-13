@@ -1,0 +1,208 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "caption": "pos 8：先写滑窗，槽 8 % 8 = 0，覆盖 prefill 写的位置 0；再交给压缩器：CSA 层记在 kv_state 槽 4 + 8 % 4 = 4，HCA 层记在槽 8 % 8 = 0。(8 + 1) % 4 ≠ 0，不合成。",
+   "code": "self.kv_cache[:bsz, start_pos % win] = kv.squeeze(1)",
+   "show": [
+    "r-8",
+    "c-8",
+    "h-8"
+   ],
+   "move": {
+    "r-8": "t-8",
+    "c-8": "t-8",
+    "h-8": "t-8"
+   }
+  },
+  {
+   "caption": "pos 9、10：滑窗槽 1、2 覆盖位置 1、2；CSA 层记在槽 5、6，本组攒了 3 行；HCA 层记在槽 1、2。两个压缩器都没凑满。",
+   "code": "self.kv_state[:bsz, ratio + start_pos % ratio] = kv.squeeze(1)",
+   "show": [
+    "r-9",
+    "r-10",
+    "c-9",
+    "c-10",
+    "h-9",
+    "h-10"
+   ],
+   "move": {
+    "r-9": "t-9",
+    "r-10": "t-10",
+    "c-9": "t-9",
+    "c-10": "t-10",
+    "h-9": "t-9",
+    "h-10": "t-10"
+   }
+  },
+  {
+   "caption": "pos 11：滑窗槽 3；CSA 层记在槽 7，(11 + 1) % 4 = 0，本组凑满；HCA 层记在槽 3，(11 + 1) % 8 = 4，还要再攒 4 个。",
+   "code": "should_compress = (start_pos + 1) % self.compress_ratio == 0",
+   "show": [
+    "r-11",
+    "c-11",
+    "h-11"
+   ],
+   "move": {
+    "r-11": "t-11",
+    "c-11": "t-11",
+    "h-11": "t-11"
+   }
+  },
+  {
+   "caption": "CSA 合成条目 11 // 4 = 2：槽 0–3（位置 4–7）取前半维、槽 4–7（位置 8–11）取后半维，拼成 8 行，每一维在 8 行之间 softmax 再加权求和；RoPE 用本组第一个位置 11 + 1 − 4 = 8。sparse_attn 在压缩之后才算，位置 11 当步就读得到条目 2。",
+   "code": "kv = (kv_state * score_state.softmax(dim=1)).sum(dim=1, keepdim=True)",
+   "show": [
+    "ce-2"
+   ],
+   "merge": {
+    "ce-2": [
+     "cp-1",
+     "c-8",
+     "c-9",
+     "c-10",
+     "c-11"
+    ]
+   }
+  },
+  {
+   "caption": "挪位：本组 4 行（位置 8–11）搬到槽 0–3，成为下一条的「上一组」；槽 4–7 等位置 12–15 来覆盖。",
+   "code": "self.kv_state[:bsz, :ratio] = self.kv_state[:bsz, ratio:]",
+   "show": [
+    "cp-2"
+   ],
+   "merge": {
+    "cp-2": [
+     "c-8",
+     "c-9",
+     "c-10",
+     "c-11"
+    ]
+   }
+  },
+  {
+   "caption": "pos 12–15：滑窗槽 4–7 覆盖位置 4–7，窗口里只剩 8–15；CSA 层槽 4–7 记 12–15；HCA 层槽 4–7 记 12–15。到 pos 15，(15 + 1) % 4 = 0、(15 + 1) % 8 = 0，两个压缩器同时凑满。",
+   "code": "self.kv_state[:bsz, ratio + start_pos % ratio] = kv.squeeze(1)",
+   "show": [
+    "r-12",
+    "r-13",
+    "r-14",
+    "r-15",
+    "c-12",
+    "c-13",
+    "c-14",
+    "c-15",
+    "h-12",
+    "h-13",
+    "h-14",
+    "h-15"
+   ],
+   "move": {
+    "r-12": "t-12",
+    "r-13": "t-13",
+    "r-14": "t-14",
+    "r-15": "t-15",
+    "c-12": "t-12",
+    "c-13": "t-13",
+    "c-14": "t-14",
+    "c-15": "t-15",
+    "h-12": "t-12",
+    "h-13": "t-13",
+    "h-14": "t-14",
+    "h-15": "t-15"
+   }
+  },
+  {
+   "caption": "CSA 合成条目 15 // 4 = 3：位置 8–11 的前半维加 12–15 的后半维，RoPE 用位置 12。之后照样把 12–15 挪到槽 0–3（图里不再画）。",
+   "code": "kv_state = torch.cat([self.kv_state[:bsz, :ratio, :d], self.kv_state[:bsz, ratio:, d:]], dim=1)",
+   "show": [
+    "ce-3"
+   ],
+   "merge": {
+    "ce-3": [
+     "cp-2",
+     "c-12",
+     "c-13",
+     "c-14",
+     "c-15"
+    ]
+   }
+  },
+  {
+   "caption": "HCA 合成条目 15 // 8 = 1：槽 0–7（位置 8–15）在 8 行之间 softmax 加权，不和上一组重叠，RoPE 用位置 8。",
+   "code": "kv = (self.kv_state[:bsz] * self.score_state[:bsz].softmax(dim=1)).sum(dim=1, keepdim=True)",
+   "show": [
+    "he-1"
+   ],
+   "merge": {
+    "he-1": [
+     "h-8",
+     "h-9",
+     "h-10",
+     "h-11",
+     "h-12",
+     "h-13",
+     "h-14",
+     "h-15"
+    ]
+   }
+  },
+  {
+   "caption": "CSA 层位置 15 的 query：滑窗 8 个槽全读，就是位置 8–15，含自己；索引器给 (15 + 1) // 4 = 4 条压缩条目打分，取 top-k（这里 k = 2，假设选中条目 0、3；Flash 真实 k = 512）。索引器自己的 128 维压缩器图里没画。",
+   "code": "topk_idxs = index_score.topk(min(self.index_topk, end_pos // ratio), dim=-1)[1]",
+   "show": [
+    "rc-w8",
+    "rc-w9",
+    "rc-w10",
+    "rc-w11",
+    "rc-w12",
+    "rc-w13",
+    "rc-w14",
+    "rc-w15",
+    "rc-e0",
+    "rc-e3"
+   ],
+   "move": {
+    "rc-w8": "r-8",
+    "rc-w9": "r-9",
+    "rc-w10": "r-10",
+    "rc-w11": "r-11",
+    "rc-w12": "r-12",
+    "rc-w13": "r-13",
+    "rc-w14": "r-14",
+    "rc-w15": "r-15",
+    "rc-e0": "ce-0",
+    "rc-e3": "ce-3"
+   }
+  },
+  {
+   "caption": "HCA 层位置 15：滑窗同样是 8–15，压缩条目不挑选，(15 + 1) // 8 = 2 条全读。真实规模下位置 1000：CSA 层 250 条可选、HCA 层 7 条、滑窗 873–1000 共 128 条。",
+   "code": "matrix = torch.arange(0, (start_pos + 1) // ratio) + offset",
+   "show": [
+    "rh-w8",
+    "rh-w9",
+    "rh-w10",
+    "rh-w11",
+    "rh-w12",
+    "rh-w13",
+    "rh-w14",
+    "rh-w15",
+    "rh-e0",
+    "rh-e1",
+    "real"
+   ],
+   "move": {
+    "rh-w8": "r-8",
+    "rh-w9": "r-9",
+    "rh-w10": "r-10",
+    "rh-w11": "r-11",
+    "rh-w12": "r-12",
+    "rh-w13": "r-13",
+    "rh-w14": "r-14",
+    "rh-w15": "r-15",
+    "rh-e0": "he-0",
+    "rh-e1": "he-1"
+   }
+  }
+ ]
+}
