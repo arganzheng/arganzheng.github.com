@@ -221,7 +221,7 @@ Table: 本文的章节安排
 
 **常见误解**："GPU 利用率低就去优化 Kernel"——利用率低说明 GPU 在等 CPU 或同步点，此时优化任何 Kernel 都无效。另一个："`reserved` 高是泄漏"——那是 caching allocator 的缓存；`empty_cache()` 不解决碎片，只减少 `reserved`。
 
-### 10. 第十一篇：分布式 PyTorch
+### 10. 第十篇：分布式 PyTorch
 
 **核心问题**：当一张卡放不下模型或跑不完数据时，PyTorch 如何把计算和状态切分到多个设备，并让通信与计算重叠？
 

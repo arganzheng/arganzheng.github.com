@@ -574,6 +574,7 @@ PyTorch 2.0 于 2023 年 3 月 15 日发布，其主要方向是在保持 Eager 
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：PyTorch 五层逻辑职责地图（只表示职责分层，不表示调用顺序）
 flowchart TB
     subgraph MAP["PyTorch 五层逻辑职责地图"]
         direction TB
@@ -814,6 +815,7 @@ Table: PyTorch 架构的逻辑层次总结
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：动态视角：一次 torch.add(x, y) 从 Python 调用到返回结果的六步
 flowchart TB
     subgraph UP["统一的上层：与设备无关的调用接口"]
         direction TB
@@ -936,6 +938,7 @@ Dispatcher 不直接完成加法，而是依据 Tensor 携带的分发键和线�
 > Autograd 包装层的位置像 Spring AOP 的环绕通知（around advice）：包在真正的实现外面，调用前记下输入，放行给后端计算，返回后给结果挂上 `grad_fn`。不同点有两处。第一，AOP 的代理在创建 bean 时生成，之后对这个对象的调用都经过它；这里没有代理对象，每次算子调用都由 Dispatcher 按 DispatchKeySet 现查，`inference_mode()` 下同一个算子完全不经过这一层。第二，包装层记下的不是日志或事务状态，而是之后反向传播要执行的计算图节点。
 
 ```mermaid
+%% 图：x + y 的两轮查表：先选中 AutogradCUDA 包装层，再用面向下层的键集合 redispatch 到 CUDA 实现
 flowchart TB
     T["输入 Tensor 携带的分发键"]
     L["线程局部的分发上下文"]
