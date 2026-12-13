@@ -705,7 +705,7 @@ $$
 
 ![流水线气泡率随 micro-batch 数的变化](/img/in-post/parallelism-bubble-rate.svg)
 
-`02_parallelism_toys.py bubble` 把正文用过的几组 $$p, m, v$$ 都算一遍，再用 PyTorch 自己的调度类生成 $$p = 4$$、$$m = 4$$ 的 1F1B 逐拍表（下图的时间表就是它）：
+`02_parallelism_toys.py bubble` 把正文用过的几组 $$p, m, v$$ 都算一遍，再打印 PyTorch `Schedule1F1B` 为 $$p = 4$$、$$m = 4$$ 生成的调度表：
 
 <details markdown="1"><summary>bubble toy 的完整输出</summary>
 
@@ -736,7 +736,9 @@ Step 8: 0REDUCE_GRAD 1REDUCE_GRAD 2REDUCE_GRAD 3REDUCE_GRAD
 
 </details>
 
-表里的三组数在正文各处用到：$$p = 16, m = 16$$ 的 48% 与 $$m = 135$$ 的 10% 是上一段的结论；$$p = 16, m = 32, v = 8$$ 的 5.5% 是第七章长上下文档用的数字。下半张表里，stage 3 在第 0 步做的是 F1 而不是 F0——1F1B 的调度表不是手工排的规律，是 `Schedule1F1B` 按"warm-up 发多少个前向"的规则生成的，生成完交给运行时逐格执行。
+表里的三组数在正文各处用到：$$p = 16, m = 16$$ 的 48% 与 $$m = 135$$ 的 10% 是上一段的结论；$$p = 16, m = 32, v = 8$$ 的 5.5% 是第七章长上下文档用的数字。
+
+下半张表要按源码读。`_get_pipeline_order()` 先给每个 rank 排一串动作，用 `None` 占住等待的格子（rank $$r$$ 先空 $$r$$ 格，再发 $$p - r - 1$$ 个前向，然后一前一反）；`_add_reduce_grad()` 再把 `None` 全部丢掉，所以「Step k」是这个 rank 自己的第 k 个动作，不是全局时隙。rank 3 那一列是 F1…F4 而不是 F0…F3（$$m = 4$$ 时根本没有 micro-batch 4）：rank 3 的 warm-up 前向数是 0，计数器 `forward_mb` 在稳态循环里先加 1 再写入，这是生成这张表时的差一错误。真正执行的是 `Schedule1F1B._step_microbatches()`：stage $$i$$ 先发 $$\min(m, p - i)$$ 个前向，再一反一前交替，前向编号从 0 数起，不受这个错误影响。按时隙排开的样子见下一节的图和逐步演示。
 
 ### 3. 1F1B：不减气泡，减显存
 
@@ -750,6 +752,10 @@ GPipe 的另一个问题是显存：stage 0 在开始反向前要保存全部 $$
 
 气泡的总量没有变（仍是前向填充 $$p-1$$ 格、反向排空 $$p-1$$ 格，$$\frac{p-1}{m}$$），但任一时刻每个 stage 在途的 micro-batch 数不超过 $$p$$（stage $$i$$ 是 $$p - i$$），激活显存从 $$O(m)$$ 降到 $$O(p)$$，与 $$m$$ 无关——这让 $$m$$ 可以放大去压气泡。1F1B 是所有生产框架的默认调度。
 
+Megatron 的 `forward_backward_pipelining_without_interleaving()` 里，stage $$i$$ 先发 $$p - i - 1$$ 个前向（`num_warmup_microbatches`），然后每轮一前一反，最后做完剩下的 $$p - i - 1$$ 个反向。在途数就是它的 `input_tensors` 列表长度：前向 `append`、反向 `pop(0)`。下面把 $$p = 4$$、$$m = 8$$ 的 22 个时隙逐段排开，每个 stage 下面一行是在途数：
+
+{% include anim.html name="parallelism-strategies-which-state-to-shard-1f1b-steps" title="1F1B 逐时隙推进与每个 stage 在途激活数的逐步演示（p = 4、m = 8，反向按等长画）" %}
+
 ### 4. Interleaved 1F1B：用更多 stage 换更小的气泡
 
 气泡 $$(p-1)(t_f + t_b)$$ 里的 $$t_f$$、$$t_b$$ 是**一个 stage** 的前向 / 反向时间。如果把每张卡上的层再切成 $$v$$ 段（virtual stage / model chunk），让流水线有 $$pv$$ 个 stage、每张卡轮流负责其中 $$v$$ 个不相邻的 stage，那么每个 stage 只有原来 $$1/v$$ 的层，$$t_f$$、$$t_b$$ 缩小 $$v$$ 倍，而填充和排空的格数由卡数 $$p$$ 决定不变：
@@ -758,20 +764,24 @@ $$
 \frac{T_{\text{bubble}}}{T_{\text{ideal}}} = \frac{(p-1)(t_f + t_b)/v}{m(t_f + t_b)} = \frac{p-1}{v\,m}
 $$
 
-$$p = 2$$ 张卡、$$v = 2$$，共 4 个 stage，卡 0 持 stage {0, 2}、卡 1 持 stage {1, 3}（上标是 stage 编号，同一个 micro-batch 在卡 0 上进出两次）：
+$$p = 2$$ 张卡、$$v = 2$$，共 4 个 stage，卡 0 持 stage {0, 2}、卡 1 持 stage {1, 3}（上标是 stage 编号，同一个 micro-batch 在两张卡之间往返两次）。$$m$$ 取 4（$$m = 2$$ 时全是 warm-up 和 cool-down，没有稳态）。顺序按 Megatron 的 `get_schedule_table()` 与 `get_pp_rank_microbatches()`：micro-batch 每 $$p$$ 个一组，组内先走完 chunk 0 再走 chunk 1；卡 $$r$$ 先发 $$(p - r - 1) \times 2 + (v - 1) \times p$$ 个前向（卡 0 四个、卡 1 两个），之后一前一反；反向沿用同一顺序，但 chunk 倒过来，先 stage 2 后 stage 0。每格是一个 chunk 的前向或反向，按依赖最早开始排：
 
-| 时间 → | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 |
-|---|---|---|---|---|---|---|---|---|
-| 卡 0 | F0⁰ | F1⁰ | F0² | F1² | B1² | B0² | B1⁰ | B0⁰ |
-| 卡 1 | · | F0¹ | F1¹ | F0³ | F1³ | B1³ | B0³ | B1¹ |
+| 时间 → | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 卡 0 | F0⁰ | F1⁰ | F0² | F1² | F2⁰ | B0² | F3⁰ | B1² | F2² | B0⁰ | F3² | B1⁰ | · | B2² | · | B3² | B2⁰ | B3⁰ |
+| 卡 1 | · | F0¹ | F1¹ | F0³ | B0³ | F1³ | B1³ | F2¹ | B0¹ | F3¹ | B1¹ | F2³ | B2³ | F3³ | B3³ | B2¹ | B3¹ | · |
 
 Table: Interleaved 1F1B 的时间表
+
+每张卡 16 格里只有 2 格气泡。不交错时一格整段等于这里的两格，气泡是 4 格，两者之比正是 $$\frac{p-1}{m}$$ 与 $$\frac{p-1}{vm}$$ 之比：
+
+{% include anim.html name="parallelism-strategies-which-state-to-shard-interleaved-steps" title="Interleaved 1F1B 中 micro-batch 在两张卡之间往返的逐步演示（p = 2、v = 2、m = 4）" %}
 
 代价有三项：
 
 1. stage 边界从 $$p - 1$$ 个变成 $$pv - 1$$ 个，PP 的点对点通信量乘以 $$v$$。
 2. 调度更复杂。
-3. 每张卡在途的激活也多了。
+3. 每张卡在途的激活也多了：上例卡 0 最多攥着 5 份半段的激活，不交错时是 2 份整段，合 4 份半段。
 
 Megatron 的 `--num-layers-per-virtual-pipeline-stage` 就是这个 $$v$$。$$p = 16$$、$$m = 16$$、$$v = 8$$ 时气泡从 48% 降到 10.5%。
 

@@ -162,6 +162,26 @@ Llama 3 论文（Dubey et al. 2024）Table 5 给的 405B 配置是**两档**，�
 
 ![四张卡围成一个环，每张卡固定持有自己的 Q 块，K/V 块沿环 send/recv，4 步 × 4 卡每格是该卡该步用的 K/V 块](/img/in-post/parallelism-ring-attention.svg){: style="max-height: 200px"}
 
+<!-- v -->
+
+### 1F1B 逐时隙：气泡不变，在途激活封顶 p − i
+
+![p = 4、m = 8 的 1F1B 时间表共 22 个时隙，每个 stage 下面一行是在途激活数，峰值 4、3、2、1](/img/in-post/parallelism-strategies-which-state-to-shard-1f1b-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /parallelism-strategies-which-state-to-shard.html 五.3，原文里这张图可以逐步播放。p = 4、m = 8，一格一个 micro-batch 在一个 stage 上的前向或反向（反向按等长画）。Megatron 里 stage i 先发 p − i − 1 个前向（3、2、1、0），然后一前一反，最后做完剩下的反向；在途数是 input_tensors 的长度，前向 append、反向 pop(0)。总长 22 = 2(m + p − 1) 格，每个 stage 16 格干活、6 格气泡，和 GPipe 一样；在途峰值 4 / 3 / 2 / 1 = p − i，GPipe 是 m = 8。
+</aside>
+
+<!-- v -->
+
+### Interleaved 1F1B：一个 micro-batch 在两张卡之间往返两次
+
+![p = 2、v = 2、m = 4 的 interleaved 1F1B 时间表共 18 个时隙，卡 0 持 stage 0、2，卡 1 持 stage 1、3，每张卡下面两行是两个 chunk 的在途激活数](/img/in-post/parallelism-strategies-which-state-to-shard-interleaved-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /parallelism-strategies-which-state-to-shard.html 五.4，原文里这张图可以逐步播放。顺序按 Megatron get_schedule_table 与 get_pp_rank_microbatches：micro-batch 每 p = 2 个一组，组内先 chunk 0 后 chunk 1；warmup = (p − rank − 1) × 2 + (v − 1) × p，卡 0 四个、卡 1 两个；反向 chunk 逆序：B0² B1² B0⁰ B1⁰。每张卡 16 格干活、2 格气泡，不交错时 4 格，(p − 1)/m → (p − 1)/(vm)。代价：卡 0 在途峰值 5 份半段激活（不交错 4 份），stage 边界从 1 个变 3 个。
+</aside>
+
 ---
 
 ## 03 · Megatron-LM：bf16 参数常驻完整

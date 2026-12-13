@@ -1,0 +1,261 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "caption": "时隙 0：warmup 开始，stage 0 做 F0，在途 1。stage i 的 warmup 是 p − i − 1 个前向：3、2、1、0。",
+   "code": "num_warmup_microbatches = p2p_communicator.total_stages - p2p_communicator.current_stage - 1",
+   "show": [
+    "op-0-0",
+    "cnt-0-0",
+    "op-1-0",
+    "cnt-1-0",
+    "op-2-0",
+    "cnt-2-0",
+    "op-3-0",
+    "cnt-3-0"
+   ]
+  },
+  {
+   "caption": "时隙 1–2：F0 的输出传到 stage 1、2，stage 0 接着发 F1、F2；三个前向的激活都还在 stage 0 手里，在途 3。",
+   "show": [
+    "op-0-1",
+    "cnt-0-1",
+    "op-0-2",
+    "cnt-0-2",
+    "op-1-1",
+    "cnt-1-1",
+    "op-1-2",
+    "cnt-1-2",
+    "op-2-1",
+    "cnt-2-1",
+    "op-2-2",
+    "cnt-2-2",
+    "op-3-1",
+    "cnt-3-1",
+    "op-3-2",
+    "cnt-3-2"
+   ],
+   "move": {
+    "op-1-1": "op-0-0"
+   }
+  },
+  {
+   "caption": "时隙 3：stage 0 F3，stage 1 F2，stage 2 F1，stage 3 F0。stage 0 的 3 个 warmup 前向已发完，进入稳态先做 F3，在途 4 个 = p，是它的峰值；stage 1、2、3 的在途数此时也到了各自的峰值 3、2、1。",
+   "code": "input_tensors.append(input_tensor)",
+   "show": [
+    "op-0-3",
+    "cnt-0-3",
+    "op-1-3",
+    "cnt-1-3",
+    "op-2-3",
+    "cnt-2-3",
+    "op-3-3",
+    "cnt-3-3"
+   ],
+   "move": {
+    "op-1-3": "op-0-2",
+    "op-2-3": "op-1-2",
+    "op-3-3": "op-2-2"
+   }
+  },
+  {
+   "caption": "时隙 4–6：stage 3 没有 warmup，F0 一做完马上做 B0，梯度沿 stage 3 → 2 → 1 往回传；stage 0 等 B0 回来，空了 3 格。",
+   "code": "output_tensor_grad = p2p_communicator.send_forward_recv_backward(",
+   "show": [
+    "op-0-4",
+    "cnt-0-4",
+    "op-0-5",
+    "cnt-0-5",
+    "op-0-6",
+    "cnt-0-6",
+    "op-1-4",
+    "cnt-1-4",
+    "op-1-5",
+    "cnt-1-5",
+    "op-1-6",
+    "cnt-1-6",
+    "op-2-4",
+    "cnt-2-4",
+    "op-2-5",
+    "cnt-2-5",
+    "op-2-6",
+    "cnt-2-6",
+    "op-3-4",
+    "cnt-3-4",
+    "op-3-5",
+    "cnt-3-5",
+    "op-3-6",
+    "cnt-3-6"
+   ],
+   "move": {
+    "op-2-6": "op-1-3",
+    "op-3-5": "op-2-3"
+   }
+  },
+  {
+   "caption": "时隙 7：B0 回到 stage 0，最早的那份激活 pop 出去，在途 4 → 3；从这里起 4 个 stage 都在一前一反。",
+   "code": "input_tensor = input_tensors.pop(0)",
+   "show": [
+    "op-0-7",
+    "cnt-0-7",
+    "op-1-7",
+    "cnt-1-7",
+    "op-2-7",
+    "cnt-2-7",
+    "op-3-7",
+    "cnt-3-7"
+   ],
+   "move": {
+    "op-0-7": "op-1-6",
+    "op-1-7": "op-0-3",
+    "op-2-7": "op-3-6",
+    "op-3-7": "op-2-6"
+   }
+  },
+  {
+   "caption": "时隙 8–12：稳态。每个 stage 交替做一个 F、一个 B，在途数在峰值和峰值 − 1 之间来回，不再增长；m 再大也一样。",
+   "code": "for i in range(num_microbatches_remaining):",
+   "show": [
+    "op-0-8",
+    "cnt-0-8",
+    "op-0-9",
+    "cnt-0-9",
+    "op-0-10",
+    "cnt-0-10",
+    "op-0-11",
+    "cnt-0-11",
+    "op-0-12",
+    "cnt-0-12",
+    "op-1-8",
+    "cnt-1-8",
+    "op-1-9",
+    "cnt-1-9",
+    "op-1-10",
+    "cnt-1-10",
+    "op-1-11",
+    "cnt-1-11",
+    "op-1-12",
+    "cnt-1-12",
+    "op-2-8",
+    "cnt-2-8",
+    "op-2-9",
+    "cnt-2-9",
+    "op-2-10",
+    "cnt-2-10",
+    "op-2-11",
+    "cnt-2-11",
+    "op-2-12",
+    "cnt-2-12",
+    "op-3-8",
+    "cnt-3-8",
+    "op-3-9",
+    "cnt-3-9",
+    "op-3-10",
+    "cnt-3-10",
+    "op-3-11",
+    "cnt-3-11",
+    "op-3-12",
+    "cnt-3-12"
+   ]
+  },
+  {
+   "caption": "时隙 13–17：stage 0 在时隙 14 发出最后一个前向 F7，之后进入 cooldown，只剩反向，B4 与 B5 之间空一格；F7 在时隙 17 到达 stage 3。",
+   "code": "for i in range(num_warmup_microbatches):",
+   "show": [
+    "op-0-13",
+    "cnt-0-13",
+    "op-0-14",
+    "cnt-0-14",
+    "op-0-15",
+    "cnt-0-15",
+    "op-0-16",
+    "cnt-0-16",
+    "op-0-17",
+    "cnt-0-17",
+    "op-1-13",
+    "cnt-1-13",
+    "op-1-14",
+    "cnt-1-14",
+    "op-1-15",
+    "cnt-1-15",
+    "op-1-16",
+    "cnt-1-16",
+    "op-1-17",
+    "cnt-1-17",
+    "op-2-13",
+    "cnt-2-13",
+    "op-2-14",
+    "cnt-2-14",
+    "op-2-15",
+    "cnt-2-15",
+    "op-2-16",
+    "cnt-2-16",
+    "op-2-17",
+    "cnt-2-17",
+    "op-3-13",
+    "cnt-3-13",
+    "op-3-14",
+    "cnt-3-14",
+    "op-3-15",
+    "cnt-3-15",
+    "op-3-16",
+    "cnt-3-16",
+    "op-3-17",
+    "cnt-3-17"
+   ],
+   "move": {
+    "op-0-13": "op-1-12",
+    "op-1-13": "op-0-12",
+    "op-2-13": "op-3-12",
+    "op-3-13": "op-2-12"
+   }
+  },
+  {
+   "caption": "时隙 18–21：stage 3 在时隙 18 做完 B7 就空下来；梯度每两格才回到 stage 0 一个，它做 B6、空一格、再做 B7，四个在途数都回到 0。",
+   "code": "output_tensor_grad = p2p_communicator.recv_backward(",
+   "show": [
+    "op-0-18",
+    "cnt-0-18",
+    "op-0-19",
+    "cnt-0-19",
+    "op-0-20",
+    "cnt-0-20",
+    "op-0-21",
+    "cnt-0-21",
+    "op-1-18",
+    "cnt-1-18",
+    "op-1-19",
+    "cnt-1-19",
+    "op-1-20",
+    "cnt-1-20",
+    "op-1-21",
+    "cnt-1-21",
+    "op-2-18",
+    "cnt-2-18",
+    "op-2-19",
+    "cnt-2-19",
+    "op-2-20",
+    "cnt-2-20",
+    "op-2-21",
+    "cnt-2-21",
+    "op-3-18",
+    "cnt-3-18",
+    "op-3-19",
+    "cnt-3-19",
+    "op-3-20",
+    "cnt-3-20",
+    "op-3-21",
+    "cnt-3-21"
+   ],
+   "move": {
+    "op-1-18": "op-2-17"
+   }
+  },
+  {
+   "caption": "合计：每个 stage 16 格干活、6 格气泡，和 GPipe 一样是 2(p − 1)；省下的是显存：在途峰值 4 / 3 / 2 / 1 = p − i，GPipe 是 m = 8。",
+   "show": [
+    "tally"
+   ]
+  }
+ ]
+}
