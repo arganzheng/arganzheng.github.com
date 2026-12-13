@@ -429,7 +429,7 @@ Qwen2-VL 的 M-RoPE（Multimodal RoPE）把 $$d_{head} = 128$$ 的 64 对旋转�
 |---|---|
 | 文本 token（第 $$m$$ 个） | $$(m, m, m)$$——三个分量相同，退化为普通一维 RoPE |
 | 图片第 $$(i, j)$$ 个 token（图片起始位置 $$s$$） | $$(s, s + i, s + j)$$ |
-| 视频第 $$f$$ 帧第 $$(i, j)$$ 个 token | $$(s + f, s + i, s + j)$$ |
+| 视频第 $$f$$ 个帧对（相邻两帧在时间维合并）第 $$(i, j)$$ 个 token | $$(s + f, s + i, s + j)$$ |
 | 图片之后的文本 | 从 $$s + \max(H_{tok}, W_{tok})$$ 继续，而不是 $$s + n_{img}$$ |
 
 Table: M-RoPE 下各类 token 的 (t, h, w) 位置
