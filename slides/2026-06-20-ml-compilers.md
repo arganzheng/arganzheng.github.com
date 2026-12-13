@@ -421,8 +421,18 @@ def add(x_ptr, y_ptr, n, BLOCK: tl.constexpr):
 
 <aside class="notes" markdown="1">
 原文 /triton-compiler-ptx-cubin-cache-runtime-and-amd.html。
-结论原文：`compile()` 按阶段表逐级、`metadata` 累积、缓存组原子；**key 五成分**（含 `libtriton.so` 哈希）；惰性加载、运行时生成的 C launcher、`cuLaunchKernelEx`；AMD：layout pass 共用、`#amd_mfma`、自己的流水器、**LLVM 直出 ISA、无第二编译器**。
+结论原文：`compile()` 按阶段表逐级、`metadata` 累积、缓存组原子；**key 五成分**（含 `libtriton.so` 哈希）；惰性加载、所有 kernel 共用的 C launcher、`cuLaunchKernelEx`；AMD：layout pass 共用、`#amd_mfma`、自己的流水器、**LLVM 直出 ISA、无第二编译器**。
 补充要点：dump / override：`MLIR_ENABLE_DUMP`、`TRITON_KERNEL_OVERRIDE`
+</aside>
+
+<!-- v -->
+
+### add_kernel 四次调用：内存缓存与磁盘缓存各在哪一次命中
+
+![add_kernel 四次调用走过的两级缓存：第一次两级都未命中、跑五级编译；同参数内存命中；BLOCK_SIZE=512 落到新目录；新进程内存未命中、磁盘命中](/img/in-post/triton-compiler-ptx-cubin-cache-runtime-and-amd-cache-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /triton-compiler-ptx-cubin-cache-runtime-and-amd.html 六.3，原文里这张图可以逐步播放。教程 add_kernel，n_elements = 98432（16 的倍数）。调用 1（BLOCK_SIZE=1024，grid (97,1,1)）：kernel_cache 未命中；compile() 用五成分算出目录 7G26…，没有 __grp__add_kernel.json，跑 ttir → ttgir → llir → ptx → cubin 五级，写 .source 到 .json，最后写组文件；第一次 run 时 _init_handles 才建 CudaLauncher、load_binary。调用 2 同参数：内存命中，直接启动。调用 3（BLOCK_SIZE=512，grid (193,1,1)）：内存 key 与磁盘 key 都变，新目录 B，再编一遍。调用 4 在新进程：内存未命中、磁盘组文件齐全，命中，跳过全部五级，仍惰性加载。BLOCK_SIZE 两个值 × n 的三类特化 × 两种架构 = 12 个目录。源码 runtime/jit.py `JITFunction.run`、compiler/compiler.py `compile`、runtime/cache.py（Triton v3.8.0）。
 </aside>
 
 <!-- v -->

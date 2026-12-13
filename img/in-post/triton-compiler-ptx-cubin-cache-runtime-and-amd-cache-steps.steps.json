@@ -1,0 +1,161 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "caption": "第一次调用：binder 按实参算 specialization：[(\"*fp32\",\"D\")×3, (\"i32\",\"D\"), (\"constexpr\",1024)]（n = 98432 是 16 的倍数，标 D）。内存缓存的 key 就是 str(specialization) + str(options)，不含 Triton 版本、GPU 架构。",
+   "code": "key = compute_cache_key(kernel_key_cache, specialization, options)",
+   "show": [
+    "l1-lab",
+    "l1-call"
+   ]
+  },
+  {
+   "caption": "kernel_cache 是这个进程、这块设备上的一个 dict，还是空的：未命中。_pack_args 把 specialization 拆成 signature、constexprs、attrs，_do_compile 构造 ASTSource，调 compile()。",
+   "code": "kernel = kernel_cache.get(key, None)",
+   "show": [
+    "l1-mem"
+   ],
+   "move": {
+    "l1-mem": "l1-call"
+   }
+  },
+  {
+   "caption": "compile() 算磁盘缓存的 key：triton_key、src.hash()、backend.hash()、options.hash()、环境变量五个成分拼起来，SHA-256 后转 base32 得到目录名 7G26…，没有就建这个目录。目录里没有 __grp__add_kernel.json，get_group 返回 None：未命中。",
+   "code": "metadata_group = fn_cache_manager.get_group(metadata_filename) or {}",
+   "show": [
+    "l1-disk",
+    "dA"
+   ],
+   "move": {
+    "l1-disk": "l1-mem"
+   }
+  },
+  {
+   "caption": "跑流水线：前端 make_ir 的产物先写成 .source，再按 NVIDIA 后端的阶段表 ttir → ttgir → llir → ptx → cubin 逐级编译，每级产物经临时文件改名写进目录。",
+   "code": "next_module = compile_ir(module, metadata)",
+   "show": [
+    "l1-st-ttir",
+    "l1-st-ttgir",
+    "l1-st-llir",
+    "l1-st-ptx",
+    "l1-st-cubin",
+    "fA-source",
+    "fA-ttir",
+    "fA-ttgir",
+    "fA-llir",
+    "fA-ptx",
+    "fA-cubin"
+   ],
+   "move": {
+    "fA-source": "l1-call"
+   }
+  },
+  {
+   "caption": "五级跑完，累积的 metadata 写成 .json；最后写 __grp__add_kernel.json，列出 7 个文件的路径：组文件在，整组才算完整。compile() 返回的 CompiledKernel 只读了文件，没碰 GPU；run 把它存进 kernel_cache。",
+   "code": "fn_cache_manager.put_group(metadata_filename, metadata_group)",
+   "show": [
+    "kc1-e1",
+    "fA-json",
+    "fA-grp"
+   ],
+   "merge": {
+    "kc1-e1": [
+     "l1-call",
+     "fA-cubin"
+    ]
+   }
+  },
+  {
+   "caption": "启动时第一次取 kernel.run，_init_handles 才做运行时的事：先建 CudaLauncher（v3.8.0 不生成 C，只按签名算参数提取表，用预编译的 cuda_utils.launch），再 load_binary（cuModuleLoadData、查 n_regs / n_spills）；然后 cuLaunchKernelEx，grid (97,1,1)、block 128。",
+   "code": "self._init_handles()",
+   "show": [
+    "l1-load",
+    "l1-launch"
+   ],
+   "move": {
+    "l1-load": "fA-cubin"
+   }
+  },
+  {
+   "caption": "第二次同参数：specialization 与 options 都没变，key 相同，kernel_cache 命中，直接拿到内核 A。不进 compile()，也不再 _init_handles（_run 已建好），只剩解包参数和 cuLaunchKernelEx。",
+   "code": "kernel = kernel_cache.get(key, None)",
+   "show": [
+    "l2-lab",
+    "l2-call",
+    "l2-mem",
+    "l2-skip",
+    "l2-launch"
+   ],
+   "move": {
+    "l2-mem": "kc1-e1"
+   }
+  },
+  {
+   "caption": "BLOCK_SIZE=512：specialization 末项变成 (\"constexpr\",512)，内存 key 不同，未命中；它也进 src.hash() 的 constants，磁盘 key 跟着变，落到一个新目录 B，同样没有组文件。右边只数三种变化：BLOCK_SIZE 两个值 ×2，n 按 =1、16 的倍数、其他分三类 ×3，A100 与 H100 ×2，共 12 个目录。",
+   "code": "fn_cache_manager = get_cache_manager(hash)",
+   "show": [
+    "l3-lab",
+    "l3-call",
+    "l3-mem",
+    "l3-disk",
+    "dB",
+    "grid12"
+   ]
+  },
+  {
+   "caption": "目录 B 重跑全部五级、写组文件，内核 B 存进 kernel_cache（这个进程里现在两项）；B 是新的 CompiledKernel，第一次 run 时自己做一次 _init_handles，再以 grid (193,1,1) 启动。",
+   "code": "kernel_cache[key] = kernel",
+   "show": [
+    "l3-st-ttir",
+    "l3-st-ttgir",
+    "l3-st-llir",
+    "l3-st-ptx",
+    "l3-st-cubin",
+    "l3-load",
+    "l3-launch",
+    "kc1-e2",
+    "fB-source",
+    "fB-ttir",
+    "fB-ttgir",
+    "fB-llir",
+    "fB-ptx",
+    "fB-cubin",
+    "fB-json",
+    "fB-grp"
+   ],
+   "move": {
+    "fB-source": "l3-call"
+   },
+   "merge": {
+    "kc1-e2": [
+     "l3-call",
+     "dB"
+    ]
+   }
+  },
+  {
+   "caption": "新进程里再用 1024：kernel_cache 是新建的空 dict，未命中；compile() 重新算五成分（triton_key 每个进程第一次要重读 libtriton.so），得到同一个 7G26…；组文件和它列出的文件都在，命中，直接构造 CompiledKernel，跳过全部五级。加载仍是惰性的，第一次 run 时才 load_binary。",
+   "code": "res = CompiledKernel(src, metadata_group, hash)",
+   "show": [
+    "l4-lab",
+    "l4-call",
+    "l4-mem",
+    "l4-disk",
+    "l4-skip",
+    "l4-load",
+    "l4-launch",
+    "kc2-e1"
+   ],
+   "move": {
+    "l4-disk": "fA-grp",
+    "l4-load": "fA-cubin"
+   },
+   "merge": {
+    "kc2-e1": [
+     "fA-json",
+     "fA-cubin"
+    ]
+   }
+  }
+ ]
+}

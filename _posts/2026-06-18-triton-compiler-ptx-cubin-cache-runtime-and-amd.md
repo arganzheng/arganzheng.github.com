@@ -5,9 +5,12 @@ title: "ML 编译器内部（11）：Triton 编译器（七）——编译流水
 subtitle: "The Triton Compiler VII: Pipeline Orchestration, the Cache, the Runtime, and the AMD Backend"
 tags: [Compiler, Triton, GPU, CUDA, ROCm, AI-Infra]
 catalog: true
+updated: 2026-12-11
 ---
 
-前六篇顺着 IR 往下走，讲的是每一站**做什么**。这一篇退一步，讲这些站是**怎样被组织起来**的：`compile()` 怎样按后端声明的阶段表逐级调用、每一级的产物存到哪、下一次调用为什么能跳过整条流水线；缓存目录名里那串 base32 是什么的哈希，改一个 pass 之后旧缓存为什么还会命中；`.json` 元数据里 34 个字段各从哪一级来、谁在用；kernel 加载时 `n_regs` / `n_spills` 从驱动查出来，启动时 Python 参数怎样经过一段运行时生成的 C 代码变成 `cuLaunchKernelEx`。
+> **更新 @2026-12-11**：本文所在系列按学习地图的阅读顺序排到这个日期，版本没有回退：文中引用的 Triton v3.8.0（2026-08-28）发布于本文日期之后。
+
+前六篇顺着 IR 往下走，讲的是每一站**做什么**。这一篇退一步，讲这些站是**怎样被组织起来**的：`compile()` 怎样按后端声明的阶段表逐级调用、每一级的产物存到哪、下一次调用为什么能跳过整条流水线；缓存目录名里那串 base32 是什么的哈希，改一个 pass 之后旧缓存为什么还会命中；`.json` 元数据里 34 个字段各从哪一级来、谁在用；kernel 加载时 `n_regs` / `n_spills` 从驱动查出来，启动时 Python 参数怎样经过一个所有 kernel 共用的 C 函数变成 `cuLaunchKernelEx`。
 
 然后把 AMD 后端（`third_party/amd`）并排放在旁边。同一个 TTIR、同一套 MLIR 基础设施、同一个 LLVM，但 layout 是 `#amd_mfma`、pass 列表不同、没有 `ptxas`——LLVM 直接出 ISA 汇编与 ELF。在没有任何 GPU 的机器上把同一个 matmul 编到 `gfx942`，看两边的差别落在哪里。
 
@@ -32,7 +35,7 @@ flowchart TB
         C3 -->|"缓存目录里产物旁边的 .json"| C4
         C4 -->|"产物也能按源码哈希另存、替换"| C5
     end
-    C6["<b>加载与启动（第六章）</b><br/>• 惰性加载，n_regs / n_spills 从驱动查<br/>• 运行时生成的 C launcher<br/>• 一次 kernel#91;grid#93; 调用的全流程"]
+    C6["<b>加载与启动（第六章）</b><br/>• 惰性加载，n_regs / n_spills 从驱动查<br/>• 所有 kernel 共用的 C launcher<br/>• 一次 kernel#91;grid#93; 调用的全流程"]
     C7["<b>AMD 后端（第七章）</b><br/>• 同一个 matmul 编到 gfx942<br/>• 阶段表与 pass 列表的异同<br/>• 没有第二个编译器"]
     C2 -->|"每级产物存到哪、何时命中"| C3
     C5 -->|"产物交给驱动"| C6
@@ -49,7 +52,7 @@ flowchart TB
 - **缓存 key**：`BLOCK_SIZE`、stride 特化、架构分别落在不同成分里，目录数是乘积；核心问题的两问都在这一章（[第三章](#三缓存-key)）。
 - **元数据**：`shared`、scratch 大小等字段来自不同阶段，`n_regs` / `n_spills` 要到加载时才有（[第四章](#四元数据)）。
 - **dump 与 override**：读 SASS、改某一级 IR 再接着编，都从这里入手（[第五章](#五dump-与-override)）。
-- **加载与启动**：launcher 是按签名在运行时生成并编译的 C，constexpr 与特化为 1 的参数不传（[第六章](#六加载与启动)）。
+- **加载与启动**：launcher 是所有 kernel 共用的一个预编译 C 函数，随签名变的只是一张参数提取表，constexpr 与特化为 1 的参数不传（[第六章](#六加载与启动)）。
 - **AMD 后端**：layout 通用 pass 全部共用，LLVM 直出 ISA，寄存器与 occupancy 在编译时就可见（[第七章](#七amd-后端)）。
 
 | 章 | 主题 | 内容 |
@@ -58,7 +61,7 @@ flowchart TB
 | 三 | 缓存 key | 五个成分<br/>`triton_key`<br/>`JITFunction.cache_key`<br/>目录名<br/>命中与失效 |
 | 四 | 元数据 | 34 个字段的来源与消费者 |
 | 五 | dump 与 override | `TRITON_KERNEL_DUMP`、`TRITON_KERNEL_OVERRIDE`、`ir_override`；从 `.ttgir` 文件编译 |
-| 六 | 加载与启动 | `load_binary`<br/>运行时生成的 C launcher<br/>`cuLaunchKernelEx` 的属性<br/>scratch |
+| 六 | 加载与启动 | `load_binary`<br/>共用的 C launcher<br/>`cuLaunchKernelEx` 的属性<br/>scratch |
 | 七 | AMD 后端 | 阶段表<br/>pass 列表的异同<br/>`#amd_mfma`<br/>LLVM 直出 ISA<br/>实测 gfx942 |
 | 八 | 本文小结 |  |
 | 九 | 自测 | 5 道题 |
@@ -213,16 +216,23 @@ if (shared > 49152 && shared_optin > 49152)                                   //
 
 返回 `(module, function, n_regs, n_spills, n_max_threads)`。`shared_optin` 是设备的 `MAX_SHARED_MEMORY_PER_BLOCK_OPTIN`（A100 163 KB、H100 227 KB），源码里有一行 `assert(shared_optin <= 228 * 1024)`。
 
-### 2. launcher：运行时生成的 C
+### 2. launcher：所有 kernel 共用的 C 函数
 
-Python 调 kernel 时参数是 `torch.Tensor`、`int`、`float`；`cuLaunchKernelEx` 要的是 `void **params`——一个指向各参数值的指针数组，类型必须与 kernel 签名逐个对应。Triton 的做法是**为每个签名生成一段 C 代码、用系统编译器编成 `.so`、缓存**（`driver.py` 的 `make_launcher`，`runtime/build.py` 负责编译，产物在缓存目录的 `__triton_launcher.so`）：
+Python 调 kernel 时参数是 `torch.Tensor`、`int`、`float`；`cuLaunchKernelEx` 要的是 `void **params`——一个指向各参数值的指针数组，类型必须与 kernel 签名逐个对应。做这件事的是 `driver.c` 里**一个所有 kernel 共用的 C 函数** `launchKernel`（Python 侧是 `cuda_utils.launch`）：`driver.c` 在第一次用到 CUDA 驱动时由 `runtime/build.py` 编成扩展模块并缓存，之后不再为哪个 kernel 编译 C。随签名变的部分在 Python 侧：`CudaLauncher` 构造时算出 `arg_annotations`（每个参数是普通参数、tuple 还是 `constexpr`）和 `kernel_signature`（`build_signature_metadata` 把 `['*fp32', '*fp32', '*fp32', 'i32']` 这样的类型列表变成一字节一个的提取器编号），每次启动连同参数一起交给 `launch`：
 
-```c title="运行时生成的 launcher C 代码"
-static PyObject* launch(PyObject* self, PyObject* args) {
-  ... PyArg_ParseTuple(args, "iiiKKOOOO" + 每个参数一个格式字符, &gridX, &gridY, &gridZ, &_stream, &_function, ..., &_arg0, &_arg1, ...);
-  CUdeviceptr ptr_arg0 = getPointer(_arg0, 0);            // Tensor → data_ptr()（通过 __cuda_array_interface__ 或 .data_ptr()）
-  void *params[] = { &ptr_arg0, &ptr_arg1, &ptr_arg2, &_arg3, ..., &global_scratch, &profile_scratch };   // constexpr 参数不在其中
-  _launch(gridX, gridY, gridZ, num_warps, num_ctas, launch_cooperative_grid, launch_pdl, shared_memory, stream, function, params);
+```c title="driver.c：所有 kernel 共用的 launch"
+static PyObject *launchKernel(PyObject *self, PyObject *args) {
+  PyArg_ParseTuple(args, "iiiKKpp(iii)OOOOOOy*O", &gridX, &gridY, &gridZ, &_stream, &_function, &launch_cooperative_grid,
+                   &launch_pdl, &num_warps, &num_ctas, &shared_memory, ..., &arg_annotations, &signature, &kernel_args);
+  extractArgs(args_data, &list_idx, kernel_args, arg_annotations);    // 展平 tuple，跳过 constexpr
+  for (Py_ssize_t i = 0; i < num_args; ++i) {
+    Extractor extractor = getExtractor(extractor_data[i]);            // signature 的第 i 个字节：指针 / i32 / fp32 / nvTmaDesc …
+    params[params_idx] = alloca(extractor.size);
+    extractor.extract(params[params_idx++], current_arg);             // Tensor → data_ptr()；int → 按类型宽度写入
+  }
+  extractPointer(params[params_idx++], global_scratch_obj);           // 末尾追加两个 scratch 指针
+  extractPointer(params[params_idx++], profile_scratch_obj);
+  _launch(gridX, gridY, gridZ, num_warps, num_ctas, launch_cooperative_grid, launch_pdl, shared_memory, (CUstream)_stream, (CUfunction)_function, params);
 }
 static void _launch(...) {
   CUlaunchConfig config = { .gridDimX = gridX * num_ctas, .gridDimY = gridY, .gridDimZ = gridZ,
@@ -240,7 +250,7 @@ static void _launch(...) {
 
 - **block 大小永远是 `32 × num_warps`、一维**——Triton 的 program 就是一个 block，`tl.program_id` 就是 `blockIdx`。
 - grid 的 x 维乘上 `num_ctas`（集群里每个 CTA 是一个 block）。
-- `constexpr` 参数和被特化为 1 的参数**不传**（它们已经编进 cubin，签名里没有）——这就是为什么同一个 Python 函数的不同特化需要不同的 launcher。
+- `constexpr` 参数和被特化为 1 的参数**不传**（它们已经编进 cubin，签名里没有），`extractArgs` 按 `arg_annotations` 跳过它们——所以同一个 Python 函数的每个特化各有一个 `CudaLauncher`（各自的 `arg_annotations` 与 `kernel_signature`），调的是同一个 C 函数。
 - `tt.divisibility` 特化的参数正常传（它只是编译时的假设）。
 - `global_scratch` / `profile_scratch` 在 `CudaLauncher.__call__` 里按元数据大小分配后追加到参数末尾（[《TritonGPU 到 LLVM 的下降》](/triton-compiler-lowering-tritongpu-to-llvm.html) §二.3 多出来的两个指针）。
 
@@ -252,20 +262,24 @@ Tensor descriptor 参数（[《软件流水》](/triton-compiler-software-pipeli
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
-%% 图：一次 kernel[grid](...) 调用的全流程：JITFunction.run 算特化 key → 缓存未命中则 compile → CompiledKernel 惰性加载 → CudaLauncher → cuLaunchKernelEx
+%% 图：一次 kernel[grid](...) 调用的全流程：JITFunction.run 算特化 key → 缓存未命中则 compile → CompiledKernel 第一次 run 时建 CudaLauncher、加载 cubin → cuLaunchKernelEx
 flowchart TB
     jrun["<b>JITFunction.run</b><br/>算特化 key（dtype、constexpr、divisibility、equal_to_1）"]
     hit{"self.device_caches 命中？"}
     comp["compile(ASTSource)：五成分 key → 目录；命中读 json，否则跑阶段表"]
     ck["CompiledKernel（惰性）"]
-    init["_init_handles：load_binary → cuModuleLoadData、n_regs / n_spills、smem opt-in"]
-    launcher["CudaLauncher：签名对应的 __triton_launcher.so（首次生成 + 编译）"]
+    init["_init_handles：先建 CudaLauncher（按签名算参数提取表，C 函数是预编译的）"]
+    launcher["load_binary → cuModuleLoadData、n_regs / n_spills、smem opt-in"]
     scratch["分配 global / profile scratch"]
     launch["launch(grid, stream, function, ..., args)：解包、data_ptr、params 数组、cuLaunchKernelEx"]
     jrun --> hit
     hit -- "否" --> comp --> ck --> init --> launcher --> scratch --> launch
     hit -- "是" --> scratch
 ```
+
+用教程里的 `add_kernel`（`n_elements = 98432`）连调四次，看两级缓存各在哪一次命中：同参数第二次调用、`BLOCK_SIZE` 换成 512、在新进程里再调 1024。
+
+{% include anim.html name="triton-compiler-ptx-cubin-cache-runtime-and-amd-cache-steps" title="add_kernel 四次调用走过的内存缓存与磁盘缓存的逐步演示" %}
 
 热路径（`device_caches` 命中）只剩最后两步：Python 层算 key、C 层解包与 `cuLaunchKernelEx`——Triton 的启动开销（几微秒到十几微秒）主要在这里，`torch.compile` 的 CUDA graph 或 Inductor 的 `triton.compile` 直调都是为了绕开它。
 
@@ -363,7 +377,7 @@ attributes #0 = { "amdgpu-flat-work-group-size"="1,256" "amdgpu-agpr-alloc"="0" 
 3. 改 C++ pass 不重新构建（或构建没装进实际 import 的那份 Triton）→ `libtriton.so` 不变 → 命中旧缓存；重建后 `triton_key` 变化全部重编。失效手段：删缓存目录、`TRITON_ALWAYS_COMPILE`、改一个登记的环境变量。
 4. 元数据 34 字段：选项、`make_ttgir` 的 `shared` / `tmem_size` / `tensordesc_meta`、`make_llir` 的 scratch 大小、`make_ptx` 的 `name`；`n_regs` / `n_spills` 加载时从驱动查。
 5. `TRITON_KERNEL_DUMP` 按 `src.hash` 存每级产物（含 SASS），`TRITON_KERNEL_OVERRIDE` 用目录里的同名文件替换某级产物，`ir_override` 按 autotune 配置指定；`triton.compile("x.ttgir")` 从中段编译。
-6. 加载惰性：`cuModuleLoadData`、`cuFuncGetAttribute`、> 48 KB shared memory opt-in。launcher 是按签名运行时生成并编译的 C：解包、`data_ptr`、`params[]`、`cuLaunchKernelEx`（block = `32 × num_warps`、grid.x × `num_ctas`、集群 / PDL / cooperative 属性），constexpr 与特化为 1 的参数不传，scratch 追加。
+6. 加载惰性：`cuModuleLoadData`、`cuFuncGetAttribute`、> 48 KB shared memory opt-in。launcher 是所有 kernel 共用的预编译 C 函数，`CudaLauncher` 按签名给它一张参数提取表：解包、`data_ptr`、`params[]`、`cuLaunchKernelEx`（block = `32 × num_warps`、grid.x × `num_ctas`、集群 / PDL / cooperative 属性），constexpr 与特化为 1 的参数不传，scratch 追加。
 7. AMD：`ttir → ttgir → llir → amdgcn → hsaco`，layout 通用 pass 全部共用，`accelerate_matmul` 产 `#amd_mfma`，自己的流水器与 `block_pingpong`、`buffer_ops`、`in_thread_transpose`、`optimize_epilogue`；`make_llir` 的 `-O3` 带 TargetMachine；LLVM 直出 ISA（`NumVgprs` / `ScratchSize` / `Occupancy` 编译时可见）、进程内 lld 链接，无第二个编译器。gfx942 实测：wave 64、MFMA 32×32×8、144 VGPR、0 spill、24 条 `s_waitcnt`。
 
 Triton 走完了。《TVM》换一条路：TVM。它的出发点与 Triton 相反——不是"用户定 tile、编译器定 layout"，而是 Halide 血统的"算法与调度分离"：用户（或搜索器）用调度原语显式写出完整的循环嵌套、每一层的存储位置、线程绑定；编译器负责把调度**忠实地**变成代码。看 TE 与 TensorIR 的调度原语、`sch.split / reorder / bind / cache_read / tensorize` 怎样一步步把一个 GEMM 变成 Tensor Core kernel，MetaSchedule 怎样在这个空间里搜索，Relax 图层与 MLC-LLM；然后把 Triton、TVM、XLA / StableHLO、IREE、Inductor、CUTLASS / CuTe 放进同一张设计空间表：谁决定什么、搜索空间多大、编译器可能做错的风险放在哪里。

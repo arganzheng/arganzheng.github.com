@@ -387,7 +387,7 @@ Table: 一次编译的产物、存放位置与寿命
 - `make_ptx`：NVPTX 后端的调用、`ptx_version` 与 compute capability 的对应、生成的 PTX 头部；
 - `make_cubin`：`ptxas` 的调用参数（`-O3`、`--gpu-name`、`-lineinfo`、`--fmad`）、Blackwell 用另一版 ptxas 的原因、`n_regs` / `n_spills` / shared memory 用量的回读；
 - 编译缓存：cache key 由源码哈希、特化 key、编译选项、后端与 ptxas 版本组成；`~/.triton/cache/<hash>/` 里的 JSON、`.ttir` … `.cubin` 各文件；什么改动会导致重新编译；
-- launcher：`make_launcher.py` 生成的 C 代码——参数打包、`cuLaunchKernelEx`、cluster 维度、TMA 描述符的传递；`driver.py` 与 `driver.c` 加载 cubin（`cuModuleLoadData`）与查询设备属性；
+- launcher：`driver.c` 里所有 kernel 共用的 `launchKernel`——按签名提取、打包参数，`cuLaunchKernelEx`、cluster 维度、TMA 描述符的传递；`driver.py` 与 `driver.c` 加载 cubin（`cuModuleLoadData`）与查询设备属性；
 - 运行时的几件事：`CompiledKernel.run` 的参数检查、`launch_metadata`、`autotune` 的 benchmark 循环与 `prune_configs_by`、`do_bench` 与 L2 flush、`triton.knobs` 与环境变量（`TRITON_KERNEL_DUMP`、`TRITON_ALWAYS_COMPILE`、`MLIR_ENABLE_DUMP`）；
 - **AMD 后端对照**：`third_party/amd` 的 `make_ttgir` 顺序有什么不同（`AMDGPUAccelerateMatmul` 选 MFMA / WMMA、`StreamPipeline` 代替 Pipeline、`ReorderInstructions` 的 AMD 版、`BypassLDSForDotOperand`）、`#amd_mfma` layout、`llvm.amdgcn.*` 与 `hsaco`；哪些代码是共享的、哪些是各自的——这是"给新硬件接 Triton"的地图；
 - Interpreter 模式：`TRITON_INTERPRET=1` 用 NumPy 逐 program 执行，它跳过整条流水线，是调正确性的工具。
