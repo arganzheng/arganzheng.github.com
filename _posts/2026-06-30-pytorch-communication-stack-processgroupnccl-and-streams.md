@@ -660,7 +660,7 @@ u.fill_(0)                                  # 当前 stream 上的 kernel，与 
 
 现在的方案是不告诉 allocator 任何事情，而是**让 `WorkNCCL` 多持有一份引用**。`collective()` 里 `work->stashed_for_allocator_safety_->stash(inputs / outputs)`，`synchronizeStream()` 里先 `ncclEndEvent_->block(currentStream)` 再 `unstash()`。顺序就是安全性的全部：unstash 之后 shelf 不再持有引用，块一旦回到当前 stream 的空闲池，当前 stream 已经被插了"等 NCCL 完成"的屏障，任何复用这块内存的 kernel 都排在 NCCL kernel 之后。用户手里的 `work` 也持有这个 tensor（all_reduce 的输出就是 `t`，`collective()` 把它存进 `work->outputs_` 和 future），所以块要等 `wait()` 之后 `work` 也释放才回池；shelf 防的是另一种情况：`work` 在 `wait()` 之前就被丢掉，watchdog 手里那份 `WorkNCCL` 拷贝不带 `outputs_`，只剩 shelf 留着块。
 
-用上一节那段代码的时间线对比两种情况（横轴是时间，stream 行上的色块是 GPU 上实际执行的 kernel，斜线块是 stream 在等 event，CPU 一行是入队顺序）：
+用上一节那段代码的时间线对比两种情况，stash 一栏在 `del t` 之后补上 `work.wait()` 和 `del work`（横轴是时间，stream 行上的色块是 GPU 上实际执行的 kernel，斜线块是 stream 在等 event，CPU 一行是入队顺序）：
 
 ![无保护与 stash 保护下的时间线](/img/in-post/pytorch-communication-stack-processgroupnccl-and-streams-stash-timeline.svg)
 
