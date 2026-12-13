@@ -267,13 +267,13 @@ y = y.transpose(1, 2).contiguous().view(B, T, C)              # 拼回去
 
 ## 04 · 手搓 GPT（下）：train.py 与训一个会续写的模型
 
-**0.8M 参数 2000 步 7 分钟，loss 4.17 → 1.66**
+**0.8M 参数 2000 步 7 分钟，loss 4.17 → 1.66（step 1750 评估）**
 
-![只改层数在 shakespeare_char 上 2000 步的 loss：2 / 4 / 8 层 val 1.82 / 1.66 / 1.59，每步耗时约 0.5× / 1× / 2×](/img/in-post/transformer-04-shakespeare-loss-by-depth.svg){: style="max-height: 400px"}
+![只改层数在 shakespeare_char 上训 2000 步的 loss（最后一次评估在 step 1750）：2 / 4 / 8 层 val 1.82 / 1.66 / 1.59，每步耗时约 0.5× / 1× / 2×](/img/in-post/transformer-04-shakespeare-loss-by-depth.svg){: style="max-height: 400px"}
 
 <aside class="notes" markdown="1">
 原文 /nanogpt-train-py-and-training-a-model-that-writes.html。默认配置每次迭代 40 × 12 × 1024 = 491,520 token；8 卡时每卡累积 5 次。MFU 0.2%：每次迭代 40 个 768 token 的 micro-batch，在 MPS 上 launch-bound，分母还按 A100 算。
-结论原文：1.1 MB 莎士比亚、0.8M 参数、2000 步 7 分钟，loss 从 **ln 65 = 4.17 → 1.66**；层是串行的——参数与耗时线性、loss 收益递减。
+结论原文：1.1 MB 莎士比亚、0.8M 参数、2000 步 7 分钟，loss 从 **ln 65 = 4.17 → 1.66**（最后一次评估在 step 1750：get_lr(2000) 在 warmup_iters 等于 lr_decay_iters 时除以零退出）；层是串行的——参数与耗时线性、loss 收益递减。
 </aside>
 
 <!-- v -->
@@ -285,6 +285,26 @@ y = y.transpose(1, 2).contiguous().view(B, T, C)              # 拼回去
 flowchart LR
     LR["设 lr<br/>warmup + cosine"] --> EV["到点评估<br/>存 checkpoint 六样"] --> ACC["k 个 micro-batch<br/>loss ÷ k 累积"] --> CL["unscale<br/>+ 梯度裁剪"] --> ST["optimizer.step()<br/>zero_grad()"] --> LR
 ```
+
+<!-- v -->
+
+### get_batch：随机起点、右移一位、stack 成 [B, T]
+
+![get_batch 随机切窗口、右移一位造 y、stack 成 [B, T]（缩小为 10 个 token、block_size = 4、batch_size = 2）](/img/in-post/nanogpt-train-py-and-training-a-model-that-writes-get-batch-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /nanogpt-train-py-and-training-a-model-that-writes.html 第五章，原文里这张图可以逐步播放。First Citi = [18, 47, 56, 57, 58, 1, 15, 47, 58, 47]，block_size = 4，randint 上限 10 − 4 = 6（不含）：起点 2 得 x = [56, 57, 58, 1]（rst␣）、y = [57, 58, 1, 15]（st␣C）；起点 5（示意的边界）得 x = [1, 15, 47, 58]、y = [15, 47, 58, 47]，y 正好用到最后一个元素。stack 成两个 [2, 4] 连续张量，8 个位置各有一个目标。真实规模：batch 12、block 64，train.bin 1,003,854 个 token。
+</aside>
+
+<!-- v -->
+
+### 一次迭代：梯度累积、预取、DDP 同步、裁剪、更新
+
+![一次迭代里梯度累积、预取、DDP 同步、裁剪与更新（缩小为 2 个 micro-batch、两个参数张量）](/img/in-post/nanogpt-train-py-and-training-a-model-that-writes-grad-accum-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /nanogpt-train-py-and-training-a-model-that-writes.html 第九章，原文里这张图可以逐步播放。gradient_accumulation_steps 缩小为 2，iter_num 999 的 lr = 6e-4 × 1000 / 2001 = 3.0e-4。micro 0：同步标志 False，前向 X0、loss ÷ 2，预取 X1 在 backward 之前，.grad 得 (2, 0)、(0, 3)，不 all-reduce；micro 1：标志 True，预取 X2，.grad 累加成 (3, 0)、(0, 4)，DDP 只在这里 all-reduce。unscale_ 在 fp32 / bf16 下空操作，总范数 5 > 1，乘 0.2 得 (0.6, 0)、(0, 0.8)；step / update 后 zero_grad(set_to_none=True)，iter_num 变 1000。真实默认 40 个 micro-batch × 12 × 1024 ≈ 49 万 token，第十章实跑 40 × 768 = 30,720 token。
+</aside>
 
 <!-- v -->
 

@@ -1,0 +1,165 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "caption": "设学习率：iter_num = 999 还在 warmup 里，get_lr 返回 6e-4 × 1000 / 2001 = 3.0e-4，写进每个参数组。999 不是 eval_interval 的倍数，这一轮跳过评估。",
+   "code": "lr = get_lr(iter_num) if decay_lr else learning_rate",
+   "show": [
+    "lr"
+   ],
+   "merge": {
+    "lr": [
+     "it0"
+    ]
+   }
+  },
+  {
+   "caption": "micro_step 0：DDP 时先把同步标志设成 False（0 不是最后一个 micro-step）。前向用上一轮预取的 X0、Y0，loss 除以累积步数 2。",
+   "code": "logits, loss = model(X, Y)",
+   "show": [
+    "sync0",
+    "loss0"
+   ],
+   "merge": {
+    "loss0": [
+     "x0"
+    ]
+   }
+  },
+  {
+   "caption": "前向在 GPU 上是异步提交的，CPU 不等它算完，马上取下一个 batch X1、Y1：预取写在 backward 之前，取数据与前向重叠。",
+   "code": "X, Y = get_batch('train')",
+   "show": [
+    "x1"
+   ]
+  },
+  {
+   "caption": "backward：.grad 从 None 变成第一份梯度，因为 loss 先除了 2，p1 是 (4, 0) ÷ 2 = (2, 0)，p2 是 (0, 3)。同步标志为 False，DDP 不做 all-reduce。fp16 时 scaler.scale 先把 loss 放大，fp32 / bf16 下原样返回。",
+   "code": "scaler.scale(loss).backward()",
+   "show": [
+    "ar0",
+    "p1-1",
+    "p2-1"
+   ],
+   "move": {
+    "ar0": "sync0"
+   },
+   "merge": {
+    "p1-1": [
+     "loss0"
+    ],
+    "p2-1": [
+     "loss0"
+    ]
+   }
+  },
+  {
+   "caption": "micro_step 1 是最后一个，同步标志变成 True。前向用刚预取的 X1、Y1，loss 同样除以 2。",
+   "code": "model.require_backward_grad_sync = (micro_step == gradient_accumulation_steps - 1)",
+   "show": [
+    "sync1",
+    "loss1"
+   ],
+   "merge": {
+    "loss1": [
+     "x1"
+    ]
+   }
+  },
+  {
+   "caption": "同样在 backward 之前预取 X2、Y2。它要到下一轮迭代的 micro 0 才用上。",
+   "code": "X, Y = get_batch('train')",
+   "show": [
+    "x2"
+   ]
+  },
+  {
+   "caption": "backward：.grad 累加而不是覆盖，p1 (2, 0) + (1, 0) = (3, 0)，p2 (0, 3) + (0, 1) = (0, 4)，等于两份梯度的平均。DDP 只在这次 backward 里把各卡的 .grad all-reduce 取平均，两个 micro-step 只通信一次。",
+   "code": "scaler.scale(loss).backward()",
+   "show": [
+    "ar1",
+    "p1-2",
+    "p2-2"
+   ],
+   "move": {
+    "ar1": "sync1"
+   },
+   "merge": {
+    "p1-2": [
+     "p1-1",
+     "loss1"
+    ],
+    "p2-2": [
+     "p2-1",
+     "loss1"
+    ]
+   }
+  },
+  {
+   "caption": "unscale_ 在 fp16 下把梯度除回放大倍数；本例 fp32 / bf16，GradScaler 没启用，什么也不做。clip_grad_norm_ 先把所有参数的梯度合起来算总范数：√(3² + 4²) = 5，大于 grad_clip 1.0。",
+   "code": "scaler.unscale_(optimizer)",
+   "show": [
+    "norm",
+    "unscale"
+   ],
+   "merge": {
+    "norm": [
+     "p1-2",
+     "p2-2"
+    ]
+   }
+  },
+  {
+   "caption": "所有梯度乘同一个系数 1.0 / (5 + 1e-6) ≈ 0.2：p1 → (0.6, 0)，p2 → (0, 0.8)，方向不变，总范数正好 1。",
+   "code": "torch.nn.utils.clip_grad_norm_(model.parameters(), grad_clip)",
+   "show": [
+    "coef",
+    "p1-3",
+    "p2-3"
+   ],
+   "move": {
+    "coef": "norm"
+   },
+   "merge": {
+    "p1-3": [
+     "p1-2",
+     "norm"
+    ],
+    "p2-3": [
+     "p2-2",
+     "norm"
+    ]
+   }
+  },
+  {
+   "caption": "scaler.step 在 fp16 下先查有没有 inf / NaN，再调 optimizer.step：AdamW 用 lr 3.0e-4 和裁剪后的梯度更新 p1、p2。scaler.update 调整放大倍数，没启用时也是空操作。",
+   "code": "scaler.step(optimizer)",
+   "show": [
+    "upd"
+   ],
+   "merge": {
+    "upd": [
+     "lr",
+     "p1-3",
+     "p2-3"
+    ]
+   }
+  },
+  {
+   "caption": "zero_grad(set_to_none=True) 把 .grad 设回 None，释放梯度显存；之后按 log_interval 打日志（这里略过），iter_num 变成 1000：两个 micro-batch 只算一次更新。X2、Y2 留给下一轮。",
+   "code": "optimizer.zero_grad(set_to_none=True)",
+   "show": [
+    "it1",
+    "x2b",
+    "p1-4",
+    "p2-4"
+   ],
+   "move": {
+    "it1": "it0",
+    "x2b": "x2",
+    "p1-4": "p1-3",
+    "p2-4": "p2-3"
+   }
+  }
+ ]
+}

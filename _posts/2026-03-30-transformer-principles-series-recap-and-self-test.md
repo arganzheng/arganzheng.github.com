@@ -126,14 +126,14 @@ encoder-only（BERT）、decoder-only（GPT）、encoder-decoder（T5 / BART）�
 4. 模型：三种来源（从零 / 续训强制结构一致 / GPT-2 权重），再包 GradScaler（仅 fp16）、优化器、`compile`、DDP 四层。
 5. 循环每步：设 lr（warmup + cosine）→ 到点评估、存 checkpoint 六样 → $$k$$ 个 micro-batch 累积（loss ÷ $$k$$、预取下一批、DDP 只在最后一步同步）→ unscale + 裁剪 → step → zero_grad → 日志与 MFU。
 
-实跑 0.8M 参数 2000 步 7 分钟，loss $$\ln 65 = 4.17 \to 1.66$$，输出有莎士比亚格式；train / val 从 1000 步起拉开。改层数：参数与每步耗时线性增长，loss 收益递减。
+实跑 0.8M 参数 2000 步 7 分钟，loss $$\ln 65 = 4.17 \to 1.66$$（最后一次评估在 step 1750），输出有莎士比亚格式；train / val 从 1000 步起拉开。改层数：参数与每步耗时线性增长，loss 收益递减。
 
 **必记**：
 
 - 默认配置每次迭代 $$40 \times 12 \times 1024 = 491{,}520$$ token；8 卡时每卡累积 5 次，总量不变。
 - `get_lr` 默认取值：`it = 0` 时 $$3.0 \times 10^{-7}$$、999 时 $$3.0 \times 10^{-4}$$、2000 时峰值 $$6.0 \times 10^{-4}$$、301000 时 $$3.3 \times 10^{-4}$$、600000 时 $$6.0 \times 10^{-5}$$。实跑只覆盖了 `max_iters` 和 `lr_decay_iters`，`warmup_iters` 仍是 2000，所以那 2000 步全部在 warmup 里。
 - fp16 最小正数约 $$6 \times 10^{-8}$$；GradScaler 默认乘 $$2^{16}$$，$$10^{-8}$$ 的梯度变成 $$6.6 \times 10^{-4}$$ 才存得下。
-- 2 / 4 / 8 层：参数 0.40 / 0.80 / 1.58M，val loss 1.82 / 1.66 / 1.59，每步耗时约 0.5× / 1× / 2×；每加一层多 0.20M。
+- 2 / 4 / 8 层：参数 0.40 / 0.80 / 1.58M，step 1750 的 val loss 1.82 / 1.66 / 1.59，每步耗时约 0.5× / 1× / 2×；每加一层多 0.20M。
 - checkpoint 六样：model、optimizer、model_args、iter_num、best_val_loss、config。
 - MFU：实跑每次迭代 40 个 768 token 的 micro-batch，共 30,720 token，按公式 0.14%（日志平滑后 0.20%）；分母仍按 A100 的 312 TFLOP/s 算，主因是小 micro-batch 让 MPS 上 launch-bound。
 

@@ -336,6 +336,8 @@ def get_batch(split):
 2. [随机窗口](#gb-window)：从数据里随机挑 `batch_size` 个起点，每个起点切 `block_size` 个 token 当 `x`，**右移一位**再切当 `y`——[《一个 token 的旅程》第二章「Teacher forcing」](/transformer-token-journey-training-and-inference.html#4-teacher-forcinglogits--t-个-loss)的"目标 = 输入右移一位"就在这两行。`torch.stack` 把 `batch_size` 个一维张量叠成 `[B, T]`，叠出来的是**连续**张量，所以[《手搓 GPT（上）》的「forward」一章](/nanogpt-model-py-line-by-line.html#七forward训练分支与推理分支)里的 `targets.view(-1)` 才不报错。拿第二章那 10 个编号、`block_size = 4` 走一遍：若随机到起点 `i = 2`，`x = data[2:6] = [56, 57, 58, 1]`（`rst `），`y = data[3:7] = [57, 58, 1, 15]`（`st C`）。`x` 的第 0 位 `r` 要预测 `y` 的第 0 位 `s`，第 3 位空格要预测 `C`——一个窗口里 4 个位置各有一个目标。没有 epoch 的概念：每步随机采样，训练多久由 `max_iters` 决定——预训练的数据量大到看不完一遍时，这是常见做法。
 3. [pinned memory + `non_blocking`](#gb-pin)：CUDA 上先把 `x`、`y` 放进页锁定内存再异步搬到 GPU，让下一批数据的传输和当前批的计算重叠（[《PyTorch 深度实践》的《训练系统》的「从主机内存到 GPU」一节](/pytorch-training-system-optimizer-dataloader-and-checkpoint.html#4-从主机内存到-gpu)）。第九章会看到它怎么被用上。
 
+{% include anim.html name="nanogpt-train-py-and-training-a-model-that-writes-get-batch-steps" title="get_batch 随机切窗口、右移一位造 y、stack 成 [B, T] 的逐步演示（缩小为 10 个 token、block_size = 4、batch_size = 2）" %}
+
 > [!NOTE] Java 经验参照：memmap 与 MappedByteBuffer
 > `np.memmap` 相当于 `FileChannel.map()` 得到的 `MappedByteBuffer`：文件内容按需由操作系统换页进来，不占 Java 堆（这里是不占 Python 进程自己分配的内存）。两点不同：单个 `MappedByteBuffer` 最多映射 2 GB，17 GB 的文件要自己分段，`np.memmap` 一个数组就能盖住；切片后的 `.astype(np.int64)` 会把这一小段**复制**成普通数组，所以 `x`、`y` 不再依赖映射，下一次调用重新映射也不影响它们。
 
@@ -517,7 +519,7 @@ def get_lr(it):
 
 Table: get_lr 在默认配置下的几个取值
 
-cosine 段的系数 `coeff = 0.5 × (1 + cos(π × decay_ratio))` 从 1 平滑地降到 0，学习率从峰值降到 `min_lr`。第十章那条命令没有加载 `config/train_shakespeare_char.py`，只覆盖了 `max_iters` 和 `lr_decay_iters`（都是 2000），`warmup_iters` 仍是默认的 2000：照这段代码，那次训练的 2000 步全部在 warmup 里，学习率从 0 线性升到 $$6 \times 10^{-4}$$，cosine 那段没有出现。
+cosine 段的系数 `coeff = 0.5 × (1 + cos(π × decay_ratio))` 从 1 平滑地降到 0，学习率从峰值降到 `min_lr`。第十章那条命令没有加载 `config/train_shakespeare_char.py`，只覆盖了 `max_iters` 和 `lr_decay_iters`（都是 2000），`warmup_iters` 仍是默认的 2000：照这段代码，那次训练的 2000 步全部在 warmup 里，学习率从 0 线性升到 $$6 \times 10^{-4}$$，cosine 那段没有出现。2000 次更新做完后，循环开头算 `get_lr(2000)`：前两个分支都不成立（2000 不小于 `warmup_iters`，也不大于 `lr_decay_iters`），`decay_ratio` 的分母 `lr_decay_iters - warmup_iters` 是 0，抛 `ZeroDivisionError` 退出，所以 step 2000 那次评估没有跑，日志里最后一次评估是 step 1750。
 
 ## 九、训练循环：逐行
 
@@ -637,6 +639,8 @@ if ddp:
 1. **为什么 loss 要除以累积步数**：两个 micro-batch 对某个参数的梯度分别是 0.6 和 0.2，大 batch 的平均梯度是 0.4。每个 loss 先除以 2 再 `backward`，`.grad` 依次累加 0.3、0.1，结果 0.4，与大 batch 相同；不除就是 0.8，相当于学习率翻倍。
 2. **梯度裁剪裁的是所有参数合起来的范数**：设只有两个参数张量，梯度分别是 $$(3, 0)$$ 和 $$(0, 4)$$。总范数是 $$\sqrt{3^2 + 4^2} = 5 > 1$$，`clip_grad_norm_` 把所有梯度乘 $$1/5$$，得 $$(0.6, 0)$$ 和 $$(0, 0.8)$$，总范数正好 1。方向不变，只缩短长度；总范数本来就不到 1 时什么都不做。
 
+{% include anim.html name="nanogpt-train-py-and-training-a-model-that-writes-grad-accum-steps" title="一次迭代里梯度累积、预取、DDP 同步、裁剪与更新的逐步演示（缩小为 2 个 micro-batch、两个参数张量）" %}
+
 ## 十、实跑：0.8M 参数、2000 步、7 分钟
 
 MacBook（Apple 芯片，`--device=mps`）上跑 nanoGPT README 给的小配置：4 层 4 头 128 维、上下文 64、batch 12、2000 步：
@@ -648,7 +652,7 @@ python train.py --dataset=shakespeare_char --out_dir=out-shakespeare-char-base -
   --n_layer=4 --n_head=4 --n_embd=128 --max_iters=2000 --lr_decay_iters=2000 --dropout=0.0
 ```
 
-```text title='训练日志：0.8M 参数，2000 步 val loss 从 4.17 到 1.66'
+```text title='训练日志：0.8M 参数，val loss 从 4.17 到 1.66（最后一次评估在 step 1750）'
 number of parameters: 0.80M
 step 0:    train loss 4.1676, val loss 4.1649
 step 250:  train loss 2.8491, val loss 2.8662
@@ -665,11 +669,11 @@ real 7m34s
 **说明**：
 
 - **step 0 的 4.17 ≈ $$\ln 65 = 4.17$$**——[《一个 token 的旅程》的「前向：batch → logits」一节](/transformer-token-journey-training-and-inference.html#3-前向batch--logits)说的"随机初始化在词表上均匀乱猜"，这里词表是 65 个字符。
-- **2000 步后 val loss 1.66**：每个字符平均 $$e^{1.66} \approx 5.3$$ 个候选里犹豫（困惑度 PPL = $$e^{\text{loss}}$$，[《工具箱（03）》](/pytorch-in-use-five-objects-and-a-training-loop.html)讲过）；从 65 到 5.3，它学到了英语拼写和莎士比亚的格式。
+- **最后一次评估（step 1750）val loss 1.66**：每个字符平均 $$e^{1.66} \approx 5.3$$ 个候选里犹豫（困惑度 PPL = $$e^{\text{loss}}$$，[《工具箱（03）》](/pytorch-in-use-five-objects-and-a-training-loop.html)讲过）；从 65 到 5.3，它学到了英语拼写和莎士比亚的格式。
 - **train 与 val 从 step 1000 起拉开**（1.90 / 1.95 → 1.50 / 1.66）：1 MB 数据、0.8M 参数，开始过拟合；再训下去 val 会停在 1.6 左右而 train 继续降——《[LLM 时代的经典机器学习（01）：什么是学习——划分、泛化、过拟合与偏差-方差](/what-is-learning-splits-generalization-and-bias-variance.html)》的曲线。真实预训练数据远大于参数，几乎不会过拟合。
 - **MFU 0.2%**：命令没有改 `gradient_accumulation_steps`，它仍是默认的 40，所以每次迭代是 40 个 micro-batch，每个 $$12 \times 64 = 768$$ 个 token，共 30,720 个 token。按[《手搓 GPT（上）》第十章的公式](/nanogpt-model-py-line-by-line.html#2-mfu用了硬件几成算力)：$$N = 0.80$$M，每 token $$6N + 12LHQT = 4.78\text{M} + 0.39\text{M} = 5.17$$M FLOPs，一次迭代 $$5.17\text{M} \times 30{,}720 = 1.6 \times 10^{11}$$ FLOPs；日志里那一步用了 0.365 s，每秒 $$4.4 \times 10^{11}$$ FLOPs，除以 A100 的 312 TFLOP/s 是 0.14%（日志打印的是指数平滑后的 0.20%）。分母按 A100 算，在 MPS 上本来就偏低；但更主要的是 768 个 token 的 micro-batch 太小，每个 kernel 的计算量很少，时间大部分花在 kernel 启动上——[《PyTorch 深度实践（09）：性能优化与调试》](/pytorch-performance-optimization-and-debugging.html)里的 launch-bound。这个配置是为了几分钟看到结果，不是为了效率。
 
-用 `sample.py` 读回 checkpoint 续写（贪心以外的采样，温度 0.8、top-k 200）：
+用 `sample.py` 读回 checkpoint（step 1750 评估后存的那份）续写（贪心以外的采样，温度 0.8、top-k 200）：
 
 ```text title='sample.py 读回 checkpoint 的续写'
 DUKE:
@@ -694,7 +698,7 @@ What I can a won the doof did so live!
 
 Table: 只改层数：参数量、loss 与每步耗时（耗时按 mps 上单独运行时的相对值给出；MPS 上小 batch 的绝对毫秒数受系统负载影响很大，不宜直接比较）
 
-![只改层数在 shakespeare_char 上 2000 步的 loss 曲线：2 层 0.40M 参数 val loss 到 1.82，4 层 0.80M 到 1.66，8 层 1.58M 到 1.59；实线 val、虚线 train，三条虚线在 1000 步后都跑到实线下面](/img/in-post/transformer-04-shakespeare-loss-by-depth.svg)
+![只改层数在 shakespeare_char 上训 2000 步的 loss 曲线（最后一次评估在 step 1750）：2 层 0.40M 参数 val loss 到 1.82，4 层 0.80M 到 1.66，8 层 1.58M 到 1.59；实线 val、虚线 train，三条虚线在 1000 步后都跑到实线下面](/img/in-post/transformer-04-shakespeare-loss-by-depth.svg)
 
 **说明**：
 
@@ -735,7 +739,7 @@ Table: nanoGPT 有的与真实预训练多出来的
 - `get_batch` 用 `memmap` + 随机窗口 + `torch.stack` 造 `[B, T]` 的 `x` 与右移一位的 `y`，CUDA 上 pinned memory 异步搬运；没有 epoch。
 - 模型三种来源：从零（词表大小从 `meta.pkl`）、续训（读回参数 / 优化器 / 步数，结构超参强制一致）、GPT-2 权重；然后 GradScaler（仅 fp16）、优化器、`torch.compile`、DDP 四层包装。
 - 训练循环每步：设学习率 → 到点评估并存 checkpoint（六样） → 梯度累积 $$k$$ 个 micro-batch（loss ÷ $$k$$，预取下一批，DDP 只在最后一步同步）→ unscale + 裁剪 → step / update → zero_grad → 日志与 MFU。
-- 实跑：0.8M 参数、2000 步、7 分钟，val loss 4.17（$$= \ln 65$$）→ 1.66，输出有莎士比亚的格式；train / val 从 1000 步起拉开——过拟合的开始。
+- 实跑：0.8M 参数、2000 步、7 分钟，val loss 4.17（$$= \ln 65$$）→ 1.66（最后一次评估在 step 1750），输出有莎士比亚的格式；train / val 从 1000 步起拉开——过拟合的开始。
 - 改层数：参数量与每步耗时随层数线性增长，loss 收益递减——这三条是后面结构篇与 scaling law 的起点。
 
 配套：`nanogpt/`（vendored 的 `train.py`、`configurator.py`、`sample.py`、`data/shakespeare_char/prepare.py`）、`expected/train_shakespeare_char_{base,L2,L8}.txt`、`expected/sample_shakespeare_char_base.txt`（[ai-learning-labs/transformer-and-llm](https://github.com/arganzheng/ai-learning-labs/tree/main/transformer-and-llm)）。
