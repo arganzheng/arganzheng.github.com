@@ -1,0 +1,214 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "caption": "LOAD_FAST x、LOAD_FAST weight：两个参数进栈。栈上放的不是真实 Tensor，是持有 FakeTensor 的 T(x)、T(weight)；图里各多一个 placeholder。",
+   "code": "self.push(self.symbolic_locals[name].unwrap())",
+   "show": [
+    "s0-x",
+    "f0",
+    "s1-x",
+    "s1-w",
+    "f1"
+   ]
+  },
+  {
+   "caption": "BINARY_OP @：弹出 T(x)、T(weight)，FakeTensor 推出结果是 [128, 64]，图里追加 matmul 节点，结果 T(matmul) 压回栈。",
+   "code": "return _binary_op_lookup[inst.arg](self, inst)",
+   "show": [
+    "s2-mm",
+    "f2"
+   ],
+   "merge": {
+    "s2-mm": [
+     "s1-x",
+     "s1-w"
+    ],
+    "f2": [
+     "f0",
+     "f1"
+    ]
+   }
+  },
+  {
+   "caption": "LOAD_FAST bias：T(bias) 进栈，图里多一个 placeholder l_bias_。",
+   "code": "self.push(self.symbolic_locals[name].unwrap())",
+   "show": [
+    "s3-mm",
+    "s3-b",
+    "f3"
+   ],
+   "move": {
+    "s3-mm": "s2-mm"
+   }
+  },
+  {
+   "caption": "BINARY_OP +：T(matmul) 和 T(bias) 合成 T(y)，图里追加 add 节点。",
+   "code": "return _binary_op_lookup[inst.arg](self, inst)",
+   "show": [
+    "s4-y",
+    "f4"
+   ],
+   "merge": {
+    "s4-y": [
+     "s3-mm",
+     "s3-b"
+    ],
+    "f4": [
+     "f2",
+     "f3"
+    ]
+   }
+  },
+  {
+   "caption": "STORE_FAST y：T(y) 出栈，记进模拟的局部变量表；随后 LOAD_FAST x 再把 T(x) 压回来，开始算 if 的条件。",
+   "code": "self.symbolic_locals[name] = loaded_vt",
+   "show": [
+    "s5-e",
+    "f5",
+    "s6-x"
+   ],
+   "move": {
+    "f5": "s4-y"
+   }
+  },
+  {
+   "caption": "LOAD_ATTR shape：FakeTensor 带着 shape，x.shape 直接得到 Python 的 Size(128, 32)，不产生 FX 节点。",
+   "code": "self._load_attr(inst.argval)",
+   "show": [
+    "s7-sz"
+   ],
+   "merge": {
+    "s7-sz": [
+     "s6-x"
+    ]
+   }
+  },
+  {
+   "caption": "LOAD_CONST 0：常量 0 进栈。",
+   "code": "self.push(self._load_const(inst))",
+   "show": [
+    "s8-sz",
+    "s8-c0"
+   ],
+   "move": {
+    "s8-sz": "s7-sz"
+   }
+  },
+  {
+   "caption": "BINARY_SUBSCR：Size(128, 32)[0] 在栈上折叠成整数 128，这是 FakeTensor 的元数据，不是 Tensor 里的数。",
+   "code": ")(stack_op(operator.getitem))",
+   "show": [
+    "s9-n"
+   ],
+   "merge": {
+    "s9-n": [
+     "s8-sz",
+     "s8-c0"
+    ]
+   }
+  },
+  {
+   "caption": "LOAD_CONST 64：常量 64 进栈。",
+   "code": "self.push(self._load_const(inst))",
+   "show": [
+    "s10-n",
+    "s10-c64"
+   ],
+   "move": {
+    "s10-n": "s9-n"
+   }
+  },
+  {
+   "caption": "COMPARE_OP >：128 > 64 在编译期算出 Python 的 True。这个结论依赖 x 的 shape，所以 x 的 size == [128, 32] 记进 Guard。",
+   "code": "self.push(compare_op_handlers[inst.argval](self, self.popn(2), {}))",
+   "show": [
+    "s11-t",
+    "g11"
+   ],
+   "merge": {
+    "s11-t": [
+     "s10-n",
+     "s10-c64"
+    ],
+    "g11": [
+     "s10-n"
+    ]
+   }
+  },
+  {
+   "caption": "POP_JUMP_IF_FALSE：栈顶是常量 True，not True 为假，不跳，跳转方向静态决定；tanh 分支不追踪。随后 LOAD_GLOBAL torch 进栈。",
+   "code": "if truth_fn(value.as_python_constant()):",
+   "show": [
+    "s12-e",
+    "f12",
+    "s13-tc",
+    "tanh"
+   ],
+   "merge": {
+    "f12": [
+     "s11-t"
+    ]
+   }
+  },
+  {
+   "caption": "LOAD_ATTR relu：torch.relu 是 Python 对象，栈上折叠；它在调用时还得是同一个函数，记一条 Guard。",
+   "code": "self._load_attr(inst.argval)",
+   "show": [
+    "s14-rl",
+    "g14"
+   ],
+   "merge": {
+    "s14-rl": [
+     "s13-tc"
+    ],
+    "g14": [
+     "s13-tc"
+    ]
+   }
+  },
+  {
+   "caption": "LOAD_FAST y：从局部变量表取回 T(y)。",
+   "code": "self.push(self.symbolic_locals[name].unwrap())",
+   "show": [
+    "s15-rl",
+    "s15-y"
+   ],
+   "move": {
+    "s15-rl": "s14-rl",
+    "s15-y": "f5"
+   }
+  },
+  {
+   "caption": "CALL 1：用 T(y) 调 torch.relu，图里追加 relu 节点（输入是 add），T(relu) 压回栈。",
+   "code": "self._call(inst)",
+   "show": [
+    "s16-r",
+    "f16"
+   ],
+   "merge": {
+    "s16-r": [
+     "s15-rl",
+     "s15-y"
+    ],
+    "f16": [
+     "f4"
+    ]
+   }
+  },
+  {
+   "caption": "RETURN_VALUE：追踪结束，T(relu) 成为图的 output，交给后端编译。整张图 7 个节点，没有 if。",
+   "code": "log.debug(\"return triggered compile\")",
+   "show": [
+    "s17-e",
+    "f17"
+   ],
+   "merge": {
+    "f17": [
+     "f16",
+     "s16-r"
+    ]
+   }
+  }
+ ]
+}

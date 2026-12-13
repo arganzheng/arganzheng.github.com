@@ -465,7 +465,7 @@ Dynamo 通过 CPython 的帧求值钩子（PEP 523）介入：在解释器执行
   - 遇到依赖 Tensor 值的分支 → 无法确定走哪条 → 停止捕获（第六章）；
   - 遇到无法分析的调用 → 停止捕获（第六章）。
 
-把 `f` 的字节码逐条走一遍，可以看到三件事同时发生：模拟栈上放的不是真实 Tensor 而是 `VariableTracker`（下表记作 `T(·)`，内部持有 FakeTensor 和指向 FX 节点的 Proxy），Tensor 操作变成 FX 节点，Python 值操作在栈上直接折叠：
+把 `f` 的字节码（按 CPython 3.12，省略开头的 `RESUME` 和 `LOAD_ATTR relu` 先压的 NULL）逐条走一遍，可以看到三件事同时发生：模拟栈上放的不是真实 Tensor 而是 `VariableTracker`（下表记作 `T(·)`，内部持有 FakeTensor 和指向 FX 节点的 Proxy），Tensor 操作变成 FX 节点，Python 值操作在栈上直接折叠：
 
 | 字节码 | 模拟栈（栈顶在右） | 产出的 FX 节点 |
 |---|---|---|
@@ -489,6 +489,8 @@ Dynamo 通过 CPython 的帧求值钩子（PEP 523）介入：在解释器执行
 | `RETURN_VALUE` | `[ ]` | `output (relu,)` |
 
 Table: Dynamo 逐条解释 f 的字节码：模拟栈的变化与产出的 FX 节点
+
+{% include anim.html name="pytorch-compilation-and-graph-optimization-bytecode-steps" title="Dynamo 逐条符号求值 f 的字节码的逐步演示：模拟栈、FX 节点与 Guard 一起变化" %}
 
 表里 `f` 的条件 `x.shape[0] > 64` 读的是 Tensor 的 **shape**，`COMPARE_OP` 在编译时就得到 `True`，所以能一路追踪下去。假设把条件换成 `if x.sum() > 0`（第六章的函数 `f_val`），读的是 Tensor 里的**数值**：`COMPARE_OP` 的结果是 `T(...)` 而不是 `True` / `False`，`POP_JUMP_IF_FALSE` 无法决定跳转方向，Dynamo 在这里 graph break。两种条件逐步对比：
 
@@ -1236,6 +1238,8 @@ torch.relu   仍然是同一个函数对象（没有被 monkey patch）
 - 全部通过：→ 直接运行编译产物
 - 任一失败：→ 触发重新编译，产生新的编译产物和新的 Guard，作为同一个函数的第二个缓存条目
 
+缓存条目排成一条链表，挂在函数的 code 对象上。每次调用从表头开始逐条查 Guard，第一个全部通过的条目就被采用；新条目插到表头，命中的条目也移到表头。
+
 一个函数可以积累多个缓存条目（默认上限 8，配置项 `torch._dynamo.config.recompile_limit`）。超过上限，Dynamo 放弃对这个函数的编译，回退 Eager。
 
 ```bash title="TORCH_LOGS=recompiles 查看重编译"
@@ -1245,7 +1249,7 @@ TORCH_LOGS="recompiles" python demo.py
 ```text title="recompiles 日志：size mismatch 触发重编译"
 Recompiling function f in demo.py:3
     triggered by the following guard failure(s):
-    - tensor 'L['x']' size mismatch at index 0. expected 128, actual 256
+    - 0/0: tensor 'x' size mismatch at index 0. expected 128, actual 256
 ```
 
 Guard 是编译栈的**正确性基础**：Inductor 之所以能把 `128`、`64` 烧进代码，是因为 Guard 保证这份代码只在 shape 匹配时运行。它也是**性能陷阱**的主要来源：Guard 太严会频繁重编译，太多缓存条目会撞上上限退回 Eager。
@@ -1317,7 +1321,7 @@ Table: dynamic 参数的三种取值
 代价是生成的代码不能再把 shape 当常量：Kernel 的 `xnumel` 变成运行时参数，索引算术里出现 `s0`，某些依赖具体值的优化（如按 shape 选择最优 tile 大小）不再可用。因此默认从静态开始，只在观察到变化后才动态化。
 
 > [!NOTE] Java 经验参照：失败一次后放宽假设
-> 这与 HotSpot 的做法同向：去优化之后重新编译时，C2 通常不再做刚被打破的那条投机，产出更通用、可能稍慢的代码。差别在旧产物的去留：HotSpot 把旧版本作废，这里静态的 `relu` 版仍然留在条目列表里，`[128, 32]` 的输入还可以命中它。
+> 这与 HotSpot 的做法同向：去优化之后重新编译时，C2 通常不再做刚被打破的那条投机，产出更通用、可能稍慢的代码。差别在旧产物的去留：HotSpot 把旧版本作废，这里静态的 `relu` 版仍然留在条目列表里，只是排在动态版后面：`[128, 32]` 的输入先过了动态版的 `s0 > 64`，静态版不会再被命中。
 
 Dynamic Shape 的实现基础是 **SymInt**：一种可以是具体整数、也可以是符号表达式的整数类型。Tensor 的 `shape` 在编译期以 SymInt 表示，算子的 Meta 实现在 SymInt 上推断输出 shape，产生的约束（如 `s0 * 32 == s1`）成为 Guard。这是[《Dispatcher 与算子系统》](/pytorch-dispatcher-and-operator-system.html)里 Meta 实现的又一个用途。
 
@@ -1430,7 +1434,7 @@ y = compiled_f(x3, weight, bias)      # x3: [256, 32]
 -  → 作为第二个缓存条目写入
 -  → 执行
 
-之后任何 batch 大于 64 的输入都命中第二个条目。第一个条目仍然保留，`[128, 32]` 的输入可能命中它（也可能命中动态的那个，取决于检查顺序）。
+之后任何 batch 大于 64 的输入都命中第二个条目。第二个条目插在表头，第一个条目仍然保留，但 `[128, 32]` 的输入先过了第二个条目的 `s0 > 64`，第一个条目不会再被命中。
 
 ### 5. 第四次调用：走到另一条分支
 
@@ -1438,14 +1442,14 @@ y = compiled_f(x3, weight, bias)      # x3: [256, 32]
 y = compiled_f(x4, weight, bias)      # x4: [32, 32]
 ```
 
-- Guard 检查：条目 1 要求 size[0] == 128 → 失败
-- 条目 2 要求 s0 > 64：→ 失败
+- Guard 检查从表头开始：条目 2 要求 s0 > 64 → 失败
+- 条目 1 要求 size[0] == 128：→ 失败
 -  → 重新走一遍流水线
 -  → 追踪到 if s0 > 64：用当前值 32 判定为 False，走 tanh，记 Guard s0 <= 64
 -  → 前端产出另一张图：matmul → add → tanh
 -  → 中端：反向变为 tanh 的导数（1 - tanh²）
 -  → 后端：融合 Kernel 变为 triton_poi_fused_add_tanh_0
--  → 作为第三个缓存条目写入
+-  → 作为第三个缓存条目插到表头
 -  → 执行
 
 与 §1 冷编译那张图对照，这一次的入口逻辑是"逐条查 Guard、都不命中才进流水线"：
@@ -1454,14 +1458,14 @@ y = compiled_f(x4, weight, bias)      # x4: [32, 32]
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：第四次调用走到另一条分支：逐条查 Guard 都不命中，才进流水线追加第三份编译产物
 flowchart TB
-    IN["<b>调用 compiled_f(x4, weight, bias)</b><br/>• x4 的 shape 是 #91;32, 32#93;<br/>• 帧钩子取出 f 的缓存条目列表，此时有 2 条<br/>• 逐条查 Guard"]
-    IN --> E1["<b>条目 1 的 Guard</b><br/>• type(x) is Tensor<br/>• dtype、device<br/>• size#91;0#93; == 128"]
-    E1 -->|"通过"| P1["<b>运行产物 1</b><br/>relu 版，静态 128"]
-    E1 -->|"32 ≠ 128，失败"| E2["<b>条目 2 的 Guard</b><br/>• 同样的元数据检查<br/>• s0 > 64"]
+    IN["<b>调用 compiled_f(x4, weight, bias)</b><br/>• x4 的 shape 是 #91;32, 32#93;<br/>• 帧钩子取出 f 的缓存条目列表，此时有 2 条<br/>• 从表头逐条查 Guard，条目 2 在表头"]
+    IN --> E2["<b>条目 2 的 Guard</b><br/>• type(x) is Tensor<br/>• dtype、device<br/>• s0 > 64"]
     E2 -->|"通过"| P2["<b>运行产物 2</b><br/>relu 版，符号 s0"]
-    E2 -->|"32 > 64 为假，失败"| RC["<b>都不命中，触发编译器</b><br/>• Dynamo：追踪到 tanh 分支，Guard s0 ≤ 64<br/>• AOTAutograd：反向变为 1 - tanh²<br/>• Inductor：triton_poi_fused_add_tanh_0<br/>• 追加为条目 3；上限 8 条，超限退回 Eager"]
+    E2 -->|"32 > 64 为假，失败"| E1["<b>条目 1 的 Guard</b><br/>• 同样的元数据检查<br/>• size#91;0#93; == 128"]
+    E1 -->|"通过"| P1["<b>运行产物 1</b><br/>relu 版，静态 128"]
+    E1 -->|"32 ≠ 128，失败"| RC["<b>都不命中，触发编译器</b><br/>• Dynamo：追踪到 tanh 分支，Guard s0 ≤ 64<br/>• AOTAutograd：反向变为 1 - tanh²<br/>• Inductor：triton_poi_fused_add_tanh_0<br/>• 插到表头成为条目 3；上限 8 条，超限退回 Eager"]
     RC --> P3["<b>运行产物 3</b><br/>tanh 版"]
-    E2 -.->|"之后 batch ≤ 64 的调用：<br/>条目 3 的 Guard s0 ≤ 64 通过"| P3
+    IN -.->|"之后 batch ≤ 64 的调用：<br/>表头条目 3 的 Guard s0 ≤ 64 通过"| P3
     classDef hit fill:#e3f2e1,stroke:#2e7d32;
     classDef guard fill:#fafafa,stroke:#616161;
     classDef compile fill:#fff3cd,stroke:#c9a227;
@@ -1469,6 +1473,8 @@ flowchart TB
     class E1,E2 guard;
     class RC compile;
 ```
+
+{% include anim.html name="pytorch-compilation-and-graph-optimization-cache-entry-steps" title="f 的五次调用里缓存条目链表与 Guard 逐条检查的逐步演示（第五次再来一个 [128, 32]）" %}
 
 到这里，原始 Python 程序里的 `if` 被完整地"翻译"进了运行时控制层：两条分支各有一份编译产物，`s0 > 64` 这条 Guard 就是原来的分支条件。这也说明 Guard 检查不只是"防御性验证"，它是编译后程序控制流的一部分。
 

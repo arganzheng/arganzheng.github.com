@@ -343,6 +343,26 @@ add 和 relu 都是按下标算一个元素的函数，复合成一个循环体 
 
 <!-- v -->
 
+### Dynamo 逐条符号求值字节码：`128 > 64` 在编译期折叠成 True
+
+![Dynamo 逐条符号求值 f 的字节码：模拟栈、FX 节点与 Guard](/img/in-post/pytorch-compilation-and-graph-optimization-bytecode-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /pytorch-compilation-and-graph-optimization.html 三.2，原文里这张图可以逐步播放。x [128, 32]、weight [32, 64]、bias [64]，字节码按 CPython 3.12（省略 RESUME 和 NULL）共 18 条。栈上放 T(·)（持有 FakeTensor 的 VariableTracker），Tensor 操作追加 FX 节点；x.shape → Size(128, 32) → [0] 得 128 → 与 64 比较得 True，都在栈上折叠，并记 Guard x 的 size == [128, 32]；POP_JUMP_IF_FALSE 方向已定，tanh 分支 5 条不追踪；torch.relu 记身份 Guard。FX Graph 共 7 个节点：3 个 placeholder、matmul、add、relu、output。
+</aside>
+
+<!-- v -->
+
+### 缓存条目链表：从表头逐条查 Guard，新条目和命中的条目都放表头
+
+![f 的五次调用里缓存条目链表与 Guard 的逐条检查](/img/in-post/pytorch-compilation-and-graph-optimization-cache-entry-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /pytorch-compilation-and-graph-optimization.html 七.5，原文里这张图可以逐步播放。PyTorch v2.10.0 默认 LRU（extra_state.cpp：新条目 emplace_front，命中 move_to_front）。[128, 32] 冷编译出 A（0/0，size[0] == 128）→ [A]；再来 [128, 32] 命中 A；[256, 32] 查 A 失败，自动动态编译出 B（0/1，s0 > 64）→ [B, A]；[32, 32] 先查 B 再查 A 都失败，编译出 tanh 版 C（0/2，s0 ≤ 64）→ [C, B, A]；再来 [128, 32] 查 C 失败、查 B 通过，B 移回表头 → [B, C, A]。A 排在表尾，不会再被命中。上限 recompile_limit = 8。
+</aside>
+
+<!-- v -->
+
 ## 要点
 
 **热路径：3 个算子分发 → 1 个、3 launch → 2**
