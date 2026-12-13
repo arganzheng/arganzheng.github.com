@@ -1,0 +1,182 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "caption": "--canonicalize 的 top-down 选项默认为 true：前序遍历把 func.func 和函数体里 9 个 op 入表；常量先交给 OperationFolder 去重，3、4、8 互不相同，都留下。最后把表反转，从表尾弹出 = 按程序顺序处理。",
+   "code": "region.walk<WalkOrder::PreOrder>([&](Operation *op) {",
+   "show": [
+    "n-1",
+    "r1-op",
+    "r1-dead",
+    "r1-fold",
+    "r1-pat",
+    "r1-res",
+    "w1-lab",
+    "w1-0",
+    "w1-1",
+    "w1-2",
+    "w1-3",
+    "w1-4",
+    "w1-5",
+    "w1-6",
+    "w1-7",
+    "w1-8",
+    "w1-9"
+   ]
+  },
+  {
+   "caption": "func.func 和三个常量依次出表：都不算死（常量都有使用者）；常量 op 不试 fold（会折回自己、无限循环），func.func 没有可折的；没有 pattern 匹配，不变。",
+   "code": "if (config.isFoldingEnabled() && !op->hasTrait<OpTrait::ConstantLike>()) {",
+   "show": [
+    "n-2",
+    "r2-op",
+    "r2-dead",
+    "r2-fold",
+    "r2-pat",
+    "r2-res",
+    "w2-lab",
+    "w2-0",
+    "w2-1",
+    "w2-2",
+    "w2-3",
+    "w2-4",
+    "w2-5"
+   ]
+  },
+  {
+   "caption": "%a = addi %c3, %c4 有使用者 %c，不死。AddIOp::fold 把 3 + 4 折成属性 7，arith 方言的 materializeConstant 在 %a 前面建 %c7 = arith.constant 7；新 op 经 notifyOperationInserted 入表尾。fold 成功就不再试 pattern。",
+   "code": "Operation *constOp = op->getDialect()->materializeConstant(",
+   "show": [
+    "n-3",
+    "r3-op",
+    "r3-dead",
+    "r3-fold",
+    "r3-pat",
+    "r3-res",
+    "w3-lab",
+    "w3-0",
+    "w3-1",
+    "w3-2",
+    "w3-3",
+    "w3-4",
+    "w3-5"
+   ],
+   "merge": {
+    "r3-fold": [
+     "w1-1",
+     "w1-2"
+    ]
+   }
+  },
+  {
+   "caption": "replaceOp：%c 的操作数改成 %c7，notifyOperationModified 让 %c 入表，但它已在表里，位置不变。随后删 %a：addOperandsToWorklist 发现 %c3、%c4 已没有别的使用者，把它们入表尾，排在最前面出表。",
+   "code": "addOperandsToWorklist(op);",
+   "show": [
+    "n-4",
+    "r4-op",
+    "r4-dead",
+    "r4-fold",
+    "r4-pat",
+    "r4-res",
+    "w4-lab",
+    "w4-0",
+    "w4-1",
+    "w4-2",
+    "w4-3",
+    "w4-4",
+    "w4-5",
+    "w4-6",
+    "w4-7"
+   ],
+   "move": {
+    "w4-0": "w1-2",
+    "w4-1": "w1-1"
+   }
+  },
+  {
+   "caption": "%c4、%c3 出表：没有使用者，arith.constant 是 Pure，isOpTriviallyDead 为真，直接删除，不再试 fold 和 pattern。",
+   "code": "if (isOpTriviallyDead(op)) {",
+   "show": [
+    "n-5",
+    "r5-op",
+    "r5-dead",
+    "r5-fold",
+    "r5-pat",
+    "r5-res",
+    "w5-lab",
+    "w5-0",
+    "w5-1",
+    "w5-2",
+    "w5-3",
+    "w5-4",
+    "w5-5"
+   ]
+  },
+  {
+   "caption": "%c7 是常量，不试 fold。%b、%b2 = muli %x, %c8：%x 不是常量，折不出值；可交换 op 的常量已在右边，foldCommutative 也不动；MulIMulIConstant 要左边是 muli(x, c)，不匹配。",
+   "code": "matcher.matchAndRewrite(op, rewriter, canApply, onFailure, onSuccess);",
+   "show": [
+    "n-6",
+    "r6-op",
+    "r6-dead",
+    "r6-fold",
+    "r6-pat",
+    "r6-res",
+    "w6-lab",
+    "w6-0",
+    "w6-1",
+    "w6-2"
+   ]
+  },
+  {
+   "caption": "%c = addi %b, %c7：fold 失败（%b 不是常量、也不是 subi）；AddIAddConstant 要左边是 addi(x, c)，AddIMulNegativeOneLhs 要乘数是 −1（这里是 8），都不匹配。",
+   "code": "auto *newConstantIt = std::stable_partition(",
+   "show": [
+    "n-7",
+    "r7-op",
+    "r7-dead",
+    "r7-fold",
+    "r7-pat",
+    "r7-res",
+    "w7-lab",
+    "w7-0",
+    "w7-1"
+   ]
+  },
+  {
+   "caption": "%d = subi %c, %b2：SubIOp::fold 有 subi(addi(a, b), a) → b，可它要 %b2 和 %c 的左操作数 %b 是同一个值；两个 muli 还是两个值，fold 失败，pattern 也不匹配。ret 不变，表空；本轮有改动，再扫一轮。",
+   "code": "if (getRhs() == add.getLhs())",
+   "show": [
+    "n-8",
+    "r8-op",
+    "r8-dead",
+    "r8-fold",
+    "r8-pat",
+    "r8-res",
+    "w8-lab",
+    "w8-0"
+   ]
+  },
+  {
+   "caption": "第 2 轮重新入表：%c8、%c7、%b、%b2、%c、%d、ret，没有一个再变，本轮无改动，收敛。之后的 --cse 才把 %b2 合到 %b；CSE 之后再跑一次 canonicalize，subi 那条 fold 就能命中，%d 折成 7。",
+   "code": "} while (continueRewrites);",
+   "show": [
+    "n-9",
+    "r9-op",
+    "r9-dead",
+    "r9-fold",
+    "r9-pat",
+    "r9-res",
+    "w9-lab",
+    "w9-0",
+    "w9-1",
+    "w9-2",
+    "w9-3",
+    "w9-4",
+    "w9-5",
+    "w9-6",
+    "w9-7"
+   ]
+  }
+ ]
+}

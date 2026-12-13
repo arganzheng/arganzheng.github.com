@@ -1,0 +1,121 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "caption": "applyPartialConversion 先对 module 前序遍历，把 op 全收进一个列表，再按这个顺序逐个 legalize：合法的跳过；不合法的先试 fold，再按 benefit 试 pattern。tt.func 的合法性由 addDynamicallyLegalOp<FuncOp> 判断，matmul_kernel 的参数只有指针和 i32，合法，跳过；它不是 recursively legal，函数体照样逐个检查。builtin.module 没有 pattern，转不了也没被标成非法，partial 模式放过它。",
+   "code": "op->walk<WalkOrder::PreOrder, ForwardDominanceIterator<>>(",
+   "show": [
+    "k-1",
+    "s-1"
+   ]
+  },
+  {
+   "caption": "%acc 的结果类型没有 layout，isDynamicallyLegal 为假。fold 对常量不做；ArithConstantPattern 用 TypeConverter 算出 #blocked，把 dense 属性 reshape 到新类型，建新常量。replaceOp 只在映射表里记 %acc → %acc'，旧常量不删。",
+   "code": "value = value.reshape(retShapedType);",
+   "show": [
+    "k-2",
+    "s-2",
+    "m-0"
+   ]
+  },
+  {
+   "caption": "循环前的 32 个 op 走同样的流程：program_id、标量 muli 等类型里没有 tensor，合法跳过；张量 op 走 GenericOpPattern、TritonExpandDimsPattern、TritonBroadcastPattern 等，expand_dims 的输入还会被插一个 convert_layout 转成 #slice。图里只记循环要用的两个指针。",
+   "code": "rewriter.replaceOpWithNewOp<Op>(op, retTypes, adaptor.getOperands(),",
+   "show": [
+    "k-3",
+    "s-3",
+    "m-1",
+    "m-2"
+   ]
+  },
+  {
+   "caption": "scf.for 的 iter_args 类型没有 layout，非法。SCFForPattern：cloneWithoutRegions 建新 for，inlineRegionBefore 把循环体整个搬进去，convertRegionTypes 建一个参数带 layout 的新 block；操作数换成映射表里的 %a_ptrs_12'、%b_ptrs_20'、%acc'，结果类型同样转换。旧 block 参数 → 新参数只记进映射表，循环体里的 op 还没动。",
+   "code": "if (failed(rewriter.convertRegionTypes(&newOp.getRegion(),",
+   "show": [
+    "k-4",
+    "s-4",
+    "m-3",
+    "m-4",
+    "m-5",
+    "m-6"
+   ],
+   "merge": {
+    "s-4": [
+     "m-0",
+     "m-1",
+     "m-2"
+    ]
+   }
+  },
+  {
+   "caption": "两个 tt.load 非法（指针没有 layout），没有 folder，交给 GenericOpPattern：adaptor 查映射表拿到 %a_ptrs_34'，类型正好是 convertType 要的 #blocked1，不用桥接；结果类型同样由 TypeConverter 算。",
+   "code": "ValueVector repl = lookupOrDefault(operand, legalTypes);",
+   "show": [
+    "k-5",
+    "s-5",
+    "m-7",
+    "m-8"
+   ],
+   "merge": {
+    "s-5": [
+     "m-3",
+     "m-4"
+    ]
+   }
+  },
+  {
+   "caption": "tt.dot 要求 a、b 是 #dot_op，非法。TritonDotPattern 按结果 shape 算 layout：128 × 128 = 16384 个元素，16384 / (4 warp × 32 线程) = 128 ≥ 16，sizePerThread 取 [4, 4]，得 #blocked8；a、b 各插 convert_layout 到 #dot_op（opIdx 0 / 1），累加器 c 也插一个转到 #blocked8。新建的 op 当场再检查：convert_layout 属于 ttg 方言，新 dot 的 a、b 已是 #dot_op，都合法。",
+   "code": "if (numElements / (numWarps * threadsPerWarp) >= 16) {",
+   "show": [
+    "k-6",
+    "s-6",
+    "m-9"
+   ],
+   "merge": {
+    "s-6": [
+     "m-7",
+     "m-8",
+     "m-5"
+    ]
+   }
+  },
+  {
+   "caption": "循环体剩下四个 op：%b_ptrs_39 = muli %stride_bk, %c32_i32 是标量，合法跳过；addptr、splat、addptr 都没有 fold 可做，走 GenericOpPattern。",
+   "code": "if (succeeded(legalizeWithPattern(op))) {",
+   "show": [
+    "k-7",
+    "s-7",
+    "m-10",
+    "m-11"
+   ]
+  },
+  {
+   "caption": "scf.yield 非法。GenericOpPattern<scf::YieldOp> 取操作数：前两个类型对得上；%acc_37 映射到 %acc_37'，是 #blocked8，可这个位置要的 convertType(tensor<128x128xf32>) 是 #blocked。driver 插一个 unrealized_conversion_cast 占位（unresolved materialization），记下由哪个 TypeConverter 来补。",
+   "code": "ValueRange castValues = buildUnresolvedMaterialization(",
+   "show": [
+    "k-8",
+    "s-8"
+   ],
+   "merge": {
+    "s-8": [
+     "m-10",
+     "m-11",
+     "m-9"
+    ]
+   }
+  },
+  {
+   "caption": "循环后的 truncf、store 等也转换完，列表走完，没有必须合法却转不了的 op。applyRewrites 一次性提交：旧值的使用者改指新值，旧 op、旧 block 删除。剩下的占位 cast 交给 TypeConverter 的 target materialization，变成 ttg.convert_layout #blocked8 → #blocked。",
+   "code": "rewriterImpl.applyRewrites();",
+   "show": [
+    "k-9",
+    "s-9"
+   ],
+   "merge": {
+    "s-9": [
+     "s-8"
+    ]
+   }
+  }
+ ]
+}

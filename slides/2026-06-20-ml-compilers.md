@@ -140,21 +140,41 @@ flowchart TB
 | 机制 | Triton 里的例子 |
 |---|---|
 | pass | `Passes.td → passes.cc → compiler.py` 链 |
-| pattern rewrite | `make_ttir` 八个 pass 全是 pattern；canonicalize 弱于 instcombine |
+| pattern rewrite | `make_ttir` 八个 pass 全是 pattern；canonicalize 默认不做 CSE |
 | dialect conversion | `ConvertTritonToTritonGPU`：TypeConverter 加默认 `#blocked`，target materialization = `convert_layout` |
 
 <aside class="notes" markdown="1">
 原文 /mlir-passes-pattern-rewriting-and-dialect-conversion.html。linalg.matmul 在笔记本上跑出 16。
-结论原文：三种机制——**pass**（`builtin.module(func.func(...))` 嵌套、analysis 默认失效）、**pattern rewrite**（改动全经 rewriter、greedy 到不动点、`fold` 不建 op）、**dialect conversion**（类型一起变、adaptor、materialization、延迟提交 / 回滚）。
+结论原文：三种机制——**pass**（`builtin.module(func.func(...))` 嵌套、analysis 默认失效）、**pattern rewrite**（改动全经 rewriter、greedy 到不动点、`fold` 不建 op）、**dialect conversion**（类型一起变、adaptor、materialization、延迟提交；单条 pattern 失败只撤销自己，必须合法的 op 转不了才整体回滚）。
 补充要点：`unrealized_conversion_cast` 是未完成转换的痕迹
 </aside>
 
 <!-- v -->
 
 
+### canonicalize 逐个处理 5 行：判死、fold、pattern
+
+![--canonicalize 处理 (x*8 + 7) - x*8 的 5 行：工作表与每个 op 的判死、fold、pattern](/img/in-post/mlir-passes-pattern-rewriting-and-dialect-conversion-greedy-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /mlir-passes-pattern-rewriting-and-dialect-conversion.html 三.2–3，原文里这张图可以逐步播放。top-down：前序入表再反转，按程序顺序出表；每个 op 先判死、再 fold（常量不试）、再 pattern。3 + 4 折成 7，新常量入表，%c3、%c4 变死 op 被删；%d = subi(%c, %b2) 的 fold 要 %b2 与 %b 是同一个值，两个 muli 还是两个值，不命中；第 2 轮无改动，收敛。先 CSE 再 canonicalize 才能把 %d 折成 7。
+</aside>
+
+<!-- v -->
+
+### ConvertTritonToTritonGPU 逐 op 合法化 K 循环
+
+![ConvertTritonToTritonGPU 逐 op 合法化 matmul 的 K 循环：判定、新建的 op 与新旧值映射表](/img/in-post/mlir-passes-pattern-rewriting-and-dialect-conversion-tt2ttg-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /mlir-passes-pattern-rewriting-and-dialect-conversion.html 四.4，原文里这张图可以逐步播放。前序收集后逐个处理：合法跳过，不合法先 fold 再 pattern。tt.func 动态合法跳过；scf.for 由 SCFForPattern 换 block 参数类型；tt.dot：16384 / (4 × 32) = 128 ≥ 16 → sizePerThread [4, 4]（#blocked8），a、b、c 各插一个 convert_layout；yield 处 #blocked8 对不上 #blocked，先插 unrealized_conversion_cast，提交时换成 ttg.convert_layout。所有改动只记在映射表里，最后一次性提交。
+</aside>
+
+<!-- v -->
+
 ### 常见误区
 
-- 「canonicalize 会做所有代数简化」——只做规范化；`(x*8+7)-x*8` 留给 LLVM
+- 「canonicalize 会做所有代数简化」——只做规范化、默认不做 CSE；`(x*8+7)-x*8` 要先 CSE 再 canonicalize
 
 ---
 

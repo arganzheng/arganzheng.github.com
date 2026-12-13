@@ -24,7 +24,7 @@ updated: 2026-12-11
 | [01 编译器的骨架](/compiler-skeleton-ir-ssa-and-passes.html) | 编译器由什么组成，"优化"是什么？ | 前端 / IR / pass / 后端<br/>SSA 让 def-use 成为数据结构，φ 在汇合处<br/>数据流分析 = 格 + 传递函数 + 不动点<br/>pass 的"变换 → 清理"节奏<br/>渐进式下降每层丢一类信息<br/>ML 编译器为块级张量语义另起 IR | `mem2reg` 后 `sum` 的两个 φ<br/>`-O2` 是 119 项 pass、126 次 dump<br/>标量 IR 丢了"这是矩阵乘" |
 | [02 LLVM](/llvm-the-shared-backend-and-nvptx.html) | 所有 ML 编译器共用的后端做什么、不做什么？ | IR 四层容器、一切是 `Value`<br/>`-O2` 的 cgscc / function / loop 嵌套<br/>后端三件事<br/>**NVPTX 不做寄存器分配**，`ptxas` 是第二个编译器<br/>`align` 决定向量宽度<br/>内联汇编让 LLVM 对 `mma` 无知 | `align 16` → 一条 `ld.global.v4`、`align 4` → 四条 `b32`<br/>地址空间 1 / 3 / 5<br/>`ptxas -v --regAllocOptLevel=2`<br/>`n_regs` 来自 `cuFuncGetAttribute`<br/>AMD 直接打印 `NumVgprs / Occupancy` |
 | [03 MLIR（上）](/mlir-ir-structure-dialects-and-ods.html) | MLIR 的 IR 长什么样、怎么声明？ | 基础设施 / 内容分离<br/>Operation 唯一单位，Region / Block / Value<br/>通用形式 = 数据结构打印<br/>ODS 十几行生成五百行<br/>Trait 静态、Interface 动态<br/>Block 参数代替 φ<br/>Type / Attribute 唯一化不可变 → 改 layout 只能建新 op | LICM 用 4 个接口<br/>`scf → cf` 后 Block 参数与 `mem2reg` 的 φ 逐行对应<br/>`RankedTensorType` 的 encoding 槽位 |
-| [04 MLIR（下）](/mlir-passes-pattern-rewriting-and-dialect-conversion.html) | 怎样改 IR？ | pass（`builtin.module(func.func(...))` 嵌套、analysis 默认失效）<br/>pattern rewrite（改动全经 rewriter、greedy 到不动点、`fold` 不建 op、canonicalize 弱于 instcombine）<br/>dialect conversion（类型一起变、adaptor、materialization、延迟提交 / 回滚）<br/>数据流框架<br/>`Passes.td → passes.cc → compiler.py` 链 | `ConvertTritonToTritonGPU` 的 TypeConverter 加默认 `#blocked`、target materialization = `convert_layout`<br/>`unrealized_conversion_cast` 是未完成的痕迹<br/>`linalg.matmul` 在笔记本上跑出 16 |
+| [04 MLIR（下）](/mlir-passes-pattern-rewriting-and-dialect-conversion.html) | 怎样改 IR？ | pass（`builtin.module(func.func(...))` 嵌套、analysis 默认失效）<br/>pattern rewrite（改动全经 rewriter、greedy 到不动点、`fold` 不建 op、canonicalize 默认不做 CSE）<br/>dialect conversion（类型一起变、adaptor、materialization、延迟提交 / 回滚）<br/>数据流框架<br/>`Passes.td → passes.cc → compiler.py` 链 | `ConvertTritonToTritonGPU` 的 TypeConverter 加默认 `#blocked`、target materialization = `convert_layout`<br/>`unrealized_conversion_cast` 是未完成的痕迹<br/>`linalg.matmul` 在笔记本上跑出 16 |
 | [05 Triton 前端](/triton-compiler-frontend-python-ast-to-ttir.html) | Python AST 怎样变成 TTIR？ | `JITFunction` 保存源码不执行<br/>特化 key（dtype、constexpr、16 的倍数、等于 1）<br/>`CodeGenerator` 是 `ast.NodeVisitor`，每个节点一次 builder 调用<br/>`constexpr` 折叠 vs 物化<br/>`for` → `scf.for`（空跑找携带值）<br/>`make_ttir` 八个 pass 全是 pattern | `tt.divisibility = 16` 从实参对齐来<br/>`x_ptr + offs` 是 `tt.addptr`（类型化地址、AxisInfo 的对象）<br/>`Combine` 模式认形状不认语义（隔着 broadcast 不合并） |
 | [06 AxisInfo](/triton-compiler-ttir-analysis-axisinfo.html) | 编译器凭什么知道一条 load 可以 128 bit？ | 三个量 contiguity / divisibility / constancy 的格与 gcd join<br/>逐 op 传递规则<br/>`splat + arange` 是 contiguity 的唯一来源<br/>参数属性是 divisibility 的来源<br/>`getVectorSize = min(128 / 位宽, contiguity, alignment)`、mask 用 constancy | `pid * 1024 + arange(1024)` → `[1024], [1024], [1]`<br/>换成 `pid * n` → divisibility 1<br/>`multiple_of(pid * n, 16)` → 16（写在参数 `n` 上挂不上）<br/>`a_ptrs` 的 `[1, 32], [2, 16]` → alignment 8 |
 | [07 layout 系统](/triton-compiler-layouts-and-linear-layout.html) | layout 是什么、怎样统一？ | layout = 硬件位置 → 张量下标的函数，在类型里<br/>`#blocked` 智能构造<br/>`#slice` / `#mma` / `#dot_op`<br/>Linear Layout = GF(2) 线性映射，基向量表<br/>转换代价由 `dst⁻¹∘src` 逐维 `quotient` 判定<br/>默认 layout 每线程 1 元素<br/>Coalesce 按 AxisInfo 定 `order` 与 `sizePerThread` | `[64, 64]` 默认 `#blocked`：lane 管列低 5 位、warp 位 2 管行 1、寄存器管行 2..32<br/>到 `#mma` 需 shared memory（warp 位 → lane 位）<br/>A tile → `[1, 8], [8, 4], [4, 1]` |
@@ -73,7 +73,7 @@ Table: 本文的章节安排
 
 **结论**：三种变换机制由简到繁；pattern 的纪律是改动全经 rewriter、`fold` 不建 op；greedy 到不动点、有 `max-iterations` 保险；dialect conversion 允许中间状态类型不一致，adaptor 传已转换操作数、materialization 桥接、最后提交或回滚。**总纲的问题**：加 layout 是全局类型替换，`tt.load` 一变 `tt.dot` 就非法、`scf.for` 四处要同步——不存在每步合法的顺序，greedy 做不了；TypeConverter 定义"无 encoding 的张量 → 默认 `#blocked`"、其他类型不变，并给出 target materialization = `ttg.convert_layout`。
 
-**常见误解**：canonicalize 等于 instcombine（`(x*8+7)-x*8` 它不化）；`unrealized_conversion_cast` 是 bug（它是未完成转换的正常痕迹，`reconcile` 消掉）；pass 顺序无关紧要。
+**常见误解**：canonicalize 会顺手合并重复计算（它默认不做 CSE，`(x*8+7)-x*8` 里两个 `x*8` 还是两个值，`subi` 的 fold 不命中）；`unrealized_conversion_cast` 是 bug（它是未完成转换的正常痕迹，`reconcile` 消掉）；pass 顺序无关紧要。
 
 ### 5. 第五篇：Triton 前端
 
@@ -219,7 +219,7 @@ Table: 贯穿十三篇的概念表
 |---|---|---|
 | Triton 编译器决定寄存器数 | `ptxas` 决定；Triton 只能经 `num_warps` / `num_stages` / tile / `maxnreg` 间接影响 | 02 |
 | `.llir` dump 是 lowering 刚出来的 IR | 是 `-O3` 之后的；优化前要看 MLIR LLVM 方言那一步 | 02 / 13 |
-| canonicalize 会做所有代数简化 | 只做规范化；`(x*8+7)-x*8` 留给 LLVM | 04 |
+| canonicalize 会做所有代数简化 | 只做规范化、默认不做 CSE；`(x*8+7)-x*8` 要先 CSE 再 canonicalize | 04 |
 | `Combine` 合并所有地址运算 | 匹配 IR 精确形状；隔着 `broadcast` 不合 | 05 |
 | contiguity 大就 128 bit | 还需 divisibility 对齐与 mask constancy | 06 |
 | `sizePerThread` 是用户选的 | Coalesce 由 AxisInfo 推出；用户只能通过 `multiple_of` 等提示影响 | 07 |

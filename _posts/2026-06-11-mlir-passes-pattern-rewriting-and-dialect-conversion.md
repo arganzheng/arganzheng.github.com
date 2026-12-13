@@ -47,7 +47,7 @@ flowchart TB
 
 - **Pass 基础设施**：PassManager 按 Op 嵌套组织，同层的函数可以并行；analysis 默认在 pass 后全部失效（[第二章](#二pass-基础设施)）。
 - **Pattern Rewrite**：所有改动经 rewriter；greedy driver 先 `fold` 再试 pattern，内置 DCE（[第三章](#三pattern-rewrite)）。
-- **Dialect Conversion**：允许中间状态类型不一致，全部成功才提交、否则整体回滚；核心问题的答案在这里（[第四章](#四dialect-conversion)）。
+- **Dialect Conversion**：允许中间状态类型不一致，必须合法的 op 全部转成功才提交、否则整体回滚；核心问题的答案在这里（[第四章](#四dialect-conversion)）。
 - **一条完整的下降**：全程用 MLIR 基础设施，把三种机制放在同一个例子里（[第五章](#五一条完整的下降)）。
 - **数据流分析框架**：不改 IR，`--sccp` 是它的内置实例，AxisInfo 是 Triton 的实例（[第六章](#六数据流分析框架)）。
 - **Triton 的一个 pass 从哪里来**：`triton-opt` 与 Python 注册的是同一批 pass，命令行名与 Python 名一一对应（[第七章](#七triton-的一个-pass-从哪里来)）。
@@ -175,19 +175,25 @@ struct MulPow2ToShift : public OpRewritePattern<arith::MulIOp> {
 `applyPatternsGreedily(op, patterns)` 是把一组 pattern 应用到不动点的驱动器：
 
 ```mermaid
-%% 图：applyPatternsGreedily 的循环：取出 op 先 fold 再 DCE，按 benefit 试 pattern，改动的使用者入表，工作表空后再扫一轮直到收敛
+%% 图：applyPatternsGreedily 的循环：取出 op 先判死删除、再 fold、再按 benefit 试 pattern，改动的使用者入表，工作表空后再扫一轮直到收敛
 flowchart TB
-    init["把 region 内所有 op 放入工作表（top-down：按前序）"]
+    init["<b>把 region 内所有 op 放入工作表</b><br/>• 值相同的常量先合并成一个<br/>• applyPatternsGreedily 默认 bottom-up：后序入表，从表尾弹出<br/>• --canonicalize 默认 top-down：前序入表后反转，按程序顺序弹出"]
     pop["取出一个 op"]
-    fold["先试 op->fold()：常量折叠 / 恒等式；成功则替换、把使用者入表"]
-    dce["无使用者且无副作用？→ 删掉，把其操作数的定义 op 入表"]
+    dce{"无使用者且无副作用？"}
+    erase["删掉，把其操作数的定义 op 入表"]
+    fold{"不是常量 op，且 op->fold() 成功？<br/>（常量折叠 / 恒等式）"}
+    replace["替换结果，把使用者入表"]
     match["按 benefit 从高到低试每条 pattern 的 matchAndRewrite"]
     ok{"有一条成功？"}
     notify["rewriter 通知：新建 / 修改 / 替换的 op 及其使用者入表"]
     empty{"工作表空？"}
     iter{"本轮有改动且未到 max-iterations？"}
     done["收敛（或达到上限）"]
-    init --> pop --> fold --> dce --> match --> ok
+    init --> pop --> dce
+    dce -- "是" --> erase --> empty
+    dce -- "否" --> fold
+    fold -- "是" --> replace --> empty
+    fold -- "否" --> match --> ok
     ok -- "是" --> notify --> empty
     ok -- "否" --> empty
     empty -- "否" --> pop
@@ -199,15 +205,15 @@ flowchart TB
 **说明**：
 
 - **不动点**：一条 pattern 的输出可能是另一条的输入（`mul → shl` 之后，`shl` 又可能与相邻的 `shl` 合并），driver 反复扫直到没有变化。`max-iterations=10` 是保险——两条互相抵消的 pattern（A 把 x 变成 y，B 把 y 变成 x）会无限循环，达到上限时报 `pattern rewrite did not converge`。
-- **fold 优先**：每个 op 的 `fold()` 方法（ODS `hasFolder`）在 pattern 之前试。`fold` 与 pattern 的区别：`fold` **不能创建新 op**，只能返回一个已有的 `Value` 或一个 `Attribute`（常量），所以它可以在任何地方安全调用（builder 在创建 op 时也会先试 fold）；pattern 可以做任何改写。`addptr %p, 0 → %p` 是 fold，`addptr(addptr(p, a), b) → addptr(p, a + b)` 要新建一个 `addi`，是 pattern。
-- **DCE 内置**：无使用者且无内存效应的 op 顺手删掉（这就是 `Pure` trait 的价值）。
+- **fold 优先**：每个 op 的 `fold()` 方法（ODS `hasFolder`）在 pattern 之前试；常量 op 不试（折出来的还是它自己，会无限循环）。`fold` 与 pattern 的区别：`fold` **不能创建新 op**，只能返回一个已有的 `Value` 或一个 `Attribute`（常量），所以它可以在任何地方安全调用（builder 在创建 op 时也会先试 fold）；pattern 可以做任何改写。`addptr %p, 0 → %p` 是 fold，`addptr(addptr(p, a), b) → addptr(p, a + b)` 要新建一个 `addi`，是 pattern。
+- **DCE 内置**：无使用者且无内存效应的 op 顺手删掉（这就是 `Pure` trait 的价值），这一步排在 fold 之前。
 - **局部性**：pattern 只看一个 op 及其操作数 / 使用者的邻域，不做全局分析。需要全局信息的变换（"这个 layout 要不要沿整条 def-use 链传播"）不适合写成 pattern，Triton 的 `RemoveLayoutConversions` 因此是手写的两阶段算法而不是 pattern 集（[《layout 优化与 Tensor Core 路径》](/triton-compiler-layout-optimization-and-tensor-cores.html)）。
 
 ### 3. Canonicalization
 
 `canonicalize` pass = greedy driver + 所有已注册 op 的 canonicalization pattern（ODS `hasCanonicalizer` 手写的 `getCanonicalizationPatterns`）+ 所有 `fold` + DCE + region simplification（删空 block、合并只有一个前驱的 block、删无用的 block 参数）。它是 MLIR 流水线里出现最频繁的 pass，Triton 的 `make_ttgir` 里跑七次。
 
-它比 LLVM 的 `instcombine` **弱**。[《MLIR（上）》](/mlir-ir-structure-dialects-and-ods.html)的例子：
+它是局部的：每次只看一个 op 和它的操作数，判断「是不是同一个值」靠 SSA 值相同，默认不做 CSE。[《MLIR（上）》](/mlir-ir-structure-dialects-and-ods.html)的例子：
 
 ```mlir title="canonicalize 的输入"
 %a = arith.addi %c3, %c4 : i32          // 3 + 4
@@ -227,7 +233,9 @@ flowchart TB
 %2 = arith.subi %1, %0 : i32              // 没有化成 7
 ```
 
-`3 + 4` 折了、两个 `muli` 被 CSE 合并了，但 `(x*8 + 7) - x*8 = 7` 没有——`arith` 方言没有这条 canonicalization pattern；LLVM 的 `instcombine` 有。这是分工：MLIR 各方言的 canonicalizer 只做**规范化**（常量右移、恒等式、显然的折叠），代数简化留给 LLVM 层——Triton 的 LLVM IR 最后会过一遍 `-O3`（[《LLVM》](/llvm-the-shared-backend-and-nvptx.html)），那里会把它化掉。读 TTGIR 时看到没被简化的算术不要奇怪。
+`3 + 4` 折了、两个 `muli` 被 CSE 合并了，但 `(x*8 + 7) - x*8 = 7` 没有。`arith.subi` 的 `fold` 里有这条恒等式（`subi(addi(a, b), a) -> b`），它要求 `subi` 的右操作数和 `addi` 的左操作数是**同一个 SSA 值**。canonicalize 处理 `%d` 时，`%c = addi %b, %a` 的左操作数是 `%b`，`%d` 的右操作数是 `%b2`：两个 `muli` 算的是同一个东西，却还是两个值——canonicalize 只合并值相同的常量，不合并别的重复计算（`cse-between-iterations` 默认关）。`--cse` 把它们合成一个时，canonicalize 已经跑完了；CSE 之后再跑一次 canonicalize，这条 fold 才能命中。所以 pass 的顺序要紧，Triton 的 `make_ttgir` 里 canonicalize 和 cse 交替出现。MLIR 各方言的 canonicalizer 只做**规范化**（常量右移、恒等式、显然的折叠），更深的代数简化留给 LLVM 层——Triton 的 LLVM IR 最后会过一遍 `-O3`（[《LLVM》](/llvm-the-shared-backend-and-nvptx.html)），那里会把它化掉。读 TTGIR 时看到没被简化的算术不要奇怪。
+
+{% include anim.html name="mlir-passes-pattern-rewriting-and-dialect-conversion-greedy-steps" title="--canonicalize 逐个处理上面 5 行输入的逐步演示（外面补上函数和三个常量）" %}
 
 ### 4. 声明式 pattern：DRR 与 PDLL
 
@@ -321,13 +329,13 @@ flowchart TB
     target["<b>ConversionTarget：合法性</b><br/>• Legal：这些 op / 方言不用动<br/>• Illegal：这些必须消失<br/>• Dynamic：由谓词判断（如「所有 tensor 操作数都带 layout」）"]
     tc["<b>TypeConverter：类型怎么变</b><br/>• addConversion：tensor&lt;…&gt; → tensor&lt;…, #blocked&gt;<br/>• materialization：两个类型之间需要桥接时插什么 op"]
     pats["<b>ConversionPattern 集合：每种 op 怎么变</b><br/>• matchAndRewrite(op, adaptor, rewriter)<br/>• adaptor 里是「已经转换过的」操作数"]
-    driver["<b>applyPartialConversion / applyFullConversion</b><br/>• 按合法性挑出要转的 op，逐个应用 pattern<br/>• 记录所有改动，中间允许类型不一致<br/>• 全部成功才提交，任何一步失败则整体回滚"]
+    driver["<b>applyPartialConversion / applyFullConversion</b><br/>• 前序遍历，不合法的 op 先试 fold、再试 pattern<br/>• 记录所有改动，中间允许类型不一致<br/>• 单条 pattern 失败只撤销它自己的改动<br/>• 必须合法的 op 转不了，整体失败并回滚"]
     target --> driver
     tc --> driver
     pats --> driver
 ```
 
-**ConversionTarget**：声明哪些 op 是"合法"（转换结束时允许存在）。`addLegalDialect<TritonGPUDialect>()`、`addIllegalOp<scf::ParallelOp>()`、`addDynamicallyLegalDialect<ArithDialect, …>(pred)`——动态合法性用一个谓词判断，Triton 的谓词是"这个 op 的所有 tensor 类型操作数和结果都已经有 encoding"。driver 只对**不合法**的 op 应用 pattern，合法的跳过；结束时若还有不合法的 op，`applyFullConversion` 报错，`applyPartialConversion` 允许（用于分多步转换）。
+**ConversionTarget**：声明哪些 op 是"合法"（转换结束时允许存在）。`addLegalDialect<TritonGPUDialect>()`、`addIllegalOp<scf::ParallelOp>()`、`addDynamicallyLegalDialect<ArithDialect, …>(pred)`——动态合法性用一个谓词判断，Triton 的谓词是"这个 op 的所有 tensor 类型操作数和结果都已经有 encoding"。driver 只对**不合法**的 op 应用 pattern，合法的跳过；某个 op 转不了时，`applyFullConversion` 报错；`applyPartialConversion` 允许它留着（用于分多步转换），除非它被 `addIllegalOp` / `addIllegalDialect` 显式标成了非法。
 
 **TypeConverter**：`addConversion(lambda)` 注册类型映射，按注册的逆序尝试（后注册的优先）。`convertType(oldType)` 返回新类型（或失败）。三种 **materialization** 回调，处理"一个值的旧类型和新类型都有人要"的情形：
 
@@ -356,7 +364,7 @@ template <class Op> struct GenericOpPattern : public OpConversionPattern<Op> {
 
 这是 Triton 对大多数 op（`arith.*`、`math.*`、`tt.load`、`tt.store`、`tt.splat`……）用的通用 pattern。① `adaptor.getOperands()` 给的是**已转换的操作数**（类型已带 layout；如果某个操作数的定义 op 还没转，driver 会插一个 target materialization 让类型对上）；结果类型用 TypeConverter 算；属性照抄。`op.getOperands()` 拿到的仍是旧值——**在 ConversionPattern 里必须用 adaptor 而不是 op 的操作数**，这是第二条纪律。
 
-**Driver**：`applyPartialConversion(root, target, patterns)`。它遍历 root 下的 op，对每个不合法的 op 按 benefit 试 pattern；pattern 里通过 `ConversionPatternRewriter` 做的所有改动被**记录而不是立即执行**（旧 op 不真删、只标记；新旧值的映射记在表里）。全部 op 处理完、合法性检查通过后，一次性提交：删旧 op、把 Block 参数换成新类型、插入需要的 materialization。任何 pattern 失败（返回 `failure()`）或结束时仍有不合法 op（full 模式），整个转换**回滚**到开始前的状态——这就是为什么 `ConversionPatternRewriter` 比普通 rewriter 更严格：不能直接 `erase`，`modifyOpInPlace` 要小心，因为一切都可能被撤销。
+**Driver**：`applyPartialConversion(root, target, patterns)`。它先按前序收集 root 下的 op，再逐个处理：合法的跳过；不合法的先试 `fold`，折不掉再按 benefit 试 pattern；pattern 里通过 `ConversionPatternRewriter` 做的所有改动被**记录而不是立即执行**（旧 op 不真删、只标记；新旧值的映射记在表里）。全部 op 处理完、合法性检查通过后，一次性提交：删旧 op、把 Block 参数换成新类型、插入需要的 materialization。一条 pattern 失败（返回 `failure()`）只撤销这条 pattern 自己的改动，接着试下一条；某个 op 所有 pattern 都失败、而它又必须合法（full 模式，或 partial 模式下被显式标为非法）时，整个转换失败，默认配置（`allowPatternRollback = true`）下**回滚**到开始前的状态——这就是为什么 `ConversionPatternRewriter` 比普通 rewriter 更严格：不能直接 `erase`，`modifyOpInPlace` 要小心，因为一切都可能被撤销。
 
 ### 3. 看见中间状态：`unrealized_conversion_cast`
 
@@ -433,7 +441,7 @@ addDynamicallyLegalOp<triton::DotOp>([](triton::DotOp dotOp) -> bool {       // 
 addDynamicallyLegalOp<triton::FuncOp>(...所有参数 / 结果的 tensor 类型都带 encoding...);
 ```
 
-`tt.dot` 的合法性更严——不只是"有 layout"，而是操作数必须是 `#dot_op` layout；对应的 `TritonDotPattern` 为 a、b 各插一个 `convert_layout` 到 `#dot_op<{opIdx=0/1, parent=#blocked}>`。这是 `AccelerateMatmul`（[《layout 优化与 Tensor Core 路径》](/triton-compiler-layout-optimization-and-tensor-cores.html)）的起点。
+`tt.dot` 的合法性更严——不只是"有 layout"，而是操作数必须是 `#dot_op` layout；对应的 `TritonDotPattern` 先给 dot 结果另算一个 blocked layout（按每线程分到的元素数定 `sizePerThread`，matmul 的 128×128 是 `[4, 4]`），再为 a、b 各插一个 `convert_layout` 到以它为 parent 的 `#dot_op<{opIdx=0/1, parent=…}>`，累加器 c 也插一个转到这个 layout。这是 `AccelerateMatmul`（[《layout 优化与 Tensor Core 路径》](/triton-compiler-layout-optimization-and-tensor-cores.html)）的起点。
 
 **Patterns**：`GenericOpPattern<Op>` 覆盖绝大多数；特殊的几个——`ArithConstantPattern`（`dense<0.0>` 常量的属性类型也要带 layout）、`TritonExpandDimsPattern`（结果 layout 是 `#slice` 的逆：父 layout 由结果推出）、`TritonDotPattern`、`TritonReducePattern`（结果 layout = `#slice<{dim, parent}>`）、`TritonBroadcastPattern`、`SCFForPattern` / `SCFIfPattern` / `SCFWhilePattern`（Region 签名转换：`rewriter.convertRegionTypes` 把 Block 参数换类型）、`CFBranchPattern` / `CFCondBranchPattern`。
 
@@ -444,7 +452,9 @@ if (failed(applyPartialConversion(mod, target, std::move(patterns))))
   return signalPassFailure();
 ```
 
-partial 而不是 full：允许 `builtin.module`、`tt.func` 这些不在动态合法性列表里的 op 留着。
+partial 而不是 full：允许 `builtin.module` 这种 target 没有提到、也没有 pattern 的 op 留着。
+
+{% include anim.html name="mlir-passes-pattern-rewriting-and-dialect-conversion-tt2ttg-steps" title="ConvertTritonToTritonGPU 逐 op 合法化 matmul K 循环的逐步演示（只取 K 循环，num_warps = 4）" %}
 
 回到核心问题第一问：**为什么不能用 greedy rewrite**——因为每个 op 的合法状态依赖邻居同时转换，greedy 的"每一步后 IR 合法"做不到；Dialect Conversion 允许中间状态类型不一致（用 adaptor 传已转换的操作数、用 materialization 桥接、把所有改动记录到最后提交），并在结束时以合法性检查保证没有漏网的 op。`scf.for` 的 iter_args / Block 参数 / yield / 结果四处同步换类型，只有 `convertRegionTypes` + 延迟提交能做到。
 
@@ -601,7 +611,7 @@ flowchart TB
 ## 八、本文小结
 
 1. Pass 是作用在某类 Op 上的变换单元；PassManager 按 Op 嵌套组织，文本语法 `builtin.module(func.func(a,b))` 直接反映嵌套，同层的函数可并行。Analysis 默认在 pass 后全部失效，显式 `markAnalysesPreserved` 才保留。`--mlir-print-ir-after-all`、`--mlir-timing` 是最常用的 instrumentation。
-2. Pattern rewrite：`matchAndRewrite` 先只读匹配再改写，**所有改动经 rewriter**；greedy driver 用工作表迭代到不动点，先 `fold`（不能建新 op）再 pattern，内置 DCE。canonicalize 是各 op 的规范化 pattern + fold 的集合，比 `instcombine` 弱（代数简化留给 LLVM）。DRR 与 PDLL 是声明式写法；pass 可以编成插件用 `--load-pass-plugin` 加载。
+2. Pattern rewrite：`matchAndRewrite` 先只读匹配再改写，**所有改动经 rewriter**；greedy driver 用工作表迭代到不动点，每个 op 先判死删除、再 `fold`（不能建新 op）、再 pattern。canonicalize 是各 op 的规范化 pattern + fold 的集合，默认不做 CSE：`(x*8 + 7) - x*8` 里的两个 `x*8` 要先被 CSE 合成一个值，`subi` 的 fold 才能命中（更深的代数简化留给 LLVM）。DRR 与 PDLL 是声明式写法；pass 可以编成插件用 `--load-pass-plugin` 加载。
 3. Dialect conversion 解决"类型要一起变"：ConversionTarget 声明合法性，TypeConverter 声明类型映射与 materialization，ConversionPattern 用 adaptor 拿已转换的操作数，driver 记录改动、允许中间状态不一致、最后提交或整体回滚；`unrealized_conversion_cast` 是未完成转换的可见痕迹，`reconcile-unrealized-casts` 消掉往返。
 4. Triton 的 `ConvertTritonToTritonGPU`：TypeConverter 给无 encoding 的张量加默认 `#blocked`，target materialization 是 `ttg.convert_layout`，合法性 = 所有张量带 encoding（`tt.dot` 额外要求 `#dot_op`），`GenericOpPattern` 覆盖大多数 op，`SCFForPattern` 等做 Region 签名转换，`applyPartialConversion`。
 5. `linalg.matmul` → loops → `cf` → `llvm` → LLVM IR → `mlir-runner` 执行，全程 MLIR 基础设施；memref 下降成 7 元描述符，对比 Triton 指针的轻量。
