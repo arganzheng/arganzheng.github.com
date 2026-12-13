@@ -1,0 +1,109 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "caption": "4 个 rank 先把自己的分片拷进对称内存里本 rank 的 p2p 缓冲区；rank 1 拷的是 A1 = [0, 1]。这一步在当前流上，排在第一次 matmul 前面。",
+   "code": "copy_shard(dst=local_p2p_bufs, src=shard)",
+   "show": [
+    "pb0",
+    "pb1",
+    "pb2",
+    "pb3",
+    "mv"
+   ],
+   "move": {
+    "pb0": "sh0",
+    "pb1": "sh1",
+    "pb2": "sh2",
+    "pb3": "sh3"
+   }
+  },
+  {
+   "caption": "barrier(channel=1)：4 个 rank 都拷完才往下走，之后谁读谁的缓冲区都是完整的。backend_stream 也 wait_stream 当前流，排在 barrier 之后。",
+   "code": "symm_mem.barrier(channel=1)",
+   "show": [
+    "b1",
+    "w1"
+   ]
+  },
+  {
+   "caption": "当前流算本地分片 A1·B = 1，不用等远端。同时 step 1 落在 backend_stream：remote_rank = (1 + 1) % 4 = 2，把 rank 2 缓冲区里的 A2 拷进 ag_out 的块 2。",
+   "code": "shard_consumer(shard, rank)",
+   "show": [
+    "mm1",
+    "y1",
+    "cp2",
+    "ag2"
+   ],
+   "move": {
+    "ag2": "pb2"
+   },
+   "merge": {
+    "y1": [
+     "sh1"
+    ]
+   }
+  },
+  {
+   "caption": "backend_stream 接着算块 2：A2·B = 4。当前流算完 A1，开始 step 2（偶数步在当前流）：从 rank 3 的缓冲区拷 A3。",
+   "code": "remote_rank = (step + rank) % group_size",
+   "show": [
+    "mm2",
+    "y2",
+    "cp3",
+    "ag3"
+   ],
+   "move": {
+    "ag3": "pb3"
+   },
+   "merge": {
+    "y2": [
+     "ag2"
+    ]
+   }
+  },
+  {
+   "caption": "当前流算块 3：A3·B = 7。backend_stream 做 step 3：remote_rank = (3 + 1) % 4 = 0，拷 A0。",
+   "code": "shard_consumer(shards[remote_rank], remote_rank)",
+   "show": [
+    "mm3",
+    "y3",
+    "cp0",
+    "ag0"
+   ],
+   "move": {
+    "ag0": "pb0"
+   },
+   "merge": {
+    "y3": [
+     "ag3"
+    ]
+   }
+  },
+  {
+   "caption": "backend_stream 算块 0：A0·B = 3。ag_out 还缺本 rank 自己那块：组大小 4 是偶数，当前流把 A1 拷进块 1，和最后一次 matmul 重叠。",
+   "code": "copy_shard(dst=shards[rank], src=shard)",
+   "show": [
+    "mm0",
+    "y0",
+    "agl",
+    "ag1"
+   ],
+   "move": {
+    "ag1": "sh1"
+   },
+   "merge": {
+    "y0": [
+     "ag0"
+    ]
+   }
+  },
+  {
+   "caption": "当前流 wait_stream(backend_stream) 等另一条流做完，再 barrier(channel=0)：所有 rank 都读完了别人的缓冲区，下一次调用才能覆盖它。输出 [3, 1, 4, 7] 齐了。",
+   "code": "torch.cuda.current_stream().wait_stream(backend_stream)",
+   "show": [
+    "end"
+   ]
+  }
+ ]
+}

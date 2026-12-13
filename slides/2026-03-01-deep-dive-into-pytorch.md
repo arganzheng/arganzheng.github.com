@@ -462,7 +462,7 @@ flowchart LR
 | PP | 切层间 | 参数 / K | 层间激活 | 气泡 $$(K-1)/(M+K-1)$$ |
 
 <aside class="notes" markdown="1">
-原文 /pytorch-distributed-training.html。DDP Reducer 第一次迭代默认只有一个桶，之后按梯度就位顺序重建、每桶约 25 MB；compute stream 与 NCCL stream 两条 stream 重叠。
+原文 /pytorch-distributed-training.html。DDP Reducer 第一次迭代默认只有一个桶，之后按梯度就位顺序重建，每桶 25 MiB（不传 bucket_cap_mb 时首桶上限 1 MiB）；compute stream 与 NCCL stream 两条 stream 重叠。
 结论原文：参数、梯度、优化器状态、激活、数据——各选**复制还是分片**，每个决定对应一种集合通信原语与一个时机；ring all_reduce 每 rank 收发 $$2(N-1)/N \cdot n \to 2n$$。
 「计算」列：DDP、FSDP 是数据并行，每个 rank 算完整的一层；TP、PP 是模型并行，一条样本的前向要多个 rank 合作。SPMD 的 Single 指程序一份，进程有 N 个；MASTER_ADDR 指向启动时互相发现用的 TCPStore，不是调度进程。NCCL 的集合通信在 GPU 上是通信 Kernel（ncclDevKernel_ 开头），和算子提交的计算 Kernel 排在不同的 Stream 上。
 </aside>
@@ -477,6 +477,26 @@ FSDP 分片的是存储，仍是**数据并行**；TP / PP / CP / EP 切开计�
 
 <aside class="notes" markdown="1">
 原文 /pytorch-distributed-training.html 的「分片之后：计算切不切」一节。W 是 2 行 4 列，N = 2。FSDP：两个 rank 各存一行，all_gather 后各用自己的输入算出完整输出。TP 列并行：各存两列，不凑齐，同一个输入各算出输出的一半，拼接后才完整。前者省静态显存，单层仍要放进一张卡；后者能处理单层放不下，代价是通信在前向的关键路径上。
+</aside>
+
+<!-- v -->
+
+### DDP Reducer：pending 归零，按桶号顺序发 all_reduce
+
+![DDP Reducer：layer 4、2、1、3 的梯度依次就位，b1 先归零也要等 b0，同一次循环发出 all_reduce b0、b1，再逐桶等待拷回 .grad](/img/in-post/pytorch-distributed-training-reducer-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /pytorch-distributed-training.html 三.2，原文里这张图可以逐步播放。4 个参数各 3276800 个 fp32 = 12.5 MiB，显式 bucket_cap_mb=25，重建后 buckets_[0] = layer 4、layer 3，buckets_[1] = layer 2、layer 1，2 个 rank。每就位一个梯度，乘 1/2 拷进桶、pending 减 1。layer 3 最后到：b1 先归零，mark_bucket_ready(1) 因 next_bucket_ 为 0 直接返回；b0 归零后同一次循环依次发 b0、b1，next_bucket_ 到 2 后排队 finalize_backward，逐桶 wait 并把平均值 0.4、0.3、0.7、0.6 拷回 .grad。不传 bucket_cap_mb 时首桶上限 1 MiB，同样 4 个参数会分成 {layer 4}、{layer 3, 2}、{layer 1} 三个桶。
+</aside>
+
+<!-- v -->
+
+### 异步 TP：两条流交替拷贝与 matmul
+
+![异步 TP：rank 1 先把 A1 拷进对称内存并 barrier，再在当前流与 backend_stream 上交替拷贝 rank 2、3、0 的分片和计算 matmul](/img/in-post/pytorch-distributed-training-async-tp-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /pytorch-distributed-training.html 五.7，原文里这张图可以逐步播放。TP = 4，A_r 是 1 × 2，rank 1 的 B = [3, 1]。各 rank 先把分片拷进对称内存的 p2p 缓冲区并 barrier(channel=1)，本地分片 A1·B = 1 才开算；step 1、3 在 backend_stream，step 2 在当前流，remote_rank = (step + rank) % 4 依次是 2、3、0，输出 4、7、3。同一条流上拷贝和 matmul 串行，重叠来自两条流交替；最后当前流 wait_stream(backend_stream) 并 barrier(channel=0)。
 </aside>
 
 <!-- v -->

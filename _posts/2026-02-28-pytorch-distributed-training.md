@@ -539,7 +539,7 @@ for x in loader:                                       # loader 用 DistributedS
 
 DDP 的核心组件是 C++ 实现的 **Reducer**。它在构造时给每个参数注册一个 autograd hook（`grad_accumulator->add_post_hook`，挂在[《自动求导与动态计算图》](/pytorch-autograd-and-dynamic-computation-graph.html)里计算图末端那个把梯度累积进 `.grad` 的节点 `AccumulateGrad` 上，节点执行完后调用），当某个参数的梯度在反向中算完，hook 通知 Reducer。
 
-如果每个参数算完就单独 all_reduce，会有几百到几千次小消息，被第二章 §4 的 α 项吃掉。Reducer 把参数分成**桶（Bucket）**，默认每桶 25 MB（`bucket_cap_mb`），一个桶内所有参数的梯度都就位后，对整个桶发起一次异步 all_reduce。从"参数 → hook → 桶 → all_reduce"的结构看：
+如果每个参数算完就单独 all_reduce，会有几百到几千次小消息，被第二章 §4 的 α 项吃掉。Reducer 把参数分成**桶（Bucket）**，`bucket_cap_mb` 默认 25，即每桶 25 MiB（重建后的首桶另有上限，见下文），一个桶内所有参数的梯度都就位后，对整个桶发起一次异步 all_reduce。从"参数 → hook → 桶 → all_reduce"的结构看：
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 480}}}%%
@@ -551,7 +551,7 @@ flowchart TB
         G2["<b>grad(layer 2)</b><br/>AccumulateGrad post hook"]
         G1["<b>grad(layer 1)</b><br/>AccumulateGrad post hook"]
     end
-    subgraph buckets["Reducer 的桶：按梯度就位顺序划分，每桶 ≈ 25 MB"]
+    subgraph buckets["Reducer 的桶：按梯度就位顺序划分，显式传 bucket_cap_mb=25 时每桶 ≈ 25 MiB"]
         B0["<b>bucket 0</b><br/>layer 4 + layer 3 的梯度（连续内存）"]
         B1["<b>bucket 1</b><br/>layer 2 + layer 1 的梯度（连续内存）"]
     end
@@ -587,6 +587,8 @@ flowchart TB
 - **`gradients` 是一块连续内存**：`bucket_views_in[i]` 是其中一段的视图，起点 `offsets[i]`，长度 `lengths[i]`，单位是元素个数。
 - **`pending` 归零就发起 all_reduce**：归约的对象是整个 `gradients`。桶按桶号顺序发起，`buckets_[1]` 先就位也要等 `buckets_[0]`。
 - **`gradient_as_bucket_view` 决定 `.grad` 指向哪里**：`False` 时是单独的内存，归约前后各拷一次；`True` 时就是桶里那一段。`.grad` 还不是视图时（例如第一次 backward，或被清成 `None` 之后），梯度先拷进桶，再让 `.grad` 指过去。
+
+{% include anim.html name="pytorch-distributed-training-reducer-steps" title="DDP Reducer 中梯度逐个就位、pending 归零、按桶号顺序发 all_reduce 的逐步演示（缩小为 4 个参数、2 个桶、2 个 rank，layer 3 的梯度最后就位）" %}
 
 ### 3. 显存账：DDP 不省显存
 
@@ -773,7 +775,7 @@ Table: reshard_after_forward 的三种取值
 
 反向同理：算 layer i 的梯度时预取 layer i−1 的参数；layer i 的梯度一算完就交给 reduce-scatter 流，和前一层的反向重叠。
 
-代价是显存中同时存在两层的完整参数。FSDP2 默认隐式 prefetch 下一层（按上一次迭代记录的执行顺序）；显式控制：
+代价是显存中同时存在两层的完整参数。FSDP2 默认就有隐式 prefetch：前向靠 CPU 跑在 GPU 前面，下一层的 all_gather 在单独的 all-gather 流上提前发出；反向按本次前向记录的 post-forward 顺序倒着预取前一层（`_backward_prefetch`）。显式控制：
 
 ```python title="显式控制 forward/backward prefetch"
 for i, block in enumerate(model.blocks):
@@ -1017,7 +1019,9 @@ parallelize_module(block, tp_mesh, {
 
 ![异步 TP：all_gather 与 matmul 分块流水](/img/in-post/pytorch-distributed-training-async-tp-all-gather-matmul.svg)
 
-拆成 4 块之后，第 0 块是本 rank 自己的分片，不用等通信，matmul 马上开算；算它的同时去拿第 1 块，之后每块的传输都藏在上一块的 matmul 后面。PyTorch 的实现（v2.10.0 `torch/distributed/_symmetric_memory/__init__.py` 的 `_pipelined_multi_all_gather_and_consume`）就是这个顺序：先 `shard_consumer(shard, rank)` 算本地分片，再按 `(step + rank) % group_size` 依次拷贝远端分片并计算。
+拆成 4 块之后，第 0 块是本 rank 自己的分片，不用等远端传输，matmul 先开算；算它的同时去拿第 1 块，之后每块的传输都藏在上一块的 matmul 后面。PyTorch 的实现（v2.10.0 `torch/distributed/_symmetric_memory/__init__.py` 的 `_pipelined_multi_all_gather_and_consume`）的顺序是：各 rank 先把本地分片拷进对称内存里自己的缓冲区，过一道 `barrier`，再 `shard_consumer(shard, rank)` 算本地分片，然后按 `(step + rank) % group_size` 依次拷贝远端分片并计算。奇数步放在 backend stream、偶数步放在当前 stream：同一条流上拷贝和 matmul 是串行的，重叠来自两条流交替。
+
+{% include anim.html name="pytorch-distributed-training-async-tp-steps" title="异步 TP 中 rank 1 在两条流上交替拷贝远端分片、计算 matmul 的逐步演示（缩小为 TP = 4、每个分片 1 × 2）" %}
 
 PyTorch 通过 **对称内存**（`torch.distributed._symmetric_memory`，节点内 GPU 直接读写彼此显存）实现块间的细粒度传输，Inductor 在编译时识别 SP 的 all_gather → matmul 和 matmul → reduce_scatter 模式并做替换：
 

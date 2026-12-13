@@ -1,0 +1,104 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "caption": "反向先算出 layer 4 的梯度。AccumulateGrad 上的 post hook 调 autograd_hook(3)，mark_variable_ready 查 variable_locators_[3] = {0, 0}，把梯度乘 1/2 拷进 buckets_[0] 的槽 0：r0 0.2 → 0.1，r1 0.6 → 0.3。b0.pending 2 → 1。",
+   "code": "at::mul_out(bucket_view, grad, wrapped);",
+   "show": [
+    "ev0",
+    "pd0",
+    "in3"
+   ]
+  },
+  {
+   "caption": "接着就位的是 layer 2（下标 1），落在 buckets_[1] 的槽 0，拷入 0.3 · 0.4。b1.pending 2 → 1。",
+   "code": "if (--bucket.pending == 0) {",
+   "show": [
+    "ev1",
+    "pd1",
+    "in1"
+   ]
+  },
+  {
+   "caption": "layer 1 就位，填满 buckets_[1] 的槽 1，b1.pending 归零，调 mark_bucket_ready(1)。可 next_bucket_ 还是 0，1 > 0，直接返回：b1 已经齐了，也不发。",
+   "code": "if (bucket_index > next_bucket_) {",
+   "show": [
+    "ev2",
+    "pd2",
+    "mb1",
+    "in0"
+   ]
+  },
+  {
+   "caption": "layer 3 最后到，variable_locators_[2] = {0, 1}，拷进 buckets_[0] 的槽 1：0.2 · 0.1。b0.pending 1 → 0，mark_bucket_ready(0) 轮到了。",
+   "code": "mark_bucket_ready(bucket_index.bucket_index);",
+   "show": [
+    "ev3",
+    "pd3",
+    "mb0",
+    "in2"
+   ]
+  },
+  {
+   "caption": "mark_bucket_ready 从 next_bucket_ 往后扫：buckets_[0].pending 为 0，对整个 25 MiB 的 gradients 发异步 all_reduce，next_bucket_ 0 → 1。",
+   "code": "for (; next_bucket_ < buckets_.size() && buckets_[next_bucket_].pending == 0;",
+   "show": [
+    "nb1",
+    "ar0"
+   ]
+  },
+  {
+   "caption": "同一次循环接着看 buckets_[1]：pending 也是 0，紧跟着发 all_reduce b1，next_bucket_ 1 → 2。先归零的 b1 就这样排在 b0 后面。",
+   "code": "all_reduce_bucket(bucket);",
+   "show": [
+    "nb2",
+    "ar1"
+   ]
+  },
+  {
+   "caption": "回到 mark_variable_ready：next_bucket_ 等于桶数 2，向 autograd 引擎登记回调，整个反向跑完时执行 finalize_backward。",
+   "code": "torch::autograd::Engine::get_default_engine().queue_callback([this] {",
+   "show": [
+    "qc"
+   ]
+  },
+  {
+   "caption": "finalize_backward 按桶号逐个等：b0 的 future 完成后，两个 rank 的桶里都是和，layer 4 = 0.1 + 0.3 = 0.4，layer 3 = 0.3，再拷回各自的 .grad。",
+   "code": "bucket.future_work->wait();",
+   "show": [
+    "fw0",
+    "gr3",
+    "gr2"
+   ],
+   "merge": {
+    "gr3": [
+     "ar0",
+     "in3"
+    ],
+    "gr2": [
+     "ar0",
+     "in2"
+    ]
+   }
+  },
+  {
+   "caption": "再等 b1：layer 2 = 0.7，layer 1 = 0.6，拷回 .grad。每个值都是两个 rank 原始梯度的平均，backward() 这才返回。",
+   "code": "grad.copy_(bucket_view);",
+   "show": [
+    "fw1",
+    "gr1",
+    "gr0"
+   ],
+   "merge": {
+    "gr1": [
+     "ar1",
+     "in1"
+    ],
+    "gr0": [
+     "ar1",
+     "in0"
+    ]
+   }
+  }
+ ]
+}
