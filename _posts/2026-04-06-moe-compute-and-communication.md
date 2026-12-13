@@ -185,6 +185,8 @@ Mixtral 用 softmax，DeepSeek-V3 用 sigmoid。sigmoid 在这里不是二分类
 
 $$g_i = \frac{s_i}{\sum_{j \in \text{TopK}(s)} s_j} \ \text{（} i \in \text{TopK}\text{）}, \qquad g_i = 0 \ \text{（其余）}$$
 
+DeepSeek-V3 归一化之后还要整体乘一个常数 route_scale = 2.5（DeepSeek-V3 v1.0.0 的 `inference/configs/config_671B.json`），所以它的路由专家权重之和是 2.5，不是 1。
+
 第三步，每个被选中的专家是一个独立的 SwiGLU FFN，输出按门控权重加权求和：
 
 $$y = \sum_{i \in \text{TopK}(s)} g_i \cdot \text{FFN}_i(x) \ \big(+ \sum_{j=1}^{n_{shared}} \text{FFN}^{shared}_j(x)\big)$$
@@ -555,6 +557,10 @@ Table: EP4 例子中每个专家收到的 token 数
 
 每卡**发出**的份数恒为 $$B_{local} \times k = 4$$，与路由无关；每卡**收到**的份数取决于路由结果，rank0 收 5 份、rank1 收 3 份，这就是负载不均在通信上的体现（[第七章](#七负载均衡)）。对角线上的格子是本卡专家，不走网络。combine 是这张矩阵的转置：每个专家把输出沿原路发回 token 所在卡，只是每份的字节数不同（下一节）。
 
+dispatch 的 16 份、各专家的 GEMM、combine 发回与加权求和，逐卡走一遍如下（code 行取自第二章参考实现 `moe_layer_minimal.py`：单卡上按专家分组的 `nonzero` 和加权累加的 `index_add_`，EP 下分别变成两次 all-to-all）：
+
+{% include anim.html name="moe-compute-and-communication-dispatch-steps" title="EP4 例子的 dispatch、专家 GEMM 与 combine 的逐步演示（每份字节数按 DeepSeek-V3）" %}
+
 > [!NOTE] Java 经验参照：按 key 分区的 shuffle
 > dispatch 相当于 Spark / MapReduce 里的一次 shuffle：每条记录（token 的隐状态）按 key（专家编号）找到持有该分区的节点，所有节点两两互发，上面的流量矩阵就是 shuffle 的读写矩阵；某个专家收到的 token 特别多，对应数据倾斜，最慢的分区决定整个 stage 何时结束。对不上的有三处：
 >
@@ -603,7 +609,11 @@ prefill 阶段的数字更直观：一个 4096 token 的序列，每层 dispatch
 
 跨节点走 InfiniBand，节点内走 NVLink，两者带宽差一个档次。DeepSeek-V3 报告中给出的数字是 IB 约 50 GB/s、NVLink 约 160 GB/s，比值约 1 : 3.2。
 
-如果 8 个专家随机分布在 40 个节点上，一个 token 要跨 IB 发到接近 8 个不同节点。DeepSeek-V3 在路由时加了一条限制：**每个 token 最多发到 4 个节点**（node-limited routing）。做法是先按每个节点上专家的亲和度之和选出 4 个节点（报告 2.1.2：每个节点取其上最高的 $$K_r / M = 8/4 = 2$$ 个专家分数相加），再在这 4 个节点的专家里取 top-8。这样每 token 的跨 IB 流量最多是 4 份 dispatch + 4 份 combine，而不是 8 份。
+如果不加限制，一个 token 的 8 个专家可能落在 8 个不同节点上，几乎每份都要跨 IB。DeepSeek-V3 在路由时加了一条限制：**每个 token 最多发到 4 个节点**（node-limited routing）。做法是先按每个节点上专家的亲和度之和选出 4 个节点（报告 2.1.2：每个节点取其上最高的 $$K_r / M = 8/4 = 2$$ 个专家分数（加偏置后的分数）相加），再在这 4 个节点的专家里取 top-8。这样每 token 的跨 IB 流量最多是 4 份 dispatch + 4 份 combine，而不是 8 份。
+
+源码里限制的是专家组，不是节点：256 个专家按编号分成 8 组（`n_expert_groups = 8`），每个 token 只在其中 4 组里选（`n_limited_groups = 4`）。训练时 64 路 EP 跨 8 个节点，一组恰好是一个节点上的 32 个专家，「选 4 组」才等于「最多 4 个节点」；推理部署（如 decode 的 40 个节点）里一组不再对应一个节点，源码保证的仍只是 4 组。下面按 DeepSeek-V3 v1.0.0 `inference/model.py` 的 `Gate.forward` 缩小演示（code 行取自这个函数）：
+
+{% include anim.html name="moe-compute-and-communication-node-limited-steps" title="DeepSeek-V3 Gate 选组、选专家与算门控权重的逐步演示（缩小为 16 个专家、4 组选 2 组、top-4）" %}
 
 这个限制之所以能省流量，是因为一份 hidden state 只需跨 IB 到达目标节点**一次**，节点内再由 NVLink 分发给该节点上的多个专家。下图以一个 token 的 8 个专家落在 4 个节点（1 + 3 + 2 + 2）为例：
 
@@ -640,7 +650,7 @@ flowchart TB
     class G0,F1,F2,F3 nv;
 ```
 
-不限制节点数时，8 个专家随机落在 40 个节点上，跨 IB 几乎要发 7–8 份；限制到 4 个节点后至多 4 份（图中本节点占了一个名额，所以是 3 份），其余复制发生在带宽高 3 倍的 NVLink 上。
+不限制节点数时，8 个专家可能落在 8 个不同节点上，跨 IB 几乎要发 7–8 份；限制到 4 个节点后至多 4 份（图中本节点占了一个名额，所以是 3 份），其余复制发生在带宽高 3 倍的 NVLink 上。
 
 报告还给了一个基于带宽比的说法：一份数据经 IB 到达某节点后，可以经 NVLink 转发给节点内的多张 GPU；由于 NVLink 带宽是 IB 的 3.2 倍，在 IB 传输时间内 NVLink 可以把它转发给约 3.2 个目标而不成为瓶颈——报告的表述是每个 token 可以"等价地"路由到 $$4 \times 3.2 \approx 13$$ 个专家而不增加通信开销，top-8 在这个上限之内。这是报告的近似论证，转述于此供理解设计意图。
 

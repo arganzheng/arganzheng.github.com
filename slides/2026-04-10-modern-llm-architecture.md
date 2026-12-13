@@ -390,6 +390,26 @@ flowchart LR
 
 <!-- v -->
 
+### dispatch 与 combine：EP4 例子
+
+![EP4 下一个 MoE 层的 dispatch 与 combine：流量矩阵、各专家行数与加权求和](/img/in-post/moe-compute-and-communication-dispatch-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /moe-compute-and-communication.html 五.1，原文里这张图可以逐步播放。EP4、8 个专家、k = 2、8 个 token：dispatch 流量矩阵按行 1/1/1/1、1/1/1/1、2/1/1/0、1/0/1/2，每卡发出 4 份（28 KiB），收到 5、3、4、4 份；各专家行数 e0..e7 = 3、2、2、1、2、2、1、3。combine 沿转置矩阵发回，每份 BF16 14 KiB（dispatch FP8 7 KiB），rank0 发出 70 KiB。t0 的加权和用示意值 g = 0.6、0.4。
+</aside>
+
+<!-- v -->
+
+### 节点受限路由：DeepSeek-V3 Gate 怎么选
+
+![DeepSeek-V3 Gate 的节点受限路由：加偏置、每组前 2 个相加选组、组外置 −inf、top-k、用原始分数算权重](/img/in-post/moe-compute-and-communication-node-limited-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /moe-compute-and-communication.html 五.3，原文里这张图可以逐步播放。缩小为 16 个专家分 4 组、选 2 组、top-4（真实 256 专家、8 组选 4 组、top-8）。s + b 后每组取前 2 个相加：1.39、1.49、1.28、1.11，选组 1、组 0；组 2 有最高分 0.88 仍落选。top-4 按 s + b 是 e0、e6、e5、e1（e2 因偏置落到第 5），权重用原始 s：0.81、0.70、0.74、0.50 除以 2.75，再乘 route_scale 2.5 得 0.736、0.636、0.673、0.455。源码限制的是组，训练时一组 = 一个节点，才等于最多 4 个节点。
+</aside>
+
+<!-- v -->
+
 ### 部署为什么难：EP 与 all-to-all
 
 - 出路是专家并行（EP32 每卡约 37 GB、EP320 每卡 19.6 GB，简化模型），代价：
