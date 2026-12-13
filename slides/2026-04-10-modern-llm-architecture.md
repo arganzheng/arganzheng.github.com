@@ -553,6 +553,26 @@ Table: 投机解码的正确性、收益与边界
 
 <!-- v -->
 
+### FP8 GEMM 的分段提升：每 128 个 k 乘 scale 加进 FP32
+
+![FP8 GEMM 的分段提升：4 个 k 块，每块 4 条 WGMMA 在 accum 里累出部分和，第一条覆盖 accum；每块之后乘 s_a·s_b 加进 final_accum，最后舍成 BF16](/img/in-post/floating-point-formats-and-mixed-precision-fp8-promote-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /floating-point-formats-and-mixed-precision.html 五.2，原文里这张图可以逐步播放。缩小为 K = 512、4 个 k 块（每块 128 = 4 条 WGMMA × k 32）；部分和 40.5、−12.25、88、7.75，scale 0.01、0.02、0.005、0.04，final_accum 0.405 → 0.16 → 0.6 → 0.91，舍成 BF16 0.91015625。accum 与 final_accum 都是寄存器；每块第一条 WGMMA（scale_d = 0）覆盖 accum，不单独清零。真实 k = 4096 提升 32 次。DeepGEMM v2.1.1 sm90_fp8_gemm_1d2d.cuh。
+</aside>
+
+<!-- v -->
+
+### 动态 loss scaling：连续正常翻倍，遇 inf 跳步减半
+
+![动态 loss scaling：S 从 2^16 开始，连续 3 步正常翻倍到 2^17，遇 inf 跳过更新并减半回 2^16，再 3 步又翻倍](/img/in-post/floating-point-formats-and-mixed-precision-loss-scale-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /floating-point-formats-and-mixed-precision.html 六.3，原文里这张图可以逐步播放。growth_interval 缩小为 3（真实 2000）。2⁻²⁸ 的梯度直接存 FP16 是 0，乘 S = 2¹⁶ 后是 2⁻¹²。第 3 步 S 翻倍到 2¹⁷；第 4 步最大梯度 0.75 × 2¹⁷ = 98304 > 65504 成 inf，跳过更新，S 减半回 2¹⁶，n 清零；第 7 步再翻倍。每步一次 .item() 的 GPU→CPU 同步，FSDP 下另加 found_inf 的 all-reduce。PyTorch v2.10.0。
+</aside>
+
+<!-- v -->
+
 
 ### 要点
 

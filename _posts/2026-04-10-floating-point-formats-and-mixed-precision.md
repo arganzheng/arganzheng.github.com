@@ -376,7 +376,7 @@ Table: 把 4096 个 1.0 依次加进 BF16 累加器：部分和到 256 就不再
 Table: 三种累加器对 4096 个 1.0 求和的结果
 
 > [!NOTE] Java 经验参照：用 float 累加，与换成 double 累加器
-> Java 的 `float` 就是 FP32，同一件事在 24 位有效数字上照样发生，只是来得晚：`float sum = 0; for (int i = 0; i < 10_000_000; i++) sum += 0.1f;` 得到 1087937.0，而不是 1000000。部分和越过 524288（$$2^{19}$$）以后间距是 0.0625，加进来的 0.1 只能记成 0.125。把 `sum` 声明成 `double`、元素仍然是 `float`，结果是 1000000.0149，剩下的 0.0149 是 `0.1f` 自己的表示误差乘了一千万次。Tensor Core 做的是同一个改动：输入留在低精度，只把累加器换成高精度。对不上的是成本：Java 里换成 `double` 要多 4 字节的变量；GEMM 的累加器在 Tensor Core 内部，不占显存，结果写回时仍舍成 BF16。
+> Java 的 `float` 就是 FP32，同一件事在 24 位有效数字上照样发生，只是来得晚：`float sum = 0; for (int i = 0; i < 10_000_000; i++) sum += 0.1f;` 得到 1087937.0，而不是 1000000。部分和越过 524288（$$2^{19}$$）以后间距是 0.0625，加进来的 0.1 只能记成 0.125。把 `sum` 声明成 `double`、元素仍然是 `float`，结果是 1000000.0149，剩下的 0.0149 是 `0.1f` 自己的表示误差乘了一千万次。Tensor Core 做的是同一个改动：输入留在低精度，只把累加器换成高精度。对不上的是成本：Java 里换成 `double` 要多 4 字节的变量；GEMM 的 FP32 累加器放在寄存器里，由 Tensor Core 指令直接读写，不占显存，结果写回时仍舍成 BF16。
 
 即便是随机符号的情形，$$2^6 = 64$$ 倍的量级差也让每个新项只剩 2 位有效数字。用 $$O(\sqrt{k} u)$$ 估算总相对误差：$$64 \times 2^{-8} = 0.25$$。**一个 BF16 累加的 4096 维点积，随机符号时相对误差的估计上限是 25%（[第九章](#3-gemm-误差随-k-的增长)对高斯输入实测 7.2%），同号时像上面的例子一样直接差出倍数，不可用。** 在 FP32 中累加，同样的估算给出 $$64 \times 2^{-24} \approx 4 \times 10^{-6}$$，远低于 BF16 输入本身的表示误差，可以忽略。
 
@@ -386,7 +386,11 @@ Table: 三种累加器对 4096 个 1.0 求和的结果
 
 Hopper 的 FP8 Tensor Core（`wgmma` 指令）名义上也可以用 FP32 累加，但 DeepSeek-V3 的技术报告（DeepSeek-AI 2024）指出，在 H800 上 FP8 GEMM 的累加实际上只保留约 14 位有效精度，而不是完整的 24 位。这个差别在 BF16 GEMM 里无关紧要，在 FP8 GEMM 里却很致命：把上面的估算重做一遍，$$k = 4096$$、随机符号，$$64 \times 2^{-14} \approx 0.4\%$$，已经与 BF16 输出的表示误差同量级；如果是同号累加，或者 $$k = 14336$$、甚至 MoE 的 $$k = 7168$$ 再乘专家数，误差就会超过 FP8 输入本身带来的误差，成为主导项。报告的原话是，对 $$k = 4096$$ 的随机数据，这个截断会带来接近 2% 的相对误差。
 
-DeepSeek-V3 的解法是**分段提升（promotion）**：Tensor Core 每累加 $$N_C = 128$$ 个 $$k$$ 方向的元素（对 FP8 `wgmma` 的 $$k = 32$$ 来说就是每 4 条 WGMMA 指令），就把累加器里的部分和搬到 CUDA core 的 FP32 寄存器上加进最终结果，然后清零 Tensor Core 累加器重新开始。这样 14 位精度的累加深度被限制在 128 项以内（$$\sqrt{128} \times 2^{-14} \approx 7 \times 10^{-4}$$），跨段的累加在真正的 FP32 中完成。128 这个数字同时也是它分块量化的块大小（[第七章](#3-deepseek-v3分块-scale-与累加周期配合)），两者对齐后，每一段的反量化 scale 乘法也可以在搬到 CUDA core 的同时完成。代价是 Tensor Core 与 CUDA core 之间的数据搬运和 CUDA core 的额外 FMA（fused multiply-add，融合乘加指令），报告称通过与 WGMMA 的重叠把这部分开销控制在可接受范围。
+DeepSeek-V3 的解法是**分段提升（promotion）**：Tensor Core 每累加 $$N_C = 128$$ 个 $$k$$ 方向的元素（对 FP8 `wgmma` 的 $$k = 32$$ 来说就是每 4 条 WGMMA 指令），就由同一批线程在 CUDA core 上把累加器里的部分和乘上 scale，加进另一组 FP32 寄存器里的最终结果；下一段的第一条 WGMMA 不读累加器的旧值，直接覆盖它重新开始。这样 14 位精度的累加深度被限制在 128 项以内（$$\sqrt{128} \times 2^{-14} \approx 7 \times 10^{-4}$$），跨段的累加在真正的 FP32 中完成。128 这个数字同时也是它分块量化的块大小（[第七章](#3-deepseek-v3分块-scale-与累加周期配合)），两者对齐后，每一段的反量化 scale 乘法也在这次加法里一并完成。代价是 CUDA core 的额外 FMA（fused multiply-add，融合乘加指令），报告称通过与 WGMMA 的重叠把这部分开销控制在可接受范围。
+
+下面的动画按 DeepGEMM v2.1.1 的 `deep_gemm/include/deep_gemm/impls/sm90_fp8_gemm_1d2d.cuh` 画，code 行取自该文件。
+
+{% include anim.html name="floating-point-formats-and-mixed-precision-fp8-promote-steps" title="FP8 GEMM 每 128 个 k 把部分和乘 scale 提升到 FP32 的逐步演示（缩小为 K = 512、4 个 k 块）" %}
 
 ## 六、混合精度训练
 
@@ -468,7 +472,11 @@ flowchart TB
     class upd,dbl good;
 ```
 
-$$S$$ 的轨迹因此是锯齿形：每 2000 步翻一倍地试探上限，撞到 inf 就立刻减半并丢掉这一步。代价是每步一次全局的 inf 检查（一次 all-reduce 级别的同步）和偶尔的跳步。
+$$S$$ 的轨迹因此是锯齿形：每 2000 步翻一倍地试探上限，撞到 inf 就立刻减半并丢掉这一步。代价是每步一次 GPU→CPU 同步（`optimizer.step` 之前对 `found_inf` 调 `.item()`，决定跳不跳；FSDP 的 `ShardedGradScaler` 还要先对 `found_inf` 做一次 all-reduce）和偶尔的跳步；$$S$$ 与计数器的更新留在 GPU 上，不再同步。
+
+下面的动画按 PyTorch v2.10.0 的 `torch/amp/grad_scaler.py` 与 `aten/src/ATen/native/cuda/AmpKernels.cu` 画，code 行取自这两个文件。
+
+{% include anim.html name="floating-point-formats-and-mixed-precision-loss-scale-steps" title="动态 loss scaling 翻倍、跳步与减半的逐步演示（growth_interval 缩小为 3）" %}
 
 ### 4. BF16 为什么不需要
 

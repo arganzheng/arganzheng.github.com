@@ -1,0 +1,226 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "caption": "一个 2⁻²⁸ 的梯度：不缩放直接存成 FP16，比最小次正规数 2⁻²⁴ 的一半还小，舍成 0。GradScaler 默认 init_scale = 2¹⁶，计数器 n 从 0 开始。",
+   "code": "init_scale: float = 2.0**16,",
+   "show": [
+    "l-0",
+    "g0",
+    "ns-0",
+    "n-0"
+   ]
+  },
+  {
+   "caption": "第 1 步：loss 乘 S = 2¹⁶ 再反向，这个梯度变成 2⁻¹²，落进 FP16 正规数范围；最大的梯度 0.25 × 2¹⁶ = 16384，没溢出。unscale_ 在 FP32 里除回 2⁻²⁸，found_inf = 0；optimizer.step 前 .item() 读它，一次 GPU→CPU 同步，照常更新。n = 1。",
+   "code": "if not sum(v.item() for v in optimizer_state[\"found_inf_per_device\"].values()):",
+   "show": [
+    "l-1",
+    "S-1",
+    "g-1",
+    "b-1",
+    "f-1",
+    "o-1",
+    "n-1",
+    "ns-1"
+   ],
+   "move": {
+    "S-1": "ns-0"
+   },
+   "merge": {
+    "g-1": [
+     "g0",
+     "ns-0"
+    ],
+    "n-1": [
+     "n-0"
+    ],
+    "ns-1": [
+     "ns-0"
+    ]
+   }
+  },
+  {
+   "caption": "第 2 步：同样正常，n = 2。S 和 n 都在 GPU 上由一个小 kernel 更新，这一步不再同步。",
+   "code": "auto successful = (*growth_tracker) + 1;",
+   "show": [
+    "l-2",
+    "S-2",
+    "g-2",
+    "b-2",
+    "f-2",
+    "o-2",
+    "n-2",
+    "ns-2"
+   ],
+   "move": {
+    "S-2": "ns-1"
+   },
+   "merge": {
+    "g-2": [
+     "g0",
+     "ns-1"
+    ],
+    "n-2": [
+     "n-1"
+    ],
+    "ns-2": [
+     "ns-1"
+    ]
+   }
+  },
+  {
+   "caption": "第 3 步：连续第 3 步正常，successful 等于 growth_interval：S 翻倍到 2¹⁷，n 归零。",
+   "code": "if (successful == growth_interval) {",
+   "show": [
+    "l-3",
+    "S-3",
+    "g-3",
+    "b-3",
+    "f-3",
+    "o-3",
+    "n-3",
+    "ns-3"
+   ],
+   "move": {
+    "S-3": "ns-2"
+   },
+   "merge": {
+    "g-3": [
+     "g0",
+     "ns-2"
+    ],
+    "n-3": [
+     "n-2"
+    ],
+    "ns-3": [
+     "ns-2"
+    ]
+   }
+  },
+  {
+   "caption": "第 4 步：用 S = 2¹⁷，小梯度变成 2⁻¹¹；但这一步最大的梯度是 0.75，乘上去 98304 > 65504，FP16 里成了 inf。found_inf = 1，.item() 读到非 0，跳过 optimizer.step，权重不动。",
+   "code": "if not sum(v.item() for v in optimizer_state[\"found_inf_per_device\"].values()):",
+   "show": [
+    "l-4",
+    "S-4",
+    "g-4",
+    "b-4",
+    "f-4",
+    "o-4"
+   ],
+   "move": {
+    "S-4": "ns-3"
+   },
+   "merge": {
+    "g-4": [
+     "g0",
+     "ns-3"
+    ]
+   }
+  },
+  {
+   "caption": "同一步的 update()：found_inf 非 0，S 乘 backoff 0.5 回到 2¹⁶，n 清零。",
+   "code": "*current_scale = (*current_scale)*backoff_factor;",
+   "show": [
+    "n-4",
+    "ns-4"
+   ],
+   "merge": {
+    "n-4": [
+     "n-3"
+    ],
+    "ns-4": [
+     "ns-3"
+    ]
+   }
+  },
+  {
+   "caption": "第 5 步：S = 2¹⁶ 下正常，n = 1。",
+   "code": "auto successful = (*growth_tracker) + 1;",
+   "show": [
+    "l-5",
+    "S-5",
+    "g-5",
+    "b-5",
+    "f-5",
+    "o-5",
+    "n-5",
+    "ns-5"
+   ],
+   "move": {
+    "S-5": "ns-4"
+   },
+   "merge": {
+    "g-5": [
+     "g0",
+     "ns-4"
+    ],
+    "n-5": [
+     "n-4"
+    ],
+    "ns-5": [
+     "ns-4"
+    ]
+   }
+  },
+  {
+   "caption": "第 6 步：正常，n = 2。",
+   "code": "auto successful = (*growth_tracker) + 1;",
+   "show": [
+    "l-6",
+    "S-6",
+    "g-6",
+    "b-6",
+    "f-6",
+    "o-6",
+    "n-6",
+    "ns-6"
+   ],
+   "move": {
+    "S-6": "ns-5"
+   },
+   "merge": {
+    "g-6": [
+     "g0",
+     "ns-5"
+    ],
+    "n-6": [
+     "n-5"
+    ],
+    "ns-6": [
+     "ns-5"
+    ]
+   }
+  },
+  {
+   "caption": "第 7 步：又连续 3 步正常，S 再翻倍到 2¹⁷。S 就这样锯齿形地试探上限；真实 growth_interval 是 2000，翻倍要隔 2000 步。",
+   "code": "if (successful == growth_interval) {",
+   "show": [
+    "l-7",
+    "S-7",
+    "g-7",
+    "b-7",
+    "f-7",
+    "o-7",
+    "n-7",
+    "ns-7"
+   ],
+   "move": {
+    "S-7": "ns-6"
+   },
+   "merge": {
+    "g-7": [
+     "g0",
+     "ns-6"
+    ],
+    "n-7": [
+     "n-6"
+    ],
+    "ns-7": [
+     "ns-6"
+    ]
+   }
+  }
+ ]
+}
