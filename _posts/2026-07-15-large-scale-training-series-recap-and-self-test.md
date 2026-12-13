@@ -93,7 +93,7 @@ Table: 本文的章节安排
 
 **核心问题**：一个 bf16 参数在 Megatron 里存在哪里、什么时候被 all-gather、什么时候被释放、它的 fp32 主副本在哪张卡上？
 
-**结论**：Megatron 从模型结构出发组织代码——TP 切矩阵、PP 切层。一个 DP 副本内的全部 bf16 参数拍进 `_ParamAndGradBuffer` 的连续内存、从不释放；梯度经 DDP hook 累加进 `main_grad`（默认 fp32），bucket 满了就 reduce-scatter；`DistributedOptimizer` 按字节区间把 fp32 主参数与优化器状态切成 $$1/N_d$$，更新完分片后由 `step_with_ready_grads()` → `start_param_sync()` 发起 all-gather，把更新过的 bf16 参数拼回 buffer。进程组由 `RankGenerator(order="tp-cp-ep-dp-pp")` 枚举填进全局变量。
+**结论**：Megatron 从模型结构出发组织代码——TP 切矩阵、PP 切层。一个 DP 副本内的全部 bf16 参数拍进 `_ParamAndGradBuffer` 的连续内存、从不释放；梯度经 DDP hook 累加进 `main_grad`（默认 fp32），bucket 满了就 reduce-scatter；`DistributedOptimizer` 按字节区间把 fp32 主参数与优化器状态切成 $$1/N_d$$，更新完分片后拷回 param_data；`overlap_param_gather` 下 all-gather 推迟到下一 step 的前向 pre-hook 里逐 bucket 发起，把更新过的 bf16 参数拼回 buffer。进程组由 `RankGenerator(order="tp-cp-ep-dp-pp")` 枚举填进全局变量。
 
 **必记**：
 

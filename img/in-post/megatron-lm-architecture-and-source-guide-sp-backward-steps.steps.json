@@ -1,0 +1,82 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "caption": "反向开始时 rank 0 手里有：前向存下的输入序列分片 X0（只有本 rank 的 2 行）、权重 W0、上一层传回的 grad_output G0 [4×2]，以及 main_grad 里前面 micro-batch 累加的值。",
+   "code": "input, weight = ctx.saved_tensors",
+   "show": [
+    "x0",
+    "w0",
+    "g0",
+    "m0"
+   ]
+  },
+  {
+   "caption": "wgrad 要完整序列的输入，先在 TP 组里异步 all-gather：X0、X1 沿序列维拼成 total_input [4×2]。async_op=True，计算 stream 不等它。",
+   "code": "handle = dist_all_gather_func(",
+   "show": [
+    "gath"
+   ],
+   "merge": {
+    "gath": [
+     "x0",
+     "x1"
+    ]
+   }
+  },
+  {
+   "caption": "同时在计算 stream 上算 dgrad：grad_input = G0 @ W0 = [[1, 0], [1, 1], [2, 1], [0, 0]]。dgrad 不需要完整输入，所以能与 all-gather 重叠；CUDA_DEVICE_MAX_CONNECTIONS=1 保证 all-gather 排在 GEMM 前面先上 GPU。",
+   "code": "grad_input = grad_output.matmul(weight)",
+   "show": [
+    "dg"
+   ],
+   "merge": {
+    "dg": [
+     "g0",
+     "w0"
+    ]
+   }
+  },
+  {
+   "caption": "dgrad 算完，wgrad 要用 total_input，计算 stream 在这里等 all-gather 完成。",
+   "code": "handle.wait()",
+   "show": [
+    "w1"
+   ]
+  },
+  {
+   "caption": "grad_input 只是本 rank 那一半输出列的贡献，异步 reduce-scatter：两个 rank 的 grad_input 相加，rank 0 拿第 0–1 行 [[3, 0], [1, 2]]，正好是自己的序列分片。",
+   "code": "handle = dist_reduce_scatter_func(",
+   "show": [
+    "rs"
+   ],
+   "merge": {
+    "rs": [
+     "dg",
+     "d1"
+    ]
+   }
+  },
+  {
+   "caption": "reduce-scatter 跑的同时算 wgrad：G0.t() @ total_input = [[3, 2], [2, 1]]，由 wgrad_gemm_accum_fp32 直接累加进 main_grad，[[1, 0], [0, 1]] → [[4, 2], [2, 2]]，不生成 weight.grad。",
+   "code": "fused_weight_gradient_mlp_cuda.wgrad_gemm_accum_fp32(",
+   "show": [
+    "wg"
+   ],
+   "merge": {
+    "wg": [
+     "g0",
+     "gath",
+     "m0"
+    ]
+   }
+  },
+  {
+   "caption": "最后等 reduce-scatter 完成，返回 sub_grad_input [2×2] 作为输入的梯度，交给上一层继续反向。",
+   "code": "return (sub_grad_input, grad_weight, grad_bias, None, None, None, None, None, None)",
+   "show": [
+    "w2"
+   ]
+  }
+ ]
+}

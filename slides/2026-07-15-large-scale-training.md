@@ -192,7 +192,7 @@ Llama 3 论文（Dubey et al. 2024）Table 5 给的 405B 配置是**两档**，�
 
 <aside class="notes" markdown="1">
 原文 /megatron-lm-architecture-and-source-guide.html。
-参数 all-gather 不是在 `optimizer.zero_grad()` 里发的：`DistributedOptimizer.step_with_ready_grads()` 更新完主参数分片后调 `model_chunk.start_param_sync()`（分布式优化器只管自己那部分 bucket group 时走 `start_param_sync_for_bucket_group_subset()`），`overlap_param_gather=True` 时异步发起、逐 bucket group 接力；**等待**在下一 step 前向的 `DistributedDataParallel._make_forward_pre_hook()` 里按参数调 `finish_param_sync()`，所以下一 step 能边算边收。
+参数 all-gather 既不在 `optimizer.zero_grad()` 里发，`overlap_param_gather=True` 时也不在 step 里发：`DistributedOptimizer.step_with_ready_grads()` 的 `should_sync_params` 为 False，只把主参数分片拷回 param_data。下一 step 前向的 `DistributedDataParallel._make_forward_pre_hook()` 按参数调 `finish_param_sync()`：第一个 bucket 还没发就当场发出并等完，再异步发 `next_param_gather_bucket_group`（倒序链接），之后逐 bucket 接力，所以下一 step 能边算边收。不开 overlap 时才由 `start_param_sync_for_bucket_group_subset()` 在 step 里同步 all-gather。
 </aside>
 
 <!-- v -->
@@ -209,11 +209,31 @@ flowchart LR
     G["<b>finalize_model_grads()</b>"]
     H["<b>optimizer.step()</b>"]
     C --> E --> FB --> G --> H
-    H -.->|"下一 step 的前向 pre-hook 才等这次 all-gather"| FB
+    H -.->|"all-gather 留给下一 step 的前向 pre-hook 发出并等"| FB
 ```
 
 <aside class="notes" markdown="1">
 三个核心对象都在 `setup_model_and_optimizer()` 里诞生：TP 分片参数、`_ParamAndGradBuffer` 的两段连续内存、按字节区间切开的 fp32 主参数分片。`train()` 把 `no_sync` / `start_grad_sync` / `start_param_sync` / `finalize_model_grads` 四个回调挂到 `config` 上，调度函数只认这四个回调。进程组由 `initialize_model_parallel()` 里的 `RankGenerator(order="tp-cp-ep-dp-pp")` 一次填进模块级全局变量。
+</aside>
+
+<!-- v -->
+
+### bucket 接力：反向里 reduce-scatter，下一 step 前向里 all-gather
+
+![最后一个 micro-batch 反向里逐 bucket 发 reduce-scatter，下一 step 前向里逐 bucket 接力 all-gather](/img/in-post/megatron-lm-architecture-and-source-guide-bucket-relay-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /megatron-lm-architecture-and-source-guide.html 六.4，原文里这张图可以逐步播放。buffer toy 的 WL / W2 / W1 共 22 个元素、DP = 2，bucket_size 取 4 切成 bucket0 = WL [0,12)、bucket1 = W2 [12,16)、bucket2 = W1 [16,22)。反向依次算 WL、W2、W1，每个 bucket 收齐就异步 reduce-scatter，与后面层的反向重叠；rank0 拿 [0,6)、[12,14)、[16,19) 共 11 个元素，step 只更新这 11 个、不发 all-gather。下一 step W1 的 pre-hook 发现 bucket2 未发，当场发出并等完，再异步发 bucket1；W2 的 pre-hook 等 bucket1 再发 bucket0。
+</aside>
+
+<!-- v -->
+
+### 开 SP 时列切层的反向：两段通信各藏在一个 GEMM 后面
+
+![开 sequence parallel 时列切线性层的反向：all-gather 与 dgrad 重叠、reduce-scatter 与 wgrad 重叠](/img/in-post/megatron-lm-architecture-and-source-guide-sp-backward-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /megatron-lm-architecture-and-source-guide.html 六.2，原文里这张图可以逐步播放。TP = 2、每 rank 序列分片 2 行、隐维 2：异步 all-gather 输入得到 4×2 的 total_input，同时算 dgrad G0 @ W0；等完后异步 reduce-scatter 两个 rank 的 dgrad，rank 0 拿第 0–1 行 [[3,0],[1,2]]，同时 wgrad G0.t() @ total_input = [[3,2],[2,1]] 直接累加进 main_grad，[[1,0],[0,1]] → [[4,2],[2,2]]。两处都靠 CUDA_DEVICE_MAX_CONNECTIONS=1 让通信 kernel 先入队。
 </aside>
 
 <!-- v -->

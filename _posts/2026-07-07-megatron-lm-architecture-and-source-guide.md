@@ -310,6 +310,10 @@ Table: Megatron Core 的目录地图：文件、主要对象与本文对应位�
 
 2、`LinearWithGradAccumulationAndAsyncCommunication` 这个 `autograd.Function` 的名字点出了 Megatron 的两个优化：**梯度累积融合**（`gradient_accumulation_fusion`，权重梯度直接累加进一个外部 fp32 buffer `weight.main_grad`，而不是先生成 `weight.grad` 再加）和**异步通信**（反向里对输入的梯度 all-reduce 与对权重的梯度 GEMM 重叠）。`main_grad` 这个属性是下一节 DDP 与 buffer 的接口：它是 `_ParamAndGradBuffer` 里一段 fp32 内存的视图。
 
+开 sequence parallel 时（本篇的 run.sh 就开了），列切层的前向只存了本 rank 的序列分片，反向分两段重叠：异步 all-gather 输入的同时算 dgrad GEMM；等 all-gather 完，异步 reduce-scatter dgrad 的同时把 wgrad GEMM 直接累加进 `main_grad`。两处都靠 `CUDA_DEVICE_MAX_CONNECTIONS=1` 保证通信 kernel 先于后面的 GEMM 入队。
+
+{% include anim.html name="megatron-lm-architecture-and-source-guide-sp-backward-steps" title="开 sequence parallel 时列切线性层反向的两段重叠逐步演示（缩小为 TP = 2、s = 2、h = 2）" %}
+
 
 
 ### 3. DDP 与 ParamAndGradBuffer：两段连续内存
@@ -388,9 +392,11 @@ DistributedOptimizer 一个 step 的优化器部分，按先后是四步：
 1. `_copy_model_grads_to_main_grads()`：grad_data 里本 rank 那一段（reduce-scatter 的结果，fp32）→ 主参数分片的 `.grad`。
 2. inner `optimizer.step()`：Adam 更新 fp32 主参数分片与 m、v。
 3. `_copy_main_params_to_model_params()`：fp32 主参数分片 → param_data 里本 rank 那一段（转 bf16）。
-4. `step_with_ready_grads()` → `start_param_sync_for_bucket_group_subset()` → 每个 bucket group 的 `start_param_sync()`：all-gather bucket 的 param_data，各 rank 的 1/N_d 段拼成完整 bf16 参数。
+4. 不开 `overlap_param_gather` 时，`step_with_ready_grads()` → `start_param_sync_for_bucket_group_subset()` → 每个 bucket group 的 `start_param_sync()`：同步 all-gather bucket 的 param_data，各 rank 的 1/N_d 段拼成完整 bf16 参数。开了 `overlap_param_gather` 时 step 里不发 all-gather，见下一段。
 
-`start_param_sync()`（`_ParamAndGradBucketGroup`）在 `overlap_param_gather=True` 时异步发起：这一 step 的第一批 all-gather 由上一 step 的 `step_with_ready_grads()` 在更新完主参数分片后发出（`DistributedOptimizer.step_with_ready_grads()` 调 `model_chunk.start_param_sync()`，分布式优化器只管自己那部分 bucket group 时走 `start_param_sync_for_bucket_group_subset()`），之后每个 bucket group 的 all-gather 在前一个完成时接力发出，而**等待**发生在前向的 pre-hook 里——`DistributedDataParallel._make_forward_pre_hook()` 在一个 module 前向前对它的每个参数调用 `finish_param_sync()`，只等这个参数所在 bucket 的 all-gather。于是下一 step 的前向可以边算边收：算第一层时后面几层的参数还在路上。
+`overlap_param_gather=True` 时，`step_with_ready_grads()` 里的 `should_sync_params` 为 False，step 只把主参数分片拷回 param_data，不发 all-gather（源码注释说第一个 all-gather 在下一次 `zero_grad()` 里发，但 0.18.0 的 `zero_grad()` 并不发）。all-gather 推迟到下一 step 的前向：`DistributedDataParallel._make_forward_pre_hook()` 在一个 module 前向前对它的每个参数调用 `finish_param_sync()`。第一个 module 的参数所在 bucket 还没发（`param_gather_dispatched` 在上一 step 的 `finish_grad_sync()` 里清成 False），`finish_param_sync()` 就当场调 `start_param_sync()` 并等它完成；等完再异步发出 `next_param_gather_bucket_group` 的 all-gather。DDP 构造时按 bucket 倒序链接这条链（buffer 按反向顺序排，末尾的 bucket 放的是前几层），之后每个 bucket 的 all-gather 都在前一个等完时接力发出。于是前向可以边算边收：算第一层时第二层的参数还在路上。交错调度（VP）下默认 `align_param_gather`，由调度函数一开始对整个 model chunk 调 `start_param_sync()`；再加 `--overlap-param-gather-with-optimizer-step` 时，由 `ChainedOptimizer._step()` 在第一个优化器 step 完后发出。
+
+{% include anim.html name="megatron-lm-architecture-and-source-guide-bucket-relay-steps" title="最后一个 micro-batch 反向里逐 bucket 发 reduce-scatter、下一 step 前向里逐 bucket 接力 all-gather 的逐步演示（缩小为 22 个元素、3 个 bucket、DP = 2）" %}
 
 这里 fp32 主参数与 bf16 参数是**两份内存**：主参数分片是优化器私有的 fp32 拷贝，占 $$4N_{\text{local}}/N_d$$；bf16 参数是模型的、完整的、每张 DP 卡一份，占 $$2N_{\text{local}}$$。
 
@@ -419,12 +425,12 @@ rank0 all-gather 后 param_data sum=-4.6088
 | 时刻 | 事件 | 在哪里 |
 |---|---|---|
 | 初始化 | weight.data ← param_data[a:b] 视图（bf16，完整）<br/>weight.main_grad ← grad_data[a:b] 视图（fp32，完整，置零）<br/>主参数分片 ← weight 的视图[本 rank 段].clone().float()（fp32，1/N_d） | _ParamAndGradBuffer.__init__<br/>DistributedOptimizer._build_model_and_main_param_groups |
-| step i 前向 pre-hook | 等 weight 所在 bucket 的 all-gather 完成（step i-1 发出的） | DDP._make_forward_pre_hook → finish_param_sync |
+| step i 前向 pre-hook | 等 weight 所在 bucket 的 all-gather 完成（第一个 bucket 在这里当场发出，其余由前一个 bucket 等完时接力发出） | DDP._make_forward_pre_hook → finish_param_sync |
 | 前向 / 反向 × m 次 | GEMM 读 weight（bf16，完整，全程不释放）<br/>每次反向：dW 累加进 main_grad（fp32）；param.grad 立即丢弃 | LinearWithGradAccumulationAndAsyncCommunication / _make_backward_post_hook |
 | 最后一个 micro-batch | bucket 内梯度全部就位 → reduce-scatter grad_data<br/>本 rank 得到 grad_data[本 rank 段] 的归约结果 | _ParamAndGradBucketGroup.start_grad_sync（异步） |
 | finalize_model_grads | embedding 等跨 PP / 非 TP 参数的额外 all-reduce | distributed/finalize_model_grads.py |
-| optimizer.step | grad_data[本 rank 段] → 主参数分片.grad<br/>Adam 更新主参数分片、m、v（全部 fp32，1/N_d）<br/>主参数分片 → param_data[本 rank 段]（转 bf16）<br/>发起 param_data 的 all-gather（异步，逐 bucket 接力） | _copy_model_grads_to_main_grads<br/>_copy_main_params_to_model_params<br/>step_with_ready_grads → start_param_sync |
-| step i+1 前向 pre-hook | 等 all-gather 完成 → weight 又是完整、更新后的 bf16 |  |
+| optimizer.step | grad_data[本 rank 段] → 主参数分片.grad<br/>Adam 更新主参数分片、m、v（全部 fp32，1/N_d）<br/>主参数分片 → param_data[本 rank 段]（转 bf16）<br/>不发 all-gather，留给 step i+1 的前向 | _copy_model_grads_to_main_grads<br/>_copy_main_params_to_model_params<br/>step_with_ready_grads（should_sync_params 为 False） |
+| step i+1 前向 pre-hook | 发出并等 all-gather → weight 又是完整、更新后的 bf16 | finish_param_sync |
 
 Table: 一个 bf16 参数的一生：Megatron
 
@@ -475,10 +481,10 @@ pretrain()
 2. 调度函数不知道 DDP 的存在，它通过 `config` 上的四个回调（`no_sync_func`、`grad_sync_func`、`param_sync_func`、`finalize_model_grads_func`）与 DDP 交互，所以 `schedules.py` 能在没有 DDP 的场合（推理、测试）复用。
 3. `training_log()` 在 `--log-memory-to-tensorboard` 时直接读 `torch.cuda.memory_stats()` 的 `reserved_bytes.all.current`、`allocated_bytes.all.current`、`allocated_bytes.all.peak` 写 TensorBoard——本篇练手项目的 `probe_memory.py` 读的是同一组键。
 
-把第二点画成时序，重点看两处异步：reduce-scatter 在最后一个 micro-batch 的反向里发出、在 `finalize_model_grads` 里等；all-gather 在 `optimizer.step()` 里发出、在**下一个** step 的前向 pre-hook 里等。调度函数与 DDP 之间没有直接引用，只有四个回调和两个 hook：
+把第二点画成时序，重点看两处异步：reduce-scatter 在最后一个 micro-batch 的反向里发出、在 `finalize_model_grads` 里等；all-gather 不在 `optimizer.step()` 里发，到**下一个** step 第一个 module 的前向 pre-hook 里才发出并等，之后逐 bucket 接力。调度函数与 DDP 之间没有直接引用，只有四个回调和两个 hook：
 
 ```mermaid
-%% 图：Megatron train_step 的两处异步：reduce-scatter 在最后一个 micro-batch 的反向里发出，all-gather 在 step 里发出、下一 step 的前向 pre-hook 里等
+%% 图：Megatron train_step 的两处异步：reduce-scatter 在最后一个 micro-batch 的反向里发出，all-gather 在前向 pre-hook 里发出、逐 bucket 接力
 sequenceDiagram
     participant TS as train_step
     participant DOPT as DistributedOptimizer
@@ -487,13 +493,12 @@ sequenceDiagram
     participant NC as DP 组集合通信
     TS->>TS: model_chunk.zero_grad_buffer()
     TS->>DOPT: zero_grad()
-    DOPT->>DDP: start_param_sync()（第一个 bucket group）
-    DDP-)NC: all-gather param_data（异步，上一 step 已更新）
     TS->>SCH: forward_backward_func(...)
     loop m 个 micro-batch
         SCH->>DDP: no_sync_func()（非最后一个时只累加）
         SCH->>DDP: forward pre-hook: finish_param_sync()
-        DDP-->>NC: 只等该参数所在 bucket 的 all-gather
+        DDP-)NC: 本 bucket 未发则当场发 all-gather（第一个 module 的 bucket）
+        DDP-->>NC: 等本 bucket 的 all-gather，再异步发下一个 bucket 的
         SCH->>SCH: forward_step / backward_step
         SCH->>DDP: backward post-hook: main_grad += grad, register_grad_ready()
     end
@@ -504,8 +509,7 @@ sequenceDiagram
     SCH->>NC: finalize_model_grads: embedding 等跨组 all-reduce
     TS->>DOPT: step()
     DOPT->>DOPT: grad_data[本 rank 段] 拷入主参数.grad, Adam 更新, 拷回 param_data
-    DOPT->>DDP: step_with_ready_grads: start_param_sync()
-    DDP-)NC: all-gather param_data（异步，下一 step 的 pre-hook 才等）
+    Note over DOPT,NC: step_with_ready_grads：overlap_param_gather 下不发 all-gather，留给下一 step 的前向 pre-hook
 ```
 
 
@@ -549,7 +553,8 @@ steady:   input = recv_forward()                                            先�
           for i in range(num_microbatches_remaining):
             output = forward_step(input)
             output_grad = p2p_communicator.send_forward_recv_backward(output)     发前向、收反向合成一次通信
-            input, output = input_tensors.pop(0), output_tensors.pop(0)
+            input_tensors.append(input); output_tensors.append(output); deallocate_output_tensor(output)
+            input, output = input_tensors.pop(0), output_tensors.pop(0)                先进先出：取最早的一组做反向
             input_grad = backward_step(input, output, output_grad)
             input = p2p_communicator.send_backward_recv_forward(input_grad)        发反向、收前向合成一次通信
 cooldown: for i in range(num_warmup_microbatches):
@@ -563,7 +568,7 @@ cooldown: for i in range(num_warmup_microbatches):
 1. `deallocate_output_tensor()` 在 output 发出后把它的 storage 释放，只留一个空壳给 autograd 图——下游 stage 已经拿到数据，本地只需要在反向时接收梯度。这一步由 `ModelParallelConfig.deallocate_pipeline_outputs` 控制，默认关闭，`schedules.py` 里每次调用都带上这个开关。
 2. `custom_backward()` 绕过 `torch.autograd.backward` 对 output 形状的检查，直接调 `Variable._execution_engine.run_backward`，这样上面那个空壳才能作为反向的起点。
 
-梯度归约的时机由 `no_sync_func` 与 `enable_grad_sync()` 控制：非首 stage 在 cooldown 的最后一个反向才打开梯度同步，让 DP 的 reduce-scatter 落在气泡里。
+梯度归约的时机由 `no_sync_func`、`enable_grad_sync()` 与 `grad_sync_func` 控制。`grad_sync_func` 默认由 `align_grad_reduce` 设成 `model_chunk.start_grad_sync`。首 stage（或没有 `grad_sync_func` 时）在最后一个反向之前打开梯度同步，reduce-scatter 与这个反向重叠；非首 stage 的 cooldown 全程不同步，等 cooldown 跑完才 `enable_grad_sync()` 并调 `grad_sync_func`。这时前面的 stage 还在做最后几个反向，DP 的 reduce-scatter 落在这段气泡里。
 
 
 
