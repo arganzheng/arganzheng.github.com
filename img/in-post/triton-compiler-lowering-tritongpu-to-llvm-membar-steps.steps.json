@@ -1,0 +1,236 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "caption": "prologue 先发迭代 0 的两份拷贝：A0 写 %a 的第 0 块，记「写 A」= [0, 16384)；B0 写 [16384, 32768)，与 A 不相交，不插，也记下。async_commit_group 不报告 shared memory 读写。",
+   "code": "curBlockInfo.syncWriteSlices[slice].insert(op);",
+   "show": [
+    "ju-p1",
+    "r-p1",
+    "w-p1",
+    "ju-p2",
+    "r-p2",
+    "w-p2"
+   ],
+   "merge": {
+    "ju-p1": [
+     "ac-p1"
+    ],
+    "ju-p2": [
+     "ac-p2"
+    ]
+   }
+  },
+  {
+   "caption": "迭代 1 的 A 写 %a[1]。它由 memdesc_index 取出，没有 memdesc_subslice 的偏移，只能按整块 [0, 16384) 算，与记录里的「写 A」相交（WAW）→ 在它前面插 #1，清空记录，再记「写 A」。",
+   "code": "if (subsliceOffsets.empty() || other.subsliceOffsets.empty())",
+   "show": [
+    "bar1",
+    "barj1",
+    "bar1-r",
+    "bar1-w",
+    "ju-p3",
+    "r-p3",
+    "w-p3"
+   ],
+   "merge": {
+    "ju-p3": [
+     "ac-p3",
+     "w-p2"
+    ]
+   }
+  },
+  {
+   "caption": "迭代 1 的 B：记录里只剩「写 A」，[16384, 32768) 与 [0, 16384) 不相交，不插。记录变成「写 A、B」。",
+   "code": "if (!allocationInterval.intersects(other.allocationInterval))",
+   "show": [
+    "ju-p4",
+    "r-p4",
+    "w-p4"
+   ],
+   "merge": {
+    "ju-p4": [
+     "ac-p4",
+     "w-p3"
+    ]
+   }
+  },
+  {
+   "caption": "async_wait 带 MemWaitOpTrait。往后找：下一条有副作用的 op 是 local_load，中间没有 barrier 或别的 wait，于是在 wait 之后插 #2，清空记录。",
+   "code": "if (op->hasTrait<mlir::OpTrait::MemWaitOpTrait>() &&",
+   "show": [
+    "ju-p5",
+    "r-p5",
+    "w-p5",
+    "bar2",
+    "barj2",
+    "bar2-r",
+    "bar2-w"
+   ],
+   "merge": {
+    "ju-p5": [
+     "ac-p5",
+     "w-p4"
+    ]
+   }
+  },
+  {
+   "caption": "Prefetch 的预取：local_load 读 %a、%b 的 K 子块 0。记录为空，不插，记「读 A、B」。scf.for 把这份记录带进循环体入口。",
+   "code": "curBlockInfo.syncReadSlices[slice].insert(op);",
+   "show": [
+    "ju-p6",
+    "r-p6",
+    "w-p6"
+   ],
+   "merge": {
+    "ju-p6": [
+     "ac-p6"
+    ]
+   }
+  },
+  {
+   "caption": "循环体第一遍：入口带着「读 A、B」。开头的 async_wait 后面先遇到 local_load → 后插 #3、清空；再记子块 1 的「读 A、B」。tt.dot 的操作数在寄存器里，不碰 shared memory。",
+   "code": "builder->setInsertionPointAfter(op);",
+   "show": [
+    "ju-l1",
+    "r-l1",
+    "w-l1",
+    "bar3",
+    "barj3",
+    "bar3-r",
+    "bar3-w",
+    "ju-l2",
+    "r-l2",
+    "w-l2"
+   ],
+   "merge": {
+    "ju-l1": [
+     "ac-l1",
+     "r-p6"
+    ],
+    "ju-l2": [
+     "ac-l2"
+    ]
+   }
+  },
+  {
+   "caption": "发迭代 i+2 的 A，写回本轮刚读完的那块缓冲：「写 A」与记录里的「读 A」相交（WAR）→ 前插 #4、清空，记「写 A」。",
+   "code": "isIntersected(syncReadSlices, other.syncWriteSlices,",
+   "show": [
+    "bar4",
+    "barj4",
+    "bar4-r",
+    "bar4-w",
+    "ju-l3",
+    "r-l3",
+    "w-l3"
+   ],
+   "merge": {
+    "ju-l3": [
+     "ac-l3",
+     "r-l2"
+    ]
+   }
+  },
+  {
+   "caption": "B 的 async_copy：记录里只剩「写 A」，B 的区间与 A 不相交，不插。循环体里覆盖缓冲之前的 WAR barrier 只有 #4 这 1 个。",
+   "code": "return Start < R.End && R.Start < End;",
+   "show": [
+    "ju-l4",
+    "r-l4",
+    "w-l4"
+   ],
+   "merge": {
+    "ju-l4": [
+     "ac-l4",
+     "w-l3"
+    ]
+   }
+  },
+  {
+   "caption": "第二个 async_wait 后面同样先遇到 local_load → 后插 #5、清空。",
+   "code": "insertBarrier(op, builder);",
+   "show": [
+    "ju-l5",
+    "r-l5",
+    "w-l5",
+    "bar5",
+    "barj5",
+    "bar5-r",
+    "bar5-w"
+   ],
+   "merge": {
+    "ju-l5": [
+     "ac-l5",
+     "w-l4"
+    ]
+   }
+  },
+  {
+   "caption": "预取下一迭代的子块 0，记「读 A、B」；scf.yield 把它流回入口，与进入时的记录合并后再扫一遍：两个 wait 的下一条已是 #3、#5，#4 也已在 async_copy 前面，不再插；输出不变，到达不动点。",
+   "code": "if (containsLocalBarrier(next) ||",
+   "show": [
+    "ju-l6",
+    "r-l6",
+    "w-l6",
+    "ju-l7",
+    "r-l7",
+    "w-l7"
+   ],
+   "merge": {
+    "ju-l6": [
+     "ac-l6"
+    ],
+    "ju-l7": [
+     "ac-l7"
+    ]
+   }
+  },
+  {
+   "caption": "循环之后的 async_wait {num = 0}：下一条 local_dealloc 有 Free 效果，不算同步点也不是无副作用，于是后插 #6、清空。",
+   "code": "if (isa<RegionBranchOpInterface>(next) || !isMemoryEffectFree(next))",
+   "show": [
+    "ju-e1",
+    "r-e1",
+    "w-e1",
+    "bar6",
+    "barj6",
+    "bar6-r",
+    "bar6-w"
+   ],
+   "merge": {
+    "ju-e1": [
+     "ac-e1",
+     "r-l7"
+    ]
+   }
+  },
+  {
+   "caption": "local_dealloc 只有 Free 效果，不记。convert_layout 的 scratch [0, 16384) 与 A 同地址，但记录已空，前面不插；它的 lowering 分 2 轮，自己发 3 个（#7–#9）。合计 6 + 3 = 9 个。",
+   "code": "emitBarrier();",
+   "show": [
+    "ju-e2",
+    "r-e2",
+    "w-e2",
+    "ju-e3",
+    "r-e3",
+    "w-e3",
+    "cvt0",
+    "cvt1",
+    "cvt2",
+    "total"
+   ],
+   "merge": {
+    "ju-e2": [
+     "ac-e2"
+    ],
+    "ju-e3": [
+     "ac-e3"
+    ],
+    "cvt0": [
+     "ac-e3"
+    ]
+   }
+  }
+ ]
+}

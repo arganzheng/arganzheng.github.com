@@ -13,7 +13,7 @@ TTGIR 是一种"每个 op 作用在整个 tile 上"的 IR：`tt.load` 加载一�
 
 总纲对这一篇提出的核心问题是：
 
-> **TTGIR 里没有一处写 `bar.sync`，生成的 PTX 里却有十几个。每一个是哪个分析、根据什么信息插进去的？[^q0] 一个 `tt.reduce` 沿 axis=1 规约 `[128, 64]` 的张量，下降后哪一部分是寄存器内加法、哪一部分是 `shfl.sync`、哪一部分要经过 shared memory——这由什么决定？[^q1]**
+> **TTGIR 里没有一处写 `bar.sync`，生成的 PTX 里却有将近十个。每一个是哪个分析、根据什么信息插进去的？[^q0] 一个 `tt.reduce` 沿 axis=1 规约 `[128, 64]` 的张量，下降后哪一部分是寄存器内加法、哪一部分是 `shfl.sync`、哪一部分要经过 shared memory——这由什么决定？[^q1]**
 
 ## 一、总览
 
@@ -42,7 +42,7 @@ flowchart TB
     subgraph GA["两个分析（第八、九章）"]
         direction TB
         C8["<b>AllocateSharedMemory（第八章）</b><br/>• 活跃区间与干涉图<br/>• matmul 的 32 KB 怎么来"]
-        C9["<b>Membar（第九章）</b><br/>• 读写区间相交就插 barrier<br/>• matmul 的 10 个 barrier"]
+        C9["<b>Membar（第九章）</b><br/>• 读写区间相交就插 barrier<br/>• matmul 的 9 个 barrier"]
         C8 -->|"有了偏移，才知道谁和谁重叠"| C9
     end
     C3 -->|"机制用到每个 op 上"| C4
@@ -444,19 +444,21 @@ void MembarAnalysis::update(Operation *op, BlockInfo *blockInfo, ...) {
 
 控制流：分析在**虚拟块**上跑不动点——`scf.for` 的循环体末尾的状态要流回开头（上一轮末尾写的、这一轮开头读，中间要 barrier），`scf.if` 的两个分支合并取并集。`RegionBranchOpInterface` 提供后继关系（[《MLIR（上）》](/mlir-ir-structure-dialects-and-ods.html) §六）。
 
-### 3. matmul 的 10 个 barrier
+### 3. matmul 的 9 个 barrier
 
-`@llvm.nvvm.barrier.cta.sync.aligned.all` 在 matmul 的 LLVM IR 里出现 10 次。来源分类：
+按 `Membar.cpp` 与各 op 的 lowering 推导，`@llvm.nvvm.barrier.cta.sync.aligned.all` 在 matmul 的 LLVM IR 里出现 9 次。来源分类：
 
 | 位置 | 个数 | 触发规则 |
 |---|---|---|
 | 每个 `async_wait` 之后 | prologue 1 + 循环体 2 + 收尾 1 | ② `MemWaitOpTrait`：`cp.async.wait.group` 只保证**本线程**发出的拷贝完成，其他线程写进同一缓冲的数据要 barrier 才可见；`ldmatrix` 读的是整个 tile |
 | prologue 里迭代 1 的 A `async_copy` 之前 | 1 | ④ WAW：迭代 0 与迭代 1 写的是同一个 `local_alloc` 的两个缓冲，`memdesc_index` 的切片不带偏移信息，按整块算相交；插完记录清空，B 的 `async_copy` 不再插 |
-| 循环体里 `async_copy` 覆盖缓冲之前 | 若干 | ④ WAR：本轮的 `ldmatrix` 读过这段区间（记录里有读），随后的 `cp.async` 要写同一区间——所有线程读完才能覆盖 |
+| 循环体里 A 的 `async_copy` 覆盖缓冲之前 | 1 | ④ WAR：本轮的 `ldmatrix` 读过这段区间（记录里有读），随后的 `cp.async` 要写同一区间——所有线程读完才能覆盖；插完记录清空，B 的 `async_copy` 与 A 区间不相交，不再插 |
 | epilogue `convert_layout` 内部 | 3 | lowering 自己发（`emitBarrier`），不经 `Membar`：两轮里每轮写与读之间 1 个，两轮之间 1 个。写之前不用再插：收尾 `async_wait` 后的 barrier 已经清空记录，流水线缓冲（同地址）的读不在里面 |
 | `local_dealloc` 附近 | — | 释放不插 barrier；释放后地址被复用的写会与之前还没同步的读 WAR，本例没有这样的读 |
 
-Table: matmul 里 10 个 barrier 的来源
+Table: matmul 里 9 个 barrier 的来源
+
+{% include anim.html name="triton-compiler-lowering-tritongpu-to-llvm-membar-steps" title="Membar 扫描 matmul 的 TTGIR、插出 9 个 barrier 的逐步演示" %}
 
 这些 barrier **一个都不在 TTGIR 里**：`convert_layout` 内部的由 lowering 发，其余由 `Membar` 推出。`Membar` 不知道 `cp.async` 或 `ldmatrix` 是什么，它只看 `MemoryEffectsOpInterface` 报告的读写区间——[《MLIR（上）》](/mlir-ir-structure-dialects-and-ods.html)讲的接口再一次让分析与 op 解耦。代价是保守：两个不同 warp 各自读写自己那一片的情况它也会插（它不做 warp 级的所有权分析），Triton 有一个 `canSkipBarSync` 回调（`TritonGPUToLLVM.cpp` 传给 `ModuleMembarAnalysis`）处理少数已知安全的模式，warp specialization 的分区之间则改用 mbarrier 而不是 `bar.sync`。
 
@@ -469,7 +471,7 @@ Table: matmul 里 10 个 barrier 的来源
 5. `dot`：按 fragment 索引从 struct 挑元素、打包成 i32、发 `mma.sync` 内联汇编（约束 `0,1,2,3` 让累加器就地）；`local_load` 到 `#dot_op` 用 `ldmatrix`（`.trans` 折转置），地址由 `#dot_op` 与 `#shared` 的 LL 复合算出；`wgmma` 用 64 位矩阵描述符，`tcgen05` 单线程发出。
 6. `convert_layout` 三条路：寄存器重排零指令；warp 内若干轮 `shfl.idx`；否则经 shared memory，中间布局由 LL 搜索得到无 bank conflict 的 swizzle，多轮之间 barrier。
 7. `AllocateSharedMemory`：收集显式缓冲与 op 的 scratch，Liveness 算活跃区间，`calculateStarts` 定初始 offset（不同时活跃的复用地址），干涉图 first-fit 着色把还冲突的挪开；`allocation.offset` 与 `ttg.shared`。matmul 的流水线缓冲 32 KB、epilogue scratch 16 KB、不重叠、总量 32 KB。
-8. `Membar`：沿程序顺序（虚拟块上的不动点）维护自上一个 barrier 以来的读写区间，新访问与之 RAW / WAR / WAW 相交就在前面插 `gpu.barrier`；`MemWaitOpTrait` 的 op 后也插，除非访存之前还有同步点。matmul 的 10 个 barrier 由此推出，只有 `convert_layout` 内部的由 lowering 自己发。
+8. `Membar`：沿程序顺序（虚拟块上的不动点）维护自上一个 barrier 以来的读写区间，新访问与之 RAW / WAR / WAW 相交就在前面插 `gpu.barrier`；`MemWaitOpTrait` 的 op 后也插，除非访存之前还有同步点。matmul 的 9 个 barrier 由此推出，只有 `convert_layout` 内部的由 lowering 自己发。
 
 LLVM 方言的 MLIR 经 `translateModuleToLLVMIR` 变成 LLVM IR、过 `-O3`、由 NVPTX 后端变成 PTX、由 `ptxas` 变成 cubin——[《LLVM》](/llvm-the-shared-backend-and-nvptx.html)已讲过这三步的机制。《Triton 编译器（七）》讲剩下的部分：Triton 编译流水线在 Python 侧的**组织**——`compile()` 的阶段循环、缓存 key 的每一个成分、`.json` 元数据里每个字段的来源与用途、生成的 C launcher 怎样把 Python 参数变成 `cuLaunchKernel`、`CompiledKernel` 的加载与 `n_regs / n_spills`；`TRITON_KERNEL_OVERRIDE` 与 `TRITON_KERNEL_DUMP`；然后把 AMD 后端（`third_party/amd`）的流水线并排放在旁边：同一个 TTIR、不同的 layout（`#mfma`）、不同的 pass 列表、`llc` 直出 ISA 与 `hsaco`。
 
@@ -513,6 +515,6 @@ LLVM 方言的 MLIR 经 `translateModuleToLLVMIR` 变成 LLVM IR、过 `-O3`、�
    行优先的中间布局在写或读的一侧几乎必然有 bank conflict：源 layout 下同一时刻 32 个 lane 写的元素若落在同一列（如 `#mma` 的 lane 高 3 位管行），行优先存放让它们的地址相差整行、落在同一个 bank，写被串行化 8 倍；目标 layout 的读同理。`optimalSwizzling` 在 LL 上求一个 swizzle（本质是在 GF(2) 上找一个线性变换，使源的 lane 位与目标的 lane 位映到的 bank 位都是满秩的），让写和读两侧 32 个 lane 各落在 32 个不同 bank——[《layout 系统与 Linear Layout》](/triton-compiler-layouts-and-linear-layout.html) §四.7 说的"LL 可以被程序搜索、CuTe 靠人选"的具体例子。
    </details>
 
-[^q0]: 除了 `convert_layout`、`reduce`、`scan`、`gather`、`histogram`、原子操作等 op 的 lowering 在内部发的，全部由 **`Membar` 分析**（`lib/Analysis/Membar.cpp`，在 `TritonGPUToLLVM` pass 开头运行）插入，依据两样信息：`AllocateSharedMemory` 给每个缓冲 / scratch 的 `[offset, offset + size)` 区间，和每个 op 通过 `MemoryEffectsOpInterface` 报告的对 shared memory 的读 / 写。算法沿程序顺序（虚拟块上的不动点，`scf.for` 末尾状态流回开头）维护"自上一个 barrier 以来读过、写过哪些区间"，新 op 的访问与之 RAW（先写后读）、WAR（先读后写）或 WAW 相交就在它之前插 `gpu.barrier`（→ `bar.sync 0`）；带 `MemWaitOpTrait` 的 op（`async_wait`、`wait_barrier`）之后，只要在下一次访存之前没有别的同步点就插——因为 `cp.async.wait.group` 只保证本线程自己的拷贝完成，其他线程搬的部分要 barrier 才可见。matmul 的 10 个：每个 `async_wait` 后一个（prologue、循环体两处、收尾），prologue 里迭代 1 的 A `async_copy` 之前一个（WAW），循环体里 `cp.async` 覆盖本轮 `ldmatrix` 刚读过的缓冲之前（WAR），epilogue `convert_layout` 内部由 lowering 发 3 个（两轮，每轮写读之间、两轮之间）；它的 scratch 与流水线缓冲**同地址**（`AllocateSharedMemory` 复用），但收尾 `async_wait` 后的 barrier 已清空记录，写之前不用再插。详见[第八章](#八allocatesharedmemory)与[第九章](#九membar)。
+[^q0]: 除了 `convert_layout`、`reduce`、`scan`、`gather`、`histogram`、原子操作等 op 的 lowering 在内部发的，全部由 **`Membar` 分析**（`lib/Analysis/Membar.cpp`，在 `TritonGPUToLLVM` pass 开头运行）插入，依据两样信息：`AllocateSharedMemory` 给每个缓冲 / scratch 的 `[offset, offset + size)` 区间，和每个 op 通过 `MemoryEffectsOpInterface` 报告的对 shared memory 的读 / 写。算法沿程序顺序（虚拟块上的不动点，`scf.for` 末尾状态流回开头）维护"自上一个 barrier 以来读过、写过哪些区间"，新 op 的访问与之 RAW（先写后读）、WAR（先读后写）或 WAW 相交就在它之前插 `gpu.barrier`（→ `bar.sync 0`）；带 `MemWaitOpTrait` 的 op（`async_wait`、`wait_barrier`）之后，只要在下一次访存之前没有别的同步点就插——因为 `cp.async.wait.group` 只保证本线程自己的拷贝完成，其他线程搬的部分要 barrier 才可见。matmul 的 9 个：每个 `async_wait` 后一个（prologue、循环体两处、收尾），prologue 里迭代 1 的 A `async_copy` 之前一个（WAW），循环体里 A 的 `cp.async` 覆盖本轮 `ldmatrix` 刚读过的缓冲之前一个（WAR；B 的区间与 A 不相交，不插），epilogue `convert_layout` 内部由 lowering 发 3 个（两轮，每轮写读之间、两轮之间）；它的 scratch 与流水线缓冲**同地址**（`AllocateSharedMemory` 复用），但收尾 `async_wait` 后的 barrier 已清空记录，写之前不用再插。详见[第八章](#八allocatesharedmemory)与[第九章](#九membar)。
 
 [^q1]: 由**规约维在输入 layout 的 Linear Layout 里落在哪些输入位**决定，`ReduceOpToLLVM` 分三级：落在 `register` 位的部分 → `reduceWithinThreads`，本线程持有的同一行元素直接用 combine 函数折叠（纯寄存器加法）；落在 `lane` 位的部分 → `reduceWithinWarps`，每一位一次 `shfl.sync.bfly`（偏移就是该位的值：16、8、4、2、1）加一次 combine；落在 `warp` 位的部分 → 每个 warp 的部分结果写 shared memory、barrier、读回再规约，scratch 大小 = 部分结果数 × 元素大小。`[128, 64]` 沿 axis = 1：若是默认 `#blocked`（lane 5 位与 warp 1 位管列、寄存器管行）则线程内 0 次、shuffle 5 次、跨 warp 一次；若是 `#mma<{[2, 2]}>`（列由寄存器 3 位、lane 2 位、warp 1 位管）则 7 次加、2 次 shuffle、一次 shared memory 交换。实测 rowsum（1024 元素、`#blocked<{[4], [32], [4]}>`）：7 次 `fadd`、5 次 `shfl.sync.bfly`、16 字节 scratch、2 个 barrier。`OptimizeThreadLocality` 的目的就是把规约维挪进 `register` 位。详见[第五章](#五reduce)。

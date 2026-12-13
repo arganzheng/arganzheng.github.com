@@ -388,13 +388,23 @@ def add(x_ptr, y_ptr, n, BLOCK: tl.constexpr):
 | kernel | 生成的指令 |
 |---|---|
 | rowsum | 7 加 + 5 shuffle + 16 字节 |
-| matmul | 64 条 `mma.sync`、26 条 `ldmatrix`、24 条 `cp.async`、10 个 barrier |
+| matmul | 64 条 `mma.sync`、26 条 `ldmatrix`、24 条 `cp.async`、9 个 barrier |
 | shared memory | 流水线缓冲 32 KB、epilogue scratch 16 KB，生命期不重叠 → `ttg.shared = 32768` 不是 48 KB |
 
 <aside class="notes" markdown="1">
 原文 /triton-compiler-lowering-tritongpu-to-llvm.html。
 结论原文：张量 → 每线程 struct；`applyLinearLayout` 把基向量 XOR 成地址算术；`load` 按 `vec` 发谓词 `ld.global.vN`；`reduce` 三级由规约维落在 register / lane / warp 位决定；`convert_layout` 三条路；`AllocateSharedMemory` **着色复用**；`Membar` 区间相交插 barrier——**TTGIR 里一个 barrier 都没有**。
 补充要点：`mma.sync` 是内联汇编——LLVM 对它无知（见《LLVM》那一篇）
+</aside>
+
+<!-- v -->
+
+### Membar 怎样插出 matmul 的 9 个 barrier
+
+![Membar 沿程序顺序扫 matmul 的 TTGIR：prologue、循环体、epilogue 每条访存 op 的判断与之后的读写记录，Membar 插 #1–#6，convert_layout 的 lowering 自己发 #7–#9](/img/in-post/triton-compiler-lowering-tritongpu-to-llvm-membar-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /triton-compiler-lowering-tritongpu-to-llvm.html 第九章第 3 节，原文里这张图可以逐步播放。A 在 [0, 16384)、B 在 [16384, 32768)、scratch 在 [0, 16384)。prologue：迭代 1 的 A 拷贝写 %a[1]，memdesc_index 没有子切片偏移，按整块与迭代 0 的写相交（WAW）→ 前插 #1，B 不插；async_wait 后插 #2。循环体：wait 后插 #3；迭代 i+2 的 A 拷贝与本轮 local_load 的读相交（WAR）→ 前插 #4，B 不插；第二个 wait 后插 #5；回边第二遍不再插。epilogue：async_wait {num = 0} 后插 #6；convert_layout 前记录已空不插，lowering 两轮自己发 #7–#9。共 Membar 6 + lowering 3 = 9。
 </aside>
 
 ---
