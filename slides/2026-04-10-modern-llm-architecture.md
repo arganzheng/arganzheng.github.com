@@ -277,6 +277,16 @@ flowchart TB
 
 <!-- v -->
 
+### StreamingLLM：每步按 cache 内序号重新旋转 K
+
+![StreamingLLM：W = 6、sink 4 个，连续生成 t10003、t10004 的终态](/img/in-post/long-context-cost-and-structural-remedies-streamingllm-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /long-context-cost-and-structural-remedies.html 第三章第 3 节，原文里这张图可以逐步播放。W = 6、sink 4 个。cache 存未旋转的 K；每个 token：新 K 拼到末尾成 11 行，整份 K 按 arange(11) 重新乘 RoPE，query 用位置 10，算完保留前 4 行 + 后 6 行（切片拼接，不是环形覆盖）。t9998 的 RoPE 位置从 5 变成 4；sink 与新 token 的距离 10003 → 10，窗口内距离不变（t9997 仍是 6）。源码 mit-han-lab/streaming-llm 2e504260：modify_llama.py L91、L96、L102–103，kv_cache.py L40–64。
+</aside>
+
+<!-- v -->
+
 ### DSA：索引器打分，每个 query 只算 top-k 个 token
 
 **KV 不减反增 11%，省的是算量（1/13）和访存（1/8）；索引器仍随 s 线性增长**
@@ -311,6 +321,16 @@ flowchart TB
 
 <aside class="notes" markdown="1">
 原文：[/long-context-cost-and-structural-remedies.html#3-同一个算式的三种算法递归并行分块](/long-context-cost-and-structural-remedies.html#3-同一个算式的三种算法递归并行分块)。同一组 4 个 token（k、q 二维，v 标量）：递归形式 4 步串行，状态 (0,0) → (7,4)，输出 2、5、4、11；并行形式是下三角矩阵 tril(QKᵀ) 乘 V，一次矩阵乘但中间量 T × T，等于去掉 softmax 的 full attention；分块形式块内算小三角，块 2 对块 1 的依赖只读块 1 末的状态 (2,3)。每 token 算量：递归 O(d_k d_v)，分块 O(C(d_k + d_v) + d_k d_v)，都与序列长度无关。delta rule 的分块在块内多算一个 KKᵀ 下三角、多解一次 C × C 的三角方程组。Qwen3-Next 的 prefill 二次项只剩 12 层 full attention，系数是全层 attention 对照的 1/4。
+</aside>
+
+<!-- v -->
+
+### 递归与分块：同一组 4 个 token 逐步算
+
+![线性 attention：递归形式与分块形式（C = 2）的终态](/img/in-post/long-context-cost-and-structural-remedies-linear-recurrent-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /long-context-cost-and-structural-remedies.html 第四章第 3 节，原文里这张图可以逐步播放。递归：S 依次 (2,0)、(2,3)、(3,4)、(7,4)，输出 2、5、4、11。分块 C = 2：块 1 块内三角 [[1,0],[1,1]] 乘 (2,3) 得 (2,5)，S₂ = K₁ᵀV₁ = (2,3)；块 2 块间项 Q₂S₂ = (3,5)，块内项 (1,6)，输出 (4,11)，状态 (2,3) + (5,1) = (7,4)。code 行取自 flash-linear-attention v0.4.2 fla/ops/linear_attn/naive.py。
 </aside>
 
 ---

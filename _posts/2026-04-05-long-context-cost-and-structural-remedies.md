@@ -248,6 +248,10 @@ StreamingLLM（Xiao 等 2023）观察到一个现象：在 full attention 训练
 
 新 token 与最早的窗口 token（t9997）之间的相对距离在 RoPE 看来是 $$10 - 4 = 6$$——这一项本来就是 $$10003 - 9997 = 6$$，窗口内的相对距离重编号前后不变；真正被改变的是 sink 与新 token 的距离：原文里是 10003，重编号后是 10。所有相对距离都被控制在 $$W + 4$$ 之内，永远不会超出训练长度。这是 sink + 滑窗特有的处理；普通滑窗（不保留 sink）不需要重编号，用原始位置即可——窗口内的相对差值本来就 $$\le W$$。
 
+StreamingLLM 的实现里，cache 存的是乘 RoPE **之前**的 K，每生成一个 token，新 K 原样拼到 cache 末尾，再把整份 K 按 cache 内序号 0、1、…、10 重新乘一遍 RoPE（上面 sliding window 一节说的「RoPE 已经在写入前乘进 K 里了」只对普通滑窗成立）；attention 算完后，前 4 行和后 6 行切片拼接，最老的非 sink 行被丢掉。同一个 token 的 RoPE 位置因此每一步减 1：连续生成 t10003、t10004 时，t9998 从位置 5 变成 4。下面的 code 行取自 mit-han-lab/streaming-llm 的 commit 2e504260（仓库没有打 tag）里的 `streaming_llm/pos_shift/modify_llama.py` 与 `streaming_llm/kv_cache.py`。
+
+{% include anim.html name="long-context-cost-and-structural-remedies-streamingllm-steps" title="StreamingLLM 连续生成两个 token 的逐步演示（缩小为 W = 6、sink 4 个）：追加未旋转的 K、按 cache 内序号重新旋转、query 用位置 10、驱逐最老的窗口行" %}
+
 保留开头几个 token 是不改模型、在推理时绕开 sink。训练时就能改结构的模型有两种做法，都不占 KV。三种做法改在 attention 的不同步骤上：
 
 ```mermaid
@@ -574,6 +578,10 @@ Table: 分块形式的逐块计算
 
 图右下角那个 2 × 2 的矩形是块 2 对块 1 的全部依赖。分块形式没有逐项算它，只读了一个状态 $$S_2 = (2, 3)$$。序列再长，每多一个块也只多算一个 $$C \times C$$ 的三角和一次状态读写。
 
+下面动画的 code 行取自 flash-linear-attention v0.4.2 的 `fla/ops/linear_attn/naive.py`（参考实现，块长写死为 64，q 先乘 scale，例子里 scale 取 1）。
+
+{% include anim.html name="long-context-cost-and-structural-remedies-linear-recurrent-steps" title="线性 attention 递归形式与分块形式的逐步演示（缩小为 4 个 token、d_k = 2、d_v = 1、块长 C = 2）" %}
+
 三种形式的成本如下，$$C = 1$$ 时分块退化成递归，$$C = T$$ 时退化成并行：
 
 | 形式 | 串行步数 | 每 token 算量 | 中间量 | 用在哪 |
@@ -686,7 +694,7 @@ Table: 长上下文对推理系统的五处影响（128K 请求，H100，BF16）
 
 位置编码的选择会限制以上所有手段，三处要在推理引擎里实现对：
 
-- 滑窗与 sink 依赖"cache 内相对位置"的重新编号（[第三章第 3 节](#3-attention-sink-与-streamingllm)）。
+- sink + 滑窗依赖"cache 内相对位置"的重新编号（[第三章第 3 节](#3-attention-sink-与-streamingllm)）。
 - [YaRN](/positional-encoding-and-long-context.html#3-yarn按波长分三段再修正温度) 的温度要乘进 cos/sin 表。
 - [Llama 3.1 的分段缩放](/positional-encoding-and-long-context.html#4-llama-31-的分段缩放)要在 kernel 之前的 inv_freq 计算里实现。
 

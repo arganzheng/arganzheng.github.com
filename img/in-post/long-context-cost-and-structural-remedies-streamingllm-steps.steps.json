@@ -1,0 +1,316 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "caption": "生成 t10003：新 token 的 K、V 算出来后不旋转，直接拼到 cache 末尾，cache 从 10 行变成 11 行。存回 past_key_value 的就是这份未旋转的 K（L99）。",
+   "code": "key_states = torch.cat([past_key_value[0], key_states], dim=2)",
+   "show": [
+    "n0a-0",
+    "n0a-1",
+    "n0a-2",
+    "n0a-3",
+    "n0a-4",
+    "n0a-5",
+    "n0a-6",
+    "n0a-7",
+    "n0a-8",
+    "n0a-9",
+    "n0a-10"
+   ],
+   "move": {
+    "n0a-0": "c0-0",
+    "n0a-1": "c0-1",
+    "n0a-2": "c0-2",
+    "n0a-3": "c0-3",
+    "n0a-4": "c0-4",
+    "n0a-5": "c0-5",
+    "n0a-6": "c0-6",
+    "n0a-7": "c0-7",
+    "n0a-8": "c0-8",
+    "n0a-9": "c0-9"
+   }
+  },
+  {
+   "caption": "key_position_ids = arange(11)，整份 cache 按行号 0–10 重新乘 RoPE：sink 是 0–3，t9997 是 4，新 token t10003 是 10；t9998 是 5。旋转结果只用于这一步的 attention，不写回 cache。query 也按位置 10 旋转（L91，position_ids 由 transformers 按 cache 长度 10 生成）。",
+   "code": "key_states = apply_rotary_pos_emb_single(key_states, cos, sin, key_position_ids)",
+   "show": [
+    "n0r-0",
+    "n0r-1",
+    "n0r-2",
+    "n0r-3",
+    "n0r-4",
+    "n0r-5",
+    "n0r-6",
+    "n0r-7",
+    "n0r-8",
+    "n0r-9",
+    "n0r-10",
+    "n0q"
+   ],
+   "move": {
+    "n0r-0": "n0a-0",
+    "n0r-1": "n0a-1",
+    "n0r-2": "n0a-2",
+    "n0r-3": "n0a-3",
+    "n0r-4": "n0a-4",
+    "n0r-5": "n0a-5",
+    "n0r-6": "n0a-6",
+    "n0r-7": "n0a-7",
+    "n0r-8": "n0a-8",
+    "n0r-9": "n0a-9",
+    "n0r-10": "n0a-10"
+   }
+  },
+  {
+   "caption": "query 与 11 行 K 做点积。与 sink t0 的距离在 RoPE 看来是 10，原文里是 10003；与 t9997 的距离 10 − 4 = 6，原文里也是 10003 − 9997 = 6。",
+   "code": "attn_weights = torch.matmul(query_states, key_states.transpose(2, 3)) / math.sqrt(",
+   "show": [
+    "n0d-0",
+    "n0d-1",
+    "n0d-2",
+    "n0d-3",
+    "n0d-4",
+    "n0d-5",
+    "n0d-6",
+    "n0d-7",
+    "n0d-8",
+    "n0d-9",
+    "n0d-10",
+    "n0dn"
+   ],
+   "merge": {
+    "n0d-0": [
+     "n0q",
+     "n0r-0"
+    ],
+    "n0d-1": [
+     "n0q",
+     "n0r-1"
+    ],
+    "n0d-2": [
+     "n0q",
+     "n0r-2"
+    ],
+    "n0d-3": [
+     "n0q",
+     "n0r-3"
+    ],
+    "n0d-4": [
+     "n0q",
+     "n0r-4"
+    ],
+    "n0d-5": [
+     "n0q",
+     "n0r-5"
+    ],
+    "n0d-6": [
+     "n0q",
+     "n0r-6"
+    ],
+    "n0d-7": [
+     "n0q",
+     "n0r-7"
+    ],
+    "n0d-8": [
+     "n0q",
+     "n0r-8"
+    ],
+    "n0d-9": [
+     "n0q",
+     "n0r-9"
+    ],
+    "n0d-10": [
+     "n0q",
+     "n0r-10"
+    ]
+   }
+  },
+  {
+   "caption": "forward 之后 kv_cache(past_key_values) 把 11 行切成前 4 行 + 后 6 行再 torch.cat：t9997 被丢掉，t9998–t10003 整体左移一行。cache 回到 10 行。",
+   "code": "self.k_slice(k, seq_len - self.recent_size, seq_len),",
+   "show": [
+    "n0k-0",
+    "n0k-1",
+    "n0k-2",
+    "n0k-3",
+    "n0k-4",
+    "n0k-5",
+    "n0k-6",
+    "n0k-7",
+    "n0k-8",
+    "n0k-9",
+    "n0x",
+    "n0xn"
+   ],
+   "move": {
+    "n0k-0": "n0a-0",
+    "n0k-1": "n0a-1",
+    "n0k-2": "n0a-2",
+    "n0k-3": "n0a-3",
+    "n0k-4": "n0a-5",
+    "n0k-5": "n0a-6",
+    "n0k-6": "n0a-7",
+    "n0k-7": "n0a-8",
+    "n0k-8": "n0a-9",
+    "n0k-9": "n0a-10",
+    "n0x": "n0a-4"
+   }
+  },
+  {
+   "caption": "生成 t10004：新 token 的 K、V 算出来后不旋转，直接拼到 cache 末尾，cache 从 10 行变成 11 行。存回 past_key_value 的就是这份未旋转的 K（L99）。",
+   "code": "key_states = torch.cat([past_key_value[0], key_states], dim=2)",
+   "show": [
+    "n1a-0",
+    "n1a-1",
+    "n1a-2",
+    "n1a-3",
+    "n1a-4",
+    "n1a-5",
+    "n1a-6",
+    "n1a-7",
+    "n1a-8",
+    "n1a-9",
+    "n1a-10"
+   ],
+   "move": {
+    "n1a-0": "n0k-0",
+    "n1a-1": "n0k-1",
+    "n1a-2": "n0k-2",
+    "n1a-3": "n0k-3",
+    "n1a-4": "n0k-4",
+    "n1a-5": "n0k-5",
+    "n1a-6": "n0k-6",
+    "n1a-7": "n0k-7",
+    "n1a-8": "n0k-8",
+    "n1a-9": "n0k-9"
+   }
+  },
+  {
+   "caption": "key_position_ids = arange(11)，整份 cache 按行号 0–10 重新乘 RoPE：sink 是 0–3，t9998 是 4，新 token t10004 是 10；t9998 生成 t10003 时是位置 5，现在前面少了 t9997，变成位置 4。query 也按位置 10 旋转（L91，position_ids 由 transformers 按 cache 长度 10 生成）。",
+   "code": "key_states = apply_rotary_pos_emb_single(key_states, cos, sin, key_position_ids)",
+   "show": [
+    "n1r-0",
+    "n1r-1",
+    "n1r-2",
+    "n1r-3",
+    "n1r-4",
+    "n1r-5",
+    "n1r-6",
+    "n1r-7",
+    "n1r-8",
+    "n1r-9",
+    "n1r-10",
+    "n1q"
+   ],
+   "move": {
+    "n1r-0": "n1a-0",
+    "n1r-1": "n1a-1",
+    "n1r-2": "n1a-2",
+    "n1r-3": "n1a-3",
+    "n1r-4": "n1a-4",
+    "n1r-5": "n1a-5",
+    "n1r-6": "n1a-6",
+    "n1r-7": "n1a-7",
+    "n1r-8": "n1a-8",
+    "n1r-9": "n1a-9",
+    "n1r-10": "n1a-10"
+   }
+  },
+  {
+   "caption": "query 与 11 行 K 做点积。与 sink t0 的距离在 RoPE 看来是 10，原文里是 10004；与 t9998 的距离 10 − 4 = 6，原文里也是 10004 − 9998 = 6。",
+   "code": "attn_weights = torch.matmul(query_states, key_states.transpose(2, 3)) / math.sqrt(",
+   "show": [
+    "n1d-0",
+    "n1d-1",
+    "n1d-2",
+    "n1d-3",
+    "n1d-4",
+    "n1d-5",
+    "n1d-6",
+    "n1d-7",
+    "n1d-8",
+    "n1d-9",
+    "n1d-10",
+    "n1dn"
+   ],
+   "merge": {
+    "n1d-0": [
+     "n1q",
+     "n1r-0"
+    ],
+    "n1d-1": [
+     "n1q",
+     "n1r-1"
+    ],
+    "n1d-2": [
+     "n1q",
+     "n1r-2"
+    ],
+    "n1d-3": [
+     "n1q",
+     "n1r-3"
+    ],
+    "n1d-4": [
+     "n1q",
+     "n1r-4"
+    ],
+    "n1d-5": [
+     "n1q",
+     "n1r-5"
+    ],
+    "n1d-6": [
+     "n1q",
+     "n1r-6"
+    ],
+    "n1d-7": [
+     "n1q",
+     "n1r-7"
+    ],
+    "n1d-8": [
+     "n1q",
+     "n1r-8"
+    ],
+    "n1d-9": [
+     "n1q",
+     "n1r-9"
+    ],
+    "n1d-10": [
+     "n1q",
+     "n1r-10"
+    ]
+   }
+  },
+  {
+   "caption": "forward 之后 kv_cache(past_key_values) 把 11 行切成前 4 行 + 后 6 行再 torch.cat：t9998 被丢掉，t9999–t10004 整体左移一行。cache 回到 10 行。",
+   "code": "self.k_slice(k, seq_len - self.recent_size, seq_len),",
+   "show": [
+    "n1k-0",
+    "n1k-1",
+    "n1k-2",
+    "n1k-3",
+    "n1k-4",
+    "n1k-5",
+    "n1k-6",
+    "n1k-7",
+    "n1k-8",
+    "n1k-9",
+    "n1x",
+    "n1xn",
+    "sum"
+   ],
+   "move": {
+    "n1k-0": "n1a-0",
+    "n1k-1": "n1a-1",
+    "n1k-2": "n1a-2",
+    "n1k-3": "n1a-3",
+    "n1k-4": "n1a-5",
+    "n1k-5": "n1a-6",
+    "n1k-6": "n1a-7",
+    "n1k-7": "n1a-8",
+    "n1k-8": "n1a-9",
+    "n1k-9": "n1a-10",
+    "n1x": "n1a-4"
+   }
+  }
+ ]
+}
