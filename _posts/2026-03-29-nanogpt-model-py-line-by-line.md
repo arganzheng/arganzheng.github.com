@@ -632,6 +632,8 @@ class GPT(nn.Module):
 5. [`multinomial`](#gen-sample)：按概率抽一个（《[算法工程师的数学（04）：概率入门——语言模型是一个条件分布](/probability-basics-language-model-as-conditional-distribution.html)》的类别分布采样）。
 6. [`cat`](#gen-cat)：接到序列末尾，下一轮继续。
 
+{% include anim.html name="nanogpt-model-py-line-by-line-generate-loop-steps" title="generate 自回归循环的逐步演示（缩小为 block_size = 4、prompt 3 个 token、生成 3 个）：裁窗口、整段重算、只取最后位置采样、接到末尾" %}
+
 用 5 个词的 logits $$(2.0, 1.0, 0.5, 0.0, -1.0)$$ 把温度和 top-k 手算一遍。除以温度 $$\tau$$ 再 softmax，第一个词的概率是 $$e^{2/\tau} / \sum_j e^{z_j/\tau}$$：
 
 | 设置 | 5 个词的概率 | 最可能的词的概率 |

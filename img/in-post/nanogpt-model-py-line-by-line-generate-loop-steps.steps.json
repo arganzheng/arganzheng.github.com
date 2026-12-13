@@ -1,0 +1,215 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "caption": "第 1 轮：idx 长 3，不超过 block_size = 4，idx_cond 就是 idx 本身。",
+   "code": "idx_cond = idx if idx.size(1) <= self.config.block_size else idx[:, -self.config.block_size:]",
+   "show": [
+    "rt0",
+    "l-c0",
+    "c0-0",
+    "c0-1",
+    "c0-2"
+   ],
+   "move": {
+    "c0-0": "i0-0",
+    "c0-1": "i0-1",
+    "c0-2": "i0-2"
+   }
+  },
+  {
+   "caption": "整个窗口过一遍模型，3 个位置都算，位置编号 pos 0–2。推理分支只对最后一个位置（橙色）算 lm_head，得到 5 个词的 logits。",
+   "code": "logits, _ = self(idx_cond)",
+   "show": [
+    "l-f0",
+    "f0-0",
+    "f0-1",
+    "f0-2"
+   ],
+   "move": {
+    "f0-0": "c0-0",
+    "f0-1": "c0-1",
+    "f0-2": "c0-2"
+   }
+  },
+  {
+   "caption": "取最后位置的 logits (2.0, 1.0, 0.5, 0.0, −1.0)，除以 τ = 1；top-k = 2 把比第 2 大（1.0）小的 3 个设成 −∞；softmax 得 (0.73, 0.27, 0, 0, 0)；multinomial 按它抽一个，这里抽中 0（示意）。",
+   "code": "idx_next = torch.multinomial(probs, num_samples=1)",
+   "show": [
+    "fa0",
+    "pb0",
+    "nx0"
+   ],
+   "merge": {
+    "pb0": [
+     "f0-2"
+    ]
+   },
+   "fx": [
+    "fa0"
+   ]
+  },
+  {
+   "caption": "torch.cat 把 0 接到 idx 末尾，idx 长 4。",
+   "code": "idx = torch.cat((idx, idx_next), dim=1)",
+   "show": [
+    "l-i0",
+    "i1-0",
+    "i1-1",
+    "i1-2",
+    "i1-3"
+   ],
+   "move": {
+    "i1-0": "i0-0",
+    "i1-1": "i0-1",
+    "i1-2": "i0-2",
+    "i1-3": "nx0"
+   }
+  },
+  {
+   "caption": "第 2 轮：idx 长 4，正好等于 block_size，仍不裁。",
+   "code": "idx_cond = idx if idx.size(1) <= self.config.block_size else idx[:, -self.config.block_size:]",
+   "show": [
+    "rt1",
+    "l-c1",
+    "c1-0",
+    "c1-1",
+    "c1-2",
+    "c1-3"
+   ],
+   "move": {
+    "c1-0": "i1-0",
+    "c1-1": "i1-1",
+    "c1-2": "i1-2",
+    "c1-3": "i1-3"
+   }
+  },
+  {
+   "caption": "4 个位置从头再算一遍，其中前 3 个上一轮已经算过：nanoGPT 没有 KV cache，每轮整个窗口重算。",
+   "code": "logits, _ = self(idx_cond)",
+   "show": [
+    "l-f1",
+    "f1-0",
+    "f1-1",
+    "f1-2",
+    "f1-3"
+   ],
+   "move": {
+    "f1-0": "c1-0",
+    "f1-1": "c1-1",
+    "f1-2": "c1-2",
+    "f1-3": "c1-3"
+   }
+  },
+  {
+   "caption": "同一组示意 logits，probs 仍是 (0.73, 0.27, 0, 0, 0)；这次抽中概率 0.27 的 1（示意）。",
+   "code": "idx_next = torch.multinomial(probs, num_samples=1)",
+   "show": [
+    "fa1",
+    "pb1",
+    "nx1"
+   ],
+   "merge": {
+    "pb1": [
+     "f1-3"
+    ]
+   },
+   "fx": [
+    "fa1"
+   ]
+  },
+  {
+   "caption": "接上 1，idx 长 5，超过 block_size。",
+   "code": "idx = torch.cat((idx, idx_next), dim=1)",
+   "show": [
+    "l-i1",
+    "i2-0",
+    "i2-1",
+    "i2-2",
+    "i2-3",
+    "i2-4"
+   ],
+   "move": {
+    "i2-0": "i1-0",
+    "i2-1": "i1-1",
+    "i2-2": "i1-2",
+    "i2-3": "i1-3",
+    "i2-4": "nx1"
+   }
+  },
+  {
+   "caption": "第 3 轮：idx 长 5 > 4，取 idx[:, -4:]，最早的 2 被裁掉，窗口右滑一格。",
+   "code": "idx_cond = idx if idx.size(1) <= self.config.block_size else idx[:, -self.config.block_size:]",
+   "show": [
+    "rt2",
+    "l-c2",
+    "x2-0",
+    "c2-1",
+    "c2-2",
+    "c2-3",
+    "c2-4"
+   ],
+   "move": {
+    "c2-1": "i2-1",
+    "c2-2": "i2-2",
+    "c2-3": "i2-3",
+    "c2-4": "i2-4"
+   }
+  },
+  {
+   "caption": "对这 4 个重新前向。pos 从 0 重新编号：原来在位置 1 的 4 现在是 pos 0。三轮共算 3 + 4 + 4 = 11 个位置，只生成了 3 个 token。",
+   "code": "logits, _ = self(idx_cond)",
+   "show": [
+    "l-f2",
+    "f2-1",
+    "f2-2",
+    "f2-3",
+    "f2-4"
+   ],
+   "move": {
+    "f2-1": "c2-1",
+    "f2-2": "c2-2",
+    "f2-3": "c2-3",
+    "f2-4": "c2-4"
+   }
+  },
+  {
+   "caption": "最后位置的 logits 照旧处理，抽中 0（示意）。",
+   "code": "idx_next = torch.multinomial(probs, num_samples=1)",
+   "show": [
+    "fa2",
+    "pb2",
+    "nx2"
+   ],
+   "merge": {
+    "pb2": [
+     "f2-4"
+    ]
+   },
+   "fx": [
+    "fa2"
+   ]
+  },
+  {
+   "caption": "接上 0，idx 长 6，返回整个 idx（prompt + 3 个新 token）；idx 一直变长，送进模型的窗口最多 4 个。",
+   "code": "idx = torch.cat((idx, idx_next), dim=1)",
+   "show": [
+    "l-i2",
+    "i3-0",
+    "i3-1",
+    "i3-2",
+    "i3-3",
+    "i3-4",
+    "i3-5"
+   ],
+   "move": {
+    "i3-0": "i2-0",
+    "i3-1": "i2-1",
+    "i3-2": "i2-2",
+    "i3-3": "i2-3",
+    "i3-4": "i2-4",
+    "i3-5": "nx2"
+   }
+  }
+ ]
+}

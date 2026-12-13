@@ -85,6 +85,16 @@ encoder 双向读源句、decoder causal 生成、cross-attention 读 encoder �
 
 <!-- v -->
 
+### 按 query 行逐行算：打分、盖 −∞、softmax、加权求和
+
+![一个 causal attention 头按 query 行逐行算的终态（d = 4、T = 3）](/img/in-post/transformer-architecture-from-a-sentence-to-the-next-token-causal-rows-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /transformer-architecture-from-a-sentence-to-the-next-token.html 第六章第 3 节，原文里这张图可以逐步播放。按循环代码一行一行走：q_i 与三个 k_j 点积除以 2，S/2 = [[2, 0, 1.5], [0, 2, 1.5], [0.5, 0.5, 1]]；j > i 的三格先算出 0、1.5、1.5 再盖成 −∞；softmax 得 (1, 0, 0)、(0.119, 0.881, 0)、(0.274, 0.274, 0.452)；out 只混入 v_0..v_i：(1, 0, 1, 0)、(0.12, 0.88, 0.12, 0.88)、(0.73, 0.73, 0.27, 0.27)。打分沿特征维求和，加权求和沿 token 维求和。真实规模 GPT-2 small 每头 d_h = 64、T 最长 1024、12 层 × 12 头。
+</aside>
+
+<!-- v -->
+
 
 ### 要点
 
@@ -224,6 +234,16 @@ y = y.transpose(1, 2).contiguous().view(B, T, C)              # 拼回去
 | `MLP` | 15 | 768 → 3072 → GELU → 768 |
 | `Block` | 13 | 上面两行 pre-norm |
 | `GPT` | 213 | 拼结构、共享权重、初始化、`generate`、`from_pretrained`、`configure_optimizers`、`estimate_mfu` |
+
+<!-- v -->
+
+### generate：裁窗口、整段重算、只取最后位置采样
+
+![nanoGPT generate 自回归循环的终态（block_size = 4、prompt 3 个 token、生成 3 个）](/img/in-post/nanogpt-model-py-line-by-line-generate-loop-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /nanogpt-model-py-line-by-line.html 第八章，原文里这张图可以逐步播放。缩小为 block_size = 4（GPT-2 是 1024）、prompt 3 个 token、生成 3 个。每轮：idx_cond 超过 4 个只留最后 4 个（第 3 轮 idx 长 5，裁掉最早的一个，窗口里的位置从 pos 0 重新编号）；self(idx_cond) 对整个窗口重新前向，三轮算 3 + 4 + 4 = 11 个位置（没有 KV cache）；只取最后位置的 logits，τ = 1、top-k = 2 → (0.73, 0.27, 0, 0, 0)，multinomial 抽一个；torch.cat 接到末尾。logits 是示意值，三轮相同，抽中哪个也是示意。源码 nanoGPT 93a43d9a5c model.py 第 305–330 行。
+</aside>
 
 <!-- v -->
 

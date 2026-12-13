@@ -616,6 +616,8 @@ for i in range(T):                       # 第 i 个 token 当 query
 1. [打分](#loop-score)沿**特征维** $$c$$ 求和：$$S_{ij} = \sum_c Q_{ic} K_{jc}$$，是第 $$i$$ 行 $$Q$$ 和第 $$j$$ 行 $$K$$ 的内积。$$K$$ 要转置，是因为矩阵乘法 $$AB$$ 拿 $$A$$ 的行去乘 $$B$$ 的列，而我们要的是 $$K$$ 的**行**，所以先把行翻成列。
 2. [加权求和](#loop-mix)沿 **token 维** $$j$$ 求和：$$\text{out}_{ic} = \sum_j P_{ij} V_{jc}$$。第 $$i$$ 个 token 的输出里混进了第 $$j$$ 个 token 的 value，token 之间的信息就是在这一步传过去的。FFN、LayerNorm 里没有沿 token 维的求和，所以它们不交流。
 
+{% include anim.html name="transformer-architecture-from-a-sentence-to-the-next-token-causal-rows-steps" title="按循环代码逐行算 causal attention 的逐步演示（d = 4、T = 3）：打分、mask、softmax、加权求和" %}
+
 每个量的形状：
 
 | 量 | 形状 | 一行是什么 |
