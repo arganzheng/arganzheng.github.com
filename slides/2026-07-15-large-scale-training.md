@@ -432,6 +432,16 @@ flowchart LR
 
 <!-- v -->
 
+### torchft：副本掉线、新 quorum、heal 回归
+
+![torchft 一个副本掉线到回归：等心跳超时成立新 quorum、重建进程组、掉线那一步作废、回归时从副本 0 heal](/img/in-post/fault-tolerance-and-elastic-training-quorum-heal-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /fault-tolerance-and-elastic-training.html 六.2 与六.3，原文里这张图可以逐步播放。3 个副本沿用 toy：step 0–2 quorum [0, 1, 2]、quorum_id 1，w = −0.5420。step 3 副本 1 掉线，副本 0、2 的 allreduce 出错、report_error，should_commit 返回 False，这一步作废。重新请求 quorum 时 Lighthouse 每 100 ms 判一次，副本 1 心跳未超时（5 s）前被「等 straggler」拦住；5 s 后成立 [0, 2]，成员变了 quorum_id 加到 2，两个 Manager 调 pg.configure() 重建进程组。step 3 重做 w = −0.6878；step 4 fast quorum，quorum_id 不变、不重建，w = −0.8190。副本 1 以 _step 0 回来，quorum [0, 1, 2]、quorum_id 3，落后于 max_step 5，按 (i + group_rank) % 2 分到副本 0，拉回 w = −0.8190；step 5 三副本 w 都是 −0.9371。
+</aside>
+
+<!-- v -->
+
 
 ### 要点
 

@@ -658,15 +658,17 @@ flowchart TB
 | 2 | `healthy_participants` 少于 `min_replicas` | 不成立，继续等 |
 | 3 | `healthy_participants` 不超过 `healthy_replicas` 的一半 | 不成立：防脑裂，必须有超过一半活着的副本来参加 |
 | 4 | 还有活着但没来参加的副本，且距第一个参加者加入不到 `join_timeout_ms` | 不成立：先留一段时间给这些 straggler |
-| 5 | 以上都不拦 | 成立：`quorum_id` 加一，成员列表按 `replica_id` 排序后广播 |
+| 5 | 以上都不拦 | 成立：成员列表按 `replica_id` 排序后广播 |
 
 Table: Lighthouse `quorum_compute()` 的判定顺序
+
+第 1、5 条成立之后，`_quorum_tick()` 只在成员与上一轮不同、或有参与者报告过 commit 失败时把 `quorum_id` 加一；稳态的 fast quorum 成员不变，`quorum_id` 也不变，Manager 不重建进程组。
 
 还有一条贯穿全表的过滤：只要上一轮 quorum 存在、且任一参与者带 `shrink_only`，候选成员就先被过滤成上一轮成员的子集——只缩不扩。
 
 **Fast quorum 那一条决定了稳态开销**：没人掉线时每一步的 quorum 都走快速路径，不用等任何超时。**等 straggler 那一条决定了掉线后的恢复延迟**：一个副本死了、心跳还没超时的那几秒里，其余副本被这一条拦着等它；心跳一超时（默认 5 秒）它就不再算"活着"，"活着的都来了"随之成立，新 quorum 立刻形成。所以 torchft 的 T_d 量级是 `heartbeat_timeout_ms`，`join_timeout_ms`（默认 60 秒）只是它的上限。`_quorum_tick()` 每 100 ms 调一次 `quorum_compute()`。
 
-`src/manager.rs` 的 `ManagerServer` 收到 Lighthouse 的 quorum 后算出本副本的 `ManagerQuorumResponse`：`replica_rank / replica_world_size`（在新 quorum 里的位置）、`max_step`（参与者中最大的 step）、`heal`（本副本的 step 落后于 max_step 或 step 0 需要同步 → 需要从别人拉参数）、`recover_src_replica_rank / recover_src_manager_address`（从谁拉）、`recover_dst_replica_ranks`（要给谁发）、`store_address`（新进程组用的 TCPStore）。恢复源的分配在这里做：落后的副本被轮流分配给处于 max_step 的副本。
+`src/manager.rs` 的 `ManagerServer` 收到 Lighthouse 的 quorum 后算出本副本的 `ManagerQuorumResponse`：`replica_rank / replica_world_size`（在新 quorum 里的位置）、`max_step`（参与者中最大的 step）、`heal`（本副本的 step 落后于 max_step 或 step 0 需要同步 → 需要从别人拉参数）、`recover_src_replica_rank / recover_src_manager_address`（从谁拉）、`recover_dst_replica_ranks`（要给谁发）、`store_address`（新进程组用的 TCPStore）。恢复源的分配在这里做：处于 max_step 的副本排成 `up_to_date` 列表，第 i 个落后副本取其中第 `(i + group_rank) % len` 个，副本组内不同 rank 从不同的副本拉，分摊带宽。
 
 ### 3. Manager：`start_quorum` / `allreduce` / `should_commit`
 
@@ -728,6 +730,8 @@ sequenceDiagram
     S-->>M: True / False
     M-->>T: True 才 optimizer.step()，_step += 1
 ```
+
+{% include anim.html name="fault-tolerance-and-elastic-training-quorum-heal-steps" title="副本 1 掉线到 heal 回归的逐步演示（缩小为 3 个副本、标量参数 w）" %}
 
 进程组类都在 `torchft/process_group.py`：
 
@@ -938,7 +942,7 @@ optimizer.step()
 - **`should_run_forward_backward(data_iterator)`**：第一次进入时保存状态（Python/NumPy/PyTorch/CUDA 的 RNG、可选的 `state_save_func()` 返回的自定义状态）并把 data iterator 包成 `RerunDataIterator`（记录取出的 batch，`rewind()` 可以倒回去重放同一批数据）；若上一轮有 rank 请求重跑（`rerun_requested` 经 `_reduce_any()` 在全局 all-reduce），恢复状态、倒回 iterator、返回 True 再跑一遍。
 - **`validate_result(result, rejection_func, message, comparison_func, tolerance, fatal)`**：在前向/反向里调用。`rejection_func(result)` 为 True 时标记可疑并请求重跑；重跑时对同一个调用点（按 `Caller` 与调用计数定位）用 `comparison_func` 比较两次结果，`tolerance=0` 要求逐位一致（前向计算在 Megatron 里是确定性的，所以可以）。`pretrain_gpt.py` 的 loss 函数里有三处：`torch.isnan` 与 `torch.isinf`（`--check-for-nan-in-loss-and-grad`，`fatal=True`）、`is_unexpectedly_large(threshold=SPIKY_LOSS_FACTOR)`（`--check-for-spiky-loss`，`fatal=False`）；`megatron/core/distributed/param_and_grad_buffer.py` 在梯度 reduce 前对每个 bucket 做 NaN/Inf 检查与 `--check-for-large-grads` 的 `is_unexpectedly_large(threshold=10)`——**这就是 SDC 校验点：错误梯度在被 all-reduce 污染所有副本之前被拦下**。
 - **状态机**（`RerunState`）：两轮比对，中间隔着一次"存盘退出、换卡重启"。
-  - **第一轮，同一张卡**（`NOT_RUNNING_YET → INITIAL_RUN → RERUNNING_IN_PLACE`）：重跑结果与初次**不同** → 归因 `TRANSIENT_ERROR`（瞬时错误，记一条 `RerunDiagnostic`），之后按 `fatal` 决定退出还是继续；**相同** → 进入 `WILL_RERUN_FROM_CHECKPOINT`，`should_checkpoint_and_exit()` 返回 `(True, True, EXIT_CODE_RESUME_TO_DISAMBIGUATE)`，保存 checkpoint 并退出，**由外部调度器在另一张 GPU 上重启**。
+  - **第一轮，同一张卡**（`NOT_RUNNING_YET → INITIAL_RUN → RERUNNING_IN_PLACE`）：重跑结果与初次**不同** → 归因 `TRANSIENT_ERROR`（瞬时错误，记一条 `RerunDiagnostic`），之后按 `fatal` 决定退出还是继续；**相同**且 `fatal=True`（NaN / Inf）→ 进入 `WILL_RERUN_FROM_CHECKPOINT`，`should_checkpoint_and_exit()` 返回 `(True, True, EXIT_CODE_RESUME_TO_DISAMBIGUATE)`，保存 checkpoint 并退出，**由外部调度器在另一张 GPU 上重启**；**相同**但 `fatal=False`（spiky loss、large grads）→ 只记一条 `FIRST_RERUN_REPRODUCIBLE`，回到 `NOT_RUNNING_YET` 继续训练，不换卡复核。
   - **第二轮，另一张卡**（`RERUNNING_FROM_CHECKPOINT`）：与初次**不同** → `PERSISTENT_ERROR`，原来那张卡持久坏，`suspicious_node` / `suspicious_device` 记的就是它；**相同** → `CORRECT_RESULT`，不是硬件问题，是数据或算法导致的真实 NaN / spike。若重启又落回同一张卡，先进 `RERUNNING_AGAIN_FROM_CHECKPOINT` 重来一次。
   - **留痕**：每次事件连同 `RerunValidationStatus`（`FIRST_RERUN_REPRODUCIBLE` 等）写进 `result_rejected_tracker_filename` 指定的文件，`get_skipped_iterations_from_tracker_file()` 让[《训练稳定性与数据管线》](/training-stability-and-data-pipeline.html)的"跳过坏 batch"能读它。
 - **三种模式**（`RerunMode`，配置 `resilience_config.py` 的 `RerunStateMachineConfig.rerun_mode`，默认 `validate_results`）：`DISABLED`；`VALIDATE_RESULTS`（上述全部逻辑）；`REPORT_DETERMINISM_STATS`——不触发重跑，而是每隔 `REPORTING_INTERVAL_ITERATIONS` 步**主动**重跑并用 `QuickStats` 统计两次结果的相对差异，报告这个模型在这套配置下有多不确定。它的用途是校准：如果 `tolerance=0` 下正常的非确定性就会让比较失败，`VALIDATE_RESULTS` 模式会误报，先用它测出正常的差异范围。
@@ -956,7 +960,8 @@ flowchart TB
     V -->|"任一 rank 为是（_reduce_any）"| S2["<b>RERUNNING_IN_PLACE</b><br/>• 恢复 RNG<br/>• rewind iterator<br/>• 同一张卡重跑本 step"]
     S2 --> C1{"两次结果经 comparison_func<br/>在 tolerance 内一致？"}
     C1 -->|"不一致"| TR["<b>TRANSIENT_ERROR（瞬时错误）</b><br/>记录到 tracker 文件，fatal 则退出，否则继续"]
-    C1 -->|"一致"| S3["<b>WILL_RERUN_FROM_CHECKPOINT</b><br/>• should_checkpoint_and_exit → 存 checkpoint 并退出<br/>• EXIT_CODE_RESUME_TO_DISAMBIGUATE"]
+    C1 -->|"一致，非 fatal"| CT["<b>继续训练</b><br/>spiky loss / large grad：记录到 tracker 文件"]
+    C1 -->|"一致，fatal（NaN / Inf）"| S3["<b>WILL_RERUN_FROM_CHECKPOINT</b><br/>• should_checkpoint_and_exit → 存 checkpoint 并退出<br/>• EXIT_CODE_RESUME_TO_DISAMBIGUATE"]
     S3 --> SCHED["外部调度器重启任务"]
     SCHED --> SAME{"落回同一张卡？"}
     SAME -->|"是"| AGAIN["<b>RERUNNING_AGAIN_FROM_CHECKPOINT</b><br/>再存盘退出"] --> SCHED
