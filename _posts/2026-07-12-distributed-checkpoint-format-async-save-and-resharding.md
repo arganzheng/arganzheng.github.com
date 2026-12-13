@@ -359,9 +359,13 @@ DCP 的 `__{rank}_{n}.distcp` 文件名里 `n` 是该 rank 的第几个写线程
 
 - `WriteItem`：一次写请求，含 `index: MetadataIndex`（fqn + 块在全局张量中的 offset）、`type`（`SHARD` / `TENSOR` / `BYTE_IO`）、`tensor_data: TensorWriteData`（块的 `ChunkStorageMetadata` 与 `TensorProperties`）。`SavePlan` 是 `WriteItem` 的列表加 `storage_data`（存储层塞进来的私有数据，如文件前缀）与 `planner_data`（planner 的私有数据，如嵌套 dict 的展平映射）。
 - `SavePlanner` 的四个钩子：`set_up_planner` → `create_local_plan` → `create_global_plan`（仅 coordinator）→ `finish_plan`，再加 `resolve_data(write_item)`——存储层写数据时通过它取到真正的张量或 `BytesIO`。
-- `DefaultSavePlanner.set_up_planner()` 先 `flatten_state_dict()` 把嵌套 dict 展平成 `optimizer.state.layers.0.wq.weight.exp_avg` 这样的点分 key（映射存进 `planner_data`），再 `_flatten_sharded_tensors()`；`create_local_plan()` 调 `create_default_local_save_plan()`，对每个值分派：DTensor → `_create_write_items_for_dtensor()`（一个 `WriteItem`，块的 offset 由 DTensor 的 placements 与 mesh 坐标算出）；普通 tensor → 整个张量一个块，且**只有 coordinator 写**（其他 rank 的副本被跳过）；非张量对象 → pickle 成 `BYTE_IO`。
+- `DefaultSavePlanner.set_up_planner()` 先 `flatten_state_dict()` 把嵌套 dict 展平成 `optimizer.state.layers.0.wq.weight.exp_avg` 这样的点分 key（映射存进 `planner_data`），再 `_flatten_sharded_tensors()`；`create_local_plan()` 调 `create_default_local_save_plan()`，对每个值分派：DTensor → `_create_write_items_for_dtensor()`（一个 `WriteItem`，块的 offset 由 DTensor 的 placements 与 mesh 坐标算出）；普通 tensor → 整个张量一个块；非张量对象 → pickle 成 `BYTE_IO`。这两类在**每个 rank** 上都生成 `WriteItem`（源码注释 `Coordinator will decide whether to deduplicate the values based on the keys`），由哪个 rank 写交给下一步的去重决定。
 - `create_global_plan()` 先 `dedup_save_plans()`（`_dedup_save_plans.py`）：同一个 `MetadataIndex` 出现在多个 rank 的计划里时，只留给"目前计划写入字节最少"的那个 rank，把负载摊平——这就是 DP 副本只写一份的实现；`dedup_save_to_lowest_rank=True` 时改为总给最小 rank。然后 `create_default_global_save_plan()` 把所有 `WriteItem` 汇成 `Metadata`，`_validate_global_plan()` 检查每个张量的块是否越界或重叠。
 - `enable_plan_caching=True`（2.13 的 `DefaultSavePlanner` 构造参数）：本地计划与上次相同时发一个空的 `SavePlan(usable=False)`，coordinator 复用缓存的全局计划与 `Metadata`，把每次保存的 gather 从"几千个 WriteItem"降为"几个字节"。
+
+去重按块第一次出现的顺序逐个处理，重复块落到谁手里取决于处理到它时各 rank 已有的计划字节。后文 `08_ckpt_toys.py` 里 4 个 rank 各持有 w、opt.m、opt.v 的一块、`train_state` 每个 rank 一份，`train_state` 因此只落在 rank 1 的文件里：
+
+{% include anim.html name="distributed-checkpoint-format-async-save-and-resharding-dedup-steps" title="coordinator 对 4 个 rank 的 local plan 去重的逐步演示（缩小为 4 个 rank、每 rank 3 块加一份 train_state）" %}
 
 ### 3. Storage：怎么写
 
@@ -576,7 +580,7 @@ DeepSpeed 的 ZeRO checkpoint 不满足上面的条件——它的 `zero_pp_rank
 
 </details>
 
-注意 `train_state` 这个标量只落在 `__1_0.distcp` 里——planner 自动去重，四个 DP 副本不重复写。
+注意 `train_state` 这个标量只落在 `__1_0.distcp` 里：planner 去重时 rank 0 已有三块，`train_state` 派给计划字节为 0 且编号最小的 rank 1，四个副本只写一份。每个 `WriteItem` 在文件里占 1577 B，所以 `__1_0.distcp` 是 6308 B，比其余三个多 1577 B。
 
 数据加载器是另一个坑：`StatefulDataLoader` 的状态按 DP rank 存，16 份状态装到 15 个 rank 里没有自然的映射。Megatron 的 dataloader 状态文件也是按 DP rank 分的。实践中的做法是记录**全局已消费的 sample 数**，重启时用它重建每个 rank 的起点，而不是恢复每个 rank 的私有迭代器状态——[《训练稳定性与数据管线》](/training-stability-and-data-pipeline.html)的[「Megatron：位置是一个整数」](/training-stability-and-data-pipeline.html#3-megatron位置是一个整数)讲这件事。
 

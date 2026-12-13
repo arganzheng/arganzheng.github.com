@@ -362,6 +362,16 @@ $$
 
 <!-- v -->
 
+### 保存计划去重：重复块派给计划字节最少的 rank
+
+![coordinator 按块第一次出现的顺序去重：rank 0 的三块之后，train_state 派给计划字节为 0 且编号最小的 rank 1](/img/in-post/distributed-checkpoint-format-async-save-and-resharding-dedup-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /distributed-checkpoint-format-async-save-and-resharding.html 四.2「Planner：谁写什么」，原文里这张图可以逐步播放。4 个 rank 各有 w、opt.m、opt.v 的一块（各 6 个 float32 = 24 B）和一份 train_state（int64，8 B），普通 tensor 在每个 rank 上都生成 WriteItem。coordinator 先处理 rank 0 的三块，rank 0 累计 72 B；train_state 的候选 rank 0–3 此刻是 72 / 0 / 0 / 0 B，派给 rank 1，其余三个删掉。最终计划字节 72 / 80 / 72 / 72；每项在文件里占 1577 B，`__1_0.distcp` 6308 B，其余 4731 B，与实测一致。
+</aside>
+
+<!-- v -->
+
 
 ### 常见误区
 

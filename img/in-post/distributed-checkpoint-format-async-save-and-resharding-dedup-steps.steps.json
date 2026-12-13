@@ -1,0 +1,133 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "caption": "w@0 只在 rank 0 的计划里，候选只有 rank 0：派给它，计划字节 0 → 24 B。只有一个候选的块同样走这段贪心，只是没得选。",
+   "code": "plan_to_size[select_plan_idx] += write_item.tensor_storage_size() or 1",
+   "show": [
+    "dp-0-0"
+   ],
+   "move": {
+    "dp-0-0": "lp-0-0"
+   }
+  },
+  {
+   "caption": "opt.m@0、opt.v@0 同样只有 rank 0 有，rank 0 累计到 72 B。处理顺序是 dict 里的插入顺序：先是 rank 0 计划里的全部块。",
+   "code": "plan_to_size[select_plan_idx] += write_item.tensor_storage_size() or 1",
+   "show": [
+    "dp-0-1",
+    "dp-0-2"
+   ],
+   "move": {
+    "dp-0-1": "lp-0-1",
+    "dp-0-2": "lp-0-2"
+   }
+  },
+  {
+   "caption": "train_state 第一次出现在 rank 0 的计划里，四个 rank 都有它，候选是 rank 0–3。此刻 rank 0 已有 72 B，rank 1–3 都是 0 B。",
+   "code": "plan_indices, key=lambda plan_idx: plan_to_size[plan_idx]",
+   "show": [
+    "cmp-0",
+    "cmp-1",
+    "cmp-2",
+    "cmp-3"
+   ]
+  },
+  {
+   "caption": "min 在 rank 1、2、3 三个 0 B 里取第一个，即编号最小的 rank 1。train_state 派给 rank 1，它的计划字节 0 → 8 B（1 个 int64）。",
+   "code": "plan_to_size[select_plan_idx] += write_item.tensor_storage_size() or 1",
+   "show": [
+    "st-1",
+    "dp-1-0"
+   ],
+   "move": {
+    "dp-1-0": "lp-1-3"
+   }
+  },
+  {
+   "caption": "其余候选 rank 0、2、3 的计划里删掉 train_state：四个副本只写一份。",
+   "code": "plan_to_item_indices[plan_idx].discard(write_item_idx)",
+   "show": [
+    "st-0",
+    "st-2",
+    "st-3"
+   ]
+  },
+  {
+   "caption": "rank 1 自己的 w@6、opt.m@6、opt.v@6 只有它有，依次派给它：8 → 32 → 56 → 80 B。",
+   "code": "plan_to_size[select_plan_idx] += write_item.tensor_storage_size() or 1",
+   "show": [
+    "dp-1-1",
+    "dp-1-2",
+    "dp-1-3"
+   ],
+   "move": {
+    "dp-1-1": "lp-1-0",
+    "dp-1-2": "lp-1-1",
+    "dp-1-3": "lp-1-2"
+   }
+  },
+  {
+   "caption": "rank 2 的三块同样只有一个候选：0 → 24 → 48 → 72 B。",
+   "code": "plan_to_size[select_plan_idx] += write_item.tensor_storage_size() or 1",
+   "show": [
+    "dp-2-0",
+    "dp-2-1",
+    "dp-2-2"
+   ],
+   "move": {
+    "dp-2-0": "lp-2-0",
+    "dp-2-1": "lp-2-1",
+    "dp-2-2": "lp-2-2"
+   }
+  },
+  {
+   "caption": "rank 3 的三块：0 → 72 B。最终计划字节 72 / 80 / 72 / 72。",
+   "code": "plan_to_size[select_plan_idx] += write_item.tensor_storage_size() or 1",
+   "show": [
+    "dp-3-0",
+    "dp-3-1",
+    "dp-3-2"
+   ],
+   "move": {
+    "dp-3-0": "lp-3-0",
+    "dp-3-1": "lp-3-1",
+    "dp-3-2": "lp-3-2"
+   }
+  },
+  {
+   "caption": "按原计划顺序过滤出保留的项，scatter 回各 rank 写盘。每项 1577 B：rank 1 写 4 项 = 6308 B，其余 3 项 = 4731 B，与实测一致。",
+   "code": "plan, items=[item for item in plan.items if item.index in item_indexes]",
+   "show": [
+    "f-0",
+    "f-1",
+    "f-2",
+    "f-3",
+    "tail"
+   ],
+   "merge": {
+    "f-0": [
+     "dp-0-0",
+     "dp-0-1",
+     "dp-0-2"
+    ],
+    "f-1": [
+     "dp-1-0",
+     "dp-1-1",
+     "dp-1-2",
+     "dp-1-3"
+    ],
+    "f-2": [
+     "dp-2-0",
+     "dp-2-1",
+     "dp-2-2"
+    ],
+    "f-3": [
+     "dp-3-0",
+     "dp-3-1",
+     "dp-3-2"
+    ]
+   }
+  }
+ ]
+}
