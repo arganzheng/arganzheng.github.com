@@ -71,6 +71,26 @@ AxisInfo 传播 contiguity / divisibility / constancy。
 
 <!-- v -->
 
+### mem2reg 怎样给 sum 放 φ、重命名
+
+![mem2reg 处理 sum：定义块、活跃块、支配边界、放 φ、重命名](/img/in-post/compiler-skeleton-ir-ssa-and-passes-mem2reg-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /compiler-skeleton-ir-ssa-and-passes.html 四.4，原文里这张图可以逐步播放。a.addr、n.addr 只 store 一次，load 直接换成 %a、%n，不放 φ。s 的定义块 entry、for.body，i 的定义块 entry、for.inc；DF(for.body) = DF(for.inc) = {for.cond}，两个变量在 for.cond 入口活跃，各放一个 φ。重命名从 entry 沿 CFG 深度优先：entry 把当前值设成 0；进 for.cond 填 [ 0, %entry ]；for.body 把 s 改成 %add，for.inc 把 i 改成 %inc；回边补 [ %add, %for.inc ]、[ %inc, %for.inc ]；for.end 出栈时撤销回 %s.0，ret %s.0。
+</aside>
+
+<!-- v -->
+
+### 活跃变量：逆序迭代到不动点
+
+![sum 的活跃变量分析：逆序逐块迭代三轮到不动点](/img/in-post/compiler-skeleton-ir-ssa-and-passes-liveness-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /compiler-skeleton-ir-ssa-and-passes.html 五.2，原文里这张图可以逐步播放。每轮按 for.end → for.inc → for.body → for.cond → entry 算 out = 后继 in 之并、in = use ∪ (out − def)。第 1 轮 in 依次是 {s}、{i}、{a, s, i}、{a, n, s, i}、{a, n}；第 2 轮 for.inc、for.body 的 in 变成 {a, n, s, i}；第 3 轮没有变化。for.end 入口只有 s 活跃。
+</aside>
+
+<!-- v -->
+
 ## 要点
 
 **SSA 让 def-use 成为数据结构**

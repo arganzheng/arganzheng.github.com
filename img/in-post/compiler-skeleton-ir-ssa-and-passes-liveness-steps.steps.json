@@ -1,0 +1,173 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "caption": "for.end 没有后继，out = ∅；它读了 s，in = {s} ∪ (∅ − ∅) = {s}。",
+   "show": [
+    "out1-for.end",
+    "in1-for.end"
+   ],
+   "merge": {
+    "in1-for.end": [
+     "use-for.end"
+    ]
+   }
+  },
+  {
+   "caption": "for.inc 的后继 for.cond 还是初值 ∅，out = ∅；in = use {i} ∪ (∅ − {i}) = {i}。",
+   "show": [
+    "out1-for.inc",
+    "in1-for.inc"
+   ],
+   "merge": {
+    "out1-for.inc": [
+     "in0-for.cond"
+    ],
+    "in1-for.inc": [
+     "use-for.inc",
+     "in0-for.cond"
+    ]
+   }
+  },
+  {
+   "caption": "for.body：out = in[for.inc] = {i}；out − def = {i} − {s} = {i}，并上 use {a, s, i}，in = {a, s, i}。",
+   "show": [
+    "out1-for.body",
+    "in1-for.body"
+   ],
+   "merge": {
+    "out1-for.body": [
+     "in1-for.inc"
+    ],
+    "in1-for.body": [
+     "use-for.body",
+     "in1-for.inc"
+    ]
+   }
+  },
+  {
+   "caption": "for.cond 汇合两个后继：in[for.body] ∪ in[for.end] = {a, s, i}；它不赋值，in = {n, i} ∪ out = {a, n, s, i}。",
+   "show": [
+    "out1-for.cond",
+    "in1-for.cond"
+   ],
+   "merge": {
+    "out1-for.cond": [
+     "in1-for.body",
+     "in1-for.end"
+    ],
+    "in1-for.cond": [
+     "use-for.cond",
+     "in1-for.body",
+     "in1-for.end"
+    ]
+   }
+  },
+  {
+   "caption": "entry：out = in[for.cond] = {a, n, s, i}；减去 def {s, i} 剩 {a, n}，in = {a, n}。第 1 轮 5 个块的 in 都从 ∅ 变了，要再来一轮。",
+   "show": [
+    "out1-entry",
+    "in1-entry"
+   ],
+   "merge": {
+    "out1-entry": [
+     "in1-for.cond"
+    ],
+    "in1-entry": [
+     "use-entry",
+     "in1-for.cond",
+     "def-entry"
+    ]
+   }
+  },
+  {
+   "caption": "第 2 轮：for.end 不变。for.inc 的 out 这次取到第 1 轮算出的 in[for.cond] = {a, n, s, i}，减去 def {i} 后 a、n、s 流进来，in 变成 {a, n, s, i}。",
+   "show": [
+    "out2-for.end",
+    "out2-for.inc",
+    "in2-for.end",
+    "in2-for.inc"
+   ],
+   "merge": {
+    "out2-for.inc": [
+     "in1-for.cond"
+    ],
+    "in2-for.end": [
+     "use-for.end"
+    ],
+    "in2-for.inc": [
+     "use-for.inc",
+     "in1-for.cond",
+     "def-for.inc"
+    ]
+   }
+  },
+  {
+   "caption": "for.body：out = 新的 in[for.inc] = {a, n, s, i}；减去 def {s} 后多出 n，in 变成 {a, n, s, i}。",
+   "show": [
+    "out2-for.body",
+    "in2-for.body"
+   ],
+   "merge": {
+    "out2-for.body": [
+     "in2-for.inc"
+    ],
+    "in2-for.body": [
+     "use-for.body",
+     "in2-for.inc",
+     "def-for.body"
+    ]
+   }
+  },
+  {
+   "caption": "for.cond：两个后继的 in 之并变成 {a, n, s, i}，比第 1 轮多了 n；n 本来就在 use 里，in 仍是 {a, n, s, i}，不变。",
+   "show": [
+    "out2-for.cond",
+    "in2-for.cond"
+   ],
+   "merge": {
+    "out2-for.cond": [
+     "in2-for.body",
+     "in2-for.end"
+    ],
+    "in2-for.cond": [
+     "use-for.cond",
+     "in2-for.body",
+     "in2-for.end"
+    ]
+   }
+  },
+  {
+   "caption": "entry 的 out、in 也不变。这一轮 for.inc、for.body 的 in 变了，还要再来一轮。",
+   "show": [
+    "out2-entry",
+    "in2-entry"
+   ],
+   "merge": {
+    "out2-entry": [
+     "in2-for.cond"
+    ],
+    "in2-entry": [
+     "use-entry",
+     "in2-for.cond",
+     "def-entry"
+    ]
+   }
+  },
+  {
+   "caption": "第 3 轮 5 个块的 out、in 都和第 2 轮相同，到达不动点。结果与文中终态表一致：for.end 入口只有 s 活跃。",
+   "show": [
+    "out3-for.end",
+    "out3-for.inc",
+    "out3-for.body",
+    "out3-for.cond",
+    "out3-entry",
+    "in3-for.end",
+    "in3-for.inc",
+    "in3-for.body",
+    "in3-for.cond",
+    "in3-entry"
+   ]
+  }
+ ]
+}

@@ -240,7 +240,7 @@ mpm.addPass(pb.buildPerModuleDefaultPipeline(opt));           // ④ 标准 -O3
 mpm.run(*mod, mam);
 ```
 
-1. ① SLP 向量化器在 sm_80 上被关掉（`make_llir`：`disable_slp_vectorizer = capability == 80`），源码注释说是绕开 `ptxas` 对某种向量化 PTX 的拒绝——一个"后面那个编译器有 bug，前面这个编译器让路"的实例。
+1. ① SLP 向量化器在 sm_80 上被关掉（`make_llir`：`disable_slp_vectorizer = capability == 80`），源码注释说是绕开 `ptxas` 对某种向量化 PTX 的拒绝——一个"后面那个编译器有 bug，前面这个编译器让路"的实例。sm_90 上 TTGIR 同时含 bf16 和 `tt.reduce` 时也关（`disable_slp_vectorizer = "bf16" in ttgir and "tt.reduce" in ttgir`），注释说是 SLP 会重排有序的 fadd 归约（llvm/llvm-project#203741），Triton 钉的 LLVM 早于上游修复。
 2. ② **NVIDIA 路径跑 `-O3` 时没有 TargetMachine**：中端不知道目标是 NVPTX，所有依赖目标信息的成本模型（向量宽度、指令代价）用默认值。源码注释承认 SLP 向量化器因此可能生成过宽的向量。
 3. ③ `BreakStructPhiNodesPass` 是 Triton 加进标准流水线的一个扩展点回调：Triton 生成的每线程张量是大 struct，循环携带值就是 struct 类型的 φ，标准 LLVM 优化对它很弱，这个 pass 把 struct φ 拆成标量 φ。
 4. ④ 其余就是 `-O3` 的默认流水线——与 clang 编 C++ 用的同一个。
@@ -700,7 +700,7 @@ LLVM 有一层 IR、一套 pass 基础设施，服务于所有前端。MLIR 把�
 2. Triton 的 `make_llir` 调 `-O3` 时不传 TargetMachine。这会让哪类优化拿不到正确信息？为什么 Triton 在这种情况下还敢开 SLP 向量化器？
 
    <details markdown="1"><summary>答案</summary>
-   所有依赖 `TargetTransformInfo` 的成本模型：向量化器（不知道目标向量宽度、指令代价）、内联器的阈值、循环展开的代价估计、`instcombine` 里少数目标相关的变换。源码注释说 SLP 向量化器在空 TargetMachine 下会生成过宽的向量，但它顺带做的调度对性能有帮助，关掉会退步，所以保留；在 sm_80 上因为 `ptxas` 拒绝某种它生成的 PTX 而单独关掉。这是一个"实测比理论更重要"的工程决定。
+   所有依赖 `TargetTransformInfo` 的成本模型：向量化器（不知道目标向量宽度、指令代价）、内联器的阈值、循环展开的代价估计、`instcombine` 里少数目标相关的变换。源码注释说 SLP 向量化器在空 TargetMachine 下会生成过宽的向量，但它顺带做的调度对性能有帮助，关掉会退步，所以保留；在 sm_80 上因为 `ptxas` 拒绝某种它生成的 PTX 而单独关掉；sm_90 上遇到 bf16 的 `tt.reduce` 也关，绕开 SLP 重排有序 fadd 归约的 LLVM bug。这是一个"实测比理论更重要"的工程决定。
    </details>
 
 3. 一个 Triton kernel 编出来 `n_spills = 48`。列出三个不改算法、能减少 spill 的 Triton 侧改动，并说明各自通过什么机制起作用。

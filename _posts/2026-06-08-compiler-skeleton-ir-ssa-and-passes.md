@@ -407,7 +407,11 @@ flowchart TB
 
 对 `sum` 算一下：`entry` 支配所有块，所以它的支配边界为空；`for.inc` 支配它自己，它的后继 `for.cond` 不被 `for.inc` 严格支配（从 `entry` 可以不经过 `for.inc` 到达 `for.cond`），所以 **DF(for.inc) = {for.cond}**；同理 DF(for.body) = {for.cond}。
 
-φ 的放置规则（Cytron 等人 1991 年的算法）：**对变量 v，在 v 的每个定义所在块的支配边界（及其迭代闭包）放 φ**。`s` 在 `entry` 和 `for.body` 各有一个定义，DF(entry) ∪ DF(for.body) = {for.cond}，所以 `s` 的 φ 恰好放一个，在 `for.cond`。`n` 只在入口定义，DF(entry) 为空，不放 φ。这就是 `mem2reg` 输出里 φ 的位置和数量的来源。
+φ 的放置规则（Cytron 等人 1991 年的算法）：**对变量 v，在 v 的每个定义所在块的支配边界（及其迭代闭包）放 φ**。`s` 在 `entry` 和 `for.body` 各有一个定义，DF(entry) ∪ DF(for.body) = {for.cond}，所以 `s` 的 φ 恰好放一个，在 `for.cond`。`n` 只在入口定义，DF(entry) 为空，不放 φ。LLVM 的 `mem2reg` 沿用这条规则，但不逐块算支配边界：它用 Sreedhar 与 Gao 的线性算法直接求迭代支配边界（`ForwardIDFCalculator`），并先算出变量入口活跃的块，只在这些块放 φ（pruned SSA）；对 `sum` 结果相同，`for.cond` 里正好是 `%s.0`、`%i.0` 两个 φ。
+
+放好 φ 之后还要**重命名**：`mem2reg` 从 `entry` 出发沿 CFG 深度优先走，给每个变量记一个「当前值」。块里的 `load` 换成当前值，`store` 删掉并更新当前值；走进有 φ 的块时，先把当前值填成 φ 来自这条边的一项，再把当前值换成 φ 本身。`for.cond` 被走进两次（从 `entry`、从 `for.inc`），φ 的两项就这样填满。
+
+{% include anim.html name="compiler-skeleton-ir-ssa-and-passes-mem2reg-steps" title="mem2reg 处理 sum：定义块、活跃块、支配边界、放 φ、重命名的逐步演示" %}
 
 支配树的用处远不止放 φ。"A 支配 B"意味着"在 A 里成立的事实，到 B 仍然成立"（中间没有别的路径进来）——这让沿支配树遍历做分析成为可能：LLVM 的 `GVN`、`EarlyCSE` 都是沿支配树走的；MLIR 的 `DominanceInfo` 是 pattern rewrite 里判断"能不能把这个值挪到那里用"的依据（[《MLIR（下）》](/mlir-passes-pattern-rewriting-and-dialect-conversion.html)）；Triton 的 `RemoveLayoutConversions` 在把 `convert_layout` 沿 def-use 链推动时，也要用支配关系保证被推到的位置能看到所需的值（[《layout 优化与 Tensor Core 路径》](/triton-compiler-layout-optimization-and-tensor-cores.html)）。
 
@@ -487,6 +491,8 @@ flowchart TB
 | `for.end` | s | — | ∅ | s |
 
 Table: sum 函数活跃变量分析的不动点
+
+{% include anim.html name="compiler-skeleton-ir-ssa-and-passes-liveness-steps" title="sum 的活跃变量分析：逆序逐块迭代到不动点的逐步演示" %}
 
 结论：`for.end` 的入口只有 `s` 活跃——`a`、`n`、`i` 在循环结束后没人再读。用途：寄存器分配要知道哪些值同时活跃（同时活跃的值不能共用寄存器）；死代码消除要知道一个赋值之后变量是否还活跃（不活跃的赋值可以删）。Triton 的 `AllocateSharedMemory`（[《TritonGPU 到 LLVM 的下降》](/triton-compiler-lowering-tritongpu-to-llvm.html)）对 shared memory 缓冲区做的是同一件事：算每个缓冲区的活跃区间，区间不重叠的可以共用同一段偏移。
 
