@@ -321,7 +321,7 @@ Table: 一次编译的产物、存放位置与寿命
 
 这一篇会覆盖：
 
-- **RemoveLayoutConversions** 的两个阶段：前向传播（把 layout 沿 def-use 链向下推，直到遇到 load / store 这类"锚点"）与后向重物化（把 `convert_layout` 沿操作数向上推、必要时复制一段计算，用重算换取消除转换）；代价模型——什么时候复制值得；循环携带值上的传播为什么特别；`hoistConvertOnTopOfExtOrBroadcast` 这类局部规则；
+- **RemoveLayoutConversions** 的两个阶段：前向传播（从 load / store / `dot` 这类"锚点"出发，把它们的 layout 沿 def-use 链向下游推）与后向重物化（把 `convert_layout` 沿操作数向上推、必要时复制一段计算，用重算换取消除转换）；代价模型——什么时候复制值得；循环携带值上的传播为什么特别；`hoistConvertOnTopOfExtOrBroadcast` 这类局部规则；
 - **AccelerateMatmul**：按 compute capability 选 MMA 版本（Ampere `mma.sync` v2、Hopper `wgmma` v3、Blackwell `tcgen05` v5），为累加器生成 `#nvidia_mma` layout，为操作数生成 `#dot_op`，决定 `warpsPerCTA` 的形状与 `instrShape`；`kWidth` 是什么、为什么 BF16 与 FP8 不同；Blackwell 路径把累加器放进 Tensor Memory（TMEM）的改写；
 - **OptimizeDotOperands**：把转置折进 `ldmatrix.trans` / 让操作数直接从 shared memory 喂给 `wgmma`，消掉一次寄存器往返；
 - **OptimizeThreadLocality**：reduce 前重排 layout，让更多 reduce 在线程内完成；

@@ -309,7 +309,7 @@ Table: 常见误区与事实
 2. 一个 attention kernel 在 Ampere 上第二个 `tl.dot` 之前出现了一次经 shared memory 的 `convert_layout`（P 从 `#mma` 到 `#dot_op`）。用 07 与 08 说明它出现的条件，并给出两种消除办法。
 
    <details markdown="1"><summary>答案</summary>
-   条件：第一个 `dot` 的 `#mma` 的 `warpsPerCTA` 在 N 上不为 1（如 `[2, 2]`），P 的 N（第二个 `dot` 的 K）被分到多个 warp，而 `#dot_op<{opIdx = 0}>` 要求每个 warp 持有自己 M 块的全部 K → `quotient(warp)` 失败。`warpsPerTileV2` 本应检测链式 dot 并给 `[numWarps, 1]`，若两个 `dot` 不在同一 Region（例如中间有 `scf.if`）或 shape rank 不同就检测不到。办法：(1) 让第一个 `dot` 的形状 / 位置满足链式检测，或用 `num_warps` 与 `BLOCK_N` 使 `getMmaV2WarpsPerCTA` 自然给出 `[4, 1]`（M 的 reps ≥ N 的）；(2) Gluon 显式指定两个 `dot` 的 `NVMMADistributedLayout(warps_per_cta=[4, 1])`。
+   条件：第一个 `dot` 的 `#mma` 的 `warpsPerCTA` 在 N 上不为 1（如 `[2, 2]`），P 的 N（第二个 `dot` 的 K）被分到多个 warp，而 `#dot_op<{opIdx = 0}>` 要求每个 warp 持有自己 M 块的全部 K → `quotient(warp)` 失败。`warpsPerTileV2` 本应检测链式 dot 并（M ≥ N 时）给 `[numWarps, 1]`，若两个 `dot` 不在同一 Region（例如中间有 `scf.if`）或 shape rank 不同就检测不到。办法：(1) 让第一个 `dot` 的形状 / 位置满足链式检测，或用 `num_warps` 与 `BLOCK_N` 使 `getMmaV2WarpsPerCTA` 自然给出 `[4, 1]`（M 的 reps ≥ N 的）；(2) Gluon 显式指定两个 `dot` 的 `NVMMADistributedLayout(warps_per_cta=[4, 1])`。
    </details>
 
 3. 同一个 kernel 编到 `sm_80` 与 `sm_90`，`metadata["shared"]` 从 32768 变 49152，而 `num_stages` 都是 3。用 09 与 10 解释这 16 KB 从哪来，并说 Hopper 上 epilogue 的 `convert_layout` scratch 为什么没有让它更大。

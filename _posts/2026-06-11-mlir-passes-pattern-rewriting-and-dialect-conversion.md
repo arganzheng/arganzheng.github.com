@@ -211,7 +211,7 @@ flowchart TB
 
 ### 3. Canonicalization
 
-`canonicalize` pass = greedy driver + 所有已注册 op 的 canonicalization pattern（ODS `hasCanonicalizer` 手写的 `getCanonicalizationPatterns`）+ 所有 `fold` + DCE + region simplification（删空 block、合并只有一个前驱的 block、删无用的 block 参数）。它是 MLIR 流水线里出现最频繁的 pass，Triton 的 `make_ttgir` 里跑七次。
+`canonicalize` pass = greedy driver + 所有已注册 op 的 canonicalization pattern（ODS `hasCanonicalizer` 手写的 `getCanonicalizationPatterns`）+ 所有 `fold` + DCE + region simplification（删空 block、合并只有一个前驱的 block、删无用的 block 参数）。它是 MLIR 流水线里出现最频繁的 pass，Triton 的 `make_ttgir` 在 sm_80 / sm_90 上跑四次。
 
 它是局部的：每次只看一个 op 和它的操作数，判断「是不是同一个值」靠 SSA 值相同，默认不做 CSE。[《MLIR（上）》](/mlir-ir-structure-dialects-and-ods.html)的例子：
 
