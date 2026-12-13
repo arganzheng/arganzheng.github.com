@@ -137,6 +137,16 @@ flowchart TB
 
 <!-- v -->
 
+### 一次 backward：依赖计数、not_ready_ 与 InputBuffer
+
+![一次 backward 中的反向图节点、依赖计数、就绪队列与梯度缓冲区](/img/in-post/pytorch-autograd-and-dynamic-computation-graph-graphtask-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /pytorch-autograd-and-dynamic-computation-graph.html 五.1，原文里这张图可以逐步播放。x = 2.0、y = x * x、loss = y + 1：`compute_dependencies` 按边数计数，MulBackward0: 1、AccumulateGrad: 2（两条边指向同一个 AccumulateGrad）；根节点 AddBackward0 连同 buffer[0] = 1 直接进 `heap_`。MulBackward0 执行完先 `release_variables()` 清空 `self_`、`other_`，再交出两路 2：第 0 路的 InputBuffer 留在 `not_ready_`，第 1 路加进同一个 buffer[0] 得 4 才进 `heap_`；AccumulateGrad 执行后 x.grad = 4.0。
+</aside>
+
+<!-- v -->
+
 ### 自定义 Function：apply 立即执行，引擎回调 backward
 
 ![自定义 Function 的时间线：forward 由 apply 立即执行，backward 由引擎回调，ctx 在两者之间传状态](/img/in-post/pytorch-autograd-custom-function-timeline.svg){: style="max-height: 380px"}

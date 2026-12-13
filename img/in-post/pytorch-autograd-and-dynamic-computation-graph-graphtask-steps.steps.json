@@ -1,0 +1,123 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "caption": "loss.backward() 先从根节点 AddBackward0 出发，沿 next_edges_ 数每个节点的入边：AddBackward0 到 MulBackward0 一条，MulBackward0 的两条边都指向同一个 AccumulateGrad，所以 MulBackward0: 1、AccumulateGrad: 2。根节点自己不在表里。",
+   "code": "dependencies[next_ptr] += 1;",
+   "show": [
+    "r1-lab",
+    "r1-run",
+    "r1-deps",
+    "r1-nr",
+    "r1-heap",
+    "r1-data",
+    "r1-grad"
+   ],
+   "merge": {
+    "r1-deps": [
+     "e-add0",
+     "e-mul0",
+     "e-mul1"
+    ]
+   }
+  },
+  {
+   "caption": "只有一个根，不另建 GraphRoot：给 AddBackward0 新建 InputBuffer，放入 loss 的梯度 1，连同节点一起 push 进 ready queue 的 heap_。",
+   "code": "NodeTask(graph_task, std::move(graph_root), std::move(input_buffer)));",
+   "show": [
+    "r2-lab",
+    "r2-run",
+    "r2-deps",
+    "r2-nr",
+    "r2-heap",
+    "r2-data",
+    "r2-grad"
+   ]
+  },
+  {
+   "caption": "pop AddBackward0 并执行，对 y 的梯度是 1。next_edges_[1] 为空（常数 1 不需要梯度），跳过；MulBackward0 的计数 1 → 0，从表里删掉，新建 InputBuffer 放入 1，直接 push 进 heap_。",
+   "code": "} else if (--it->second == 0) {",
+   "show": [
+    "r3-lab",
+    "r3-run",
+    "r3-deps",
+    "r3-nr",
+    "r3-heap",
+    "r3-data",
+    "r3-grad"
+   ],
+   "move": {
+    "r3-run": "r2-heap",
+    "r3-heap": "r2-heap"
+   }
+  },
+  {
+   "caption": "pop MulBackward0，call_function 算出两路梯度：grad × other = 1 × 2 = 2，grad × self = 1 × 2 = 2。默认不保留图，先 release_variables()，self_、other_ 的 data_ 清空，然后才逐条边交出梯度。",
+   "code": "fn.release_variables();",
+   "show": [
+    "r4-lab",
+    "r4-run",
+    "r4-deps",
+    "r4-nr",
+    "r4-heap",
+    "r4-data",
+    "r4-grad"
+   ],
+   "move": {
+    "r4-run": "r3-heap"
+   }
+  },
+  {
+   "caption": "第 0 路交给 AccumulateGrad：计数 2 → 1，还没就绪；not_ready_ 里没有它，新建 InputBuffer，buffer[0] = 2，放进 not_ready_ 等另一路。",
+   "code": "not_ready.emplace(next.function.get(), std::move(input_buffer));",
+   "show": [
+    "r5-lab",
+    "r5-run",
+    "r5-deps",
+    "r5-nr",
+    "r5-heap",
+    "r5-data",
+    "r5-grad"
+   ],
+   "move": {
+    "r5-nr": "r4-run"
+   }
+  },
+  {
+   "caption": "第 1 路也指向 AccumulateGrad 的输入 0：计数 1 → 0；not_ready_ 里已经有它的 buffer，InputBuffer::add 在同一个 buffer[0] 上算 2 + 2 = 4，整个 buffer 移进 heap_，从 not_ready_ 删掉。",
+   "code": "accumulate(buffer, pos, std::move(var));",
+   "show": [
+    "r6-lab",
+    "r6-run",
+    "r6-deps",
+    "r6-nr",
+    "r6-heap",
+    "r6-data",
+    "r6-grad"
+   ],
+   "merge": {
+    "r6-heap": [
+     "r5-nr",
+     "r4-run"
+    ]
+   }
+  },
+  {
+   "caption": "pop AccumulateGrad 并执行：x.grad 原来是 None，把 buffer 里的 4 写进去，x.grad = 4.0，等于 2x。heap_ 空了，这次 backward 结束。",
+   "code": "variable_grad = std::move(grad_update);",
+   "show": [
+    "r7-lab",
+    "r7-run",
+    "r7-deps",
+    "r7-nr",
+    "r7-heap",
+    "r7-data",
+    "r7-grad"
+   ],
+   "move": {
+    "r7-run": "r6-heap",
+    "r7-grad": "r6-heap"
+   }
+  }
+ ]
+}
