@@ -342,6 +342,8 @@ def add(self, input, other, sanitize_overflow):
 
 `binary_op_type_checking_impl` 还做两件事：**隐式类型提升**（`i32 + i64 → i64`，`bf16 + f32 → f32`，规则在 `computation_type_impl`）和**隐式广播**（`broadcast_impl_value`）。Triton 的广播比 NumPy 严格：两个张量的秩必须相同，对应维度要么相等要么其一为 1；标量与张量相加时标量被 `tt.splat` 成同 shape。`offs_m[:, None]` 是 `tt.expand_dims`（`[128] → [128, 1]`），`offs_k[None, :]` 是 `[32] → [1, 32]`，两者相加时各自 `tt.broadcast` 到 `[128, 32]`。
 
+{% include anim.html name="triton-compiler-frontend-python-ast-to-ttir-addptr-steps" title="a_ptr + offs_m[:, None] * stride_am 后序访问 AST、逐行生成 IR 的逐步演示" %}
+
 ### 4. 内建函数：编译期执行的 Python
 
 `tl.load`、`tl.dot`、`tl.arange`、`tl.program_id` 在 `language/core.py` 里用 `@builtin` 装饰。`visit_Call` 求出被调对象后，`call_Function` 发现它是 builtin，就**在编译期直接调用它**，额外注入 `_semantic=self.semantic`：
@@ -379,24 +381,13 @@ if (hasattr(fn, '__self__') and _is_triton_value(fn.__self__)) or language.core.
 
 1. 求出 `lb`、`ub`、`step`，都转成 IR 值（`K` 是函数参数 `%K: i32`，`BLOCK_K` 物化成 `arith.constant 32`），做整数类型提升；
 2. 为归纳变量 `k` 创建一个**占位符**（`create_poison`），先把 `lscope["k"]` 指向它——循环体里对 `k` 的引用暂时指向这个占位；
-3. **`_find_carries`：空跑一遍循环体**。开一个临时 block，把插入点设到那里，`visit_compound_statement(node.body)` 把循环体翻译一遍，然后比较 `lscope` 里每个名字的值在空跑前后是否相同——变了的就是**循环携带变量**（loop-carried）。本例是 `acc`、`a_ptrs`、`b_ptrs`；`a`、`b` 是循环内新定义的（不在 liveins 里），`offs_m` 没变。然后把临时 block **删掉**、`lscope` 恢复；
+3. **`_find_carries`：空跑一遍循环体**。开一个临时 block，把插入点设到那里，`visit_compound_statement(node.body)` 把循环体翻译一遍，随即把临时 block **删掉**；再按 liveins（进入循环前 `lscope` 的拷贝）的顺序比较每个名字的值在空跑前后是否相同——变了的就是**循环携带变量**（loop-carried）。本例依次是 `a_ptrs`、`b_ptrs`、`acc`（它们在 kernel 里赋值的先后）；`a`、`b` 是循环内新定义的（不在 liveins 里），`offs_m` 没变。最后 `lscope` 恢复成 liveins；
 4. 用携带变量循环前的值作为 `init_args` 创建 `scf.for`，循环体 block 的参数依次是归纳变量和各携带变量。把 `lscope["acc"]` 等指向对应的 block 参数，**再遍历一遍循环体**，这次是真的；
 5. 循环体末尾用 `lscope` 里携带变量的最新值生成 `scf.yield`；
 6. 用真正的归纳变量替换占位符（`iv_placeholder.replace_all_uses_with(iv)`）；
-7. 循环结束后，`lscope["acc"]` 等指向 `scf.for` 的结果。
+7. 循环结束后，`lscope["acc"]` 等指向 `scf.for` 的结果（顺序同携带变量，`acc` 排第三，即下文 TTIR 里的 `%acc_21#2`）。
 
-```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 560}}}%%
-%% 图：for 到 scf.for：先空跑循环体找出携带变量，删临时 block，建 scf.for 并把 lscope 指向 block 参数，真正遍历后 scf.yield
-flowchart TB
-    dry["<b>空跑循环体到临时 block</b><br/>lscope 变化的名字 = 携带变量：acc, a_ptrs, b_ptrs"]
-    erase["删临时 block，恢复 lscope"]
-    forop["<b>建 scf.for</b><br/>• create_for_op(lb, ub, step, init_args=#91;acc₀, a_ptrs₀, b_ptrs₀#93;)<br/>• body block 参数：%k, %acc, %a_ptrs, %b_ptrs"]
-    real["<b>第二次遍历循环体（真的）</b><br/>lscope#91;acc#93; = %acc（block 参数）"]
-    yield_["scf.yield %acc_new, %a_ptrs_new, %b_ptrs_new"]
-    after["lscope#91;acc#93; = for_op.result(0)"]
-    dry --> erase --> forop --> real --> yield_ --> after
-```
+{% include anim.html name="triton-compiler-frontend-python-ast-to-ttir-for-steps" title="matmul K 循环从 for 到 scf.for：lscope 与生成的 IR 的逐步演示" %}
 
 这是前端做 SSA 构造的方式（[《编译器的骨架》](/compiler-skeleton-ir-ssa-and-passes.html) §四.7 的预告）：结构化控制流让"汇合点"只有 `scf.for` 的入口和出口，不需要支配边界——空跑一遍找出哪些变量需要成为 iter_args 就够了。代价是**循环体被翻译两次**（编译时间），以及一条限制：`_verify_loop_carried_variable` 要求携带变量在循环前后类型相同——循环里不能改变张量的 shape 或 dtype，因为 block 参数的类型是固定的。
 

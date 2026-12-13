@@ -1,0 +1,210 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "caption": "求循环范围：lb 是 constexpr 0、step 是 BLOCK_K = 32，都由 to_tensor 物化成 i32 常量；ub 是参数 %K。三者再经 create_int_cast 转成归纳变量的类型 i32（同宽时生成 arith.bitcast，canonicalize 会折掉）。",
+   "code": "lb = self.semantic.to_tensor(lb)",
+   "show": [
+    "l-1",
+    "r1-ir"
+   ]
+  },
+  {
+   "caption": "归纳变量 k 还没有真正的值，先建一个 ub.poison 占位，lscope[\"k\"] 指向它。",
+   "code": "iv_placeholder = self.builder.create_poison(iv_ir_type)",
+   "show": [
+    "l-2",
+    "r2-k"
+   ]
+  },
+  {
+   "caption": "进入子区域，把此刻的 lscope 拷一份作 liveins：a_ptrs、b_ptrs、acc 都在里面（顺序是它们在 kernel 里赋值的先后），k 是占位，a、b 还不存在。",
+   "code": "self.liveins = dict(self.generator.lscope)",
+   "show": [
+    "l-3",
+    "r3-k",
+    "r3-a_ptrs",
+    "r3-b_ptrs",
+    "r3-acc"
+   ],
+   "move": {
+    "r3-k": "r2-k",
+    "r3-a_ptrs": "b-a_ptrs",
+    "r3-b_ptrs": "b-b_ptrs",
+    "r3-acc": "b-acc"
+   }
+  },
+  {
+   "caption": "_find_carries 开一个临时 block，把插入点移过去，空跑循环体：a = tl.load(a_ptrs) 读的是循环前的 %a_ptrs_12；acc = tl.dot(a, b, acc) 让 lscope[\"acc\"] 指向临时 block 里的新值。",
+   "code": "block = self.builder.create_block()",
+   "show": [
+    "l-4",
+    "r4-a",
+    "r4-b",
+    "r4-acc"
+   ],
+   "move": {
+    "r4-a": "r3-a_ptrs",
+    "r4-b": "r3-b_ptrs",
+    "r4-acc": "r3-acc"
+   }
+  },
+  {
+   "caption": "空跑继续：a_ptrs += …、b_ptrs += … 让两个指针名也指向临时 block 里的 tt.addptr。",
+   "code": "self.visit_compound_statement(node.body)",
+   "show": [
+    "l-5",
+    "r5-a_ptrs",
+    "r5-b_ptrs"
+   ],
+   "move": {
+    "r5-a_ptrs": "r3-a_ptrs",
+    "r5-b_ptrs": "r3-b_ptrs"
+   }
+  },
+  {
+   "caption": "空跑结束立即删掉临时 block，里面的 op 都不进最终 IR。lscope 里的 a′ 等只剩句柄，下一步只用它们比较是否同一个值。",
+   "code": "block.erase()",
+   "show": [
+    "l-6",
+    "r6-ir"
+   ]
+  },
+  {
+   "caption": "按 liveins 的顺序逐个比较空跑前后的句柄：a_ptrs、b_ptrs、acc 变了，依次成为携带变量 0、1、2；k 在 ignore 里跳过；a、b 不在 liveins 里，不比较；offs_m 等其他名字没变。init_handles = [%a_ptrs_12, %b_ptrs_20, %acc]。",
+   "code": "if live_handles != loop_handles:",
+   "show": [
+    "l-7",
+    "r7-k",
+    "r7-a_ptrs",
+    "r7-b_ptrs",
+    "r7-acc",
+    "r7-a",
+    "r7-b"
+   ],
+   "merge": {
+    "r7-a_ptrs": [
+     "r3-a_ptrs",
+     "r5-a_ptrs"
+    ],
+    "r7-b_ptrs": [
+     "r3-b_ptrs",
+     "r5-b_ptrs"
+    ],
+    "r7-acc": [
+     "r3-acc",
+     "r4-acc"
+    ]
+   }
+  },
+  {
+   "caption": "lscope 恢复成 liveins 的拷贝，空跑定义的 a、b 一起丢掉。",
+   "code": "self.lscope = liveins.copy()",
+   "show": [
+    "l-8",
+    "r8-k",
+    "r8-a_ptrs",
+    "r8-b_ptrs",
+    "r8-acc",
+    "r8-a",
+    "r8-b"
+   ],
+   "move": {
+    "r8-k": "r3-k",
+    "r8-a_ptrs": "r3-a_ptrs",
+    "r8-b_ptrs": "r3-b_ptrs",
+    "r8-acc": "r3-acc"
+   }
+  },
+  {
+   "caption": "插入点回到循环前，用 init_handles 建 scf.for。循环体 block 的参数 0 是归纳变量 %k，参数 1–3 依次是 %a_ptrs_34、%b_ptrs_35、%acc_36，lscope 里的三个携带变量改指向它们。",
+   "code": "for_op = self.builder.create_for_op(lb, ub, step, init_handles)",
+   "show": [
+    "l-9",
+    "r9-a_ptrs",
+    "r9-b_ptrs",
+    "r9-acc",
+    "r9-ir"
+   ],
+   "move": {
+    "r9-a_ptrs": "r7-a_ptrs",
+    "r9-b_ptrs": "r7-b_ptrs",
+    "r9-acc": "r7-acc"
+   }
+  },
+  {
+   "caption": "第二次遍历循环体，这次写进 scf.for 的 body：tt.load 读的是 block 参数 %a_ptrs_34、%b_ptrs_35，tt.dot 累加到 %acc_36。",
+   "code": "self.visit_compound_statement(node.body)",
+   "show": [
+    "l-10",
+    "r10-a",
+    "r10-b",
+    "r10-acc",
+    "r10-ir"
+   ],
+   "move": {
+    "r10-a": "r9-a_ptrs",
+    "r10-b": "r9-b_ptrs",
+    "r10-acc": "r9-acc"
+   }
+  },
+  {
+   "caption": "a_ptrs 加常量 %cst（BLOCK_K × stride_ak 在 Python 层折成 32）；b_ptrs 的增量含运行时的 stride_bk，muli 留在循环里。",
+   "code": "a_ptrs += BLOCK_K * stride_ak",
+   "show": [
+    "l-11",
+    "r11-a_ptrs",
+    "r11-b_ptrs",
+    "r11-ir"
+   ],
+   "move": {
+    "r11-a_ptrs": "r9-a_ptrs",
+    "r11-b_ptrs": "r9-b_ptrs"
+   }
+  },
+  {
+   "caption": "按携带变量的顺序取 lscope 里的最新值生成 scf.yield：%a_ptrs_38、%b_ptrs_41、%acc_37。",
+   "code": "self.builder.create_yield_op(yield_handles)",
+   "show": [
+    "l-12",
+    "r12-ir"
+   ],
+   "merge": {
+    "r12-ir": [
+     "r11-a_ptrs",
+     "r11-b_ptrs",
+     "r10-acc"
+    ]
+   }
+  },
+  {
+   "caption": "用真正的归纳变量替换占位符的所有使用，lscope[\"k\"] 指向 %k。本例循环体没用到 k，占位符没有使用者；留在循环外的 ub.poison 没人用，之后被 canonicalize 删掉，文中 TTIR 里看不到它。",
+   "code": "iv_placeholder.replace_all_uses_with(iv)",
+   "show": [
+    "l-13",
+    "r13-k"
+   ],
+   "move": {
+    "r13-k": "r9-ir"
+   }
+  },
+  {
+   "caption": "离开子区域时 lscope 先恢复成 liveins（k 回到占位，a、b 不再可见），再把三个携带变量指向 scf.for 的结果 0、1、2。TTIR 把这组结果打印成 %acc_21:3，acc 是 %acc_21#2。",
+   "code": "result_handles = [for_op.get_result(i) for i in range(len(init_handles))]",
+   "show": [
+    "l-14",
+    "r14-k",
+    "r14-a_ptrs",
+    "r14-b_ptrs",
+    "r14-acc",
+    "r14-a",
+    "r14-b"
+   ],
+   "move": {
+    "r14-a_ptrs": "r12-ir",
+    "r14-b_ptrs": "r12-ir",
+    "r14-acc": "r12-ir"
+   }
+  }
+ ]
+}

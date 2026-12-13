@@ -1,0 +1,112 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "caption": "visit_BinOp 先访问左操作数：Name a_ptr 在 lscope 里查到函数参数，是一个标量 !tt.ptr<bf16> 的 tl.tensor，不生成任何 IR。",
+   "code": "lhs = self.visit(node.left)",
+   "show": [
+    "l-1",
+    "r1-n",
+    "r1-v"
+   ],
+   "move": {
+    "r1-n": "t-aptr"
+   }
+  },
+  {
+   "caption": "再访问右操作数，它是另一个 BinOp，同样先左后右。左边是 Subscript：visit(offs_m) 拿到 %offs_m_2（tensor<128xi32>），切片 (:, None) 第 0 维是 : 不动，第 1 维是 None，调 expand_dims 得到 [128, 1]。值名 %a_ptrs 来自这一行的赋值目标。",
+   "code": "ret = _semantic.expand_dims(ret, dim)",
+   "show": [
+    "l-2",
+    "r2-n",
+    "r2-v",
+    "r2-ir"
+   ],
+   "move": {
+    "r2-n": "t-sub"
+   }
+  },
+  {
+   "caption": "右边是 Name stride_am：运行时参数，标量 i32，不生成 IR。",
+   "code": "rhs = self.visit(node.right)",
+   "show": [
+    "l-3",
+    "r3-n",
+    "r3-v"
+   ],
+   "move": {
+    "r3-n": "t-stride"
+   }
+  },
+  {
+   "caption": "两边都有了，tensor.__mul__ 调 semantic.mul。类型检查先做整数提升（i32 与 i32 不变），再 broadcast：左边是 [128, 1] 的块、右边是标量，标量 stride_am 被 tt.splat 成 [128, 1]。splat 在乘法之前生成。",
+   "code": "rhs = self.tensor(self.builder.create_splat(rhs_ty.to_ir(self.builder), rhs.handle), rhs_ty)",
+   "show": [
+    "l-4",
+    "r4-n",
+    "r4-v",
+    "r4-ir"
+   ],
+   "move": {
+    "r4-n": "t-mul"
+   },
+   "merge": {
+    "r4-v": [
+     "r3-v",
+     "r2-v"
+    ]
+   }
+  },
+  {
+   "caption": "标量类型是整数，生成 arith.muli。CUDAOptions 默认 sanitize_overflow = True，这之前还会生成一串 i64 的溢出检查；debug 关闭时 device_assert 不生成，这些值没人用，make_ttir 的 canonicalize 把它们删了，文中 TTIR 里看不到。",
+   "code": "return self.tensor(self.builder.create_mul(input.handle, other.handle), input.type)",
+   "show": [
+    "l-5",
+    "r5-n",
+    "r5-v",
+    "r5-ir"
+   ],
+   "merge": {
+    "r5-ir": [
+     "r2-ir",
+     "r4-ir"
+    ]
+   }
+  },
+  {
+   "caption": "回到外层 +：tensor.__add__ 调 semantic.add。左边 a_ptr 是标量指针、右边是 [128, 1] 的块，broadcast 把指针 tt.splat 成 [128, 1] 的指针张量。这条 splat 在 muli 之后，因为外层的类型检查要等两个操作数都算完。",
+   "code": "lhs = self.tensor(self.builder.create_splat(lhs_ty.to_ir(self.builder), lhs.handle), lhs_ty)",
+   "show": [
+    "l-6",
+    "r6-n",
+    "r6-v",
+    "r6-ir"
+   ],
+   "move": {
+    "r6-n": "t-add"
+   },
+   "merge": {
+    "r6-v": [
+     "r1-v",
+     "r5-v"
+    ]
+   }
+  },
+  {
+   "caption": "input 的标量类型是指针，走 ① 那一支生成 tt.addptr，结果仍是 [128, 1] 的 bf16 指针张量。同一行后半的 + offs_k[None, :] * stride_ak 接着在这个值上做（stride_ak = 1，乘法被折掉）。",
+   "code": "return self.tensor(self.builder.create_addptr(input.handle, other_handle), input.type)",
+   "show": [
+    "l-7",
+    "r7-n",
+    "r7-v",
+    "r7-ir"
+   ],
+   "merge": {
+    "r7-ir": [
+     "r6-ir",
+     "r5-ir"
+    ]
+   }
+  }
+ ]
+}

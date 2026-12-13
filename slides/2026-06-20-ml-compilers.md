@@ -177,6 +177,26 @@ def add(x_ptr, y_ptr, n, BLOCK: tl.constexpr):
 补充要点：`tt.divisibility = 16` 从**实参对齐**来——同一个 kernel，指针不对齐就是另一份编译；`constexpr` 折叠 vs 物化；`Combine` 模式认形状不认语义（隔着 `broadcast` 不合并）
 </aside>
 
+<!-- v -->
+
+### 一个 `+` 怎么变成 `tt.addptr`：后序访问，IR 一行行长出来
+
+![a_ptr + offs_m[:, None] * stride_am 后序访问 AST、逐行生成 IR](/img/in-post/triton-compiler-frontend-python-ast-to-ttir-addptr-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /triton-compiler-frontend-python-ast-to-ttir.html 四.3，原文里这张图可以逐步播放。visit_BinOp 先左后右：Name a_ptr、Name stride_am 不生成 IR；Subscript 生成 tt.expand_dims（%a_ptrs，[128] → [128, 1]）；mul 的类型检查先把 stride_am splat 成 [128, 1]（%a_ptrs_5），再 arith.muli（%a_ptrs_6）；回到 +，类型检查把标量指针 a_ptr splat 成 [128, 1]（%a_ptrs_7，在 muli 之后），按指针类型分派生成 tt.addptr（%a_ptrs_8）。sanitize_overflow 生成的 i64 溢出检查在 debug 关闭时没人用，被 canonicalize 删掉。Triton v3.8.0 semantic.py。
+</aside>
+
+<!-- v -->
+
+### `for` 到 `scf.for`：空跑一遍找携带变量，再真的翻译
+
+![matmul K 循环从 for 到 scf.for：lscope 与生成的 IR](/img/in-post/triton-compiler-frontend-python-ast-to-ttir-for-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /triton-compiler-frontend-python-ast-to-ttir.html 四.6，原文里这张图可以逐步播放。14 步：k 先指向 ub.poison 占位；拷 liveins；临时 block 里空跑循环体，a、b、acc、a_ptrs、b_ptrs 指向临时值；block.erase() 后按 liveins 顺序比较，携带变量依次是 a_ptrs、b_ptrs、acc；lscope 复原；scf.for iter_args(%a_ptrs_34 = %a_ptrs_12, %b_ptrs_35 = %b_ptrs_20, %acc_36 = %acc)；第二次遍历生成 tt.load、tt.dot、tt.addptr；scf.yield %a_ptrs_38, %b_ptrs_41, %acc_37；循环后 acc 指向 %acc_21#2。Triton v3.8.0 code_generator.py visit_For / _find_carries。
+</aside>
+
 ---
 
 ## 06 · AxisInfo：编译器凭什么知道一条 load 可以 128 bit
@@ -187,7 +207,7 @@ def add(x_ptr, y_ptr, n, BLOCK: tl.constexpr):
 |---|---|---|
 | `pid * 1024 + arange(1024)` | [1024], [1024], [1] | 128 bit |
 | `pid * n + arange(1024)` | [1024], **[1]**, [1] | divisibility 1 → 标量 load |
-| `multiple_of(n, 16)` 之后 | [1024], [16], [1] | 恢复 |
+| `multiple_of(pid * n, 16)` 之后 | [1024], [16], [1] | 恢复（写在参数 `n` 上挂不上） |
 | matmul 的 `a_ptrs` | [1, 32], [2, 16] | alignment 8 |
 
 <aside class="notes" markdown="1">
@@ -201,6 +221,16 @@ def add(x_ptr, y_ptr, n, BLOCK: tl.constexpr):
 ### 常见误区
 
 - 「contiguity 大就 128 bit」——还需 divisibility 对齐与 mask constancy
+
+<!-- v -->
+
+### 三个变体逐 op 推演：分叉在 divisibility
+
+![三个变体沿 use-def 逐 op 推演 AxisInfo](/img/in-post/triton-compiler-ttir-analysis-axisinfo-three-variants-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /triton-compiler-ttir-analysis-axisinfo.html 第七章，原文里这张图可以逐步播放。pid [1][1][1]；乘数 1024 / %n / %n；pid * X 的 divisibility 1024 / 1 / 1（第三栏 muli 上的提示覆盖成 16）；splat constancy 1024；arange [1024][2^30][1]；addi contiguity 都是 1024，divisibility 1024 / 1 / 16；addptr（f32，指针 16 字节）16 / 4 / 16；alignment 4 / 1 / 4。tl.multiple_of(n, 16) 写在 kernel 参数上挂不上（set_attr 跳过 tt.func 的参数），要写在 pid * n 上。Triton v3.8.0 lib/Analysis/AxisInfo.cpp。
+</aside>
 
 ---
 

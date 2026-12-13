@@ -173,7 +173,7 @@ class AxisInfo {
 
 | 值的来源 | 初值 | 信息从哪来 |
 |---|---|---|
-| 函数参数（entry block 的 block argument） | 读 `tt.func` 参数上的属性 `tt.divisibility` / `tt.contiguity` / `tt.constancy` | 前端按实参的 `D` 标记挂上的（[《从 Python AST 到 TTIR》](/triton-compiler-frontend-python-ast-to-ttir.html) §三.2）；`ModuleAxisInfoAnalysis` 也会为 `noinline` 函数从调用点推出来挂上（§五.5） |
+| 函数参数（entry block 的 block argument） | 读 `tt.func` 参数上的属性 `tt.divisibility` / `tt.contiguity` / `tt.constancy` | 前端按实参的 `D` 标记挂上的（[《从 Python AST 到 TTIR》](/triton-compiler-frontend-python-ast-to-ttir.html) §三.2）；`ModuleAxisInfoAnalysis` 也会为 `noinline` 函数从调用点推出来挂上（§五.5）；`tl.multiple_of` 一族写在参数上挂不上（见下文） |
 | 有定义 op 的值 | 读 op 上的**可丢弃属性**（discardable attribute）`tt.divisibility` / `tt.contiguity` / `tt.constancy` | `tl.multiple_of(x, v)`、`tl.max_contiguous(x, v)`、`tl.max_constancy(x, v)`：`semantic.py` 里它们只做一件事——`x.handle.set_attr("tt.divisibility", …)`，把属性挂在**定义 `x` 的那个 op** 上，返回 `x` 本身 |
 | 其他 block 的参数（`scf.for` 的 iter_args、`scf.if` 的结果） | 全 1，随后由汇合决定（§五） | — |
 
@@ -191,7 +191,9 @@ AxisInfo::initDimVectorFromHint(op->getDiscardableAttr("tt.constancy"), &newCons
 
 这就是 `tl.multiple_of` 的全部机制：**它不是断言、不是运行时检查，只是把分析结果沿这一维替换成用户给的数**。写错了（说是 16 的倍数其实不是）编译器不会发现，生成的向量 load 会在运行时读到错位的数据或越界。它也解释了为什么 `tl.multiple_of` 必须**直接**作用在要用的那个值上：属性挂在定义 op 上，经过任何一次运算之后是新的 op、新的值，提示不再跟着走（信息会按传递规则继续传，但那是计算出来的，不是提示）。
 
-`tl.assume(cond)` 不在这个名单里。它生成 `llvm.intr.assume`，供 LLVM 的优化器用，AxisInfo 不读它——所以 `tl.assume(n % 16 == 0)` 对 Triton 层的向量化决定没有影响，`tl.multiple_of(n, 16)` 才有。
+kernel 参数是例外：它没有定义 op，`set_attr`（`python/src/ir.cc`）对这种值只给**非** `tt.func` 的 entry block 参数挂 `tt.divisibility_argN`，`tt.func` 的参数直接跳过，也不报错。所以在参数上写 `n = tl.multiple_of(n, 16)` 什么也不改，提示要写在用到它的运算结果上（如 `tl.multiple_of(pid * n, 16)`）；参数自己的对齐只能来自 binder 的 `D` 标记。
+
+`tl.assume(cond)` 不在这个名单里。它生成 `llvm.intr.assume`，供 LLVM 的优化器用，AxisInfo 不读它——所以 `tl.assume(n % 16 == 0)` 对 Triton 层的向量化决定没有影响，`tl.multiple_of(pid * n, 16)` 才有。
 
 几类叶子 op 的初值（它们没有操作数，信息来自 op 本身）：
 
@@ -398,10 +400,10 @@ for (auto op : operands)
 对 matmul 的 K 循环：
 
 ```text title="matmul K 循环的 iter_args"
-scf.for %k = %c0 to %K step %c32 iter_args(%acc = %acc0, %a_ptrs = %a_ptrs0, %b_ptrs = %b_ptrs0) {
+scf.for %k = %c0 to %K step %c32 iter_args(%a_ptrs = %a_ptrs0, %b_ptrs = %b_ptrs0, %acc = %acc0) {
   ...
   %a_ptrs_next = tt.addptr %a_ptrs, %cst32_splat
-  scf.yield %acc_new, %a_ptrs_next, %b_ptrs_next
+  scf.yield %a_ptrs_next, %b_ptrs_next, %acc_new
 }
 ```
 
@@ -476,11 +478,11 @@ Table: AxisInfo 的消费者
 
 回到核心问题，用第四章的规则把三个变体走一遍（`BLOCK = 1024`，`pid = tt.get_program_id`，`n: i32`）。
 
-| 步骤 | `pid * 1024 + arange` | `pid * n + arange`（`n` 无提示） | `pid * n + arange`，`n = tl.multiple_of(n, 16)` |
+| 步骤 | `pid * 1024 + arange` | `pid * n + arange`（`n` 无提示） | `tl.multiple_of(pid * n, 16) + arange` |
 |---|---|---|---|
 | `pid` | [1] [1] [1] | 同 | 同 |
-| 乘数 | `constant 1024`：[1] [1024] [1] | `%n`：[1] [1] [1] | `%n` 定义处挂 `tt.divisibility = 16`：[1] [16] [1] |
-| `pid * …` | contig 1；div 1 × 1024 = **1024** | div 1 × 1 = **1** | div 1 × 16 = **16** |
+| 乘数 | `constant 1024`：[1] [1024] [1] | `%n`：[1] [1] [1] | `%n`：[1] [1] [1] |
+| `pid * …` | contig 1；div 1 × 1024 = **1024** | div 1 × 1 = **1** | 算出 1 × 1 = 1，`muli` 上的 `tt.divisibility` 覆盖为 **16** |
 | `splat` | [1] [1024] [1024] | [1] [1] [1024] | [1] [16] [1024] |
 | `arange(0, 1024)` | [1024] [2^30] [1] | 同 | 同 |
 | `addi` | contig = gcd(1024, 1024) = **1024**；div = gcd(1024, 2^30, 1024) = **1024** | contig **1024**；div = gcd(1, 2^30, 1024) = **1** | contig **1024**；div = gcd(16, 2^30, 1024) = **16** |
@@ -488,11 +490,13 @@ Table: AxisInfo 的消费者
 
 Table: 三个变体的 AxisInfo 逐步推演
 
+{% include anim.html name="triton-compiler-ttir-analysis-axisinfo-three-variants-steps" title="三个变体沿 use-def 逐 op 推演 AxisInfo 的逐步演示" %}
+
 **结论**：
 
 1. **contiguity 在三种情况下都是 1024**——`arange` 提供的连续性不会被一个不对齐的偏移破坏。丢的是 divisibility。
 2. 没有提示时，`pid * n` 的 divisibility 是 1，整条链的对齐信息只剩指针参数自己的 16 字节，与偏移 gcd 之后是 4 字节（一个 f32），**每线程只能拿 1 个元素**，load 退化成 `ld.global.b32`。
-3. `tl.multiple_of(n, 16)` 只是在 `%n` 那个值上把 divisibility 从 1 改成 16，后面的传递规则不变，结果完全恢复。它必须写在 `n` 被乘之前——写成 `tl.multiple_of(pid * n, 16)` 也行（挂在 `muli` 上），写成 `tl.multiple_of(offs, 16)`（挂在 `addi` 上）同样有效但已经绕过了推理。
+3. `tl.multiple_of(pid * n, 16)` 只是在 `muli` 的结果上把 divisibility 从 1 改成 16，后面的传递规则不变，结果完全恢复。写成 `n = tl.multiple_of(n, 16)` 不行：`n` 是 kernel 参数，属性挂不上（第三章），结果与第二栏相同；写成 `tl.multiple_of(offs, 16)`（挂在 `addi` 上）同样有效但已经绕过了推理。
 
 其他常见的信息杀手：
 
@@ -502,6 +506,7 @@ Table: 三个变体的 AxisInfo 逐步推演
 | `offs % 64`，常量 | contiguity 保留到 gcd(contig, div(offs), 64) | 常量有 divisibility |
 | `offs * stride`，`stride` 运行时且非 1 | contiguity → 1；divisibility → div(stride)（乘上 offs 按 1 计） | `mul`：只有乘 1 保留连续；连续侧的 divisibility 按 1 计 |
 | `stride` 传 1 但放进了 `do_not_specialize` | 同上（编译器不知道它是 1） | 特化被关掉，`stride` 是普通 `i32` |
+| `n = tl.multiple_of(n, 16)`，`n` 是 kernel 参数 | 提示不生效，`n` 的 divisibility 仍是 1 | 参数没有定义 op，`set_attr` 跳过 `tt.func` 的参数 |
 | `offs_a + offs_b`，两者都是 `arange` | contiguity → 1，divisibility ≤ 2 | 两个连续量相加步长为 2 |
 | `tl.where(cond, offs, other)` | 三个属性都与 `cond` 的 constancy 取 gcd | `select` |
 | `offs // 2 * 2` | contiguity → 1（`// 2` 已经不连续）；divisibility 保留 2 | `div` 后再 `mul` |
@@ -589,7 +594,7 @@ AxisInfo 的独特之处在于它是**按张量维度**的：LLVM 的分析作�
 ## 十、本文小结
 
 1. AxisInfo 给每个整数 / 指针值沿每一维三个 2 的幂：contiguity（连续段长）、divisibility（段首的 2 幂因子，指针以字节计）、constancy（相等段长），加一个可选的常量值。divisibility 定义在段首上，因为它的用途是向量访存起点的对齐。
-2. 信息的入口：函数参数的 `tt.divisibility = 16`（来自 binder 的 `D`）、`tl.multiple_of` 一族（只是在定义 op 上挂属性覆盖结果，不是运行时检查）、常量与 `make_range`。`get_program_id` 是悲观的——`pid` 一无所知，对齐只来自乘上去的常量。`tl.assume` 走 LLVM，AxisInfo 不读。
+2. 信息的入口：函数参数的 `tt.divisibility = 16`（来自 binder 的 `D`）、`tl.multiple_of` 一族（只是在定义 op 上挂属性覆盖结果，不是运行时检查；kernel 参数没有定义 op，挂不上）、常量与 `make_range`。`get_program_id` 是悲观的——`pid` 一无所知，对齐只来自乘上去的常量。`tl.assume` 走 LLVM，AxisInfo 不读。
 3. 传递规则的核心几条：`splat` 给 constancy；`add` 的 contiguity 是 `max(gcd(const(a), contig(b)), gcd(contig(a), const(b)))`；两个连续量相加变步长 2；`mul` 只有乘 1 保留连续，连续侧的 divisibility 按 1 计；`rem` 需要除数的 divisibility；`cmp` 只产生 constancy，连续 < 常量时为 `gcd(contig, div, div)`；`load` 的结果只有 constancy；类型转换原样传。
 4. 汇合取 gcd（contiguity 不同时 divisibility 再与 contiguity 取 gcd）；`scf.for` 的 iter_arg 是初值与 yield 的 join，增量对齐则循环内保持对齐；归纳变量的 divisibility 是 `gcd(lb, step)`。框架是 MLIR 的 `SparseForwardDataFlowAnalysis`，未初始化（⊥）与全 1（⊤）区分。
 5. 消费公式：alignment = min(divisibility / 元素字节数, contiguity)；向量宽度 = min(128 bit 能装几个, alignment, layout 给的连续数)；mask 的 constancy 再取一次 min。`M % 16 == 0` 通过 `cmp` 的 constancy 规则影响 store 的谓词数。
@@ -640,4 +645,4 @@ AxisInfo 给出了每个访存指针"每线程最多能连续拿几个元素"的
 
 [^q1]: contiguity 不变，仍是 1024——`arange` 的连续性与偏移是否对齐无关。divisibility 掉到 1：`%n` 是普通 `i32` 参数，没有 `D` 标记（用户没传 16 的倍数，或它是从别处算出来的），divisibility 1；`pid * n` = 1 × 1 = 1；`splat` 后 divisibility 1；`addi` 的 divisibility = gcd(1, $$2^{30}$$, 1024) = 1。随后 `addptr(splat(ptr, 16 字节), offs)` 的 divisibility 是 gcd(16, 1 × 元素字节数) = 元素字节数（f32 为 4），alignment = min(4 / 4, 1024) = 1：每线程一个元素，load / store 退化为标量指令，尽管数据在内存里其实是连续的——编译器证明不了每个线程那一段的起点对齐。详见[第七章](#七信息怎么丢)。
 
-[^q2]: `tl.multiple_of(n, 16)` 在 `semantic.multiple_of` 里只做一件事：`n.handle.set_attr("tt.divisibility", [16])`，把属性挂在定义 `%n` 的 op（或函数参数）上。`visitOperation` 算完 `%n` 的 AxisInfo 后用这个属性覆盖 divisibility 为 16；之后的链按原规则走：`pid * n` divisibility 1 × 16 = 16，`splat` 16，`addi` = gcd(16, $$2^{30}$$, 1024) = 16，`addptr` = gcd(16, 16 × 4) = 16，alignment = min(16 / 4, 1024) = 4——恢复到 128 bit 向量访存。它不是运行时检查：若 `n` 实际不是 16 的倍数，生成的向量访存会读写错位的地址。`tl.assume(n % 16 == 0)` 不能替代它，因为 `assume` 只进 LLVM，AxisInfo 不读。详见[第三章](#三起点信息从哪里进入)与[第七章](#七信息怎么丢)。
+[^q2]: `n` 是 kernel 参数时，结论与上一问相同。`tl.multiple_of(n, 16)` 在 `semantic.multiple_of` 里只做一件事：`n.handle.set_attr("tt.divisibility", [16])`；`%n` 是 `tt.func` 的 entry block 参数，没有定义 op，`set_attr` 对它什么也不挂，AxisInfo 看到的 `%n` 仍是 [1] [1] [1]。要恢复，把提示写在 `pid * n` 上：属性挂在这条 `muli` 上，`visitOperation` 算出 divisibility 1 之后用 16 覆盖；之后的链按原规则走：`splat` 16，`addi` = gcd(16, $$2^{30}$$, 1024) = 16，`addptr` = gcd(16, 16 × 4) = 16，alignment = min(16 / 4, 1024) = 4——恢复到 128 bit 向量访存。它不是运行时检查：若 `pid * n` 实际不是 16 的倍数，生成的向量访存会读写错位的地址。`tl.assume(n % 16 == 0)` 不能替代它，因为 `assume` 只进 LLVM，AxisInfo 不读。详见[第三章](#三起点信息从哪里进入)与[第七章](#七信息怎么丢)。
