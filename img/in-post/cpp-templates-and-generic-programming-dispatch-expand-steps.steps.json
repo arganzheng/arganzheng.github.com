@@ -1,0 +1,182 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "caption": "源码里只有一行宏调用：TYPE 是 input.scalar_type()，NAME 是 \"log_sigmoid_cpu\"，第三个参数是整个 lambda。下面每一行都是预处理器把上一行改写后的文本，这时编译器还没开始工作。",
+   "code": "AT_DISPATCH_FLOATING_TYPES(input.scalar_type(), \"log_sigmoid_cpu\", [&] {",
+   "show": [
+    "p-user"
+   ]
+  },
+  {
+   "caption": "第一层：AT_DISPATCH_FLOATING_TYPES 换成 AT_DISPATCH_SWITCH，lambda 作为 __VA_ARGS__ 原样交给 AT_DISPATCH_CASE_FLOATING_TYPES。",
+   "code": "AT_DISPATCH_SWITCH(TYPE, NAME, AT_DISPATCH_CASE_FLOATING_TYPES(__VA_ARGS__))",
+   "show": [
+    "p-l1"
+   ],
+   "merge": {
+    "p-l1": [
+     "p-user"
+    ]
+   }
+  },
+  {
+   "caption": "AT_DISPATCH_CASE_FLOATING_TYPES 展开成 Double、Float 两个 AT_DISPATCH_CASE，每个都带着同一段 __VA_ARGS__：lambda 的文本从这里起有 2 份。",
+   "code": "AT_DISPATCH_CASE(at::ScalarType::Double, __VA_ARGS__)",
+   "show": [
+    "p-cd",
+    "p-cf"
+   ],
+   "merge": {
+    "p-cd": [
+     "p-l1"
+    ],
+    "p-cf": [
+     "p-l1"
+    ]
+   }
+  },
+  {
+   "caption": "第二层：AT_DISPATCH_SWITCH 转给 THO_DISPATCH_SWITCH_TMPL，传入两个钩子，产出立即调用的外层 lambda：TYPE 只在 the_type 那一行出现，switch (_st) 的花括号留给 case，最后是 default 报错。",
+   "code": "switch (_st) {",
+   "show": [
+    "p-sw"
+   ],
+   "merge": {
+    "p-sw": [
+     "p-l1"
+    ]
+   }
+  },
+  {
+   "caption": "第三层：AT_DISPATCH_CASE(Double, lambda) 转成 AT_PRIVATE_CASE_TYPE_USING_HINT，把 HINT 固定为标识符 scalar_t。scalar_t 这个名字在这里定下。",
+   "code": "AT_PRIVATE_CASE_TYPE_USING_HINT(enum_type, scalar_t, __VA_ARGS__)",
+   "show": [
+    "p-hd"
+   ],
+   "merge": {
+    "p-hd": [
+     "p-cd"
+    ]
+   }
+  },
+  {
+   "caption": "再转给 THO_PRIVATE_CASE_TYPE_USING_HINT_TMPL，得到 case Double 的块：先 using scalar_t = ScalarTypeToCPPTypeT<Double>，再贴入 lambda 文本第 1 份并立即调用。PRELUDE（选择性构建检查）默认构建下为空，图里省略。",
+   "code": "torch::headeronly::impl::ScalarTypeToCPPTypeT<enum_type>;",
+   "show": [
+    "p-bd"
+   ],
+   "merge": {
+    "p-bd": [
+     "p-hd"
+    ]
+   }
+  },
+  {
+   "caption": "Float 那份走同样的两步，得到 case Float 的块，里面是 lambda 文本第 2 份。两个块都有 scalar_t，但各在自己 case 的花括号里，互不冲突。",
+   "code": "AT_DISPATCH_CASE(at::ScalarType::Float, __VA_ARGS__)",
+   "show": [
+    "p-hf",
+    "p-bf"
+   ],
+   "merge": {
+    "p-hf": [
+     "p-cf"
+    ],
+    "p-bf": [
+     "p-cf"
+    ]
+   }
+  },
+  {
+   "caption": "两个 case 块填进 switch 的花括号，预处理结束：外层 lambda 里依次是取 _st、case Double、case Float、default。",
+   "code": "__VA_ARGS__",
+   "show": [
+    "p-out",
+    "o-st",
+    "o-cd",
+    "o-cf",
+    "o-df"
+   ],
+   "merge": {
+    "p-out": [
+     "p-sw"
+    ],
+    "o-st": [
+     "p-sw"
+    ],
+    "o-cd": [
+     "p-bd"
+    ],
+    "o-cf": [
+     "p-bf"
+    ],
+    "o-df": [
+     "p-sw"
+    ]
+   }
+  },
+  {
+   "caption": "编译：ScalarTypeToCPPTypeT<Double> 查表得 double，<Float> 得 float。两段文本是两个 lambda 表达式、两个闭包类型，各编译一次；里面的 Vectorized<scalar_t>、data_ptr<scalar_t> 也各实例化一份。",
+   "code": "using ScalarTypeToCPPTypeT = typename ScalarTypeToCPPType<N>::type;",
+   "show": [
+    "c-d",
+    "c-f"
+   ],
+   "merge": {
+    "c-d": [
+     "o-cd"
+    ],
+    "c-f": [
+     "o-cf"
+    ]
+   }
+  },
+  {
+   "caption": "运行期，input 是 Float tensor：外层 lambda 被调用一次，input.scalar_type() 只在 the_type 这一行求值，::detail::scalar_type 原样取出，_st = Float。",
+   "code": "const auto& the_type = TYPE;",
+   "show": [
+    "r-st"
+   ],
+   "merge": {
+    "r-st": [
+     "o-st"
+    ]
+   }
+  },
+  {
+   "caption": "switch 直接跳到 case Float，调用闭包 2；case Double 的闭包 1 不执行。闭包 2 里 data_ptr<float>() 的 check_type 比对 Float，通过；return 把结果交给外层 lambda，default 不会到达。",
+   "code": "return __VA_ARGS__();",
+   "show": [
+    "r-sd",
+    "r-sf",
+    "r-df"
+   ],
+   "merge": {
+    "r-sf": [
+     "r-st",
+     "c-f"
+    ]
+   }
+  },
+  {
+   "caption": "换成 Long tensor：_st = Long，两个 case 都不匹配，落到 default，TORCH_CHECK_NOT_IMPLEMENTED 抛出 c10::NotImplementedError，Python 里看到的是 NotImplementedError: \"log_sigmoid_cpu\" not implemented for 'Long'。",
+   "code": "\"\\\" not implemented for '\",",
+   "show": [
+    "l-st",
+    "l-sd",
+    "l-sf",
+    "l-df",
+    "l-err"
+   ],
+   "merge": {
+    "l-st": [
+     "o-st"
+    ],
+    "l-df": [
+     "o-df"
+    ]
+   }
+  }
+ ]
+}

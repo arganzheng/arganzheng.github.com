@@ -166,6 +166,16 @@ AT_DISPATCH_FLOATING_TYPES_AND2(kHalf, kBFloat16, self.scalar_type(), "my_op", [
 
 <!-- v -->
 
+### `AT_DISPATCH_FLOATING_TYPES` 逐层展开到运行期
+
+![AT_DISPATCH_FLOATING_TYPES 从宏展开、编译到运行期选 case（log_sigmoid_cpu，dtype 取 Float 与 Long）](/img/in-post/cpp-templates-and-generic-programming-dispatch-expand-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /cpp-templates-and-generic-programming.html 七.5，原文里这张图可以逐步播放。`log_sigmoid_cpu` 那一处调用：第一层拆成 `AT_DISPATCH_SWITCH` + `AT_DISPATCH_CASE_FLOATING_TYPES`，后者展开成 Double、Float 两个 `AT_DISPATCH_CASE`，lambda 文本从这里起有 2 份；第二层产出立即调用的外层 lambda 和 `switch (_st)`；第三层 `AT_PRIVATE_CASE_TYPE_USING_HINT` 把名字定为 `scalar_t`，`THO_PRIVATE_CASE_TYPE_USING_HINT_TMPL` 产出 `case` 块里的 `using scalar_t = ScalarTypeToCPPTypeT<…>`。编译出 2 个闭包类型（double、float）。运行期 Float：`TYPE` 求值 1 次，跳到 `case Float`；Long：落到 `default`，Python 里是 `NotImplementedError: "log_sigmoid_cpu" not implemented for 'Long'`。
+</aside>
+
+<!-- v -->
+
 
 ### 常见误区
 

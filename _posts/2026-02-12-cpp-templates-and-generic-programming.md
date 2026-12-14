@@ -139,7 +139,7 @@ flowchart TB
 - **模板定义**：写在头文件里的配方，类型或值的位置留着参数。编译器读到它只做语法检查，不产生任何符号（第二章）。
 - **模板实参**：填进配方的东西，可以是类型（`float`）、编译期常量（`SmallVector<int64_t, 5>` 的 `5`，第四章），也可以是 lambda 的闭包类型（第九章）。它们来自调用实参的推导，推不出来时由调用方显式写在尖括号里（第三章）。
 - **实例化**：某个翻译单元第一次用到 `kernel<float>` 时，编译器把实参代入配方，生成一个真正的函数。代入时先选主模板还是特化（第五章），再由 `if constexpr`、SFINAE 去掉对这组实参不适用的分支（第六章）。
-- **弱符号与链接合并**：每个用到它的翻译单元都生成一份 `kernel<float>`，在目标文件里是弱符号；链接器把同名的合并成一份。显式实例化是例外：只在一个 `.cpp` 里生成并导出（第二章）。
+- **弱符号与链接合并**：每个用到它的翻译单元都生成一份 `kernel<float>`，在目标文件里是弱符号；链接器把同名的合并成一份。显式特化是例外：只在一个 `.cpp` 里定义并导出（第二章）。
 - **每组实参一份机器码**：`kernel<float>` 与 `kernel<double>` 是两个互不相干的函数，循环体里没有任何 dtype 判断。代价是编译时间与二进制体积随实参组合增长。
 - **入口的 `switch`**：dtype 是运行期才知道的值，模板实参必须是编译期常量。`AT_DISPATCH_*` 在 kernel 入口对 dtype `switch` 一次，每个 `case` 里把对应的 C++ 类型命名为 `scalar_t`，再调用那一份实例（第七章）。
 - **源码里最常见的两类模板产物**：`ArrayRef<T>`、`std::optional<T>`、`SmallVector<T, N>` 是类模板的实例（第八章）；传给 `parallel_for` 的 lambda 是模板实参 `F`（第九章）。
@@ -156,7 +156,7 @@ flowchart TB
 | 七 | 编译期分派与运行期分派 | 逐层展开 `AT_DISPATCH_FLOATING_TYPES`，回答核心问题<br/>vLLM 的 `dispatch_utils.h`<br/>`Dispatch_v2.h` |
 | 八 | 轻量视图与容器 | `c10::ArrayRef/IntArrayRef`、`std::optional`、`c10::SmallVector` |
 | 九 | lambda | 闭包类型、捕获列表与 C++98 对照、初始化捕获、泛型 lambda、作为模板参数、引用捕获的生命周期陷阱 |
-| 十 | 回到源码 | 重读 `scale_shift_cpu` 与 `data_ptr<T>` 的显式实例化 |
+| 十 | 回到源码 | 重读 `scale_shift_cpu` 与 `data_ptr<T>` 的显式特化 |
 | 十一 | mini-c10 | ScalarType 映射、`MINI_DISPATCH_FLOATING_TYPES`、ArrayRef、第一个模板化 kernel，用 nm 观察多份 kernel |
 | 十二 | 工程实践建议与常见错误 |  |
 | 十三 | 本文小结 |  |
@@ -231,23 +231,28 @@ void add_kernel(const scalar_t* a, const scalar_t* b, scalar_t* out, int64_t n) 
 
 定义在 `aten/src/ATen/templates/TensorMethods.cpp`（这是一个 codegen 模板文件，生成后进入 build 目录，内容如下）：
 
-```cpp title="TensorMethods.cpp 里的定义与显式实例化"
-template <typename T>
-T* TensorBase::mutable_data_ptr() const {
-  check_type(*this, c10::CppTypeToScalarType<T>());
-  return this->unsafeGetTensorImpl()->mutable_data_ptr_impl<T>();
+```cpp title="TensorMethods.cpp 里按 dtype 逐个写出的显式特化"
+// Verifies the requested type is the same as the Tensor's type.
+void check_type(const TensorBase& tensor, ScalarType type, std::string_view type_name) {
+  TORCH_CHECK(
+      tensor.scalar_type() == type
+      || (isQIntType(tensor.scalar_type())
+          && toUnderlying(tensor.scalar_type()) == type),
+      "expected scalar type ", type_name, " but found ", tensor.scalar_type());
 }
 
-template <typename T>
-T* TensorBase::data_ptr() const {
-  return this->mutable_data_ptr<T>();
-}
-
-#define DEFINE_CAST(T, name)                                                \
-   template TORCH_API const T* TensorBase::const_data_ptr<T>() const;       \
-   template TORCH_API const T* TensorBase::const_data_ptr<const T>() const; \
-   template TORCH_API T* TensorBase::mutable_data_ptr() const;              \
-   template TORCH_API T* TensorBase::data_ptr() const;
+#define DEFINE_CAST(T, name)                                         \
+   /* ... const_data_ptr<T>、const_data_ptr<const T> 同理 ... */      \
+   template <>                                                       \
+   TORCH_API T* TensorBase::mutable_data_ptr() const {               \
+     check_type(*this, ScalarType::name, #name);                     \
+     return this->unsafeGetTensorImpl()->mutable_data_ptr_impl<T>(); \
+   }                                                                 \
+                                                                     \
+   template <>                                                       \
+   TORCH_API T* TensorBase::data_ptr() const {                       \
+     return mutable_data_ptr<T>();                                   \
+   }                                                                 \
 
  AT_FORALL_SCALAR_TYPES_WITH_COMPLEX(DEFINE_CAST)
  AT_FORALL_QINT_TYPES(DEFINE_CAST)
@@ -257,17 +262,17 @@ T* TensorBase::data_ptr() const {
  #undef DEFINE_CAST
 ```
 
-`template TORCH_API T* TensorBase::data_ptr() const;`（开头只有 `template` 而没有 `template <...>`，也没有函数体；`T` 由返回类型给出）是**显式实例化定义**：命令编译器在这个翻译单元里生成这个实例，并用 `TORCH_API` 导出符号。这样做的理由有两个：
+`template <> TORCH_API T* TensorBase::data_ptr() const { ... }`（`template <>` 后面跟完整的函数体，`T` 由返回类型给出）是**显式特化**（5.1 节的全特化）：`DEFINE_CAST(float, Float)` 这样的每一行都为一个 `T` 写出一份完整定义，`check_type` 拿到的是写死的 `ScalarType::Float`，并用 `TORCH_API` 导出符号。主模板只有头文件里的声明，没有通用定义。这样做的理由有两个：
 
-1. `data_ptr<T>` 只对有限的一组 `T` 有意义（PyTorch 支持的 dtype 列表），把实例化收口到一个 `.cpp` 里，头文件就不必暴露 `check_type` 等实现细节；
-2. 所有翻译单元共享 `libtorch_cpu.so` 里这一份实例，不再各自实例化。
+1. `data_ptr<T>` 只对有限的一组 `T` 有意义（PyTorch 支持的 dtype 列表），把定义收口到一个 `.cpp` 里，头文件就不必暴露 `check_type` 等实现细节；
+2. 所有翻译单元共享 `libtorch_cpu.so` 里这一份代码，不再各自实例化。
 
-代价是：如果你在扩展里写 `x.data_ptr<MyStruct>()`，编译能过（声明可见），链接时报"未定义的引用"——因为没有任何地方实例化过它。[《构建、调试与测试工具链》](/cpp-build-debug-and-test-toolchain.html)排查链接错误时会再遇到这种情况。
+代价是：如果你在扩展里写 `x.data_ptr<MyStruct>()`，编译能过（声明可见），链接时报"未定义的引用"——因为主模板没有定义，也没有任何地方为 `MyStruct` 写过特化。[《构建、调试与测试工具链》](/cpp-build-debug-and-test-toolchain.html)排查链接错误时会再遇到这种情况。
 
 两种做法的区别在于"实例的机器码由谁生成、符号在哪里"：
 
 ```mermaid
-%% 图：模板实例在哪里生成：定义在头文件时每个翻译单元各生成一份由链接器合并，只给声明时由 libtorch_cpu.so 的显式实例化统一提供
+%% 图：模板实例在哪里生成：定义在头文件时每个翻译单元各生成一份由链接器合并，只给声明时由 libtorch_cpu.so 里的显式特化统一提供
 flowchart TB
     subgraph HDR["定义在头文件里：intrusive_ptr&lt;TensorImpl&gt;::reset_()"]
         direction TB
@@ -279,11 +284,11 @@ flowchart TB
     subgraph EXP["头文件只有声明：data_ptr&lt;T&gt;()"]
         direction TB
         U["<b>my_ext.cpp</b><br/>调 data_ptr&lt;float&gt;() 与 data_ptr&lt;MyStruct&gt;()"] --> UO["my_ext.o：两个未定义引用（U）"]
-        TM["<b>TensorMethods.cpp</b><br/>DEFINE_CAST 对每种 dtype 显式实例化"] --> SO["libtorch_cpu.so：data_ptr&lt;float&gt; 等已定义并导出（T）"]
+        TM["<b>TensorMethods.cpp</b><br/>DEFINE_CAST 对每种 dtype 写一份显式特化"] --> SO["libtorch_cpu.so：data_ptr&lt;float&gt; 等已定义并导出（T）"]
         UO --> L2{"链接器解析 U"}
         SO --> L2
         L2 -->|"float：找到定义"| OK["链接成功"]
-        L2 -->|"MyStruct：没有任何地方实例化过"| ERR["undefined reference"]
+        L2 -->|"MyStruct：没有任何地方定义过"| ERR["undefined reference"]
     end
     HDR ~~~ EXP
 ```
@@ -635,7 +640,7 @@ struct CppTypeToScalarType;
 AT_FORALL_SCALAR_TYPES_WITH_COMPLEX_AND_QINTS(SPECIALIZE_CppTypeToScalarType)
 ```
 
-`CppTypeToScalarType<float>` 继承 `std::integral_constant<ScalarType, ScalarType::Float>`，所以 `CppTypeToScalarType<float>::value` 是 `ScalarType::Float`，`CppTypeToScalarType<float>()` 可以隐式转换成这个枚举值——2.3 节 `TensorMethods.cpp` 里 `check_type(*this, c10::CppTypeToScalarType<T>())` 就是这样用的：编译期类型 `T` 转成运行期枚举，再和 tensor 的 dtype 比较。
+`CppTypeToScalarType<float>` 继承 `std::integral_constant<ScalarType, ScalarType::Float>`，所以 `CppTypeToScalarType<float>::value` 是 `ScalarType::Float`，`CppTypeToScalarType<float>()` 可以隐式转换成这个枚举值：编译期类型 `T` 转成运行期枚举，再和 tensor 的 dtype 比较（11.4 节 mini-c10 的 `data_ptr<T>` 就这样做；2.3 节 PyTorch 的 `TensorMethods.cpp` 则在每份显式特化里直接写死枚举）。
 
 注意这里的限制：模板参数必须是**编译期常量**。`ScalarTypeToCPPTypeT<x.scalar_type()>` 是非法的，因为 `x.scalar_type()` 是运行期的值。这个限制正是第七章整个 `switch` 的由来。
 
@@ -1293,7 +1298,7 @@ PyTorch 2.x 中的变化：v2.10.0 已把 `switch` 的骨架挪到了 `torch/hea
 - `const auto& the_type = TYPE;`：`TYPE` 只求值一次（注释说明是为了避免 `TYPE` 是昂贵或有副作用的表达式时被重复求值）。
 - `constexpr const char* at_dispatch_name = NAME;`：`NAME` 必须是字面量，6.1 节讲过它被 `if constexpr` 用于选择性构建。
 - `::detail::scalar_type(the_type)`：同文件里定义的一个恒等函数（`inline ScalarType scalar_type(ScalarType s) { return s; }`），是早年 `TYPE` 参数还允许传别的类型时留下的转换点，现在只是把 `the_type` 原样取出。
-- `switch (_st) { __VA_ARGS__ default: ... }`：`__VA_ARGS__` 是所有 `case`（由第一层的 `AT_DISPATCH_CASE_FLOATING_TYPES` 展开），`default` 抛 `NotImplementedError`——这就是你在 Python 里见到的 `RuntimeError: "log_sigmoid_cpu" not implemented for 'Long'`。
+- `switch (_st) { __VA_ARGS__ default: ... }`：`__VA_ARGS__` 是所有 `case`（由第一层的 `AT_DISPATCH_CASE_FLOATING_TYPES` 展开），`default` 抛 `NotImplementedError`——这就是你在 Python 里见到的 `NotImplementedError: "log_sigmoid_cpu" not implemented for 'Long'`。
 - `-Wswitch-enum` 的 push/pop：`ScalarType` 有几十个枚举值而 `case` 只有两个，编译器默认会警告"枚举值没有全部处理"，这里主动关掉。
 
 ### 4. 第三层：`AT_DISPATCH_CASE` 定义了 `scalar_t`
@@ -1384,6 +1389,8 @@ flowchart TB
 }()
 ```
 
+{% include anim.html name="cpp-templates-and-generic-programming-dispatch-expand-steps" title="AT_DISPATCH_FLOATING_TYPES 从宏展开、编译到运行期选 case 的逐步演示（log_sigmoid_cpu，dtype 取 Float 与 Long）" %}
+
 核心问题的答案：
 
 **`scalar_t` 从哪里来？** 从 `AT_DISPATCH_CASE` 宏在每个 `case` 块里生成的 `using scalar_t = ScalarTypeToCPPTypeT<enum_type>;`。名字 `scalar_t` 是 `AT_DISPATCH_CASE` 硬编码的 `HINT` 参数；类型由 `torch/headeronly/core/ScalarType.h` 里 `ScalarTypeToCPPType` 的全特化表查出。宏把运行期的枚举值变成了 `case` 标签上的编译期常量，模板再把编译期常量变成类型。
@@ -1397,14 +1404,14 @@ flowchart TB
 `scalar_t` 是编译期确定的，但 tensor 的 dtype 是运行期的，两者一致靠什么保证？靠 2.3 节 `TensorMethods.cpp` 里的 `check_type`：
 
 ```cpp title="mutable_data_ptr<T> 里的 check_type 运行期检查"
-template <typename T>
-T* TensorBase::mutable_data_ptr() const {
-  check_type(*this, c10::CppTypeToScalarType<T>());
-  return this->unsafeGetTensorImpl()->mutable_data_ptr_impl<T>();
-}
+   template <>                                                       \
+   TORCH_API T* TensorBase::mutable_data_ptr() const {               \
+     check_type(*this, ScalarType::name, #name);                     \
+     return this->unsafeGetTensorImpl()->mutable_data_ptr_impl<T>(); \
+   }                                                                 \
 ```
 
-`CppTypeToScalarType<T>()` 把编译期类型 `T` 反查成运行期枚举，与 `scalar_type()` 比较，不一致抛错。在 `AT_DISPATCH` 的 `case` 里 `T = scalar_t` 恰好等于 `_st` 对应的类型，检查必然通过；但如果你在 `case` 外面写 `x.data_ptr<float>()` 而 `x` 是 `double`，运行时会得到 "expected scalar type Float but found Double"。两张映射表——`ScalarTypeToCPPType`（枚举→类型）和 `CppTypeToScalarType`（类型→枚举）——是一对逆映射，前者用于分派，后者用于校验。
+`DEFINE_CAST(T, name)` 为每个 `T` 生成的那份特化里，`ScalarType::name` 就是 `T` 对应的运行期枚举（`float` 那份写死 `ScalarType::Float`），`check_type` 拿它与 `scalar_type()` 比较，不一致抛错。在 `AT_DISPATCH` 的 `case` 里 `T = scalar_t` 恰好等于 `_st` 对应的类型，检查必然通过；但如果你在 `case` 外面写 `x.data_ptr<float>()` 而 `x` 是 `double`，运行时会得到 "expected scalar type Float but found Double"。两张映射表——`ScalarTypeToCPPType`（枚举→类型）和 `CppTypeToScalarType`（类型→枚举）——是一对逆映射，前者用于分派；校验在 PyTorch 里由 `DEFINE_CAST` 的 `(T, name)` 列表直接给出枚举，mini-c10（11.4 节）则用后者反查。
 
 ### 7. vLLM 的 `dispatch_utils.h`：换一组 dtype，换一个名字
 
@@ -1901,7 +1908,7 @@ at::Tensor scale_shift_cpu(const at::Tensor& x, double alpha, double beta) {
 - `TORCH_CHECK(x.is_floating_point(), "expected floating point tensor")`：5.4 节的 `torchCheckMsgImpl` 重载——只有一个 `const char*` 参数，直接返回它，不走 `c10::str` 的变参模板。宏本身由[《宏、静态注册与代码生成》](/cpp-macros-static-registration-and-codegen.html)讲。
 - `auto x_c = x.contiguous();`、`auto out = at::empty_like(x_c);`：3.3 节的 `auto`，类型是 `at::Tensor`。`at::empty_like` 的完整签名里有多个 `std::optional<...>` 参数（8.2 节），这里全部走默认。
 - `AT_DISPATCH_FLOATING_TYPES(x_c.scalar_type(), "scale_shift_cpu", [&] { ... })`：7.2–7.5 节。展开成一个 IIFE，`switch (x_c.scalar_type())` 有 `Double` 和 `Float` 两个 `case`，每个 `case` 里 `using scalar_t = ScalarTypeToCPPTypeT<...>;`，然后调用一份 lambda。lambda 的文本被复制两份，各编译一次。传入 `Half` 或 `Long` 的 tensor 会走 `default` 抛 `NotImplementedError`——所以前面那条 `TORCH_CHECK(x.is_floating_point())` 其实挡不住 `Half`/`BFloat16`（它们也是浮点），要支持它们得换 `AT_DISPATCH_FLOATING_TYPES_AND2(kHalf, kBFloat16, ...)`。
-- `x_c.data_ptr<scalar_t>()`：3.2 节，模板参数无法从实参推导，必须显式写；2.3 节，这个成员模板在 `TensorMethods.cpp` 里显式实例化，链接到 `libtorch_cpu.so` 里的那一份；7.6 节，内部用 `CppTypeToScalarType<scalar_t>()` 反查枚举做运行期校验。在 `case` 里 `scalar_t` 与 dtype 必然一致。
+- `x_c.data_ptr<scalar_t>()`：3.2 节，模板参数无法从实参推导，必须显式写；2.3 节，这个成员模板在 `TensorMethods.cpp` 里按 dtype 显式特化，链接到 `libtorch_cpu.so` 里的那一份；7.6 节，每份特化里用写死的枚举（`float` 那份是 `ScalarType::Float`）做运行期校验。在 `case` 里 `scalar_t` 与 dtype 必然一致。
 - `[&]`（两处）：9.6 节。外层是 IIFE，内层 `parallel_for` 同步返回，两个闭包都不逃逸，引用捕获安全。
 - `at::parallel_for(0, x_c.numel(), 4096, lambda)`：3.1 节，`F` 推导为内层闭包类型，这一份 `parallel_for` 实例专属于这个调用点；循环体被内联进去。因为外层有两个 `case`，这里实际有两份 `parallel_for` 实例（`F` 分别是 `double` 版和 `float` 版闭包的类型）。
 - `static_cast<scalar_t>(alpha)`：`alpha` 是 `double`，在 `float` 那份代码里要显式转成 `float`，否则 `alpha * in[i]` 会把 `in[i]` 提升成 `double` 再算，抹掉单精度的性能优势。这是 kernel 代码里最常见的 `static_cast` 用途。
@@ -2447,7 +2454,7 @@ grep -n "fmul\|\tmul\tx8, x8, x9" mul.s
 
 **模板基本功**
 
-1. 模板定义放头文件；如果确实要放 `.cpp`，必须显式实例化所有会用到的参数组合（2.3 节 `TensorMethods.cpp` 的做法），否则链接期"未定义的引用"。
+1. 模板定义放头文件；如果确实要放 `.cpp`，必须为所有会用到的参数组合显式实例化或显式特化（2.3 节 `TensorMethods.cpp` 用的是后者），否则链接期"未定义的引用"。
 2. 依赖模板参数的嵌套类型前写 `typename`，依赖模板参数的成员模板调用前写 `template`。编译器报 "missing 'typename' prior to dependent type name" 时按提示加即可。
 3. 读长错误信息：找第一条 `error:`，顺着 `note: in instantiation of ... requested here` 找到自己代码里的那一帧。用 `static_assert` 给自己的模板加前置检查，把错误提前到实例化入口。
 4. 无法从实参推导的模板参数（只出现在返回类型里）必须显式写，`data_ptr<scalar_t>()` 是典型。
@@ -2488,7 +2495,7 @@ grep -n "fmul\|\tmul\tx8, x8, x9" mul.s
 
 本文围绕"一份代码如何服务多种类型"，把 C++ 模板的核心机制和它们在 PyTorch/vLLM 里的用法对应起来。要点：
 
-**模板是配方，实例化是生成代码**。一个模板 + N 组参数 = N 份独立的机器码，各有各的符号（`add_kernel<double>`、`add_kernel<float>`）。Java 泛型擦除类型、只有一份字节码；C++ 恰恰相反，因此能用基本类型、能按类型换实现、能把值当参数，代价是编译慢、二进制大、错误信息长。模板定义要放头文件，例外是显式实例化（`TensorMethods.cpp` 的 `data_ptr<T>`）。
+**模板是配方，实例化是生成代码**。一个模板 + N 组参数 = N 份独立的机器码，各有各的符号（`add_kernel<double>`、`add_kernel<float>`）。Java 泛型擦除类型、只有一份字节码；C++ 恰恰相反，因此能用基本类型、能按类型换实现、能把值当参数，代价是编译慢、二进制大、错误信息长。模板定义要放头文件，例外是在 `.cpp` 里显式实例化或显式特化（`TensorMethods.cpp` 的 `data_ptr<T>` 是显式特化）。
 
 **推导**：函数模板从实参推 `T`，不能从返回值推，所以 `data_ptr<scalar_t>()` 必须显式写；`auto`、`decltype`、`declval`、尾置返回类型、CTAD 推导指引都是同一套规则的延伸。每个 lambda 类型唯一，`parallel_for(const F&)` 每个调用点一份实例。
 
