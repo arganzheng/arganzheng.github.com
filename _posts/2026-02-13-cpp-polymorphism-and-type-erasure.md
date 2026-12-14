@@ -284,7 +284,7 @@ struct MetaAllocator final : public at::Allocator {
 
 C++ 虚调用的实现是公开的、可预测的，而且会直接影响对象大小和 ABI：
 
-- 每个**有虚函数的类**有一张只读的表（vtable），每个虚函数一个槽位，存函数地址。派生类的 vtable 是基类 vtable 的"副本 + 覆盖"，槽位顺序一致。
+- 每个**有虚函数的类**有一张只读的表（vtable），每个虚函数一个槽位（虚析构函数占两个，见下文），存函数地址。派生类的 vtable 是基类 vtable 的"副本 + 覆盖"，槽位顺序一致。
 - 每个**有虚函数的类的对象**开头多一个隐藏指针（vptr），指向所属类的 vtable。所以 `sizeof(Square)` 是 16（vptr 8 字节 + `double` 8 字节），而没有虚函数的 `struct NoVirtual { double x; }` 是 8。
 - 通过基类指针/引用调 `s->area()`，编译成：读 `s` 的 vptr → 取第 N 个槽位 → 间接跳转。三步，每次调用都做。
 - 编译器看到的是"一个指针 + 一个槽位号"，不知道会跳到哪里，所以**不能内联**。C++ 的 AOT 编译器只有在能证明实际类型时（局部变量、`final` 类、LTO 下整个程序只有一个实现）才能 devirtualize。跨 `.so` 边界（`libtorch_cpu.so` 调 `libtorch_cuda.so` 里的实现）永远做不到。
@@ -292,7 +292,7 @@ C++ 虚调用的实现是公开的、可预测的，而且会直接影响对象�
 > [!NOTE] 与 Java 对照：虚调用能不能被优化掉
 > Java 的 `invokevirtual` 语义相同，但执行它的是 JIT：HotSpot 靠类层次分析和运行期收集的类型信息，通常能把只见过一种实际类型的热点调用点内联成直接调用，假设失效时再退回去。C++ 没有运行期的这一层，编译时证明不了实际类型，那次间接跳转就一直留在机器码里。所以在 Java 里"接口调用很便宜"的经验不能带到 C++ 的热路径上。
 
-以上一节的 `Shape` / `Circle` / `Square` 为例：两个对象各自开头有一个 vptr，指向**所属类**的 vtable；两张 vtable 槽位顺序一致（0 析构、1 `area`、2 `name`），`Square` 没覆盖 `name`，它的第 2 槽仍然指向 `Shape::name`。`s->area()` 就是沿着"对象 → vptr → 第 1 槽 → 函数"跳三次：
+以上一节的 `Shape` / `Circle` / `Square` 为例：两个对象各自开头有一个 vptr，指向**所属类**的 vtable；两张 vtable 槽位顺序一致。Linux、macOS 上的 clang 和 gcc 遵循 Itanium C++ ABI，虚析构函数在这里占两个槽：[0] 是 complete 析构（只析构），[1] 是 deleting 析构（析构后再释放内存），所以 `area` 是第 2 槽、`name` 是第 3 槽；vptr 指向第 [0] 槽，它前面还有 offset_to_top 和 RTTI 两项（`clang++ -Xclang -fdump-vtable-layouts` 能打印出这个布局）。`Square` 没覆盖 `name`，它的第 3 槽仍然指向 `Shape::name`。`s->area()` 就是沿着"对象 → vptr → 第 2 槽 → 函数"跳三次：
 
 ```mermaid
 %% 图：vtable 的三次跳转：对象 → vptr → 槽位 → 函数，Square 未覆盖的 name 仍指向 Shape::name
@@ -304,8 +304,8 @@ flowchart LR
     end
     subgraph vt["vtable（只读数据段，每个类一张）"]
         direction TB
-        VC["<b>vtable for Circle</b><br/>• [0] ~Circle<br/>• [1] Circle::area<br/>• [2] Circle::name"]
-        VS["<b>vtable for Square</b><br/>• [0] ~Square<br/>• [1] Square::area<br/>• [2] Shape::name（继承，未覆盖）"]
+        VC["<b>vtable for Circle</b><br/>• [0] ~Circle（complete）<br/>• [1] ~Circle（deleting）<br/>• [2] Circle::area<br/>• [3] Circle::name"]
+        VS["<b>vtable for Square</b><br/>• [0] ~Square（complete）<br/>• [1] ~Square（deleting）<br/>• [2] Square::area<br/>• [3] Shape::name（继承，未覆盖）"]
     end
     subgraph fn["代码段"]
         direction TB
@@ -316,11 +316,13 @@ flowchart LR
     end
     C -- "① 读 vptr" --> VC
     S -- "① 读 vptr" --> VS
-    VC -- "② 取第 1 槽 → ③ 跳转" --> F1
+    VC -- "② 取第 2 槽 → ③ 跳转" --> F1
     VC --> F2
-    VS -- "② 取第 1 槽 → ③ 跳转" --> F3
+    VS -- "② 取第 2 槽 → ③ 跳转" --> F3
     VS --> F4
 ```
+
+{% include anim.html name="cpp-polymorphism-and-type-erasure-vcall-steps" title="通过 Shape* 调 Square 的 area()、name()，再 delete 的逐步演示（Itanium C++ ABI，x86-64）" %}
 
 这就是 PyTorch 在**热路径**上尽量不用虚函数的原因。`Dispatcher::call` 每秒被调用几百万次，如果 `KernelFunction` 是接口，每个算子调用多一次不可内联的虚跳转。后面会看到它用函数指针 + 模板做到了"运行期选择、但调到具体 kernel 时是直接调用"。
 
@@ -686,7 +688,7 @@ inline Return callUnboxedKernelFunction(
 代价有三项：
 
 1. **大小**：macOS libc++ 下 `sizeof(std::function<void()>)` 是 32 字节，libstdc++ 也是 32（函数指针是 8）。
-2. **堆分配**：被装进去的对象超过内部小缓冲区（通常 16 字节）就要 `new`。一个捕获了两个 `Tensor` 的 lambda 就会触发。
+2. **堆分配**：被装进去的对象放不进内部小缓冲区就要 `new`。libstdc++ 的缓冲区是 16 字节，还要求对象可平凡拷贝；libc++ 是 24 字节（其中 8 字节是包装对象自己的 vptr），还要求拷贝构造不抛异常。一个捕获了两个 `Tensor` 的 lambda 在两边都会触发：闭包正好 16 字节，但 `Tensor` 的拷贝构造要加引用计数，既不是平凡拷贝，也没有标 `noexcept`。
 3. **间接调用**：调用时经一层内部的函数指针或虚函数跳转，不能内联。
 
 PyTorch 在**不介意这些代价的地方**用它，比如线程池的任务队列（`c10/core/thread_pool.h`）：
@@ -909,7 +911,7 @@ void add_clamp_kernel(
 |---|---|---|---|---|
 | 大小 | 8 | 32 | 16 | 0（内联进调用方） |
 | 能带状态 | 否 | 是（拥有） | 是（借用） | 是（拥有或借用，看怎么传） |
-| 堆分配 | 无 | 闭包大时有 | 无 | 无 |
+| 堆分配 | 无 | 闭包放不进小缓冲区时有 | 无 | 无 |
 | 调用开销 | 一次间接跳转 | 一次间接跳转 + 可能的空检查 | 一次间接跳转 | 直接调用，可内联 |
 | 能存起来 | 是 | 是 | **否**（悬垂） | 只能存在同为模板的容器里 |
 | 能放进非模板类 / 数组 | 是 | 是 | 是（短期） | 否 |
@@ -1371,6 +1373,8 @@ struct BoxedKernelWrapper<
 Table: 两个方向的装箱 / 拆箱里 Stack 的变化
 
 上半张表的第二行是容易写错的地方：kernel 运行期间输入还留在栈上，`output` 算出来之后才 `drop`，顺序反过来形参就悬垂了。下半张表多出来的 `vector` 分配和 `IValue` 构造 / 析构，就是 6.6 节说的"转换开销"。
+
+{% include anim.html name="cpp-polymorphism-and-type-erasure-boxed-stack-steps" title="add.Tensor 两个方向的装箱 / 拆箱里 Stack 的逐步演示（演示值 self = [1, 2]、other = [10, 20]、alpha = 1）" %}
 
 ### 5. 三种来源，一个入口：`torch/library.h`
 

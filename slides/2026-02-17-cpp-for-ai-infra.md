@@ -202,6 +202,16 @@ AT_DISPATCH_FLOATING_TYPES_AND2(kHalf, kBFloat16, self.scalar_type(), "my_op", [
 
 <!-- v -->
 
+### 一次虚调用：读 vptr、取槽、间接跳转
+
+![Square 的 vtable：通过 Shape* 调 area()、name() 与 delete 的终态](/img/in-post/cpp-polymorphism-and-type-erasure-vcall-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /cpp-polymorphism-and-type-erasure.html 第二章第 2 节，原文里这张图可以逐步播放。Itanium C++ ABI（Linux、macOS 的 clang 和 gcc）：vtable for Square 6 项，vptr 指向第 [0] 槽，前面是 offset_to_top 和 RTTI；虚析构占 [0] complete、[1] deleting 两个槽，所以 area 是第 2 槽（偏移 16）、name 是第 3 槽（偏移 24，Square 没覆盖，放的是 Shape::name）。s->area() 编译成 movq (%rdi), %rax；callq *16(%rax)，Square(2.0) 得 4.0；delete s 判空后 callq *8(%rax) 进 deleting 析构：先 ~Square → ~Shape，再 operator delete 释放 16 字节。
+</aside>
+
+<!-- v -->
+
 ### `KernelFunction` 里存了什么
 
 ```mermaid
@@ -225,6 +235,16 @@ flowchart LR
 
 <aside class="notes" markdown="1">
 原文 /cpp-polymorphism-and-type-erasure.html 第六章第 2 节的图。注册时模板知道 `KernelFunctor`，实例化两个静态适配函数并存下地址；之后外壳只拿地址，调用时由调用方显式给出的 `Args...` 把 `void*` cast 回原签名。四种组合里只有「unboxed 注册 + unboxed 调用」「boxed 注册 + boxed 调用」两格没有装箱 / 拆箱开销。
+</aside>
+
+<!-- v -->
+
+### boxed 路径：`Stack` 怎么变
+
+![add.Tensor 两个方向的装箱 / 拆箱里 Stack 变化的终态（演示值）](/img/in-post/cpp-polymorphism-and-type-erasure-boxed-stack-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /cpp-polymorphism-and-type-erasure.html 第六章第 4 节，原文里这张图可以逐步播放。演示值 self = [1, 2]、other = [10, 20]、alpha = 1，结果 [11, 22]，num_inputs = 3。boxed 调用方 → unboxed kernel：peek 让 const Tensor& 形参绑到栈内 IValue，kernel 返回后才 drop 3 个，再 push result，栈从「…, self, other, alpha」变成「…, result」；先 drop 后调用会让引用悬垂。unboxed 调用方 → boxed kernel：boxArgs 新建 vector（reserve(3)，一次堆分配、3 次 IValue 构造），callBoxed 后只剩 result，PopResult 移出 Tensor，stack 随函数返回析构。源码 PyTorch v2.10.0 make_boxed_from_unboxed_functor.h、boxing.h。
 </aside>
 
 <!-- v -->

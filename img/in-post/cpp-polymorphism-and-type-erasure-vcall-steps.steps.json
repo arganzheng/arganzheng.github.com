@@ -1,0 +1,87 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "caption": "s 的静态类型是 Shape*，实际指向堆上的 Square 对象：开头 8 字节是 vptr，后 8 字节是 double s = 2.0，sizeof(Square) = 16。调用 s->area() 时 s 作为 this 放进 %rdi。",
+   "code": "std::printf(\"%s area=%.2f\\n\", s->name(), s->area());",
+   "show": [
+    "arr-s",
+    "log1"
+   ]
+  },
+  {
+   "caption": "① 读 vptr：取对象开头 8 字节。vptr 指向 vtable 的第 [0] 槽，不是表头：前面还有 offset_to_top 和 RTTI 两项（dynamic_cast、typeid 用）。",
+   "show": [
+    "arr-vptr",
+    "log2"
+   ],
+   "merge": {
+    "log2": [
+     "o-vptr"
+    ]
+   }
+  },
+  {
+   "caption": "② area 在第 2 槽：虚析构函数占了 [0]、[1] 两个槽（complete 析构和 deleting 析构），所以偏移是 2 × 8 = 16 字节。这个偏移在编译期就定了。",
+   "show": [
+    "b-area",
+    "log3"
+   ]
+  },
+  {
+   "caption": "③ callq *16(%rax)：从槽里取地址并跳转。调用点只认识「vptr + 16」，换成 Circle 对象，同一条指令取到的就是 Circle::area，这一跳编译器无法内联。",
+   "show": [
+    "f-area",
+    "log4"
+   ]
+  },
+  {
+   "caption": "Square::area 运行：s * s = 2.0 × 2.0 = 4.0，返回给 printf，打印成 4.00。",
+   "show": [
+    "log5"
+   ],
+   "merge": {
+    "log5": [
+     "o-s",
+     "f-area"
+    ]
+   }
+  },
+  {
+   "caption": "同一行里的 s->name() 走同样的三步，偏移换成 24（第 3 槽）。Square 没覆盖 name，这个槽里放的是 Shape::name，返回 \"Shape\"，所以打印 Shape area=4.00。",
+   "show": [
+    "b-name",
+    "f-name",
+    "log6"
+   ]
+  },
+  {
+   "caption": "delete s（unique_ptr 析构时做的就是这一步）：先判空，再读 vptr，callq *8(%rax) 调第 1 槽的 deleting 析构。所以基类析构必须是虚的：否则这里直接调 ~Shape，Square 的部分不会析构。",
+   "show": [
+    "b-del",
+    "f-del",
+    "log7"
+   ]
+  },
+  {
+   "caption": "deleting 析构先调 complete 析构（~Square 的函数体，再到基类 ~Shape），然后调 operator delete 释放这 16 字节。complete 析构单独占一个槽，给栈上对象和成员子对象用：它们只析构、不释放内存。",
+   "show": [
+    "f-d1",
+    "opdel",
+    "freed",
+    "log8"
+   ],
+   "merge": {
+    "f-d1": [
+     "f-del"
+    ],
+    "opdel": [
+     "f-del"
+    ],
+    "log8": [
+     "f-del"
+    ]
+   }
+  }
+ ]
+}
