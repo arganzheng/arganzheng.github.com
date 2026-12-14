@@ -265,8 +265,18 @@ flowchart TB
 
 ### 要点
 
-- MinHash 112 个哈希估 Jaccard 到 ±0.04；LSH 14 × 8 阈值 0.72：J = 0.6 时 21% 成候选、0.8 时 92%
+- MinHash 112 个哈希估 Jaccard 到 ±0.04；LSH 14 × 8 近似阈值 0.72（精确 50% 点 0.685）：J = 0.6 时 21% 成候选、0.8 时 92%
 - 模型打分的账：用 8B 给 15T 打分 $$2.4 \times 10^{23}$$ FLOPs 是训练的 1/3——所以标注只花约 $$7 \times 10^{19}$$
+
+<!-- v -->
+
+### MinHash 去重的四个阶段：A–B、B–C 两对把 A 与 C 连成一个分量
+
+![datatrove MinHash 去重四个阶段：签名按 band 写文件并本地排序；每个 band 多路归并，相邻相同写一对（A–B、E–D、B–C）；并查集 union_set[B] = A、union_set[D] = E、union_set[C] = A；不是根的 B、C、D 写进 remove，留下 A、E](/img/in-post/pretraining-data-pipeline-dedup-filtering-and-mixture-minhash-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /pretraining-data-pipeline-dedup-filtering-and-mixture.html 四.4，原文里这张图可以逐步播放。缩小为 5 篇文档、3 个 band × 2 个值（FineWeb 是 14 × 8 = 112 个 64 位哈希，签名 13.4 TB）。datatrove v0.2.0：签名阶段按 band 写文件并本地排序；分桶阶段每个 band 多路归并，相邻相同写一对（A–B、E–D、B–C）；聚类阶段只有一个任务，union_set[parent(b)] = parent(a)，A 与 C 没有相同的 band 也进了同一个分量；不是根的 B、C、D 写进 .remove，最后过滤，留下 A、E。留根是确定的，不是随机。
+</aside>
 
 <!-- v -->
 

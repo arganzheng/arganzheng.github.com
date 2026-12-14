@@ -1,0 +1,258 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "caption": "阶段 1：两个任务各算自己文档的 MinHash 签名（这里 6 个值，FineWeb 是 112 个 64 位哈希），按 band 切成 3 段，每段 2 个值。",
+   "code": "sig = self.get_signature(shingles)",
+   "show": [
+    "sig-A-0",
+    "sig-A-1",
+    "sig-A-2",
+    "sig-B-0",
+    "sig-B-1",
+    "sig-B-2",
+    "sig-E-0",
+    "sig-E-1",
+    "sig-E-2",
+    "sig-C-0",
+    "sig-C-1",
+    "sig-C-2",
+    "sig-D-0",
+    "sig-D-1",
+    "sig-D-2"
+   ]
+  },
+  {
+   "caption": "每个任务按 band 各写一个文件，一行是该 band 的 2 个值加文档号；全部写完后把每个文件读回来按签名排序再写回。签名不跨机器搬动，各任务只排自己的。",
+   "code": "for bi, (bucket, bucket_sig) in enumerate(zip(buckets, sig)):",
+   "show": [
+    "f-0-A",
+    "f-0-B",
+    "f-0-E",
+    "f-0-D",
+    "f-0-C",
+    "f-1-E",
+    "f-1-A",
+    "f-1-B",
+    "f-1-C",
+    "f-1-D",
+    "f-2-A",
+    "f-2-E",
+    "f-2-B",
+    "f-2-C",
+    "f-2-D"
+   ],
+   "move": {
+    "f-0-A": "sig-A-0",
+    "f-0-B": "sig-B-0",
+    "f-0-E": "sig-E-0",
+    "f-0-D": "sig-D-0",
+    "f-0-C": "sig-C-0",
+    "f-1-E": "sig-E-1",
+    "f-1-A": "sig-A-1",
+    "f-1-B": "sig-B-1",
+    "f-1-C": "sig-C-1",
+    "f-1-D": "sig-D-1",
+    "f-2-A": "sig-A-2",
+    "f-2-E": "sig-E-2",
+    "f-2-B": "sig-B-2",
+    "f-2-C": "sig-C-2",
+    "f-2-D": "sig-D-2"
+   }
+  },
+  {
+   "caption": "阶段 2，band 0：两个任务的已排序文件用小顶堆归并成一条有序流。A、B 都是 (12, 40)，前后相邻，写出一对 (0, 0, 0, 1)。FineWeb 每个 band 再按哈希范围分给 50 个任务。",
+   "code": "if last and last.sig == v.sig:",
+   "show": [
+    "s-0-A",
+    "s-0-B",
+    "s-0-D",
+    "s-0-E",
+    "s-0-C",
+    "pair-0"
+   ],
+   "move": {
+    "s-0-A": "f-0-A",
+    "s-0-B": "f-0-B",
+    "s-0-D": "f-0-D",
+    "s-0-E": "f-0-E",
+    "s-0-C": "f-0-C"
+   },
+   "merge": {
+    "pair-0": [
+     "f-0-A",
+     "f-0-B"
+    ]
+   }
+  },
+  {
+   "caption": "band 1：E (26, 54) 来自任务 0，D (26, 54) 来自任务 1；值相同时按任务号排，E 在前，写出 (0, 2, 1, 1)。",
+   "code": "v: HashSig = heapq.heappop(pq)",
+   "show": [
+    "s-1-C",
+    "s-1-E",
+    "s-1-D",
+    "s-1-A",
+    "s-1-B",
+    "pair-1"
+   ],
+   "move": {
+    "s-1-C": "f-1-C",
+    "s-1-E": "f-1-E",
+    "s-1-D": "f-1-D",
+    "s-1-A": "f-1-A",
+    "s-1-B": "f-1-B"
+   },
+   "merge": {
+    "pair-1": [
+     "f-1-E",
+     "f-1-D"
+    ]
+   }
+  },
+  {
+   "caption": "band 2：B、C 都是 (47, 16)，写出 (0, 1, 1, 0)。三个 band 各得一对。同一个 band 里若有三篇相同，只写相邻的两对，靠下一阶段连起来。",
+   "code": "out_f.write(struct.pack(\"<4I\", last.file_id, last.doc_id, v.file_id, v.doc_id))",
+   "show": [
+    "s-2-A",
+    "s-2-E",
+    "s-2-B",
+    "s-2-C",
+    "s-2-D",
+    "pair-2"
+   ],
+   "move": {
+    "s-2-A": "f-2-A",
+    "s-2-E": "f-2-E",
+    "s-2-B": "f-2-B",
+    "s-2-C": "f-2-C",
+    "s-2-D": "f-2-D"
+   },
+   "merge": {
+    "pair-2": [
+     "f-2-B",
+     "f-2-C"
+    ]
+   }
+  },
+  {
+   "caption": "阶段 3 只有一个任务，按 band 顺序读 .dups。第一对 a = A、b = B，两者都还是自己的根：把 B 的根指向 A 的根。",
+   "code": "union_set[parent(b)] = parent(a)",
+   "show": [
+    "ur-0",
+    "uu-0",
+    "us-0"
+   ],
+   "move": {
+    "ur-0": "pair-0"
+   },
+   "merge": {
+    "uu-0": [
+     "pair-0"
+    ]
+   }
+  },
+  {
+   "caption": "第二对 a = E、b = D：union_set[D] = E。D、E 与 A、B 互不相干，是另一个分量。",
+   "code": "a, b = (f1, d1), (f2, d2)",
+   "show": [
+    "ur-1",
+    "uu-1",
+    "us-1"
+   ],
+   "move": {
+    "ur-1": "pair-1"
+   },
+   "merge": {
+    "uu-1": [
+     "pair-1"
+    ],
+    "us-1": [
+     "us-0"
+    ]
+   }
+  },
+  {
+   "caption": "第三对 a = B、b = C：parent(B) 沿 B → A 找到 A，于是 union_set[C] = A。A 与 C 没有一个 band 相同（6 个值只有 1 个相等），也被并进同一个分量：传递闭包。",
+   "code": "union_set[x] = parent(union_set[x])",
+   "show": [
+    "ur-2",
+    "uu-2",
+    "us-2"
+   ],
+   "move": {
+    "ur-2": "pair-2"
+   },
+   "merge": {
+    "uu-2": [
+     "pair-2"
+    ],
+    "us-2": [
+     "us-1"
+    ]
+   }
+  },
+  {
+   "caption": "并查集里有两棵树：{A, B, C} 根是 A，{E, D} 根是 E。哪个当根由 .dups 的读取顺序和 (任务号, 文档号) 的排序决定，每次运行都一样，不随机。",
+   "code": "p = parent(node)",
+   "show": [
+    "fn-A",
+    "fn-B",
+    "fn-C",
+    "fn-E",
+    "fn-D",
+    "fn-edges"
+   ],
+   "merge": {
+    "fn-A": [
+     "uu-0"
+    ],
+    "fn-B": [
+     "uu-0"
+    ],
+    "fn-C": [
+     "uu-2"
+    ],
+    "fn-E": [
+     "uu-1"
+    ],
+    "fn-D": [
+     "uu-1"
+    ]
+   }
+  },
+  {
+   "caption": "按键排序扫 union_set：B、C、D 都不是自己的根，按任务号写进 .remove。根 A、E 从没当过键，自然留下。",
+   "code": "output_mg.write(f\"{file:06d}.remove\", struct.pack(\"<I\", doc))",
+   "show": [
+    "rm-0",
+    "rm-1"
+   ],
+   "merge": {
+    "rm-0": [
+     "fn-B"
+    ],
+    "rm-1": [
+     "fn-C",
+     "fn-D"
+    ]
+   }
+  },
+  {
+   "caption": "阶段 4：每个任务重读自己的文档，文档号等于 .remove 里的下一个数就跳过。任务 0 留 A、E，任务 1 的 C、D 都删掉；5 篇剩 2 篇。",
+   "code": "if next_removal == idx:",
+   "show": [
+    "out-0",
+    "out-1"
+   ],
+   "merge": {
+    "out-0": [
+     "rm-0"
+    ],
+    "out-1": [
+     "rm-1"
+    ]
+   }
+  }
+ ]
+}
