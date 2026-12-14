@@ -342,6 +342,26 @@ flowchart LR
 原文：[/rnn-lstm-and-the-birth-of-attention.html](/rnn-lstm-and-the-birth-of-attention.html)。attention 绕过固定向量瓶颈；Transformer 再去掉循环，换取并行。
 </aside>
 
+<!-- v -->
+
+### BPTT 连乘 vs 细胞状态连乘
+
+![标量 RNN（w = 0.9）最后 5 步的反向因子与累乘，对比 LSTM 的 c 路径每步只乘 f = 0.9](/img/in-post/rnn-lstm-and-the-birth-of-attention-bptt-vs-cell-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /rnn-lstm-and-the-birth-of-attention.html 四.2，原文里这张图可以逐步播放。标量 RNN h_t = tanh(w·h_{t−1} + x_t)、w = 0.9、T = 30，只画最后 5 步：反向因子 w(1 − h_t²) 依次是 0.697、0.298、0.367、0.889、0.453，∂h₃₀/∂h₂₅ 累乘到 0.0307（30 步是 2.70e−14）；LSTM 的 c 路径每步只乘 f = 0.9，5 步剩 0.590（30 步 0.0424）。图里只画 ∂c_t/∂c_{t−1} 的 diag(f_t) 项。
+</aside>
+
+<!-- v -->
+
+### Bahdanau attention 逐行填出对齐矩阵
+
+![倒序任务 T = 8 的对齐矩阵：每个解码步用 s_{k−1} 打分、softmax、加权求和成 c_k，8 行连成错开一格的反对角线](/img/in-post/rnn-lstm-and-the-birth-of-attention-bahdanau-align-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /rnn-lstm-and-the-birth-of-attention.html 六.2，原文里这张图可以逐步播放。训好的 GRU + Bahdanau attention（整句正确率 91.3%）的一个样本：第 1 步 0.89 在 h₈，第 2 步仍在 h₈（0.92），之后第 k 步看 h_{10−k}（0.98、0.90、0.95、0.86、0.98、0.81）。打分 e 脚本没有输出，图里只画 softmax 后的 α。
+</aside>
+
 ---
 
 ## 贯穿十篇的线索

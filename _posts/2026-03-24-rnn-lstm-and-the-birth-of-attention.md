@@ -168,7 +168,7 @@ Table: RNN 梯度随距离的衰减实测
 
 **例子**：标量 RNN $$h_t = \tanh(w h_{t-1} + u x_t)$$、$$T=30$$，每个 $$w$$ 一条线，$$\partial h_T/\partial h_t = \prod w\cdot\tanh'$$：
 
-![标量 RNN 的 BPTT 梯度随距离衰减：横轴距离 \\(T-t\\)、纵轴对数刻度，\\(w=0.5\\) 的线 10 步掉到 \\(10^{-6}\\) 以下，\\(w=1.5\\) 到 20 步也只剩 \\(10^{-9}\\) 上下——再大的 \\(w\\) 也被 \\(\tanh'\\) 拉回](/img/in-post/rnn-bptt-decay.svg)
+![标量 RNN 的 BPTT 梯度随距离衰减：横轴距离 \\(T-t\\)、纵轴对数刻度，\\(w=0.5\\) 的线 10 步掉到 \\(6\times10^{-6}\\)，\\(w=1.5\\) 到 20 步也只剩 \\(3\times10^{-10}\\)——再大的 \\(w\\) 也被 \\(\tanh'\\) 拉回](/img/in-post/rnn-bptt-decay.svg)
 
 ```text title='标量与矩阵版的连乘衰减（case_10_rnn_toys.py bptt-decay）'
  w=0.5  ∂h_T/∂h_t 随 T−t：0:1.00e+00  5:3.15e-03  10:6.03e-06  20:1.73e-13  30:8.49e-19
@@ -272,6 +272,8 @@ $$
 
 第一项是"接近恒等"的通路：只要 $$f_t \approx 1$$，梯度沿 $$c$$ 穿过时间几乎不衰减——这正是残差连接给 ResNet 的东西，LSTM 在 1997 年先做到了，只是叫法不同（原论文叫 "constant error carousel"）。vanilla RNN 的 $$h_t = \tanh(W h_{t-1} + \dots)$$ 是乘法式的：状态每步被 $$W$$ 变换一次、被 tanh 压一次，没有恒等通路。
 
+{% include anim.html name="rnn-lstm-and-the-birth-of-attention-bptt-vs-cell-steps" title="vanilla RNN 的 BPTT 连乘与 LSTM 细胞状态连乘的逐步演示（缩小为标量、最后 5 步）：RNN 每步乘 w·tanh′、5 步剩 0.0307，LSTM 的 c 路径每步只乘 f = 0.9、剩 0.590" %}
+
 ### 3. 遗忘门偏置为什么要初始化为 1
 
 恒等通路只在 $$f_t \approx 1$$ 时打开。默认初始化下 $$b_f = 0$$，$$f_t = \sigma(\text{接近 } 0) \approx 0.5$$——每步保留一半，20 步后是 $$0.5^{20} \approx 10^{-6}$$，通路是关着的。把 $$b_f$$ 初始化为 1（Gers 等 2000 建议；Jozefowicz 等 2015 系统验证），$$f_t \approx \sigma(1) = 0.73$$，20 步后还剩 0.2%……仍然不多，但足以让梯度把 $$f_t$$ 进一步推向 1，训练能启动。第三章的实验就是这个差别：$$b_f = 0$$ 时 LSTM 在 20 步失败，$$b_f = 1$$ 时 20 步与 40 步都在 500 步内学会。
@@ -343,7 +345,7 @@ Table: 加上 attention 后倒序任务的准确率
 
 权重 $$\alpha_{kj}$$ 排成矩阵就是**对齐矩阵**——Bahdanau 论文里那张著名的法英对齐图。倒序任务上它应该是反对角线；第八章从训好的模型里取一个样本画成热力图：
 
-![倒序任务学到的 8×8 对齐矩阵热力图：一条反对角线，输出第 1 步 89% 的权重在输入第 8 位，之后每步往前挪一格；细看偏了一格——第 2 步仍在看第 8 位](/img/in-post/dl-case-06-alignment.svg)
+{% include anim.html name="rnn-lstm-and-the-birth-of-attention-bahdanau-align-steps" title="倒序任务学到的 8×8 对齐矩阵逐行填出的逐步演示（T = 8，一个样本，只画 softmax 后的 α）：一条反对角线，输出第 1 步 89% 的权重在输入第 8 位，之后每步往前挪一格；细看偏了一格——第 2 步仍在看第 8 位" %}
 
 下面是 Bahdanau 等 2015 论文图 3 里英法翻译的真实对齐——大体沿对角线（两种语言词序接近），在 "European Economic Area" ↔ "zone économique européenne" 处交叉（法语形容词后置）：
 
