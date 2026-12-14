@@ -1,0 +1,183 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "caption": "rollout（步前）：AgentLoopWorker 把两条轨迹写进存储单元，prompts [2]、responses [3]、response_mask [3]、rollout_log_probs [3] 等；有奖励 worker 时 rm_scores 随轨迹一起写（没有时由 driver 在阶段 2 写）。",
+   "code": "await tq.async_kv_batch_put(",
+   "show": [
+    "key-0",
+    "traj-0",
+    "rm-0",
+    "key-1",
+    "traj-1",
+    "rm-1",
+    "r1"
+   ]
+  },
+  {
+   "caption": "阶段 1 取样：ReplayBuffer 只读元数据服务里的标签，返回 KVBatchMeta，keys 就是这两个键，张量不出存储单元。阶段 3 按标签里的 seq_len 重排键，让各 dp rank 的 token 数相近（批大小除不尽时补 padding 样本）。",
+   "code": "batch, off_policy_metrics = self.replay_buffer.sample(",
+   "show": [
+    "kb-0",
+    "kb-1",
+    "r2"
+   ],
+   "move": {
+    "kb-0": "key-0",
+    "kb-1": "key-1"
+   },
+   "merge": {
+    "r2": [
+     "key-0",
+     "key-1"
+    ]
+   }
+  },
+  {
+   "caption": "阶段 4：driver 调 compute_log_prob 只传 KVBatchMeta；hybrid worker 的 tqbridge 按键取出模型输入，前向后写回 log_probs、entropy，覆盖 prompt 加回答整段 [2+3]。",
+   "code": "output: KVBatchMeta = self.actor_rollout_wg.compute_log_prob(batch)",
+   "show": [
+    "lp0-0",
+    "ent0-0",
+    "lp0-1",
+    "ent0-1",
+    "r3"
+   ],
+   "merge": {
+    "lp0-0": [
+     "traj-0"
+    ],
+    "ent0-0": [
+     "traj-0"
+    ],
+    "lp0-1": [
+     "traj-1"
+    ],
+    "ent0-1": [
+     "traj-1"
+    ]
+   }
+  },
+  {
+   "caption": "driver 读回 log_probs、entropy、response_mask，按 response_mask 截出回答段 [3]：log_probs 改名写成 old_log_probs，entropy 原名写回，覆盖 worker 写的 [2+3]。",
+   "code": "data[\"old_log_probs\"] = response_from_nested(data.pop(\"log_probs\"), data[\"response_mask\"])",
+   "show": [
+    "ent1-0",
+    "old-0",
+    "ent1-1",
+    "old-1",
+    "x-ent-0",
+    "x-ent-1",
+    "r4"
+   ],
+   "merge": {
+    "ent1-0": [
+     "ent0-0"
+    ],
+    "old-0": [
+     "lp0-0"
+    ],
+    "ent1-1": [
+     "ent0-1"
+    ],
+    "old-1": [
+     "lp0-1"
+    ]
+   }
+  },
+  {
+   "caption": "阶段 5（有 ref 时）：再做一次前向，ref 的结果写进同一列 log_probs，覆盖阶段 4 那一格；阶段 4 的值已经存成 old_log_probs。ref 在 actor 里时关掉 LoRA 调 compute_log_prob，否则调 ref 组。",
+   "code": "output = self.actor_rollout_wg.compute_log_prob(batch)",
+   "show": [
+    "lp1-0",
+    "lp1-1",
+    "x-lp-0",
+    "x-lp-1",
+    "r5"
+   ],
+   "merge": {
+    "lp1-0": [
+     "traj-0"
+    ],
+    "lp1-1": [
+     "traj-1"
+    ]
+   }
+  },
+  {
+   "caption": "driver 读回 log_probs、response_mask，截出回答段 [3] 写成 ref_log_prob。",
+   "code": "data[\"ref_log_prob\"] = response_from_nested(data.pop(\"log_probs\"), data[\"response_mask\"])",
+   "show": [
+    "ref-0",
+    "ref-1",
+    "r6"
+   ],
+   "merge": {
+    "ref-0": [
+     "lp1-0"
+    ],
+    "ref-1": [
+     "lp1-1"
+    ]
+   }
+  },
+  {
+   "caption": "阶段 7：driver 读 uid、response_mask、rm_scores、rollout_log_probs、old_log_probs、ref_log_prob、values 共 7 列，按 uid 组内归一化：每个键的优势都用到同组两条的 rm_scores。写回 advantages、returns（GRPO 没有 critic，阶段 6、8 跳过）。",
+   "code": "batch = tq.kv_batch_put(keys=batch.keys, partition_id=batch.partition_id, fields=output)",
+   "show": [
+    "adv-0",
+    "adv-1",
+    "r7"
+   ],
+   "merge": {
+    "adv-0": [
+     "rm-0",
+     "rm-1"
+    ],
+    "adv-1": [
+     "rm-0",
+     "rm-1"
+    ]
+   }
+  },
+  {
+   "caption": "阶段 9：update_actor 同样只收 KVBatchMeta，tqbridge 按键取 old_log_probs、advantages 等训练要用的列；只更新参数，不写列，返回的是训练指标。",
+   "code": "output: TensorDict = self.actor_rollout_wg.update_actor(batch)",
+   "show": [
+    "r8"
+   ],
+   "merge": {
+    "r8": [
+     "old-0",
+     "old-1",
+     "adv-0",
+     "adv-1"
+    ]
+   }
+  },
+  {
+   "caption": "指标：driver 读回 prompts、responses、response_mask、advantages、returns、rm_scores 等，算长度、分数、优势的统计。",
+   "code": "self._compute_metrics(batch, metrics, self.timing_raw, global_steps=self.global_steps, epoch=current_epoch)",
+   "show": [
+    "r9"
+   ],
+   "merge": {
+    "r9": [
+     "traj-0",
+     "traj-1",
+     "adv-0",
+     "adv-1"
+    ]
+   }
+  },
+  {
+   "caption": "步末：driver 用 kv_clear 删掉这一步的全部键，两行连同各列一起删除；prompt 键 u2 在取样时已经删了。",
+   "code": "tq.kv_clear(keys=batch.keys, partition_id=batch.partition_id)",
+   "show": [
+    "del-0",
+    "del-1",
+    "r10"
+   ]
+  }
+ ]
+}

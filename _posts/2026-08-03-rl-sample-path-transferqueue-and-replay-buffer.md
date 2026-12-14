@@ -262,6 +262,8 @@ Table: 一步里各阶段对 TransferQueue 列的读写
 - driver 读回的是逐 token 的结果列。8B 推理场景下这样的一列约 270 MB（按每 token 4 字节算），一步里 driver 读回十几列次，合计是几 GB 的量级（估算）。这些读发生在 CPU 侧，不占 GPU。
 - 上表按默认配置（重算 `old_log_probs`）列。`rollout_correction.bypass_mode` 打开时不做第 4 阶段的前向，driver 直接把 `rollout_log_probs` 改名成 `old_log_probs`。
 
+{% include anim.html name="rl-sample-path-transferqueue-and-replay-buffer-columns-steps" title="一步里各阶段往「键 × 列」表里读写的逐步演示（缩小为一个组 2 条回答、prompt 2 个 token、回答 3 个 token）" %}
+
 ## 四、按组取样：ReplayBuffer
 
 ### 1. 键与标签
@@ -307,6 +309,8 @@ flowchart TB
 - 写状态的有两方：driver 只写 `pending`，`running`、`finished`、`failure` 都由 agent loop worker 写。
 - `sync` 模式下 `failure` 组默认也可取，缺的轨迹在下游补 padding；打开 `sync_refill_failed_groups` 时，一条轨迹也没有的失败组会补发。异步模式下 `failure` 组一律淘汰、补发，过期组按策略淘汰或等待，过程见[《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)的「样本缓冲」一章。
 - prompt 键在取样时就删掉了，轨迹键留到步末，训练完一起删。
+
+{% include anim.html name="rl-sample-path-transferqueue-and-replay-buffer-group-steps" title="sync 模式下两个组从提交到被取走的逐步演示（缩小为 B = 2、G = 4）" %}
 
 ### 3. GRPO 的组约束
 

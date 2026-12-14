@@ -322,6 +322,26 @@ HybridFlow：多控制器（每个 GPU 进程跑同一份 SPMD 代码、靠 rank
 
 <!-- v -->
 
+### 一步里谁读写哪一列
+
+![TransferQueue 键 × 列表在一步里的读写：两条回答 u2_0_0、u2_1_0，各阶段写入的列与被覆盖、删除的格子](/img/in-post/rl-sample-path-transferqueue-and-replay-buffer-columns-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /rl-sample-path-transferqueue-and-replay-buffer.html 三.3，原文里这张图可以逐步播放。一个组 2 条回答 u2_0_0、u2_1_0，prompt 2 个 token、回答 3 个 token。rollout 时 AgentLoopWorker 写轨迹列和 rm_scores；取样返回只含两个键的 KVBatchMeta；阶段 4 hybrid worker 写 log_probs、entropy（[2+3]），driver 截回答段 [3] 写 old_log_probs、改写 entropy；阶段 5 ref 的结果覆盖 log_probs，driver 写 ref_log_prob；阶段 7 driver 读 7 列，用同组两条的 rm_scores 写 advantages、returns；阶段 9 update_actor 只读；指标阶段读回结果列；步末 kv_clear 删掉两个键。
+</aside>
+
+<!-- v -->
+
+### 一个组从提交到被取走
+
+![sync 模式下两个 GRPO 组从提交到被取走：prompt 键的状态、轨迹键的写入与删除、ReplayBuffer 的两次轮询](/img/in-post/rl-sample-path-transferqueue-and-replay-buffer-group-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /rl-sample-path-transferqueue-and-replay-buffer.html 四.2，原文里这张图可以逐步播放。sync 模式，B = 2 个组 u1、u2，G = 4，global_steps = 5。driver 写两个 pending 的 prompt 键；_run_prompt 改成 running；session 结束一个写一个轨迹键；u1 先 finished，轮询（每 2 秒）时终态组 1 个 < 2，继续等；u2 finished 后下一次轮询按 global_steps 从旧到新取 u1、u2，删掉两个 prompt 键，返回含 8 个轨迹键的 KVBatchMeta；on_sample_end 调 sleep_replicas；步末 kv_clear 删掉 8 个轨迹键。
+</aside>
+
+<!-- v -->
+
 ### 一条 prompt 在 server 模式下的一程
 
 ![一条 prompt 在 server 模式下的一程：driver 提交即返回，G 个 session 各自请求推理服务、各自写进 TransferQueue](/img/in-post/rl-sample-path-one-prompt-server-mode.svg){: style="max-height: 440px"}

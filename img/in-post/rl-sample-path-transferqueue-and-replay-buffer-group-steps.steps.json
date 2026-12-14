@@ -1,0 +1,156 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "caption": "driver 的 _submit_batch_to_rollout 给 2 个 prompt 键写标签：is_prompt、status = pending、global_steps = 5；sync 模式只写标签，不存 prompt 的字段。随后 generate_sequences 把任务派给 agent loop worker，派出即返回。",
+   "code": "tags = [{\"is_prompt\": True, \"status\": \"pending\", \"global_steps\": self.global_steps} for _ in range(len(batch))]",
+   "show": [
+    "l-1",
+    "p1-u1",
+    "p1-u2"
+   ]
+  },
+  {
+   "caption": "AgentLoopWorkerTQ 为每个 prompt 起一个 _run_prompt 任务：先把 prompt 键改成 running，再起 G = 4 个 session。",
+   "code": "await tq.async_kv_put(key=uid, partition_id=partition_id, tag={\"status\": \"running\"})",
+   "show": [
+    "l-2",
+    "p2-u1",
+    "p2-u2"
+   ]
+  },
+  {
+   "caption": "session 各自请求推理服务、各自结束，结束一个就写一个轨迹键（标签 status = success），不等同组的其他 session。这里 u1 的 4 条和 u2 的第 0、2 条先结束。",
+   "code": "keys.append(f\"{uid}_{session_id}_{i}\")",
+   "show": [
+    "l-3",
+    "s3-u1-0",
+    "s3-u1-1",
+    "s3-u1-2",
+    "s3-u1-3",
+    "s3-u2-0",
+    "s3-u2-2"
+   ]
+  },
+  {
+   "caption": "u1 的 4 个 session 都结束、没有出错，_run_prompt 把 u1 改成 finished（有一个出错就写 failure）。",
+   "code": "await tq.async_kv_put(key=uid, partition_id=partition_id, tag={\"status\": status})",
+   "show": [
+    "l-4",
+    "p4-u1"
+   ],
+   "merge": {
+    "p4-u1": [
+     "s3-u1-0",
+     "s3-u1-1",
+     "s3-u1-2",
+     "s3-u1-3"
+    ]
+   }
+  },
+  {
+   "caption": "ReplayBuffer.sample 每 2 秒（poll_interval 默认值）用 kv_list 读一次全部标签。这一次终态组（finished 或 failure）只有 u1，1 < B = 2，sleep 后再读。",
+   "code": "time.sleep(self.poll_interval)",
+   "show": [
+    "l-5",
+    "w5"
+   ],
+   "merge": {
+    "w5": [
+     "p4-u1",
+     "p2-u2"
+    ]
+   }
+  },
+  {
+   "caption": "u2 剩下的第 1、3 条结束，各写一个轨迹键。",
+   "code": "await tq.async_kv_batch_put(",
+   "show": [
+    "l-6",
+    "s6-u2-1",
+    "s6-u2-3"
+   ]
+  },
+  {
+   "caption": "u2 的 4 个 session 都结束，u2 改成 finished。",
+   "code": "await tq.async_kv_put(key=uid, partition_id=partition_id, tag={\"status\": status})",
+   "show": [
+    "l-7",
+    "p7-u2"
+   ],
+   "merge": {
+    "p7-u2": [
+     "s3-u2-0",
+     "s3-u2-2",
+     "s6-u2-1",
+     "s6-u2-3"
+    ]
+   }
+  },
+  {
+   "caption": "下一次轮询：终态组 2 个 ≥ B = 2。按提交时的 global_steps 从旧到新排（两组都是 5），取前 B 个：u1、u2。",
+   "code": "has_enough_samples = len(sampleable_keys) >= batch_size",
+   "show": [
+    "l-8",
+    "w8"
+   ],
+   "merge": {
+    "w8": [
+     "p4-u1",
+     "p7-u2"
+    ]
+   }
+  },
+  {
+   "caption": "_materialize_batch 先用 kv_clear 删掉两个 prompt 键，再把 u1、u2 的 8 个轨迹键和标签装进 KVBatchMeta 返回给 driver。",
+   "code": "tq.kv_clear(partition_id=partition_id, keys=selected_prompt_uids)",
+   "show": [
+    "l-9",
+    "p9-u1",
+    "p9-u2",
+    "w9",
+    "kb-u1-0",
+    "kb-u1-1",
+    "kb-u1-2",
+    "kb-u1-3",
+    "kb-u2-0",
+    "kb-u2-1",
+    "kb-u2-2",
+    "kb-u2-3"
+   ],
+   "move": {
+    "kb-u1-0": "s3-u1-0",
+    "kb-u1-1": "s3-u1-1",
+    "kb-u1-2": "s3-u1-2",
+    "kb-u1-3": "s3-u1-3",
+    "kb-u2-0": "s3-u2-0",
+    "kb-u2-1": "s6-u2-1",
+    "kb-u2-2": "s3-u2-2",
+    "kb-u2-3": "s6-u2-3"
+   }
+  },
+  {
+   "caption": "sync 模式取到样本后，on_sample_end 让推理实例睡眠（sleep_replicas）：丢掉权重和 KV cache，显存让给训练。",
+   "code": "self.checkpoint_manager.sleep_replicas()",
+   "show": [
+    "l-10",
+    "w10"
+   ]
+  },
+  {
+   "caption": "这一步训练、算完指标后，PPOTrainer.fit 用 kv_clear 删掉 KVBatchMeta 里的 8 个轨迹键；下一步重新提交 B 个 prompt。",
+   "code": "tq.kv_clear(keys=batch.keys, partition_id=batch.partition_id)",
+   "show": [
+    "l-11",
+    "s11-u1-0",
+    "s11-u1-1",
+    "s11-u1-2",
+    "s11-u1-3",
+    "s11-u2-0",
+    "s11-u2-1",
+    "s11-u2-2",
+    "s11-u2-3"
+   ]
+  }
+ ]
+}
