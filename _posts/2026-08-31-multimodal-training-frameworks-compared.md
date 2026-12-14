@@ -589,7 +589,7 @@ if args.use_ema:
 - [每个优化器步更新一次](#ema-step)：`EMAModel.step` 对每个参数做 `s_param.sub_((1 - decay) * (s_param - param))`，DeepSpeed ZeRO-3 时先 `GatheredParameters` 把分片收齐；
 - [验证前把 EMA 权重换进模型](#ema-val)，验证完 `restore` 换回来。
 
-验证在 FLUX 脚本里是：每 `--validation_epochs` 轮，**只在主进程上**重新读两个文本编码器，用 `unwrap_model(transformer)` 拼成一个 `FluxPipeline`，生成 `--num_validation_images` 张图。其他进程不等它，直接进下一轮，在下一个梯度 all-reduce 处等主进程回来，所以整个训练仍然停着。
+验证在 FLUX 脚本里是：每 `--validation_epochs` 轮，**只在主进程上**重新读两个文本编码器，用 `unwrap_model(transformer)` 拼成一个 `FluxPipeline`，生成 `--num_validation_images` 张图。其他进程不等它，直接进下一轮，在下一个梯度 all-reduce 处等主进程回来，所以整个训练仍然停着。这是参数每卡一份（DDP、ZeRO-2）时的情形；参数分片（ZeRO-3、FSDP）时，前向要所有 rank 一起 all-gather 参数，只有主进程进入的这段验证等不到其他 rank，不能原样用。
 
 checkpoint 是 `accelerator.save_state`，脚本注册了 `save_model_hook`，把 transformer 用 `save_pretrained` 写成 diffusers 格式的子目录。FLUX 脚本只在主进程上调 `save_state`；SDXL 脚本在 DeepSpeed 下让每个进程都调，注释是 "DeepSpeed requires saving weights on every device"。
 
@@ -614,7 +614,7 @@ Table: diffusers 全量微调 FLUX.1-dev 时 accelerate 三种包装的每卡训
 
 1. **diffusers 的训练是单文件脚本**：读组件、冻结、精度、一步的计算都写在 `main(args)` 里，accelerate 只包 transformer、优化器、数据加载器与学习率调度。
 2. **冻结编码器的四种放法都做成了命令行开关**：每卡一份、编码一次后删掉、`--offload`、`--fsdp_text_encoder`、`--remote_text_encoder`。
-3. **EMA 只在 SDXL 等脚本里，FLUX 脚本没有；有 EMA 的脚本是每卡一份完整副本**；验证只在主进程上采样，其他进程在下一次 all-reduce 处等它。
+3. **EMA 只在 SDXL 等脚本里，FLUX 脚本没有；有 EMA 的脚本是每卡一份完整副本**；验证只在主进程上采样，其他进程在下一次 all-reduce 处等它；参数分片（ZeRO-3、FSDP）时这段验证不能原样用。
 4. **并行由 accelerate 配置决定**，只有数据并行一维（加上 ZeRO / FSDP 的分片），全量微调 12B 的 DiT 要 ZeRO-2 以上。
 
 ## 六、Hugging Face 权重怎样进出
