@@ -646,10 +646,39 @@ KV 存储类型从 v0.10.0 的 5 种变成 v0.28.0 的 17 种。交出去的只�
 
 <!-- v -->
 
+### 一个 -1 就离不开引擎
+
+**不认识 -1 的写入，每个补齐行每步改坏 64 KiB 的 KV**
+
+![补齐行的 -1 交给通用下标写入与交给 vLLM 写入 kernel 的结果](/img/in-post/operator-placement-criteria-neg-slot.svg){: style="max-height: 420px"}
+
+<aside class="notes" markdown="1">
+玩具：8 个 slot，`slot_mapping = [4, 5, 6, -1]`。`cache[slot_mapping] = key` 把 -1 读成最后一个，slot 7 里请求 B 的 [9, 9] 被改成 [0, 0]（PyTorch 2.2.2 CPU 实跑）；`reshape_and_cache_flash` 见 `slot_idx < 0` 直接 return。
+真实规模：Llama 3 8B、TP=2，每卡 4 个 KV head，一个 token 一层 2 KiB，32 层 64 KiB。SGLang 用预留的 0 号 slot 吸收补齐行，两套约定交叉使用就出错。
+</aside>
+
+<!-- v -->
+
+### 修复到达用户的天数
+
+**每往下一层，等待叠加一段：15、35、116、296 天**
+
+![一个修复合入不同的层之后，最晚多少天随 vLLM 到达用户](/img/in-post/operator-placement-criteria-arrival-delay.svg){: style="max-height: 420px"}
+
+<aside class="notes" markdown="1">
+发版间隔取最近几个版本里最长的一次（vLLM 15、FlashInfer 18、PyTorch 64、NCCL 118 天），钉版本延迟取 vLLM v0.28.0 一例（FlashInfer 17、PyTorch 52、NCCL 到 PyTorch 126 天）。
+KV 存储类型 13 个月加了 12 种；写入 kernel 若在 FlashInfer，每种多等 20 天。
+硬件亲和要按真实形状算：FP8 qkv_proj decode（M = 64）算术强度 122 FLOP/B，带宽受限；prefill（M = 8192）2114，算力受限；RMSNorm 约 1，交给编译器。
+排查：启动日志 `Selected <类名> for Fp8LinearMethod`；`Custom allreduce is disabled ...`；带 `seed` 的请求让整批采样离开 FlashInfer。
+</aside>
+
+<!-- v -->
+
 ### 常见误区
 
 - 「硬件亲和度高就该放进厂商库」——custom all-reduce 亲和度很高，仍因状态耦合留在引擎
 - 「FlashInfer 有 `append_paged_kv_cache`，KV 写入就该用它」——要改用 FlashInfer 定义的格式，两个引擎都不用
+- 「功能一样就能共用」——vLLM 与 SGLang 的 KV 写入做同一件事，补齐约定是 -1 对 0，契约不同
 
 ---
 
