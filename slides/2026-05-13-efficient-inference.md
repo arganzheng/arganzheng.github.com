@@ -373,7 +373,7 @@ flowchart TB
 |---|---|
 | 01 | pass@1 最优 T ≈ 0.2、pass@100 ≈ 0.8；模型卡 T = 0.6 / top-p 0.95 |
 | 02 | $$\alpha = 1 - \text{TV}$$；$$\mathbb E = (1-\alpha^{\gamma+1})/(1-\alpha)$$；$$B \cdot N_{tree} \lesssim$$ ridge |
-| 03 | $$\Delta^2/12$$；$$\text{tr}(EHE^\top)$$；Hadamard 1000 → 17 |
+| 03 | $$\Delta^2/12$$；$$\text{tr}(EHE^\top)$$；Hadamard 1000 → 约 19 |
 | 04 | STE $$\hat w = w + \text{sg}(Q(w) - w)$$；PPL +0.36 ↔ needle −10 |
 | 05 | 70B 128K：40 → 20 → 12.5 → 3.1 GiB；sink 吃 30–50% |
 | 06 | $$w_q^2/[H^{-1}]_{qq}$$；2:4 1.3–1.8×；Minitron 省 85× |
