@@ -10,9 +10,9 @@ updated: 2026-12-11
 
 > **更新 @2026-12-11**：本文所在系列按学习地图的阅读顺序排到这个日期，版本没有回退：文中引用的 verl v0.9.0（2026-08-14）、vLLM v0.27.1（2026-08-11）发布于本文日期之后。
 
-[《系统形态》](/rl-system-topologies-colocate-disaggregate-async.html)的三种形态里，只有共置让训练器和推理引擎轮流用同一组卡，显存换手是它独有的问题。一个 32B 的模型在 8 张 H100 上做共置的 GRPO。训练时每张卡上要有 66 GB 的训练状态（16 字节 / 参数均分到 8 卡），还要跑参考模型的前向；生成时每张卡上要有 8 GB 的推理权重副本（TP = 8）加尽量大的 KV 池。两样东西加起来 150 GB，卡只有 80 GB——所以每一步里显存要**换两次主人**：生成前训练状态搬到 CPU、推理引擎的权重与 KV 池挂回 GPU；训练前反过来。按 PCIe 的带宽算，一步两次切换搬 146 GB 左右、约 7 秒；步时间 5 分钟时是 2%。
+[《系统形态》](/rl-system-topologies-colocate-disaggregate-async.html)的三种形态里，只有共置让训练器和推理引擎轮流用同一组卡，显存换手是它独有的问题。一个 32B 的模型在 8 张 H100 上做共置的 GRPO。训练时每张卡上要有 66 GB 的训练状态（16 字节 / 参数均分到 8 卡），还要跑参考模型的前向；生成时每张卡上要有 8 GB 的推理权重副本（TP = 8）加尽量大的 KV 池。两样东西加起来 150 GB，卡只有 80 GB——所以每一步里显存要**换两次主人**：生成前训练状态搬到 CPU、推理引擎的权重与 KV 池挂回 GPU；训练前反过来。按 PCIe 的带宽算，一步两次切换搬 164 GB 左右、约 9 秒；步时间 5 分钟时是 3%。
 
-切换只占 2%，代价在这 7 秒之外：推理引擎的 KV 池释放再建回来，里面的 prefix cache 全部作废；CUDA graph 捕获的是显存地址，地址变了图就废了——vLLM 的 sleep mode 用 CUDA 虚拟内存 API 把物理页摘下来而**保留虚拟地址**，正是为了不重捕获；训练器的 PyTorch caching allocator 与推理引擎的 `CuMemAllocator` 在同一块 HBM 上交替，一方保留着没释放的段另一方就挂不回来，所以切换前后要 `empty_cache`、要开关 `expandable_segments`；vLLM 启动时按 `gpu_memory_utilization` 定下的 KV 池大小是一次性的，共置下这个数字通常只有 0.5，**推理引擎在共置形态下只拿到半张卡的 KV 池，decode 吞吐比独占一张卡低 10–30%**——这才是共置真正的税，而它不出现在"切换耗时"这个指标里。
+切换只占 3%，代价在这 9 秒之外：推理引擎的 KV 池释放再建回来，里面的 prefix cache 全部作废；CUDA graph 捕获的是显存地址，地址变了图就废了——vLLM 的 sleep mode 用 CUDA 虚拟内存 API 把物理页摘下来而**保留虚拟地址**，正是为了不重捕获；训练器的 PyTorch caching allocator 与推理引擎的 `CuMemAllocator` 在同一块 HBM 上交替，一方保留着没释放的段另一方就挂不回来，所以切换前后要 `empty_cache`、要开关 `expandable_segments`；vLLM 启动时按 `gpu_memory_utilization` 定下的 KV 池大小是一次性的，共置下这个数字通常只有 0.5，**推理引擎在共置形态下只拿到半张卡的 KV 池，decode 吞吐比独占一张卡低 10–30%**——这才是共置真正的税，而它不出现在"切换耗时"这个指标里。
 
 这一篇的内容：
 
@@ -67,7 +67,7 @@ flowchart TB
 - **显存归属的账**：训练状态、推理权重、KV 池和常驻部分各要多少，`gpu_memory_utilization` 到底划定了什么（[第二章](#二显存归属的账)）。
 - **推理引擎的让渡**：vLLM 的 sleep mode 用 CUDA 虚拟内存 API 摘下物理页、保留虚拟地址，CUDA graph 和块表都不用重建（[第三章](#三推理引擎的让渡vllm-的-sleep-mode)）。
 - **训练器的让渡**：FSDP、Megatron 把参数和优化器状态 offload 到主机内存，主机内存要多少、哪些是锁页的（[第四章](#四训练器的让渡fsdp-与-megatron-的-offload)）。
-- **一次切换的时间线**：verl 的 hybrid worker 把这些动作排成序，32B 8 卡一步约 7 秒，是三层代价里看得见的那一层（[第五章](#五一次切换的时间线verl-的-hybrid-worker)）。
+- **一次切换的时间线**：verl 的 hybrid worker 把这些动作排成序，32B 8 卡一步约 9 秒，是三层代价里看得见的那一层（[第五章](#五一次切换的时间线verl-的-hybrid-worker)）。
 - **隐性代价**：KV 池只有半张卡让生成慢四分之一，再加上 CUDA graph、prefix cache 和两个 allocator 的固定税（[第六章](#六隐性代价)）。
 - **共置下的权重同步**：同卡同步不走网络，但几百 B 的 MoE 上 all-gather 本身成了瓶颈（[第七章](#七共置下的权重同步)）。
 - **适用边界**：判据是扣掉隐性代价后 KV 池还剩不剩得下一波 rollout，模型多大、回答多长时该换分离（[第八章](#八适用边界)）。
@@ -78,25 +78,25 @@ flowchart TB
 
 | 换手 | 步骤 | 每卡搬运字节 | 链路 | 时间 | 隐性代价 |
 |---|---|---|---|---|---|
-| 训练 → 生成 | ① bf16 参数 + 优化器状态 + fp32 主参数 → CPU | 57 GB | PCIe D2H | 2.3 s | `update_actor` 一结束就搬；需要 57 GB 主机内存 / 卡（可换页；梯度直接释放，不搬） |
-| ^^ | ② 推理权重区域挂回 + 接收新权重（sleep level 2：不从 CPU 恢复，直接同步新权重） | 8 GB H2D + 8 GB 写入 | PCIe H2D（参数分片逐个上卡）+ NVLink all-gather + CUDA IPC 拷贝 | ~1.3 s | 全模型 66 GB 流过每张卡 |
+| 训练 → 生成 | ① fp32 参数分片 + 优化器状态（Adam 两个矩）→ CPU | 49.2 GB | PCIe D2H | 2.0 s | `update_actor` 一结束就搬；需要 49.2 GB 主机内存 / 卡（可换页；梯度直接释放，不搬） |
+| ^^ | ② 推理权重区域挂回 + 接收新权重（sleep level 2：不从 CPU 恢复，直接同步新权重） | 16.4 GB H2D + 8.2 GB 写入 | PCIe H2D（fp32 参数分片逐个上卡）+ NVLink all-gather + CUDA IPC 拷贝 | ~2.7 s | 全模型按 fp32 发送，131 GB 流过每张卡 |
 | ^^ | ③ KV 池挂回 | ~30 GB 映射 | cuMemMap（无拷贝） | ~0.1 s | prefix cache 清空；fp8 KV 要清零 |
 | 生成 → 训练 | ④ 推理引擎 sleep(level=2) | 0（丢弃） | cuMemUnmap | ~0.1 s | 虚拟地址保留，CUDA graph 不重捕获 |
-| ^^ | ⑤ bf16 参数分片 → GPU | 8 GB | PCIe H2D | 0.3 s | old_log_prob 前向前载入 |
-| ^^ | ⑥ bf16 参数分片 → CPU | 8 GB | PCIe D2H | 0.3 s | old_log_prob 前向一完就搬回 |
-| ^^ | ⑦ 参考模型逐层 → GPU | 8 GB | PCIe H2D | 0.3 s | 每层用完就丢，不回搬 |
-| ^^ | ⑧ bf16 参数 + 优化器状态 + 主参数 → GPU | 57 GB | PCIe H2D | 2.3 s | 只在 update_actor 前载入 |
-| 合计 | | 约 146 GB | 主要是 PCIe | 约 7 s | |
+| ^^ | ⑤ fp32 参数分片 → GPU | 16.4 GB | PCIe H2D | 0.7 s | old_log_prob 前向前载入 |
+| ^^ | ⑥ fp32 参数分片 → CPU | 16.4 GB | PCIe D2H | 0.7 s | old_log_prob 前向一完就搬回 |
+| ^^ | ⑦ 参考模型（fp32）逐层 → GPU | 16.4 GB | PCIe H2D | 0.7 s | 每层用完就丢，不回搬 |
+| ^^ | ⑧ fp32 参数分片 + 优化器状态 → GPU | 49.2 GB | PCIe H2D | 2.0 s | 只在 update_actor 前载入 |
+| 合计 | | 约 164 GB | 主要是 PCIe | 约 9 s | |
 
 Table: 32B 共置一步里显存的两次换手（verl v0.9.0 默认行为，每组内按执行顺序）
 
-时间一列按 25 GB/s 算，是下限。步时间 5 分钟时约 2%；8B 模型 64 卡每卡 4.5 GB、0.2 秒，可忽略；DeepSeek-V3 规格 256 卡每卡 94 GB、约 4 秒，对几十分钟的步也可忽略。**纯搬运时间几乎从来不是放弃共置的理由。**
+verl v0.9.0 的 FSDP 引擎默认 `model_dtype: fp32`：训练器的参数分片按 fp32 存，`MixedPrecisionPolicy(param_dtype=bf16)` 只决定 all-gather 之后按什么精度算，所以搬来搬去的分片每参数 4 字节，16 字节 / 参数拆成 fp32 参数 4 + 梯度 4 + Adam 两个矩 8。推理侧的权重副本仍是 bf16。时间一列按 25 GB/s 算，是下限。步时间 5 分钟时约 3%；8B 模型 64 卡每卡 5 GB、0.2 秒，可忽略；DeepSeek-V3 规格 256 卡每卡 105 GB、约 4 秒，对几十分钟的步也可忽略。**纯搬运时间几乎从来不是放弃共置的理由。**
 
 真正的账在别处：
 
 - **KV 池只有半张卡**：vLLM 按 `gpu_memory_utilization`（verl 共置默认 0.5）在启动时一次性划定 KV 块数，之后 sleep / wake 只是同一批块的摘下挂回。8B 场景 KV 池从 56 GB 缩到 22 GB，并发从 92 降到 36，每卡 decode 吞吐从 2600 降到 1900 token/s——**生成时间多四分之一**，远超切换的秒数。开了训练侧的 param / optimizer offload 后可以把它提到 0.7–0.85，但要给训练侧的常驻部分（CUDA context、NCCL 缓冲、CUDA graph 池、碎片）留出余量。
 - **常驻的东西**：CUDA graph 的显存池不能 offload（verl 配置里明说了这一点，给了 `cudagraph_capture_sizes` 让你缩小它），两套 NCCL 通信器（训练器的、推理引擎的）各有缓冲，两个 allocator 各自保留的段——加起来几 GB 到十几 GB，两种形态都要让出。
-- **主机内存**：FSDP 的 offload 与 vLLM level 1 的 sleep 都要主机内存——8 卡 32B 每卡 65 GB（actor 的参数与优化器状态 57 GB，参考模型 8 GB）就是 520 GB，一台机器 1–2 TB 的内存被吃掉一半。其中锁页的只有参考模型的 64 GB，actor 的 456 GB 在可换页内存里；level 2 的 sleep 不留 CPU 副本，省的是每卡 8 GB 的锁页内存。
+- **主机内存**：FSDP 的 offload 与 vLLM level 1 的 sleep 都要主机内存——8 卡 32B 每卡 65.6 GB（actor 的参数与优化器状态 49.2 GB，参考模型 16.4 GB）就是 525 GB，一台机器 1–2 TB 的内存被吃掉一半。其中锁页的只有参考模型的 131 GB，actor 的 394 GB 在可换页内存里；level 2 的 sleep 不留 CPU 副本，省的是每卡 8.2 GB 的锁页内存。
 
 ### 2. 让渡的三种做法
 
@@ -118,13 +118,13 @@ vLLM 的 sleep mode 做的关键一步，是让"丢弃再重建"**不改变虚�
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 460}}}%%
-%% 图：共置的三层代价：看得见的 7 秒、看不见的四分之一、和永久占着的那十几 GB
+%% 图：共置的三层代价：看得见的 9 秒、看不见的四分之一、和永久占着的那十几 GB
 flowchart TB
     NEED["<b>一张卡装不下两套东西（32B、8 卡）</b><br/>• 训练时每卡要 66 GB 训练状态，还要跑参考模型前向<br/>• 生成时每卡要 8 GB 推理权重，加尽量大的 KV 池<br/>• 加起来 150 GB，卡只有 80 GB"] --> SW["<b>于是每步换两次主人</b><br/>• 生成前：训练状态搬去 CPU，权重与 KV 池挂回 GPU<br/>• 训练前：反过来<br/>• 让渡只有三种做法：搬走、丢弃重建、不动"]
     SW --> G1
     subgraph G1["三层代价"]
         direction TB
-        C1["<b>第一层：看得见的 7 秒</b><br/>• 一步两次切换搬 146 GB，主要走 PCIe<br/>• 步时间 5 分钟时占 2%；8B 可忽略，671B 也只有 4 秒<br/>• <b>搬运时间几乎从来不是放弃共置的理由</b>"] ~~~ C2["<b>第二层：看不见的四分之一</b><br/>• KV 池按启动时的 gpu_memory_utilization 一次性划定，共置默认 0.5<br/>• 8B 场景 KV 池 56 → 22 GB，并发 92 → 36，decode 吞吐 2600 → 1900 token/s<br/>• <b>生成时间多四分之一，远超切换的秒数——而它不出现在「切换耗时」里</b>"] ~~~ C3["<b>第三层：永久占着的那十几 GB</b><br/>• CUDA Graph 池、两套 NCCL 缓冲、两个 allocator 保留的段都没法让<br/>• 主机内存：8 卡 32B 要停 520 GB，一台机器的内存被吃掉一半"]
+        C1["<b>第一层：看得见的 9 秒</b><br/>• 一步两次切换搬 164 GB，主要走 PCIe<br/>• 步时间 5 分钟时占 3%；8B 可忽略，671B 也只有 4 秒<br/>• <b>搬运时间几乎从来不是放弃共置的理由</b>"] ~~~ C2["<b>第二层：看不见的四分之一</b><br/>• KV 池按启动时的 gpu_memory_utilization 一次性划定，共置默认 0.5<br/>• 8B 场景 KV 池 56 → 22 GB，并发 92 → 36，decode 吞吐 2600 → 1900 token/s<br/>• <b>生成时间多四分之一，远超切换的秒数——而它不出现在「切换耗时」里</b>"] ~~~ C3["<b>第三层：永久占着的那十几 GB</b><br/>• CUDA Graph 池、两套 NCCL 缓冲、两个 allocator 保留的段都没法让<br/>• 主机内存：8 卡 32B 要停 525 GB，一台机器的内存被吃掉一半"]
     end
     G1 --> EDGE["<b>所以边界画在这里</b><br/>• 该不该共置，看的是第二、三层还剩多少余量<br/>• 模型越大、回答越长，这两层涨得越快"]
     classDef base fill:#f5f5f5,stroke:#616161;
@@ -142,7 +142,7 @@ flowchart TB
 
 **说明**：
 
-- **第一层**在[第五章](#五一次切换的时间线verl-的-hybrid-worker)按动作逐项算，八个动作合计约 7 秒。它之所以小，是因为真正大的那块（57 GB 训练状态）走的是 PCIe 但只搬两次，而 KV 池的 30 GB 根本不搬——只是把物理页摘下挂回。
+- **第一层**在[第五章](#五一次切换的时间线verl-的-hybrid-worker)按动作逐项算，八个动作合计约 9 秒。它之所以小，是因为真正大的那块（49 GB 训练状态）走的是 PCIe 但只搬两次，而 KV 池的 30 GB 根本不搬——只是把物理页摘下挂回。
 - **第二层**是本篇真正的主题，在[第六章](#六隐性代价)。它的性质和第一层完全不同：第一层是每步付一次的固定开销，第二层是**整个生成阶段每一秒都在付**的效率折扣。
 - **第三层**也在[第六章](#六隐性代价)。它的特点是两种形态都要付——分离形态下训练池和推理池各自也有 CUDA Graph 和 NCCL 缓冲——所以它不参与共置与分离的比较，但它决定了 `gpu_memory_utilization` 最多能开到多少。
 - **边界**在[第八章](#八适用边界)。判据不是「切换要几秒」，而是「把第二、三层扣掉之后，KV 池还剩不剩得下一波 rollout」。
@@ -153,16 +153,16 @@ flowchart TB
 
 | 对象 | 谁管它 | 换手时怎么处理 | 虚拟地址 / 重建代价 | 32B 8 卡每卡 |
 |---|---|---|---|---|
-| 训练器的 bf16 参数分片 | FSDP + PyTorch caching allocator | 搬去 CPU 再搬回 | 地址会变，但没有别的东西持有它 | 8 GB |
-| 梯度 | 同上 | 更新完直接释放，不搬 | 下一步反向时重新分配 | 8 GB（峰值） |
-| fp32 主参数 + Adam 两个动量 | 同上 | 搬去 CPU 再搬回 | 同参数分片 | 49 GB |
-| 推理引擎的权重副本 | vLLM 的 `CuMemAllocator`（`weights` 标签） | sleep level 2 直接丢弃，唤醒后由权重同步写入新值 | **虚拟地址保留**，模型的 parameter 对象不用重建 | 8 GB |
+| 训练器的 fp32 参数分片 | FSDP + PyTorch caching allocator | 搬去 CPU 再搬回 | 地址会变，但没有别的东西持有它 | 16.4 GB |
+| 梯度（fp32） | 同上 | 更新完直接释放，不搬 | 下一步反向时重新分配 | 16.4 GB（峰值） |
+| Adam 两个动量 | 同上 | 搬去 CPU 再搬回 | 同参数分片 | 32.8 GB |
+| 推理引擎的权重副本（bf16） | vLLM 的 `CuMemAllocator`（`weights` 标签） | sleep level 2 直接丢弃，唤醒后由权重同步写入新值 | **虚拟地址保留**，模型的 parameter 对象不用重建 | 8.2 GB |
 | KV 池 | `CuMemAllocator`（`kv_cache` 标签） | 丢弃物理页，唤醒时 map 新的物理页到同一地址 | **虚拟地址保留**，块表不用重建；但内容没了 | 约 30 GB |
 | prefix cache 的哈希表与引用计数 | 推理引擎的调度侧 | 整个清空 | 要重新填充，下一波请求全是 miss | 很小 |
 | CUDA Graph 的显存池 | vLLM，捕获时固定 | **不动** | 地址不变才不用重捕获——这就是 sleep mode 存在的全部理由 | 1–3 GB |
 | 两套 NCCL 通信器的缓冲 | 训练器与推理引擎各一份 | **不动** | 重建通信器要全组参与，代价远超省下的显存 | 几 GB |
 | CUDA context | 驱动 | **不动** | — | 每进程几百 MB |
-| 主机内存里的训练状态副本（可换页） | FSDP 的 offload | 常驻 CPU，不上卡 | — | 57 GB（在内存里） |
+| 主机内存里的训练状态副本（可换页） | FSDP 的 offload | 常驻 CPU，不上卡 | — | 49.2 GB（在内存里） |
 
 Table: 共置下一张卡上的十样东西：谁管它、换手时怎么处理、虚拟地址保不保留
 
@@ -200,19 +200,19 @@ Table: 本文的章节安排
 
 | 训练时 | 字节 / 卡 | 生成时 | 字节 / 卡 |
 |---|---|---|---|
-| ① bf16 参数分片 | 8.2 GB | ⑤ 推理权重副本（bf16，TP = 8） | 8.2 GB |
-| ② 梯度分片 | 8.2 GB | ⑥ KV 池 | 尽量大：0.5 × 80 − 8.2 − 激活 ≈ 30 GB |
-| ③ fp32 主参数 + Adam 两个矩 | 49.2 GB | ⑦ 推理激活峰值（profiling 定） | ~2 GB |
-| ④ 参考模型 bf16 分片（只前向） | 8.2 GB（整份放卡上时；verl 默认逐层从 CPU 取） | ⑧ CUDA graph 池 | 1–3 GB（常驻） |
+| ① fp32 参数分片 | 16.4 GB | ⑤ 推理权重副本（bf16，TP = 8） | 8.2 GB |
+| ② 梯度分片（fp32） | 16.4 GB | ⑥ KV 池 | 尽量大：0.5 × 80 − 8.2 − 激活 ≈ 30 GB |
+| ③ Adam 两个矩 | 32.8 GB | ⑦ 推理激活峰值（profiling 定） | ~2 GB |
+| ④ 参考模型 fp32 分片（只前向） | 16.4 GB（整份放卡上时；verl 默认逐层从 CPU 取） | ⑧ CUDA graph 池 | 1–3 GB（常驻） |
 | 激活（8K micro-batch，重计算后） | 几 GB |  |  |
 | 训练器 NCCL 缓冲、allocator 保留段 | 1–3 GB（常驻） | 推理引擎 NCCL 缓冲 | ~1 GB（常驻） |
-| 小计 | ~78 GB + 激活 | 小计 | ~42 GB（受 0.5 上限） |
+| 小计 | ~84 GB + 激活 | 小计 | ~42 GB（受 0.5 上限） |
 
 Table: 共置形态下一张卡在训练时与生成时各要放下的东西（32B、8 卡、FSDP、vLLM TP = 8）
 
-训练侧的 ①–④ 全放卡上就已经把 80 GB 用光——**32B 在 8 卡上即便不共置，FSDP 也要 offload 优化器状态**（或者用 Megatron 的分布式优化器加 TP，每卡的状态字节相同但激活更省）。加上推理侧，两侧合计 120 GB 以上，每一步必须换手两次。
+训练侧的 ①–④ 全放卡上就已经超过 80 GB——**32B 在 8 卡上即便不共置，FSDP 也要 offload 优化器状态**（或者用 Megatron 的分布式优化器加 TP，每卡的状态字节相同但激活更省）。加上推理侧，两侧合计 120 GB 以上，每一步必须换手两次。
 
-8B 的账要宽松得多：训练侧每卡 16 GB + 2 GB，推理侧 16 GB 权重 + KV 池，两侧**加起来放得下**——但 KV 池想要尽量大，训练的激活也要空间，实际仍然换手，只是搬的少（64 卡时每卡每步 4.5 GB）。
+8B 的账要宽松得多：训练侧每卡 16 GB + 4 GB（参考模型 fp32），推理侧 16 GB 权重 + KV 池，两侧**加起来放得下**——但 KV 池想要尽量大，训练的激活也要空间，实际仍然换手，只是搬的少（64 卡时每卡每步 5 GB）。
 
 ### 2. 常驻的部分
 
@@ -287,7 +287,7 @@ def wake_up(self, tags):
                 libcudart.cudaMemcpy(ptr, cpu_backup.data_ptr(), size)   # level 1 才有
 ```
 
-`Worker.sleep(level)` 把 level 翻译成标签：level 1 备份 `weights`、丢 `kv_cache`；level 2 全丢；`wake_up(tags=["weights"])` 与 `wake_up(tags=["kv_cache"])` 可以**分开唤醒**——verl 的权重同步就利用了这一点：先只挂回权重区域、把新权重写进去、再挂回 KV 池，中间这段时间 KV 池的物理内存空着，留给训练器 all-gather 权重用。
+`Worker.sleep(level)` 经 `CuMemBackend.suspend(level)` 把 level 翻译成标签：level 1 备份 `weights`、丢 `kv_cache`；level 2 全丢；`wake_up(tags=["weights"])` 与 `wake_up(tags=["kv_cache"])` 可以**分开唤醒**——verl 的权重同步就利用了这一点：先只挂回权重区域、把新权重写进去、再挂回 KV 池，中间这段时间 KV 池的物理内存空着，留给训练器 all-gather 权重用。
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 430}}}%%
@@ -337,18 +337,18 @@ SGLang 走同一条路，实现方式不同：`torch_memory_saver` 是一个 `LD
 
 训练器让出的是 ①–④：参数分片、梯度、优化器状态、参考模型。verl 的 FSDP 引擎（`verl/workers/engine/fsdp/`）提供三对函数：
 
-- **offload_fsdp_model_to_cpu / load_fsdp_model_to_gpu**：bf16 参数分片（FSDP1 flat_param；FSDP2 逐 DTensor）
-- **offload_fsdp_optimizer / load_fsdp_optimizer**：fp32 主参数 + Adam 状态
+- **offload_fsdp_model_to_cpu / load_fsdp_model_to_gpu**：fp32 参数分片（FSDP1 flat_param；FSDP2 逐 DTensor）
+- **offload_fsdp_optimizer / load_fsdp_optimizer**：Adam 状态（参数本身就是 fp32，没有另一份主参数）
 - **offload_fsdp_grad / load_fsdp_grad**：梯度（一般不搬：optimizer step 后直接释放）
 
 对应配置 `actor.fsdp_config.param_offload` / `optimizer_offload`（默认 `false`；共置的大模型配方几乎都开）。`TrainingWorker.to(device, model, optimizer, grad)` 是统一入口。v0.9.0 里它由 `train_mode()` / `eval_mode()` 两个上下文进出时自动调（`BaseEngineCtx._context_switch`）；调用方不传 `disable_auto_offload`，每次进出都搬：
 
-- **old_log_prob**：actor 进 `eval_mode` 时参数 H2D 8 GB，出来时 D2H 8 GB
-- **ref 前向**：ref 是 `forward_only`，固定走 FSDP2 `CPUOffloadPolicy`，前向时逐层 H2D，共 8 GB，用完就丢；它的 `to()` 直接返回，不回搬
-- **update_actor**：进 `train_mode` 时参数 + 优化器 H2D 57 GB；出来时先 `zero_grad` 释放梯度，再 D2H 57 GB
-- **update_weights**：参数已经在 CPU。FSDP2 的 `get_per_tensor_param()` 逐参数 `.to(device).full_tensor()`，8 GB 分片逐个 H2D；后面那句 `to("cpu")` 什么也不搬
+- **old_log_prob**：actor 进 `eval_mode` 时参数 H2D 16.4 GB，出来时 D2H 16.4 GB
+- **ref 前向**：ref 是 `forward_only`，固定走 FSDP2 `CPUOffloadPolicy`，前向时逐层 H2D，共 16.4 GB（`model_dtype` 同样默认 fp32），用完就丢；它的 `to()` 直接返回，不回搬
+- **update_actor**：进 `train_mode` 时参数 + 优化器 H2D 49.2 GB；出来时先 `zero_grad` 释放梯度，再 D2H 49.2 GB
+- **update_weights**：参数已经在 CPU。FSDP2 的 `get_per_tensor_param()` 逐参数 `.to(device).full_tensor()`，16.4 GB 的 fp32 分片逐个 H2D；后面那句 `to("cpu")` 什么也不搬
 
-优化器状态**只在 `update_actor` 期间在卡上**——这是把 32B 塞进 8 卡的关键：前向阶段（old_log_prob、ref）只需要 bf16 参数与激活，49 GB 的优化器状态可以留在 CPU。代价是每步多一对 49 GB 的往返（按 25 GB/s 至少 4 秒），以及主机内存。
+优化器状态**只在 `update_actor` 期间在卡上**——这是把 32B 塞进 8 卡的关键：前向阶段（old_log_prob、ref）只需要参数分片（fp32 存储，all-gather 后按 bf16 算）与激活，32.8 GB 的优化器状态可以留在 CPU。代价是每步多一对 32.8 GB 的往返（按 25 GB/s 至少 2.6 秒），以及主机内存。
 
 FSDP2 的 `CPUOffloadPolicy` 是另一条路：由 FSDP 自己在每次 all-gather 前从 CPU 取、用完就丢，参数常驻 CPU。它把"搬"摊进了训练的每一层，每层的 all-gather 前多一次 H2D；对共置的好处是训练器在 GPU 上的常驻几乎为零，代价是训练 MFU 掉几个点。verl 对它做了兼容（`_uses_fsdp2_cpu_offload_policy`）：actor 默认走显式 offload，ref 因为只前向，固定用它（`CPUOffloadPolicy(pin_memory=True)`）。
 
@@ -358,28 +358,28 @@ FSDP2 的 `CPUOffloadPolicy` 是另一条路：由 FSDP 自己在每次 all-gath
 
 | 停在主机内存里的东西 | 大小 | 内存类型 | 出处 |
 |---|---|---|---|
-| actor 的参数分片 + 优化器状态：8 卡 × (8 + 49) GB | 456 GB | 可换页 | `verl/utils/fsdp_utils.py` 的 `offload_fsdp2_model_to_cpu`（`model.cpu()`）与 `offload_fsdp_optimizer`（`.to("cpu", non_blocking=True)`） |
-| 参考模型：8 卡 × 8 GB | 64 GB | 锁页 | FSDP2 的 `CPUOffloadPolicy(pin_memory=True)` |
-| vLLM sleep level 1 的权重备份（若用）：8 × 8 GB | 64 GB | 锁页 | `CuMemAllocator.sleep` 的 `cpu_backup_tensor`；level 2 为 0 |
+| actor 的参数分片 + 优化器状态：8 卡 × (16.4 + 32.8) GB | 394 GB | 可换页 | `verl/utils/fsdp_utils.py` 的 `offload_fsdp2_model_to_cpu`（`model.cpu()`）与 `offload_fsdp_optimizer`（`.to("cpu", non_blocking=True)`） |
+| 参考模型（fp32）：8 卡 × 16.4 GB | 131 GB | 锁页 | FSDP2 的 `CPUOffloadPolicy(pin_memory=True)` |
+| vLLM sleep level 1 的权重备份（若用，bf16）：8 × 8.2 GB | 66 GB | 锁页 | `CuMemAllocator.sleep` 的 `cpu_backup_tensor`；level 2 为 0 |
 | checkpoint engine 的 CPU 缓冲（[《权重同步》](/weight-sync-from-training-shards-to-inference-shards.html)） | 几到几十 GB | 看后端 |  |
 
-Table: 8 卡 32B 共置一台机器的主机内存账：520 GB 里锁页的只有 64 GB
+Table: 8 卡 32B 共置一台机器的主机内存账：525 GB 里锁页的只有 131 GB
 
 **说明**：
 
-- **容量**：前两行合计 520 GB。一台 8 卡 H100 机器通常 1–2 TB 内存，要给它留出这一块。70B 在 8 卡上 16N = 1.1 TB 的训练状态，主机内存本身就放不下——这已经是共置的硬边界（第八章）。
-- **速度**：25 GB/s 是锁页内存上 PCIe 拷贝的上限。可换页内存的 D2H / H2D 要在主机侧多一次拷贝，只有几 GB/s，所以 actor 那 57 GB 一对往返按 25 GB/s 算出的 2.3 s × 2 是下限；参考模型的逐层 H2D 走的是锁页内存。
-- **锁页的限制**：锁页的 64 GB（用 level 1 时 128 GB）在 Linux 上受 `ulimit -l` 限制。
+- **容量**：前两行合计 525 GB。一台 8 卡 H100 机器通常 1–2 TB 内存，要给它留出这一块。70B 在 8 卡上 16N = 1.1 TB 的训练状态，主机内存本身就放不下——这已经是共置的硬边界（第八章）。
+- **速度**：25 GB/s 是锁页内存上 PCIe 拷贝的上限。可换页内存的 D2H / H2D 要在主机侧多一次拷贝，只有几 GB/s，所以 actor 那 49.2 GB 一对往返按 25 GB/s 算出的 2.0 s × 2 是下限；参考模型的逐层 H2D 走的是锁页内存。
+- **锁页的限制**：锁页的 131 GB（用 level 1 时 197 GB）在 Linux 上受 `ulimit -l` 限制。
 - **NUMA**：8 张卡挂在两个 socket 上，主机侧的缓冲落在哪个 NUMA 节点，决定 PCIe 拷贝走不走 <span class="inline-tip" data-tip="Ultra Path Interconnect，Intel 多路 CPU 之间的互联">UPI</span>。
 
 ![8 卡 32B 共置的一台机器：主机内存里停着的东西（可换页与锁页）与每张卡的换手搬运](/img/in-post/colocated-trainer-rollout-host-memory.svg)
 
 **说明**：
 
-- 主机内存的两根横条是 8 卡合计。生成段三样都停在主机：8 ×（49 + 8 + 8）= 520 GB，其中 actor 的 456 GB 在可换页内存里，锁页的只有参考模型的 64 GB。
-- 训练段（`update_actor` 中）参数与优化器状态在卡上，主机空出 8 × 57 = 456 GB；参考模型的 64 GB 一直留在主机，前向时逐层取上卡。
+- 主机内存的两根横条是 8 卡合计。生成段三样都停在主机：8 ×（32.8 + 16.4 + 16.4）= 525 GB，其中 actor 的 394 GB 在可换页内存里，锁页的只有参考模型的 131 GB。
+- 训练段（`update_actor` 中）参数与优化器状态在卡上，主机空出 8 × 49.2 = 394 GB；参考模型的 131 GB 一直留在主机，前向时逐层取上卡。
 - 箭头是每张卡的量，编号同「32B 共置一步里显存的两次换手」表：⑤–⑧ 是生成 → 训练，①② 是训练 → 生成。
-- 一步里每张卡从主机上卡 81 GB（8 + 8 + 8 + 57），从卡回主机 65 GB（8 + 57），合计 146 GB。
+- 一步里每张卡从主机上卡 98.4 GB（16.4 + 16.4 + 16.4 + 49.2），从卡回主机 65.6 GB（16.4 + 49.2），合计 164 GB。
 - 虚线的权重备份在锁页内存里，只在 vLLM sleep level 1 时有；level 2 不留这一份。
 
 ### 3. Megatron 一侧
@@ -391,17 +391,17 @@ Megatron 的训练状态按 TP / PP / DP 切分，分布式优化器（`use_dist
 一张 80 GB 的卡上，训练 → 生成的顺序不能错：
 
 1. **训练器**：optimizer step 完成，退出 `train_mode`——`zero_grad` 释放梯度
-2. **训练器**：同一个退出里 bf16 参数 + 优化器状态 D2H（57 GB）——之后卡上只剩训练器的常驻部分和推理引擎的常驻部分
+2. **训练器**：同一个退出里 fp32 参数 + 优化器状态 D2H（49.2 GB）——之后卡上只剩训练器的常驻部分和推理引擎的常驻部分
 3. **训练器**：aggressive_empty_cache——把 caching allocator 保留的段真正还给驱动
-4. **推理引擎**：wake_up(tags=["weights"])——8 GB 的权重区域挂回（空的）
-5. **训练器**：参数分片逐个 H2D → all-gather → IPC → 推理引擎写入——卡上同时有推理权重 8 GB + 一个参数的完整张量 + 一个 bucket
+4. **推理引擎**：wake_up(tags=["weights"])——8.2 GB 的权重区域挂回（空的）
+5. **训练器**：参数分片逐个 H2D → all-gather → IPC → 推理引擎写入——卡上同时有推理权重 8.2 GB + 一个参数的完整张量 + 一个 bucket
 6. **训练器**：`to("cpu")`——参数早在 CPU 上，什么也不搬；再 empty_cache 一次
 7. **推理引擎**：wake_up(tags=["kv_cache"])——最后挂 KV 池，因为它要"尽量大"
 8. **推理引擎**：reset_prefix_cache
 
-峰值由第 2、4、7 步的先后决定：训练器先把 57 GB 全部让出，再挂权重区域同步，最后才挂 KV 池——KV 池是最大的一块，必须等其他都让出来。这是 v0.9.0 默认配置下 `update_actor` 加 `ActorRolloutRefWorker.update_weights()` 的顺序（第五章）。
+峰值由第 2、4、7 步的先后决定：训练器先把 49.2 GB 全部让出，再挂权重区域同步，最后才挂 KV 池——KV 池是最大的一块，必须等其他都让出来。这是 v0.9.0 默认配置下 `update_actor` 加 `ActorRolloutRefWorker.update_weights()` 的顺序（第五章）。
 
-对照：调用方给 `train_mini_batch` 传 `disable_auto_offload=True` 时，`train_mode` 退出不搬，bf16 参数留在卡上。这时是另一个顺序：优化器状态先手动 D2H（49 GB）→ 挂权重区域 → 直接拿卡上的参数 all-gather 同步（不用 H2D）→ `update_weights()` 第 3 步的 `to("cpu")` 才真把 8 GB bf16 参数 D2H → 挂 KV 池。`update_weights()` 里那句 offload 是为这种用法留的。
+对照：调用方给 `train_mini_batch` 传 `disable_auto_offload=True` 时，`train_mode` 退出不搬，fp32 参数分片留在卡上。这时是另一个顺序：优化器状态先手动 D2H（32.8 GB）→ 挂权重区域 → 直接拿卡上的参数 all-gather 同步（不用 H2D）→ `update_weights()` 第 3 步的 `to("cpu")` 才真把 16.4 GB fp32 参数 D2H → 挂 KV 池。`update_weights()` 里那句 offload 是为这种用法留的。
 
 ## 五、一次切换的时间线：verl 的 hybrid worker
 
@@ -442,7 +442,7 @@ async def update_weights(self, global_steps=None, mode="auto"):
     per_tensor_param, peft_config = self.actor.engine.get_per_tensor_param(layered_summon=...)
     # 3. 分桶经 CUDA IPC 送进推理引擎（《权重同步》的「CUDA IPC（同卡）」一节）
     await self.rollout.update_weights(per_tensor_param, peft_config=peft_config, global_steps=global_steps)
-    # 4. 训练器的 bf16 参数让出去
+    # 4. 训练器的 fp32 参数分片让出去
     if self.actor.engine.is_param_offload_enabled:
         self.actor.engine.to("cpu", model=True, optimizer=False, grad=False)
     aggressive_empty_cache(force_sync=True)
@@ -460,23 +460,31 @@ async def update_weights(self, global_steps=None, mode="auto"):
 
 | 顺序 | 谁 | 做什么 | 字节 / 时间 |
 |---|---|---|---|
-| 1 | 推理引擎 | 生成中：权重 8 GB + KV 池 30 GB 在卡上 | |
+| 1 | 推理引擎 | 生成中：权重 8.2 GB + KV 池 30 GB 在卡上 | |
 | 2 | 推理引擎 | 长尾结束 → `sleep(level=2)`：unmap 权重 + KV | ~0.1 s |
-| 3 | 主机 → 训练器 | 进 `eval_mode`：参数分片 H2D | 8 GB，0.3 s |
-| 4 | 训练器 | `old_log_prob` 前向（bf16 参数 + 激活） | |
-| 5 | 训练器 → 主机 | 出 `eval_mode`：参数分片 D2H | 8 GB，0.3 s |
-| 6 | 主机 → 训练器 | ref 前向：`CPUOffloadPolicy` 逐层 H2D，用完就丢 | 8 GB，0.3 s |
-| 7 | 主机 → 训练器 | 进 `train_mode`：参数分片 + 优化器状态 H2D | 57 GB，2.3 s |
+| 3 | 主机 → 训练器 | 进 `eval_mode`：参数分片 H2D | 16.4 GB，0.7 s |
+| 4 | 训练器 | `old_log_prob` 前向（fp32 分片，all-gather 后按 bf16 算） | |
+| 5 | 训练器 → 主机 | 出 `eval_mode`：参数分片 D2H | 16.4 GB，0.7 s |
+| 6 | 主机 → 训练器 | ref 前向：`CPUOffloadPolicy` 逐层 H2D，用完就丢 | 16.4 GB，0.7 s |
+| 7 | 主机 → 训练器 | 进 `train_mode`：参数分片 + 优化器状态 H2D | 49.2 GB，2.0 s |
 | 8 | 训练器 | `update_actor`：前向 + 反向 + step | |
-| 9 | 训练器 → 主机 | 出 `train_mode`：`zero_grad` 释放梯度，参数 + 优化器状态 D2H | 57 GB，2.3 s |
+| 9 | 训练器 → 主机 | 出 `train_mode`：`zero_grad` 释放梯度，参数 + 优化器状态 D2H | 49.2 GB，2.0 s |
 | 10 | 训练器 | `empty_cache`；`expandable_segments` off | |
-| 11 | 推理引擎 | `wake_up(["weights"])`：cuMemMap 8 GB 空区域 | |
-| 12 | 主机 → 训练器 → 推理引擎 | 逐参数分片 H2D → all-gather（NVLink）→ IPC bucket → `load_weights` | 8 GB H2D，~1.3 s |
+| 11 | 推理引擎 | `wake_up(["weights"])`：cuMemMap 8.2 GB 空区域 | |
+| 12 | 主机 → 训练器 → 推理引擎 | 逐参数分片 H2D → all-gather（NVLink）→ IPC bucket → `load_weights` | 16.4 GB H2D，~2.7 s |
 | 13 | 训练器 | `to("cpu")`：参数已在 CPU，不搬；`empty_cache` | |
 | 14 | 推理引擎 | `wake_up(["kv_cache"])`：cuMemMap 30 GB；`reset_prefix_cache` | |
 | 15 | 推理引擎 | 下一步生成开始 | |
 
 Table: 共置一步的显存时间线（verl v0.9.0 默认）：推理引擎 sleep 让出显存，训练器搬入参数与优化器状态做更新，再唤醒引擎同步权重
+
+{% include anim.html name="colocated-trainer-and-rollout-engine-memory-handoff-step-timeline" title="一张卡的 HBM 与主机内存在共置一步里的逐步演示（32B、8 卡，每卡真实字节数）" %}
+
+**说明**：
+
+- 每行一个动作，只画这一刻变了的格子。左六列是这张卡的 HBM，右两列是主机内存里本卡的那份。
+- 0xA…、0xB… 两列从头到尾是同一段虚拟地址：第 2 行摘下物理页（虚线框），第 9、14 行用原来的 handle 把新物理页映射回来，第 12 行 `load_weights` 往同一个地址里写。
+- 训练器这边的搬运全走 PCIe：进出 `eval_mode` 各 16.4 GB，ref 逐层 16.4 GB，进出 `train_mode` 各 49.2 GB，同步时 fp32 分片再上卡 16.4 GB，合计 164 GB。
 
 把这张表按阶段画成一张卡上的显存占用（常驻与激活的高度是示意量级）：
 
@@ -484,28 +492,28 @@ Table: 共置一步的显存时间线（verl v0.9.0 默认）：推理引擎 sle
 
 **说明**：
 
-1. update_actor 那一列贴着 80 GB：fp32 主参数加 Adam 状态一项就是 49 GB，所以 32B 在 8 卡上必须开 `optimizer_offload`，让它只在这一段上卡。
+1. update_actor 那一列贴着 80 GB：fp32 参数、梯度各 16.4 GB，Adam 状态一项就是 32.8 GB，所以 32B 在 8 卡上必须开 `optimizer_offload`，让它只在这一段上卡。
 2. 生成那一列上面空着三十多 GB：训练器已经全部让出，但 KV 池的块数在启动时按 `gpu_memory_utilization = 0.5` 定死，空出来的显存推理引擎用不上。这一块空白就是第六章第 1 节说的共置真实代价。
 
-搬运合计约 7 秒，其中 4 秒是优化器状态的一对往返。三个可以省的地方：
+搬运合计约 9 秒，其中 4 秒是进出 `train_mode` 那一对 49.2 GB 的往返（Adam 状态占 2.6 秒）。三个可以省的地方：
 
-- **优化器状态不 offload**：如果卡放得下（8B、70B 在 64 卡以上），关掉 `optimizer_offload`，省 4 秒——但 32B 在 8 卡上放不下，没有选择。
-- **ref 与 actor 共用 base**：LoRA 训练时 ref 就是 base 权重，不用单独一份；全参训练下 ref 每步 8 GB 的逐层 H2D 可以改成常驻（若放得下）或与 old_log_prob 前向合并调度。
+- **优化器状态不 offload**：如果卡放得下（8B、70B 在 64 卡以上），关掉 `optimizer_offload`，省 2.6 秒——但 32B 在 8 卡上放不下，没有选择。
+- **ref 与 actor 共用 base**：LoRA 训练时 ref 就是 base 权重，不用单独一份；全参训练下 ref 每步 16.4 GB 的逐层 H2D 可以改成常驻（若放得下）或与 old_log_prob 前向合并调度。
 - **重叠**：D2H 可以与前一段计算重叠（用独立 stream、非阻塞拷贝），vLLM 的 `wake_up(["weights"])` 可以与优化器状态的 D2H 重叠——verl 目前是顺序执行的，代码里有 TODO。
 
 ### 3. 与步时间的比例
 
 | 场景 | 切换搬运 / 卡 | 时间 | 步时间（同步共置） | 占比 |
 |---|---|---|---|---|
-| 8B 推理，64 卡 | 4.5 GB | 0.2 s | 810 s | 0.02% |
-| 32B 推理，8 卡，opt offload | 146 GB | 7 s | 约 300 s（小 B） | 2% |
+| 8B 推理，64 卡 | 5 GB | 0.2 s | 810 s | 0.02% |
+| 32B 推理，8 卡，opt offload | 164 GB | 9 s | 约 300 s（小 B） | 3% |
 | 32B 推理，64 卡，无 opt offload | 16 GB × 2 | 1.3 s | 2400 s | 0.05% |
-| DeepSeek-V3 规格，256 卡 | 94 GB | 3.8 s | 650 s | 0.6% |
-| 8B 对话，16 卡 | 18 GB | 0.7 s | 111 s | 0.6% |
+| DeepSeek-V3 规格，256 卡 | 105 GB | 4.2 s | 650 s | 0.6% |
+| 8B 对话，16 卡 | 20 GB | 0.8 s | 111 s | 0.7% |
 
 Table: 各场景的切换搬运量、时间与占步时间的比例
 
-**没有一行超过 2%**。切换的搬运时间在任何合理配置下都不是瓶颈；把它压到 0 也换不回多少墙钟。共置的代价在下一章。
+**没有一行超过 3%**。切换的搬运时间在任何合理配置下都不是瓶颈；把它压到 0 也换不回多少墙钟。共置的代价在下一章。
 
 ## 六、隐性代价
 
@@ -515,8 +523,8 @@ Table: 各场景的切换搬运量、时间与占步时间的比例
 
 - **常驻（训练器侧）**：CUDA context ~0.5 GB · NCCL 缓冲 ~1 GB · caching allocator 残余 ~1–2 GB
 - **常驻（推理侧）**：CUDA graph 池 1–3 GB · NCCL 缓冲 ~1 GB
-- **若 param_offload 关**：bf16 参数分片 8 GB（32B/8 卡）或 16 GB（8B/TP=1……即整份）
-- **若 optimizer_offload 关**：+49 GB —— 此时 KV 池只能开到 0.2–0.3
+- **若 param_offload 关**：fp32 参数分片 16.4 GB（32B/8 卡）或 4 GB（8B/8 卡）
+- **若 optimizer_offload 关**：+32.8 GB —— 此时 KV 池只能开到 0.2–0.3
 
 经验值：
 
@@ -563,8 +571,8 @@ vLLM 在启动时按 `cudagraph_capture_sizes`（默认从 1 到 `max_num_seqs` 
 | CUDA graph 池常驻 | KV 池再小 1–3 GB | +2–5% 生成时间 |
 | prefix cache 重置 | 部分 rollout 的重 prefill | 几个 PFLOP / 步 |
 | 两个 allocator | OOM 风险、empty_cache 的同步 | 每步几百 ms + 排障成本 |
-| 主机内存 | 容量、NUMA | 32B/8 卡 520 GB（其中锁页 64 GB） |
-| 切换搬运 | 墙钟 | 0.2–7 s / 步，约 2% 以内 |
+| 主机内存 | 容量、NUMA | 32B/8 卡 525 GB（其中锁页 131 GB） |
+| 切换搬运 | 墙钟 | 0.2–9 s / 步，约 3% 以内 |
 
 Table: 隐性代价的合计
 
@@ -574,13 +582,13 @@ Table: 隐性代价的合计
 
 共置下训练器与推理引擎在同一张卡上，新权重不走网络：训练器逐参数 all-gather 成完整张量，装进 bucket（默认 2048 MB），经 CUDA IPC 交给同卡的推理 worker。这条同卡的路径（all-gather + CUDA IPC 分桶）见[《权重同步》](/weight-sync-from-training-shards-to-inference-shards.html#2-cuda-ipc同卡)的「CUDA IPC（同卡）」一节，这里只算它在共置下的代价。
 
-8B 场景全模型 16 GB，all-gather + IPC 约 0.3 秒；32B 约 1 秒；DeepSeek-V3 规格 1.34 TB bf16 要几十秒——这时 all-gather 本身成了瓶颈（每卡接收 1.3 TB 的 31/32），MoE 的专家权重要再按 EP 布局 gather 再重切（这层布局映射[《权重同步》](/weight-sync-from-training-shards-to-inference-shards.html)讲过）。共置的"同步在卡内"这个优点，在几百 B 的 MoE 上打了折扣。
+verl 的 bucket 按训练器参数的 dtype 原样发送（`BucketedWeightSender` 的注释：不在这里强转 bf16，由推理侧 `load_weights` 按需转换），默认 fp32 下字节数是 bf16 的两倍：8B 场景全模型 32 GB，all-gather + IPC 约 0.6 秒；32B 131 GB，约 2 秒；DeepSeek-V3 规格 1.34 TB bf16 要几十秒——这时 all-gather 本身成了瓶颈（每卡接收 1.3 TB 的 31/32），MoE 的专家权重要再按 EP 布局 gather 再重切（这层布局映射[《权重同步》](/weight-sync-from-training-shards-to-inference-shards.html)讲过）。共置的"同步在卡内"这个优点，在几百 B 的 MoE 上打了折扣。
 
 ## 八、适用边界
 
 ### 1. 三条硬边界
 
-- **放得下**：训练侧的峰值（bf16 参数 + 优化器状态 + 激活）与推理侧的常驻部分同时在一张卡上时不能超过 80 GB，训练状态可以 offload 但主机内存要放得下。经验公式：$$16N / n_{train} + \text{激活} \le 70$$ GB，且 $$16N \le$$ 主机内存的一半。70B 要 ≥ 16 卡（每卡 70 GB）实际 ≥ 32 卡；DeepSeek-V3 规格 671B 要 ≥ 256 卡且训练侧 FP8。
+- **放得下**：训练侧的峰值（参数 + 梯度 + 优化器状态 + 激活）与推理侧的常驻部分同时在一张卡上时不能超过 80 GB，训练状态可以 offload 但主机内存要放得下。经验公式：$$16N / n_{train} + \text{激活} \le 70$$ GB，且 $$16N \le$$ 主机内存的一半。70B 要 ≥ 16 卡（每卡 70 GB）实际 ≥ 32 卡；DeepSeek-V3 规格 671B 要 ≥ 256 卡且训练侧 FP8。
 - **两侧的并行配置能共存**：推理引擎的 TP 度与训练器的 TP × PP 在同一组卡上各建进程组，卡数必须相同；推理侧想用 EP × DP 而训练侧是 TP × PP × EP 时，EP 度不同要在权重同步里重切——可以做，但每一步都做。
 - **长尾占比**：共置的长尾浪费是全部卡 × 长尾时间（[《系统形态》](/rl-system-topologies-colocate-disaggregate-async.html)），$$f > 0.4$$ 时应至少换 `colocate_async`。
 
@@ -589,7 +597,7 @@ Table: 隐性代价的合计
 | 模型 | 卡数 | 训练侧 offload | gpu_memory_utilization | 结论 |
 |---|---|---|---|---|
 | 8B | 8–64 | 不需要 | 0.8–0.85 | 共置，几乎无税 |
-| 32B | 8 | param + optimizer | 0.6–0.7 | 共置可行，切换约 7 s / 步，KV 池受限 |
+| 32B | 8 | param + optimizer | 0.6–0.7 | 共置可行，切换约 9 s / 步，KV 池受限 |
 | 32B | 64 | 不需要 | 0.8 | 共置，与 8B 同 |
 | 70B | 8 | — | — | 放不下（训练状态 141 GB / 卡） |
 | 70B | 32–64 | param（optimizer 可不开） | 0.7 | 共置可行；TP 度两侧都要 ≥ 2 |
@@ -616,24 +624,24 @@ Table: 一张决策表
 - 共置形态下一张卡在一步里换两次主人：训练时 16N 均分的训练状态 + 参考模型，生成时推理权重副本 + KV 池；32B/8 卡两侧合计 120 GB 以上，必须换手。
 - 让渡有三种做法：**搬到 CPU**（FSDP / Megatron 的 offload、vLLM sleep level 1 的权重）、**丢弃再重建**（vLLM level 2 的权重、KV 池——新权重反正要来）、**不动**（CUDA graph 池、NCCL 缓冲、CUDA context）。
 - vLLM 的 `CuMemAllocator` 用 CUDA 虚拟内存 API 把物理页摘下而**保留虚拟地址**，所以 CUDA graph、模型对象、KV 块表都不用重建；按标签（`weights` / `kv_cache`）分区让权重与 KV 池能分开唤醒——verl 先挂权重、同步、offload 训练器参数、最后挂 KV 池。SGLang 的 `torch_memory_saver` 同一机制。
-- 切换的搬运时间在任何合理配置下 **< 2%**（32B/8 卡按 25 GB/s 的链路上限约 7 秒，其中 4 秒是优化器状态往返；actor 的 offload 落在可换页内存，实际比这慢），不是共置的真实代价。
+- 切换的搬运时间在任何合理配置下 **< 3%**（32B/8 卡按 25 GB/s 的链路上限约 9 秒，其中 4 秒是进出 `train_mode` 的 49.2 GB 往返；actor 的 offload 落在可换页内存，实际比这慢），不是共置的真实代价。
 - 真实代价是**常驻部分挤掉的 KV 池**：`gpu_memory_utilization` 0.5 让 8B 的生成时间多四分之一；训练侧 offload 干净、CUDA graph 只捕获小 batch，可以开到 0.8–0.85——这是共置最值得调的旋钮。
-- 其余隐性代价：prefix cache 每步重置（部分 rollout 要重 prefill 已生成部分）、两个 allocator 的保留段与 `expandable_segments` 冲突（`aggressive_empty_cache`、开关切换）、主机内存（32B/8 卡 520 GB，其中锁页的只有参考模型的 64 GB）。
-- 共置下权重同步走同卡：逐参数 all-gather → 2048 MB bucket → CUDA IPC → 推理 worker 取 TP 分片；峰值一个 bucket 加一个完整参数，8B 0.3 秒、32B 1 秒、几百 B 的 MoE 几十秒。
+- 其余隐性代价：prefix cache 每步重置（部分 rollout 要重 prefill 已生成部分）、两个 allocator 的保留段与 `expandable_segments` 冲突（`aggressive_empty_cache`、开关切换）、主机内存（32B/8 卡 525 GB，其中锁页的只有参考模型的 131 GB）。
+- 共置下权重同步走同卡：逐参数 all-gather → 2048 MB bucket → CUDA IPC → 推理 worker 取 TP 分片；峰值一个 bucket 加一个完整参数，按 verl 默认的 fp32 发送 8B 0.6 秒、32B 2 秒、几百 B 的 MoE 几十秒。
 - 边界：放得下（$$16N / n \le 70$$ GB 且主机内存够）、两侧并行配置能共存、长尾占比 < 0.4；卡数上百后共置的长尾浪费按卡数放大，该分离。
 
 ### 2. 速查表
 
 | 项 | 公式 / 做法 | 本篇的数字 |
 |---|---|---|
-| 切换字节 / 卡 | 生成 → 训练：2N/n × 2（old_log_prob 前后）+ 2N/n（ref 逐层）+ 14N/n（若 optimizer offload；否则 2N/n）<br/>训练 → 生成：14N/n（或 2N/n）D2H + 2N/n（同步时逐片 H2D） | 合计 36N/n（optimizer offload；否则 12N/n）：32B/8 卡 146 GB |
-| 切换时间 | 字节 / 25 GB/s（PCIe 锁页内存的上限，算出的是下限） | 8B/64 卡 0.2 s · 32B/8 卡 7 s · V3/256 卡 3.8 s |
+| 切换字节 / 卡 | verl 默认训练器参数 fp32（4 字节 / 参数）<br/>生成 → 训练：4N/n × 2（old_log_prob 前后）+ 4N/n（ref 逐层）+ 12N/n（若 optimizer offload；否则 4N/n）<br/>训练 → 生成：12N/n（或 4N/n）D2H + 4N/n（同步时逐片 H2D） | 合计 40N/n（optimizer offload；否则 24N/n）：32B/8 卡 164 GB |
+| 切换时间 | 字节 / 25 GB/s（PCIe 锁页内存的上限，算出的是下限） | 8B/64 卡 0.2 s · 32B/8 卡 9 s · V3/256 卡 4.2 s |
 | KV 池 | gpu_memory_utilization × M − 推理权重 − 激活峰值 − CUDA graph 池；块数启动时定死 |  |
 | 并发 c | KV 池 / ((P + L̄/2) k_kv) | 0.5 → 0.85 让 8B 生成时间 745 → 610 s |
 | sleep level | 2（权重丢弃，RL 默认）· 1（权重备份到 CPU：LoRA、MTP）· 0（只停调度） |  |
 | wake 顺序 | 训练器在 update_actor 退出时已全部 offload → weights → 同步权重 → kv_cache → reset_prefix_cache | `disable_auto_offload=True` 时：同步完再 offload 训练器参数 |
-| 同步（共置） | all-gather（NVLink）+ 2048 MB bucket × CUDA IPC；峰值 1 bucket + 一个完整参数 | 2N / 卡内带宽 ≈ 8B 0.3 s |
-| 主机内存 | n_卡 × 每卡 offload 字节；锁页的只有参考模型（和 level 1 的权重备份） | 32B/8 卡 520 GB，其中锁页 64 GB |
+| 同步（共置） | all-gather（NVLink）+ 2048 MB bucket × CUDA IPC；峰值 1 bucket + 一个完整参数 | 4N（fp32 发送）/ 卡内带宽 ≈ 8B 0.6 s |
+| 主机内存 | n_卡 × 每卡 offload 字节；锁页的只有参考模型（和 level 1 的权重备份） | 32B/8 卡 525 GB，其中锁页 131 GB |
 
 Table: 共置形态的速查表
 
@@ -653,7 +661,7 @@ Table: 共置形态的速查表
 
    <details markdown="1"><summary>答案</summary>
 
-   优化器状态也 offload 时，`update_actor` 一结束参数 + 优化器状态 $$14N/8 \approx 57$$ GB D2H（梯度直接释放），同步时参数再逐片 H2D 8 GB，走 PCIe，按锁页内存 25 GB/s 的上限算至少 2.6 秒（actor 的 offload 在可换页内存，实际更慢），加 NVLink all-gather + IPC 约 1 秒。生成 → 训练还有 old_log_prob 前后各 8 GB、ref 逐层 8 GB、update_actor 前 57 GB。整步约 146 GB、7 秒（4 秒是优化器状态），占 300 秒的 2%。
+   verl 默认训练器参数是 fp32。优化器状态也 offload 时，`update_actor` 一结束参数 + 优化器状态 $$12N/8 \approx 49$$ GB D2H（梯度直接释放），同步时 fp32 参数分片再逐片 H2D 16.4 GB，走 PCIe，按锁页内存 25 GB/s 的上限算至少 2.6 秒（actor 的 offload 在可换页内存，实际更慢），加 NVLink all-gather + IPC 约 2 秒。生成 → 训练还有 old_log_prob 前后各 16.4 GB、ref 逐层 16.4 GB、update_actor 前 49.2 GB。整步约 164 GB、9 秒（4 秒是进出 `train_mode` 那一对往返），占 300 秒的 3%。
 
    </details>
 
@@ -685,9 +693,9 @@ Table: 共置形态的速查表
 
    <details markdown="1"><summary>答案</summary>
 
-   训练状态放得下：$$16N/n \le 70$$ GB 且主机内存够（32B / 8 卡要 520 GB，其中锁页 64 GB）；两侧并行配置能在同一组卡上共存；长尾占比 < 0.4（否则训练器等长尾的浪费太大）；卡数上百后长尾浪费按卡数放大——该转分离 / 异步。
+   训练状态放得下：$$16N/n \le 70$$ GB 且主机内存够（32B / 8 卡要 525 GB，其中锁页 131 GB）；两侧并行配置能在同一组卡上共存；长尾占比 < 0.4（否则训练器等长尾的浪费太大）；卡数上百后长尾浪费按卡数放大——该转分离 / 异步。
 
    </details>
 
-[^q0]: 32B / 8 卡：训练时每卡持有 $$16N/8 = 64$$ GB 的训练状态加参考模型；生成时要放推理权重副本（TP8 每卡 8 GB）+ KV 池，两侧合计 120 GB 以上，必须换手。训练 → 生成：`update_actor` 一结束，参数和优化器状态一起 offload 到主机的可换页内存（$$14N/n$$，梯度直接释放；优化器不 offload 时只有 $$2N/n$$），同步时参数再逐片 H2D $$2N/n$$；生成 → 训练：old_log_prob 前后参数各搬一次 $$2N/n$$、ref 逐层 H2D $$2N/n$$、update_actor 前载入 $$14N/n$$。一步合计 $$36N/n \approx 146$$ GB，按 PCIe 锁页内存 25 GB/s 的上限算，加上同步约 **7 秒**（其中 4 秒是优化器状态往返；可换页内存实际更慢，这是下限）。让渡的三种做法：搬到 CPU（FSDP / Megatron offload、vLLM sleep level 1 的权重）、丢弃再重建（level 2 的权重、KV 池）、不动（CUDA graph 池、NCCL 缓冲）；vLLM 的 `CuMemAllocator` 摘掉物理页但保留虚拟地址，所以 CUDA graph、模型对象、KV 块表都不用重建。详见[第二](#二显存归属的账)至[五章](#五一次切换的时间线verl-的-hybrid-worker)。
-[^q1]: 约 **2%**——切换不是共置的真实代价。真实代价是常驻部分挤掉的 KV 池：`gpu_memory_utilization` 0.5 让 8B 的生成时间多四分之一（745 → 610 秒是 0.5 → 0.85 的差）；训练侧 offload 干净、CUDA graph 只捕获小 batch 时可以开到 0.8–0.85，是共置最值得调的旋钮。其余隐性代价：prefix cache 每步重置、两个 allocator 的保留段冲突。详见[第六章](#六隐性代价)、[第八章](#八适用边界)。
+[^q0]: 32B / 8 卡：训练时每卡持有 $$16N/8 \approx 66$$ GB 的训练状态（verl 默认 fp32 参数 4 + 梯度 4 + Adam 8 字节 / 参数）加参考模型；生成时要放推理权重副本（TP8 每卡 8 GB）+ KV 池，两侧合计 120 GB 以上，必须换手。训练 → 生成：`update_actor` 一结束，参数和优化器状态一起 offload 到主机的可换页内存（$$12N/n$$，梯度直接释放；优化器不 offload 时只有 $$4N/n$$），同步时参数再逐片 H2D $$4N/n$$；生成 → 训练：old_log_prob 前后参数各搬一次 $$4N/n$$、ref 逐层 H2D $$4N/n$$、update_actor 前载入 $$12N/n$$。一步合计 $$40N/n \approx 164$$ GB，按 PCIe 锁页内存 25 GB/s 的上限算，加上同步约 **9 秒**（其中 4 秒是进出 `train_mode` 的往返；可换页内存实际更慢，这是下限）。让渡的三种做法：搬到 CPU（FSDP / Megatron offload、vLLM sleep level 1 的权重）、丢弃再重建（level 2 的权重、KV 池）、不动（CUDA graph 池、NCCL 缓冲）；vLLM 的 `CuMemAllocator` 摘掉物理页但保留虚拟地址，所以 CUDA graph、模型对象、KV 块表都不用重建。详见[第二](#二显存归属的账)至[五章](#五一次切换的时间线verl-的-hybrid-worker)。
+[^q1]: 约 **3%**——切换不是共置的真实代价。真实代价是常驻部分挤掉的 KV 池：`gpu_memory_utilization` 0.5 让 8B 的生成时间多四分之一（745 → 610 秒是 0.5 → 0.85 的差）；训练侧 offload 干净、CUDA graph 只捕获小 batch 时可以开到 0.8–0.85，是共置最值得调的旋钮。其余隐性代价：prefix cache 每步重置、两个 allocator 的保留段冲突。详见[第六章](#六隐性代价)、[第八章](#八适用边界)。

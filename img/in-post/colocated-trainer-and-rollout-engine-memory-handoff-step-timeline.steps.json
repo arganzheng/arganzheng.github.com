@@ -1,0 +1,168 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "caption": "生成中：WorkerProc 的 CuMemAllocator 给 0xA… 挂着 8.2 GB bf16 权重（TP = 8）、0xB… 挂着约 30 GB 的 KV 池。训练器的 fp32 参数 16.4 GB 与 Adam 32.8 GB 停在主机的可换页内存，参考模型 16.4 GB（同样 fp32）停在锁页内存。",
+   "show": [
+    "l-1",
+    "r1-A",
+    "r1-B",
+    "r1-H",
+    "r1-N"
+   ]
+  },
+  {
+   "caption": "样本取够，控制器调 sleep_replicas()，落到 engine.sleep(level=2)。Worker.sleep 先把 named_buffers() 拷到 CPU，再经 CuMemBackend.suspend 调 CuMemAllocator.sleep：level 2 不备份任何标签，两块都 unmap + release。物理页还给驱动，0xA…、0xB… 两段虚拟地址仍保留。",
+   "code": "allocator.sleep(offload_tags=(\"weights\",) if level == 1 else tuple())",
+   "show": [
+    "l-2",
+    "r2-A",
+    "r2-B",
+    "r2-H"
+   ],
+   "move": {
+    "r2-H": "r1-A"
+   }
+  },
+  {
+   "caption": "actor 进 eval_mode：_context_switch 把参数分片搬上卡，H2D 16.4 GB、0.66 s。分片按 fp32 存，MixedPrecisionPolicy 只在 all-gather 之后按 bf16 算。接着算 old_log_prob。",
+   "code": "self.engine.to(device=device, model=self.engine.is_param_offload_enabled, optimizer=False, grad=False)",
+   "show": [
+    "l-3",
+    "r3-P"
+   ],
+   "move": {
+    "r3-P": "r1-H"
+   }
+  },
+  {
+   "caption": "出 eval_mode：同一个 _context_switch 反方向，参数分片 D2H 16.4 GB、0.66 s，卡上又只剩常驻部分。",
+   "code": "self._context_switch(\"cpu\")",
+   "show": [
+    "l-4",
+    "r4-H"
+   ],
+   "move": {
+    "r4-H": "r3-P"
+   }
+  },
+  {
+   "caption": "ref 前向：ref 是 forward_only，固定用 FSDP2 的 CPUOffloadPolicy，它的 to() 直接返回。64 层逐层把分片取上卡、前向完就丢，合计 H2D 16.4 GB、0.66 s，不回搬。",
+   "code": "offload_policy = CPUOffloadPolicy(pin_memory=True)",
+   "show": [
+    "l-5",
+    "r5-P"
+   ],
+   "move": {
+    "r5-P": "r1-N"
+   }
+  },
+  {
+   "caption": "actor 进 train_mode：参数与 Adam 状态一起上卡，H2D 49.2 GB（16.4 + 32.8）、1.97 s。",
+   "code": "load_fsdp_optimizer(self.optimizer, device)",
+   "show": [
+    "l-6",
+    "r6-P",
+    "r6-O"
+   ],
+   "move": {
+    "r6-P": "r4-H",
+    "r6-O": "r1-H"
+   }
+  },
+  {
+   "caption": "update_actor：反向为每个参数产生 fp32 梯度 16.4 GB。卡上 16.4 + 16.4 + 32.8 = 65.6 GB 训练状态，加常驻与激活约 75 GB，是一步里的峰值。",
+   "code": "output = self.actor.train_mini_batch(data=data)",
+   "show": [
+    "l-7",
+    "r7-G"
+   ],
+   "merge": {
+    "r7-G": [
+     "r6-P",
+     "r6-O"
+    ]
+   }
+  },
+  {
+   "caption": "出 train_mode：先 optimizer_zero_grad() 释放梯度（不搬），再把参数与 Adam 状态 D2H 49.2 GB、1.97 s，落在可换页内存。",
+   "code": "self.engine.optimizer_zero_grad()",
+   "show": [
+    "l-8",
+    "r8-G",
+    "r8-H"
+   ],
+   "merge": {
+    "r8-H": [
+     "r6-P",
+     "r6-O"
+    ]
+   }
+  },
+  {
+   "caption": "update_weights：先 set_expandable_segments(False)、aggressive_empty_cache，再只唤醒 weights 标签。CuMemBackend.resume 调 CuMemAllocator.wake_up，create_and_map 用原 handle 把新物理页映射回 0xA…；内容未定，Worker.wake_up 把 buffers 拷回。",
+   "code": "await self.rollout.resume(tags=[\"weights\"])",
+   "show": [
+    "l-9",
+    "r9-A"
+   ],
+   "move": {
+    "r9-A": "r2-H"
+   }
+  },
+  {
+   "caption": "get_per_tensor_param 是懒生成器：逐参数把 fp32 分片 .to(device)，合计 H2D 16.4 GB、0.66 s，再 full_tensor() 在 8 卡间 all-gather 成完整张量。",
+   "code": "param.to(device, non_blocking=True).full_tensor() if isinstance(param, DTensor) else param,",
+   "show": [
+    "l-10",
+    "r10-P"
+   ],
+   "move": {
+    "r10-P": "r8-H"
+   }
+  },
+  {
+   "caption": "完整张量原样（fp32）拷进 2048 MB 的 bucket，装满就经 ZMQ 把 bucket_meta 发给同卡的 vLLM worker；bucket 的 CUDA IPC handle 只在开始时发一次。",
+   "code": "self.buffer[offset : offset + weight.nbytes].view(dtype=weight.dtype).view(weight.shape).copy_(",
+   "show": [
+    "l-11",
+    "r11-K"
+   ],
+   "merge": {
+    "r11-K": [
+     "r10-P"
+    ]
+   }
+  },
+  {
+   "caption": "vLLM worker 按 meta 从同一块显存切出张量，load_weights 取自己的 TP 分片、转成 bf16 写进 0xA…。整模型写完是 8.2 GB，地址还是睡前那个，CUDA graph 与 parameter 对象都不用重建。",
+   "code": "model.load_weights(param_updates)",
+   "show": [
+    "l-12",
+    "r12-A"
+   ],
+   "merge": {
+    "r12-A": [
+     "r11-K",
+     "r9-A"
+    ]
+   }
+  },
+  {
+   "caption": "训练器参数让出：参数在出 train_mode 时已经 D2H，这一句什么也不搬；随后再 aggressive_empty_cache 一次。",
+   "code": "self.actor.engine.to(\"cpu\", model=True, optimizer=False, grad=False)",
+   "show": [
+    "l-13",
+    "r13-P"
+   ]
+  },
+  {
+   "caption": "最后唤醒 kv_cache：30 GB 新物理页映射回 0xB…，post_kv_cache_wake_up 在 fp8 KV 下清零并重置 scale；server 再 reset_prefix_cache，set_expandable_segments(True)。一步里 PCIe 共搬 164 GB，按 25 GB/s 是 6.6 s；加上同步时 all-gather + IPC 约 2 s 与两次 cuMem 映射，一步切换约 9 s。",
+   "code": "await self.rollout.resume(tags=[\"kv_cache\"])",
+   "show": [
+    "l-14",
+    "r14-B"
+   ]
+  }
+ ]
+}

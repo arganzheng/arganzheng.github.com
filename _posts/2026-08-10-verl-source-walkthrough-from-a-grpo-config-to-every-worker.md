@@ -10,13 +10,13 @@ updated: 2026-12-11
 
 > **更新 @2026-12-11**：本文所在系列按学习地图的阅读顺序排到这个日期，版本没有回退：文中引用的 verl v0.9.0（2026-08-14）发布于本文日期之后。
 
-前八篇每讲一个机制都给了 verl 里的落点：一个目录、一个类、一个函数名。这一篇把落点串成线。线的起点是一条命令——`python -m verl.trainer.main_ppo algorithm.adv_estimator=grpo trainer.nnodes=1 trainer.n_gpus_per_node=8 ...`——终点是 8 张卡上各自的进程在做什么、一步怎样在它们之间走完一整圈：一条样本从推理引擎进训练器经过哪些函数，一个 bf16 参数从优化器更新完成到推理引擎用它生成下一个 token 又经过哪些函数。追完这条线，前七篇的"账"与"机制"就都有了代码的锚点；再看 slime 与 AReaL 在同一条线的哪几段做了不同的选择，就能分清哪些是这类系统的必然、哪些是 verl 的取舍。
+前八篇每讲一个机制都给了 verl 里的落点：一个目录、一个类、一个函数名。这一篇把落点串成线。线的起点是一条命令——`python -m verl.trainer.main_ppo algorithm.adv_estimator=grpo trainer.nnodes=1 trainer.n_gpus_per_node=8 ...`——终点是 8 张卡上各自的进程在做什么、一步怎样在它们之间走完一整圈：一条样本从推理引擎进训练器经过哪些函数，一个参数从优化器更新完成到推理引擎用它生成下一个 token 又经过哪些函数。追完这条线，前七篇的"账"与"机制"就都有了代码的锚点；再看 slime 与 AReaL 在同一条线的哪几段做了不同的选择，就能分清哪些是这类系统的必然、哪些是 verl 的取舍。
 
 verl v0.9.0 的代码量不小（`verl/` 下十几万行），这一篇只走一条主路：**v1 trainer + FSDP 后端 + vLLM server 模式 + 共置 `sync`**，然后在每个分叉口指一下另一条路（Megatron、SGLang、`separate_async`）在哪。读法上建议开着源码对照——文中引用的都是 v0.9.0 tag 的路径与函数名，不引行号。
 
 本篇的核心问题：
 
-> **一步在 verl 里走一整圈：一条样本从推理引擎进训练器，一个 bf16 参数从优化器更新完成到推理引擎用它生成下一个 token，各经过哪些函数、哪些进程、哪条链路？[^q0] slime 和 AReaL 在这一圈的哪一段做了不同的选择？[^q1]**
+> **一步在 verl 里走一整圈：一条样本从推理引擎进训练器，一个参数从优化器更新完成到推理引擎用它生成下一个 token，各经过哪些函数、哪些进程、哪条链路？[^q0] slime 和 AReaL 在这一圈的哪一段做了不同的选择？[^q1]**
 
 版本：verl v0.9.0（tag `483b8a0`，2026-08-14）；对照 slime v0.3.0、AReaL 当前主分支与论文。
 
@@ -95,11 +95,11 @@ Table: 一条样本的一程：从 agent loop 到 update_actor
 
 样本一程经过五类进程（driver、AgentLoopWorker、vLLM server / EngineCore、TransferQueue 的元数据服务与存储单元、hybrid worker）、两条链路（Ray RPC 走控制命令与 `KVBatchMeta`，TransferQueue 走张量）。各阶段读写哪些列、driver 自己读回多少字节，在[《样本通路》](/rl-sample-path-transferqueue-and-replay-buffer.html)。
 
-**权重一程**：第 $$t$$ 步的 `update_actor` 结束后，某一层 `q_proj.weight` 的一个 bf16 分片：
+**权重一程**：第 $$t$$ 步的 `update_actor` 结束后，某一层 `q_proj.weight` 的一个 fp32 分片（verl 默认 `model_dtype: fp32`）：
 
 | # | 在哪个进程 | 函数 | 做什么 |
 |---|---|---|---|
-| 1 | hybrid worker（8 个 Ray actor 之一） | <code>TrainingWorker.<wbr>train_batch</code> → `engine.optimizer_step` | fp32 主参数更新 → 写回 bf16 分片（FSDP2 的 DTensor，`Shard(0)`，1/8） |
+| 1 | hybrid worker（8 个 Ray actor 之一） | <code>TrainingWorker.<wbr>train_batch</code> → `engine.optimizer_step` | Adam 直接更新 fp32 分片（FSDP2 的 DTensor，`Shard(0)`，1/8；bf16 只用于 all-gather 之后的计算） |
 | 2 | driver（单控制器） | <code>PPOTrainerSync.<wbr>on_step_end</code> → <code>CheckpointEngineManager.<wbr>update_weights</code> | `backend == "naive"` → 直接调 `actor_wg.update_weights(mode="naive")` |
 | 3 | driver → 8 个 hybrid worker | `RayWorkerGroup` 的 `update_weights`（`@register(ONE_TO_ALL)`） | 同一调用广播给全组，每个 worker 并行执行 4–9 |
 | 4 | hybrid worker | <code>ActorRolloutRefWorker.<wbr>update_weights</code> | `set_expandable_segments(False)`; `aggressive_empty_cache` |
@@ -112,7 +112,7 @@ Table: 一条样本的一程：从 agent loop 到 update_actor
 | 11 | AgentLoopWorker（CPU Ray actor） | `AgentLoopBase.run` → <code>LLMServerClient.<wbr>generate</code> → Ray RPC（`server.generate.remote`）→ <code>vLLMHttpServer.<wbr>generate</code> | 请求进 vLLM |
 | 12 | vLLM EngineCore | scheduler → <code>model_runner.<wbr>execute_model</code> → CUDA graph（地址没变，不重捕获） | decode 一步，qkv_proj 的 GEMM 用的就是 #8 写进去的字节 → 一个 token |
 
-Table: 一个 bf16 分片的旅程：从 update_actor 到推理引擎
+Table: 一个 fp32 分片的旅程：从 update_actor 到推理引擎
 
 权重一程十二步、四类进程（driver、hybrid worker、vLLM server / EngineCore、AgentLoopWorker）、三条链路（Ray RPC、NVLink all-gather、CUDA IPC + ZMQ）；它的 #10–#11 就是下一步样本一程的开头，两程首尾相接成一圈。分离形态下第 2 步走 `nccl` / `nixl` / `delta_sharded` 后端，第 6–8 步换成 checkpoint engine 的 `send_weights` / `receive_weights`（[《权重同步》](/weight-sync-from-training-shards-to-inference-shards.html)），其余不变。
 
@@ -434,12 +434,12 @@ Table: RolloutReplica 的三种初始化方式
 PPOTrainerSync.on_sample_end → CheckpointEngineManager.sleep_replicas()
   → 每个 replica.sleep() → server_handle.sleep.remote() → vLLMHttpServer.sleep()
       → rollout_mode == HYBRID → _sleep_hybrid() → engine.sleep(level=2)（LoRA / MTP / NPU 时 level=1）→ engine.reset_encoder_cache()
-          → EngineCore.sleep → pause_scheduler(mode="abort", clear_cache=True) → Worker.sleep(level) → CuMemAllocator.sleep(offload_tags)
+          → EngineCore.sleep → pause_scheduler(mode="abort", clear_cache=True) → Worker.sleep(level) → CuMemBackend.suspend(level) → CuMemAllocator.sleep(offload_tags)
 
 PPOTrainerSync.on_step_end → CheckpointEngineManager.update_weights(global_steps)
   → backend == "naive" → actor_wg.update_weights(global_steps, mode="naive")（ONE_TO_ALL，8 个 worker 并行）
       → ActorRolloutRefWorker.update_weights → 第一章表 #4–#9
-          其中 rollout.resume(tags) → server_handle.wake_up.remote(tags) → engine.wake_up(tags) → Worker.wake_up → CuMemAllocator.wake_up(tags) → reset_prefix_cache
+          其中 rollout.resume(tags) → server_handle.wake_up.remote(tags) → engine.wake_up(tags) → Worker.wake_up → CuMemBackend.resume(tags) → CuMemAllocator.wake_up(tags) → reset_prefix_cache
 ```
 
 [《共置》](/colocated-trainer-and-rollout-engine-memory-handoff.html)讲的每个动作都在这条链上：`_sleep_hybrid` 选 level、`_get_wake_up_tags` 默认 `["kv_cache", "weights"]` 但 `update_weights` 里分两次各传一个、`clear_kv_cache` 顺带清 mm / encoder cache。

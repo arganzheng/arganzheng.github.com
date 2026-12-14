@@ -485,18 +485,18 @@ flowchart LR
 
 ## 06 · 共置：两次显存换手搬多少字节
 
-**让渡切换 < 2%，真实代价是挤掉的 KV 池**
+**让渡切换 < 3%，真实代价是挤掉的 KV 池**
 
 | 32B、8 卡 | 数 |
 |---|---|
-| 每步换手 | 约 146 GB、至少 7 s（4 s 是优化器状态往返） |
-| 主机内存 | 520 GB，其中锁页 64 GB |
+| 每步换手 | 约 164 GB、至少 9 s（4 s 是进出 train_mode 的往返） |
+| 主机内存 | 525 GB，其中锁页 131 GB |
 | `gpu_memory_utilization` 0.85 → 0.5 | 8B 生成 610 → **745 s**——KV 池只有半张卡 |
 | 边界 | $$16N / n \le 70$$ GB 才能共置 |
 
 <aside class="notes" markdown="1">
 原文 /colocated-trainer-and-rollout-engine-memory-handoff.html。
-结论原文：让渡有**搬 / 丢 / 不动**三种；`CuMemAllocator` 摘物理页保虚拟地址——CUDA graph、模型对象、块表都幸存；**切换 < 2%，真实代价是常驻部分挤掉的 KV 池**。
+结论原文：让渡有**搬 / 丢 / 不动**三种；`CuMemAllocator` 摘物理页保虚拟地址——CUDA graph、模型对象、块表都幸存；**切换 < 3%，真实代价是常驻部分挤掉的 KV 池**。verl 默认训练器参数 fp32：每卡参数 16.4 + 梯度 16.4 + Adam 32.8 GB。
 </aside>
 
 <!-- v -->
@@ -509,7 +509,18 @@ flowchart LR
 update_actor 贴着 80 GB；生成时空着三十多 GB——KV 池被 0.5 定死
 
 <aside class="notes" markdown="1">
-优化器状态 49 GB 只在 update_actor 期间上卡，所以 32B/8 卡必须开 optimizer_offload。生成那一列的空白就是 gpu_memory_utilization = 0.5 的代价：训练器让出的显存推理引擎用不上。
+fp32 参数、梯度各 16.4 GB，Adam 状态 32.8 GB 只在 update_actor 期间上卡，所以 32B/8 卡必须开 optimizer_offload。生成那一列的空白就是 gpu_memory_utilization = 0.5 的代价：训练器让出的显存推理引擎用不上。
+</aside>
+
+<!-- v -->
+
+### 一步的 14 个动作：物理页摘下又挂回
+
+![一张卡的 HBM 与主机内存在共置一步里的 14 个动作](/img/in-post/colocated-trainer-and-rollout-engine-memory-handoff-step-timeline.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /colocated-trainer-and-rollout-engine-memory-handoff.html 五.2「一步的显存时间线」，原文里这张图可以逐步播放。
+0xA…（bf16 权重 8.2 GB）、0xB…（KV 池 30 GB）的虚拟地址整步不变：sleep(level=2) 摘物理页，wake weights / kv_cache 用原 handle 映射回来。训练器侧全走 PCIe：进出 eval_mode 各 16.4 GB，ref 逐层 16.4 GB，进出 train_mode 各 49.2 GB，同步时 fp32 分片再上卡 16.4 GB，合计 164 GB；update_actor 峰值约 75 GB。
 </aside>
 
 <!-- v -->
@@ -612,7 +623,7 @@ update_actor 贴着 80 GB；生成时空着三十多 GB——KV 池被 0.5 定�
 
 <aside class="notes" markdown="1">
 原文 /verl-source-walkthrough-from-a-grpo-config-to-every-worker.html。
-结论原文：一步在 verl 里走一整圈——样本从推理引擎经 TransferQueue 进训练器，一个 bf16 参数从优化器更新完成到推理引擎用它生成下一个 token：**十二步、四类进程、三条链路**；共置 = 一个进程持有多个角色对象；TransferQueue 是同步与异步统一的解耦点；slime 薄、AReaL 异步优先——**三家趋同的四段是必然**。
+结论原文：一步在 verl 里走一整圈——样本从推理引擎经 TransferQueue 进训练器，一个参数从优化器更新完成到推理引擎用它生成下一个 token：**十二步、四类进程、三条链路**；共置 = 一个进程持有多个角色对象；TransferQueue 是同步与异步统一的解耦点；slime 薄、AReaL 异步优先——**三家趋同的四段是必然**。
 </aside>
 
 ---
@@ -740,7 +751,7 @@ flowchart TB
 | 03 | 671B FP8 60–80 → 12–20 s；delta 21×；bucket 2048 MB |
 | 04 | 602 + 72 + 136 = 810 s；MFU 13%；每 token 12N_a |
 | 05 | 共置 810 / 分离 1501 / 异步 619 s；配比按时间 2 : 1 |
-| 06 | 换手 146 GB、7 s、< 2%；0.5 → 745 s；16N/n ≤ 70 GB |
+| 06 | 换手 164 GB、9 s、< 3%；0.5 → 745 s；16N/n ≤ 70 GB |
 | 07 | $$s \approx \lfloor(\text{gen} + \text{wait})/T_{sync}\rfloor$$；TIS min(w, 2)；3 份 logprob |
 | 08 | 8 万次执行；1300–1800 沙箱；prefill 160 vs 1600 s |
 | 09 | 十二步、四类进程、三条链路；TransferQueue |

@@ -399,7 +399,7 @@ NCCL 与 NIXL 在 verl 的基准里打平，原因就是都被这一个出口限
 
 共置下训练器与推理引擎在同一台机器、（server 模式下）不同进程但同一张卡。新权重不走网络，走两步（数字按 32B 模型、8 卡、FSDP 训练、vLLM TP = 8 算）：
 
-- **训练器侧 all-gather**：FSDP 的参数是分片的 DTensor，`get_per_tensor_param()` 返回一个生成器，逐参数 `.full_tensor()`——每个参数在 8 卡间 all-gather 成完整张量。全模型 66 GB 逐个流过每张卡（每卡接收其中 7/8），NVLink 450 GB/s 下约 0.15 秒的通信；生成器是懒的，同一时刻卡上只有一个参数的完整张量。
+- **训练器侧 all-gather**：FSDP 的参数是分片的 DTensor，`get_per_tensor_param()` 返回一个生成器，逐参数 `.full_tensor()`——每个参数在 8 卡间 all-gather 成完整张量。verl 的 FSDP 引擎默认 `model_dtype: fp32`，分片和 all-gather 出来的完整张量都是 fp32，`BucketedWeightSender` 也不强转 bf16（源码注释：有的参数如 MoE gate 要留 fp32，由推理侧按需转换），所以全模型 131 GB 逐个流过每张卡（每卡接收其中 7/8），NVLink 450 GB/s 下约 0.3 秒的通信；生成器是懒的，同一时刻卡上只有一个参数的完整张量。
 - **CUDA IPC 分桶**：完整张量拷进一个固定大小的 bucket（`update_weights_bucket_megabytes`，默认 2048 MB），bucket 的 CUDA IPC handle 经 ZMQ 发给同一张卡上的 vLLM worker 进程；worker 用 `rebuild_ipc` 打开 handle、按 `bucket_meta` 里的 offset / shape / dtype 切出每个张量、调 `model.load_weights()` 写入自己的 TP 分片；回 ACK，训练器填下一个 bucket。
 
 ![同卡权重同步：训练器进程与 vLLM worker 进程](/img/in-post/colocated-trainer-rollout-weight-sync.svg)
@@ -410,7 +410,7 @@ NCCL 与 NIXL 在 verl 的基准里打平，原因就是都被这一个出口限
 4. worker 按 meta 从映射的 bucket 里切出张量，逐张量 `load_weights`（取自己的 TP 分片），回 ACK。
 5. 训练器收到 ACK，从 offset 0 装下一个 bucket；最后一桶带 `is_last=True`。
 
-66 GB 经 2048 MB 的桶是 31 轮往返，每轮的 IPC 打开与拷贝在同卡内几乎是显存带宽速度，整体约 1 秒。峰值显存是**一个 bucket** 加一个完整参数：接收侧 `rebuild_ipc` 映射的是发送侧那同一块显存，不另占一份。它与模型大小无关，这是分桶的意义。
+131 GB 经 2048 MB 的桶是 62 轮往返，每轮的 IPC 打开与拷贝在同卡内几乎是显存带宽速度，整体约 2 秒；推理侧 `load_weights` 写进自己 bf16 权重时才转精度。峰值显存是**一个 bucket** 加一个完整参数：接收侧 `rebuild_ipc` 映射的是发送侧那同一块显存，不另占一份。它与模型大小无关，这是分桶的意义。
 
 这条路径不经网络、不经 CPU。它也是**所有跨机方式的最后一跳**：跨机传到推理节点上的某个 rank 后，同节点其他推理 rank 拿数据仍走 IPC 或 NVLink。
 
@@ -570,9 +570,9 @@ Table: verl 文档中 delta_sharded 与全量 NCCL 的同步耗时
 
 | 场景 | 推理侧字节 | 全量广播（实测量级） | 增量 | 共置（IPC，[《共置》](/colocated-trainer-and-rollout-engine-memory-handoff.html)） |
 |---|---|---|---|---|
-| 8B bf16 | 16 GB | 2–3 s | ~2 s | 0.3 s |
-| 32B bf16 | 66 GB | 8–18 s | 6–12 s | 1 s |
-| 70B bf16 | 141 GB | 17–30 s | 12–13 s | 2–3 s |
+| 8B bf16 | 16 GB | 2–3 s | ~2 s | 0.6 s |
+| 32B bf16 | 66 GB | 8–18 s | 6–12 s | 2 s |
+| 70B bf16 | 141 GB | 17–30 s | 12–13 s | 4–6 s |
 | 235B-A22B bf16 | 470 GB | 4 分钟以上 | 11–15 s | 几十秒 |
 | 671B FP8（本篇核心问题） | 671 GB | 60–80 s（理论下界 13 s） | 12–15 s（外推） | 几十秒（EP 重切） |
 
@@ -592,7 +592,7 @@ $$T_{mb}$$ 是一个 mini-batch 的训练时间。$$k$$ 大同步少、staleness
 
 ### 3. 与显存切换的对比
 
-训练器和推理引擎在同一张卡上时，每步要把显存换手两次，这项切换是每步几秒、< 2%（[《共置》](/colocated-trainer-and-rollout-engine-memory-handoff.html)逐项算）；本篇的跨机同步在大模型上是几十秒、10% 以上。**分离形态用跨机同步换掉了共置的显存切换，大模型上前者更贵**——[《系统形态》](/rl-system-topologies-colocate-disaggregate-async.html)的决策表里有一行"MoE 要分离异步 + 增量 / 量化同步"，原因在这里：分离是为了并行配置与长尾，而它带来的同步开销必须靠增量与重叠压回去。
+训练器和推理引擎在同一张卡上时，每步要把显存换手两次，这项切换是每步几秒、< 3%（[《共置》](/colocated-trainer-and-rollout-engine-memory-handoff.html)逐项算）；本篇的跨机同步在大模型上是几十秒、10% 以上。**分离形态用跨机同步换掉了共置的显存切换，大模型上前者更贵**——[《系统形态》](/rl-system-topologies-colocate-disaggregate-async.html)的决策表里有一行"MoE 要分离异步 + 增量 / 量化同步"，原因在这里：分离是为了并行配置与长尾，而它带来的同步开销必须靠增量与重叠压回去。
 
 ## 九、正确性
 
