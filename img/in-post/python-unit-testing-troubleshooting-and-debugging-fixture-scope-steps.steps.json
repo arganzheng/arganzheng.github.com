@@ -1,0 +1,135 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "caption": "SetupState.setup 把 test_1 的节点链 Session → Module(test_a) → Function(test_1) 依次压栈。fixture 按 scope 从高到低排序，先准备 session 级的 model，它的 finish 挂到 Session 节点。",
+   "code": "fixturenames_closure.sort(key=sort_by_scope, reverse=True)",
+   "show": [
+    "fs-l-1",
+    "fs1-E",
+    "fs1-S",
+    "fs1-K"
+   ]
+  },
+  {
+   "caption": "db_connection 是生成器：next 跑到 yield，拿到 conn；yield 之后的清理代码登记进 FixtureDef 的 finalizer，FixtureDef.finish 挂到 Module(test_a) 节点。",
+   "code": "fixture_result = next(generator)",
+   "show": [
+    "fs-l-2",
+    "fs2-E",
+    "fs2-M",
+    "fs2-K"
+   ]
+  },
+  {
+   "caption": "最后是 function 级的 backend，新建 backend#1，finish 挂到 Function(test_1) 节点。然后运行 test_1。",
+   "code": "request.node.addfinalizer(finalizer)",
+   "show": [
+    "fs-l-3",
+    "fs3-E",
+    "fs3-F",
+    "fs3-K"
+   ]
+  },
+  {
+   "caption": "teardown_exact(nextitem=test_2)：从栈顶往下弹，直到剩下的节点正好是 test_2 节点链的前缀。Session、Module(test_a) 是 test_2 也要的，只弹 Function(test_1)，backend#1 被丢弃。",
+   "code": "if list(self.stack.keys()) == needed_collectors[: len(self.stack)]:",
+   "show": [
+    "fs-l-4",
+    "fs4-E",
+    "fs4-S",
+    "fs4-M",
+    "fs4-F",
+    "fs4-K"
+   ],
+   "move": {
+    "fs4-F": "fs3-F"
+   }
+  },
+  {
+   "caption": "test_2 只压入自己的 Function 节点。model 和 db(a) 的 cached_result 还在，直接返回同一个对象；backend 是 function 级，新建 backend#2。",
+   "code": "return self.cached_result[0]",
+   "show": [
+    "fs-l-5",
+    "fs5-E",
+    "fs5-S",
+    "fs5-M",
+    "fs5-F",
+    "fs5-K"
+   ],
+   "move": {
+    "fs5-S": "fs1-S",
+    "fs5-M": "fs2-M"
+   }
+  },
+  {
+   "caption": "teardown_exact(nextitem=test_3)：test_3 在另一个模块，栈顶的 Function(test_2) 先弹出，backend#2 被丢弃。",
+   "code": "node, (finalizers, _) = self.stack.popitem()",
+   "show": [
+    "fs-l-6",
+    "fs6-E",
+    "fs6-F",
+    "fs6-K"
+   ],
+   "move": {
+    "fs6-F": "fs5-F"
+   }
+  },
+  {
+   "caption": "同一次调用里接着弹 Module(test_a)：它的 finalizer 逆序执行，FixtureDef.finish 让生成器从 yield 之后继续，conn.close()。先拆 function 级、再拆 module 级，正是 setup 的逆序。",
+   "code": "fin = finalizers.pop()",
+   "show": [
+    "fs-l-7",
+    "fs7-E",
+    "fs7-M",
+    "fs7-K"
+   ],
+   "move": {
+    "fs7-M": "fs5-M"
+   }
+  },
+  {
+   "caption": "test_3 压入 Module(test_b) 和 Function(test_3)：db_connection 的缓存已在上一步清掉，重新跑到 yield 建 db(b)；model 仍命中缓存；新建 backend#3。",
+   "code": "self.stack[col] = ([col.teardown], None)",
+   "show": [
+    "fs-l-8",
+    "fs8-E",
+    "fs8-S",
+    "fs8-M",
+    "fs8-F",
+    "fs8-K"
+   ],
+   "move": {
+    "fs8-S": "fs5-S"
+   }
+  },
+  {
+   "caption": "test_3 是最后一个测试，nextitem 为 None，要保留的前缀为空：先弹 Function(test_3)，再弹 Module(test_b)，db(b) close。",
+   "code": "needed_collectors = (nextitem and nextitem.listchain()) or []",
+   "show": [
+    "fs-l-9",
+    "fs9-E",
+    "fs9-F",
+    "fs9-M",
+    "fs9-K"
+   ],
+   "move": {
+    "fs9-F": "fs8-F",
+    "fs9-M": "fs8-M"
+   }
+  },
+  {
+   "caption": "最后弹 Session：model 的 finish 执行。本例 model 用的是 return，没有清理代码，只丢掉缓存；若用 yield，清理代码在这里执行。栈清空。",
+   "code": "assert not self.stack",
+   "show": [
+    "fs-l-10",
+    "fs10-E",
+    "fs10-S",
+    "fs10-K"
+   ],
+   "move": {
+    "fs10-S": "fs8-S"
+   }
+  }
+ ]
+}

@@ -395,6 +395,26 @@ flowchart TB
 结论原文：工具不难，难在**按症状选工具**；`raise ... from` 与带上下文的日志是所有工具的前提；日志分调试期与生产期，logger 与 handler 两道级别关卡。
 </aside>
 
+<!-- v -->
+
+### fixture 的 scope：SetupState 栈上的 setup 与 teardown
+
+![test_1、test_2、test_3 依次 setup / teardown 时 SetupState 栈上的节点与 fixture](/img/in-post/python-unit-testing-troubleshooting-and-debugging-fixture-scope-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /python-unit-testing-troubleshooting-and-debugging.html 三.1，原文里这张图可以逐步播放。test_a.py 里 test_1、test_2，test_b.py 里 test_3，都用 model（session）、db_connection（module）、backend（function）。setup 按 scope 从高到低：model、db(a) 跑到 yield、backend#1，各自的 `FixtureDef.finish` 挂到 Session、Module、Function 节点。`teardown_exact(nextitem=test_2)` 只弹 Function(test_1)；test_2 命中 model、db(a) 的缓存，新建 backend#2；`teardown_exact(nextitem=test_3)` 先弹 Function(test_2)，再弹 Module(test_a)，conn.close()——setup 的逆序。test_3 新建 db(b)、backend#3；nextitem 为 None 时依次弹 Function、Module(test_b)、Session，栈清空。源码 `_pytest/runner.py` `SetupState`、`_pytest/fixtures.py` `FixtureDef.execute`（pytest 9.0.2）。
+</aside>
+
+<!-- v -->
+
+### logging：DEBUG 记录沿 logger 树向上传播
+
+![一条 DEBUG 记录沿 logger 树向上传播：两个 Handler 各输出一遍；整棵树没有 Handler 时交给 lastResort](/img/in-post/python-unit-testing-troubleshooting-and-debugging-logging-propagate-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /python-unit-testing-troubleshooting-and-debugging.html 八.2，原文里这张图可以逐步播放。inference.backends.torch 设 DEBUG，inference 设 INFO，root 默认 WARNING。只有发出日志的 torch 的有效级别（10）参与判断；`callHandlers` 向上传播时只比较 Handler 的级别：inference 的 H1、root 的 H2 都是 NOTSET，同一条 DEBUG 输出两遍，INFO、WARNING 都不检查。整棵树没有 Handler 时 found = 0，记录交给 `lastResort`（`_StderrHandler(WARNING)`），DEBUG 10 < 30 被丢弃，warning() 照常输出到 stderr。源码 `Lib/logging/__init__.py` `Logger.callHandlers`（CPython v3.12.12）。
+</aside>
+
 ---
 
 ## 14 · 工程化与生产交付：Java 里框架强制的事交还给你

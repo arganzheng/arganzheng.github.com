@@ -372,6 +372,10 @@ flowchart TB
     end
 ```
 
+按 pytest 9.0.2 的实现，这层嵌套是 `SetupState`（`_pytest/runner.py`）里的一个栈：栈里是当前测试的节点链 Session → Module → Function，每个 fixture 的清理（`FixtureDef.finish`）挂在与它 scope 对应的节点上。一个测试结束时，`teardown_exact(nextitem)` 从栈顶弹出下一个测试用不到的节点，节点上的清理随之执行。
+
+{% include anim.html name="python-unit-testing-troubleshooting-and-debugging-fixture-scope-steps" title="test_1、test_2、test_3 依次 setup / teardown 时 SetupState 栈上的节点与 fixture 的逐步演示（pytest 9.0.2，省略目录节点 Dir）" %}
+
 **两条规则**：
 
 1. **teardown 按 setup 的逆序执行**：`test_2` 结束时先结束 function 级 fixture，再关 `test_a.py` 的 `db_connection`。本例 `model` 只用了 `return`，没有显式卸载逻辑；真实模型若需释放外部资源，应改用 `yield` 并写出清理步骤。
@@ -861,7 +865,9 @@ handler.setFormatter(
 logger.addHandler(handler)
 ```
 
-注意**级别有两道关卡**：`Logger` 的级别和 `Handler` 的级别。日志要先通过 logger 的级别，再通过 handler 的级别才会被输出。一个常见困惑是"设了 `logger.setLevel(DEBUG)` 但看不到 DEBUG 日志"——通常是**根 logger** 的级别还停在默认的 `WARNING`（`Handler` 的默认级别是 `NOTSET` = 0，放行一切；`logging.basicConfig` 不带 `level` 时设置的也是 root logger 的 WARNING），或者 `propagate` 后被上层 logger 的 handler 过滤。
+注意**级别有两道关卡**：`Logger` 的级别和 `Handler` 的级别。日志要先通过 logger 的级别，再通过 handler 的级别才会被输出。一个常见困惑是"设了 `logger.setLevel(DEBUG)` 但看不到 DEBUG 日志"——通常是整棵 logger 树上**没有任何 Handler**：记录一路传到 root 也没遇到 Handler，就交给兜底的 `logging.lastResort`，它的级别是 `WARNING`，DEBUG 被丢掉；或者路径上的 Handler 自己设了更高的级别（`Handler` 的默认级别是 `NOTSET` = 0，放行一切）。root 默认的 `WARNING` 来自模块里的 `RootLogger(WARNING)`，`logging.basicConfig` 只在传了 `level` 时才改它；它只在发出日志的 logger 自己没设级别、有效级别取自 root 时起作用，向上传播时不检查。
+
+{% include anim.html name="python-unit-testing-troubleshooting-and-debugging-logging-propagate-steps" title="一条 DEBUG 记录沿 logger 树向上传播的逐步演示：两个 Handler 各输出一遍；整棵树没有 Handler 时交给 lastResort（CPython 3.12 Logger.callHandlers）" %}
 
 ### 3. logger 的树结构与 propagate
 
