@@ -1,0 +1,133 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "caption": "第 2 步开始，推理实例上是 v1。PPOTrainer.step 先提交一整批 B = 4 个 prompt e、f、g、h，标签 global_steps = 2。第 1 步提交的组还有 4 个没取走（num_warmup_batches = 1）：a、b 已在缓冲，c、d 还在生成。",
+   "code": "self._add_batch_to_generate()",
+   "show": [
+    "sub-e",
+    "sub-f",
+    "sub-g",
+    "sub-h"
+   ]
+  },
+  {
+   "caption": "第一次 _step_once 取样，batch_size = B / k = 2。缓冲里已有 a、b，直接取走；跨度 2 − 1 + 1 = 2，没超过 max_off_policy_threshold = 8。",
+   "code": "batch, off_policy_metrics = self.replay_buffer.sample(",
+   "show": [
+    "smp1",
+    "tr1-a",
+    "tr1-b"
+   ],
+   "move": {
+    "tr1-a": "ch-a",
+    "tr1-b": "ch-b"
+   }
+  },
+  {
+   "caption": "训练池做 mini-batch 1（old_log_prob … update_actor，t = 1–11）。rollout 池不停：e 在 t = 4、c 在 t = 7、d 在 t = 10 完成，进缓冲；f、g、h 还在生成。",
+   "code": "batch = self._update_actor(batch, metrics=metrics)",
+   "show": [
+    "seg1-c",
+    "seg1-d",
+    "seg1-e",
+    "seg1-f",
+    "seg1-g",
+    "seg1-h",
+    "ch-e",
+    "ch-c",
+    "ch-d",
+    "tr1"
+   ]
+  },
+  {
+   "caption": "第二次取样（t = 11）：已完成的有 c、d、e，按提交步排是 c 1、d 1、e 2，取前 2 个 c、d。e 完成得最早，但提交得晚，留到下一步。",
+   "code": "key=lambda key: prompt_global_steps_snapshot.get(key, 0),",
+   "show": [
+    "smp2",
+    "tr2-c",
+    "tr2-d"
+   ],
+   "move": {
+    "tr2-c": "ch-c",
+    "tr2-d": "ch-d"
+   },
+   "merge": {
+    "smp2": [
+     "ch-c",
+     "ch-d",
+     "ch-e"
+    ]
+   }
+  },
+  {
+   "caption": "mini-batch 2（t = 12–22）；f 在 t = 16 完成。k = 2 次更新做完，这一步的训练结束；第二次的 old_log_prob 用 CPU 快照里的 π_old 算（见《异步与 off-policy》）。",
+   "code": "for trigger_idx in range(self.parameter_sync_step):",
+   "show": [
+    "seg2-f",
+    "seg2-g",
+    "seg2-h",
+    "ch-f",
+    "tr2"
+   ]
+  },
+  {
+   "caption": "on_step_end：update_weights(2)。先 abort，g、h 中断，已生成的 token 留在客户端；释放 KV cache、建通信组，训练池把 v2 发给推理实例，finalize 后恢复 KV cache。",
+   "code": "await self.abort_replicas()",
+   "show": [
+    "pause-g",
+    "ab-g",
+    "pause-h",
+    "ab-h",
+    "upd",
+    "det-0",
+    "det-1",
+    "det-2",
+    "det-3"
+   ]
+  },
+  {
+   "caption": "resume_generation：推理实例接受请求。g、h 带着已生成的 token 重新提交（prompt + 已生成部分），接着用 v2 生成。",
+   "code": "await self.resume_generation_replicas()",
+   "show": [
+    "rs-g",
+    "rs-h",
+    "det-4"
+   ]
+  },
+  {
+   "caption": "第 3 步（t = 26）：先提交 i–l，再取样。已完成的只有 e、f（提交步 2，跨度 2），够 2 个就取走；g、h 还在跑，训练器不等它们。",
+   "code": "if self._has_enough_samples(global_steps, partition_id, batch_size, sampleable_keys):",
+   "show": [
+    "sub-il",
+    "seg-il",
+    "smp3",
+    "tr3",
+    "tr3-e",
+    "tr3-f"
+   ],
+   "move": {
+    "tr3-e": "ch-e",
+    "tr3-f": "ch-f"
+   },
+   "merge": {
+    "smp3": [
+     "ch-e",
+     "ch-f"
+    ]
+   }
+  },
+  {
+   "caption": "g 在 t = 28、h 在 t = 33 用 v2 生成完，标签 min_global_steps = 1、max_global_steps = 2。h 一共生成了 22 + 7 = 29 个单位，训练器一次也没等它；第 3 步的第二次取样按提交步先取 g、h。",
+   "code": "final_output.extra_fields[\"max_global_steps\"] = max_global_steps",
+   "show": [
+    "seg3-g",
+    "ver-g",
+    "seg3-h",
+    "ver-h",
+    "ch-g",
+    "ch-h"
+   ]
+  }
+ ]
+}

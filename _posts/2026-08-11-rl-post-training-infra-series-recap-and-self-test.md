@@ -115,7 +115,7 @@ Table: 本文的章节安排
 - 同步 ①：每条 token id 32 KB，8192 条合计几百 MB，难在经过哪些进程；同步 ②：$$2N$$ 字节（FP8 推理则 $$N$$），难在两边切法不同。
 - 三个作业对照：生成 MFU 个位数到 10% 出头、前向 40–50%、训练 40% 上下；生成的时间由最长的序列决定，前向与训练由 token 总数决定。
 - PPO 多一个同规模的价值模型：每 token FLOP 约 $$12N$$ → $$20N$$，显存多一整套 $$16N$$ 训练状态；$$\mu$$ 轮更新只让训练 FLOP 乘 $$\mu$$，常见配方 $$\mu = 1$$。
-- 编程模型三层：控制器（driver）、worker 组（`RayWorkerGroup`）、资源池（`RayResourcePool`）；分发模式 `ONE_TO_ALL` / `DP_COMPUTE` / `RANK_ZERO`；共置是 `create_colocated_worker_cls` 把几个角色合进同一组进程。
+- 编程模型三层：控制器（driver）、worker 组（`RayWorkerGroup`）、资源池（`RayResourcePool`）；分发模式 `ONE_TO_ALL`（广播）/ `make_nd_compute_dataproto_dispatch_fn`（按 device mesh 的数据并行切分），只在 rank 0 执行用 `execute_mode=Execute.RANK_ZERO`；共置是 `create_colocated_worker_cls` 把几个角色合进同一组进程。
 - 单控制器的两个代价：数据经过控制器（TransferQueue 让调用里只传键与标签）、每次调用是一个同步点（server 模式绕开）。
 - 编程模型的四个阶段：多控制器（DeepSpeed-Chat、TRL）→ 单控制器（verl 旧 trainer、OpenRLHF、NeMo RL）→ 样本离开 driver（verl v1、slime、AReaL）→ 生成离开逐步驱动（verl 异步模式、AReaL）；权重从单控制器起就在 worker 组之间直连。
 

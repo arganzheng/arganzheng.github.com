@@ -1,0 +1,101 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "caption": "开训：on_train_begin 预热 1 批（a、b），第 1 步的 step() 再提交一批（c、d），四个组都带标签 global_steps = 1，推理实例用 v0 生成。",
+   "code": "for _ in range(num_warmup_batches):",
+   "show": [
+    "sub-a",
+    "sub-b",
+    "sub-c",
+    "sub-d"
+   ]
+  },
+  {
+   "caption": "gen 计时器里，ReplayBuffer.sample 每 2 个单位看一次：a 在 t = 6、c 在 t = 9 完成，进缓冲；b、d 还在生成。",
+   "code": "time.sleep(self.poll_interval)",
+   "show": [
+    "seg1-a",
+    "seg1-b",
+    "seg1-c",
+    "seg1-d",
+    "ch-a",
+    "ch-c",
+    "ph-gen1"
+   ]
+  },
+  {
+   "caption": "t = 10 那次轮询已完成的有 a、c，够 B = 2 个，取走。on_sample_end 立刻 abort，b、d 中断，已生成的 token 留在客户端；再 sleep_replicas，推理实例丢掉权重和 KV cache，把显存让给训练。",
+   "code": "self.checkpoint_manager.abort_replicas()",
+   "show": [
+    "ab-b",
+    "ab-d",
+    "smp1"
+   ],
+   "merge": {
+    "smp1": [
+     "ch-a",
+     "ch-c"
+    ]
+   }
+  },
+  {
+   "caption": "训练用 a、c 做 old_log_prob … update_actor（t = 10–20），用的是同一组卡；这段时间没有任何生成，b、d 停着。",
+   "code": "batch = self._update_actor(batch, metrics=metrics)",
+   "show": [
+    "pause-b",
+    "pause-d",
+    "ph-tr",
+    "tr-a",
+    "tr-c"
+   ],
+   "move": {
+    "tr-a": "ch-a",
+    "tr-c": "ch-c"
+   }
+  },
+  {
+   "caption": "on_step_end：update_weights(1) 走 naive，先恢复推理实例的权重显存，再把 v1 写进去（t = 20–22）；然后 resume_generation_replicas，b、d 带着已生成的 token 重新提交。",
+   "code": "self.checkpoint_manager.resume_generation_replicas()",
+   "show": [
+    "rs-b",
+    "rs-d",
+    "ph-upd"
+   ]
+  },
+  {
+   "caption": "第 2 步提交 e、f（标签 2）。b、d 用 v1 续接，在 t = 24、26 完成，标签 min_global_steps = 0、max_global_steps = 1；e 在 t = 25 完成。b 一共生成了 10 + 2 = 12 个单位，第 1 步没等它。",
+   "code": "final_output.extra_fields[\"min_global_steps\"] = min_global_steps",
+   "show": [
+    "sub-e",
+    "sub-f",
+    "seg2-b",
+    "ver-b",
+    "seg2-d",
+    "ver-d",
+    "seg2-e",
+    "seg2-f",
+    "ch-b",
+    "ch-d",
+    "ch-e",
+    "ph-gen2"
+   ]
+  },
+  {
+   "caption": "t = 26 的轮询：已完成 b、e、d，按提交步排是 b 1、d 1、e 2，取 b、d，e 留到下一步；on_sample_end 再次 abort + sleep，还在生成的 f 中断，这组卡交给第 2 步的训练，f 等同步之后续接。",
+   "code": "key=lambda key: prompt_global_steps_snapshot.get(key, 0),",
+   "show": [
+    "ab-f",
+    "smp2",
+    "ph-tr2"
+   ],
+   "merge": {
+    "smp2": [
+     "ch-b",
+     "ch-d",
+     "ch-e"
+    ]
+   }
+  }
+ ]
+}

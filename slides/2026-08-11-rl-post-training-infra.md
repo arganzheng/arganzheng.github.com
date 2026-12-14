@@ -244,7 +244,7 @@ flowchart LR
 
 <aside class="notes" markdown="1">
 原文 /rl-step-anatomy-rollout-reward-train.html#2-单控制器控制面集中到-driver。
-HybridFlow：多控制器（每个 GPU 进程跑同一份 SPMD 代码、靠 rank 判断角色）在 RL 里每加一个角色、换一种算法都要重写 rank 逻辑；单控制器把作业流放在 driver 里，每个作业的分布式计算留在各自的 worker 组里。对组的一次调用由 `@register(dispatch_mode=...)` 展开：`ONE_TO_ALL` 广播、`DP_COMPUTE` 按数据并行切再收回、`RANK_ZERO` 只发一个 rank。共置是 `create_colocated_worker_cls` 把 actor、rollout、ref 合进同一组进程；分离是给 rollout 单开一个池。两个代价由下一篇的样本通路处理：TransferQueue 让调用里只传键与标签，server 模式让生成常驻。
+HybridFlow：多控制器（每个 GPU 进程跑同一份 SPMD 代码、靠 rank 判断角色）在 RL 里每加一个角色、换一种算法都要重写 rank 逻辑；单控制器把作业流放在 driver 里，每个作业的分布式计算留在各自的 worker 组里。对组的一次调用由 `@register(dispatch_mode=...)` 展开：`ONE_TO_ALL` 广播、`make_nd_compute_dataproto_dispatch_fn(mesh_name)` 按 device mesh 的数据并行切再收回；只在 rank 0 执行用 `execute_mode=Execute.RANK_ZERO`。共置是 `create_colocated_worker_cls` 把 actor、rollout、ref 合进同一组进程；分离是给 rollout 单开一个池。两个代价由下一篇的样本通路处理：TransferQueue 让调用里只传键与标签，server 模式让生成常驻。
 </aside>
 
 <!-- v -->
@@ -492,6 +492,33 @@ flowchart LR
 
 - 长尾占比 f 从 10% 到 70%：异步 / 共置 1.07× → 2.55×；verl 实验 2.35–2.67×
 - 配比 $$n_r / n_t = T_{gen}^{(n)} / T_{train}^{(n)}$$；FLOP 上训练是生成的 3 倍、时间上生成是训练的 2 倍——且随回答变长而漂
+
+
+<!-- v -->
+
+## 05 · separate_async：训练器不等长尾
+
+**只取已完成的组，按提交步从旧到新；长尾跨过权重同步续接。**
+{: .concl}
+
+![separate_async 一步里的流式生成、按提交步取样与权重同步](/img/in-post/rl-system-topologies-colocate-disaggregate-async-separate-async-steps.svg){: style="max-height: 440px"}
+
+<aside class="notes" markdown="1">
+原文 /rl-system-topologies-colocate-disaggregate-async.html 四.1，原文里这张图可以逐步播放。B = 4、k = parameter_sync_step = 2，每次取 2 个组。第二次取样时已完成 c、d、e，按提交步取 c、d，最早完成的 e 留到下一步；k 次更新后 update_weights(2)：abort → 释放 KV cache → 收发 v2 → finalize → resume。h 一共生成 22 + 7 = 29 个单位，跨 v1、v2（min 1、max 2），训练器一次也没等它。
+</aside>
+
+<!-- v -->
+
+## 05 · colocate_async：取够就中断，训练后续接
+
+**同一组卡轮流用：取够 B 个组就 abort + sleep，没生成完的下一步续接。**
+{: .concl}
+
+![colocate_async 头两步：取够 B 个组就 abort 与 sleep，训练后续接](/img/in-post/rl-system-topologies-colocate-disaggregate-async-colocate-async-steps.svg){: style="max-height: 440px"}
+
+<aside class="notes" markdown="1">
+原文 /rl-system-topologies-colocate-disaggregate-async.html 七.4，原文里这张图可以逐步播放。B = 2、预热 1 批：t = 10 取 a、c，on_sample_end abort 中断 b、d 并 sleep；同一组卡训练 10–20、naive 同步 20–22，resume 后 b、d 用 v1 续接（min 0、max 1）；t = 26 按提交步取 b、d，e 留下。b 生成 10 + 2 = 12 个单位，第 1 步没等它。
+</aside>
 
 ---
 

@@ -329,8 +329,8 @@ flowchart TB
 
 **说明**：
 
-- **控制器**只写算法：`generate → reward → old_log_prob → ref_log_prob → advantage → update_actor → update_weights`，每一步是对某个 worker 组的一次调用。verl v0.9 的 v1 trainer 里就是 `PPOTrainer._step_once()` 这十来行，三种 trainer 模式**共享这一份**。
-- **worker 组**（`RayWorkerGroup`）是一组 Ray actor，每个 actor 是一个 GPU 进程；组内按 SPMD 跑 FSDP / Megatron 或推理引擎。控制器对组的一次调用被 `@register(dispatch_mode=...)` 装饰器展开：`ONE_TO_ALL` 把同一份参数广播给全组（比如"更新权重"），`DP_COMPUTE` 把一个 batch 按数据并行切给各 rank 再收回来（比如"算这批的 logprob"），`RANK_ZERO` 只发给一个 rank。算法代码不知道组里有几张卡、什么并行。
+- **控制器**只写算法：verl v0.9 的 v1 trainer 里，`PPOTrainer.step()` 先用 `_add_batch_to_generate()` 把一批 prompt 提交给推理服务，再调 `_step_once()`：`replay_buffer.sample → reward（没有独立奖励 worker 时）→ _balance_batch → old_log_prob → ref_log_prob → values → advantage → update_critic → update_actor`，ref、values、critic 三步视配置而有无，advantage 在 driver 上算，其余每一步是对某个 worker 组的一次调用。这十来行三种 trainer 模式**共享这一份**；权重同步 `update_weights` 在 `on_step_end` 钩子里，随模式不同。
+- **worker 组**（`RayWorkerGroup`）是一组 Ray actor，每个 actor 是一个 GPU 进程；组内按 SPMD 跑 FSDP / Megatron 或推理引擎。控制器对组的一次调用被 `@register(dispatch_mode=...)` 装饰器展开：`ONE_TO_ALL` 把同一份参数广播给全组（比如"更新权重"），`make_nd_compute_dataproto_dispatch_fn(mesh_name="actor")` 按 actor 的 device mesh 把一个 batch 按数据并行切给各 rank 再收回来（比如"算这批的 logprob"，同一个 TP 组的 rank 拿同一份）；只在 rank 0 上执行另用 `execute_mode=Execute.RANK_ZERO` 声明。算法代码不知道组里有几张卡、什么并行。
 - **资源池**（`RayResourcePool`，底下是 Ray placement group）决定 worker 组落在哪些 GPU 上。**共置**就是几个角色映射到同一个资源池——verl 用 `create_colocated_worker_cls` 把 actor、rollout、ref 合成一个 worker 类放进同一组进程；**分离**就是给 rollout 单开一个池。三种形态的差别全部在这一层，[《系统形态》](/rl-system-topologies-colocate-disaggregate-async.html)从这里接着讲。
 
 > [!NOTE] Spark 经验参照：Driver / Executor 与单控制器 / worker 组

@@ -133,7 +133,7 @@ Table: 共置、分离、异步三种形态的逐项对照
 
 | 对象 | 谁创建 | 活多久 | 谁能看见 | 换形态时变不变 |
 |---|---|---|---|---|
-| 算法数据流（`generate → reward → logprob → advantage → update → sync`） | 单控制器的 driver 进程 | 整个作业 | 只有 driver | **不变**：三种 trainer 模式共享同一份 `_step_once()` |
+| 算法数据流（`generate → reward → logprob → advantage → update → sync`） | 单控制器的 driver 进程 | 整个作业 | 只有 driver | **不变**：从提交、取样到 `update_actor`，三种 trainer 模式共享同一份 `step()` / `_step_once()`；`sync` 在各模式的 `on_step_end` 钩子里，走哪条链路随模式不同 |
 | worker 组（`RayWorkerGroup`，一组 Ray actor） | driver 启动时创建 | 整个作业 | driver 能按组调用，组内 rank 彼此可见 | **不变**：组还是那几个组 |
 | 分发 / 收集方式（`@register(dispatch_mode=…)`） | 代码里声明 | 方法级 | 只有单控制器这一层 | **不变**：算法不知道组里有几张卡 |
 | 资源池（Ray placement group） | driver 按配置创建 | 整个作业 | Ray 调度器 | **会变**——而且只有它会变：共置是几个角色映射到同一个池，分离是给 rollout 单开一个池 |
@@ -256,6 +256,8 @@ $$T_{step} = \max\big(T_{gen}(n_r),\ T_{train}(n_t)\big) + T_{sync}$$
 ![异步：流式生成与训练](/img/in-post/rl-system-topologies-async-streaming.svg)
 
 生成时间里**长尾消失了**：没有人等最后一条序列——它完成后进缓冲，被下一个 batch 用掉。生成时间只剩吞吐部分：$$T_{gen}(n_r) = 406 \times 64 / n_r$$；训练时间不变。平衡点 $$406 / n_r = 208 / n_t$$，$$n_r + n_t = 64$$，解出 $$n_r \approx 42$$、$$n_t \approx 22$$，两边各约 610 秒——一步（相当于 8192 条样本的更新）**619 秒**，全步 MFU 17%，比共置快 1.3 倍。
+
+{% include anim.html name="rl-system-topologies-colocate-disaggregate-async-separate-async-steps" title="separate_async 一步里流式生成、按提交步取样与权重同步的逐步演示（缩小为 B = 4 个组、k = 2）" %}
 
 ### 2. 收益的来源
 
@@ -474,6 +476,8 @@ Table: verl v1 配置项速查
 4. `separate_async`：`gen` 到 `update_actor` 跑 $$k$$ 次（`parameter_sync_step`，默认 4）才 `update_weights` 一次，权重跨机发给 standalone 池。standalone 池一直在生成，只在同步权重时 abort → 接收 → resume。
 
 `colocate_async` 是一个容易被忽略的中间态：它**没有分离**，rollout 与训练还是在同一组卡上轮流，收益只来自"训练器不等长尾"——生成阶段的时长由缓冲取够 $$B$$ 个组决定，最长的几条序列被中断、下一步续接。它适合卡数不多、模型放得下、但长尾严重的场景：不用定配比、不用跨机同步，就拿到异步的大部分收益。
+
+{% include anim.html name="rl-system-topologies-colocate-disaggregate-async-colocate-async-steps" title="colocate_async 头两步的逐步演示（缩小为 B = 2 个组、预热 1 批）：取够 B 个组就 abort 与 sleep，训练后续接" %}
 
 ## 八、决策表
 
