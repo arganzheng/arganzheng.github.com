@@ -247,6 +247,16 @@ flowchart TB
 
 <!-- v -->
 
+### H2O：needle 在 prefill 结束就被丢
+
+![H2O：单个 head、cache 4 行（hh 2 + 近窗 2），prefill 5 个 token 后 decode t6–t8 的终态](/img/in-post/kv-cache-compression-quantization-eviction-and-sparse-attention-h2o-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /kv-cache-compression-quantization-eviction-and-sparse-attention.html 四.3，原文里这张图可以逐步播放。单 head，hh_size = 2、recent_size = 2。prefill 5 行 attention 按列求和：t1–t5 = 3.25、1.05、0.20、0.30、0.20；近窗 t4、t5 保留，t1–t3 取 top-2，needle t3 一次就被丢。decode t6：3.65、1.20、0.40、0.35、0.20，丢 t4；decode t7：4.05、1.30、0.60、0.35、0.10，丢 t5（比近窗里的 t6 还高）。t8 问题来时 needle 已不在，驱逐不可逆。
+</aside>
+
+<!-- v -->
+
 ### 70B、128K 的一条账
 
 | 步 | KV 大小 |

@@ -1,0 +1,238 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "caption": "prefill：t1–t5 一次算出 5 行 attention（每行和为 1，因果掩码下第 i 行只看 t1–ti）。needle t3 刚出现时没有谁在看它：q t3 给它 0.10，后面两行都只给 0.05。",
+   "code": "attn_weights = nn.functional.softmax(attn_weights, dim=-1, dtype=torch.float32).to(",
+   "show": [
+    "pm-0-0",
+    "pm-1-0",
+    "pm-1-1",
+    "pm-2-0",
+    "pm-2-1",
+    "pm-2-2",
+    "pm-3-0",
+    "pm-3-1",
+    "pm-3-2",
+    "pm-3-3",
+    "pm-4-0",
+    "pm-4-1",
+    "pm-4-2",
+    "pm-4-3",
+    "pm-4-4"
+   ]
+  },
+  {
+   "caption": "kv_cache 先更新分数：第一次调用时 hh_score 就是 5 行按列相加。t1 = 1 + 0.7 + 0.6 + 0.5 + 0.45 = 3.25，t3 = 0.10 + 0.05 + 0.05 = 0.20。越早出现的 token 被越多行加过。",
+   "code": "self.hh_score = attn_score_cache.sum(0).sum(1)",
+   "show": [
+    "ps-0",
+    "ps-1",
+    "ps-2",
+    "ps-3",
+    "ps-4"
+   ],
+   "merge": {
+    "ps-0": [
+     "pm-0-0",
+     "pm-1-0",
+     "pm-2-0",
+     "pm-3-0",
+     "pm-4-0"
+    ],
+    "ps-1": [
+     "pm-1-1",
+     "pm-2-1",
+     "pm-3-1",
+     "pm-4-1"
+    ],
+    "ps-2": [
+     "pm-2-2",
+     "pm-3-2",
+     "pm-4-2"
+    ],
+    "ps-3": [
+     "pm-3-3",
+     "pm-4-3"
+    ],
+    "ps-4": [
+     "pm-4-4"
+    ]
+   }
+  },
+  {
+   "caption": "seq_len 5 > cache 4：最后 recent_size = 2 行（t4、t5）直接保留；hh_score[:, :3] 里 topk(2) 选中 t1、t2。mask 一次压缩 K、V 和 hh_score，needle t3 连同分数 0.20 一起丢掉。prompt 再长也是这一次 mask 驱逐到 4 行。",
+   "code": "_, keep_topk = torch.topk(select_hh_scores, self.hh_size, dim=-1)",
+   "show": [
+    "pk-0",
+    "pk-1",
+    "pk-2",
+    "pk-3",
+    "px",
+    "pxn"
+   ],
+   "move": {
+    "pk-0": "ps-0",
+    "pk-1": "ps-1",
+    "pk-2": "ps-3",
+    "pk-3": "ps-4",
+    "px": "ps-2"
+   }
+  },
+  {
+   "caption": "decode t6：新 K、V 接到 cache 末尾，5 行；q t6 对这 5 行的 attention 是 0.40、0.15、0.10、0.15、0.20。",
+   "code": "key_states = torch.cat([past_key_value[0], key_states], dim=2)",
+   "show": [
+    "d6a-0",
+    "d6a-1",
+    "d6a-2",
+    "d6a-3",
+    "d6a-4"
+   ],
+   "move": {
+    "d6a-0": "pk-0",
+    "d6a-1": "pk-1",
+    "d6a-2": "pk-2",
+    "d6a-3": "pk-3"
+   }
+  },
+  {
+   "caption": "新一行按列加到旧分数上：t1 3.25 + 0.40 = 3.65，t2 1.05 + 0.15 = 1.20；新 token t6 没有旧分数，就是这一行给它的 0.20。",
+   "code": "attn_score_cache[:, :-num_new_tokens] += self.hh_score",
+   "show": [
+    "d6s-0",
+    "d6s-1",
+    "d6s-2",
+    "d6s-3",
+    "d6s-4"
+   ],
+   "merge": {
+    "d6s-0": [
+     "pk-0",
+     "d6a-0"
+    ],
+    "d6s-1": [
+     "pk-1",
+     "d6a-1"
+    ],
+    "d6s-2": [
+     "pk-2",
+     "d6a-2"
+    ],
+    "d6s-3": [
+     "pk-3",
+     "d6a-3"
+    ],
+    "d6s-4": [
+     "d6a-4"
+    ]
+   }
+  },
+  {
+   "caption": "又是 5 > 4：近窗 t5、t6 保留，前 3 行里 top-2 还是 t1、t2，t4（0.40）被丢，分数一起从 hh_score 里删掉。t4 在 prefill 时靠近窗留下，一离开近窗就要和 t1、t2 比累计分数。",
+   "code": "self.hh_score= self.hh_score[mask].view(num_heads, self.cache_size)",
+   "show": [
+    "d6k-0",
+    "d6k-1",
+    "d6k-2",
+    "d6k-3",
+    "d6x",
+    "d6xn"
+   ],
+   "move": {
+    "d6k-0": "d6s-0",
+    "d6k-1": "d6s-1",
+    "d6k-2": "d6s-3",
+    "d6k-3": "d6s-4",
+    "d6x": "d6s-2"
+   }
+  },
+  {
+   "caption": "decode t7：新 K、V 接到 cache 末尾，5 行；q t7 对这 5 行的 attention 是 0.40、0.10、0.25、0.15、0.10。",
+   "code": "key_states = torch.cat([past_key_value[0], key_states], dim=2)",
+   "show": [
+    "d7a-0",
+    "d7a-1",
+    "d7a-2",
+    "d7a-3",
+    "d7a-4"
+   ],
+   "move": {
+    "d7a-0": "d6k-0",
+    "d7a-1": "d6k-1",
+    "d7a-2": "d6k-2",
+    "d7a-3": "d6k-3"
+   }
+  },
+  {
+   "caption": "新一行按列加到旧分数上：t1 3.65 + 0.40 = 4.05，t2 1.20 + 0.10 = 1.30；新 token t7 没有旧分数，就是这一行给它的 0.10。",
+   "code": "attn_score_cache[:, :-num_new_tokens] += self.hh_score",
+   "show": [
+    "d7s-0",
+    "d7s-1",
+    "d7s-2",
+    "d7s-3",
+    "d7s-4"
+   ],
+   "merge": {
+    "d7s-0": [
+     "d6k-0",
+     "d7a-0"
+    ],
+    "d7s-1": [
+     "d6k-1",
+     "d7a-1"
+    ],
+    "d7s-2": [
+     "d6k-2",
+     "d7a-2"
+    ],
+    "d7s-3": [
+     "d6k-3",
+     "d7a-3"
+    ],
+    "d7s-4": [
+     "d7a-4"
+    ]
+   }
+  },
+  {
+   "caption": "又是 5 > 4：近窗 t6、t7 保留，前 3 行里 top-2 还是 t1、t2，t5（0.60）被丢，分数一起从 hh_score 里删掉。t5 的 0.60 比留下的 t6（0.35）高，t6 只是落在近窗里。",
+   "code": "self.hh_score= self.hh_score[mask].view(num_heads, self.cache_size)",
+   "show": [
+    "d7k-0",
+    "d7k-1",
+    "d7k-2",
+    "d7k-3",
+    "d7x",
+    "d7xn"
+   ],
+   "move": {
+    "d7k-0": "d7s-0",
+    "d7k-1": "d7s-1",
+    "d7k-2": "d7s-3",
+    "d7k-3": "d7s-4",
+    "d7x": "d7s-2"
+   }
+  },
+  {
+   "caption": "t8 是问题，答案在 needle t3。q t8 只能在 t1、t2、t6、t7、t8 这 5 行里分配 attention：t3 在 prefill 结束时已被驱逐，驱逐不可逆，找不回来。",
+   "code": "attn_weights = torch.matmul(query_states, key_states.transpose(2, 3)) / math.sqrt(",
+   "show": [
+    "q8-0",
+    "q8-1",
+    "q8-2",
+    "q8-3",
+    "q8-4",
+    "q8x",
+    "sum"
+   ],
+   "move": {
+    "q8-0": "d7k-0",
+    "q8-1": "d7k-1",
+    "q8-2": "d7k-2",
+    "q8-3": "d7k-3"
+   }
+  }
+ ]
+}

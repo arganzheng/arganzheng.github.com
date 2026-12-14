@@ -7,34 +7,34 @@
 <line x1="128" y1="120" x2="721" y2="120" stroke="#cbd5e1" />
 <rect x="136" y="86.0" width="26" height="34.0" fill="#4d9a5c" rx="2" />
 <text x="149.0" y="134" fill="#475569" font-size="9" text-anchor="middle" font-weight="400" font-family="'SvgMono','SvgSans', ui-monospace, Menlo, monospace">t1</text>
-<text x="149.0" y="82.0" fill="#334155" font-size="8" text-anchor="middle" font-weight="400">10.0</text>
-<rect x="193" y="92.8" width="26" height="27.2" fill="#4d9a5c" rx="2" />
+<text x="149.0" y="82.0" fill="#334155" font-size="8" text-anchor="middle" font-weight="400">3.5</text>
+<rect x="193" y="93.77" width="26" height="26.23" fill="#4d9a5c" rx="2" />
 <text x="206.0" y="134" fill="#475569" font-size="9" text-anchor="middle" font-weight="400" font-family="'SvgMono','SvgSans', ui-monospace, Menlo, monospace">t2</text>
-<text x="206.0" y="88.8" fill="#334155" font-size="8" text-anchor="middle" font-weight="400">8.0</text>
-<rect x="250" y="115.92" width="26" height="4.08" fill="#4d9a5c" rx="2" />
+<text x="206.0" y="89.77" fill="#334155" font-size="8" text-anchor="middle" font-weight="400">2.7</text>
+<rect x="250" y="116.11" width="26" height="3.89" fill="#4d9a5c" rx="2" />
 <text x="263.0" y="134" fill="#475569" font-size="9" text-anchor="middle" font-weight="400" font-family="'SvgMono','SvgSans', ui-monospace, Menlo, monospace">t3</text>
-<text x="263.0" y="111.92" fill="#334155" font-size="8" text-anchor="middle" font-weight="400">1.2</text>
-<rect x="307" y="119.66" width="26" height="0.34" fill="#4d9a5c" rx="2" />
+<text x="263.0" y="112.11" fill="#334155" font-size="8" text-anchor="middle" font-weight="400">0.4</text>
+<rect x="307" y="119.03" width="26" height="0.97" fill="#4d9a5c" rx="2" />
 <text x="320.0" y="134" fill="#475569" font-size="9" text-anchor="middle" font-weight="400" font-family="'SvgMono','SvgSans', ui-monospace, Menlo, monospace">t4</text>
-<text x="320.0" y="115.66" fill="#334155" font-size="8" text-anchor="middle" font-weight="400">0.1</text>
-<rect x="364" y="99.6" width="26" height="20.4" fill="#4d9a5c" rx="2" />
+<text x="320.0" y="115.03" fill="#334155" font-size="8" text-anchor="middle" font-weight="400">0.1</text>
+<rect x="364" y="100.57" width="26" height="19.43" fill="#4d9a5c" rx="2" />
 <text x="377.0" y="134" fill="#475569" font-size="9" text-anchor="middle" font-weight="400" font-family="'SvgMono','SvgSans', ui-monospace, Menlo, monospace">t5</text>
-<text x="377.0" y="95.6" fill="#334155" font-size="8" text-anchor="middle" font-weight="400">6.0</text>
-<rect x="421" y="118.64" width="26" height="1.36" fill="#4d9a5c" rx="2" />
+<text x="377.0" y="96.57" fill="#334155" font-size="8" text-anchor="middle" font-weight="400">2.0</text>
+<rect x="421" y="119.03" width="26" height="0.97" fill="#4d9a5c" rx="2" />
 <text x="434.0" y="134" fill="#475569" font-size="9" text-anchor="middle" font-weight="400" font-family="'SvgMono','SvgSans', ui-monospace, Menlo, monospace">t6</text>
-<text x="434.0" y="114.64" fill="#334155" font-size="8" text-anchor="middle" font-weight="400">0.4</text>
-<rect x="478" y="113.2" width="26" height="6.8" fill="#4d9a5c" rx="2" />
+<text x="434.0" y="115.03" fill="#334155" font-size="8" text-anchor="middle" font-weight="400">0.1</text>
+<rect x="478" y="114.17" width="26" height="5.83" fill="#4d9a5c" rx="2" />
 <text x="491.0" y="134" fill="#475569" font-size="9" text-anchor="middle" font-weight="400" font-family="'SvgMono','SvgSans', ui-monospace, Menlo, monospace">t7</text>
-<text x="491.0" y="109.2" fill="#334155" font-size="8" text-anchor="middle" font-weight="400">2.0</text>
-<rect x="535" y="116.6" width="26" height="3.4" fill="#4d9a5c" rx="2" />
+<text x="491.0" y="110.17" fill="#334155" font-size="8" text-anchor="middle" font-weight="400">0.6</text>
+<rect x="535" y="117.09" width="26" height="2.91" fill="#4d9a5c" rx="2" />
 <text x="548.0" y="134" fill="#475569" font-size="9" text-anchor="middle" font-weight="400" font-family="'SvgMono','SvgSans', ui-monospace, Menlo, monospace">t8</text>
-<text x="548.0" y="112.6" fill="#334155" font-size="8" text-anchor="middle" font-weight="400">1.0</text>
-<rect x="592" y="117.96" width="26" height="2.04" fill="#4d9a5c" rx="2" />
+<text x="548.0" y="113.09" fill="#334155" font-size="8" text-anchor="middle" font-weight="400">0.3</text>
+<rect x="592" y="118.06" width="26" height="1.94" fill="#4d9a5c" rx="2" />
 <text x="605.0" y="134" fill="#475569" font-size="9" text-anchor="middle" font-weight="400" font-family="'SvgMono','SvgSans', ui-monospace, Menlo, monospace">t9</text>
-<text x="605.0" y="113.96" fill="#334155" font-size="8" text-anchor="middle" font-weight="400">0.6</text>
-<rect x="649" y="118.98" width="26" height="1.02" fill="#4d9a5c" rx="2" />
+<text x="605.0" y="114.06" fill="#334155" font-size="8" text-anchor="middle" font-weight="400">0.2</text>
+<rect x="649" y="119.03" width="26" height="0.97" fill="#4d9a5c" rx="2" />
 <text x="662.0" y="134" fill="#475569" font-size="9" text-anchor="middle" font-weight="400" font-family="'SvgMono','SvgSans', ui-monospace, Menlo, monospace">t10</text>
-<text x="662.0" y="114.98" fill="#334155" font-size="8" text-anchor="middle" font-weight="400">0.3</text>
+<text x="662.0" y="115.03" fill="#334155" font-size="8" text-anchor="middle" font-weight="400">0.1</text>
 <line x1="320.0" y1="81" x2="320.0" y2="121" stroke="#c0392b" stroke-dasharray="3 3" />
 <text x="16" y="163" fill="#334155" font-size="11" text-anchor="start" font-weight="500">问题观察窗 attention</text>
 <line x1="128" y1="210" x2="721" y2="210" stroke="#cbd5e1" />

@@ -174,6 +174,8 @@ H2O（Zhang 等 2023）的观察：attention 权重在 token 上高度集中—�
 
 它的问题：（1）累计注意力偏向**早出现**的 token（累计时间长），对新出现但重要的 token 不公平；（2）需要 attention 权重——FlashAttention 不输出它们（那正是 FlashAttention 省内存的方式），要么用另一个 kernel、要么近似；（3）**贪心不可逆**——驱逐的 KV 找不回来，如果后面的问题需要它，就失败了。
 
+{% include anim.html name="kv-cache-compression-quantization-eviction-and-sparse-attention-h2o-steps" title="H2O 累计分数与驱逐的逐步演示（缩小为单个 head、hh_size = 2、recent_size = 2）：prefill 一次驱逐掉 needle，decode 每步累加、驱逐，问题来时 needle 已不在" %}
+
 ### 4. SnapKV：用 prompt 尾部选
 
 SnapKV（Li 等 2024）针对**长 prompt、短生成**的场景（文档 QA、摘要）：prompt 的最后一段（"观察窗"，最后 16–64 个 token，通常是问题本身）对 prompt 的 attention 模式已经揭示了哪些位置重要——对每个 head，用观察窗的 query 对全部 prompt 的 attention 得分投票，保留 top-k（加一个池化让选中的位置有一定连续性），在 prefill 结束时一次性压缩。生成时不再驱逐。
@@ -186,20 +188,20 @@ PyramidKV（Cai 等 2024）的观察：不同层的 attention 模式不同——
 
 ### 6. 驱逐在 needle 上失败的原因
 
-**例子**：10 个 token、缓存预算为 6。H2O 在最近 3 个之外按累计注意力选 3 个；StreamingLLM 留 sink 和最近 5 个；SnapKV 用问题窗口的 attention 选较早的 3 个，再留最近 3 个。表里的分数是为说明选留过程而设的，不是论文或 benchmark 结果。
+**例子**：10 个 token、缓存预算为 6。H2O 在最近 3 个之外按累计注意力选 3 个；StreamingLLM 留 sink 和最近 5 个；SnapKV 用问题窗口的 attention 选较早的 3 个，再留最近 3 个。表里的分数是为说明选留过程而设的，不是论文或 benchmark 结果；H2O 一列是 10 个 query 各自一行 attention（每行和为 1）按列相加，合计 10。
 
 | Token | 内容 | H2O 累计 attention | 问题窗口 attention |
 |---:|---|---:|---:|
-| 1 | sink | 10.0 | 0.01 |
-| 2 | 背景 | 8.0 | 0.02 |
-| 3 | 普通 token | 1.2 | 0.03 |
+| 1 | sink | 3.5 | 0.01 |
+| 2 | 背景 | 2.7 | 0.02 |
+| 3 | 普通 token | 0.4 | 0.03 |
 | 4 | needle | 0.1 | 0.60 |
-| 5 | 实体 | 6.0 | 0.04 |
-| 6 | 普通 token | 0.4 | 0.05 |
-| 7 | 段落标题 | 2.0 | 0.06 |
-| 8 | 文档尾部 | 1.0 | 0.07 |
-| 9 | 问题前缀 | 0.6 | 0.08 |
-| 10 | 问题 | 0.3 | 0.04 |
+| 5 | 实体 | 2.0 | 0.04 |
+| 6 | 普通 token | 0.1 | 0.05 |
+| 7 | 段落标题 | 0.6 | 0.06 |
+| 8 | 文档尾部 | 0.3 | 0.07 |
+| 9 | 问题前缀 | 0.2 | 0.08 |
+| 10 | 问题 | 0.1 | 0.04 |
 
 Table: 10 个 token 的驱逐示例：累计 attention 与问题窗口 attention 分数
 
