@@ -228,7 +228,9 @@ static String minWindow(String s, String t) {
 ```
 </div>
 
-`"ADOBECODEBANC"`, `t = "ABC"`：第一次 `missing == 0` 在 right = 5（`ADOBEC`），收左边丢不掉 A（need[A] = 0），记录长度 6，破坏后 missing = 1；之后在 right = 10（`CODEBA`）、right = 12（`BANC`）各记录一次，最短 `BANC`。
+`"ADOBECODEBANC"`, `t = "ABC"`：第一次 `missing == 0` 在 right = 5（`ADOBEC`），收左边丢不掉 A（need[A] = 0），记录长度 6，破坏后 missing = 1；right = 10 时收完左边是 `CODEBA`，长 6，不比已记录的短（比较是严格 `<`），不记录；right = 12 时收完左边是 `BANC`，记录长度 4，最短 `BANC`。
+
+{% include anim.html name="coding-interview-two-pointers-and-sliding-window-min-window-steps" title="LC 76 在 s = ADOBECODEBANC、t = ABC 上右扩、收左端、记录与主动破坏窗口的逐步演示" %}
 
 **追问**：*找出 `s` 里所有 `t` 的字母异位词（LC 438）*——定长窗口版本，窗口长度固定为 $$\lvert t \rvert$$，`missing == 0` 且长度恰好时记录。*`t` 里有重复字符*——上面的计数法天然处理。
 

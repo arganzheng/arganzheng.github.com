@@ -1,0 +1,103 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "caption": "i = 0：nums[0] = 3 在 [1, 4] 里，它该去下标 2，那里是 −1 ≠ 3，交换：3 归位到下标 2，−1 换到下标 0。",
+   "code": "nums[i], nums[j] = nums[j], nums[i]",
+   "show": [
+    "r1-lab",
+    "r1-0",
+    "r1-1",
+    "r1-2",
+    "r1-3",
+    "r1-note"
+   ],
+   "move": {
+    "r1-0": "r0-2",
+    "r1-2": "r0-0"
+   }
+  },
+  {
+   "caption": "换来的 −1 不在 [1, 4]，while 条件不成立，下标 0 先放着不管，for 进到 i = 1。",
+   "code": "while 1 <= nums[i] <= n and nums[nums[i] - 1] != nums[i]:",
+   "show": [
+    "s1"
+   ]
+  },
+  {
+   "caption": "i = 1：nums[1] = 4 该去下标 3，那里是 1 ≠ 4，交换：4 归位，1 换到下标 1。",
+   "code": "nums[i], nums[j] = nums[j], nums[i]",
+   "show": [
+    "r2-lab",
+    "r2-0",
+    "r2-1",
+    "r2-2",
+    "r2-3",
+    "r2-note"
+   ],
+   "move": {
+    "r2-1": "r1-3",
+    "r2-3": "r1-1"
+   }
+  },
+  {
+   "caption": "i 还是 1，while 接着判断换来的 1：它该去下标 0，那里是 −1 ≠ 1，再交换：1 归位，−1 换到下标 1。",
+   "code": "nums[i], nums[j] = nums[j], nums[i]",
+   "show": [
+    "r3-lab",
+    "r3-0",
+    "r3-1",
+    "r3-2",
+    "r3-3",
+    "r3-note"
+   ],
+   "move": {
+    "r3-0": "r2-1",
+    "r3-1": "r2-0"
+   }
+  },
+  {
+   "caption": "下标 1 现在是 −1，不在 [1, 4]，while 结束。到这里一共交换 3 次，每次都让一个数归位。",
+   "code": "while 1 <= nums[i] <= n and nums[nums[i] - 1] != nums[i]:",
+   "show": [
+    "s3"
+   ]
+  },
+  {
+   "caption": "i = 2、3：nums[2] = 3、nums[3] = 4 已在该在的位置，nums[nums[i] − 1] != nums[i] 不成立，不交换。数组定为 [1, −1, 3, 4]。",
+   "code": "while 1 <= nums[i] <= n and nums[nums[i] - 1] != nums[i]:",
+   "show": [
+    "s4"
+   ]
+  },
+  {
+   "caption": "第二遍从头扫：下标 0 的值是 1 = 0 + 1，1 在。",
+   "code": "if nums[i] != i + 1:",
+   "show": [
+    "sc-lab",
+    "sc-0"
+   ],
+   "merge": {
+    "sc-0": [
+     "r3-0"
+    ]
+   }
+  },
+  {
+   "caption": "下标 1 的值是 −1 ≠ 2，说明数组里没有 2，返回 2。",
+   "code": "return i + 1",
+   "show": [
+    "sc-1",
+    "ans"
+   ],
+   "merge": {
+    "sc-1": [
+     "r3-1"
+    ],
+    "ans": [
+     "r3-1"
+    ]
+   }
+  }
+ ]
+}

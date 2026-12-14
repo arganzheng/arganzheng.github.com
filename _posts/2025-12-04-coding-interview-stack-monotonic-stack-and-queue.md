@@ -310,6 +310,8 @@ flowchart TB
     G --> H["最大 10"]
 ```
 
+{% include anim.html name="coding-interview-stack-monotonic-stack-and-queue-largest-rect-steps" title="LC 84 在 hs = [0, 2, 1, 5, 6, 2, 3, 0] 上单调递增栈压入、弹出并结算面积的逐步演示" %}
+
 <div class="code-tabs" markdown="1">
 ```python
 def largest_rectangle_area(heights):

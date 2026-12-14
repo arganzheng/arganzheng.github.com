@@ -229,6 +229,8 @@ flowchart TB
     E --> F["扫描：下标 1 的值 -1 ≠ 2 → 答案 2"]
 ```
 
+{% include anim.html name="coding-interview-arrays-hashing-prefix-sum-first-missing-steps" title="LC 41 在 [3, 4, -1, 1] 上 for 里连续交换归位（i 不动）、再扫描得到 2 的逐步演示" %}
+
 每次交换都让一个数归位，交换总次数 $$\le n$$，所以 `while` 嵌在 `for` 里仍是 $$O(n)$$。
 
 **追问**：*为什么不能用负号标记法*——可以（LC 448 的做法：把出现过的值对应位置取负），但要先把非正数和大数替换成 $$n+1$$，两趟处理；交换法一趟到位。*重复元素怎么办*——`while` 条件里比较目标位置的值是否已经是它，见模板 3。
