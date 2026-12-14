@@ -1,0 +1,98 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "caption": "按分数降序排：order = [A, B, C, D, E]（下标 0–4）。",
+   "code": "order = np.argsort(-scores)",
+   "show": [
+    "o0-0",
+    "o0-1",
+    "o0-2",
+    "o0-3",
+    "o0-4"
+   ]
+  },
+  {
+   "caption": "第 1 轮：order[0] = A（0.9）是剩下框里分数最高的，一定保留。keep = [A]。",
+   "code": "keep.append(int(i))",
+   "show": [
+    "k0-0",
+    "kl0",
+    "kp-0"
+   ],
+   "move": {
+    "k0-0": "o0-0"
+   }
+  },
+  {
+   "caption": "A 与 order[1:] 逐个算 IoU。A∩B = 9×9 = 81，并集 100 + 100 − 81 = 119，IoU = 0.681；A∩E = 5×10 = 50，并集 150，IoU = 0.333；C、D 与 A 不相交，0。",
+   "code": "ious = iou(boxes[i], boxes[order[1:]])",
+   "show": [
+    "iou0-1",
+    "iou0-2",
+    "iou0-3",
+    "iou0-4"
+   ],
+   "merge": {
+    "iou0-1": [
+     "bx-0",
+     "bx-1"
+    ],
+    "iou0-4": [
+     "bx-0",
+     "bx-4"
+    ]
+   }
+  },
+  {
+   "caption": "只留 IoU ≤ 0.5 的：B（0.681）被压掉，E（0.333）虽和 A 重叠一半也留下。order = [C, D, E]。",
+   "code": "order = order[1:][ious <= iou_thresh]",
+   "show": [
+    "o1-2",
+    "o1-3",
+    "o1-4",
+    "sp-1"
+   ],
+   "move": {
+    "o1-2": "o0-2",
+    "o1-3": "o0-3",
+    "o1-4": "o0-4"
+   }
+  },
+  {
+   "caption": "第 2 轮：保留 C（0.7），keep = [A, C]。C∩D = 9×10 = 90，并集 110，IoU = 0.818 > 0.5，D 被压掉；E 与 C 不相交。order = [E]。",
+   "code": "order = order[1:][ious <= iou_thresh]",
+   "show": [
+    "k1-2",
+    "kl1",
+    "kp-2",
+    "iou1-3",
+    "iou1-4",
+    "o2-4",
+    "sp-3"
+   ],
+   "move": {
+    "k1-2": "o1-2",
+    "o2-4": "o1-4"
+   },
+   "merge": {
+    "iou1-3": [
+     "bx-2",
+     "bx-3"
+    ]
+   }
+  },
+  {
+   "caption": "第 3 轮：只剩 E，保留后 len(order) == 1 直接 break。结果 keep = [A, C, E]，即下标 [0, 2, 4]：3 轮、两次 IoU 计算。",
+   "code": "if len(order) == 1:",
+   "show": [
+    "k2-4",
+    "kl2",
+    "kp-4"
+   ],
+   "move": {
+    "k2-4": "o2-4"
+   }
+  }
+ ]
+}
