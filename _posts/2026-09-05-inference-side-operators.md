@@ -676,12 +676,12 @@ Llama 3 8B 一块 H100 就放得下。这一章假设把它换成两卡 [TP](# "
 
 `x` = [1, 2, 3, 4]，`W` = [[1, 0, 2, 1], [0, 1, 1, −1]]，不切分时 `F.linear(x, W)` = [11, 1]；两卡各算一半得 [1, 2] 和 [10, −1]，相加同样是 [11, 1]（PyTorch 2.2.2 CPU）。
 
-`o_proj` 和 `down_proj` 每层各一次 all-reduce，每次的消息是完整的 `[T, 4096]`；一层两次，一步 64 次：
+`o_proj` 和 `down_proj` 每层各一次 all-reduce，嵌入层 `VocabParallelEmbedding` 在 TP > 1 时也要一次（每张卡只有一半词表，查不到的行填 0，再相加），每次的消息都是完整的 `[T, 4096]`；一步 1 + 32 × 2 = 65 次：
 
 | | prefill 步（T = 8192） | decode 步（T = 64） |
 |---|---:|---:|
 | 一次 all-reduce 的消息 | 8192 × 4096 × 2 B = 64 MiB | 64 × 4096 × 2 B = 512 KiB |
-| 一步的次数 | 64 | 64 |
+| 一步的次数 | 65 | 65 |
 
 Table: 两卡张量并行时一次 all-reduce 的消息大小（bf16）
 
@@ -802,7 +802,7 @@ def replacement(residual, input, weight):
 
 - 拆开时 all-reduce 要把和 [11, 1] 写成一个新张量，RMSNorm 再把它读回来；融合后这个中间张量不存在；
 - 加残差得 [12, 2]，均方根 $$\sqrt{(144 + 4) / 2} = 8.602$$，归一化得 [1.395, 0.233]（PyTorch 2.2.2 CPU，fp32）；
-- decode 一次 all-reduce 的消息 512 KiB，拆开时多一次 512 KiB 的写和读，还多一次 kernel 启动；一步 64 次。
+- decode 一次 all-reduce 的消息 512 KiB，拆开时多一次 512 KiB 的写和读，还多一次 kernel 启动；一步 65 次，每一次后面都紧跟一个 RMSNorm（嵌入层之后是第 0 层不带残差的那次），都能融合。
 
 这个融合有大小上限，由 `FI_ALLREDUCE_FUSION_MAX_SIZE_MB` 按 compute capability 和卡数给出，换算成 token 数后，超过的那段编译范围不做替换：
 
@@ -1189,4 +1189,4 @@ Table: 推理特有的五类契约
 
 [^q3]: 是同一次。H100（compute capability 9.0）上候选表的第一项是 `FLASH_ATTN`，用的是 vLLM 从 `vllm-project/flash-attention` 分支构建的 FA3；prefill 与 decode 都调用 `flash_attn_varlen_func`，区别只在元数据：`cu_seqlens_q` 给出每个请求的 Q 长度（例子里 2048 或 1），`seqused_k` 给出 KV 长度，`block_table` 给出 KV 所在的块。新 token 的 K、V 由 `reshape_and_cache_flash` 写入：每步开始时一个 Triton kernel 按 slot = `block_table[req, pos // 16]` × 16 + `pos % 16` 算出 `slot_mapping`，补齐行写 -1；CUDA kernel 再把 slot 拆成块号和块内偏移，按 KV cache 的步长写入，见 -1 就跳过。详见[第四章](#四attention-与分页-kv-cache)。
 
-[^q4]: 消息是 `[T, 4096]` 的 bf16：decode 64 个 token 是 512 KiB，8K prefill 是 64 MiB，每层两次、一步 64 次。默认开编译时，H100 两卡上 FlashInfer 的 all-reduce + 加残差 + RMSNorm 融合上限是 64 MiB，即 8192 个 token，两步的 all-reduce 都被融进 FlashInfer 的 `allreduce_fusion` kernel。不开编译时，`CudaCommunicator.all_reduce` 依次尝试：decode 的 512 KiB 小于 custom all-reduce 的 8 MiB 上限，走 vLLM 的 custom all-reduce；prefill 的 64 MiB 走 PyTorch 对称内存（两卡上限 64 MiB，要求多播可用），不可用时走 NCCL。详见[第五章](#五张量并行的-all-reduce-按消息大小选实现)。
+[^q4]: 消息是 `[T, 4096]` 的 bf16：decode 64 个 token 是 512 KiB，8K prefill 是 64 MiB，每层两次加嵌入层一次，一步 65 次。默认开编译时，H100 两卡上 FlashInfer 的 all-reduce + 加残差 + RMSNorm 融合上限是 64 MiB，即 8192 个 token，两步的 all-reduce 都被融进 FlashInfer 的 `allreduce_fusion` kernel。不开编译时，`CudaCommunicator.all_reduce` 依次尝试：decode 的 512 KiB 小于 custom all-reduce 的 8 MiB 上限，走 vLLM 的 custom all-reduce；prefill 的 64 MiB 走 PyTorch 对称内存（两卡上限 64 MiB，要求多播可用），不可用时走 NCCL。详见[第五章](#五张量并行的-all-reduce-按消息大小选实现)。
