@@ -10,7 +10,7 @@ updated: 2026-12-11
 
 > **更新 @2026-12-11**：本文所在系列按学习地图的阅读顺序排到这个日期，版本没有回退：文中引用的 verl v0.9.0（2026-08-14）、vLLM v0.27.1（2026-08-11）发布于本文日期之后。
 
-一步 RL 有两次同步：样本从推理引擎进训练器（[《样本通路》](/rl-sample-path-transferqueue-and-replay-buffer.html)），新权重从训练器回推理引擎。这一篇讲后一次。每一步训练结束，优化器改完了参数，推理引擎里的那份权重就旧了。把新权重送过去听起来是一次拷贝——8B 模型 16 GB，NVLink 一秒、InfiniBand 几秒。但两边的权重**不是同一个形状的东西**：训练器里它是 FSDP 按第 0 维切成 64 份的 DTensor，或者 Megatron 的 TP = 4 × PP = 2 × EP = 8 分片，QKV 三个矩阵融合成一个、专家堆叠成一个大张量、名字是 `decoder.layers.3.self_attention.linear_qkv.weight`；推理引擎里它是 vLLM 按 TP = 8 切的列、专家按 EP = 4 分组、可能是 FP8 加一组 128 × 128 的块缩放、名字是 `model.layers.3.self_attn.qkv_proj.weight`。所以"同步"是两件事：**布局**（怎样从一种切法映射到另一种）和**传输**（字节从哪张卡到哪张卡、走哪条链路）。前者决定要不要在中间过一遍"完整张量"、由谁过；后者决定秒数。
+一步 RL 有两次同步：样本从推理引擎进训练器（[《样本通路》](/rl-sample-path-transferqueue-and-replay-buffer.html)），新权重从训练器回推理引擎。这一篇讲后一次。每一步训练结束，优化器改完了参数，推理引擎里的那份权重就旧了。把新权重送过去听起来是一次拷贝——8B 模型 32 GB（verl 的 FSDP 训练侧默认按 fp32 发），NVLink 一秒以内、InfiniBand 几秒。但两边的权重**不是同一个形状的东西**：训练器里它是 FSDP 按第 0 维切成 64 份的 DTensor，或者 Megatron 的 TP = 4 × PP = 2 × EP = 8 分片，QKV 三个矩阵融合成一个、专家堆叠成一个大张量、名字是 `decoder.layers.3.self_attention.linear_qkv.weight`；推理引擎里它是 vLLM 按 TP = 8 切的列、专家按 EP = 4 分组、可能是 FP8 加一组 128 × 128 的块缩放、名字是 `model.layers.3.self_attn.qkv_proj.weight`。所以"同步"是两件事：**布局**（怎样从一种切法映射到另一种）和**传输**（字节从哪张卡到哪张卡、走哪条链路）。前者决定要不要在中间过一遍"完整张量"、由谁过；后者决定秒数。
 
 秒数的量级：8B 在 NVLink 内不到一秒、跨机几秒；32B 跨机十几秒；235B 的 MoE 用最朴素的做法——每个参数 all-gather 成完整张量、rank 0 广播——要**四分多钟**，而用 verl 0.9 的增量同步（每个训练 rank 只对自己那片分片做字节 diff、只传变化的位置）是 **12–15 秒**，且从 32B 到 235B 几乎不随模型变大而变长。差二十倍的不是链路带宽，是"谁持有完整张量"这个设计决定。
 
@@ -277,19 +277,19 @@ flowchart TB
 
 ### 1. 为什么中间要过一遍"完整"
 
-训练侧的切法（FSDP 的 `Shard(0)`、Megatron 的 TP 列 / 行）与推理侧的切法（vLLM 的 TP 按头 / 列）不一致，dtype 可能不同（训练 bf16 权重、推理可能 FP8），参数名也不同，且中间要拆融合、要重排——所以即使两边在同一张卡上，也不能让推理引擎直接共享训练器的那块显存；最简单的做法是训练侧 gather 成完整 HF 张量，推理侧按自己的规则切。**"完整"只是逐参数的**——一次只有一个参数是完整的，流式处理——但它决定了两件事：
+训练侧的切法（FSDP 的 `Shard(0)`、Megatron 的 TP 列 / 行）与推理侧的切法（vLLM 的 TP 按头 / 列）不一致，dtype 可能不同（verl 的 FSDP 训练侧默认 fp32、Megatron 训练侧 bf16，推理侧 bf16 或 FP8），参数名也不同，且中间要拆融合、要重排——所以即使两边在同一张卡上，也不能让推理引擎直接共享训练器的那块显存；最简单的做法是训练侧 gather 成完整 HF 张量，推理侧按自己的规则切。**"完整"只是逐参数的**——一次只有一个参数是完整的，流式处理——但它决定了两件事：
 
-- 通信量：训练侧 all-gather 每个参数一次，总量 = 全模型字节（每 rank 接收 $$(1 - 1/tp)$$ 份）。8B 16 GB 在 NVLink 内可忽略；671B bf16 1.34 TB 是 3 秒以上的纯 NVLink 时间，且 TP 组跨节点时走 IB 更慢。
+- 通信量：训练侧 all-gather 每个参数一次，总量 = 全模型字节（每 rank 接收 $$(1 - 1/tp)$$ 份）。8B 按 fp32 是 32 GB，在 NVLink 内可忽略；671B 的 Megatron 训练侧 bf16 是 1.34 TB，是 3 秒以上的纯 NVLink 时间，且 TP 组跨节点时走 IB 更慢。
 - 谁持有它：如果所有训练 rank 都 gather（FSDP 的 `full_tensor()` 就是这样：每个 rank 都得到完整张量），然后只有 rank 0 发送，其余 rank 的 gather 白做；如果只有 rank 0 gather，其他 rank 要把分片发给它——都是"全模型经过一个点"。
 
 ![同一个权重参数的三种样子：FSDP2 的行分片、完整张量、vLLM 的列分片](/img/in-post/weight-sync-one-param-three-forms.svg)
 
 **说明**：
 
-- 例子是 Qwen2.5-32B 的 `o_proj.weight`：`[5120, 5120]`、bf16，5120 × 5120 × 2 字节 = 52.4 MB，8 等分后每片 6.55 MB。
+- 例子是 Qwen2.5-32B 的 `o_proj.weight`：`[5120, 5120]`。训练侧按 verl 默认的 fp32 存，5120 × 5120 × 4 字节 = 104.9 MB，8 等分后每片 13.1 MB；推理侧是 bf16，每个 TP 分片 5120 × 640 × 2 字节 = 6.55 MB。
 - FSDP2 的 `Shard(0)` 沿第 0 维切，每个训练 rank 持有连续的 640 行；vLLM 里 `o_proj` 是 `RowParallelLinear`，沿第 1 维切，每个 TP rank 要 640 列。
 - 推理 rank 6 要的 640 列（橙色）在 8 个训练 rank 手里各有一块 `[640, 640]`，没有哪个训练 rank 能单独给出，所以先 all-gather。
-- 完整张量逐个出现：`full_tensor()` 让 8 个训练 rank 各得一份，装桶发走后释放；推理 rank 收到完整张量，`load_weights()` 用 `narrow` 只拷自己那一条。
+- 完整张量逐个出现：`full_tensor()` 让 8 个训练 rank 各得一份，装桶发走后释放；推理 rank 收到完整张量，`load_weights()` 用 `narrow` 只拷自己那一条，拷进 bf16 参数时转精度。
 - `q_proj` 在 vLLM 里按头切，也是第 0 维，但要和 k、v 一起装进 `qkv_proj`，同样先经过完整的 HF 张量。
 
 ### 2. FSDP 的导出
@@ -310,7 +310,7 @@ per_tensor_param = unfuse_moe_params(per_tensor_param, model_type)   # 融合的
 
 1. FSDP2 的 `state_dict()` 只拿引用，`full_tensor()` 时才 all-gather，所以峰值是一个参数；
 2. FSDP1 要先 `load_fsdp_model_to_gpu` 把整个分片搬上卡再 unshard（FSDP2 没有这一步）；
-3. LoRA 有两条路——`merge=True` 时先把 adapter 合进 base 再导出完整权重，`merge=False` 时只导 adapter、推理侧当 LoRA 加载（每步传的字节从 2N 降到 adapter 的几十 MB，第七章）。
+3. LoRA 有两条路——`merge=True` 时先把 adapter 合进 base 再导出完整权重，`merge=False` 时只导 adapter、推理侧当 LoRA 加载（每步传的字节从全量的 4N 降到 adapter 的几十 MB，第六章）。
 
 FSDP 的分片是"每个参数沿第 0 维切 $$n$$ 份"，与 HF 形状只差一次 concat，**没有 Megatron 那种融合 / 交错问题**——这是 FSDP 后端在权重同步上简单得多的原因，也是 `delta_sharded` 的文档只把 FSDP 列为训练侧的原因（第七章）。
 
@@ -328,7 +328,7 @@ EP 一侧：专家本地完整，导出只需改名重排；expert TP > 1 时再
 - **全模型 all-gather** 在训练侧每个 rank 都发生一遍，NVLink 内 1.34 TB 是几秒，TP 组跨节点更慢；
 - **rank 0 物化**：即使逐参数流式，rank 0 上要有 bucket、完整张量、all-gather 的中间缓冲，大 MoE 的单个专家堆叠张量可能就是几 GB。
 
-verl 的 `delta_weight_sync.md` 给了直接的测量：Qwen3-235B-A22B（VeOmni EP8 × FSDP8，8 + 2 节点）全量 NCCL 广播 **246–266 秒**，其中绝大部分不是线上传输，是"全模型物化"这项与网络无关的固定开销。这就是"谁持有完整张量"比"链路多快"更重要的原因。
+verl 的 `delta_weight_sync.md` 给了直接的测量：Qwen3-235B-A22B（VeOmni EP8 × FSDP8，8 + 2 节点）全量 NCCL 广播 **246–266 秒**。VeOmni 引擎默认 `mixed_precision: true`，参数按 fp32 加载、原样发出，线上是 $$4N$$ = 940 GB，经一张 400 Gb/s 网卡的理论下界只有 19 秒；多出来的大部分不是线上传输，是"全模型物化"这项与网络无关的固定开销。这就是"谁持有完整张量"比"链路多快"更重要的原因。
 
 ## 四、传输方式
 
@@ -348,7 +348,7 @@ verl 的 checkpoint engine 把传输抽象成三个接口——`send_weights`（
 
 Table: verl checkpoint engine 的七个后端与它们走的链路
 
-基准（verl README，Qwen3-30B-A3B 61 GB bf16）：4 × 8 H100 IB 400 Gbps 上 NCCL 约 7 秒（8.25 GB/s）、NIXL 约 7 秒；2 × 8 H100 上 Mooncake 5.9 秒（9.4 GB/s）；Ascend 上 kimi_ckpt_engine 的 "offload 7 s + update 3.5 s"——先把权重放到 CPU 再传，多付一次 PCIe 换来传输与训练重叠的可能。
+基准（verl README，Qwen3-30B-A3B 61 GB bf16，测试脚本按 bf16 加载模型）：4 × 8 H100 IB 400 Gbps 上 NCCL 约 7 秒（8.25 GB/s）、NIXL 约 7 秒；2 × 8 H100 上 Mooncake 5.9 秒（9.4 GB/s）；Ascend 上 kimi_ckpt_engine 的 "offload 7 s + update 3.5 s"——先把权重放到 CPU 再传，多付一次 PCIe 换来传输与训练重叠的可能。
 
 跨机的三种走法，区别在"谁发、发给谁"：
 
@@ -436,13 +436,13 @@ MoonshotAI 的 **checkpoint-engine**（Kimi K2 的权重同步组件，verl 的 
 
 ### 5. 经 checkpoint 中转
 
-耦合最松的路径：训练器存一个 checkpoint（safetensors）到共享存储，推理引擎重新加载。字节数 2N 写一遍、每个实例读一遍；对象存储 / 并行文件系统的带宽通常几 GB/s 到几十 GB/s，8B 一两分钟、几百 B 十几分钟。它慢，但**完全解耦**：推理实例可以在任何地方、任何时间加载；没有进程组、没有 RDMA 要求；顺带就是 checkpoint。适合同步频率低的场景（几十步一次的评测实例、离线蒸馏的 teacher），不适合每步同步。slime 的 `update_weights_from_disk` 与 verl 的 `load_format: safetensors` 都支持这条路。
+耦合最松的路径：训练器存一个 checkpoint（safetensors）到共享存储，推理引擎重新加载。全模型字节写一遍、每个实例读一遍；对象存储 / 并行文件系统的带宽通常几 GB/s 到几十 GB/s，8B 一两分钟、几百 B 十几分钟。它慢，但**完全解耦**：推理实例可以在任何地方、任何时间加载；没有进程组、没有 RDMA 要求；顺带就是 checkpoint。适合同步频率低的场景（几十步一次的评测实例、离线蒸馏的 teacher），不适合每步同步。slime 的 `update_weights_from_disk` 与 verl 的 `load_format: safetensors` 都支持这条路。
 
 ## 五、分桶与流水
 
 ### 1. 为什么分桶
 
-模型有几百到几千个参数张量，大小从几 KB（layernorm）到几 GB（专家堆叠）。逐张量发有两个问题：小张量的每次通信有固定开销（NCCL 一次 collective 几十微秒起，几千个就是几百毫秒）；大张量要一次性的完整缓冲。分桶把张量按顺序装进固定大小的缓冲（verl 默认 `update_weights_bucket_megabytes: 2048`），满了就发——每次发送的字节数恒定，通信次数 = 模型字节 / bucket 大小（16 GB 是 8 次，671 GB 约 313 次），峰值显存 = bucket 大小的常数倍。
+模型有几百到几千个参数张量，大小从几 KB（layernorm）到几 GB（专家堆叠）。逐张量发有两个问题：小张量的每次通信有固定开销（NCCL 一次 collective 几十微秒起，几千个就是几百毫秒）；大张量要一次性的完整缓冲。分桶把张量按顺序装进固定大小的缓冲（verl 默认 `update_weights_bucket_megabytes: 2048`），满了就发——每次发送的字节数恒定，通信次数 = 模型字节 / bucket 大小（8B 按 fp32 的 32 GB 是 15 次，671B FP8 的 671 GB 约 313 次），峰值显存 = bucket 大小的常数倍。
 
 比 bucket 还大的单个张量（MoE 的专家堆叠可能几 GB）单独走：`_direct_send_large_weight`，或者在 `split_weight_chunks` 里切成多块、接收侧 `merge_weight_chunks` 拼回（`TensorMeta` 里的 `chunk_offset / chunk_size` 就是为此）。
 
@@ -475,12 +475,12 @@ verl 默认 2048 MB（`update_weights_bucket_megabytes` 可调）：按 400 Gb/s
 
 ### 1. 推理侧是 FP8 时
 
-DeepSeek-V3 的官方部署是 FP8（块 128 × 128 的 e4m3 权重 + fp32 的块缩放 `weight_scale_inv`），vLLM 的 FP8 路径按这个格式加载；训练侧是 bf16（或 FP8 训练但格式不同）。同步时要在某处做**在线量化**：
+DeepSeek-V3 的官方部署是 FP8（块 128 × 128 的 e4m3 权重 + fp32 的块缩放 `weight_scale_inv`），vLLM 的 FP8 路径按这个格式加载；训练侧是 Megatron 的 bf16（verl 的 FSDP 训练侧默认 fp32，或 FP8 训练但格式不同）。同步时要在某处做**在线量化**：
 
 | 在哪量化 | 传输字节 | 谁付计算 | 问题 |
 |---|---|---|---|
-| 训练侧（发送前） | N（减半） | 训练 rank | scale 的计算要与推理侧的量化格式完全一致（块大小、舍入、per-tensor vs per-block） |
-| 推理侧（接收后） | 2N | 推理 rank | 传输不省，但格式由推理引擎自己保证 |
+| 训练侧（发送前） | N（bf16 的一半、fp32 的四分之一） | 训练 rank | scale 的计算要与推理侧的量化格式完全一致（块大小、舍入、per-tensor vs per-block） |
+| 推理侧（接收后） | 训练侧的原样字节：bf16 2N、fp32 4N | 推理 rank | 传输不省，但格式由推理引擎自己保证 |
 
 Table: 推理侧是 FP8 时
 
@@ -492,13 +492,13 @@ verl v0.9.0 面向 DeepSeek-V4 的 FP8 / MXFP4 权重传输是前者：训练侧
 
 ### 3. LoRA：只传 adapter
 
-LoRA 训练时 base 权重不变，每步变的只有 adapter（rank 64 的 LoRA 在 8B 上约 170 MB）。verl 的 `merge=False` 路径只导出 adapter 张量，推理引擎当 LoRA 加载（vLLM 的 `add_lora` / SGLang 的 LoRA 路径），第一步先同步一次 base（`base_sync_done`），之后每步几十到几百 MB——**传输字节降两个量级**，同步几乎免费；代价是推理侧带 LoRA 的 decode 比合并后的慢 10–20%。`merge=True` 则每步把 adapter 合进 base 再导出完整权重，传输 2N，推理侧无 LoRA 开销。同步频率高（异步、$$k$$ 小）时前者划算。
+LoRA 训练时 base 权重不变，每步变的只有 adapter（rank 64 的 LoRA 在 8B 上约 170 MB）。verl 的 `merge=False` 路径只导出 adapter 张量，推理引擎当 LoRA 加载（vLLM 的 `add_lora` / SGLang 的 LoRA 路径），第一步先同步一次 base（`base_sync_done`），之后每步几十到几百 MB——**传输字节降两个量级**，同步几乎免费；代价是推理侧带 LoRA 的 decode 比合并后的慢 10–20%。`merge=True` 则每步把 adapter 合进 base 再导出完整权重，传输全量（fp32 下 4N），推理侧无 LoRA 开销。同步频率高（异步、$$k$$ 小）时前者划算。
 
 ## 七、增量同步：`delta_sharded`
 
 ### 1. 每步有多少参数的字节变化
 
-RL 一步的学习率小（$$10^{-6}$$ 量级），一步之后**多数参数的 bf16 表示没有变**——bf16 只有 8 位尾数，更新量小于当前值的 $$2^{-8}$$ 就被舍掉。verl 的测量：dense 模型每步 1–3% 的参数字节变化，235B MoE 的早期步骤只有 0.02–0.05%（大多数专家在一步里没被路由到、梯度为零）。只传变化的位置，线上字节按这个比例缩。
+RL 一步的学习率小（$$10^{-6}$$ 量级），一步之后**多数参数的 bf16 表示没有变**——bf16 只有 8 位尾数，更新量小于当前值的 $$2^{-8}$$ 就被舍掉。增量引擎比较的正是 bf16：FSDP 引擎的 `get_per_tensor_param_shard()` 导出本地分片时先把 fp32 转成 bf16，再做 diff。verl 的测量：dense 模型每步 1–3% 的参数字节变化，235B MoE 的早期步骤只有 0.02–0.05%（大多数专家在一步里没被路由到、梯度为零）。只传变化的位置，线上字节按这个比例缩。
 
 ### 2. 机制
 
@@ -568,23 +568,28 @@ Table: verl 文档中 delta_sharded 与全量 NCCL 的同步耗时
 
 按本篇的模型算（分离形态、跨机、全量 NCCL 广播，有效带宽按 verl 基准的 8.5 GB/s；增量按 verl 测量外推）：
 
-| 场景 | 推理侧字节 | 全量广播（实测量级） | 增量 | 共置（IPC，[《共置》](/colocated-trainer-and-rollout-engine-memory-handoff.html)） |
-|---|---|---|---|---|
-| 8B bf16 | 16 GB | 2–3 s | ~2 s | 0.6 s |
-| 32B bf16 | 66 GB | 8–18 s | 6–12 s | 2 s |
-| 70B bf16 | 141 GB | 17–30 s | 12–13 s | 4–6 s |
-| 235B-A22B bf16 | 470 GB | 4 分钟以上 | 11–15 s | 几十秒 |
-| 671B FP8（本篇核心问题） | 671 GB | 60–80 s（理论下界 13 s） | 12–15 s（外推） | 几十秒（EP 重切） |
+| 场景 | 训练后端 | 全量线上字节 | 全量广播（实测量级） | 增量 | 共置（IPC，[《共置》](/colocated-trainer-and-rollout-engine-memory-handoff.html)） |
+|---|---|---|---|---|---|
+| 8B | FSDP | 32 GB（fp32） | 4–6 s | 4–5 s | 0.6 s |
+| 32B | FSDP | 131 GB（fp32） | 14–18 s | 6–12 s | 2 s |
+| 70B | FSDP | 282 GB（fp32） | 29–33 s | 12–13 s | 4–6 s |
+| 235B-A22B | VeOmni（FSDP2 + EP） | 940 GB（fp32） | 4 分钟以上 | 11–15 s | 几十秒 |
+| 671B（本篇核心问题） | Megatron | 671 GB（bf16 量化成 FP8） | 60–80 s（理论下界 13 s） | 12–15 s（外推） | 几十秒（EP 重切） |
 
 Table: 按本篇模型估算的各场景权重同步时间
 
-**说明**：「全量广播」一列按推理侧 bf16 的字节算。verl v0.9.0 的 FSDP 训练侧默认 `model_dtype: fp32`，`update_weights` 把 `get_per_tensor_param()` 的输出直接交给 checkpoint engine，NCCL 引擎发送前不转精度，实际传的是 fp32 的 $$4N$$ 字节，这一列的时间约翻倍；增量引擎发送前转成 `rollout_dtype`（默认 bf16），不受影响。
+**说明**：
+
+- 全量一列按线上实际的字节算。verl v0.9.0 的 FSDP 引擎默认 `model_dtype: fp32`，`update_weights` 把 `get_per_tensor_param()` 的输出原样交给 checkpoint engine，NCCL 引擎按张量自己的 dtype 切块发送，不转精度，所以传的是 $$4N$$；VeOmni 引擎默认 `mixed_precision: true`，同样按 fp32 加载、按 fp32 发。
+- Megatron 训练侧的参数是 bf16（`megatron.dtype: bfloat16`），671B 那一行从 bf16 的 1.34 TB 量化成 FP8 再发。
+- 8B 到 70B 的全量时间是两种来源取范围：fp32 字节 ÷ 8.5 GB/s 有效带宽（8B 3.8 s、32B 15 s、70B 33 s），与 verl `delta_weight_sync.md` 在 7B / 32B / 72B 上的实测（5.5–6.0 s、14.2–18.1 s、28.5–29.1 s）。
+- 增量一列不受训练侧精度影响：`delta_sharded` 导出分片时先转成 bf16，只传变化的位置；8B 取 7B 的实测 3.9–4.9 s。
 
 671B 的三步映射（PP 定位 → TP gather → mcore → HF 转换 + FP8 量化 + EP 重分组）本身不到几秒；决定秒数的是"671 GB 经 rank 0 的一张网卡"还是"每个 EP rank 直接发自己的专家"。前者 60–80 秒，后者与 MoonshotAI 报告的量级一致（十几到二十秒），增量再压到十几秒且不随模型变大。
 
 ### 2. 同步在步时间里的比例
 
-同步形态下每步一次，比例 = $$T_{sync} / T_{step}$$：8B 场景 0.3 / 810 可忽略；671B 全量 80 秒对 650 秒的步是 12%——**这是必须上增量或多源的理由**。
+同步形态下每步一次，比例 = $$T_{sync} / T_{step}$$：8B 场景 0.6 / 810 可忽略；671B 全量 80 秒对 650 秒的步是 12%——**这是必须上增量或多源的理由**。
 
 异步形态下同步频率是配置项：verl `separate_async` 的 `parameter_sync_step`（每 $$k$$ 个 mini-batch 更新同步一次）。同步期间推理实例被 abort（第九章），rollout 池的空转比例：
 
@@ -659,12 +664,12 @@ Table: 权重之外的权重
 
 | 项 | 公式 / 做法 | 本篇的数字 |
 |---|---|---|
-| 字节 | bf16 2N · FP8 N · LoRA adapter ~几十–几百 MB · 增量 (1–3%)·2N dense / (0.02–0.05%)·2N MoE |  |
+| 字节 | 全量：fp32 4N（verl 的 FSDP / VeOmni 默认）· bf16 2N（Megatron）· FP8 N · LoRA adapter ~几十–几百 MB · 增量（按 bf16 比较）(1–3%)·2N dense / (0.02–0.05%)·2N MoE |  |
 | 链路带宽 | NVLink 450 GB/s · IB 400 Gb/s = 50 GB/s 理论 / 8–10 GB/s 实测有效（单源 NCCL）· PCIe pinned 25 GB/s |  |
-| 朴素全量 | T ≈ 2N / (单网卡有效带宽) + 全模型 all-gather + rank 0 物化 | 235B: 250 s |
-| 多源 / P2P | T ≈ 2N / (Σ 发送方网卡) | 1T 千卡 ~20 s |
+| 朴素全量 | T ≈ 全量字节 / (单网卡有效带宽) + 全模型 all-gather + rank 0 物化 | 235B: 250 s |
+| 多源 / P2P | T ≈ 全量字节 / (Σ 发送方网卡) | 1T 千卡 ~20 s |
 | 增量 | T ≈ diff + 稀疏 gather + 固定开销，几乎不随 N 变 | 32B–235B: 12–15 s |
-| bucket | 默认 2048 MB<br/>峰值 2 bucket<br/>次数 = 2N / bucket |  |
+| bucket | 默认 2048 MB<br/>峰值 2 bucket<br/>次数 = 全量字节 / bucket |  |
 | 异步空转 | bubble = T_sync / (k·T_mb + T_sync) |  |
 | 同步顺序 | abort → (释放 KV) → 建组 → send ∥ receive → reset_prefix_cache → set_global_steps → finalize → 恢复 KV → resume |  |
 
@@ -694,7 +699,7 @@ Table: 权重同步的速查表
 
    <details markdown="1"><summary>答案</summary>
 
-   全模型的每个字节都要经过 rank 0：一张网卡发 $$2N$$ 字节（235B 是 470 GB / 8–10 GB/s 有效 ≈ 50 s 起）、且 rank 0 要物化完整模型（显存或主机内存）；其他 rank 的网卡闲着。换更快的网也只快一张卡。
+   全模型的每个字节都要经过 rank 0：一张网卡发全部字节（235B 按 VeOmni 默认的 fp32 是 940 GB，/ 8–10 GB/s 有效 ≈ 100 s 起）、且 rank 0 要物化完整模型（显存或主机内存）；其他 rank 的网卡闲着。换更快的网也只快一张卡。
 
    </details>
 
@@ -702,7 +707,7 @@ Table: 权重同步的速查表
 
    <details markdown="1"><summary>答案</summary>
 
-   分桶让每次传输的消息大小固定、次数 = $$2N$$ / 2048 MB，NCCL / RDMA 效率稳定；双缓冲让“填桶（all-gather）/ 传桶 / 装桶（推理侧加载）”三步在两个桶上流水；任何时刻只有两个桶在飞，峰值 4 GB，与 $$N$$ 无关。
+   分桶让每次传输的消息大小固定、次数 = 全量字节 / 2048 MB，NCCL / RDMA 效率稳定；双缓冲让“填桶（all-gather）/ 传桶 / 装桶（推理侧加载）”三步在两个桶上流水；任何时刻只有两个桶在飞，峰值 4 GB，与 $$N$$ 无关。
 
    </details>
 

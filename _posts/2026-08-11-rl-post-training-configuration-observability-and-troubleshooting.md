@@ -152,12 +152,12 @@ Table: 从账推配置的六步：输入、输出与依据
 3  训练侧（52 卡按节点凑整取 48 = 6 节点；于是 80 : 48，T_gen(80) ≈ 1040 s、T_train(48) ≈ 1170 s，一步 ≈ 1170 s——凑整让训练侧成了瓶颈，这是可以接受的取舍）
    16N = 525 GB → 每卡 11 GB，不需要 offload；FSDP2 即可（32B dense 不需要 TP / PP）；激活：8 K 序列 + 重计算，每卡放得下
    use_dynamic_bsz=True，ppo_max_token_len_per_gpu = 16 K–24 K（按显存试）；ppo_mini_batch_size = 128 → 4 个 mini-batch / 步
-   ref：param_offload=True（只前向用，11 GB 往返 0.4 s）
+   ref：param_offload=True（只前向用；fp32 的 4N = 131 GB，每卡 2.7 GB，前向时逐层 H2D，约 0.1 s）
 4  推理侧（80 卡 = 10 节点）
    TP = 2（33 GB 权重每卡，KV 池 78 GB）→ 40 实例；gpu_memory_utilization = 0.9（独占）；max_num_seqs = 128；bf16（FP8 可把 KV 池提到 110 GB、c 到 85，值得试）
    cudagraph_capture_sizes 默认（独占不用省）；enable_chunked_prefill 开
 5  同步
-   nccl 后端（固定集群），bucket 用默认 2048 MB（双缓冲占 4 GB / 卡）；66 GB 全量跨机 ~15 s（实测量级）；若 T_sync / (k T_mb) 太大再上 delta_sharded（需换 SGLang）
+   nccl 后端（固定集群），bucket 用默认 2048 MB（双缓冲占 4 GB / 卡）；FSDP 训练侧按 fp32 发，131 GB 全量跨机 ~15 s（verl 在 32B 上实测 14–18 s）；若 T_sync / (k T_mb) 太大再上 delta_sharded（需换 SGLang）
 6  异步
    T_mb ≈ 1170 / 4 ≈ 290 s；parameter_sync_step = 2 → 同步间隔 580 s，rollout 空转 15 / 595 ≈ 2.5%
    max_off_policy_threshold = 4，策略 wait（保长回答）；num_warmup_batches = 1；gen_batch_size 不设（异步下固定为 1）
@@ -269,22 +269,22 @@ verl 的 `perf/throughput`（token / 秒 / GPU）与 `perf/time_per_step` 是它
 
 从 100% 到实际值，8B 推理场景（64 卡、共置同步、810 秒）：
 
-这里扣的是**全步 MFU 的百分点**，每项都除以同一个 810 s。生成 602 s = 吞吐部分 406 s + 长尾 196 s；4% 是吞吐部分的 MFU，不是整个生成段的 MFU（[《负载画像》第四章「秒的账」](/rl-step-ledger-flops-bytes-seconds.html#四秒的账为什么生成占四分之三)、[《系统形态》第二章「共置：时分复用」](/rl-system-topologies-colocate-disaggregate-async.html#二共置时分复用)）。长尾按近似空转计，避免把它的损失又算进 decode 一次。
+这里扣的是**全步 MFU 的百分点**，每项都除以同一个 810 s。生成 602 s = 吞吐部分 405.3 s + 长尾 196.4 s；4% 是吞吐部分的 MFU，不是整个生成段的 MFU（[《负载画像》第四章「秒的账」](/rl-step-ledger-flops-bytes-seconds.html#四秒的账为什么生成占四分之三)、[《系统形态》第二章「共置：时分复用」](/rl-system-topologies-colocate-disaggregate-async.html#二共置时分复用)）。长尾按近似空转计，避免把它的损失又算进 decode 一次。
 
 | 项 | 全步 MFU 的变化 | 计算口径 | 能动什么 |
 |---|---|---|---|
 | 峰值起点 | 100% | 全部卡全程按峰值算 | — |
-| decode 是 memory-bound | −48.1 个百分点 | `406 × (1 − 0.04) / 810` | 结构性，只能靠更大的 c / 更好的 kernel / MLA / FP8 缩短这段 |
+| decode 是 memory-bound | −48.0 个百分点 | `405.3 × (1 − 0.04) / 810` | 结构性，只能靠更大的 c / 更好的 kernel / MLA / FP8 缩短这段 |
 | 长尾 | −24.2 个百分点 | `196 / 810`：几条序列占着 64 张卡，近似空转 | [《系统形态》](/rl-system-topologies-colocate-disaggregate-async.html)、[《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)：`colocate_async` / `separate_async` / 部分 rollout |
 | 前向与训练未达峰值 | −14.5 个百分点 | `[72 × (1 − 0.5) + 136 × (1 − 0.4)] / 810` | [《大规模训练工程》](/large-scale-training-from-parallelism-to-fault-tolerance.html)的调优 |
 | 切换 + 同步 | 约 −0.1 个百分点 | [《共置》](/colocated-trainer-and-rollout-engine-memory-handoff.html)、[《权重同步》](/weight-sync-from-training-shards-to-inference-shards.html)的亚秒级开销；810 s 已取整，这里只记量级 | 几乎不值得优化 |
-| 模型估算的上限 | ≈ 13% | `100 − 48.1 − 24.2 − 14.5 − 0.1 ≈ 13.1` | 再减实际运行的开销 |
+| 模型估算的上限 | ≈ 13% | `100 − 48.0 − 24.2 − 14.5 − 0.1 ≈ 13.2` | 再减实际运行的开销 |
 
 Table: 8B 推理场景的 MFU 损失分解
 
 再减：Python / 调度开销、TransferQueue 读写、reward 计算等待、验证（`test_freq`）、checkpoint 保存……实测常在 8–10%。
 
-同一配置换 `separate_async`（42 : 22）：长尾等待项归零，用[《系统形态》](/rl-system-topologies-colocate-disaggregate-async.html)的 619 s 墙钟重算，`6.80e18 / (64 × 989e12 × 619) ≈ 17%`。训练池还包含 MFU 50% 的前向，不能只拿训练段的 40% 当整池 MFU 来加权。**先砍长尾（一档形态），再看 decode 的 c（gpu_memory_utilization、FP8、TP），最后才是训练 MFU**——与预训练的优化顺序相反。
+同一配置换 `separate_async`（42 : 22）：长尾等待项归零，用[《系统形态》](/rl-system-topologies-colocate-disaggregate-async.html)的 618 s 墙钟重算，`6.80e18 / (64 × 989e12 × 618) ≈ 17%`。训练池还包含 MFU 50% 的前向，不能只拿训练段的 40% 当整池 MFU 来加权。**先砍长尾（一档形态），再看 decode 的 c（gpu_memory_utilization、FP8、TP），最后才是训练 MFU**——与预训练的优化顺序相反。
 
 ### 3. 三个容易高估的地方
 
@@ -572,7 +572,7 @@ verl 0.9 的两条现成路径：`trainer.logger` 加 `rl_insight` 并设 `RL_IN
 | 故障 | 信号 | 原因 | 排查 / 处理 |
 |---|---|---|---|
 | ① 跨引擎 NCCL hang | 一步卡在 update_weights 或 update_actor<br/>GPU 利用率 100% 但无进展<br/>nccl_timeout（默认 600 s）后报错 | 训练器的进程组、推理引擎的 TP 组、同步用的临时组在同一批卡上<br/>某个 rank 没进入 collective（异常退出、abort 时机不对）<br/>异步下推理引擎正在 decode 时收到广播 | py-spy dump 每个 worker 看卡在哪个 collective<br/>NCCL_DEBUG=INFO<br/>确认 abort_replicas 在 build_process_group 之前<br/>分离形态用 nixl 避免建组 |
-| ② 同步中途 OOM | update_weights 期间 OOM，训练与生成单独都不 OOM | 峰值 = 训练器 bf16 分片 + 推理权重区域 + 2 bucket + 一个完整参数（MoE 专家堆叠几 GB）+ caching allocator 保留段；expandable_segments 没关 | 缩 bucket<br/>确认 aggressive_empty_cache 与 set_expandable_segments(False) 在 resume 之前<br/>layered_summon=True（逐层 gather）<br/>MoE 大张量走 split_weight_chunks |
+| ② 同步中途 OOM | update_weights 期间 OOM，训练与生成单独都不 OOM | 峰值 = 训练器 fp32 分片 + 推理权重区域 + 2 bucket + 一个完整参数（MoE 专家堆叠几 GB）+ caching allocator 保留段；expandable_segments 没关 | 缩 bucket<br/>确认 aggressive_empty_cache 与 set_expandable_segments(False) 在 resume 之前<br/>layered_summon=True（逐层 gather）<br/>MoE 大张量走 split_weight_chunks |
 | ③ 第 N 步才 OOM | 前几十步正常，回答变长后 OOM | dynamic bsz 的 token 上限没随长度调<br/>KV 池碎片<br/>激活峰值随最长序列涨 | ppo_max_token_len_per_gpu 留余量<br/>L_max 设硬上限<br/>response_length/max 告警 |
 | ④ sleep / wake 后静默错误 | reward 骤降到随机水平但无报错；greedy 输出乱码 | fp8 KV 的 scale 没重置、named_buffers 没恢复、MTP 草稿权重 level 2 后丢失、量化 scale 漏传、tied embedding 只更新一处 | 同步后用固定 prompt greedy 生成与训练器前向 argmax 对比；第 0 步逐参数与快照比（第七章第 1 节） |
 | ⑤ 训推差异 → NaN / reward 崩塌 | rollout_probs_diff_max 尖峰 → 几步后 pg_loss NaN 或 reward 掉到 0 | FP8 推理 + bf16 训练<br/>MoE 路由翻转<br/>采样 logprob 取错（温度前 / 后）<br/>chat template 不一致（Agent） | 开 TIS / MIS<br/>MoE 开 router replay<br/>核对 logprob 定义<br/>token 连续性检查（[《Agentic rollout》](/agentic-rollout-multi-turn-tools-sandboxes-and-environment-services.html)） |

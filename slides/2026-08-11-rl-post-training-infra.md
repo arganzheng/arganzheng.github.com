@@ -159,7 +159,7 @@ Driver 是执行 python main.py 的进程。两个 lengths Task 各借一个池�
 
 <aside class="notes" markdown="1">
 原文 /rl-step-anatomy-rollout-reward-train.html。
-生成是 serving 作业（decode，受 HBM 带宽限制，按序列数扩展），打分是 prefill 形态的前向或外部服务，训练是受算力限制的分布式训练步。同步 ① 样本进训练器，8B 推理场景几百 MB；同步 ② 新权重回推理引擎，2N 字节。一步里产生十样东西：同一批 token 上挂着三份 logprob（采样时的、重算的、参考模型的）；唯一按 token 数线性增长、又放不下的是 KV。这一步写成程序时由单控制器指挥三个作业，见「单控制器与 worker 组」子页。
+生成是 serving 作业（decode，受 HBM 带宽限制，按序列数扩展），打分是 prefill 形态的前向或外部服务，训练是受算力限制的分布式训练步。同步 ① 样本进训练器，8B 推理场景几百 MB；同步 ② 新权重回推理引擎，verl 的 FSDP 训练侧默认按 fp32 发，4N 字节。一步里产生十样东西：同一批 token 上挂着三份 logprob（采样时的、重算的、参考模型的）；唯一按 token 数线性增长、又放不下的是 KV。这一步写成程序时由单控制器指挥三个作业，见「单控制器与 worker 组」子页。
 </aside>
 
 <!-- v -->
@@ -362,6 +362,7 @@ HybridFlow：多控制器（每个 GPU 进程跑同一份 SPMD 代码、靠 rank
 | 朴素：全模型经 rank 0 一张网卡并在它上面物化 | 60–80 s（理论下界 13 s） |
 | 多源 | 12–20 s |
 | 235B 全量 vs delta | 246–266 s vs **11–15 s（21×）** |
+| 全量线上字节 | verl 的 FSDP / VeOmni 默认 fp32 发 4N（32B 131 GB，14–18 s）；Megatron bf16 2N |
 | 每步变化的参数 | dense 1–3%、MoE 0.02–0.05% |
 
 <aside class="notes" markdown="1">
@@ -409,7 +410,7 @@ flowchart LR
 ![NCCL 引擎的双缓冲：发送侧 A / B、接收侧 X / Y 上填、传、装轮换，传首尾相接](/img/in-post/weight-sync-from-training-shards-to-inference-shards-double-buffer-steps.svg){: style="max-height: 460px"}
 
 <aside class="notes" markdown="1">
-原文 /weight-sync-from-training-shards-to-inference-shards.html 五.2，原文里这张图可以逐步播放。5 个桶，填 2 格、传 3 格、装 2 格：b0 填满（t = 2）后 synchronize、发起广播、交换缓冲，b1 填进 B；之后每个桶填满都要先等上一次广播完成才发起，所以传 b0–b4 从 t = 2 到 17 首尾相接，整次到 t = 19。接收侧收完一桶先 synchronize 再交出张量、交换缓冲，装 b(k) 与收 b(k+1) 重叠。真实每桶 2048 MB，66 GB 是 31 个桶。
+原文 /weight-sync-from-training-shards-to-inference-shards.html 五.2，原文里这张图可以逐步播放。5 个桶，填 2 格、传 3 格、装 2 格：b0 填满（t = 2）后 synchronize、发起广播、交换缓冲，b1 填进 B；之后每个桶填满都要先等上一次广播完成才发起，所以传 b0–b4 从 t = 2 到 17 首尾相接，整次到 t = 19。接收侧收完一桶先 synchronize 再交出张量、交换缓冲，装 b(k) 与收 b(k+1) 重叠。真实每桶 2048 MB，32B 按 verl 默认的 fp32 是 131 GB、62 个桶。
 </aside>
 
 <!-- v -->
@@ -455,7 +456,7 @@ flowchart LR
 ![1 个实例、4 个并发槽生成 10 条回答：吞吐段与长尾段](/img/in-post/rl-step-ledger-flops-bytes-seconds-tail-steps.svg){: style="max-height: 460px"}
 
 <aside class="notes" markdown="1">
-原文 /rl-step-ledger-flops-bytes-seconds.html 四、秒的账 §2，原文里这张图可以逐步播放。缩小示意：4 个槽、10 条回答平均 4 最长 16，完成一条补一条；吞吐段 8 步（在飞 4→3→2），长尾段 12 步只剩一条。真实规模 64 实例 × 92 并发：吞吐 11400 步 × 35.6 ms ≈ 406 s，长尾 24576 步 × 8.0 ms = 196 s。
+原文 /rl-step-ledger-flops-bytes-seconds.html 四、秒的账 §2，原文里这张图可以逐步播放。缩小示意：4 个槽、10 条回答平均 4 最长 16，完成一条补一条；吞吐段 8 步（在飞 4→3→2），长尾段 12 步只剩一条。真实规模 64 实例 × 92 并发：吞吐 11398 步 × 35.56 ms = 405.3 s，长尾 24576 步 × 7.99 ms = 196.4 s。
 </aside>
 
 <!-- v -->
@@ -475,9 +476,9 @@ flowchart LR
 | 64 卡 | 墙钟 | 利用率 |
 |---|---|---|
 | 共置 | 810 s | 13% |
-| 同步分离 | **1501 s** | 7% |
+| 同步分离 | **1500 s** | 7% |
 | 一步流水 | 764 s | 14% |
-| 异步 | **619 s** | 17% |
+| 异步 | **618 s** | 17% |
 
 <aside class="notes" markdown="1">
 原文 /rl-system-topologies-colocate-disaggregate-async.html。
@@ -709,7 +710,7 @@ drop 第 5 步丢掉跨度 5 的 32K 组；wait 第 2 步就拦住，多等 450 
 |---|---|
 | 配比 | 80 : 48 |
 | 一步 | ≈ 1170 s，MFU ≈ 20% |
-| MFU 瀑布 | 100 − 48.1（decode）− 24.2（长尾）− 14.5（前向与训练）− 0.1 ≈ 13% |
+| MFU 瀑布 | 100 − 48.0（decode）− 24.2（长尾）− 14.5（前向与训练）− 0.1 ≈ 13% |
 | 671B checkpoint | 10.7 TB 写 18 分钟 |
 | 确定性 | `full_determinism` 要求 `use_v1=false` |
 
@@ -823,12 +824,12 @@ flowchart TB
 | 02 | 8192 条 × 8K token；每条 token id 32 KB；调用里只传 `KVBatchMeta` |
 | 03 | 671B FP8 60–80 → 12–20 s；delta 21×；bucket 2048 MB |
 | 04 | 602 + 72 + 136 = 810 s；MFU 13%；每 token 12N_a |
-| 05 | 共置 810 / 分离 1501 / 异步 619 s；配比按时间 2 : 1 |
+| 05 | 共置 810 / 分离 1500 / 异步 618 s；配比按时间 2 : 1 |
 | 06 | 换手 164 GB、9 s、< 3%；0.5 → 745 s；16N/n ≤ 70 GB |
 | 07 | $$s \approx \lfloor(\text{gen} + \text{wait})/T_{sync}\rfloor$$；TIS min(w, 2)；3 份 logprob |
 | 08 | 8 万次执行；1300–1800 沙箱；prefill 160 vs 1600 s |
 | 09 | 十二步、四类进程、三条链路；TransferQueue |
-| 10 | 瀑布 100 − 48.1 − 24.2 − 14.5 ≈ 13%；数据 → 版本 → 异步 → 实现 |
+| 10 | 瀑布 100 − 48.0 − 24.2 − 14.5 ≈ 13%；数据 → 版本 → 异步 → 实现 |
 
 ---
 

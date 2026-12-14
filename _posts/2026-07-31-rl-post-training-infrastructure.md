@@ -198,7 +198,7 @@ flowchart TB
 
 | 对象 | 谁持有 | 在哪一侧 | 活多久 | 一步之间会不会换手 |
 |---|---|---|---|---|
-| 训练状态（bf16 参数 + 梯度 + fp32 主参数 + Adam 两个动量，每参数 16 字节） | 训练器（FSDP 或 Megatron） | 训练侧，按 DP / TP / PP 切片 | 整个作业 | **会**：共置下训练段搬进显存、生成段搬回 CPU（[《共置》](/colocated-trainer-and-rollout-engine-memory-handoff.html)） |
+| 训练状态（每参数 16 字节：verl 的 FSDP 默认 fp32 参数 + fp32 梯度 + Adam 两个动量；Megatron 是 bf16 参数加 fp32 主参数与 Adam 状态） | 训练器（FSDP 或 Megatron） | 训练侧，按 DP / TP / PP 切片 | 整个作业 | **会**：共置下训练段搬进显存、生成段搬回 CPU（[《共置》](/colocated-trainer-and-rollout-engine-memory-handoff.html)） |
 | 推理引擎的权重副本（bf16 或 FP8） | 推理引擎（vLLM 或 SGLang） | 推理侧，按推理 TP 切片 | 整个作业 | 不换手，但每步被整体覆写一次（[《权重同步》](/weight-sync-from-training-shards-to-inference-shards.html)） |
 | KV 池 | 推理引擎的块管理器 | 推理侧 | 整个作业；共置下每步被释放再重建 | **会**：生成段独占，训练段整块让出（[《共置》](/colocated-trainer-and-rollout-engine-memory-handoff.html)） |
 | 参考模型权重（算 KL 用） | ref worker | 训练侧 | 整个作业 | 常驻 CPU，要算 KL 时才搬上卡 |
@@ -283,7 +283,7 @@ Table: 一个 RL 作业跑起来后，一组 GPU 与它周边住着的九样东�
 - 分桶与流水：权重按 bucket 逐个 gather → 传输 → 加载，让三步重叠、并把峰值显存限制在一个 bucket；bucket 大小的选择；
 - **量化传输**：推理引擎用 FP8 / MXFP4 权重时，同步路径上要做在线量化——scale 怎么算、与推理侧的量化格式怎样对齐；
 - **增量同步**：每步只有一部分权重变化明显（LoRA 时更极端——只传 adapter）；verl 0.9 的 `delta_sharded` checkpoint engine 让每个训练 rank 只对自己的分片做字节 diff、只传变化的位置，报告 7B–72B 上比全量 NCCL 广播快 1.3–2.3 倍；
-- 一次同步多少秒：8B 的 16 GB 在 NVLink 内几秒、跨机 InfiniBand 几十秒；405B 的 810 GB、DeepSeek-V3 规格的 671B MoE 是分钟级——与步时间相比值不值、异步下同步频率怎么定；
+- 一次同步多少秒：8B 按 verl 的 FSDP 默认 fp32 发是 32 GB，NVLink 内一秒以内、跨机 InfiniBand 几秒；405B（Megatron，bf16）的 810 GB、DeepSeek-V3 规格的 671B MoE 是分钟级——与步时间相比值不值、异步下同步频率怎么定；
 - 正确性：同步中途推理引擎不能生成（或必须知道自己在用哪个版本）；MTP 草稿模型、LoRA 合并、量化 scale 这些"权重之外的权重"漏同步的后果。
 
 核心问题是：
@@ -406,7 +406,7 @@ Table: 一个 RL 作业跑起来后，一组 GPU 与它周边住着的九样东�
 
 核心问题是：
 
-> **一步在 verl 里走一整圈：一条样本从推理引擎进训练器，一个 bf16 参数从优化器更新完成到推理引擎用它生成下一个 token，各经过哪些函数、哪些进程、哪条链路？slime 和 AReaL 在这一圈的哪一段做了不同的选择？**
+> **一步在 verl 里走一整圈：一条样本从推理引擎进训练器，一个参数从优化器更新完成到推理引擎用它生成下一个 token，各经过哪些函数、哪些进程、哪条链路？slime 和 AReaL 在这一圈的哪一段做了不同的选择？**
 
 实践：在 8 卡上用 verl 跑一个小模型的 GRPO，打开 Ray dashboard 与 profiler，把一步的时间线对到本篇讲的每个函数上；把[《共置》](/colocated-trainer-and-rollout-engine-memory-handoff.html)、[《权重同步》](/weight-sync-from-training-shards-to-inference-shards.html)与[《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)量到的切换、同步、等待各落在时间线的哪一段标出来。
 
@@ -549,5 +549,5 @@ Table: 读者带着的十个问题各去哪一篇
 [^q4]: 单控制器加 worker 组（HybridFlow）。一个 driver 进程写算法流程，每一步是对某个 worker 组的一次调用；worker 组内部按 SPMD 跑分布式计算；资源池决定 worker 组落在哪些卡上，共置和分离的差别只在这一层。代价有两个：每次调用的参数和返回值经过控制器，每次调用是一个同步点。演进方向是控制面与数据面分离：样本离开 driver（verl v1 只传键），生成离开逐步驱动（server 模式与异步）。详见[《一步 RL 的结构》](/rl-step-anatomy-rollout-reward-train.html#三编程模型从多控制器到控制面与数据面分离)。
 [^q5]: 推理实例生成的样本以键值存进 TransferQueue 的存储单元；控制器调用 worker 组时只传 `KVBatchMeta`（键与标签），训练器的各个 rank、ref worker 等按键自取张量。8192 条 × 8K token 的样本是几百 MB 到几 GB，不随调用走；driver 自己只读回结果列，用来改名、算优势和指标。详见[《样本通路》](/rl-sample-path-transferqueue-and-replay-buffer.html)。
 [^q6]: 生成 $$B \times G \times \bar L = 512 \times 16 \times 8\text{K}$$，约 6700 万 token；KV 每 token 128 KiB、每条序列 prompt + 回答约 8.7K token，全部序列的 KV 是 9.33 TB，而 64 张 H100 的全部显存只有 5.1 TB，所以 rollout 必须分波：单实例并发约 92 条，64 个实例共 5900 条并发，8192 条序列分 1.4 波。详见[《负载画像》](/rl-step-ledger-flops-bytes-seconds.html#三字节账四份显存与放不下的-kv)。
-[^q7]: 按 64 张卡轮流做每一段算：生成 602 秒（吞吐 406 秒 + 长尾 196 秒）、参考与旧策略前向 72 秒、训练 136 秒，一步墙钟 810 秒，**生成 74%、训练 17%、前向 9%**。FLOP 上训练占一半、生成只占六分之一，时间却反过来，因为 decode 每步把整块 HBM 读一遍（约 36 毫秒），MFU 只有个位数，还有长尾。详见[《负载画像》](/rl-step-ledger-flops-bytes-seconds.html#四秒的账为什么生成占四分之三)。
+[^q7]: 按 64 张卡轮流做每一段算：生成 602 秒（吞吐 405.3 秒 + 长尾 196.4 秒）、参考与旧策略前向 72 秒、训练 136 秒，一步墙钟 810 秒，**生成 74%、训练 17%、前向 9%**。FLOP 上训练占一半、生成只占六分之一，时间却反过来，因为 decode 每步把整块 HBM 读一遍（约 36 毫秒），MFU 只有个位数，还有长尾。详见[《负载画像》](/rl-step-ledger-flops-bytes-seconds.html#四秒的账为什么生成占四分之三)。
 [^q8]: 全步 MFU = 一步总 FLOP ÷（卡数 × 峰值 × 一步墙钟）= $$6.80 \times 10^{18} / (64 \times 989 \times 10^{12} \times 810)$$ ≈ **13%**（生成阶段 4%、训练阶段 40%，按时间加权）；对话场景回答短，上限 29%。它是上限而不是估计：每段都按理想值算，没算任何等待与搬运。详见[《负载画像》](/rl-step-ledger-flops-bytes-seconds.html#5-一步的墙钟与全步-mfu)。

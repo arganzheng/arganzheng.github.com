@@ -66,7 +66,7 @@ flowchart TB
 | 账 | 怎么算 | 它决定什么 |
 |---|---|---|
 | FLOP 的账 | 生成 $$2N$$/token<br/>三个前向各 $$2N$$/token<br/>训练 $$6N$$/token（PPO 的价值模型再加 $$8N$$）<br/>GRPO 合计 ≈ $$12N \times$$ 一步的 token 数 | 算力这一侧的下界，也是全步 MFU 的分子 |
-| 字节的账 | 训练状态 $$16N$$<br/>参考模型 $$2N$$<br/>推理引擎的权重副本 $$2N$$<br/>KV cache = token 数 × 每 token KV<br/>再加激活 | 什么放得下、什么必须让路：加起来远超集群显存，所以 rollout 要分波、共置要切换 |
+| 字节的账 | 训练状态 $$16N$$<br/>参考模型 $$4N$$（fp32）<br/>推理引擎的权重副本 $$2N$$<br/>KV cache = token 数 × 每 token KV<br/>再加激活 | 什么放得下、什么必须让路：加起来远超集群显存，所以 rollout 要分波、共置要切换 |
 | 秒的账 | 生成 = decode 步数 × 每步读的字节 ÷ 带宽 + 长尾<br/>前向与训练 = FLOP ÷（卡数 × 峰值 × MFU）<br/>同步 = 字节 ÷ 链路带宽<br/>全步 MFU = 总 FLOP ÷（卡数 × 峰值 × 一步墙钟） | 三段的时间比例，也就是选形态与定配比的依据 |
 
 Table: 三本账：FLOP、字节、秒各怎么算、各决定什么
@@ -177,15 +177,15 @@ PPO 的重要性比需要 $$\log \pi_{old}$$——采样时策略的对数概率
 
 | 项 | 字节 | 8B 推理场景（64 卡） | 每卡（均分） |
 |---|---|---:|---:|
-| ① 训练状态（bf16 参数 + 梯度 + fp32 主参数 + Adam 两个矩） | $$16N$$ | 128.5 GB | 2.0 GB |
-| ② 参考模型（bf16，只前向） | $$2N$$ | 16.1 GB | 0.25 GB |
+| ① 训练状态（fp32 参数 + fp32 梯度 + Adam 两个矩） | $$16N$$ | 128.5 GB | 2.0 GB |
+| ② 参考模型（fp32，只前向） | $$4N$$ | 32.1 GB | 0.50 GB |
 | ③ 推理引擎的权重副本 | $$2N$$（FP8 则 $$N$$） | 16.1 GB / 实例 | 16.1 GB（TP = 1） |
 | ④ KV cache | $$T_{all} \times k_{kv}$$ | $$7.12 \times 10^7 \times 128$$ KiB = 9.33 TB | 146 GB——放不下 |
 | 激活（训练时） | 按 micro-batch 的 token 数，可重计算；与预训练同一公式 | | |
 
 Table: 一步里的四份显存
 
-①的 16 字节来自[《大规模训练工程》的《训练任务的状态解剖》](/training-state-anatomy-memory-and-mfu.html)；FSDP / ZeRO-3 把它均分到全部训练卡上，64 卡时每卡只有 2 GB——**训练状态在这个规模下不是问题**，问题是 ③ 和 ④。
+①的 16 字节来自[《大规模训练工程》的《训练任务的状态解剖》](/training-state-anatomy-memory-and-mfu.html)。verl v0.9.0 的 FSDP 引擎默认 `model_dtype: fp32`，参数本身就是 fp32、没有另一份主参数，16 字节拆成参数 4 + 梯度 4 + Adam 两个矩 8；参考模型同样按 fp32 加载，所以是 $$4N$$。bf16 只用在 all-gather 之后的计算上。FSDP / ZeRO-3 把它均分到全部训练卡上，64 卡时每卡只有 2 GB——**训练状态在这个规模下不是问题**，问题是 ③ 和 ④。
 
 ③ 是推理引擎自己持有的一份权重，与训练器的分片是两份独立的拷贝（布局不同、可能精度不同），同步 ② 就是刷新它。TP = 1 时每张卡上完整一份 16 GB；32B 模型 TP = 2 每卡 33 GB；DeepSeek-V3 FP8 671 GB 分到 32 张卡每卡 21 GB。
 
@@ -203,20 +203,20 @@ $$c = \left\lfloor \frac{t \cdot M (1 - 10\%) - \text{权重副本}}{(P + \bar L
 
 ### 3. 共置形态下的显存冲突
 
-把 ① ② ③ ④ 放在同一组卡上：训练时需要 ① + ② + 激活，生成时需要 ③ + ④。8B 场景每卡训练侧只要几 GB 加激活，推理侧要 16 GB 权重加尽量大的 KV 池——**两者加起来其实放得下**，但 KV 池要"尽量大"，训练的激活（一个 8K 序列的 micro-batch，FlashAttention 下每层约 $$34 \cdot s \cdot h$$ 字节，32 层 36 GB，重计算后几 GB）也要空间；32B 以上或 PPO（两套 16N）就真的放不下。于是共置形态在每段之间**切换显存归属**：生成前把训练状态 offload 到 CPU、释放激活、把 KV 池建满；训练前反过来。切换搬的字节数是每卡的 ① + ②，8B 场景 2.3 GB、PCIe 往返不到 1 秒；32B 场景 9 GB，几秒；DeepSeek-V3 规格 47 GB，接近 4 秒——与步时间相比都小，但它还带着 CUDA graph 重捕获、KV 池重分配、prefix cache 失效这些隐性代价，[《共置》](/colocated-trainer-and-rollout-engine-memory-handoff.html)专门讨论。
+把 ① ② ③ ④ 放在同一组卡上：训练时需要 ① + ② + 激活，生成时需要 ③ + ④。8B 场景每卡训练侧只要几 GB 加激活，推理侧要 16 GB 权重加尽量大的 KV 池——**两者加起来其实放得下**，但 KV 池要"尽量大"，训练的激活（一个 8K 序列的 micro-batch，FlashAttention 下每层约 $$34 \cdot s \cdot h$$ 字节，32 层 36 GB，重计算后几 GB）也要空间；32B 以上或 PPO（两套 16N）就真的放不下。于是共置形态在每段之间**切换显存归属**：生成前把训练状态 offload 到 CPU、释放激活、把 KV 池建满；训练前反过来。切换搬的字节数是每卡的 ① + ②，8B 场景 2.5 GB、PCIe 往返不到 1 秒；32B 场景 10 GB，不到 1 秒；DeepSeek-V3 规格 47 GB（Megatron 训练侧，参考模型 bf16），接近 4 秒——与步时间相比都小，但它还带着 CUDA graph 重捕获、KV 池重分配、prefix cache 失效这些隐性代价，[《共置》](/colocated-trainer-and-rollout-engine-memory-handoff.html)专门讨论。
 
 ![8B、64 卡共置：同一张 H100 在生成段与训练段的显存](/img/in-post/rl-step-anatomy-gpu-memory-two-phases.svg)
 
 **说明**：
 
 1. 生成段整张卡是满的：保留 8 GB、推理权重 16.1 GB，剩下 55.9 GB 全部给 KV 池，一个实例并发约 92 条。
-2. 训练段只多出 ① 2.0 GB、② 0.25 GB 和几 GB 激活，大半张卡空着。8B 场景要切换，是因为 KV 池要尽量大，训练状态本身并不大。
-3. 切换时搬的只有 ① + ②，每卡 2.3 GB：生成前搬到主机内存，训练前搬回，PCIe 往返不到 1 秒。KV 池和激活不搬，只释放和重建。
+2. 训练段只多出 ① 2.0 GB、② 0.5 GB 和几 GB 激活，大半张卡空着。8B 场景要切换，是因为 KV 池要尽量大，训练状态本身并不大。
+3. 切换时搬的只有 ① + ②，每卡 2.5 GB：生成前搬到主机内存，训练前搬回，PCIe 往返不到 1 秒。KV 池和激活不搬，只释放和重建。
 4. KV 池建满也只装得下 92 条：64 张卡共 5900 条并发，8192 条序列要分 1.4 波。
 
 ### 4. 分离形态下的显存
 
-rollout 与训练在不同的卡上，各自的显存只放自己的东西：推理池全部给 ③ + ④，训练池全部给 ① + ② + 激活。代价是两个池的大小要事先定（[《系统形态》](/rl-system-topologies-colocate-disaggregate-async.html)），以及同步 ② 要跨机器搬 $$2N$$ 字节（[《权重同步》](/weight-sync-from-training-shards-to-inference-shards.html)）。
+rollout 与训练在不同的卡上，各自的显存只放自己的东西：推理池全部给 ③ + ④，训练池全部给 ① + ② + 激活。代价是两个池的大小要事先定（[《系统形态》](/rl-system-topologies-colocate-disaggregate-async.html)），以及同步 ② 要跨机器搬 $$4N$$ 字节（verl 的 FSDP 训练侧默认按 fp32 发，[《权重同步》](/weight-sync-from-training-shards-to-inference-shards.html)）。
 
 ## 四、秒的账：为什么生成占四分之三
 
@@ -234,7 +234,7 @@ $$t_{step} = \frac{\text{权重副本} + c \cdot (P + \bar L/2) \cdot k_{kv}}{t 
 
 ### 2. 吞吐时间与长尾
 
-生成的总时间由两部分组成。**吞吐部分**：$$T_{resp} / (\text{实例数} \times c)$$ 个 decode 步，每步 $$t_{step}$$；8B 推理场景 $$6.71 \times 10^7 / (64 \times 92) = 11400$$ 步 × 35.6 毫秒 = 406 秒。**长尾部分**：最后一波里最长的回答要一直生成到 $$L_{max}$$，此时同批的其他序列早已结束，并发很低，每步只读权重（8 毫秒）；多走的 $$L_{max} - \bar L = 24576$$ 步是 196 秒——**长尾占了生成时间的三分之一**，而这段时间里 64 张卡只在为几条序列服务。
+生成的总时间由两部分组成。**吞吐部分**：$$T_{resp} / (\text{实例数} \times c)$$ 个 decode 步，每步 $$t_{step}$$；8B 推理场景 $$6.71 \times 10^7 / (64 \times 92) = 11398$$ 步 × 35.56 毫秒 = 405.3 秒。**长尾部分**：最后一波里最长的回答要一直生成到 $$L_{max}$$，此时同批的其他序列早已结束，并发很低，每步只读权重（7.99 毫秒）；多走的 $$L_{max} - \bar L = 24576$$ 步是 196.4 秒——**长尾占了生成时间的三分之一**，而这段时间里 64 张卡只在为几条序列服务。
 
 {% include anim.html name="rl-step-ledger-flops-bytes-seconds-tail-steps" title="连续批处理下吞吐段与长尾段的逐步演示（缩小为 1 个实例、4 个并发槽、10 条回答）" %}
 
@@ -246,7 +246,7 @@ $$t_{step} = \frac{\text{权重副本} + c \cdot (P + \bar L/2) \cdot k_{kv}}{t 
 
 ### 4. 两次同步
 
-共置形态的显存切换：每卡的训练状态 + 参考权重经 PCIe（25 GB/s）出去再回来，8B 场景 $$2 \times 2.3 \text{ GB} / 25 \text{ GB/s} = 0.2$$ 秒。权重同步：$$2N = 16$$ GB 广播到全部推理实例，跨机按一条 400 Gb/s 链路的有效带宽 50 GB/s 算 0.3 秒（NVLink 内更快；DeepSeek-V3 规格 1.34 TB 是 27 秒——[《权重同步》](/weight-sync-from-training-shards-to-inference-shards.html)的主题）。在同步形态下这两项都不是主要开销；异步形态下同步频率与方式会变，[《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)再算。
+共置形态的显存切换：每卡的训练状态 + 参考权重经 PCIe（25 GB/s）出去再回来，8B 场景 $$2 \times 2.5 \text{ GB} / 25 \text{ GB/s} = 0.2$$ 秒。权重同步：verl 的 FSDP 训练侧按 fp32 原样发送，$$4N = 32$$ GB 广播到全部推理实例，跨机按一条 400 Gb/s 链路的有效带宽 50 GB/s 算 0.6 秒（NVLink 内更快；DeepSeek-V3 规格走 Megatron，bf16 的 1.34 TB 是 27 秒——[《权重同步》](/weight-sync-from-training-shards-to-inference-shards.html)的主题）。在同步形态下这两项都不是主要开销；异步形态下同步频率与方式会变，[《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)再算。
 
 ### 5. 一步的墙钟与全步 MFU
 
@@ -254,12 +254,12 @@ $$t_{step} = \frac{\text{权重副本} + c \cdot (P + \bar L/2) \cdot k_{kv}}{t 
 
 | 阶段 | 时间 | 占比 |
 |---|---|---|
-| 生成（吞吐 406 s + 长尾 196 s） | 602 s | 74% |
+| 生成（吞吐 405.3 s + 长尾 196.4 s） | 602 s | 74% |
 | prompt prefill | 0.1 s | 0% |
 | 参考 + 旧策略前向 | 72 s | 9% |
 | 训练 | 136 s | 17% |
 | 显存切换 | 0.2 s | 0% |
-| 权重同步 | 0.3 s | 0% |
+| 权重同步 | 0.6 s | 0% |
 | 一步墙钟 | 810 s |  |
 
 Table: 8B 推理场景（64 张 H100）一步的五段时间与占比
@@ -272,9 +272,9 @@ Table: 8B 推理场景（64 张 H100）一步的五段时间与占比
 
 | 场景 | 一步墙钟 | 生成占比 | 全步 MFU | 每卡 decode token/s |
 |---|---:|---:|---:|---:|
-| 8B 对话（$$B = 512$$、$$G = 8$$、$$\bar L = 1\text{K}$$） | 111 s | 42% | 29% | 11900 |
+| 8B 对话（$$B = 512$$、$$G = 8$$、$$\bar L = 1\text{K}$$） | 112 s | 42% | 29% | 11900 |
 | 8B 推理（$$B = 512$$、$$G = 16$$、$$\bar L = 8\text{K}$$） | 810 s | 74% | 13% | 2600 |
-| 32B 推理（TP = 2） | 2407 s | 65% | 18% | 900 |
+| 32B 推理（TP = 2） | 2409 s | 65% | 18% | 900 |
 | DeepSeek-V3 推理（256 卡） | 654 s | 59% | 19% | 2100 |
 
 Table: 四个场景的墙钟与全步 MFU
@@ -367,8 +367,8 @@ def ledger(m: ModelSpec, c: RLConfig, hw: Hardware):
     f_critic = 8 * Na * all_tokens if c.ppo else 0.0
     f_total = f_gen + f_prefill + f_ref + f_old + f_rm + f_train + f_critic
 
-    # --- 显存（bf16 权重 2 字节/参数；训练状态 16 字节/参数，FSDP 均分到全部卡）---
-    w_bytes = 2 * Nt
+    # --- 显存（训练器参数 fp32 4 字节/参数；训练状态 16 字节/参数，FSDP 均分到全部卡）---
+    w_bytes = m.train_dtype_bytes * Nt          # 参考模型与权重同步都按训练器参数的精度
     train_state = 16 * Nt
     per_gpu_train = train_state / c.gpus
     per_gpu_ref = w_bytes / c.gpus
@@ -404,6 +404,8 @@ def ledger(m: ModelSpec, c: RLConfig, hw: Hardware):
     ...
 ```
 
+`m.train_dtype_bytes` 是 `ModelSpec` 里训练器参数的字节数：8B、32B 按 verl 的 FSDP 引擎默认的 fp32 取 4，DeepSeek-V3 规格走 Megatron 取 2；参考模型与权重同步的字节都按它算。
+
 不带参数运行打印四个内置场景，本篇第四章的表就是从这里来的。8B 推理场景的完整输出：
 
 ```text title="python rl_ledger.py --model 8b --profile reasoning 的输出"
@@ -418,16 +420,16 @@ $ python rl_ledger.py --model 8b --profile reasoning
      策略训练 6N             3.43 EFLOP    50.5%
      合计                  6.80 EFLOP   = 11.9 N 每 token
   -- 显存
-     bf16 权重  16.06 GB   训练状态(16/参数) 128.48 GB   -> 每卡：训练   2.01 GB + 参考 250.94 MB + 推理权重副本  16.06 GB
+     训练器权重  32.12 GB   训练状态(16/参数) 128.48 GB   -> 每卡：训练   2.01 GB + 参考 501.88 MB + 推理权重副本  16.06 GB
      KV cache 全部序列   9.33 TB（128 KiB/token）   集群显存   5.12 TB   -> 64 个实例 × 并发 92，分 1.4 波
   -- 时间（秒）
-     生成（含长尾 196s）             601.7    74.3%
+     生成（含长尾 196s）             601.7    74.2%
      prompt prefill             0.1     0.0%
      参考/旧策略/RM 前向              72.3     8.9%
      训练                       135.5    16.7%
      显存切换（共置）                   0.2     0.0%
-     权重同步                       0.3     0.0%
-     一步墙钟                     810.1   decode 步 35.6 ms，每卡 2587 token/s，decode MFU 2.8%
+     权重同步                       0.6     0.1%
+     一步墙钟                     810.4   decode 步 35.6 ms，每卡 2587 token/s，decode MFU 2.8%
   -- 全步 MFU 13.3%   (  6.80 EFLOP / (64 GPU × 810 s × 989.00 TFLOPS))
 ```
 
@@ -438,10 +440,10 @@ $ python rl_ledger.py --model 8b --profile reasoning
 | 基线 GRPO，64 卡 | 6.80 E | 9.3 TB / 1.4 | 602 | 136 | 810 | 74% | 13.3% |
 | `--ppo`（加价值模型） | 11.37 E | 9.3 TB / 1.4 | 602 | 316 | 991 | 61% | 18.1% |
 | `--no-recompute`（不重算旧策略） | 5.66 E | 9.3 TB / 1.4 | 602 | 136 | 774 | 78% | 11.5% |
-| `--G 32`（每题 32 条） | 13.60 E | 18.7 TB / 2.8 | 1007 | 271 | 1423 | 71% | 15.1% |
+| `--G 32`（每题 32 条） | 13.60 E | 18.7 TB / 2.8 | 1007 | 271 | 1424 | 71% | 15.1% |
 | `--L 16384`（回答长一倍） | 13.27 E | 18.1 TB / 2.6 | 1662 | 263 | 2066 | 80% | 10.1% |
-| `--gpus 128`（卡数翻倍） | 6.80 E | 9.3 TB / 1.0 | 419 | 68 | 523 | 80% | 10.3% |
-| `--gpus 32`（卡数减半） | 6.80 E | 9.3 TB / 2.8 | 1007 | 271 | 1423 | 71% | 15.1% |
+| `--gpus 128`（卡数翻倍） | 6.80 E | 9.3 TB / 1.0 | 419 | 68 | 524 | 80% | 10.3% |
+| `--gpus 32`（卡数减半） | 6.80 E | 9.3 TB / 2.8 | 1007 | 271 | 1424 | 71% | 15.1% |
 
 Table: rl_ledger.py 改一个参数看账怎么变
 
@@ -449,8 +451,8 @@ Table: rl_ledger.py 改一个参数看账怎么变
 
 - **PPO 的 MFU 反而更高**（13.3% → 18.1%）：价值模型多出的 4.6 EFLOP 全落在训练段，训练是 compute-bound、MFU 0.4，把全步的平均拉上去了。但墙钟多 22%——MFU 高不等于快，它只说明多出来的活是"好算的活"。反过来，`--no-recompute` 省下 1.1 EFLOP、墙钟少 4.5%，MFU 却降到 11.5%：去掉的是高 MFU 的前向。**看 RL 系统的效率要看墙钟，全步 MFU 只是分母的注脚。**
 - **G 翻倍与卡数减半是同一张账**（两行数字几乎相同）：都是"每张卡要生成的 token 数翻倍"，生成从 1.4 波变 2.8 波。差别在训练状态每卡 2 GB → 4 GB，8B 不构成问题，70B 就是另一回事。
-- **回答长一倍比 G 翻倍贵得多**（2066 秒 vs 1423 秒，FLOP 却几乎一样）：token 数相同，但每条序列的 KV 翻倍、单实例并发从 92 掉到 49，decode 每步喷出的 token 少一半——这就是第四章说的"每步读一遍 HBM，序列越长每步分到的 token 越少"。回答长度是所有参数里对墙钟最敏感的一个，而它在训练中会自己涨。
-- **卡数翻倍墙钟只降 35%**（810 → 523 秒）：吞吐部分随卡数线性缩短，长尾 196 秒一秒不少——它取决于最长那条序列的长度，不取决于卡数。128 卡时长尾占生成时间的 47%，再加卡就是给长尾陪跑。这是[《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)「部分 rollout」要解决的问题，也是这张账里**唯一不能用钱买的项**。
+- **回答长一倍比 G 翻倍贵得多**（2066 秒 vs 1424 秒，FLOP 却几乎一样）：token 数相同，但每条序列的 KV 翻倍、单实例并发从 92 掉到 49，decode 每步喷出的 token 少一半——这就是第四章说的"每步读一遍 HBM，序列越长每步分到的 token 越少"。回答长度是所有参数里对墙钟最敏感的一个，而它在训练中会自己涨。
+- **卡数翻倍墙钟只降 35%**（810 → 524 秒）：吞吐部分随卡数线性缩短，长尾 196 秒一秒不少——它取决于最长那条序列的长度，不取决于卡数。128 卡时长尾占生成时间的 47%，再加卡就是给长尾陪跑。这是[《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)「部分 rollout」要解决的问题，也是这张账里**唯一不能用钱买的项**。
 - MoE 场景（`--model dsv3 --tp 32 --gpus 256`）见第四章第 5 节的四场景表与第五章第 3 节：FLOP 按激活参数算、字节按全部参数算，两本账脱钩。
 
 几点补充：
@@ -528,7 +530,7 @@ Table: 本篇公式速查
 
    <details markdown="1"><summary>答案</summary>
 
-   最后一批最长的回答（$$L_{max} - \bar L$$ 步）在几乎空的 GPU 上独自 decode，每步读权重却只产几个 token；由回答长度分布的尾部决定，与卡数无关——加卡只缩短吞吐部分（406 s），长尾 196 s 不动，所以收益递减。
+   最后一批最长的回答（$$L_{max} - \bar L$$ 步）在几乎空的 GPU 上独自 decode，每步读权重却只产几个 token；由回答长度分布的尾部决定，与卡数无关——加卡只缩短吞吐部分（405.3 s），长尾 196 s 不动，所以收益递减。
 
    </details>
 
