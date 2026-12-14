@@ -1006,6 +1006,34 @@ kernel 不在弃用政策覆盖范围内，可以一次删掉；用户可见的�
 PyTorch 删 ATen 算子要在兼容性 allowlist 里加带日期的豁免，core 算子不能豁免。
 </aside>
 
+<!-- v -->
+
+### 新 IR 算子交了什么：#36823
+
+![PR #36823 往 IR 登记表里加的条目（vLLM）](/img/in-post/operator-admission-and-lifecycle-ir-admission.svg){: style="max-height: 420px"}
+
+- 参考实现、容忍度例外、输入生成器、配置字段、测试，一个 PR 交齐
+
+<aside class="notes" markdown="1">
+`fused_add_rms_norm` 2026-05-02（UTC）随 #36823 进入：参考实现、fp16 容忍度例外（atol 1e-2、rtol 2e-3）、输入生成器都在 `vllm/ir/ops/layernorm.py`；`IrOpPriorityConfig` 加字段；`tests/kernels/ir/test_layernorm.py` 加注册矩阵和 4 个测试；4 个 provider；CUDA 默认表与 `rms_norm` 相同。
+44 个文件，19 个没有 CODEOWNERS；作者是 `/vllm/ir` 唯一负责人，批准来自 zou3519（`/vllm/compilation`）和 xinyu-intel。
+最常被打回：DCO 签名、pre-commit、没人 `/ci run`、为过 `test_impls` 放宽容忍度。
+</aside>
+
+<!-- v -->
+
+### 弃用的实际节奏
+
+![vLLM 弃用政策与两次实际弃用的版本时间线](/img/in-post/operator-admission-and-lifecycle-deprecation-timeline.svg){: style="max-height: 440px"}
+
+**gptq_marlin_24 两个版本后删除；环境变量改名当版就失效**
+
+<aside class="notes" markdown="1">
+`gptq_marlin_24`：2024-05 #4790 准入（v0.4.3）；2026-01-08 #31688 进入 `DEPRECATED_QUANTIZATION_METHODS`，v0.14、v0.15 默认报错，`--allow-deprecated-quantization` 可重开；#32688 删除，随 v0.16.0。没有替代 kernel，迁移就是换模型。
+删除 PR 20 个文件，按名字 `git grep` 只找到 11 个；`_custom_ops.py` 的条件块里还有另外 9 个算子的 Fake 实现，要挪走而不是整块删。
+PyTorch `torch.cholesky`：v1.9 起警告里写好替换写法（`torch.linalg.cholesky(A).mH`），v2.14.0 删除，留一个只会报错的同名函数，allowlist 两条永久豁免。
+</aside>
+
 ---
 
 ## 13 · 算子在库之间的流动
@@ -1037,6 +1065,41 @@ PagedAttention 走完三步（2026-07-02 删除 1472 行，ROCm 的一份还在�
 分支里装的是 vLLM 持续要改的：上游没有的参数（`cp_world_size`、`s_aux`、`fa_version`）、自己的 CMake 与包名、stable ABI 绑定；一年 32 次改钉的提交、3 次回滚。
 DeepGEMM vLLM 不改，钉上游 `nv_dev` 的一个提交，代价是按 Python 版本构建、ABI 白名单、兼容层。SGLang 对 DeepGEMM 做了相反选择：维护 TVM FFI 绑定的分支。
 误区：「库里有了就算下沉了」——引擎没删自己的那份，负担没转移；「钉上游没有代价」。
+</aside>
+
+<!-- v -->
+
+### 新旧实现并存：按编译区间分工
+
+![vLLM v0.28.0 里新旧两份实现并存的数据结构：编译区间与每个区间的图（H100，Llama 3 8B）](/img/in-post/operators-flowing-between-libraries-ranges.svg){: style="max-height: 440px"}
+
+**两卡默认配置只有一个区间，全部融合**
+
+<aside class="notes" markdown="1">
+上限 64 MiB ÷ 8 KiB = 8192 个 token，正好等于 H100 上 `vllm serve` 默认的 `max_num_batched_tokens`，`_set_compile_ranges` 只在「小于」时加切点。四卡时 2 MiB 折合 256 个 token，切出不融合的 `Range(257, 8192)`。
+FlashInfer 接过 kernel 也接过状态：`trtllm` 后端每张卡约 512 MiB 工作区（128 MiB buffer + 3 × 128 MiB lamport + 2 KiB 标志位），进程组只在创建时用一次。
+</aside>
+
+<!-- v -->
+
+### 一次迁移的五步与三类坑
+
+| 步骤 | vLLM 的做法（融合 all-reduce） |
+|---|---|
+| 接口适配 | 注册自定义算子 + fake 实现，原地语义对齐 |
+| 双实现对拍 | `assert_close` 1e-2 + 替换次数 65 + 基准 |
+| 切换开关 | `fuse_allreduce_rms` 三态，`-O2` 给默认 |
+| 删除旧实现 | 还没到：旧 kernel 仍是别的配置的主实现 |
+
+Table: 迁移五步（判断何时迁之后）
+
+**先关开关二分新旧路径，再查版本和替换次数**
+
+<aside class="notes" markdown="1">
+数值不一致：#43103（2026-05-20）让 16 个 token 以内提前发 PDL 完成信号，one-shot 读到未写完的 lamport 缓冲区出 NaN；#45448（06-18）改回，29 天，只改适配层一个参数。
+版本错配：旧 FlashInfer 没有统一接口，导入探测失败，pass 只打 warning 不融合；`mnnvl` 默认后端依赖 FlashInfer 0.6.12 起的修复。
+静默回退：工作区建不起来时整体停用；用 DEBUG 日志数 `Replaced 65 patterns`。TP+DP、TP+PP 下这个融合已知是坏的（#34458、#35426）。
+对拍只比数值不数替换，pattern 一处没匹配上时测试照样通过。
 </aside>
 
 ---

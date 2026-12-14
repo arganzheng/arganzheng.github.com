@@ -33,17 +33,17 @@ flowchart TB
     C2["<b>五个状态与关口（第二章）</b><br/>• 提议、实验、默认、弃用、删除<br/>• 贯穿例子的时间线"]
     subgraph GI["进入（第三到五章）"]
         direction TB
-        C3["<b>进入 vLLM（第三章）</b><br/>• IR 算子要交的五样东西<br/>• provider 合入前的自动检查<br/>• 基准不是关口"]
+        C3["<b>进入 vLLM（第三章）</b><br/>• IR 算子要交的五样东西：#36823<br/>• provider 合入前的自动检查<br/>• 基准不是关口<br/>• 最常被打回的问题"]
         C4["<b>进入 PyTorch（第四章）</b><br/>• 一条 native_functions.yaml 条目牵动的文件<br/>• core 标签与稳定算子集<br/>• 只加实现：torch._native 覆盖"]
-        C5["<b>评审与签字（第五章）</b><br/>• CODEOWNERS 与 merge_rules<br/>• 正确性由测试签，性能靠人"]
+        C5["<b>评审与签字（第五章）</b><br/>• CODEOWNERS 与 merge_rules<br/>• 正确性由测试签，性能靠人<br/>• #36823 由谁批准"]
         C3 -- "合入要有人批准" --> C5
         C4 -- "合入要有人批准" --> C5
     end
-    C6["<b>从实验到默认（第六章）</b><br/>• 注册了但默认不选的实现<br/>• 默认表与优化级别"]
+    C6["<b>从实验到默认（第六章）</b><br/>• 注册了但默认不选的实现<br/>• 确认实验实现真的被用上<br/>• 默认表与优化级别"]
     subgraph GO["退出（第七、八章）"]
         direction TB
-        C7["<b>弃用（第七章）</b><br/>• vLLM 的三段式弃用政策<br/>• PyTorch 的兼容性检查与 allowlist"]
-        C8["<b>删除（第八章）</b><br/>• PagedAttention：沿引用链拆<br/>• named tensor：公共接口的删除<br/>• 贯穿例子什么时候能删"]
+        C7["<b>弃用（第七章）</b><br/>• vLLM 的三段式弃用政策<br/>• gptq_marlin_24：两个版本后删除<br/>• PyTorch 的兼容性检查与 allowlist<br/>• torch.cholesky：警告里写好迁移"]
+        C8["<b>删除（第八章）</b><br/>• PagedAttention：沿引用链拆<br/>• gptq_marlin_24：准入与删除的文件对照<br/>• named tensor：公共接口的删除<br/>• 贯穿例子什么时候能删"]
         C7 -- "没有调用者之后" --> C8
     end
     C2 -- "进入引擎内部接口" --> C3
@@ -63,24 +63,24 @@ flowchart TB
 **说明**：
 
 - **五个状态与关口**：提议、实验、默认、弃用、删除，每个状态的关口和产物，以及贯穿例子的时间线；后面每章展开其中一段（[第二章](#二五个状态与关口)）。
-- **进入 ① vLLM**：引擎内部接口：IR 算子要交的五样东西，provider 合入前的自动检查（[第三章](#三进入-vllmir-算子provider-与-kernel)）。
+- **进入 ① vLLM**：引擎内部接口：IR 算子要交的五样东西（以 PR #36823 为例），provider 合入前的自动检查，准入时最常被打回的问题（[第三章](#三进入-vllmir-算子provider-与-kernel)）。
 - **进入 ② PyTorch**：公共接口：一条 `native_functions.yaml` 条目牵动的文件，core 标签与稳定算子集（[第四章](#四进入-pytorch一条-native_functionsyaml-条目)）。
-- **进入 ③ 评审与签字**：谁批准合入：`CODEOWNERS` 与 `merge_rules`，正确性由测试签，性能靠人（[第五章](#五评审与签字)）。
+- **进入 ③ 评审与签字**：谁批准合入：`CODEOWNERS` 与 `merge_rules`，正确性由测试签，性能靠人；#36823 实际由谁批准（[第五章](#五评审与签字)）。
 - **从实验到默认**：注册了不等于被选中，进默认表要另外的证据（[第六章](#六从实验到默认)）。
-- **退出 ① 弃用**：用户能看到的开关先移出默认，再按版本逐步删掉（[第七章](#七弃用先移出默认再按版本删开关)）。
-- **退出 ② 删除**：内部的 kernel 在没有调用者之后沿引用链倒着拆，一次删掉（[第八章](#八删除沿引用链倒着拆)）。
+- **退出 ① 弃用**：用户能看到的开关先移出默认，再按版本逐步删掉；量化方案 `gptq_marlin_24` 和 `torch.cholesky` 两次走完的弃用（[第七章](#七弃用先移出默认再按版本删开关)）。
+- **退出 ② 删除**：内部的 kernel 在没有调用者之后沿引用链倒着拆，一次删掉；`gptq_marlin_24` 准入与删除改动的文件逐项对照（[第八章](#八删除沿引用链倒着拆)）。
 
 | 章 | 主题 | 内容 |
 |---|---|---|
-| 二 | 五个状态与关口 | 状态链与每个状态的产物<br/>两个项目的「稳定集合」<br/>贯穿例子的时间线 |
-| 三 | 进入 vLLM | IR 算子要交的五样东西<br/>provider 合入前的检查<br/>C++ kernel 的要求<br/>基准为什么不是关口<br/>#9138 交了什么 |
+| 二 | 五个状态与关口 | 状态链与每个状态的产物<br/>五个状态的真实例子<br/>两个项目的「稳定集合」<br/>贯穿例子的时间线 |
+| 三 | 进入 vLLM | IR 算子要交的五样东西（#36823）<br/>provider 合入前的检查<br/>C++ kernel 的要求<br/>基准为什么不是关口<br/>#9138 交了什么<br/>最常被打回的问题 |
 | 四 | 进入 PyTorch | 一个新 ATen 算子牵动的文件<br/>core 标签<br/>`torch._native` 覆盖 |
-| 五 | 评审与签字 | vLLM 的 CODEOWNERS<br/>PyTorch 的 merge_rules<br/>对照三条组织边界 |
-| 六 | 从实验到默认 | 注册了但默认不选<br/>默认由平台和优化级别给出<br/>贯穿例子的启用条件 |
-| 七 | 弃用 | vLLM 的弃用政策与一次改名<br/>PyTorch 的兼容性检查与 allowlist |
-| 八 | 删除 | PagedAttention<br/>named tensor<br/>贯穿例子什么时候能删<br/>练习 |
+| 五 | 评审与签字 | vLLM 的 CODEOWNERS<br/>PyTorch 的 merge_rules<br/>对照三条组织边界<br/>#36823 的签字 |
+| 六 | 从实验到默认 | 注册了但默认不选<br/>确认实验实现被用上<br/>默认由平台和优化级别给出<br/>贯穿例子的启用条件 |
+| 七 | 弃用 | vLLM 的弃用政策与一次改名<br/>gptq_marlin_24 的弃用<br/>PyTorch 的兼容性检查与 allowlist<br/>torch.cholesky 的弃用与删除 |
+| 八 | 删除 | PagedAttention<br/>gptq_marlin_24 的文件对照<br/>named tensor<br/>贯穿例子什么时候能删<br/>练习 |
 | 九 | 本文小结 |  |
-| 十 | 自测 | 6 道题 |
+| 十 | 自测 | 8 道题 |
 
 Table: 本文的章节安排
 
@@ -102,6 +102,23 @@ Table: 本文的章节安排
 - 左侧的虚线：一个实现可以一直停在实验，最后没进默认就删掉。
 
 **关口越往后越少自动化**：实验这一关几乎全是自动的（注册时的检查、参数化的测试），进默认要看基准、要人批准，弃用和删除则主要靠政策文档和人的判断。
+
+五个状态在 vLLM v0.28.0 里都能找到真实的成员，本文后面会逐个讲到：
+
+| 状态 | 例子 | 怎样判断它在这个状态 | 本文哪里讲 |
+|---|---|---|---|
+| 提议 | 新模型里用 PyTorch 原语写的 RMSNorm（每个 IR 算子的 `native` 实现都是这样来的） | 只在模型文件里，没有 schema | 第三章第 1 节 |
+| 实验 | `rms_norm` 的 `oink` provider | 已注册；CUDA 的默认表里没有它，要写 `--ir-op-priority.rms_norm=oink` | 第六章第 1 节 |
+| 默认 | `rms_norm` 的 `vllm_c` provider | CUDA 不开编译时默认表是 `[vllm_c, native]` | 第六章第 2 节 |
+| 弃用 | 量化方案 `fbgemm_fp8`、`fp_quant` | 在 `DEPRECATED_QUANTIZATION_METHODS` 里，不加 `--allow-deprecated-quantization` 就报错 | 第七章第 3 节 |
+| 删除 | 量化方案 `gptq_marlin_24` 和它的 CUDA kernel | v0.16.0 起仓库里没有了 | 第七章第 3 节、第八章第 2 节 |
+
+Table: 五个状态在 vLLM v0.28.0 里的例子
+
+**说明**：
+
+- 状态属于「一个实现」，不属于「一个算子」：同一个 `rms_norm`，`native` 是兜底，`vllm_c` 在默认表里，`oink` 停在实验；
+- 弃用和删除的例子都是量化方案：量化方案由部署者写在命令行上（`--quantization`），或者从模型的 `config.json` 自动识别，部署者看得见、选得到，属于弃用政策要保护的东西；单个 kernel 部署者选不到，删除时不走弃用流水线（第七章第 1 节）。一个量化方案背后通常是一族专用 kernel，**方案退场，kernel 跟着退场**。
 
 ### 2. 两个项目的「稳定集合」
 
@@ -148,6 +165,68 @@ vLLM v0.28.0 里，一个新算子有两种进入方式：作为 IR 算子（`vl
 | 算子测试 | `tests/kernels/ir/test_<算子>.py` | CI 的「vLLM IR Tests」步骤 |
 
 Table: 新增一个 vLLM IR 算子要交的五样东西（v0.28.0）
+
+**例子**：`fused_add_rms_norm`（先把残差加到输入上，再做 RMSNorm，返回归一化结果和新的残差）是 v0.28.0 里第二个 IR 算子，由 PR #36823「[vLLM IR] 2/N fused_add_rms_norm and maybe_inplace overload」在 2026-05-02（UTC）合入。它对应的 CUDA kernel `torch.ops._C.fused_add_rms_norm` 早就有了，这个 PR 做的是把它纳入 IR，所以五样东西交得很完整。前三样在同一个文件里：
+
+```python title="vllm/ir/ops/layernorm.py：fused_add_rms_norm 的参考实现、容忍度例外与输入生成器（v0.28.0）"
+# !ref adm-op
+@register_op(allow_inplace=True)
+def fused_add_rms_norm(
+    x: Tensor,
+    x_residual: Tensor,
+    weight: Tensor | None,
+    epsilon: float,
+    variance_size: int | None = None,
+) -> tuple[Tensor, Tensor]:
+    """Fused add and weighted root-mean-square layer normalization"""
+    orig_dtype = x.dtype
+    x = x.to(torch.float32)
+    x = x + x_residual.to(torch.float32)
+    x_residual = x.to(orig_dtype)
+
+    x_var = x if variance_size is None else x[..., :variance_size]
+    variance = x_var.pow(2).mean(dim=-1, keepdim=True)
+    x = x * torch.rsqrt(variance + epsilon)
+    if weight is not None:
+        x = x.to(weight.dtype) * weight
+    return x.to(orig_dtype), x_residual
+
+
+# !ref adm-tol +1
+# fused_add_rms_norm has similar rounding error accumulation as rms_norm
+fused_add_rms_norm.override_tolerance(torch.float16, atol=1e-2, rtol=2e-3)
+
+
+# !ref adm-gen
+@fused_add_rms_norm.register_input_generator
+def _fused_add_rms_norm_input_generator(
+    num_tokens: int,
+    hidden_size: int,
+    dtype: torch.dtype,
+    epsilon: float = 1e-5,
+    device: torch.device | str | None = None,
+) -> tuple:
+    x = torch.randn(num_tokens, hidden_size, dtype=dtype, device=device)
+    x_residual = torch.randn(num_tokens, hidden_size, dtype=dtype, device=device)
+    weight = torch.randn(hidden_size, dtype=dtype, device=device)
+    return x, x_residual, weight, epsilon
+```
+
+**说明**：
+
+- [参考实现](#adm-op)全程在 fp32 里算，最后才转回输入的类型。它的函数签名就是这个算子的契约：`register_op` 用它推出 schema，以后每个 provider 都要逐字相同；`allow_inplace=True` 允许 provider 直接改写 `x` 和 `x_residual` 的内存，省两次输出分配；
+- [容忍度例外](#adm-tol)只放宽了 fp16。默认表（`vllm/ir/tolerances.py` 的 `DEFAULT_TOLERANCES`）里 fp16 是 `atol=1e-3, rtol=1e-3`，`rms_norm` 那一处的注释写明了理由：形状大到 32768×16384 时，规约的舍入误差让几百万个元素里有几个超出默认容忍度。**放宽容忍度要写理由**，评审的人会问；
+- [输入生成器](#adm-gen)只管造一组合法输入，形状由调用者给：测试用小形状，基准用 `benchmarks/kernels/ir/shapes.py` 的形状表。
+
+后两样在别的文件里，各是几行：`vllm/config/kernel.py` 的 `IrOpPriorityConfig` 加一个字段 `fused_add_rms_norm: list[str]`；`tests/kernels/ir/test_layernorm.py` 加 `test_fused_add_rms_norm_registration` 和 `TestFusedAddRMSNorm` 类（4 个测试：参考实现自身的语义、与 `native` 比对、原地修改的语义、`opcheck`）。同一个 PR 还给 4 个 provider（`vllm_c`、`aiter`、`oink`、`xpu_kernels`）各注册了实现，在 CUDA 平台的默认表里给它和 `rms_norm` 同样的顺序。这些登记落到运行时的几张表里是这样：
+
+![PR #36823 往 IR 登记表里加的条目（vLLM）](/img/in-post/operator-admission-and-lifecycle-ir-admission.svg)
+
+**说明**：
+
+- `IrOp.registry` 是一个类变量字典，键是算子名。`@register_op` 在模块导入时往里加一项；**后面所有「遍历全部算子」的检查（输入生成器、基准）都从这张表出发**，所以新算子不用登记到任何检查清单里；
+- `IrOpPriorityConfig` 的字段名必须和注册表的键相同：装表时按字段名去 `IrOp.registry` 取算子。CUDA 平台用 `IrOpPriorityConfig.with_default(default, rms_norm=..., fused_add_rms_norm=...)` 生成默认表，没写到的字段一律用 `default`；部署者用 `--ir-op-priority.fused_add_rms_norm=...` 写的列表，后面会再接上平台默认值；
+- 到 v0.28.0，`xpu_kernels` 已经并进了 `vllm_c`（PR #46981，2026-07-31），`fused_add_rms_norm` 剩下 `native`、`vllm_c`、`aiter`、`oink` 四个实现，注册矩阵测试里的期望表也跟着少了一项。
 
 其中输入生成器是唯一由一个元测试强制的：
 
@@ -198,6 +277,19 @@ flowchart TB
 - 第一道在 `import` 时就执行，细节在[《一个算子的构成》](/anatomy-of-an-operator.html)第四章；后三道是 `tests/kernels/ir/test_layernorm.py` 里的测试；
 - `test_impls` 和 `test_torch_opcheck` 都按「当前平台上 `supported` 为真的 provider」参数化：**新 provider 一注册就自动进入比对**，作者不写比对代码，也绕不开它；
 - 注册矩阵测试正相反，它要作者手动改一张表，下面单独看。
+
+**例子**：给 `rms_norm` 写一个新 provider，函数参数把 `epsilon` 写成了 `eps`，其余照抄。`IrOpImpl.__init__` 用同一个 `infer_schema` 从这个函数推出 schema 字符串，参数名不同，字符串就不同，`import vllm.kernels` 时直接抛出：
+
+```python title="vllm/ir/op.py：IrOpImpl.__init__ 里的 schema 比对（v0.28.0，节选）"
+schema = infer_schema(impl_fn, mutates_args=[])
+if schema != op._schema_str:
+    raise ValueError(
+        f"Implementation for provider {provider} has schema '{schema}' which "
+        f"does not match native schema '{op._schema_str}' for op {op.name}."
+    )
+```
+
+错误信息里并排打印两份 schema，对着看哪个参数的名字、类型或默认值不同即可。`supports_args`（判断这次调用能不能用的函数）也有同样的检查：参数个数、名字、默认值都要和参考实现相同，否则报「supports_args for provider … has parameter 'eps' which does not match native parameter 'epsilon'」。**这两道检查让「provider 的契约和参考实现不一致」这类错误在导入时就暴露**，不会拖到某个模型跑到一半才出问题。
 
 ```python title="tests/kernels/ir/test_layernorm.py：rms_norm 的注册矩阵（v0.28.0）"
 def test_rms_norm_registration():
@@ -305,6 +397,56 @@ Table: PR #9138 的文件按关口归类
 - 这个 PR 一次带进了实验状态需要的全部东西：kernel、schema、接进图的 pass、两类测试和一个开关；
 - 它没有带参考实现。融合 pass 匹配的「RMSNorm 后接量化」这段原语组合，就是它的语义定义：今天 `rms_quant_fusion.py` 的 `pattern` 函数里写的是 `vllm.ir.ops.fused_add_rms_norm` 加量化，`replacement` 里写的是这个 kernel，两者在同一个文件里并排；
 - 今天的路径和当年都不同：kernel 随[《依赖、构建与交付》](/dependencies-build-and-delivery.html)讲的 stable ABI 迁移搬进了 `csrc/libtorch_stable/`，pass 搬进了 `passes/fusion/`。**一个算子在生命周期里会被搬家很多次，每次搬家都是一次没有功能变化、但所有引用都要跟着改的提交。**
+
+### 6. 准入时最常被打回的问题
+
+一个算子 PR 从打开到合入，会被机器人、CI 和评审者拦下好几次。按出现的先后，v0.28.0 里能在仓库配置和源码里查到的拦截点有这些：
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：一个 vLLM 算子 PR 从打开到合入依次经过的拦截点
+flowchart TB
+    P["<b>打开 PR</b><br/>• 标题带 [Kernel] 等前缀<br/>• 描述填 Purpose、Test Plan、Test Result"]
+    D["<b>① DCO 检查</b><br/>• 每个提交都有 Signed-off-by"]
+    L["<b>② pre-commit</b><br/>• 格式、lint、类型检查"]
+    C["<b>③ 触发 CI</b><br/>• 有人评论 /ci run"]
+    T["<b>④ 注册检查与 kernel 测试</b><br/>• schema 比对、注册矩阵、test_impls、opcheck"]
+    R["<b>⑤ 评审</b><br/>• 没有 action-required、rfc-required"]
+    M["<b>合入</b>"]
+    F["<b>修改后推新提交</b><br/>• DCO 与 pre-commit 自动重跑<br/>• CI 要再评论一次 /ci run"]
+    P --> D
+    D -- "通过" --> L
+    L -- "通过" --> C
+    C --> T
+    T -- "通过" --> R
+    R -- "批准" --> M
+    D -- "失败" --> F
+    L -- "失败" --> F
+    T -- "失败" --> F
+    R -- "要求修改" --> F
+    F -- "从头再过一遍" --> D
+```
+
+| 症状 | 怎么定位 | 怎么修 |
+|---|---|---|
+| PR 的检查列表里 DCO 失败，mergify 留言「the DCO check has failed」 | 看哪个提交缺 `Signed-off-by:` 行（`git log --format='%h %(trailers:key=Signed-off-by)'`） | 新提交用 `git commit -s`；已有的提交用 `git rebase --signoff <基准>` 补上再强推 |
+| pre-commit 失败，mergify 留言让你运行 `pre-commit run --all-files` | 本地执行这条命令，看哪个 hook 报错或改了文件 | 提交 hook 改出来的格式修改；mypy 这类只在 CI 跑的 hook 用 `pre-commit run --hook-stage manual mypy-3.11` 在本地复现 |
+| pre-commit 的前置检查失败：「PR must have the 'verified', 'ready', or 'ready-run-all-tests' label…」 | 作者在 vLLM 合入的 PR 少于 4 个，PR 上也没有这几个标签 | 不是代码问题，等维护者打标签 |
+| 推了新提交，CI 一直不动 | 贡献文档：新提交不会自动启动 CI | 请有写权限的人或受信任的贡献者评论 `/ci run`；PR 获批或有 `ready` 标签后，作者自己可以评论 `/ci run` 或 `/ci retry` |
+| `import vllm.kernels` 抛 `ValueError: Implementation for provider … does not match native schema` | 错误信息里并排的两份 schema | provider 的参数名、类型、默认值照抄参考实现 |
+| `test_<算子>_registration` 的 `assert actual == expected` 失败 | pytest 打印的两个字典，多出来或值不同的键 | 在 `expected` 里加上新 provider，可用条件用平台判断写出来 |
+| `test_impls` 失败，报超出容忍度 | 失败的数据类型和形状；用同一组输入单独比较两个实现的最大误差 | 先查 kernel（累加类型、`epsilon` 的位置）；确认是大形状下规约顺序造成的少数元素超差，才 `override_tolerance`，并在旁边写注释说明 |
+| `test_all_ops_have_input_generator` 失败 | 断言信息里列出缺生成器的算子名 | 用 `@ir.ops.<名字>.register_input_generator` 注册一个 |
+| PR 被打上 `rfc-required` | 除去 kernel、数据、配置、测试后改动超过 500 行 | 先开一个 RFC issue 讨论设计，或者拆小 PR |
+| PR 被打上 `action-required` | 评审者要求修改 | 改完回复每条评论，再请评审者复审 |
+
+Table: vLLM 算子 PR 常见的拦截点（v0.28.0）
+
+**说明**：
+
+- 前四行和算子无关，但最常见：它们都由 `.github/mergify.yml`、`.github/workflows/pre-commit.yml` 和贡献文档定义，第一次给 vLLM 提 PR 的人几乎都会碰到；
+- 中间四行是第 1、2 节那些检查失败时的样子。**最常见的错误是放宽容忍度来让 `test_impls` 通过**：默认容忍度是按数据类型的精度定的，超出往往说明 kernel 的累加类型或公式有错，应该先查 kernel；
+- 最后两行是人的判断，没有机器检查。`rfc-required` 不看 kernel 本身的行数，所以一个上千行的新 kernel 不需要 RFC，改调度逻辑的 600 行却需要。
 
 ## 四、进入 PyTorch：一条 native_functions.yaml 条目
 
@@ -481,6 +623,47 @@ Table: 三条组织边界在准入流程里的签字方式
 
 **正确性的签字已经交给了机器，性能的签字还在人手里。** 这是两个项目共同的现状。
 
+### 4. 一次合入的签字：#36823
+
+第三章第 1 节的 PR #36823 改了 44 个文件（新增 2837 行、删除 783 行），按合入前一刻的 `CODEOWNERS` 逐个文件对路径（GitHub 的规则是同一个文件命中多行时以最后一行为准）：
+
+| 命中的 `CODEOWNERS` 行 | 文件数 | 负责人 |
+|---|---:|---|
+| `/vllm/compilation` | 11 | zou3519、youkaichao、ProExpertProg、BoyuanFeng、vadiklyutiy |
+| `/vllm/ir`、`/vllm/kernels/`、`/tests/kernels/ir` | 7 | ProExpertProg；后两行还有 tjtanaa |
+| `/vllm/config` | 2 | 9 人，含 ProExpertProg |
+| `/vllm/**/*aiter*`、`/vllm/**/*rocm*` | 3 | tjtanaa |
+| `/docs/mkdocs`、`/tests/v1/determinism` | 2 | hmellor；yewentao256 |
+| 没有命中任何一行 | 19 | — |
+
+Table: PR #36823 的 44 个文件命中的 CODEOWNERS 条目
+
+作者 ProExpertProg 正是 `/vllm/ir` 唯一的负责人。GitHub 不允许作者批准自己的 PR，所以批准要来自别人。这个 PR 从打开到合入的过程（时间为 UTC，取自 GitHub 的评审记录）：
+
+```mermaid
+%% 图：PR #36823 从打开到合入的评审过程（2026，UTC）
+sequenceDiagram
+    participant A as 作者 ProExpertProg
+    participant B as 评审机器人
+    participant Z as zou3519（/vllm/compilation）
+    participant X as xinyu-intel（Intel）
+    participant G as GitHub
+    A->>G: 03-11 打开 PR，44 个文件
+    B->>A: 03-11 gemini-code-assist 首次评审意见
+    A->>G: 04-01 至 04-02 与 gmagogsfm 来回讨论
+    B->>A: 04-27 至 05-01 claude[bot] 九次评审意见
+    X->>A: 05-01 两条评论（PR 改了 XPU 的 provider）
+    Z->>G: 05-01 21:12 APPROVED
+    X->>G: 05-02 00:21 APPROVED
+    A->>G: 05-02 03:41 作者自己点合入
+```
+
+**说明**：
+
+- 评审记录里有两个批准：zou3519 是 `/vllm/compilation` 的负责人，这个 PR 有 11 个文件在那里；xinyu-intel 不在 `CODEOWNERS` 里，PR 改了 Intel GPU 的 provider（`vllm/kernels/xpu_ops.py`）。**契约目录只有一个负责人时，他自己提的 PR 要靠相邻目录的负责人签字**；
+- 44 个文件里 19 个没有任何负责人，包括 `vllm/platforms/cuda.py`（默认表）和 `tests/compile/` 下的 7 个测试文件；
+- 从打开到合入用了 52 天。PR 标签里有 `ready`，这是 CI 能由作者自己触发的前提（第三章第 6 节）。
+
 ## 六、从实验到默认
 
 > **Inductor 生成的融合 kernel 已经比手写的快，`fused_add_rms_norm_static_fp8_quant` 为什么还没删？[^q4]**
@@ -492,6 +675,29 @@ Table: 三条组织边界在准入流程里的签字方式
 - 它注册在 `vllm/kernels/oink_ops.py`，`supported` 要求 compute capability ≥ 10.0 且外部插件注册了 `oink::` 下的算子；
 - CUDA 平台的默认表里没有它。要用它，部署者写 `--ir-op-priority.rms_norm=oink`，或者设置环境变量 `VLLM_USE_OINK_OPS=1`；
 - `vllm/platforms/cuda.py` 里读这个环境变量的地方有一条 TODO：「remove this env var, users can just use IR op priority directly」。
+
+试用一个实验状态的 provider，要确认它真的被用上了。**例子**：部署者在 H100 上开编译（默认 O2）启动服务，加了 `--ir-op-priority.rms_norm=oink`。这张表要经过两步才变成运行时真正使用的列表：
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：--ir-op-priority.rms_norm=oink 在 H100 与 B200 上变成运行时的实现列表
+flowchart TB
+    U["<b>部署者写的列表</b><br/>• [oink]"]
+    P["<b>KernelConfig.set_platform_defaults</b><br/>• 接上平台默认值中还没有的项<br/>• 开编译时 CUDA 默认是 [native]<br/>• 结果 [oink, native]，INFO 日志打印这一张"]
+    F{"oink 的 supported 为真吗"}
+    H["<b>H100（compute capability 9.0）</b><br/>• 不支持的实现被跳过，不报错<br/>• 运行时列表 [native]"]
+    B["<b>B200（10.0）且插件注册了 oink 算子</b><br/>• oink 的 supports_args 不是总为真<br/>• 运行时列表 [oink, native]"]
+    U --> P
+    P -- "worker 启动时 set_default" --> F
+    F -- "否" --> H
+    F -- "是" --> B
+```
+
+**说明**：
+
+- 跳过发生在 `IrOp._filter_priority_impls` 里：`supported` 为假的实现直接 `continue`，没有警告。启动日志里 INFO 级的「Final IR op priority after setting platform defaults」打印的是过滤前的 `[oink, native]`，**看这一行会以为 oink 已经用上了**；
+- 过滤后的结果只在 DEBUG 级别打印：设 `VLLM_LOGGING_LEVEL=DEBUG` 再启动，找「Priority for vllm.ir.rms_norm set to」那一行，H100 上是 `['native']`；
+- 在 B200 上，`oink` 也只接得住能看成二维、`weight` 连续、行步长按 256 位对齐的输入，接不住的调用由排在后面的 `native` 处理。所以评估一个实验 provider 的收益，要统计它实际接住了多少次调用，不能只看配置。
 
 **实验状态的出口不是自动的**：没有任何东西规定一个 provider 在实验状态停多久、拿出什么证据才能进默认。这些证据由谁拿、怎样拿，回到[《调优配置与性能回归》](/tuning-configs-and-performance-regression.html)的基准与回归体系；数值上要满足什么，回到[《数值契约与训推一致》](/numerical-contracts-and-train-inference-consistency.html)。
 
@@ -607,9 +813,81 @@ environment_variables: dict[str, Callable[[], Any]] = {
 - 旧名字的值**被忽略**，只打警告。按政策，第一阶段的特性应该仍然生效，这里直接跳到了「不生效」；
 - [警告里写的删除版本](#td-warn)是 v0.25，但这次改名的提交（PR #45781）是 2026-07-14 合入的，v0.25.0 在 07-11 已经打了 tag。改名第一次发布在 v0.26.0，到 v0.28.0 这条警告还在。
 
-**弃用信息写在字符串里，没有任何东西在到期时提醒维护者**。PyTorch 在同一件事上多做了一步：它的豁免条目带日期，过期自动失效。
+**弃用信息写在字符串里，没有任何东西在到期时提醒维护者**。
 
-### 3. PyTorch 的兼容性检查与 allowlist
+### 3. 一次走完的弃用：`gptq_marlin_24`
+
+`gptq_marlin_24` 是一个量化方案：权重按 [GPTQ](# "tip: 一种训练后权重量化方法，逐层求解，把权重压成 4 位或 8 位整数，每组（如 128 个）权重共用一个缩放系数。") 量化成 4 位或 8 位，同时做 2:4 结构化稀疏（每 4 个连续权重里只保留 2 个非零值，另存一份 2 位的位置索引），矩阵乘由一个专门的 CUDA kernel `marlin_24_cuda_kernel.cu` 完成。它的一生在 vLLM 的 git 历史里完整可查：
+
+| 时间 | PR | 事件 | 首次进入的版本 |
+|---|---|---|---|
+| 2024-05-16 | #4790「Add GPTQ Marlin 2:4 sparse structured support」 | 准入：kernel、绑定、量化配置类、模型测试，18 个文件、新增 2131 行；pcmoritz 批准 | v0.4.3 |
+| 2026-01-08 | #31688「[Quantization] Deprecate Long Tail of Schemes」 | 弃用：连同另外 13 个方案进入 `DEPRECATED_QUANTIZATION_METHODS`，默认报错 | v0.14.0（01-16） |
+| 2026-01-28 | #32688「[Quantization][Deprecation] Remove Marlin 24」 | 删除：20 个文件、删除 3161 行 | v0.16.0（02-24） |
+
+Table: gptq_marlin_24 的准入、弃用与删除
+
+弃用只加了一张名单和一个检查：
+
+```python title="vllm/config/model.py：ModelConfig._verify_quantization 末尾的弃用检查（v0.28.0）"
+if self.quantization in me_quant.DEPRECATED_QUANTIZATION_METHODS:
+    # !ref dq-allow
+    if self.allow_deprecated_quantization:
+        logger.warning(
+            "The quantization method %s is deprecated "
+            "and will be removed in future versions of vLLM.",
+            self.quantization,
+        )
+    else:
+        # !ref dq-raise
+        raise ValueError(
+            "The quantization method %s is deprecated "
+            "and will be removed in future versions of vLLM. To bypass, "
+            "set `--allow-deprecated-quantization`.",
+            self.quantization,
+        )
+```
+
+**说明**：
+
+- 检查放在 `_verify_quantization` 的最后，此前一步是按模型的 `config.json` 自动识别量化方案。所以部署者什么都不写也会碰到它：一个 `checkpoint_format` 为 `marlin_24` 的 GPTQ 模型，在 v0.15.0 里先被 `GPTQMarlin24Config.override_quantization_method` 识别成 `gptq_marlin_24`，再在这里报错；
+- [不加参数就报错](#dq-raise)，加了 `--allow-deprecated-quantization` [只打警告](#dq-allow)。这正是弃用政策的第二阶段「默认关、可重新打开」；第一阶段「仍默认开、只警告」被跳过了，#31688 的描述写的是「we will have 1 release with the ability to enable the deprecated stuff, then remove completely」；
+- `ValueError` 不像 `logger.warning` 那样做 `%s` 替换。在 Python 3.12 上用同样的参数构造一个 `ValueError` 再打印（按 60 列折行）：
+
+```python title="用同样的参数构造 ValueError（Python 3.12）"
+import textwrap
+try:
+    raise ValueError(
+        "The quantization method %s is deprecated "
+        "and will be removed in future versions of vLLM. To bypass, "
+        "set `--allow-deprecated-quantization`.",
+        "gptq_marlin_24",
+    )
+except ValueError as e:
+    print(textwrap.fill(f"ValueError: {e}", 60))
+```
+
+```text title="输出"
+ValueError: ('The quantization method %s is deprecated and
+will be removed in future versions of vLLM. To bypass, set
+`--allow-deprecated-quantization`.', 'gptq_marlin_24')
+```
+
+打印出来的是一个元组，方案名在最后。部署者能看懂，但「%s」没被替换，方案名和句子分在元组的两项里，读起来像程序出了别的错。**写弃用报错时用 f-string 或先格式化好再抛**。
+
+放到版本轴上，和政策规定的节奏对比，再和上一节的环境变量对比：
+
+![vLLM 弃用政策与两次实际弃用的版本时间线](/img/in-post/operator-admission-and-lifecycle-deprecation-timeline.svg)
+
+**说明**：
+
+- `gptq_marlin_24` 从默认报错到删除跨了 v0.14、v0.15 两个小版本，删除落在 v0.16.0，和政策的「v0.Y 弃用、v0.(Y+2) 删除」一致，只是少了「只警告」那一版。#32688 的描述写的是「released 0.14 with the deprecation notice, actually deprecate in 0.15」，可它合入那天 v0.15.0 也打了 tag，这个提交不在 v0.15.0 的历史里，实际随 v0.16.0 发布；
+- `VLLM_TRITON_ATTN_USE_TD` 正好相反：改名那一版就让旧名字失效，警告里写的删除版本 v0.25 比改名首次发布的 v0.26 还早，到 v0.28 仍在；
+- 怎样迁移调用方。仓库里的调用方：同一个 PR 把还在用这个 kernel 的 compressed-tensors 2:4 方案（`compressed_tensors_w4a16_24.py`）一起删了；仓库外的调用方（部署者手里的 2:4 稀疏 GPTQ 模型）没有替代 kernel。到 v0.28.0，compressed-tensors 遇到带稀疏配置的模型直接抛 `DeprecationWarning`，提示「Please use a model without sparsity configuration」：**没有替代实现的弃用，迁移就是换模型**，这正是要留出至少一个小版本的原因。
+
+### 4. PyTorch 的兼容性检查与 allowlist
+
+上面两个 vLLM 的例子，删除版本都只写在字符串里。PyTorch 在同一件事上多做了一步：它的豁免条目带日期，过期自动失效。
 
 PyTorch 的 CI 有一个 `backward` 配置，执行 `.ci/pytorch/test.sh` 里的 `test_forward_backward_compatibility`：先在 PR 的基准提交上构建一份 torch，用 `dump_all_function_schemas.py` 把所有算子的 schema 导出成文本；再换回 PR 的提交，运行 `check_forward_backward_compatibility.py`，拿旧 schema 逐个去新版本里找兼容的。这里有两个方向：
 
@@ -663,6 +941,56 @@ Table: check_forward_backward_compatibility.py 的 ALLOW_LIST 条目格式
 1. `("aten::_fused_rms_norm", datetime.date(2025, 12, 30))`，注释是「Previously MPS_only did not support backward」。#153666 把它的 schema 从 `_fused_rms_norm(Tensor input, int normalized_shape_ndim, Tensor weight, float eps) -> Tensor` 改成了 `_fused_rms_norm(Tensor input, int[] normalized_shape, Tensor? weight, float? eps) -> (Tensor, Tensor)`：参数名变了、类型变了、返回值从一个变成两个，三条规则都不满足。它当时只在 MPS 上有实现、不支持反向，所以给了五个月的豁免。到 v2.14.0（2026-08-26）这一条已经过期；
 2. `("aten::rename", datetime.date(9999, 1, 1), None, True)` 一组九条，注释是「Named tensor removal: all dimname/named overloads and ops permanently removed」。日期写到 9999 年表示永久豁免，第四个元素 `True` 声明它们不是 core。第八章讲这次删除。
 
+### 5. PyTorch 的一次弃用到删除：`torch.cholesky`
+
+`torch.cholesky(A)` 求对称正定矩阵 $$A$$ 的 Cholesky 分解 $$A = LL^{\mathsf{T}}$$（$$L$$ 是下三角矩阵）。2021 年 PyTorch 把线性代数函数统一到 `torch.linalg` 下，旧函数按下面的时间线退场：
+
+| 时间 | PR | 事件 | 版本 |
+|---|---|---|---|
+| 2021-05-10 | #57725「Deprecate torch.cholesky」 | 调用时打一次警告，警告里写好替换方法 | v1.9.0（2021-06-11） |
+| 2026-06-10 | #186817「Remove deprecated torch.cholesky」 | 删掉 ATen 算子，留一个只会报错的 Python 函数；allowlist 加两条永久豁免 | v2.14.0（2026-08-26） |
+
+Table: torch.cholesky 的弃用与删除
+
+弃用期间，C++ 实现的第一行是一条 `TORCH_WARN_ONCE`（同一个进程只打一次的警告），警告的正文就是迁移说明：`L = torch.cholesky(A)` 换成 `L = torch.linalg.cholesky(A)`，`U = torch.cholesky(A, upper=True)` 换成 `U = torch.linalg.cholesky(A).mH`（`.mH` 是共轭转置）。在 PyTorch 2.2.2（CPU）上用一个 2×2 矩阵把新旧写法都跑一遍：
+
+```python title="torch.cholesky 的迁移：新旧写法对比（PyTorch 2.2.2，CPU）"
+import torch, warnings, textwrap
+warnings.simplefilter("always")
+A = torch.tensor([[4., 2.], [2., 3.]])
+with warnings.catch_warnings(record=True) as w:
+    L_old = torch.cholesky(A)
+    U_old = torch.cholesky(A, upper=True)
+print(textwrap.fill(str(w[0].message).splitlines()[0], 60))
+L_new = torch.linalg.cholesky(A)
+U_new = torch.linalg.cholesky(A).mH
+print("L_old =", L_old.tolist())
+print("L_new =", L_new.tolist())
+print("U_old =", U_old.tolist())
+print("U_new =", U_new.tolist())
+print("equal:", torch.equal(L_old, L_new), torch.equal(U_old, U_new))
+```
+
+```text title="输出"
+torch.cholesky is deprecated in favor of
+torch.linalg.cholesky and will be removed in a future
+PyTorch release.
+L_old = [[2.0, 0.0], [1.0, 1.4142135381698608]]
+L_new = [[2.0, 0.0], [1.0, 1.4142135381698608]]
+U_old = [[2.0, 1.0], [0.0, 1.4142135381698608]]
+U_new = [[2.0, 1.0], [0.0, 1.4142135381698608]]
+equal: True True
+```
+
+手算核对：$$L = \begin{bmatrix}2 & 0\\ 1 & \sqrt{2}\end{bmatrix}$$，$$LL^{\mathsf{T}} = \begin{bmatrix}4 & 2\\ 2 & 1+2\end{bmatrix} = A$$；$$\sqrt{2}$$ 存成 fp32 是 1.4142135381698608。
+
+**说明**：
+
+- **警告里给出逐字可替换的写法，迁移才是机械的**：调用方照着改，结果逐位相同（上面的 `equal: True True`）。vLLM 的 `gptq_marlin_24` 没有替代，警告里也就给不出写法；
+- 删除时，`torch/_linalg_utils.py` 里留了一个同名函数，调用就抛 `RuntimeError`，消息开头是「This function was deprecated since version 1.9 and is now removed」，后面仍是那段迁移说明，`Tensor.cholesky` 方法也转到它。**删掉算子、留下一块墓碑**：升级后第一次调用的人看到的是怎么改，而不是 `AttributeError`；
+- `aten::cholesky` 与 `aten::cholesky.out` 在 allowlist 里各有一条 `datetime.date(9999, 1, 1), None, True`：永久豁免，并声明不是 core（第 4 节）。这个 PR 改了 32 个文件，和第四章第 1 节那张「新 ATen 算子牵动的文件」表几乎一一对应：`native_functions.yaml`、`derivatives.yaml`、`HasDecompTest` 的 expect 文件、`overrides.py`、`common_methods_invocations.py` 里的 OpInfo、vmap 的批处理规则、DTensor 的分片规则，都各删一处；
+- 从弃用到删除隔了 5 年、约 20 个小版本（v1.9 到 v2.14）。PyTorch v2.14.0 的仓库里没有 vLLM `deprecation_policy.md` 那样规定弃用期长度的文档，什么时候删由维护者判断，这次的提交记录写着由 zou3519 批准。
+
 > [!NOTE] Java 经验参照：@Deprecated(forRemoval) 与 japicmp
 >
 > Java 9 的 JEP 277 给 `@Deprecated` 加了 `since` 和 `forRemoval` 两个元素，编译器对引用了 `forRemoval=true` 的代码给出单独的警告，`jdeprscan` 工具能扫出一个 jar 用了哪些已弃用的 API。对得上的是 vLLM 的三段式流水线：先标记、写明删除版本，再删除。对不上的是，Java 的弃用信息是结构化的注解，工具能读；vLLM 的删除版本写在日志字符串里，过期了没有工具发现。
@@ -696,7 +1024,29 @@ Table: CUDA PagedAttention kernel 的时间线
 - ROCm 版的 kernel 在 `csrc/rocm/attention.cu`，有自己的 schema（`_rocm_C::paged_attention`）和注册，不引用被删的三个文件，所以完整保留；
 - 这次删除没有走弃用流水线：kernel 是内部实现，用户从来不能直接选中它。
 
-### 2. named tensor：公共接口的删除
+### 2. `gptq_marlin_24`：准入时加的文件就是删除时删的文件
+
+第七章第 3 节的 `gptq_marlin_24` 走完了全程，正好拿它的准入 PR 和删除 PR 对照。两次提交隔了一年八个月，路径变过（`csrc/pybind.cpp` 换成了 `csrc/torch_bindings.cpp`，模型测试搬进了 `tests/models/quantization/`），按关口归类后一一对得上：
+
+| 关口 | #4790 加的（2024-05） | #32688 删的（2026-01） |
+|---|---|---|
+| kernel 源文件 | `csrc/quantization/marlin/sparse/marlin_24_cuda_kernel.cu`（1110 行）和 `common/` 下 3 个头文件 | 同一组文件：kernel 已长到 1145 行，连同 3 个头文件和 `LICENSE` 一起删 |
+| 构建条目 | `CMakeLists.txt` 加源文件 | `CMakeLists.txt` 删一行 |
+| schema 与注册 | `csrc/ops.h` 的声明、`csrc/pybind.cpp` 的绑定 | `csrc/torch_bindings.cpp` 里 `gptq_marlin_24_gemm(...)` 的 schema；注册写在 kernel 文件末尾，随文件删掉 |
+| Python 包装 | `vllm/_custom_ops.py` 的 `gptq_marlin_24_gemm` | 同一个函数，连同它的 Fake 实现 |
+| 用户能选中它的入口 | `quantization/gptq_marlin_24.py` 的 `GPTQMarlin24Config`（280 行），注册进方案表 | 这个文件（320 行）；方案表里的名字；弃用名单里的名字 |
+| 后来加的调用方 | — | compressed-tensors 的 `compressed_tensors_w4a16_24.py`（176 行）与方案表 |
+| 测试与基准 | `tests/models/test_gptq_marlin_24.py`（81 行） | 模型测试（87 行）、测试工具 `marlin_utils_test_24.py`（467 行）、`test_marlin_gemm.py` 里的 2:4 用例、`benchmark_marlin.py` 里的 2:4 分支 |
+
+Table: gptq_marlin_24 的准入 PR 与删除 PR 改动的文件按关口对照
+
+**说明**：
+
+- **一个算子在仓库里留下的东西，准入时是 18 个文件，删除时是 20 个**：多出来的是两年里长出来的调用方（compressed-tensors 方案）、测试工具和基准分支。删除 PR 要找全它们。**只按名字搜是找不全的**：在删除前一刻的提交上 `git grep -l gptq_marlin_24`，只列出 20 个文件里的 11 个；另外 9 个不含这个字符串：kernel 同目录的 3 个头文件和 `LICENSE`、只写了 `.cu` 路径的 `CMakeLists.txt`、名字是 `marlin_utils_test_24.py` 的测试工具、只引用类名的 `compressed_tensors.py` 和 `schemes/__init__.py`、`test_compressed_tensors.py` 里的 2:4 用例。要再顺着目录、`import` 和类名各搜一轮；
+- 删除 PR 删了 3161 行，却也新增了 159 行，几乎都在 `_custom_ops.py`。原因是那里有一个条件块 `if hasattr(torch.ops._C, "gptq_marlin_24_gemm"):`，块里除了 `gptq_marlin_24_gemm` 自己的 Fake 实现，还登记了另外 9 个算子的 Fake 实现（`marlin_gemm`、`awq_gemm`、`machete_mm`、`cutlass_w4a8_mm` 等）。**如果顺手把整个条件块删掉，这 9 个算子就没有了 Fake 实现**，`torch.compile` 追踪用到它们的 AWQ、Machete 等量化模型时会因为推不出输出形状而失败。删除 PR 把它们逐个挪到各自的 `if hasattr(torch.ops._C, "<自己的名字>"):` 下面，这就是那 159 行；
+- 和 PagedAttention 不同，这次删除之前有两个小版本的「默认报错」，因为方案名是部署者看得见的配置。kernel 本身的删除和 PagedAttention 一样，一次删干净。
+
+### 3. named tensor：公共接口的删除
 
 PyTorch 删东西要过第七章那道兼容性检查。named tensor（给张量的维度起名字的特性）一直被标为实验特性，v2.12.0 的 `c10/core/TensorImpl.h` 里还在警告「Named tensors and all their associated APIs are an experimental feature and subject to change」。2026-06-04 合入的 PR #173895「Remove named tensor」把它整个删掉，随 v2.13.0 发布：
 
@@ -720,7 +1070,7 @@ Table: 一次内部 kernel 删除与一次公共接口删除的对比
 
 **删除的成本由「有多少东西引用它」决定，不由它本身有多大决定**：PagedAttention 的 kernel 本身有一千多行，但引用它的只有一条链；named tensor 散在 215 个文件里，每一处都是一个引用。
 
-### 3. 贯穿例子什么时候能删
+### 4. 贯穿例子什么时候能删
 
 回到 `fused_add_rms_norm_static_fp8_quant`。按上面两个例子，删它的条件是：
 
@@ -735,7 +1085,7 @@ Table: 删除 fused_add_rms_norm_static_fp8_quant 的条件与现状
 
 **一个被编译器取代的手写 kernel，删不删取决于它的剩余调用者能不能也被取代**。这里的剩余调用者是「量化用手写 kernel」这类配置：块量化 FP8 自动打开 `quant_fp8`，源码注释写着「TODO disable in follow up」，理由是 H100 上 CUDA 的量化 kernel 比原生实现快。等 Inductor 生成的量化也追上来、这个 TODO 被做掉，`quant_fp8` 默认不再打开，这一族融合 kernel 的调用者才会只剩显式配置；那时再按 PagedAttention 的做法，沿第三章第 5 节那张表倒着删。
 
-### 4. 练习：追一个算子从合入到删除的提交
+### 5. 练习：追一个算子从合入到删除的提交
 
 这一篇没有配套脚本。下面的命令都在一份完整的 vLLM 克隆上运行（不能是浅克隆），读输出里的日期、标题和改动的文件：
 
@@ -758,6 +1108,11 @@ git show --numstat --format='%h %cs %s' d715b3aa1e
 gl --reverse -S'fused_add_rms_norm_static_fp8_quant' | head -3
 gl --reverse -S'def enable_norm_fusion' | head -1
 gl --reverse -S'Inductor actually generates' | head -1
+
+# 5. gptq_marlin_24：准入、进出弃用名单、删除，以及删除前一刻引用它的文件
+gl --diff-filter=A -- csrc/quantization/marlin/sparse/marlin_24_cuda_kernel.cu
+gl -G'"gptq_marlin_24",' -- vllm/model_executor/layers/quantization/__init__.py
+git grep -l gptq_marlin_24 af9b69f977^ -- csrc vllm tests benchmarks CMakeLists.txt
 ```
 
 要看的东西：
@@ -766,17 +1121,25 @@ gl --reverse -S'Inductor actually generates' | head -1
 2. 第 2 组：删除前的调用者是不是只剩 `tests/` 和 `benchmarks/`；
 3. 第 3 组：删掉的文件和第三章第 5 节那张表里「准入时加的文件」能不能一一对上；
 4. 第 4 组：先有 kernel 和测试，还是先有启用条件；融合文档的警告比 kernel 晚了多久。
+5. 第 5 组：第一条命令给出准入提交 #4790；第二条列出改过方案表里这一行的提交，包括加进弃用名单的 #31688 和删除的 #32688；第三条只列出 11 个文件，和 `git show --stat af9b69f977` 的 20 个比一比，缺的 9 个是怎样漏掉的。
 
 ## 九、本文小结
 
 1. **一个算子的一生是五个状态**：提议、实验、默认、弃用、删除。实验这一关几乎全是自动检查，进默认要基准和人的批准，弃用和删除主要靠政策和判断。
 2. **两个项目的稳定集合不同**：PyTorch 是带 `core` 标签的 193 个条目（164 个算子），一份不许破坏的接口承诺；vLLM 是平台默认优先级表和各优化级别默认打开的 pass，一个可以改一行就换掉的默认值。
-3. **进入 vLLM**：一个 IR 算子要交参考实现、容忍度、输入生成器、优先级表字段和测试；新 provider 在 `import` 时过 schema 比对，在测试里过注册矩阵、与 `native` 的容忍度比对和 `opcheck`。正确性由 CI 签字，基准脚本不在 CI 里，性能靠人。
+3. **进入 vLLM**：一个 IR 算子要交参考实现、容忍度、输入生成器、优先级表字段和测试；新 provider 在 `import` 时过 schema 比对，在测试里过注册矩阵、与 `native` 的容忍度比对和 `opcheck`。正确性由 CI 签字，基准脚本不在 CI 里，性能靠人。PR #36823 加 `fused_add_rms_norm` 时，这五样东西加上 4 个 provider 和 CUDA 默认表一次交齐；最常被打回的是 DCO 签名、pre-commit、没人触发 CI，以及为了过 `test_impls` 放宽容忍度。
 4. **进入 PyTorch**：一个新 ATen 算子要同时对接求导、分解、vmap、DTensor、AOTInductor，PR #153666 改了 21 个文件；只给已有算子加实现时走 `torch/_native/` 的覆盖，过 OpInfo 测试即可。
-5. **评审**：vLLM 的契约目录 `/vllm/ir` 只有一位负责人，`/csrc` 与 CUDA 平台文件没有指定负责人；PyTorch 由 `merge_rules.yaml` 决定，改公共契约的 PR 落到核心维护者。
-6. **从实验到默认、从默认到弃用，在代码上都是改一行配置**：贯穿例子的融合 pass 由 `enable_norm_fusion` 决定，默认配置下不运行，因为两个算子都是原语时 Inductor 融得更快。
-7. **弃用**：vLLM 的三段式流水线只覆盖用户可见的开关，不覆盖 kernel；删除版本写在字符串里，过期没人提醒。PyTorch 的兼容性检查把豁免写成带日期的条目，core 算子不许豁免，被删的算子默认当作 core。
-8. **删除**：准入时加了什么，删除时就沿引用链倒着删什么。测试和基准也是调用者，它们会让一个没人用的 kernel 一直显得是活的；删除的成本取决于引用它的地方有多少。
+5. **评审**：vLLM 的契约目录 `/vllm/ir` 只有一位负责人，`/csrc` 与 CUDA 平台文件没有指定负责人；PyTorch 由 `merge_rules.yaml` 决定，改公共契约的 PR 落到核心维护者。#36823 的作者就是 `/vllm/ir` 的唯一负责人，批准来自 `/vllm/compilation` 的负责人 zou3519 和不在 `CODEOWNERS` 里的 Intel 贡献者 xinyu-intel（PR 改了 XPU 的 provider）。
+6. **从实验到默认、从默认到弃用，在代码上都是改一行配置**：试用实验实现时，不支持当前硬件的实现会被悄悄跳过，要用 DEBUG 日志确认过滤后的列表。贯穿例子的融合 pass 由 `enable_norm_fusion` 决定，默认配置下不运行，因为两个算子都是原语时 Inductor 融得更快。
+7. **弃用**：vLLM 的三段式流水线只覆盖用户可见的开关，不覆盖 kernel；删除版本写在字符串里，过期没人提醒。PyTorch 的兼容性检查把豁免写成带日期的条目，core 算子不许豁免，被删的算子默认当作 core。两次走完的弃用：`gptq_marlin_24` 在 v0.14 默认报错、v0.16 删除，没有替代，迁移就是换模型；`torch.cholesky` 的警告里写好了逐字可替换的写法，五年后删除时留下一个只会报错的同名函数。
+8. **删除**：准入时加了什么，删除时就沿引用链倒着删什么。测试和基准也是调用者，它们会让一个没人用的 kernel 一直显得是活的；删除的成本取决于引用它的地方有多少。`gptq_marlin_24` 准入时 18 个文件、删除时 20 个，按名字只搜得到 11 个，其余要顺着目录、`import` 和类名找；删条件块时还要看块里有没有别的算子。
+
+**落地顺序**：
+
+1. 提一个新算子：先写参考实现和输入生成器，再写 provider，让 `import` 时的 schema 比对和 `tests/kernels/ir/` 的测试在本地过；提交带 `Signed-off-by`，跑 `pre-commit run --all-files`；
+2. PR 描述里贴目标硬件上的基准结果，请维护者评论 `/ci run`；
+3. 进默认是另一个 PR：改平台的 `get_default_ir_op_priority`，带上基准；
+4. 退场时先定用户可见的开关怎样走弃用流水线，再在删除 PR 里按准入时的文件清单加 `git grep` 找全引用，测试和基准改指向替代实现。
 
 ## 十、自测
 
@@ -816,14 +1179,26 @@ gl --reverse -S'Inductor actually generates' | head -1
    默认不会：`custom_ops` 为 `none`，`rms_norm` 与 `quant_fp8` 的 `CustomOp` 都没打开，`rms_norm` 的优先级表首项是 `native`，`enable_norm_fusion` 为假，`fuse_norm_quant` 关闭，融合由 Inductor 完成。加上 `--ir-op-priority.rms_norm=vllm_c` 后，优先级表首项不是 `native`，`enable_norm_fusion` 为真，`RMSNormQuantFusionPass` 运行，「`fused_add_rms_norm` 后接静态 FP8 量化」被换成这个 kernel。
    </details>
 
+7. 在 vLLM v0.15.0 上启动一个 `config.json` 里 `checkpoint_format` 为 `marlin_24` 的 GPTQ 模型，不加任何量化参数，会发生什么？要让它跑起来该加什么？换到 v0.16.0 呢？
+
+   <details markdown="1"><summary>答案</summary>
+   `GPTQMarlin24Config.override_quantization_method` 把量化方案识别成 `gptq_marlin_24`，它在 `DEPRECATED_QUANTIZATION_METHODS` 里，`_verify_quantization` 末尾抛 `ValueError`，提示加 `--allow-deprecated-quantization`；加上之后只打一条弃用警告，照常运行。v0.16.0 里 kernel、配置类和这个方案名都已被 #32688 删掉，加参数也没用，只能留在 v0.15 或换一个不带 2:4 稀疏的模型。
+   </details>
+
+8. 要从 vLLM 里删掉一个量化 kernel `foo_gemm`。在删除前的提交上 `git grep -l foo_gemm` 列出了 6 个文件，删掉它们就够了吗？`vllm/_custom_ops.py` 里有一个 `if hasattr(torch.ops._C, "foo_gemm"):` 条件块，能直接整块删吗？
+
+   <details markdown="1"><summary>答案</summary>
+   不够。按名字搜找不到不含这个字符串的文件：kernel 同目录的头文件、只写了 `.cu` 路径的 `CMakeLists.txt`、名字不同的测试工具、只引用 Python 类名的调用方。`gptq_marlin_24` 删除时按名字只找到 20 个文件中的 11 个。条件块也不能直接整块删：要先看块里登记了哪些 Fake 实现，`gptq_marlin_24_gemm` 的块里还有另外 9 个算子的 Fake 实现，整块删掉会让 `torch.compile` 追踪 AWQ、Machete 等模型时失败，要把它们挪到各自的条件下。
+   </details>
+
 [^q0]: 以 vLLM v0.28.0 为准，依次是：一、Day-0：在模型代码里用 PyTorch 原语写出这个计算并跑通，它是语义定义和回退；二、契约：注册成带 schema 的算子，Fake 实现默认由参考实现充当，按需写容忍度例外，必须注册输入生成器（`test_all_ops_have_input_generator` 强制），在 `IrOpPriorityConfig` 加字段，补 `tests/kernels/ir/` 下的测试；三、实验：手写 kernel 注册成 provider，`import` 时过 schema 逐字比对，测试里过注册矩阵（每个平台能否使用写死在测试里）、与 `native` 的容忍度比对和 `opcheck`，这时只有显式写 `--ir-op-priority` 才会用上；四、默认：在目标硬件上用 `benchmarks/kernels/ir/` 等基准证明更快（手动运行，不在 CI），由维护者批准后写进平台的 `get_default_ir_op_priority`，这时才算进入稳定集合。贯穿例子 `fused_add_rms_norm_static_fp8_quant` 进来时（2024-11）还没有 IR 机制，走的是「`torch.ops._C` 算子加编译 pass」的路：kernel、schema、融合 pass 与测试由 PR #9138 一次带进，它的语义由 pass 里匹配的原语组合给出，启用由 `PassConfig` 的开关决定，对应的仍是上面的契约、实验、默认三关。进 PyTorch 则要改 `native_functions.yaml`、求导、分解、OpInfo 等十几处，且只有带 `core` 标签才算进入稳定算子集。详见[第二章](#二五个状态与关口)、[第三章](#三进入-vllmir-算子provider-与-kernel)、[第六章](#六从实验到默认)。
 
-[^q1]: 一个内部实现可以删的条件是：默认路径不用它，任何配置都不再把它换进来，测试和基准都有替代去处。vLLM 的弃用政策不覆盖 kernel，满足条件后可以在一个提交里删掉（CUDA PagedAttention：2025-11-28 最后一个包内调用者消失，2026-07-02 删除，随 v0.25.0 发布）；它对用户可见的开关（环境变量、命令行参数）要走三段流水线：标弃用并写明删除版本、下一个小版本默认关闭、再下一个小版本删除，补丁版本不许删。删的时候沿准入链倒着拆：Python 包装、schema 与注册、C++ 声明、kernel 源文件、`CMakeLists.txt` 里的源文件条目，测试与基准改写或删除。PyTorch 删一个 ATen 算子还要在兼容性检查的 allowlist 里加带日期的豁免，非 core 算子要声明「不是 core」，core 算子不能豁免。详见[第七章](#七弃用先移出默认再按版本删开关)、[第八章](#八删除沿引用链倒着拆)。
+[^q1]: 一个内部实现可以删的条件是：默认路径不用它，任何配置都不再把它换进来，测试和基准都有替代去处。vLLM 的弃用政策不覆盖 kernel，满足条件后可以在一个提交里删掉（CUDA PagedAttention：2025-11-28 最后一个包内调用者消失，2026-07-02 删除，随 v0.25.0 发布）；它对用户可见的开关（环境变量、命令行参数）要走三段流水线：标弃用并写明删除版本、下一个小版本默认关闭、再下一个小版本删除，补丁版本不许删。例如量化方案 `gptq_marlin_24`：2024-05 随 #4790 进入，2026-01 的 #31688 让它在 v0.14.0、v0.15.0 默认报错（`--allow-deprecated-quantization` 可重新打开），#32688 删除，随 v0.16.0 发布；它没有替代 kernel，调用方的迁移就是换不带稀疏的模型。删的时候沿准入链倒着拆：Python 包装、schema 与注册、C++ 声明、kernel 源文件、`CMakeLists.txt` 里的源文件条目，测试与基准改写或删除。PyTorch 删一个 ATen 算子还要在兼容性检查的 allowlist 里加带日期的豁免，非 core 算子要声明「不是 core」，core 算子不能豁免。`torch.cholesky` 是一例：v1.9 起警告里写好替换写法，v2.14.0 删除，allowlist 加两条永久豁免，并留一个只会报错、给出迁移说明的同名函数。详见[第七章](#七弃用先移出默认再按版本删开关)、[第八章](#八删除沿引用链倒着拆)。
 
 [^q2]: 自动执行的有四道：`import` 时 `IrOpImpl` 把实现的 schema 与参考实现逐字比较，不同就抛 `ValueError`；`test_rms_norm_registration` 要求注册表里每个 provider 的 `supported` 与测试里写死的期望表逐项相等；`test_impls` 按容忍度把它与 `native` 比对，并检查经分发调用与直接调用逐位相同；`test_torch_opcheck` 检查 schema、Fake 实现与真实实现一致。这些测试在 CI 的「vLLM IR Tests」步骤里运行，只在 `vllm/ir` 或 `vllm/kernels` 改动时触发，而且新提交要有人评论 `/ci run` 才开始。靠人的是性能：`benchmarks/kernels/ir/bench_ir_ops.py` 不在任何 CI 步骤里，结果要作者自己跑、评审者判断。详见[第三章](#三进入-vllmir-算子provider-与-kernel)。
 
-[^q3]: 因为 core ATen 算子集是给编译器后端和 `torch.export` 的接口承诺：所有其他 ATen 算子都分解成它们，一个后端只实现这一组就能跑任何可导出的模型，它们的 schema 一旦不兼容，所有后端和已导出的模型都受影响。`check_forward_backward_compatibility.py` 的注释引用了 core ATen 算子集的兼容性政策，`check_bc` 对命中 allowlist 的 core 算子仍做兼容性检查；被删掉的算子查不到标签时也保守地当作 core，除非 allowlist 条目用第四个元素声明它不是。详见[第四章](#四进入-pytorch一条-native_functionsyaml-条目)、[第七章第 3 节](#3-pytorch-的兼容性检查与-allowlist)。
+[^q3]: 因为 core ATen 算子集是给编译器后端和 `torch.export` 的接口承诺：所有其他 ATen 算子都分解成它们，一个后端只实现这一组就能跑任何可导出的模型，它们的 schema 一旦不兼容，所有后端和已导出的模型都受影响。`check_forward_backward_compatibility.py` 的注释引用了 core ATen 算子集的兼容性政策，`check_bc` 对命中 allowlist 的 core 算子仍做兼容性检查；被删掉的算子查不到标签时也保守地当作 core，除非 allowlist 条目用第四个元素声明它不是。详见[第四章](#四进入-pytorch一条-native_functionsyaml-条目)、[第七章第 4 节](#4-pytorch-的兼容性检查与-allowlist)。
 
-[^q4]: 因为它还有调用者。`fuse_norm_quant` 在 O1 以上由 `enable_norm_fusion` 决定：只有 `rms_norm` 或 `quant_fp8` 的 `CustomOp` 打开、或 `rms_norm` 优先级表首项不是 `native` 时，`RMSNormQuantFusionPass` 才运行并把它换进图里。默认配置下三项都为假，融合由 Inductor 完成；但部署者显式配置手写 kernel、块量化 FP8 权重自动打开 `quant_fp8`、ROCm 上开 AITER 的 FP8 线性层时，图里已经有一个 Inductor 看不进去的手写算子，这时手写的融合 kernel 仍然是最快的选择。等这些配置也不再需要手写的量化 kernel，它才能删。详见[第六章第 3 节](#3-贯穿例子的启用条件)、[第八章第 3 节](#3-贯穿例子什么时候能删)。
+[^q4]: 因为它还有调用者。`fuse_norm_quant` 在 O1 以上由 `enable_norm_fusion` 决定：只有 `rms_norm` 或 `quant_fp8` 的 `CustomOp` 打开、或 `rms_norm` 优先级表首项不是 `native` 时，`RMSNormQuantFusionPass` 才运行并把它换进图里。默认配置下三项都为假，融合由 Inductor 完成；但部署者显式配置手写 kernel、块量化 FP8 权重自动打开 `quant_fp8`、ROCm 上开 AITER 的 FP8 线性层时，图里已经有一个 Inductor 看不进去的手写算子，这时手写的融合 kernel 仍然是最快的选择。等这些配置也不再需要手写的量化 kernel，它才能删。详见[第六章第 3 节](#3-贯穿例子的启用条件)、[第八章第 4 节](#4-贯穿例子什么时候能删)。
 
 [^q5]: 两个。按 `docs/contributing/deprecation_policy.md`：在 v0.Y.0 标为弃用、警告里写明删除版本，旧名字仍然生效；v0.(Y+1).0 默认关闭、用了报错但可以重新打开；v0.(Y+2).0 才能删，补丁版本不许删。v0.28.0 里的 `VLLM_TRITON_ATTN_USE_TD` 没有按这个做：旧名字从改名起就被忽略，警告里写的删除版本 v0.25 早于改名首次发布的 v0.26.0，到 v0.28.0 仍在。详见[第七章](#七弃用先移出默认再按版本删开关)。
