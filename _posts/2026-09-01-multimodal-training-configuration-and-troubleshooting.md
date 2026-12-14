@@ -229,20 +229,21 @@ Table: 每个 DP rank 8 个样本、一半是图文样本时，按随机分配�
 
 **随机分配时，各卡平均约 23% 的时间在梯度同步处等最慢的 rank**；某一步四个 rank 分到 6、4、3、3 个图文样本时，后三个 rank 的计算只占这一步的 68%、54%、54%。监控上看到的就是利用率在 50% 到 100% 之间每步乱跳。
 
-这批数据只有两类样本，最简单的均衡是**一图一文配对**：按样本元数据里的图像数把数据集分成两池，排成「图文、文本、图文、文本……」的顺序，再用顺序采样器（`dataloader_type="single"`）。`MegatronPretrainingSampler` 每次取连续的 `micro_batch_size × DP` 个下标，rank $$r$$ 拿其中第 $$2r$$、$$2r+1$$ 个，所以每个 micro-batch 恰好一个图文样本、一个文本样本：
+这批数据只有两类样本，最简单的均衡是**一图一文配对**：按样本元数据里的图像数把数据集分成两池，排成「图文、文本、图文、文本……」的顺序，再用顺序采样器（`dataloader_type="single"`）。`single` 只把数据读一遍、不循环（Megatron-Bridge v0.7.1 `loaders.py` 里只有 `cyclic` 与 `batch` 套 `cyclic_iter`），所以各轮次的顺序要事先拼成一个序列，长度够整个训练要读的样本数。`MegatronPretrainingSampler` 每次取连续的 `micro_batch_size × DP` 个下标，rank $$r$$ 拿其中第 $$2r$$、$$2r+1$$ 个，所以每个 micro-batch 恰好一个图文样本、一个文本样本：
 
-```python title="一图一文配对的样本顺序（示意：两池各自打乱后交替排列；轮次换种子）"
+```python title="一图一文配对的样本顺序（示意：两池各自打乱后交替排列；每轮换种子，各轮拼成一个序列）"
 import random
 
-def paired_order(n_images, epoch, seed=1234):
-    g = random.Random(seed + epoch)
+def paired_order(n_images, num_epochs, seed=1234):
     with_img = [i for i, k in enumerate(n_images) if k > 0]
     text_only = [i for i, k in enumerate(n_images) if k == 0]
-    g.shuffle(with_img)
-    g.shuffle(text_only)
     order = []
-    for a, b in zip(with_img, text_only):
-        order += [a, b]
+    for epoch in range(num_epochs):
+        g = random.Random(seed + epoch)
+        g.shuffle(with_img)
+        g.shuffle(text_only)
+        for a, b in zip(with_img, text_only):
+            order += [a, b]
     return order
 ```
 
@@ -431,6 +432,8 @@ torchrun --nnodes 4 --nproc_per_node 8 scripts/training/run_recipe.py \
 两个算例的一步可以拆成同样的五段：等数据、前向反向、等最慢的 rank、梯度同步、优化器。下图是案例一在随机分配下的一步（某一步两个 rank 分到 6 个与 3 个图文样本），以及案例二一个副本的一步：
 
 ![一步训练在各 rank 上的时间分段与计时器：Qwen3-VL-8B 的两个 rank 与 Wan2.1-14B 的一个副本](/img/in-post/multimodal-training-configuration-and-troubleshooting-step-timers.svg)
+
+{% include anim.html name="multimodal-training-configuration-and-troubleshooting-step-timers-steps" title="案例一的一步里各计时器在 rank 0 与 rank 3 上逐个启停的逐步演示" %}
 
 **说明**：
 

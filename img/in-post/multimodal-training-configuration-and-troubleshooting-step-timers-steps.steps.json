@@ -1,0 +1,150 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "caption": "forward_backward_no_pipelining 一开头启动 forward-backward：Timer.start 先在屏障上等所有 rank 到齐，再 cuda.synchronize，再记开始时间，两个 rank 从 0 s 一起起跑。",
+   "code": "config.timers('forward-backward', log_level=1).start(barrier=config.barrier_with_L1_time)",
+   "show": [
+    "bar0"
+   ]
+  },
+  {
+   "caption": "第 1 个 micro-batch：rank 0 是两个图文样本，前向 0.213 s、反向 0.425 s；rank 3 是图文 + 文本，共 0.347 s。forward-compute 只包前向、不带屏障，每个 micro-batch 启停一次、读数累加；取数据的 batch-generator 也在它里面，这里数据不缺，几乎为 0。",
+   "code": "config.timers('forward-compute', log_level=2).start()",
+   "show": [
+    "f-0-0",
+    "b-0-0",
+    "f-3-0",
+    "b-3-0"
+   ]
+  },
+  {
+   "caption": "第 2 个 micro-batch：rank 0 又是图图，累计 1.276 s；rank 3 又是图文，累计 0.694 s。backward-compute 同样每个 micro-batch 启停一次、累加。",
+   "code": "config.timers('backward-compute', log_level=2).start()",
+   "show": [
+    "f-0-1",
+    "b-0-1",
+    "f-3-1",
+    "b-3-1"
+   ]
+  },
+  {
+   "caption": "第 3 个 micro-batch：两个 rank 都是图文，各 0.347 s；rank 0 累计 1.623 s，rank 3 累计 1.041 s。",
+   "show": [
+    "f-0-2",
+    "b-0-2",
+    "f-3-2",
+    "b-3-2"
+   ]
+  },
+  {
+   "caption": "第 4 个 micro-batch：rank 0 图文，1.970 s 算完；rank 3 两个文本样本只要 0.056 s，1.097 s 就算完，比 rank 0 早 0.873 s。",
+   "show": [
+    "f-0-3",
+    "b-0-3",
+    "f-3-3",
+    "b-3-3"
+   ]
+  },
+  {
+   "caption": "rank 3 进入 finalize_model_grads，all-grads-sync 的 start 先做屏障，它在这里等 rank 0，从 1.097 s 等到 1.970 s。all-grads-sync 还没记开始时间，这 0.873 s 只落在 forward-backward 里。",
+   "code": "config.timers('all-grads-sync', log_level=1).start(barrier=config.barrier_with_L1_time)",
+   "show": [
+    "wait-3"
+   ]
+  },
+  {
+   "caption": "1.970 s rank 0 也到了，屏障放行，两个 rank 同时记开始时间，一起做 44 ms 的梯度 reduce-scatter；all-grads-sync 在两个 rank 上都是 0.044 s。",
+   "code": "model_chunk.finish_grad_sync(force_all_reduce=force_all_reduce)",
+   "show": [
+    "s-0",
+    "s-3",
+    "bar1",
+    "z-sync",
+    "ags-0",
+    "ags-3"
+   ]
+  },
+  {
+   "caption": "finalize_model_grads 返回后 forward-backward 停在 2.014 s（其后几个小的 all-reduce 按 0 计）。rank 0 是 1.970 s 计算 + 44 ms，rank 3 是 1.097 s 计算 + 0.873 s 等待 + 44 ms，读数都是 2.014 s。",
+   "code": "config.timers('forward-backward').stop()",
+   "show": [
+    "fb-0",
+    "fb-3",
+    "z-fbstop",
+    "fbv-0",
+    "fbv-3"
+   ]
+  },
+  {
+   "caption": "optimizer 开始时再过一次屏障，两个 rank 已经对齐，不用等。优化器更新 10 ms，接着在 step_with_ready_grads 里做 22 ms 的参数 all-gather：params-all-gather 嵌在 optimizer 里，optimizer 读 32 ms，一步结束在 2.046 s ≈ 2.05 s。",
+   "code": "timers(\"optimizer\", log_level=1).start(barrier=optim_config.barrier_with_L1_time)",
+   "show": [
+    "o-0",
+    "o-3",
+    "z-opt",
+    "opt-0",
+    "pag-0",
+    "opt-3",
+    "pag-3"
+   ]
+  },
+  {
+   "caption": "rank 0 的 forward-compute 是四次前向之和：(0.638 + 0.638 + 0.347 + 0.347) / 3 = 0.657 s；backward-compute 是其余 2/3，1.313 s。",
+   "show": [
+    "fc-0",
+    "bc-0"
+   ],
+   "merge": {
+    "fc-0": [
+     "f-0-0",
+     "f-0-1",
+     "f-0-2",
+     "f-0-3"
+    ],
+    "bc-0": [
+     "b-0-0",
+     "b-0-1",
+     "b-0-2",
+     "b-0-3"
+    ]
+   }
+  },
+  {
+   "caption": "rank 3 的 forward-compute：(0.347 × 3 + 0.056) / 3 = 0.366 s；backward-compute 0.731 s。两个 rank 的差全在这两个计时器里。",
+   "show": [
+    "fc-3",
+    "bc-3"
+   ],
+   "merge": {
+    "fc-3": [
+     "f-3-0",
+     "f-3-1",
+     "f-3-2",
+     "f-3-3"
+    ],
+    "bc-3": [
+     "b-3-0",
+     "b-3-1",
+     "b-3-2",
+     "b-3-3"
+    ]
+   }
+  },
+  {
+   "caption": "打日志时各计时器跨全部 rank 取 min 与 max，除以 log_interval 换成每步毫秒数（这里按每步都和这一步一样估算）。forward-backward 是 (2014.00, 2014.00)，看不出不均；forward-compute 是 (365.67, 656.67)，差 1.8 倍。",
+   "code": "timers.log(timers_to_log, normalizer=logger_config.log_interval)",
+   "show": [
+    "log"
+   ],
+   "merge": {
+    "log": [
+     "fc-3",
+     "fc-0",
+     "fbv-3",
+     "fbv-0"
+    ]
+   }
+  }
+ ]
+}

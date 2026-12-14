@@ -574,6 +574,16 @@ Wan：在线编码时一个副本编码 8 遍；打包容量比 75,600 短时每
 
 <!-- v -->
 
+### 计时器逐个启停：等待落在 `forward-backward` 里
+
+![一步训练里计时器在两个 rank 上逐个启停：rank 3 在 all-grads-sync 开头的屏障上等 rank 0，forward-backward 两边都是 2.014 s](/img/in-post/multimodal-training-configuration-and-troubleshooting-step-timers-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /multimodal-training-configuration-and-troubleshooting.html 五.1，原文里这张图可以逐步播放。rank 0 四个 micro-batch 是图图、图图、图文、图文（0.638 s × 2 + 0.347 s × 2 = 1.97 s），rank 3 是图文 × 3 + 文文（1.10 s）。rank 3 在 `all-grads-sync` 开头的屏障（`barrier_with_L1_time` 默认为真）上等 0.873 s，这段算进 `forward-backward`、不算进 `all-grads-sync`；之后一起做 44 ms reduce-scatter，`forward-backward` 两边都停在 2.014 s；`optimizer` 32 ms 里含 22 ms 的 `params-all-gather`，一步结束在 2.05 s。日志 minmax：`forward-backward` (2014.00, 2014.00)，`forward-compute` (365.67, 656.67)。
+</aside>
+
+<!-- v -->
+
 ### 常见误区
 
 - 「`forward-backward` 的 min 与 max 几乎相等，说明均衡」——屏障把等待也算了进去
