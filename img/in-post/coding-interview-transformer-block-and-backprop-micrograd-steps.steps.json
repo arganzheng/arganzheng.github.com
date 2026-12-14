@@ -1,0 +1,138 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "caption": "build(f) 做后序 DFS：先递归孩子，再把自己追加到 topo。f 的孩子是 relu 与 b⁻¹，relu 往下是 s、a·b、a²，得到 topo = [a, b, a·b, a², s, relu, b⁻¹, f]：每个节点都排在它的所有输入之后。",
+   "code": "topo.append(v)",
+   "show": [
+    "topo-l",
+    "t-a",
+    "t-b",
+    "t-ab",
+    "t-a2",
+    "t-s",
+    "t-r",
+    "t-bi",
+    "t-f",
+    "topo-n"
+   ],
+   "move": {
+    "t-a": "g-a",
+    "t-b": "g-b",
+    "t-ab": "g-ab",
+    "t-a2": "g-a2",
+    "t-s": "g-s",
+    "t-r": "g-r",
+    "t-bi": "g-bi",
+    "t-f": "g-f"
+   }
+  },
+  {
+   "caption": "反向从输出开始：f.grad = 1.0，再按 reversed(topo) 的顺序 f → b⁻¹ → relu → s → a² → a·b → b → a 逐个调 _backward。",
+   "code": "self.grad = 1.0",
+   "show": [
+    "rev",
+    "rl-0",
+    "gr-f"
+   ]
+  },
+  {
+   "caption": "f = relu · b⁻¹ 是乘法：relu.grad += b⁻¹.data · f.grad = 1/3，b⁻¹.grad += relu.data · f.grad = 10。",
+   "code": "self.grad += other.data * out.grad",
+   "show": [
+    "rl-1",
+    "gr-1-r",
+    "gr-1-bi"
+   ],
+   "merge": {
+    "gr-1-r": [
+     "gr-f",
+     "g-bi"
+    ],
+    "gr-1-bi": [
+     "gr-f",
+     "g-r"
+    ]
+   }
+  },
+  {
+   "caption": "b⁻¹ = b**−1：局部导数 −b⁻² = −1/9，b.grad += (−1/9)·10 = −10/9。b 还会从 a·b 那一路再收到一份，这里只是第一份。",
+   "code": "v._backward()",
+   "show": [
+    "rl-2",
+    "gr-2-b"
+   ],
+   "merge": {
+    "gr-2-b": [
+     "gr-1-bi",
+     "g-b"
+    ]
+   }
+  },
+  {
+   "caption": "relu(s)：s = 10 > 0，导数为 1，s.grad += 1·1/3 = 1/3。",
+   "code": "v._backward()",
+   "show": [
+    "rl-3",
+    "gr-3-s"
+   ],
+   "merge": {
+    "gr-3-s": [
+     "gr-1-r"
+    ]
+   }
+  },
+  {
+   "caption": "s = a·b + a²：加法把 out.grad 原样分给两个输入，a·b.grad 与 a².grad 都是 1/3。",
+   "code": "v._backward()",
+   "show": [
+    "rl-4",
+    "gr-4-ab",
+    "gr-4-a2"
+   ],
+   "merge": {
+    "gr-4-ab": [
+     "gr-3-s"
+    ],
+    "gr-4-a2": [
+     "gr-3-s"
+    ]
+   }
+  },
+  {
+   "caption": "a² = a**2：局部导数 2a = 4，a.grad += 4·1/3 = 4/3。这是 a 的第一份梯度。",
+   "code": "v._backward()",
+   "show": [
+    "rl-5",
+    "gr-5-a"
+   ],
+   "merge": {
+    "gr-5-a": [
+     "gr-4-a2",
+     "g-a"
+    ]
+   }
+  },
+  {
+   "caption": "a·b 是乘法：a.grad += b.data · 1/3 = 1，与上一份相加得 7/3；b.grad += a.data · 1/3 = 2/3，与 −10/9 相加得 −4/9。若写成 = 而不是 +=，前一份就被覆盖。之后 b、a 是叶子，_backward 什么都不做。",
+   "code": "other.grad += self.data * out.grad",
+   "show": [
+    "rl-6",
+    "gr-6-a",
+    "gr-6-b"
+   ],
+   "merge": {
+    "gr-6-a": [
+     "gr-4-ab",
+     "g-b",
+     "gr-5-a"
+    ],
+    "gr-6-b": [
+     "gr-4-ab",
+     "g-a",
+     "gr-2-b"
+    ]
+   }
+  }
+ ]
+}

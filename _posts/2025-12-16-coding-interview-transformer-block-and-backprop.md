@@ -201,6 +201,7 @@ flowchart TB
 
 ```python
 def two_layer_mlp_train(X, y, hidden, steps, lr, rng):
+    n_in, n_cls = X.shape[1], int(y.max()) + 1    # 输入维、类别数
     W1 = rng.standard_normal((n_in, hidden)) * math.sqrt(2 / n_in)   # He 初始化
     b1 = np.zeros(hidden)
     W2 = rng.standard_normal((hidden, n_cls)) * math.sqrt(2 / hidden)
@@ -259,6 +260,8 @@ class Value:
 3. **拓扑序**保证反向到某节点时，它的所有下游都已经把梯度传给它。
 
 $$f = \text{relu}(ab + a^2) / b$$ 在 $$a = 2, b = 3$$ 处，`a.grad = 7/3`、`b.grad = -4/9`，与 torch 完全一致。
+
+{% include anim.html name="coding-interview-transformer-block-and-backprop-micrograd-steps" title="micrograd 拓扑序与梯度累加的逐步演示（缩小为 f = relu(ab + a²) / b 的 8 个节点）" %}
 
 ## 五、与参考实现对拍
 
