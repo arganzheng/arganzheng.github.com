@@ -292,16 +292,16 @@ Table: 自回归视频生成的代表工作
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 200, "padding": 12}}}%%
-%% 图：一个 chunk 的前向：3 个 latent 帧的 token 走 4 步，attention 看前面 chunk 的 KV cache，算完把自己的 K / V 追加进去
+%% 图：一个 chunk 的前向：3 个 latent 帧的 token 走 4 步，attention 看前面 chunk 的 KV cache，第 1 步就把自己的 K / V 写进缓存，算完用 clean chunk 再写一遍
 flowchart LR
     KV["<b>KV cache</b><br/>chunk 1 … k−1 的 K / V<br/>（每层、每 head）"] --> ATT
     subgraph CHUNK["第 k 个 chunk（3 个 latent 帧 = 4,680 token）× 4 步"]
         direction TB
         IN["噪声 chunk + 条件"] --> ATT["<b>attention</b><br/>• Q = 本 chunk<br/>• K/V = 本 chunk ∪ 缓存"] --> OUT["去噪 4 步 → clean chunk"]
     end
-    OUT -- "算一次 clean chunk 的 K/V，追加" --> KV
+    OUT -- "clean chunk 再算一次 K/V，覆盖本 chunk 的槽位" --> KV
     OUT --> VAE["<b>3D VAE 因果解码</b><br/>→ 12 帧像素，立即输出"]
-    KV -. "滑动窗口：只留最近 W 个 latent 帧，旧的丢弃" .-> KV
+    KV -. "滑动窗口：只留最近 W 个 latent 帧，新 chunk 第 1 步时丢弃最老的" .-> KV
 
     classDef kv fill:#eef6ff,stroke:#5b8fd6,stroke-width:2px,color:#222
     class KV kv
@@ -311,7 +311,9 @@ flowchart LR
 
 - 前向的 $$N_q = 4680$$（Q），K / V 长度 = 4680 + 缓存长度（最多窗口 21 帧 = 32,760）；
 - attention FLOPs 每层 $$4 N_q N_{kv} d$$——比双向的 $$4 N^2 d$$ 小 $$N / N_q = 7$$ 倍（$$N_{kv}$$ 满窗口时）；线性项 $$2 P_\text{tok} N_q$$ 是双向的 $$1/7$$；
-- 每 chunk 完成后**再算一次**它的 clean 版本的 K / V 写入缓存（去噪过程中的 K / V 是带噪输入的，不能直接用）——每 chunk 共 5 次前向：4 次去噪 + 1 次写缓存。
+- 每 chunk 去噪完**再算一次**它的 clean 版本的 K / V，覆盖本 chunk 在缓存里的槽位（第 1 步去噪时这组槽位已写入带噪输入的 K / V，后 3 步原地覆盖，这些带噪的 K / V 不能留给后面的 chunk 用）——每 chunk 共 5 次前向：4 次去噪 + 1 次写缓存。
+
+{% include anim.html name="few-step-and-autoregressive-video-generation-systems-rolling-kv-steps" title="rolling KV cache 逐 chunk 写入、原地覆盖与驱逐的逐步演示（缩小为窗口 3 个 chunk、生成 5 个 chunk）" %}
 
 逐 chunk 算一遍（$$P_\text{tok}$$ 取 1.2B；每次前向 = 线性 $$2 P_\text{tok} N_q$$ + attention $$4 L N_q N_{kv} d$$）：
 
@@ -347,11 +349,11 @@ Table: 自回归视频的 KV 字节数
 
 ### 2. 滑动窗口与长视频
 
-窗口 $$W$$ 决定两件事：显存（$$\propto W$$）与每 chunk 的 attention 成本（$$\propto W$$）。Self-Forcing 的 rolling KV cache 固定 $$W$$（如 21 帧），生成第 22 帧时丢掉第 1 帧的 K / V——视频可以无限延长，成本恒定。代价：模型看不到 $$W$$ 之前的内容（长程一致性靠已生成帧的间接传递）；**误差累积**——每个 chunk 以自己生成的（有误差的）前 chunk 为条件，几十秒后画面漂移、饱和、物体变形。Self-Forcing 训练时的自回归 rollout 正是为了让模型在训练中见到自己的误差，把漂移推后到分钟级；Causal Forcing 进一步改善。这是自回归视频当前最主要的质量限制，也是"世界模型"路线的核心问题。
+窗口 $$W$$ 决定两件事：显存（$$\propto W$$）与每 chunk 的 attention 成本（$$\propto W$$）。Self-Forcing 的 rolling KV cache 固定 $$W$$（如 21 帧），生成第 22–24 帧（第 8 个 chunk）的第 1 步去噪时丢掉第 1–3 帧的 K / V——视频可以无限延长，成本恒定。代价：模型看不到 $$W$$ 之前的内容（长程一致性靠已生成帧的间接传递）；**误差累积**——每个 chunk 以自己生成的（有误差的）前 chunk 为条件，几十秒后画面漂移、饱和、物体变形。Self-Forcing 训练时的自回归 rollout 正是为了让模型在训练中见到自己的误差，把漂移推后到分钟级；Causal Forcing 进一步改善。这是自回归视频当前最主要的质量限制，也是"世界模型"路线的核心问题。
 
 ### 3. KV 量化
 
-窗口 6–27 GB 的 KV 在长会话里是显存的主项。SGLang 对 LingBot World 的 causal 服务提供 `--kv-cache-quant int4 | int2`（Quant-VideoGen 的 PRQ）：**已完成的 chunk** 的 K / V 量化到 INT4 / INT2，**当前与最近的 chunk** 留 bf16——因为最近的 chunk 对当前生成影响最大、且它们的 K / V 还会被"重算 clean 版本"覆盖。与 LLM 的 KV 量化（KIVI（key 按通道、value 按 token 量化） 一类）同构，粒度是 chunk 而不是 token。
+窗口 6–27 GB 的 KV 在长会话里是显存的主项。SGLang 对 LingBot World 的 causal 服务提供 `--kv-cache-quant int4 | int2`（Quant-VideoGen 的 PRQ）：**已完成的 chunk** 的 K / V 量化到 INT4 / INT2，**当前 chunk 与最近 1 个已完成的 chunk** 留 bf16（`--kv-cache-quant-keep-recent` 默认 1），滑出窗口的 chunk 直接丢弃——当前 chunk 每步去噪和 clean 那一遍都要原地重写，最近的 chunk 对当前生成影响最大。与 LLM 的 KV 量化（KIVI（key 按通道、value 按 token 量化） 一类）同构，粒度是 chunk 而不是 token。
 
 ## 八、服务形态：从批任务到会话
 

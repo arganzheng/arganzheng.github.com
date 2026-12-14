@@ -351,6 +351,16 @@ $$
 
 <!-- v -->
 
+### rolling KV cache：第 1 步写入与驱逐，clean 一遍覆盖
+
+![rolling KV cache：窗口 3 个 chunk、生成 5 个 chunk 的终态](/img/in-post/few-step-and-autoregressive-video-generation-systems-rolling-kv-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /few-step-and-autoregressive-video-generation-systems.html 六.3，原文里这张图可以逐步播放。缩小为窗口 3 个 chunk、生成 5 个；一个 chunk 3 个 latent 帧 = 4,680 token、0.86 GB。新 chunk 第 1 步去噪时把带噪 K / V 写进缓存，窗口满了先整体左移、驱逐最老的 chunk（没有 sink）；第 2–4 步和 t = 0 的 clean 一遍原地覆盖同一个槽位。N_kv 4,680 → 9,360 → 14,040，之后不再增长；真实窗口 21 帧 = 7 个 chunk，停在 32,760、6.0 GB。源码 SGLang v0.5.19 `causal_attention_cache.py` `update_and_get_attention_kv`。
+</aside>
+
+<!-- v -->
+
 
 ### 要点
 
