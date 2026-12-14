@@ -170,7 +170,27 @@ flowchart TB
 | GPTQ | 用 $$H^{-1}$$ 把误差补偿到未量化的列 |
 | AWQ | 保护激活幅度最大的约 1% 通道 |
 | SmoothQuant | $$\text{diag}(s)$$ 把激活的离群迁到权重 |
-| 旋转（QuaRot） | Hadamard 把 1000 摊成约 17；70B W4A4KV4 困惑度 3.32 → 3.73 |
+| 旋转（QuaRot） | Hadamard 把 1000 摊成约 19；70B W4A4KV4 困惑度 3.32 → 3.73 |
+
+<!-- v -->
+
+### GPTQ 的块内补偿与 lazy batch
+
+![GPTQ 逐列量化、块内补偿与块结束一次更新块外列（3 个输入通道、block = 2）](/img/in-post/post-training-quantization-gptq-awq-and-rotation-gptq-lazy-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /post-training-quantization-gptq-awq-and-rotation.html 第五章第 3 节，原文里这张图可以逐步播放。X 三个通道 × 三个样本，w = [0.6, 0.6, 0.6]，格点间隔 0.5，block = 2，略去阻尼。Hinv 是 H⁻¹ 的上三角 Cholesky 因子。第 1 列 d = 5.0498、err = 0.0198，块内把第 2 列改成 0.502；第 2 列 d = 0.7001、err = 0.0028；块结束 w_err = −0.38，第 3 列一次抬到 0.98、量化为 1.0。最终 [0.5, 0.5, 1.0]，校准误差平方和 0.0004；RTN [0.5, 0.5, 0.5] 是 0.1154。源码 llm-compressor 0.10.0.2 gptq_quantize.py 第 160–254 行。
+</aside>
+
+<!-- v -->
+
+### 随机符号 Hadamard：三级蝶形
+
+![随机符号 Hadamard：乘符号、三级蝶形、乘 1/√8（d = 8）](/img/in-post/post-training-quantization-gptq-awq-and-rotation-hadamard-fwht-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /post-training-quantization-gptq-awq-and-rotation.html 第八章第 2 节，原文里这张图可以逐步播放。x = [1, 1, 16, 1, 1, 1, 1, 1]，符号 [+, −, +, +, −, +, −, −]，三级蝶形（stride 1、2、4）后 [15, 15, −15, −15, 19, 19, −19, −11]，乘 1/√8 后最大 6.72，INT4 步长 2.29 → 0.96；不翻符号时第一个输出 23/√8 = 8.13。范数 16.217 不变。d = 4096、一个通道 1000 其余为 1 时，随机符号后最大约 19，Δ 缩小约 50 倍。源码 fast-hadamard-transform v1.1.0.post2 fast_hadamard_transform_common.h 第 86–105 行。
+</aside>
 
 ---
 

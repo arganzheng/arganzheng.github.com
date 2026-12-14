@@ -387,7 +387,7 @@ $$
 
 ### 2. 补偿为什么有效
 
-可以这么理解：量化第 $$q$$ 个权重带来的输出误差 $$e_q X_q$$（$$X_q$$ 是输入的第 $$q$$ 行），可以被其他权重的调整 $$\sum_{j \ne q} \delta_j X_j$$ 部分抵消——只要输入通道之间有相关性（$$H$$ 非对角）。LLM 的激活通道高度相关（残差流的维度远非独立），所以补偿的空间很大。GPTQ 论文的数字：OPT-175B 的 INT4，RTN 困惑度从 8.34 升到 10.54，GPTQ 只升到 8.68；INT3 下 RTN 崩掉（几百），GPTQ 仍在 9 以内。
+可以这么理解：量化第 $$q$$ 个权重带来的输出误差 $$e_q X_q$$（$$X_q$$ 是输入的第 $$q$$ 行），可以被其他权重的调整 $$\sum_{j \ne q} \delta_j X_j$$ 部分抵消——只要输入通道之间有相关性（$$H$$ 非对角）。LLM 的激活通道高度相关（残差流的维度远非独立），所以补偿的空间很大。GPTQ 论文的数字（WikiText2）：OPT-175B 的 INT4，RTN 困惑度从 8.34 升到 10.54，GPTQ 只升到 8.37；INT3 下 RTN 崩掉（约 7300），GPTQ 是 8.68，仍在 9 以内。
 
 ### 3. GPTQ 的三处改造与 act-order
 
@@ -398,6 +398,10 @@ OBQ 对每一行各自挑误差最小的权重逐个量化，到百亿参数跑�
 3. **Cholesky**——预先算 $$H^{-1}$$ 的 Cholesky 分解，逐列取用，避免反复求逆时的数值问题。
 
 以 Llama-3-8B 为例，$$W_Q$$ 的 $$H$$ 是 $$4096^2$$ 个 FP32、64 MB，down_proj（$$d_{in} = 14336$$）的约 820 MB；整个过程逐层顺序进行，175B 模型在单张 A100 上几个 GPU 小时。
+
+第一节两列的例子里，第二列补偿到 0.7098 后仍舍入到 0.5，最终码与 RTN 相同。动画在它上面加一个输入通道和一个校准样本（前两个通道的前两个样本不变），block 取 2，按 llm-compressor 0.10.0.2 的 `quantize_weight` 走完 Cholesky 与 lazy batch：第 3 列在块结束时一次被抬到 0.98、量化为 1.0，最终码 $$[0.5,0.5,1.0]$$ 的校准误差平方和是 0.0004，RTN 的 $$[0.5,0.5,0.5]$$ 是 0.1154。
+
+{% include anim.html name="post-training-quantization-gptq-awq-and-rotation-gptq-lazy-steps" title="GPTQ 逐列量化、块内补偿与块结束一次更新块外列的逐步演示（3 个输入通道、block = 2，略去阻尼）" %}
 
 **act-order**（`desc_act`）是一个算法上的选项：按 $$H$$ 的对角元（即输入通道的方差）**从大到小**的顺序量化列。原因：方差大的通道对输出影响大，先量化它们时还有很多未量化的列可以补偿；留到最后的是影响小的列，补偿空间小也无所谓。act-order 在多数模型上降低 0.05–0.2 困惑度，代价是量化后的列顺序被打乱，kernel 需要一个重排索引（`g_idx`），某些 kernel（早期的 exllama）对它支持不好。
 
@@ -451,7 +455,7 @@ $$
 s^* = \arg\min_s \ \big\lVert Q(W \text{diag}(s)) \, \text{diag}(s)^{-1} X - WX \big\rVert^2
 $$
 
-搜索空间用 $$s_j = (\text{mean}\lvert X_j \rvert)^\alpha$$ 参数化，$$\alpha \in [0, 1]$$ 网格搜索（20 个点）。$$\alpha = 0$$ 不缩放（RTN）；$$\alpha = 1$$ 完全按激活幅度缩放（对离群通道放大几十倍——通常太多，会撑大 group）。多数层的最优 $$\alpha$$ 在 0.3–0.7。
+搜索空间用 $$s_j = (\text{mean}\lvert X_j \rvert)^\alpha$$ 参数化，$$\alpha$$ 在 $$0, 0.05, \ldots, 0.95$$ 这 20 个点上网格搜索（`grid_idx / n_grid`，取不到 1），每组 $$s$$ 再除以 $$\sqrt{\max_j s_j \cdot \min_j s_j}$$ 归一化。$$\alpha = 0$$ 不缩放（RTN）；$$\alpha$$ 越接近 1，越接近完全按激活幅度缩放（对离群通道放大几十倍——通常太多，会撑大 group）。llm-compressor 默认 `duo_scaling=True`，把权重也算进来：$$s_j = (\text{mean}\lvert X_j \rvert)^\alpha / (\text{mean}\lvert W_{:,j} \rvert)^{1-\alpha}$$，其中权重先按所在量化组的最大绝对值归一化。多数层的最优 $$\alpha$$ 在 0.3–0.7。
 
 ### 3. AWQ 与 GPTQ 的关系
 
@@ -526,13 +530,17 @@ $$
 
 Hadamard 变换把每个输入通道等权地散到所有输出通道。它的元素是 $$\pm 1/\sqrt{d}$$，计算可以用 $$O(d \log d)$$ 的 Walsh–Hadamard 算法完成。QuIP 把变换后的最大元素接近 Frobenius 范数除以 $$\sqrt{d}$$ 的性质称为 incoherence。维度不是 2 的幂时，可以用 Kronecker 积拼接。
 
+$$d = 8$$ 时 Walsh–Hadamard 只有三级蝶形：$$x=[1,1,16,1,1,1,1,1]$$ 先逐元素乘随机符号，每级把相距 stride（1、2、4）的两个元素换成和与差，最后乘 $$1/\sqrt 8$$。最大绝对值从 16 降到 6.72，对称 INT4 步长从 $$16/7 \approx 2.29$$ 降到 0.96；不翻符号时第一个输出是 $$23/\sqrt 8 \approx 8.13$$。fast-hadamard-transform v1.1.0.post2 的 kernel 在 fp16 输入时每个线程持有 8 个元素，线程内做的正是这三级。
+
+{% include anim.html name="post-training-quantization-gptq-awq-and-rotation-hadamard-fwht-steps" title="随机符号 Hadamard 变换的逐步演示：乘符号、三级蝶形、乘 1/√8（d = 8，一个离群值 16），并对照不翻符号的结果" %}
+
 **例子**：用固定随机种子生成一个 $$32 \times 64$$ 的合成激活矩阵。第 18 个通道的标准差放大 20 倍，其余元素来自标准正态分布。比较原矩阵与随机符号 Hadamard 变换后的矩阵，再对每个矩阵使用一个对称 INT4 scale 做量化：
 
 ![合成激活矩阵经过随机符号 Hadamard 旋转前后的通道幅度与 INT4 量化误差](/img/in-post/post-training-quantization-gptq-awq-and-rotation-hadamard-activation-outliers.svg)
 
 量化前的最大绝对值是 41.86，INT4 scale 为 5.9805，重建 RMSE 为 1.0132。旋转后最大值降到 7.11，scale 为 1.0151，RMSE 为 0.2908。RMSE 在旋转坐标里计算；旋转是正交变换，反旋转不改变这个误差范数。
 
-变换后离群值的抑制程度：一个 $$d = 4096$$ 的向量，一个通道是 1000 其他是 1。前提是 QuaRot / QuIP# 用的是**随机符号的** Hadamard（$$H \cdot \text{diag}(\pm 1)$$），不是标准 Hadamard：标准 $$H$$ 的第一行全是 $$+1/\sqrt d$$，把 4095 个 1 **同号相加**，第一个输出通道是 $$(1000 + 4095)/64 \approx 80$$（CPU 验证 79.6），离群值只从 1000 降到 80。随机翻符号后，那 4095 个 1 变成随机 $$\pm 1$$ 的和，量级 $$\sqrt{4095} \approx 64$$、除以 $$\sqrt{4096}$$ 约 1；每个通道约 $$1000/64 \approx 15.6$$ 加上 $$\pm 1$$ 量级的噪声，最大值从 1000 降到约 17（这是典型值，随机化下的尾部要用概率界描述）。**INT4 的 $$\Delta$$ 从 $$1000/7$$ 降到约 $$17/7$$**——60 倍。旋转不保证"任何向量都没有离群"：与某一行对齐的向量反而会被集中，它是把结构化的通道离群变成概率上小的随机离群。
+变换后离群值的抑制程度：一个 $$d = 4096$$ 的向量，一个通道是 1000 其他是 1。前提是 QuaRot / QuIP# 用的是**随机符号的** Hadamard（$$H \cdot \text{diag}(\pm 1)$$），不是标准 Hadamard：标准 $$H$$ 的第一行全是 $$+1/\sqrt d$$，把 4095 个 1 **同号相加**，第一个输出通道是 $$(1000 + 4095)/64 \approx 80$$（CPU 验证 79.6），离群值只从 1000 降到 80。随机翻符号后，那 4095 个 1 变成随机 $$\pm 1$$ 的和，量级 $$\sqrt{4095} \approx 64$$、除以 $$\sqrt{4096}$$ 约 1；每个通道约 $$1000/64 \approx 15.6$$ 加上标准差约 1 的噪声；4096 个通道里噪声的最大偏离约 3.5 个标准差，最大值从 1000 降到约 19（三个随机种子实测 19.0–19.8；这是典型值，随机化下的尾部要用概率界描述）。**INT4 的 $$\Delta$$ 从 $$1000/7$$ 降到约 $$19/7$$**——约 50 倍。旋转不保证"任何向量都没有离群"：与某一行对齐的向量反而会被集中，它是把结构化的通道离群变成概率上小的随机离群。
 
 ### 3. QuaRot：旋转放在哪
 
@@ -683,7 +691,7 @@ Table: Llama-3.1-70B 各量化配置的权重字节
 | GPTQ | OBS：$$\delta^* = -\frac{w_q - Q(w_q)}{[H^{-1}]_{qq}} H^{-1}_{:,q}$$（拉格朗日推出） | 补偿靠通道相关性<br/>act-order<br/>校准集 128–512，阻尼 |
 | AWQ | 缩放 $$s_j = \text{mean}\lvert X_j \rvert^\alpha$$，group 内不成为最大值时该列误差 ÷ $$s_j$$ | 一阶、鲁棒<br/>与 GPTQ 精度相近<br/>可组合 |
 | 离群值 | 通道级（LayerNorm γ）与 massive activations（sink） | SmoothQuant 迁移通道级<br/>per-token 动态处理 massive<br/>W8A8 / FP8 接近无损 |
-| 旋转 | $$XW = (XR)(R^\top W)$$；Hadamard 把 1000 摊成约 17 | QuaRot 四处放置、两处折进权重<br/>SpinQuant 学习 $$R_1, R_2$$<br/>W4A4 可行 |
+| 旋转 | $$XW = (XR)(R^\top W)$$；Hadamard 把 1000 摊成约 19 | QuaRot 四处放置、两处折进权重<br/>SpinQuant 学习 $$R_1, R_2$$<br/>W4A4 可行 |
 | 格式 | INT4 / FP4 / NF4<br/>MXFP4（32 块 E8M0）/ NVFP4（16 块 E4M3）<br/>GGUF k-quants | 非均匀格点匹配高斯；微缩放 = 小 group |
 | 敏感层 | 首尾层、out_proj / down_proj、lm_head、MoE 路由 | 混合精度：敏感层 6–8 bit |
 | 成本 | 量化 1–4 小时；W4A16 的 dequant 在 compute-bound 区间变慢 | 70B：141 → 40 GB，两卡变一卡 |
@@ -745,7 +753,7 @@ Table: 训练后量化的规则与公式小结
 
    <details markdown="1"><summary>答案</summary>
 
-   Hadamard 旋转把一个通道上的 1000 摊到所有通道上约 17，离群值消失、分布接近高斯，4 bit 均匀格点够用；$$R$$ 要正交（$$R R^T = I$$）才能保证数学等价，且能折进相邻的线性层不增加推理成本。
+   Hadamard 旋转把一个通道上的 1000 摊到所有通道上约 19，离群值消失、分布接近高斯，4 bit 均匀格点够用；$$R$$ 要正交（$$R R^T = I$$）才能保证数学等价，且能折进相邻的线性层不增加推理成本。
 
    </details>
 
