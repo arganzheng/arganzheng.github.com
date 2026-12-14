@@ -1,0 +1,161 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "caption": "put(1, v1)：新 key，kv[1] = v1、kf[1] = 1，放进 buckets[1]；min_freq = 1。",
+   "code": "self.buckets[1][key] = None",
+   "show": [
+    "lb1",
+    "kv1-1",
+    "kf1-1",
+    "bf1-1",
+    "ba1-1",
+    "bk1-1-1",
+    "mf1"
+   ]
+  },
+  {
+   "caption": "put(2, v2)：同样进 buckets[1]，排在 1 后面（OrderedDict 插入序就是访问序）。",
+   "code": "self.min_freq = 1",
+   "show": [
+    "lb2",
+    "kv2-1",
+    "kf2-1",
+    "kv2-2",
+    "kf2-2",
+    "bf2-1",
+    "ba2-1",
+    "bk2-1-1",
+    "bk2-1-2",
+    "mf2"
+   ],
+   "move": {
+    "kv2-1": "kv1-1",
+    "kf2-1": "kf1-1",
+    "bk2-1-1": "bk1-1-1"
+   }
+  },
+  {
+   "caption": "get(1)：_touch 把 1 从 buckets[1] 删掉、接到 buckets[2] 末尾，kf[1] 变 2；buckets[1] 里还有 2，min_freq 仍是 1。返回 v1。",
+   "code": "self.buckets[f + 1][key] = None",
+   "show": [
+    "lb3",
+    "kv3-1",
+    "kf3-1",
+    "kv3-2",
+    "kf3-2",
+    "bf3-1",
+    "ba3-1",
+    "bx3-1-1",
+    "bk3-1-2",
+    "bf3-2",
+    "ba3-2",
+    "bk3-2-1",
+    "mf3"
+   ],
+   "move": {
+    "kv3-1": "kv2-1",
+    "kv3-2": "kv2-2",
+    "kf3-2": "kf2-2",
+    "bk3-1-2": "bk2-1-2",
+    "bk3-2-1": "bk2-1-1"
+   },
+   "merge": {
+    "kf3-1": [
+     "kf2-1"
+    ]
+   }
+  },
+  {
+   "caption": "put(3, v3)：已满。从 buckets[min_freq = 1] 头部弹出 2，桶空了先删掉，再删 kv[2]、kf[2]；新 key 3 频次 1，重新建 buckets[1]，min_freq = 1。",
+   "code": "evict, _ = self.buckets[self.min_freq].popitem(last=False)",
+   "show": [
+    "lb4",
+    "kv4-1",
+    "kf4-1",
+    "kv4-3",
+    "kf4-3",
+    "kv4-2",
+    "kf4-2",
+    "bf4-1",
+    "ba4-1",
+    "bx4-1-2",
+    "bk4-1-3",
+    "bf4-2",
+    "ba4-2",
+    "bk4-2-1",
+    "mf4"
+   ],
+   "move": {
+    "kv4-1": "kv3-1",
+    "kf4-1": "kf3-1",
+    "bk4-2-1": "bk3-2-1"
+   }
+  },
+  {
+   "caption": "get(3)：3 从 buckets[1] 移到 buckets[2] 末尾（排在 1 后面）；buckets[1] 空了且 f == min_freq，删桶并把 min_freq 改成 2。返回 v3。",
+   "code": "self.min_freq = f + 1",
+   "show": [
+    "lb5",
+    "kv5-1",
+    "kf5-1",
+    "kv5-3",
+    "kf5-3",
+    "bf5-1",
+    "ba5-1",
+    "bx5-1-3",
+    "bf5-2",
+    "ba5-2",
+    "bk5-2-1",
+    "bk5-2-3",
+    "mf5"
+   ],
+   "move": {
+    "kv5-1": "kv4-1",
+    "kf5-1": "kf4-1",
+    "kv5-3": "kv4-3",
+    "bk5-2-1": "bk4-2-1",
+    "bk5-2-3": "bk4-1-3"
+   },
+   "merge": {
+    "kf5-3": [
+     "kf4-3"
+    ],
+    "mf5": [
+     "mf4"
+    ]
+   }
+  },
+  {
+   "caption": "put(4, v4)：又满。buckets[2] 里 1 和 3 同为频次 2，头部的 1 更久未用，被淘汰；新 key 4 进 buckets[1]，min_freq 回到 1。",
+   "code": "del self.kv[evict], self.kf[evict]",
+   "show": [
+    "lb6",
+    "kv6-3",
+    "kf6-3",
+    "kv6-4",
+    "kf6-4",
+    "kv6-1",
+    "kf6-1",
+    "bf6-1",
+    "ba6-1",
+    "bk6-1-4",
+    "bf6-2",
+    "ba6-2",
+    "bx6-2-1",
+    "bk6-2-3",
+    "mf6"
+   ],
+   "move": {
+    "kv6-3": "kv5-3",
+    "kf6-3": "kf5-3",
+    "bk6-2-3": "bk5-2-3"
+   },
+   "merge": {
+    "mf6": [
+     "mf5"
+    ]
+   }
+  }
+ ]
+}

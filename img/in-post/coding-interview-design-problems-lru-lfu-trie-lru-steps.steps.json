@@ -1,0 +1,163 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "caption": "put(1, 1)：1 不在 map，也没满。新建节点 n1，map[1] = n1，再 _add_front 把 n1 接到 head 后面：n1 的 next / prev 和 head.next、tail.prev 共 4 个指针。",
+   "code": "self._add_front(node)",
+   "show": [
+    "lb1",
+    "m1-1",
+    "hd1",
+    "n1-1",
+    "tl1",
+    "ar1",
+    "tx1"
+   ]
+  },
+  {
+   "caption": "put(2, 2)：同样新建 n2 插到 head 后面；原来的第一个节点 n1 退到第二位，n1.prev 改指 n2。",
+   "code": "self.map[key] = node",
+   "show": [
+    "lb2",
+    "m2-1",
+    "m2-2",
+    "hd2",
+    "n2-2",
+    "n2-1",
+    "tl2",
+    "ar2",
+    "tx2"
+   ],
+   "move": {
+    "m2-1": "m1-1",
+    "n2-1": "n1-1"
+   }
+  },
+  {
+   "caption": "get(1)：map 直接拿到 n1（不用遍历链表）。_remove 让 n1 的两个邻居 n2、tail 互指，_add_front 再把 n1 接回 head 后面，返回 1。链表变成 head ⇄ n1 ⇄ n2 ⇄ tail。",
+   "code": "self._add_front(node)",
+   "show": [
+    "lb3",
+    "m3-1",
+    "m3-2",
+    "hd3",
+    "n3-1",
+    "n3-2",
+    "tl3",
+    "ar3",
+    "tx3"
+   ],
+   "move": {
+    "m3-1": "m2-1",
+    "m3-2": "m2-2",
+    "n3-1": "n2-1",
+    "n3-2": "n2-2"
+   }
+  },
+  {
+   "caption": "put(3, 3)：3 不在 map，且 len(map) == 2 已满。最久未用的是 tail.prev = n2：_remove 让 n1 与 tail 互指，再用节点里存的 key 2 删掉 map[2]。",
+   "code": "del self.map[lru.key]",
+   "show": [
+    "lb4",
+    "m4-1",
+    "m4-x2",
+    "hd4",
+    "n4-1",
+    "tl4",
+    "ar4",
+    "tx4"
+   ],
+   "move": {
+    "m4-1": "m3-1",
+    "n4-1": "n3-1"
+   },
+   "merge": {
+    "m4-x2": [
+     "n3-2"
+    ]
+   }
+  },
+  {
+   "caption": "put(3, 3) 接着新建 n3，map[3] = n3，_add_front 插到 head 后面：链表 head ⇄ n3 ⇄ n1 ⇄ tail。",
+   "code": "self.map[key] = node",
+   "show": [
+    "lb5",
+    "m5-1",
+    "m5-3",
+    "hd5",
+    "n5-3",
+    "n5-1",
+    "tl5",
+    "ar5",
+    "tx5"
+   ],
+   "move": {
+    "m5-1": "m4-1",
+    "n5-1": "n4-1"
+   }
+  },
+  {
+   "caption": "get(2)：2 已被淘汰，不在 map 里，返回 −1；链表和 map 都不动。",
+   "code": "return -1",
+   "show": [
+    "lb6",
+    "m6-1",
+    "m6-3",
+    "hd6",
+    "n6-3",
+    "n6-1",
+    "tl6",
+    "ar6",
+    "tx6"
+   ],
+   "move": {
+    "m6-1": "m5-1",
+    "m6-3": "m5-3",
+    "n6-3": "n5-3",
+    "n6-1": "n5-1"
+   }
+  },
+  {
+   "caption": "put(4, 4)：又满了。这时 tail.prev 是 n1（get(1) 之后再没被访问），摘下 n1、删 map[1]；3 因为刚插入，留了下来。",
+   "code": "lru = self.tail.prev",
+   "show": [
+    "lb7",
+    "m7-3",
+    "m7-x1",
+    "hd7",
+    "n7-3",
+    "tl7",
+    "ar7",
+    "tx7"
+   ],
+   "move": {
+    "m7-3": "m6-3",
+    "n7-3": "n6-3"
+   },
+   "merge": {
+    "m7-x1": [
+     "n6-1"
+    ]
+   }
+  },
+  {
+   "caption": "put(4, 4) 插入 n4：最终 map 剩 3、4，链表 head ⇄ n4 ⇄ n3 ⇄ tail，与 LC 146 官方用例的输出一致。",
+   "code": "self._add_front(node)",
+   "show": [
+    "lb8",
+    "m8-3",
+    "m8-4",
+    "hd8",
+    "n8-4",
+    "n8-3",
+    "tl8",
+    "ar8",
+    "tx8"
+   ],
+   "move": {
+    "m8-3": "m7-3",
+    "n8-3": "n7-3"
+   }
+  }
+ ]
+}

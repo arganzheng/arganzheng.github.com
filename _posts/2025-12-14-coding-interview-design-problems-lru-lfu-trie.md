@@ -173,6 +173,8 @@ static class LRUCache {
 ```
 </div>
 
+{% include anim.html name="coding-interview-design-problems-lru-lfu-trie-lru-steps" title="LRU 缓存 map 与双向链表指针的逐步演示（缩小为容量 2、LC 146 官方用例 6 个操作）" %}
+
 **库实现**（先手写再提）：Python `OrderedDict` 的 `move_to_end` / `popitem(last=False)`；Java `LinkedHashMap(cap, 0.75f, true)` + 重写 `removeEldestEntry`。面试里说出"底层就是哈希 + 双向链表"。
 
 **追问**：*线程安全*——整体加锁最简单；分段锁会破坏全局 LRU 顺序（19 篇）。*过期时间*——节点加 `expire` 字段，`get` 时检查；或再加一个按过期时间的堆。*为什么节点要存 key*——淘汰尾节点时要从 `map` 删掉它，只有节点自己知道自己的 key。
@@ -298,6 +300,8 @@ static class LFUCache {
 }
 ```
 </div>
+
+{% include anim.html name="coding-interview-design-problems-lru-lfu-trie-lfu-steps" title="LFU 缓存 kv、kf、buckets 与 min_freq 的逐步演示（缩小为容量 2、6 个操作）" %}
 
 **追问**：*不用 `OrderedDict` 手写*——每个频次桶一个双向链表（LRU 的结构），节点里多存 `freq`；代码翻倍，面试里说清结构即可。*容量 0*——`put` 直接返回，否则 `buckets[min_freq]` 为空会崩。
 
