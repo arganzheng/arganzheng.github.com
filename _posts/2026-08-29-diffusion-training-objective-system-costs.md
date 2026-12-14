@@ -707,7 +707,7 @@ Table: 11.9B DiT 的 checkpoint 大小（按每参数字节数估算）
 **说明**：
 
 1. **EMA 让每个 checkpoint 大三分之一**，写盘时间与存储按比例涨；只保留 EMA 权重做发布时，导出的是 bf16 的 22 GiB。
-2. **恢复时要带上 `optimization_step`**：`EMAModel.state_dict()` 里有它，`save_pretrained` 把它写进模型配置，`load_model_hook` 读回来；漏了它，衰减调度从 0 重新开始，前几百步的影子会被当前权重整个覆盖（$$s \le 0$$ 时 `get_decay` 返回 0）。
+2. **恢复时要带上 `optimization_step`**：`EMAModel.state_dict()` 里有它，`save_pretrained` 把它写进模型配置，`load_model_hook` 读回来；漏了它，衰减调度从 0 重新开始：恢复后第一步影子被当前权重整个覆盖（$$s \le 0$$ 时 `get_decay` 返回 0），之前积累的平均全部丢掉，之后衰减按 $$(1+s)/(10+s)$$ 从头长起来。
 3. diffusers 只在 main process 写 EMA（`save_pretrained` 先在主机上建一份完整的 fp32 模型再拷入影子）；分片的影子要像模型一样由每个 rank 写自己的那一片。
 
 ### 6. 小结
