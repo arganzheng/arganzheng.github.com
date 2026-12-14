@@ -904,7 +904,7 @@ sequenceDiagram
     participant VL as vLLM 仓库
     participant U as vLLM 用户
     D->>FI: 第 0 天：PR，给写入 kernel 加新存储类型的分支
-    Note over FI: CI 只能用 FlashInfer 自己的分页格式造数据<br/>测不到 -1 补齐行、DCP 下不归本卡的 token
+    Note over FI: 库的通用测试不保证覆盖 vLLM 的 -1 补齐行<br/>或 DCP 下不归本卡的 token
     FI->>FI: 合入，等下一次发版（最长 18 天）
     FI-->>VL: 第 18 天：发版
     VL->>VL: 改钉版本，等 vLLM 发版（本例 17 天）
@@ -915,7 +915,7 @@ sequenceDiagram
 **说明**：
 
 - 每种新存储类型多等 20 天；一年多 12 种，最坏情况下累计 240 天「代码写好了、用户用不上」；
-- 更难补的是正确性：补齐行、上下文并行这些条件由 vLLM 的调度器造出来，FlashInfer 的 CI 造不出来，第二章第 1 节那种「悄悄改坏 64 KiB」的错误只能在 vLLM 升级钉版本时才暴露；
+- 更难补的是正确性：补齐行和上下文并行的条件来自 vLLM 的调度器。FlashInfer 自己的通用测试不保证覆盖 `-1` 和 DCP 的约定；vLLM 要用集成测试守住这些边界，两边也可以共享同一份契约样例；
 - 出了错还要两边对账：问题在 FlashInfer 的 kernel 里，还是 vLLM 传错了参数，要两个仓库的人一起查。
 
 ### 2. 放得太高：每个引擎各写一份

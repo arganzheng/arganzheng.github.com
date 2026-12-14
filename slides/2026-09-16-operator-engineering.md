@@ -67,7 +67,7 @@ flowchart LR
 
 <aside class="notes" markdown="1">
 09《数值契约与训推一致》、10《调优配置与性能回归》、11《依赖、构建与交付》是同一处多实现的三类持续保证（正确、性能、交付），并列后汇入 12。
-第一部分建立词汇（契约、实现、注册、分发、参考语义、容忍度，三条实现路线）；第二部分建立事实（锚点场景里每个算子的真实来源与契约）；第三部分是重心：放在哪、归谁、多个实现怎样共存，正确、性能、交付三类持续保证分开讲（由不同的人负责、按不同节奏变化），准入与生命周期把关口串起来；第四部分看库与库、硬件与硬件之间。
+第一部分建立词汇（契约、实现、注册、分发、参考语义、容忍度，四条实现路线）；第二部分建立事实（锚点场景里每个算子的真实来源与契约）；第三部分是重心：放在哪、归谁、多个实现怎样共存，正确、性能、交付三类持续保证分开讲（由不同的人负责、按不同节奏变化），准入与生命周期把关口串起来；第四部分看库与库、硬件与硬件之间。
 </aside>
 
 ---
@@ -113,13 +113,15 @@ flowchart LR
 ### 一次 RMSNorm 调用经过什么（不开编译）
 
 - 模型层 `RMSNorm`（`CustomOp`，构造时选定 `forward_cuda`）
-- 批不变检查，不开就调 `forward_native` → IR 算子 `ir.ops.rms_norm`
+- 批不变：结果不随拼批或批内位置改变；不开就调 `forward_native` → IR 算子 `ir.ops.rms_norm`
 - `IrOp.dispatch` 按优先级表 `["vllm_c", "native"]` 和 `supports_args` 选出 `vllm_c`
 - `torch.ops._C.rms_norm`：这里才第一次经过 PyTorch 的 Dispatcher
 - 开编译（默认）：`CustomOp` 关掉，`VllmIRLoweringPass` 用 Fake 张量调同一个 `dispatch`，选中 `native`
 {: .fragments}
 
 <aside class="notes" markdown="1">
+首层先保存未归一化输入为 residual；之后融合归一化返回两路，残差和走旁路，归一化结果送进 attention 或 MLP。构造时由 `dispatch_forward` 显式映射平台入口，外部平台走 `forward_oot`。Dynamo 捕获 FX 图；vLLM 的 lowering 挂在 Inductor 后端的 post-grad hook，Triton 再编译目标代码。
+
 `supported` 管平台、注册时算一次；`supports_args` 管参数、每次选择时求值，编译期只有 Fake 张量，读不到数值。装表时过滤掉平台不支持的，表尾必有一个什么都接的实现，所以选择不会落空。优先级表和 provider 源文件的哈希都进编译缓存键。
 </aside>
 
@@ -202,7 +204,7 @@ Inductor 对非 Triton 的外部节点一律不融。例外：块量化 FP8 权�
 ![加残差、RMSNorm、静态 FP8 量化在一行 4 个数上的逐步结果](/img/in-post/operator-implementation-routes-toy-three-steps.svg){: style="max-height: 470px"}
 
 <aside class="notes" markdown="1">
-原文 /operator-implementation-routes.html 第二章开头。沿用 01 的玩具数：x = [0, 1, 2, 3]，residual = [1, 1, 1, 1]，weight = [1, 0.5, 1.7, 1]，静态 scale 0.004。和 [1, 2, 3, 4] 同时作为新 residual 交出；均值 7.5，系数 0.36515；乘 250 后第三个数 464.8 超过 448 被截断；FP8 结果 [88, 88, 448, 352]。e4m3 在 64 到 128 间隔 8，256 到 448 间隔 32。手写融合 kernel 的中间值是 1.86719（参考实现 1.85938，差 bf16 一格），FP8 结果相同。
+原文 /operator-implementation-routes.html 第二章开头。沿用[《一个算子的构成》](/anatomy-of-an-operator.html)的玩具数：x = [0, 1, 2, 3]，residual = [1, 1, 1, 1]，weight = [1, 0.5, 1.7, 1]，静态 scale 0.004。和 [1, 2, 3, 4] 同时作为新 residual 交出；均值 7.5，系数 0.36515；乘 250 后第三个数 464.8 超过 448 被截断；FP8 结果 [88, 88, 448, 352]。e4m3 在 64 到 128 间隔 8，256 到 448 间隔 32。手写融合 kernel 的中间值是 1.86719（参考实现 1.85938，差 bf16 一格），FP8 结果相同。
 </aside>
 
 <!-- v -->
@@ -589,11 +591,11 @@ Megatron 的优化器在 import 时按装了哪个包三选一：TE → Apex →
 
 ![AllReduceFusionPass 替换前后一个 rank 上的 FX 图与缓冲区（玩具：hidden 4，两卡）](/img/in-post/operator-library-layering-and-ownership-fx-replace.svg){: style="max-height: 440px"}
 
-**TP=2、batch ≤ 8192：65 次 RMSNorm 全跑 FlashInfer 的 kernel**
+**H100、TP=2：融合候选为 64 处带残差 + 1 处无残差**
 
 <aside class="notes" markdown="1">
 玩具：两卡部分和 [1,0,1,1] + [0,1,1,1] = [1,1,2,2]，加残差 [0,1,1,2] 得 [1,2,3,4]，rstd 0.36515，bf16 输出 [0.36523, 0.73047, 1.09375, 1.46094]。
-真实规模 batch 64：替换前 2 个 kernel、约 3 MiB 读写，替换后 1 个、约 2 MiB；一步 65 处。
+真实规模 batch 64：带残差模式从约 3 MiB 降至 2 MiB，64 处约少读写 64 MiB。首层是无残差模式，不计入这笔估算；实际启动数看 trace。融合只在 pass 启用且编译区间符合上限时发生。
 上限 = min(字节上限 ÷ 8 KiB, max_num_batched_tokens)：TP=2 是 8192，TP=8 是 64；只为 eps 1e-5、1e-6 注册模式。
 认错层的后果：改 vLLM csrc 的 RMSNorm kernel 在默认 TP=2 下不生效。用 VLLM_LOGGING_LEVEL=DEBUG 看 Replaced N patterns；要测引擎 kernel 用 --enforce-eager。
 </aside>
@@ -654,7 +656,7 @@ KV 存储类型从 v0.10.0 的 5 种变成 v0.28.0 的 17 种。交出去的只�
 
 <aside class="notes" markdown="1">
 玩具：8 个 slot，`slot_mapping = [4, 5, 6, -1]`。`cache[slot_mapping] = key` 把 -1 读成最后一个，slot 7 里请求 B 的 [9, 9] 被改成 [0, 0]（PyTorch 2.2.2 CPU 实跑）；`reshape_and_cache_flash` 见 `slot_idx < 0` 直接 return。
-真实规模：Llama 3 8B、TP=2，每卡 4 个 KV head，一个 token 一层 2 KiB，32 层 64 KiB。SGLang 用预留的 0 号 slot 吸收补齐行，两套约定交叉使用就出错。
+真实规模：Llama 3 8B、TP=2，每卡 4 个 KV head，一个 token 一层 2 KiB，32 层 64 KiB。SGLang 用预留的 0 号 slot 吸收补齐行，两套约定交叉使用就出错；库的通用测试不保证覆盖引擎私有约定，要用集成测试守住，两边也可共享契约样例。
 </aside>
 
 <!-- v -->
@@ -896,8 +898,8 @@ dense 模型训推之间逐 token logprob 差在 1e-4 到 1e-3；FP8 权重在�
 6. 部署设环境变量上线，同时提 PR 进 `configs/`
 
 <aside class="notes" markdown="1">
-调优只比 20 次重放的平均值，噪声以内的组合谁被选中看运气：评审新配置看不加 --tune 的前后对比（100 次重放）。
-退化判断：均值差与合并标准误 √(se₁² + se₂²) 比，差两三倍以上才算；比值本身分不出噪声。
+调优只比 20 次重放的平均值，噪声以内的组合谁被选中看运气：评审新配置看不加 --tune 的前后对比（100 次重放，每次 10 次算子调用；总耗时除以 100 × 10）。
+两组样本独立时，均值差达到合并标准误 √(se₁² + se₂²) 的两三倍可触发复测；独立启动并交替跑新旧版本，复现后再对照可接受退化比例。
 提交定位：v0.27.0 → v0.28.0 分叉点以来 601 个提交，59 个改 fused_moe/，3 个改 configs/（都不是 Mixtral 的 H100 文件），fused_moe_kernel 0 次；缩不下来用 git bisect run + kernel 层脚本。
 </aside>
 

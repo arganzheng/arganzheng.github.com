@@ -3,6 +3,7 @@ layout: post
 series: operator-engineering
 title: "算子工程（01）：一个算子的构成"
 subtitle: "Anatomy of an Operator: Contract, Implementations, Dispatch, Compiler Interface, Tests and Delivery"
+date: 2026-09-03 08:00:00 +0800
 tags: [Operator, Kernel, PyTorch, vLLM, Architecture, AI-Infra]
 catalog: true
 ---
@@ -132,20 +133,22 @@ def rms_norm_row(x, w, eps):
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：vLLM 的 Llama 解码层里两次 RMSNorm 的位置
 flowchart TB
-    IN["<b>上一层的输出</b><br/>• hidden_states #91;4, 4096#93;<br/>• residual #91;4, 4096#93;（第一层为空）"]
-    N1["<b>input_layernorm</b><br/>• 第一层：rms_norm(hidden_states)<br/>• 其余层：hidden_states + residual 存为新 residual<br/>• 再对新 residual 归一化"]
+    IN["<b>层输入</b><br/>• hidden_states #91;4, 4096#93;<br/>• residual #91;4, 4096#93;（首层入口为 None）"]
+    N1["<b>input_layernorm</b><br/>• 首层：存原输入为 residual，再归一化<br/>• 其余层：先相加更新 residual，再归一化"]
     AT["<b>self_attn</b><br/>• QKV 投影、attention、输出投影"]
     N2["<b>post_attention_layernorm</b><br/>• attention 输出 + residual，存为新 residual，再归一化"]
     ML["<b>mlp</b><br/>• gate、up、down 三个投影"]
-    OUT["<b>交给下一层</b><br/>• hidden_states、residual"]
+    OUT["<b>交给下一层</b><br/>• hidden_states：MLP 输出<br/>• residual：未归一化的残差和"]
     IN --> N1
     N1 -- "归一化结果" --> AT
-    AT --> N2
+    N1 -- "未归一化的 residual" --> N2
+    AT -- "attention 输出" --> N2
     N2 -- "归一化结果" --> ML
+    N2 -- "未归一化的 residual" --> OUT
     ML --> OUT
 ```
 
-**说明**：「加残差再归一化」在 vLLM 里是一个算子 `fused_add_rms_norm`，它要同时交出两样东西：归一化结果（送进 attention 或 MLP）和相加的和（作为新的 `residual` 往下传）。第三章第 4 节会用到这一点。
+**说明**：`residual` 是沿旁路传递的未归一化累加值。`fused_add_rms_norm` 把当前子层的输出加进去，返回两路：未归一化的和作为新 `residual`，归一化的结果送进 attention 或 MLP。MLP 的输出留到下一层开头再加；最后一层由模型末尾的 `self.norm` 完成这次相加和归一化。
 
 ### 1. 不开编译的路径
 
@@ -186,9 +189,22 @@ class RMSNorm(CustomOp):
 
 **说明**：
 
-- `RMSNorm` 继承 `CustomOp`。`CustomOp` 是 vLLM 用来「同一个层、按平台走不同方法」的基类：一个层可以写 `forward_native`（只用 PyTorch 原语，哪里都能跑）、`forward_cuda`、`forward_hip`（ROCm）、`forward_cpu` 等几个方法，层构造时，`dispatch_forward` 决定这个实例以后一直调用哪一个。规则是：配置项 `custom_ops` 没有启用这个层，就用 `forward_native`；启用了，就按当前平台选，CUDA 上选 `forward_cuda`。不开编译时 `custom_ops` 默认是 `all`（全部启用），所以选中的是 `forward_cuda`；
-- `forward_cuda` 只多做一件事：[批不变模式](#bi-branch)打开时走另一个 kernel（这个模式在[《数值契约与训推一致》](/numerical-contracts-and-train-inference-consistency.html)一篇讲）。没打开就调 `forward_native`；
-- `forward_native` [调用的是 `ir.ops.rms_norm`](#ir-call)，一个 vLLM IR 算子。IR 是 Intermediate Representation（中间表示）的缩写：vLLM 在模型代码和各家 kernel 之间定义了一层自己的算子，模型只调这一层，具体用哪个 kernel 由这一层决定，编译器也在这一层上做替换。`rms_norm` 和 `fused_add_rms_norm` 是 v0.28.0 里这一层仅有的两个算子。带残差的第二次归一化调用的是 [`fused_add_rms_norm.maybe_inplace`](#ir-inplace)，第三章第 4 节讲它。
+RMSNorm 继承 `CustomOp`。基类在构造时由 `dispatch_forward` 选定实例的入口。下面的方法名是分支直接引用的，不会按平台名称动态查找，也不要求子类全部覆写。
+
+| 条件 | 选中的入口 | 子类未覆写该入口时 |
+|---|---|---|
+| 此算子未启用 | `forward_native` | 抛出 `NotImplementedError` |
+| ROCm | `forward_hip` | 转调 `forward_cuda` |
+| CPU、TPU、XPU、外部平台 | 分别走 `forward_cpu`、`forward_tpu`、`forward_xpu`、`forward_oot` | 转调 `forward_native` |
+| 其余（包括 CUDA） | `forward_cuda` | 抛出 `NotImplementedError` |
+
+Table: vLLM v0.28.0 的 CustomOp 平台入口与基类默认行为
+
+例如 `RMSNorm` 覆写了 `forward_xpu`，使它转调 `forward_cuda`。外部平台可以用 `register_oot` 注册替换类并覆写 `forward_oot`；另加一个 `forward_某平台` 不会被自动选中。
+
+不开编译时 `custom_ops` 默认是 `all`，所以这里的 H100 选中 `forward_cuda`。**批不变模式**要求同一个请求在其他设置不变时，无论单独执行、与别的请求拼批，还是换一个批内位置，结果都不因这些变化而改变。[打开该模式](#bi-branch)时，本例的无残差调用走专用 Triton kernel；有残差时调用已有的 `fused_add_rms_norm`。没打开则转调 `forward_native`。详见[《数值契约与训推一致》](/numerical-contracts-and-train-inference-consistency.html)。
+
+`forward_native` [调用的是 `ir.ops.rms_norm`](#ir-call)。IR 是 Intermediate Representation（中间表示）的缩写：模型调用 vLLM 的 IR 算子，由这一层选择具体实现，编译器也在这一层做替换。v0.28.0 的两个 IR 算子是 `rms_norm` 和 `fused_add_rms_norm`；带残差的归一化调用 [`fused_add_rms_norm.maybe_inplace`](#ir-inplace)。
 
 `ir.ops.rms_norm(...)` 之后的路径，源码分散在 `vllm/ir/op.py`、`vllm/kernels/vllm_c.py`、`csrc/libtorch_stable/` 三处，按调用顺序是：
 
@@ -251,16 +267,14 @@ vLLM 在 CUDA 上的默认配置是开编译：`torch.compile` 用 Inductor 后�
 3. pass 把 `native` 的函数体追踪成一串 PyTorch 原语（转 fp32、平方、求均值、`rsqrt`、乘），替换掉这个节点；
 4. Inductor 把这串原语和前后的加残差、量化等操作一起融合，生成一个 Triton kernel。
 
-这四步里出现了 PyTorch 编译栈的几个角色，后面各章都会用到：
+下表只跟踪推理前向里的这一个节点。[《编译执行与图优化》](/pytorch-compilation-and-graph-optimization.html)讲的是前端、中端和后端的完整分工；这里不展开捕获到生成代码之间的通用图处理。FX 图是各阶段传递的数据结构，Fake 张量给节点提供张量元数据，两者都不是编译阶段。
 
-| 角色 | 做什么 | 在这一行上的输入 | 在这一行上的输出 |
+| 在整体流程中的位置 | 角色 | 在这一行上的输入 | 在这一行上的输出 |
 |---|---|---|---|
-| Dynamo | 执行模型的 Python 代码，把遇到的 PyTorch 操作记下来 | `forward` 函数和 Fake 张量 | 一张 FX 图 |
-| FX 图 | 计算图的数据结构：一个节点是一次算子调用，边是张量 | — | 含一个 `vllm_ir.rms_norm` 节点 |
-| Fake 张量 | 只有形状、数据类型、设备、步长，没有数据的张量，追踪时用它代替真张量（第六章第 1 节） | — | 节点上记录的 `[4, 4096]` bf16 |
-| 图 pass | 遍历 FX 图、改写节点的函数，`VllmIRLoweringPass` 是其中一个 | 含 `vllm_ir.rms_norm` 的图 | 节点被换成八个原语的图 |
-| Inductor | PyTorch 的编译器后端：把图里能合并的操作融合，生成 kernel 代码 | 只含原语的图 | Triton kernel 源码 |
-| [Triton](# "tip: OpenAI 开源的 GPU 编程语言与编译器，用 Python 写分块的 kernel，编译成 PTX。Inductor 在 NVIDIA GPU 上默认生成 Triton 代码。") | 用 Python 写 GPU kernel 的语言和编译器 | Triton 源码 | GPU 上可执行的 kernel |
+| 前端：捕获模型代码 | Dynamo 用 Fake 张量捕获计算 | Python `forward` | 含 `vllm_ir.rms_norm` 节点的 FX 图；节点带 `[4, 4096]` bf16 等张量元数据 |
+| Inductor 后端：图改写 | vLLM 的 `VllmIRLoweringPass`，挂在 Inductor 的 post-grad hook | 含 `vllm_ir.rms_norm` 的 FX 图 | 该节点换成八个原语 |
+| Inductor 后端：融合与代码生成 | Inductor | 改写后的 FX 图 | Triton kernel 源码 |
+| 目标编译 | Triton 编译器 | Triton 源码 | GPU 上可执行的 kernel |
 
 Table: 开编译时这一行经过的编译栈角色
 

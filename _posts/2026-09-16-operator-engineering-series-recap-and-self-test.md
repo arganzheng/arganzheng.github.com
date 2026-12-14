@@ -60,6 +60,7 @@ Table: 本文的章节安排
 **必记**：
 
 - 契约 = 名字、schema、可执行的参考语义（在 fp32 里算方差的那段 Python）、按数据类型的容忍度；参考实现同时是语义定义、`native` provider 和 Fake 实现。
+- Llama 的残差和未经归一化，沿旁路传递；归一化结果才送进 attention 或 MLP。`CustomOp` 构造时按平台选入口；开编译时，vLLM 的 IR 降级 pass 挂在 Inductor 后端的 post-grad hook。
 - `supported` 管平台、注册时算一次；`supports_args` 管参数、每次选择时求值，读不到数值（编译期只有 Fake 张量）。
 - 装表时过滤掉平台不支持的，并保证表尾是一个什么都接的实现，所以选择不会落空。
 - 优先级表和 provider 源文件的哈希都进编译缓存键。
@@ -151,7 +152,7 @@ Table: 本文的章节安排
 **必记**：
 
 - 分层看维护者、发版单位、作用范围，不看技术栈；依赖只指向作用范围更大的层；CUTLASS 每层都用、各钉各的，运行期消费的 `nvidia-cutlass-dsl` 一个环境只能一个版本。
-- 归属按调用点和配置说：同一个 RMSNorm，TP=2 默认在 FlashInfer，TP=1 由 Inductor 生成，`--enforce-eager` 是 vLLM 自己的 kernel。
+- 归属按调用点和配置说：H100 上 TP=2 且融合 pass 启用、编译区间符合上限时，有 64 处带残差与 1 处无残差的 FlashInfer 融合候选；TP=1 由 Inductor 生成，`--enforce-eager` 则默认用 vLLM 自己的 kernel。
 - NCCL 2.29.7（2026-02-27）经 PyTorch 2.13.0（隔 126 天）、vLLM v0.28.0（再隔 52 天）两次钉版本，到用户手里已发布 178 天。
 - 层间契约四种形式：精确的 wheel 版本、版本范围加运行时探测、C ABI（pynccl）、算子 schema 与 Python API。
 - `benchmark_rmsnorm.py` 有三层实现对比和 40 组形状，但缺硬件约定、阈值，不进 CI，还不是承诺。
@@ -223,7 +224,7 @@ Table: 本文的章节安排
 - 生成：18 个 batch 大小各测 1920 个组合，共 34560 次带 JIT 编译的测量，必须在目标卡上跑。
 - 61 个文件带 `triton_version`，加载时被丢掉；Mixtral 在 H100 上的文件自 2024-03-14 未变，其间 `fused_moe_kernel` 改了 30 次；swap-AB 由旧配置的分块值决定开不开；9 个文件名加载器永远拼不出。
 - 四种选择策略：静态优先级表、按形状的规则、离线调优表、在线 autotune；只有在线 autotune 把 kernel 源码哈希放进缓存键，过期能被识别。
-- 退化定位顺序：后端 → 调优文件命中 → kernel 层对比 → 用 `VLLM_TUNED_CONFIG_FOLDER` 换配置复原。
+- 退化定位顺序：后端 → 调优文件命中 → kernel 层对比 → 用 `VLLM_TUNED_CONFIG_FOLDER` 换配置复原。kernel 基准计时 100 次图重放，每次 10 次调用；引擎基准的均值差若明显超过估计波动，先独立复测，再对照可接受的退化比例。
 
 **常见误解**：「CI 会拦住性能退化」——MoE 的 CI 只比数值，性能基准手动触发、只给比值。另一个：「改了 kernel，旧调优配置会失效」——离线调优表的键里没有 kernel 信息。
 
