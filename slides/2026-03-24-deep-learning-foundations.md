@@ -124,12 +124,12 @@ flowchart LR
 
 ### 迷你网络：逐层手算每个梯度
 
-![2→2→2 的迷你 MLP 逐层手算前向与反向梯度](/img/in-post/backprop-mini-network.svg){: style="max-height: 390px"}
+![2→2→2 的迷你 MLP 逐节点前向、逐节点反向：前向值、主链梯度、两层参数梯度与中心差分核对](/img/in-post/backpropagation-by-hand-mini-net-steps.svg){: style="max-height: 460px"}
 
 **手算的 dW、dX、db 与中心差分核对，最大相对误差 4.157e-10**
 
 <aside class="notes" markdown="1">
-原文：[/backpropagation-by-hand.html](/backpropagation-by-hand.html)。第一层 batch 128 的完整 Jacobian 约 3.3×10⁹ 个 fp32 元素、13 GB；输入梯度为 392 KiB，W1 为 784 KiB。
+原文：[/backpropagation-by-hand.html](/backpropagation-by-hand.html) 五.1，原文里这张图可以逐步播放。x = (0.6, −1.2)，h = (0.34, −0.66)，a = (0.34, 0)，z = (0.288, −0.27)，p = (0.63599, 0.36401)，loss = 0.452573；gz = (−0.36401, 0.36401)，ga = gz·W2ᵀ = (−0.436812, 0.145604)，ReLU mask (1, 0) 把 gh 截成 (−0.436812, 0)，dW1 第二列、dW2 第二行全为 0。第一层 batch 128 的完整 Jacobian 约 3.3×10⁹ 个 fp32 元素、13 GB；输入梯度为 392 KiB，W1 为 784 KiB。
 </aside>
 
 <!-- v -->
