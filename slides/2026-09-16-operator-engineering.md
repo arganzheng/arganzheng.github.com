@@ -696,6 +696,37 @@ H100 上 Llama-3-8B GPTQ 的 `qkv_proj` 先被 `CutlassW4A8LinearKernel` 拒绝�
 
 <!-- v -->
 
+### 同一模型，四个投影选到不同 kernel
+
+| 层（Llama-2-7B，act-order，TP=4） | 每卡 `partition_weight_shape` | 选中 |
+|---|---|---|
+| `qkv_proj` | (4096, 3072) | Machete |
+| `o_proj` | (1024, 4096) | Marlin |
+| `gate_up_proj` | (4096, 5504) | Machete |
+| `down_proj` | (2752, 4096) | 八个全拒，`ValueError` |
+
+**行并行切开输入维 + act-order，是大 TP 下最常见的失败**
+
+<aside class="notes" markdown="1">
+按 v0.28.0 各候选 `can_implement` 推出，未实跑。down_proj 的八条理由逐条追加进 `failure_reasons`，循环结束后拼进异常消息（图见原文第二章第 4 节）。
+修法：TP 改 2，每卡输入维 5504 是 128 的倍数，Marlin 能做；或换 `desc_act: false` 的 checkpoint，TP=4 时 Machete 能做（Marlin 反而不行：2752 不能被 group size 128 整除）。`--quantization gptq` 仍走同一个 `AutoGPTQConfig`，没用。
+</aside>
+
+<!-- v -->
+
+### 开关与排查：实际跑的是哪个 kernel
+
+![六种开关设置下情形一的八个候选各自的结果（H100，Llama-3-8B 的 qkv_proj）](/img/in-post/multiple-implementations-selection-and-fallback-switches.svg){: style="max-height: 380px"}
+
+**开关只能删候选；写错不报错，改完看日志里的 kernel 名**
+
+<aside class="notes" markdown="1">
+① 默认 Machete；② `VLLM_DISABLED_KERNELS=MacheteLinearKernel` → Marlin；③ 写成 "MacheteLinearKernel, MarlinLinearKernel"，`split(",")` 留下前导空格，Marlin 没被禁，仍是 Marlin（本想要 Triton）；④ `--linear-backend marlin` → Marlin；⑤ `cutlass` → 只剩 CutlassW4A8，被拒，`ValueError`；⑥ `deep_gemm` → 家族里没有，告警后不过滤，Machete。
+排查四层：INFO 日志「Using … for AutoGPTQLinearMethod」（每种一行，无层名）；`VLLM_LOGGING_LEVEL=DEBUG`（attention、IR、CustomOp 的理由；低比特成功时的理由不记）；`LLM.apply_model` 读每层 `quant_method.kernel`（多进程要 `VLLM_ALLOW_INSECURE_SERIALIZATION=1`）；profiler 里 `_C::machete_mm` / `_C::marlin_gemm`。
+</aside>
+
+<!-- v -->
+
 ### 好的选择层四个条件
 
 - 有序候选：平台给默认、部署者可覆盖

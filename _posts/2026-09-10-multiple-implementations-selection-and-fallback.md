@@ -36,7 +36,7 @@ catalog: true
 flowchart TB
     subgraph GF["事实（第二、三章）"]
         direction TB
-        C2["<b>一个 GPTQ 线性层怎样选到 kernel（第二章）</b><br/>• MPLinearLayerConfig 与八个候选<br/>• 逐个 can_implement，全都不能做时抛 ValueError"]
+        C2["<b>一个 GPTQ 线性层怎样选到 kernel（第二章）</b><br/>• MPLinearLayerConfig 与八个候选<br/>• 逐个 can_implement，全都不能做时抛 ValueError<br/>• 查实际运行的 kernel：日志、层字段、profiler"]
         C3["<b>四套选择机制（第三章）</b><br/>• CustomOp、低比特线性层、IR 优先级表、attention 后端<br/>• 粒度、依据、何时决定、失败行为等七个维度"]
         C2 -- "同一进程里还有三套" --> C3
     end
@@ -64,7 +64,7 @@ flowchart TB
 
 **说明**：
 
-- **事实 ① 一个 GPTQ 线性层怎样选到 kernel**：从 `MPLinearLayerConfig` 和八个候选出发，逐个 `can_implement`，全都不能做时抛 `ValueError`（[第二章](#二一个-gptq-线性层怎样选到-kernel)）。
+- **事实 ① 一个 GPTQ 线性层怎样选到 kernel**：从 `MPLinearLayerConfig` 和八个候选出发，逐个 `can_implement`，全都不能做时抛 `ValueError`；再用日志、层对象的字段和 profiler 查实际跑的是哪个 kernel（[第二章](#二一个-gptq-线性层怎样选到-kernel)）。
 - **事实 ② 四套选择机制**：同一进程里另外三套机制，和低比特线性层一起按七个维度比较（[第三章](#三四套选择机制的比较)）。
 - **标准 ① 好的选择层**：从比较里抽出四个条件：有序候选、能力自声明、必定成功的兜底、可解释的结果（[第四章](#四一个好的选择层要满足的四个条件)）。
 - **标准 ② 回退设计**：四个条件里最难的一条：静默回退还是报错，各在什么情形下合适（[第五章](#五回退设计静默回退还是报错)）。
@@ -84,14 +84,14 @@ Table: 一个 Llama 解码层里的四套选择机制
 
 | 章 | 主题 | 内容 |
 |---|---|---|
-| 二 | 一个 GPTQ 线性层怎样选到 kernel | 从 checkpoint 到 `MPLinearLayerConfig`<br/>CUDA 上的八个候选<br/>`choose_mp_linear_kernel` 的循环<br/>全都不能做时<br/>部署者能动的两个开关<br/>选中之后：权重按 kernel 重排 |
+| 二 | 一个 GPTQ 线性层怎样选到 kernel | 从 checkpoint 到 `MPLinearLayerConfig`<br/>CUDA 上的八个候选<br/>`choose_mp_linear_kernel` 的循环<br/>全都不能做时<br/>部署者能动的两个开关<br/>选中之后：权重按 kernel 重排<br/>怎么知道实际跑的是哪个实现 |
 | 三 | 四套选择机制的比较 | `CustomOp`<br/>低比特线性层<br/>IR 优先级表<br/>attention 后端<br/>何时决定、结果存在哪里<br/>七个维度的对比 |
 | 四 | 好的选择层 | 有序候选<br/>能力自声明<br/>必定成功的兜底<br/>可解释、可观测<br/>四套机制对照四个条件 |
 | 五 | 回退设计 | 三个时间点的失败<br/>静默回退的例子<br/>报错的例子<br/>参考实现兜底的代价<br/>什么时候该静默、什么时候该报错 |
 | 六 | 算子粒度 | 三种粒度<br/>QK-Norm：模型写原语，融合交给 pass<br/>整层算子：MoE 层<br/>拆多细 |
 | 七 | 越层写法 | 写进模型代码<br/>写进 kernel 的 launch 函数<br/>写进环境变量<br/>收回到选择层 |
 | 八 | 本文小结 |  |
-| 九 | 自测 | 7 道题 |
+| 九 | 自测 | 9 道题 |
 
 Table: 本文的章节安排
 
@@ -143,7 +143,9 @@ if kernel_type.__name__ not in self._kernel_backends_being_used:
 - `zero_points` 写死为 `False`：对称量化用固定偏置代替 zero point；
 - 选中之后[打一条 info 日志](#log)，同一种 kernel 在一个进程里只打一次。被跳过的候选为什么被跳过，日志里没有。
 
-Llama-3-8B 的 `qkv_proj` 输入维 4096，输出维是 32 个 query 头加 2 × 8 个 KV 头、每头 128 维，共 6144。在 TP=1、bf16 激活下，它的配置是：
+`MPLinearLayerConfig` 是选择的**全部输入**：候选的 `can_implement` 只读这七个字段（外加当前平台），不看权重的数值，也不看这一步有多少个 token。所以选择可以在构造层时、权重还没读进来之前就做完。这个 dataclass 还有第八个字段 `out_type`，默认是 `None`，GPTQ 不设它；八个候选里只有要求 bf16 输出的 `CutlassW4A8LinearKernel` 检查它。
+
+Llama-3-8B 的 `qkv_proj` 输入维 4096，输出维是 32 个 query 头加 2 × 8 个 KV 头、每头 128 维：$$(32 + 2 \times 8) \times 128 = 6144$$。在 TP=1、bf16 激活下，它的配置是：
 
 | 字段 | 值 | 来源 |
 |---|---|---|
@@ -156,6 +158,12 @@ Llama-3-8B 的 `qkv_proj` 输入维 4096，输出维是 32 个 query 头加 2 ×
 | `has_g_idx` | `False` | `desc_act: false` |
 
 Table: Llama-3-8B GPTQ 的 qkv_proj 在 TP=1 时的 MPLinearLayerConfig
+
+**说明**：
+
+- `uint4b8` 的一个权重占 4 bit，存的是 0~15，用的时候减 8 得到 -8~7：存 3 就是 -5，再乘这一组的 scale 才是真正的权重值。kernel 选错了存储类型，读出来的数就全错，所以 `weight_type` 是每个候选都要检查的字段；
+- `group_size: 128` 的意思是沿输入维每 128 个权重共用一个 bf16 scale。`qkv_proj` 每个输出列有 $$4096 \div 128 = 32$$ 组，整层 $$32 \times 6144 = 196{,}608$$ 个 scale，约 0.39 MB；权重本身 $$4096 \times 6144 \times 0.5 = 12{,}582{,}912$$ 字节，约 12.58 MB。第五章第 4 节的访存估算用的就是这两个数；
+- 形状、TP、act-order 三样决定了同一个 checkpoint 的不同层会拿到不同的配置，第 4 节会看到这一点让同一个模型的四个投影选到不同的 kernel。
 
 ### 2. CUDA 上的八个候选
 
@@ -179,6 +187,21 @@ Table: vLLM v0.28.0 低比特线性层在 CUDA 上的八个候选
 - 顺序就是优先级，源码在表上只写了一行注释「in priority/performance order (when available)」。前两个是 Hopper 专用的 [CUTLASS](# "tip: NVIDIA 的 C++ 模板库，用来写高性能 GEMM 与卷积 kernel。") kernel，第四个 Marlin 是从 Turing 起都能用的通用 kernel，后面是适用面更窄或依赖外部包的实现；
 - 平台检查和参数检查没有分开：Machete 的 `can_implement` 第一件事是 `is_device_capability(90)`，`get_min_capability` 只给了下限，「只在 Hopper 上」这个上限写在 `can_implement` 里；
 - 表尾的 `HummingLinearKernel` 要装了 `humming` 包才可用，不是一个什么都接的兜底。这张表**没有参考实现**。
+
+平台条件（最低算力，加上 `can_implement` 里写死的算力范围）先把候选筛掉一批，剩下的才比参数。同一个 checkpoint 换一代 GPU，前面能参与比较的候选就不同：
+
+| GPU（compute capability） | 平台条件放行的候选 | 被平台条件挡掉的候选 |
+|---|---|---|
+| A100（80） | AllSpark、Marlin、Conch、Exllama、Triton、Humming | CutlassW4A8、Machete（最低算力 90） |
+| H100（90） | CutlassW4A8、Machete、Marlin、Conch、Exllama、Triton、Humming | AllSpark（只认 80~89） |
+| B200（100） | Marlin、Conch、Exllama、Triton、Humming | CutlassW4A8、Machete（要求正好 90）<br/>AllSpark（只认 80~89） |
+
+Table: 三代 GPU 上低比特线性层的平台条件各放行哪些候选（vLLM v0.28.0）
+
+**说明**：
+
+- 「正好 90」来自 `is_device_capability(90)`，「80~89」来自 AllSpark 的 `check_allspark_supported_dtype_shape`。B200 比 H100 新，反而用不了 Hopper 专用的两个 kernel，落到 Marlin；
+- 在 H100 上，排在 Machete 后面的 Marlin 是**第一个与架构无关的候选**。Machete 做不了的层（第 4 节）多半落到它，所以排查「为什么这层没用 Machete」时，先看日志里有没有 Marlin。
 
 ### 3. `choose_mp_linear_kernel` 的循环
 
@@ -242,7 +265,24 @@ raise ValueError(
 
 - 八个候选的最低算力都不超过 90，第二道检查在 H100 上不会拒绝任何一个，拒绝全部来自 `can_implement`；
 - 情形一：下标 0 的 `CutlassW4A8LinearKernel` 要求 FP8 激活，被拒；下标 1 的 `MacheteLinearKernel` 三道全过，被选中。它之前记下的那一条理由随函数返回被丢弃，日志里只有「Using MacheteLinearKernel for AutoGPTQLinearMethod」；
-- 情形二：`has_g_idx` 为真、输入维被切成 2752，八个候选依次以不同理由拒绝（下一节逐条列出），函数抛 `ValueError`。
+- 情形二：`has_g_idx` 为真、输入维被切成 2752，八个候选依次以不同理由拒绝（下一节逐条列出），函数抛 `ValueError`；
+- 「条数」一列是检查完这个候选后 `failure_reasons` 的长度：情形一停在 1，情形二一路涨到 8。**这个列表只在失败时才有人读**。
+
+情形一里 Machete 的 `can_implement` 逐行求值（源码在 `mixed_precision/machete.py`，常量在 `utils/machete_utils.py`）：
+
+| 检查 | 情形一的值 | 结果 |
+|---|---|---|
+| `current_platform.is_cuda()` | CUDA | 过 |
+| `is_device_capability(90)` | H100 是 9.0 | 过 |
+| `has_g_idx` 且输入维被切分 | `has_g_idx` 为假 | 过 |
+| `weight_type` 在 `query_machete_supported_quant_types(False)` 里 | `uint4b8` ∈ `[uint4b8, uint8b128]` | 过 |
+| `group_size` 在 `query_machete_supported_group_sizes(bf16)` 里 | 128 ∈ `[-1, 64, 128]` | 过 |
+| 输入维是 `MACHETE_PREPACKED_BLOCK_SHAPE[0]` 的倍数 | $$4096 \bmod 64 = 0$$ | 过 |
+| 输出维是 `MACHETE_PREPACKED_BLOCK_SHAPE[1]` 的倍数 | $$6144 \bmod 128 = 0$$ | 过，返回 `(True, None)` |
+
+Table: 情形一里 MacheteLinearKernel.can_implement 的逐项检查
+
+`MACHETE_PREPACKED_BLOCK_SHAPE = [64, 128]` 是 Machete 预打包权重的分块大小：权重按 64 × 128 的块重排，形状不是块的整数倍就排不进去，所以最后两项不是性能偏好，而是布局的硬约束。
 
 ### 4. 全都不能做时
 
@@ -261,20 +301,84 @@ raise ValueError(
 
 Table: 情形二里八个候选各自的拒绝理由
 
+这八条理由按候选顺序追加进 `failure_reasons`，循环结束后用换行连起来放进异常消息。按源码里的字符串拼出来是这样（没有实际加载这个模型；Humming 一行假设没装 `humming` 包）：
+
+![情形二里 failure_reasons 逐条追加的理由与拼出的 ValueError 消息（按 vLLM v0.28.0 源码推出）](/img/in-post/multiple-implementations-selection-and-fallback-reasons.svg)
+
 **说明**：
 
 - 这条错误在**启动时**抛出，模型还没开始加载权重，部署者在服务上线前就能看到；
 - 八条理由并列在一条消息里，部署者能看出问题出在 act-order 和 TP 的组合上：把 TP 改成 2（每张卡 5504，是 128 的倍数），Marlin 就能做；
 - Marlin 的那条理由里带着一句建议「Consider reducing tensor_parallel_size or running with --quantization gptq」。在 v0.28.0 里 `gptq`、`gptq_marlin`、`auto_gptq` 三个名字都映射到同一个 `AutoGPTQConfig`，第二个建议走的还是这张候选表，帮不上忙。**错误信息里的建议也是选择层的一部分，候选表合并了，建议要跟着改。**
 
+失败的只是 `down_proj` 这一种层，同一个模型的另外三个投影都选得到 kernel。Llama-2-7B 的隐藏维 4096、32 个 KV 头（没有 GQA）、FFN 中间维 11008；列并行（[ColumnParallel](# "tip: 按输出维切分权重，每张卡算一部分输出列，输入不切。qkv_proj、gate_up_proj 是这种。")）的层切输出维，行并行（[RowParallel](# "tip: 按输入维切分权重，每张卡用一部分输入算出部分和，再做 all-reduce。o_proj、down_proj 是这种。")）的层切输入维。在 TP=4、act-order 下逐层推一遍：
+
+| 层 | 切分 | `partition_weight_shape` | 拒绝它的前几个候选 | 选中 |
+|---|---|---|---|---|
+| `qkv_proj` | 列并行 | (4096, 3072) | CutlassW4A8：激活不是 FP8 | Machete：输入维没切，act-order 可以做；$$4096 \bmod 64 = 0$$，$$3072 \bmod 128 = 0$$ |
+| `o_proj` | 行并行 | (1024, 4096) | CutlassW4A8<br/>Machete：act-order 且输入维被切<br/>AllSpark：不支持 act-order | Marlin：$$1024 \bmod 128 = 0$$ |
+| `gate_up_proj` | 列并行 | (4096, 5504) | CutlassW4A8 | Machete：$$5504 \bmod 128 = 0$$ |
+| `down_proj` | 行并行 | (2752, 4096) | 全部八个 | 无，抛 `ValueError` |
+
+Table: act-order 的 Llama-2-7B 在 H100、TP=4 时第 0 层四个投影的选择结果（按源码推出）
+
+**说明**：
+
+- 层按 `qkv_proj`、`o_proj`、`gate_up_proj`、`down_proj` 的顺序构造。启动日志会先出现「Using MacheteLinearKernel for AutoGPTQLinearMethod」和「Using MarlinLinearKernel for AutoGPTQLinearMethod」两行，再在第 0 层的 `down_proj` 上报错；
+- 行并行的层把输入维切开，act-order 的 `g_idx` 又让每个输入通道属于哪一组要查表，两者叠加，是 act-order checkpoint 在大 TP 下最常见的失败原因。
+
+报错之后怎么改，把候选表重新套一遍就知道：
+
+| 改法 | `down_proj` 的配置 | 逐个候选 | 结果 |
+|---|---|---|---|
+| TP 改成 2 | (5504, 4096)，`has_g_idx` 为真 | CutlassW4A8、Machete、AllSpark 同上被拒<br/>Marlin 严格检查：输出维 $$4096 \bmod 64 = 0$$；输入维 $$5504 \bmod 128 = 0$$，既对齐 `min_thread_k`，也是整数个量化组 | Marlin |
+| 换成 `desc_act: false` 的 checkpoint，TP 仍为 4 | (2752, 4096)，`has_g_idx` 为假 | CutlassW4A8 被拒<br/>Machete：没有 act-order；$$2752 \bmod 64 = 0$$，$$4096 \bmod 128 = 0$$ | Machete |
+| TP 仍为 4，`--quantization gptq` | 同情形二 | 还是同一个 `AutoGPTQConfig`、同一张表 | 还是 `ValueError` |
+
+Table: 情形二的三种改法逐条套候选表的结果
+
+**说明**：
+
+- 第二种改法里，如果 Machete 也被跳过（比如用 `VLLM_DISABLED_KERNELS` 禁掉），Marlin 并不能接手：没有 `g_idx` 时 Marlin 要求每张卡的输入维能被 group size 整除，$$2752 \bmod 128 = 64$$，一个量化组会跨两张卡，补零也修不了，源码里的理由是「in_features per partition 2752 is not divisible by group_size = 128」；
+- 改 TP 改变的是每张卡的计算量和显存，换 checkpoint 改变的是精度（act-order 是为了精度才做的重排）。哪个能接受是部署者的判断，选择层要做的是把每个候选差在哪说清楚。
+
 ### 5. 部署者能动的两个开关
 
-| 开关 | 作用 | 在情形一上的效果 | 作用范围 |
+两个开关都在第 3 节那个循环的入口起作用：
+
+| 开关 | 在循环里的位置 | 作用 | 作用范围 |
 |---|---|---|---|
-| `VLLM_DISABLED_KERNELS`（环境变量，逗号分隔的类名） | 把列出的候选当作不可用，并记一条理由 | 设成 `MacheteLinearKernel`：AllSpark 因算力 90 不在 80~89 被拒，Marlin 被选中 | 低比特线性层的各个家族（mixed precision、scaled mm、MXFP4、MXFP6、MXFP8、NVFP4） |
-| `--linear-backend`（`KernelConfig.linear_backend`） | 只保留属于这个后端的候选 | `marlin`：只剩 Marlin，被选中<br/>`cutlass`：只剩 `CutlassW4A8LinearKernel`，被拒，抛 `ValueError`<br/>`deep_gemm`：mixed precision 家族里没有它的 kernel，告警一次，退回不过滤的表，仍选 Machete | 同上 |
+| `VLLM_DISABLED_KERNELS`（环境变量，逗号分隔的类名） | 循环里的第一道检查 | 类名在列表里的候选跳过，并记一条「disabled by environment variable」 | 低比特线性层的各个家族（mixed precision、scaled mm、MXFP4、MXFP6、MXFP8、NVFP4） |
+| `--linear-backend`（`KernelConfig.linear_backend`，默认 `auto`） | 循环之前，`_resolve_backend_kernels` | 按 `_LINEAR_BACKEND_KERNEL_MAP` 只保留属于这个后端的候选，被过滤掉的不记理由 | 同上 |
 
 Table: 低比特线性层的两个开关
+
+拿情形一（H100 上的 `qkv_proj`）试六种设置：
+
+![六种开关设置下情形一的八个候选各自的结果（H100，Llama-3-8B 的 qkv_proj）](/img/in-post/multiple-implementations-selection-and-fallback-switches.svg)
+
+| 列 | 设置 | 结果与原因 |
+|---|---|---|
+| ① | 都不设 | Machete，第 3 节已推过 |
+| ② | `VLLM_DISABLED_KERNELS=MacheteLinearKernel` | Machete 被跳过；AllSpark 因算力 90 不在 80~89 被拒；Marlin 选中 |
+| ③ | `VLLM_DISABLED_KERNELS="MacheteLinearKernel, MarlinLinearKernel"`（逗号后有空格） | 想禁掉两个，实际只禁掉 Machete，仍选中 Marlin |
+| ④ | `--linear-backend marlin` | 表里只剩 Marlin，选中 |
+| ⑤ | `--linear-backend cutlass` | 表里只剩 `CutlassW4A8LinearKernel`，因激活不是 FP8 被拒，抛 `ValueError`，理由只有一条 |
+| ⑥ | `--linear-backend deep_gemm` | mixed precision 家族里没有 DeepGEMM 的 kernel，告警一次，用不过滤的表，仍选 Machete |
+
+Table: 图中六种开关设置与结果
+
+③ 是一个不报错的坑。`envs.py` 解析这个变量只做了一次 `split`：
+
+```python title="vllm/envs.py：VLLM_DISABLED_KERNELS 的解析（v0.28.0）"
+"VLLM_DISABLED_KERNELS": lambda: (
+    []
+    if "VLLM_DISABLED_KERNELS" not in os.environ
+    else os.environ["VLLM_DISABLED_KERNELS"].split(",")
+),
+```
+
+`"MacheteLinearKernel, MarlinLinearKernel".split(",")` 得到 `['MacheteLinearKernel', ' MarlinLinearKernel']`，第二项带着前导空格，`kernel.__name__ in envs.VLLM_DISABLED_KERNELS` 对 Marlin 为假。部署者本想让表落到 Triton（Conch 没装、Exllama 只接 fp16 激活，都会被拒，Triton 是下一个能做的），结果还是 Marlin，而日志里只有一行「Using MarlinLinearKernel for AutoGPTQLinearMethod」，看起来像是生效了。**写这个变量不要带空格；改完看启动日志里的 kernel 名，确认它变成了你想要的那个。**
 
 **说明**：
 
@@ -291,6 +395,75 @@ Table: 低比特线性层的两个开关
 这决定了这套选择**只能在加载时做一次**：想在运行时按 batch 大小换成 Marlin，就得同时存两份按不同布局排好的权重。第三章会看到，IR 算子的 `rms_norm` 没有这个约束，所以它能每次调用都选一次。
 
 选择也是**逐层**的：同一个模型里，`qkv_proj` 和 TP 切分了输入维的 `o_proj`、`down_proj` 拿到的是不同的 `MPLinearLayerConfig`，可能选到不同的 kernel。info 日志按 kernel 名去重，选到两种就各打一条，但不告诉你哪一层选了哪一种。
+
+### 7. 怎么知道实际跑的是哪个实现
+
+部署后常见的问题是「吞吐比预期低，是不是没用上 Machete」。能用的手段有四层，从粗到细：
+
+| 手段 | 怎么做 | 能看到什么 | 看不到什么 |
+|---|---|---|---|
+| 启动日志（默认 INFO） | 找 `Using … for AutoGPTQLinearMethod` | 这个进程里用到了哪几种 kernel，每种一行 | 哪一层用了哪一种；没选更靠前的候选的原因 |
+| DEBUG 日志 | 启动前设 `VLLM_LOGGING_LEVEL=DEBUG` | attention 后端每个被拒后端的理由；IR 算子装好的表（「Priority for vllm.ir.rms_norm set to …」）和每次跳过的 provider；`CustomOp` 启用、禁用的类 | 低比特线性层成功时的拒绝理由：`failure_reasons` 随函数返回被丢弃，没有任何日志 |
+| 读层对象的字段 | 用 `LLM.apply_model` 在 worker 里遍历模型，读每层的 `quant_method.kernel` | 每一层选中的 kernel 类 | 运行时 C++ 里的二次分派（第七章第 2 节） |
+| profiler | `--profiler-config '{"profiler": "torch", "torch_profiler_dir": "/abs/path"}'`，再用 `LLM.start_profile()` / `stop_profile()` 或 HTTP 接口 `/start_profile`、`/stop_profile` 包住几步推理 | 每一步实际调用的算子：Machete 是 `_C::machete_mm`，Marlin 是 `_C::marlin_gemm`，Exllama 是 `_C::gptq_gemm`；GPU 时间线上 Marlin 的 kernel 是 `marlin` 命名空间下的模板 `Marlin<…>` | 为什么是它 |
+
+Table: 查实际运行的低比特 kernel 的四种手段（vLLM v0.28.0）
+
+读层对象这一招要写几行代码。`LLM.apply_model(fn)` 把 `fn` 发到每个 worker，在那里以模型为参数调用它；V1 引擎默认在另一个进程里跑 worker，要把一个函数发过去，得先设 `VLLM_ALLOW_INSECURE_SERIALIZATION=1`，否则序列化会报「Object of type … is not serializable」：
+
+```python title="查每一层选中的低比特 kernel（vLLM v0.28.0；需要 GPU，本文没有实跑）"
+import os
+os.environ["VLLM_ALLOW_INSECURE_SERIALIZATION"] = "1"
+
+from vllm import LLM
+
+def kernels_by_layer(model):
+    out = {}
+    for name, module in model.named_modules():
+        # !ref kernel +3
+        method = getattr(module, "quant_method", None)
+        kernel = getattr(method, "kernel", None)
+        if kernel is not None:
+            out[name] = type(kernel).__name__
+    return out
+
+llm = LLM("<GPTQ 4 bit 的 Llama-3-8B checkpoint 路径>")
+# !ref rank
+per_rank = llm.apply_model(kernels_by_layer)
+```
+
+**说明**：
+
+- [`quant_method.kernel`](#kernel) 就是第二章第 3 节选中的类的实例（`AutoGPTQLinearMethod.create_weights` 里 `self.kernel = kernel_type(...)`），字段名在 `auto_gptq.py` 里；没有量化的层 `quant_method` 是 `UnquantizedLinearMethod`，没有 `kernel` 属性，被跳过；
+- [返回值](#rank)是一个列表，每个 worker 一项。TP=4 时有四项，四张卡的切分形状一样，结果也一样；
+- vLLM 自带的 `get_model_inspection` 只打印 `quant=AutoGPTQLinearMethod`，到 quant method 为止，看不到 kernel。
+
+把这几样串起来，就是一个排查流程：
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：「这一层没用上预期的 kernel」的排查流程
+flowchart TB
+    S["<b>症状</b><br/>• 吞吐低于预期，或启动时报 ValueError"]
+    L1["<b>看启动日志</b><br/>• Using … for AutoGPTQLinearMethod 有几行、是哪几种"]
+    E{"启动报错了吗"}
+    R1["<b>读 ValueError 里的理由</b><br/>• 每个候选一条，按表的顺序"]
+    L2["<b>逐层读 quant_method.kernel</b><br/>• 找出没用上首选 kernel 的层"]
+    R2["<b>代进首选候选的 can_implement</b><br/>• 那一层的 MPLinearLayerConfig<br/>• 形状、act-order、TP 切分、激活类型"]
+    F["<b>修</b><br/>• 改 TP，或换 checkpoint<br/>• 核对 VLLM_DISABLED_KERNELS、--linear-backend"]
+    S --> L1
+    L1 --> E
+    E -- "是" --> R1
+    E -- "否" --> L2
+    L2 --> R2
+    R1 --> F
+    R2 --> F
+```
+
+**说明**：
+
+- 成功时低比特线性层不记拒绝理由，所以「为什么没选 Machete」只能自己把配置代进 `can_implement` 推一遍，像第 3 节那张逐项检查表那样；
+- profiler 用来确认最后一步：日志和字段说的是选择层选了谁，profiler 里的 `_C::machete_mm` 才说明这一步真的调到了它。
 
 ## 三、四套选择机制的比较
 
@@ -331,6 +504,23 @@ def dispatch_forward(self, compile_native: bool):
 - 先看[这个类是否启用](#enabled)：由 `compilation_config.custom_ops` 决定，`all` 或 `none` 给默认值，`+rms_norm` / `-rms_norm` 逐类覆盖。开 Inductor 编译时默认是 `none`，全部走 `forward_native`；
 - 启用了才[按平台挑方法](#platform)。这里没有候选表：一个平台对应一个方法，方法不存在就按基类的默认转发（`forward_hip` 转给 `forward_cuda`，`forward_xpu`、`forward_cpu`、`forward_tpu`、`forward_oot` 转给 `forward_native`）；
 - 方法里面还可以再分支。[《一个算子的构成》](/anatomy-of-an-operator.html)里的 `RMSNorm.forward_cuda` 先判断批不变模式，再调用 IR 算子，一次调用叠了两层选择。
+
+`enabled()` 的规则是：`custom_ops` 里必须正好有一个基准值 `all` 或 `none`，部署者没写时由 `VllmConfig` 补上（开 Inductor 编译补 `none`，否则补 `all`）；然后 `+rms_norm` 打开、`-rms_norm` 关闭这一个类，两者同时出现抛 `ValueError`。Llama-3-8B 的 `input_layernorm` 在 H100 上：
+
+| 部署设置 | 补全后的 `custom_ops` | `RMSNorm.enabled()` | `CustomOp` 选中的方法 | IR 优先级表 | 最终运行的 `rms_norm` |
+|---|---|---|---|---|---|
+| 默认（开编译，Inductor） | `["none"]` | 假 | `forward_native` | `native` | 参考实现的原语，由 Inductor 融合 |
+| `--enforce-eager` | `["all"]` | 真 | `forward_cuda` | `vllm_c, native` | `vllm_c` 的 CUDA kernel |
+| 默认 + `--compilation-config '{"custom_ops": ["+rms_norm"]}'` | `["+rms_norm", "none"]` | 真 | `forward_cuda` | `native` | 参考实现的原语，由 Inductor 融合 |
+| `--enforce-eager` + `custom_ops` 写 `["-rms_norm"]` | `["-rms_norm", "all"]` | 假 | `forward_native` | `vllm_c, native` | `vllm_c` 的 CUDA kernel |
+
+Table: 四种部署设置下 input_layernorm 的两层选择（H100，vLLM v0.28.0）
+
+**说明**：
+
+- `--enforce-eager` 在 `VllmConfig` 里被改成编译模式 `NONE`、关掉 CUDA Graph，于是基准值变成 `all`，IR 的平台默认表也从 `native` 变成 `vllm_c, native`；
+- v0.28.0 的 `RMSNorm.forward_cuda` 只多一个批不变分支，不在批不变模式时直接调用 `forward_native`，而 `forward_native` 调用的是 IR 算子 `ir.ops.rms_norm`。所以第三、四行改了 `CustomOp` 的选择，**最终运行的实现一点没变**，决定它的是 IR 优先级表；
+- 排查 RMSNorm 跑的是谁，看 DEBUG 日志里的「Priority for vllm.ir.rms_norm set to …」比看 `custom_ops` 有用。
 
 ### 2. 低比特线性层：按平台的有序表
 
@@ -531,6 +721,14 @@ NVFP4 的选择函数在选到它、而前面已经有被拒的候选时，打�
 
 这张表还有一个细节：CUDA 上 `EmulationNvFp4LinearKernel` 后面还排着一个 `HummingNvFp4LinearKernel`。模拟实现永远能做，自动选择时走不到它后面，排在后面的那个只有用 `--linear-backend humming` 过滤掉其他候选时才会被选中。MXFP8 的 CUDA 表也是这样排的。**兜底必须在表尾，排在兜底之后的候选在自动选择里永远轮不到**（除非用 `VLLM_DISABLED_KERNELS` 把兜底禁掉）。
 
+![NVFP4 在 CUDA 上的候选表：模拟实现之后的候选在自动选择里走不到（vLLM v0.28.0）](/img/in-post/multiple-implementations-selection-and-fallback-nvfp4-tail.svg)
+
+**说明**：
+
+- `init_nvfp4_linear_kernel` 的循环和第二章的 `choose_mp_linear_kernel` 同构：先查 `VLLM_DISABLED_KERNELS`，再查 `is_supported()`、`can_implement(config)`，第一个通过的返回；
+- 走到下标 9 时，如果 `failure_reasons` 不为空，说明前面至少有一个候选被拒，就打那条 warning，把理由用「 - 」逐行列出。部署者在 H100 上加载一个 NVFP4 checkpoint，看到这条 warning 就该去读里面每一行，而不是只看最后的「Using EmulationNvFp4LinearKernel for NVFP4 GEMM」；
+- 下标 10 只能靠 `--linear-backend humming`（过滤后只剩它）或 `VLLM_DISABLED_KERNELS=EmulationNvFp4LinearKernel`（注意不要带空格）才能用上。
+
 ### 4. 选择结果可解释、可观测
 
 部署者至少要能回答三个问题：每一层选了谁，没选更靠前的那个是因为什么，选择失败时每个候选差在哪。
@@ -600,6 +798,22 @@ def _select_experts_impl(
 ```
 
 `_valid_deep_gemm` 检查 [DeepGEMM](# "tip: DeepSeek 开源的 FP8 GEMM 库，针对 Hopper 写成，接口是标准的矩阵乘加 scale。") 有没有装、M 是否不小于对齐要求、N 和 K 是否对齐、N 是否大于 512，任何一项不满足就退回 Triton 实现，同时用 `debug_once` 记一句「This is not an error and we will fall back to triton」。M 是这一步进入 MoE 层的 token 数，随 batch 变化，小 batch 的 decode 步可能达不到对齐要求。这种回退随形状发生，是正常工况。
+
+对齐值 `align` 由 DeepGEMM 库自己的 `get_mk_alignment_for_contiguous_layout` 给出，vLLM 只转述。回退时留下的痕迹只有 debug 级别的日志，而且每种消息每个进程只打一次（`debug_once`）：
+
+| 被拒的条件 | DEBUG 日志里的那一句 |
+|---|---|
+| 没装 DeepGEMM | `DeepGemm disabled: deep_gemm not available.` |
+| M 小于 `align`，或 N、K 不是 `align` 的倍数 | `DeepGemm disabled due to unaligned problem size. M: …, N: …, K: … This is not an error and we will fall back to triton.` |
+| N 不大于 512 | `DeepGemm disabled for N <= 512. … This means we will fallback to triton for this specific shape for further speed up.` |
+| 权重不是 `float8_e4m3fn` | `DeepGemm disabled: invalid weight dtype(s). …` |
+
+Table: TritonOrDeepGemmExperts 退回 Triton 时的日志（vLLM v0.28.0，deep_gemm_moe.py）
+
+**说明**：
+
+- 默认的 INFO 级别下这四句都看不到。怀疑 MoE 层没用上 DeepGEMM，要设 `VLLM_LOGGING_LEVEL=DEBUG` 重启，再在日志里搜 `DeepGemm disabled`；
+- 因为是 `debug_once`，看到一次「unaligned」只说明**至少有一步**回退了，不说明每一步都回退。要知道比例，得用 profiler 数两种 kernel 各出现多少次。
 
 **2、启动时按环境降级。**
 
@@ -686,6 +900,32 @@ flowchart TB
 - 每次调用的回退不能告警：decode 每一步都在发生，告警会淹没日志。它需要的是能事后统计（计数器、debug 日志），而不是打断；
 - 启动时没有兜底就报错，这对低比特线性层是对的：按上一节的估算，一个反量化兜底会让 decode 慢一个数量级，在启动时失败、告诉部署者改 TP 或换 checkpoint，比带着十倍的延迟上线好；
 - 「部署者显式指定」这一格，`--linear-backend` 只做到一半：后端有 kernel 但做不了时报错，后端在这个家族里没有 kernel 时回退。
+
+拿两个要自己做决定的情形套一遍这棵树。
+
+**例一：给低比特线性层加一个反量化兜底，要不要静默？**
+
+假设你写了一个插件，用 `register_linear_kernel` 往 CUDA 表尾追加一个「反量化成 bf16 再矩阵乘」的 W4A16 kernel，`can_implement` 恒为真，好让情形二那样的模型也能起来。
+
+1. 部署者显式指定了它吗？没有，它是追加到表尾、自动选中的 → 往下；
+2. 失败随每次调用的形状变化吗？不，选择在构造层时一次性决定 → 往下；
+3. 表尾有必定成功的兜底吗？加了它就有 → 回退到兜底，并且**必须打 warning、列出前面八个候选的理由**。
+
+再按第 4 节的代价核对：情形二的 `down_proj` 在 TP=4 时每张卡的权重是 $$2752 \times 4096$$。原生 kernel 只读 4 bit 权重约 $$2752 \times 4096 \times 0.5 \approx 5.6$$ MB（不计 scale）；兜底还要写一遍 bf16 权重、矩阵乘再读一遍，多出 $$2752 \times 4096 \times 2 \times 2 \approx 45.1$$ MB，这一层的访存下限约为原来的 9 倍。只有这一种层走兜底时，影响限于这一层；某个配置让所有层都落到兜底时，整个 decode 慢一个数量级。所以 warning 要写清是哪一层、为什么，部署者看到后自己决定是接受，还是改 TP、换 checkpoint。
+
+**例二：MoE 层在 decode 时退回 Triton，要不要告警？**
+
+DeepSeek 类的 FP8 MoE 模型，batch 小时 M 达不到 DeepGEMM 的对齐要求。
+
+1. 部署者显式指定了 DeepGEMM 吗？没有，`TritonOrDeepGemmExperts` 自己按形状选 → 往下；
+2. 失败随每次调用的形状变化吗？是，M 是这一步的 token 数 → 静默回退，留 debug 日志或计数。
+
+如果在这里打 warning，decode 每一步都可能打一次，日志就被淹了。v0.28.0 的做法是 `debug_once`：不打断、能查到，但查不到比例。
+
+**说明**：
+
+- 例一和例二都是「回退」，处理方式相反，差别在第二个问题：**选择是一次性的还是随形状变化的**；
+- 例一的 warning 也可以换成报错：v0.28.0 的 CUDA 表选择了报错，理由就是这里算出的数量级。
 
 ## 六、算子粒度的折中
 
@@ -910,12 +1150,13 @@ Table: 越层写法与它们该收回的位置
 ## 八、本文小结
 
 1. **一次低比特线性层的选择**：`AutoGPTQLinearMethod.create_weights` 把形状与量化参数装进 `MPLinearLayerConfig`，`choose_mp_linear_kernel` 沿 CUDA 的八个候选依次做三道检查（`VLLM_DISABLED_KERNELS`、`get_min_capability`、`can_implement`），第一个通过的胜出。Llama-3-8B GPTQ 4 bit、group size 128 的 `qkv_proj` 在 H100 上，`CutlassW4A8LinearKernel` 因激活不是 FP8 被拒，选中 `MacheteLinearKernel`。全部被拒时抛 `ValueError`，附全部理由。
-2. **选中之后权重按 kernel 重排**，所以这项选择只能在加载时做一次、逐层做。
-3. **vLLM v0.28.0 里并存四套选择机制**：`CustomOp` 按平台选整层的 forward，低比特线性层按有序表首个命中，IR 优先级表按可配置的顺序选 provider，attention 后端全部求值后取优先级最高的。它们的差别来自所选东西的耦合程度：牵动权重或 KV cache 布局的，只能在构造时选一次；无状态的，可以推迟到编译期或逐次选。
-4. **好的选择层有四个条件**：有序候选（平台给默认、部署者可覆盖）、实现自己声明能力、表尾有一个必定成功的实现、选择结果可解释可观测。IR 优先级表满足前三条，attention 后端的可观测性最好，没有一套四条全满足。
-5. **回退的设计**：回退越细、越频繁、越属于正常工况，越应该静默并留下计数；越粗、越一次性、越违背部署者意图，越应该报错或大声告警。兜底的代价是性能（反量化兜底让 decode 的权重访存变成约 8.8 倍）、显存或速度的二选一，以及掩盖首选实现的失效。
-6. **算子粒度**：以原语和复合算子为主，复合算子由编译 pass 替换进图，回退就是原图；整层算子只在结构稳定且收益显著的地方做（MoE 层），代价是接口随模型变体膨胀、编译器看不见内部、每个后端要实现整层。
-7. **越层写法**：选择写进模型代码、kernel 的 launch 函数或环境变量，都绕开了选择层的顺序、能力声明与可观测性。vLLM 源码里的 TODO（`remove env vars completely`、`will remove extra branches in the future`）说明维护者知道这些位置，方向是收回到优先级配置和候选表里。
+2. **选中之后权重按 kernel 重排**，所以这项选择只能在加载时做一次、逐层做。同一个模型的不同层可以选到不同的 kernel：act-order 的 Llama-2-7B 在 TP=4 时，`qkv_proj`、`gate_up_proj` 用 Machete，`o_proj` 用 Marlin，`down_proj`（每张卡输入维 2752）八个候选全被拒。
+3. **查实际跑的是哪个 kernel**：启动日志的「Using … for AutoGPTQLinearMethod」只说用到了哪几种；逐层要用 `LLM.apply_model` 读 `quant_method.kernel`；确认运行时调用看 profiler 里的 `_C::machete_mm` / `_C::marlin_gemm`。成功时的拒绝理由不记日志，只能把配置代进 `can_implement` 自己推。`VLLM_DISABLED_KERNELS` 按逗号切分不去空格，写错不报错。
+4. **vLLM v0.28.0 里并存四套选择机制**：`CustomOp` 按平台选整层的 forward，低比特线性层按有序表首个命中，IR 优先级表按可配置的顺序选 provider，attention 后端全部求值后取优先级最高的。它们的差别来自所选东西的耦合程度：牵动权重或 KV cache 布局的，只能在构造时选一次；无状态的，可以推迟到编译期或逐次选。
+5. **好的选择层有四个条件**：有序候选（平台给默认、部署者可覆盖）、实现自己声明能力、表尾有一个必定成功的实现、选择结果可解释可观测。IR 优先级表满足前三条，attention 后端的可观测性最好，没有一套四条全满足。
+6. **回退的设计**：回退越细、越频繁、越属于正常工况，越应该静默并留下计数；越粗、越一次性、越违背部署者意图，越应该报错或大声告警。兜底的代价是性能（反量化兜底让 decode 的权重访存变成约 8.8 倍）、显存或速度的二选一，以及掩盖首选实现的失效。
+7. **算子粒度**：以原语和复合算子为主，复合算子由编译 pass 替换进图，回退就是原图；整层算子只在结构稳定且收益显著的地方做（MoE 层），代价是接口随模型变体膨胀、编译器看不见内部、每个后端要实现整层。
+8. **越层写法**：选择写进模型代码、kernel 的 launch 函数或环境变量，都绕开了选择层的顺序、能力声明与可观测性。vLLM 源码里的 TODO（`remove env vars completely`、`will remove extra branches in the future`）说明维护者知道这些位置，方向是收回到优先级配置和候选表里。
 
 ## 九、自测
 
@@ -959,6 +1200,18 @@ Table: 越层写法与它们该收回的位置
 
    <details markdown="1"><summary>答案</summary>
    不会。指定了后端时，`get_attn_backend_cls` 只检查这一个，导入失败记为「ImportError」，不满足就抛 `ValueError`。部署者显式指定是一个明确的意图，静默换成别的后端会让他以为在用 FlashInfer，而性能、数值和 KV 布局其实都来自另一个后端。
+   </details>
+
+8. 情形二（act-order 的 Llama-2-7B、H100、TP=4）报错后，部署者换了一个 `desc_act: false` 的 checkpoint，TP 仍为 4。`down_proj` 选到哪个 kernel？如果再用 `VLLM_DISABLED_KERNELS` 禁掉它，Marlin 能接手吗？
+
+   <details markdown="1"><summary>答案</summary>
+   `MacheteLinearKernel`：没有 `g_idx`，切分输入维不再是问题；每张卡输入维 2752 是 64 的倍数，输出维 4096 是 128 的倍数。禁掉 Machete 后 AllSpark 因算力 90 被拒，Marlin 也被拒：没有 `g_idx` 时它要求每张卡的输入维能被 group size 整除，$$2752 \bmod 128 = 64$$，一个量化组跨了两张卡，补零修不了。
+   </details>
+
+9. 部署者想在第 1 题的配置上禁掉 Machete 和 Marlin，写了 `VLLM_DISABLED_KERNELS="MacheteLinearKernel, MarlinLinearKernel"`。实际选到哪个？想要的结果是哪个？
+
+   <details markdown="1"><summary>答案</summary>
+   实际选到 `MarlinLinearKernel`。`envs.py` 用 `split(",")` 解析，第二项是带前导空格的 `" MarlinLinearKernel"`，和类名对不上，Marlin 没被禁掉。去掉空格后：Conch 没装被拒，Exllama 只接 fp16 激活被拒，`TritonW4A16LinearKernel`（`uint4b8`、bf16、无 `g_idx`、group size 128、$$4096 \bmod 128 = 0$$）被选中。
    </details>
 
 [^q0]: `AutoGPTQLinearMethod.create_weights` 先把这一层装成 `MPLinearLayerConfig`（权重类型 `uint4b8`、bf16 激活、group size 128、无 zero point、`has_g_idx` 来自 `desc_act`），`choose_mp_linear_kernel` 沿 CUDA 的八个候选（按性能排好）依次检查：在 `VLLM_DISABLED_KERNELS` 里的跳过；`get_min_capability()` 高于当前 GPU 的跳过；调用 `can_implement(config)`，看权重类型、激活类型、group size、zero point、`g_idx`、形状和需要的包，第一个返回真的被选中。部署者设置了 `--linear-backend` 时，先把表过滤成只剩这个后端的候选。在 H100 上，Llama-3-8B GPTQ 的 `qkv_proj` 先被 `CutlassW4A8LinearKernel` 拒绝（要求 FP8 激活），再被 `MacheteLinearKernel` 接受；选中后权重被重排成 Machete 的布局。全都不能做时，把每个候选的拒绝理由拼成一条消息抛 `ValueError`，不静默回退：CUDA 表里没有参考实现，例如 act-order 的 Llama-2-7B 在 TP=4 时 `down_proj` 八个候选全部被拒。详见[第二章](#二一个-gptq-线性层怎样选到-kernel)。
