@@ -138,7 +138,9 @@ KV 到 8 bit——FP8 E4M3 per-tensor 或 per-head 静态 scale，或 INT8 per-t
 
 KIVI 论文（Liu 等 2024）的消融：Llama-2-13B 的 2 bit KV，key per-token + value per-token 崩掉（困惑度几十），key per-channel + value per-token 困惑度只升 0.1 左右——粒度的选择是决定性的。
 
-per-channel 的 key 量化有一个实现上的问题：per-channel 的 scale 要在**一组 token 都到齐后**才能算（沿 token 维度取范围），而 decode 是一个 token 一个 token 地来。KIVI 的做法是保留最近 $$R$$ 个 token（$$R = 32$$ 或 128）的 key 为全精度"残差"，凑满一组再量化；attention 时对量化部分与残差部分分别计算再合并。这个残差窗口还有一个副作用：最近的 token 保持全精度，正是 attention 最集中的位置——精度损失最小。
+per-channel 的 key 量化有一个实现上的问题：per-channel 的 scale 要在**一组 token 都到齐后**才能算（沿 token 维度取范围），而 decode 是一个 token 一个 token 地来。KIVI 的做法是把新来的 key 先放在全精度"残差"缓冲里，攒满 $$R$$ 个（$$R = 32$$ 或 128，是 $$G$$ 的整数倍）再整块量化、清空缓冲；value 也留最近 $$R$$ 个全精度，每来一个新 token 就把最老的一个按 token 量化。attention 时对量化部分与残差部分分别计算再合并。这个残差窗口还有一个副作用：最近的 token 保持全精度（value 始终是最近 $$R$$ 个，key 是最近 1 到 $$R$$ 个，缓冲刚清空时只有新 token 自己），正是 attention 最集中的位置——精度损失最小。
+
+{% include anim.html name="kv-cache-compression-quantization-eviction-and-sparse-attention-kivi-steps" title="KIVI 两条全精度缓冲的逐步演示（缩小为 R = 4、G = 4、2 bit、head_dim = 4，prompt 6 个 token、decode 到 t8）：K 攒满 R 个整块按通道量化并清空，V 每步把最老的一个按 token 量化" %}
 
 ### 3. 2 bit 的极限
 

@@ -1,0 +1,310 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "caption": "prefill：t1–t6 的 K、V 一次算出，都是 16 bit。接下来按 residual_length R = 4 决定哪些量化、哪些留在全精度缓冲。",
+   "code": "key_states = self.k_proj(hidden_states)",
+   "show": [
+    "raw-1",
+    "raw-2",
+    "raw-3",
+    "raw-4",
+    "raw-5",
+    "raw-6"
+   ]
+  },
+  {
+   "caption": "K：6 % 4 = 2，前 6 − 2 = 4 个 token（t1–t4）转置成按通道排列，每个通道在这 4 个 token 上算一组 mn、scale，量化成 2 bit；t5、t6 留在全精度缓冲。",
+   "code": "key_states_quant = key_states[:, :, :-(key_states.shape[-2] % self.residual_length), :].contiguous()",
+   "show": [
+    "pk-1",
+    "pk-2",
+    "pk-3",
+    "pk-4",
+    "pk-5",
+    "pk-6",
+    "pkn"
+   ],
+   "move": {
+    "pk-1": "raw-1",
+    "pk-2": "raw-2",
+    "pk-3": "raw-3",
+    "pk-4": "raw-4",
+    "pk-5": "raw-5",
+    "pk-6": "raw-6"
+   }
+  },
+  {
+   "caption": "V：6 > 4，只有最老的 t1、t2 量化，每个 token 在自己 4 个通道上算一组 mn、scale；最近 4 个 t3–t6 留在全精度缓冲。",
+   "code": "value_states_quant = value_states[:, :, :-self.residual_length, :].contiguous()",
+   "show": [
+    "pv-1",
+    "pv-2",
+    "pv-3",
+    "pv-4",
+    "pv-5",
+    "pv-6",
+    "pvn"
+   ],
+   "move": {
+    "pv-1": "raw-1",
+    "pv-2": "raw-2",
+    "pv-3": "raw-3",
+    "pv-4": "raw-4",
+    "pv-5": "raw-5",
+    "pv-6": "raw-6"
+   }
+  },
+  {
+   "caption": "decode t7：新 K 接到缓冲末尾，缓冲 3 个，还不到 R = 4，不量化。attention 分两段算：q 对量化的 t1–t4 （cuda_bmm_fA_qB_outer 边读边还原）和对全精度的 t5–t7，再拼起来做 softmax。",
+   "code": "key_states_full = torch.cat([key_states_full, key_states], dim=2)",
+   "show": [
+    "k7-1",
+    "k7-2",
+    "k7-3",
+    "k7-4",
+    "k7-5",
+    "k7-6",
+    "k7-7"
+   ],
+   "move": {
+    "k7-1": "pk-1",
+    "k7-2": "pk-2",
+    "k7-3": "pk-3",
+    "k7-4": "pk-4",
+    "k7-5": "pk-5",
+    "k7-6": "pk-6"
+   }
+  },
+  {
+   "caption": "V：t7 接进缓冲后是 5 个，超过 R，最老的 t3 按 token 量化后挪到量化区，缓冲回到 t4–t7 这 4 个。V 的缓冲每一步都滑动一格。",
+   "code": "value_states_quant_new, scale, mn = triton_quantize_and_pack_along_last_dim(value_states_full[:, :, :1, :].contiguous(),",
+   "show": [
+    "v7-1",
+    "v7-2",
+    "v7-3",
+    "v7-4",
+    "v7-5",
+    "v7-6",
+    "v7-7"
+   ],
+   "move": {
+    "v7-1": "pv-1",
+    "v7-2": "pv-2",
+    "v7-3": "pv-3",
+    "v7-4": "pv-4",
+    "v7-5": "pv-5",
+    "v7-6": "pv-6"
+   }
+  },
+  {
+   "caption": "decode t8：K 缓冲凑满 t5–t8 共 4 个。先用这 4 个全精度 K 算 t8 的 attention，量化在后面。",
+   "code": "att_qkfull = torch.matmul(query_states, key_states_full.transpose(2, 3))",
+   "show": [
+    "k8a-1",
+    "k8a-2",
+    "k8a-3",
+    "k8a-4",
+    "k8a-5",
+    "k8a-6",
+    "k8a-7",
+    "k8a-8",
+    "k8an"
+   ],
+   "move": {
+    "k8a-1": "k7-1",
+    "k8a-2": "k7-2",
+    "k8a-3": "k7-3",
+    "k8a-4": "k7-4",
+    "k8a-5": "k7-5",
+    "k8a-6": "k7-6",
+    "k8a-7": "k7-7"
+   }
+  },
+  {
+   "caption": "attention 算完再检查：缓冲长度 == R，t5–t8 整块转置成按通道排列（每行是一个通道在 4 个 token 上的值），一个通道 G = 4 个 token 一组。这里画出离群的通道 0 和普通的通道 1。",
+   "code": "if key_states_full.shape[-2] == self.residual_length:",
+   "show": [
+    "ch0v-0",
+    "ch0v-1",
+    "ch0v-2",
+    "ch0v-3",
+    "ch1v-0",
+    "ch1v-1",
+    "ch1v-2",
+    "ch1v-3"
+   ],
+   "move": {
+    "ch0v-0": "k8a-5",
+    "ch0v-1": "k8a-6",
+    "ch0v-2": "k8a-7",
+    "ch0v-3": "k8a-8",
+    "ch1v-0": "k8a-5",
+    "ch1v-1": "k8a-6",
+    "ch1v-2": "k8a-7",
+    "ch1v-3": "k8a-8"
+   }
+  },
+  {
+   "caption": "每个通道在 t5–t8 上取 min、max。离群通道 [3.0, 2.4, 3.3, 2.8]：mn 2.4，scale = (3.3 − 2.4) / 3 = 0.3；通道 1 [0.25, −0.3, 0.05, 0.6]：mn −0.3，scale = 0.9 / 3 = 0.3。",
+   "code": "scale = (mx - mn) / (2 ** bit - 1)",
+   "show": [
+    "ch0s",
+    "ch1s"
+   ],
+   "merge": {
+    "ch0s": [
+     "ch0v-0",
+     "ch0v-1",
+     "ch0v-2",
+     "ch0v-3"
+    ],
+    "ch1s": [
+     "ch1v-0",
+     "ch1v-1",
+     "ch1v-2",
+     "ch1v-3"
+    ]
+   }
+  },
+  {
+   "caption": "code = round((x − mn) / scale)：离群通道 (3.0 − 2.4) / 0.3 = 2、0、3、(2.8 − 2.4) / 0.3 ≈ 1.33 → 1，得 2、0、3、1；通道 1 (0.25 + 0.3) / 0.3 ≈ 1.83 → 2、0、(0.05 + 0.3) / 0.3 ≈ 1.17 → 1、3。",
+   "code": "data = data.clamp_(0, 2 ** bit - 1).round_().to(torch.int32)",
+   "show": [
+    "ch0c-0",
+    "ch0c-1",
+    "ch0c-2",
+    "ch0c-3",
+    "ch1c-0",
+    "ch1c-1",
+    "ch1c-2",
+    "ch1c-3"
+   ],
+   "merge": {
+    "ch0c-0": [
+     "ch0v-0",
+     "ch0s"
+    ],
+    "ch0c-1": [
+     "ch0v-1",
+     "ch0s"
+    ],
+    "ch0c-2": [
+     "ch0v-2",
+     "ch0s"
+    ],
+    "ch0c-3": [
+     "ch0v-3",
+     "ch0s"
+    ],
+    "ch1c-0": [
+     "ch1v-0",
+     "ch1s"
+    ],
+    "ch1c-1": [
+     "ch1v-1",
+     "ch1s"
+    ],
+    "ch1c-2": [
+     "ch1v-2",
+     "ch1s"
+    ],
+    "ch1c-3": [
+     "ch1v-3",
+     "ch1s"
+    ]
+   }
+  },
+  {
+   "caption": "读取时还原 code × scale + mn：离群通道最后一个 1 × 0.3 + 2.4 = 2.7（原值 2.8），通道 1 是 0.3、−0.3、0.0、0.6。整块存进量化区，K 缓冲清空：此刻 K 没有全精度的 token。",
+   "code": "key_states_full = None",
+   "show": [
+    "ch0d-0",
+    "ch0d-1",
+    "ch0d-2",
+    "ch0d-3",
+    "ch1d-0",
+    "ch1d-1",
+    "ch1d-2",
+    "ch1d-3",
+    "k8-1",
+    "k8-2",
+    "k8-3",
+    "k8-4",
+    "k8-5",
+    "k8-6",
+    "k8-7",
+    "k8-8",
+    "k8n"
+   ],
+   "move": {
+    "k8-1": "k8a-1",
+    "k8-2": "k8a-2",
+    "k8-3": "k8a-3",
+    "k8-4": "k8a-4",
+    "k8-5": "k8a-5",
+    "k8-6": "k8a-6",
+    "k8-7": "k8a-7",
+    "k8-8": "k8a-8"
+   },
+   "merge": {
+    "ch0d-0": [
+     "ch0c-0",
+     "ch0s"
+    ],
+    "ch0d-1": [
+     "ch0c-1",
+     "ch0s"
+    ],
+    "ch0d-2": [
+     "ch0c-2",
+     "ch0s"
+    ],
+    "ch0d-3": [
+     "ch0c-3",
+     "ch0s"
+    ],
+    "ch1d-0": [
+     "ch1c-0",
+     "ch1s"
+    ],
+    "ch1d-1": [
+     "ch1c-1",
+     "ch1s"
+    ],
+    "ch1d-2": [
+     "ch1c-2",
+     "ch1s"
+    ],
+    "ch1d-3": [
+     "ch1c-3",
+     "ch1s"
+    ]
+   }
+  },
+  {
+   "caption": "V：t8 接进缓冲又是 5 个，最老的 t4 按 token 量化，缓冲回到 t5–t8。V 始终留最近 4 个全精度；K 的全精度部分在 0 到 3 个之间循环（attention 时加上新 token 是 1 到 4 个）。",
+   "code": "value_states_full = value_states_full[:, :, 1:, :].contiguous()",
+   "show": [
+    "v8-1",
+    "v8-2",
+    "v8-3",
+    "v8-4",
+    "v8-5",
+    "v8-6",
+    "v8-7",
+    "v8-8",
+    "sum"
+   ],
+   "move": {
+    "v8-1": "v7-1",
+    "v8-2": "v7-2",
+    "v8-3": "v7-3",
+    "v8-4": "v7-4",
+    "v8-5": "v7-5",
+    "v8-6": "v7-6",
+    "v8-7": "v7-7"
+   }
+  }
+ ]
+}

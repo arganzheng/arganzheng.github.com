@@ -247,6 +247,16 @@ flowchart TB
 
 <!-- v -->
 
+### KIVI：K 攒满再量化，V 逐个滑动
+
+![KIVI：R = 4、G = 4、2 bit，prompt 6 个 token、decode 到 t8 时 K、V 两条缓冲的终态](/img/in-post/kv-cache-compression-quantization-eviction-and-sparse-attention-kivi-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /kv-cache-compression-quantization-eviction-and-sparse-attention.html 三.2，原文里这张图可以逐步播放。R = 4、G = 4、2 bit。prefill 6 个 token：K 量化 t1–t4、缓冲 t5–t6；V 量化 t1–t2、缓冲 t3–t6。t7：K 缓冲 3 个不量化，V 量化 t3。t8：K 缓冲凑满 4 个，先算 attention 再整块按通道量化并清空；离群通道 [3.0, 2.4, 3.3, 2.8] scale 0.3、码 2、0、3、1，2.8 还原成 2.7；V 量化 t4。V 始终留最近 4 个全精度，K 缓冲清空后只剩新 token。
+</aside>
+
+<!-- v -->
+
 ### H2O：needle 在 prefill 结束就被丢
 
 ![H2O：单个 head、cache 4 行（hh 2 + 近窗 2），prefill 5 个 token 后 decode t6–t8 的终态](/img/in-post/kv-cache-compression-quantization-eviction-and-sparse-attention-h2o-steps.svg){: style="max-height: 460px"}
