@@ -2975,14 +2975,14 @@ Table: mini-c10 的宏与 PyTorch 的对照
 
 | 现象 | 原因 | 排查 |
 |---|---|---|
-| `torch.ops.myops.foo` 报 `AttributeError`，编译链接都没报错 | 注册所在 `.o` 被静态库裁掉；或 `.so` 根本没被加载 | `nm -C ext.so \| grep TORCH_LIBRARY`；`torch.ops.loaded_libraries`；`LD_DEBUG=libs` |
+| `torch.ops.myops.foo` 报 `AttributeError`，编译链接都没报错 | 注册所在 `.o` 被静态库裁掉；或 `.so` 根本没被加载 | `nm -C ext.so | grep TORCH_LIBRARY`；`torch.ops.loaded_libraries`；`LD_DEBUG=libs` |
 | 同上，但 `nm` 能看到注册代码 | `.so` 加载了但注册时抛了异常被吞掉；或注册到了另一个 Dispatcher（静态链接了第二份 libtorch） | 用 `TORCH_SHOW_CPP_STACKTRACES=1`；`ldd ext.so` 看 libtorch 是否唯一 |
 | `Only a single TORCH_LIBRARY can be used to register the namespace xxx` | 两个 `TORCH_LIBRARY(xxx, m)`；或同一个 `.so` 被加载了两次（两个不同路径） | 改用 `TORCH_LIBRARY_FRAGMENT`；检查 `sys.modules` 和 `loaded_libraries` |
 | `Cannot define an operator inside of a TORCH_LIBRARY_IMPL block` | 在 `IMPL` 块里调了 `m.def` | `def` 放 `TORCH_LIBRARY`/`FRAGMENT` 块 |
 | 报错里的位置是 `RegisterCPU.cpp:12345` | 这是 torchgen 生成文件 | 去 build 目录打开该文件，找到对应 yaml 条目 |
 | `undefined reference to 'at::native::foo_cpu'` | yaml 里 `dispatch: CPU: foo_cpu` 写了，函数没定义或签名不匹配 | 对照 `build/aten/src/ATen/ops/foo_native.h` 的声明 |
 | `error: use of undeclared identifier 'TORCH_LIBRARY_init_TORCH_EXTENSION_NAME'` 之类 | 把宏名直接传给了带 `#`/`##` 的宏 | 套一层 `TORCH_LIBRARY_EXPAND` 式的转发宏 |
-| `catch (const c10::Error&)` 接不住扩展里抛的异常 | 异常类型没导出（自定义异常类忘了 `XXX_API`） | `nm -C ext.so \| grep "typeinfo for"`；给类加导出宏 |
+| `catch (const c10::Error&)` 接不住扩展里抛的异常 | 异常类型没导出（自定义异常类忘了 `XXX_API`） | `nm -C ext.so | grep "typeinfo for"`；给类加导出宏 |
 | 段错误发生在 `main` 之前 / `import` 时 | 静态初始化顺序问题；注册器构造函数依赖了未初始化的全局对象 | `gdb -ex run --args python -c 'import ext'`，看栈里的 `__cxx_global_var_init` / `_GLOBAL__sub_I_` |
 | `-fvisibility=hidden` 后 `import` 报 `dynamic module does not define module export function` | `PyInit_*` 没有默认可见性 | 用 `PyMODINIT_FUNC`（自带可见性）或 `PYBIND11_MODULE` |
 

@@ -464,7 +464,7 @@ Table: 常见追问与应对
 | 负无穷 | `float("-inf")`，加减安全 | `Integer.MIN_VALUE / 2`：留出加法空间；直接用 `MIN_VALUE` 加正数会溢出成大正数 |
 | 记忆化 | `@lru_cache(maxsize=None)`；参数必须可哈希 | 数组 + 哨兵（`Boolean[][]` 用 `null` 表示未算，或 `int[][]` 用 −1） |
 | 二维布尔表 | `[[False] * (n+1) for _ in range(m+1)]` | `new boolean[m+1][n+1]` 默认 false |
-| 大整数位运算背包 | `bits \|= bits << x`，Python 大整数天然支持 | `BitSet` 或 `long[]` 手动移位 |
+| 大整数位运算背包 | `bits |= bits << x`，Python 大整数天然支持 | `BitSet` 或 `long[]` 手动移位 |
 | 多重赋值 | `hold, free = ..., ...` 同时更新 | 先算到临时变量再赋值，否则 `free` 用到已更新的 `hold` |
 | 元组返回 | `return take, skip` | `int[]{take, skip}` |
 | 三重循环性能 | 戳气球 $$n = 300$$，$$2.7 \times 10^7$$ 次，Python 约 3 秒接近超时 | 无压力 |

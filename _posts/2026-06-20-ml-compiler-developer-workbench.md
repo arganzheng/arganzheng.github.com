@@ -399,7 +399,7 @@ Triton 的 PR 模板要求 lit 测试遵守 MLIR 的 [FileCheck best practices](
 | 3 | 同目录 `CMakeLists.txt` | 把 `.cpp` 加进 `add_triton_library(TritonGPUTransforms …)` |
 | 4 | `python/src/passes.cc` | `ADD_PASS_WRAPPER_0("add_my_pass", createTritonGPUMyPass)`（带选项用 `_1` / `_2`） |
 | 5 | `third_party/nvidia/backend/compiler.py`（与 `amd`） | 在 `make_ttgir` 合适的位置 `passes.ttgpuir.add_my_pass(pm)` |
-| 6 | `test/TritonGPU/my-pass.mlir` | lit 测试：`// RUN: triton-opt %s -tritongpu-my-pass \| FileCheck %s` |
+| 6 | `test/TritonGPU/my-pass.mlir` | lit 测试：`// RUN: triton-opt %s -tritongpu-my-pass | FileCheck %s` |
 | 7 | — | `make triton-opt && lit -v build/…/test/TritonGPU/my-pass.mlir`；再 `make` 全量、跑相关 pytest |
 
 Table: 加一个 pass 的清单

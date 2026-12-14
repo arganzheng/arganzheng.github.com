@@ -1603,7 +1603,7 @@ def process(val: str | int) -> None:
 
 | 守卫函数的返回注解 | `if` 分支里 `val` 的类型 | `else` 分支里 `val` 的类型 | 对守卫类型的要求 |
 |---|---|---|---|
-| `TypeGuard[str]` | `str` | `str \| int`（不收窄） | 无，可以是任意类型，例如把 `list[object]` 收窄成 `list[str]` |
+| `TypeGuard[str]` | `str` | `str | int`（不收窄） | 无，可以是任意类型，例如把 `list[object]` 收窄成 `list[str]` |
 | `TypeIs[str]` | `str` | `int` | 必须是参数类型的子类型；函数必须"返回 `True` 当且仅当是 `str`" |
 
 Table: TypeGuard 与 TypeIs 在两个分支上的收窄结果

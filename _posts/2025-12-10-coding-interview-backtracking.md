@@ -540,7 +540,7 @@ Table: 各类题型的叶子数与总复杂度
 | 集合做 visited | `set` 的 `add` / `remove` | `boolean[]` 比 `HashSet<Integer>` 快得多；对角线下标加偏移 |
 | 递归深度 | 排列深度 $$n$$，一般不超 1000 | 一般够 |
 | 闭包 | 嵌套函数访问外层 `out` / `path` 无需声明；改外层 `int` 要 `nonlocal` | 传参或静态字段 |
-| 布尔短路 | `a or b or c` | `\|\|` 同理；别用 `\|` |
+| 布尔短路 | `a or b or c` | `||` 同理；别用 `|` |
 
 Table: Python 与 Java 的坑对照
 

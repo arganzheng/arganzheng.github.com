@@ -474,7 +474,7 @@ kubectl -n team-a get trainjob sft-2node -o jsonpath='{.status.jobsStatus}'
 
 | 错误消息的样子 | 原因 | 查什么 |
 |---|---|---|
-| `no matches for kind "TrainJob" in version "trainer.kubeflow.org/v1alpha1"`<br/>`ensure CRDs are installed first` | kubectl 从 API server 的发现接口里找不到这种对象 | `kubectl api-resources \| grep -i trainjob`；CRD 没装，或 `apiVersion` 写错了版本 |
+| `no matches for kind "TrainJob" in version "trainer.kubeflow.org/v1alpha1"`<br/>`ensure CRDs are installed first` | kubectl 从 API server 的发现接口里找不到这种对象 | `kubectl api-resources | grep -i trainjob`；CRD 没装，或 `apiVersion` 写错了版本 |
 | `admission webhook "…" denied the request: spec.RuntimeRef: Invalid value: …`<br/>`clustertrainingruntimes.trainer.kubeflow.org "torch-gpu" not found: specified clusterTrainingRuntime must be created before the TrainJob is created` | Trainer 的 webhook 找不到引用的 runtime | `kubectl get clustertrainingruntimes`；名字写错，或 runtime 还没建 |
 
 Table: 提交 TrainJob 时多出来的两类错误
