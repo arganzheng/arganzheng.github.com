@@ -564,6 +564,54 @@ NCCL 2.29.7（2026-02-27）经 PyTorch 2.13.0（隔 126 天）、vLLM v0.28.0（
 `benchmark_rmsnorm.py` 有三层实现对比和 40 组形状，但缺硬件约定、阈值，不进 CI，还不是承诺。
 </aside>
 
+<!-- v -->
+
+### 定层三问：代码在哪个 wheel、谁维护、几个使用方
+
+| 调用 | 实际代码所在 | 使用方 | 层 |
+|---|---|---|---|
+| KV 写入 `reshape_and_cache_flash` | `vllm` | 只有 vLLM | 引擎专属 |
+| 采样 `top_k_top_p_sampling_from_logits` | `flashinfer-python` | 多个引擎 | 领域库 |
+| `F.linear` 的矩阵乘 | `cuda-toolkit`（cuBLAS） | 整个 CUDA 生态 | 厂商库 |
+| Megatron 的 `swiglu` | `megatron-core` | 只有 Megatron | 引擎专属 |
+
+**接口由谁的私有数据结构决定，算子就归谁**
+
+<aside class="notes" markdown="1">
+KV 写入按 vLLM 的 slot_mapping 寻址：slot 115、block_size 16 → 第 7 块第 3 行；FlashInfer 的 append_paged_kv_cache 要 batch_indices、positions、kv_indices、kv_indptr、kv_last_page_len 五个张量。挪进 FlashInfer，vLLM 每改一次 KV 布局都要等 2 到 6 周。
+Gemma 的 RMSNorm（乘 1 + w）不新增算子：forward_native 算出 1 + w 后调已有的 IR 算子 rms_norm，TP > 1 时融合模式把 weight_bias 设成 1.0。
+Megatron 的优化器在 import 时按装了哪个包三选一：TE → Apex → PyTorch AdamW。
+</aside>
+
+<!-- v -->
+
+### 同一个 RMSNorm：融合 pass 把两个节点换成一个
+
+![AllReduceFusionPass 替换前后一个 rank 上的 FX 图与缓冲区（玩具：hidden 4，两卡）](/img/in-post/operator-library-layering-and-ownership-fx-replace.svg){: style="max-height: 440px"}
+
+**TP=2、batch ≤ 8192：65 次 RMSNorm 全跑 FlashInfer 的 kernel**
+
+<aside class="notes" markdown="1">
+玩具：两卡部分和 [1,0,1,1] + [0,1,1,1] = [1,1,2,2]，加残差 [0,1,1,2] 得 [1,2,3,4]，rstd 0.36515，bf16 输出 [0.36523, 0.73047, 1.09375, 1.46094]。
+真实规模 batch 64：替换前 2 个 kernel、约 3 MiB 读写，替换后 1 个、约 2 MiB；一步 65 处。
+上限 = min(字节上限 ÷ 8 KiB, max_num_batched_tokens)：TP=2 是 8192，TP=8 是 64；只为 eps 1e-5、1e-6 注册模式。
+认错层的后果：改 vLLM csrc 的 RMSNorm kernel 在默认 TP=2 下不生效。用 VLLM_LOGGING_LEVEL=DEBUG 看 Replaced N patterns；要测引擎 kernel 用 --enforce-eager。
+</aside>
+
+<!-- v -->
+
+### 约束写错了层：NCCL 下限
+
+![nvidia-nccl-cu13 的版本约束求交（版本不按比例）](/img/in-post/operator-library-layering-and-ownership-pip-conflict.svg){: style="max-height: 420px"}
+
+**NCCL 版本归框架拥有，领域库只能在运行时检查**
+
+<aside class="notes" markdown="1">
+torch 2.13.0 钉 ==2.29.7，FlashInfer 若写 >=2.30.7，交集为空，pip 换掉 torch，aarch64 上退到 CPU 版 torch 2.10.0。
+FlashInfer v0.6.18 实际只在 nccl_ep 后端、compute capability ≥ 10.0 时运行时比较，低于 2.30.7 抛 MoEEpConfigError。
+pynccl 直接签 C ABI：18 个 ctypes 声明由 vLLM 自己维护，必需符号缺失时 pynccl 被停用，参数布局错了 ctypes 查不出来。
+</aside>
+
 ---
 
 ## 07 · 算子的放置判据
