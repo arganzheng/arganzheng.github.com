@@ -136,6 +136,16 @@ flowchart TB
 
 <!-- v -->
 
+### BPE 编码：每轮合并 rank 最小的一对
+
+![用 8 条规则编码 ␣lowest、␣newer、␣wide：每轮合并 rank 最小的相邻对，查不到规则就停](/img/in-post/tokenizer-vocabulary-and-token-efficiency-bpe-encode-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /tokenizer-vocabulary-and-token-efficiency.html 二.4，原文里这张图可以逐步播放。8 条规则 rank 0–7：e+s、es+t、␣+l、␣l+o、␣lo+w、␣+n、␣n+e、␣ne+w，新 token id = 256 + rank。␣lowest 先合最右端的 e s（rank 0），再 es t（1）、␣ l（2）、␣l o（3）、␣lo w（4），␣low est 查不到，停在 [␣low, est]；␣newer 依次合 rank 5、6、7，停在 [␣new, e, r]；␣wide 一对都查不到，留下 5 个字符。编码不是从左往右合，而是每轮挑最早学到的那一对。源码 bpe_from_scratch.py `encode()`。
+</aside>
+
+<!-- v -->
+
 
 ### 常见误区
 

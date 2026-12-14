@@ -1,0 +1,162 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "caption": "␣lowest 先拆成 7 个字符。6 个相邻对里只有 ␣ l（rank 2）和 e s（rank 0）在规则里；e s 在最右端，rank 最小，先合成 es：编码不是从左往右合，而是每轮挑最早学到的那一对。",
+   "code": "best = min(zip(word, word[1:]), key=lambda p: rank.get(p, 1 << 30))",
+   "show": [
+    "w0-0-rk",
+    "w0-1-t0",
+    "w0-1-t1",
+    "w0-1-t2",
+    "w0-1-t3",
+    "w0-1-t4",
+    "w0-1-t5"
+   ],
+   "merge": {
+    "w0-1-t4": [
+     "w0-0-t4",
+     "w0-0-t5"
+    ]
+   }
+  },
+  {
+   "caption": "现在 es t 的 rank 是 1，比 ␣ l 的 2 小，合成 est（id 257）。",
+   "code": "best = min(zip(word, word[1:]), key=lambda p: rank.get(p, 1 << 30))",
+   "show": [
+    "w0-1-rk",
+    "w0-2-t0",
+    "w0-2-t1",
+    "w0-2-t2",
+    "w0-2-t3",
+    "w0-2-t4"
+   ],
+   "merge": {
+    "w0-2-t4": [
+     "w0-1-t4",
+     "w0-1-t5"
+    ]
+   }
+  },
+  {
+   "caption": "右半边已经合完，剩下唯一查得到的是 ␣ l（rank 2），合成 ␣l。",
+   "code": "best = min(zip(word, word[1:]), key=lambda p: rank.get(p, 1 << 30))",
+   "show": [
+    "w0-2-rk",
+    "w0-3-t0",
+    "w0-3-t1",
+    "w0-3-t2",
+    "w0-3-t3"
+   ],
+   "merge": {
+    "w0-3-t0": [
+     "w0-2-t0",
+     "w0-2-t1"
+    ]
+   }
+  },
+  {
+   "caption": "␣l o 是 rank 3，合成 ␣lo。",
+   "code": "best = min(zip(word, word[1:]), key=lambda p: rank.get(p, 1 << 30))",
+   "show": [
+    "w0-3-rk",
+    "w0-4-t0",
+    "w0-4-t1",
+    "w0-4-t2"
+   ],
+   "merge": {
+    "w0-4-t0": [
+     "w0-3-t0",
+     "w0-3-t1"
+    ]
+   }
+  },
+  {
+   "caption": "␣lo w 是 rank 4，合成 ␣low（id 260）。",
+   "code": "best = min(zip(word, word[1:]), key=lambda p: rank.get(p, 1 << 30))",
+   "show": [
+    "w0-4-rk",
+    "w0-5-t0",
+    "w0-5-t1"
+   ],
+   "merge": {
+    "w0-5-t0": [
+     "w0-4-t0",
+     "w0-4-t1"
+    ]
+   }
+  },
+  {
+   "caption": "␣low est 不在 8 条规则里，没有可合并的对，停：␣lowest 编成 [␣low, est] 两个 token，两个碎片都学过，虽然这个词本身没见过。",
+   "code": "if best not in rank:",
+   "show": [
+    "w0-5-rk"
+   ]
+  },
+  {
+   "caption": "␣newer：只有 ␣ n 在规则里（rank 5），合成 ␣n。脚本的 encode() 每轮把这一对在词里的所有出现一次换完，文中 encode_word 每轮只换一处，结果相同。",
+   "code": "best = min(zip(word, word[1:]), key=lambda p: rank.get(p, 1 << 30))",
+   "show": [
+    "w1-0-rk",
+    "w1-1-t0",
+    "w1-1-t1",
+    "w1-1-t2",
+    "w1-1-t3",
+    "w1-1-t4"
+   ],
+   "merge": {
+    "w1-1-t0": [
+     "w1-0-t0",
+     "w1-0-t1"
+    ]
+   }
+  },
+  {
+   "caption": "␣n e 是 rank 6，合成 ␣ne。",
+   "code": "best = min(zip(word, word[1:]), key=lambda p: rank.get(p, 1 << 30))",
+   "show": [
+    "w1-1-rk",
+    "w1-2-t0",
+    "w1-2-t1",
+    "w1-2-t2",
+    "w1-2-t3"
+   ],
+   "merge": {
+    "w1-2-t0": [
+     "w1-1-t0",
+     "w1-1-t1"
+    ]
+   }
+  },
+  {
+   "caption": "␣ne w 是 rank 7，合成 ␣new（id 263）。",
+   "code": "best = min(zip(word, word[1:]), key=lambda p: rank.get(p, 1 << 30))",
+   "show": [
+    "w1-2-rk",
+    "w1-3-t0",
+    "w1-3-t1",
+    "w1-3-t2"
+   ],
+   "merge": {
+    "w1-3-t0": [
+     "w1-2-t0",
+     "w1-2-t1"
+    ]
+   }
+  },
+  {
+   "caption": "␣new e、e r 都查不到：er 从没成为高频对，停在 [␣new, e, r]。",
+   "code": "if best not in rank:",
+   "show": [
+    "w1-3-rk"
+   ]
+  },
+  {
+   "caption": "␣wide 的 4 个相邻对一个都查不到（wi、id 也从没高频过），第一轮就停，留下 5 个字符。",
+   "code": "if best not in rank:",
+   "show": [
+    "w2-0-rk"
+   ]
+  }
+ ]
+}
