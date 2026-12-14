@@ -1,0 +1,178 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "caption": "链接器先读 main.o：它只定义了 main，引用的 Dispatcher 成员函数 realSingleton()、registeredOps()、findOpOrThrow() 进入未定义集合 U（printf 和 libc++ 的符号也在 U 里，由后面的系统库解析，图里略去）。",
+   "code": "clang++ -std=c++17 main.o -L. -lminic10 -o demo_static && ./demo_static",
+   "show": [
+    "u-lab",
+    "u0",
+    "u1",
+    "u2"
+   ],
+   "merge": {
+    "u0": [
+     "main"
+    ],
+    "u1": [
+     "main"
+    ],
+    "u2": [
+     "main"
+    ]
+   }
+  },
+  {
+   "caption": "读到 -lminic10，打开 libminic10.a。链接器不看成员的内容，先查归档符号表：外部定义的符号都来自 Dispatcher.o；RegisterSchema.o、add.o、mul.o 自己定义的 kernel 和注册器都是 static，是小写 t / b。",
+   "code": "ar rcs libminic10.a Dispatcher.o RegisterSchema.o add.o mul.o",
+   "show": [
+    "index"
+   ],
+   "merge": {
+    "index": [
+     "m0",
+     "m1",
+     "m2",
+     "m3"
+    ]
+   }
+  },
+  {
+   "caption": "Dispatcher.o 定义了 U 里全部 3 个符号，取出放进产物，U 清空。Dispatcher.o 新带进来的未定义符号只有 libc++ 的，不在这个归档里。",
+   "show": [
+    "u2-lab",
+    "u-empty",
+    "v0"
+   ],
+   "merge": {
+    "u-empty": [
+     "u0",
+     "u1",
+     "u2",
+     "m0"
+    ],
+    "v0": [
+     "m0",
+     "index",
+     "u0",
+     "u1",
+     "u2"
+    ]
+   }
+  },
+  {
+   "caption": "RegisterSchema.o 引用 registerLibrary、registerDef，但它定义的东西没有一个在 U 里，跳过；它的注册器 MINI_LIBRARY_static_init_minic10 跟着整个 .o 留在归档里。头文件内联函数（如 singleton()）各 .o 都带一份弱定义，main.o 自己也有，不算未定义。",
+   "show": [
+    "v1"
+   ],
+   "merge": {
+    "v1": [
+     "m1",
+     "u-empty"
+    ]
+   }
+  },
+  {
+   "caption": "add.o 同样不定义 U 里的任何符号，跳过；两个注册器 MINI_LIBRARY_IMPL_static_init_minic10_CPU_0 和 _Meta_1 一起丢掉。",
+   "show": [
+    "v2"
+   ],
+   "merge": {
+    "v2": [
+     "m2",
+     "u-empty"
+    ]
+   }
+  },
+  {
+   "caption": "mul.o 跳过，U 不再变化，这个归档扫完。GNU ld 只在 -lminic10 这个位置扫这个归档；ld64 和 lld 不管归档在命令行上的位置，有未定义符号就去归档里找，但取哪些成员的结论一样。",
+   "show": [
+    "v3"
+   ],
+   "merge": {
+    "v3": [
+     "m3",
+     "u-empty"
+    ]
+   }
+  },
+  {
+   "caption": "产物 demo_static 里只有 main.o 和 Dispatcher.o。realSingleton() 是函数内静态，不占初始化条目；五个注册器（RegisterSchema.o 一个，add.o、mul.o 各两个）都不在产物里，加载时没有任何注册代码要跑。没有编译错误，也没有链接错误。",
+   "show": [
+    "exe"
+   ],
+   "merge": {
+    "exe": [
+     "main",
+     "v0"
+    ]
+   }
+  },
+  {
+   "caption": "运行：registered ops 后面是空的；add(a, b) 第一次调用时 findOpOrThrow(\"minic10::add\") 查表落空，MINI_CHECK 抛出 minic10::Error，错误位置是 Dispatcher.cpp:61。",
+   "code": "static const OperatorHandle op = Dispatcher::singleton().findOpOrThrow(\"minic10::add\");",
+   "show": [
+    "run-b"
+   ],
+   "merge": {
+    "run-b": [
+     "exe"
+    ]
+   }
+  },
+  {
+   "caption": "换成 C：-force_load 让 ld64 把 libminic10.a 的四个成员全部放进产物，不再按 U 挑（Linux 上是 --whole-archive）。",
+   "code": "clang++ -std=c++17 main.o -Wl,-force_load,libminic10.a -o demo_whole && ./demo_whole",
+   "show": [
+    "f0",
+    "f1",
+    "f2",
+    "f3"
+   ],
+   "move": {
+    "f0": "m0",
+    "f1": "m1",
+    "f2": "m2",
+    "f3": "m3"
+   }
+  },
+  {
+   "caption": "三个带注册器的成员都在了。加载 demo_whole 时、进入 main 之前，RegisterSchema.o 的块 def 了 add、mul，add.o、mul.o 各自的 CPU、Meta 两个块把 kernel 登记进去。",
+   "code": "MINI_LIBRARY_IMPL(minic10, CPU, m) {",
+   "show": [
+    "r0",
+    "r1",
+    "r2",
+    "r3",
+    "n-r"
+   ],
+   "merge": {
+    "r0": [
+     "f0"
+    ],
+    "r1": [
+     "f1"
+    ],
+    "r2": [
+     "f2"
+    ],
+    "r3": [
+     "f3"
+    ]
+   }
+  },
+  {
+   "caption": "运行：registered ops 里有 minic10::mul 和 minic10::add，add[5] = 5 + 10 = 15、mul[5] = 5 × 10 = 50，输出与直接链接 .o 的 A 相同。",
+   "show": [
+    "run-c"
+   ],
+   "merge": {
+    "run-c": [
+     "r1",
+     "r2",
+     "r3"
+    ]
+   }
+  }
+ ]
+}

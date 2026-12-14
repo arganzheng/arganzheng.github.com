@@ -290,6 +290,26 @@ flowchart TB
 | `native_functions.yaml` 2,666 条目、一条生成十几处代码 | 跨库类型要 `C10_API` 导出 typeinfo |
 | 排查：`nm -C libmyops.so &#124; grep TORCH_LIBRARY` | 静态库用 `--whole-archive` / `-force_load` |
 
+<!-- v -->
+
+### 静态库里的注册器：链接器只挑 Dispatcher.o
+
+![链接器处理 libminic10.a：main.o 只要 Dispatcher.o，三个带注册器的成员被跳过；加 -force_load 后四个成员全部进入](/img/in-post/cpp-macros-static-registration-and-codegen-link-scan-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /cpp-macros-static-registration-and-codegen.html 十二.5，原文里这张图可以逐步播放。main.o 的未定义集合 U 只有 realSingleton、registeredOps、findOpOrThrow 三个，全在 Dispatcher.o；RegisterSchema.o、add.o、mul.o 自己定义的都是小写 t / b，被跳过，五个注册器（RegisterSchema.o 一个，add.o、mul.o 各两个）跟着丢掉。demo_static 的 registered ops 为空，add 抛 `Could not find schema for minic10::add`。`-force_load` 后四个成员全部进入，输出 `minic10::mul minic10::add`、add[5]=15、mul[5]=50。扫描按 GNU ld 的模型画，ld64、lld 不看归档位置，本例结果相同。
+</aside>
+
+<!-- v -->
+
+### 静态初始化顺序：全零的 map 与 guard 变量
+
+![foo.o 先初始化时往全零的 g_registry 里插入而崩溃；改成函数内静态 registry() 后 guard 变量让第一次调用先构造](/img/in-post/cpp-macros-static-registration-and-codegen-init-order-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /cpp-macros-static-registration-and-codegen.html 七.1–2，原文里这张图可以逐步播放。按 foo.cpp registry.cpp 链接，reg_foo 先往 bss 里全零的 g_registry 插入；libc++ 挂上节点后读 `__begin_node()->__left_`，`__begin_node_` 为 0，SIGSEGV，退出码 139（Apple clang 14，-O0、-O2 都一样）。即便不崩，registry.o 的构造函数也会把表重置为空。改成 `registry()`：guard 为 0 → `__cxa_guard_acquire` → 构造 r → `__cxa_guard_release`，guard 为 1，插入后 size 为 1。
+</aside>
+
 ---
 
 ## 06 · 并发、内存模型、TLS：`with torch.no_grad()` 在 C++ 层做了什么

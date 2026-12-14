@@ -1027,7 +1027,7 @@ Library& Library::_impl(const char* name_str, CppFunction&& f, _RegisterOrVerify
 
 1. `Library::IMPL` 代替 `DEF`：不注册命名空间所有权，允许多个。
 2. `std::make_optional(c10::DispatchKey::k)`：`k` 直接拼进 `c10::DispatchKey::` 后面，所以 `TORCH_LIBRARY_IMPL(myops, CPU, m)` 里的 `CPU` 必须是 `DispatchKey` 枚举的成员名，**不加引号、不加命名空间**。这个块里所有 `m.impl(...)` 都注册到这个 key。
-3. 名字里多了一个 `uid`——`C10_UID` 即 `__COUNTER__`。因为同一个文件里可以对同一个 `(ns, k)` 写多个 `TORCH_LIBRARY_IMPL` 块（torchgen 生成的 `RegisterCPU.cpp` 就是这样），没有 `uid` 会重名。这就是 2.3 节两层 `C10_CONCATENATE` 的用武之地：`_TORCH_LIBRARY_IMPL` 这一层把 `C10_UID` 作为参数接收进来，参数在代入时已经被展开成具体数字，再由 `C10_CONCATENATE` 拼上去。
+3. 名字里多了一个 `uid`——`C10_UID` 即 `__COUNTER__`。因为同一个文件里可以对同一个 `(ns, k)` 写多个 `TORCH_LIBRARY_IMPL` 块（torchgen 生成的 `RegisterCPU.cpp` 就是这样），没有 `uid` 会重名。这就是 2.3 节两层 `C10_CONCATENATE` 的用武之地：`_TORCH_LIBRARY_IMPL` 这一层把 `C10_UID` 作为参数接收进来，参数在代入时已经被展开成具体数字，再由 `C10_CONCATENATE` 拼上去。这一层还保证宏体里三处 `uid`（函数声明、注册器参数里取的函数地址、函数定义）是同一个数：实参只在代入前展开一次，`__COUNTER__` 只求值一次。如果宏体里每处名字都直接写 `C10_UID`，每写一次 `__COUNTER__` 就加 1，用 `clang -E` 看，声明是 `TORCH_LIBRARY_IMPL_init_myops_CPU_0`，注册器对象是 `..._static_init_myops_CPU_1`，取地址的是 `_2`，定义是 `_3`，名字对不上，编译报错。
 
 展开 `TORCH_LIBRARY_IMPL(myops, CPU, m) { m.impl("scale_shift", &scale_shift_cpu); }`：
 
@@ -1172,6 +1172,8 @@ std::map<std::string, Factory>& registry() {
 ```
 
 函数内 `static` 局部变量在**控制流第一次经过其声明时**初始化，C++11 起保证这个初始化是线程安全的（编译器生成一个 guard 变量和 `__cxa_guard_acquire`/`__cxa_guard_release` 调用）。无论哪个翻译单元先初始化，第一个调 `registry()` 的人会触发构造，之后的人拿到已构造好的对象。
+
+{% include anim.html name="cpp-macros-static-registration-and-codegen-init-order-steps" title="foo.o 先初始化时全局 g_registry 的内存，与改成函数内静态 registry() 后 guard 变量的逐步演示" %}
 
 `c10/util/Registry.h` 的 `C10_DEFINE_TYPED_REGISTRY` 正是这样：
 
@@ -2808,6 +2810,8 @@ clang++ -std=c++17 main.o -Wl,--whole-archive -L. -lminic10 -Wl,--no-whole-archi
 ```
 
 macOS 上的输出与 A 完全相同。这对应 `cmake/TorchConfig.cmake.in` 里 `append_wholearchive_lib_if_found(torch torch_cpu)` 做的事。
+
+{% include anim.html name="cpp-macros-static-registration-and-codegen-link-scan-steps" title="链接器从 libminic10.a 里挑成员（B）与 -force_load 全部链入（C）的逐步演示" %}
 
 **D. 动态库**：
 
