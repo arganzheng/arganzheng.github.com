@@ -370,6 +370,16 @@ flowchart TB
 
 <!-- v -->
 
+### SparseGPT 的 2:4：组开头选 mask，逐列补偿
+
+![SparseGPT 的 2:4 剪枝：组开头按 w²/d² 选 mask，逐列剪枝并把误差补到后面的列](/img/in-post/pruning-depth-scaling-and-small-model-recipes-sparsegpt-24-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /pruning-depth-scaling-and-small-model-recipes.html 二.2 SparseGPT，原文里这张图可以逐步播放。w = [0.20, 0.35, 0.80, 1.00]，分数 w²/d² = [16, 0.653, 3.84, 8]，剪列 2、3；列 2 的 err = 0.8083 把列 3、4 改成 0.6833、1.2333，列 3 的 err = 1.6738 把列 4 改成 1.575。校准误差 SparseGPT 1.7275、Wanda 3.05、2:4 幅度剪枝 16.49。
+</aside>
+
+<!-- v -->
+
 
 ### 要点
 

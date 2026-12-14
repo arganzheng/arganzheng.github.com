@@ -106,7 +106,7 @@ Table: 本文的章节安排
 
 ### 1. OBS 的剪枝形式
 
-[《训练后量化》](/post-training-quantization-gptq-awq-and-rotation.html)第四章从拉格朗日推出了 OBS：把第 $$q$$ 个权重置零，其余权重的最优补偿是 $$\delta^* = -\frac{w_q}{[H^{-1}]_{qq}} H^{-1}_{:, q}$$，造成的最小输出误差是
+[《训练后量化》](/post-training-quantization-gptq-awq-and-rotation.html)讲 GPTQ 时从拉格朗日推出了 OBS：把第 $$q$$ 个权重置零，其余权重的最优补偿是 $$\delta^* = -\frac{w_q}{[H^{-1}]_{qq}} H^{-1}_{:, q}$$，造成的最小输出误差是
 
 $$
 \mathcal{E}_q = \frac{w_q^2}{[H^{-1}]_{qq}}
@@ -116,7 +116,22 @@ $$
 
 ### 2. SparseGPT
 
-SparseGPT（Frantar & Alistarh 2023）把 GPTQ 的工程改造用在剪枝上：逐列处理，每列内按 $$\mathcal{E}$$ 选要剪的权重（达到目标稀疏度），剪掉后用 OBS 更新其余未处理的列，Cholesky 加速。175B 模型几小时内剪到 50% 稀疏，困惑度 OPT-175B 从 8.34 到 8.21（几乎无损——大模型的冗余度高），Llama-2-70B 50% 稀疏困惑度 +0.5 左右。它同时支持 2:4 模式（每 4 个连续权重里剪 2 个，按 $$\mathcal{E}$$ 选）。
+SparseGPT（Frantar & Alistarh 2023）把 GPTQ 的工程改造用在剪枝上：每 128 列为一块，块开头按 $$\mathcal{E}$$ 对整块所有行一次选出要剪的权重（块内达到目标稀疏度），然后块内逐列处理，剪掉的置零，误差用 OBS 更新其余未处理的列，Cholesky 加速。逐列补偿与 GPTQ 的量化补偿是同一套更新，推导见[《高效推理与压缩（03）：训练后量化：误差模型、GPTQ、AWQ 与旋转》](/post-training-quantization-gptq-awq-and-rotation.html)。175B 模型几小时内剪到 50% 稀疏，困惑度 OPT-175B 从 8.34 到 8.21（几乎无损——大模型的冗余度高），Llama-2-70B 50% 稀疏困惑度 +0.5 左右。
+
+它同时支持 2:4 模式（每 4 个连续权重里剪 2 个）。
+
+**2:4 模式的流程**（IST-DASLab/sparsegpt `147d215` 的 `fasterprune`）：
+
+- **准备**：$$H$$ 加阻尼后求逆，再取 $$H^{-1}$$ 的上三角 Cholesky 因子 $$U$$；$$d_q = U_{qq}$$，$$d_q^2$$ 是只看第 $$q$$ 列及其后各列时的 $$[H^{-1}]_{qq}$$。
+- **选 mask**：每 4 列的开头，每行用当前权重算 $$w_q^2/d_q^2$$（剩余列上的 $$\mathcal{E}_q$$），取最小的 2 个。
+- **逐列**：被剪的置零，保留的不变（纯剪枝不量化）；$$\text{err} = (w - q)/d$$，乘 $$U$$ 的第 $$q$$ 行从后面的列里减掉。
+- **向后传**：下一组开头选 mask 时读的是已经补偿过的权重；每块结束时，块内误差一次传给块外的列。
+
+动画用下一节 Wanda 例子的那一行权重 $$w=[0.20,0.35,0.80,1.00]$$，只走一组 4 列。校准样本有 4 个（$$H$$ 才满秩），样本 1 就是那里的 $$x=[10,1,1,1]$$，四个样本上各通道的 RMS 仍是 10、1、1、1。
+
+{% include anim.html name="pruning-depth-scaling-and-small-model-recipes-sparsegpt-24-steps" title="SparseGPT 2:4 剪枝的逐步演示（缩小为一行权重、4 列、4 个校准样本）" %}
+
+SparseGPT 与 Wanda 剪的都是列 2、3；SparseGPT 把这两列的贡献补到了列 4（1.00 → 1.575），四个样本上的输出误差平方和是 1.7275，Wanda 是 3.05，按幅度剪掉列 1、2 是 16.49。
 
 ### 3. Wanda：不需要 Hessian
 
