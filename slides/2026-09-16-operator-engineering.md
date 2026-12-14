@@ -873,6 +873,34 @@ dense 模型训推之间逐 token logprob 差在 1e-4 到 1e-3；FP8 权重在�
 误区：「CI 会拦住性能退化」——MoE 的 CI 只比数值，性能基准手动触发、只给比值。
 </aside>
 
+<!-- v -->
+
+### 分块参数决定程序块数与空行
+
+![Mixtral 在 M = 16 时 fused_moe_kernel 的程序块网格（第一个 GEMM）](/img/in-post/tuning-configs-and-performance-regression-moe-grid.svg){: style="max-height: 470px"}
+
+<aside class="notes" markdown="1">
+网格 = cdiv(32 + 8 × 15, 16) × cdiv(14336, 128) = 10 × 112 = 1120 个程序块；896 个有活，每块 16 行里 4 行是真 token；键 256 的 BLOCK_SIZE_M = 64 时只剩 6%。
+共享内存估算 (BM·BK + BK·BN) × 2 B × stages：键 16 约 144 KiB，H100 单块上限 227 KiB；1920 个搜索组合里约三分之一超限，编译时 OutOfResources。
+</aside>
+
+<!-- v -->
+
+### 为新卡补一份配置：六步
+
+1. 日志里 `Using default MoE config` → 缺哪个文件
+2. `benchmark_moe.py` 不加 `--tune`：默认配置的基线
+3. 加 `--tune --save-dir`：生成 JSON
+4. `VLLM_TUNED_CONFIG_FOLDER` 指向新目录再测：逐个 batch 大小比
+5. `vllm bench latency` 前后各跑：端到端确认
+6. 部署设环境变量上线，同时提 PR 进 `configs/`
+
+<aside class="notes" markdown="1">
+调优只比 20 次重放的平均值，噪声以内的组合谁被选中看运气：评审新配置看不加 --tune 的前后对比（100 次重放）。
+退化判断：均值差与合并标准误 √(se₁² + se₂²) 比，差两三倍以上才算；比值本身分不出噪声。
+提交定位：v0.27.0 → v0.28.0 分叉点以来 601 个提交，59 个改 fused_moe/，3 个改 configs/（都不是 Mixtral 的 H100 文件），fused_moe_kernel 0 次；缩不下来用 git bisect run + kernel 层脚本。
+</aside>
+
 ---
 
 ## 11 · 依赖、构建与交付
