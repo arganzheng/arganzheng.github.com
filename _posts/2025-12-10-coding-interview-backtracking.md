@@ -153,6 +153,8 @@ private static void bt47(
 ```
 </div>
 
+{% include anim.html name="coding-interview-backtracking-permute-unique-steps" title="LC 47 在 [1, 1, 2] 上回溯与同层去重的逐步演示" %}
+
 去掉 LC 46 的 `used` 判断后只剩排序 + 去重，这就是两题唯一的区别。
 
 **追问**：*用 `used[i-1]` 而不是 `not used[i-1]` 行不行*——也能去重（保证相同元素按原顺序使用），但剪枝发生得更晚、效率差。*不用排序去重*——每层用一个 `set` 记录本层已选过的值，$$O(n)$$ 额外空间，适合元素不可排序的情形。*下一个排列（LC 31）*——不是回溯，是 $$O(n)$$ 的原地操作。

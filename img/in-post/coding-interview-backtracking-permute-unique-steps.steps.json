@@ -1,0 +1,107 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "caption": "先排序，让相等的数挨在一起：nums = [1, 1, 2]。根节点 path 为空，used 全是 F。",
+   "code": "nums.sort()",
+   "show": [
+    "pu-root"
+   ]
+  },
+  {
+   "caption": "第一层选下标 0：used[0] = T，path = [1]。",
+   "code": "used[i] = True",
+   "show": [
+    "pu-n0-e",
+    "pu-n0"
+   ]
+  },
+  {
+   "caption": "第二层：下标 0 已用，跳过；下标 1 和下标 0 相等，但 used[0] = T，说明前一个 1 在 path 里、不在同一层，不剪，path = [1, 1]。",
+   "code": "if used[i] or (i > 0 and nums[i] == nums[i - 1] and not used[i - 1]):",
+   "show": [
+    "pu-n01-e",
+    "pu-n01"
+   ]
+  },
+  {
+   "caption": "第三层只剩下标 2：path = [1, 1, 2] 满了，拷贝进 out，这是第 1 个排列。",
+   "code": "out.append(path[:])",
+   "show": [
+    "pu-n012-e",
+    "pu-n012"
+   ]
+  },
+  {
+   "caption": "撤销下标 2、再撤销下标 1（path.pop()，used[1] 回到 F）。第二层接着试下标 2：path = [1, 2]，used = [T, F, T]。",
+   "code": "path.pop()",
+   "show": [
+    "pu-n02-e",
+    "pu-n02"
+   ]
+  },
+  {
+   "caption": "第三层：下标 1 和下标 0 相等，used[0] = T，不剪。path = [1, 2, 1]，第 2 个排列。",
+   "code": "out.append(path[:])",
+   "show": [
+    "pu-n021-e",
+    "pu-n021"
+   ]
+  },
+  {
+   "caption": "一路撤销回根，used 全是 F。第一层试下标 1：nums[1] == nums[0] 且 used[0] = F，说明前一个 1 在这一层刚试过又撤销了，再以 1 开头会长出和左边一模一样的子树，剪掉。",
+   "code": "continue",
+   "show": [
+    "pu-n1-e",
+    "pu-n1"
+   ]
+  },
+  {
+   "caption": "第一层试下标 2：path = [2]，used = [F, F, T]。",
+   "code": "path.append(x)",
+   "show": [
+    "pu-n2-e",
+    "pu-n2"
+   ]
+  },
+  {
+   "caption": "第二层选下标 0：path = [2, 1]，used = [T, F, T]。",
+   "code": "used[i] = True",
+   "show": [
+    "pu-n20-e",
+    "pu-n20"
+   ]
+  },
+  {
+   "caption": "第三层：下标 1 与下标 0 相等，但 used[0] = T，不剪。path = [2, 1, 1]，第 3 个排列。",
+   "code": "out.append(path[:])",
+   "show": [
+    "pu-n201-e",
+    "pu-n201"
+   ]
+  },
+  {
+   "caption": "撤销回 [2]，used[0] 回到 F。第二层试下标 1：nums[1] == nums[0] 且 used[0] = F，又是同一层的重复 1，剪掉。下标 2 已用，回到根，搜索结束。",
+   "code": "continue",
+   "show": [
+    "pu-n21-e",
+    "pu-n21"
+   ]
+  },
+  {
+   "caption": "out 里是 3 个排列，没有重复。不去重时 3! = 6 个叶子里每个排列出现两次；剪掉的两个分支正好是重复的那一半。",
+   "code": "return out",
+   "show": [
+    "pu-out-l",
+    "pu-out"
+   ],
+   "merge": {
+    "pu-out": [
+     "pu-n012",
+     "pu-n021",
+     "pu-n201"
+    ]
+   }
+  }
+ ]
+}

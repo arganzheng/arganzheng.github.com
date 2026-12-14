@@ -1,0 +1,149 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "caption": "add(1)：1 先进 small。",
+   "code": "heapq.heappush(self.small, -num)",
+   "show": [
+    "mh-op1",
+    "mh-r1-small-1",
+    "mh-r1-large-e"
+   ],
+   "move": {
+    "mh-r1-small-1": "mh-in0"
+   }
+  },
+  {
+   "caption": "small 的最大 1 弹出、倒进 large。这一进一出保证 small 里的数都不大于 large 里的数。",
+   "code": "heapq.heappush(self.large, -heapq.heappop(self.small))   # 先过 small 再倒过去",
+   "show": [
+    "mh-op2",
+    "mh-r2-small-e",
+    "mh-r2-large-1"
+   ],
+   "move": {
+    "mh-r2-large-1": "mh-r1-small-1"
+   }
+  },
+  {
+   "caption": "large 有 1 个、small 有 0 个，large 多了：把 large 的最小 1 倒回 small。现在 small 多一个，中位数是 small 顶 1。",
+   "code": "heapq.heappush(self.small, -heapq.heappop(self.large))",
+   "show": [
+    "mh-op3",
+    "mh-r3-small-1",
+    "mh-r3-large-e",
+    "mh-m3"
+   ],
+   "move": {
+    "mh-r3-small-1": "mh-r2-large-1"
+   }
+  },
+  {
+   "caption": "add(2)：2 进 small，small = [2, 1]，堆顶是 2。",
+   "code": "heapq.heappush(self.small, -num)",
+   "show": [
+    "mh-op4",
+    "mh-r4-small-2",
+    "mh-r4-small-1",
+    "mh-r4-large-e"
+   ],
+   "move": {
+    "mh-r4-small-2": "mh-in1"
+   }
+  },
+  {
+   "caption": "small 顶 2 倒进 large。两边各 1 个，不用倒回；中位数 (1 + 2) / 2 = 1.5。",
+   "code": "heapq.heappush(self.large, -heapq.heappop(self.small))   # 先过 small 再倒过去",
+   "show": [
+    "mh-op5",
+    "mh-r5-small-1",
+    "mh-r5-large-2",
+    "mh-m5"
+   ],
+   "move": {
+    "mh-r5-large-2": "mh-r4-small-2"
+   }
+  },
+  {
+   "caption": "add(3)：3 进 small，small = [3, 1]。",
+   "code": "heapq.heappush(self.small, -num)",
+   "show": [
+    "mh-op6",
+    "mh-r6-small-3",
+    "mh-r6-small-1",
+    "mh-r6-large-2"
+   ],
+   "move": {
+    "mh-r6-small-3": "mh-in2"
+   }
+  },
+  {
+   "caption": "small 顶 3 倒进 large，large = [2, 3]，比 small 多一个。",
+   "code": "heapq.heappush(self.large, -heapq.heappop(self.small))   # 先过 small 再倒过去",
+   "show": [
+    "mh-op7",
+    "mh-r7-small-1",
+    "mh-r7-large-2",
+    "mh-r7-large-3"
+   ],
+   "move": {
+    "mh-r7-large-3": "mh-r6-small-3"
+   }
+  },
+  {
+   "caption": "large 的最小 2 倒回 small：small = [2, 1]，large = [3]，中位数是 small 顶 2。",
+   "code": "heapq.heappush(self.small, -heapq.heappop(self.large))",
+   "show": [
+    "mh-op8",
+    "mh-r8-small-2",
+    "mh-r8-small-1",
+    "mh-r8-large-3",
+    "mh-m8"
+   ],
+   "move": {
+    "mh-r8-small-2": "mh-r7-large-2"
+   }
+  },
+  {
+   "caption": "add(4)：4 进 small，上浮到堆顶，数组顺序是 [4, 1, 2]。",
+   "code": "heapq.heappush(self.small, -num)",
+   "show": [
+    "mh-op9",
+    "mh-r9-small-4",
+    "mh-r9-small-1",
+    "mh-r9-small-2",
+    "mh-r9-large-3"
+   ],
+   "move": {
+    "mh-r9-small-4": "mh-in3"
+   }
+  },
+  {
+   "caption": "small 顶 4 倒进 large：small = [2, 1]，large = [3, 4]，两边一样多，不用倒回。",
+   "code": "heapq.heappush(self.large, -heapq.heappop(self.small))   # 先过 small 再倒过去",
+   "show": [
+    "mh-op10",
+    "mh-r10-small-2",
+    "mh-r10-small-1",
+    "mh-r10-large-3",
+    "mh-r10-large-4"
+   ],
+   "move": {
+    "mh-r10-large-4": "mh-r9-small-4"
+   }
+  },
+  {
+   "caption": "find_median：两边一样多，取两个堆顶的平均 (2 + 3) / 2 = 2.5。每次 add 最多三次堆操作，O(log n)。",
+   "code": "return (-self.small[0] + self.large[0]) / 2",
+   "show": [
+    "mh-med"
+   ],
+   "merge": {
+    "mh-med": [
+     "mh-r10-small-2",
+     "mh-r10-large-3"
+    ]
+   }
+  }
+ ]
+}

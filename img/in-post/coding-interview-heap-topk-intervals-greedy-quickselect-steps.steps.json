@@ -1,0 +1,177 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "caption": "target = 6 − 2 = 4。第一轮 lo = 0、hi = 5，pivot = 4；lt、i 从 0 出发，gt 在 5。",
+   "code": "lt, i, gt = lo, lo, hi                   # [lo,lt) < p, [lt,i) == p, (gt,hi] > p",
+   "show": [
+    "qs-l1",
+    "qs-r1-0",
+    "qs-r1-1",
+    "qs-r1-2",
+    "qs-r1-3",
+    "qs-r1-4",
+    "qs-r1-5",
+    "qs-p1",
+    "qs-t1"
+   ]
+  },
+  {
+   "caption": "3 < 4：nums[lt] 与 nums[i] 是同一格，换了也不变；lt、i 一起右移。",
+   "code": "nums[lt], nums[i] = nums[i], nums[lt]",
+   "show": [
+    "qs-l2",
+    "qs-r2-0",
+    "qs-r2-1",
+    "qs-r2-2",
+    "qs-r2-3",
+    "qs-r2-4",
+    "qs-r2-5",
+    "qs-p2",
+    "qs-t2"
+   ]
+  },
+  {
+   "caption": "2 < 4：同样原地交换，lt = i = 2。",
+   "code": "nums[lt], nums[i] = nums[i], nums[lt]",
+   "show": [
+    "qs-l3",
+    "qs-r3-0",
+    "qs-r3-1",
+    "qs-r3-2",
+    "qs-r3-3",
+    "qs-r3-4",
+    "qs-r3-5",
+    "qs-p3",
+    "qs-t3"
+   ]
+  },
+  {
+   "caption": "1 < 4：lt = i = 3，前三格都进了 < 区。",
+   "code": "nums[lt], nums[i] = nums[i], nums[lt]",
+   "show": [
+    "qs-l4",
+    "qs-r4-0",
+    "qs-r4-1",
+    "qs-r4-2",
+    "qs-r4-3",
+    "qs-r4-4",
+    "qs-r4-5",
+    "qs-p4",
+    "qs-t4"
+   ]
+  },
+  {
+   "caption": "5 > 4：和 gt = 5 上的 4 交换，5 进了 > 区，gt 减到 4；换过来的 4 还没看，i 不动。",
+   "code": "nums[gt], nums[i] = nums[i], nums[gt]",
+   "show": [
+    "qs-l5",
+    "qs-r5-0",
+    "qs-r5-1",
+    "qs-r5-2",
+    "qs-r5-3",
+    "qs-r5-4",
+    "qs-r5-5",
+    "qs-p5",
+    "qs-t5"
+   ],
+   "move": {
+    "qs-r5-3": "qs-r4-5",
+    "qs-r5-5": "qs-r4-3"
+   }
+  },
+  {
+   "caption": "4 == 4：只把 i 右移，[lt, i) = [3, 4) 是 == 区。",
+   "code": "i += 1",
+   "show": [
+    "qs-l6",
+    "qs-r6-0",
+    "qs-r6-1",
+    "qs-r6-2",
+    "qs-r6-3",
+    "qs-r6-4",
+    "qs-r6-5",
+    "qs-p6",
+    "qs-t6"
+   ]
+  },
+  {
+   "caption": "6 > 4：i 和 gt 都是 4，和自己交换，gt 减到 3。i = 4 > gt = 3，本轮结束：数组是 [3, 2, 1, 4, 6, 5]，== 区只有下标 3。",
+   "code": "gt -= 1                          # 换过来的还没看，i 不动",
+   "show": [
+    "qs-l7",
+    "qs-r7-0",
+    "qs-r7-1",
+    "qs-r7-2",
+    "qs-r7-3",
+    "qs-r7-4",
+    "qs-r7-5",
+    "qs-p7",
+    "qs-t7"
+   ]
+  },
+  {
+   "caption": "target = 4 > gt = 3，答案在右段 [6, 5]：lo = gt + 1 = 4。第二轮 pivot = 5，lt = i = 4，gt = 5；下标 0–3 不再碰。",
+   "code": "lo = gt + 1",
+   "show": [
+    "qs-l8",
+    "qs-r8-0",
+    "qs-r8-1",
+    "qs-r8-2",
+    "qs-r8-3",
+    "qs-r8-4",
+    "qs-r8-5",
+    "qs-p8",
+    "qs-t8"
+   ]
+  },
+  {
+   "caption": "6 > 5：和 gt = 5 上的 5 交换，gt 减到 4，i 不动。",
+   "code": "nums[gt], nums[i] = nums[i], nums[gt]",
+   "show": [
+    "qs-l9",
+    "qs-r9-0",
+    "qs-r9-1",
+    "qs-r9-2",
+    "qs-r9-3",
+    "qs-r9-4",
+    "qs-r9-5",
+    "qs-p9",
+    "qs-t9"
+   ],
+   "move": {
+    "qs-r9-4": "qs-r8-5",
+    "qs-r9-5": "qs-r8-4"
+   }
+  },
+  {
+   "caption": "5 == 5：i 右移到 5 > gt = 4，本轮结束，lt = gt = 4。",
+   "code": "i += 1",
+   "show": [
+    "qs-l10",
+    "qs-r10-0",
+    "qs-r10-1",
+    "qs-r10-2",
+    "qs-r10-3",
+    "qs-r10-4",
+    "qs-r10-5",
+    "qs-p10",
+    "qs-t10"
+   ]
+  },
+  {
+   "caption": "target = 4 落在 == 区 [lt, gt] = [4, 4]：返回 pivot = 5。两轮一共比较了 8 次，数组被改成了 [3, 2, 1, 4, 5, 6]。",
+   "code": "return pivot                         # target 落在 == 区",
+   "show": [
+    "qs-l-ret",
+    "qs-ret",
+    "qs-t-ret"
+   ],
+   "merge": {
+    "qs-ret": [
+     "qs-r10-4"
+    ]
+   }
+  }
+ ]
+}

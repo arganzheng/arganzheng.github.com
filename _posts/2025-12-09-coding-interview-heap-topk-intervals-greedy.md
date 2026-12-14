@@ -99,8 +99,8 @@ for (int[] iv : intervals) {
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：LC 215 快速选择的两轮三路分区
 flowchart TB
-    A["[3,2,1,5,6,4]，k=2 → 找升序第 4 个（0-based）"] --> B["<b>pivot=4</b><br/>• 分区 [3,2,1] [4] [5,6]<br/>• lt=3, gt=3（== 区是 [3,3]）"]
-    B --> C{"target=4 &gt; gt=3 → 在右段 [5,6]，lo=4"}
+    A["[3,2,1,5,6,4]，k=2 → 找升序第 4 个（0-based）"] --> B["<b>pivot=4</b><br/>• 分区 [3,2,1] [4] [6,5]<br/>• lt=3, gt=3（== 区是 [3,3]）"]
+    B --> C{"target=4 &gt; gt=3 → 在右段 [6,5]，lo=4"}
     C --> D["<b>pivot=5</b><br/>• 分区 [] [5] [6]，lt=4 gt=4<br/>• target=4 落在 == 区 → 返回 5"]
 ```
 
@@ -148,6 +148,8 @@ static int findKthLargestQuickselect(int[] nums, int k) {
 }
 ```
 </div>
+
+{% include anim.html name="coding-interview-heap-topk-intervals-greedy-quickselect-steps" title="LC 215 三路分区快速选择的逐步演示（[3, 2, 1, 5, 6, 4]、k = 2，pivot 固定为 4、5）" %}
 
 **三路分区**（Dutch national flag）比两路分区多几行，但重复元素多时不会退化——面试里大量重复元素是常见的追问。
 
@@ -247,6 +249,8 @@ static class MedianFinder {
 }
 ```
 </div>
+
+{% include anim.html name="coding-interview-heap-topk-intervals-greedy-median-heaps-steps" title="LC 295 双堆求中位数的逐步演示（依次 add 1、2、3、4）" %}
 
 **追问**：*滑动窗口中位数（LC 480）*——双堆 + 懒删除，或有序表。*数据范围小（0–100）*——计数数组，$$O(1)$$ 插入、$$O(100)$$ 查询。*99% 的数在 0–100、1% 极大*——计数 + 两个堆存两端。
 
