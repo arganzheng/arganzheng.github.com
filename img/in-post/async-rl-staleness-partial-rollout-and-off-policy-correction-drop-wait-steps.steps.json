@@ -1,0 +1,116 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "caption": "第 1 步开头，driver 给三个 prompt 键打上标签 global_steps = 1。a（2K）40 s 完成；取样按 prompt 的 global_steps 从旧到新排，a 的标签 1 最旧，先被取走，跨度 1。b、c 还在飞。",
+   "code": "tags = [{\"is_prompt\": True, \"status\": \"pending\", \"global_steps\": self.global_steps} for _ in range(len(batch))]",
+   "show": [
+    "dl1",
+    "d1-a",
+    "d1-b",
+    "d1-c",
+    "da1"
+   ]
+  },
+  {
+   "caption": "第 2 步：b（8K）在 150 s 完成，跨度 2 − 1 + 1 = 2，drop 的条件是「> 阈值」，2 > 2 不成立，b 被取走。c 在飞，跨度 2，drop 不检查在飞的组。",
+   "code": "if global_steps - prompt_global_steps.get(uid, global_steps) + 1 > self.max_off_policy_threshold",
+   "show": [
+    "dl2",
+    "d2-b",
+    "d2-c",
+    "da2"
+   ]
+  },
+  {
+   "caption": "第 3、4 步：c 还在生成，跨度涨到 3、4。drop 只在组完成之后才判它，训练器照常取短组、不等。",
+   "code": "terminal_keys = self.finished_keys[partition_id]",
+   "show": [
+    "dl3",
+    "d3-c",
+    "da3",
+    "dl4",
+    "d4-c",
+    "da4"
+   ]
+  },
+  {
+   "caption": "第 5 步：c（32K）在 600 s 完成，跨度 5 − 1 + 1 = 5 > 2，被淘汰，600 s 的生成白做。sample 随即调 refill_fn 补发 1 个新 prompt d，标签是当前的 global_steps = 5，跨度从 1 重新算。",
+   "code": "self.refill_fn(len(evicted_uids))",
+   "show": [
+    "dl5",
+    "d5-c",
+    "da5"
+   ],
+   "merge": {
+    "d5-c": [
+     "d4-c"
+    ]
+   }
+  },
+  {
+   "caption": "换成 wait，同一批三个组从头再走一遍。第 1 步：在飞的 b、c 跨度 1 < 2，不阻塞；a 照样在 40 s 完成、被取走。",
+   "code": "for key in self.pending_keys[partition_id] | self.running_keys[partition_id]:",
+   "show": [
+    "wl0",
+    "w0-a",
+    "w0-b",
+    "w0-c",
+    "wa0"
+   ]
+  },
+  {
+   "caption": "第 2 步（t = 150 s）：c 在飞，跨度 2 ≥ 2，_has_enough_samples 返回 False，取样阻塞；b 已经完成也取不了，训练器干等。wait 用 ≥，比 drop 的 > 早一步拦：若用 >，要到第 3 步才拦，c 取走时跨度已是 3。",
+   "code": "if (global_steps - prompt_global_steps + 1) >= self.max_off_policy_threshold:",
+   "show": [
+    "wl1",
+    "w1-b",
+    "w1-c",
+    "wa1"
+   ]
+  },
+  {
+   "caption": "t = 600 s，c 完成，在飞的组里没有跨度到 2 的了，阻塞解除。可取的组按 prompt 的 global_steps 升序排：b、c 的标签 1 排在第 2 步新提交的组（标签 2）前面，一起取走，跨度都是 2，正好等于阈值。",
+   "code": "key=lambda key: prompt_global_steps_snapshot.get(key, 0),",
+   "show": [
+    "wl2",
+    "w2-b",
+    "w2-c",
+    "wa2"
+   ],
+   "merge": {
+    "w2-b": [
+     "w1-b"
+    ],
+    "w2-c": [
+     "w1-c"
+    ]
+   }
+  },
+  {
+   "caption": "第 2 步拖到 750 s 才结束，之后第 3、4、5 步依次从 750、900、1050 s 开始。drop 下第 5 步从 600 s 开始：wait 多等了 450 s，就是 c 剩下的生成时间。真实 batch 里每一批都有长组，wait 会在每一步被上一步的长组拦一次。",
+   "show": [
+    "wl3",
+    "w3"
+   ],
+   "merge": {
+    "w3": [
+     "wa1",
+     "da4"
+    ]
+   }
+  },
+  {
+   "caption": "两条泳道对照：drop 不等，代价是 32K 的 c 被丢、进训练的长度分布被截短；wait 不丢，c 以跨度 2 进训练，代价是训练器等长尾。",
+   "show": [
+    "cmp"
+   ],
+   "merge": {
+    "cmp": [
+     "d5-c",
+     "w2-c"
+    ]
+   }
+  }
+ ]
+}

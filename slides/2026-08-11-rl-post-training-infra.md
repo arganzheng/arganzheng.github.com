@@ -570,6 +570,30 @@ fp32 参数、梯度各 16.4 GB，Adam 状态 32.8 GB 只在 update_actor 期间
 
 <!-- v -->
 
+### drop 与 wait：同一批组怎样推进
+
+![drop 与 wait 下同一批三个组按 global_steps 推进](/img/in-post/async-rl-staleness-partial-rollout-and-off-policy-correction-drop-wait-steps.svg){: style="max-height: 460px"}
+
+drop 第 5 步丢掉跨度 5 的 32K 组；wait 第 2 步就拦住，多等 450 s
+
+<aside class="notes" markdown="1">
+原文 /async-rl-staleness-partial-rollout-and-off-policy-correction.html 二、2，原文里这张图可以逐步播放。三个组在 global_steps = 1 提交，2K / 8K / 32K 用时 40 / 150 / 600 s，阈值 2。跨度 = 当前 global_steps − 组提交时的 global_steps + 1。drop 只判完成的组、用 `>`：b 跨度 2 取走，c 第 5 步完成、5 > 2 淘汰并补发。wait 判在飞的组、用 `>=`：第 2 步 c 跨度 2 就阻塞，600 s 完成后 b、c 按标签从旧到新取走、跨度 2；第 5 步从 1050 s 开始，drop 是 600 s。
+</aside>
+
+<!-- v -->
+
+### decoupled PPO：GPU 参数与 CPU 快照交替
+
+![decoupled PPO 下 GPU 参数与 CPU 快照在三个 mini-batch 里的交替](/img/in-post/async-rl-staleness-partial-rollout-and-off-policy-correction-cpu-snapshot-steps.svg){: style="max-height: 460px"}
+
+每个 mini-batch 都切回 θ0 算 old_log_prob，π_prox 整步不变
+
+<aside class="notes" markdown="1">
+原文 /async-rl-staleness-partial-rollout-and-off-policy-correction.html 四、2，原文里这张图可以逐步播放。parameter_sync_step = 3：mb0 save(0) 存 θ0、直接算、更新得 θ1；mb1 save(1)、restore(0)、算、restore(1)、clear(1)、更新得 θ2；mb2 同样；步末 update_weights 同步 θ3。快照只存参数分片、不含优化器状态：32B、fp32 参数合计约 131 GB，8 卡每卡约 16 GB；mb1 起每个 mini-batch 一次 D2H、两次 H2D，按 PCIe 25 GB/s 单向约 2 s。例子 token：0.20 / 0.30 / 0.33，权重 1.5、比值 1.1。
+</aside>
+
+<!-- v -->
+
 ### 三份 logprob 与三种比值
 
 ![一条跨版本轨迹上每个 token 带的三份 logprob，与三种比值各用哪两列](/img/in-post/async-rl-per-token-logprob-columns.svg){: style="max-height: 440px"}

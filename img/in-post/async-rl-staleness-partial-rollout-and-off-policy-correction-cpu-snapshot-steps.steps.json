@@ -1,0 +1,154 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "caption": "mb0：local_trigger_step = 0，先把 GPU 上的 θ0 存到 CPU 槽 0。FSDP2 下每个 rank 只拷自己那份参数分片（不含优化器状态），32B、fp32 参数每卡约 16.4 GB，按 25 GB/s 约 0.66 s。",
+   "code": "self.actor_rollout_wg.save_model_to_cpu(0)",
+   "show": [
+    "l0",
+    "c0-0",
+    "n0"
+   ],
+   "move": {
+    "c0-0": "g0"
+   }
+  },
+  {
+   "caption": "mb0 的 old_log_prob 直接用 GPU 上的 θ0 算：这一份就是 π_prox。",
+   "code": "return super()._compute_old_log_prob(batch, metrics)",
+   "show": [
+    "l1",
+    "n1"
+   ],
+   "merge": {
+    "n1": [
+     "g0"
+    ]
+   }
+  },
+  {
+   "caption": "mb0 更新一次（ppo_epochs 默认 1），GPU 上的参数变成 θ1。",
+   "code": "batch = self._update_actor(batch, metrics=metrics)",
+   "show": [
+    "l2",
+    "g3",
+    "n2"
+   ],
+   "merge": {
+    "g3": [
+     "g0"
+    ]
+   }
+  },
+  {
+   "caption": "mb1：先把当前的 θ1 存到 CPU 槽 1，一次 D2H；只拷 named_parameters() 的本地分片。",
+   "code": "local_cpu_tensor = local_gpu_tensor.detach().cpu()",
+   "show": [
+    "l3",
+    "cn-3",
+    "n3"
+   ],
+   "move": {
+    "cn-3": "g3"
+   }
+  },
+  {
+   "caption": "从槽 0 恢复 θ0（一次 H2D），用 θ0 算 mb1 的 old_log_prob：mb1 的 π_prox 与 mb0 是同一份参数。",
+   "code": "self.actor_rollout_wg.restore_model_from_cpu(0)",
+   "show": [
+    "l4",
+    "g5",
+    "n4",
+    "l5",
+    "n5"
+   ],
+   "move": {
+    "g5": "c0-0"
+   }
+  },
+  {
+   "caption": "从槽 1 恢复 θ1（第二次 H2D），GPU 回到当前参数。",
+   "code": "self.actor_rollout_wg.restore_model_from_cpu(self.local_trigger_step)",
+   "show": [
+    "l6",
+    "g7",
+    "n6"
+   ],
+   "move": {
+    "g7": "cn-3"
+   }
+  },
+  {
+   "caption": "删掉槽 1，再更新一次，GPU 变成 θ2。mb1 多付的是一次 D2H、两次 H2D。",
+   "code": "self.actor_rollout_wg.clear_cpu_model(self.local_trigger_step)",
+   "show": [
+    "l7",
+    "cn-7",
+    "n7",
+    "l8",
+    "g9",
+    "n8"
+   ],
+   "merge": {
+    "g9": [
+     "g7"
+    ]
+   }
+  },
+  {
+   "caption": "mb2 同样：θ2 存进槽 2，恢复 θ0 算 old_log_prob。正文例子里的 token 在这个 mini-batch：θ0 给它 0.30，这就是它的 π_prox。",
+   "code": "result = super()._compute_old_log_prob(batch, metrics)",
+   "show": [
+    "l9",
+    "cn-9",
+    "n9",
+    "l10",
+    "g11",
+    "n10",
+    "l11",
+    "n11"
+   ],
+   "move": {
+    "cn-9": "g9",
+    "g11": "c0-0"
+   }
+  },
+  {
+   "caption": "恢复 θ2、删掉槽 2，然后更新：θ2 前向给这个 token 0.33，信任域比值 0.33 / 0.30 = 1.1，没有越过 [0.8, 1.2]；推理侧记的 0.20 只进不求梯度的权重 0.30 / 0.20 = 1.5。更新后是 θ3。",
+   "code": "param._local_tensor.copy_(local_gpu_tensor)",
+   "show": [
+    "l12",
+    "g13",
+    "n12",
+    "l13",
+    "cn-13",
+    "n13",
+    "l14",
+    "g15",
+    "n14",
+    "ex"
+   ],
+   "move": {
+    "g13": "cn-9"
+   },
+   "merge": {
+    "ex": [
+     "n11"
+    ]
+   }
+  },
+  {
+   "caption": "步末 on_step_end 把 θ3 同步给推理实例。槽 0 里的 θ0 不删，下一步 mb0 的 save_model_to_cpu(0) 用新的 θ0 覆盖它。",
+   "code": "self._pending_sync_metrics = self.standalone_checkpoint_manager.update_weights(self.global_steps)",
+   "show": [
+    "l15",
+    "n15"
+   ],
+   "merge": {
+    "n15": [
+     "g15"
+    ]
+   }
+  }
+ ]
+}
