@@ -189,9 +189,40 @@ flowchart LR
 
 <aside class="notes" markdown="1">
 8192 token 的加残差 + RMSNorm + 静态 FP8 量化：不开编译 352 MiB、下限约 110 µs，开编译默认 224 MiB、约 70 µs。
+同一段在 eager 下逐个执行原语是 16 个 kernel、每元素 87 字节；必须经过 HBM 的只有 7 字节。这三步每元素约 8 次运算、读写 7 字节，约 1.1 FLOP/B，远低于 H100 fp32 算力与带宽之比（约 20），带宽受限。
 原文 /operator-implementation-routes.html。
 四条路线：原语组合、编译器生成、图上按模式替换、直接手写，不互斥，要放到整张图上算。
 Inductor 对非 Triton 的外部节点一律不融。例外：块量化 FP8 权重在 H100 上手写分组量化更快，vLLM 自动打开 `quant_fp8`，由 `RMSNormQuantFusionPass` 把断开的融合接回去。
+</aside>
+
+<!-- v -->
+
+### 三步在一行 4 个数上：截断发生在量化
+
+![加残差、RMSNorm、静态 FP8 量化在一行 4 个数上的逐步结果](/img/in-post/operator-implementation-routes-toy-three-steps.svg){: style="max-height: 470px"}
+
+<aside class="notes" markdown="1">
+原文 /operator-implementation-routes.html 第二章开头。沿用 01 的玩具数：x = [0, 1, 2, 3]，residual = [1, 1, 1, 1]，weight = [1, 0.5, 1.7, 1]，静态 scale 0.004。和 [1, 2, 3, 4] 同时作为新 residual 交出；均值 7.5，系数 0.36515；乘 250 后第三个数 464.8 超过 448 被截断；FP8 结果 [88, 88, 448, 352]。e4m3 在 64 到 128 间隔 8，256 到 448 间隔 32。手写融合 kernel 的中间值是 1.86719（参考实现 1.85938，差 bf16 一格），FP8 结果相同。
+</aside>
+
+<!-- v -->
+
+### 16 个原语，融合后只剩 7 字节过 HBM
+
+![加残差、RMSNorm、静态 FP8 量化的 16 个 FX 节点融合成一个 kernel](/img/in-post/operator-implementation-routes-fx-fused.svg){: style="max-height: 470px"}
+
+<aside class="notes" markdown="1">
+原文 /operator-implementation-routes.html 二.1、二.2。节点名来自 make_fx 在 PyTorch 2.2.2 CPU 上的追踪。T = 64：eager 16 个 kernel、21.75 MiB；Inductor 融合 1 个 kernel、1.75 MiB；两个手写 kernel 2 个、2.75 MiB。
+</aside>
+
+<!-- v -->
+
+### 外部调用两头都不能融
+
+![情形③在 Inductor 调度器里的节点与融合判定](/img/in-post/operator-implementation-routes-scheduler-extern.svg){: style="max-height: 470px"}
+
+<aside class="notes" markdown="1">
+原文 /operator-implementation-routes.html 五.1。开编译但优先级表选 vllm_c、又没有融合 kernel：_C.fused_add_rms_norm 是 FallbackKernel，调度节点是 ExternKernelSchedulerNode；Scheduler._can_fuse 对「node1 是外部且不是 Triton kernel」「node2 是外部」都返回 False，量化只能单独生成一个 Triton kernel，两个矩阵乘之间 2 个 kernel，默认配置只有 1 个。
 </aside>
 
 <!-- v -->
