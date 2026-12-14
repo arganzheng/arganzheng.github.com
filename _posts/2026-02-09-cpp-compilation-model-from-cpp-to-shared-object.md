@@ -1165,7 +1165,7 @@ macOS 对应：`nm`、`c++filt` 一样；`otool -L` 代替 `ldd`；`otool -l` �
 1. `DT_NEEDED: libminic10.so`——运行时需要这个库（记录的是库的 SONAME，不是路径）；
 2. `version_string` 是一个需要在运行时解析的导入符号。
 
-运行 `./hello` 时，内核把控制权交给动态加载器 `ld.so`，它读 `hello` 的 `DT_NEEDED` 列表，按一套搜索规则找到每个库，递归加载它们的依赖，然后做第二次符号解析——把 `hello` 里 `version_string` 的调用地址填成 `libminic10.so` 里的实际地址（通常是惰性的：第一次调用时才解析，`RTLD_LAZY`）。
+运行 `./hello` 时，内核把控制权交给动态加载器 `ld.so`，它读 `hello` 的 `DT_NEEDED` 列表，按一套搜索规则找到每个库，递归加载它们的依赖，然后做第二次符号解析——把 `hello` 里 `version_string` 的调用地址填成 `libminic10.so` 里的实际地址（可以是惰性的：第一次调用时才查、才填；链接时加 `-z now` 或运行时设 `LD_BIND_NOW=1`，就在启动时一次填完，Ubuntu 的 gcc 链接 PIE 时默认就带 `-z now`）。
 
 同一个符号 `version_string` 被解析了两次，一次在构建时、一次在运行时：
 
@@ -1188,9 +1188,13 @@ sequenceDiagram
     LD-->>H: 填好地址，<br/>以后直接跳转
 ```
 
+时序图里的「地址留空」和「填好地址」，在 Linux（ELF、glibc）上落在 `hello` 的两张表里：每个导入函数有一小段跳转桩（PLT 项），桩先读一个地址槽（`.got.plt` 里的一格）再跳。惰性绑定时，槽里起初指回桩自己的下一条指令，第一次调用因此绕进 `ld.so` 查名字、写槽，以后就直接跳进库里。macOS 的 dyld 是另一套做法，下图只画 ELF：
+
+{% include anim.html name="cpp-compilation-model-from-cpp-to-shared-object-lazy-plt-steps" title="version_string 的惰性绑定（ELF / glibc）：第一次调用经 PLT 进 ld.so 写 GOT 槽，第二次直接跳的逐步演示（只画 version_string 一个导入函数）" %}
+
 加载期的这一次有两个性质，和链接期不同，也和 Java 的直觉不同。
 
-**1、库是一次加载全的。** `ld.so` 加载一个二进制时会递归加载它 `DT_NEEDED` 的全部库，不管这次运行用不用得到；找不到任何一个就整个失败，`import torch` 直接报 `ImportError: libcudart.so.12: cannot open shared object file`。惰性绑定（`RTLD_LAZY`）只推迟"填函数地址"，不推迟"加载库"。
+**1、库是一次加载全的。** `ld.so` 加载一个二进制时会递归加载它 `DT_NEEDED` 的全部库，不管这次运行用不用得到；找不到任何一个就整个失败，`import torch` 直接报 `ImportError: libcudart.so.12: cannot open shared object file`。惰性绑定只推迟"填函数地址"，不推迟"加载库"；何况 Python 加载扩展模块默认用 `RTLD_NOW`（`sys.getdlopenflags()`），`_C` 和随它新加载的库在 `dlopen` 返回前地址就全部填好了。
 
 > [!NOTE] 与 Java 对照：按需加载类与一次加载全部依赖库
 > 类加载器加载 `A` 时不会立刻加载 `A` 引用的 `B`，通常等到第一次真正用到 `B` 才加载、链接、初始化；找不到是一个可以捕获的错误，而且可能在程序运行很久之后第一次走到某条路径时才出现。C++ 的「找不到」分散在编译期、链接期和加载期，都在业务逻辑开始之前：
@@ -1585,7 +1589,7 @@ g++ hello_torch.o -o hello_torch \
 ```
 
 - `-L$TORCH_DIR/lib`：链接期去哪找库；
-- `-ltorch -ltorch_cpu -lc10`：`libtorch.so`（空壳，可省，但写上和 CMake 行为一致）、`libtorch_cpu.so`、`libc10.so`。`-l` 顺序原则上是"引用者在前、被引用者在后"，动态库对顺序不敏感，静态库敏感；
+- `-ltorch -ltorch_cpu -lc10`：`libtorch.so`（空壳，可省，但写上和 CMake 行为一致）、`libtorch_cpu.so`、`libc10.so`。`-l` 顺序原则上是"引用者在前、被引用者在后"：GNU ld 从左往右扫一遍，静态库只补它前面已出现的引用；带 `--as-needed`（Ubuntu 的 gcc 默认带）时动态库也一样，写在引用它的 `.o` 前面会被当成用不上而丢掉。lld 和 macOS ld64 对顺序不敏感；
 - `-Wl,-rpath,$TORCH_DIR/lib`：把库路径烧进 `hello_torch`，运行时不用设 `LD_LIBRARY_PATH`。
 
 如果省掉 `-lc10`，链接器为上面那三个 `c10::` 的 `U` 找不到 `T`（macOS ld64 的措辞；GNU ld 说 `undefined reference to`）：

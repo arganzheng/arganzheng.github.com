@@ -66,6 +66,16 @@ flowchart TB
 
 <!-- v -->
 
+### 惰性绑定：第一次调用才填 GOT 槽
+
+![version_string 的惰性绑定终态（ELF / glibc）：链接后 GOT[k+3] 指向 PLT 里的 push $k，启动时只加基址，第一次调用经 PLT0 进 ld.so 写成 B + st_value，第二次直接跳](/img/in-post/cpp-compilation-model-from-cpp-to-shared-object-lazy-plt-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /cpp-compilation-model-from-cpp-to-shared-object.html 第六章第 1 节，原文里这张图可以逐步播放。ELF / Linux x86-64 / glibc 2.35，链接时没有 -z now：hello 调 version_string 走 call version_string@plt；PLT[k+1] = jmp *GOT[k+3]、push $k、jmp PLT0；链接后 GOT[1]、GOT[2] 为 0，GOT[k+3] 指向 push $k；ld.so 启动时 GOT[1] = link_map、GOT[2] = _dl_runtime_resolve_xsavec，GOT[k+3] 只加基址 A；第一次调用经 PLT0 进 _dl_fixup，_dl_lookup_symbol_x 按名字在 libminic10.so 找到 _ZN7minic1014version_stringEv，写回 B + st_value；第二次调用 call → jmp *GOT[k+3] → version_string。-z now / LD_BIND_NOW=1 时启动即填完；Python 用 RTLD_NOW 加载扩展模块。
+</aside>
+
+<!-- v -->
+
 ### 数字与顺序
 
 | 量 | 数 |
