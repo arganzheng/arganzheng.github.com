@@ -394,6 +394,62 @@ TE delayed scaling 的状态每个线性层前向 [1024, 3]、反向 [1024, 2]�
 
 - 「Megatron 的 SwiGLU 用 `torch.compile` 生成，属于框架层」——定义由 Megatron 维护、随它发版，属于引擎专属层
 - 「FP8 保存只省显存、没有代价」——没有 scale，饱和与下溢会进梯度
+- 「参数用 bf16 存就够了」——约 0.0003 的 Adam 更新在 1.0 附近被舍入掉，参数不动
+- 「重计算不恢复 RNG 只是有点噪声」——掩码换了，梯度对应另一个网络，不报错
+
+<!-- v -->
+
+### autograd 图：前向时建、存，反向时走、放
+
+![s = silu(y1) * y2 前向时建出的 autograd 图](/img/in-post/training-side-operators-autograd-graph.svg){: style="max-height: 440px"}
+
+**求导规则引用了什么，节点就保存什么**
+
+<aside class="notes" markdown="1">
+原文 /training-side-operators.html 三.1。y1 = [1, -2]，y2 = [2, 0.5]，PyTorch 2.2.2 CPU 实跑：`MulBackward0` 存 h 与 y2，`SiluBackward0` 存 y1；y1.grad = [1.8553, -0.0454]。反向后保存的张量被释放，再读会报 Trying to backward through the graph a second time。
+手写反向用 float64 小形状的 `gradcheck` 查：把 `(1 - s)` 写成 `(1 + s)`，前向一致，gradcheck 报数值 0.0879 对解析 0.1212。
+保存不复制，保存后原地修改会被版本号拦下（is at version 1; expected version 0）。
+</aside>
+
+<!-- v -->
+
+### 保存的激活：前向堆到 32 层，反向一层层放
+
+![一步训练中 SwiGLUFunction 为反向保存的字节数](/img/in-post/training-side-operators-saved-memory.svg){: style="max-height: 420px"}
+
+**峰值在前向刚结束时：bf16 14 GiB，FP8 7 GiB**
+
+<aside class="notes" markdown="1">
+原文 /training-side-operators.html 四.1、四.3、四.5。FP8 保存的 7 个玩具数：普通值误差约 3%，0.0009 变 0，470 饱和到 448；[64, 512] 上反向梯度误差 2.9%（bf16 舍入本身 0.17%）。CPU 端 PyTorch v2.13.0 之前超范围转 e4m3fn 得 NaN，CUDA 端一直饱和。
+三种省法的账（一层）：FP8 保存省 224 MiB、多约 0.42 ms；卸载省 448 MiB、PCIe 单向约 7.3 ms；重算 MLP 省至少 672 MiB、多约 2.9 ms。先算够不够，再算时间占比，最后看精度与互斥。
+</aside>
+
+<!-- v -->
+
+### torchtitan SelectiveAC：每层存 5 个里的 4 个大输出
+
+![torchtitan SelectiveAC 对 Llama 3 8B 一层中每个算子的决定](/img/in-post/training-side-operators-selective-ac.svg){: style="max-height: 400px"}
+
+**矩阵乘隔一个重算，逐元素全部重算：一层约 512 MiB**
+
+<aside class="notes" markdown="1">
+原文 /training-side-operators.html 五.1。计数器每层重建，第 1、3、5 个矩阵乘（wqkv、w1、w2）保存，wo、w3 重算；flex_attention 保存。32 层约 16 GiB；FullAC 只存层输入 2 GiB，多一整遍前向（约 +33% GEMM）。
+不恢复 RNG 的反例：CPU 上 checkpoint 一段 dropout，preserve_rng_state=False 时 w 的梯度最大差 6.44。
+</aside>
+
+<!-- v -->
+
+### 参数为什么用 float32 存
+
+![bf16 在 1.0 附近的可表示数与一次 -0.0003 的更新](/img/in-post/training-side-operators-bf16-update.svg){: style="max-height: 300px"}
+
+**Adam 更新约等于学习率，bf16 在 1.0 附近一格 0.0078**
+
+<aside class="notes" markdown="1">
+原文 /training-side-operators.html 六.1。AdamW 第一步更新量恰为学习率：p = [1.0, -0.5]、g = [0.2, -0.01] 时都是 0.0003。每卡模型状态 16 字节 / 参数（参数、梯度、两个矩各 4 字节），torchtitan 8 卡约 16.1 GB。fused AdamW 在 GPU 0 上 227 个分片、15381 块、49 次启动（CUDA 12 构建），for-loop 1816 次。
+Megatron 示例 `--grad-reduce-in-bf16`：16 个 micro-batch 在 bf16 里累加，误差 0.53%（fp32 7.7e-8）。
+TE v2.18 加载 delayed scaling 的 `_extra_state` 默认拒绝（pickle），要设 NVTE_ALLOW_UNSAFE_PICKLE_EXTRA_STATE=1；空的 `_extra_state` 会被静默跳过。
+</aside>
 
 <!-- v -->
 
