@@ -477,7 +477,7 @@ Table: 常见误区与正确说法
 
    <details markdown="1"><summary>答案</summary>
 
-   《负载画像》：三段 31.5 GiB 放不下，但 DiT 段 22.5 GiB 放得下。《单卡执行》：模型级 offload + VAE tiling 跑起来，约 40 s（每次多搬 31 GiB）；compile → 33 s；SVDQuant INT4（Nunchaku，4090 有 INT4 Tensor Core）→ 6.5 GiB 常驻、三段不再搬运、约 12 s、PSNR 约 30 dB。《跨步冗余》：TeaCache 0.4 → 约 7 s。《少步与自回归》：换 schnell 4 步 + INT4 → 约 2 s，此时缓存失效、CUDA graph 重要、VAE 占比升。[《配置、评测与排障》](/diffusion-inference-configuration-evaluation-and-troubleshooting.html)算例三就是这条路径。
+   《负载画像》：三段 31.5 GiB 放不下，但 DiT 段 22.5 GiB 放得下。《单卡执行》：模型级 offload 跑起来（VAE 整图解码，1024² 不触发 tiling），约 40 s（每次多搬 31 GiB）；compile → 33 s；SVDQuant INT4（Nunchaku，4090 有 INT4 Tensor Core）→ 6.5 GiB 常驻、三段不再搬运、约 12 s、PSNR 约 30 dB。《跨步冗余》：TeaCache 0.4 → 约 7 s。《少步与自回归》：换 schnell 4 步 + INT4 → 约 2 s，此时缓存失效、CUDA graph 重要、VAE 占比升。[《配置、评测与排障》](/diffusion-inference-configuration-evaluation-and-troubleshooting.html)算例三就是这条路径。
 
    </details>
 

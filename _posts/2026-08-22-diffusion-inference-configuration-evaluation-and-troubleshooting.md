@@ -177,7 +177,7 @@ Table: 扩散推理配置推导的八步
 ### 4. 算例三：一张 RTX 4090 跑 FLUX.1-dev
 
 - ① 放不下（31.5 > 24），eager 需 offload 约 40 s。
-- ② 模型级 offload + VAE tiling → 跑起来；compile → 33 s。
+- ② 模型级 offload → 跑起来（VAE 整图解码，1024² 不触发 tiling）；compile → 33 s。
 - ③ 4090 无 FP8 优势（Ada 有 FP8 Tensor Core，但 SGLang / diffusers 的 FP8 路径主要针对 Hopper），跳过。
 - ④ SVDQuant INT4（Nunchaku）→ 6.5 GiB 常驻、约 12 s、PSNR 30 dB；TeaCache 0.4 → 7 s。
 - ⑥ schnell + INT4 → 2 s。

@@ -318,7 +318,7 @@ flowchart TB
     G0 <-- "每步末一次：GPU i 与 GPU i+4 交换自己那 1024 个 token 的预测，各自按 $$\epsilon_\emptyset + w(\epsilon_c - \epsilon_\emptyset)$$ 合成" --> G1
 ```
 
-| GPU | CFG 组 | Ulysses 组内序号 | 持有的图像 token（512 个文本 token 每卡复制） | attention 时持有的 head（FLUX 24 个） |
+| GPU | CFG 组 | Ulysses 组内序号 | 持有的图像 token（512 个文本 token 另计：xDiT 每卡复制，SGLang 默认一起切） | attention 时持有的 head（FLUX 24 个） |
 |---:|---:|---:|---|---|
 | 0 | 0 | 0 | 0–1023 | 0–5 |
 | 1 | 0 | 1 | 1024–2047 | 6–11 |
