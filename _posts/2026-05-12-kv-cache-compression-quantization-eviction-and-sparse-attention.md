@@ -182,6 +182,8 @@ H2O（Zhang 等 2023）的观察：attention 权重在 token 上高度集中—�
 
 SnapKV（Li 等 2024）针对**长 prompt、短生成**的场景（文档 QA、摘要）：prompt 的最后一段（"观察窗"，最后 16–64 个 token，通常是问题本身）对 prompt 的 attention 模式已经揭示了哪些位置重要——对每个 head，用观察窗的 query 对全部 prompt 的 attention 得分投票，保留 top-k（加一个池化让选中的位置有一定连续性），在 prefill 结束时一次性压缩。生成时不再驱逐。
 
+{% include anim.html name="kv-cache-compression-quantization-eviction-and-sparse-attention-snapkv-steps" title="SnapKV 一次性压缩的逐步演示（缩小为下文 needle 例子的 10 个 token、预算 6、观察窗 3 个、池化核 5）：观察窗 attention 按列求和、平均池化、topk、gather 再接上窗口" %}
+
 它比 H2O 好在：选择发生在 prefill 后，用的是**已知的问题**——对"问题在文档后面"的形态是精确的针对。预算 25% 时 LongBench 几乎无损，needle 在 128K 上仍能通过（论文报告）。它不能处理的：多轮对话（第二个问题不在第一次的观察窗里）、生成很长的任务（生成过程中的新需求没被考虑）。
 
 ### 5. PyramidKV：按层分配
@@ -190,7 +192,7 @@ PyramidKV（Cai 等 2024）的观察：不同层的 attention 模式不同——
 
 ### 6. 驱逐在 needle 上失败的原因
 
-**例子**：10 个 token、缓存预算为 6。H2O 在最近 3 个之外按累计注意力选 3 个；StreamingLLM 留 sink 和最近 5 个；SnapKV 用问题窗口的 attention 选较早的 3 个，再留最近 3 个。表里的分数是为说明选留过程而设的，不是论文或 benchmark 结果；H2O 一列是 10 个 query 各自一行 attention（每行和为 1）按列相加，合计 10。
+**例子**：10 个 token、缓存预算为 6。H2O 在最近 3 个之外按累计注意力选 3 个；StreamingLLM 留 sink 和最近 5 个（缩小示意：只留 1 个 sink，正文是 4 个）；SnapKV 把问题窗口的 attention 做核 5 的平均池化后选较早的 3 个，再留最近 3 个。表里的分数是为说明选留过程而设的，不是论文或 benchmark 结果；H2O 一列是 10 个 query 各自一行 attention（每行和为 1）按列相加，合计 10。
 
 | Token | 内容 | H2O 累计 attention | 问题窗口 attention |
 |---:|---|---:|---:|
@@ -209,7 +211,7 @@ Table: 10 个 token 的驱逐示例：累计 attention 与问题窗口 attention
 
 ![10 个 token 的驱逐示例：H2O 按累计分数选留，SnapKV 按问题 attention 选留；只有 SnapKV 保留低历史分数的 needle](/img/in-post/kv-cache-compression-eviction-scores.svg)
 
-H2O 留下 $$\{1,2,5,8,9,10\}$$，StreamingLLM 留下 sink 1 和最近的 6–10，SnapKV 留下问题分数最高的较早 token 4、7、6，再加最近的 8–10。needle 是 token 4，只有 SnapKV 把它留住。
+H2O 留下 $$\{1,2,5,8,9,10\}$$，StreamingLLM 留下 sink 1 和最近的 6–10，SnapKV 池化后较早 token 里分数最高的是 5、6、4（0.156、0.150、0.148，needle 的 0.60 摊给了邻居），留下这 3 个，再加最近的 8–10。needle 是 token 4，只有 SnapKV 把它留住。
 
 ![三种 KV 驱逐策略在 24 个 token 上各保留哪些：StreamingLLM 留 sink 与窗口，H2O 留累计注意力高的与窗口，SnapKV 按问题选；只有 SnapKV 留下了针](/img/in-post/kv-cache-compression-eviction-policies.svg)
 

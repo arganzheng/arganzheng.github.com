@@ -1,0 +1,177 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "caption": "prefill 结束时（prompt 10 ≥ 预算 6）只拿最后 3 个 query（观察窗 t8–t10）对全部 key 做 attention，窗口内部加因果掩码。只取它们对前缀 t1–t7 的部分：三行都把大头给了 needle t4（0.20、0.15、0.25）。",
+   "code": "attn_weights = torch.matmul(query_states[..., -self.window_size:, :], key_states.transpose(2, 3)) / math.sqrt(head_dim)",
+   "show": [
+    "m8-0",
+    "m8-1",
+    "m8-2",
+    "m8-3",
+    "m8-4",
+    "m8-5",
+    "m8-6",
+    "m9-0",
+    "m9-1",
+    "m9-2",
+    "m9-3",
+    "m9-4",
+    "m9-5",
+    "m9-6",
+    "m10-0",
+    "m10-1",
+    "m10-2",
+    "m10-3",
+    "m10-4",
+    "m10-5",
+    "m10-6"
+   ]
+  },
+  {
+   "caption": "三行按列相加，得到每个前缀 token 的投票分：t4 = 0.20 + 0.15 + 0.25 = 0.60，其余 0.01–0.06（驱逐示例表里那一列）。",
+   "code": "attn_weights_sum = attn_weights[:, :, -self.window_size:, : -self.window_size].sum(dim = -2)",
+   "show": [
+    "s-0",
+    "s-1",
+    "s-2",
+    "s-3",
+    "s-4",
+    "s-5",
+    "s-6"
+   ],
+   "merge": {
+    "s-0": [
+     "m8-0",
+     "m9-0",
+     "m10-0"
+    ],
+    "s-1": [
+     "m8-1",
+     "m9-1",
+     "m10-1"
+    ],
+    "s-2": [
+     "m8-2",
+     "m9-2",
+     "m10-2"
+    ],
+    "s-3": [
+     "m8-3",
+     "m9-3",
+     "m10-3"
+    ],
+    "s-4": [
+     "m8-4",
+     "m9-4",
+     "m10-4"
+    ],
+    "s-5": [
+     "m8-5",
+     "m9-5",
+     "m10-5"
+    ],
+    "s-6": [
+     "m8-6",
+     "m9-6",
+     "m10-6"
+    ]
+   }
+  },
+  {
+   "caption": "avg_pool1d：每个位置取左右各 2 个的平均，两端补 0 也算进分母。t4 的 0.60 摊给邻居：t5 = (0.03 + 0.60 + 0.04 + 0.05 + 0.06) / 5 = 0.156，t6 = 0.150，t4 自己 0.148。",
+   "code": "attn_cache = F.avg_pool1d(attn_weights_sum, kernel_size = self.kernel_size, padding=self.kernel_size//2, stride=1)",
+   "show": [
+    "p-0",
+    "p-1",
+    "p-2",
+    "p-3",
+    "p-4",
+    "p-5",
+    "p-6",
+    "pn"
+   ],
+   "merge": {
+    "p-0": [
+     "s-0",
+     "s-1",
+     "s-2"
+    ],
+    "p-1": [
+     "s-0",
+     "s-1",
+     "s-2",
+     "s-3"
+    ],
+    "p-2": [
+     "s-0",
+     "s-1",
+     "s-2",
+     "s-3",
+     "s-4"
+    ],
+    "p-3": [
+     "s-1",
+     "s-2",
+     "s-3",
+     "s-4",
+     "s-5"
+    ],
+    "p-4": [
+     "s-2",
+     "s-3",
+     "s-4",
+     "s-5",
+     "s-6"
+    ],
+    "p-5": [
+     "s-3",
+     "s-4",
+     "s-5",
+     "s-6"
+    ],
+    "p-6": [
+     "s-4",
+     "s-5",
+     "s-6"
+    ]
+   }
+  },
+  {
+   "caption": "取 6 − 3 = 3 个：topk 按分数从高到低返回 t5（0.156）、t6（0.150）、t4（0.148），下标 [4, 5, 3] 没有排回原顺序。不池化直接取是 t4、t7、t6；池化让选中的位置连成一段。",
+   "code": "indices = attn_cache.topk(self.max_capacity_prompt - self.window_size, dim=-1).indices",
+   "show": [
+    "top-0",
+    "top-1",
+    "top-2",
+    "topn"
+   ],
+   "move": {
+    "top-0": "p-4",
+    "top-1": "p-5",
+    "top-2": "p-3"
+   }
+  },
+  {
+   "caption": "按这三个下标从前缀里 gather K、V，再接上观察窗 t8–t10 原样的 K、V：cache 顺序是 t5、t6、t4、t8、t9、t10。needle t4 留住了；之后 decode 只追加，不再驱逐。",
+   "code": "key_states = torch.cat([k_past_compress, k_cur], dim = 2)",
+   "show": [
+    "c-0",
+    "c-1",
+    "c-2",
+    "c-3",
+    "c-4",
+    "c-5",
+    "sum"
+   ],
+   "move": {
+    "c-0": "top-0",
+    "c-1": "top-1",
+    "c-2": "top-2",
+    "c-3": "tok-8",
+    "c-4": "tok-9",
+    "c-5": "tok-10"
+   }
+  }
+ ]
+}

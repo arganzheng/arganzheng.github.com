@@ -267,6 +267,16 @@ flowchart TB
 
 <!-- v -->
 
+### SnapKV：观察窗投票、池化、topk
+
+![SnapKV：10 个 token、预算 6、观察窗 t8–t10、池化核 5 的一次性压缩终态](/img/in-post/kv-cache-compression-quantization-eviction-and-sparse-attention-snapkv-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /kv-cache-compression-quantization-eviction-and-sparse-attention.html 四.4，原文里这张图可以逐步播放。观察窗 t8–t10 的 3 个 query 对前缀 t1–t7 的 attention 按列求和：0.01、0.02、0.03、0.60、0.04、0.05、0.06。avg_pool1d(5, padding 2) 后 0.012、0.132、0.140、0.148、0.156、0.150、0.030：needle 的高分摊给邻居。topk(3) 按降序是 t5、t6、t4（下标不排序），gather 后接上窗口：cache = t5、t6、t4、t8、t9、t10。不池化时会选 t4、t7、t6。
+</aside>
+
+<!-- v -->
+
 ### 70B、128K 的一条账
 
 | 步 | KV 大小 |
