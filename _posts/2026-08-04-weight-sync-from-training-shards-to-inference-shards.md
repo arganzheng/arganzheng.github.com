@@ -578,6 +578,8 @@ Table: verl 文档中 delta_sharded 与全量 NCCL 的同步耗时
 
 Table: 按本篇模型估算的各场景权重同步时间
 
+**说明**：「全量广播」一列按推理侧 bf16 的字节算。verl v0.9.0 的 FSDP 训练侧默认 `model_dtype: fp32`，`update_weights` 把 `get_per_tensor_param()` 的输出直接交给 checkpoint engine，NCCL 引擎发送前不转精度，实际传的是 fp32 的 $$4N$$ 字节，这一列的时间约翻倍；增量引擎发送前转成 `rollout_dtype`（默认 bf16），不受影响。
+
 671B 的三步映射（PP 定位 → TP gather → mcore → HF 转换 + FP8 量化 + EP 重分组）本身不到几秒；决定秒数的是"671 GB 经 rank 0 的一张网卡"还是"每个 EP rank 直接发自己的专家"。前者 60–80 秒，后者与 MoonshotAI 报告的量级一致（十几到二十秒），增量再压到十几秒且不随模型变大。
 
 ### 2. 同步在步时间里的比例
