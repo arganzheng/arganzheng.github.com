@@ -485,7 +485,7 @@ Table: 常见误区与正确说法
 
    <details markdown="1"><summary>答案</summary>
 
-   《多卡并行》：CFG 并行恒为 2，8 卡 = CFG 2 × Ulysses 4，组间每步只传 0.5 MB，组内 Ulysses 4 每层 4 次 all-to-all；要与 Ulysses 8（一个 batch 2 前向、GEMM 更大）实测比较。《跨步冗余》 × 《多卡并行》：4 卡 SP 下各卡只持 $$N/4$$ 个 token，缓存决策必须全局一致（all-reduce 信号或 rank 0 广播），否则 hang 或错图。《跨步冗余》 × 《负载画像》：$$g$$ = 2 的两个分支残差不同，缓存状态必须两份，混用则饱和发灰。另：SGLang 的 CFG gating 与缓存正交可叠加，但误差叠加、质量预算一起算。
+   《多卡并行》：CFG 并行恒为 2，8 卡 = CFG 2 × Ulysses 4，组间每步只传 0.5 MB，组内 Ulysses 4 每层 attention 前后各一次 all-to-all；要与 Ulysses 8（一个 batch 2 前向、GEMM 更大）实测比较。《跨步冗余》 × 《多卡并行》：4 卡 SP 下各卡只持 $$N/4$$ 个 token，缓存决策必须全局一致（all-reduce 信号或 rank 0 广播），否则 hang 或错图。《跨步冗余》 × 《负载画像》：$$g$$ = 2 的两个分支残差不同，缓存状态必须两份，混用则饱和发灰。另：SGLang 的 CFG gating 与缓存正交可叠加，但误差叠加、质量预算一起算。
 
    </details>
 

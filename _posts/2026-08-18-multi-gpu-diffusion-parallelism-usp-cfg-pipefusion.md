@@ -100,7 +100,7 @@ flowchart TB
 | 刀法 | 每层通信 | FLUX 每步（$$p=4$$） | Wan 每次前向（$$p=8$$） | 能否与计算重叠 | 权重 | 适合的互联 |
 |---|---|---|---|---|---|---|
 | **张量并行** | 2 次 all-reduce：$$4\frac{p-1}{p} N d$$ | 4.8 GB | 108 GB | 难（在关键路径上） | 切 $$1/p$$ | NVLink |
-| **Ulysses** | 4 次 all-to-all：$$4\frac{p-1}{p^2} N d$$ | 1.2 GB | 13.5 GB | 部分 | 复制 | NVLink（all-to-all 对拓扑敏感） |
+| **Ulysses** | Q、K、V、O 各一份 all-to-all：$$4\frac{p-1}{p^2} N d$$ | 1.2 GB | 13.5 GB | 部分 | 复制 | NVLink（all-to-all 对拓扑敏感） |
 | **Ring** | K / V 绕环：$$2\frac{p-1}{p} N d$$ | 2.4 GB | 54 GB | **是**（与分块 attention 重叠） | 复制 | NVLink / 跨节点 |
 | **CFG 并行** | 每步一次：$$N_\text{img} c p^2$$ | 0.5 MB | 10 MB（每步） | — | 复制 | 任何 |
 | **PipeFusion** | 每步每 stage：$$N d$$（分 M 片） | 28 MB | 0.8 GB | **是**（流水线） | 切 $$1/p$$（按层） | **PCIe / 以太网** |
@@ -132,7 +132,7 @@ Table: xDiT 实测 FLUX.1-dev 各并行配置的时间
 |---|---|---|---|---|
 | 1. DiT 权重 | **完整一份**（4 卡共 4 × 22.2 GiB） | 同一份 checkpoint | 加载时 | — |
 | 2. latent 与残差流的 token | $$N / 4 = 1152$$ 个 | 不需要，各卡各一片 | — | — |
-| 3. attention 里的 Q / K / V | all-to-all 之后变成"全部 $$N$$ 个 token 的 1/4 个 head" | 形状必须严丝合缝 | 每层四次 all-to-all | 少一个参与者就 hang |
+| 3. attention 里的 Q / K / V | all-to-all 之后变成"全部 $$N$$ 个 token 的 1/4 个 head" | 形状必须严丝合缝 | 每层 attention 前后各一次 all-to-all | 少一个参与者就 hang |
 | 4. 文本 token（512 个） | 复制到每卡，或与图像 token 一起切 | 复制时天然一致 | — | 切法不整除要 padding |
 | 5. adaLN 的条件向量 | 完整复制 | 必须一致 | 各卡用同一个输入算，自然一致 | 画面撕裂 |
 | 6. 位置编码 | 各卡按自己 token 的**绝对**位置算 | — | 切分时必须带上位置索引 | 空间错位 |
@@ -147,7 +147,7 @@ Table: 4 卡 Ulysses 下每张卡持有的十样东西
 
 1. **真正"每卡 1/p"的只有第 2、3、7 行——token 和它的噪声。**权重、条件向量、文本都是完整复制的，所以序列并行省的是**时间**不是显存：4 卡跑 FLUX 要 4 × 22.2 GiB，不是 22.2 GiB。这是它和张量并行、FSDP 最容易混的一点，也是[第三章](#三张量并行)说 TP"唯一的优势是切权重"的意思。
 2. **"不一致会怎样"有两种结果，要分开看**：第 3、8 行是**挂**（少一个参与者，集合通信等不到），第 5、6、7 行是**静默地错**（不报任何错，出一张坏图）。后一类难查得多，[《配置、评测与排障》](/diffusion-inference-configuration-evaluation-and-troubleshooting.html)把它们列进了故障表。
-3. **"在哪一刻对齐"这一列就是全部的集合通信点**：每层四次 all-to-all、每步一次 all-reduce、结尾一次 gather。任何让某张卡走上不同分支的逻辑——跳步、在线决定的稀疏模式、早停——都要先问一句：它会不会让这张卡少参加一次集合通信。
+3. **"在哪一刻对齐"这一列就是全部的集合通信点**：每层 attention 前后的 all-to-all、每步一次 all-reduce、结尾一次 gather。任何让某张卡走上不同分支的逻辑——跳步、在线决定的稀疏模式、早停——都要先问一句：它会不会让这张卡少参加一次集合通信。
 4. **换成 PipeFusion，这张表整个翻过来**：第 1 行变成每卡只持 $$L/p$$ 层的权重，第 2 行变成 patch 依次流过本 stage、每卡在自己那几层上见过全部 token，并且多出一行"上一步的 stale K / V"（FLUX 4 stage 0.8 GB）。通信量从 1.2 GB 掉到 28 MB，代价全记在新多出来的那一行上。
 
 ### 3. 本文的章节安排
@@ -173,7 +173,7 @@ Table: 本文的章节安排
 >
 > 无状态服务加一倍实例，吞吐基本翻倍——实例之间不说话，扩容近似线性。这条经验在这里只对一半：**用多卡跑多个请求**（data parallel）确实接近线性，**用多卡跑同一个请求**只有 4 卡 2.63×。
 >
-> 差别在于切的是什么。水平扩容切的是请求，请求之间零通信；序列并行切的是一个请求内部的张量，切完每层要通信四次。最接近的 Java 经验是 `parallelStream()` 在小集合上反而更慢——fork/join 的拆分与合并吃掉了收益。不同之处在于：那里的开销是一次性的拆分合并，这里是**每层付一次**，FLUX 有 57 层；而且每卡的 GEMM 也变小了（只剩 $$N/p$$ 行），GPU 本身的效率跟着下降。所以扩散服务里"延迟不够就加卡"是有上限的，到了某个卡数之后只能换"多实例跑多请求"，这正是[《serving 形态》](/diffusion-serving-shapes-batching-disaggregation-and-cost.html)要定的那条线。
+> 差别在于切的是什么。水平扩容切的是请求，请求之间零通信；序列并行切的是一个请求内部的张量，切完每层都要通信（attention 前后各一次 all-to-all）。最接近的 Java 经验是 `parallelStream()` 在小集合上反而更慢——fork/join 的拆分与合并吃掉了收益。不同之处在于：那里的开销是一次性的拆分合并，这里是**每层付一次**，FLUX 有 57 层；而且每卡的 GEMM 也变小了（只剩 $$N/p$$ 行），GPU 本身的效率跟着下降。所以扩散服务里"延迟不够就加卡"是有上限的，到了某个卡数之后只能换"多实例跑多请求"，这正是[《serving 形态》](/diffusion-serving-shapes-batching-disaggregation-and-cost.html)要定的那条线。
 
 ### 1. 三种目的、两种负载
 
@@ -233,7 +233,7 @@ DeepSpeed-Ulysses（Jacobs 等 2023）的思路：线性层不需要通信——
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
-%% 图：Ulysses 的换 head：all-to-all 前按 token 切算线性层，all-to-all 后按 head 切做完整 attention，每层四次 all-to-all
+%% 图：Ulysses 的换 head：all-to-all 前按 token 切算线性层，all-to-all 后按 head 切做完整 attention，算完再换回
 flowchart TB
     subgraph BEFORE["all-to-all 前：按 token 切（线性层在这个布局上算，无通信）"]
         direction LR
@@ -242,7 +242,7 @@ flowchart TB
         B2["<b>卡 2</b><br/>• token N/2–3N/4<br/>• head 0–23"]
         B3["<b>卡 3</b><br/>• token 3N/4–N<br/>• head 0–23"]
     end
-    BEFORE -- "all-to-all（Q、K、V 各一次）：每卡收发 (p−1)/p · N·d/p" --> AFTER
+    BEFORE -- "all-to-all（Q、K、V 打包成一次发）：每份每卡收发 (p−1)/p · N·d/p" --> AFTER
     subgraph AFTER["attention 时：按 head 切（每卡对自己的 head 做完整 FlashAttention，无通信）"]
         direction LR
         A0["<b>卡 0</b><br/>• token 0–N<br/>• head 0–5"]
@@ -258,7 +258,9 @@ flowchart TB
     class A0,A1,A2,A3 head
 ```
 
-每层四次 all-to-all（Q、K、V、O），每次每卡收发 $$\frac{p-1}{p} \cdot \frac{N d}{p}$$——总量 $$4\frac{p-1}{p^2} N d$$，是 TP 的 $$1/p$$。限制：**$$p$$ 必须整除 head 数**（FLUX 24 个 head → $$p \le 24$$ 且整除；Wan 40 个 → 1 / 2 / 4 / 5 / 8）；all-to-all 是 NCCL 里对拓扑最敏感的集合操作，跨节点性能差。
+每层要交换 Q、K、V、O 四个张量，每个每卡收发 $$\frac{p-1}{p} \cdot \frac{N d}{p}$$——总量 $$4\frac{p-1}{p^2} N d$$，是 TP 的 $$1/p$$。SGLang 把 Q、K、V 按目的卡打包、一次 all-to-all 发出（`_usp_input_all_to_all_qkv`，不满足打包条件时才退回三次），每层两次集合通信，字节数不变；xDiT（`use_pack_qkv` 默认关）与 vLLM-Omni 分三次发 Q、K、V。限制：**$$p$$ 必须整除 head 数**（FLUX 24 个 head → $$p \le 24$$ 且整除；Wan 40 个 → 1 / 2 / 4 / 5 / 8）；all-to-all 是 NCCL 里对拓扑最敏感的集合操作，跨节点性能差。
+
+{% include anim.html name="multi-gpu-diffusion-parallelism-usp-cfg-pipefusion-ulysses-steps" title="Ulysses 两次 all-to-all 的逐步演示（缩小为 4 卡、8 个 token、4 个 head）：Q、K、V 打包一次换成按 head 切，attention 后输出再换回" %}
 
 ### 2. Ring：传 K / V
 
@@ -288,7 +290,7 @@ USP（Fang & Zhao 2024，xDiT 的"Unified Sequence Parallelism"）把两者做�
 - **线性层、MLP、归一化**：各卡算自己的 token，无通信；
 - **adaLN 调制**：条件向量每卡复制，无通信；
 - **RoPE / 位置编码**：每卡按自己 token 的绝对位置算——切分时必须带上位置索引；
-- **文本 token**（MMDiT）：xDiT 与 SGLang 把文本 token 复制到每卡（"replicated prefix"），或与图像 token 一起切——两种都可以，复制更简单但 attention 里每卡多算一份；
+- **文本 token**（MMDiT）：xDiT 把文本 token 复制到每卡（`joint_strategy`），SGLang v0.5.19 默认把文本 token 与图像 token 一起切（`should_shard_text`，切不匀时才退回复制的 "replicated prefix"）——两种都可以，复制更简单但 attention 里每卡多算一份；
 - **cross-attention 的文本 K / V**（Wan）：每卡复制，跨步缓存；
 - **文本编码器**：SGLang 的 fold（`--encoder-parallel fold`）把编码器权重按 TP 切到副本里的各张 DiT 卡上，文本编码也并行了；vLLM-Omni 的 `--text-encoder-tp-size` 与 xDiT 的 `--text_encoder_tp_degree` 是同一思路；
 - **跨步缓存的决策**（[《跨步冗余》](/timestep-redundancy-caching-and-step-skipping.html)）：必须全局一致——all-reduce 信号后统一比阈值；
@@ -303,13 +305,13 @@ CFG 模型（SD3、Qwen-Image、Wan）每步两次前向，输入不同（条件
 8 张卡按 CFG 2 × Ulysses 4 编组时，每张卡有两个坐标：
 
 ```mermaid
-%% 图：8 卡 CFG 2 × Ulysses 4 的编组：两个 CFG 组各 4 卡，组内每层 4 次 all-to-all，组间每步只交换一次预测
+%% 图：8 卡 CFG 2 × Ulysses 4 的编组：两个 CFG 组各 4 卡，组内每层 attention 前后各一次 all-to-all，组间每步只交换一次预测
 flowchart TB
-    subgraph G0["CFG 组 0：条件分支（prompt）；组内 Ulysses all-to-all，每层 4 次"]
+    subgraph G0["CFG 组 0：条件分支（prompt）；组内 Ulysses all-to-all，每层 attention 前后各一次"]
         direction LR
         R0["<b>GPU 0</b><br/>图像 token 0–1023"] ~~~ R1["<b>GPU 1</b><br/>图像 token 1024–2047"] ~~~ R2["<b>GPU 2</b><br/>图像 token 2048–3071"] ~~~ R3["<b>GPU 3</b><br/>图像 token 3072–4095"]
     end
-    subgraph G1["CFG 组 1：无条件分支（空 prompt）；组内 Ulysses all-to-all，每层 4 次"]
+    subgraph G1["CFG 组 1：无条件分支（空 prompt）；组内 Ulysses all-to-all，每层 attention 前后各一次"]
         direction LR
         R4["<b>GPU 4</b><br/>图像 token 0–1023"] ~~~ R5["<b>GPU 5</b><br/>图像 token 1024–2047"] ~~~ R6["<b>GPU 6</b><br/>图像 token 2048–3071"] ~~~ R7["<b>GPU 7</b><br/>图像 token 3072–4095"]
     end
@@ -326,7 +328,7 @@ flowchart TB
 
 Table: CFG 2 × Ulysses 4 的 rank 编组
 
-组内的 all-to-all 每层 4 次，组间每步只交换一次：GPU $$i$$ 把自己那 1024 个图像 token 的预测（$$1024 \times 64 \times 2$$ 字节 = 131 KB）发给 GPU $$i+4$$，双方各自合成同一份结果、各自走采样器，下一步开始时两组手里的 latent 完全相同。所以两个 CFG 组可以放在两台机器上，组间只走以太网也无妨。（FLUX 没有 CFG，这里借它的形状演示；SD3 / Qwen-Image / Wan 才真正这样编组。）
+组内每层 attention 前后各一次 all-to-all，组间每步只交换一次：GPU $$i$$ 把自己那 1024 个图像 token 的预测（$$1024 \times 64 \times 2$$ 字节 = 131 KB）发给 GPU $$i+4$$，双方各自合成同一份结果、各自走采样器，下一步开始时两组手里的 latent 完全相同。所以两个 CFG 组可以放在两台机器上，组间只走以太网也无妨。（FLUX 没有 CFG，这里借它的形状演示；SD3 / Qwen-Image / Wan 才真正这样编组。）
 
 SGLang 与 vLLM-Omni 都支持 CFG 并行与 SP 叠加，CFG 模型在多卡上应**先比较 CFG 2 × USP $$p/2$$ 与 USP $$p$$**——前者通信少一半（SP 组只有 $$p/2$$）、后者每卡的 GEMM 更大（一个 batch 2 的前向而不是两个 batch 1）；哪个赢取决于模型与 $$N$$，要实测。FLUX / HunyuanVideo 这类 guidance 蒸馏模型没有 CFG 分支，用不上。
 
@@ -375,7 +377,7 @@ flowchart LR
     class R4 full
 ```
 
-流水线的气泡 $$\frac{p-1}{M+p-1}$$ 在单步内不小，但扩散有几十步、步与步之间可以**连续流水**（下一步的第一个 patch 紧接着本步的最后一个 patch 进入 stage 1，因为它用的是 stale K / V、不必等本步全部完成）——气泡只在整个生成的首尾出现一次。这是 PipeFusion 比 LLM 的流水线并行更好用的原因：LLM 的 decode 每步只有一个 token、流水线填不满；扩散每步有 $$M$$ 个 patch、几十步连续。
+流水线的气泡 $$\frac{p-1}{M+p-1}$$ 在单步内不小，但扩散有几十步、步与步之间可以**连续流水**（下一步的第一个 patch 紧接着本步的最后一个 patch 进入 stage 1：它只等最后一个 stage 把本步的这个 patch 去噪完传回来，其余 patch 的 K / V 用 stale 值，不必等本步全部完成）——气泡只在整个生成的首尾出现一次。这是 PipeFusion 比 LLM 的流水线并行更好用的原因：LLM 的 decode 每步只有一个 token、流水线填不满；扩散每步有 $$M$$ 个 patch、几十步连续。
 
 ![PipeFusion 的 K / V 槽位：本步与上一步](/img/in-post/multi-gpu-diffusion-pipefusion-kv-slots.svg)
 
@@ -385,6 +387,8 @@ flowchart LR
 - 每层先把当前 patch 的 K / V 写进自己的槽位，再把整段交给 attention：图像侧的 Q 只有一个 patch，K / V 是全部 4096 个图像 token。
 - 排在当前 patch 之前的槽位是本步刚写的，排在之后的才是上一步的值；所以 P1 的 K / V 里有 3/4 是 stale，P4 的全是本步的。
 - 四个 stage 各存各的层，同一时刻槽位的新旧不同：时刻 4，S1 已全部换成本步，S4 只换了 P1。
+
+{% include anim.html name="multi-gpu-diffusion-parallelism-usp-cfg-pipefusion-pipefusion-steps" title="PipeFusion 流水线与各 stage K / V 槽位的逐步演示（p = 4、M = 4）：warmup 整段同步一步，之后 patch 逐时刻流过 stage、每个 stage 只改写当前 patch 的槽位，下一步的 P1 只等 S4 回传" %}
 
 PipeFusion 的适用面：**弱互联**——PCIe、以太网、跨节点。xDiT 的两台 8×L40 实验：1024² 上 Ulysses 4 × PipeFusion 4 让 16 卡比 8 卡再快 1.16 倍（Ulysses 在节点内、PipeFusion 跨节点）；4096² 上 Ulysses 2 × Ring 2 × PipeFusion 4 快 1.9 倍。NVLink 上不用它（USP 更好，PipeFusion 有气泡与 stale 误差）。**少步模型不用它**（[《少步与自回归》](/few-step-and-autoregressive-video-generation-systems.html)：4 步之间无相似性，stale K / V 误差大；xDiT 对 FLUX-schnell 不用 PipeFusion）。
 
@@ -480,7 +484,7 @@ Table: 多卡扩散并行的规则与数字小结
 
    <details markdown="1">
    <summary>答案</summary>
-   $$[N, d]$$ 张量 $$4608 \times 3072 \times 2 = 28$$ MB。TP：每层 2 次 all-reduce，每次每卡 $$2 \times \frac{3}{4} \times 28 = 42$$ MB → 85 MB / 层 × 57 = 4.8 GB → 16 ms（40% 的计算时间，且在关键路径）。Ulysses：4 次 all-to-all，每次每卡 $$\frac{3}{4} \times 28 / 4 = 5.3$$ MB → 21 MB / 层 → 1.2 GB → 4 ms（10%）。详见[第三章](#三张量并行)、[第四章](#四序列并行)。
+   $$[N, d]$$ 张量 $$4608 \times 3072 \times 2 = 28$$ MB。TP：每层 2 次 all-reduce，每次每卡 $$2 \times \frac{3}{4} \times 28 = 42$$ MB → 85 MB / 层 × 57 = 4.8 GB → 16 ms（40% 的计算时间，且在关键路径）。Ulysses：Q、K、V、O 各一份 all-to-all（SGLang 把 Q、K、V 打包成一次发），每份每卡 $$\frac{3}{4} \times 28 / 4 = 5.3$$ MB → 21 MB / 层 → 1.2 GB → 4 ms（10%）。详见[第三章](#三张量并行)、[第四章](#四序列并行)。
    </details>
 
 2. 两台 8×L40 用 25 Gbps 以太网（约 3 GB/s）互联，要用 16 卡生成一张 FLUX 1024²。跨节点用 Ring 与用 PipeFusion，每步跨节点的通信时间各约多少？
@@ -518,7 +522,7 @@ Table: 多卡扩散并行的规则与数字小结
    每个 query 保存当前最大值 $$m$$、分母 $$\ell$$、未归一化输出 $$o$$。第 1 轮 $$m = 2$$、$$\ell = 1 + e^{-1} = 1.368$$、$$o = 10 + 0.368 \times 20 = 17.36$$；第 2 轮最大值变 3，旧量乘 $$e^{-1}$$：$$\ell = 0.503 + 1 + e^{-3} = 1.553$$，$$o = 6.39 + 30 + 2.0 = 38.38$$；输出 $$38.38 / 1.553 = 24.71$$，与一次性 softmax 相同。块用完即可传走，不必凑齐全部 K / V。详见[第四章](#四序列并行)。
    </details>
 
-[^q0]: FLUX 无 CFG，"CFG 2"用不上；8 卡实际是 Ulysses 8（或 Ulysses 4 + DP 2）。通信：TP 8 每层 2 次 all-reduce $$[4608, 3072]$$，每卡 $$4 \times \frac{7}{8} \times 28 \text{ MB} = 98$$ MB / 层 × 57 = 5.6 GB / 步，NVLink 约 19 ms，且在关键路径；Ulysses 8 每层 4 次 all-to-all，每卡 $$4 \times \frac{7}{64} \times 28 = 12$$ MB / 层 → 0.7 GB / 步，约 2–3 ms。xDiT 实测 Ulysses 4 为 1.63 s（4 卡 2.63×），8 卡约 1.0–1.2 s（效率继续下降：每卡 GEMM 只有 576 行）。CFG 模型（如 Qwen-Image）才是 CFG 2 × Ulysses 4：CFG 组间每步 0.5 MB，组内同上。详见[第三章](#三张量并行)、[第四章](#四序列并行)、[第五章](#五cfg-并行与-data-parallel)。
+[^q0]: FLUX 无 CFG，"CFG 2"用不上；8 卡实际是 Ulysses 8（或 Ulysses 4 + DP 2）。通信：TP 8 每层 2 次 all-reduce $$[4608, 3072]$$，每卡 $$4 \times \frac{7}{8} \times 28 \text{ MB} = 98$$ MB / 层 × 57 = 5.6 GB / 步，NVLink 约 19 ms，且在关键路径；Ulysses 8 每层 Q、K、V、O 各一份 all-to-all，每卡 $$4 \times \frac{7}{64} \times 28 = 12$$ MB / 层 → 0.7 GB / 步，约 2–3 ms。xDiT 实测 Ulysses 4 为 1.63 s（4 卡 2.63×），8 卡约 1.0–1.2 s（效率继续下降：每卡 GEMM 只有 576 行）。CFG 模型（如 Qwen-Image）才是 CFG 2 × Ulysses 4：CFG 组间每步 0.5 MB，组内同上。详见[第三章](#三张量并行)、[第四章](#四序列并行)、[第五章](#五cfg-并行与-data-parallel)。
 
 [^q1]: 节点内 Ulysses 4（NVLink 或 PCIe 上 all-to-all 尚可承受），跨节点 PipeFusion 4——xDiT 实测这样 16 卡比 8 卡再快 1.16×（1024²），4096² 上 Ulysses 2 × Ring 2 × PipeFusion 4 快 1.9×。PipeFusion 赢是因为它每步每 stage 只传 $$N d$$ = 28 MB（与层数无关，SP 的 $$1/L$$），以太网 3 GB/s 下 10 ms；Ring 跨节点每层都要传 K / V，每步 1.6 GB → 0.5 s，超过计算本身。代价是流水线气泡与 stale K / V 的误差，所以 NVLink 上仍用 USP。详见[第六章](#六pipefusion-与-distrifusion)、[第八章](#八混合并行与选型)。
 

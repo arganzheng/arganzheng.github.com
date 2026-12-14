@@ -1,0 +1,202 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "caption": "warmup（第 0 步）不切 patch：整段 latent 依次过 S1、S2、S3、S4，每个 stage 一次算完 4096 个 token。这时 patch_mode 为 False，每层的缓存直接是整段新算的 K/V，四个槽位都是第 0 步。",
+   "code": "kv_cache = new_kv",
+   "show": [
+    "pf-w-0",
+    "pf-w-1",
+    "pf-w-2",
+    "pf-w-3"
+   ]
+  },
+  {
+   "caption": "S4 做完 scheduler step 把整段 latent 发回 S1；进入 patch 模式，S1 把它切成 4 片，每片 1024 个 token。",
+   "code": "get_runtime_state().set_patched_mode(patch_mode=True)",
+   "show": [
+    "pf-r-0"
+   ],
+   "merge": {
+    "pf-r-0": [
+     "pf-w-3"
+    ]
+   }
+  },
+  {
+   "caption": "时刻 1：S1 算 P1（步 1）。P1 的 attention 用 S1 槽位里的整段 K/V：P1 是刚算的，P2–P4 还是第 0 步的值。S2–S4 没有输入，空闲。",
+   "code": "kv_cache[:, start_idx:end_idx:, ...] = new_kv",
+   "show": [
+    "pf-c-0-1",
+    "pf-c-1-1",
+    "pf-c-2-1",
+    "pf-c-3-1"
+   ],
+   "merge": {
+    "pf-c-0-1": [
+     "pf-r-0"
+    ]
+   }
+  },
+  {
+   "caption": "时刻 2：S1 算 P2（步 1），S2 算 P1（步 1）。S1 写 P2 的槽位，P1 已是本步；S2 收到 S1 送来的 P1 激活，开始算自己那些层。S3、S4 仍空闲。",
+   "code": "patch_latents[patch_idx] = get_pp_group().get_pipeline_recv_data(",
+   "show": [
+    "pf-c-0-2",
+    "pf-c-1-2",
+    "pf-c-2-2",
+    "pf-c-3-2"
+   ],
+   "merge": {
+    "pf-c-0-2": [
+     "pf-r-0"
+    ],
+    "pf-c-1-2": [
+     "pf-c-0-1"
+    ]
+   }
+  },
+  {
+   "caption": "时刻 3：S1 算 P3（步 1），S2 算 P2（步 1），S3 算 P1（步 1）。S1 写 P3，S2 写 P2，S3 写 P1：每个 stage 只写当前 patch 的那一格，其余槽位不动。",
+   "show": [
+    "pf-c-0-3",
+    "pf-c-1-3",
+    "pf-c-2-3",
+    "pf-c-3-3"
+   ],
+   "merge": {
+    "pf-c-0-3": [
+     "pf-r-0"
+    ],
+    "pf-c-1-3": [
+     "pf-c-0-2"
+    ],
+    "pf-c-2-3": [
+     "pf-c-1-2"
+    ]
+   }
+  },
+  {
+   "caption": "时刻 4：S1 算 P4（步 1），S2 算 P3（步 1），S3 算 P2（步 1），S4 算 P1（步 1）。S4 也开始工作，四个 stage 满载。S4 算完 P1 立即做 scheduler step 并发回 S1。此刻 S1 的槽位全是第 1 步，S4 只有 P1 是第 1 步、P2–P4 还是第 0 步的值。",
+   "code": "patch_latents[patch_idx] = self._scheduler_step(",
+   "show": [
+    "pf-c-0-4",
+    "pf-c-1-4",
+    "pf-c-2-4",
+    "pf-c-3-4",
+    "pf-r-4"
+   ],
+   "merge": {
+    "pf-c-0-4": [
+     "pf-r-0"
+    ],
+    "pf-c-1-4": [
+     "pf-c-0-3"
+    ],
+    "pf-c-2-4": [
+     "pf-c-1-3"
+    ],
+    "pf-c-3-4": [
+     "pf-c-2-3"
+    ]
+   }
+  },
+  {
+   "caption": "时刻 5：S1 算 P1（步 2），S2 算 P4（步 1），S3 算 P3（步 1），S4 算 P2（步 1）。S1 已开始第 2 步：它的输入是时刻 4 S4 去噪完回传的 P1，所以 S1 不用等第 1 步全部走完。S1 写入 P1 的第 2 步 K/V，P2–P4 留着第 1 步的值。",
+   "code": "get_pp_group().pipeline_isend(",
+   "show": [
+    "pf-c-0-5",
+    "pf-c-1-5",
+    "pf-c-2-5",
+    "pf-c-3-5",
+    "pf-r-5"
+   ],
+   "merge": {
+    "pf-c-0-5": [
+     "pf-r-4"
+    ],
+    "pf-c-1-5": [
+     "pf-c-0-4"
+    ],
+    "pf-c-2-5": [
+     "pf-c-1-4"
+    ],
+    "pf-c-3-5": [
+     "pf-c-2-4"
+    ]
+   }
+  },
+  {
+   "caption": "时刻 6：S1 算 P2（步 2），S2 算 P1（步 2），S3 算 P4（步 1），S4 算 P3（步 1）。S1 收到 S4 回传的 P2，接着算第 2 步的 P2；S2 算完第 1 步最后一个 patch P4，槽位全是第 1 步。",
+   "show": [
+    "pf-c-0-6",
+    "pf-c-1-6",
+    "pf-c-2-6",
+    "pf-c-3-6",
+    "pf-r-6"
+   ],
+   "merge": {
+    "pf-c-0-6": [
+     "pf-r-5"
+    ],
+    "pf-c-1-6": [
+     "pf-c-0-5"
+    ],
+    "pf-c-2-6": [
+     "pf-c-1-5"
+    ],
+    "pf-c-3-6": [
+     "pf-c-2-5"
+    ]
+   }
+  },
+  {
+   "caption": "时刻 7：S1 算 P3（步 2），S2 算 P2（步 2），S3 算 P1（步 2），S4 算 P4（步 1）。S4 算完 P4，第 1 步结束。从时刻 4 起没有空闲格：单步内的气泡 (p − 1)/(M + p − 1) = 3/7 ≈ 43% 只在开头出现一次。",
+   "show": [
+    "pf-c-0-7",
+    "pf-c-1-7",
+    "pf-c-2-7",
+    "pf-c-3-7",
+    "pf-r-7"
+   ],
+   "merge": {
+    "pf-c-0-7": [
+     "pf-r-6"
+    ],
+    "pf-c-1-7": [
+     "pf-c-0-6"
+    ],
+    "pf-c-2-7": [
+     "pf-c-1-6"
+    ],
+    "pf-c-3-7": [
+     "pf-c-2-6"
+    ]
+   }
+  },
+  {
+   "caption": "时刻 8：S1 算 P4（步 2），S2 算 P3（步 2），S3 算 P2（步 2），S4 算 P1（步 2）。和时刻 4 同一个形状，只是步号加了 1：S1 槽位全是第 2 步，S4 只有 P1 是第 2 步。之后每个时刻都这样推进，直到最后一步。",
+   "show": [
+    "pf-c-0-8",
+    "pf-c-1-8",
+    "pf-c-2-8",
+    "pf-c-3-8",
+    "pf-r-8"
+   ],
+   "merge": {
+    "pf-c-0-8": [
+     "pf-r-7"
+    ],
+    "pf-c-1-8": [
+     "pf-c-0-7"
+    ],
+    "pf-c-2-8": [
+     "pf-c-1-7"
+    ],
+    "pf-c-3-8": [
+     "pf-c-2-7"
+    ]
+   }
+  }
+ ]
+}

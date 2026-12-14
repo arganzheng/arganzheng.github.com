@@ -300,6 +300,26 @@ $$
 
 <!-- v -->
 
+### Ulysses：Q、K、V 打包一次换 head，attention 后换回
+
+![Ulysses 两次 all-to-all 的终态](/img/in-post/multi-gpu-diffusion-parallelism-usp-cfg-pipefusion-ulysses-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /multi-gpu-diffusion-parallelism-usp-cfg-pipefusion.html 四.1，原文里这张图可以逐步播放。缩小为 4 卡、8 个 token、4 个 head：每卡先持 2 个 token 的 4 个 head；SGLang v0.5.19 `_usp_input_all_to_all_qkv` 把 Q、K、V 按目的卡打包，一次 all-to-all 后 GPU j 持 token 0–7 的 head j，做完整 attention；`_usp_output_all_to_all` 再一次换回。每层两次集合通信，字节数相当于 Q、K、V、O 各一次。真实 FLUX 1024²：N = 4608、24 个 head、4 卡，每卡每个张量 5.3 MB，每层约 21 MB；xDiT 与 vLLM-Omni 分三次发 Q、K、V。
+</aside>
+
+<!-- v -->
+
+### PipeFusion：patch 流水线与 K/V 槽位
+
+![PipeFusion 流水线与 K/V 槽位的终态](/img/in-post/multi-gpu-diffusion-parallelism-usp-cfg-pipefusion-pipefusion-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /multi-gpu-diffusion-parallelism-usp-cfg-pipefusion.html 六.3，原文里这张图可以逐步播放。p = 4 个 stage、M = 4 个 patch（FLUX 4096 个图像 token 每片 1024）。xDiT 07572e7：warmup_steps = 1，第 0 步整段同步，槽位全是第 0 步；之后每个 stage 只改写当前 patch 的槽位，前面的是本步、后面的是上一步。S4 每算完一个 patch 就 scheduler step 并回传 S1，时刻 5 S1 用回传的 P1 开始第 2 步，流水线不再空；单步气泡 3/7 ≈ 43% 只在开头出现一次。文本 token 的 K/V 不进缓存。
+</aside>
+
+<!-- v -->
+
 
 ### 要点
 
