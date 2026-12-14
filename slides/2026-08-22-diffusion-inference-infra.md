@@ -388,6 +388,16 @@ $$
 
 <!-- v -->
 
+### step 级批：步边界进出，队头不兼容就停
+
+![StepScheduler 按步边界收人与放人、队头 C 挡住兼容的 D](/img/in-post/diffusion-serving-shapes-batching-disaggregation-and-cost-step-batch-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /diffusion-serving-shapes-batching-disaggregation-and-cost.html 三.3，原文里这张图可以逐步播放。vLLM-Omni v0.28.0 `StepScheduler`，`--step-execution` 且 max_num_seqs 调到 3（默认 1，一次只跑一个请求）。A 1024² 4 步、B 1024² 2 步：兼容键 `StepBatchSamplingParamsKey` 不含步数，第 2 轮同批，B 第 3 轮、A 第 4 轮各自离开。第 3 轮 C（768²）与 D（1024²）到达，队头 C 键不同，`_can_schedule_waiting` 返回 False、循环 break，D 被挡；第 5 轮 C 单独进 running，键换成 768²，D 又被挡；D 第 7 轮才进、第 8 轮走完，比第 3 轮就加入晚 4 轮，期间 running 最多 2 个请求，3 个槽从没用满。
+</aside>
+
+<!-- v -->
+
 
 ### 要点
 

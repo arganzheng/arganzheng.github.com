@@ -234,7 +234,7 @@ stage 是 vLLM-Omni 的核心抽象：一个全模态请求（比如 Qwen3-Omni�
 
 ### 2. 引擎
 
-`DiffusionEngine` 与 vLLM 的 `EngineCore` 同构：一个调度循环，每轮从 `RequestScheduler`（请求级）或 `StepScheduler`（step 级——每轮把 batch 里每个请求各推进一步，`_StepProgress` 跟踪每个请求走到第几步，兼容的新请求可以在步边界加入）取一批，交给 executor 执行一步或整个请求，收回 `RunnerOutput` / `BatchRunnerOutput`（`worker/utils.py`）。`DiffusionExecutionMode`（`REQUEST_BATCH` / `STEP_BATCH`，由 `--step-execution` 决定，默认请求级）决定用哪种调度器。`sched/sigma_schedule.py` 的 `DMD2SigmaSchedule` 是少步蒸馏模型的时间步表。
+`DiffusionEngine` 与 vLLM 的 `EngineCore` 同构：一个调度循环，每轮从 `RequestScheduler`（请求级）或 `StepScheduler`（step 级——每轮把 batch 里每个请求各推进一步，`_StepProgress` 跟踪每个请求走到第几步，兼容的新请求可以在步边界加入）取一批（一批最多 `max_num_running_reqs` 个请求，取自 `max_num_seqs`，默认 1：只开 `--step-execution` 不调大它，仍是一次一个请求），交给 executor 执行一步或整个请求，收回 `RunnerOutput` / `BatchRunnerOutput`（`worker/utils.py`）。`DiffusionExecutionMode`（`REQUEST_BATCH` / `STEP_BATCH`，由 `--step-execution` 决定，默认请求级）决定用哪种调度器。`sched/sigma_schedule.py` 的 `DMD2SigmaSchedule` 是少步蒸馏模型的时间步表。
 
 ### 3. 模型
 
@@ -343,7 +343,7 @@ Table: 三个引擎的取向与出发点
 
 - **并行组的写法趋同**：三者的 `parallel_state.py` / `GroupCoordinator` 几乎可以互换——都是 vLLM 那套"按维度建 NCCL 组、rank 映射、collective 封装"的写法。序列并行的实现也趋同（Ulysses 的 all-to-all + FlashAttention、Ring 的 P2P 环），xDiT 的 USP 论文与实现是共同来源。
 - **缓存与 offload 都不改单个模型的代码**：vLLM-Omni 的缓存后端是 hook（`cache/teacache/hook.py`），xDiT 把 FLUX 的 block 列表换成带缓存的包装模块，SGLang 把 TeaCache 放进所有 DiT 共用的基类 `CachableDiT`——都是 diffusers `hooks/` 那种"在模型外面包一层"的思路。
-- **同构批**：有调度器的两个都是"形状兼容才合批"。默认都是整批开始整批结束；只有 vLLM-Omni 打开 `--step-execution` 时，`StepScheduler` 让兼容键相同的请求在步边界加入、各自走完就离开——这是受形状约束的 step 级连续批，目前只有实现了 `denoise_step` 的少数 pipeline（Qwen-Image、HunyuanImage-3 等，不含 FLUX）支持。形状必须相同是负载性质决定的（[《serving 形态》](/diffusion-serving-shapes-batching-disaggregation-and-cost.html)）。
+- **同构批**：有调度器的两个都是"形状兼容才合批"。默认都是整批开始整批结束；只有 vLLM-Omni 打开 `--step-execution` 并把 `--max-num-seqs` 调到大于 1（默认 1）时，`StepScheduler` 让兼容键相同的请求在步边界加入、各自走完就离开（键里没有步数，步数不同也能同批）——这是受形状约束的 step 级连续批，目前只有实现了 `denoise_step` 的少数 pipeline（Qwen-Image、HunyuanImage-3 等，不含 FLUX）支持。形状必须相同是负载性质决定的（[《serving 形态》](/diffusion-serving-shapes-batching-disaggregation-and-cost.html)）。
 
 ### 3. 该选哪个
 
@@ -388,7 +388,7 @@ Table: 三个引擎的一句话小结
 
    <details markdown="1">
    <summary>答案</summary>
-   扩散每步是整段序列的完整前向，batch 里的请求必须每步形状与执行策略相同才能拼成一个张量；且 compute-bound 下 batch 不提吞吐，动态进出的收益为零。所以两者都是同构批：SGLang 的 `Scheduler._can_dynamic_batch` 要求采样参数签名（除 prompt、seed 等少数字段外的全部 `SamplingParams`，含 height / width / frames / steps / CFG）全同、`dynamic_batch_admission` 再管批大小与代价上限，vLLM-Omni 的 `StepBatchSamplingParamsKey` 同样要求形状、CFG、LoRA 等全同，默认整批开始整批结束；vLLM-Omni 打开 `--step-execution` 后，`StepScheduler` 让兼容请求在步边界加入、走完就离开（各请求可处在不同步数），但仍要求兼容键相同，且只有实现了 `denoise_step` 的 pipeline 支持。详见[第六章](#六逐机制对照)、[第七章](#七分歧点)。
+   扩散每步是整段序列的完整前向，batch 里的请求必须每步形状与执行策略相同才能拼成一个张量；且 compute-bound 下 batch 不提吞吐，动态进出的收益为零。所以两者都是同构批：SGLang 的 `Scheduler._can_dynamic_batch` 要求采样参数签名（除 prompt、seed 等少数字段外的全部 `SamplingParams`，含 height / width / frames / steps / CFG）全同、`dynamic_batch_admission` 再管批大小与代价上限，vLLM-Omni 默认的 `RequestBatchSamplingParamsKey` 同样要求形状、步数、CFG、LoRA 等全同，整批开始整批结束；vLLM-Omni 打开 `--step-execution` 并调大 `max_num_seqs`（默认 1）后，`StepScheduler` 让兼容请求在步边界加入、走完就离开（各请求可处在不同步数，总步数也可不同），但仍要求 `StepBatchSamplingParamsKey`（形状、CFG、LoRA 等，不含步数）相同，且只有实现了 `denoise_step` 的 pipeline 支持。详见[第六章](#六逐机制对照)、[第七章](#七分歧点)。
    </details>
 
 3. vLLM-Omni 对一个纯扩散模型也用 stage 结构（orchestrator + 一个 diffusion stage），看起来多了一层。这层在什么时候变成优势？
