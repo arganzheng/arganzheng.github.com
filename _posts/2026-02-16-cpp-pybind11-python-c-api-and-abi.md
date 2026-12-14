@@ -1769,7 +1769,7 @@ IValue toIValue(py::handle obj, const TypePtr& type, std::optional<int32_t> N) {
   }
 ```
 
-按值接收再 `std::move` 进 payload（[《值、引用与所有权》](/cpp-value-semantics-ownership-and-raii.html)的 sink 参数模式）。`return var;` 里 `var` 是局部变量：C++20 起（P1825，主流编译器也把它当作缺陷修复回溯应用）返回语句会对它做隐式移动，直接搬进 `IValue`；若按 C++17 的旧规则则是拷贝一次（+1）再析构 `var`（-1）。两种情况的净效果相同：这一步结束时 `TensorImpl` 的 C++ 计数从 1 变成 2——**触发 6.2 节的 1 → 2 钩子，`Py_INCREF(t)`**。`alpha` 那个 `2.0` 走 `toIValue` 的 `FloatType` 分支变成 `IValue(double)`。
+按值接收再 `std::move` 进 payload（[《值、引用与所有权》](/cpp-value-semantics-ownership-and-raii.html)的 sink 参数模式）。`return var;` 里 `var` 是局部变量：C++20 起（P1825，主流编译器也把它当作缺陷修复回溯应用）返回语句会对它做隐式移动，直接搬进 `IValue`；若按 C++17 的旧规则则是拷贝一次（+1）再析构 `var`（-1）。两种情况的净效果相同：这一步结束时 `TensorImpl` 的 C++ 计数是 2。1 → 2 发生在前面的转换 1：`py::cast` 里 caster 执行 `value = THPVariable_Unpack(obj)`，拷贝出这个 `at::Tensor`（随后移进 `var`），这一刻**触发 6.2 节的 1 → 2 钩子，`Py_INCREF(t)`**。`alpha` 那个 `2.0` 走 `toIValue` 的 `FloatType` 分支变成 `IValue(double)`。
 
 现在 `stack` 是 `std::vector<IValue>{Tensor, 2.0}`。
 
@@ -1786,7 +1786,7 @@ IValue toIValue(py::handle obj, const TypePtr& type, std::optional<int32_t> N) {
   }
 ```
 
-`getOperation()` 返回的是 JIT `Operator` 的 boxed 调用函数，内部走 `Dispatcher::callBoxed` → 按 `t` 的 dispatch key 找到 CPU kernel → `KernelFunction` 的 boxed 路径（[《多态与类型擦除》](/cpp-polymorphism-and-type-erasure.html)）把 `IValue` **解包**成 `const at::Tensor&` 和 `double`（**第三次类型转换：`IValue` → `const Tensor&`**，这里是引用，不改计数），调用用户写的 `at::Tensor scale_cpu(const at::Tensor& x, double alpha)`。kernel 返回一个新 `at::Tensor`（计数 1，没有 Python 对象），boxed 路径把它包成 `IValue` 推回 `stack`（**第四次类型转换**），同时把输入参数从 `stack` 里弹掉。
+`getOperation()` 返回的是 JIT `Operator` 的 boxed 调用函数，内部走 `Dispatcher::callBoxed` → 按 `t` 的 dispatch key 找到 CPU kernel → `KernelFunction` 的 boxed 路径（[《多态与类型擦除》](/cpp-polymorphism-and-type-erasure.html)）把 `IValue` **解包**成 `const at::Tensor&` 和 `double`（**第三次类型转换：`IValue` → `const Tensor&`**，这里是引用，不改计数），调用用户写的 `at::Tensor scale_cpu(const at::Tensor& x, double alpha)`。kernel 返回一个新 `at::Tensor`（计数 1，没有 Python 对象），boxed 路径先把输入参数从 `stack` 里弹掉，再把它包成 `IValue` 推回 `stack`（**第四次类型转换**）。
 
 输入 `IValue` 析构时 `TensorImpl` 的 C++ 计数从 2 回到 1——**触发 2 → 1 钩子，`decref_pyobject`**。注意此刻 GIL 已经释放，所以 4.3 节 `ConcretePyInterpreterVTable::decref` 里那个 `gil_scoped_acquire` 在这里真的会执行：短暂拿回 GIL、`Py_DECREF(t)`、放掉。这就是"释放后不能碰 PyObject"和"计数钩子要碰 PyObject"之间的调和方式，也是一个真实的性能考量点——如果 kernel 内部反复拷贝/销毁输入 tensor 的句柄使计数在 1 和 2 之间来回跳，每次都要争一次 GIL。实践中 kernel 拿到的是 `const Tensor&`，通常不会这样。
 
@@ -1824,7 +1824,7 @@ py::object toPyObject(IValue ivalue) {
 
 最终：C++ 计数 1（只有 `cdata`），Python 计数 1（只有即将交给解释器的那个 new reference），`kHasPyObject` 已设。如果调用的是 `THPVariable_Wrap(at::TensorBase&&)` 那个右值重载（`wrap_outputs.h` 里对临时 tensor 就是这样），`cdata` 由移动构造，C++ 计数保持 1，`is_uniquely_owned()` 为真，走非原子的 `init_fresh_nonatomic`，上面第 2、4 步都不会发生——结果相同，少两次原子操作和一对 `Py_INCREF/DECREF`。
 
-最后 pybind11 从 lambda 拿到 `py::object`，`release()` 出 `PyObject*` 交给解释器，Python 端的 `y = torch.ops.myops.scale(t, 2.0)` 得到一个全新的 `torch.Tensor`。
+最后 pybind11 从 lambda 拿到 `py::object`，`pyobject_caster::cast` 对它 `inc_ref()` 后把 `PyObject*` 交给解释器，临时的 `py::object` 随即析构、`dec_ref()`（Python 计数 1 → 2 → 1），Python 端的 `y = torch.ops.myops.scale(t, 2.0)` 得到一个全新的 `torch.Tensor`。
 
 ### 6. 汇总
 
@@ -1836,11 +1836,13 @@ flowchart TD
     B --> C["<b>_maybe_handle_torch_function</b><br/>扫描 __torch_function__（borrowed 引用）"]
     C --> D["<b>createStackForSchema → toIValue</b><br/>• 转换 1：PyObject* → at::Tensor（type_caster::load / THPVariable_Unpack，C++ 计数 1→2，Py_INCREF）<br/>• 转换 2：at::Tensor → IValue"]
     D --> E["<b>gil_scoped_release</b><br/>GIL: 释放"]
-    E --> F["<b>Dispatcher::callBoxed → KernelFunction boxed 路径</b><br/>• 转换 3：IValue → const Tensor&（引用，不改计数）<br/>• kernel 运行，产出新 Tensor<br/>• 转换 4：Tensor → IValue 压栈；输入 IValue 出栈，C++ 计数 2→1 → decref_pyobject：临时 gil_scoped_acquire，Py_DECREF(t)"]
+    E --> F["<b>Dispatcher::callBoxed → KernelFunction boxed 路径</b><br/>• 转换 3：IValue → const Tensor&（引用，不改计数）<br/>• kernel 运行，产出新 Tensor<br/>• 输入 IValue 出栈，C++ 计数 2→1 → decref_pyobject：临时 gil_scoped_acquire，Py_DECREF(t)<br/>• 转换 4：Tensor → IValue 压栈"]
     F --> G["<b>gil_scoped_release 析构</b><br/>GIL: 重新持有"]
     G --> H["<b>createPyObjectForStack → toPyObject</b><br/>转换 5：IValue → Tensor → PyObject*（type_caster::cast / THPVariable_Wrap：tp_alloc + placement new cdata，设 kHasPyObject）"]
-    H --> I["<b>返回 py::object.release() 给解释器</b><br/>Python: y 得到新 torch.Tensor"]
+    H --> I["<b>返回 py::object 给解释器</b><br/>Python: y 得到新 torch.Tensor"]
 ```
+
+{% include anim.html name="cpp-pybind11-python-c-api-and-abi-op-trip-steps" title="一次 torch.ops.myops.scale(t, 2.0) 的逐步演示：GIL 在 M、W 两个线程间的交接，t 与 y 的 C++ 计数、kHasPyObject、Python 计数，IValue 栈的内容" %}
 
 回答核心问题：
 

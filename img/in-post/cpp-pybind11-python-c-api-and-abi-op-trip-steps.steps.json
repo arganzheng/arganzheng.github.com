@@ -1,0 +1,181 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "caption": "调用 self._op(t, 2.0) 进入 pybind11 胶水：参数元组和 kwargs 字典包成 py::args / py::kwargs，各 Py_INCREF 一次（加在元组上，不在 t 上）。_maybe_handle_torch_function 用 PyTuple_GetItem（borrowed）扫一遍，t 不是子类，进 invokeOperatorFromPython。",
+   "code": "auto res = _maybe_handle_torch_function(",
+   "show": [
+    "c1-M"
+   ]
+  },
+  {
+   "caption": "转换 1：py::cast<autograd::Variable>(obj) 里 caster 执行 value = THPVariable_Unpack(obj)，拷贝一个 at::Tensor（随后移进 var）：t 的 C++ 计数 1 → 2。kHasPyObject 已设，retain_() 触发 1 → 2 钩子 → incref_pyobject → Py_INCREF：Python 计数 n → n+1。",
+   "code": "value = THPVariable_Unpack(obj);",
+   "show": [
+    "c2-M",
+    "c2-tC",
+    "c2-tP"
+   ],
+   "merge": {
+    "c2-tC": [
+     "c0-tC"
+    ],
+    "c2-tP": [
+     "c0-tP"
+    ]
+   }
+  },
+  {
+   "caption": "转换 2：return var; 隐式移动进 IValue，C++ 计数仍是 2；2.0 走 FloatType 分支成 IValue(double)。stack = {Tensor(t), 2.0}。",
+   "code": "return var;",
+   "show": [
+    "c3-M",
+    "c3-stk"
+   ],
+   "merge": {
+    "c3-stk": [
+     "c2-tC"
+    ]
+   }
+  },
+  {
+   "caption": "gil_scoped_release 构造：PyEval_SaveThread 放掉 GIL。在等 GIL 的 Python 线程 W 拿到它，开始跑字节码。",
+   "code": "pybind11::gil_scoped_release no_gil_guard;",
+   "show": [
+    "c4-M",
+    "c4-gil",
+    "c4-W"
+   ],
+   "move": {
+    "c4-gil": "c0-gil"
+   }
+  },
+  {
+   "caption": "getOperation()(stack) → Dispatcher::callBoxed → CPU kernel。boxed 适配把 IValue 解包成 const at::Tensor& 和 double（转换 3，引用，计数不变），调 scale_cpu(x, 2.0)。M 不持 GIL，W 照常跑。",
+   "code": "found_op->getOperation()(stack);",
+   "show": [
+    "c5-M"
+   ]
+  },
+  {
+   "caption": "scale_cpu 返回新 tensor y，存进局部变量 output：C++ 计数 1，pyobj_slot_ 空，还没有 Python 对象。",
+   "code": "ReturnType_ output = call_functor_with_args_from_stack<",
+   "show": [
+    "c6-M",
+    "c6-yC",
+    "c6-yF",
+    "c6-yP"
+   ]
+  },
+  {
+   "caption": "boxed 适配先 drop 两个输入：Tensor(t) 那个 IValue 析构，C++ 计数 2 → 1，触发 2 → 1 钩子 → decref_pyobject → ConcretePyInterpreterVTable::decref 里 gil_scoped_acquire：M 等 W 让出 GIL，Py_DECREF(t)（n+1 → n），再把 GIL 放回给 W。",
+   "code": "torch::jit::drop(*stack, num_inputs);",
+   "show": [
+    "c7-M",
+    "c7-gil",
+    "c7-W",
+    "c7-tC",
+    "c7-tP",
+    "c7-stk"
+   ],
+   "move": {
+    "c7-gil": "c4-gil"
+   },
+   "merge": {
+    "c7-tC": [
+     "c2-tC"
+    ],
+    "c7-tP": [
+     "c2-tP"
+    ]
+   }
+  },
+  {
+   "caption": "转换 4：push_outputs 把 output 移进 IValue 压栈：stack = {Tensor(y)}，y 的 C++ 计数仍是 1。",
+   "code": "push_outputs<ReturnType_, AllowDeprecatedTypes>::call(",
+   "show": [
+    "c8-M",
+    "c8-stk"
+   ],
+   "merge": {
+    "c8-stk": [
+     "c6-yC"
+    ]
+   }
+  },
+  {
+   "caption": "callBoxed 返回，no_gil_guard 析构：PyEval_RestoreThread。M 请求 GIL，W 在切换间隔（默认 5 ms）到期时让出，M 重新持 GIL。",
+   "code": "PyEval_RestoreThread(tstate);",
+   "show": [
+    "c9-M",
+    "c9-gil",
+    "c9-W"
+   ],
+   "move": {
+    "c9-gil": "c7-gil"
+   }
+  },
+  {
+   "caption": "转换 5：toPyObject 用 std::move(ivalue).toTensor() 把 y 搬出（计数 1），py::cast → THPVariable_Wrap(const at::TensorBase&)：slot 空，tp_alloc 新 THPVariable（Python 计数 1），placement new 拷贝进 cdata：C++ 1 → 2。kHasPyObject 未设，不触发钩子。",
+   "code": "new (&v->cdata) Tensor(std::forward<T>(var));",
+   "show": [
+    "c10-M",
+    "c10-stk",
+    "c10-yC",
+    "c10-yP"
+   ],
+   "merge": {
+    "c10-yC": [
+     "c6-yC"
+    ]
+   }
+  },
+  {
+   "caption": "计数是 2，is_uniquely_owned() 为假，走 init_once：CAS 把对象存进 slot；refcount > 1，先 Py_INCREF（Python 1 → 2），再把 kHasPyObject 置位。",
+   "code": "Py_INCREF(pyobj);",
+   "show": [
+    "c11-M",
+    "c11-yF",
+    "c11-yP"
+   ],
+   "merge": {
+    "c11-yF": [
+     "c10-yP"
+    ],
+    "c11-yP": [
+     "c10-yP"
+    ]
+   }
+  },
+  {
+   "caption": "toPyObject 返回，局部变量 tensor 析构：C++ 2 → 1，kHasPyObject 已设，触发 2 → 1 钩子 → Py_DECREF（2 → 1）。M 已持 GIL，钩子里的 gil_scoped_acquire 不用等。走右值重载 THPVariable_Wrap(TensorBase&&) 时 cdata 由移动构造，10–12 合成一步，没有这对 INCREF / DECREF。",
+   "code": "target->decref_pyobject();",
+   "show": [
+    "c12-M",
+    "c12-yC",
+    "c12-yP"
+   ],
+   "merge": {
+    "c12-yC": [
+     "c10-yC"
+    ],
+    "c12-yP": [
+     "c11-yP"
+    ]
+   }
+  },
+  {
+   "caption": "lambda 返回 py::object：pybind11 的 pyobject_caster::cast 对它 inc_ref()（1 → 2）后把 PyObject* 交给解释器，临时 py::object 析构时 dec_ref()（2 → 1）；py::args 析构，参数元组 Py_DECREF。结束：t 回到 C++ 1、Python n；y 是 C++ 1、Python 1、kHasPyObject 已设。",
+   "code": "return src.inc_ref();",
+   "show": [
+    "c13-M",
+    "c13-yP"
+   ],
+   "merge": {
+    "c13-yP": [
+     "c12-yP"
+    ]
+   }
+  }
+ ]
+}

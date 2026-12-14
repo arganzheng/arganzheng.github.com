@@ -391,6 +391,16 @@ flowchart TB
 | ABI 三层：CPython、libstdc++、PyTorch | 2.7 起 Linux wheel 全部 CXX11 ABI，**v2.10.0 开关已删**——显式传 `-D_GLIBCXX_USE_CXX11_ABI=0` 反而制造 `__cxx11` 类 undefined symbol |
 | `cpp_extension` 检查 GCC ≥ 5、不检查 PyTorch 版本 | |
 
+<!-- v -->
+
+### 一次 `torch.ops.myops.scale(t, 2.0)`：GIL 与两个计数
+
+![一次 torch.ops.myops.scale(t, 2.0) 的 13 步：GIL 在 M、W 之间交接，t 的 C++ 计数 1→2→1、Python 计数 n→n+1→n，stack 先装 t 和 2.0 再装 y，y 的 C++ 计数 1→2→1、Python 计数 1→2→1](/img/in-post/cpp-pybind11-python-c-api-and-abi-op-trip-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /cpp-pybind11-python-c-api-and-abi.html 八、6，原文里这张图可以逐步播放。PyTorch v2.10.0。转换 1：`py::cast` 里 `value = THPVariable_Unpack(obj)` 拷贝，t 的 C++ 计数 1 → 2，1 → 2 钩子 `Py_INCREF`（n → n+1）；转换 2 移进 `IValue`，stack = {t, 2.0}；`gil_scoped_release` 放 GIL，另一个线程 W 跑字节码；kernel 返回 y（C++ 1，无 Python 对象）；boxed 适配先 drop 输入：2 → 1 钩子里 `gil_scoped_acquire` 从 W 手里临时拿回 GIL 做 `Py_DECREF(t)`；再把 y 压栈；`PyEval_RestoreThread` 拿回 GIL；`THPVariable_Wrap(const&)`：`tp_alloc`（Python 1）、拷贝进 `cdata`（C++ 2）、`init_once` 先 `Py_INCREF`（2）再置 `kHasPyObject`；局部 tensor 析构 → C++ 1、Python 1。右值重载 `THPVariable_Wrap(TensorBase&&)` 省掉这一对 INCREF / DECREF。
+</aside>
+
 ---
 
 ## 08 · 工具链：不靠推理，靠矩阵
