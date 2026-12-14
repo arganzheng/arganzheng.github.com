@@ -1,0 +1,128 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "caption": "加哑节点 dummy 接在头前，group_prev 从 dummy 出发：第一组的前驱就是它，和后面各组的处理一样。",
+   "code": "dummy = ListNode(0, head)",
+   "show": [
+    "lk-0",
+    "row-0",
+    "var-0"
+   ]
+  },
+  {
+   "caption": "从 group_prev 往后探 2 步，找到 kth = 2，记下 group_next = 3。prev 初值不是 None，而是 group_next = 3。",
+   "code": "prev, cur = group_next, group_prev.next",
+   "show": [
+    "lk-1",
+    "row-1",
+    "var-1"
+   ],
+   "move": {
+    "row-1": "row-0"
+   }
+  },
+  {
+   "caption": "cur = 1：1.next 从 2 改成 prev = 3。反转后的组尾一开始就接上了下一组。",
+   "code": "cur.next = prev",
+   "show": [
+    "lk-2",
+    "row-2",
+    "ch-2",
+    "var-2"
+   ],
+   "move": {
+    "row-2": "row-1"
+   }
+  },
+  {
+   "caption": "cur = 2：2.next 改成 1。cur 走到 3 = group_next，组内反转结束，从 2 读是 2 → 1 → 3。",
+   "code": "cur.next = prev",
+   "show": [
+    "lk-3",
+    "row-3",
+    "ch-3",
+    "var-3"
+   ],
+   "move": {
+    "row-3": "row-2"
+   }
+  },
+  {
+   "caption": "dummy.next 还指着 1，改成 kth = 2；原组头 1 现在是组尾，tmp = 1 成为下一组的 group_prev。",
+   "code": "group_prev.next = kth",
+   "show": [
+    "lk-4",
+    "row-4",
+    "ch-4",
+    "var-4"
+   ],
+   "move": {
+    "row-4": "row-3"
+   }
+  },
+  {
+   "caption": "第二组：从 1 往后探 2 步，kth = 4，group_next = 5；prev = 5，cur = 3。",
+   "code": "group_next = kth.next",
+   "show": [
+    "lk-5",
+    "row-5",
+    "var-5"
+   ],
+   "move": {
+    "row-5": "row-4"
+   }
+  },
+  {
+   "caption": "cur = 3：3.next 从 4 改成 prev = 5。",
+   "code": "cur.next = prev",
+   "show": [
+    "lk-6",
+    "row-6",
+    "ch-6",
+    "var-6"
+   ],
+   "move": {
+    "row-6": "row-5"
+   }
+  },
+  {
+   "caption": "cur = 4：4.next 改成 3。cur 走到 5 = group_next，组内结束。",
+   "code": "cur.next = prev",
+   "show": [
+    "lk-7",
+    "row-7",
+    "ch-7",
+    "var-7"
+   ],
+   "move": {
+    "row-7": "row-6"
+   }
+  },
+  {
+   "caption": "1.next 还指着 3，改成 kth = 4；group_prev 前进到原组头 3。",
+   "code": "group_prev.next = kth",
+   "show": [
+    "lk-8",
+    "row-8",
+    "ch-8",
+    "var-8"
+   ],
+   "move": {
+    "row-8": "row-7"
+   }
+  },
+  {
+   "caption": "从 3 往后探：第 1 步到 5，第 2 步是 None，不足 k 个，5 保持原样。返回 dummy.next，读出 2 → 1 → 4 → 3 → 5。",
+   "code": "return dummy.next        # 不足 k 个，结束",
+   "show": [
+    "lk-9",
+    "row-9",
+    "var-9"
+   ],
+   "move": {
+    "row-9": "row-8"
+   }
+  }
+ ]
+}

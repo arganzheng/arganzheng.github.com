@@ -424,6 +424,8 @@ static int[] findOrder(int numCourses, int[][] prerequisites) {
 ```
 </div>
 
+{% include anim.html name="coding-interview-graph-bfs-dfs-topological-union-find-kahn-steps" title="Kahn 算法在边 [1,0] [2,0] [3,1] [3,2] 上入度、队列与 order 变化的逐步演示" %}
+
 **DFS 三色法**（面试常要求第二种）：白 = 未访问，灰 = 在当前递归栈上，黑 = 已完成。DFS 时遇到灰色节点就是环。拓扑序 = 节点变黑的逆序。
 
 <div class="code-tabs" markdown="1">
@@ -479,8 +481,8 @@ private static boolean dfs(List<List<Integer>> g, int[] color, int u) {
 flowchart TB
     A["front={hit}  back={cog}  steps=1"] --> B["扩 front：hot → front={hot}，steps=2"]
     B --> C["front 与 back 同大，扩 front：dot, lot → steps=3"]
-    C --> D["back 更小（1 个），扩 back：dog, log → back={dog,log}，steps=4"]
-    D --> E["扩 front {dot,lot}：dot→dog ∈ back → 返回 steps+1 = 5"]
+    C --> D["back 更小（1 个），交换后扩 {cog}：cog 还在 words 里，连同 dog, log 一起进 → {cog,dog,log}，steps=4"]
+    D --> E["{dot,lot} 更小，再交换，扩 {dot,lot}：dot→dog ∈ back → 返回 steps+1 = 5"]
 ```
 
 <div class="code-tabs" markdown="1">
@@ -648,6 +650,10 @@ static int networkDelayTime(int[][] times, int n, int k) {
 }
 ```
 </div>
+
+用 4 个点的小图走一遍：边 1→2(4)、1→3(1)、3→2(2)、2→4(1)、3→4(5)，从 1 出发。`dist[2]` 和 `dist[4]` 各被改小一次，堆里留下 `(4, 2)` 和 `(6, 4)` 两个过期条目，弹出时都走 `continue`。
+
+{% include anim.html name="coding-interview-graph-bfs-dfs-topological-union-find-dijkstra-steps" title="LC 743 Dijkstra 堆与 dist 变化的逐步演示：两个过期条目被跳过（4 个点、5 条边）" %}
 
 **追问**：*为什么 Dijkstra 不能有负权*——弹出即定终值的性质依赖"再走一步不会更短"。*K 站中转内最便宜（LC 787）*——Bellman-Ford 松弛 $$k+1$$ 轮，或 BFS 按层带 `(cost)`。*概率最大的路径（LC 1514）*——乘法权重取最大，堆改成最大堆。*网格最小体力（LC 1631）*——权是路径上的最大边差，Dijkstra 变体或二分 + BFS。
 

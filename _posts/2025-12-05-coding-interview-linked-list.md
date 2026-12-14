@@ -286,6 +286,8 @@ static ListNode reverseKGroup(ListNode head, int k) {
 ```
 </div>
 
+{% include anim.html name="coding-interview-linked-list-reverse-k-steps" title="LC 25 以 k = 2 翻转 1 → 2 → 3 → 4 → 5 时逐次改 next 指针的逐步演示" %}
+
 把 `prev` 初值设为 `group_next` 而不是 `None` 是这段代码不失控的关键：反转后不需要再找组尾去接下一组。
 
 **追问**：*递归写法*——反转前 $$k$$ 个后递归处理剩下的，代码更短但 $$O(n/k)$$ 栈。*不足 $$k$$ 也反转*——去掉探测步骤。*两两交换（LC 24）*——$$k = 2$$ 的特例。
