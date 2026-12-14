@@ -111,6 +111,26 @@ flowchart TB
 
 <!-- v -->
 
+### 树上验证：兄弟累加 p 与 coin 比，拒绝的格子在残差里清零
+
+![树状草稿的逐层验证：兄弟累加目标概率与 coin 比较，拒绝格子清零后从残差补一个 token](/img/in-post/speculative-decoding-drafters-acceptance-and-trees-tree-verify-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /speculative-decoding-drafters-acceptance-and-trees.html 四.3，原文里这张图可以逐步播放。SGLang v0.5.11 `tree_speculative_sampling_target_only`：draft_probs 初始全 0，候选当作确定性 top-k，同层兄弟按 next_sibling 依次累加目标概率和父节点的 coin 比。根下 A 累计 0.30 < 0.62 拒，B 累计 0.75 ≥ 0.62 接受；B 下 B1 0.80 ≥ 0.35 接受；B1 下 B1a 0.20 < 0.70 拒且无兄弟，accept_token_num = 2。B1 那一行 relu(p − draft_probs) 剩 C 0.55、D 0.25，和 0.80；新 coin 0.40 × 0.80 = 0.32，补出 C。
+</aside>
+
+<!-- v -->
+
+### EAGLE-2 建树：逐步展开前沿，全局取 top-(N − 1)
+
+![EAGLE-2 动态草稿树：逐步展开前沿、按路径概率乘积打分，全局取 top-8 后按下标排序建树](/img/in-post/speculative-decoding-drafters-acceptance-and-trees-eagle2-tree-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /speculative-decoding-drafters-acceptance-and-trees.html 五.3，原文里这张图可以逐步播放。topk = 2、3 步、num_draft_tokens = 9：第 1 步 A 0.50、B 0.40；第 2 步 A1 0.30、A2 0.14、B1 0.32、B2 0.04，前沿 B1、A1；第 3 步 B1a 0.16、B1b 0.064、A1a 0.15、A1b 0.12。10 个分数取 top-8，B1b、B2 落选；没展开的 A2 凭 0.14 入选。按下标排序得 A、B、A1、A2、B1、B1a、A1a、A1b。源码 SGLang v0.5.11 spec_utils.py `select_top_k_tokens`、eagle_utils.py `organize_draft_results`。
+</aside>
+
+<!-- v -->
+
 
 ### 常见误区
 

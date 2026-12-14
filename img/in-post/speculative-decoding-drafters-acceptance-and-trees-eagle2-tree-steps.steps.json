@@ -1,0 +1,185 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "caption": "上一轮最后接受的 token 是根。草稿模型在根上给 top-2：A 0.50、B 0.40，第 1 步的分数就是概率，两个都是前沿。",
+   "code": "scores = topk_p  # shape: (b, topk)",
+   "show": [
+    "s-A",
+    "s-B"
+   ]
+  },
+  {
+   "caption": "草稿对前沿 A、B 各跑一次，各给 top-2 孩子；孩子分数 = 父分数 × q：A1 = 0.50 × 0.60 = 0.30，A2 = 0.14，B1 = 0.40 × 0.80 = 0.32，B2 = 0.04。",
+   "code": "scores.unsqueeze(2), topk_p.reshape(-1, topk, topk)",
+   "show": [
+    "s-A1",
+    "s-A2",
+    "s-B1",
+    "s-B2"
+   ],
+   "merge": {
+    "s-A1": [
+     "s-A"
+    ],
+    "s-A2": [
+     "s-A"
+    ],
+    "s-B1": [
+     "s-B"
+    ],
+    "s-B2": [
+     "s-B"
+    ]
+   }
+  },
+  {
+   "caption": "在这 4 个孩子里取分数最大的 2 个当新前沿：B1 0.32、A1 0.30。A2、B2 不再展开，但分数留在 score_list 里。",
+   "code": "topk_cs_p, topk_cs_index = fast_topk(",
+   "show": [
+    "f-B1",
+    "f-A1"
+   ],
+   "move": {
+    "f-B1": "s-B1",
+    "f-A1": "s-A1"
+   }
+  },
+  {
+   "caption": "前沿按分数排，先 B1 后 A1：B1a = 0.32 × 0.50 = 0.16，B1b = 0.064，A1a = 0.30 × 0.50 = 0.15，A1b = 0.12。这是最后一步（speculative_num_steps = 3），选完不再跑草稿前向。",
+   "code": "expand_scores = torch.mul(",
+   "show": [
+    "s-B1a",
+    "s-B1b",
+    "s-A1a",
+    "s-A1b"
+   ],
+   "merge": {
+    "s-B1a": [
+     "f-B1"
+    ],
+    "s-B1b": [
+     "f-B1"
+    ],
+    "s-A1a": [
+     "f-A1"
+    ],
+    "s-A1b": [
+     "f-A1"
+    ]
+   }
+  },
+  {
+   "caption": "三步打过分的节点按顺序拼成 score_list：2 + 4 + 4 = 10 个，下标 0–9。",
+   "code": "score_list = torch.cat(score_list, dim=1).flatten(1)",
+   "show": [
+    "l-0",
+    "l-1",
+    "l-2",
+    "l-3",
+    "l-4",
+    "l-5",
+    "l-6",
+    "l-7",
+    "l-8",
+    "l-9"
+   ],
+   "move": {
+    "l-0": "s-A",
+    "l-1": "s-B",
+    "l-2": "s-A1",
+    "l-3": "s-A2",
+    "l-4": "s-B1",
+    "l-5": "s-B2",
+    "l-6": "s-B1a",
+    "l-7": "s-B1b",
+    "l-8": "s-A1a",
+    "l-9": "s-A1b"
+   }
+  },
+  {
+   "caption": "全局取 top-(num_draft_tokens − 1) = top-8：A、B、B1、A1、B1a、A1a、A2、A1b 入选，B1b 0.064、B2 0.04 落选。父节点的分数不小于孩子，选中的孩子的父节点一定也被选中。",
+   "code": "top_scores = torch.topk(score_list, num_draft_token - 1, dim=-1)",
+   "show": [
+    "t-0",
+    "t-1",
+    "t-4",
+    "t-2",
+    "t-6",
+    "t-8",
+    "t-3",
+    "t-9",
+    "t-7",
+    "t-5"
+   ],
+   "move": {
+    "t-0": "l-0",
+    "t-1": "l-1",
+    "t-4": "l-4",
+    "t-2": "l-2",
+    "t-6": "l-6",
+    "t-8": "l-8",
+    "t-3": "l-3",
+    "t-9": "l-9",
+    "t-7": "l-7",
+    "t-5": "l-5"
+   }
+  },
+  {
+   "caption": "入选下标按大小排序：0、1、2、3、4、6、8、9，父节点排在孩子前面。draft_tokens = A、B、A1、A2、B1、B1a、A1a、A1b，接在根后面占位置 1–8。",
+   "code": "top_scores_index = torch.sort(top_scores_index).values",
+   "show": [
+    "o-0",
+    "o-1",
+    "o-2",
+    "o-3",
+    "o-4",
+    "o-6",
+    "o-8",
+    "o-9"
+   ],
+   "move": {
+    "o-0": "t-0",
+    "o-1": "t-1",
+    "o-2": "t-2",
+    "o-3": "t-3",
+    "o-4": "t-4",
+    "o-6": "t-6",
+    "o-8": "t-8",
+    "o-9": "t-9"
+   }
+  },
+  {
+   "caption": "build_tree_kernel_efficient 按父子关系把 8 个节点挂到根下，串成 retrive_next_token / retrive_next_sibling；同一父节点的孩子按下标排，也就是草稿分数高的先验。",
+   "code": "retrive_next_token[bid * draft_token_num + parent_position] = i;",
+   "show": [
+    "e-A",
+    "e-B",
+    "e-A1",
+    "e-A2",
+    "e-B1",
+    "e-B1a",
+    "e-A1a",
+    "e-A1b",
+    "n-A",
+    "n-B",
+    "n-A1",
+    "n-A2",
+    "n-B1",
+    "n-B1a",
+    "n-A1a",
+    "n-A1b"
+   ],
+   "move": {
+    "n-A": "o-0",
+    "n-B": "o-1",
+    "n-A1": "o-2",
+    "n-A2": "o-3",
+    "n-B1": "o-4",
+    "n-B1a": "o-6",
+    "n-A1a": "o-8",
+    "n-A1b": "o-9"
+   }
+  }
+ ]
+}

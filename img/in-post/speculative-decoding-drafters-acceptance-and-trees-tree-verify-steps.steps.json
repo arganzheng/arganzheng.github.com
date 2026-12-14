@@ -1,0 +1,185 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "caption": "验证前向一次给树上每个节点一行目标分布 target_probs；uniform_samples 每个节点一个 coin；draft_probs 全 0。验证从根那一行开始，prob_acc = 0。",
+   "code": "draft_probs = torch.zeros(",
+   "show": [
+    "co-根",
+    "p-根-0",
+    "d0-根-0",
+    "p-根-1",
+    "d0-根-1",
+    "p-根-2",
+    "d0-根-2",
+    "co-B",
+    "p-B-0",
+    "d0-B-0",
+    "p-B-1",
+    "d0-B-1",
+    "co-B1",
+    "p-B1-0",
+    "d0-B1-0",
+    "p-B1-1",
+    "d0-B1-1",
+    "p-B1-2",
+    "d0-B1-2",
+    "d0t-根-0",
+    "d0t-根-1",
+    "d0t-根-2",
+    "d0t-B-0",
+    "d0t-B-1",
+    "d0t-B1-0",
+    "d0t-B1-1",
+    "d0t-B1-2"
+   ]
+  },
+  {
+   "caption": "next_token[0] = 1，先看 A：prob_acc = 0.30 < coin 0.62，拒绝。把 A 的 p 写进 draft_probs[根]，残差里这一格就清零；沿 next_sibling[1] = 2 去 B。",
+   "code": "draft_probs[cur_prob_offset + draft_token_id] = target_probs[cur_prob_offset + draft_token_id];",
+   "show": [
+    "j-A",
+    "nv-A",
+    "d-根-0",
+    "dt-根-0"
+   ],
+   "move": {
+    "d-根-0": "p-根-0"
+   },
+   "merge": {
+    "j-A": [
+     "nd-A",
+     "p-根-0",
+     "co-根"
+    ]
+   }
+  },
+  {
+   "caption": "B：prob_acc 接着累加到 0.75 ≥ 0.62，接受。等于用这个 coin 按兄弟顺序从 p 里抽：A 占 [0, 0.30)，B 占 [0.30, 0.75)，接受 B 的概率就是 p(B) = 0.45。草稿概率 q 不参与：SGLang 把候选当作确定性 top-k（draft_probs 初始全 0）；正文的 min(1, p/q) + 残差是候选按 q 独立采样时的形式。",
+   "code": "if (coin <= prob_acc / threshold_acc || target_prob_single >= threshold_single) {",
+   "show": [
+    "j-B",
+    "nv-B"
+   ],
+   "merge": {
+    "j-B": [
+     "nd-B",
+     "p-根-1",
+     "co-根",
+     "j-A"
+    ]
+   }
+  },
+  {
+   "caption": "进入 B：prob_acc 清零，换成 B 那一行的 p 和 B 的 coin 0.35。B1 的 p = 0.80 ≥ 0.35，接受。根那一行 draft_probs 里的 A 不再用到：只有某层兄弟全拒时，残差才在那一行上算。",
+   "code": "coin = uniform_samples[bx * num_draft_tokens + cur_index];",
+   "show": [
+    "j-B1",
+    "nv-B1"
+   ],
+   "merge": {
+    "j-B1": [
+     "nd-B1",
+     "p-B-0",
+     "co-B"
+    ]
+   }
+  },
+  {
+   "caption": "进入 B1：B1a 的 p = 0.20 < coin 0.70，拒绝，写进 draft_probs[B1]；next_sibling = −1，没有别的兄弟，循环停下。接受了 B、B1，accept_token_num = 2。",
+   "code": "cur_index = retrive_next_sibling[bx * num_draft_tokens + cur_index];",
+   "show": [
+    "j-B1a",
+    "nv-B1a",
+    "d-B1-0",
+    "dt-B1-0",
+    "j-stop"
+   ],
+   "move": {
+    "d-B1-0": "p-B1-0"
+   },
+   "merge": {
+    "j-B1a": [
+     "nd-B1a",
+     "p-B1-0",
+     "co-B1"
+    ],
+    "j-stop": [
+     "nd-B1a",
+     "ar-next_sibling-6"
+    ]
+   }
+  },
+  {
+   "caption": "在停下的 B1 那一行算 relu(target_probs − draft_probs)：B1a 被清零，剩 C 0.55、D 0.25，没有单独归一化。源码里 q_vec 装的是 target_probs、p_vec 装的是 draft_probs。",
+   "code": "relu_q_minus_p[j] = max(q_vec[j] - p_vec[j], DType(0));",
+   "show": [
+    "r-0",
+    "r-1",
+    "r-2"
+   ],
+   "merge": {
+    "r-0": [
+     "p-B1-0",
+     "d-B1-0"
+    ],
+    "r-1": [
+     "p-B1-1",
+     "d0-B1-1"
+    ],
+    "r-2": [
+     "p-B1-2",
+     "d0-B1-2"
+    ]
+   }
+  },
+  {
+   "caption": "残差和 0.80 由 BlockReduce 求出；补采换一个新的 coin 0.40，不复用判定时的 coin。",
+   "code": "coin = uniform_samples_for_final_sampling[bx];",
+   "show": [
+    "r-sum",
+    "co-final"
+   ],
+   "merge": {
+    "r-sum": [
+     "r-0",
+     "r-1",
+     "r-2"
+    ]
+   }
+  },
+  {
+   "caption": "u = 0.40 × 0.80 = 0.32；按词表顺序累加残差，C 累计到 0.55 就超过 u，补出 C，等价于从 norm(残差) = (0, 0.69, 0.31) 里抽。",
+   "code": "DType u = coin * sum_relu_q_minus_p;",
+   "show": [
+    "u",
+    "pick"
+   ],
+   "merge": {
+    "u": [
+     "co-final",
+     "r-sum"
+    ],
+    "pick": [
+     "co-final",
+     "r-sum",
+     "r-1"
+    ]
+   }
+  },
+  {
+   "caption": "本轮产出 B、B1、C 三个 token：补的 C 写在最后接受的 B1 位置上。若三层都接受（accept_token_num = 3），最后一个直接从目标分布抽，不扣 draft_probs（there is no draft_probs for the bonus token）。",
+   "code": "predicts[last_accepted_retrive_idx] = sampled_id;",
+   "show": [
+    "o-0",
+    "o-1",
+    "o-2"
+   ],
+   "move": {
+    "o-0": "nv-B",
+    "o-1": "nv-B1",
+    "o-2": "pick"
+   }
+  }
+ ]
+}
