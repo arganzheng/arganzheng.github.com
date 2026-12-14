@@ -135,6 +135,40 @@ flowchart LR
 
 <!-- v -->
 
+### 契约就是参考实现：一行 4 个数走一遍
+
+![rms_norm 参考实现在一行 4 个数上的逐步结果](/img/in-post/anatomy-of-an-operator-rms-norm-toy.svg){: style="max-height: 470px"}
+
+<aside class="notes" markdown="1">
+原文 /anatomy-of-an-operator.html 三.1。x = [1, 2, 3, 4]、weight = [1, 0.5, 1.7, 1]（bf16 存成 1.703125）。唯一的规约是求均值 7.5，在 fp32 里做：bf16 逐个累加 4096 个 1 会停在 256。参考实现先舍入成 bf16 再乘 weight，第三个元素得 1.859375。
+</aside>
+
+<!-- v -->
+
+### 优先级表：合并只追加，装表遇到 native 就截断
+
+![rms_norm 的优先级表从合并到装表（H100，不开编译，部署者写了 oink,native）](/img/in-post/anatomy-of-an-operator-priority-merge.svg){: style="max-height: 470px"}
+
+<aside class="notes" markdown="1">
+原文 /anatomy-of-an-operator.html 五.2。部署者写 `oink, native`，平台默认 `vllm_c, native` 只追加没出现的 `vllm_c`；装表时 `oink` 在 H100 上 `supported` 为假被去掉，`native` 接受任何参数，放入后截断，`vllm_c` 不再看。结果只剩 `native`：写在第二位的 `native` 等于关掉了 `vllm_c`。
+</aside>
+
+<!-- v -->
+
+### 容忍度 = 允许差几个最低位
+
+![bf16 在 1.859375 附近的可表示数与 rms_norm 的容忍度带](/img/in-post/anatomy-of-an-operator-bf16-tolerance.svg){: style="max-height: 300px"}
+
+- CUDA kernel 在 fp32 里连乘 `x × 系数 × weight`、舍入一次：1.8671875
+- 参考实现先舍入再乘：1.859375，差一格（0.0078125）
+- bf16 默认 atol 1e-3、rtol 1.6e-2：允许 ±0.03075，上下各 3 格
+
+<aside class="notes" markdown="1">
+原文 /anatomy-of-an-operator.html 七.1。两个都对的实现因为舍入顺序不同差一格，容忍度按数据类型给，就是在规定允许差几个最低位。`test_impls` 对每个 `supported` 为真的 provider 跑 3 种 dtype × 6 种 token 数 × 5 种隐藏维度 × 2 种 epsilon = 180 组，做四项比对。
+</aside>
+
+<!-- v -->
+
 ### 常见误区
 
 - 「算子 = kernel」——没有契约就没法判断新实现对不对
