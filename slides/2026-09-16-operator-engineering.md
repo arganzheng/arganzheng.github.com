@@ -290,7 +290,7 @@ H100 单卡 bf16 默认一个 pass 都不开，两卡只多开 `AllReduceFusionP
 
 <aside class="notes" markdown="1">
 decode attention 的算术强度 = 4，与 batch 无关。
-两卡 all-reduce：decode 512 KiB、8K prefill 64 MiB；开编译时都融进 FlashInfer 的 `allreduce_fusion`（上限 64 MiB = 8192 token）；不开编译时 custom all-reduce（小于 8 MiB）→ 对称内存（不超过 64 MiB）→ NCCL。
+两卡 all-reduce：decode 512 KiB、8K prefill 64 MiB；融合 pass 启用且编译区间上界不超过 8192 token（64 MiB）时，匹配点走 FlashInfer 的 `allreduce_fusion`；不开编译时 custom all-reduce（小于 8 MiB）→ 对称内存（不超过 64 MiB）→ NCCL。
 </aside>
 
 <!-- v -->
@@ -561,7 +561,7 @@ decode 攒到 256 仍是 238.9，带宽受限；4 bit 权重把交叉点降到�
 
 <aside class="notes" markdown="1">
 NCCL 2.29.7（2026-02-27）经 PyTorch 2.13.0（隔 126 天）、vLLM v0.28.0（再隔 52 天）。
-归属按调用点和配置说：同一个 RMSNorm，TP=2 默认在 FlashInfer，TP=1 由 Inductor 生成，`--enforce-eager` 是 vLLM 自己的 kernel。
+归属按调用点和配置说：同一个 RMSNorm，TP=2 时，融合 pass 启用且编译区间上界不超过融合上限，匹配点才走 FlashInfer；未融合时由 Inductor 生成，`--enforce-eager` 是 vLLM 自己的 kernel。
 层间契约四种形式：精确 wheel 版本、版本范围加运行时探测、C ABI（pynccl）、算子 schema 与 Python API。Megatron-LM 120 处 `is_te_min_version`。
 `benchmark_rmsnorm.py` 有三层实现对比和 40 组形状，但缺硬件约定、阈值，不进 CI，还不是承诺。
 </aside>
@@ -595,9 +595,9 @@ Megatron 的优化器在 import 时按装了哪个包三选一：TE → Apex →
 
 <aside class="notes" markdown="1">
 玩具：两卡部分和 [1,0,1,1] + [0,1,1,1] = [1,1,2,2]，加残差 [0,1,1,2] 得 [1,2,3,4]，rstd 0.36515，bf16 输出 [0.36523, 0.73047, 1.09375, 1.46094]。
-真实规模 batch 64：带残差模式从约 3 MiB 降至 2 MiB，64 处约少读写 64 MiB。首层是无残差模式，不计入这笔估算；实际启动数看 trace。融合只在 pass 启用且编译区间符合上限时发生。
+真实规模 batch 64：带残差模式从约 3 MiB 降至 2 MiB，64 处约少读写 64 MiB。首层是无残差模式，不计入这笔估算；实际启动数看 trace。融合只在 pass 启用且编译区间上界不超过融合上限时发生。
 上限 = min(字节上限 ÷ 8 KiB, max_num_batched_tokens)：TP=2 是 8192，TP=8 是 64；只为 eps 1e-5、1e-6 注册模式。
-认错层的后果：改 vLLM csrc 的 RMSNorm kernel 在默认 TP=2 下不生效。用 VLLM_LOGGING_LEVEL=DEBUG 看 Replaced N patterns；要测引擎 kernel 用 --enforce-eager。
+认错层的后果：改 vLLM csrc 的 RMSNorm kernel 不影响 FlashInfer 的融合路径。用 VLLM_LOGGING_LEVEL=DEBUG 看 Replaced N patterns；要测引擎 kernel 用 --enforce-eager。
 </aside>
 
 <!-- v -->
@@ -1144,7 +1144,7 @@ ROCm 满足条件时 `rms_norm` 默认表是 `aiter, native`，`--enforce-eager`
 |---|---|
 | 01 · 02 | 四个 provider；不开编译 8 个 kernel / 36 B 对 1 个 / 4 B，开编译融合 7 B |
 | 04 · 05 | 训练多返回 32 KiB `rstd`；PyTorch 舍入一次，vLLM 参考实现舍入两次 |
-| 06 · 07 | TP=2 在 FlashInfer、TP=1 由 Inductor、eager 在 vLLM；该交给框架与编译器 |
+| 06 · 07 | TP=2：pass 启用且编译区间上界未超限，匹配点走 FlashInfer；未融合由 Inductor 生成，eager 走 vLLM |
 | 09 · 12 | float16 放宽到 atol 1e-2；融合变体被 Inductor 取代但还不能删 |
 | 13 · 14 | 融合 all-reduce + RMSNorm 215 天；ROCm `aiter, native`，新卡只剩 `native` |
 

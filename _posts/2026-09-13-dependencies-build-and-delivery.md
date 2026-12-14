@@ -1082,8 +1082,8 @@ flowchart LR
 | 哪一层没对上 | 症状 | 定位 | 修法 |
 |---|---|---|---|
 | 构建用的 PyTorch | CMake 打 WARNING「Pytorch version 2.13.0 expected for CUDA build, saw … instead」，构建继续 | `pip show torch` | 构建前装钉住的版本；否则编出的非 stable 扩展只能配这个版本用 |
-| CUDA 大版本 | 导入时找不到 `libcudart.so.13` | `readelf -d <.so> \| grep NEEDED` 看要的是 `.so.13` 还是 `.so.12`；`pip list \| grep nvidia-cuda-runtime` | 整套换成同一个 CUDA 大版本：CUDA 12.9 的 vLLM wheel 带 `+cu129` 后缀，在 vLLM 自己的索引上 |
-| FlashInfer 的三个包 | `import flashinfer` 抛 `RuntimeError` | `pip list \| grep flashinfer`，看三个包的版本 | 装成同一个版本；`FLASHINFER_DISABLE_VERSION_CHECK=1` 只是跳过检查 |
+| CUDA 大版本 | 导入时找不到 `libcudart.so.13` | `readelf -d <.so> | grep NEEDED` 看要的是 `.so.13` 还是 `.so.12`；`pip list | grep nvidia-cuda-runtime` | 整套换成同一个 CUDA 大版本：CUDA 12.9 的 vLLM wheel 带 `+cu129` 后缀，在 vLLM 自己的索引上 |
+| FlashInfer 的三个包 | `import flashinfer` 抛 `RuntimeError` | `pip list | grep flashinfer`，看三个包的版本 | 装成同一个版本；`FLASHINFER_DISABLE_VERSION_CHECK=1` 只是跳过检查 |
 | 构建时的 nvcc 与架构列表 | CMake 报「nvcc not found」，或「No supported CUDA architectures … Set TORCH_CUDA_ARCH_LIST for your GPU」 | `which nvcc`、`nvcc --version`、`echo $TORCH_CUDA_ARCH_LIST` | 设 `CUDA_HOME` 并把 `nvcc` 放进 `PATH`；把列表改成 `CUDA_SUPPORTED_ARCHS` 里有的架构 |
 
 Table: 版本不匹配的四种情况（vLLM v0.28.0、FlashInfer v0.6.18）

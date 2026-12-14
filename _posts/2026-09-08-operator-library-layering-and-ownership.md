@@ -262,7 +262,7 @@ Table: 各库钉住的 kernel 工具链版本
 
 回到开头的例子：vLLM v0.28.0，两块 H100，TP=2，Llama 3 8B（隐藏维度 4096），bf16。vLLM 的默认优化级别是 `-O2`：开 Inductor 编译，`custom_ops` 为 `none`（`CustomOp` 一律走 `forward_native`）。`CustomOp` 是 vLLM 里一个算子类的基类，一个类同时带两种写法：`forward_native` 用 PyTorch 原语写，交给 Inductor 融合；`forward_cuda` 调 vLLM 自己的 CUDA kernel。`custom_ops` 为 `none` 就是一律用前者。`--enforce-eager` 关掉编译，这时走后者。为了看清配置怎样改变归属，表里并列了另外两种配置：
 
-| 计算 | 默认（`-O2`，TP=2） | 默认（`-O2`），TP=1 | `--enforce-eager`，TP=2 |
+| 计算 | 默认（`-O2`，TP=2，融合 pass 启用且编译区间上界不超过融合上限） | 默认（`-O2`），TP=1 | `--enforce-eager`，TP=2 |
 |---|---|---|---|
 | 嵌入 | ATen 的 `embedding` | 同左 | 同左 |
 | 五个投影 | `F.linear` → cuBLAS | 同左 | 同左 |
@@ -276,9 +276,9 @@ Table: 各库钉住的 kernel 工具链版本
 
 Table: 一步 decode 的算子来源：三种配置（vLLM v0.28.0，H100，Llama 3 8B，bf16）
 
-把默认配置这一列的一层 decoder 按层排开，执行在四层之间来回跳：
+把表中 TP=2 且发生融合的一层 decoder 按层排开，执行在四层之间来回跳：
 
-![默认配置下一层 decoder 的 decode 步在四层之间的跳转（vLLM v0.28.0，H100，TP=2）](/img/in-post/operator-library-layering-and-ownership-decode-hops.svg)
+![融合生效时一层 decoder 的 decode 步在四层之间的跳转（vLLM v0.28.0，H100，TP=2）](/img/in-post/operator-library-layering-and-ownership-decode-hops.svg)
 
 **说明**：
 
@@ -357,7 +357,7 @@ return (
 | 4 | 2 MiB | 256 | 融合，FlashInfer | 融合，FlashInfer |
 | 8 | 0.5 MiB | 64 | 融合，FlashInfer | 不融合：all-reduce 由 vLLM 的通信层按大小另选实现，RMSNorm 由 Inductor 生成 |
 
-Table: H100 上 all-reduce 与 RMSNorm 融合的大小上限（Llama 3 8B，bf16）
+Table: H100 上 all-reduce 与 RMSNorm 融合的大小上限（Llama 3 8B，bf16，融合 pass 已启用）
 
 上限折算成 token 数，是 pass 初始化时算的：
 
@@ -391,7 +391,7 @@ flowchart TB
     O -- "否：--enforce-eager" --> E["<b>引擎专属</b><br/>• vllm_c provider<br/>• torch.ops._C.fused_add_rms_norm"]
     O -- "是" --> T{"优化级别 ≥ -O2、TP > 1 且装了 FlashInfer 吗"}
     T -- "否" --> F["<b>框架与编译器</b><br/>• native provider<br/>• Inductor 生成的 Triton kernel"]
-    T -- "是" --> M{"本批 token 数 ≤ 融合上限吗"}
+    T -- "是" --> M{"编译区间的上界 ≤ 融合上限吗"}
     M -- "否" --> F
     M -- "是" --> D["<b>独立领域库</b><br/>• FlashInfer 的 allreduce_fusion<br/>• 和前面的 all-reduce 融成一个 kernel"]
     classDef eng fill:#fde7e9,stroke:#c62828
@@ -405,10 +405,10 @@ flowchart TB
 **说明**：
 
 - 三种结果用的是同一份契约：`vllm/ir/ops/layernorm.py` 里的参考实现。变的只是哪一层的代码在执行；
-- **归属要按调用点和配置说**。「vLLM 的 RMSNorm 归谁维护」没有唯一答案；「H100、TP=2、默认配置、batch 64 时那次 RMSNorm」才有：FlashInfer 团队；
+- **归属要按调用点和配置说**。「vLLM 的 RMSNorm 归谁维护」没有唯一答案；H100、TP=2 时，要看融合 pass 是否启用、编译区间上界是否在融合上限内、调用点是否匹配；三项都满足才归 FlashInfer 团队；
 - 这也是为什么出了数值问题、性能问题，第一步总是确认那一次调用实际跑的是哪个实现：vLLM 的 `VllmIRLoweringPass` 把选中结果记在 `selected_impls` 里，`AllReduceFusionPass` 结束时在 debug 日志里记下替换了几处。怎样观测选择结果，是[《调优配置与性能回归》](/tuning-configs-and-performance-regression.html)的内容。
 
-**归属认错的后果：改了代码却没有任何效果**。一个常见的场景：kernel 团队在 vLLM 的 `csrc` 里优化了 `fused_add_rms_norm` 的 CUDA kernel，用默认配置、TP=2 起服务测性能，数字一点没变。原因要到编译后的图里找：65 处 RMSNorm 前各有一次 all-reduce。融合 pass 启用且编译区间上界不超过融合上限时，匹配到的节点由 FlashInfer 执行；超出上限时，默认的 IR 实现由 Inductor 生成。两种情况都轮不到 `vllm_c` provider。排查步骤：
+**归属认错的后果：改了代码却没有任何效果**。一个常见的场景：kernel 团队在 vLLM 的 `csrc` 里优化了 `fused_add_rms_norm` 的 CUDA kernel，用默认配置、TP=2 起服务测性能，数字一点没变。原因要到编译后的图里找：65 处 RMSNorm 前各有一次 all-reduce。融合 pass 启用且编译区间上界不超过融合上限时，匹配到的节点由 FlashInfer 执行；pass 未启用、区间超限或模式未匹配时，默认的 IR 实现由 Inductor 生成。两种情况都轮不到 `vllm_c` provider。排查步骤：
 
 1. 用 `VLLM_LOGGING_LEVEL=DEBUG`（默认是 `INFO`，`vllm/envs.py`）重启，在日志里找三行。`Flashinfer max size: 64 MB, Maximal number of tokens used by Flashinfer Allreduce Fusion: 8192` 说明融合 pass 打开了，以及它的 token 上限；`Replaced N patterns` 是 `AllReduceFusionPass` 在一张图里替换了几处；`Selected implementations: rms_norm=…` 是 `VllmIRLoweringPass` 给图里剩下的 IR 算子选了哪个 provider；
 2. 如果第一行没出现，而出现了 `AllReduce fusion pass is disabled for tp_size <= 1.` 或 `Flashinfer is not installed or comm module not found` 一类警告，说明 pass 没打开，原因就在警告里；
@@ -551,7 +551,7 @@ Table: 一个改动落在不同层时，到达 vLLM 用户的路径与等待
 
 **一个完整的判断**：vLLM v0.28.0 上线后发现，默认配置 TP=2 时某个模型的 RMSNorm 输出不对，要在两周内让用户拿到修复。
 
-1. 先按调用点定层：H100、TP=2、`-O2`、batch ≤ 8192，执行的是 FlashInfer 的 `allreduce_fusion`（第三章第 2 节），出问题的代码在独立领域库；
+1. 先按调用点定层：用 `Replaced N patterns` 和 trace 确认出问题的调用走了 FlashInfer 的 `allreduce_fusion`：H100、TP=2 的 `-O2` 配置仍须开启融合 pass、编译区间上界不超过融合上限，且该调用点匹配模式。若确认走了融合，出问题的代码在独立领域库；
 2. 正路是修 FlashInfer：FlashInfer 发版（约 2 周一版），vLLM 把 `flashinfer-python==0.6.16.post3` 改成新版本，再随 vLLM 发版（又是约 2 周）。按上表要 2 到 6 周，超过两周的期限；
 3. 所以先在引擎这一层止血：vLLM 下一版对受影响的配置关掉这个 pass（`fuse_allreduce_rms` 为假），RMSNorm 落回 Inductor 生成的实现，两周以内到用户手里；FlashInfer 修好、vLLM 改钉版本之后，再把 pass 打开。
 
@@ -1075,7 +1075,7 @@ Table: 一份可以验收的性能承诺与 benchmark_rmsnorm.py 的差距
 1. **四层按作用范围划分**：硬件厂商库（一种硬件上的全部软件）、独立领域库（多个框架与引擎）、框架与编译器（一个框架上的全部模型）、引擎专属（一个引擎）。分层看维护者、发版单位与作用范围，不看技术栈。
 2. **依赖只指向作用范围更大的层**：FlashInfer 的 kernel 核心通过 TVM FFI 导出、不包含任何 PyTorch 头文件，TE 的核心是 `extern "C"` 的 `nvte_*` 函数，框架只出现在薄薄的 Python 绑定里。
 3. **工具链与分层正交**：每层都用 CUTLASS，版本从 2025-09 的提交到 v4.6.1 各不相同；编译期消费的工具链可以各钉各的，Triton、CuTe DSL 这类运行期消费的工具链一个环境只能有一个版本。谁维护定义决定层，谁生成代码只是工具链。
-4. **归属要按调用点和配置说**：给一次调用定层，问实际代码在哪个 wheel、谁维护、几个使用方。H100、TP=2、默认 `-O2` 时，RMSNorm 和前面的 all-reduce 一起被换成 FlashInfer 的融合 kernel；TP=1 时由 Inductor 生成；`--enforce-eager` 时是 vLLM 自己的 kernel。认错了层，改的代码不生效，报的问题找错团队。
+4. **归属要按调用点和配置说**：给一次调用定层，问实际代码在哪个 wheel、谁维护、几个使用方。H100、TP=2、默认 `-O2` 时，若融合 pass 启用且编译区间上界不超过融合上限，匹配的 RMSNorm 和前面的 all-reduce 一起被换成 FlashInfer 的融合 kernel；未融合时，RMSNorm 由 Inductor 生成；`--enforce-eager` 时是 vLLM 自己的 kernel。认错了层，改的代码不生效，报的问题找错团队。
 5. **发版越往下越慢**：NCCL 约 16 周、PyTorch 约 8 周、TE 约 4.5 周、FlashInfer 与两个引擎约 2 周。下层版本到引擎的延迟是沿途钉版本延迟之和，vLLM v0.28.0 默认的 NCCL 2.29.7 已发布 178 天。
 6. **层间契约有四种形式**：精确的 wheel 版本、版本范围加运行时探测、C ABI、算子 schema 与 Python API。厂商库版本由框架用 `==` 拥有，领域库只能在运行时探测；把 NCCL 下限写进 FlashInfer 的安装依赖，pip 会把 `torch` 换成 CPU 版。契约越松越要靠测试补。
 7. **承诺签在契约层**：正确性基准是 PyTorch 原生实现，性能承诺是契约层上固定硬件、固定形状、带阈值、自动执行的基准；vLLM 的 `benchmark_rmsnorm.py` 有形状集合和三层实现的对比，但没有阈值、不进 CI，还不是承诺。
@@ -1092,7 +1092,7 @@ Table: 一份可以验收的性能承诺与 benchmark_rmsnorm.py 的差距
 1. vLLM v0.28.0、两块 H100、TP=2、默认配置下做 decode，`post_attention_layernorm` 这次 RMSNorm 实际由哪一层的代码执行？改成 `--enforce-eager` 呢？
 
    <details markdown="1"><summary>答案</summary>
-   默认配置下由独立领域库执行：`-O2` 打开了 `AllReduceFusionPass`（TP > 1、H100、装了 FlashInfer），它把 o_proj 之后的 all-reduce 和这次加残差的 RMSNorm 一起换成 FlashInfer 的 `allreduce_fusion`。`--enforce-eager` 时不编译，这个 pass 不存在，all-reduce 走 vLLM 的 custom all-reduce，RMSNorm 由 `vllm_c` provider 调 `torch.ops._C.fused_add_rms_norm`，都在引擎专属层。
+   编译时若 `AllReduceFusionPass` 已启用，且编译区间上界不超过融合上限，匹配的 o_proj 后 all-reduce 与带残差 RMSNorm 一起换成 FlashInfer 的 `allreduce_fusion`（独立领域库）；否则 RMSNorm 由 Inductor 生成。`--enforce-eager` 时不编译，这个 pass 不存在，all-reduce 走 vLLM 的 custom all-reduce，RMSNorm 由 `vllm_c` provider 调 `torch.ops._C.fused_add_rms_norm`，都在引擎专属层。
    </details>
 
 2. 同样的模型改用 TP=8，batch 128 的 decode 步里，all-reduce 后面那次 RMSNorm 由谁执行？为什么和 batch 64 不同？
@@ -1140,12 +1140,12 @@ Table: 一份可以验收的性能承诺与 benchmark_rmsnorm.py 的差距
 9. 一个 kernel 团队在 vLLM v0.28.0 的 `csrc` 里把 `fused_add_rms_norm` 优化快了一倍，用两块 H100、TP=2、默认配置、batch 64 测端到端性能，数字没变。为什么？怎么确认、怎么测到自己的 kernel？
 
    <details markdown="1"><summary>答案</summary>
-   这个配置下有 64 处带残差和 1 处无残差的潜在匹配点。batch 64 在融合上限内；pass 启用时，匹配到的节点走 FlashInfer，未匹配的 RMSNorm 仍由 Inductor 生成。用 `VLLM_LOGGING_LEVEL=DEBUG` 启动，日志里有 `Flashinfer max size: 64 MB, Maximal number of tokens used by Flashinfer Allreduce Fusion: 8192` 和 `Replaced N patterns`。要测自己的 kernel，加 `--enforce-eager`（不编译，走 `vllm_c` provider），只用 `--compilation-config '{"pass_config": {"fuse_allreduce_rms": false}}'` 关掉这个 pass 不够：编译还开着，RMSNorm 由 Inductor 生成，仍然测不到 `csrc` 里的 kernel。
+   这个配置下有 64 处带残差和 1 处无残差的潜在匹配点。pass 启用且 batch 64 所在编译区间的上界不超过融合上限时，匹配到的节点走 FlashInfer，未匹配的 RMSNorm 仍由 Inductor 生成。用 `VLLM_LOGGING_LEVEL=DEBUG` 启动，日志里有 `Flashinfer max size: 64 MB, Maximal number of tokens used by Flashinfer Allreduce Fusion: 8192` 和 `Replaced N patterns`。要测自己的 kernel，加 `--enforce-eager`（不编译，走 `vllm_c` provider），只用 `--compilation-config '{"pass_config": {"fuse_allreduce_rms": false}}'` 关掉这个 pass 不够：编译还开着，RMSNorm 由 Inductor 生成，仍然测不到 `csrc` 里的 kernel。
    </details>
 
 [^q0]: 四层，按作用范围从大到小：硬件厂商库（cuBLAS、cuDNN、NCCL，NVIDIA 维护，NCCL 约 16 周一个小版本，二进制交付）；独立领域库（FlashInfer、FlashAttention、DeepGEMM、TE，领域团队或社区维护，FlashInfer 约 2 周、TE 约 4.5 周一版，自己的 wheel 或被上层按 commit 编进二进制）；框架与编译器（PyTorch 的 ATen、SDPA、FlexAttention、Inductor，PyTorch 团队维护，约 8 周一版）；引擎专属（vLLM 的 `csrc`、SGLang 的 `sglang-kernel`、Megatron-LM 的 `fusions`，随引擎约 2 周一版）。写 kernel 的工具链（CUTLASS、Triton、CuTe DSL）与分层正交。依赖只指向作用范围更大的层。契约按边界签成不同形式：厂商库与框架之间是 C ABI 加精确的 wheel 版本（PyTorch 钉 `nvidia-nccl-cu13==2.29.7`）；领域库与上层之间是 Python API 加版本约束（vLLM 钉 `flashinfer-python==0.6.16.post3`，Megatron-LM 用 120 处 `is_te_min_version` 探测）；框架与引擎之间是精确的 `torch==` 加算子 schema 与 stable ABI 审计。正确性与性能的承诺签在算子契约这一层。详见[第二章](#二四层与正交的工具链)、[第四章](#四各层的维护者与发版节奏)、[第五章](#五层间的契约签成什么形式)。
 
-[^q1]: 推理表（vLLM v0.28.0，H100，默认 `-O2`，TP=2）：投影的 cuBLAS、logits 汇集的 NCCL 属厂商库（NVIDIA）；attention 的 FlashAttention 分支（vLLM 组织维护、随 vLLM wheel 交付）、all-reduce 连同加残差和 RMSNorm 的 FlashInfer 融合 kernel、FlashInfer 的 top-k / top-p 采样属独立领域库；嵌入的 ATen kernel、Inductor 生成的 RoPE 与 SiluAndMul 属框架与编译器（PyTorch）；KV 写入 `reshape_and_cache_flash` 属引擎专属（vLLM）。`--enforce-eager` 时 RoPE、RMSNorm、SiluAndMul 与 all-reduce 都换成 vLLM 自己的 kernel；TP=1 时没有 all-reduce，RMSNorm 由 Inductor 生成。训练表：torchtitan 的归一化、attention、激活、损失、优化器都在框架层，投影与通信在厂商层；Megatron-LM 的归一化加投影、attention、优化器前两级（TE、Apex）在领域库，`swiglu` 与 `fused_vocab_parallel_cross_entropy` 在引擎专属层，通信在厂商层。详见[第三章](#三逐算子归属一步-decode-与一步训练)。
+[^q1]: 推理表（vLLM v0.28.0，H100，默认 `-O2`，TP=2，融合 pass 已启用且编译区间上界不超过融合上限）：投影的 cuBLAS、logits 汇集的 NCCL 属厂商库（NVIDIA）；attention 的 FlashAttention 分支（vLLM 组织维护、随 vLLM wheel 交付）、all-reduce 连同加残差和 RMSNorm 的 FlashInfer 融合 kernel、FlashInfer 的 top-k / top-p 采样属独立领域库；嵌入的 ATen kernel、Inductor 生成的 RoPE 与 SiluAndMul 属框架与编译器（PyTorch）；KV 写入 `reshape_and_cache_flash` 属引擎专属（vLLM）。`--enforce-eager` 时 RoPE、RMSNorm、SiluAndMul 与 all-reduce 都换成 vLLM 自己的 kernel；TP=1 时没有 all-reduce，RMSNorm 由 Inductor 生成。训练表：torchtitan 的归一化、attention、激活、损失、优化器都在框架层，投影与通信在厂商层；Megatron-LM 的归一化加投影、attention、优化器前两级（TE、Apex）在领域库，`swiglu` 与 `fused_vocab_parallel_cross_entropy` 在引擎专属层，通信在厂商层。详见[第三章](#三逐算子归属一步-decode-与一步训练)。
 
 [^q2]: 写在算子契约这一层，由框架一方持有：schema、PyTorch 原生的参考实现、按数据类型的容忍度、来自真实模型的形状集合，再加指定的硬件、性能基线与退化阈值；kernel 团队交付的任何实现都在这份契约上由测试与回归体系自动验收。不写在某个 kernel 的实现细节里，因为那样无法对比、无法自动验收、换实现就丢。vLLM v0.28.0 的 `benchmark_rmsnorm.py` 已有三层实现的对比和 40 组形状，但缺硬件约定、阈值，也不进 CI，还不构成承诺。详见[第六章](#六组织边界正确性与性能的承诺签在哪一层)。
 

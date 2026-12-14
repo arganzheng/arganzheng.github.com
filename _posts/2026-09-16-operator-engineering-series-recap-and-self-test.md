@@ -152,7 +152,7 @@ Table: 本文的章节安排
 **必记**：
 
 - 分层看维护者、发版单位、作用范围，不看技术栈；依赖只指向作用范围更大的层；CUTLASS 每层都用、各钉各的，运行期消费的 `nvidia-cutlass-dsl` 一个环境只能一个版本。
-- 归属按调用点和配置说：H100 上 TP=2 且融合 pass 启用、编译区间符合上限时，有 64 处带残差与 1 处无残差的 FlashInfer 融合候选；TP=1 由 Inductor 生成，`--enforce-eager` 则默认用 vLLM 自己的 kernel。
+- 归属按调用点和配置说：H100 上 TP=2 且融合 pass 启用、编译区间上界不超过融合上限时，有 64 处带残差与 1 处无残差的 FlashInfer 融合候选；TP=1 由 Inductor 生成，`--enforce-eager` 则默认用 vLLM 自己的 kernel。
 - NCCL 2.29.7（2026-02-27）经 PyTorch 2.13.0（隔 126 天）、vLLM v0.28.0（再隔 52 天）两次钉版本，到用户手里已发布 178 天。
 - 层间契约四种形式：精确的 wheel 版本、版本范围加运行时探测、C ABI（pynccl）、算子 schema 与 Python API。
 - `benchmark_rmsnorm.py` 有三层实现对比和 40 组形状，但缺硬件约定、阈值，不进 CI，还不是承诺。
@@ -317,7 +317,7 @@ Table: 本文的章节安排
 | decode 的投影 GEMM | `F.linear`，M = 64 时 62.7 FLOP/B，带宽受限 | 厂商库 cuBLAS：行业标准原语 | 批不变模式下非量化线性层改走 Triton persistent matmul<br/>低比特时选中 kernel 就重排权重，只能加载时选一次 | ROCm：skinny GEMM、少数形状的 AITER Triton GEMM、其余 hipBLASLt<br/>新卡：`F.linear` 落到 `aten::addmm` 的 `PrivateUse1` 实现，没有就退 CPU |
 | attention | 写进调用者预分配的 `output`<br/>按 `block_table` 读分页 KV | 领域库（vLLM 组织维护的 FlashAttention 分支）：读状态的接口能用显式参数表达 | 后端决定 KV cache 形状，构造时选一次<br/>显式指定不可用直接报错<br/>批不变要后端声明支持、KV 不切分 | 没有参考实现：插件不覆盖 `get_attn_backend_cls` 就报错 |
 | KV 写入 | `reshape_and_cache_flash` 原地写 `Tensor! key_cache`，`slot_mapping` 用 -1 跳过补齐行 | 引擎专属：八个参数六个来自 vLLM 私有结构 | 新 KV 格式随 vLLM 两周一版（存储类型 5 → 17 种） | 新卡：由插件的 attention 后端的 impl 写，插件自己的 kernel |
-| all-reduce + 加残差 + RMSNorm（TP=2） | IR 算子 `rms_norm` 的契约不变，融合由编译 pass 替换 | 领域库 FlashInfer：进程组在创建工作区时传一次，耦合被拆开 | 从接入到默认 215 天<br/>DeepSeek V3 NVFP4 出错时引擎关掉默认，靠保留的不融合路径止血 | ROCm 上 `rms_norm` 默认表把 `aiter` 排前 |
+| all-reduce + 加残差 + RMSNorm（TP=2） | IR 算子 `rms_norm` 的契约不变，只有融合 pass 启用且编译区间上界不超过融合上限，才替换匹配点 | 领域库 FlashInfer：进程组在创建工作区时传一次，耦合被拆开 | 从接入到默认 215 天<br/>DeepSeek V3 NVFP4 出错时引擎关掉默认，靠保留的不融合路径止血 | ROCm 上 `rms_norm` 默认表把 `aiter` 排前 |
 | 采样 | 「对」按分布定义，FlashInfer 只保证统计上等价 | kernel 在领域库，请求状态与回退在引擎 | 有显式 seed 的请求让整批改用 vLLM 的实现 | `TopKTopPSampler` 按平台选；新卡走 `forward_native`（`aten::topk`、`softmax`） |
 | MoE | 整层大算子，经不透明的 `moe_forward` 调用 | 框架在引擎，专家 GEMM 在领域库 | 调优文件缺失只打警告<br/>kernel 改了旧配置照样加载 | ROCm 上由 AITER 提供<br/>插件平台的未量化 MoE 一律返回 `UnquantizedMoeBackend.OOT`，交给插件 |
 | 训练的 SwiGLU | `SwiGLUFunction` 返回新张量，保存 448 MiB（FP8 保存 224 MiB） | 引擎专属（Megatron-LM 的 `fusions`），代码由 `torch.compile` 生成也不改变归属 | FP8 保存带量化误差进梯度 | — |
@@ -340,7 +340,7 @@ Table: 锚点表的八格在各部分加上的层
 | [《推理侧算子》](/inference-side-operators.html) | 一步推理里它由谁执行 | 开编译由 Inductor 生成，不开编译是 `_C.rms_norm` / `_C.fused_add_rms_norm` |
 | [《训练侧算子》](/training-side-operators.html) | 训练要为反向留什么 | `_fused_rms_norm` 多返回 32 KiB 的 `rstd` |
 | [《训练算子与推理算子的对比》](/training-vs-inference-operators.html) | 训推为什么逐位不同 | PyTorch 的 kernel 舍入一次，vLLM 的参考实现舍入两次 |
-| [《算子库的分层与归属》](/operator-library-layering-and-ownership.html) | 同一个 RMSNorm 落在三层 | TP=2 默认在 FlashInfer，TP=1 由 Inductor，eager 在 vLLM |
+| [《算子库的分层与归属》](/operator-library-layering-and-ownership.html) | 同一个 RMSNorm 落在三层 | TP=2：pass 启用且编译区间上界不超过融合上限时，匹配点走 FlashInfer；未融合由 Inductor 生成，eager 走 vLLM |
 | [《算子的放置判据》](/operator-placement-criteria.html) | 应该放在哪一层 | 交给框架与编译器 |
 | [《数值契约与训推一致》](/numerical-contracts-and-train-inference-consistency.html) | 容忍度与批不变 | float16 放宽到 atol 1e-2<br/>线程数随 token 数在 1024、256 之间换 |
 | [《算子的准入与生命周期》](/operator-admission-and-lifecycle.html) | 一个融合变体的一生 | `fused_add_rms_norm_static_fp8_quant` 被 Inductor 取代但还不能删<br/>注册矩阵写死在测试里 |
@@ -507,7 +507,7 @@ Table: 常见误区与事实
 
    <details markdown="1"><summary>答案</summary>
 
-   [《算子库的分层与归属》](/operator-library-layering-and-ownership.html)：TP=2 默认时 `AllReduceFusionPass` 把前面的 all-reduce 与加残差、RMSNorm 一起换成 FlashInfer 的 `allreduce_fusion`（领域库）；TP=1 没有 all-reduce，RMSNorm 由 Inductor 生成（框架与编译器）；`--enforce-eager` 不编译，`vllm_c` provider 调 `_C.fused_add_rms_norm`（引擎专属）。[《算子的实现路线》](/operator-implementation-routes.html)与[《算子的准入与生命周期》](/operator-admission-and-lifecycle.html)：优先级表首项不是 `native`，`enable_norm_fusion` 为真，`RMSNormQuantFusionPass` 运行，「`fused_add_rms_norm` 后接静态 FP8 量化」被换成 `fused_add_rms_norm_static_fp8_quant`；这正是它还不能删的那类配置。若模型的 `rms_norm_eps` 不是模式里注册的 1e-5、1e-6，匹配不上，退成两个 kernel、11 B / 元素，比默认还差。
+   [《算子库的分层与归属》](/operator-library-layering-and-ownership.html)：TP=2 编译时，若 `AllReduceFusionPass` 启用且编译区间上界不超过融合上限，匹配的 all-reduce、加残差和 RMSNorm 一起换成 FlashInfer 的 `allreduce_fusion`（领域库）；否则 RMSNorm 由 Inductor 生成；TP=1 没有 all-reduce，RMSNorm 由 Inductor 生成（框架与编译器）；`--enforce-eager` 不编译，`vllm_c` provider 调 `_C.fused_add_rms_norm`（引擎专属）。[《算子的实现路线》](/operator-implementation-routes.html)与[《算子的准入与生命周期》](/operator-admission-and-lifecycle.html)：优先级表首项不是 `native`，`enable_norm_fusion` 为真，`RMSNormQuantFusionPass` 运行，「`fused_add_rms_norm` 后接静态 FP8 量化」被换成 `fused_add_rms_norm_static_fp8_quant`；这正是它还不能删的那类配置。若模型的 `rms_norm_eps` 不是模式里注册的 1e-5、1e-6，匹配不上，退成两个 kernel、11 B / 元素，比默认还差。
 
    </details>
 

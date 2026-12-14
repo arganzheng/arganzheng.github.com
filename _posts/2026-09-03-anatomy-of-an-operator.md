@@ -459,9 +459,9 @@ PyTorch 的 schema 是一种描述算子签名的小语言，写成一行字符�
 | Python 参数 | schema 里的写法 | 规则 |
 |---|---|---|
 | `x: Tensor` | `Tensor x` | 张量 |
-| `weight: Tensor \| None` | `Tensor? weight` | 可以为空的类型加 `?` |
+| `weight: Tensor | None` | `Tensor? weight` | 可以为空的类型加 `?` |
 | `epsilon: float` | `float epsilon` | 浮点数 |
-| `variance_size: int \| None = None` | `SymInt? variance_size=None` | Python 的 `int` 写成 `SymInt`（可以是符号整数，编译时形状可能是符号）；默认值原样写进去 |
+| `variance_size: int | None = None` | `SymInt? variance_size=None` | Python 的 `int` 写成 `SymInt`（可以是符号整数，编译时形状可能是符号）；默认值原样写进去 |
 | 返回值 `-> Tensor` | `-> Tensor` | 一个张量输出 |
 
 Table: rms_norm 的 Python 签名与推出的 schema
