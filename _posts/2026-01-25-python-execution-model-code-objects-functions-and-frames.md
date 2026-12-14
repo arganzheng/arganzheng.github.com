@@ -252,6 +252,12 @@ CPython 3.12 的输出：
 
 四条指令：把两个局部变量压栈、做二元运算、返回。指令集会随 CPython 版本变化（3.11 起大量指令被重写以支持自适应特化），但读法是稳定的：左列是源码行号，中间是字节偏移，右边是指令名和参数。
 
+调用 `add(2, 3)` 时，这几条指令在 add 的帧里逐条执行，操作的是帧里的局部变量格子和值栈：
+
+{% include anim.html name="python-execution-model-code-objects-functions-and-frames-add-steps" title="add(2, 3) 的字节码在帧里逐条执行的逐步演示" %}
+
+每步对应的解释器源码行取自 CPython v3.12.12 的 [`Python/bytecodes.c`](https://github.com/python/cpython/blob/v3.12.12/Python/bytecodes.c) 和 [`Python/ceval.c`](https://github.com/python/cpython/blob/v3.12.12/Python/ceval.c)。
+
 code object 本身是一个普通对象，函数只是它的一个引用：
 
 ```python title='code object 是普通对象，函数只是它的引用'

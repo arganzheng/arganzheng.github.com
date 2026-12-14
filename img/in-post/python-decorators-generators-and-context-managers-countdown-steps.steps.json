@@ -1,0 +1,115 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "caption": "g = countdown(2) 照常建帧、放进参数 n = 2。生成器函数的第一条指令是 RETURN_GENERATOR，函数体一行都还没执行。",
+   "code": "localsplus[j] = x;",
+   "show": [
+    "r1",
+    "sf-1"
+   ]
+  },
+  {
+   "caption": "RETURN_GENERATOR 新建生成器对象，把帧拷进 g 的 gi_iframe，状态 FRAME_CREATED，再把原帧从线程栈上弹出，调用方拿到 g。此时 inspect 看到 GEN_CREATED {'n': 2}。",
+   "code": "_PyFrame_Copy(frame, gen_frame);",
+   "show": [
+    "r2",
+    "st-2",
+    "gf-2",
+    "v-2"
+   ],
+   "move": {
+    "gf-2": "sf-1"
+   }
+  },
+  {
+   "caption": "next(g)：gen_send_ex2 把状态改成 FRAME_EXECUTING，把 g 里的帧链到调用者之上执行（不拷贝）。while n > 0 是 2 > 0，走到 yield n。",
+   "code": "gen->gi_frame_state = FRAME_EXECUTING;",
+   "show": [
+    "r3",
+    "sf-3",
+    "st-3"
+   ],
+   "move": {
+    "sf-3": "gf-2"
+   }
+  },
+  {
+   "caption": "YIELD_VALUE：状态改成 FRAME_SUSPENDED，帧从调用链上摘下（previous 置空），值 2 交给调用方。帧还在 g 里，n 仍是 2：输出 2 {'n': 2}。",
+   "code": "gen->gi_frame_state = FRAME_SUSPENDED;",
+   "show": [
+    "r4",
+    "st-4",
+    "gf-4",
+    "v-4"
+   ],
+   "move": {
+    "gf-4": "sf-3",
+    "v-4": "sf-3"
+   }
+  },
+  {
+   "caption": "第 2 次 next(g)：同一个帧再次链上，从 yield 之后继续，执行 n -= 1 得到 1，1 > 0 成立，又走到 yield n。",
+   "code": "result = _PyEval_EvalFrame(tstate, frame, exc);",
+   "show": [
+    "r5",
+    "sf-5",
+    "st-5"
+   ],
+   "move": {
+    "sf-5": "gf-4"
+   }
+  },
+  {
+   "caption": "YIELD_VALUE 再次摘下帧，交出 1。g.gi_frame.f_locals 看到的是同一个帧里的 n = 1：输出 1 {'n': 1}。",
+   "code": "gen_frame->previous = NULL;",
+   "show": [
+    "r6",
+    "st-6",
+    "gf-6",
+    "v-6"
+   ],
+   "move": {
+    "gf-6": "sf-5",
+    "v-6": "sf-5"
+   }
+  },
+  {
+   "caption": "list(g) 继续调 next：帧第三次链上，n -= 1 得到 0，while 0 > 0 不成立，执行到函数末尾的 return None（RETURN_CONST）。",
+   "code": "gen->gi_frame_state = FRAME_EXECUTING;",
+   "show": [
+    "r7",
+    "sf-7",
+    "st-7"
+   ],
+   "move": {
+    "sf-7": "gf-6"
+   }
+  },
+  {
+   "caption": "函数体返回：帧被清理并弹出，状态置 FRAME_CLEARED，gi_frame 从此是 None。list 走的是 C 层的迭代接口，拿到「返回 NULL、没有异常」就当作耗尽；在 Python 里调 next(g) 才会看到 StopIteration。",
+   "code": "gen->gi_frame_state = FRAME_CLEARED;",
+   "show": [
+    "r8",
+    "st-8",
+    "gf-8"
+   ],
+   "move": {
+    "gf-8": "sf-7"
+   }
+  },
+  {
+   "caption": "list(g) 返回 []（前两个值已被 next 取走），g.gi_frame 是 None：输出 [] None。之后再 next(g) 不再执行任何字节码，直接 StopIteration。",
+   "code": "if (gen->gi_frame_state >= FRAME_COMPLETED) {",
+   "show": [
+    "r9",
+    "st-9",
+    "gf-9",
+    "v-9"
+   ],
+   "move": {
+    "v-9": "gf-8"
+   }
+  }
+ ]
+}

@@ -1,0 +1,87 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "caption": "模块帧执行 CALL 2：新建 add 的帧，值栈顶上的 2、3 依次放进帧的 x、y 两格（localsplus[0]、[1]），调用者值栈弹掉 NULL、add 和两个参数。",
+   "code": "localsplus[j] = x;",
+   "show": [
+    "r1",
+    "x-1",
+    "y-1",
+    "s0-1",
+    "s1-1"
+   ],
+   "move": {
+    "x-1": "c0-2",
+    "y-1": "c0-3"
+   }
+  },
+  {
+   "caption": "RESUME 是每个函数的第一条指令：检查有没有待处理的事件（信号、释放 GIL 的请求等），局部变量和值栈都不变。",
+   "code": "inst(RESUME, (--)) {",
+   "show": [
+    "r2",
+    "x-2",
+    "y-2",
+    "s0-2",
+    "s1-2"
+   ]
+  },
+  {
+   "caption": "LOAD_FAST 0：按下标 0 取局部变量 x，把 2 压到值栈顶。按下标取，不按名字查字典。",
+   "code": "value = GETLOCAL(oparg);",
+   "show": [
+    "r3",
+    "x-3",
+    "y-3",
+    "s0-3",
+    "s1-3"
+   ],
+   "move": {
+    "s0-3": "x-2"
+   }
+  },
+  {
+   "caption": "LOAD_FAST 1：取下标 1 的 y，3 压栈。值栈两格都满了，正好是 co_stacksize = 2。",
+   "code": "value = GETLOCAL(oparg);",
+   "show": [
+    "r4",
+    "x-4",
+    "y-4",
+    "s0-4",
+    "s1-4"
+   ],
+   "move": {
+    "s1-4": "y-3"
+   }
+  },
+  {
+   "caption": "BINARY_OP 0（+）：弹出 2、3，算出 2 + 3 = 5 压回栈顶。下一条在偏移 10，中间的 8 是这条指令的内联缓存。",
+   "code": "res = binary_ops[oparg](lhs, rhs);",
+   "show": [
+    "r5",
+    "x-5",
+    "y-5",
+    "s0-5",
+    "s1-5"
+   ],
+   "merge": {
+    "s0-5": [
+     "s0-4",
+     "s1-4"
+    ]
+   }
+  },
+  {
+   "caption": "RETURN_VALUE：弹出 5，清理并弹出 add 的帧，回到模块帧，把 5 压到调用者的值栈顶，模块帧接着执行 CALL 后面的指令。",
+   "code": "_PyFrame_StackPush(frame, retval);",
+   "show": [
+    "r6",
+    "c0-6"
+   ],
+   "move": {
+    "c0-6": "s0-5"
+   }
+  }
+ ]
+}

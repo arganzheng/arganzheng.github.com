@@ -66,6 +66,16 @@ flowchart TB
 补充要点：`import` 的模块写 `.pyc`，直接运行的脚本不写；函数里的全局名称在定义它的模块里查找（`__globals__`）；traceback 就是沿 `f_back` 串起来的帧链；名称是绑定到对象的标签，`is` 只用于单例。
 </aside>
 
+<!-- v -->
+
+### add(2, 3) 的字节码在帧里逐条执行
+
+![add(2, 3) 的字节码在帧里逐条执行：局部变量、值栈与调用者的值栈](/img/in-post/python-execution-model-code-objects-functions-and-frames-add-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /python-execution-model-code-objects-functions-and-frames.html 二，原文里这张图可以逐步播放。CALL 2 把调用者值栈上的 2、3 放进 add 帧的 x、y；RESUME 不改值；两条 LOAD_FAST 按下标取 x、y 压栈，值栈两格满（co_stacksize = 2）；BINARY_OP 弹出 2、3 压回 5，偏移 8 是它的内联缓存，下一条在 10；RETURN_VALUE 弹出 add 的帧，5 压到调用者的值栈。
+</aside>
+
 ---
 
 ## 02 · 作用域与闭包：名称去哪找，编译期就定了
@@ -114,6 +124,16 @@ flowchart TB
 | `sys.modules` | 每进程一份——spawn 的子进程要重新导入 |
 | 同一文件两个名字 | 执行两次，注册表重复、`isinstance` 为 `False` |
 | editable 安装 | 不复制文件，只改查找路径 |
+
+<!-- v -->
+
+### 循环导入 a ↔ b：半成品模块从哪来
+
+![循环导入 a ↔ b 的失败过程：sys.modules、a.__dict__ 与调用栈](/img/in-post/python-modules-and-the-import-system-circular-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /python-modules-and-the-import-system.html 八，原文里这张图可以逐步播放。入口是别处的 `import a`。a 先登记进 `sys.modules`（`_initializing` 为真）再执行顶层；a 第 1 行导入 b，b 同样先登记；b 第 1 行 `from a import A` 命中 `sys.modules['a']`，模块锁由本线程持有、可重入，拿到停在第 1 行的半成品 a；`a.__dict__` 里没有 A，报 `cannot import name 'A' from partially initialized module 'a'`；异常回传时先删 `sys.modules['b']`，再删 `sys.modules['a']`。
+</aside>
 
 ---
 
@@ -171,6 +191,16 @@ flowchart TB
 原文 /python-decorators-generators-and-context-managers.html。
 结论原文：装饰器在定义时执行一次、返回替代对象，靠闭包记参数、靠描述符协议对方法透明；生成器是被挂起而非销毁的帧；`with` 展开为 `__enter__` / `__exit__`。
 补充要点：用类实现的装饰器用在方法上要补 `__get__`；需要确定性清理的生成器用 `finally` 里 `close()` 或 `contextlib.closing`。原文最后一章用一个推理组件把导入、创建、调用、流式、异常五个阶段完整追踪了一遍。
+</aside>
+
+<!-- v -->
+
+### countdown(2)：同一个帧在调用栈与生成器之间来回
+
+![countdown(2) 的帧在调用栈与生成器对象之间来回](/img/in-post/python-decorators-generators-and-context-managers-countdown-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /python-decorators-generators-and-context-managers.html 三.1，原文里这张图可以逐步播放。RETURN_GENERATOR 把帧拷进 g（GEN_CREATED，n = 2），之后帧的内存一直在 g 里；每次 next 把它链到调用栈上执行，YIELD_VALUE 摘下并交出值：2（n 仍是 2）、1（n = 1）；list(g) 第三次链上，n 减到 0 后函数体返回，帧被清理，gi_frame 为 None，list 得到 []。
 </aside>
 
 ---

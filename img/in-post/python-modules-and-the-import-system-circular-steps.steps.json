@@ -1,0 +1,120 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "caption": "别处执行 import a：sys.modules 里没有 'a'，_find_and_load 取 a 的模块锁，开始查找、加载。",
+   "code": "with _ModuleLockManager(name):",
+   "show": [
+    "r1",
+    "f0-1"
+   ]
+  },
+  {
+   "caption": "建出空模块 a，先把 spec._initializing 置真，再写进 sys.modules['a']。这时 a.__dict__ 只有 __name__、__spec__ 等元数据，没有 A。",
+   "code": "sys.modules[spec.name] = module",
+   "show": [
+    "r2",
+    "ma-2",
+    "ad-2",
+    "f0-2"
+   ]
+  },
+  {
+   "caption": "exec_module 在 a.__dict__ 里执行 a 的顶层代码。第 1 行 from b import B 要导入 b，a 的帧停在这一行。",
+   "code": "spec.loader.exec_module(module)",
+   "show": [
+    "r3",
+    "ma-3",
+    "ad-3",
+    "f0-3",
+    "f1-3"
+   ]
+  },
+  {
+   "caption": "b 不在 sys.modules 里，走同一流程：建模块 b，_initializing 置真，登记 sys.modules['b']。",
+   "code": "spec._initializing = True",
+   "show": [
+    "r4",
+    "ma-4",
+    "mb-4",
+    "ad-4",
+    "f0-4",
+    "f1-4"
+   ]
+  },
+  {
+   "caption": "exec_module 执行 b 的顶层代码，第 1 行是 from a import A，先要拿到模块 a。",
+   "code": "spec.loader.exec_module(module)",
+   "show": [
+    "r5",
+    "ma-5",
+    "mb-5",
+    "ad-5",
+    "f0-5",
+    "f1-5",
+    "f2-5"
+   ]
+  },
+  {
+   "caption": "sys.modules['a'] 命中，但它的 _initializing 为真，于是去拿 a 的模块锁等它导入完。锁的持有者就是本线程，可重入，立刻拿到，返回的是还停在第 1 行的半成品 a。",
+   "code": "if self.count == [] or self.owner == tid:",
+   "show": [
+    "r6",
+    "ma-6",
+    "mb-6",
+    "ad-6",
+    "f0-6",
+    "f1-6",
+    "f2-6"
+   ],
+   "move": {
+    "f2-6": "ma-5"
+   }
+  },
+  {
+   "caption": "IMPORT_FROM 在 a 上取属性 A：a.__dict__ 里没有；再试 sys.modules['a.A'] 也没有。a 还在初始化，报 ImportError: cannot import name 'A' from partially initialized module 'a'。",
+   "code": "\"cannot import name %R from partially initialized module %R \"",
+   "show": [
+    "r7",
+    "ma-7",
+    "mb-7",
+    "ad-7",
+    "f0-7",
+    "f1-7",
+    "f2-7"
+   ],
+   "merge": {
+    "f2-7": [
+     "ad-6",
+     "f2-6"
+    ]
+   }
+  },
+  {
+   "caption": "异常让 b 的 exec_module 失败：_load_unlocked 删除 sys.modules['b'] 后重新抛出，异常落到 a 第 1 行的 from b import B。",
+   "code": "del sys.modules[spec.name]",
+   "show": [
+    "r8",
+    "ma-8",
+    "ad-8",
+    "f0-8",
+    "f1-8"
+   ],
+   "move": {
+    "f1-8": "f2-7"
+   }
+  },
+  {
+   "caption": "a 的顶层代码也因此失败，sys.modules['a'] 同样被删除。ImportError 到达 import a 那一行，两个模块都没留在 sys.modules 里。",
+   "code": "del sys.modules[spec.name]",
+   "show": [
+    "r9",
+    "ad-9",
+    "f0-9"
+   ],
+   "move": {
+    "f0-9": "f1-8"
+   }
+  }
+ ]
+}

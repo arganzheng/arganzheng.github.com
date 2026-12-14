@@ -315,6 +315,12 @@ print(list(g), g.gi_frame)                               # [] None
 
 第一次 `yield 2` 时还没执行 `n -= 1`，所以帧里仍是 `n = 2`；第二次 `next()` 才继续减到 1。正常耗尽后，生成器不再持有执行帧，`gi_frame` 变成 `None`；若此前有代码另存了帧引用，那个帧对象仍可存活。
 
+在 CPython 3.12 里，这份帧的内存就放在生成器对象里：每次 `next()` 把它接到调用栈上执行，`yield` 再把它摘下：
+
+{% include anim.html name="python-decorators-generators-and-context-managers-countdown-steps" title="countdown(2) 的帧在调用栈与生成器对象之间来回的逐步演示" %}
+
+每步对应的源码行取自 CPython v3.12.12 的 [`Python/bytecodes.c`](https://github.com/python/cpython/blob/v3.12.12/Python/bytecodes.c)、[`Objects/genobject.c`](https://github.com/python/cpython/blob/v3.12.12/Objects/genobject.c) 和 [`Python/ceval.c`](https://github.com/python/cpython/blob/v3.12.12/Python/ceval.c)。
+
 ### 2. 惰性的价值与成本
 
 生成器让"生产一个、消费一个"成为默认模式，不需要把全部结果放进内存：
