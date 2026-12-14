@@ -266,10 +266,10 @@ flowchart LR
 
 **6×6 输入上的 3×3 卷积，对应 16×36 矩阵：144 个非零元素、只有 9 个自由参数。**
 
-![卷积滑窗展开为稀疏矩阵，展示局部性与参数共享](/img/in-post/cnn-conv-as-matrix.svg){: style="max-height: 400px"}
+![3×3 核在 4×4 输入上滑过 4 个位置，展开成 4×16 稀疏矩阵](/img/in-post/cnn-from-lenet-to-resnet-and-vit-conv-matrix-steps.svg){: style="max-height: 460px"}
 
 <aside class="notes" markdown="1">
-原文：[/cnn-from-lenet-to-resnet-and-vit.html](/cnn-from-lenet-to-resnet-and-vit.html)。卷积是带局部性和参数共享约束的线性层；深度扩大感受野，残差与归一化让深层网络可训练。
+原文：[/cnn-from-lenet-to-resnet-and-vit.html](/cnn-from-lenet-to-resnet-and-vit.html)。卷积是带局部性和参数共享约束的线性层；深度扩大感受野，残差与归一化让深层网络可训练。二.2 的这张图原文里可以逐步播放：4×4 输入 1–16、3×3 核 1–9，窗口每到一个位置，核的 9 个权重填进 M 的一行（各行是第 0 行右移 0 / 1 / 4 / 5 列），9 个乘积相加得 348 / 393 / 528 / 573；M 共 64 个元素、36 个非零、9 个不同值。
 </aside>
 
 <!-- v -->
