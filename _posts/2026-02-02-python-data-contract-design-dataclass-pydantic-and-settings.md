@@ -296,7 +296,7 @@ User(id="abc", name="Bob", email="not-an-email")
 # id
 #   Input should be a valid integer, unable to parse string as an integer
 # email
-#   value is not a valid email address
+#   value is not a valid email address: ...
 ```
 
 **说明**：
@@ -374,7 +374,7 @@ except ValidationError as e:
     for err in e.errors():
         print(err["loc"], err["type"], err["msg"])
     # ('id',)    int_parsing        Input should be a valid integer...
-    # ('email',) value_error        value is not a valid email address
+    # ('email',) value_error        value is not a valid email address: ...
     # ('age',)   less_than_equal    Input should be less than or equal to 120
 ```
 
@@ -547,7 +547,7 @@ yaml.safe_dump(config.model_dump(mode="json"))
 
 前几章的契约都是某一时刻的形状。实际系统里契约一直在变：OpenAI 兼容 API 不断加字段，引擎参数改名，旧版本写下的配置文件还要被新版本读。写方和读方分属不同进程、不同团队、不同发布节奏，一次改动要让「旧写新读」和「新写旧读」两个方向都不出错。
 
-本章用一次真实的改名串起来：OpenAI Chat Completions API 把 `max_tokens` 标为废弃，改用 `max_completion_tokens`（[API 参考](https://developers.openai.com/api/reference/resources/chat)：「This value is now deprecated in favor of max_completion_tokens」）。前面的 `InferenceConfig` 也跟着改。本章代码按 Pydantic 2.12.5（2025-11-26 发布）运行，环境是 Python 3.12.16、macOS x86_64。
+本章用一次真实的改名串起来：OpenAI Chat Completions API 把 `max_tokens` 标为废弃，改用 `max_completion_tokens`（[API 参考](https://developers.openai.com/api/reference/resources/chat)：「This value is now deprecated in favor of max_completion_tokens」）。前面的 `InferenceConfig` 也跟着改。本章代码按 Pydantic 2.12.5（2025-11-26 发布）运行，环境是 Python 3.12、macOS x86_64。
 
 ### 1. 改名分三个阶段：先双读，再写新名，最后删旧名
 
@@ -597,7 +597,7 @@ print(InferenceConfig.model_json_schema()["properties"].keys())
 print(InferenceConfig.model_json_schema(mode="serialization")["properties"].keys())
 ```
 
-```text title="运行输出（Python 3.12.16，Pydantic 2.12.5）"
+```text title="运行输出（Python 3.12，Pydantic 2.12.5）"
 32 64
 {'model_name': 'llama-3', 'backend': 'cuda', 'max_completion_tokens': 64, 'temperature': 1.0}
 {'model_name': 'llama-3', 'backend': 'cuda', 'max_tokens': 64, 'temperature': 1.0}
@@ -647,7 +647,7 @@ class NewServerConfig(BaseModel):              # 新服务端：seed 有默认�
 print(NewServerConfig.model_validate({"model_name": "llama-3", "backend": "cuda"}))
 ```
 
-```text title="运行输出（Python 3.12.16，Pydantic 2.12.5）"
+```text title="运行输出（Python 3.12，Pydantic 2.12.5）"
 ignore {'model_name': 'llama-3', 'backend': 'cuda'} None
 forbid extra_forbidden ('seed',) Extra inputs are not permitted
 allow {'model_name': 'llama-3', 'backend': 'cuda', 'seed': 7} {'seed': 7}
@@ -726,7 +726,7 @@ print(limit)
 print(ChatRequest.model_json_schema()["properties"]["max_tokens"])
 ```
 
-```text title="运行输出（Python 3.12.16，Pydantic 2.12.5；第 2、3 行是 stderr）"
+```text title="运行输出（Python 3.12，Pydantic 2.12.5；第 2、3 行是 stderr）"
 validated
 deprecate.py:14: DeprecationWarning: max_tokens 已废弃，请改用 max_completion_tokens
   limit = req.max_completion_tokens or req.max_tokens   # 读旧字段时告警
@@ -784,7 +784,7 @@ for raw in ({"version": 3, "model_name": "llama-3"}, {"model_name": "llama-3"}):
         print(err["type"], err["loc"], err["msg"])
 ```
 
-```text title="运行输出（Python 3.12.16，Pydantic 2.12.5）"
+```text title="运行输出（Python 3.12，Pydantic 2.12.5）"
 version=2 model_name='llama-3' max_completion_tokens=32 seed=None
 version=2 model_name='llama-3' max_completion_tokens=64 seed=None
 union_tag_invalid () Input tag '3' found using 'version' does not match any of the expected tags: 1, 2
@@ -812,7 +812,7 @@ flowchart TB
 
 ## 六、BaseSettings：配置即契约
 
-配置是数据契约的一个特例：数据源是环境变量和 `.env` 文件，内容全是字符串，需要解析成强类型对象。`pydantic-settings` 提供的 `BaseSettings` 专门做这件事。
+配置是数据契约的一个特例：数据源是环境变量和 `.env` 文件，内容全是字符串，需要解析成强类型对象。`pydantic-settings`（本文按 v2.12.0）提供的 `BaseSettings` 专门做这件事。
 
 ### 1. 基本用法与 .env
 

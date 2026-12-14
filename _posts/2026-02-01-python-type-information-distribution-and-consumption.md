@@ -603,7 +603,7 @@ print(Node.__annotations__)
 
 from typing import get_type_hints
 print(get_type_hints(Node))
-# {'value': <class 'int'>, 'next': Node | None}   ← 已求值
+# {'value': <class 'int'>, 'next': __main__.Node | None}   ← 已求值
 ```
 
 所以框架读注解时一般走 `get_type_hints()` 或自己的等价实现，而不是裸的 `__annotations__`——这是 Pydantic、beartype 等框架的底层基础：它们在运行时读取注解，然后根据注解生成校验逻辑。
