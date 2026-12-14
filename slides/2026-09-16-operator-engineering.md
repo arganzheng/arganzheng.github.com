@@ -310,6 +310,48 @@ slot = `block_table[req, pos // 16]` × 16 + `pos % 16`，补齐行写 -1，`res
 
 <aside class="notes" markdown="1">
 原文 /inference-side-operators.html 四.3，原文里这张图可以逐步播放。位置 20、5、16 → slot 3×16+4 = 52、5×16+5 = 85、9×16+0 = 144，补齐行 -1；`reshape_and_cache_flash` 把 slot 拆回块号与偏移写入，-1 直接返回。attention 按 `block_table` 读回：A 读块 7 的 16 个和块 3 的 5 个共 21 个，B 读 6 个，C 读 16 + 1 = 17 个。
+slot 52 的元素地址：块步长 32768、slot 步长 2048、head 步长 256（K、V 拼在一起），key_dst 从第 3 × 32768 + 4 × 2048 = 106496 个元素起。
+</aside>
+
+<!-- v -->
+
+### 一层 10 个算子：两种运行方式与图的切口
+
+![一层 decoder 的 10 个算子在两种运行方式下的 kernel 与编译图的切分（vLLM v0.28.0，H100）](/img/in-post/inference-side-operators-compile-pieces.svg){: style="max-height: 470px"}
+
+<aside class="notes" markdown="1">
+原文 /inference-side-operators.html 二.3。投影、KV 写入、attention 两条路径相同；归一化、RoPE、激活不开编译是 vLLM 的 `_C` kernel，开编译由 Inductor 融成 Triton kernel。`splitting_ops` 默认含 `unified_attention_with_output` 和 `unified_kv_cache_update`，每层两刀，32 层 33 个编译段。
+</aside>
+
+<!-- v -->
+
+### decode 攒 batch：读权重的 4.48 ms 摊给更多 token
+
+![一步全部投影的时间下限随 M 的变化（Llama 3 8B，bf16，H100）](/img/in-post/inference-side-operators-batch-bound.svg){: style="max-height: 440px"}
+
+<aside class="notes" markdown="1">
+原文 /inference-side-operators.html 三.4。读 15.0 GB 权重 4.48 ms，与 M 无关；计算 2 × 7.50 B × M ÷ 989 TFLOPS。两线交于 M ≈ 295，正是 H100 的拐点。M = 64 与 128 下限都是 4.48 ms，每 token 从 70 µs 降到 35 µs；M = 512 变成 7.77 ms。
+decode 还要读 KV：64 个请求各 2048 token 时 17.2 GB，下限 9.61 ms；各 4096 时 34.4 GB，14.74 ms。
+</aside>
+
+<!-- v -->
+
+### 一次 varlen 调用算完 decode 与 prefill
+
+![一次 flash_attn_varlen_func 怎样同时算 decode 与 prefill 请求（混合 batch 示例）](/img/in-post/inference-side-operators-varlen.svg){: style="max-height: 470px"}
+
+<aside class="notes" markdown="1">
+原文 /inference-side-operators.html 四.2。query 首尾相接，`cu_seqlens_q` = [0, 1, 7, 8] 标出 A、D、B 的行；`seqused_k` = [21, 6, 6]；`block_table` = [[7, 3], [4], [5]]。D 是因果掩码下三角，decode 请求 Q 长 1。decode attention 的算术强度 = 4 × 512 FLOP ÷ 512 B = 4，与 batch 无关。
+</aside>
+
+<!-- v -->
+
+### 4 bit 权重：8 个数打包进一个 int32
+
+![8 个 bf16 权重量化成 4 bit、打包进一个 int32 与解量化（组大小 8 的玩具例子）](/img/in-post/inference-side-operators-int4-pack.svg){: style="max-height: 470px"}
+
+<aside class="notes" markdown="1">
+原文 /inference-side-operators.html 六.3。scale = 0.3105 ÷ 7，q = round(w ÷ scale)，存 q + 8（`uint4b8`），8 个 4 位数打包成 0xd58a2f7b；kernel 在寄存器里减 8 乘 scale。组大小 128 时每权重 4.125 bit，15.0 GB → 3.87 GB，读权重下限约 1.15 ms。H100 上 GPTQ 4 bit、组 128、bf16 激活选 Machete（CutlassW4A8 要 FP8 激活，被拒）。
 </aside>
 
 ---
