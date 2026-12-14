@@ -2,7 +2,7 @@
  "version": 1,
  "steps": [
   {
-   "caption": "单独跑：num_tokens = 1 < 256，block 取 1024 个线程（图里 4 个）。第 1 轮每个线程读第 threadIdx.x 格。",
+   "caption": "单独跑：num_tokens = 1 < 256，block = min(4096 / 8, 1024) = 512 个线程（图里 4 个）。第 1 轮每个线程读第 threadIdx.x 格。",
    "code": "variance += x * x;   // i = threadIdx.x, threadIdx.x + blockDim.x, …",
    "show": [
     "p4-lr0",
@@ -165,7 +165,7 @@
    }
   },
   {
-   "caption": "同一行数，262 和 260：变的只是同批里还有多少 token。批不变模式把 block 固定为 1024，两边都走左栏。",
+   "caption": "同一行数，262 和 260：变的只是同批里还有多少 token。批不变模式把上限固定为 1024（hidden 4096 时 block 恒为 512），两边都走左栏。",
    "code": "const int max_block_size = batch_invariant_launch ? 1024 : ((num_tokens < 256) ? 1024 : 256);",
    "show": [
     "cmp"

@@ -762,8 +762,18 @@ W4A16 若用反量化兜底，Llama-3-8B 线性层每个 decode 步的权重访�
 <aside class="notes" markdown="1">
 原文 /numerical-contracts-and-train-inference-consistency.html。
 三种不一致：同实现随 batch 组成、不同实现之间、精度格式。判别顺序：固定 batch → 确认精度格式 → 各自和高精度参考比，在容忍度内就是规约顺序的噪声。
-批相关来源：`rms_norm` 按 token 数选 1024 或 256 线程，Triton attention 请求少时把 KV 切 16 段，cuBLAS split-K。
+批相关来源：`rms_norm` 线程上限 1024 或 256（hidden 4096、bf16 时实际 512 或 256 个线程），Triton attention 请求少时把 KV 切 16 段，cuBLAS split-K，张量并行 4 时 all-reduce 在 1024 个 token（8 MiB）处从 custom all-reduce 换到对称内存。
 Hopper：cuBLASLt workspace 1 KiB、`CUBLAS_WORKSPACE_CONFIG=:16:8` 关 split-K；Ampere：把 `mm`、`addmm`、`matmul`、`linear` 换成 Triton persistent matmul。
+</aside>
+
+<!-- v -->
+
+### 浮点格式：每个区间只有一排等距的数
+
+![四种浮点格式的位布局与 bf16 在 256 附近的舍入](/img/in-post/numerical-contracts-and-train-inference-consistency-float-formats.svg){: style="max-height: 440px"}
+
+<aside class="notes" markdown="1">
+bf16 尾数 7 位，[256, 512) 里格宽 2，只能表示偶数；257、263 正好在两格中间，舍入到偶数变成 256、264。机器精度：fp32 1.2e-7、fp16 9.8e-4、bf16 7.8e-3、e4m3 0.125，一次舍入的最大相对误差是它的一半。
 </aside>
 
 <!-- v -->
@@ -773,7 +783,45 @@ Hopper：cuBLASLt workspace 1 KiB、`CUBLAS_WORKSPACE_CONFIG=:16:8` 关 split-K�
 ![rms_norm 按 token 数选线程数：同一行平方和的两种累加顺序](/img/in-post/numerical-contracts-and-train-inference-consistency-rmsnorm-steps.svg){: style="max-height: 420px"}
 
 <aside class="notes" markdown="1">
-原文 /numerical-contracts-and-train-inference-consistency.html 三.1，原文里这张图可以逐步播放。平方值 [256, 1 ×7]，bf16 逐次舍入：单独跑 block 1024 线程（画成 4 个），部分和 256、2、2、2 → 262；混在 300 个 token 里 block 256 线程（画成 2 个），线程 0 的三个 1 都被舍掉，256 + 4 → 260。批不变模式把 block 固定为 1024。
+原文 /numerical-contracts-and-train-inference-consistency.html 三.1，原文里这张图可以逐步播放。平方值 [256, 1 ×7]，bf16 逐次舍入：单独跑 block 512 线程（画成 4 个），部分和 256、2、2、2 → 262；混在 300 个 token 里 block 256 线程（画成 2 个），线程 0 的三个 1 都被舍掉，256 + 4 → 260。block = min(4096 / 8, 上限)，批不变模式把上限固定为 1024，hidden 4096 时恒为 512。
+</aside>
+
+<!-- v -->
+
+### MoE gate：差 fp32 一个最低位，第 8 个专家换人
+
+![路由 gate 的分数差 fp32 一个最低位，bf16 舍入后 top-8 的第 8 名换人](/img/in-post/numerical-contracts-and-train-inference-consistency-moe-flip.svg){: style="max-height: 440px"}
+
+<aside class="notes" markdown="1">
+CPU 复现：hidden 4096、64 个专家选 8 个，20 万个随机 token 里 1 个翻转。26 号专家 A 是 0x3fe97fff、B 是 0x3fe98000，B 正好在 bf16 中点上，舍入到偶数进到 1.828125。TitanRL 因此把推理侧 gate 的 bmm 换成和训练器一样的实现。
+</aside>
+
+<!-- v -->
+
+### 逐层定位：回放同一份输入，和 fp64 比
+
+![逐层定位：先用 hook 记录每个模块的输入输出，再把同一份输入回放给三份模块](/img/in-post/numerical-contracts-and-train-inference-consistency-layer-replay.svg){: style="max-height: 420px"}
+
+**端到端只看出差异从哪放大，回放才能定位到算子**
+
+<aside class="notes" markdown="1">
+4 层小模型实跑：端到端第 0 层就差 1.56e-2（舍入位置不同，不是 bug），第 2 层的 norm 跳到 1.41e-1。回放后只有推理侧 layers.2.norm 是容差的 2.303 倍（bf16 累加平方和）。vLLM 上：enforce_eager=True，llm.apply_model 挂 hook（需 VLLM_ALLOW_INSECURE_SERIALIZATION=1），VLLM_DEBUG_DUMP_PATH 导出 FX 图看实际 kernel。
+</aside>
+
+<!-- v -->
+
+### 为新算子定容差：参考要比两边都精确
+
+| 比较对象（log_softmax，词表 128256） | 最大误差 |
+|---|---:|
+| 分块 kernel 对 fp64 | 2.15e-6 |
+| PyTorch fp32 参考对 fp64 | 4.75e-5 |
+| bug：bf16 累加 / bf16 输出 | 9.9e-2 / 1.25e-1 |
+
+**拿 fp32 参考比，正确的 kernel 有 39 万个元素不过**
+
+<aside class="notes" markdown="1">
+六步：写契约 → 列误差来源 → 和更精确的参考实测 → 留余量定值 → 注入 bug 反向验证 → 写进 override_tolerance。logsumexp 的规约误差变成 logprob 的绝对误差，主要调 atol。两个办法：参考改 fp64、用默认值；或保留 fp32 参考，放宽到 atol 1e-4、rtol 0（实测最大差 4.96e-5）。Intel Mac、PyTorch 2.2.2 CPU 实测。
 </aside>
 
 <!-- v -->
@@ -790,8 +838,8 @@ Hopper：cuBLASLt workspace 1 KiB、`CUBLAS_WORKSPACE_CONFIG=:16:8` 关 split-K�
 **要哪一级由结果的使用者决定，每一级都要落成一个会失败的检查**
 
 <aside class="notes" markdown="1">
-容忍度默认表：float16 atol 1e-3、rtol 1e-3，bfloat16 rtol 1.6e-2，float8_e4m3fn 1e-1；`rms_norm` float16 放宽到 atol 1e-2、rtol 2e-3，理由（32768×16384 大形状上规约的舍入累积）写在同一个契约文件里。
-dense 模型训推之间逐 token logprob 差在 1e-4 到 1e-3。
+容忍度默认表：float16 atol 1e-3、rtol 1e-3，bfloat16 rtol 1.6e-2（约 2 个机器精度），float8_e4m3fn 1e-1；`rms_norm` float16 放宽到 atol 1e-2、rtol 2e-3，理由（32768×16384 大形状上规约的舍入累积）写在同一个契约文件里。
+dense 模型训推之间逐 token logprob 差在 1e-4 到 1e-3；FP8 权重在一个点积上差 −2.7e-2，六种分段下都一样。GSM8K 验收：0.375 − 0.08 = 0.295，1319 题至少答对 390 道。
 误区：「批不变就是确定性」——批不变更强；「两边都开了批不变，训推就逐位一致」——两边 kernel 不同，规约顺序本来就不同。
 </aside>
 
