@@ -268,6 +268,8 @@ flowchart TB
 
 Table: LC 72 编辑距离：二维表的填表过程
 
+{% include anim.html name="coding-interview-dynamic-programming-linear-and-grid-edit-steps" title="horse → ros 的编辑距离表逐格由上、左、左上三格合成的逐步演示" %}
+
 <div class="code-tabs" markdown="1">
 ```python
 def min_distance(a, b):

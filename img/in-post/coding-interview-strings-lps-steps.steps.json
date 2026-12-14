@@ -1,0 +1,123 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "caption": "lps[0] 恒为 0（单个字符没有真前缀）；k = 0 表示还没有匹配上的前缀。",
+   "code": "lps = [0] * len(pattern)",
+   "show": [
+    "lps-0"
+   ]
+  },
+  {
+   "caption": "i = 1：pattern[1] = a 与 pattern[0] = a 相等，k 加到 1，lps[1] = 1。",
+   "code": "k += 1",
+   "show": [
+    "k-0",
+    "c-0-0",
+    "n-0",
+    "lps-1"
+   ],
+   "move": {
+    "c-0-0": "p-0"
+   }
+  },
+  {
+   "caption": "i = 2：pattern[2] = b 与 pattern[1] = a 不等，k = 1 不为 0，进入 while 回退。",
+   "code": "while k and pattern[i] != pattern[k]:",
+   "show": [
+    "k-1",
+    "c-1-0",
+    "c-1-1",
+    "n-1"
+   ],
+   "move": {
+    "c-1-1": "p-1"
+   }
+  },
+  {
+   "caption": "k 退到 lps[0] = 0，pattern 再右移一格：b 与 pattern[0] = a 仍不等；k = 0，while 结束，lps[2] = 0。",
+   "code": "k = lps[k - 1]",
+   "show": [
+    "k-2",
+    "c-2-0",
+    "n-2",
+    "lps-2"
+   ],
+   "move": {
+    "k-2": "lps-0",
+    "c-2-0": "p-0"
+   }
+  },
+  {
+   "caption": "i = 3：k = 0，pattern[3] = a 与 pattern[0] = a 相等，k = 1，lps[3] = 1。",
+   "code": "if pattern[i] == pattern[k]:",
+   "show": [
+    "k-3",
+    "c-3-0",
+    "n-3",
+    "lps-3"
+   ],
+   "move": {
+    "c-3-0": "p-0"
+   }
+  },
+  {
+   "caption": "i = 4：前缀 a 已匹配（浅绿，不再比），只比 pattern[4] = a 与 pattern[1] = a：相等，k = 2，lps[4] = 2。",
+   "code": "lps[i] = k",
+   "show": [
+    "k-4",
+    "c-4-0",
+    "c-4-1",
+    "n-4",
+    "lps-4"
+   ],
+   "move": {
+    "c-4-1": "p-1"
+   }
+  },
+  {
+   "caption": "i = 5：已匹配前缀 aa，pattern[5] = a 与 pattern[2] = b 不等，进入 while 回退。",
+   "code": "while k and pattern[i] != pattern[k]:",
+   "show": [
+    "k-5",
+    "c-5-0",
+    "c-5-1",
+    "c-5-2",
+    "n-5"
+   ],
+   "move": {
+    "c-5-2": "p-2"
+   }
+  },
+  {
+   "caption": "k 退到 lps[1] = 1：aa 的真后缀 a 等于真前缀 a，这一格不用重比。pattern[5] = a 与 pattern[1] = a 相等，k = 2，lps[5] = 2。i 始终不回退。",
+   "code": "k = lps[k - 1]",
+   "show": [
+    "k-6",
+    "c-6-0",
+    "c-6-1",
+    "n-6",
+    "lps-5"
+   ],
+   "move": {
+    "k-6": "lps-1",
+    "c-6-1": "p-1"
+   }
+  },
+  {
+   "caption": "i = 6：pattern[6] = b 与 pattern[2] = b 相等，k = 3，lps[6] = 3。lps = [0, 1, 0, 1, 2, 2, 3]，共比较 8 次。",
+   "code": "k += 1",
+   "show": [
+    "k-7",
+    "c-7-0",
+    "c-7-1",
+    "c-7-2",
+    "n-7",
+    "lps-6"
+   ],
+   "move": {
+    "c-7-2": "p-2"
+   }
+  }
+ ]
+}

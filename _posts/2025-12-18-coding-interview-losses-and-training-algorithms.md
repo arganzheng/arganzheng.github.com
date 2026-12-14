@@ -125,6 +125,8 @@ def gae(rewards, values, gamma=0.99, lam=0.95):                  # values 长 T+
 
 $$A_t = \sum_{l \ge 0} (\gamma\lambda)^l \delta_{t+l}$$ 是无穷级数，但可以写成递推 $$A_t = \delta_t + \gamma\lambda A_{t+1}$$——所以**必须从轨迹末尾往前算**（$$A_T = 0$$ 或用 bootstrap）。$$\lambda = 0$$ 时 $$A_t = \delta_t$$（一步 TD：低方差高偏差）；$$\lambda = 1$$ 时 $$A_t = \sum \gamma^l r_{t+l} - V_t$$（蒙特卡洛回报：无偏高方差）。0.95 是常用折中。配套脚本把递推结果与显式级数逐项相加对拍。
 
+{% include anim.html name="coding-interview-losses-and-training-algorithms-gae-steps" title="GAE 从轨迹末尾往前递推的逐步演示（3 步轨迹，λ = 0.5）" %}
+
 ### 3. PPO clipped objective
 
 ```python

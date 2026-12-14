@@ -222,6 +222,8 @@ static String manacher(String s) {
 
 **`lps` 的含义**：`lps[i]` = `pattern[:i+1]` 的"最长真前缀等于真后缀"的长度。`aabaaab` 的 lps 是 `[0, 1, 0, 1, 2, 2, 3]`——`aabaaab` 的前缀 `aab` 等于后缀 `aab`，所以 `lps[6] = 3`。
 
+{% include anim.html name="coding-interview-strings-lps-steps" title="build_lps 填出 aabaaab 的 lps：k 的增长与回退的逐步演示" %}
+
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 480}}}%%
 %% 图：LC 28 KMP 在 aaaaab 中匹配 aab 的过程
