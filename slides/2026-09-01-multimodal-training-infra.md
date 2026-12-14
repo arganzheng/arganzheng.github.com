@@ -174,6 +174,19 @@ torchtitan 默认 `num_workers=0`，取数据在训练进程里同步做；Megat
 
 <!-- v -->
 
+### Energon 断点续训：存位置与样本键，不存样本
+
+![一个 Energon worker 读样本、存 checkpoint 与恢复的终态](/img/in-post/multimodal-training-data-pipeline-decoding-and-latent-caching-energon-resume-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /multimodal-training-data-pipeline-decoding-and-latent-caching.html 八、3，原文里这张图可以逐步播放。
+缩小为 1 个 worker、2 个活动 slice、shuffle 缓冲 3 个；真实是训练时每个 worker 同时打开 16 个 slice（`parallel_shard_iters` 默认值），Wan 配方 shuffle 缓冲 100、打包缓冲 200。
+打乱三层：slice 顺序随机、活动 slice 之间按大小加权随机交错读、shuffle 缓冲。
+checkpoint 存待开的 slice 列表、每个活动 slice 的 `SliceState`（index、current）、RNG，缓冲里只存样本键；恢复时 `worker_start()` 按键经 `.tar.idx` 重读，`encode_sample` 按调用序号重设种子，结果与不中断时相同。
+</aside>
+
+<!-- v -->
+
 ### 常见误区
 
 - 「预先算好就省算力」——只过一轮时编码算力相同，0.7 轮时多花约 12 GPU·h

@@ -183,7 +183,7 @@ Megatron-Bridge 的 Wan、FLUX 配方与 Qwen-VL 的 Energon 配方用 Megatron-
 flowchart TB
     A["<b>全局样本区间</b><br/>• 按 .info.json 的样本数把所有分片首尾相接<br/>• 例：10,968,539 个样本"]
     B["<b>平均分给全局 worker</b><br/>• 全局 worker 数 = 每 rank 的 num_workers × DP 大小<br/>• 每个 worker 拿到一段连续的样本区间"]
-    C["<b>区间切成 slice 并打乱</b><br/>• slice 内顺序读，slice 之间随机<br/>• 打乱用 worker 自己的 RNG"]
+    C["<b>区间切成 slice 并打乱</b><br/>• slice 的顺序用 worker 自己的 RNG 打乱<br/>• 同时打开 16 个 slice，每次随机挑一个读下一个样本"]
     D["<b>按 .tar.idx 的偏移读样本</b><br/>• 进 shuffle 缓冲（Wan 配方 100 个）<br/>• 从缓冲里随机取一个"]
     E["<b>task encoder 的 encode_sample</b><br/>• Wan：patchify、文本补到 512 个 token<br/>• 进打包缓冲（Wan 配方 200 个）"]
     F["<b>batch</b><br/>• 打包成一条序列交给训练步"]
@@ -197,13 +197,13 @@ flowchart TB
 **说明**：
 
 1. **分的单位是样本区间，不是分片**：一个分片可以被切给两个 worker，所以 worker 数不必整除分片数。源码注释说明了一个设计：把 rank 数除以 $$N$$、每 rank 的 worker 数乘以 $$N$$，全局 worker 数不变，切分就不变。
-2. **打乱分两层**：slice 的顺序随机，slice 里的样本再过一个 shuffle 缓冲。Megatron-Bridge 的扩散数据模块把 shuffle 缓冲设成 100、`max_samples_per_sequence=None`（不再把分片切成更小的 slice）。
+2. **打乱分三层**：slice 的顺序随机；训练时每个 worker 同时打开 16 个 slice（`parallel_shard_iters` 的默认值），每次按 slice 大小加权随机挑一个读出下一个样本，几个 slice 交错着读；读出的样本再过一个 shuffle 缓冲。Megatron-Bridge 的扩散数据模块把 shuffle 缓冲设成 100、`max_samples_per_sequence=None`（不再把分片切成更小的 slice）。
 3. **缓冲区越大，打得越散，恢复越贵**：缓冲区里的样本是读出来还没交出去的，第八章会看到它们要进 checkpoint。
 
 ### 5. 小结
 
 - WebDataset 用 tar 分片存样本，顺序读快、不能随机访问；Energon 用 `.tar.idx` 补上了按样本偏移随机访问。
-- torchtitan 按 DP rank 分分片、不打乱；Energon 把全局样本区间平均分给所有 worker，slice 顺序与 shuffle 缓冲两层打乱。
+- torchtitan 按 DP rank 分分片、不打乱；Energon 把全局样本区间平均分给所有 worker，slice 顺序、16 个 slice 交错读、shuffle 缓冲三层打乱。
 
 ## 三、解码与预处理放在 CPU 还是 GPU
 
@@ -822,9 +822,11 @@ Energon 的状态多了缓冲区。两者的结构：
 
 **说明**：
 
-1. **位置**：每个 worker 记它的 slice 顺序（`_pending_slice_indexes`，以及生成它的 RNG 状态）和正在读的 slice 读到哪个全局样本偏移（`SliceState.current`）。
+1. **位置**：每个 worker 记还没打开的 slice 顺序（`_pending_slice_indexes`）、自己的 RNG 状态（`_worker_rng`），以及同时打开的各个 slice 各自读到哪个全局样本偏移（`_active_slice_state`，训练时 16 个 `SliceState`，每个记 `index` 与 `current`）。
 2. **缓冲区只存键**：shuffle 缓冲与打包缓冲里的样本不存数据，只存 restore key（如 `("Webdataset", 全局样本序号)`）。恢复时按 `.tar.idx` 的偏移把它们一个个重新读出来，再重跑 `encode_sample`。
 3. **所以 `encode_sample` 必须对每个样本确定**：`WanTaskEncoder.encode_sample` 标了 `@stateless(restore_seeds=True)`，恢复时按样本重设随机种子。Megatron-Bridge 的 `maybe_load_dataloader_state` 的文档字符串把这条写成了前提：「Restoring is only correct when the task encoder is deterministic per sample」。
+
+{% include anim.html name="multimodal-training-data-pipeline-decoding-and-latent-caching-energon-resume-steps" title="一个 worker 读样本、存 checkpoint 与恢复的逐步演示（缩小为 1 个 worker、2 个活动 slice、shuffle 缓冲 3 个）" %}
 
 Megatron-Bridge 把这份状态存在 checkpoint 目录下：
 
@@ -835,7 +837,7 @@ flowchart TB
     S1["<b>保存：每个 DP rank 一个文件</b><br/>• 只有 tp、pp、cp 都是 0 的 rank 写<br/>• 文件：energon/iter_N/train_dataloader_dprank000.pt<br/>• energon/ 默认放在 checkpoint.save 下"]
     S2["<b>恢复：先数文件</b><br/>• 文件数 ≠ 当前 DP 大小：RuntimeError<br/>• 没有 energon/ 目录：从头读，只打日志"]
     S3["<b>恢复：每个 rank 都加载</b><br/>• TP、CP 组里每个 rank 都有自己的加载器<br/>• restore_state_rank 在 worker 启动之前调用"]
-    S4["<b>worker 启动后</b><br/>• 按键重读缓冲区里的样本，重跑 encode_sample<br/>• 从 SliceState.current 接着读"]
+    S4["<b>worker 启动后</b><br/>• 按键重读缓冲区里的样本，重跑 encode_sample<br/>• 从各活动 slice 的 SliceState.current 接着读"]
     S1 -- "训练中断" --> S2
     S2 -- "检查通过" --> S3
     S3 -- "开始迭代" --> S4
@@ -857,7 +859,7 @@ flowchart TB
 
 | | torchtitan（HF 流式） | Energon |
 |---|---|---|
-| 位置的粒度 | 分片号 + 分片内样本序号 | 全局样本偏移 |
+| 位置的粒度 | 分片号 + 分片内样本序号 | 每个活动 slice 的全局样本偏移 |
 | 回到位置 | 没有索引：从分片开头读到断点 | 按 `.tar.idx` 直接 `seek` |
 | 缓冲区 | 不打乱，没有缓冲 | 按键重读 shuffle 与打包缓冲里的样本 |
 | 改 DP 大小 | 断言失败 | `RuntimeError` |
@@ -880,7 +882,7 @@ Table: torchtitan 与 Energon 恢复数据位置的代价
 | | torchtitan v0.3.0（FLUX） | Megatron-Bridge v0.7.1（Wan） | diffusers v0.40.0（训练脚本） |
 |---|---|---|---|
 | 存储格式 | WebDataset，HF `datasets` 流式读 | WebDataset + Energon 索引（`.tar.idx`、`.nv-meta/`） | HF `datasets`（图像文件夹或 Hub 数据集） |
-| 分给各 rank | 按 DP rank 分分片，不打乱 | 全局样本区间分给全局 worker；slice 与 shuffle 缓冲两层打乱 | `accelerate` 的分布式采样器，`shuffle=True` |
+| 分给各 rank | 按 DP rank 分分片，不打乱 | 全局样本区间分给全局 worker；slice 顺序、16 个 slice 交错读、shuffle 缓冲三层打乱 | `accelerate` 的分布式采样器，`shuffle=True` |
 | 解码与预处理 | CPU 数据加载进程：丢弃短边 < 256、短边缩放、随机裁剪 | 离线：OpenCV 逐帧解码、缩放、默认居中裁剪 | CPU：缩放、随机或居中裁剪、随机翻转 |
 | 数据加载进程 | 默认 `num_workers=0` | 每 rank 16 个；TP、CP 组里每个 rank 各读一遍 | 命令行参数 `--dataloader_num_workers` |
 | 冻结编码 | 每步在训练卡上现算（T5 FSDP 分片） | 离线算好；训练时只读 | 现算；SDXL 脚本可整集预先算好，`--cache_latents` 只缓存 latent 分布 |
@@ -894,7 +896,7 @@ Table: 三个框架的数据管线对照
 
 ## 十、本文小结
 
-1. **WebDataset 用 tar 分片存样本**，顺序读快、不能随机访问；Energon 给每个 tar 建 `.tar.idx` 字节偏移索引，补上了随机访问。torchtitan 按 DP rank 分 cc12m-wds 的 2176 个分片、不打乱；Energon 把全局样本区间分给全局 worker，两层打乱。
+1. **WebDataset 用 tar 分片存样本**，顺序读快、不能随机访问；Energon 给每个 tar 建 `.tar.idx` 字节偏移索引，补上了随机访问。torchtitan 按 DP rank 分 cc12m-wds 的 2176 个分片、不打乱；Energon 把全局样本区间分给全局 worker，三层打乱。
 2. **图像在 CPU 上预处理**：torchtitan 丢掉短边小于 256 的图，短边缩放到 256 后随机裁成方块，交出 float32 的 768 KiB。**81 帧 720p 视频解码后 213.6 MiB**，VAE 编码后 9.23 MiB；冻结编码器又不要每轮重新随机时，视频的解码与编码放到离线。
 3. **数据加载进程数** $$W \ge B \cdot t_\text{cpu} / t_\text{step}$$，不够时 GPU 利用率每 $$W$$ 步掉一次底。torchtitan 默认 `num_workers=0`；Megatron-Bridge 的 Wan 在 TP、CP 组里每个 rank 各读一遍，内存是主要上限。
 4. **预先算好总是省显存和每步时间**（256² 时 T5-XXL 的 9 GiB 与每步约 0.44 s）；**算力只在数据被用一次以上时才省**，`flux_dev` 配方训 0.7 轮，预先算好全集反而多花约 12 GPU·h。
@@ -944,7 +946,7 @@ Table: 三个框架的数据管线对照
 
 [^q1]: 先问能不能离线：VAE 与文本编码器冻结、又不需要每轮重新裁剪或重采样帧时（Megatron-Bridge 的 Wan），解码与编码都放到离线，训练时只读每样本 11 MiB 的 latent 与嵌入。要在线解码时，按 $$W \ge B \cdot t_\text{cpu} / t_\text{step}$$ 算每 rank 的 worker 数，再算内存（每 worker 至少一段解码后的视频，81 帧 720p 是 213.6 MiB，乘预取深度与每节点读数据的 rank 数）；CPU 核数或内存不够时用 GPU 的 NVDEC（H100 有 7 个），代价是解出的帧占显存、编码格式受限。worker 不够时 GPU 利用率每 $$W$$ 步掉一次底。详见[第三章](#三解码与预处理放在-cpu-还是-gpu)、[第四章](#四数据加载进程要几个)。
 
-[^q2]: 要存每个 DP rank 的迭代器状态：torchtitan 存 `StatefulDataLoader` 的状态（HF 流式数据集读到第几个分片、分片里第几个样本），按 `dp_rank_k` 分键存进 DCP；Energon 存每个 worker 的 slice 顺序与 RNG、正在读的 slice 的全局样本偏移，以及 shuffle 缓冲与打包缓冲里样本的键，Megatron-Bridge 把它写到 checkpoint 目录的 `energon/iter_N/` 下，每 DP rank 一个文件。不能只存一个整数，是因为流式读取的 WebDataset 没有全局的打乱下标数组：各 rank、各 worker 读的是不同的分片或样本区间，打乱缓冲里还有读出来没交出去的样本。两者都不允许改 DP 大小后恢复；Energon 恢复时按键重读缓冲区样本并按样本重设种子，所以 task encoder 必须对每个样本确定。详见[第八章](#八断点续训的数据状态)。
+[^q2]: 要存每个 DP rank 的迭代器状态：torchtitan 存 `StatefulDataLoader` 的状态（HF 流式数据集读到第几个分片、分片里第几个样本），按 `dp_rank_k` 分键存进 DCP；Energon 存每个 worker 还没打开的 slice 顺序与 RNG、同时打开的各个 slice 各自的全局样本偏移，以及 shuffle 缓冲与打包缓冲里样本的键，Megatron-Bridge 把它写到 checkpoint 目录的 `energon/iter_N/` 下，每 DP rank 一个文件。不能只存一个整数，是因为流式读取的 WebDataset 没有全局的打乱下标数组：各 rank、各 worker 读的是不同的分片或样本区间，打乱缓冲里还有读出来没交出去的样本。两者都不允许改 DP 大小后恢复；Energon 恢复时按键重读缓冲区样本并按样本重设种子，所以 task encoder 必须对每个样本确定。详见[第八章](#八断点续训的数据状态)。
 
 [^q3]: LLM 的 `.bin` / `.idx` 能按下标随机读，是因为 token 定长、文档可以首尾相接、读到哪由一个整数决定。多模态样本是压缩过的图像或视频，长短不一，一个样本由图、caption、元数据几个文件组成，不能按字节偏移取出其中一部分；所以通用格式是 WebDataset 的 tar 分片，顺序读。要随机访问就得另建索引：Energon 的 `energon prepare` 给每个 tar 写 `.tar.idx`（每个样本起点的字节偏移），再在 `.nv-meta/` 里记每个分片的样本数与切分。详见[第二章](#二样本怎样存webdataset-分片与-energon)。
 

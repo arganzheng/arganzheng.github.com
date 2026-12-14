@@ -1,0 +1,231 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "caption": "worker 0 分到全局偏移 100–111，max_samples_per_sequence=None 时按分片边界切成 4 个 slice。用 worker 的 RNG 打乱 slice 下标得到 2、0、3、1，倒着存进 _pending_slice_indexes。",
+   "code": "res_list = rng.shuffle(list(range(num_slices)) * self.shuffle_over_epochs)",
+   "show": [
+    "ord-0",
+    "ord-1",
+    "ord-2",
+    "ord-3"
+   ],
+   "move": {
+    "ord-0": "sl-2",
+    "ord-1": "sl-0",
+    "ord-2": "sl-3",
+    "ord-3": "sl-1"
+   }
+  },
+  {
+   "caption": "从尾部 pop 出 slice 2、slice 0 放进 2 个槽（真实是 16 个），current 指向各自开头 106、100；剩下 [1, 3] 待开，_pending_slices_offset = 2。",
+   "code": "slice_index = pending_slice_indexes.pop()",
+   "show": [
+    "slot-0",
+    "slot-1",
+    "pend"
+   ],
+   "move": {
+    "slot-0": "ord-0",
+    "slot-1": "ord-1"
+   },
+   "merge": {
+    "pend": [
+     "ord-2",
+     "ord-3"
+    ]
+   }
+  },
+  {
+   "caption": "choice_idx 按 slice 大小加权在活动槽之间随机选（两个都是 3 个样本，各一半），选中槽 0：按 .tar.idx 读偏移 106，current 变成 107，样本进 shuffle 缓冲。",
+   "code": "slice_idx = self._worker_rng.choice_idx(active_slice_probs)",
+   "show": [
+    "rd-0",
+    "b-0-0"
+   ],
+   "move": {
+    "rd-0": "g-106",
+    "b-0-0": "g-106"
+   }
+  },
+  {
+   "caption": "再选中槽 1，读 100。两个 slice 交错着读，读出顺序已经不是 slice 内的顺序了。",
+   "code": "sample = self._get_sample(slice_state.current)",
+   "show": [
+    "rd-1",
+    "b-1-0",
+    "b-1-1"
+   ],
+   "move": {
+    "rd-1": "g-100",
+    "b-1-0": "b-0-0",
+    "b-1-1": "g-100"
+   }
+  },
+  {
+   "caption": "又选中槽 1，读 101。缓冲里有 106、100、101 三个，满了。",
+   "code": "if self._active_buffer.len_worker() >= self.size:",
+   "show": [
+    "rd-2",
+    "b-2-0",
+    "b-2-1",
+    "b-2-2"
+   ],
+   "move": {
+    "rd-2": "g-101",
+    "b-2-0": "b-1-0",
+    "b-2-1": "b-1-1",
+    "b-2-2": "g-101"
+   }
+  },
+  {
+   "caption": "缓冲满了才往外交：用 shuffle 缓冲自己的 RNG 随机取第 1 个，100 交出去，encode_sample 是第 0 次调用，结果交给训练（Wan 配方中间还要过打包缓冲）。",
+   "code": "pop_idx = self._worker_rng.randbelow(self._active_buffer.len_worker())",
+   "show": [
+    "enc-2"
+   ],
+   "move": {
+    "enc-2": "b-2-1"
+   }
+  },
+  {
+   "caption": "选中槽 0，读 107；槽 0 的 current 到了 108。缓冲又满：106、101、107。",
+   "code": "slice_state.current += 1",
+   "show": [
+    "rd-3",
+    "b-3-0",
+    "b-3-1",
+    "b-3-2"
+   ],
+   "move": {
+    "rd-3": "g-107",
+    "b-3-0": "b-2-0",
+    "b-3-1": "b-2-2",
+    "b-3-2": "g-107"
+   }
+  },
+  {
+   "caption": "随机取第 0 个，106 交出，encode_sample 第 1 次调用。缓冲里剩 101、107。到这里存 checkpoint。",
+   "code": "@stateless(restore_seeds=True)",
+   "show": [
+    "enc-3"
+   ],
+   "move": {
+    "enc-3": "b-3-0"
+   }
+  },
+  {
+   "caption": "存位置：待开的 slice 列表与 offset、两个活动 slice 各自的 SliceState（槽 0 读到 108、槽 1 读到 102），以及选槽用的 worker RNG。真实是 16 个 SliceState。",
+   "code": "\"_active_slice_state\",",
+   "show": [
+    "ck-pend",
+    "ck-s0",
+    "ck-s1",
+    "ck-rng"
+   ],
+   "merge": {
+    "ck-pend": [
+     "pend"
+    ],
+    "ck-s0": [
+     "slot-0",
+     "rd-0",
+     "rd-3"
+    ],
+    "ck-s1": [
+     "slot-1",
+     "rd-1",
+     "rd-2"
+    ]
+   }
+  },
+  {
+   "caption": "存缓冲：shuffle 缓冲只存 101、107 的键，不存样本数据；它自己的 RNG 与 encode_sample 的调用序号也存下。Wan 配方的打包缓冲同样只存键。",
+   "code": "_savable_fields = (\"_restore_keys\",)",
+   "show": [
+    "ck-keys",
+    "ck-sb"
+   ],
+   "merge": {
+    "ck-keys": [
+     "b-3-1",
+     "b-3-2"
+    ],
+    "ck-sb": [
+     "enc-3"
+    ]
+   }
+  },
+  {
+   "caption": "训练在读 4 之后中断，缓冲里 101、107 的数据随 worker 进程丢掉。恢复时 restore_state 把位置字段原样写回，缓冲只拿回键列表，并标记要重读。",
+   "code": "self._restore_pending = True",
+   "show": [
+    "cut",
+    "rs-1"
+   ],
+   "merge": {
+    "rs-1": [
+     "ck-pend",
+     "ck-s0",
+     "ck-s1",
+     "ck-keys"
+    ]
+   }
+  },
+  {
+   "caption": "worker 开始迭代前，worker_start() 按键调用 restore_sample，经 .tar.idx 把 101、107 重新读回缓冲。Wan 的打包缓冲里是 encode_sample 之后的样本，按键重读时当场重跑 encode_sample。",
+   "code": "self._buffer.append(self.restore_sample(restore_key))",
+   "show": [
+    "b-4-0",
+    "b-4-1",
+    "rs-2"
+   ],
+   "move": {
+    "b-4-0": "ck-keys",
+    "b-4-1": "ck-keys"
+   },
+   "merge": {
+    "rs-2": [
+     "ck-keys"
+    ]
+   }
+  },
+  {
+   "caption": "从断点接着读：RNG 也恢复了，所以和不中断时一样选中槽 1，读 102；slice 0 读完，pop 出待开的 slice 3 补进槽 1，current = 109，待开只剩 [1]。",
+   "code": "next_idx = pending_slice_indexes.pop()",
+   "show": [
+    "aft-1",
+    "aft-p",
+    "rd-4",
+    "b-5-0",
+    "b-5-1",
+    "b-5-2"
+   ],
+   "move": {
+    "rd-4": "g-102",
+    "b-5-0": "b-4-0",
+    "b-5-1": "b-4-1",
+    "b-5-2": "g-102"
+   },
+   "merge": {
+    "aft-1": [
+     "slot-1",
+     "g-102"
+    ],
+    "aft-p": [
+     "pend"
+    ]
+   }
+  },
+  {
+   "caption": "缓冲 101、107、102 满了，取出 107；encode_sample 第 2 次调用，种子由 worker 种子和调用序号 2 算出，随机裁剪等与不中断时逐位相同。所以 task encoder 必须对每个样本确定。",
+   "code": "SystemRng.seed_args(worker_seed, self.current_sample_index)",
+   "show": [
+    "enc-5"
+   ],
+   "move": {
+    "enc-5": "b-5-1"
+   }
+  }
+ ]
+}
