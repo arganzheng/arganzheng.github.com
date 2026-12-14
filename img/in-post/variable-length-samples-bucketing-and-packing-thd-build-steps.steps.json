@@ -1,0 +1,185 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "caption": "unpadded_lengths 是每行 input_ids 的元素个数：A 6、B 13、C 5。",
+   "code": "unpadded_lengths = [row[token_key].numel() for row in normalized_rows]",
+   "show": [
+    "un-A",
+    "un-B",
+    "un-C"
+   ],
+   "merge": {
+    "un-A": [
+     "r-A-tok"
+    ],
+    "un-B": [
+     "r-B-tok"
+    ],
+    "un-C": [
+     "r-C-tok"
+    ]
+   }
+  },
+  {
+   "caption": "每个样本向上取整到 pad_to_multiple_of = 4（CP = 2 时 lcm(2·CP, …) = 4）：6 → 8，13 → 16，5 → 8。节选略去的 pad_to_max_length 分支会把最后一段再补到 sequence_length；这一包对齐后正好 32，开不开都一样。",
+   "code": "padded_lengths = [_ceil_to_multiple(length, pad_to_multiple_of) for length in unpadded_lengths]",
+   "show": [
+    "pd-A",
+    "pd-B",
+    "pd-C"
+   ],
+   "merge": {
+    "pd-A": [
+     "un-A"
+    ],
+    "pd-B": [
+     "un-B"
+    ],
+    "pd-C": [
+     "un-C"
+    ]
+   }
+  },
+  {
+   "caption": "同一个循环里累加两套前缀和。A：cu_seqlens 0 + 6 = 6，cu_seqlens_padded 0 + 8 = 8。",
+   "code": "cu_seqlens.append(cu_seqlens[-1] + length)",
+   "show": [
+    "cu-1",
+    "cup-1"
+   ],
+   "merge": {
+    "cu-1": [
+     "cu-0",
+     "un-A"
+    ],
+    "cup-1": [
+     "cup-0",
+     "pd-A"
+    ]
+   }
+  },
+  {
+   "caption": "B：cu_seqlens 6 + 13 = 19，cu_seqlens_padded 8 + 16 = 24。两者的差（8 − 6 = 2、24 − 19 = 5）是累计的 padding。",
+   "code": "cu_seqlens_padded.append(cu_seqlens_padded[-1] + padded_length)",
+   "show": [
+    "cu-2",
+    "cup-2"
+   ],
+   "merge": {
+    "cu-2": [
+     "cu-1",
+     "un-B"
+    ],
+    "cup-2": [
+     "cup-1",
+     "pd-B"
+    ]
+   }
+  },
+  {
+   "caption": "C：cu_seqlens 19 + 5 = 24，cu_seqlens_padded 24 + 8 = 32 = 整包的物理长度。packed 按 32 个位置建好：input_ids 全填 pad_token_id，position_ids 全是 0。",
+   "code": "cu_seqlens_padded.append(cu_seqlens_padded[-1] + padded_length)",
+   "show": [
+    "cu-3",
+    "cup-3"
+   ],
+   "merge": {
+    "cu-3": [
+     "cu-2",
+     "un-C"
+    ],
+    "cup-3": [
+     "cup-2",
+     "pd-C"
+    ]
+   }
+  },
+  {
+   "caption": "A 从 offset 0 复制 6 个 token 和它们的 position_ids 0–5（labels、loss_mask 也一样复制）；剩下 2 个 padding 位置的编号从 A 最后一个位置 5 往后接着数：6、7。offset 前进对齐后长度 8。",
+   "code": "packed[token_key][0, offset : offset + length] = row[token_key]",
+   "show": [
+    "p-A-tok",
+    "p-A-pos",
+    "p-A-pad",
+    "off-A"
+   ],
+   "move": {
+    "p-A-tok": "r-A-tok",
+    "p-A-pos": "r-A-pos"
+   },
+   "merge": {
+    "p-A-pad": [
+     "r-A-last"
+    ],
+    "off-A": [
+     "pd-A"
+    ]
+   }
+  },
+  {
+   "caption": "B 从 offset 8 开始复制 13 个 token，position_ids 从 0 重新数到 12；3 个 padding 位置接着数 13、14、15。offset 8 + 16 = 24。",
+   "code": "start_position = row[\"position_ids\"][-1] + 1",
+   "show": [
+    "p-B-tok",
+    "p-B-pos",
+    "p-B-pad",
+    "off-B"
+   ],
+   "move": {
+    "p-B-tok": "r-B-tok",
+    "p-B-pos": "r-B-pos"
+   },
+   "merge": {
+    "p-B-pad": [
+     "r-B-last"
+    ],
+    "off-B": [
+     "pd-B"
+    ]
+   }
+  },
+  {
+   "caption": "C 从 offset 24 复制 5 个 token，padding 编号 5、6、7；offset 24 + 8 = 32。",
+   "code": "offset += padded_length",
+   "show": [
+    "p-C-tok",
+    "p-C-pos",
+    "p-C-pad",
+    "off-C"
+   ],
+   "move": {
+    "p-C-tok": "r-C-tok",
+    "p-C-pos": "r-C-pos"
+   },
+   "merge": {
+    "p-C-pad": [
+     "r-C-last"
+    ],
+    "off-C": [
+     "pd-C"
+    ]
+   }
+  },
+  {
+   "caption": "两套前缀和变成 int32 张量：cu_seqlens_q = [0, 6, 19, 24]；对齐后长度与真实长度不同，再写 cu_seqlens_q_padded = [0, 8, 24, 32]。max_seqlen_q 取对齐后最长的一段：B 的 16。",
+   "code": "packed[\"max_seqlen_q\"] = torch.tensor(max(padded_lengths), dtype=torch.int32)",
+   "show": [
+    "o-cu",
+    "o-cup",
+    "o-max"
+   ],
+   "move": {
+    "o-cu": "cu-all",
+    "o-cup": "cup-all"
+   },
+   "merge": {
+    "o-max": [
+     "pd-A",
+     "pd-B",
+     "pd-C"
+    ]
+   }
+  }
+ ]
+}

@@ -460,6 +460,8 @@ def first_fit_decreasing(seqlens, pack_size, *, item_lengths=None):
 - 8 个样本装成 3 箱，箱子的占用率合计 $$11{,}214 / (3 \times 4096) = 91\%$$；不打包而是每个样本 pad 到 4096，是 8 条序列、占用率 34%；
 - **前两箱的 token 数几乎一样（4,072 与 4,080），视觉 patch 数却是 12,288 与 8,192**，第三箱 3,062 个 token、4,096 个 patch。装箱只看 token 数，第七章会把这一列换成算量。
 
+{% include anim.html name="variable-length-samples-bucketing-and-packing-ffd-tree-steps" title="同一缓冲区的 8 个样本经 first_fit_decreasing 装箱的逐步演示：降序排好后逐个用线段树查第一个放得下的箱子（文中原数字，seq_length = 4096）" %}
+
 ### 4. Qwen3-VL 的打包
 
 `QwenVLTaskEncoder.encode_sample` 在打开 Energon 打包时，在数据加载进程里就把处理器完整跑一遍：
@@ -621,6 +623,8 @@ packed["max_seqlen_q"] = torch.tensor(max(padded_lengths), dtype=torch.int32)
 - 每个样本[从 `offset` 开始复制](#copy)，`offset` 按物理长度前进，所以样本在内存里的起点是 `cu_seqlens_padded`；
 - [padding 的位置编号](#padpos)接着该样本的最后一个位置往后数；
 - [`max_seqlen_q`](#maxlen) 是最长一段的物理长度，变长 attention kernel 用它决定分块方式与临时空间大小。
+
+{% include anim.html name="variable-length-samples-bucketing-and-packing-thd-build-steps" title="build_mcore_thd_sequence_batch_from_rows 拼包循环的逐步演示（缩小为容量 32、CP = 2，与上图同一包）" %}
 
 训练步把这些字段装进 Megatron-Core 的 `PackedSeqParams`（`qkv_format="thd"`、`cu_seqlens_q`、`cu_seqlens_kv`、两者的 `_padded` 版本、`max_seqlen_q`、`max_seqlen_kv` 等），交给 Transformer Engine 的 attention 与 RoPE kernel。
 

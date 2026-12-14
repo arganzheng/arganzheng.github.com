@@ -1,0 +1,211 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "caption": "first_fit_decreasing 先按长度从长到短排成 B、E、G、C、D、A、F、H。first_fit 建 _SegmentTree(8)：8 个叶子对应最多 8 个箱子，_tree 初值全是 0，还没开的箱子读作剩余容量 0。",
+   "code": "order = sorted(range(len(seqlens)), key=lambda i: item_lengths[i], reverse=True)",
+   "show": [
+    "so-B",
+    "so-E",
+    "so-G",
+    "so-C",
+    "so-D",
+    "so-A",
+    "so-F",
+    "so-H",
+    "t0"
+   ],
+   "move": {
+    "so-B": "in-B",
+    "so-E": "in-E",
+    "so-G": "in-G",
+    "so-C": "in-C",
+    "so-D": "in-D",
+    "so-A": "in-A",
+    "so-F": "in-F",
+    "so-H": "in-H"
+   }
+  },
+  {
+   "caption": "B 4072：根上的最大剩余容量 0 < 4072，_query 在根上就返回 −1，开着的箱子都放不下。开第 1 箱（下标 0），剩余 4096 − 4072 = 24，叶子 0 到根一路取 max 更新。",
+   "code": "remaining.append(pack_size - length)",
+   "show": [
+    "bin-0",
+    "seg-B",
+    "t1",
+    "t1-n8",
+    "q1"
+   ],
+   "move": {
+    "seg-B": "so-B"
+   },
+   "merge": {
+    "t1-n8": [
+     "so-B",
+     "t0-n8"
+    ]
+   }
+  },
+  {
+   "caption": "E 2100：根上的最大剩余容量 24 < 2100，_query 在根上就返回 −1，开着的箱子都放不下。开第 2 箱（下标 1），剩余 4096 − 2100 = 1996，叶子 1 到根一路取 max 更新。",
+   "code": "remaining.append(pack_size - length)",
+   "show": [
+    "bin-1",
+    "seg-E",
+    "t2",
+    "t2-n9",
+    "q2"
+   ],
+   "move": {
+    "seg-E": "so-E"
+   },
+   "merge": {
+    "t2-n9": [
+     "so-E",
+     "t1-n9"
+    ]
+   }
+  },
+  {
+   "caption": "G 1500：根 = 1996 → [0–3] = 1996 → [0–1] = 1996 → 叶子 0 = 24 不够 → 叶子 1 = 1996，返回 1。放进第 2 箱，剩余 1996 − 1500 = 496，叶子 1 到根重新取 max。",
+   "code": "remaining[first_bin] -= length",
+   "show": [
+    "seg-G",
+    "t3",
+    "t3-n9",
+    "q3"
+   ],
+   "move": {
+    "seg-G": "so-G"
+   },
+   "merge": {
+    "t3-n9": [
+     "so-G",
+     "t2-n9"
+    ]
+   }
+  },
+  {
+   "caption": "C 1300：根上的最大剩余容量 496 < 1300，_query 在根上就返回 −1，开着的箱子都放不下。开第 3 箱（下标 2），剩余 4096 − 1300 = 2796，叶子 2 到根一路取 max 更新。",
+   "code": "remaining.append(pack_size - length)",
+   "show": [
+    "bin-2",
+    "seg-C",
+    "t4",
+    "t4-n10",
+    "q4"
+   ],
+   "move": {
+    "seg-C": "so-C"
+   },
+   "merge": {
+    "t4-n10": [
+     "so-C",
+     "t3-n10"
+    ]
+   }
+  },
+  {
+   "caption": "D 900：根 = 2796 → [0–3] = 2796 → [0–1] = 496 不够 → [2–3] = 2796 → 叶子 2 = 2796，返回 2。放进第 3 箱，剩余 2796 − 900 = 1896，叶子 2 到根重新取 max。",
+   "code": "remaining[first_bin] -= length",
+   "show": [
+    "seg-D",
+    "t5",
+    "t5-n10",
+    "q5"
+   ],
+   "move": {
+    "seg-D": "so-D"
+   },
+   "merge": {
+    "t5-n10": [
+     "so-D",
+     "t4-n10"
+    ]
+   }
+  },
+  {
+   "caption": "A 512：根 = 1896 → [0–3] = 1896 → [0–1] = 496 不够 → [2–3] = 1896 → 叶子 2 = 1896，返回 2。放进第 3 箱，剩余 1896 − 512 = 1384，叶子 2 到根重新取 max。",
+   "code": "remaining[first_bin] -= length",
+   "show": [
+    "seg-A",
+    "t6",
+    "t6-n10",
+    "q6"
+   ],
+   "move": {
+    "seg-A": "so-A"
+   },
+   "merge": {
+    "t6-n10": [
+     "so-A",
+     "t5-n10"
+    ]
+   }
+  },
+  {
+   "caption": "F 480：根 = 1384 → [0–3] = 1384 → [0–1] = 496 → 叶子 0 = 24 不够 → 叶子 1 = 496，返回 1。放进第 2 箱，剩余 496 − 480 = 16，叶子 1 到根重新取 max。",
+   "code": "remaining[first_bin] -= length",
+   "show": [
+    "seg-F",
+    "t7",
+    "t7-n9",
+    "q7"
+   ],
+   "move": {
+    "seg-F": "so-F"
+   },
+   "merge": {
+    "t7-n9": [
+     "so-F",
+     "t6-n9"
+    ]
+   }
+  },
+  {
+   "caption": "H 350：根 = 1384 → [0–3] = 1384 → [0–1] = 24 不够 → [2–3] = 1384 → 叶子 2 = 1384，返回 2。放进第 3 箱，剩余 1384 − 350 = 1034，叶子 2 到根重新取 max。",
+   "code": "remaining[first_bin] -= length",
+   "show": [
+    "seg-H",
+    "t8",
+    "t8-n10",
+    "q8"
+   ],
+   "move": {
+    "seg-H": "so-H"
+   },
+   "merge": {
+    "t8-n10": [
+     "so-H",
+     "t7-n10"
+    ]
+   }
+  },
+  {
+   "caption": "8 个样本装成 3 箱：4,072、4,080、3,062 个 token，占用率 11,214 / (3 × 4096) = 91%。first_bin >= len(res) 的分支这里没走到：未开的叶子读作 0，只有长度为 0 的样本会在那里匹配上，源码这时也开新箱。",
+   "code": "return res",
+   "show": [
+    "tot-0",
+    "tot-1",
+    "tot-2",
+    "q-end"
+   ],
+   "merge": {
+    "tot-0": [
+     "seg-B"
+    ],
+    "tot-1": [
+     "seg-E",
+     "seg-G",
+     "seg-F"
+    ],
+    "tot-2": [
+     "seg-C",
+     "seg-D",
+     "seg-A",
+     "seg-H"
+    ]
+   }
+  }
+ ]
+}

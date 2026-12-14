@@ -224,6 +224,16 @@ Wan 从 480p 单帧到 720p 81 帧，token 数差 48 倍、算量差 163 倍。
 
 <!-- v -->
 
+### FFD 装箱：线段树查第一个放得下的箱子
+
+![8 个样本经 first_fit_decreasing 装成 3 箱：每放一个样本后的线段树与查询路径](/img/in-post/variable-length-samples-bucketing-and-packing-ffd-tree-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /variable-length-samples-bucketing-and-packing.html 五.3，原文里这张图可以逐步播放。8 个样本降序排成 B 4072、E 2100、G 1500、C 1300、D 900、A 512、F 480、H 350；_SegmentTree(8) 的叶子是各箱剩余容量，未开的箱读作 0，内部节点取 max，查询先左后右。B、E、C 在根上就不够，各开新箱；G、F 进第 2 箱，D、A、H 进第 3 箱。结果 4,072、4,080、3,062，占用率 91%。
+</aside>
+
+<!-- v -->
+
 ### 打包后的样本边界
 
 ![一条打包后的 Qwen3-VL THD 序列：token 布局、cu_seqlens 与对齐后的 cu_seqlens_padded、position_ids、labels](/img/in-post/variable-length-samples-bucketing-and-packing-thd-layout.svg){: style="max-height: 470px"}
@@ -231,6 +241,16 @@ Wan 从 480p 单帧到 720p 81 帧，token 数差 48 倍、算量差 163 倍。
 <aside class="notes" markdown="1">
 `cu_seqlens_padded` 开 CP 时每段补齐到 $$2 \cdot \text{CP}$$；`position_ids` 每段从 0 数，每段最后一个 label 是 -100；视觉编码器按图另有一套。
 Wan 打包后 latent 的 batch 维是 1，一包只采一个时间步；loss 按 token 平均，480p 81 帧视频与 6 张图同包时视频占 78%。
+</aside>
+
+<!-- v -->
+
+### 拼包的循环：对齐、前缀和、按 offset 复制
+
+![build_mcore_thd_sequence_batch_from_rows 把 A、B、C 拼成一条 THD 序列](/img/in-post/variable-length-samples-bucketing-and-packing-thd-build-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /variable-length-samples-bucketing-and-packing.html 六.2，原文里这张图可以逐步播放。容量 32、CP = 2（对齐到 4）：A 6 → 8、B 13 → 16、C 5 → 8；cu_seqlens = [0, 6, 19, 24]，cu_seqlens_padded = [0, 8, 24, 32]。每个样本从 offset 复制，padding 的 position_ids 接着数，offset 按对齐后长度前进；max_seqlen_q = 16。
 </aside>
 
 <!-- v -->
