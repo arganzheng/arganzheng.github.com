@@ -734,7 +734,7 @@ PyTorch 2.2.2（CPU）上的输出：
 
 ### 4. 访存：连续张量与分页 KV
 
-两边都会把变长序列首尾相接：torchtitan 的 `varlen` 后端和 vLLM 的 `flash_attn_varlen_func` 都用 `cu_seqlens` 标出每段的起点。分叉在 KV：训练的 K、V 是本步前向现算的连续张量，用完即弃；推理的 K、V 存在分页缓存里，写入按 `slot_mapping` 找 slot，读取按 `block_table` 找块（[《推理侧算子》](/inference-side-operators.html)的「attention 与分页 KV cache」一章）。分页让请求能按块分配显存、互不挤占，代价是 attention kernel 要接受一张块表，写入 kernel 和读取 kernel 要对布局有同样的理解。
+两边都会把变长序列首尾相接：torchtitan 的 `varlen` 后端和 vLLM 的 `flash_attn_varlen_func` 都用 `cu_seqlens` 标出每段的起点。分叉在 KV：训练的 K、V 是本步前向现算的连续张量，作为保存的激活留到本层反向用完，这一步结束就释放，不跨步；推理的 K、V 存在分页缓存里，写入按 `slot_mapping` 找 slot，读取按 `block_table` 找块（[《推理侧算子》](/inference-side-operators.html)的「attention 与分页 KV cache」一章）。分页让请求能按块分配显存、互不挤占，代价是 attention kernel 要接受一张块表，写入 kernel 和读取 kernel 要对布局有同样的理解。
 
 用两个请求、块大小 16（vLLM v0.28.0 `CacheConfig.DEFAULT_BLOCK_SIZE`）走一步 decode：
 
