@@ -236,6 +236,8 @@ $$t_{step} = \frac{\text{权重副本} + c \cdot (P + \bar L/2) \cdot k_{kv}}{t 
 
 生成的总时间由两部分组成。**吞吐部分**：$$T_{resp} / (\text{实例数} \times c)$$ 个 decode 步，每步 $$t_{step}$$；8B 推理场景 $$6.71 \times 10^7 / (64 \times 92) = 11400$$ 步 × 35.6 毫秒 = 406 秒。**长尾部分**：最后一波里最长的回答要一直生成到 $$L_{max}$$，此时同批的其他序列早已结束，并发很低，每步只读权重（8 毫秒）；多走的 $$L_{max} - \bar L = 24576$$ 步是 196 秒——**长尾占了生成时间的三分之一**，而这段时间里 64 张卡只在为几条序列服务。
 
+{% include anim.html name="rl-step-ledger-flops-bytes-seconds-tail-steps" title="连续批处理下吞吐段与长尾段的逐步演示（缩小为 1 个实例、4 个并发槽、10 条回答）" %}
+
 回答长度的分布在推理任务上极宽（简单题几百 token、难题几万），$$L_{max} / \bar L = 4$$ 是保守假设；实际训练里 $$L_{max}$$ 常设为 32K 而 $$\bar L$$ 几 K，比值 8–10。长尾是同步形态的固有代价——训练要等全部 rollout 完成——[《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)的部分 rollout 与异步就是为它而生。
 
 ### 3. 前向与训练

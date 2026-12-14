@@ -448,6 +448,18 @@ flowchart LR
 
 <!-- v -->
 
+### 吞吐段与长尾段
+
+**并发从 92 降到几条，每步仍读一遍权重：602 s 里 196 s 在等最长的回答**
+
+![1 个实例、4 个并发槽生成 10 条回答：吞吐段与长尾段](/img/in-post/rl-step-ledger-flops-bytes-seconds-tail-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /rl-step-ledger-flops-bytes-seconds.html 四、秒的账 §2，原文里这张图可以逐步播放。缩小示意：4 个槽、10 条回答平均 4 最长 16，完成一条补一条；吞吐段 8 步（在飞 4→3→2），长尾段 12 步只剩一条。真实规模 64 实例 × 92 并发：吞吐 11400 步 × 35.6 ms ≈ 406 s，长尾 24576 步 × 8.0 ms = 196 s。
+</aside>
+
+<!-- v -->
+
 ### 三个误区
 
 - 「训练 FLOP 占一半，所以瓶颈在训练」——decode 是 memory-bound、MFU 个位数，时间不按 FLOP 分
