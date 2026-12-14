@@ -322,7 +322,7 @@ flowchart TB
 
 ### 3. 代价与绕开它的地方
 
-分发的代价是数据经 driver：`DataProto` 的切分与拼接在 driver 内存里做，一步几百 MB 到几 GB。v1 用 TransferQueue 绕开——组方法收发的是 `KVBatchMeta`（键 + 标签），worker 自己按键从存储单元取张量（第九章）。第二个绕开的地方是 rollout：生成不是组方法调用，是 agent loop 对 HTTP 服务的请求（第六章）。
+分发的代价是数据经 driver：`DataProto` 的切分与拼接在 driver 内存里做，一步几百 MB 到几 GB。v1 用 TransferQueue 绕开——组方法收发的是 `KVBatchMeta`（键 + 标签），worker 自己按键从存储单元取张量（第九章）。第二个绕开的地方是 rollout：生成不是组方法调用，是 agent loop 直接调推理服务的 Ray actor（`server.generate.remote`，不走 HTTP，第六章）。
 
 ## 四、资源池与共置：worker 怎样落到卡上
 

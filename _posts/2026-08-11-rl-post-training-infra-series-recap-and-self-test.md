@@ -581,7 +581,7 @@ Table: 常见误区与正确说法
 
    <details markdown="1"><summary>答案</summary>
 
-   **答案要点**：(1) HybridFlow：算法数据流在 driver，`_step_once` 九个阶段各调一个 worker 组；`@register` 挂属性、`_bind_worker_method` 生成"切 / 发 / 收"的组方法、`nd_compute(mesh)` 让 FSDP / Megatron 共用分发；(2) 形态只在资源池映射与几个钩子：`create_colocated_worker_cls` 让一个进程持有多个角色对象（共置），standalone 池另起（分离），`sync` → `colocate_async` 只多 `abort` / `resume`；(3) rollout 是 server 模式的 `RolloutReplica` + `vLLMHttpServer` + 粘性客户端；(4) TransferQueue 让控制器只拿 `KVBatchMeta`，是同步与异步统一的解耦点，`ReplayBuffer.sample` 一份代码两种节律；(5) checkpoint engine：naive 进程内 IPC，其他后端七步；(6) slime 赌"少一层抽象"（只绑 Megatron + SGLang、参数透传），AReaL 赌"异步是主线"（准入控制、decoupled 默认）；三家趋同的四段是必然。
+   **答案要点**：(1) HybridFlow：算法数据流在 driver，`_step_once` 按阶段调各 worker 组（取样与 advantage 在 driver 上做，权重同步在 `on_step_end` 钩子里）；`@register` 挂属性、`_bind_worker_method` 生成"切 / 发 / 收"的组方法、`nd_compute(mesh)` 让 FSDP / Megatron 共用分发；(2) 形态只在资源池映射与几个钩子：`create_colocated_worker_cls` 让一个进程持有多个角色对象（共置），standalone 池另起（分离），`sync` → `colocate_async` 只多 `abort` / `resume`；(3) rollout 是 server 模式的 `RolloutReplica` + `vLLMHttpServer` + 粘性客户端；(4) TransferQueue 让控制器只拿 `KVBatchMeta`，是同步与异步统一的解耦点，`ReplayBuffer.sample` 一份代码两种节律；(5) checkpoint engine：naive 进程内 IPC，其他后端七步；(6) slime 赌"少一层抽象"（只绑 Megatron + SGLang、参数透传），AReaL 赌"异步是主线"（准入控制、decoupled 默认）；三家趋同的四段是必然。
    **追问方向**：一个参数的十二步；`engine.wake_up` 与 `collective_rpc` 的差别；driver 在哪几个阶段读回张量、读的是哪些列；v1 为什么做不到 `full_determinism`。
    **好答案与一般答案的区别**：一般答案背目录结构；好答案能说出形态切换落在哪一层、共置在代码里是什么形状、以及哪些设计是必然哪些是取舍。
 
