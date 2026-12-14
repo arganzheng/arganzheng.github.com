@@ -125,6 +125,8 @@ return free;
 
 Table: LC 416 分割等和子集：逐个物品处理后可达的容量
 
+{% include anim.html name="coding-interview-dynamic-programming-knapsack-interval-state-machine-partition-steps" title="LC 416 分割等和子集：一维 f 逐个物品倒序更新，及第一个 5 改成正序的对照（逐步演示）" %}
+
 <div class="code-tabs" markdown="1">
 ```python
 def can_partition(nums):
@@ -214,6 +216,8 @@ flowchart TB
     D --> E["<b>k=4 (8)</b><br/>• f[0][4] + f[4][5] + 1·8·1<br/>• f[0][4] = (0,4) 内 [3,1,5] 全戳完的最优 = 159"]
     E --> F["取 max = 167（顺序 1 → 5 → 3 → 8）"]
 ```
+
+{% include anim.html name="coding-interview-dynamic-programming-knapsack-interval-state-machine-balloons-steps" title="LC 312 戳气球：区间表 f[i][j] 按长度逐层填到答案 f[0][5]（逐步演示）" %}
 
 <div class="code-tabs" markdown="1">
 ```python
@@ -504,11 +508,11 @@ Table: 各种形状：状态、转移的关键与代表题
 
 ## 八、自测
 
-1. 把 `can_partition` 的内层循环改成正序，输入 `[1, 2]`、target 3 会怎样？
+1. 把 `can_partition` 的内层循环改成正序，输入 `[1, 3]`（target 2）会怎样？
 
    <details markdown="1">
    <summary>答案</summary>
-   物品 1 正序：`f[1] |= f[0]` 真，`f[2] |= f[1]` 真（1 被用了两次！），`f[3] |= f[2]` 真。结论"能凑出 3"是对的，但过程里 `f[2] = True` 表示"用两个 1 凑出 2"——违反了每个物品只用一次。换 `[1]`、target 2：正序会得到 `f[2] = True`（错误），倒序得到 `False`（正确）。详见[第二章模板 1](#1-背包一维滚动)。
+   物品 1 正序：`f[1] |= f[0]` 真，`f[2] |= f[1]` 真（1 被用了两次！）；物品 3 大于 target，内循环一次都不走。返回 `True`，可 `[1, 3]` 分不成和相等的两半：`f[2] = True` 表示"用两个 1 凑出 2"——违反了每个物品只用一次。倒序时先算 `f[2] |= f[1]`，此时 `f[1]` 还是假，得到 `False`（正确）。详见[第二章模板 1](#1-背包一维滚动)。
    </details>
 
 2. LC 518 把内外层循环交换（外层金额、内层硬币），`amount = 3`、`coins = [1, 2]` 得到几？它数的是什么？
