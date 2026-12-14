@@ -298,6 +298,16 @@ flowchart LR
 
 <!-- v -->
 
+### 负采样一步 SGD：只动被查到的行
+
+![负采样一步 SGD：中心词查输入表一行，正样本和 2 个负样本查输出表三行，更新后只有这 4 行改变](/img/in-post/embedding-and-representation-learning-negsample-sgd-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /embedding-and-representation-learning.html 五.1，原文里这张图可以逐步播放。缩小示意 d = 2、k = 2、lr = 0.2：vc = (0.5, 0.5)，猫、球、狗的点积 0.4、0.6、0，σ = 0.599、0.646、0.500，误差 e = σ − label = −0.401、0.646、0.500；g_out[w] = e · vc，g_in = Σ e · vout[w] = (−0.083, 0.536)，梯度全部用更新前的行算完再更新。一步后 σ 变为 0.605、0.614、0.482，两张表其余 8 行不动。文中 d = 8、k = 5 的例子一步只从 0.502 到 0.507。
+</aside>
+
+<!-- v -->
+
 ### 表示由什么信号学到
 
 ![从计数、预测、重建、对比、自蒸馏与监督信号得到 Embedding](/img/in-post/dl-emb-supervision-signals.svg){: style="max-height: 400px"}

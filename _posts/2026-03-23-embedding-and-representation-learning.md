@@ -428,6 +428,8 @@ neg-sampling 追-睡: before=0.501 after=0.115
 
 初始时六个分数都在 0.5 附近（两个随机小向量的点积接近 0）；15 步之后正样本被推到 0.89，负样本被压到 0.12–0.15。
 
+{% include anim.html name="embedding-and-representation-learning-negsample-sgd-steps" title="负采样一步 SGD 的逐步演示（缩小为 d = 2、k = 2）：只有被查到的 4 行改变" %}
+
 若 $$d=300$$、$$k=5$$，每个正样本是 6 个点积，约 3,600 FLOPs，而不是 3,000 万量级。
 
 ### 2. 二维手算与类比
