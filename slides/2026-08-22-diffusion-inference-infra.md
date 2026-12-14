@@ -91,6 +91,16 @@ flowchart TB
 
 <!-- v -->
 
+### 8 张图在 chunked prefill 下的两步：先编码再 prefill
+
+![8 张 1024² 图的请求在 chunked prefill 下两步的调度与执行](/img/in-post/vlm-inference-what-an-image-costs-in-llm-serving-chunked-encoder-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /vlm-inference-what-an-image-costs-in-llm-serving.html 四.2，原文里这张图可以逐步播放。11,152 个 token（200 文本 + 8 × 1369），max_num_batched_tokens 8192。第 1 步窗口 [0, 8192)：get_mm_features_in_window 挑出第 1–6 张，第 6 张占 7045–8413，跨窗口也整张编码，共 8214 个 embed；encoder 预算 = max(max_num_batched_tokens, 单个图片或视频的最大 token 数) = 114,688（只收图片时 16,384），若只有 8192，第 6 张放不下。Worker 先编码 104 ms 再 prefill 271 ms；步后第 1–5 张进 freeable。第 2 步窗口 [8192, 11152)：第 6 张命中 cache 跳过，只编码第 7、8 张（2738 个），35 ms + 113 ms。源码 vLLM v0.27.1 `_try_schedule_encoder_inputs`、`EncoderCacheManager`。
+</aside>
+
+<!-- v -->
+
 ### 四层缓存，键都是 mm_hash
 
 ![一张图在 vLLM 里的四层缓存](/img/in-post/vlm-inference-what-an-image-costs-in-llm-serving-cache-layers.svg){: style="max-height: 520px"}

@@ -240,7 +240,7 @@ $$
 
 ### 2. 8 张图的请求在 chunked prefill 下怎样走
 
-把第一章表里 8 张 1024² 图的请求放进 vLLM：`vllm serve` 在 H100 上的 `max_num_batched_tokens` 默认是 8192，11,152 个 token 要分两步 prefill。vLLM 的调度器只为与本步 token 窗口重叠的图安排编码，而且一张图必须整张编码（vLLM 09 的[「encoder 的独立执行与预算」](/request-shapes-multi-lora-and-multimodal.html#3-encoder-的独立执行与预算)）：
+把第一章表里 8 张 1024² 图的请求放进 vLLM：`vllm serve` 在 H100 上的 `max_num_batched_tokens` 默认是 8192，11,152 个 token 要分两步 prefill。vLLM 的调度器只为与本步 token 窗口重叠的图安排编码，而且一张图必须整张编码（vLLM 09 的[「encoder 的独立执行与预算」](/request-shapes-multi-lora-and-multimodal.html#3-encoder-的独立执行与预算)）。每步的 encoder 预算是 `max(max_num_batched_tokens, 单个图片或视频的最大 token 数)`，Qwen2.5-VL 默认 114,688，所以跨窗口的第 6 张也放得下：
 
 | 步 | 本步 token 窗口 | 本步编码的图 | 编码 | prefill | 这一步多长 |
 |---|---|---|---:|---:|---:|
@@ -248,6 +248,8 @@ $$
 | 2 | 8192 – 11151 | 第 7、8 张 | 35 ms | 113 ms | 147 ms |
 
 Table: 8 张 1024² 图的请求在 chunked prefill 下的两步（Qwen2.5-VL-7B，H100，MFU 0.45）
+
+{% include anim.html name="vlm-inference-what-an-image-costs-in-llm-serving-chunked-encoder-steps" title="8 张 1024² 图的请求在 chunked prefill 下两步的调度与执行：挑图、encoder 预算与 cache 槽位、先编码再 prefill 的逐步演示（真实数字）" %}
 
 **说明**：
 
@@ -310,7 +312,7 @@ Table: 48 GiB 的 KV 池在四种请求下能同时放下的请求数（Qwen2.5-
 | 层 | 缓存什么 | 在哪 | 容量 | 命中条件 | 命中后省掉什么 |
 |---|---|---|---|---|---|
 | processor cache | `pixel_values` 等处理后的张量 | API server 与 EngineCore 各一份镜像的 LRU（或共享内存） | `mm_processor_cache_gb`，默认 4 GiB | 同一张图（按原始像素哈希） | HF processor 的 CPU 时间与 25 MiB 的 IPC |
-| encoder cache | encoder 输出 | Worker 显存的 `encoder_cache` 字典；`EncoderCacheManager` 记账 | 单位是 embedding 数，等于 `max(max_num_batched_tokens, 单图最大 token 数)`，Qwen2.5-VL 默认 16,384，约 12 张 1024² 图 | 同一张图，且还没被驱逐 | 17 ms 的编码 |
+| encoder cache | encoder 输出 | Worker 显存的 `encoder_cache` 字典；`EncoderCacheManager` 记账 | 单位是 embedding 数，等于 `max(max_num_batched_tokens, 单个图片或视频的最大 token 数)`，Qwen2.5-VL 默认 114,688（一段 14 帧视频的上限；只收图片时是单图上限 16,384），约 83 张 1024² 图 | 同一张图，且还没被驱逐 | 17 ms 的编码 |
 | 多模态 prefix cache | image token 的 KV 块 | KV cache 的块，块哈希里多了 `(mm_hash, 块内偏移)` | KV 池本身 | 图之前的 token 完全相同，图相同，图在块内的位置相同 | 编码 + 41 ms 的 prefill + 75 MiB 重复的 KV |
 | EC connector | encoder 输出 | 共享存储（`ECExampleConnector`）或 CPU 共享内存（`ECCPUConnector`） | `ec_cpu_bytes` 等配置 | 同一张图，任何一个接到同一存储的实例算过 | 17 ms 的编码；跨实例 |
 
@@ -321,7 +323,7 @@ Table: vLLM 里一张图的四层缓存
 **说明**：
 
 1. **四层的键是同一个 `mm_hash`，值越往下越贵。**processor cache 存像素张量，encoder cache 和 EC connector 存 encoder 输出，prefix cache 存 KV。命中越靠下的层，省掉的计算越多。图里假设这张图从 prompt 的第 12 个 token 开始，KV 块哈希的 extra key 是图的哈希加「图的起点相对块起点的偏移」，所以块 0 是 12、块 1 是 −4。
-2. **encoder cache 很小、活得很短。**它的容量按 embedding 个数算，默认只够十来张大图；一张图的占位区间 prefill 完，它就进入可驱逐队列（vLLM 09 的[「`EncoderCacheManager`」一节](/request-shapes-multi-lora-and-multimodal.html#4-encodercachemanagerencoder-输出的分配与释放)）。跨请求的命中要靠两个请求离得足够近。
+2. **encoder cache 很小、活得很短。**它的容量按 embedding 个数算，默认约 83 张 1024² 图（784 MiB）；一张图的占位区间 prefill 完，它就进入可驱逐队列（vLLM 09 的[「`EncoderCacheManager`」一节](/request-shapes-multi-lora-and-multimodal.html#4-encodercachemanagerencoder-输出的分配与释放)）。跨请求的命中要靠两个请求离得足够近。
 3. **prefix cache 的命中条件最严。**同一张图，前面的系统提示词或对话历史变了一个 token，后面的块哈希就全不一样；图换了位置也不命中（vLLM 09 的[「多模态 prefix cache」一节](/request-shapes-multi-lora-and-multimodal.html#5-多模态-prefix-cache哈希与复用条件)）。多轮对话是它最理想的场景：历史原样渲染，图一直在同一个位置。
 4. **EC connector 把 encoder cache 从「一个实例、几步」扩到「多个实例、按存储容量」。**`ECCPUConnector` 用 CPU 内存里的 mmap 区域，一个 `ec_both` 角色的实例会把自己算过的 encoder 输出卸到这里、下次直接读回，不必等第七章的三池部署也能用。
 
@@ -502,4 +504,4 @@ Table: 理解类多模态推理的规则与数字小结
 
 [^q0]: 约 7.7 TFLOPs：ViT 32 层、$$d_v = 1280$$，对 1036² 图的 5476 个 patch，线性项 6.90 T，4 个全注意力层 0.61 T，28 个 window 层 0.05 T，合并 MLP 与 patch embedding 0.14 T。H100、MFU 0.45 下约 17 ms（按峰值算是 7.6 ms，ViT 的实际 MFU 往往更低，17 ms 是下限）。LLM 侧每个 token 的 prefill 是 13.05 GFLOPs，所以编码一张图相当于 590 个文本 token 的 prefill；这张图在 LLM 里还要占 1369 个 token 的 prefill，合计约 1960 个。详见[第三章](#三编码器的算量账一张图等于多少-prefill-token)。
 [^q1]: 8 张 1024² 图（另有 200 个文本 token）是 11,152 个 token：编码 138 ms，prefill 383 ms，首 token 前约 522 ms，KV 610 MiB；在 `max_num_batched_tokens` 8192 下分两步，374 ms 与 147 ms。1 分钟视频按 2 fps、448² 是 60 个帧组、15,360 个 image token：编码 182 ms，prefill 565 ms，首 token 前约 747 ms，KV 851 MiB。对比 1000 token 的纯文本请求：30 ms、55 MiB。编码器在三种请求里都约占首 token 前计算的四分之一；48 GiB 的 KV 池能同时放的请求数从约 600 掉到 77 和 56。详见[第四章](#四多图与视频让-prefill-膨胀)、[第五章](#五图像-token-进-kv-cache-的显存账)。
-[^q2]: 四层，键都是 `mm_hash`：processor cache（CPU，默认 4 GiB）省预处理与 IPC；encoder cache（Worker 显存，默认 16,384 个 embedding）省 17 ms 的编码，但只活到 prefill 完；多模态 prefix cache 省编码、prefill 与重复的 KV，要求图之前的前缀完全相同、图的位置相同；EC connector 把 encoder 输出存到共享存储或 CPU 共享内存，跨实例省编码。编码器单独部署（E + PD 或 E / P / D）在多图、视频、纯文本请求占多数时值得：8 张图在 4 个编码实例上并行编码，首 token 约从 521 ms 降到 427 ms，同批 decode 不再等编码；单张小图只省 3 ms，不抵一次网络往返。详见[第六章](#六编码结果缓存四层各省一段)、[第七章](#七编码阶段单独部署e--p--d)。
+[^q2]: 四层，键都是 `mm_hash`：processor cache（CPU，默认 4 GiB）省预处理与 IPC；encoder cache（Worker 显存，默认 114,688 个 embedding）省 17 ms 的编码，但只活到 prefill 完；多模态 prefix cache 省编码、prefill 与重复的 KV，要求图之前的前缀完全相同、图的位置相同；EC connector 把 encoder 输出存到共享存储或 CPU 共享内存，跨实例省编码。编码器单独部署（E + PD 或 E / P / D）在多图、视频、纯文本请求占多数时值得：8 张图在 4 个编码实例上并行编码，首 token 约从 521 ms 降到 427 ms，同批 decode 不再等编码；单张小图只省 3 ms，不抵一次网络往返。详见[第六章](#六编码结果缓存四层各省一段)、[第七章](#七编码阶段单独部署e--p--d)。
