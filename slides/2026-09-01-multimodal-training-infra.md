@@ -452,6 +452,16 @@ validator 默认 `enable=False`。Megatron-Bridge 的 FLUX、Wan 每 2000 步、
 
 <!-- v -->
 
+### 一次验证：逐个 prompt 生成，整个 batch 算 loss
+
+![FluxValidator.validate 一次验证的终态（缩小为 3 个 batch × 4 个样本、save_img_count = 6）](/img/in-post/generative-model-evaluation-and-in-training-sampling-validator-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /generative-model-evaluation-and-in-training-sampling.html 第三章第 2 节，原文里这张图可以逐步播放。缩小为 1 个 rank、3 个 batch × 4 个样本、save_img_count = 6（flux_dev 是 12 个 batch × 32 个样本、50 张、8 个 rank）。每次验证重建加载器，itertools.cycle 从 t0 = 0.0625 重新轮转 8 个分层时间步 (k + 0.5) / 8；4 个样本一 batch 时轮转跨 batch（t0–t3、t4–t7、t0–t3），真实 32 是 8 的倍数，每个 batch 排列相同。每个 prompt 先查计数，> 0 才生成一张、计数减 1：batch 0 生成 4 张（6 → 2），batch 1 生成 2 张后在 prompt 6 处 break，batch 2 一张不生成；六张都写进 image_rank0_1000.png，只留最后一张。break 只跳出生成，三个 batch 都算验证 loss；加载器交出 batch 3 后 num_steps = 3 才退出；loss 与元素数跨 rank 求和后相除。源码 torchtitan v0.3.0 models/flux/validate.py。
+</aside>
+
+<!-- v -->
+
 ### 三种放法
 
 ![三种放法的时间线：同步、异步与只算代理指标](/img/in-post/generative-model-evaluation-and-in-training-sampling-sync-async-timeline.svg){: style="max-height: 420px"}
@@ -471,6 +481,16 @@ validator 默认 `enable=False`。Megatron-Bridge 的 FLUX、Wan 每 2000 步、
 - 1024² 的 FID-30K 约 157 GPU·h；GenEval 1.6–3.2 GPU·h
 - Wan 720p 的 VBench 约 2,166 GPU·h
 - FID 估 2048 维协方差：少于 2049 张不满秩；不同样本数的 FID 不能比
+
+<!-- v -->
+
+### 用 EMA 权重验证：store、copy_to、restore
+
+![用 EMA 权重验证时 GPU 与 CPU 上的三份权重（终态，缩小为 3 个标量参数）](/img/in-post/generative-model-evaluation-and-in-training-sampling-ema-swap-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /generative-model-evaluation-and-in-training-sampling.html 第七章第 2 节，原文里这张图可以逐步播放。3 个标量参数：θ = 0.60、−0.20、1.30，影子按 d = 0.9 更新后 0.51、−0.11、1.21。store 把 θ detach().cpu().clone() 到主机内存；copy_to 把影子拷进 unet 参数的同一块显存；log_validation 用 EMA 权重生成；restore 拷回 θ，temp_stored_params 置 None 释放。11.9B 参数 fp32 每份 48 GB，store 加 restore 经 PCIe 2 × 48 GB，按 50 GB/s 约 2 s，验证时多占 48 GB 主机内存。--offload_ema 时影子在主机内存：训练每步 step 前后各搬一次，copy_to 再多一次 48 GB 上行。源码 diffusers v0.40.0 training_utils.py、examples/text_to_image/train_text_to_image.py。
+</aside>
 
 <!-- v -->
 

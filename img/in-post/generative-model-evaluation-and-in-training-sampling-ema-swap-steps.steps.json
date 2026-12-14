@@ -1,0 +1,111 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "caption": "验证前：训练权重 θ 与 EMA 影子都在主进程那张卡上（默认不 offload），temp_stored_params 是 None。刚做完的 ema_unet.step 按 d = 0.9 更新了影子：0.9 × 0.50 + 0.1 × 0.60 = 0.51。",
+   "code": "ema_unet.step(unet.parameters())",
+   "show": [
+    "p0-0",
+    "p0-1",
+    "p0-2",
+    "s0-0",
+    "s0-1",
+    "s0-2",
+    "t0"
+   ]
+  },
+  {
+   "caption": "① store：每个参数 detach、拷到 CPU、再 clone，得到训练权重的一份副本 0.60、−0.20、1.30。真实规模经 PCIe 下行 48 GB，并占 48 GB 主机内存。",
+   "code": "self.temp_stored_params = [param.detach().cpu().clone() for param in parameters]",
+   "show": [
+    "t1-0",
+    "t1-1",
+    "t1-2"
+   ],
+   "move": {
+    "t1-0": "p0-0",
+    "t1-1": "p0-1",
+    "t1-2": "p0-2"
+   }
+  },
+  {
+   "caption": "② copy_to：影子的值拷进 unet 参数的同一块显存，槽位不变，值换成 0.51、−0.11、1.21。影子本来就在这张卡上，s_param.to(param.device) 不搬运。",
+   "code": "ema_unet.copy_to(unet.parameters())",
+   "show": [
+    "p2-0",
+    "p2-1",
+    "p2-2"
+   ],
+   "move": {
+    "p2-0": "s0-0",
+    "p2-1": "s0-1",
+    "p2-2": "s0-2"
+   }
+  },
+  {
+   "caption": "③ log_validation 用这个 unet 组 pipeline 生成验证图，所以生成用的是 EMA 权重。",
+   "code": "log_validation(",
+   "show": [
+    "gen"
+   ],
+   "merge": {
+    "gen": [
+     "p2-0",
+     "p2-1",
+     "p2-2"
+    ]
+   }
+  },
+  {
+   "caption": "④ restore：CPU 上的副本拷回 unet 的参数，又是 0.60、−0.20、1.30，下一步训练从这里接着走。真实规模上行 48 GB；store 加 restore 共 2 × 48 GB，按 50 GB/s 约 2 s。",
+   "code": "param.data.copy_(c_param.data)",
+   "show": [
+    "p4-0",
+    "p4-1",
+    "p4-2"
+   ],
+   "move": {
+    "p4-0": "t1-0",
+    "p4-1": "t1-1",
+    "p4-2": "t1-2"
+   }
+  },
+  {
+   "caption": "restore 最后把 temp_stored_params 置 None，48 GB 主机内存随之释放。加 --foreach_ema 时 copy_to 与 restore 换成 torch._foreach_copy_ 一次处理整个列表，搬运量不变。",
+   "code": "self.temp_stored_params = None",
+   "show": [
+    "t4"
+   ]
+  },
+  {
+   "caption": "开 --offload_ema 时影子 pin_memory 后留在主机内存。训练每步 step 前 .to(\"cuda\") 上卡、step 后 .to(\"cpu\") 下来，每步本身就要搬 2 × 48 GB；验证时影子在 CPU。",
+   "code": "ema_unet.to(device=\"cpu\", non_blocking=True)",
+   "show": [
+    "c1-0",
+    "c1-1",
+    "c1-2",
+    "o1g"
+   ],
+   "move": {
+    "c1-0": "s0-0",
+    "c1-1": "s0-1",
+    "c1-2": "s0-2"
+   }
+  },
+  {
+   "caption": "store 与上面相同；copy_to 里 s_param.to(param.device) 先把影子上行成临时 GPU 张量，再拷进参数，比默认多一次 48 GB 上行。生成、restore 与上面相同。",
+   "code": "param.data.copy_(s_param.to(param.device).data)",
+   "show": [
+    "o2g",
+    "p6-0",
+    "p6-1",
+    "p6-2"
+   ],
+   "move": {
+    "p6-0": "c1-0",
+    "p6-1": "c1-1",
+    "p6-2": "c1-2"
+   }
+  }
+ ]
+}

@@ -291,6 +291,8 @@ flowchart TB
     B -- "是" --> E
 ```
 
+{% include anim.html name="generative-model-evaluation-and-in-training-sampling-validator-steps" title="FluxValidator.validate 一次验证的逐步演示（缩小为 3 个 batch × 4 个样本、save_img_count = 6）" %}
+
 ### 3. 一个 rank 的 384 个样本
 
 把一次验证里一个 rank 读到的样本按 batch 排开：
@@ -637,7 +639,7 @@ Table: diffusers EMAModel 默认设置下 EMA 的有效窗口
 
 diffusers 的训练脚本在主进程上用 EMA 权重验证，要先把训练权重挪开：
 
-![用 EMA 权重验证时 GPU 与 CPU 上的三份权重](/img/in-post/generative-model-evaluation-and-in-training-sampling-ema-swap.svg)
+{% include anim.html name="generative-model-evaluation-and-in-training-sampling-ema-swap-steps" title="用 EMA 权重验证时 GPU 与 CPU 上三份权重的逐步演示（缩小为 3 个标量参数）" %}
 
 ```python title="diffusers/src/diffusers/training_utils.py：EMAModel（v0.40.0，节选）"
 def store(self, parameters):
