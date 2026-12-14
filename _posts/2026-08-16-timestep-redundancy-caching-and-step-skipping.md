@@ -212,7 +212,7 @@ $$
 
 阈值 $$\tau$$ 是用户唯一要调的量：FLUX 推荐 0.25 / 0.4 / 0.6 对应约 1.5 / 1.8 / 2.0×，HunyuanVideo 0.1 / 0.15 对应 1.6 / 2.1×——不同模型的尺度不同，因为多项式是按模型拟合的。
 
-**手算一遍决策。** 设第 1–8 步测得的输入相对差 $$\delta$$ 如下（$$\delta$$ 是示意值，多项式是上面 FLUX 的那组系数），阈值 $$\tau = 0.4$$，规则是"累积后 $$\ge \tau$$ 就全算并清零，否则复用"：
+**手算一遍决策。** 第 0 步（首次前向，`cnt == 0`）没有上一次的调制输入可比，不算 $$\delta$$、强制全算；设第 1–8 步测得的输入相对差 $$\delta$$ 如下（$$\delta$$ 是示意值，多项式是上面 FLUX 的那组系数），阈值 $$\tau = 0.4$$，规则是"累积后 $$\ge \tau$$ 就全算并清零，否则复用"：
 
 | 步 | $$\delta_t$$（示意） | $$\text{poly}(\delta_t)$$ | 累积 acc | 决策 |
 |---:|---:|---:|---:|---|
@@ -230,6 +230,8 @@ Table: TeaCache 阈值 0.4 下的逐步决策（δ 为示意值）
 验算一个：$$\text{poly}(0.05) = 498.7 \times 0.05^4 - 283.8 \times 0.05^3 + 55.9 \times 0.05^2 - 3.82 \times 0.05 + 0.264 = 0.0031 - 0.0355 + 0.1398 - 0.191 + 0.264 = 0.180$$。
 
 这组系数有一个直接后果：$$\text{poly}(\delta)$$ 在 $$\delta \in [0, 0.2]$$ 上的最小值约 0.18（在 $$\delta \approx 0.05$$ 处），也就是**每复用一步，累积量至少涨 0.18**。所以阈值直接限定了最多连跳几步：$$\tau = 0.25$$ 时 $$0.18 \times 2 > 0.25$$，最多连跳 1 步，加速比的天花板是 2×；$$\tau = 0.4$$ 时最多连跳 2 步，天花板 3×；$$\tau = 0.6$$ 时最多 3 步，天花板 4×。实测的 1.5 / 1.8 / 2.0× 都低于天花板，因为首末段的 $$\delta$$ 大（上表第 1 步的 0.32 一步就超过阈值），只有中段能跳满。
+
+{% include anim.html name="timestep-redundancy-caching-and-step-skipping-teacache-steps" title="TeaCache 每次前向的状态与决策的逐步演示（缩小为单卡 9 次前向 + 序列并行 2 卡，δ 为示意值）" %}
 
 ### 2. FBCache / DBCache：先算一点
 
@@ -331,14 +333,14 @@ CFG 每步两次前向（或 batch 2），条件分支与无条件分支的残�
 
 ### 2. 序列并行：决策必须一致
 
-多卡序列并行（[《多卡并行》](/multi-gpu-diffusion-parallelism-usp-cfg-pipefusion.html)）时每张卡只持有 $$N / \text{sp}$$ 个 token，各卡算出的信号（L1 差）不同。如果各卡各自决策，一张卡全算、另一张卡复用，attention 的 all-to-all 就会把不一致的中间状态拼在一起——结果错、或直接 hang（一张卡在等对方参与集合通信，对方走了复用路径没有发起）。所以决策必须**全局一致**：用 all-reduce 把信号平均后再比阈值，或只让 rank 0 决策再广播。这是 hook 实现里最容易漏的一处，[《配置、评测与排障》](/diffusion-inference-configuration-evaluation-and-troubleshooting.html)的故障之一。
+多卡序列并行（[《多卡并行》](/multi-gpu-diffusion-parallelism-usp-cfg-pipefusion.html)）时每张卡只持有 $$N / \text{sp}$$ 个 token，各卡算出的信号（L1 差）不同。如果各卡各自决策，一张卡全算、另一张卡复用，attention 的 all-to-all 就会把不一致的中间状态拼在一起——结果错、或直接 hang（一张卡在等对方参与集合通信，对方走了复用路径没有发起）。所以决策必须**全局一致**：用 all-reduce 把信号平均后再比阈值，或把各卡的决策 all-reduce 取 MAX（任一卡要全算就都全算），或只让 rank 0 决策再广播。TeaCache 手算决策的逐步演示最后三步画的就是取 MAX 的同步。这是 hook 实现里最容易漏的一处，[《配置、评测与排障》](/diffusion-inference-configuration-evaluation-and-troubleshooting.html)的故障之一。
 
 
 > [!NOTE] Java 经验参照：各实例自己判断
 >
 > 无状态服务的多个实例各自按本地指标做决策——本地限流、本地熔断、本地采样——是后端的常规做法：实例之间不用商量，最多统计上略有出入。
 >
-> 这里不行，而且不行得很硬。序列并行下每张卡只持有 $$N / \text{sp}$$ 个 token，各自算出的 L1 差本来就略有不同；一旦一张卡决定全算、另一张决定复用，attention 的 all-to-all 就少了一个参与者——不是"统计上略有出入"，是输出错乱或者直接 hang 在集合通信上。另一半也不一样：Java 里消除这种分歧通常要引入协调者或分布式锁，代价不小；这里每步 all-reduce 一个标量（几个字节）就够了，因为分歧只来自浮点误差，不是真实的状态差异。所以这是一处"必须做、但几乎免费"的同步，四个实现的差别只在取平均还是取最大。
+> 这里不行，而且不行得很硬。序列并行下每张卡只持有 $$N / \text{sp}$$ 个 token，各自算出的 L1 差本来就略有不同；一旦一张卡决定全算、另一张决定复用，attention 的 all-to-all 就少了一个参与者——不是"统计上略有出入"，是输出错乱或者直接 hang 在集合通信上。另一半也不一样：Java 里消除这种分歧通常要引入协调者或分布式锁，代价不小；这里每步 all-reduce 一个标量（几个字节）就够了，因为分歧只来自浮点误差，不是真实的状态差异。所以这是一处"必须做、但几乎免费"的同步，做了同步的实现差别只在取平均还是取最大。
 
 ### 3. layerwise offload：跳过的层不用搬
 
@@ -392,7 +394,7 @@ FBCache 的 hook 挂在**第一个 block**（算完它才决策）与**尾块**�
 | 接口 | `model.enable_cache(FirstBlockCacheConfig(threshold=0.05))`；`TaylorSeerCacheConfig`、`MagCacheConfig`、`FasterCacheConfig`、`PyramidAttentionBroadcastConfig` | 原生：按请求 `--enable-cache-dit` + `--cache-dit-params`（`SGLANG_CACHE_DIT_*` 为服务默认）<br/>`--enable-teacache`<br/>diffusers 后端：`--cache-dit-config` | `--cache-backend tea_cache / mag_cache / cache_dit / step_cache` + `--cache-config`（JSON，如 `{"rel_l1_thresh": 0.2}`） | `--cache_method teacache / fbcache / dbcache` + `--cache_config`（`--use_teacache` / `--use_fbcache` 已废弃） |
 | 位置 | `hooks/first_block_cache.py`（`FBCHeadBlockHook` / `FBCBlockHook`）、`taylorseer_cache.py`、`mag_cache.py`、`_helpers.py`（`TransformerBlockRegistry`） | `runtime/cache/teacache.py`（`TeaCacheMixin`）、`cache_dit_integration.py`、`spectrum.py` | `diffusion/cache/base.py`（`CacheBackend`、`CachedTransformer`）、`teacache/`（`hook.py`、`extractors.py`、`coefficient_estimator.py`）、`magcache/`、`cachedit/`、`stepcache/` | `xfuser/model_executor/cache/utils.py`（`TeaCachedTransformerBlocks`、`FBCachedTransformerBlocks`）、`adapters/`（`flux.py`、`flux2.py`、`cache_dit.py`）、`presets.py`（`DBCachePreset`） |
 | 状态管理 | `StateManager`，按 CFG 上下文切换 | `TeaCacheMixin` 的成员状态，第 0 步 `reset_teacache_state()`；每步的 `TeaCacheContext` 带 `is_cfg_negative` | `teacache/state.py`，CFG-aware | `CacheState` / `CacheContext` |
-| 与 SP 的一致性 | hook 内无跨卡同步 | Cache-DiT 的残差差在 SP / TP 组内 all-reduce 取平均（`cache_dit_integration.py`） | 部分 extractor 在 SP 组内 all-reduce 取 MAX 同步决策（任一卡要全算就都全算） | `CachedTransformerBlocks.all_reduce` 取平均后比阈值 |
+| 与 SP 的一致性 | hook 内无跨卡同步 | Cache-DiT 的残差差在 SP / TP 组内 all-reduce 取平均（`cache_dit_integration.py`） | MiniMax-H3 的 extractor（`synchronize_cache_decision`）在 SP 组内 all-reduce 取 MAX 同步决策（任一卡要全算就都全算，本地选了复用的卡把累积量清零）；其余 extractor 不同步 | `CachedTransformerBlocks.l1_distance` 把分子（差的绝对值均值）与分母（绝对值均值）分别 all-reduce 取平均再相除，用全局的相对差比阈值 |
 | 系数 | `MagCacheConfig` 需 `mag_ratios`（`mag_cache.py` 附 `FLUX_MAG_RATIOS`）；无 TeaCache | 各模型 sampling params 里的 `TeaCacheParams`（`configs/sample/wan.py`、`hunyuan.py`、`zimage.py`） | `teacache/config.py` 的 `_MODEL_COEFFICIENTS`（FLUX、Qwen-Image、Z-Image…）+ 离线拟合工具 `TeaCacheCoefficientEstimator` | `CacheContext` 内置 FLUX 系数 |
 | 互斥 | — | 开 breakable CUDA graph 时 Cache-DiT 被关闭；TeaCache 与 Spectrum 互斥 | — | — |
 
@@ -415,7 +417,7 @@ Table: 跨步缓存在四个引擎里的实现对照
 | 阈值 | 按模型 × 分辨率 × 步数扫曲线，取质量预算内最大 | FLUX TeaCache 0.25 / 0.4 / 0.6 → 1.5 / 1.8 / 2.0× |
 | 质量 | 对基线图 PSNR / LPIPS<br/>FID 无用<br/>细节与文字先坏 | 0.4 → 约 30 dB |
 | CFG | 两份状态 | 混用 → 饱和 / 发灰 |
-| 序列并行 | 决策全局一致（all-reduce 信号或 rank 0 广播） | 否则结果错或 hang |
+| 序列并行 | 决策全局一致（all-reduce 信号、决策取 MAX 或 rank 0 广播） | 否则结果错或 hang |
 | 少步 | 互斥：4 步无冗余 | schnell 上零收益 |
 | 外推 | TaylorSeer 一阶外推让同阈值跳更多步 | 误差 $$\propto (\Delta t)^2$$ |
 

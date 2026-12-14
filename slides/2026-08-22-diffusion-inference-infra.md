@@ -219,6 +219,16 @@ processor cache 省预处理；encoder cache 省 17 ms 编码，只活到 prefil
 
 <!-- v -->
 
+### TeaCache 每次前向：δ → 多项式 → 累积量 → 全算或复用
+
+![TeaCache 单卡 9 次前向的 δ、多项式值、累积量、决策与缓存残差，以及序列并行 2 卡的决策同步](/img/in-post/timestep-redundancy-caching-and-step-skipping-teacache-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /timestep-redundancy-caching-and-step-skipping.html 四.1，原文里这张图可以逐步播放。FLUX 系数、τ = 0.4：cnt = 0 强制全算；cnt = 1–8 的 δ 为 0.32、0.22、0.12、0.07、0.05、0.05、0.06、0.09，累积 0.695、0.275、0.499、0.185、0.366、0.546、0.181、0.380，cnt = 1、3、6 全算并清零，9 次前向全算 4 次。调制输入每次都更新，残差只在全算时更新。序列并行 2 卡：rank 0 累积 0.405 要全算、rank 1 累积 0.355 要复用，all_reduce MAX 得 1，两卡都全算，rank 1 清零累积量（vLLM-Omni v0.28.0）。
+</aside>
+
+<!-- v -->
+
 
 ### 要点
 
