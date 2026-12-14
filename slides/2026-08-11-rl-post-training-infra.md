@@ -602,6 +602,16 @@ fp32 参数、梯度各 16.4 GB，Adam 状态 32.8 GB 只在 update_actor 期间
 
 <!-- v -->
 
+### 一条轨迹在 ToolAgentLoop 里怎样长出来
+
+![ToolAgentLoop 跑一条两轮轨迹：状态机与 prompt_ids、response_mask、response_logprobs 一起增长](/img/in-post/agentic-rollout-multi-turn-tools-sandboxes-and-environment-services-tool-agent-loop-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /agentic-rollout-multi-turn-tools-sandboxes-and-environment-services.html 二.1，原文里这张图可以逐步播放。缩小示意：prompt 4 个 token，第 1 轮生成 3 个（含 tool_call），工具输出 = turn_separator 1 个 + 3 个，第 2 轮生成 2 个后结束；真实规模 prompt 约 2K、每轮生成约 400、工具输出约 1600、20 轮。PENDING → GENERATING → PROCESSING_TOOLS → GENERATING → TERMINATED；response_mask = 1,1,1,0,0,0,0,1,1，环境 token 的 logprob 补 0.0；第 1 轮负载均衡器选在飞请求最少的实例并记下 request_id，第 2 轮回到同一实例；收尾按 len(response_mask) = 9 切出 4 个 prompt_ids、9 个 response_ids，num_turns = 1 + 2 + 1 = 4，extra_fields 只记 min / max_global_steps。源码 verl v0.9.0 tool_agent_loop.py、llm_server.py。
+</aside>
+
+<!-- v -->
+
 
 ### 常见误区
 

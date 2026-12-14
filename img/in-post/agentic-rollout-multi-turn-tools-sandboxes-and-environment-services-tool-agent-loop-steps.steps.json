@@ -1,0 +1,169 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "caption": "PENDING：_handle_pending_state 用 apply_chat_template 把 messages 和工具 schema 渲染成 prompt_ids，这里 4 个 token（位置 0–3）；response_mask、response_logprobs 还是空的。状态转到 GENERATING。",
+   "code": "prompt_ids = await self.apply_chat_template(",
+   "show": [
+    "tk-p",
+    "st-1"
+   ]
+  },
+  {
+   "caption": "GENERATING 第 1 轮：generate 带上这条轨迹的 request_id（run() 里 uuid4 生成，整条轨迹不变）。负载均衡器的粘性表里没有它，按在飞请求数选最少的 server-1（1 < 2），把 request_id → server-1 记进粘性表（LRU，最多 10000 条）。",
+   "code": "self._request_id_to_server[request_id] = server_id",
+   "show": [
+    "lb-map",
+    "ar-1",
+    "st-2"
+   ],
+   "merge": {
+    "lb-map": [
+     "lb-server-0",
+     "lb-server-1"
+    ]
+   }
+  },
+  {
+   "caption": "server-1 返回 3 个 token，接到 prompt_ids 末尾（位置 4–6）；response_mask 补 [1] * 3，response_logprobs 补 lp1–lp3；assistant_turns = 1；extra_fields 第一次写入，min_global_steps = max_global_steps = 5。",
+   "code": "agent_data.response_mask += [1] * len(agent_data.response_ids)",
+   "show": [
+    "tk-g1",
+    "mk-g1",
+    "lp-g1",
+    "at-1",
+    "ef-1"
+   ],
+   "move": {
+    "tk-g1": "lb-map"
+   }
+  },
+  {
+   "caption": "先查终止条件：len(response_mask) = 3 没到 response_length，轮数没到上限；再用 tool_parser（默认 hermes）从这 3 个 token 里解析出 1 个调用 run_tests，返回 PROCESSING_TOOLS。",
+   "code": "assistant_content, agent_data.tool_calls = await self.tool_parser.extract_tool_calls(",
+   "show": [
+    "tc"
+   ],
+   "merge": {
+    "tc": [
+     "tk-g1"
+    ]
+   }
+  },
+  {
+   "caption": "PROCESSING_TOOLS：至多 max_parallel_calls 个调用用 asyncio.gather 并发执行；BaseTool 每次调用依次 create → execute → release，测试在 execute 里跑（真实规模约 30 秒）。结果包成一条 role = tool 的消息。",
+   "code": "responses = await asyncio.gather(*tasks)",
+   "show": [
+    "ar-2",
+    "st-3",
+    "tm"
+   ],
+   "move": {
+    "tm": "tc"
+   }
+  },
+  {
+   "caption": "只编码这条新消息：apply_chat_template(remove_system_prompt=True) 得到 3 个 token，前面补模板的轮间分隔 turn_separator（Qwen 是 \"\\n\"，模型停在 <|im_end|>，不会生成它），共 4 个（位置 7–10）；mask 补 [0] * 4，logprobs 补 4 个 0.0，user_turns = 1，回到 GENERATING。",
+   "code": "agent_data.response_mask += [0] * len(response_ids)",
+   "show": [
+    "tk-t",
+    "mk-t",
+    "lp-t",
+    "ut-1"
+   ],
+   "merge": {
+    "tk-t": [
+     "tm"
+    ]
+   }
+  },
+  {
+   "caption": "GENERATING 第 2 轮：prompt_ids 已有 11 个 token，同一个 request_id 在粘性表里查到 server-1。发给 vLLM 的请求 id 每轮是新的 uuid4，KV 复用靠前缀缓存：前面算过的 KV 块还在就命中，只 prefill 后面的部分；真实规模里等环境的 30 秒常把它逐出。",
+   "code": "server_id = self._request_id_to_server[request_id]",
+   "show": [
+    "lb-hit",
+    "ar-3",
+    "st-4"
+   ],
+   "move": {
+    "lb-hit": "lb-map"
+   }
+  },
+  {
+   "caption": "返回 2 个 token（位置 11–12）：mask 补 [1, 1]，logprobs 补 lp4、lp5，assistant_turns = 2。extra_fields 已有值，多轮之间只更新 max_global_steps（这里仍是 5），min 保留第 1 轮的。",
+   "code": "agent_data.extra_fields[\"max_global_steps\"] = max_global_steps",
+   "show": [
+    "tk-g2",
+    "mk-g2",
+    "lp-g2",
+    "at-2",
+    "ef-2"
+   ],
+   "move": {
+    "tk-g2": "lb-hit"
+   }
+  },
+  {
+   "caption": "这次解析不出 tool_call，返回 TERMINATED，状态机的 while 循环退出。",
+   "code": "return AgentState.TERMINATED",
+   "show": [
+    "ar-4",
+    "st-5"
+   ]
+  },
+  {
+   "caption": "收尾：prompt_ids 这时是整条序列（13 个），按 len(response_mask) = 9 从后往前切：前 4 个是 prompt_ids，后 9 个是 response_ids。",
+   "code": "response_ids = agent_data.prompt_ids[-len(agent_data.response_mask) :]",
+   "show": [
+    "sp-p",
+    "sp-r"
+   ],
+   "merge": {
+    "sp-p": [
+     "tk-p"
+    ],
+    "sp-r": [
+     "tk-g1",
+     "tk-t",
+     "tk-g2"
+    ]
+   }
+  },
+  {
+   "caption": "装成 AgentLoopOutput：response_ids、response_mask、response_logprobs 各截到 response_length（这里不用截），num_turns = user_turns + assistant_turns + 1 = 4；extra_fields 带上 min / max_global_steps 与 tool_rewards。",
+   "code": "num_turns=agent_data.user_turns + agent_data.assistant_turns + 1,",
+   "show": [
+    "out-p",
+    "out-r",
+    "out-m",
+    "out-l",
+    "out-n",
+    "out-e"
+   ],
+   "move": {
+    "out-p": "sp-p",
+    "out-r": "sp-r"
+   },
+   "merge": {
+    "out-m": [
+     "mk-g1",
+     "mk-t",
+     "mk-g2"
+    ],
+    "out-l": [
+     "lp-g1",
+     "lp-t",
+     "lp-g2"
+    ],
+    "out-n": [
+     "ut-1",
+     "at-2"
+    ],
+    "out-e": [
+     "ef-1",
+     "ef-2"
+    ]
+   }
+  }
+ ]
+}

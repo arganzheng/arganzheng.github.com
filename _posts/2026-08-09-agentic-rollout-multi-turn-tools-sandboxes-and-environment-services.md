@@ -200,12 +200,14 @@ reward 在轨迹结束后算：最后一次测试通过的比例 / 是否全部�
 
 轨迹是**一条样本**：`prompt_ids`（首轮的 prompt）、`response_ids`（之后全部 token，模型生成的与环境返回的交错）、`response_mask`（1 = 模型生成、0 = 环境返回）。训练时 loss 只算 mask = 1 的位置，但前向与反向要过全部位置——[《负载画像》](/rl-step-ledger-flops-bytes-seconds.html)算过，每个有效训练 token 的代价是单轮的约 5 倍。GRPO 的组是同一任务的 $$G$$ 条轨迹，优势按组内归一化，与单轮相同。
 
+{% include anim.html name="agentic-rollout-multi-turn-tools-sandboxes-and-environment-services-tool-agent-loop-steps" title="ToolAgentLoop 的状态机与 prompt_ids、response_mask、response_logprobs 一起增长的逐步演示（缩小为 prompt 4 个 token、两轮生成 3 + 2 个、工具输出 1 + 3 个）" %}
+
 ### 2. token 连续性
 
 **环境返回的是文本，模型消费的是 token**，这一点不显眼但反复出问题。把工具输出用 chat template 包装成一条 `tool` 消息、再 tokenize 追加进上下文，与"模型在生成时看到的 token 序列"必须一致，否则 $$\log \pi_{old}$$ 对不上位置——训练时的 token 序列与采样时的不是同一个序列。三个具体的坑：
 
 - **重新 tokenize 不幂等**：把已生成的 token 解码成文本、拼上工具输出、再整体 tokenize，边界处的 token 可能合并或拆分（`"...}\n"` 与 `"<|im_end|>"` 之间），得到与原来不同的 id 序列。正确做法是**只 tokenize 新增部分、直接拼接 id**，绝不整体重编。
-- **chat template 的轮边界**：Qwen、GLM、MiniMax 各家的模板在 assistant 输出与 tool 消息之间插入的特殊 token 不同，有的还要在 assistant 段末尾补 `<|im_end|>\n`；模板写错一个换行，训练分布就带上一个系统偏移。verl 0.9 的 **Continuous Token** 机制（`continuous_token_wiring`）就是把这层做成可复用的 builder，按模型家族处理边界，默认关闭、需要显式打开。
+- **chat template 的轮边界**：Qwen、GLM、MiniMax 各家的模板在 assistant 输出与 tool 消息之间插入的特殊 token 不同，模型生成到 `<|im_end|>` 就停，模板在它后面的换行不会被生成，增量拼接时要补回（verl 默认路径里的 `turn_separator`）；模板写错一个换行，训练分布就带上一个系统偏移。verl 0.9 的 **Continuous Token** 机制（`continuous_token_wiring`）就是把这层做成可复用的 builder，按模型家族处理边界，默认关闭、需要显式打开。
 - **思考内容的处理**：推理模型的 `<think>` 段在多轮里是保留在上下文还是丢弃（Qwen3 的模板默认只保留最后一轮的思考），决定了上下文长度与训练时看到的序列——要与采样时一致。
 
 这些问题在单轮 RL 里不存在（一次生成、无需拼接），在 Agent RL 里是[《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)"训推不一致"的另一个来源：不是数值上的不一致，是**序列本身不一致**。
@@ -246,7 +248,7 @@ Table: 改善 KV 驻留的四个方向与代价
 前缀缓存只在**同一个推理实例**上有效——KV 在那张卡的显存里。所以一条轨迹的所有轮次必须路由到同一个实例：verl 的 `LLMServerClient` 第一轮选最空的实例、之后各轮**粘到**同一个实例（sticky session）。三个后果：
 
 - 负载不均：实例的负载由"落在它上面的轨迹在哪一阶段"决定，等环境的轨迹不占算力但占 KV；实例间的并发差异可达几倍。
-- 与部分 rollout 的冲突：权重同步时 abort 后重提，若路由到别的实例，前缀缓存全丢；verl 的动态调度里 `enable_rebalance` 会清掉粘性缓存、让重提的请求重新分配——那是主动放弃缓存换负载均衡。
+- 与部分 rollout 的冲突：权重同步时 abort 后重提，若路由到别的实例，前缀缓存全丢；verl 的动态调度里 `dynamic_schedule_enable_rebalance` 会清掉粘性缓存、让重提的请求重新分配——那是主动放弃缓存换负载均衡。
 - 实例故障：一个实例挂了，它上面几百条轨迹的缓存全丢，重提到别处全部重 prefill——异构弹性 rollout（[《权重同步》](/weight-sync-from-training-shards-to-inference-shards.html)里 NIXL 那条路）的代价之一。
 
 ### 4. 低并发的 decode
@@ -462,7 +464,7 @@ $$\frac{\text{rollout 卡数}}{\text{训练卡数}} = \frac{T_{gen+prefill}}{T_{
 
 Table: Agent rollout 各组件在 verl 源码中的落点
 
-`BaseTool` 里与轨迹生命周期对应的四个方法：`create`（为一条轨迹建实例——这里起沙箱）、`execute`（一次调用）、`calc_reward`（工具侧的 reward，如测试通过数）、`release`（轨迹结束回收）。沙箱的生命周期正好对应这四个点。
+`BaseTool` 的四个方法：`create`（建实例，接口注释写的是「为一条轨迹」）、`execute`（一次调用）、`calc_reward`（工具侧的 reward，如测试通过数）、`release`（回收实例）。v0.9.0 内置的 `ToolAgentLoop` 在每次工具调用里依次调 `create` → `execute` → `release`，实例只活一次调用，也不调 `calc_reward`（`execute` 返回的单步 reward 记进 `tool_rewards`）。所以要跨轮保留沙箱，工具实现得自己按轨迹找回同一个沙箱（`execute` 拿得到整个 `agent_data`，会话数据可以放进它的 `extra_fields`），或者自己写一个 agent loop。
 
 ### 2. 一条轨迹在 v1 里的路
 
@@ -474,8 +476,8 @@ flowchart TB
         direction TB
         G["轮 i：llm_client.generate(prompt_ids)"]
         P["tool_parser 解析"]
-        A["追加 token（continuous token builder）"]
-        R["结束：tool.calc_reward / reward loop → AgentLoopOutput（带每段的版本、logprob）"]
+        A["追加 token：tool 消息单独编码后拼接（默认），或 continuous token builder"]
+        R["<b>结束：AgentLoopOutput</b><br/>• 逐 token 的 response_mask、logprob<br/>• extra_fields：min / max_global_steps、tool_rewards<br/>• reward loop 打分"]
         Q["写 TransferQueue：key {uid}_{session}_{index}，tag status=success"]
     end
     S["GPU 侧推理实例：AsyncLLMServer → vLLM engine（前缀缓存命中与否）"]
