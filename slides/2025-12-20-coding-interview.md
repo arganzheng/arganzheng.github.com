@@ -61,6 +61,36 @@ flowchart TB
 
 - LC 76 用 `missing` 计数使每步 \(O(1)\)；接雨水水位 = \(\min(\text{leftMax},\text{rightMax})\)
 
+<!-- v -->
+
+### LC 41：值 v 换回下标 v − 1，i 不动连换
+
+![[3, 4, -1, 1] 原地交换三次后变成 [1, -1, 3, 4]，扫描到下标 1 返回 2](/img/in-post/coding-interview-arrays-hashing-prefix-sum-first-missing-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /coding-interview-arrays-hashing-prefix-sum.html 三.3 LC 41，原文里这张图可以逐步播放。[3, 4, -1, 1] 共交换 3 次，i = 1 时 i 不动、连换两次，最后是 [1, -1, 3, 4]；扫描时下标 1 的值 −1 ≠ 2，答案 2。
+</aside>
+
+<!-- v -->
+
+### LC 76：need 可以为负，missing 归零才收左端
+
+![ADOBECODEBANC 找 ABC：need 计数、missing、窗口收缩与主动破坏，只在 right = 5 和 right = 12 记录](/img/in-post/coding-interview-two-pointers-and-sliding-window-min-window-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /coding-interview-two-pointers-and-sliding-window.html 三.2 LC 76，原文里这张图可以逐步播放。s = ADOBECODEBANC、t = ABC。只在 right = 5（ADOBEC，长 6）和 right = 12（BANC，长 4）记录；right = 10 收完左边是 CODEBA，同样长 6，比较是严格 <，不记录。
+</aside>
+
+<!-- v -->
+
+### LC 84：弹出时结算，宽 = i − 新栈顶 − 1
+
+![hs = [0, 2, 1, 5, 6, 2, 3, 0] 的单调栈压入弹出，每次弹出算一块面积，最大 10](/img/in-post/coding-interview-stack-monotonic-stack-and-queue-largest-rect-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /coding-interview-stack-monotonic-stack-and-queue.html 三.5 LC 84，原文里这张图可以逐步播放。hs = [0, 2, 1, 5, 6, 2, 3, 0]（两端哨兵）。6 次弹出的面积依次是 2、6、10、3、8、6；最大 10 是 i = 5 时弹出下标 3（高 5，宽 5 − 2 − 1 = 2）。
+</aside>
+
 ---
 
 ## 04–06 · 链表、二叉树、图
@@ -81,6 +111,36 @@ flowchart TB
 ### 要点
 
 - 并查集路径压缩 + 按大小合并 \(O(\alpha(n))\)；双向 BFS $$O(b^{d/2})$$
+
+<!-- v -->
+
+### LC 25：组内三指针反转，prev 初值是 group_next
+
+![1→2→3→4→5、k = 2：每改一根 next 画一行，最后是 dummy→2→1→4→3→5](/img/in-post/coding-interview-linked-list-reverse-k-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /coding-interview-linked-list.html 三.3 LC 25，原文里这张图可以逐步播放。k = 2 共改 6 根 next（1→3、2→1、dummy→2、3→5、4→3、1→4）；第三组只剩 5，不足 k 个，原样返回 2→1→4→3→5。
+</aside>
+
+<!-- v -->
+
+### Kahn：出队一个点，后继入度减一
+
+![边 [1,0] [2,0] [3,1] [3,2] 的 Kahn 拓扑排序：indeg、队列与 order 逐行变化](/img/in-post/coding-interview-graph-bfs-dfs-topological-union-find-kahn-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /coding-interview-graph-bfs-dfs-topological-union-find.html 三.3 LC 207 / 210，原文里这张图可以逐步播放。indeg = [0, 1, 1, 2]；3 的入度 2 → 1 → 0；order = [0, 1, 2, 3]，长度 4 = n，无环。
+</aside>
+
+<!-- v -->
+
+### Dijkstra 懒删除：过期条目弹出时 continue
+
+![4 个点的 LC 743：堆里的 (4, 2)、(6, 4) 两个过期条目各被跳过一次，答案 4](/img/in-post/coding-interview-graph-bfs-dfs-topological-union-find-dijkstra-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /coding-interview-graph-bfs-dfs-topological-union-find.html 三.6 LC 743，原文里这张图可以逐步播放。边 1→2(4)、1→3(1)、3→2(2)、2→4(1)、3→4(5)，从 1 出发。dist[2] 4 → 3，dist[4] 6 → 4；(4, 2)、(6, 4) 两个过期条目各多弹一次；dist = {1: 0, 2: 3, 3: 1, 4: 4}，答案 4。
+</aside>
 
 ---
 
@@ -103,6 +163,36 @@ flowchart TB
 
 - 子集 $$O(n \cdot 2^n)$$、括号 $$O(4^n/\sqrt n)$$、单词搜索 $$O(mn \cdot 3^L)$$
 
+<!-- v -->
+
+### LC 215：三路分区，lt / i / gt 三个指针
+
+![[3, 2, 1, 5, 6, 4]、k = 2 的三路分区快速选择：pivot 4 后右段 [6, 5]，pivot 5 返回 5](/img/in-post/coding-interview-heap-topk-intervals-greedy-quickselect-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /coding-interview-heap-topk-intervals-greedy.html 三.1 LC 215，原文里这张图可以逐步播放。pivot 本来随机，图里固定为 4、5。pivot 4 → [3, 2, 1, 4, 6, 5]，lt = gt = 3，target 在右段 [6, 5]；pivot 5 → lt = gt = 4，返回 5；两轮共比较 8 次。
+</aside>
+
+<!-- v -->
+
+### LC 295：先进 small，再倒进 large，多了倒回
+
+![依次 add 1、2、3、4 时 small、large 两个堆的每次操作，中位数 1、1.5、2、2.5](/img/in-post/coding-interview-heap-topk-intervals-greedy-median-heaps-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /coding-interview-heap-topk-intervals-greedy.html 三.3 LC 295，原文里这张图可以逐步播放。每次 add 最多 3 次堆操作；中位数 1 → 1.5 → 2 → 2.5；最终 small = [2, 1]、large = [3, 4]（heapq 数组顺序）。
+</aside>
+
+<!-- v -->
+
+### LC 47：同层相同值，前一个没用就剪
+
+![[1, 1, 2] 的决策树：path 与 used[] 逐层变化，两个分支因 not used[i-1] 被剪，得 3 个排列](/img/in-post/coding-interview-backtracking-permute-unique-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /coding-interview-backtracking.html 三.1 LC 46 / 47，原文里这张图可以逐步播放。剪掉 2 个分支（第一层的下标 1、[2] 下面的下标 1，都是 nums[1] == nums[0] 且 used[0] 为 False）；得 3 个排列。不去重时 3! = 6 个叶子，每个排列出现两次。
+</aside>
+
 ---
 
 ## 10–13 · 字符串、DP、设计题
@@ -116,6 +206,66 @@ flowchart TB
 
 <aside class="notes" markdown="1">
 原文 /coding-interview-strings.html、/coding-interview-dynamic-programming-linear-and-grid.html、/coding-interview-dynamic-programming-knapsack-interval-state-machine.html、/coding-interview-design-problems-lru-lfu-trie.html。
+</aside>
+
+<!-- v -->
+
+### KMP build_lps：失配时 k 退到 lps[k − 1]
+
+![aabaaab 逐次比较填出 lps = [0, 1, 0, 1, 2, 2, 3]，i = 2、i = 5 两次回退](/img/in-post/coding-interview-strings-lps-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /coding-interview-strings.html 三.2 LC 28，原文里这张图可以逐步播放。aabaaab 共比较 8 次；i = 2 时 k 1 → lps[0] = 0，i = 5 时 k 2 → lps[1] = 1；lps = [0, 1, 0, 1, 2, 2, 3]。
+</aside>
+
+<!-- v -->
+
+### LC 72：每格来自上、左、左上
+
+![horse → ros 的编辑距离表逐格填写，字符相等时只取左上，答案 3](/img/in-post/coding-interview-dynamic-programming-linear-and-grid-edit-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /coding-interview-dynamic-programming-linear-and-grid.html 三.5 LC 72，原文里这张图可以逐步播放。horse → ros，6 × 4 表按行填；o、r、s 三格字符相等，直接取左上；最后一格 1 + min(2, 4, 3) = 3（删 e）。
+</aside>
+
+<!-- v -->
+
+### LC 416：倒序读上一轮，正序会重复用
+
+![[1, 5, 11, 5]、target 11 的一维 0/1 背包逐物品填表，以及第一个 5 改正序时被用两次的对照](/img/in-post/coding-interview-dynamic-programming-knapsack-interval-state-machine-partition-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /coding-interview-dynamic-programming-knapsack-interval-state-machine.html 三.1 LC 416，原文里这张图可以逐步播放。倒序时可达容量依次是 {0} → {0, 1} → {0, 1, 5, 6} → {0, 1, 5, 6, 11} → {0, 1, 5, 6, 10, 11}，返回 True；第一个 5 改成正序会由本轮的 f[5]、f[6] 多置真 f[10]、f[11]（5 用了两次）。
+</aside>
+
+<!-- v -->
+
+### LC 312：区间表按长度填，枚举最后戳的 k
+
+![a = [1, 3, 1, 5, 8, 1] 的区间表按长度逐层填写，f[0][5] 取 k = 4 得 167](/img/in-post/coding-interview-dynamic-programming-knapsack-interval-state-machine-balloons-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /coding-interview-dynamic-programming-knapsack-interval-state-machine.html 三.3 LC 312，原文里这张图可以逐步播放。长度 2 → 3、15、40、40；长度 3 → 30、135、48；长度 4 → 159、159；f[0][5] 的候选 k = 1..4 依次为 162 / 52 / 75 / 167，取 167（最后戳 8）。
+</aside>
+
+<!-- v -->
+
+### LRU：哈希表指向链表节点，淘汰摘 tail.prev
+
+![容量 2 的 LC 146 官方用例：每个操作后 map 与双向链表的状态和改写的指针](/img/in-post/coding-interview-design-problems-lru-lfu-trie-lru-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /coding-interview-design-problems-lru-lfu-trie.html 二.1 LC 146，原文里这张图可以逐步播放。容量 2：put(3, 3) 淘汰 tail.prev = n2 并删 map[2]，put(4, 4) 淘汰 n1；get(1) = 1，get(2) = −1；终态 head⇄n4⇄n3⇄tail。
+</aside>
+
+<!-- v -->
+
+### LFU：频次桶与 min_freq
+
+![容量 2 的六个操作下 kv、kf、buckets 与 min_freq 的变化](/img/in-post/coding-interview-design-problems-lru-lfu-trie-lfu-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /coding-interview-design-problems-lru-lfu-trie.html 二.2 LC 460，原文里这张图可以逐步播放。容量 2：put(3) 淘汰 2；get(3) 让桶 1 变空，min_freq 1 → 2；put(4) 淘汰同频里更久未用的 1；终态 buckets = {1: [4], 2: [3]}，min_freq = 1。
 </aside>
 
 ---
@@ -159,6 +309,16 @@ y = (att @ v).transpose(1, 2).contiguous().view(B, T, D)  # 拼回去要 contigu
 结论原文：一层参数约 \(12D^2\)、训练 \(6N\)；**CE 的梯度就是 \(p-y\)**；micrograd 累加要 `+=`。
 </aside>
 
+<!-- v -->
+
+### micrograd：按拓扑逆序调 _backward，梯度 +=
+
+![f = relu(ab + a²) / b 在 a = 2、b = 3 时的拓扑序与逐节点反向，a、b 的两路梯度相加](/img/in-post/coding-interview-transformer-block-and-backprop-micrograd-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /coding-interview-transformer-block-and-backprop.html 四.6 micrograd，原文里这张图可以逐步播放。a = 2、b = 3，f = 10/3；topo 共 8 个节点（除法按 relu · b**−1 画）；a.grad = 4/3 + 1 = 7/3，b.grad = −10/9 + 2/3 = −4/9，两路梯度相加。
+</aside>
+
 ---
 
 ## 16 · 手撕 tokenizer 与解码
@@ -200,6 +360,16 @@ p -= lr * wd * p                      # 解耦：直接加在更新里
 
 - Adam 第一步移动约 η · sign(g)；每参数 16 字节训练状态；LoRA 参数 $$r(\text{in} + \text{out})$$
 
+<!-- v -->
+
+### GAE：从末尾往前，last = δ + γλ · last
+
+![r = [0, 0, 1]、V = [0.5, 0.5, 0.5, 0]、γ = 1、λ = 0.5 时从后往前递推 A，再加 V 得 returns](/img/in-post/coding-interview-losses-and-training-algorithms-gae-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /coding-interview-losses-and-training-algorithms.html 四.2 GAE，原文里这张图可以逐步播放。δ = [0, 0, 0.5]；λ = 0.5 时 A = [0.125, 0.25, 0.5]，returns = A + V = [0.625, 0.75, 1]。
+</aside>
+
 ---
 
 ## 18 · 手撕经典 ML 与评测指标
@@ -214,6 +384,26 @@ p -= lr * wd * p                      # 解耦：直接加在更新里
 
 <aside class="notes" markdown="1">
 原文 /coding-interview-classical-ml-and-metrics.html。
+</aside>
+
+<!-- v -->
+
+### k-means：E 步分配、M 步取均值，三轮收敛
+
+![6 个点、k = 2 的 k-means 三轮：按 d² 分配，簇内点合成新中心，第 3 轮不变后 break](/img/in-post/coding-interview-classical-ml-and-metrics-kmeans-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /coding-interview-classical-ml-and-metrics.html 二.1 k-means，原文里这张图可以逐步播放。6 个点、k = 2，略去 k-means++，直接给定初始中心 (0, 0)、(1, 0)；第 2 轮 (1, 0) 换簇（d² 1.25 对 26.56）；3 轮收敛到 (1/3, 1/3)、(16/3, 16/3)。
+</aside>
+
+<!-- v -->
+
+### NMS：留最高分，压掉 IoU 超阈值的
+
+![5 个框、阈值 0.5 的 NMS：IoU 0.681 压掉 B、0.818 压掉 D，保留 A、C、E](/img/in-post/coding-interview-classical-ml-and-metrics-nms-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /coding-interview-classical-ml-and-metrics.html 四.2 IoU 与 NMS，原文里这张图可以逐步播放。阈值 0.5；IoU(A, B) = 81/119 = 0.681 压掉 B，IoU(A, E) = 0.333 保留 E，IoU(C, D) = 90/110 = 0.818 压掉 D；keep = [A, C, E]。
 </aside>
 
 ---
@@ -233,6 +423,16 @@ p -= lr * wd * p                      # 解耦：直接加在更新里
 
 <aside class="notes" markdown="1">
 原文 /coding-interview-infra-concurrency-and-systems.html。
+</aside>
+
+<!-- v -->
+
+### paged KV：fork 只加引用，写时复制末块
+
+![10 个 token、block_size 4 的序列 fork 两次后三次追加：两次写时复制、一次原地写，共 5 块](/img/in-post/coding-interview-infra-concurrency-and-systems-cow-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /coding-interview-infra-concurrency-and-systems.html 四.2 paged KV cache，原文里这张图可以逐步播放。block_size = 4，块池 6 块，free.pop() 从表尾取块。fork 只加引用，三块 ref 到 3；s、c1 追加各写时复制一块，c2 原地写；合计 5 块，前 8 个 token 的 KV 只存一份。
 </aside>
 
 ---
