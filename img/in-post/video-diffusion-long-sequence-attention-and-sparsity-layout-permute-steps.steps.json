@@ -1,0 +1,237 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "caption": "12 个 token 按 (t, h, w) 展平：下标 = 帧 × 4 + 位置，同一帧的 4 个 token 连续；kernel 按块大小 3 切成块 0–3。",
+   "show": [
+    "ta-0",
+    "ta-1",
+    "ta-2",
+    "ta-3",
+    "ta-4",
+    "ta-5",
+    "ta-6",
+    "ta-7",
+    "ta-8",
+    "ta-9",
+    "ta-10",
+    "ta-11",
+    "ta-blk"
+   ]
+  },
+  {
+   "caption": "temporal head 只让同一位置的 token 互相看：每个 token 看 3 个，12 × 3 = 36 个非零，占 144 的 25%。原顺序里同一位置相隔 4 个下标，非零排成斜线。",
+   "show": [
+    "ax-a",
+    "nz-a0",
+    "nz-a1",
+    "nz-a2",
+    "nz-a3"
+   ]
+  },
+  {
+   "caption": "按 3 × 3 的块数非零：16 块里 4 块各 3 个、12 块各 2 个，合计 36，没有一块是空的。每个 Q 块都要算 K 块 0–3，16 块全算，稀疏度 75% 换不来加速。",
+   "show": [
+    "ba-0-0",
+    "ba-0-1",
+    "ba-0-2",
+    "ba-0-3",
+    "ba-1-0",
+    "ba-1-1",
+    "ba-1-2",
+    "ba-1-3",
+    "ba-2-0",
+    "ba-2-1",
+    "ba-2-2",
+    "ba-2-3",
+    "ba-3-0",
+    "ba-3-1",
+    "ba-3-2",
+    "ba-3-3",
+    "ta-tab"
+   ],
+   "merge": {
+    "ba-0-0": [
+     "nz-a0",
+     "nz-a1",
+     "nz-a2",
+     "nz-a3"
+    ]
+   }
+  },
+  {
+   "caption": "置换：按位置标签稳定排序得到 (h, w, t) 顺序 0 4 8 | 1 5 9 | 2 6 10 | 3 7 11，同一位置跨帧的 3 个 token 变成连续。code 是 SGLang v0.5.19 SVG2 后端里同类的置换（按簇标签排序）。",
+   "code": "q_permuted, q_sorted_indices = permute_tensor_by_labels_triton(",
+   "show": [
+    "tb-0",
+    "tb-1",
+    "tb-2",
+    "tb-3",
+    "tb-4",
+    "tb-5",
+    "tb-6",
+    "tb-7",
+    "tb-8",
+    "tb-9",
+    "tb-10",
+    "tb-11",
+    "tb-blk"
+   ],
+   "move": {
+    "tb-0": "ta-0",
+    "tb-1": "ta-4",
+    "tb-2": "ta-8",
+    "tb-3": "ta-1",
+    "tb-4": "ta-5",
+    "tb-5": "ta-9",
+    "tb-6": "ta-2",
+    "tb-7": "ta-6",
+    "tb-8": "ta-10",
+    "tb-9": "ta-3",
+    "tb-10": "ta-7",
+    "tb-11": "ta-11"
+   }
+  },
+  {
+   "caption": "Q、K、V 按同一顺序重排后，36 个非零正好填满对角线上的 4 个块：位置 p 的 9 个分数全部落进块 p。",
+   "show": [
+    "ax-b",
+    "nz-b0",
+    "nz-b1",
+    "nz-b2",
+    "nz-b3"
+   ],
+   "move": {
+    "nz-b0": "nz-a0",
+    "nz-b1": "nz-a1",
+    "nz-b2": "nz-a2",
+    "nz-b3": "nz-a3"
+   }
+  },
+  {
+   "caption": "块级索引表：Q 块 q 只需要 K 块 q。4 块要算，其余 12 块整块跳过，kernel 只做原来 25% 的工作。",
+   "code": "dynamic_map = identify_dynamic_map(",
+   "show": [
+    "bb-0-0",
+    "bb-0-1",
+    "bb-0-2",
+    "bb-0-3",
+    "bb-1-0",
+    "bb-1-1",
+    "bb-1-2",
+    "bb-1-3",
+    "bb-2-0",
+    "bb-2-1",
+    "bb-2-2",
+    "bb-2-3",
+    "bb-3-0",
+    "bb-3-1",
+    "bb-3-2",
+    "bb-3-3",
+    "tb-tab"
+   ],
+   "merge": {
+    "bb-0-0": [
+     "nz-b0"
+    ],
+    "bb-1-1": [
+     "nz-b1"
+    ],
+    "bb-2-2": [
+     "nz-b2"
+    ],
+    "bb-3-3": [
+     "nz-b3"
+    ]
+   }
+  },
+  {
+   "caption": "block-sparse kernel 按索引表只算 4 个对角块；输出的行仍按置换后的顺序排列。",
+   "code": "output_permuted = dynamic_block_sparse_fwd_flashinfer(",
+   "show": [
+    "ob-0",
+    "ob-1",
+    "ob-2",
+    "ob-3",
+    "ob-4",
+    "ob-5",
+    "ob-6",
+    "ob-7",
+    "ob-8",
+    "ob-9",
+    "ob-10",
+    "ob-11"
+   ],
+   "merge": {
+    "ob-0": [
+     "bb-0-0"
+    ],
+    "ob-1": [
+     "bb-0-0"
+    ],
+    "ob-2": [
+     "bb-0-0"
+    ],
+    "ob-3": [
+     "bb-1-1"
+    ],
+    "ob-4": [
+     "bb-1-1"
+    ],
+    "ob-5": [
+     "bb-1-1"
+    ],
+    "ob-6": [
+     "bb-2-2"
+    ],
+    "ob-7": [
+     "bb-2-2"
+    ],
+    "ob-8": [
+     "bb-2-2"
+    ],
+    "ob-9": [
+     "bb-3-3"
+    ],
+    "ob-10": [
+     "bb-3-3"
+    ],
+    "ob-11": [
+     "bb-3-3"
+    ]
+   }
+  },
+  {
+   "caption": "逆置换：置换后的第 k 行放回原下标 perm[k]，输出回到 0 1 2 … 11，下一层看到的仍是 (t, h, w) 顺序。逆索引就是 argsort(perm) = 0 3 6 9 1 4 7 10 2 5 8 11（VSA 后端的 get_reverse_tile_partition_indices 也这样求）。",
+   "code": "attn_output = apply_inverse_permutation_triton(",
+   "show": [
+    "oa-0",
+    "oa-1",
+    "oa-2",
+    "oa-3",
+    "oa-4",
+    "oa-5",
+    "oa-6",
+    "oa-7",
+    "oa-8",
+    "oa-9",
+    "oa-10",
+    "oa-11"
+   ],
+   "move": {
+    "oa-0": "ob-0",
+    "oa-1": "ob-3",
+    "oa-2": "ob-6",
+    "oa-3": "ob-9",
+    "oa-4": "ob-1",
+    "oa-5": "ob-4",
+    "oa-6": "ob-7",
+    "oa-7": "ob-10",
+    "oa-8": "ob-2",
+    "oa-9": "ob-5",
+    "oa-10": "ob-8",
+    "oa-11": "ob-11"
+   }
+  }
+ ]
+}

@@ -136,7 +136,7 @@ Table: Amdahl 定律下稀疏 attention 的端到端加速
 | 1. block 稀疏掩码 / 索引表（Radial、STA） | $$591 \times 591$$ 个块，bool 掩码 350 KB | 请求开始时按 $$(F, H, W)$$ 生成一次 | 整次生成 | **作数**：只与形状有关，与内容无关 |
 | 2. 每个 head 选 spatial 还是 temporal（SVG） | 每层每 head 一个 bit，合计几百字节 | **每一步**在线 profiling | 一步 | 不作数：每步重算 |
 | 3. profiling 的采样子集与两种掩码下的误差（SVG） | 临时，$$N$$ 的 1–2% | 每步每 head | 一步之内 | — |
-| 4. 语义簇分配与置换索引（SVG2） | $$[N]$$ 的 int32，300 KB | 每步一次 k-means | 一步 | 不作数 |
+| 4. 语义簇分配与置换索引（SVG2） | $$[N]$$ 的 int32，300 KB；另有每层每 head 的 Q / K 质心 | 每步重新分簇：第一次 k-means 迭代 50 次，之后从上一步的质心热启动、只迭代 2 次；前 3% 的层和前 20% 的步走稠密 attention（SGLang 默认值） | 簇分配与置换索引一步；质心整次生成 | 不作数 |
 | 5. 置换后的 Q / K / V 副本（temporal head） | 每张 $$[75{,}600, 5120]$$ bf16 = 738 MiB | 每层每步一次 gather | 该层的 attention 之内 | — |
 | 6. 长度外推的 LoRA 权重（Radial 4× 长度） | 几十 MiB | 离线训练 | 常驻 | 作数，但与目标长度绑定 |
 | 7. 每个 head 的窗口大小（STA） | 几十个整数的配置 | 离线写死 | 常量 | 作数 |
@@ -266,7 +266,7 @@ Table: 视频稀疏 attention 的四类方法
 
 四条路的分界：
 
-- **内容相关 vs 静态**：SVG / SVG2 按内容在线决定（每步每 head 都要 profiling，有开销，但对不同视频自适应）；Radial / STA 是静态掩码（零开销、可预知、但对快速大运动可能漏掉远处的相关 token）。
+- **内容相关 vs 静态**：SVG / SVG2 按内容在线决定（SVG 每步每 head 都要 profiling，SVG2 每步都要重新分簇，有开销，但对不同视频自适应）；Radial / STA 是静态掩码（零开销、可预知、但对快速大运动可能漏掉远处的相关 token）。
 - **训练无关 vs 需微调**：SVG / STA / Radial 默认长度可以直接套在预训练模型上；Radial 的长度外推与 VSA 需要训练——VSA 的思路是**训练时就用稀疏 attention**，让模型学会在稀疏结构下工作，推理时不再是近似。这是稀疏化的终局形态：FastVideo 的 FastWan 系列就是用 VSA 训练（再加步数蒸馏）的。
 - **稀疏度**：都在 70–90%，因为再高质量掉；所以 attention 的加速上限约 3–5×，端到端按 Amdahl 打折到 2× 上下。
 
@@ -302,6 +302,8 @@ FlashAttention 把 $$Q$$ 与 $$K / V$$ 各切成 $$B_q \times B_k$$ 的块（FA2
 Table: 12 个 token 在两种排布下的下标与所在的块
 
 $$12 \times 12$$ 的分数矩阵被切成 $$4 \times 4 = 16$$ 个块。原顺序下 36 个非零散在全部 16 个块里，每块只有四分之一有用——一个块都跳不掉，稀疏度 75% 换不来任何加速；置换后它们正好填满对角线上的 4 个块，其余 12 个块整块跳过，kernel 只做原来 25% 的工作。真实尺寸下同理：Wan 720p 一帧 3,600 个 token，同一位置跨 21 帧的 token 相隔 3,600 个下标，原顺序里 temporal head 的非零是一条条斜线，穿过的每个 $$128 \times 128$$ 块都只用到其中一条对角线。
+
+{% include anim.html name="video-diffusion-long-sequence-attention-and-sparsity-layout-permute-steps" title="temporal head 的斜线掩码经 (h, w, t) 置换变成对角块、kernel 只算 4 块再逆置换回原顺序的逐步演示（12 个 token、块大小 3）" %}
 
 STA 的 tile 是 3D 的：把 latent 切成 $$(t, h, w)$$ 各几个单位的 tile，tile 内 token 连续，3D 滑窗恰好是若干整 tile——它把"稀疏模式对齐到 kernel 块"做成了设计约束而不是事后适配。
 

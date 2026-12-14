@@ -264,6 +264,16 @@ $$
 
 <!-- v -->
 
+### 置换：斜线掩码变成对角块
+
+![temporal head 的斜线掩码经 (h, w, t) 置换变成对角块](/img/in-post/video-diffusion-long-sequence-attention-and-sparsity-layout-permute-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /video-diffusion-long-sequence-attention-and-sparsity.html 七.2 layout 变换，原文里这张图可以逐步播放。12 个 token（3 帧 × 4 个位置）、块大小 3：原顺序下 36 个非零散在全部 16 个块里，一块都跳不掉；按 (h, w, t) 置换成 0 4 8 1 5 9 2 6 10 3 7 11 后填满对角线上 4 个块，kernel 只算 4 块、跳 12 块，输出按 argsort 逆置换回原顺序。
+</aside>
+
+<!-- v -->
+
 
 ### 常见误区
 
