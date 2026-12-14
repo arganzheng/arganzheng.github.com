@@ -216,10 +216,12 @@ flowchart LR
 
 **同一个 g=0.5 的第一步：SGD -0.05、Adam -0.10、AdamW -0.11**
 
-![Adam 等优化器单步更新中梯度、动量与参数步长的关系](/img/in-post/dl-opt-one-step.svg){: style="max-height: 390px"}
+![同一个标量参数四步更新：SGD、Momentum、Adam、AdamW 的中间量与 θ 轨迹](/img/in-post/optimizers-from-sgd-to-adamw-four-steps.svg){: style="max-height: 460px"}
 
 <aside class="notes" markdown="1">
 原文：[/optimizers-from-sgd-to-adamw.html](/optimizers-from-sgd-to-adamw.html)。偏差修正后 Adam 第一步近似 η·sign(g)，每个参数接近满步长；warmup 给二阶矩 v 时间学习梯度尺度。
+
+原文 /optimizers-from-sgd-to-adamw.html 一.1，原文里这张图可以逐步播放。θ₀ = 1、η = 0.1、g = 0.5, 0.5, −0.1, 0.4：SGD 的 θ 0.95 → 0.90 → 0.91 → 0.87；Momentum 的 m 0.5 → 0.95 → 0.755 → 1.0795，θ 停在 0.6715；Adam 每步 dθ −0.1、−0.1、−0.0676、−0.0767，第 3 步 g 变号时 m 没有反向；AdamW 多一条用旧 θ 的 wd 支路（−0.01、−0.0089、−0.0078、−0.0071），θ 0.89 → 0.7811 → 0.7057 → 0.6219。
 </aside>
 
 <!-- v -->

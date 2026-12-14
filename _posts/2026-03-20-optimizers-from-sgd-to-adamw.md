@@ -112,11 +112,11 @@ flowchart LR
 
 黄色是两份与参数同形的状态（每参数 8 字节，第八章的账）；weight decay 那条路直接从 $$\theta$$ 出发绕过了矩的归一化——这正是 AdamW 与"在 loss 里加 $$L_2$$"的区别（第五章），后者的 $$\lambda\theta$$ 会混进 $$g$$ 再被 $$\sqrt{v}$$ 除掉。
 
-**例子**：同一个标量参数 $$\theta = 1.0$$、同一个梯度 $$g = 0.5$$、$$\eta = 0.1$$，四种优化器第一步的中间量（[`case_06_optimizer_toys.py`](https://github.com/arganzheng/ai-learning-labs/blob/main/deep-learning-foundations/case_06_optimizer_toys.py) 的 `one-step`）：
+**例子**：同一个标量参数 $$\theta = 1.0$$、$$\eta = 0.1$$，梯度依次是 0.5、0.5、−0.1、0.4，四种优化器各走四步的中间量（[`case_06_optimizer_toys.py`](https://github.com/arganzheng/ai-learning-labs/blob/main/deep-learning-foundations/case_06_optimizer_toys.py) 的 `one-step`）：
 
-![同一个梯度 \\(g=0.5\\) 下四种优化器的第一步：SGD 与 Momentum 都是 \\(-0.05\\)；Adam 先算 \\(m=0.050\\)、\\(v=2.5\times10^{-4}\\)，偏差修正后 \\(\hat m=g\\)、\\(\hat v=g^2\\)，更新量 \\(-0.100\approx-\eta\,\mathrm{sign}(g)\\) 与 \\(g\\) 大小无关；AdamW 在 Adam 项 \\(-0.100\\) 之外加一条不进矩的 wd 支路 \\(-\eta\lambda\theta=-0.010\\)，合计 \\(-0.110\\)](/img/in-post/dl-opt-one-step.svg)
+{% include anim.html name="optimizers-from-sgd-to-adamw-four-steps" title="同一个标量参数四步更新里 SGD、Momentum、Adam、AdamW 的中间量与 θ 的逐步演示（t = 1 那一列就是同一个 g = 0.5 的第一步）" %}
 
-读法：同一个 $$g$$，SGD 走 $$-\eta g = -0.05$$，Adam 走 $$-\eta \cdot \text{sign}(g) \approx -0.10$$——步长与 $$g$$ 的大小无关，这正是第四章要展开的差别；AdamW 的 $$-0.11$$ 里那 $$-0.01$$ 来自不经过任何矩的 weight decay 支路。四步的完整中间量（能看出 Momentum 的 $$m$$ 在梯度方向一致时累积、反向时抵消，Adam 的 $$\hat v$$ 收敛后更新量也停在 $$\approx \eta$$）：
+读法：第一步同一个 $$g$$，SGD 走 $$-\eta g = -0.05$$，Adam 走 $$-\eta \cdot \text{sign}(g) \approx -0.10$$——步长与 $$g$$ 的大小无关，这正是第四章要展开的差别；AdamW 的 $$-0.11$$ 里那 $$-0.01$$ 来自不经过任何矩的 weight decay 支路。四步的完整中间量（能看出 Momentum 的 $$m$$ 在梯度方向一致时累积、反向时抵消，Adam 的 $$\hat v$$ 收敛后更新量也停在 $$\approx \eta$$）：
 
 <details markdown="1"><summary>四步完整轨迹（<code>one-step</code> 实测输出）</summary>
 
@@ -362,7 +362,7 @@ $$W_1$$ 的梯度很小（$$\sqrt{v}$$ 均值约 $$10^{-3}$$），而 $$\lambda\
 
 | 峰值 $$\eta$$ | warmup | 第 5–100 步的最大 loss | 第 20 步 loss | 400 步后 |
 |---|---|---|---|---|
-| $$10^{-3}$$ | 0 | — | 0.649 | 0.205 |
+| $$10^{-3}$$ | 0 | 2.42 | 0.649 | 0.205 |
 | $$3 \times 10^{-3}$$ | 0 | 2.84 | 0.853 | 0.157 |
 | $$3 \times 10^{-3}$$ | 100 步 | 1.02 | 0.606 | 0.216 |
 | $$10^{-2}$$ | 0 | **4.59** | 2.123 | 0.226 |
@@ -580,7 +580,7 @@ Table: 线性 scaling 规则的完整数字
 
 ![两种学习率调度的形状：warmup 100 步 + cosine 衰减到 10%；WSD 在峰值保持到 80% 处再线性衰减](/img/in-post/dl-case-03-schedules.svg)
 
-**落地还差什么**：这里的实验都在几百到几千步、一个 MNIST 上；LLM 一次训练几十万步，优化器的差别在**后半程**才显出来——AdamW 与 Adam+$$L_2$$ 一个 epoch 差 9 个点（第五章），几十万步会差得更多；warmup 从 100 步变成 2000 步、cosine 的衰减段是 loss 大幅下降的阶段（第六章）。但每个优化器、每条训练策略"改变了什么、代价是什么"的答案不随规模变，这一章测出来的方向在 8B 模型上仍然成立——这正是能在笔记本上学 LLM 训练配置的原因。
+**落地还差什么**：这里的实验都在几百到几千步、一个 MNIST 上；LLM 一次训练几十万步，优化器的差别在**后半程**才显出来——AdamW 与 Adam+$$L_2$$ 2 个 epoch 差 9 个点（第五章），几十万步会差得更多；warmup 从 100 步变成 2000 步、cosine 的衰减段是 loss 大幅下降的阶段（第六章）。但每个优化器、每条训练策略"改变了什么、代价是什么"的答案不随规模变，这一章测出来的方向在 8B 模型上仍然成立——这正是能在笔记本上学 LLM 训练配置的原因。
 
 ## 十、本文小结
 
