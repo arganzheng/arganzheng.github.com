@@ -33,7 +33,7 @@ date: 2026-09-16 20:00:00
 | [11 依赖、构建与交付](/dependencies-build-and-delivery.html) | 一个 kernel 改动怎样到达用户的 GPU？ | 三类交付物、三种接入方式、三层 ABI<br/>JIT 与 AOT 不是二选一<br/>架构列表决定体积 | 8 个 `external_projects`：5 个自己组织、3 个钉上游<br/>vLLM 钉 0.6.16.post3，SGLang 钉 0.6.18<br/>wheel 299.9 MiB，CI 卡 500 MiB<br/>升 FlashInfer 改四处<br/>每个架构的 SASS 平均 5.2 MiB；FA2 只编 8.0<br/>两处 `.so` 导入失败被 `contextlib.suppress` 吞掉 |
 | [12 算子的准入与生命周期](/operator-admission-and-lifecycle.html) | 新算子过哪些关口，什么时候删？ | 提议 → 实验 → 默认 → 弃用 → 删除<br/>正确性由 CI 签字，性能靠人<br/>删除沿引用链倒着拆 | PyTorch `core` 193 个条目、164 个算子<br/>四道自动检查<br/>弃用三段：标弃用、默认关、再删<br/>PagedAttention 2026-07-02 删除<br/>`gptq_marlin_24`：2024-05 准入，v0.14 默认报错，v0.16.0 删除<br/>`torch.cholesky`：v1.9 弃用，v2.14.0 删除 |
 | [13 算子在库之间的流动](/operators-flowing-between-libraries.html) | 什么时候下沉，什么时候拿回来？ | 下沉三步：库里有、引擎切过去、引擎删掉自己的<br/>拿回四种程度：钉上游、维护分支、打补丁、移植<br/>跨引擎复用时 kernel 一份、接入代码两份 | 融合 all-reduce + RMSNorm 从接入到默认 215 天<br/>FlashAttention 分支一年改 32 次钉的提交、88 个独有提交<br/>torchtitan 换 `nn.RMSNorm` 损失约 1.1%<br/>FlashInfer 融合工作区每卡约 512 MiB；H100 两卡上限 8192 token，正好等于默认 `max_num_batched_tokens`<br/>迁移五步：接口适配、双实现对拍、切换开关、删旧实现 |
-| [14 多硬件生态的形态与兼容](/multi-hardware-ecosystems-and-compatibility.html) | 新卡的工作落在哪层？怎样同时兼容几种生态？ | 一份契约 + 开放的登记簿 + 平台给的默认选择<br/>attention 没有参考实现，必须由平台提供<br/>CPU 回退是数量级代价 | `PrivateUse1` 最小 12 个算子<br/>低比特 9 种格式、95 个条目、71 个类<br/>8192 token 时 RMSNorm 全退 CPU 每步约 1.1 s |
+| [14 多硬件生态的形态与兼容](/multi-hardware-ecosystems-and-compatibility.html) | 新卡的工作落在哪层？怎样同时兼容几种生态？ | 一份契约 + 开放的登记簿 + 平台给的默认选择<br/>attention 没有参考实现，必须由平台提供<br/>CPU 回退是数量级代价 | `PrivateUse1` 最小 12 个算子<br/>低比特 9 种格式、95 个条目、71 个类<br/>8192 token 时 RMSNorm 全退 CPU 每步约 1.1 s<br/>PyTorch v2.14.0 的 hipify 映射五张表共 3404 条<br/>`register_linear_kernel` 只认 7 种类型，9 张候选表里 FP8 分块等 2 张插件进不去 |
 
 Table: 十四篇的核心问题、结论与必记
 
@@ -342,10 +342,10 @@ Table: 锚点表的八格在各部分加上的层
 | [《训练算子与推理算子的对比》](/training-vs-inference-operators.html) | 训推为什么逐位不同 | PyTorch 的 kernel 舍入一次，vLLM 的参考实现舍入两次 |
 | [《算子库的分层与归属》](/operator-library-layering-and-ownership.html) | 同一个 RMSNorm 落在三层 | TP=2：pass 启用且编译区间上界不超过融合上限时，匹配点走 FlashInfer；未融合由 Inductor 生成，eager 走 vLLM |
 | [《算子的放置判据》](/operator-placement-criteria.html) | 应该放在哪一层 | 交给框架与编译器 |
-| [《数值契约与训推一致》](/numerical-contracts-and-train-inference-consistency.html) | 容忍度与批不变 | float16 放宽到 atol 1e-2<br/>线程数随 token 数在 1024、256 之间换 |
+| [《数值契约与训推一致》](/numerical-contracts-and-train-inference-consistency.html) | 容忍度与批不变 | float16 放宽到 atol 1e-2<br/>线程上限随 token 数在 1024、256 之间换（hidden 4096、bf16 时实际 512 或 256 个线程） |
 | [《算子的准入与生命周期》](/operator-admission-and-lifecycle.html) | 一个融合变体的一生 | `fused_add_rms_norm_static_fp8_quant` 被 Inductor 取代但还不能删<br/>注册矩阵写死在测试里 |
 | [《算子在库之间的流动》](/operators-flowing-between-libraries.html) | 下沉到领域库、下沉到框架 | 融合 all-reduce + RMSNorm 215 天<br/>torchtitan 换 `nn.RMSNorm` 约 1.1% |
-| [《多硬件生态的形态与兼容》](/multi-hardware-ecosystems-and-compatibility.html) | 非 CUDA 平台怎样排进优先级 | ROCm `aiter, native`<br/>新卡只剩 `native` |
+| [《多硬件生态的形态与兼容》](/multi-hardware-ecosystems-and-compatibility.html) | 非 CUDA 平台怎样排进优先级 | ROCm `aiter, native`；同一份 `layernorm_kernels.cu` 经 hipify 编给 ROCm，规约不能把 warp 宽度写死成 32（GFX9 是 64）<br/>新卡只剩 `native` |
 
 Table: RMSNorm 在各篇里看到的那一面
 

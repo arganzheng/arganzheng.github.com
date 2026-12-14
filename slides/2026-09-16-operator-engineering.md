@@ -1136,6 +1136,54 @@ ROCm 满足条件时 `rms_norm` 默认表是 `aiter, native`，`--enforce-eager`
 兼容成本是乘出来的：低比特 9 种格式 × 4 个平台、95 个条目、71 个类；主流水线 211 个步骤，AMD 另有 192 个，插件平台只有一个 soft fail 的步骤。
 </aside>
 
+<!-- v -->
+
+### 软件栈七层：新卡几乎每层都要自己带
+
+![四种硬件生态的软件栈分层与提供方](/img/in-post/multi-hardware-ecosystems-and-compatibility-stacks.svg){: style="max-height: 440px"}
+
+**ROCm 靠 hipify 改名、HIP 冒充 CUDA；新卡只有 `PrivateUse1` 是现成的**
+
+<aside class="notes" markdown="1">
+七层：运行时与驱动、编译器、厂商基础库、PyTorch 设备层、领域库与模板、引擎专属 kernel、vLLM 平台类。
+hipify 映射表（PyTorch v2.14.0）五张共 3404 条；ROCm 构建先跑 `hipify_all` 再用 HIP 编译器编同一份 `.cu`，注册在 `CUDA` 键上。
+对不上的是语义：GFX9 的 wavefront 64 线程，写死 32 的 warp 规约让 RMSNorm 输出偏大约 41%；vLLM 用 `csrc/cuda_compat.h` 的 `WARP_SIZE` 处理。
+</aside>
+
+<!-- v -->
+
+### 同一个 rms_norm，四条路径
+
+![同一个 rms_norm 在四个平台上从 provider 到 kernel 的路径](/img/in-post/multi-hardware-ecosystems-and-compatibility-rms-paths.svg){: style="max-height: 440px"}
+
+**CUDA 与 ROCm 同名同键同源码；XPU 同名不同包；新卡从 provider 起就是自己的**
+
+<aside class="notes" markdown="1">
+ROCm 上 `vllm_c` 先把超过 2 维或不连续的输入 reshape 成 2 维。XPU 不导入 `vllm._C`，`_C.rms_norm` 来自 `vllm_xpu_kernels._C`。
+mycard：`TORCH_LIBRARY(_mycard)` 定义与 `_C.rms_norm` 同样的 schema，`TORCH_LIBRARY_IMPL(_mycard, PrivateUse1)` 挂实现；provider 函数体与 `vllm_c` 同形。
+默认优先级：没有 Inductor 后端时 `mycard, native`（36 B 对 4 B）；有的话开编译时 `native`（融合 7 B 对 11 B）。
+</aside>
+
+<!-- v -->
+
+### 验收与排查
+
+| 症状 | 先看哪里 |
+|---|---|
+| 没有 `Platform plugin mycard is activated` | 探测函数的返回值和异常（被静默吞掉） |
+| RMSNorm 一直走 `native` | DEBUG 日志：优先级表、`Skipping provider` |
+| `Invalid attention backend for mycard` | `get_attn_backend_cls` 没覆盖 |
+| 能跑但很慢 | profiler 里的 `aten::_to_cpu` |
+| CI 全绿 | 树内 kernel 测试在插件平台上全部 skip |
+
+**验收三件事：登记对、算得对、真被选中**
+
+<aside class="notes" markdown="1">
+算得对：与 `native` 比，用契约的容忍度（bf16 atol 1e-3、rtol 1.6e-2）；bf16 累加平方和的 kernel 在 hidden 4096、全 1 输入上输出 4 而不是 1，hidden 8 时发现不了。
+真被选中：DEBUG 日志 `Priority for vllm.ir.rms_norm set to ['mycard', 'native']`，profiler 里是 `_mycard::rms_norm`。
+`register_linear_kernel` 只认 7 种 kernel_type，FP8 分块与 WFP8A16 两张表插件登记不进去（v0.28.0）。
+</aside>
+
 ---
 
 ## 贯穿线：同一个 RMSNorm 的十几面
