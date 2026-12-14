@@ -176,6 +176,26 @@ flowchart TB
 一组异常（第七章）：`TaskGroup` 里几个子任务同时失败，父协程收到 `ExceptionGroup`，`except BackendError:` 接不住；`except*` 每个子句最多执行一次，没认领的部分继续往外抛，子句里再抛的异常与剩余部分合并成新组；要交给调用方单个异常，在边界用普通 `except ExceptionGroup`，`split(BackendError)` 后 `raise NoBackendError(...) from eg`，不认识的裸 `raise`。
 </aside>
 
+<!-- v -->
+
+### 异常沿栈展开：帧逐个弹出，traceback 逐帧变长
+
+![ValueError 从 inner 向外传播：帧逐个弹出，traceback 逐帧变长](/img/in-post/python-exceptions-and-failure-propagation-unwind-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /python-exceptions-and-failure-propagation.html 二，原文里这张图可以逐步播放。top 调 middle，middle 在 `with Ctx()` 里调 inner，inner 在 `try/finally` 里 `raise ValueError("bad batch")`。tb 只在 ceval.c 的 `error` 标签处由 `PyTraceBack_Here` 追加（第 1、4、7 步：inner:15、middle:22、top:28，新的挂在链头），finally 和 `__exit__` 之后的 `RERAISE` 不追加。异常表：inner「4 to 24 -> 26」进 finally，middle「22 to 42 -> 84」进 with 的清理处理器（`__exit__` 收到的 tb 是 middle、inner），top「4 to 22 -> 26」进 except。没有处理器时 `exit_unwind` 弹帧。输出三行，最后是 `['top', 'middle', 'inner']`。源码 CPython v3.12.0 `Python/ceval.c`、`Python/bytecodes.c`。
+</aside>
+
+<!-- v -->
+
+### except* 逐个子句拆组
+
+![except* 逐个子句拆组：TaskGroup 的四个失败经两次 split 后的对象](/img/in-post/python-exceptions-and-failure-propagation-except-star-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /python-exceptions-and-failure-propagation.html 七.2，原文里这张图可以逐步播放。TaskGroup 的四个失败：cuda、rocm（BackendUnavailableError）、cpu（BackendExecutionError）、npu（KeyError）。子句一 `split(BackendUnavailableError)` 拿走 cuda、rocm，打印 ①；子句二对剩余部分 `split(BackendExecutionError)` 拿走 cpu，打印 ②；剩下 `KeyError('npu')` 在 try 结束时由 `_PyExc_PrepReraiseStar` 按原组投影后重抛，外层打印 ③。新组 message 相同，成员和 `__traceback__` 是原来的对象。源码 CPython v3.12.0 `Python/ceval.c` `exception_group_match`、`Objects/exceptions.c`。
+</aside>
+
 ---
 
 ## 05 · 对象模型与协议：`obj.attr` 是一个固定算法

@@ -145,6 +145,8 @@ flowchart TB
     class T,STOP stop
 ```
 
+{% include anim.html name="python-exceptions-and-failure-propagation-unwind-steps" title="ValueError 从 inner 向外传播的逐步演示：帧逐个弹出，traceback 逐帧变长" %}
+
 - 异常每离开一帧，先执行这一帧里活动的 `finally` 和 `__exit__`，再到调用者那一帧找 `except`。
 - `__exit__` 返回真值会抑制异常，传播就停在那一层；`top` 就收不到了。
 - traceback 从接住它的那一帧记到抛出的那一帧，与[《代码如何被执行》](/python-execution-model-code-objects-functions-and-frames.html)里打印的顺序一致。
@@ -348,7 +350,7 @@ except ExceptionGroup as rest:
 ③ 往外抛： ExceptionGroup('unhandled errors in a TaskGroup', [KeyError('npu')])
 ```
 
-![except* 逐个子句拆组：TaskGroup 的四个失败经两次 split 后的对象](/img/in-post/python-exceptions-and-failure-propagation-except-star-split.svg)
+{% include anim.html name="python-exceptions-and-failure-propagation-except-star-steps" title="except* 逐个子句拆组的逐步演示：TaskGroup 的四个失败经两次 split 后的对象" %}
 
 **说明**：
 

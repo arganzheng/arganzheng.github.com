@@ -1,0 +1,142 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "caption": "inner 执行第 15 行 raise ValueError(\"bad batch\")：RAISE_VARARGS 出错跳到 error 标签，PyTraceBack_Here 把 inner 帧挂上 exc.__traceback__，tb_lineno = 15。",
+   "code": "PyTraceBack_Here(f);",
+   "show": [
+    "st1-0",
+    "st1-1",
+    "st1-2",
+    "st1-3",
+    "ev1",
+    "tb1-inner"
+   ],
+   "move": {
+    "tb1-inner": "st0-3"
+   }
+  },
+  {
+   "caption": "exception_unwind 查 inner 的异常表：出错的偏移 24 落在「4 to 24 -> 26」里，跳到偏移 26 的 finally 处理器，打印「inner 的 finally」。3.11 起 try 不在运行时压 block，出错时才查这张编译期生成的表。",
+   "code": "JUMPTO(handler);",
+   "show": [
+    "st2-0",
+    "st2-1",
+    "st2-2",
+    "st2-3",
+    "ev2",
+    "tb2-inner",
+    "out0"
+   ],
+   "move": {
+    "tb2-inner": "tb1-inner"
+   }
+  },
+  {
+   "caption": "finally 跑完以 RERAISE 重抛：RERAISE 直接 goto exception_unwind，不经过 error 标签，tb 不追加。inner 的异常表里再没有处理器，exit_unwind 把 inner 帧弹出，回到调用者 middle。",
+   "code": "_PyEvalFrameClearAndPop(tstate, dying);",
+   "show": [
+    "st3-0",
+    "st3-1",
+    "st3-2",
+    "st3-3",
+    "ev3",
+    "tb3-inner"
+   ],
+   "move": {
+    "tb3-inner": "tb2-inner"
+   }
+  },
+  {
+   "caption": "resume_with_error 在 middle 帧里 goto error：PyTraceBack_Here 新建 middle 的 tb 项，tb_next 指向原来的 inner 项，middle 成了链头，tb_lineno = 22。",
+   "code": "goto error;",
+   "show": [
+    "st4-0",
+    "st4-1",
+    "st4-2",
+    "st4-3",
+    "ev4",
+    "tb4-middle",
+    "tb4-inner"
+   ],
+   "move": {
+    "tb4-middle": "st3-2",
+    "tb4-inner": "tb3-inner"
+   }
+  },
+  {
+   "caption": "middle 的异常表：CALL inner 的偏移 34 落在「22 to 42 -> 84」，跳到 with 的清理处理器。WITH_EXCEPT_START 用 (ValueError, exc, tb) 调 Ctx.__exit__，这时的 tb 是 middle、inner 两项；打印第二行，返回 False。",
+   "code": "res = PyObject_Vectorcall(exit_func, stack + 1,",
+   "show": [
+    "st5-0",
+    "st5-1",
+    "st5-2",
+    "st5-3",
+    "ev5",
+    "tb5-middle",
+    "tb5-inner",
+    "out1"
+   ],
+   "move": {
+    "tb5-middle": "tb4-middle",
+    "tb5-inner": "tb4-inner"
+   }
+  },
+  {
+   "caption": "__exit__ 返回假，POP_JUMP_IF_TRUE 不跳，RERAISE 重抛，tb 不追加。middle 没有别的处理器，帧弹出；第 23 行的 print(\"这一行不会执行\") 被跳过。",
+   "code": "goto exception_unwind;",
+   "show": [
+    "st6-0",
+    "st6-1",
+    "st6-2",
+    "st6-3",
+    "ev6",
+    "tb6-middle",
+    "tb6-inner"
+   ],
+   "move": {
+    "tb6-middle": "tb5-middle",
+    "tb6-inner": "tb5-inner"
+   }
+  },
+  {
+   "caption": "回到 top：error 标签把 top 挂到链头，tb_lineno = 28。异常表「4 to 22 -> 26」跳到 except 处理器，CHECK_EXC_MATCH 判断 ValueError 匹配。",
+   "code": "int res = PyErr_GivenExceptionMatches(left, right);",
+   "show": [
+    "st7-0",
+    "st7-1",
+    "st7-2",
+    "st7-3",
+    "ev7",
+    "tb7-top",
+    "tb7-middle",
+    "tb7-inner"
+   ],
+   "move": {
+    "tb7-top": "st6-1",
+    "tb7-middle": "tb6-middle",
+    "tb7-inner": "tb6-inner"
+   }
+  },
+  {
+   "caption": "except 块执行：extract_tb 沿 tb_next 从链头读到链尾，得到 ['top', 'middle', 'inner']，与调用顺序相同、与挂上的顺序相反。打印第三行后 top 正常返回，传播停止。",
+   "code": "names = [f.name for f in traceback.extract_tb(exc.__traceback__)]",
+   "show": [
+    "st8-0",
+    "st8-1",
+    "st8-2",
+    "st8-3",
+    "ev8",
+    "tb8-top",
+    "tb8-middle",
+    "tb8-inner",
+    "out2"
+   ],
+   "move": {
+    "tb8-top": "tb7-top",
+    "tb8-middle": "tb7-middle",
+    "tb8-inner": "tb7-inner"
+   }
+  }
+ ]
+}
