@@ -330,6 +330,16 @@ LLM 的切法默认三件事：每层一样重、每个 micro-batch 一样重、
 
 <!-- v -->
 
+### 带图、不改切分：后三段每拍等第一段
+
+![带图、不改切分时 4 段 1F1B 时间线：灰格是空等](/img/in-post/heterogeneous-model-parallelism-vlm-and-video-dit-pp-1f1b-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /heterogeneous-model-parallelism-vlm-and-video-dit.html 三.3，原文里这张图可以逐步播放。10 / 10 / 10 / 6 切分，8 个 micro-batch 图像数 3、0、2、1、0、3、1、2：第一段每个 micro-batch 前向加反向 130 到 262 ms，其余三段 130、130、117 ms。每个前向都要先过第一段，后三段在前向之前空等（F4 时 88、88、101 ms），一步 1,817 ms，纯文本 1,406 ms。第一段只空等 247 ms（纯文本 364），后三段 774、774、882 ms；空闲 36.8%，m = 32 时仍有 29.7%（纯文本 10.4%）。
+</aside>
+
+<!-- v -->
+
 ### 视频：切序列，不加流水线段
 
 | Wan 14B 720p，一步 1 个样本 | 结果 |

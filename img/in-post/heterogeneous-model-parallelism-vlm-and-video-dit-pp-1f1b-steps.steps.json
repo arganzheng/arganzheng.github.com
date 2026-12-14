@@ -1,0 +1,206 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "caption": "warmup：第 s 段先做 p − s − 1 个前向，即 3、2、1、0 个。F0 带 3 张图，第一段的前向 87 ms，是后面三段的两倍；第二段等它等到 87 ms 才开始，第四段 174 ms 才拿到第一个 micro-batch。",
+   "code": "num_warmup_microbatches = p2p_communicator.total_stages - p2p_communicator.current_stage - 1",
+   "show": [
+    "op-0-F0",
+    "op-0-F1",
+    "op-0-F2",
+    "gap-1-F0",
+    "op-1-F0",
+    "op-1-F1",
+    "gap-2-F0",
+    "op-2-F0",
+    "op-2-F1",
+    "gap-3-F0",
+    "op-3-F0"
+   ]
+  },
+  {
+   "caption": "第四段没有 warmup，F0 一做完就做 B0（213 ms），梯度开始往回传。第一段 3 个 warmup 前向做完，进入稳态先做 F3；第二段的 F2 要等第一段的 F2（2 张图，73 ms），空了 29 ms。",
+   "code": "for i in range(num_microbatches_remaining):",
+   "show": [
+    "op-0-F3",
+    "gap-1-F2",
+    "op-1-F2",
+    "op-3-B0"
+   ],
+   "move": {
+    "op-1-F2": "op-0-F2"
+   }
+  },
+  {
+   "caption": "梯度 B0 沿第四、三、二段往回传，第二段 378 ms 开始做 B0。第一段 262 ms 做完 F3 就闲下来，等 B0 回来；第三、四段的 F2 也要等第一段的 F2 先过来。",
+   "code": "output_tensor_grad = p2p_communicator.send_forward_recv_backward(",
+   "show": [
+    "gap-1-B0",
+    "op-1-B0",
+    "gap-2-B0",
+    "op-2-B0",
+    "op-2-F2",
+    "op-2-B1",
+    "op-3-F1",
+    "op-3-B1",
+    "gap-3-F2",
+    "op-3-F2",
+    "op-3-B2"
+   ],
+   "move": {
+    "op-2-B0": "op-3-B0",
+    "op-2-F2": "op-1-F2",
+    "op-3-F1": "op-2-F1"
+   }
+  },
+  {
+   "caption": "B0 在 465 ms 回到第一段，它空等了 203 ms，纯文本时这里要等 247 ms：瓶颈段自己反而等得少。B0 带 3 张图，反向 175 ms，后三段的反向只有 78 到 87 ms；第一段到 640 ms 才做 F4。",
+   "show": [
+    "gap-0-B0",
+    "op-0-B0",
+    "op-0-F4",
+    "op-1-F3",
+    "op-1-B1",
+    "op-2-F3",
+    "op-2-B2",
+    "gap-3-F3",
+    "op-3-F3",
+    "op-3-B3"
+   ],
+   "move": {
+    "op-0-B0": "op-1-B0",
+    "op-1-F3": "op-0-F3",
+    "op-1-B1": "op-2-B1",
+    "op-2-B2": "op-3-B2"
+   }
+  },
+  {
+   "caption": "稳态里每个 F 都要先过第一段：第二、三段各等 F4 88 ms，第四段等 101 ms。气泡从第一段开始沿流水线往下传，下一拍第一段又是 F5（3 张图，87 ms）。",
+   "show": [
+    "op-0-B1",
+    "op-0-F5",
+    "gap-1-F4",
+    "op-1-F4",
+    "op-1-B2",
+    "gap-2-F4",
+    "op-2-F4",
+    "op-2-B3",
+    "gap-3-F4",
+    "op-3-F4",
+    "op-3-B4"
+   ],
+   "move": {
+    "op-0-B1": "op-1-B1",
+    "op-1-F4": "op-0-F4",
+    "op-1-B2": "op-2-B2",
+    "op-2-B3": "op-3-B3"
+   }
+  },
+  {
+   "caption": "第一段做 B2（2 张图，146 ms）和 F6。F5 往下传时第二、三段各等 44 ms，第四段等 57 ms：一拍的长短跟着第一段那个 micro-batch 的图像数变。",
+   "show": [
+    "op-0-B2",
+    "op-0-F6",
+    "gap-1-F5",
+    "op-1-F5",
+    "op-1-B3",
+    "gap-2-F5",
+    "op-2-F5",
+    "op-2-B4",
+    "gap-3-F5",
+    "op-3-F5",
+    "op-3-B5"
+   ],
+   "move": {
+    "op-0-B2": "op-1-B2",
+    "op-1-F5": "op-0-F5",
+    "op-1-B3": "op-2-B3",
+    "op-2-B4": "op-3-B4"
+   }
+  },
+  {
+   "caption": "第一段在 1,177 ms 发出最后一个前向 F7，之后只剩反向。F6、F7 往下传时，第二、三段每拍还要等 73 和 59 ms。",
+   "show": [
+    "op-0-B3",
+    "op-0-F7",
+    "op-0-B4",
+    "gap-1-F6",
+    "op-1-F6",
+    "op-1-B4",
+    "gap-1-F7",
+    "op-1-F7",
+    "gap-2-F6",
+    "op-2-F6",
+    "op-2-B5",
+    "gap-3-F6",
+    "op-3-F6",
+    "op-3-B6"
+   ],
+   "move": {
+    "op-0-B3": "op-1-B3",
+    "op-1-F6": "op-0-F6",
+    "op-1-B4": "op-2-B4",
+    "op-2-B5": "op-3-B5"
+   }
+  },
+  {
+   "caption": "cooldown：第四段做完 F7、B7，1,454 ms 起就没事可做；前三段把剩下的 3、2、1 个反向做完。",
+   "code": "for i in range(num_warmup_microbatches):",
+   "show": [
+    "op-1-B5",
+    "gap-2-F7",
+    "op-2-F7",
+    "op-2-B6",
+    "gap-3-F7",
+    "op-3-F7",
+    "op-3-B7"
+   ],
+   "move": {
+    "op-1-B5": "op-2-B5",
+    "op-2-F7": "op-1-F7",
+    "op-2-B6": "op-3-B6"
+   }
+  },
+  {
+   "caption": "第一段做完 B4 还要等 B5 传回来，空 43 ms；B5 带 3 张图，反向 175 ms。第二、三段的 B6、B7 都要等这条梯度链，又空 43、30 ms。",
+   "code": "output_tensor_grad = p2p_communicator.recv_backward(",
+   "show": [
+    "gap-0-B5",
+    "op-0-B5",
+    "gap-1-B6",
+    "op-1-B6",
+    "gap-1-B7",
+    "op-1-B7",
+    "gap-2-B7",
+    "op-2-B7"
+   ],
+   "move": {
+    "op-0-B5": "op-1-B5",
+    "op-1-B6": "op-2-B6",
+    "op-2-B7": "op-3-B7"
+   }
+  },
+  {
+   "caption": "第一段最后做 B6、B7，一步在 1,817 ms 结束，比纯文本的 1,406 ms 多 29%；12 张图的视觉编码器一共 528 ms，只让四段的总活量多了 13%。第四段最后空了 363 ms。",
+   "show": [
+    "txt-line",
+    "op-0-B6",
+    "op-0-B7",
+    "gap-1-tail",
+    "gap-2-tail",
+    "gap-3-tail",
+    "end-line"
+   ],
+   "move": {
+    "op-0-B6": "op-1-B6",
+    "op-0-B7": "op-1-B7"
+   }
+  },
+  {
+   "caption": "合计：第一段只空等 247 ms，比纯文本的 364 ms 还少；后三段各空等 774、774、882 ms，空闲 36.8%。稳态每拍按第一段的 196 ms 走，这部分气泡不随 m 变小：m = 32 时仍有 29.7%。",
+   "show": [
+    "tally"
+   ]
+  }
+ ]
+}
