@@ -484,23 +484,54 @@ TE v2.18 加载 delayed scaling 的 `_extra_state` 默认拒绝（pickle），�
 <aside class="notes" markdown="1">
 原文 /training-vs-inference-operators.html。
 共享：同一套 schema（2585 条定义，训练多出 209 条带 `backward` 的定义和 688 条求导规则）、参考实现、`F.linear` → cuBLAS、FlashAttention 一族与 FlexAttention、NCCL。
-同一个 SwiGLU：Megatron 返回新张量、存 448 MiB；vLLM 的 `silu_and_mul(Tensor! result, Tensor input) -> ()` 由调用者分配输出、什么都不存。
+同一个 SwiGLU：Megatron 返回新张量、存 448 MiB；vLLM 的 `silu_and_mul(Tensor! result, Tensor input) -> ()` 由调用者分配输出、什么都不存。玩具行 [1, −1, 2, 3] 两边都得 [1.46212, −0.80682]。
 </aside>
 
 <!-- v -->
 
-### 瓶颈相反
+### 瓶颈相反：屋顶模型上的位置
+
+![H100 屋顶模型上训练与 decode 的主要算子](/img/in-post/training-vs-inference-operators-roofline.svg){: style="max-height: 440px"}
+
+**gate_up 的交叉点在 M ≈ 322；RMSNorm 两边都在最左下角**
+
+<aside class="notes" markdown="1">
+算术强度 = 1 / (1/M + 1/K + 1/N)。dgrad、wgrad 与前向同样三个维度，算术强度都是 2493，一层投影是前向的 3 倍计算量；wgrad 沿 8192 个 token 求和，只有训练有。
+decode 攒到 256 仍是 238.9，带宽受限；4 bit 权重把交叉点降到约 81。
+训练靠 FP8 Tensor Core 提算力、靠融合 / FP8 保存 / 重计算省显存；decode 靠低比特少读字节，靠攒 batch、CUDA Graph、split-KV。
+</aside>
+
+<!-- v -->
+
+### 同一个 RMSNorm 的账
+
+| | 训练（M = 8192） | decode（M = 64） |
+|---|---|---|
+| 契约 | 返回输出和 `rstd` | `Tensor!` 原地改写，`-> ()` |
+| 一步的 kernel | 前向 65 + 残差 64，反向 130 | 65 |
+| 为反向保存 | 约 4.06 GiB | 0 |
+| 一次前向访存 | 128 MiB，≥ 40 µs | 2 MiB，≥ 0.63 µs |
+| 线程块 | 固定，与 M 无关 | token < 256 用 1024，否则 256 |
+
+<aside class="notes" markdown="1">
+65 次调用 = 32 层 × 2 + 最后一次。训练每次存 input 64 MiB + rstd 32 KiB；反向 2 个 kernel（dx、沿 8192 行求和的 dweight）。只有访存一行来自 M 的大小（正好 128 倍）；其余来自要不要反向和 M 变不变。
+坑：权重与输入类型不一致时 PyTorch 打印 Mismatch dtype ... Cannot dispatch to fused implementation，退回 8 次 ATen 调用的组合实现。
+65 个请求补齐到 72 行；RMSNorm 一行一行独立，补齐行无害，KV 写入靠 slot_mapping = −1 跳过。
+</aside>
+
+<!-- v -->
+
+### CUDA Graph 与确定性
 
 | | 训练 | decode |
 |---|---|---|
-| 屋顶模型 | 全部算力受限（attention 约 3277） | 带宽受限（attention 4） |
-| 靠什么提速 | FP8 Tensor Core；融合、FP8 保存、重计算省显存 | 低比特少读字节；攒 batch、CUDA Graph、split-KV |
 | CUDA Graph | torchtitan 前向 + 反向录一张，形状变了抛 `ValueError` | 按 51 个 token 数各录一张并补齐 |
-| 确定性 | 两次运行相同，难在反向 | 批不变，难在 split-K、split-KV |
+| 确定性 | 两次运行相同，难在反向 | 批不变，难在 split-K、split-KV、随 token 数变的线程块 |
 
 <aside class="notes" markdown="1">
-dgrad、wgrad 与前向同样三个维度，算术强度都是 2493，一层投影是前向的 3 倍计算量。
+浮点加法不满足结合律：bf16 的 [256, 1, 1, 1] 三种顺序得 256、258、260。vLLM 的批不变模式把 fused_add_rms_norm 的线程块固定为 1024、split-KV 段数固定为 1。
 误区：「训练和推理的算子是两套，应该各管各的」——契约也分两套，训推不一致就没有基准可比；「kernel 只留一套最省事」——瓶颈相反，一套两边都不最优。
+训推不一致的玩具：RMSNorm 第三个元素，PyTorch kernel 舍入一次得 1.8671875，vLLM IR 参考实现舍入两次得 1.859375，差一格。
 </aside>
 
 ---
