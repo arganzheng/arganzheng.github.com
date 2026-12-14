@@ -425,7 +425,7 @@ for s in range(2000):
 
 Table: 同一份莎士比亚、同一预算：LSTM 与 nanoGPT 的 loss
 
-![LSTM 的 train / val loss 与 nanoGPT val loss 随步数：LSTM 前 500 步降得快得多，2000 步时两条 val 曲线在 1.7 附近交汇](/img/in-post/dl-case-06-char-lstm.svg)
+![LSTM 的 train / val loss 与 nanoGPT val loss 随步数：LSTM 前 500 步降得快得多，两条 val 曲线在 1250–1500 步之间交叉；nanoGPT 最后一次评估在 1750 步（1.66），LSTM 到 2000 步为 1.71](/img/in-post/dl-case-06-char-lstm.svg)
 
 生成 400 个字符（temperature 0.8）：
 

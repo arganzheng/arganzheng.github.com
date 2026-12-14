@@ -1518,6 +1518,34 @@ def transpose(self, dim0, dim1):
 
 ### 4. 实现 contiguous copy
 
+contiguous 要用到五个小工具：行优先连续时的 stride、contiguous 检查、按逻辑顺序遍历下标、用下标取值、从一段扁平数据建 Tensor。
+
+```python title='contiguous 用到的工具：连续 stride、is_contiguous、iter_indices、__getitem__、from_flat'
+import itertools
+
+def contiguous_strides(sizes):           # ① 行优先：最后一维 stride 为 1，往前逐维乘上 size
+    strides, step = [], 1
+    for size in reversed(sizes):
+        strides.append(step)
+        step *= size
+    return tuple(reversed(strides))
+
+def is_contiguous(self):                 # ② stride 恰好等于行优先连续的 stride
+    return self.strides == contiguous_strides(self.sizes)
+
+def iter_indices(self):                  # ③ 按逻辑顺序（行优先）枚举全部多维下标
+    return itertools.product(*(range(size) for size in self.sizes))
+
+def __getitem__(self, index):            # ④ 多维下标 → storage_index → 取值
+    return self.storage[self.storage_index(index)]
+
+@staticmethod
+def from_flat(values, sizes):            # ⑤ 一段新 Storage + 连续 stride，offset 为 0
+    return MiniTensor(list(values), sizes, contiguous_strides(sizes))
+```
+
+`is_contiguous` 只比较 stride，没有考虑 `storage_offset`：offset 不为 0 的切片只要 stride 连续，元素在 Storage 里仍是相邻的一段，PyTorch 的 `is_contiguous()` 也同样不看 offset。
+
 ```python title='MiniTensor.contiguous：按逻辑顺序抄一份'
 def contiguous(self):
     if self.is_contiguous():
@@ -1526,6 +1554,23 @@ def contiguous(self):
     values = [self[index] for index in self.iter_indices()]
     return MiniTensor.from_flat(values, self.sizes)
 ```
+
+把上面几段放进 `class MiniTensor`（`contiguous_strides` 放在类外），转置后再 contiguous：
+
+```python title='MiniTensor：转置后 contiguous'
+x = MiniTensor.from_flat(range(6), (2, 3))
+y = x.transpose(0, 1)
+print(y.sizes, y.strides, y.is_contiguous())
+z = y.contiguous()
+print(z.storage, z.strides, z.is_contiguous())
+```
+
+```text title='Python 3.9 上的输出'
+(3, 2) (1, 3) False
+[0, 3, 1, 4, 2, 5] (2, 1) True
+```
+
+`y` 与 `x` 共享 Storage `[0, 1, 2, 3, 4, 5]`，只是 stride 换成了 `(1, 3)`；`z` 是一段新 Storage，元素按 `y` 的逻辑顺序排好，stride 回到行优先的 `(2, 1)`。
 
 这个实现刻意把非连续 Tensor 按逻辑顺序重新写入一段新的连续 Storage，从而体现：
 

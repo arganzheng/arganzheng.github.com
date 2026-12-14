@@ -1664,7 +1664,7 @@ class Value:
     def __init__(self, data, parents=(), op=""):
         self.data = data
         self.grad = 0.0
-        self.parents = set(parents)
+        self.parents = tuple(parents)
         self.op = op
         self.backward_fn = lambda: None
 ```
@@ -1676,7 +1676,7 @@ class Value:
 - **grad**
   - 当前累积梯度
 - **parents**
-  - 当前节点依赖的父节点
+  - 当前节点依赖的父节点，按运算输入的顺序存成元组，拓扑排序的访问顺序因此是确定的
 - **backward_fn**
   - 当前节点如何把梯度传给父节点
 
