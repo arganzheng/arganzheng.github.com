@@ -119,6 +119,26 @@ flowchart TB
 | `clone()` 才是新的一块数据 | `Tensor` 8 字节 vs `shared_ptr` 16 字节 + 控制块：400M 个活 tensor 每加一个字多 3.2 GB |
 | 只读参数用 `const Tensor&` 省掉两次原子操作 | 但 `Tensor` 的 `const` 是**浅的**——in-place 算子的输出参数就是 `const Tensor&` |
 
+<!-- v -->
+
+### mini-c10：句柄、计数与释放时序
+
+![mini-c10 demo 的句柄、引用计数与释放时序](/img/in-post/cpp-value-semantics-ownership-and-raii-release-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /cpp-value-semantics-ownership-and-raii.html 十一.5，原文里这张图可以逐步播放。x、y、z / w 三个句柄共享一个 TensorImpl：计数 1 → 2 → 3 → 2 → 1 → 1 → 0，移动不改计数；StorageImpl 计数全程 1。归零后 TensorImpl dtor → 成员 storage_ 让 StorageImpl 1 → 0、StorageImpl dtor → 成员 data_ 调删除器 free 0x101459c20（malloc 24 字节 = 2×3 个 float）。
+</aside>
+
+<!-- v -->
+
+### vector 扩容：Good 移动，Bad 拷贝
+
+![vector 扩容：Good 用移动、Bad 退回拷贝](/img/in-post/cpp-value-semantics-ownership-and-raii-vector-grow-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /cpp-value-semantics-ownership-and-raii.html 六.6，原文里这张图可以逐步播放。reserve(2) 放两个元素，第三次 emplace_back 扩容 2 → 4（size + max(size, 1)），先在 B[2] 构造新元素。libstdc++ GCC 11.4.0：Good 的移动是 noexcept，走 _S_relocate，逐个「移动 + 析构」；Bad 先全部拷贝，再统一析构旧元素、释放 A。拷贝抛异常时 B 被清掉、A 原样，这是强异常保证。`vector<Tensor>` 的 noexcept 移动 = 复制 8 字节指针，拷贝 = 原子 +1 再 −1。
+</aside>
+
 ---
 
 ## 03 · 模板：`AT_DISPATCH` 里的 lambda 被编译了几次

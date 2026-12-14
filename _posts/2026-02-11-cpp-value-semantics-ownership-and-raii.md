@@ -1135,6 +1135,8 @@ Bad copy
 Bad copy
 ```
 
+{% include anim.html name="cpp-value-semantics-ownership-and-raii-vector-grow-steps" title="vector 第三次 emplace_back 扩容 2 → 4 的逐步演示：Good 逐个移动并析构旧元素，Bad 先全部拷贝，拷贝抛异常时旧块原样（libstdc++ GCC 11.4.0）" %}
+
 `std::vector<at::Tensor>` 是 PyTorch 里极常见的类型，如果 `Tensor` 的移动不是 `noexcept`，每次扩容都会做几十次引用计数加减（拷贝）而不是几十次指针拷贝（移动）。所以 `TensorBase` 上那个 `noexcept` 是有性能意义的。经验法则：**移动构造、移动赋值、析构、`swap` 总是标 `noexcept`**。
 
 ### 7. 引用限定符：`&` 与 `&&` 写在函数后面
@@ -1362,11 +1364,11 @@ use_count=1
 
 `shared_ptr` 允许多个所有者，最后一个析构时释放对象。为了做到这一点，它需要一个**引用计数**：有几个 `shared_ptr` 正指着这个对象。这个计数必须放在所有 `shared_ptr` 都能找到的地方——`shared_ptr` 的做法是在堆上分配一个**控制块**（control block），里面放强引用计数、弱引用计数、删除器。每个 `shared_ptr` 对象里存两个指针：一个指向被管理对象，一个指向控制块。
 
-![shared_ptr 的内存图：对象指针加控制块指针](/img/in-post/cpp-value-semantics-ownership-and-raii-shared-ptr.svg)
+![make_shared 的 shared_ptr 内存图：对象指针、控制块指针与一次分配](/img/in-post/cpp-value-semantics-ownership-and-raii-shared-ptr.svg)
 
 图取 `sp2` 还在内层作用域时。`strong = 2`、`weak = 0` 是逻辑持有数：两个强引用，没有显式 `weak_ptr`。实现里的原始弱计数未必是 0，例如 [libstdc++ GCC 11.4.0 的 `_Sp_counted_base`](https://github.com/gcc-mirror/gcc/blob/releases/gcc-11.4.0/libstdc%2B%2B-v3/include/bits/shared_ptr_base.h#L121-L224) 在还有强引用时额外保留一个隐式弱引用。
 
-（`make_shared` 会把控制块和对象合并成一次分配、放在相邻位置；`shared_ptr<T>(new T)` 则是两次分配。）这带来几项代价：
+示例用的是 `make_shared`，控制块和 `Node` 在同一次分配里：libstdc++ 的 [`_Sp_counted_ptr_inplace`](https://github.com/gcc-mirror/gcc/blob/releases/gcc-11.4.0/libstdc%2B%2B-v3/include/bits/shared_ptr_base.h#L495-L506) 在计数后面留出 `_M_storage`，`Node` 就地构造在里面，销毁和释放都走分配器，控制块里没有删除器。`shared_ptr<T>(new T)` 才是两次分配：控制块（[`_Sp_counted_ptr`](https://github.com/gcc-mirror/gcc/blob/releases/gcc-11.4.0/libstdc%2B%2B-v3/include/bits/shared_ptr_base.h#L339-L362)）单独 `new`，只存对象指针，析构时 `delete`；传了自定义删除器时换成 `_Sp_counted_deleter`，删除器存在控制块里。这带来几项代价：
 
 | 代价 | 具体表现 |
 |---|---|
@@ -2745,6 +2747,8 @@ Table: demo 每一步之后的句柄、引用计数与堆上的动作
 - 步骤 4：`x = Tensor()` 是移动赋值——copy-and-swap 让 `x` 原来持有的引用在临时对象析构时释放，计数 2 → 1。`y` 还活着，数据当然不能释放。
 - 步骤 5：`std::move` 不改计数，只是把 `y` 的指针偷给 `w`，`y` 变成 undefined。
 - 步骤 6：`main` 返回，最后一个句柄 `w` 析构，计数 1 → 0，三行析构打印严格按 `TensorImpl → StorageImpl → free` 的顺序出现，而且发生在 `main` 的最后一条语句之后、进程退出之前——确定的时刻，不是"某个时候"。
+
+{% include anim.html name="cpp-value-semantics-ownership-and-raii-release-steps" title="demo 里三个句柄、两个引用计数与持有链析构顺序的逐步演示（地址取自上面的输出）" %}
 
 把 `CPUAllocator::Delete` 换成 `cudaFree`、或者换成"放回空闲块列表"，其余任何一行都不用改。这就是 10.8 节说的"整条 RAII 链在 `DataPtr` 这一层结束，最后一步做什么由删除器决定"。
 
