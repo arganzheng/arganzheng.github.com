@@ -1,0 +1,321 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "caption": "gather 把 20 个 predict(i) 包成 Task。Task 0 先跑 submit_one：processor 还是 None，建 BatchProcessor 和后台 worker Task；worker 排在 _ready 末尾，Task 1–19 都在它前面。",
+   "code": "worker = asyncio.create_task(processor.run())",
+   "show": [
+    "task-0",
+    "task-1",
+    "task-2",
+    "task-3",
+    "task-4",
+    "task-5",
+    "task-6",
+    "task-7",
+    "task-8",
+    "task-9",
+    "task-10",
+    "task-11",
+    "task-12",
+    "task-13",
+    "task-14",
+    "task-15",
+    "task-16",
+    "task-17",
+    "task-18",
+    "task-19",
+    "worker"
+   ]
+  },
+  {
+   "caption": "20 个 Task 依次 create_future + queue.put：maxsize = 1024，队列没满，put 不挂起；每个 Task 随后停在 await future 上。",
+   "code": "await self.queue.put((item, future))",
+   "show": [
+    "q-0",
+    "q-1",
+    "q-2",
+    "q-3",
+    "q-4",
+    "q-5",
+    "q-6",
+    "q-7",
+    "q-8",
+    "q-9",
+    "q-10",
+    "q-11",
+    "q-12",
+    "q-13",
+    "q-14",
+    "q-15",
+    "q-16",
+    "q-17",
+    "q-18",
+    "q-19"
+   ],
+   "move": {
+    "q-0": "task-0",
+    "q-1": "task-1",
+    "q-2": "task-2",
+    "q-3": "task-3",
+    "q-4": "task-4",
+    "q-5": "task-5",
+    "q-6": "task-6",
+    "q-7": "task-7",
+    "q-8": "task-8",
+    "q-9": "task-9",
+    "q-10": "task-10",
+    "q-11": "task-11",
+    "q-12": "task-12",
+    "q-13": "task-13",
+    "q-14": "task-14",
+    "q-15": "task-15",
+    "q-16": "task-16",
+    "q-17": "task-17",
+    "q-18": "task-18",
+    "q-19": "task-19"
+   }
+  },
+  {
+   "caption": "worker 运行，queue.get() 取到 (0, future₀)，队列非空，不挂起。deadline = 当前时间 + 0.1 s。",
+   "code": "first_item, first_future = await self.queue.get()",
+   "show": [
+    "b-0",
+    "n1a"
+   ],
+   "move": {
+    "b-0": "q-0"
+   }
+  },
+  {
+   "caption": "wait_for(queue.get()) 连取 1–7：队列非空，get 直接返回，不碰超时。len(batch) 到 8，退出补批循环。",
+   "code": "while len(batch) < self.max_batch_size:",
+   "show": [
+    "b-1",
+    "b-2",
+    "b-3",
+    "b-4",
+    "b-5",
+    "b-6",
+    "b-7",
+    "n1b"
+   ],
+   "move": {
+    "b-1": "q-1",
+    "b-2": "q-2",
+    "b-3": "q-3",
+    "b-4": "q-4",
+    "b-5": "q-5",
+    "b-6": "q-6",
+    "b-7": "q-7"
+   }
+  },
+  {
+   "caption": "infer_batch([0..7]) 得到 [0, 2, …, 14]，逐个 set_result。set_result 只把调用方 Task 的恢复排进 _ready，worker 还没让出，Task 0–7 这时都没运行。",
+   "code": "future.set_result(result)",
+   "show": [
+    "f-0",
+    "f-1",
+    "f-2",
+    "f-3",
+    "f-4",
+    "f-5",
+    "f-6",
+    "f-7"
+   ],
+   "merge": {
+    "f-0": [
+     "b-0"
+    ],
+    "f-1": [
+     "b-1"
+    ],
+    "f-2": [
+     "b-2"
+    ],
+    "f-3": [
+     "b-3"
+    ],
+    "f-4": [
+     "b-4"
+    ],
+    "f-5": [
+     "b-5"
+    ],
+    "f-6": [
+     "b-6"
+    ],
+    "f-7": [
+     "b-7"
+    ]
+   }
+  },
+  {
+   "caption": "finally 里 8 次 task_done，回到循环顶：get 取到 8，wait_for 连取 9–15，又是满 8 个，同样没有挂起。",
+   "code": "self.queue.task_done()",
+   "show": [
+    "b-8",
+    "b-9",
+    "b-10",
+    "b-11",
+    "b-12",
+    "b-13",
+    "b-14",
+    "b-15",
+    "n2"
+   ],
+   "move": {
+    "b-8": "q-8",
+    "b-9": "q-9",
+    "b-10": "q-10",
+    "b-11": "q-11",
+    "b-12": "q-12",
+    "b-13": "q-13",
+    "b-14": "q-14",
+    "b-15": "q-15"
+   }
+  },
+  {
+   "caption": "infer_batch([8..15])：predict 函数体里没有 await，调用不挂起，worker 继续跑；8 个 Future 回填 16–30。",
+   "code": "results = await self.infer_batch(items)",
+   "show": [
+    "f-8",
+    "f-9",
+    "f-10",
+    "f-11",
+    "f-12",
+    "f-13",
+    "f-14",
+    "f-15"
+   ],
+   "merge": {
+    "f-8": [
+     "b-8"
+    ],
+    "f-9": [
+     "b-9"
+    ],
+    "f-10": [
+     "b-10"
+    ],
+    "f-11": [
+     "b-11"
+    ],
+    "f-12": [
+     "b-12"
+    ],
+    "f-13": [
+     "b-13"
+    ],
+    "f-14": [
+     "b-14"
+    ],
+    "f-15": [
+     "b-15"
+    ]
+   }
+  },
+  {
+   "caption": "第三批取到 16，wait_for 再取 17–19。队列里只剩这 4 个。",
+   "code": "item = await asyncio.wait_for(",
+   "show": [
+    "b-16",
+    "b-17",
+    "b-18",
+    "b-19",
+    "n3a"
+   ],
+   "move": {
+    "b-16": "q-16",
+    "b-17": "q-17",
+    "b-18": "q-18",
+    "b-19": "q-19"
+   }
+  },
+  {
+   "caption": "第 4 次 wait_for 里 queue.get 发现队列空，挂起等新元素：worker 第一次让出。_ready 里排着的 Task 0–15 依次恢复，拿到 0–30。",
+   "code": "while self.empty():",
+   "show": [
+    "n3b",
+    "r-0",
+    "r-1",
+    "r-2",
+    "r-3",
+    "r-4",
+    "r-5",
+    "r-6",
+    "r-7",
+    "r-8",
+    "r-9",
+    "r-10",
+    "r-11",
+    "r-12",
+    "r-13",
+    "r-14",
+    "r-15",
+    "t0"
+   ],
+   "move": {
+    "r-0": "f-0",
+    "r-1": "f-1",
+    "r-2": "f-2",
+    "r-3": "f-3",
+    "r-4": "f-4",
+    "r-5": "f-5",
+    "r-6": "f-6",
+    "r-7": "f-7",
+    "r-8": "f-8",
+    "r-9": "f-9",
+    "r-10": "f-10",
+    "r-11": "f-11",
+    "r-12": "f-12",
+    "r-13": "f-13",
+    "r-14": "f-14",
+    "r-15": "f-15"
+   }
+  },
+  {
+   "caption": "没有新请求到来。0.1 s 到 deadline，timeout 取消 get，wait_for 抛 TimeoutError，break；infer_batch([16..19]) 回填 32–38。",
+   "code": "except TimeoutError:",
+   "show": [
+    "f-16",
+    "f-17",
+    "f-18",
+    "f-19",
+    "n3c"
+   ],
+   "merge": {
+    "f-16": [
+     "b-16"
+    ],
+    "f-17": [
+     "b-17"
+    ],
+    "f-18": [
+     "b-18"
+    ],
+    "f-19": [
+     "b-19"
+    ]
+   }
+  },
+  {
+   "caption": "Task 16–19 恢复，gather 收齐 20 个结果。predict.batch 只跑了 3 次；最后一批不满 8 个，多等了 0.1 s。",
+   "code": "results = await asyncio.gather(*(predict(i) for i in range(20)))",
+   "show": [
+    "r-16",
+    "r-17",
+    "r-18",
+    "r-19",
+    "t1",
+    "sum"
+   ],
+   "move": {
+    "r-16": "f-16",
+    "r-17": "f-17",
+    "r-18": "f-18",
+    "r-19": "f-19"
+   }
+  }
+ ]
+}

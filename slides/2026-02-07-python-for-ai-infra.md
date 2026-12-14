@@ -377,6 +377,26 @@ flowchart TB
 
 <!-- v -->
 
+### TaskGroup：一个子任务失败之后
+
+![TaskGroup 子任务失败：取消兄弟任务与父 Task、清理、汇合后抛 ExceptionGroup](/img/in-post/python-concurrency-asynchrony-and-task-collaboration-taskgroup-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /python-concurrency-asynchrony-and-task-collaboration.html 五.4，原文里这张图可以逐步播放。encode 让出一轮后抛 ValueError，load_metadata 停在 `Event().wait()`。`_on_task_done(E)` 记下错误，`_abort()` 取消 M，再 `_parent_task.cancel()` 取消父 Task（cancelling() = 1）。M 在 finally 打印 metadata cleaned、以取消结束；父 Task 在 `_on_completed_fut` 上醒来，`_aborting` 为真不传播，等 M 的完成回调把 `_tasks` 清空后抛 `ExceptionGroup([ValueError])`，`except*` 打印 failures: 1。3.12.12 的 uncancel 检查在等待之前，父 Task 退出后 cancelling() 仍为 1；3.13 移到等待之后。源码 Lib/asyncio/taskgroups.py（v3.12.12）。
+</aside>
+
+<!-- v -->
+
+### 异步批处理：20 个请求攒成 8 / 8 / 4
+
+![@batched(8, 0.1) 下 20 个 predict(i) 攒成 8 / 8 / 4 三批、Future 逐个回填](/img/in-post/python-concurrency-asynchrony-and-task-collaboration-batch-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /python-concurrency-asynchrony-and-task-collaboration.html 六.1，原文里这张图可以逐步播放。`@batched(max_batch_size=8, max_wait_seconds=0.1)`，gather 20 个 predict(i)：20 个 put 都不挂起（maxsize 1024）；worker 取 0、wait_for 连取 1–7 满 8 个，set_result 回填 0–14；再取 8–15 满 8 个，中间不让出。第三批取 16–19 后 get 挂起，调用方 0–15 这时才恢复；0.1 s 后 TimeoutError，[16..19] 回填 32–38。predict.batch 共 3 次，gather 返回 [0, 2, …, 38]。
+</aside>
+
+<!-- v -->
+
 ### 常见误区
 
 - 「`Future.cancel()` 能停掉运行中的线程」——线程不能取消、进程只能 kill、协程在下一个 `await` 点协作式取消

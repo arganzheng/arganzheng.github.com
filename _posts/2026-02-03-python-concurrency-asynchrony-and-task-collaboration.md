@@ -1220,7 +1220,8 @@ flowchart TB
 
 1. `TaskGroup` 等到**每个**子任务都结束（包括被取消的那个把清理代码跑完）才把异常交给父协程，所以退出 `async with` 时不会留下还在跑的子任务。
 2. 被取消的子任务不算失败，`ExceptionGroup` 里只有真正的 `ValueError`。
-3. 父协程收到的是 `ExceptionGroup` 而不是裸的 `ValueError`，`except ValueError:` 接不住它，要写 `except* ValueError:`（见下文「2. 失败的表达」）。
+3. 记下第一个失败时，`TaskGroup` 除了取消其余子任务，还对父 Task 调一次 `cancel()`，让父协程停在哪个 `await` 上都会醒来。父协程这时正在 `async with` 的退出处等子任务，醒来后认出这是 `TaskGroup` 自己发起的取消，不往外传，接着等。按设计这次取消随后由 `uncancel()` 撤回；CPython 3.12.12 的 `Lib/asyncio/taskgroups.py` 在开始等待之前就做了这项检查，失败发生在等待期间时不会撤回，退出后父 Task 的 `cancelling()` 仍是 1，3.13 把检查移到了等待之后。
+4. 父协程收到的是 `ExceptionGroup` 而不是裸的 `ValueError`，`except ValueError:` 接不住它，要写 `except* ValueError:`（见下文「2. 失败的表达」）。
 
 取消信号在子任务里怎样表现为 `CancelledError`、为什么必须重新抛出，在 5.5 节展开。
 
@@ -1262,6 +1263,8 @@ if __name__ == "__main__":
 ```
 
 这里仍是 `run_pipeline` 中的两个角色，只把真实 I/O 换成标准库等待。一次失败时异常组只有一项；若多个子任务在取消生效前都抛出异常，`except*` 可以按类型分别处理。
+
+{% include anim.html name="python-concurrency-asynchrony-and-task-collaboration-taskgroup-steps" title="TaskGroup 子任务失败后取消、清理、汇合的逐步演示" %}
 
 
 `ExceptionGroup` + `except*` 让你能按类型分别处理**一组**并发异常。`except*` 怎么拆组、子句里再抛会怎样、怎么在错误边界把一组翻译成一个业务异常，见[《异常处理与失败传播》的「一组异常：`ExceptionGroup` 与 `except*`」一章](/python-exceptions-and-failure-propagation.html#七一组异常exceptiongroup-与-except)。Java 侧可用自定义聚合异常或 `addSuppressed()` 表达多重错误，但没有等价的语言级分组处理语法；默认 Joiner 也不会自动把所有失败组成 Python 式异常组。
@@ -2119,6 +2122,10 @@ async def main():
     results = await asyncio.gather(*(predict(i) for i in range(20)))   # 用的时候按"一个"用
     print(results)                                                     # [0, 2, 4, ..., 38]，内部只跑了 3 次 predict.batch
 ```
+
+{% include anim.html name="python-concurrency-asynchrony-and-task-collaboration-batch-steps" title="@batched(8, 0.1) 下 20 个 predict(i) 攒成 8 / 8 / 4 三批的逐步演示" %}
+
+**说明**：`set_result` 只把调用方 Task 的恢复排进就绪队列，不会让 worker 停下。前两批之间 worker 一次都没有让出（`predict` 里没有 `await`），调用方 0–15 要等 worker 在第三批的 `queue.get()` 上挂起后才拿到结果；最后 4 个等满 0.1 秒（CPython 3.12.12 `Lib/asyncio/queues.py`）。
 
 三处对应《对象如何工作》里装饰器一章的机制：
 
