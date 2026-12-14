@@ -940,16 +940,20 @@ del b
 - **Generation 1**：经历一次 Gen 0 回收后存活的对象；
 - **Generation 2**：经历一次 Gen 1 回收后存活的对象，回收频率最低。
 
-回收一代时，GC 怎么知道上一节那两个 `Node` 已经不可达？它不从"根"出发找，而是只看这一代里的容器对象：先把每个对象的 `ob_refcnt` 复制一份，再减去**来自这一组对象内部**的引用。减完还大于零，说明有组外的引用（某个变量、别的代的对象）指着它，它和从它出发能到达的对象都活着；减到零、又没有活着的对象指向它，就是不可达的垃圾（CPython 的 `gcmodule.c` 里对应 `update_refs` → `subtract_refs` → `move_unreachable`）。用上一节的例子算一遍：
+回收一代时，GC 怎么知道上一节那两个 `Node` 已经不可达？它不从"根"出发找，而是只看这一代里的容器对象（回收第 1、2 代时，更年轻的代先并进来一起扫）：先把每个对象的 `ob_refcnt` 复制一份，再减去**来自这一组对象内部**的引用。减完还大于零，说明有组外的引用（某个变量、别的代的对象）指着它，它和从它出发能到达的对象都活着；减到零、又没有活着的对象指向它，就是不可达的垃圾（CPython 的 `gcmodule.c` 里对应 `update_refs` → `subtract_refs` → `move_unreachable`）。用上一节的例子算一遍：
 
 | 情形 | 对象 | `ob_refcnt` | 来自组内的引用 | 相减后 | 结论 |
 |---|---|---:|---:|---:|---|
 | `del a`、`del b` 之后 | Node A | 1（`B.ref`） | 1 | 0 | 不可达 |
 | ^^ | Node B | 1（`A.ref`） | 1 | 0 | 不可达，两个一起回收 |
-| 只执行了 `del b` | Node A | 2（名字 `a` + `B.ref`） | 1 | 1 | 有外部引用，存活 |
-| ^^ | Node B | 1（`A.ref`） | 1 | 0 | 从存活的 A 可达，存活 |
+| 只执行了 `del a` | Node A | 1（`B.ref`） | 1 | 0 | 从存活的 B 可达，存活 |
+| ^^ | Node B | 2（名字 `b` + `A.ref`） | 1 | 1 | 有外部引用，存活 |
 
 Table: 循环 GC 用「引用计数减组内引用」判断两个互相引用的 Node 是否可达
+
+第二种情形里 A 在链表上排在 B 前面，相减后又是 0，`move_unreachable` 先把它挪进 unreachable；扫到 B 时顺着 `B.ref` 才把它挪回来（CPython 3.12.12，`Modules/gcmodule.c`）。
+
+{% include anim.html name="python-memory-management-and-optimization-gc-steps" title="两个互相引用的 Node 经 update_refs、subtract_refs、move_unreachable 判定可达性的逐步演示（缩小为 young 链表里只有 A、B 两个对象）" %}
 
 所以 GC 的扫描成本与候选容器及其引用边的数量有关——这就是下面"存活对象多时 Gen 2 回收会造成尖刺"的原因。
 
@@ -1039,6 +1043,8 @@ class Resource:
 4. 但 arena 中仍有少量存活对象
 5. arena 不释放 → RSS 不降
 6. 看起来像"内存泄漏"，实际是分配器保留
+
+{% include anim.html name="python-memory-management-and-optimization-pymalloc-free-steps" title="释放一批 48 B 小对象时 block、pool、arena 逐级回收的逐步演示（缩小为 2 个 arena × 4 个 pool × 4 个 block，按 CPython 3.12.12 的 Objects/obmalloc.c）" %}
 
 3.13+ 的 free-threaded 构建默认使用 mimalloc，不能直接套用上面的 pymalloc 分层；带 GIL 构建也可能被显式换成其他分配器。
 

@@ -384,6 +384,26 @@ flowchart TB
 
 <!-- v -->
 
+### 循环 GC：引用计数减组内引用，先判不可达再挪回
+
+![循环 GC 判断两个互相引用的 Node：两个都 del 时整组回收，只 del a 时 A 先进 unreachable 再被挪回](/img/in-post/python-memory-management-and-optimization-gc-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /python-memory-management-and-optimization.html 八.2，原文里这张图可以逐步播放。A.ref → B、B.ref → A。del a、del b 之后 ob_refcnt 都是 1：`update_refs` 复制到 gc_refs，`subtract_refs` 各减 1 到 0，`move_unreachable` 依次把 A、B 挪进 unreachable；`delete_garbage` 对 A 调 `tp_clear`，B 先归零释放，A 随后释放。只 del a 时 A = 1 − 1 = 0、B = 2 − 1 = 1：先扫 A 挪进 unreachable，扫 B 可达，遍历时把带 NEXT_MASK_UNREACHABLE 的 A 挪回 young 链尾、gc_refs 设为 1，最后 B、A 并入第 1 代。回收第 1、2 代时更年轻的代先并进来一起扫。源码 Modules/gcmodule.c（v3.12.12）。
+</aside>
+
+<!-- v -->
+
+### pymalloc：对象释放了，arena 不一定还
+
+![pymalloc 释放一批 48 B 小对象：block 回 freeblock 链表、空 pool 进 freepools、全空的 arena 才归还](/img/in-post/python-memory-management-and-optimization-pymalloc-free-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /python-memory-management-and-optimization.html 八.4，原文里这张图可以逐步播放。缩小为 2 个 arena × 4 个 pool × 4 个 48 B block（真实 arena 1 MiB、最多 64 个 16 KiB pool，48 B 档每个 pool 340 个 block）。block 挂回 pool 的 freeblock 链表、ref.count 减 1；满 pool 第一次有空位进 usedpools；pool 清空进 arena 的 freepools，nfreepools 加 1。arena 2 四个 pool 全空、后面还有 arena 1，整块 munmap，映射 2 MiB → 1 MiB；arena 1 只剩 1 个存活 block，整块不能还，RSS 不降。最后一个 block 也释放后，arena 1 是 usable_arenas 里最后一个，按 bpo-37257 仍保留。源码 Objects/obmalloc.c `pymalloc_free`、`insert_to_freepool`（v3.12.12）。
+</aside>
+
+<!-- v -->
+
 
 ### 常见误区
 

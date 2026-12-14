@@ -1,0 +1,93 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "caption": "开始时两个 arena 的 8 个 pool 都是满的（4/4），满 pool 不在任何链表上；两个 arena 都没有空 pool，不在 usable_arenas 里。映射着 2 MiB。",
+   "show": [
+    "r1-a1",
+    "r1-a2",
+    "r1-side"
+   ]
+  },
+  {
+   "caption": "del 一个对象，引用计数归零，释放一路走到 pymalloc_free：block 挂到 pool 0 的 freeblock 链表头，ref.count 4 → 3。pool 0 原来是满的，insert_to_usedpool 把它挂到 48 B 档 usedpools 链表头，下次分配 48 B 先用它。",
+   "code": "insert_to_usedpool(state, pool);",
+   "show": [
+    "r2-a1",
+    "r2-a2",
+    "r2-side"
+   ],
+   "move": {
+    "r2-a1": "r1-a1"
+   }
+  },
+  {
+   "caption": "pool 0 剩下 3 个 block 也释放，ref.count 降到 0：从 usedpools 摘下，挂进 arena 1 的 freepools，nfreepools 0 → 1。arena 1 第一次有空 pool，放到 usable_arenas 链表头。",
+   "code": "insert_to_freepool(state, pool);",
+   "show": [
+    "r3-a1",
+    "r3-a2",
+    "r3-side"
+   ],
+   "move": {
+    "r3-a1": "r2-a1"
+   }
+  },
+  {
+   "caption": "pool 1、2 也清空，nfreepools 到 3；pool 3 释放 3 个、留 1 个存活 block，ref.count 是 1，pool 留在 usedpools。",
+   "code": "if (LIKELY(pool->ref.count != 0)) {",
+   "show": [
+    "r4-a1",
+    "r4-a2",
+    "r4-side"
+   ],
+   "move": {
+    "r4-a1": "r3-a1"
+   }
+  },
+  {
+   "caption": "arena 2 的 pool 4–6 清空，nfreepools 1 → 3。usable_arenas 按 nfreepools 从小到大排，arena 2 排在 arena 1 前面。",
+   "code": "ao->nfreepools = ++nf;",
+   "show": [
+    "r5-a1",
+    "r5-a2",
+    "r5-side"
+   ],
+   "move": {
+    "r5-a2": "r4-a2"
+   }
+  },
+  {
+   "caption": "pool 7 也清空：arena 2 的 4 个 pool 全空，它后面还有 arena 1，_PyObject_Arena.free 把整块 arena 还给操作系统（munmap），映射从 2 MiB 降到 1 MiB，RSS 随之下降。",
+   "code": "if (nf == ao->ntotalpools && ao->nextarena != NULL) {",
+   "show": [
+    "r6-a1",
+    "r6-a2",
+    "r6-side"
+   ],
+   "move": {
+    "r6-a2": "r5-a2"
+   }
+  },
+  {
+   "caption": "arena 1 还有 1 个存活 block，整块 arena 不能归还，映射还是 1 MiB。上面清单第 4、5 条说的就是这种情况：对象都释放了，RSS 却不降，看上去像泄漏。",
+   "show": [
+    "r7-a1",
+    "r7-side",
+    "r7-note"
+   ]
+  },
+  {
+   "caption": "最后这个 block 也释放后，arena 1 全空。但它是 usable_arenas 里最后一个 arena（nextarena 为 NULL），按 bpo-37257 留着不还，免得循环里反复申请、归还 arena。映射仍是 1 MiB。",
+   "code": "if (nf == ao->ntotalpools && ao->nextarena != NULL) {",
+   "show": [
+    "r8-a1",
+    "r8-a2",
+    "r8-side"
+   ],
+   "move": {
+    "r8-a1": "r7-a1"
+   }
+  }
+ ]
+}

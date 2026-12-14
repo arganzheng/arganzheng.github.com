@@ -1,0 +1,168 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "caption": "回收第 0 代：young 就是第 0 代的链表，A、B 按创建顺序排列（回收更老的代时，先把更年轻的代都并进来一起扫）。del a、del b 之后，A、B 的 ob_refcnt 都是 1，只剩对方的 ref。",
+   "code": "gc_list_merge(GEN_HEAD(gcstate, i), GEN_HEAD(gcstate, generation));",
+   "show": [
+    "s1-rc-A",
+    "s1-rc-B"
+   ]
+  },
+  {
+   "caption": "update_refs 把每个对象的 ob_refcnt 复制到 gc_refs：A = 1、B = 1。",
+   "code": "gc_reset_refs(gc, Py_REFCNT(FROM_GC(gc)));",
+   "show": [
+    "s1-up-A",
+    "s1-up-B"
+   ],
+   "move": {
+    "s1-up-A": "s1-rc-A",
+    "s1-up-B": "s1-rc-B"
+   }
+  },
+  {
+   "caption": "subtract_refs 对 A 调 tp_traverse，访问到 A.ref 指向的 B。B 在本次回收的代里，gc_refs 减 1，变成 0。",
+   "code": "gc_decref(gc);",
+   "show": [
+    "s1-sub-B"
+   ],
+   "merge": {
+    "s1-sub-B": [
+     "s1-up-B",
+     "s1-up-A"
+    ]
+   }
+  },
+  {
+   "caption": "再对 B 调 tp_traverse，访问到 A，A 的 gc_refs 也减到 0。两个都是 0：没有来自组外的引用。",
+   "code": "gc_decref(gc);",
+   "show": [
+    "s1-sub-A"
+   ],
+   "merge": {
+    "s1-sub-A": [
+     "s1-up-A",
+     "s1-up-B"
+    ]
+   }
+  },
+  {
+   "caption": "move_unreachable 从链表头开始扫。A 的 gc_refs 是 0，先假定不可达，挪进 unreachable，打上 NEXT_MASK_UNREACHABLE 标记。",
+   "code": "last->_gc_next = (NEXT_MASK_UNREACHABLE | (uintptr_t)gc);",
+   "show": [
+    "s1-m0-B",
+    "s1-m0-Au"
+   ],
+   "move": {
+    "s1-m0-B": "s1-sub-B",
+    "s1-m0-Au": "s1-sub-A"
+   }
+  },
+  {
+   "caption": "扫到 B，gc_refs 也是 0，同样挪进 unreachable。young 扫完，unreachable 里的 A、B 就是垃圾。",
+   "code": "gc->_gc_next = (NEXT_MASK_UNREACHABLE | (uintptr_t)unreachable);",
+   "show": [
+    "s1-m1-Au",
+    "s1-m1-Bu"
+   ],
+   "move": {
+    "s1-m1-Au": "s1-m0-Au",
+    "s1-m1-Bu": "s1-m0-B"
+   }
+  },
+  {
+   "caption": "Node 没有 __del__，finalize_garbage 不做事。delete_garbage 对 A 调 tp_clear，清掉 A.ref：B 的引用计数归零，先被释放；B 释放时放掉 B.ref，A 也归零，被释放。",
+   "code": "(void) clear(op);",
+   "show": [
+    "s1-fin",
+    "s1-del-A",
+    "s1-del-B"
+   ],
+   "move": {
+    "s1-del-A": "s1-m1-Au",
+    "s1-del-B": "s1-m1-Bu"
+   }
+  },
+  {
+   "caption": "场景二：只执行 del a，名字 b 还在。A 的 ob_refcnt 是 1（B.ref），B 是 2（名字 b 和 A.ref）。",
+   "show": [
+    "s2-rc-A",
+    "s2-rc-B"
+   ]
+  },
+  {
+   "caption": "update_refs 复制、subtract_refs 减去组内引用：A = 1 − 1 = 0，B = 2 − 1 = 1。B 剩下的 1 来自组外的名字 b。",
+   "code": "gc_decref(gc);",
+   "show": [
+    "s2-sub-A",
+    "s2-sub-B"
+   ],
+   "merge": {
+    "s2-sub-A": [
+     "s2-rc-A",
+     "s2-rc-B"
+    ],
+    "s2-sub-B": [
+     "s2-rc-B",
+     "s2-rc-A"
+    ]
+   }
+  },
+  {
+   "caption": "扫 A：gc_refs 是 0。后面有没有可达的对象指向它还不知道，先假定不可达，挪进 unreachable。",
+   "code": "last->_gc_next = (NEXT_MASK_UNREACHABLE | (uintptr_t)gc);",
+   "show": [
+    "s2-m0-B",
+    "s2-m0-Au"
+   ],
+   "move": {
+    "s2-m0-B": "s2-sub-B",
+    "s2-m0-Au": "s2-sub-A"
+   }
+  },
+  {
+   "caption": "扫 B：gc_refs 是 1，可达，用 visit_reachable 遍历它的引用。访问到 A 时，A 带着 NEXT_MASK_UNREACHABLE：刚才判早了，把 A 从 unreachable 摘下，追加到 young 链尾，gc_refs 设为 1。",
+   "code": "gc_list_append(gc, reachable);",
+   "show": [
+    "s2-m1-B",
+    "s2-m1-A"
+   ],
+   "move": {
+    "s2-m1-B": "s2-m0-B"
+   },
+   "merge": {
+    "s2-m1-A": [
+     "s2-m0-Au",
+     "s2-m0-B"
+    ]
+   }
+  },
+  {
+   "caption": "循环继续，扫到链尾的 A：gc_refs 是 1，可达。遍历 A 时访问到 B，B 已经扫过、清掉了 collecting 标记，直接跳过。unreachable 为空。",
+   "code": "if (! gc_is_collecting(gc)) {",
+   "show": [
+    "s2-m2-B",
+    "s2-m2-A"
+   ],
+   "move": {
+    "s2-m2-B": "s2-m1-B",
+    "s2-m2-A": "s2-m1-A"
+   }
+  },
+  {
+   "caption": "young 里的 B、A 都可达，gc_list_merge 整体并入第 1 代，没有垃圾要删。A 被搬了两次，链表顺序变成 B、A，下次扫描 A 不用再搬。",
+   "code": "gc_list_merge(young, old);",
+   "show": [
+    "s2-old-B",
+    "s2-old-A",
+    "s2-none",
+    "sum"
+   ],
+   "move": {
+    "s2-old-B": "s2-m2-B",
+    "s2-old-A": "s2-m2-A"
+   }
+  }
+ ]
+}
