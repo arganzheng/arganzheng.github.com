@@ -95,6 +95,26 @@ flowchart TB
 补充要点：要改外层的名称用 `global` / `nonlocal`；每调用一次外层函数就新建一个 cell，两次得到的闭包互不影响。
 </aside>
 
+<!-- v -->
+
+### 闭包的三个对象：帧先销毁，cell 留在 `__closure__` 里
+
+![outer([10, 80]) 与 inner(5) 执行时 outer 的帧、inner 的帧、cell 与 inner 函数对象的变化](/img/in-post/python-scopes-and-closures-closure-cell-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /python-scopes-and-closures.html 三，原文里这张图可以逐步播放。`outer` 入口的 `MAKE_CELL` 先建空 cell，`seen = []` 时 `STORE_DEREF` 才放进列表；`def inner` 把 cell 放进 `__closure__`；每次调用 `inner`，入口的 `COPY_FREE_VARS` 把 cell 拷进帧的 `seen` 槽，`LOAD_DEREF` 读的是这个槽。两轮循环后 cell 里是 [20, 160]、total = 20 + 100 = 120；`outer` 返回后只剩函数对象引用 cell，`inner(5)` 之后是 [20, 160, 10]。指令按 CPython v3.12.0 `Python/bytecodes.c`。
+</aside>
+
+<!-- v -->
+
+### 延迟绑定：三个 lambda 共享一个 cell
+
+![lambda: i 三轮共享一个 cell，lambda i=i: i 各存一份默认值](/img/in-post/python-scopes-and-closures-late-binding-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /python-scopes-and-closures.html 五，原文里这张图可以逐步播放。`for i in range(3)`：左边每轮 `STORE_DEREF` 改写同一个 cell（0 → 1 → 2），三个 lambda 的 `__closure__` 都指着它，调用时 `LOAD_DEREF` 读当前值，得到 [2, 2, 2]；右边 `i` 是普通局部变量，每轮把值存进 `__defaults__` (0,)、(1,)、(2,)，得到 [0, 1, 2]。
+</aside>
+
 ---
 
 ## 03 · 模块与导入：`import` 是运行时动作
@@ -173,6 +193,16 @@ flowchart TB
 原文 /python-object-model-and-protocols.html。
 结论原文：`obj.attr` 是一个固定算法；`model(x)` 查类型上的 `__call__`——**直接调 `forward` 绕过全部 hook**。
 补充要点：方法、`classmethod`、`staticmethod`、`property` 只是描述符 `__get__` 返回值不同；只定义 `__eq__` 会让 `__hash__` 变成 `None`。
+</aside>
+
+<!-- v -->
+
+### C3 合并：`Run` 的 MRO 怎么排出来，`X(A, C)` 为什么排不出
+
+![C3 合并：Run(Logging, Metrics, Base) 的 MRO 逐次选出，X(A, C) 一轮全被跳过](/img/in-post/python-object-model-and-protocols-c3-merge-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /python-object-model-and-protocols.html 四.1，原文里这张图可以逐步播放。合并 [Logging, object]、[Metrics, object]、[Base, object] 和声明的 (Logging, Metrics, Base)：按顺序看各列表的头，不在任何列表尾部就选中、再从第一个列表重看，否则跳过。依次选出 Logging、Metrics、Base、object（object 前两次被检查时还在别的列表尾部），得到 Run、Logging、Metrics、Base、object。`X(A, C)` 合并 [A, object]、[C, A, B, object]、[A, C]：A 在 C 的 MRO 尾部，C 在声明元组尾部，一轮全被跳过；3.12 的报错是两行 `Cannot create a consistent method resolution` / `order (MRO) for bases A, C`。源码 CPython v3.12.0 `Objects/typeobject.c` `pmerge`、`set_mro_error`。
 </aside>
 
 ---

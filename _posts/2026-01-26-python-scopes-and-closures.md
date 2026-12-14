@@ -335,12 +335,14 @@ flowchart LR
 
 | 步骤 | 发生了什么 | 这时谁指着 cell |
 |---|---|---|
-| ① 调用 `outer([10, 80])` | 新建 `outer` 的帧；`seen` 是 cell 变量，所以同时新建一个 cell，把列表放进去 | `outer` 的帧 |
+| ① 调用 `outer([10, 80])` | 新建 `outer` 的帧；`seen` 是 cell 变量，函数入口的 `MAKE_CELL` 先在帧里放一个空 cell，执行到 `seen = []` 时 `STORE_DEREF` 才把列表放进去 | `outer` 的帧 |
 | ② 执行 `def inner` | 新建 `inner` 函数对象，把这个 cell 的引用放进它的 `__closure__` | `outer` 的帧、`inner` 函数对象 |
 | ③ `outer` 返回 | 帧销毁；返回的 `inner` 函数对象绑定到模块里的名称 `inner` | 只剩 `inner` 函数对象 |
-| ④ 调用 `inner(5)` | 新建 `inner` 的帧，`LOAD_DEREF` 顺着 `__closure__` 从 cell 里取到列表，追加 10 | `inner` 函数对象 |
+| ④ 调用 `inner(5)` | 新建 `inner` 的帧，入口的 `COPY_FREE_VARS` 把 `__closure__` 里的 cell 拷进帧的 `seen` 槽；`LOAD_DEREF` 从这个槽取到 cell、再取出列表，追加 10 | `inner` 函数对象、`inner(5)` 的帧 |
 
 Table: 一个闭包从创建到被调用的四步
+
+{% include anim.html name="python-scopes-and-closures-closure-cell-steps" title="outer([10, 80]) 与 inner(5) 执行时帧、cell 与 __closure__ 的逐步演示（CPython v3.12.0 的指令，含循环里的两次 inner 调用）" %}
 
 所以 `inner` 还能用 `seen`：外层帧销毁了，但 cell 对象被内层函数对象引用着，所以还活着。再调用一次 `outer()` 会新建另一个 cell 和另一个 `inner` 函数对象，两次得到的闭包互不影响——第四章的计数器就靠这一点让每个计数器各数各的。这就是**词法作用域**：名称的解析依据函数**定义时**的代码结构，与调用位置无关。
 
@@ -427,6 +429,8 @@ flowchart LR
 ```
 
 左边三个函数对象指向同一个 cell，cell 只有一个"当前值"，调用时读到的都是循环结束后的 2；右边每个函数对象在创建时把 `i` 的值拷进自己的 `__defaults__`，之后循环再怎么改 `i` 都与它无关。
+
+{% include anim.html name="python-scopes-and-closures-late-binding-steps" title="循环三轮里 cell i 被改写、默认值各存一份，以及调用时各读到什么的逐步演示" %}
 
 或者用 `functools.partial(handler, i)`，语义更明确。构造一批 Worker 回调、为每个 GPU 生成一个任务函数、在循环里注册 hook，都会遇到这个问题。
 

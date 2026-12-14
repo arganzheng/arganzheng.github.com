@@ -1,0 +1,225 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "caption": "mro_implementation 先列出要合并的列表：三个基类各自的 MRO，最后是声明的基类元组 (Logging, Metrics, Base)。结果先放 Run 自己。",
+   "code": "to_merge[n] = bases;",
+   "show": [
+    "r0-lab",
+    "r0-0-0",
+    "r0-0-1",
+    "r0-1-0",
+    "r0-1-1",
+    "r0-2-0",
+    "r0-2-1",
+    "r0-3-0",
+    "r0-3-1",
+    "r0-3-2"
+   ]
+  },
+  {
+   "caption": "从第一个列表开始，候选是它的头 Logging。Logging 不在任何列表的尾部（头以外的部分），选中：追加到结果，以它为头的列表 1、4 前进一格。",
+   "code": "res = PyList_Append(acc, candidate);",
+   "show": [
+    "r1-lab",
+    "r1-0-0",
+    "r1-0-1",
+    "r1-1-0",
+    "r1-1-1",
+    "r1-2-0",
+    "r1-2-1",
+    "r1-3-0",
+    "r1-3-1",
+    "r1-3-2",
+    "r1-v"
+   ]
+  },
+  {
+   "caption": "选中之后从第一个列表重来。它的头现在是 object，但 object 还在 Metrics.__mro__ 的尾部：Metrics 要排在 object 前面，跳过，换下一个列表。",
+   "code": "goto skip; /* continue outer loop */",
+   "show": [
+    "r2-lab",
+    "r2-0-0",
+    "r2-0-1",
+    "r2-1-0",
+    "r2-1-1",
+    "r2-2-0",
+    "r2-2-1",
+    "r2-3-0",
+    "r2-3-1",
+    "r2-3-2",
+    "r2-v"
+   ]
+  },
+  {
+   "caption": "列表 2 的头 Metrics 不在任何尾部，选中；列表 2、4 前进。",
+   "code": "res = PyList_Append(acc, candidate);",
+   "show": [
+    "r3-lab",
+    "r3-0-0",
+    "r3-0-1",
+    "r3-1-0",
+    "r3-1-1",
+    "r3-2-0",
+    "r3-2-1",
+    "r3-3-0",
+    "r3-3-1",
+    "r3-3-2",
+    "r3-v"
+   ]
+  },
+  {
+   "caption": "又从头来：列表 1、2 的头都是 object，都还在 Base.__mro__ 的尾部，两次都跳过。",
+   "code": "if (tail_contains(j_lst, remain[j], candidate))",
+   "show": [
+    "r4-lab",
+    "r4-0-0",
+    "r4-0-1",
+    "r4-1-0",
+    "r4-1-1",
+    "r4-2-0",
+    "r4-2-1",
+    "r4-3-0",
+    "r4-3-1",
+    "r4-3-2",
+    "r4-v"
+   ]
+  },
+  {
+   "caption": "列表 3 的头 Base 选中，列表 3、4 前进；声明的基类元组已经用完。",
+   "code": "res = PyList_Append(acc, candidate);",
+   "show": [
+    "r5-lab",
+    "r5-0-0",
+    "r5-0-1",
+    "r5-1-0",
+    "r5-1-1",
+    "r5-2-0",
+    "r5-2-1",
+    "r5-3-0",
+    "r5-3-1",
+    "r5-3-2",
+    "r5-v"
+   ]
+  },
+  {
+   "caption": "object 现在只出现在列表头上，不在任何尾部，选中。四个列表全部用完，合并结束。",
+   "code": "res = PyList_Append(acc, candidate);",
+   "show": [
+    "r6-lab",
+    "r6-0-0",
+    "r6-0-1",
+    "r6-1-0",
+    "r6-1-1",
+    "r6-2-0",
+    "r6-2-1",
+    "r6-3-0",
+    "r6-3-1",
+    "r6-3-2",
+    "r6-v"
+   ]
+  },
+  {
+   "caption": "结果 ['Run', 'Logging', 'Metrics', 'Base', 'object']，与文中打印的 Run.__mro__ 一致：子类在父类前，三个基类保持声明顺序，object 最后。",
+   "show": [
+    "rm-lab",
+    "rm-0",
+    "rm-1",
+    "rm-2",
+    "rm-3",
+    "rm-4"
+   ],
+   "merge": {
+    "rm-1": [
+     "r1-0-0"
+    ],
+    "rm-2": [
+     "r3-1-0"
+    ],
+    "rm-3": [
+     "r5-2-0"
+    ],
+    "rm-4": [
+     "r6-0-1"
+    ]
+   }
+  },
+  {
+   "caption": "X(A, C)：C 的 MRO 是 C、A、B、object，声明的基类是 (A, C)。三个列表里 A 和 C 的先后要求相反。",
+   "code": "to_merge[n] = bases;",
+   "show": [
+    "x0-lab",
+    "x0-0-0",
+    "x0-0-1",
+    "x0-1-0",
+    "x0-1-1",
+    "x0-1-2",
+    "x0-1-3",
+    "x0-2-0",
+    "x0-2-1"
+   ]
+  },
+  {
+   "caption": "候选 A（列表 1 的头）：A 在 C.__mro__ 的尾部，C 要求 A 排在自己后面，跳过。",
+   "code": "goto skip; /* continue outer loop */",
+   "show": [
+    "x1-lab",
+    "x1-0-0",
+    "x1-0-1",
+    "x1-1-0",
+    "x1-1-1",
+    "x1-1-2",
+    "x1-1-3",
+    "x1-2-0",
+    "x1-2-1",
+    "x1-v"
+   ]
+  },
+  {
+   "caption": "候选 C（列表 2 的头）：C 在声明的基类 (A, C) 的尾部，声明要求 A 在 C 前面，跳过。",
+   "code": "goto skip; /* continue outer loop */",
+   "show": [
+    "x2-lab",
+    "x2-0-0",
+    "x2-0-1",
+    "x2-1-0",
+    "x2-1-1",
+    "x2-1-2",
+    "x2-1-3",
+    "x2-2-0",
+    "x2-2-1",
+    "x2-v"
+   ]
+  },
+  {
+   "caption": "候选 A（列表 3 的头）：还是在 C.__mro__ 的尾部，跳过。一轮下来没有选中任何类，列表也没空。",
+   "code": "if (tail_contains(j_lst, remain[j], candidate))",
+   "show": [
+    "x3-lab",
+    "x3-0-0",
+    "x3-0-1",
+    "x3-1-0",
+    "x3-1-1",
+    "x3-1-2",
+    "x3-1-3",
+    "x3-2-0",
+    "x3-2-1",
+    "x3-v"
+   ]
+  },
+  {
+   "caption": "pmerge 报错，消息里列出各列表当前的头（去重后 A、C）。3.12 的消息字符串中间有一个换行，打印出来是两行。",
+   "code": "set_mro_error(to_merge, to_merge_size, remain);",
+   "show": [
+    "xe-lab",
+    "xe"
+   ],
+   "merge": {
+    "xe": [
+     "x1-0-0",
+     "x2-1-0"
+    ]
+   }
+  }
+ ]
+}

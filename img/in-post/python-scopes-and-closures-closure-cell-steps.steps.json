@@ -1,0 +1,153 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "caption": "调用 outer([10, 80])：新建 outer 的帧，items = [10, 80]。seen 是 cell 变量，帧里给它留了一个槽，现在还是 NULL。",
+   "show": [
+    "r1-lab",
+    "r1-o",
+    "r1-os"
+   ]
+  },
+  {
+   "caption": "函数入口第一条指令 MAKE_CELL：新建一个空 cell，放进 seen 槽。此时还没执行 seen = []，cell 里什么都没有。",
+   "code": "PyObject *cell = PyCell_New(initial);",
+   "show": [
+    "r2-lab",
+    "r2-o",
+    "r2-os",
+    "r2-c"
+   ]
+  },
+  {
+   "caption": "执行 seen = []：STORE_DEREF 从 seen 槽取出 cell，把空列表放进 cell。帧里的槽仍然只存 cell 的引用。",
+   "code": "PyCell_SET(cell, v);",
+   "show": [
+    "r3-lab",
+    "r3-o",
+    "r3-os",
+    "r3-c"
+   ],
+   "merge": {
+    "r3-c": [
+     "r2-c"
+    ]
+   }
+  },
+  {
+   "caption": "执行 def inner：LOAD_CLOSURE 读出 seen 槽里的 cell，打成元组交给 MAKE_FUNCTION，成为 inner 函数对象的 __closure__。现在帧和函数对象各有一个指向 cell 的引用。",
+   "code": "func_obj->func_closure = closure;",
+   "show": [
+    "r4-lab",
+    "r4-o",
+    "r4-os",
+    "r4-c",
+    "r4-f"
+   ],
+   "move": {
+    "r4-f": "r3-os"
+   }
+  },
+  {
+   "caption": "循环第一轮调用 inner(10)：新建 inner 的帧，入口的 COPY_FREE_VARS 把 __closure__[0] 拷进这个帧的 seen 槽。",
+   "code": "frame->localsplus[offset + i] = Py_NewRef(o);",
+   "show": [
+    "r5-lab",
+    "r5-o",
+    "r5-os",
+    "r5-i",
+    "r5-is",
+    "r5-c",
+    "r5-f"
+   ],
+   "move": {
+    "r5-is": "r4-f"
+   }
+  },
+  {
+   "caption": "LOAD_DEREF 从帧的 seen 槽取 cell、再取出列表，追加 doubled = 20，cell 里变成 [20]。inner 返回 min(20, 100) = 20，total = 20；这个帧随之销毁。",
+   "code": "value = PyCell_GET(cell);",
+   "show": [
+    "r6-lab",
+    "r6-o",
+    "r6-os",
+    "r6-i",
+    "r6-is",
+    "r6-c",
+    "r6-f"
+   ],
+   "merge": {
+    "r6-o": [
+     "r5-o"
+    ],
+    "r6-c": [
+     "r5-c",
+     "r5-i"
+    ]
+   }
+  },
+  {
+   "caption": "第二轮 inner(80)：又新建一个帧、再拷一次 cell 引用，追加 160 得 [20, 160]；返回 min(160, 100) = 100，total = 20 + 100 = 120。",
+   "code": "frame->localsplus[offset + i] = Py_NewRef(o);",
+   "show": [
+    "r7-lab",
+    "r7-o",
+    "r7-os",
+    "r7-i",
+    "r7-is",
+    "r7-c",
+    "r7-f"
+   ],
+   "merge": {
+    "r7-o": [
+     "r6-o"
+    ],
+    "r7-c": [
+     "r6-c",
+     "r6-i"
+    ]
+   }
+  },
+  {
+   "caption": "outer 返回 (120, inner)，它的帧销毁，帧里指向 cell 的引用跟着消失。cell 还被 inner 函数对象的 __closure__ 引用着，所以列表还在；模块里的名称 inner 指着这个函数对象。",
+   "show": [
+    "r8-lab",
+    "r8-o",
+    "r8-os",
+    "r8-c",
+    "r8-f"
+   ]
+  },
+  {
+   "caption": "outer 早已返回，再调用 inner(5)：新建帧，COPY_FREE_VARS 照样从 __closure__ 把同一个 cell 拷进 seen 槽。",
+   "code": "frame->localsplus[offset + i] = Py_NewRef(o);",
+   "show": [
+    "r9-lab",
+    "r9-i",
+    "r9-is",
+    "r9-c",
+    "r9-f"
+   ],
+   "move": {
+    "r9-is": "r8-f"
+   }
+  },
+  {
+   "caption": "LOAD_DEREF 读的是帧里的 seen 槽，不再经过 __closure__：取到 cell，追加 10，得到 [20, 160, 10]，与文中第二次打印一致。",
+   "code": "PyObject *cell = GETLOCAL(oparg);",
+   "show": [
+    "r10-lab",
+    "r10-i",
+    "r10-is",
+    "r10-c",
+    "r10-f"
+   ],
+   "merge": {
+    "r10-c": [
+     "r9-c",
+     "r9-is"
+    ]
+   }
+  }
+ ]
+}

@@ -593,7 +593,22 @@ flowchart TB
 
 零参数 `super()` 之所以知道"当前类"是谁，是因为编译器在使用了 `super()` 的方法里注入了一个名为 `__class__` 的闭包变量（可以用 `Child.run.__code__.co_freevars` 看到 `('__class__',)`）——[《作用域与闭包》](/python-scopes-and-closures.html)的 cell 机制在这里又出现了一次。
 
-协作式多继承的约定：每一层都调 `super()`（包括 `__init__`）；同名方法签名兼容，通常用 `*args, **kwargs` 透传；不假设 `super()` 指向某个具体类。任何一层漏掉 `super()`，它之后的所有层都会被跳过。声明顺序不一致时 C3 会直接拒绝：`class X(A, C)` 抛出 `TypeError: Cannot create a consistent method resolution order (MRO) for bases A, C`，因为 `C` 已经要求 `A` 在自己之后。
+协作式多继承的约定：每一层都调 `super()`（包括 `__init__`）；同名方法签名兼容，通常用 `*args, **kwargs` 透传；不假设 `super()` 指向某个具体类。任何一层漏掉 `super()`，它之后的所有层都会被跳过。
+
+`Run.__mro__` 的顺序由 C3 合并算出：把每个基类自己的 MRO 和声明的基类元组排成几个列表，结果先放 `Run` 自己，然后反复用同一条规则挑下一个类：
+
+- 按顺序看每个列表的头（还没并入结果的第一个类）。它不出现在任何列表的尾部（头以外的部分），就选中：追加到结果，所有以它为头的列表都去掉它，再从第一个列表重新看。
+- 它出现在某个列表的尾部，说明那个列表要求别的类排在它前面，跳过，看下一个列表的头。
+- 列表全部用完就得到 MRO；一轮下来每个头都被跳过、列表却还没空，就排不出来。
+
+{% include anim.html name="python-object-model-and-protocols-c3-merge-steps" title="C3 合并的逐步演示：Run(Logging, Metrics, Base) 依次选出 Logging、Metrics、Base、object，X(A, C) 一轮全被跳过" %}
+
+`object` 在每个基类 MRO 的尾部，所以总是最后才被选中。声明顺序不一致时 C3 会直接拒绝：`class X(A, C)` 里，`C` 的 MRO 已经要求 `A` 在 `C` 之后，声明却把 `A` 放在 `C` 前面。Python 3.12 的报错消息中间带一个换行（`Objects/typeobject.c` 的 `set_mro_error`），打印出来是两行：
+
+```text title="class X(A, C) 报错的最后两行（Python 3.12）"
+TypeError: Cannot create a consistent method resolution
+order (MRO) for bases A, C
+```
 
 > [!NOTE] 与 Java 对照：super 不是固定的父类名称
 > Java 单继承加接口；`super.method()` 从当前类的直接父类一侧查找，不会沿多个类组成的协作链继续分派。两个无继承关系接口的同名 default 方法冲突时，需要实现类显式选择。Python 的 `super()` 则按实际实例的 MRO，从当前类之后继续查找：上面的 `Logging` 没有继承 `Metrics`，却能经由 `super().run()` 调到它。

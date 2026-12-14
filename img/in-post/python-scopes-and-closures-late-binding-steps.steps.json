@@ -1,0 +1,134 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "caption": "进入 make_fns，入口的 MAKE_CELL 给 i 建一个空 cell：i 被 lambda 引用，是 cell 变量。右边的 lambda i=i: i 不引用外层的 i（它用自己的参数），i 只是普通局部变量。",
+   "code": "PyObject *cell = PyCell_New(initial);",
+   "show": [
+    "r1-lab",
+    "r1-c",
+    "r1-i"
+   ]
+  },
+  {
+   "caption": "第一轮 i = 0：左边 STORE_DEREF 把 0 放进 cell，新建的 fns[0] 在 __closure__ 里拿到这个 cell；右边把 i 此刻的值 0 当作默认值存进 fns[0].__defaults__ = (0,)。",
+   "code": "PyCell_SET(cell, v);",
+   "show": [
+    "r2-lab",
+    "r2-c",
+    "r2-f",
+    "r2-i",
+    "r2-f2"
+   ],
+   "move": {
+    "r2-c": "r1-c",
+    "r2-f": "r1-c"
+   }
+  },
+  {
+   "caption": "第二轮 i = 1：左边改写的还是同一个 cell，fns[1] 拿到的也是它，fns[0] 看到的值一起变成 1；右边 fns[1].__defaults__ = (1,)。",
+   "code": "func_obj->func_closure = closure;",
+   "show": [
+    "r3-lab",
+    "r3-c",
+    "r3-f",
+    "r3-i",
+    "r3-f2"
+   ],
+   "move": {
+    "r3-c": "r2-c",
+    "r3-f": "r2-c"
+   }
+  },
+  {
+   "caption": "第三轮 i = 2：cell 里变成 2，三个 lambda 都指着它；右边 fns[2].__defaults__ = (2,)。",
+   "code": "func_obj->func_defaults = defaults;",
+   "show": [
+    "r4-lab",
+    "r4-c",
+    "r4-f",
+    "r4-i",
+    "r4-f2"
+   ],
+   "move": {
+    "r4-c": "r3-c",
+    "r4-f": "r3-c"
+   }
+  },
+  {
+   "caption": "循环结束，make_fns 返回。左边 cell 停在 2，帧没了，cell 由三个 lambda 共同持有；右边局部变量 i 随帧消失，三个值已经各自存在函数对象里。",
+   "show": [
+    "r5-lab",
+    "r5-c",
+    "r5-f",
+    "r5-i",
+    "r5-f2"
+   ],
+   "move": {
+    "r5-c": "r4-c"
+   }
+  },
+  {
+   "caption": "调用 fns[0]()：左边 LOAD_DEREF 读 cell 的当前值，得到 2，不是创建时的 0；右边没传参数，参数 i 取默认值 0。",
+   "code": "value = PyCell_GET(cell);",
+   "show": [
+    "r6-lab",
+    "r6-f",
+    "r6-f2"
+   ],
+   "merge": {
+    "r6-f": [
+     "r5-c"
+    ],
+    "r6-f2": [
+     "r2-f2"
+    ]
+   }
+  },
+  {
+   "caption": "fns[1]()、fns[2]() 同理：左边读的还是同一个 cell，都是 2；右边分别取各自的默认值 1、2。",
+   "show": [
+    "r7-lab",
+    "r7-f",
+    "r7-f2",
+    "r8-lab",
+    "r8-f",
+    "r8-f2"
+   ],
+   "merge": {
+    "r7-f": [
+     "r5-c"
+    ],
+    "r7-f2": [
+     "r3-f2"
+    ],
+    "r8-f": [
+     "r5-c"
+    ],
+    "r8-f2": [
+     "r4-f2"
+    ]
+   }
+  },
+  {
+   "caption": "左边得到 [2, 2, 2]，右边得到 [0, 1, 2]。差别在值存在哪：cell 只有一个当前值，调用时才读；默认值在创建函数时就算好了。",
+   "show": [
+    "r9-lab",
+    "r9-f",
+    "r9-f2"
+   ],
+   "merge": {
+    "r9-f": [
+     "r6-f",
+     "r7-f",
+     "r8-f"
+    ],
+    "r9-f2": [
+     "r6-f2",
+     "r7-f2",
+     "r8-f2"
+    ]
+   }
+  }
+ ]
+}
