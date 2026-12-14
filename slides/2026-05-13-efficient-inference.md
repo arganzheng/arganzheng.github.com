@@ -207,6 +207,26 @@ flowchart TB
 
 <!-- v -->
 
+### STE：主权重攒够梯度才翻格，然后在边界两侧振荡
+
+![STE 下 fp32 主权重累积梯度、跨过格点边界才翻转、再在边界两侧振荡；下半是被裁剪的权重在裁剪 STE 与恒等 STE 下的对照](/img/in-post/quantization-aware-training-low-bit-and-evaluating-quantized-models-ste-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /quantization-aware-training-low-bit-and-evaluating-quantized-models.html 二.3，原文里这张图可以逐步播放。Δ = 0.5、t = 0.8、lr = 0.1：w 从 0.665 起每步加 0.03，0.695、0.725 时 ŵ 仍是 0.5（梯度 −0.3 记在 fp32 主权重里）；0.755 跨过 0.75，ŵ 翻到 1.0，g = +0.2；之后 w 在 0.735–0.775 之间循环，ŵ 在 0.5 与 1.0 之间振荡。下半：w = 1.80、t = 1.0，码字 4 超出 3，PyTorch 的裁剪 STE mask = 0，w 不动；恒等 STE 每步减 0.05 到 1.45，ŵ 仍是 1.5。PyTorch 先舍入再判范围，w = 1.70（round(3.4) = 3）时 mask 已是 1。
+</aside>
+
+<!-- v -->
+
+### LSQ：五个权重合成 scale 的梯度，Δ 走三轮
+
+![LSQ 的 scale 梯度：五个权重的贡献合成 ∂L/∂Δ，Δ 连走三轮，第三轮两个码字跳格、loss 上升](/img/in-post/quantization-aware-training-low-bit-and-evaluating-quantized-models-lsq-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /quantization-aware-training-low-bit-and-evaluating-quantized-models.html 三.1 与三.2，原文里这张图可以逐步播放。3 bit，Δ = 0.5：贡献 −0.080、+0.040、+0.060、+0.176，被裁剪的 +1.80 贡献 +0.300；Σ = 0.496，乘 1/√15 得 0.1281，lr 0.1 把 Δ 更新到 0.4872。第二轮码字不变，L 0.1450 → 0.1398，Σ = 0.3963，Δ → 0.4770。第三轮 −1.20 的码字 −2 → −3、+0.72 的 1 → 2，L 升到 0.2366：scale 的梯度看不到码字跳格。
+</aside>
+
+<!-- v -->
+
 ### 部署前怎么发现
 
 | Llama-3-8B W4 | 变化 |
