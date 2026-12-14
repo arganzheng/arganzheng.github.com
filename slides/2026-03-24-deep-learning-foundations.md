@@ -74,6 +74,16 @@ flowchart LR
 
 <!-- v -->
 
+### 感知机规则在 OR 上逐点更新
+
+![感知机规则在 OR 上的 9 次更新与分隔线](/img/in-post/evolution-of-deep-models-from-perceptron-to-transformer-perceptron-or-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /evolution-of-deep-models-from-perceptron-to-transformer.html 四，原文里这张图可以逐步播放。±1 标签，y·(w·x+b) ≤ 0 时 w += y·x、b += y，学习率 1，从 0 开始，按 (0,0)、(0,1)、(1,0)、(1,1) 逐点。9 次更新后的 (w₁, w₂, b)：(0,0,−1) → (0,1,0) → (1,1,1) → (1,1,0) → (1,1,−1) → (1,2,0) → (1,2,−1) → (2,2,0) → (2,2,−1)；其中 7 次是分数恰为 0 的点。第 6 轮四点全部判对，终线 2x₁ + 2x₂ − 1 = 0。
+</aside>
+
+<!-- v -->
+
 ### 从阈值单元到 Transformer
 
 ![从 McCulloch–Pitts 到 Transformer、GPT-3 与 ChatGPT 的深度模型时间线](/img/in-post/dl-evolution-timeline.svg){: style="max-height: 430px"}
