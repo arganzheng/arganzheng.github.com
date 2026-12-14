@@ -1,0 +1,643 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "caption": "第 1 步先做解耦的 weight decay：三行各乘 1 − ηλ = 0.999，A 从 0.5 到 0.4995。它不看梯度，C 以后没梯度也照乘。",
+   "code": "param.mul_(1 - lr * weight_decay)",
+   "show": [
+    "A-thd1",
+    "B-thd1",
+    "C-thd1"
+   ],
+   "move": {
+    "A-thd1": "A-th0",
+    "B-thd1": "B-th0",
+    "C-thd1": "C-th0"
+   }
+  },
+  {
+   "caption": "m、v 从 0 起步：m = 0.1·g，v = 0.05·g²。第 1 步偏差修正 1 − β₁ = 0.1、1 − β₂ = 0.05，除完 m̂ = g、v̂ = g²。",
+   "code": "exp_avg.lerp_(grad, 1 - device_beta1)",
+   "show": [
+    "A-m1",
+    "A-v1",
+    "B-m1",
+    "B-v1",
+    "C-m1",
+    "C-v1"
+   ],
+   "merge": {
+    "A-m1": [
+     "A-m0",
+     "A-g1"
+    ],
+    "A-v1": [
+     "A-v0",
+     "A-g1"
+    ],
+    "B-m1": [
+     "B-m0",
+     "B-g1"
+    ],
+    "B-v1": [
+     "B-v0",
+     "B-g1"
+    ],
+    "C-m1": [
+     "C-m0",
+     "C-g1"
+    ],
+    "C-v1": [
+     "C-v0",
+     "C-g1"
+    ]
+   }
+  },
+  {
+   "caption": "u = m̂/(√v̂ + ε) = g/|g| = ±1：A 的 g = 2.0 与 B 的 g = 0.01 得到同样大小的 u。梯度大小在第 1 步被完全约掉。",
+   "code": "denom = (exp_avg_sq.sqrt() / bias_correction2_sqrt).add_(eps)",
+   "show": [
+    "A-u1",
+    "B-u1",
+    "C-u1"
+   ],
+   "merge": {
+    "A-u1": [
+     "A-m1",
+     "A-v1"
+    ],
+    "B-u1": [
+     "B-m1",
+     "B-v1"
+    ],
+    "C-u1": [
+     "C-m1",
+     "C-v1"
+    ]
+   }
+  },
+  {
+   "caption": "每行移动 η·u = ±0.01（外加 weight decay 的一点）。第 1 步走多远只由 lr 决定，v 只有一个样本：这是 warmup 要压小的那一步。",
+   "code": "param.addcdiv_(exp_avg, denom, value=-step_size)",
+   "show": [
+    "A-th1",
+    "B-th1",
+    "C-th1"
+   ],
+   "merge": {
+    "A-th1": [
+     "A-thd1",
+     "A-u1"
+    ],
+    "B-th1": [
+     "B-thd1",
+     "B-u1"
+    ],
+    "C-th1": [
+     "C-thd1",
+     "C-u1"
+    ]
+   }
+  },
+  {
+   "caption": "第 2 步：θ 先乘 0.999，再把新梯度并进 m、v。B 的梯度换了符号，m 从 1.0×10⁻³ 变成 −1.1×10⁻³。",
+   "code": "exp_avg.lerp_(grad, 1 - device_beta1)",
+   "show": [
+    "A-thd2",
+    "A-m2",
+    "A-v2",
+    "B-thd2",
+    "B-m2",
+    "B-v2",
+    "C-thd2",
+    "C-m2",
+    "C-v2"
+   ],
+   "move": {
+    "A-thd2": "A-th1",
+    "B-thd2": "B-th1",
+    "C-thd2": "C-th1"
+   },
+   "merge": {
+    "A-m2": [
+     "A-m1",
+     "A-g2"
+    ],
+    "A-v2": [
+     "A-v1",
+     "A-g2"
+    ],
+    "B-m2": [
+     "B-m1",
+     "B-g2"
+    ],
+    "B-v2": [
+     "B-v1",
+     "B-g2"
+    ],
+    "C-m2": [
+     "C-m1",
+     "C-g2"
+    ],
+    "C-v2": [
+     "C-v1",
+     "C-g2"
+    ]
+   }
+  },
+  {
+   "caption": "偏差修正后 A 的 u = +0.991，B 的 u = −0.363：方向不一致时 m 互相抵消，B 走得少。",
+   "code": "denom = (exp_avg_sq.sqrt() / bias_correction2_sqrt).add_(eps)",
+   "show": [
+    "A-u2",
+    "A-th2",
+    "B-u2",
+    "B-th2",
+    "C-u2",
+    "C-th2"
+   ],
+   "move": {
+    "A-th2": "A-thd2",
+    "B-th2": "B-thd2",
+    "C-th2": "C-thd2"
+   },
+   "merge": {
+    "A-u2": [
+     "A-m2",
+     "A-v2"
+    ],
+    "B-u2": [
+     "B-m2",
+     "B-v2"
+    ],
+    "C-u2": [
+     "C-m2",
+     "C-v2"
+    ]
+   }
+  },
+  {
+   "caption": "第 3 步 C 没有梯度（g = 0）：m 只乘 β₁ = 0.9，v 只乘 β₂ = 0.95，两者一起衰减到 −0.0765、0.0189。",
+   "code": "exp_avg_sq.mul_(beta2).addcmul_(grad, grad, value=1 - beta2)",
+   "show": [
+    "A-thd3",
+    "A-m3",
+    "A-v3",
+    "B-thd3",
+    "B-m3",
+    "B-v3",
+    "C-thd3",
+    "C-m3",
+    "C-v3"
+   ],
+   "move": {
+    "A-thd3": "A-th2",
+    "B-thd3": "B-th2",
+    "C-thd3": "C-th2"
+   },
+   "merge": {
+    "A-m3": [
+     "A-m2",
+     "A-g3"
+    ],
+    "A-v3": [
+     "A-v2",
+     "A-g3"
+    ],
+    "B-m3": [
+     "B-m2",
+     "B-g3"
+    ],
+    "B-v3": [
+     "B-v2",
+     "B-g3"
+    ],
+    "C-m3": [
+     "C-m2",
+     "C-g3"
+    ],
+    "C-v3": [
+     "C-v2",
+     "C-g3"
+    ]
+   }
+  },
+  {
+   "caption": "C 的 u = −0.776：梯度为 0，C 仍沿旧动量移动 0.78η。",
+   "code": "denom = (exp_avg_sq.sqrt() / bias_correction2_sqrt).add_(eps)",
+   "show": [
+    "A-u3",
+    "A-th3",
+    "B-u3",
+    "B-th3",
+    "C-u3",
+    "C-th3"
+   ],
+   "move": {
+    "A-th3": "A-thd3",
+    "B-th3": "B-thd3",
+    "C-th3": "C-thd3"
+   },
+   "merge": {
+    "A-u3": [
+     "A-m3",
+     "A-v3"
+    ],
+    "B-u3": [
+     "B-m3",
+     "B-v3"
+    ],
+    "C-u3": [
+     "C-m3",
+     "C-v3"
+    ]
+   }
+  },
+  {
+   "caption": "第 4 步 C 仍无梯度：m、v 继续按 0.9、0.95 衰减（m = −0.0688，v = 0.0179），weight decay 照样每步乘 0.999。",
+   "code": "exp_avg_sq.mul_(beta2).addcmul_(grad, grad, value=1 - beta2)",
+   "show": [
+    "A-thd4",
+    "A-m4",
+    "A-v4",
+    "B-thd4",
+    "B-m4",
+    "B-v4",
+    "C-thd4",
+    "C-m4",
+    "C-v4"
+   ],
+   "move": {
+    "A-thd4": "A-th3",
+    "B-thd4": "B-th3",
+    "C-thd4": "C-th3"
+   },
+   "merge": {
+    "A-m4": [
+     "A-m3",
+     "A-g4"
+    ],
+    "A-v4": [
+     "A-v3",
+     "A-g4"
+    ],
+    "B-m4": [
+     "B-m3",
+     "B-g4"
+    ],
+    "B-v4": [
+     "B-v3",
+     "B-g4"
+    ],
+    "C-m4": [
+     "C-m3",
+     "C-g4"
+    ],
+    "C-v4": [
+     "C-v3",
+     "C-g4"
+    ]
+   }
+  },
+  {
+   "caption": "C 的 u = −0.644：m/√v 每步只乘 β₁/√β₂ ≈ 0.923，偏差修正也在变，这一步 C 仍走 0.64η。",
+   "code": "bias_correction2 = 1 - beta2**step",
+   "show": [
+    "A-u4",
+    "A-th4",
+    "B-u4",
+    "B-th4",
+    "C-u4",
+    "C-th4"
+   ],
+   "move": {
+    "A-th4": "A-thd4",
+    "B-th4": "B-thd4",
+    "C-th4": "C-thd4"
+   },
+   "merge": {
+    "A-u4": [
+     "A-m4",
+     "A-v4"
+    ],
+    "B-u4": [
+     "B-m4",
+     "B-v4"
+    ],
+    "C-u4": [
+     "C-m4",
+     "C-v4"
+    ]
+   }
+  },
+  {
+   "caption": "第 5 步 C 仍无梯度：m、v 继续按 0.9、0.95 衰减（m = −0.0620，v = 0.0170），weight decay 照样每步乘 0.999。",
+   "code": "exp_avg_sq.mul_(beta2).addcmul_(grad, grad, value=1 - beta2)",
+   "show": [
+    "A-thd5",
+    "A-m5",
+    "A-v5",
+    "B-thd5",
+    "B-m5",
+    "B-v5",
+    "C-thd5",
+    "C-m5",
+    "C-v5"
+   ],
+   "move": {
+    "A-thd5": "A-th4",
+    "B-thd5": "B-th4",
+    "C-thd5": "C-th4"
+   },
+   "merge": {
+    "A-m5": [
+     "A-m4",
+     "A-g5"
+    ],
+    "A-v5": [
+     "A-v4",
+     "A-g5"
+    ],
+    "B-m5": [
+     "B-m4",
+     "B-g5"
+    ],
+    "B-v5": [
+     "B-v4",
+     "B-g5"
+    ],
+    "C-m5": [
+     "C-m4",
+     "C-g5"
+    ],
+    "C-v5": [
+     "C-v4",
+     "C-g5"
+    ]
+   }
+  },
+  {
+   "caption": "C 的 u = −0.551：m/√v 每步只乘 β₁/√β₂ ≈ 0.923，偏差修正也在变，这一步 C 仍走 0.55η。",
+   "code": "bias_correction2 = 1 - beta2**step",
+   "show": [
+    "A-u5",
+    "A-th5",
+    "B-u5",
+    "B-th5",
+    "C-u5",
+    "C-th5"
+   ],
+   "move": {
+    "A-th5": "A-thd5",
+    "B-th5": "B-thd5",
+    "C-th5": "C-thd5"
+   },
+   "merge": {
+    "A-u5": [
+     "A-m5",
+     "A-v5"
+    ],
+    "B-u5": [
+     "B-m5",
+     "B-v5"
+    ],
+    "C-u5": [
+     "C-m5",
+     "C-v5"
+    ]
+   }
+  },
+  {
+   "caption": "第 6 步 C 仍无梯度：m、v 继续按 0.9、0.95 衰减（m = −0.0558，v = 0.0162），weight decay 照样每步乘 0.999。",
+   "code": "exp_avg_sq.mul_(beta2).addcmul_(grad, grad, value=1 - beta2)",
+   "show": [
+    "A-thd6",
+    "A-m6",
+    "A-v6",
+    "B-thd6",
+    "B-m6",
+    "B-v6",
+    "C-thd6",
+    "C-m6",
+    "C-v6"
+   ],
+   "move": {
+    "A-thd6": "A-th5",
+    "B-thd6": "B-th5",
+    "C-thd6": "C-th5"
+   },
+   "merge": {
+    "A-m6": [
+     "A-m5",
+     "A-g6"
+    ],
+    "A-v6": [
+     "A-v5",
+     "A-g6"
+    ],
+    "B-m6": [
+     "B-m5",
+     "B-g6"
+    ],
+    "B-v6": [
+     "B-v5",
+     "B-g6"
+    ],
+    "C-m6": [
+     "C-m5",
+     "C-g6"
+    ],
+    "C-v6": [
+     "C-v5",
+     "C-g6"
+    ]
+   }
+  },
+  {
+   "caption": "C 的 u = −0.481：m/√v 每步只乘 β₁/√β₂ ≈ 0.923，偏差修正也在变，这一步 C 仍走 0.48η。",
+   "code": "bias_correction2 = 1 - beta2**step",
+   "show": [
+    "A-u6",
+    "A-th6",
+    "B-u6",
+    "B-th6",
+    "C-u6",
+    "C-th6"
+   ],
+   "move": {
+    "A-th6": "A-thd6",
+    "B-th6": "B-thd6",
+    "C-th6": "C-thd6"
+   },
+   "merge": {
+    "A-u6": [
+     "A-m6",
+     "A-v6"
+    ],
+    "B-u6": [
+     "B-m6",
+     "B-v6"
+    ],
+    "C-u6": [
+     "C-m6",
+     "C-v6"
+    ]
+   }
+  },
+  {
+   "caption": "第 7 步 C 已经 5 步无梯度：v 衰减到 0.0154，只有第 2 步的 0.77 倍。",
+   "code": "exp_avg_sq.mul_(beta2).addcmul_(grad, grad, value=1 - beta2)",
+   "show": [
+    "A-thd7",
+    "A-m7",
+    "A-v7",
+    "B-thd7",
+    "B-m7",
+    "B-v7",
+    "C-thd7",
+    "C-m7",
+    "C-v7"
+   ],
+   "move": {
+    "A-thd7": "A-th6",
+    "B-thd7": "B-th6",
+    "C-thd7": "C-th6"
+   },
+   "merge": {
+    "A-m7": [
+     "A-m6",
+     "A-g7"
+    ],
+    "A-v7": [
+     "A-v6",
+     "A-g7"
+    ],
+    "B-m7": [
+     "B-m6",
+     "B-g7"
+    ],
+    "B-v7": [
+     "B-v6",
+     "B-g7"
+    ],
+    "C-m7": [
+     "C-m6",
+     "C-g7"
+    ],
+    "C-v7": [
+     "C-v6",
+     "C-g7"
+    ]
+   }
+  },
+  {
+   "caption": "C 的 u = −0.426。A 这几步 g 在 1.4–2.4 之间，u 始终在 1 附近。",
+   "code": "denom = (exp_avg_sq.sqrt() / bias_correction2_sqrt).add_(eps)",
+   "show": [
+    "A-u7",
+    "A-th7",
+    "B-u7",
+    "B-th7",
+    "C-u7",
+    "C-th7"
+   ],
+   "move": {
+    "A-th7": "A-thd7",
+    "B-th7": "B-thd7",
+    "C-th7": "C-thd7"
+   },
+   "merge": {
+    "A-u7": [
+     "A-m7",
+     "A-v7"
+    ],
+    "B-u7": [
+     "B-m7",
+     "B-v7"
+    ],
+    "C-u7": [
+     "C-m7",
+     "C-v7"
+    ]
+   }
+  },
+  {
+   "caption": "第 8 步 C 以 g = 3.0 重新出现。v 先乘 0.95 再加 0.05·g² = 0.45，变成 0.4646：当步的 g² 先进了 v。",
+   "code": "exp_avg_sq.mul_(beta2).addcmul_(grad, grad, value=1 - beta2)",
+   "show": [
+    "A-thd8",
+    "A-m8",
+    "A-v8",
+    "B-thd8",
+    "B-m8",
+    "B-v8",
+    "C-thd8",
+    "C-m8",
+    "C-v8"
+   ],
+   "move": {
+    "A-thd8": "A-th7",
+    "B-thd8": "B-th7",
+    "C-thd8": "C-th7"
+   },
+   "merge": {
+    "A-m8": [
+     "A-m7",
+     "A-g8"
+    ],
+    "A-v8": [
+     "A-v7",
+     "A-g8"
+    ],
+    "B-m8": [
+     "B-m7",
+     "B-g8"
+    ],
+    "B-v8": [
+     "B-v7",
+     "B-g8"
+    ],
+    "C-m8": [
+     "C-m7",
+     "C-g8"
+    ],
+    "C-v8": [
+     "C-v7",
+     "C-g8"
+    ]
+   }
+  },
+  {
+   "caption": "C 的 u = +0.381，比第 1 步的 1 还小；旧 m、v 可忽略时上限是 (1−β₁)/√(1−β₂) 乘偏差修正 = 0.456，步数大时 0.447。",
+   "code": "param.addcdiv_(exp_avg, denom, value=-step_size)",
+   "show": [
+    "A-u8",
+    "A-th8",
+    "B-u8",
+    "B-th8",
+    "C-u8",
+    "C-th8",
+    "cap"
+   ],
+   "move": {
+    "A-th8": "A-thd8",
+    "B-th8": "B-thd8",
+    "C-th8": "C-thd8"
+   },
+   "merge": {
+    "A-u8": [
+     "A-m8",
+     "A-v8"
+    ],
+    "B-u8": [
+     "B-m8",
+     "B-v8"
+    ],
+    "C-u8": [
+     "C-m8",
+     "C-v8"
+    ]
+   }
+  }
+ ]
+}

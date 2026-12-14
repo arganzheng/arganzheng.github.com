@@ -188,6 +188,8 @@ $$
 - **weight decay 0.1 是"解耦"的**：每步参数乘 $$(1 - \eta \lambda)$$，$$\eta = 3 \times 10^{-4}$$ 时每步收缩 $$3 \times 10^{-5}$$，50 万步累计效果显著。它不作用于 norm 的增益与 bias；OLMo 2 与多数 2024 年后的配方也**不对 embedding 做 weight decay**——embedding 的每一行只在该 token 出现时才有梯度，罕见 token 的行会被 decay 单向拉向 0。第 5 节算它的时间尺度。
 - **$$\epsilon$$**：默认 $$10^{-8}$$，Llama 2 用 $$10^{-5}$$。Wortsman 等 2023 指出模型变大时梯度变小，当 $$\sqrt{v}$$ 落到 $$\epsilon$$ 量级以下，更新 $$m / (\sqrt{v} + \epsilon)$$ 被 $$\epsilon$$ 压没——这是一种"参数不再更新"的不稳定，对策是随规模减小 $$\epsilon$$。
 
+{% include anim.html name="pretraining-recipe-and-training-stability-adamw-steps" title="AdamW 下 embedding 三行的 m、v、偏差修正、weight decay 与更新量的逐步演示（缩小为 3 行 × 1 维、8 步）" %}
+
 Kimi K2 是显著的例外：用 **Muon**（Jordan 等 2024）替代 AdamW。Muon 只对二维的矩阵参数（各个 $$W$$）工作：取动量 $$M_t$$，用几步 Newton–Schulz 迭代把它近似**正交化**——把 $$M_t = U \Sigma V^\top$$ 换成 $$U V^\top$$，所有奇异值拉成 1——再乘 $$0.2 \sqrt{\max(d_{in}, d_{out})}$$ 使更新的 RMS 与 Adam 相当。直觉是：Adam 按元素归一化，Muon 按**矩阵的方向**归一化，让更新在所有奇异方向上等量前进，而不是被几个主方向主导。它的 token 效率比 AdamW 高（Kimi 报告约 1.15 倍，在 Moonlight 的 scaling 实验里更高），优化器状态只有动量一份（Adam 的一半）。但正交化的更新让 $$W_Q$$、$$W_K$$ 的谱范数增长更快，attention logit 更容易爆——因此 K2 配套了 QK-Clip（第五章），合称 MuonClip。embedding、lm_head 与一维参数仍用 AdamW。
 
 ### 2. batch：梯度噪声尺度与 ramp
@@ -285,7 +287,7 @@ $$\eta = 3 \times 10^{-4}$$、$$\lambda = 0.1$$ 时 $$\tau = 33\text{K}$$ 步—
 
 lr 从 0 线性升到峰值。Adam 的二阶矩 $$v$$ 在前几十步还是几个样本的平均，估计很差，直接用峰值 lr 的更新方向是噪声——这是 warmup 的必要性（《[深度学习基础（06）：优化器——从 SGD 到 AdamW 与学习率调度](/optimizers-from-sgd-to-adamw.html)》）。公开配方的 warmup 占总步数不到 1%：Llama 3 405B 8000 / 975K = 0.8%，Llama 2 2000 / 500K = 0.4%，DeepSeek-V3 2000 / 235K = 0.9%。它以步数而不是 token 数定，因为它服务的是优化器状态而不是数据。warmup 的第二个作用是让第五章的三个机制在训练最脆弱的阶段（初始化附近，attention 还没学会分散、logit 范数还小但梯度大）不被大 lr 触发；OLMo 与 Wortsman 的消融都显示更长的 warmup 能容忍更大的峰值 lr。
 
-第 3 节那四条曲线里，太大又没有 warmup 的那条第 5 步 loss 冲到 8.65，比初始 loss 5.13 还高：第 1 步只有一个样本，$$v$$ 估计极不准，这时候就用峰值 lr，一步走飞。warmup 让前 1% 的步数从小步开始，等 $$v$$ 估准了再放开。[《一次预训练是怎么跑起来的》](/pretraining-end-to-end-from-web-pages-to-a-model.html)实训的 59 步 warmup、Llama 3 的 8,000 步，都是这个作用。
+第 3 节那四条曲线里，太大又没有 warmup 的那条第 5 步 loss 冲到 8.65，比初始 loss 5.13 还高：第 1 步只有一个样本，$$\hat m = g$$、$$\hat v = g^2$$，每个参数不论梯度大小都正好移动 $$\eta$$（第 1 节 AdamW 逐步演示的第 1 步），这时候就用峰值 lr，一步走飞。warmup 让前 1% 的步数从小步开始，等 $$v$$ 估准了再放开。[《一次预训练是怎么跑起来的》](/pretraining-end-to-end-from-web-pages-to-a-model.html)实训的 59 步 warmup、Llama 3 的 8,000 步，都是这个作用。
 
 ## 四、调度
 
@@ -368,7 +370,7 @@ Table: 有无 QK-norm 在不同峰值 lr 下的 loss 与最大 attention logit
 
 图是同一设置的另一次运行：$$\lvert \log Z \rvert$$ 的走势与上面的数字一致（5.1 起步，$$10^{-2}$$ 压到 0.5 以下），末 val loss 比上面高 0.003–0.06。$$10^{-4}$$ 的系数在两次运行里都几乎免费（val loss 差 0.001 与 0.009）；$$10^{-2}$$ 看得出效果，它的 loss 代价一次是 +0.02、一次是 −0.03，600 步的小模型上与运行间的波动分不开。这是"稳定性开关"的典型形状：**平时看不出它在干什么，出事时它挡了一下**。
 
-**单步更新过大。** 一个梯度异常大的 batch，或 Adam 的 $$v$$ 还没跟上梯度尺度的突变，让某一步的参数移动远超正常——这是 spike 最直接的触发。Takase 等 2023 追到一个具体来源：embedding 的梯度是稀疏的，罕见 token 的行长期没有梯度，$$v$$ 衰减到极小，该 token 一出现，$$g / \sqrt{v}$$ 就是一个巨大的更新；紧接着的 LayerNorm 把这个异常放大到后面所有层。他们的对策是把 embedding 按 $$\sqrt d$$ 缩放并用小初始化（Gemma 系列对 embedding 乘 $$\sqrt d$$ 也是这个理由）。更一般的开关：**梯度裁剪** 1.0 把梯度范数封顶；较小的 $$\beta_2$$ 让 $$v$$ 更快跟上；warmup 覆盖了 $$v$$ 最不准的阶段。
+**单步更新过大。** 一个梯度异常大的 batch，或 Adam 的 $$v$$ 还没跟上梯度尺度的突变，让某一步的参数移动远超正常——这是 spike 最直接的触发。Takase 等 2023 把 spike 归到梯度范数的突增，并追到 embedding 的尺度：反向经过 LayerNorm 时梯度要乘约 $$1/\sigma$$（$$\sigma$$ 是进入 LayerNorm 的残差流的标准差），embedding 按常规小初始化时标准差只有约 $$\sqrt{2/(5d)}$$，浅层残差流的 $$\sigma$$ 远小于 1，梯度在这里被放大。他们的对策是让 embedding 的标准差接近 1——乘 $$\sqrt d$$（Scaled Embed）或在 embedding 后加一个 LayerNorm——同时子层参数保持小初始化（Gemma 系列对 embedding 乘 $$\sqrt d$$ 起的是同样的作用）。罕见 token 的稀疏梯度不会单独造成过大的一步：该 token 重新出现时，当步的 $$g^2$$ 先进入 $$v$$，$$\hat m / \sqrt{\hat v}$$ 有上限，旧的 $$m$$、$$v$$ 可忽略时约为 $$(1 - \beta_1)/\sqrt{1 - \beta_2} \approx 0.45$$（第三章 AdamW 逐步演示的第 8 步）。更一般的开关：**梯度裁剪** 1.0 把梯度范数封顶；较小的 $$\beta_2$$ 让 $$v$$ 更快跟上；warmup 覆盖了 $$v$$ 最不准的阶段。
 
 ### 3. 六个开关
 
@@ -490,7 +492,7 @@ Table: Llama 3 405B 与 DeepSeek-V3 的长上下文继续预训练
 
 ### 1. `training_recipe_lab.py`：四个子实验
 
-PyTorch CPU，复用[《Scaling law》](/scaling-laws-and-compute-optimal-training.html)的语料与训练循环，attention 自己写（为了加 QK-norm 与读出最大 logit）：
+PyTorch CPU，复用[《Scaling law》](/scaling-laws-and-compute-optimal-training.html)的语料与训练循环，attention 自己写（为了加 QK-norm 与读出最大 logit）。优化器是 AdamW（$$\beta = (0.9, 0.95)$$、weight decay 0.1），weight decay 作用在全部参数上——玩具实验没有像第五章那样排除 embedding 与 norm：
 
 ```python title="training_recipe_lab.py：带 QK-norm 的 Attention"
 class Attention(nn.Module):

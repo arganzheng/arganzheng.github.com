@@ -328,6 +328,16 @@ flowchart TB
 
 <!-- v -->
 
+### AdamW 的状态怎样一步步变：第 1 步走满 η，罕见 token 回来时有上限
+
+![AdamW 下 embedding 三行的 m、v、偏差修正、weight decay 与更新量](/img/in-post/pretraining-recipe-and-training-stability-adamw-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /pretraining-recipe-and-training-stability.html 三.1，原文里这张图可以逐步播放。embedding 3 行 × 1 维，η = 0.01、β = (0.9, 0.95)、λ = 0.1，8 步。顺序按 torch/optim/adam.py `_single_tensor_adam`（v2.10.0）：先 `param.mul_(1 - lr * weight_decay)`，再更新 m、v，再 `denom = (exp_avg_sq.sqrt() / bias_correction2_sqrt).add_(eps)`、`param.addcdiv_`。第 1 步 m̂ = g、v̂ = g²，A（g = 2.0）、B（g = 0.01）、C（g = −0.5）的 u = m̂/(√v̂+ε) 都是 ±1，各移动 η——warmup 要压小的就是这一步。C 第 3–7 步无梯度：m 乘 0.9、v 乘 0.95，u 从 −0.776 降到 −0.426，仍在动。第 8 步 C 以 g = 3.0 回来：v 先加 0.05 × 9 = 0.45，u = +0.381，低于上限 0.456（步数大时 (1−β₁)/√(1−β₂) = 0.447）。
+</aside>
+
+<!-- v -->
+
 
 ### 要点
 
