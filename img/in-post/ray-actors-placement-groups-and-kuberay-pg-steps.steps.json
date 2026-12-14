@@ -1,0 +1,98 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "caption": "逐个启动时，每个 Actor 单独申请 1 张 GPU。甲1 先放到 GPU0，剩 1 张空卡。",
+   "show": [
+    "s1-lab",
+    "s1-g0",
+    "s1-g1",
+    "s1-w"
+   ],
+   "move": {
+    "s1-g0": "src-j1"
+   }
+  },
+  {
+   "caption": "乙1 几乎同时启动，放到 GPU1。两张卡都被占了，两个作业各只有一个 Actor。",
+   "show": [
+    "s2-lab",
+    "s2-g0",
+    "s2-g1",
+    "s2-w"
+   ],
+   "move": {
+    "s2-g1": "src-y1"
+   }
+  },
+  {
+   "caption": "甲2、乙2 都在等一张空卡。甲1、乙1 要等同组的伙伴到齐才能开始训练，也不会退出：谁也凑不齐两张，死锁。",
+   "show": [
+    "s3-lab",
+    "s3-g0",
+    "s3-g1",
+    "s3-w"
+   ],
+   "merge": {
+    "s3-w": [
+     "src-j2",
+     "src-y2"
+    ]
+   }
+  },
+  {
+   "caption": "换成 placement group：甲提交两个单卡 bundle。GCS 先给组里全部 bundle 一起选位置，两个都找到（GPU0、GPU1）才向 raylet 预留。",
+   "code": "auto scheduling_result = cluster_resource_scheduler_.SchedulePlacementGroup(",
+   "show": [
+    "s4-lab",
+    "s4-g0",
+    "s4-g1",
+    "s4-w"
+   ]
+  },
+  {
+   "caption": "乙的组同样要两张卡，此刻剩 0 张，选位置失败。整组回到等待队列，稍后重试，一张卡也不先占。",
+   "code": "failure_callback(placement_group, /*is_feasible*/ !infeasible);",
+   "show": [
+    "s5-lab",
+    "s5-g0",
+    "s5-g1",
+    "s5-w"
+   ]
+  },
+  {
+   "caption": "甲的 pg.ready() 返回后，两个 Actor 用 PlacementGroupSchedulingStrategy 分别绑到 bundle 0、bundle 1，启动在预留好的卡上。",
+   "code": "placement_group=pg, placement_group_bundle_index=i",
+   "show": [
+    "s6-lab",
+    "s6-g0",
+    "s6-g1",
+    "s6-w"
+   ],
+   "merge": {
+    "s6-g0": [
+     "s5-g0",
+     "src-j1"
+    ],
+    "s6-g1": [
+     "s5-g1",
+     "src-j2"
+    ]
+   }
+  },
+  {
+   "caption": "甲训练结束，移除自己的组，两张卡还回去。乙的组重试时两个 bundle 都找到位置，先在节点上 prepare、全部成功再 commit，整组预留成功。",
+   "code": "raylet_client->CommitBundleResources(",
+   "show": [
+    "s7-lab",
+    "s7-g0",
+    "s7-g1",
+    "s7-w"
+   ],
+   "move": {
+    "s7-g0": "s6-w",
+    "s7-g1": "s6-w"
+   }
+  }
+ ]
+}

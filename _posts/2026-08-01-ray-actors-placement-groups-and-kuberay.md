@@ -459,7 +459,9 @@ Table: 一个大结果从创建到回收
 
 - `local_ref_count` 数本进程里的变量，`submitted_task_ref_count` 数还没执行完、参数里带着这个引用的调用。`add` 执行完，后者减到 0；Driver 执行 `del ref1`，前者减到 0。
 - `borrowers` 记的是把引用存下来的其他进程，例如 Actor 把 `ref1` 存进 `self`。它们放手时要通知 Owner，Owner 才能从这里删掉它们。
-- `locations` 让 Owner 知道该通知哪些节点释放副本，也让需要这份字节的节点知道去哪里拉取。
+- `locations` 让需要这份字节的节点知道去哪里拉取；调用方为参数里带 `ref1` 的 Task 申请租约时，也按它挑存有字节的节点（见[逻辑资源与单个调用的放置](#2-逻辑资源与单个调用的放置)）。
+
+{% include anim.html name="ray-actors-placement-groups-and-kuberay-ownership-steps" title="ref1 在 Owner 引用表里那一行从创建到删除的逐步演示（两台节点：Task 1 在节点一，Counter 在节点二）" %}
 
 一个 Worker 丢掉自己的引用，不表示其他消费者也不再需要这个对象；只有 Owner 记录的所有引用者都放手，对象才会被回收。Owner 进程退出带来的后果见[对象和集群元数据的恢复](#2-对象和集群元数据的恢复)。
 
@@ -569,7 +571,7 @@ Table: Kubernetes 与 Ray 的调度对象
 %% 图：调用方为一个 Task 申请 Worker 租约的过程
 flowchart TB
     S["<b>调用方提交 Task</b><br/>例如 lengths.remote(...)，请求 1 个 CPU"]
-    L["<b>向本节点 raylet 申请 Worker 租约</b>"]
+    L["<b>选一台节点的 raylet，申请 Worker 租约</b><br/>• 参数已在某些节点上：选参数字节最多的节点<br/>• 否则：本节点的 raylet"]
     C{"剩余资源够吗？"}
     G["<b>raylet 借出一个空闲 Worker</b><br/>• 调用方把 Task 直接推给这个 Worker<br/>• 资源要求相同的后续 Task 可沿用这份租约"]
     P["<b>raylet 回复 spillback</b><br/>按它掌握的集群资源视图，指向另一台节点"]
@@ -583,11 +585,12 @@ flowchart TB
 
 **说明**：
 
-- ①② 调用方先向本节点的 raylet A 申请；A 剩余 CPU 为 0，回复 spillback，指向它掌握的集群资源视图里还有空闲的节点 B。
+- ①② `lengths` 的参数里没有已在别处的对象，调用方先向本节点的 raylet A 申请；A 剩余 CPU 为 0，回复 spillback，指向它掌握的集群资源视图里还有空闲的节点 B。
 - ③④ 调用方改向 raylet B 申请，B 借出 Worker W；若 B 也放不下，同样回复 spillback。
 - ⑤ 之后 Task 由调用方直接推给 W，不再经过 raylet。
 - **租约（lease）** 是 raylet 把一个 Worker 连同它占用的资源暂时借给调用方。调用方拿到租约后直接把 Task 发给这个 Worker，不必每个 Task 都问一次 raylet；租约空闲一段时间后还给 raylet。
-- **spillback** 是 raylet 不能在本地放下时，告诉调用方去找哪台节点。默认策略会优先选择已经存有大参数的节点，减少数据传输。
+- **选哪台 raylet**：调用方第一次申请时按数据局部性选。参数里有已在某些节点上的对象时，选存有最多参数字节的那台节点，减少数据传输；没有时找本节点。
+- **spillback** 是 raylet 不能在本地放下时，告诉调用方去找哪台节点，由 raylet 按它掌握的集群资源视图决定。
 - Actor 的创建不走这条路，由 GCS 参与选节点（见[节点、进程与集群元数据](#1-节点进程与集群元数据)一节的跨节点图）。创建之后的方法调用直接发到那个 Actor 进程，不会为每次调用重新选节点。
 - 单个调用可以选 `SPREAD` 尽量分散，或用 `NodeAffinitySchedulingStrategy` 指定节点。这两种都只管单个调用，不为一组调用预留资源。
 
@@ -601,6 +604,8 @@ flowchart TB
 - 组里的 bundle 全部找到位置才完成预留，否则一张卡也不占。
 
 上面的例子换成两个作业各申请一个含两个单卡 bundle 的组，就只有一个作业能预留成功，另一个作业整组等待，不会先占一张卡。
+
+{% include anim.html name="ray-actors-placement-groups-and-kuberay-pg-steps" title="两个作业抢两张卡的逐步演示：逐个启动与 placement group 整组预留（缩小为一台节点两张卡、每个作业两个单卡 Actor）" %}
 
 ```python title="预留两个单卡 bundle，再把两个 Actor 绑上去"
 from ray.util.placement_group import placement_group

@@ -123,6 +123,32 @@ KubeRay 是 Kubernetes Operator：headGroupSpec 变成 Head Pod（ray start --he
 Driver 是执行 python main.py 的进程。两个 lengths Task 各借一个池里的 Worker 同时执行，返回后 Worker 回池；Counter Actor 是常驻进程，self.tokens 在两次 add 之间保留。Driver 把 ref1、ref2 两个 ObjectRef 交给 add，不经手 [2, 1] 和 [3]，只在最后 ray.get 一次。同一调用方对一个 Actor 的方法按提交顺序执行；要先处理先算完的批次，用 ray.wait。
 </aside>
 
+<!-- v -->
+
+## 00 · Owner 怎样记账和回收一个对象
+
+**所有引用者都放手，Owner 才让节点释放副本。**
+{: .concl}
+
+![Owner 引用表里 ref1 那一行从创建到删除](/img/in-post/ray-actors-placement-groups-and-kuberay-ownership-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /ray-actors-placement-groups-and-kuberay.html 四.3，原文里这张图可以逐步播放。两台节点：Task 1 在节点一算出大结果 ref1，Counter 在节点二。Driver 是 Owner，引用表里 ref1 那一行：lengths.remote 返回时 pending_creation_ = true、local_ref_count = 1；Task 1 完成后 pending_creation_ = false、locations = {节点一}；提交 add(ref1) 让 submitted_task_ref_count 0 → 1；Object Manager 复制到节点二，locations = {节点一, 节点二}；add 执行完 self.tokens = 3、submitted_task_ref_count 回到 0；del ref1 后 local_ref_count = 0，OutOfScope() 成立；节点一解除钉住并通知其他节点删副本，这一行删除。源码 Ray 2.55.0 src/ray/core_worker/reference_counter.cc。
+</aside>
+
+<!-- v -->
+
+## 00 · 两个作业抢两张卡：placement group 整组预留
+
+**全部 bundle 找到位置才占卡，否则整组等待、一张不占。**
+{: .concl}
+
+![两个作业抢两张卡：逐个启动与 placement group 整组预留](/img/in-post/ray-actors-placement-groups-and-kuberay-pg-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /ray-actors-placement-groups-and-kuberay.html 六.3，原文里这张图可以逐步播放。两张空卡，作业甲、乙各要两个单卡 Actor。逐个启动：甲1 占 GPU0、乙1 占 GPU1，甲2、乙2 都在等，死锁。换成 placement group：甲的两个 bundle 都找到位置才一起预留；乙剩 0 张卡，整组等待、稍后重试；甲的两个 Actor 用 PlacementGroupSchedulingStrategy 绑到 bundle 0、1；甲移除组后乙整组预留成功（先 prepare 再 commit）。源码 Ray 2.55.0 src/ray/gcs/gcs_placement_group_scheduler.cc。
+</aside>
+
 ---
 
 ## 01 · 一步 RL 的结构：三个作业与两次同步

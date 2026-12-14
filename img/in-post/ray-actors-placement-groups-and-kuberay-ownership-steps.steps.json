@@ -1,0 +1,119 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "caption": "Driver 调用 lengths.remote()，它就是 ref1 的 Owner：AddOwnedObject 在引用表里新增一行。结果还没算出，pending_creation_ = true；变量 ref1 让 local_ref_count = 1，locations 为空。",
+   "code": "pending_creation_(!pinned_at_node_id_.has_value()) {}",
+   "show": [
+    "r1-lab",
+    "r1-owned",
+    "r1-pending",
+    "r1-local",
+    "r1-submitted",
+    "r1-borrowers",
+    "r1-loc",
+    "r1-n1",
+    "r1-n2"
+   ]
+  },
+  {
+   "caption": "Task 1 在节点一完成，大结果写进节点一的对象存储。Owner 收到完成回复，pending_creation_ 改为 false；节点一的 raylet 上报位置，locations = {节点一}。",
+   "code": "UpdateObjectPendingCreationInternal(return_id, false);",
+   "show": [
+    "r2-lab",
+    "r2-owned",
+    "r2-pending",
+    "r2-local",
+    "r2-submitted",
+    "r2-borrowers",
+    "r2-loc",
+    "r2-n1",
+    "r2-n2"
+   ]
+  },
+  {
+   "caption": "Driver 提交 counter.add.remote(ref1)：参数里带着 ref1、还没执行完的调用多了一个，submitted_task_ref_count 0 → 1。",
+   "code": "it->second.submitted_task_ref_count++;",
+   "show": [
+    "r3-lab",
+    "r3-owned",
+    "r3-pending",
+    "r3-local",
+    "r3-submitted",
+    "r3-borrowers",
+    "r3-loc",
+    "r3-n1",
+    "r3-n2"
+   ]
+  },
+  {
+   "caption": "add 要在节点二执行，Object Manager 把节点一的字节复制到节点二；节点二上报位置后 locations = {节点一, 节点二}。这一刻就是上面那张引用表。",
+   "code": "if (it->second.locations.emplace(node_id).second) {",
+   "show": [
+    "r4-lab",
+    "r4-owned",
+    "r4-pending",
+    "r4-local",
+    "r4-submitted",
+    "r4-borrowers",
+    "r4-loc",
+    "r4-n1",
+    "r4-n2"
+   ],
+   "move": {
+    "r4-loc": "r3-loc",
+    "r4-n2": "r3-n1"
+   }
+  },
+  {
+   "caption": "add 执行完，Counter 的 self.tokens 从 0 变成 3。Owner 收到完成回复，submitted_task_ref_count 1 → 0；Driver 的变量 ref1 还在，这一行保留。",
+   "code": "it->second.submitted_task_ref_count--;",
+   "show": [
+    "r5-lab",
+    "r5-owned",
+    "r5-pending",
+    "r5-local",
+    "r5-submitted",
+    "r5-borrowers",
+    "r5-loc",
+    "r5-n1",
+    "r5-n2"
+   ]
+  },
+  {
+   "caption": "Driver 执行 del ref1：local_ref_count 1 → 0。两个计数都为 0、borrowers 为空，OutOfScope() 成立。",
+   "code": "it->second.local_ref_count--;",
+   "show": [
+    "r6-lab",
+    "r6-owned",
+    "r6-pending",
+    "r6-local",
+    "r6-submitted",
+    "r6-borrowers",
+    "r6-loc",
+    "r6-n1",
+    "r6-n2"
+   ]
+  },
+  {
+   "caption": "Owner 调用出域回调，告诉存主副本的节点一可以释放：节点一的 raylet 解除钉住，再通知集群里的其他节点（包括节点二）删除副本。Owner 把这一行从表里删掉。",
+   "code": "callback(it->first);",
+   "show": [
+    "r7-lab",
+    "r7-row",
+    "r7-n1",
+    "r7-n2"
+   ],
+   "move": {
+    "r7-n1": "r6-n1",
+    "r7-n2": "r6-n2"
+   },
+   "merge": {
+    "r7-row": [
+     "r6-local",
+     "r6-submitted"
+    ]
+   }
+  }
+ ]
+}
