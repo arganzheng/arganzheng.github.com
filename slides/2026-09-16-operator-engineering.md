@@ -1065,6 +1065,41 @@ DeepGEMM vLLM 不改，钉上游 `nv_dev` 的一个提交，代价是按 Python 
 误区：「库里有了就算下沉了」——引擎没删自己的那份，负担没转移；「钉上游没有代价」。
 </aside>
 
+<!-- v -->
+
+### 新旧实现并存：按编译区间分工
+
+![vLLM v0.28.0 里新旧两份实现并存的数据结构：编译区间与每个区间的图（H100，Llama 3 8B）](/img/in-post/operators-flowing-between-libraries-ranges.svg){: style="max-height: 440px"}
+
+**两卡默认配置只有一个区间，全部融合**
+
+<aside class="notes" markdown="1">
+上限 64 MiB ÷ 8 KiB = 8192 个 token，正好等于 H100 上 `vllm serve` 默认的 `max_num_batched_tokens`，`_set_compile_ranges` 只在「小于」时加切点。四卡时 2 MiB 折合 256 个 token，切出不融合的 `Range(257, 8192)`。
+FlashInfer 接过 kernel 也接过状态：`trtllm` 后端每张卡约 512 MiB 工作区（128 MiB buffer + 3 × 128 MiB lamport + 2 KiB 标志位），进程组只在创建时用一次。
+</aside>
+
+<!-- v -->
+
+### 一次迁移的五步与三类坑
+
+| 步骤 | vLLM 的做法（融合 all-reduce） |
+|---|---|
+| 接口适配 | 注册自定义算子 + fake 实现，原地语义对齐 |
+| 双实现对拍 | `assert_close` 1e-2 + 替换次数 65 + 基准 |
+| 切换开关 | `fuse_allreduce_rms` 三态，`-O2` 给默认 |
+| 删除旧实现 | 还没到：旧 kernel 仍是别的配置的主实现 |
+
+Table: 迁移五步（判断何时迁之后）
+
+**先关开关二分新旧路径，再查版本和替换次数**
+
+<aside class="notes" markdown="1">
+数值不一致：#43103（2026-05-20）让 16 个 token 以内提前发 PDL 完成信号，one-shot 读到未写完的 lamport 缓冲区出 NaN；#45448（06-18）改回，29 天，只改适配层一个参数。
+版本错配：旧 FlashInfer 没有统一接口，导入探测失败，pass 只打 warning 不融合；`mnnvl` 默认后端依赖 FlashInfer 0.6.12 起的修复。
+静默回退：工作区建不起来时整体停用；用 DEBUG 日志数 `Replaced 65 patterns`。TP+DP、TP+PP 下这个融合已知是坏的（#34458、#35426）。
+对拍只比数值不数替换，pattern 一处没匹配上时测试照样通过。
+</aside>
+
 ---
 
 ## 14 · 多硬件生态的形态与兼容
