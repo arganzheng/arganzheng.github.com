@@ -1004,6 +1004,34 @@ kernel 不在弃用政策覆盖范围内，可以一次删掉；用户可见的�
 PyTorch 删 ATen 算子要在兼容性 allowlist 里加带日期的豁免，core 算子不能豁免。
 </aside>
 
+<!-- v -->
+
+### 新 IR 算子交了什么：#36823
+
+![PR #36823 往 IR 登记表里加的条目（vLLM）](/img/in-post/operator-admission-and-lifecycle-ir-admission.svg){: style="max-height: 420px"}
+
+- 参考实现、容忍度例外、输入生成器、配置字段、测试，一个 PR 交齐
+
+<aside class="notes" markdown="1">
+`fused_add_rms_norm` 2026-05-02（UTC）随 #36823 进入：参考实现、fp16 容忍度例外（atol 1e-2、rtol 2e-3）、输入生成器都在 `vllm/ir/ops/layernorm.py`；`IrOpPriorityConfig` 加字段；`tests/kernels/ir/test_layernorm.py` 加注册矩阵和 4 个测试；4 个 provider；CUDA 默认表与 `rms_norm` 相同。
+44 个文件，19 个没有 CODEOWNERS；作者是 `/vllm/ir` 唯一负责人，批准来自 zou3519（`/vllm/compilation`）和 xinyu-intel。
+最常被打回：DCO 签名、pre-commit、没人 `/ci run`、为过 `test_impls` 放宽容忍度。
+</aside>
+
+<!-- v -->
+
+### 弃用的实际节奏
+
+![vLLM 弃用政策与两次实际弃用的版本时间线](/img/in-post/operator-admission-and-lifecycle-deprecation-timeline.svg){: style="max-height: 440px"}
+
+**gptq_marlin_24 两个版本后删除；环境变量改名当版就失效**
+
+<aside class="notes" markdown="1">
+`gptq_marlin_24`：2024-05 #4790 准入（v0.4.3）；2026-01-08 #31688 进入 `DEPRECATED_QUANTIZATION_METHODS`，v0.14、v0.15 默认报错，`--allow-deprecated-quantization` 可重开；#32688 删除，随 v0.16.0。没有替代 kernel，迁移就是换模型。
+删除 PR 20 个文件，按名字 `git grep` 只找到 11 个；`_custom_ops.py` 的条件块里还有另外 9 个算子的 Fake 实现，要挪走而不是整块删。
+PyTorch `torch.cholesky`：v1.9 起警告里写好替换写法（`torch.linalg.cholesky(A).mH`），v2.14.0 删除，留一个只会报错的同名函数，allowlist 两条永久豁免。
+</aside>
+
 ---
 
 ## 13 · 算子在库之间的流动
