@@ -560,7 +560,7 @@ Table: verl 文档中 delta_sharded 与全量 NCCL 的同步耗时
 
 文档列出的范围：分离形态（`hybrid_engine=False`）、FSDP1 / FSDP2 训练侧（需要 `Shard(0)` 的 DTensor）、SGLang 推理侧 bf16。文档之外，v0.9.0 的代码还支持 Megatron 训练侧（`MegatronEngine.get_per_tensor_param_delta_shard`，要求 Megatron-Bridge，不支持 LoRA）和 VeOmni 的 FSDP2 + EP（"EP-aware sharded delta export"）；不支持量化推理侧（对量化后的字节做 diff）。
 
-增量同步与 decoupled PPO 有一个巧合的协同：后者本来就要保留上一步的权重（[《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)），diff 可以直接对着它做、省掉专用快照。
+增量同步与 decoupled PPO 都要在 CPU 上留一份旧版本的参数分片（后者见[《异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)），但 v0.9.0 里两者各存各的：增量引擎用 `prime_delta_snapshots` 自建快照，decoupled 用 `cpu_saved_models`，同时开启时主机内存要算两份。
 
 ## 八、一次同步多少秒
 
