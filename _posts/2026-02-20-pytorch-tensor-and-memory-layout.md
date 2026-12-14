@@ -1579,7 +1579,95 @@ print(z.storage, z.strides, z.is_contiguous())
 3. 创建新的连续 Storage
 4. 返回 contiguous Tensor
 
-### 5. 这个项目不实现什么？
+### 5. 实现 view
+
+`view` 不碰 Storage：新 Tensor 与原 Tensor 共用同一个 Storage 和 `storage_offset`，只需要为新形状算出一组 strides；算不出来就报错，不复制。PyTorch 的 [`view_impl`](https://github.com/pytorch/pytorch/blob/v2.10.0/aten/src/ATen/native/TensorShape.cpp#L4092-L4102) 分三步：`infer_size_dv` 推出 `-1`，`computeStride`（实现在 [`computeStride_impl`](https://github.com/pytorch/pytorch/blob/v2.10.0/aten/src/ATen/TensorUtils.cpp#L314-L407)）算新 strides，算不出就抛错。下面照这三步写，`view_strides` 是 `computeStride` 去掉元素数为 0 这一特殊情形后的 Python 版。
+
+`computeStride` 的判断条件：从最后一维往前，把满足 `strides[i] == sizes[i+1] × strides[i+1]` 的相邻维度并成一块，块内元素在 Storage 里等距排列；新形状也要能从后往前切成同样多块，每块元素数与原来的块相等，块内 strides 按行优先从该块原来最内层的 stride 往外推。连续 Tensor 整体是一块，任何元素数相同的形状都能 view；转置后的 `(3, 2)`、strides `(1, 3)` 是两块，`view(6)` 要求一个维度横跨这两块，于是失败。
+
+```python title='MiniTensor.view：推出 -1、算新 strides、共享 Storage'
+import math
+
+def infer_size(shape, numel):            # ① 最多一个 -1，由元素总数推出
+    if list(shape).count(-1) > 1:
+        raise RuntimeError("only one dimension can be inferred")
+    sizes = list(shape)
+    known = math.prod(s for s in sizes if s != -1)
+    if -1 in sizes and known != 0 and numel % known == 0:
+        sizes[sizes.index(-1)] = numel // known
+    if math.prod(sizes) != numel:
+        raise RuntimeError(f"shape '{list(shape)}' is invalid for input of size {numel}")
+    return tuple(sizes)
+
+def view_strides(sizes, strides, new_sizes):  # ② 能用 stride 表达时返回新 strides，否则 None
+    if not sizes:                             #    0 维 Tensor：新形状全是 1，stride 取 1
+        return [1] * len(new_sizes)
+    new_strides = [0] * len(new_sizes)
+    view_d = len(new_sizes) - 1
+    chunk_stride = strides[-1]
+    tensor_numel = view_numel = 1
+    for d in reversed(range(len(sizes))):
+        tensor_numel *= sizes[d]
+        # d 是当前块最左边的一维：用新形状从后往前的维度凑满这一块
+        if d == 0 or (sizes[d - 1] != 1 and strides[d - 1] != tensor_numel * chunk_stride):
+            while view_d >= 0 and (view_numel < tensor_numel or new_sizes[view_d] == 1):
+                new_strides[view_d] = view_numel * chunk_stride
+                view_numel *= new_sizes[view_d]
+                view_d -= 1
+            if view_numel != tensor_numel:    # 某个新维度横跨两块
+                return None
+            if d > 0:
+                chunk_stride = strides[d - 1]
+                tensor_numel = view_numel = 1
+    return new_strides if view_d == -1 else None
+
+def view(self, *shape):                  # ③ 同一个 Storage、同一个 offset，只换 sizes 和 strides
+    sizes = infer_size(shape, math.prod(self.sizes))
+    strides = view_strides(self.sizes, self.strides, sizes)
+    if strides is None:
+        raise RuntimeError(
+            "view size is not compatible with input tensor's size and stride "
+            "(at least one dimension spans across two contiguous subspaces). "
+            "Use .reshape(...) instead.")
+    return MiniTensor(self.storage, sizes, strides, self.storage_offset)
+```
+
+`infer_size`、`view_strides` 放在类外，`view` 放进 `class MiniTensor`。对连续 Tensor 改形状、转置后 view、先 contiguous 再 view，以及一个等步长切片：
+
+```python title='MiniTensor.view：连续、转置后、contiguous 后、等步长切片'
+x = MiniTensor.from_flat(range(6), (2, 3))
+v = x.view(3, -1)
+print(v.sizes, v.strides, v.storage_offset, v.storage is x.storage)
+
+y = x.transpose(0, 1)
+try:
+    y.view(6)
+except RuntimeError as e:
+    print("RuntimeError:", e)
+
+z = y.contiguous().view(6)
+print(z.sizes, z.strides, z.storage)
+
+s = MiniTensor(list(range(12)), (2, 3), (6, 2))  # 即 arange(12).view(2, 6)[:, ::2]
+f = s.view(-1)
+print(s.is_contiguous(), f.strides, [f[(i,)] for i in range(6)])
+```
+
+```text title='Python 3.9 上的输出'
+(3, 2) (2, 1) 0 True
+RuntimeError: view size is not compatible with input tensor's size and stride (at least one dimension spans across two contiguous subspaces). Use .reshape(...) instead.
+(6,) (1,) [0, 3, 1, 4, 2, 5]
+False (2,) [0, 2, 4, 6, 8, 10]
+```
+
+**说明**：
+
+- `x.view(3, -1)` 推出 `-1 = 2`，strides 变成 `(2, 1)`，`storage is x.storage` 为 `True`，`storage_offset` 仍是 0，写 `v` 的元素就是写 `x` 的元素。
+- `y` 的两块各只有一维，`view(6)` 要把 6 个元素放进一个维度，需要横跨两块，报错信息与 PyTorch 相同。
+- `y.contiguous()` 已经是一段新的连续 Storage，再 `view(6)` 只改 metadata。PyTorch 的 `reshape` 就是这两步的合并：能 view 时直接 view，不能时先复制成连续再 view，所以它的返回值不一定与原 Tensor 共享 Storage。
+- `s` 不连续，但两维之间满足 `6 == 3 × 2`，是一整块，`view(-1)` 得到 stride `(2,)`，不需要复制。
+
+### 6. 这个项目不实现什么？
 
 为了控制范围，MiniTensor 不实现：
 
