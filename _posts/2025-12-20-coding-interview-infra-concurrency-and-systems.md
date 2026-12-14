@@ -39,6 +39,7 @@ Table: Infra 岗手撕的出题方式、语言、考点与追问
 class ThreadSafeLRU:
     def __init__(self, capacity):
         self.od = OrderedDict()
+        self.cap = capacity
         self.lock = threading.Lock()
 
     def get(self, key):
@@ -283,6 +284,8 @@ flowchart TB
     C --> D["s 仍用 [b0, b1]，child 用 [b0, b2]：前缀 b0 继续共享"]
     D --> E["两者 free() 后引用归零，3 块全部回到空闲池"]
 ```
+
+{% include anim.html name="coding-interview-infra-concurrency-and-systems-cow-steps" title="两次 fork 只加引用、三次追加里两次写时复制一次原地写的逐步演示（缩小为 block_size = 4、块池 6 块）" %}
 
 **为什么这样设计**：beam search / 一个 prompt 采 $$n$$ 个回答时，所有分支共享同一段 prompt 的 KV——fork 时复制会让显存乘 $$n$$；只加引用计数是 $$O(\text{块数})$$ 的元数据操作，KV 数据一字节不动。**写时复制**保证共享块不被某个分支的追加破坏：只有最后一个未满的块可能被写，也只复制它一块。这就是 vLLM PagedAttention 的核心：逻辑块 → 物理块的映射表 + 引用计数 + COW，让 KV 显存像操作系统的虚拟内存一样按需分配、无外部碎片（内部碎片最多一个块）。
 
