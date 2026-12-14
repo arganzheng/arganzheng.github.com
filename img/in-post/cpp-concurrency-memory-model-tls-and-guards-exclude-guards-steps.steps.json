@@ -1,0 +1,139 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "caption": "进入算子之前：T1 的 TLS 存的三位都是 0，异或 default_excluded_set 后 excluded() = Autocast 一族。tensor 的 key 去掉 Autocast，最高的是 AutogradCPU，进 autograd kernel。",
+   "code": "return DispatchKeySet(DispatchKeySet::RAW, excluded_) ^",
+   "show": [
+    "b-0-0",
+    "b-0-1",
+    "b-0-2",
+    "k-0"
+   ]
+  },
+  {
+   "caption": "autograd kernel 里声明 AutoDispatchBelowAutograd，即 ExcludeDispatchKeyGuard(autograd_dispatch_keyset)：请求 Autograd 一族，减去 TLS 里已有的，增量 exclude_ = 0 1 0 存在栈上的守卫里，tls_ 记下 T1 的 TLS 地址。",
+   "code": ": tls_(&raw_local_dispatch_key_set), exclude_(exclude - tls_->excluded()) {",
+   "show": [
+    "g-outer"
+   ],
+   "merge": {
+    "g-outer": [
+     "b-0-1"
+    ]
+   }
+  },
+  {
+   "caption": "增量并进 TLS：excluded() 变成 1 1 0（存 0 1 0）。这之后在 T1 新发起的调用跳过 Autograd，最高 key 是 ADInplaceOrView。kernel 自己的 redispatch 不读 TLS，用的是 ks & after_autograd_keyset。",
+   "code": "tls_->set_excluded(tls_->excluded() | exclude_);",
+   "show": [
+    "b-1-0",
+    "b-1-1",
+    "b-1-2",
+    "k-1"
+   ],
+   "move": {
+    "b-1-0": "b-0-0",
+    "b-1-2": "b-0-2"
+   },
+   "merge": {
+    "b-1-1": [
+     "b-0-1",
+     "g-outer"
+    ]
+   }
+  },
+  {
+   "caption": "ADInplaceOrView kernel 里声明 AutoDispatchBelowADInplaceOrView：请求 Autograd 与 ADInplaceOrView（0 1 1），Autograd 已在集合里，增量只有 0 0 1。外层守卫还在栈上。",
+   "code": ": tls_(&raw_local_dispatch_key_set), exclude_(exclude - tls_->excluded()) {",
+   "show": [
+    "g-outer-2",
+    "g-inner"
+   ],
+   "move": {
+    "g-outer-2": "g-outer"
+   },
+   "merge": {
+    "g-inner": [
+     "b-1-1",
+     "b-1-2"
+    ]
+   }
+  },
+  {
+   "caption": "增量并进 TLS：excluded() 变成 1 1 1（存 0 1 1）。在 T1 新发起的调用落到 BackendSelect，对 add_ 是 fallthrough，实际是 CPU kernel。",
+   "code": "tls_->set_excluded(tls_->excluded() | exclude_);",
+   "show": [
+    "b-2-0",
+    "b-2-1",
+    "b-2-2",
+    "k-2"
+   ],
+   "move": {
+    "b-2-0": "b-1-0",
+    "b-2-1": "b-1-1"
+   },
+   "merge": {
+    "b-2-2": [
+     "b-1-2",
+     "g-inner"
+    ]
+   }
+  },
+  {
+   "caption": "内层守卫先析构，只减自己的 0 0 1：ADInplaceOrView 位回到 0，外层加的 Autograd 留着，新调用回到 ADInplaceOrView。",
+   "code": "tls_->set_excluded(tls_->excluded() - exclude_);",
+   "show": [
+    "g-outer-3",
+    "d-inner",
+    "b-3-0",
+    "b-3-1",
+    "b-3-2",
+    "k-3"
+   ],
+   "move": {
+    "g-outer-3": "g-outer-2",
+    "b-3-0": "b-2-0",
+    "b-3-1": "b-2-1"
+   },
+   "merge": {
+    "b-3-2": [
+     "b-2-2",
+     "g-inner"
+    ]
+   }
+  },
+  {
+   "caption": "外层守卫析构，减去 0 1 0：TLS 回到进入算子之前的 1 0 0（存 0 0 0），新调用又从 AutogradCPU 开始。",
+   "code": "tls_->set_excluded(tls_->excluded() - exclude_);",
+   "show": [
+    "d-outer",
+    "b-4-0",
+    "b-4-1",
+    "b-4-2",
+    "k-4"
+   ],
+   "move": {
+    "b-4-0": "b-3-0",
+    "b-4-2": "b-3-2"
+   },
+   "merge": {
+    "b-4-1": [
+     "b-3-1",
+     "g-outer-3"
+    ]
+   }
+  },
+  {
+   "caption": "同一时段的线程 T2 有自己的一份 thread_local 变量，T1 的守卫没碰它：excluded() 一直是 1 0 0，它发起的调用照样从 AutogradCPU 开始。",
+   "show": [
+    "t2-lab",
+    "t2-stack",
+    "t2-b-0",
+    "t2-b-1",
+    "t2-b-2",
+    "t2-k"
+   ]
+  }
+ ]
+}

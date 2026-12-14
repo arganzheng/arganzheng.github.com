@@ -1194,7 +1194,7 @@ ExcludeDispatchKeyGuard::~ExcludeDispatchKeyGuard() {
 
 **例子**（两个守卫嵌套）：对一个 CPU tensor 调原地算子 `add_`，tensor 自带的 key 集合是 `{CPU, AutocastCPU, ADInplaceOrView, AutogradCPU}`（`c10/core/TensorImpl.cpp` 的构造函数加上后三个），included 集合始终是默认的 `{BackendSelect, ADInplaceOrView}`，变的只有 excluded：
 
-| 步骤（同一线程） | 这个守卫记下的增量 `exclude_` | TLS 的 excluded 集合（解码后） | tensor 的 key 并上 included、减去 excluded 后优先级最高的 key |
+| 步骤（同一线程） | 这个守卫记下的增量 `exclude_` | TLS 的 excluded 集合（解码后） | 此时在这个线程里新发起一次调用：tensor 的 key 并上 included、减去 excluded 后优先级最高的 key |
 |---|---|---|---|
 | 0. 进入算子之前 | — | Autocast 一族（`default_excluded_set`，TLS 里存的原始值是 0） | `AutogradCPU` |
 | 1. autograd kernel 里声明 `AutoDispatchBelowAutograd`，即 `ExcludeDispatchKeyGuard(autograd_dispatch_keyset)` | Autograd 一族 | Autocast 一族、Autograd 一族 | `ADInplaceOrView` |
@@ -1204,7 +1204,7 @@ ExcludeDispatchKeyGuard::~ExcludeDispatchKeyGuard() {
 
 Table: 两个 Exclude 守卫嵌套时 excluded 集合与分发结果的变化
 
-每进一层守卫，最高优先级的 key 就往下掉一级，这就是 redispatch 能一层层落到后端 kernel 的原因。第 2 步算出的 `BackendSelect` 对 `add_` 是 fallthrough（`aten/src/ATen/core/BackendSelectFallbackKernel.cpp`），会被 `computeDispatchKeySet` 的 `key_mask` 去掉，实际调到的是 `CPU` kernel。第 2 步的增量只有一个 key，所以第 3 步析构不会把外层守卫加进去的 Autograd 一族一起减掉——"只记增量"保证的就是嵌套时各还各的。
+每进一层守卫，新发起的调用算出的最高 key 就往下掉一级。redispatch 本身不读 TLS：生成的 autograd kernel 把传进来的 `ks` 与 `c10::after_autograd_keyset` 相与（`tools/autograd/gen_variable_type.py`），ADInplaceOrView kernel 与 `c10::after_ADInplaceOrView_keyset` 相与（`tools/autograd/gen_inplace_or_view_type.py`），靠掩码往下走一层。守卫写进 TLS 的排除集合管的是 kernel 里嵌套发起的新调用：它们从头计算 KeySet 时会读 TLS，所以不会回到 Autograd 或 ADInplaceOrView 层。第 2 步算出的 `BackendSelect` 对 `add_` 是 fallthrough（`aten/src/ATen/core/BackendSelectFallbackKernel.cpp`），会被 `computeDispatchKeySet` 的 `key_mask` 去掉，实际调到的是 `CPU` kernel。第 2 步的增量只有一个 key，所以第 3 步析构不会把外层守卫加进去的 Autograd 一族一起减掉——"只记增量"保证的就是嵌套时各还各的。
 
 ![两个 Exclude 守卫嵌套时 TLS 与栈上的取值](/img/in-post/cpp-concurrency-local-dispatch-keyset-guards.svg)
 
@@ -1213,6 +1213,8 @@ Table: 两个 Exclude 守卫嵌套时 excluded 集合与分发结果的变化
 - `PODLocalDispatchKeySet` 只存 `included_`、`excluded_` 两个 `uint64_t`；图中把 `excluded_` 的相关位按 Autocast、Autograd、ADInplaceOrView 三族各画成一格，虚线格是 `excluded()` 异或默认集合之后算出来的。
 - 守卫对象在栈上，`tls_` 指向构造它的那个线程的 TLS，`exclude_` 只存自己新加的位：内层守卫请求排除 Autograd 和 ADInplaceOrView 两族，Autograd 已经在集合里，记下的是 `0 0 1`。
 - 另一个线程有自己的一份变量，不受这两个守卫影响。
+
+{% include anim.html name="cpp-concurrency-memory-model-tls-and-guards-exclude-guards-steps" title="两个 Exclude 守卫嵌套时增量与 excluded 集合的逐步演示（只画三族 key）" %}
 
 守卫只改动和恢复**自己那个集合**（included 或 excluded），不碰另一个。`.cpp` 里一大段注释讨论了"整份快照 vs 只快照自己那一半"的取舍：如果守卫快照整份状态，而中间有人用非 RAII API 改了另一半，守卫析构时会把那个修改也一并抹掉。PyTorch 选择了只恢复自己的部分。`ForceDispatchKeyGuard` 是相反的选择——它快照整份 `LocalDispatchKeySet`，析构时整体恢复，`InferenceMode` 和 `ThreadLocalStateGuard` 用的是这条路径（通过 `_force_tls_local_dispatch_key_set`）。
 
@@ -1962,6 +1964,10 @@ sequenceDiagram
 ```
 
 `remaining` 的递减和 `cv.wait` 前的检查都在 `state.mutex` 保护下进行，所以"最后一个任务已经 notify、调用线程才开始 wait"这种丢失唤醒不会发生：调用线程要么看到 `remaining == 0` 直接跳过等待，要么先睡下、之后才有人减到 0。
+
+但这里的 `cv.wait(lk)` 不带谓词，也不在循环里，所以它只防丢失唤醒，不防虚假唤醒：一次虚假唤醒会让调用线程在 `remaining` 还大于 0 时就往下走并返回，而池内任务还在按引用使用调用线程栈上的 `state`。按第二章的规则，带谓词的写法是 `state.cv.wait(lk, [&] { return state.remaining == 0; });`。
+
+{% include anim.html name="cpp-concurrency-memory-model-tls-and-guards-invoke-parallel-steps" title="parallel_for(0, 1000, 300, f) 在原生线程池上的分块、remaining 递减与唤醒的逐步演示（一种可能的交错）" %}
 
 两个后端的分块算法也不一样。同一次 `parallel_for(0, 1000, 300, f)`、8 个线程，按两份源码手算：
 

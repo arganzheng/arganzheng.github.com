@@ -1,0 +1,141 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "caption": "calc_num_tasks_and_chunk_size：divup(1000, 8) = 125 小于 grain 300，块大小抬到 300，共 4 个任务。state（err_flag、eptr、mutex、remaining、cv）建在调用线程栈上，任务 lambda 按引用捕获它。",
+   "code": "chunk_size = std::max(grain_size, chunk_size);",
+   "show": [
+    "task-0",
+    "task-1",
+    "task-2",
+    "task-3",
+    "state"
+   ]
+  },
+  {
+   "caption": "先把 remaining 设成任务数 4，再交出任何任务：任务一开始跑就可能递减它。",
+   "code": "state.remaining = num_tasks;",
+   "show": [
+    "e-set",
+    "r-0"
+   ],
+   "merge": {
+    "r-0": [
+     "task-0",
+     "task-1",
+     "task-2",
+     "task-3"
+    ]
+   }
+  },
+  {
+   "caption": "_run_with_pool 把任务 1、2、3 交给 intra-op 线程池，3 个池线程各取一个：f(300, 600)、f(600, 900)、f(900, 1000)。",
+   "code": "_get_intraop_pool().run([fn, i]() { fn(i); });",
+   "show": [
+    "e-run",
+    "e-take-1",
+    "e-take-2",
+    "e-take-3"
+   ],
+   "move": {
+    "e-take-1": "task-1",
+    "e-take-2": "task-2",
+    "e-take-3": "task-3"
+   }
+  },
+  {
+   "caption": "任务 0 不进线程池，调用线程自己执行 f(0, 300)。",
+   "code": "fn(0);",
+   "show": [
+    "e-t0"
+   ],
+   "move": {
+    "e-t0": "task-0"
+   }
+  },
+  {
+   "caption": "池线程 2 先做完 f(600, 900)：拿 state.mutex，remaining 4 → 3，不是 0，不通知。",
+   "code": "if (--state.remaining == 0) {",
+   "show": [
+    "e-dec-p2",
+    "r-3"
+   ],
+   "merge": {
+    "r-3": [
+     "r-0",
+     "e-take-2"
+    ]
+   }
+  },
+  {
+   "caption": "调用线程做完任务 0，同样持锁递减：3 → 2。",
+   "code": "if (--state.remaining == 0) {",
+   "show": [
+    "e-dec-main",
+    "r-4"
+   ],
+   "merge": {
+    "r-4": [
+     "r-3",
+     "e-t0"
+    ]
+   }
+  },
+  {
+   "caption": "调用线程进入等待段：持锁读到 remaining = 2 ≠ 0，cv.wait 放开锁睡下。检查和递减都在同一把锁下，不会出现「已经 notify 了才开始 wait」的丢失唤醒；但这里不带谓词，一次虚假唤醒会在 remaining > 0 时就往下走。",
+   "code": "state.cv.wait(lk);",
+   "show": [
+    "e-wait",
+    "sleep-6",
+    "sleep-7"
+   ],
+   "merge": {
+    "e-wait": [
+     "r-4"
+    ]
+   }
+  },
+  {
+   "caption": "池线程 1 做完 f(300, 600)：持锁 2 → 1。调用线程仍睡在 cv 上。",
+   "code": "if (--state.remaining == 0) {",
+   "show": [
+    "e-dec-p1",
+    "r-6"
+   ],
+   "merge": {
+    "r-6": [
+     "r-4",
+     "e-take-1"
+    ]
+   }
+  },
+  {
+   "caption": "池线程 3 做完 f(900, 1000)（只有 100 个元素）：持锁 1 → 0，它是最后一个，notify_one 唤醒调用线程。",
+   "code": "state.cv.notify_one();",
+   "show": [
+    "e-dec-p3",
+    "r-7"
+   ],
+   "merge": {
+    "r-7": [
+     "r-6",
+     "e-take-3"
+    ]
+   }
+  },
+  {
+   "caption": "调用线程醒来，wait 返回前重新拿到锁；没有任务抛异常，eptr 为空，invoke_parallel 返回。若某个任务抛了异常，第一个 err_flag.test_and_set() 返回 false 的任务把它存进 eptr，这里 rethrow_exception。",
+   "code": "if (state.eptr) {",
+   "show": [
+    "e-ret",
+    "sum"
+   ],
+   "merge": {
+    "e-ret": [
+     "e-dec-p3",
+     "r-7"
+    ]
+   }
+  }
+ ]
+}

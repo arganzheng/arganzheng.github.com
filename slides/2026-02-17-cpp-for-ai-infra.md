@@ -337,6 +337,26 @@ flowchart TB
 
 - 「主线程 `no_grad` 里启动的线程也在 `no_grad` 下」——不是
 
+<!-- v -->
+
+### 两个 Exclude 守卫嵌套：只记增量，逆序各减各的
+
+![两个 Exclude 守卫嵌套时 T1 栈上的增量、TLS 的 excluded 集合与新调用落到的最高 key](/img/in-post/cpp-concurrency-memory-model-tls-and-guards-exclude-guards-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /cpp-concurrency-memory-model-tls-and-guards.html 七.4，原文里这张图可以逐步播放。CPU tensor 调 add_，excluded 按 Autocast、Autograd、ADInplaceOrView 三族画：进入前 1 0 0（TLS 存 0 0 0），新调用落到 AutogradCPU。外层 AutoDispatchBelowAutograd 增量 0 1 0，TLS 1 1 0，新调用落到 ADInplaceOrView；内层 AutoDispatchBelowADInplaceOrView 请求 0 1 1、增量只有 0 0 1，TLS 1 1 1，新调用落到 BackendSelect（fallthrough 到 CPU）。内层析构减 0 0 1，外层析构减 0 1 0，回到 1 0 0；另一线程 T2 始终 1 0 0。redispatch 本身不读 TLS，用 `ks & after_autograd_keyset` / `ks & after_ADInplaceOrView_keyset`；TLS 管 kernel 里嵌套发起的新调用。源码 c10/core/impl/LocalDispatchKeySet.cpp（v2.10.0）。
+</aside>
+
+<!-- v -->
+
+### 原生线程池 invoke_parallel：remaining 与条件变量
+
+![parallel_for(0, 1000, 300, f) 在原生线程池上的分块、remaining 递减与唤醒](/img/in-post/cpp-concurrency-memory-model-tls-and-guards-invoke-parallel-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /cpp-concurrency-memory-model-tls-and-guards.html 十.4，原文里这张图可以逐步播放。parallel_for(0, 1000, 300, f)、8 个线程：chunk_size = max(300, divup(1000, 8) = 125) = 300，4 个任务 [0, 300) [300, 600) [600, 900) [900, 1000)。remaining 先设为 4；任务 1–3 交给线程池，任务 0 由调用线程自己跑。图中是一种可能的交错：池线程 2 做完 4→3，调用线程做完 3→2，持锁读到 2 后 cv.wait；池线程 1 做完 2→1，池线程 3 做完 1→0 并 notify_one；调用线程醒来，eptr 为空，返回。检查与递减同在 state.mutex 下，不丢唤醒；wait 不带谓词，不防虚假唤醒。源码 aten/src/ATen/ParallelNative.cpp（v2.10.0）。
+</aside>
+
 ---
 
 ## 07 · 与 Python 之间：一个 Tensor 来回几次转换
