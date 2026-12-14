@@ -929,7 +929,7 @@ dense 模型训推之间逐 token logprob 差在 1e-4 到 1e-3；FP8 权重在�
 
 <aside class="notes" markdown="1">
 8 个 `external_projects`：5 个自己组织、3 个钉上游。
-三层 ABI：Python（`cp38-abi3`，DeepGEMM 的 pybind11 绑定例外）、libtorch（`_C_stable_libtorch` 兼容 PyTorch ≥ 2.11）、CUDA 工具包与 GPU 架构。架构列表决定体积：CUDA 12.9 的版本为 500 MiB 少编两个架构。
+三层 ABI：Python（`cp38-abi3`，DeepGEMM 的 pybind11 绑定例外，5 份 `_C.cpython-3XX`）、libtorch（`_C_stable_libtorch` 兼容 PyTorch ≥ 2.11）、CUDA 工具包与 GPU 架构。wheel 标签 `manylinux_2_28` 来自 `_rust_tool_parser` 引用的 `GLIBC_2.28`，算子扩展最高只要 2.14。架构列表决定体积：CUDA 12.9 的版本为 500 MiB 少编两个架构。
 升 FlashInfer 0.6.16.post3 → 0.6.18 改四处：`requirements/cuda.txt` 两行、`docker/Dockerfile` 的 `FLASHINFER_VERSION`、重新生成 `docker/versions.json`；三个包版本必须逐字一致，否则 `import flashinfer` 抛 `RuntimeError`。
 误区：「`pip install vllm` 就带了 FlashInfer 的全部 kernel」——只带源码包，没有 `nvcc` 时 `has_flashinfer()` 为假。
 </aside>
@@ -942,6 +942,38 @@ dense 模型训推之间逐 token logprob 差在 1e-4 到 1e-3；FP8 权重在�
 
 <aside class="notes" markdown="1">
 原文 /dependencies-build-and-delivery.html 四.1，原文里这张图可以逐步播放。没装 `flashinfer-jit-cache` 时 `try_load` 只认 `aot_path`，每个 worker 都返回 None、都去拿 `tmp/sampling.lock`；第一个拿到的跑 ninja + nvcc 编出 `sampling.so`，后面的依次拿锁，`build()` 里 ninja 发现产物已是最新、什么也不做，加载同一个 `.so`。张量并行 8 卡时是 1 次编译 + 7 次空跑（FlashInfer v0.6.18 `jit/core.py`）。
+</aside>
+
+<!-- v -->
+
+### 架构列表决定 fatbin 的大小
+
+![架构列表与 fatbin 大小：_C_stable_libtorch 每个架构的字节数，以及三个扩展 .so 的组成](/img/in-post/dependencies-build-and-delivery-fatbin.svg){: style="max-height: 440px"}
+
+- `_C_stable_libtorch` 77.2 MiB 里 fatbin 占 52.9 MiB，每个架构的 SASS 平均 5.2 MiB
+
+<aside class="notes" markdown="1">
+原文 /dependencies-build-and-delivery.html 五.2。数字是用 pyelftools 读 PyPI 上 vLLM 0.28.0 x86_64 wheel 的 `.nv_fatbin` 段，按条目类型和架构号累加（条目在 `--compress-mode=size` 下压缩存放）。
+nvcc 为每个架构编一份 SASS，按需加 PTX。SASS 只在同一主版本、次版本不低于它的 GPU 上跑；PTX 由驱动现编；`9.0a` 只在 9.0 上跑，`10.0f` 覆盖 10.x 一族。
+FA2 整个扩展只为 8.0 编（SASS 221.4 + PTX 62.0 MiB），H100、B200 上走到 FA2 只能靠驱动现编 PTX；FA3 只有 sm_90。
+PTX 只有 compute_80 / 89 / 90 三种，对应带 `+PTX` 的 kernel 列表：Marlin 的 `8.0+PTX`、`9.0+PTX`，`scaled_mm_c2x` 的 `7.5;8.0;8.7;8.9+PTX` 取松交集后得到 `7.5;8.0;8.9+PTX`。
+</aside>
+
+<!-- v -->
+
+### 构建与加载错误：按出错的时刻查
+
+| 时刻 | 报错 | 先查 |
+|---|---|---|
+| 构建 | `No supported CUDA architectures` | `TORCH_CUDA_ARCH_LIST` 与 `CUDA_SUPPORTED_ARCHS` |
+| 导入 | `undefined symbol: _ZN2at…` | `c++filt` 还原；`torch.__version__` 对钉住的 2.13.0 |
+| 调用 | `no kernel image is available` | `compute_cap` 对 `cuobjdump --list-elf` |
+| 不报错 | INFO「Vendored deep_gemm not found either」 | 单独 `import vllm.third_party.deep_gemm` 看真错误 |
+
+<aside class="notes" markdown="1">
+原文 /dependencies-build-and-delivery.html 五.1、五.4。`_C_stable_libtorch.abi3.so` 的未定义符号里 libtorch C++ 0 个、C shim 88 个、CPython 1 个；DeepGEMM 的 `_C.cpython-312` 里 libtorch C++ 64 个、CPython 130 个（含 `_PyType_Lookup`），修饰名把参数类型编进名字，所以只能配编译时的 `torch`。
+换了 `torch` 后 vLLM 仍能启动（stable ABI），但 DeepGEMM 的导入失败只打 INFO，`_moe_C_stable_libtorch` 的导入失败被 `contextlib.suppress` 吞掉。
+CUDA 12.9 版本 wheel 在 B300（10.3）上：Blackwell 专用 kernel 只有 `10.0a`，报 no kernel image；CUDA 13 的 wheel 用 `10.0f` 覆盖。
 </aside>
 
 ---
