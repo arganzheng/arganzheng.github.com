@@ -61,7 +61,7 @@ flowchart TB
 - **ReLU 的修补**：Leaky ReLU（带泄漏的 ReLU）、PReLU（Parametric ReLU，参数化 ReLU）、ELU（Exponential Linear Unit，指数线性单元）在负半轴留一条小梯度（[第五章](#五relu-的修补负半轴留一点路)）。
 - **平滑激活**：GELU、SiLU 用平滑的软门控代替 0 点的硬截断，负半轴保留连续变化（[第六章](#六平滑激活gelu-与-silu)）。
 - **GLU 家族**：门看的是另一组投影 $$xW$$，SwiGLU 是现代 LLM（Large Language Model，大语言模型）里 FFN（Feed-Forward Network，前馈网络）的默认，三张矩阵、约 2/3 宽度维持参数量（[第七章](#七glu-家族用一个分支控制另一个分支)）。
-- **成本与融合**：逐元素激活约 1.25 FLOPs/byte，受带宽限制；融合省掉中间张量，SwiGLU 反向要存 40 MB 而不是 16 MB（[第八章](#八成本与融合算得少不代表花时少)）。
+- **成本与融合**：逐元素激活约 1.25 FLOPs/byte，受带宽限制；融合省掉中间张量，SwiGLU 反向要存 24 MB 而不是 16 MB（[第八章](#八成本与融合算得少不代表花时少)）。
 - **常见激活函数对照**：公式、导数、值域、开销一张表，名字的全称与读法一张表，各函数的提出背景与遗留问题一张表（[第九章](#九常见激活函数对照公式名字与来龙去脉)）。
 - **案例**：同一个 20 层 MLP 换六种激活，sigmoid 训不动，SiLU 在这组设置下略好（[第十章](#十案例六种激活函数跑同一个深层-mlp)）。
 
@@ -368,7 +368,7 @@ class SwiGLUFFN(nn.Module):
 
 ## 八、成本与融合：算得少，不代表花时少
 
-逐元素激活常是**访存受限**：对一个 BF16 元素，读输入 2 字节、写输出 2 字节；若只做几次算术，计算强度大约只有 1.25 FLOPs/byte。以 $$[T,d_{\mathrm{ff}}]=[4096,11008]$$ 为例，一次读写约 $$4096\times11008\times4 \approx 180$$ MB，按每元素 5 次普通运算估算约 226 MFLOPs。
+逐元素激活常是**访存受限**：对一个 BF16 元素，读输入 2 字节、写输出 2 字节；若只做几次算术，计算强度大约只有 1.25 FLOPs/byte。以 $$[T,d_{\mathrm{ff}}]=[4096,11008]$$ 为例，一次读写约 $$4096\times11008\times4 \approx 180$$ MB，按每元素 5 次普通运算估算约 225 MFLOPs。
 
 NVIDIA 的 [H100 SXM 数据表](https://resources.nvidia.com/en-us-gpu/h100-datasheet-24306)列出 BF16 Tensor Core 峰值 1,979 TFLOPS，星号注明该数值使用 sparsity；dense 峰值约为一半，即 989 TFLOPS。除以 3.35 TB/s HBM 带宽，ridge point 约 $$989/3.35=295$$ FLOPs/byte。逐元素激活约 1.25 FLOPs/byte，只有 ridge point 的 $$1/236$$，说明它更可能受带宽限制。Roofline 的两条上限与 ridge point 见《[现代 LLM 结构（02）：前向的算量与访存量](/transformer-flops-bytes-and-roofline.html)》「五、Roofline：把 FLOPs 和字节数放到同一张图上」的「算术强度与 ridge point」。
 
@@ -376,7 +376,25 @@ NVIDIA 的 [H100 SXM 数据表](https://resources.nvidia.com/en-us-gpu/h100-data
 
 训练时还要反向求梯度，权重梯度需要前向输入，因此激活不能随算完即弃。《[深度学习基础（03）：反向传播——手推一个两层网络](/backpropagation-by-hand.html)》的「激活为什么要存」解释了保存与 gradient checkpointing 的取舍。
 
-各激活函数具体存什么，可以用 `torch.autograd.graph.saved_tensors_hooks` 直接量（PyTorch 2.14.1，CPU，输入 $$[4096,1024]$$ fp32；不同版本或 fused 实现可能不同）：
+各激活函数反向时存什么，由 PyTorch 的 `tools/autograd/derivatives.yaml` 决定：反向公式里用到的 `self`（输入）、`result`（输出）、`other`（另一个操作数）就是前向时要保存的张量（PyTorch v2.10.0；fused 实现可能不同）：
+
+```yaml title="derivatives.yaml 里几个激活函数与 mul 的反向公式（PyTorch v2.10.0，节选，silu 一行折行）"
+- name: relu(Tensor self) -> Tensor
+  self: threshold_backward(grad, result, 0)
+- name: sigmoid(Tensor self) -> Tensor
+  self: sigmoid_backward(grad, result)
+- name: gelu(Tensor self, *, str approximate='none') -> Tensor
+  self: gelu_backward(grad, self, approximate)
+- name: silu(Tensor self) -> Tensor
+  self: "GradMode::is_enabled()
+    ? infinitely_differentiable_silu_backward(grad, self)
+    : silu_backward(grad, self)"
+- name: mul.Tensor(Tensor self, Tensor other) -> Tensor
+  self: mul_tensor_backward(grad, other, self.scalar_type())
+  other: mul_tensor_backward(grad, self, other.scalar_type())
+```
+
+`tanh` 与 `sigmoid` 一样只用 `result`。按这些公式，输入取 $$[4096,1024]$$ fp32（16 MB），SwiGLU 取 `F.silu(x[:, :512]) * x[:, 512:]`，各自要存的张量与显存如下（用 `torch.autograd.graph.saved_tensors_hooks` 可以逐个核对；两个切片是同一块存储的视图，显存按存储去重计）：
 
 | 激活 | 保存张量数 | 显存 | 保存的是什么 |
 |---|---:|---:|---|
@@ -385,11 +403,11 @@ NVIDIA 的 [H100 SXM 数据表](https://resources.nvidia.com/en-us-gpu/h100-data
 | tanh | 1 | 16.0 MB | 输出 $$[4096, 1024]$$ |
 | GELU | 1 | 16.0 MB | 输入 $$[4096, 1024]$$ |
 | SiLU | 1 | 16.0 MB | 输入 $$[4096, 1024]$$ |
-| SwiGLU | 3 | 40.0 MB | 输入切片 $$[4096, 512]$$ 两份、中间结果 $$[4096, 512]$$ |
+| SwiGLU | 3 | 24.0 MB | 输入切片 $$[4096, 512]$$ 两份（共用输入那块 16 MB 存储）<br/>SiLU 输出 $$[4096, 512]$$（8 MB） |
 
 Table: 各激活函数反向时保存的张量与显存（输入 4096×1024 fp32）
 
-ReLU、sigmoid、tanh 的反向只看输出就够（ReLU 用输出正负当掩码），所以存输出；GELU 与 SiLU 的 $$f'$$ 要用输入原值，所以存输入。SwiGLU 是一段组合：SiLU 存自己的输入（门分支），逐元素乘再把两个操作数都存下来（SiLU 输出和值分支）——一份 16 MB 的激活在那里变成 40 MB，这层账在「反向所需的保存」里常被漏算。
+ReLU、sigmoid、tanh 的反向只看输出就够（ReLU 用输出正负当掩码），所以存输出；GELU 与 SiLU 的 $$f'$$ 要用输入原值，所以存输入。SwiGLU 是一段组合：SiLU 存自己的输入（门分支），逐元素乘再把两个操作数都存下来（SiLU 输出和值分支）——两个输入切片指向同一块 16 MB 存储，再加 8 MB 的 SiLU 输出，共 24 MB，比单个 SiLU 多出的这 8 MB 在「反向所需的保存」里常被漏算。
 
 ## 九、常见激活函数对照：公式、名字与来龙去脉
 

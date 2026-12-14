@@ -26,7 +26,7 @@ date: 2026-03-16
 flowchart TB
     subgraph GT["按任务写 loss（第二到七章）"]
         direction TB
-        C2["<b>回归（第二章）</b><br/>• MSE、MAE、Huber 各假设什么噪声<br/>• 梯度：2e、符号、有界"]
+        C2["<b>回归（第二章）</b><br/>• MSE、MAE、Huber 各假设什么噪声<br/>• 梯度：e、符号、有界"]
         C3["<b>分类（第三章）</b><br/>• 交叉熵就是类别分布的 MLE<br/>• softmax 的梯度 p − y，MSE 在饱和区学不动"]
         C4["<b>不均衡与过度自信（第四章）</b><br/>• weighted CE、focal loss<br/>• label smoothing"]
         C5["<b>语言模型（第五章）</b><br/>• next-token CE、困惑度、初始 loss ≈ ln V<br/>• z-loss、MTP"]
@@ -78,9 +78,9 @@ Table: 任务 → loss → 概率假设
 
 上表还能往右再延两列：每种任务输出层怎么配、loss 对输出 logit 的梯度长什么样——后者正是反向传播的起点（《反向传播》）。下图里五类任务各配了一个正文里的具体数字例。
 
-![横排五行：任务 → 输出层 → loss → 对 logit 的梯度，每行一个数字例——回归 \\(e=2.0\\) 给 grad \\(4.0\\)，分类 \\(-\log 0.62=0.478\\) 对应 \\(p-y\\)，LM 初始 \\(\ln V=10.82\\)，InfoNCE 5.96，DPO \\(-\log 0.532=0.630\\)](/img/in-post/dl-loss-overview.svg)
+![横排五行：任务 → 输出层 → loss → 对 logit 的梯度，每行一个数字例——回归 \\(e=2.0\\)、\\(L=\\tfrac12 e^2=2.0\\) 给 grad \\(2.0\\)，分类 \\(-\log 0.62=0.478\\) 对应 \\(p-y\\)，LM 初始 \\(\ln V=10.82\\)，InfoNCE 5.96，DPO \\(-\log 0.532=0.630\\)](/img/in-post/dl-loss-overview.svg)
 
-读法：左边「输出层」一列决定梯度的形状——softmax 家族（分类 / LM / InfoNCE）的梯度全是「行内概率 − 目标」的形式，连续输出与偏好的两条不走 softmax，各自是 $$2e$$ 和 $$\pm\beta(1-\sigma)$$。
+读法：左边「输出层」一列决定梯度的形状——softmax 家族（分类 / LM / InfoNCE）的梯度全是「行内概率 − 目标」的形式，连续输出与偏好的两条不走 softmax，各自是 $$e$$ 和 $$\pm\beta(1-\sigma)$$。
 
 ### 1. 来龙去脉：从最小二乘到 DPO
 

@@ -185,14 +185,14 @@ Table: 本文的章节安排
 
 **核心问题**：一个 64 层的 MLP 不加任何技巧为什么训不动？初始化、归一化、残差三样东西各修了哪一段，缺了哪一样会怎样？
 
-**结论**：$$L$$ 层网络的前向是 $$L$$ 个因子的连乘、反向是 $$L$$ 个 Jacobian 的乘积，任何一个因子系统性地偏离 1 就指数放大或消失。一层 $$y = Wx$$ 让方差乘 $$n_{in}\sigma_w^2$$，ReLU 再砍一半，所以 Kaiming 是 $$2/n_{in}$$；用错成 $$1/n_{in}$$，64 层后标准差是 $$2^{-32}$$，loss 停在 $$\ln 10$$ 一步不动。但**初始化只能修初始时刻**：训练开始后 $$W$$ 会变，随机矩阵乘积的分布会越来越宽——Kaiming 的 64 层 plain 网络前向正常、梯度范数却在层间从 1.7 波动到 13，学习率 0.05 三步 NaN。归一化在每层把前向方差拉回 1、切断前向的连乘，并带来尺度不变性（$$\text{Norm}(cx) = \text{Norm}(x)$$，前面那个权重的梯度与其范数成反比），但它修不了反向——64 层无残差加 LN 仍几乎训不动（37%）。残差把每层的 Jacobian 变成 $$I + J$$，乘积展开后有一项恒等，梯度到每一层都有一条不经过任何 Jacobian 的直达通路，各层梯度范数均匀得像同一层。代价是残差流方差只增不减：无归一化时每层翻倍（$$2^{64}$$，第一步 NaN），Pre-Norm 下线性增长，GPT-2 再把残差分支初始化乘 $$1/\sqrt{2L}$$ 压平；缩放只修初始时刻，**残差与归一化必须同用**。Pre-Norm 保住恒等通路、各层梯度同量级、能用大学习率；Post-Norm 顶层梯度是底层的 4 倍，需要 warmup、深了难训。七种配置里只有 prenorm 在两个学习率下都正常。
+**结论**：$$L$$ 层网络的前向是 $$L$$ 个因子的连乘、反向是 $$L$$ 个 Jacobian 的乘积，任何一个因子系统性地偏离 1 就指数放大或消失。一层 $$y = Wx$$ 让方差乘 $$n_{in}\sigma_w^2$$，ReLU 再砍一半，所以 Kaiming 是 $$2/n_{in}$$；用错成 $$1/n_{in}$$，64 层后标准差是 $$2^{-32}$$，loss 停在 $$\ln 10$$ 一步不动。但**初始化只能修初始时刻**：训练开始后 $$W$$ 会变，随机矩阵乘积的分布会越来越宽——Kaiming 的 64 层 plain 网络前向正常、梯度范数却在层间从 1.7 波动到 13，学习率 0.05 第 4 步 NaN。归一化在每层把前向方差拉回 1、切断前向的连乘，并带来尺度不变性（$$\text{Norm}(cx) = \text{Norm}(x)$$，前面那个权重的梯度与其范数成反比），但它修不了反向——64 层无残差加 LN 仍几乎训不动（37%）。残差把每层的 Jacobian 变成 $$I + J$$，乘积展开后有一项恒等，梯度到每一层都有一条不经过任何 Jacobian 的直达通路，各层梯度范数均匀得像同一层。代价是残差流方差只增不减：无归一化时每层翻倍（$$2^{64}$$，第 2 步 NaN），Pre-Norm 下线性增长，GPT-2 再把残差分支初始化乘 $$1/\sqrt{2L}$$ 压平；缩放只修初始时刻，**残差与归一化必须同用**。Pre-Norm 保住恒等通路、各层梯度同量级、能用大学习率；Post-Norm 顶层梯度是底层的 4 倍，需要 warmup、深了难训。七种配置里只有 prenorm 在两个学习率下都正常。
 
 **必记**：
 
 - $$\text{Var}(y_i) = n_{in}\sigma_w^2\sigma_x^2$$；Xavier $$1/n_{in}$$（折中 $$2/(n_{in} + n_{out})$$），Kaiming $$2/n_{in}$$；反向要 $$1/n_{out}$$，只要比例不系统性偏向一边，另一方向只是常数因子。
 - $$\sqrt{2/n_{in}}$$：256 → 0.088，768 → 0.051，4096 → 0.022，8192 → 0.0156；LLM 的 0.02 是不随宽度变的常数，靠归一化兜底，代价是最优学习率随宽度漂移（$$\mu$$P 要解决的）。
 - BatchNorm 沿 batch、LayerNorm 沿特征（$$2d$$ 参数）、RMSNorm 不减均值（$$d$$ 参数）；序列模型不用 BN 的三个原因：统计量随 batch 变、padding 与变长、推理时用滑动平均导致训练推理不一致。
-- 残差流：无归一化 $$2^{64}$$（实测第 64 块标准差 $$6.0 \times 10^9$$）；Pre-Norm 方差 1.66 → 2.13；GPT-2 small 缩放 $$1/\sqrt{24} = 0.20$$，Llama-3-70B $$1/\sqrt{160} = 0.079$$。
+- 残差流：无归一化 $$2^{64}$$（实测第 64 块标准差 $$6.0 \times 10^9$$）；Pre-Norm 第 1 块到第 64 块标准差 1.66 → 8.11（线性方差增长），加 GPT-2 缩放后 1.29 → 1.46；GPT-2 small 缩放 $$1/\sqrt{24} = 0.20$$，Llama-3-70B $$1/\sqrt{160} = 0.079$$。
 - Pre-Norm 梯度范数 0.12–0.15，Post-Norm 0.51–1.96；lr 0.05 时 Pre-Norm 91.6%、Post-Norm 8.8%。Pre-Norm 需要 final norm。
 - 规模化补丁各针对一个失稳来源：QK-norm（attention logits 增长）、z-loss $$10^{-4}(\log Z)^2$$（lm_head logits 漂移）、$$\mu$$P（学习率随宽度漂移）、$$\beta_2$$ 0.999 → 0.95；诊断看三条曲线：各层激活 RMS、各层梯度范数、$$\lVert \Delta W \rVert / \lVert W \rVert$$（约 $$10^{-3}$$）。
 
@@ -202,11 +202,11 @@ Table: 本文的章节安排
 
 **核心问题**：Adam 的两个矩各在做什么？为什么 AdamW 与在 loss 里加 $$L_2$$ 不一样？warmup 为什么在 Adam 下几乎不能省？batch 变大时学习率该怎么变、变到哪里为止？
 
-**结论**：从 SGD 出发每加一个部件就问"改变了更新量的哪个性质、代价是什么"。mini-batch 梯度无偏、方差 $$\propto 1/B$$，由此得线性 scaling 规则（$$B$$ 乘 $$k$$、$$\eta$$ 乘 $$k$$），只在"$$k$$ 步内梯度基本不变"时成立——实测 $$B$$ 到 512 成立、2048 发散，存在一个随训练增大的临界 batch，这是预训练 batch ramp 的依据；Adam 下近似 $$\sqrt{B}$$。Momentum 是梯度的指数移动平均，有效学习率放大 $$1/(1 - \beta)$$（SGD 最优 0.3 对应 Momentum 0.03）。Adam 用 $$\hat m / \sqrt{\hat v}$$ 让每个参数的步长 $$\approx \eta$$、与梯度大小无关，一个学习率适用于尺度差几个量级的所有参数；偏差修正后第一步恰好是 $$\eta \cdot \text{sign}(g)$$——满步长——此时 $$v$$ 还没学到真实尺度，这是 warmup 必须的根本原因（$$\eta = 10^{-2}$$ 无 warmup 时 loss 冲到 4.59、高于随机的 2.30，有则 1.26）。$$L_2$$ 的 $$\lambda\theta$$ 混进 $$g$$ 后被 $$1/\sqrt{v}$$ 缩放，梯度小的参数被过度衰减，同一个 $$\lambda = 0.1$$ 把 $$\lVert W_1 \rVert$$ 从 22.6 打到 2.3、准确率掉到 86.2%；AdamW 把衰减放在矩之外，均匀作用——"weight decay 0.1"只在 AdamW 语义下有意义，且在 LLM 里它的作用是设定参数范数的平衡点、进而控制有效学习率，而不是防过拟合。裁剪到全局范数 1.0 只在异常时介入，SGD 下一个坏 batch 让 loss 从 0.19 跳到 1.18、400 步不恢复，裁剪后无感。
+**结论**：从 SGD 出发每加一个部件就问"改变了更新量的哪个性质、代价是什么"。mini-batch 梯度无偏、方差 $$\propto 1/B$$，由此得线性 scaling 规则（$$B$$ 乘 $$k$$、$$\eta$$ 乘 $$k$$），只在"$$k$$ 步内梯度基本不变"时成立——实测 $$B$$ 到 512 成立、2048 发散，存在一个随训练增大的临界 batch，这是预训练 batch ramp 的依据；Adam 下近似 $$\sqrt{B}$$。Momentum 是梯度的指数移动平均，有效学习率放大 $$1/(1 - \beta)$$（学习率扫描里 SGD 最优 1.0 对应 Momentum 0.1）。Adam 用 $$\hat m / \sqrt{\hat v}$$ 让每个参数的步长 $$\approx \eta$$、与梯度大小无关，一个学习率适用于尺度差几个量级的所有参数；偏差修正后第一步恰好是 $$\eta \cdot \text{sign}(g)$$——满步长——此时 $$v$$ 还没学到真实尺度，这是 warmup 必须的根本原因（$$\eta = 10^{-2}$$ 无 warmup 时 loss 冲到 4.59、高于随机的 2.30，有则 1.26）。$$L_2$$ 的 $$\lambda\theta$$ 混进 $$g$$ 后被 $$1/\sqrt{v}$$ 缩放，梯度小的参数被过度衰减，同一个 $$\lambda = 0.1$$ 把 $$\lVert W_1 \rVert$$ 从 22.6 打到 2.3、准确率掉到 86.2%；AdamW 把衰减放在矩之外，均匀作用——"weight decay 0.1"只在 AdamW 语义下有意义，且在 LLM 里它的作用是设定参数范数的平衡点、进而控制有效学习率，而不是防过拟合。裁剪到全局范数 1.0 只在异常时介入，SGD 下一个坏 batch 让 loss 从 0.19 跳到 1.18、400 步不恢复，裁剪后无感。
 
 **必记**：
 
-- $$\text{Cov}(g_B) \approx \Sigma / B$$，噪声尺度 $$\eta / \sqrt{B}$$；线性 scaling 实测 32 / 128 / 512 都约 96.1%，2048 第 32 步 NaN。
+- $$\text{Cov}(g_B) \approx \Sigma / B$$，噪声尺度 $$\eta / \sqrt{B}$$；线性 scaling 实测 32 / 128 / 512 都约 96.1%，2048 第 33 步 NaN。
 - 第一步更新量 / $$\eta$$：有偏差修正 1.00；无修正 $$(1 - \beta_1)/\sqrt{1 - \beta_2}$$，$$\beta_2 = 0.999$$ 时 3.16、0.95 时 0.45。
 - 记忆窗 $$1/(1 - \beta)$$：$$\beta_1 = 0.9$$ 记 10 步，$$\beta_2 = 0.999$$ 记 1000 步、0.95 记 20 步——spike 时 $$v$$ 20 步内跟上。
 - 状态：Momentum 4 字节、Adam 8 字节 / 参数；混合精度 16 字节里 12 字节是优化器的；Llama-3-8B 的 $$m$$、$$v$$ 64 GB，三项 96 GB，70B 847 GB；8-bit Adam 2 字节、Adafactor $$\approx 0$$、Lion 4 字节。
@@ -359,7 +359,7 @@ flowchart TB
 |---|---|---|---|
 | 反向传播要算出每层的 Jacobian | 一个 20 万参数网络的一层 Jacobian 就有 13 GB | 只算 VJP $$J^T v$$，对 Linear 就是两个 GEMM | [《反向传播》](/backpropagation-by-hand.html) |
 | 激活显存与参数量成正比 | 每层保存的是该层输入 $$[m, \text{宽度}]$$ | 与 batch × 序列长 × 层数 × 宽度成正比，与参数量无关<br/>重算用 33% 算力换掉 | [《反向传播》](/backpropagation-by-hand.html) |
-| 初始化对了深网络就能训 | 初始化只管 $$t = 0$$<br/>训练后因子偏离、随机乘积分布变宽 | Kaiming 的 64 层 plain 网络梯度范数在层间 1.7 到 13，lr 0.05 三步 NaN | [《训练为什么不稳定》](/initialization-normalization-and-residual.html) |
+| 初始化对了深网络就能训 | 初始化只管 $$t = 0$$<br/>训练后因子偏离、随机乘积分布变宽 | Kaiming 的 64 层 plain 网络梯度范数在层间 1.7 到 13，lr 0.05 第 4 步 NaN | [《训练为什么不稳定》](/initialization-normalization-and-residual.html) |
 | 加了 LayerNorm 就不需要残差 | 归一化切断前向连乘，反向仍是 64 个 Jacobian 的乘积 | 无残差加 LN 300 步 37%<br/>残差把梯度范数拉到各层均匀 | [《训练为什么不稳定》](/initialization-normalization-and-residual.html) |
 | Post-Norm 效果好，LLM 应该用它 | 顶层梯度是底层 4 倍，需要 warmup、深了难训 | LLM 用 Pre-Norm 加 final norm<br/>lr 0.05 时 91.6% 对 8.8% | [《训练为什么不稳定》](/initialization-normalization-and-residual.html) |
 | Adam + $$L_2$$ 就是 AdamW | $$\lambda\theta$$ 混进 $$g$$ 被 $$1/\sqrt{v}$$ 缩放，梯度小的参数被过度衰减 | 同一 $$\lambda = 0.1$$：$$\lVert W_1 \rVert$$ 2.33 对 23.59，准确率 86.2% 对 95.6% | [《优化器》](/optimizers-from-sgd-to-adamw.html) |
@@ -432,7 +432,7 @@ Table: 常见误区与正确说法
 
    <details markdown="1"><summary>答案</summary>
 
-   SGD：$$\eta = 0.05 \times 256/32 = 0.4$$，在 512（$$\eta = 0.8$$）成立的范围内，预计成立；$$B = 4096$$ 要 $$\eta = 6.4$$，2048（$$\eta = 3.2$$）已在第 32 步 NaN，必定发散。Adam 近似 $$\sqrt{B}$$：乘 $$\sqrt{8} \approx 2.8$$ 而不是 8。
+   SGD：$$\eta = 0.05 \times 256/32 = 0.4$$，在 512（$$\eta = 0.8$$）成立的范围内，预计成立；$$B = 4096$$ 要 $$\eta = 6.4$$，2048（$$\eta = 3.2$$）已在第 33 步 NaN，必定发散。Adam 近似 $$\sqrt{B}$$：乘 $$\sqrt{8} \approx 2.8$$ 而不是 8。
 
    </details>
 
@@ -584,7 +584,7 @@ Table: 常见误区与正确说法
 
    <details markdown="1"><summary>答案</summary>
 
-   **答案要点**：(1) 训练前（[《反向传播》](/backpropagation-by-hand.html)）：梯度检查相对误差 $$< 10^{-6}$$；初始 loss 接近 $$\ln C$$，远大说明初始化太大、远小说明泄漏或 loss 算错；能否过拟合 16 个样本——不能说明梯度没传到；(2) loss 停在 $$\ln C$$ 不动或第一步 NaN（[《训练为什么不稳定》](/initialization-normalization-and-residual.html)）：看各层激活 RMS——随深度指数衰减是初始化太小或漏了 ReLU 的因子 2，指数增长是残差没有归一化；看各层梯度范数——随深度衰减几个量级是没有残差，顶层远大于底层是 Post-Norm 缺 warmup；(3) 前几百步冲高（[《优化器》](/optimizers-from-sgd-to-adamw.html)）：Adam 第一步满步长，加 warmup；$$\lVert \Delta W \rVert / \lVert W \rVert$$ 远大于 $$10^{-3}$$ 是学习率太大；(4) 中途 spike（[《损失函数》](/loss-functions-from-mse-to-dpo.html)与[《反向传播》](/backpropagation-by-hand.html)）：梯度范数曲线持续上升是前兆，周期性尖峰是数据里周期出现的异常样本；裁剪 1.0、$$\beta_2 = 0.95$$、QK-norm、z-loss 各对一个来源；裁剪一直在介入说明 $$c$$ 太小或 $$\eta$$ 太大；(5) loss 在衰减开始处下折是正常的；(6) 训练 loss 随深度变差是优化失败不是过拟合（[《CNN》](/cnn-from-lenet-to-resnet-and-vit.html)）。
+   **答案要点**：(1) 训练前（[《反向传播》](/backpropagation-by-hand.html)）：梯度检查相对误差 $$< 10^{-6}$$；初始 loss 接近 $$\ln C$$，远大说明初始化太大、远小说明泄漏或 loss 算错；能否过拟合 16 个样本——不能说明梯度没传到；(2) loss 停在 $$\ln C$$ 不动或头几步就 NaN（[《训练为什么不稳定》](/initialization-normalization-and-residual.html)）：看各层激活 RMS——随深度指数衰减是初始化太小或漏了 ReLU 的因子 2，指数增长是残差没有归一化；看各层梯度范数——随深度衰减几个量级是没有残差，顶层远大于底层是 Post-Norm 缺 warmup；(3) 前几百步冲高（[《优化器》](/optimizers-from-sgd-to-adamw.html)）：Adam 第一步满步长，加 warmup；$$\lVert \Delta W \rVert / \lVert W \rVert$$ 远大于 $$10^{-3}$$ 是学习率太大；(4) 中途 spike（[《损失函数》](/loss-functions-from-mse-to-dpo.html)与[《反向传播》](/backpropagation-by-hand.html)）：梯度范数曲线持续上升是前兆，周期性尖峰是数据里周期出现的异常样本；裁剪 1.0、$$\beta_2 = 0.95$$、QK-norm、z-loss 各对一个来源；裁剪一直在介入说明 $$c$$ 太小或 $$\eta$$ 太大；(5) loss 在衰减开始处下折是正常的；(6) 训练 loss 随深度变差是优化失败不是过拟合（[《CNN》](/cnn-from-lenet-to-resnet-and-vit.html)）。
    **追问方向**：怎么区分数据问题与数值问题；bf16 溢出的表现；Post-Norm 加 100 步 warmup 能否追上 Pre-Norm。
    **好答案与一般答案的区别**：一般答案说"降学习率、加裁剪、检查数据"；好答案按训练前 → 结构 → 优化 → 中途的顺序，每一步给出一条曲线的健康形状与病态形状，并把开关对到具体的失稳来源。
 

@@ -623,8 +623,8 @@ z
    </g>
    <g id="patch_51">
     <path d="M 454.509603 223.660425
-L 458.6096 223.660425
-L 458.6096 208.184449
+L 465.579594 223.660425
+L 465.579594 208.184449
 L 454.509603 208.184449
 z
 " clip-path="url(#p5e199dbe55)" style="fill: #fae6d6; stroke: #e0812c; stroke-width: 0.8; stroke-linejoin: miter"/>
@@ -792,13 +792,13 @@ z
     <text style="font-size: 10.5px; font-family: 'Noto Sans SC'; text-anchor: middle; fill: #3b6fb6" x="407.769645" y="186.924173" transform="rotate(-0 407.769645 186.924173)">反 L4–1</text>
    </g>
    <g id="text_55">
-    <text style="font-size: 10.5px; font-family: 'Noto Sans SC'; text-anchor: start; fill: #111111" x="503.70956" y="126.242056" transform="rotate(-0 503.70956 126.242056)">46.0MB</text>
+    <text style="font-size: 10.5px; font-family: 'Noto Sans SC'; text-anchor: start; fill: #111111" x="503.70956" y="126.242056" transform="rotate(-0 503.70956 126.242056)">10.0MB</text>
    </g>
    <g id="text_56">
-    <text style="font-size: 10.5px; font-family: 'Noto Sans SC'; text-anchor: start; fill: #111111" x="470.909589" y="219.912437" transform="rotate(-0 470.909589 219.912437)">4.0MB</text>
+    <text style="font-size: 10.5px; font-family: 'Noto Sans SC'; text-anchor: start; fill: #111111" x="477.879584" y="219.912437" transform="rotate(-0 477.879584 219.912437)">3.0MB</text>
    </g>
    <g id="text_57">
-    <text style="font-size: 10.5px; font-family: 'Noto Sans SC'; text-anchor: start; fill: #555555" x="454.509603" y="93.253792" transform="rotate(-0 454.509603 93.253792)">实测保存</text>
+    <text style="font-size: 10.5px; font-family: 'Noto Sans SC'; text-anchor: start; fill: #555555" x="454.509603" y="93.253792" transform="rotate(-0 454.509603 93.253792)">激活保存（实测）</text>
    </g>
    <g id="text_58">
     <text style="font-size: 10.5px; font-family: 'Noto Sans SC'; text-anchor: middle; fill: #111111" x="253.199782" y="293.412033" transform="rotate(-0 253.199782 293.412033)">灰斜线 = 不保存、反向走到时先重算；8 层各被重算恰好一次</text>

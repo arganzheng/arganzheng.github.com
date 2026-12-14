@@ -760,7 +760,7 @@ flowchart TB
 
 Table: LLaVA 类与 Qwen2-VL 类一张图的显存账
 
-**一张图真正贵的地方是它的 KV，不是 encoder 输出**——后者小 20 倍、活得短得多。这解释了为什么 encoder cache 的上限可以简单地绑到 `max_num_batched_tokens`：`16384 × 16 KB = 268 MB`，相对 80 GB 的卡不值得精细管理；而图片占的 KV 直接进[《KV Cache》](/kv-cache-memory-core.html)那套按块管理的体系，[《Scheduler》](/scheduler-batch-and-fairness.html)的 Token Budget 也直接把 1369 个占位 token 当普通 prefill token 计费。
+**一张图真正贵的地方是它的 KV，不是 encoder 输出**——后者小 20 倍、活得短得多。这解释了为什么 encoder cache 只按 embedding 个数记一个上限、不像 KV 那样按块管理：上限是 `max(max_num_batched_tokens, 单个图片或视频的最大 token 数)`。以 Qwen2.5-VL 为例，单图最多 16,384 个 token；视频最多 14 帧、每 2 帧合成一组，7 × 16,384 = 114,688，比 `max_num_batched_tokens` 在 H100 上的默认值（`LLM` 类 16384、`vllm serve` 8192）都大，所以默认上限是 114,688 个 embedding，按本例 hidden 8192 算是 `114,688 × 16 KB ≈ 1.9 GB`，约占 80 GB 的 2%；用 `limit_mm_per_prompt` 关掉视频、只收图片时是 `16,384 × 16 KB ≈ 268 MB`。这个量级不值得精细管理；而图片占的 KV 直接进[《KV Cache》](/kv-cache-memory-core.html)那套按块管理的体系，[《Scheduler》](/scheduler-batch-and-fairness.html)的 Token Budget 也直接把 1369 个占位 token 当普通 prefill token 计费。
 
 encoder **激活**的峰值是另一笔：ViT 对 1024×1024 图有 5476 个 patch（74 × 74，合并后才是 1369 个 token），注意力矩阵 `5476² × heads`，比它的输出大得多。vLLM 不试图精确算它，而是在 `profile_run()` 里用 `get_dummy_encoder_profile_inputs()`（`encoder_budget.py`）按 `mm_max_items_per_batch` 个最大尺寸的假图**实测一次峰值**，从可用显存里扣掉，剩下的才给 KV Cache。`skip_mm_profiling=True` 可以跳过以加快启动，代价是这部分显存需要用户自己预估——文档明说 "shifts the responsibility to users"。
 
@@ -806,10 +806,10 @@ CPU 侧还有 processor cache 的 `4 GiB × (api_server_count + dp_size)`。
 
 | | multi-LoRA | 多模态 |
 |---|---|---|
-| **显存：静态** | `max_loras × max_lora_rank` 买断：8 个 rank-16 槽位 ≈ **1.44 GB / 卡**，= 36K token 的 KV 或 15 个例子请求；CUDA graph 多录一套 | encoder 激活峰值：`profile_run()` 实测后从可用显存里扣掉（ViT 对 1024² 图有 5329 个 patch 的注意力）；encoder cache 上限 `max_num_batched_tokens` 个 embedding ≈ 268 MB |
+| **显存：静态** | `max_loras × max_lora_rank` 买断：8 个 rank-16 槽位 ≈ **1.44 GB / 卡**，= 36K token 的 KV 或 15 个例子请求；CUDA graph 多录一套 | encoder 激活峰值：`profile_run()` 实测后从可用显存里扣掉（ViT 对 1024² 图有 5476 个 patch 的注意力）；encoder cache 上限 `max(max_num_batched_tokens, 单项最大 token 数)` 个 embedding：Qwen2.5-VL 默认 114,688 个 ≈ 1.9 GB，只收图片时 16,384 个 ≈ 268 MB |
 | **显存：动态** | fp32 中间缓冲 `[num_slices, tokens, r]`，每层 KB 级；CPU 侧 `max_cpu_loras × 414 MB` × worker 数 | 一张图的 encoder 输出 9–22 MB、只活几步<br/>**它占的 KV 184–438 MB、活全程**（≈ 20×）<br/>CPU 侧 processor cache `4 GiB × (api_server_count + dp_size)` |
 | **计算与 launch** | FLOPs +0.2%<br/>**+1120 次 kernel launch / 步**（7 模块 × 2 × 80 层），必须进 CUDA graph<br/>每步一次 `sort` + `unique` | encoder 是 decoder 之前的一次独立 forward，可有自己的 CUDA graph；占位 token 的 decoder 计算与普通 token 相同 |
-| **调度新约束** | 一步内活跃 adapter 数 ≤ `max_loras`，超出的 waiting 请求被跳过（FCFS 被打破，无 aging）；新 adapter 首次加载时整个 batch 同步等磁盘 | encoder compute budget（每步 ≤ `max_num_batched_tokens` 个 embedding），一张图整体编码不可拆<br/>预算不够则 `num_new_tokens` 截到图之前，甚至为 0<br/>encoder-decoder 模型关闭 chunked prefill 与 prefix cache |
+| **调度新约束** | 一步内活跃 adapter 数 ≤ `max_loras`，超出的 waiting 请求被跳过（FCFS 被打破，无 aging）；新 adapter 首次加载时整个 batch 同步等磁盘 | encoder compute budget（每步 ≤ `max(max_num_batched_tokens, 单项最大 token 数)` 个 embedding），一张图整体编码不可拆<br/>预算不够则 `num_new_tokens` 截到图之前，甚至为 0<br/>encoder-decoder 模型关闭 chunked prefill 与 prefix cache |
 | **正确性 / 隔离** | 块哈希 `extra_keys` 加 `lora_name`：同一前缀在不同 adapter 下是两条哈希链、两份块 | 块哈希 `extra_keys` 加 `(mm_hash, 图起点相对块起点的偏移)`：相同 token 序列、不同图 → 从图开始全部不命中 |
 
 Table: multi-LoRA 与多模态的开销对照
@@ -886,7 +886,7 @@ Table: 多模态源码导航
 - adapter 权重按槽位静态堆在 GPU 上（`lora_a_stacked [max_loras, 1, r, in]`），大小由 `max_loras × max_lora_rank` 买断而与实际加载无关：例子里 8 个 rank-16 槽位 ≈ 1.44 GB/卡，等于 15 个请求的 KV。`LoRAModelManager` 用两层 LRU（CPU `max_cpu_loras`、GPU `max_loras`）换入换出，激活 = 逐层 H2D 拷贝；第一个用到新 adapter 的请求会让整个 batch 同步等磁盘。
 - `max_loras` 成了调度器的新准入约束（超出的 waiting 请求被跳过，冷门 adapter 可能饿死）；CUDA graph 按有无 LoRA 各录一套（默认），`specialize_active_lora` 再按活跃数分桶；量化基座不影响 LoRA 路径，LoRA 权重始终是 bf16。
 - 多模态复用 HF processor 做预处理，用 `PlaceholderRange` 记录占位符，`MultiModalHasher` 对原始输入哈希以驱动两级缓存（processor cache 与 encoder cache）；embedding 阶段用 `is_mm_embed` 布尔掩码把 encoder 输出就地散射进去，chunk 边界可以切在一张图中间。
-- encoder 是 decoder forward 之前的一次独立计算，有自己的预算（`encoder_compute_budget`、`encoder_cache_size`，都等于 `max_num_batched_tokens`，单位是 embedding 数）；一张图必须整体编码，预算不够就把 `num_new_tokens` 截到图之前——这是 Token Budget 模型的第一个例外。`EncoderCacheManager` 只记账，输出在图 prefill 完后即可释放，驻留只有几步。
+- encoder 是 decoder forward 之前的一次独立计算，有自己的预算（`encoder_compute_budget`、`encoder_cache_size`，都等于 `max(max_num_batched_tokens, 单个图片或视频的最大 token 数)`，单位是 embedding 数，Qwen2.5-VL 默认 114,688）；一张图必须整体编码，预算不够就把 `num_new_tokens` 截到图之前——这是 Token Budget 模型的第一个例外。`EncoderCacheManager` 只记账，输出在图 prefill 完后即可释放，驻留只有几步。
 - 显存上，一张图真正贵的是它的 KV（≈ 20× encoder 输出、活全程），encoder 输出本身小且短命；encoder 激活峰值靠 `profile_run()` 实测扣除。视频用 `is_embed` 掩码支持剪枝，音频的 encoder-decoder 结构让 chunked prefill 与 prefix cache 双双失效。
 - 两者都把问题留给了硬件抽象（[《硬件解耦》](/hardware-abstraction-and-portability.html)）与 PD 分离（[《PD 分离》](/prefill-decode-disaggregation.html)）：Triton kernel 与 ViT 注意力后端如何跨硬件；encoder 放 P 侧还是独立成池（`ECTransferConfig` 已是骨架）、两个池的 adapter 集合如何一致。
 

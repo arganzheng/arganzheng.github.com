@@ -482,20 +482,29 @@ Table: 反向需要保存的前向中间量及其内存占用
 
 ### 2. 激活重算：用计算换存储
 
-checkpointing 保存每个块的输入，反向走到块时重新前向，恢复块内中间结果再计算梯度。实测 8 层、宽 1024、batch 256、fp32，每 4 层一块，`use_reentrant=False`：
+checkpointing 保存每个块的输入，反向走到块时重新前向，恢复块内中间结果再计算梯度。例子是 8 层 MLP（每层 Linear 1024→1024 + ReLU）、batch 256、fp32，交叉熵直接接在第 8 层的 1024 维输出上，每 4 层一块，`use_reentrant=False`：
 
-![checkpointing 对比：全存与每四层 checkpoint 的前向、重算、反向顺序；全存 46 MB，每块只存输入 4 MB](/img/in-post/backprop-checkpointing.svg)
+![checkpointing 对比：全存与每四层 checkpoint 的前向、重算、反向顺序；按存储去重后全存保存 10 MB 激活，每四层一块只存 3 MB](/img/in-post/backprop-checkpointing.svg)
 
-```text
-== ckpt：8 层 MLP（宽 1024），batch 256，fp32
-方案                            总保存         峰值 每 Linear 前向次数
-全部保存                      46.00 MB    46.00 MB  [1, 1, 1, 1, 1, 1, 1, 1]
-每 4 层 checkpoint           4.00 MB     4.00 MB  [2, 2, 2, 2, 2, 2, 2, 2]
-梯度最大差值为 0.000e+00（本玩具两次前向浮点顺序相同，逐位一致）
-保存降到 9%，8 个 Linear 各前向 2 次 = 恰好一次额外前向（8 次 Linear），与全量重算同量；分块大小只改存什么
-```
+用 `saved_tensors_hooks` 逐个记录两种方案保存的张量（Intel Core i7-4770HQ、PyTorch 2.2.2 CPU），按存储去重、把激活和参数分开记账：
 
-8 个 Linear 各执行两次前向，意味着恰好多做一次完整前向，约增加 step FLOPs 的三分之一，与全量重算的计算量相同。每四层一块保留两个块输入，减少保存量；分块大小改变保存什么，不改变每层重算一次的计算成本。这个玩具的梯度逐位一致。
+| 保存的张量 | 每份大小 | 全部保存 | 每 4 层 checkpoint |
+|---|---:|---:|---:|
+| 输入 $$X$$ $$[256,1024]$$ | 1 MB | 1 MB | 1 MB |
+| ReLU 输出 $$[256,1024]$$ | 1 MB | 8 份，8 MB | 1 份（第 4 层输出，即第二块的输入），1 MB |
+| log_softmax 输出 $$[256,1024]$$ | 1 MB | 1 MB | 1 MB |
+| **激活合计** |  | **10 MB** | **3 MB** |
+| 权重 $$W_2 \ldots W_8$$（求 $$dX$$ 用） | 4 MB | 28 MB | 0 |
+| hook 逐次累加（不去重） |  | 46 MB | 4 MB |
+
+Table: 8 层 MLP 全部保存与每 4 层 checkpoint 的保存账（batch 256，fp32）
+
+**说明**：
+
+1. 激活从 10 MB 降到 3 MB，即 30%。
+2. hook 逐次累加的 46 MB 不能当激活量：第 1–7 层的 ReLU 输出同时被 ReLU 反向和下一层 Linear 反向引用，log_softmax 输出被两个反向节点引用，共重复计了 8 MB；另有 28 MB 是权重。第 1 层的输入 $$X$$ 不需要梯度，所以不存 $$W_1$$。权重本来就常驻显存，autograd 保存它只是多一个引用，不增加显存。
+3. 3 MB 是前向结束、反向开始时的保存量。反向走到某一块时，这一块重算出的中间结果会临时存在，算完梯度就释放，所以反向过程中的峰值还要加上一块的中间结果。
+4. 8 个 Linear 各执行两次前向，相当于恰好多做一次完整前向，约增加 step FLOPs 的三分之一，与全量重算的计算量相同。分块大小改变保存什么，不改变每层重算一次的计算成本。两种方案的梯度逐位一致。
 
 FlashAttention 也用重算换存储：不保存完整 attention 矩阵，反向分块重算。详见《[现代 LLM 结构（04）：Attention 变体与 KV Cache](/attention-variants-and-kv-cache.html)》。
 

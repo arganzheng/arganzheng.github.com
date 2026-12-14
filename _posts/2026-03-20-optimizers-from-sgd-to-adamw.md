@@ -114,9 +114,11 @@ flowchart LR
 
 **例子**：同一个标量参数 $$\theta = 1.0$$、$$\eta = 0.1$$，梯度依次是 0.5、0.5、−0.1、0.4，四种优化器各走四步的中间量（[`case_06_optimizer_toys.py`](https://github.com/arganzheng/ai-learning-labs/blob/main/deep-learning-foundations/case_06_optimizer_toys.py) 的 `one-step`）：
 
+![同一个梯度 \\(g=0.5\\) 下四种优化器的第一步：SGD 与 Momentum 都是 \\(-0.05\\)；Adam 先算 \\(m=0.050\\)、\\(v=2.5\times10^{-4}\\)，偏差修正后 \\(\hat m=g\\)、\\(\hat v=g^2\\)，更新量 \\(-0.100\approx-\eta\,\mathrm{sign}(g)\\) 与 \\(g\\) 大小无关；AdamW 在 Adam 项 \\(-0.100\\) 之外加一条不进矩的 wd 支路 \\(-\eta\lambda\theta=-0.010\\)，合计 \\(-0.110\\)](/img/in-post/dl-opt-one-step.svg)
+
 {% include anim.html name="optimizers-from-sgd-to-adamw-four-steps" title="同一个标量参数四步更新里 SGD、Momentum、Adam、AdamW 的中间量与 θ 的逐步演示（t = 1 那一列就是同一个 g = 0.5 的第一步）" %}
 
-读法：第一步同一个 $$g$$，SGD 走 $$-\eta g = -0.05$$，Adam 走 $$-\eta \cdot \text{sign}(g) \approx -0.10$$——步长与 $$g$$ 的大小无关，这正是第四章要展开的差别；AdamW 的 $$-0.11$$ 里那 $$-0.01$$ 来自不经过任何矩的 weight decay 支路。四步的完整中间量（能看出 Momentum 的 $$m$$ 在梯度方向一致时累积、反向时抵消，Adam 的 $$\hat v$$ 收敛后更新量也停在 $$\approx \eta$$）：
+读法：第一步同一个 $$g$$，SGD 走 $$-\eta g = -0.05$$，Adam 走 $$-\eta \cdot \text{sign}(g) \approx -0.10$$——步长与 $$g$$ 的大小无关，这正是第四章要展开的差别；AdamW 的 $$-0.11$$ 里那 $$-0.01$$ 来自不经过任何矩的 weight decay 支路。四步的完整中间量（能看出 Momentum 的 $$m$$ 在梯度方向一致时累积、反向时抵消；Adam 前两步梯度相同，每步正好走 $$\eta = 0.1$$，第 3 步梯度变号后 $$\hat m$$ 仍是正的 0.279，$$\hat m / \sqrt{\hat v}$$ 降到 0.68，只走 0.068，第 4 步走 0.077：梯度方向一致时 Adam 每步接近 $$\eta$$，不一致时更小）：
 
 <details markdown="1"><summary>四步完整轨迹（<code>one-step</code> 实测输出）</summary>
 
@@ -238,7 +240,7 @@ for micro_step, (inputs, targets) in enumerate(loader):
 
 ### 4. 规则在哪里失效
 
-"梯度在 $$k$$ 步内基本不变"在 $$k\eta$$ 大到一定程度后不成立：学习率超过 loss 曲面曲率允许的上限（对二次函数是 $$2/\lambda_{max}$$），一步就跨过最优点，发散。第九章的实验：SGD、$$\eta = 0.05 \times B / 32$$、固定 4 个 epoch 的样本预算，$$B = 32, 128, 512$$ 三组的最终 loss 是 0.049、0.048、0.054，准确率都在 96.1% 左右——规则成立；$$B = 2048$$（$$\eta = 3.2$$）第 32 步 NaN，$$B = 8192$$ 第 15 步 NaN——规则失效。存在一个**临界 batch**（McCandlish 等 2018），低于它加 batch 几乎免费，高于它加 batch 只是浪费样本。它由梯度噪声的尺度决定，训练过程中随 loss 下降而增大——这是 LLM 预训练用"batch 逐步增大"的 warmup 策略的依据。
+"梯度在 $$k$$ 步内基本不变"在 $$k\eta$$ 大到一定程度后不成立：学习率超过 loss 曲面曲率允许的上限（对二次函数是 $$2/\lambda_{max}$$），一步就跨过最优点，发散。第九章的实验：SGD、$$\eta = 0.05 \times B / 32$$、固定 4 个 epoch 的样本预算，$$B = 32, 128, 512$$ 三组的最终 loss 是 0.049、0.048、0.054，准确率都在 96.1% 左右——规则成立；$$B = 2048$$（$$\eta = 3.2$$）第 33 步 NaN，$$B = 8192$$ 第 16 步 NaN——规则失效。存在一个**临界 batch**（McCandlish 等 2018），低于它加 batch 几乎免费，高于它加 batch 只是浪费样本。它由梯度噪声的尺度决定，训练过程中随 loss 下降而增大——这是 LLM 预训练用"batch 逐步增大"的 warmup 策略的依据。
 
 Adam 下这个规则变成平方根：$$\eta \propto \sqrt{B}$$，因为 Adam 的更新量已经被 $$\sqrt{v}$$ 归一，噪声对步长的影响与 SGD 不同。两条规则都是经验近似，做实验时以小规模扫描为准。
 
@@ -252,7 +254,7 @@ $$
 m_t = \beta\, m_{t-1} + g_t, \qquad \theta \leftarrow \theta - \eta\, m_t
 $$
 
-展开 $$m_t = \sum_{j=0}^{t} \beta^j g_{t-j}$$：过去的梯度按 $$\beta^j$$ 衰减地加进来。梯度方向一致时，$$m$$ 累积到 $$g / (1 - \beta)$$——$$\beta = 0.9$$ 时是 $$10 g$$，**有效学习率是 $$\eta$$ 的 10 倍**；方向来回震荡时相邻项抵消，$$m$$ 很小。第九章的实验与此一致：SGD 最优学习率 0.3，Momentum 0.9 的最优学习率 0.03，差恰好 10 倍，结果相近（93.8% 与 93.9%）。
+展开 $$m_t = \sum_{j=0}^{t} \beta^j g_{t-j}$$：过去的梯度按 $$\beta^j$$ 衰减地加进来。梯度方向一致时，$$m$$ 累积到 $$g / (1 - \beta)$$——$$\beta = 0.9$$ 时是 $$10 g$$，**有效学习率是 $$\eta$$ 的 10 倍**；方向来回震荡时相邻项抵消，$$m$$ 很小。第九章的学习率扫描与此一致：SGD 最优学习率 1.0，Momentum 0.9 的最优学习率 0.1，差 10 倍，准确率相近（96.3% 与 96.2%）。
 
 PyTorch 的 `SGD(momentum=0.9)` 就是这个形式；有的实现写成 $$m_t = \beta m_{t-1} + (1 - \beta) g_t$$，此时不放大学习率，两者只差一个常数因子。Nesterov 动量在计算梯度前先按动量方向走一步（`nesterov=True`），理论上收敛更快，实践差别不大。
 
@@ -502,11 +504,21 @@ Adam 对每个参数用一个标量 $$1/\sqrt{v}$$ 做预处理，是"对角"的
 
 在系列的 NumPy 基座上加两个优化器类（约 40 行）：
 
-```python title='Adam / AdamW 的 step：偏差修正与两种 weight decay'
+```python title='Adam / AdamW：偏差修正与两种 weight decay'
 class Adam:
+    def __init__(self, params, lr, b1=0.9, b2=0.999, eps=1e-8,
+                 wd=0.0, decoupled=True, bias_correction=True):
+        self.params = params; self.lr = lr
+        self.b1, self.b2, self.eps = b1, b2, eps
+        self.wd = wd; self.decoupled = decoupled; self.bc = bias_correction
+        self.t = 0
+        self.m = [np.zeros_like(P) for P, _ in params]
+        self.v = [np.zeros_like(P) for P, _ in params]
+
     def step(self):
         self.t += 1
-        c1 = 1 - self.b1 ** self.t; c2 = 1 - self.b2 ** self.t        # 偏差修正
+        c1 = 1 - self.b1 ** self.t if self.bc else 1.0                # 偏差修正；关掉时除以 1
+        c2 = 1 - self.b2 ** self.t if self.bc else 1.0
         for (P, g), m, v in zip(self.params, self.m, self.v):
             if self.wd and not self.decoupled: g = g + self.wd * P     # L2：混进梯度
             m *= self.b1; m += (1 - self.b1) * g
@@ -519,9 +531,9 @@ class Adam:
 
 ### 2. 结果
 
-**优化器对比**（两层 MLP，1 个 epoch，每个优化器在三个学习率里取最好）：
+**优化器对比**（两层 MLP，输入按训练集逐像素标准化，1 个 epoch，每个优化器在三个学习率里取最好，准确率在测试集前 5,000 张上算）：
 
-| 优化器 | 最优 $$\eta$$ | 准确率 | 最后 50 步平均 loss | 状态大小 |
+| 优化器 | 网格内最好的 $$\eta$$ | 准确率 | 最后 50 步平均 loss | 状态大小 |
 |---|---|---|---|---|
 | SGD | 0.3 | 93.80% | 0.158 | 0 |
 | Momentum 0.9 | 0.03 | 93.94% | 0.143 | 795 KiB |
@@ -530,7 +542,9 @@ class Adam:
 
 Table: 优化器对比：最优学习率、准确率与状态大小
 
-把学习率扫描的整条曲线画出来（[`case_03_optimizers_mnist.py`](https://github.com/arganzheng/ai-learning-labs/blob/main/deep-learning-foundations/case_03_optimizers_mnist.py)，网格再宽一档）：
+这张表的网格是 SGD 0.03 / 0.1 / 0.3、Momentum 0.003 / 0.01 / 0.03、Adam 与 AdamW 3e-4 / 1e-3 / 3e-3。SGD 的 0.3 和 Momentum 的 0.03 都是网格里最大的学习率，真正的最优点可能更大；Adam 的 0.001 两侧都扫到了。下面把网格往上再扩一档。
+
+把学习率扫描的整条曲线画出来（[`case_03_optimizers_mnist.py`](https://github.com/arganzheng/ai-learning-labs/blob/main/deep-learning-foundations/case_03_optimizers_mnist.py)，网格再宽一档）。这组实验的输入只缩放到 $$[0, 1]$$、不做标准化，准确率在全部 10,000 张测试图上算，所以同一个配置的数字和上表不同：SGD $$\eta = 0.3$$ 上表是 93.80%，这里是 94.8%。
 
 ![左：四种优化器在各五个学习率下 1 个 epoch 后的测试准确率，SGD 最优 lr 1.0（96.3%）、Momentum 0.1（96.2%）、Adam / AdamW 0.003（96.6%），SGD lr 3 训坏到 11%；右：各自最优学习率下的 loss 曲线四条几乎重合](/img/in-post/dl-case-03-optimizers.svg)
 
@@ -542,6 +556,8 @@ Table: 优化器对比：最优学习率、准确率与状态大小
 | AdamW（$$\lambda = 0.1$$） | 同上 | 0.003 | 96.5% | 1590 KiB |
 
 Table: 学习率扫描：四种优化器各自的最优点
+
+这张表里四个最优点两侧都有扫过的学习率（SGD 的 3.0 训坏到 11.2%，Momentum 的 0.3 降到 95.4%，Adam 的 0.01 降到 95.6%），是网格内部的最优。下面的说明都以这张表为准。
 
 **说明**：
 
@@ -565,8 +581,8 @@ Table: 学习率扫描：四种优化器各自的最优点
 | 32 | 0.05 | 7500 | 0.049 | 96.12% |
 | 128 | 0.20 | 1875 | 0.048 | 96.06% |
 | 512 | 0.80 | 468 | 0.054 | 96.04% |
-| 2048 | 3.20 | 117 | NaN @ 32 | — |
-| 8192 | 12.8 | 29 | NaN @ 15 | — |
+| 2048 | 3.20 | 117 | NaN @ 33 | — |
+| 8192 | 12.8 | 29 | NaN @ 16 | — |
 
 Table: 线性 scaling 规则的完整数字
 
@@ -585,7 +601,7 @@ Table: 线性 scaling 规则的完整数字
 ## 十、本文小结
 
 - **SGD** 的 batch 梯度无偏、方差 $$\propto 1/B$$；由此得线性 scaling 规则（$$B$$ 乘 $$k$$、$$\eta$$ 乘 $$k$$），在临界 batch 之内成立（实测到 512），之外发散（2048）。Adam 下近似为 $$\sqrt{B}$$。
-- **Momentum** 是梯度的指数移动平均，有效学习率放大 $$1/(1-\beta)$$（实测 SGD 最优 0.3 对应 Momentum 0.03）；4 字节 / 参数。
+- **Momentum** 是梯度的指数移动平均，有效学习率放大 $$1/(1-\beta)$$（实测 SGD 最优 1.0 对应 Momentum 0.1）；4 字节 / 参数。
 - **Adam** 用 $$\hat m / \sqrt{\hat v}$$ 让每个参数的步长 $$\approx \eta$$、与梯度大小无关；偏差修正后第一步是 $$\eta \cdot \text{sign}(g)$$——满步长——这是大学习率下 warmup 几乎不能省的根本原因（第六章的表：小学习率时差别看不出）；$$\beta_2 = 0.95$$ 让 $$v$$ 20 步内跟上尺度变化；8 字节 / 参数，Llama-3-8B 64 GB。
 - **AdamW ≠ Adam + $$L_2$$**：$$L_2$$ 被 $$1/\sqrt{v}$$ 缩放，梯度小的参数被过度衰减（实测 $$\Vert W_1\Vert $$ 从 22.6 掉到 2.3，准确率 95.6% → 86.2%）；AdamW 的衰减均匀。LLM 里 weight decay 0.1 的作用是设定参数范数的平衡点、控制有效学习率。
 - **调度**：warmup 让 $$v$$ 先学到尺度（$$\eta = 10^{-2}$$ 无 warmup 时 loss 冲到 4.59，有则 1.26）；cosine 衰减到 10%；WSD 更灵活；衰减阶段是 loss 大幅下降的阶段；峰值 $$\eta$$ 随宽度减小，$$\mu$$P 把它做成规则。
