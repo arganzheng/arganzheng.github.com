@@ -1,0 +1,104 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "caption": "训练 rank 0 从 (name, tensor) 流里逐个拷进 send_buf（缓冲 A），直到下一个张量放不下：b0 填满。",
+   "code": "send_buf[offset : offset + tensor_meta.chunk_size] = cp.asarray(chunk)",
+   "show": [
+    "fill-A-0"
+   ]
+  },
+  {
+   "caption": "b0 填满（t = 2）：先 synchronize 让拷贝落地；这是第一桶，没有要等的广播，直接发起 b0 的异步广播（元数据走 ZMQ），推理 rank 收进缓冲 X。然后交换缓冲，b1 填进 B，与 b0 的广播同时进行。",
+   "code": "send_buf, recv_buf = recv_buf, send_buf",
+   "show": [
+    "send-A-0",
+    "recv-X-0",
+    "fill-B-1"
+   ],
+   "move": {
+    "send-A-0": "fill-A-0",
+    "recv-X-0": "fill-A-0"
+   }
+  },
+  {
+   "caption": "b1 在 t = 4 填满。发起它之前先等上一次广播：synchronize 等 GPU 上的拷贝与 b0 的广播 kernel，再 await 上一次 BroadcastOperation。b0 要传到 t = 5，B 带着满桶等 1 格。",
+   "code": "await broadcast_op.wait_for_complete()",
+   "show": [
+    "wait-B-1"
+   ]
+  },
+  {
+   "caption": "t = 5，b0 传完：发送侧发起 b1 的广播（B → Y），A 空出来填 b2。接收侧 synchronize 确认 b0 已落进 X，交换缓冲，先挂上 b1 的接收，再把 X 里的 b0 按 offset 切成张量交出去装载。传 b1、填 b2、装 b0 三件事同时进行。",
+   "code": "tensor = send_buf[tensor_meta.offset : tensor_meta.offset + tensor_meta.chunk_size]",
+   "show": [
+    "send-B-1",
+    "recv-Y-1",
+    "fill-A-2",
+    "load-X-0"
+   ],
+   "move": {
+    "send-B-1": "fill-B-1",
+    "recv-Y-1": "fill-B-1",
+    "load-X-0": "recv-X-0"
+   }
+  },
+  {
+   "caption": "b2 在 t = 7 填满，要等 b1 传完（t = 8）。接收侧装完 b0 也在等：b1 收完、synchronize 之后才交换，X 才能接 b2。",
+   "code": "metadata = await broadcast_op.wait_for_complete()",
+   "show": [
+    "wait-A-2",
+    "wait-X-2"
+   ]
+  },
+  {
+   "caption": "t = 8 起是稳态：传 b2（A → X）、填 b3（B）、装 b1（Y）。接收侧每次交换前都 synchronize，保证装载的非阻塞拷贝已经读完这块缓冲，下一次广播才写进来。",
+   "code": "torch.cuda.synchronize()  # sync non-blocking copy",
+   "show": [
+    "send-A-2",
+    "recv-X-2",
+    "fill-B-3",
+    "load-Y-1"
+   ],
+   "move": {
+    "send-A-2": "fill-A-2",
+    "recv-X-2": "fill-A-2",
+    "load-Y-1": "recv-Y-1"
+   }
+  },
+  {
+   "caption": "t = 10 到 14 同样的节奏换一块缓冲：b3 填满等 1 格，t = 11 发起 b3（B → Y），A 填 b4，X 装 b2。",
+   "code": "send_buf, recv_buf = recv_buf, send_buf",
+   "show": [
+    "wait-B-3",
+    "wait-Y-3",
+    "send-B-3",
+    "recv-Y-3",
+    "fill-A-4",
+    "load-X-2"
+   ],
+   "move": {
+    "send-B-3": "fill-B-3",
+    "recv-Y-3": "fill-B-3",
+    "load-X-2": "recv-X-2"
+   }
+  },
+  {
+   "caption": "b4 是最后一桶：流结束后同样先 synchronize、等 b3 传完，再以 is_last = True 发起 b4；wait_for_complete 只等到 kernel 入队，所以发送侧最后再 synchronize 一次才返回。接收侧装完 b3，收完 b4 再装 b4，t = 19 结束。",
+   "code": "torch.cuda.synchronize()",
+   "show": [
+    "wait-A-4",
+    "wait-X-4",
+    "send-A-4",
+    "recv-X-4",
+    "load-Y-3",
+    "load-X-4"
+   ],
+   "move": {
+    "send-A-4": "fill-A-4",
+    "recv-X-4": "fill-A-4",
+    "load-Y-3": "recv-Y-3"
+   }
+  }
+ ]
+}

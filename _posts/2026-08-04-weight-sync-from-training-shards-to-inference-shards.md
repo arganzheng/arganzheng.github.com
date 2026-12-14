@@ -410,7 +410,7 @@ NCCL 与 NIXL 在 verl 的基准里打平，原因就是都被这一个出口限
 4. worker 按 meta 从映射的 bucket 里切出张量，逐张量 `load_weights`（取自己的 TP 分片），回 ACK。
 5. 训练器收到 ACK，从 offset 0 装下一个 bucket；最后一桶带 `is_last=True`。
 
-66 GB 经 2048 MB 的桶是 33 轮往返，每轮的 IPC 打开与拷贝在同卡内几乎是显存带宽速度，整体约 1 秒。峰值显存是**一个 bucket** 加一个完整参数：接收侧 `rebuild_ipc` 映射的是发送侧那同一块显存，不另占一份。它与模型大小无关，这是分桶的意义。
+66 GB 经 2048 MB 的桶是 31 轮往返，每轮的 IPC 打开与拷贝在同卡内几乎是显存带宽速度，整体约 1 秒。峰值显存是**一个 bucket** 加一个完整参数：接收侧 `rebuild_ipc` 映射的是发送侧那同一块显存，不另占一份。它与模型大小无关，这是分桶的意义。
 
 这条路径不经网络、不经 CPU。它也是**所有跨机方式的最后一跳**：跨机传到推理节点上的某个 rank 后，同节点其他推理 rank 拿数据仍走 IPC 或 NVLink。
 
@@ -421,7 +421,7 @@ NCCL 与 NIXL 在 verl 的基准里打平，原因就是都被这一个出口限
 - **进程组是临时的**：每次同步 `init_process_group` → 广播 → `finalize`；因为推理实例集合变了（弹性、故障）就要重建，NCCL 建组是秒级的固定开销；
 - **与训练 / 推理各自的 NCCL 通信不能撞**：训练器的 FSDP 进程组、推理引擎的 TP 进程组、同步用的广播组，三套通信器共存于同一批卡；同步时训练器空闲（它刚更新完）、推理侧被 abort（第九章），所以不会同时发 collective——但如果异步形态下推理引擎正在 decode（TP all-reduce 在跑）又收到广播，两套通信器在同一张卡上争 SM（streaming multiprocessor，GPU 的流式多处理器） 与网卡，轻则慢、重则死锁（[《配置、可观测与排障》](/rl-post-training-configuration-observability-and-troubleshooting.html)的 hang 一类）；
 - **元数据走 ZMQ**：bucket 里有哪些张量、各自的 offset / shape / dtype，用 ZMQ pub-sub 单独发（`MasterMetadata`），NCCL 只传字节；
-- **`magic_recv` 缓冲**：接收侧用独立的 `magic_recv` 缓冲，广播完成后做一次 stream 同步，防止广播缓冲被复用导致权重损坏——bucket 复用与异步 NCCL 之间的竞争是这条路径的典型 bug。
+- **先同步再复用缓冲**：`wait_for_complete()` 只等到广播 kernel 入队，不等它跑完；所以接收侧每收完一桶，先 `torch.cuda.synchronize()` 再交出张量、交换双缓冲，发送侧发起下一次广播前、发完最后一桶后也各 `synchronize` 一次，防止广播缓冲被复用导致权重损坏——bucket 复用与异步 NCCL 之间的竞争是这条路径的典型 bug。
 
 ### 4. NIXL / Mooncake（点对点 + 环）
 
@@ -429,6 +429,7 @@ NVIDIA 的 NIXL（Dynamo 项目的传输库，底层 UCX / UCCL（伯克利开�
 
 - **不需要进程组**：加减实例只是改环的成员表，适合弹性 rollout 与故障恢复（一个实例挂了，环绕过它）；
 - **异构**：训练侧 H100、推理侧 H20 或别的卡，只要 RDMA 可达；
+- **缓冲复用靠完成信号**：verl 的 Mooncake 引擎里每个 rank 也是两块桶缓冲轮流用；下游 rank 用完一桶后，向上游写一个 4 字节的完成信号，写进上游专设的 `magic_recv` 槽（每块缓冲一个槽），不写进数据缓冲本身，避免这次写坏了缓冲里的数据；上游等到信号才复用那块缓冲；
 - **带宽相当**：基准里与 NCCL 打平（都被 rank 0 的出口限制）；真正的优势要多源发送才体现——每个训练 rank 直接写给需要它那片分片的推理 rank，MoE 的专家天然适合（第二章第 3 节）。
 
 MoonshotAI 的 **checkpoint-engine**（Kimi K2 的权重同步组件，verl 的 `kimi_ckpt_engine` 后端接的就是它）是这条路上做得最彻底的公开实现：训练侧先 offload 到 CPU pinned 内存，用 Mooncake 做 P2P 传到每个推理节点的一个 worker，再用 NCCL 在节点内广播；它的 README 给出的量级是 **1T 参数的模型在几千张 GPU 上约 20 秒**完成一次全量更新。设计要点是把"训练侧 offload"与"传输"流水化——训练器一边 offload 一边发，接收侧一边收一边加载——三段重叠。
@@ -441,17 +442,19 @@ MoonshotAI 的 **checkpoint-engine**（Kimi K2 的权重同步组件，verl 的 
 
 ### 1. 为什么分桶
 
-模型有几百到几千个参数张量，大小从几 KB（layernorm）到几 GB（专家堆叠）。逐张量发有两个问题：小张量的每次通信有固定开销（NCCL 一次 collective 几十微秒起，几千个就是几百毫秒）；大张量要一次性的完整缓冲。分桶把张量按顺序装进固定大小的缓冲（verl 默认 `update_weights_bucket_megabytes: 2048`），满了就发——每次发送的字节数恒定，通信次数 = 模型字节 / bucket 大小（16 GB 是 8 次，671 GB 约 330 次），峰值显存 = bucket 大小的常数倍。
+模型有几百到几千个参数张量，大小从几 KB（layernorm）到几 GB（专家堆叠）。逐张量发有两个问题：小张量的每次通信有固定开销（NCCL 一次 collective 几十微秒起，几千个就是几百毫秒）；大张量要一次性的完整缓冲。分桶把张量按顺序装进固定大小的缓冲（verl 默认 `update_weights_bucket_megabytes: 2048`），满了就发——每次发送的字节数恒定，通信次数 = 模型字节 / bucket 大小（16 GB 是 8 次，671 GB 约 313 次），峰值显存 = bucket 大小的常数倍。
 
 比 bucket 还大的单个张量（MoE 的专家堆叠可能几 GB）单独走：`_direct_send_large_weight`，或者在 `split_weight_chunks` 里切成多块、接收侧 `merge_weight_chunks` 拼回（`TensorMeta` 里的 `chunk_offset / chunk_size` 就是为此）。
 
 ### 2. 三步流水
 
-一个 bucket 的生命周期有三步——**填**（gather 张量、拷进 bucket）、**传**（NCCL / RDMA）、**装**（接收侧切出张量、`load_weights`）——三步各在不同的硬件上（NVLink + 显存拷贝、网卡、显存拷贝 + 可能的 dtype 转换），可以重叠。verl 的 NCCL 引擎用**双缓冲**：`send_buf` 填满 → 发起异步广播 → 换到 `recv_buf` 继续填 → 填满前等上一个广播完成。稳态下传输与填充重叠，同步时间 ≈ max(填, 传, 装)。
+一个 bucket 的生命周期有三步——**填**（gather 张量、拷进 bucket）、**传**（NCCL / RDMA）、**装**（接收侧切出张量、`load_weights`）——三步各在不同的硬件上（NVLink + 显存拷贝、网卡、显存拷贝 + 可能的 dtype 转换），可以重叠。verl 的 NCCL 引擎用**双缓冲**：`send_buf` 填满 → 发起异步广播 → 换到 `recv_buf` 继续填 → 填满后、发起这次广播前，先 `synchronize` 并等上一个广播完成。稳态下传输与填充重叠，同步时间 ≈ max(填, 传, 装)。
 
 ![双缓冲下的填、传、装（示意，不按比例）](/img/in-post/weight-sync-bucket-double-buffer-pipeline.svg)
 
 两块缓冲轮流用：b0 填完开始传，b1 填进另一块；"传"比"填"慢时，b2 要等 b0 传完、那块缓冲空出来才能开始填（虚线框）。于是"传"一行首尾相接、没有空档——它是瓶颈，整次同步的时间约等于传的总时间；"填"与"装"都藏在它下面。
+
+{% include anim.html name="weight-sync-from-training-shards-to-inference-shards-double-buffer-steps" title="NCCL 引擎双缓冲下填、传、装与缓冲轮换的逐步演示（缩小为 5 个桶）" %}
 
 重叠的前提是三步的速度接近；671B 场景下"填"含 TP all-gather（NVLink，快）、"传"是 IB（慢）、"装"含 FP8 反量化或 MLA 吸收（GPU kernel，中）——瓶颈在传，另外两步被它遮住。
 
@@ -503,10 +506,10 @@ RL 一步的学习率小（$$10^{-6}$$ 量级），一步之后**多数参数的
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 300, "padding": 8}}}%%
-%% 图：delta_sharded 权重同步：每个训练 rank 与 CPU 快照逐字节比较，只 gather 变化对，广播给推理 worker 原地覆盖
+%% 图：delta_sharded 权重同步：每个训练 rank 与 CPU 快照按整数位逐元素比较，只 gather 变化对，广播给推理 worker 原地覆盖
 flowchart LR
     subgraph T[每个训练 rank（FSDP Shard0）]
-        A["<b>本 rank 的分片</b><br/>bf16"] --> B["与 CPU 快照逐字节比较"]
+        A["<b>本 rank 的分片</b><br/>bf16"] --> B["与 CPU 快照按整数位逐元素比较"]
         B --> C["<b>变化的 position, value</b><br/>换算成 HF 完整坐标"]
         B --> D[刷新快照]
     end
@@ -520,7 +523,7 @@ flowchart LR
 - **首次是全量种子**：第一次同步走普通的全量路径（values-only），发完之后再由 `prime_delta_snapshots()` 用各 rank 的当前分片建立快照；之后每步都是稀疏的。
 - **推理侧原地覆盖**：SGLang 的 `--custom-weight-loader` 钩子挂一个 verl 提供的 loader（`verl.workers.rollout.sglang_rollout.delta_loader.apply_delta`），校验每个 bucket 的校验和、把稀疏 delta 变成 NaN 掩码的稠密张量、只覆盖非 NaN 位置；接收侧峰值是一个 bucket，与模型大小无关。
 
-![delta_sharded 的分片、快照、变化对与 NaN 掩码张量](/img/in-post/weight-sync-delta-pairs.svg)
+{% include anim.html name="weight-sync-from-training-shards-to-inference-shards-delta-steps" title="delta_sharded 一次增量同步的逐步演示（缩小为 [4, 3] 参数、两个 rank）" %}
 
 **说明**：
 

@@ -1,0 +1,228 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "caption": "两个 rank 各自把 GPU 上的分片和 CPU 快照按整数位逐元素比较（bf16 当 int16 看），没有阈值：rank 0 只有分片内下标 2 不同，rank 1 是 1 和 4。values 取 local 在这些下标上的值：b2；b7、b10。",
+   "code": "mask = local_new.view(int_dtype) != local_snap.view(int_dtype)",
+   "show": [
+    "lb-li0",
+    "li0-0",
+    "nt-li0",
+    "lb-lv0",
+    "lv0-0",
+    "nt-lv0",
+    "lb-li1",
+    "li1-0",
+    "li1-1",
+    "nt-li1",
+    "lb-lv1",
+    "lv1-0",
+    "lv1-1",
+    "nt-lv1"
+   ],
+   "move": {
+    "lv0-0": "lo0-2",
+    "lv1-0": "lo1-1",
+    "lv1-1": "lo1-4"
+   },
+   "merge": {
+    "li0-0": [
+     "sn0-2",
+     "lo0-2"
+    ],
+    "li1-0": [
+     "sn1-1",
+     "lo1-1"
+    ],
+    "li1-1": [
+     "sn1-4",
+     "lo1-4"
+    ]
+   }
+  },
+  {
+   "caption": "比较完立刻用本步的分片整段覆盖快照（非阻塞拷回 CPU），下一步就和 b2、b7、b10 比。每个 rank 的快照只有自己那片，整个作业一直留着。",
+   "code": "snap.copy_(local, non_blocking=True)",
+   "show": [
+    "lb-ns0",
+    "ns0-0",
+    "ns0-1",
+    "ns0-2",
+    "ns0-3",
+    "ns0-4",
+    "ns0-5",
+    "lb-ns1",
+    "ns1-0",
+    "ns1-1",
+    "ns1-2",
+    "ns1-3",
+    "ns1-4",
+    "ns1-5"
+   ],
+   "move": {
+    "ns0-0": "lo0-0",
+    "ns0-1": "lo0-1",
+    "ns0-2": "lo0-2",
+    "ns0-3": "lo0-3",
+    "ns0-4": "lo0-4",
+    "ns0-5": "lo0-5",
+    "ns1-0": "lo1-0",
+    "ns1-1": "lo1-1",
+    "ns1-2": "lo1-2",
+    "ns1-3": "lo1-3",
+    "ns1-4": "lo1-4",
+    "ns1-5": "lo1-5"
+   }
+  },
+  {
+   "caption": "分片内下标换成完整参数展平后的位置：Shard(0) 的分片展平后是连续一段，加起点 offset 就行（rank 0 加 0 得 2，rank 1 加 6 得 7、10），转成 int32。counts 记每个参数变了几个：[1] 与 [2]。这一步不通信。",
+   "code": "return lidx + off if off else lidx",
+   "show": [
+    "lb-gi0",
+    "gi0-0",
+    "nt-gi0",
+    "lb-gi1",
+    "gi1-0",
+    "gi1-1",
+    "nt-gi1"
+   ],
+   "merge": {
+    "gi0-0": [
+     "li0-0"
+    ],
+    "gi1-0": [
+     "li1-0"
+    ],
+    "gi1-1": [
+     "li1-1"
+    ]
+   }
+  },
+  {
+   "caption": "稀疏 gather：先 all_gather 各 rank 的 counts 得到 [[1], [2]]，两个 rank 把 idx、val 补齐到 2 个再 gather 到 rank 0；rank 0 按 counts 切掉补齐的部分、按 rank 顺序拼成 positions [2, 7, 10] 与 values [b2, b7, b10]。只有变化对过网。",
+   "code": "dist.gather(idx_pad, idx_list, dst=dst, group=group)",
+   "show": [
+    "ar-gather",
+    "fl-pos",
+    "fl-val"
+   ],
+   "merge": {
+    "fl-pos": [
+     "gi0-0",
+     "gi1-0",
+     "gi1-1"
+    ],
+    "fl-val": [
+     "lv0-0",
+     "lv1-0",
+     "lv1-1"
+    ]
+   },
+   "fx": [
+    "ar-gather"
+   ]
+  },
+  {
+   "caption": "rank 0 组装 DeltaFlush：positions 按 int32 存、当 12 字节看，values 6 字节；DeltaParam 记下 w 在两段里的范围（pos 0–12 字节，val 0–3 个元素）；两段各算一个哈希再异或成 checksum。",
+   "code": "cks = _checksum(positions_u8, values_gpu)",
+   "show": [
+    "fl-bytes",
+    "fl-cks",
+    "fl-dp"
+   ],
+   "merge": {
+    "fl-cks": [
+     "fl-pos",
+     "fl-val"
+    ]
+   }
+  },
+  {
+   "caption": "DeltaParam 列表与 checksum 经 ZMQ 发出，两段字节各做一次 NCCL 广播；推理 worker 收到 __positions__、__values__ 与 __delta_spec__。",
+   "code": "collective.broadcast(pos_cp, src_rank=0, group_name=self.group_name)",
+   "show": [
+    "ar-bcast",
+    "rx-pos",
+    "rx-val",
+    "rx-spec"
+   ],
+   "move": {
+    "rx-pos": "fl-pos",
+    "rx-val": "fl-val"
+   },
+   "merge": {
+    "rx-spec": [
+     "fl-dp",
+     "fl-cks"
+    ]
+   },
+   "fx": [
+    "ar-bcast"
+   ]
+  },
+  {
+   "caption": "apply_delta 先对收到的两段重算 checksum，与 spec 里的比较；不相等就抛错，一个权重都不写。",
+   "code": "if got != int(spec[\"checksum\"]):",
+   "show": [
+    "rx-ok"
+   ],
+   "merge": {
+    "rx-ok": [
+     "rx-pos",
+     "rx-val",
+     "rx-spec"
+    ]
+   }
+  },
+  {
+   "caption": "_decode_one 按 shape [4, 3] 建一个 12 个元素、全是 NaN 的张量，把 values 按 positions 写进 2、7、10。",
+   "code": "flat.index_copy_(0, idx, vals.to(dtype))",
+   "show": [
+    "lb-flat",
+    "flat-nan",
+    "fl2",
+    "fl7",
+    "fl10",
+    "nt-flat"
+   ],
+   "merge": {
+    "fl2": [
+     "rx-pos",
+     "rx-val"
+    ],
+    "fl7": [
+     "rx-pos",
+     "rx-val"
+    ],
+    "fl10": [
+     "rx-pos",
+     "rx-val"
+    ]
+   }
+  },
+  {
+   "caption": "交给 SGLang 的 load_weights：copy_ 被临时替换成「NaN 处保留原值」，所以只有 2、7、10 被改写成 b2、b7、b10，其余 9 个不动。",
+   "code": "return orig_copy(self, torch.where(torch.isnan(cast), self, cast))",
+   "show": [
+    "af-same",
+    "af2",
+    "af7",
+    "af10"
+   ],
+   "merge": {
+    "af2": [
+     "fl2",
+     "bf2"
+    ],
+    "af7": [
+     "fl7",
+     "bf7"
+    ],
+    "af10": [
+     "fl10",
+     "bf10"
+    ]
+   }
+  }
+ ]
+}

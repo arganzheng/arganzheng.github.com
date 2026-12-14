@@ -404,6 +404,26 @@ flowchart LR
 
 <!-- v -->
 
+### 双缓冲：填、传、装轮流用两块缓冲
+
+![NCCL 引擎的双缓冲：发送侧 A / B、接收侧 X / Y 上填、传、装轮换，传首尾相接](/img/in-post/weight-sync-from-training-shards-to-inference-shards-double-buffer-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /weight-sync-from-training-shards-to-inference-shards.html 五.2，原文里这张图可以逐步播放。5 个桶，填 2 格、传 3 格、装 2 格：b0 填满（t = 2）后 synchronize、发起广播、交换缓冲，b1 填进 B；之后每个桶填满都要先等上一次广播完成才发起，所以传 b0–b4 从 t = 2 到 17 首尾相接，整次到 t = 19。接收侧收完一桶先 synchronize 再交出张量、交换缓冲，装 b(k) 与收 b(k+1) 重叠。真实每桶 2048 MB，66 GB 是 31 个桶。
+</aside>
+
+<!-- v -->
+
+### 增量同步：比较、gather、NaN 掩码覆盖
+
+![delta_sharded 一次增量同步：两个 rank 按整数位比较出 2、7、10，稀疏 gather 成一个 DeltaFlush，推理侧校验后用 NaN 掩码张量只覆盖三个位置](/img/in-post/weight-sync-from-training-shards-to-inference-shards-delta-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /weight-sync-from-training-shards-to-inference-shards.html 七.2，原文里这张图可以逐步播放。参数 [4, 3]，两个 rank 各持两行，offset 0 与 6：按整数位比较得 lidx [2] 与 [1, 4]，随即用本步分片刷新快照，加 offset 得 2 与 7、10；counts [1] 与 [2]，补齐到 2 个再 gather 到 rank 0，拼成 positions [2, 7, 10]（12 字节）、values [b2, b7, b10]（6 字节）加 checksum；NCCL 广播后推理侧先校验 checksum，再建 12 个元素的 NaN 掩码张量，torch.where 只改写 2、7、10。
+</aside>
+
+<!-- v -->
+
 
 ### 常见误区
 
