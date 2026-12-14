@@ -307,7 +307,7 @@ Table: 8B 推理场景的 MFU 损失分解
 | 在飞的 prompt（pending / running） | TransferQueue 标签 + 推理引擎 | verl 存标签、恢复时重发 | 重发 = 用新权重重生成 → 这些样本 staleness 归零，reward 曲线出现断点 |
 | 推理引擎里正在生成的请求 | vLLM 调度器 | 不存 | 同上 |
 | 各实例的权重版本 | server | 随重启重同步 | — |
-| 策略版本表（部分 rollout 每段的版本） | 样本元数据 | 随样本 | — |
+| 策略版本（每条样本的 `min_global_steps` / `max_global_steps`） | 样本元数据 | 随样本 | — |
 | 沙箱状态（容器里的文件系统） | 沙箱集群 | 不存 | 在飞轨迹全部作废，重发从第一轮开始 |
 
 Table: 训练状态之外

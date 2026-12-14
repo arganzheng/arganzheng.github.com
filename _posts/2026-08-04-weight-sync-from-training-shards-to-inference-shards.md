@@ -354,7 +354,7 @@ Table: verl checkpoint engine 的七个后端与它们走的链路
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 200}}}%%
-%% 图：跨机权重同步的三种拓扑：NCCL 一对多广播、NIXL / Mooncake 的环形单边写、checkpoint-engine 的 CPU 中转 + 节点内广播
+%% 图：跨机权重同步的三种拓扑：NCCL 一对多广播、NIXL / Mooncake 的环形单边读、checkpoint-engine 的 CPU 中转 + 节点内广播
 flowchart TB
     subgraph B["NCCL 广播（nccl）"]
         direction LR
@@ -370,7 +370,7 @@ flowchart TB
         R1["推理 rank 1"]
         R2["推理 rank 2"]
         R3["推理 rank …"]
-        R0 -- "RDMA 单边写" --> R1 --> R2 --> R3
+        R0 -- "RDMA 单边读（下游拉取）" --> R1 --> R2 --> R3
     end
     subgraph K["CPU 中转（kimi_ckpt_engine）"]
         direction LR
@@ -425,7 +425,7 @@ NCCL 与 NIXL 在 verl 的基准里打平，原因就是都被这一个出口限
 
 ### 4. NIXL / Mooncake（点对点 + 环）
 
-NVIDIA 的 NIXL（Dynamo 项目的传输库，底层 UCX / UCCL（伯克利开源的 GPU 通信库） / Mooncake）与 Mooncake Transfer Engine 提供 RDMA 的**单边写**：发送方把 bucket 直接写进接收方注册好的显存，不需要接收方参与 collective。verl 的两个引擎用它做"all-gather + 环形点对点"：训练 rank 0 gather 出 bucket → 写给第一个推理 rank → 它写给下一个 → 环。相比 NCCL 广播：
+NVIDIA 的 NIXL（Dynamo 项目的传输库，底层 UCX / UCCL（伯克利开源的 GPU 通信库） / Mooncake）与 Mooncake Transfer Engine 提供 RDMA 的**单边读写**：一方直接读写另一方注册好的显存，不需要对方参与 collective。verl 的两个引擎用的是单边读，做"all-gather + 环形点对点"：训练 rank 0 gather 出 bucket → 第一个推理 rank 从它的注册显存里读走 → 下一个推理 rank 再从上一个读 → 环。相比 NCCL 广播：
 
 - **不需要进程组**：加减实例只是改环的成员表，适合弹性 rollout 与故障恢复（一个实例挂了，环绕过它）；
 - **异构**：训练侧 H100、推理侧 H20 或别的卡，只要 RDMA 可达；

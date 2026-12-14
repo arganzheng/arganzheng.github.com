@@ -519,7 +519,7 @@ v1 里 `batch` 是 `KVBatchMeta`（`ReplayBuffer.sample()` 返回，`verl/traine
   - send_weights：split_weight_chunks 切大张量 → 双缓冲 bucket → BroadcastOperation（异步线程里 broadcast）→ 换缓冲
   - receive_weights：_receive_weight_chunks 收 bucket + 元数据 → merge_weight_chunks 拼回 → yield (name, tensor)
 - **NIXLCheckpointEngine / MooncakeCheckpointEngine**
-  - 同样的 send / receive 接口；传输换成注册显存 + RDMA 单边写；拓扑是环，成员表可动态改
+  - 同样的 send / receive 接口；传输换成注册显存 + RDMA 单边读（下游从上游拉取）；拓扑是环，成员表可动态改
 - **DeltaCheckpointEngine（delta_checkpoint_engine.py + delta_sync/）**
   - send_weights(engine)：首次 seed 走 engine.get_per_tensor_param 的全量；之后 engine.get_per_tensor_param_delta_shard → 稀疏 gather → bucket → 广播
   - receive：稀疏负载 → SGLang custom_weight_loader（delta_loader.apply_delta）原地覆盖
