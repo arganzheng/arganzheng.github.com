@@ -182,6 +182,10 @@ GIL 并非始终被持有。以下操作通常会释放 GIL：
 - 许多 C 扩展的长计算路径（是否释放取决于具体操作与实现）；
 - 数据库驱动的等待操作。
 
+两个都在跑纯 Python 的线程之间也会交接 GIL，按切换间隔来：默认 5 ms（`sys.getswitchinterval()` 返回 0.005，可以用 `sys.setswitchinterval()` 调整）。等 GIL 的线程限时等一个间隔，到时还没等到，就置一个「请求释放」的标志；持有 GIL 的线程在下一个检查点（循环回跳、函数调用等）看到标志才交出。上面列的 I/O 操作不等请求，进系统调用之前就主动释放（CPython 3.12.12 `Python/ceval_gil.c` 的 `take_gil` / `drop_gil`）。
+
+{% include anim.html name="python-concurrency-asynchrony-and-task-collaboration-gil-handoff-steps" title="两个线程交接 GIL 的逐步演示（32 个线程缩小为 2 个）" %}
+
 这就是为什么线程仍然能有效加速 I/O 密集型任务：当一个线程在等待网络响应时，GIL 被释放，其他线程可以继续执行 Python 代码。
 
 对应 Java：这个"释放 GIL"的动作，在 Java 21+ 的虚拟线程里有一个形似而神不同的对应物——**unmount（卸载）**。虚拟线程执行阻塞 I/O 时会从载体平台线程上卸载，让出载体给别的虚拟线程。区别在于：
@@ -916,12 +920,12 @@ result = await client.get(url)
 
 抽象后的流程可以表示为：
 
-- **事件循环**
-  - 检查已完成的定时器
-  - 检查已完成的 Future
-  - 轮询网络 I/O
-  - 恢复可继续执行的协程
-  - 执行协程直到真正挂起或结束
+- **事件循环**（每一轮）
+  - 轮询网络 I/O，就绪 socket 的回调放进就绪队列
+  - 到期的定时器放进就绪队列
+  - 依次执行就绪队列里的回调：恢复可继续执行的协程，执行到真正挂起或结束
+
+Future 完成时没有单独的检查步骤：`set_result` 只是把「恢复等它的 Task」这个回调排进就绪队列，下一轮执行。
 
 把前面的请求协程 `fetch` 放进循环，关键不是“看见 await 就切换”，而是**等待的结果是否已经就绪**。结果未就绪时，Task 保存挂起位置，事件循环才有机会运行别的任务：
 
@@ -946,6 +950,9 @@ flowchart TB
 - `await` 一个已完成的 Future 可以直接继续，不保证让出；`await asyncio.sleep(0)` 才是明确让出一次的常用写法。
 - 如果协程同步执行 `time.sleep(5)`，事件循环这 5 秒无法处理就绪回调；即使响应早已到达，其他请求仍只能等。
 
+上图是单个 Task 的状态转换。`fetch_all` 的两个请求同时在循环里时，就绪队列 `_ready`、selector 与 Future 之间按 `BaseEventLoop._run_once` 一轮一轮交接（CPython 3.12.12 `Lib/asyncio`）。
+
+{% include anim.html name="python-concurrency-asynchrony-and-task-collaboration-run-once-steps" title="两个 fetch Task 在 _run_once 各轮里挂起与恢复的逐步演示（缩小为 2 个 URL）" %}
 
 对应 Java：这套模型 Java 程序员其实很熟悉，它就是 **Netty 的 EventLoop**。`uvicorn`（Python 最主流的 ASGI 服务器）默认用 `uvloop`——基于 libuv 的事件循环实现，和 Netty 基于 epoll/kqueue 是同一层抽象。
 
@@ -987,7 +994,7 @@ import asyncio
 asyncio.run(main(), debug=True)
 ```
 
-debug 模式会对执行超过 100ms 的回调打 `Executing <Handle...> took 0.5 seconds` 警告，阈值可以用 `loop.slow_callback_duration` 调整。
+debug 模式会对执行超过 100ms 的回调打 `Executing <Handle...> took 0.500 seconds` 警告，阈值可以用 `loop.slow_callback_duration` 调整。
 
 对应 Java：同一类问题有三种成熟工具，Python 侧目前都没有等价物：
 
@@ -1937,13 +1944,13 @@ async def preprocess_async(
 | 工作类型 | 放在哪 | 桥 | 取消语义 |
 | :--- | :--- | :--- | :--- |
 | 原生异步 I/O | 事件循环 | 不需要 | 协作式，`CancelledError` |
-| 只有同步接口的 I/O | 线程池 | `asyncio.to_thread()` | 取消 `asyncio.Future` 不会停止线程里的调用（3.5 节） |
+| 只有同步接口的 I/O | 线程池 | `asyncio.to_thread()` | 取消 `asyncio.Future` 停不掉线程里已在运行的调用，只能取消还在排队的（3.5 节） |
 | 纯 Python CPU 计算 | 进程池 | `loop.run_in_executor(pool, fn)` | 同上，且要考虑序列化成本（4.2 节） |
 | GPU 推理 | 专用线程 | `run_in_executor(infer_pool, fn)` | 6.3 节 |
 
 Table: 三种工作类型在事件循环桥上的角色
 
-注意第三列的取消语义：`await asyncio.to_thread(...)` 被取消时，协程侧立刻收到 `CancelledError`，但线程池里的同步调用**继续跑到结束**。桥能把阻塞调用挪出事件循环，不能赋予它可取消性——那是执行模型决定的。
+注意最后一列的取消语义：`await asyncio.to_thread(...)` 被取消时，协程侧立刻收到 `CancelledError`，但线程池里已经开始的同步调用**继续跑到结束**；还在执行器队列里排队、没开始的调用会被一并取消，不再执行。桥能把阻塞调用挪出事件循环，不能赋予它可取消性——那是执行模型决定的。
 
 
 ## 六、AI-Infra 组合模式：三种模型一起用

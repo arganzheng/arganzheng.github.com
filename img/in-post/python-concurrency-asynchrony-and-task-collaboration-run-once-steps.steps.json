@@ -1,0 +1,155 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "caption": "asyncio.run 把 fetch_all 包成 Task M，第 1 轮 _ready 里只有 M.__step。_ready 非空，select 的 timeout 是 0，不等待。M 运行到 gather：两个 fetch 协程被包成 Task A、B，M 在 gather 返回的 outer 上挂起。",
+   "code": "result = coro.send(None)",
+   "show": [
+    "l-1",
+    "r1-c1",
+    "r1-c2",
+    "r1-c3-0"
+   ]
+  },
+  {
+   "caption": "Task.__init__ 里 call_soon(self.__step)：A、B 的第一步排进 _ready，但这一轮开始时只取了 1 个（ntodo），它们留到第 2 轮。",
+   "code": "self._loop.call_soon(self.__step, context=self._context)",
+   "show": [
+    "r1-c4-0",
+    "r1-c4-1"
+   ],
+   "merge": {
+    "r1-c4-0": [
+     "r1-c3-0"
+    ],
+    "r1-c4-1": [
+     "r1-c3-0"
+    ]
+   }
+  },
+  {
+   "caption": "第 2 轮执行 A.__step：client.get 走到读响应，等待的 Future fA 还没完成，Future.__await__ 把它 yield 给 Task，A 在 fA 上挂起。",
+   "code": "yield self  # This tells Task to wait for completion.",
+   "show": [
+    "l-2",
+    "r2-c1",
+    "r2-c2",
+    "r2-c3-0"
+   ],
+   "move": {
+    "r2-c3-0": "r1-c4-0"
+   }
+  },
+  {
+   "caption": "B 同理在 fB 上挂起。Task 把自己的 __wakeup 挂成 fA、fB 的完成回调，记下 _fut_waiter。这一轮执行完 _ready 为空，等待交给 selector 里 fd A、fd B 的读回调。",
+   "code": "self._fut_waiter = result",
+   "show": [
+    "r2-c3-1",
+    "r2-c4-0"
+   ],
+   "move": {
+    "r2-c3-1": "r1-c4-1"
+   }
+  },
+  {
+   "caption": "第 3 轮 _ready 为空，timeout 取 _scheduled 堆顶（httpx 10 s 读超时的定时器）到现在的距离，select 阻塞。30 ms 时 fd B 可读，_process_events 把 B 的读回调加进 _ready；10 s 定时器没到期，② 什么也不加。",
+   "code": "event_list = self._selector.select(timeout)",
+   "show": [
+    "l-3",
+    "r3-c1",
+    "r3-c2"
+   ]
+  },
+  {
+   "caption": "③ 执行 B 的读回调（asyncio 传输层 _read_ready）：recv 读出数据交给协议对象，协议对象完成 B 在等的 fB。",
+   "code": "data = self._sock.recv(self.max_size)",
+   "show": [
+    "r3-c3-0"
+   ],
+   "move": {
+    "r3-c3-0": "r3-c1"
+   }
+  },
+  {
+   "caption": "fB 完成时不直接恢复 B，只把完成回调 B.__wakeup call_soon 进 _ready，排到下一轮。",
+   "code": "self._loop.call_soon(callback, self, context=ctx)",
+   "show": [
+    "r3-c4-0"
+   ],
+   "merge": {
+    "r3-c4-0": [
+     "r3-c3-0"
+    ]
+   }
+  },
+  {
+   "caption": "第 4 轮：_ready 非空，select(0) 不等待，正好拿到 31 ms 到达的 fd A，A 的读回调排在 B.__wakeup 后面。B.__wakeup 调 __step，协程从 await 处继续：raise_for_status、return，Task B 完成，gather 挂在 B 上的 _done_callback 排进下一轮。",
+   "code": "super().set_result(exc.value)",
+   "show": [
+    "l-4",
+    "r4-c1",
+    "r4-c2",
+    "r4-c3-0",
+    "r4-c4-0"
+   ],
+   "move": {
+    "r4-c3-0": "r3-c4-0"
+   }
+  },
+  {
+   "caption": "同一轮接着执行 A 的读回调：fA 完成，A.__wakeup 排进下一轮。一轮里交替推进两个请求，靠的就是 _ready 里回调的顺序。",
+   "code": "self._protocol.data_received(data)",
+   "show": [
+    "r4-c3-1",
+    "r4-c4-1"
+   ],
+   "move": {
+    "r4-c3-1": "r4-c1"
+   }
+  },
+  {
+   "caption": "第 5 轮：gather 的回调数到 1 个完成，还不够 2 个；A.__wakeup 恢复 A，Task A 完成，又一个 _done_callback 排进下一轮。",
+   "code": "nfinished += 1",
+   "show": [
+    "l-5",
+    "r5-c1",
+    "r5-c2",
+    "r5-c3-0",
+    "r5-c3-1",
+    "r5-c4-0"
+   ],
+   "move": {
+    "r5-c3-0": "r4-c4-0",
+    "r5-c3-1": "r4-c4-1"
+   }
+  },
+  {
+   "caption": "第 6 轮：nfinished = 2，gather 按传入顺序收集结果 [A, B]（与完成顺序 B、A 无关），outer.set_result 把 M.__wakeup 排进下一轮。",
+   "code": "outer.set_result(results)",
+   "show": [
+    "l-6",
+    "r6-c1",
+    "r6-c2",
+    "r6-c3-0",
+    "r6-c4-0"
+   ],
+   "move": {
+    "r6-c3-0": "r5-c4-0"
+   }
+  },
+  {
+   "caption": "第 7 轮：M 从 await gather 处恢复，fetch_all 返回两个响应正文；Task M 完成后 run_until_complete 的回调停止循环。若任何一步里写了 time.sleep(5)，③ 卡在那一步 5 s，①、② 都没人执行，已到达的 fd 也没人处理。",
+   "code": "self.__step()",
+   "show": [
+    "l-7",
+    "r7-c1",
+    "r7-c2",
+    "r7-c3-0",
+    "r7-c4-0"
+   ],
+   "move": {
+    "r7-c3-0": "r6-c4-0"
+   }
+  }
+ ]
+}

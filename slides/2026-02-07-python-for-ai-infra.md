@@ -281,6 +281,26 @@ flowchart TB
 
 <!-- v -->
 
+### GIL 交接：5 ms 超时请求，I/O 主动释放
+
+![T1、T2 两个线程交接 GIL 的 11 个事件](/img/in-post/python-concurrency-asynchrony-and-task-collaboration-gil-handoff-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /python-concurrency-asynchrony-and-task-collaboration.html 二.4，原文里这张图可以逐步播放。32 个 tokenize 线程缩成 T1、T2：T2 在 `take_gil` 里限时等 5000 µs（`sys.getswitchinterval()` = 0.005），超时且 switch_number 没变就 `SET_GIL_DROP_REQUEST`（同时置 eval_breaker）；T1 在循环回跳的 `CHECK_EVAL_BREAKER` 处进 `_Py_HandlePending` → `drop_gil`，FORCE_SWITCHING 下等 T2 接手（n + 1）后才回头 `take_gil`；10 ms 角色互换（n + 2）。12 ms T1 调 `socket.recv`，`Py_BEGIN_ALLOW_THREADS` 主动放 GIL，T2 没等满 5 ms 就接手（n + 3）；20 ms recv 返回，T1 重新排队。源码 CPython v3.12.12 `Python/ceval_gil.c`。
+</aside>
+
+<!-- v -->
+
+### 事件循环一轮：select → 到期定时器 → 执行 _ready
+
+![两个 fetch Task 经过 7 轮 _run_once 的挂起与恢复](/img/in-post/python-concurrency-asynchrony-and-task-collaboration-run-once-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /python-concurrency-asynchrony-and-task-collaboration.html 五.2，原文里这张图可以逐步播放。fetch_all([A, B])，B 30 ms、A 31 ms 响应：第 1 轮 M.__step 建 Task A、B（call_soon 排到下一轮）；第 2 轮 A、B 读未就绪，`Future.__await__` yield，分别挂在 fA、fB 上；第 3 轮 `_ready` 空，select 阻塞到 fd B 可读，读回调完成 fB，B.__wakeup 排到下一轮；第 4 轮 select(0) 拿到 fd A，B 完成、A 的读回调完成 fA；第 5、6 轮 gather 的 `_done_callback` 数到 2，`outer.set_result`；第 7 轮 M 恢复。Future 完成不单独检查，只是 call_soon 一个回调。源码 CPython v3.12.12 `Lib/asyncio/base_events.py` `_run_once`。
+</aside>
+
+<!-- v -->
+
 ### 数字与陷阱
 
 | 量 | 数 |
