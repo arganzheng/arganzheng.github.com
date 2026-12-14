@@ -1,0 +1,112 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "caption": "FLUX，第 0 层的 pre_hook（i == 0）：prepare_for_next_req 在拷贝 stream 上发起第 0 层的拷贝（0–16 ms），拷完 record 一个 Event；计算 stream 上 wait_event 等这个 Event，0–16 ms 只能等。第 0 层占层槽位 A。",
+   "code": "self.prepare_for_next_req(non_blocking=False)",
+   "show": [
+    "f-c0",
+    "f-s0",
+    "f-w0"
+   ]
+  },
+  {
+   "caption": "同一个 pre_hook 里 i % P == 0，预取 i + 1 = 第 1 层：拷贝 stream 先 wait_stream 计算 stream，再拷第 1 层（16–32 ms），占槽位 B。16 ms 第 0 层的 Event 到了，计算 stream 算第 0 层，16–18.7 ms。",
+   "code": "for j in range(i + self.prefetch_size, i + 2 * self.prefetch_size):",
+   "show": [
+    "f-k0",
+    "f-c1",
+    "f-s1"
+   ]
+  },
+  {
+   "caption": "第 0 层算完，post_hook 调 release_layer(0)，槽位 A 空出来。第 1 层的 pre_hook 先 wait_event 等第 1 层：它要到 32 ms 才拷完，计算 stream 18.7–32 ms 空等 13.3 ms。",
+   "code": "self.release_layer(i)",
+   "show": [
+    "f-w1"
+   ]
+  },
+  {
+   "caption": "第 1、2 层同样：每层的 pre_hook 先等本层的 Event，再发下一层的拷贝。拷贝 stream 一刻不停（16 ms 一层），计算 stream 每 16 ms 只忙 2.7 ms；第 2 层复用槽位 A，卡上始终不超过两层。",
+   "code": "torch.get_device_module().current_stream().wait_event(",
+   "show": [
+    "f-k1",
+    "f-c2",
+    "f-k2",
+    "f-s2",
+    "f-c3",
+    "f-s3",
+    "f-w2",
+    "f-w3"
+   ]
+  },
+  {
+   "caption": "最后一层（第 3 层）预取 j = 4，取模后是 4 % 4 = 0：下一步的第 0 层在 64–80 ms 开始搬，下一步一开头不用再从头等 16 ms。",
+   "code": "layer_to_prefetch = j % self.num_layers",
+   "show": [
+    "f-k3",
+    "f-cn",
+    "f-sn"
+   ]
+  },
+  {
+   "caption": "FLUX 一步：每层的耗时是 max(算 2.7, 搬 16) = 16 ms，4 层 64 ms；红色的「等」占了 83%。真实 57 层 × 16 ms = 912 ms ≈ 0.91 s，一步的长度由 H2D 带宽决定，与算多快无关。",
+   "show": [
+    "f-sum"
+   ],
+   "merge": {
+    "f-sum": [
+     "f-w1",
+     "f-w2",
+     "f-w3"
+    ]
+   }
+  },
+  {
+   "caption": "Wan，第 0 层：前 27 ms 等第 0 层拷完，然后算 730 ms。第 1 层的拷贝在第 0 层的 pre_hook 里发出：拷贝 stream 先 wait_stream 计算 stream，计算 stream 上此时只排着 wait_event(0)，所以 27 ms 就开拷，27–54 ms 拷完，之后在槽位 B 里等着。",
+   "code": "self.copy_stream.wait_stream(torch.get_device_module().current_stream())",
+   "show": [
+    "n-c01",
+    "n-w0",
+    "n-k0",
+    "n-s0",
+    "n-s1"
+   ]
+  },
+  {
+   "caption": "第 1 层的 pre_hook 发出第 2 层的拷贝。这时计算 stream 上排着第 0 层的计算，wait_stream 让拷贝等到 757 ms 第 0 层算完才开始：第 2 层拷进来时第 0 层已经释放，所以卡上最多两层。第 1 层的权重早在 54 ms 就到了，计算 stream 不等。",
+   "code": "self.copy_stream.wait_stream(torch.get_device_module().current_stream())",
+   "show": [
+    "n-c2",
+    "n-k1",
+    "n-s2"
+   ]
+  },
+  {
+   "caption": "第 2、3 层同样，每次只搬 27 ms，落在上一层 730 ms 的计算里。第 3 层照样预取 4 % 4 = 0，下一步的第 0 层在 2217–2244 ms 就拷好了，所以稳态下连开头的 27 ms 也没有。",
+   "code": "gpu_buffer.copy_(cpu_buffer, non_blocking=non_blocking)",
+   "show": [
+    "n-c3",
+    "n-cn",
+    "n-k2",
+    "n-k3",
+    "n-s3",
+    "n-sn"
+   ]
+  },
+  {
+   "caption": "Wan 一步：max(730, 27) = 730 ms 一层，4 层 2920 ms，拷贝 stream 96% 空闲。真实 40 层 × 730 ms ≈ 29.2 s。P > 1 时源码按批次预取而不是滑动窗口：i 是 P 的倍数时一次发出 i + P 到 i + 2P − 1 层；P 加大能多藏开头的延迟，改变不了 max(算, 搬)。",
+   "code": "elif self.prefetch_size and i % self.prefetch_size == 0:",
+   "show": [
+    "n-sum"
+   ],
+   "merge": {
+    "n-sum": [
+     "n-k1",
+     "n-k2",
+     "n-k3"
+    ]
+   }
+  }
+ ]
+}

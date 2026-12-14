@@ -1,0 +1,193 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "caption": "_decode 先 clear_cache()：给解码器里每个因果 3D 卷积留一格缓存，全是 None；然后 for i in range(num_frame) 一次只喂一个 latent 帧。",
+   "code": "self._feat_map = [None] * self._conv_num",
+   "show": [
+    "st-a",
+    "st-1",
+    "st-2"
+   ]
+  },
+  {
+   "caption": "第 0 块：残差块的因果卷积没有缓存，时间维前面补 2 帧零（kernel 3、padding 1 → 只在前面补 2）。算完把输入的最后 CACHE_T = 2 帧存进缓存，第 0 块只有 1 帧，存 [a0]。",
+   "code": "cache_x = x[:, :, -CACHE_T:, :, :].clone()",
+   "show": [
+    "k0-a"
+   ],
+   "merge": {
+    "k0-a": [
+     "z0",
+     "st-a"
+    ]
+   }
+  },
+  {
+   "caption": "两级 upsample3d 在第 0 块都看到缓存是 None：只记一个 \"Rep\"，不做 time_conv，帧数不变。所以第一块只出 1 帧（像素帧 0）。",
+   "code": "feat_cache[idx] = \"Rep\"",
+   "show": [
+    "k0-b",
+    "k0-1",
+    "k0-f",
+    "k0-2"
+   ],
+   "merge": {
+    "k0-b": [
+     "z0"
+    ],
+    "k0-1": [
+     "st-1"
+    ],
+    "k0-f": [
+     "z0"
+    ],
+    "k0-2": [
+     "st-2"
+    ]
+   }
+  },
+  {
+   "caption": "第 1 块：残差块的卷积把缓存拼在 z1 前面再卷，看到的是 a0、a1，和整段解码时一样；缓存只有 1 帧时再拼上旧缓存的最后一帧，存 [a0, a1]。",
+   "code": "x = torch.cat([cache_x, x], dim=2)",
+   "show": [
+    "k1-a"
+   ],
+   "merge": {
+    "k1-a": [
+     "k0-a",
+     "z1"
+    ]
+   }
+  },
+  {
+   "caption": "第一级 upsample3d 这次看到 \"Rep\"：time_conv 不带缓存（前面补零），输出通道翻倍，再交错成 t × 2 = 2 帧 b1、b2；缓存存 [0, a1]，前面补的是一帧零。",
+   "code": "cache_x = torch.cat([torch.zeros_like(cache_x).to(cache_x.device), cache_x], dim=2)",
+   "show": [
+    "k1-b0",
+    "k1-b1",
+    "k1-1"
+   ],
+   "merge": {
+    "k1-b0": [
+     "z1"
+    ],
+    "k1-b1": [
+     "z1"
+    ],
+    "k1-1": [
+     "k0-1",
+     "z1"
+    ]
+   }
+  },
+  {
+   "caption": "第二级 upsample3d 同样走 \"Rep\" 分支：2 帧进、4 帧出（像素帧 1–4），缓存存最后 2 帧 [b1, b2]。一个 latent 帧经两级 × 2 变成 4 帧。",
+   "code": "x = x.reshape(b, c, t * 2, h, w)",
+   "show": [
+    "k1-f0",
+    "k1-f1",
+    "k1-f2",
+    "k1-f3",
+    "k1-2"
+   ],
+   "merge": {
+    "k1-f0": [
+     "k1-b0"
+    ],
+    "k1-f1": [
+     "k1-b0"
+    ],
+    "k1-f2": [
+     "k1-b0",
+     "k1-b1"
+    ],
+    "k1-f3": [
+     "k1-b0",
+     "k1-b1"
+    ],
+    "k1-2": [
+     "k1-b0",
+     "k1-b1"
+    ]
+   }
+  },
+  {
+   "caption": "第 2 块：缓存已是真实的帧。残差块卷积看到 a1、a2；第一级 time_conv 带着缓存 [0, a1] 卷 z2 的特征，出 b3、b4，缓存更新为 [a1, a2]。",
+   "code": "x = self.time_conv(x, feat_cache[idx])",
+   "show": [
+    "k2-a",
+    "k2-b0",
+    "k2-b1",
+    "k2-1"
+   ],
+   "merge": {
+    "k2-a": [
+     "k1-a",
+     "z2"
+    ],
+    "k2-b0": [
+     "z2",
+     "k1-1"
+    ],
+    "k2-b1": [
+     "z2",
+     "k1-1"
+    ],
+    "k2-1": [
+     "k1-1",
+     "z2"
+    ]
+   }
+  },
+  {
+   "caption": "第二级带着缓存 [b1, b2] 卷 b3、b4，出像素帧 5–8；缓存更新为 [b3, b4]。上一块留下的 2 帧就是这一块的因果上下文，块与块之间不重算、不混合。",
+   "code": "feat_cache[idx] = cache_x",
+   "show": [
+    "k2-f0",
+    "k2-f1",
+    "k2-f2",
+    "k2-f3",
+    "k2-2"
+   ],
+   "merge": {
+    "k2-f0": [
+     "k1-2",
+     "k2-b0"
+    ],
+    "k2-f1": [
+     "k1-2",
+     "k2-b0"
+    ],
+    "k2-f2": [
+     "k1-2",
+     "k2-b0",
+     "k2-b1"
+    ],
+    "k2-f3": [
+     "k1-2",
+     "k2-b0",
+     "k2-b1"
+    ],
+    "k2-2": [
+     "k2-b0",
+     "k2-b1"
+    ]
+   }
+  },
+  {
+   "caption": "每块的输出沿时间维拼起来：1 + 4 + 4 = 9 帧；真实 21 个 latent 帧 → 1 + 20 × 4 = 81 帧。任何时刻显存里只有一个 latent 帧解出的 4 帧加上各卷积缓存的 2 帧，不再是 81 帧的 107 GiB。",
+   "code": "out = torch.cat([out, out_], 2)",
+   "show": [
+    "out"
+   ],
+   "merge": {
+    "out": [
+     "k0-f",
+     "k1-f3",
+     "k2-f3"
+    ]
+   }
+  }
+ ]
+}

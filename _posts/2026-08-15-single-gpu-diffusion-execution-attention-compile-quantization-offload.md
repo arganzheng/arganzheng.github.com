@@ -119,7 +119,7 @@ $$t_\text{step} = g \cdot \text{FLOPs}_\text{fwd} / (\text{峰值} \cdot \eta)$$
 | 4. 残差流与一层的激活 | 270 MiB | 一次前向期间 | 搬不了 |
 | 5. latent 与文本 embedding | 0.5 MiB + 4 MiB | 全程 | 搬不了，也不值得 |
 | 6. VAE 解码器权重（fp32） | 320 MiB | 解码的那 102 ms | CPU 内存；搬一次约 13 ms |
-| 7. VAE 的全分辨率特征图（fp32） | 2.0 GiB | 解码期间 | 搬不了；tiling 切 4 块降到 0.5 GiB，代价是重叠区重算 |
+| 7. VAE 的全分辨率特征图（fp32） | 2.0 GiB | 解码期间 | 搬不了；tiling 的 tile 就是 1024²，1024² 本身不切；2048²（8 GiB）切 9 块、峰值封顶在一个 tile 的 2.0 GiB，代价是重叠区重算 |
 | 8. 编译产物与 CUDA graph | 几十 MiB（BCG 每卡 +5 GB 捕获显存） | 捕获之后常驻 | 换不出去；换一个分辨率直接作废 |
 | 9. 缓存的 prompt embedding | 每条 4 MiB | 从不 | 常驻 CPU 内存，一千条 4 GiB |
 
@@ -204,6 +204,8 @@ Table: FLUX 逐层预取的两条 stream（预取深度 1）
 
 每层的耗时是 $$\max(t_\text{算}, t_\text{搬})$$，一步 $$\approx L \cdot \max(t_\text{算}, t_\text{搬})$$：FLUX 是 $$57 \times \max(2.7, 16) \approx 0.91$$ s，计算 stream 83% 的时间在等；Wan 是 $$40 \times \max(730, 27) \approx 29.2$$ s，拷贝 stream 96% 的时间空闲，搬运完全藏住。加大预取深度只能多藏一层的搬运延迟，改变不了这个 max——H2D 带宽本身不够时，预取多少层都是 0.9 s。
 
+{% include anim.html name="single-gpu-diffusion-execution-attention-compile-quantization-offload-prefetch-steps" title="逐层预取的两条 stream：FLUX 与 Wan 的逐步演示（缩小为 4 层、预取深度 1）" %}
+
 ### 2. 文本编码器放哪
 
 文本编码器是三段里最适合搬走的：只跑一次、几十毫秒、输出只有 $$512 \times 4096 \times 2$$ 字节 = 4 MiB。四种放法：
@@ -217,7 +219,7 @@ Table: FLUX 逐层预取的两条 stream（预取深度 1）
 
 ### 3. 24 GB 卡上的 FLUX
 
-把上面的合起来，一张 4090 跑 FLUX.1-dev bf16 的路径：文本编码器 CPU offload（或算完释放）→ DiT 常驻 22.2 GiB + 激活 0.3 GiB = 22.5 GiB（24 GB 卡剩 1.5 GB 给 CUDA context 与碎片，**很紧**，2048² 就溢）→ VAE 在 DiT 释放后加载、tiling 解码。每次生成多搬 31 GiB 权重、约 1.3 s，28 步在 4090（165 TFLOPS）上按 $$\eta = 0.45$$ 是 28 s，加起来 30 s 量级。要快，就得进第七章：INT4 之后 DiT 6.5 GiB 常驻、三段全部放得下、不再搬运。
+把上面的合起来，一张 4090 跑 FLUX.1-dev bf16 的路径：文本编码器 CPU offload（或算完释放）→ DiT 常驻 22.2 GiB + 激活 0.3 GiB = 22.5 GiB（24 GB 卡剩 1.5 GB 给 CUDA context 与碎片，**很紧**，2048² 就溢）→ VAE 在 DiT 释放后加载、整图解码（1024² 不触发 tiling）。每次生成多搬 31 GiB 权重、约 1.3 s，28 步在 4090（165 TFLOPS）上按 $$\eta = 0.45$$ 是 28 s，加起来 30 s 量级。要快，就得进第七章：INT4 之后 DiT 6.5 GiB 常驻、三段全部放得下、不再搬运。
 
 ## 三、VAE：峰值与分块
 
@@ -229,10 +231,12 @@ offload 只能搬权重；VAE 解码的峰值是激活，搬不走，只能切�
 
 ### 2. tiling 与 slicing
 
-- **Tiling**（`vae.enable_tiling()`）：把 latent 切成重叠的空间 tile（如 $$64 \times 64$$ latent → $$512 \times 512$$ 像素）逐个解码，重叠区域线性混合掩盖接缝，所以结果与整图解码不是 bit-exact，接缝处可能看得出；峰值降为一个 tile 的量（1024² 切 4 块 → 0.5 GiB），时间略增（重叠部分重算）；
+- **Tiling**（`vae.enable_tiling()`）：把 latent 切成重叠的空间 tile 逐个解码，重叠区域线性混合掩盖接缝，所以结果与整图解码不是 bit-exact，接缝处可能看得出。tile 边长取自 VAE config 的 `sample_size`：FLUX 是 1024，即 $$128 \times 128$$ latent → $$1024 \times 1024$$ 像素，步距 0.75 个 tile（96 latent）；latent 边长超过 128 才切（`z.shape[-1] > self.tile_latent_min_size`），所以 FLUX 1024² 开了 tiling 也是整图解码，峰值仍是 2 GiB。2048² 的 latent 256，起点 0、96、192，切 $$3 \times 3 = 9$$ 块，峰值从整图的 8 GiB 降为一个 tile 的 2 GiB，时间略增（重叠部分重算）；
 - **Slicing**（`enable_slicing()`）：batch 里的多张图逐张解码——只对 batch > 1 有用；
-- **视频的时间分块**：3D VAE 的因果卷积让解码器可以按 latent 帧的 chunk 顺序解码（Wan 的 VAE 内建：每次解一个 latent 帧、缓存前面几帧的特征作为因果上下文），峰值从 107 GiB 降到一帧的量（1.3 GiB）；空间上再 tiling。HunyuanVideo 的 VAE 同样有 `enable_tiling` 的时空版本；接缝（尤其时间上的闪烁）是[《配置、评测与排障》](/diffusion-inference-configuration-evaluation-and-troubleshooting.html)的故障之一；
+- **视频的时间分块**：3D VAE 的因果卷积让解码器可以按 latent 帧的 chunk 顺序解码（Wan 的 VAE 内建：每次解一个 latent 帧，每个因果卷积缓存最后 2 帧的特征作为因果上下文），峰值从 107 GiB 降到一个 latent 帧解出的 4 帧（按同样的估法约 5.3 GiB，另加各卷积缓存的 2 帧）；空间上再 tiling。HunyuanVideo 的 VAE 同样有 `enable_tiling` 的时空版本；接缝（尤其时间上的闪烁）是[《配置、评测与排障》](/diffusion-inference-configuration-evaluation-and-troubleshooting.html)的故障之一；
 - **多卡**：xDiT 的 Parallel VAE 与 vLLM-Omni 的 `--vae-patch-parallel-size`——[《多卡并行》](/multi-gpu-diffusion-parallelism-usp-cfg-pipefusion.html)。
+
+{% include anim.html name="single-gpu-diffusion-execution-attention-compile-quantization-offload-vae-time-steps" title="Wan 3D VAE 按 latent 帧分块解码的逐步演示（缩小为 3 个 latent 帧 → 9 帧）" %}
 
 ### 3. VAE 的时间
 
@@ -492,7 +496,7 @@ Table: 单卡优化机制在四个引擎里的实现对照
 | 无损先、有损后 | 装下 → 算快 → FP8 / Sage → INT4 / 缓存 / 稀疏 | 每步对固定 seed 基线测 PSNR |
 | offload | 三段不必同时在卡；逐层预取的收益 = 每层计算 / 搬运 | 模型级 +1.3 s / 次；逐层：Wan 免费（0.7 s vs 27 ms）、FLUX 慢 6×（2.7 ms vs 16 ms） |
 | 文本编码器 | 只跑一次、4 MiB 输出：offload / 独立 stage / embedding 缓存 | T5-XXL 9 GiB |
-| VAE | fp32、像素分辨率特征图；tiling / 时间分块（重叠区混合，非 bit-exact） | 1024² 2 GiB → tile 0.5 GiB；Wan 107 GiB → 按帧 1.3 GiB |
+| VAE | fp32、像素分辨率特征图；tiling / 时间分块（重叠区混合，非 bit-exact） | 1024² 2 GiB（不切）；2048² 8 GiB → 一个 tile 2 GiB；Wan 107 GiB → 按 latent 帧约 5.3 GiB |
 | attention 后端 | FA3 比 FA2 快 1.5–2×<br/>图像占 20% → 端到端 5–10%<br/>视频是主项 | |
 | 编译 | 形状固定 + 每步相同 = 理想负载；eager 一半时间在小算子 | 6.71 → 4.30 s（1.56×）；漂移 SSIM 0.98 级（参考 BCG 实测） |
 | CUDA graph | 消 launch 开销<br/>扩散一步计算长、收益小于编译<br/>小模型 / 多卡 / 少步时重要 | Qwen-Image BCG 125 → 83 ms |
@@ -550,7 +554,7 @@ Table: 单卡扩散执行的规则与数字小结
    $$255 / 10^{32/20} = 255 / 39.8 \approx 6.4$$ 个灰度级（0–255）。不能只看 PSNR：它是全图平均，均匀的轻微偏移与"一处细节画错、其余不变"可以给出同一个数；要同时看 LPIPS（感知距离）并目测文字、手指、细纹理，上线前再做人工 A/B。详见[第七章](#七量化与-8-bit-attention换更快的-tensor-core)。
    </details>
 
-[^q0]: bf16 放不下三段合计的 31.5 GiB，但 DiT 段只要 22.2 GiB 权重 + 0.3 GiB 激活：文本编码器 CPU offload（算完搬走）、VAE 最后再加载并 tiling，24 GB 能放下（余 1.5 GB，2048² 会溢）。每次生成多搬 31 GiB 权重约 1.3 s。量化到 SVDQuant INT4 后 DiT 6.5 GiB，三段全部常驻。详见[第二章](#二三段的-offload装下)、[第三章](#三vae峰值与分块)、[第七章](#七量化与-8-bit-attention换更快的-tensor-core)。
+[^q0]: bf16 放不下三段合计的 31.5 GiB，但 DiT 段只要 22.2 GiB 权重 + 0.3 GiB 激活：文本编码器 CPU offload（算完搬走）、VAE 最后再加载解码，24 GB 能放下（余 1.5 GB，2048² 会溢）。每次生成多搬 31 GiB 权重约 1.3 s。量化到 SVDQuant INT4 后 DiT 6.5 GiB，三段全部常驻。详见[第二章](#二三段的-offload装下)、[第三章](#三vae峰值与分块)、[第七章](#七量化与-8-bit-attention换更快的-tensor-core)。
 
 [^q1]: H100：eager 240 ms → compile 154 ms（xDiT 实测 6.71 → 4.30 s）→ FA3 约 140 → FP8 约 105 → SageAttention 约 95 ms（后三项按各方法公开加速比合成）。4090：bf16 + offload 约 40 s；SVDQuant INT4 + compile 约 12 s（Nunchaku：比 W4A16 快 3×）。详见[第八章](#八叠加顺序与收益表)。
 

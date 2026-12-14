@@ -459,7 +459,7 @@ Table: 常见误区与正确说法
 
     <details markdown="1"><summary>答案</summary>
 
-    峰值随像素线性：$$2.0 \times (1536/1024)^2 = 4.5$$ GiB。tiling 成 9 个 512² tile，每块 0.5 GiB。4090 上 DiT 常驻 22.5 GiB 时余 1.5 GB，不分块的 4.5 GiB 一定 OOM（[《单卡执行》](/single-gpu-diffusion-execution-attention-compile-quantization-offload.html)说 2048² 就溢）；要么 tiling、要么 DiT 权重先 offload 再解码——[《配置、评测与排障》](/diffusion-inference-configuration-evaluation-and-troubleshooting.html)故障表第一条。
+    峰值随像素线性：$$2.0 \times (1536/1024)^2 = 4.5$$ GiB。diffusers 默认的 tile 取 VAE config 的 `sample_size`（FLUX 是 1024），1536² 的 latent 192 切成 $$2 \times 2$$ 块、每块不超过 1024²，峰值 2.0 GiB；把 tile 设成 512²（latent 64，步距 48）则切 $$4 \times 4 = 16$$ 块，每块 0.5 GiB。4090 上 DiT 常驻 22.5 GiB 时余 1.5 GB，不分块的 4.5 GiB 一定 OOM（[《单卡执行》](/single-gpu-diffusion-execution-attention-compile-quantization-offload.html)说 2048² 就溢），默认 tile 的 2.0 GiB 也放不下；要么用 512² 的 tile、要么 DiT 权重先 offload 再解码——[《配置、评测与排障》](/diffusion-inference-configuration-evaluation-and-troubleshooting.html)故障表第一条。
 
     </details>
 

@@ -166,6 +166,26 @@ processor cache 省预处理；encoder cache 省 17 ms 编码，只活到 prefil
 
 <!-- v -->
 
+### 逐层预取：两条 stream 谁在等
+
+![逐层预取的两条 stream：FLUX 与 Wan（4 层、预取深度 1）](/img/in-post/single-gpu-diffusion-execution-attention-compile-quantization-offload-prefetch-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /single-gpu-diffusion-execution-attention-compile-quantization-offload.html 二.1，原文里这张图可以逐步播放。SGLang v0.5.19 layerwise_offload：每层 pre_hook 先 wait_event 等本层权重，再发下一层的拷贝；拷贝 stream 先 wait_stream 计算 stream，所以卡上最多两层；最后一层预取下一步的第 0 层。FLUX 搬 16 ms、算 2.7 ms：4 层 64 ms，计算 stream 83% 在等，真实 57 × 16 ms ≈ 0.91 s / 步。Wan 搬 27 ms、算 730 ms：4 层 2920 ms，拷贝 stream 96% 空闲，真实 40 × 730 ms ≈ 29.2 s / 步。
+</aside>
+
+<!-- v -->
+
+### Wan VAE：一次解一个 latent 帧
+
+![Wan 3D VAE 按 latent 帧分块解码：3 个 latent 帧解出 9 帧](/img/in-post/single-gpu-diffusion-execution-attention-compile-quantization-offload-vae-time-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /single-gpu-diffusion-execution-attention-compile-quantization-offload.html 三.2，原文里这张图可以逐步播放。diffusers v0.40.0 AutoencoderKLWan._decode：clear_cache 后逐个 latent 帧喂解码器，每个因果卷积缓存最后 CACHE_T = 2 帧。第 0 块两级 upsample3d 都走 "Rep"、不做 time_conv，只出 1 帧；之后每块两级 × 2 出 4 帧。3 → 1 + 4 + 4 = 9 帧，真实 21 → 81 帧；峰值从 107 GiB 降到一块 4 帧约 5.3 GiB 加缓存。FLUX 的空间 tiling：tile 取 sample_size = 1024，1024² 不切。
+</aside>
+
+<!-- v -->
+
 
 ### 要点
 
