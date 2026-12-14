@@ -452,7 +452,7 @@ torchrun --nnodes 4 --nproc_per_node 8 scripts/training/run_recipe.py \
 | 前向、反向 | `forward-compute`、`backward-compute`（2） | 没有单独计时 | 随图像数、分辨率、帧数变 |
 | 等最慢的 rank | 在 `forward-backward`（1）里，屏障上 | 没有 | 负载不均时出现 |
 | 梯度同步 | `all-grads-sync`（1） | 没有单独计时 | 与 LLM 相同 |
-| 优化器 | `optimizer`、`params-all-gather`（1） | 没有单独计时 | EMA 更新加在这之后 |
+| 优化器 | `optimizer`（包住 `params-all-gather`）、`params-all-gather`（1） | 没有单独计时 | EMA 更新加在这之后 |
 | 周期性的活 | `eval-time`、`save-checkpoint`（0） | `end_to_end(s)` 在下一个日志窗口变大 | 验证要生成时最长 |
 | 显存 | `log_memory_to_tensorboard` | `memory/max_reserved`、`num_alloc_retries`、`num_ooms` | 随样本形状突增 |
 
