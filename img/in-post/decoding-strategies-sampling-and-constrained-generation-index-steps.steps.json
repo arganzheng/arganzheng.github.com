@@ -1,0 +1,142 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "caption": "正则先编译成按字节走的 DFA。建表从起始状态 q0 开始：q0 进栈，也成为表的第一行。q1、q3 这类字节中间态先不管。",
+   "code": "let mut next_states: Vec<AutomataStateId> = vec![start_state];",
+   "show": [
+    "row-q0"
+   ]
+  },
+  {
+   "caption": "弹出 q0，8 个 token 逐个从 q0 逐字节走。只有 {\" 走完 2 个字节到 q2；其余第 1 个字节就进了死状态，丢弃。q2 第一次见到，进栈。",
+   "code": "while let Some(current_state) = next_states.pop() {",
+   "show": [
+    "fill-q0",
+    "c-q0-0",
+    "arc-q0-0",
+    "row-q2"
+   ],
+   "merge": {
+    "c-q0-0": [
+     "row-q0"
+    ]
+   }
+  },
+  {
+   "caption": "弹出 q2：status 6 个字节一路走到 q8，登记 q2 →（status → q8），q8 进栈。中间的 q3～q7 不登记。",
+   "code": "next_state = dfa.next_state(next_state, *transition_byte);",
+   "show": [
+    "fill-q2",
+    "c-q2-1",
+    "arc-q2-0",
+    "row-q8"
+   ],
+   "merge": {
+    "c-q2-1": [
+     "row-q2"
+    ]
+   }
+  },
+  {
+   "caption": "弹出 q8：一个 token \":\" 有 3 个字节，依次经过 q9、q10 到 q11，跨了 3 个语法状态。表里只记起点和终点：q8 →（\":\" → q11）。",
+   "code": ".insert(*token_id, next_state.as_u32());",
+   "show": [
+    "fill-q8",
+    "c-q8-2",
+    "arc-q8-0",
+    "row-q11"
+   ],
+   "merge": {
+    "c-q8-2": [
+     "row-q8"
+    ]
+   }
+  },
+  {
+   "caption": "弹出 q11：ok 走 2 字节、error 走 5 字节，都到 J（之后都只剩 \"}）。pending、123 第 1 个字节就死。J 进栈一次，第二次已在 seen 里。",
+   "code": "if dfa.is_dead_state(next_state) || dfa.is_quit_state(next_state) {",
+   "show": [
+    "fill-q11",
+    "c-q11-3",
+    "c-q11-4",
+    "arc-q11-0",
+    "arc-q11-1",
+    "row-J"
+   ],
+   "merge": {
+    "c-q11-3": [
+     "row-q11"
+    ],
+    "c-q11-4": [
+     "row-q11"
+    ]
+   }
+  },
+  {
+   "caption": "弹出 J：\"} 经过 K 到 F，登记 J →（\"} → F），F 进栈。",
+   "code": "if !seen.contains(&next_state) {",
+   "show": [
+    "fill-J",
+    "c-J-5",
+    "arc-J-0",
+    "row-F"
+   ],
+   "merge": {
+    "c-J-5": [
+     "row-J"
+    ]
+   }
+  },
+  {
+   "caption": "弹出 F：任何字节都进死状态，这一行没有 token；但在 F 处输入结束能匹配，F 记为终态。栈空，遍历结束。",
+   "code": "if dfa.is_match_state(dfa.next_eoi_state(current_state)) {",
+   "show": [
+    "fill-F"
+   ]
+  },
+  {
+   "caption": "最后给每个终态加一列 EOS → 自己。表只有 6 行：20 个 DFA 状态里 14 个只是 token 内部经过的字节状态，永远不会成为行。用 outlines-core 0.2.14 对这 8 个 token 实际建表，也是这 6 行。",
+   "code": ".insert(eos_token_id, final_state);",
+   "show": [
+    "c-F-eos"
+   ],
+   "merge": {
+    "c-F-eos": [
+     "row-F"
+    ]
+   }
+  },
+  {
+   "caption": "生成时不再走字节：已输出 {\"status\":\"，当前在 q11，取 q11 这一行的键就是允许的 token：ok、error。",
+   "code": ".map(|res| res.keys().cloned().collect())",
+   "show": [
+    "mask"
+   ],
+   "merge": {
+    "mask": [
+     "c-q11-3",
+     "c-q11-4"
+    ]
+   }
+  },
+  {
+   "caption": "其余 token 的 logit 置 −∞，softmax 后 ok 0.690、error 0.310（与上图相同）。采到 ok 后再查一次表得到下一状态 J。",
+   "code": "Some(*self.transitions.get(state)?.get(token_id)?)",
+   "show": [
+    "p-3",
+    "p-4",
+    "p-zero",
+    "p-next"
+   ],
+   "merge": {
+    "p-3": [
+     "mask"
+    ],
+    "p-4": [
+     "mask"
+    ]
+   }
+  }
+ ]
+}

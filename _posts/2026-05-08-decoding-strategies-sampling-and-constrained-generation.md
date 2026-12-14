@@ -147,9 +147,13 @@ beam search 每步维持 $$B$$ 条候选序列（beam），对每条扩展所有
 
 图中 greedy 第一步选概率最高的 A，最后得到累计 log-prob −2.00。beam 同时保留 A 和 B，后来走到 B1a，累计值 −1.32，超过 greedy 路径。
 
+Transformers v5.8.0 的 `_beam_search` 每步先从 $$B \times V$$ 个累计分里取前 $$2B$$ 个（EOS token 多于一个时取 $$(1 + \text{EOS 个数}) \times B$$ 个；多取的是余量，前 $$B$$ 个里有选中 EOS 的，还剩足够的候选接着走），再从未结束的里留 $$B$$ 条，并按这 $$B$$ 条各自来自哪条旧 beam（`beam_idx`）重排 KV cache。[源码](https://github.com/huggingface/transformers/blob/v5.8.0/src/transformers/generation/utils.py#L3304-L3369)
+
+{% include anim.html name="decoding-strategies-sampling-and-constrained-generation-beam-steps" title="上图的 beam search 逐步演示：累计分进池、取 2B、留 B 条、按 beam_idx 重排 KV cache（B = 2）" %}
+
 它在 LLM 的开放生成上失效，有两个结构性原因：
 
-**长度偏差**。累计对数概率是负数的和，序列越长和越小。beam search 系统性地偏好短序列——它会尽早选择 EOS。常用的修正是长度归一化 $$\frac{1}{T^\alpha} \sum_t \log p(y_t \mid \cdot)$$（$$\alpha \approx 0.6$$–$$1.0$$），但这引入了一个与任务相关的超参数，且只是缓解。
+**长度偏差**。累计对数概率是负数的和，序列越长和越小。beam search 系统性地偏好短序列——它会尽早选择 EOS。常用的修正是长度归一化 $$\frac{1}{T^\alpha} \sum_t \log p(y_t \mid \cdot)$$（$$\alpha \approx 0.6$$–$$1.0$$；Transformers 的 `length_penalty` 就是 $$\alpha$$，默认 1.0，只在序列结束时除，不进每步的累计分），但这引入了一个与任务相关的超参数，且只是缓解。
 
 **高概率不等于高质量**。Holtzman 等 2020 的观察：人写的文本的每 token 概率在模型看来是波动的、经常落在低概率区，而 beam search 找到的高概率序列是平淡的、重复的。原因是语言本身有高熵——一句话之后有很多种合理的下一句，每一种的概率都不高；beam search 挑的是"每一步都最不令人惊讶"的路径，而这条路径恰恰不像人写的。**最大化序列概率不是生成的正确目标**，这是从 beam 转向采样的根本原因。
 
@@ -225,7 +229,7 @@ Table: 三种截断在不同分布形状上裁掉的部分
 
 ### 6. 组合顺序
 
-组合顺序由框架实现决定。当前 Hugging Face Transformers `generate` 先加入 repetition penalty、prefix constraint 等 processor；采样 warper 随后按 temperature → top-k → top-p → min-p 执行。[源码](https://github.com/huggingface/transformers/blob/main/src/transformers/generation/utils.py) vLLM 的 sampler 文档列出的顺序是 token allowlist / bad words → penalties → temperature → min-p → top-k / top-p。[Sampler 文档](https://docs.vllm.ai/en/stable/api/vllm/v1/sample/sampler/)
+组合顺序由框架实现决定。当前 Hugging Face Transformers `generate` 先加入 repetition penalty、prefix constraint 等 processor；采样 warper 随后按 temperature → top-k → top-p → min-p 执行。[源码](https://github.com/huggingface/transformers/blob/v5.8.0/src/transformers/generation/utils.py#L1234-L1251) vLLM 的 sampler 文档列出的顺序是 token allowlist / bad words → penalties → temperature → min-p → top-k / top-p。[Sampler 文档](https://docs.vllm.ai/en/stable/api/vllm/v1/sample/sampler/)
 
 **先温度再截断**时，截断作用在温度变形后的分布上——这是 top-p 在高温下失效的原因（上一节）。先截断再调温度，则先按原始分布决定保留谁。不要把某个框架的顺序当成通用规则。
 
@@ -279,7 +283,11 @@ frequency penalty 的线性增长在长输出上尤其危险：一个出现了 5
 
 两种编译策略解决它：
 
-**预编译（outlines 的做法）**：把正则表达式编译成有限状态机（FSM），对 FSM 的每个状态预计算合法 token 集合，存成一张 状态 × 词表 的表。生成时每步查表，$$O(1)$$。代价是预编译：状态数 × 词表大小的模拟，对复杂 schema 可能几秒到几十秒，且每个（schema, tokenizer）对要编译一次并缓存。JSON Schema 先转成正则再编译；CFG 需要下推自动机，状态无穷，只能部分预编译。
+**预编译（outlines 的做法）**：把正则表达式编译成有限状态机（FSM），对 FSM 中能在 token 边界到达的每个状态预计算合法 token 集合，存成一张 状态 × 词表 的表。生成时每步查表，$$O(1)$$。代价是预编译：状态数 × 词表大小的模拟，对复杂 schema 可能几秒到几十秒，且每个（schema, tokenizer）对要编译一次并缓存。JSON Schema 先转成正则再编译；CFG 需要下推自动机，状态无穷，只能部分预编译。
+
+outlines-core 0.2.14 的 `Index::new` 从 DFA 的起始状态出发，每弹出一个状态，就把整个词表逐字节走一遍：中途进入死状态的 token 丢弃，其余登记为 状态 →（token → 下一状态）。一个 token 经过的中间状态不登记，所以表的行只有 token 边界上的状态。[源码](https://github.com/dottxt-ai/outlines-core/blob/0.2.14/src/index.rs#L103-L193)
+
+{% include anim.html name="decoding-strategies-sampling-and-constrained-generation-index-steps" title="预编译「状态 × 词表」索引的逐步演示：逐字节走 DFA、登记 token 边界上的状态、生成时查一行得到 mask（缩小为 8 个 token）" %}
 
 **运行时 + 缓存（xgrammar、llguidance 的做法）**：把词表按 token 的字符序列组织成前缀树；对 CFG 用下推自动机，运行时对当前栈状态计算合法 token，并从两处大幅剪枝：
 
@@ -380,7 +388,7 @@ Anthropic Messages API 定义 temperature、top-k 和 top-p。当前 Claude 4.7 
 
 结构化输出也已经进入主流 API 和 serving 工具。OpenAI Structured Outputs 可通过 JSON Schema 约束响应或 function call。[OpenAI 文档](https://developers.openai.com/api/docs/guides/structured-outputs) vLLM 当前文档列出 xgrammar 和 guidance 两种 structured-output backend。[vLLM 文档](https://docs.vllm.ai/en/stable/features/structured_outputs/) Outlines 提供 JSON Schema 生成接口，也提供 llguidance backend。[Outlines JSON generation](https://dottxt-ai.github.io/outlines/reference/generation/generation/) [llguidance backend](https://dottxt-ai.github.io/outlines/latest/api_reference/backends/llguidance/)
 
-min-p 已是常见推理工具的可选参数。vLLM 的 `SamplingParams` 有 `min_p`，默认 0 表示关闭；llama.cpp 命令行提供 `--min-p`，当前文档默认值为 0.05。[vLLM SamplingParams](https://docs.vllm.ai/en/stable/api/vllm/sampling_params/) [llama.cpp CLI](https://github.com/ggerganov/llama.cpp/blob/master/tools/cli/README.md)
+min-p 已是常见推理工具的可选参数。vLLM 的 `SamplingParams` 有 `min_p`，默认 0 表示关闭；llama.cpp 命令行提供 `--min-p`，当前文档默认值为 0.05。[vLLM SamplingParams](https://docs.vllm.ai/en/stable/api/vllm/sampling_params/) [llama.cpp CLI](https://github.com/ggml-org/llama.cpp/blob/b9066/tools/cli/README.md?plain=1#L113)
 
 ## 八、成本
 

@@ -86,6 +86,26 @@ flowchart TB
 
 - 不先固定采样，后面任何「量化前后差多少」都混进了采样噪声
 
+<!-- v -->
+
+### beam search 每步：取 2B、留 B 条、重排 KV cache
+
+![beam search 每步：累计分进池、topk 取 2B、留 B 条、按 beam_idx 重排 KV cache](/img/in-post/decoding-strategies-sampling-and-constrained-generation-beam-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /decoding-strategies-sampling-and-constrained-generation.html 二.2，原文里这张图可以逐步播放。B = 2，running_beam_scores 初始 [0, −1e9]。第 1 步留 A −0.69、B −1.05，beam_idx = [0, 0]；第 2 步 B1 −1.21 反超 A1 −1.49，beam_idx = [1, 0]，两行 KV 交换；第 3 步留 B1a −1.32、A1b −2.00，beam_idx = [0, 1]。每步先取 2B = 4 个，留余量给选中 EOS 的候选。
+</aside>
+
+<!-- v -->
+
+### 约束解码：预编译「状态 × 词表」索引
+
+![预编译索引：逐字节走 DFA、只登记 token 边界上的状态，生成时查一行得到 mask](/img/in-post/decoding-strategies-sampling-and-constrained-generation-index-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /decoding-strategies-sampling-and-constrained-generation.html 五.2，原文里这张图可以逐步播放。正则 {"status":"(ok|error)"}，词表 8 个 token。DFA 20 个状态，表只有 6 行：token ":" 一次走 3 个字节，经过 q9、q10 到 q11，中间状态不登记；ok、error 都到 J。生成时在 q11 查一行，mask 只留 ok、error，softmax 后 0.690、0.310。
+</aside>
+
 ---
 
 ## 02 · 投机解码：接受率 = 1 − TV，训草稿就是蒸馏

@@ -1,0 +1,243 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "caption": "两条 beam 的输入都是同一个 prompt。running_beam_scores 初始为 [0, −1e9]：第 1 步只让 beam 0 的延续进前排，否则两条 beam 会选出同样的 token。有 1 个 EOS 时 beams_to_keep = max(2, 1 + 1) × 2 = 4。",
+   "code": "running_beam_scores[:, 1:] = -1e9",
+   "show": [
+    "init-0",
+    "init-1"
+   ]
+  },
+  {
+   "caption": "第 1 步就是 prefill：两行 KV cache 都是 prompt，两条 beam 的下一 token 分布相同，log p：A −0.69、B −1.05、C −1.90。",
+   "show": [
+    "s1-kvf-0",
+    "s1-kvf-1",
+    "s1-lp-0",
+    "s1-lp-1"
+   ]
+  },
+  {
+   "caption": "每条 beam 的 log p 加上它的累计分，再摊平成一行 B × V。beam 0：0 + log p 不变；beam 1：−1e9 加 log p 在 float32 里仍是 −1e9。",
+   "code": "log_probs = log_probs + running_beam_scores[:, :, None]",
+   "show": [
+    "s1-pool-A",
+    "s1-pool-B",
+    "s1-pool-C",
+    "s1-pool-b1"
+   ],
+   "merge": {
+    "s1-pool-A": [
+     "init-0",
+     "s1-lp-0"
+    ],
+    "s1-pool-B": [
+     "init-0",
+     "s1-lp-0"
+    ],
+    "s1-pool-C": [
+     "init-0",
+     "s1-lp-0"
+    ],
+    "s1-pool-b1": [
+     "init-1",
+     "s1-lp-1"
+    ]
+   }
+  },
+  {
+   "caption": "在整行上 topk 取 2B = 4 个：A、B、C，外加 beam 1 的某一项（−1e9）。多取一倍，是为了前 B 个里有人选了 EOS 时还剩 B 条能接着走。下标整除 V 得到来自哪条 beam。",
+   "code": "topk_log_probs, topk_indices = torch.topk(accumulated_log_probs, k=beams_to_keep)",
+   "show": [
+    "s1-top-0",
+    "s1-top-1",
+    "s1-top-2",
+    "s1-top-3"
+   ],
+   "move": {
+    "s1-top-0": "s1-pool-A",
+    "s1-top-1": "s1-pool-B",
+    "s1-top-2": "s1-pool-C",
+    "s1-top-3": "s1-pool-b1"
+   }
+  },
+  {
+   "caption": "前 B = 2 个未结束的 A −0.69、B −1.05 成为新的两条 beam，都来自旧 beam 0：beam_idx = [0, 0]，KV 两行都复制旧 KV[0]。C 被淘汰。",
+   "code": "model_kwargs[\"past_key_values\"].reorder_cache(beam_idx)",
+   "show": [
+    "s1-keep-0",
+    "s1-keep-1",
+    "s1-kva-0",
+    "s1-kva-1",
+    "s1-bidx"
+   ],
+   "move": {
+    "s1-keep-0": "s1-top-0",
+    "s1-keep-1": "s1-top-1",
+    "s1-kva-0": "s1-kvf-0",
+    "s1-kva-1": "s1-kvf-0"
+   }
+  },
+  {
+   "caption": "前向前把上一步留下的 token 接到各自那一行：KV[0] = P A、KV[1] = P B。每条 beam 各给出一行 log p （图里只画 2 个：A 后面 A1 −0.80、A2 −1.05；B 后面 B1 −0.16、B2 −2.30）。",
+   "show": [
+    "s2-kvf-0",
+    "s2-kvf-1",
+    "s2-lp-0",
+    "s2-lp-1"
+   ],
+   "merge": {
+    "s2-kvf-0": [
+     "s1-kva-0",
+     "s1-keep-0"
+    ],
+    "s2-kvf-1": [
+     "s1-kva-1",
+     "s1-keep-1"
+    ]
+   }
+  },
+  {
+   "caption": "累计分：A1 = −0.69 − 0.80 = −1.49，A2 = −1.74，B1 = −1.05 − 0.16 = −1.21，B2 = −3.35。比的是整条序列的和，不是这一步的 log p。",
+   "code": "log_probs = log_probs + running_beam_scores[:, :, None]",
+   "show": [
+    "s2-pool-A1",
+    "s2-pool-A2",
+    "s2-pool-B1",
+    "s2-pool-B2"
+   ],
+   "merge": {
+    "s2-pool-A1": [
+     "s1-keep-0",
+     "s2-lp-0"
+    ],
+    "s2-pool-A2": [
+     "s1-keep-0",
+     "s2-lp-0"
+    ],
+    "s2-pool-B1": [
+     "s1-keep-1",
+     "s2-lp-1"
+    ],
+    "s2-pool-B2": [
+     "s1-keep-1",
+     "s2-lp-1"
+    ]
+   }
+  },
+  {
+   "caption": "topk 4：B1 −1.21、A1 −1.49、A2 −1.74、B2 −3.35。排第一的 B1 来自 beam 1：上一步排第二的 B，现在反超了 A。",
+   "code": "topk_current_beam_indices = topk_indices // vocab_size",
+   "show": [
+    "s2-top-0",
+    "s2-top-1",
+    "s2-top-2",
+    "s2-top-3"
+   ],
+   "move": {
+    "s2-top-0": "s2-pool-B1",
+    "s2-top-1": "s2-pool-A1",
+    "s2-top-2": "s2-pool-A2",
+    "s2-top-3": "s2-pool-B2"
+   }
+  },
+  {
+   "caption": "留下 B1、A1，beam_idx = [1, 0]：新 beam 0 用旧 KV[1]（P B），新 beam 1 用旧 KV[0]（P A），两行 KV 交换。A2 −1.74 只差一点，也被淘汰。",
+   "code": "model_kwargs[\"past_key_values\"].reorder_cache(beam_idx)",
+   "show": [
+    "s2-keep-0",
+    "s2-keep-1",
+    "s2-kva-0",
+    "s2-kva-1",
+    "s2-bidx"
+   ],
+   "move": {
+    "s2-keep-0": "s2-top-0",
+    "s2-keep-1": "s2-top-1",
+    "s2-kva-0": "s2-kvf-1",
+    "s2-kva-1": "s2-kvf-0"
+   }
+  },
+  {
+   "caption": "KV 接上 B1 和 A1。新的 beam 0 是 B1，延续 B1a −0.11、B1b −3.00；beam 1 是 A1，延续 A1a −0.92、A1b −0.51。",
+   "show": [
+    "s3-kvf-0",
+    "s3-kvf-1",
+    "s3-lp-0",
+    "s3-lp-1"
+   ],
+   "merge": {
+    "s3-kvf-0": [
+     "s2-kva-0",
+     "s2-keep-0"
+    ],
+    "s3-kvf-1": [
+     "s2-kva-1",
+     "s2-keep-1"
+    ]
+   }
+  },
+  {
+   "caption": "B1a = −1.21 − 0.11 = −1.32，B1b = −4.21，A1a = −1.49 − 0.92 = −2.41，A1b = −1.49 − 0.51 = −2.00。这里没有长度惩罚：序列结束、写入 finished 时才除以 len ** length_penalty（默认 1.0）。",
+   "code": "log_probs = log_probs + running_beam_scores[:, :, None]",
+   "show": [
+    "s3-pool-B1a",
+    "s3-pool-B1b",
+    "s3-pool-A1a",
+    "s3-pool-A1b"
+   ],
+   "merge": {
+    "s3-pool-B1a": [
+     "s2-keep-0",
+     "s3-lp-0"
+    ],
+    "s3-pool-B1b": [
+     "s2-keep-0",
+     "s3-lp-0"
+    ],
+    "s3-pool-A1a": [
+     "s2-keep-1",
+     "s3-lp-1"
+    ],
+    "s3-pool-A1b": [
+     "s2-keep-1",
+     "s3-lp-1"
+    ]
+   }
+  },
+  {
+   "caption": "topk 4：B1a −1.32、A1b −2.00、A1a −2.41、B1b −4.21。",
+   "code": "topk_current_beam_indices = topk_indices // vocab_size",
+   "show": [
+    "s3-top-0",
+    "s3-top-1",
+    "s3-top-2",
+    "s3-top-3"
+   ],
+   "move": {
+    "s3-top-0": "s3-pool-B1a",
+    "s3-top-1": "s3-pool-A1b",
+    "s3-top-2": "s3-pool-A1a",
+    "s3-top-3": "s3-pool-B1b"
+   }
+  },
+  {
+   "caption": "留下 B1a −1.32、A1b −2.00，beam_idx = [0, 1]，KV 不用动。greedy 第 1 步选 A，只能走到 A1b −2.00；beam 多留了 B，B1a 比它高。",
+   "code": "model_kwargs[\"past_key_values\"].reorder_cache(beam_idx)",
+   "show": [
+    "s3-keep-0",
+    "s3-keep-1",
+    "s3-kva-0",
+    "s3-kva-1",
+    "s3-bidx"
+   ],
+   "move": {
+    "s3-keep-0": "s3-top-0",
+    "s3-keep-1": "s3-top-1",
+    "s3-kva-0": "s3-kvf-0",
+    "s3-kva-1": "s3-kvf-1"
+   }
+  }
+ ]
+}
