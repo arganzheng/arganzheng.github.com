@@ -398,6 +398,37 @@ Table: PR #9138 的文件按关口归类
 - 它没有带参考实现。融合 pass 匹配的「RMSNorm 后接量化」这段原语组合，就是它的语义定义：今天 `rms_quant_fusion.py` 的 `pattern` 函数里写的是 `vllm.ir.ops.fused_add_rms_norm` 加量化，`replacement` 里写的是这个 kernel，两者在同一个文件里并排；
 - 今天的路径和当年都不同：kernel 随[《依赖、构建与交付》](/dependencies-build-and-delivery.html)讲的 stable ABI 迁移搬进了 `csrc/libtorch_stable/`，pass 搬进了 `passes/fusion/`。**一个算子在生命周期里会被搬家很多次，每次搬家都是一次没有功能变化、但所有引用都要跟着改的提交。**
 
+表里是 #9138 当年交的东西。两年后，v0.28.0 里引用这个 kernel 的地方比当年多，它们连成这样一张图：
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：fused_add_rms_norm_static_fp8_quant 在 vLLM v0.28.0 里的引用链
+flowchart TB
+    CFG["<b>开关 PassConfig.fuse_norm_quant</b><br/>• vllm/config/vllm.py：O1–O3 取 enable_norm_fusion<br/>• PostGradPassManager.configure 见它为真才加 pass"]
+    PASS["<b>融合 pass：rms_quant_fusion.py</b><br/>• FUSED_OPS 字典按 FusedRMSQuantKey 查算子<br/>• FusedAddRMSNormStaticQuantPattern 的 replacement"]
+    FIX["<b>去函数化：fix_functionalization.py</b><br/>• 按算子名认出 auto_functionalized 节点<br/>• 换回原地写 result、residual 的调用"]
+    OP["<b>算子 _C::fused_add_rms_norm_static_fp8_quant</b><br/>• schema：torch_bindings.cpp 的 ops.def<br/>• CUDA 实现：同一文件的 ops.impl"]
+    K["<b>kernel 与构建</b><br/>• csrc/libtorch_stable/ops.h 的声明<br/>• layernorm_quant_kernels.cu<br/>• CMakeLists.txt 的 VLLM_STABLE_EXT_SRC"]
+    T["<b>按名字调用的测试与基准</b><br/>• tests/kernels/core/test_layernorm.py<br/>• tests/compile/passes 下 2 个<br/>• tests/v1/determinism 下 1 个<br/>• benchmarks/kernels/benchmark_fused_collective.py"]
+    T2["<b>经 FUSED_OPS 间接引用的测试</b><br/>• tests/compile/passes/test_fusion.py"]
+    CFG -- "为真时加入" --> PASS
+    PASS -- "replacement 调用" --> OP
+    FIX -- "按名字匹配" --> OP
+    OP -- "实现" --> K
+    T -- "直接调用" --> OP
+    T2 -- "取 FUSED_OPS" --> PASS
+    classDef prod fill:#fff3e0,stroke:#b45309
+    classDef test fill:#e3f2fd,stroke:#1565c0
+    class CFG,PASS,FIX,OP,K prod
+    class T,T2 test
+```
+
+**说明**：
+
+- 橙色是生产代码，蓝色是测试和基准。#9138 交的五样东西都在橙色这条链上，**多出来的 `fix_functionalization.py` 是第二个生产调用者**：融合 pass 把 kernel 换进图时包了一层 `auto_functionalized`（函数式的外壳，原地修改先写进副本），这个 pass 再按算子名把它拆回原地调用，省掉 `result`、`residual` 两份拷贝；
+- 在 v0.28.0 上 `git grep -l fused_add_rms_norm_static_fp8_quant` 列出 10 个文件，图里有 3 处搜不到：`CMakeLists.txt` 只写了 `.cu` 的路径，`test_fusion.py` 通过 `FUSED_OPS` 字典拿算子，开关所在的 `vllm/config/vllm.py` 只认 `enable_norm_fusion`。**删除时要顺着这张图找，不能只信按名字搜的结果**，`gptq_marlin_24` 的删除就漏过 9 个文件（第八章第 2 节）；
+- 开关是唯一指向 pass 的生产入口：它为假时 pass 不加入，kernel 只剩测试和基准在调用。这正是 PagedAttention 被删前七个月的状态（第八章第 1 节）。
+
 ### 6. 准入时最常被打回的问题
 
 一个算子 PR 从打开到合入，会被机器人、CI 和评审者拦下好几次。按出现的先后，v0.28.0 里能在仓库配置和源码里查到的拦截点有这些：
@@ -460,15 +491,15 @@ PyTorch 的 [ATen](# "tip: A Tensor Library，PyTorch 的 C++ 张量算子库。
 
 | 文件 | 加了什么 | 不加会怎样 |
 |---|---|---|
-| `aten/src/ATen/native/native_functions.yaml` | 新 schema；`dispatch` 里加 `CUDA: _fused_rms_norm_cuda`；新增 `_fused_rms_norm_backward` 条目 | 代码生成里没有这个算子 |
+| `aten/src/ATen/native/native_functions.yaml` | 新 schema；`dispatch` 里加 `CUDA: _fused_rms_norm_cuda` 和 `CompositeImplicitAutograd: rms_norm_composite`；新增 `_fused_rms_norm_backward` 条目 | 代码生成里没有这个算子 |
 | `aten/src/ATen/native/cuda/layer_norm_kernel.cu` 等 | CUDA 前向与反向 kernel | — |
 | `tools/autograd/derivatives.yaml` | 前向的求导公式，以及前向模式自动微分（`result0`、`result1` 的 JVP） | 带 `requires_grad` 调用时反向报错 |
 | `torch/csrc/autograd/FunctionsManual.cpp` | 求导公式里用到的手写函数 | 同上 |
-| `torch/_decomp/decompositions.py`、`torch/_decomp/__init__.py` | 用 core 算子写的分解，并加进 `core_aten_decompositions` | 导出的图里留着一个非 core 算子，编译器后端不认识 |
-| `test/expect/HasDecompTest.test_has_decomposition.expect` | 从「没有分解的算子」清单里删掉一行 | `test_has_decomposition` 失败 |
+| `torch/_decomp/decompositions.py`、`torch/_decomp/__init__.py` | 反向 `_fused_rms_norm_backward` 用 core 算子写的分解，并加进 `core_aten_decompositions` | 导出的图里留着一个非 core 算子，编译器后端不认识 |
+| `test/expect/HasDecompTest.test_has_decomposition.expect` | 从「没有分解的算子」清单里删掉 `aten::_fused_rms_norm`：前向有了 `CompositeImplicitAutograd` 实现，追踪时直接展开成别的算子，不再算缺分解 | `test_has_decomposition` 失败 |
 | `test/test_decomp.py` | 分解与真实实现的比对 | — |
 | `test/forward_backward_compatibility/check_forward_backward_compatibility.py` | allowlist 里加一条 `aten::_fused_rms_norm`，有效期到 2025-12-30 | CI 的兼容性检查失败（下一节） |
-| `torch/csrc/inductor/aoti_torch/generated/c_shim_*.h` | 四个设备的 C shim 声明 | [AOTInductor](# "tip: Ahead-Of-Time Inductor，把 torch.export 导出的模型预先编译成 .so；生成的代码通过 C shim 调用 ATen 算子。") 编出的代码调不到它 |
+| `torch/csrc/inductor/aoti_torch/generated/c_shim_*.h` | 四个设备的 C shim 声明（CUDA、CPU、XPU 新增，MPS 那一条随 schema 改写） | 它在 `torchgen/aoti/fallback_ops.py` 的清单里，schema 一变，生成的头文件就和仓库里的不同，构建时 torchgen 抛 `RuntimeError`，报 [AOTInductor](# "tip: Ahead-Of-Time Inductor，把 torch.export 导出的模型预先编译成 .so；生成的代码通过 C shim 调用 ATen 算子。") 的 ABI 不兼容 |
 | `torch/overrides.py` | `torch._fused_rms_norm` 的测试用覆盖签名 | `test_overrides.py` 生成测试时报「not tested for `__torch_function__` support」 |
 | `aten/src/ATen/functorch/BatchRulesDecompositions.cpp` | vmap 的批处理规则 | `vmap` 下不能用 |
 | `torch/distributed/tensor/_ops/_math_ops.py` 与测试 | DTensor 的分片规则 | 分布式张量上不能用 |
@@ -480,6 +511,39 @@ Table: PR #153666 为一个新 ATen 算子改的主要文件（PyTorch，2025-07
 - **一个 ATen 算子要同时对接求导、分解、vmap、DTensor、AOTInductor 五套机制**，每一套都有自己的登记处，大部分有一个「清单必须与实际一致」的测试兜底（expect 文件、`test_overrides`、生成的 C shim）；
 - 这个 PR 在合入前被回滚过两次（2025-07-01 合入当天回滚，07-18 再合入、07-21 再回滚），第三次才留下来。公共接口的准入成本，一部分就体现在这种来回上；
 - 算子名字以下划线开头，表示它不是给用户直接调用的：用户调用的是 `torch.nn.functional.rms_norm`，它在满足条件时转到 `_fused_rms_norm`。可它仍然是一个 ATen 算子，兼容性检查照样覆盖它。
+
+表里的文件分成两类：一类由 torchgen 从 `native_functions.yaml` 生成，一类要按算子名手写登记。漏改哪一处、由哪道检查拦下，按 #153666 画出来：
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：从一条 native_functions.yaml 条目出发：生成的、手写的，以及拦下漏改的检查（PR #153666）
+flowchart TB
+    Y["<b>native_functions.yaml 的 _fused_rms_norm 条目</b><br/>• func：新 schema，返回两个张量<br/>• dispatch：CUDA、CompositeImplicitAutograd 两个键"]
+    G["<b>torchgen 生成，不手写</b><br/>• at::_fused_rms_norm 与 torch._fused_rms_norm 的绑定<br/>• 各分发键上的注册<br/>• c_shim_*.h 的声明（算子在 fallback_ops.py 里）"]
+    H["<b>按算子名手写登记</b><br/>• 求导：derivatives.yaml、FunctionsManual.cpp<br/>• 分解：_decomp 里的 _fused_rms_norm_backward<br/>• vmap：BatchRulesDecompositions.cpp<br/>• DTensor：_ops/_math_ops.py<br/>• __torch_function__：overrides.py"]
+    C1["<b>生成物与仓库对比</b><br/>• 生成的 c_shim 头文件和提交的不同<br/>• 构建时 torchgen 抛 RuntimeError"]
+    C2["<b>清单与实际一致的测试</b><br/>• test_has_decomposition 对 expect 文件<br/>• test_overrides 查 overrides.py<br/>• test_decomp 比对分解与真实实现"]
+    C3["<b>兼容性检查</b><br/>• 旧 schema 在新版本里找不到兼容的<br/>• 要在 allowlist 加一条，到 2025-12-30"]
+    Y -- "构建时生成" --> G
+    Y -- "同名登记" --> H
+    Y -- "schema 改了" --> C3
+    G -- "没重新生成头文件" --> C1
+    H -- "漏登记或清单没更新" --> C2
+    classDef src fill:#f5f5f5,stroke:#616161
+    classDef gen fill:#e8f5e9,stroke:#2e7d32
+    classDef hand fill:#fff3e0,stroke:#b45309
+    classDef chk fill:#fde7e9,stroke:#c62828
+    class Y src
+    class G gen
+    class H hand
+    class C1,C2,C3 chk
+```
+
+**说明**：
+
+- 绿色的生成物不会漏：改了 yaml 重新构建就有。唯一要手动做的是 c_shim：头文件提交在仓库里，torchgen 每次构建都重新生成一份去比，不同就失败，要运行 `python torchgen/gen.py --update-aoti-c-shim` 再提交。**这道检查把 AOTInductor 的 ABI 变化变成 diff 里看得见的一行**，#153666 的 MPS 头文件就是这样改的；
+- 橙色的五处登记各属一套机制，算子名是唯一的连接。分解和 `overrides.py` 各有一个对清单的测试兜底；求导、vmap、DTensor 三处没有这种测试，漏了只在某个测试正好在那套机制下调用它时才暴露；
+- 红色的兼容性检查看的是 schema 本身，与改了哪些文件无关。#153666 把一个已有算子的参数和返回值都改了，所以必须加 allowlist 条目（第七章第 4 节）。
 
 测试方面，PyTorch 用 OpInfo 做统一的算子测试数据库：`torch/testing/_internal/common_methods_invocations.py` 里每个算子一条 `OpInfo`，写明参考实现、支持的数据类型、输入样本生成函数，`test/test_ops.py` 等测试按这个数据库对所有算子跑同一组检查（与参考实现比对、各种变体一致、梯度检查等）。`rms_norm` 的条目在 v2.14.0 里是这样：
 
@@ -607,7 +671,34 @@ Table: vLLM v0.28.0 CODEOWNERS 里与算子相关的条目
 
 PyTorch 的 `CODEOWNERS` 也只覆盖一部分路径。和算子准入直接相关的是：`tags.yaml` 一人、兼容性检查脚本一人、`tools/autograd/` 两人、`torch/_native/` 两人、`common_methods_invocations.py` 一人；`native_functions.yaml` 那一行在文件里是注释掉的。
 
-真正决定能否合入的是 `.github/merge_rules.yaml`，合并机器人按它判断。v2.14.0 有 33 条规则，每条列出路径模式、有权批准的人和必须通过的 CI 检查；**一条规则要覆盖 PR 改动的全部文件**，并且有该规则名单里的人批准，PR 才能按这条规则合入。`native_functions.yaml` 只出现在 MPS 一条规则的模式里，它覆盖的其余文件都是 MPS 专用的；像 #153666 这样同时改 CUDA kernel、`derivatives.yaml`、分解表和测试的 PR，没有专门规则能覆盖全部文件，只能落到模式为 `'*'` 的 Core Reviewers 或 Core Maintainers 规则上。**改公共契约的 PR 由核心维护者签字，只改某个后端文件的 PR 由那个后端的维护者签字**。
+真正决定能否合入的是 `.github/merge_rules.yaml`，合并机器人按它判断。v2.14.0 有 33 条规则，每条列出路径模式、有权批准的人和必须通过的 CI 检查；**一条规则要覆盖 PR 改动的全部文件**，并且有该规则名单里的人批准，PR 才能按这条规则合入。`native_functions.yaml` 只出现在 MPS 一条规则的模式里，它覆盖的其余文件都是 MPS 专用的；像 #153666 这样同时改 CUDA kernel、`derivatives.yaml`、分解表和测试的 PR，没有专门规则能覆盖全部文件，只能落到模式为 `'*'` 的三条规则上：Metamates（67 人）、Core Reviewers（14 人）、Core Maintainers（9 人）。**改公共契约的 PR 由核心维护者签字，只改某个后端文件的 PR 由那个后端的维护者签字**。
+
+合并机器人（`.github/scripts/trymerge.py` 的 `find_matching_merge_rule`）按 `merge_rules.yaml` 里的顺序逐条试规则，第一条全部满足的就是合入依据。#153666 的提交记录写着由 ngimel、albanD 批准；用它的 21 个文件和这两个批准者，按 v2.14.0 的 `merge_rules.yaml` 重放一遍：
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：合并机器人为 PR #153666 找合入规则（按 v2.14.0 的 merge_rules.yaml 重放）
+flowchart TB
+    S["<b>PR 的输入</b><br/>• 改动的 21 个文件<br/>• 批准者 ngimel、albanD"]
+    R["<b>每条规则依次判断三项</b><br/>1. 模式覆盖全部改动文件<br/>2. 名单里有至少一个批准者<br/>3. 必需的检查都已通过<br/>• 任一项不满足，换下一条"]
+    N1["<b>第 1–30 条：第 1 项不满足</b><br/>• 覆盖最多的是 PrimTorch、MPS、Distributed，各 2 个<br/>• MPS 只覆盖 native_functions.yaml 与 RMSNorm.mm"]
+    N2["<b>第 31 条 Metamates：第 2 项不满足</b><br/>• 模式 '*' 覆盖全部 21 个<br/>• 67 人名单里没有这两位"]
+    OK["<b>第 32 条 Core Reviewers：三项都满足</b><br/>• ngimel 在 14 人名单里<br/>• 必需检查：EasyCLA、Lint、pull"]
+    S --> R
+    R -- "按规则顺序试" --> N1
+    N1 -- "换下一条" --> N2
+    N2 -- "换下一条" --> OK
+    classDef fail fill:#fde7e9,stroke:#c62828
+    classDef pass fill:#e8f5e9,stroke:#2e7d32
+    class N1,N2 fail
+    class OK pass
+```
+
+**说明**：
+
+- **覆盖是对每个文件逐个判断的**，所以专门规则只适合只改某个后端的 PR。MPS 规则覆盖了 `native_functions.yaml`，可 #153666 的 21 个文件里只有 2 个落在它的模式里，剩下的 CUDA kernel、`derivatives.yaml`、分解和测试只有 `'*'` 规则能接；
+- 模式是 glob 写法，`*` 不跨 `/`，`**` 跨。规则串成正则后用 `re.match` 只从开头匹配、不要求匹配到结尾，所以单独一个 `'*'` 能匹配任何路径；
+- 批准的人对不对，也要看覆盖：albanD 在第 30 条 Accelerator / PrivateUse1 的名单里，可这条一个文件都没覆盖，他的批准只在 `'*'` 规则里算数。全部规则都不满足时，机器人报离通过最近的那条的原因：文件没覆盖全是「Not all files match rule …」，覆盖了但没人批准是「Approvers from one of the following sets are needed」，后者的优先级更高。
 
 ### 3. 对照三条组织边界
 
@@ -1079,11 +1170,11 @@ Table: 一次内部 kernel 删除与一次公共接口删除的对比
 | 默认配置不调用它 | 满足：`enable_norm_fusion` 默认为假 |
 | 没有任何配置调用它 | 不满足：部署者打开 `rms_norm` 或 `quant_fp8` 的 `CustomOp`、或把 `rms_norm` 的优先级表首项改成非 `native` 时，pass 会把它换进图里 |
 | 这些配置都有替代 | 不满足：它们本来就是「已经有一个手写算子」的情况，Inductor 融不进去，正是这个 kernel 存在的理由 |
-| 测试与基准有去处 | `tests/kernels/core/test_layernorm.py` 的 `test_fused_rms_norm_quant`、`tests/compile/passes/test_fusion.py` 要和 kernel 一起删或改写 |
+| 引用它的代码都有去处 | 第三章第 5 节那张引用链图上的每一处：`FUSED_OPS` 里的一项、`fix_functionalization.py` 的一个分支要删；`tests/kernels/core/test_layernorm.py` 的 `test_fused_rms_norm_quant`、`tests/compile/passes/test_fusion.py` 等 5 个测试文件和一个基准脚本要删或改写 |
 
 Table: 删除 fused_add_rms_norm_static_fp8_quant 的条件与现状
 
-**一个被编译器取代的手写 kernel，删不删取决于它的剩余调用者能不能也被取代**。这里的剩余调用者是「量化用手写 kernel」这类配置：块量化 FP8 自动打开 `quant_fp8`，源码注释写着「TODO disable in follow up」，理由是 H100 上 CUDA 的量化 kernel 比原生实现快。等 Inductor 生成的量化也追上来、这个 TODO 被做掉，`quant_fp8` 默认不再打开，这一族融合 kernel 的调用者才会只剩显式配置；那时再按 PagedAttention 的做法，沿第三章第 5 节那张表倒着删。
+**一个被编译器取代的手写 kernel，删不删取决于它的剩余调用者能不能也被取代**。这里的剩余调用者是「量化用手写 kernel」这类配置：块量化 FP8 自动打开 `quant_fp8`，源码注释写着「TODO disable in follow up」，理由是 H100 上 CUDA 的量化 kernel 比原生实现快。等 Inductor 生成的量化也追上来、这个 TODO 被做掉，`quant_fp8` 默认不再打开，这一族融合 kernel 的调用者才会只剩显式配置；那时再按 PagedAttention 的做法，沿第三章第 5 节那张引用链图先删调用方、后删被调用方：先改测试和基准，再删 pass 里的一项和去函数化的分支，最后删 schema、kernel 与构建条目。
 
 ### 5. 练习：追一个算子从合入到删除的提交
 

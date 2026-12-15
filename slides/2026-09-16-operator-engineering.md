@@ -1030,6 +1030,7 @@ CUDA 12.9 版本 wheel 在 B300（10.3）上：Blackwell 专用 kernel 只有 `1
 <aside class="notes" markdown="1">
 kernel 不在弃用政策覆盖范围内，可以一次删掉；用户可见的开关走三段：标弃用、默认关、再删。
 `fused_add_rms_norm_static_fp8_quant`：2024-11 随 PR #9138 进入，默认配置下被 Inductor 融合取代，只在 `rms_norm` 或 `quant_fp8` 用手写 kernel 时启用，还有调用者，不能删。
+它在 v0.28.0 的引用链：`fuse_norm_quant` 开关 → `rms_quant_fusion.py` 的 `FUSED_OPS` → `_C` 算子（schema 与 CUDA 实现）→ `layernorm_quant_kernels.cu` 与 CMake；`fix_functionalization.py` 按名字认它；`git grep` 搜名字找到 10 个文件，`CMakeLists.txt`、`test_fusion.py`（经 `FUSED_OPS`）和开关搜不到。
 PyTorch 删 ATen 算子要在兼容性 allowlist 里加带日期的豁免，core 算子不能豁免。
 </aside>
 
@@ -1045,6 +1046,7 @@ PyTorch 删 ATen 算子要在兼容性 allowlist 里加带日期的豁免，core
 `fused_add_rms_norm` 2026-05-02（UTC）随 #36823 进入：参考实现、fp16 容忍度例外（atol 1e-2、rtol 2e-3）、输入生成器都在 `vllm/ir/ops/layernorm.py`；`IrOpPriorityConfig` 加字段；`tests/kernels/ir/test_layernorm.py` 加注册矩阵和 4 个测试；4 个 provider；CUDA 默认表与 `rms_norm` 相同。
 44 个文件，19 个没有 CODEOWNERS；作者是 `/vllm/ir` 唯一负责人，批准来自 zou3519（`/vllm/compilation`）和 xinyu-intel。
 最常被打回：DCO 签名、pre-commit、没人 `/ci run`、为过 `test_impls` 放宽容忍度。
+PyTorch 一侧：一条 `native_functions.yaml` 条目由 torchgen 生成绑定、分发注册和 c_shim（头文件不同就构建失败），求导、分解、vmap、DTensor、`overrides.py` 五处手写登记。合入看 `merge_rules.yaml`：规则要覆盖全部文件，#153666 的 21 个文件只有 `'*'` 规则接得住，按 v2.14.0 规则重放落在 Core Reviewers（ngimel 批准）。
 </aside>
 
 <!-- v -->
