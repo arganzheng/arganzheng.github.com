@@ -103,9 +103,33 @@ flowchart LR
 <aside class="notes" markdown="1">
 原文 /anatomy-of-an-operator.html。
 六样：契约、实现、选择、与编译器的接口、测试、交付；kernel 只是「实现」里的一项。
-契约 = 名字、schema、可执行的参考语义（在 fp32 里算方差的那段 Python）、按数据类型的容忍度；参考实现同时是语义定义、`native` provider 和 Fake 实现。
+契约 = 名字、schema、可执行的参考语义（在 fp32 里算平方均值的那段 Python）、按数据类型的容忍度；参考实现同时是语义定义、`native` provider 和 Fake 实现。
 多一个 `block_size: int = 256` 的 provider：`import` 时 `infer_schema` 逐字比对，抛 `ValueError`，错误信息打印两份 schema。
 `native_functions.yaml` 2585 个 schema 条目。
+</aside>
+
+<!-- v -->
+
+### 先算一行：四个数手算一遍
+
+![rms_norm 参考实现在一行 4 个数上的逐步结果](/img/in-post/anatomy-of-an-operator-rms-norm-toy.svg){: style="max-height: 470px"}
+
+<aside class="notes" markdown="1">
+原文 /anatomy-of-an-operator.html 二.2。这七行就是 vLLM 的参考实现，也就是契约里的语义。x = [1, 2, 3, 4]、weight = [1, 0.5, 1.7, 1]（bf16 存成 1.703125）。唯一的规约是求平方均值 7.5，在 fp32 里做：bf16 逐个累加 4096 个 1 会停在 256。参考实现先舍入成 bf16 再乘 weight，第三个元素得 1.859375。
+</aside>
+
+<!-- v -->
+
+### 容忍度 = 允许差几个最低位
+
+![bf16 在 1.859375 附近的可表示数与 rms_norm 的容忍度带](/img/in-post/anatomy-of-an-operator-bf16-tolerance.svg){: style="max-height: 300px"}
+
+- CUDA kernel 在 fp32 里连乘 `x × 系数 × weight`、舍入一次：1.8671875
+- 参考实现先舍入再乘：1.859375，差一格（0.0078125）
+- bf16 默认 atol 1e-3、rtol 1.6e-2：允许 ±0.03075，上下各 3 格
+
+<aside class="notes" markdown="1">
+原文 /anatomy-of-an-operator.html 二.3，容忍度全表在八.1。两个都对的实现因为舍入顺序不同差一格，容忍度按数据类型给，就是在规定允许差几个最低位。`test_impls` 对每个 `supported` 为真的 provider 跑 3 种 dtype × 6 种 token 数 × 5 种隐藏维度 × 2 种 epsilon = 180 组，做四项比对。
 </aside>
 
 <!-- v -->
@@ -120,7 +144,7 @@ flowchart LR
 {: .fragments}
 
 <aside class="notes" markdown="1">
-首层先保存未归一化输入为 residual；之后融合归一化返回两路，残差和走旁路，归一化结果送进 attention 或 MLP。构造时由 `dispatch_forward` 显式映射平台入口，外部平台走 `forward_oot`。Dynamo 捕获 FX 图；vLLM 的 lowering 挂在 Inductor 后端的 post-grad hook，Triton 再编译目标代码。
+原文 /anatomy-of-an-operator.html 三.1、六.1。不开编译时这次调用上有四个选择点：`CustomOp` 选方法、批不变开关、`IrOp.dispatch`、PyTorch Dispatcher，按可配置策略选的只有 `IrOp.dispatch`。首层先保存未归一化输入为 residual；之后融合归一化返回两路，残差和走旁路，归一化结果送进 attention 或 MLP。构造时由 `dispatch_forward` 显式映射平台入口，外部平台走 `forward_oot`。Dynamo 捕获 FX 图；vLLM 的 lowering 挂在 Inductor 后端的 post-grad hook，Triton 再编译目标代码。
 
 `supported` 管平台、注册时算一次；`supports_args` 管参数、每次选择时求值，编译期只有 Fake 张量，读不到数值。装表时过滤掉平台不支持的，表尾必有一个什么都接的实现，所以选择不会落空。优先级表和 provider 源文件的哈希都进编译缓存键。
 </aside>
@@ -132,17 +156,7 @@ flowchart LR
 ![同一行 RMSNorm 调用两次：不开编译与开编译经过的站](/img/in-post/anatomy-of-an-operator-dispatch-steps.svg){: style="max-height: 460px"}
 
 <aside class="notes" markdown="1">
-原文 /anatomy-of-an-operator.html 二.3，原文里这张图可以逐步播放。不开编译：构造时 `dispatch_forward` 选定 `forward_cuda`，之后每次调用都走五站：批不变检查、`_inner_call`、`IrOp.dispatch` 按 `["vllm_c", "native"]` 选中 `vllm_c`、`torch.ops._C.rms_norm` 在 Dispatcher 按 CUDA 键查表、CUDA kernel。开编译：编译期 `VllmIRLoweringPass` 用 Fake 张量调用一次 `IrOp.dispatch`，优先级表 `["native"]`，替换成原语、Inductor 融合成 Triton kernel；之后每次调用只启动这个 kernel。
-</aside>
-
-<!-- v -->
-
-### 契约就是参考实现：一行 4 个数走一遍
-
-![rms_norm 参考实现在一行 4 个数上的逐步结果](/img/in-post/anatomy-of-an-operator-rms-norm-toy.svg){: style="max-height: 470px"}
-
-<aside class="notes" markdown="1">
-原文 /anatomy-of-an-operator.html 三.1。x = [1, 2, 3, 4]、weight = [1, 0.5, 1.7, 1]（bf16 存成 1.703125）。唯一的规约是求均值 7.5，在 fp32 里做：bf16 逐个累加 4096 个 1 会停在 256。参考实现先舍入成 bf16 再乘 weight，第三个元素得 1.859375。
+原文 /anatomy-of-an-operator.html 三.3，原文里这张图可以逐步播放。不开编译：构造时 `dispatch_forward` 选定 `forward_cuda`，之后每次调用都走五站：批不变检查、`_inner_call`、`IrOp.dispatch` 按 `["vllm_c", "native"]` 选中 `vllm_c`、`torch.ops._C.rms_norm` 在 Dispatcher 按 CUDA 键查表、CUDA kernel。开编译：编译期 `VllmIRLoweringPass` 用 Fake 张量调用一次 `IrOp.dispatch`，优先级表 `["native"]`，替换成原语、Inductor 融合成 Triton kernel；之后每次调用只启动这个 kernel。
 </aside>
 
 <!-- v -->
@@ -152,21 +166,7 @@ flowchart LR
 ![rms_norm 的优先级表从合并到装表（H100，不开编译，部署者写了 oink,native）](/img/in-post/anatomy-of-an-operator-priority-merge.svg){: style="max-height: 470px"}
 
 <aside class="notes" markdown="1">
-原文 /anatomy-of-an-operator.html 五.2。部署者写 `oink, native`，平台默认 `vllm_c, native` 只追加没出现的 `vllm_c`；装表时 `oink` 在 H100 上 `supported` 为假被去掉，`native` 接受任何参数，放入后截断，`vllm_c` 不再看。结果只剩 `native`：写在第二位的 `native` 等于关掉了 `vllm_c`。
-</aside>
-
-<!-- v -->
-
-### 容忍度 = 允许差几个最低位
-
-![bf16 在 1.859375 附近的可表示数与 rms_norm 的容忍度带](/img/in-post/anatomy-of-an-operator-bf16-tolerance.svg){: style="max-height: 300px"}
-
-- CUDA kernel 在 fp32 里连乘 `x × 系数 × weight`、舍入一次：1.8671875
-- 参考实现先舍入再乘：1.859375，差一格（0.0078125）
-- bf16 默认 atol 1e-3、rtol 1.6e-2：允许 ±0.03075，上下各 3 格
-
-<aside class="notes" markdown="1">
-原文 /anatomy-of-an-operator.html 七.1。两个都对的实现因为舍入顺序不同差一格，容忍度按数据类型给，就是在规定允许差几个最低位。`test_impls` 对每个 `supported` 为真的 provider 跑 3 种 dtype × 6 种 token 数 × 5 种隐藏维度 × 2 种 epsilon = 180 组，做四项比对。
+原文 /anatomy-of-an-operator.html 六.2。部署者写 `oink, native`，平台默认 `vllm_c, native` 只追加没出现的 `vllm_c`；装表时 `oink` 在 H100 上 `supported` 为假被去掉，`native` 接受任何参数，放入后截断，`vllm_c` 不再看。结果只剩 `native`：写在第二位的 `native` 等于关掉了 `vllm_c`。
 </aside>
 
 <!-- v -->

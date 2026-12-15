@@ -482,7 +482,7 @@ analytical:tensor([[ 0.1212,  0.0000,  0.0000,  0.0000,  0.0000,  0.0000,  0.000
 
 - 前向检查通过，`gradcheck` 指出第 0 个输出对第 0 个输入的雅可比矩阵不一致：数值导数 0.0879，手写的反向给出 0.1212。把 `(1 + s)` 改回 `(1 - s)`，`gradcheck` 返回 `True`；
 - 必须用 float64：$$\epsilon = 10^{-6}$$ 的差分在 bf16 里全被舍入掉了。形状要小：`gradcheck` 打印的雅可比矩阵是「输入元素数 × 输出元素数」，[3, 8] 的输入、[3, 4] 的输出是 24 × 12，每个输入元素要多跑两次前向；
-- 这一步测的是公式，不是 kernel。融合成 Triton / CUDA kernel 之后，再拿 kernel 的 bf16 结果和这份 float64 参考实现按容忍度比，就是[《一个算子的构成》](/anatomy-of-an-operator.html)第七章的做法。
+- 这一步测的是公式，不是 kernel。融合成 Triton / CUDA kernel 之后，再拿 kernel 的 bf16 结果和这份 float64 参考实现按容忍度比，就是[《一个算子的构成》](/anatomy-of-an-operator.html)第八章的做法。
 
 ### 4. 两种写法的分工
 

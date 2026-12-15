@@ -285,7 +285,7 @@ flowchart TB
 
 这一篇会讨论：
 
-- 契约的四样东西：名字；schema（参数类型、别名与可变性，`Tensor!` 表示原地修改）；可执行的参考语义（`vllm/ir/ops/layernorm.py` 里那段在 fp32 里算方差的 Python 代码）；按数据类型的容忍度；
+- 契约的四样东西：名字；schema（参数类型、别名与可变性，`Tensor!` 表示原地修改）；可执行的参考语义（`vllm/ir/ops/layernorm.py` 里那段在 fp32 里算平方均值的 Python 代码）；按数据类型的容忍度；
 - 同一契约下的多个实现：`native`、`vllm_c`、`oink`、`aiter` 四个 provider，各自用 `supported` 声明平台、用 `supports_args` 声明参数；新 provider 的签名与参考实现不一致时，注册当场报错；
 - 选择（注册与分发）：PyTorch v2.14.0 的 `native_functions.yaml` 有 2585 个 schema 条目，按 DispatchKey 分发；vLLM 在其上按平台、优先级、参数再选一次；
 - 与编译器、运行时的接口：Fake 实现让 `torch.compile` 能推形状而不断图，`VllmIRLoweringPass` 在编译期用 Fake 张量调用 `dispatch` 选实现并替换进图；

@@ -59,7 +59,7 @@ Table: 本文的章节安排
 
 **必记**：
 
-- 契约 = 名字、schema、可执行的参考语义（在 fp32 里算方差的那段 Python）、按数据类型的容忍度；参考实现同时是语义定义、`native` provider 和 Fake 实现。
+- 契约 = 名字、schema、可执行的参考语义（在 fp32 里算平方均值的那段 Python）、按数据类型的容忍度；参考实现同时是语义定义、`native` provider 和 Fake 实现。
 - Llama 的残差和未经归一化，沿旁路传递；归一化结果才送进 attention 或 MLP。`CustomOp` 构造时按平台选入口；开编译时，vLLM 的 IR 降级 pass 挂在 Inductor 后端的 post-grad hook。
 - `supported` 管平台、注册时算一次；`supports_args` 管参数、每次选择时求值，读不到数值（编译期只有 Fake 张量）。
 - 装表时过滤掉平台不支持的，并保证表尾是一个什么都接的实现，所以选择不会落空。

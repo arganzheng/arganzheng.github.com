@@ -962,7 +962,7 @@ Table: vLLM v0.28.0 部署里各类 .so 要对齐的三层 ABI
 **说明**：
 
 1. **Python ABI**：vLLM 的扩展用 `USE_SABI` 编，只调用 CPython 的稳定子集（limited API），构建 wheel 时加 `--py-limited-api=cp38`，打成 `cp38-abi3`，一份文件给所有 Python 版本用。DeepGEMM 是例外，`deepgemm.cmake` 的注释写明了原因：「DeepGEMM's binding uses PYBIND11_MODULE, which links private CPython symbols — a single `_C.abi3.so` is not viable today」。于是构建时用 `tools/setup_deepgemm_pythons.sh` 按 `requires-python = ">=3.10,<3.15"` 准备 5 个解释器，各编一份；
-2. **libtorch ABI**：[《一个算子的构成》](/anatomy-of-an-operator.html#八交付从-c-源码到-torchops_crms_norm)讲过 `STABLE_TORCH_LIBRARY` 和 stable ABI。`CMakeLists.txt` 给 `_C_stable_libtorch` 定义了 `TORCH_TARGET_VERSION=0x020B000000000000ULL`，注释是「This ensures we only use C-shim APIs available in PyTorch 2.11」：二进制和 PyTorch 2.11 以后的版本都兼容。vLLM 仍然钉 `torch==2.13.0`，因为 Python 层对 `torch` 的依赖没有这样的承诺（[《算子库的分层与归属》](/operator-library-layering-and-ownership.html#5-框架与引擎精确版本加-stable-abi-审计)）；
+2. **libtorch ABI**：[《一个算子的构成》](/anatomy-of-an-operator.html#九交付从-c-源码到-torchops_crms_norm)讲过 `STABLE_TORCH_LIBRARY` 和 stable ABI。`CMakeLists.txt` 给 `_C_stable_libtorch` 定义了 `TORCH_TARGET_VERSION=0x020B000000000000ULL`，注释是「This ensures we only use C-shim APIs available in PyTorch 2.11」：二进制和 PyTorch 2.11 以后的版本都兼容。vLLM 仍然钉 `torch==2.13.0`，因为 Python 层对 `torch` 的依赖没有这样的承诺（[《算子库的分层与归属》](/operator-library-layering-and-ownership.html#5-框架与引擎精确版本加-stable-abi-审计)）；
 3. **CUDA**：二进制里的 GPU 机器码按架构编译，运行时要找到和当前 GPU 匹配的一份；同时它链接的 CUDA 运行库要和用 `nvcc` 编译时的大版本一致。vLLM 的 PyPI wheel 用 CUDA 13.0 编，CUDA 12.9 的版本带 `+cu129` 后缀，放在 vLLM 自己的 wheel 索引上。
 
 三层 ABI 落到二进制上，是每个 `.so` 里的两张表：

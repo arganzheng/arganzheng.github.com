@@ -274,7 +274,7 @@ flowchart TB
 
 **说明**：
 
-- 第一道在 `import` 时就执行，细节在[《一个算子的构成》](/anatomy-of-an-operator.html)第四章；后三道是 `tests/kernels/ir/test_layernorm.py` 里的测试；
+- 第一道在 `import` 时就执行，细节在[《一个算子的构成》](/anatomy-of-an-operator.html)第五章；后三道是 `tests/kernels/ir/test_layernorm.py` 里的测试；
 - `test_impls` 和 `test_torch_opcheck` 都按「当前平台上 `supported` 为真的 provider」参数化：**新 provider 一注册就自动进入比对**，作者不写比对代码，也绕不开它；
 - 注册矩阵测试正相反，它要作者手动改一张表，下面单独看。
 

@@ -531,7 +531,7 @@ def resolve_current_platform_cls_qualname() -> str:
 
 Table: 插件平台类要覆盖的 Platform 方法（vLLM v0.28.0）
 
-表的后三行就是总纲说的「平台对象通过 `import_ir_kernels` 注册自己的 provider、通过 `get_default_ir_op_priority` 给出默认优先级」。IR 算子的 provider、优先级表和装表规则，[《一个算子的构成》](/anatomy-of-an-operator.html#五选择两次分发)已经讲过，这里只看平台对象在其中的位置：
+表的后三行就是总纲说的「平台对象通过 `import_ir_kernels` 注册自己的 provider、通过 `get_default_ir_op_priority` 给出默认优先级」。IR 算子的 provider、优先级表和装表规则，[《一个算子的构成》](/anatomy-of-an-operator.html#六选择四个选择点与一张优先级表)已经讲过，这里只看平台对象在其中的位置：
 
 ```python title="vllm/platforms/interface.py：Platform 的两个 IR 方法（v0.28.0，节选）"
 @classmethod
@@ -714,7 +714,7 @@ flowchart TB
 
 ### 3. RMSNorm：注册 provider、给出默认优先级
 
-`import_ir_kernels` 导入的模块里，用 [`register_impl`](/anatomy-of-an-operator.html#四实现同一契约下的四个-provider) 把新卡的 kernel 注册成 `rms_norm` 的 provider：
+`import_ir_kernels` 导入的模块里，用 [`register_impl`](/anatomy-of-an-operator.html#五实现同一契约下的四个-provider) 把新卡的 kernel 注册成 `rms_norm` 的 provider：
 
 ```python title="mycard_vllm/ir_kernels.py：把新卡的 RMSNorm 注册成 provider（示意）"
 import torch
