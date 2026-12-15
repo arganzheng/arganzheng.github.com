@@ -533,6 +533,42 @@ Table: 判据指向不同层的三个算子
 
 「-1 跳过」「补齐行不写」「不归本卡的 token 不写」这些条件（第二章第 1 节的玩具例子里，不认识 -1 的写入会改坏别的请求的 KV），测试数据要由引擎的调度器和 batch 构造逻辑造出来，vLLM 的 `tests/kernels/attention/test_cache.py` 把 `reshape_and_cache_flash` 按 NHD / HND 两种布局、`auto` / `fp8` / `nvfp4` 三种存储类型、按张量与按 head 两种 scale、CUDA 与 Triton 两个实现参数化测试，这组组合由 vLLM 支持的格式决定，换一个引擎就是另一组。放进下层库，库的 CI 既不知道该测哪些组合，也造不出真实的补齐行，正确性只能由引擎在升级时回头验收。
 
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：KV cache 的格式由 vLLM 里的四处共同定义，读路径以显式参数交给领域库（vLLM v0.28.0）
+flowchart TB
+    subgraph VL["vLLM 仓库：定义格式、写入、测试"]
+        direction TB
+        BT["<b>block_table</b><br/>• 调度器的 KVCacheManager 分配块号<br/>• 例：请求 A 是 [7, 3]"]
+        CD["<b>CacheConfig.cache_dtype</b><br/>• 17 种存储类型<br/>• 决定每个 slot 的字节数和 scale"]
+        LY["<b>KV 布局</b><br/>• attention 后端的 get_kv_cache_shape<br/>• NHD 或 HND"]
+        SM["<b>slot_mapping</b><br/>• _compute_slot_mappings_kernel 算出<br/>• 块号 × 16 + 块内偏移，例：52<br/>• CUDA Graph 补齐行写 -1<br/>• DCP 下不归本卡的 token 写 -1"]
+        W["<b>reshape_and_cache_flash</b><br/>• slot < 0 直接返回<br/>• 按 cache_dtype 量化后写入<br/>• 测试：test_cache.py 的 24 种组合"]
+    end
+    subgraph LIB["领域库：只收显式参数"]
+        direction TB
+        R["<b>decode attention kernel</b><br/>• FlashAttention 分支：直接收 block_table<br/>• FlashInfer：收翻译层换好的 CSR 三数组"]
+    end
+    BT --> SM
+    SM --> W
+    CD --> W
+    LY --> W
+    BT -- "块号，显式参数" --> R
+    CD ~~~ LY
+    classDef fmt fill:#fff3e0,stroke:#b45309
+    classDef wr fill:#fde7e9,stroke:#c62828
+    classDef lib fill:#e8f5e9,stroke:#2e7d32
+    class BT,SM,CD,LY fmt
+    class W wr
+    class R lib
+```
+
+**说明**：
+
+- 写入 kernel 上面的四个橙色方框分属调度器、model runner、配置和 attention 后端，都在 vLLM 里，改其中任何一处（加一种 `cache_dtype`、给 -1 加一层 DCP 的含义）是同一个仓库里的一个 PR；
+- 假设写入 kernel 搬进 FlashInfer，指向它的三条边就都跨过了仓库边界：每改一处格式，FlashInfer 要跟着改 kernel、发版；测试也要搬过去，可 FlashInfer 造不出 vLLM 的补齐行和 DCP 下的 -1；
+- 读路径跨过边界的只有块号：FlashAttention 直接收 `block_table`，FlashInfer 收 vLLM 的翻译层换好的三个数组（第 3 节）。**跨仓库的是块号这种多年不变的显式参数，不是会变的格式规则**。
+
 其余五条判据出错，代价是性能差一些、维护多一些人力；状态耦合判错，代价是一份数据格式由两个仓库共同拥有，任何一边改动都要另一边同步发版。**所以状态耦合是前提条件，其余五条在它满足之后才比较。**
 
 > [!NOTE] Java 经验参照：ORM 的持久化上下文与 JDBC 驱动
@@ -703,7 +739,44 @@ CUDA 平台上，FP8 块量化线性层按一张有序表选实现，第一个�
 
 Table: CUDA 上 FP8 块量化线性层的候选顺序（vLLM v0.28.0 _POSSIBLE_FP8_BLOCK_KERNELS）
 
-第一项的选择写在一个 `torch.cond` 里：M < 32 走 FlashInfer 的 swapAB 写法，M ≥ 32 走 DeepGEMM；FlashInfer 的这个 kernel 只在 compute capability 9.0 上、并且装的 FlashInfer 带有 `fp8_blockscale_gemm_sm90` 时可用，否则第一项整个不可用，落到第二项。开头的例子 batch 为 64，M = 64，两种情况下用的都是 DeepGEMM。
+第一项的选择写在一个 `torch.cond` 里：M < 32 走 FlashInfer 的 swapAB 写法，M ≥ 32 走 DeepGEMM；FlashInfer 的这个 kernel 只在 compute capability 9.0 上、并且装的 FlashInfer 带有 `fp8_blockscale_gemm_sm90` 时可用，第一项还要求它包着的 DeepGEMM 也可用，有一个不满足，第一项整个不可用，落到第二项。开头的例子 batch 为 64，M = 64，两种情况下用的都是 DeepGEMM。
+
+选择分两次：启动时每类层按候选表挑一次类，之后每次前向在第一项里面按 M 再分一次。拿开头的 qkv_proj（每卡 N = 3072、K = 4096）走一遍：
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：H100 上 FP8 块量化线性层怎样选到实现（vLLM v0.28.0，qkv_proj 每卡 N = 3072、K = 4096）
+flowchart TB
+    S["<b>init_fp8_linear_kernel</b><br/>• 启动时每类层选一次<br/>• 按 _POSSIBLE_FP8_BLOCK_KERNELS 的顺序逐个试<br/>• 每项先查 is_supported：硬件和安装<br/>• 再查 can_implement：层的形状和 dtype"]
+    R1["<b>第 1 项的条件</b><br/>• compute capability 9.0<br/>• 装的 FlashInfer 带 fp8_blockscale_gemm_sm90<br/>• VLLM_BLOCKSCALE_FP8_GEMM_FLASHINFER=1（默认）<br/>• DeepGEMM 已安装，VLLM_USE_DEEP_GEMM=1（默认）<br/>• 激活按 1 × 128 动态分组，输入输出 bf16，权重 E4M3<br/>• N 是 64 的倍数：3072 = 48 × 64<br/>• K 是 128 的倍数：4096 = 32 × 128"]
+    C1{"都满足？"}
+    K1["<b>FlashInferFp8DeepGEMMDynamicBlockScaledKernel</b><br/>• 启动日志 Selected … for …"]
+    C2{"第 2 项可用？"}
+    K2["<b>DeepGemmFp8BlockScaledMMKernel</b><br/>• 例：B200（compute capability 10.0）"]
+    K3["<b>第 3 到 8 项</b><br/>• CUTLASS、b12x、Marlin、Triton、humming、PyTorch 原语<br/>• 全不可用：启动报 Failed to find a kernel …"]
+    M{"本步 M < 32？"}
+    FI["<b>FlashInfer fp8_blockscale_gemm_sm90</b><br/>• swapAB 写法，直接收 bf16 激活<br/>• 例：batch 16"]
+    DG["<b>DeepGEMM fp8_gemm_nt</b><br/>• 先 per_token_group_quant_fp8 量化激活<br/>• 例：开头的 batch 64"]
+    S --> R1
+    R1 --> C1
+    C1 -- "是：H100" --> K1
+    C1 -- "否" --> C2
+    C2 -- "是" --> K2
+    C2 -- "否" --> K3
+    K1 -- "每次前向，torch.cond" --> M
+    M -- "是" --> FI
+    M -- "否" --> DG
+    classDef dom fill:#e8f5e9,stroke:#2e7d32
+    classDef own fill:#fde7e9,stroke:#c62828
+    class K1,K2,FI,DG dom
+    class K3 own
+```
+
+**说明**：
+
+- 第一项是个组合类：`is_supported` 和 `can_implement` 都要求 FlashInfer 和 DeepGEMM **两边同时**满足，所以在 B200 上它因为 compute capability 不是 9.0 整个落空，直接用第二项的 DeepGEMM；
+- M 的分界是精度问题：`_dynamic_flashinfer_deepgemm_blockscale_gemm_impl` 的文档字符串写着，DeepSeek-V3.1 在 M ≥ 32 时用 FlashInfer 的写法，GSM8K 只有 88%，用 DeepGEMM 是 95%，所以只把 M < 32 交给 FlashInfer。分支写成 `torch.cond` 而不是 `if`，是为了让 `torch.compile` 把两条路径都录进图里。设了 `VLLM_BATCH_INVARIANT` 时不分支，一律走 DeepGEMM；
+- 排查时，启动日志里的类名只说明选中了哪一项；第一项在每一步走哪个库要看这一步的 M。想跳过某一项，把类名写进 `VLLM_DISABLED_KERNELS`（逗号分隔），`is_supported_and_can_implement_kernel` 第一件事就是查它。
 
 **契约收敛之后，几个库在同一个接口上竞争，引擎只负责挑**：表里同一个契约有 8 个实现，来自两个领域库、vLLM 自己和 PyTorch。怎样挑、挑不到怎样办，是[《多实现的选择与回退》](/multiple-implementations-selection-and-fallback.html)的内容。
 
@@ -860,6 +933,15 @@ else:
 - 条件都满足时[只把 logits、k、p 交给 FlashInfer](#fi)。FlashInfer 的采样用拒绝采样避免对整个词表排序（`flashinfer_sample` 的文档字符串），这是它比原语组合快的原因，也是这个 kernel 值得手写、值得放进被多个引擎共用的库的原因；
 - 不走 FlashInfer 时用的是 [vLLM 自己的 `gumbel_sample`](#own)，它直接吃 `SamplingStates` 里每个请求的温度和种子：**带请求状态的那条路径，由引擎自己写**；
 - MoE 模型或不满足 Model Runner V2 条件时回到 V1，V1 的 `TopKTopPSampler.forward_cuda` 在请求带了自己的 `generator` 时同样整批回退到 PyTorch 原生实现。
+
+**例子**：`SamplingStates` 给每个请求槽位存一份采样参数，`Sampler.sample` 每步按 `idx_mapping_np`（批内第 i 行对应哪个槽位）把这一批的 `seeds_set` 取出来，只要有一个 `True`，整批换路径。
+
+![带种子的请求让整批采样离开 FlashInfer（玩具：6 个槽位，vLLM v0.28.0 Model Runner V2）](/img/in-post/operator-placement-criteria-seed-fallback.svg)
+
+**说明**：
+
+- `seeds` 每个槽位都有值：`add_request` 在请求没传 `seed` 时填一个随机的 int64，`gumbel_sample` 对所有请求都用它；区分「用户要可复现」的是旁边的布尔数组 `seeds_set`，`any_explicit_seed` 就是 `np.any(seeds_set[idx_mapping_np])`；
+- 判定按批不按行：第 t+1 步槽位 2、0、3 的请求参数一个没变，只因为同批来了一个带种子的请求，它们这一步的采样就从 FlashInfer 换成了 `apply_top_k_top_p` 加 `gumbel_sample`。真实规模下 batch 为 64、1 个请求带种子，64 行一起换；那个请求结束、槽位释放之后，下一步又回到 FlashInfer。这种忽快忽慢没有日志可查，启动时只打一次 `Using FlashInfer for top-p & top-k sampling.`，说明采样器具备走 FlashInfer 的条件，不说明每一步都走了。
 
 ### 8. 判定总表
 

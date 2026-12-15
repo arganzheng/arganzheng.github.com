@@ -672,6 +672,21 @@ KV 存储类型从 v0.10.0 的 5 种变成 v0.28.0 的 17 种。交出去的只�
 KV 存储类型 13 个月加了 12 种；写入 kernel 若在 FlashInfer，每种多等 20 天。
 硬件亲和要按真实形状算：FP8 qkv_proj decode（M = 64）算术强度 122 FLOP/B，带宽受限；prefill（M = 8192）2114，算力受限；RMSNorm 约 1，交给编译器。
 排查：启动日志 `Selected <类名> for Fp8LinearMethod`；`Custom allreduce is disabled ...`；带 `seed` 的请求让整批采样离开 FlashInfer。
+FP8 块量化线性层的选择分两次：启动时按 8 项候选表挑类（H100 上第 1 项 `FlashInferFp8DeepGEMMDynamicBlockScaledKernel` 要求 FlashInfer 与 DeepGEMM 同时可用，B200 上落到第 2 项 DeepGEMM），之后每次前向用 `torch.cond` 按 M 分：M < 32 走 FlashInfer，M ≥ 32 走 DeepGEMM（DeepSeek-V3.1 的 GSM8K 88% 对 95%）。
+状态耦合为什么优先：KV 格式由 vLLM 里四处共同定义（block_table、slot_mapping 及两种 -1、cache_dtype、KV 布局），写入 kernel 是交汇点；读路径跨仓库的只有块号这种显式参数。
+</aside>
+
+<!-- v -->
+
+### 采样按整批回退
+
+**一个请求带种子，整批采样离开 FlashInfer**
+
+![带种子的请求让整批采样离开 FlashInfer](/img/in-post/operator-placement-criteria-seed-fallback.svg){: style="max-height: 420px"}
+
+<aside class="notes" markdown="1">
+`SamplingStates` 按请求槽位存温度、top_p、`seeds_set`、`seeds`；`Sampler.sample` 用 `np.any(seeds_set[idx_mapping_np])` 判整批。没传 seed 的槽位也有随机种子，`seeds_set` 才区分用户要不要可复现。
+真实规模：batch 64 里 1 个请求带种子，64 行一起改走 `apply_top_k_top_p` 加 `gumbel_sample`；没有逐步日志，启动时只打一次 `Using FlashInfer for top-p & top-k sampling.`。
 </aside>
 
 <!-- v -->
