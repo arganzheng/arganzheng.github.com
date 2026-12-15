@@ -1286,8 +1286,9 @@ mycard：`TORCH_LIBRARY(_mycard)` 定义与 `_C.rms_norm` 同样的 schema，`TO
 - **往旁**：《大模型推理系统揭秘》——调度、KV cache、Platform 抽象；《大规模训练工程》——并行策略与显存账
 - **通信与量化**：《通信与互联》——NCCL 的算法与通道；《高效推理与压缩》——GPTQ、FP8 / FP4 的精度取舍
 - **训推不一致的算法侧**：《RL 后训练基础设施》——重要性采样修正
-- 原文总纲：`/operator-engineering-from-kernel-to-library-ecosystem.html`；通关自测在系列总结
+- [《系列总结与通关自测》：RMSNorm 通关任务](/operator-engineering-series-recap-and-self-test.html#rmsnorm-capstone)
 
 <aside class="notes" markdown="1">
-本系列在地图上的位置：AI-Infra 学习地图 L4 引擎层的最后。系列总结第五章有 A 判断与计算 10 题、B 跨篇综合 5 题、C 面试题 8 题、D 掌握判据。
+本系列在地图上的位置：AI-Infra 学习地图 L4 引擎层的最后。先做[《C++ 扩展与自定义算子》中的 Python 实现](/pytorch-cpp-extension-and-custom-operators.html#五阶段一python-实现建立契约)，再用 CPU 跑 RMSNorm 通关任务。
+四份验收产物：参考实现、两个 provider 与反例；热路径覆盖表与可失败的性能门禁；两个消费方共享的契约检查与支持矩阵；改默认、回滚验证和删除条件。CPU 只验机制，真实性能另在目标卡上测；生态案例以推理为主。
 </aside>

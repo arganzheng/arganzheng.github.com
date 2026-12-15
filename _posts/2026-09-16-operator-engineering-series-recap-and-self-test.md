@@ -10,7 +10,7 @@ date: 2026-09-16 20:00:00
 
 十四篇正文回答了[总纲](/operator-engineering-from-kernel-to-library-ecosystem.html)提出的一个问题：**几百个算子作为一个整体怎么组织、怎么管**。四部分按算子的作用范围从小到大排开：第一部分拆开单个算子（[《一个算子的构成》](/anatomy-of-an-operator.html)、[《算子的实现路线》](/operator-implementation-routes.html)）；第二部分把一步推理与一步训练的每个算子追到来源（[《推理侧算子》](/inference-side-operators.html)、[《训练侧算子》](/training-side-operators.html)、[《训练算子与推理算子的对比》](/training-vs-inference-operators.html)）；第三部分讲一个框架里的全部算子怎样分层、归属、选择、保证正确与性能、交付和进出（[《算子库的分层与归属》](/operator-library-layering-and-ownership.html)到[《算子的准入与生命周期》](/operator-admission-and-lifecycle.html)七篇）；第四部分看算子在库之间的流动和多硬件生态（[《算子在库之间的流动》](/operators-flowing-between-libraries.html)、[《多硬件生态的形态与兼容》](/multi-hardware-ecosystems-and-compatibility.html)）。源码基线是 vLLM v0.28.0、PyTorch v2.14.0、torchtitan v0.3.0、Megatron-LM core_v0.18.0、TE v2.18、SGLang v0.5.19、FlashInfer v0.6.18，硬件默认 H100 SXM。
 
-本文不讲新内容：把十四篇压成一张表并逐篇回顾，把总纲的三条线索落成表，列出常见误区，再给一套三段式的通关自测。各篇末尾的自测检验一篇读懂了没有，这里检验十四篇能不能连起来用：面对一个新算子、一次结果对不上、一次升级、一块新卡，能不能说清它落在哪一层、由谁负责、改哪里。
+各篇自测考核单篇的机制，这里把十四篇连起来：先用题目练归属、排查和取舍，再用 [RMSNorm 通关任务](#rmsnorm-capstone) 验收从注册到迁移的全过程。
 
 > **读完这十四篇，你应该能回答哪些问题？[^q0] 哪些数字与结论必须能脱口而出？[^q1] 怎么判断自己是"读过"还是"掌握"了？[^q2]**
 
@@ -44,7 +44,7 @@ Table: 十四篇的核心问题、结论与必记
 | [二、逐篇回顾](#二逐篇回顾) | 每篇的核心问题（照抄总纲的分章导读）、结论、必记、常见误解 |
 | [三、贯穿全系列的几条线](#三贯穿全系列的几条线) | 总纲的三条线索：锚点线、RMSNorm 线、判据线，以及概念表 |
 | [四、常见误区](#四常见误区) | 常见误区与事实 |
-| [五、通关自测](#五通关自测) | A 判断与计算 10 题、B 跨篇综合 5 题、C 面试题 8 题、D 掌握判据 |
+| [五、通关自测](#五通关自测) | A 判断与计算 10 题、B 跨篇综合 3 题、C 面试题 8 题、D RMSNorm 通关任务、E 掌握判据 |
 | [六、下一步](#六下一步) | 相邻但没讲的主题，以及本系列在地图上的位置 |
 
 Table: 本文的章节安排
@@ -501,7 +501,7 @@ Table: 常见误区与事实
 
     </details>
 
-### B. 跨篇综合（5 题）
+### B. 跨篇综合（3 题）
 
 1. vLLM v0.28.0、两块 H100、Llama 3 8B，`post_attention_layernorm` 这次 RMSNorm 在 TP=2 默认、TP=1 默认、TP=2 `--enforce-eager` 三种配置下各由哪一层的什么执行？部署者把 `rms_norm` 的优先级改成 `vllm_c` 并开编译、模型是按张量静态量化的 FP8，又会怎样？
 
@@ -527,21 +527,7 @@ Table: 常见误区与事实
 
    </details>
 
-4. 用融合 all-reduce + RMSNorm 这一个算子，串起放置、交付、准入与流动四篇：它为什么能交给 FlashInfer、vLLM 怎样接它、为什么花了 215 天才默认打开、出了问题怎样止血、两个引擎为什么各写一份接入代码？
-
-   <details markdown="1"><summary>答案</summary>
-
-   放置（[《算子的放置判据》](/operator-placement-criteria.html)）：custom all-reduce 因要在 CUDA Graph 捕获里登记地址而留在引擎；FlashInfer 的融合版在创建工作区时接收进程组，状态只传一次，耦合被拆开，可以交给领域库。流动（[《算子在库之间的流动》](/operators-flowing-between-libraries.html)）：源头是 TensorRT-LLM，2025-06-18 进 FlashInfer，vLLM 07-11 以编译 pass 接入、留着自己的两个 kernel 作回退，期间上限从 1 MiB 调到 64 MiB、接口换过一次、加了基准，2026-02-11 才在 `-O2` 默认打开；02-15 在 DeepSeek V3 NVFP4 上出错，靠不融合的路径关掉默认，02-20 升 FlashInfer 后恢复。准入（[《算子的准入与生命周期》](/operator-admission-and-lifecycle.html)）：从实验到默认靠基准和人的批准，不在 CI 里。交付（[《依赖、构建与交付》](/dependencies-build-and-delivery.html)）：vLLM 钉 0.6.16.post3、SGLang 钉 0.6.18，装不进一个环境，kernel 一份、接入代码与能力探测、对库问题的绕行各写各的。
-
-   </details>
-
-5. 一块新加速卡要跑 vLLM 上的 Llama：列出最少要做的事、各落在哪一层，什么都不做时 RMSNorm 与 attention 各会怎样，为什么 CPU 回退不能落在 RMSNorm 上？
-
-   <details markdown="1"><summary>答案</summary>
-
-   [《多硬件生态的形态与兼容》](/multi-hardware-ecosystems-and-compatibility.html)：PyTorch 侧 `PrivateUse1` 设备扩展，先实现 12 个分配、视图与拷贝算子并注册全局 fallback；vLLM 侧经 `vllm.platform_plugins` 提供平台类（`PlatformEnum.OOT`）；覆盖 `get_attn_backend_cls` 提供 attention 后端；用 `import_ir_kernels` 注册 RMSNorm provider、`get_default_ir_op_priority` 排序；需要低比特格式时 `register_linear_kernel`。什么都不做：RMSNorm 走 `native`（[《一个算子的构成》](/anatomy-of-an-operator.html)的表尾保证），缺的原语退 CPU；attention 没有参考实现，选择器抛 `ValueError`。CPU 回退：8192 token 时一次输入 64 MiB，8 个原语各拷进拷出，一次约 17 ms、一步 65 次约 1.1 s，是数量级的代价。契约、模型代码、调度器与 KV cache、其他平台的优先级表都不该碰；交付上按 [《依赖、构建与交付》](/dependencies-build-and-delivery.html)，插件包自己负责二进制与 ABI。
-
-   </details>
+跨库迁移与设备回退在 [RMSNorm 通关任务](#rmsnorm-capstone) 中验收。
 
 ### C. 面试题（8 题）
 
@@ -625,17 +611,225 @@ Table: 常见误区与事实
 
    </details>
 
-### D. 掌握判据
+### D. 通关任务：把 RMSNorm 交给两个消费方 {#rmsnorm-capstone}
+
+算子库提供一个新实现，两个推理引擎分别接入。初始状态都走旧实现；给新实现补齐验收后才改默认。用无权重 RMSNorm 代替真实的融合 all-reduce + RMSNorm：这里不做集合通信、不接真引擎、不实现反向。CPU 只验注册、选路、兼容与门禁机制；GPU 性能要在目标卡上另测。生态案例以推理为主，不用这次结果推断训练支持。
+
+#### 契约、两个实现与故障注入 {#rmsnorm-contract}
+
+输入是 CPU 上有限的 float32，推理前向，最后一维非空；此练习的数值样本取零、常规幅值和非连续布局。逐行计算 `x / sqrt(mean(x²) + 1e-5)`，返回同形状、同 dtype 的连续新张量，不修改输入。旧 provider 用显式公式和 float64 中间值，新 provider 用 ATen 的 RMSNorm；两个注册入口共用一个 Fake 定义。参考值不调用候选实现。验收容忍度是 `atol=2e-6, rtol=1e-5`，不是低精度或任意幅值的承诺。
+
+用 Python 3.12，把代码保存为 `rmsnorm_capstone.py`。PyTorch 钉到 v2.14.0：
+
+```bash title="运行 RMSNorm 的正向验收与缺陷注入"
+python3.12 -m venv .venv
+. .venv/bin/activate
+python -m pip install torch==2.14.0
+python rmsnorm_capstone.py verify
+python rmsnorm_capstone.py bad-numbers
+python rmsnorm_capstone.py bench
+python rmsnorm_capstone.py slow
+```
+
+交付测试记录，包括命令退出码。`verify` 必须通过：两份实现各跑 `opcheck`、与参考公式独立比对，两个适配器都验证输出和实际 provider。`bad-numbers` 给候选输出加 0.01，不改变 shape、dtype 或 stride：`opcheck` 仍通过，独立数值检查必须失败。只看 `opcheck` 绿灯不能准入。
+
+```python title="rmsnorm_capstone.py：两个 CPU provider、两个适配器和准入门禁"
+import argparse
+import time
+from statistics import median
+
+import torch
+import torch.nn.functional as F
+
+EPS = 1e-5
+INJECT_WRONG = False
+
+
+def reference(x):
+    z = x.double()
+    return (z / (z.square().mean(dim=-1, keepdim=True) + EPS).sqrt()).float()
+
+
+@torch.library.custom_op("lab::rms_reference", mutates_args=(), device_types="cpu")
+def old(x: torch.Tensor) -> torch.Tensor:
+    return reference(x).contiguous()
+
+
+@torch.library.custom_op("lab::rms_library", mutates_args=(), device_types="cpu")
+def new(x: torch.Tensor) -> torch.Tensor:
+    y = F.rms_norm(x, (x.shape[-1],), eps=EPS).contiguous()
+    return y + 0.01 if INJECT_WRONG else y
+
+
+def fake(x):
+    return torch.empty_like(x, memory_format=torch.contiguous_format)
+
+
+old.register_fake(fake)
+new.register_fake(fake)
+
+
+def eligible(x):
+    return x.is_contiguous() and x.shape[-1] == 4096
+
+
+def select(x, prefer_library):
+    if x.device.type != "cpu" or x.dtype != torch.float32 or x.shape[-1] == 0:
+        raise ValueError("expected CPU float32 with a nonempty hidden dimension")
+    provider = new if prefer_library and eligible(x) else old
+    return provider(x), "library" if provider is new else "old"
+
+
+def engine_rows(x, prefer_library):
+    if x.ndim != 2:
+        raise ValueError("expected [tokens, hidden]")
+    return select(x, prefer_library)
+
+
+def engine_batched(x, prefer_library):
+    if x.ndim != 3:
+        raise ValueError("expected [batch, tokens, hidden]")
+    y, provider = select(x.flatten(0, 1), prefer_library)
+    return y.reshape(x.shape), provider
+
+
+def check_result(y, x):
+    assert y.shape == x.shape and y.dtype == x.dtype and y.device == x.device
+    assert y.is_contiguous()
+    torch.testing.assert_close(y, reference(x), atol=2e-6, rtol=1e-5)
+
+
+def verify():
+    dense = torch.randn(8, 4096)
+    strided = torch.randn(4096, 8).T
+    narrow = torch.randn(8, 1024)
+    zeros = torch.zeros_like(dense)
+    for op in (old, new):
+        for x in (dense, strided):
+            torch.library.opcheck(op, (x,))
+    print("opcheck: PASS")
+    for op in (old, new):
+        for x in (dense, strided, narrow, zeros):
+            check_result(op(x), x)
+
+    for x, expected in ((dense, "library"), (strided, "old"),
+                        (narrow, "old"), (zeros, "library")):
+        for adapter, inp in ((engine_rows, x), (engine_batched, x.unsqueeze(0))):
+            for prefer_library, provider in ((False, "old"), (True, expected),
+                                              (False, "old")):
+                y, actual = adapter(inp, prefer_library)
+                assert actual == provider, (actual, provider)
+                check_result(y, inp)
+    for adapter, x in ((engine_rows, dense), (engine_batched, dense.unsqueeze(0))):
+        try:
+            adapter(x.double(), True)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("unsupported dtype was accepted")
+    print("numerical contract, both adapters and rollback: PASS")
+
+
+def compare(candidate, slow=False):
+    x = torch.randn(64, 4096)
+    repeats, limit = 40, 0.10
+
+    def sample(op, inject):
+        for _ in range(10):
+            op(x)
+        start = time.perf_counter()
+        for _ in range(repeats):
+            op(x)
+        if inject:
+            time.sleep(0.05)
+        return (time.perf_counter() - start) / repeats
+
+    breaches = []
+    for trial in range(2):
+        baseline, proposed = [], []
+        for i in range(5):
+            if (i + trial) % 2:
+                b = sample(candidate, slow)
+                a = sample(old, False)
+            else:
+                a = sample(old, False)
+                b = sample(candidate, slow)
+            baseline.append(a)
+            proposed.append(b)
+        a, b = median(baseline), median(proposed)
+        delta = b / a - 1
+        breaches.append(delta > limit)
+        print(f"round {trial + 1}: old={a * 1e6:.1f} us, "
+              f"candidate={b * 1e6:.1f} us, delta={delta:+.1%}, limit={limit:.0%}")
+    if all(breaches):
+        raise SystemExit("FAIL: regression reproduced")
+    if any(breaches):
+        raise SystemExit("HOLD: regression not reproduced")
+    print("performance gate: PASS")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("mode", choices=["verify", "bad-numbers", "bench", "slow"])
+    mode = parser.parse_args().mode
+    INJECT_WRONG = mode == "bad-numbers"
+    torch.set_num_threads(1)
+    torch.manual_seed(7)
+    with torch.no_grad():
+        if mode in ("verify", "bad-numbers"):
+            verify()
+        else:
+            compare(new, slow=mode == "slow")
+```
+
+#### 热路径覆盖与性能门禁 {#rmsnorm-coverage}
+
+以一个目标模型定分母。例如为 Llama 3 8B 推理列出 prefill 与 decode 的归一化调用族，将实测的形状、dtype、设备和布局写进表。每一格是「调用点族 × 工作负载 × 形状或区间 × dtype × 设备 × 布局」中的一个去重组合，先冻结清单再统计：原生、组合、回退、不支持四项之和必须等于总格数；不能删掉不支持的格子来提高覆盖。每格记预期与 trace 实际命中的实现、证据和负责人。
+
+| 设备 / 工作负载 | 形状、dtype、布局 | 预期路径 | 负责人 |
+|---|---|---|---|
+| CPU / 模拟 decode | `[8, 4096]`、float32、连续 | 原生路径：命中库 provider，调用 ATen RMSNorm | 领域库 |
+| CPU / 模拟 decode | `[8, 4096]`、float32、转置视图 | 回退：候选不支持这个布局，命中旧实现 | 引擎 |
+| CPU / 旧版基线 | `[64, 4096]`、float32、连续 | 组合：默认由参考公式的原语完成 | 引擎 |
+| 目标卡 / 真实 decode | `[64, 4096]`、bf16，连续 | 未接入前记不支持，不计 CPU 回退为支持 | 平台插件 |
+
+表：覆盖登记示例，CPU 记录不计入目标卡的覆盖分子
+
+性能记录要带硬件、软件版本、形状、线程数、基线版本和阈值。`bench` 固定 CPU 单线程与 `[64, 4096]`，预热后交替测旧实现与候选，以每轮五对样本的中位数比值判定：示例预算为 +10%，两轮都超出则失败，只有一轮超出则暂停准入。`slow` 在候选的计时窗口里注入等待，必须复现退化并以非零状态退出。这验证门禁会关，不是库在目标卡上的性能结论。上线前另在目标卡固定负载、独立重启交替复测，既测算子又测引擎吞吐与延迟，阈值由基线与服务预算事先确定。
+
+#### 两个消费方共用一份契约 {#rmsnorm-consumers}
+
+[《算子在库之间的流动》](/operators-flowing-between-libraries.html)的先例是 FlashInfer 维护融合实现，vLLM 通过 pass 换图，SGLang 从模型层调用。练习中的两个薄适配器分别接收 `[tokens, hidden]` 与 `[batch, tokens, hidden]`；后者只扁平化前两维、恢复输出形状，不复制公式或放宽容忍度。两个消费方都跑同一套数值、布局、能力拒绝和选路断言。
+
+| 契约 / 库版本 | 消费方 | 必须验证 | 签字方 |
+|---|---|---|---|
+| v1 / 旧版 | 行适配、批适配 | 两端都能用旧实现，契约套件通过 | 两个引擎各自签字 |
+| v1 / 新版 | 行适配、批适配 | 允许的输入命中新 provider；不匹配的输入命中旧实现 | 领域库签数值与版本；两引擎签集成 |
+| 未声明兼容的版本或设备 | 各自的适配器 | 不切默认，留下拒绝原因；无受支持实现则明确报错 | 引擎签止血；平台插件签设备支持 |
+
+表：两个消费方的支持矩阵样例
+
+交付时把「旧版」「新版」换成可复现的包版本或提交，给两侧各列支持的 torch、库与设备组合。领域库发布契约、共享样例和版本兼容说明；各引擎独立钉版，维护参数转换、能力探测及本方集成回归；插件声明设备能力与其二进制兼容范围。库修内核，引擎止血，不用等两个消费者同一天升级。
+
+#### 改默认、回滚与删除 {#rmsnorm-rollout}
+
+1. **改默认**：库的共享套件和两个引擎的矩阵都过，目标卡的性能门禁通过，未覆盖格有负责人。引擎负责人批准后按受支持的组合打开默认，记录 provider 命中与回退原因。不能只记录开关值。
+2. **回滚**：在 `verify` 中，两个消费方分别断言「旧默认 → 实验新默认 → 旧默认」三次实际命中；不合条件的输入始终走旧 provider，回滚后仍要通过同一数值检查。真实上线时由引擎值班人员关开关或退钉版，抓 trace 确认旧 provider 恢复；若选择被编进图，重新生成受影响的编译产物。
+3. **删旧实现**：两端都迁移、支持期内的旧配置已迁走，目标覆盖缺口不再依赖旧 provider，替代回退已演练，且观测窗口内没有旧路径调用。两引擎维护者各自签字后才删各自的旧代码、开关和测试项；保留契约与参考测试。这个 CPU 样例仍靠旧 provider 覆盖非连续布局和较小隐藏维，**不能删**。
+
+通关交付四件东西：可运行代码与正负用例结果、带分母的覆盖与性能记录、两个消费方共同验收的契约与支持矩阵、改默认与回滚记录及删除判据。缺一件就没有走完迁移。
+
+### E. 掌握判据
 
 | 水平 | 表现 |
 |---|---|
 | 读过 | 能说出各篇各讲什么；知道 provider、优先级表、不透明算子、四层、六条判据、批不变、调优配置、下沉、`PrivateUse1` 这些名词 |
-| 掌握 | A 组能不翻书答对 8 题以上<br/>B 组能说出每题用了哪几篇的什么<br/>拿到一个算子能说出它的契约在哪、属于哪一层、由谁选、换实现时什么会失效 |
+| 掌握 | A 组能不翻书答对 8 题以上<br/>B 组能解释每题的取舍<br/>RMSNorm 通关任务的四份产物都能由其他人复验 |
 | 能教人 | C 组每题能给出全部要点并预判追问<br/>能解释各篇里反直觉的结论（开编译时参考实现更快、硬件亲和度高的算子留在引擎、默认模式要求成批输出不同、kernel 改了旧配置照样加载、库里有了不算下沉）为什么成立<br/>能说出每个机制的代价：字节、毫秒、天数、人 |
 
 Table: 掌握程度的判据
 
-通关标准：A 组至少 8 题、B 组至少 4 题、C 组每题能说出一半以上要点。没过的部分回到第二章对应篇的「必记」，再回该篇正文。
+通关标准：A 组至少 8 题、B 组 3 题、C 组每题能说出一半以上要点，且 RMSNorm 通关任务的四份产物全部通过验收。
 
 ## 六、下一步
 
@@ -655,4 +849,4 @@ Table: 掌握程度的判据
 
 [^q0]: 十四个，即总纲「最终目标」表里的十四个问题：一个工业级算子由哪几部分组成（契约、实现、选择、与编译器的接口、测试、交付）；该组合、交给编译器还是手写、用什么技术栈（四条路线、不透明算子的代价、按场景押注）；推理一步每个算子来自哪个库（五处来源、五类契约）；训练一步每个算子来自哪个库（两种分层、反向与保存、重计算、优化器、FP8 状态）；训练和推理的算子是不是分开的（契约统一、实现分离）；算子库分几层、各层归谁（四层、发版节奏、层间契约、承诺签在契约层）；新算子放哪一层（六条判据、状态耦合优先）；多实现怎样选、怎样回退、拆多细（四套机制、四个条件、回退设计、整层算子）；结果对不上是不是 bug（三种不一致、四级一致性）；线上是不是最快、会不会悄悄变慢（调优配置的生命周期、四种选择策略、回归体系）；外部算子库怎样引入和升级（三种接入方式、JIT 与 AOT、三层 ABI）；新算子怎样进入稳定集合、什么时候删（五个状态、关口、倒着拆）；什么时候下沉、什么时候拿回（三步、四种程度）；新硬件怎样接入、几种生态怎样同时兼容（插件四类、一份契约加登记簿加平台默认）。详见[第二章](#二逐篇回顾)。
 [^q1]: 算术强度 $$1 / (\frac{1}{M} + \frac{1}{K} + \frac{1}{N})$$、H100 拐点 295：decode batch 64 的 `down_proj` 62.7、`gate_up` 62.9，prefill 2294，训练 `gate_up` 2493；`rms_norm` 不开编译 8 个 kernel / 36 B 对 1 个 / 4 B，开编译融合 7 B、不透明 11 B；SwiGLU 一层 672 / 448 / 224 MiB；`rstd` 32 KiB；fused AdamW 28 B 对 foreach 80 B；2585 个 schema、209 条 `backward`、688 条求导规则、`core` 193 个条目；发版节奏 16 / 8 / 4.5 / 2 周，NCCL 到 vLLM 178 天；低比特 CUDA 8 个候选，反量化兜底 1.07 → 9.4 ms；bf16 rtol 1.6e-2、`rms_norm` 的 float16 atol 1e-2，逐位相同慢 2.4 到 2.9 倍；330 个 MoE 调优文件、18 × 1920 次测量、61 个带 `triton_version`、9 个拼不出；8 个外部项目（5 + 3），vLLM 钉 FlashInfer 0.6.16.post3、SGLang 钉 0.6.18；融合 all-reduce + RMSNorm 215 天；`PrivateUse1` 12 个最小算子，低比特 95 个条目，CPU 回退每步约 1.1 s。详见[第一章](#一总览系列回答的问题与主线)、[第三章](#三贯穿全系列的几条线)。
-[^q2]: 用第五章的三段自测：A 组 10 题判断与计算（至少 8 题）、B 组 5 题跨篇综合（至少 4 题）、C 组 8 道面试题（每题说出一半以上要点）；D 组的表给出「读过 / 掌握 / 能教人」三级的表现。详见[第五章](#五通关自测)。
+[^q2]: 判断、跨篇分析和面试题只能验收能否说清；[RMSNorm 通关任务](#rmsnorm-capstone)还要交付可复验的代码、覆盖与性能记录、共享契约与支持矩阵、迁移与回滚记录。两部分都过才算掌握。详见[通关自测](#五通关自测)。
