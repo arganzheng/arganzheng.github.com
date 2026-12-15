@@ -693,7 +693,7 @@ KV 存储类型 13 个月加了 12 种；写入 kernel 若在 FlashInfer，每�
 <aside class="notes" markdown="1">
 原文 /multiple-implementations-selection-and-fallback.html。
 四套：`CustomOp` 按平台选整层 forward；低比特线性层每平台一张有序表选第一个 `can_implement`；IR 算子按优先级与 `supports_args`；attention 后端全部求值后取优先级最高。牵动权重或 KV 布局的只能构造时选一次。
-H100 上 Llama-3-8B GPTQ 的 `qkv_proj` 先被 `CutlassW4A8LinearKernel` 拒绝（要 FP8 激活），再被 `MacheteLinearKernel` 接受，权重随即重排。全被拒时拼出全部拒绝理由抛 `ValueError`，CUDA 表没有兜底。
+H100 上 Llama-3-8B GPTQ 的 `qkv_proj` 先被 `CutlassW4A8LinearKernel` 拒绝（要 FP8 激活），再被 `MacheteLinearKernel` 接受，权重随即重排：`machete_prepack_B` 后 `qweight` 仍是 int32 (512, 6144)，换成 Marlin 则是 (256, 12288)，字节数相同、布局互不相认，运行时想换 kernel 就得存两份（Llama-3-8B 多约 3.49 GB）。全被拒时拼出全部拒绝理由抛 `ValueError`，CUDA 表没有兜底。
 </aside>
 
 <!-- v -->
@@ -739,9 +739,21 @@ H100 上 Llama-3-8B GPTQ 的 `qkv_proj` 先被 `CutlassW4A8LinearKernel` 拒绝�
 
 <aside class="notes" markdown="1">
 IR 优先级表满足前三条，attention 后端可观测性最好。显式指定的 attention 后端不可用直接报错。
-W4A16 若用反量化兜底，Llama-3-8B 线性层每个 decode 步的权重访存下限从约 1.07 ms 变成约 9.4 ms（约 8.8 倍）。
 整层算子只在结构稳定、收益显著处做（MoE，经不透明的 `moe_forward`）；代价：`FusedMoEFactory` 48 个参数、编译器看不见、每个后端实现整层。
-越层写法三处：模型代码、kernel 的 launch 函数、环境变量（16 个 `VLLM_ROCM_USE_AITER*`）。
+越层写法三处：模型代码、kernel 的 launch 函数、环境变量（16 个 `VLLM_ROCM_USE_AITER*`）。launch 函数那一处：Python 层选中 `CutlassFP8ScaledMMLinearKernel` 后，C++ 的 `cutlass_scaled_mm` 再按 SM 版本和编译宏选一代；构建时没开 `ENABLE_SCALED_MM_SM90`，H100 就落到 Ampere 分支，日志里看不出。
+</aside>
+
+<!-- v -->
+
+### 反量化兜底的代价
+
+![qkv_proj 一次 decode 调用的权重访存：原生 W4A16 kernel 与反量化再乘（H100，3.35 TB/s，条长按字节数成比例）](/img/in-post/multiple-implementations-selection-and-fallback-dequant-bytes.svg){: style="max-height: 300px"}
+
+**多出来的是一份写回再读出的 bf16 权重：访存约 8.8 倍**
+
+<aside class="notes" markdown="1">
+`qkv_proj`（4096 × 6144）：原生 kernel 读 4 bit 权重 + scale 12.98 MB，3.9 µs；反量化再乘多写、多读一份 50.33 MB 的 bf16 权重，合计 113.64 MB，33.9 µs。
+整个 Llama-3-8B 线性层每个 decode 步的权重访存下限从约 1.07 ms 变成约 9.4 ms。所以 CUDA 表宁可在启动时报错，也不放这样的兜底。
 </aside>
 
 <!-- v -->

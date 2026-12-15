@@ -392,7 +392,17 @@ Table: 图中六种开关设置与结果
 
 选中的类被实例化成 `AutoGPTQLinearMethod.kernel`。权重加载完以后，`process_weights_after_loading` 调用 kernel 自己的同名方法，Machete 在这里调用 `ops.machete_prepack_B` 把 `qweight` 重排成它的分块布局。从这一刻起，**显存里的权重格式属于 Machete**，别的 kernel 读不了。
 
-这决定了这套选择**只能在加载时做一次**：想在运行时按 batch 大小换成 Marlin，就得同时存两份按不同布局排好的权重。第三章会看到，IR 算子的 `rms_norm` 没有这个约束，所以它能每次调用都选一次。
+`qkv_proj` 在 `create_weights` 里登记了四个参数，`weight_loader` 按 checkpoint 的原样填进去。`qweight` 是 int32，每个 int32 沿输入维装 8 个 4 bit 权重，所以形状是 $$(4096 \div 8,\ 6144) = (512,\ 6144)$$。同一份数据交给两个不同的 kernel，处理完是这样：
+
+![qkv_proj 的四个参数在加载后、Machete 重排后、假如选中 Marlin 时的形状（Llama-3-8B GPTQ，TP=1，vLLM v0.28.0）](/img/in-post/multiple-implementations-selection-and-fallback-repack.svg)
+
+**说明**：
+
+- 两条路的 `qweight` 字节数相同：$$512 \times 6144 \times 4 = 256 \times 12288 \times 4 = 12{,}582{,}912$$ 字节，只是元素顺序不同。Machete 按 `MACHETE_PREPACKED_BLOCK_SHAPE` 的 64 × 128 分块重排，形状不变（`machete_prepack_B` 的 fake 实现就是 `empty_like`）；Marlin 的 `gptq_marlin_repack` 以 16 个输入通道为一个 tile 重排（`marlin_tile_size = 16`），形状变成 $$(4096 \div 16,\ 6144 \times 16 \div 8)$$；
+- `scales` 也跟着 kernel 走：Machete 只做一次 `contiguous`，Marlin 用 `marlin_permute_scales` 打乱列序。所以换 kernel 不只是换 `qweight` 的读法，**这一层所有被重排过的参数都要重新排一遍**；
+- 不用的参数处理方式也不同：Machete 不碰 `qzeros`（对称量化不读）和 `g_idx`（`has_g_idx` 为假不读），原样留在显存里，每层约 $$98{,}304 + 16{,}384$$ 字节；Marlin 把它们换成长度为 0 的空张量。
+
+这决定了这套选择**只能在加载时做一次**：想在运行时按 batch 大小换成 Marlin，就得同时存两份按不同布局排好的权重。按第五章第 4 节的口径，Llama-3-8B 线性层约 69.8 亿个参数，4 bit 一份约 $$6.98 \times 10^9 \times 0.5 \approx 3.49$$ GB，多存一份就多占这么多显存，KV cache 能用的显存少掉同样多。第三章会看到，IR 算子的 `rms_norm` 没有这个约束，所以它能每次调用都选一次。
 
 选择也是**逐层**的：同一个模型里，`qkv_proj` 和 TP 切分了输入维的 `o_proj`、`down_proj` 拿到的是不同的 `MPLinearLayerConfig`，可能选到不同的 kernel。info 日志按 kernel 名去重，选到两种就各打一条，但不告诉你哪一层选了哪一种。
 
@@ -863,6 +873,14 @@ NVFP4 的模拟实现每次调用都把整个权重反量化成 bf16，再做一
 
 Table: qkv_proj（4096 × 6144）一次 decode 调用的访存估算（H100，3.35 TB/s，只算权重）
 
+![qkv_proj 一次 decode 调用的权重访存：原生 W4A16 kernel 与反量化再乘（H100，3.35 TB/s，条长按字节数成比例）](/img/in-post/multiple-implementations-selection-and-fallback-dequant-bytes.svg)
+
+**说明**：
+
+- 多出来的字节全在中间那份 bf16 权重上：反量化 kernel 把它**写回显存**，GEMM kernel 再**读一遍**。两个 kernel 之间只能经显存传数据，这一来一回各是 $$4096 \times 6144 \times 2 = 50{,}331{,}648$$ 字节，是 4 bit 权重的 4 倍；
+- 原生 kernel 在寄存器里边读边反量化，bf16 权重从不落到显存，所以只有第一段。合计 $$113.64 \div 12.98 \approx 8.8$$ 倍，这就是本文小结里的「约 8.8 倍」；
+- 中间那份 bf16 权重每次调用都要一块 50.33 MB 的临时显存。把它缓存下来可以省掉前两段，但那就是第 2 点「显存，或者速度」里加载时反量化的做法，权重显存变成 4 倍。
+
 整个 Llama-3-8B 的线性层约 69.8 亿个参数，每个 decode 步的权重访存下限从约 1.07 ms 变成约 9.4 ms。这是只按字节算的下限，没算反量化本身的几次额外 kernel 启动。这里只算线性层、计入 group scale；[《推理侧算子》](/inference-side-operators.html)按全部投影 15.0 GB（含 `lm_head`）的四分之一、不计 scale 算出约 1.12 ms，两者口径不同，量级一致。
 
 **2、显存，或者速度，二选一。**
@@ -1100,10 +1118,38 @@ int32_t version_num = get_sm_version_num();
 
 节选省略了 SM120 与 SM75 两个分支和函数末尾的报错。
 
-Python 侧的选择层选的是 `CutlassFP8ScaledMMLinearKernel` 这样的类，它们都调用 `ops.cutlass_scaled_mm`，到了 C++ 里还有一层按 [SM](# "tip: Streaming Multiprocessor 的版本号，这里就是 compute capability：90 是 Hopper，100 是 Blackwell。") 版本和编译宏的二次选择。代价：
+Python 侧的选择层选的是 `CutlassFP8ScaledMMLinearKernel` 这样的类，它们都调用 `ops.cutlass_scaled_mm`，到了 C++ 里还有一层按 [SM](# "tip: Streaming Multiprocessor 的版本号，这里就是 compute capability：90 是 Hopper，100 是 Blackwell。") 版本和编译宏的二次选择。拿 H100 走一遍：
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：H100 上一次 FP8 线性层调用经过的两层选择（vLLM v0.28.0）
+flowchart TB
+    P["<b>Python 选择层（构造层时，一次）</b><br/>• init_fp8_linear_kernel 沿 _POSSIBLE_FP8_KERNELS 选<br/>• 假设选中 CutlassFP8ScaledMMLinearKernel<br/>• info 日志只写到这个类名"]
+    C["<b>C++ 入口 cutlass_scaled_mm（每次调用）</b><br/>• get_sm_version_num() 返回 90<br/>• 不进 SM120（≥ 120）、SM100（100~119）分支"]
+    D1{"SM90 宏"}
+    D2{"C2X 宏"}
+    K80["<b>cutlass_scaled_mm_sm80</b><br/>• 90 ≠ 89，落到 ≥ 80 的 Ampere 分支<br/>• 靠 c2x 的 PTX 在 H100 上即时编译运行<br/>• 结果正确，日志里看不出来"]
+    ERR["<b>报错</b><br/>• No compiled cutlass_scaled_mm …"]
+    K90["<b>cutlass_scaled_mm_sm90</b><br/>• Hopper 的 CUTLASS 3.x kernel"]
+    P -- "ops.cutlass_scaled_mm" --> C
+    C --> D1
+    D1 -- "未定义" --> D2
+    D1 -- "构建时定义了 ENABLE_SCALED_MM_SM90" --> K90
+    D2 -- "定义了 ENABLE_SCALED_MM_C2X" --> K80
+    D2 -- "未定义" --> ERR
+    D2 ~~~ K90
+```
+
+**说明**：
+
+- `ENABLE_SCALED_MM_SM90` 由 `CMakeLists.txt` 决定：构建的目标架构（来自 `TORCH_CUDA_ARCH_LIST`）里有 9.0、并且 nvcc 不低于 12.0，才编译 SM90 的源文件并加上这个宏。`ENABLE_SCALED_MM_C2X` 对应的 c2x 源文件按 `7.5;8.0;8.7;8.9+PTX` 与目标架构取交集构建，目标里有 8.9 或更高时带着 8.9 的 [PTX](# "tip: NVIDIA 的虚拟指令集。驱动可以在加载时把它即时编译成更新一代 GPU 的机器码，所以只带 PTX 的 kernel 也能在没有为之编译过的新架构上运行。")，所以 H100 落到 Ampere 分支时仍能跑；
+- 菱形里的判断发生在**编译期**（`#if`），运行时看到的只是「有这个分支」或「没有」。同一份 Python 代码、同一张候选表，装的 wheel 不同，H100 上跑的 kernel 就不同；
+- 两层选择各管一段：Python 层管「用哪一族 kernel」，有候选表和日志；C++ 层管「这一族里用哪一代」，没有日志，Python 层也读不到它的结果。
+
+代价：
 
 1. **选择结果不可见**：日志里只有 Python 侧的类名，看不到 C++ 里走了哪个分支；
-2. **选择依赖构建配置**：假设构建时没打开 `ENABLE_SCALED_MM_SM90`，H100 的 `version_num` 是 90，不进 Hopper 分支，往下落到 `version_num >= 80`，跑的是 Ampere 的 kernel。结果正确，性能差一截，Python 侧的选择层对此一无所知；
+2. **选择依赖构建配置**：假设构建时没打开 `ENABLE_SCALED_MM_SM90`，H100 的 `version_num` 是 90，不进 Hopper 分支，往下落到 `version_num >= 80`，跑的是 Ampere 的 kernel（靠 c2x 的 PTX 即时编译）。结果正确，性能差一截，Python 侧的选择层对此一无所知；
 3. **CI 只覆盖测试机那一代硬件对应的分支**。
 
 这一层二次选择不是错：一个 C++ 入口对应多代硬件的 kernel，按架构分派是必要的。问题在于它**不进选择层**，所以不可配置、不可观测。把每一代的 kernel 登记成独立的候选，就能让它们进同一张表、带同样的理由。
