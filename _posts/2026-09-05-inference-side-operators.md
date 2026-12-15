@@ -19,7 +19,7 @@ catalog: true
 
 **prefill 与 decode**：推理引擎生成文本分两个阶段。prefill 一次处理整段提示词：2048 个 token 一起过 32 层，每层为每个 token 算出 K、V 存进 KV cache，最后预测第一个新 token。decode 每一步给每个请求生成 1 个新 token：这个 token 过 32 层，每层只为它自己算 K、V，写进缓存后，和缓存里的 2048 + 1 = 2049 个 token 做 attention。所以 prefill 步一个请求贡献 2048 行，decode 步一个请求只贡献 1 行。vLLM 每一步把若干请求拼成一个 batch 做一次前向，本文说的「一步」就是这样一次前向：prefill 步的 batch 是 4 × 2048 = 8192 行，decode 步是 64 × 1 = 64 行。
 
-**算子与 kernel**：算子是框架里的一个计算单元（一次线性层、一次 RMSNorm、一次 attention），kernel 是它在 GPU 上真正执行的函数。一个算子可能对应一个 kernel，也可能几个算子被编译器融合成一个 kernel。本文数的是一步里有哪些 kernel、各来自哪个库。
+**算子、图节点与 kernel**：算子（operator，简称 op）是框架或计算图里有名称、有输入输出约定和语义的操作，例如 RMSNorm。图节点是对算子的一次调用；GPU kernel 是设备上实际启动执行的函数。同一个算子调用既可能落到一个 kernel，也可能展开为多个 kernel，编译器还可以把多个调用融合成一个 kernel。算子的粒度由框架或图的表示决定：一次 attention 可以保留为一个算子，也可以拆成矩阵乘、softmax 等操作。[《一个算子的构成》](/anatomy-of-an-operator.html#三契约名字schema参考语义容忍度)用 RMSNorm 对照了算子的 schema、参考语义和具体实现。本文追的是一步里实际会调用哪些 kernel、各来自哪个库。
 
 本文的核心问题是：
 
@@ -205,7 +205,7 @@ flowchart LR
 
 vLLM 有两种运行方式，同一个模型因此有两套 kernel：
 
-- **不开编译**（`--enforce-eager`）：模型代码逐行在 Python 里执行。归一化、激活、RoPE 这些层都继承 vLLM 的 `CustomOp` 基类，基类在层构造时为它选定一个 `forward_cuda` 方法，里面调用 vLLM 手写的 CUDA kernel（`torch.ops._C.*`）。每个算子一个 kernel，一个接一个启动；
+- **不开编译**（`--enforce-eager`）：模型代码逐行在 Python 里执行。以本文 H100 上的带残差 RMSNorm 为例：默认不开批不变时，`forward_cuda` 转到 `forward_native`，由 vLLM 的 IR 算子选中 `vllm_c`，再调用 `_C.fused_add_rms_norm`。这一个手写 kernel 同时做残差相加和归一化；
 - **开编译**（默认）：vLLM 先用 `torch.compile` 把整个模型的前向捕获成一张计算图，交给 Inductor 编译。这时 `CustomOp` 默认关闭，归一化等层走 `forward_native`，也就是只用 PyTorch 原语写的参考实现（RMSNorm 的参考实现见[《一个算子的构成》](/anatomy-of-an-operator.html)）。Inductor 把相邻的逐元素、按行算子「融合」成一个 Triton kernel：几个算子的中间结果留在寄存器里，不写回显存再读出来。
 
 逐个算子看：
@@ -226,7 +226,7 @@ Table: Llama 一层与一步首尾的算子在两种运行方式下调用的 ker
 
 **说明**：
 
-- **投影、KV 写入、attention 在两条路径上用同一个 kernel**，变的只是归一化、激活、RoPE 这些逐元素或按行的算子：不开编译时各自一个手写 CUDA kernel，开编译时被 Inductor 和前后的加残差融成少数几个 Triton kernel；
+- **投影、KV 写入和 attention 的调用路径不变**。变化集中在归一化、激活和 RoPE：在这个例子里，不开编译时调用 vLLM 手写实现，开编译时由 Inductor 把这些运算及相邻的加残差融成少数几个 Triton kernel；
 - 开编译时矩阵乘仍是 cuBLAS。vLLM 只在编译某一个固定大小时才让 Inductor 自动调优（`max_autotune`），`compile_sizes` 默认为空，编译的是一整段大小范围，Inductor 于是把 `mm` 留作对 cuBLAS 的外部调用：
 
 ```python title="vllm/compilation/compiler_interface.py：只对单一大小打开自动调优（v0.28.0）"

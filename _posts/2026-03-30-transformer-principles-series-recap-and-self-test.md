@@ -22,7 +22,7 @@ updated: 2026-11-23
 | 篇 | 回答的问题 | 一句话结论 | 必记 |
 |---|---|---|---|
 | [01 Transformer 长什么样](/transformer-architecture-from-a-sentence-to-the-next-token.html) | 原始 Transformer 的 encoder-decoder 如何变成 GPT-2 的 decoder-only？编号到词表上的概率分布经过哪些运算？ | 六种部件，只有 attention 让 token 交流；GPT 去掉 encoder 与 cross-attention，参考内容拼进输入 | $$\text{softmax}(QK^\top/\sqrt d + M)V$$<br/>打分沿特征维求和、加权沿 token 维求和<br/>FFN 占一层 2/3（4.72M 对 2.36M）<br/>GPT-2 small 124,439,808 个参数 |
-| [02 一个 token 的旅程](/transformer-token-journey-training-and-inference.html) | 为什么一次前向有 $$T$$ 个训练信号？推理时为什么前面的 token 不用重算？ | causal mask + teacher forcing；旧 token 的 K、V 不随新 token 变，算一次存进 KV cache | 随机初始化 loss ≈ $$\ln V$$<br/>decode 一步读权重 0.12 ms、计算 0.0008 ms（GPT-2 small、A100）<br/>Llama-3-8B 8K 训练激活约 41 GiB（不含 $$[h, T, T]$$ 表）<br/>KV cache 128 KiB / token |
+| [02 一个 token 的旅程](/transformer-token-journey-training-and-inference.html) | 为什么一次前向有 $$T$$ 个训练信号？推理时为什么前面的 token 不用重算？ | causal mask + teacher forcing；旧 token 的 K、V 不随新 token 变，算一次存进 KV cache | 随机初始化 loss ≈ $$\ln V$$<br/>decode 一步读权重 0.12 ms、计算 0.0008 ms（GPT-2 small、A100，峰值粗算）<br/>步末 1,024 token 时，KV 读写：B=1 约 0.019 ms，B=32 约 0.604 ms<br/>Llama-3-8B 8K 训练激活约 41 GiB（不含 $$[h, T, T]$$ 表）<br/>KV cache 128 KiB / token |
 | [03 手搓 GPT（上）](/nanogpt-model-py-line-by-line.html) | 能加载 GPT-2 权重、能训能生成的 Transformer 最少写哪些东西？ | 结构不到 90 行；`GPT` 类其余部分是周边；与 HF 对拍相对差 $$9 \times 10^{-5}$$ | `c_attn` 一次算 QKV<br/>`c_proj` 初始化除 $$\sqrt{2L}$$（$$L = 12$$ 时 0.0041）<br/>推理只算最后位置的 lm_head（省 99.9%）<br/>每 token 855M FLOPs（前向 + 反向） |
 | [04 手搓 GPT（下）](/nanogpt-train-py-and-training-a-model-that-writes.html) | 1.1 MB 文本到会续写的模型，每一步代码在哪、为什么那样写？层数从 4 改到 2 或 8，loss 和速度怎样？ | 参数与每步耗时随层数线性增长，loss 收益递减 | 每次迭代 491,520 token<br/>val loss 4.17 → 1.66（0.8M 参数、2000 步、7 分钟）<br/>2 / 4 / 8 层 val 1.82 / 1.66 / 1.59 |
 
@@ -82,7 +82,7 @@ encoder-only（BERT）、decoder-only（GPT）、encoder-decoder（T5 / BART）�
 
 - 随机初始化 loss $$\approx \ln V$$：16 词 2.78（实测 2.7805）、GPT-2 词表 10.8、65 字符 4.17。
 - 三种形态：训练 $$[B, T]$$ 全位置有用、有反向、存激活值；prefill $$[B, T]$$ 只用最后位置、存 K/V；decode $$[B, 1]$$ 无 mask 矩阵、追加 K/V、访存瓶颈。
-- GPT-2 small 在 A100 上：decode 一个 token 算 249 MFLOPs 要 0.0008 ms、读 249 MB 权重要 0.12 ms（读是算的 150 倍）；prefill 1024 个 token 算 255 GFLOPs 要 0.82 ms，读仍是 0.12 ms。
+- GPT-2 small 在 A100 上按峰值粗算：decode 的 batch 从 1 到 32，读权重仍约 0.12 ms，步末长度 1,024 时 KV 读写从 0.019 ms 增至 0.604 ms。prefill 1,024 个 token 的计算时间约 0.82 ms，从空缓存写 KV 约 0.019 ms。
 - 有 / 无 KV cache 输出逐 token 一致；$$d = 64$$、4 层、prompt 256 生成 256，快约 4 倍；代价 Llama-3-8B 128 KiB / token（32 层 × 2 × 8 头 × 128 × 2 B），8K 上下文 1 GiB。
 - Llama-3-8B、$$B = 1$$、$$T = 8192$$ 训练时，每层要为反向保存约 1.28 GiB 随 $$T$$ 线性增长的激活值（32 层 41 GiB，FFN 占 28 GiB），朴素 attention 的 $$[h, T, T]$$ 权重表每层再加 4 GiB（32 层 128 GiB，随 $$T^2$$ 增长）；参数只有 16 GB。
 - `targets` 若是 `idx[:, 1:]` 这样的切片要用 `.reshape(-1)`，`.view(-1)` 会因不连续报错。
@@ -432,6 +432,6 @@ Table: 掌握程度的判据
 
 [^q0]: 四篇各一个核心问题，即总纲分章导读里的四问：GPT-2 的 decoder-only 结构从原始 encoder-decoder 怎么来、一个编号经过哪六种部件变成词表上的分布（[《Transformer 长什么样》](/transformer-architecture-from-a-sentence-to-the-next-token.html)）；为什么一次前向有 $$T$$ 个训练信号、为什么推理时旧 token 不用重算（[《一个 token 的旅程》](/transformer-token-journey-training-and-inference.html)：causal mask + teacher forcing，KV cache）；能加载 GPT-2 权重、能训能生成的 Transformer 最少写哪些东西（[《手搓 GPT（上）》](/nanogpt-model-py-line-by-line.html)：四个类不到 90 行，加 `GPT` 的周边）；从 1.1 MB 文本到会续写的模型每一步代码在哪、改层数会怎样（[《手搓 GPT（下）》](/nanogpt-train-py-and-training-a-model-that-writes.html)：参数与耗时线性、loss 收益递减）。详见[第二章](#二逐篇回顾)。
 
-[^q1]: $$\text{softmax}(QK^\top/\sqrt d + M)V$$，打分沿特征维、加权沿 token 维求和；$$d = 4$$ 手算 t2 权重 $$(0.27, 0.27, 0.45)$$；FFN 占一层 2/3；GPT-2 small 124,439,808（nanoGPT 报 123.65M）；随机初始化 loss ≈ $$\ln V$$（2.78 / 10.8 / 4.17）；decode 一步读 0.12 ms、算 0.0008 ms；KV cache Llama-3-8B 128 KiB / token、快 7.9 倍；Llama-3-8B 8K 训练激活 41 GiB + 朴素权重表 128 GiB；HF 对拍 $$9 \times 10^{-5}$$；`c_proj` 除 $$\sqrt{2L}$$（0.0041）；每 token 855M FLOPs；每次迭代 491,520 token；val loss 4.17 → 1.66；2 / 4 / 8 层 1.82 / 1.66 / 1.59。详见[第一章](#一总览系列回答的问题与主线)、[第三章](#三贯穿全系列的几条线)。
+[^q1]: $$\text{softmax}(QK^\top/\sqrt d + M)V$$，打分沿特征维、加权沿 token 维求和；$$d = 4$$ 手算 t2 权重 $$(0.27, 0.27, 0.45)$$；FFN 占一层 2/3；GPT-2 small 124,439,808（nanoGPT 报 123.65M）；随机初始化 loss ≈ $$\ln V$$（2.78 / 10.8 / 4.17）；decode 一步读权重 0.12 ms、算 0.0008 ms（B=1）；步末长度 1,024 时 KV 读写 0.019 ms（B=1）或 0.604 ms（B=32），均为峰值粗算；KV cache Llama-3-8B 128 KiB / token、快 7.9 倍；Llama-3-8B 8K 训练激活 41 GiB + 朴素权重表 128 GiB；HF 对拍 $$9 \times 10^{-5}$$；`c_proj` 除 $$\sqrt{2L}$$（0.0041）；每 token 855M FLOPs；每次迭代 491,520 token；val loss 4.17 → 1.66；2 / 4 / 8 层 1.82 / 1.66 / 1.59。详见[第一章](#一总览系列回答的问题与主线)、[第三章](#三贯穿全系列的几条线)。
 
 [^q2]: 用第五章的自测：A 组 10 题判断与计算（至少 8 题）、B 组 5 题跨篇综合（至少 4 题）、C 组 7 道面试题（每题说出一半以上要点）；D 组的表给出「读过 / 掌握 / 能教人」三级的表现。详见[第五章](#五通关自测)。

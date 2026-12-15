@@ -93,6 +93,11 @@
   zh: NVIDIA 的 4 位浮点格式
   say: 「N-V-F-P-four」
   desc: 元素是 E2M1，每 16 个数配一个 E4M3 缩放因子
+- term: operator
+  full: operator (op)
+  zh: 算子
+  say: 「奥珀雷特」
+  desc: 框架或计算图里有名称、输入输出约定和语义的操作；图节点是一次调用，一次调用可以由一个或多个 GPU kernel 实现
 - term: PTX
   full: Parallel Thread Execution
   zh: NVIDIA 的虚拟 GPU 指令集

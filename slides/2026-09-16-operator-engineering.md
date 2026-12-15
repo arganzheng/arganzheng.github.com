@@ -271,9 +271,10 @@ H100 单卡 bf16 默认一个 pass 都不开，两卡只多开 `AllReduceFusionP
 
 <aside class="notes" markdown="1">
 原文 /inference-side-operators.html。
+算子（operator / op）有名称、输入输出约定和语义。图节点是一次调用，GPU kernel 是设备上实际执行的函数。一次调用可以对应一个或多个 kernel，多个调用也可以融合成一个 kernel。
 能用同一个调用：vLLM 在 CUDA 上对未量化线性层一律 `F.linear`，按形状挑 kernel 是 cuBLAS 内部的事。唯一不同的选择是 CUDA Graph：纯 decode 补齐后录整图，含 prefill 的 batch 在 512 token 以内分段捕获，超过 512 不用图。
 读一遍 15.0 GB 权重至少 4.48 ms；4 bit 约 1.12 ms（不计 scale）；越过拐点要 M 在 319 到 345 之间。
-一步推理的算子来自五处：cuBLAS、Inductor 生成的 Triton、vLLM 自己的 kernel、vLLM 维护的 FlashAttention 分支、FlashInfer。
+一步推理的 kernel 来自五处：cuBLAS、Inductor 生成的 Triton、vLLM 自己的 kernel、vLLM 维护的 FlashAttention 分支、FlashInfer。
 </aside>
 
 <!-- v -->

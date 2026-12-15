@@ -96,7 +96,7 @@ Table: 本文的章节安排
 
 **必记**：
 
-- 一步推理的算子来自五处：cuBLAS、Inductor 生成的 Triton kernel、vLLM 自己的 kernel、vLLM 维护的 FlashAttention 分支、FlashInfer。
+- 算子（operator / op）定义操作的契约，图节点是一次调用，GPU kernel 是设备上执行的函数。一步推理的 kernel 可以来自 cuBLAS、Inductor 生成的 Triton、vLLM 自己的 kernel、vLLM 维护的 FlashAttention 分支和 FlashInfer。
 - 全部投影读一遍 15.0 GB 权重至少 4.48 ms；4 bit 权重降到约 1.12 ms（不计 scale）；越过拐点要 M 在 319 到 345 之间。
 - H100 上 prefill 与 decode 是同一次 `flash_attn_varlen_func`，差在 `cu_seqlens_q`、`seqused_k`、`block_table`；decode attention 的算术强度 = 4，与 batch 无关。
 - slot = `block_table[req, pos // 16]` × 16 + `pos % 16`，补齐行写 -1、`reshape_and_cache_flash` 见 -1 跳过。
@@ -395,7 +395,7 @@ Table: 贯穿十四篇的概念表
 
 | 误区 | 事实 | 篇 |
 |---|---|---|
-| 一个算子就是一个 kernel | 还有契约、选择、与编译器的接口、测试、交付 | 01 |
+| 一个算子就是一个 kernel | 算子有契约；一次调用可以展开成多个 kernel，多次调用也可以融合成一个 kernel | [《一个算子的构成》](/anatomy-of-an-operator.html)、[《推理侧算子》](/inference-side-operators.html) |
 | provider 的签名多一个参数，调用时才会出错 | `import` 时 schema 逐字比对就抛 `ValueError` | 01 |
 | 手写 kernel 总比编译器生成的快 | 开编译时它挡住融合，整段 11 B 对 7 B / 元素 | 02 |
 | prefill 和 decode 用的是两套算子 | 同一批 kernel，差在形状；不同的只有 CUDA Graph | 03 |
