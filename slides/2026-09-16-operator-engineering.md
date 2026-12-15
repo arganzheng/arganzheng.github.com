@@ -1141,6 +1141,38 @@ DeepGEMM vLLM 不改，钉上游 `nv_dev` 的一个提交，代价是按 Python 
 
 <!-- v -->
 
+### 跨引擎复用：kernel 一份，接入两套
+
+```mermaid
+%% 图：同一个 allreduce_fusion 的两条接入路径（H100，TP=2，Llama 3 8B）
+flowchart TB
+    subgraph VL["vLLM v0.28.0：编译期决定"]
+        direction TB
+        V1["<b>AllReduceFusionPass</b><br/>≤ 8192 个 token 的区间替换"]
+        V2["<b>call_trtllm_fused_allreduce_norm</b><br/>≤ 32 MiB one-shot，fp32_acc=True，原地"]
+        V1 --> V2
+    end
+    subgraph SG["SGLang v0.5.19：调用时决定"]
+        direction TB
+        S1["<b>RMSNorm 前向</b><br/>≤ 2048 个 token 才融合"]
+        S2["<b>flashinfer_allreduce_residual_rmsnorm</b><br/>one-shot 交给 FlashInfer，fp32_acc=False"]
+        S1 --> S2
+    end
+    K["<b>flashinfer.comm.allreduce_fusion</b><br/>同一个 kernel"]
+    V2 --> K
+    S2 --> K
+```
+
+**8192 个 token 的块：vLLM 融合走 two-shot，SGLang 不融合**
+
+<aside class="notes" markdown="1">
+vLLM 在编译期按区间替换（上限 8192 个 token），one-shot 门槛 32 MiB 是自己的表；SGLang 在调用时判断，本步超过 2048 个 token（`FUSE_ALLREDUCE_MAX_BATCH_SIZE`）不融合，one-shot 交给 FlashInfer 的启发式（TP=2 时通信量 ≤ 512 MiB）。2048 个 token 时两边都是 one-shot。
+钉不同版本：vLLM 的 0.6.16.post3 在 07-25 分出的补丁分支上，比 #3903 晚十天发版却不含它；SGLang 的 0.6.18 含 #3903 与 #4358。查包含关系用 `git merge-base --is-ancestor`，不看版本号和日期。
+按 kernel 分发：SGLang 登记了 kernel hub 的 `sgl-flash-attn3`，但 `SGLANG_USE_SGL_FA3_KERNEL` 默认为真，FA3 默认来自 `sglang-kernel`；设成 0 才去 hub，任何异常都回退。
+</aside>
+
+<!-- v -->
+
 ### 新旧实现并存：按编译区间分工
 
 ![vLLM v0.28.0 里新旧两份实现并存的数据结构：编译区间与每个区间的图（H100，Llama 3 8B）](/img/in-post/operators-flowing-between-libraries-ranges.svg){: style="max-height: 440px"}
