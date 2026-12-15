@@ -564,7 +564,21 @@ decode 攒到 256 仍是 238.9，带宽受限；4 bit 权重把交叉点降到�
 NCCL 2.29.7（2026-02-27）经 PyTorch 2.13.0（隔 126 天）、vLLM v0.28.0（再隔 52 天）。
 归属按调用点和配置说：同一个 RMSNorm，TP=2 时，融合 pass 启用且编译区间上界不超过融合上限，匹配点才走 FlashInfer；未融合时由 Inductor 生成，`--enforce-eager` 是 vLLM 自己的 kernel。
 层间契约四种形式：精确 wheel 版本、版本范围加运行时探测、C ABI（pynccl）、算子 schema 与 Python API。Megatron-LM 120 处 `is_te_min_version`。
-`benchmark_rmsnorm.py` 有三层实现对比和 40 组形状，但缺硬件约定、阈值，不进 CI，还不是承诺。
+`benchmark_rmsnorm.py` 有三层实现对比和 40 组形状，但缺硬件约定、阈值，不进 CI，还不是承诺。验收流程：CI 触发 → 固定硬件 → 按 tolerances.py 比数值 → 40 组形状计时 → 与基线比，超阈值打回；脚本只有中间两步。
+</aside>
+
+<!-- v -->
+
+### 修复与止血：到达用户的时间不同
+
+![TP=2 的 RMSNorm 出错时，止血与修复各自到达用户的时间](/img/in-post/operator-library-layering-and-ownership-fix-vs-stopgap.svg){: style="max-height: 420px"}
+
+**修复写在出错的那一层，止血写在离用户最近的那一层**
+
+<aside class="notes" markdown="1">
+例子：vLLM v0.28.0、TP=2，RMSNorm 走 FlashInfer 的 allreduce_fusion 时输出不对，要求两周内修好。
+部署者当天用 `-cc '{"pass_config": {"fuse_allreduce_rms": false}}'` 关 pass：用户给的值优先于 -O2 默认值。vLLM 下一版（约 2 周）对受影响配置默认关 pass。
+修复要串两个发版单位：FlashInfer 发版 → vLLM 改钉 flashinfer-python==0.6.16.post3 → vLLM 发版，2 到 6 周；到达后重新打开 pass。
 </aside>
 
 <!-- v -->

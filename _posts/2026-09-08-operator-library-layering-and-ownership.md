@@ -462,6 +462,27 @@ except ImportError:
 
 节选去掉了 `USING_PYTORCH_OPTIMIZER` 的三处赋值和三行注释，警告字符串折成了两段。
 
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：import megatron.core.optimizer 时优化器按装了哪个包三选一，落到不同的层
+flowchart TB
+    S["<b>import megatron.core.optimizer</b><br/>• 执行模块顶部的两层 try / except<br/>• 结果绑定到模块级名字 Adam、SGD"]
+    Q1{"导入 TE 成功？"}
+    Q2{"导入 Apex 成功？"}
+    T["<b>TE 的 FusedAdam（领域库）</b><br/>• 来自 transformer_engine.pytorch.optimizers<br/>• USING_PYTORCH_OPTIMIZER = False"]
+    A["<b>Apex 的 FusedAdam（领域库）</b><br/>• 来自 apex.optimizers<br/>• USING_PYTORCH_OPTIMIZER = False"]
+    P["<b>PyTorch 的 AdamW（框架）</b><br/>• 来自 torch.optim<br/>• USING_PYTORCH_OPTIMIZER = True<br/>• 日志先打出 Falling back to Torch optimizers 警告"]
+    S --> Q1
+    Q1 -- "成功" --> T
+    Q1 -- "ImportError" --> Q2
+    Q2 -- "成功" --> A
+    Q2 -- "ImportError" --> P
+    classDef dom fill:#e8f5e9,stroke:#2e7d32
+    classDef fw fill:#e3f2fd,stroke:#1565c0
+    class T,A dom
+    class P fw
+```
+
 **说明**：
 
 - 选择发生在 `import megatron.core.optimizer` 的那一刻，依据只是「哪个包装着」：装了 TE 就用 [TE 的](#opt-te)，没装 TE 装了 Apex 就用 [Apex 的](#opt-apex)，都没装才用 [PyTorch 的](#opt-torch)。**这一格的归属由部署环境决定，不由代码决定**；
@@ -554,6 +575,15 @@ Table: 一个改动落在不同层时，到达 vLLM 用户的路径与等待
 1. 先按调用点定层：用 `Replaced N patterns` 和 trace 确认出问题的调用走了 FlashInfer 的 `allreduce_fusion`：H100、TP=2 的 `-O2` 配置仍须开启融合 pass、编译区间上界不超过融合上限，且该调用点匹配模式。若确认走了融合，出问题的代码在独立领域库；
 2. 正路是修 FlashInfer：FlashInfer 发版（约 2 周一版），vLLM 把 `flashinfer-python==0.6.16.post3` 改成新版本，再随 vLLM 发版（又是约 2 周）。按上表要 2 到 6 周，超过两周的期限；
 3. 所以先在引擎这一层止血：vLLM 下一版对受影响的配置关掉这个 pass（`fuse_allreduce_rms` 为假），RMSNorm 落回 Inductor 生成的实现，两周以内到用户手里；FlashInfer 修好、vLLM 改钉版本之后，再把 pass 打开。
+4. 比 vLLM 发版更快的是部署者自己：`fuse_allreduce_rms` 是 `PassConfig` 的字段，默认值 `None`，`-O2` 只在它仍为 `None` 时填进默认值（`vllm/config/vllm.py` 的 `_set_config_default`）。所以启动参数里写 `-cc '{"pass_config": {"fuse_allreduce_rms": false}}'`（`-cc` 是 `--compilation-config` 的简写），当天就绕过融合 kernel，不等任何一方发版。
+
+![TP=2 的 RMSNorm 出错时，止血与修复各自到达用户的时间](/img/in-post/operator-library-layering-and-ownership-fix-vs-stopgap.svg)
+
+**说明**：
+
+- 横轴是发现问题之后的周数，按第四章第 1 节的节奏画：vLLM 和 FlashInfer 都是约 2 周一版。第 2 周的期限之前，能到用户手里的只有上面两行：部署者改启动参数（第 0 天）和 vLLM 下一版的止血；
+- 修复要串过两个发版单位：FlashInfer 发版之后，vLLM 才能把 `flashinfer-python==0.6.16.post3` 改成新版本，再等自己的下一版，顺利时第 4 周到达，FlashInfer 或 vLLM 的排期错过一班就拖到第 6 周；
+- 修复到达之后，vLLM 重新打开 pass，部署者也该删掉启动参数里的覆盖：留着它，这个配置就一直拿不到融合带来的收益。
 
 结论：**修复写在出错的那一层，止血写在离用户最近的那一层**。如果反过来，把引擎急着要的改动直接提进 PyTorch（比如在 Inductor 里为某个模型加特判），按上表要等 2 到 4 个月才回到 vLLM 用户手里，而且这段特判从此由 PyTorch 团队维护、服务所有 PyTorch 用户，作用范围和维护者都错了位。
 
@@ -563,7 +593,7 @@ Table: 一个改动落在不同层时，到达 vLLM 用户的路径与等待
 
 - 发版间隔越往下越长：厂商约 16 周、框架约 8 周、领域库 2 到 5 周、引擎 2 周；
 - 下层版本到达引擎的延迟是沿途钉版本延迟之和：vLLM v0.28.0 默认的 NCCL 已经发布 178 天；
-- 改动落在哪一层，决定它多久能到用户手里。
+- 改动落在哪一层，决定它多久能到用户手里；修复写在出错的那一层，止血写在离用户最近的那一层：部署者当天就能用 `-cc` 关掉出错的 pass，vLLM 下一版再默认关掉。
 
 ## 五、层间的契约签成什么形式
 
@@ -1052,7 +1082,37 @@ Table: benchmark_rmsnorm.py 比较的三个实现（vLLM v0.28.0）
 
 Table: 一份可以验收的性能承诺与 benchmark_rmsnorm.py 的差距
 
+把上表各项按执行顺序串起来，就是一个新 provider 的验收流程。绿色是 `benchmark_rmsnorm.py` 已经有的，橙色虚线框是它缺的：
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：一个 RMSNorm 新 provider 的性能承诺验收流程，标出 benchmark_rmsnorm.py 已有和缺少的环节
+flowchart TB
+    P["<b>触发：提交新 provider</b><br/>• CI 或定期回归任务自动运行<br/>• 脚本现状：手动运行"]
+    H["<b>固定硬件</b><br/>• H100 SXM，驱动与 CUDA 版本写进契约<br/>• 脚本现状：跑在哪块卡上算哪块"]
+    C{"数值在容忍度内？"}
+    B["<b>固定形状集合上计时</b><br/>• head_num 32、48 × batch 1、4、16、64<br/>• 序列长度 64 到 1024，五档，共 40 组<br/>• bf16，do_bench 取中位数"]
+    G{"有形状退化超过阈值？"}
+    F1["<b>打回：数值不对</b><br/>• bf16 容忍度：atol 1e-3、rtol 1.6e-2<br/>• 报出超差的元素和差值"]
+    F2["<b>打回：性能退化</b><br/>• 报出退化的形状和比例"]
+    OK["<b>验收通过</b><br/>• provider 进优先级表<br/>• 本次结果成为新的基线"]
+    P --> H
+    H --> C
+    C -- "超出" --> F1
+    C -- "在范围内" --> B
+    B --> G
+    G -- "是" --> F2
+    G -- "否" --> OK
+    classDef have fill:#e8f5e9,stroke:#2e7d32
+    classDef miss fill:#fff3e0,stroke:#b45309,stroke-dasharray:5 4
+    class B,C have
+    class P,H,G,F1,F2,OK miss
+```
+
 **说明**：
+
+- 脚本里有的是中间两步：40 组形状上的计时，和三个实现之间的输出比对（但阈值是写死的 1e-2，不是契约里的容忍度）。缺的是两头：谁来触发、在什么硬件上跑，以及拿结果和基线比、超阈值就打回；
+- 拿第六章第 1 节的玩具行走一遍：新 kernel 第三个元素输出 1.8671875，参考实现 1.859375，差 0.0078125，小于允许的 0.03075，过了数值这一关；接着在 40 组形状上计时，任何一组比基线慢出阈值都打回。阈值取多少，由契约写明；
 
 - 承诺写在契约层，是因为只有契约层的东西（参考实现、容忍度、形状集合）对所有实现都相同：换一个 provider，甚至换一个库，同一份承诺照样能验；
 - 写在 kernel 实现里的承诺（launch 函数里「这个形状走这条分支」）没法对比、没法自动验收，也不随实现替换而保留；
