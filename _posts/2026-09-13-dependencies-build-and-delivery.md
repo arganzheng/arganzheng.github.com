@@ -406,6 +406,35 @@ def _get_aot_dir():
 - 不一致就在 `import flashinfer` 时抛 `RuntimeError`，比到第一次调用 kernel 时才出错早得多；
 - 这两道检查都管不到 vLLM 仓库里的一件事：`requirements/cuda.txt` 和 `docker/Dockerfile` 各写了一次版本号，两者之间只靠文件开头那行注释「FlashInfer should be updated together with the Dockerfile」对齐。第六章升级时会碰到它。
 
+三个包的版本写在 vLLM 仓库的两个文件里，镜像构建时各自装进去，导入时由 FlashInfer 对一次：
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：vLLM v0.28.0 镜像里 FlashInfer 三个包的版本写在哪、由谁检查
+flowchart TB
+    R["<b>requirements/cuda.txt</b><br/>• flashinfer-python==0.6.16.post3<br/>• flashinfer-cubin==0.6.16.post3"]
+    DF["<b>docker/Dockerfile</b><br/>• ARG FLASHINFER_VERSION=0.6.16.post3<br/>• 从 flashinfer.ai/whl/cu130 装 jit-cache"]
+    P["<b>flashinfer-python</b><br/>• 0.6.16.post3<br/>• Python 代码、kernel 源码、JIT 框架"]
+    C["<b>flashinfer-cubin</b><br/>• 0.6.16.post3<br/>• 现成的 cubin"]
+    J["<b>flashinfer-jit-cache</b><br/>• 0.6.16.post3+cu130<br/>• 预编译的 .so"]
+    E["<b>import flashinfer：jit/env.py</b><br/>• cubin 的版本与 flashinfer 逐字相同<br/>• jit-cache 的版本以 flashinfer 的版本开头<br/>• 不符：抛 RuntimeError"]
+    H["<b>vLLM：has_flashinfer()</b><br/>• 只看包在不在<br/>• 没有 cubin 包时还要有 nvcc<br/>• 不看版本"]
+    R -. "只靠一行注释对齐" .- DF
+    R -- "uv pip install -r" --> P
+    R -- "uv pip install -r" --> C
+    DF -- "uv pip install" --> J
+    P --> E
+    C --> E
+    J --> E
+    E --> H
+```
+
+**说明**：
+
+- 图里只有一条虚线没有程序检查：改了 `requirements/cuda.txt`、忘了改 `Dockerfile`，镜像里就是 python 与 cubin 为 0.6.18、jit-cache 仍为 `0.6.16.post3+cu130`。`"0.6.16.post3+cu130".startswith("0.6.18")` 为假，**装包时不报错，到 `import flashinfer` 时才抛 `RuntimeError`**。pip 拦不住，是因为两个预编译包的 `pyproject.toml` 写的是 `dependencies = []`，在 pip 看来它们和 `flashinfer-python` 毫无关系；
+- 反过来只改了一行 `flashinfer-python`，cubin 还是 0.6.16.post3，栽在逐字相同那道检查上，也是在导入时；
+- `pip install vllm` 走的不是这张图：`setup.py` 生成依赖时跳过 `flashinfer-cubin`（0.6.14 起它不在 PyPI 上），jit-cache 又只在 Dockerfile 里装，所以这样装出来的环境只有 `flashinfer-python` 一个包，两道版本检查都不触发，kernel 靠 `nvcc` 现编或运行时下载 cubin。
+
 ### 3. 同一个环境只能装一个版本
 
 PyPI 上两个引擎的元数据：
@@ -425,6 +454,34 @@ Table: vLLM 0.28.0 与 SGLang 0.5.19 在 PyPI 元数据里与算子有关的版�
 2. **修复到达的时间不同**：0.6.16.post3 之后 FlashInfer 又发了 0.6.17 和 0.6.18，这两个版本里修的问题，SGLang v0.5.19 的用户有，vLLM v0.28.0 的用户没有。同一个 FlashInfer bug 的报告，要先问清楚是哪个引擎、哪个版本；
 3. **JIT 缓存不共享**：FlashInfer 的缓存路径里带版本号，同一台机器上两个环境各编各的。SGLang 还把 FlashInfer 的工作目录挪到 `~/.cache/sglang/` 下，路径变成 `~/.cache/sglang/.cache/flashinfer/0.6.18/90a/`，和 vLLM 用的 `~/.cache/flashinfer/0.6.16.post3/90a/` 连上一级目录都不同；
 4. **共享库要同时兼容两个调用方的节奏**：FlashInfer 改了一个函数签名，SGLang 可以立刻跟进，vLLM 要等到下一次改钉版本才发现。[《算子库的分层与归属》](/operator-library-layering-and-ownership.html)讲过这种契约在调用时才被检查。
+
+pip 能同时满足 `torch` 和 TVM FFI 的约束，卡在 FlashInfer 上：
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：vLLM 0.28.0 与 SGLang 0.5.19 为什么装不进同一个环境，拆开后各自的 FlashInfer 与 JIT 目录
+flowchart TB
+    Q["<b>pip install vllm==0.28.0 sglang==0.5.19</b><br/>• 同一个 Python 环境"]
+    V["<b>vllm 0.28.0 的约束</b><br/>• torch==2.13.0<br/>• apache-tvm-ffi==0.1.11<br/>• flashinfer-python==0.6.16.post3"]
+    S["<b>sglang 0.5.19 的约束</b><br/>• torch==2.13.0<br/>• apache-tvm-ffi==0.1.11<br/>• flashinfer-python#91;cu13#93;==0.6.18"]
+    X{"三个包逐个求交集"}
+    NO["<b>flashinfer-python 无解</b><br/>• torch、tvm-ffi 能满足<br/>• 只能拆成两个环境"]
+    E1["<b>环境 1：vLLM</b><br/>• FlashInfer 0.6.16.post3<br/>• ~/.cache/flashinfer/0.6.16.post3/90a/"]
+    E2["<b>环境 2：SGLang</b><br/>• FlashInfer 0.6.18<br/>• ~/.cache/sglang/.cache/flashinfer/0.6.18/90a/"]
+    Q --> V
+    Q --> S
+    V --> X
+    S --> X
+    X -- "两个 == 没有交集" --> NO
+    NO --> E1
+    NO --> E2
+```
+
+**说明**：
+
+- 冲突只落在一个包上：`torch`、`apache-tvm-ffi` 两边写的是同一个 `==`，单看它们可以同时满足；`[cu13]` 是 extra，只多拉几个依赖，不改变版本号的约束；
+- 拆开以后，同一台 H100 上的 `sampling` 模块要在两个 JIT 目录里各编一次，两份产物互不可见；
+- SGLang 的目录多出一层 `sglang/.cache`，来自它启动时把 `FLASHINFER_WORKSPACE_BASE` 设成 `~/.cache/sglang`（`sglang/srt/environ.py` 的 `third_party_cache_defaults`），FlashInfer 在这个前缀后面再接 `.cache/flashinfer`。
 
 ### 4. 运行时接入：插件与 kernel hub
 
@@ -659,7 +716,7 @@ posenc_0_use_swa_False_use_logits_cap_False
 - 查询、KV、输出、索引的数据类型，两个 head_dim，位置编码方式，有没有滑动窗口，有没有 logits soft cap，九个参数各编一份 `.so`。换一个 head_dim 是 256 的模型，就是另一个模块、另一次编译；
 - 同一个模块的源文件改了（升级 FlashInfer 时），不靠键，靠 ninja 比较源文件与产物的时间戳。但升级本身已经换了版本目录，ninja 面对的是一个空目录。
 
-**Triton 把键算成哈希**：Triton 3.7.1 的 `get_cache_key` 把这几样拼起来再算 SHA-256，缓存目录默认是 `~/.triton/cache/`（vLLM 开编译时改到自己的编译缓存目录下）：
+**Triton 把键算成哈希**：Triton 3.7.1 的 `get_cache_key` 把这几样拼起来，`compile` 再算 SHA-256、用 base32 编码成目录名，缓存目录默认是 `~/.triton/cache/`（vLLM 开编译时改到自己的编译缓存目录下）：
 
 ```python title="python/triton/runtime/cache.py：get_cache_key（Triton v3.7.1）"
 def get_cache_key(src, backend, backend_options, env_vars):
@@ -672,9 +729,55 @@ def get_cache_key(src, backend, backend_options, env_vars):
 
 **说明**：
 
-- `triton_key()`：Triton 的版本号，加上 `compiler`、`backends`、`language` 三个包里每个 Python 文件和 `libtriton.so` 的哈希。**Triton 换了任何一个文件，所有缓存全部失效**；
+- `triton_key()`：Triton 的版本号，加上 `cache.py` 自己、`compiler`、`backends`、`language` 三个包里每个 Python 文件和 `libtriton.so` 的哈希。**Triton 换了任何一个文件，所有缓存全部失效**；
 - `src.hash()`：kernel 的源码，加上调用时的特化属性（整数参数是否被 16 整除、`constexpr` 的取值）；
 - `backend.hash()`：`ptxas` 的版本和目标 GPU 架构；`backend_options.hash()`：`num_warps`、`num_stages` 这类编译选项；最后是影响编译的环境变量。
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：FlashInfer 与 Triton 的 JIT 缓存键：键的哪一段变了、作废多少
+flowchart LR
+    subgraph FI["FlashInfer 0.6.18：键是路径"]
+        direction TB
+        F1["<b>~/.cache/flashinfer/</b><br/>• 前缀可用 FLASHINFER_WORKSPACE_BASE 改"]
+        F2["<b>0.6.18/</b><br/>• FlashInfer 版本<br/>• 变了：整个版本目录作废"]
+        F3["<b>90a/</b><br/>• 本机 GPU 架构<br/>• 换卡型：另一个目录"]
+        F4["<b>cached_ops/模块名/</b><br/>• 模块名里编进 9 个模板参数<br/>• 换参数：另一个模块，另编一次"]
+        F5["<b>build.ninja、目标文件、模块名.so</b><br/>• 源文件比产物新：ninja 重编这个模块"]
+        F1 --> F2
+        F2 --> F3
+        F3 --> F4
+        F4 --> F5
+    end
+    subgraph TR["Triton 3.7.1：键是哈希"]
+        direction TB
+        T1["<b>get_cache_key 拼出的字符串</b><br/>• triton_key()：版本与自身文件<br/>• src.hash()：源码与特化<br/>• backend.hash()：ptxas 版本、架构<br/>• backend_options.hash()：num_warps 等<br/>• 影响编译的环境变量"]
+        T2["<b>SHA-256，再 base32</b><br/>• 得到一个目录名"]
+        T3["<b>~/.triton/cache/目录名/</b><br/>• 一个 kernel 的一种特化一个目录"]
+        T1 --> T2
+        T2 --> T3
+    end
+    FI ~~~ TR
+```
+
+**说明**：
+
+- FlashInfer 的键一段一段地写在路径上，哪一段变了就在哪一层分叉，旧目录留在磁盘上不删；
+- Triton 的五样东西揉进一个哈希，从目录名看不出是哪一样变了。`triton_key()` 或 `backend.hash()` 变了，这台机器上所有 kernel 的目录名都跟着变；
+- 两边都不会自动清理旧缓存，挂在持久卷上的缓存目录只增不减。FlashInfer 的 `python -m flashinfer clear-cache` 删的是 `FLASHINFER_JIT_DIR`，也就是**当前**版本、当前架构下的 `cached_ops/`，升级后留下的 `0.6.16.post3/` 目录要自己删。
+
+以上面的 decode 模块为例，一台 H100 上只装了 `flashinfer-python`、机器上有 `nvcc`（`pip install vllm` 装出来的就是这样），先后发生四件事：
+
+| 事件 | 键里变的那一段 | 编译产物写到 | 重编 |
+|---|---|---|---|
+| 第一次服务 Llama-3-8B（bf16，head_dim 128） | 无，目录是空的 | `0.6.16.post3/90a/cached_ops/batch_decode_…_head_dim_qk_128_…/` | 编 1 个 decode 模块 |
+| 同一个环境再加一个 head_dim 256 的模型 | 模块名 | `…/90a/cached_ops/batch_decode_…_head_dim_qk_256_…/` | 只编新模块，128 的那个照用 |
+| FlashInfer 升到 0.6.18 | 版本 | `0.6.18/90a/cached_ops/…` | 两个模块都重编 |
+| 缓存目录挂到一台 B200 上 | 架构 | `0.6.18/100a/cached_ops/…` | 两个模块都重编 |
+
+Table: 同一个 decode 模块在四件事之后会不会重编（FlashInfer 的缓存，路径省略前缀 `~/.cache/flashinfer/`）
+
+B200 的 compute capability 是 (10, 0)，`_normalize_cuda_arch` 把 10 及以上的主版本也加 `a` 后缀，所以目录名是 `100a`。
 
 两种键的区别决定了失效的粒度：FlashInfer 换版本整个目录作废，同一个版本里改了一个文件只重编用到它的模块；Triton 换了编译器全部作废，同一个编译器里只有源码或参数变了的 kernel 重编。Triton 的缓存机制在[《GPU Kernel 工程（07）：Triton——块级编程与编译器的边界》](/triton-block-level-programming.html)里讲过。
 

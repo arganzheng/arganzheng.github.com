@@ -957,6 +957,7 @@ dense 模型训推之间逐 token logprob 差在 1e-4 到 1e-3；FP8 权重在�
 原文 /dependencies-build-and-delivery.html。
 三类交付物：编进 wheel（vLLM 0.28.0 的 wheel 299.9 MiB，FlashAttention 占一半，CI 卡 500 MiB）、pip 装进来（FlashInfer 拆成源码包和两个超过 1 GB 的预编译包）、运行时 JIT 写进磁盘（`~/.cache/flashinfer/<版本>/<架构>/cached_ops`，H100 是 `90a`）。
 0.6.17、0.6.18 的修复只有 SGLang 用户拿到；FlashInfer 改了接口，vLLM 只探测能力、不查版本，要到下次改钉版本才发现。
+装不进同一环境的冲突只在 `flashinfer-python` 一个包上（`torch==2.13.0`、`apache-tvm-ffi==0.1.11` 两边相同）；拆开后 JIT 目录也分开：vLLM 用 `~/.cache/flashinfer/0.6.16.post3/90a/`，SGLang 用 `~/.cache/sglang/.cache/flashinfer/0.6.18/90a/`，同一个模块各编一次。
 </aside>
 
 <!-- v -->
@@ -972,8 +973,37 @@ dense 模型训推之间逐 token logprob 差在 1e-4 到 1e-3；FP8 权重在�
 <aside class="notes" markdown="1">
 8 个 `external_projects`：5 个自己组织、3 个钉上游。
 三层 ABI：Python（`cp38-abi3`，DeepGEMM 的 pybind11 绑定例外，5 份 `_C.cpython-3XX`）、libtorch（`_C_stable_libtorch` 兼容 PyTorch ≥ 2.11）、CUDA 工具包与 GPU 架构。wheel 标签 `manylinux_2_28` 来自 `_rust_tool_parser` 引用的 `GLIBC_2.28`，算子扩展最高只要 2.14。架构列表决定体积：CUDA 12.9 的版本为 500 MiB 少编两个架构。
-升 FlashInfer 0.6.16.post3 → 0.6.18 改四处：`requirements/cuda.txt` 两行、`docker/Dockerfile` 的 `FLASHINFER_VERSION`、重新生成 `docker/versions.json`；三个包版本必须逐字一致，否则 `import flashinfer` 抛 `RuntimeError`。
+升 FlashInfer 0.6.16.post3 → 0.6.18 改四处：`requirements/cuda.txt` 两行、`docker/Dockerfile` 的 `FLASHINFER_VERSION`、重新生成 `docker/versions.json`；cubin 与 `flashinfer-python` 版本逐字相同、jit-cache 以同一版本开头，否则 `import flashinfer` 抛 `RuntimeError`。
 误区：「`pip install vllm` 就带了 FlashInfer 的全部 kernel」——只带源码包，没有 `nvcc` 时 `has_flashinfer()` 为假。
+</aside>
+
+<!-- v -->
+
+### FlashInfer 三个包：版本写在两处，导入时才核对
+
+```mermaid
+%% 图：vLLM v0.28.0 镜像里 FlashInfer 三个包的版本写在哪、由谁检查
+flowchart TB
+    R["<b>requirements/cuda.txt</b><br/>python、cubin ==0.6.16.post3"]
+    DF["<b>docker/Dockerfile</b><br/>FLASHINFER_VERSION=0.6.16.post3"]
+    P["<b>flashinfer-python</b><br/>0.6.16.post3"]
+    C["<b>flashinfer-cubin</b><br/>0.6.16.post3"]
+    J["<b>flashinfer-jit-cache</b><br/>0.6.16.post3+cu130"]
+    E["<b>import flashinfer：jit/env.py</b><br/>cubin 逐字相同，jit-cache 前缀相同，否则 RuntimeError"]
+    R -. "只靠一行注释对齐" .- DF
+    R --> P
+    R --> C
+    DF --> J
+    P --> E
+    C --> E
+    J --> E
+```
+
+- **忘改 Dockerfile：装包不报错，`import flashinfer` 才抛错**
+
+<aside class="notes" markdown="1">
+原文 /dependencies-build-and-delivery.html 三.2。两个预编译包的 `pyproject.toml` 写 `dependencies = []`，pip 不知道它们和 `flashinfer-python` 有关；改了 `requirements/cuda.txt` 没改 Dockerfile，jit-cache 还是 `0.6.16.post3+cu130`，`startswith("0.6.18")` 为假，导入时报错。vLLM 的 `has_flashinfer()` 只看包在不在，不看版本。
+缓存键（四.2）：FlashInfer 把版本、架构、模块名（9 个模板参数）写进路径，哪段变了在哪层分叉；Triton 把版本与自身文件、源码与特化、ptxas 版本与架构、编译选项、环境变量拼起来算 SHA-256，base32 成目录名。升级 FlashInfer 或把缓存挂到 B200（`100a`）都要整套重编；`python -m flashinfer clear-cache` 只删当前版本、当前架构的目录。
 </aside>
 
 <!-- v -->
