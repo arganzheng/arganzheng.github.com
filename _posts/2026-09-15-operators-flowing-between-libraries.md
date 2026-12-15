@@ -298,9 +298,9 @@ Table: Delete PagedAttention（#47361）的改动：9 个文件，删除 1472 �
 三步放在一条时间轴上：
 
 ```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 260}}}%%
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：vLLM 的 CUDA PagedAttention kernel 从进入到删除的时间线（提交日期）
-flowchart LR
+flowchart TB
     T0["<b>2023-03-01 进入</b><br/>• #3 single_query_cached_kv_attention<br/>• 后来演变成 paged_attention_v1 / v2"]
     T1["<b>2024-05-08 切过去</b><br/>• #4686 改用 vllm-flash-attn<br/>• 默认后端不再调它"]
     T2["<b>2025-11-28 最后一个包内调用者消失</b><br/>• #28043 删掉 V0 遗留的 paged_attn.py<br/>• 只剩测试和基准在调"]
@@ -507,9 +507,9 @@ RUN FLASHINFER_DCP_PATCH=/tmp/flashinfer-perkz-dcp-0.6.15.txt && \
 2026-08-12，FlashInfer 0.6.17 发布两天后，SGLang 的提交「Bump FlashInfer to 0.6.17 and remove Kimi K3 workarounds (#33997)」把升级和删除放在同一个提交里：删掉了这份补丁和一个 528 行的 `trtllm_gen_moe.py` 本地副本，合计删除 6496 行。提交说明没写删除的理由；升级与删除在同一个提交里，可以推断 0.6.17 已经包含这些改动（本文未逐行核对）。补丁活了 14 天：
 
 ```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 260}}}%%
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：SGLang 给已安装的 FlashInfer 打补丁的 14 天（提交日期）
-flowchart LR
+flowchart TB
     P0["<b>2026-07-29 打上补丁（#32760）</b><br/>• 钉 flashinfer 0.6.15.post1<br/>• Dockerfile：COPY diff → patch --dry-run → patch<br/>• 另带一份 528 行的 trtllm_gen_moe.py 副本"]
     P1["<b>补丁在位</b><br/>• 镜像里的 FlashInfer 不等于 PyPI 上的 0.6.15.post1<br/>• 升级 FlashInfer 会让 diff 对不上"]
     P2["<b>2026-08-12 升级并删除（#33997）</b><br/>• 钉 0.6.17<br/>• 删掉补丁与副本，共 6496 行"]
