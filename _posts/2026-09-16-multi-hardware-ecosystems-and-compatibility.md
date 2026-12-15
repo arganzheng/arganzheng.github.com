@@ -398,12 +398,47 @@ print(prof.key_averages().table(sort_by="count"))
 
 ### 4. 编译器的设备接口
 
-vLLM 默认用 `torch.compile` 加 Inductor 编译模型，新卡要被编译器看见，还要两处注册：
+vLLM 默认用 `torch.compile` 编译模型的前向。编译分两段：[Dynamo](# "tip: torch.compile 的前端，在 Python 字节码层面追踪前向函数，把张量运算记录成一张 FX 图。") 把前向追踪成一张 [FX 图](# "tip: torch.fx 的计算图，每个节点是一次算子调用，如 aten.mul、aten.rsqrt。")，后端再把这张图编译成可执行的代码。默认后端 Inductor 先把图降低成循环级的中间表示，再按设备生成两样东西：kernel（GPU 上是 Triton，CPU 上是 C++），以及按顺序分配缓冲区、启动这些 kernel 的 wrapper 代码。
 
-- Dynamo 的设备接口：OpenReg 的 `torch_openreg/compiler.py` 里定义 `OpenRegInterface(DeviceInterface)`，调用 `register_interface_for_device`，Dynamo 追踪时靠它查询当前设备、切换设备；
-- Inductor 的代码生成后端：`torch/_inductor/codegen/common.py` 的 `register_backend_for_device(device, device_scheduling, device_wrapper_codegen, ...)`。对 `PrivateUse1` 设备，Inductor 还会尝试从 `torch.<设备名>` 模块里取 `Scheduling`、`PythonWrapperCodegen`、`CppWrapperCodegen` 自动注册。
+这两段都按设备名字符串查表，表里内置的键是 `cuda`、`xpu`、`cpu`、`mps`、`mtia`、`tpu` 这几个，`mycard` 不在里面：
 
-没有 Inductor 后端时，编译路径走不通，模型只能以 eager 方式跑，或者由设备方提供自己的 `torch.compile` 后端（OpenReg 用 `register_backend` 注册了一个名为 `openreg` 的 Dynamo 后端作演示）。这一点直接影响第五章 RMSNorm 的默认实现怎么选。
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：torch.compile 编译 mycard 上的模型时要查的设备登记表
+flowchart TB
+    B["<b>vLLM：compilation_config.backend</b><br/>• 没设时取 Platform.get_compile_backend()<br/>• 基类默认 &quot;inductor&quot;"]
+    E["<b>EagerAdaptor</b><br/>• 图照原样执行<br/>• 每个算子按分发键走到 PrivateUse1 那一格"]
+    P["<b>插件的 CompilerInterface</b><br/>• get_compile_backend() 返回的类名<br/>• 用什么编译器由插件决定"]
+    I["<b>Inductor</b><br/>• 降低 FX 图、融合<br/>• 生成 kernel 与 wrapper"]
+    T["<b>PyTorch v2.14.0 里按设备名查的三张表</b><br/>• device_interfaces：查设备、切设备、同步<br/>• device_codegens：生成 kernel 和调用它的代码<br/>• device_op_overrides_dict：设备守卫等代码模板"]
+    B -- "eager" --> E
+    B -- "inductor（默认）" --> I
+    B -- "插件类名" --> P
+    I -- "按设备名 mycard 查" --> T
+```
+
+**说明**：
+
+- vLLM 里 `backend` 没设时取平台类的 `get_compile_backend()`，基类返回 `simple_compile_backend`，默认值是 `"inductor"`（`vllm/platforms/interface.py`）。`vllm/compilation/backends.py` 的 `make_compiler` 按这个字符串分三路：`"inductor"`、`"eager"`，其他值当作类名加载，要求是 `CompilerInterface` 的子类；
+- 三张表各管一件事，登记函数依次是 `register_interface_for_device`（在 `torch/_dynamo/device_interface.py`）、`register_backend_for_device` 和 `register_device_op_overrides`（都在 `torch/_inductor/codegen/common.py`）。`device_interfaces` 是运行时查询（比如 Inductor 检查设备是否原生支持 bf16 时调用 `is_bf16_supported`），`device_codegens` 决定 kernel 和 wrapper 由谁生成，`device_op_overrides_dict` 是生成代码里那几行设备相关的模板（怎样切设备、取原始 stream）。**插件不覆盖 `get_compile_backend`、部署也不关编译时，`mycard` 一定走到 Inductor，后两张表缺任何一张，生成代码时就会失败**：`GraphLowering.init_wrapper_code` 先查 `device_op_overrides_dict`，缺这一项是字典查表的 `KeyError: 'mycard'`；再查 `device_codegens`，缺这一项报 `AssertionError: Device mycard not supported`。第一张表只在要查设备运行时信息的地方用到，缺了报 `NotImplementedError: No interface for device mycard`；
+- 对 `PrivateUse1` 设备，`init_backend_registration` 还会尝试从 `torch.mycard` 模块里取 `Scheduling`、`PythonWrapperCodegen`、`CppWrapperCodegen`（以及可选的 `WrapperFxCodegen`），前三个都有才自动注册 `device_codegens`。卡上如果有 Triton 后端，`Scheduling` 可以直接用 `TritonScheduling`，MTIA 就是这样注册的（`TritonScheduling` 加 `PythonWrapperMtia`）。
+
+OpenReg 只做了第一张表：`torch_openreg/compiler.py` 定义 `OpenRegInterface(DeviceInterface)`，实现 `current_device`、`set_device`、`exchange_device`、`device_count`、`synchronize` 等静态方法，调用 `register_interface_for_device("openreg", OpenRegInterface)`；编译器则用 `register_backend` 注册了一个名为 `openreg` 的 Dynamo 后端作演示，它只清理一下图、原样执行，不生成 kernel。
+
+`mycard` 有三种做法，对第五章那次 RMSNorm 调用的影响不同：
+
+| mycard 做了什么 | vLLM 这边怎么配 | 一步前向里 RMSNorm 的样子 |
+|---|---|---|
+| 编译器的表一张都没登记 | `--enforce-eager`（vLLM 把编译模式设成 `NONE`，同时关掉图捕获），或把 `backend` 设成 `"eager"` | 不编译；`native` 是 8 个原语逐个执行，或走插件的手写 kernel |
+| 写了自己的 `CompilerInterface` | 平台类覆盖 `get_compile_backend()`，返回这个类的全名 | 由插件的编译器决定，Inductor 的融合用不上 |
+| 三张表都登记了 | 不用改，默认 `inductor` | `native` 可以和前后的加残差、量化融成一个 kernel |
+
+Table: mycard 接入编译器的三种做法
+
+**说明**：
+
+- 第一种是新卡最常见的起点，代价是失去所有编译期融合；用 `--enforce-eager` 时还没有图捕获，每个 kernel 都要从 CPU 单独启动一次。这时手写的 RMSNorm kernel 是唯一能减少读写字节的办法（第五章第 3 节例 1：每元素 4 字节对 `native` 的 36 字节）；
+- 第三种工作量最大：`Scheduling` 要能为这块卡生成 kernel。换来的是第五章例 2 那种融合，「加残差 + RMSNorm + 静态 FP8 量化」三步每元素只读写 7 字节。**新卡有没有 Inductor 后端，决定了 RMSNorm 该默认用 `native` 还是手写 kernel**。
 
 ## 四、vLLM 侧的接入：out-of-tree 平台插件
 
@@ -1150,6 +1185,37 @@ Table: vLLM v0.28.0 按硬件划分的 CI 流水线
 3. **默认选择由平台对象给出，部署者可以覆盖**：`get_default_ir_op_priority`、`get_attn_backend_cls`、按平台分键的候选表。同一个算子在不同平台上的默认顺序可以相反（第五章第 3 节）；
 4. **框架按能力查询，不按名字判断**：`supports_fp8()`、`support_static_graph_mode()`、`fp8_dtype()`，而不是 `is_rocm()`。插件平台只有 `is_out_of_tree()` 一个名字，按名字判断对它天然无效；
 5. **每个缺口都有明确的结局**：要么有一个必定成功的兜底（`native`、`Emulation*`），要么尽早报错（attention 后端为空、低比特格式无候选），不让一个算子悄悄退到 CPU 上的热路径里。
+
+把这五条放到 `mycard` 上同一次 `self.input_layernorm(x)` 调用里，它们依次起作用：
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：mycard 上一次 RMSNorm 调用经过的五条设计原则
+flowchart TB
+    A["<b>① 契约与参考实现只有一份</b><br/>• vllm/ir/ops/layernorm.py 定义 rms_norm 和 native<br/>• llama.py、RMSNorm 层不知道有 mycard"]
+    B["<b>② 登记簿对任何来源开放</b><br/>• 插件用 register_impl(&quot;mycard&quot;, ...) 登记 provider<br/>• 和 vllm_c、aiter 是同一种登记方式"]
+    C["<b>③ 默认选择由平台对象给出</b><br/>• MyCardPlatform.get_default_ir_op_priority<br/>• rms_norm 的表：mycard、native"]
+    D["<b>④ 按能力查询</b><br/>• supports_args 检查这次的参数<br/>• 带 variance_size 时不通过"]
+    E["<b>⑤ 缺口有明确的结局</b><br/>• 不通过就落到 native，必定能算<br/>• native 里的原语退 CPU 时，黑名单让热路径报错"]
+    A --> B --> C --> D --> E
+```
+
+**说明**：
+
+- 五个框里写的都是第五章插件里的真实代码，**框架核心一行没改**：契约文件、模型文件、`RMSNorm` 层都不知道 `mycard` 的存在；
+- ④ 在这里体现为 provider 的 `supports_args`，在平台层是 `supports_fp8()` 一类方法。两者都是「问能不能」，而不是「问是谁」。
+
+每条原则被违反时，都能在钉住的版本里找到实例或算出代价：
+
+| 违反的原则 | 例子 | 代价 |
+|---|---|---|
+| ① 参考实现跟着硬件走 | attention 没有硬件无关的参考实现 | 插件不返回后端，启动即报 `Invalid attention backend for mycard`，一步都跑不了 |
+| ② 登记簿只对主仓库开放 | `register_linear_kernel` 只认 7 种类型，候选表有 9 张 | FP8 分块、FP8 权重加 16 位激活这两张表插件进不去，只能改 vLLM 源码或放弃这两种格式 |
+| ③ 默认选择写进模型文件或环境变量 | ROCm 上 MoE 共享专家融合 | 改了十个模型文件；新平台想要同样的优化，还得再改一遍 |
+| ④ 按名字判断 | `vllm/` 下 `is_rocm()` 168 行、`is_cuda()` 147 行 | 这些判断在插件平台上全为假；ROCm 上为某个问题写的特判，新卡遇到同样的问题也用不上，只能走通用默认 |
+| ⑤ 缺口悄悄退到 CPU | `aten::silu` 没有设备 kernel 时退回 CPU | decode batch 64 每步多约 2.8 ms；RMSNorm 的原语全退回 CPU 时，8192 token 的 prefill 每步约 1.1 s |
+
+Table: 违反五条原则的例子与代价
 
 这五条对应四种生态形态时的分工：
 
