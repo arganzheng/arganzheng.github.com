@@ -564,7 +564,7 @@ flowchart TB
 | 在哪里调用 | 编译 pass `AllReduceFusionPass` 把图里的 all-reduce + RMSNorm 换成自定义算子 | 模型层：`layernorm.py` 的 RMSNorm 里直接调 `flashinfer_allreduce_residual_rmsnorm` |
 | 什么时候打开 | `-O2`、TP > 1、CUDA、capability 9.0 或 10.x、装了 FlashInfer | 命令行参数 `--flashinfer-allreduce-fusion-backend`，只接受 SM90 与 SM10x |
 | 怎样确认 FlashInfer 有这个接口 | `hasattr` 检查 `allreduce_fusion` 与 `create_allreduce_fusion_workspace` | 同样检查两个函数，再用 `inspect.signature` 看有没有 `group`、`comm_backend`、`trigger_completion_at_end` 三个参数 |
-| 大小上限 | 按 capability 与 TP 分表（H100、TP=2 为 64 MiB） | 按 `max_token_num` 创建工作区 |
+| 大小上限 | 按 capability 与 TP 分表（H100、TP=2 为 64 MiB，Llama 3 8B 即 8192 个 token） | 按 `max_token_num` 创建工作区；本步超过 2048 个 token（`FUSE_ALLREDUCE_MAX_BATCH_SIZE`）不融合 |
 | 输出写到哪里 | 原地：`norm_out=None` 时写回 `allreduce_in`，残差写回 `residual` | 新分配：`torch.empty_like` 出 `norm_out`、`residual_out` |
 | 累加精度 `fp32_acc` | `True`（`FlashInferFusedAllReduceParams`）；FlashInfer 文档：只对 `trtllm` 后端生效，「Use FP32 accumulation for AllReduce」 | 默认 `False`，RMSNorm 调用处不传 |
 | one-shot / two-shot | `trtllm` 后端按 vLLM 自己的表 `_FI_ALLREDUCE_ONE_SHOT_MAX_SIZES_MB` 选（H100 两卡 32 MiB 以内 one-shot），`mnnvl` 后端交给 FlashInfer | `use_oneshot=None`，交给 FlashInfer 选 |
@@ -577,6 +577,41 @@ Table: 两个引擎接入 FlashInfer 融合 all-reduce 的代码对照
 
 - one-shot 与 two-shot 是 all-reduce 的两种做法：one-shot 让每张卡把自己的整份数据推给所有对端、各自全量相加，一轮通信，适合小消息；two-shot 先 reduce-scatter（每张卡只负责加一段）再 all-gather（把各段拼回），两轮通信，但每张卡读写的总量小，适合大消息；
 - **kernel 一份，调用参数两套**：累加精度、one-shot 的阈值、输出是原地还是新分配，两个引擎各选各的。以累加精度为例：两卡时只把两个 bf16 相加一次，用 fp32 累加再舍入和直接 bf16 相加结果一样；四卡、八卡时 bf16 累加每加一次就舍入一次，两边结果的低位就可能不同。这不是 bug，是两份接入代码各自的选择；第七章讲对拍时会用到这一点。
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：同一个 allreduce_fusion 的两条接入路径（H100，TP=2，Llama 3 8B）
+flowchart TB
+    subgraph VL["vLLM v0.28.0：编译期决定"]
+        direction TB
+        V1["<b>AllReduceFusionPass（编译期）</b><br/>• all_reduce + fused_add_rms_norm 换成一个自定义算子<br/>• 区间上限 min(64 MiB ÷ 8 KiB, 8192) = 8192 个 token"]
+        V2["<b>call_trtllm_fused_allreduce_norm（运行期）</b><br/>• get_fi_ar_workspace：FlashInfer 原版 TorchDistBackend<br/>• 本步 ≤ 32 MiB 用 one-shot，否则 two-shot<br/>• fp32_acc=True，norm_out=None：结果写回输入"]
+        V1 --> V2
+    end
+    subgraph SG["SGLang v0.5.19：调用时决定"]
+        direction TB
+        S1["<b>RMSNorm.forward_with_allreduce_fusion</b><br/>• 本步 ≤ 2048 个 token 才进来<br/>• max_token_num = max(本步 token 数, 2048)"]
+        S2["<b>flashinfer_allreduce_residual_rmsnorm</b><br/>• ensure_workspace_initialized：_FixedTorchDistBackend<br/>• use_oneshot=None：交给 FlashInfer 选<br/>• fp32_acc=False，empty_like 新分配两个输出"]
+        S1 --> S2
+    end
+    K["<b>flashinfer.comm.allreduce_fusion（FlashInfer）</b><br/>• pattern=kARResidualRMSNorm，trtllm 后端<br/>• 一个 kernel 做 all-reduce、加残差、RMSNorm"]
+    V2 --> K
+    S2 --> K
+```
+
+| 本步 token 数 | 输入张量 | vLLM v0.28.0 | SGLang v0.5.19 |
+|---|---|---|---|
+| 16 | 128 KiB | 融合，one-shot，`trigger_completion_at_end=True` | 融合，FlashInfer 选 one-shot |
+| 2048 | 16 MiB | 融合，one-shot（16 ≤ 32 MiB） | 融合，FlashInfer 选 one-shot（2048 × 4096 × 2 × 2 × 2 B = 64 MiB ≤ 512 MiB） |
+| 8192 | 64 MiB | 融合，two-shot（64 > 32 MiB） | 不融合：8192 > 2048，走普通 all-reduce 加 RMSNorm |
+
+Table: 同一步 token 数在两个引擎里的走法（H100，TP=2，Llama 3 8B，每个 token 4096 × 2 B = 8 KiB）
+
+**说明**：
+
+- vLLM 的门槛在编译期：`is_applicable_for_range` 只对上限 ≤ `max_token_num` 的编译区间替换，8192 来自 64 MiB ÷ (4096 × 2 B) 和 H100 上 `vllm serve` 的默认 `max_num_batched_tokens` 8192 取小；one-shot 的 32 MiB 是 `_FI_ALLREDUCE_ONE_SHOT_MAX_SIZES_MB[90][2]`；
+- SGLang 的门槛在调用时：`apply_flashinfer_allreduce_fusion` 要求本步 token 数 ≤ 2048，one-shot 交给 FlashInfer 0.6.18 的 `_should_use_oneshot`，它按 token 数 × hidden × 2 × world size × 2 B 估通信量，TP=2 时 ≤ 512 MiB 就选 one-shot（源码注释说这组阈值是在 B200 上测的）；
+- **同一个 kernel，8192 个 token 的预填充块在 vLLM 里是一次 two-shot 融合，在 SGLang 里是两个 kernel**；排查两边性能差异时，先按本步 token 数查这张表，再去比 kernel。
 
 SGLang 那个子类的文档字符串把两处问题都写清了：
 
@@ -607,6 +642,32 @@ vLLM 钉 0.6.16.post3（08-07），SGLang 钉 0.6.18（08-28）。在融合 all-
 1. 2026-07-28「extend trtllm_allreduce to SM12x and fix lamport buffer pointer packing (#3903)」：TRT-LLM 通信模块在 SM12x 上能构建了；同一个提交修了非融合的 `trtllm_custom_all_reduce` 在 world size 不是 16 时读错缓冲区指针的问题，并把 cluster 大小改成向设备查询。这个提交在 0.6.17 里，不在 0.6.16 的补丁分支上；
 2. 2026-08-11「add Blackwell MNNVL CuTe DSL all-reduce fusion backend (#4358)」：统一接口多了一个后端。
 
+FlashInfer 0.6.16、0.6.17、0.6.18 各有一条从 main 分出的发布分支，0.6.16 的 post1 到 post3 都发在它自己那条分支上：
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：FlashInfer 0.6.16.post3 与 0.6.18 在提交图上的位置（提交日期）
+flowchart TB
+    M0["<b>main：290c091（07-25）</b><br/>• Adds SM107 support (#4122)<br/>• 0.6.16.post3 与 0.6.18 最近的共同祖先"]
+    M1["<b>main：#3903（07-28）</b><br/>• trtllm_allreduce 扩到 SM12x<br/>• 修 lamport 缓冲区指针打包"]
+    M2["<b>main：cba9994（07-31）</b>"]
+    M3["<b>main：#4358（08-11）</b><br/>• Blackwell MNNVL CuTe DSL 融合后端"]
+    M4["<b>main：61a6c65（08-19）</b>"]
+    R16["<b>0.6.16 发布分支</b><br/>• v0.6.16（07-31）到 post3（08-07）<br/>• 没有改动四个文件中的任何一个<br/>• vLLM v0.28.0 钉 post3"]
+    R17["<b>0.6.17 发布分支</b><br/>• v0.6.17（08-10）<br/>• 含 #3903，不含 #4358"]
+    R18["<b>0.6.18 发布分支</b><br/>• v0.6.18（08-28）<br/>• 含 #3903 与 #4358<br/>• SGLang v0.5.19 钉在这里"]
+    M0 --> M1 --> M2 --> M3 --> M4
+    M0 -- "分出" --> R16
+    M2 -- "分出" --> R17
+    M4 -- "分出" --> R18
+```
+
+**说明**：
+
+- 0.6.16.post3 比 0.6.17 早三天发版，比 #3903 进 main 晚十天，却不含 #3903：补丁分支从 07-25 分出后，没有把这个提交挑过去。**版本号和发版日期都说明不了含哪些提交**，要按提交图查；
+- 查法：在 FlashInfer 的完整克隆里跑 `git merge-base --is-ancestor 2deed6c v0.6.16.post3`，退出码 0 表示包含、1 表示不含；或者在 GitHub 上比较 `2deed6c...v0.6.16.post3`，结果是 diverged 就是不含；
+- 改钉版本前列出这四个文件上新增的提交：`git log v0.6.16.post3..v0.6.18 -- <四个文件>`。本节开头那两个提交就是这样列出来的，两点之间的范围会自动排除补丁分支上已有的提交。
+
 所以 SGLang v0.5.19 拿到的同一个函数，比 vLLM v0.28.0 多支持一族 GPU、多一个后端。反过来，vLLM 用 0.6.16.post3 时，这些改动要等它下次改钉版本才到。
 
 两个引擎升 FlashInfer 都不是一次成功的：
@@ -624,11 +685,29 @@ Table: 两个引擎升级 FlashInfer 时的回滚与绕行（2026 年）
 
 ### 4. 按 kernel 分发
 
-SGLang v0.5.19 还有一种复用方式：不装一个库，只按 kernel 下载。FlashAttention 3 的 kernel 从 Hugging Face 的 kernel hub 加载：
+SGLang v0.5.19 还准备了一种复用方式：不装一个库，只按 kernel 下载。FlashAttention 3 的 kernel 可以从 Hugging Face 的 [kernel hub](# "tip: Hugging Face 上专门存放预编译 kernel 的仓库，配合 Python 包 kernels 使用：get_kernel 按仓库名和版本下载与本机 PyTorch、CUDA 匹配的构建产物并导入。") 加载，但默认配置不走这条路：
 
-- `python/pyproject.toml` 的 `[tool.kernels.dependencies]` 登记了 `"kernels-community/sgl-flash-attn3" = 1`；
-- `flash_attention_v3.py` 有锁文件时用 `load_kernel` 从本地缓存加载，没有就 `get_kernel(SGL_FA3_KERNEL_REPO, revision="v1")` 下载；加载失败回退到 `sgl_kernel` 里自带的实现；
+- `python/pyproject.toml` 的必装依赖里有 `kernels>=0.14.1,<0.15`，`[tool.kernels.dependencies]` 登记了 `"kernels-community/sgl-flash-attn3" = 1`；
+- `python/sglang/kernels/ops/attention/flash_attention_v3.py` 的 `_load_fa3_kernels` 先看环境变量 `SGLANG_USE_SGL_FA3_KERNEL`，它在 `environ.py` 里默认是 True，直接用 `sgl_kernel` 里自带的实现。设成 0 才去 kernel hub：`SGLANG_CACHE_DIR`（默认 `~/.cache/sglang`）下有锁文件 `kernels.lock` 时用 `load_kernel` 从本地缓存加载，没有就 `get_kernel(SGL_FA3_KERNEL_REPO, revision="v1")` 下载；加载抛出任何异常都回退到 `sgl_kernel`；
 - 调用时还包了一层 `_call_fa3_kernel`：带 `out` 参数调用，报「unexpected keyword argument 'out'」就去掉 `out` 再调一次，兼容不同版本的 kernel 签名。
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：SGLang v0.5.19 加载 FlashAttention 3 kernel 的路径
+flowchart TB
+    A["<b>第一次调用 FA3</b><br/>• flash_attn_with_kvcache 或 flash_attn_varlen_func<br/>• _load_fa3_kernels 带 @cache_once：每个进程只解析一次<br/>• 先读环境变量 SGLANG_USE_SGL_FA3_KERNEL"] --> E{"变量为真"}
+    E -- "是（默认）" --> SGL["<b>sgl_kernel.flash_attn</b><br/>• sglang-kernel==0.4.6.post1 包里编好的 FA3"]
+    E -- "设成 0" --> HUB["<b>从 kernel hub 加载</b><br/>• 有 kernels.lock：load_kernel 按锁文件读本地缓存<br/>• 没有：get_kernel(repo, revision=#quot;v1#quot;) 下载<br/>• repo：kernels-community/sgl-flash-attn3"]
+    HUB -- "抛任何异常" --> SGL
+    HUB -- "加载成功" --> CALL["<b>_call_fa3_kernel(kernel, ..., out=out)</b><br/>• 不认 out 参数：去掉 out 再调一次"]
+    SGL --> CALL
+```
+
+**说明**：
+
+- **默认部署里 hub 这条路不执行**：`kernels` 包装了、依赖也登记了，FA3 仍来自 `sgl_kernel`。要换成 hub 上的版本，启动前设 `SGLANG_USE_SGL_FA3_KERNEL=0`；
+- 回退接住的是 `except Exception`：没联网、锁文件对不上、hub 上没有匹配本机 PyTorch 与 CUDA 的构建，结果都一样，打一条警告后用 `sgl_kernel`。设了 0 却怀疑没生效时，在日志里搜「Rollback to implementation from sgl-kernel」，警告里带着锁文件路径和异常原文；
+- 选择只在进程里第一次调用时做一次，结果被 `@cache_once` 缓存；之后改环境变量不影响正在运行的进程。
 
 按 kernel 分发让复用的粒度从「一个库」变成「一个 kernel」：一个引擎可以只取 FA3，不装整个 FlashAttention；代价是每个 kernel 各有一个版本，签名差异要像 `_call_fa3_kernel` 这样逐个兜住。三种接入方式各适合什么，是[《依赖、构建与交付》](/dependencies-build-and-delivery.html)的内容。
 
