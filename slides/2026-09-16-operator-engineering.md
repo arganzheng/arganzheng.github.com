@@ -1162,6 +1162,7 @@ hipify 映射表（PyTorch v2.14.0）五张共 3404 条；ROCm 构建先跑 `hip
 ROCm 上 `vllm_c` 先把超过 2 维或不连续的输入 reshape 成 2 维。XPU 不导入 `vllm._C`，`_C.rms_norm` 来自 `vllm_xpu_kernels._C`。
 mycard：`TORCH_LIBRARY(_mycard)` 定义与 `_C.rms_norm` 同样的 schema，`TORCH_LIBRARY_IMPL(_mycard, PrivateUse1)` 挂实现；provider 函数体与 `vllm_c` 同形。
 默认优先级：没有 Inductor 后端时 `mycard, native`（36 B 对 4 B）；有的话开编译时 `native`（融合 7 B 对 11 B）。
+有没有 Inductor 后端看三张按设备名查的表：`device_interfaces`、`device_codegens`、`device_op_overrides_dict`；一张没登记就只能 `--enforce-eager`，或由平台类的 `get_compile_backend()` 给出插件自己的编译器。
 </aside>
 
 <!-- v -->
@@ -1182,6 +1183,7 @@ mycard：`TORCH_LIBRARY(_mycard)` 定义与 `_C.rms_norm` 同样的 schema，`TO
 算得对：与 `native` 比，用契约的容忍度（bf16 atol 1e-3、rtol 1.6e-2）；bf16 累加平方和的 kernel 在 hidden 4096、全 1 输入上输出 4 而不是 1，hidden 8 时发现不了。
 真被选中：DEBUG 日志 `Priority for vllm.ir.rms_norm set to ['mycard', 'native']`，profiler 里是 `_mycard::rms_norm`。
 `register_linear_kernel` 只认 7 种 kernel_type，FP8 分块与 WFP8A16 两张表插件登记不进去（v0.28.0）。
+五条设计原则各有反例：attention 没有参考实现，启动即报错；`is_rocm()` 168 行特判对插件平台全为假；`silu` 退回 CPU，decode 每步多约 2.8 ms。
 </aside>
 
 ---
