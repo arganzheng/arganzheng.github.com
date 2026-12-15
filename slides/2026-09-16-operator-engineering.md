@@ -981,6 +981,8 @@ dense 模型训推之间逐 token logprob 差在 1e-4 到 1e-3；FP8 权重在�
 
 ### FlashInfer 三个包：版本写在两处，导入时才核对
 
+**忘改 Dockerfile：装包不报错，`import flashinfer` 才抛错**
+
 ```mermaid
 %% 图：vLLM v0.28.0 镜像里 FlashInfer 三个包的版本写在哪、由谁检查
 flowchart TB
@@ -998,8 +1000,6 @@ flowchart TB
     C --> E
     J --> E
 ```
-
-- **忘改 Dockerfile：装包不报错，`import flashinfer` 才抛错**
 
 <aside class="notes" markdown="1">
 原文 /dependencies-build-and-delivery.html 三.2。两个预编译包的 `pyproject.toml` 写 `dependencies = []`，pip 不知道它们和 `flashinfer-python` 有关；改了 `requirements/cuda.txt` 没改 Dockerfile，jit-cache 还是 `0.6.16.post3+cu130`，`startswith("0.6.18")` 为假，导入时报错。vLLM 的 `has_flashinfer()` 只看包在不在，不看版本。
