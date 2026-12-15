@@ -884,6 +884,18 @@ dense 模型训推之间逐 token logprob 差在 1e-4 到 1e-3；FP8 权重在�
 原文 /tuning-configs-and-performance-regression.html。
 新 GPU 没有 MoE 调优文件：`get_moe_configs` 打一条「Using default MoE config. Performance might be sub-optimal!」的 `warning_once`，改用 `get_default_config`；结果正确，可能更慢，没有指标、没有异常。修复是跑 `benchmark_moe.py --tune`。
 330 个 JSON 覆盖 30 种 GPU 型号；键是 batch 大小，取离 M 最近的键；文件名里没有隐藏维度、top-k 和 kernel 版本。
+文件名里的 N 是 `w2.shape[2]` = 7168：TP=2 把 gate、up、down 沿中间维 14336 切两半，一块卡上 gate 半块和 up 半块拼成 `w13_weight`（8, 14336, 4096），`w2_weight` 是（8, 4096, 7168）；一块卡一层专家权重 1344 MiB。
+</aside>
+
+<!-- v -->
+
+### 找不到文件时：默认配置是几级阶梯
+
+![Mixtral 在 18 个键上调优文件与默认配置的分块参数对比](/img/in-post/tuning-configs-and-performance-regression-default-vs-tuned.svg){: style="max-height: 470px"}
+
+<aside class="notes" markdown="1">
+`get_default_config` 通用分支按 M 的几条阈值换档：BLOCK_SIZE_M 在 32 / 96 / 512，BLOCK_SIZE_N、K 在 64，num_warps 在 128，num_stages 在 32，GROUP_SIZE_M 看 M // E > 128（E=8 时 M ≥ 1032）。
+和 H100 SXM 的调优文件逐键比：18 个键每个至少差一项，共 44 处，M = 256、512 各差 4 项。参数不同不等于耗时不同，要用 benchmark_moe.py 在卡上测。
 </aside>
 
 <!-- v -->
@@ -897,6 +909,7 @@ dense 模型训推之间逐 token logprob 差在 1e-4 到 1e-3；FP8 权重在�
 - 生成一份：18 个 batch × 1920 个组合，34560 次带 JIT 编译的测量
 
 <aside class="notes" markdown="1">
+调优脚本用 Ray 每块卡起一个 BenchmarkWorker，按下标轮流派发 18 个 batch 大小，每块卡上串行测；ray.get 按派发顺序收齐后 zip 成 {M: 配置} 写一个文件，任何一个任务失败就一个文件也不写。
 四种选择策略：静态优先级表、按形状的规则、离线调优表、在线 autotune；只有在线 autotune 把 kernel 源码哈希放进缓存键。
 退化定位顺序：后端 → 调优文件命中 → kernel 层对比 → 用 `VLLM_TUNED_CONFIG_FOLDER` 换配置复原。
 误区：「CI 会拦住性能退化」——MoE 的 CI 只比数值，性能基准手动触发、只给比值。

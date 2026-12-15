@@ -85,6 +85,18 @@ Table: Mixtral-8x7B 在 TP=2 时一块卡上的专家权重
 
 N = 14336 ÷ 2 = 7168；`w1` 第二维的 14336 = 2 × 7168，是 gate、up 两个投影拼起来的结果。
 
+两个 14336 来历不同：checkpoint 里 gate、up 各有 14336 行，TP=2 把每个投影沿中间维切成两半，一块卡上的 gate 半块和 up 半块再上下拼成一个参数 `w13_weight`，凑回 14336 行。
+
+![Mixtral 一个专家的三个投影在 TP=2 下怎样落到两块卡上](/img/in-post/tuning-configs-and-performance-regression-weight-shard.svg)
+
+**说明**：
+
+- 切分和拼接在加载权重时完成：`unquantized_fused_moe_method.py` 的 `create_weights` 按 (E, 2 × 7168, 4096) 和 (E, 4096, 7168) 分配两个参数，`routed_experts.py` 的 `_load_w13` 从 checkpoint 的 gate（`w1`）、up（`w3`）各取第 `tp_rank` 段，gate 放进前 7168 行、up 放进后 7168 行，`_load_w2` 按 down 的输入维（列）取第 `tp_rank` 段；
+- 下文传给 `try_get_optimal_moe_config` 的 `w1`、`w2` 就是这两个参数，上表的 `w1` 指 `w13_weight`。第一个 GEMM 乘它得到 2N = 14336 列，SiLU(gate) × up 之后剩 N = 7168 列，第二个 GEMM 乘 `w2` 回到 4096；
+- 文件名里的 N 取的是 `w2.shape[2]`，即 SiLU 之后的 7168，不是 `w13_weight` 的 14336。调优脚本 `save_configs` 那里有一条注释专门提醒这一点。
+
+一块卡上这一层专家权重的字节数（bf16 每个数 2 字节）：`w13_weight` 8 × 14336 × 4096 × 2 B = 896 MiB，`w2_weight` 8 × 4096 × 7168 × 2 B = 448 MiB，合计 1344 MiB，每个专家 168 MiB。kernel 只为分到 token 的专家读权重：M = 1 时 2 个专家，读 336 MiB；M = 16 时 32 次选择落在 8 个专家上，通常 8 个都要读，1344 MiB。这时一次 MoE 调用只算十几个 token，却要从显存搬上 GiB 的权重，`get_default_config` 的源码注释把小 batch 归为「受访存限制」（memory-bound），说的就是这件事。
+
 在 H100 上，bf16 的 MoE 层走 Triton 实现。选后端的逻辑在 `oracle/unquantized.py`：CUDA 上的候选顺序本来是 FlashInfer TRTLLM、FlashInfer CUTLASS、Triton，但 Hopper（compute capability 9.0）上源码注释写着「FlashInfer 的非量化 MoE kernel 比 Triton 慢」，把两个 FlashInfer 后端挪到了最后。选中的是 `TritonExperts`，它每次被调用时都要一组分块参数：
 
 ```python title="vllm/model_executor/layers/fused_moe/experts/triton_moe.py：TritonExperts.apply 取配置（v0.28.0，节选）"
@@ -324,13 +336,13 @@ flowchart TB
     B -- "没打开" --> L["<b>依次找同名文件</b><br/>• 先找 VLLM_TUNED_CONFIG_FOLDER<br/>• 再找包内 configs/"]
     L --> F{"找到了吗"}
     F -- "找到" --> J["<b>读 JSON</b><br/>• 丢掉 triton_version<br/>• 取离 M 最近的键，用它的六个参数"]
-    F -- "都没有：警告一次" --> D["<b>get_default_config</b><br/>• 按 M、E 的阈值算分块"]
+    F -- "都没有：警告一次" --> D["<b>get_default_config</b><br/>• 平时：按 M、E 的阈值算分块<br/>• 批不变模式：固定一组，不看 M"]
     B -- "打开：不读文件" --> D
 ```
 
 **说明**：
 
-- [批不变模式](#bi)打开时直接用默认配置，不读任何文件：调优配置按 M 变化，同一个请求在不同大小的 batch 里会用不同的分块，规约顺序跟着变，这正是批不变模式要消除的（[《数值契约与训推一致》](/numerical-contracts-and-train-inference-consistency.html)讲这个模式）；
+- [批不变模式](#bi)打开时直接用默认配置，不读任何文件，`get_default_config` 在这个模式下也不看 M，固定返回 `BLOCK_SIZE_M` = `BLOCK_SIZE_N` = 64、`BLOCK_SIZE_K` = 32、`GROUP_SIZE_M` = 8。原因是调优配置按 M 变化，同一个请求在不同大小的 batch 里会用不同的分块，规约顺序跟着变，这正是批不变模式要消除的（[《数值契约与训推一致》](/numerical-contracts-and-train-inference-consistency.html)讲这个模式）；
 - [部署者的目录优先](#user)：`VLLM_TUNED_CONFIG_FOLDER` 下有同名文件就用它，不用重新打包 vLLM 就能换掉一个配置；
 - `get_moe_configs` 带 `lru_cache`，同一组（E, N, dtype, 块形状）在一个进程里只读一次文件，日志也只打一次；
 - [取最近的键](#nearest)用的是 `min`：距离相同时取先遇到的那个，也就是较小的键；M 超过 4096 时一律取 4096 那一组。
@@ -403,18 +415,17 @@ else:
 
 节选省略了源码里解释每条阈值的注释（小 batch 受访存限制、偏好长 K；大 batch 受算力限制、偏好大块和更多 warp），以及块量化 FP8 和 int4 / int8 两个分支。
 
-假设把 Mixtral 换到一块 H100 PCIe 上。`get_device_name()` 返回 `NVIDIA H100 PCIe`，文件名是 `E=8,N=7168,device_name=NVIDIA_H100_PCIe.json`；目录里 `NVIDIA_H100_PCIe` 只有一个文件（`E=64,N=768` 的块量化 FP8），于是走默认配置。同一组 M 上两者的差别：
+假设把 Mixtral 换到一块 H100 PCIe 上。`get_device_name()` 返回 `NVIDIA H100 PCIe`，文件名是 `E=8,N=7168,device_name=NVIDIA_H100_PCIe.json`；目录里 `NVIDIA_H100_PCIe` 只有一个文件（`E=64,N=768` 的块量化 FP8），于是走默认配置。把 H100 SXM 那个文件的 18 个键逐个代进 `get_default_config`，两者并排：
 
-| M | 查到的键 | 调优文件（H100 SXM）<br/>M、N、K、GROUP、warps、stages | 默认配置<br/>M、N、K、GROUP、warps、stages |
-|---:|---:|---|---|
-| 1 | 1 | 16、64、128、64、4、4 | 16、64、128、1、4、4 |
-| 16 | 16 | 16、128、128、1、4、4 | 16、64、128、1、4、4 |
-| 256 | 256 | 64、128、128、64、4、4 | 64、128、64、1、8、3 |
-| 4096 | 4096 | 128、256、64、16、8、4 | 128、128、64、16、8、3 |
+![Mixtral 在 18 个键上调优文件与默认配置的分块参数对比](/img/in-post/tuning-configs-and-performance-regression-default-vs-tuned.svg)
 
-Table: Mixtral-8x7B（E=8，N=7168）上调优文件与默认配置的分块参数
+**说明**：
 
-两组参数在 M = 256 上差了四项。哪一组更快、快多少，要在卡上用第三章的 `benchmark_moe.py` 测；vLLM 自带的 `benchmarks/kernels/benchmark_moe_defaults.py` 就是为这件事写的：对同一组形状分别跑调优配置、旧默认值和新默认值，列出 kernel 耗时。本文不给数字。
+- 下行（默认）是一组阶梯：值相同的相邻键合成一格，格线就是上面代码里的阈值。`BLOCK_SIZE_M` 在 32 / 96 / 512 换档，`BLOCK_SIZE_N`、`BLOCK_SIZE_K` 在 64 换档，`num_warps` 在 128、`num_stages` 在 32 换档；`GROUP_SIZE_M` 看的是每个专家分到的 token 数 M // 8 > 128，即 M ≥ 1032，所以在 1024 和 1536 之间换档；
+- 上行（调优）没有这种规律：`GROUP_SIZE_M` 在 1、16、32、64 之间来回跳，M = 4 时 `BLOCK_SIZE_N` 取 32、`BLOCK_SIZE_K` 取 256，都是搜索测出来的局部最优；
+- 18 个键里每个键都至少有一项不同，共 44 处。差得最多的是 M = 256 和 512，各 4 项；M = 1、16、24、32 只差 1 项。
+
+参数不同不等于耗时不同。哪一组更快、快多少，要在卡上用第三章的 `benchmark_moe.py` 测；vLLM 自带的 `benchmarks/kernels/benchmark_moe_defaults.py` 就是为这件事写的：对同一组形状分别跑调优配置、旧默认值和新默认值，列出 kernel 耗时。本文不给数字。
 
 **默认配置一定能跑、结果一定对，只是不一定快**。启动日志里只多[一行](#warn)：
 
@@ -565,7 +576,28 @@ if kernel_time < best_time:
 
 ### 4. 分发与落盘
 
-脚本用 [Ray](# "tip: 一个 Python 的分布式执行框架：把函数或类实例放到集群里的进程上跑，返回 future。") 在每块 GPU 上起一个 `BenchmarkWorker`，18 个 batch 大小轮流分给它们，每个任务在一块卡上测完 1920 个组合。全部回来以后，`save_configs` 写文件：
+脚本用 [Ray](# "tip: 一个 Python 的分布式执行框架：把函数或类实例放到集群里的进程上跑，返回 future。") 在每块 GPU 上起一个 `BenchmarkWorker`（`@ray.remote(num_gpus=1)` 的 actor，一个 actor 独占一块卡），`main` 里的 `_distribute` 按下标轮流把 18 个 batch 大小派给它们，每个任务在一块卡上测完 1920 个组合。以第 6 节两块 H100 PCIe 的场景为例：
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：两块卡上 benchmark_moe.py --tune 怎样分发 18 个 batch 大小、怎样拼回一个文件
+flowchart TB
+    BS["<b>batch_sizes：18 个，按顺序</b><br/>• 1、2、4、8、16、24、32、48、64<br/>• 96、128、256、512、1024、1536、2048、3072、4096"]
+    BS -- "下标 0、2、4…" --> W0["<b>workers#91;0#93;：GPU 0</b><br/>• 1、4、16、32、64、128、512、1536、3072<br/>• 9 个任务排队，一个接一个测"]
+    BS -- "下标 1、3、5…" --> W1["<b>workers#91;1#93;：GPU 1</b><br/>• 2、8、24、48、96、256、1024、2048、4096<br/>• 9 个任务排队，一个接一个测"]
+    W0 --> G["<b>ray.get(outputs)</b><br/>• 18 个任务全部完成才返回<br/>• 结果按派发顺序排，与谁先测完无关"]
+    W1 --> G
+    G --> Z["<b>zip(batch_sizes, configs)</b><br/>• sort_config 统一六个参数的顺序<br/>• 得到 #123;1: …, 2: …, …, 4096: …#125;"]
+    Z --> SV["<b>save_configs</b><br/>• 文件名：get_config_file_name(8, 14336 // 2, …)<br/>• 内容：triton_version 加 18 组参数"]
+```
+
+**说明**：
+
+- 一个 actor 上的方法调用按到达顺序逐个执行，所以每块卡上的 9 个 batch 大小是串行测的，总耗时由较慢的那块卡决定。卡多于 18 块时，多出来的卡分不到任务，这就是第 5 节「并行度上限 18 块 GPU」的来历；
+- 结果对回 batch 大小靠的是派发顺序：`outputs` 里第 i 个 future 对应 `batch_sizes[i]`，`zip` 之后字典的键就是 M；
+- 任何一个任务失败（例如某个 batch 大小的 1920 个组合全部编译失败，`tune` 末尾的 `assert best_config is not None` 不成立），`ray.get` 就抛出异常，`save_configs` 不会执行，**一个文件也不写**：已经测完的 17 个结果也随之丢掉。
+
+全部回来以后，`save_configs` 写文件：
 
 ```python title="benchmarks/kernels/benchmark_moe.py：save_configs 写文件（v0.28.0，节选）"
 filename = get_config_file_name(
