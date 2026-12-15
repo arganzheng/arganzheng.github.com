@@ -150,6 +150,32 @@ Table: LLM 推理里的规约与决定其顺序的因素
 
 Table: 同一个 token 在两种 batch 里遇到的规约拆法（Llama 3 8B，vLLM v0.28.0 默认配置）
 
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：规约的拆法由整个 batch 的形状决定，这一行的数据不参与选择（Llama 3 8B，H100，张量并行 4）
+flowchart LR
+    B["<b>本步 batch 的形状</b><br/>• num_tokens：本步 token 总数<br/>• num_seqs：请求数<br/>• 有没有 prefill"]
+    K1["<b>rms_norm 的线程数</b><br/>• num_tokens &lt; 256：512 个线程<br/>• 否则：256 个线程"]
+    K2["<b>QKV 投影 GEMM 切不切 K</b><br/>• M = num_tokens<br/>• 输出块少于 132 个 SM 时可能切"]
+    K3["<b>Triton attention 切不切 KV</b><br/>• num_seqs ≤ 16 且全是 decode：切 16 段<br/>• 否则不切"]
+    K4["<b>all-reduce 用哪个实现</b><br/>• 消息 = num_tokens × 8 KiB<br/>• 小于 8 MiB：custom all-reduce<br/>• 8 到 32 MiB：对称内存<br/>• 更大：NCCL"]
+    R["<b>某个 token 的一行</b><br/>• 4096 个 bf16 数<br/>• 两种 batch 里一个字节不变"]
+    O["<b>这一行的规约顺序</b><br/>• 部分和怎样分组<br/>• 按什么顺序合并"]
+    B --> K1 & K2 & K3 & K4
+    K1 & K2 & K3 & K4 --> O
+    R -- "只提供被加的数" --> O
+    classDef shape fill:#fff3e0,stroke:#b45309
+    classDef row fill:#e8f5e9,stroke:#2e7d32
+    class B shape
+    class R row
+```
+
+**说明**：
+
+- 左边的三个量都是整个 batch 的属性，四个选择全部只看它们；绿色的这一行只作为被加的数进来，**不参与任何一个选择**；
+- 代入上表的两种 batch：4 个 token 的 decode 落在每个框的第一个分支（512 个线程、可能切 K、Triton attention 切 16 段、32 KiB 的 custom all-reduce），300 个 token 的 prefill 落在 256 个线程、2D kernel、2.3 MiB 的 custom all-reduce；
+- 四个框里只要有一个换了分支，这一行的规约顺序就变了。H100 默认的 FlashAttention 后端同样按形状选 `num_splits`（第三章第 2 节），图里以 Triton 后端为例，因为它的条件写在 vLLM 源码里。
+
 这一行数据本身一个字节都没变，变的是同批的其他请求。同一个请求的同一行，在 batch 1 里和在 batch 64 里走的是不同的拆法。PyTorch v2.14.0 的文档 `docs/source/notes/numerical_accuracy.md` 写得很直接：对一个 3 维张量做批量矩阵乘，`(A@B)[0]` 不保证和 `A[0]@B[0]` 逐位相同；`A.sum(-1)[0]` 也不保证和 `A[:,0].sum()` 逐位相同。
 
 ### 3. 末位差怎样变成不同的 token
@@ -167,6 +193,31 @@ Table: 同一个 token 在两种 batch 里遇到的规约拆法（Llama 3 8B，v
 | 假设 batch 64：split-K = 1 | 256 | 258 | B |
 
 Table: 三种分段下两个候选 token 的 logit
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：末位差的两条去向：贪心解码里过了门槛才翻转，RL 里直接进梯度
+flowchart TB
+    D["<b>末位差</b><br/>• 同一行换一种分段：262、260、256<br/>• 真实 kernel 里在 fp32 的最低几位"]
+    Q{"两个候选的 logit<br/>比末位差还接近吗"}
+    G1["<b>argmax 不变</b><br/>• 差被吸收，输出相同"]
+    G2["<b>argmax 翻转</b><br/>• token A 的 logit 256 &lt; token B 的 258<br/>• 选中 B，后面每一步的输入都变了"]
+    P["<b>重要性比 ρ = exp(Δ)</b><br/>• Δ = log π_train − log π_rollout<br/>• 没有门槛，任何 Δ 都改变 ρ"]
+    P1["<b>梯度按 ρ 加权或被截断</b><br/>• Δ = 1e-3：ρ = 1.001<br/>• 2000 个 token 同向：序列权重 exp(2) ≈ 7.39<br/>• Δ = 1.56：ρ = 4.76，超出 [0.8, 1.2]"]
+    D -- "贪心解码" --> Q
+    Q -- "否" --> G1
+    Q -- "是" --> G2
+    D -- "RL 后训练" --> P
+    P --> P1
+    classDef bad fill:#ffebee,stroke:#c62828
+    class G2,P1 bad
+```
+
+**说明**：
+
+- **贪心解码有门槛**：只有两个候选的 logit 差得比末位差还小时才会翻转，大多数步骤的差被 argmax 吸收；一旦翻转，后续输入全变，差别从一个 token 扩散成整段输出；
+- **RL 没有门槛**：ρ 是 Δ 的连续函数，每个 token 的末位差都原样进了梯度的权重，再沿序列连乘放大；
+- 所以同样大小的数值差，在推理服务里多数时候看不见，在 RL 训练里每一步都在起作用。
 
 两个候选的 logit 只要足够接近，舍入的差别就能让 argmax 翻转。这一步选了不同的 token，后面每一步的输入都不同，输出从这里开始分叉。真实模型里两个候选的 logit 接近到只差 fp32 末几位的情形不常见，但生成的 token 足够多时总会碰上。
 
@@ -1076,10 +1127,36 @@ Table: cuBLAS 与 cuBLASLt 的 workspace 设置（PyTorch v2.14.0）
 
 再加上上一节的 `allow_bf16_reduced_precision_reduction = (False, False)`：PyTorch v2.14.0 的 `CUDABlas.cpp` 据此给 cuBLASLt 设 `CUBLASLT_REDUCTION_SCHEME_NONE`，不允许任何跨 CTA 的规约方案。`docs/source/notes/cuda.md` 写明了元组的含义：第一项是否允许低精度规约，第二项是否允许 split-K，`(False, False)` 两者都关。
 
+两条设置都落在同一次算法查询上：`bgemm_internal_cublaslt` 把它们写进 `cublasLtMatmulPreference`，再调用 `cublasLtMatmulAlgoGetHeuristic` 取一个算法（PyTorch v2.14.0 `CUDABlas.cpp`）：
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：默认配置与批不变模式下，cuBLASLt 为 bf16 矩阵乘挑算法时拿到的限制（H100，PyTorch v2.14.0）
+flowchart LR
+    subgraph DEF["默认配置"]
+        direction TB
+        D1["<b>PyTorch 的设置</b><br/>• bf16 规约选项：默认允许 split-K<br/>• CUBLASLT_WORKSPACE_SIZE 未设：1024 KiB"]
+        D2["<b>cublasLtMatmulPreference</b><br/>• REDUCTION_SCHEME_MASK：不设，不限<br/>• MAX_WORKSPACE_BYTES = 1048576"]
+        D3["<b>cublasLtMatmulAlgoGetHeuristic</b><br/>• 按 M、N、K 挑 1 个算法<br/>• M = 4 时可能挑中切 K 的算法"]
+        D1 --> D2 --> D3
+    end
+    subgraph BI["批不变模式（Hopper）"]
+        direction TB
+        B1["<b>PyTorch 的设置</b><br/>• bf16 规约选项 = (False, False)<br/>• CUBLASLT_WORKSPACE_SIZE=1：1 KiB"]
+        B2["<b>cublasLtMatmulPreference</b><br/>• REDUCTION_SCHEME_MASK = NONE<br/>• MAX_WORKSPACE_BYTES = 1024"]
+        B3["<b>cublasLtMatmulAlgoGetHeuristic</b><br/>• 只在不跨 CTA 规约的算法里挑<br/>• 每个输出块由一个 CTA 沿 K 累加完"]
+        B1 --> B2 --> B3
+    end
+    DEF ~~~ BI
+    classDef fix fill:#e8f5e9,stroke:#2e7d32
+    class B1,B2,B3 fix
+```
+
 **说明**：
 
+- 「bf16 规约选项」就是 `torch.backends.cuda.matmul.allow_bf16_reduced_precision_reduction`。批不变模式在 Hopper 上用了三道闸，前两道作用在同一个查询上：规约方案掩码直接排除跨 CTA 规约的算法，1 KiB 的 workspace 让需要暂存部分和的算法放不下。M 从 4 变到 300，挑出来的算法可以不同，但都不切 K；
+- 第三道是 `preferred_blas_library("cublaslt")` 让 bf16 矩阵乘优先走 cuBLASLt，图里的查询就发生在这条路上；
 - 1 KiB 有多小：第三章第 3 节那个 decode GEMM（M = 4，N = 6144）切 4 段，每段的部分和按 fp32 存要 4 × 6144 × 4 字节 × 4 段 = 384 KiB，比 1 KiB 大三百多倍（按部分和全部落到 workspace 估算，cuBLAS 的实际用量不公开）；
-- 批不变模式在 Hopper 上用了三道闸：workspace 只有 1 KiB、规约方案限定为不跨 CTA、优先 cuBLASLt。前两道各自都足以排除 split-K；
 - `override_envs_for_invariance` 先把 `CUBLAS_WORKSPACE_CONFIG` 设成 `:4096:8`（PyTorch 的 `randomness.md` 为确定性 cuBLAS 推荐的值），Hopper 分支随后又改成 `:16:8`，后一次生效。Ampere 上保留 `:4096:8`；
 - 这些环境变量要在第一次调用 cuBLAS 之前设好：PyTorch 解析一次后就缓存。`init_batch_invariance` 在 worker 初始化分布式环境时调用，早于加载模型。
 

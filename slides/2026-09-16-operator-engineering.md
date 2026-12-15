@@ -794,6 +794,7 @@ IR 优先级表满足前三条，attention 后端可观测性最好。显式指�
 三种不一致：同实现随 batch 组成、不同实现之间、精度格式。判别顺序：固定 batch → 确认精度格式 → 各自和高精度参考比，在容忍度内就是规约顺序的噪声。
 批相关来源：`rms_norm` 线程上限 1024 或 256（hidden 4096、bf16 时实际 512 或 256 个线程），Triton attention 请求少时把 KV 切 16 段，cuBLAS split-K，张量并行 4 时 all-reduce 在 1024 个 token（8 MiB）处从 custom all-reduce 换到对称内存。
 Hopper：cuBLASLt workspace 1 KiB、`CUBLAS_WORKSPACE_CONFIG=:16:8` 关 split-K；Ampere：把 `mm`、`addmm`、`matmul`、`linear` 换成 Triton persistent matmul。
+四个选择（线程数、切 K、切 KV、all-reduce 实现）只看 num_tokens、num_seqs、有没有 prefill，这一行的数据不参与（原文二.2 的图）。末位差的去向：贪心解码要两个候选的 logit 比末位差还近才翻转，RL 的 ρ = exp(Δ) 没有门槛，每个 token 的差都进梯度（原文二.3 的图）。
 </aside>
 
 <!-- v -->
@@ -852,6 +853,34 @@ CPU 复现：hidden 4096、64 个专家选 8 个，20 万个随机 token 里 1 �
 
 <aside class="notes" markdown="1">
 六步：写契约 → 列误差来源 → 和更精确的参考实测 → 留余量定值 → 注入 bug 反向验证 → 写进 override_tolerance。logsumexp 的规约误差变成 logprob 的绝对误差，主要调 atol。两个办法：参考改 fp64、用默认值；或保留 fp32 参考，放宽到 atol 1e-4、rtol 0（实测最大差 4.96e-5）。Intel Mac、PyTorch 2.2.2 CPU 实测。
+</aside>
+
+<!-- v -->
+
+### Hopper 关 split-K：两道闸落在同一次算法查询上
+
+```mermaid
+%% 图：默认配置与批不变模式下 cuBLASLt 挑算法时的限制（H100，PyTorch v2.14.0）
+flowchart LR
+    subgraph DEF["默认配置"]
+        direction TB
+        D2["<b>cublasLtMatmulPreference</b><br/>规约方案不限，workspace 1024 KiB"]
+        D3["<b>AlgoGetHeuristic 挑 1 个</b><br/>M = 4 时可能挑中切 K 的算法"]
+        D2 --> D3
+    end
+    subgraph BI["批不变模式"]
+        direction TB
+        B2["<b>cublasLtMatmulPreference</b><br/>REDUCTION_SCHEME_NONE，workspace 1 KiB"]
+        B3["<b>AlgoGetHeuristic 挑 1 个</b><br/>只剩不跨 CTA 规约的算法"]
+        B2 --> B3
+    end
+    DEF ~~~ BI
+```
+
+**不跨 CTA 规约、放不下部分和：M 再变也不切 K**
+
+<aside class="notes" markdown="1">
+原文六.3。`allow_bf16_reduced_precision_reduction = (False, False)` 让 PyTorch 给 preference 设 `CUBLASLT_REDUCTION_SCHEME_NONE`；`CUBLASLT_WORKSPACE_SIZE=1` 让 `MAX_WORKSPACE_BYTES` 是 1024。第三道 `preferred_blas_library("cublaslt")` 让 bf16 矩阵乘走这条路。M = 4、N = 6144 切 4 段的部分和要 384 KiB。
 </aside>
 
 <!-- v -->
