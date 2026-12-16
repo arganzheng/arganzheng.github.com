@@ -200,7 +200,7 @@ vLLM 的配置文档把这一点写成了默认值的依据：`CompilationConfig
 
 ### 3. 图上按模式替换：认出一段子图，换成手写的融合 kernel
 
-第三条路线也开编译，但不让 Inductor 生成这一段，而是在图上认出「`fused_add_rms_norm` 后面跟着一次静态 FP8 量化」这个模式，把它整段换成一个手写的融合算子 `torch.ops._C.fused_add_rms_norm_static_fp8_quant`。「模式」是一小段用算子写成的 Python 函数，追踪成一张小 FX 图；「认出」是在模型的大图里找一组节点，它们调用的算子和彼此的连接方式与小图完全相同。做这件事的是 vLLM 的 `RMSNormQuantFusionPass`，[《算子的运行与排障》](/operator-runtime-and-troubleshooting.html#3-一个-pass-的内部模式替换与额外检查)有匹配前后的图。
+第三条路线也开编译，但不让 Inductor 生成这一段，而是在图上认出「`fused_add_rms_norm` 后面跟着一次静态 FP8 量化」这个模式，把它整段换成一个手写的融合算子 `torch.ops._C.fused_add_rms_norm_static_fp8_quant`。「模式」是一小段用算子写成的 Python 函数，追踪成一张小 FX 图；「认出」是在模型的大图里找一组节点，它们调用的算子和彼此的连接方式与小图完全相同。做这件事的是 vLLM 的 `RMSNormQuantFusionPass`，[《算子的运行与排障》](/operator-runtime-and-troubleshooting.html#2-一个-pass-的内部模式替换与额外检查)有匹配前后的图。
 
 这条路线换来的是：手写 kernel 的单点性能，加上跨算子融合。代价是**每一种组合都要有人先写好一个融合 kernel、再写一个模式**。pass 用一张表查「这种组合有没有现成的融合 kernel」：
 

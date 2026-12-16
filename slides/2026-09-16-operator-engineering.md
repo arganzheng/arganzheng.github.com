@@ -235,7 +235,7 @@ Inductor 对非 Triton 的外部节点一律不融。例外：块量化 FP8 权�
 {: .fragments}
 
 <aside class="notes" markdown="1">
-原文 /operator-runtime-and-troubleshooting.html 二.1、三.1。不开编译时这次调用上有四个选择点：`CustomOp` 选方法、批不变开关、`IrOp.dispatch`、PyTorch Dispatcher，按可配置策略选的只有 `IrOp.dispatch`。首层先保存未归一化输入为 residual；之后融合归一化返回两路，残差和走旁路，归一化结果送进 attention 或 MLP。构造时由 `dispatch_forward` 显式映射平台入口，外部平台走 `forward_oot`。Dynamo 捕获 FX 图；vLLM 的 lowering 挂在 Inductor 后端的 post-grad hook，Triton 再编译目标代码。
+原文 /operator-runtime-and-troubleshooting.html 二.2、三.1。不开编译时这次调用上有四个选择点：`CustomOp` 选方法、批不变开关、`IrOp.dispatch`、PyTorch Dispatcher，按可配置策略选的只有 `IrOp.dispatch`。首层先保存未归一化输入为 residual；之后融合归一化返回两路，残差和走旁路，归一化结果送进 attention 或 MLP。构造时由 `dispatch_forward` 显式映射平台入口，外部平台走 `forward_oot`。Dynamo 捕获 FX 图；vLLM 的 lowering 挂在 Inductor 后端的 post-grad hook，Triton 再编译目标代码。
 
 `supported` 管平台、注册时算一次；`supports_args` 管参数、每次选择时求值，编译期只有 Fake 张量，读不到数值。装表时过滤掉平台不支持的，表尾必有一个什么都接的实现，所以选择不会落空。优先级表和 provider 源文件的哈希都进编译缓存键。
 </aside>
@@ -247,7 +247,7 @@ Inductor 对非 Triton 的外部节点一律不融。例外：块量化 FP8 权�
 ![同一行 RMSNorm 调用两次：不开编译与开编译经过的站](/img/in-post/anatomy-of-an-operator-dispatch-steps.svg){: style="max-height: 460px"}
 
 <aside class="notes" markdown="1">
-原文 /operator-runtime-and-troubleshooting.html 二.3，原文里这张图可以逐步播放。不开编译：构造时 `dispatch_forward` 选定 `forward_cuda`，之后每次调用都走五站：批不变检查、`_inner_call`、`IrOp.dispatch` 按 `["vllm_c", "native"]` 选中 `vllm_c`、`torch.ops._C.rms_norm` 在 Dispatcher 按 CUDA 键查表、CUDA kernel。开编译：编译期 `VllmIRLoweringPass` 用 Fake 张量调用一次 `IrOp.dispatch`，优先级表 `["native"]`，替换成原语、Inductor 融合成 Triton kernel；之后每次调用只启动这个 kernel。
+原文 /operator-runtime-and-troubleshooting.html 二.4，原文里这张图可以逐步播放。不开编译：构造时 `dispatch_forward` 选定 `forward_cuda`，之后每次调用都走五站：批不变检查、`_inner_call`、`IrOp.dispatch` 按 `["vllm_c", "native"]` 选中 `vllm_c`、`torch.ops._C.rms_norm` 在 Dispatcher 按 CUDA 键查表、CUDA kernel。开编译：编译期 `VllmIRLoweringPass` 用 Fake 张量调用一次 `IrOp.dispatch`，优先级表 `["native"]`，替换成原语、Inductor 融合成 Triton kernel；之后每次调用只启动这个 kernel。
 </aside>
 
 <!-- v -->
@@ -269,7 +269,7 @@ Inductor 对非 Triton 的外部节点一律不融。例外：块量化 FP8 权�
 - 13 个文件、18 个 pass 类（7 个只在 ROCm 上用）：不透明的手写算子、通信、引擎私有状态
 
 <aside class="notes" markdown="1">
-原文 /operator-runtime-and-troubleshooting.html 五.1、五.3。
+原文 /operator-runtime-and-troubleshooting.html 五.3、五.2。
 H100 单卡 bf16 默认一个 pass 都不开，两卡只多开 `AllReduceFusionPass`。
 默认 `FULL_AND_PIECEWISE` 在 attention 处切图，切分在 Inductor 编译之前，融合只能在段内做；超过 512 个 token 的 batch 不用 CUDA Graph。
 不透明算子的四项代价：融合断开、要写 Fake 实现、原地修改要绕函数化、选择结果固化进编译产物。

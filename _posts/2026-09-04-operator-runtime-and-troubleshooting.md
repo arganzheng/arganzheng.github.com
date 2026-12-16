@@ -77,12 +77,12 @@ flowchart TB
 
 | 章 | 主题 | 内容 |
 |---|---|---|
-| 二 | 一次调用的全过程 | 不开编译的路径<br/>开编译的路径<br/>两条路径的分叉点 |
+| 二 | 一次调用的全过程 | 三条路径：启动、不开编译、开编译<br/>不开编译的路径<br/>开编译的路径<br/>两条路径的分叉点 |
 | 三 | 选择 | 一次调用上的四个选择点<br/>vLLM 的优先级表：装表与 dispatch 循环<br/>热路径上的开销<br/>PyTorch 的 Dispatcher 为什么替代不了优先级表 |
 | 四 | 与编译器的接口 | Fake 实现<br/>`VllmIRLoweringPass` 的替换<br/>选中 `native` 时融合省了什么<br/>编译缓存键 |
-| 五 | vLLM 的融合 pass | 13 个文件、18 个 pass 类，在一层里的位置<br/>pass 的执行顺序，各步之后的节点<br/>一个 pass 的内部：模式、替换、匹配过程<br/>默认打开哪些：五种部署 |
+| 五 | vLLM 的融合 pass | pass 的执行顺序，各步之后的节点<br/>一个 pass 的内部：模式、替换、匹配过程<br/>13 个文件、18 个 pass 类，在一层里的位置<br/>默认打开哪些：五种部署 |
 | 六 | 不透明算子的代价 | Inductor 怎样对待外部调用：调度节点与融合判定<br/>四项代价，函数化的拷贝<br/>vLLM 接受不透明的地方 |
-| 七 | 与 CUDA Graph 的配合 | 捕获、回放与 51 个档位<br/>FULL_AND_PIECEWISE<br/>切口也是融合的边界<br/>手写 kernel 要满足的条件 |
+| 七 | 与 CUDA Graph 的配合 | 捕获与回放<br/>FULL_AND_PIECEWISE，按 batch 选模式<br/>51 个捕获档位<br/>切口也是融合的边界<br/>手写 kernel 要满足的条件 |
 | 八 | 排障 | 四个定位手段<br/>症状一：进程起不来<br/>症状二：选错实现或悄悄回退<br/>症状三：数值对不上<br/>症状四：变慢 |
 | 九 | 本文小结 |  |
 | 十 | 自测 | 10 道题 |
@@ -93,9 +93,33 @@ Table: 本文的章节安排
 
 这一章把 `self.input_layernorm(hidden_states)` 落到 kernel 之前经过的对象按顺序列出来，每个对象只说它做什么，细节留给后面各章。追的是第一层入口这一次不带残差的调用：输入一个 `[4, 4096]` 的 bf16 张量，输出一个同样形状的张量。其余 64 次调用带着残差，用的是另一个算子 `fused_add_rms_norm`，[《一个算子从需求到交付》](/operator-from-requirement-to-delivery.html#5-原地修改的重载)讲。
 
-vLLM 有两种运行方式，这一行在两种方式下走的路不一样。
+vLLM 有两种运行方式，这一行在两种方式下走的路不一样。先看全貌，再分别走一遍。
 
-### 1. 不开编译的路径
+### 1. 三条路径：启动、不开编译、开编译
+
+一个 vLLM 进程里，`rms_norm` 先后经过三条路径。启动只走一次；之后按运行方式二选一：
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：一个 vLLM 进程里 rms_norm 经过的三条路径：启动、不开编译、开编译
+flowchart TB
+    A["<b>导入 vllm.kernels</b><br/>• register_impl 构造 IrOpImpl<br/>• supported 在这里算成一个布尔值，存进对象"]
+    B["<b>worker 启动：装表</b><br/>• set_default 调用 _filter_priority_impls<br/>• 读 supported：为假的直接去掉"]
+    C["<b>不开编译：每次调用</b><br/>• dispatch 逐个调用 supports_args<br/>• 一步 decode 65 次 RMSNorm，每次都求值"]
+    D["<b>开编译：编译期，每个节点一次</b><br/>• lowering pass 用 Fake 张量调用 supports_args<br/>• 运行时不再求值"]
+    A -- "provider 都已登记" --> B
+    B -- "不开编译（--enforce-eager）" --> C
+    B -- "开编译（默认）" --> D
+```
+
+**说明**：
+
+- **启动**：导入 `vllm.kernels` 时每个 provider 用 `register_impl` 登记到 IR 算子上，`supported` 在这时算成一个布尔值；worker 启动时把优先级表装进算子，`supported` 为假的被去掉。两步之后，这个进程里 `rms_norm` 的候选名单就定了（[第三章第 2 节](#2-vllm-按优先级表选)）；
+- **不开编译**：模型代码逐行在 Python 里执行，每次调用都在候选名单里选一遍，`supports_args` 拿到的是真张量。本章第 2 节走这条路径；
+- **开编译**：选择只在编译时做，每个图节点一次，`supports_args` 拿到的是 Fake 张量；之后每一步运行的是编译好的 kernel。本章第 3 节走这条路径；
+- 排障时先分清问题出在哪一条：进程起不来是启动这一段，结果不对或变慢是后两条之一（[第八章](#八排障先确认选中了谁再按症状查)）。
+
+### 2. 不开编译的路径
 
 用 `--enforce-eager` 启动时，vLLM 不调用 `torch.compile`，模型代码逐行在 Python 里执行。`input_layernorm` 是 `vllm/model_executor/layers/layernorm.py` 里的 `RMSNorm`：
 
@@ -175,7 +199,7 @@ sequenceDiagram
 - [《一个算子从需求到交付》](/operator-from-requirement-to-delivery.html#3-两个都对的实现差一格)里的两种乘法顺序在这里对上了号：`native` 是参考实现，先舍入再乘；这次选中的 `vllm_c` 调用手写的 CUDA kernel，连乘完再舍入；
 - kernel 启动 4 个 block、每个 block 512 个线程，是 C++ 函数按输入形状算出来的，[《算子的实现路线》](/operator-implementation-routes.html#5-vllm_c-的-rms_norm-kernel-怎样把一行分给线程)展开。
 
-### 2. 开编译的路径
+### 3. 开编译的路径
 
 vLLM 在 CUDA 上的默认配置是开编译：`torch.compile` 用 Inductor 后端，编译模式为 `VLLM_COMPILE`。这时有两个默认值变了：
 
@@ -204,7 +228,7 @@ Table: 开编译时这一行经过的编译栈角色
 
 **这些角色只在编译时工作**：编译结果写进磁盘缓存（[第四章第 4 节](#4-编译缓存键)），之后命中这份编译结果的每一步 decode 直接运行编译好的 kernel，不再经过 Dynamo 和图 pass。输入落到已编译范围之外时，会再编译一次。
 
-### 3. 两条路径的分叉点
+### 4. 两条路径的分叉点
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
@@ -617,57 +641,9 @@ flowchart TB
 
 后面比较的是同一段计算的三种跑法：拆开跑、让 Inductor 融合，或由 vLLM 的 pass 换成手写融合算子。CUDA Graph 决定怎样回放这些 kernel，并不替它们做融合。
 
-### 1. 13 个文件、18 个 pass 类
+vLLM 的融合 pass 是一批注册给 Inductor 的图改写：每个 pass 在图里认出一段子图，换成一个手写的融合算子。下面先看它们在编译流程里的位置和一个 pass 的内部，再看一共有哪些、默认打开哪些。
 
-`vllm/compilation/passes/fusion/` 下除去 `__init__.py` 和放公共匹配器的 `matcher_utils.py`，有 13 个文件，定义了 18 个 pass 类。按融合对象分组：
-
-| 融合对象 | pass 类 | `PassConfig` 开关 | 平台 |
-|---|---|---|---|
-| RMSNorm + 量化 | `RMSNormQuantFusionPass`<br/>`RocmAiterRMSNormQuantFusionPass` | `fuse_norm_quant` | CUDA、XPU<br/>ROCm（AITER） |
-| 激活 + 量化 | `ActivationQuantFusionPass`<br/>`RocmAiterSiluMulFp8GroupQuantFusionPass` | `fuse_act_quant` | CUDA、XPU<br/>ROCm（AITER） |
-| attention + 量化 | `AttnQuantFusionPass`<br/>`MLAAttnQuantFusionPass` | `fuse_attn_quant` | CUDA、ROCm |
-| all-reduce + RMSNorm | `AllReduceFusionPass`<br/>`RocmAiterAllReduceFusionPass` | `fuse_allreduce_rms` | CUDA（FlashInfer）<br/>ROCm（AITER） |
-| 序列并行、通信与 GEMM 重叠 | `SequenceParallelismPass`<br/>`AsyncTPPass` | `enable_sp`<br/>`fuse_gemm_comms` | CUDA 等<br/>CUDA |
-| QK-Norm、RoPE、KV 写入 | `QKNormRoPEFusionPass`<br/>`QkNormRopeKvCacheFusionPass`<br/>`RopeKVCacheFusionPass`<br/>`MLARoPEKVCacheCatFusionPass` | `enable_qk_norm_rope_fusion`<br/>`fuse_qk_norm_rope_kvcache`<br/>`fuse_rope_kvcache`<br/>`fuse_rope_kvcache_cat_mla` | CUDA 等<br/>ROCm<br/>ROCm<br/>CUDA、ROCm |
-| 其他归一化变形 | `AddRMSNormFusionPass`<br/>`RMSNormReshapeFusionPass`<br/>`RocmAiterTritonAddRMSNormPadFusionPass`<br/>`MLADualRMSNormFusionPass` | Transformers 后端的规范化<br/>同上<br/>`fuse_act_padding`<br/>`fuse_mla_dual_rms_norm` | CUDA 等<br/>CUDA 等<br/>ROCm<br/>ROCm |
-
-Table: vllm/compilation/passes/fusion/ 下的 18 个 pass 类（v0.28.0）
-
-**说明**：
-
-- 7 个 pass 只在 ROCm 上用（类名带 `RocmAiter` 的 4 个，加上 `MLADualRMSNormFusionPass`、`QkNormRopeKvCacheFusionPass`、`RopeKVCacheFusionPass`：`PassConfig` 在非 ROCm 平台上会把后三者的开关强制关掉）；
-- 第一列的融合对象回答了本章的问题。它们分三类，都是 Inductor 自己做不到的：
-  1. **一边是不透明的手写算子**：FP8 / FP4 量化、attention、`silu_and_mul` 的手写版本被打开时，Inductor 看不进去，只能由 pass 把它和邻居一起换成手写的融合 kernel；
-  2. **一边是通信**：all-reduce 是 NCCL 或 FlashInfer 的集合通信，Inductor 不会把它和 RMSNorm 合成一个 kernel，`AllReduceFusionPass` 换成 FlashInfer 的 all-reduce + RMSNorm 融合算子；
-  3. **一边是引擎私有的状态**：KV cache 的写入是 vLLM 的分页布局，只有 vLLM 自己知道怎样把 RoPE 和写入合在一起。
-
-表里的名字大多是 Llama 一层里相邻的两三步。按一层的执行顺序排，各 pass 管的是哪几步：
-
-```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
-%% 图：Llama 解码层里各融合 pass 作用的位置（张量并行、FP8 量化）
-flowchart TB
-    A["<b>all-reduce → 加残差 + RMSNorm → 量化</b><br/>• 上一层 down_proj 的部分和在这里相加<br/>• AllReduceFusionPass、RMSNormQuantFusionPass"]
-    B["<b>qkv_proj → RoPE → 写 KV cache</b><br/>• RopeKVCacheFusionPass（ROCm）<br/>• 有 QK-Norm 的模型还有 QKNormRoPEFusionPass"]
-    C["<b>attention → 输出量化</b><br/>• AttnQuantFusionPass、MLAAttnQuantFusionPass"]
-    D["<b>o_proj → all-reduce → 加残差 + RMSNorm → 量化</b><br/>• AllReduceFusionPass、RMSNormQuantFusionPass<br/>• 这一章的例子在这里"]
-    E["<b>gate_up_proj → SiLU × up → 量化</b><br/>• ActivationQuantFusionPass"]
-    F["<b>down_proj → all-reduce</b><br/>• 交给下一层开头的那一格"]
-    A --> B
-    B --> C
-    C --> D
-    D --> E
-    E --> F
-```
-
-**说明**：
-
-- **all-reduce**：张量并行时每张卡只算一部分，`o_proj` 和 `down_proj` 之后要把各卡的部分和加起来，这次集合通信叫 all-reduce。所以 all-reduce 后面紧跟的就是加残差和 RMSNorm，`AllReduceFusionPass` 把三者换成 FlashInfer（一个推理用的 GPU kernel 库）的一个融合算子；
-- **RoPE 与 KV cache**：RoPE（Rotary Position Embedding，旋转位置编码）按 token 的位置旋转 q、k 向量；KV cache 是已经算过的 token 的 k、v，存在显存里供后面的 token 做 attention，vLLM 把它切成固定大小的块分页存放。QK-Norm 是 Qwen3 等模型在 RoPE 之前对 q、k 各做一次 RMSNorm；
-- **平台名**：ROCm 是 AMD GPU 的软件栈，AITER 是 AMD 给 ROCm 写的推理算子库；XPU 指 Intel GPU。MLA（Multi-head Latent Attention）是 DeepSeek 系模型的 attention 结构，有自己的一组 pass；
-- 一层里有 4 处「某某 + 量化」，2 处 all-reduce。哪些 pass 默认打开，第 4 节逐个算。
-
-### 2. pass 的执行顺序：先融合，再 lowering
+### 1. pass 的执行顺序：先融合，再 lowering
 
 所有 pass 由 `PostGradPassManager` 按固定顺序跑，位置在 Inductor 的 post-grad 阶段，即 AOTAutograd 已经把图拆到 ATen 原语、改写成函数式之后，Inductor 调度和生成代码之前（pre-grad 指 AOTAutograd 之前）。函数式的图里，原地修改输入的算子被包进一个叫 `auto_functionalized` 的高阶算子：它的语义是「先拷贝要改的输入，再让算子改拷贝，返回拷贝」，第六章第 2 节有缓冲区图：
 
@@ -708,7 +684,7 @@ flowchart TB
 - 打开 `quant_fp8` 后，量化在 Dynamo 追踪时就是一次 `_C.static_scaled_fp8_quant` 调用，Inductor 看不进去。融合 pass 抢在 lowering 之前把 IR 节点和它一起换掉，lowering 就没有活了；
 - 右边最后一步的 `FixFunctionalizationPass` 去掉了 `auto_functionalized` 的拷贝语义，Inductor 看到的是一次原地调用，不生成 kernel。两边最后都是一个 kernel，只是一个由编译器写、一个由人写。
 
-### 3. 一个 pass 的内部：模式、替换与额外检查
+### 2. 一个 pass 的内部：模式、替换与额外检查
 
 `RMSNormQuantFusionPass` 处理这一章的例子。它在构造时登记一批（模式函数，替换函数）对，调用时对整张图做一次模式匹配：
 
@@ -790,6 +766,56 @@ flowchart TB
 - 小图用 `(5, 16)` 追踪，大图里是 `[64, 4096]`，照样能匹配：对照的是每个节点调用哪个算子、输入接在谁身上，张量的形状不比；
 - 常量要比：`epsilon` 作为常量写进了小图，所以 Llama 3 8B 的 1e-5 能匹配上为 1e-5 注册的模式，1e-8 两个模式都匹配不上；
 - 一个模式可能在一张图里匹配很多处。32 层的模型，每层的 `post_attention_layernorm` 和第二层起的 `input_layernorm` 各是一处。
+
+### 3. 13 个文件、18 个 pass 类
+
+`vllm/compilation/passes/fusion/` 下除去 `__init__.py` 和放公共匹配器的 `matcher_utils.py`，有 13 个文件，定义了 18 个 pass 类。按融合对象分组：
+
+| 融合对象 | pass 类 | `PassConfig` 开关 | 平台 |
+|---|---|---|---|
+| RMSNorm + 量化 | `RMSNormQuantFusionPass`<br/>`RocmAiterRMSNormQuantFusionPass` | `fuse_norm_quant` | CUDA、XPU<br/>ROCm（AITER） |
+| 激活 + 量化 | `ActivationQuantFusionPass`<br/>`RocmAiterSiluMulFp8GroupQuantFusionPass` | `fuse_act_quant` | CUDA、XPU<br/>ROCm（AITER） |
+| attention + 量化 | `AttnQuantFusionPass`<br/>`MLAAttnQuantFusionPass` | `fuse_attn_quant` | CUDA、ROCm |
+| all-reduce + RMSNorm | `AllReduceFusionPass`<br/>`RocmAiterAllReduceFusionPass` | `fuse_allreduce_rms` | CUDA（FlashInfer）<br/>ROCm（AITER） |
+| 序列并行、通信与 GEMM 重叠 | `SequenceParallelismPass`<br/>`AsyncTPPass` | `enable_sp`<br/>`fuse_gemm_comms` | CUDA 等<br/>CUDA |
+| QK-Norm、RoPE、KV 写入 | `QKNormRoPEFusionPass`<br/>`QkNormRopeKvCacheFusionPass`<br/>`RopeKVCacheFusionPass`<br/>`MLARoPEKVCacheCatFusionPass` | `enable_qk_norm_rope_fusion`<br/>`fuse_qk_norm_rope_kvcache`<br/>`fuse_rope_kvcache`<br/>`fuse_rope_kvcache_cat_mla` | CUDA 等<br/>ROCm<br/>ROCm<br/>CUDA、ROCm |
+| 其他归一化变形 | `AddRMSNormFusionPass`<br/>`RMSNormReshapeFusionPass`<br/>`RocmAiterTritonAddRMSNormPadFusionPass`<br/>`MLADualRMSNormFusionPass` | Transformers 后端的规范化<br/>同上<br/>`fuse_act_padding`<br/>`fuse_mla_dual_rms_norm` | CUDA 等<br/>CUDA 等<br/>ROCm<br/>ROCm |
+
+Table: vllm/compilation/passes/fusion/ 下的 18 个 pass 类（v0.28.0）
+
+**说明**：
+
+- 7 个 pass 只在 ROCm 上用（类名带 `RocmAiter` 的 4 个，加上 `MLADualRMSNormFusionPass`、`QkNormRopeKvCacheFusionPass`、`RopeKVCacheFusionPass`：`PassConfig` 在非 ROCm 平台上会把后三者的开关强制关掉）；
+- 第一列的融合对象回答了本章的问题。它们分三类，都是 Inductor 自己做不到的：
+  1. **一边是不透明的手写算子**：FP8 / FP4 量化、attention、`silu_and_mul` 的手写版本被打开时，Inductor 看不进去，只能由 pass 把它和邻居一起换成手写的融合 kernel；
+  2. **一边是通信**：all-reduce 是 NCCL 或 FlashInfer 的集合通信，Inductor 不会把它和 RMSNorm 合成一个 kernel，`AllReduceFusionPass` 换成 FlashInfer 的 all-reduce + RMSNorm 融合算子；
+  3. **一边是引擎私有的状态**：KV cache 的写入是 vLLM 的分页布局，只有 vLLM 自己知道怎样把 RoPE 和写入合在一起。
+
+表里的名字大多是 Llama 一层里相邻的两三步。按一层的执行顺序排，各 pass 管的是哪几步：
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：Llama 解码层里各融合 pass 作用的位置（张量并行、FP8 量化）
+flowchart TB
+    A["<b>all-reduce → 加残差 + RMSNorm → 量化</b><br/>• 上一层 down_proj 的部分和在这里相加<br/>• AllReduceFusionPass、RMSNormQuantFusionPass"]
+    B["<b>qkv_proj → RoPE → 写 KV cache</b><br/>• RopeKVCacheFusionPass（ROCm）<br/>• 有 QK-Norm 的模型还有 QKNormRoPEFusionPass"]
+    C["<b>attention → 输出量化</b><br/>• AttnQuantFusionPass、MLAAttnQuantFusionPass"]
+    D["<b>o_proj → all-reduce → 加残差 + RMSNorm → 量化</b><br/>• AllReduceFusionPass、RMSNormQuantFusionPass<br/>• 这一章的例子在这里"]
+    E["<b>gate_up_proj → SiLU × up → 量化</b><br/>• ActivationQuantFusionPass"]
+    F["<b>down_proj → all-reduce</b><br/>• 交给下一层开头的那一格"]
+    A --> B
+    B --> C
+    C --> D
+    D --> E
+    E --> F
+```
+
+**说明**：
+
+- **all-reduce**：张量并行时每张卡只算一部分，`o_proj` 和 `down_proj` 之后要把各卡的部分和加起来，这次集合通信叫 all-reduce。所以 all-reduce 后面紧跟的就是加残差和 RMSNorm，`AllReduceFusionPass` 把三者换成 FlashInfer（一个推理用的 GPU kernel 库）的一个融合算子；
+- **RoPE 与 KV cache**：RoPE（Rotary Position Embedding，旋转位置编码）按 token 的位置旋转 q、k 向量；KV cache 是已经算过的 token 的 k、v，存在显存里供后面的 token 做 attention，vLLM 把它切成固定大小的块分页存放。QK-Norm 是 Qwen3 等模型在 RoPE 之前对 q、k 各做一次 RMSNorm；
+- **平台名**：ROCm 是 AMD GPU 的软件栈，AITER 是 AMD 给 ROCm 写的推理算子库；XPU 指 Intel GPU。MLA（Multi-head Latent Attention）是 DeepSeek 系模型的 attention 结构，有自己的一组 pass；
+- 一层里有 4 处「某某 + 量化」，2 处 all-reduce。哪些 pass 默认打开，第 4 节逐个算。
 
 ### 4. 默认打开哪些
 
@@ -969,16 +995,6 @@ Table: vLLM v0.28.0 里保持不透明的几类算子
 
 不用 CUDA Graph 时，每个 kernel 都由 CPU 上的 Python 和 C++ 代码一个一个发给 GPU：算参数、选 kernel、调用 CUDA 的启动接口。decode 时一个 batch 只有几十个 token，单个 kernel 在 GPU 上往往只跑一两微秒（《算子的实现路线》算过，64 个请求时三步融合后按峰值带宽估算是 0.55 µs），CPU 发一次命令的时间与之相当甚至更长，GPU 常常在等 CPU。CUDA Graph 的做法是**录一次、放多次**：启动时用一组固定的输入缓冲区把整串 kernel 跑一遍并录下来（捕获），记下每个 kernel、它的启动参数和它读写的显存地址；之后每一步只要把新数据拷进这组缓冲区，再一次调用回放整串 kernel，CPU 一侧只剩一次调用。
 
-录下来的东西回放时不能变，所以每种 batch 大小都要单独录一张图。vLLM 只录一组固定的大小（档位），实际的 batch 向上填充到最近的档位。H100 默认的档位如下：
-
-![H100 默认的 51 个 CUDA Graph 捕获档位与 batch 的落点](/img/in-post/operator-implementation-routes-capture-sizes.svg)
-
-**说明**：
-
-- 档位表由 `VllmConfig._set_cudagraph_sizes` 生成：1、2、4，8 到 248 每隔 8 一档，256 到上限每隔 16 一档，上限的算法见下面流程图后的说明；
-- 填充的行是白算的：50 个请求填到 56，这一步多算 6 行，约 12%。档位越密填充越少，但要录的图越多、启动越慢、占的显存越多；
-- 本文场景的 64 个请求正好落在一档上，不用填充。
-
 O2 的默认 `cudagraph_mode` 是 `FULL_AND_PIECEWISE`，`CompilationConfig` 的文档这样描述它：「对 decode batch 捕获完整的图，对 prefill 和 prefill、decode 混合的 batch 做分段捕获」。
 
 分段的切口由 `splitting_ops` 决定。它为 `None` 时默认取 `_attention_ops` 这张表（`vllm::unified_attention_with_output`、`vllm::unified_mla_attention_with_output` 和 Mamba、线性 attention 等，共 14 个），不开 Inductor graph partition 时再追加 KV cache 写入的两个算子。`split_graph` 在这些算子处把 Dynamo 的图切成子图：attention 单独成段、不进 CUDA Graph，其余各段**在 Inductor 编译之前**就分开，各自编译、各自捕获。
@@ -1000,6 +1016,16 @@ flowchart TB
 
 - 上限 512 来自 `_set_cudagraph_sizes`：`min(max_num_seqs × decode 查询长度 × 2, 512)`，H100 80 GB 上 `max_num_seqs` 默认 1024，取到 512（数据中心 Blackwell 上是 1024）。一个 8192 token 的 prefill batch 不用 CUDA Graph，它的 kernel 启动开销相对计算量可以忽略；
 - decode batch 每步只有几十到几百个 token，CPU 启动开销占比大，完整图收益最大。完整图要求 attention 后端支持（`AttentionCGSupport`），这是[《推理侧算子》](/inference-side-operators.html)的内容。
+
+录下来的东西回放时不能变，所以每种 batch 大小都要单独录一张图。vLLM 只录一组固定的大小（档位），实际的 batch 向上填充到最近的档位。H100 默认的档位如下：
+
+![H100 默认的 51 个 CUDA Graph 捕获档位与 batch 的落点](/img/in-post/operator-implementation-routes-capture-sizes.svg)
+
+**说明**：
+
+- 档位表由 `VllmConfig._set_cudagraph_sizes` 生成：1、2、4，8 到 248 每隔 8 一档，256 到上限每隔 16 一档，上限的算法见上面流程图后的说明；
+- 填充的行是白算的：50 个请求填到 56，这一步多算 6 行，约 12%。档位越密填充越少，但要录的图越多、启动越慢、占的显存越多；
+- 本文场景的 64 个请求正好落在一档上，不用填充。
 
 ### 2. 切口也是融合的边界
 

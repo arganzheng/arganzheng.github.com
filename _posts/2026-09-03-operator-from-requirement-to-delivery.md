@@ -65,7 +65,7 @@ flowchart TB
 |---|---|---|
 | 二 | 需求 | 公式与一行的循环<br/>四个数手算一遍<br/>两个都对的实现差一格<br/>这个需求要交出哪几样东西 |
 | 三 | 设计契约 | 参考实现就是语义<br/>容忍度：什么样的输出算对<br/>`@register_op` 做的四件事<br/>schema 怎样从签名推出来<br/>原地修改的重载<br/>输入生成器 |
-| 四 | 写实现并注册 | 一个 provider 的写法<br/>已有的四个 provider<br/>`supported` 与 `supports_args` 为什么分开<br/>注册时的检查<br/>原地实现怎样保持函数式语义<br/>一个新 provider 依次经过的四关 |
+| 四 | 写实现并注册 | 一个 provider 的写法<br/>已有的四个 provider<br/>`supported` 与 `supports_args` 为什么分开：启用条件写在哪<br/>注册时的检查<br/>原地实现怎样保持函数式语义<br/>一个新 provider 依次经过的四关 |
 | 五 | 测试 | `test_impls` 做的四项比对<br/>`native` 的用例与 `opcheck`<br/>三类检查各挡一种错 |
 | 六 | 交付 | `STABLE_TORCH_LIBRARY`<br/>`_C_stable_libtorch`<br/>stable ABI 换来什么 |
 | 七 | 对照 | `rms_norm` 的开发清单<br/>PyTorch 里的同一套<br/>缺一步会怎样 |
@@ -555,24 +555,21 @@ Table: 三种调用在 H100 上各被哪些 provider 接受
 - `supported` 回答平台问题：这块硬件、这个库在不在。进程启动后不会变，注册时算一次，装表时就把不支持的过滤掉；
 - `supports_args` 回答参数问题：这组张量的数据类型、形状、步长行不行。每次选择都要求值，所以要写得很便宜。
 
-按一个 vLLM 进程的生命周期排开，两道检查各在哪一刻起作用：
+开发者写一个 provider 时要做的决定是：一个启用条件该写在哪。按条件依赖什么来分：
 
-```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
-%% 图：supported 与 supports_args 在进程生命周期里的求值时刻
-flowchart TB
-    A["<b>导入 vllm.kernels</b><br/>• register_impl 构造 IrOpImpl<br/>• supported 在这里算成一个布尔值，存进对象"]
-    B["<b>worker 启动：装表</b><br/>• set_default 调用 _filter_priority_impls<br/>• 读 supported：为假的直接去掉"]
-    C["<b>不开编译：每次调用</b><br/>• dispatch 逐个调用 supports_args<br/>• 一步 decode 65 次 RMSNorm，每次都求值"]
-    D["<b>开编译：编译期，每个节点一次</b><br/>• lowering pass 用 Fake 张量调用 supports_args<br/>• 运行时不再求值"]
-    A -- "表里的候选已定" --> B
-    B -- "--enforce-eager" --> C
-    B -- "默认" --> D
-```
+| 条件依赖什么 | 写在哪 | 什么时候求值 | 例子 |
+|---|---|---|---|
+| 平台：硬件型号、某个库装没装 | `supported` | 注册时一次 | `oink` 要求 compute capability ≥ 10.0 |
+| 这一次调用的参数：数据类型、形状、步长 | `supports_args` | 每次选择 | `vllm_c` 不接 `variance_size` |
+| 全局状态：环境变量、部署者的偏好 | 优先级表（`--ir-op-priority`） | worker 启动装表时 | 某个 provider 只在灰度时启用 |
 
-**说明**：`supported` 在第一个方框里就定死了，之后只是被读；`supports_args` 要等到有了具体参数才能求值，不开编译时它在热路径上，开编译时它在编译期。
+Table: 一个启用条件该写在 supported、supports_args 还是优先级表
 
-`register_impl` 的文档还规定了第三件事：任何依赖全局状态的启用逻辑（比如环境变量）都不该写在这两处，而要写进优先级表。文档没有写理由，从编译缓存键（开编译时，磁盘上缓存的编译结果按它查找）能看出一个：优先级表和 provider 源文件的哈希进缓存键；环境变量只有登记在 `vllm/envs.py` 里的才进（`envs.compile_factors()` 把它们算进哈希），provider 作者自己读的、没有登记的环境变量不进。启用逻辑写在 `supports_args` 里读这样一个环境变量，它一变，磁盘上的旧编译结果仍按原来的选择编出，就会用错实现。
+**说明**：
+
+- `supports_args` 只能读张量的元数据（形状、数据类型、步长），不能读数值：开编译时它拿到的是没有数据的 Fake 张量；
+- 第三行是 `register_impl` 的文档规定的：依赖全局状态的启用逻辑不该写在前两处。一个理由是编译缓存：优先级表进编译缓存键，provider 自己在 `supports_args` 里读的环境变量不进，它一变，磁盘上的旧编译结果仍按原来的选择编出，就会用错实现；
+- 两道检查在进程启动、每次调用、编译时各在哪一刻求值，[《算子的运行与排障》](/operator-runtime-and-troubleshooting.html#1-三条路径启动不开编译开编译)有一张图；缓存键由哪几段组成，在[同一篇](/operator-runtime-and-troubleshooting.html#4-编译缓存键)。
 
 ### 4. 注册时的检查
 
