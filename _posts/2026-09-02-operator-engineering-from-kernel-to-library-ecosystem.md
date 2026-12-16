@@ -15,7 +15,7 @@ updated: 2026-12-11
 
 **动手入口**：先做[《C++ 扩展与自定义算子》中的 Python 实现](/pytorch-cpp-extension-and-custom-operators.html#五阶段一python-实现建立契约)，把一个算子注册并跑起来；再做[《系列总结与通关自测》中的 RMSNorm 任务](/operator-engineering-series-recap-and-self-test.html#rmsnorm-capstone)，在 CPU 上验收两个实现怎样共存、迁移和回滚。真实性能另在目标卡上验收，跨库与跨硬件的例子以推理为主。
 
-《算子工程：从一个 kernel 到算子库生态》是一组共十四篇正文的系列文章，面向**负责训练框架或推理引擎的架构师**，以及带算子团队的技术负责人。它排在 [AI-Infra 学习地图](/ai-infra-learning-roadmap.html)引擎层的最后，系统讲解一个框架里的算子从哪里来、由谁维护、怎样共存、怎样保持正确和快，以及算子库之间怎样协作和演进。
+《算子工程：从一个 kernel 到算子库生态》是一组共十五篇正文的系列文章，面向**负责训练框架或推理引擎的架构师**，以及带算子团队的技术负责人。它排在 [AI-Infra 学习地图](/ai-infra-learning-roadmap.html)引擎层的最后，系统讲解一个框架里的算子从哪里来、由谁维护、怎样共存、怎样保持正确和快，以及算子库之间怎样协作和演进。
 
 它回答的问题是：
 
@@ -33,7 +33,7 @@ updated: 2026-12-11
 
 表：已有系列讲到的地方与本系列打开的地方
 
-系列的组织原则来自算子作用范围的大小：**先是一个算子本身，再是一类负载里的一组算子，再是一个框架里的全部算子，最后是多个框架、多家硬件共享的算子库**。十四篇分四部分，作用范围逐部分变大，后一部分用前一部分建立的词汇。
+系列的组织原则来自算子作用范围的大小：**先是一个算子本身，再是一类负载里的一组算子，再是一个框架里的全部算子，最后是多个框架、多家硬件共享的算子库**。十五篇分四部分，作用范围逐部分变大，后一部分用前一部分建立的词汇。
 
 全系列反复回到两组具体场景作为锚点，每一部分都在它们上面验证结论。
 
@@ -41,7 +41,7 @@ updated: 2026-12-11
 
 训练侧并列两种做法：用 PyTorch 原生组件训练（torchtitan v0.3.0，Llama 3 8B 的默认配置），和用 Megatron-LM core_v0.18.0 加 Transformer Engine（TE）v2.18 训练。推理侧是 vLLM v0.28.0 在 Hopper 上用 bf16 服务一个 Llama 类 dense 模型，分 prefill 与 decode 两种形状。
 
-各篇的数都按同一个模型算：Llama 3 8B，hidden 4096、32 层、RMSNorm 的 eps 1e-5，一步推理调用 65 次 RMSNorm；手算用同一行玩具输入 `x = [1, 2, 3, 4]`。一步 decode 有几个请求随篇而定，形状要看清楚：[《一个算子的构成》](/anatomy-of-an-operator.html)用 4 个请求，单看一次调用的形状 `[4, 4096]`；[《推理侧算子》](/inference-side-operators.html)等讲带宽和 kernel 选择的篇用 64 个请求，那里的算术强度、字节数都按 64 算。
+各篇的数都按同一个模型算：Llama 3 8B，hidden 4096、32 层、RMSNorm 的 eps 1e-5，一步推理调用 65 次 RMSNorm；手算用同一行玩具输入 `x = [1, 2, 3, 4]`。一步 decode 有几个请求随篇而定，形状要看清楚：[《一个算子从需求到交付》](/operator-from-requirement-to-delivery.html)用 4 个请求，单看一次调用的形状 `[4, 4096]`；[《推理侧算子》](/inference-side-operators.html)等讲带宽和 kernel 选择的篇用 64 个请求，那里的算术强度、字节数都按 64 算。
 
 | 计算 | PyTorch 原生：torchtitan v0.3.0 | Megatron-LM + TE v2.18 |
 |---|---|---|
@@ -147,11 +147,11 @@ updated: 2026-12-11
 
 ### 负责推理引擎、被多实现和多版本困扰的架构师
 
-你的引擎里一个算子有好几个实现，选择逻辑散落在模型文件、环境变量和 kernel 的 launch 函数里；有人问「线上这个请求到底跑了哪个 attention kernel」，要翻三个地方才答得上来；升级一次 FlashInfer 要排查一周。第一部分讲清一个算子应该由哪几部分组成，[《推理侧算子》](#3-推理侧算子)给出一步 decode 的逐算子来源，第三部分是为你准备的。
+你的引擎里一个算子有好几个实现，选择逻辑散落在模型文件、环境变量和 kernel 的 launch 函数里；有人问「线上这个请求到底跑了哪个 attention kernel」，要翻三个地方才答得上来；升级一次 FlashInfer 要排查一周。第一部分讲清一个算子应该由哪几部分组成，[《推理侧算子》](#4-推理侧算子)给出一步 decode 的逐算子来源，第三部分是为你准备的。
 
 ### 负责训练框架、在原生 PyTorch 与领域库之间做选择的架构师
 
-你在决定新框架用 PyTorch 原生组件（像 torchtitan）还是依赖 TE 这样的领域库（像 Megatron-LM），要不要自己写融合算子，FP8 训练用谁的配方；或者 RL 团队报告训练器和 rollout 算出的 logprob 对不上，问你是不是 bug。重点读[《训练侧算子》](#4-训练侧算子)、[《训练算子与推理算子的对比》](#5-训练算子与推理算子的对比)和[《数值契约与训推一致》](#9-数值契约与训推一致)。
+你在决定新框架用 PyTorch 原生组件（像 torchtitan）还是依赖 TE 这样的领域库（像 Megatron-LM），要不要自己写融合算子，FP8 训练用谁的配方；或者 RL 团队报告训练器和 rollout 算出的 logprob 对不上，问你是不是 bug。重点读[《训练侧算子》](#5-训练侧算子)、[《训练算子与推理算子的对比》](#6-训练算子与推理算子的对比)和[《数值契约与训推一致》](#10-数值契约与训推一致)。
 
 ### 带算子团队的技术负责人
 
@@ -159,7 +159,7 @@ updated: 2026-12-11
 
 ### 把一块新硬件接进框架的工程师
 
-你要把一块新加速卡接进 PyTorch 和 vLLM：算子覆盖要做到什么程度才能跑起一个模型，缺的算子怎样回退，哪些代码放进插件、哪些绝不能碰框架核心，硬件厂商自己的算子库覆盖到哪一层时框架该怎样对接。重点读[《一个算子的构成》](#1-一个算子的构成)、[《多实现的选择与回退》](#8-多实现的选择与回退)和第四部分。
+你要把一块新加速卡接进 PyTorch 和 vLLM：算子覆盖要做到什么程度才能跑起一个模型，缺的算子怎样回退，哪些代码放进插件、哪些绝不能碰框架核心，硬件厂商自己的算子库覆盖到哪一层时框架该怎样对接。重点读[《一个算子从需求到交付》](#1-一个算子从需求到交付)、[《多实现的选择与回退》](#9-多实现的选择与回退)和第四部分。
 
 
 ## 系列的整体主线
@@ -172,27 +172,29 @@ updated: 2026-12-11
 flowchart TB
     subgraph P1["第一部分：单个算子——一个算子怎样做出来"]
         direction TB
-        N01["<b>01《一个算子的构成》</b><br/>• 契约：schema、参考语义、容忍度<br/>• 实现、选择、编译器接口、测试、交付"]
+        N01["<b>01《一个算子从需求到交付》</b><br/>• 需求、契约：参考语义、容忍度、schema<br/>• 写实现并注册、测试、交付"]
         N02["<b>02《算子的实现路线》</b><br/>• 原语组合、编译器生成、图上替换、手写<br/>• 手写的技术栈：CUTLASS、Triton、TileLang 等"]
+        N02R["<b>03《算子的运行与排障》</b><br/>• 一次调用怎样选到实现：优先级表、编译器接口<br/>• 按四类症状排障"]
         N01 -- "同一个契约有几种实现方式" --> N02
+        N02 -- "发出去以后怎样运行" --> N02R
     end
     subgraph P2["第二部分：两类负载——训练与推理各需要什么算子"]
         direction TB
-        N03["<b>03《推理侧算子》</b><br/>• prefill 与 decode 的逐算子来源<br/>• KV 写入、低比特格式、采样、CUDA Graph"]
-        N04["<b>04《训练侧算子》</b><br/>• PyTorch 原生与 Megatron-LM 的逐算子来源<br/>• 反向与保存激活、重计算、优化器、FP8 状态"]
-        N05["<b>05《训练算子与推理算子的对比》</b><br/>• 契约统一、实现分离<br/>• 分叉的根源是形状：M 决定算力受限还是带宽受限"]
+        N03["<b>04《推理侧算子》</b><br/>• prefill 与 decode 的逐算子来源<br/>• KV 写入、低比特格式、采样、CUDA Graph"]
+        N04["<b>05《训练侧算子》</b><br/>• PyTorch 原生与 Megatron-LM 的逐算子来源<br/>• 反向与保存激活、重计算、优化器、FP8 状态"]
+        N05["<b>06《训练算子与推理算子的对比》</b><br/>• 契约统一、实现分离<br/>• 分叉的根源是形状：M 决定算力受限还是带宽受限"]
         N03 --> N05
         N04 --> N05
     end
     subgraph P3["第三部分：算子治理——几百个算子怎样管"]
         direction TB
-        N06["<b>06《算子库的分层与归属》</b><br/>• 四层，各层的维护者与发版节奏<br/>• 团队之间的契约签在哪一层"]
-        N07["<b>07《算子的放置判据》</b><br/>• 六条判据<br/>• 用真实算子逐个判定"]
-        N08["<b>08《多实现的选择与回退》</b><br/>• 粒度的折中<br/>• 优先级、能力声明、回退"]
-        N09["<b>09《数值契约与训推一致》</b><br/>• 一直正确<br/>• 容忍度、确定性、批不变"]
-        N10["<b>10《调优配置与性能回归》</b><br/>• 一直快<br/>• 调优配置、回归体系"]
-        N11["<b>11《依赖、构建与交付》</b><br/>• 能交付<br/>• 钉版本、JIT / AOT、ABI"]
-        N12["<b>12《算子的准入与生命周期》</b><br/>• 把各篇的关口串成一个算子从进入到退出的全过程"]
+        N06["<b>07《算子库的分层与归属》</b><br/>• 四层，各层的维护者与发版节奏<br/>• 团队之间的契约签在哪一层"]
+        N07["<b>08《算子的放置判据》</b><br/>• 六条判据<br/>• 用真实算子逐个判定"]
+        N08["<b>09《多实现的选择与回退》</b><br/>• 粒度的折中<br/>• 优先级、能力声明、回退"]
+        N09["<b>10《数值契约与训推一致》</b><br/>• 一直正确<br/>• 容忍度、确定性、批不变"]
+        N10["<b>11《调优配置与性能回归》</b><br/>• 一直快<br/>• 调优配置、回归体系"]
+        N11["<b>12《依赖、构建与交付》</b><br/>• 能交付<br/>• 钉版本、JIT / AOT、ABI"]
+        N12["<b>13《算子的准入与生命周期》</b><br/>• 把各篇的关口串成一个算子从进入到退出的全过程"]
         N06 -- "分层之后，逐个算子定归属" --> N07
         N07 -- "同一处的多个实现怎样共存" --> N08
         N08 --> N09
@@ -204,8 +206,8 @@ flowchart TB
     end
     subgraph P4["第四部分：生态——库与库、厂商与社区之间"]
         direction TB
-        N13["<b>13《算子在库之间的流动》</b><br/>• 下沉、上浮、跨引擎复用"]
-        N14["<b>14《多硬件生态的形态与兼容》</b><br/>• 各层由谁提供，框架怎样同时兼容"]
+        N13["<b>14《算子在库之间的流动》</b><br/>• 下沉、上浮、跨引擎复用"]
+        N14["<b>15《多硬件生态的形态与兼容》</b><br/>• 各层由谁提供，框架怎样同时兼容"]
         N13 -- "从库与库之间，到硬件与硬件之间" --> N14
     end
     N02 -- "用这些词汇看推理" --> N03
@@ -231,19 +233,19 @@ flowchart TB
 
 | 部分 | 篇 | 这一部分回答什么 |
 |---|---|---|
-| 一、单个算子 | 01 一个算子的构成<br/>02 算子的实现路线 | 一个算子由哪些部分组成，有哪几条实现路线 |
-| 二、两类负载 | 03 推理侧算子<br/>04 训练侧算子<br/>05 训练算子与推理算子的对比 | 推理与训练分别需要哪些算子、来自哪些库、各有什么特有的契约；两者共享什么、在哪里分叉 |
-| 三、算子治理 | 06 算子库的分层与归属<br/>07 算子的放置判据<br/>08 多实现的选择与回退<br/>09 数值契约与训推一致<br/>10 调优配置与性能回归<br/>11 依赖、构建与交付<br/>12 算子的准入与生命周期 | 放在哪、归谁、多个实现怎样共存，怎样保证正确、快、能交付，怎样进入和退出 |
-| 四、生态 | 13 算子在库之间的流动<br/>14 多硬件生态的形态与兼容 | 算子库之间、硬件厂商与社区之间怎样协作和演进 |
+| 一、单个算子 | 01 一个算子从需求到交付<br/>02 算子的实现路线<br/>03 算子的运行与排障 | 一个算子怎样从需求做到交付，有哪几条实现路线，上线后怎样选到实现、出问题怎样查 |
+| 二、两类负载 | 04 推理侧算子<br/>05 训练侧算子<br/>06 训练算子与推理算子的对比 | 推理与训练分别需要哪些算子、来自哪些库、各有什么特有的契约；两者共享什么、在哪里分叉 |
+| 三、算子治理 | 07 算子库的分层与归属<br/>08 算子的放置判据<br/>09 多实现的选择与回退<br/>10 数值契约与训推一致<br/>11 调优配置与性能回归<br/>12 依赖、构建与交付<br/>13 算子的准入与生命周期 | 放在哪、归谁、多个实现怎样共存，怎样保证正确、快、能交付，怎样进入和退出 |
+| 四、生态 | 14 算子在库之间的流动<br/>15 多硬件生态的形态与兼容 | 算子库之间、硬件厂商与社区之间怎样协作和演进 |
 
-表：十四篇正文分属的四部分
+表：十五篇正文分属的四部分
 
 贯穿全系列有三条线索：
 
-| 线索 | 从《一个算子的构成》到《多硬件生态的形态与兼容》 |
+| 线索 | 从《一个算子从需求到交付》到《多硬件生态的形态与兼容》 |
 |---|---|
 | 锚点线 | 一步训练与一步推理的两张来源表，每篇在上面加一层：先看每个算子的契约，再看它属于哪一层库、为什么在那里、换实现时什么会失效，最后看换一家硬件时每一格由谁提供 |
-| RMSNorm 线 | 同一个 RMSNorm：《一个算子的构成》里拆出它的契约与四个 provider，《算子的实现路线》里看开编译时为什么默认走参考实现，《数值契约与训推一致》里看它在 float16 上单独放宽的容忍度，《多硬件生态的形态与兼容》里看 ROCm 平台怎样把 AITER 的实现排进优先级 |
+| RMSNorm 线 | 同一个 RMSNorm：《一个算子从需求到交付》里拆出它的契约与四个 provider，《算子的实现路线》里看开编译时为什么默认走参考实现，《数值契约与训推一致》里看它在 float16 上单独放宽的容忍度，《多硬件生态的形态与兼容》里看 ROCm 平台怎样把 AITER 的实现排进优先级 |
 | 判据线 | 每一个决定（拆多细、放哪层、谁先谁后、承诺到哪一级一致性）在第一部分提出问题，在第二部分找到具体算子，在第三部分给出判据，在第四部分看它在生态尺度上是否还成立 |
 
 表：贯穿系列的三条线索
@@ -259,14 +261,14 @@ flowchart TB
 | KV cache | 推理每一步的 `reshape_and_cache_flash` | 显存里的分页块 | 跨步，一个请求结束才释放 | 《推理侧算子》 |
 | FP8 的 scale 与 amax 历史 | TE 的 delayed scaling | TE 模块的状态，经 `get_extra_state` 进 checkpoint | 跨迭代，随 checkpoint 跨任务 | 《训练侧算子》 |
 | 优化器状态（Adam 的一阶、二阶矩） | 融合优化器 | 显存，可分片 | 整个训练，随 checkpoint 跨任务 | 《训练侧算子》 |
-| 算子注册表（schema 与各分发键上的实现） | 导入扩展库时静态注册（`TORCH_LIBRARY`、`STABLE_TORCH_LIBRARY`） | 进程内的 Dispatcher | 进程 | 《一个算子的构成》 |
-| 选择结果（`CustomOp` 选中的 forward、IR 优先级表、低比特线性层选中的实现） | 层构造、worker 启动、模型加载 | 对象属性、`IrOp` 的优先级列表 | 进程；开编译时还被固化进编译产物 | 《一个算子的构成》《多实现的选择与回退》 |
+| 算子注册表（schema 与各分发键上的实现） | 导入扩展库时静态注册（`TORCH_LIBRARY`、`STABLE_TORCH_LIBRARY`） | 进程内的 Dispatcher | 进程 | 《一个算子从需求到交付》 |
+| 选择结果（`CustomOp` 选中的 forward、IR 优先级表、低比特线性层选中的实现） | 层构造、worker 启动、模型加载 | 对象属性、`IrOp` 的优先级列表 | 进程；开编译时还被固化进编译产物 | 《算子的运行与排障》《多实现的选择与回退》 |
 | CUDA Graph | vLLM 启动时按 51 个 token 数各捕获一张；torchtitan 训练时把一个 micro-batch 的前向 + 反向录成一张 | 显存 | 进程；kernel 与参数被录进图里，换实现要重新捕获 | 《推理侧算子》《训练算子与推理算子的对比》 |
 | 编译产物（Inductor 生成的 kernel、vLLM 的编译缓存） | `torch.compile` 与 vLLM 的编译 pass | 磁盘；vLLM 的缓存键含 IR 优先级与每个实现源文件的哈希 | 跨进程，直到缓存键变化 | 《算子的实现路线》 |
 | JIT 编译的 kernel | FlashInfer 等库在首次调用时编译 | 磁盘（FlashInfer 默认在 `~/.cache/flashinfer/<版本>/<架构>/cached_ops`，H100 上架构是 `90a`） | 跨进程，直到库版本或参数组合变化 | 《依赖、构建与交付》 |
 | 二进制扩展库（vLLM 的 `_C_stable_libtorch` 等） | 构建 | wheel 包 | 一个发布版本 | 《依赖、构建与交付》 |
 | 调优配置（vLLM `fused_moe/configs/` 下的 330 个 JSON） | 离线调优脚本 | 仓库文件 | 跨版本；文件里没有 kernel 的版本（61 个文件带的 `triton_version` 加载时被丢掉、不比较），kernel 改了，旧配置照样被加载，不报错也不告警 | 《调优配置与性能回归》 |
-| 参考实现、容忍度、测试用例 | 算子作者 | 仓库 | 永久，算子的语义只写在这里 | 《一个算子的构成》《数值契约与训推一致》 |
+| 参考实现、容忍度、测试用例 | 算子作者 | 仓库 | 永久，算子的语义只写在这里 | 《一个算子从需求到交付》《数值契约与训推一致》 |
 
 表：和算子有关的东西、存放位置与寿命
 
@@ -279,25 +281,24 @@ flowchart TB
 
 ## 章节结构与分章导读
 
-### 1. 一个算子的构成
+### 1. 一个算子从需求到交付
 
-这一篇建立全系列的词汇，不涉及任何具体负载。它以 vLLM v0.28.0 的 RMSNorm 为例，从模型里的一行 `self.input_layernorm(x)` 走到最终的 CUDA kernel，把一个工业级算子拆成几个组成部分，再看它们在 PyTorch 里怎样对应。**一个算子不只是一个 kernel，还有什么？**
+这一篇建立全系列的词汇，不涉及任何具体负载。它以 vLLM v0.28.0 的 RMSNorm 为例，按开发的先后步骤走一遍：拿到需求，设计契约，写实现并注册，测试，交付；最后看这些步骤在 PyTorch 里怎样对应。**写一个算子，除了 kernel 还要交出什么？**
 
 这一篇会讨论：
 
-- 契约的四样东西：名字；schema（参数类型、别名与可变性，`Tensor!` 表示原地修改）；可执行的参考语义（`vllm/ir/ops/layernorm.py` 里那段在 fp32 里算平方均值的 Python 代码）；按数据类型的容忍度；
-- 同一契约下的多个实现：`native`、`vllm_c`、`oink`、`aiter` 四个 provider，各自用 `supported` 声明平台、用 `supports_args` 声明参数；新 provider 的签名与参考实现不一致时，注册当场报错；
-- 选择（注册与分发）：PyTorch v2.14.0 的 `native_functions.yaml` 有 2585 个 schema 条目，按 DispatchKey 分发；vLLM 在其上按平台、优先级、参数再选一次；
-- 与编译器、运行时的接口：Fake 实现让 `torch.compile` 能推形状而不断图，`VllmIRLoweringPass` 在编译期用 Fake 张量调用 `dispatch` 选实现并替换进图；
+- 需求：RMSNorm 用四个数手算一遍；两种乘法顺序都符合公式，结果差 bf16 的一格；同一平台多个实现、开不开编译结果一致、编译器要认得它，这三条让 vLLM 把它做成 IR 算子；
+- 契约：可执行的参考语义（`vllm/ir/ops/layernorm.py` 里那段在 fp32 里算平方均值的 Python 代码）；按数据类型的容忍度；由签名推出的 schema（`Tensor!` 表示原地修改）；原地修改的重载；输入生成器；
+- 实现：`native`、`vllm_c`、`oink`、`aiter` 四个 provider，各自用 `supported` 声明平台、用 `supports_args` 声明参数；一个新 provider 依次过注册、装表、选择、测试四关，签名与参考实现不一致时在注册这一关当场报错；
 - 测试：输入生成器加容忍度表，让任何新 provider 自动与参考实现比对；
 - 交付：`STABLE_TORCH_LIBRARY` 注册与 stable ABI 构建；
-- **Java 经验参照**：契约加多实现加按顺序挑选，和 JDBC 的 `Driver` / `DriverManager` 是同一个结构；不同在于算子的「对」要靠容忍度定义。
+- PyTorch 里的同一套：`native_functions.yaml` 的 2585 个 schema 条目、`derivatives.yaml` 的求导规则，训练侧的契约为反向多交一个输出。
 
 核心问题是：
 
-> **vLLM v0.28.0 里一次 RMSNorm 调用，从模型代码到 CUDA kernel 依次经过哪几样东西？[^q1] 一个新 provider 的签名比参考实现多了一个带默认值的参数，会在什么时候、以什么方式失败？[^q2]**
+> **给 vLLM v0.28.0 加一个 RMSNorm 算子，要交出哪几样东西、各写在哪个文件里？[^q1] 一个新 provider 的签名比参考实现多了一个带默认值的参数，会在什么时候、以什么方式失败？[^q2]**
 
-实践：在笔记本 CPU 上用 `torch.library.custom_op` 定义一个 `scaled_add`，给它注册参考实现与 Fake 实现，跑 `torch.library.opcheck`；再读 `vllm/ir/op.py` 的 `IrOp.dispatch` 与 `IrOpImpl.__init__` 里的 schema 校验。
+实践：在笔记本 CPU 上用 `torch.library.custom_op` 定义一个 `scaled_add`，给它注册参考实现与 Fake 实现，跑 `torch.library.opcheck`；再读 `vllm/ir/op.py` 的 `IrOpImpl.__init__` 里的 schema 校验。
 
 ### 2. 算子的实现路线
 
@@ -317,7 +318,25 @@ flowchart TB
 
 实践：读 `vllm/platforms/cuda.py` 的 `get_default_ir_op_priority` 与 `vllm/compilation/passes/fusion/rms_quant_fusion.py`；在 CPU 上用 Inductor 编译同一段「加残差 + RMSNorm + 量化」两次，一次全用原语、一次把加残差和 RMSNorm 包成不透明的自定义算子，比较各生成几个 kernel。
 
-### 3. 推理侧算子
+### 3. 算子的运行与排障
+
+前两篇讲开发，这一篇讲算子发出去以后：模型里那一行 RMSNorm 怎样落到某一个实现上，结果不对或者变慢时先查哪里。**线上这一次调用到底跑了哪个实现？**
+
+这一篇会讨论：
+
+- 一次调用的全过程：不开编译时经过 `CustomOp`、IR 算子、`vllm_c` provider、PyTorch 的 Dispatcher 到 CUDA kernel；开编译时 IR 算子成为图里的一个节点，由 `VllmIRLoweringPass` 换成选中的实现，再由 Inductor 融合；
+- 选择：一次调用上的四个选择点里，按可配置策略选的只有 vLLM 的优先级表；PyTorch 按 DispatchKey 分发，一个键上只挂一个实现，替代不了它；装表时过滤掉平台不支持的，表尾保证有一个什么参数都接的实现；
+- 与编译器的接口：Fake 实现让 `torch.compile` 能推形状而不断图；lowering pass 在编译时用 Fake 张量调用同一个 `dispatch`；优先级表和 provider 源文件的哈希进编译缓存键；
+- 排障：四个定位手段（debug 日志、`selected_impls`、`--ir-op-priority`、`--enforce-eager`）和四类症状（进程起不来、选错实现或悄悄回退、数值对不上、变慢），每类该在哪一层修；
+- **Java 经验参照**：契约加多实现加按顺序挑选，和 JDBC 的 `Driver` / `DriverManager` 是同一个结构；不同在于算子的「对」要靠容忍度定义。
+
+核心问题是：
+
+> **vLLM v0.28.0 里一次 RMSNorm 调用，从模型代码到 CUDA kernel 依次经过哪几站？[^q5] 线上的 RMSNorm 结果不对或者变慢了，按什么顺序查？[^q6]**
+
+实践：读 `vllm/ir/op.py` 的 `IrOp.dispatch` 与 `_filter_priority_impls`；对照 `docs/design/vllm_ir.md` 的 Debugging and Observability 一节，说出四类症状各看哪条日志。
+
+### 4. 推理侧算子
 
 以 vLLM v0.28.0 服务一个 Llama 类 dense 模型为对象，列出一步 prefill 与一步 decode 用到的全部算子、来源，以及推理特有的契约。**推理算子比「一个前向 kernel」多出什么？**
 
@@ -335,11 +354,11 @@ flowchart TB
 
 核心问题是：
 
-> **一个 8B 模型在 H100 上做 decode，batch 为 64 时投影 GEMM 的算术强度是多少，为什么 prefill 和 decode 能用同一个 cuBLAS 调用、却要分开捕获 CUDA Graph？[^q5] 推理算子比前向 kernel 多出的五类契约，各是为了什么？[^q6]**
+> **一个 8B 模型在 H100 上做 decode，batch 为 64 时投影 GEMM 的算术强度是多少，为什么 prefill 和 decode 能用同一个 cuBLAS 调用、却要分开捕获 CUDA Graph？[^q7] 推理算子比前向 kernel 多出的五类契约，各是为了什么？[^q8]**
 
 实践：这一篇没有配套脚本。读 `vllm/v1/attention/backends/flash_attn.py` 的 `forward`，找出 prefill 与 decode 共用的那次 `flash_attn_varlen_func`；读 `vllm/distributed/device_communicators/cuda_communicator.py` 的 `all_reduce` 与 `custom_all_reduce.py` 的 `should_custom_ar`，算一个 decode 步与一个 8K token prefill 的 all-reduce 消息各多大、各走哪个实现。
 
-### 4. 训练侧算子
+### 5. 训练侧算子
 
 以两种做法训练同一类模型为对象：PyTorch 原生（torchtitan v0.3.0）与 Megatron-LM core_v0.18.0 加 TE v2.18。**训练算子比「一个前向 kernel」多出什么，两种做法的分层有什么不同？**
 
@@ -354,11 +373,11 @@ flowchart TB
 
 核心问题是：
 
-> **Llama 3 8B、seq 8192、bf16 训练时，SwiGLU 一层为反向保存多少字节？换成 FP8 保存省多少，代价是什么？[^q7] PyTorch 原生与 Megatron-LM + TE 两种做法，各把算子放在哪一层？[^q8]**
+> **Llama 3 8B、seq 8192、bf16 训练时，SwiGLU 一层为反向保存多少字节？换成 FP8 保存省多少，代价是什么？[^q9] PyTorch 原生与 Megatron-LM + TE 两种做法，各把算子放在哪一层？[^q10]**
 
 实践：读 `megatron/core/fusions/fused_bias_swiglu.py` 的 `SwiGLUFunction` 与 torchtitan 的 `models/common/feed_forward.py`，对照两种 SwiGLU 写法各保存了什么；在 CPU 上用 `torch.autograd.graph.saved_tensors_hooks` 打印 `nn.RMSNorm`、逐元素 SwiGLU 和照 Megatron 写的 `SwiGLUFunction`（bf16 与 FP8 两种保存）为反向保存的张量。
 
-### 5. 训练算子与推理算子的对比
+### 6. 训练算子与推理算子的对比
 
 在前两篇的事实上做对照。用同一个 SwiGLU 在 Megatron-LM 和 vLLM 里的两种写法做主线。**训练和推理的算子是不是分开的？**
 
@@ -371,11 +390,11 @@ flowchart TB
 
 核心问题是：
 
-> **训练和推理的算子是不是分开的？在哪几处共享、在哪几处分叉，为什么？[^q9]**
+> **训练和推理的算子是不是分开的？在哪几处共享、在哪几处分叉，为什么？[^q11]**
 
 实践：这一篇没有配套脚本。把《推理侧算子》与《训练侧算子》的两张来源表逐行对齐，标出每一行是同一个 kernel、同一个库的不同 kernel，还是不同的库。
 
-### 6. 算子库的分层与归属
+### 7. 算子库的分层与归属
 
 治理的第一步是分清每个算子归谁。**算子库分几层，每层由谁维护、按什么节奏发版，团队之间的契约签在哪一层？**
 
@@ -390,11 +409,11 @@ flowchart TB
 
 核心问题是：
 
-> **两个锚点表里的每一格，分别属于哪一层、由谁维护？[^q10] 框架团队要求 kernel 团队承诺性能，这个承诺应该写在哪一层、用什么验收？[^q11]**
+> **两个锚点表里的每一格，分别属于哪一层、由谁维护？[^q12] 框架团队要求 kernel 团队承诺性能，这个承诺应该写在哪一层、用什么验收？[^q13]**
 
 实践：这一篇没有配套脚本。读 vLLM 的 `cmake/external_projects/`、`requirements/cuda.txt` 与 SGLang 的 `python/pyproject.toml`，列出两个引擎各依赖哪些算子库、怎样接入。
 
-### 7. 算子的放置判据
+### 8. 算子的放置判据
 
 把「一个算子该放哪一层」变成可以逐条检查的判据。**一个新写的高性能算子，应该留在引擎里、放进独立的算子库、交给编译器，还是推给硬件厂商？**
 
@@ -407,11 +426,11 @@ flowchart TB
 
 核心问题是：
 
-> **`reshape_and_cache` 为什么留在 vLLM 里，而 FP8 block GEMM 可以交给 DeepGEMM？用六条判据逐条说明。[^q12]**
+> **`reshape_and_cache` 为什么留在 vLLM 里，而 FP8 block GEMM 可以交给 DeepGEMM？用六条判据逐条说明。[^q14]**
 
 实践：这一篇没有配套脚本。拿自己框架里最近新加的三个算子，按六条判据填一张表，看结论与它们现在所在的位置是否一致。
 
-### 8. 多实现的选择与回退
+### 9. 多实现的选择与回退
 
 同一个算子在同一块卡上有好几个来源的实现，是推理引擎的常态。**这些实现怎样组织、怎样选、怎样回退？**
 
@@ -425,11 +444,11 @@ flowchart TB
 
 核心问题是：
 
-> **vLLM 的低比特线性层在 CUDA 上有 8 个候选，一个 W4A16、group size 128 的层是怎样选到实现的，全都不能做时会发生什么？[^q13] 整层大算子什么时候值得做？[^q14]**
+> **vLLM 的低比特线性层在 CUDA 上有 8 个候选，一个 W4A16、group size 128 的层是怎样选到实现的，全都不能做时会发生什么？[^q15] 整层大算子什么时候值得做？[^q16]**
 
 实践：读 `vllm/model_executor/kernels/linear/__init__.py` 的 `choose_mp_linear_kernel` 与 `vllm/ir/op.py` 的 `_filter_priority_impls`，对比两套机制在「表尾回退」上的不同做法。
 
-### 9. 数值契约与训推一致
+### 10. 数值契约与训推一致
 
 讲「结果对不对」的标准。**推理结果和训练结果对不上，什么时候是 bug、什么时候是可以接受的误差？**
 
@@ -444,11 +463,11 @@ flowchart TB
 
 核心问题是：
 
-> **同一个请求单独跑和混在 64 个请求里跑，输出 token 不同，是不是 bug？[^q15] vLLM 的批不变模式在 Hopper 上为什么不替换 `aten::mm`、只关掉 split-K，在 Ampere 上却要替换整个 GEMM？[^q16]**
+> **同一个请求单独跑和混在 64 个请求里跑，输出 token 不同，是不是 bug？[^q17] vLLM 的批不变模式在 Hopper 上为什么不替换 `aten::mm`、只关掉 split-K，在 Ampere 上却要替换整个 GEMM？[^q18]**
 
 实践：读 `vllm/model_executor/layers/batch_invariant.py` 的 `enable_batch_invariant_mode`；在 CPU 上把同一个 fp32 规约按两种分块顺序求和，比较结果的末位差；有 compute capability 8.0 以上的 GPU 时，用 vLLM 对比一个请求单独跑与混在 64 个请求里跑的逐 token logprob，再打开 `VLLM_BATCH_INVARIANT=1` 比一次。
 
-### 10. 调优配置与性能回归
+### 11. 调优配置与性能回归
 
 讲运行期的性能治理。**怎样保证线上选到的是最快且正确的实现，并且下个版本不会悄悄变慢？**
 
@@ -462,11 +481,11 @@ flowchart TB
 
 核心问题是：
 
-> **一个新 GPU 型号上线，MoE 层没有对应的调优文件，会发生什么、怎样发现？[^q17]**
+> **一个新 GPU 型号上线，MoE 层没有对应的调优文件，会发生什么、怎样发现？[^q19]**
 
 实践：读 `vllm/model_executor/layers/fused_moe/fused_moe.py` 的 `get_config_file_name`、`get_moe_configs` 与 `benchmarks/kernels/benchmark_moe.py`，找出配置缺失时走的默认路径和那条警告；在 CPU 上给配置目录做一次体检：列出每个文件名能不能被加载器拼出来、带不带 `triton_version`、最后一次修改的日期。
 
-### 11. 依赖、构建与交付
+### 12. 依赖、构建与交付
 
 讲构建期的工程交付。**一个 kernel 改动从合入到用户能用，中间要经过什么？**
 
@@ -480,11 +499,11 @@ flowchart TB
 
 核心问题是：
 
-> **vLLM 与 SGLang 钉了不同版本的 FlashInfer，意味着什么？引入一个外部算子库时，按 commit 构建、pip 钉版本、运行时接入三种方式各适合什么情况？[^q18]**
+> **vLLM 与 SGLang 钉了不同版本的 FlashInfer，意味着什么？引入一个外部算子库时，按 commit 构建、pip 钉版本、运行时接入三种方式各适合什么情况？[^q20]**
 
 实践：读 vLLM 的 `cmake/external_projects/vllm_flash_attn.cmake` 与 `CMakeLists.txt` 里 `_C_stable_libtorch` 的那一段；在 CPU 上用 `pip download flashinfer-python==0.6.18 --no-deps` 看 wheel 里带了什么。
 
-### 12. 算子的准入与生命周期
+### 13. 算子的准入与生命周期
 
 把前面几篇串成一个算子从进入到退出的全过程。**一个新模型带来一个新算子，它要过哪些关口才进入稳定集合，什么时候删？**
 
@@ -498,11 +517,11 @@ flowchart TB
 
 核心问题是：
 
-> **一个新模型带来一个新算子，从 Day-0 跑通到进入稳定集合，要依次满足哪些条件？[^q19]**
+> **一个新模型带来一个新算子，从 Day-0 跑通到进入稳定集合，要依次满足哪些条件？[^q21]**
 
 实践：这一篇没有配套脚本。在一份完整的 vLLM 克隆上用 `git log` 追两个算子：CUDA PagedAttention 从进入到删除的提交，RMSNorm 与量化融合从合入到被 Inductor 取代的提交，看参考实现、测试、基准与删除各在什么时候出现。
 
-### 13. 算子在库之间的流动
+### 14. 算子在库之间的流动
 
 把视角从一个框架拉到整个生态。**一个算子在什么条件下下沉到更通用的库，引擎什么时候又把外部实现拿回来自己维护？**
 
@@ -517,11 +536,11 @@ flowchart TB
 
 核心问题是：
 
-> **vLLM 为什么对 FlashAttention 维护自己的分支，对 DeepGEMM 却直接钉上游？[^q20]**
+> **vLLM 为什么对 FlashAttention 维护自己的分支，对 DeepGEMM 却直接钉上游？[^q22]**
 
 实践：这一篇没有配套脚本。在 GitHub 上比较 vLLM v0.28.0 钉住的 `vllm-project/flash-attention` 提交与上游 FlashAttention，看分支独有的提交改了什么（接口参数、构建、绑定）。
 
-### 14. 多硬件生态的形态与兼容
+### 15. 多硬件生态的形态与兼容
 
 讲同一个框架怎样同时服务多种硬件生态。**新硬件的适配工作应该落在哪一层，面对算子分布形态不同的几种生态，框架怎样同时兼容？**
 
@@ -534,13 +553,13 @@ flowchart TB
 
 核心问题是：
 
-> **接入一块新的加速卡，按本系列的分层，哪些工作落在插件里，哪些绝不该碰框架核心？[^q21]**
+> **接入一块新的加速卡，按本系列的分层，哪些工作落在插件里，哪些绝不该碰框架核心？[^q23]**
 
 实践：读 `vllm/platforms/rocm.py` 的 `get_default_ir_op_priority` 与 `vllm/kernels/aiter_ops.py`，看一个非 CUDA 平台怎样只通过注册 provider 和优先级接入，而不改 RMSNorm 的模型代码。
 
-### 15. 系列总结与通关自测
+### 16. 系列总结与通关自测
 
-这里把十四篇正文压成一张「问题 → 结论 → 必记数字」的表。判断题、跨篇综合题和面试题验能否说清取舍；[RMSNorm 通关任务](/operator-engineering-series-recap-and-self-test.html#rmsnorm-capstone)验能否交付两个消费方都能复验的契约、门禁和迁移记录。
+这里把十五篇正文压成一张「问题 → 结论 → 必记数字」的表。判断题、跨篇综合题和面试题验能否说清取舍；[RMSNorm 通关任务](/operator-engineering-series-recap-and-self-test.html#rmsnorm-capstone)验能否交付两个消费方都能复验的契约、门禁和迁移记录。
 
 
 ## 贯穿全系列的实践线
@@ -549,8 +568,9 @@ flowchart TB
 
 | 篇 | 动手做什么 | 要看到的东西 |
 |---|---|---|
-| 《一个算子的构成》 | CPU 上定义一个带参考实现与 Fake 实现的自定义算子，跑 `opcheck` | schema 校验 · Fake 实现的作用 · `IrOp.dispatch` 的回退 |
+| 《一个算子从需求到交付》 | CPU 上定义一个带参考实现与 Fake 实现的自定义算子，跑 `opcheck` | schema 校验 · Fake 实现的作用 |
 | 《算子的实现路线》 | CPU 上编译原语版本与不透明算子版本的「加残差 + RMSNorm + 量化」 | 各融成了几个 kernel · 融合在哪里断开 |
+| 《算子的运行与排障》 | 读 `IrOp.dispatch` 与装表的源码，对照设计文档的调试一节 | 一次调用选中了谁 · 回退发生在哪一步 · 四类症状各看哪条日志 |
 | 《推理侧算子》 | 读 attention 后端与 all-reduce 的源码，算消息大小 | prefill 与 decode 共用的调用 · 两步的 all-reduce 各走哪个实现 |
 | 《训练侧算子》 | CPU 上打印 `nn.RMSNorm` 与三种 SwiGLU 写法为反向保存的张量 | 前向保存了什么 · FP8 保存省多少 |
 | 《训练算子与推理算子的对比》 | 对齐两张来源表 | 同一 kernel / 同库不同 kernel / 不同库 |
@@ -572,8 +592,9 @@ flowchart TB
 
 | 篇 | 项目 | 源码位置与看点 |
 |---|---|---|
-| 《一个算子的构成》 | vLLM v0.28.0、PyTorch v2.14.0 | `vllm/ir/op.py`、`vllm/ir/ops/layernorm.py`、`vllm/kernels/vllm_c.py` · `native_functions.yaml`、`torch/library.py` |
+| 《一个算子从需求到交付》 | vLLM v0.28.0、PyTorch v2.14.0 | `vllm/ir/op.py`、`vllm/ir/ops/layernorm.py`、`vllm/kernels/vllm_c.py` · `native_functions.yaml`、`torch/library.py` |
 | 《算子的实现路线》 | vLLM v0.28.0 | `vllm/model_executor/custom_op.py` 的 `dispatch_forward` · `vllm/compilation/passes/fusion/` · `vllm/compilation/passes/ir/lowering_pass.py` |
+| 《算子的运行与排障》 | vLLM v0.28.0 | `vllm/ir/op.py` 的 `dispatch`、`_filter_priority_impls` · `vllm/compilation/passes/ir/lowering_pass.py` · `vllm/platforms/cuda.py` 的 `get_default_ir_op_priority` · `docs/design/vllm_ir.md` |
 | 《推理侧算子》 | vLLM v0.28.0 | `vllm/v1/attention/backends/flash_attn.py` · `vllm/v1/worker/gpu/`（Model Runner V2） · `csrc/libtorch_stable/torch_bindings.cpp` · `vllm/platforms/cuda.py` 的 attention 后端优先级 · `vllm/distributed/device_communicators/cuda_communicator.py` |
 | 《训练侧算子》 | torchtitan v0.3.0、Megatron-LM core_v0.18.0、TE v2.18 | `torchtitan/models/common/` · `megatron/core/fusions/` · `transformer_engine/pytorch/attention/`、`module/base.py` 的 `get_extra_state` |
 | 《训练算子与推理算子的对比》 | PyTorch v2.14.0 | `tools/autograd/derivatives.yaml` · `_fused_rms_norm` 与 `_fused_rms_norm_backward` |
@@ -631,21 +652,22 @@ SGLang 与 vLLM 在算子层的做法大体相同，本系列不对它做逐篇�
 
 ## 章节目录
 
-1. [《一个算子的构成》](/anatomy-of-an-operator.html)
+1. [《一个算子从需求到交付》](/operator-from-requirement-to-delivery.html)
 2. [《算子的实现路线》](/operator-implementation-routes.html)
-3. [《推理侧算子》](/inference-side-operators.html)
-4. [《训练侧算子》](/training-side-operators.html)
-5. [《训练算子与推理算子的对比》](/training-vs-inference-operators.html)
-6. [《算子库的分层与归属》](/operator-library-layering-and-ownership.html)
-7. [《算子的放置判据》](/operator-placement-criteria.html)
-8. [《多实现的选择与回退》](/multiple-implementations-selection-and-fallback.html)
-9. [《数值契约与训推一致》](/numerical-contracts-and-train-inference-consistency.html)
-10. [《调优配置与性能回归》](/tuning-configs-and-performance-regression.html)
-11. [《依赖、构建与交付》](/dependencies-build-and-delivery.html)
-12. [《算子的准入与生命周期》](/operator-admission-and-lifecycle.html)
-13. [《算子在库之间的流动》](/operators-flowing-between-libraries.html)
-14. [《多硬件生态的形态与兼容》](/multi-hardware-ecosystems-and-compatibility.html)
-15. [《系列总结与通关自测》](/operator-engineering-series-recap-and-self-test.html)
+3. [《算子的运行与排障》](/operator-runtime-and-troubleshooting.html)
+4. [《推理侧算子》](/inference-side-operators.html)
+5. [《训练侧算子》](/training-side-operators.html)
+6. [《训练算子与推理算子的对比》](/training-vs-inference-operators.html)
+7. [《算子库的分层与归属》](/operator-library-layering-and-ownership.html)
+8. [《算子的放置判据》](/operator-placement-criteria.html)
+9. [《多实现的选择与回退》](/multiple-implementations-selection-and-fallback.html)
+10. [《数值契约与训推一致》](/numerical-contracts-and-train-inference-consistency.html)
+11. [《调优配置与性能回归》](/tuning-configs-and-performance-regression.html)
+12. [《依赖、构建与交付》](/dependencies-build-and-delivery.html)
+13. [《算子的准入与生命周期》](/operator-admission-and-lifecycle.html)
+14. [《算子在库之间的流动》](/operators-flowing-between-libraries.html)
+15. [《多硬件生态的形态与兼容》](/multi-hardware-ecosystems-and-compatibility.html)
+16. [《系列总结与通关自测》](/operator-engineering-series-recap-and-self-test.html)
 
 
 ## 最终目标
@@ -654,8 +676,9 @@ SGLang 与 vLLM 在算子层的做法大体相同，本系列不对它做逐篇�
 
 | 读者带着的问题 | 去哪一篇 | 那一篇给的答案 |
 |---|---|---|
-| 一个工业级的算子由哪几部分组成？ | [《一个算子的构成》](/anatomy-of-an-operator.html) | 六个组成部分：契约、实现、选择、与编译器的接口、测试、交付，以及它们在 PyTorch 和 vLLM 里的落地 |
+| 写一个工业级的算子，除了 kernel 还要交出什么？ | [《一个算子从需求到交付》](/operator-from-requirement-to-delivery.html) | 四步各交出什么：契约、实现、测试、交付，各写在哪个文件，以及它们在 PyTorch 里的对应物 |
 | 这个算子该组合、交给编译器还是手写？用什么技术栈？ | [《算子的实现路线》](/operator-implementation-routes.html) | 四条实现路线的适用范围，技术栈换来与锁定的东西 |
+| 线上这次调用跑了哪个实现？结果不对或变慢先查哪里？ | [《算子的运行与排障》](/operator-runtime-and-troubleshooting.html) | 四个选择点与优先级表，编译时的替换，四个定位手段与四类症状 |
 | 推理引擎跑一步，每个算子来自哪个库？ | [《推理侧算子》](/inference-side-operators.html) | prefill 与 decode 的逐算子来源，推理特有的五类契约 |
 | 训练框架跑一步，每个算子来自哪个库？ | [《训练侧算子》](/training-side-operators.html) | 两种做法的逐算子来源，反向、保存激活、重计算、优化器、FP8 状态 |
 | 训练和推理的算子是不是分开的？ | [《训练算子与推理算子的对比》](/training-vs-inference-operators.html) | 共享与分叉的逐项比较，以及背后的 Roofline 原因 |
@@ -682,24 +705,26 @@ SGLang 与 vLLM 在算子层的做法大体相同，本系列不对它做逐篇�
 
 
 [^q0]: 分四步回答。单个算子：由契约（名字、schema、可执行的参考语义、按数据类型的容忍度）、多个实现、选择、与编译器的接口、测试、交付六样组成，实现路线有原语组合、编译器生成、图上替换、手写四种。两类负载：训练与推理共享契约与大形状前向 kernel，因 GEMM 的 M 不同而在反向与状态、精度格式、访存、运行时约束上分叉。治理：算子库分为硬件厂商库、独立领域库、框架与编译器、引擎专属四层，按六条判据决定归属；引擎内用参考实现加可配置优先级加必定成功的回退组织多个实现；用容忍度与可选的一致性模式保证正确，用调优配置的生命周期与回归体系保证性能，用钉版本、ABI 与构建策略保证交付，用准入关口管理进入与退出。生态：算子随复用程度与接口稳定程度在库之间下沉或上浮，框架以统一的契约兼容不同形态的硬件生态。详见[「系列的整体主线」](#系列的整体主线)。
-[^q1]: 不开编译时依次经过：模型层的 `RMSNorm`（一个 `CustomOp`，构造时 `dispatch_forward` 在 CUDA 上选定 `forward_cuda`）；`forward_cuda` 里的批不变检查，不开就调 `forward_native`；IR 算子 `ir.ops.rms_norm`（契约是 `vllm/ir/ops/layernorm.py` 的参考实现，注册为 `torch.ops.vllm_ir.rms_norm`），直接进 `IrOp._inner_call`；`IrOp.dispatch` 按优先级表 `["vllm_c", "native"]` 与 `supports_args` 选出 `vllm_c`；`vllm_c` provider 分配输出、调用 `torch.ops._C.rms_norm`，这里才第一次经过 PyTorch 的 Dispatcher，按 CUDA 键查到 `_C_stable_libtorch` 里注册的函数；最后启动 `layernorm_kernels.cu` 里的 CUDA kernel。开编译（默认）时，`CustomOp` 被关掉，`VllmIRLoweringPass` 用 Fake 张量调用 `dispatch` 选中 `native`，把节点替换成一串 PyTorch 原语，由 Inductor 融合生成 Triton kernel。详见本系列[《一个算子的构成》](/anatomy-of-an-operator.html)。
-[^q2]: 在 `import` 注册这个 provider 的模块时就失败，抛 `ValueError`。`IrOpImpl` 用 `torch.library.infer_schema` 从实现函数推出 schema，与参考实现的 schema 逐字比较：多一个 `block_size: int = 256`，schema 末尾就多一段 `SymInt block_size=256`，比较不通过，错误信息里同时打印两份 schema。契约（签名）不一致在注册时失败，参数不支持则在调用时静默回退到表里的下一个实现。详见本系列[《一个算子的构成》](/anatomy-of-an-operator.html)。
+[^q1]: 四样，按开发顺序：契约，是 `vllm/ir/ops/layernorm.py` 里用 `@register_op` 注册的参考实现，连同容忍度和输入生成器；实现，是 `vllm/kernels/` 下用 `register_impl` 注册的 provider，手写 kernel 另有 `csrc/libtorch_stable/` 下的 C++ / CUDA 源码；测试，是 `tests/kernels/ir/test_layernorm.py` 里的参数化用例，每个 provider 自动和参考实现比对；交付，是 `torch_bindings.cpp` 里的 `STABLE_TORCH_LIBRARY` 注册和编进 wheel 的 `_C_stable_libtorch` 扩展。详见本系列[《一个算子从需求到交付》](/operator-from-requirement-to-delivery.html)。
+[^q2]: 在 `import` 注册这个 provider 的模块时就失败，抛 `ValueError`。`IrOpImpl` 用 `torch.library.infer_schema` 从实现函数推出 schema，与参考实现的 schema 逐字比较：多一个 `block_size: int = 256`，schema 末尾就多一段 `SymInt block_size=256`，比较不通过，错误信息里同时打印两份 schema。契约（签名）不一致在注册时失败，参数不支持则在调用时静默回退到表里的下一个实现。详见本系列[《一个算子从需求到交付》](/operator-from-requirement-to-delivery.html)。
 [^q3]: 因为开编译时有融合可做，不开时没有。不开编译时，`native` 只能按原语逐个执行（`rms_norm` 是 8 个 kernel、每元素读写 36 字节），手写的 `vllm_c` 是 1 个 kernel、4 字节，单点快就是全部，所以默认表是 `["vllm_c", "native"]`。开编译时，`VllmIRLoweringPass` 把 `native` 的原语替换进图，Inductor 能把加残差、RMSNorm 和后面的量化融成一个 kernel（每元素 7 字节）；若选 `vllm_c`，换进图的是对 `torch.ops._C.rms_norm` 的不透明调用，Inductor 对非 Triton 的外部节点一律不融，整段变成两个 kernel、11 字节，所以默认表是 `["native"]`。例外是块量化 FP8 权重：H100 上手写的分组量化比 Inductor 生成的快，vLLM 自动打开 `quant_fp8`，`RMSNormQuantFusionPass` 随之打开，把「`fused_add_rms_norm` + 分组量化」换成手写的融合 kernel，把断开的融合接回去。详见本系列[《算子的实现路线》](/operator-implementation-routes.html)。
 [^q4]: 按场景分层押注，并控制数量。极限性能的核心路径（GEMM、attention 主路径）用 CUTLASS / CuTe 或其 Python DSL，换来新硬件特性的第一时间支持，锁定在单一厂商、单一架构和少数专家；数量多、迭代快的融合算子先交给编译器（Inductor 生成 Triton），做不了的再用 Triton 一类块级语言手写，换来开发效率与一定的可移植性，代价是极限性能、对编译器版本的依赖和按 GPU 型号的调优配置；其他硬件用各自厂商的 kernel 语言；TileLang、Helion 这类新语言先在少数算子上试。每多一种技术栈，就多一套构建或 JIT 预热、测试、调优配置和人才成本。vLLM v0.28.0 自己用到了 CUDA C++、CUTLASS、CuTe DSL、Triton、TileLang、Helion 六种。详见本系列[《算子的实现路线》](/operator-implementation-routes.html)。
-[^q5]: 投影 GEMM 的算术强度 = $$1 / (\frac{1}{M} + \frac{1}{K} + \frac{1}{N})$$，M 远小于 K、N 时接近 M。batch 为 64 时，`down_proj`（$$K = 14336$$、$$N = 4096$$、bf16）是 62.7 FLOP/字节，五个投影都在 62 到 63 之间，远低于 H100 的拐点约 295，带宽受限；8192 个 token 的 prefill 是 2294，算力受限。两者能用同一个调用，是因为 vLLM 在 CUDA 上对未量化的线性层一律调用 `F.linear`，按形状挑 kernel 是 cuBLAS 内部的事。CUDA Graph 却要把 kernel、参数、地址和形状全部固定：纯 decode 的 batch 每个请求 1 个 token，按请求数补齐后能录整张图；含 prefill 的 batch 每个请求的 Q 长度每步不同，在 512 个 token 以内分段捕获，KV 写入与 attention 留在图外；超过最大捕获大小 512（如 8192 个 token 的 prefill）就不用图。详见本系列[《推理侧算子》](/inference-side-operators.html)。
-[^q6]: 输出预分配并作为可变参数传入（`silu_and_mul(Tensor! result, Tensor input) -> ()`），是为了让调用者决定输出放在哪，并让地址在 CUDA Graph 重放时不变；跨步的持久状态（`reshape_and_cache_flash` 原地写 `Tensor! key_cache`）是为了不重算已处理 token 的 K、V；低比特权重格式是为了在带宽受限的 decode 上少读字节，4 bit 权重把读权重的下限从约 4.48 ms 降到约 1.12 ms，代价是权重被重排成选中 kernel 自己的格式；采样是生成的最后一步，训练里没有，它的「对」按分布定义，FlashInfer 的实现只保证统计上等价，所以有显式 seed 的请求不走它；可被 CUDA Graph 捕获是为了省掉 decode 每步三百多次 kernel 启动的 CPU 开销，要求地址固定、补齐行无副作用、不做主机同步、通信缓冲区预先注册。详见本系列[《推理侧算子》](/inference-side-operators.html)。
-[^q7]: Llama 无 bias，Megatron-LM 用的是 `SwiGLUFunction`，它保存 `linear_fc1` 的输出，形状 [8192, 2 × 14336]，bf16 下一层 8192 × 28672 × 2 字节 = 448 MiB，32 层约 14 GiB。打开 `fp8_input_store`（`--activation-func-fp8-input-store`）后以 float8_e4m3fn 保存，224 MiB 一层，32 层省 7 GiB。代价：转换不带 scale，绝对值超过 448 的饱和、很小的值变成 0，反向用的输入带量化误差，梯度随之带误差（前向输出不受影响）；前向、反向各多一次转换，各读写 672 MiB，按 3.35 TB/s 约 0.21 ms；反向转回 bf16 时临时多出 448 MiB。作为对照，torchtitan 的逐元素写法不开重计算时存三个 [8192, 14336]，共 672 MiB。详见本系列[《训练侧算子》](/training-side-operators.html)。
-[^q8]: PyTorch 原生（torchtitan v0.3.0）几乎全部放在框架与编译器这一层：归一化是 ATen 的 `_fused_rms_norm`，投影是 `nn.Linear` 到 cuBLAS，attention 默认是 FlexAttention 经 `torch.compile` 生成的 Triton kernel，激活与损失是 ATen 算子，优化器是 PyTorch 的 fused AdamW。Megatron-LM + TE 把归一化加投影（`TELayerNormColumnParallelLinear`，两处 RMSNorm 都并进后面的线性层）、attention（`TEDotProductAttention`）放在 TE 这个独立领域库里；SwiGLU（`SwiGLUFunction`）与交叉熵（`fused_vocab_parallel_cross_entropy`）用自己的融合算子；优化器依次尝试 TE、Apex、PyTorch，退到最后一级时用 foreach 实现。两边的通信都是经 `torch.distributed` 调 NCCL。详见本系列[《训练侧算子》](/training-side-operators.html)。
-[^q9]: 契约统一、实现分离。共享的是契约与下层：同一套 schema 与数学语义（训练多出 209 条名字带 `backward` 的定义和 `derivatives.yaml` 的 688 条求导规则），用 PyTorch 原语写的参考实现，`F.linear` → cuBLAS 的 GEMM，FlashAttention 一族与 FlexAttention，NCCL。分叉的是 kernel，根源有两个：要不要反向，决定了契约形式（返回新张量还是预分配输出）、保存什么、融合和验收；M 多大、变不变，决定了屋顶模型上的位置（`gate_up` GEMM 训练时 2493、decode 时 62.9，拐点 295）、访存方式（分页 KV、decode 的 attention 靠 split-KV 补并行度）、CUDA Graph 的用法（训练录前向 + 反向一张图，推理按 51 个 token 数各录一张）和精度格式的取舍。组织上契约、参考实现与测试共用一套，kernel 按负载分组。详见本系列[《训练算子与推理算子的对比》](/training-vs-inference-operators.html)。
-[^q10]: 推理表（vLLM v0.28.0，H100，默认 `-O2`，TP=2）：投影的 cuBLAS、logits 汇集用的 all-gather（NCCL）属厂商库，由 NVIDIA 维护；attention 的 FlashAttention 分支（vLLM 组织维护、随 vLLM wheel 交付）、all-reduce 连同加残差和 RMSNorm 的 FlashInfer 融合 kernel、FlashInfer 的 top-k / top-p 采样属独立领域库；Inductor 生成的 RoPE 与 SiluAndMul 属框架与编译器（PyTorch）；KV 写入 `reshape_and_cache_flash` 属引擎专属（vLLM）。`--enforce-eager` 时 RoPE、RMSNorm、SiluAndMul 与 all-reduce 都换成 vLLM 自己的 kernel；TP=1 时没有 all-reduce，RMSNorm 由 Inductor 生成。训练表：torchtitan 的归一化、attention、激活、损失、优化器都在框架层，投影与通信在厂商层；Megatron-LM 的归一化加投影、attention、优化器前两级（TE、Apex）在领域库，SwiGLU 与 `fused_vocab_parallel_cross_entropy` 在引擎专属层，通信在厂商层。详见本系列[《算子库的分层与归属》](/operator-library-layering-and-ownership.html)。
-[^q11]: 写在算子契约这一层，由框架一方持有：schema、PyTorch 原生的参考实现、按数据类型的容忍度、来自真实模型的形状集合，再加指定的硬件、性能基线与退化阈值；kernel 团队交付的任何实现都在这份契约上由测试与回归体系自动验收，而不是写在某个 kernel 的实现细节里，因为那样无法对比、无法自动验收、换实现就丢。vLLM v0.28.0 的 `benchmark_rmsnorm.py` 已有三层实现的对比和 40 组形状，但缺硬件约定、阈值，也不进 CI，还不构成承诺。新模型先用 PyTorch 原生实现跑通作为正确性基准，再按收益逐层下沉，原生实现不删。详见本系列[《算子库的分层与归属》](/operator-library-layering-and-ownership.html)。
-[^q12]: 状态耦合：`reshape_and_cache_flash` 的八个参数里六个来自 vLLM 的私有结构（后端定义的 KV 布局、由调度器块号算出并用 -1 表示跳过的 `slot_mapping`、17 种取值的 `kv_cache_dtype`、`Attention` 层的 scale 缓冲区），DeepGEMM `fp8_gemm_nt` 的参数只有激活、权重、各自的 scale 和输出。跨框架复用：KV 写入只有 vLLM 用，DeepGEMM 被多个推理引擎复用（vLLM、SGLang 和 FlashInfer 的 MoE 专家并行后端都调用它）。算法收敛：vLLM 的 KV 存储类型从 v0.10.0 的 5 种变成 v0.28.0 的 17 种，FP8 块量化的契约固定为 1 × 128 激活分组、128 × 128 权重分块。硬件亲和：KV 写入是带宽受限的拷贝，DeepGEMM 按 `9.0a`、`10.0f`、`12.0f` 分别编译。发版节奏：KV 写入要跟着新 KV 格式随 vLLM 两周一版，FP8 GEMM 契约稳定，按提交钉上游即可。维护归属：KV 格式的不变量只有 vLLM 能测，DeepGEMM 由 DeepSeek 的仓库维护。所以前者是引擎专属，后者交给独立领域库；交出去的只是 kernel，分组检查、按模型排除、权重布局转换仍在 vLLM 里。详见本系列[《算子的放置判据》](/operator-placement-criteria.html)。
-[^q13]: 量化方法先把这一层装成 `MPLinearLayerConfig`（权重类型、激活类型、group size、有没有 zero point、`g_idx`），部署者设置了 `--linear-backend` 时先把候选表过滤成只剩这个后端；`choose_mp_linear_kernel` 再沿 CUDA 的八个候选（按性能排好）依次检查：在 `VLLM_DISABLED_KERNELS` 里的跳过，`get_min_capability()` 高于当前 GPU 的跳过，调用 `can_implement(config)`，第一个返回真的被选中。在 H100 上，Llama-3-8B GPTQ 的 `qkv_proj` 先被 `CutlassW4A8LinearKernel` 拒绝（要求 FP8 激活），再被 `MacheteLinearKernel` 接受，选中后权重被重排成 Machete 的布局。全都不能做时，把每个候选的拒绝理由拼成一条消息抛 `ValueError`，不静默回退：CUDA 表里没有参考实现兜底。详见本系列[《多实现的选择与回退》](/multiple-implementations-selection-and-fallback.html)。
-[^q14]: 只在结构稳定且收益显著的地方。整层算子（vLLM 的 MoE 层：`FusedMoEFactory` 构造 `MoERunner`，经不透明的 `torch.ops.vllm.moe_forward` 调用）把路由、按专家重排、grouped GEMM、激活与合并放进一个算子，单点性能最好；代价是接口随模型变体膨胀（`FusedMoEFactory` 有 48 个参数），编译器看不见内部、无法和外部操作融合，每个后端都要实现整层或拆成可组合的段，模型结构一改就要加参数或新写变体。MoE 层在多个模型间结构一致、收益大，值得做，vLLM 也在内部把它拆成 PrepareAndFinalize 与 Experts 两段以避免组合爆炸；其他地方以原语和复合算子为主，复合算子由编译 pass 替换进图（如 `QKNormRoPEFusionPass`），Qwen3 加了 QK-Norm 也不需要重写任何算子。详见本系列[《多实现的选择与回退》](/multiple-implementations-selection-and-fallback.html)。
-[^q15]: 默认配置下不是 bug。vLLM 默认只承诺容忍度级的一致：`rms_norm` 的 CUDA kernel 按 token 数把线程上限定为 1024 或 256（hidden 4096、bf16 时实际是 512 或 256 个线程），Triton attention 在请求少、全是 decode 时把 KV 切成 16 段，cuBLAS 按形状选不选 split-K，同一个请求的同一行在不同 batch 里按不同顺序规约，末位不同；两个候选 token 的 logit 足够接近时，贪心解码的 argmax 会翻转，之后的输出全部分叉。vLLM 自己的测试 `test_logprobs_without_batch_invariance_should_fail` 要求默认模式下出现这种差异。打开 `VLLM_BATCH_INVARIANT=1` 后仍然不同，才是 bug。详见本系列[《数值契约与训推一致》](/numerical-contracts-and-train-inference-consistency.html)。
-[^q16]: vLLM v0.28.0 的源码注释认为 Hopper 与 Blackwell 上批相关差异的唯一来源是 split-K，所以那里不替换 `aten::mm` 一类入口，只把 `CUBLAS_WORKSPACE_CONFIG` 设成 `:16:8`（128 KiB）、`CUBLASLT_WORKSPACE_SIZE` 设成 1 KiB，并把 `allow_bf16_reduced_precision_reduction` 设成 `(False, False)` 关掉低精度规约与 split-K，cuBLASLt 选不了需要 workspace 的跨 CTA 规约算法；Ampere 一族上注释说不能只靠 cuBLASLt 保证，所以把 `mm`、`addmm`、`matmul`、`linear` 换成 Triton 的 persistent matmul。两种情况下都替换 `bmm`、`softmax`、`_softmax`、`_log_softmax`、`mean.dim`。另外，模型里的非量化线性层和 LM head 在批不变模式下不经过 ATen，在所有 CUDA 架构上都直接调用 Triton 的 persistent matmul，Hopper 上「只关 split-K」只适用于其余经 ATen 的矩阵乘。详见本系列[《数值契约与训推一致》](/numerical-contracts-and-train-inference-consistency.html)。
-[^q17]: 结果仍然正确，性能可能变差，几乎没有人会注意到。`get_config_file_name` 按（专家数、中间维度、GPU 型号、量化方式、块形状）拼出的文件名在 `VLLM_TUNED_CONFIG_FOLDER` 和包内 `configs/` 里都找不到时，`get_moe_configs` 打一条「Using default MoE config. Performance might be sub-optimal!」的警告（每台机器只打一次），`try_get_optimal_moe_config` 改用 `get_default_config` 按 M 和专家数的阈值算分块。没有指标、没有异常，发现靠读启动日志，或在这块卡上跑基准与别的卡对比；修复是在这块卡上跑 `benchmarks/kernels/benchmark_moe.py --tune`，把结果放进 `VLLM_TUNED_CONFIG_FOLDER` 或提交上游。更隐蔽的是反过来的情况：配置文件里没有 kernel 的版本，kernel 改了，旧配置照样被加载，连警告都没有。详见本系列[《调优配置与性能回归》](/tuning-configs-and-performance-regression.html)。
-[^q18]: 意味着两个引擎的 PyPI 元数据各写了一个 `==`（vLLM 0.28.0 是 `flashinfer-python==0.6.16.post3`，SGLang 0.5.19 是 `==0.6.18`），pip 无解，两者不能装进同一个 Python 环境；0.6.17、0.6.18 里的修复只有 SGLang 的用户拿到；FlashInfer 的 JIT 缓存路径带版本号，两边各编各的；FlashInfer 改了接口，vLLM 只探测能力、不查版本，要到下次改钉版本才发现，不兼容时可能静默换后端。三种接入方式：按 commit 从源码构建（vLLM 的 8 个 `external_projects`）适合引擎要改它的代码、要统一编译设置与架构列表、或上游没有可用发布的库，代价是构建时间、wheel 体积和 ABI 都由引擎承担；pip 钉版本适合接口稳定、自己发版并负责预编译的库，代价是只能跟上游节奏、一个环境只能一个版本；运行时接入（vLLM 的插件、SGLang 经 `kernels` 包从 Hugging Face Hub 下载 kernel）适合只有部分部署需要、引擎不想维护的实现，引擎不必发版，代价是兼容性交给部署者，出错时只表现为能力探测失败、静默回退。详见本系列[《依赖、构建与交付》](/dependencies-build-and-delivery.html)。
-[^q19]: 以 vLLM v0.28.0 的 IR 算子为准，依次是：一、Day-0：在模型代码里用 PyTorch 原语写出这个计算并跑通，它是语义定义和回退；二、契约：注册成带 schema 的算子，Fake 实现默认由参考实现充当，按需写容忍度例外，必须注册输入生成器，在 `IrOpPriorityConfig` 加字段；三、实验：手写 kernel 注册成 provider，`import` 时过 schema 逐字比对，测试里过注册矩阵（`test_rms_norm_registration` 里写死的每个平台能否使用的期望表）、与 `native` 的容忍度比对和 `opcheck`，这时只有显式写 `--ir-op-priority` 才会用上；四、默认：在目标硬件上用 `benchmarks/kernels/ir/` 下的基准证明更快（手动运行，不在 CI 里，由评审者判断），由 `.github/CODEOWNERS` 指派的维护者批准后写进平台的 `get_default_ir_op_priority`，这时才算进入稳定集合。v0.28.0 的 IR 算子只有 `rms_norm` 与 `fused_add_rms_norm`，attention 变体不走 IR 算子，而是作为 attention 后端接入，候选与能力声明写在后端类上，但关口的顺序相同。详见本系列[《算子的准入与生命周期》](/operator-admission-and-lifecycle.html)。
-[^q20]: FlashAttention 的分支装着 vLLM 持续要改的东西：上游没有的接口参数（DCP 用的 `cp_world_size`、attention sink 的 `s_aux`、选 FA2 / FA3 / FA4 的 `fa_version`）、自己的 CMake 构建与安装到 `vllm/vllm_flash_attn` 的包名、PyTorch stable ABI 绑定；vLLM v0.28.0 之前一年改了 32 次钉的提交，其中 3 次回滚，分支让它按自己的节奏发版和回滚，代价是与上游同步（分支独有 88 个非合并提交）。DeepGEMM 的 kernel vLLM 不改，钉上游 `nv_dev` 分支的一个提交即可；但钉上游也有代价：pybind11 绑定逼它按 Python 版本各构建一份、DeepGEMM 留在 ABI 审计白名单上、`deep_gemm.py` 要维护兼容层，`deepgemm.cmake` 的注释写明要解决只能等上游改或维护分支。SGLang 对 DeepGEMM 做了相反的选择，维护换成 TVM FFI 绑定的 `sgl-project/DeepGEMM` 分支。详见本系列[《算子在库之间的流动》](/operators-flowing-between-libraries.html)。
-[^q21]: 插件里有四类：PyTorch 侧的设备扩展（`PrivateUse1` 的运行时注册、ATen 算子的设备实现、CPU 回退、`torch.distributed` 进程组后端）；vLLM 的平台类（`PlatformEnum.OOT`、设备类型、分发键、worker、通信类，经 `vllm.platform_plugins` 组发现）；算子实现与默认选择（`import_ir_kernels` 里注册的 provider、`get_default_ir_op_priority` 给的默认优先级、`get_attn_backend_cls` 返回的 attention 后端、`register_oot` 替换的 `CustomOp`、`register_linear_kernel` 登记的低比特 kernel）；覆盖矩阵里的缺口与回退定义（哪些格子走参考实现、哪些报错）。其中 attention 没有可退的参考实现，插件不覆盖 `get_attn_backend_cls` 就直接报错。不该碰的：算子契约与参考实现（`vllm/ir/ops/`、容忍度表）、模型代码、调度器与 KV cache 管理、其他平台的优先级表。需要改模型代码才能跑起来，说明那个算子的选择层没有分出来。详见本系列[《多硬件生态的形态与兼容》](/multi-hardware-ecosystems-and-compatibility.html)。
+[^q5]: 不开编译时依次经过：模型层的 `RMSNorm`（一个 `CustomOp`，构造时 `dispatch_forward` 在 CUDA 上选定 `forward_cuda`）；`forward_cuda` 里的批不变检查，不开就调 `forward_native`；IR 算子 `ir.ops.rms_norm`（契约是 `vllm/ir/ops/layernorm.py` 的参考实现，注册为 `torch.ops.vllm_ir.rms_norm`），直接进 `IrOp._inner_call`；`IrOp.dispatch` 按优先级表 `["vllm_c", "native"]` 与 `supports_args` 选出 `vllm_c`；`vllm_c` provider 分配输出、调用 `torch.ops._C.rms_norm`，这里才第一次经过 PyTorch 的 Dispatcher，按 CUDA 键查到 `_C_stable_libtorch` 里注册的函数；最后启动 `layernorm_kernels.cu` 里的 CUDA kernel。开编译（默认）时，`CustomOp` 被关掉，`VllmIRLoweringPass` 用 Fake 张量调用 `dispatch` 选中 `native`，把节点替换成一串 PyTorch 原语，由 Inductor 融合生成 Triton kernel。详见本系列[《算子的运行与排障》](/operator-runtime-and-troubleshooting.html)。
+[^q6]: 第一步确认实际选中的 provider：`VLLM_LOGGING_LEVEL=DEBUG` 的日志里有装表结果和被跳过的 provider，开编译时看 lowering pass 的 `selected_impls`。第二步用两个开关做二分：`--ir-op-priority.rms_norm=native` 强制参考实现，问题消失说明出在被换掉的 provider；`--enforce-eager` 关掉编译，问题消失说明出在编译路径。第三步按症状定修在哪一层：进程起不来修交付或 provider 的签名，选错或回退修优先级配置或 `supports_args`，数值超出容忍度修 kernel，变慢先看是不是回退到了 `native` 或手写 kernel 挡住了融合。详见本系列[《算子的运行与排障》](/operator-runtime-and-troubleshooting.html)。
+[^q7]: 投影 GEMM 的算术强度 = $$1 / (\frac{1}{M} + \frac{1}{K} + \frac{1}{N})$$，M 远小于 K、N 时接近 M。batch 为 64 时，`down_proj`（$$K = 14336$$、$$N = 4096$$、bf16）是 62.7 FLOP/字节，五个投影都在 62 到 63 之间，远低于 H100 的拐点约 295，带宽受限；8192 个 token 的 prefill 是 2294，算力受限。两者能用同一个调用，是因为 vLLM 在 CUDA 上对未量化的线性层一律调用 `F.linear`，按形状挑 kernel 是 cuBLAS 内部的事。CUDA Graph 却要把 kernel、参数、地址和形状全部固定：纯 decode 的 batch 每个请求 1 个 token，按请求数补齐后能录整张图；含 prefill 的 batch 每个请求的 Q 长度每步不同，在 512 个 token 以内分段捕获，KV 写入与 attention 留在图外；超过最大捕获大小 512（如 8192 个 token 的 prefill）就不用图。详见本系列[《推理侧算子》](/inference-side-operators.html)。
+[^q8]: 输出预分配并作为可变参数传入（`silu_and_mul(Tensor! result, Tensor input) -> ()`），是为了让调用者决定输出放在哪，并让地址在 CUDA Graph 重放时不变；跨步的持久状态（`reshape_and_cache_flash` 原地写 `Tensor! key_cache`）是为了不重算已处理 token 的 K、V；低比特权重格式是为了在带宽受限的 decode 上少读字节，4 bit 权重把读权重的下限从约 4.48 ms 降到约 1.12 ms，代价是权重被重排成选中 kernel 自己的格式；采样是生成的最后一步，训练里没有，它的「对」按分布定义，FlashInfer 的实现只保证统计上等价，所以有显式 seed 的请求不走它；可被 CUDA Graph 捕获是为了省掉 decode 每步三百多次 kernel 启动的 CPU 开销，要求地址固定、补齐行无副作用、不做主机同步、通信缓冲区预先注册。详见本系列[《推理侧算子》](/inference-side-operators.html)。
+[^q9]: Llama 无 bias，Megatron-LM 用的是 `SwiGLUFunction`，它保存 `linear_fc1` 的输出，形状 [8192, 2 × 14336]，bf16 下一层 8192 × 28672 × 2 字节 = 448 MiB，32 层约 14 GiB。打开 `fp8_input_store`（`--activation-func-fp8-input-store`）后以 float8_e4m3fn 保存，224 MiB 一层，32 层省 7 GiB。代价：转换不带 scale，绝对值超过 448 的饱和、很小的值变成 0，反向用的输入带量化误差，梯度随之带误差（前向输出不受影响）；前向、反向各多一次转换，各读写 672 MiB，按 3.35 TB/s 约 0.21 ms；反向转回 bf16 时临时多出 448 MiB。作为对照，torchtitan 的逐元素写法不开重计算时存三个 [8192, 14336]，共 672 MiB。详见本系列[《训练侧算子》](/training-side-operators.html)。
+[^q10]: PyTorch 原生（torchtitan v0.3.0）几乎全部放在框架与编译器这一层：归一化是 ATen 的 `_fused_rms_norm`，投影是 `nn.Linear` 到 cuBLAS，attention 默认是 FlexAttention 经 `torch.compile` 生成的 Triton kernel，激活与损失是 ATen 算子，优化器是 PyTorch 的 fused AdamW。Megatron-LM + TE 把归一化加投影（`TELayerNormColumnParallelLinear`，两处 RMSNorm 都并进后面的线性层）、attention（`TEDotProductAttention`）放在 TE 这个独立领域库里；SwiGLU（`SwiGLUFunction`）与交叉熵（`fused_vocab_parallel_cross_entropy`）用自己的融合算子；优化器依次尝试 TE、Apex、PyTorch，退到最后一级时用 foreach 实现。两边的通信都是经 `torch.distributed` 调 NCCL。详见本系列[《训练侧算子》](/training-side-operators.html)。
+[^q11]: 契约统一、实现分离。共享的是契约与下层：同一套 schema 与数学语义（训练多出 209 条名字带 `backward` 的定义和 `derivatives.yaml` 的 688 条求导规则），用 PyTorch 原语写的参考实现，`F.linear` → cuBLAS 的 GEMM，FlashAttention 一族与 FlexAttention，NCCL。分叉的是 kernel，根源有两个：要不要反向，决定了契约形式（返回新张量还是预分配输出）、保存什么、融合和验收；M 多大、变不变，决定了屋顶模型上的位置（`gate_up` GEMM 训练时 2493、decode 时 62.9，拐点 295）、访存方式（分页 KV、decode 的 attention 靠 split-KV 补并行度）、CUDA Graph 的用法（训练录前向 + 反向一张图，推理按 51 个 token 数各录一张）和精度格式的取舍。组织上契约、参考实现与测试共用一套，kernel 按负载分组。详见本系列[《训练算子与推理算子的对比》](/training-vs-inference-operators.html)。
+[^q12]: 推理表（vLLM v0.28.0，H100，默认 `-O2`，TP=2）：投影的 cuBLAS、logits 汇集用的 all-gather（NCCL）属厂商库，由 NVIDIA 维护；attention 的 FlashAttention 分支（vLLM 组织维护、随 vLLM wheel 交付）、all-reduce 连同加残差和 RMSNorm 的 FlashInfer 融合 kernel、FlashInfer 的 top-k / top-p 采样属独立领域库；Inductor 生成的 RoPE 与 SiluAndMul 属框架与编译器（PyTorch）；KV 写入 `reshape_and_cache_flash` 属引擎专属（vLLM）。`--enforce-eager` 时 RoPE、RMSNorm、SiluAndMul 与 all-reduce 都换成 vLLM 自己的 kernel；TP=1 时没有 all-reduce，RMSNorm 由 Inductor 生成。训练表：torchtitan 的归一化、attention、激活、损失、优化器都在框架层，投影与通信在厂商层；Megatron-LM 的归一化加投影、attention、优化器前两级（TE、Apex）在领域库，SwiGLU 与 `fused_vocab_parallel_cross_entropy` 在引擎专属层，通信在厂商层。详见本系列[《算子库的分层与归属》](/operator-library-layering-and-ownership.html)。
+[^q13]: 写在算子契约这一层，由框架一方持有：schema、PyTorch 原生的参考实现、按数据类型的容忍度、来自真实模型的形状集合，再加指定的硬件、性能基线与退化阈值；kernel 团队交付的任何实现都在这份契约上由测试与回归体系自动验收，而不是写在某个 kernel 的实现细节里，因为那样无法对比、无法自动验收、换实现就丢。vLLM v0.28.0 的 `benchmark_rmsnorm.py` 已有三层实现的对比和 40 组形状，但缺硬件约定、阈值，也不进 CI，还不构成承诺。新模型先用 PyTorch 原生实现跑通作为正确性基准，再按收益逐层下沉，原生实现不删。详见本系列[《算子库的分层与归属》](/operator-library-layering-and-ownership.html)。
+[^q14]: 状态耦合：`reshape_and_cache_flash` 的八个参数里六个来自 vLLM 的私有结构（后端定义的 KV 布局、由调度器块号算出并用 -1 表示跳过的 `slot_mapping`、17 种取值的 `kv_cache_dtype`、`Attention` 层的 scale 缓冲区），DeepGEMM `fp8_gemm_nt` 的参数只有激活、权重、各自的 scale 和输出。跨框架复用：KV 写入只有 vLLM 用，DeepGEMM 被多个推理引擎复用（vLLM、SGLang 和 FlashInfer 的 MoE 专家并行后端都调用它）。算法收敛：vLLM 的 KV 存储类型从 v0.10.0 的 5 种变成 v0.28.0 的 17 种，FP8 块量化的契约固定为 1 × 128 激活分组、128 × 128 权重分块。硬件亲和：KV 写入是带宽受限的拷贝，DeepGEMM 按 `9.0a`、`10.0f`、`12.0f` 分别编译。发版节奏：KV 写入要跟着新 KV 格式随 vLLM 两周一版，FP8 GEMM 契约稳定，按提交钉上游即可。维护归属：KV 格式的不变量只有 vLLM 能测，DeepGEMM 由 DeepSeek 的仓库维护。所以前者是引擎专属，后者交给独立领域库；交出去的只是 kernel，分组检查、按模型排除、权重布局转换仍在 vLLM 里。详见本系列[《算子的放置判据》](/operator-placement-criteria.html)。
+[^q15]: 量化方法先把这一层装成 `MPLinearLayerConfig`（权重类型、激活类型、group size、有没有 zero point、`g_idx`），部署者设置了 `--linear-backend` 时先把候选表过滤成只剩这个后端；`choose_mp_linear_kernel` 再沿 CUDA 的八个候选（按性能排好）依次检查：在 `VLLM_DISABLED_KERNELS` 里的跳过，`get_min_capability()` 高于当前 GPU 的跳过，调用 `can_implement(config)`，第一个返回真的被选中。在 H100 上，Llama-3-8B GPTQ 的 `qkv_proj` 先被 `CutlassW4A8LinearKernel` 拒绝（要求 FP8 激活），再被 `MacheteLinearKernel` 接受，选中后权重被重排成 Machete 的布局。全都不能做时，把每个候选的拒绝理由拼成一条消息抛 `ValueError`，不静默回退：CUDA 表里没有参考实现兜底。详见本系列[《多实现的选择与回退》](/multiple-implementations-selection-and-fallback.html)。
+[^q16]: 只在结构稳定且收益显著的地方。整层算子（vLLM 的 MoE 层：`FusedMoEFactory` 构造 `MoERunner`，经不透明的 `torch.ops.vllm.moe_forward` 调用）把路由、按专家重排、grouped GEMM、激活与合并放进一个算子，单点性能最好；代价是接口随模型变体膨胀（`FusedMoEFactory` 有 48 个参数），编译器看不见内部、无法和外部操作融合，每个后端都要实现整层或拆成可组合的段，模型结构一改就要加参数或新写变体。MoE 层在多个模型间结构一致、收益大，值得做，vLLM 也在内部把它拆成 PrepareAndFinalize 与 Experts 两段以避免组合爆炸；其他地方以原语和复合算子为主，复合算子由编译 pass 替换进图（如 `QKNormRoPEFusionPass`），Qwen3 加了 QK-Norm 也不需要重写任何算子。详见本系列[《多实现的选择与回退》](/multiple-implementations-selection-and-fallback.html)。
+[^q17]: 默认配置下不是 bug。vLLM 默认只承诺容忍度级的一致：`rms_norm` 的 CUDA kernel 按 token 数把线程上限定为 1024 或 256（hidden 4096、bf16 时实际是 512 或 256 个线程），Triton attention 在请求少、全是 decode 时把 KV 切成 16 段，cuBLAS 按形状选不选 split-K，同一个请求的同一行在不同 batch 里按不同顺序规约，末位不同；两个候选 token 的 logit 足够接近时，贪心解码的 argmax 会翻转，之后的输出全部分叉。vLLM 自己的测试 `test_logprobs_without_batch_invariance_should_fail` 要求默认模式下出现这种差异。打开 `VLLM_BATCH_INVARIANT=1` 后仍然不同，才是 bug。详见本系列[《数值契约与训推一致》](/numerical-contracts-and-train-inference-consistency.html)。
+[^q18]: vLLM v0.28.0 的源码注释认为 Hopper 与 Blackwell 上批相关差异的唯一来源是 split-K，所以那里不替换 `aten::mm` 一类入口，只把 `CUBLAS_WORKSPACE_CONFIG` 设成 `:16:8`（128 KiB）、`CUBLASLT_WORKSPACE_SIZE` 设成 1 KiB，并把 `allow_bf16_reduced_precision_reduction` 设成 `(False, False)` 关掉低精度规约与 split-K，cuBLASLt 选不了需要 workspace 的跨 CTA 规约算法；Ampere 一族上注释说不能只靠 cuBLASLt 保证，所以把 `mm`、`addmm`、`matmul`、`linear` 换成 Triton 的 persistent matmul。两种情况下都替换 `bmm`、`softmax`、`_softmax`、`_log_softmax`、`mean.dim`。另外，模型里的非量化线性层和 LM head 在批不变模式下不经过 ATen，在所有 CUDA 架构上都直接调用 Triton 的 persistent matmul，Hopper 上「只关 split-K」只适用于其余经 ATen 的矩阵乘。详见本系列[《数值契约与训推一致》](/numerical-contracts-and-train-inference-consistency.html)。
+[^q19]: 结果仍然正确，性能可能变差，几乎没有人会注意到。`get_config_file_name` 按（专家数、中间维度、GPU 型号、量化方式、块形状）拼出的文件名在 `VLLM_TUNED_CONFIG_FOLDER` 和包内 `configs/` 里都找不到时，`get_moe_configs` 打一条「Using default MoE config. Performance might be sub-optimal!」的警告（每台机器只打一次），`try_get_optimal_moe_config` 改用 `get_default_config` 按 M 和专家数的阈值算分块。没有指标、没有异常，发现靠读启动日志，或在这块卡上跑基准与别的卡对比；修复是在这块卡上跑 `benchmarks/kernels/benchmark_moe.py --tune`，把结果放进 `VLLM_TUNED_CONFIG_FOLDER` 或提交上游。更隐蔽的是反过来的情况：配置文件里没有 kernel 的版本，kernel 改了，旧配置照样被加载，连警告都没有。详见本系列[《调优配置与性能回归》](/tuning-configs-and-performance-regression.html)。
+[^q20]: 意味着两个引擎的 PyPI 元数据各写了一个 `==`（vLLM 0.28.0 是 `flashinfer-python==0.6.16.post3`，SGLang 0.5.19 是 `==0.6.18`），pip 无解，两者不能装进同一个 Python 环境；0.6.17、0.6.18 里的修复只有 SGLang 的用户拿到；FlashInfer 的 JIT 缓存路径带版本号，两边各编各的；FlashInfer 改了接口，vLLM 只探测能力、不查版本，要到下次改钉版本才发现，不兼容时可能静默换后端。三种接入方式：按 commit 从源码构建（vLLM 的 8 个 `external_projects`）适合引擎要改它的代码、要统一编译设置与架构列表、或上游没有可用发布的库，代价是构建时间、wheel 体积和 ABI 都由引擎承担；pip 钉版本适合接口稳定、自己发版并负责预编译的库，代价是只能跟上游节奏、一个环境只能一个版本；运行时接入（vLLM 的插件、SGLang 经 `kernels` 包从 Hugging Face Hub 下载 kernel）适合只有部分部署需要、引擎不想维护的实现，引擎不必发版，代价是兼容性交给部署者，出错时只表现为能力探测失败、静默回退。详见本系列[《依赖、构建与交付》](/dependencies-build-and-delivery.html)。
+[^q21]: 以 vLLM v0.28.0 的 IR 算子为准，依次是：一、Day-0：在模型代码里用 PyTorch 原语写出这个计算并跑通，它是语义定义和回退；二、契约：注册成带 schema 的算子，Fake 实现默认由参考实现充当，按需写容忍度例外，必须注册输入生成器，在 `IrOpPriorityConfig` 加字段；三、实验：手写 kernel 注册成 provider，`import` 时过 schema 逐字比对，测试里过注册矩阵（`test_rms_norm_registration` 里写死的每个平台能否使用的期望表）、与 `native` 的容忍度比对和 `opcheck`，这时只有显式写 `--ir-op-priority` 才会用上；四、默认：在目标硬件上用 `benchmarks/kernels/ir/` 下的基准证明更快（手动运行，不在 CI 里，由评审者判断），由 `.github/CODEOWNERS` 指派的维护者批准后写进平台的 `get_default_ir_op_priority`，这时才算进入稳定集合。v0.28.0 的 IR 算子只有 `rms_norm` 与 `fused_add_rms_norm`，attention 变体不走 IR 算子，而是作为 attention 后端接入，候选与能力声明写在后端类上，但关口的顺序相同。详见本系列[《算子的准入与生命周期》](/operator-admission-and-lifecycle.html)。
+[^q22]: FlashAttention 的分支装着 vLLM 持续要改的东西：上游没有的接口参数（DCP 用的 `cp_world_size`、attention sink 的 `s_aux`、选 FA2 / FA3 / FA4 的 `fa_version`）、自己的 CMake 构建与安装到 `vllm/vllm_flash_attn` 的包名、PyTorch stable ABI 绑定；vLLM v0.28.0 之前一年改了 32 次钉的提交，其中 3 次回滚，分支让它按自己的节奏发版和回滚，代价是与上游同步（分支独有 88 个非合并提交）。DeepGEMM 的 kernel vLLM 不改，钉上游 `nv_dev` 分支的一个提交即可；但钉上游也有代价：pybind11 绑定逼它按 Python 版本各构建一份、DeepGEMM 留在 ABI 审计白名单上、`deep_gemm.py` 要维护兼容层，`deepgemm.cmake` 的注释写明要解决只能等上游改或维护分支。SGLang 对 DeepGEMM 做了相反的选择，维护换成 TVM FFI 绑定的 `sgl-project/DeepGEMM` 分支。详见本系列[《算子在库之间的流动》](/operators-flowing-between-libraries.html)。
+[^q23]: 插件里有四类：PyTorch 侧的设备扩展（`PrivateUse1` 的运行时注册、ATen 算子的设备实现、CPU 回退、`torch.distributed` 进程组后端）；vLLM 的平台类（`PlatformEnum.OOT`、设备类型、分发键、worker、通信类，经 `vllm.platform_plugins` 组发现）；算子实现与默认选择（`import_ir_kernels` 里注册的 provider、`get_default_ir_op_priority` 给的默认优先级、`get_attn_backend_cls` 返回的 attention 后端、`register_oot` 替换的 `CustomOp`、`register_linear_kernel` 登记的低比特 kernel）；覆盖矩阵里的缺口与回退定义（哪些格子走参考实现、哪些报错）。其中 attention 没有可退的参考实现，插件不覆盖 `get_attn_backend_cls` 就直接报错。不该碰的：算子契约与参考实现（`vllm/ir/ops/`、容忍度表）、模型代码、调度器与 KV cache 管理、其他平台的优先级表。需要改模型代码才能跑起来，说明那个算子的选择层没有分出来。详见本系列[《多硬件生态的形态与兼容》](/multi-hardware-ecosystems-and-compatibility.html)。

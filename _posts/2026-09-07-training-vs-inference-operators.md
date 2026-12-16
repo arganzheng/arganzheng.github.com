@@ -1,7 +1,7 @@
 ---
 layout: post
 series: operator-engineering
-title: "算子工程（05）：训练算子与推理算子的对比"
+title: "算子工程（06）：训练算子与推理算子的对比"
 subtitle: "Training vs Inference Operators: One Contract, Separate Implementations, and Shape as the Root of the Split"
 tags: [Operator, Kernel, PyTorch, vLLM, Megatron-LM, torchtitan, Roofline, AI-Infra]
 catalog: true
@@ -251,7 +251,7 @@ ops.def(
 
 源文件里这两行各是一行，这里按条件折了行，并把二阶求导那个分支的参数折成了 `(...)`。普通的 `loss.backward()` 走第二个分支 `_fused_rms_norm_backward`，它的参数里有 `input`、`result1`（就是 `rstd`）和 `weight`。PyTorch 的代码生成器读到这条规则，就让 `FusedRmsNormBackward0` 节点保存这三个张量。**一个张量要不要保存，是由求导规则引用了谁决定的**。
 
-用 [《一个算子的构成》](/anatomy-of-an-operator.html)那一行玩具数代进去：`x = [1, 2, 3, 4]`，平方的均值是 (1 + 4 + 9 + 16) / 4 = 7.5，`rstd = 1 / sqrt(7.5 + 1e−5) = 0.36515`。训练侧 `_fused_rms_norm` 返回两样：归一化结果和这一行的 `rstd = [0.36515]`，后者留到反向；推理侧 `fused_add_rms_norm` 也算出了 0.36515，存在共享内存变量 `s_variance` 里，kernel 结束就没了。
+用 [《一个算子从需求到交付》](/operator-from-requirement-to-delivery.html)那一行玩具数代进去：`x = [1, 2, 3, 4]`，平方的均值是 (1 + 4 + 9 + 16) / 4 = 7.5，`rstd = 1 / sqrt(7.5 + 1e−5) = 0.36515`。训练侧 `_fused_rms_norm` 返回两样：归一化结果和这一行的 `rstd = [0.36515]`，后者留到反向；推理侧 `fused_add_rms_norm` 也算出了 0.36515，存在共享内存变量 `s_variance` 里，kernel 结束就没了。
 
 真实形状下（H100，bf16，hidden 4096），两边启动的 kernel 和分配的内存：
 
@@ -508,7 +508,7 @@ PyTorch v2.14.0 的 `native_functions.yaml` 有 2585 条算子定义，其中名
 - 求导规则里，反向要用 `output` 和 `softmax_logsumexp`，所以训练调用时这两个张量会被保存；反向的签名里没有 `block_table`，分页 KV 只在前向有意义；
 - `torch.nn.attention.varlen.varlen_attn` 包的就是这个算子：torchtitan 的 `varlen` attention 后端调用它训练，它也接受 `block_table` 做推理。
 
-推理引擎自己定义的算子，参考语义同样用 PyTorch 原语写：vLLM IR 的 `rms_norm` 参考实现是转 float32、`pow`、`mean`、`rsqrt`、乘 weight 这几个原语（[《一个算子的构成》](/anatomy-of-an-operator.html)），vLLM 的 `SiluAndMul.forward_native` 和 Megatron 的 `swiglu` 是同样两个原语。**两边的「算什么」最终都落在同一套 PyTorch 原语上**。
+推理引擎自己定义的算子，参考语义同样用 PyTorch 原语写：vLLM IR 的 `rms_norm` 参考实现是转 float32、`pow`、`mean`、`rsqrt`、乘 weight 这几个原语（[《一个算子从需求到交付》](/operator-from-requirement-to-delivery.html)），vLLM 的 `SiluAndMul.forward_native` 和 Megatron 的 `swiglu` 是同样两个原语。**两边的「算什么」最终都落在同一套 PyTorch 原语上**。
 
 拿 RMSNorm 看同一套定义被两边各用掉哪一部分：
 
@@ -528,7 +528,7 @@ flowchart TB
 **说明**：
 
 - 推理用到的每一条定义，训练也都用到；训练多用的只有反向定义和求导规则；
-- 推理侧的 `rms_norm` 不走 `_fused_rms_norm`，而是由 vLLM IR 用原语重写了一遍参考语义（[《一个算子的构成》](/anatomy-of-an-operator.html)）。两份写法用的是同一套原语，所以能互相比对：第七章第 2 节就拿它们比出了舍入差。
+- 推理侧的 `rms_norm` 不走 `_fused_rms_norm`，而是由 vLLM IR 用原语重写了一遍参考语义（[《一个算子从需求到交付》](/operator-from-requirement-to-delivery.html)）。两份写法用的是同一套原语，所以能互相比对：第七章第 2 节就拿它们比出了舍入差。
 
 ### 2. PyTorch 原语与编译器
 
@@ -944,7 +944,7 @@ flowchart LR
 
 两边都会把归一化的输出直接写成 FP8 交给下一个 GEMM：TE 的 `rmsnorm_fwd` 接受一个 `output_quantizer`，scale 来自 delayed scaling 的历史；vLLM 的 `rms_norm_static_fp8_quant` 用离线定好的静态 scale。**想法相同，scale 从哪来不同**。
 
-验收也随之不同。推理算子只要前向在容忍度之内（vLLM IR 的 `test_impls` 与参考实现自动比对，[《一个算子的构成》](/anatomy-of-an-operator.html)），采样算子按分布验收；训练算子还要验梯度（PyTorch 的 [OpInfo](# "tip: PyTorch 测试框架里对每个算子的描述：样例输入、支持的数据类型、对应的参考实现，测试据此自动生成。") 测试与 [gradcheck](# "tip: 用有限差分数值地求梯度，与 autograd 算出的梯度比对。")），最终要看收敛曲线。`swiglu_back` 写错一个符号，前向测试全过，只有梯度错。照着 Megatron 的 `SwiGLUFunction` 写一个反向，故意把后一半梯度的符号写反：
+验收也随之不同。推理算子只要前向在容忍度之内（vLLM IR 的 `test_impls` 与参考实现自动比对，[《一个算子从需求到交付》](/operator-from-requirement-to-delivery.html)），采样算子按分布验收；训练算子还要验梯度（PyTorch 的 [OpInfo](# "tip: PyTorch 测试框架里对每个算子的描述：样例输入、支持的数据类型、对应的参考实现，测试据此自动生成。") 测试与 [gradcheck](# "tip: 用有限差分数值地求梯度，与 autograd 算出的梯度比对。")），最终要看收敛曲线。`swiglu_back` 写错一个符号，前向测试全过，只有梯度错。照着 Megatron 的 `SwiGLUFunction` 写一个反向，故意把后一半梯度的符号写反：
 
 ```python title="反向写错一个符号：前向比对通过，gradcheck 不通过"
 import torch
@@ -1073,7 +1073,7 @@ Table: 训练与推理算子的三种组织方式
 - PyTorch 的 `_fused_rms_norm` CUDA kernel 在 float32 里算完 `weight × (rstd × x)` 才转回 bf16，舍入一次；
 - vLLM IR 的参考实现先把归一化结果转回 weight 的类型，再在 bf16 里乘 weight，舍入两次。
 
-拿[《一个算子的构成》](/anatomy-of-an-operator.html)那行玩具数代进去（`x = [1, 2, 3, 4]`，`weight = [1, 0.5, 1.703125, 1]`，bf16）：第三个元素 `x × rstd = 3 × 0.36515 = 1.09545`。PyTorch 的 kernel 在 float32 里接着乘 weight，1.09545 × 1.703125 = 1.86568，一次舍入成 bf16 得 1.8671875；vLLM IR 的参考实现先把 1.09545 舍成 bf16（1.09375），再乘 weight 得 1.86279，又舍一次得 1.859375。两者差 bf16 的一格（0.0078125），vLLM IR 对 bf16 的默认容忍度在这个值附近允许上下各 3 格。
+拿[《一个算子从需求到交付》](/operator-from-requirement-to-delivery.html)那行玩具数代进去（`x = [1, 2, 3, 4]`，`weight = [1, 0.5, 1.703125, 1]`，bf16）：第三个元素 `x × rstd = 3 × 0.36515 = 1.09545`。PyTorch 的 kernel 在 float32 里接着乘 weight，1.09545 × 1.703125 = 1.86568，一次舍入成 bf16 得 1.8671875；vLLM IR 的参考实现先把 1.09545 舍成 bf16（1.09375），再乘 weight 得 1.86279，又舍一次得 1.859375。两者差 bf16 的一格（0.0078125），vLLM IR 对 bf16 的默认容忍度在这个值附近允许上下各 3 格。
 
 两者都在各自的容忍度之内，但逐位不同。一层差一点，32 层、几千个 token 累积下来，同一份权重在训练框架和推理引擎里算出的 logprob 就会不同。RL 后训练用推理引擎生成、用训练框架计算梯度，这个差直接进了重要性权重（[《RL 后训练基础设施（07）：异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)）。这个差什么时候算 bug、怎样用批不变模式和统一的容忍度管住它，是[《数值契约与训推一致》](/numerical-contracts-and-train-inference-consistency.html)的内容。
 

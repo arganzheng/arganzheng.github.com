@@ -1,7 +1,7 @@
 ---
 layout: slides
 title: "算子工程：从一个 kernel 到算子库生态"
-subtitle: "系列精华 · 十四篇正文每篇一页：一份契约、多个实现、一层选择，再加正确、性能、交付三套持续的保证"
+subtitle: "系列精华 · 十五篇正文每篇一页：一份契约、多个实现、一层选择，再加正确、性能、交付三套持续的保证"
 permalink: /slides/operator-engineering.html
 series: operator-engineering
 date: 2026-09-16 23:30:00 +0800
@@ -39,34 +39,34 @@ transition: slide
 flowchart LR
     subgraph P1["一、单个算子"]
         direction TB
-        N01["01 构成"] --> N02["02 实现路线"]
+        N01["01 需求到交付"] --> N02["02 实现路线"] --> N02R["03 运行与排障"]
     end
     subgraph P2["二、两类负载"]
         direction TB
-        N03["03 推理侧"] --> N05["05 训推对比"]
-        N04["04 训练侧"] --> N05
+        N03["04 推理侧"] --> N05["06 训推对比"]
+        N04["05 训练侧"] --> N05
     end
     subgraph P3["三、算子治理"]
         direction TB
-        N06["06 分层 · 07 放置"] --> N08["08 选择与回退"] --> N09["09 · 10 · 11<br/>正确、性能、交付"] --> N12["12 准入与生命周期"]
+        N06["07 分层 · 08 放置"] --> N08["09 选择与回退"] --> N09["10 · 11 · 12<br/>正确、性能、交付"] --> N12["13 准入与生命周期"]
     end
     subgraph P4["四、生态"]
         direction TB
-        N13["13 库之间的流动"] --> N14["14 多硬件生态"]
+        N13["14 库之间的流动"] --> N14["15 多硬件生态"]
     end
     P1 --> P2 --> P3 --> P4
     classDef one fill:#f5f5f5,stroke:#616161;
     classDef two fill:#e3f2fd,stroke:#1565c0;
     classDef gov fill:#fff8e1,stroke:#f9a825;
     classDef eco fill:#e8f5e9,stroke:#2e7d32;
-    class N01,N02 one;
+    class N01,N02,N02R one;
     class N03,N04,N05 two;
     class N06,N08,N09,N12 gov;
     class N13,N14 eco;
 ```
 
 <aside class="notes" markdown="1">
-09《数值契约与训推一致》、10《调优配置与性能回归》、11《依赖、构建与交付》是同一处多实现的三类持续保证（正确、性能、交付），并列后汇入 12。
+10《数值契约与训推一致》、11《调优配置与性能回归》、12《依赖、构建与交付》是同一处多实现的三类持续保证（正确、性能、交付），并列后汇入 13。
 第一部分建立词汇（契约、实现、注册、分发、参考语义、容忍度，四条实现路线）；第二部分建立事实（锚点场景里每个算子的真实来源与契约）；第三部分是重心：放在哪、归谁、多个实现怎样共存，正确、性能、交付三类持续保证分开讲（由不同的人负责、按不同节奏变化），准入与生命周期把关口串起来；第四部分看库与库、硬件与硬件之间。
 </aside>
 
@@ -94,15 +94,16 @@ flowchart LR
 
 ---
 
-## 01 · 一个算子的构成
+## 01 · 一个算子从需求到交付
 
-**签名属于契约，错在注册时；参数不支持属于选择，静默回退**
+**四步各交一样：契约、实现、测试、交付；签名错在注册时报错**
 
 ![vLLM v0.28.0 中 rms_norm 的 IrOp 对象与四个 IrOpImpl](/img/in-post/anatomy-of-an-operator-irop-rms-norm.svg){: style="max-height: 470px"}
 
 <aside class="notes" markdown="1">
-原文 /anatomy-of-an-operator.html。
-六样：契约、实现、选择、与编译器的接口、测试、交付；kernel 只是「实现」里的一项。
+原文 /operator-from-requirement-to-delivery.html。
+开发分四步：设计契约、写实现并注册、测试、交付；kernel 只是「写实现」一步里的一部分。选择和与编译器的接口在运行时起作用，由 vLLM IR 统一提供，放在 03 讲。
+一个新 provider 依次过四关：注册（签名不符抛 `ValueError`）、装表（`supported` 为假被去掉）、选择（`supports_args` 为假轮到下一个）、测试；后三关里只有测试会报错。
 契约 = 名字、schema、可执行的参考语义（在 fp32 里算平方均值的那段 Python）、按数据类型的容忍度；参考实现同时是语义定义、`native` provider 和 Fake 实现。
 多一个 `block_size: int = 256` 的 provider：`import` 时 `infer_schema` 逐字比对，抛 `ValueError`，错误信息打印两份 schema。
 `native_functions.yaml` 2585 个 schema 条目。
@@ -115,7 +116,7 @@ flowchart LR
 ![rms_norm 参考实现在一行 4 个数上的逐步结果](/img/in-post/anatomy-of-an-operator-rms-norm-toy.svg){: style="max-height: 470px"}
 
 <aside class="notes" markdown="1">
-原文 /anatomy-of-an-operator.html 二.2。这七行就是 vLLM 的参考实现，也就是契约里的语义。x = [1, 2, 3, 4]、weight = [1, 0.5, 1.7, 1]（bf16 存成 1.703125）。唯一的规约是求平方均值 7.5，在 fp32 里做：bf16 逐个累加 4096 个 1 会停在 256。参考实现先舍入成 bf16 再乘 weight，第三个元素得 1.859375。
+原文 /operator-from-requirement-to-delivery.html 二.2，参考实现在三.1。这七行就是 vLLM 的参考实现，也就是契约里的语义。x = [1, 2, 3, 4]、weight = [1, 0.5, 1.7, 1]（bf16 存成 1.703125）。唯一的规约是求平方均值 7.5，在 fp32 里做：bf16 逐个累加 4096 个 1 会停在 256。参考实现先舍入成 bf16 再乘 weight，第三个元素得 1.859375。
 </aside>
 
 <!-- v -->
@@ -129,44 +130,7 @@ flowchart LR
 - bf16 默认 atol 1e-3、rtol 1.6e-2：允许 ±0.03075，上下各 3 格
 
 <aside class="notes" markdown="1">
-原文 /anatomy-of-an-operator.html 二.3，容忍度全表在八.1。两个都对的实现因为舍入顺序不同差一格，容忍度按数据类型给，就是在规定允许差几个最低位。`test_impls` 对每个 `supported` 为真的 provider（`native` 除外，它是基准）按 3 种 dtype × 6 种 token 数 × 5 种隐藏维度 × 2 种 epsilon = 180 组参数化，`supports_args` 不接的组合跳过，其余做四项比对；`opcheck` 是另一个用例。界随基准值变：第三个元素换成 1.890625（差 4 格）就不过。
-</aside>
-
-<!-- v -->
-
-### 一次 RMSNorm 调用经过什么（不开编译）
-
-- 模型层 `RMSNorm`（`CustomOp`，构造时选定 `forward_cuda`）
-- 批不变：结果不随拼批或批内位置改变；不开就调 `forward_native` → IR 算子 `ir.ops.rms_norm`
-- `IrOp.dispatch` 按优先级表 `["vllm_c", "native"]` 和 `supports_args` 选出 `vllm_c`
-- `torch.ops._C.rms_norm`：这里才第一次经过 PyTorch 的 Dispatcher
-- 开编译（默认）：`CustomOp` 关掉，`VllmIRLoweringPass` 用 Fake 张量调同一个 `dispatch`，选中 `native`
-{: .fragments}
-
-<aside class="notes" markdown="1">
-原文 /anatomy-of-an-operator.html 三.1、六.1。不开编译时这次调用上有四个选择点：`CustomOp` 选方法、批不变开关、`IrOp.dispatch`、PyTorch Dispatcher，按可配置策略选的只有 `IrOp.dispatch`。首层先保存未归一化输入为 residual；之后融合归一化返回两路，残差和走旁路，归一化结果送进 attention 或 MLP。构造时由 `dispatch_forward` 显式映射平台入口，外部平台走 `forward_oot`。Dynamo 捕获 FX 图；vLLM 的 lowering 挂在 Inductor 后端的 post-grad hook，Triton 再编译目标代码。
-
-`supported` 管平台、注册时算一次；`supports_args` 管参数、每次选择时求值，编译期只有 Fake 张量，读不到数值。装表时过滤掉平台不支持的，表尾必有一个什么都接的实现，所以选择不会落空。优先级表和 provider 源文件的哈希都进编译缓存键。
-</aside>
-
-<!-- v -->
-
-### 调用两次：每次都选 vs 编译期选一次
-
-![同一行 RMSNorm 调用两次：不开编译与开编译经过的站](/img/in-post/anatomy-of-an-operator-dispatch-steps.svg){: style="max-height: 460px"}
-
-<aside class="notes" markdown="1">
-原文 /anatomy-of-an-operator.html 三.3，原文里这张图可以逐步播放。不开编译：构造时 `dispatch_forward` 选定 `forward_cuda`，之后每次调用都走五站：批不变检查、`_inner_call`、`IrOp.dispatch` 按 `["vllm_c", "native"]` 选中 `vllm_c`、`torch.ops._C.rms_norm` 在 Dispatcher 按 CUDA 键查表、CUDA kernel。开编译：编译期 `VllmIRLoweringPass` 用 Fake 张量调用一次 `IrOp.dispatch`，优先级表 `["native"]`，替换成原语、Inductor 融合成 Triton kernel；之后每次调用只启动这个 kernel。
-</aside>
-
-<!-- v -->
-
-### 优先级表：合并只追加，装表遇到 native 就截断
-
-![rms_norm 的优先级表从合并到装表（H100，不开编译，部署者写了 oink,native）](/img/in-post/anatomy-of-an-operator-priority-merge.svg){: style="max-height: 470px"}
-
-<aside class="notes" markdown="1">
-原文 /anatomy-of-an-operator.html 六.2。部署者写 `oink, native`，平台默认 `vllm_c, native` 只追加没出现的 `vllm_c`；装表时 `oink` 在 H100 上 `supported` 为假被去掉，`native` 接受任何参数，放入后截断，`vllm_c` 不再看。结果只剩 `native`：写在第二位的 `native` 等于关掉了 `vllm_c`。
+原文 /operator-from-requirement-to-delivery.html 二.3，判定和容忍度全表在三.2，测试在五.1。两个都对的实现因为舍入顺序不同差一格，容忍度按数据类型给，就是在规定允许差几个最低位。`test_impls` 对每个 `supported` 为真的 provider（`native` 除外，它是基准）按 3 种 dtype × 6 种 token 数 × 5 种隐藏维度 × 2 种 epsilon = 180 组参数化，`supports_args` 不接的组合跳过，其余做四项比对；`opcheck` 是另一个用例。界随基准值变：第三个元素换成 1.890625（差 4 格）就不过。
 </aside>
 
 <!-- v -->
@@ -174,8 +138,10 @@ flowchart LR
 ### 常见误区
 
 - 「算子 = kernel」——没有契约就没法判断新实现对不对
-- 「DispatchKey 能选出最快的实现」——它只按张量身份选，一个键上只挂一个实现
 - 「provider 多一个参数，调用时才出错」——`import` 时就抛 `ValueError`
+- 「放宽容忍度让测试通过」——放宽是改契约，要写在契约文件里并写明原因
+
+---
 
 ---
 
@@ -204,7 +170,7 @@ Inductor 对非 Triton 的外部节点一律不融。例外：块量化 FP8 权�
 ![加残差、RMSNorm、静态 FP8 量化在一行 4 个数上的逐步结果](/img/in-post/operator-implementation-routes-toy-three-steps.svg){: style="max-height: 470px"}
 
 <aside class="notes" markdown="1">
-原文 /operator-implementation-routes.html 第二章开头。沿用[《一个算子的构成》](/anatomy-of-an-operator.html)的玩具数：x = [0, 1, 2, 3]，residual = [1, 1, 1, 1]，weight = [1, 0.5, 1.7, 1]，静态 scale 0.004。和 [1, 2, 3, 4] 同时作为新 residual 交出；均值 7.5，系数 0.36515；乘 250 后第三个数 464.8 超过 448 被截断；FP8 结果 [88, 88, 448, 352]。e4m3 在 64 到 128 间隔 8，256 到 448 间隔 32。手写融合 kernel 的中间值是 1.86719（参考实现 1.85938，差 bf16 一格），FP8 结果相同。
+原文 /operator-implementation-routes.html 第二章开头。沿用[《一个算子从需求到交付》](/operator-from-requirement-to-delivery.html)的玩具数：x = [0, 1, 2, 3]，residual = [1, 1, 1, 1]，weight = [1, 0.5, 1.7, 1]，静态 scale 0.004。和 [1, 2, 3, 4] 同时作为新 residual 交出；均值 7.5，系数 0.36515；乘 250 后第三个数 464.8 超过 448 被截断；FP8 结果 [88, 88, 448, 352]。e4m3 在 64 到 128 间隔 8，256 到 448 间隔 32。手写融合 kernel 的中间值是 1.86719（参考实现 1.85938，差 bf16 一格），FP8 结果相同。
 </aside>
 
 <!-- v -->
@@ -261,7 +227,71 @@ H100 单卡 bf16 默认一个 pass 都不开，两卡只多开 `AllReduceFusionP
 
 ---
 
-## 03 · 推理侧算子
+## 03 · 算子的运行与排障
+
+**排障先确认选中了谁，再用两个开关做二分**
+
+| 症状 | 先看什么 | 修在哪一层 |
+|---|---|---|
+| 进程起不来 | `ImportError`、并排两份 schema 的 `ValueError` | 交付、provider 的签名 |
+| 选错或悄悄回退 | debug 日志里的装表结果与 `Skipping provider` | 优先级配置、`supports_args` |
+| 数值对不上 | 差是否超出 atol + rtol × 基准值 | 超出才修 kernel |
+| 变慢 | 是否回退到 `native`、是否挡住融合 | 配置 |
+
+<aside class="notes" markdown="1">
+原文 /operator-runtime-and-troubleshooting.html。
+不开编译时每次调用都选，开编译时在编译时选一次，之后只运行编译好的 kernel。
+四个定位手段：`VLLM_LOGGING_LEVEL=DEBUG`（装表结果、被跳过的 provider、编译时各算子选中几次）；lowering pass 的 `selected_impls`；`--ir-op-priority.rms_norm=native` 强制参考实现；`--enforce-eager` 关掉编译。后两个是二分：改成 `native` 问题消失，出在被换掉的 provider；关编译问题消失，出在编译路径。
+回退不报错：provider 不在表里、被 `native` 截断、`supports_args` 拒绝，都只能从日志里看出来。
+</aside>
+
+<!-- v -->
+
+### 一次 RMSNorm 调用经过什么（不开编译）
+
+- 模型层 `RMSNorm`（`CustomOp`，构造时选定 `forward_cuda`）
+- 批不变：结果不随拼批或批内位置改变；不开就调 `forward_native` → IR 算子 `ir.ops.rms_norm`
+- `IrOp.dispatch` 按优先级表 `["vllm_c", "native"]` 和 `supports_args` 选出 `vllm_c`
+- `torch.ops._C.rms_norm`：这里才第一次经过 PyTorch 的 Dispatcher
+- 开编译（默认）：`CustomOp` 关掉，`VllmIRLoweringPass` 用 Fake 张量调同一个 `dispatch`，选中 `native`
+{: .fragments}
+
+<aside class="notes" markdown="1">
+原文 /operator-runtime-and-troubleshooting.html 二.1、三.1。不开编译时这次调用上有四个选择点：`CustomOp` 选方法、批不变开关、`IrOp.dispatch`、PyTorch Dispatcher，按可配置策略选的只有 `IrOp.dispatch`。首层先保存未归一化输入为 residual；之后融合归一化返回两路，残差和走旁路，归一化结果送进 attention 或 MLP。构造时由 `dispatch_forward` 显式映射平台入口，外部平台走 `forward_oot`。Dynamo 捕获 FX 图；vLLM 的 lowering 挂在 Inductor 后端的 post-grad hook，Triton 再编译目标代码。
+
+`supported` 管平台、注册时算一次；`supports_args` 管参数、每次选择时求值，编译期只有 Fake 张量，读不到数值。装表时过滤掉平台不支持的，表尾必有一个什么都接的实现，所以选择不会落空。优先级表和 provider 源文件的哈希都进编译缓存键。
+</aside>
+
+<!-- v -->
+
+### 调用两次：每次都选 vs 编译期选一次
+
+![同一行 RMSNorm 调用两次：不开编译与开编译经过的站](/img/in-post/anatomy-of-an-operator-dispatch-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文 /operator-runtime-and-troubleshooting.html 二.3，原文里这张图可以逐步播放。不开编译：构造时 `dispatch_forward` 选定 `forward_cuda`，之后每次调用都走五站：批不变检查、`_inner_call`、`IrOp.dispatch` 按 `["vllm_c", "native"]` 选中 `vllm_c`、`torch.ops._C.rms_norm` 在 Dispatcher 按 CUDA 键查表、CUDA kernel。开编译：编译期 `VllmIRLoweringPass` 用 Fake 张量调用一次 `IrOp.dispatch`，优先级表 `["native"]`，替换成原语、Inductor 融合成 Triton kernel；之后每次调用只启动这个 kernel。
+</aside>
+
+<!-- v -->
+
+### 优先级表：合并只追加，装表遇到 native 就截断
+
+![rms_norm 的优先级表从合并到装表（H100，不开编译，部署者写了 oink,native）](/img/in-post/anatomy-of-an-operator-priority-merge.svg){: style="max-height: 470px"}
+
+<aside class="notes" markdown="1">
+原文 /operator-runtime-and-troubleshooting.html 三.2。部署者写 `oink, native`，平台默认 `vllm_c, native` 只追加没出现的 `vllm_c`；装表时 `oink` 在 H100 上 `supported` 为假被去掉，`native` 接受任何参数，放入后截断，`vllm_c` 不再看。结果只剩 `native`：写在第二位的 `native` 等于关掉了 `vllm_c`。
+</aside>
+
+<!-- v -->
+
+### 常见误区
+
+- 「DispatchKey 能选出最快的实现」——它只按张量身份选，一个键上只挂一个实现
+- 「provider 注册上了就会被用到」——不在表里、被 `native` 截断、参数不接，都不报错
+
+---
+
+## 04 · 推理侧算子
 
 **prefill 与 decode 用同一批 kernel，差在形状**
 
@@ -359,7 +389,7 @@ decode 还要读 KV：64 个请求各 2048 token 时 17.2 GB，下限 9.61 ms；
 
 ---
 
-## 04 · 训练侧算子
+## 05 · 训练侧算子
 
 **训练算子多出来的都是状态：保存的张量、RNG、矩、FP8 scale**
 
@@ -476,7 +506,7 @@ TE v2.18 加载 delayed scaling 的 `_extra_state` 默认拒绝（pickle），�
 
 ---
 
-## 05 · 训练算子与推理算子的对比
+## 06 · 训练算子与推理算子的对比
 
 **契约统一、实现分离：分叉的根源是要不要反向、M 多大**
 
@@ -539,7 +569,7 @@ decode 攒到 256 仍是 238.9，带宽受限；4 bit 权重把交叉点降到�
 
 ---
 
-## 06 · 算子库的分层与归属
+## 07 · 算子库的分层与归属
 
 **四层按作用范围分，与工具链正交；承诺签在算子契约这一层**
 
@@ -631,7 +661,7 @@ pynccl 直接签 C ABI：18 个 ctypes 声明由 vLLM 自己维护，必需符�
 
 ---
 
-## 07 · 算子的放置判据
+## 08 · 算子的放置判据
 
 **六条判据，状态耦合优先：读状态的 kernel 交出去，翻译层留下**
 
@@ -714,7 +744,7 @@ FP8 块量化线性层的选择分两次：启动时按 8 项候选表挑类（H
 
 ---
 
-## 08 · 多实现的选择与回退
+## 09 · 多实现的选择与回退
 
 **四套选择机制并存，决定时间点随耦合程度；没有一套满足全部四条件**
 
@@ -795,7 +825,7 @@ IR 优先级表满足前三条，attention 后端可观测性最好。显式指�
 
 ---
 
-## 09 · 数值契约与训推一致
+## 10 · 数值契约与训推一致
 
 **根源是浮点加法不满足结合律：换一种分段求和，结果就不同**
 
@@ -918,7 +948,7 @@ dense 模型训推之间逐 token logprob 差在 1e-4 到 1e-3；FP8 权重在�
 
 ---
 
-## 10 · 调优配置与性能回归
+## 11 · 调优配置与性能回归
 
 **调优配置是 kernel 的一部分却分开存放：缺了只打一条警告**
 
@@ -989,7 +1019,7 @@ dense 模型训推之间逐 token logprob 差在 1e-4 到 1e-3；FP8 权重在�
 
 ---
 
-## 11 · 依赖、构建与交付
+## 12 · 依赖、构建与交付
 
 **三类交付物、三种接入方式、三层 ABI；JIT 与 AOT 不是二选一**
 
@@ -1094,7 +1124,7 @@ CUDA 12.9 版本 wheel 在 B300（10.3）上：Blackwell 专用 kernel 只有 `1
 
 ---
 
-## 12 · 算子的准入与生命周期
+## 13 · 算子的准入与生命周期
 
 **正确性由 CI 签字，进默认靠基准和人；删除沿引用链倒着拆**
 
@@ -1152,7 +1182,7 @@ PyTorch `torch.cholesky`：v1.9 起警告里写好替换写法（`torch.linalg.c
 
 ---
 
-## 13 · 算子在库之间的流动
+## 14 · 算子在库之间的流动
 
 **下沉三步：库里有、引擎切过去、引擎删掉自己的**
 
@@ -1252,7 +1282,7 @@ Table: 迁移五步（判断何时迁之后）
 
 ---
 
-## 14 · 多硬件生态的形态与兼容
+## 15 · 多硬件生态的形态与兼容
 
 **一份契约 + 开放的登记簿 + 平台给的默认选择；attention 必须由平台提供**
 
@@ -1340,17 +1370,17 @@ mycard：`TORCH_LIBRARY(_mycard)` 定义与 `_C.rms_norm` 同样的 schema，`TO
 
 | 篇 | 看到的那一面 |
 |---|---|
-| 01 · 02 | 四个 provider；不开编译 8 个 kernel / 36 B 对 1 个 / 4 B，开编译融合 7 B |
-| 04 · 05 | 训练多返回 32 KiB `rstd`；PyTorch 舍入一次，vLLM 参考实现舍入两次 |
-| 06 · 07 | TP=2：pass 启用且编译区间上界未超限，匹配点走 FlashInfer；未融合由 Inductor 生成，eager 走 vLLM |
-| 09 · 12 | float16 放宽到 atol 1e-2；融合变体被 Inductor 取代但还不能删 |
-| 13 · 14 | 融合 all-reduce + RMSNorm 215 天；ROCm `aiter, native`，新卡只剩 `native` |
+| 01 · 02 · 03 | 四个 provider；不开编译 8 个 kernel / 36 B 对 1 个 / 4 B，开编译融合 7 B |
+| 05 · 06 | 训练多返回 32 KiB `rstd`；PyTorch 舍入一次，vLLM 参考实现舍入两次 |
+| 07 · 08 | TP=2：pass 启用且编译区间上界未超限，匹配点走 FlashInfer；未融合由 Inductor 生成，eager 走 vLLM |
+| 10 · 13 | float16 放宽到 atol 1e-2；融合变体被 Inductor 取代但还不能删 |
+| 14 · 15 | 融合 all-reduce + RMSNorm 215 天；ROCm `aiter, native`，新卡只剩 `native` |
 
 **契约只写一份：它才能在 Inductor、FlashInfer、AITER、新卡之间换来换去而结果可比**
 
 <aside class="notes" markdown="1">
-系列总结「RMSNorm 线」。同一个 RMSNorm 在十四篇里没有换过契约，换的是实现、选择、层和版本。
-线程数随 token 数在 1024、256 之间换（09）；torchtitan 换 `nn.RMSNorm` 约 1.1%（13）。
+系列总结「RMSNorm 线」。同一个 RMSNorm 在十五篇里没有换过契约，换的是实现、选择、层和版本。
+线程数随 token 数在 1024、256 之间换（10）；torchtitan 换 `nn.RMSNorm` 约 1.1%（14）。
 </aside>
 
 ---

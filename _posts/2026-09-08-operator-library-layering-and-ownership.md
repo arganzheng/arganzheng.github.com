@@ -1,7 +1,7 @@
 ---
 layout: post
 series: operator-engineering
-title: "算子工程（06）：算子库的分层与归属"
+title: "算子工程（07）：算子库的分层与归属"
 subtitle: "Layering and Ownership of Operator Libraries: Vendor, Domain, Framework and Engine"
 tags: [Operator, Kernel, PyTorch, vLLM, SGLang, FlashInfer, Architecture, AI-Infra]
 catalog: true
@@ -288,7 +288,7 @@ Table: 一步 decode 的算子来源：三种配置（vLLM v0.28.0，H100，Llam
 
 ### 2. 同一个 RMSNorm 落在三层
 
-表里最值得看的一行是 RMSNorm。[《一个算子的构成》](/anatomy-of-an-operator.html)讲过，开编译时 `rms_norm` 的默认优先级是 `["native"]`，由 Inductor 融合生成 kernel；不开编译时是 `["vllm_c", "native"]`，调 vLLM 自己的 CUDA kernel。TP=2 时还有第三种：vLLM 的编译 pass `AllReduceFusionPass` 在 IR lowering 之前，把「all-reduce 后面紧跟一个 RMSNorm」的子图整个换掉。
+表里最值得看的一行是 RMSNorm。[《算子的运行与排障》](/operator-runtime-and-troubleshooting.html)讲过，开编译时 `rms_norm` 的默认优先级是 `["native"]`，由 Inductor 融合生成 kernel；不开编译时是 `["vllm_c", "native"]`，调 vLLM 自己的 CUDA kernel。TP=2 时还有第三种：vLLM 的编译 pass `AllReduceFusionPass` 在 IR lowering 之前，把「all-reduce 后面紧跟一个 RMSNorm」的子图整个换掉。
 
 ```python title="vllm/compilation/passes/fusion/allreduce_rms_fusion.py：AllReduceFusedAddRMSNormPattern（v0.28.0，节选）"
 def pattern(residual, input, weight):
@@ -323,7 +323,7 @@ def replacement(residual, input, weight):
 
 1. all-reduce：两卡相加，两张卡都得到 `[1, 1, 2, 2]`；
 2. 加残差：`[1, 1, 2, 2] + [0, 1, 1, 2] = [1, 2, 3, 4]`，这是新的残差；
-3. RMSNorm：平方的均值 (1 + 4 + 9 + 16) / 4 = 7.5，`rstd = 1 / sqrt(7.5 + 1e-5) = 0.36515`，输出 `[1, 2, 3, 4] × 0.36515`，转成 bf16 是 `[0.36523, 0.73047, 1.09375, 1.46094]`（PyTorch 2.2.2 CPU 实算），和[《一个算子的构成》](/anatomy-of-an-operator.html)里那一行 `x = [1, 2, 3, 4]` 是同一组数。
+3. RMSNorm：平方的均值 (1 + 4 + 9 + 16) / 4 = 7.5，`rstd = 1 / sqrt(7.5 + 1e-5) = 0.36515`，输出 `[1, 2, 3, 4] × 0.36515`，转成 bf16 是 `[0.36523, 0.73047, 1.09375, 1.46094]`（PyTorch 2.2.2 CPU 实算），和[《一个算子从需求到交付》](/operator-from-requirement-to-delivery.html)里那一行 `x = [1, 2, 3, 4]` 是同一组数。
 
 替换前后，这一个 rank 上的 FX 图和缓冲区是这样的：
 
@@ -865,7 +865,7 @@ vLLM v0.28.0 在三个地方写了同一个 PyTorch 版本：
 
 Table: vLLM v0.28.0 写 PyTorch 版本的三个地方
 
-精确钉版本之外，vLLM 还在 CI 里审计二进制用了哪种 ABI。[《一个算子的构成》](/anatomy-of-an-operator.html)讲过，CUDA 算子已经迁到只用 stable ABI 的 `_C_stable_libtorch`；`.buildkite/check-torch-abi.py` 检查 wheel 里每个 `.so`，用了不稳定的 libtorch 接口、又不在白名单上的，CI 失败：
+精确钉版本之外，vLLM 还在 CI 里审计二进制用了哪种 ABI。[《一个算子从需求到交付》](/operator-from-requirement-to-delivery.html)讲过，CUDA 算子已经迁到只用 stable ABI 的 `_C_stable_libtorch`；`.buildkite/check-torch-abi.py` 检查 wheel 里每个 `.so`，用了不稳定的 libtorch 接口、又不在白名单上的，CI 失败：
 
 ```python title=".buildkite/check-torch-abi.py：还没迁到 stable ABI 的白名单（v0.28.0）"
 # Temporary allowlist of extensions not yet on the stable ABI.
@@ -954,9 +954,9 @@ Table: 层间契约出问题时的症状与定位，按被检查的时刻排列
 
 Table: 三条组织边界与各自的交付物
 
-**正确性与性能的承诺都签在契约这一层**：schema、参考实现、容忍度、基准形状都属于算子的契约（[《一个算子的构成》](/anatomy-of-an-operator.html)），由框架一方持有；kernel 团队交付的实现要在这份契约上自动验收，而不是在某个 kernel 的实现细节里约定。
+**正确性与性能的承诺都签在契约这一层**：schema、参考实现、容忍度、基准形状都属于算子的契约（[《一个算子从需求到交付》](/operator-from-requirement-to-delivery.html)），由框架一方持有；kernel 团队交付的实现要在这份契约上自动验收，而不是在某个 kernel 的实现细节里约定。
 
-拿 RMSNorm 的一个新 kernel 走一遍中间那条边界，数值用[《一个算子的构成》](/anatomy-of-an-operator.html)里的玩具行：输入 `[1, 2, 3, 4]`，权重 `[1, 0.5, 1.703125, 1]`，bf16。
+拿 RMSNorm 的一个新 kernel 走一遍中间那条边界，数值用[《一个算子从需求到交付》](/operator-from-requirement-to-delivery.html)里的玩具行：输入 `[1, 2, 3, 4]`，权重 `[1, 0.5, 1.703125, 1]`，bf16。
 
 ```mermaid
 %% 图：一个 RMSNorm 新 kernel 跨过「引擎团队 ↔ kernel 团队」边界的验收过程（玩具行，bf16）

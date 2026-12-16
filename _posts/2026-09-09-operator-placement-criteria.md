@@ -1,7 +1,7 @@
 ---
 layout: post
 series: operator-engineering
-title: "算子工程（07）：算子的放置判据"
+title: "算子工程（08）：算子的放置判据"
 subtitle: "Where an Operator Belongs: Six Placement Criteria and Verdicts on Real Operators"
 tags: [Operator, Kernel, vLLM, SGLang, FlashInfer, DeepGEMM, Architecture, AI-Infra]
 catalog: true
@@ -791,7 +791,7 @@ vLLM 自己曾经有一个 CUDA 版的 PagedAttention kernel（`paged_attention_
 
 ### 4. RMSNorm：交给框架与编译器
 
-- **谁定义**：契约是 `vllm/ir/ops/layernorm.py` 里的参考实现（[《一个算子的构成》](/anatomy-of-an-operator.html)）；实现有 `native`、`vllm_c`、`oink`、`aiter` 四个 provider；
+- **谁定义**：契约是 `vllm/ir/ops/layernorm.py` 里的参考实现（[《一个算子从需求到交付》](/operator-from-requirement-to-delivery.html)）；实现有 `native`、`vllm_c`、`oink`、`aiter` 四个 provider；
 - **谁调用**：模型层的 `RMSNorm`；开编译时由 `VllmIRLoweringPass` 换成参考实现，交给 Inductor 生成 Triton kernel；
 - **依赖的私有结构**：无。参数是输入、权重、epsilon；
 - **结论**：框架与编译器。

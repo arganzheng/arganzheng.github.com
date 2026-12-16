@@ -1,13 +1,13 @@
 ---
 layout: post
 series: operator-engineering
-title: "算子工程（09）：数值契约与训推一致"
+title: "算子工程（10）：数值契约与训推一致"
 subtitle: "Numerical Contracts and Train-Inference Consistency: Reduction Order, Batch Invariance and Levels of Agreement"
 tags: [Operator, Kernel, vLLM, PyTorch, Numerics, RL, AI-Infra]
 catalog: true
 ---
 
-[《一个算子的构成》](/anatomy-of-an-operator.html)把「什么样的输出算对」写进了契约：一段参考实现，加一张按数据类型分档的容忍度表，新 provider 的输出和参考实现差在容忍度内就算对。这个标准管的是**一个算子、一组输入**。到了整个模型、整条服务链路上，「对不对」会以另外几种样子出现：
+[《一个算子从需求到交付》](/operator-from-requirement-to-delivery.html)把「什么样的输出算对」写进了契约：一段参考实现，加一张按数据类型分档的容忍度表，新 provider 的输出和参考实现差在容忍度内就算对。这个标准管的是**一个算子、一组输入**。到了整个模型、整条服务链路上，「对不对」会以另外几种样子出现：
 
 - 同一个 prompt，用[贪心解码](# "tip: greedy decoding：每一步都取概率最大的那个 token，不做随机采样。同一个模型、同一个输入，理论上每次输出都一样。")单独发给 vLLM，和混在 64 个请求里一起发，输出从某个 token 开始不一样了；
 - [RL](# "tip: Reinforcement Learning，强化学习。这里指 LLM 的 RL 后训练：推理引擎生成回答（rollout），训练器按奖励更新权重。")后训练里，推理引擎生成回答时记下的 [logprob](# "tip: log probability：模型给某个 token 的概率取对数。RL 用它算新旧策略的概率比。")，和训练器用同一份权重重算出来的不一样；
@@ -299,7 +299,7 @@ fp64 -39.44626906828489
 
 ### 1. rms_norm 按 token 数选线程数
 
-[《一个算子的构成》](/anatomy-of-an-operator.html)讲过，不开编译时 `rms_norm` 的 `vllm_c` provider 调用 `torch.ops._C.rms_norm`，背后是 `csrc/libtorch_stable/layernorm_kernels.cu` 里的 CUDA kernel：一个 CTA 处理一行，CTA 里的线程先各自累加自己负责的元素的平方，再用 `cub::BlockReduce` 把各线程的部分和合起来。CTA 里有多少线程，是启动时按 token 数定的：
+[《算子的运行与排障》](/operator-runtime-and-troubleshooting.html)讲过，不开编译时 `rms_norm` 的 `vllm_c` provider 调用 `torch.ops._C.rms_norm`，背后是 `csrc/libtorch_stable/layernorm_kernels.cu` 里的 CUDA kernel：一个 CTA 处理一行，CTA 里的线程先各自累加自己负责的元素的平方，再用 `cub::BlockReduce` 把各线程的部分和合起来。CTA 里有多少线程，是启动时按 token 数定的：
 
 ```cpp title="csrc/libtorch_stable/layernorm_kernels.cu：rms_norm 的启动参数（v0.28.0，节选）"
 int num_tokens = input.numel() / hidden_size;
@@ -481,12 +481,12 @@ Table: 同样 4 个部分和在三种合并方式下的结果（bf16）
 
 ### 1. 同一引擎里的 provider 与编译路径
 
-[《一个算子的构成》](/anatomy-of-an-operator.html)已经给了两个例子，这里只指出它们和本文的关系：
+[《算子的运行与排障》](/operator-runtime-and-troubleshooting.html)已经给了两个例子，这里只指出它们和本文的关系：
 
 - 同一个 IR 算子的几个 provider（`native`、`vllm_c`、`oink`、`aiter`）只承诺和参考实现差在容忍度内，`test_impls` 用 `vllm/ir/tolerances.py` 的表比对。bf16 的默认值是 atol 1e-3、rtol 1.6e-2：**provider 之间本来就允许不逐位相同**；
 - 同一块 H100 上，不开编译时 `rms_norm` 跑手写的 CUDA kernel，开编译（默认）时跑 Inductor 生成的 Triton kernel。同一个模型、同一个请求，`--enforce-eager` 与否，结果就可能差在末位。
 
-第二种不一致不需要大 batch，一行 4 个数就能看到。用[《一个算子的构成》](/anatomy-of-an-operator.html)那行玩具输入：`x = [1, 2, 3, 4]`，`weight = [1, 0.5, 1.703125, 1]`（1.7 存成 bf16 是 1.703125），bf16。两种实现算第三个元素时只差在**中间结果在哪一步舍入回 bf16**：
+第二种不一致不需要大 batch，一行 4 个数就能看到。用[《一个算子从需求到交付》](/operator-from-requirement-to-delivery.html)那行玩具输入：`x = [1, 2, 3, 4]`，`weight = [1, 0.5, 1.703125, 1]`（1.7 存成 bf16 是 1.703125），bf16。两种实现算第三个元素时只差在**中间结果在哪一步舍入回 bf16**：
 
 ![玩具行第三个元素在两种实现里的舍入次数与结果](/img/in-post/numerical-contracts-and-train-inference-consistency-two-roundings.svg)
 
@@ -797,7 +797,7 @@ Table: 在 vLLM 与训练框架上逐层导出激活的入口（vLLM v0.28.0）
 
 ### 1. 容忍度表就是精度的账
 
-`vllm/ir/tolerances.py` 的表（[《一个算子的构成》](/anatomy-of-an-operator.html)的「容忍度表」一节列过全表）每一行都在注释里写了这种格式的精度。把它和第二章第 1 节的机器精度放在一起：
+`vllm/ir/tolerances.py` 的表（[《一个算子从需求到交付》](/operator-from-requirement-to-delivery.html#2-容忍度什么样的输出算对)的「容忍度：什么样的输出算对」一节列过全表）每一行都在注释里写了这种格式的精度。把它和第二章第 1 节的机器精度放在一起：
 
 | dtype | 机器精度（1 与下一个数的差） | 一次舍入的最大相对误差 | 默认 atol | 默认 rtol | rtol ÷ 机器精度 |
 |---|---:|---:|---:|---:|---:|
@@ -1040,7 +1040,7 @@ Table: 批不变模式在 init_batch_invariance 之外改动的地方（vLLM v0.
 
 ### 2. ATen 层替换的算子
 
-`enable_batch_invariant_mode` 用 `torch.library.Library("aten", "IMPL")` 在当前平台的 DispatchKey 上重新注册了一批 ATen 算子的实现。DispatchKey 的机制在[《一个算子的构成》](/anatomy-of-an-operator.html)第六章讲过：一个键上只能挂一个实现，后注册的覆盖先注册的。
+`enable_batch_invariant_mode` 用 `torch.library.Library("aten", "IMPL")` 在当前平台的 DispatchKey 上重新注册了一批 ATen 算子的实现。DispatchKey 的机制在[《算子的运行与排障》](/operator-runtime-and-troubleshooting.html)讲过：一个键上只能挂一个实现，后注册的覆盖先注册的。
 
 ```python title="vllm/model_executor/layers/batch_invariant.py：enable_batch_invariant_mode（v0.28.0，节选）"
 _batch_invariant_LIB = torch.library.Library("aten", "IMPL")

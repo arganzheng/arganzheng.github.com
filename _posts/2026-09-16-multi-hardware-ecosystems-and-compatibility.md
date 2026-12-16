@@ -1,13 +1,13 @@
 ---
 layout: post
 series: operator-engineering
-title: "算子工程（14）：多硬件生态的形态与兼容"
+title: "算子工程（15）：多硬件生态的形态与兼容"
 subtitle: "Multi-Hardware Ecosystems: How Operators Are Supplied, Plugged In and Kept Compatible"
 tags: [Operator, Kernel, PyTorch, vLLM, Hardware, Architecture, AI-Infra]
 catalog: true
 ---
 
-前面十三篇的例子几乎都跑在一块 H100 上。[《一个算子的构成》](/anatomy-of-an-operator.html)拆开的那行 RMSNorm，在 CUDA 上有 `native` 和 `vllm_c` 两个可用的实现；[《多实现的选择与回退》](/multiple-implementations-selection-and-fallback.html)比较的几套选择机制，候选表也都是按 CUDA 排的。这一篇换一个问题：同一份 vLLM 代码要在 CUDA、[ROCm](# "tip: AMD 的 GPU 软件栈，相当于 CUDA 在 AMD GPU 上的对应物；HIP 是它的 C++ 编程接口。")、[XPU](# "tip: PyTorch 和 vLLM 对 Intel GPU 的设备名。")、[TPU](# "tip: Tensor Processing Unit，Google 的张量加速器。") 和 CPU 上都跑，再加上一块框架还不认识的新卡，算子从哪里来，选择层要怎样搭，才不至于每加一种硬件就改一遍框架。
+前面十四篇的例子几乎都跑在一块 H100 上。[《一个算子从需求到交付》](/operator-from-requirement-to-delivery.html)拆开的那行 RMSNorm，在 CUDA 上有 `native` 和 `vllm_c` 两个可用的实现；[《多实现的选择与回退》](/multiple-implementations-selection-and-fallback.html)比较的几套选择机制，候选表也都是按 CUDA 排的。这一篇换一个问题：同一份 vLLM 代码要在 CUDA、[ROCm](# "tip: AMD 的 GPU 软件栈，相当于 CUDA 在 AMD GPU 上的对应物；HIP 是它的 C++ 编程接口。")、[XPU](# "tip: PyTorch 和 vLLM 对 Intel GPU 的设备名。")、[TPU](# "tip: Tensor Processing Unit，Google 的张量加速器。") 和 CPU 上都跑，再加上一块框架还不认识的新卡，算子从哪里来，选择层要怎样搭，才不至于每加一种硬件就改一遍框架。
 
 贯穿全篇的例子还是 Llama 解码层，但换一块卡。假设有一块新加速卡，下文叫它 `mycard`，要以 out-of-tree（树外，即代码不进 vLLM 主仓库）插件的方式接进 vLLM v0.28.0。什么都不做的时候，Llama 第一层的这两行会这样：
 
@@ -531,7 +531,7 @@ def resolve_current_platform_cls_qualname() -> str:
 
 Table: 插件平台类要覆盖的 Platform 方法（vLLM v0.28.0）
 
-表的后三行就是总纲说的「平台对象通过 `import_ir_kernels` 注册自己的 provider、通过 `get_default_ir_op_priority` 给出默认优先级」。IR 算子的 provider、优先级表和装表规则，[《一个算子的构成》](/anatomy-of-an-operator.html#六选择四个选择点与一张优先级表)已经讲过，这里只看平台对象在其中的位置：
+表的后三行就是总纲说的「平台对象通过 `import_ir_kernels` 注册自己的 provider、通过 `get_default_ir_op_priority` 给出默认优先级」。IR 算子的 provider、优先级表和装表规则，[《算子的运行与排障》](/operator-runtime-and-troubleshooting.html#三选择四个选择点与一张优先级表)已经讲过，这里只看平台对象在其中的位置：
 
 ```python title="vllm/platforms/interface.py：Platform 的两个 IR 方法（v0.28.0，节选）"
 @classmethod
@@ -714,7 +714,7 @@ flowchart TB
 
 ### 3. RMSNorm：注册 provider、给出默认优先级
 
-`import_ir_kernels` 导入的模块里，用 [`register_impl`](/anatomy-of-an-operator.html#五实现同一契约下的四个-provider) 把新卡的 kernel 注册成 `rms_norm` 的 provider：
+`import_ir_kernels` 导入的模块里，用 [`register_impl`](/operator-from-requirement-to-delivery.html#四写实现并注册) 把新卡的 kernel 注册成 `rms_norm` 的 provider：
 
 ```python title="mycard_vllm/ir_kernels.py：把新卡的 RMSNorm 注册成 provider（示意）"
 import torch
@@ -943,7 +943,7 @@ def test_mycard_matches_native(dtype, n_tokens, hidden_size):
 - [容忍度](#acc-tol)不在测试里自己定，用契约文件给的：bf16 是 atol 1e-3、rtol 1.6e-2，float16 被 `rms_norm` 放宽到 atol 1e-2、rtol 2e-3。token 数与隐藏维度照抄 vLLM 测试里的 `NUM_TOKENS` 和 `COMMON_HIDDEN_SIZES`，17 这种不整齐的行数专门用来测边界；
 - [分发](#acc-dispatch)检查要求逐位相同：`dispatch` 选中 `mycard` 时调用的就是同一个函数，有任何差别都说明实际选中的不是它。
 
-用[《一个算子的构成》](/anatomy-of-an-operator.html)里那行能手算的数看「算得对」的标准有多宽：`x = [1, 2, 3, 4]`、`weight = [1, 0.5, 1.7, 1]`，bf16。参考实现先把 `x × 系数` 舍入成 bf16 再乘 weight，第三个元素得 1.859375；在 fp32 里连乘、最后舍入一次的 kernel 得 1.8671875，差 0.0078125，是 bf16 在 1 到 2 之间的一格。容忍度 $$10^{-3} + 1.6 \times 10^{-2} \times 1.859375 = 0.03075$$，差值在其内，**舍入顺序不同造成的一两格差别算通过**。
+用[《一个算子从需求到交付》](/operator-from-requirement-to-delivery.html)里那行能手算的数看「算得对」的标准有多宽：`x = [1, 2, 3, 4]`、`weight = [1, 0.5, 1.7, 1]`，bf16。参考实现先把 `x × 系数` 舍入成 bf16 再乘 weight，第三个元素得 1.859375；在 fp32 里连乘、最后舍入一次的 kernel 得 1.8671875，差 0.0078125，是 bf16 在 1 到 2 之间的一格。容忍度 $$10^{-3} + 1.6 \times 10^{-2} \times 1.859375 = 0.03075$$，差值在其内，**舍入顺序不同造成的一两格差别算通过**。
 
 再看一个过不了的：从别的平台移植来的 kernel 把平方和直接在 bf16 里累加。一行 4096 个 1，正确的均值是 1、输出是 1；bf16 只有 8 位有效位，和加到 256 以后再加 1 会舍入回 256，均值算成 256 / 4096 = 0.0625，系数 $$1/\sqrt{0.0625} = 4$$，输出 4。在一台 Intel Mac、PyTorch 2.2.2（CPU）上用 `assert_close` 按 bf16 的容忍度比较这两行：
 

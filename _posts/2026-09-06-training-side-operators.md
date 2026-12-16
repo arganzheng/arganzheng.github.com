@@ -1,7 +1,7 @@
 ---
 layout: post
 series: operator-engineering
-title: "算子工程（04）：训练侧算子"
+title: "算子工程（05）：训练侧算子"
 subtitle: "Training-Side Operators: Backward Rules, Saved Activations, Recomputation, Fused Optimizers and FP8 State"
 tags: [Operator, Kernel, PyTorch, Megatron-LM, torchtitan, Training, AI-Infra]
 catalog: true
@@ -321,7 +321,7 @@ y2.grad [0.7311, -0.2384]
 
 ### 2. ATen 算子：求导规则写在 derivatives.yaml
 
-[《一个算子的构成》](/anatomy-of-an-operator.html)最后一章看过 `_fused_rms_norm` 的 schema 和它在 `derivatives.yaml` 里的条目，这里把那条求导规则看全。PyTorch v2.14.0 的 `tools/autograd/derivatives.yaml` 有 688 条这样的规则：
+[《一个算子从需求到交付》](/operator-from-requirement-to-delivery.html)最后一章看过 `_fused_rms_norm` 的 schema 和它在 `derivatives.yaml` 里的条目，这里把那条求导规则看全。PyTorch v2.14.0 的 `tools/autograd/derivatives.yaml` 有 688 条这样的规则：
 
 ```yaml title="tools/autograd/derivatives.yaml：_fused_rms_norm 的求导规则（v2.14.0）"
 - name: _fused_rms_norm(Tensor input, int[] normalized_shape,
@@ -482,7 +482,7 @@ analytical:tensor([[ 0.1212,  0.0000,  0.0000,  0.0000,  0.0000,  0.0000,  0.000
 
 - 前向检查通过，`gradcheck` 指出第 0 个输出对第 0 个输入的雅可比矩阵不一致：数值导数 0.0879，手写的反向给出 0.1212。把 `(1 + s)` 改回 `(1 - s)`，`gradcheck` 返回 `True`；
 - 必须用 float64：$$\epsilon = 10^{-6}$$ 的差分在 bf16 里全被舍入掉了。形状要小：`gradcheck` 打印的雅可比矩阵是「输入元素数 × 输出元素数」，[3, 8] 的输入、[3, 4] 的输出是 24 × 12，每个输入元素要多跑两次前向；
-- 这一步测的是公式，不是 kernel。融合成 Triton / CUDA kernel 之后，再拿 kernel 的 bf16 结果和这份 float64 参考实现按容忍度比。[《一个算子的构成》](/anatomy-of-an-operator.html)第八章用的是同一种办法，只是那里的基准是 `native` 实现在同一数据类型下的输出，不是 float64。
+- 这一步测的是公式，不是 kernel。融合成 Triton / CUDA kernel 之后，再拿 kernel 的 bf16 结果和这份 float64 参考实现按容忍度比。[《一个算子从需求到交付》](/operator-from-requirement-to-delivery.html)的测试用的是同一种办法，只是那里的基准是 `native` 实现在同一数据类型下的输出，不是 float64。
 
 ### 4. 两种写法的分工
 
@@ -587,7 +587,7 @@ RuntimeError: one of the variables needed for gradient computation has been modi
 
 - 报错信息由 `torch/csrc/autograd/saved_variable.cpp` 拼出：`[torch.FloatTensor [2]]` 是被改的张量的类型和形状，`is at version 1; expected version 0` 是两个版本号（v2.14.0 的源码里，`which is output 0 of` 后面换成了前向算子的名字 `forward_op_name()`，提示改成 `set_detect_anomaly(True, check_nan=False)`）。形状往往就够定位：在 Llama 3 8B 里，`[8192, 14336]` 的 bf16 张量只可能是 FFN 中间那几个；
 - 定位到具体是哪一行改的：按提示打开 `torch.autograd.set_detect_anomaly(True)` 再跑一次，反向报错时会额外打印出那个节点**前向**时的调用栈。它会让每个算子多记一份栈，只在排查时开；
-- 修法是不在原张量上改：`y1 = y1 + 1` 生成新张量，或者先 `clone()`。写融合算子时同理：一个原地 kernel（如[《一个算子的构成》](/anatomy-of-an-operator.html)里的 `fused_add_rms_norm` 原地重载）如果改写了别的节点保存的张量，训练时就会撞上这条检查，所以训练侧的融合算子通常是函数式的，输出写到新分配的张量里。
+- 修法是不在原张量上改：`y1 = y1 + 1` 生成新张量，或者先 `clone()`。写融合算子时同理：一个原地 kernel（如[《一个算子从需求到交付》](/operator-from-requirement-to-delivery.html)里的 `fused_add_rms_norm` 原地重载）如果改写了别的节点保存的张量，训练时就会撞上这条检查，所以训练侧的融合算子通常是函数式的，输出写到新分配的张量里。
 
 **这条检查是保存机制的另一面**：因为不复制，保存本身几乎不花时间，只占着那块显存不放；也因为不复制，任何原地写都可能破坏它。
 
@@ -1096,7 +1096,7 @@ torchtitan 用 FSDP2 时，参数是 [DTensor](# "tip: PyTorch 的分布式张�
 - `_fused_adamw_` 列在 `_pointwise_ops.py` 的逐元素算子表里：参数、梯度、两个矩分片方式相同时，各卡在本地分片上更新，不需要通信；
 - `_fused_rms_norm` 在 `_math_ops.py` 里有专门的策略：只能沿归一化维度之外的维度（token 维）切，`weight` 必须是完整副本（`Replicate`）。torchtitan 的张量并行对 RMSNorm 用序列并行，沿的正是 token 维。
 
-为什么 RMSNorm 不能沿隐藏维切，拿[《一个算子的构成》](/anatomy-of-an-operator.html)里那一行 `x = [1, 2, 3, 4]` 看：完整一行的平方均值是 (1 + 4 + 9 + 16) / 4 = 7.5；如果沿隐藏维切成两片，GPU 0 拿到 [1, 2]、GPU 1 拿到 [3, 4]，各自在本地算出 2.5 和 12.5，缩放系数一个偏大、一个偏小，结果全错。**规约所沿的那一维不能切**，除非先做一次跨卡归约。沿 token 维切就没有这个问题：每一行完整地在一张卡上。
+为什么 RMSNorm 不能沿隐藏维切，拿[《一个算子从需求到交付》](/operator-from-requirement-to-delivery.html)里那一行 `x = [1, 2, 3, 4]` 看：完整一行的平方均值是 (1 + 4 + 9 + 16) / 4 = 7.5；如果沿隐藏维切成两片，GPU 0 拿到 [1, 2]、GPU 1 拿到 [3, 4]，各自在本地算出 2.5 和 12.5，缩放系数一个偏大、一个偏小，结果全错。**规约所沿的那一维不能切**，除非先做一次跨卡归约。沿 token 维切就没有这个问题：每一行完整地在一张卡上。
 
 一个自定义的训练算子（比如把 Megatron 的 SwiGLU 注册成 `torch.library` 算子给 torchtitan 用）没有现成策略，第一次用 DTensor 调用就会报上面那条错。PyTorch v2.14.0 给了一个实验性的接口 `torch.distributed.tensor.experimental.register_sharding`，它的文档字符串里正好有一个同类的例子：
 

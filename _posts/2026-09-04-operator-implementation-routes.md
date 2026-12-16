@@ -7,7 +7,7 @@ tags: [Operator, Kernel, vLLM, PyTorch, Inductor, Triton, CUTLASS, AI-Infra]
 catalog: true
 ---
 
-[《一个算子的构成》](/anatomy-of-an-operator.html)把 vLLM v0.28.0 的 RMSNorm 拆成了契约、实现、选择、与编译器的接口、测试、交付六样东西，并留下一个问题：同一块 H100 上，开编译时默认跑的是参考实现经 [Inductor](# "tip: torch.compile 的默认后端编译器：拿到 PyTorch 原语组成的计算图，把能合并的操作合成少数几个 kernel，在 GPU 上生成 Triton 代码。") 生成的 [Triton](# "tip: OpenAI 开源的 GPU kernel 语言，用 Python 写，以一块数据（tile）为单位编程，首次调用时编译成 GPU 机器码。") kernel，不开编译时默认跑的是手写的 CUDA kernel。这一篇回答这个问题，并把「实现」这一样展开：同一个契约，有几种完全不同的做法。
+[《一个算子从需求到交付》](/operator-from-requirement-to-delivery.html)把 vLLM v0.28.0 的 RMSNorm 从需求做到了交付，其中「写实现」一步有一个决定没有展开：同一份契约用哪种办法实现。它直接关系到一个现象：同一块 H100 上，开编译时默认跑的是参考实现经 [Inductor](# "tip: torch.compile 的默认后端编译器：拿到 PyTorch 原语组成的计算图，把能合并的操作合成少数几个 kernel，在 GPU 上生成 Triton 代码。") 生成的 [Triton](# "tip: OpenAI 开源的 GPU kernel 语言，用 Python 写，以一块数据（tile）为单位编程，首次调用时编译成 GPU 机器码。") kernel，不开编译时默认跑的是手写的 CUDA kernel。这一篇回答这个问题，并把「实现」这一步展开：同一个契约，有几种完全不同的做法。
 
 例子换成 Llama 解码层里带残差的那次归一化，并假设模型是 FP8 静态量化的（激活用一个 per-tensor 的 scale；FP8 和 scale 是什么，第二章开头讲）：
 
@@ -67,7 +67,7 @@ flowchart TB
 
 | 章 | 主题 | 内容 |
 |---|---|---|
-| 二 | 四条实现路线 | 场景、FP8 与一行的手算<br/>原语组合：eager 下 16 个原语<br/>编译器生成：16 个节点融成 1 个 kernel<br/>图上按模式替换：`FUSED_OPS` 表<br/>直接手写：一行两遍循环<br/>四条路线的对比 |
+| 二 | 四条实现路线 | 场景、FP8 与一行的手算<br/>原语组合：eager 下 16 个原语<br/>编译器生成：16 个节点融成 1 个 kernel<br/>图上按模式替换：`FUSED_OPS` 表<br/>直接手写：一行两遍循环<br/>`rms_norm` kernel 怎样把一行分给线程<br/>四条路线的对比 |
 | 三 | vLLM 的融合 pass | 13 个文件、18 个 pass 类，在一层里的位置<br/>pass 的执行顺序，各步之后的节点<br/>一个 pass 的内部：模式、替换、匹配过程<br/>默认打开哪些：五种部署 |
 | 四 | 开编译时默认走参考实现的原因 | 不开编译：手写 kernel 单点快<br/>开编译：参考实现能被融合，带宽受限<br/>例外：块量化模型打开 CustomOp 再用融合 pass 补回来<br/>练习 |
 | 五 | 不透明算子的代价 | Inductor 怎样对待外部调用：调度节点与融合判定<br/>四项代价，函数化的拷贝<br/>vLLM 接受不透明的地方 |
@@ -86,14 +86,14 @@ Table: 本文的章节安排
 
 **FP8 和静态 scale**：FP8 是 8 位浮点数。H100 的 Tensor Core（GPU 上专做矩阵乘的单元）能直接算 FP8 × FP8 的矩阵乘，读的字节是 bf16 的一半，所以 FP8 模型的线性层要求输入也是 FP8。vLLM 用的 `float8_e4m3fn` 格式有 1 位符号、4 位指数、3 位尾数，最大只能表示 448，而且数越大越稀：64 到 128 之间每隔 8 才有一个可表示数，256 到 448 之间每隔 32 一个。所以 bf16 的激活不能直接转，要先除以一个 scale，把数值压到 ±448 以内再转；矩阵乘之后再乘回 scale。「静态 per-tensor」指整个激活张量共用一个 scale，而且这个 scale 是离线用样本数据标定好、存在权重文件里的常数，运行时不用再算（第 1 节有三种量化粒度的对比图）。
 
-**手算一行**：沿用[《一个算子的构成》](/anatomy-of-an-operator.html)的玩具数，一行只有 4 个数：`x` = [0, 1, 2, 3]，`residual` = [1, 1, 1, 1]，`weight` = [1, 0.5, 1.7, 1]（bf16 存不下 1.7，存成 1.703125），scale 取 0.004。下图每一步的数值都在 PyTorch 2.2.2（CPU）上按参考实现算过：
+**手算一行**：沿用[《一个算子从需求到交付》](/operator-from-requirement-to-delivery.html)的玩具数，一行只有 4 个数：`x` = [0, 1, 2, 3]，`residual` = [1, 1, 1, 1]，`weight` = [1, 0.5, 1.7, 1]（bf16 存不下 1.7，存成 1.703125），scale 取 0.004。下图每一步的数值都在 PyTorch 2.2.2（CPU）上按参考实现算过：
 
 ![加残差、RMSNorm、静态 FP8 量化在一行 4 个数上的逐步结果](/img/in-post/operator-implementation-routes-toy-three-steps.svg)
 
 **说明**：
 
 - 加残差得到的和 [1, 2, 3, 4] 有两个去处：交给 RMSNorm，同时作为新的 `residual` 传给下一层。所以这一段有两个输出；
-- RMSNorm 里唯一要看整行的是求平方的均值 7.5，其余都是逐个元素算。RMSNorm 的公式和它在 Llama 一层里的位置见[《一个算子的构成》](/anatomy-of-an-operator.html)；
+- RMSNorm 里唯一要看整行的是求平方的均值 7.5，其余都是逐个元素算。RMSNorm 的公式和它在 Llama 一层里的位置见[《一个算子从需求到交付》](/operator-from-requirement-to-delivery.html)；
 - 第三个数 1.85938 乘 250 是 464.8，超过 448，被截成 448：标定 scale 时见过的最大值是 448 × 0.004 = 1.792，这一行比它大。转成 FP8 后，矩阵乘看到的这一行相当于 [0.352, 0.352, 1.792, 1.408]（每个数乘回 0.004）；
 - 三步里只有第二步要看整行，第一步和第三步都只看自己那个元素。所以**三步可以合进一个「一行交给一组线程」的 kernel**，四条路线的差别在于由谁、在什么时候把它们合起来。
 
@@ -133,7 +133,7 @@ out = out.clamp(_FP8_MIN, _FP8_MAX).to(_FP8_DTYPE)
 
 - [加残差](#add)、[归一化](#norm)、[乘 scale 的倒数](#q-scale)、[截断并转成 FP8](#q-cast)，每一行都是一两个 PyTorch 原语；
 - eager 模式（不编译，Python 执行到哪一行就算哪一行）下，**每个原语都是一次独立的 kernel 启动**：CPU 把这一个原语对应的 kernel 发给 GPU，GPU 算完把结果整个写回 [HBM](# "tip: High Bandwidth Memory，GPU 的显存。H100 SXM 的 HBM3 读写合计约 3.35 TB/s。")，下一个原语再从 HBM 读出来；
-- 这条路线换来的是：哪块硬件都能跑，是[《一个算子的构成》](/anatomy-of-an-operator.html)说的语义定义、`native` provider 和 Fake 实现，也是其他三条路线的对拍基准。
+- 这条路线换来的是：哪块硬件都能跑，是[《一个算子从需求到交付》](/operator-from-requirement-to-delivery.html)说的语义定义、`native` provider 和 Fake 实现，也是其他三条路线的对拍基准。
 
 `_FP8_MIN`、`_FP8_MAX` 是 ±448，`_FP8_DTYPE` 在 NVIDIA GPU 上是 `torch.float8_e4m3fn`。`group_broadcast` 把 scale 扩展成能和 `x` 逐元素相乘的形状：静态 per-tensor 的 scale 只有一个数，不用扩展；按组量化时每组一个 scale，要先沿组内方向复制。三种粒度的 scale 形状如下：
 
@@ -214,7 +214,7 @@ def forward(self, x_1, residual_1, weight_1, scale_1):
 
 vLLM 的配置文档把这一点写成了默认值的依据：`CompilationConfig.custom_ops` 的说明里写着「Inductor generates (fused) Triton kernels for disabled custom ops」，判断是否打开归一化融合 pass 的函数 `enable_norm_fusion` 的文档写着「otherwise Inductor handles fusion」。
 
-这条路线不用写 kernel，换来的融合范围由编译器决定：前后接什么逐元素操作，它都能一起融。代价在启动时间：vLLM 把编译结果缓存到磁盘（缓存键见[《一个算子的构成》](/anatomy-of-an-operator.html)），但第一次启动要等编译。`OptimizationLevel` 的文档把它写成一个档位选择：O0 不编译、启动最快，默认的 O2 编译并捕获 CUDA Graph，「用启动时间换性能」。
+这条路线不用写 kernel，换来的融合范围由编译器决定：前后接什么逐元素操作，它都能一起融。代价在启动时间：vLLM 把编译结果缓存到磁盘（缓存键见[《算子的运行与排障》](/operator-runtime-and-troubleshooting.html)），但第一次启动要等编译。`OptimizationLevel` 的文档把它写成一个档位选择：O0 不编译、启动最快，默认的 O2 编译并捕获 CUDA Graph，「用启动时间换性能」。
 
 ### 3. 图上按模式替换：认出一段子图，换成手写的融合 kernel
 
@@ -307,7 +307,22 @@ for (int idx = threadIdx.x; idx < hidden_size; idx += blockDim.x) {
 
 图里第三个数的归一化结果是 1.86719，参考实现算出来是 1.85938，差了 bf16 的一个最小单位（0.0078125）：kernel 在 fp32 里连乘 `x × s_variance × w` 后舍入一次，参考实现先舍入成 bf16 再乘 `weight`，又舍入一次。两者乘 250 都超过 448，FP8 结果都是 448；其余三个数两边相同。源码注释说先舍入到 `scalar_t` 再量化，是为了在 FP8 的边界上和「先归一化、再单独量化」的组合路径结果一致：组合路径里量化 kernel 读到的就是 bf16 的归一化结果。**手写 kernel 不仅要快，还要和参考实现对得上**，这是[《数值契约与训推一致》](/numerical-contracts-and-train-inference-consistency.html)的话题。
 
-### 5. 四条路线的对比
+### 5. `vllm_c` 的 `rms_norm` kernel 怎样把一行分给线程
+
+第 4 节的融合 kernel 把三步做在一起。只做归一化的 `rms_norm` kernel（`csrc/libtorch_stable/layernorm_kernels.cu`，`vllm_c` 这个 provider 最后调用的就是它）步骤更少，适合看清一行数据怎样分给线程。输入取 4 个请求的一步 decode：`x` 是 `[4, 4096]` 的 bf16，共 32 KiB。
+
+**kernel、grid、block、线程**：GPU 上的一个 kernel 是一段由成千上万个线程同时执行的函数。启动时要说明开多少线程，分两级：线程分成若干 block（线程块），同一个 block 里的线程能通过共享内存（shared memory，每个 block 私有的一小块片上存储）交换数据、能互相等待；所有 block 合起来叫 grid。`rms_norm` 的 C++ 函数这样定这两个数：grid 取 token 数，一行交给一个 block；一个线程一次读 16 字节，也就是 8 个 bf16，所以一行 4096 个数要 4096 / 8 = 512 个线程（token 数少于 256 时一个 block 最多 1024 个线程，大于等于 256 时最多 256 个）。
+
+![vllm_c 的 rms_norm kernel 怎样把 [4, 4096] 分给线程](/img/in-post/anatomy-of-an-operator-kernel-threads.svg)
+
+**说明**：
+
+- 四个 block 互不通信，各算各的一行：RMSNorm 的规约只在一行之内，行与行之间没有依赖；
+- 一行之内要把 4096 个平方加起来，分两步：先每个线程把自己的 8 个数加成一个部分和，再由 `cub::BlockReduce`（NVIDIA CUB 库提供的 block 内规约）把 512 个部分和加成一个。这一步要线程之间交换数据，所以必须在同一个 block 里；
+- 缩放系数只算一次，由线程 0 写进共享内存，其他线程等它写完（`__syncthreads()`）再读，然后各自把自己那 8 个数乘完写回。整个 kernel 读两遍 `x`（求平方和一遍，乘系数一遍）、读一遍 `weight`、写一遍输出；
+- 图里两个黄色方框是整个 block 只有一份的值，存放的位置不同。`s_variance` 是 kernel 里声明的共享内存变量（`__shared__ float s_variance`），线程 0 写、其余线程读；它存的是缩放系数（平方均值加 epsilon 后开方的倒数），名字沿用源码。Σx² 是 `BlockReduce` 的返回值，是每个线程的局部变量，源码只在线程 0 里用它，它不是 kernel 声明的共享内存变量；`BlockReduce` 做规约的中间过程用了另一块共享内存当临时存储（源码里的 `reduceStore`），图里没有画。
+
+### 6. 四条路线的对比
 
 | 路线 | 例子里的写法 | kernel 由谁写 | 能和前后的算子融合吗 | T = 64 时的 kernel 数与 HBM 读写 | 主要代价 |
 |---|---|---|---|---|---|
@@ -703,7 +718,7 @@ flowchart TB
 **说明**：
 
 - 第一种只是对照：vLLM 在 H100 上不这样做，源码注释说 H100 上手写的 CUDA kernel 比原语实现快（注释指向 vLLM 的 issue 25094）；
-- 第二种是只打开 CustomOp 的结果：手写量化快了，但归一化结果多了一次写回和读出，又回到第二章第 5 节两个 kernel 的情形；
+- 第二种是只打开 CustomOp 的结果：手写量化快了，但归一化结果多了一次写回和读出，又回到第二章第 6 节两个 kernel 的情形；
 - 第三种是 vLLM 实际得到的：手写的单点速度和融合都要到了，代价是 `rms_norm_per_block_quant` 这个 kernel 和那 32 个 group 模式要有人写、有人维护。
 
 这是第三条路线存在的典型场景：**某一步的手写 kernel 单点快到值得关掉编译器生成，融合 pass 负责把因此断开的融合接回去。**用户可以写 `-quant_fp8` 关掉这个行为，判断条件里留了这个口子。
@@ -842,7 +857,7 @@ should still be unwrapped wherever possible.
 
 **2、必须有 Fake 实现。**
 
-Dynamo 追踪时要知道外部调用输出什么形状，否则图在这里断开、回到 Python 执行。这一点[《一个算子的构成》](/anatomy-of-an-operator.html)讲过：IR 算子用参考实现充当 Fake 实现，免费得到；一个只有 CUDA 实现的手写算子，要额外写一个，并保证它和真实实现推出的形状一致。
+Dynamo 追踪时要知道外部调用输出什么形状，否则图在这里断开、回到 Python 执行。这一点[《算子的运行与排障》](/operator-runtime-and-troubleshooting.html)讲过：IR 算子用参考实现充当 Fake 实现，免费得到；一个只有 CUDA 实现的手写算子，要额外写一个，并保证它和真实实现推出的形状一致。
 
 **3、原地修改要绕一圈函数化。**
 

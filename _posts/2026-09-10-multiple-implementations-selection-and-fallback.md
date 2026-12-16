@@ -1,13 +1,13 @@
 ---
 layout: post
 series: operator-engineering
-title: "算子工程（08）：多实现的选择与回退"
+title: "算子工程（09）：多实现的选择与回退"
 subtitle: "Multiple Implementations: Selection, Fallback and Operator Granularity"
 tags: [Operator, Kernel, vLLM, Quantization, Architecture, AI-Infra]
 catalog: true
 ---
 
-[《一个算子的构成》](/anatomy-of-an-operator.html)拆开 RMSNorm 时，已经讲过 vLLM 怎样为一个 IR 算子挑 provider：`IrOp` 上挂着几个实现，一张优先级表，一个 `dispatch` 循环。那是一套机制。同一个 vLLM 进程里还并存着另外几套：`CustomOp` 按平台选整层的 forward，低比特线性层按一张有序表选 GEMM kernel，attention 按配置选后端。这一篇把它们放在一起比较，从比较里得出一个选择层该满足的条件，再讨论回退该怎么设计、候选算子该拆多细，以及选择层缺位时选择会漏到哪里去。
+[《算子的运行与排障》](/operator-runtime-and-troubleshooting.html)拆开 RMSNorm 时，已经讲过 vLLM 怎样为一个 IR 算子挑 provider：`IrOp` 上挂着几个实现，一张优先级表，一个 `dispatch` 循环。那是一套机制。同一个 vLLM 进程里还并存着另外几套：`CustomOp` 按平台选整层的 forward，低比特线性层按一张有序表选 GEMM kernel，attention 按配置选后端。这一篇把它们放在一起比较，从比较里得出一个选择层该满足的条件，再讨论回退该怎么设计、候选算子该拆多细，以及选择层缺位时选择会漏到哪里去。
 
 贯穿全篇的例子是一个低比特线性层。用 vLLM v0.28.0 在一块 [H100](# "tip: NVIDIA Hopper 架构的数据中心 GPU，compute capability 为 9.0。本系列默认的硬件是 H100 SXM。") 上服务 Llama-3-8B 的 [GPTQ](# "tip: 一种训练后量化方法：逐层求解，把权重量化到 4 bit 或 8 bit，同时用二阶信息补偿误差。") 4 bit 量化版本，checkpoint 的量化配置是这样的：
 
@@ -77,7 +77,7 @@ flowchart TB
 |---|---|---|---|
 | `CustomOp` | `CustomOp.dispatch_forward` | `input_layernorm` 用 `forward_cuda` 还是 `forward_native` | 第三章 |
 | 低比特线性层 | `choose_mp_linear_kernel` | `qkv_proj`、`o_proj`、`gate_up_proj`、`down_proj` 用哪个 GEMM kernel | 第二章 |
-| IR 优先级表 | `IrOp.dispatch` | `rms_norm` 用哪个 provider | [《一个算子的构成》](/anatomy-of-an-operator.html)，本文只做比较 |
+| IR 优先级表 | `IrOp.dispatch` | `rms_norm` 用哪个 provider | [《算子的运行与排障》](/operator-runtime-and-troubleshooting.html)，本文只做比较 |
 | attention 后端 | `CudaPlatform.get_attn_backend_cls` | `self_attn.attn` 用哪个 attention 后端 | 第三章 |
 
 Table: 一个 Llama 解码层里的四套选择机制
@@ -513,7 +513,7 @@ def dispatch_forward(self, compile_native: bool):
 
 - 先看[这个类是否启用](#enabled)：由 `compilation_config.custom_ops` 决定，`all` 或 `none` 给默认值，`+rms_norm` / `-rms_norm` 逐类覆盖。开 Inductor 编译时默认是 `none`，全部走 `forward_native`；
 - 启用了才[按平台挑方法](#platform)。这里没有候选表：一个平台对应一个方法，方法不存在就按基类的默认转发（`forward_hip` 转给 `forward_cuda`，`forward_xpu`、`forward_cpu`、`forward_tpu`、`forward_oot` 转给 `forward_native`）；
-- 方法里面还可以再分支。[《一个算子的构成》](/anatomy-of-an-operator.html)里的 `RMSNorm.forward_cuda` 先判断批不变模式，再调用 IR 算子，一次调用叠了两层选择。
+- 方法里面还可以再分支。[《算子的运行与排障》](/operator-runtime-and-troubleshooting.html)里的 `RMSNorm.forward_cuda` 先判断批不变模式，再调用 IR 算子，一次调用叠了两层选择。
 
 `enabled()` 的规则是：`custom_ops` 里必须正好有一个基准值 `all` 或 `none`，部署者没写时由 `VllmConfig` 补上（开 Inductor 编译补 `none`，否则补 `all`）；然后 `+rms_norm` 打开、`-rms_norm` 关闭这一个类，两者同时出现抛 `ValueError`。Llama-3-8B 的 `input_layernorm` 在 H100 上：
 
@@ -538,7 +538,7 @@ Table: 四种部署设置下 input_layernorm 的两层选择（H100，vLLM v0.28
 
 ### 3. IR 优先级表：按算子配置的顺序
 
-机制在[《一个算子的构成》](/anatomy-of-an-operator.html)里讲过：`IrOp` 上登记了几个 provider，worker 启动时按平台默认表和部署者的 `--ir-op-priority` 装表，装表时过滤掉 `supported` 为假的、保证表尾有一个什么参数都接的实现；调用时（不开编译）或编译期（开编译，在 `VllmIRLoweringPass` 里）沿表找第一个 `supports_args` 为真的。和低比特线性层比，它多了三样东西：**部署者能写完整的顺序**，**表尾必有参考实现**，**选择可以每次调用都做**。
+机制在[《算子的运行与排障》](/operator-runtime-and-troubleshooting.html)里讲过：`IrOp` 上登记了几个 provider，worker 启动时按平台默认表和部署者的 `--ir-op-priority` 装表，装表时过滤掉 `supported` 为假的、保证表尾有一个什么参数都接的实现；调用时（不开编译）或编译期（开编译，在 `VllmIRLoweringPass` 里）沿表找第一个 `supports_args` 为真的。和低比特线性层比，它多了三样东西：**部署者能写完整的顺序**，**表尾必有参考实现**，**选择可以每次调用都做**。
 
 ### 4. attention 后端：全部求值再取优先级最高的
 
@@ -675,7 +675,7 @@ Table: vLLM v0.28.0 四套选择机制的七个维度
 
 **说明**：
 
-- **四套机制不是同一件事的四种写法，它们选的东西耦合程度不同**：attention 后端牵动 KV cache 布局和元数据构造，低比特 kernel 牵动权重布局，这两套只能在构造时选一次；IR 算子无状态，可以推迟到编译期、可以逐次选；`CustomOp` 是更早、更粗的机制，层级的选择正在变薄，[《一个算子的构成》](/anatomy-of-an-operator.html)里的 `RMSNorm.forward_cuda` 只剩一个批不变分支；
+- **四套机制不是同一件事的四种写法，它们选的东西耦合程度不同**：attention 后端牵动 KV cache 布局和元数据构造，低比特 kernel 牵动权重布局，这两套只能在构造时选一次；IR 算子无状态，可以推迟到编译期、可以逐次选；`CustomOp` 是更早、更粗的机制，层级的选择正在变薄，[《算子的运行与排障》](/operator-runtime-and-troubleshooting.html)里的 `RMSNorm.forward_cuda` 只剩一个批不变分支；
 - 编译缓存键这一行要分开看「选择的输入」和「选择的结果」：只要输入（配置、环境变量、平台）都进了键，结果是输入的函数，缓存就不会错。IR 优先级表额外把 provider 源文件的哈希加进去，是因为 provider 的函数对 Dynamo 不可见，改了它的源码，输入没变，结果却变了；
 - MoE 层还有第五套：`fused_moe/oracle/` 下按量化格式各有一个「oracle」选 MoE 后端。`oracle/base.py` 的文档字符串写着，各 oracle 目前是「遵循非正式约定的模块级函数」，这个文件只是把它们收拢到一个抽象基类的第一步。
 
@@ -786,7 +786,7 @@ Table: 四套选择机制对照四个条件
 
 Table: 选择失败的三个时间点
 
-注册时的失败[《一个算子的构成》](/anatomy-of-an-operator.html)讲过：签名不一致是契约错了，越早暴露越好。下面两节讲后两个时间点。
+注册时的失败[《一个算子从需求到交付》](/operator-from-requirement-to-delivery.html)讲过：签名不一致是契约错了，越早暴露越好。下面两节讲后两个时间点。
 
 ### 2. 静默回退的例子
 

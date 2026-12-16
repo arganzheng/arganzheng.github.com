@@ -1,13 +1,13 @@
 ---
 layout: post
 series: operator-engineering
-title: "算子工程（12）：算子的准入与生命周期"
+title: "算子工程（13）：算子的准入与生命周期"
 subtitle: "Operator Admission and Lifecycle: From Proposal to Default Path to Deletion"
 tags: [Operator, Kernel, PyTorch, vLLM, Architecture, AI-Infra]
 catalog: true
 ---
 
-前面几篇各讲了算子要过的一道关口：[《一个算子的构成》](/anatomy-of-an-operator.html)里注册时的 schema 比对，[《多实现的选择与回退》](/multiple-implementations-selection-and-fallback.html)里的优先级表，[《数值契约与训推一致》](/numerical-contracts-and-train-inference-consistency.html)里的容忍度，[《调优配置与性能回归》](/tuning-configs-and-performance-regression.html)里的基准，[《依赖、构建与交付》](/dependencies-build-and-delivery.html)里的构建。这一篇把它们按时间串起来：一个算子怎样进入一个框架，怎样成为默认，怎样被取代，最后怎样被删掉。
+前面几篇各讲了算子要过的一道关口：[《一个算子从需求到交付》](/operator-from-requirement-to-delivery.html)里注册时的 schema 比对，[《多实现的选择与回退》](/multiple-implementations-selection-and-fallback.html)里的优先级表，[《数值契约与训推一致》](/numerical-contracts-and-train-inference-consistency.html)里的容忍度，[《调优配置与性能回归》](/tuning-configs-and-performance-regression.html)里的基准，[《依赖、构建与交付》](/dependencies-build-and-delivery.html)里的构建。这一篇把它们按时间串起来：一个算子怎样进入一个框架，怎样成为默认，怎样被取代，最后怎样被删掉。
 
 例子是 vLLM 里的 `fused_add_rms_norm_static_fp8_quant`：一个 CUDA kernel，把 Llama 解码层里的「加残差 → RMSNorm → 量化成 [FP8](# "tip: 8 位浮点数。这里是 float8_e4m3fn：1 位符号、4 位指数、3 位尾数，H100 的张量核心能直接用它做矩阵乘。")」三步合成一次显存读写。它的 schema 是这样的：
 
@@ -152,7 +152,7 @@ Table: fused_add_rms_norm_static_fp8_quant 的时间线
 
 > **一个新 provider 合入之前，哪些检查会自动执行，哪一项要靠人？[^q2]**
 
-vLLM v0.28.0 里，一个新算子有两种进入方式：作为 IR 算子（`vllm.ir`，[IR](# "tip: Intermediate Representation，中间表示。vLLM IR 是 torch FX 图里的一个方言：算子以 torch.ops.vllm_ir.* 节点出现，编译后期才换成具体实现。") 机制在[《一个算子的构成》](/anatomy-of-an-operator.html)里讲过），或者作为一个普通的 `torch.ops._C` 算子、再由编译 pass 换进图里。贯穿例子走的是后一种；IR 机制是 2026-03-31 才加入的（PR #33825），v0.28.0 里只有 `rms_norm` 和 `fused_add_rms_norm` 两个 IR 算子。这一章先讲 IR 算子的准入，因为它把关口写得最全，再回头看贯穿例子当年交了什么。
+vLLM v0.28.0 里，一个新算子有两种进入方式：作为 IR 算子（`vllm.ir`，[IR](# "tip: Intermediate Representation，中间表示。vLLM IR 是 torch FX 图里的一个方言：算子以 torch.ops.vllm_ir.* 节点出现，编译后期才换成具体实现。") 机制在[《算子的运行与排障》](/operator-runtime-and-troubleshooting.html)里讲过），或者作为一个普通的 `torch.ops._C` 算子、再由编译 pass 换进图里。贯穿例子走的是后一种；IR 机制是 2026-03-31 才加入的（PR #33825），v0.28.0 里只有 `rms_norm` 和 `fused_add_rms_norm` 两个 IR 算子。这一章先讲 IR 算子的准入，因为它把关口写得最全，再回头看贯穿例子当年交了什么。
 
 ### 1. 一个 IR 算子要交的五样东西
 
@@ -274,7 +274,7 @@ flowchart TB
 
 **说明**：
 
-- 第一道在 `import` 时就执行，细节在[《一个算子的构成》](/anatomy-of-an-operator.html)第五章；后三道是 `tests/kernels/ir/test_layernorm.py` 里的测试；
+- 第一道在 `import` 时就执行，细节在[《一个算子从需求到交付》](/operator-from-requirement-to-delivery.html#4-注册时的检查)的「注册时的检查」一节；后三道是 `tests/kernels/ir/test_layernorm.py` 里的测试；
 - `test_impls` 和 `test_torch_opcheck` 都按「当前平台上 `supported` 为真的 provider」参数化：**新 provider 一注册就自动进入比对**，作者不写比对代码，也绕不开它；
 - 注册矩阵测试正相反，它要作者手动改一张表，下面单独看。
 

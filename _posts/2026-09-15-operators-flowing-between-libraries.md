@@ -1,7 +1,7 @@
 ---
 layout: post
 series: operator-engineering
-title: "算子工程（13）：算子在库之间的流动"
+title: "算子工程（14）：算子在库之间的流动"
 subtitle: "Operators Flowing Between Libraries: Sinking into Shared Libraries, Taking Them Back, and Reuse Across Engines"
 tags: [Operator, Kernel, vLLM, SGLang, FlashInfer, DeepGEMM, PyTorch, Architecture, AI-Infra]
 catalog: true
@@ -787,7 +787,7 @@ flowchart TB
 
 - [channels-last 布局](#cl)、复数、[权重与输入数据类型不同](#dt)三种情况，退回 `rms_norm_composite`，也就是 v2.4 起一直在的原语组合；最后才[调融合 kernel](#fused)；
 - 这和第二章 vLLM 第一版融合算子的结构一样：**新实现接管它能处理的情况，旧实现留下兜底，对外的契约（`rms_norm` 的 schema）不变**；
-- `_fused_rms_norm` 多返回一个 `rstd` 留给反向，是[《一个算子的构成》](/anatomy-of-an-operator.html)讲过的训练契约，这里不展开。
+- `_fused_rms_norm` 多返回一个 `rstd` 留给反向，是[《一个算子从需求到交付》](/operator-from-requirement-to-delivery.html)讲过的训练契约，这里不展开。
 
 ### 3. PyTorch 吸收的其他算子
 
