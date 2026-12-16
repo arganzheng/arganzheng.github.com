@@ -103,7 +103,8 @@ flowchart LR
 <aside class="notes" markdown="1">
 原文 /operator-from-requirement-to-delivery.html。
 开发分四步：设计契约、写实现并注册、测试、交付；kernel 只是「写实现」一步里的一部分。选择和与编译器的接口在运行时起作用，由 vLLM IR 统一提供，放在 03 讲。
-一个新 provider 依次过四关：注册（签名不符抛 `ValueError`）、装表（`supported` 为假被去掉）、选择（`supports_args` 为假轮到下一个）、测试；后三关里只有测试会报错。
+一个新 provider 依次过四关：注册（签名不符抛 `ValueError`）、装表（`supported` 为假被去掉）、选择（`supports_args` 为假轮到下一个）、测试；后三关里平台或参数不支持会回退，数值超差会让测试失败。
+CPU 练习用 vLLM v0.28.0 IR 源码验证注册、数值和回退。上游 pytest 的 GPU 用例另跑；拒绝参数与断言选到 `native` 是两项检查。
 契约 = 名字、schema、可执行的参考语义（在 fp32 里算平方均值的那段 Python）、按数据类型的容忍度；参考实现同时是语义定义、`native` provider 和 Fake 实现。
 多一个 `block_size: int = 256` 的 provider：`import` 时 `infer_schema` 逐字比对，抛 `ValueError`，错误信息打印两份 schema。
 `native_functions.yaml` 2585 个 schema 条目。
@@ -149,15 +150,15 @@ flowchart LR
 
 **手写 kernel 只在单独跑时快：开编译时它挡住融合**
 
-| | 不开编译（RMSNorm） | 开编译（加残差 + RMSNorm + FP8 量化） |
+| 单次读写模型 | 不开编译（RMSNorm） | 开编译（加残差 + RMSNorm + FP8 量化） |
 |---|---|---|
 | `native` | 8 个 kernel、36 B / 元素 | 融成 1 个，**7 B** |
 | `vllm_c` | **1 个、4 B**（两遍读 `x` 全计入是 6 B） | 不透明，2 个，11 B |
 | 默认表 | `["vllm_c", "native"]` | `["native"]` |
 
 <aside class="notes" markdown="1">
-8192 token 的加残差 + RMSNorm + 静态 FP8 量化：不开编译 352 MiB、下限约 110 µs，开编译默认 224 MiB、约 70 µs。
-同一段在 eager 下逐个执行原语是 16 个 kernel、每元素 87 字节；必须经过 HBM 的只有 7 字节。这三步每元素约 8 次运算、读写 7 字节，约 1.1 FLOP/B，远低于 H100 fp32 算力与带宽之比（约 20），带宽受限。
+8192 token 的加残差 + RMSNorm + 静态 FP8 量化：按主体张量单次读写计，不开编译 352 MiB，开编译默认 224 MiB；按峰值带宽估算约 110 µs 和 70 µs，不是实测。
+同一段在 eager 下逐个执行原语是 16 个 kernel、每元素 87 字节；只计主体输入输出的一次读写是 7 字节。这三步每元素约 8 次运算、读写 7 字节，约 1.1 FLOP/B，远低于 H100 fp32 算力与带宽之比（约 20），带宽受限。
 原文 /operator-implementation-routes.html。
 四条路线：原语组合、编译器生成、图上按模式替换、直接手写，不互斥，要放到整张图上算。
 Inductor 对非 Triton 的外部节点一律不融。例外：块量化 FP8 权重在 H100 上手写分组量化更快，vLLM 自动打开 `quant_fp8`，由 `RMSNormQuantFusionPass` 把断开的融合接回去。
@@ -175,12 +176,12 @@ Inductor 对非 Triton 的外部节点一律不融。例外：块量化 FP8 权�
 
 <!-- v -->
 
-### 16 个原语，融合后只剩 7 字节过 HBM
+### 16 个原语，融合模型每元素搬 7 字节
 
 ![加残差、RMSNorm、静态 FP8 量化的 16 个 FX 节点融合成一个 kernel](/img/in-post/operator-implementation-routes-fx-fused.svg){: style="max-height: 470px"}
 
 <aside class="notes" markdown="1">
-原文 /operator-implementation-routes.html 二.1、二.2。节点名来自 make_fx 在 PyTorch 2.2.2 CPU 上的追踪。T = 64：eager 16 个 kernel、21.75 MiB；Inductor 融合 1 个 kernel、1.75 MiB；两个手写 kernel 2 个、2.75 MiB。
+原文 /operator-implementation-routes.html 二.1、二.2。节点名来自 make_fx 在 PyTorch 2.2.2 CPU 上的追踪。T = 64，按主体张量单次读写计：eager 16 个 kernel、21.75 MiB；Inductor 融合 1 个 kernel、1.75 MiB；两个手写 kernel 2 个、2.75 MiB。
 </aside>
 
 <!-- v -->
@@ -206,20 +207,20 @@ Inductor 对非 Triton 的外部节点一律不融。例外：块量化 FP8 权�
 
 ## 03 · 算子的运行与排障
 
-**排障先确认选中了谁，再用两个开关做二分**
+**启动失败先看报错，运行异常先确认执行路径**
 
 | 症状 | 先看什么 | 修在哪一层 |
 |---|---|---|
-| 进程起不来 | `ImportError`、并排两份 schema 的 `ValueError` | 交付、provider 的签名 |
-| 选错或悄悄回退 | debug 日志里的装表结果与 `Skipping provider` | 优先级配置、`supports_args` |
-| 数值对不上 | 差是否超出 atol + rtol × 基准值 | 超出才修 kernel |
+| 进程起不来 | 导入、注册、装表的报错 | 交付、provider 签名或配置 |
+| 选错或悄悄回退 | 合并表、装表日志、实际执行路径 | 优先级配置、`supports_args` |
+| 数值对不上 | 用同一输入比独立参考 | 输入、参考实现或 kernel |
 | 变慢 | 是否回退到 `native`、是否挡住融合 | 配置 |
 
 <aside class="notes" markdown="1">
 原文 /operator-runtime-and-troubleshooting.html。
 不开编译时每次调用都选，开编译时在编译时选一次，之后只运行编译好的 kernel。
-四个定位手段：`VLLM_LOGGING_LEVEL=DEBUG`（装表结果、被跳过的 provider、编译时各算子选中几次）；lowering pass 的 `selected_impls`；`--ir-op-priority.rms_norm=native` 强制参考实现；`--enforce-eager` 关掉编译。后两个是二分：改成 `native` 问题消失，出在被换掉的 provider；关编译问题消失，出在编译路径。
-回退不报错：provider 不在表里、被 `native` 截断、`supports_args` 拒绝，都只能从日志里看出来。
+`VLLM_LOGGING_LEVEL=DEBUG` 看装表、跳过和新编译的选择汇总。没有跳过日志不能证明选中了某个 provider；命中缓存也可能没有选择汇总。`selected_impls` 仅供调试 lowering，必要时用 trace 确认。
+对照时固定输入和优先级，先单关 CUDA Graph 再切 eager；切 `native` 恢复不等于原 kernel 算错。
 </aside>
 
 <!-- v -->
@@ -1341,7 +1342,7 @@ hipify 映射表（PyTorch v2.14.0）五张共 3404 条；ROCm 构建先跑 `hip
 <aside class="notes" markdown="1">
 ROCm 上 `vllm_c` 先把超过 2 维或不连续的输入 reshape 成 2 维。XPU 不导入 `vllm._C`，`_C.rms_norm` 来自 `vllm_xpu_kernels._C`。
 mycard：`TORCH_LIBRARY(_mycard)` 定义与 `_C.rms_norm` 同样的 schema，`TORCH_LIBRARY_IMPL(_mycard, PrivateUse1)` 挂实现；provider 函数体与 `vllm_c` 同形。
-默认优先级：没有 Inductor 后端时 `mycard, native`（36 B 对 4 B）；有的话开编译时 `native`（融合 7 B 对 11 B）。
+默认优先级：没有 Inductor 后端时 `mycard, native`（单次读写模型 36 B 对 4 B）；有的话开编译时 `native`（融合 7 B 对 11 B）。
 有没有 Inductor 后端看三张按设备名查的表：`device_interfaces`、`device_codegens`、`device_op_overrides_dict`；一张没登记就只能 `--enforce-eager`，或由平台类的 `get_compile_backend()` 给出插件自己的编译器。
 </aside>
 
@@ -1372,7 +1373,7 @@ mycard：`TORCH_LIBRARY(_mycard)` 定义与 `_C.rms_norm` 同样的 schema，`TO
 
 | 篇 | 看到的那一面 |
 |---|---|
-| 01 · 02 · 03 | 四个 provider；不开编译 8 个 kernel / 36 B 对 1 个 / 4 B，开编译融合 7 B |
+| 01 · 02 · 03 | 四个 provider；不开编译 8 个 kernel / 36 B 对 1 个 / 4 B，开编译融合 7 B（均按主体张量单次读写） |
 | 05 · 06 | 训练多返回 32 KiB `rstd`；PyTorch 舍入一次，vLLM 参考实现舍入两次 |
 | 07 · 08 | TP=2：pass 启用且编译区间上界未超限，匹配点走 FlashInfer；未融合由 Inductor 生成，eager 走 vLLM |
 | 10 · 13 | float16 放宽到 atol 1e-2；融合变体被 Inductor 取代但还不能删 |
@@ -1423,7 +1424,7 @@ mycard：`TORCH_LIBRARY(_mycard)` 定义与 `_C.rms_norm` 同样的 schema，`TO
 ## 常见误区（一）
 
 - 「算子就是 kernel」——还有契约、选择、编译器接口、测试、交付
-- 「手写 kernel 总比编译器生成的快」——开编译时 11 B 对 7 B
+- 「手写 kernel 总比编译器生成的快」——单次读写模型下，开编译时 11 B 对 7 B
 - 「prefill 和 decode 是两套算子」——同一批 kernel，差在形状
 - 「FP8 保存激活没有代价」——饱和与下溢进梯度
 - 「用 Triton 写的就属于编译器层」——层由谁维护定义决定
@@ -1444,17 +1445,18 @@ mycard：`TORCH_LIBRARY(_mycard)` 定义与 `_C.rms_norm` 同样的 schema，`TO
 
 ---
 
-## 十四个出口
+## 各篇的一个核对点
 
-| 篇 | 一个数 | 篇 | 一个数 |
+| 篇 | 数字或线索 | 篇 | 数字或线索 |
 |---|---|---|---|
-| 01 | 4 个 provider | 08 | 8 个候选；1.07 → 9.4 ms |
-| 02 | 36 B / 4 B；7 B / 11 B | 09 | bf16 rtol 1.6e-2；逐位慢 2.4–2.9× |
-| 03 | 62.7 vs 2294，拐点 295 | 10 | 330 个 JSON、30 种 GPU |
-| 04 | 672 / 448 / 224 MiB | 11 | 0.6.16.post3 vs 0.6.18 |
-| 05 | 2493 vs 62.9 | 12 | `core` 193 条；四道检查 |
-| 06 | 16 / 8 / 4.5 / 2 周；178 天 | 13 | 215 天；32 次改钉 |
-| 07 | 6 / 8 个参数；5 → 17 种 | 14 | 12 个算子；CPU 回退 1.1 s / 步 |
+| 01 | 4 个 provider | 09 | 8 个候选；1.07 → 9.4 ms |
+| 02 | 单次读写：36 / 4；7 / 11 B | 10 | bf16 rtol 1.6e-2；逐位慢 2.4–2.9× |
+| 03 | 4 个选择点 | 11 | 330 个 JSON、30 种 GPU |
+| 04 | 62.7 vs 2294，拐点 295 | 12 | 0.6.16.post3 vs 0.6.18 |
+| 05 | 672 / 448 / 224 MiB | 13 | `core` 193 条；四道检查 |
+| 06 | 2493 vs 62.9 | 14 | 215 天；32 次改钉 |
+| 07 | 16 / 8 / 4.5 / 2 周；178 天 | 15 | 12 个算子；CPU 回退 1.1 s / 步 |
+| 08 | 6 / 8 个参数；5 → 17 种 | | |
 
 <aside class="notes" markdown="1">
 系列总结「必须脱口而出的数字」：算术强度公式与 H100 拐点 295；fused AdamW 28 B 对 foreach 80 B；2585 个 schema、209 条 `backward`、688 条求导规则；18 × 1920 次测量、61 个带 `triton_version`、9 个拼不出；8 个外部项目（5 + 3）；低比特 95 个条目。

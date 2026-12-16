@@ -56,6 +56,6 @@
 <text class="mono" x="678.0" y="455.0" text-anchor="middle">_to_copy_5 fp8</text>
 <path class="arr" d="M564,451.0 L608,451.0" marker-end="url(#ar)" />
 <text class="note" x="12" y="496">x_1、residual_1、两个输出都是 [T, 4096]；weight_1 是 [4096]，scale_1 是 [1]。_to_copy_2 是新 residual，_to_copy_5 是 FP8 结果</text>
-<text class="note" x="12" y="514">每元素 HBM 读写：读 x 2 B + residual 2 B，写 residual 2 B + out 1 B = 7 B（weight、scale 每行共用，忽略）</text>
+<text class="note" x="12" y="514">单次读写模型：读 x 2 B + residual 2 B，写 residual 2 B + out 1 B = 7 B（weight、scale 每行共用，忽略）</text>
 <text class="note" x="12" y="532">eager 下同样 16 个节点是 16 个 kernel，14 个中间结果都写回 HBM 再读出：每元素 87 B</text>
 </svg>

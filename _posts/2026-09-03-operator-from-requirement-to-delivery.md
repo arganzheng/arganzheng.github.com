@@ -670,7 +670,7 @@ Table: 一个新 provider 依次经过的四关
 
 **练习：给 `rms_norm` 加一个 provider。** 下面这个 provider 用 PyTorch 原语按「连乘完再舍入」的顺序算，任何平台都能跑，不接 `variance_size`：
 
-```python title="练习：一个按「连乘完再舍入」顺序计算的 rms_norm provider（待实跑确认）"
+```python title="练习：一个按「连乘完再舍入」顺序计算的 rms_norm provider"
 import torch
 from torch import Tensor
 
@@ -693,10 +693,74 @@ def rms_norm(
     return out.to(x.dtype)
 ```
 
-1. 存成 `vllm/kernels/fp32_mul.py`，在 `vllm/kernels/__init__.py` 的 `from . import aiter_ops, oink_ops, vllm_c` 里加上它。`test_impls` 的 provider 名单取自所有 `supported` 为真的 provider（`native` 除外），所以它自动进入参数化；
-2. 运行 `pytest tests/kernels/ir/test_layernorm.py -k fp32_mul`，对照[第五章第 1 节](#1-test_impls-做的四项比对)看四项比对各比了什么；
-3. 把签名里的 `epsilon` 改成 `eps` 再运行：对照本章第 4 节，找出是哪一行抛的异常、报错里两份 schema 差在哪；
-4. 改回来，把 `supported=True` 改成 `supported=False` 再运行：`-k fp32_mul` 一个用例也收集不到。这就是第 ② 关：它不报错，只是把这个 provider 拿掉。
+**先在 CPU 上验证机制。** Clone vLLM 的 `v0.28.0` 源码，把上面的 provider 存成 `fp32_mul.py`，放在源码根目录。将下段存成同目录的 `check_fp32_mul.py`，用装有 PyTorch 2.14.0 的 Python 运行 `python check_fp32_mul.py`。它绕开 vLLM 的包启动，只替换日志接入和 IR 用到的正则模块；注册、装表、选择和参考实现都来自 vLLM 源码。不安装 vLLM，也不需要 GPU。
+
+```python title="CPU 练习：查契约、比数值、断言回退"
+import logging
+from pathlib import Path
+import re
+import sys
+from types import ModuleType
+
+import torch
+
+
+def source_package(name, path):
+    package = ModuleType(name)
+    package.__path__ = [str(path)]
+    sys.modules[name] = package
+    return package
+
+
+source = Path(__file__).resolve().parent / "vllm"
+source_package("vllm", source)
+sys.modules["regex"] = re
+logger = ModuleType("vllm.logger")
+logger.init_logger = logging.getLogger
+sys.modules[logger.__name__] = logger
+logging_utils = source_package("vllm.logging_utils", source / "logging_utils")
+
+from vllm.logging_utils.lazy import lazy
+from vllm.logging_utils.torch_tensor import tensors_str_no_data
+
+logging_utils.lazy = lazy
+logging_utils.tensors_str_no_data = tensors_str_no_data
+
+import fp32_mul
+from vllm import ir
+
+torch.manual_seed(0)
+op = ir.ops.rms_norm
+args = op.generate_inputs(
+    num_tokens=8, hidden_size=4096, dtype=torch.bfloat16, device="cpu"
+)
+impl = op.impls["fp32_mul"]
+with op.set_priority(["fp32_mul", "native"]):
+    print("priority:", op.get_priority())
+    if impl.supported:
+        assert op.dispatch(*args).provider == "fp32_mul"
+        ref = op.impls["native"].impl_fn(*args)
+        torch.testing.assert_close(op(*args), ref, **op.get_tolerance(ref.dtype))
+        print("bf16 numerical check: PASS")
+    else:
+        assert op.dispatch(*args).provider == "native"
+    assert not impl.supports_args(*args, variance_size=4)
+    picked = op.dispatch(*args, variance_size=4).provider
+    assert picked == "native"
+    print("variance_size=4:", picked)
+```
+
+PyTorch 2.14.0 CPU、vLLM v0.28.0 IR 源码上的输出：
+
+```text title="CPU 练习的实跑输出"
+priority: ['fp32_mul', 'native']
+bf16 numerical check: PASS
+variance_size=4: native
+```
+
+只把签名里的 `epsilon` 改成 `eps` 再跑：导入时报 `ValueError`，两份 schema 分别出现 `float eps` 和 `float epsilon`。恢复签名、改成 `supported=False` 再跑：第一行变成 `priority: ['native']`。前者没注册成功，后者注册了但没装进表，和参数不合用时的回退是三回事。
+
+**再在 GPU 上跑集成测试。** 在装好 vLLM v0.28.0 对应开发依赖的 GPU 环境中，把 provider 放进 `vllm/kernels/fp32_mul.py`，在 `vllm/kernels/__init__.py` 中导入它，再执行 `pytest tests/kernels/ir/test_layernorm.py -k fp32_mul`。它会把 `supported=True` 的新 provider 纳入 [`test_impls` 的矩阵](#1-test_impls-做的四项比对)。这个测试类在普通 CPU 平台上会跳过，跳过不算通过。若还要运行不带 `-k` 的整个文件，先把新名字加入 `test_rms_norm_registration` 的预期字典与 `test_torch_opcheck` 的 provider 名单。
 
 ## 五、测试：与参考实现自动比对
 
@@ -731,7 +795,7 @@ flowchart TB
 
 1. **和参考实现比**：同一组输入，provider 的输出和 `native` 的输出用[第三章第 2 节](#2-容忍度什么样的输出算对)的容忍度比。第二章那个差一格的 1.8671875 就是在这里被判为通过的；超了，报错信息里直接提示「用 `ir.ops.rms_norm.override_tolerance(...)` 调整」；
 2. **经过分发和直接调用比**：两次结果要**逐位相同**（atol 和 rtol 都是 0），证明分发层只是转发，没有改动参数或结果；
-3. **不支持的参数确实被拒绝**：`supports_args` 对 `variance_size=4` 必须返回假，保证这类调用会回退到 `native`，而不是让 kernel 悄悄算错。这一项按位置参数和关键字参数各检查一次；
+3. **不支持的参数确实被拒绝**：这项测试只断言 `supports_args` 对 `variance_size=4` 返回假，位置参数和关键字参数各检查一次；不检查最后选中了谁。上面的练习另用 `dispatch(...).provider` 断言在 `[fp32_mul, native]` 这张表上选到了 `native`；
 4. **`weight` 为空的行为**：不传 `weight` 和传一个全 1 的 `weight` 结果要相同，对应参考实现里 `if weight is not None` 那个分支。
 
 ### 2. `native` 的用例与 `opcheck`
@@ -742,12 +806,12 @@ flowchart TB
 
 ### 3. 三类检查各挡一种错
 
-**一个新 provider 只要注册上、`supported` 为真，它接受的每一组参数就自动进入这四项比对**：作者不用写比对代码，也没法绕开它。
+**一个新 provider 只要注册上、`supported` 为真，测试矩阵中它接受的组合就自动进入这四项比对**；矩阵以外的参数仍需另写用例。
 
 三类检查各挡一种错：
 
 - 数值比对（①、④）挡算错；
-- 分发与拒绝的断言（②、③）挡选错实现，以及该回退却没回退；
+- 分发与拒绝的断言（②、③）分别检查分发结果与直接调用是否一致，以及能力声明是否拒绝了不支持的参数；
 - `opcheck` 挡编译期推出的形状、类型与真实输出不一致。
 
 在装了 vLLM 开发环境的 GPU 机器上，这个文件的全部用例用一条命令运行：

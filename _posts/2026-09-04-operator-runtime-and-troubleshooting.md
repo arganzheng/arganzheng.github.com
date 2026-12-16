@@ -16,7 +16,7 @@ catalog: true
 hidden_states = self.input_layernorm(hidden_states)
 ```
 
-场景也沿用：Llama 3 8B（`hidden_size` 4096，bf16 权重）在一块 H100 上做一步 decode，batch 里有 4 个请求，`hidden_states` 是一个 `[4, 4096]` 的 bf16 张量。读本文要用到上一篇的四个名字：
+场景也沿用：Llama 3 8B（`hidden_size` 4096，bf16 权重）在一块 H100 上做一步 decode，batch 里有 4 个请求，`hidden_states` 是一个 `[4, 4096]` 的 bf16 张量。读本文要用到[《一个算子从需求到交付》](/operator-from-requirement-to-delivery.html)里的四个名字：
 
 - **IR 算子**：`ir.ops.rms_norm`，模型层调用的对象，契约（参考实现）注册在它上面；
 - **provider**：一个实现。`rms_norm` 有 `native`（参考实现，一串 PyTorch 原语）、`vllm_c`（手写 CUDA kernel）、`oink`、`aiter` 四个；
@@ -27,9 +27,11 @@ hidden_states = self.input_layernorm(hidden_states)
 
 > **vLLM v0.28.0 里一次 RMSNorm 调用，从模型代码到 CUDA kernel 依次经过哪几站？[^q0] 线上的 RMSNorm 结果不对或者变慢了，按什么顺序查？[^q1]**
 
-> **不开编译时，实现在每一次调用里选；开编译时，实现在编译时选一次，之后只运行编译好的 kernel。排障的第一步永远是确认这一次实际选中了谁。**
+> **不开编译时，实现在每一次调用里选；开编译时，实现在编译时选一次，之后只运行编译好的 kernel。进程起不来先查报错；运行有异常，先确认实际走了哪条路径。**
 
 ## 一、总览
+
+如果手头已有启动报错、数值异常或性能下降，可以直接从[排障](#八排障先确认选中了谁再按症状查)查起。
 
 本文按**一次调用从进入到出问题**的顺序组织。第二章跟着模型里的这一行走完全程，不开编译和开编译各走一遍；第三章讲不开编译时的选择，四个选择点里只有优先级表是可配置的；第四到七章讲开编译这条路径：编译器怎样看见这个算子并把它换成具体实现，vLLM 自己的融合 pass 补哪些融合，手写 kernel 对编译器不透明要付什么代价，CUDA Graph 的切口怎样限制融合；第八章按四类症状讲排障，每类给出定位手段和该在哪一层修。
 
@@ -49,7 +51,7 @@ flowchart TB
         C5 -- "换进图的手写 kernel 要付什么" --> C6
         C6 -- "编译之外还要能被捕获" --> C7
     end
-    C8["<b>排障（第八章）</b><br/>• 先确认选中了谁<br/>• 四类症状：起不来、选错、数值不对、变慢"]
+    C8["<b>排障（第八章）</b><br/>• 启动报错与运行异常分开查<br/>• 四类症状：起不来、选错、数值不对、变慢"]
     C2 -- "不开编译：每次调用都选" --> C3
     C3 -- "开编译：编译时选一次" --> C4
     C7 -- "哪一站出了问题" --> C8
@@ -71,7 +73,7 @@ flowchart TB
 - **开编译 ② vLLM 的融合 pass**：Inductor 做不到的三类融合由 vLLM 自己维护的 pass 完成，它们在 lowering 之前运行（[第五章](#五vllm-的融合-pass)）。
 - **开编译 ③ 不透明算子的代价**：手写 kernel 对 Inductor 是外部调用：融合断开，还要补 Fake 实现、付函数化的拷贝（[第六章](#六不透明算子的代价)）。
 - **开编译 ④ 与 CUDA Graph 的配合**：选中的 kernel 还要能被捕获；在 attention 处切开的切口也是融合的边界（[第七章](#七与-cuda-graph-的配合)）。
-- **排障**：先用日志确认实际选中的实现，再按症状分四类查：进程起不来、选错实现或悄悄回退、数值对不上、变慢（[第八章](#八排障先确认选中了谁再按症状查)）。
+- **排障**：先区分启动失败和运行异常；运行异常用日志或 trace 确认实际执行路径：进程起不来、选错实现或悄悄回退、数值对不上、变慢（[第八章](#八排障先确认选中了谁再按症状查)）。
 
 | 章 | 主题 | 内容 |
 |---|---|---|
@@ -564,11 +566,11 @@ def lower_matched_op(self, match: Match, *args, **kwargs):
 | `to(bfloat16)` | 64 KiB | 32 KiB |
 | `mul(weight)` | 32 KiB + 8 KiB | 32 KiB |
 | **合计：8 个 kernel** | **约 328 KiB** | **约 256 KiB** |
-| **融合后：`x` 读两遍，`weight` 读一遍** | **72 KiB** | **32 KiB** |
+| **手写 CUDA kernel：`x` 读两遍，`weight` 读一遍** | **72 KiB** | **32 KiB** |
 
-Table: 参考实现逐个原语执行与融合后的显存读写量（[4, 4096] bf16，按数据大小计算）
+Table: 参考实现逐个执行与手写 CUDA kernel 的逻辑读写量（[4, 4096] bf16，非实测）
 
-这张表把 `x` 的两遍读都算成从显存读，是读写量的上限；[《算子的实现路线》](/operator-implementation-routes.html)的表按每个张量只计一次，是下限，两处的数因此不同。融合后中间结果（fp32 的平方、乘了系数的值）只在寄存器里待一下，不落显存；`x` 仍要读两遍，求平方和一遍，系数算出来以后乘一遍。读写量从约 584 KiB 降到 104 KiB。decode 这一步数据很小，H100 的显存带宽是 3.35 TB/s，584 KiB 只要不到 0.2 微秒，真正的大头是启动 8 个 kernel 的固定开销。融合后还剩几次启动，由 Inductor 的融合规则决定；这张表只按数据大小算，没有在 H100 上实测 kernel 数。vLLM 手写的 CUDA kernel 是一个 kernel 做完，同样读两遍 `x`，读写量与表的最后一行相同；Inductor 的额外好处是，相邻的逐元素操作（如加残差、量化）可融合时能并进同一个 kernel。
+最后一行的 **104 KiB** 是手写 CUDA kernel 的源码账：规约和乘系数各读一遍 `x`，各行访问同一份权重（表里按一份 8 KiB 计），再写一份输出。[《算子的实现路线》](/operator-implementation-routes.html)按主体张量每次读写只计一遍，略去按行摊销项，两处的数字因此不同。缓存会影响实际 HBM 流量，这两种账都不是实测值。Inductor 的读写次数和启动次数要看生成代码或 trace，不能从手写 kernel 推出。它的额外机会是把相邻的加残差、量化并进同一个 kernel，省掉中间结果的单独读写。对这组小形状，584 KiB 除以 H100 的峰值带宽 3.35 TB/s 不到 0.2 µs，这只是带宽估算；比较性能还要看启动次数。
 
 ### 4. 编译缓存键
 
@@ -606,6 +608,14 @@ flowchart TB
 第五到七章的例子换成[《算子的实现路线》](/operator-implementation-routes.html)用的那一段计算：Llama 解码层里带残差的归一化，后面接 FP8 线性层的输入量化，即「加残差、RMSNorm、静态 FP8 量化」三步。场景是 FP8 静态量化的 Llama 3 8B，一步 decode 有 64 个请求，`hidden_states` 和 `residual` 都是 `[64, 4096]` 的 bf16；下文的 T 表示这一步的 token 数。三步各算什么、四种实现办法各是几个 kernel，在那一篇的第二章。
 
 > **Inductor 已经会融合，vLLM 为什么还要自己维护一批融合 pass？[^q4]**
+
+这三步的数据流是：
+
+1. `s = x + residual`：相加得到的 `s` 还要沿残差旁路传下去。
+2. `n = RMSNorm(s, weight)`：对每一行做归一化。
+3. `q = static_fp8_quant(n, scale)`：用预定的 `scale` 量化，FP8 输出 `q` 送给下一层线性计算。
+
+后面比较的是同一段计算的三种跑法：拆开跑、让 Inductor 融合，或由 vLLM 的 pass 换成手写融合算子。CUDA Graph 决定怎样回放这些 kernel，并不替它们做融合。
 
 ### 1. 13 个文件、18 个 pass 类
 
@@ -893,7 +903,7 @@ Inductor 的调度器把图里的每个计算变成一个调度节点：自己�
 
 **1、跨算子融合在这里断开。**
 
-外部调用前后的逐元素操作各自成为独立的 kernel，中间结果必须完整地写回 HBM。《算子的实现路线》的例子里这一项是每元素多 4 字节、多一次启动。`CustomOp.maybe_compile` 的文档字符串直接提醒了这件事：
+外部调用前后的逐元素操作各自成为独立的 kernel，中间结果必须完整地写回 HBM。按[《算子的实现路线》](/operator-implementation-routes.html)的主体张量单次读写模型，这一项每元素多搬 4 字节、多一次启动。`CustomOp.maybe_compile` 的文档字符串直接提醒了这件事：
 
 ```python title="vllm/model_executor/custom_op.py：CustomOp.maybe_compile 的文档字符串（v0.28.0）"
 """
@@ -957,7 +967,7 @@ Table: vLLM v0.28.0 里保持不透明的几类算子
 
 ### 1. FULL_AND_PIECEWISE：默认的捕获方式
 
-不用 CUDA Graph 时，每个 kernel 都由 CPU 上的 Python 和 C++ 代码一个一个发给 GPU：算参数、选 kernel、调用 CUDA 的启动接口。decode 时一个 batch 只有几十个 token，单个 kernel 在 GPU 上往往只跑一两微秒（《算子的实现路线》算过，64 个请求时三步融合后的下限是 0.55 µs），CPU 发一次命令的时间与之相当甚至更长，GPU 常常在等 CPU。CUDA Graph 的做法是**录一次、放多次**：启动时用一组固定的输入缓冲区把整串 kernel 跑一遍并录下来（捕获），记下每个 kernel、它的启动参数和它读写的显存地址；之后每一步只要把新数据拷进这组缓冲区，再一次调用回放整串 kernel，CPU 一侧只剩一次调用。
+不用 CUDA Graph 时，每个 kernel 都由 CPU 上的 Python 和 C++ 代码一个一个发给 GPU：算参数、选 kernel、调用 CUDA 的启动接口。decode 时一个 batch 只有几十个 token，单个 kernel 在 GPU 上往往只跑一两微秒（《算子的实现路线》算过，64 个请求时三步融合后按峰值带宽估算是 0.55 µs），CPU 发一次命令的时间与之相当甚至更长，GPU 常常在等 CPU。CUDA Graph 的做法是**录一次、放多次**：启动时用一组固定的输入缓冲区把整串 kernel 跑一遍并录下来（捕获），记下每个 kernel、它的启动参数和它读写的显存地址；之后每一步只要把新数据拷进这组缓冲区，再一次调用回放整串 kernel，CPU 一侧只剩一次调用。
 
 录下来的东西回放时不能变，所以每种 batch 大小都要单独录一张图。vLLM 只录一组固定的大小（档位），实际的 batch 向上填充到最近的档位。H100 默认的档位如下：
 
@@ -1044,24 +1054,24 @@ sequenceDiagram
 
 ## 八、排障：先确认选中了谁，再按症状查
 
-前三章的每一站都可能出问题。一个算子的问题，用户看到的是四类症状：进程起不来、跑的不是想要的实现、数值对不上、变慢。四类的第一步相同：确认这一次调用实际选中了哪个 provider。
+先看进程能不能起来：没开始执行就查启动报错；已经执行，再确认这次调用实际走了哪个 provider，把选错实现和算错、变慢分开查。
 
 ### 1. 四个定位手段
 
 | 手段 | 写法 | 看到什么 | 出处（vLLM v0.28.0） |
 |---|---|---|---|
 | 打开 debug 日志 | `VLLM_LOGGING_LEVEL=DEBUG vllm serve ...` | 装表结果：`Priority for vllm.ir.rms_norm set to [...]`<br/>不开编译时每次被跳过的 provider：`Skipping provider ... because it does not support ...`<br/>开编译时每个算子各选中几次：`Selected implementations: ...` | `IrOp.set_default`<br/>`IrOp.dispatch`<br/>`VllmIRLoweringPass.__call__` |
-| 读 lowering pass 的记录 | `lowering_pass.selected_impls` | 开编译时每个图节点选中的 provider，形如 `{'rms_norm': {节点名: 'native'}}` | `lower_matched_op` |
+| 调试 lowering pass | 在调试器里看 `lowering_pass.selected_impls` | 本轮 lowering 中每个图节点选中的 provider；这是 pass 的内部记录，不是服务接口 | `lower_matched_op` |
 | 改优先级表 | `--ir-op-priority.rms_norm=native` | 强制这个算子只用参考实现 | `docs/design/vllm_ir.md` 的 Command Line Configuration 一节 |
-| 关掉编译 | `--enforce-eager` | 模型代码逐行在 Python 里执行，选择回到每次调用 | `vllm/engine/arg_utils.py` |
+| 切到 eager | `--enforce-eager` | 同时关闭编译和 CUDA Graph；IR 选择回到每次调用 | `vllm/config/vllm.py` |
 
 Table: 排查一个 IR 算子时用到的四个手段
 
 **说明**：
 
 - `--ir-op-priority.<算子名>=<provider>,<provider>,...` 是命令行写法；用 Python 接口时写在 `KernelConfig(ir_op_priority={"rms_norm": ["vllm_c", "native"]})` 里。部署者写的表排在前面，平台默认表追加在后面（[第三章第 2 节](#2-vllm-按优先级表选)）；
-- 后两个手段合起来是一个二分：把一个算子的优先级改成 `native`，问题消失，说明出在被换掉的那个 provider；加 `--enforce-eager` 后问题消失，说明出在编译这条路径（融合、lowering 或编译缓存）；
-- `Skipping provider` 这条日志只在不开编译时打印（源码用 `torch.compiler.is_compiling()` 挡掉了编译时的那次）。开编译时看 `Selected implementations` 和 `selected_impls`。
+- 切到 `native` 或 eager 都是隔离实验，不是归因证明：前者也可能改变融合，后者还会改变 CUDA 平台的默认优先级。比较编译与 eager 时显式固定优先级；
+- `Skipping provider` 只在 `torch.compiler.is_compiling()` 为假时打印。重新做 lowering 时，服务日志里看 `Selected implementations`；如果直接命中编译缓存，可能不跑 lowering，也就没有这条汇总。
 
 ### 2. 症状一：进程起不来
 
@@ -1075,31 +1085,32 @@ Table: 排查一个 IR 算子时用到的四个手段
 
 Table: 进程起不来时的三种报错
 
+表中的装表断言针对的是**已知算子下面的未知 provider**。如果拼错的是算子字段（如 `--ir-op-priority.rms_nrom=...`），或同一项同时写进 `--kernel-config` 和独立的 `--ir-op-priority`，会更早在配置阶段失败。
+
 前两种在[《一个算子从需求到交付》](/operator-from-requirement-to-delivery.html#6-一个新-provider-依次经过的四关)里是「第 ① 关」和交付一章的内容。二进制与环境怎样对齐、ABI 怎样审计，在[《依赖、构建与交付》](/dependencies-build-and-delivery.html)。
 
 ### 3. 症状二：选错实现或悄悄回退
 
-进程正常，但跑的不是想要的 provider。回退不报错，只能靠第 1 节的日志发现。按装表和选择两步查：
+进程正常，但怀疑没有走想要的 provider。先查它有没有进候选表，再查分发有没有走到它：
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：想要的 provider 没被选中时的排查顺序
 flowchart TB
-    S["<b>想要的 provider 没被选中</b>"]
-    Q1{"装表日志里有它吗"}
-    Q2{"它排在 native 前面吗"}
-    Q3{"有 Skipping provider 日志吗"}
-    A1["<b>装表时被去掉</b><br/>• supported 为假：硬件或库不满足<br/>• 不在表里：平台默认表没有它，部署者也没写"]
-    A2["<b>被 native 截断</b><br/>• native 什么参数都接，排在它后面的不会进表"]
-    A3["<b>supports_args 拒绝了这组参数</b><br/>• 日志里有参数的形状和数据类型"]
-    A4["<b>它已被选中</b><br/>• 回到症状三、四"]
+    S["<b>对照优先级表</b><br/>• 部署配置 + 平台默认 → 合并表 → 装表日志"]
+    Q1{"装好的表里有它吗"}
+    Q2{"有本次参数的 Skipping provider 日志吗"}
+    A1["<b>查表里的差异</b><br/>• 未加入、平台不支持或被截断"]
+    A3["<b>检查到了它，但参数不支持</b>"]
+    A4["<b>没有跳过日志，不等于选中了它</b><br/>• 前面的候选可能已接下调用"]
+    C["<b>确认实际执行路径</b><br/>• 新编译的选择日志、同输入的候选隔离实验或 trace"]
     S --> Q1
     Q1 -- "没有" --> A1
     Q1 -- "有" --> Q2
-    Q2 -- "不是" --> A2
-    Q2 -- "是" --> Q3
-    Q3 -- "有" --> A3
-    Q3 -- "没有" --> A4
+    Q2 -- "有" --> A3
+    Q2 -- "没有" --> A4
+    A3 --> C
+    A4 --> C
 ```
 
 **说明**：
@@ -1122,14 +1133,14 @@ flowchart TB
 第二种按下面的顺序缩小范围：
 
 1. 用第 1 节的日志确认实际选中的 provider；
-2. 把这个算子的优先级改成 `native` 重跑。结果恢复，问题在被换掉的 provider；
-3. 结果没恢复，加 `--enforce-eager` 重跑。结果恢复，问题在编译路径；
-4. 定位到 provider 后，离线用同一组形状和数据类型跑它的 `test_impls`（`pytest tests/kernels/ir/test_layernorm.py`），看是哪一项比对不过。
+2. 用同一输入把优先级改成 `native` 重跑。恢复只说明问题与原路径有关；离线把原 provider 和独立的参考实现用**同一份输入**比一次，区分 kernel 算错和调用方、融合路径出错；
+3. 固定输入和优先级，先用 `-cc.cudagraph_mode=none` 单关 CUDA Graph，再加 `--enforce-eager` 比一次。前一步就恢复，先查捕获和回放；只有后一步恢复，再查融合、lowering 或编译缓存；
+4. 找到最小复现输入后，用 `test_impls` 的比对方式加一条用例；现有矩阵的形状和数据类型可以当对照，但未必覆盖出错的输入。
 
 | 定位结果 | 修在哪一层 |
 |---|---|
 | 某个 provider 的输出超出容忍度 | 实现：修 kernel。不要为了让测试通过去放宽容忍度 |
-| 所有 provider 在某种大形状、某种数据类型上都有少数元素超出 | 契约：用 `override_tolerance` 放宽，并在契约文件里写明原因，`rms_norm` 对 float16 就是这样做的 |
+| 所有 provider 都超差 | 先核对参考实现、输入和误差分布；只有确定契约不应要求那么紧，才用 `override_tolerance` 并记录依据 |
 | 只在开编译时出现 | 与编译器的接口：检查 Fake 实现推出的形状和数据类型是否与真实输出一致（`test_torch_opcheck`），以及磁盘上的编译缓存是否按旧的选择编出 |
 | 同一个请求单独跑和拼批跑结果不同 | 不是算错：规约的顺序随 batch 形状变化。要消除它，打开批不变模式 `VLLM_BATCH_INVARIANT=1` |
 
@@ -1139,13 +1150,13 @@ Table: 数值对不上时的定位结果与修复位置
 
 ### 5. 症状四：变慢
 
-和算子有关的变慢，常见的是下面四种，前三种都能从第 1 节的日志里看出来：
+和算子有关的变慢，常见的是下面四种。日志可缩小范围，涉及执行路径和性能的判断再用 trace 核对：
 
 | 现象 | 原因 | 怎样确认 | 修在哪一层 |
 |---|---|---|---|
 | 不开编译时，RMSNorm 这一步明显变慢 | 回退到了 `native`：一次调用从 1 个 kernel 变成 8 个 | 日志里有 `Skipping provider vllm_c`，或装好的表只有 `native` | 配置（优先级表）或实现（`supports_args`），同症状二 |
-| 开编译时，把优先级改成 `vllm_c` 后整体反而变慢 | 手写 kernel 对 Inductor 不透明，前后的逐元素操作不能和它融合（[第六章](#六不透明算子的代价)） | `selected_impls` 里是 `vllm_c`；[第四章第 2 节](#2-vllmirloweringpass-的替换)的图右栏 | 配置：改回默认表 |
-| 启动变慢，每次启动都重新编译 | 编译缓存键变了：改了优先级表、改了 provider 所在的源文件、改了登记过的环境变量 | debug 日志里的缓存未命中；[第四章第 4 节](#4-编译缓存键) | 不用修，第二次启动恢复；持续不命中时查是谁在改这些输入 |
+| 开编译时，把优先级改成 `vllm_c` 后整体反而变慢 | 手写 kernel 对 Inductor 不透明，前后的逐元素操作不能和它融合（[第六章](#六不透明算子的代价)） | 从编译选择日志或 trace 查是否真的走了 `vllm_c`，并比较前后的 kernel | 配置：若恢复默认表能恢复融合，改回默认值 |
+| 启动变慢，每次启动都重新编译 | 可能是编译缓存键变了，例如优先级、provider 源文件或登记过的环境变量改变 | 对照两次启动的 `torch.compile cache factors: env=… cfg=… comp=… code=… dir=…`；同一编译区间命中看 `Directly load the compiled graph(s) … from the cache`，编译并写入看 `Cache the graph of compile range … for later use` | 单次冷启动正常；持续重编译时先查哪些键变了，键没变再查缓存是否能读写 |
 | 带残差的调用变慢 | 经默认重载调用了原地实现，每次多两次 `clone()` | 模型层调用的是 `fused_add_rms_norm(...)` 而不是 `.maybe_inplace(...)` | 调用方：调用后不再使用原输入时改用 `maybe_inplace` |
 
 Table: 与算子有关的四种变慢
@@ -1160,7 +1171,7 @@ kernel 本身的快慢（线程怎样划分、读写多少显存、要不要融�
 4. **vLLM 的融合 pass 补的是 Inductor 做不到的融合**：`vllm/compilation/passes/fusion/` 下 13 个文件、18 个 pass 类，对象是不透明的手写算子、通信、引擎私有状态三类。它们在 `VllmIRLoweringPass` 之前运行，匹配的是 IR 节点，与优先级表互不依赖；只在 CustomOp 打开或优先级表首项不是 `native` 时打开。
 5. **不透明算子有四项代价**：融合断开（Inductor 对非 Triton 的外部节点一律不融）、要写 Fake 实现、原地修改要绕函数化、选择结果固化进编译产物。
 6. **CUDA Graph 的切口也是融合的边界**：默认 `FULL_AND_PIECEWISE` 在 attention 处切图，切分发生在编译之前，所以 RoPE + KV 写入、attention + 量化的融合默认做不了；要做就得改成整图捕获或 Inductor graph partition。超过 512 个 token 的 batch 在 H100 上不用 CUDA Graph。
-7. **排障先确认选中了谁**：`VLLM_LOGGING_LEVEL=DEBUG` 看装表结果和被跳过的 provider，`selected_impls` 看编译时每个节点的选择；再用 `--ir-op-priority.<算子>=native` 排除某个 provider，用 `--enforce-eager` 排除编译路径。
+7. **运行后排障先确认执行路径**：`VLLM_LOGGING_LEVEL=DEBUG` 看装表、跳过和编译选择。对照时固定输入和优先级，依次单关 CUDA Graph、切 eager，别用一个开关直接给故障归因。
 8. **四类症状各修在一层**：起不来，修交付或 provider 的签名；选错或回退，修配置或 `supports_args`；数值超出容忍度，修 kernel，确有理由才在契约里放宽容忍度；变慢，先看是不是回退或断了融合。
 
 ## 十、自测
@@ -1186,7 +1197,7 @@ kernel 本身的快慢（线程怎样划分、读写多少显存、要不要融�
 4. 开编译的服务里，想知道 `rms_norm` 实际用的是哪个 provider，看哪两处？为什么看不到 `Skipping provider` 日志？
 
    <details markdown="1"><summary>答案</summary>
-   看 debug 日志里的 `Selected implementations: ...`，或者 lowering pass 的 `selected_impls`（按节点记录）。`Skipping provider` 那条日志在 `IrOp.dispatch` 里被 `torch.compiler.is_compiling()` 挡掉了，编译时不打印；编译完成后运行的是编译好的 kernel，不再经过 `dispatch`。
+   新编译时看 debug 日志里的 `Selected implementations: ...`；调试 lowering pass 时可看按节点记录的 `selected_impls`。如果直接命中缓存而没有汇总，用 trace 核对实际执行路径。
    </details>
 
 5. 某个模型换了一个新 provider 后，输出和原来差了一个最低位（bf16）。这算 bug 吗？怎样判断？
@@ -1227,7 +1238,7 @@ kernel 本身的快慢（线程怎样划分、读写多少显存、要不要融�
 
 [^q0]: 不开编译时依次经过六站：模型层的 `RMSNorm`（一个 `CustomOp`，构造时 `dispatch_forward` 在 CUDA 上选定 `forward_cuda`）；`forward_cuda` 里的批不变检查，不开就调 `forward_native`；IR 算子 `ir.ops.rms_norm`，torch wrap 默认关闭，直接进 `IrOp._inner_call`；`IrOp.dispatch` 按优先级表 `["vllm_c", "native"]` 和 `supports_args` 选出 `vllm_c`；`vllm_c` provider 分配输出、调用 `torch.ops._C.rms_norm`，这里才第一次经过 PyTorch 的 Dispatcher，按 CUDA 键查到 `_C_stable_libtorch` 里注册的函数；最后启动 `layernorm_kernels.cu` 里的 CUDA kernel。开编译（默认）时，`CustomOp` 被关掉，`torch.ops.vllm_ir.rms_norm` 被 Dynamo 记成图节点，`VllmIRLoweringPass` 用 Fake 张量调用 `dispatch` 选中 `native`，把节点替换成一串 PyTorch 原语，由 Inductor 融合生成 Triton kernel。详见[第二章](#二一次调用的全过程)。
 
-[^q1]: 第一步确认实际选中的 provider：`VLLM_LOGGING_LEVEL=DEBUG` 的日志里有装表结果和被跳过的 provider，开编译时看 `Selected implementations` 或 lowering pass 的 `selected_impls`。第二步用两个开关做二分：`--ir-op-priority.rms_norm=native` 强制参考实现，问题消失说明出在被换掉的 provider；`--enforce-eager` 关掉编译，问题消失说明出在编译路径。第三步按症状定修在哪一层：进程起不来修交付或 provider 的签名，选错或回退修优先级配置或 `supports_args`，数值超出容忍度修 kernel，变慢先看是不是回退到了 `native` 或手写 kernel 挡住了融合。详见[第八章](#八排障先确认选中了谁再按症状查)。
+[^q1]: 起不来先按启动报错定位；运行异常先对照装表和实际执行路径。跳过日志只能证明参数被拒，不能从无日志推断选中了谁；开编译时看选择汇总或 trace。固定输入和优先级，先单关 CUDA Graph 再与 eager 对照。详见[第八章](#八排障先确认选中了谁再按症状查)。
 
 [^q2]: 因为 DispatchKey 按张量的身份选实现（在哪种设备上、要不要求导、是不是 Fake 张量），一个算子在一个键上只能挂一个实现，后注册的覆盖先注册的。推理引擎里同一个算子在同一块卡上有多个能用的实现（H100 上的 `rms_norm` 有 `native` 和 `vllm_c`），能不能用取决于参数，哪个更快取决于开不开编译和部署配置，这需要一个按策略选的层：有序的候选表、实现自己声明能力（`supported`、`supports_args`）、表尾保证有一个什么都接的实现。`torch.ops.vllm_ir.rms_norm` 本身只挂在 `CompositeExplicitAutograd` 一个键上，Dispatcher 把调用交给 `IrOp._inner_call`，真正的选择在里面做。详见[第三章](#三选择四个选择点与一张优先级表)。
 

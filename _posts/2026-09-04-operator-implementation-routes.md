@@ -154,7 +154,7 @@ Table: eager 下加残差、RMSNorm、静态 FP8 量化逐个执行的 16 个原
 **说明**：
 
 - 参考实现末尾的 `x.to(orig_dtype)` 没有出现在表里：`x` 已经是 bf16，转成同一类型直接返回自己，不启动 kernel；
-- 16 次 kernel 启动、每元素 87 字节，T = 64 时是 262,144 × 87 B = 21.75 MiB。真正必须经过 HBM 的只有读 `x`、`residual` 和写新 `residual`、FP8 输出：每元素 2 + 2 + 2 + 1 = 7 B，即 1.75 MiB。多出来的 80 字节都是中间结果写下去又读回来；
+- 16 次 kernel 启动、每元素 87 字节，T = 64 时是 262,144 × 87 B = 21.75 MiB。若只计主体输入输出的一次读写，则只有读 `x`、`residual` 和写新 `residual`、FP8 输出：每元素 2 + 2 + 2 + 1 = 7 B，即 1.75 MiB。多出来的 80 字节都是中间结果写下去又读回来；
 - 下面三条路线做的都是同一件事：把这 16 步放进一个 kernel，只留下那 7 字节。
 
 ### 2. 编译器生成：Inductor 把原语融成一个 kernel
@@ -306,18 +306,18 @@ for (int idx = threadIdx.x; idx < hidden_size; idx += blockDim.x) {
 
 ### 6. 四条路线的对比
 
-| 路线 | 例子里的写法 | kernel 由谁写 | 能和前后的算子融合吗 | T = 64 时的 kernel 数与 HBM 读写 | 主要代价 |
+| 路线 | 例子里的写法 | kernel 由谁写 | 能和前后的算子融合吗 | T = 64 时的 kernel 数与 估算读写量 | 主要代价 |
 |---|---|---|---|---|---|
 | 原语组合 | `fused_add_rms_norm` 与 `QuantFP8.forward_native` 的函数体 | 不写，每个原语调一次 ATen kernel | 不能（eager 下逐个执行） | 16 个，21.75 MiB | 多次 kernel 启动、中间结果往返 HBM |
 | 编译器生成 | 同样的原语，交给 `torch.compile` | Inductor 生成 Triton | 能，范围由编译器决定 | 1 个，1.75 MiB | 编译时间；单点性能取决于编译器 |
 | 图上按模式替换 | `RMSNormQuantFusionPass` 把子图换成 `_C.fused_add_rms_norm_static_fp8_quant` | 人写 kernel，pass 负责换进图 | 只融模式里写明的那几步 | 1 个，1.75 MiB | 每种组合一个 kernel 加一个模式 |
 | 直接手写 | `_C.fused_add_rms_norm` 加 `_C.static_scaled_fp8_quant`，或一个融合 kernel | 人写 CUDA / CUTLASS / Triton 等 | 不能，对编译器不透明 | 两个 kernel 时 2 个，2.75 MiB | 人力；每块硬件一份；挡住编译器 |
 
-Table: 加残差、RMSNorm、量化三步的四条实现路线
+Table: 加残差、RMSNorm、量化三步的四条实现路线（主体张量单次读写模型）
 
 **说明**：
 
-- HBM 读写的口径和第 1 节相同：每个张量按读或写一次计，权重和 scale 忽略。两个手写 kernel 时，归一化结果要写回 HBM 再被量化 kernel 读出，每元素 11 字节，第三章第 2 节有逐个张量的图；
+- 字节数按主体张量每次读写只计一遍，权重和 scale 的按行摊销项略去。这是数据搬运模型，不是实测 HBM 流量。两个手写 kernel 时，归一化结果要写回 HBM 再被量化 kernel 读出，每元素 11 字节，第三章第 2 节有逐个张量的图；
 - 玩具那一行走四条路线，FP8 结果都是 [88, 88, 448, 352]：前两条按参考实现的顺序舍入，后两条用手写 kernel 的顺序，中间值差的那一位被截断吃掉了。
 
 **四条路线不互斥**：开编译时，同一张图里 RMSNorm 可以由 Inductor 生成，矩阵乘由 cuBLAS 做，attention 是手写 kernel，三者共存。要定的是每一段计算走哪条。
@@ -328,18 +328,18 @@ Table: 加残差、RMSNorm、量化三步的四条实现路线
 
 ### 1. 不开编译：手写 kernel 单点快
 
-不开编译时，没有编译器去融合原语，`native` 只能按原语组合的方式逐个执行。以不带残差的 `rms_norm` 为例，对 `[T, 4096]` 的 bf16 输入，按每个张量读或写一次计 HBM 流量（`[T, 1]` 的方差和 `[4096]` 的权重忽略）：
+不开编译时，没有编译器去融合原语，`native` 只能按原语组合的方式逐个执行。以不带残差的 `rms_norm` 为例，对 `[T, 4096]` 的 bf16 输入，估算主体张量的读写量：每次读写只计一遍，略去 `[T, 1]` 的规约结果和 `[4096]` 的权重：
 
 | 实现 | kernel 数 | 每元素读写的字节 | 怎样算 |
 |---|---:|---:|---|
 | `native`，eager 逐个执行 | 8 | 36 | `to(float32)` 2+4<br/>`pow(2)` 4+4<br/>`mean` 4<br/>`mul(rsqrt)` 4+4<br/>`to(bfloat16)` 4+2<br/>`mul(weight)` 2+2<br/>`add`、`rsqrt` 只处理 `[T, 1]` |
 | `vllm_c`：`_C.rms_norm` | 1 | 4 | 读 `x` 2，写 `out` 2 |
 
-Table: 不开编译时 rms_norm 两个 provider 的 kernel 数与 HBM 流量
+Table: 不开编译时 rms_norm 的 kernel 数和主体张量读写量（单次读写模型）
 
-8 个原语正是第二章第 1 节那张 16 行表里 RMSNorm 的部分（第 5 到 11 行，加上开头把 `x` 转 fp32 的一次）。代入 T = 64：`native` 是 8 次启动、262,144 × 36 B = 9 MiB，`vllm_c` 是 1 次启动、1 MiB。手写 kernel 少 7 次启动，字节只有九分之一。
+8 个原语正是第二章第 1 节那张 16 行表里 RMSNorm 的部分（第 5 到 11 行，加上开头把 `x` 转 fp32 的一次）。代入 T = 64：`native` 是 8 次启动、262,144 × 36 B = 9 MiB，`vllm_c` 是 1 次启动、1 MiB。手写 kernel 少 7 次启动，在这个模型下字节数是九分之一。
 
-**计数口径**：「每个张量读或写一次」算的是必须经过 HBM 的最少字节。`vllm_c` 的 kernel 实际把 `x` 读两遍（求平方和一遍，乘系数一遍，见第二章第 5 节），第二遍读的是同一行的 8 KiB。把两遍都算成从 HBM 读，是每元素 6 字节、T = 64 时 1.5 MiB，仍是 `native` 的六分之一，结论不变。本文其余的表都按「每个张量一次」计。
+**计数口径**：`vllm_c` 源码对 `x` 有两遍读取（求平方和一遍、乘系数一遍）。仍略去权重等摊销项，把第二遍也计入就是 6 字节/元素，T = 64 时为 1.5 MiB。缓存可能命中同一行（8 KiB），所以 4 和 6 字节是两种计数，不是实测 HBM 流量，也不是严格的上下界。下文各表仍用单次读写模型。
 
 CUDA 平台的默认优先级表于是按「开没开编译」分两种：
 
@@ -364,29 +364,29 @@ default = ["native"] if using_inductor else ["vllm_c", "native"]
 
 开编译时，问题变成「这一段计算在整张图里会变成几个 kernel」。把本文的三步放进四种配置，对比 kernel 数和中间结果：
 
-![加残差、RMSNorm 与静态 FP8 量化在四种配置下的 kernel 与 buffer](/img/in-post/operator-implementation-routes-norm-quant-buffers.svg)
+![加残差、RMSNorm 与静态 FP8 量化在四种配置下的 kernel 与 buffer（主体张量单次读写模型）](/img/in-post/operator-implementation-routes-norm-quant-buffers.svg)
 
 **说明**：
 
-- 字节数的口径和上一节相同：每个张量按读或写一次计，权重和 scale 忽略。手写的融合 kernel 第二个循环会再读一遍刚写回的那一行 `residual`，一行 8 KiB，这里不计；
+- 字节数的口径和上一节相同：主体张量每次读写只计一遍，略去权重和 scale 的摊销项。手写的融合 kernel 第二个循环会再读一遍刚写回的那一行 `residual`，一行 8 KiB，这里不计；
 - ① 不开编译：两个手写 kernel 各自单点最快，但 `_C.fused_add_rms_norm` 必须把归一化结果写回 `x`（它是原地算子），`_C.static_scaled_fp8_quant` 再把它读出来。每元素 11 字节；
 - ② 开编译的默认配置：`custom_ops` 为 `none`，`QuantFP8` 和 `RMSNorm` 都走原语，`rms_norm` 和 `fused_add_rms_norm` 的优先级表都是 `["native"]`。[lowering](# "tip: vLLM 的编译 pass VllmIRLoweringPass 把图里的 IR 算子节点换成优先级表选中的那个实现：选中 native 就换成一串 PyTorch 原语，选中 vllm_c 就换成一次 torch.ops._C 调用。") 之后三步全是原语，Inductor 生成一个 kernel，每元素 7 字节；
 - ③ 假设开编译但优先级表把 `vllm_c` 排第一，又没有对应的融合 kernel：lowering 换进图的是 `_C.fused_add_rms_norm` 这个外部调用，Inductor 只能把后面的量化单独生成一个 kernel。手写 kernel 单点更快，整段反而回到 11 字节、两次启动；
 - ④ 开编译、融合 pass 匹配成功：也是一个 kernel、7 字节，kernel 由人写。
 
-为什么可以只看字节数：这三步每个元素只做 8 次左右的浮点运算（加残差 1 次、平方 1 次、累加 1 次、乘系数 1 次、乘 weight 1 次、乘 scale 倒数 1 次、截断的上下限比较 2 次），却要读写至少 7 字节，约 1.1 FLOP/B。H100 SXM 不用 Tensor Core 的 fp32 算力约 67 TFLOPS，HBM 读写合计约 3.35 TB/s（NVIDIA H100 数据手册），两者之比约 20 FLOP/B：每读写 1 字节的时间够做 20 次运算。1.1 远小于 20，算的时间只占搬数据时间的零头，这类计算叫**带宽受限**，快慢由读写的字节数决定。按 3.35 TB/s 算两种口径相差的时间：
+为什么可以只看字节数：这三步每个元素只做 8 次左右的浮点运算（加残差 1 次、平方 1 次、累加 1 次、乘系数 1 次、乘 weight 1 次、乘 scale 倒数 1 次、截断的上下限比较 2 次），按单次读写模型要搬 7 字节，约 1.1 FLOP/B。H100 SXM 不用 Tensor Core 的 fp32 算力约 67 TFLOPS，HBM 读写合计约 3.35 TB/s（NVIDIA H100 数据手册），两者之比约 20 FLOP/B：每读写 1 字节的时间够做 20 次运算。1.1 远小于 20，说明相对算力，这段计算更容易受带宽限制。用 3.35 TB/s 估算两种跑法只搬数据要花多久：
 
 | 场景 | 元素数（T × 4096） | ①③：11 B/元素 | ②④：7 B/元素 |
 |---|---:|---:|---:|
 | decode，64 个请求 | 262,144 | 2.75 MiB，0.86 µs | 1.75 MiB，0.55 µs |
 | prefill，8192 个 token | 33,554,432 | 352 MiB，110 µs | 224 MiB，70 µs |
 
-Table: 加残差、RMSNorm、静态 FP8 量化一次调用的 HBM 流量与按带宽算出的下限时间
+Table: 加残差、RMSNorm、静态 FP8 量化的单次读写模型与峰值带宽估算
 
 **说明**：
 
-- 时间是「字节数 ÷ 3.35 TB/s」得到的下限，不是实测；这三步是带宽受限的，实际时间在这个下限之上；
-- 带残差的归一化每层两次（attention 前、MLP 前），但第一层 attention 前那次没有残差可加，再加上最后的 `model.norm`，32 层的模型每步做 31 + 32 + 1 = 64 次，其中 63 次后面接量化（最后的 `model.norm` 后面是通常不量化的 `lm_head`）。prefill 时每次差 40 µs，63 次约 2.5 ms；
+- 时间只按「模型字节数 ÷ 峰值带宽 3.35 TB/s」算，不含 kernel 启动等开销，也不是实测耗时；
+- 带残差的归一化每层两次（attention 前、MLP 前），但第一层 attention 前那次没有残差可加，再加上最后的 `model.norm`，32 层的模型每步做 31 + 32 + 1 = 64 次，其中 63 次后面接量化（最后的 `model.norm` 后面是通常不量化的 `lm_head`）。按同一带宽模型，prefill 每次约差 40 µs，63 次合计约差 2.5 ms；这不是端到端实测节省。
 - decode 时字节数很小，两次启动和一次启动的差别比字节数的差别更显眼。
 
 ②和④的结果一样，那为什么默认选②？因为④要求每一种「归一化 + 后继操作」的组合都有人写好融合 kernel 和模式（[《算子的运行与排障》](/operator-runtime-and-troubleshooting.html)里 `RMSNormQuantFusionPass` 的 72 个模式只覆盖 RMSNorm 后接 FP8 量化），而②对后面接什么都适用：换一种量化方式、换成 Gemma 那样权重加一的 RMSNorm、后面多一个逐元素操作，Inductor 都照样融。**开编译时默认 `["native"]`，是让编译器拿到能融合的原语；不开编译时默认 `["vllm_c", "native"]`，是因为没有编译器，单点快就是全部。**
@@ -644,9 +644,9 @@ vLLM v0.28.0 一个仓库就用到了六种，这是一个社区项目吸收各�
 
 ## 五、本文小结
 
-1. **同一个契约有四条实现路线**：原语组合、编译器生成、图上按模式替换、直接手写。「加残差 + RMSNorm + 静态 FP8 量化」在 eager 下是 16 个原语、每元素 87 字节，后三条路线都把它压成一个 kernel、7 字节。它们不互斥，同一张图里各段可以走不同的路线。
-2. **不开编译时手写 kernel 单点快**：`rms_norm` 的 `native` 在 eager 下是 8 个 kernel、每元素 36 字节，`vllm_c` 是 1 个 kernel、4 字节（按每个张量读写一次计；把读两遍 `x` 都算上是 6 字节），所以默认表是 `["vllm_c", "native"]`。
-3. **开编译时参考实现能被融合**：「加残差 + RMSNorm + 静态 FP8 量化」默认由 Inductor 生成一个 kernel，每元素 7 字节；若选 `vllm_c` 又没有融合 kernel，是两个 kernel、11 字节。默认表是 `["native"]`。
+1. **同一个契约有四条实现路线**：原语组合、编译器生成、图上按模式替换、直接手写。「加残差 + RMSNorm + 静态 FP8 量化」在 eager 下是 16 个原语、单次读写模型为每元素 87 字节，后三条路线都把它压成一个 kernel、7 字节。它们不互斥，同一张图里各段可以走不同的路线。
+2. **不开编译时手写 kernel 单点快**：`rms_norm` 的 `native` 在 eager 下是 8 个 kernel、每元素 36 字节，`vllm_c` 是 1 个 kernel、4 字节（按主体张量单次读写计；把读两遍 `x` 都算上是 6 字节），所以默认表是 `["vllm_c", "native"]`。
+3. **开编译时参考实现能被融合**：「加残差 + RMSNorm + 静态 FP8 量化」默认由 Inductor 融合；按主体张量单次读写模型，一个 kernel、每元素 7 字节；若选 `vllm_c` 又没有融合 kernel，是两个 kernel、11 字节。默认表是 `["native"]`。
 4. **单点快得多时，关掉编译器生成、用融合 pass 补回融合**：块量化 FP8 模型在 H100 上自动打开 `quant_fp8`，`RMSNormQuantFusionPass` 随之打开，把 RMSNorm 与分组量化换成手写的 `rms_norm_per_block_quant`。
 5. **技术栈按场景押注、控制数量**：核心路径用 CUTLASS / CuTe 系，大量融合算子交给编译器或 Triton 系，其他硬件用厂商语言；JIT 类技术栈要在捕获 CUDA Graph 前预热。
 6. **选了手写之后的运行时约束**在[《算子的运行与排障》](/operator-runtime-and-troubleshooting.html)：融合 pass 怎样把手写 kernel 换进图、不透明算子的四项代价、CUDA Graph 的切口怎样限制融合。
@@ -659,7 +659,7 @@ vLLM v0.28.0 一个仓库就用到了六种，这是一个社区项目吸收各�
    `native`：8 个 kernel（`to(float32)`、`pow`、`mean`、`add`、`rsqrt`、`mul`、`to(bfloat16)`、`mul(weight)`），按每个张量读写一次计，每元素 36 字节。`vllm_c`：1 个 kernel，读 2 写 2，每元素 4 字节。
    </details>
 
-2. H100 上 prefill 一个 8192 token 的 batch，`hidden_size` 为 4096，一次「加残差 + RMSNorm + 静态 FP8 量化」在不开编译和开编译默认配置下各读写多少 HBM？按 3.35 TB/s 算的下限时间各是多少？
+2. H100 上 prefill 一个 8192 token 的 batch，`hidden_size` 为 4096，一次「加残差 + RMSNorm + 静态 FP8 量化」在不开编译和开编译默认配置下按主体张量单次读写模型各搬多少数据？按 3.35 TB/s 算的带宽估算时间各是多少？
 
    <details markdown="1"><summary>答案</summary>
    元素数 8192 × 4096 = 33,554,432。不开编译是两个 kernel，每元素 11 字节，共 352 MiB，下限约 110 µs；开编译默认由 Inductor 生成一个 kernel，每元素 7 字节，共 224 MiB，下限约 70 µs。
@@ -683,6 +683,6 @@ vLLM v0.28.0 一个仓库就用到了六种，这是一个社区项目吸收各�
    不会。Helion 是 `setup.py` 里的可选依赖 `helion==1.4.0`，v0.28.0 里这些 kernel 只在 `tests/kernels/helion/` 里调用，没有接进模型路径。它为 H100、B200 各准备了一份预调好的配置（`configs/rms_norm_dynamic_per_token_quant/nvidia_h100.json`、`nvidia_b200.json`），运行时按 `hidden_size` 和 token 数挑最近的一份，不在线调优。
    </details>
 
-[^q0]: 因为开编译时有融合可做，不开时没有。不开编译时，`native` 只能按原语逐个执行（`rms_norm` 是 8 个 kernel、每元素 36 字节），手写的 `vllm_c` 是 1 个 kernel、4 字节，单点快就是全部，所以默认表是 `["vllm_c", "native"]`。开编译时，`VllmIRLoweringPass` 把 `native` 的原语替换进图，Inductor 能把加残差、RMSNorm 和后面的量化融成一个 kernel（每元素 7 字节）；若选 `vllm_c`，换进图的是不透明的外部调用，Inductor 对非 Triton 的外部节点一律不融，整段变成两个 kernel、11 字节，所以默认表是 `["native"]`。手写融合 kernel 加融合 pass 也能做到一个 kernel，但每种组合都要人写，Inductor 对任何后继操作都适用，所以融合 pass 只在 CustomOp 打开或优先级表首项不是 `native` 时打开。详见[第三章](#三开编译时默认走参考实现的原因)。
+[^q0]: 因为开编译时有融合可做，不开时没有。不开编译时，`native` 只能按原语逐个执行（`rms_norm` 是 8 个 kernel、每元素 36 字节），手写的 `vllm_c` 是 1 个 kernel；单次读写模型是 4 字节，计入第二次读 `x` 是 6 字节，单点快就是全部，所以默认表是 `["vllm_c", "native"]`。开编译时，`VllmIRLoweringPass` 把 `native` 的原语替换进图，Inductor 能把加残差、RMSNorm 和后面的量化融成一个 kernel（每元素 7 字节）；若选 `vllm_c`，换进图的是不透明的外部调用，Inductor 对非 Triton 的外部节点一律不融，整段变成两个 kernel、11 字节，所以默认表是 `["native"]`。手写融合 kernel 加融合 pass 也能做到一个 kernel，但每种组合都要人写，Inductor 对任何后继操作都适用，所以融合 pass 只在 CustomOp 打开或优先级表首项不是 `native` 时打开。详见[第三章](#三开编译时默认走参考实现的原因)。
 
 [^q1]: 按场景分层押注，并控制数量。极限性能的核心路径（GEMM、attention 主路径）用 CUTLASS / CuTe 或其 Python DSL，换来新硬件特性的第一时间支持，锁定在单一厂商、单一架构和少数专家；数量多、迭代快的融合算子先交给编译器（Inductor 生成 Triton），做不了的再用 Triton 一类块级语言手写，换来开发效率与一定的可移植性，代价是极限性能、对编译器版本的依赖和按 GPU 型号的调优配置；其他硬件用各自厂商的 kernel 语言。TileLang、Helion 这类新语言先在少数算子上试。每多一种技术栈，就多一套构建或 JIT 预热、测试、调优配置和人才成本。vLLM v0.28.0 自己用到了 CUDA C++、CUTLASS、CuTe DSL、Triton、TileLang、Helion 六种。详见[第四章](#四手写的技术栈)。

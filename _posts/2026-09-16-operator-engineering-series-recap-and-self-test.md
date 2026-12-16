@@ -22,7 +22,7 @@ date: 2026-09-16 20:00:00
 |---|---|---|---|
 | [01 一个算子从需求到交付](/operator-from-requirement-to-delivery.html) | 写一个算子，除了 kernel 还要交出什么？ | 四步：设计契约、写实现并注册、测试、交付，各有固定的文件<br/>签名错在注册时失败，平台或参数不支持则不报错地回退 | `rms_norm` 四个 provider：`native`、`vllm_c`、`oink`、`aiter`<br/>bf16 容忍度 atol 1e-3、rtol 1.6e-2，界 = atol + rtol × 基准值<br/>`native_functions.yaml` 2585 个 schema 条目<br/>多一个默认参数 → `import` 时 `ValueError` |
 | [02 算子的实现路线](/operator-implementation-routes.html) | 组合、编译器生成，还是手写？ | 四条路线：原语组合、编译器生成、图上替换、手写<br/>手写只在单独跑时快，不透明算子挡住融合<br/>技术栈按场景押注、控制数量 | 不开编译 `native` 8 个 kernel、36 B / 元素，`vllm_c` 1 个、4 B<br/>开编译融合 7 B，换成 `vllm_c` 11 B<br/>加残差 + RMSNorm + FP8 量化 eager 16 个原语、87 B / 元素，融合后 1 个 kernel、7 B<br/>六种手写技术栈 |
-| [03 算子的运行与排障](/operator-runtime-and-troubleshooting.html) | 线上这次调用跑了哪个实现？出问题先查哪里？ | 不开编译每次调用都选，开编译在编译时选一次<br/>按可配置策略选的只有优先级表<br/>排障先确认选中了谁，再按四类症状查 | CUDA 默认表：不开编译 `vllm_c, native`，开编译 `native`<br/>四个选择点<br/>`VLLM_LOGGING_LEVEL=DEBUG`、`selected_impls`<br/>`--ir-op-priority.rms_norm=native` 与 `--enforce-eager` 做二分<br/>融合 pass 13 个文件、18 个类<br/>不透明算子四项代价 |
+| [03 算子的运行与排障](/operator-runtime-and-troubleshooting.html) | 线上这次调用跑了哪个实现？出问题先查哪里？ | 不开编译每次调用都选，开编译在编译时选一次<br/>按可配置策略选的只有优先级表<br/>起不来先查报错；运行异常先核对执行路径 | CUDA 默认表：不开编译 `vllm_c, native`，开编译 `native`<br/>四个选择点<br/>`VLLM_LOGGING_LEVEL=DEBUG`、`selected_impls`<br/>`--ir-op-priority.rms_norm=native` 与 `--enforce-eager` 做对照，不直接归因<br/>融合 pass 13 个文件、18 个类<br/>不透明算子四项代价 |
 | [04 推理侧算子](/inference-side-operators.html) | 推理算子比前向 kernel 多出什么？ | prefill 与 decode 用同一批 kernel，差在形状<br/>五类契约：预分配输出、跨步状态、低比特格式、采样、可被 CUDA Graph 捕获 | decode batch 64 的 `down_proj` 62.7 FLOP/B，prefill 2294，拐点 295<br/>读一遍权重 15.0 GB、4.48 ms<br/>slot = 块号 × 16 + 块内偏移，补齐行 -1<br/>custom all-reduce 小于 8 MiB<br/>两卡张量并行一步 65 次 all-reduce（含嵌入层）<br/>组大小 128 的 4 bit 权重每个 4.125 bit，15.0 GB → 3.87 GB |
 | [05 训练侧算子](/training-side-operators.html) | 训练算子多出什么？两种做法怎样分层？ | 多出来的都是状态：保存给反向的张量、RNG 状态、优化器的矩、FP8 的 scale<br/>torchtitan 用框架层，Megatron-LM 交给 TE 与自己的融合算子 | SwiGLU 一层 672 / 448 / 224 MiB（逐元素 / `SwiGLUFunction` / FP8 保存）<br/>`rstd` 32 KiB<br/>fused AdamW 28 B / 参数，foreach 80 B<br/>TE 的 amax 历史 [1024, 3] 与 [1024, 2]<br/>模型状态 16 B / 参数，8B 模型每卡约 16.1 GB<br/>bf16 主权重里 0.0003 的更新被舍入掉 |
 | [06 训练算子与推理算子的对比](/training-vs-inference-operators.html) | 训练和推理的算子是不是分开的？ | 契约统一、实现分离<br/>分叉的根源：要不要反向，M 多大、变不变 | `gate_up` 训练 2493、decode 62.9<br/>209 条 `backward` 定义、688 条求导规则<br/>vLLM 按 51 个 token 数录 CUDA Graph<br/>同一个 RMSNorm 训练一步存约 4.06 GiB 给反向，推理存 0<br/>`gate_up` 由带宽受限转算力受限的交叉点 M ≈ 322 |
@@ -75,14 +75,14 @@ Table: 本文的章节安排
 
 **核心问题**：一个算子该写成原语组合交给编译器，还是手写一个 kernel？同一个 RMSNorm，vLLM 开 Inductor 时默认用参考实现，不开时默认用手写 kernel，为什么？一个算子团队应该押注哪几种 kernel 技术栈？
 
-**结论**：四条路线（原语组合、编译器生成、图上按模式替换、直接手写）不互斥，同一张图里各段可以走不同的路线；选哪条要放到整张图上算。不开编译时没有融合可做，`native` 是 8 个 kernel、每元素 36 字节，`vllm_c` 是 1 个 kernel、4 字节，所以默认表是 `["vllm_c", "native"]`。开编译时，参考实现的原语被换进图，Inductor 把加残差、RMSNorm 和后面的量化融成一个 kernel（7 字节）；换成 `vllm_c` 则是不透明的外部调用，Inductor 对非 Triton 的外部节点一律不融，整段变成两个 kernel、11 字节，所以默认表是 `["native"]`。例外是块量化 FP8 权重：H100 上手写的分组量化更快，vLLM 自动打开 `quant_fp8`，由 `RMSNormQuantFusionPass` 把断开的融合接回去。技术栈按场景分层押注并控制数量：GEMM、attention 主路径用 CUTLASS / CuTe 系，大量融合算子先交给编译器、做不了再用 Triton 一类块级语言，其他硬件用厂商语言，TileLang、Helion 先在少数算子上试；每多一种就多一套构建或 JIT 预热、测试、调优配置和人才成本。
+**结论**：四条路线（原语组合、编译器生成、图上按模式替换、直接手写）不互斥，同一张图里各段可以走不同的路线；选哪条要放到整张图上算。以下字节数按主体张量单次读写计。不开编译时没有融合可做，`native` 是 8 个 kernel、每元素 36 字节，`vllm_c` 是 1 个 kernel、4 字节，所以默认表是 `["vllm_c", "native"]`。开编译时，参考实现的原语被换进图，Inductor 把加残差、RMSNorm 和后面的量化融成一个 kernel（7 字节）；换成 `vllm_c` 则是不透明的外部调用，Inductor 对非 Triton 的外部节点一律不融，整段变成两个 kernel、11 字节，所以默认表是 `["native"]`。例外是块量化 FP8 权重：H100 上手写的分组量化更快，vLLM 自动打开 `quant_fp8`，由 `RMSNormQuantFusionPass` 把断开的融合接回去。技术栈按场景分层押注并控制数量：GEMM、attention 主路径用 CUTLASS / CuTe 系，大量融合算子先交给编译器、做不了再用 Triton 一类块级语言，其他硬件用厂商语言，TileLang、Helion 先在少数算子上试；每多一种就多一套构建或 JIT 预热、测试、调优配置和人才成本。
 
 **必记**：
 
-- 8192 × 4096 的「加残差 + RMSNorm + 静态 FP8 量化」：不开编译 352 MiB、下限约 110 µs，开编译默认 224 MiB、约 70 µs。
+- 8192 × 4096 的「加残差 + RMSNorm + 静态 FP8 量化」：不开编译 352 MiB，开编译默认 224 MiB（均按主体张量单次读写计）；按峰值带宽估算约 110 µs 和 70 µs。
 - vLLM v0.28.0 用到六种手写技术栈：CUDA C++、CUTLASS / CuTe、CuTe DSL、Triton、TileLang、Helion（Helion 的 kernel 只在测试里调用）。
 
-**常见误解**：「手写 kernel 一定比编译器生成的快」——只在单独跑时成立，开编译时它挡住融合，整段反而多读写 4 字节 / 元素。
+**常见误解**：「手写 kernel 一定比编译器生成的快」——只在单独跑时成立，开编译时它挡住融合，按主体张量单次读写模型，整段反而多搬 4 字节 / 元素。
 
 原文：[《算子的实现路线》](/operator-implementation-routes.html)。
 
@@ -90,7 +90,7 @@ Table: 本文的章节安排
 
 **核心问题**：线上这一次调用到底跑了哪个实现？vLLM v0.28.0 里一次 RMSNorm 调用，从模型代码到 CUDA kernel 依次经过哪几站？线上的 RMSNorm 结果不对或者变慢了，按什么顺序查？
 
-**结论**：不开编译时依次经过：模型层的 `RMSNorm`（一个 `CustomOp`，构造时选定 `forward_cuda`）→ 批不变检查，不开就调 `forward_native` → IR 算子 `ir.ops.rms_norm` → `IrOp.dispatch` 按优先级表 `["vllm_c", "native"]` 和 `supports_args` 选出 `vllm_c` → `torch.ops._C.rms_norm`，这里才第一次经过 PyTorch 的 Dispatcher → CUDA kernel。开编译（默认）时，`VllmIRLoweringPass` 在编译时用 Fake 张量调用同一个 `dispatch`，选中 `native`，换成一串原语交给 Inductor 融合。排查分三步：先用 debug 日志或 `selected_impls` 确认实际选中的 provider；再用 `--ir-op-priority.rms_norm=native` 和 `--enforce-eager` 做二分；最后按症状定修在哪一层。
+**结论**：不开编译时依次经过：模型层的 `RMSNorm`（一个 `CustomOp`，构造时选定 `forward_cuda`）→ 批不变检查，不开就调 `forward_native` → IR 算子 `ir.ops.rms_norm` → `IrOp.dispatch` 按优先级表 `["vllm_c", "native"]` 和 `supports_args` 选出 `vllm_c` → `torch.ops._C.rms_norm`，这里才第一次经过 PyTorch 的 Dispatcher → CUDA kernel。开编译（默认）时，`VllmIRLoweringPass` 在编译时用 Fake 张量调用同一个 `dispatch`，选中 `native`，换成一串原语交给 Inductor 融合。起不来先查启动报错；运行后异常先核对执行路径，再用固定输入和优先级的对照缩小范围。
 
 **必记**：
 
@@ -355,7 +355,7 @@ Table: 锚点表的八格在各部分加上的层
 | 篇 | 这一篇看 RMSNorm 的哪一面 | 必记 |
 |---|---|---|
 | [《一个算子从需求到交付》](/operator-from-requirement-to-delivery.html) | 契约与四个 provider，选择怎样不落空 | `native`、`vllm_c`、`oink`、`aiter`<br/>签名不一致在注册时 `ValueError` |
-| [《算子的实现路线》](/operator-implementation-routes.html) | 开编译时为什么默认走参考实现 | 8 个 kernel / 36 B 对 1 个 / 4 B<br/>融合后 7 B，不透明 11 B |
+| [《算子的实现路线》](/operator-implementation-routes.html) | 开编译时为什么默认走参考实现 | 8 个 kernel / 36 B 对 1 个 / 4 B（主体张量单次读写模型）<br/>融合后 7 B，不透明 11 B |
 | [《推理侧算子》](/inference-side-operators.html) | 一步推理里它由谁执行 | 开编译由 Inductor 生成，不开编译是 `_C.rms_norm` / `_C.fused_add_rms_norm` |
 | [《训练侧算子》](/training-side-operators.html) | 训练要为反向留什么 | `_fused_rms_norm` 多返回 32 KiB 的 `rstd` |
 | [《训练算子与推理算子的对比》](/training-vs-inference-operators.html) | 训推为什么逐位不同 | PyTorch 的 kernel 舍入一次，vLLM 的参考实现舍入两次 |
@@ -385,54 +385,54 @@ Table: 四个决定在四部分各走的一步
 
 ### 4. 概念表
 
-| 概念 | 一句话 | 篇 |
+| 概念 | 一句话 | 详见 |
 |---|---|---|
-| 契约 | 名字、schema、可执行的参考语义、按数据类型的容忍度；只写一份，框架持有 | 01、06、09 |
-| provider / 优先级表 | 同一契约的一个实现 / 平台默认、部署者可覆盖的有序候选，表尾必有 `native` | 01、08、14 |
-| `supported` / `supports_args` | 平台能力，注册时算一次 / 参数能力，每次选择时求值 | 01、08 |
-| 不透明算子 | Inductor 看不进去的外部调用，融合在这里断开 | 02 |
-| 融合 pass | 补 Inductor 做不到的三类融合：手写算子、通信、引擎私有状态 | 02、13 |
-| 算术强度 | $$1 / (\frac{1}{M} + \frac{1}{K} + \frac{1}{N})$$，M 小时接近 M；H100 拐点 295 | 03、05 |
-| 推理五类契约 | 预分配输出、跨步状态、低比特格式、采样、可被 CUDA Graph 捕获 | 03 |
-| 训练状态 | 保存给反向的张量、RNG 状态、优化器的矩、FP8 scale 与 amax 历史 | 04 |
-| 契约统一、实现分离 | 契约、参考实现、测试共用；kernel 按负载分组 | 05 |
-| 四层 | 厂商库、领域库、框架与编译器、引擎专属；按作用范围分，与工具链正交 | 06 |
-| 六条判据 | 状态耦合、跨框架复用、算法收敛、硬件亲和、发版节奏、维护归属；状态耦合优先 | 07 |
-| 选择层四条件 | 有序候选、能力声明、必定成功的兜底、可解释可观测 | 08 |
-| 批不变 | 同一请求在不同 batch 里逐位相同；强于确定性 | 05、09 |
-| 一致性四级 | 跨实现逐位相同、同实现批不变、容忍度内、分布一致 | 09 |
-| 调优配置 | kernel 的一部分，分开存放、键里没有 kernel 版本 | 10 |
-| 三种接入方式 | 按 commit 构建、pip 钉版本、运行时接入 | 11、13 |
-| 三层 ABI | Python（`abi3`）、libtorch（stable ABI）、CUDA 与 GPU 架构 | 11 |
-| 五个状态 | 提议、实验、默认、弃用、删除 | 12 |
-| 下沉三步 / 拿回四种程度 | 库里有、引擎切过去、引擎删掉 / 钉上游、维护分支、打补丁、移植 | 13 |
-| 插件四类扩展 | 设备扩展、平台类、算子实现与默认选择、覆盖矩阵与回退 | 14 |
+| 契约 | 名字、schema、可执行的参考语义、按数据类型的容忍度；只写一份，框架持有 | [《一个算子从需求到交付》](/operator-from-requirement-to-delivery.html)、[《算子库的分层与归属》](/operator-library-layering-and-ownership.html)、[《数值契约与训推一致》](/numerical-contracts-and-train-inference-consistency.html) |
+| provider / 优先级表 | 同一契约的一个实现 / 平台默认、部署者可覆盖的有序候选，表尾必有 `native` | [《一个算子从需求到交付》](/operator-from-requirement-to-delivery.html)、[《算子的运行与排障》](/operator-runtime-and-troubleshooting.html)、[《多实现的选择与回退》](/multiple-implementations-selection-and-fallback.html)、[《多硬件生态的形态与兼容》](/multi-hardware-ecosystems-and-compatibility.html) |
+| `supported` / `supports_args` | 平台能力，注册时算一次 / 参数能力，每次选择时求值 | [《一个算子从需求到交付》](/operator-from-requirement-to-delivery.html)、[《多实现的选择与回退》](/multiple-implementations-selection-and-fallback.html) |
+| 不透明算子 | Inductor 看不进去的外部调用，融合在这里断开 | [《算子的运行与排障》](/operator-runtime-and-troubleshooting.html) |
+| 融合 pass | 补 Inductor 做不到的三类融合：手写算子、通信、引擎私有状态 | [《算子的运行与排障》](/operator-runtime-and-troubleshooting.html)、[《算子在库之间的流动》](/operators-flowing-between-libraries.html) |
+| 算术强度 | $$1 / (\frac{1}{M} + \frac{1}{K} + \frac{1}{N})$$，M 小时接近 M；H100 拐点 295 | [《推理侧算子》](/inference-side-operators.html)、[《训练算子与推理算子的对比》](/training-vs-inference-operators.html) |
+| 推理五类契约 | 预分配输出、跨步状态、低比特格式、采样、可被 CUDA Graph 捕获 | [《推理侧算子》](/inference-side-operators.html) |
+| 训练状态 | 保存给反向的张量、RNG 状态、优化器的矩、FP8 scale 与 amax 历史 | [《训练侧算子》](/training-side-operators.html) |
+| 契约统一、实现分离 | 契约、参考实现、测试共用；kernel 按负载分组 | [《训练算子与推理算子的对比》](/training-vs-inference-operators.html) |
+| 四层 | 厂商库、领域库、框架与编译器、引擎专属；按作用范围分，与工具链正交 | [《算子库的分层与归属》](/operator-library-layering-and-ownership.html) |
+| 六条判据 | 状态耦合、跨框架复用、算法收敛、硬件亲和、发版节奏、维护归属；状态耦合优先 | [《算子的放置判据》](/operator-placement-criteria.html) |
+| 选择层四条件 | 有序候选、能力声明、必定成功的兜底、可解释可观测 | [《多实现的选择与回退》](/multiple-implementations-selection-and-fallback.html) |
+| 批不变 | 同一请求在不同 batch 里逐位相同；强于确定性 | [《训练算子与推理算子的对比》](/training-vs-inference-operators.html)、[《数值契约与训推一致》](/numerical-contracts-and-train-inference-consistency.html) |
+| 一致性四级 | 跨实现逐位相同、同实现批不变、容忍度内、分布一致 | [《数值契约与训推一致》](/numerical-contracts-and-train-inference-consistency.html) |
+| 调优配置 | kernel 的一部分，分开存放、键里没有 kernel 版本 | [《调优配置与性能回归》](/tuning-configs-and-performance-regression.html) |
+| 三种接入方式 | 按 commit 构建、pip 钉版本、运行时接入 | [《依赖、构建与交付》](/dependencies-build-and-delivery.html)、[《算子在库之间的流动》](/operators-flowing-between-libraries.html) |
+| 三层 ABI | Python（`abi3`）、libtorch（stable ABI）、CUDA 与 GPU 架构 | [《依赖、构建与交付》](/dependencies-build-and-delivery.html) |
+| 五个状态 | 提议、实验、默认、弃用、删除 | [《算子的准入与生命周期》](/operator-admission-and-lifecycle.html) |
+| 下沉三步 / 拿回四种程度 | 库里有、引擎切过去、引擎删掉 / 钉上游、维护分支、打补丁、移植 | [《算子在库之间的流动》](/operators-flowing-between-libraries.html) |
+| 插件四类扩展 | 设备扩展、平台类、算子实现与默认选择、覆盖矩阵与回退 | [《多硬件生态的形态与兼容》](/multi-hardware-ecosystems-and-compatibility.html) |
 
-Table: 贯穿十五篇的概念表
+Table: 系列概念与对应文章
 
 ## 四、常见误区
 
-| 误区 | 事实 | 篇 |
+| 误区 | 事实 | 详见 |
 |---|---|---|
 | 一个算子就是一个 kernel | 算子有契约；一次调用可以展开成多个 kernel，多次调用也可以融合成一个 kernel | [《一个算子从需求到交付》](/operator-from-requirement-to-delivery.html)、[《推理侧算子》](/inference-side-operators.html) |
-| provider 的签名多一个参数，调用时才会出错 | `import` 时 schema 逐字比对就抛 `ValueError` | 01 |
-| 手写 kernel 总比编译器生成的快 | 开编译时它挡住融合，整段 11 B 对 7 B / 元素 | 02 |
-| prefill 和 decode 用的是两套算子 | 同一批 kernel，差在形状；不同的只有 CUDA Graph | 03 |
-| decode 加大 batch 会更慢 | 带宽受限时读权重的下限不变，batch 64 → 128 吞吐接近翻倍 | 03 |
-| FP8 保存激活没有代价 | 没有 scale，饱和与下溢的误差进梯度，反向临时多 448 MiB | 04 |
-| 训练和推理的算子应该完全分开 | 契约统一、实现分离：契约分两套就没有基准可比 | 05 |
-| 用 Triton 写的算子就属于编译器层 | 层由谁维护定义决定，生成方式只是工具链 | 06 |
-| kernel 团队的性能承诺写在 kernel 的实现里 | 写在算子契约层：固定硬件、形状集合、阈值、自动执行 | 06 |
-| 硬件亲和度高就该放进厂商库 | 状态耦合优先：custom all-reduce 留在引擎 | 07 |
-| 选择失败总会退到一个能用的实现 | CUDA 的低比特表没有兜底，直接报错并列出全部理由 | 08 |
-| 同一请求成批跑输出变了，是 bug | 默认只承诺容忍度级；开了批不变仍不同才是 bug | 09 |
-| 两边都开批不变，训推就一致 | 两边的 kernel 不同，规约顺序本来就不同 | 09 |
-| 新 GPU 没有 MoE 调优文件会报错 | 只打一条警告，用默认配置，结果正确、可能更慢 | 10 |
-| CI 能拦住性能退化 | 基准都要手动运行，比较脚本不以失败退出 | 10 |
-| vLLM 与 SGLang 可以装在同一个环境里 | 两边对 FlashInfer 各写一个 `==`，pip 无解 | 11 |
-| 没人调用的 kernel 可以放着不管 | 测试、基准、`CMakeLists.txt` 让它一直被编译和测试 | 12 |
-| 库里有了，算子就下沉了 | 要引擎删掉自己的那份，维护负担才转移 | 13 |
-| 新卡缺算子就退 CPU，能跑就行 | 每层都调的算子退 CPU，一步慢到秒级 | 14 |
+| provider 的签名多一个参数，调用时才会出错 | `import` 时 schema 逐字比对就抛 `ValueError` | [《一个算子从需求到交付》](/operator-from-requirement-to-delivery.html) |
+| 手写 kernel 总比编译器生成的快 | 开编译时它挡住融合，主体张量单次读写模型下，整段 11 B 对 7 B / 元素 | [《算子的实现路线》](/operator-implementation-routes.html) |
+| prefill 和 decode 用的是两套算子 | 同一批 kernel，差在形状；不同的只有 CUDA Graph | [《推理侧算子》](/inference-side-operators.html) |
+| decode 加大 batch 会更慢 | 带宽受限时读权重的下限不变，batch 64 → 128 吞吐接近翻倍 | [《推理侧算子》](/inference-side-operators.html) |
+| FP8 保存激活没有代价 | 没有 scale，饱和与下溢的误差进梯度，反向临时多 448 MiB | [《训练侧算子》](/training-side-operators.html) |
+| 训练和推理的算子应该完全分开 | 契约统一、实现分离：契约分两套就没有基准可比 | [《训练算子与推理算子的对比》](/training-vs-inference-operators.html) |
+| 用 Triton 写的算子就属于编译器层 | 层由谁维护定义决定，生成方式只是工具链 | [《算子库的分层与归属》](/operator-library-layering-and-ownership.html) |
+| kernel 团队的性能承诺写在 kernel 的实现里 | 写在算子契约层：固定硬件、形状集合、阈值、自动执行 | [《算子库的分层与归属》](/operator-library-layering-and-ownership.html) |
+| 硬件亲和度高就该放进厂商库 | 状态耦合优先：custom all-reduce 留在引擎 | [《算子的放置判据》](/operator-placement-criteria.html) |
+| 选择失败总会退到一个能用的实现 | CUDA 的低比特表没有兜底，直接报错并列出全部理由 | [《多实现的选择与回退》](/multiple-implementations-selection-and-fallback.html) |
+| 同一请求成批跑输出变了，是 bug | 默认只承诺容忍度级；开了批不变仍不同才是 bug | [《数值契约与训推一致》](/numerical-contracts-and-train-inference-consistency.html) |
+| 两边都开批不变，训推就一致 | 两边的 kernel 不同，规约顺序本来就不同 | [《数值契约与训推一致》](/numerical-contracts-and-train-inference-consistency.html) |
+| 新 GPU 没有 MoE 调优文件会报错 | 只打一条警告，用默认配置，结果正确、可能更慢 | [《调优配置与性能回归》](/tuning-configs-and-performance-regression.html) |
+| CI 能拦住性能退化 | 基准都要手动运行，比较脚本不以失败退出 | [《调优配置与性能回归》](/tuning-configs-and-performance-regression.html) |
+| vLLM 与 SGLang 可以装在同一个环境里 | 两边对 FlashInfer 各写一个 `==`，pip 无解 | [《依赖、构建与交付》](/dependencies-build-and-delivery.html) |
+| 没人调用的 kernel 可以放着不管 | 测试、基准、`CMakeLists.txt` 让它一直被编译和测试 | [《算子的准入与生命周期》](/operator-admission-and-lifecycle.html) |
+| 库里有了，算子就下沉了 | 要引擎删掉自己的那份，维护负担才转移 | [《算子在库之间的流动》](/operators-flowing-between-libraries.html) |
+| 新卡缺算子就退 CPU，能跑就行 | 每层都调的算子退 CPU，一步慢到秒级 | [《多硬件生态的形态与兼容》](/multi-hardware-ecosystems-and-compatibility.html) |
 
 Table: 常见误区与事实
 
@@ -464,11 +464,11 @@ Table: 常见误区与事实
 
    </details>
 
-4. 计算：H100 上 8192 × 4096 的 bf16「加残差 + RMSNorm + 静态 FP8 量化」，不开编译与开编译默认配置各读写多少 HBM？按 3.35 TB/s 下限各多少？
+4. 计算：H100 上 8192 × 4096 的 bf16「加残差 + RMSNorm + 静态 FP8 量化」，不开编译与开编译默认配置按主体张量单次读写模型各搬多少数据？按 3.35 TB/s 估算各多久？
 
    <details markdown="1"><summary>答案</summary>
 
-   33,554,432 个元素。不开编译两个 kernel、11 B / 元素，352 MiB，约 110 µs；开编译一个 Inductor kernel、7 B / 元素，224 MiB，约 70 µs。
+   33,554,432 个元素。按主体张量单次读写模型，且只用峰值带宽估算：不开编译两个 kernel、11 B / 元素，352 MiB，约 110 µs；开编译一个 Inductor kernel、7 B / 元素，224 MiB，约 70 µs。
 
    </details>
 
@@ -624,7 +624,7 @@ Table: 常见误区与事实
 
    <details markdown="1"><summary>答案</summary>
 
-   **答案要点**：(1) 四条路线：原语组合、编译器生成、图上替换、手写，不互斥。(2) 「快不快」要放到整张图上算：不开编译时手写快（8 个 kernel / 36 B 对 1 个 / 4 B），开编译时原语可融合（7 B）、不透明手写挡住融合（11 B）。(3) 不透明算子四项代价：融合断开、Fake 实现、函数化、选择固化进编译产物。(4) 单点快得多时用融合 pass 补回（块量化 FP8 的 `RMSNormQuantFusionPass`）。(5) 技术栈按场景押注：核心路径 CUTLASS / CuTe 系，大量融合交给编译器或 Triton，其他硬件用厂商语言，新语言先小范围试；每多一种就多一套构建、预热、测试、调优配置和人。(6) CUDA Graph 切口也是融合边界；JIT 技术栈要在捕获前预热。
+   **答案要点**：(1) 四条路线：原语组合、编译器生成、图上替换、手写，不互斥。(2) 「快不快」要放到整张图上算（字节数按主体张量单次读写计）：不开编译时手写快（8 个 kernel / 36 B 对 1 个 / 4 B），开编译时原语可融合（7 B）、不透明手写挡住融合（11 B）。(3) 不透明算子四项代价：融合断开、Fake 实现、函数化、选择固化进编译产物。(4) 单点快得多时用融合 pass 补回（块量化 FP8 的 `RMSNormQuantFusionPass`）。(5) 技术栈按场景押注：核心路径 CUTLASS / CuTe 系，大量融合交给编译器或 Triton，其他硬件用厂商语言，新语言先小范围试；每多一种就多一套构建、预热、测试、调优配置和人。(6) CUDA Graph 切口也是融合边界；JIT 技术栈要在捕获前预热。
    **追问方向**：vLLM 已有 Inductor 为什么还要融合 pass；超过 512 token 为什么不用图；Helion 在 v0.28.0 里的状态。
    **好答案与一般答案的区别**：一般答案说「热点手写、其余编译」；好答案用字节数说明不透明算子的代价，并把技术栈的数量当成要控制的成本。
 
@@ -867,5 +867,5 @@ Table: 掌握程度的判据
 回到总纲：[《算子工程：从一个 kernel 到算子库生态》](/operator-engineering-from-kernel-to-library-ecosystem.html)。
 
 [^q0]: 十四个，即总纲「最终目标」表里的十四个问题：一个工业级算子由哪几部分组成（契约、实现、选择、与编译器的接口、测试、交付）；该组合、交给编译器还是手写、用什么技术栈（四条路线、不透明算子的代价、按场景押注）；推理一步每个算子来自哪个库（五处来源、五类契约）；训练一步每个算子来自哪个库（两种分层、反向与保存、重计算、优化器、FP8 状态）；训练和推理的算子是不是分开的（契约统一、实现分离）；算子库分几层、各层归谁（四层、发版节奏、层间契约、承诺签在契约层）；新算子放哪一层（六条判据、状态耦合优先）；多实现怎样选、怎样回退、拆多细（四套机制、四个条件、回退设计、整层算子）；结果对不上是不是 bug（三种不一致、四级一致性）；线上是不是最快、会不会悄悄变慢（调优配置的生命周期、四种选择策略、回归体系）；外部算子库怎样引入和升级（三种接入方式、JIT 与 AOT、三层 ABI）；新算子怎样进入稳定集合、什么时候删（五个状态、关口、倒着拆）；什么时候下沉、什么时候拿回（三步、四种程度）；新硬件怎样接入、几种生态怎样同时兼容（插件四类、一份契约加登记簿加平台默认）。详见[第二章](#二逐篇回顾)。
-[^q1]: 算术强度 $$1 / (\frac{1}{M} + \frac{1}{K} + \frac{1}{N})$$、H100 拐点 295：decode batch 64 的 `down_proj` 62.7、`gate_up` 62.9，prefill 2294，训练 `gate_up` 2493；`rms_norm` 不开编译 8 个 kernel / 36 B 对 1 个 / 4 B，开编译融合 7 B、不透明 11 B；SwiGLU 一层 672 / 448 / 224 MiB；`rstd` 32 KiB；fused AdamW 28 B 对 foreach 80 B；2585 个 schema、209 条 `backward`、688 条求导规则、`core` 193 个条目；发版节奏 16 / 8 / 4.5 / 2 周，NCCL 到 vLLM 178 天；低比特 CUDA 8 个候选，反量化兜底 1.07 → 9.4 ms；bf16 rtol 1.6e-2、`rms_norm` 的 float16 atol 1e-2，逐位相同慢 2.4 到 2.9 倍；330 个 MoE 调优文件、18 × 1920 次测量、61 个带 `triton_version`、9 个拼不出；8 个外部项目（5 + 3），vLLM 钉 FlashInfer 0.6.16.post3、SGLang 钉 0.6.18；融合 all-reduce + RMSNorm 215 天；`PrivateUse1` 12 个最小算子，低比特 95 个条目，CPU 回退每步约 1.1 s。详见[第一章](#一总览系列回答的问题与主线)、[第三章](#三贯穿全系列的几条线)。
+[^q1]: 算术强度 $$1 / (\frac{1}{M} + \frac{1}{K} + \frac{1}{N})$$、H100 拐点 295：decode batch 64 的 `down_proj` 62.7、`gate_up` 62.9，prefill 2294，训练 `gate_up` 2493；`rms_norm` 不开编译 8 个 kernel / 36 B 对 1 个 / 4 B（主体张量单次读写模型），开编译融合 7 B、不透明 11 B；SwiGLU 一层 672 / 448 / 224 MiB；`rstd` 32 KiB；fused AdamW 28 B 对 foreach 80 B；2585 个 schema、209 条 `backward`、688 条求导规则、`core` 193 个条目；发版节奏 16 / 8 / 4.5 / 2 周，NCCL 到 vLLM 178 天；低比特 CUDA 8 个候选，反量化兜底 1.07 → 9.4 ms；bf16 rtol 1.6e-2、`rms_norm` 的 float16 atol 1e-2，逐位相同慢 2.4 到 2.9 倍；330 个 MoE 调优文件、18 × 1920 次测量、61 个带 `triton_version`、9 个拼不出；8 个外部项目（5 + 3），vLLM 钉 FlashInfer 0.6.16.post3、SGLang 钉 0.6.18；融合 all-reduce + RMSNorm 215 天；`PrivateUse1` 12 个最小算子，低比特 95 个条目，CPU 回退每步约 1.1 s。详见[第一章](#一总览系列回答的问题与主线)、[第三章](#三贯穿全系列的几条线)。
 [^q2]: 判断、跨篇分析和面试题只能验收能否说清；[RMSNorm 通关任务](#rmsnorm-capstone)还要交付可复验的代码、覆盖与性能记录、共享契约与支持矩阵、迁移与回滚记录。两部分都过才算掌握。详见[通关自测](#五通关自测)。
