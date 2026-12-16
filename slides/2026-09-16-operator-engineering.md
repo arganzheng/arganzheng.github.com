@@ -152,7 +152,7 @@ flowchart LR
 | | 不开编译（RMSNorm） | 开编译（加残差 + RMSNorm + FP8 量化） |
 |---|---|---|
 | `native` | 8 个 kernel、36 B / 元素 | 融成 1 个，**7 B** |
-| `vllm_c` | **1 个、4 B** | 不透明，2 个，11 B |
+| `vllm_c` | **1 个、4 B**（两遍读 `x` 全计入是 6 B） | 不透明，2 个，11 B |
 | 默认表 | `["vllm_c", "native"]` | `["native"]` |
 
 <aside class="notes" markdown="1">
@@ -185,30 +185,6 @@ Inductor 对非 Triton 的外部节点一律不融。例外：块量化 FP8 权�
 
 <!-- v -->
 
-### 外部调用两头都不能融
-
-![情形③在 Inductor 调度器里的节点与融合判定](/img/in-post/operator-implementation-routes-scheduler-extern.svg){: style="max-height: 470px"}
-
-<aside class="notes" markdown="1">
-原文 /operator-implementation-routes.html 五.1。开编译但优先级表选 vllm_c、又没有融合 kernel：_C.fused_add_rms_norm 是 FallbackKernel，调度节点是 ExternKernelSchedulerNode；Scheduler._can_fuse 对「node1 是外部且不是 Triton kernel」「node2 是外部」都返回 False，量化只能单独生成一个 Triton kernel，两个矩阵乘之间 2 个 kernel，默认配置只有 1 个。
-</aside>
-
-<!-- v -->
-
-### 融合 pass：补 Inductor 做不到的三类
-
-![RMSNormQuantFusionPass 在 FX 图上的匹配与替换（示意）](/img/in-post/operator-implementation-routes-pattern-replace.svg){: style="max-height: 420px"}
-
-- 13 个文件、18 个 pass 类（7 个只在 ROCm 上用）：不透明的手写算子、通信、引擎私有状态
-
-<aside class="notes" markdown="1">
-H100 单卡 bf16 默认一个 pass 都不开，两卡只多开 `AllReduceFusionPass`。
-默认 `FULL_AND_PIECEWISE` 在 attention 处切图，切分在 Inductor 编译之前，融合只能在段内做；超过 512 个 token 的 batch 不用 CUDA Graph。
-不透明算子的四项代价：融合断开、要写 Fake 实现、原地修改要绕函数化、选择结果固化进编译产物。
-</aside>
-
-<!-- v -->
-
 ### 技术栈：按场景押注、控制数量
 
 | 场景 | 押注 |
@@ -221,6 +197,7 @@ H100 单卡 bf16 默认一个 pass 都不开，两卡只多开 `AllReduceFusionP
 **vLLM v0.28.0 用到六种手写技术栈，每多一种就多一套构建、测试、调优和人才成本**
 
 <aside class="notes" markdown="1">
+原文 /operator-implementation-routes.html 四.1、四.2。
 六种：CUDA C++、CUTLASS / CuTe、CuTe DSL、Triton、TileLang、Helion（Helion 的 kernel 只在测试里调用）。
 每多一种：构建或 JIT 预热、测试、调优配置和人才成本各多一套。
 </aside>
@@ -280,6 +257,31 @@ H100 单卡 bf16 默认一个 pass 都不开，两卡只多开 `AllReduceFusionP
 
 <aside class="notes" markdown="1">
 原文 /operator-runtime-and-troubleshooting.html 三.2。部署者写 `oink, native`，平台默认 `vllm_c, native` 只追加没出现的 `vllm_c`；装表时 `oink` 在 H100 上 `supported` 为假被去掉，`native` 接受任何参数，放入后截断，`vllm_c` 不再看。结果只剩 `native`：写在第二位的 `native` 等于关掉了 `vllm_c`。
+</aside>
+
+<!-- v -->
+
+### 融合 pass：补 Inductor 做不到的三类
+
+![RMSNormQuantFusionPass 在 FX 图上的匹配与替换（示意）](/img/in-post/operator-implementation-routes-pattern-replace.svg){: style="max-height: 420px"}
+
+- 13 个文件、18 个 pass 类（7 个只在 ROCm 上用）：不透明的手写算子、通信、引擎私有状态
+
+<aside class="notes" markdown="1">
+原文 /operator-runtime-and-troubleshooting.html 五.1、五.3。
+H100 单卡 bf16 默认一个 pass 都不开，两卡只多开 `AllReduceFusionPass`。
+默认 `FULL_AND_PIECEWISE` 在 attention 处切图，切分在 Inductor 编译之前，融合只能在段内做；超过 512 个 token 的 batch 不用 CUDA Graph。
+不透明算子的四项代价：融合断开、要写 Fake 实现、原地修改要绕函数化、选择结果固化进编译产物。
+</aside>
+
+<!-- v -->
+
+### 外部调用两头都不能融
+
+![情形③在 Inductor 调度器里的节点与融合判定](/img/in-post/operator-implementation-routes-scheduler-extern.svg){: style="max-height: 470px"}
+
+<aside class="notes" markdown="1">
+原文 /operator-runtime-and-troubleshooting.html 六.1。开编译但优先级表选 vllm_c、又没有融合 kernel：_C.fused_add_rms_norm 是 FallbackKernel，调度节点是 ExternKernelSchedulerNode；Scheduler._can_fuse 对「node1 是外部且不是 Triton kernel」「node2 是外部」都返回 False，量化只能单独生成一个 Triton kernel，两个矩阵乘之间 2 个 kernel，默认配置只有 1 个。
 </aside>
 
 <!-- v -->

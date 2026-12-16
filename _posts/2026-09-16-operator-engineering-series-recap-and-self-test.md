@@ -21,8 +21,8 @@ date: 2026-09-16 20:00:00
 | 篇 | 回答的问题 | 一句话结论 | 必记的数字 / 结论 |
 |---|---|---|---|
 | [01 一个算子从需求到交付](/operator-from-requirement-to-delivery.html) | 写一个算子，除了 kernel 还要交出什么？ | 四步：设计契约、写实现并注册、测试、交付，各有固定的文件<br/>签名错在注册时失败，平台或参数不支持则不报错地回退 | `rms_norm` 四个 provider：`native`、`vllm_c`、`oink`、`aiter`<br/>bf16 容忍度 atol 1e-3、rtol 1.6e-2，界 = atol + rtol × 基准值<br/>`native_functions.yaml` 2585 个 schema 条目<br/>多一个默认参数 → `import` 时 `ValueError` |
-| [02 算子的实现路线](/operator-implementation-routes.html) | 组合、编译器生成，还是手写？ | 四条路线：原语组合、编译器生成、图上替换、手写<br/>手写只在单独跑时快，不透明算子挡住融合<br/>技术栈按场景押注、控制数量 | 不开编译 `native` 8 个 kernel、36 B / 元素，`vllm_c` 1 个、4 B<br/>开编译融合 7 B，换成 `vllm_c` 11 B<br/>加残差 + RMSNorm + FP8 量化 eager 16 个原语、87 B / 元素，融合后 1 个 kernel、7 B<br/>融合 pass 13 个文件、18 个类<br/>六种手写技术栈 |
-| [03 算子的运行与排障](/operator-runtime-and-troubleshooting.html) | 线上这次调用跑了哪个实现？出问题先查哪里？ | 不开编译每次调用都选，开编译在编译时选一次<br/>按可配置策略选的只有优先级表<br/>排障先确认选中了谁，再按四类症状查 | CUDA 默认表：不开编译 `vllm_c, native`，开编译 `native`<br/>四个选择点<br/>`VLLM_LOGGING_LEVEL=DEBUG`、`selected_impls`<br/>`--ir-op-priority.rms_norm=native` 与 `--enforce-eager` 做二分 |
+| [02 算子的实现路线](/operator-implementation-routes.html) | 组合、编译器生成，还是手写？ | 四条路线：原语组合、编译器生成、图上替换、手写<br/>手写只在单独跑时快，不透明算子挡住融合<br/>技术栈按场景押注、控制数量 | 不开编译 `native` 8 个 kernel、36 B / 元素，`vllm_c` 1 个、4 B<br/>开编译融合 7 B，换成 `vllm_c` 11 B<br/>加残差 + RMSNorm + FP8 量化 eager 16 个原语、87 B / 元素，融合后 1 个 kernel、7 B<br/>六种手写技术栈 |
+| [03 算子的运行与排障](/operator-runtime-and-troubleshooting.html) | 线上这次调用跑了哪个实现？出问题先查哪里？ | 不开编译每次调用都选，开编译在编译时选一次<br/>按可配置策略选的只有优先级表<br/>排障先确认选中了谁，再按四类症状查 | CUDA 默认表：不开编译 `vllm_c, native`，开编译 `native`<br/>四个选择点<br/>`VLLM_LOGGING_LEVEL=DEBUG`、`selected_impls`<br/>`--ir-op-priority.rms_norm=native` 与 `--enforce-eager` 做二分<br/>融合 pass 13 个文件、18 个类<br/>不透明算子四项代价 |
 | [04 推理侧算子](/inference-side-operators.html) | 推理算子比前向 kernel 多出什么？ | prefill 与 decode 用同一批 kernel，差在形状<br/>五类契约：预分配输出、跨步状态、低比特格式、采样、可被 CUDA Graph 捕获 | decode batch 64 的 `down_proj` 62.7 FLOP/B，prefill 2294，拐点 295<br/>读一遍权重 15.0 GB、4.48 ms<br/>slot = 块号 × 16 + 块内偏移，补齐行 -1<br/>custom all-reduce 小于 8 MiB<br/>两卡张量并行一步 65 次 all-reduce（含嵌入层）<br/>组大小 128 的 4 bit 权重每个 4.125 bit，15.0 GB → 3.87 GB |
 | [05 训练侧算子](/training-side-operators.html) | 训练算子多出什么？两种做法怎样分层？ | 多出来的都是状态：保存给反向的张量、RNG 状态、优化器的矩、FP8 的 scale<br/>torchtitan 用框架层，Megatron-LM 交给 TE 与自己的融合算子 | SwiGLU 一层 672 / 448 / 224 MiB（逐元素 / `SwiGLUFunction` / FP8 保存）<br/>`rstd` 32 KiB<br/>fused AdamW 28 B / 参数，foreach 80 B<br/>TE 的 amax 历史 [1024, 3] 与 [1024, 2]<br/>模型状态 16 B / 参数，8B 模型每卡约 16.1 GB<br/>bf16 主权重里 0.0003 的更新被舍入掉 |
 | [06 训练算子与推理算子的对比](/training-vs-inference-operators.html) | 训练和推理的算子是不是分开的？ | 契约统一、实现分离<br/>分叉的根源：要不要反向，M 多大、变不变 | `gate_up` 训练 2493、decode 62.9<br/>209 条 `backward` 定义、688 条求导规则<br/>vLLM 按 51 个 token 数录 CUDA Graph<br/>同一个 RMSNorm 训练一步存约 4.06 GiB 给反向，推理存 0<br/>`gate_up` 由带宽受限转算力受限的交叉点 M ≈ 322 |
@@ -80,12 +80,9 @@ Table: 本文的章节安排
 **必记**：
 
 - 8192 × 4096 的「加残差 + RMSNorm + 静态 FP8 量化」：不开编译 352 MiB、下限约 110 µs，开编译默认 224 MiB、约 70 µs。
-- `vllm/compilation/passes/fusion/` 下 13 个文件、18 个 pass 类，7 个只在 ROCm 上用；补的是三类 Inductor 做不到的融合：不透明的手写算子、通信、引擎私有状态。H100 单卡 bf16 默认一个都不开，两卡只多开 `AllReduceFusionPass`。
-- 不透明算子的四项代价：融合断开、要写 Fake 实现、原地修改要绕函数化、选择结果固化进编译产物。
-- 默认 `FULL_AND_PIECEWISE` 在 attention 处切图，切分在 Inductor 编译之前，融合只能在段内做；超过 512 个 token 的 batch 不用 CUDA Graph。
 - vLLM v0.28.0 用到六种手写技术栈：CUDA C++、CUTLASS / CuTe、CuTe DSL、Triton、TileLang、Helion（Helion 的 kernel 只在测试里调用）。
 
-**常见误解**：「手写 kernel 一定比编译器生成的快」——只在单独跑时成立，开编译时它挡住融合，整段反而多读写 4 字节 / 元素。另一个：「融合 pass 和优先级表是一回事」——融合 pass 在 lowering 之前匹配 IR 节点，只在 CustomOp 打开或优先级表首项不是 `native` 时打开。
+**常见误解**：「手写 kernel 一定比编译器生成的快」——只在单独跑时成立，开编译时它挡住融合，整段反而多读写 4 字节 / 元素。
 
 原文：[《算子的实现路线》](/operator-implementation-routes.html)。
 
@@ -101,9 +98,12 @@ Table: 本文的章节安排
 - 装表时过滤掉平台不支持的，并保证表尾是一个什么都接的实现，所以选择不会落空；部署者把 `native` 写在前面，后面的 provider 都被截掉。
 - 开编译时，vLLM 的 lowering pass 挂在 Inductor 后端的 post-grad hook；`supports_args` 在编译时拿到的是 Fake 张量，读不到数值。
 - 优先级表和 provider 源文件的哈希都进编译缓存键。
+- `vllm/compilation/passes/fusion/` 下 13 个文件、18 个 pass 类，7 个只在 ROCm 上用；补的是三类 Inductor 做不到的融合：不透明的手写算子、通信、引擎私有状态。H100 单卡 bf16 默认一个都不开，两卡只多开 `AllReduceFusionPass`。
+- 不透明算子的四项代价：融合断开、要写 Fake 实现、原地修改要绕函数化、选择结果固化进编译产物。
+- 默认 `FULL_AND_PIECEWISE` 在 attention 处切图，切分在 Inductor 编译之前，融合只能在段内做；超过 512 个 token 的 batch 不用 CUDA Graph。
 - 四类症状各修在一层：起不来修交付或 provider 的签名；选错或回退修配置或 `supports_args`；数值超出容忍度修 kernel；变慢先看是不是回退到了 `native` 或手写 kernel 挡住了融合。
 
-**常见误解**：「DispatchKey 能选出最快的实现」——它只按张量身份选，一个键上只能挂一个实现，「这次用哪个」要另一层按策略选。另一个：「provider 注册上了就会被用到」——它可能不在优先级表里、被 `native` 截断，或者线上的参数它不接，这些都不报错。
+**常见误解**：「DispatchKey 能选出最快的实现」——它只按张量身份选，一个键上只能挂一个实现，「这次用哪个」要另一层按策略选。另一个：「provider 注册上了就会被用到」——它可能不在优先级表里、被 `native` 截断，或者线上的参数它不接，这些都不报错。再一个：「融合 pass 和优先级表是一回事」——融合 pass 在 lowering 之前匹配 IR 节点，只在 CustomOp 打开或优先级表首项不是 `native` 时打开。
 
 原文：[《算子的运行与排障》](/operator-runtime-and-troubleshooting.html)。
 

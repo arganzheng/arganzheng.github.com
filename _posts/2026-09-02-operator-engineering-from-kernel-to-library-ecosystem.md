@@ -174,7 +174,7 @@ flowchart TB
         direction TB
         N01["<b>01《一个算子从需求到交付》</b><br/>• 需求、契约：参考语义、容忍度、schema<br/>• 写实现并注册、测试、交付"]
         N02["<b>02《算子的实现路线》</b><br/>• 原语组合、编译器生成、图上替换、手写<br/>• 手写的技术栈：CUTLASS、Triton、TileLang 等"]
-        N02R["<b>03《算子的运行与排障》</b><br/>• 一次调用怎样选到实现：优先级表、编译器接口<br/>• 按四类症状排障"]
+        N02R["<b>03《算子的运行与排障》</b><br/>• 一次调用怎样选到实现：优先级表、编译器接口<br/>• 融合 pass、不透明算子的代价、CUDA Graph<br/>• 按四类症状排障"]
         N01 -- "同一个契约有几种实现方式" --> N02
         N02 -- "发出去以后怎样运行" --> N02R
     end
@@ -308,8 +308,6 @@ flowchart TB
 
 - 四条路线：PyTorch 原语组合（`F.silu(x) * y`）、编译器从原语生成（Inductor 生成 Triton）、在图上按模式替换成手写 kernel（vLLM `compilation/passes/fusion/` 下 13 个文件、18 个 pass 类，其中 7 个只在 ROCm 上用，如 `rms_quant_fusion`、`allreduce_rms_fusion`）、直接手写；
 - vLLM 的默认值：开 Inductor 时 `CustomOp` 默认关闭、IR 算子的默认优先级只有 `["native"]`，让编译器把 RMSNorm 和前后的加残差、量化融成一个 kernel；不开编译时默认 `["vllm_c", "native"]`，手写 kernel 排第一；例外是块量化 FP8 权重：H100 上手写的分组量化更快，vLLM 自动打开 `quant_fp8`，再由 `RMSNormQuantFusionPass` 把断开的融合接回去；
-- 不透明算子的代价：`torch.ops._C.rms_norm` 对 Inductor 是一个外部调用，跨算子融合在这里断开；
-- 与 CUDA Graph 的配合：默认（`FULL_AND_PIECEWISE`）对纯 decode 的 batch 捕获整图，对含 prefill 的 batch 在 attention 处分段捕获，超过 512 个 token 的 batch 不用图；分段发生在 Inductor 编译之前，融合只能在段内做；
 - 手写的技术栈：vLLM v0.28.0 用到六种——CUDA C++、CUTLASS / CuTe、CuTe DSL（`kernels/linear/cute_dsl/` 下的 skinny GEMM）、Triton、TileLang（DeepSeek V4 的 mHC）、Helion（7 个算子，只在测试里调用）；硬件厂商的 kernel 语言只间接出现（ROCm 的 AITER 里有 Gluon 与汇编实现）；各自换来什么、锁定什么。
 
 核心问题是：
@@ -327,6 +325,9 @@ flowchart TB
 - 一次调用的全过程：不开编译时经过 `CustomOp`、IR 算子、`vllm_c` provider、PyTorch 的 Dispatcher 到 CUDA kernel；开编译时 IR 算子成为图里的一个节点，由 `VllmIRLoweringPass` 换成选中的实现，再由 Inductor 融合；
 - 选择：一次调用上的四个选择点里，按可配置策略选的只有 vLLM 的优先级表；PyTorch 按 DispatchKey 分发，一个键上只挂一个实现，替代不了它；装表时过滤掉平台不支持的，表尾保证有一个什么参数都接的实现；
 - 与编译器的接口：Fake 实现让 `torch.compile` 能推形状而不断图；lowering pass 在编译时用 Fake 张量调用同一个 `dispatch`；优先级表和 provider 源文件的哈希进编译缓存键；
+- 融合 pass：vLLM `compilation/passes/fusion/` 下 13 个文件、18 个 pass 类，补 Inductor 做不到的三类融合（不透明的手写算子、通信、引擎私有状态），在 lowering 之前匹配 IR 节点；
+- 不透明算子的代价：`torch.ops._C.rms_norm` 对 Inductor 是一个外部调用，跨算子融合在这里断开；
+- 与 CUDA Graph 的配合：默认（`FULL_AND_PIECEWISE`）对纯 decode 的 batch 捕获整图，对含 prefill 的 batch 在 attention 处分段捕获，超过 512 个 token 的 batch 不用图；分段发生在 Inductor 编译之前，融合只能在段内做；
 - 排障：四个定位手段（debug 日志、`selected_impls`、`--ir-op-priority`、`--enforce-eager`）和四类症状（进程起不来、选错实现或悄悄回退、数值对不上、变慢），每类该在哪一层修；
 - **Java 经验参照**：契约加多实现加按顺序挑选，和 JDBC 的 `Driver` / `DriverManager` 是同一个结构；不同在于算子的「对」要靠容忍度定义。
 
@@ -678,7 +679,7 @@ SGLang 与 vLLM 在算子层的做法大体相同，本系列不对它做逐篇�
 |---|---|---|
 | 写一个工业级的算子，除了 kernel 还要交出什么？ | [《一个算子从需求到交付》](/operator-from-requirement-to-delivery.html) | 四步各交出什么：契约、实现、测试、交付，各写在哪个文件，以及它们在 PyTorch 里的对应物 |
 | 这个算子该组合、交给编译器还是手写？用什么技术栈？ | [《算子的实现路线》](/operator-implementation-routes.html) | 四条实现路线的适用范围，技术栈换来与锁定的东西 |
-| 线上这次调用跑了哪个实现？结果不对或变慢先查哪里？ | [《算子的运行与排障》](/operator-runtime-and-troubleshooting.html) | 四个选择点与优先级表，编译时的替换，四个定位手段与四类症状 |
+| 线上这次调用跑了哪个实现？结果不对或变慢先查哪里？ | [《算子的运行与排障》](/operator-runtime-and-troubleshooting.html) | 四个选择点与优先级表，编译时的替换与融合 pass，不透明算子与 CUDA Graph 的约束，四个定位手段与四类症状 |
 | 推理引擎跑一步，每个算子来自哪个库？ | [《推理侧算子》](/inference-side-operators.html) | prefill 与 decode 的逐算子来源，推理特有的五类契约 |
 | 训练框架跑一步，每个算子来自哪个库？ | [《训练侧算子》](/training-side-operators.html) | 两种做法的逐算子来源，反向、保存激活、重计算、优化器、FP8 状态 |
 | 训练和推理的算子是不是分开的？ | [《训练算子与推理算子的对比》](/training-vs-inference-operators.html) | 共享与分叉的逐项比较，以及背后的 Roofline 原因 |
