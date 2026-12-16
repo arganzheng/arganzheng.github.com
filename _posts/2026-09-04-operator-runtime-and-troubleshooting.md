@@ -77,7 +77,7 @@ flowchart TB
 
 | 章 | 主题 | 内容 |
 |---|---|---|
-| 二 | 一次调用的全过程 | 三条路径：启动、不开编译、开编译<br/>不开编译的路径<br/>开编译的路径<br/>两条路径的分叉点 |
+| 二 | 一次调用的全过程 | 全貌：启动时注册装表，之后分两条执行路径<br/>不开编译的路径<br/>开编译的路径<br/>两条路径的分叉点 |
 | 三 | 选择 | 一次调用上的四个选择点<br/>vLLM 的优先级表：装表与 dispatch 循环<br/>热路径上的开销<br/>PyTorch 的 Dispatcher 为什么替代不了优先级表 |
 | 四 | 与编译器的接口 | Fake 实现<br/>`VllmIRLoweringPass` 的替换<br/>选中 `native` 时融合省了什么<br/>编译缓存键 |
 | 五 | vLLM 的融合 pass | pass 的执行顺序，各步之后的节点<br/>一个 pass 的内部：模式、替换、匹配过程<br/>13 个文件、18 个 pass 类，在一层里的位置<br/>默认打开哪些：五种部署 |
@@ -95,17 +95,17 @@ Table: 本文的章节安排
 
 vLLM 有两种运行方式，这一行在两种方式下走的路不一样。先看全貌，再分别走一遍。
 
-### 1. 三条路径：启动、不开编译、开编译
+### 1. 全貌：启动时注册装表，之后分两条执行路径
 
-一个 vLLM 进程里，`rms_norm` 先后经过三条路径。启动只走一次；之后按运行方式二选一：
+一个 vLLM 进程启动时先注册 provider、装优先级表，这一段只走一次；之后按运行方式分成不开编译和开编译两条执行路径，二选一：
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
-%% 图：一个 vLLM 进程里 rms_norm 经过的三条路径：启动、不开编译、开编译
+%% 图：一个 vLLM 进程里 rms_norm 的启动步骤与两条执行路径
 flowchart TB
     A["<b>导入 vllm.kernels</b><br/>• register_impl 构造 IrOpImpl<br/>• supported 在这里算成一个布尔值，存进对象"]
     B["<b>worker 启动：装表</b><br/>• set_default 调用 _filter_priority_impls<br/>• 读 supported：为假的直接去掉"]
-    C["<b>不开编译：每次调用</b><br/>• dispatch 逐个调用 supports_args<br/>• 一步 decode 65 次 RMSNorm，每次都求值"]
+    C["<b>不开编译：每次调用</b><br/>• dispatch 逐个调用 supports_args<br/>• 每次进入 IR 分发时检查候选"]
     D["<b>开编译：编译期，每个节点一次</b><br/>• lowering pass 用 Fake 张量调用 supports_args<br/>• 运行时不再求值"]
     A -- "provider 都已登记" --> B
     B -- "不开编译（--enforce-eager）" --> C
@@ -117,7 +117,7 @@ flowchart TB
 - **启动**：导入 `vllm.kernels` 时每个 provider 用 `register_impl` 登记到 IR 算子上，`supported` 在这时算成一个布尔值；worker 启动时把优先级表装进算子，`supported` 为假的被去掉。两步之后，这个进程里 `rms_norm` 的候选名单就定了（[第三章第 2 节](#2-vllm-按优先级表选)）；
 - **不开编译**：模型代码逐行在 Python 里执行，每次调用都在候选名单里选一遍，`supports_args` 拿到的是真张量。本章第 2 节走这条路径；
 - **开编译**：选择只在编译时做，每个图节点一次，`supports_args` 拿到的是 Fake 张量；之后每一步运行的是编译好的 kernel。本章第 3 节走这条路径；
-- 排障时先分清问题出在哪一条：进程起不来是启动这一段，结果不对或变慢是后两条之一（[第八章](#八排障先确认选中了谁再按症状查)）。
+- 排障时先分清问题出在哪一条：进程起不来是启动这一段，结果不对或请求执行变慢是两条执行路径之一（[第八章](#八排障先确认选中了谁再按症状查)）。
 
 ### 2. 不开编译的路径
 
@@ -641,7 +641,7 @@ flowchart TB
 
 后面比较的是同一段计算的三种跑法：拆开跑、让 Inductor 融合，或由 vLLM 的 pass 换成手写融合算子。CUDA Graph 决定怎样回放这些 kernel，并不替它们做融合。
 
-vLLM 的融合 pass 是一批注册给 Inductor 的图改写：每个 pass 在图里认出一段子图，换成一个手写的融合算子。下面先看它们在编译流程里的位置和一个 pass 的内部，再看一共有哪些、默认打开哪些。
+vLLM 的融合 pass 是一批注册给 Inductor 的图改写。改写的方式不止一种：本章跟踪的 `RMSNormQuantFusionPass` 把匹配的子图换成一个手写的融合算子；`SequenceParallelismPass` 则把 all-reduce 拆成 `reduce_scatter → RMSNorm → all_gather`，并不换成融合算子。下面先看它们在编译流程里的位置和一个 pass 的内部，再看一共有哪些、默认打开哪些。
 
 ### 1. pass 的执行顺序：先融合，再 lowering
 

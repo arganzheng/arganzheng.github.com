@@ -561,15 +561,16 @@ Table: 三种调用在 H100 上各被哪些 provider 接受
 |---|---|---|---|
 | 平台：硬件型号、某个库装没装 | `supported` | 注册时一次 | `oink` 要求 compute capability ≥ 10.0 |
 | 这一次调用的参数：数据类型、形状、步长 | `supports_args` | 每次选择 | `vllm_c` 不接 `variance_size` |
-| 全局状态：环境变量、部署者的偏好 | 优先级表（`--ir-op-priority`） | worker 启动装表时 | 某个 provider 只在灰度时启用 |
+| 部署策略：是否启用某个 IR provider | 优先级表（`--ir-op-priority`） | worker 启动装表时 | `VLLM_USE_OINK_OPS` 打开时，平台把 `oink` 加进优先级表 |
 
 Table: 一个启用条件该写在 supported、supports_args 还是优先级表
 
 **说明**：
 
 - `supports_args` 只能读张量的元数据（形状、数据类型、步长），不能读数值：开编译时它拿到的是没有数据的 Fake 张量；
-- 第三行是 `register_impl` 的文档规定的：依赖全局状态的启用逻辑不该写在前两处。一个理由是编译缓存：优先级表进编译缓存键，provider 自己在 `supports_args` 里读的环境变量不进，它一变，磁盘上的旧编译结果仍按原来的选择编出，就会用错实现；
-- 两道检查在进程启动、每次调用、编译时各在哪一刻求值，[《算子的运行与排障》](/operator-runtime-and-troubleshooting.html#1-三条路径启动不开编译开编译)有一张图；缓存键由哪几段组成，在[同一篇](/operator-runtime-and-troubleshooting.html#4-编译缓存键)。
+- 第三行是 `register_impl` 的文档规定的：依赖全局状态的启用逻辑不该写在前两处。一个理由是编译缓存：优先级表进编译缓存键；provider 自己读取、没有纳入 `envs.compile_factors()` 的环境变量不进，它一变，磁盘上的旧编译结果仍按原来的选择编出，就会用错实现；
+- 这张表只管 IR provider 的启用。不经过 IR 选择的开关不在其内：`VLLM_BATCH_INVARIANT` 打开后，模型层的 `forward_cuda` 直接调用批不变实现，不查优先级表；
+- 两道检查在进程启动、每次调用、编译时各在哪一刻求值，[《算子的运行与排障》](/operator-runtime-and-troubleshooting.html#1-全貌启动时注册装表之后分两条执行路径)有一张图；缓存键由哪几段组成，在[同一篇](/operator-runtime-and-troubleshooting.html#4-编译缓存键)。
 
 ### 4. 注册时的检查
 
