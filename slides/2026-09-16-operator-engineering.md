@@ -129,7 +129,7 @@ flowchart LR
 - bf16 默认 atol 1e-3、rtol 1.6e-2：允许 ±0.03075，上下各 3 格
 
 <aside class="notes" markdown="1">
-原文 /anatomy-of-an-operator.html 二.3，容忍度全表在八.1。两个都对的实现因为舍入顺序不同差一格，容忍度按数据类型给，就是在规定允许差几个最低位。`test_impls` 对每个 `supported` 为真的 provider 跑 3 种 dtype × 6 种 token 数 × 5 种隐藏维度 × 2 种 epsilon = 180 组，做四项比对。
+原文 /anatomy-of-an-operator.html 二.3，容忍度全表在八.1。两个都对的实现因为舍入顺序不同差一格，容忍度按数据类型给，就是在规定允许差几个最低位。`test_impls` 对每个 `supported` 为真的 provider（`native` 除外，它是基准）按 3 种 dtype × 6 种 token 数 × 5 种隐藏维度 × 2 种 epsilon = 180 组参数化，`supports_args` 不接的组合跳过，其余做四项比对；`opcheck` 是另一个用例。界随基准值变：第三个元素换成 1.890625（差 4 格）就不过。
 </aside>
 
 <!-- v -->

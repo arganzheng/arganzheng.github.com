@@ -174,6 +174,24 @@ torch.testing.assert_close(kernel, native, atol=1e-3, rtol=1.6e-2)  # 通过
 
 代入第三个元素：$$10^{-3} + 1.6 \times 10^{-2} \times 1.859375 = 0.03075$$，差值 0.0078125 远在其内。上面代码最后一行的 `assert_close` 做的就是这个判定。
 
+界随基准值变化，每个元素各算各的。这一行的四个基准值是 0.365234375、0.365234375、1.859375、1.4609375，界分别是 0.00684、0.00684、0.03075、0.02438。假设某个实现在第三个元素上算出 1.890625，差 0.03125，是 4 格，超过 0.03075，这一行就判为不过（同一台机器、同一个 PyTorch 版本上的输出）：
+
+```python title="第三个元素差 4 格时的判定"
+bad = native.clone()
+bad[2] = 1.890625
+torch.testing.assert_close(bad, native, atol=1e-3, rtol=1.6e-2)
+```
+
+```text title="assert_close 的报错"
+Tensor-likes are not close!
+
+Mismatched elements: 1 / 4 (25.0%)
+Greatest absolute difference: 0.03125 at index (2,) (up to 0.001 allowed)
+Greatest relative difference: 0.016845703125 at index (2,) (up to 0.016 allowed)
+```
+
+报错里的两个 allowed 分别是 `atol` 和 `rtol` 本身；判定用的是两者合起来的界 0.03075。
+
 ![bf16 在 1.859375 附近的可表示数与 rms_norm 的容忍度带](/img/in-post/anatomy-of-an-operator-bf16-tolerance.svg)
 
 **说明**：
@@ -188,7 +206,7 @@ torch.testing.assert_close(kernel, native, atol=1e-3, rtol=1.6e-2)  # 通过
 
 | 组成部分 | 回答的问题 | 放到上面的例子里 |
 |---|---|---|
-| 契约 | 它算什么、什么样的输出算对 | 以先舍入再乘的写法为基准，bf16 下每个元素差 0.03075 以内算对 |
+| 契约 | 它算什么、什么样的输出算对 | 以先舍入再乘的写法为基准，每个元素的差不超过 atol + rtol × 基准值（bf16 下第三个元素的界是 0.03075） |
 | 实现 | 在某块硬件上怎么算 | 两种乘法顺序各是一个实现，一个用 PyTorch 原语写，一个是手写的 CUDA kernel |
 | 选择 | 这一次用哪个实现 | 同一块 H100 上两个实现都能跑，这次调用跑哪一个 |
 | 与编译器的接口 | 编译器能不能把它留在图里、换成具体实现 | 开编译后，这几步乘法能不能和前后的操作合成一个 kernel |
@@ -290,14 +308,14 @@ vLLM 在 CUDA 上的默认配置是开编译：`torch.compile` 用 Inductor 后�
 - `custom_ops` 默认是 `none`，`RMSNorm` 这个 `CustomOp` 被关掉，`dispatch_forward` 直接返回 `forward_native`，`forward_cuda` 里的批不变检查不再经过；
 - torch wrap 默认打开，`IrOp.__call__` 调用的是一个真正的 PyTorch 算子 `torch.ops.vllm_ir.rms_norm`。
 
-「torch wrap」指 `IrOp.__call__` 要不要绕道一个注册在 PyTorch 里的算子。不绕道时它就是普通的 Python 函数调用，直接进 vLLM 自己的选择逻辑；绕道时调用的是 `torch.ops.vllm_ir.rms_norm`。开编译时必须绕道，因为 Dynamo（`torch.compile` 里负责把模型代码记成计算图的那一步，下面的表里有）只把 PyTorch 算子记成图节点：一个注册过的算子在图里是一个完整的节点 `vllm_ir.rms_norm`，编译 pass 才能认出它、整个换掉。
+「torch wrap」指 `IrOp.__call__` 要不要绕道一个注册在 PyTorch 里的算子。不绕道时它就是普通的 Python 函数调用，直接进 vLLM 自己的选择逻辑；绕道时调用的是 `torch.ops.vllm_ir.rms_norm`。开编译时必须绕道：Dynamo（`torch.compile` 里负责把模型代码记成计算图的那一步，下面的表里有）遇到普通的 Python 函数会追踪进函数体，记下的是里面的一个个调用，图里就没有一个代表整个 `rms_norm` 的节点；注册成 PyTorch 算子后，Dynamo 把它当成一个整体，图里是一个完整的节点 `vllm_ir.rms_norm`，编译 pass 才能认出它、整个换掉。
 
 同一行代码于是变成下面的样子：
 
 1. Dynamo 追踪模型时，把 `torch.ops.vllm_ir.rms_norm` 记成图里的一个节点，靠这个算子的 Fake 实现推出输出的形状和数据类型，不打断图（Dynamo 遇到记不下来的代码时，只好把图切成两段，中间回到 Python 执行，两段之间不能融合，这叫图断开）；
 2. vLLM 的编译 pass `VllmIRLoweringPass` 找到这个节点，用节点参数的 Fake 张量调用 `IrOp.dispatch`。开编译时 CUDA 的默认优先级表是 `["native"]`，选中 `native`；
 3. pass 把 `native` 的函数体追踪成一串 PyTorch 原语（转 fp32、平方、求均值、`rsqrt`、乘），替换掉这个节点；
-4. Inductor 把这串原语和前后的加残差、量化等操作一起融合，生成一个 Triton kernel。融合省了什么，[第七章第 3 节](#3-选中-native-时融合省了什么)算。
+4. Inductor 把这串原语融合，生成 Triton kernel；前后相邻的逐元素操作（如加残差、量化）在可融合时也并进来。融合省了什么，[第七章第 3 节](#3-选中-native-时融合省了什么)算。
 
 下表只跟踪推理前向里的这一个节点。[《编译执行与图优化》](/pytorch-compilation-and-graph-optimization.html)讲的是前端、中端和后端的完整分工；这里不展开捕获到生成代码之间的通用图处理。FX 图是各阶段传递的数据结构，Fake 张量给节点提供张量元数据，两者都不是编译阶段。
 
@@ -310,7 +328,7 @@ vLLM 在 CUDA 上的默认配置是开编译：`torch.compile` 用 Inductor 后�
 
 Table: 开编译时这一行经过的编译栈角色
 
-**这些角色都在启动阶段工作**：编译结果写进磁盘缓存（[第七章第 4 节](#4-编译缓存键)），之后每一步 decode 直接运行编译好的 kernel，不再经过 Dynamo 和图 pass。
+**这些角色只在编译时工作**：编译结果写进磁盘缓存（[第七章第 4 节](#4-编译缓存键)），之后命中这份编译结果的每一步 decode 直接运行编译好的 kernel，不再经过 Dynamo 和图 pass。输入落到已编译范围之外时，会再编译一次。
 
 ### 3. 两条路径的分叉点
 
@@ -646,8 +664,8 @@ Table: 三种调用在 H100 上各被哪些 provider 接受
 
 - 四个 block 互不通信，各算各的一行：RMSNorm 的规约只在一行之内，行与行之间没有依赖；
 - 一行之内要把 4096 个平方加起来，分两步：先每个线程把自己的 8 个数加成一个部分和，再由 `cub::BlockReduce`（NVIDIA CUB 库提供的 block 内规约）把 512 个部分和加成一个。这一步要线程之间交换数据，所以必须在同一个 block 里；
-- 缩放系数只算一次，由线程 0 写进共享内存，其他线程等它写完（`__syncthreads()`）再读，然后各自把自己那 8 个数乘完写回。整个 kernel 只读一遍 `x` 和 `weight`、写一遍输出；
-- 图里两个黄色方框是整个 block 只有一份的值，存放的位置不同。`s_variance` 是 kernel 里声明的共享内存变量（`__shared__ float s_variance`），线程 0 写、其余线程读；它存的是缩放系数（平方均值加 epsilon 后开方的倒数），名字沿用源码。Σx² 是 `BlockReduce` 的返回值，在线程 0 自己的寄存器里，不另占共享内存；`BlockReduce` 做规约的中间过程用了另一块共享内存当临时存储（源码里的 `reduceStore`），图里没有画。
+- 缩放系数只算一次，由线程 0 写进共享内存，其他线程等它写完（`__syncthreads()`）再读，然后各自把自己那 8 个数乘完写回。整个 kernel 读两遍 `x`（求平方和一遍，乘系数一遍）、读一遍 `weight`、写一遍输出；
+- 图里两个黄色方框是整个 block 只有一份的值，存放的位置不同。`s_variance` 是 kernel 里声明的共享内存变量（`__shared__ float s_variance`），线程 0 写、其余线程读；它存的是缩放系数（平方均值加 epsilon 后开方的倒数），名字沿用源码。Σx² 是 `BlockReduce` 的返回值，是每个线程的局部变量，源码只在线程 0 里用它，它不是 kernel 声明的共享内存变量；`BlockReduce` 做规约的中间过程用了另一块共享内存当临时存储（源码里的 `reduceStore`），图里没有画。
 
 同一个文件里带残差的那个 kernel，[《算子的实现路线》](/operator-implementation-routes.html)逐行读了一遍源码。
 
@@ -1019,7 +1037,7 @@ def lower_matched_op(self, match: Match, *args, **kwargs):
 **说明**：
 
 - 左栏是 Dynamo 追踪出来的图，取 Llama 第一层：`hidden_states` 之后是一个 `vllm_ir.rms_norm` 节点，之后是 QKV 投影的矩阵乘；
-- 中栏是选中 `native` 时的替换结果：一个节点变成参考实现里的八个 PyTorch 原语，Inductor 把这一段融成一个 Triton kernel。前后如果还有加残差、量化这类逐元素操作，也能一起融进去；
+- 中栏是选中 `native` 时的替换结果：一个节点变成参考实现里的八个 PyTorch 原语，Inductor 把这一段融合生成 Triton kernel。前后如果还有加残差、量化这类逐元素操作，也能一起融进去；
 - 右栏是假设把优先级表改成 `vllm_c, native` 时的结果：一个 `empty` 加一个 `_C.rms_norm` 外部调用，Inductor 看不进 `_C.rms_norm` 里面，**融合在这里断开**；
 - 节点用的是参考实现里的 PyTorch 方法名，Inductor 实际处理的是对应的 aten 算子，名字不完全相同，所以图题标了「示意」。
 
@@ -1037,11 +1055,11 @@ def lower_matched_op(self, match: Match, *args, **kwargs):
 | `to(bfloat16)` | 64 KiB | 32 KiB |
 | `mul(weight)` | 32 KiB + 8 KiB | 32 KiB |
 | **合计：8 个 kernel** | **约 328 KiB** | **约 256 KiB** |
-| **融合成 1 个 kernel** | **40 KiB** | **32 KiB** |
+| **融合后：`x` 读两遍，`weight` 读一遍** | **72 KiB** | **32 KiB** |
 
-Table: 参考实现逐个原语执行与融合成一个 kernel 的显存读写量（[4, 4096] bf16，按数据大小计算）
+Table: 参考实现逐个原语执行与融合后的显存读写量（[4, 4096] bf16，按数据大小计算）
 
-融合后中间结果（fp32 的平方、乘了系数的值）只在寄存器里待一下，不落显存，读写量从约 584 KiB 降到 72 KiB，kernel 数从 8 个降到 1 个。decode 这一步数据很小，H100 的显存带宽是 3.35 TB/s，584 KiB 只要不到 0.2 微秒，真正的大头是启动 8 个 kernel 的固定开销，融合把它变成 1 次。vLLM 手写的 CUDA kernel 和 Inductor 生成的 Triton kernel 都是一个 kernel 做完，读写量相同；Inductor 的额外好处是能把前后的加残差、量化也融进同一个 kernel。
+融合后中间结果（fp32 的平方、乘了系数的值）只在寄存器里待一下，不落显存；`x` 仍要读两遍，求平方和一遍，系数算出来以后乘一遍。读写量从约 584 KiB 降到 104 KiB。decode 这一步数据很小，H100 的显存带宽是 3.35 TB/s，584 KiB 只要不到 0.2 微秒，真正的大头是启动 8 个 kernel 的固定开销。融合后还剩几次启动，由 Inductor 的融合规则决定；这张表只按数据大小算，没有在 H100 上实测 kernel 数。vLLM 手写的 CUDA kernel 是一个 kernel 做完，同样读两遍 `x`，读写量与表的最后一行相同；Inductor 的额外好处是，相邻的逐元素操作（如加残差、量化）可融合时能并进同一个 kernel。
 
 ### 4. 编译缓存键
 
@@ -1151,7 +1169,7 @@ def _rms_norm_input_generator(
 
 ### 3. `test_impls` 做的四项比对
 
-`tests/kernels/ir/test_layernorm.py` 用参数化把每个可用的 provider（`native` 除外）跑一遍：数据类型取 fp16、bf16、fp32 三种，token 数取 1、8、17、32、512、2048 六种，隐藏维度取 2048、4096、5120、7168、8192 五种（对应 Llama 3.2 1B、Llama 3 8B、Llama 4 Scout、DeepSeek V3、Llama 3 70B），epsilon 取 1e-6、1e-5 两种。在 H100 上可用的 provider 只有 `vllm_c`，它要跑 3 × 6 × 5 × 2 = 180 组。
+`tests/kernels/ir/test_layernorm.py` 用参数化把每个可用的 provider（`native` 除外）跑一遍：数据类型取 fp16、bf16、fp32 三种，token 数取 1、8、17、32、512、2048 六种，隐藏维度取 2048、4096、5120、7168、8192 五种（对应 Llama 3.2 1B、Llama 3 8B、Llama 4 Scout、DeepSeek V3、Llama 3 70B），epsilon 取 1e-6、1e-5 两种。在 H100 上可用的 provider 只有 `vllm_c`，参数化出 3 × 6 × 5 × 2 = 180 组。`supports_args` 不接的组合会被跳过，不算失败；生成器给出的输入 `vllm_c` 全部接受，所以这 180 组都真正执行。
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
@@ -1179,9 +1197,17 @@ flowchart TB
 3. **不支持的参数确实被拒绝**：`supports_args` 对 `variance_size=4` 必须返回假，保证这类调用会回退到 `native`，而不是让 kernel 悄悄算错。这一项按位置参数和关键字参数各检查一次；
 4. **`weight` 为空的行为**：不传 `weight` 和传一个全 1 的 `weight` 结果要相同，对应参考实现里 `if weight is not None` 那个分支。
 
-另有一个用例对 `torch.ops.vllm_ir.rms_norm` 跑 `torch.library.opcheck`，检查 schema、Fake 实现和真实实现三者是否一致。这一项保护的是第七章的接口：Fake 实现推出的形状和真实输出对不上，编译后的图就会出错。
+`native` 不进 `test_impls`，它是比对的基准。它自己的性质由 `test_native_semantics` 检查：输出的形状、数据类型、设备与输入一致，输入放大 2 倍输出不变，除掉 `weight` 后每行的平方均值接近 1，`weight` 为空等于全 1。
 
-**一个新 provider 只要注册上、`supported` 为真，就自动进入这四项比对**：作者不用写比对代码，也没法绕开它。
+`test_torch_opcheck` 是另一个独立的用例：对 `vllm_c`、`aiter`、`native` 三个 provider（平台不支持的跳过）各把优先级设成 `[provider, native]`，经分发对 `torch.ops.vllm_ir.rms_norm` 跑 `torch.library.opcheck`，检查 schema、Fake 实现和真实实现三者是否一致。这三个名字是写在测试里的，新 provider 要自己加进去。这一项保护的是第七章的接口：Fake 实现推出的形状和真实输出对不上，编译后的图就会出错。
+
+**一个新 provider 只要注册上、`supported` 为真，它接受的每一组参数就自动进入这四项比对**：作者不用写比对代码，也没法绕开它。
+
+三类检查各挡一种错：
+
+- 数值比对（①、④）挡算错；
+- 分发与拒绝的断言（②、③）挡选错实现，以及该回退却没回退；
+- `opcheck` 挡编译期推出的形状、类型与真实输出不一致。
 
 ## 九、交付：从 C++ 源码到 `torch.ops._C.rms_norm`
 
