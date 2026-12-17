@@ -320,15 +320,17 @@ flowchart TB
 
 **说明**：vLLM 的 `execute_model` 带着 `@torch.inference_mode()` 装饰器，前向里产生的张量都不带求导相关的键，Dispatcher 直接落到后端那一格，少走一站。更细的机制（键的优先级顺序、redispatch）在[《PyTorch 深度实践（06）：Dispatcher 与算子系统》](/pytorch-dispatcher-and-operator-system.html)里。
 
-两个通用键名字很像，差别在登记的函数排在求导那一层的上面还是下面。`CompositeImplicitAutograd` 排在上面：调用时求导层还没处理，函数体里的 `pow`、`mean` 这些原语各自经过求导层，反向自动就有了；代价是编译器追踪时也会走进函数体，看到的是一串原语。`CompositeExplicitAutograd` 排在下面，和 `CUDA` 这类后端键同一层：求导规则要另外注册，追踪时它是一个整体。同一个算子把实现挂在三种键上的区别：
+两个通用键名字很像，差别是求导是否借用函数体里原语的求导规则。`CompositeImplicitAutograd` 借用 `pow`、`mean` 等原语的规则，不用给整个算子另写反向；AOTAutograd（编译时准备前向、反向图的阶段）也会展开这个函数体。`CompositeExplicitAutograd` 和 `CUDA` 这类后端键一样，要支持训练得另行注册求导规则；没有另外注册分解规则时，AOTAutograd 保留这个算子节点。同一个算子把实现挂在三种键上的区别：
 
-| 实现挂在哪个键 | CUDA 张量调用它时 | 编译器追踪后，图里是什么 | 例子 |
+| 实现挂在哪个键 | CUDA 张量调用它时 | AOTAutograd 处理后，图里是什么 | 例子 |
 |---|---|---|---|
 | `CUDA` | 落到这一格的函数 | 一个节点，里面是什么编译器看不见 | `_C::rms_norm`（本章） |
 | `CompositeImplicitAutograd` | 后端格为空时落到它；函数体里的原语再各自分发 | 函数体里的那串原语，原来的算子节点没了 | PyTorch 的 `_fused_rms_norm` 在没有专用 kernel 的设备上用的 `rms_norm_composite`（第八章第 2 节） |
 | `CompositeExplicitAutograd` | 后端格为空时落到它 | 一个节点 | vLLM 的 IR 算子 `vllm_ir::rms_norm`（第五章第 3 节） |
 
 Table: 同一个算子的实现挂在三种 DispatchKey 上的区别
+
+在 macOS arm64、PyTorch 2.14.0 CPU 上，把同一个用 PyTorch 原语写的 RMSNorm 分别挂到这两个通用键和 `CPU` 后端键。三种写法在 `torch.compile` 交给后端的第一张图里都有自定义算子节点；再看 AOTAutograd 的前向图，只有 Implicit 变成了 `pow → mean → add → rsqrt → mul`，Explicit 和 `CPU` 都各留一个自定义算子节点。差别不在第一张图，而在交给后端继续处理之后。
 
 本文用到的是下面两个性质：
 
@@ -374,11 +376,13 @@ C++ 函数本身在 `csrc/libtorch_stable/layernorm_kernels.cu`，参数和 sche
 |---|---|---|
 | 形状、数据类型、设备、步长 | 有 | 有，与真张量相同 |
 | 数据 | HBM 上 32 KiB | 没有 |
-| 遇到 `_C::rms_norm` 时 | 启动 CUDA kernel | 调用 Fake 实现，只推出输出的元数据 |
+| 遇到 `_C::rms_norm` 时 | 启动 CUDA kernel，写入 `result` | 不运行 kernel，直接返回 `None`；`result` 的元数据已经给定 |
 
 Table: 真张量与 FakeTensor 遇到同一个算子时的区别（[4, 4096] bf16 的 x）
 
-一般的自定义算子要用 `torch.library.register_fake` 写一个 Fake 实现：输入是 Fake 张量，返回形状、类型正确的 Fake 输出。`_C::rms_norm` 不用写：它只改写参数、没有返回值，输出就是调用者传进来的 `result`，没有什么要推的。PyTorch 2.14.0 的 `can_generate_trivial_fake_impl` 对这类算子直接生成一个什么都不做的 Fake 实现，源码注释写着「If the op returns nothing, then it has a trivial fake impl.」。
+自定义算子的编译路径要能处理 Fake 张量。`_C::rms_norm` 不用登记单独的 Fake 实现：它只改写 `result` 的数据，不改形状、类型等元数据，也没有返回值。PyTorch 2.14.0 的 `can_generate_trivial_fake_impl` 识别这类算子；FakeTensor 遇到它，直接返回 `None`，不执行真实 kernel。
+
+在 macOS arm64、PyTorch 2.14.0 CPU 上，用同样的 `Tensor! result`、`-> ()` 签名注册一个写入 RMSNorm 输出的 CPU 实现，不注册 Fake：`FakeTensorMode` 下调用返回 `None`，`torch.compile(backend="aot_eager", fullgraph=True, dynamic=True)` 的结果和参考实现一致，下面四项 `opcheck` 都返回 `SUCCESS`。把它改成返回张量、仍只注册 CPU 实现时，Fake 调用和 `test_faketensor` 都报 `UnsupportedOperatorException`；而用能处理 Fake 张量的 PyTorch 原语写成复合实现，则可以借用那些原语的 Fake 支持。
 
 ### 6. 测试：比对与 `opcheck`
 
@@ -387,14 +391,14 @@ Table: 真张量与 FakeTensor 遇到同一个算子时的区别（[4, 4096] bf1
 1. **数值**：同一组输入，经模型层的 `RMSNorm` 调用（底下是 `_C::rms_norm`）的结果，和它的 `forward_native`（用 PyTorch 原语写的版本）比，容忍度用第二章第 4 节那样的 atol、rtol；
 2. **登记**：对 `torch.ops._C.rms_norm` 跑 `torch.library.opcheck`。
 
-`opcheck` 不比数值，检查的是这个算子有没有按 PyTorch 的规矩登记。vLLM 的测试打开了它的全部四项：
+`opcheck` 不拿输出和 RMSNorm 的数学参考实现对比；它检查登记是否合规，并比较同一算子在 eager 和编译下的结果。vLLM 的测试打开了它的全部四项：
 
 | 检查项 | 检查什么 | 挡住的错 |
 |---|---|---|
-| `test_schema` | 实际改写的参数与 schema 里的 `!` 是否一致 | 改写了 `input` 却没标 `!`，编译器会把节点重排错 |
-| `test_autograd_registration` | 求导相关的键登记得对不对 | 实现挂错了键，带梯度的输入走不到正确的路径 |
+| `test_schema` | 实际改写、输入输出是否共享存储，与 schema 的声明是否一致 | 改写了 `input` 却没标 `!`，编译器会把节点重排错 |
+| `test_autograd_registration` | 对需要梯度的输入，求导规则是否正确登记；不验证梯度的数值 | 要支持训练却没登记求导规则 |
 | `test_faketensor` | Fake 实现推出的元数据与真实输出是否一致 | 编译时推出的形状和运行时的对不上 |
-| `test_aot_dispatch_dynamic` | 在 AOTAutograd 下、形状为符号时能否正常追踪 | 编译时整张图追踪失败 |
+| `test_aot_dispatch_dynamic` | 用动态形状走编译路径，并比较 eager 与编译的输出和适用时的梯度 | 追踪失败，或编译后行为与 eager 不一致 |
 
 Table: torch.library.opcheck 的四项检查（PyTorch v2.14.0）
 
@@ -472,7 +476,7 @@ SGLang v0.5.18 的 `RMSNorm`（`python/sglang/srt/layers/layernorm.py`）继承 
 开编译时，编译器对一个算子有两个相反的要求：
 
 1. **要一个能拆开的版本**。Inductor 能把相邻的逐元素运算融合成一个 kernel，前提是看得到原语。`_C::rms_norm` 挂在 `CUDA` 键上，在图里是一个看不进去的节点，融合不了；
-2. **要一个能整体替换的节点**。vLLM 的融合 pass 按模式匹配，比如「RMSNorm 后面跟一个 FP8 量化」整体换成一个手写的融合 kernel。图里要留一个代表整个 RMSNorm 的节点，pass 才能每个算子只写一个匹配模式；挂在 `CompositeImplicitAutograd` 上的算子追踪后就拆散了，找不到这个节点。
+2. **要一个能整体替换的节点**。vLLM 的融合 pass 按模式匹配，比如「RMSNorm 后面跟一个 FP8 量化」整体换成一个手写的融合 kernel。图里要留一个代表整个 RMSNorm 的节点，pass 才能每个算子只写一个匹配模式；如果选用 `CompositeImplicitAutograd`，到 AOTAutograd 处理之后就找不到这个节点了。
 
 开不开编译，结果还要一致：两种运行方式要用同一份语义、同一套选择规则，差别只能是舍入级别的。
 
@@ -1136,7 +1140,7 @@ pytest tests/kernels/ir/test_layernorm.py
 | schema | 手写字符串，调用者分配输出（`Tensor!`、`-> ()`） | 从参考实现的签名推出，函数式 |
 | 实现 | 每个 DispatchKey 一个 | 每个 provider 一个，同一平台可以有多个 |
 | 选择 | Dispatcher 按张量的 DispatchKey | 优先级表加 `supported`、`supports_args` |
-| 编译时 | Fake 实现推形状；节点不透明 | 参考实现兼作 Fake 实现；节点可被 lowering pass 换成选中的实现 |
+| 编译时 | 调用者已给定 `result` 的元数据，Fake 路径直接返回 `None`；节点不透明 | 参考实现兼作 Fake 实现；节点可被 lowering pass 换成选中的实现 |
 | 测试 | 数值比对与 `opcheck` | `test_impls` 自动覆盖每个 provider，另有 `opcheck` |
 | 交付 | `STABLE_TORCH_LIBRARY` 注册、`.so`、wheel | 纯 Python，随 vLLM 的包发布 |
 | 错了在哪里暴露 | 导入 `.so` 时 `ImportError`；schema 与实现不符，`opcheck` 失败 | 签名不符：导入时 `ValueError`<br/>平台或参数不支持：装表、选择时回退 |
@@ -1209,7 +1213,7 @@ $$\frac{\partial L}{\partial x_i} = r \, w_i \, g_i - \frac{r^3}{n} \, x_i \sum_
 | 契约没有参考实现 | 第一个 CUDA kernel 就是定义，没有 PyTorch 原语写的版本 | 新实现只能和老 kernel 对拍，老 kernel 的 bug 成了契约；没有可以回退的实现；编译器拿不到能融合的版本；也没有现成的 Fake 实现 |
 | 选择写进了实现 | kernel 的 launch 函数里 `if (sm >= 90) launch_a(); else launch_b();` | 无法配置、无法观测；CI 只覆盖碰巧走到的那条分支；选择结果不进编译缓存键 |
 | 选择写进了模型代码 | 模型文件里 `if current_platform.is_rocm(): ...` | 每加一个平台要改所有模型文件 |
-| 实现绕过编译器接口 | 没有 Fake 实现的自定义算子；在 forward 里直接调用 ctypes 加载的函数 | 编译时图断开；CUDA Graph 捕获失败 |
+| 实现绕过编译器接口 | 返回张量的后端算子没有 Fake 路径；在 forward 里直接调用 ctypes 加载的函数 | 编译时可能报错或断图；CUDA Graph 捕获也可能失败 |
 | 测试不成体系 | 每个 kernel 的测试由作者自由发挥，阈值各写各的 | 同一个 dtype 在不同测试里阈值差十倍，「这个误差算不算 bug」没有统一答案 |
 | 交付绑死版本 | 扩展直接使用 libtorch 的 C++ 类 | PyTorch 每升一个版本，扩展都要重编、重新发布 |
 
@@ -1221,7 +1225,7 @@ Table: 缺少某个组成部分时的典型样子与后果
 
 1. **开发一个算子分两层**：PyTorch 算子这一层交出 schema、各 DispatchKey 上的实现、Fake 实现、测试和 `.so`，各推理引擎都一样；vLLM 在上面加一层 IR 算子，交出契约、provider 和测试。kernel 只是其中一步。
 2. **算对的定义**：同一个公式的两种舍入顺序差一格，都对。「算对」定义成每个元素与基准的差不超过 atol + rtol × 基准值；atol 是固定的差，给接近 0 的元素兜底，rtol 是比例，随数值大小变化。bf16 在 1.86 附近允许上下各 3 格。
-3. **PyTorch 算子**：schema 写明参数和哪些会被改写；实现按 DispatchKey 挂，一个键只有一个实现；`CompositeImplicitAutograd` 的算子在编译时被拆成原语，`CompositeExplicitAutograd` 和后端键上的保持完整；只改写参数、没有返回值的算子由 PyTorch 自动生成 Fake 实现；`opcheck` 检查登记是否合规；stable ABI 让 `.so` 不随 PyTorch 版本重编。
+3. **PyTorch 算子**：schema 写明参数和哪些会被改写；一个 DispatchKey 只挂一个实现。AOTAutograd 展开 `CompositeImplicitAutograd`，默认保留 `CompositeExplicitAutograd` 和后端键上的节点。只改写参数数据、不返回值的自定义算子可走空操作的 Fake 路径；`opcheck` 检查登记是否合规、编译后的行为是否一致；stable ABI 让 `.so` 不随 PyTorch 版本重编。
 4. **为什么不够**：同一块 GPU 上有多个实现时，DispatchKey 没处放；按平台分方法（vLLM 的 `CustomOp`、SGLang 的 `BaseFusedOp`）把选择写成 `if`；编译器既要能拆开的原语，又要能整体替换的节点。vLLM 的办法是把语义、实现和选择分开，做成 IR 算子。
 5. **IR 算子的契约**：`rms_norm` 的契约是一个用 PyTorch 原语写的函数，连「规约在 fp32 里做」这样的细节也写在函数体里；schema 由 `infer_schema` 从签名推出，是函数式的；IR 算子挂在 `CompositeExplicitAutograd` 上，编译时保持完整；放宽容忍度要写在契约文件里并写明原因；需要原地修改时用 `allow_inplace=True` 多注册一个 `maybe_inplace` 重载。
 6. **实现**：`rms_norm` 有 `native`、`vllm_c`、`oink`、`aiter` 四个 provider，可以来自引擎之外。`supported` 管平台，注册时算一次；`supports_args` 管参数，每次选择时求值，只能看形状、数据类型这类元数据。
@@ -1282,13 +1286,13 @@ Table: 缺少某个组成部分时的典型样子与后果
 9. `torch.ops.vllm_ir.rms_norm` 的实现挂在 `CompositeExplicitAutograd` 上。如果改挂到 `CompositeImplicitAutograd` 上，不开编译时会怎样？开编译时会怎样？
 
    <details markdown="1"><summary>答案</summary>
-   不开编译时差别不大：两个都是通用键，CUDA 张量在后端格为空时都落到它，调用照样交给 `IrOp._inner_call`。开编译时就不行了：`CompositeImplicitAutograd` 的函数排在求导层之上，编译器追踪时会走进函数体，把它拆成里面的原语，图里不再有 `vllm_ir.rms_norm` 节点，vLLM 的 lowering pass 和融合 pass 都找不到它可换。`IrOp.__init__` 的源码注释写的正是这个理由。
+   不能只改一个键：先挂 `CompositeImplicitAutograd` 再登记 Fake 实现，PyTorch 2.14.0 注册时就会报错，要求让复合实现通过内部原语处理 Fake 张量。假定去掉单独的 Fake 登记，并让前向函数能用 Fake 张量执行：不开编译时，CUDA 后端格为空，仍由通用实现接手；开编译时，AOTAutograd 会展开函数体，后续的 vLLM 融合和 lowering pass 就找不到原来的 IR 算子节点了。
    </details>
 
-10. `_C::rms_norm` 没有写 Fake 实现，开编译时为什么不出错？如果把它的 schema 改成函数式的 `rms_norm(Tensor input, Tensor? weight, float epsilon) -> Tensor`，还能不写吗？
+10. `_C::rms_norm` 没有写 Fake 实现，开编译时为什么不出错？如果把它的 schema 改成函数式的 `rms_norm(Tensor input, Tensor? weight, float epsilon) -> Tensor`，实现仍只挂在 `CUDA` 键上，还能不写吗？
 
     <details markdown="1"><summary>答案</summary>
-    它只改写参数、没有返回值，编译期不需要推任何输出，PyTorch 2.14.0 的 `can_generate_trivial_fake_impl` 对这类算子自动生成一个什么都不做的 Fake 实现。改成函数式后它要返回一个新张量，编译器要知道这个张量的形状、类型和步长，就必须用 `torch.library.register_fake` 写一个 Fake 实现，否则追踪到它时报错；`opcheck` 的 `test_faketensor` 也会失败。
+    它只改写 `result` 的数据，不改元数据，也没有返回值；PyTorch 2.14.0 的 FakeTensor 路径可以直接返回 `None`。仍然只挂 CUDA 键的函数式版本不再符合这个条件：它要返回新张量，必须另有能推导输出元数据的实现，比如用 `torch.library.register_fake` 注册一个，否则追踪和 `test_faketensor` 都会失败。
     </details>
 
 [^q0]: 分两层。PyTorch 算子这一层：`torch_bindings.cpp` 里的 schema 与 `CUDA` 键上的实现注册，`csrc/libtorch_stable/` 下的 C++ / CUDA 源码，编进 wheel 的 `_C_stable_libtorch` 扩展，测试在 `tests/kernels/core/test_layernorm.py`。vLLM IR 这一层：契约，是 `vllm/ir/ops/layernorm.py` 里用 `@register_op` 注册的参考实现，连同容忍度和输入生成器；实现，是 `vllm/kernels/` 下用 `register_impl` 注册的 provider；测试，是 `tests/kernels/ir/test_layernorm.py` 里的参数化用例，每个 provider 自动和参考实现比对。选择和与编译器的接口由 vLLM IR 这一层统一提供，不用每个算子各写一遍。详见[第三章](#三先做成一个-pytorch-算子torchops_crms_norm)、[第四章第 4 节](#4-vllm-的办法在-pytorch-算子上面加一层-ir-算子)和[第八章第 1 节](#1-两层各交出什么)。

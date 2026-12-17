@@ -480,7 +480,7 @@ Table: 两个 rms_norm 相关算子在 PyTorch Dispatcher 里的登记
 
 - 每个键只有一格。第二章那个 `[4, 4096]` 的 CUDA 张量调用 `_C::rms_norm`，Dispatcher 查到 `CUDA` 这一格，就是那个 C++ 函数，没有第二个候选；
 - `vllm_ir::rms_norm` 只登记了一个与设备无关的键，等于告诉 Dispatcher「这个算子你不用选，交给我」。vLLM 的选择层就挂在这里；
-- 为什么是 `CompositeExplicitAutograd` 而不是 `CompositeImplicitAutograd`：后者的函数在编译器追踪时会被展开成里面的原语，图里就不再有 `vllm_ir.rms_norm` 这个节点；前者保持一个整体。`IrOp.__init__` 旁边的源码注释写的就是这个理由：AOTAutograd（编译时生成前向、反向图的那一步）做 ATen 规范化时不会拆开 `CompositeExplicitAutograd` 的算子，节点能一直保留到 vLLM 的 lowering pass 来替换。
+- 为什么是 `CompositeExplicitAutograd` 而不是 `CompositeImplicitAutograd`：差别不在 `torch.compile` 捕获的第一张图，而在 AOTAutograd（编译时准备前向、反向图的阶段）做 ATen 规范化时。后者会被展开成内部原语；前者在这里仍是一个节点，能留到 vLLM 的 lowering pass 来替换。`IrOp.__init__` 旁边的源码注释写的就是这个理由。
 
 > [!NOTE] Java 经验参照：JDBC 的 Driver 与 DriverManager
 >
