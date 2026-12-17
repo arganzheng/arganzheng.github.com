@@ -63,6 +63,22 @@ $$
 
 <!-- v -->
 
+### GPT-2 与 Llama：五处改动落在哪
+
+| 部件 | GPT-2 small | Llama-3-8B |
+|---|---|---|
+| ② 位置 | 输入处加 `wpe` 表 | 每层 attention 里旋转 Q、K（RoPE） |
+| ① 归一化 | LayerNorm（γ、β） | RMSNorm（只有 γ） |
+| ④ K、V | MHA，12 个头各一份 | GQA，32 个 Q 头共用 8 组 |
+| ③ FFN | 两个矩阵，GELU | SwiGLU 三个矩阵 |
+| ⑤ bias | 有 | 全部去掉 |
+
+<aside class="notes" markdown="1">
+原文 /gpt2-to-llama-five-changes-and-parameter-count.html 第二章开头的结构对照图。骨架相同（pre-norm，归一化 → attention → 残差 → 归一化 → FFN → 残差）；最容易混的是位置：GPT-2 在输入处加位置向量，Llama 的输入不带位置，Q、K 投影出来之后才按位置旋转，所以推理引擎里 `rotary_emb` 排在 `qkv_proj` 之后。
+</aside>
+
+<!-- v -->
+
 ### 2026 年多出的两个槽位
 
 **残差流从 1 条变 4 条；按 n-gram 查表的参数。两者都不改一层自己的形状**

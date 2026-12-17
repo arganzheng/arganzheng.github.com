@@ -119,6 +119,43 @@ Table: 本文的章节安排
 
 decoder-only 的整体结构、残差流为什么把所有子层锁在宽度 $$d$$、pre-norm 为什么比 post-norm 好训，《Transformer 原理与实现》的[《Transformer 长什么样》在「残差连接与 LayerNorm」一章](/transformer-architecture-from-a-sentence-to-the-next-token.html#八残差连接与-layernorm让几十层能训)已经讲过，GPT-2 就是 pre-norm，这些在 Llama 里都没变。下面只讲变了的五处，每一处回答三个问题：GPT-2 的做法有什么问题、新做法怎么解决、代价（参数、算量、工程）是什么。
 
+GPT-2 small 和 Llama-3-8B 的一层并排放，五处改动标在各自落到的部件上：
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 360}}}%%
+%% 图：GPT-2 small 与 Llama-3-8B 的结构对照：五处改动各落在哪个部件，位置信息从哪里进来
+flowchart LR
+    subgraph G2["GPT-2 small"]
+        direction TB
+        GE["<b>输入</b><br/>• wte：token 查表，768 维<br/>• ② 加 wpe：第 i 个位置查表第 i 行，加到输入上"]
+        GN1["<b>① LayerNorm</b><br/>• 减均值、除标准差，γ 和 β"]
+        GA["<b>attention</b><br/>• QKV 一个矩阵，⑤ 带 bias<br/>• ④ MHA：12 个头各有自己的 K、V"]
+        GR1["<b>+ 残差</b>"]
+        GN2["<b>① LayerNorm</b>"]
+        GF["<b>③ FFN：两个矩阵</b><br/>• 768 → 3072 → 768，GELU，⑤ 带 bias"]
+        GR2["<b>+ 残差</b><br/>• 共 12 层"]
+        GE --> GN1 --> GA --> GR1 --> GN2 --> GF --> GR2
+    end
+    subgraph L3["Llama-3-8B"]
+        direction TB
+        LE["<b>输入</b><br/>• embed_tokens：token 查表，4096 维<br/>• ② 不加位置表"]
+        LN1["<b>① RMSNorm</b><br/>• 只除以均方根，只有 γ"]
+        LA["<b>attention</b><br/>• q、k、v 三个投影，⑤ 无 bias<br/>• ④ GQA：32 个 Q 头共用 8 组 K、V<br/>• ② RoPE：按位置旋转投影出来的 Q、K"]
+        LR1["<b>+ 残差</b>"]
+        LN2["<b>① RMSNorm</b>"]
+        LF["<b>③ SwiGLU FFN：三个矩阵</b><br/>• gate、up：4096 → 14336<br/>• down：14336 → 4096<br/>• ⑤ 无 bias"]
+        LR2["<b>+ 残差</b><br/>• 共 32 层"]
+        LE --> LN1 --> LA --> LR1 --> LN2 --> LF --> LR2
+    end
+    G2 ~~~ L3
+```
+
+**说明**：
+
+- 两边的骨架一样：输入 → 归一化 → attention → 加残差 → 归一化 → FFN → 加残差，一层一层叠上去，都是 pre-norm；
+- 位置信息进来的地方不同（改动 ②）：GPT-2 在最下面的输入处把位置向量加上去，之后各层看到的都是「加过位置的向量」；Llama 的输入不带位置，每层进了 attention、Q 和 K 投影出来之后，才按位置把它们旋转一下；
+- 其余四处改动各换掉一个部件：① 归一化、③ FFN、④ K/V 的头数、⑤ 所有矩阵的 bias。下面五节按编号逐个讲。
+
 ### 1. LayerNorm → RMSNorm
 
 先用 3 个数手算，看两种归一化差在哪一步。取一个 token 的向量 $$x = (1, 2, 3)$$，令 $$\gamma = 1$$、$$\beta = 0$$，忽略 $$\epsilon$$：
@@ -158,7 +195,7 @@ $$
 
 **GPT-2 的问题。** GPT-2 的位置信息来自一张学出来的表 `wpe`，形状 $$[1024, 768]$$：第 $$i$$ 个位置查第 $$i$$ 行加到 token 向量上（[《Transformer 长什么样》的「位置 embedding」一章](/transformer-architecture-from-a-sentence-to-the-next-token.html#五位置-embedding告诉模型这是第几个-token)）。表有几行，模型就最多能处理多长的上下文；第 1025 个位置没有对应的行，想加长只能扩表再训。而且它给的是**绝对**位置，「猫追狗」出现在第 3 个词还是第 300 个词，模型看到的是两组不同的向量，"相隔 2 个词"这种相对关系要靠模型自己从数据里学。
 
-**RoPE 怎么做。** RoPE（Su 等 2021）不再往输入上加位置向量，而是在每层 attention 里，把 Q、K 向量的每两维看成一个平面上的点，按位置 $$i$$ 旋转角度 $$i\theta_j$$（不同的两维用不同的频率 $$\theta_j$$）。两个旋转过的向量做点积时，结果只和角度差 $$(i - j)\theta$$ 有关——**相对位置直接出现在 attention 分数里**，不需要模型去学。
+**RoPE 怎么做。** 对照本章开头的结构图：GPT-2 的位置在最下面的输入处加进来，Llama 的位置在每层 attention 里、Q 和 K 投影出来之后才进来。RoPE（Su 等 2021）不再往输入上加位置向量，而是在每层 attention 里，把 Q、K 向量的每两维看成一个平面上的点，按位置 $$i$$ 旋转角度 $$i\theta_j$$（不同的两维用不同的频率 $$\theta_j$$）。两个旋转过的向量做点积时，结果只和角度差 $$(i - j)\theta$$ 有关——**相对位置直接出现在 attention 分数里**，不需要模型去学。
 
 用二维向量手算一遍。取 $$q = k = (1, 0)$$，每个位置转 $$\theta = 30°$$，位置 $$m$$ 上的向量就是原向量转 $$m \times 30°$$：
 

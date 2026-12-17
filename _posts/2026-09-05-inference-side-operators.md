@@ -220,14 +220,14 @@ vLLM 有两种运行方式，同一个模型因此有两套 kernel：
 | attention | `flash_attn_varlen_func` | 同左，图在这里切开 | vLLM 维护的 FlashAttention 分支 |
 | `act_fn` | `_C.silu_and_mul` | `F.silu(x[..., :d]) * x[..., d:]`，由 Inductor 融合 | vLLM 或 Inductor |
 | `lm_head` | `F.linear` → cuBLAS | 同左，在编译图之外 | cuBLAS |
-| 采样 | FlashInfer 的 top-k / top-p kernel，或 vLLM 的 Triton kernel | 同左，在编译图之外 | FlashInfer 或 vLLM |
+| 采样 | [FlashInfer](# "tip: 面向 LLM 推理的 kernel 库。不只有 attention，还有采样、通信融合等 kernel；vLLM 可以 attention 用别家、采样用它。") 的采样 kernel（`flashinfer.sampling` 的 top-k / top-p），或 vLLM 的 Triton kernel | 同左，在编译图之外 | FlashInfer 或 vLLM |
 
 Table: Llama 一层与一步首尾的算子在两种运行方式下调用的 kernel（vLLM v0.28.0，CUDA）
 
 **说明**：
 
 - **投影、KV 写入和 attention 的调用路径不变**。变化集中在归一化、激活和 RoPE：在这个例子里，不开编译时调用 vLLM 手写实现，开编译时由 Inductor 把这些运算及相邻的加残差融成少数几个 Triton kernel；
-- FlashInfer 是一个 kernel 库，既有 attention，也有采样。两者独立选择：这里的 attention 用 FlashAttention，采样仍可按条件使用 `flashinfer.sampling`；
+- FlashInfer 是一个 kernel 库，既有 attention，也有采样。两者独立选择：这里的 attention 用 FlashAttention，采样仍可按条件使用 `flashinfer.sampling`（`vllm/v1/sample/ops/topk_topp_sampler.py` 里调用 `top_k_top_p_sampling_from_logits` 等函数）；
 - 开编译时矩阵乘仍是 cuBLAS。vLLM 只在编译某一个固定大小时才让 Inductor 自动调优（`max_autotune`），`compile_sizes` 默认为空，编译的是一整段大小范围，Inductor 于是把 `mm` 留作对 cuBLAS 的外部调用：
 
 ```python title="vllm/compilation/compiler_interface.py：只对单一大小打开自动调优（v0.28.0）"
@@ -249,6 +249,7 @@ def set_inductor_config(config: dict[str, Any], compile_range: Range) -> None:
 
 **说明**：
 
+- 左列从上到下就是一层里数据流过的顺序。`rotary_emb` 排在 `qkv_proj` 之后，是因为 RoPE 旋转的是 Q 和 K，而 Q、K 要等 `qkv_proj` 把输入投影出来才有；它不像 GPT-2 的位置表那样在输入处加上去（两者的区别见[《从 GPT-2 到 Llama——五处改动与参数量》](/gpt2-to-llama-five-changes-and-parameter-count.html#2-位置表--rope)）；
 - 切口每层两处，32 层的模型于是有 33 个编译段（不算切出去的 64 次自定义算子调用）：每段从上一层的 `o_proj` 开始，经过 MLP 半层，到下一层的 RoPE 为止；第一段从 `embed_tokens` 开始，最后一段以最后的 `norm` 结束；
 - 段内的逐元素、按行算子（绿色）具体融成几个 Triton kernel，由 Inductor 按依赖决定；投影（蓝色）在两条路径上都是 cuBLAS；
 - `splitting_ops` 的默认值来自 `CompilationConfig.set_splitting_ops_for_v1`：先放 attention 类算子，再追加 `unified_kv_cache_update`。源码注释说 KV 写入带一个字符串参数（层名），放在图里会让 Inductor 没法让 32 层共用同一份编译结果，所以也切出去。
