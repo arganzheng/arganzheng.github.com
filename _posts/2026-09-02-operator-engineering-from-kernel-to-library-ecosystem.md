@@ -172,7 +172,7 @@ updated: 2026-12-11
 flowchart TB
     subgraph P1["第一部分：单个算子——一个算子怎样做出来"]
         direction TB
-        N01["<b>01《一个算子从需求到交付》</b><br/>• 需求、契约：参考语义、容忍度、schema<br/>• 写实现并注册、测试、交付"]
+        N01["<b>01《一个算子从需求到交付》</b><br/>• 先做成 PyTorch 算子：schema、DispatchKey、交付<br/>• 再加一层 IR 算子：契约、实现、测试"]
         N02["<b>02《算子的实现路线》</b><br/>• 原语组合、编译器生成、图上替换、手写<br/>• 手写的技术栈：CUTLASS、Triton、TileLang 等"]
         N02R["<b>03《算子的运行与排障》</b><br/>• 一次调用怎样选到实现：优先级表、编译器接口<br/>• 融合 pass、不透明算子的代价、CUDA Graph<br/>• 按四类症状排障"]
         N01 -- "同一个契约有几种实现方式" --> N02
@@ -283,15 +283,16 @@ flowchart TB
 
 ### 1. 一个算子从需求到交付
 
-这一篇建立全系列的词汇，不涉及任何具体负载。它以 vLLM v0.28.0 的 RMSNorm 为例，按开发的先后步骤走一遍：拿到需求，设计契约，写实现并注册，测试，交付；最后看这些步骤在 PyTorch 里怎样对应。**写一个算子，除了 kernel 还要交出什么？**
+这一篇建立全系列的词汇，不涉及任何具体负载。它以 vLLM v0.28.0 的 RMSNorm 为例，按开发的先后步骤走一遍：先把它做成一个普通的 PyTorch 算子，再看只有这一层为什么不够，vLLM 怎样在上面加一层 IR 算子：设计契约，写实现并注册，测试；最后把两层交出的东西放在一起对照。**写一个算子，除了 kernel 还要交出什么？**
 
 这一篇会讨论：
 
-- 需求：RMSNorm 用四个数手算一遍；两种乘法顺序都符合公式，结果差 bf16 的一格；同一平台多个实现、开不开编译结果一致、编译器要认得它，这三条让 vLLM 把它做成 IR 算子；
+- 需求：RMSNorm 用四个数手算一遍；两种乘法顺序都符合公式，结果差 bf16 的一格；atol 与 rtol 怎样定义「算对」；
+- PyTorch 算子：`_C::rms_norm` 的 schema、DispatchKey 与 Dispatcher、Fake 实现、`opcheck`、`STABLE_TORCH_LIBRARY` 与 stable ABI，这一层各推理引擎通用；
+- 为什么不够：一个键只挂一个实现；按平台分方法（vLLM 的 `CustomOp`、SGLang 的 `BaseFusedOp`）把选择写成 `if`；编译器既要能拆开的原语，又要能整体替换的节点，这些让 vLLM 把它做成 IR 算子；
 - 契约：可执行的参考语义（`vllm/ir/ops/layernorm.py` 里那段在 fp32 里算平方均值的 Python 代码）；按数据类型的容忍度；由签名推出的 schema（`Tensor!` 表示原地修改）；原地修改的重载；输入生成器；
 - 实现：`native`、`vllm_c`、`oink`、`aiter` 四个 provider，各自用 `supported` 声明平台、用 `supports_args` 声明参数；一个新 provider 依次过注册、装表、选择、测试四关，签名与参考实现不一致时在注册这一关当场报错；
 - 测试：输入生成器加容忍度表，让任何新 provider 自动与参考实现比对；
-- 交付：`STABLE_TORCH_LIBRARY` 注册与 stable ABI 构建；
 - PyTorch 里的同一套：`native_functions.yaml` 的 2585 个 schema 条目、`derivatives.yaml` 的求导规则，训练侧的契约为反向多交一个输出。
 
 核心问题是：

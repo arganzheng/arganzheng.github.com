@@ -96,13 +96,13 @@ flowchart LR
 
 ## 01 · 一个算子从需求到交付
 
-**四步各交一样：契约、实现、测试、交付；签名错在注册时报错**
+**先做成 PyTorch 算子，再在上面加一层 IR 算子；签名错在注册时报错**
 
 ![vLLM v0.28.0 中 rms_norm 的 IrOp 对象与四个 IrOpImpl](/img/in-post/anatomy-of-an-operator-irop-rms-norm.svg){: style="max-height: 470px"}
 
 <aside class="notes" markdown="1">
 原文 /operator-from-requirement-to-delivery.html。
-开发分四步：设计契约、写实现并注册、测试、交付；kernel 只是「写实现」一步里的一部分。选择和与编译器的接口在运行时起作用，由 vLLM IR 统一提供，放在 03 讲。
+分两层。PyTorch 算子这一层（第三章，以 `_C::rms_norm` 为例）：schema、各 DispatchKey 上的实现、Fake 实现、测试与 `opcheck`、`.so` 与 wheel，各推理引擎通用。一个键只挂一个实现，同一块 GPU 上的多个实现没处放，编译器又要能拆开的原语和能整体替换的节点（第四章；SGLang v0.5.18 用 `BaseFusedOp` 按平台分方法），所以 vLLM 在上面加 IR 算子，分四步：设计契约、写实现并注册、测试、交付；kernel 只是「写实现」一步里的一部分。IR 算子挂在 `CompositeExplicitAutograd` 上，编译时不被拆开。选择和与编译器的接口在运行时起作用，由 vLLM IR 统一提供，放在 03 讲。
 一个新 provider 依次过四关：注册（签名不符抛 `ValueError`）、装表（`supported` 为假被去掉）、选择（`supports_args` 为假轮到下一个）、测试；后三关里平台或参数不支持会回退，数值超差会让测试失败。
 CPU 练习用 vLLM v0.28.0 IR 源码验证注册、数值和回退。上游 pytest 的 GPU 用例另跑；拒绝参数与断言选到 `native` 是两项检查。
 契约 = 名字、schema、可执行的参考语义（在 fp32 里算平方均值的那段 Python）、按数据类型的容忍度；参考实现同时是语义定义、`native` provider 和 Fake 实现。
@@ -117,7 +117,7 @@ CPU 练习用 vLLM v0.28.0 IR 源码验证注册、数值和回退。上游 pyte
 ![rms_norm 参考实现在一行 4 个数上的逐步结果](/img/in-post/anatomy-of-an-operator-rms-norm-toy.svg){: style="max-height: 470px"}
 
 <aside class="notes" markdown="1">
-原文 /operator-from-requirement-to-delivery.html 二.2，参考实现在三.1。这七行就是 vLLM 的参考实现，也就是契约里的语义。x = [1, 2, 3, 4]、weight = [1, 0.5, 1.7, 1]（bf16 存成 1.703125）。唯一的规约是求平方均值 7.5，在 fp32 里做：bf16 逐个累加 4096 个 1 会停在 256。参考实现先舍入成 bf16 再乘 weight，第三个元素得 1.859375。
+原文 /operator-from-requirement-to-delivery.html 二.2，参考实现在五.1。这七行就是 vLLM 的参考实现，也就是契约里的语义。x = [1, 2, 3, 4]、weight = [1, 0.5, 1.7, 1]（bf16 存成 1.703125）。唯一的规约是求平方均值 7.5，在 fp32 里做：bf16 逐个累加 4096 个 1 会停在 256。参考实现先舍入成 bf16 再乘 weight，第三个元素得 1.859375。
 </aside>
 
 <!-- v -->
@@ -131,7 +131,7 @@ CPU 练习用 vLLM v0.28.0 IR 源码验证注册、数值和回退。上游 pyte
 - bf16 默认 atol 1e-3、rtol 1.6e-2：允许 ±0.03075，上下各 3 格
 
 <aside class="notes" markdown="1">
-原文 /operator-from-requirement-to-delivery.html 二.3，判定和容忍度全表在三.2，测试在五.1。两个都对的实现因为舍入顺序不同差一格，容忍度按数据类型给，就是在规定允许差几个最低位。`test_impls` 对每个 `supported` 为真的 provider（`native` 除外，它是基准）按 3 种 dtype × 6 种 token 数 × 5 种隐藏维度 × 2 种 epsilon = 180 组参数化，`supports_args` 不接的组合跳过，其余做四项比对；`opcheck` 是另一个用例。界随基准值变：第三个元素换成 1.890625（差 4 格）就不过。
+原文 /operator-from-requirement-to-delivery.html 二.3、二.4，容忍度全表在五.2，测试在七.1。两个都对的实现因为舍入顺序不同差一格，容忍度按数据类型给，就是在规定允许差几个最低位。atol 是固定的差，给接近 0 的元素兜底；rtol 是比例，随基准值变。`test_impls` 对每个 `supported` 为真的 provider（`native` 除外，它是基准）按 3 种 dtype × 6 种 token 数 × 5 种隐藏维度 × 2 种 epsilon = 180 组参数化，`supports_args` 不接的组合跳过，其余做四项比对；`opcheck` 是另一个用例。界随基准值变：第三个元素换成 1.890625（差 4 格）就不过。
 </aside>
 
 <!-- v -->

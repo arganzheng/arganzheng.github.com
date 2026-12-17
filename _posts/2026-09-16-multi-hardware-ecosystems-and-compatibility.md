@@ -714,7 +714,7 @@ flowchart TB
 
 ### 3. RMSNorm：注册 provider、给出默认优先级
 
-`import_ir_kernels` 导入的模块里，用 [`register_impl`](/operator-from-requirement-to-delivery.html#四写实现并注册) 把新卡的 kernel 注册成 `rms_norm` 的 provider：
+`import_ir_kernels` 导入的模块里，用 [`register_impl`](/operator-from-requirement-to-delivery.html#六写实现并注册) 把新卡的 kernel 注册成 `rms_norm` 的 provider：
 
 ```python title="mycard_vllm/ir_kernels.py：把新卡的 RMSNorm 注册成 provider（示意）"
 import torch

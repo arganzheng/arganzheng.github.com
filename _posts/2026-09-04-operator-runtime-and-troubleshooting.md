@@ -457,36 +457,7 @@ def dispatch(self, *args, **kwargs) -> "IrOpImpl":
 
 > **PyTorch 已经有 Dispatcher，vLLM 为什么还要在它上面再选一次？[^q2]**
 
-PyTorch 的每个算子（`torch.add`、`torch.ops._C.rms_norm` 都是）在 Dispatcher 里有一张表：一列一个 DispatchKey，每格最多挂一个函数。常见的键有三类：
-
-- 后端键：`CPU`、`CUDA`、`Meta`（只推形状、不算数值）等，格里是真正干活的 kernel；
-- 功能键：`AutogradCUDA` 等，格里的函数不算结果，只做一件附加的事（比如记录反向要用的信息），做完把调用转给下一个键；
-- 通用键：`CompositeExplicitAutograd`、`CompositeImplicitAutograd`，格里的函数对所有后端都适用。张量不论在哪个设备上，只要它的后端那一格是空的，就落到这一格。
-
-一次调用时，Dispatcher 把所有输入张量身上的键合成一个集合（DispatchKeySet，实现上是一个 64 位的位图），再按线程上的开关加减几个键，取其中优先级最高的一个去查表。用 `torch.add(a, b)` 举两个例子：
-
-```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
-%% 图：torch.add 在两种情况下怎样经过 Dispatcher
-flowchart TB
-    subgraph T1["训练：a、b 是 requires_grad=True 的 CUDA 张量"]
-        direction TB
-        A1["<b>键集合</b><br/>• AutogradCUDA、CUDA 等"]
-        A2["<b>AutogradCUDA 格</b><br/>• 记下反向要用的节点"]
-        A3["<b>CUDA 格</b><br/>• 启动加法 kernel"]
-        A1 -- "最高的是 AutogradCUDA" --> A2
-        A2 -- "转给下一个键" --> A3
-    end
-    subgraph T2["vLLM 推理：torch.inference_mode() 下的 CUDA 张量"]
-        direction TB
-        B1["<b>键集合</b><br/>• 没有 Autograd 类的键"]
-        B3["<b>CUDA 格</b><br/>• 启动加法 kernel"]
-        B1 -- "最高的是 CUDA" --> B3
-    end
-    T1 ~~~ T2
-```
-
-**说明**：vLLM 的 `execute_model` 带着 `@torch.inference_mode()` 装饰器，前向里产生的张量都不带求导相关的键，Dispatcher 直接落到后端那一格，少走一站。更细的机制（键的优先级顺序、redispatch）在[《PyTorch 深度实践（06）：Dispatcher 与算子系统》](/pytorch-dispatcher-and-operator-system.html)里，本文用到的只是下面两个性质：
+PyTorch 的每个算子在 Dispatcher 里有一张表：一列一个 DispatchKey，每格最多挂一个函数，调用时按张量身上的键查表。键有哪几类、`torch.add` 怎样经过它们、两个通用键有什么区别，在[《一个算子从需求到交付》](/operator-from-requirement-to-delivery.html#3-dispatcher-与-dispatchkey按设备挂实现)里。这里用到的是两个性质：
 
 - **按身份选，不按策略选**：键描述的是「这是什么张量」，不描述「这次用哪个 kernel 更快」。同一个 CUDA 张量，一个算子在 CUDA 键上只有一个实现；
 - **后注册的覆盖先注册的**：一个键上只能挂一个实现，没有「排第几」。
@@ -509,7 +480,7 @@ Table: 两个 rms_norm 相关算子在 PyTorch Dispatcher 里的登记
 
 - 每个键只有一格。第二章那个 `[4, 4096]` 的 CUDA 张量调用 `_C::rms_norm`，Dispatcher 查到 `CUDA` 这一格，就是那个 C++ 函数，没有第二个候选；
 - `vllm_ir::rms_norm` 只登记了一个与设备无关的键，等于告诉 Dispatcher「这个算子你不用选，交给我」。vLLM 的选择层就挂在这里；
-- 为什么是 `CompositeExplicitAutograd` 而不是 `CompositeImplicitAutograd`：后者的含义是「这个函数由其他 PyTorch 算子组合而成，求导和编译时可以把它拆开」，编译器会把它展开成里面的原语，图里就不再有 `vllm_ir.rms_norm` 这个节点；前者表示「把我当成一个整体」。`IrOp.__init__` 旁边的源码注释写的就是这个理由：AOTAutograd（编译时生成前向、反向图的那一步）做 ATen 规范化时不会拆开 `CompositeExplicitAutograd` 的算子，节点能一直保留到 vLLM 的 lowering pass 来替换。
+- 为什么是 `CompositeExplicitAutograd` 而不是 `CompositeImplicitAutograd`：后者的函数在编译器追踪时会被展开成里面的原语，图里就不再有 `vllm_ir.rms_norm` 这个节点；前者保持一个整体。`IrOp.__init__` 旁边的源码注释写的就是这个理由：AOTAutograd（编译时生成前向、反向图的那一步）做 ATen 规范化时不会拆开 `CompositeExplicitAutograd` 的算子，节点能一直保留到 vLLM 的 lowering pass 来替换。
 
 > [!NOTE] Java 经验参照：JDBC 的 Driver 与 DriverManager
 >

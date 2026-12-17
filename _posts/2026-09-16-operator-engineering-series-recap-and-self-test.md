@@ -20,7 +20,7 @@ date: 2026-09-16 20:00:00
 
 | 篇 | 回答的问题 | 一句话结论 | 必记的数字 / 结论 |
 |---|---|---|---|
-| [01 一个算子从需求到交付](/operator-from-requirement-to-delivery.html) | 写一个算子，除了 kernel 还要交出什么？ | 四步：设计契约、写实现并注册、测试、交付，各有固定的文件<br/>签名错在注册时失败，平台或参数不支持则不报错地回退 | `rms_norm` 四个 provider：`native`、`vllm_c`、`oink`、`aiter`<br/>bf16 容忍度 atol 1e-3、rtol 1.6e-2，界 = atol + rtol × 基准值<br/>`native_functions.yaml` 2585 个 schema 条目<br/>多一个默认参数 → `import` 时 `ValueError` |
+| [01 一个算子从需求到交付](/operator-from-requirement-to-delivery.html) | 写一个算子，除了 kernel 还要交出什么？ | 先做成 PyTorch 算子：schema、DispatchKey 上的实现、Fake 实现、测试、交付<br/>vLLM 再加一层 IR 算子，四步：设计契约、写实现并注册、测试、交付<br/>签名错在注册时失败，平台或参数不支持则不报错地回退 | `rms_norm` 四个 provider：`native`、`vllm_c`、`oink`、`aiter`<br/>bf16 容忍度 atol 1e-3、rtol 1.6e-2，界 = atol + rtol × 基准值<br/>`native_functions.yaml` 2585 个 schema 条目<br/>多一个默认参数 → `import` 时 `ValueError` |
 | [02 算子的实现路线](/operator-implementation-routes.html) | 组合、编译器生成，还是手写？ | 四条路线：原语组合、编译器生成、图上替换、手写<br/>手写只在单独跑时快，不透明算子挡住融合<br/>技术栈按场景押注、控制数量 | 不开编译 `native` 8 个 kernel、36 B / 元素，`vllm_c` 1 个、4 B<br/>开编译融合 7 B，换成 `vllm_c` 11 B<br/>加残差 + RMSNorm + FP8 量化 eager 16 个原语、87 B / 元素，融合后 1 个 kernel、7 B<br/>六种手写技术栈 |
 | [03 算子的运行与排障](/operator-runtime-and-troubleshooting.html) | 线上这次调用跑了哪个实现？出问题先查哪里？ | 不开编译每次调用都选，开编译在编译时选一次<br/>按可配置策略选的只有优先级表<br/>起不来先查报错；运行异常先核对执行路径 | CUDA 默认表：不开编译 `vllm_c, native`，开编译 `native`<br/>四个选择点<br/>`VLLM_LOGGING_LEVEL=DEBUG`、`selected_impls`<br/>`--ir-op-priority.rms_norm=native` 与 `--enforce-eager` 做对照，不直接归因<br/>融合 pass 13 个文件、18 个类<br/>不透明算子四项代价 |
 | [04 推理侧算子](/inference-side-operators.html) | 推理算子比前向 kernel 多出什么？ | prefill 与 decode 用同一批 kernel，差在形状<br/>五类契约：预分配输出、跨步状态、低比特格式、采样、可被 CUDA Graph 捕获 | decode batch 64 的 `down_proj` 62.7 FLOP/B，prefill 2294，拐点 295<br/>读一遍权重 15.0 GB、4.48 ms<br/>slot = 块号 × 16 + 块内偏移，补齐行 -1<br/>custom all-reduce 小于 8 MiB<br/>两卡张量并行一步 65 次 all-reduce（含嵌入层）<br/>组大小 128 的 4 bit 权重每个 4.125 bit，15.0 GB → 3.87 GB |
@@ -60,8 +60,9 @@ Table: 本文的章节安排
 
 **必记**：
 
+- 两层：PyTorch 算子（`_C::rms_norm`：schema、`CUDA` 键上的实现、自动生成的 Fake 实现、`opcheck`、`.so`）各推理引擎通用；一个 DispatchKey 只挂一个实现，所以 vLLM 在上面加 IR 算子，SGLang 用 `BaseFusedOp` 按平台分方法。IR 算子挂在 `CompositeExplicitAutograd` 上，编译时不被拆开；挂在 `CompositeImplicitAutograd` 上的会被拆成原语。
 - 契约 = 可执行的参考语义（在 fp32 里算平方均值的那段 Python）、由签名推出的 schema、按数据类型的容忍度、输入生成器；参考实现同时是语义定义、`native` provider 和 Fake 实现。
-- 「算对」= 每个元素与参考实现的差不超过 atol + rtol × 基准值。bf16 是 1e-3 和 1.6e-2，在 1.86 附近允许上下各 3 格；两种乘法顺序差一格，算对。
+- 「算对」= 每个元素与参考实现的差不超过 atol + rtol × 基准值；atol 是固定的差，rtol 是比例。bf16 是 1e-3 和 1.6e-2，在 1.86 附近允许上下各 3 格；两种乘法顺序差一格，算对。
 - `supported` 管平台、注册时算一次；`supports_args` 管参数、每次选择时求值，只能看形状和数据类型这类元数据。
 - 一个新 provider 依次过四关：注册（签名不符抛 `ValueError`）、装表（`supported` 为假被去掉，不报错）、选择（`supports_args` 为假轮到下一个，不报错）、测试。
 - `test_impls` 对每个 `supported` 为真的 provider 做四项比对，H100 上 180 组；`opcheck` 是另一个用例。
