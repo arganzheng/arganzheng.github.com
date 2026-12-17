@@ -529,7 +529,7 @@ class GPT(nn.Module):
 
 ### 2. 权重共享
 
-[`self.transformer.wte.weight = self.lm_head.weight`](#gpt-tie)：把 embedding 表的 `weight` **指向** lm_head 的 `weight`——之后两者是同一个 `Parameter` 对象，一处更新两处生效。`named_parameters()` 对同一个对象只列一次（`nanogpt_walkthrough.py` 第 1 步打印的参数列表里没有 `lm_head.weight`，就是这个原因），所以参数量只数一次、优化器也只更新它一次；`state_dict` 里 `transformer.wte.weight` 与 `lm_head.weight` 两个键都在，指向同一块存储。[「与 embedding 表共享权重」一节](/transformer-architecture-from-a-sentence-to-the-next-token.html#2-与-embedding-表共享权重)讲了为什么可以共享：查表是"编号 → 向量"，lm_head 是"向量 → 每个编号的分数"，同一张表做两件事。省下 $$V \times d = 3860$$ 万参数——GPT-2 small 的 31%。
+[`self.transformer.wte.weight = self.lm_head.weight`](#gpt-tie)：把 embedding 表的 `weight` **指向** lm_head 的 `weight`——之后两者是同一个 `Parameter` 对象，一处更新两处生效。`named_parameters()` 对同一个对象只列一次（`nanogpt_walkthrough.py` 第 1 步打印的参数列表里没有 `lm_head.weight`，就是这个原因），所以参数量只数一次、优化器也只更新它一次；`state_dict` 里 `transformer.wte.weight` 与 `lm_head.weight` 两个键都在，指向同一块存储。[「与 embedding 表共享权重」一节](/transformer-architecture-from-a-sentence-to-the-next-token.html#3-与-embedding-表共享权重)讲了为什么可以共享：查表是"编号 → 向量"，lm_head 是"向量 → 每个编号的分数"，同一张表做两件事。省下 $$V \times d = 3860$$ 万参数——GPT-2 small 的 31%。
 
 > [!NOTE] Java 经验参照：两个字段引用同一个对象
 > 这一行相当于 Java 里把两个字段指向同一个数组对象：没有拷贝，通过任何一个字段写入，另一个字段读到的都是新值。不同之处在于 PyTorch 按名字导出状态，`state_dict` 里会出现两个键，它们指向同一块存储；加载权重时两个键各写一次，写进的是同一份参数。

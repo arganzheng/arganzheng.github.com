@@ -6,7 +6,7 @@ subtitle: "From the Original Transformer to the GPT-2 Decoder-only Stack"
 tags: [Transformer, LLM, AI, AI-Infra]
 catalog: true
 date: 2026-03-27
-updated: 2026-12-02
+updated: 2026-12-17
 ---
 
 > **本篇在系列中的位置。** 《Transformer 原理与实现》系列的第一篇。先看本系列要拆解的 GPT-2 small 总览，再回到 2017 年的 encoder-decoder Transformer，比较三条路线，最后逐个打开 GPT-2 的部件；[《一个 token 的旅程》](/transformer-token-journey-training-and-inference.html)让一个 token 在这张图上动起来，[《手搓 GPT（上）：nanoGPT model.py 逐行解析》](/nanogpt-model-py-line-by-line.html)再把它写成代码。完整地图见[总纲](/transformer-and-llm-structure-implementation-and-evolution.html)。
@@ -39,8 +39,8 @@ flowchart TB
         C5["<b>位置 embedding（第五章）</b><br/>• attention 不知道顺序<br/>• 查位置表与 RoPE"]
         C6["<b>attention 子层（第六章）</b><br/>• Q、K、V 与 d = 4 的六步手算<br/>• 除以 √d、causal mask、多头"]
         C7["<b>FFN 子层（第七章）</b><br/>• 逐 token 的非线性变换<br/>• 占一层参数的三分之二"]
-        C8["<b>残差连接与 LayerNorm（第八章）</b><br/>• 残差流<br/>• pre-norm 与 post-norm"]
-        C9["<b>lm_head（第九章）</b><br/>• 最后一次 LayerNorm 与投影到词表<br/>• 与 embedding 表共享权重"]
+        C8["<b>残差连接与 LayerNorm（第八章）</b><br/>• 残差流：attention 跨列读，FFN 只读本列<br/>• pre-norm 与 post-norm"]
+        C9["<b>lm_head（第九章）</b><br/>• 最后一次 LayerNorm 与投影到词表<br/>• 训练用全部行，推理只取最后一行<br/>• 与 embedding 表共享权重"]
         C4 -->|"查表丢了「第几个」"| C5
         C5 -->|"带上位置的向量互相看"| C6
         C6 -->|"看完之后每个 token 各自变换"| C7
@@ -89,7 +89,7 @@ flowchart TB
 - **attention 子层**（右半放大）：整张图里唯一让 token 之间交流的地方。右图最下面的「输入 x」就是左图 LayerNorm 框的输出。同一个 $$x$$ 分别乘三个矩阵得到 Q、K、V，Q 与 K 打分、加 causal mask 只保留左边、softmax 成权重，再用权重对 V 做加权求和：每个 token 的 V 先乘上自己的权重，再全部相加（写成矩阵就是权重表乘 V，图里的「权重 × V」）；12 个头各自在 64 维上算完再拼成 768 维，最后乘 $$W_O$$。这一子层的全部参数就是四个 768 × 768 的矩阵（第六章）。
 - **FFN 子层**：每个 token 各自过一遍"768 → 3072 → GELU → 768"，参数是两个矩阵，占一个 block 的三分之二（第七章）。
 - **LayerNorm**：每个子层读主干之前做一次，每个 block 两个；12 个 block 之后还有最后一次（`ln_f`）。每个 LayerNorm 只有缩放与偏移两个 768 维向量（第八章、第九章）。
-- **lm_head 与 softmax**：lm_head（language model head，语言模型头）把 $$[T, 768]$$ 乘成词表上的 50257 个分数，与 token embedding 共用同一张表；softmax 没有参数，把分数变成概率（第九章）。
+- **lm_head 与 softmax**：lm_head（language model head，语言模型头）把 $$[T, 768]$$ 乘成词表上的 50257 个分数，与 token embedding 共用同一张表；softmax 没有参数，把分数变成概率（第九章）。$$[T, 50257]$$ 有 $$T$$ 行，第 $$i$$ 行是模型读完前 $$i + 1$$ 个 token 之后给下一个 token 打的分：训练时 $$T$$ 行都用，推理时只取最后一行去选下一个 token（[第九章第 2 节](#2-每一行分数预测的是哪个-token)）。
 
 图里每个方框的输入和输出都是"若干个 768 维向量"——一个 token 一个向量，从头到尾形状不变（$$[T, d]$$，$$T$$ 是 token 数，$$d$$ 是隐藏维度，GPT-2 small 的 $$d = 768$$；只有最后 lm_head 把它变成 $$[T, V]$$）。这是 Transformer 能"一层层叠"的前提，也是读结构图时最重要的一条线索：**任何一个方框，问它的输入输出形状是什么，就知道它在干什么。**
 
@@ -183,8 +183,8 @@ FFN 那一行的两种写法（公式、形状、参数量）在[第七章第 2 
 | 五 | 位置 embedding | attention 不知道顺序（换序实验）<br/>两种给位置的方法：查位置表与 RoPE |
 | 六 | attention 子层 | 为什么需要它：GPT-2 真实的 attention 图<br/>Q / K / V 三个投影<br/>d = 4 的六步手算<br/>写成循环：两次求和的下标<br/>为什么除 √d、为什么 mask<br/>多头：怎么切、两个头的手算、为什么各头看的不一样<br/>这一子层的四个参数矩阵 |
 | 七 | FFN 子层 | 为什么 attention 之后还要它<br/>GELU 与 4d<br/>d = 2 的小 FFN：非线性起了什么作用<br/>GPT-2 与 Llama 的两种写法<br/>FFN 占一层参数的三分之二<br/>知识存在哪 |
-| 八 | 残差连接与 LayerNorm | 深了为什么训不动<br/>LayerNorm 手算<br/>pre-norm 与 post-norm：LayerNorm 在加号的哪一边 |
-| 九 | lm_head | 最后一次 LayerNorm 与 lm_head<br/>主干与 head 的叫法<br/>与 embedding 表共享权重：logit 是内积 |
+| 八 | 残差连接与 LayerNorm | 深了为什么训不动<br/>残差流：attention 跨列读，FFN 只读本列<br/>LayerNorm 手算<br/>pre-norm 与 post-norm：LayerNorm 在加号的哪一边 |
+| 九 | lm_head | 最后一次 LayerNorm 与 lm_head<br/>主干与 head 的叫法<br/>每一行分数预测的是哪个 token：训练用全部行，推理只取最后一行<br/>与 embedding 表共享权重：logit 是内积 |
 | 十 | 把它们叠起来 | 一个 block 的数据流<br/>GPT-2 small 的 1.24 亿参数逐项数出来 |
 | 十一 | 本文小结 |  |
 | 十二 | 自测 | 八道题 |
@@ -937,6 +937,18 @@ $$
 
 可以这么理解：把那条从 embedding 一直通到 lm_head 的 $$[T, d]$$ 主干叫**残差流**（residual stream），每个子层都是从主干上读一份、算出一个"修正量"、再加回主干。12 层 = 24 次修正。GPT-2 small 的一个 token 从进到出，它的 768 维向量被修正了 24 次，每次修正量都比主干本身小得多——这也是为什么 Transformer 能到 100 层以上而 RNN 不行。
 
+残差流（residual stream）这个叫法出自 [Elhage 等 2021《A Mathematical Framework for Transformer Circuits》](https://transformer-circuits.pub/2021/framework/index.html)。$$[T, d]$$ 的主干有 $$T$$ 行，每个 token 一行；把它画成 $$T$$ 列，每列是一个 token 自己的残差流。下图是 The cat sat 三个 token 过两个 block 的情形，LayerNorm 没有画：
+
+![三个 token 各占一列残差流（只画 2 个 block，自下而上读）：每个 block 先过 attention 再过 FFN；attention 那一行有跨列的箭头，cat 那一列读 The，sat 那一列读 The 和 cat，只从左指向右；FFN 那一行每列只读自己；最上面是每列向量里含有的信息，第三列有 The、cat、sat 三个 token 的信息](/img/in-post/transformer-01-residual-stream-reads.svg)
+
+**说明**：
+
+- **attention 往一列里加的是别的 token 的信息。** 位置 $$i$$ 的 attention 读位置 $$0..i$$ 的向量，按权重加权求和（[第六章](#六attention-子层让-token-互相看)）。图里跨列的箭头只出现在 attention 那一行，而且只从左指向右，这是 causal mask 的结果。
+- **FFN 往一列里加的是参数里存的信息。** 它只读本列的向量，向量与 $$W_1$$ 的哪些列对得上，就把 $$W_2$$ 里对应的行加进来（[第七章第 4 节](#4-知识存在哪)）。
+- **两种子层的差别在读什么，不在有没有参数。** attention 的 $$W_Q, W_K, W_V, W_O$$ 同样是训练出来的，决定读谁、把读到的向量变成什么。FFN 能取出什么，也取决于前面的 attention 往这一列里加过什么。
+- **block 2 的 attention 读到的是各列过完 block 1 之后的向量。** 所以左边的列也要一层一层往上算：它们每过一层，右边的列在下一层就能读到更新过的内容。
+- **最右一列的向量里有全部三个 token 的信息**，第一列只有 The 自己的。[第九章第 2 节](#2-每一行分数预测的是哪个-token)说明推理时为什么只用最右一列的输出。
+
 ### 2. LayerNorm 做什么
 
 每个子层读主干之前先做一次 **LayerNorm**（层归一化）：把一个 token 的 $$d$$ 维向量减去自己的均值、除以自己的标准差，再乘一个可学习的缩放 $$\gamma$$、加一个偏移 $$\beta$$（各 $$d$$ 个参数）。用一个 4 维向量手算：
@@ -1058,7 +1070,22 @@ Hugging Face 文档对前两个类的描述分别是「with a language modeling 
 
 形状是 $$[T, 768] \times [768, 50257] = [T, 50257]$$。第 $$v$$ 个分数是最后的向量 $$h$$ 与 lm_head 第 $$v$$ 列的内积：lm_head 的每一列代表一个词，$$h$$ 和哪个词的方向越接近，那个词的分数越高。
 
-### 2. 与 embedding 表共享权重
+### 2. 每一行分数预测的是哪个 token
+
+$$[T, 50257]$$ 的 $$T$$ 行预测的不是同一个 token。输入 The cat sat（$$T = 3$$）时，三行分别是：
+
+![输入 The cat sat 时 lm_head 输出的三行分数：位置 0 只读得到 The，这一行给第 2 个 token 打分；位置 1 读得到 The、cat，给第 3 个 token 打分；位置 2 读得到全部三个 token，给第 4 个 token 打分。训练时语料是 The cat sat on，三行的答案分别是 cat、sat、on，三行都用；推理时前两行不用，只取最后一行做 softmax](/img/in-post/transformer-01-logits-rows-train-vs-infer.svg)
+
+**说明**：
+
+- **第 $$i$$ 行是「读完前 $$i + 1$$ 个 token 之后，下一个 token 是谁」的分数。** 它由位置 $$i$$ 的最终向量乘 lm_head 得到，causal mask 让这个向量只含 token $$0..i$$ 的信息（[第六章第 5 节](#5-为什么-mask只能看左边)）。
+- **训练时 $$T$$ 行都用。** 每一行的正确答案就是语料里紧跟着的那个 token，一次前向得到 $$T$$ 个 loss（[《一个 token 的旅程》的「Teacher forcing」一节](/transformer-token-journey-training-and-inference.html#4-teacher-forcinglogits--t-个-loss)）。
+- **推理时只取最后一行。** 前 $$T - 1$$ 行预测的 token 已经写在 prompt 里，不需要再预测；只有最后一行预测的是还没有的那个 token，对它做 softmax 再选出下一个 token。
+- **前面的位置没有白算。** 最后一个位置在每个 block 的 attention 里都要读前面各位置的向量（[第八章第 1 节](#1-残差流)的图），没有它们就没有最后一行。推理时用不上的只是前面位置各自的那一行分数。
+- **所以推理时可以只对最后一个位置乘 lm_head。** nanoGPT 的推理分支写的是 `self.lm_head(x[:, [-1], :])`，输出 $$[1, 50257]$$，省掉前 $$T - 1$$ 行各一次 $$768 \times 50257$$ 的乘法（[《手搓 GPT（上）：nanoGPT model.py 逐行解析》](/nanogpt-model-py-line-by-line.html)）。block 里的计算省不掉，$$T$$ 个位置都要算。
+- **生成第二个新 token 起，送进模型的可以只有 1 个 token。** 前面位置在每一层的 K、V 已经存进 KV cache，新 token 直接读；这时整条前向的形状是 $$[1, 768]$$，输出只有一行（[《一个 token 的旅程》的「KV cache」一节](/transformer-token-journey-training-and-inference.html#5-kv-cache为什么旧-token-不用重算)）。
+
+### 3. 与 embedding 表共享权重
 
 GPT-2 的 lm_head 直接**复用 embedding 表的转置**（tie weights）：查表是"编号 → 向量"，lm_head 是"向量 → 每个编号的分数"，用同一张表做两件事既省了 3860 万参数，又让"输入端相近的词在输出端也相近"。大模型（Llama-3-70B）通常不共享，因为 embedding 那点参数相对总量已经不重要（[《现代 LLM 结构（01）：从 GPT-2 到 Llama——五处改动与参数量》](/gpt2-to-llama-five-changes-and-parameter-count.html)）。
 
@@ -1140,6 +1167,7 @@ Table: GPT-2 small 的参数量逐项：embedding 占 31.6%，FFN 占每层的 6
 - **attention 是唯一让 token 之间交流的地方**：每个 token 用 query 与所有 key 打分（$$QK^T$$），除 $$\sqrt{d}$$ 防止 softmax 饱和，mask 禁止看未来，softmax 得权重，加权求和 value。$$d = 4$$、$$T = 3$$ 的六步手算与 PyTorch 对拍差 $$6 \times 10^{-8}$$；GPT-2 真实的头学出了"看上一个词"与"it 指回 cat"。
 - attention **不知道顺序**（换序实验：输出只是跟着换位置），所以必须另加位置信息：GPT-2 查一张位置表，Llama 用 RoPE 转角度。
 - **FFN 是每个 token 各自过的两层小网络**，提供非线性，占一层参数的三分之二，知识主要存在这里。
+- 沿残差流看，attention 往一个 token 的向量里加别的 token 的信息，FFN 加参数里存的信息；lm_head 输出 $$T$$ 行分数，训练用全部行，推理只取最后一行，前面的位置通过 attention 被最后一个位置读到。
 - **残差流**让 24 次修正能训得动，**LayerNorm** 让每个子层看到同一尺度的输入；现代模型用 pre-norm，代价是末尾多一次 `ln_f`。
 - GPT-2 small：12 层 × 7.09M + embedding 38.6M + 位置表 0.79M = **1.244 亿**，lm_head 与 embedding 共享。
 - 原始 Transformer 是 encoder-decoder；GPT 去掉 encoder 与 cross-attention，把"要参考的内容"拼进输入用 self-attention 看。decoder-only 的统一生成目标与接口是常见的解释之一，不是唯一答案。

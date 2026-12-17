@@ -115,6 +115,30 @@ encoder 双向读源句、decoder causal 生成、cross-attention 读 encoder �
 - 多头不增加算量：h 个小乘法 = 一个大乘法，只多一个 $$W_O$$
 - 换序实验：把输入打乱，attention 输出跟着换位——所以位置必须另给（GPT-2 查表 / Llama RoPE）
 
+<!-- v -->
+
+### 残差流：attention 跨列读，FFN 只读本列
+
+![三个 token 各占一列残差流（只画 2 个 block）：attention 那一行有从左指向右的跨列箭头，FFN 那一行每列只读自己，最右一列含全部三个 token 的信息](/img/in-post/transformer-01-residual-stream-reads.svg){: style="max-height: 440px"}
+
+**attention 加别的 token 的信息，FFN 加参数里存的信息**
+
+<aside class="notes" markdown="1">
+原文 /transformer-architecture-from-a-sentence-to-the-next-token.html 第八章第 1 节。两种子层的参数都是训练出来的，差别在读什么：attention 读本列和左边的列，FFN 只读本列。block 2 的 attention 读到的是各列过完 block 1 之后的向量，所以左边的列也要一层一层往上算。
+</aside>
+
+<!-- v -->
+
+### lm_head 的 T 行分数：各预测哪个 token
+
+![输入 The cat sat 时 lm_head 输出的三行分数：三行分别给第 2、3、4 个 token 打分；训练三行都用，推理只取最后一行做 softmax](/img/in-post/transformer-01-logits-rows-train-vs-infer.svg){: style="max-height: 300px"}
+
+**训练用全部 T 行，推理只取最后一行；前面的位置通过 attention 被读到**
+
+<aside class="notes" markdown="1">
+原文 /transformer-architecture-from-a-sentence-to-the-next-token.html 第九章第 2 节。第 i 行是读完前 i + 1 个 token 之后给下一个 token 打的分。推理时前 T − 1 行预测的 token 已经在 prompt 里；nanoGPT 推理分支只算 `self.lm_head(x[:, [-1], :])`。用了 KV cache 之后每步只送 1 个 token，前向形状是 [1, 768]。
+</aside>
+
 ---
 
 ## 02 · 一个 token 的旅程：训练线与推理线
