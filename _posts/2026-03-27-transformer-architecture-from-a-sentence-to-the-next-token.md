@@ -1081,6 +1081,7 @@ $$[T, 50257]$$ 的 $$T$$ 行预测的不是同一个 token。输入 The cat sat�
 - **第 $$i$$ 行是「读完前 $$i + 1$$ 个 token 之后，下一个 token 是谁」的分数。** 它由位置 $$i$$ 的最终向量乘 lm_head 得到，causal mask 让这个向量只含 token $$0..i$$ 的信息（[第六章第 5 节](#5-为什么-mask只能看左边)）。
 - **训练时 $$T$$ 行都用。** 每一行的正确答案就是语料里紧跟着的那个 token，一次前向得到 $$T$$ 个 loss（[《一个 token 的旅程》的「Teacher forcing」一节](/transformer-token-journey-training-and-inference.html#4-teacher-forcinglogits--t-个-loss)）。
 - **推理时只取最后一行。** 前 $$T - 1$$ 行预测的 token 已经写在 prompt 里，不需要再预测；只有最后一行预测的是还没有的那个 token，对它做 softmax 再选出下一个 token。
+- **前几行的预测可以和 prompt 里实际的 token 不一样。** 位置 0 只读得到 The，它给出的概率最高的词未必是 cat。这不影响结果：每个位置的输入始终是给定的 token，位置 1 读到的是 cat 的向量，与位置 0 那一行预测了什么无关；模型的预测只有最后一行的会被接到序列后面。
 - **前面的位置没有白算。** 最后一个位置在每个 block 的 attention 里都要读前面各位置的向量（[第八章第 1 节](#1-残差流)的图），没有它们就没有最后一行。推理时用不上的只是前面位置各自的那一行分数。
 - **所以推理时可以只对最后一个位置乘 lm_head。** nanoGPT 的推理分支写的是 `self.lm_head(x[:, [-1], :])`，输出 $$[1, 50257]$$，省掉前 $$T - 1$$ 行各一次 $$768 \times 50257$$ 的乘法（[《手搓 GPT（上）：nanoGPT model.py 逐行解析》](/nanogpt-model-py-line-by-line.html)）。block 里的计算省不掉，$$T$$ 个位置都要算。
 - **生成第二个新 token 起，送进模型的可以只有 1 个 token。** 前面位置在每一层的 K、V 已经存进 KV cache，新 token 直接读；这时整条前向的形状是 $$[1, 768]$$，输出只有一行（[《一个 token 的旅程》的「KV cache」一节](/transformer-token-journey-training-and-inference.html#5-kv-cache为什么旧-token-不用重算)）。
