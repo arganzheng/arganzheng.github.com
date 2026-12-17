@@ -158,7 +158,7 @@ CPU 练习用 vLLM v0.28.0 IR 源码验证注册、数值和回退。上游 pyte
 
 <aside class="notes" markdown="1">
 8192 token 的加残差 + RMSNorm + 静态 FP8 量化：按主体张量单次读写计，不开编译 352 MiB，开编译默认 224 MiB；按峰值带宽估算约 110 µs 和 70 µs，不是实测。
-同一段在 eager 下逐个执行原语是 16 个 kernel、每元素 87 字节；只计主体输入输出的一次读写是 7 字节。这三步每元素约 8 次运算、读写 7 字节，约 1.1 FLOP/B，远低于 H100 fp32 算力与带宽之比（约 20），带宽受限。
+同一段在 CPU eager 下追踪到 16 次 ATen 调用。逐步物化模型每元素 87 字节，只计主体输入输出则是 7 字节。约 8 次运算除以 7 字节，约 1.1 FLOP/B，按 H100 屋顶模型估算属于带宽受限。
 原文 /operator-implementation-routes.html。
 四条路线：原语组合、编译器生成、图上按模式替换、直接手写，不互斥，要放到整张图上算。
 Inductor 对非 Triton 的外部节点一律不融。例外：块量化 FP8 权重在 H100 上手写分组量化更快，vLLM 自动打开 `quant_fp8`，由 `RMSNormQuantFusionPass` 把断开的融合接回去。
@@ -178,10 +178,10 @@ Inductor 对非 Triton 的外部节点一律不融。例外：块量化 FP8 权�
 
 ### 16 个原语，融合模型每元素搬 7 字节
 
-![加残差、RMSNorm、静态 FP8 量化的 16 个 FX 节点融合成一个 kernel](/img/in-post/operator-implementation-routes-fx-fused.svg){: style="max-height: 470px"}
+![加残差、RMSNorm、静态 FP8 量化的 16 个 FX 节点与单 kernel 融合示意](/img/in-post/operator-implementation-routes-fx-fused.svg){: style="max-height: 470px"}
 
 <aside class="notes" markdown="1">
-原文 /operator-implementation-routes.html 二.1、二.2。节点名来自 make_fx 在 PyTorch 2.2.2 CPU 上的追踪。T = 64，按主体张量单次读写计：eager 16 个 kernel、21.75 MiB；Inductor 融合 1 个 kernel、1.75 MiB；两个手写 kernel 2 个、2.75 MiB。
+原文 /operator-implementation-routes.html 二.1、二.2。节点来自 CPU 上的 make_fx 追踪。T = 64，按主体张量单次读写计：逐步物化 21.75 MiB；单 kernel 融合模型 1.75 MiB；拆成两个手写 kernel 2.75 MiB。原语组合仍要求目标后端支持这些操作和 dtype。
 </aside>
 
 <!-- v -->
@@ -218,7 +218,7 @@ Inductor 对非 Triton 的外部节点一律不融。例外：块量化 FP8 权�
 
 <aside class="notes" markdown="1">
 原文 /operator-runtime-and-troubleshooting.html。
-不开编译时每次调用都选，开编译时在编译时选一次，之后只运行编译好的 kernel。
+以同一次无残差 RMSNorm 为例：启动装表；不开编译每次用真实张量选，开编译在 lowering 时用 Fake 张量选，复用编译结果时不再选。默认编译表只有 native，没用上 vllm_c 不等于回退。
 `VLLM_LOGGING_LEVEL=DEBUG` 看装表、跳过和新编译的选择汇总。没有跳过日志不能证明选中了某个 provider；命中缓存也可能没有选择汇总。`selected_impls` 仅供调试 lowering，必要时用 trace 确认。
 对照时固定输入和优先级，先单关 CUDA Graph 再切 eager；切 `native` 恢复不等于原 kernel 算错。
 </aside>
@@ -356,7 +356,7 @@ slot 52 的元素地址：块步长 32768、slot 步长 2048、head 步长 256�
 ![一层 decoder 的 10 个算子在两种运行方式下的 kernel 与编译图的切分（vLLM v0.28.0，H100）](/img/in-post/inference-side-operators-compile-pieces.svg){: style="max-height: 470px"}
 
 <aside class="notes" markdown="1">
-原文 /inference-side-operators.html 二.3。投影、KV 写入、attention 两条路径相同；归一化、RoPE、激活不开编译是 vLLM 的 `_C` kernel，开编译由 Inductor 融成 Triton kernel。`splitting_ops` 默认含 `unified_attention_with_output` 和 `unified_kv_cache_update`，每层两刀，32 层 33 个编译段。
+原文 /inference-side-operators.html 二.3。左列是逻辑数据流：先投影并切出 Q/K/V，再对 Q/K 做 RoPE，不是 kernel 时间线。投影、KV 写入、attention 两条路径相同；归一化、RoPE、激活不开编译是 vLLM 的 `_C` kernel，开编译由 Inductor 生成。FlashInfer 采样与 FlashAttention 后端独立选择。
 </aside>
 
 <!-- v -->

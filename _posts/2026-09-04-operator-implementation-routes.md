@@ -52,7 +52,7 @@ flowchart TB
 
 | 章 | 主题 | 内容 |
 |---|---|---|
-| 二 | 四条实现路线 | 场景、FP8 与一行的手算<br/>原语组合：eager 下 16 个原语<br/>编译器生成：16 个节点融成 1 个 kernel<br/>图上按模式替换：`FUSED_OPS` 表<br/>直接手写：一行两遍循环<br/>`rms_norm` kernel 怎样把一行分给线程<br/>四条路线的对比 |
+| 二 | 四条实现路线 | 场景、FP8 与一行的手算<br/>原语组合：CPU eager 下 16 次 ATen 调用<br/>编译器生成：按行归约与融合<br/>图上按模式替换：`FUSED_OPS` 表<br/>直接手写：一行两遍循环<br/>`rms_norm` kernel 怎样把一行分给线程<br/>四条路线的对比 |
 | 三 | 开编译时默认走参考实现的原因 | 不开编译：手写 kernel 单点快<br/>开编译：参考实现能被融合，带宽受限<br/>例外：块量化模型打开 CustomOp 再用融合 pass 补回来<br/>练习 |
 | 四 | 手写的技术栈 | vLLM v0.28.0 里用到的六种，从源码到机器码<br/>各自换来什么、锁定什么<br/>押注几种 |
 | 五 | 本文小结 |  |
@@ -114,8 +114,8 @@ out = out.clamp(_FP8_MIN, _FP8_MAX).to(_FP8_DTYPE)
 **说明**：
 
 - [加残差](#add)、[归一化](#norm)、[乘 scale 的倒数](#q-scale)、[截断并转成 FP8](#q-cast)，每一行都是一两个 PyTorch 原语；
-- eager 模式（不编译，Python 执行到哪一行就算哪一行）下，**每个原语都是一次独立的 kernel 启动**：CPU 把这一个原语对应的 kernel 发给 GPU，GPU 算完把结果整个写回 [HBM](# "tip: High Bandwidth Memory，GPU 的显存。H100 SXM 的 HBM3 读写合计约 3.35 TB/s。")，下一个原语再从 HBM 读出来；
-- 这条路线换来的是：哪块硬件都能跑，是[《一个算子从需求到交付》](/operator-from-requirement-to-delivery.html)说的语义定义、`native` provider 和 Fake 实现，也是其他三条路线的对拍基准。
+- eager 模式下，Python 逐个调用原语，不会把这串调用交给编译器做跨算子融合。下面按每一步单独产出中间张量估算读写量；实际 GPU kernel 启动次数和 [HBM](# "tip: High Bandwidth Memory，GPU 的显存。") 流量要另测；
+- 这条路线省的是自己写 kernel，不是目标后端对原语的支持。设备和 PyTorch 后端必须支持这组操作及所用的数据类型，例如这里最后还要能转成 FP8。对支持的后端，同一份参考实现可用作 [《一个算子从需求到交付》](/operator-from-requirement-to-delivery.html)里的 `native` provider，也可作为其他实现的对拍基准。
 
 `_FP8_MIN`、`_FP8_MAX` 是 ±448，`_FP8_DTYPE` 在 NVIDIA GPU 上是 `torch.float8_e4m3fn`。`group_broadcast` 把 scale 扩展成能和 `x` 逐元素相乘的形状：静态 per-tensor 的 scale 只有一个数，不用扩展；按组量化时每组一个 scale，要先沿组内方向复制。三种粒度的 scale 形状如下：
 
@@ -149,13 +149,13 @@ out = out.clamp(_FP8_MIN, _FP8_MAX).to(_FP8_DTYPE)
 | 16 | `_to_copy`（转 FP8） | `[64, 4096]` fp8 | 4 + 1 |
 | | 合计 | | 87 |
 
-Table: eager 下加残差、RMSNorm、静态 FP8 量化逐个执行的 16 个原语
+Table: CPU eager 追踪：加残差、RMSNorm、静态 FP8 量化的 16 次 ATen 调用
 
 **说明**：
 
 - 参考实现末尾的 `x.to(orig_dtype)` 没有出现在表里：`x` 已经是 bf16，转成同一类型直接返回自己，不启动 kernel；
-- 16 次 kernel 启动、每元素 87 字节，T = 64 时是 262,144 × 87 B = 21.75 MiB。若只计主体输入输出的一次读写，则只有读 `x`、`residual` 和写新 `residual`、FP8 输出：每元素 2 + 2 + 2 + 1 = 7 B，即 1.75 MiB。多出来的 80 字节都是中间结果写下去又读回来；
-- 下面三条路线做的都是同一件事：把这 16 步放进一个 kernel，只留下那 7 字节。
+- 逐步物化中间结果时，每元素账面读写 87 字节，T = 64 时是 262,144 × 87 B = 21.75 MiB。若只计主体输入输出的一次读写，则只有读 `x`、`residual` 和写新 `residual`、FP8 输出：每元素 2 + 2 + 2 + 1 = 7 B，即 1.75 MiB。两者相差的是中间张量的读写账，不是实测显存流量；
+- 下面三条路线都可以把这段计算放进一个 kernel。7 字节是只计主体输入输出的口径，不限定生成代码实际读几遍。
 
 ### 2. 编译器生成：Inductor 把原语融成一个 kernel
 
@@ -184,25 +184,27 @@ def forward(self, x_1, residual_1, weight_1, scale_1):
     return (_to_copy_5, _to_copy_2)
 ```
 
-输出里每行末尾原本还有 `;  x_1 = None` 这类标记（FX 生成代码时标出「这个变量之后不再用」），这里去掉了。16 个节点和上一节 eager 下的 16 次调用一一对应。Inductor 拿到这样一张图，能把 16 个节点合进一个 kernel：每一行做一次规约，规约结果直接在寄存器（每个 GPU 线程私有、最快的存储）里用于后面的逐元素计算，中间结果不落 HBM。
+输出里每行末尾原本还有 `;  x_1 = None` 这类标记（FX 生成代码时标出「这个变量之后不再用」），这里去掉了。16 个节点和上一节 eager 下的 16 次调用一一对应。图里最关键的依赖是：同一行后半段要等这一行的均方，别的行不必等。
 
-![加残差、RMSNorm、静态 FP8 量化的 16 个 FX 节点融合成一个 kernel](/img/in-post/operator-implementation-routes-fx-fused.svg)
+![加残差、RMSNorm、静态 FP8 量化的 16 个 FX 节点与单 kernel 融合示意](/img/in-post/operator-implementation-routes-fx-fused.svg)
 
 **说明**：
 
-- 左边 4 个输入只在第一次用到时从 HBM 读一次，右边 2 个输出只写一次；中间 14 个节点的结果都留在寄存器里，T = 64 时 HBM 流量从 21.75 MiB 降到 1.75 MiB；
-- 能合并的前提是每一行的计算互不依赖：`mean` 只在一行之内求和，所以一行交给一组线程，这组线程算完均值接着把这一行剩下的步骤做完；
-- `_to_copy_2`（新 `residual`）在规约之前就能写出：`add` 的结果转成 bf16 写回 HBM，同一份 `add` 留在寄存器里接着求平方和、乘系数，不用再从 HBM 读一次。
+- 假设加完残差后的两行分别是 `[1, 2, 3, 4]` 和 `[2, 2, 2, 2]`。第一行把四个数的平方加起来再除以 4，得到 7.5；第二行同样得到 4。每行各拿自己的均方加 `epsilon`、取平方根的倒数，再用这个系数缩放本行的四个元素，最后乘权重、量化。改第二行不会改变第一行的系数或输出；
+- 一种调度是一组线程处理一行，先各算一部分平方和，再在组内合并，把得到的系数交给同组线程继续算。新 `residual` 只依赖加法结果，可以在规约前写出。是否这样分线程、是否用共享内存、最终分成几个 kernel，仍由后端调度决定；
+- 图按单 kernel、不单独物化中间张量的情形记账。T = 64 时，只计主体输入输出的读写为 1.75 MiB；它不是对寄存器分配、实际读取次数或 HBM 流量的测量。
 
 vLLM 的配置文档把这一点写成了默认值的依据：`CompilationConfig.custom_ops` 的说明里写着「Inductor generates (fused) Triton kernels for disabled custom ops」，判断是否打开归一化融合 pass 的函数 `enable_norm_fusion` 的文档写着「otherwise Inductor handles fusion」。
 
-这条路线不用写 kernel，换来的融合范围由编译器决定：前后接什么逐元素操作，它都能一起融。代价在启动时间：vLLM 把编译结果缓存到磁盘（缓存键见[《算子的运行与排障》](/operator-runtime-and-troubleshooting.html)），但第一次启动要等编译。`OptimizationLevel` 的文档把它写成一个档位选择：O0 不编译、启动最快，默认的 O2 编译并捕获 CUDA Graph，「用启动时间换性能」。
+这条路线不用写 kernel，能不能带上前后的逐元素操作，由编译器按依赖和调度决定。代价在启动时间：vLLM 把编译结果缓存到磁盘（缓存键见[《算子的运行与排障》](/operator-runtime-and-troubleshooting.html)），但第一次启动要等编译。`OptimizationLevel` 的文档把它写成一个档位选择：O0 不编译、启动最快，默认的 O2 编译并捕获 CUDA Graph，「用启动时间换性能」。
 
 ### 3. 图上按模式替换：认出一段子图，换成手写的融合 kernel
 
-第三条路线也开编译，但不让 Inductor 生成这一段，而是在图上认出「`fused_add_rms_norm` 后面跟着一次静态 FP8 量化」这个模式，把它整段换成一个手写的融合算子 `torch.ops._C.fused_add_rms_norm_static_fp8_quant`。「模式」是一小段用算子写成的 Python 函数，追踪成一张小 FX 图；「认出」是在模型的大图里找一组节点，它们调用的算子和彼此的连接方式与小图完全相同。做这件事的是 vLLM 的 `RMSNormQuantFusionPass`，[《算子的运行与排障》](/operator-runtime-and-troubleshooting.html#2-一个-pass-的内部模式替换与额外检查)有匹配前后的图。
+替换前，图里有两个调用：`fused_add_rms_norm` 产出归一化结果和新残差，静态 FP8 量化只接归一化结果。替换后，图里改用已经写好的 `torch.ops._C.fused_add_rms_norm_static_fp8_quant`：FP8 输出仍给下一层，新残差仍走原来的旁路。上一节是编译器**生成** kernel，这里是 vLLM 选用一个**已有**的 kernel。
 
-这条路线换来的是：手写 kernel 的单点性能，加上跨算子融合。代价是**每一种组合都要有人先写好一个融合 kernel、再写一个模式**。pass 用一张表查「这种组合有没有现成的融合 kernel」：
+vLLM 的 `RMSNormQuantFusionPass` 把要找的调用和连线写成一张小 FX 图，再到模型图里查找。只看到这两个算子名并不够：量化要确实接在归一化输出上，输入和权重的数据类型也要通过额外检查。不匹配就保留原来的计算图。[《算子的运行与排障》](/operator-runtime-and-troubleshooting.html#2-一个-pass-的内部模式替换与额外检查)有匹配前后的图。
+
+每种组合都需要一个匹配模式，以及能处理这种组合的融合 kernel。`FUSED_OPS` 按量化方式和是否带残差查已有实现；它不负责匹配模型图：
 
 ```python title="vllm/compilation/passes/fusion/rms_quant_fusion.py：FusedRMSQuantKey 与 FUSED_OPS（v0.28.0，节选）"
 class FusedRMSQuantKey(NamedTuple):
@@ -308,8 +310,8 @@ for (int idx = threadIdx.x; idx < hidden_size; idx += blockDim.x) {
 
 | 路线 | 例子里的写法 | kernel 由谁写 | 能和前后的算子融合吗 | T = 64 时的 kernel 数与 估算读写量 | 主要代价 |
 |---|---|---|---|---|---|
-| 原语组合 | `fused_add_rms_norm` 与 `QuantFP8.forward_native` 的函数体 | 不写，每个原语调一次 ATen kernel | 不能（eager 下逐个执行） | 16 个，21.75 MiB | 多次 kernel 启动、中间结果往返 HBM |
-| 编译器生成 | 同样的原语，交给 `torch.compile` | Inductor 生成 Triton | 能，范围由编译器决定 | 1 个，1.75 MiB | 编译时间；单点性能取决于编译器 |
+| 原语组合 | `fused_add_rms_norm` 与 `QuantFP8.forward_native` 的函数体 | 不另写，调用后端已有的原语 | 不能（eager 下逐个执行） | CPU 追踪 16 次 ATen 调用，21.75 MiB | 逐个调用、物化中间结果 |
+| 编译器生成 | 同样的原语，交给 `torch.compile` | Inductor 生成 Triton | 能，范围由编译器决定 | 融成 1 个时，1.75 MiB | 编译时间；单点性能取决于编译器 |
 | 图上按模式替换 | `RMSNormQuantFusionPass` 把子图换成 `_C.fused_add_rms_norm_static_fp8_quant` | 人写 kernel，pass 负责换进图 | 只融模式里写明的那几步 | 1 个，1.75 MiB | 每种组合一个 kernel 加一个模式 |
 | 直接手写 | `_C.fused_add_rms_norm` 加 `_C.static_scaled_fp8_quant`，或一个融合 kernel | 人写 CUDA / CUTLASS / Triton 等 | 不能，对编译器不透明 | 两个 kernel 时 2 个，2.75 MiB | 人力；每块硬件一份；挡住编译器 |
 
@@ -611,8 +613,10 @@ flowchart TB
 **说明**：
 
 - 构建期编译的两种，wheel 里就带着每个 arch 的机器码：安装后马上能用，但每多支持一个 arch，构建时间和包体积就涨一截；
-- JIT 的四种，wheel 里只有 Python 源码，第一次用某个形状时才编译，所以要在捕获 CUDA Graph 之前预热（[《算子的运行与排障》](/operator-runtime-and-troubleshooting.html#3-手写-kernel-要满足的条件)）；
+- JIT 路线要在首次遇到尚未编译的特化时生成目标代码，所以要在捕获 CUDA Graph 之前预热（[《算子的运行与排障》](/operator-runtime-and-troubleshooting.html#3-手写-kernel-要满足的条件)）；
 - PTX 是 NVIDIA GPU 的中间汇编，MLIR 和 TVM 是两套编译器基础设施；这里只需要知道它们都在运行时才把 kernel 编成机器码。
+
+表里列的是 vLLM v0.28.0 的具体实现，不是硬件支持矩阵。CUDA/PTX 不能直接给昇腾 NPU 或 Google TPU 跑；某种 DSL 即使另有目标后端，也不能证明表里的 kernel 已移植并在那块卡上通过测试。vLLM 的[安装文档](https://github.com/vllm-project/vllm/blob/v0.28.0/docs/getting_started/quickstart.md)分别把昇腾和 TPU 指向 `vllm-ascend` 与 `vllm-tpu`，这是引擎的接入路径，不是上面这些 kernel 的兼容承诺。
 
 ### 2. 各自换来什么、锁定什么
 
@@ -644,7 +648,7 @@ vLLM v0.28.0 一个仓库就用到了六种，这是一个社区项目吸收各�
 
 ## 五、本文小结
 
-1. **同一个契约有四条实现路线**：原语组合、编译器生成、图上按模式替换、直接手写。「加残差 + RMSNorm + 静态 FP8 量化」在 eager 下是 16 个原语、单次读写模型为每元素 87 字节，后三条路线都把它压成一个 kernel、7 字节。它们不互斥，同一张图里各段可以走不同的路线。
+1. **同一个契约有四条实现路线**：原语组合、编译器生成、图上按模式替换、直接手写。「加残差 + RMSNorm + 静态 FP8 量化」在 CPU eager 追踪中有 16 次 ATen 调用，逐步物化的读写账为每元素 87 字节；若合进一个 kernel，只计主体输入输出就是 7 字节。四条路线不互斥，同一张图里各段可以走不同的路线。
 2. **不开编译时手写 kernel 单点快**：`rms_norm` 的 `native` 在 eager 下是 8 个 kernel、每元素 36 字节，`vllm_c` 是 1 个 kernel、4 字节（按主体张量单次读写计；把读两遍 `x` 都算上是 6 字节），所以默认表是 `["vllm_c", "native"]`。
 3. **开编译时参考实现能被融合**：「加残差 + RMSNorm + 静态 FP8 量化」默认由 Inductor 融合；按主体张量单次读写模型，一个 kernel、每元素 7 字节；若选 `vllm_c` 又没有融合 kernel，是两个 kernel、11 字节。默认表是 `["native"]`。
 4. **单点快得多时，关掉编译器生成、用融合 pass 补回融合**：块量化 FP8 模型在 H100 上自动打开 `quant_fp8`，`RMSNormQuantFusionPass` 随之打开，把 RMSNorm 与分组量化换成手写的 `rms_norm_per_block_quant`。
@@ -665,10 +669,10 @@ vLLM v0.28.0 一个仓库就用到了六种，这是一个社区项目吸收各�
    元素数 8192 × 4096 = 33,554,432。不开编译是两个 kernel，每元素 11 字节，共 352 MiB，下限约 110 µs；开编译默认由 Inductor 生成一个 kernel，每元素 7 字节，共 224 MiB，下限约 70 µs。
    </details>
 
-3. 本文场景（T = 64）下，同一段「加残差 + RMSNorm + 静态 FP8 量化」在 eager 下逐个执行原语、由 Inductor 融合、用两个手写 kernel，各启动几个 kernel、读写多少 HBM？
+3. 本文场景（T = 64）下，CPU eager 追踪到多少次 ATen 调用？逐步物化、融成一个 kernel、拆成两个手写 kernel，三种口径各估算读写多少数据？
 
    <details markdown="1"><summary>答案</summary>
-   元素数 64 × 4096 = 262,144。eager：16 个 kernel，每元素 87 字节，共 21.75 MiB。Inductor 融合：1 个 kernel，每元素 7 字节，共 1.75 MiB。两个手写 kernel：2 个，每元素 11 字节，共 2.75 MiB。
+   元素数 64 × 4096 = 262,144。逐步物化：CPU 追踪到 16 次 ATen 调用，每元素 87 字节，共 21.75 MiB。若融成一个 kernel：主体输入输出每元素 7 字节，共 1.75 MiB。拆成两个手写 kernel：每元素 11 字节，共 2.75 MiB。这些是读写量估算。
    </details>
 
 4. 一行 `x` = [0, 1, 2, 3]、`residual` = [1, 1, 1, 1]、`weight` = [1, 0.5, 1.7, 1]，静态 scale 为 0.004。按参考实现做「加残差 + RMSNorm + FP8 量化」，FP8 输出是什么？哪个数被截断了？

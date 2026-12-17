@@ -227,6 +227,7 @@ Table: Llama 一层与一步首尾的算子在两种运行方式下调用的 ker
 **说明**：
 
 - **投影、KV 写入和 attention 的调用路径不变**。变化集中在归一化、激活和 RoPE：在这个例子里，不开编译时调用 vLLM 手写实现，开编译时由 Inductor 把这些运算及相邻的加残差融成少数几个 Triton kernel；
+- FlashInfer 是一个 kernel 库，既有 attention，也有采样。两者独立选择：这里的 attention 用 FlashAttention，采样仍可按条件使用 `flashinfer.sampling`；
 - 开编译时矩阵乘仍是 cuBLAS。vLLM 只在编译某一个固定大小时才让 Inductor 自动调优（`max_autotune`），`compile_sizes` 默认为空，编译的是一整段大小范围，Inductor 于是把 `mm` 留作对 cuBLAS 的外部调用：
 
 ```python title="vllm/compilation/compiler_interface.py：只对单一大小打开自动调优（v0.28.0）"
@@ -242,7 +243,7 @@ def set_inductor_config(config: dict[str, Any], compile_range: Range) -> None:
 
 - KV 写入和 attention 在编译图里是两个不透明的自定义算子 `vllm::unified_kv_cache_update` 与 `vllm::unified_attention_with_output`：编译器只知道它们的输入输出形状，看不到里面。它们在 `splitting_ops`（「在这些算子处把图切开」的列表）里，图在这两处切开，切出来的每一段单独编译，这两个算子留在段与段之间照常调用，第六章第 5 节讲为什么要这样切。
 
-把一层的 10 个算子排成一列，两种方式下的 kernel 和图的切口：
+图的左列按一层的逻辑数据流从上到下排，不是 GPU kernel 的时间线。先由 `qkv_proj` 生成投影，再切出 Q、K、V，最后 `rotary_emb` 旋转 Q、K。切分在这里是张量视图，不单列为一个 kernel。
 
 ![一层 decoder 的 10 个算子在两种运行方式下的 kernel 与编译图的切分（vLLM v0.28.0，H100）](/img/in-post/inference-side-operators-compile-pieces.svg)
 
@@ -281,7 +282,7 @@ logits = self.model.compute_logits(sample_hidden_states)
 | KV 写入 | `reshape_and_cache_flash`，写 8192 个 slot | 同一个 kernel，写 64 个 slot |
 | attention | `flash_attn_varlen_func`，每个请求 Q 长 2048 | 同一个调用，每个请求 Q 长 1，读 2049 个 token 的 KV |
 | logits | `lm_head` 只算 4 行 | 64 行 |
-| 采样 | FlashInfer 或 vLLM 的 Triton kernel | 同左 |
+| 采样 | 满足采样条件时用 FlashInfer 的 top-k / top-p，否则用 vLLM 的 Triton 采样 kernel | 同左 |
 | CUDA Graph | 8192 个 token 超过最大捕获大小 512，不用图 | 录整张图（FULL），大小 64 |
 | 两卡张量并行时的 all-reduce | 每次 64 MiB | 每次 512 KiB |
 
@@ -1056,7 +1057,7 @@ else:
 **说明**：
 
 - `self.use_flashinfer` 在构造时定下：CUDA 平台、`VLLM_USE_FLASHINFER_SAMPLER` 未设为 0、GPU 被 FlashInfer 支持、不需要返回采样掩码。每一步还要[再判断一次](#fi-cond)：这一批里有请求用了 top-k 或 top-p，没有贪心请求，没有显式指定 seed 的请求；
-- 走 FlashInfer 时，同时给了 top-k 和 top-p 就调用 `flashinfer.sampling.top_k_top_p_sampling_from_logits`；否则先由 `apply_top_k_top_p` 把过滤掉的 logits 设成 −∞，再调用 vLLM 自己在 `gumbel.py` 里写的 [Triton kernel](#gumbel)，用 Gumbel 噪声加 argmax 抽样。这个 kernel 把 128256 个 logits 切成每块 1024 个、共 126 块，每块先求局部 argmax，再在 126 个局部最大值里取最大；噪声的随机数由请求的 seed 和 token 位置决定，同一个 seed 重跑得到同一个 token；temperature 为 0 时不加噪声，就是贪心；
+- 走 FlashInfer 时，只给 top-k 或只给 top-p 就调用各自的采样接口，同时给了两者才调用 `flashinfer.sampling.top_k_top_p_sampling_from_logits`。不走 FlashInfer 路径时，先由 `apply_top_k_top_p` 把过滤掉的 logits 设成 −∞，再调用 vLLM 自己在 `gumbel.py` 里写的 [Triton kernel](#gumbel)，用 Gumbel 噪声加 argmax 抽样。这个 kernel 把 128256 个 logits 切成每块 1024 个、共 126 块，每块先求局部 argmax，再在 126 个局部最大值里取最大；噪声的随机数由请求的 seed 和 token 位置决定，同一个 seed 重跑得到同一个 token；temperature 为 0 时不加噪声，就是贪心；
 - 契约和前向算子不同。`flashinfer_sample` 的文档写着：它和 PyTorch 原生的 `random_sample`「在统计上等价」，用拒绝采样避免对整张 logits 排序，**但不保证逐个 token 输出相同**。前向算子的「对」用容忍度定义，采样算子的「对」用分布定义；需要可复现的请求（显式 seed）就不走 FlashInfer。
 
 采样参数的语义（temperature、top-k、top-p、惩罚项）在[《大模型推理系统揭秘（10）：输出在变：采样参数与结构化输出》](/output-changes-sampling-and-structured-output.html)里讲过，这里只看它对算子的要求。

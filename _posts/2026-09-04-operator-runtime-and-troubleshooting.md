@@ -95,6 +95,18 @@ Table: 本文的章节安排
 
 vLLM 有两种运行方式，这一行在两种方式下走的路不一样。先看全貌，再分别走一遍。
 
+先固定场景：H100、默认优先级、未启用批不变模式。两列都只跟踪上面那一次无残差的 RMSNorm。
+
+| 什么时候 | 不开编译 | 开编译 |
+|---|---|---|
+| worker 启动 | 注册实现，装入候选顺序：`vllm_c, native` | 注册实现，装入候选顺序：`native` |
+| 决定用哪个实现 | 调用到这一行时，用真实张量检查候选，选到能处理该输入的 `vllm_c` | 编译时，lowering 用只有形状和类型等信息的 Fake 张量检查候选，选 `native`，把节点换成它的 PyTorch 原语 |
+| 执行请求 | 调用 `vllm_c` 的 CUDA kernel | 执行 Inductor 生成的代码；复用这份编译结果时，不再选实现 |
+
+Table: 同一次无残差 RMSNorm 在两种运行方式下的选择与执行
+
+如果默认开编译的进程没用上 `vllm_c`，先查候选表，不必从 kernel 源码查起：这里默认表只有 `native`，不是 `vllm_c` 被拒绝后回退。若配置里本来就有 `vllm_c`，再对照[实现选择的排障步骤](#3-症状二选错实现或悄悄回退)确认它有没有进入最终表、有没有被检查。
+
 ### 1. 全貌：启动时注册装表，之后分两条执行路径
 
 一个 vLLM 进程启动时先注册 provider、装优先级表，这一段只走一次；之后按运行方式分成不开编译和开编译两条执行路径，二选一：
@@ -600,7 +612,7 @@ flowchart TB
 
 ## 五、vLLM 的融合 pass
 
-第五到七章的例子换成[《算子的实现路线》](/operator-implementation-routes.html)用的那一段计算：Llama 解码层里带残差的归一化，后面接 FP8 线性层的输入量化，即「加残差、RMSNorm、静态 FP8 量化」三步。场景是 FP8 静态量化的 Llama 3 8B，一步 decode 有 64 个请求，`hidden_states` 和 `residual` 都是 `[64, 4096]` 的 bf16；下文的 T 表示这一步的 token 数。三步各算什么、四种实现办法各是几个 kernel，在那一篇的第二章。
+从这里起不再跟踪刚才那次无残差的 `rms_norm`。为了看清 vLLM 怎样把相邻的算子一起换掉，改用[《算子的实现路线》](/operator-implementation-routes.html)里的三步：加残差、RMSNorm、静态 FP8 量化。场景是 FP8 静态量化的 Llama 3 8B，一步 decode 有 64 个请求，`hidden_states` 和 `residual` 都是 `[64, 4096]` 的 bf16；下文的 T 表示这一步的 token 数。
 
 > **Inductor 已经会融合，vLLM 为什么还要自己维护一批融合 pass？[^q4]**
 
@@ -959,6 +971,8 @@ Table: vLLM v0.28.0 里保持不透明的几类算子
 > HotSpot 也有第三条路线：`System.arraycopy`、`String.indexOf` 这类标了 `@IntrinsicCandidate` 的方法，C2 认出调用后换成手写的汇编桩，既有手写代码的速度，又留在 JIT 的视野里。对不上的地方是粒度：intrinsic 替换的是一个方法调用，vLLM 的融合 pass 替换的是一段由几个算子组成的子图，而且换上去的 kernel 和原来的组合在数值上只保证在容忍度内一致，不是逐位相同。
 
 ## 七、与 CUDA Graph 的配合
+
+前两章问的是一段计算变成哪些 kernel；现在把视角拉到整步模型执行，问这些调用怎样捕获和回放。仍用上面带残差、接 FP8 量化的那段计算说明切口对融合的影响。
 
 > **vLLM 默认怎样捕获 CUDA Graph，这和融合有什么关系？[^q6]**
 
