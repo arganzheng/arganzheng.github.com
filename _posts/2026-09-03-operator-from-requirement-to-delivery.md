@@ -460,16 +460,24 @@ DispatchKey 帮不上忙：上一章第 3 节说过，一个键上只能挂一�
 
 不动 PyTorch 算子，最直接的补法是在模型层的类里按平台分方法。vLLM 较早的机制 `CustomOp` 就是这样：模型层的 `RMSNorm` 类给各平台各写一个方法（`forward_cuda`、`forward_hip`、`forward_xpu` 等），另有一个用 PyTorch 原语写的 `forward_native`，启动时按平台选定一个方法。
 
-SGLang v0.5.18 的 `RMSNorm`（`python/sglang/srt/layers/layernorm.py`）继承 `BaseFusedOp`，也是这个形态：
+SGLang v0.5.18 的 `RMSNorm`（`python/sglang/srt/layers/layernorm.py`）继承 `BaseFusedOp`（`python/sglang/kernels/fused_op.py`）。`BaseFusedOp` 的 `forward` 外层已经有一套选择机制：
+
+- **强制指定 backend**：环境变量 `SGLANG_FORCE_FUSED_OP_BACKEND` 或 `set_fused_op_backend`，例如全模型强制走 `native` 来排查数值问题；
+- **按 kernel 后端排优先级**：取 `priority` 里第一个本算子实现了、在 `capabilities` 里声明过、平台满足要求的后端，还可以用 `backend_eligible` 按每次调用的形状和数据类型再筛；
+- **trace**：`enable_fused_op_trace` 打开后，每次调用记一条「哪个算子、走了哪条路径、张量的形状和数据类型」。
+
+这几样都没选中时，才轮到按平台分的方法。`RMSNorm` 在 CUDA 上落到的就是这一步，它的 `forward_cuda` 仍是按平台分方法的形态：
 
 - `forward_cuda` 里用一串 `if` 按参数挑：`variance_size_override` 不为空，走 `forward_native`；批不变模式，走 `rms_norm_batch_invariant`；带残差，走 `sgl_kernel` 的 `fused_add_rmsnorm`；其余走 `sgl_kernel` 的 `rmsnorm`；
 - ROCm 上没开 AITER 时，同一个文件直接 `from vllm._custom_ops import fused_add_rms_norm, rms_norm`，用的就是 vLLM 的 `torch.ops._C.rms_norm`；
 - 外层开 `torch.compile` 时，`enter_torch_compile` 把整个算子切到 `forward_native`，让编译器看到原语。
 
-第二条说明 PyTorch 算子这一层确实与引擎无关：同一个 `_C::rms_norm`，vLLM 和 SGLang 都在调。这种写法能跑，但开头的需求里有两条它做不好：
+ROCm 那一条说明 PyTorch 算子这一层确实与引擎无关：同一个 `_C::rms_norm`，vLLM 和 SGLang 都在调。按平台分方法的写法能跑，问题出在方法体里：
 
-- **选择写成了方法体里的 `if`**：没法从外面配置，也看不到这一次选了谁；CI 只覆盖碰巧走到的那条分支；
-- **没有统一的「对」的定义**：每个平台方法各自和 `forward_native` 比，阈值写在各自的测试里。
+- **方法体里的 `if` 在外层的选择机制之下**：外层能强制换 backend、能记下走了 `cuda` 这条路径，但 `forward_cuda` 里面这一次用了 `sgl_kernel` 的 `rmsnorm` 还是 `forward_native`，由 `if` 决定，从外面既配不了也看不到；CI 也只覆盖碰巧走到的分支；
+- **「对」的定义不在算子里**：`forward_native` 是现成的基准，但允许差多少没有和算子写在一起，由各个测试自己给。
+
+SGLang 外层的 backend 选择和后面要讲的 vLLM IR provider 表也不在同一层：前者是模型层 `nn.Module` 里的方法选择，开 `torch.compile` 时整个算子换成 `forward_native`，编译后的图里没有一个代表 RMSNorm 的节点；后者在模型层之下的 IR 算子里，编译后节点还在，可以到编译后期再换成选中的实现。
 
 ### 3. 编译器的两个要求
 
@@ -641,7 +649,7 @@ flowchart TB
 **说明**：
 
 - 同一个函数在图里出现了三次：作为 `native` 的 `impl_fn`、作为 Fake 实现（开编译时用它推出输出的形状和数据类型）、作为推出 schema 的来源；
-- `torch.ops.vllm_ir.rms_norm` 的真实实现挂在 `CompositeExplicitAutograd` 这一个键上。这个通用键对所有设备都适用，所以无论张量在哪个设备上，Dispatcher 都把调用交给 `IrOp._inner_call`，由 vLLM 按优先级表自己再选。它挂的是 Explicit 而不是 Implicit，是为了让这个节点在编译时保持完整（第三章第 3 节的表）：`IrOp.__init__` 在这一行上面的源码注释写着「CompositeExplicitAutograd is not decomposed by ATen IR normalization in AOTAutograd」，节点能一直保留到 vLLM 的 lowering pass 来替换。求导规则没有注册，推理不做反向，用不到；
+- `torch.ops.vllm_ir.rms_norm` 的真实实现挂在 `CompositeExplicitAutograd` 这一个键上。这个通用键对所有设备都适用，所以真实张量的调用落到这个复合实现时，无论张量在哪个设备上，Dispatcher 都把调用交给 `IrOp._inner_call`，由 vLLM 按优先级表自己再选。它挂的是 Explicit 而不是 Implicit，是为了让这个节点在编译时保持完整（第三章第 3 节的表）：`IrOp.__init__` 在这一行上面的源码注释写着「CompositeExplicitAutograd is not decomposed by ATen IR normalization in AOTAutograd」，节点能一直保留到 vLLM 的 lowering pass 来替换。求导规则没有注册，推理不做反向，用不到；
 - 这时还没有任何 GPU 实现，`vllm_c` 等 provider 要等 `vllm/kernels/` 被导入时才登记进 `impls`（第六章）。
 
 另外还有两条约定：
@@ -1149,7 +1157,7 @@ Table: 同一个 rms_norm 在 PyTorch 算子与 vLLM IR 算子两层各交出什
 
 **说明**：
 
-- 左列是 PyTorch 的规矩，与引擎无关：SGLang 在 ROCm 上直接调用的就是这个 `_C::rms_norm`。右列是 vLLM 自己加的一层，SGLang 用 `BaseFusedOp` 的平台方法做同样的事（第四章第 2 节）；
+- 左列是 PyTorch 的规矩，与引擎无关：SGLang 在 ROCm 上直接调用的就是这个 `_C::rms_norm`。右列是 vLLM 自己加的一层；SGLang 的选择做在模型层的 `BaseFusedOp` 里（外层的 backend 优先级加平台方法，第四章第 2 节），不在算子层；
 - 两层不是二选一：vLLM IR 算子的 `vllm_c` provider 底下就是左列那个 PyTorch 算子。
 
 算子还有两样东西在运行时起作用：**选择**（这一次用哪个实现）和**与编译器的接口**（编译器怎样把它留在图里、换成具体实现）。它们不由每个算子的开发者各写一遍，而是 vLLM IR 这一层统一提供的（`IrOp.dispatch`、优先级表、`VllmIRLoweringPass`）；开发者通过 `supported`、`supports_args` 和函数式的参考实现与它们对接。这两样在[《算子的运行与排障》](/operator-runtime-and-troubleshooting.html)。
@@ -1226,7 +1234,7 @@ Table: 缺少某个组成部分时的典型样子与后果
 1. **开发一个算子分两层**：PyTorch 算子这一层交出 schema、各 DispatchKey 上的实现、Fake 实现、测试和 `.so`，各推理引擎都一样；vLLM 在上面加一层 IR 算子，交出契约、provider 和测试。kernel 只是其中一步。
 2. **算对的定义**：同一个公式的两种舍入顺序差一格，都对。「算对」定义成每个元素与基准的差不超过 atol + rtol × 基准值；atol 是固定的差，给接近 0 的元素兜底，rtol 是比例，随数值大小变化。bf16 在 1.86 附近允许上下各 3 格。
 3. **PyTorch 算子**：schema 写明参数和哪些会被改写；一个 DispatchKey 只挂一个实现。AOTAutograd 展开 `CompositeImplicitAutograd`，默认保留 `CompositeExplicitAutograd` 和后端键上的节点。只改写参数数据、不返回值的自定义算子可走空操作的 Fake 路径；`opcheck` 检查登记是否合规、编译后的行为是否一致；stable ABI 让 `.so` 不随 PyTorch 版本重编。
-4. **为什么不够**：同一块 GPU 上有多个实现时，DispatchKey 没处放；按平台分方法（vLLM 的 `CustomOp`、SGLang 的 `BaseFusedOp`）把选择写成 `if`；编译器既要能拆开的原语，又要能整体替换的节点。vLLM 的办法是把语义、实现和选择分开，做成 IR 算子。
+4. **为什么不够**：同一块 GPU 上有多个实现时，DispatchKey 没处放；按平台分方法（vLLM 的 `CustomOp`、SGLang `RMSNorm` 的 `forward_cuda`）把方法体里的选择写成 `if`，外层配不了也看不到；编译器既要能拆开的原语，又要能整体替换的节点。vLLM 的办法是把语义、实现和选择分开，做成 IR 算子。
 5. **IR 算子的契约**：`rms_norm` 的契约是一个用 PyTorch 原语写的函数，连「规约在 fp32 里做」这样的细节也写在函数体里；schema 由 `infer_schema` 从签名推出，是函数式的；IR 算子挂在 `CompositeExplicitAutograd` 上，编译时保持完整；放宽容忍度要写在契约文件里并写明原因；需要原地修改时用 `allow_inplace=True` 多注册一个 `maybe_inplace` 重载。
 6. **实现**：`rms_norm` 有 `native`、`vllm_c`、`oink`、`aiter` 四个 provider，可以来自引擎之外。`supported` 管平台，注册时算一次；`supports_args` 管参数，每次选择时求值，只能看形状、数据类型这类元数据。
 7. **被拒与回退**：签名与参考实现不是逐字相同，导入时抛 `ValueError`；平台不支持，装表时被去掉；参数不支持，选择时轮到下一个。后两种都不报错。

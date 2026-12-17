@@ -289,7 +289,7 @@ flowchart TB
 
 - 需求：RMSNorm 用四个数手算一遍；两种乘法顺序都符合公式，结果差 bf16 的一格；atol 与 rtol 怎样定义「算对」；
 - PyTorch 算子：`_C::rms_norm` 的 schema、DispatchKey 与 Dispatcher、Fake 实现、`opcheck`、`STABLE_TORCH_LIBRARY` 与 stable ABI，这一层各推理引擎通用；
-- 为什么不够：一个键只挂一个实现；按平台分方法（vLLM 的 `CustomOp`、SGLang 的 `BaseFusedOp`）把选择写成 `if`；编译器既要能拆开的原语，又要能整体替换的节点，这些让 vLLM 把它做成 IR 算子；
+- 为什么不够：一个键只挂一个实现；按平台分方法（vLLM 的 `CustomOp`、SGLang `RMSNorm` 的 `forward_cuda`）把方法体里的选择写成 `if`；编译器既要能拆开的原语，又要能整体替换的节点，这些让 vLLM 把它做成 IR 算子；
 - 契约：可执行的参考语义（`vllm/ir/ops/layernorm.py` 里那段在 fp32 里算平方均值的 Python 代码）；按数据类型的容忍度；由签名推出的 schema（`Tensor!` 表示原地修改）；原地修改的重载；输入生成器；
 - 实现：`native`、`vllm_c`、`oink`、`aiter` 四个 provider，各自用 `supported` 声明平台、用 `supports_args` 声明参数；一个新 provider 依次过注册、装表、选择、测试四关，签名与参考实现不一致时在注册这一关当场报错；
 - 测试：输入生成器加容忍度表，让任何新 provider 自动与参考实现比对；

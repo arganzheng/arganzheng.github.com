@@ -60,7 +60,7 @@ Table: 本文的章节安排
 
 **必记**：
 
-- 两层：PyTorch 算子（`_C::rms_norm`：schema、`CUDA` 键上的实现、只返回 `None` 的 Fake 路径、`opcheck`、`.so`）各推理引擎通用；一个 DispatchKey 只挂一个实现，所以 vLLM 在上面加 IR 算子，SGLang 用 `BaseFusedOp` 按平台分方法。IR 算子挂在 `CompositeExplicitAutograd` 上，过了 AOTAutograd 仍是一个节点；换用 `CompositeImplicitAutograd`，AOTAutograd 就会展开里面的原语。
+- 两层：PyTorch 算子（`_C::rms_norm`：schema、`CUDA` 键上的实现、只返回 `None` 的 Fake 路径、`opcheck`、`.so`）各推理引擎通用；一个 DispatchKey 只挂一个实现，所以 vLLM 在上面加 IR 算子，SGLang 在模型层的 `BaseFusedOp` 里选（外层 backend 优先级加平台方法）。IR 算子挂在 `CompositeExplicitAutograd` 上，过了 AOTAutograd 仍是一个节点；换用 `CompositeImplicitAutograd`，AOTAutograd 就会展开里面的原语。
 - 契约 = 可执行的参考语义（在 fp32 里算平方均值的那段 Python）、由签名推出的 schema、按数据类型的容忍度、输入生成器；参考实现同时是语义定义、`native` provider 和 Fake 实现。
 - 「算对」= 每个元素与参考实现的差不超过 atol + rtol × 基准值；atol 是固定的差，rtol 是比例。bf16 是 1e-3 和 1.6e-2，在 1.86 附近允许上下各 3 格；两种乘法顺序差一格，算对。
 - `supported` 管平台、注册时算一次；`supports_args` 管参数、每次选择时求值，只能看形状和数据类型这类元数据。
