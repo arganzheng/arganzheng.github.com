@@ -97,11 +97,19 @@ Table: 本文的章节安排
 
 ### 1. 公式与一行的循环
 
-RMSNorm 对每一行单独做：先求这一行 4096 个数的平方的均值，开方取倒数，得到一个缩放系数；再把这一行每个数乘这个系数，最后逐个乘一个可学习的 `weight`。写成公式，第 $$i$$ 个数的输出是
+![RMSNorm 在 4 × 4096 输入上的数据：每行一个缩放系数，weight 各行共用](/img/in-post/operator-from-requirement-to-delivery-row-shapes.svg)
+
+RMSNorm 对每一行单独做。图里是 decode 这一步的数据：
+
+- 左边 `x` 的每一行 4096 个数，先**规约**成一个数 `r[i]`：这一行平方的均值，加上 $$\epsilon$$，开方取倒数。4 行得到 4 个 `r`，在 fp32 里算；
+- 中间的箭头把 `r[i]` 乘到第 `i` 行的每个位置上；
+- 上方的 `weight` 是一个可学习的向量，4096 个 bf16，第 `j` 个乘到每一行的第 `j` 列，4 行共用一份。
+
+写成公式，一行里第 $$i$$ 个数的输出是
 
 $$y_i = \frac{x_i}{\sqrt{\frac{1}{n}\sum_{j=1}^{n} x_j^2 + \epsilon}} \cdot w_i$$
 
-其中 $$n$$ = 4096，$$\epsilon$$ 是防止除以 0 的小常数，Llama 3 8B 取 1e-5。换成循环就是：
+其中 $$n$$ = 4096，分母就是图里的 `1 / r`；$$\epsilon$$ 是防止除以 0 的小常数，Llama 3 8B 取 1e-5。换成循环就是：
 
 ```python title="RMSNorm 一行的计算（示意：纯 Python 循环）"
 def rms_norm_row(x, w, eps):
@@ -115,7 +123,7 @@ def rms_norm_row(x, w, eps):
 
 **说明**：
 
-- 输入一行 `x` 和一个 `weight`，输出同样长度的一行。行与行之间互不相干，`[4, 4096]` 的输入就是把这个函数对 4 行各做一遍；
+- 输入一行 `x` 和一个 `weight`，输出同样长度的一行。行与行之间互不相干，`[4, 4096]` 的输入就是把这个函数对图里的 4 行各做一遍；循环里求 `s` 的那一段就是图里的规约；
 - 它的作用是把每个 token 向量的大小拉回到同一个量级：不管上一层输出的数是大是小，归一化之后这一行的均方根都接近 1，再由 `weight` 按维度缩放。这样几十层叠起来，数值不会越传越大或越传越小。Llama 3 8B 每层用两次，32 层之后再用一次，一步推理一共 65 次；
 - 根号里的 $$\frac{1}{n}\sum x_j^2$$ 是**平方的均值**，没有减去均值，不是统计上的方差。vLLM 的源码把它存在名叫 `variance` 的变量里，相关的参数也叫 `variance_epsilon`、`variance_size`；本文提到这个量时叫平方均值，只在引用源码标识符时保留 `variance`。
 
@@ -134,12 +142,41 @@ def rms_norm_row(x, w, eps):
 
 ### 3. 两个都对的实现差一格
 
-公式只规定了乘哪几个数，没有规定在哪种数据类型里乘、什么时候舍入。最后两步至少有两种写法：
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：两种乘法顺序算第三个元素：每一处舍入与中间值
+flowchart LR
+    subgraph A["先舍入再乘：参考实现，舍入两次"]
+        direction TB
+        A1["<b>x × r（fp32）</b><br/>3 × 0.36515 = 1.0954444"]
+        A2["<b>① 舍入成 bf16</b><br/>1.09375"]
+        A3["<b>× weight（bf16 乘法）</b><br/>1.09375 × 1.703125 = 1.8627930"]
+        A4["<b>② 舍入成 bf16</b><br/>1.859375"]
+        A1 --> A2
+        A2 --> A3
+        A3 --> A4
+    end
+    subgraph B["连乘完再舍入：CUDA kernel，舍入一次"]
+        direction TB
+        B1["<b>x × r（fp32）</b><br/>3 × 0.36515 = 1.0954444"]
+        B2["<b>× weight（fp32）</b><br/>1.0954444 × 1.703125 = 1.8656788"]
+        B3["<b>① 舍入成 bf16</b><br/>1.8671875"]
+        B1 --> B2
+        B2 --> B3
+    end
+    A ~~~ B
+    classDef rnd fill:#fff3e0,stroke:#b45309
+    class A2,A4,B3 rnd
+```
 
-1. **先舍入再乘**：`x × 系数` 先舍入成 bf16，再做 bf16 乘法乘 `weight`，乘完再舍入一次。上一节的图就是这样算的；
-2. **连乘完再舍入**：在 fp32 里把 `x × 系数 × weight` 一次乘完，最后只舍入一次。
+公式只规定了乘哪几个数，没有规定在哪种数据类型里乘、什么时候舍入。图里是第三个元素（`x` = 3，`weight` = 1.703125）的最后两步，橙色框是舍入成 bf16 的地方：
 
-手写 CUDA kernel 常写成第二种：数据已经在寄存器里，转成 fp32 连乘完再写回，只舍入一次。vLLM 里两种写法都有，第一种是参考实现，第二种是它的 CUDA kernel。在一台 Intel Mac、PyTorch 2.2.2（CPU）上按两种顺序各算一遍，第三个元素的结果不同：
+1. **先舍入再乘**（左）：`x × r` 得到 1.0954444，先舍入成 bf16 的 1.09375，丢掉了 0.0017；再做 bf16 乘法乘 `weight`，乘完再舍入一次。上一节的图就是这样算的；
+2. **连乘完再舍入**（右）：在 fp32 里把 `x × r × weight` 一次乘完，1.8656788 只舍入一次。
+
+两边的差别在左边第一次舍入：1.09375 比 1.0954444 小，乘 1.703125 之后得到 1.8627930，离下面的 1.859375 更近；右边的 1.8656788 离上面的 1.8671875 更近。舍入到最近的 bf16 数，就落到了相邻的两格上。
+
+手写 CUDA kernel 常写成第二种：数据已经在寄存器里，转成 fp32 连乘完再写回，只舍入一次。vLLM 里两种写法都有，第一种是参考实现，第二种是它的 CUDA kernel。在一台 Intel Mac、PyTorch 2.2.2（CPU）上按两种顺序各算一遍（图里的中间值也是在这台机器上打印的），第三个元素的结果不同：
 
 | 计算顺序 | 第三个元素 |
 |---|---:|
@@ -164,6 +201,10 @@ print(native[2].item(), kernel[2].item())          # 1.859375 1.8671875
 两者相差 0.0078125，正好是 1 到 2 之间 bf16 相邻两个数的间距，也就是差了一格。两个结果都符合公式，没有哪个是错的。
 
 ### 4. 什么样的输出算对：atol 与 rtol
+
+![bf16 在 1.859375 附近的可表示数与 rms_norm 的容忍度带](/img/in-post/anatomy-of-an-operator-bf16-tolerance.svg)
+
+图里是第三个元素附近的 bf16 数轴，相邻两个数相差 0.0078125。参考实现算出 1.859375，CUDA kernel 算出 1.8671875，差一格；阴影是 vLLM 对 bf16 允许的范围，基准上下各约 3 格。图里的 `native` 和 `vllm_c` 是 vLLM 给这两种写法起的名字：`native` 是参考实现，`vllm_c` 是那个手写 CUDA kernel。
 
 既然两个结果都对，「算对」就不能定义成和某个结果逐位相等，只能这样定义：
 
@@ -214,13 +255,10 @@ Greatest absolute difference: 0.03125 at index (2,) (up to 0.001 allowed)
 Greatest relative difference: 0.016845703125 at index (2,) (up to 0.016 allowed)
 ```
 
-报错里的两个 allowed 分别是 `atol` 和 `rtol` 本身；判定用的是两者合起来的界 0.03075。
-
-![bf16 在 1.859375 附近的可表示数与 rms_norm 的容忍度带](/img/in-post/anatomy-of-an-operator-bf16-tolerance.svg)
+报错里的两个 allowed 分别是 `atol` 和 `rtol` 本身；判定用的是两者合起来的界 0.03075，也就是本节开头那张图里的阴影：1.8671875 在阴影里，1.890625 在阴影外。
 
 **说明**：
 
-- 图里的 `native` 和 `vllm_c` 是 vLLM 给这两种写法起的名字：`native` 是参考实现，`vllm_c` 是那个手写 CUDA kernel；
 - bf16 的 rtol 定成 1.6e-2，大约是它的机器精度 7.8e-3 的两倍，加上 atol，在 1.86 附近允许上下各 3 格；
 - **容忍度按数据类型给，本质上是在说「允许差几个最低位」**：舍入顺序不同造成的一两格差别算对，差得更多就要查实现。其他数据类型的取值在 vLLM 的一张表里，第五章第 2 节列出。
 
@@ -262,21 +300,12 @@ flowchart TB
 
 ### 2. schema：调用者分配输出
 
-PyTorch 的 schema 是一种描述算子签名的小语言，写成一行字符串：
+![_C::rms_norm 的 schema 逐段含义](/img/in-post/operator-from-requirement-to-delivery-schema-parts.svg)
 
-```text title="csrc/libtorch_stable/torch_bindings.cpp 里 _C::rms_norm 的 schema（v0.28.0）"
-rms_norm(Tensor! result, Tensor input, Tensor? weight, float epsilon) -> ()
-```
+PyTorch 的 schema 是一种描述算子签名的小语言，写成一行字符串。图里是 `_C::rms_norm` 的 schema，登记在 `csrc/libtorch_stable/torch_bindings.cpp` 里；每一段下面是它的含义，以及 decode 这一步传进去的东西：
 
-| 写法 | 含义 |
-|---|---|
-| `Tensor! result` | 张量参数；`!` 表示这个参数会被原地写入 |
-| `Tensor input` | 张量参数，只读 |
-| `Tensor? weight` | 可以为空（传 `None`）的张量 |
-| `float epsilon` | 浮点数 |
-| `-> ()` | 没有返回值 |
-
-Table: _C::rms_norm 的 schema 逐项含义
+- 类型后面的 `!` 表示这个参数会被原地写入，`?` 表示可以传 `None`；不带标记的 `Tensor input` 只读；
+- `-> ()` 表示没有返回值：结果写进第一个参数 `result`，调用者要先把它分配好。
 
 几个读 schema 的地方各取所需：
 
@@ -284,7 +313,30 @@ Table: _C::rms_norm 的 schema 逐项含义
 - 编译时推输出（本章第 5 节）按它知道输出有几个、是不是张量；
 - 编译器按 `!` 判断哪些输入会被改写，改写了输入的节点不能随意重排或删掉。
 
-`Tensor! result` 加 `-> ()` 是手写 kernel 常见的写法：**调用者先分配好 `result`，kernel 把结果写进去**。好处是调用者能决定输出放在哪：可以复用一块已有的内存，也可以让它落在 [CUDA Graph](# "tip: CUDA 的一种执行方式：先把一串 kernel 启动连同它们读写的显存地址录下来，之后整串一次重放，省掉逐个启动的 CPU 开销。代价是重放时地址不能变，输入输出都要放在录制时的那几块显存里。vLLM 的 decode 默认用它。") 录制时固定下来的地址上。另一种写法是**函数式**的：算子自己分配输出并返回，不改任何输入，比如 `(Tensor input, Tensor? weight, float epsilon) -> Tensor`。函数式的好处是编译器看得懂：输入不会被改，输出是新的，节点之间只有数据依赖。第五章的 IR 算子用的就是函数式写法。
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：调用者分配输出与函数式两种 schema 下，输出缓冲区由谁分配
+flowchart LR
+    subgraph CA["调用者分配：_C::rms_norm（本章）"]
+        direction TB
+        CA1["<b>调用者</b><br/>• out = torch.empty_like(x)：分配 32 KiB<br/>• 把 out 连同 x、weight 传进去"]
+        CA2["<b>算子</b><br/>• 结果写进 out<br/>• 不返回任何东西"]
+        CA3["<b>调用之后</b><br/>• 结果在调用者分配的 out 里"]
+        CA1 -- "rms_norm(out, x, weight, 1e-5)" --> CA2
+        CA2 --> CA3
+    end
+    subgraph FN["函数式：IR 算子（第五章）"]
+        direction TB
+        FN1["<b>调用者</b><br/>• 只传 x、weight"]
+        FN2["<b>算子</b><br/>• 自己分配 32 KiB 的输出<br/>• 结果写进去并返回"]
+        FN3["<b>调用之后</b><br/>• 结果在返回的新张量里<br/>• 没有任何输入被改写"]
+        FN1 -- "y = rms_norm(x, weight, 1e-5)" --> FN2
+        FN2 --> FN3
+    end
+    CA ~~~ FN
+```
+
+`Tensor! result` 加 `-> ()` 是手写 kernel 常见的写法，图的左边：**调用者先分配好 `result`，kernel 把结果写进去**。好处是调用者能决定输出放在哪：可以复用一块已有的内存，也可以让它落在 [CUDA Graph](# "tip: CUDA 的一种执行方式：先把一串 kernel 启动连同它们读写的显存地址录下来，之后整串一次重放，省掉逐个启动的 CPU 开销。代价是重放时地址不能变，输入输出都要放在录制时的那几块显存里。vLLM 的 decode 默认用它。") 录制时固定下来的地址上。图的右边是**函数式**的写法：算子自己分配输出并返回，不改任何输入，schema 写成 `(Tensor input, Tensor? weight, float epsilon) -> Tensor`。函数式的好处是编译器看得懂：输入不会被改，输出是新的，节点之间只有数据依赖。第五章的 IR 算子用的就是函数式写法。
 
 ### 3. Dispatcher 与 DispatchKey：按设备挂实现
 
@@ -339,7 +391,15 @@ Table: 同一个算子的实现挂在三种 DispatchKey 上的区别
 
 ### 4. 把 kernel 挂到 CUDA 键上
 
-`_C::rms_norm` 的 schema 和实现都在 `csrc/libtorch_stable/torch_bindings.cpp` 里登记：
+![torch_bindings.cpp 的两个宏块与 Dispatcher 里 _C::rms_norm 的表](/img/in-post/operator-from-requirement-to-delivery-dispatch-row.svg)
+
+图的上方是 `csrc/libtorch_stable/torch_bindings.cpp` 里登记 `_C::rms_norm` 的两个宏块，下方是这两个块执行完之后，Dispatcher 里这个算子的表：
+
+- `FRAGMENT` 块里的 `ops.def` 登记 schema，填进表的 schema 行；
+- `IMPL(_C, CUDA, ops)` 块里的 `ops.impl` 把 C++ 函数 `rms_norm` 挂进 CUDA 这一格；
+- 其余各格都是空的。CUDA 张量调用它，落到 CUDA 格；CPU 张量调用它，CPU 格和两个通用键的格都是空的，Dispatcher 直接报错，说这个算子在 CPU 后端上没有实现。
+
+源码里这两个块是这样写的：
 
 ```cpp title="csrc/libtorch_stable/torch_bindings.cpp：_C::rms_norm 的注册（v0.28.0，节选）"
 // Register ops with STABLE_TORCH_LIBRARY for libtorch stable ABI compatibility.
@@ -363,10 +423,14 @@ STABLE_TORCH_LIBRARY_IMPL(_C, CUDA, ops) {
 
 **说明**：
 
-- `FRAGMENT` 块[定义 schema](#def)，`IMPL(_C, CUDA, ...)` 块把 C++ 函数[挂到 CUDA 这个 DispatchKey 上](#impl)。调用 `torch.ops._C.rms_norm` 时，PyTorch 的 Dispatcher 按张量所在的设备查的就是这张表；
+- `FRAGMENT` 块[定义 schema](#def)，`IMPL(_C, CUDA, ...)` 块把 C++ 函数[挂到 CUDA 这个 DispatchKey 上](#impl)。两个块都在 `.so` 被加载时执行（本章第 7 节），调用 `torch.ops._C.rms_norm` 时，Dispatcher 按张量所在的设备查的就是图里那张表；
 - 宏的名字是 `STABLE_TORCH_LIBRARY`，不是常见的 `TORCH_LIBRARY`：它只用 PyTorch 头文件 `torch/csrc/stable/` 下的稳定接口，`TORCH_BOX` 把普通 C++ 函数包装成稳定接口要求的形式。
 
-C++ 函数本身在 `csrc/libtorch_stable/layernorm_kernels.cu`，参数和 schema 一一对应：`Tensor! result` 是 `torch::stable::Tensor& out`，`Tensor? weight` 是 `std::optional<torch::stable::Tensor>`，`float` 在 C++ 里是 `double`。它做三件事：检查 `out` 连续、`weight` 的形状对得上，`input` 最后一维不连续时先复制一份连续的；按 token 数算出网格和线程块的大小（一行一个线程块，token 数少于 256 时线程块最多 1024 个线程，否则最多 256 个）；按数据类型选模板实例，启动 `rms_norm_kernel`。
+C++ 函数本身在 `csrc/libtorch_stable/layernorm_kernels.cu`，参数和 schema 一一对应：`Tensor! result` 是 `torch::stable::Tensor& out`，`Tensor? weight` 是 `std::optional<torch::stable::Tensor>`，`float` 在 C++ 里是 `double`。它做三件事：
+
+1. 检查 `out` 连续、`weight` 的形状对得上，`input` 最后一维不连续时先复制一份连续的；
+2. 按 token 数算出网格和线程块的大小：一行一个线程块，token 数少于 256 时线程块最多 1024 个线程，否则最多 256 个。decode 这一步 4 行，就是 4 个线程块；
+3. 按数据类型选模板实例，启动 `rms_norm_kernel`。
 
 ### 5. Fake 实现：编译时只推形状
 
@@ -380,18 +444,65 @@ C++ 函数本身在 `csrc/libtorch_stable/layernorm_kernels.cu`，参数和 sche
 
 Table: 真张量与 FakeTensor 遇到同一个算子时的区别（[4, 4096] bf16 的 x）
 
-自定义算子的编译路径要能处理 Fake 张量。`_C::rms_norm` 不用登记单独的 Fake 实现：它只改写 `result` 的数据，不改形状、类型等元数据，也没有返回值。PyTorch 2.14.0 的 `can_generate_trivial_fake_impl` 识别这类算子；FakeTensor 遇到它，直接返回 `None`，不执行真实 kernel。
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：追踪时遇到两种自定义算子：只改写参数的走空操作，返回新张量的要有 Fake 实现
+flowchart LR
+    subgraph L["只改写参数、没有返回值：_C::rms_norm"]
+        direction TB
+        L1["<b>追踪时调用</b><br/>• rms_norm(result, x, weight, 1e-5)<br/>• result、x 都是 FakeTensor #91;4, 4096#93; bf16"]
+        L2["<b>can_generate_trivial_fake_impl</b><br/>• 不是 PyTorch 内置算子<br/>• schema 里有带 ! 的参数<br/>• 没有返回值"]
+        L3["<b>直接返回 None</b><br/>• 不跑 kernel<br/>• result 的元数据调用前就定了，追踪继续"]
+        L1 --> L2
+        L2 -- "三条都成立" --> L3
+    end
+    subgraph R["返回新张量：-> Tensor，只挂了后端键"]
+        direction TB
+        R1["<b>追踪时调用</b><br/>• y = rms_norm(x, weight, 1e-5)<br/>• y 的形状、类型要有人推出来"]
+        R2{"登记了 Fake 实现吗"}
+        R3["<b>register_fake 登记的函数</b><br/>• 返回 FakeTensor #91;4, 4096#93; bf16<br/>• 追踪继续"]
+        R4["<b>UnsupportedOperatorException</b><br/>• opcheck 的 test_faketensor 同样失败"]
+        R1 --> R2
+        R2 -- "是" --> R3
+        R2 -- "否" --> R4
+    end
+    L ~~~ R
+```
 
-在 macOS arm64、PyTorch 2.14.0 CPU 上，用同样的 `Tensor! result`、`-> ()` 签名注册一个写入 RMSNorm 输出的 CPU 实现，不注册 Fake：`FakeTensorMode` 下调用返回 `None`，`torch.compile(backend="aot_eager", fullgraph=True, dynamic=True)` 的结果和参考实现一致，下面四项 `opcheck` 都返回 `SUCCESS`。把它改成返回张量、仍只注册 CPU 实现时，Fake 调用和 `test_faketensor` 都报 `UnsupportedOperatorException`；而用能处理 Fake 张量的 PyTorch 原语写成复合实现，则可以借用那些原语的 Fake 支持。
+自定义算子的编译路径要能处理 Fake 张量。图的左边是 `_C::rms_norm`：它不用登记单独的 Fake 实现，因为它只改写 `result` 的数据，不改形状、类型等元数据，也没有返回值。PyTorch 2.14.0 的 `can_generate_trivial_fake_impl` 按图里的三条识别这类算子；FakeTensor 遇到它，直接返回 `None`，不执行真实 kernel，`result` 的元数据在调用前已经由调用者给定。
+
+图的右边是返回新张量的算子：输出的形状和类型没人给定，必须有一个 Fake 实现把它推出来，通常用 `torch.library.register_fake` 登记。
+
+在 macOS arm64、PyTorch 2.14.0 CPU 上把两边各试了一次：
+
+- **左边**：用同样的 `Tensor! result`、`-> ()` 签名注册一个写入 RMSNorm 输出的 CPU 实现，不注册 Fake。`FakeTensorMode` 下调用返回 `None`，`torch.compile(backend="aot_eager", fullgraph=True, dynamic=True)` 的结果和参考实现一致，`opcheck` 的四项（本章第 6 节）都返回 `SUCCESS`；
+- **右边**：把它改成返回张量、仍只注册 CPU 实现，Fake 调用和 `test_faketensor` 都报 `UnsupportedOperatorException`。用能处理 Fake 张量的 PyTorch 原语写成复合实现，则可以借用那些原语的 Fake 支持，不必单独登记。
 
 ### 6. 测试：比对与 `opcheck`
 
-`tests/kernels/core/test_layernorm.py` 里的 `test_rms_norm` 对 `_C::rms_norm` 做两类检查：
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：test_rms_norm 对 _C::rms_norm 的两类检查
+flowchart TB
+    IN["<b>参数化的一组输入</b><br/>• num_tokens 取 7、83、4096<br/>• hidden_size 取 8 到 8192 的六种<br/>• dtype 取 fp16、bf16、fp32；x 可以是不连续的切片<br/>• layer = RMSNorm(hidden_size)，weight 随机"]
+    subgraph NUM["① 数值：同一个 x 走两条路"]
+        direction LR
+        A["<b>layer.forward_native(x)</b><br/>• PyTorch 原语写的版本"]
+        B["<b>layer(x)</b><br/>• 底下调用 torch.ops._C.rms_norm"]
+    end
+    CMP["<b>torch.testing.assert_close</b><br/>• atol = 1e-2，rtol = 1e-2，写在这个测试里"]
+    OC["<b>② 登记：opcheck</b><br/>• 对象：torch.ops._C.rms_norm(out, x, weight, eps)<br/>• test_schema、test_autograd_registration<br/>• test_faketensor、test_aot_dispatch_dynamic"]
+    IN --> NUM
+    NUM -- "两个输出" --> CMP
+    CMP -- "通过后" --> OC
+```
 
-1. **数值**：同一组输入，经模型层的 `RMSNorm` 调用（底下是 `_C::rms_norm`）的结果，和它的 `forward_native`（用 PyTorch 原语写的版本）比，容忍度用第二章第 4 节那样的 atol、rtol；
-2. **登记**：对 `torch.ops._C.rms_norm` 跑 `torch.library.opcheck`。
+`tests/kernels/core/test_layernorm.py` 里的 `test_rms_norm` 对 `_C::rms_norm` 做图里的两类检查：
 
-`opcheck` 不拿输出和 RMSNorm 的数学参考实现对比；它检查登记是否合规，并比较同一算子在 eager 和编译下的结果。vLLM 的测试打开了它的全部四项：
+1. **数值**：同一组输入，经模型层的 `RMSNorm` 调用（底下是 `_C::rms_norm`）的结果，和它的 `forward_native`（用 PyTorch 原语写的版本）比。判定方法是第二章第 4 节的 atol、rtol，取值 atol、rtol 都是 1e-2，直接写在这个测试里；
+2. **登记**：对 `torch.ops._C.rms_norm` 跑 `torch.library.opcheck`，四项检查全开。
+
+`opcheck` 不拿输出和 RMSNorm 的数学参考实现对比；它检查登记是否合规，并比较同一算子在 eager 和编译下的结果。四项各查一样：
 
 | 检查项 | 检查什么 | 挡住的错 |
 |---|---|---|
@@ -452,27 +563,71 @@ vLLM v0.28.0 自己钉的是 PyTorch 2.13.0（`requirements/cuda.txt`），`CMak
 
 ### 1. 同一块 GPU 上有多个能用的实现
 
-H100 上，`_C::rms_norm` 这个手写 kernel 和第二章那七行 PyTorch 原语都能算 RMSNorm；到了 Blackwell，还有外部插件提供的 kernel；AMD 的 GPU 上有 AITER 库的 kernel。用哪个，要能配置；选了哪个，要能看见；某个实现不接受某组参数（比如 `_C::rms_norm` 要求 `weight` 和输入同一种数据类型）时，要能退到下一个。
+![_C::rms_norm 的 CUDA 格只能放一个函数，同一块 GPU 上却有多个候选](/img/in-post/operator-from-requirement-to-delivery-cuda-cell-full.svg)
 
-DispatchKey 帮不上忙：上一章第 3 节说过，一个键上只能挂一个实现，键只回答「这是什么张量」。同一块 H100 上的两个实现，在 Dispatcher 里只有 `CUDA` 一格可放。
+图的左边是上一章那张表，CUDA 一格已经挂着手写 kernel；右边是能算 RMSNorm 的实现：
+
+- H100 上有两个：`_C::rms_norm` 这个手写 kernel，和第二章那七行 PyTorch 原语；
+- Blackwell 上有三个：再加上外部插件提供的 kernel。AMD 的 GPU 上还有 AITER 库的 kernel。
+
+用哪个，要能配置；选了哪个，要能看见；某个实现不接受某组参数（比如 `_C::rms_norm` 要求 `weight` 和输入同一种数据类型）时，要能退到下一个，例如输入是 bf16、`weight` 是 fp32 时，就要退回原语写的版本。
+
+DispatchKey 帮不上忙：上一章第 3 节说过，一个键上只能挂一个实现，键只回答「这是什么张量」。图里三个候选处理的都是 GPU 上的张量，都只能往 `CUDA` 这一格放，放进第二个就覆盖了第一个；表里也没有「排第几」「这组参数不接时换谁」的位置。
 
 ### 2. 按平台分方法：vLLM 的 `CustomOp` 与 SGLang 的 `BaseFusedOp`
 
 不动 PyTorch 算子，最直接的补法是在模型层的类里按平台分方法。vLLM 较早的机制 `CustomOp` 就是这样：模型层的 `RMSNorm` 类给各平台各写一个方法（`forward_cuda`、`forward_hip`、`forward_xpu` 等），另有一个用 PyTorch 原语写的 `forward_native`，启动时按平台选定一个方法。
 
-SGLang v0.5.18 的 `RMSNorm`（`python/sglang/srt/layers/layernorm.py`）继承 `BaseFusedOp`（`python/sglang/kernels/fused_op.py`）。`BaseFusedOp` 的 `forward` 外层已经有一套选择机制：
+SGLang v0.5.18 的 `RMSNorm`（`python/sglang/srt/layers/layernorm.py`）继承 `BaseFusedOp`（`python/sglang/kernels/fused_op.py`）。它的 `forward` 外层已经有一套选择机制，按平台分的方法排在这套机制的第 5 步：
 
-- **强制指定 backend**：环境变量 `SGLANG_FORCE_FUSED_OP_BACKEND` 或 `set_fused_op_backend`，例如全模型强制走 `native` 来排查数值问题；
-- **按 kernel 后端排优先级**：取 `priority` 里第一个本算子实现了、在 `capabilities` 里声明过、平台满足要求的后端，还可以用 `backend_eligible` 按每次调用的形状和数据类型再筛；
-- **trace**：`enable_fused_op_trace` 打开后，每次调用记一条「哪个算子、走了哪条路径、张量的形状和数据类型」。
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：SGLang v0.5.18 里 RMSNorm 的一次调用：外层 BaseFusedOp.forward 的六步与 forward_cuda 方法体里的 if
+flowchart LR
+    subgraph OUT["外层：BaseFusedOp.forward，trace 记得到"]
+        direction TB
+        O1["① 调用时传了 backend=X：用 X"]
+        O2["② 全局强制了 backend：用它"]
+        O3["③ 树外平台插件：用插件注册的 forward"]
+        O4["④ priority 里第一个声明过 capabilities 的后端"]
+        O5["<b>⑤ 平台方法：CUDA 上是 forward_cuda</b><br/>• RMSNorm 没声明 capabilities，落在这一步<br/>• trace 记一条：cuda"]
+        O6["⑥ forward_native"]
+        O1 -- "没有" --> O2
+        O2 -- "没有" --> O3
+        O3 -- "不是" --> O4
+        O4 -- "没有" --> O5
+        O5 -- "没有平台方法时" --> O6
+    end
+    subgraph IN["内层：forward_cuda 方法体（节选），trace 记不到"]
+        direction TB
+        I1{"variance_size_override 不为空"}
+        I2{"批不变模式"}
+        I3{"带 residual"}
+        F1["forward_native"]
+        F2["rms_norm_batch_invariant"]
+        F3["sgl_kernel 的 fused_add_rmsnorm"]
+        F4["sgl_kernel 的 rmsnorm"]
+        I1 -- "是" --> F1
+        I1 -- "否" --> I2
+        I2 -- "是" --> F2
+        I2 -- "否" --> I3
+        I3 -- "是" --> F3
+        I3 -- "否" --> F4
+    end
+    OUT -- "⑤ 选中 forward_cuda" --> IN
+    classDef hit fill:#fff3e0,stroke:#b45309
+    class O5 hit
+```
 
-这几样都没选中时，才轮到按平台分的方法。`RMSNorm` 在 CUDA 上落到的就是这一步，它的 `forward_cuda` 仍是按平台分方法的形态：
+**说明**：
 
-- `forward_cuda` 里用一串 `if` 按参数挑：`variance_size_override` 不为空，走 `forward_native`；批不变模式，走 `rms_norm_batch_invariant`；带残差，走 `sgl_kernel` 的 `fused_add_rmsnorm`；其余走 `sgl_kernel` 的 `rmsnorm`；
+- **外层的六步**（左）：① 是单次调用的显式指定；② 是环境变量 `SGLANG_FORCE_FUSED_OP_BACKEND` 或 `set_fused_op_backend`，例如全模型强制走 `native` 来排查数值问题，某个算子没实现被强制的 backend 时警告一次、接着往下走；③ 只在树外（out-of-tree）平台插件上生效；④ 取 `priority` 里第一个本算子实现了、在 `capabilities` 里声明过、平台满足要求的后端。③ 到 ⑥ 的结果在进程第一次调用时算好、缓存起来；算子重写了 `backend_eligible` 时，④ 改成每次调用按形状和数据类型再筛；
+- **trace**：`enable_fused_op_trace` 打开后，每次调用记一条「哪个算子、走了哪条路径、张量的形状和数据类型」。走到 ⑤ 的调用，路径记的是平台名 `cuda`；
+- **`RMSNorm` 在 CUDA 上落到 ⑤**：它没有在 `capabilities` 里声明任何后端，④ 选不出东西。它的 `forward_cuda` 仍是按平台分方法的形态，右边是方法体里那串 `if`（节选，省略了 FP8 量化融合等分支）：`variance_size_override` 不为空，走 `forward_native`；批不变模式，走 `rms_norm_batch_invariant`；带残差，走 `sgl_kernel` 的 `fused_add_rmsnorm`；其余走 `sgl_kernel` 的 `rmsnorm`；
 - ROCm 上没开 AITER 时，同一个文件直接 `from vllm._custom_ops import fused_add_rms_norm, rms_norm`，用的就是 vLLM 的 `torch.ops._C.rms_norm`；
 - 外层开 `torch.compile` 时，`enter_torch_compile` 把整个算子切到 `forward_native`，让编译器看到原语。
 
-ROCm 那一条说明 PyTorch 算子这一层确实与引擎无关：同一个 `_C::rms_norm`，vLLM 和 SGLang 都在调。按平台分方法的写法能跑，问题出在方法体里：
+ROCm 那一条说明 PyTorch 算子这一层确实与引擎无关：同一个 `_C::rms_norm`，vLLM 和 SGLang 都在调。按平台分方法的写法能跑，问题出在图的右半边：
 
 - **方法体里的 `if` 在外层的选择机制之下**：外层能强制换 backend、能记下走了 `cuda` 这条路径，但 `forward_cuda` 里面这一次用了 `sgl_kernel` 的 `rmsnorm` 还是 `forward_native`，由 `if` 决定，从外面既配不了也看不到；CI 也只覆盖碰巧走到的分支；
 - **「对」的定义不在算子里**：`forward_native` 是现成的基准，但允许差多少没有和算子写在一起，由各个测试自己给。
@@ -481,10 +636,44 @@ SGLang 外层的 backend 选择和后面要讲的 vLLM IR provider 表也不在�
 
 ### 3. 编译器的两个要求
 
-开编译时，编译器对一个算子有两个相反的要求：
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：同一个 RMSNorm 挂在三种键上：Dynamo 的图、AOTAutograd 之后的图、编译器能做什么
+flowchart LR
+    subgraph IM["挂在 CompositeImplicitAutograd"]
+        direction TB
+        IM1["<b>Dynamo 的 FX 图</b><br/>• 一个 rms_norm 节点"]
+        IM2["<b>AOTAutograd 之后</b><br/>• pow → mean → add → rsqrt → mul"]
+        IM3["<b>对编译器</b><br/>• 能融合：原语都看得见<br/>• 不能整体替换：节点没了"]
+        IM1 -- "展开函数体" --> IM2
+        IM2 --> IM3
+    end
+    subgraph EX["挂在 CompositeExplicitAutograd"]
+        direction TB
+        EX1["<b>Dynamo 的 FX 图</b><br/>• 一个 rms_norm 节点"]
+        EX2["<b>AOTAutograd 之后</b><br/>• 仍是一个 rms_norm 节点"]
+        EX3["<b>对编译器</b><br/>• 能整体替换：节点还在<br/>• 要融合：先由 pass 换成原语"]
+        EX1 -- "保留" --> EX2
+        EX2 --> EX3
+    end
+    subgraph CU["挂在 CUDA 后端键：_C::rms_norm"]
+        direction TB
+        CU1["<b>Dynamo 的 FX 图</b><br/>• 一个 rms_norm 节点"]
+        CU2["<b>AOTAutograd 之后</b><br/>• 仍是一个节点，里面看不见"]
+        CU3["<b>对编译器</b><br/>• 能整体替换：节点还在<br/>• 不能融合：里面是 kernel"]
+        CU1 -- "保留" --> CU2
+        CU2 --> CU3
+    end
+    IM ~~~ EX
+    EX ~~~ CU
+```
 
-1. **要一个能拆开的版本**。Inductor 能把相邻的逐元素运算融合成一个 kernel，前提是看得到原语。`_C::rms_norm` 挂在 `CUDA` 键上，在图里是一个看不进去的节点，融合不了；
-2. **要一个能整体替换的节点**。vLLM 的融合 pass 按模式匹配，比如「RMSNorm 后面跟一个 FP8 量化」整体换成一个手写的融合 kernel。图里要留一个代表整个 RMSNorm 的节点，pass 才能每个算子只写一个匹配模式；如果选用 `CompositeImplicitAutograd`，到 AOTAutograd 处理之后就找不到这个节点了。
+图里是同一个 RMSNorm 的实现挂在三种键上时，编译经过的两张图。上一章第 3 节在 PyTorch 2.14.0 CPU 上做过这个实验（后端键用的是 `CPU`）：Dynamo 交给后端的 FX 图里三种都只有一个节点，差别出在 AOTAutograd，只有挂在 `CompositeImplicitAutograd` 上的被展开成原语。开编译时，编译器对一个算子有两个相反的要求，三列各满足一部分：
+
+1. **要一个能拆开的版本**（左列做到）。Inductor 能把相邻的逐元素运算融合成一个 kernel，前提是看得到原语。`_C::rms_norm` 挂在 `CUDA` 键上（右列），在图里是一个看不进去的节点，融合不了；
+2. **要一个能整体替换的节点**（中、右两列做到）。vLLM 的融合 pass 按模式匹配，比如「RMSNorm 后面跟一个 FP8 量化」整体换成一个手写的融合 kernel。图里要留一个代表整个 RMSNorm 的节点，pass 才能每个算子只写一个匹配模式；如果选用 `CompositeImplicitAutograd`（左列），到 AOTAutograd 处理之后就找不到这个节点了。
+
+中列两样都能做到：节点一直保留到 vLLM 自己的 pass，由 pass 换成选中的实现；选中的是原语写的版本时，Inductor 照样能融合。下一节的 IR 算子挂的就是这个键。
 
 开不开编译，结果还要一致：两种运行方式要用同一份语义、同一套选择规则，差别只能是舍入级别的。
 
@@ -549,6 +738,37 @@ Table: 开发 rms_norm 要交出的四样东西（vLLM v0.28.0）
 
 ### 1. 参考实现就是语义
 
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：rms_norm 参考实现的数据流：在哪一步换数据类型、两个参数怎样改变走向
+flowchart TB
+    X["<b>输入 x</b><br/>• bf16 #91;4, 4096#93;，记下 orig_dtype = bf16"]
+    F["<b>x.to(torch.float32)</b><br/>• 之后的规约和缩放都在 fp32 里"]
+    V{"variance_size 为空吗"}
+    VA["<b>整行求平方均值</b><br/>• 4096 个数"]
+    VB["<b>只用前 variance_size 个求平方均值</b><br/>• x#91;..., :variance_size#93;"]
+    R["<b>缩放整行</b><br/>• x = x × rsqrt(平方均值 + epsilon)<br/>• 4096 个数都乘"]
+    W{"weight 为空吗"}
+    WA["<b>x.to(weight.dtype) × weight</b><br/>• weight 是 bf16 时：先舍入成 bf16，再做 bf16 乘法"]
+    O["<b>x.to(orig_dtype)</b><br/>• 输出 bf16 #91;4, 4096#93;"]
+    X --> F
+    F --> V
+    V -- "是" --> VA
+    V -- "否" --> VB
+    VA --> R
+    VB --> R
+    R --> W
+    W -- "否" --> WA
+    W -- "是" --> O
+    WA --> O
+    classDef bf fill:#fff3e0,stroke:#b45309
+    classDef f32 fill:#e8f5e9,stroke:#2e7d32
+    class X,WA,O bf
+    class F,VA,VB,R f32
+```
+
+图里是 vLLM 给 `rms_norm` 写的参考实现的数据流，绿色的步骤在 fp32 里算，橙色的是 bf16。源码就是下面这个函数：
+
 ```python title="vllm/ir/ops/layernorm.py：rms_norm 的契约（v0.28.0，节选）"
 @register_op
 def rms_norm(
@@ -601,7 +821,26 @@ GPU 上的 kernel 不是逐个累加，而是分组求和再汇总，误差没�
 
 ### 2. 按数据类型的容忍度
 
-第二章第 4 节用 bf16 的 atol 1e-3、rtol 1.6e-2 判断了两种写法。各数据类型的值写在 `vllm/ir/tolerances.py` 里，每一行的注释都写了数值从哪来：
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：rms_norm.get_tolerance(dtype) 先查算子自己的覆盖，再查默认表
+flowchart TB
+    Q["<b>rms_norm.get_tolerance(dtype)</b><br/>• 测试比对前，按输出的 dtype 取 atol、rtol"]
+    OV{"dtype 在 _tolerance_overrides 里吗"}
+    DF{"dtype 在 DEFAULT_TOLERANCES 里吗"}
+    A1["<b>用算子自己的覆盖值</b><br/>• rms_norm 只覆盖了 float16：atol 1e-2、rtol 2e-3"]
+    A2["<b>用 tolerances.py 的默认值</b><br/>• bfloat16：atol 1e-3、rtol 1.6e-2"]
+    E["<b>ValueError</b><br/>• 提示用 override_tolerance 或补进默认表"]
+    Q --> OV
+    OV -- "在" --> A1
+    OV -- "不在" --> DF
+    DF -- "在" --> A2
+    DF -- "不在" --> E
+```
+
+图里是测试取容忍度的顺序：先查这个算子自己放宽过的，没有再查全局的默认表，两处都没有就报错，不会悄悄用一个兜底值。`rms_norm` 的 bf16 输出不在覆盖里，用默认值，就是第二章第 4 节判断两种写法时的 atol 1e-3、rtol 1.6e-2；fp16 输出用覆盖值。
+
+默认表在 `vllm/ir/tolerances.py` 里，每一行的注释都写了数值从哪来：
 
 | dtype | 尾数位 | atol | rtol | 数值来源（源码注释） |
 |---|---:|---:|---:|---|
@@ -616,7 +855,7 @@ GPU 上的 kernel 不是逐个累加，而是分组求和再汇总，误差没�
 
 Table: vLLM IR 算子的默认容忍度（v0.28.0 tolerances.py）
 
-`rms_norm` 在默认值之上把 float16 放宽到 atol 1e-2、rtol 2e-3（上一节代码的最后一行）。源码注释写了理由：规约（求均值）在 32768×16384 这样的大形状上累积舍入误差，几百万个元素里会有少数几个超出默认容忍度。**放宽容忍度是契约的一部分，要写在契约文件里、写明原因**，而不是在某个测试里悄悄改一个阈值。
+`rms_norm` 在默认值之上把 float16 放宽到 atol 1e-2、rtol 2e-3（上一节代码的最后一行），这一条就是图里的覆盖值。源码注释写了理由：规约（求均值）在 32768×16384 这样的大形状上累积舍入误差，几百万个元素里会有少数几个超出默认容忍度。**放宽容忍度是契约的一部分，要写在契约文件里、写明原因**，而不是在某个测试里悄悄改一个阈值。
 
 ### 3. `@register_op` 做的四件事
 
@@ -762,7 +1001,23 @@ maybe_inplace：
 
 ### 6. 输入生成器
 
-参考实现文件里还注册了一个输入生成器：
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：输入生成器造出的一组参数，原样交给每个 provider
+flowchart TB
+    G["<b>rms_norm.generate_inputs</b><br/>• num_tokens = 4，hidden_size = 4096，dtype = bf16"]
+    A["<b>一组参数</b><br/>• x = randn(4, 4096)：bf16，32 KiB<br/>• weight = randn(4096)：bf16，有正有负<br/>• epsilon = 1e-5"]
+    N["<b>native</b><br/>• 算出参考输出"]
+    P["<b>其他 provider</b><br/>• vllm_c、oink、aiter 各算一份"]
+    C["<b>逐元素比</b><br/>• 容忍度按本章第 2 节取"]
+    G --> A
+    A --> N
+    A --> P
+    N --> C
+    P --> C
+```
+
+图里是测试怎样用它：给定 token 数、隐藏维度和数据类型，生成器造出一组参数，同一组参数交给参考实现和每个 provider，再逐元素比。生成器注册在参考实现的同一个文件里：
 
 ```python title="vllm/ir/ops/layernorm.py：rms_norm 的输入生成器（v0.28.0）"
 @rms_norm.register_input_generator
@@ -786,7 +1041,32 @@ def _rms_norm_input_generator(
 
 ### 1. 一个 provider 的写法：`vllm_c`
 
-`vllm_c` 的注册是最典型的写法：
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：一次 ir.ops.rms_norm 调用经过 vllm_c 走到 kernel（x 为 [4, 4096] bf16）
+flowchart TB
+    C["<b>模型层调用</b><br/>• ir.ops.rms_norm(x, weight, 1e-5, None)"]
+    S["<b>选择</b><br/>• supported：H100 上为真<br/>• supports_args：接受这组参数<br/>• 没有 variance_size，weight 也是 bf16"]
+    subgraph PY["vllm/kernels/vllm_c.py：Python provider"]
+        direction TB
+        E["<b>分配输出</b><br/>• output = torch.empty(x.shape)：bf16，32 KiB"]
+        T["<b>调用 PyTorch 算子</b><br/>• torch.ops._C.rms_norm(output, x, weight, 1e-5)"]
+        E --> T
+    end
+    subgraph CPP["第三章的 PyTorch 算子 _C::rms_norm"]
+        direction TB
+        D["<b>Dispatcher</b><br/>• CUDA 格：C++ 函数 rms_norm"]
+        K["<b>rms_norm_kernel</b><br/>• 4 个线程块，结果写进 output"]
+        D --> K
+    end
+    R["<b>返回 output</b><br/>• 从外面看是函数式的"]
+    C --> S
+    S -- "选中 vllm_c" --> PY
+    PY --> CPP
+    CPP --> R
+```
+
+图里是一次调用的全程，中间两层就是这一节要写的东西：上面一层是 Python 写的 provider，下面一层是第三章那个 PyTorch 算子。`vllm_c` 的注册是最典型的写法：
 
 ```python title="vllm/kernels/vllm_c.py：把 C++ kernel 注册成 rms_norm 的一个 provider（v0.28.0，节选）"
 GPGPU_DEVICE = CUDA_ALIKE or current_platform.is_xpu()
@@ -813,8 +1093,8 @@ def rms_norm(
 
 **说明**：
 
-- [`supports_args`](#sa) 是一个和参考实现签名完全相同的函数，返回这组参数能不能用这个实现：C++ kernel 不支持 `variance_size`，也要求权重和输入同一种数据类型；
-- [函数体](#glue)就是第五章第 4 节说的胶水：先按函数式契约分配输出，再按 C++ 算子的「调用者管内存」约定把它传进去；
+- [`supports_args`](#sa) 是一个和参考实现签名完全相同的函数，返回这组参数能不能用这个实现：C++ kernel 不支持 `variance_size`，也要求权重和输入同一种数据类型。图里「选择」那一步求的就是它；
+- [函数体](#glue)就是第五章第 4 节说的胶水，图里的 Python provider 那一层：先按函数式契约分配输出，再按 C++ 算子的「调用者管内存」约定把它传进去；
 - 函数签名照抄参考实现，连 `variance_size: int | None = None` 这个它根本不支持的参数也照抄。原因在本章第 4 节。
 
 一个手写 kernel 的 provider 由三层文件组成，上面这段是最外面一层：
@@ -867,7 +1147,30 @@ Table: 三种调用在 H100 上各被哪些 provider 接受
 
 ### 3. `supported` 与 `supports_args` 为什么分开
 
-两道检查都是「能不能用」，分开写是因为它们的求值时机和代价不同：
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：H100 上 supported 与 supports_args 各在什么时候求值，以及上一节三种调用的结果
+flowchart TB
+    subgraph T1["启动时：一次"]
+        direction TB
+        P1["<b>四个 provider 的 supported</b><br/>• native：真<br/>• vllm_c：真，CUDA 平台<br/>• oink：假，compute capability 9.0<br/>• aiter：假，没装 AITER"]
+        P0["<b>优先级名单</b><br/>• 平台默认，或部署者用 --ir-op-priority 指定"]
+        P2["<b>装表</b><br/>• 名单里 supported 为假的去掉<br/>• 结果：vllm_c, native"]
+        P1 --> P2
+        P0 --> P2
+    end
+    subgraph T2["每次调用：按表的顺序求 supports_args"]
+        direction TB
+        C1["<b>调用一：weight 是 bf16</b><br/>• vllm_c 接受 → 用 vllm_c"]
+        C2["<b>调用二：weight 是 fp32</b><br/>• vllm_c 拒绝 → native 接受 → 用 native"]
+        C3["<b>调用三：variance_size=4</b><br/>• vllm_c 拒绝 → native 接受 → 用 native"]
+        C1 ~~~ C2
+        C2 ~~~ C3
+    end
+    T1 -- "表定下来以后" --> T2
+```
+
+两道检查都是「能不能用」，分开写是因为它们的求值时机和代价不同，图的上下两部分：
 
 - `supported` 回答平台问题：这块硬件、这个库在不在。进程启动后不会变，注册时算一次，装表时就把不支持的过滤掉；
 - `supports_args` 回答参数问题：这组张量的数据类型、形状、步长行不行。每次选择都要求值，所以要写得很便宜。
@@ -891,7 +1194,30 @@ Table: 一个启用条件该写在 supported、supports_args 还是优先级表
 
 ### 4. 注册时的检查
 
-`register_impl` 构造一个 `IrOpImpl`，构造函数在注册时就做完下面这些检查，任何一项不满足都当场抛异常：
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：register_impl 构造 IrOpImpl 时的检查，以签名多了 block_size 的 my_kernel 为例
+flowchart TB
+    R["<b>import 注册 my_kernel 的模块</b><br/>• register_impl 构造 IrOpImpl"]
+    K1["<b>① provider 名</b><br/>• 没被注册过，不是保留名"]
+    K2["<b>② schema</b><br/>• infer_schema(impl_fn) 与参考实现的逐字相同"]
+    K3["<b>③ 到 ⑤ supports_args 的签名</b><br/>• 没有只能按关键字传的参数<br/>• 参数个数与参考实现相同<br/>• 参数名、默认值逐个对应<br/>• 没传 supports_args 时整块跳过"]
+    OK["<b>登记进 impls</b><br/>• 之后才轮到装表、选择"]
+    E1["<b>AssertionError</b>"]
+    E2["<b>ValueError</b><br/>• my_kernel 停在这里：末尾多了 SymInt block_size=256<br/>• 报错里两份 schema 并排打印"]
+    E3["<b>ValueError</b>"]
+    R --> K1
+    K1 -- "通过" --> K2
+    K2 -- "通过" --> K3
+    K3 -- "通过" --> OK
+    K1 -- "不通过" --> E1
+    K2 -- "不通过" --> E2
+    K3 -- "不通过" --> E3
+    classDef err fill:#ffebee,stroke:#c62828
+    class E1,E2,E3 err
+```
+
+`register_impl` 构造一个 `IrOpImpl`，构造函数在注册时就按图里的顺序做完下面这些检查，任何一项不满足都当场抛异常，进程在加载模型之前就退出：
 
 1. 同一个 provider 名不能注册两次，也不能用保留的名字；
 2. 实现函数用 `infer_schema` 推出的 schema，必须和参考实现的逐字相同。源码注释说这一项「管住了名字、类型和默认值」；
@@ -899,7 +1225,7 @@ Table: 一个启用条件该写在 supported、supports_args 还是优先级表
 4. `supports_args` 的参数个数必须和参考实现相同；
 5. `supports_args` 每个参数的名字和默认值必须和参考实现一一对应。源码注释给的理由是：签名一致，热路径上的分发就可以直接把参数原样转发，不用做任何适配。
 
-第 2 项回答了本文的第二个核心问题。假设有人给 `rms_norm` 写了一个新 provider，签名多了一个调参用的 `block_size: int = 256`：
+第 2 项回答了本文的第二个核心问题。图里的 `my_kernel` 是这样一个新 provider，签名多了一个调参用的 `block_size: int = 256`：
 
 ```python title="一个签名多了参数的 provider（示意）"
 @ir.ops.rms_norm.register_impl("my_kernel", supported=True)
@@ -938,7 +1264,32 @@ my_kernel：
 
 ### 5. 原地实现怎样保持函数式语义
 
-第五章第 5 节说过，`fused_add_rms_norm` 的 `vllm_c` provider 注册时带了 `inplace=True`，它会原地改写 `x` 和 `x_residual`。可默认重载的契约是函数式的，编译器假定调用后输入不变。`IrOpImpl.func_impl_fn` 处理这个矛盾：
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：fused_add_rms_norm 的两个重载调用原地实现 vllm_c 时，输入有没有被改写（第五章第 5 节的小例子）
+flowchart LR
+    subgraph DF["默认重载：经过 func_impl_fn"]
+        direction TB
+        A1["<b>调用</b><br/>• x = #91;0, 1, 2, 3#93;，x_residual = #91;1, 1, 1, 1#93;"]
+        A2["<b>clone 激活参数</b><br/>• activation_indices：第 0、1 个<br/>• 得到副本 x′、x_residual′"]
+        A3["<b>impl_fn 在副本上原地写</b><br/>• x′ = 对 #91;1, 2, 3, 4#93; 归一化的结果<br/>• x_residual′ = #91;1, 2, 3, 4#93;"]
+        A4["<b>返回 x′、x_residual′</b><br/>• x、x_residual 原值未动"]
+        A1 --> A2
+        A2 --> A3
+        A3 --> A4
+    end
+    subgraph MI["maybe_inplace：直接调用 impl_fn"]
+        direction TB
+        B1["<b>调用</b><br/>• x = #91;0, 1, 2, 3#93;，x_residual = #91;1, 1, 1, 1#93;"]
+        B3["<b>impl_fn 在原张量上写</b><br/>• x = 对 #91;1, 2, 3, 4#93; 归一化的结果<br/>• x_residual = #91;1, 2, 3, 4#93;"]
+        B4["<b>返回 x、x_residual 本身</b><br/>• 原值没了，调用者承诺不再用"]
+        B1 --> B3
+        B3 --> B4
+    end
+    DF ~~~ MI
+```
+
+第五章第 5 节说过，`fused_add_rms_norm` 的 `vllm_c` provider 注册时带了 `inplace=True`，它会原地改写 `x` 和 `x_residual`。可默认重载的契约是函数式的，编译器假定调用后输入不变。`IrOpImpl.func_impl_fn` 处理这个矛盾，图的左边就是它做的事：
 
 ```python title="vllm/ir/op.py：IrOpImpl.func_impl_fn（v0.28.0，节选）"
 def func_impl_fn(self, *args, **kwargs) -> Any:
@@ -966,7 +1317,34 @@ def func_impl_fn(self, *args, **kwargs) -> Any:
 
 ### 6. 一个新 provider 依次经过的四关
 
-一个新 provider 从写完到被线上用到，按时间先后过四关：
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：一个新 provider 从写完到被用上依次经过的四关，每关不过时的表现
+flowchart TB
+    G1["<b>① 注册</b><br/>• import 时，IrOpImpl.__init__<br/>• 查名字、schema、supports_args 的签名"]
+    G2["<b>② 装表</b><br/>• worker 启动时，_filter_priority_impls<br/>• 查 supported"]
+    G3["<b>③ 选择</b><br/>• 不开编译每次调用、开编译每个节点一次<br/>• IrOp.dispatch 求 supports_args"]
+    G4["<b>④ 测试</b><br/>• CI 里的 test_impls<br/>• 与 native 比对等四项"]
+    U["<b>被用上</b>"]
+    F1["<b>抛异常</b><br/>• AssertionError 或 ValueError<br/>• 进程在加载模型前退出"]
+    F2["<b>不报错，从表里去掉</b>"]
+    F3["<b>不报错，轮到表里的下一个</b><br/>• 不开编译时记一条 debug 日志"]
+    F4["<b>用例失败</b>"]
+    G1 -- "通过" --> G2
+    G2 -- "通过" --> G3
+    G3 -- "通过" --> G4
+    G4 -- "通过" --> U
+    G1 -- "不过" --> F1
+    G2 -- "不过" --> F2
+    G3 -- "不过" --> F3
+    G4 -- "不过" --> F4
+    classDef err fill:#ffebee,stroke:#c62828
+    classDef fb fill:#eceff1,stroke:#607d8b
+    class F1,F4 err
+    class F2,F3 fb
+```
+
+一个新 provider 从写完到被线上用到，按时间先后过图里的四关。红色的两关不过会报错，灰色的两关不过不报错，只是这个 provider 没被用上。逐关的细节：
 
 | 关 | 发生在 | 检查什么 | 不过时的表现 |
 |---|---|---|---|
@@ -1073,7 +1451,28 @@ bf16 numerical check: PASS
 variance_size=4: native
 ```
 
-只把签名里的 `epsilon` 改成 `eps` 再跑：导入时报 `ValueError`，两份 schema 分别出现 `float eps` 和 `float epsilon`。恢复签名、改成 `supported=False` 再跑：第一行变成 `priority: ['native']`。前者没注册成功，后者注册了但没装进表，和参数不合用时的回退是三回事。
+只把签名里的 `epsilon` 改成 `eps` 再跑：导入时报 `ValueError`，两份 schema 分别出现 `float eps` 和 `float epsilon`。恢复签名、改成 `supported=False` 再跑：第一行变成 `priority: ['native']`。连同脚本最后那次带 `variance_size=4` 的调用，三种情况各停在一关：
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：CPU 练习里的三种情况分别停在四关中的哪一关
+flowchart LR
+    M1["<b>签名里 epsilon 改成 eps</b>"]
+    M2["<b>注册时 supported=False</b>"]
+    M3["<b>调用时传 variance_size=4</b>"]
+    G1["<b>① 注册</b><br/>• import 时 ValueError<br/>• 两份 schema：float eps 对 float epsilon"]
+    G2["<b>② 装表</b><br/>• 不报错，priority 变成 #91;'native'#93;"]
+    G3["<b>③ 选择</b><br/>• 不报错，dispatch 选中 native"]
+    M1 -- "停在" --> G1
+    M2 -- "停在" --> G2
+    M3 -- "回退在" --> G3
+    classDef err fill:#ffebee,stroke:#c62828
+    classDef fb fill:#eceff1,stroke:#607d8b
+    class G1 err
+    class G2,G3 fb
+```
+
+第一种没注册成功，第二种注册了但没装进表，第三种装进了表、只是这组参数不合用，是三回事。
 
 **再在 GPU 上跑集成测试。** 在装好 vLLM v0.28.0 对应开发依赖的 GPU 环境中，把 provider 放进 `vllm/kernels/fp32_mul.py`，在 `vllm/kernels/__init__.py` 中导入它，再执行 `pytest tests/kernels/ir/test_layernorm.py -k fp32_mul`。它会把 `supported=True` 的新 provider 纳入 [`test_impls` 的矩阵](#1-test_impls-做的四项比对)。这个测试类在普通 CPU 平台上会跳过，跳过不算通过。若还要运行不带 `-k` 的整个文件，先把新名字加入 `test_rms_norm_registration` 的预期字典与 `test_torch_opcheck` 的 provider 名单。
 
@@ -1115,19 +1514,67 @@ flowchart TB
 
 ### 2. `native` 的用例与 `opcheck`
 
-`native` 不进 `test_impls`，它是比对的基准。它自己的性质由 `test_native_semantics` 检查：输出的形状、数据类型、设备与输入一致，输入放大 2 倍输出不变，除掉 `weight` 后每行的平方均值接近 1，`weight` 为空等于全 1。
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：test_impls 之外的两个用例：native 自己的性质与经分发的 opcheck
+flowchart LR
+    subgraph NS["test_native_semantics：基准自己对不对"]
+        direction TB
+        N0["<b>输入</b><br/>• generate_inputs(num_tokens=4, hidden_size=8)"]
+        N1["<b>四条性质</b><br/>• 形状、数据类型、设备与输入一致<br/>• x 放大 2 倍，输出不变<br/>• 除掉 weight 后每行平方均值接近 1<br/>• weight 为空等于全 1"]
+        N0 --> N1
+    end
+    subgraph OC["test_torch_opcheck：与编译器的接口"]
+        direction TB
+        O0["<b>provider 名单，写在测试里</b><br/>• vllm_c、aiter、native<br/>• supported 为假的跳过：H100 上跳过 aiter"]
+        O1["<b>set_priority(#91;provider, native#93;)</b>"]
+        O2["<b>opcheck(torch.ops.vllm_ir.rms_norm, args)</b><br/>• 经分发调用到这个 provider"]
+        O0 --> O1
+        O1 --> O2
+    end
+    NS ~~~ OC
+```
 
-`test_torch_opcheck` 是另一个独立的用例：对 `vllm_c`、`aiter`、`native` 三个 provider（平台不支持的跳过）各把优先级设成 `[provider, native]`，经分发对 `torch.ops.vllm_ir.rms_norm` 跑第三章第 6 节的 `torch.library.opcheck`。这三个名字是写在测试里的，新 provider 要自己加进去。这一项保护的是与编译器的接口：Fake 实现推出的形状和真实输出对不上，编译后的图就会出错。
+`native` 不进 `test_impls`，它是比对的基准，图的左边是它自己的用例。它自己的性质由 `test_native_semantics` 检查：输出的形状、数据类型、设备与输入一致，输入放大 2 倍输出不变，除掉 `weight` 后每行的平方均值接近 1，`weight` 为空等于全 1。
+
+图的右边 `test_torch_opcheck` 是另一个独立的用例：对 `vllm_c`、`aiter`、`native` 三个 provider（平台不支持的跳过）各把优先级设成 `[provider, native]`，经分发对 `torch.ops.vllm_ir.rms_norm` 跑第三章第 6 节的 `torch.library.opcheck`。这三个名字是写在测试里的，新 provider 要自己加进去。这一项保护的是与编译器的接口：Fake 实现推出的形状和真实输出对不上，编译后的图就会出错。
 
 ### 3. 三类检查各挡一种错
 
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：几种实现错误分别被哪一项检查挡住
+flowchart LR
+    E1["<b>kernel 在 bf16 里累加平方和</b>"]
+    E2["<b>分发层没有原样转发参数</b>"]
+    E3["<b>supports_args 漏了 variance_size</b>"]
+    E4["<b>weight 为 None 时漏了分支</b>"]
+    E5["<b>Fake 推出的元数据和真实输出对不上</b>"]
+    C1["<b>① 和参考实现比</b><br/>• 差值超出容忍度"]
+    C2["<b>② 经过分发和直接调用比</b><br/>• 两次结果不是逐位相同"]
+    C3["<b>③ 不支持的参数被拒绝</b><br/>• supports_args 对 variance_size=4 返回了真"]
+    C4["<b>④ weight 为空等于全 1</b><br/>• 两次结果超出容忍度"]
+    C5["<b>opcheck 的 test_faketensor</b>"]
+    E1 --> C1
+    E2 --> C2
+    E3 --> C3
+    E4 --> C4
+    E5 --> C5
+    classDef num fill:#e8f5e9,stroke:#2e7d32
+    classDef cap fill:#fff3e0,stroke:#b45309
+    classDef comp fill:#e3f2fd,stroke:#1565c0
+    class C1,C4 num
+    class C2,C3 cap
+    class C5 comp
+```
+
 **一个新 provider 只要注册上、`supported` 为真，测试矩阵中它接受的组合就自动进入这四项比对**；矩阵以外的参数仍需另写用例。
 
-三类检查各挡一种错：
+图里左边是写 provider 时容易犯的错，右边是挡住它的那一项，按颜色分成三类：
 
-- 数值比对（①、④）挡算错；
-- 分发与拒绝的断言（②、③）分别检查分发结果与直接调用是否一致，以及能力声明是否拒绝了不支持的参数；
-- `opcheck` 挡编译期推出的形状、类型与真实输出不一致。
+- 数值比对（①、④，绿色）挡算错，第五章第 1 节那种 bf16 累加就会在 ① 露出来；
+- 分发与拒绝的断言（②、③，橙色）分别检查分发结果与直接调用是否一致，以及能力声明是否拒绝了不支持的参数；
+- `opcheck`（蓝色）挡编译期推出的形状、类型与真实输出不一致。
 
 在装了 vLLM 开发环境的 GPU 机器上，这个文件的全部用例用一条命令运行：
 
@@ -1139,7 +1586,31 @@ pytest tests/kernels/ir/test_layernorm.py
 
 ### 1. 两层各交出什么
 
-同一个 `rms_norm`，两层各交出的东西放在一起：
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：同一个 rms_norm 的两层：vLLM IR 算子的 vllm_c 落到下层的 PyTorch 算子
+flowchart TB
+    subgraph IR["vLLM IR 算子 rms_norm：vLLM 自己加的一层（第五到七章）"]
+        I1["<b>契约</b><br/>• 参考实现就是语义<br/>• 容忍度按数据类型<br/>• schema 从签名推出，函数式"]
+        I2["<b>选择</b><br/>• 优先级表 vllm_c, native<br/>• supported、supports_args"]
+        I3["<b>provider vllm_c</b><br/>• 分配输出，调用下层算子"]
+        I4["<b>测试与交付</b><br/>• test_impls 自动比对<br/>• 纯 Python，随 vLLM 发布"]
+    end
+    subgraph PT["PyTorch 算子 _C::rms_norm：各引擎通用的一层（第三章）"]
+        P1["<b>schema</b><br/>• 手写字符串<br/>• 调用者分配输出"]
+        P2["<b>Dispatcher 的 CUDA 格</b><br/>• C++ 函数 rms_norm<br/>• 启动 rms_norm_kernel"]
+        P3["<b>测试与交付</b><br/>• 数值比对与 opcheck<br/>• .so 打进 wheel"]
+    end
+    SG["<b>SGLang 的 RMSNorm</b><br/>• ROCm 上没开 AITER 时"]
+    I3 -- "torch.ops._C.rms_norm" --> P2
+    SG -. "同样调用" .-> P2
+    classDef def fill:#fff3e0,stroke:#b45309
+    classDef keep fill:#e8f5e9,stroke:#2e7d32
+    class I1,I2,I3,I4 def
+    class P1,P2,P3 keep
+```
+
+图里上层是 vLLM 自己加的 IR 算子，下层是第三章那个 PyTorch 算子；`vllm_c` 这个 provider 往下调用的就是下层的 `_C::rms_norm`，SGLang 在 ROCm 上也直接调用它。两层各交出的东西逐项放在一起：
 
 | 部分 | PyTorch 算子 `_C::rms_norm`（第三章） | vLLM IR 算子 `rms_norm`（第五到七章） |
 |---|---|---|
@@ -1164,7 +1635,30 @@ Table: 同一个 rms_norm 在 PyTorch 算子与 vLLM IR 算子两层各交出什
 
 ### 2. 训练侧的算子多交什么
 
-上面两列都是推理侧。PyTorch 自己也有 RMSNorm，它面向训练，六样东西（契约、实现、选择、与编译器的接口、测试、交付）在 PyTorch v2.14.0 里各有对应物：
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：同一个 RMSNorm 在训练与推理里：训练多一个 rstd 输出、一条求导规则、一个反向 kernel
+flowchart LR
+    subgraph TR["训练：PyTorch 的 _fused_rms_norm"]
+        direction TB
+        T1["<b>前向</b><br/>• 输出 y：#91;4, 4096#93;<br/>• 输出 rstd：每行一个 fp32，共 16 字节"]
+        T2["<b>autograd 存下来</b><br/>• input、weight、rstd"]
+        T3["<b>反向 _fused_rms_norm_backward</b><br/>• 求导规则把 rstd 作为 result1 传进来<br/>• 不用重读 x、不用再规约"]
+        T1 --> T2
+        T2 --> T3
+    end
+    subgraph IF["推理：vLLM 的 rms_norm"]
+        direction TB
+        F1["<b>前向</b><br/>• 输出 y：#91;4, 4096#93;<br/>• 只有这一个输出"]
+        F2["<b>什么都不存</b><br/>• 没有求导规则，不做反向"]
+        F1 --> F2
+    end
+    TR ~~~ IF
+```
+
+上面两层都是推理侧。PyTorch 自己也有 RMSNorm，它面向训练。图里是同一个 `[4, 4096]` 输入在两边的差别：训练的前向多交一个 `rstd`，autograd 把它存下来，留给反向用；推理的前向算完就结束。
+
+六样东西（契约、实现、选择、与编译器的接口、测试、交付）在 PyTorch v2.14.0 里各有对应物：
 
 | 组成部分 | PyTorch v2.14.0 | vLLM v0.28.0 |
 |---|---|---|
@@ -1177,7 +1671,7 @@ Table: 同一个 rms_norm 在 PyTorch 算子与 vLLM IR 算子两层各交出什
 
 Table: 六样东西在 PyTorch 与 vLLM 里的对应物
 
-两边的重心不同，看 PyTorch 自己的 RMSNorm 就清楚：
+两边的重心不同，看 PyTorch 自己的 RMSNorm 就清楚，图里 `rstd` 和反向 kernel 的出处在这两个文件里：
 
 ```yaml title="aten/src/ATen/native/native_functions.yaml 与 tools/autograd/derivatives.yaml：_fused_rms_norm（v2.14.0，节选）"
 # native_functions.yaml
@@ -1201,20 +1695,44 @@ Table: 六样东西在 PyTorch 与 vLLM 里的对应物
 **说明**：
 
 - PyTorch 的 `_fused_rms_norm` 返回**两个**张量：归一化的结果，和每一行的 `rstd`（平方均值加 epsilon 后开方的倒数）。第二个输出不是给调用者用的，是存下来留给反向 `_fused_rms_norm_backward` 用的（求导规则里的 `result1`）；
-- vLLM 的 `rms_norm` 只返回一个张量，没有求导规则，也不保存任何东西：推理不做反向；
+- vLLM 的 `rms_norm` 只返回一个张量，没有求导规则，也不保存任何东西：推理不做反向。
 
 为什么反向要 `rstd`：训练时要算损失对输入的梯度。记 $$r = 1/\sqrt{\frac{1}{n}\sum_j x_j^2 + \epsilon}$$（就是 `rstd`），$$g_i$$ 是从后面传回来的、损失对 $$y_i$$ 的梯度，对 $$y_i = x_i \, r \, w_i$$ 求导得到
 
 $$\frac{\partial L}{\partial x_i} = r \, w_i \, g_i - \frac{r^3}{n} \, x_i \sum_{j=1}^{n} w_j \, g_j \, x_j$$
 
 两项里都有 $$r$$。前向已经算过它，存下来每行只要一个 fp32，`[4, 4096]` 的输入一共 4 个数、16 字节；不存的话，反向要把 `x` 整个再读一遍（32 KiB）、再做一次规约。**这是训练侧算子契约比推理侧多出来的典型东西：为反向多交一个输出**。
-- PyTorch 的契约是几百万用户代码依赖的公共接口，每个算子要有 schema、别名标注、求导规则和标签，契约这一样最重；选择交给 DispatchKey 机械地完成，最薄。推理引擎正相反：契约多是内部接口（`torch.ops._C.*` 不对外承诺），选择最厚。
+
+PyTorch 的契约是几百万用户代码依赖的公共接口，每个算子要有 schema、别名标注、求导规则和标签，契约这一样最重；选择交给 DispatchKey 机械地完成，最薄。推理引擎正相反：契约多是内部接口（`torch.ops._C.*` 不对外承诺），选择最厚。
 
 同一个 RMSNorm，训练要多出一个输出、一条求导规则和一个反向 kernel。训练侧还要多出哪些东西，是[《训练侧算子》](/training-side-operators.html)一篇的内容；两边放在一起对照，是[《训练算子与推理算子的对比》](/training-vs-inference-operators.html)一篇的内容。
 
 ### 3. 缺一步会怎样
 
-六样东西少了任何一样，问题不会马上出现，但会在换平台、升版本、加实现的时候出现：
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：缺了哪一样，会在加实现、换平台、开编译、升版本中的哪个时候暴露
+flowchart LR
+    M1["<b>契约没有参考实现</b>"]
+    M5["<b>测试不成体系</b>"]
+    M2["<b>选择写进了实现</b>"]
+    M3["<b>选择写进了模型代码</b>"]
+    M4["<b>实现绕过编译器接口</b>"]
+    M6["<b>交付绑死版本</b>"]
+    E1["<b>加一个实现时</b><br/>• 只能和老 kernel 对拍<br/>• 阈值各写各的，误差算不算 bug 没有定论"]
+    E2["<b>换一个平台时</b><br/>• kernel 里的 if 配不了、看不到<br/>• 每个模型文件都要改"]
+    E3["<b>开编译或 CUDA Graph 时</b><br/>• 没有能融合的版本、没有 Fake 实现<br/>• 报错、断图或捕获失败"]
+    E4["<b>升 PyTorch 版本时</b><br/>• 扩展要重编、重新发布"]
+    M1 --> E1
+    M5 --> E1
+    M2 --> E2
+    M3 --> E2
+    M1 --> E3
+    M4 --> E3
+    M6 --> E4
+```
+
+六样东西少了任何一样，问题不会马上出现，但会在图右边这几个时候出现：加实现、换平台、开编译、升版本。逐项的样子和后果：
 
 | 缺了什么 | 典型样子 | 后果 |
 |---|---|---|
