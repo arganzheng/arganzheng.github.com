@@ -843,7 +843,47 @@ vLLM 的融合 pass 是一批注册给 Inductor 的图改写。改写的方式�
 
 ### 1. pass 的执行顺序：先融合，再 lowering
 
-所有 pass 由 `PostGradPassManager` 按固定顺序跑，位置在 Inductor 的 post-grad 阶段，即 AOTAutograd 已经把图拆到 ATen 原语、改写成函数式之后，Inductor 调度和生成代码之前（pre-grad 指 AOTAutograd 之前）。函数式的图里，原地修改输入的算子被包进一个叫 `auto_functionalized` 的高阶算子：它的语义是「先拷贝要改的输入，再让算子改拷贝，返回拷贝」，第六章第 2 节有缓冲区图：
+先看 vLLM 的 pass 在 `torch.compile` 整条流水线里跑在哪一段。`torch.compile(model, backend=...)` 可以换编译后端，vLLM 传进去的是自己的 `VllmBackend`；它在 Dynamo 之后接手，切图，再把每一段交给 Inductor 编译，并在 Inductor 里挂了两个钩子：
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：一次 torch.compile 的流水线，以及 vLLM 在其中插手的三处（vLLM v0.28.0、PyTorch v2.14.0）
+flowchart TB
+    PY["<b>模型的 Python 代码</b><br/>• LlamaForCausalLM.forward"]
+    DY["<b>① 前端：Dynamo</b><br/>• 追踪 Python 字节码<br/>• 得到一整个前向的 FX 图，节点是 torch 函数和 vllm_ir 算子"]
+    subgraph VB["vLLM 的编译后端 VllmBackend"]
+        direction TB
+        SP["<b>② vLLM 切图：split_graph</b><br/>• 在 splitting_ops（attention、KV 写入）处切开<br/>• 32 层切出 33 段要编译的图"]
+        subgraph IND["每一段交给 Inductor 编译（standalone_compile）"]
+            direction TB
+            PRE["<b>③ vLLM 的 pre-grad pass</b><br/>• VllmIRInplaceFunctionalizationPass<br/>• 挂在 Inductor 的 pre_grad_custom_pass 钩子上"]
+            AOT["<b>④ 中端：AOTAutograd</b><br/>• 降成 ATen 算子的图<br/>• 函数式化：原地修改包进 auto_functionalized<br/>• 推理只生成前向图"]
+            PG1["<b>⑤ Inductor 自己的 post-grad 改写</b><br/>• 删死节点、内置的模式替换等"]
+            PG2["<b>⑥ vLLM 的 PostGradPassManager</b><br/>• 挂在 post_grad_custom_post_pass 钩子上<br/>• 融合 pass，最后 VllmIRLoweringPass（下一张图）"]
+            LOW["<b>⑦ 后端：Inductor 生成代码</b><br/>• 把图降成循环级的 IR<br/>• 合并逐元素和规约，写出 Triton 源码"]
+            PRE --> AOT
+            AOT --> PG1
+            PG1 --> PG2
+            PG2 --> LOW
+        end
+        SP --> PRE
+    end
+    TR["<b>⑧ Triton 编译器</b><br/>• Triton 源码编成 GPU 机器码"]
+    PY --> DY
+    DY --> SP
+    LOW --> TR
+    classDef vllm fill:#fff3e0,stroke:#b45309
+    class SP,PRE,PG2 vllm
+```
+
+**说明**：
+
+- 橙色的三处是 vLLM 的代码，其余是 PyTorch 的。切图在 `VllmBackend.__call__` 里（`vllm/compilation/backends.py` 的 `split_graph`），作用在 Dynamo 交来的图上，还没经过 AOTAutograd；两个 pass 是通过 Inductor 的配置项挂进去的（同一文件里设置 `pre_grad_custom_pass` 和 `post_grad_custom_post_pass`），在 Inductor 内部跑；
+- 本章讲的融合 pass 都在 ⑥。名字里的 post-grad 指 AOTAutograd（求导图那一步）之后，pre-grad 指它之前；
+- ⑥ 卡在这个位置，是因为前后两头都不合适。在它之前（①、②），图里还是 Python 层面的 torch 函数，同一个计算有多种写法，模式不好写；④ 之后图已经统一成 ATen 算子，原地修改也统一包成了 `auto_functionalized`，一个模式就能认出一段计算。在它之后（⑦），Inductor 把图降成循环级的 IR，「加残差 + RMSNorm + 量化」已经拆成一圈圈循环，再也认不出来；
+- 用本章的三步举例：到 ⑥ 时，图里是一个 `vllm_ir.fused_add_rms_norm` 节点加一个静态 FP8 量化节点，`RMSNormQuantFusionPass` 认出这一对，换成 `_C.fused_add_rms_norm_static_fp8_quant`；不开这个 pass 时，`VllmIRLoweringPass` 把 IR 节点展开成原语，到 ⑦ 由 Inductor 和量化一起融成 Triton kernel。
+
+⑥ 里面各个 pass 的先后，是下面这张图。AOTAutograd 之后的图是函数式的：原地修改输入的算子被包进一个叫 `auto_functionalized` 的高阶算子，它的语义是「先拷贝要改的输入，再让算子改拷贝，返回拷贝」，第六章第 2 节有缓冲区图：
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%

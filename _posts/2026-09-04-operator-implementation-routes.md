@@ -117,6 +117,33 @@ out = out.clamp(_FP8_MIN, _FP8_MAX).to(_FP8_DTYPE)
 - eager 模式下，Python 逐个调用原语，不会把这串调用交给编译器做跨算子融合。下面按每一步单独产出中间张量估算读写量；实际 GPU kernel 启动次数和 [HBM](# "tip: High Bandwidth Memory，GPU 的显存。") 流量要另测；
 - 这条路线省的是自己写 kernel，不是目标后端对原语的支持。设备和 PyTorch 后端必须支持这组操作及所用的数据类型，例如这里最后还要能转成 FP8。对支持的后端，同一份参考实现可用作 [《一个算子从需求到交付》](/operator-from-requirement-to-delivery.html)里的 `native` provider，也可作为其他实现的对拍基准。
 
+「哪块硬件都能跑」有个前提：这块硬件上得有人先把这些原语（PyTorch 叫 ATen 算子）的 kernel 实现好。同一个 `torch.add`，在不同硬件上由不同的人提供 kernel：
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：参考实现里的原语在各种硬件上由谁提供 kernel（PyTorch v2.14.0）
+flowchart TB
+    P["<b>参考实现里的原语</b><br/>• to、add、pow、mean、rsqrt、mul、clamp"]
+    D{"张量在哪种设备上"}
+    NV["<b>NVIDIA GPU、AMD GPU</b><br/>• PyTorch 自带 kernel，挂在 CUDA 键上<br/>• ROCm 版 PyTorch 把同一份 CUDA 源码转成 HIP 编译"]
+    OT["<b>Intel GPU、Apple GPU、CPU</b><br/>• PyTorch 自带 kernel，挂在 XPU、MPS、CPU 键上<br/>• MPS 缺的算子可设 PYTORCH_ENABLE_MPS_FALLBACK=1 退回 CPU"]
+    NPU["<b>昇腾 NPU</b><br/>• 插件 torch_npu 把 kernel 挂在 PrivateUse1 键上"]
+    TPU["<b>谷歌 TPU</b><br/>• torch_xla：原语不逐个调 kernel<br/>• 先攒成 XLA 图，再整体编译"]
+    NEW["<b>一块新硬件</b><br/>• 要先把这些 ATen 算子实现一遍<br/>• 缺哪个，调到哪个就报错"]
+    P --> D
+    D --> NV
+    D --> OT
+    D --> NPU
+    D --> TPU
+    D --> NEW
+```
+
+**说明**：
+
+- PyTorch 主仓库自带 CUDA（含 ROCm）、XPU、MPS、CPU 这几家的 kernel，常用原语基本齐全，但不是每个原语在每种数据类型上都有：本例最后一步转成 FP8，就要求设备和 kernel 支持 FP8；
+- 昇腾、TPU 这类硬件由厂商的插件接入，原语有没有、快不快取决于插件；
+- 所以「参考实现哪块硬件都能跑」准确的说法是：凡是 PyTorch 后端已经支持这些原语的硬件都能跑，不用为它再写 kernel。硬件厂商怎样接入，在[《多硬件生态的形态与兼容》](/multi-hardware-ecosystems-and-compatibility.html)。
+
 `_FP8_MIN`、`_FP8_MAX` 是 ±448，`_FP8_DTYPE` 在 NVIDIA GPU 上是 `torch.float8_e4m3fn`。`group_broadcast` 把 scale 扩展成能和 `x` 逐元素相乘的形状：静态 per-tensor 的 scale 只有一个数，不用扩展；按组量化时每组一个 scale，要先沿组内方向复制。三种粒度的 scale 形状如下：
 
 ![三种 FP8 量化粒度的 scale 形状](/img/in-post/operator-implementation-routes-quant-granularity.svg)
@@ -194,11 +221,60 @@ def forward(self, x_1, residual_1, weight_1, scale_1):
 - 一种调度是一组线程处理一行，先各算一部分平方和，再在组内合并，把得到的系数交给同组线程继续算。新 `residual` 只依赖加法结果，可以在规约前写出。是否这样分线程、是否用共享内存、最终分成几个 kernel，仍由后端调度决定；
 - 图按单 kernel、不单独物化中间张量的情形记账。T = 64 时，只计主体输入输出的读写为 1.75 MiB；它不是对寄存器分配、实际读取次数或 HBM 流量的测量。
 
+「一行交给一组线程，从头做到尾」为什么可行，用上面那两行、每组两个线程走一遍：
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：每行交给一组线程时，组内要等、组间不用等（两行玩具数，每组两个线程）
+flowchart TB
+    subgraph G0["线程组 0：第一行 [1, 2, 3, 4]"]
+        direction TB
+        A1["<b>① 各算一半的平方和</b><br/>• 线程 0：1² + 2² = 5<br/>• 线程 1：3² + 4² = 25"]
+        A2["<b>② 组内合并</b><br/>• 5 + 25 = 30，均方 30 / 4 = 7.5<br/>• 系数 r = 1 / √(7.5 + ε) ≈ 0.36515"]
+        A3["<b>③ 用 r 做完本行剩下的步骤</b><br/>• 缩放、乘 weight、量化成 FP8，写回"]
+        A1 -- "等组里两个线程都算完" --> A2
+        A2 --> A3
+    end
+    subgraph G1["线程组 1：第二行 [2, 2, 2, 2]"]
+        direction TB
+        B1["<b>① 各算一半的平方和</b><br/>• 线程 0：8<br/>• 线程 1：8"]
+        B2["<b>② 组内合并</b><br/>• 16 / 4 = 4，系数 r ≈ 0.5"]
+        B3["<b>③ 用 r 做完本行剩下的步骤</b>"]
+        B1 -- "等组里两个线程都算完" --> B2
+        B2 --> B3
+    end
+    G0 ~~~ G1
+```
+
+**说明**：
+
+- 唯一要「等」的地方是 ②：一行的系数要等这一行所有的平方都加完。这个等待只发生在一组线程内部，GPU 上一组线程（一个线程块）可以在共享内存里交换部分和、原地同步，不用经过 HBM；
+- 两组之间没有箭头：第一行的系数只看第一行，第二行改成什么都不影响它。所以 4 行、64 行可以同时交给 4 组、64 组线程，各自从加残差一路做到写回 FP8，中间结果都留在寄存器和共享内存里，这就是「融成一个 kernel」；
+- 反过来，假设某一步要对整个张量求均值（比如按全张量统计一个量化 scale），每一组都得等所有组的部分和汇总完才能往下走。GPU 上不同线程块之间没有便宜的同步办法，常见做法是在这里切成两个 kernel：第一个算完写回 HBM，第二个再读出来接着算。本例用的是预先定好的静态 scale，没有这种全局依赖。
+
 vLLM 的配置文档把这一点写成了默认值的依据：`CompilationConfig.custom_ops` 的说明里写着「Inductor generates (fused) Triton kernels for disabled custom ops」，判断是否打开归一化融合 pass 的函数 `enable_norm_fusion` 的文档写着「otherwise Inductor handles fusion」。
 
 这条路线不用写 kernel，能不能带上前后的逐元素操作，由编译器按依赖和调度决定。代价在启动时间：vLLM 把编译结果缓存到磁盘（缓存键见[《算子的运行与排障》](/operator-runtime-and-troubleshooting.html)），但第一次启动要等编译。`OptimizationLevel` 的文档把它写成一个档位选择：O0 不编译、启动最快，默认的 O2 编译并捕获 CUDA Graph，「用启动时间换性能」。
 
 ### 3. 图上按模式替换：认出一段子图，换成手写的融合 kernel
+
+第二条路线让编译器自己写融合 kernel。可对「加残差 + RMSNorm + FP8 量化」这种常见组合，vLLM 手里已经有一个写好的 CUDA kernel，一次做完三步。第三条路线也开编译，但在编译器动手之前，先在图里**查找**这一段，**替换**成这个现成的 kernel，和编辑器里的「查找并替换」一样：
+
+- 查找的不是一串字，而是一小段图：「一个 `fused_add_rms_norm` 节点，它的归一化输出接着进一个静态 FP8 量化节点」，这一小段叫**模式**；
+- 替换成的是一个节点：调用 `_C.fused_add_rms_norm_static_fp8_quant`；
+- 做这件事的是 vLLM 注册给编译器的一个 **pass**（对整张图做一遍改写的函数），这里是 `RMSNormQuantFusionPass`。
+
+用 64 个请求的 decode（`[64, 4096]` bf16）看替换前后差在哪：
+
+| | 替换前（两步各调 `_C` 的手写 kernel） | 替换后 |
+|---|---|---|
+| 图里的节点 | `fused_add_rms_norm` → 静态 FP8 量化，两个 | `fused_add_rms_norm_static_fp8_quant`，一个 |
+| kernel 个数 | 两个 | 一个 |
+| 归一化结果 `[64, 4096]` bf16（512 KiB） | 第一个 kernel 写回 HBM，第二个再读出来 | 留在寄存器里，不落 HBM |
+
+Table: RMSNormQuantFusionPass 替换前后（64 个请求的 decode）
+
+下图是替换前后的两张图：
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
@@ -617,16 +693,18 @@ for fn in (layer_native, layer_opaque):
 
 ### 1. vLLM v0.28.0 里用到的六种
 
-| 技术栈 | 在 vLLM v0.28.0 里的证据 | 例子 |
-|---|---|---|
-| CUDA C++ | `csrc/` 下 98 个 `.cu` 文件 | `layernorm_quant_kernels.cu` 的融合归一化量化 |
-| [CUTLASS](# "tip: CUDA Templates for Linear Algebra Subroutines，NVIDIA 的 C++ 模板库，用来拼装高性能 GEMM 与卷积；CuTe 是它从 3.x 起的张量与布局抽象。") / CuTe（C++ 模板） | `CMakeLists.txt` 钉 `CUTLASS_REVISION` v4.4.2 | `quantization/w8a8/cutlass/` 下按 sm75、sm80、sm89、sm90、sm100、sm120 分文件的 scaled_mm |
-| CuTe [DSL](# "tip: Domain-Specific Language，领域专用语言。CuTe DSL 是 CUTLASS 4 提供的 Python 写法，用 Python 描述 CuTe 的布局与拷贝，运行时 JIT 编译。")（Python） | `requirements/cuda.txt` 钉 `nvidia-cutlass-dsl[cu13]==4.6.2`；`vllm/` 下 23 个文件用 `@cute.jit` / `@cute.kernel` | `kernels/linear/cute_dsl/` 的 skinny GEMM；FlashAttention 4 的 mask |
-| Triton | `vllm/` 下 191 个文件、478 个 `@triton.jit` 函数 | `fused_moe` 的 Triton kernel 与 330 个调优 JSON；批不变模式的 matmul |
-| TileLang | `requirements/cuda.txt` 钉 `tilelang==0.1.12`；8 个 `@tilelang.jit` kernel | DeepSeek V4 的 mHC，在 CUDA 上默认用它 |
-| Helion | `setup.py` 的可选依赖 `helion==1.4.0`；`vllm/kernels/helion/ops/` 下 7 个算子 | `rms_norm_dynamic_per_token_quant` 等，带 H100、B200 的预调配置；v0.28.0 里只在测试中调用 |
+| 技术栈 | 在 vLLM v0.28.0 里的证据 | 例子 | 能跑在哪些硬件上 |
+|---|---|---|---|
+| CUDA C++ | `csrc/` 下 98 个 `.cu` 文件 | `layernorm_quant_kernels.cu` 的融合归一化量化 | NVIDIA；vLLM 的 ROCm 版把同一批 `.cu` 转成 HIP 编译，跑在 AMD 上 |
+| [CUTLASS](# "tip: CUDA Templates for Linear Algebra Subroutines，NVIDIA 的 C++ 模板库，用来拼装高性能 GEMM 与卷积；CuTe 是它从 3.x 起的张量与布局抽象。") / CuTe（C++ 模板） | `CMakeLists.txt` 钉 `CUTLASS_REVISION` v4.4.2 | `quantization/w8a8/cutlass/` 下按 sm75、sm80、sm89、sm90、sm100、sm120 分文件的 scaled_mm | 只有 NVIDIA |
+| CuTe [DSL](# "tip: Domain-Specific Language，领域专用语言。CuTe DSL 是 CUTLASS 4 提供的 Python 写法，用 Python 描述 CuTe 的布局与拷贝，运行时 JIT 编译。")（Python） | `requirements/cuda.txt` 钉 `nvidia-cutlass-dsl[cu13]==4.6.2`；`vllm/` 下 23 个文件用 `@cute.jit` / `@cute.kernel` | `kernels/linear/cute_dsl/` 的 skinny GEMM；FlashAttention 4 的 mask | 只有 NVIDIA |
+| Triton | `vllm/` 下 191 个文件、478 个 `@triton.jit` 函数 | `fused_moe` 的 Triton kernel 与 330 个调优 JSON；批不变模式的 matmul | NVIDIA、AMD（Triton 主仓库自带）；Intel GPU、昇腾 NPU 由厂商维护的独立后端（intel-xpu-backend-for-triton、triton-ascend） |
+| TileLang | `requirements/cuda.txt` 钉 `tilelang==0.1.12`；8 个 `@tilelang.jit` kernel | DeepSeek V4 的 mHC，在 CUDA 上默认用它 | NVIDIA、AMD 为主；昇腾由独立项目 tilelang-ascend 适配 |
+| Helion | `setup.py` 的可选依赖 `helion==1.4.0`；`vllm/kernels/helion/ops/` 下 7 个算子 | `rms_norm_dynamic_per_token_quant` 等，带 H100、B200 的预调配置；v0.28.0 里只在测试中调用 | 生成的是 Triton，跟着 Triton 走 |
 
 Table: vLLM v0.28.0 里能找到的 kernel 技术栈
+
+谷歌 TPU 不在这六种里：TPU 上的手写 kernel 一般用 JAX 的 Pallas 写，PyTorch 经 torch_xla 接入 TPU，vLLM 另有独立的 TPU 支持。表里「能跑在哪些硬件上」一列指这门语言或这个库本身的后端，不代表 vLLM 里每个这样写的 kernel 都在这些硬件上测过、开着。
 
 **说明**：
 

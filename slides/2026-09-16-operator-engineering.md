@@ -221,6 +221,8 @@ Inductor 对非 Triton 的外部节点一律不融。例外：块量化 FP8 权�
 以同一次无残差 RMSNorm 为例：启动装表；不开编译每次用真实张量选，开编译在 lowering 时用 Fake 张量选，复用编译结果时不再选。默认编译表只有 native，没用上 vllm_c 不等于回退。
 `VLLM_LOGGING_LEVEL=DEBUG` 看装表、跳过和新编译的选择汇总。没有跳过日志不能证明选中了某个 provider；命中缓存也可能没有选择汇总。`selected_impls` 仅供调试 lowering，必要时用 trace 确认。
 对照时固定输入和优先级，先单关 CUDA Graph 再切 eager；切 `native` 恢复不等于原 kernel 算错。
+三种机制分层（三.2）：PluggableLayer 21 个管整层，CustomOp 42 个构造时按平台选一次方法（模板方法），IR 算子 2 个按优先级表选；RMSNorm 的 forward_cuda 转调 forward_native，把选择交给 IR。
+torch.compile 里 vLLM 插手三处（五.1）：Dynamo 之后切图；Inductor pre-grad 钩子；AOTAutograd 之后的 post-grad 钩子跑融合与 lowering，之后 Inductor 才降成循环生成 Triton。
 </aside>
 
 <!-- v -->

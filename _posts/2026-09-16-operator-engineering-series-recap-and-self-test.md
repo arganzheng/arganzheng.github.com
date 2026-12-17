@@ -97,6 +97,8 @@ Table: 本文的章节安排
 
 - 不开编译时一次调用上有四个选择点：`CustomOp` 选方法、批不变开关、`IrOp.dispatch`、PyTorch Dispatcher；按可配置策略选的只有 `IrOp.dispatch`。
 - 装表时过滤掉平台不支持的，并保证表尾是一个什么都接的实现，所以选择不会落空；部署者把 `native` 写在前面，后面的 provider 都被截掉。
+- 三种机制分层：整层是 `PluggableLayer`（v0.28.0 有 21 个），一个算子一个类是 `CustomOp`（42 个，构造时按平台选定 `forward_*`），同一平台多个实现按优先级表选是 IR 算子（只有 `rms_norm`、`fused_add_rms_norm` 两个）。`RMSNorm.forward_cuda` 转调 `forward_native`，把选择交给 IR 层。
+- `torch.compile` 里 vLLM 插手三处：Dynamo 之后在 `VllmBackend` 里切图；Inductor 的 pre-grad 钩子；AOTAutograd 之后的 post-grad 钩子（`PostGradPassManager`，融合 pass 和 lowering pass 都在这里），之后 Inductor 才降成循环、生成代码。
 - 开编译时，vLLM 的 lowering pass 挂在 Inductor 后端的 post-grad hook；`supports_args` 在编译时拿到的是 Fake 张量，读不到数值。
 - 优先级表和 provider 源文件的哈希都进编译缓存键。
 - `vllm/compilation/passes/fusion/` 下 13 个文件、18 个 pass 类，7 个只在 ROCm 上用；补的是三类 Inductor 做不到的融合：不透明的手写算子、通信、引擎私有状态。H100 单卡 bf16 默认一个都不开，两卡只多开 `AllReduceFusionPass`。
