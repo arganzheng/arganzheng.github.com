@@ -43,7 +43,7 @@ flowchart TB
         direction TB
         C3["<b>前端：TorchDynamo 捕获（第三章）</b><br/>• 在字节码层符号求值<br/>• 产出 FX Graph、Guard 与改写后的字节码"]
         C4["<b>中端：AOTAutograd 变换（第四章）</b><br/>• 用 FakeTensor 得到反向图<br/>• 前向与反向的切分<br/>• 词汇下降与函数化"]
-        C5["<b>后端：TorchInductor 代码生成（第五章）</b><br/>• 融合决策<br/>• 生成 Triton / C++ 代码<br/>• 融合的收益从哪里来"]
+        C5["<b>后端：TorchInductor 代码生成（第五章）</b><br/>• 融合决策，自定义算子是外部调用<br/>• 生成 Triton / C++ 代码<br/>• 融合的收益从哪里来<br/>• 自定义 pass 的钩子"]
         C3 -- "torch 级前向图，反向图从哪来" --> C4
         C4 -- "ATen 级前向、反向两张图" --> C5
     end
@@ -67,7 +67,7 @@ flowchart TB
 - **IR：FX Graph**：三段之间传递的同一种数据结构；每过一段结构不变，节点里的算子词汇从 torch 级降到 ATen 级（[第二章](#二irfx-graph)）。
 - **前端**：Dynamo 在 CPython 字节码层符号求值，把 Tensor 计算捕获成 FX Graph，同时记下 Guard；捕获不了的地方切 Graph Break（[第三章](#三前端torchdynamo-捕获)）。
 - **中端**：AOTAutograd 用 FakeTensor 跑一遍前向加反向，提前得到反向图，并把图函数化、分解到 ATen 级（[第四章](#四中端aotautograd-变换)）。
-- **后端**：Inductor 决定哪些算子融合成一个 Kernel，生成 Triton（GPU）或 C++（CPU）代码（[第五章](#五后端torchinductor-代码生成)）。
+- **后端**：Inductor 决定哪些算子融合成一个 Kernel，生成 Triton（GPU）或 C++（CPU）代码；看不见函数体的自定义算子留作外部调用，外部的图改写经 pre-grad / post-grad 钩子插进来（[第五章](#五后端torchinductor-代码生成)）。
 - **运行时**：Graph Break 决定编到哪停，Guard 决定产物何时有效，Dynamic Shape 让一份产物覆盖一族 shape，编译缓存把编译成本摊掉（[第六章](#六运行时编译何时发生到哪停止何时复用)）。
 - **串起来**：`f` 的四次调用分别走到冷编译、热路径、shape 变化和换分支，覆盖运行时的每条分支（[第七章](#七串起来f-的四次调用)）。
 
@@ -753,6 +753,13 @@ AOTAutograd 同时完成两件事，让图对后端更友好：
 
 **词汇下降**：torch 级节点在追踪时经过 Dispatcher，被记录为 ATen 级算子。`operator.matmul` 变成 `aten.mm.default`（因为输入是二维），`operator.add` 变成 `aten.add.Tensor`。同时应用一组**分解**（decomposition），把复合算子拆成更基础的算子，减少后端需要支持的算子数量。
 
+一个 ATen 调用被追踪到时（`torch/fx/experimental/proxy_tensor.py` 的 `proxy_call`），按顺序看两处：
+
+1. **分解表**：编译时传给 AOTAutograd 的一张「算子 → 分解函数」的表，Inductor 传的是 `select_decomp_table()`，里面包含 `torch/_decomp` 的核心分解表。表里有这个算子，就执行分解函数，图里记下它调用的更小的算子；
+2. **`CompositeImplicitAutograd` 实现**：算子的实现挂在这个别名 Key 上，并且这个设备的后端 Key 上没有自己的实现（与 Autograd 槽位取 Implicit 实现的条件相同，见[《Dispatcher 与算子系统》「别名 Key 怎样展开成格子」](/pytorch-dispatcher-and-operator-system.html#5-别名-key-怎样展开成格子)），就执行它的函数体，图里记下函数体里的子算子。
+
+两处都不命中的算子（实现挂在后端 Key 或 `CompositeExplicitAutograd` 上，分解表里也没有），在图里保留成一个节点。自定义算子通常就是这样留到 Inductor 的，Inductor 怎样处理它，见[第五章「融合决策」](#3-融合决策)。
+
 **函数化**（functionalization）：把 in-place 操作和 view 上的写入改写成纯函数形式。`x.add_(y)` 变成 `x_new = aten.add(x, y)` 并追踪后续对 `x` 的引用。目的是让图没有副作用，编译器才能安全地重排、融合、复用内存。
 
 函数化依赖 Schema 里的 alias 与 mutability 标注（[《Dispatcher 与算子系统》](/pytorch-dispatcher-and-operator-system.html)里的 `Tensor(a!)`）。这解释了[《C++ 扩展与自定义算子》](/pytorch-cpp-extension-and-custom-operators.html)为什么把“修改了输入却不声明”列为最危险的错误：函数化会认为算子是纯的，编译器据此重排，结果静默出错。
@@ -944,6 +951,30 @@ Table: Inductor 的融合规则
 
 Table: Eager 与 Inductor 对同一段代码的 Kernel 序列
 
+**自定义算子在 Inductor 里是一个外部调用。** 用 `torch.library` 注册、实现挂在后端 Key 上的算子（[《Dispatcher 与算子系统》](/pytorch-dispatcher-and-operator-system.html#7-自定义算子torchlibrary)），如果分解表里没有它、AOTAutograd 也没有把它展开，就会以一个节点留到 Inductor。Inductor 只知道它的 Schema 和 FakeTensor 推出的输出形状，看不见函数体，处理方式是（`torch/_inductor/graph.py` 的 `GraphLowering.call_function`）：
+
+1. 在 lowering 表里找不到这个算子，配置项 `implicit_fallbacks`（默认 `True`）打开时，调 `make_fallback` 给它登记一个回退；
+2. 回退生成 IR 节点 `FallbackKernel`。它是 `ExternKernel` 的子类，和上表的 `mm` 一样不展开成循环，生成的 `call()` 里是一行对 `torch.ops.<命名空间>.<算子>.<重载>` 的调用，运行时照常经过 Dispatcher；
+3. 调度时它变成 `ExternKernelSchedulerNode`。`Scheduler.can_fuse` 遇到这类节点直接返回 `False`，调试日志里的原因是 `node1 is extern or nop` / `node2 is extern or nop`。
+
+所以一个自定义算子把前后两段逐元素运算隔开：它前面的 pointwise 融成一个 Kernel，它后面的另融一个，中间的结果都要写回显存再读出来。
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：自定义算子在 Inductor 里变成 FallbackKernel，把前后两段 pointwise 隔成两个融合 Kernel
+flowchart LR
+    subgraph G1["融合 Kernel 1"]
+        A["<b>aten.mul</b>"] --> B["<b>aten.add</b>"]
+    end
+    G1 -- "写回显存" --> C["<b>myops.scale.default</b><br/>• FallbackKernel<br/>• 不参与融合"]
+    C -- "从显存读" --> G2
+    subgraph G2["融合 Kernel 2"]
+        D["<b>aten.relu</b>"] --> E["<b>aten.mul</b>"]
+    end
+```
+
+要让它参与融合，办法是让 Inductor 看得见它的计算：注册一条分解，或者把实现改挂到 `CompositeImplicitAutograd` 上，让它在 AOTAutograd 阶段就展开成原语（第四章「词汇下降与函数化」）；另一条路是在图上用自定义 pass 把它连同前后的节点换掉（[第 8 节](#8-自定义图-passpre-grad-与-post-grad-两个钩子)）。
+
 ### 4. 生成的代码长什么样
 
 ```bash title="TORCH_LOGS=output_code 查看生成代码"
@@ -1115,7 +1146,59 @@ Table: 融合前后的访存与 launch 次数
 > [!NOTE] Java 经验参照：融合、内联与标量替换
 > 融合在作用上像 JIT 的内联：去掉算子（方法）之间的边界，让编译器把相邻的操作放在一起优化。`add` 的结果只在寄存器里存在、不再占一块显存，则像逃逸分析之后的标量替换省掉一次对象分配。收益的来源不同：内联省的是调用开销，并为后续优化打开空间；pointwise 融合省的主要是中间结果在显存里的一次写和一次读，对访存受限的 Kernel，这是耗时的主要部分。
 
-### 8. Inductor 不做什么
+### 8. 自定义图 pass：pre-grad 与 post-grad 两个钩子
+
+Inductor 在 lowering 之前，自己会在 FX Graph 上跑一串 pass：去掉空操作、按模式匹配把几个节点换成一个更好的写法等。Inductor 能融的只有它看得见的原语，一个外部调用（第 3 节的 `FallbackKernel`）连同前后的节点换成一个手写的融合算子，这类改写 Inductor 不会做，只能由懂这个算子的人写成 pass。为此 `torch._inductor.config` 留了几个钩子，外部代码把自己的 pass 赋给它们，Inductor 在固定的位置调用。名字里的 grad 指 AOTAutograd 生成反向图的那一步：pre-grad 在它之前，post-grad 在它之后。
+
+| 钩子 | 在哪一步跑 | 看到的图 |
+|---|---|---|
+| `pre_grad_custom_pass` | AOTAutograd 之前：`compile_fx` 开头的 `_recursive_pre_grad_passes`，排在 Inductor 自己的 pre-grad pass 之后 | Dynamo 产出的 torch 级图，没有函数化。`config.py` 的注释说这一级的图没有规范化、容易随版本变，建议优先用 post-grad 钩子 |
+| `post_grad_custom_pre_pass` | AOTAutograd 之后：`fx_passes/post_grad.py` 的 `post_grad_passes` 里，排在 Inductor 内置的模式匹配 pass 之前 | ATen 级、函数化之后的图；前向图、反向图各跑一次 |
+| `post_grad_custom_post_pass` | 同一个函数里，排在内置的模式匹配 pass 之后，之后就是 lowering 成 Inductor IR | 同上，已经被 Inductor 自己的 pass 改过一遍 |
+
+Table: Inductor 留给外部的三个图 pass 钩子（PyTorch v2.10.0）
+
+另有 `joint_custom_pre_pass` / `joint_custom_post_pass`，作用在训练时前向、反向还没切开的联合图上。
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：三个自定义 pass 钩子在编译流水线上的位置
+flowchart TB
+    DY["<b>Dynamo</b><br/>产出 torch 级 FX Graph"] --> PRE["<b>pre_grad_custom_pass</b><br/>• torch 级图<br/>• 没有函数化"]
+    PRE --> AOT["<b>AOTAutograd</b><br/>• 下降到 ATen、分解、函数化<br/>• 切出前向图与反向图"]
+    AOT --> CACHE{"<b>FX Graph 缓存</b><br/>key 里含 post-grad pass 的 uuid"}
+    CACHE -->|"命中"| HIT["<b>直接加载生成的源码</b>"]
+    CACHE -->|"未命中"| P1["<b>post_grad_custom_pre_pass</b><br/>• ATen 级、函数化的图"]
+    P1 --> PM["<b>Inductor 内置 pass</b><br/>• 去掉空操作<br/>• 模式匹配替换"]
+    PM --> P2["<b>post_grad_custom_post_pass</b>"]
+    P2 --> LOW["<b>lowering → 调度 → 代码生成</b><br/>本章第 2 节的四步"]
+```
+
+**post-grad 钩子上的 pass 要实现 `CustomGraphPass`**（`torch/_inductor/custom_graph_pass.py`）。它是一个抽象类，要写两个方法：
+
+```python title="torch/_inductor/custom_graph_pass.py：CustomGraphPass（v2.10.0，节选，去掉注释）"
+class CustomGraphPass(ABC):
+    @abstractmethod
+    def __call__(self, graph: torch.fx.graph.Graph) -> None: ...
+
+    @abstractmethod
+    def uuid(self) -> Optional[Any]: ...
+```
+
+**说明**：
+
+- `__call__` 就地改写传进来的图，不返回新图；
+- `uuid()` 返回一个能标识这个 pass 实现的值。原因在缓存：Inductor 的 FX Graph 缓存（第六章第 4 节）在这些 pass 运行**之前**查找，key 是按进入 Inductor 的图算的。pass 的代码改了而 key 没变，就会加载到旧 pass 生成的代码。所以 `codecache.py` 的 `FxGraphHashDetails` 把两个 post-grad 钩子（以及两个 joint 钩子）上 pass 的 `uuid()` 放进 key；
+- 钩子上放的不是 `CustomGraphPass`，或者 `uuid()` 返回 `None`，`FxGraphCache._check_can_cache` 抛 `BypassFxGraphCache`，这张图不进缓存，每次启动都重新生成。源码注释建议用同文件里的 `get_hash_for_files((__file__,))` 对实现 pass 的源文件取哈希，文件一改，uuid 就变；
+- `pre_grad_custom_pass` 不需要 uuid：它跑在 AOTAutograd 之前，改动已经体现在进入 Inductor 的图里，被一起哈希了。
+
+**例子**：vLLM 用 `post_grad_custom_post_pass` 这一个钩子挂上自己的整套融合 pass（vLLM v0.15.0，`vllm/compilation/`）：
+
+- `VllmBackend.configure_post_pass()` 把一个 `PostGradPassManager` 放进 Inductor 配置的 `post_grad_custom_post_pass`（键名来自 `Platform.pass_key`）；
+- `PostGradPassManager` 继承 `CustomGraphPass`，`__call__` 按顺序调用它管理的 pass 列表（消除空操作、RMSNorm + 量化融合、all-reduce + RMSNorm 融合等，由 `PassConfig` 的开关决定加不加），最后跑一个 `FixFunctionalizationPass`；
+- 它的 `uuid()` 把 `PassConfig` 的哈希、每个 pass 的 `uuid()`、当前编译的 batch 区间放进一个字典再取 SHA-256；每个 pass 的 `uuid()` 默认是它所在类源码的 SHA-256（`InductorPass.hash_source`）。改了任何一个 pass 的代码或开关，key 就变，旧的编译产物不会被误用。
+
+### 9. Inductor 不做什么
 
 - 默认不把 `add`/`relu` 融合进 cuBLAS 的 `mm`——库调用是黑盒。`max-autotune` 模式下 Inductor 可以用 Triton 模板生成自己的矩阵乘并把后续 pointwise 作为收尾计算（epilogue）融合进矩阵乘的输出阶段，但这是可选路径。
 - 不改变数值语义（浮点结合顺序的差异除外）。融合后的结果与 Eager 应当在浮点误差范围内一致。
@@ -1342,6 +1425,8 @@ Dynamic Shape 的实现基础是 **SymInt**：一种可以是具体整数、也�
 | 远程缓存 | 上述内容的 Redis 等共享存储版本 | 跨机器，用于训练集群 |
 
 Table: 编译缓存的几层
+
+Inductor FX Graph 缓存的 key 里还有挂在 post-grad 钩子上的自定义 pass 的 `uuid()`；钩子上的 pass 给不出 uuid，这张图就不进缓存（[第五章第 8 节](#8-自定义图-passpre-grad-与-post-grad-两个钩子)）。
 
 新版本还在推进把整套产物打包保存、下次启动整体加载的机制，这部分 API 变化较快，此处不展开。
 
@@ -1645,6 +1730,7 @@ Table: 训练/研究与部署/推理两条路径的入口与特点
 | `torch/_subclasses/fake_tensor.py`、`torch/fx/experimental/symbolic_shapes.py` | FakeTensor；`SymInt` 与 `ShapeEnv`（动态 shape） |
 | `torch/_decomp/`、`torch/_prims/`、`torch/_refs/` | 算子分解与参考实现：torch 级词汇下降到 ATen 级 |
 | `torch/_inductor/compile_fx.py`、`graph.py`、`scheduler.py`、`codegen/triton.py`、`codegen/cpp.py` | Inductor：入口、lowering、融合决策、Triton 与 C++ 代码生成 |
+| `torch/_inductor/fx_passes/pre_grad.py`、`fx_passes/post_grad.py`、`custom_graph_pass.py` | Inductor 自己的图 pass；自定义 pass 钩子的调用位置；`CustomGraphPass` |
 | `torch/_inductor/codecache.py`、`torch/export/`、`torch/csrc/inductor/aoti_runtime/` | 编译缓存<br/>`torch.export`<br/>AOTInductor 运行时 |
 
 Table: 本篇涉及的源码位置

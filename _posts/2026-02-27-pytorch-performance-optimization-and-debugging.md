@@ -477,6 +477,33 @@ Self CUDA time total: 71.5 ms
 
 看一眼时间线的**形态**，比读任何数字都更快地判断瓶颈类型。
 
+**编译后的 Kernel 名字**：模型开了 `torch.compile`，GPU 泳道和 `key_averages()` 的表里出现的不再是 `aten::add_` 这类算子，而是 Inductor 生成的 Triton Kernel。它们的名字由 `torch/_inductor/codegen/triton.py` 的 `TritonScheduling.define_kernel` 拼成：
+
+```text title="Inductor 生成的 Triton Kernel 的命名"
+triton_<类别的前三个字母>_fused_<算子名…>_<序号>
+```
+
+《编译执行与图优化》第五章里 `add` + `relu` 融成的 Kernel 就是 `triton_poi_fused_add_relu_0`。**类别**取自 Kernel 源码上的装饰器 `@triton_heuristics.<类别>`（`wrapper_benchmark.py` 的 `get_kernel_category_by_source_code`），截前三个字母，所以前缀直接说明这个 Kernel 是哪种融合：
+
+| 前缀 | 类别 | 这个 Kernel 做什么 |
+|---|---|---|
+| `triton_poi_` | pointwise | 逐元素：每个输出元素独立算出，相邻的逐元素算子融在一起 |
+| `triton_red_` | reduction | 规约：沿一维求和、求最大值等，规约维度按块循环着读；前面的逐元素算子作为规约的输入被吸收进来 |
+| `triton_per_` | persistent_reduction | 也是规约，但规约维度短，整行一次装进一个 block，不循环。是否这样生成看 `choices.py` 的 `should_use_persistent_reduction`：规约在最内维时，长度不超过 1024 |
+| `triton_tem_` | template | `max-autotune` 下用 Triton 模板生成的矩阵乘等，后面的逐元素算子作为收尾计算融进去 |
+| `triton_for_` | foreach | 一批张量做同一种运算（例如编译后的优化器里的 `_foreach_*` 算子）合成一个 Kernel |
+
+Table: Triton Kernel 名字的前缀与融合类别（PyTorch v2.10.0）
+
+**说明**：
+
+- **`fused_` 后面的算子名**默认取分解之前的 ATen 算子名（配置项 `triton.descriptive_names`，默认 `"original_aten"`），去重后**按字母序**排列，不是执行顺序。算子名本身以下划线开头时（如 `_softmax`），名字里会出现两个连续的下划线；
+- **序号**是这个 Kernel 在所属编译产物里的定义顺序，不是全局编号，两张图里各有一个 `_0`；
+- 这些名字只覆盖 Inductor 生成的 Kernel。交给厂商库的矩阵乘（`extern_kernels.mm`）在 GPU 泳道上是 cuBLAS 自己的 Kernel 名；Inductor 当作外部调用的算子（没有 lowering 的 ATen 算子、自定义算子）照常显示成 `aten::…` 或 `<命名空间>::…` 的算子事件，下面挂着它自己的 Kernel；
+- profiler 打开时，Inductor 在 launch 每个 Triton Kernel 的地方用 `_RecordFunctionFast` 记一条同名的 CPU 事件（`runtime/triton_heuristics.py`），所以 CPU 泳道和 GPU 泳道上能按名字对上。
+
+读 trace 时，一串 `triton_poi_` 之间夹着一个 `aten::` 或自定义算子，往往说明那里断开了融合（[《编译执行与图优化》「融合决策」](/pytorch-compilation-and-graph-optimization.html#3-融合决策)）。
+
 ### 4. Nsight Systems：系统级时间线
 
 `torch.profiler` 看的是 PyTorch 眼中的世界。Nsight Systems（`nsys`）看的是操作系统眼中的世界：所有线程、CUDA API 调用、Kernel、内存拷贝、甚至 NCCL 通信（[《分布式 PyTorch》](/pytorch-distributed-training.html)），以及 PyTorch 之外的进程。

@@ -260,7 +260,54 @@ Table: Tensor 加法的三种形式：functional、in-place、out
 - **三种形式**是三条不同的 Schema，在 Operator Table 里是三行，各自注册实现。
 - **`variants:` 字段**写在每一条声明内部，说的是这一条 Schema 生成哪些 Python 入口：`function` 生成 `torch.add(x, y)`，`method` 生成 `x.add(y)`。上面 `add.Tensor` 写了两个，所以两种写法都有；`add_.Tensor` 只写 `method`，所以只有 `x.add_(y)`，没有 `torch.add_`；`add.out` 没写这个字段，默认是 `function`。
 
-### 4. 为什么 alias 和 mutability 语义重要？
+### 4. 重载：一个算子名下按 Schema 区分的几个版本
+
+`add.Tensor`、`add.out` 点号前面是**算子名**，点号后面是**重载名**（overload name）。同一个算子名下 Schema 不同的几个版本叫这个算子的几个**重载**。每个重载是 Operator Table 里独立的一行（一个 `OperatorEntry`），各自注册实现；Dispatcher 只认「算子名 + 重载名」这一整个名字，不会在几行之间挑。
+
+v2.10.0 的 `native_functions.yaml` 里，`add` 名下有四个重载：
+
+| 重载 | Schema | 与 `add.Tensor` 的区别 |
+|---|---|---|
+| `add.Tensor` | `(Tensor self, Tensor other, *, Scalar alpha=1) -> Tensor` | |
+| `add.Scalar` | `(Tensor self, Scalar other, Scalar alpha=1) -> Tensor` | `other` 是标量。声明上方的注释写明它只给 C++ 用，不生成 Python 绑定 |
+| `add.out` | `(Tensor self, Tensor other, *, Scalar alpha=1, Tensor(a!) out) -> Tensor(a!)` | 结果写进调用者给的 `out` |
+| `add.Scalar_out` | `(Tensor self, Scalar other, Scalar alpha=1, *, Tensor(a!) out) -> Tensor(a!)` | 不手写，由 `add_.Scalar` 那一条的 `autogen: add.Scalar_out` 让 Codegen 补出 |
+
+Table: native_functions.yaml 里 add 名下的四个重载（PyTorch v2.10.0）
+
+**说明**：
+
+- `add_` 不是 `add` 的重载，而是另一个算子名，它自己有 `add_.Tensor`、`add_.Scalar` 两个重载。上一节的三种形式里，functional 和 out 是同一个算子名下的两个重载，in-place 是另一个算子；
+- 没有写重载名的算子，重载名是空串。`relu(Tensor self) -> Tensor`、本章第 7 节的 `myops::scale` 都是这样。
+
+在 Python 里，`torch.ops` 下的名字分两级（`torch/_ops.py`）：
+
+| 写法 | 得到的对象 | 指向 | 调用时 |
+|---|---|---|---|
+| `torch.ops.aten.add` | `OpOverloadPacket` | 算子名 `add` 下的全部重载 | 拿实参按顺序去套每个重载的 Schema，第一个套得上的就是这次调用的重载；一个都套不上，报 `Overloaded torch operator invoked from Python failed to match any schema` |
+| `torch.ops.aten.add.Tensor` | `OpOverload` | Operator Table 里的一行 | 不再挑选，直接进 Dispatcher |
+| `torch.ops.aten.relu.default` | `OpOverload` | 重载名为空串的那一行 | 同上；`.default` 是空串重载名在 Python 里的写法 |
+
+Table: torch.ops 下的两级名字：OpOverloadPacket 与 OpOverload
+
+**例子**：`x`、`y` 是两个 Tensor。
+
+```python title="OpOverloadPacket 与 OpOverload"
+torch.ops.aten.add                   # <OpOverloadPacket(op='aten.add')>
+torch.ops.aten.add(x, y)             # 套 Schema，选中 add.Tensor
+torch.ops.aten.add.Tensor(x, y)      # 直接指定 add.Tensor
+torch.ops.aten.add.out(x, y, out=o)  # 直接指定 add.out
+torch.ops.myops.scale.default(x, 2.0)
+```
+
+**说明**：
+
+- 「按顺序套 Schema」在 `torch/csrc/jit/python/pybind_utils.cpp` 的 `getOpWithStack` 里：对每个重载调一次 `createStackForSchema`，类型对不上就抛 `schema_match_error`，换下一个；
+- `OpOverloadPacket.overloads()` 列出这个名字下的全部重载名，空串显示成 `default`。`aten::add` 名下除了上表四个，还有 TorchScript 为 Python 的列表、整数等登记的几个（如 `add.t`），所以列表比上表长；
+- 编译器记录的是具体的重载：Dynamo、AOTAutograd 产出的 FX Graph 里，算子节点的 `target` 是 `OpOverload`（`aten.add.Tensor`），不是 `OpOverloadPacket`，所以图里的每个节点都对应 Operator Table 里确定的一行（[《编译执行与图优化》](/pytorch-compilation-and-graph-optimization.html)）；
+- `torch.add(x, y)` 不经过 `torch.ops`，它的重载由 Python Binding 选（第六章）。
+
+### 5. 为什么 alias 和 mutability 语义重要？
 
 如果一个算子会修改输入，Autograd、编译器和调用者都必须知道哪个输入被修改、哪个输出与哪个输入共享存储：
 
@@ -271,7 +318,7 @@ z = x + y     # 不修改 x，分配新 Storage
 
 Schema 中的 alias 标注（如 `Tensor(a!)`）是 Autograd 版本检查、编译器安全重排和内存复用的共同基础。
 
-### 5. 导数声明：`derivatives.yaml`
+### 6. 导数声明：`derivatives.yaml`
 
 原生算子的反向公式声明在 `tools/autograd/derivatives.yaml`：
 
@@ -303,7 +350,7 @@ print(y.grad)                  # [2, 2, 2]：other: maybe_multiply(grad, alpha)
 
 这份声明也是定义的一部分：它定义的不是前向语义，而是 Autograd 应该如何为这个算子建立反向节点。Codegen 据此生成反向函数 `AddBackward0`，它的 `apply()` 里执行的就是上面两个表达式。
 
-### 6. 自定义算子：`torch.library`
+### 7. 自定义算子：`torch.library`
 
 以上都是原生算子。原生算子之外，开发者可以通过 `torch.library`（Python）或 `TORCH_LIBRARY`（C++）定义新算子：
 
@@ -327,7 +374,7 @@ lib.define("scale(Tensor x, float alpha) -> Tensor")
 |---|---|---|
 | Backend key（后端 Key） | CPU、CUDA、Meta、XLA、MPS、PrivateUse1 | 为哪种设备 / 后端提供计算数值的实现 |
 | Functionality key（功能 Key） | AutogradCPU、AutogradCUDA、ADInplaceOrView、Functionalize、Python、FuncTorchBatched（vmap） | 为一种横切能力提供实现。这类实现不计算数值：做完自己的事（如记录反向节点）后再次分发，像包在后端实现外面的一层，所以下文把它叫作「包装」，例如「Autograd 包装」 |
-| Alias key（别名 Key） | CompositeImplicitAutograd、CompositeExplicitAutograd | 不对应表里的某一个槽位，而是一组 Key 的代称。注册到它上面的实现会被填进这一组里每个还空着的槽位，所以写一次、各后端都有 |
+| Alias key（别名 Key） | CompositeImplicitAutograd、CompositeExplicitAutograd | 不对应表里的某一个槽位，而是一组 Key 的代称。注册到它上面的实现会被填进这一组里每个还空着的槽位，所以写一次、各后端都有（怎样展开见[第 5 节](#5-别名-key-怎样展开成格子)） |
 
 Table: DispatchKey 的三类
 
@@ -434,7 +481,62 @@ class OperatorEntry {
 
 运行时 `lookup` 只读 `dispatchTable_`。前面逻辑视图里 `add.Tensor` 那一行，就是它的 `dispatchTable_` 里几个槽位的内容。
 
-### 5. 没有注册会怎样
+### 5. 别名 Key 怎样展开成格子
+
+别名 Key 在 `dispatchTable_` 里没有下标。往别名 Key 上注册，实现只进 `kernels_` 账本；`updateDispatchTable_` 重算每个运行态槽位时，才按下表把它展开到一组 Key 上（`c10/core/DispatchKeySet.cpp` 的 `getRuntimeDispatchKeySet`）：
+
+| 别名 Key | 展开到哪些 Key | 源码里的集合 | 谁往上注册 |
+|---|---|---|---|
+| `CompositeExplicitAutograd` | 所有后端 Key：CPU、CUDA、Meta、PrivateUse1 等 | `backend_dispatch_keyset` | `native_functions.yaml` 里写了 `CompositeExplicitAutograd:` 的算子 |
+| `CompositeImplicitAutograd` | 所有后端 Key，加上所有 Autograd Key（AutogradCPU、AutogradCUDA 等） | `math_dispatch_keyset` = `backend_dispatch_keyset` ∪ `autograd_dispatch_keyset` | 写了 `CompositeImplicitAutograd:` 的算子，以及**没写 `dispatch`** 的算子 |
+| `Autograd` | 所有 Autograd Key | `autograd_dispatch_keyset` | Codegen：按 `derivatives.yaml` 生成的 Autograd 包装注册在这里，不是逐个 AutogradCPU、AutogradCUDA 注册 |
+
+Table: 三个别名 Key 各展开到哪些 Key（PyTorch v2.10.0）
+
+一个槽位可能同时被几处覆盖到，取哪一个由 `OperatorEntry::computeDispatchTableEntryWithDebug`（`aten/src/ATen/core/dispatch/OperatorEntry.cpp`）按固定顺序决定：
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：一个运行态槽位取哪个实现：自己注册的优先，再依次看三个别名 Key，最后是 fallback
+flowchart TB
+    S["<b>槽位 K</b><br/>例如 CUDA 或 AutogradCUDA"] --> D1{"K 上自己注册了实现？"}
+    D1 -->|"有"| R1["<b>用它</b><br/>别名 Key 不覆盖"]
+    D1 -->|"没有"| D2{"K 是后端 Key，且注册了 CompositeExplicitAutograd？"}
+    D2 -->|"是"| R2["<b>用 Explicit 的实现</b>"]
+    D2 -->|"否"| D3{"注册了 CompositeImplicitAutograd？"}
+    D3 -->|"是，K 是后端 Key"| R3["<b>用 Implicit 的实现</b>"]
+    D3 -->|"是，K 是 Autograd Key"| D4{"K 对应的后端 Key 上有自己的实现，或注册了 Explicit？"}
+    D4 -->|"都没有"| R3
+    D4 -->|"有"| D5
+    D3 -->|"否"| D5{"K 是 Autograd Key，且 Autograd 上有 Codegen 的包装？"}
+    D5 -->|"是"| R5["<b>用 Autograd 包装</b>"]
+    D5 -->|"否"| R6["<b>fallback 或空</b><br/>空槽位调用时报 NotImplementedError"]
+```
+
+**说明**：
+
+- 第一条保证**后端单独注册的格不被覆盖**：一个算子既有 CUDA 专用 Kernel、又挂了 Composite 实现，CUDA 格里仍是专用 Kernel，别名 Key 只填空着的格；
+- 注册了 `CompositeImplicitAutograd` 的算子，Autograd 格也被它填上：调用直接进 Composite 的函数体，函数体里的子算子各自经过 Autograd 记录反向，所以不用另写反向公式。但如果对应的后端格有专用 Kernel，Autograd 格就不能再用 Composite 的函数体，否则专用 Kernel 永远不会被走到，这时退到 Codegen 注册在 `Autograd` 上的包装；
+- `CompositeExplicitAutograd` 不碰 Autograd 格，所以这类算子要在 `derivatives.yaml` 里写反向公式（[第四章「Composite」一节](#6-composite用组合代替重写)的 `embedding` 就是）；
+- 图里略去了三个少用的别名 Key：`CompositeExplicitAutogradNonFunctional`（排在 Explicit 前面，不展开到 XLA、Lazy 这类只接受函数式算子的后端）、`CompositeImplicitAutogradNestedTensor`、`FuncTorchBatchedDecomposition`。
+
+**例子**：三个算子在 `native_functions.yaml` 里的 `dispatch` 写法不同，展开后的四个槽位是：
+
+| 算子 | `dispatch` 写法 | CPU | CUDA | AutogradCPU | AutogradCUDA |
+|---|---|---|---|---|---|
+| `add.Scalar` | `CompositeExplicitAutograd: add` | `add`（Explicit 展开） | `add`（Explicit 展开） | Autograd 包装（`derivatives.yaml` 里有 `add.Scalar`） | Autograd 包装 |
+| `softmax.int` | 不写 | `softmax`（Implicit 展开） | `softmax`（Implicit 展开） | `softmax`（Implicit 展开） | `softmax`（Implicit 展开） |
+| `_fused_rms_norm` | `CUDA: _fused_rms_norm_cuda`<br/>`MPS: _fused_rms_norm_mps`<br/>`CompositeImplicitAutograd: rms_norm_composite` | `rms_norm_composite`（Implicit 展开） | `_fused_rms_norm_cuda`（自己注册的，不被覆盖） | `rms_norm_composite`（CPU 格没有自己的实现） | Autograd 包装（CUDA 格有专用 Kernel） |
+
+Table: 三个算子展开后的 Operator Table（PyTorch v2.10.0，节选四列）
+
+**说明**：
+
+- `_fused_rms_norm` 一行把几条规则都用上了：CUDA 上走专用 Kernel，反向由 Autograd 包装按 `derivatives.yaml` 的公式记录；CPU 上没有专用 Kernel，前向和求导都借用 `rms_norm_composite` 的函数体，函数体里的 `pow`、`mean`、`rsqrt` 等各自分发；
+- 这个展开发生在注册时，不在调用时。调用时 `lookup` 读到的已经是展开后的函数指针，和 CUDA 格里自己注册的实现没有区别；
+- 别名 Key 展开的结果对编译器也有影响：AOTAutograd 追踪时，按上表 Autograd 格会落到 Implicit 函数体的算子（`softmax.int`、CPU 上的 `_fused_rms_norm`）被展开成子算子；Explicit 和后端 Key 上的实现，只有分解表里登记了分解才被拆开，否则保留成一个节点。`_fused_rms_norm` 在 `torch/_decomp` 的核心分解表里有一条，所以交给 Inductor 时 CUDA 上的它也被拆开（[《编译执行与图优化》](/pytorch-compilation-and-graph-optimization.html#4-词汇下降与函数化)的「词汇下降与函数化」一节）。
+
+### 6. 没有注册会怎样
 
 如果某个 Key 下没有注册实现，运行时会报类似的错误：
 
@@ -882,7 +984,7 @@ z = x + y             # 运算符 → Tensor.__add__ → 内部调用 add
 
 ### 2. Python Binding
 
-Python Binding 负责参数解析：生成的绑定函数用 `PythonArgParser` 把实参与这个名字下各个 overload 的签名逐个比对，选中一个（`add.Tensor` 还是 `add.Scalar`），把 Python 对象转换为 C++ 的 Tensor handle 和 Scalar，并填上默认参数；都对不上就在这里抛 `TypeError`。它不复制 Tensor 数据，只传递引用。
+Python Binding 负责参数解析：生成的绑定函数用 `PythonArgParser` 把实参与这个名字下各个 overload 的签名逐个比对，选中一个（有 `out=` 就是 `add.out`，否则是 `add.Tensor`；`add.Scalar` 不生成 Python 绑定，`torch.add(x, 1)` 里的 `1` 被包成 0 维 Tensor 走 `add.Tensor`），把 Python 对象转换为 C++ 的 Tensor handle 和 Scalar，并填上默认参数；都对不上就在这里抛 `TypeError`。它不复制 Tensor 数据，只传递引用。
 
 参数的个数和类型只在这一步检查。之后的 `at::add` 是有固定签名的 C++ 函数，Dispatcher 不再校验参数。
 
@@ -1816,7 +1918,7 @@ Table: 本篇涉及的源码位置
 
    <details markdown="1"><summary>答案</summary>
 
-   `add` 是算子名，`Tensor` 是 overload 名——同名不同 Schema（`Tensor + Tensor`、`Tensor + Scalar`、写入 `out=` 的版本）各是一个独立的 `OperatorEntry`；Python 层的 `torch.add` 按参数类型选 overload。
+   `add` 是算子名，`Tensor` 是 overload 名——同名不同 Schema（`Tensor + Tensor`、`Tensor + Scalar`、写入 `out=` 的版本）各是一个独立的 `OperatorEntry`；`torch.ops.aten.add(...)` 按顺序拿实参套各个重载的 Schema，`torch.add` 由 Python Binding 选（`add.Scalar` 只给 C++ 用）。详见[第二章「重载」](#4-重载一个算子名下按-schema-区分的几个版本)。
 
    </details>
 

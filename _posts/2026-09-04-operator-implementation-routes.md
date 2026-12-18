@@ -825,7 +825,7 @@ for fn in (layer_native, layer_opaque):
 | [CUTLASS](# "tip: CUDA Templates for Linear Algebra Subroutines，NVIDIA 的 C++ 模板库，用来拼装高性能 GEMM 与卷积；CuTe 是它从 3.x 起的张量与布局抽象。") / CuTe（C++ 模板） | `CMakeLists.txt` 钉 `CUTLASS_REVISION` v4.4.2 | `quantization/w8a8/cutlass/` 下按 [sm75、sm80、sm89、sm90、sm100、sm120](# "tip: SM 架构号，即 GPU 的计算能力：sm80 是 A100，sm89 是 L40 一类，sm90 是 H100，sm100 是 B200，sm120 是 RTX 50 一类。nvcc 按架构号生成机器码。") 分文件的 scaled_mm | 只有 NVIDIA |
 | CuTe [DSL](# "tip: Domain-Specific Language，领域专用语言。CuTe DSL 是 CUTLASS 4 提供的 Python 写法，用 Python 描述 CuTe 的布局与拷贝，运行时 JIT 编译。")（Python） | `requirements/cuda.txt` 钉 `nvidia-cutlass-dsl[cu13]==4.6.2`；`vllm/` 下 23 个文件用 `@cute.jit` / `@cute.kernel` | `kernels/linear/cute_dsl/` 的 skinny [GEMM](# "tip: General Matrix Multiply，通用矩阵乘，线性层的主体计算。skinny GEMM 指一边很窄的矩阵乘，例如 decode 时只有几个 token。")；FlashAttention 4 的 mask | 只有 NVIDIA |
 | Triton | `vllm/` 下 191 个文件、478 个 `@triton.jit` 函数 | [`fused_moe`](# "tip: MoE（Mixture of Experts，混合专家）模型的 FFN 由许多专家组成，每个 token 只进其中几个。fused_moe 把各专家的矩阵乘合在一个 kernel 里做。") 的 Triton kernel 与 330 个调优 JSON；[批不变模式](# "tip: batch invariant：同一个请求的结果不随它和哪些请求拼成一个 batch 而变，要求规约的顺序固定。详见《共享内存与 reduction》的批不变一章。")的 matmul | NVIDIA、AMD（Triton 主仓库自带）；Intel GPU、昇腾 NPU 由厂商维护的独立后端（intel-xpu-backend-for-triton、triton-ascend） |
-| TileLang | `requirements/cuda.txt` 钉 `tilelang==0.1.12`；8 个 `@tilelang.jit` kernel | DeepSeek V4 的 [mHC](# "tip: DeepSeek V4 的超连接层，取代普通的残差连接。vLLM 用 TileLang 写了它前后两段的融合 kernel，见《Kernel DSL 的版图》。")，在 CUDA 上默认用它 | NVIDIA、AMD 为主；昇腾由独立项目 tilelang-ascend 适配 |
+| TileLang | `requirements/cuda.txt` 钉 `tilelang==0.1.12`；8 个 `@tilelang.jit` kernel | DeepSeek V4 的 [mHC](# "tip: DeepSeek V4 的流形约束超连接，取代普通的残差连接：几条并行的残差流，每个子层前后按 token 算权重混合。vLLM 用 TileLang 写了它前后两段的融合 kernel，见《Kernel DSL 的版图》的「在 vLLM 里：DeepSeek V4 的 mHC」一节。")，在 CUDA 上默认用它 | NVIDIA、AMD 为主；昇腾由独立项目 tilelang-ascend 适配 |
 | Helion | `setup.py` 的可选依赖 `helion==1.4.0`；`vllm/kernels/helion/ops/` 下 7 个算子 | `rms_norm_dynamic_per_token_quant` 等，带 H100、B200 的预调配置；v0.28.0 里只在测试中调用 | 生成的是 Triton，跟着 Triton 走 |
 
 Table: vLLM v0.28.0 里能找到的 kernel 技术栈
@@ -904,7 +904,7 @@ flowchart TB
 
 - 从左到右，写 kernel 的人要亲自决定的东西越来越少。CUDA C++ 要定每个线程读哪几个元素、共享内存怎么用（第二章第 4、5 节）；CUTLASS / CuTe 用模板拼出 Tensor Core 的矩阵乘和 [TMA](# "tip: Tensor Memory Accelerator，H100 起的硬件单元，一条指令在显存和共享内存之间搬一整块数据。") 拷贝；CuTe DSL 用 Python 写同样的布局与拷贝；
 - TileLang 和 Triton 都以一块数据为单位写。TileLang 要显式写[流水线](# "tip: 软件流水：把一块数据从 HBM 搬进共享内存的同时计算上一块，num_stages 是同时在途的块数。")和共享内存（mHC 的 kernel 写的是 `T.Pipelined(…, num_stages=2)` 和 `T.alloc_shared`），Triton 的共享内存由编译器安排；Helion 只写 PyTorch 操作和切块方式，块多大交给自动调优（第 1 节的代码）；
-- 越往左，换来的是控制力和新硬件特性最早可用，锁定的是 NVIDIA 的架构和少数专家：CUTLASS 的 sm90 kernel 要 `9.0a` 这类[架构专属目标](# "tip: 带 a 后缀的目标（sm_90a、sm_100a）能用这一代独有的指令，如 Hopper 的 wgmma 和 TMA，生成的机器码只能在这一代上跑。见《Kernel DSL 的版图》的 CUTLASS 一章。")，换一代 GPU 要新写一份；越往右写得越快，锁定的换成编译器的版本和每种 GPU 型号一份的分块配置；
+- 越往左，换来的是控制力和新硬件特性最早可用，锁定的是 NVIDIA 的架构和少数专家：CUTLASS 的 sm90 kernel 要 `9.0a` 这类[架构专属目标](# "tip: 带 a 后缀的目标（sm_90a、sm_100a）能用这一代独有的指令，如 Hopper 的 wgmma、setmaxnreg，生成的代码只能在这一代上跑。见《CUDA 编程模型与第一个 kernel》第七章的「架构专属目标 sm_90a」。")，换一代 GPU 要新写一份；越往右写得越快，锁定的换成编译器的版本和每种 GPU 型号一份的分块配置；
 - 最下一行是编译时机，和第 1 节的图一致。JIT 编译的四种把编译从构建期挪到了运行期：wheel 小了、不用为每个 arch 预编译，但启动时间、预热、和 CUDA Graph 的配合都要另外管。构建期的这笔账是[《依赖、构建与交付》](/dependencies-build-and-delivery.html)的内容。
 
 | 技术栈 | 换来 | 锁定 | 在 vLLM 里的可见代价 |

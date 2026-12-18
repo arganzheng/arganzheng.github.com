@@ -1004,7 +1004,25 @@ pm.register_replacement(
 
 **4.4 默认打开哪些**
 
-`PassConfig` 的开关默认都是 `None`，由优化级别（默认 O2）的表 `OPTIMIZATION_LEVEL_02`（`vllm/config/vllm.py`）填值，值可以是常量，也可以是一个看配置的函数：
+先看优化级别。它用 `-O<n>` 选，`vllm/utils/argparse_utils.py` 把 `-O3`、`-O 3`、`-O=3` 都改写成 `--optimization-level 3`；默认是 O2（`VllmConfig.optimization_level`）。`OptimizationLevel` 的注释说，级别越低启动越快，越高跑得越快。每个级别在 `vllm/config/vllm.py` 里对应一张默认值表（`OPTIMIZATION_LEVEL_TO_CONFIG`），`VllmConfig.__post_init__` 用它填用户没有显式设置的字段：
+
+| 项目 | O0 | O1 | O2（默认） | O3 |
+|---|---|---|---|---|
+| 编译模式 | `NONE`：不编译 | `VLLM_COMPILE`：Dynamo + Inductor | 同 O1 | 同 O1 |
+| `cudagraph_mode` | `NONE`：不录图 | `PIECEWISE` | `FULL_AND_PIECEWISE` | 同 O2 |
+| `PassConfig` 的融合开关 | 全部 `False` | `fuse_norm_quant`、`fuse_act_quant` 等几个按函数判断，`fuse_allreduce_rms` 等为 `False` | 再加 `fuse_allreduce_rms`、RoPE + KV 写入等几个函数（下表） | 同 O2 |
+| `enable_flashinfer_autotune`：预热时给 FlashInfer 的 kernel 调参 | `False` | `True` | `True` | `True` |
+
+Table: 四个优化级别的默认值（vLLM v0.27.1）
+
+**说明**：
+
+- 编译模式不在级别表里，由 `__post_init__` 单独定：用户没指定时，级别高于 O0 就是 `VLLM_COMPILE`，否则是 `NONE`；
+- O3 目前与 O2 完全相同，枚举的注释写的是「Currently the same as -O2」；
+- `--enforce-eager` 不改优化级别。它在 `__post_init__` 里把编译模式和 `cudagraph_mode` 都设成 `NONE`，日志写「This is equivalent to setting -cc.mode=none -cc.cudagraph_mode=none」。所以它和 `-O0` 在「不编译、不录图」上一样；差别在级别表里的其余字段：`--enforce-eager` 时级别仍是 O2，`enable_flashinfer_autotune` 还开着，`-O0` 连它也关掉；
+- 融合开关只在开编译时起作用：不编译就没有 FX 图，pass 不会跑。
+
+`PassConfig` 的开关默认都是 `None`，O2 下由表 `OPTIMIZATION_LEVEL_02` 填值，值可以是常量，也可以是一个看配置的函数：
 
 | 开关 | O2 的取值 | 例子：Llama-3-70B BF16、8×H100、TP=8 |
 |---|---|---|
@@ -1023,7 +1041,7 @@ Table: O2 下各融合开关的取值（vLLM v0.27.1）
 
 - `custom_ops` 和优先级表的默认值先于这张表算出，`enable_norm_fusion` / `enable_act_fusion` 看的就是它们：默认配置下 RMSNorm、量化都是原语，**交给 Inductor 就够了，不需要 pass**；
 - 把例子换成权重按块量化的 FP8 模型（如 DeepSeek-V3 的 FP8 权重）：`+quant_fp8` 被自动加上，`enable_norm_fusion` 与 `enable_act_fusion` 随之为真，`RMSNormQuantFusionPass` 和 `ActivationQuantFusionPass` 打开，把量化断开的融合接回去；
-- O1 只保留 `fuse_norm_quant`、`fuse_act_quant` 等少数函数，`fuse_allreduce_rms` 是 `False`，CUDA Graph 也只到 `PIECEWISE`；O0 全关，且不录图。启动日志里的 `Enabled custom fusions:` 一行列出最终打开的开关。
+- 启动日志里的 `Enabled custom fusions:` 一行列出最终打开的开关。
 
 所以例子在默认配置下只多开一个 `AllReduceFusionPass`，其余融合由 Inductor 完成。**vLLM 的融合 pass 补的是 Inductor 的空缺，不是替代 Inductor。**
 

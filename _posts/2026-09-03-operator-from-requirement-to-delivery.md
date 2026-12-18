@@ -388,7 +388,7 @@ flowchart TB
 ```
 
 
-**说明**：vLLM 的 `execute_model` 带着 `@torch.inference_mode()` 装饰器，前向里产生的张量都不带求导相关的键，Dispatcher 直接落到后端那一格，少走一站。更细的机制（键的优先级顺序、redispatch）在[《PyTorch 深度实践（06）：Dispatcher 与算子系统》](/pytorch-dispatcher-and-operator-system.html)里。
+**说明**：vLLM 的 `execute_model` 带着 `@torch.inference_mode()` 装饰器，前向里产生的张量都不带求导相关的键，Dispatcher 直接落到后端那一格，少走一站。更细的机制（键的优先级顺序、redispatch）在[《PyTorch 深度实践（06）：Dispatcher 与算子系统》](/pytorch-dispatcher-and-operator-system.html)里；别名键展开到哪些列、一个格子按什么顺序取实现，见同篇[「别名 Key 怎样展开成格子」](/pytorch-dispatcher-and-operator-system.html#5-别名-key-怎样展开成格子)一节。
 
 两个别名键的差别要到编译时才看得出来。
 
@@ -404,7 +404,7 @@ flowchart TB
 > Table: torch.compile 三段各产出什么
 >
 > - 追踪时张量是没有数据的 FakeTensor（本章第 5 节）；
-> - 改写图的函数叫 **pass**：遍历节点、按规则替换。vLLM 在 AOTAutograd 之后、Inductor 生成代码之前插进自己的一组 pass（第四章第 3、5 节）；
+> - 改写图的函数叫 **pass**：遍历节点、按规则替换。vLLM 在 AOTAutograd 之后、Inductor 生成代码之前插进自己的一组 pass（第四章第 3、5 节），插的位置是 Inductor 留给外部的 post-grad 钩子（[「自定义图 pass」](/pytorch-compilation-and-graph-optimization.html#8-自定义图-passpre-grad-与-post-grad-两个钩子)一节）；
 > - 三段各自的输入输出与例子见[《PyTorch 深度实践（08）：编译执行与图优化》](/pytorch-compilation-and-graph-optimization.html#2-编译器前端中端后端)，分解见同篇[「词汇下降与函数化」](/pytorch-compilation-and-graph-optimization.html#4-词汇下降与函数化)一节。
 
 `CompositeImplicitAutograd` 求导借用 `pow`、`mean` 等原语的规则，不用给整个算子另写反向；AOTAutograd 也把它的函数体当成现成的分解，展开成原语。`CompositeExplicitAutograd` 和 `CUDA` 这类后端键一样，要支持训练得另行注册求导规则；没有另外注册分解规则时，AOTAutograd 保留这个算子节点。同一个算子把实现挂在三种键上的区别：
@@ -672,7 +672,7 @@ flowchart TB
 > [!NOTE] 背景：vLLM 默认开编译
 > vLLM v0.28.0 的优化级别默认是 O2（`VllmConfig.optimization_level`）：模型用 `torch.compile` 编译（编译模式 `VLLM_COMPILE`，后端 Inductor），还录 CUDA Graph。部署者加 `--enforce-eager` 或 `-O0` 才不编译：编译模式变成 `NONE`，也不录 CUDA Graph。本文说「开编译」就是这个默认配置，「不开编译」指加了 `--enforce-eager` 的配置。
 >
-> `custom_ops` 写在编译配置里，例如 `--compilation-config '{"custom_ops": ["none", "+rms_norm"]}'` 只打开 RMSNorm 的平台实现。开不开编译时各项默认值怎样翻转、开编译时融合由谁来做，见[《大模型推理系统揭秘（06）：GPU 执行：如何让每个 Token 算得更快？》](/gpu-execution-kernels-and-graphs.html#4-编译期融合开编译时由-pass-在图上换成融合-kernel)的「编译期融合」一节；算子这一层另有两个随它翻转的默认值（torch wrap、优先级表），本章第 5 节汇总成一张表。
+> `custom_ops` 写在编译配置里，例如 `--compilation-config '{"custom_ops": ["none", "+rms_norm"]}'` 只打开 RMSNorm 的平台实现。开不开编译时各项默认值怎样翻转、开编译时融合由谁来做、O0 到 O3 各打开什么、`--enforce-eager` 与 `-O0` 差在哪，见[《大模型推理系统揭秘（06）：GPU 执行：如何让每个 Token 算得更快？》](/gpu-execution-kernels-and-graphs.html#4-编译期融合开编译时由-pass-在图上换成融合-kernel)的「编译期融合」一节；算子这一层另有两个随它翻转的默认值（torch wrap、优先级表），本章第 5 节汇总成一张表。
 
 ② 的源码，平台判断就是一串 `if/elif`：
 
@@ -1194,7 +1194,7 @@ maybe_inplace：
  float epsilon, SymInt? variance_size=None) -> (Tensor, Tensor)
 ```
 
-**重载**是 PyTorch 算子的概念：同一个算子名下几个 schema 不同的版本，写成「算子名.重载名」，在 Dispatcher 表里各占一行，各自注册实现。`aten::add` 就有 `add.Tensor`、`add.out` 等几个（[《PyTorch 深度实践（06）：Dispatcher 与算子系统》](/pytorch-dispatcher-and-operator-system.html#3-addadd_-和-addout)）。这里的两个是 `vllm_ir::fused_add_rms_norm.default` 和 `vllm_ir::fused_add_rms_norm.maybe_inplace`，在 Python 里这样调：
+**重载**是 PyTorch 算子的概念：同一个算子名下几个 schema 不同的版本，写成「算子名.重载名」，在 Dispatcher 表里各占一行，各自注册实现。`aten::add` 就有 `add.Tensor`、`add.out` 等几个（[《PyTorch 深度实践（06）：Dispatcher 与算子系统》](/pytorch-dispatcher-and-operator-system.html#4-重载一个算子名下按-schema-区分的几个版本)）。这里的两个是 `vllm_ir::fused_add_rms_norm.default` 和 `vllm_ir::fused_add_rms_norm.maybe_inplace`，在 Python 里这样调：
 
 ```python title="调用 fused_add_rms_norm 的两个重载"
 out, res = ir.ops.fused_add_rms_norm(x, residual, weight, eps)                # 默认重载

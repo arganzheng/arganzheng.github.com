@@ -834,6 +834,22 @@ flowchart TD
 
 一个常见的错误现象：在 H100 上运行一个只有 `-gencode arch=compute_80,code=sm_80`（没有 PTX）编出来的程序，会得到 `cudaErrorNoKernelImageForDevice`——"no kernel image is available for execution on the device"。
 
+**架构专属目标 `sm_90a`。** 上面「PTX 向前兼容」有个前提：PTX 里只用了以后各代都支持的指令。从 Hopper 起，有些指令只属于某一代，NVIDIA 不承诺下一代还有。CUDA 12.0 为它们加了带 `a` 后缀的目标 `compute_90a` / `sm_90a`（a 指 architecture-specific），写法和普通目标一样，例如 `-gencode arch=compute_90a,code=sm_90a`：
+
+| 目标 | 能用的指令 | 编出的代码能跑在哪 |
+|---|---|---|
+| `compute_90` / `sm_90` | Hopper 上以后各代也支持的部分，包括 TMA 的张量拷贝 `cp.async.bulk.tensor`、thread block cluster | `sm_90` 的 SASS 只在 sm_90 上；`compute_90` 的 PTX 可以 JIT 到 sm_90 及以后各代 |
+| `compute_90a` / `sm_90a` | 上面全部，加上只属于 Hopper 的指令：warpgroup 级矩阵乘 `wgmma.mma_async`（WGMMA）、`setmaxnreg`（在 warp 组之间重新分配寄存器）、在 kernel 里改写 TMA 描述符的 `tensormap.replace` | 只在 sm_90 上（H100、H200、H20）。`compute_90a` 的 PTX 也不能 JIT 到 Blackwell |
+
+Table: compute_90 / sm_90 与 compute_90a / sm_90a 的区别
+
+**说明**：
+
+- `a` 目标不向后兼容：它换来的是这一代独有的指令，代价是这份代码只能在这一代上跑。Blackwell 的 `sm_100a` 同理，它独有的是第五代 Tensor Core 的 `tcgen05` 指令；
+- 源码里靠编译器宏区分：只有编 `sm_90a` 时才定义 `__CUDA_ARCH_FEAT_SM90_ALL`。CUTLASS v4.5.1 的 `include/cutlass/arch/config.h` 在 `__CUDA_ARCH__ == 900` 时打开 TMA 等 sm_90 功能，再有 `__CUDA_ARCH_FEAT_SM90_ALL` 才定义 `CUTLASS_ARCH_MMA_SM90A_ENABLED`，打开 WGMMA；只编了 `sm_90`，WGMMA 的 GEMM 就编不进去；
+- vLLM v0.20.0 的 `CMakeLists.txt` 就是这样选目标的：Hopper 上的 CUTLASS 3.x scaled GEMM（`scaled_mm_c3x_sm90.cu`）只对 `9.0a` 编译，A100 等走另一套不用 WGMMA 的实现；
+- CUDA 12.9 又加了 `f` 后缀（family-specific，如 `sm_100f`）：只用同一家族共有的指令，在同一家族的几种卡（如 10.x）之间可移植。vLLM v0.20.0 在 CUDA 13 及以上用 `10.0f`，以下仍按 `10.0a`、`10.1a`、`10.3a` 分别编。
+
 ### 4. 两个必备的编译选项
 
 `-lineinfo` 让 SASS 带上源码行号映射，Nsight Compute 的 Source 视图与 `compute-sanitizer` 的报错都靠它。它**不**影响优化（不同于 `-G`，后者关闭所有优化、只用于单步调试），所以 benchmark 时也可以开着。

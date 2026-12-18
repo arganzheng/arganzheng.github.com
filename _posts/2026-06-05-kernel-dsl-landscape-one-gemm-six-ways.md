@@ -14,7 +14,7 @@ date: 2026-06-05
 - **TileLang**：2025-01 开源，块级写法，建在 [TVM](# "tip: Apache TVM，一个开源的深度学习编译器框架。TileLang 复用它的中间表示与 pass 基础设施。") 之上；
 - **ThunderKittens**：斯坦福 Hazy Research 的 C++ 头文件库，以 16 × 16 起步的 tile 为基本类型，2026-01 发布 2.0。
 
-[vLLM](# "tip: 开源的 LLM 推理引擎。本系列读它的 v0.20.0 源码。") v0.20.0 一个仓库里就同时有五种写法：`csrc/` 下 88 个 `.cu` 文件是 CUDA C++；`CMakeLists.txt` 钉 CUTLASS v4.4.2，FP8 / INT8 的 scaled GEMM 是 CUTLASS C++；FlashAttention 4 是 CuTe DSL 写的，构建时拷进 `vllm/vllm_flash_attn/cute/`；235 个 `@triton.jit` 函数是 Triton；DeepSeek V4 的 mHC 层用 `tilelang==0.1.9` 写了两个 kernel（`vllm/model_executor/layers/mhc.py`）。
+[vLLM](# "tip: 开源的 LLM 推理引擎。本系列读它的 v0.20.0 源码。") v0.20.0 一个仓库里就同时有五种写法：`csrc/` 下 88 个 `.cu` 文件是 CUDA C++；`CMakeLists.txt` 钉 CUTLASS v4.4.2，FP8 / INT8 的 scaled GEMM 是 CUTLASS C++；FlashAttention 4 是 CuTe DSL 写的，构建时拷进 `vllm/vllm_flash_attn/cute/`；235 个 `@triton.jit` 函数是 Triton；DeepSeek V4 的 [mHC](# "tip: Manifold-Constrained Hyper-Connections，流形约束的超连接：把一条残差流扩成几条并行的流，每个子层前后按 token 算权重做混合，替代普通残差。第六章讲。") 层用 `tilelang==0.1.9` 写了两个 kernel（`vllm/model_executor/layers/mhc.py`）。
 
 这一篇用同一个 BF16 GEMM 把六种写法放在一起看。核心问题是：
 
@@ -408,7 +408,12 @@ flowchart TB
 
 ### 2. 在 vLLM 里：DeepSeek V4 的 mHC
 
-vLLM v0.20.0 的 `vllm/model_executor/layers/mhc.py` 用 TileLang 写了 mHC（DeepSeek V4 的超连接层）前后两段的融合 kernel，`deepseek_v4.py` 在 CUDA 平台上导入它：
+mHC（Manifold-Constrained Hyper-Connections，流形约束的超连接）是 DeepSeek V4 用来替代残差连接的结构。普通残差只有一条残差流，每个子层做 `x ← x + F(x)`；超连接把它扩成 `hc_mult` 条并行的流：`deepseek_v4.py` 把 embedding 复制 `hc_mult` 份，隐状态的形状是 `(tokens, hc_mult, hidden)`。每个子层（attention、FFN）前后各有一步按 token 计算的混合：
+
+- **前一步 `mhc_pre`**：从这个 token 的各条流算出三组权重。`pre` 有 `hc_mult` 个，把几条流加权合成子层的一个输入；`post` 有 `hc_mult` 个，决定子层输出分给各条流多少；`comb` 是 `hc_mult × hc_mult` 的流间混合矩阵，用 Sinkhorn 迭代（轮流把行和、列和归一）压成行和、列和都约为 1 的双随机矩阵，名字里的「流形约束」指的就是这一步；
+- **后一步 `mhc_post`**：新的第 `o` 条流 = `post[o]` × 子层输出 + $$\sum_i$$ `comb[i, o]` × 旧的第 `i` 条流。
+
+只有一条流、三组权重都取 1 时，它就是普通残差。两步都是逐 token 的小计算，步骤多、每步数据少，适合各融成一个 kernel。vLLM v0.20.0 的 `vllm/model_executor/layers/mhc.py` 用 TileLang 写了这两个融合 kernel，`deepseek_v4.py` 在 CUDA 平台上导入它：
 
 ```python title="vllm/model_executor/layers/mhc.py：mhc_pre_big_fuse_tilelang（vLLM v0.20.0，节选）"
 @tilelang.jit(

@@ -125,7 +125,7 @@ Table: 随编译开关变化的五个默认值（vLLM v0.28.0，CUDA、H100）
 > | AOTAutograd | 中端：把图降成 ATen 算子（PyTorch C++ 层的算子集，如 `aten.mul`），把复合算子分解成更小的算子，再做函数化：原地修改改写成无副作用的形式 | 第三章第 5 节、第五章第 1 节 | [词汇下降与函数化](/pytorch-compilation-and-graph-optimization.html#4-词汇下降与函数化) |
 > | Inductor | 后端：把 ATen 图降成自己的循环级 IR（这是 Inductor 内部的 IR，不是 vLLM 的 IR 算子），把相邻的逐元素和规约运算融成一个 kernel，生成 Triton 源码 | 第四章第 3 节、第六章第 1 节 | [内部步骤](/pytorch-compilation-and-graph-optimization.html#2-内部步骤) |
 > | Triton | 用 Python 写 GPU kernel 的语言和编译器；Inductor 生成的 kernel 用它写 | 第四章第 3 节 | [Triton 是什么](/pytorch-compilation-and-graph-optimization.html#6-triton-是什么为什么选它) |
-> | pass、lowering | pass 是遍历一张 FX 图、找到一段节点、换成另一段的改写函数。lowering 是把高层的算子节点换成更底层的实现的那一类改写 | 第四、五章 | [图可以改写](/pytorch-compilation-and-graph-optimization.html#3-graph-rewrite图是可以改写的) |
+> | pass、lowering | pass 是遍历一张 FX 图、找到一段节点、换成另一段的改写函数。lowering 是把高层的算子节点换成更底层的实现的那一类改写 | 第四、五章 | [图可以改写](/pytorch-compilation-and-graph-optimization.html#3-graph-rewrite图是可以改写的)、[自定义 pass 钩子](/pytorch-compilation-and-graph-optimization.html#8-自定义图-passpre-grad-与-post-grad-两个钩子) |
 > | 动态形状 | token 数这一维在编译时是一个符号，不是常数；一次编译覆盖一个区间的 batch 大小，落到区间外才再编译 | 本章第 3 节、第八章第 5 节 | [Dynamic Shape](/pytorch-compilation-and-graph-optimization.html#3-dynamic-shape不为每个-shape-重编) |
 > | 编译缓存 | 编译结果按缓存键存到磁盘，下次启动键相同就直接加载，不再编译 | 第四章第 4 节 | [编译缓存](/pytorch-compilation-and-graph-optimization.html#4-编译缓存把编译成本摊掉) |
 >
@@ -975,7 +975,7 @@ flowchart TB
 
 **说明**：
 
-- 橙色的三处是 vLLM 的代码，其余是 PyTorch 的。切图在 `VllmBackend.__call__` 里（`vllm/compilation/backends.py` 的 `split_graph`），作用在 Dynamo 交来的图上，还没经过 AOTAutograd。切口是 attention 和 KV cache 写入（KV cache 在本章第 3 节解释）。切图是为了让 CUDA Graph 能分段捕获、把 attention 留在图外，切口和它对融合的限制在[第七章](#七与-cuda-graph-的配合)；两个 pass 是通过 Inductor 的配置项挂进去的（同一文件里设置 `pre_grad_custom_pass` 和 `post_grad_custom_post_pass`），在 Inductor 内部跑；
+- 橙色的三处是 vLLM 的代码，其余是 PyTorch 的。切图在 `VllmBackend.__call__` 里（`vllm/compilation/backends.py` 的 `split_graph`），作用在 Dynamo 交来的图上，还没经过 AOTAutograd。切口是 attention 和 KV cache 写入（KV cache 在本章第 3 节解释）。切图是为了让 CUDA Graph 能分段捕获、把 attention 留在图外，切口和它对融合的限制在[第七章](#七与-cuda-graph-的配合)；两个 pass 是通过 Inductor 的配置项挂进去的（同一文件里设置 `pre_grad_custom_pass` 和 `post_grad_custom_post_pass`，这几个钩子见[《编译执行与图优化》](/pytorch-compilation-and-graph-optimization.html#8-自定义图-passpre-grad-与-post-grad-两个钩子)），在 Inductor 内部跑；
 - 本章讲的融合 pass 都在 ⑥。名字里的 post-grad 指 AOTAutograd（求导图那一步）之后，pre-grad 指它之前；
 - ⑥ 卡在这个位置，是因为前后两头都不合适。在它之前（①、②），图里还是 Python 层面的 torch 函数，同一个计算有多种写法，模式不好写；④ 之后图已经统一成 ATen 算子，原地修改也统一包成了 `auto_functionalized`，一个模式就能认出一段计算。在它之后（⑦），Inductor 把图降成循环级的 IR，「加残差 + RMSNorm + 量化」已经拆成一圈圈循环，再也认不出来；
 - 用本章的三步举例：到 ⑥ 时，图里是一个 `vllm_ir.fused_add_rms_norm` 节点加一个静态 FP8 量化节点，`RMSNormQuantFusionPass` 认出这一对，换成 `_C.fused_add_rms_norm_static_fp8_quant`；不开这个 pass 时，`VllmIRLoweringPass` 把 IR 节点展开成原语，到 ⑦ 由 Inductor 和量化一起融成 Triton kernel。
@@ -1248,7 +1248,7 @@ Table: 几种部署在 O2 默认配置下打开的融合 pass（vLLM v0.28.0，C
 
 ### 1. Inductor 怎样对待一个外部调用
 
-`torch.ops._C.fused_add_rms_norm` 这样的自定义算子，Inductor 不知道它的内部，在 Inductor 内部的循环级 IR（不是 vLLM 的 IR 算子）里把它表示成 `FallbackKernel`（「表示 Inductor 不直接支持的算子」），调度时是一个 `ExternKernelSchedulerNode`。
+`torch.ops._C.fused_add_rms_norm` 这样的自定义算子，Inductor 不知道它的内部，在 Inductor 内部的循环级 IR（不是 vLLM 的 IR 算子）里把它表示成 `FallbackKernel`（「表示 Inductor 不直接支持的算子」），调度时是一个 `ExternKernelSchedulerNode`（[《编译执行与图优化》「融合决策」](/pytorch-compilation-and-graph-optimization.html#3-融合决策)）。
 
 本章用第五章那三步（加残差、RMSNorm、静态 FP8 量化）举例，沿用[《算子的实现路线》](/operator-implementation-routes.html#2-开编译参考实现能被融合)给它们的四种配置编号：
 
@@ -1526,7 +1526,7 @@ Table: 排查一个 IR 算子时用到的四个手段
 - `--ir-op-priority.<算子名>=<provider>,<provider>,...` 是命令行写法；用 Python 接口时写在 `KernelConfig(ir_op_priority={"rms_norm": ["vllm_c", "native"]})` 里。部署者写的表排在前面，平台默认表追加在后面（[第三章第 3 节](#3-vllm-按优先级表选)）；
 - 切到 `native` 或 eager 都是隔离实验，不是归因证明：前者也可能改变融合，后者还会改变 CUDA 平台的默认优先级。比较编译与 eager 时显式固定优先级；
 - `Skipping provider` 只在 `torch.compiler.is_compiling()` 为假时打印。重新做 lowering 时，服务日志里看 `Selected implementations`；如果直接命中编译缓存，可能不跑 lowering，也就没有这条汇总；
-- **trace**：本章说的「用 trace 核对」，指用 `torch.profiler` 或 Nsight Systems 录一段时间线，看每一步实际启动了哪些 kernel。选中 `vllm_c` 时能看到手写的 `rms_norm_kernel`，走 Inductor 时是 `triton_` 开头的生成 kernel。这是唯一不依赖日志和缓存状态的办法，工具用法见[《性能优化与调试》](/pytorch-performance-optimization-and-debugging.html#1-torchprofiler)。
+- **trace**：本章说的「用 trace 核对」，指用 `torch.profiler` 或 Nsight Systems 录一段时间线，看每一步实际启动了哪些 kernel。选中 `vllm_c` 时能看到手写的 `rms_norm_kernel`，走 Inductor 时是 `triton_` 开头的生成 kernel。这是唯一不依赖日志和缓存状态的办法，工具用法见[《性能优化与调试》](/pytorch-performance-optimization-and-debugging.html#1-torchprofiler)，`triton_poi_`、`triton_red_`、`triton_per_` 等前缀分别对应哪种融合，见同篇[「时间线怎么读」](/pytorch-performance-optimization-and-debugging.html#3-时间线怎么读)一节。
 
 ### 2. 症状一：进程起不来
 

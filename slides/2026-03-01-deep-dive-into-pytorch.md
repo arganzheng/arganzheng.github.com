@@ -269,7 +269,7 @@ flowchart TB
 ![Operator Table 的物理结构：Dispatcher 里一张按算子名查的哈希表，每个 OperatorEntry 里一个按 DispatchKey 下标的定长数组](/img/in-post/pytorch-dispatcher-operator-table-layout.svg){: style="max-height: 500px"}
 
 <aside class="notes" markdown="1">
-原文 /pytorch-dispatcher-and-operator-system.html 第三章。按算子名查哈希表只在 at::add 第一次调用时做一次，句柄缓存；之后每次调用只读 dispatchTable_[最高优先级 Key 的下标]。ADInplaceOrView 在 add 上是 fallthrough，合并 KeySet 时被掩码去掉。功能 Key（functionality key）的实现做完自己的事再分发，后端 Key（backend key）的实现计算数值。
+原文 /pytorch-dispatcher-and-operator-system.html 第三章。按算子名查哈希表只在 at::add 第一次调用时做一次，句柄缓存；之后每次调用只读 dispatchTable_[最高优先级 Key 的下标]。ADInplaceOrView 在 add 上是 fallthrough，合并 KeySet 时被掩码去掉。功能 Key（functionality key）的实现做完自己的事再分发，后端 Key（backend key）的实现计算数值。一行是一个重载：add.Tensor、add.Scalar、add.out 各占一行；torch.ops.aten.add 是 OpOverloadPacket，调用时按顺序套各重载的 Schema，.default 指重载名为空的那一行。别名 Key 不占列，注册时展开：CompositeExplicitAutograd 到所有后端 Key（backend_dispatch_keyset），CompositeImplicitAutograd 再加 Autograd Key（math_dispatch_keyset）；自己注册的格不被覆盖，例如 _fused_rms_norm 的 CUDA 格是专用 Kernel，CPU 与 AutogradCPU 格是 rms_norm_composite。
 </aside>
 
 <!-- v -->
@@ -378,7 +378,7 @@ add 和 relu 都是按下标算一个元素的函数，复合成一个循环体 
 ![按设备选实现：Eager 查 Operator Table，编译后比 Guard 选缓存条目](/img/in-post/pytorch-compilation-and-graph-optimization-dispatch-vs-guard.svg){: style="max-height: 540px"}
 
 <aside class="notes" markdown="1">
-融合 Kernel 没有 Schema，Operator Table 里没有它的行。按 device、dtype 选实现在编译时做完：Inductor 按 Tensor 的 device 选 Triton 或 C++。运行时 Guard 在入口比较每个 Tensor 的 DispatchKeySet、dtype、device 编号、requires_grad、shape；换成 CPU Tensor 则 Guard 不通过，重新编译出 CPU 版，作为第二个缓存条目。extern_kernels.mm 就是 torch.mm，仍走一次 Dispatcher；没有 lowering 的算子（如 aten.sort）也照常走。
+融合 Kernel 没有 Schema，Operator Table 里没有它的行。按 device、dtype 选实现在编译时做完：Inductor 按 Tensor 的 device 选 Triton 或 C++。运行时 Guard 在入口比较每个 Tensor 的 DispatchKeySet、dtype、device 编号、requires_grad、shape；换成 CPU Tensor 则 Guard 不通过，重新编译出 CPU 版，作为第二个缓存条目。extern_kernels.mm 就是 torch.mm，仍走一次 Dispatcher；没有 lowering 的算子（如 aten.sort）也照常走。自定义算子没有分解、没有 lowering 时变成 FallbackKernel（ExternKernel 的子类），Scheduler 不让它和前后融合。外部的图改写经 torch._inductor.config 的钩子插入：pre_grad_custom_pass 在 AOTAutograd 之前，post_grad_custom_pre_pass / post_grad_custom_post_pass 在之后、lowering 之前；post-grad 的 pass 要实现 CustomGraphPass.uuid()，它进 FX Graph 缓存的 key（vLLM 的 PostGradPassManager 就挂在 post_grad_custom_post_pass 上）。
 </aside>
 
 <!-- v -->
@@ -462,7 +462,7 @@ flowchart LR
 ```
 
 <aside class="notes" markdown="1">
-原文 /pytorch-performance-optimization-and-debugging.html。CPU 每算子固定成本 10–30 µs；T ≥ max(字节/带宽, FLOPs/算力)；A100 ridge FP32 ≈ 10、BF16 ≈ 156 FLOP/Byte。
+原文 /pytorch-performance-optimization-and-debugging.html。CPU 每算子固定成本 10–30 µs；T ≥ max(字节/带宽, FLOPs/算力)；A100 ridge FP32 ≈ 10、BF16 ≈ 156 FLOP/Byte。开了 torch.compile，GPU 泳道里是 Inductor 的 Kernel：triton_poi_ 逐元素、triton_red_ 规约、triton_per_ 短规约整行一次装下、triton_tem_ 模板矩阵乘；fused_ 后面是分解前的 ATen 算子名，按字母序。
 </aside>
 
 <!-- v -->
