@@ -340,11 +340,29 @@ flowchart LR
 
 ### 3. Dispatcher 与 DispatchKey：按设备挂实现
 
-PyTorch 的每个算子（`torch.add`、`torch.ops._C.rms_norm` 都是）在 Dispatcher 里有一张表：一列一个 DispatchKey，每格最多挂一个函数。常见的键有三类：
+**Dispatcher** 是 PyTorch 里负责「一个算子调用该交给哪个函数」的部件。它维护一张大表：**每个 PyTorch 算子占一行**（`torch.add`、`torch.ops._C.rms_norm` 都是 PyTorch 算子），**每一列是一个 DispatchKey**，**每个格子里最多放一个函数**。DispatchKey 是 PyTorch 定义的一组名字（枚举值，见 `c10/core/DispatchKey.h`），一个名字描述「张量是什么样的」：在 CPU 上、在 CUDA 上、需不需要记录求导信息……
 
-- 后端键：`CPU`、`CUDA`、`Meta`（只推形状、不算数值）等，格里是真正干活的 kernel；
-- 功能键：`AutogradCUDA` 等，格里的函数不算结果，只做一件附加的事（比如记录反向要用的信息），做完把调用转给下一个键；
-- 通用键：`CompositeExplicitAutograd`、`CompositeImplicitAutograd`，格里的函数对所有后端都适用。张量不论在哪个设备上，只要它的后端那一格是空的，就落到这一格。
+先看表里的三行长什么样（只画几列）：
+
+| 算子（行）＼ DispatchKey（列） | `CPU` | `CUDA` | `XPU` | `AutogradCUDA` |
+|---|---|---|---|---|
+| `aten::add.Tensor`（`torch.add`） | CPU 上的加法 kernel | CUDA 上的加法 kernel | XPU 上的加法 kernel | 记下反向要用的信息，再转给 `CUDA` 那一格 |
+| `_C::rms_norm`（本章的算子） | 空 | C++ 函数 `rms_norm` | 空 | 空 |
+| `vllm_ir::rms_norm`（第五章注册） | `IrOp._inner_call` | `IrOp._inner_call` | `IrOp._inner_call` | 空 |
+
+Table: Dispatcher 表的样子：一行一个算子，一列一个 DispatchKey，格子里放函数（节选）
+
+**说明**：
+
+- **一次调用 = 查一格**：调用 `torch.ops._C.rms_norm(out, x, weight, eps)` 时，Dispatcher 先看传进来的张量身上带着哪些键（`x` 在 CUDA 上，就带 `CUDA`），再到这个算子那一行、对应那一列取出函数来执行。CPU 张量调 `_C::rms_norm`，那一格是空的，直接报错；
+- **格子由谁填**：每一格都是某段代码「注册」进去的。第 4 节会看到 `_C::rms_norm` 的 CUDA 格是怎么填的；第三行的三个 `IrOp._inner_call` 是第五章 vLLM 注册的，现在只需要看出它的特别：所有后端列填的都是同一个函数；
+- **空格**：没注册的格子就是空的。求导那一列空着，对推理没有影响，下面会讲为什么。
+
+列（DispatchKey）分三类：
+
+- **后端键**：`CPU`、`CUDA`、`XPU`、`Meta`（只推形状、不算数值）等，格里是真正干活的函数，通常就是启动 kernel；
+- **功能键**：`AutogradCUDA` 等，格里的函数不算结果，只做一件附加的事（比如记录反向要用的信息），做完把调用转给下一个键；
+- **别名键**：`CompositeExplicitAutograd`、`CompositeImplicitAutograd`。它们**在表里没有自己的列**，是一种注册时的简写：往别名键上注册一个函数，PyTorch 把这个函数填进它代表的那一组列里还空着的格子。`CompositeExplicitAutograd` 代表所有后端列（`c10/core/DispatchKeySet.cpp` 里映射到 `backend_dispatch_keyset`），上表第三行就是这样一次填满的；`CompositeImplicitAutograd` 除了后端列，还会填求导相关的列。已经单独注册了专用 kernel 的格子不会被覆盖。
 
 一次调用时，Dispatcher 把所有输入张量身上的键合成一个集合（DispatchKeySet，实现上是一个 64 位的位图），再按线程上的开关加减几个键，取其中优先级最高的一个去查表。用 `torch.add(a, b)` 举两个例子：
 
@@ -372,7 +390,7 @@ flowchart TB
 
 **说明**：vLLM 的 `execute_model` 带着 `@torch.inference_mode()` 装饰器，前向里产生的张量都不带求导相关的键，Dispatcher 直接落到后端那一格，少走一站。更细的机制（键的优先级顺序、redispatch）在[《PyTorch 深度实践（06）：Dispatcher 与算子系统》](/pytorch-dispatcher-and-operator-system.html)里。
 
-两个通用键名字很像，差别是求导是否借用函数体里原语的求导规则。`CompositeImplicitAutograd` 借用 `pow`、`mean` 等原语的规则，不用给整个算子另写反向；AOTAutograd（编译时准备前向、反向图的阶段）也会展开这个函数体。`CompositeExplicitAutograd` 和 `CUDA` 这类后端键一样，要支持训练得另行注册求导规则；没有另外注册分解规则时，AOTAutograd 保留这个算子节点。同一个算子把实现挂在三种键上的区别：
+两个别名键名字很像，差别是求导是否借用函数体里原语的求导规则。`CompositeImplicitAutograd` 借用 `pow`、`mean` 等原语的规则，不用给整个算子另写反向；AOTAutograd（编译时准备前向、反向图的阶段）也会展开这个函数体。`CompositeExplicitAutograd` 和 `CUDA` 这类后端键一样，要支持训练得另行注册求导规则；没有另外注册分解规则时，AOTAutograd 保留这个算子节点。同一个算子把实现挂在三种键上的区别：
 
 | 实现挂在哪个键 | CUDA 张量调用它时 | AOTAutograd 处理后，图里是什么 | 例子 |
 |---|---|---|---|
@@ -382,7 +400,7 @@ flowchart TB
 
 Table: 同一个算子的实现挂在三种 DispatchKey 上的区别
 
-在 macOS arm64、PyTorch 2.14.0 CPU 上，把同一个用 PyTorch 原语写的 RMSNorm 分别挂到这两个通用键和 `CPU` 后端键。三种写法在 `torch.compile` 交给后端的第一张图里都有自定义算子节点；再看 AOTAutograd 的前向图，只有 Implicit 变成了 `pow → mean → add → rsqrt → mul`，Explicit 和 `CPU` 都各留一个自定义算子节点。差别不在第一张图，而在交给后端继续处理之后。
+在 macOS arm64、PyTorch 2.14.0 CPU 上，把同一个用 PyTorch 原语写的 RMSNorm 分别挂到这两个别名键和 `CPU` 后端键。三种写法在 `torch.compile` 交给后端的第一张图里都有自定义算子节点；再看 AOTAutograd 的前向图，只有 Implicit 变成了 `pow → mean → add → rsqrt → mul`，Explicit 和 `CPU` 都各留一个自定义算子节点。差别不在第一张图，而在交给后端继续处理之后。
 
 本文用到的是下面两个性质：
 
@@ -397,7 +415,7 @@ Table: 同一个算子的实现挂在三种 DispatchKey 上的区别
 
 - `FRAGMENT` 块里的 `ops.def` 登记 schema，填进表的 schema 行；
 - `IMPL(_C, CUDA, ops)` 块里的 `ops.impl` 把 C++ 函数 `rms_norm` 挂进 CUDA 这一格；
-- 其余各格都是空的。CUDA 张量调用它，落到 CUDA 格；CPU 张量调用它，CPU 格和两个通用键的格都是空的，Dispatcher 直接报错，说这个算子在 CPU 后端上没有实现。
+- 其余各格都是空的。CUDA 张量调用它，落到 CUDA 格；CPU 张量调用它，CPU 格是空的（它没有往别名键上注册，没有函数能填进来），Dispatcher 直接报错，说这个算子在 CPU 后端上没有实现。
 
 源码里这两个块是这样写的：
 
@@ -764,7 +782,25 @@ Table: 开发 rms_norm 要交出的四样东西（vLLM v0.28.0）
 
 ### 5. 一次调用怎样穿过三层：CustomOp、IR 算子、PyTorch Dispatcher
 
-到这里出现了三种「选」：`CustomOp` 选方法（本章第 2 节），IR 算子选 provider（本章第 4 节），PyTorch 的 Dispatcher 按 DispatchKey 选函数（第三章第 3 节）。它们是一层套一层的关系，一次调用从上往下依次经过。下图用 H100 上 Llama 第一层的 `input_layernorm` 走一遍，输入是调用一（`[4, 4096]` bf16，`weight` 也是 bf16）；左栏不开编译，右栏开编译：
+到这里出现了三种「选」：`CustomOp` 选方法（本章第 2 节），IR 算子选 provider（本章第 4 节），PyTorch 的 Dispatcher 按 DispatchKey 选函数（第三章第 3 节）。它们是一层套一层的关系，一次调用从上往下依次经过。
+
+走之前先讲一个开关：**torch wrap**。注册一个 IR 算子时，vLLM 做出两样东西：一个 Python 对象 `ir.ops.rms_norm`（模型代码调的就是它），和一个同名的 PyTorch 算子 `torch.ops.vllm_ir.rms_norm`（Dispatcher 表里的一行，第三章第 3 节表格的第三行；怎么注册的见第五章第 3 节）。torch wrap 决定调用 `ir.ops.rms_norm(...)` 时要不要**套上这层 PyTorch 算子的壳**：
+
+```python title="vllm/ir/op.py：IrOp.__call__（v0.28.0）"
+def __call__(self, *args, **kwargs) -> Any:
+    if not _ENABLE_TORCH_WRAP:
+        return self._inner_call(*args, **kwargs)
+
+    return self.torch_op(*args, **kwargs)
+```
+
+**说明**：
+
+- **不套壳**（`_ENABLE_TORCH_WRAP` 为假）：直接调 Python 函数 `_inner_call`，由它按优先级表选 provider。PyTorch 完全不知道发生过一次 `rms_norm` 调用；
+- **套壳**（为真）：调 PyTorch 算子 `torch.ops.vllm_ir.rms_norm`。调用先进 Dispatcher，Dispatcher 再到那一行的格子里找函数。PyTorch 知道这是一次 `vllm_ir::rms_norm` 调用，编译器追踪时才能把它记成图里的一个节点；
+- **默认值**：worker 启动时按 `CompilationConfig.ir_enable_torch_wrap` 设一次（`vllm/v1/worker/worker_base.py`）。这个配置没写时，开编译（`VLLM_COMPILE` 模式加 Inductor 后端）就是真，否则是假（`vllm/config/vllm.py`）。配置项的文档给的理由：不开编译时省掉一次 PyTorch 分发的开销，开编译时让编译器看见这个算子。
+
+下图用 H100 上 Llama 第一层的 `input_layernorm` 走一遍，输入是调用一（`[4, 4096]` bf16，`weight` 也是 bf16）；左栏不开编译，右栏开编译：
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 330}}}%%
@@ -806,9 +842,22 @@ flowchart LR
 
 - **三层各选一次，各管一件事**（蓝色是 `CustomOp`，橙色是 IR，绿色是 PyTorch）：`CustomOp` 选「这个层用哪个方法」，按配置和平台，构造时选一次；IR 选「用哪个 provider」，按优先级表和这一次的参数；Dispatcher 选「这个 PyTorch 算子在这种设备上用哪个函数」，按 DispatchKey。`RMSNorm` 的 `CustomOp` 层几乎不再做决定，只是把调用转进 IR 层；
 - **`ir.ops.rms_norm` 就是那个 `IrOp` 对象**，第六章第 2 节有它的结构图。左栏的 `IrOp.dispatch` 和右栏的 lowering pass 查的是同一张优先级表 `_priority_impls`，只是一个在每次调用时用真张量查，一个在编译时用 Fake 张量查一次；
-- **`CompositeExplicitAutograd` 只在右栏起作用**。torch wrap 只在开编译时才默认打开（`vllm/config/vllm.py` 里 `ir_enable_torch_wrap` 的默认值），所以不开编译时，左栏的 IR 层根本不经过 PyTorch 的 Dispatcher，Dispatcher 只在最后 `_C.rms_norm` 那一站出现一次。开编译时，这个键让 `vllm_ir.rms_norm` 节点挺过 AOTAutograd、留到 lowering pass；
-- **把 torch wrap 在不开编译时也打开**（`CompilationConfig.ir_enable_torch_wrap`），左栏会多一站：`IrOp.__call__` 先调 `torch.ops.vllm_ir.rms_norm`，Dispatcher 在 `CompositeExplicitAutograd` 那一格找到 `IrOp._inner_call`，再接着走 `dispatch`。调用要经过 Dispatcher 两次，所以默认关掉；
+- **左栏不套壳**：IR 层根本不经过 PyTorch 的 Dispatcher，Dispatcher 只在最后 `_C.rms_norm` 那一站出现一次；
+- **右栏套壳**：`torch.ops.vllm_ir.rms_norm` 这一行和 `CompositeExplicitAutograd` 才开始起作用，见下表；
 - **换成调用二**（`weight` 换成 fp32）：左栏在 `IrOp.dispatch` 那一站，`vllm_c` 的 `supports_args` 拒绝，退到 `native`，于是不再调 `_C.rms_norm`，而是逐个执行参考实现里的原语，每个原语各自经过 Dispatcher 的 CUDA 格。
+
+`vllm_ir::rms_norm` 那一行的格子里填的是 `IrOp._inner_call`（第三章第 3 节的表）。「走到那一格」分两种情况，一种是那个函数真的被执行，一种是编译器只查了这一行有没有某种实现，函数本身不跑：
+
+| | 情况一：用真张量调用 | 情况二：编译时追踪 |
+|---|---|---|
+| 什么时候发生 | 套壳并且传进去的是真张量：部署者在不开编译时手动打开 torch wrap；测试里对 `torch.ops.vllm_ir.rms_norm` 跑 `opcheck`；开编译但 lowering pass 没换掉这个节点（日志里有 `Failed to lower vLLM IR ops`），节点留到了运行时 | 开编译时 Dynamo 和 AOTAutograd 追踪模型，张量都是 Fake 张量 |
+| Dispatcher 做什么 | 按 `x` 的 `CUDA` 键查 `vllm_ir::rms_norm` 那一行的 CUDA 格，取出 `IrOp._inner_call` 执行 | 推形状：调这个算子的 Fake 实现 `IrOp._fake_call`。决定拆不拆：AOTAutograd 的追踪器调 `func.decompose()`，它只找 `CompositeImplicitAutograd` 的实现（PyTorch `torch/_ops.py`），找不到就把算子整个记成一个节点 |
+| `_inner_call` 执行吗 | 执行：`IrOp.dispatch` 选出 `vllm_c`，`vllm_c` 再调 `_C.rms_norm`，Dispatcher 进第二次，落到 C++ 函数 | 不执行 |
+| `CompositeExplicitAutograd` 起什么作用 | 给 IR 算子一个用真张量也能跑的入口，不管张量在哪个设备上都转回 vLLM 的选择逻辑；没有它，这一行没有任何函数可调 | 它不是 Implicit，没有可拆的实现，所以追踪器不拆，`vllm_ir.rms_norm` 节点一直留到 lowering pass |
+
+Table: vllm_ir::rms_norm 的 CompositeExplicitAutograd 格在两种情况下的作用（vLLM v0.28.0）
+
+默认不开编译时两种情况都不发生：torch wrap 关着，左栏那样直接调 `_inner_call`。
 
 每一站的源码在[《算子的运行与排障》](/operator-runtime-and-troubleshooting.html#2-不开编译的路径)。第五到七章讲开发者要为 IR 层交什么：第五章的契约定义了 `IrOp` 对象，第六章的 provider 是 `IrOp.dispatch` 的候选，第七章的测试保证候选之间可以互换。
 
@@ -968,7 +1017,7 @@ flowchart TB
 **说明**：
 
 - 同一个函数在图里出现了三次：作为 `native` 的 `impl_fn`、作为 Fake 实现（开编译时用它推出输出的形状和数据类型）、作为推出 schema 的来源；
-- `torch.ops.vllm_ir.rms_norm` 的真实实现挂在 `CompositeExplicitAutograd` 这一个键上。这个通用键对所有设备都适用，所以调用经过 Dispatcher 时，无论张量在哪个设备上，都交给 `IrOp._inner_call`，由 vLLM 按优先级表自己再选。只有 torch wrap 打开时调用才经过这里；不开编译的默认配置下，`ir.ops.rms_norm` 直接调 `_inner_call`，不经过 Dispatcher（第四章第 5 节的图）。它挂的是 Explicit 而不是 Implicit，是为了让这个节点在编译时保持完整（第三章第 3 节的表）：`IrOp.__init__` 在这一行上面的源码注释写着「CompositeExplicitAutograd is not decomposed by ATen IR normalization in AOTAutograd」，节点能一直保留到 vLLM 的 lowering pass 来替换。求导规则没有注册，推理不做反向，用不到；
+- 第 3 件事对应 `IrOp.__init__` 里的三行：`lib.define(self.name + self._schema_str)` 在 Dispatcher 表里新增 `vllm_ir::rms_norm` 这一行；`lib.impl(self.name, self._inner_call, dispatch_key="CompositeExplicitAutograd")` 往别名键上注册 `_inner_call`，PyTorch 把它填进所有后端列，就是第三章第 3 节表格的第三行；`lib._register_fake(self.name, self._fake_call)` 另外登记 Fake 实现。这一格什么时候被真正执行、什么时候只在编译时被查一下，是第四章第 5 节表格里的两种情况。它挂的是 Explicit 而不是 Implicit，是为了让这个节点在编译时保持完整（第三章第 3 节的表）：`IrOp.__init__` 在这一行上面的源码注释写着「CompositeExplicitAutograd is not decomposed by ATen IR normalization in AOTAutograd」，节点能一直保留到 vLLM 的 lowering pass 来替换。求导规则没有注册，推理不做反向，用不到；
 - 这时还没有任何 GPU 实现，`vllm_c` 等 provider 要等 `vllm/kernels/` 被导入时才登记进 `impls`（第六章）。
 
 另外还有两条约定：
