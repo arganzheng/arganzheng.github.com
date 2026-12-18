@@ -393,6 +393,16 @@ flowchart TB
 
 <!-- v -->
 
+### 布局编进机器码：一个字段偏移
+
+![内联访问把字段偏移编进扩展；调库导出的函数则偏移留在库里](/img/in-post/cpp-pybind11-python-c-api-and-abi-offset-baked.svg){: style="max-height: 440px"}
+
+<aside class="notes" markdown="1">
+原文 /cpp-pybind11-python-c-api-and-abi.html 第十章开头。玩具例子：v1 的 `TensorImpl` 是 numel_、strides_，v2 中间加了 version_。扩展按 v1 编译，内联的 `t->strides()` 被 Apple clang 14 `-O2` 编成 `movq 8(%rdi), %rax`；装到 v2 上读到 version_，链接和加载都不报错。改成调库导出的 `get_strides(h)`，偏移 16 在库里随 v2 一起编，扩展只记函数名，这就是 libtorch stable ABI（`AtenTensorHandle` + `aoti_torch_get_strides`）的做法，代价是每次访问多一次函数调用。
+</aside>
+
+<!-- v -->
+
 ### 一次 `torch.ops.myops.scale(t, 2.0)`：GIL 与两个计数
 
 ![一次 torch.ops.myops.scale(t, 2.0) 的 13 步：GIL 在 M、W 之间交接，t 的 C++ 计数 1→2→1、Python 计数 n→n+1→n，stack 先装 t 和 2.0 再装 y，y 的 C++ 计数 1→2→1、Python 计数 1→2→1](/img/in-post/cpp-pybind11-python-c-api-and-abi-op-trip-steps.svg){: style="max-height: 460px"}

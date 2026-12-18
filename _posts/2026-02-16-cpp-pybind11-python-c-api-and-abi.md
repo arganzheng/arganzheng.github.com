@@ -2122,6 +2122,44 @@ PyTorch 2.x 中的变化：`torch/csrc/stable/` 和 `torch/headeronly/` 是 2.9 
 
 前面所有内容都建立在一个前提上：扩展 `.so` 里对 `THPVariable_Wrap`、`c10::Error::Error`、`at::empty` 的调用，在加载时能找到 `libtorch_python.so`/`libc10.so`/`libtorch_cpu.so` 里对应的符号，而且**双方对这些符号背后的类型布局、调用约定的理解一致**。这就是 ABI（Application Binary Interface）。C++ 没有统一的二进制格式标准：ABI 由编译器、标准库、编译选项三者共同决定，任何一个不一致都可能导致加载失败或更糟的静默错误。
 
+「类型布局编进机器码」用一个玩具例子看得最清楚。假设库的头文件里有一个类，访问函数写在类定义里（这样的成员函数隐式 `inline`），库的两个版本只差一个字段：
+
+```cpp title="玩具例子：库的 v1 与 v2 里同一个类"
+// v1：编扩展时用的头文件
+struct TensorImpl {
+  int64_t numel_;                                 // 偏移 0
+  int64_t* strides_;                              // 偏移 8
+  int64_t* strides() const { return strides_; }   // 内联
+};
+
+// v2：库升级后，中间加了一个字段
+struct TensorImpl {
+  int64_t numel_;                                 // 偏移 0
+  int64_t version_;                               // 偏移 8（新加）
+  int64_t* strides_;                              // 偏移 16
+  int64_t* strides() const { return strides_; }
+};
+```
+
+扩展里写一个 `int64_t* ext_get(const TensorImpl* t) { return t->strides(); }`，按 v1 的头文件编译。用 Apple clang 14 在 x86-64 上 `-O2` 编出的函数体只有两条指令：
+
+```text title="clang++ -O2 -S 的输出（节选）"
+movq	8(%rdi), %rax
+retq
+```
+
+`%rdi` 里是 `t` 的地址，第一条指令从「`t` + 8」读 8 个字节当作返回值。`.so` 里没有 `strides_` 这个名字，只有数字 8。扩展装到 v2 的库上：
+
+![内联访问把字段偏移编进扩展；调库导出的函数则偏移留在库里](/img/in-post/cpp-pybind11-python-c-api-and-abi-offset-baked.svg)
+
+**说明**：
+
+- **上半**：扩展里的指令仍读偏移 8，在 v2 的对象里那是 `version_`。读出来的整数被当成指针用，结果是垃圾数据或段错误。这里没有一个符号变了，链接和加载都不报错；
+- **下半**：访问不内联，而是调用库导出的函数 `get_strides(h)`，偏移 16 写在库自己的机器码里，库升级时跟着一起重编。扩展只记函数名，库只要保留这个函数、参数不变，旧扩展照样能用。代价是每次访问多一次函数调用；
+- 下半就是 libtorch stable ABI 的做法（[第九章第 3 节](#3-libtorch-stable-abipytorch-torchcsrcstable-的现状vllm-015-尚未使用)）：`torch::stable::Tensor` 只持有不透明句柄 `AtenTensorHandle`，取步长调 C 函数 `aoti_torch_get_strides`。
+
+除了字段偏移，`sizeof`、虚函数表里的槽位、内联函数的整个函数体也都这样编进调用方。符号名是另一半，见下面第 1 节。
+
 > [!NOTE] 与 Java 对照：class 文件按名字链接，.so 把布局编进了机器码
 > class 文件的格式由 JVM 规范统一规定，旧版本编译出的 `.class` 能在更新的 JVM 上加载（反过来不行，会报 `UnsupportedClassVersionError`）；调用方只记着"类名 + 方法名 + 描述符"，字段偏移、对象大小是 JVM 在加载时现算的，所以被依赖的类加一个私有字段，调用方不用重编。C++ 调用方的机器码里已经写死了 `sizeof`、成员偏移和内联进来的函数体，符号名里还编着参数类型的全名——被依赖的库改了其中任何一样，旧的 `.so` 轻则找不到符号，重则照常加载、按错误的偏移读写内存。
 

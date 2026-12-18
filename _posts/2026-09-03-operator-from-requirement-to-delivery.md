@@ -362,7 +362,37 @@ Table: Dispatcher 表的样子：一行一个算子，一列一个 DispatchKey�
 
 - **后端键**：`CPU`、`CUDA`、`XPU`、`Meta`（只推形状、不算数值）等，格里是真正干活的函数，通常就是启动 kernel；
 - **功能键**：`AutogradCUDA` 等，格里的函数不算结果，只做一件附加的事（比如记录反向要用的信息），做完把调用转给下一个键；
-- **别名键**：`CompositeExplicitAutograd`、`CompositeImplicitAutograd`。它们**在表里没有自己的列**，是一种注册时的简写：往别名键上注册一个函数，PyTorch 把这个函数填进它代表的那一组列里还空着的格子。`CompositeExplicitAutograd` 代表所有后端列（`c10/core/DispatchKeySet.cpp` 里映射到 `backend_dispatch_keyset`），上表第三行就是这样一次填满的；`CompositeImplicitAutograd` 除了后端列，还会填求导相关的列。已经单独注册了专用 kernel 的格子不会被覆盖。
+- **别名键**：`CompositeExplicitAutograd`、`CompositeImplicitAutograd`。它们**在表里没有自己的列**，是一种注册时的简写：往别名键上注册一个函数，PyTorch 把这个函数填进它代表的那一组列里没有专用函数的格子。`CompositeExplicitAutograd` 代表所有后端列（`c10/core/DispatchKeySet.cpp` 里映射到 `backend_dispatch_keyset`），上表第三行就是这样一次填满的；`CompositeImplicitAutograd` 除了后端列，还会填求导相关的列。已经单独注册了专用 kernel 的格子不会被覆盖。
+
+别名键只在注册这一步出现。表里的列、张量身上带的键都是具体键，调用时查表用不到别名键：
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：别名键只在注册时用到：注册时展开成几个具体键的格子，调用时只按具体键查表
+flowchart LR
+    subgraph REG["注册时：vLLM 启动、创建 IrOp"]
+        direction TB
+        R1["<b>lib.impl('rms_norm', _inner_call,<br/>dispatch_key='CompositeExplicitAutograd')</b><br/>• 登记在别名键上"]
+        R2["<b>算子的注册账本 kernels_</b><br/>• CompositeExplicitAutograd → _inner_call"]
+        R3["<b>重算这一行的格子</b><br/>• CPU 格 → _inner_call<br/>• CUDA 格 → _inner_call<br/>• XPU 格 → _inner_call<br/>• AutogradCUDA 格 → 空"]
+        R1 --> R2
+        R2 -- "按别名键代表的那组列展开" --> R3
+    end
+    subgraph RUN["调用时：每次 torch.ops.vllm_ir.rms_norm(x, …)"]
+        direction TB
+        U1["<b>x 身上的键集合</b><br/>• CUDA 等具体键<br/>• inference_mode 下没有 Autograd 类的键"]
+        U2["<b>取优先级最高的键：CUDA</b><br/>• 由键集合算出表里的下标"]
+        U3["<b>vllm_ir::rms_norm 行、CUDA 格</b><br/>• 取出 _inner_call 执行"]
+        U1 --> U2
+        U2 --> U3
+    end
+    REG ~~~ RUN
+```
+
+**说明**：
+
+- **运行时只有具体键**：张量的键集合里是 `CUDA`、`AutogradCUDA` 这类键，不会有 `CompositeExplicitAutograd`。Dispatcher 用键集合算出下标（`c10/core/DispatchKeySet.h` 的 `getDispatchTableIndexForDispatchKeySet`），直接取那一格；
+- **注册的先后不影响结果**：别名键和具体键上的注册都留在账本里。每多一次注册，PyTorch 按固定顺序重算受影响的格子：这个键上自己注册的优先，其次是 `CompositeExplicitAutograd`，再次是 `CompositeImplicitAutograd`。所以无论先注册哪个，专用 kernel 都不会被别名键盖掉（[「别名 Key 怎样展开成格子」](/pytorch-dispatcher-and-operator-system.html#5-别名-key-怎样展开成格子)）。
 
 一次调用时，Dispatcher 把所有输入张量身上的键合成一个集合（DispatchKeySet，实现上是一个 64 位的位图），再按线程上的开关加减几个键，取其中优先级最高的一个去查表。用 `torch.add(a, b)` 举两个例子：
 
@@ -417,7 +447,40 @@ flowchart TB
 
 Table: 同一个算子的实现挂在三种 DispatchKey 上的区别
 
-在 macOS arm64、PyTorch 2.14.0 CPU 上，把同一个用 PyTorch 原语写的 RMSNorm 分别挂到这两个别名键和 `CPU` 后端键。三种写法在 Dynamo 产出的 FX 图里都有自定义算子节点；再看 AOTAutograd 的前向图，只有 Implicit 变成了 `pow → mean → add → rsqrt → mul`，Explicit 和 `CPU` 都各留一个自定义算子节点。差别不在 Dynamo 的图，而在 AOTAutograd 这一段。
+把同一个用 PyTorch 原语写的 RMSNorm（`x * rsqrt(mean(x²) + eps) * w`）分别挂到 `CPU`、`CompositeExplicitAutograd`、`CompositeImplicitAutograd` 上，交给 `torch.compile`，看两张图里各有哪些节点：
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：同一个 RMSNorm 挂在三种键上，Dynamo 的图与 AOTAutograd 前向图里的节点
+flowchart LR
+    subgraph C1["挂在 CPU 后端键"]
+        direction TB
+        P1["<b>Dynamo 的图</b><br/>• demo.rms 一个节点"]
+        P2["<b>AOTAutograd 前向图</b><br/>• demo.rms 一个节点"]
+        P1 -- "不拆" --> P2
+    end
+    subgraph C2["挂在 CompositeExplicitAutograd"]
+        direction TB
+        E1["<b>Dynamo 的图</b><br/>• demo.rms 一个节点"]
+        E2["<b>AOTAutograd 前向图</b><br/>• demo.rms 一个节点"]
+        E1 -- "不拆" --> E2
+    end
+    subgraph C3["挂在 CompositeImplicitAutograd"]
+        direction TB
+        I1["<b>Dynamo 的图</b><br/>• demo.rms 一个节点"]
+        I2["<b>AOTAutograd 前向图：六个节点</b><br/>• aten.pow<br/>• aten.mean<br/>• aten.add<br/>• aten.rsqrt<br/>• aten.mul（乘 rsqrt）<br/>• aten.mul（乘 w）"]
+        I1 -- "展开函数体" --> I2
+    end
+    C1 ~~~ C2
+    C2 ~~~ C3
+    style I2 fill:#fff3e0,stroke:#e65100
+```
+
+**说明**：
+
+- **三栏的上半一样**：Dynamo 只记下「调用了一次 `demo.rms`」，不看实现挂在哪个键上；
+- **差别出在 AOTAutograd**：它追踪到一个算子时，只拆有 `CompositeImplicitAutograd` 实现的那种（PyTorch `torch/fx/experimental/proxy_tensor.py` 的 `proxy_call` 调 `func.decompose()`），把函数体里的六次原语调用逐个记成节点。`CPU` 和 Explicit 没有可拆的函数体，各留一个节点；
+- 实验在 PyTorch 2.14.0（macOS arm64，两张图）和 2.2.2（x86_64，AOTAutograd 前向图）的 CPU 上做过，结果相同。
 
 本文用到的是下面两个性质：
 
@@ -592,10 +655,16 @@ flowchart TB
 
 **说明**：Python 代码里找不到 `_C.rms_norm` 的定义，它是在 `.so` 被导入的那一刻，由两个宏展开出的静态初始化代码登记进 Dispatcher 的。导入失败（比如 `.so` 和机器上的 PyTorch 对不上）时，`vllm/platforms/cuda.py` 开头那一行直接抛 `ImportError`，CUDA 平台加载不起来，进程在启动阶段就退出。
 
-vLLM 的 `CMakeLists.txt` 里，CUDA 算子已经整体迁到一个叫 `_C_stable_libtorch` 的扩展里构建；旧的 `_C` 扩展的注释写着「ROCm only — CUDA ops migrated to _C_stable_libtorch」。迁移换来的是什么，要从 [ABI](# "tip: Application Binary Interface，二进制接口：编译好的 .so 之间调用时对符号名、对象布局、调用约定的约定。ABI 变了，旧的 .so 就不能直接加载。") 说起：
+vLLM 的 `CMakeLists.txt` 里，CUDA 算子已经整体迁到一个叫 `_C_stable_libtorch` 的扩展里构建；旧的 `_C` 扩展的注释写着「ROCm only — CUDA ops migrated to _C_stable_libtorch」。迁移换来的是不随 PyTorch 版本重编，这要从 ABI 说起。
 
-- 普通的 PyTorch C++ 扩展直接使用 libtorch 的 C++ 类（`at::Tensor` 等），编出来的 `.so` 依赖这些类的内存布局和符号名。PyTorch 每发一个版本，这些都可能变，扩展就要针对每个 PyTorch 版本各编一份；
-- stable ABI 只暴露一组 C 风格的接口，PyTorch 承诺这组接口跨版本不变。用它编出来的扩展，PyTorch 升级后不用重编。
+> [!NOTE] 背景：ABI 与 stable ABI
+> **ABI**（Application Binary Interface，二进制接口）是编译好的代码之间的约定：函数的符号名、参数怎么传、对象的每个字段在第几个字节。C++ 把字段偏移直接编进调用方的机器码：扩展里调一次内联的取步长函数，`.so` 里留下的是「从对象地址 + 某个固定偏移处读数」的指令，不是字段名。libtorch 升级后只要类的布局变了，旧 `.so` 照样能加载，却读错位置。
+>
+> **stable ABI** 换一种访问方式：扩展只拿一个不透明句柄，读任何属性都调 libtorch 导出的 C 函数（`aoti_torch_get_strides` 等）。偏移写在 libtorch 自己的机器码里，跟着 libtorch 一起编；扩展只记函数名，PyTorch 承诺这组函数跨版本保留。
+>
+> 一个字段偏移的玩具例子（含实测的机器码和内存图）见[《C++ 在 AI-Infra（07）：与 Python 之间——pybind11、Python C API 与 ABI》第十章](/cpp-pybind11-python-c-api-and-abi.html#十abiname-mangling_glibcxx_use_cxx11_abiglibcxx_34x-与-manylinux)开头；libtorch stable ABI 的头文件、句柄和 C 函数见同篇[第九章第 3 节](/cpp-pybind11-python-c-api-and-abi.html#3-libtorch-stable-abipytorch-torchcsrcstable-的现状vllm-015-尚未使用)。
+
+落到 vLLM 上：普通的 C++ 扩展直接用 libtorch 的 C++ 类（`at::Tensor` 等），要针对每个 PyTorch 版本各编一份；stable ABI 的扩展编一次，PyTorch 升级后不用重编。
 
 ![普通 C++ 扩展与 stable ABI 扩展对 libtorch 的依赖](/img/in-post/anatomy-of-an-operator-abi-stacks.svg)
 
@@ -730,7 +799,7 @@ flowchart LR
     subgraph IM["挂在 CompositeImplicitAutograd"]
         direction TB
         IM1["<b>Dynamo 的 FX 图</b><br/>• 一个 rms_norm 节点"]
-        IM2["<b>AOTAutograd 之后</b><br/>• pow → mean → add → rsqrt → mul"]
+        IM2["<b>AOTAutograd 之后</b><br/>• pow → mean → add → rsqrt → mul → mul"]
         IM3["<b>对编译器</b><br/>• 能融合：原语都看得见<br/>• 不能整体替换：节点没了"]
         IM1 -- "展开函数体" --> IM2
         IM2 --> IM3
