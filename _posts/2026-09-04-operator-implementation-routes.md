@@ -7,7 +7,7 @@ tags: [Operator, Kernel, vLLM, PyTorch, Inductor, Triton, CUTLASS, AI-Infra]
 catalog: true
 ---
 
-[《一个算子从需求到交付》](/operator-from-requirement-to-delivery.html)把 vLLM v0.28.0 的 RMSNorm 从需求做到了交付，其中「写实现」一步有一个决定没有展开：同一份契约用哪种办法实现。它直接关系到一个现象：同一块 H100 上，开编译时默认跑的是参考实现经 [Inductor](# "tip: torch.compile 的默认后端编译器：拿到 PyTorch 原语组成的计算图，把能合并的操作合成少数几个 kernel，在 GPU 上生成 Triton 代码。") 生成的 [Triton](# "tip: OpenAI 开源的 GPU kernel 语言，用 Python 写，以一块数据（tile）为单位编程，首次调用时编译成 GPU 机器码。") kernel，不开编译时默认跑的是手写的 CUDA kernel。这一篇回答这个问题，并把「实现」这一步展开：同一个契约，有几种完全不同的做法。
+[《一个算子从需求到交付》](/operator-from-requirement-to-delivery.html)把 vLLM v0.28.0 的 RMSNorm 从需求做到了交付，其中「写实现」一步有一个决定没有展开：同一份契约用哪种办法实现。它直接关系到一个现象：同一块 H100 上，开编译时默认跑的是参考实现经 [Inductor](# "tip: torch.compile 的默认后端编译器：拿到 PyTorch 原语组成的计算图，把能合并的操作合成少数几个 kernel，在 GPU 上生成 Triton 代码。") 生成的 [Triton](# "tip: OpenAI 开源的 GPU kernel 语言，用 Python 写，以一块数据（tile）为单位编程，首次调用时编译成 GPU 机器码。") [kernel](# "tip: 在 GPU 上由成千上万个线程并行执行的一个函数。CPU 每调用一次叫一次启动（launch），第二章开头的背景提示有 GPU 怎样执行它。")，不开编译时默认跑的是手写的 CUDA kernel。「开编译」是 vLLM 的默认（优化档位 `-O2`）：引擎启动时用 `torch.compile` 把模型编译一遍，之后每一步跑编译出来的 kernel；「不开编译」要部署者加 `--enforce-eager` 或 `-O0`，模型按 PyTorch 的 eager 方式逐个算子执行。两种方式下各个开关的默认值，第二章开头有一张总表。这一篇回答这个问题，并把「实现」这一步展开：同一个契约，有几种完全不同的做法。
 
 例子换成 Llama 解码层里带残差的那次归一化，并假设模型是 FP8 静态量化的（激活用一个 per-tensor 的 scale；FP8 和 scale 是什么，第二章开头讲）：
 
@@ -22,10 +22,15 @@ hidden_states = self.mlp(hidden_states)
 
 > **手写 kernel 比编译器生成的快，只在它单独跑的时候成立。一个不透明的手写 kernel 会挡住编译器的跨算子融合，所以「快不快」要放到整张图上算。**
 
+这句话里的两个词：
+
+- **融合**：把相邻的几步计算放进同一个 kernel，中间结果留在 GPU 芯片上的寄存器里，不写回显存再读出来。少写少读的这部分字节，就是融合省下的时间；
+- **不透明**：编译器只知道一个手写 kernel 的输入输出形状，看不到它里面算什么，所以没法把它和前后的计算合进一个 kernel，只能原样调用它（[《一个算子从需求到交付》](/operator-from-requirement-to-delivery.html#3-编译器的两个要求)里挂在 CUDA 键上的那一列）。
+
 
 ## 一、总览
 
-本文按**开发时的一个决定**来组织：同一份契约，用哪种办法实现。第二章把「加残差、RMSNorm、量化」这三步按四条路线各实现一遍，并看手写 kernel 里面怎样把一行分给线程；第三章把四种做法放进 vLLM 的两种运行方式里算账，得出默认值为什么这样定；第四章回到手写这条路线，看可选的技术栈。选定路线之后，运行时还有三件事要知道：融合 pass 怎样工作、不透明算子在编译器一侧的代价、与 CUDA Graph 的配合，它们在[《算子的运行与排障》](/operator-runtime-and-troubleshooting.html)。
+本文按**开发时的一个决定**来组织：同一份契约，用哪种办法实现。第二章把「加残差、RMSNorm、量化」这三步按四条路线各实现一遍，并看手写 kernel 里面怎样把一行分给线程；第三章把四种做法放进 vLLM 的两种运行方式里算账，得出默认值为什么这样定；第四章回到手写这条路线，看可选的技术栈。选定路线之后，运行时还有三件事要知道：[融合 pass](# "tip: pass 是编译时对整张计算图做一遍改写的函数；融合 pass 在图里找出一段固定组合，换成一个手写的融合 kernel。第二章第 3 节讲。") 怎样工作、不透明算子在编译器一侧的代价、与 [CUDA Graph](# "tip: CUDA 的一种执行方式：先把一串 kernel 启动连同它们读写的显存地址录下来，之后整串一次重放，省掉 CPU 逐个启动的开销。vLLM 开编译时默认用它，第三章第 1 节有背景提示。") 的配合，它们在[《算子的运行与排障》](/operator-runtime-and-troubleshooting.html)。
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
@@ -52,7 +57,7 @@ flowchart TB
 
 | 章 | 主题 | 内容 |
 |---|---|---|
-| 二 | 四条实现路线 | 场景、FP8 与一行的手算<br/>原语组合：CPU eager 下 16 次 ATen 调用<br/>编译器生成：按行归约与融合<br/>图上按模式替换：`FUSED_OPS` 表<br/>直接手写：一行两遍循环<br/>`rms_norm` kernel 怎样把一行分给线程<br/>四条路线的对比 |
+| 二 | 四条实现路线 | 场景、FP8 与一行的手算<br/>原语组合：CPU eager 下 16 次 ATen 调用<br/>编译器生成：按行规约与融合<br/>图上按模式替换：`FUSED_OPS` 表<br/>直接手写：一行两遍循环<br/>`rms_norm` kernel 怎样把一行分给线程<br/>四条路线的对比 |
 | 三 | 开编译时默认走参考实现的原因 | 不开编译：手写 kernel 单点快<br/>开编译：参考实现能被融合，带宽受限<br/>例外：块量化模型打开 CustomOp 再用融合 pass 补回来<br/>练习 |
 | 四 | 手写的技术栈 | vLLM v0.28.0 里用到的六种，从源码到机器码<br/>各自换来什么、锁定什么<br/>押注几种 |
 | 五 | 本文小结 |  |
@@ -62,7 +67,36 @@ Table: 本文的章节安排
 
 ## 二、四条实现路线
 
-三步计算的语义由 IR 算子 `fused_add_rms_norm` 的参考实现和量化层的参考实现共同给出。IR 算子是 vLLM 在模型代码和各家 kernel 之间定义的一层算子：模型只调用 `vllm.ir.ops.fused_add_rms_norm`，具体跑哪个实现（vLLM 叫 provider：只用 PyTorch 原语写的 `native`、手写 CUDA 的 `vllm_c` 等）由一张按平台给的优先级表决定，编译器也在这一层上做替换。同一段语义有四种落到 kernel 上的办法。先把场景和三步各算什么讲清楚。
+三步计算的语义由 IR 算子 `fused_add_rms_norm` 的参考实现和量化层的参考实现共同给出。IR 算子是 vLLM 在模型代码和各家 kernel 之间定义的一层算子：模型只调用 `vllm.ir.ops.fused_add_rms_norm`，具体跑哪个实现（vLLM 叫 provider：只用 PyTorch 原语写的 `native`、手写 CUDA 的 `vllm_c` 等）由一张按平台给的优先级表决定，编译器也在这一层上做替换（[《一个算子从需求到交付》](/operator-from-requirement-to-delivery.html#4-vllm-的办法在-pytorch-算子上面加一层-ir-算子)）。IR 算子的契约是前篇定下的参考实现、容忍度和 schema，其中参考实现就是语义：一个只用 PyTorch 原语写的函数，别的实现都要和它对得上（[《一个算子从需求到交付》](/operator-from-requirement-to-delivery.html#1-参考实现就是语义)）。
+
+三步里只有前两步走 IR 算子。量化那一步由另一套机制选实现：vLLM 的 `CustomOp`，模型层的类按平台分方法，构造时按配置 `custom_ops` 选一个（[《一个算子从需求到交付》](/operator-from-requirement-to-delivery.html#2-按平台分方法vllm-的-customop-与-sglang-的-basefusedop)）。下表里的 `_C.xxx` 都是手写 kernel：`_C` 是 vLLM 构建时编译好的 C++/CUDA 扩展模块，里面的手写 kernel 都注册成了 PyTorch 算子，Python 里写作 `torch.ops._C.xxx`（[《一个算子从需求到交付》](/operator-from-requirement-to-delivery.html#三先做成一个-pytorch-算子torchops_crms_norm)）。两套开关各管一步：
+
+| 步骤 | 模型里调用的 | 选实现的机制 | 候选实现 | 部署者怎样改 |
+|---|---|---|---|---|
+| 加残差 + RMSNorm | `RMSNorm` 层；它是一个 `CustomOp`，但除批不变模式外两个方法都转调 IR 算子 `ir.ops.fused_add_rms_norm` | IR 算子的优先级表：一个有序的 provider 名单，从前往后取第一个能用的 | `native`：参考实现，一串原语<br/>`vllm_c`：`_C.fused_add_rms_norm` | `--ir-op-priority` 按算子名给表，手写的表后面会接上平台默认 |
+| 量化成 FP8 | `QuantFP8` 层，`CustomOp` 名为 `quant_fp8` | `CustomOp` 构造时按 `custom_ops` 选一个方法，之后每次调用不再选 | `forward_native`：原语<br/>`forward_cuda`：`_C.static_scaled_fp8_quant` | `--compilation-config` 里的 `custom_ops`：`all` 或 `none` 打底，再写 `+quant_fp8`、`-quant_fp8` 单独打开或关掉 |
+
+Table: 加残差、RMSNorm、量化三步各由哪套机制选实现（H100，vLLM v0.28.0）
+
+两套开关的默认值都跟着「开没开编译」变：
+
+| 项目 | 开编译（默认，`-O2`） | 不开编译（`--enforce-eager` 或 `-O0`） |
+|---|---|---|
+| `torch.compile` | 编译模式 `VLLM_COMPILE`，后端 Inductor | 编译模式 `NONE`，不编译 |
+| CUDA Graph | `FULL_AND_PIECEWISE`：decode 整串录下来重放 | 关 |
+| `custom_ops` | `none`：`QuantFP8` 走 `forward_native` | `all`：`QuantFP8` 走 `forward_cuda` |
+| 优先级表（`rms_norm`、`fused_add_rms_norm`） | `["native"]` | `["vllm_c", "native"]` |
+| torch wrap | 开：IR 算子的调用在编译图里记成一个整节点 | 关：直接调 Python 函数，省一次 PyTorch 分发 |
+| `fuse_norm_quant`：RMSNorm + 量化的融合 pass | 由 `enable_norm_fusion` 算出，默认配置下为假（第三章第 2 节） | 不编译，pass 不跑 |
+
+Table: 开编译与不开编译时各开关的默认值（H100，vLLM v0.28.0）
+
+**说明**：
+
+- 两列的差别出自同一个考虑：开编译时有 Inductor 做融合，就把原语留给它，所以 `CustomOp` 全关、优先级表只剩 `native`；不开编译时没有人融合，就用手写 kernel。第三章把这笔账算清；
+- 默认值出处：`VllmConfig.optimization_level` 默认 `O2`；`--enforce-eager` 把编译模式和 `cudagraph_mode` 都设成 `NONE`；`custom_ops` 和 torch wrap 的默认值在 `VllmConfig.__post_init__` 里按编译模式和后端定；优先级表的默认值在 `CudaPlatformBase.get_default_ir_op_priority`（第三章第 1 节有源码）。三层怎样一层套一层地选，见[《一个算子从需求到交付》](/operator-from-requirement-to-delivery.html#5-一次调用怎样穿过三层customopir-算子pytorch-dispatcher)。
+
+同一段语义有四种落到 kernel 上的办法。先把场景和三步各算什么讲清楚。
 
 **场景**：Llama 3 8B（`hidden_size` 4096，32 层，`rms_norm_eps` 1e-5）的 FP8 静态量化版本，跑在一块 H100 上。decode（推理引擎每一步给每个请求生成 1 个 token 的阶段）一步有 64 个请求，每个请求 1 个 token 进模型，所以 `hidden_states` 和 `residual` 都是 `[64, 4096]` 的 bf16，各占 64 × 4096 × 2 B = 512 KiB；prefill（一次处理整段提示词的阶段）一个 8192 token 的 batch 时是 `[8192, 4096]`，各占 64 MiB。下文用 T 表示这一步的 token 数。
 
@@ -75,9 +109,24 @@ Table: 本文的章节安排
 **说明**：
 
 - 加残差得到的和 [1, 2, 3, 4] 有两个去处：交给 RMSNorm，同时作为新的 `residual` 传给下一层。所以这一段有两个输出；
-- RMSNorm 里唯一要看整行的是求平方的均值 7.5，其余都是逐个元素算。RMSNorm 的公式和它在 Llama 一层里的位置见[《一个算子从需求到交付》](/operator-from-requirement-to-delivery.html)；
+- RMSNorm 里唯一要看整行的是求平方的均值 7.5，其余都是逐个元素算。这种把一行的许多数合成一个数的操作叫**规约**（reduction），求和、求最大值、求均值都是。RMSNorm 的公式和它在 Llama 一层里的位置见[《一个算子从需求到交付》](/operator-from-requirement-to-delivery.html)；
 - 第三个数 1.85938 乘 250 是 464.8，超过 448，被截成 448：标定 scale 时见过的最大值是 448 × 0.004 = 1.792，这一行比它大。转成 FP8 后，矩阵乘看到的这一行相当于 [0.352, 0.352, 1.792, 1.408]（每个数乘回 0.004）；
 - 三步里只有第二步要看整行，第一步和第三步都只看自己那个元素。所以**三步可以合进一个「一行交给一组线程」的 kernel**，四条路线的差别在于由谁、在什么时候把它们合起来。
+
+> [!NOTE] 背景：GPU 怎样执行一个 kernel，数据放在哪
+>
+> 一次 kernel 启动开出一个 **grid**，grid 由若干**线程块**（block）组成，每个 block 里有几十到上千个线程。同一个 block 的线程跑在同一个 SM（流式多处理器）上，能通过共享内存交换数据，并用 `__syncthreads()` 互相等；不同 block 之间没有便宜的办法互相等，只能各算各的。本文的 kernel 都是「一行交给一个 block」。数据可以放在下面几层，越往下越大、越慢：
+>
+> | 存储 | 谁能看见 | H100 的容量 | 带宽 |
+> |---|---|---|---|
+> | 寄存器 | 一个线程私有 | 每个 SM 256 KiB | 片上，最快 |
+> | 共享内存（`__shared__`） | 同一个 block 的线程 | 每个 SM 最多 228 KB | 片上，比 HBM 高一个数量级 |
+> | L2 缓存 | 整卡 | 50 MB | 片上，硬件自动缓存 |
+> | HBM（显存） | 整卡，CPU 拷进拷出也在这里 | 80 GB | 约 3.35 TB/s（读写合计） |
+>
+> Table: H100 的存储层次（量级）
+>
+> 一个 kernel 结束，寄存器和共享内存里的东西就没了，要交给下一个 kernel 的结果只能写回 HBM。这就是融合省字节的原因：几步合在一个 kernel 里，中间结果留在寄存器和共享内存里。详见 GPU Kernel 工程系列的[《CUDA 编程模型与第一个 kernel》](/cuda-programming-model-and-first-kernel.html#三线程层级gridblockthread)（grid、block、thread）、[《GPU 为什么这样设计——硬件结构与 Roofline》](/gpu-architecture-and-roofline.html#1-各级存储的位置容量带宽与延迟)（各级存储）和[《共享内存与 reduction——softmax、LayerNorm 与 online softmax》](/shared-memory-reduction-and-softmax.html#三shared-memoryblock-内的公共草稿纸)（共享内存与 block 内同步）。
 
 ### 1. 原语组合：参考实现本身就能跑
 
@@ -114,7 +163,7 @@ out = out.clamp(_FP8_MIN, _FP8_MAX).to(_FP8_DTYPE)
 **说明**：
 
 - [加残差](#add)、[归一化](#norm)、[乘 scale 的倒数](#q-scale)、[截断并转成 FP8](#q-cast)，每一行都是一两个 PyTorch 原语；
-- eager 模式下，Python 逐个调用原语，不会把这串调用交给编译器做跨算子融合。下面按每一步单独产出中间张量估算读写量；实际 GPU kernel 启动次数和 [HBM](# "tip: High Bandwidth Memory，GPU 的显存。") 流量要另测；
+- eager 模式是不开编译时 PyTorch 的执行方式：Python 每调用一个原语，就立刻启动一个 kernel，算出一个完整的结果张量写进显存，下一个原语再从显存读回来。这样把中间结果整块写出去，叫**物化**。eager 不会把这串调用交给编译器做跨算子融合（[《编译执行与图优化》](/pytorch-compilation-and-graph-optimization.html#1-从-eager-到图)）。下面按每一步单独物化中间张量估算读写量；实际 GPU kernel 启动次数和 [HBM](# "tip: High Bandwidth Memory，GPU 的显存，在计算芯片之外。H100 上 80 GB、约 3.35 TB/s，比片上的寄存器和共享内存慢得多。") 流量要另测；
 - 这条路线省的是自己写 kernel，不是目标后端对原语的支持。设备和 PyTorch 后端必须支持这组操作及所用的数据类型，例如这里最后还要能转成 FP8。对支持的后端，同一份参考实现可用作 [《一个算子从需求到交付》](/operator-from-requirement-to-delivery.html)里的 `native` provider，也可作为其他实现的对拍基准。
 
 「哪块硬件都能跑」有个前提：这块硬件上得有人先把这些原语（PyTorch 叫 ATen 算子）的 kernel 实现好。同一个 `torch.add`，在不同硬件上由不同的人提供 kernel：
@@ -140,6 +189,7 @@ flowchart LR
 
 **说明**：
 
+- 图里的「键」是 PyTorch Dispatcher 的 DispatchKey：每个算子在 Dispatcher 里有一行，每种设备一格，格里放这种设备上的实现，调用时按张量所在的设备取那一格（[《一个算子从需求到交付》](/operator-from-requirement-to-delivery.html#3-dispatcher-与-dispatchkey按设备挂实现)）。PrivateUse1 是 PyTorch 留给外部硬件插件的那一格（[《Dispatcher 与算子系统》](/pytorch-dispatcher-and-operator-system.html#十新硬件怎样接进算子系统privateuse1)）。[ROCm](# "tip: AMD GPU 的软件栈，地位相当于 NVIDIA 的 CUDA。") 里的 [HIP](# "tip: ROCm 里仿 CUDA 的编程接口，CUDA 源码大多能用 hipify 工具机械地转成 HIP。")、TPU 用的 [XLA](# "tip: Accelerated Linear Algebra，谷歌的张量编译器，把整张计算图编译成 TPU 程序。") 都只在这张图里出现；
 - PyTorch 主仓库自带 CUDA（含 ROCm）、XPU、MPS、CPU 这几家的 kernel，常用原语基本齐全，但不是每个原语在每种数据类型上都有：本例最后一步转成 FP8，就要求设备和 kernel 支持 FP8；
 - 昇腾、TPU 这类硬件由厂商的插件接入，原语有没有、快不快取决于插件；
 - 所以「参考实现哪块硬件都能跑」准确的说法是：凡是 PyTorch 后端已经支持这些原语的硬件都能跑，不用为它再写 kernel。硬件厂商怎样接入，在[《多硬件生态的形态与兼容》](/multi-hardware-ecosystems-and-compatibility.html)。
@@ -153,6 +203,14 @@ flowchart LR
 - 颜色相同的元素共用一个 scale。粒度越细，每个 scale 管的数越少，截断和舍入的误差越小，代价是 scale 要在运行时算（「动态」）、要多存；
 - 本文的例子是最左边那种：一个离线标定的数，量化就是「乘它的倒数、截断、转 FP8」三个逐元素操作；
 - 动态 per-token 和 per-group 要先求每行或每组的绝对值最大值，再除以 448 得到 scale，这一步本身是一次规约。第三章第 3 节的块量化模型用的是最右边那种。
+
+下面比较各种做法时，只数 kernel 个数和读写字节，不数浮点运算次数：
+
+> [!NOTE] 背景：为什么只数读写字节
+>
+> 一段计算的耗时，看它更受算力限制还是更受显存带宽限制。衡量的是**算术强度**：每读写 1 字节做几次浮点运算（FLOP/B）。GPU 自己也有一个比值：峰值算力 ÷ 显存带宽，H100 SXM 不用 Tensor Core 的 fp32 约 67 TFLOPS、HBM 约 3.35 TB/s（读写合计），约 20 FLOP/B。算术强度低于这个数，算力就闲着等数据，耗时约等于「搬的字节 ÷ 带宽」，这叫**带宽受限**（memory-bound）。
+>
+> 加残差、RMSNorm、量化每个元素只做 8 次左右浮点运算，要搬几个到几十个字节，算术强度在 1 FLOP/B 上下，远低于 20。所以这段计算的快慢几乎只取决于搬多少字节；kernel 启动次数在 decode 这种小输入时另算（第三章第 1 节）。第三章第 2 节有按这个模型估算的具体时间。Roofline 模型详见[《GPU 为什么这样设计——硬件结构与 Roofline》](/gpu-architecture-and-roofline.html#六roofline-模型)，融合为什么只省字节详见[《量化与融合 kernel——推理系统的其余部分》](/quantization-and-fused-kernels.html#1-融合为什么赢只有字节)。
 
 把两段参考实现接起来、在 T = 64 的输入上执行一遍，用 PyTorch 的 `TorchDispatchMode`（能截获每一次 ATen 原语调用的钩子；ATen 是 PyTorch 的 C++ 算子库）记下实际调用的原语，在 PyTorch 2.2.2（CPU）上得到 16 次调用。按每个张量读或写一次计 HBM 流量，`[T, 1]` 和 `[1]` 的小张量忽略：
 
@@ -186,9 +244,47 @@ Table: CPU eager 追踪：加残差、RMSNorm、静态 FP8 量化的 16 次 ATen
 
 ### 2. 编译器生成：Inductor 把原语融成一个 kernel
 
-第二条路线是把同样的原语交给 `torch.compile`。它分三步：Dynamo 执行模型的 Python 代码，把遇到的 PyTorch 操作记成一张 [FX](# "tip: torch.fx，PyTorch 的图表示：一串 Node，每个 Node 是一次函数或算子调用，记录参数和输出。") 图；AOTAutograd 把图拆到 ATen 原语一级，并改写成没有原地修改的函数式图；Inductor 的调度器把相邻的逐元素和规约操作合并成一个节点，再为每个合并后的节点生成一个 Triton kernel（在 CPU 上生成 C++ kernel）。
+第二条路线是把同样的原语交给 `torch.compile`，开编译时 vLLM 在引擎启动阶段做这件事。
 
-这三步的原语在图里是什么样子，可以用 `make_fx`（不经过 Dynamo、直接把一个函数追踪成 ATen 一级 FX 图的工具）看到。下面是 PyTorch 2.2.2（CPU）上追踪「加残差 + RMSNorm + 静态量化」得到的图，形状用的是 `[4, 4096]`：
+> [!NOTE] 背景：torch.compile 的三段
+>
+> | 阶段 | 输入 → 输出 | 在本例里 |
+> |---|---|---|
+> | Dynamo（前端） | 模型的 Python 代码，第一次调用时追踪 → 一张 [FX](# "tip: torch.fx，PyTorch 的图表示：一串 Node，每个 Node 是一次函数或算子调用，记录参数和输出。") 图 | IR 算子 `fused_add_rms_norm` 记成一个整节点；量化是 `forward_native` 里的几个原语 |
+> | AOTAutograd（中端） | FX 图 → ATen 原语一级的图，并做函数化：原地修改（如 `x.add_(y)` 直接改写 `x` 那块显存）改成返回新张量的写法，图里没有副作用，编译器才能放心重排、合并 | IR 算子节点不拆，留到 vLLM 的 pass；量化的原语变成 `aten.*` 节点 |
+> | Inductor（后端） | ATen 一级的图 → 调度器把相邻的逐元素和规约节点合并成组，每组生成一个 Triton kernel（CPU 上生成 C++ kernel） | 三步合成一个 Triton kernel |
+>
+> Table: torch.compile 三段的输入与输出
+>
+> 详见[《编译执行与图优化》](/pytorch-compilation-and-graph-optimization.html#三前端torchdynamo-捕获)的前端、[中端](/pytorch-compilation-and-graph-optimization.html#4-词汇下降与函数化)与[后端的融合决策](/pytorch-compilation-and-graph-optimization.html#3-融合决策)；IR 算子为什么在 AOTAutograd 之后还是一个整节点，见[《一个算子从需求到交付》](/operator-from-requirement-to-delivery.html#3-编译器的两个要求)。
+
+vLLM 在 AOTAutograd 之后、Inductor 生成代码之前，插进了自己的一串 pass（挂在 Inductor 的 post-grad 钩子上）。本文用到其中两个，先后固定：
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：开编译时三步经过的各站，以及 vLLM 插进去的两个 pass（vLLM v0.28.0）
+flowchart TB
+    DY["<b>Dynamo</b><br/>• 追踪模型代码，得到 FX 图<br/>• fused_add_rms_norm 是一个 IR 算子节点"]
+    AOT["<b>AOTAutograd</b><br/>• 量化的原语降到 ATen 一级<br/>• IR 算子节点保留"]
+    subgraph VP["vLLM 的 pass"]
+        direction TB
+        FU["<b>① 融合 pass（第 3 节）</b><br/>• 按模式找「IR 算子 + 量化」<br/>• 匹配上就整段换成手写融合 kernel"]
+        LO["<b>② VllmIRLoweringPass</b><br/>• 剩下的 IR 算子节点换成优先级表选中的实现<br/>• 选中 native：换成参考实现的一串原语<br/>• 选中 vllm_c：换成一次 _C.fused_add_rms_norm 调用"]
+        FU --> LO
+    end
+    IND["<b>Inductor 生成代码</b><br/>• 原语：相邻的合并成一个 Triton kernel<br/>• _C 调用：外部调用，原样调用"]
+    DY --> AOT
+    AOT --> FU
+    LO --> IND
+```
+
+**说明**：
+
+- **① 融合 pass** 先跑，模式里写的是 IR 算子，所以不管优先级表选谁都认得出这一段。默认配置下它不打开（第二章开头那张表的最后一行）；
+- **② lowering** 指把一个高层节点换成更低一层的实现。`VllmIRLoweringPass` 把融合 pass 没换掉的 IR 算子节点，换成优先级表选中的 provider 的函数体，选择用的是编译时的默认表；
+- **Inductor 只给原语生成代码**。`_C.fused_add_rms_norm` 这类节点它不知道里面做什么，只当作**外部调用**（extern kernel）原样调用，前后的原语也不会并进去：这就是「不透明」在编译图里的样子。各个 pass 的完整顺序见[《算子的运行与排障》](/operator-runtime-and-troubleshooting.html#1-pass-的执行顺序先融合再-lowering)。
+
+默认配置下 lowering 选中的是 `native`，三步全是原语。它们在图里是什么样子，可以用 `make_fx`（不经过 Dynamo、直接把一个函数追踪成 ATen 一级 FX 图的工具）看到。下面是 PyTorch 2.2.2（CPU）上追踪「加残差 + RMSNorm + 静态量化」得到的图，形状用的是 `[4, 4096]`：
 
 ```text
 def forward(self, x_1, residual_1, weight_1, scale_1):
@@ -252,17 +348,17 @@ flowchart TB
 - 两组之间没有箭头：第一行的系数只看第一行，第二行改成什么都不影响它。所以 4 行、64 行可以同时交给 4 组、64 组线程，各自从加残差一路做到写回 FP8，中间结果都留在寄存器和共享内存里，这就是「融成一个 kernel」；
 - 反过来，假设某一步要对整个张量求均值（比如按全张量统计一个量化 scale），每一组都得等所有组的部分和汇总完才能往下走。GPU 上不同线程块之间没有便宜的同步办法，常见做法是在这里切成两个 kernel：第一个算完写回 HBM，第二个再读出来接着算。本例用的是预先定好的静态 scale，没有这种全局依赖。
 
-vLLM 的配置文档把这一点写成了默认值的依据：`CompilationConfig.custom_ops` 的说明里写着「Inductor generates (fused) Triton kernels for disabled custom ops」，判断是否打开归一化融合 pass 的函数 `enable_norm_fusion` 的文档写着「otherwise Inductor handles fusion」。
+vLLM 的配置文档把这一点写成了默认值的依据：`CompilationConfig.custom_ops` 的说明里写着「Inductor generates (fused) Triton kernels for disabled custom ops」，决定 `fuse_norm_quant` 默认开不开的函数 `enable_norm_fusion`（第三章第 2 节）的文档写着「otherwise Inductor handles fusion」。
 
-这条路线不用写 kernel，能不能带上前后的逐元素操作，由编译器按依赖和调度决定。代价在启动时间：vLLM 把编译结果缓存到磁盘（缓存键见[《算子的运行与排障》](/operator-runtime-and-troubleshooting.html)），但第一次启动要等编译。`OptimizationLevel` 的文档把它写成一个档位选择：O0 不编译、启动最快，默认的 O2 编译并捕获 CUDA Graph，「用启动时间换性能」。
+这条路线不用写 kernel，能不能带上前后的逐元素操作，由编译器按依赖和调度决定。代价在启动时间：vLLM 把编译结果缓存到磁盘（缓存键见[《算子的运行与排障》](/operator-runtime-and-troubleshooting.html)），但第一次启动要等编译。`OptimizationLevel` 的文档把它写成一个档位选择：O0 不编译、启动最快，默认的 O2 编译并捕获 CUDA Graph，「用启动时间换性能」。CUDA Graph 是什么，见第三章第 1 节的背景提示。
 
 ### 3. 图上按模式替换：认出一段子图，换成手写的融合 kernel
 
-第二条路线让编译器自己写融合 kernel。可对「加残差 + RMSNorm + FP8 量化」这种常见组合，vLLM 手里已经有一个写好的 CUDA kernel，一次做完三步。第三条路线也开编译，但在编译器动手之前，先在图里**查找**这一段，**替换**成这个现成的 kernel，和编辑器里的「查找并替换」一样：
+第二条路线让编译器自己写融合 kernel。可对「加残差 + RMSNorm + FP8 量化」这种常见组合，vLLM 手里已经有一个写好的 CUDA kernel，一次做完三步，也编在 `_C` 里。第三条路线也开编译，但在 Inductor 生成代码之前（第 2 节那张图的 ①），先在图里**查找**这一段，**替换**成这个现成的 kernel，和编辑器里的「查找并替换」一样：
 
 - 查找的不是一串字，而是一小段图：「一个 `fused_add_rms_norm` 节点，它的归一化输出接着进一个静态 FP8 量化节点」，这一小段叫**模式**；
 - 替换成的是一个节点：调用 `_C.fused_add_rms_norm_static_fp8_quant`；
-- 做这件事的是 vLLM 注册给编译器的一个 **pass**（对整张图做一遍改写的函数），这里是 `RMSNormQuantFusionPass`。
+- 做这件事的是 vLLM 注册给编译器的一个 **pass**（对整张图做一遍改写的函数），这里是 `RMSNormQuantFusionPass`。它只在 `fuse_norm_quant` 为真时跑，默认配置下为假，什么时候为真见第三章第 2 节。
 
 用 64 个请求的 decode（`[64, 4096]` bf16）看替换前后差在哪：
 
@@ -307,7 +403,7 @@ flowchart TB
 
 - 上方是替换前：`fused_add_rms_norm` 产出归一化结果和新 `residual` 两个输出，静态 FP8 量化只接归一化结果；
 - 下方是替换后：图里改用已经写好的 `torch.ops._C.fused_add_rms_norm_static_fp8_quant`。四个输入不变，两个输出的去处也不变：FP8 输出仍给 `gate_up_proj`，新 `residual` 仍传给下一层；
-- 中间的实线箭头是 `RMSNormQuantFusionPass` 做的事：它把要找的调用和连线写成一张小 FX 图，到模型图里找结构相同的子图。只看到这两个算子名并不够：量化要确实接在归一化输出上，`epsilon` 要等于模式里写死的常量（只注册了 1e-5 和 1e-6），输入和权重的数据类型还要通过 `extra_check`。不匹配就保留原来的图，交给 lowering 和 Inductor；
+- 中间的实线箭头是 `RMSNormQuantFusionPass` 做的事：它把要找的调用和连线写成一张小 FX 图，到模型图里找结构相同的子图。只看到这两个算子名并不够：量化要确实接在归一化输出上，`epsilon` 要等于模式里写死的常量（只注册了 1e-5 和 1e-6），输入和权重的数据类型还要通过 `extra_check`。不匹配就保留原来的图，交给 lowering 和 Inductor（第 2 节那张图的 ② 和最后一站）；
 - 右侧的虚线箭头：换进来的是哪个算子，是构造模式时用键从 `FUSED_OPS` 表里查出来的，下面的代码就是这张表。
 
 上一节是编译器**生成** kernel，这里是 vLLM 选用一个**已有**的 kernel。匹配时看到的 FX 节点（`getitem`、`auto_functionalized`）和模式的源码在[《算子的运行与排障》](/operator-runtime-and-troubleshooting.html#2-一个-pass-的内部模式替换与额外检查)。
@@ -344,7 +440,7 @@ if hasattr(torch.ops._C, "rms_norm_per_block_quant"):
     FUSED_OPS[FusedRMSQuantKey(kFp8Dynamic64Sym, True)] = _rms_norm_per_block_quant
 ```
 
-节选去掉了 `FusedRMSQuantKey` 的文档字符串、`__str__` 和 `# noqa` 注释。键的两个字段：`quant` 是量化方式（数据类型、scale 的粒度、静态还是动态、是否对称），`fused_add` 是归一化之前有没有加残差。
+节选去掉了 `FusedRMSQuantKey` 的文档字符串、`__str__` 和 `# noqa` 注释。键的两个字段：`quant` 是量化方式（数据类型、scale 的粒度、静态还是动态、是否对称：对称指正负两边共用一个 scale、零点固定为 0），`fused_add` 是归一化之前有没有加残差。
 
 **说明**：
 
@@ -449,6 +545,16 @@ Table: 加残差、RMSNorm、量化三步的四条实现路线（主体张量单
 
 ### 1. 不开编译：手写 kernel 单点快
 
+> [!NOTE] 背景：kernel 启动开销与 CUDA Graph
+>
+> CPU 每启动一个 kernel，要算参数、调 CUDA 的启动接口，提交一次通常要 2 到 5 µs。启动是异步的：CPU 提交完就去提交下一个，GPU 按队列执行。kernel 在 GPU 上跑得比提交还快时（decode 里常见，第 2 节估算三步融合后只要 0.55 µs），GPU 算完一个就得等 CPU 提交下一个，kernel 越多，空等越多。
+>
+> **CUDA Graph** 的办法是录一次、放多次：启动时用一组固定的输入缓冲区把整串 kernel 跑一遍并录下来，记下每个 kernel、它的启动参数和读写的显存地址；之后每一步把新数据拷进这组缓冲区，一次调用重放整串，CPU 一侧只剩一次调用。vLLM 开编译时默认打开（`FULL_AND_PIECEWISE`），`--enforce-eager` 和 `-O0` 时关掉。
+>
+> 详见[《GPU 执行：如何让每个 Token 算得更快？》](/gpu-execution-kernels-and-graphs.html#1-痛点kernel-launch-overhead)的 kernel 启动开销与 [CUDA Graph](/gpu-execution-kernels-and-graphs.html#2-cuda-graph静态执行图捕获与重放) 两节；vLLM 怎样按 batch 选捕获方式，见[《算子的运行与排障》](/operator-runtime-and-troubleshooting.html#1-full_and_piecewise默认的捕获方式)。
+
+本节的情形没有 CUDA Graph，下面的启动次数每一次都由 CPU 提交。
+
 不开编译时，没有编译器去融合原语，`native` 只能按原语组合的方式逐个执行。以不带残差的 `rms_norm` 为例，对 `[T, 4096]` 的 bf16 输入，逐个 kernel 估算主体张量的读写量：每次读写只计一遍，略去 `[T, 1]` 的规约结果和 `[4096]` 的权重：
 
 ![不开编译时 rms_norm 的 native 与 vllm_c：kernel 启动次数与每元素读写字节](/img/in-post/operator-implementation-routes-rms-norm-eager-bytes.svg)
@@ -488,12 +594,12 @@ default = ["native"] if using_inductor else ["vllm_c", "native"]
 **说明**：
 
 - 字节数的口径和上一节相同：主体张量每次读写只计一遍，略去权重和 scale 的摊销项。手写的融合 kernel 第二个循环会再读一遍刚写回的那一行 `residual`，一行 8 KiB，这里不计；
-- ① 不开编译：两个手写 kernel 各自单点最快，但 `_C.fused_add_rms_norm` 必须把归一化结果写回 `x`（它是原地算子），`_C.static_scaled_fp8_quant` 再把它读出来。每元素 11 字节；
-- ② 开编译的默认配置：`custom_ops` 为 `none`，`QuantFP8` 和 `RMSNorm` 都走原语，`rms_norm` 和 `fused_add_rms_norm` 的优先级表都是 `["native"]`。[lowering](# "tip: vLLM 的编译 pass VllmIRLoweringPass 把图里的 IR 算子节点换成优先级表选中的那个实现：选中 native 就换成一串 PyTorch 原语，选中 vllm_c 就换成一次 torch.ops._C 调用。") 之后三步全是原语，Inductor 生成一个 kernel，每元素 7 字节；
+- ① 不开编译：两个手写 kernel 各自单点最快，但 `_C.fused_add_rms_norm` 必须把归一化结果写回 `x`（它是原地算子：结果直接写进输入张量那块显存，不另外分配输出），`_C.static_scaled_fp8_quant` 再把它读出来。每元素 11 字节；
+- ② 开编译的默认配置：`custom_ops` 为 `none`，`QuantFP8` 走 `forward_native`，`RMSNorm` 走 IR 算子，`rms_norm` 和 `fused_add_rms_norm` 的优先级表都是 `["native"]`。lowering 之后三步全是原语，Inductor 生成一个 kernel，每元素 7 字节；
 - ③ 假设开编译但优先级表把 `vllm_c` 排第一，又没有对应的融合 kernel：lowering 换进图的是 `_C.fused_add_rms_norm` 这个外部调用，Inductor 只能把后面的量化单独生成一个 kernel。手写 kernel 单点更快，整段反而回到 11 字节、两次启动；
 - ④ 开编译、融合 pass 匹配成功：也是一个 kernel、7 字节，kernel 由人写。
 
-为什么可以只看字节数：这三步每个元素只做 8 次左右的浮点运算（加残差 1 次、平方 1 次、累加 1 次、乘系数 1 次、乘 weight 1 次、乘 scale 倒数 1 次、截断的上下限比较 2 次），按单次读写模型要搬 7 字节，约 1.1 FLOP/B。H100 SXM 不用 Tensor Core 的 fp32 算力约 67 TFLOPS，HBM 读写合计约 3.35 TB/s（NVIDIA H100 数据手册），两者之比约 20 FLOP/B：每读写 1 字节的时间够做 20 次运算。1.1 远小于 20，说明相对算力，这段计算更容易受带宽限制。用 3.35 TB/s 估算两种跑法只搬数据要花多久：
+第二章第 1 节的背景提示说过，这段计算带宽受限，代入本例的数核对一下：三步每个元素只做 8 次左右的浮点运算（加残差 1 次、平方 1 次、累加 1 次、乘系数 1 次、乘 weight 1 次、乘 scale 倒数 1 次、截断的上下限比较 2 次），按单次读写模型要搬 7 字节，约 1.1 FLOP/B，远小于 H100 的约 20 FLOP/B（67 TFLOPS 的 fp32 算力 ÷ 3.35 TB/s 的 HBM 读写合计带宽，NVIDIA H100 数据手册）。用 3.35 TB/s 估算两种跑法只搬数据要花多久：
 
 | 场景 | 元素数（T × 4096） | ①③：11 B/元素 | ②④：7 B/元素 |
 |---|---:|---:|---:|
@@ -506,9 +612,29 @@ Table: 加残差、RMSNorm、静态 FP8 量化的单次读写模型与峰值带�
 
 - 时间只按「模型字节数 ÷ 峰值带宽 3.35 TB/s」算，不含 kernel 启动等开销，也不是实测耗时；
 - 带残差的归一化每层两次（attention 前、MLP 前），但第一层 attention 前那次没有残差可加，再加上最后的 `model.norm`，32 层的模型每步做 31 + 32 + 1 = 64 次，其中 63 次后面接量化（最后的 `model.norm` 后面是通常不量化的 `lm_head`）。按同一带宽模型，prefill 每次约差 40 µs，63 次合计约差 2.5 ms；这不是端到端实测节省。
-- decode 时字节数很小，两次启动和一次启动的差别比字节数的差别更显眼。
+- decode 时字节数很小，两次启动和一次启动的差别比字节数的差别更显眼。不开编译时没有 CUDA Graph，每次启动都由 CPU 提交；默认配置下 decode 整串重放，CPU 一侧的提交开销大多省掉，但每个 kernel 在 GPU 上的开始和收尾仍在，少一个 kernel 仍少一份。
 
 ②和④的结果一样，那为什么默认选②？因为④要求每一种「归一化 + 后继操作」的组合都有人写好融合 kernel 和模式（[《算子的运行与排障》](/operator-runtime-and-troubleshooting.html)里 `RMSNormQuantFusionPass` 的 72 个模式只覆盖 RMSNorm 后接 FP8 量化），而②对后面接什么都适用：换一种量化方式、换成 Gemma 那样权重加一的 RMSNorm、后面多一个逐元素操作，Inductor 都照样融。**开编译时默认 `["native"]`，是让编译器拿到能融合的原语；不开编译时默认 `["vllm_c", "native"]`，是因为没有编译器，单点快就是全部。**
+
+④ 什么时候发生，由 `PassConfig.fuse_norm_quant` 决定，它管 `RMSNormQuantFusionPass` 跑不跑。部署者没写时，O1 以上的档位用 `enable_norm_fusion` 算出它的值：
+
+```python title="vllm/config/vllm.py：enable_norm_fusion（v0.28.0）"
+def enable_norm_fusion(cfg: "VllmConfig") -> bool:
+    """Enable if either RMS norm or quant FP8 custom op is active;
+    otherwise Inductor handles fusion."""
+
+    return (
+        cfg.compilation_config.is_custom_op_enabled("rms_norm")
+        or cfg.compilation_config.is_custom_op_enabled("quant_fp8")
+        or cfg.kernel_config.ir_op_priority.rms_norm[0] != "native"
+    )
+```
+
+**说明**：
+
+- 三个条件任一成立就打开：`custom_ops` 打开了 `rms_norm` 或 `quant_fp8` 这个 `CustomOp`，或 `rms_norm` 的优先级表首项不是 `native`。三者都意味着图里会出现不透明的手写调用，Inductor 融不了，只能靠融合 pass；
+- 默认配置下 `custom_ops` 是 `none`、表是 `["native"]`，三条都不成立，`fuse_norm_quant` 为假，融合交给 Inductor；
+- 部署者可以在 `--compilation-config` 里写 `"pass_config": {"fuse_norm_quant": true}` 直接打开，不经过这个函数。
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
@@ -526,7 +652,7 @@ flowchart TB
 **说明**：
 
 - 默认配置走中间那条，结果是②；
-- 进入右边的分支有两种常见原因：部署者显式打开了 CustomOp 或改了优先级表；vLLM 自己打开了 `quant_fp8`，下一节讲。
+- 进入右边的分支有两种常见原因：部署者在 `custom_ops` 里写了 `+rms_norm`、`+quant_fp8`，或用 `--ir-op-priority` 把 `vllm_c` 排到前面；vLLM 自己打开了 `quant_fp8`，下一节讲。
 
 ### 3. 例外：单点快得多时，打开 CustomOp 再用融合 pass 补回来
 
@@ -696,10 +822,10 @@ for fn in (layer_native, layer_opaque):
 | 技术栈 | 在 vLLM v0.28.0 里的证据 | 例子 | 能跑在哪些硬件上 |
 |---|---|---|---|
 | CUDA C++ | `csrc/` 下 98 个 `.cu` 文件 | `layernorm_quant_kernels.cu` 的融合归一化量化 | NVIDIA；vLLM 的 ROCm 版把同一批 `.cu` 转成 HIP 编译，跑在 AMD 上 |
-| [CUTLASS](# "tip: CUDA Templates for Linear Algebra Subroutines，NVIDIA 的 C++ 模板库，用来拼装高性能 GEMM 与卷积；CuTe 是它从 3.x 起的张量与布局抽象。") / CuTe（C++ 模板） | `CMakeLists.txt` 钉 `CUTLASS_REVISION` v4.4.2 | `quantization/w8a8/cutlass/` 下按 sm75、sm80、sm89、sm90、sm100、sm120 分文件的 scaled_mm | 只有 NVIDIA |
-| CuTe [DSL](# "tip: Domain-Specific Language，领域专用语言。CuTe DSL 是 CUTLASS 4 提供的 Python 写法，用 Python 描述 CuTe 的布局与拷贝，运行时 JIT 编译。")（Python） | `requirements/cuda.txt` 钉 `nvidia-cutlass-dsl[cu13]==4.6.2`；`vllm/` 下 23 个文件用 `@cute.jit` / `@cute.kernel` | `kernels/linear/cute_dsl/` 的 skinny GEMM；FlashAttention 4 的 mask | 只有 NVIDIA |
-| Triton | `vllm/` 下 191 个文件、478 个 `@triton.jit` 函数 | `fused_moe` 的 Triton kernel 与 330 个调优 JSON；批不变模式的 matmul | NVIDIA、AMD（Triton 主仓库自带）；Intel GPU、昇腾 NPU 由厂商维护的独立后端（intel-xpu-backend-for-triton、triton-ascend） |
-| TileLang | `requirements/cuda.txt` 钉 `tilelang==0.1.12`；8 个 `@tilelang.jit` kernel | DeepSeek V4 的 mHC，在 CUDA 上默认用它 | NVIDIA、AMD 为主；昇腾由独立项目 tilelang-ascend 适配 |
+| [CUTLASS](# "tip: CUDA Templates for Linear Algebra Subroutines，NVIDIA 的 C++ 模板库，用来拼装高性能 GEMM 与卷积；CuTe 是它从 3.x 起的张量与布局抽象。") / CuTe（C++ 模板） | `CMakeLists.txt` 钉 `CUTLASS_REVISION` v4.4.2 | `quantization/w8a8/cutlass/` 下按 [sm75、sm80、sm89、sm90、sm100、sm120](# "tip: SM 架构号，即 GPU 的计算能力：sm80 是 A100，sm89 是 L40 一类，sm90 是 H100，sm100 是 B200，sm120 是 RTX 50 一类。nvcc 按架构号生成机器码。") 分文件的 scaled_mm | 只有 NVIDIA |
+| CuTe [DSL](# "tip: Domain-Specific Language，领域专用语言。CuTe DSL 是 CUTLASS 4 提供的 Python 写法，用 Python 描述 CuTe 的布局与拷贝，运行时 JIT 编译。")（Python） | `requirements/cuda.txt` 钉 `nvidia-cutlass-dsl[cu13]==4.6.2`；`vllm/` 下 23 个文件用 `@cute.jit` / `@cute.kernel` | `kernels/linear/cute_dsl/` 的 skinny [GEMM](# "tip: General Matrix Multiply，通用矩阵乘，线性层的主体计算。skinny GEMM 指一边很窄的矩阵乘，例如 decode 时只有几个 token。")；FlashAttention 4 的 mask | 只有 NVIDIA |
+| Triton | `vllm/` 下 191 个文件、478 个 `@triton.jit` 函数 | [`fused_moe`](# "tip: MoE（Mixture of Experts，混合专家）模型的 FFN 由许多专家组成，每个 token 只进其中几个。fused_moe 把各专家的矩阵乘合在一个 kernel 里做。") 的 Triton kernel 与 330 个调优 JSON；[批不变模式](# "tip: batch invariant：同一个请求的结果不随它和哪些请求拼成一个 batch 而变，要求规约的顺序固定。详见《共享内存与 reduction》的批不变一章。")的 matmul | NVIDIA、AMD（Triton 主仓库自带）；Intel GPU、昇腾 NPU 由厂商维护的独立后端（intel-xpu-backend-for-triton、triton-ascend） |
+| TileLang | `requirements/cuda.txt` 钉 `tilelang==0.1.12`；8 个 `@tilelang.jit` kernel | DeepSeek V4 的 [mHC](# "tip: DeepSeek V4 的超连接层，取代普通的残差连接。vLLM 用 TileLang 写了它前后两段的融合 kernel，见《Kernel DSL 的版图》。")，在 CUDA 上默认用它 | NVIDIA、AMD 为主；昇腾由独立项目 tilelang-ascend 适配 |
 | Helion | `setup.py` 的可选依赖 `helion==1.4.0`；`vllm/kernels/helion/ops/` 下 7 个算子 | `rms_norm_dynamic_per_token_quant` 等，带 H100、B200 的预调配置；v0.28.0 里只在测试中调用 | 生成的是 Triton，跟着 Triton 走 |
 
 Table: vLLM v0.28.0 里能找到的 kernel 技术栈
@@ -732,6 +858,7 @@ for tile_m in hl.tile(num_tokens, block_size=1):
 
 **说明**：
 
+- **块级编程**：Helion、Triton、TileLang 不写单个线程做什么，而是写「一块数据（tile）怎么算」。每个 tile 交给 GPU 上的一个线程块执行，块内哪个线程算哪几个元素由编译器定（[《Triton——块级编程与编译器的边界》](/triton-block-level-programming.html#1-一个-program-对应一个-cuda-block)）。下文说的「块」都指 tile，线程块写作 block；
 - [`hl.tile(num_tokens, block_size=1)`](#h-tile-m) 等于 CUDA 版的「一行交给一个 block」，只是不用写 `blockIdx.x`：Helion 把外层循环的每一次迭代映射成一个 block；
 - [内层的 `hl.tile(hidden_size)`](#h-tile-n) 把一行切成若干块，块多大不写死，由自动调优在 H100、B200 上分别试出来存进配置文件；块内的计算直接写 PyTorch 操作（`.to`、`pow`、`sum`），对应 CUDA 版里每个线程的循环、`BlockReduce` 和共享内存，由 Helion 生成的 Triton 代码去做；
 - 同样一段计算，CUDA 版要人决定线程数、向量宽度、规约方式，Helion 版只决定「按什么切块」。这就是下表「换来」一列的差别。
@@ -764,7 +891,7 @@ flowchart TB
 **说明**：
 
 - 构建期编译的两种，wheel 里就带着每个 arch 的机器码：安装后马上能用，但每多支持一个 arch，构建时间和包体积就涨一截；
-- JIT 路线要在首次遇到尚未编译的特化时生成目标代码，所以要在捕获 CUDA Graph 之前预热（[《算子的运行与排障》](/operator-runtime-and-troubleshooting.html#3-手写-kernel-要满足的条件)）；
+- JIT 路线要在首次遇到尚未编译的特化时生成目标代码：同一个 kernel 碰到新的数据类型或编译期常量（例如另一个 `hidden_size`、另一种分块大小）就要再编一份。CUDA Graph 捕获期间不能触发编译，所以要在捕获之前按要用到的形状各调用一次，叫预热（[《算子的运行与排障》](/operator-runtime-and-troubleshooting.html#3-手写-kernel-要满足的条件)）；
 - PTX 是 NVIDIA GPU 的中间汇编，MLIR 和 TVM 是两套编译器基础设施；这里只需要知道它们都在运行时才把 kernel 编成机器码。
 
 表里列的是 vLLM v0.28.0 的具体实现，不是硬件支持矩阵。CUDA/PTX 不能直接给昇腾 NPU 或 Google TPU 跑；某种 DSL 即使另有目标后端，也不能证明表里的 kernel 已移植并在那块卡上通过测试。vLLM 的[安装文档](https://github.com/vllm-project/vllm/blob/v0.28.0/docs/getting_started/quickstart.md)分别把昇腾和 TPU 指向 `vllm-ascend` 与 `vllm-tpu`，这是引擎的接入路径，不是上面这些 kernel 的兼容承诺。
@@ -776,14 +903,14 @@ flowchart TB
 **说明**：
 
 - 从左到右，写 kernel 的人要亲自决定的东西越来越少。CUDA C++ 要定每个线程读哪几个元素、共享内存怎么用（第二章第 4、5 节）；CUTLASS / CuTe 用模板拼出 Tensor Core 的矩阵乘和 [TMA](# "tip: Tensor Memory Accelerator，H100 起的硬件单元，一条指令在显存和共享内存之间搬一整块数据。") 拷贝；CuTe DSL 用 Python 写同样的布局与拷贝；
-- TileLang 和 Triton 都以一块数据为单位写。TileLang 要显式写流水线和共享内存（mHC 的 kernel 写的是 `T.Pipelined(…, num_stages=2)` 和 `T.alloc_shared`），Triton 的共享内存由编译器安排；Helion 只写 PyTorch 操作和切块方式，块多大交给自动调优（第 1 节的代码）；
-- 越往左，换来的是控制力和新硬件特性最早可用，锁定的是 NVIDIA 的架构和少数专家：CUTLASS 的 sm90 kernel 要 `9.0a` 这类架构专属目标，换一代 GPU 要新写一份；越往右写得越快，锁定的换成编译器的版本和每种 GPU 型号一份的分块配置；
+- TileLang 和 Triton 都以一块数据为单位写。TileLang 要显式写[流水线](# "tip: 软件流水：把一块数据从 HBM 搬进共享内存的同时计算上一块，num_stages 是同时在途的块数。")和共享内存（mHC 的 kernel 写的是 `T.Pipelined(…, num_stages=2)` 和 `T.alloc_shared`），Triton 的共享内存由编译器安排；Helion 只写 PyTorch 操作和切块方式，块多大交给自动调优（第 1 节的代码）；
+- 越往左，换来的是控制力和新硬件特性最早可用，锁定的是 NVIDIA 的架构和少数专家：CUTLASS 的 sm90 kernel 要 `9.0a` 这类[架构专属目标](# "tip: 带 a 后缀的目标（sm_90a、sm_100a）能用这一代独有的指令，如 Hopper 的 wgmma 和 TMA，生成的机器码只能在这一代上跑。见《Kernel DSL 的版图》的 CUTLASS 一章。")，换一代 GPU 要新写一份；越往右写得越快，锁定的换成编译器的版本和每种 GPU 型号一份的分块配置；
 - 最下一行是编译时机，和第 1 节的图一致。JIT 编译的四种把编译从构建期挪到了运行期：wheel 小了、不用为每个 arch 预编译，但启动时间、预热、和 CUDA Graph 的配合都要另外管。构建期的这笔账是[《依赖、构建与交付》](/dependencies-build-and-delivery.html)的内容。
 
 | 技术栈 | 换来 | 锁定 | 在 vLLM 里的可见代价 |
 |---|---|---|---|
 | CUDA C++ | 完全控制线程、共享内存、向量化读写 | 只在 NVIDIA（经 HIP 兼容层也编给 ROCm）；每个 kernel 是一份要维护的 C++ | 随 wheel 预编译，编译时间与包体积随 arch 列表增长 |
-| CUTLASS / CuTe C++ | Tensor Core、TMA、warp 特化等新硬件特性最早可用 | 绑定架构：sm90 的 kernel 要 `9.0a` 这类架构专属目标，换代要新写一份；模板代码只有少数人能改 | 每个架构一组 `.cu`，`CMakeLists.txt` 按 arch 交集决定编哪些 |
+| CUTLASS / CuTe C++ | Tensor Core、TMA、[warp 特化](# "tip: warp 是 32 个线程一组同步执行的单位。warp 特化指一个 block 里让一部分 warp 专门搬数据、另一部分专门计算。")等新硬件特性最早可用 | 绑定架构：sm90 的 kernel 要 `9.0a` 这类架构专属目标，换代要新写一份；模板代码只有少数人能改 | 每个架构一组 `.cu`，`CMakeLists.txt` 按 arch 交集决定编哪些 |
 | CuTe DSL | CuTe 的表达力加 Python 的迭代速度 | 仍绑定 NVIDIA 架构；JIT 编译依赖 `nvidia-cutlass-dsl` 版本 | 首次调用要编译，捕获 CUDA Graph 前要预热 |
 | Triton | 块级编程，一个人能写一批融合 kernel；Inductor 本身也生成它 | 极限性能依赖编译器；版本随 PyTorch 走；分块参数要按 GPU 型号调 | `fused_moe/configs/` 下 330 个调优 JSON |
 | TileLang | 用块级写法描述分块与流水线，写出接近手写的融合 kernel | 版本更新快（CUDA 与 ROCm 的依赖分别钉 0.1.12、0.1.10） | 首次编译慢，mHC 要专门的预热脚本 |

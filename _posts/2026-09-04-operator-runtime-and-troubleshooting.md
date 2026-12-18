@@ -21,7 +21,12 @@ hidden_states = self.input_layernorm(hidden_states)
 - **IR 算子**：`ir.ops.rms_norm`，模型层调用的对象，契约（参考实现）注册在它上面；
 - **provider**：一个实现。`rms_norm` 有 `native`（参考实现，一串 PyTorch 原语）、`vllm_c`（手写 CUDA kernel）、`oink`、`aiter` 四个；
 - **`supported`**：provider 声明这个平台能不能用，注册时算成一个布尔值；
-- **`supports_args`**：provider 声明这组参数能不能用，是一个函数，每次选择时求值。
+- **`supports_args`**：provider 声明这组参数能不能用。注册时给一个函数，每次选择时求值；不给（存成 `None`）表示什么参数都接，`native` 就是这样。
+
+> [!NOTE] 背景：decode、prefill 与 worker
+>
+> - **prefill 与 decode**：一个请求先把整段 prompt 一次算完（prefill，一步几百到几千个 token），之后每一步只为它生成一个 token（decode）。一个 batch 可以全是 decode，也可以混进 prefill。本文的 `[4, 4096]` 就是 4 个请求各一个 token 的 decode；第七章 CUDA Graph 按这两类 batch 选不同的模式。两者的差别见[《为什么 LLM Serving 比传统 DL 推理难？》](/why-llm-serving-is-hard.html#三prefill-与-decode两种完全不同的-gpu-workload)。
+> - **worker**：一个 vLLM 服务由 API Server、EngineCoreProc 和每块 GPU 一个的 WorkerProc 组成，模型在 worker 进程里构造和执行。本文说的「worker 启动」指这个进程的初始化：装优先级表、设 torch wrap 都在这时做一次。进程划分见[《鸟瞰 vLLM：一个请求如何穿过整个推理系统？》](/vllm-request-lifecycle-overview.html#三进程视图谁在什么进程里如何交互)。
 
 本文的核心问题是：
 
@@ -93,7 +98,40 @@ Table: 本文的章节安排
 
 这一章把 `self.input_layernorm(hidden_states)` 落到 kernel 之前经过的对象按顺序列出来，每个对象只说它做什么，细节留给后面各章。追的是第一层入口这一次不带残差的调用：输入一个 `[4, 4096]` 的 bf16 张量，输出一个同样形状的张量。其余 64 次调用带着残差，用的是另一个算子 `fused_add_rms_norm`，[《一个算子从需求到交付》](/operator-from-requirement-to-delivery.html#5-原地修改的重载)讲。
 
-vLLM 有两种运行方式，这一行在两种方式下走的路不一样。先看全貌，再分别走一遍。
+vLLM 有两种运行方式，这一行在两种方式下走的路不一样。**默认开编译**：优化级别分 `-O0` 到 `-O3` 四档，每一档是一组编译、CUDA Graph 等配置的默认值，档位越高启动越慢、运行越快，默认是 `-O2`（`vllm/config/vllm.py` 的 `OPTIMIZATION_LEVEL_TO_CONFIG`）；`-O0` 以上编译模式是 `VLLM_COMPILE`、后端是 Inductor（`vllm/config/vllm.py` 的 `VllmConfig.__post_init__`）。部署者加了 `--enforce-eager` 或 `-O0` 才不开编译。本文说的「开编译」专指 `VLLM_COMPILE` 模式加 Inductor 后端。编译开关一变，下面五个默认值跟着变，本文两条路径的差别大多出自这张表：
+
+| 默认值 | 开编译（默认） | 不开编译（`--enforce-eager` 或 `-O0`） | 在哪里定、什么时候生效 | 本文哪里讲 |
+|---|---|---|---|---|
+| `custom_ops`：CustomOp 走平台方法（`forward_cuda` 等）还是 `forward_native` | `none`：全部走 `forward_native` | `all`：全部走平台方法 | `VllmConfig.__post_init__` 补上；模型构造时每个 CustomOp 读一次 | 第三章第 1 节 |
+| torch wrap：调用 `ir.ops.rms_norm` 时要不要绕道 PyTorch 算子 `torch.ops.vllm_ir.rms_norm` | 开 | 关 | `CompilationConfig.ir_enable_torch_wrap`；worker 启动时设一次 | 本章第 2、3 节 |
+| `rms_norm` 的默认优先级表 | `native` | `vllm_c, native` | 平台的 `get_default_ir_op_priority`；worker 启动时装表 | 第三章第 3 节 |
+| CUDA Graph（`cudagraph_mode`） | `FULL_AND_PIECEWISE` | `NONE` | 优化级别的默认值；`--enforce-eager` 把它改成 `NONE` | 第七章 |
+| 融合 pass 的开关（`fuse_norm_quant` 等） | 按部署算出，bf16 单卡全关 | 不适用：不编译就没有 pass | 优化级别下由几个函数按 `custom_ops` 和优先级表算出 | 第五章第 4 节 |
+
+Table: 随编译开关变化的五个默认值（vLLM v0.28.0，CUDA、H100）
+
+这些默认值从 vLLM 整体看是怎样配合的，[《GPU 执行：如何让每个 Token 算得更快？》](/gpu-execution-kernels-and-graphs.html#4-编译期融合开编译时由-pass-在图上换成融合-kernel)的「编译期融合」一节讲过；本文只看它们怎样决定一次 RMSNorm 调用的走法。
+
+> [!NOTE] 背景：torch.compile 的流水线与本文用到的名字
+>
+> 开编译时，`torch.compile` 先把模型的 Python 代码记成一张图，再把图编译成 GPU kernel。整条流水线在[《编译执行与图优化》](/pytorch-compilation-and-graph-optimization.html#2-编译器前端中端后端)里讲过，本文只用到下面这些名字：
+>
+> | 名字 | 是什么 | 本文用在哪里 | 详见《编译执行与图优化》 |
+> |---|---|---|---|
+> | Dynamo | 前端：执行模型的 Python 字节码，把张量运算记成图（追踪）。普通 Python 函数会被追进去逐行记；注册成 PyTorch 算子的调用记成一个节点，不进函数体 | torch wrap 为什么要开（本章第 3 节） | [字节码](/pytorch-compilation-and-graph-optimization.html#2-工作位置字节码) |
+> | FX 图 | 各阶段之间传的图：一个节点是一次算子调用，带着参数和 `meta["val"]`（输出的 Fake 张量） | lowering pass 改写的对象（第四章第 2 节） | [Graph、Node](/pytorch-compilation-and-graph-optimization.html#1-graphnodegraphmodule) |
+> | Fake 张量 | 只有形状、数据类型、设备和步长，没有数据。追踪全程用它，每个算子靠自己的 Fake 实现推出输出的形状和类型 | 第四章第 1 节 | [FakeTensor](/pytorch-compilation-and-graph-optimization.html#2-做法用-faketensor-跑一遍前向加反向) |
+> | 图断开 | Dynamo 遇到记不下来的代码，把图切成两段，中间回到 Python 执行；两段之间不能融合 | 本章第 3 节、第六章第 2 节 | [Graph Break](/pytorch-compilation-and-graph-optimization.html#1-graph-break捕获的边界) |
+> | AOTAutograd | 中端：把图降成 ATen 算子（PyTorch C++ 层的算子集，如 `aten.mul`），把复合算子分解成更小的算子，再做函数化：原地修改改写成无副作用的形式 | 第三章第 5 节、第五章第 1 节 | [词汇下降与函数化](/pytorch-compilation-and-graph-optimization.html#4-词汇下降与函数化) |
+> | Inductor | 后端：把 ATen 图降成自己的循环级 IR（这是 Inductor 内部的 IR，不是 vLLM 的 IR 算子），把相邻的逐元素和规约运算融成一个 kernel，生成 Triton 源码 | 第四章第 3 节、第六章第 1 节 | [内部步骤](/pytorch-compilation-and-graph-optimization.html#2-内部步骤) |
+> | Triton | 用 Python 写 GPU kernel 的语言和编译器；Inductor 生成的 kernel 用它写 | 第四章第 3 节 | [Triton 是什么](/pytorch-compilation-and-graph-optimization.html#6-triton-是什么为什么选它) |
+> | pass、lowering | pass 是遍历一张 FX 图、找到一段节点、换成另一段的改写函数。lowering 是把高层的算子节点换成更底层的实现的那一类改写 | 第四、五章 | [图可以改写](/pytorch-compilation-and-graph-optimization.html#3-graph-rewrite图是可以改写的) |
+> | 动态形状 | token 数这一维在编译时是一个符号，不是常数；一次编译覆盖一个区间的 batch 大小，落到区间外才再编译 | 本章第 3 节、第八章第 5 节 | [Dynamic Shape](/pytorch-compilation-and-graph-optimization.html#3-dynamic-shape不为每个-shape-重编) |
+> | 编译缓存 | 编译结果按缓存键存到磁盘，下次启动键相同就直接加载，不再编译 | 第四章第 4 节 | [编译缓存](/pytorch-compilation-and-graph-optimization.html#4-编译缓存把编译成本摊掉) |
+>
+> Table: torch.compile 流水线里本文用到的名字
+>
+> vLLM 在这条流水线里插手三处：Dynamo 之后切图（为 CUDA Graph 分段，第七章），AOTAutograd 之前跑一个 pre-grad pass，AOTAutograd 之后跑一串 post-grad pass（融合 pass 和 lowering pass）。pre-grad、post-grad 是 Inductor 留给外部的两个钩子，按在 AOTAutograd（求导图那一步）之前还是之后命名。整条流水线和这三处画在[第五章第 1 节](#1-pass-的执行顺序先融合再-lowering)。
 
 先固定场景：H100、默认优先级、未启用批不变模式。两列都只跟踪上面那一次无残差的 RMSNorm。
 
@@ -105,7 +143,7 @@ vLLM 有两种运行方式，这一行在两种方式下走的路不一样。先
 
 Table: 同一次无残差 RMSNorm 在两种运行方式下的选择与执行
 
-如果默认开编译的进程没用上 `vllm_c`，先查候选表，不必从 kernel 源码查起：这里默认表只有 `native`，不是 `vllm_c` 被拒绝后回退。若配置里本来就有 `vllm_c`，再对照[实现选择的排障步骤](#3-症状二选错实现或悄悄回退)确认它有没有进入最终表、有没有被检查。
+开编译时默认选参考实现 `native`，是为了把它的一串 PyTorch 原语交给 Inductor，和前后的运算融成一个 kernel；手写的 `vllm_c` 对 Inductor 是黑盒，融合会在它两头断开。这笔账在[第四章第 3 节](#3-选中-native-时融合省了什么)和[第六章](#六不透明算子的代价)算。所以默认开编译的进程没用上 `vllm_c` 时，先查候选表，不必从 kernel 源码查起：这里默认表只有 `native`，不是 `vllm_c` 被拒绝后回退。若配置里本来就有 `vllm_c`，再对照[实现选择的排障步骤](#3-症状二选错实现或悄悄回退)确认它有没有进入最终表、有没有被检查。
 
 ### 1. 全貌：启动时注册装表，之后分两条执行路径
 
@@ -115,8 +153,8 @@ Table: 同一次无残差 RMSNorm 在两种运行方式下的选择与执行
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：一个 vLLM 进程里 rms_norm 的启动步骤与两条执行路径
 flowchart TB
-    A["<b>导入 vllm.kernels</b><br/>• register_impl 构造 IrOpImpl<br/>• supported 在这里算成一个布尔值，存进对象"]
-    B["<b>worker 启动：装表</b><br/>• set_default 调用 _filter_priority_impls<br/>• 读 supported：为假的直接去掉"]
+    A["<b>导入 vllm.kernels</b><br/>• 每个 provider 登记成一个 IrOpImpl<br/>• supported 在这里算成一个布尔值，存进对象"]
+    B["<b>worker 启动：装表</b><br/>• 部署配置与平台默认表合并成一张表<br/>• 去掉 supported 为假的，截断到第一个全接的"]
     C["<b>不开编译：每次调用</b><br/>• dispatch 逐个调用 supports_args<br/>• 每次进入 IR 分发时检查候选"]
     D["<b>开编译：编译期，每个节点一次</b><br/>• lowering pass 用 Fake 张量调用 supports_args<br/>• 运行时不再求值"]
     A -- "provider 都已登记" --> B
@@ -131,9 +169,20 @@ flowchart TB
 - **开编译**：选择只在编译时做，每个图节点一次，`supports_args` 拿到的是 Fake 张量；之后每一步运行的是编译好的 kernel。本章第 3 节走这条路径；
 - 排障时先分清问题出在哪一条：进程起不来是启动这一段，结果不对或请求执行变慢是两条执行路径之一（[第八章](#八排障先确认选中了谁再按症状查)）。
 
+两步走完，选择要读的东西都在几个对象里：模型代码调用的 `ir.ops.rms_norm` 是一个 `IrOp` 对象，每个 provider 是一个 `IrOpImpl`。开不开编译，只改其中三处：
+
+![一个 worker 进程里 rms_norm 的选择状态：IrOp、IrOpImpl 与两个开关（vLLM v0.28.0，H100）](/img/in-post/operator-runtime-and-troubleshooting-irop-state.svg)
+
+**说明**：
+
+- **`IrOp`**：`impls` 是登记簿，四个 provider 都在里面，不管能不能用；`_priority_impls` 是装表的结果，一个有序列表，元素就是 `impls` 里的 `IrOpImpl` 对象。不开编译时装进 `vllm_c`、`native`，开编译时只装 `native`。`torch_op` 指向同名的 PyTorch 算子，Dispatcher 表里它那一行的格子填的是 `IrOp._inner_call`；
+- **`IrOpImpl`**：`supported` 注册时就算好，存的是布尔值；`_supports_args` 存的是一个函数，`native` 存的是 `None`，表示什么参数都接，选择时不用调用。`impl_fn` 是真正干活的函数：`vllm_c` 的里面调 `torch.ops._C.rms_norm`，`native` 的是一串 PyTorch 原语；
+- **两个开关**：模块级变量 `_ENABLE_TORCH_WRAP` 决定 `IrOp.__call__` 走 `_inner_call` 还是 `torch_op`；`RMSNorm` 实例的 `_forward_method` 是构造时按 `custom_ops` 选好的方法。连同 `_priority_impls`，这三处就是本章开头那张表里和 `rms_norm` 有关的三个默认值落在内存里的位置；
+- `IrOp`、`IrOpImpl` 的全部字段（schema、容忍度、输入生成器等）在[《一个算子从需求到交付》](/operator-from-requirement-to-delivery.html#2-rms_norm-已有的四个-provider)。
+
 ### 2. 不开编译的路径
 
-用 `--enforce-eager` 启动时，vLLM 不调用 `torch.compile`，模型代码逐行在 Python 里执行。`input_layernorm` 是 `vllm/model_executor/layers/layernorm.py` 里的 `RMSNorm`：
+用 `--enforce-eager` 启动时，vLLM 不调用 `torch.compile`，也不录 CUDA Graph，模型代码逐行在 Python 里执行。`input_layernorm` 是 `vllm/model_executor/layers/layernorm.py` 里的 `RMSNorm`：
 
 ```python title="vllm/model_executor/layers/layernorm.py：RMSNorm 的两个 forward（v0.28.0，节选）"
 @CustomOp.register("rms_norm")
@@ -170,10 +219,10 @@ class RMSNorm(CustomOp):
 
 **说明**：
 
-- `RMSNorm` 继承 `CustomOp`。`CustomOp` 在构造时按平台给这个实例选定一个 `forward_*` 方法，之后每次调用都走它。H100 上不开编译时选中 `forward_cuda`；各平台对应哪个方法，在[第三章第 1 节](#1-一次调用上的四个选择点)；
-- `forward_cuda` 只多做一件事：[批不变模式](#bi-branch)打开时走一个专用的 kernel（同一节讲），没打开就转调 `forward_native`；
+- `RMSNorm` 继承 `CustomOp`。`CustomOp` 在构造时按 `custom_ops` 和平台给这个实例选定一个 `forward_*` 方法，之后每次调用都走它。不开编译时 `custom_ops` 默认是 `all`，H100 上选中 `forward_cuda`；各平台对应哪个方法，在[第三章第 1 节](#1-一次调用上的四个选择点)。`CustomOp` 的来历和三层怎样套在一起，[《一个算子从需求到交付》](/operator-from-requirement-to-delivery.html#2-按平台分方法vllm-的-customop-与-sglang-的-basefusedop)讲过；
+- `forward_cuda` 只多做一件事：[批不变模式](#bi-branch)打开时走一个专用的 kernel，没打开就转调 `forward_native`。这个模式保证同一个请求不管和谁拼批，结果都逐位相同，[第三章第 1 节](#1-一次调用上的四个选择点)讲；
 - **走 `forward_native` 不等于跑 `native` 实现**。`CustomOp` 给 `forward_native` 的定位是「只用 PyTorch 写的版本」，但 `RMSNorm.forward_native` 里[调用的是 `ir.ops.rms_norm`](#ir-call)，一个 vLLM 的 IR 算子。IR 是 Intermediate Representation（中间表示）的缩写：模型调用 IR 算子，由这一层再选具体实现，编译器也在这一层做替换。H100 上不开编译时，它选中的是手写的 CUDA kernel；
-- v0.28.0 的两个 IR 算子是 `rms_norm` 和 `fused_add_rms_norm`，带残差的调用走 [`fused_add_rms_norm.maybe_inplace`](#ir-inplace)。
+- v0.28.0 的两个 IR 算子是 `rms_norm` 和 `fused_add_rms_norm`，带残差的调用走 [`fused_add_rms_norm.maybe_inplace`](#ir-inplace)。`maybe_inplace` 是原地修改的重载：调用方保证之后不再用原来的 `x` 和 `residual`，实现可以直接改写它们，省掉两次拷贝（[《一个算子从需求到交付》](/operator-from-requirement-to-delivery.html#5-原地修改的重载)）。
 
 把 `[4, 4096]` 这个张量代进去，`ir.ops.rms_norm(...)` 之后每一站收到什么、交出什么：
 
@@ -198,10 +247,10 @@ sequenceDiagram
 
 图里的五个参与者按调用顺序是（源码分散在 `vllm/ir/op.py`、`vllm/kernels/vllm_c.py`、`csrc/libtorch_stable/` 三处）：
 
-1. `IrOp.__call__`：不开编译时 torch wrap 默认关闭，直接调用 `IrOp._inner_call`，**不经过 PyTorch 的 Dispatcher**；
+1. `IrOp.__call__`：先看 torch wrap 这个开关。注册 IR 算子时，vLLM 同时做出 Python 对象 `ir.ops.rms_norm` 和同名的 PyTorch 算子 `torch.ops.vllm_ir.rms_norm`；torch wrap 决定调用前者时要不要绕道后者。不开编译时它默认关闭，`__call__` 直接调用 `IrOp._inner_call`，**不经过 PyTorch 的 Dispatcher**。`_inner_call` 只做两步：调用 `dispatch` 选出一个 `IrOpImpl`，再调用它的函数；
 2. `IrOp.dispatch`：按优先级表 `["vllm_c", "native"]` 逐个检查，`vllm_c` 的参数检查通过，选中它（图里 `IrOp` 指向自己的那条）；
 3. `vllm_c` 这个 provider 的函数体：分配输出张量，调用 `torch.ops._C.rms_norm(output, x, weight, epsilon)`；
-4. `torch.ops._C.rms_norm` 是一个 PyTorch 算子，这里才第一次进入 PyTorch 的 Dispatcher，按 CUDA 这个 DispatchKey 找到 `_C_stable_libtorch` 扩展里注册的 C++ 函数；
+4. `torch.ops._C.rms_norm` 是一个 PyTorch 算子，这里才第一次进入 PyTorch 的 Dispatcher，按 CUDA 这个 DispatchKey 找到 `_C_stable_libtorch` 扩展里注册的 C++ 函数。Dispatcher 的表一个算子一行、一个 DispatchKey 一格（[《一个算子从需求到交付》](/operator-from-requirement-to-delivery.html#3-dispatcher-与-dispatchkey按设备挂实现)）；`_C_stable_libtorch` 是 vLLM 编译出来的 C++/CUDA 扩展（一个 `.so`），按 PyTorch 的 stable ABI 构建（[同一篇的交付一节](/operator-from-requirement-to-delivery.html#7-交付sowheel-与-stable-abi)）；
 5. C++ 函数启动 `csrc/libtorch_stable/layernorm_kernels.cu` 里的 CUDA kernel。
 
 **说明**：
@@ -213,12 +262,12 @@ sequenceDiagram
 
 ### 3. 开编译的路径
 
-vLLM 在 CUDA 上的默认配置是开编译：`torch.compile` 用 Inductor 后端，编译模式为 `VLLM_COMPILE`。这时有两个默认值变了：
+不加 `--enforce-eager` 时就走这条路径。本章开头那张表里，有两个默认值直接改变这一行的走法：
 
-- `custom_ops` 默认是 `none`，`RMSNorm` 这个 `CustomOp` 被关掉，`dispatch_forward` 直接返回 `forward_native`，`forward_cuda` 里的批不变检查不再经过；
-- torch wrap 默认打开，`IrOp.__call__` 调用的是一个真正的 PyTorch 算子 `torch.ops.vllm_ir.rms_norm`。
+- `custom_ops` 默认是 `none`：`RMSNorm` 这个 `CustomOp` 不启用。不启用不是不执行，而是构造时 `dispatch_forward` 选了 `forward_native` 而不是 `forward_cuda`，`RMSNorm.forward_native` 照样调用 `ir.ops.rms_norm`。`forward_cuda` 里的批不变检查因此不再经过：开编译又设了 `VLLM_BATCH_INVARIANT=1` 时，RMSNorm 这一步不走批不变 kernel，除非在 `custom_ops` 里写上 `+rms_norm` 启用这个 CustomOp；
+- torch wrap 默认打开：`IrOp.__call__` 调用的是一个真正的 PyTorch 算子 `torch.ops.vllm_ir.rms_norm`。
 
-「torch wrap」指 `IrOp.__call__` 要不要绕道一个注册在 PyTorch 里的算子。开编译时必须绕道，差别在 Dynamo（`torch.compile` 里负责把模型代码记成计算图的那一步）记下的图里：
+`IrOp.__call__` 只有一个分支：开关关着调用 `_inner_call`，开着调用 `torch_op`，也就是 `torch.ops.vllm_ir.rms_norm`（源码和两种情况的完整对照在[《一个算子从需求到交付》](/operator-from-requirement-to-delivery.html#5-一次调用怎样穿过三层customopir-算子pytorch-dispatcher)）。开编译时必须绕道，差别在 Dynamo 记下的图里：
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
@@ -250,23 +299,25 @@ flowchart TB
 
 同一行代码于是变成下面的样子：
 
-1. Dynamo 追踪模型时，把 `torch.ops.vllm_ir.rms_norm` 记成图里的一个节点，靠这个算子的 Fake 实现推出输出的形状和数据类型，不打断图（Dynamo 遇到记不下来的代码时，只好把图切成两段，中间回到 Python 执行，两段之间不能融合，这叫图断开）；
+1. Dynamo 追踪模型时，把 `torch.ops.vllm_ir.rms_norm` 记成图里的一个节点，靠这个算子的 Fake 实现推出输出的形状和数据类型，不会在这里图断开；
 2. vLLM 的编译 pass `VllmIRLoweringPass` 找到这个节点，用节点参数的 Fake 张量调用 `IrOp.dispatch`。开编译时 CUDA 的默认优先级表是 `["native"]`，选中 `native`；
 3. pass 把 `native` 的函数体追踪成一串 PyTorch 原语（转 fp32、平方、求均值、`rsqrt`、乘），替换掉这个节点；
 4. Inductor 把这串原语融合，生成 Triton kernel；前后相邻的逐元素操作（如加残差、量化）在可融合时也并进来。融合省了什么，[第四章第 3 节](#3-选中-native-时融合省了什么)算。
 
-下表只跟踪推理前向里的这一个节点。[《编译执行与图优化》](/pytorch-compilation-and-graph-optimization.html)讲的是前端、中端和后端的完整分工；这里不展开捕获到生成代码之间的通用图处理。FX 图是各阶段传递的数据结构，Fake 张量给节点提供张量元数据，两者都不是编译阶段。
+下表只跟踪推理前向里的这一个节点，经过的阶段就是本章开头背景提示里那条流水线；vLLM 的 pre-grad pass 和融合 pass 对这个无残差的节点不起作用，没有列出，完整的顺序在[第五章第 1 节](#1-pass-的执行顺序先融合再-lowering)。FX 图是各阶段传递的数据结构，Fake 张量给节点提供张量元数据，两者都不是编译阶段。
 
 | 在整体流程中的位置 | 角色 | 在这一行上的输入 | 在这一行上的输出 |
 |---|---|---|---|
 | 前端：捕获模型代码 | Dynamo 用 Fake 张量捕获计算 | Python `forward` | 含 `vllm_ir.rms_norm` 节点的 FX 图；节点带 `[4, 4096]` bf16 等张量元数据 |
-| Inductor 后端：图改写 | vLLM 的 `VllmIRLoweringPass`，挂在 Inductor 的 post-grad hook | 含 `vllm_ir.rms_norm` 的 FX 图 | 该节点换成八个原语 |
+| vLLM 切图 | `split_graph` 在 attention 处把整张图切成几段，为 CUDA Graph 分段捕获做准备（第七章） | 整张 FX 图 | 若干段子图；这个节点落在第一段里 |
+| 中端：降成 ATen、函数化 | AOTAutograd | 一段子图 | ATen 级的 FX 图；`vllm_ir.rms_norm` 仍是一个节点，不被拆开（[第三章第 5 节](#5-pytorch-的-dispatcher-为什么替代不了优先级表)） |
+| Inductor 后端：图改写 | vLLM 的 `VllmIRLoweringPass`，挂在 Inductor 的 post-grad 钩子上 | 含 `vllm_ir.rms_norm` 的 FX 图 | 该节点换成八个原语 |
 | Inductor 后端：融合与代码生成 | Inductor | 改写后的 FX 图 | Triton kernel 源码 |
 | 目标编译 | Triton 编译器 | Triton 源码 | GPU 上可执行的 kernel |
 
 Table: 开编译时这一行经过的编译栈角色
 
-**这些角色只在编译时工作**：编译结果写进磁盘缓存（[第四章第 4 节](#4-编译缓存键)），之后命中这份编译结果的每一步 decode 直接运行编译好的 kernel，不再经过 Dynamo 和图 pass。输入落到已编译范围之外时，会再编译一次。
+**这些角色只在编译时工作**：编译结果写进磁盘缓存（[第四章第 4 节](#4-编译缓存键)），之后命中这份编译结果的每一步 decode 直接运行编译好的 kernel，不再经过 Dynamo 和图 pass。token 数这一维是动态形状，一次编译覆盖一个区间的 batch 大小；输入落到已编译的区间之外时，会再编译一次。
 
 ### 4. 两条路径的分叉点
 
@@ -307,7 +358,7 @@ flowchart TB
 
 - 两条路径在模型代码和 kernel 之间各有五站，名字不同，但都绕不开同一个 `IrOp` 对象：它的参考实现、它的 provider 登记簿、它的优先级表、它的 `dispatch` 方法；
 - 不开编译时，选择发生在**每一次调用**里；开编译时，选择发生在**编译期**，运行时只剩下 Inductor 生成的 kernel；
-- 同一块 H100 上，两种运行方式默认跑的不是同一个 RMSNorm kernel：一个是手写的 CUDA kernel，一个是 Inductor 生成的 Triton kernel。为什么开编译时默认选参考实现，是[《算子的实现路线》](/operator-implementation-routes.html)一篇的问题，本文只需要知道这个选择由一张优先级表决定。
+- 同一块 H100 上，两种运行方式默认跑的不是同一个 RMSNorm kernel：一个是手写的 CUDA kernel，一个是 Inductor 生成的 Triton kernel。开编译时默认选参考实现，是为了让 Inductor 能把它和前后的运算融合（本章开头已说明；四种配置的完整比较在[《算子的实现路线》](/operator-implementation-routes.html#2-开编译参考实现能被融合)）。这个选择由一张优先级表决定。
 
 {% include anim.html name="anatomy-of-an-operator-dispatch-steps" title="同一行 RMSNorm 调用两次：不开编译每次都选、开编译只在编译期选一次的逐步演示" %}
 
@@ -341,7 +392,7 @@ flowchart TB
     P -- "CUDA 键只有一格" --> KC
 ```
 
-调用一、二、三是三组参数：调用一是第二章的那次，调用二的 `weight` 是 fp32，调用三带 `variance_size=4`（各被哪些 provider 接受，见[《一个算子从需求到交付》](/operator-from-requirement-to-delivery.html#2-rms_norm-已有的四个-provider)）。四个选择点各按什么选：
+调用一、二、三是三组参数：调用一是第二章的那次，调用二的 `weight` 是 fp32，调用三带 `variance_size=4`，只用每行前 4 个数求平方均值（各被哪些 provider 接受，见[《一个算子从需求到交付》](/operator-from-requirement-to-delivery.html#2-rms_norm-已有的四个-provider)）。四个选择点各按什么选：
 
 | 选择点 | 按什么选 | 候选写在哪 | 调用一的结果 |
 |---|---|---|---|
@@ -370,9 +421,18 @@ Table: 不开编译时一次 rms_norm 调用上的四个选择点
 
 Table: vLLM v0.28.0 的 CustomOp 平台入口与基类默认行为
 
-例如 `RMSNorm` 覆写了 `forward_xpu`，使它转调 `forward_cuda`。外部平台可以用 `register_oot` 注册替换类并覆写 `forward_oot`；另加一个 `forward_某平台` 不会被自动选中。不开编译时 `custom_ops` 默认是 `all`，所以 H100 选中 `forward_cuda`。
+例如 `RMSNorm` 覆写了 `forward_xpu`，使它转调 `forward_cuda`。外部平台（out-of-tree，OOT：不在 vLLM 仓库里、以插件接入的硬件平台）可以用 `register_oot` 注册替换类并覆写 `forward_oot`；另加一个 `forward_某平台` 不会被自动选中。
 
-**② 的批不变模式**：这个模式要求同一个请求在其他设置不变时，无论单独执行、与别的请求拼批，还是换一个批内位置，结果都不因这些变化而改变。打开它时，不带残差的调用走专用的 Triton kernel `rms_norm_batch_invariant`，带残差时调用已有的 `fused_add_rms_norm`；没打开则转调 `forward_native`。详见[《数值契约与训推一致》](/numerical-contracts-and-train-inference-consistency.html)。
+表里第一行的「启用」由 `custom_ops` 决定。它是一个字符串列表：恰好一个打底值 `all` 或 `none`，再加若干 `+名字`、`-名字`，名字就是 `@CustomOp.register("rms_norm")` 登记的那个。一个 CustomOp 启用的条件是「打底为 `all` 或写了 `+名字`，并且没写 `-名字`」（`CustomOp.enabled`）。例如：
+
+- `["all"]`：不开编译时的默认，全部启用，H100 上 `RMSNorm` 选中 `forward_cuda`；
+- `["none"]`：开编译时的默认，全部不启用，`RMSNorm` 选中 `forward_native`；
+- `["none", "+quant_fp8"]`：只启用 FP8 量化这一个，第五章会看到它怎样改变融合；
+- `["all", "-rms_norm"]`：除 RMSNorm 外都启用。
+
+部署者没写打底值时，`VllmConfig.__post_init__` 按编译开关补上 `all` 或 `none`；vLLM 自己也会在某些配置下追加条目（第五章第 4 节的 `+quant_fp8`）。
+
+**② 的批不变模式**：这个模式要求同一个请求在其他设置不变时，无论单独执行、与别的请求拼批，还是换一个批内位置，结果都不因这些变化而改变。普通 kernel 做不到这一点：它按 batch 形状选分块和规约方式（`vllm_c` 的 RMSNorm kernel 在 token 数小于 256 时每个 block 最多 1024 个线程，否则最多 256 个，`csrc/libtorch_stable/layernorm_kernels.cu`），浮点加法又不满足结合律，同一行数换一种加法顺序，结果就可能差一个最低位。打开它时，不带残差的调用走专用的 Triton kernel `rms_norm_batch_invariant`，带残差时调用已有的 `fused_add_rms_norm`；没打开则转调 `forward_native`。详见[《数值契约与训推一致》](/numerical-contracts-and-train-inference-consistency.html)。
 
 ### 2. CustomOp、IR 算子与 PluggableLayer 的分工
 
@@ -456,7 +516,7 @@ def dispatch_forward(self, compile_native: bool):
 
 优先级表有三个来源，按顺序合并：
 
-1. 部署者在 `KernelConfig.ir_op_priority` 里写的表，例如 `rms_norm=oink,vllm_c`；
+1. 部署者在 `KernelConfig.ir_op_priority` 里写的表（`KernelConfig` 是 `VllmConfig` 里管 kernel 选择的那组配置），例如命令行的 `--ir-op-priority.rms_norm=oink,vllm_c`；
 2. 平台对象 `get_default_ir_op_priority` 给的默认表，追加在部署者的表后面（去掉重复的）；
 3. 所有表最后都由装表逻辑保证以一个「什么参数都接」的实现结尾。
 
@@ -482,7 +542,7 @@ def get_default_ir_op_priority(cls, vllm_config):
 worker 进程启动时，`WorkerBase.__init__` 调用 `ir_op_priority.set_default()`，把每张表装进对应的 `IrOp`。装表时 `_filter_priority_impls` 做一次过滤，规则是：
 
 1. `supported` 为假的 provider 直接去掉；
-2. 遇到第一个「支持全部参数」（`supports_args` 为空）的 provider，就把它放进去并截断，后面的不要了；
+2. 遇到第一个「支持全部参数」（`_supports_args` 存的是 `None`，属性 `supports_all_args` 为真）的 provider，就把它放进去并截断，后面的不要了；
 3. 一直没遇到，就在末尾补上 `native`，并告警一次「表里没有一个支持全部参数的实现」。
 
 假设部署者在 H100 上不开编译，写了 `--ir-op-priority.rms_norm=oink,native`，想先试 `oink`、不行就用参考实现。合并和过滤两步会把它变成：
@@ -501,7 +561,7 @@ worker 进程启动时，`WorkerBase.__init__` 调用 `ir_op_priority.set_defaul
 |---|---|---|---|
 | H100，不开编译 | `vllm_c, native` | 无 | `vllm_c, native` |
 | H100，开编译 | `native` | 无 | `native` |
-| H100，设置了 `VLLM_USE_OINK_OPS=1` | `oink, vllm_c, native` | `oink`（H100 不是 Blackwell） | `vllm_c, native` |
+| H100，设置了 `VLLM_USE_OINK_OPS=1` | `oink, vllm_c, native` | `oink`（要求 [compute capability](# "tip: NVIDIA 给每代 GPU 架构编的版本号：A100 是 8.0，H100（Hopper）是 9.0，B200（Blackwell）是 10.0。") ≥ 10.0，H100 是 9.0） | `vllm_c, native` |
 | CPU 平台，部署者写了 `vllm_c` | `vllm_c` | `vllm_c`（`supported` 为假） | `native`（自动补上） |
 
 Table: 四种场景下 rms_norm 的优先级表装表前后
@@ -608,13 +668,13 @@ def dispatch(self, *args, **kwargs) -> "IrOpImpl":
 
 两张表的形状不一样：
 
-![PyTorch Dispatcher 的按键分格表与 vLLM 的有序优先级表（H100，不开编译）](/img/in-post/operator-runtime-and-troubleshooting-dispatchkey-vs-priority.svg)
+![PyTorch Dispatcher 的按键分格表与 vLLM 的有序优先级表（H100，不开编译时的调用一、调用三）](/img/in-post/operator-runtime-and-troubleshooting-dispatchkey-vs-priority.svg)
 
 **说明**：
 
-- **上半**：Dispatcher 里每个算子一行、每个 DispatchKey 一格，格里最多一个函数。调用一的 `x` 在 CUDA 上，查的就是 CUDA 这一格；同一行里没有「第二个 CUDA 实现」可以排队；
+- **上半**：Dispatcher 里每个算子一行、每个 DispatchKey 一格，格里最多一个函数。调用一里 `vllm_c` 调用 `_C::rms_norm`，`x` 在 CUDA 上，查的就是 CUDA 这一格；同一行里没有「第二个 CUDA 实现」可以排队；
 - **下半**：`IrOp` 的 `_priority_impls` 是一个有序 list，同一块卡上的几个候选排成队，按顺序问 `supports_args`。调用一被 `vllm_c` 接下；调用三带 `variance_size=4`，`vllm_c` 拒绝，往下问到 `native`；
-- 两张表接在一起的地方是上半第二行：`vllm_ir::rms_norm` 只占 `CompositeExplicitAutograd` 一格，Dispatcher 把调用交给 `IrOp._inner_call`，下半的那张表在里面起作用。
+- 上半第二行是两张表能接上的地方：`vllm_ir::rms_norm` 每个后端格里都是 `IrOp._inner_call`，查到它就回到下半那张表。不开编译时 torch wrap 关着，调用一、调用三都不经过这一行；它什么时候被查到，见本节最后的表。
 
 PyTorch 的每个算子在 Dispatcher 里有一张表：一列一个 DispatchKey，每格最多挂一个函数，调用时按张量身上的键查表。键有哪几类、`torch.add` 怎样经过它们、两个通用键有什么区别，在[《一个算子从需求到交付》](/operator-from-requirement-to-delivery.html#3-dispatcher-与-dispatchkey按设备挂实现)里。这里用到的是两个性质：
 
@@ -623,14 +683,14 @@ PyTorch 的每个算子在 Dispatcher 里有一张表：一列一个 DispatchKey
 
 对训练框架来说这通常够用：一个算子在一个设备上有一个实现，按形状挑算法的事交给 [cuBLAS](# "tip: NVIDIA 的矩阵乘法库。同一个矩阵乘有多种分块算法，cuBLAS 按矩阵形状在库内部挑一种，调用者看不到。") 内部的启发式。可 `rms_norm` 在同一块 H100 上有 `native` 和 `vllm_c` 两个能用的实现（Blackwell 上还有 `oink`），哪个更快取决于开不开编译，能不能用取决于参数。**DispatchKey 只能回答「这是什么张量」，回答不了「这次用哪个实现」**，所以 vLLM 在它上面又加了一层按策略选择的机制。
 
-`torch.ops.vllm_ir.rms_norm` 自己也是 PyTorch 算子，只是实现挂在 `CompositeExplicitAutograd` 这一个键上：不管张量在哪个设备上，Dispatcher 都把调用交给 `IrOp._inner_call`，真正的选择在那里面做。
+`torch.ops.vllm_ir.rms_norm` 自己也是 PyTorch 算子，实现注册在别名键 `CompositeExplicitAutograd` 上。别名键在表里没有自己的列，注册时 PyTorch 把这个函数填进它代表的每个后端格（CPU、CUDA……），所以不管张量在哪个设备上，查到的都是 `IrOp._inner_call`，真正的选择在那里面做（别名键的规则见[《一个算子从需求到交付》](/operator-from-requirement-to-delivery.html#3-dispatcher-与-dispatchkey按设备挂实现)）。
 
 把本文涉及的两个 PyTorch 算子在 Dispatcher 里登记的内容列出来：
 
 | 算子 | DispatchKey | 挂的实现 | 谁注册的 |
 |---|---|---|---|
-| `vllm_ir::rms_norm` | `CompositeExplicitAutograd` | `IrOp._inner_call`：再按优先级表选 provider | `IrOp.__init__` 里的 `lib.impl` |
-| ^^ | Fake（编译期） | `IrOp._fake_call` → 参考实现 | `IrOp.__init__` 里的 `lib._register_fake` |
+| `vllm_ir::rms_norm` | 每个后端键（注册在别名键 `CompositeExplicitAutograd` 上） | `IrOp._inner_call`：再按优先级表选 provider | `IrOp.__init__` 里的 `lib.impl` |
+| ^^ | Fake 实现（编译期推形状用，单独登记） | `IrOp._fake_call` → 参考实现 | `IrOp.__init__` 里的 `lib._register_fake` |
 | `_C::rms_norm` | `CUDA` | C++ 函数 `rms_norm`，启动 CUDA kernel | `torch_bindings.cpp` 里的 `STABLE_TORCH_LIBRARY_IMPL(_C, CUDA, ...)` |
 
 Table: 两个 rms_norm 相关算子在 PyTorch Dispatcher 里的登记
@@ -638,8 +698,20 @@ Table: 两个 rms_norm 相关算子在 PyTorch Dispatcher 里的登记
 **说明**：
 
 - 每个键只有一格。第二章那个 `[4, 4096]` 的 CUDA 张量调用 `_C::rms_norm`，Dispatcher 查到 `CUDA` 这一格，就是那个 C++ 函数，没有第二个候选；
-- `vllm_ir::rms_norm` 只登记了一个与设备无关的键，等于告诉 Dispatcher「这个算子你不用选，交给我」。vLLM 的选择层就挂在这里；
-- 为什么是 `CompositeExplicitAutograd` 而不是 `CompositeImplicitAutograd`：差别不在 `torch.compile` 捕获的第一张图，而在 AOTAutograd（编译时准备前向、反向图的阶段）做 ATen 规范化时。后者会被展开成内部原语；前者在这里仍是一个节点，能留到 vLLM 的 lowering pass 来替换。`IrOp.__init__` 旁边的源码注释写的就是这个理由。
+- `vllm_ir::rms_norm` 每个后端格里都是同一个函数，等于告诉 Dispatcher「这个算子你不用选，交给我」。vLLM 的选择层就挂在这里；
+- 为什么是 `CompositeExplicitAutograd` 而不是 `CompositeImplicitAutograd`：差别不在 Dynamo 捕获的第一张图，而在 AOTAutograd 把图降成 ATen、做分解的时候。AOTAutograd 只拆有 `CompositeImplicitAutograd` 实现的算子，注册在 Implicit 上会被展开成 `pow`、`mean` 这些原语；注册在 Explicit 上的找不到可拆的实现，整个保留成一个节点，能留到 vLLM 的 lowering pass 来替换。`IrOp.__init__` 旁边的源码注释写的就是这个理由。
+
+`vllm_ir::rms_norm` 这一行的函数，不是每次调用都会被执行。按「谁在调、传的是什么张量」分三种调用方式：
+
+| 调用方式 | 什么时候发生 | 经不经过这一行 | `IrOp._inner_call` 执行吗 |
+|---|---|---|---|
+| 不开编译，torch wrap 关（默认） | 第二章第 2 节那样逐行执行 | 不经过：`__call__` 直接调用 `_inner_call` | 执行，但不是 Dispatcher 调的 |
+| 编译时追踪，Fake 张量 | 开编译时 Dynamo 和 AOTAutograd 追踪模型 | 经过：Dynamo 调用 Fake 实现推形状；AOTAutograd 查这一行有没有 Implicit 实现，没有就不拆 | 不执行 |
+| torch wrap 开，真张量 | 不开编译时部署者手动打开 torch wrap；测试对 `torch.ops.vllm_ir.rms_norm` 跑 `opcheck`；开编译但 lowering 没换掉这个节点（日志里有 `Failed to lower vLLM IR ops`），节点留到了运行时 | 经过：按 `x` 的 `CUDA` 键查到 CUDA 格 | 执行：由 Dispatcher 调用，再按优先级表选 provider |
+
+Table: vllm_ir::rms_norm 这一行在三种调用方式下是否被查到、是否执行（vLLM v0.28.0）
+
+**说明**：默认配置下只出现前两种：不开编译时根本不查这一行，开编译时只在编译期查它的 Fake 实现，运行时节点已被 lowering 换掉。第三种是这一格真正被执行的情形，正常部署里只在 lowering 失败时出现，排障时要留意（[第八章第 4 节](#4-症状三数值对不上)）。
 
 > [!NOTE] Java 经验参照：JDBC 的 Driver 与 DriverManager
 >
@@ -651,7 +723,7 @@ Table: 两个 rms_norm 相关算子在 PyTorch Dispatcher 里的登记
 
 > **为什么 `supports_args` 只能看形状、数据类型和步长，不能看张量里的数值？[^q3]**
 
-开编译时，算子要回答编译器的两个问题：我输出什么形状、什么类型（不然 Dynamo 没法继续往下追踪）；我在图里应该被换成什么（不然 Inductor 拿到的是一个不透明的调用）。
+开编译时，算子要回答编译器的两个问题：我输出什么形状、什么类型（不然 Dynamo 没法继续往下追踪）；我在图里应该被换成什么（不然 Inductor 拿到的是一个不透明的调用）。「不透明」指 Inductor 看不到算子内部，只能在生成的代码里原样调用它，没法把它和前后的运算融合，[第六章](#六不透明算子的代价)专门讲代价。
 
 ### 1. Fake 实现：只推形状，不算数值
 
@@ -664,6 +736,8 @@ Dynamo 追踪模型时，张量都是 Fake 张量：只有形状、数据类型�
 - 两列的元数据完全一样，FakeTensor 连 `device` 都报告 `cuda:0`，差别只在数据：真张量在 HBM 上有 32 KiB，FakeTensor 底下是一个不占显存的 meta 存储；
 - 在 FakeTensor 上跑 `native`，`pow`、`mean`、`rsqrt` 这些原语只推算输出的形状和类型，不做任何算术，所以编译期不需要 GPU 算一遍；
 - 绿色的字段就是 `supports_args` 能读的全部。`vllm_c` 的检查读 `weight.dtype == x.dtype` 和 `variance_size is None`，两列都能答；假设有人写 `x.abs().max() < 100`，在右列上没有数可比，本章第 2 节说明这为什么不允许。
+
+编译期调用这个 Fake 实现的有两处：Dynamo 追踪时一次，AOTAutograd 再追踪一遍时又一次。lowering pass 不调用它，直接读节点上存好的输出 Fake 张量 `meta["val"]`（下一节）。
 
 `IrOp` 默认把 Fake 实现指向 `native` 本身：参考实现只用了 `to`、`pow`、`mean`、`rsqrt` 这些 PyTorch 原语，在 Fake 张量上照样能跑，跑出来的就是正确的输出形状和类型。需要时可以用 `register_fake` 换一个专门的 Fake 实现。**一个用 PyTorch 原语写成的参考实现，同时充当了语义定义、`native` provider 和 Fake 实现三个角色。**
 
@@ -680,7 +754,7 @@ Dynamo 追踪模型时，张量都是 Fake 张量：只有形状、数据类型�
 - 右栏是假设把优先级表改成 `vllm_c, native` 时的结果：一个 `empty` 加一个 `_C.rms_norm` 外部调用，Inductor 看不进 `_C.rms_norm` 里面，**融合在这里断开**；
 - 节点用的是参考实现里的 PyTorch 方法名，Inductor 实际处理的是对应的 aten 算子，名字不完全相同，所以图题标了「示意」。
 
-替换由 `lower_matched_op` 完成，每个节点三步：
+这个 pass 用 PyTorch Inductor 的模式匹配器找节点：模式就是「一个 `vllm_ir` 算子节点」，每匹配到一个，调用一次 `lower_matched_op`（参数里的 `Match` 就是匹配结果，模式匹配器的工作过程在[第五章第 2 节](#2-一个-pass-的内部模式替换与额外检查)）。每个节点三步：
 
 ```python title="vllm/compilation/passes/ir/lowering_pass.py：lower_matched_op（v0.28.0，节选）"
 def lower_matched_op(self, match: Match, *args, **kwargs):
@@ -773,7 +847,16 @@ Table: 参考实现逐个执行与手写 CUDA kernel 的逻辑读写量（[4, 40
 
 ### 4. 编译缓存键
 
-vLLM 会把编译结果缓存到磁盘，下次启动直接加载。如果有人改了优先级表，或者改了某个 provider 的源码，旧的缓存就可能是用错的实现编出来的。所以 `VllmIRLoweringPass.uuid()` 把这两样东西拼进了缓存键，拼出来的字符串由三段组成，中间用 `|` 隔开：
+vLLM 会把编译结果缓存到磁盘，下次启动直接加载。如果有人改了优先级表，或者改了某个 provider 的源码，旧的缓存就可能是用错的实现编出来的。缓存分两层，各有自己的键，两层都把这两样东西算了进去：
+
+| 缓存 | 键由什么组成 | 和 IR 算子有关的部分 |
+|---|---|---|
+| vLLM 的编译缓存目录：`~/.cache/vllm/torch_compile_cache/<键>/` | 四个哈希合成一个键，取前 10 位当目录名：<br/>`env`：`vllm/envs.py` 登记的环境变量<br/>`cfg`：`VllmConfig.compute_hash()`<br/>`comp`：Inductor 的配置<br/>`code`：Dynamo 追踪过的源文件内容 | `cfg` 里包含 `IrOpPriorityConfig.compute_hash()`：各 IR 算子的优先级表和 provider 源文件的哈希 |
+| Inductor 对每段图的编译缓存 | 图本身、Inductor 配置，以及挂进来的自定义 pass 的 `uuid()` | `PostGradPassManager.uuid()` 拼上每个 pass 的 `uuid()`，其中 `VllmIRLoweringPass.uuid()` 见下图 |
+
+Table: 两层编译缓存的键（vLLM v0.28.0，`vllm/compilation/backends.py`、`vllm/compilation/passes/pass_manager.py`）
+
+四个哈希会在 debug 日志里打印成 `torch.compile cache factors: env=… cfg=… comp=… code=… dir=…`，第八章第 5 节靠它查重编译。`VllmIRLoweringPass.uuid()` 拼出来的字符串由三段组成，中间用 `|` 隔开：
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
@@ -794,9 +877,9 @@ flowchart TB
 - **第二段**是每个 IR 算子当前的优先级表，例如 `rms_norm=native`；
 - **第三段**是表里每个 provider 的 `uuid()`，它是这个 provider 所在**源文件内容的哈希**。
 
-此外，vLLM 在 `vllm/envs.py` 里登记的环境变量（除去一份与编译无关的忽略清单）经 `envs.compile_factors()` 也进缓存键，所以 `VLLM_USE_OINK_OPS` 这类变量变了，缓存同样作废。
+`env` 那一项是 vLLM 在 `vllm/envs.py` 里登记的环境变量（除去一份与编译无关的忽略清单），经 `envs.compile_factors()` 算出，所以 `VLLM_USE_OINK_OPS` 这类变量变了，缓存同样作废。
 
-`IrOpPriorityConfig.compute_hash()` 也把同样的 provider 哈希算进配置的哈希里。源码注释给了原因：provider 的函数对 Dynamo 不可见，不会出现在 Dynamo 记录的「追踪过的文件」列表里，只能手动加进去。改一行 provider 源码，缓存自动作废，代价是同一个文件里任何无关的改动也会让缓存作废。
+`cfg` 里的 `IrOpPriorityConfig.compute_hash()` 也把同样的 provider 哈希算了进去。源码注释给了原因：provider 的函数对 Dynamo 不可见（torch wrap 开着，Dynamo 不进函数体），不会出现在 `code` 那一项依据的「追踪过的文件」列表里，只能手动加进去。改一行 provider 源码，缓存自动作废，代价是同一个文件里任何无关的改动也会让缓存作废。
 
 拿两个改动试一下：
 
@@ -806,6 +889,20 @@ flowchart TB
 ## 五、vLLM 的融合 pass
 
 从这里起不再跟踪刚才那次无残差的 `rms_norm`。为了看清 vLLM 怎样把相邻的算子一起换掉，改用[《算子的实现路线》](/operator-implementation-routes.html)里的三步：加残差、RMSNorm、静态 FP8 量化。场景是 FP8 静态量化的 Llama 3 8B，一步 decode 有 64 个请求，`hidden_states` 和 `residual` 都是 `[64, 4096]` 的 bf16；下文的 T 表示这一步的 token 数。
+
+> [!NOTE] 背景：FP8 量化与量化粒度
+>
+> FP8 线性层要求输入也是 FP8，所以 RMSNorm 的 bf16 输出要先量化：除以一个 scale 把数压进 FP8 能表示的 ±448 以内，截断，再转成 FP8。scale 的粒度决定一个 scale 管多少个数：
+>
+> | 粒度 | 一个 scale 管多少数 | scale 怎么来 | 本文出现在哪里 |
+> |---|---|---|---|
+> | 静态 per-tensor | 整个激活张量 | 离线标定好的常数，运行时不算 | 本章的例子 |
+> | 动态 per-token | 每行（每个 token）一个 | 每次前向对每行求绝对值最大值 | 第 2 节的模式计数 |
+> | 按组 / 块量化 | 每行里每 128 个数一组 | 每次前向对每组求绝对值最大值 | 第 4 节的「FP8 块量化」部署 |
+>
+> Table: FP8 激活量化的三种粒度
+>
+> 三种粒度的 scale 形状图在[《算子的实现路线》](/operator-implementation-routes.html#1-原语组合参考实现本身就能跑)；FP8 格式本身和 kernel 层的做法在[《量化与融合 kernel——推理系统的其余部分》](/quantization-and-fused-kernels.html#2-scale-的三种粒度与-epilogue)。NVFP4 是 NVIDIA Blackwell 支持的 4 位浮点格式，第 4 节的一种部署用到。
 
 > **Inductor 已经会融合，vLLM 为什么还要自己维护一批融合 pass？[^q4]**
 
@@ -839,7 +936,7 @@ flowchart TB
 - ② 对每一行做归一化，`weight` 是 4096 个 bf16；③ 用预定的 `scale` 量化，FP8 输出 `q` 送给下一层的线性计算；
 - 下面三种跑法是本章比较的对象。CUDA Graph 决定怎样回放这些 kernel，并不替它们做融合。
 
-vLLM 的融合 pass 是一批注册给 Inductor 的图改写。改写的方式不止一种：本章跟踪的 `RMSNormQuantFusionPass` 把匹配的子图换成一个手写的融合算子；`SequenceParallelismPass` 则把 all-reduce 拆成 `reduce_scatter → RMSNorm → all_gather`，并不换成融合算子。下面先看它们在编译流程里的位置和一个 pass 的内部，再看一共有哪些、默认打开哪些。
+vLLM 的融合 pass 是一批注册给 Inductor 的图改写。改写的方式不止一种：本章跟踪的 `RMSNormQuantFusionPass` 把匹配的子图换成一个手写的融合算子；`SequenceParallelismPass` 则改写多卡之间的通信（把一次 [all-reduce](# "tip: 多卡集合通信：每张卡各有一份部分和，all-reduce 之后每张卡都拿到全部相加的结果。张量并行每层要做两次，见《Multi-GPU：一张卡不够时如何扩展？》。") 拆成 reduce-scatter 和 all-gather 两步，中间的 RMSNorm 每张卡只算自己那一份），并不换成融合算子。下面先看它们在编译流程里的位置和一个 pass 的内部，再看一共有哪些、默认打开哪些。
 
 ### 1. pass 的执行顺序：先融合，再 lowering
 
@@ -857,10 +954,10 @@ flowchart TB
         subgraph IND["每一段交给 Inductor 编译（standalone_compile）"]
             direction TB
             PRE["<b>③ vLLM 的 pre-grad pass</b><br/>• VllmIRInplaceFunctionalizationPass<br/>• 挂在 Inductor 的 pre_grad_custom_pass 钩子上"]
-            AOT["<b>④ 中端：AOTAutograd</b><br/>• 降成 ATen 算子的图<br/>• 函数式化：原地修改包进 auto_functionalized<br/>• 推理只生成前向图"]
+            AOT["<b>④ 中端：AOTAutograd</b><br/>• 降成 ATen 算子的图<br/>• 函数化：原地修改包进 auto_functionalized<br/>• 推理只生成前向图"]
             PG1["<b>⑤ Inductor 自己的 post-grad 改写</b><br/>• 删死节点、内置的模式替换等"]
             PG2["<b>⑥ vLLM 的 PostGradPassManager</b><br/>• 挂在 post_grad_custom_post_pass 钩子上<br/>• 融合 pass，最后 VllmIRLoweringPass（下一张图）"]
-            LOW["<b>⑦ 后端：Inductor 生成代码</b><br/>• 把图降成循环级的 IR<br/>• 合并逐元素和规约，写出 Triton 源码"]
+            LOW["<b>⑦ 后端：Inductor 生成代码</b><br/>• 把图降成 Inductor 内部的循环级 IR<br/>• 合并逐元素和规约，写出 Triton 源码"]
             PRE --> AOT
             AOT --> PG1
             PG1 --> PG2
@@ -878,12 +975,12 @@ flowchart TB
 
 **说明**：
 
-- 橙色的三处是 vLLM 的代码，其余是 PyTorch 的。切图在 `VllmBackend.__call__` 里（`vllm/compilation/backends.py` 的 `split_graph`），作用在 Dynamo 交来的图上，还没经过 AOTAutograd；两个 pass 是通过 Inductor 的配置项挂进去的（同一文件里设置 `pre_grad_custom_pass` 和 `post_grad_custom_post_pass`），在 Inductor 内部跑；
+- 橙色的三处是 vLLM 的代码，其余是 PyTorch 的。切图在 `VllmBackend.__call__` 里（`vllm/compilation/backends.py` 的 `split_graph`），作用在 Dynamo 交来的图上，还没经过 AOTAutograd。切口是 attention 和 KV cache 写入（KV cache 在本章第 3 节解释）。切图是为了让 CUDA Graph 能分段捕获、把 attention 留在图外，切口和它对融合的限制在[第七章](#七与-cuda-graph-的配合)；两个 pass 是通过 Inductor 的配置项挂进去的（同一文件里设置 `pre_grad_custom_pass` 和 `post_grad_custom_post_pass`），在 Inductor 内部跑；
 - 本章讲的融合 pass 都在 ⑥。名字里的 post-grad 指 AOTAutograd（求导图那一步）之后，pre-grad 指它之前；
 - ⑥ 卡在这个位置，是因为前后两头都不合适。在它之前（①、②），图里还是 Python 层面的 torch 函数，同一个计算有多种写法，模式不好写；④ 之后图已经统一成 ATen 算子，原地修改也统一包成了 `auto_functionalized`，一个模式就能认出一段计算。在它之后（⑦），Inductor 把图降成循环级的 IR，「加残差 + RMSNorm + 量化」已经拆成一圈圈循环，再也认不出来；
 - 用本章的三步举例：到 ⑥ 时，图里是一个 `vllm_ir.fused_add_rms_norm` 节点加一个静态 FP8 量化节点，`RMSNormQuantFusionPass` 认出这一对，换成 `_C.fused_add_rms_norm_static_fp8_quant`；不开这个 pass 时，`VllmIRLoweringPass` 把 IR 节点展开成原语，到 ⑦ 由 Inductor 和量化一起融成 Triton kernel。
 
-⑥ 里面各个 pass 的先后，是下面这张图。AOTAutograd 之后的图是函数式的：原地修改输入的算子被包进一个叫 `auto_functionalized` 的高阶算子，它的语义是「先拷贝要改的输入，再让算子改拷贝，返回拷贝」，第六章第 2 节有缓冲区图：
+⑥ 里面各个 pass 的先后，是下面这张图。AOTAutograd 之后的图是函数式的：每个节点只读输入、产生新的输出，不改写任何已有张量，编译器才能放心地重排、融合、复用内存（[《编译执行与图优化》](/pytorch-compilation-and-graph-optimization.html#4-词汇下降与函数化)）。原地修改输入的算子因此被包进一个叫 `auto_functionalized` 的高阶算子（参数里接收另一个算子的算子），它的语义是「先拷贝要改的输入，再让算子改拷贝，返回拷贝」，第六章第 2 节有缓冲区图：
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
@@ -908,6 +1005,7 @@ flowchart TB
 
 **说明**：
 
+- **pre-grad 那一步**：`maybe_inplace` 重载允许改写输入，带着它的图不是函数式的。`VllmIRInplaceFunctionalizationPass` 在 AOTAutograd 之前把它换回签名相同的默认重载，并检查被「捐出」的输入之后确实没人再用；省下的拷贝由最后的 `FixFunctionalizationPass` 还回来；
 - **融合 pass 在 `VllmIRLoweringPass` 之前**。所以模式里写的是 IR 算子 `vllm.ir.ops.fused_add_rms_norm`，匹配的是图里的 `vllm_ir` 节点，而不是某个 provider 的函数体。模式和优先级表因此互不依赖：不管优先级表选的是 `native` 还是 `vllm_c`，模式都认得出这一段；
 - 匹配上的子图被换成手写的融合算子，图里就没有这个 IR 节点了，lowering 也就不会再处理它；没匹配上的 IR 节点才按优先级表 lowering；
 - `PostGradPassManager.uuid()` 把每个 pass 的 `uuid()` 和 `PassConfig` 的哈希拼进编译缓存键，开关一变，旧的编译结果作废。
@@ -1009,29 +1107,7 @@ flowchart TB
 
 ### 3. 13 个文件、18 个 pass 类
 
-`vllm/compilation/passes/fusion/` 下除去 `__init__.py` 和放公共匹配器的 `matcher_utils.py`，有 13 个文件，定义了 18 个 pass 类。按融合对象分组：
-
-| 融合对象 | pass 类 | `PassConfig` 开关 | 平台 |
-|---|---|---|---|
-| RMSNorm + 量化 | `RMSNormQuantFusionPass`<br/>`RocmAiterRMSNormQuantFusionPass` | `fuse_norm_quant` | CUDA、XPU<br/>ROCm（AITER） |
-| 激活 + 量化 | `ActivationQuantFusionPass`<br/>`RocmAiterSiluMulFp8GroupQuantFusionPass` | `fuse_act_quant` | CUDA、XPU<br/>ROCm（AITER） |
-| attention + 量化 | `AttnQuantFusionPass`<br/>`MLAAttnQuantFusionPass` | `fuse_attn_quant` | CUDA、ROCm |
-| all-reduce + RMSNorm | `AllReduceFusionPass`<br/>`RocmAiterAllReduceFusionPass` | `fuse_allreduce_rms` | CUDA（FlashInfer）<br/>ROCm（AITER） |
-| 序列并行、通信与 GEMM 重叠 | `SequenceParallelismPass`<br/>`AsyncTPPass` | `enable_sp`<br/>`fuse_gemm_comms` | CUDA 等<br/>CUDA |
-| QK-Norm、RoPE、KV 写入 | `QKNormRoPEFusionPass`<br/>`QkNormRopeKvCacheFusionPass`<br/>`RopeKVCacheFusionPass`<br/>`MLARoPEKVCacheCatFusionPass` | `enable_qk_norm_rope_fusion`<br/>`fuse_qk_norm_rope_kvcache`<br/>`fuse_rope_kvcache`<br/>`fuse_rope_kvcache_cat_mla` | CUDA 等<br/>ROCm<br/>ROCm<br/>CUDA、ROCm |
-| 其他归一化变形 | `AddRMSNormFusionPass`<br/>`RMSNormReshapeFusionPass`<br/>`RocmAiterTritonAddRMSNormPadFusionPass`<br/>`MLADualRMSNormFusionPass` | Transformers 后端的规范化<br/>同上<br/>`fuse_act_padding`<br/>`fuse_mla_dual_rms_norm` | CUDA 等<br/>CUDA 等<br/>ROCm<br/>ROCm |
-
-Table: vllm/compilation/passes/fusion/ 下的 18 个 pass 类（v0.28.0）
-
-**说明**：
-
-- 7 个 pass 只在 ROCm 上用（类名带 `RocmAiter` 的 4 个，加上 `MLADualRMSNormFusionPass`、`QkNormRopeKvCacheFusionPass`、`RopeKVCacheFusionPass`：`PassConfig` 在非 ROCm 平台上会把后三者的开关强制关掉）；
-- 第一列的融合对象回答了本章的问题。它们分三类，都是 Inductor 自己做不到的：
-  1. **一边是不透明的手写算子**：FP8 / FP4 量化、attention、`silu_and_mul` 的手写版本被打开时，Inductor 看不进去，只能由 pass 把它和邻居一起换成手写的融合 kernel；
-  2. **一边是通信**：all-reduce 是 NCCL 或 FlashInfer 的集合通信，Inductor 不会把它和 RMSNorm 合成一个 kernel，`AllReduceFusionPass` 换成 FlashInfer 的 all-reduce + RMSNorm 融合算子；
-  3. **一边是引擎私有的状态**：KV cache 的写入是 vLLM 的分页布局，只有 vLLM 自己知道怎样把 RoPE 和写入合在一起。
-
-表里的名字大多是 Llama 一层里相邻的两三步。按一层的执行顺序排，各 pass 管的是哪几步：
+`vllm/compilation/passes/fusion/` 下除去 `__init__.py` 和放公共匹配器的 `matcher_utils.py`，有 13 个文件，定义了 18 个 pass 类。它们融合的大多是 Llama 一层里相邻的两三步。按一层的执行顺序排，各 pass 管的是哪几步：
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
@@ -1056,6 +1132,28 @@ flowchart TB
 - **RoPE 与 KV cache**：RoPE（Rotary Position Embedding，旋转位置编码）按 token 的位置旋转 q、k 向量；KV cache 是已经算过的 token 的 k、v，存在显存里供后面的 token 做 attention，vLLM 把它切成固定大小的块分页存放。QK-Norm 是 Qwen3 等模型在 RoPE 之前对 q、k 各做一次 RMSNorm；
 - **平台名**：ROCm 是 AMD GPU 的软件栈，AITER 是 AMD 给 ROCm 写的推理算子库；XPU 指 Intel GPU。MLA（Multi-head Latent Attention）是 DeepSeek 系模型的 attention 结构，有自己的一组 pass；
 - 一层里有 4 处「某某 + 量化」，2 处 all-reduce。哪些 pass 默认打开，第 4 节逐个算。
+
+18 个 pass 类按融合对象分组：
+
+| 融合对象 | pass 类 | `PassConfig` 开关 | 平台 |
+|---|---|---|---|
+| RMSNorm + 量化 | `RMSNormQuantFusionPass`<br/>`RocmAiterRMSNormQuantFusionPass` | `fuse_norm_quant` | CUDA、XPU<br/>ROCm（AITER） |
+| 激活 + 量化 | `ActivationQuantFusionPass`<br/>`RocmAiterSiluMulFp8GroupQuantFusionPass` | `fuse_act_quant` | CUDA、XPU<br/>ROCm（AITER） |
+| attention + 量化 | `AttnQuantFusionPass`<br/>`MLAAttnQuantFusionPass` | `fuse_attn_quant` | CUDA、ROCm |
+| all-reduce + RMSNorm | `AllReduceFusionPass`<br/>`RocmAiterAllReduceFusionPass` | `fuse_allreduce_rms` | CUDA（FlashInfer）<br/>ROCm（AITER） |
+| 序列并行、通信与 GEMM 重叠 | `SequenceParallelismPass`<br/>`AsyncTPPass` | `enable_sp`<br/>`fuse_gemm_comms` | CUDA 等<br/>CUDA |
+| QK-Norm、RoPE、KV 写入 | `QKNormRoPEFusionPass`<br/>`QkNormRopeKvCacheFusionPass`<br/>`RopeKVCacheFusionPass`<br/>`MLARoPEKVCacheCatFusionPass` | `enable_qk_norm_rope_fusion`<br/>`fuse_qk_norm_rope_kvcache`<br/>`fuse_rope_kvcache`<br/>`fuse_rope_kvcache_cat_mla` | CUDA 等<br/>ROCm<br/>ROCm<br/>CUDA、ROCm |
+| 其他归一化变形 | `AddRMSNormFusionPass`<br/>`RMSNormReshapeFusionPass`<br/>`RocmAiterTritonAddRMSNormPadFusionPass`<br/>`MLADualRMSNormFusionPass` | Transformers 后端的规范化<br/>同上<br/>`fuse_act_padding`<br/>`fuse_mla_dual_rms_norm` | CUDA 等<br/>CUDA 等<br/>ROCm<br/>ROCm |
+
+Table: vllm/compilation/passes/fusion/ 下的 18 个 pass 类（v0.28.0）
+
+**说明**：
+
+- 7 个 pass 只在 ROCm 上用（类名带 `RocmAiter` 的 4 个，加上 `MLADualRMSNormFusionPass`、`QkNormRopeKvCacheFusionPass`、`RopeKVCacheFusionPass`：`PassConfig` 在非 ROCm 平台上会把后三者的开关强制关掉）；
+- 第一列的融合对象回答了本章的问题。它们分三类，都是 Inductor 自己做不到的：
+  1. **一边是不透明的手写算子**：FP8 / FP4 量化、attention、`silu_and_mul` 的手写版本被打开时，Inductor 看不进去，只能由 pass 把它和邻居一起换成手写的融合 kernel；
+  2. **一边是通信**：all-reduce 是 NCCL 或 FlashInfer 的集合通信，Inductor 不会把它和 RMSNorm 合成一个 kernel，`AllReduceFusionPass` 换成 FlashInfer 的 all-reduce + RMSNorm 融合算子；
+  3. **一边是引擎私有的状态**：KV cache 的写入是 vLLM 的分页布局，只有 vLLM 自己知道怎样把 RoPE 和写入合在一起。
 
 ### 4. 默认打开哪些
 
@@ -1150,17 +1248,28 @@ Table: 几种部署在 O2 默认配置下打开的融合 pass（vLLM v0.28.0，C
 
 ### 1. Inductor 怎样对待一个外部调用
 
-`torch.ops._C.fused_add_rms_norm` 这样的自定义算子，Inductor 不知道它的内部，在自己的 IR 里把它表示成 `FallbackKernel`（「表示 Inductor 不直接支持的算子」），调度时是一个 `ExternKernelSchedulerNode`。
+`torch.ops._C.fused_add_rms_norm` 这样的自定义算子，Inductor 不知道它的内部，在 Inductor 内部的循环级 IR（不是 vLLM 的 IR 算子）里把它表示成 `FallbackKernel`（「表示 Inductor 不直接支持的算子」），调度时是一个 `ExternKernelSchedulerNode`。
 
-Inductor 的调度器把图里的每个计算变成一个调度节点：自己能生成代码的是 `SchedulerNode`，外部调用是 `ExternKernelSchedulerNode`，然后两两调用 `_can_fuse` 决定谁和谁合成一个 kernel。把情形③那一段（前后各带一个 FP8 矩阵乘）放进去：
+本章用第五章那三步（加残差、RMSNorm、静态 FP8 量化）举例，沿用[《算子的实现路线》](/operator-implementation-routes.html#2-开编译参考实现能被融合)给它们的四种配置编号：
 
-![情形③在 Inductor 调度器里的节点与融合判定](/img/in-post/operator-implementation-routes-scheduler-extern.svg)
+| 编号 | 配置 | 这三步变成什么 |
+|---|---|---|
+| ① | 不开编译 | 两个手写 kernel：`_C.fused_add_rms_norm`、`_C.static_scaled_fp8_quant` |
+| ② | 开编译，默认配置 | 全是原语，Inductor 融成一个 Triton kernel |
+| ③ | 开编译，优先级表把 `vllm_c` 排第一，又没有匹配上的融合 pass | lowering 换进外部调用 `_C.fused_add_rms_norm`，量化由 Inductor 单独生成一个 kernel |
+| ④ | 开编译，融合 pass 匹配成功 | 一个手写的融合 kernel |
+
+Table: 加残差、RMSNorm、静态 FP8 量化的四种配置（编号沿用《算子的实现路线》）
+
+Inductor 的调度器把图里的每个计算变成一个调度节点：自己能生成代码的是 `SchedulerNode`，外部调用是 `ExternKernelSchedulerNode`，然后两两调用 `_can_fuse` 决定谁和谁合成一个 kernel。把配置 ③ 那一段（前后各带一个 FP8 矩阵乘）放进去：
+
+![配置 ③ 在 Inductor 调度器里的节点与融合判定](/img/in-post/operator-implementation-routes-scheduler-extern.svg)
 
 **说明**：
 
-- 量化的乘倒数、截断、转 FP8 三个原语在 Inductor 降级成自己的 IR 时就内联成了一个 `Pointwise` 计算，所以只有一个 `SchedulerNode`；
+- 量化的乘倒数、截断、转 FP8 三个原语在 Inductor 降成内部 IR 时就内联成了一个 `Pointwise` 计算，所以只有一个 `SchedulerNode`；
 - 它上面和下面都是外部节点，三对相邻节点的 `_can_fuse` 都是 False，量化只能自己成一个 kernel；
-- 对比默认配置（情形②）：那时图里没有 `_C.fused_add_rms_norm`，加残差和 RMSNorm 也是 `SchedulerNode`，和量化合成一个 kernel，两个矩阵乘之间只有 1 个 kernel。
+- 对比默认配置（配置 ②）：那时图里没有 `_C.fused_add_rms_norm`，加残差和 RMSNorm 也是 `SchedulerNode`，和量化合成一个 kernel，两个矩阵乘之间只有 1 个 kernel。
 
 调度器判断两个节点能不能合并时，对外部节点有两条硬规则，图里三对 `False` 都出自这里：
 
@@ -1208,7 +1317,7 @@ should still be unwrapped wherever possible.
 
 **2、必须有 Fake 实现。**
 
-Dynamo 追踪时要知道外部调用输出什么形状，否则图在这里断开、回到 Python 执行。这一点[《算子的运行与排障》](/operator-runtime-and-troubleshooting.html)讲过：IR 算子用参考实现充当 Fake 实现，免费得到；一个只有 CUDA 实现的手写算子，要额外写一个，并保证它和真实实现推出的形状一致。
+Dynamo 追踪时要知道外部调用输出什么形状，否则图在这里断开、回到 Python 执行。这一点[第四章第 1 节](#1-fake-实现只推形状不算数值)讲过：IR 算子用参考实现充当 Fake 实现，免费得到；一个只有 CUDA 实现的手写算子，要额外写一个，并保证它和真实实现推出的形状一致。
 
 **3、原地修改要绕一圈函数化。**
 
@@ -1219,7 +1328,7 @@ Dynamo 追踪时要知道外部调用输出什么形状，否则图在这里断�
 **说明**：
 
 - 中间一列的拷贝是 `auto_functionalized` 真正执行时的样子（`torch/_higher_order_ops/auto_functionalize.py` 对要改的参数逐个 `clone`），kernel 改写的是拷贝，原张量不动；
-- 情形③下，32 层的 Llama 每步调用 `_C.fused_add_rms_norm` 64 次（第一层的 `input_layernorm` 不带残差，其余 63 次加上最后的 `model.norm`），不还原就每步多 128 次拷贝；
+- 配置 ③ 下，32 层的 Llama 每步调用 `_C.fused_add_rms_norm` 64 次（第一层的 `input_layernorm` 不带残差，其余 63 次加上最后的 `model.norm`），不还原就每步多 128 次拷贝；
 - 拷贝不会让结果出错，只会变慢，所以漏掉了没有任何报错。
 
 vLLM 用 `FixFunctionalizationPass` 在最后把认识的节点还原成原地调用，省掉拷贝；这个 pass 的文档写着「要还原新的节点，在 `__call__` 的 if-elif 链里加一支」。v0.28.0 里这条链认识 RoPE、`_C.rms_norm`、`_C.fused_add_rms_norm`、几个归一化与量化的融合算子、`_C.silu_and_mul` 系列和 FlashInfer 的 all-reduce 归一化融合算子。**每加一个原地的手写算子，就要记得在这里登记，否则多出来的拷贝没人报错，只是变慢。**
@@ -1262,7 +1371,7 @@ flowchart TB
 |---|---|---|
 | attention（`vllm::unified_attention_with_output` 等 14 个） | 要读写分页 KV cache，按 batch 构造元数据，编译器生成不了 | 默认在这里把图切开，见第七章 |
 | [MoE](# "tip: Mixture of Experts，混合专家：一层里有很多个专家 FFN，每个 token 只按路由结果送进其中几个。") 层（`FusedMoE` 经 `vllm::moe_forward` 调用） | 路由、排序、grouped [GEMM](# "tip: General Matrix Multiply，通用矩阵乘。") 放进一个算子，结构稳定、收益大 | 内部的 CustomOp 对模型级编译不可见，`dispatch_forward` 的注释把它列为要单独编译的例子 |
-| DeepSeek V4 的 [mHC](# "tip: DeepSeek V4 的 hyper-connections 结构：残差流复制成 hc_mult 份（[T, H] 变成 [T, hc, H]），mHC 前后处理负责在每层前后拆分与合并这几份。") 前后处理（`MHCPreOp`、`MHCPostOp`） | `enabled()` 被改写成恒为真，开编译也在 CUDA 上走 TileLang kernel | 和相邻算子之间不融合 |
+| DeepSeek V4 的 [mHC](# "tip: DeepSeek V4 的 hyper-connections 结构：残差流复制成 hc_mult 份（[T, H] 变成 [T, hc, H]），mHC 前后处理负责在每层前后拆分与合并这几份。") 前后处理（`MHCPreOp`、`MHCPostOp`） | `enabled()` 被改写成恒为真，开编译也在 CUDA 上走 [TileLang](# "tip: 一种用 Python 写 GPU kernel 的 DSL，kernel 在首次调用时 JIT 编译；第七章第 3 节讲它和 CUDA Graph 捕获的关系。") kernel | 和相邻算子之间不融合 |
 | 块量化的 FP8 激活量化 | H100 上手写 kernel 更快（《算子的实现路线》） | 需要融合 pass 把和 RMSNorm 的融合接回来 |
 
 Table: vLLM v0.28.0 里保持不透明的几类算子
@@ -1283,11 +1392,11 @@ Table: vLLM v0.28.0 里保持不透明的几类算子
 
 ### 1. FULL_AND_PIECEWISE：默认的捕获方式
 
-不用 CUDA Graph 时，每个 kernel 都由 CPU 上的 Python 和 C++ 代码一个一个发给 GPU：算参数、选 kernel、调用 CUDA 的启动接口。decode 时一个 batch 只有几十个 token，单个 kernel 在 GPU 上往往只跑一两微秒（《算子的实现路线》算过，64 个请求时三步融合后按峰值带宽估算是 0.55 µs），CPU 发一次命令的时间与之相当甚至更长，GPU 常常在等 CPU。CUDA Graph 的做法是**录一次、放多次**：启动时用一组固定的输入缓冲区把整串 kernel 跑一遍并录下来（捕获），记下每个 kernel、它的启动参数和它读写的显存地址；之后每一步只要把新数据拷进这组缓冲区，再一次调用回放整串 kernel，CPU 一侧只剩一次调用。
+不用 CUDA Graph 时，每个 kernel 都由 CPU 上的 Python 和 C++ 代码一个一个发给 GPU：算参数、选 kernel、调用 CUDA 的启动接口。decode 时一个 batch 只有几十个 token，单个 kernel 在 GPU 上往往只跑一两微秒（《算子的实现路线》算过，64 个请求时三步融合后按峰值带宽估算是 0.55 µs），CPU 发一次命令的时间与之相当甚至更长，GPU 常常在等 CPU。CUDA Graph 的做法是**录一次、放多次**：启动时用一组固定的输入缓冲区把整串 kernel 跑一遍并录下来（捕获），记下每个 kernel、它的启动参数和它读写的显存地址；之后每一步只要把新数据拷进这组缓冲区，再一次调用回放整串 kernel，CPU 一侧只剩一次调用。捕获、回放和 vLLM 怎样按 batch 大小分档录图，[《GPU 执行：如何让每个 Token 算得更快？》](/gpu-execution-kernels-and-graphs.html#2-cuda-graph静态执行图捕获与重放)讲过，本章只讲它和算子、融合的关系。
 
 O2 的默认 `cudagraph_mode` 是 `FULL_AND_PIECEWISE`，`CompilationConfig` 的文档这样描述它：「对 decode batch 捕获完整的图，对 prefill 和 prefill、decode 混合的 batch 做分段捕获」。
 
-分段的切口由 `splitting_ops` 决定。它为 `None` 时默认取 `_attention_ops` 这张表（`vllm::unified_attention_with_output`、`vllm::unified_mla_attention_with_output` 和 Mamba、线性 attention 等，共 14 个），不开 Inductor graph partition 时再追加 KV cache 写入的两个算子。`split_graph` 在这些算子处把 Dynamo 的图切成子图：attention 单独成段、不进 CUDA Graph，其余各段**在 Inductor 编译之前**就分开，各自编译、各自捕获。
+分段的切口由 `splitting_ops` 决定。它为 `None` 时默认取 `_attention_ops` 这张表（`vllm::unified_attention_with_output`、`vllm::unified_mla_attention_with_output` 和 Mamba、线性 attention 等，共 14 个），不开 Inductor graph partition（把切分推迟到 Inductor 融合之后的另一种做法，第 2 节讲）时再追加 KV cache 写入的两个算子。`split_graph` 在这些算子处把 Dynamo 的图切成子图：attention 单独成段、不进 CUDA Graph，其余各段**在 Inductor 编译之前**就分开，各自编译、各自捕获。
 
 运行时，`CudagraphDispatcher.dispatch` 按 batch 选模式：
 
@@ -1305,7 +1414,8 @@ flowchart TB
 **说明**：
 
 - 上限 512 来自 `_set_cudagraph_sizes`：`min(max_num_seqs × decode 查询长度 × 2, 512)`，H100 80 GB 上 `max_num_seqs` 默认 1024，取到 512（数据中心 Blackwell 上是 1024）。一个 8192 token 的 prefill batch 不用 CUDA Graph，它的 kernel 启动开销相对计算量可以忽略；
-- decode batch 每步只有几十到几百个 token，CPU 启动开销占比大，完整图收益最大。完整图要求 attention 后端支持（`AttentionCGSupport`），这是[《推理侧算子》](/inference-side-operators.html)的内容。
+- decode batch 每步只有几十到几百个 token，CPU 启动开销占比大，完整图收益最大。完整图要求 attention 后端支持（`AttentionCGSupport`），这是[《推理侧算子》](/inference-side-operators.html)的内容；
+- **两种模式用的是同一组编译好的段**：PIECEWISE 给每段各录一张图，段之间的 attention 每次照常执行、不录；FULL 在整个模型外面录一张图，把各段和 attention 一起录进去。含 prefill 的 batch 里每个请求的 token 数各不相同，attention 的输入形状和元数据几乎不重复，录好的图对不上，所以只能 PIECEWISE；纯 decode 的 batch 形状只由请求数决定，可以按档位提前录好完整的图。
 
 录下来的东西回放时不能变，所以每种 batch 大小都要单独录一张图。vLLM 只录一组固定的大小（档位），实际的 batch 向上填充到最近的档位。H100 默认的档位如下：
 
@@ -1415,7 +1525,8 @@ Table: 排查一个 IR 算子时用到的四个手段
 
 - `--ir-op-priority.<算子名>=<provider>,<provider>,...` 是命令行写法；用 Python 接口时写在 `KernelConfig(ir_op_priority={"rms_norm": ["vllm_c", "native"]})` 里。部署者写的表排在前面，平台默认表追加在后面（[第三章第 3 节](#3-vllm-按优先级表选)）；
 - 切到 `native` 或 eager 都是隔离实验，不是归因证明：前者也可能改变融合，后者还会改变 CUDA 平台的默认优先级。比较编译与 eager 时显式固定优先级；
-- `Skipping provider` 只在 `torch.compiler.is_compiling()` 为假时打印。重新做 lowering 时，服务日志里看 `Selected implementations`；如果直接命中编译缓存，可能不跑 lowering，也就没有这条汇总。
+- `Skipping provider` 只在 `torch.compiler.is_compiling()` 为假时打印。重新做 lowering 时，服务日志里看 `Selected implementations`；如果直接命中编译缓存，可能不跑 lowering，也就没有这条汇总；
+- **trace**：本章说的「用 trace 核对」，指用 `torch.profiler` 或 Nsight Systems 录一段时间线，看每一步实际启动了哪些 kernel。选中 `vllm_c` 时能看到手写的 `rms_norm_kernel`，走 Inductor 时是 `triton_` 开头的生成 kernel。这是唯一不依赖日志和缓存状态的办法，工具用法见[《性能优化与调试》](/pytorch-performance-optimization-and-debugging.html#1-torchprofiler)。
 
 ### 2. 症状一：进程起不来
 
@@ -1528,8 +1639,8 @@ flowchart TB
 
 1. 用第 1 节的日志确认实际选中的 provider；
 2. 用同一输入把优先级改成 `native` 重跑。恢复只说明问题与原路径有关；离线把原 provider 和独立的参考实现用**同一份输入**比一次，区分 kernel 算错和调用方、融合路径出错；
-3. 固定输入和优先级，先用 `-cc.cudagraph_mode=none` 单关 CUDA Graph，再加 `--enforce-eager` 比一次。前一步就恢复，先查捕获和回放；只有后一步恢复，再查融合、lowering 或编译缓存；
-4. 找到最小复现输入后，用 `test_impls` 的比对方式加一条用例；现有矩阵的形状和数据类型可以当对照，但未必覆盖出错的输入。
+3. 固定输入和优先级，先用 `-cc.cudagraph_mode=none`（`-cc` 是 `--compilation-config` 的简写）单关 CUDA Graph，再加 `--enforce-eager` 比一次。前一步就恢复，先查捕获和回放；只有后一步恢复，再查融合、lowering 或编译缓存；
+4. 找到最小复现输入后，用 `test_impls` 的比对方式加一条用例（[《一个算子从需求到交付》](/operator-from-requirement-to-delivery.html#1-test_impls-做的四项比对)）；现有矩阵的形状和数据类型可以当对照，但未必覆盖出错的输入。
 
 | 定位结果 | 修在哪一层 |
 |---|---|
@@ -1659,7 +1770,7 @@ kernel 本身的快慢（线程怎样划分、读写多少显存、要不要融�
 
 [^q1]: 起不来先按启动报错定位；运行异常先对照装表和实际执行路径。跳过日志只能证明参数被拒，不能从无日志推断选中了谁；开编译时看选择汇总或 trace。固定输入和优先级，先单关 CUDA Graph 再与 eager 对照。详见[第八章](#八排障先确认选中了谁再按症状查)。
 
-[^q2]: 因为 DispatchKey 按张量的身份选实现（在哪种设备上、要不要求导、是不是 Fake 张量），一个算子在一个键上只能挂一个实现，后注册的覆盖先注册的。推理引擎里同一个算子在同一块卡上有多个能用的实现（H100 上的 `rms_norm` 有 `native` 和 `vllm_c`），能不能用取决于参数，哪个更快取决于开不开编译和部署配置，这需要一个按策略选的层：有序的候选表、实现自己声明能力（`supported`、`supports_args`）、表尾保证有一个什么都接的实现。`torch.ops.vllm_ir.rms_norm` 本身只挂在 `CompositeExplicitAutograd` 一个键上，Dispatcher 把调用交给 `IrOp._inner_call`，真正的选择在里面做。详见[第三章](#三选择四个选择点与一张优先级表)。
+[^q2]: 因为 DispatchKey 按张量的身份选实现（在哪种设备上、要不要求导、是不是 Fake 张量），一个算子在一个键上只能挂一个实现，后注册的覆盖先注册的。推理引擎里同一个算子在同一块卡上有多个能用的实现（H100 上的 `rms_norm` 有 `native` 和 `vllm_c`），能不能用取决于参数，哪个更快取决于开不开编译和部署配置，这需要一个按策略选的层：有序的候选表、实现自己声明能力（`supported`、`supports_args`）、表尾保证有一个什么都接的实现。`torch.ops.vllm_ir.rms_norm` 本身的实现注册在别名键 `CompositeExplicitAutograd` 上，PyTorch 把它填进每个后端格，查到的都是 `IrOp._inner_call`，真正的选择在里面做；不开编译时 torch wrap 关着，连这一行都不查。详见[第三章](#三选择四个选择点与一张优先级表)。
 
 [^q3]: 因为开编译时，`VllmIRLoweringPass` 用节点上记录的 Fake 张量调用同一个 `IrOp.dispatch` 来选实现，Fake 张量只有形状、数据类型、设备和步长，没有数据。读数值的检查在编译期无法求值；即使能求值，编译期选定的实现也要对之后所有输入都成立，而数值每一步都不同。详见[第四章第 2 节](#2-vllmirloweringpass-的替换)。
 
