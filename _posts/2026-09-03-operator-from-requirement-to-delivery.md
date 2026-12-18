@@ -43,7 +43,7 @@ flowchart TB
         direction TB
         C3["<b>先做成一个 PyTorch 算子（第三章）</b><br/>• schema、DispatchKey、Fake 实现<br/>• 测试与 opcheck<br/>• .so、wheel 与 stable ABI"]
     end
-    C4["<b>为什么只有 PyTorch 算子还不够（第四章）</b><br/>• 一个键只挂一个实现<br/>• 按平台分方法：CustomOp 与 SGLang<br/>• 编译器的两个要求<br/>• 一次调用穿过 CustomOp、IR、Dispatcher 三层"]
+    C4["<b>为什么只有 PyTorch 算子还不够（第四章）</b><br/>• 按平台分方法：CustomOp 为什么要有<br/>• 一个键、一个平台都只挂一个实现<br/>• 编译器的两个要求<br/>• 一次调用穿过 CustomOp、IR、Dispatcher 三层"]
     subgraph IR["vLLM IR 算子这一层：vLLM 的补法"]
         direction TB
         C5["<b>IR 算子的契约（第五章）</b><br/>• 参考实现、容忍度<br/>• @register_op、schema、原地重载"]
@@ -69,7 +69,7 @@ flowchart TB
 
 - **需求**：`[1, 2, 3, 4]` 一行手算出结果；两种乘法顺序得到 1.859375 和 1.8671875，都符合公式；「算对」定义成与基准的差不超过 atol + rtol × 基准值（[第二章](#二需求模型里要一个-rmsnorm)）。
 - **PyTorch 算子**：`torch.ops._C.rms_norm` 的 schema 怎么读，实现怎样挂到 `CUDA` 这个 DispatchKey 上，编译时靠什么推形状，用什么测，`.so` 怎样进 wheel（[第三章](#三先做成一个-pytorch-算子torchops_crms_norm)）。
-- **为什么不够**：一个 DispatchKey 只挂一个实现，同一块 GPU 上的多个实现没处放；按平台分方法的写法把选择写成了 `if`；编译器要一个能拆开的版本，也要一个能整体替换的节点；最后用一张图画出一次调用怎样依次穿过 `CustomOp`、IR 算子、PyTorch Dispatcher 三层（[第四章](#四为什么只有-pytorch-算子还不够)）。
+- **为什么不够**：引擎在模型层用 `CustomOp`（SGLang 是 `BaseFusedOp`）按平台分方法，让一份模型代码跑在多种硬件上；但一个 DispatchKey、一个平台都只挂一个实现，同一块 GPU 上的多个实现没处放，按参数挑只能写成 `if`；编译器要一个能拆开的版本，也要一个能整体替换的节点；最后用一张图画出一次调用怎样依次穿过 `CustomOp`、IR 算子、PyTorch Dispatcher 三层（[第四章](#四为什么只有-pytorch-算子还不够)）。
 - **IR 算子的契约**：参考实现就是语义，容忍度按数据类型给，schema 从签名推出，IR 算子挂在 `CompositeExplicitAutograd` 上（[第五章](#五vllm-ir-算子的契约参考实现容忍度schema)）。
 - **写实现并注册**：一个 provider 怎么写，`supported` 与 `supports_args` 怎样声明能力，注册时过哪些检查，新实现在哪一关被拒、哪一关回退（[第六章](#六写实现并注册)）。
 - **测试**：每个注册上的 provider 自动和参考实现比对（[第七章](#七测试与参考实现自动比对)）。
@@ -79,7 +79,7 @@ flowchart TB
 |---|---|---|
 | 二 | 需求 | 公式与一行的循环<br/>四个数手算一遍<br/>两个都对的实现差一格<br/>什么样的输出算对：atol 与 rtol |
 | 三 | PyTorch 算子 | 一个 PyTorch 算子由哪几部分组成<br/>schema<br/>Dispatcher 与 DispatchKey<br/>把 kernel 挂到 CUDA 键上<br/>Fake 实现<br/>测试<br/>交付 |
-| 四 | 为什么不够 | 同一块 GPU 上有多个能用的实现<br/>按平台分方法：`CustomOp` 与 SGLang 的 `BaseFusedOp`<br/>编译器的两个要求<br/>vLLM 的办法：IR 算子<br/>一次调用怎样穿过三层 |
+| 四 | 为什么不够 | 按平台分方法：`CustomOp` 与 SGLang 的 `BaseFusedOp`<br/>同一块 GPU 上有多个能用的实现<br/>编译器的两个要求<br/>vLLM 的办法：IR 算子<br/>一次调用怎样穿过三层 |
 | 五 | IR 算子的契约 | 参考实现就是语义<br/>按数据类型的容忍度<br/>`@register_op` 做的四件事<br/>schema 怎样从签名推出来<br/>原地修改的重载<br/>输入生成器 |
 | 六 | 写实现并注册 | 一个 provider 的写法<br/>已有的四个 provider<br/>`supported` 与 `supports_args` 为什么分开<br/>注册时的检查<br/>原地实现怎样保持函数式语义<br/>一个新 provider 依次经过的四关 |
 | 七 | 测试 | `test_impls` 做的四项比对<br/>`native` 的用例与 `opcheck`<br/>三类检查各挡一种错 |
@@ -680,24 +680,40 @@ vLLM v0.28.0 自己钉的是 PyTorch 2.13.0（`requirements/cuda.txt`），`CMak
 
 ## 四、为什么只有 PyTorch 算子还不够
 
-到这里，`_C::rms_norm` 在 H100 上已经能用了。回到开头的需求，有三条它满足不了。
+到这里，`_C::rms_norm` 在 H100 上已经能用了。但模型代码并不直接调用 PyTorch 算子：vLLM 和 SGLang 都在模型层和 PyTorch 算子之间放了一层「按平台分方法」的机制（第 1 节）。有了这一层，还有两件事办不到：同一块 GPU 上的多个实现怎样选（第 2 节），编译器要什么（第 3 节）。第 4 节是 vLLM 补这两件事的办法，第 5 节把一次调用经过的各层串起来。
 
-### 1. 同一块 GPU 上有多个能用的实现
+### 1. 按平台分方法：vLLM 的 `CustomOp` 与 SGLang 的 `BaseFusedOp`
 
-![_C::rms_norm 的 CUDA 格只能放一个函数，同一块 GPU 上却有多个候选](/img/in-post/operator-from-requirement-to-delivery-cuda-cell-full.svg)
+vLLM 的模型代码只有一份：`llama.py` 在 H100、AMD 的 MI300、x86 CPU、TPU 上是同一个文件。各种硬件手里的 kernel 却不一样。以 SwiGLU 的激活 `SiluAndMul`（算 `silu(x[:d]) * x[d:]`）为例，同一行 `self.act_fn(x)` 在 v0.28.0 里落到这些地方：
 
-图的左边是上一章那张表，CUDA 一格已经挂着手写 kernel；右边是能算 RMSNorm 的实现：
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：同一行模型代码、同一个 SiluAndMul 层，在不同平台和配置下落到不同的实现（vLLM v0.28.0）
+flowchart LR
+    M["<b>llama.py 里的一行</b><br/>• self.act_fn(x)<br/>• 所有硬件共用这一份代码"]
+    L["<b>SiluAndMul（CustomOp 的子类）</b><br/>• 构造时按配置和平台选一个方法"]
+    P1["<b>H100、MI300、Intel GPU</b><br/>• forward_cuda（ROCm、XPU 的方法转调它）<br/>• torch.ops._C.silu_and_mul，手写 kernel"]
+    P2["<b>x86 CPU</b><br/>• forward_cpu<br/>• 转调 forward_native：PyTorch 原语"]
+    P3["<b>TPU</b><br/>• forward_tpu，用基类的默认<br/>• 转调 forward_native：PyTorch 原语"]
+    P4["<b>外部平台插件</b><br/>• forward_oot，或用 register_oot 把整个类换掉<br/>• 插件自己的 kernel"]
+    P5["<b>任何平台，开编译时（vLLM 默认）</b><br/>• custom_ops 默认 none，不启用<br/>• forward_native，交给 Inductor 融合"]
+    M --> L
+    L -- "启用，按平台" --> P1
+    L -- "启用，按平台" --> P2
+    L -- "启用，按平台" --> P3
+    L -- "启用，按平台" --> P4
+    L -- "不启用" --> P5
+```
 
-- H100 上有两个：`_C::rms_norm` 这个手写 kernel，和第二章那七行 PyTorch 原语；
-- Blackwell 上有三个：再加上外部插件提供的 kernel（第六章第 2 节的 `oink`：另装的一个 Python 包，在 vLLM 启动时往 PyTorch 里注册自己的算子）。AMD 的 GPU 上还有 [AITER](# "tip: AI Tensor Engine for ROCm，AMD 为 ROCm 提供的高性能算子库。") 库的 kernel。
+**说明**：`CustomOp` 存在，是为了下面三件事：
 
-用哪个，要能配置；选了哪个，要能看见；某个实现不接受某组参数（比如 `_C::rms_norm` 要求 `weight` 和输入同一种数据类型）时，要能退到下一个，例如输入是 bf16、`weight` 是 fp32 时，就要退回原语写的版本。
+- **一份模型代码跑在多种硬件上，平台判断只写一处**：`torch.ops._C.silu_and_mul` 只在 CUDA、ROCm、XPU 和 CPU 的构建里有，TPU 上调它直接报错。没有 `CustomOp`，每个层、每个模型文件都要自己写一串「是哪个平台」的 `if`。`CustomOp` 把这串判断收进基类的一个函数（下面的 `dispatch_forward`），层只管写 `forward_cuda`、`forward_cpu` 这些方法，没写的方法由基类兜底：ROCm 默认用 `forward_cuda`，CPU、XPU、TPU、外部平台默认用 `forward_native`；
+- **每个层都带一份 PyTorch 原语写的 `forward_native`**：没有 kernel 的平台用它；开编译时也故意用它，让 Inductor 看见原语、和前后的运算融合（`custom_ops` 默认 `none` 就是这个用意，下面的表）；
+- **硬件厂商不改 vLLM 的代码就能换实现**：外部平台插件（例如昇腾的 vllm-ascend）用 `register_oot` 把某个层的类整个换成自己的，或者实现 `forward_oot`，vLLM 的模型代码一行不动。
 
-DispatchKey 帮不上忙：上一章第 3 节说过，一个键上只能挂一个实现，键只回答「这是什么张量」。图里三个候选处理的都是 GPU 上的张量，都只能往 `CUDA` 这一格放，放进第二个就覆盖了第一个；表里也没有「排第几」「这组参数不接时换谁」的位置。
+这件事看着像 PyTorch Dispatcher 的活（按设备选函数），但选的依据不同。x86 CPU 的构建里也有 `_C.silu_and_mul`，CPU 那一格并不空，vLLM 却只在 POWERPC 的 CPU 上用它，其余 CPU 走原语（`SiluAndMul.forward_cpu`）；开编译时更是故意不用 kernel。这些是 vLLM 按平台和配置定的策略，「张量在哪个设备上」回答不了；外部平台要换的也常常是整个层（层里持有的参数、调用的几个算子），不只是一个算子。
 
-### 2. 按平台分方法：vLLM 的 `CustomOp` 与 SGLang 的 `BaseFusedOp`
-
-不动 PyTorch 算子，最直接的补法是在模型层的类里按平台分方法。vLLM 的 `CustomOp` 就是这样做的：模型里的 `RMSNorm`、`SiluAndMul`（SwiGLU 的激活）这些层都是它的子类，v0.28.0 里一共 42 个。一个子类给每个平台写一个方法（`forward_cuda`、`forward_hip`、`forward_cpu` 等），再写一个用 PyTorch 原语的 `forward_native`；从注册到被调用分三步，用 H100 上的 `SiluAndMul` 走一遍：
+`CustomOp` 的做法：模型里的 `RMSNorm`、`SiluAndMul` 这些层都是它的子类，v0.28.0 里一共 42 个。一个子类给每个平台写一个方法（`forward_cuda`、`forward_hip`、`forward_cpu` 等），再写一个用 PyTorch 原语的 `forward_native`；从注册到被调用分三步，用 H100 上的 `SiluAndMul` 走一遍：
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
@@ -785,10 +801,26 @@ Table: H100 上 SiluAndMul 在三种配置下选中的方法（vLLM v0.28.0）
 
 **SGLang 的同类做法**：SGLang v0.5.18 的 `RMSNorm` 继承 `BaseFusedOp`，也是按平台分方法，外层多了几样：环境变量 `SGLANG_FORCE_FUSED_OP_BACKEND` 可以全模型强制走某个后端（比如 `native`，用来排查数值），可以按 `priority` 挑后端，`enable_fused_op_trace` 能记下每次调用走了哪条路径。`RMSNorm` 在 CUDA 上仍落到 `forward_cuda`，方法体里用 `if` 在 `sgl_kernel` 的 `rmsnorm`、`fused_add_rmsnorm`、批不变 kernel 和 `forward_native` 之间挑，外层看不到这一层的选择。ROCm 上没开 AITER 时，它直接调 vLLM 的 `torch.ops._C.rms_norm`：PyTorch 算子这一层确实与引擎无关。
 
-按平台分方法能跑，但满足不了开头的需求：
+`CustomOp` 管的是「这一层在这个平台上走哪段代码」。下面几件事它管不了：
 
-- **一个平台只有一个方法**：H100 上的手写 kernel 和原语只能二选一，靠 `custom_ops` 整个打开或关掉；想按参数挑（比如 `weight` 的数据类型不一致时退回原语），只能在 `forward_cuda` 里写 `if`，从外面配不了，也看不到这一次选了谁，CI 只覆盖碰巧走到的分支；
-- **「对」的定义不在算子里**：`forward_native` 是现成的基准，但允许差多少没有和算子写在一起，由各个测试自己给。
+- **同一块 GPU 上有多个实现时怎样选**（第 2 节）：一个平台只能选一个方法；
+- **编译器要什么**（第 3 节）：`custom_ops` 打开，图里是一个看不进去的 kernel 调用；关掉，图里是一串原语，没有一个代表整个算子的节点。两样不能兼得；
+- **「对」的定义不在算子里**：`forward_native` 是现成的基准，但允许差多少没有和算子写在一起，由各个测试自己给（IR 算子把它写进契约，第五章第 2 节）。
+
+### 2. 同一块 GPU 上有多个能用的实现
+
+![_C::rms_norm 的 CUDA 格只能放一个函数，同一块 GPU 上却有多个候选](/img/in-post/operator-from-requirement-to-delivery-cuda-cell-full.svg)
+
+图的左边是上一章那张表，CUDA 一格已经挂着手写 kernel；右边是能算 RMSNorm 的实现：
+
+- H100 上有两个：`_C::rms_norm` 这个手写 kernel，和第二章那七行 PyTorch 原语；
+- Blackwell 上有三个：再加上外部插件提供的 kernel（第六章第 2 节的 `oink`：另装的一个 Python 包，在 vLLM 启动时往 PyTorch 里注册自己的算子）。AMD 的 GPU 上还有 [AITER](# "tip: AI Tensor Engine for ROCm，AMD 为 ROCm 提供的高性能算子库。") 库的 kernel。
+
+用哪个，要能配置；选了哪个，要能看见；某个实现不接受某组参数（比如 `_C::rms_norm` 要求 `weight` 和输入同一种数据类型）时，要能退到下一个，例如输入是 bf16、`weight` 是 fp32 时，就要退回原语写的版本。
+
+DispatchKey 帮不上忙：上一章第 3 节说过，一个键上只能挂一个实现，键只回答「这是什么张量」。图里三个候选处理的都是 GPU 上的张量，都只能往 `CUDA` 这一格放，放进第二个就覆盖了第一个；表里也没有「排第几」「这组参数不接时换谁」的位置。
+
+上一节的 `CustomOp` 也帮不上：它按平台选，一个平台只选一个方法。H100 上的手写 kernel 和原语只能二选一，靠 `custom_ops` 整个打开或关掉；想按参数挑（比如 `weight` 的数据类型不一致时退回原语），只能在 `forward_cuda` 里写 `if`，从外面配不了，也看不到这一次选了谁，CI 只覆盖碰巧走到的分支。SGLang 的 `BaseFusedOp` 外层能按 `priority` 挑后端，但 `forward_cuda` 方法体里的 `if` 外层同样看不到。
 
 ### 3. 编译器的两个要求
 
@@ -835,7 +867,9 @@ flowchart LR
 
 ### 4. vLLM 的办法：在 PyTorch 算子上面加一层 IR 算子
 
-vLLM v0.28.0 的设计文档 `docs/design/vllm_ir.md` 给的办法是把算子的**语义**、**实现**和**选择**三者分开，做成一个 IR 算子（IR 是 Intermediate Representation，中间表示：模型调用 IR 算子，由这一层再选具体实现，编译器也在这一层做替换）。模型层只写一次调用，不写平台判断：
+第 2、3 节的两件事，Dispatcher 和 `CustomOp` 都做不到：一个按张量在哪个设备上选，一个按平台选，都不看这一次的参数，也给不出编译器要的那种节点。
+
+vLLM v0.28.0 的设计文档 `docs/design/vllm_ir.md` 给的办法是把算子的**语义**、**实现**和**选择**三者分开，做成一个 IR 算子（IR 是 Intermediate Representation，中间表示：模型调用 IR 算子，由这一层再选具体实现，编译器也在这一层做替换）。文档同时写明，IR 算子与 `CustomOp`「coexist with and gradually replace」：两者并存，按算子一个个迁过来（RMSNorm 迁到了哪一步，见第 5 节末尾）。模型层只写一次调用，不写平台判断：
 
 ```python title="vllm/model_executor/layers/layernorm.py：模型层对 rms_norm 的调用（v0.28.0，节选）"
 return ir.ops.rms_norm(
@@ -914,7 +948,7 @@ Table: 开发 rms_norm 要交出的四样东西（vLLM v0.28.0）
 
 ### 5. 一次调用怎样穿过三层：CustomOp、IR 算子、PyTorch Dispatcher
 
-到这里出现了三种「选」：`CustomOp` 选方法（本章第 2 节），IR 算子选 provider（本章第 4 节），PyTorch 的 Dispatcher 按 DispatchKey 选函数（第三章第 3 节）。它们是一层套一层的关系，一次调用从上往下依次经过。
+到这里出现了三种「选」：`CustomOp` 选方法（本章第 1 节），IR 算子选 provider（本章第 4 节），PyTorch 的 Dispatcher 按 DispatchKey 选函数（第三章第 3 节）。它们是一层套一层的关系，一次调用从上往下依次经过。
 
 走之前先讲一个开关：**torch wrap**。注册一个 IR 算子时，vLLM 做出两样东西：一个 Python 对象 `ir.ops.rms_norm`（模型代码调的就是它），和一个同名的 PyTorch 算子 `torch.ops.vllm_ir.rms_norm`（Dispatcher 表里的一行，第三章第 3 节表格的第三行；怎么注册的见第五章第 3 节）。torch wrap 决定调用 `ir.ops.rms_norm(...)` 时要不要**套上这层 PyTorch 算子的壳**：
 
@@ -939,7 +973,7 @@ def __call__(self, *args, **kwargs) -> Any:
 |---|---|---|
 | 编译模式 | `NONE` | `VLLM_COMPILE`，后端 Inductor |
 | CUDA Graph | 不录 | 录（`FULL_AND_PIECEWISE`） |
-| `custom_ops`（本章第 2 节） | `all`：`RMSNorm` 选 `forward_cuda`，再转调 `forward_native` | `none`：`RMSNorm` 选 `forward_native` |
+| `custom_ops`（本章第 1 节） | `all`：`RMSNorm` 选 `forward_cuda`，再转调 `forward_native` | `none`：`RMSNorm` 选 `forward_native` |
 | torch wrap（本节） | 关：直接进 `_inner_call` | 开：`ir.ops.rms_norm` 经过 `torch.ops.vllm_ir.rms_norm` |
 | `rms_norm` 的优先级表（本章第 4 节） | `vllm_c, native` | `native` |
 | `rms_norm` 最后变成什么 | 每次调用选一次：`vllm_c` 接受就是手写 kernel，不接受就是原语逐个执行 | 参考实现的原语，由 Inductor 和前后的运算融成 Triton kernel |
@@ -986,7 +1020,7 @@ flowchart LR
 
 **说明**：
 
-- **三层各选一次，各管一件事**（蓝色是 `CustomOp`，橙色是 IR，绿色是 PyTorch）：`CustomOp` 选「这个层用哪个方法」，按配置和平台，构造时选一次；IR 选「用哪个 provider」，按优先级表和这一次的参数；Dispatcher 选「这个 PyTorch 算子在这种设备上用哪个函数」，按 DispatchKey。`RMSNorm` 的 `CustomOp` 层几乎不再做决定，只是把调用转进 IR 层；
+- **三层各选一次，各管一件事**（蓝色是 `CustomOp`，橙色是 IR，绿色是 PyTorch）：`CustomOp` 选「这个层用哪个方法」，按配置和平台，构造时选一次；IR 选「用哪个 provider」，按优先级表和这一次的参数；Dispatcher 选「这个 PyTorch 算子在这种设备上用哪个函数」，按 DispatchKey。`RMSNorm` 的 `CustomOp` 层只剩一个决定：批不变模式打开时改走 `rms_norm_batch_invariant`，其余都转进 IR 层（为什么还留着这一层，见本节末尾）；
 - **`ir.ops.rms_norm` 就是那个 `IrOp` 对象**，第六章第 2 节有它的结构图。左栏的 `IrOp.dispatch` 和右栏的 lowering pass 查的是同一张优先级表 `_priority_impls`，只是一个在每次调用时用真张量查，一个在编译时用 Fake 张量查一次；
 - **左栏不套壳**：IR 层根本不经过 PyTorch 的 Dispatcher，Dispatcher 只在最后 `_C.rms_norm` 那一站出现一次；
 - **右栏的 lowering pass**：`VllmIRLoweringPass` 是 vLLM 插在 AOTAutograd 之后、Inductor 生成代码之前的一个 pass。lowering 指把高层的节点换成更底层的实现：对图里每个 `vllm_ir` 节点，它拿节点上记录的 Fake 张量调 `IrOp.dispatch` 选出 provider，再把这个 provider 的 `func_impl_fn` 追踪成一段子图，换掉这个节点。选中的是默认表里的 `native`，换上的是参考实现的原语，Inductor 能把它们和前后的运算融在一起；部署者把表改成 `vllm_c, native` 时，换上的是 `torch.empty` 加一个 `_C.rms_norm` 调用，Inductor 看不进 `_C.rms_norm` 里面，融合在这里断开。替换前后的图见[《算子的运行与排障》](/operator-runtime-and-troubleshooting.html#2-vllmirloweringpass-的替换)；
@@ -1005,6 +1039,38 @@ flowchart LR
 Table: vllm_ir::rms_norm 的 CompositeExplicitAutograd 格在两种情况下的作用（vLLM v0.28.0）
 
 在 vLLM 里不开编译（`--enforce-eager`）时，两种情况都不发生：torch wrap 关着，左栏那样直接调 `_inner_call`。默认开编译时只发生情况二，lowering pass 把节点换掉之后，运行时不再经过这一格。
+
+**有了 IR，为什么 `RMSNorm` 还是 `CustomOp`**：迁移做了一半。v0.28.0 的 `RMSNorm` 已经把「选哪个实现」交给 IR，层本身还是 `CustomOp` 的子类；设计文档写的终点是把它改成 `PluggableLayer`：
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：RMSNorm 这一层在 v0.28.0 与设计文档的迁移终点各是什么
+flowchart LR
+    subgraph NOW["v0.28.0"]
+        direction TB
+        N1["<b>RMSNorm（CustomOp 的子类）</b><br/>• 保管 weight、eps 等这一层的状态<br/>• forward_cuda：批不变模式时走 rms_norm_batch_invariant<br/>• 外部平台可用 register_oot 整类替换"]
+        N2["<b>ir.ops.rms_norm</b><br/>• 按优先级表选 provider"]
+        N3["<b>PyTorch Dispatcher</b><br/>• 按 DispatchKey 选函数"]
+        N1 -- "forward_native 里调用" --> N2
+        N2 --> N3
+    end
+    subgraph END["设计文档的迁移终点"]
+        direction TB
+        T1["<b>RMSNorm（PluggableLayer 的子类）</b><br/>• 保管 weight、eps 等这一层的状态<br/>• 不再按平台分 forward_* 方法<br/>• 外部平台仍可整类替换"]
+        T2["<b>ir.ops.rms_norm</b><br/>• 按优先级表选 provider"]
+        T3["<b>PyTorch Dispatcher</b><br/>• 按 DispatchKey 选函数"]
+        T1 -- "forward 里直接调用" --> T2
+        T2 --> T3
+    end
+    NOW ~~~ END
+```
+
+**说明**：
+
+- **层要有人当**：IR 算子是一个函数，只接收张量和参数，不保存任何东西。`weight`、`eps`、`var_hidden_size` 这些属于某一层的状态，要由一个 `nn.Module` 保管，模型代码 `self.input_layernorm(x)` 调的也是这个模块。所以 IR 取代的是 `CustomOp` 里「按平台选方法」那部分，不是这一层本身；
+- **还有一个判断没搬进 IR**：`RMSNorm.forward_cuda` 里，`VLLM_BATCH_INVARIANT` 打开时调 `rms_norm_batch_invariant`，其余情况才转调 `forward_native`（`vllm/model_executor/layers/layernorm.py`）。只要这个分支还在，`forward_cuda` 就还要有；
+- **`PluggableLayer`**：`vllm/model_executor/custom_op.py` 里的另一个基类，文档字符串写的是「有状态、可以持有参数，外部平台可以在构造时把整个类换掉，但不提供按平台的 `forward_*` 分发」。设计文档「Migration from CustomOp」一节的四步：把 `CustomOp` 类改成 `PluggableLayer`，`forward_native` 改成 `@register_op` 函数，层里改调 `ir.ops.xxx`，配置从 `custom_ops` 换成 IR 的优先级表。改完以后，前面三层图里蓝色的 `CustomOp` 那一站就从调用路径上去掉了；
+- **多数层还没迁**：v0.28.0 里 IR 算子只有 `rms_norm`、`fused_add_rms_norm` 两个，`CustomOp` 的子类有 42 个。`SiluAndMul` 这类层仍然只有 `CustomOp` 这一层选择。三种机制在 vLLM 里各管什么，见[《算子的运行与排障》](/operator-runtime-and-troubleshooting.html#2-customopir-算子与-pluggablelayer-的分工)。
 
 每一站的源码在[《算子的运行与排障》](/operator-runtime-and-troubleshooting.html#2-不开编译的路径)。第五到七章讲开发者要为 IR 层交什么：第五章的契约定义了 `IrOp` 对象，第六章的 provider 是 `IrOp.dispatch` 的候选，第七章的测试保证候选之间可以互换。
 
@@ -1943,7 +2009,7 @@ Table: 同一个 rms_norm 在 PyTorch 算子与 vLLM IR 算子两层各交出什
 
 **说明**：
 
-- 左列是 PyTorch 的规矩，与引擎无关：SGLang 在 ROCm 上直接调用的就是这个 `_C::rms_norm`。右列是 vLLM 自己加的一层；SGLang 的选择做在模型层的 `BaseFusedOp` 里（外层的 backend 优先级加平台方法，第四章第 2 节），不在算子层；
+- 左列是 PyTorch 的规矩，与引擎无关：SGLang 在 ROCm 上直接调用的就是这个 `_C::rms_norm`。右列是 vLLM 自己加的一层；SGLang 的选择做在模型层的 `BaseFusedOp` 里（外层的 backend 优先级加平台方法，第四章第 1 节），不在算子层；
 - 两层不是二选一：vLLM IR 算子的 `vllm_c` provider 底下就是左列那个 PyTorch 算子。
 
 算子还有两样东西在运行时起作用：**选择**（这一次用哪个实现）和**与编译器的接口**（编译器怎样把它留在图里、换成具体实现）。它们不由每个算子的开发者各写一遍，而是 vLLM IR 这一层统一提供的（`IrOp.dispatch`、优先级表、`VllmIRLoweringPass`）；开发者通过 `supported`、`supports_args` 和函数式的参考实现与它们对接。这两样在[《算子的运行与排障》](/operator-runtime-and-troubleshooting.html)。

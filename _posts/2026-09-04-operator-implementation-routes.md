@@ -69,7 +69,7 @@ Table: 本文的章节安排
 
 三步计算的语义由 IR 算子 `fused_add_rms_norm` 的参考实现和量化层的参考实现共同给出。IR 算子是 vLLM 在模型代码和各家 kernel 之间定义的一层算子：模型只调用 `vllm.ir.ops.fused_add_rms_norm`，具体跑哪个实现（vLLM 叫 provider：只用 PyTorch 原语写的 `native`、手写 CUDA 的 `vllm_c` 等）由一张按平台给的优先级表决定，编译器也在这一层上做替换（[《一个算子从需求到交付》](/operator-from-requirement-to-delivery.html#4-vllm-的办法在-pytorch-算子上面加一层-ir-算子)）。IR 算子的契约是前篇定下的参考实现、容忍度和 schema，其中参考实现就是语义：一个只用 PyTorch 原语写的函数，别的实现都要和它对得上（[《一个算子从需求到交付》](/operator-from-requirement-to-delivery.html#1-参考实现就是语义)）。
 
-三步里只有前两步走 IR 算子。量化那一步由另一套机制选实现：vLLM 的 `CustomOp`，模型层的类按平台分方法，构造时按配置 `custom_ops` 选一个（[《一个算子从需求到交付》](/operator-from-requirement-to-delivery.html#2-按平台分方法vllm-的-customop-与-sglang-的-basefusedop)）。下表里的 `_C.xxx` 都是手写 kernel：`_C` 是 vLLM 构建时编译好的 C++/CUDA 扩展模块，里面的手写 kernel 都注册成了 PyTorch 算子，Python 里写作 `torch.ops._C.xxx`（[《一个算子从需求到交付》](/operator-from-requirement-to-delivery.html#三先做成一个-pytorch-算子torchops_crms_norm)）。两套开关各管一步：
+三步里只有前两步走 IR 算子。量化那一步由另一套机制选实现：vLLM 的 `CustomOp`，模型层的类按平台分方法，构造时按配置 `custom_ops` 选一个（[《一个算子从需求到交付》](/operator-from-requirement-to-delivery.html#1-按平台分方法vllm-的-customop-与-sglang-的-basefusedop)）。下表里的 `_C.xxx` 都是手写 kernel：`_C` 是 vLLM 构建时编译好的 C++/CUDA 扩展模块，里面的手写 kernel 都注册成了 PyTorch 算子，Python 里写作 `torch.ops._C.xxx`（[《一个算子从需求到交付》](/operator-from-requirement-to-delivery.html#三先做成一个-pytorch-算子torchops_crms_norm)）。两套开关各管一步：
 
 | 步骤 | 模型里调用的 | 选实现的机制 | 候选实现 | 部署者怎样改 |
 |---|---|---|---|---|

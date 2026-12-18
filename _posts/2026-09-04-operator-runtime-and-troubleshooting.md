@@ -219,7 +219,7 @@ class RMSNorm(CustomOp):
 
 **说明**：
 
-- `RMSNorm` 继承 `CustomOp`。`CustomOp` 在构造时按 `custom_ops` 和平台给这个实例选定一个 `forward_*` 方法，之后每次调用都走它。不开编译时 `custom_ops` 默认是 `all`，H100 上选中 `forward_cuda`；各平台对应哪个方法，在[第三章第 1 节](#1-一次调用上的四个选择点)。`CustomOp` 的来历和三层怎样套在一起，[《一个算子从需求到交付》](/operator-from-requirement-to-delivery.html#2-按平台分方法vllm-的-customop-与-sglang-的-basefusedop)讲过；
+- `RMSNorm` 继承 `CustomOp`。`CustomOp` 在构造时按 `custom_ops` 和平台给这个实例选定一个 `forward_*` 方法，之后每次调用都走它。不开编译时 `custom_ops` 默认是 `all`，H100 上选中 `forward_cuda`；各平台对应哪个方法，在[第三章第 1 节](#1-一次调用上的四个选择点)。`CustomOp` 的来历和三层怎样套在一起，[《一个算子从需求到交付》](/operator-from-requirement-to-delivery.html#1-按平台分方法vllm-的-customop-与-sglang-的-basefusedop)讲过；
 - `forward_cuda` 只多做一件事：[批不变模式](#bi-branch)打开时走一个专用的 kernel，没打开就转调 `forward_native`。这个模式保证同一个请求不管和谁拼批，结果都逐位相同，[第三章第 1 节](#1-一次调用上的四个选择点)讲；
 - **走 `forward_native` 不等于跑 `native` 实现**。`CustomOp` 给 `forward_native` 的定位是「只用 PyTorch 写的版本」，但 `RMSNorm.forward_native` 里[调用的是 `ir.ops.rms_norm`](#ir-call)，一个 vLLM 的 IR 算子。IR 是 Intermediate Representation（中间表示）的缩写：模型调用 IR 算子，由这一层再选具体实现，编译器也在这一层做替换。H100 上不开编译时，它选中的是手写的 CUDA kernel；
 - v0.28.0 的两个 IR 算子是 `rms_norm` 和 `fused_add_rms_norm`，带残差的调用走 [`fused_add_rms_norm.maybe_inplace`](#ir-inplace)。`maybe_inplace` 是原地修改的重载：调用方保证之后不再用原来的 `x` 和 `residual`，实现可以直接改写它们，省掉两次拷贝（[《一个算子从需求到交付》](/operator-from-requirement-to-delivery.html#5-原地修改的重载)）。
