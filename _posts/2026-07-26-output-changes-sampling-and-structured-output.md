@@ -4,9 +4,6 @@ series: deep-dive-into-vllm
 title: 大模型推理系统揭秘（10）：输出在变：采样参数与结构化输出
 tags: [AI, AI-Infra, Inference]
 catalog: true
-redirect_from:
-  - /decoding-extensions-sampling-speculative-and-structured-output.html
-comments_path: /decoding-extensions-sampling-speculative-and-structured-output.html
 updated: 2026-12-11
 ---
 

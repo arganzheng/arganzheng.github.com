@@ -6,10 +6,6 @@ subtitle: "Kubernetes in Practice: Five Platform Scenarios, from Native Objects 
 tags: [Kubernetes, AI-Infra]
 catalog: true
 date: 2026-10-03
-redirect_from:
-  - /kubernetes-troubleshooting-where-a-pod-stops.html
-  - /kubernetes-in-practice-configure-verify-troubleshoot.html
-comments_path: /kubernetes-troubleshooting-where-a-pod-stops.html
 ---
 
 [《读本系列需要的 Kubernetes 最小集》](/kubernetes-native-baseline-for-ai-workloads.html)讲了对象和它们的字段，[《Kubernetes 扩展机制全景》](/kubernetes-extension-points-panorama-pod-stop-by-stop.html)讲了一个 Pod 从提交到运行要经过的五个组件。本文用这些概念把 AI 平台上最常做的五件事配出来：每个场景先给能直接用的配置，再给验证它生效的命令，然后列出这个场景最常见的出错方式，以及去哪里看原因；最后换成平台上常装的扩展组件再做一遍。

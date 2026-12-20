@@ -3,9 +3,6 @@ layout: post
 series: communication-and-interconnect
 title: "通信与互联（00·二）：操作系统——一个 rank 从启动到退出"
 subtitle: "The Operating System: Following a Rank from Launch to Exit"
-redirect_from:
-  - /os-virtual-memory-processes-and-concurrency.html
-comments_path: /os-virtual-memory-processes-and-concurrency.html
 tags: [Linux, OS, Memory, Concurrency, AI-Infra]
 catalog: true
 date: 2026-06-23

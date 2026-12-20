@@ -6,9 +6,6 @@ subtitle: "Kubernetes Extension Points: Tracing a Pod Stop-by-Stop from Submissi
 tags: [Kubernetes, MLOps, AI-Infra]
 catalog: true
 date: 2026-10-02
-redirect_from:
-  - /kubernetes-extension-points-controllers-scheduler-kubelet.html
-comments_path: /kubernetes-extension-points-controllers-scheduler-kubelet.html
 ---
 
 [《读本系列需要的 Kubernetes 最小集》](/kubernetes-native-baseline-for-ai-workloads.html)讲了原生对象怎么用。本系列后面的组件，Kubeflow Trainer、Kueue、Volcano、HAMi、GPU Operator、Multus，都不改 Kubernetes 的代码，而是挂在它留出来的**扩展点**上。本文先用一张全景图把所有扩展点画在一个 Pod 走的路上，再沿这条路逐站讲：每个扩展点是什么、怎么工作、本系列的哪个组件用了它。Pod 停在某一站时怎么查，见[《Kubernetes 实战》](/kubernetes-in-practice-five-scenarios-native-to-extensions.html)。

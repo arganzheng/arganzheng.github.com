@@ -5,8 +5,6 @@ title: "C++ 在 AI-Infra（01 上）：编译模型——从一个 .cpp 到可�
 subtitle: "The Compilation Model: From a .cpp to a Loadable .so"
 tags: [C++, AI, AI-Infra]
 catalog: true
-redirect_from:
-  - /cpp-compilation-model-and-project-layout.html
 updated: 2026-11-18
 ---
 

@@ -3,9 +3,6 @@ layout: post
 series: rl-post-training-infra
 title: "RL 后训练基础设施（02）：样本通路——TransferQueue、ReplayBuffer 与同步 ①"
 subtitle: "The Sample Path: TransferQueue, ReplayBuffer and the First Sync"
-redirect_from:
-  - /rl-programming-model-and-sample-path.html
-comments_path: /rl-programming-model-and-sample-path.html
 tags: [RL, verl, Ray, Distributed Training, AI, AI-Infra]
 catalog: true
 updated: 2026-12-11

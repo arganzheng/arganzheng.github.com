@@ -5,7 +5,6 @@ subtitle: "Modern LLM Architecture: From GPT-2 to Today"
 tags: [Transformer, LLM, AI, AI-Infra]
 catalog: true
 updated: 2026-12-08
-comments_path: /transformer-anatomy-and-parameter-count.html
 ---
 
 > **更新 @2026-12-08**：槽位表、时间线与五条演进线补到 2026 年 12 月，对应各篇新增的章节：DSA、CSA / HCA、NoPE 交错、DeepSeek-V3 之后的 MoE、4 位浮点、多条残差流与 n-gram 查表参数。新增内容依据各模型的技术报告与官方配置，其余内容仍以发文时的版本为准。

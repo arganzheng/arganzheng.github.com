@@ -5,9 +5,6 @@ subtitle: "Transformer Principles and Implementation: From the Paper to GPT-2"
 tags: [Transformer, LLM, AI, AI-Infra]
 catalog: true
 updated: 2026-11-18
-redirect_from:
-  - /transformer-and-llm-for-infra-engineers.html
-comments_path: /transformer-and-llm-for-infra-engineers.html
 ---
 
 > **系列总览。** 从 Transformer 的静态结构开始，沿着一个 token 的旅程，再亲手写出并训练 GPT-2 风格的小模型。本系列由四篇正文与一篇系列总结组成。

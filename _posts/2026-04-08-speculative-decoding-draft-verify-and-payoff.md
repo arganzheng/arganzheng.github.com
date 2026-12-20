@@ -7,9 +7,6 @@ tags: [Transformer, LLM, AI, AI-Infra]
 catalog: true
 updated: 2026-12-08
 date: 2026-04-08
-redirect_from:
-  - /speculative-decoding-and-lora.html
-comments_path: /speculative-decoding-and-lora.html
 ---
 
 > **更新 @2026-12-08**：「草稿从哪里来」一节补上随检查点发布的专用草稿模块（DeepSeek 的 DSpark）。新增内容依据 DeepSeek-V4.1-Flash 论文（2026 年 9 月）与官方仓库，其余内容仍以发文时的版本为准。

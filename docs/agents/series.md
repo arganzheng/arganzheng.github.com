@@ -96,11 +96,8 @@ Facts that live in the repo are not repeated here. Read them there:
   single reader (the author), whose own comments and likes may stay behind on the old URL.
   Rewrite every link to the old URL instead. (`comments_path` is the data key for the
   Discussion, D1 views / 点赞 / 分享 / reactions and the dashboard, read as
-  `page.comments_path | default: page.url`; existing ones elsewhere are left as they are.)
-- Deleted / merged posts so far: the merged 量化 post's URL is a `redirect_from` on the PTQ
-  post (`efficient-inference` 03); the dissolved vLLM 14 and the old Python 01 上 / 下 URLs
-  have no redirect, on the author's instruction. Either way, rewrite every link to the old
-  URL to the new location.
+  `page.comments_path | default: page.url`; no post carries either any more.)
+- Deleted / merged posts: rewrite every link to the old URL to the new location.
 - Splitting a post is a pure move: body text untouched, chapters renumbered, each part gets
   its own 总览 / 小结 / 自测, 「第X章」 references across parts become
   `[上篇第N章](/slug.html#anchor)`. kramdown ids: strip backticks and punctuation, spaces →
@@ -260,8 +257,7 @@ Only what the repo does not show. Series are named by key.
 ### `python-for-ai-infra`, `cpp-for-ai-infra`
 
 - Python: numbered continuously (no 上 / 下 in titles for 01–06, no 「讲」); overview / recap /
-  deck group the posts into seven 部分. The two former 01 上 / 下 URLs have no `redirect_from` /
-  `comments_path`, on the author's instruction; do not add them.
+  deck group the posts into seven 部分.
 - C++: post 1 is split into 「01 上 / 01 下」; 讲 numbering is otherwise unchanged and the
   recap still says 第一篇 and links both parts.
 
@@ -333,7 +329,6 @@ Only what the repo does not show. Series are named by key.
   that explains it); it does not explain mechanisms or give 怎么查、怎么修.
 - No fixed chapter template for 02–09: each post keeps the narrative that suits it (03 goes
   from no isolation to hardware partitioning). Do not restructure a post to match another.
-- 05 carries `redirect_from` / `comments_path` for `/rdma-networking-storage-and-checkpoint-io.html`.
 - If posts move again, sync the overview (base map, two step tables, ordered list, 分章导读,
   实践线, 源码表, 章节目录, q-footnotes), the recap, the deck.
 

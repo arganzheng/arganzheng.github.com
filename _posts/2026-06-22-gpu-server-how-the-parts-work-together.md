@@ -3,9 +3,6 @@ layout: post
 series: communication-and-interconnect
 title: "通信与互联（00·一）：机器——一台 GPU 服务器里的部件怎样协作"
 subtitle: "The Machine: How the Parts of a GPU Server Work Together"
-redirect_from:
-  - /server-hardware-pcie-dma-and-interrupts.html
-comments_path: /server-hardware-pcie-dma-and-interrupts.html
 tags: [PCIe, DMA, Linux, GPU, AI-Infra]
 catalog: true
 date: 2026-06-22

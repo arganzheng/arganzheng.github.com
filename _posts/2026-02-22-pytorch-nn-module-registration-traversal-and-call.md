@@ -6,9 +6,6 @@ subtitle: "nn.Module: Registration, Traversal and the Call Protocol"
 tags: [PyTorch, AI, AI-Infra]
 catalog: true
 updated: 2026-12-02
-redirect_from:
-  - /pytorch-module-and-training-system.html
-comments_path: /pytorch-module-and-training-system.html
 ---
 
 [《自动求导与动态计算图》](/pytorch-autograd-and-dynamic-computation-graph.html)讲的是一次前向怎样记成计算图、`backward()` 怎样把梯度写回 leaf Tensor。真实的模型有成百上千个这样的 leaf Tensor，分散在层层嵌套的对象里。写模型的人只是把它们赋成属性，之后却可以用一行代码把它们全部交给优化器、全部搬到 GPU、全部存成文件。

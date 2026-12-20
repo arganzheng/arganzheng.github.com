@@ -6,7 +6,6 @@ subtitle: "Modern LLM Architecture (01): Five Changes from GPT-2 to Llama and Pa
 tags: [Transformer, LLM, AI, AI-Infra]
 catalog: true
 date: 2026-04-01
-redirect_from: /transformer-anatomy-and-parameter-count.html
 updated: 2026-12-08
 ---
 

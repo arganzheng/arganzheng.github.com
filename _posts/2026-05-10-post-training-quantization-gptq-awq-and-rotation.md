@@ -5,8 +5,6 @@ title: "高效推理与压缩（03）：训练后量化：误差模型、GPTQ、
 subtitle: "Post-Training Quantization: Error Models, GPTQ, AWQ and Rotation"
 tags: [AI, LLM, Inference, Quantization]
 catalog: true
-redirect_from:
-  - /quantization-speculative-decoding-and-lora.html
 updated: 2026-10-18
 ---
 
