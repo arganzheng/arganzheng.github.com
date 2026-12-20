@@ -6,9 +6,6 @@ subtitle: "The MoE Layer, Part 1: What It Computes, How It Is Split into Stages,
 tags: [Operator, Kernel, vLLM, MoE, Quantization, AI-Infra]
 catalog: true
 updated: 2026-12-20
-redirect_from:
-  - /moe-layer-operators.html
-comments_path: /moe-layer-operators.html
 ---
 
 > **更新 @2026-12-19**：本文的 vLLM 源码引用基于 v0.35.0（2026-12-08 发布，晚于本文日期）。

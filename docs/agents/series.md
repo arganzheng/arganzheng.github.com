@@ -91,12 +91,12 @@ Facts that live in the repo are not repeated here. Read them there:
   post's title changes its slug and English `subtitle` in the same commit, and every link to the
   old URL. Splitting a post or narrowing / widening its content is a title change too: each part
   gets a slug from its own title (a 上 part does not keep the parent's slug); figure files take
-  the new slug as prefix. Compatibility never keeps a slug: the old one lives on only as
-  `redirect_from`.
-- Renaming a post that has engagement: add `redirect_from: <old url>` and
-  `comments_path: <old url>`. `comments_path` is the data key for the Discussion (划线评论
-  included), D1 views / 点赞 / 分享 / reactions and the dashboard (read as
-  `page.comments_path | default: page.url`).
+  the new slug as prefix. Compatibility never keeps a slug.
+- Renamed, split or merged posts get no `redirect_from` and no `comments_path`: the site has a
+  single reader (the author), whose own comments and likes may stay behind on the old URL.
+  Rewrite every link to the old URL instead. (`comments_path` is the data key for the
+  Discussion, D1 views / 点赞 / 分享 / reactions and the dashboard, read as
+  `page.comments_path | default: page.url`; existing ones elsewhere are left as they are.)
 - Deleted / merged posts so far: the merged 量化 post's URL is a `redirect_from` on the PTQ
   post (`efficient-inference` 03); the dissolved vLLM 14 and the old Python 01 上 / 下 URLs
   have no redirect, on the author's instruction. Either way, rewrite every link to the old
@@ -105,7 +105,7 @@ Facts that live in the repo are not repeated here. Read them there:
   its own 总览 / 小结 / 自测, 「第X章」 references across parts become
   `[上篇第N章](/slug.html#anchor)`. kramdown ids: strip backticks and punctuation, spaces →
   `-`, lowercase. The 下 / 中 part is a new file on the same date with a later time (12:00 /
-  20:00); old slugs go to `redirect_from:` on the 上篇.
+  20:00); each part takes a slug from its own title, no `redirect_from`.
 - Split rule: one post answers one question a reader arrives with; mechanisms that cannot be
   explained apart stay together; dependencies point only to earlier posts; length is a
   result, not a criterion.

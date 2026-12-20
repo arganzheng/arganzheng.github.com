@@ -76,7 +76,8 @@ Series:
 - Post dates encode reading order: keep a series contiguous and never interleave two series.
 - Changing a series post (content, numbers, figures, order) updates that series' deck in the
   same change. Adding a body post also renumbers the recap post and adds a row to its tables.
-- Renaming a post that has engagement needs `redirect_from` and `comments_path: <old url>`.
+- A slug follows the title and content. Renaming needs no `redirect_from` / `comments_path`
+  (single-reader site); rewrite every link to the old URL instead.
 
 Front end:
 

@@ -6,10 +6,6 @@ subtitle: "Communication Operators: All-Reduce, Reduce-Scatter and Overlapping T
 tags: [Operator, Kernel, vLLM, All-Reduce, Sequence Parallelism, AI-Infra]
 catalog: true
 updated: 2026-12-19
-redirect_from:
-  - /per-step-selected-operators-all-reduce-and-sampling.html
-  - /communication-operators-all-reduce.html
-comments_path: /per-step-selected-operators-all-reduce-and-sampling.html
 ---
 
 > **更新 @2026-12-19**：本文的 vLLM 源码引用基于 v0.35.0（2026-12-08 发布，晚于本文日期）。

@@ -6,9 +6,6 @@ subtitle: "Fused Optimizers: Three Implementations of AdamW, How Frameworks Choo
 tags: [Operator, Kernel, PyTorch, Optimizer, Training, AI-Infra]
 catalog: true
 updated: 2026-12-20
-redirect_from:
-  - /training-only-operators-fused-optimizers-and-stateful-fp8.html
-comments_path: /training-only-operators-fused-optimizers-and-stateful-fp8.html
 ---
 
 推理引擎里的算子，输出由这一次的输入和加载时定下的权重决定。优化器的一步不是这样，推理侧也找不到对应物：它不在模型的前向里，每步训练的最后调用一次，把全部参数原地改掉；它的输入除了参数和梯度，还有上一步留下的两份和参数一样大的张量。
