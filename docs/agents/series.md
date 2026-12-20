@@ -57,12 +57,12 @@ Facts that live in the repo are not repeated here. Read them there:
 - Order: the four maps (01-01 全栈 … 01-04 应用) → algorithm L0 → L1 → Infra Python → C++ →
   PyTorch → algorithm L2 → L3 → Transformer → 现代 LLM 结构 → 预训练 → 后训练 → 实验方法论 (one
   导读) → HF 源码 → LoRA → L6 → L7 → GPU Kernel → `ml-compilers` (Infra 07, 选修) → 通信 →
-  大规模训练 → vLLM → RL → 多模态推理 → 多模态训练 → 算子工程 → 平台 → 开源贡献 → the seven
+  大规模训练 → vLLM → RL → 多模态推理 → 多模态训练 → 算子开发 → 算子工程 → 平台 → 开源贡献 → the seven
   application series (L1 → L7). Body posts are daily (the recap shares the last body day); one
   spare day after 算法 L1, PyTorch, 算法 L3, 预训练, 算法 L7 and 开源贡献. `coding-interview` sits in 2025-12, before the maps.
 - Infra numbers follow this order: 01 Python, 02 C++, 03 PyTorch, 04 Transformer, 05 现代 LLM
   结构, 06 GPU Kernel, 07 ML 编译器 (选修), 08 通信, 09 大规模训练, 10 vLLM, 11 RL, 12 多模态推理,
-  13 多模态训练, 14 算子工程, 15 平台, 16 开源贡献 (横切). These numbers belong to the
+  13 多模态训练, 14 算子开发, 15 算子工程, 16 平台, 17 开源贡献 (横切). These numbers belong to the
   roadmap posts; body prose names the series (《大模型推理系统揭秘》, linked when it is earlier), never
   「Infra 地图 NN」.
 - Keep a series contiguous (daily posts are fine): overview, then body posts, then the recap on
@@ -315,7 +315,7 @@ Only what the repo does not show. Series are named by key.
 
 ### `ai-platform-engineering`
 
-- Order: 00 Kubernetes 扩展机制全景 (primer, 2026-09-28 12:00, no lab) → 01 需求 → 一张卡 (02 容器里的 GPU, 03 GPU 共享与切分) → 一组卡 (04 AI 任务调度, 05 RDMA
+- Order: 00 Kubernetes 扩展机制全景 (primer, 2026-09-28, no lab) → 01 需求 → 一张卡 (02 容器里的 GPU, 03 GPU 共享与切分) → 一组卡 (04 AI 任务调度, 05 RDMA
   进容器, 06 存储与 checkpoint I/O) → 交付层 (07 Serving 平台, 08 模型网关与多租户) → 09 可观测.
   05 and 06 share a day (06 at 12:00).
 - The overview's 主线 is two paths (训练作业 / 推理请求) drawn on the base map
@@ -383,7 +383,7 @@ Only what the repo does not show. Series are named by key.
 - `communication-and-interconnect` (MoE post): `../DeepEP` (v1.2.1). `deep-dive-into-vllm`: `../vllm-v0.27.1`.
 - `ai-platform-engineering` and `contributing-to-ai-infra-open-source`: `../vllm-v0.28.0`; the platform series uses it only for CLI flags /
   metric names / OpenAI protocol fields. The contributing series also uses `../pytorch-v2.14.0`.
-- `ai-platform-engineering` components (tags released before the overview's 2026-09-28, stated once in
+- `ai-platform-engineering` components (tags released before the overview's 2026-09-26, stated once in
   the overview's 组件与版本基线): Kubernetes v1.37.0, GPU Operator v26.7.0, k8s-device-plugin
   v0.20.0, Container Toolkit v1.20.0, DCGM Exporter 4.6.0-4.8.3, k8s-dra-driver-gpu v0.5.0,
   mig-parted v0.15.0, Network Operator v26.7.0, k8s-rdma-shared-dev-plugin v1.5.4, Multus

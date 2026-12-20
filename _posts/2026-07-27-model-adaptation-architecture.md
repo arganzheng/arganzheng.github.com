@@ -8,6 +8,8 @@ updated: 2026-12-11
 ---
 
 > **更新 @2026-12-11**：本文所在系列按学习地图的阅读顺序排到这个日期，版本没有回退：文中引用的 vLLM v0.27.1（2026-08-11）发布于本文日期之后。
+>
+> **更新 @2026-12-19**：第四章第 4 节讲的 vLLM IR（`vllm/ir/`）是 v0.27.1 的事实；之后它已被上游弃用（[PR #63371](https://github.com/vllm-project/vllm/pull/63371)），v0.35.0 里代码仍在但不再接收新算子。
 
 > **NOTE** 本文基于 vLLM v0.27.1（tag `6e448d0`, 2026-08-11）源码剖析。文中文件路径、类名和函数名均以该版本为准；vLLM 迭代很快，阅读时请以你手上的版本对照。
 
@@ -824,7 +826,7 @@ IR 位于模型表达和硬件执行之间。它不描述某块 GPU 上的线程
 
 模型代码 → IR → 图变换与优化 → 后端 Kernel → 硬件执行。相比单纯的算子注册，IR 能进一步支持算子融合、内存访问重排、自动选择后端、统一表达静态与动态 shape、为不同硬件生成代码、让模型结构与 kernel 实现解耦。
 
-vLLM v0.27.1 里有两层"IR"。第一层是 `torch.compile` 捕获的 fx 图：`@support_torch_compile` 把模型 forward 追踪成图，在切图点切出的每一段里跑 `vllm/compilation/passes/fusion/` 下的融合 pass（13 个文件、18 个 pass 类），把相邻算子换成一个手写的融合 kernel；pass 的顺序、模式与替换、默认开哪些，见[《GPU 执行》第四章第 4 节](/gpu-execution-kernels-and-graphs.html#4-编译期融合开编译时由-pass-在图上换成融合-kernel)。第二层是刚起步的 **vLLM IR**（`vllm/ir/`）：用 `@register_op` 以纯 PyTorch 写出一个算子的参考语义，再由各个提供者用 `register_impl` 登记实现。这个版本里只有 `rms_norm` 和 `fused_add_rms_norm` 两个 IR op：
+vLLM v0.27.1 里有两层"IR"。第一层是 `torch.compile` 捕获的 fx 图：`@support_torch_compile` 把模型 forward 追踪成图，在切图点切出的每一段里跑 `vllm/compilation/passes/fusion/` 下的融合 pass（13 个文件、18 个 pass 类），把相邻算子换成一个手写的融合 kernel；pass 的顺序、模式与替换、默认开哪些，见[《GPU 执行》第四章第 4 节](/gpu-execution-kernels-and-graphs.html#4-编译期融合开编译时由-pass-在图上换成融合-kernel)。第二层是 **vLLM IR**（`vllm/ir/`）：用 `@register_op` 以纯 PyTorch 写出一个算子的参考语义，再由各个提供者用 `register_impl` 登记实现。这个版本里只有 `rms_norm` 和 `fused_add_rms_norm` 两个 IR op：
 
 ```python title="vllm/ir/ops/layernorm.py：算子的语义，用 PyTorch 写成参考实现"
 @register_op
@@ -889,7 +891,7 @@ flowchart TB
     IR --> G --> P
 ```
 
-模型文件只写 `RMSNorm(hidden_size, eps)`；在哪个平台、用哪个 kernel、要不要和前后的加法或量化融合，全都在模型文件之外决定。这正是 IR 的价值：模型只表达语义，后端可以换、可以融合，而且有一份可执行的参考语义（native 实现）可以对数。
+模型文件只写 `RMSNorm(hidden_size, eps)`；在哪个平台、用哪个 kernel、要不要和前后的加法或量化融合，全都在模型文件之外决定。v0.27.1 里这一层的设计意图是：模型只表达语义，后端可以换、可以融合，而且有一份可执行的参考语义（native 实现）可以对数。之后上游决定去掉 vLLM IR 这一层（[PR #63371](https://github.com/vllm-project/vllm/pull/63371)），计划把其中的算子迁回 `CustomOp` 分发，由平台直接选 kernel；参考语义这个角色由 `forward_native` 承担。
 
 推理系统里的 IR 不能脱离动态运行时单独存在，它仍要和动态 batch、KV cache metadata、prefill / decode 阶段、并行拓扑、显存约束、请求优先级协同。所以现实的方向不是用静态编译完全替代动态调度，而是**由运行时决定执行计划，由 IR 和编译器优化计划中的计算部分**——上面的切图点就是这句话的实现：attention 留给运行时和后端，切出来的 dense 段交给编译器。
 
