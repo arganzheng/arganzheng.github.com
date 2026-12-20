@@ -8,7 +8,7 @@ catalog: true
 updated: 2026-12-20
 ---
 
-> **更新 @2026-12-19**：本文的 vLLM 源码引用基于 v0.35.0（2026-12-08 发布，晚于本文日期）。
+> **更新 @2026-12-19**：本文的 vLLM 源码引用基于 v0.35.0（2026-12-08 发布，晚于本文日期）。Triton kernel 的运行输出取自 Triton 3.9.0 的解释器（kernel 按 3.8.0 写，3.9.0 晚于本文日期）。
 
 [《无状态小算子——RMSNorm、激活与 RoPE》](/operator-from-requirement-to-delivery.html)里的 RMSNorm 什么都不绑：输出只由这一次的输入决定，换一个实现不用动任何别的东西。线性层不一样。量化模型里，一个线性层的权重以 4 bit 或 8 bit 存放，kernel 要一边读这些压缩过的权重一边做矩阵乘，而「怎样读」取决于权重在显存里是怎么排的。每个 kernel 都有自己要求的排法，所以这类算子比 RMSNorm 多出三样东西：读懂权重格式、加载后把权重重排成 kernel 要的布局、向引擎声明自己能处理哪些格式。
 
@@ -763,7 +763,17 @@ check("M=20，跨两个 M 块", M=20, K=192, N=64, G=32)
 
 没有 NVIDIA 显卡时用 Triton 的解释器跑：`TRITON_INTERPRET=1 python triton_w4a16.py`。解释器在 CPU 上逐个 program 执行 kernel，`tl.dot` 用 NumPy 的矩阵乘代替，所以这四组尺寸都取得很小。
 
-<!-- TODO-OUTPUT: operator-development/low-bit-linear/triton_w4a16.py TRITON_INTERPRET=1 的完整输出 -->
+```text title="triton_w4a16.py 在 TRITON_INTERPRET=1 下的输出（PyTorch 2.14.0 CPU、Triton 3.9.0）"
+device = cpu
+decode，M=1: M=1、K=256、N=72、group_size=32、BLOCK_K=32，K 方向 8 组，N 方向 3 块（最后一块 8 列）
+  最大绝对误差 4.50e-04，allclose(rtol=1e-2, atol=1e-2): True
+decode，M=4，一组跨两个 K 块: M=4、K=256、N=72、group_size=64、BLOCK_K=32，K 方向 4 组，N 方向 3 块（最后一块 8 列）
+  最大绝对误差 5.64e-04，allclose(rtol=1e-2, atol=1e-2): True
+M=3，K 块比一组小: M=3、K=128、N=40、group_size=128、BLOCK_K=16，K 方向 1 组，N 方向 2 块（最后一块 8 列）
+  最大绝对误差 4.69e-04，allclose(rtol=1e-2, atol=1e-2): True
+M=20，跨两个 M 块: M=20、K=192、N=64、group_size=32、BLOCK_K=32，K 方向 6 组，N 方向 2 块（最后一块 32 列）
+  最大绝对误差 8.33e-04，allclose(rtol=1e-2, atol=1e-2): True
+```
 
 **说明**：
 

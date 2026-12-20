@@ -7,7 +7,7 @@ tags: [Operator, Kernel, vLLM, Mamba, Linear-Attention, SSM, KV-Cache, AI-Infra]
 catalog: true
 ---
 
-> **更新 @2026-12-20**：本文的 vLLM 源码引用基于 v0.35.0（2026-12-08 发布，晚于本文日期）。
+> **更新 @2026-12-20**：本文的 vLLM 源码引用基于 v0.35.0（2026-12-08 发布，晚于本文日期）。Triton kernel 的运行输出取自 Triton 3.9.0 的解释器（kernel 按 3.8.0 写，3.9.0 晚于本文日期）。
 
 Qwen3-Next-80B-A3B 有 48 层，每 4 层里只有 1 层是 attention，另外 3 层是 [Gated DeltaNet](# "tip: 一种线性注意力：每个 head 维护一个定长的状态矩阵，每来一个 token 先按门控遗忘一部分，再按 delta rule 改写状态里与这个 key 相关的那部分。论文 arXiv 2412.06464。")（下文简称 GDN）。两种层在模型代码里各是一行：
 
@@ -992,7 +992,13 @@ print(f"空槽位和没被引用的槽位 {untouched} 原样未动：{same}")
 print(f"空槽位那一行的输出全为 0：{bool((o[1] == 0).all())}")
 ```
 
-<!-- TODO-OUTPUT: operator-development/linear-attention-ssm/triton_gdn_decode.py TRITON_INTERPRET=1 的完整输出 -->
+```text title="triton_gdn_decode.py 在 TRITON_INTERPRET=1 下的输出（PyTorch 2.14.0 CPU、Triton 3.9.0）"
+设备 cpu；N=4，H=2，HV=4，K=20，V=24；state_indices=[3, 0, 1, 5]
+第 1 步：输出最大差 2.38e-07，状态最大差 2.38e-07，allclose True
+第 2 步：输出最大差 2.38e-07，状态最大差 2.38e-07，allclose True
+空槽位和没被引用的槽位 [0, 2, 4] 原样未动：True
+空槽位那一行的输出全为 0：True
+```
 
 **说明**：
 

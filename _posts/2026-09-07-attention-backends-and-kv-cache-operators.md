@@ -8,7 +8,7 @@ catalog: true
 updated: 2026-12-20
 ---
 
-> **更新 @2026-12-19**：本文的 vLLM 源码引用基于 v0.35.0（2026-12-08 发布，晚于本文日期）。
+> **更新 @2026-12-19**：本文的 vLLM 源码引用基于 v0.35.0（2026-12-08 发布，晚于本文日期）。Triton kernel 的运行输出取自 Triton 3.9.0 的解释器（kernel 按 3.8.0 写，3.9.0 晚于本文日期）。
 
 Llama 3 8B 的一层 decoder 里，attention 在模型代码里只有一行：
 
@@ -630,7 +630,15 @@ check("GQA 每组 4 个", "LBHNC", [1, 8, 17, 0, 30], num_q_heads=8, num_kv_head
 
 没有 NVIDIA 显卡时用 Triton 的解释器跑：`TRITON_INTERPRET=1 python triton_paged_decode.py`。解释器在 CPU 上逐个 program 执行，所以尺寸取得很小。
 
-<!-- TODO-OUTPUT: operator-development/attention-backend/triton_paged_decode.py TRITON_INTERPRET=1 的完整输出 -->
+```text title="triton_paged_decode.py 在 TRITON_INTERPRET=1 下的输出（PyTorch 2.14.0 CPU、Triton 3.9.0）"
+device = cpu
+GQA 每组 2 个：LBNHC，key_cache 步长 (128, 32, 16, 1)，4 个 query head / 2 个 KV head，block_size 4
+  seq_lens [7, 4, 9, 13, 0]，block_table 第 0 行 [15, 5, 0, 0]
+  最大绝对误差 2.38e-07，allclose(rtol=1e-4, atol=1e-5): True，seq_len=0 的行全为 0: True
+GQA 每组 4 个：LBHNC，key_cache 步长 (512, 32, 256, 1)，8 个 query head / 2 个 KV head，block_size 8
+  seq_lens [1, 8, 17, 0, 30]，block_table 第 0 行 [1, 0, 0, 0]
+  最大绝对误差 2.38e-07，allclose(rtol=1e-4, atol=1e-5): True，seq_len=0 的行全为 0: True
+```
 
 **说明**：
 

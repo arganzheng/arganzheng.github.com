@@ -7,7 +7,7 @@ tags: [Operator, Kernel, vLLM, LoRA, GEMM, AI-Infra]
 catalog: true
 ---
 
-> **更新 @2026-12-20**：本文的 vLLM 源码引用基于 v0.35.0（2026-12-08 发布），训练侧 LoRA 的 Megatron-Bridge 引用基于 v0.7.1（2026-11-19 发布），两者都晚于本文日期。
+> **更新 @2026-12-20**：本文的 vLLM 源码引用基于 v0.35.0（2026-12-08 发布），训练侧 LoRA 的 Megatron-Bridge 引用基于 v0.7.1（2026-11-19 发布），两者都晚于本文日期。Triton kernel 的运行输出取自 Triton 3.9.0 的解释器（kernel 按 3.8.0 写，3.9.0 晚于本文日期）。
 
 [《低比特线性层》](/low-bit-linear-layer-operators.html)里，一个线性层绑的是权重在显存里的布局：kernel 在加载时选定，权重按它重排，之后每一步、每一行都乘同一份权重。LoRA 线性层多绑一样东西：**每个请求各自的 adapter**。同一批里，请求 R0 挂客服 adapter、R2 挂代码 adapter、R1 什么都不挂，甚至两个 adapter 的 rank 都不一样。基座的矩阵乘 $$xW$$ 整批共用；低秩增量 $$s \cdot (xA)B$$ 每个请求不同。
 
@@ -669,7 +669,15 @@ if __name__ == "__main__":
 - 三个用例分别覆盖：多个 adapter 且 rank 不同（8、4、8、2，补到 8，`BLOCK_R` 再补到 16）；混入不挂的行、一组跨两个 M 块且最后一块不满、`IN = 40` 和 `OUT = 50` 都不是块长的整数倍、有一个槽位这批没用到；整批不挂；
 - 没有 GPU 时用 `TRITON_INTERPRET=1 python triton_lora_shrink_expand.py`：Triton 的解释器在 CPU 上按 grid 逐个 program 用 NumPy 执行 kernel，`DEVICE` 落到 `"cpu"`，张量都放 CPU。解释器慢，所以三个用例的尺寸都很小。
 
-<!-- TODO-OUTPUT: operator-development/lora/triton_lora_shrink_expand.py TRITON_INTERPRET=1 的完整输出 -->
+```text title="triton_lora_shrink_expand.py 在 TRITON_INTERPRET=1 下的输出（PyTorch 2.14.0 CPU、Triton 3.9.0）"
+device = cpu
+第三章的批: T=15，in 64、out 96，rank [8, 4, 8, 2]（max 8）
+  最大绝对误差 8.41e-07，allclose(rtol=1e-4, atol=1e-4): True
+混入不挂的行: T=28，in 40、out 50，rank [4, 16, 8]（max 16）
+  最大绝对误差 5.29e-07，allclose(rtol=1e-4, atol=1e-4): True
+整批不挂: T=5，in 24、out 32，rank [4]（max 4）
+  最大绝对误差 2.35e-07，allclose(rtol=1e-4, atol=1e-4): True
+```
 
 **和 vLLM 的 kernel 差在哪**（第四章第 4、5 节）：
 

@@ -8,6 +8,8 @@ catalog: true
 updated: 2026-12-19
 ---
 
+> **更新 @2026-12-20**：第五章 Triton kernel 的运行输出取自 Triton 3.9.0 的解释器（kernel 按 3.8.0 写，3.9.0 晚于本文日期）。
+
 [《无状态小算子——RMSNorm、激活与 RoPE》](/operator-from-requirement-to-delivery.html)手写的 RMSNorm 只有前向：给一行 `x` 和一个 `weight`，算出一行 `y`，推理到此结束。训练时同一个算子还要参加[反向传播](# "tip: backpropagation：从损失出发，按链式法则把梯度一层层往回传，得到每个参数的梯度，优化器再用梯度更新参数。")：损失对 `y` 的梯度传回来，它要算出损失对 `x` 和 `weight` 的梯度。这一篇把那个只有前向的 RMSNorm 改成能训练的算子，沿用同一组数：`x = [1, 2, 3, 4]`，`weight = [1, 0.5, 1.7, 1]`，`eps = 1e-5`。
 
 源码引用的版本：PyTorch v2.14.0、Megatron-LM core_v0.18.0、[Transformer Engine](# "tip: NVIDIA 的 Transformer 训练算子库，简称 TE：融合的归一化与线性层、attention、FP8 训练配方。Megatron-LM 默认用它做底层算子。") v2.18、torchtitan v0.3.0。本文的核心问题是：
@@ -1390,7 +1392,29 @@ if __name__ == "__main__":
 
 运行方式：有 NVIDIA GPU 时 `python triton_rmsnorm_fwd_bwd.py`；没有 GPU 时 `TRITON_INTERPRET=1 python triton_rmsnorm_fwd_bwd.py`，解释器在 CPU 上逐个 program 执行，默认尺寸都很小。脚本需要 PyTorch 2.4 及以上和 Triton 3.8。
 
-<!-- TODO-OUTPUT: operator-development/backward-operators/triton_rmsnorm_fwd_bwd.py TRITON_INTERPRET=1 的完整输出 -->
+```text title="triton_rmsnorm_fwd_bwd.py 在 TRITON_INTERPRET=1 下的输出（PyTorch 2.14.0 CPU、Triton 3.9.0）"
+device: cpu
+(d) Triton 版
+  y       [0.365148, 0.365148, 1.862255, 1.460593]
+  x.grad  [0.317679, -0.094938, -0.763159, 0.540419]
+  w.grad  [0.365148, 0.0, -1.095444, 2.921185]
+  (7, 6)      float64  max|Δ| y 0.0e+00  dx 4.4e-16  dw 4.4e-16  allclose True
+  (7, 6)      float32  max|Δ| y 2.0e-07  dx 9.0e-07  dw 2.5e-07  allclose True
+  (5, 20)     float64  max|Δ| y 0.0e+00  dx 1.1e-16  dw 4.4e-16  allclose True
+  (5, 20)     float32  max|Δ| y 1.3e-07  dx 1.6e-07  dw 2.4e-07  allclose True
+  (2, 3, 33)  float64  max|Δ| y 0.0e+00  dx 1.1e-16  dw 8.9e-16  allclose True
+  (2, 3, 33)  float32  max|Δ| y 3.9e-07  dx 3.1e-07  dw 5.4e-07  allclose True
+  num_programs=1  max|Δ| dx 8.9e-16  dw 8.9e-16
+  num_programs=3  max|Δ| dx 8.9e-16  dw 4.4e-16
+  num_programs=4  max|Δ| dx 8.9e-16  dw 4.4e-16
+gradcheck (d)： True
+opcheck test_schema: SUCCESS
+opcheck test_autograd_registration: SUCCESS
+opcheck test_faketensor: SUCCESS
+opcheck test_aot_dispatch_dynamic: SUCCESS
+  两步归约  programs=3  两次 dw 逐位相同 True
+  atomic_add programs=3  两次 dw 逐位相同 True
+```
 
 <!-- TODO-OUTPUT: operator-development/backward-operators/triton_rmsnorm_fwd_bwd.py 在 NVIDIA GPU 上运行的最后两行（两步归约与 atomic_add 各算两遍 dw 是否逐位相同），注明 GPU 型号 -->
 
