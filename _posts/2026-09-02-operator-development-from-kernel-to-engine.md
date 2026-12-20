@@ -52,13 +52,17 @@ updated: 2026-12-20
 flowchart TB
     subgraph LAYER["一层 decoder（共 32 层）"]
         direction TB
-        N1["<b>RMSNorm</b><br/>• 对一行 4096 个数做归一化<br/>• 不绑任何状态"]
+        N1["<b>RMSNorm（input_layernorm）</b><br/>• 先把上一层留下的残差加回来，再对一行 4096 个数做归一化，加法和归一化融合成一个 kernel<br/>• 不绑任何状态"]
         N2["<b>qkv_proj（线性层）</b><br/>• 矩阵乘<br/>• 绑权重在显存里的布局：量化模型里权重是 4 bit 或 8 bit，加载后按选中的 kernel 重排"]
         N3["<b>RoPE</b><br/>• 按位置旋转 q、k<br/>• 不绑任何状态"]
         N4["<b>attention</b><br/>• 把本步的 K、V 写进 KV cache，再读全部历史算注意力<br/>• 绑 KV cache 的布局和每步的元数据"]
-        N5["<b>o_proj、gate_up_proj、down_proj（线性层）</b><br/>• 同 qkv_proj"]
-        N6["<b>SiluAndMul（激活）</b><br/>• silu(gate) × up<br/>• 不绑任何状态"]
-        N1 --> N2 --> N3 --> N4 --> N5 --> N6
+        N5["<b>o_proj（线性层）</b><br/>• 同 qkv_proj"]
+        N6["<b>RMSNorm（post_attention_layernorm）</b><br/>• 先把 attention 前的残差加回来，再归一化；加完的和留作新的残差<br/>• 不绑任何状态"]
+        N7["<b>gate_up_proj（线性层）</b><br/>• 同 qkv_proj"]
+        N8["<b>SiluAndMul（激活）</b><br/>• silu(gate) × up<br/>• 不绑任何状态"]
+        N9["<b>down_proj（线性层）</b><br/>• 同 qkv_proj"]
+        N1 --> N2 --> N3 --> N4 --> N5 --> N6 --> N7 --> N8 --> N9
+        N1 -- "残差" --> N6
     end
     X1["<b>all-reduce</b><br/>• 张量并行时，o_proj 和 down_proj 算完后各卡求和，嵌入层查完也有一次<br/>• 绑本步的消息大小"]
     X2["<b>采样</b><br/>• 从 logits 里按 temperature、top-k、top-p 抽下一个 token<br/>• 绑本步这一批请求的采样参数"]
@@ -75,6 +79,7 @@ flowchart TB
 **说明**：
 
 - 模型代码里这些算子各是一行调用（`vllm/model_executor/models/llama.py` 的 `LlamaAttention.forward` 和 `LlamaMLP.forward`），看上去没有区别；
+- 残差连接没有单独的加法算子：`LlamaDecoderLayer.forward` 把残差传给两个 RMSNorm，由 `fused_add_rms_norm` 一个 kernel 先加后归一化，并返回加完的和作为新的残差；第二个 RMSNorm 留下的残差交给下一层的第一个 RMSNorm，最后一层之后由模型末尾的 RMSNorm 加上。第 1 层没有上一层的残差，第一个 RMSNorm 只做归一化；
 - 区别在每个方框的最后一行：这个算子的实现**绑了什么**。RMSNorm 的输出只由这一次的输入决定；线性层的 kernel 要求权重按它规定的方式排好；attention 的 kernel 要读一块跨步存在、由别的调用写好的显存；all-reduce 用哪种做法取决于这一步消息有多大，Llama 3 8B 上从 1 个 token 的 8 KiB 到 8192 个 token 的 64 MiB；
 - 虚线连着的三个方框不在 Llama 3 8B 的这一步里：换成 MoE 模型、请求挂了 LoRA、换成混合模型时，各换掉或加上一块；
 - 训练时同样是这些算子，每个都要再配一个反向，另外多出优化器；线性层用 FP8 做矩阵乘时，还要定缩放系数从哪来。

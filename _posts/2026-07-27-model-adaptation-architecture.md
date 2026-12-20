@@ -202,7 +202,7 @@ Table: 模型变化 × 三层：每种变化在 vLLM 里要动的对象
 以标准 Attention 为例，论文里的计算是：
 
 1. 计算 Q、K、V
-2. $$QK^\top$$
+2. 计算注意力分数 $$QK^\top$$
 3. Scale 与 Mask
 4. Softmax
 5. 与 V 相乘
@@ -311,7 +311,7 @@ flowchart LR
 
 > **应该使用哪个模型实现类？[^q2]**
 
-这是 `ModelRegistry`（`vllm/model_executor/models/registry.py`）的职责。它把架构名映射到实现类，支持五种来源：
+这是 `ModelRegistry`（`vllm/model_executor/models/registry.py`）的职责。它把架构名映射到实现类。架构名即模型 `config.json` 里 `architectures` 字段的值，如 `LlamaForCausalLM`、`DeepseekV3ForCausalLM`。映射支持五种来源：
 
 - 内置模型表 `_VLLM_MODELS`（由 `_TEXT_GENERATION_MODELS`、`_MULTIMODAL_MODELS`、`_SPECULATIVE_DECODING_MODELS` 等合并而成）
 - 运行时 `ModelRegistry.register_model`
@@ -319,7 +319,7 @@ flowchart LR
 - `"module:class"` 字符串形式的懒加载
 - `model_impl` 为 auto 且没有 vLLM 实现时，回退到 Transformers backend
 
-内置表里每一项只记 `(模块名, 类名)`。同一个实现可以挂多个架构名——v0.27.1 里有 8 个架构名指向 `llama.py` 的 `LlamaForCausalLM`：
+`_TEXT_GENERATION_MODELS` 这几张按任务分的表，键都是架构名，值只记 `(模块名, 类名)`。同一个实现可以挂多个架构名，v0.27.1 里有 8 个架构名指向 `llama.py` 的 `LlamaForCausalLM`：
 
 ```python
 # vllm/model_executor/models/registry.py

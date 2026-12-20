@@ -27,7 +27,7 @@ transition: slide
 <aside class="notes" markdown="1">
 总纲：/operator-development-from-kernel-to-engine.html，「锚点：一步 decode 里碰到的算子」与「这些算子为什么不能用同一套办法接」。
 读者：要自己实现算子的工程师。读完能做三件事：拿到任何一类算子的需求，知道要写哪些东西、各写在哪里，并把它接进引擎；说得出这类算子现有的几种实现各是怎么做的；知道什么情况下选哪一种。
-锚点是 Llama 3 8B 的一步 decode：RMSNorm、`qkv_proj`、RoPE、attention、`o_proj` 等线性层、SiluAndMul，在模型代码里各是一行调用，差别在实现绑了什么。训练时同样是这些算子，每个都要再配一个反向，另外多出优化器和带跨步状态的 FP8 线性层。
+锚点是 Llama 3 8B 的一步 decode：RMSNorm、`qkv_proj`、RoPE、attention、`o_proj`、RMSNorm、`gate_up_proj`、SiluAndMul、`down_proj`，在模型代码里各是一行调用（残差加法融合在两个 RMSNorm 里），差别在实现绑了什么。训练时同样是这些算子，每个都要再配一个反向，另外多出优化器和带跨步状态的 FP8 线性层。
 《GPU Kernel 工程》讲 kernel 的内层循环，本系列讲 kernel 之外的那些工作。基线：vLLM v0.35.0；训练侧 PyTorch v2.14.0、Megatron-LM core_v0.18.0、Transformer Engine v2.18、torchtitan v0.3.0。vLLM IR（`vllm/ir/`）在 v0.35.0 里仍在使用，上游已在 PR #63371 标为弃用；本系列只讲它的思想。
 </aside>
 

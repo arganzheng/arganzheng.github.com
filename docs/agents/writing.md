@@ -97,6 +97,7 @@ Series members / dates / pinned checkouts: `docs/agents/series.md`.
 - Version/date rule: a post may only cite software versions (and facts about them) released
   before the post's front-matter date. Check the tag date with `git log -1 --format=%cs <tag>`
   before pinning.
+- Dates and times in posts are Beijing time (北京时间, UTC+8): never write 上海时间 or UTC.
 - Pin an explicit tag (「NCCL 2.28.9」, 「PyTorch 2.12」, 「vLLM v0.23.0」), never 「近期主线」 or a
   local checkout. Per-series pins and checkout paths: `docs/agents/series.md`.
 - Self-contained post: the companion script is for reproducing, not understanding. Never

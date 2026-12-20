@@ -572,7 +572,7 @@ flowchart TB
 
 ### 框架与版本基线
 
-括号内为 GitHub 公开 Release 日期（上海时间）。
+括号内为 GitHub 公开 Release 日期（北京时间）。
 
 - **PyTorch v2.14.0**（2026-09-03）：算子契约、Dispatcher、`torch.library`、SDPA 与 FlexAttention；
 - **vLLM v0.28.0**（2026-08-26）：推理侧锚点，CustomOp、`vllm.ir`、kernel 选择、编译 pass、批不变模式、外部项目构建；
