@@ -6,6 +6,9 @@ subtitle: "The MoE Layer, Part 1: What It Computes, How It Is Split into Stages,
 tags: [Operator, Kernel, vLLM, MoE, Quantization, AI-Infra]
 catalog: true
 updated: 2026-12-20
+redirect_from:
+  - /moe-layer-operators.html
+comments_path: /moe-layer-operators.html
 ---
 
 > **更新 @2026-12-19**：本文的 vLLM 源码引用基于 v0.35.0（2026-12-08 发布，晚于本文日期）。
@@ -734,7 +737,7 @@ flowchart TB
 
 **说明**：
 
-- `moe_forward` 是用 `direct_register_custom_op` 注册的自定义算子（注册一个 PyTorch 算子要交什么，见[《无状态小算子——RMSNorm、激活与 RoPE》](/operator-from-requirement-to-delivery.html)）。它的实现只有一行：按层的名字找到 runner，调 `_forward_impl`。这样做是为了让 `torch.compile` 把整个 MoE 层看成一个不透明的节点；配套的 `_moe_forward_fake` 只按输入形状返回一个空张量，供编译器推导形状；
+- `moe_forward` 是用 `direct_register_custom_op` 注册的自定义算子（注册一个 PyTorch 算子要交什么，见[《无状态小算子——RMSNorm、激活与 RoPE》](/stateless-operators-rmsnorm-activation-and-rope.html)）。它的实现只有一行：按层的名字找到 runner，调 `_forward_impl`。这样做是为了让 `torch.compile` 把整个 MoE 层看成一个不透明的节点；配套的 `_moe_forward_fake` 只按输入形状返回一个空张量，供编译器推导形状；
 - runner 还管几件专家 kernel 之外的事：[共享专家](# "tip: 有些模型（DeepSeek 系列）在路由专家之外还有每个 token 都要过的专家，叫 shared experts。它是一个普通的 FFN，输出和路由专家的输出相加。")、latent MoE 的输入输出变换、张量并行时最后的 all-reduce。共享专家怎样和跨卡合并重叠见[《MoE 层（下）：选择、调参与接入》的「共享专家与跨卡合并的重叠」](/moe-layer-operators-selection-and-integration.html#6-共享专家与跨卡合并的重叠)；另外两件不属于「选哪个专家实现」，本文不展开；
 - 跨卡的专家并行怎样和数据并行、张量并行叠加，见[《Multi-GPU：一张卡不够时如何扩展？》的「EP (Expert Parallelism)」一章](/multi-gpu-scaling-strategies.html#五ep-expert-parallelism)。
 

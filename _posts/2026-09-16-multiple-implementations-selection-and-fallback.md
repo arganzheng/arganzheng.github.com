@@ -10,7 +10,7 @@ updated: 2026-12-19
 
 > **更新 @2026-12-19**：本文的 vLLM 源码引用基于 v0.35.0（2026-12-08 发布，晚于本文日期）。
 
-本系列前面各篇一类一类地讲了算子怎么实现、怎么接进引擎，每一类都带着自己的一套「这一次用哪个实现」的办法：[《无状态小算子——RMSNorm、激活与 RoPE》](/operator-from-requirement-to-delivery.html#1-为什么要有-customop)里 RMSNorm 用的 `CustomOp`，[《低比特线性层》](/low-bit-linear-layer-operators.html)的候选表，[《LoRA：按请求挂不同 adapter 的线性层》](/lora-operators.html)里按平台定下的 `PunicaWrapper` 和每步的编号表，[《attention 后端与 KV cache》](/attention-backends-and-kv-cache-operators.html)的后端选择，[《线性注意力与 SSM：带定长递推状态的算子》](/linear-attention-and-ssm-operators.html)里由层类型定下的后端，[《MoE 层（上）：算什么、怎样分段、现有实现》](/moe-layer-operators.html)的 oracle 和每步查表，[《通信算子——all-reduce 及其与计算的重叠》](/communication-operators-all-reduce.html)里每次调用才走的判断链和 GEMM 重叠的门槛，[《采样算子——每步按请求选实现》](/sampling-operators.html)里普通采样与拒绝采样的二选一，[《融合优化器》](/fused-optimizer-operators.html)里优化器的三种实现，[《FP8 训练算子：缩放系数从哪来》](/fp8-training-operators.html)里的 recipe。这一篇按「什么时候定」把它们分进三张表比较，从比较里得出评判一个选择层的条件，再讨论回退该怎么设计、候选算子该拆多细，以及选择没有写进选择层时会写到哪里去。
+本系列前面各篇一类一类地讲了算子怎么实现、怎么接进引擎，每一类都带着自己的一套「这一次用哪个实现」的办法：[《无状态小算子——RMSNorm、激活与 RoPE》](/stateless-operators-rmsnorm-activation-and-rope.html#1-为什么要有-customop)里 RMSNorm 用的 `CustomOp`，[《低比特线性层》](/low-bit-linear-layer-operators.html)的候选表，[《LoRA：按请求挂不同 adapter 的线性层》](/lora-operators.html)里按平台定下的 `PunicaWrapper` 和每步的编号表，[《attention 后端与 KV cache》](/attention-backends-and-kv-cache-operators.html)的后端选择，[《线性注意力与 SSM：带定长递推状态的算子》](/linear-attention-and-ssm-operators.html)里由层类型定下的后端，[《MoE 层（上）：算什么、怎样分段、现有实现》](/moe-layer-operators-computation-and-implementations.html)的 oracle 和每步查表，[《通信算子——all-reduce 及其与计算的重叠》](/communication-operators-all-reduce-and-overlap.html)里每次调用才走的判断链和 GEMM 重叠的门槛，[《采样算子——每步按请求选实现》](/sampling-operators.html)里普通采样与拒绝采样的二选一，[《融合优化器》](/fused-optimizer-operators.html)里优化器的三种实现，[《FP8 训练算子：缩放系数从哪来》](/fp8-training-operators.html)里的 recipe。这一篇按「什么时候定」把它们分进三张表比较，从比较里得出评判一个选择层的条件，再讨论回退该怎么设计、候选算子该拆多细，以及选择没有写进选择层时会写到哪里去。
 
 开篇的例子是一个低比特线性层。用 vLLM v0.35.0 在一块 [H100](# "tip: NVIDIA Hopper 架构的数据中心 GPU，compute capability 为 9.0。本系列默认的硬件是 H100 SXM。") 上服务 Llama 3 8B 的 [GPTQ](# "tip: 一种训练后量化方法：逐层求解，把权重量化到 4 bit 或 8 bit，同时用二阶信息补偿误差。") 4 bit 量化版本，checkpoint 的量化配置是这样的：
 
@@ -186,8 +186,8 @@ flowchart TB
 **说明**：
 
 - **前三格里的选择都只做一次**。其中改写了数据布局的两项（线性层 kernel、MoE 专家实现）和决定 KV cache 布局的一项（attention 后端）必须落在这里；`CustomOp` 落在这里是因为早定省事，不是因为不能晚；
-- **编译那一格只在开编译时存在**。什么都不绑的选择可以推迟到这里，好处是选之前图上还能做跨算子的融合（[《无状态小算子——RMSNorm、激活与 RoPE》](/operator-from-requirement-to-delivery.html#2-开编译参考实现能被融合)讲开编译时默认走参考实现的原因的一章）；
-- **最后一格是绑本步属性的选择**。all-reduce 和 MoE 的查表在模型的 `forward` 里面，开了 [CUDA Graph](# "tip: CUDA 的一种执行方式：把一串 kernel 启动录下来，之后一次提交整串重放，省掉每次启动的 CPU 开销。重放时不执行 Python。") 时它们只在捕获每张图时执行一次，「每步定」变成「每个捕获尺寸定一次」，GEMM 重叠的门槛、纯 decode batch 上 SSM 的 decode kernel 也一样；采样和拒绝采样都在 `forward` 之外，每步都真的判断（[《通信算子——all-reduce 及其与计算的重叠》的「和 CUDA Graph、编译的配合」](/communication-operators-all-reduce.html#3-和-cuda-graph编译的配合)）；
+- **编译那一格只在开编译时存在**。什么都不绑的选择可以推迟到这里，好处是选之前图上还能做跨算子的融合（[《无状态小算子——RMSNorm、激活与 RoPE》](/stateless-operators-rmsnorm-activation-and-rope.html#2-开编译参考实现能被融合)讲开编译时默认走参考实现的原因的一章）；
+- **最后一格是绑本步属性的选择**。all-reduce 和 MoE 的查表在模型的 `forward` 里面，开了 [CUDA Graph](# "tip: CUDA 的一种执行方式：把一串 kernel 启动录下来，之后一次提交整串重放，省掉每次启动的 CPU 开销。重放时不执行 Python。") 时它们只在捕获每张图时执行一次，「每步定」变成「每个捕获尺寸定一次」，GEMM 重叠的门槛、纯 decode batch 上 SSM 的 decode kernel 也一样；采样和拒绝采样都在 `forward` 之外，每步都真的判断（[《通信算子——all-reduce 及其与计算的重叠》的「和 CUDA Graph、编译的配合」](/communication-operators-all-reduce-and-overlap.html#3-和-cuda-graph编译的配合)）；
 - 每往下走一格，前面的选择被固化得更深：重排过的权重、编译缓存、CUDA Graph 里录下的 kernel。改了靠前的选择，要么重新加载，要么让缓存失效、重新捕获。
 
 ### 2. 选 kernel 或实现的机制：按什么时候定分三张表
@@ -242,7 +242,7 @@ Table: 训练侧选实现的机制（PyTorch v2.14.0、Megatron-LM core_v0.18.0�
 
 ### 3. `CustomOp`：什么都不绑，构造层时按平台选一个方法
 
-`CustomOp` 的子类给每个平台写一个 `forward_*` 方法，再写一个用 PyTorch 原语的 `forward_native`。构造时 `dispatch_forward` 先看这个类是否启用（`custom_ops` 里的 `all` / `none` 给默认值，`+名字` / `-名字` 逐类覆盖；部署者没写时，开 [Inductor](# "tip: torch.compile 默认的后端，把计算图里的原语融合后生成 kernel。") 编译补 `none`，否则补 `all`），启用了再按平台挑一个方法存进 `self._forward_method`。机制和 RMSNorm 的例子见[《无状态小算子——RMSNorm、激活与 RoPE》](/operator-from-requirement-to-delivery.html#2-customop-的机制注册构造时选方法调用)讲 `CustomOp` 机制的一节。
+`CustomOp` 的子类给每个平台写一个 `forward_*` 方法，再写一个用 PyTorch 原语的 `forward_native`。构造时 `dispatch_forward` 先看这个类是否启用（`custom_ops` 里的 `all` / `none` 给默认值，`+名字` / `-名字` 逐类覆盖；部署者没写时，开 [Inductor](# "tip: torch.compile 默认的后端，把计算图里的原语融合后生成 kernel。") 编译补 `none`，否则补 `all`），启用了再按平台挑一个方法存进 `self._forward_method`。机制和 RMSNorm 的例子见[《无状态小算子——RMSNorm、激活与 RoPE》](/stateless-operators-rmsnorm-activation-and-rope.html#2-customop-的机制注册构造时选方法调用)讲 `CustomOp` 机制的一节。
 
 **说明**：
 
@@ -256,7 +256,7 @@ vLLM IR（`vllm/ir/`）在 `CustomOp` 和各家 kernel 之间加了一层：每�
 
 它在表里的位置：不绑任何东西，所以能把选择推迟到编译时，也能每次调用都选；部署者能用 `--ir-op-priority` 写完整的顺序，本文比较的机制里只有它做得到。
 
-这一层已弃用。`docs/design/vllm_ir.md` 顶部写明不要再往里加新算子，`--ir-op-priority` 用了会打一条弃用警告；v0.35.0 里代码还在，`RMSNorm.forward_native` 仍然经过它。上游列出的去向是把其中的算子迁回 `CustomOp` 分发，再删除 `vllm/ir`。它的思想见[《无状态小算子——RMSNorm、激活与 RoPE》](/operator-from-requirement-to-delivery.html#4-forward_native-里的-iropsrms_normvllm-ir-的思想)讲 vLLM IR 思想的一节，它满足哪几个条件、为什么仍被撤掉见第四章第 6 节。
+这一层已弃用。`docs/design/vllm_ir.md` 顶部写明不要再往里加新算子，`--ir-op-priority` 用了会打一条弃用警告；v0.35.0 里代码还在，`RMSNorm.forward_native` 仍然经过它。上游列出的去向是把其中的算子迁回 `CustomOp` 分发，再删除 `vllm/ir`。它的思想见[《无状态小算子——RMSNorm、激活与 RoPE》](/stateless-operators-rmsnorm-activation-and-rope.html#4-forward_native-里的-iropsrms_normvllm-ir-的思想)讲 vLLM IR 思想的一节，它满足哪几个条件、为什么仍被撤掉见第四章第 6 节。
 
 ### 5. 低比特线性层的候选表：各 kernel 的权重布局互不兼容，构造时选、加载后重排
 
@@ -353,17 +353,17 @@ Table: MoE 层的两次决定（vLLM v0.35.0）
 
 ### 10. all-reduce：绑本步消息的大小，每次调用走判断链
 
-张量并行下每个行并行线性层之后要做一次 all-reduce，消息大小等于本步 token 数乘隐藏维乘每个数的字节数，每步都不同；各实现又各有适用的大小范围。所以选择分两级：启动时 `CudaCommunicator.__init__` 把这台机器上可能用到的候选都建出来，每个候选在自己的构造函数里探测硬件，结果写进 `disabled`；每次调用时 `all_reduce` 里的一串 `if` 逐个问候选的 `should_*` 方法「这个输入接不接」，第一个接的执行。判断链和各候选的条件见[《通信算子——all-reduce 及其与计算的重叠》的「什么时候选哪种（all-reduce）」](/communication-operators-all-reduce.html#五什么时候选哪种all-reduce)一章。
+张量并行下每个行并行线性层之后要做一次 all-reduce，消息大小等于本步 token 数乘隐藏维乘每个数的字节数，每步都不同；各实现又各有适用的大小范围。所以选择分两级：启动时 `CudaCommunicator.__init__` 把这台机器上可能用到的候选都建出来，每个候选在自己的构造函数里探测硬件，结果写进 `disabled`；每次调用时 `all_reduce` 里的一串 `if` 逐个问候选的 `should_*` 方法「这个输入接不接」，第一个接的执行。判断链和各候选的条件见[《通信算子——all-reduce 及其与计算的重叠》的「什么时候选哪种（all-reduce）」](/communication-operators-all-reduce-and-overlap.html#五什么时候选哪种all-reduce)一章。
 
 **说明**：
 
 - 它和线性层的候选表是同一个形状（有序、候选自己回答、首个命中），差别全在时间：能力声明拆成了启动时的 `disabled` 和每次调用的 `should_*` 两半，后一半只读张量的元信息，不碰 GPU；
-- 没被选中的候选也要常驻：启动时不知道之后会遇到多大的消息，每个候选的缓冲区都要建好。这是绑本步属性的选择独有的代价（[「代价」](/communication-operators-all-reduce.html#2-代价)）；
-- 开编译时，一部分选择提前到编译期：融合 pass 对 token 数不超过某个上限的那几段，把「all-reduce + RMSNorm」换成一个融合 kernel，这一处就不再经过判断链（[「编译期怎样定下一个每步才定的东西」](/communication-operators-all-reduce.html#4-编译期怎样定下一个每步才定的东西)）。
+- 没被选中的候选也要常驻：启动时不知道之后会遇到多大的消息，每个候选的缓冲区都要建好。这是绑本步属性的选择独有的代价（[「代价」](/communication-operators-all-reduce-and-overlap.html#2-代价)）；
+- 开编译时，一部分选择提前到编译期：融合 pass 对 token 数不超过某个上限的那几段，把「all-reduce + RMSNorm」换成一个融合 kernel，这一处就不再经过判断链（[「编译期怎样定下一个每步才定的东西」](/communication-operators-all-reduce-and-overlap.html#4-编译期怎样定下一个每步才定的东西)）。
 
 ### 11. 通信与 GEMM 的重叠：选择写在模型的前向里，按 token 数定
 
-开了序列并行的模型，行并行层之后做 reduce-scatter，列并行层之前做 all-gather，两者都能和相邻的 GEMM 重叠。v0.35.0 里 GEMM 与 reduce-scatter 融成一个 kernel 的 `GemmRsAr`，在三个时间点各被问一次（[《通信算子——all-reduce 及其与计算的重叠》的「GEMM 与 reduce-scatter 融成一个 kernel」](/communication-operators-all-reduce.html#4-vllm-v0350gemm-与-reduce-scatter-融成一个-kernel)）：
+开了序列并行的模型，行并行层之后做 reduce-scatter，列并行层之前做 all-gather，两者都能和相邻的 GEMM 重叠。v0.35.0 里 GEMM 与 reduce-scatter 融成一个 kernel 的 `GemmRsAr`，在三个时间点各被问一次（[《通信算子——all-reduce 及其与计算的重叠》的「GEMM 与 reduce-scatter 融成一个 kernel」](/communication-operators-all-reduce-and-overlap.html#4-vllm-v0350gemm-与-reduce-scatter-融成一个-kernel)）：
 
 1. 启动时 `maybe_init_gemm_rs_ar` 检查平台、dtype、TP 卡数，分配对称内存，不过就打一条 `GEMM-RS is disabled because …` 的警告；
 2. 构造模型时，每个投影层调一次 `can_run(linear)`；
@@ -373,10 +373,10 @@ all-gather 一侧由 `can_sp_all_gather_matmul` 每次调用判断：每卡至�
 
 **说明**：
 
-- 它和 all-reduce 的判断链是同一种「每次调用才定」，门槛的方向相反：all-reduce 是消息越小越要专门的实现，这里是 GEMM 越大越值得切开交错（[「什么时候选哪种」](/communication-operators-all-reduce.html#6-什么时候选哪种)）；
+- 它和 all-reduce 的判断链是同一种「每次调用才定」，门槛的方向相反：all-reduce 是消息越小越要专门的实现，这里是 GEMM 越大越值得切开交错（[「什么时候选哪种」](/communication-operators-all-reduce-and-overlap.html#6-什么时候选哪种)）；
 - 没有一条统一的判断链可以插进去：融合 kernel 替代的是「一个线性层 + 一次通信」，只有模型代码知道哪个线性层后面跟着 reduce-scatter，所以二选一写在模型的 `forward` 里（第七章第 1 节）；
 - 绑常驻缓冲区的部分只定一次：`GemmRsAr` 一个进程只建一份 `partial`，只绑 RS 或 AR 一种模式；
-- 序列并行本身开不开也由模型定：Kimi-K3 在 `KimiDecoderLayer.__init__` 里按流水线、专家并行、TP、MegaMoE 或数据并行的组合决定，每一批再由 `is_sequence_parallel_active` 按 token 数决定切不切（[「序列并行由模型自己写」](/communication-operators-all-reduce.html#3-vllm-v0350序列并行由模型自己写)）。
+- 序列并行本身开不开也由模型定：Kimi-K3 在 `KimiDecoderLayer.__init__` 里按流水线、专家并行、TP、MegaMoE 或数据并行的组合决定，每一批再由 `is_sequence_parallel_active` 按 token 数决定切不切（[「序列并行由模型自己写」](/communication-operators-all-reduce-and-overlap.html#3-vllm-v0350序列并行由模型自己写)）。
 
 ### 12. 采样：绑本步各请求的采样参数与草稿 token，每步判断
 
@@ -445,11 +445,11 @@ Table: 六项「每步定」的选择在三种执行方式下的时间点（vLLM
 **说明**：
 
 - **CUDA Graph 只对落在捕获档位内的 batch 回放**。H100 默认的捕获上限是 512 个 token，超过上限的 batch（例如一个 8192 token 的 prefill）不回放图，图内的几项对它仍然每步定。捕获方式和档位见[《算子的运行与排障》的「与 CUDA Graph 的配合」](/operator-runtime-and-troubleshooting.html#七与-cuda-graph-的配合)一章；
-- **捕获时的选择对这张图的每次回放都成立**：一张图对应一个补齐后的固定尺寸，也就对应固定的消息大小和 token 数。由此对每步的判断有一条约束：`should_*` 的答案只能依赖捕获时就确定的东西（形状、dtype、卡数、拓扑），不能依赖张量里的数（[《通信算子——all-reduce 及其与计算的重叠》的「和 CUDA Graph、编译的配合」](/communication-operators-all-reduce.html#3-和-cuda-graph编译的配合)）；
+- **捕获时的选择对这张图的每次回放都成立**：一张图对应一个补齐后的固定尺寸，也就对应固定的消息大小和 token 数。由此对每步的判断有一条约束：`should_*` 的答案只能依赖捕获时就确定的东西（形状、dtype、卡数、拓扑），不能依赖张量里的数（[《通信算子——all-reduce 及其与计算的重叠》的「和 CUDA Graph、编译的配合」](/communication-operators-all-reduce-and-overlap.html#3-和-cuda-graph编译的配合)）；
 - **捕获时可以有意答「否」**：`can_sp_all_gather_matmul` 里有一条 `not torch.cuda.is_current_stream_capturing()`，答案不只依赖形状，但对每次回放仍然成立：图里录的是不融合的路径，回放时也只走它（本章第 11 节）；
 - **LoRA 让同一个 token 数档位再分几张图**：grid 的大小在捕获时就固定，编号表张量按最大尺寸预分配、每步原地拷入，所以「每步定」的组数变成按 LoRA 档位定（[《LoRA》的「与 CUDA Graph、编译的关系」](/lora-operators.html#5-与-cuda-graph编译的关系)）；
 - **线性注意力与 SSM 让整图回放只剩纯 decode**：这类后端声明的支持级别是 `UNIFORM_BATCH`，model runner 取所有组里最低的一级，混合模型里只要有一个 GDN 层，整图就只用于每个请求 token 数相同的 batch，其余 batch 里 decode kernel 的选择每步都真的执行（[《线性注意力与 SSM》的「CUDA Graph：只有纯 decode 能整图重放」](/linear-attention-and-ssm-operators.html#7-cuda-graph只有纯-decode-能整图重放)）；
-- **融合 pass 按编译范围定**：`AllReduceFusionPass.is_applicable_for_range` 只有一行判断，`compile_range.end <= self.max_token_num`。H100、TP = 4、Llama 3 8B 上 `max_token_num` 是 256：不超过 256 个 token 的范围在编译时就换成了融合 kernel，更大的范围图里仍是 all-reduce 节点，运行时照旧走判断链（[「编译期怎样定下一个每步才定的东西」](/communication-operators-all-reduce.html#4-编译期怎样定下一个每步才定的东西)）；
+- **融合 pass 按编译范围定**：`AllReduceFusionPass.is_applicable_for_range` 只有一行判断，`compile_range.end <= self.max_token_num`。H100、TP = 4、Llama 3 8B 上 `max_token_num` 是 256：不超过 256 个 token 的范围在编译时就换成了融合 kernel，更大的范围图里仍是 all-reduce 节点，运行时照旧走判断链（[「编译期怎样定下一个每步才定的东西」](/communication-operators-all-reduce-and-overlap.html#4-编译期怎样定下一个每步才定的东西)）；
 - **时间点由「算子绑什么」和「执行图怎样捕获」共同决定**。绑什么给出最早、最晚的界限；执行方式决定做判断的那段代码实际多久跑一次。绑本步属性的选择能提前，是因为捕获和编译把形状离散成了有限个档位或范围，每个档位里要看的属性已经固定。
 
 ### 17. 不选 kernel 的两套机制：`PluggableLayer` 与按硬件分开的模型目录
@@ -946,11 +946,11 @@ flowchart LR
 - 复合算子只支持 head dim 64、128、256，模型的数据类型要是 bf16 或 fp16，pass 只为 epsilon 1e-5 和 1e-6 登记了匹配模式。head dim 不支持时 pass 告警「Falling back to unfused QK norm + RoPE path」后不做替换；epsilon 不在这两个值里时，模式匹配不上，**静默地**保持原样；
 - 无论哪种情况，回退的目标都是原语组成的原图，结果正确，只是没有融合。**粒度细的写法让回退变得免费**：复合算子做不了，图里本来就是能跑的原语。
 
-这是一种做法。v0.35.0 里并存着另一种：在模型代码里直接调融合 kernel，不经过 pass。上游在 RFC #42770 里把它定为新模型的方向，「融合是否发生」从「模式能否匹配」变成「调用点自己保证」，代价是每个模型、每种硬件各写一份。两种做法的对比见[《无状态小算子——RMSNorm、激活与 RoPE》](/operator-from-requirement-to-delivery.html#4-融合交给编译器还是写进模型代码)讲「融合交给编译器，还是写进模型代码」的一节。
+这是一种做法。v0.35.0 里并存着另一种：在模型代码里直接调融合 kernel，不经过 pass。上游在 RFC #42770 里把它定为新模型的方向，「融合是否发生」从「模式能否匹配」变成「调用点自己保证」，代价是每个模型、每种硬件各写一份。两种做法的对比见[《无状态小算子——RMSNorm、激活与 RoPE》](/stateless-operators-rmsnorm-activation-and-rope.html#4-融合交给编译器还是写进模型代码)讲「融合交给编译器，还是写进模型代码」的一节。
 
 ### 3. 整层算子：MoE 层
 
-MoE 层走的是另一条路。模型代码调用 `FusedMoEFactory(...)` 构造一个 runner，它的前向经过 `torch.ops.vllm.moe_forward` 这个不透明的自定义算子，里面由路由、通信、专家计算几段共同完成一整层的计算（分段结构见[《MoE 层（上）：算什么、怎样分段、现有实现》的「四段与两种接口」](/moe-layer-operators.html#1-四段与两种接口)）。整层算子的四个后果：
+MoE 层走的是另一条路。模型代码调用 `FusedMoEFactory(...)` 构造一个 runner，它的前向经过 `torch.ops.vllm.moe_forward` 这个不透明的自定义算子，里面由路由、通信、专家计算几段共同完成一整层的计算（分段结构见[《MoE 层（上）：算什么、怎样分段、现有实现》的「四段与两种接口」](/moe-layer-operators-computation-and-implementations.html#1-四段与两种接口)）。整层算子的四个后果：
 
 - **接口随模型变体膨胀**：`FusedMoEFactory` 有 56 个参数，`swiglu_limit`、`swiglu_alpha`、`swiglu_beta`、`activation_situ_beta`、`zero_expert_type`、`routed_input_transform` 这些都是为某一类模型加进来的。每个后端要么支持它们，要么在 `is_supported_config` 里拒绝；
 - **编译器看不见里面**：`moe_forward` 前后的逐元素操作不能和里面的激活融合；`CustomOp.maybe_compile` 的注释专门提醒，不透明算子内部即使编译了 `forward_native`，也得不到跨算子融合；

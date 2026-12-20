@@ -9,7 +9,7 @@ catalog: true
 
 > **更新 @2026-12-19**：本文引用的 vLLM 源码是 v0.28.0。第四、五章里新卡的 RMSNorm 经 vLLM IR 接入（`import_ir_kernels` 注册 provider、`get_default_ir_op_priority` 排优先级），这层 IR 之后已被上游弃用（[PR #63371](https://github.com/vllm-project/vllm/pull/63371)），v0.35.0 里代码仍在但不再接收新算子；v0.35.0 里新写一个算子、把它接到新硬件上的做法见[《算子开发》](/operator-development-from-kernel-to-engine.html)。
 
-《算子开发》和本系列前面十篇的例子几乎都跑在一块 H100 上。《算子开发》的[《无状态小算子——RMSNorm、激活与 RoPE》](/operator-from-requirement-to-delivery.html)拆开的那行 RMSNorm，在 CUDA 上有 `native` 和 `vllm_c` 两个可用的实现；[《多实现的选择与回退》](/multiple-implementations-selection-and-fallback.html)比较的几套选择机制，候选表也都是按 CUDA 排的。这一篇换一个问题：同一份 vLLM 代码要在 CUDA、[ROCm](# "tip: AMD 的 GPU 软件栈，相当于 CUDA 在 AMD GPU 上的对应物；HIP 是它的 C++ 编程接口。")、[XPU](# "tip: PyTorch 和 vLLM 对 Intel GPU 的设备名。")、[TPU](# "tip: Tensor Processing Unit，Google 的张量加速器。") 和 CPU 上都跑，再加上一块框架还不认识的新卡，算子从哪里来，选择层要怎样搭，才不至于每加一种硬件就改一遍框架。
+《算子开发》和本系列前面十篇的例子几乎都跑在一块 H100 上。《算子开发》的[《无状态小算子——RMSNorm、激活与 RoPE》](/stateless-operators-rmsnorm-activation-and-rope.html)拆开的那行 RMSNorm，在 CUDA 上有 `native` 和 `vllm_c` 两个可用的实现；[《多实现的选择与回退》](/multiple-implementations-selection-and-fallback.html)比较的几套选择机制，候选表也都是按 CUDA 排的。这一篇换一个问题：同一份 vLLM 代码要在 CUDA、[ROCm](# "tip: AMD 的 GPU 软件栈，相当于 CUDA 在 AMD GPU 上的对应物；HIP 是它的 C++ 编程接口。")、[XPU](# "tip: PyTorch 和 vLLM 对 Intel GPU 的设备名。")、[TPU](# "tip: Tensor Processing Unit，Google 的张量加速器。") 和 CPU 上都跑，再加上一块框架还不认识的新卡，算子从哪里来，选择层要怎样搭，才不至于每加一种硬件就改一遍框架。
 
 贯穿全篇的例子还是 Llama 解码层，但换一块卡。假设有一块新加速卡，下文叫它 `mycard`，要以 out-of-tree（树外，即代码不进 vLLM 主仓库）插件的方式接进 vLLM v0.28.0。什么都不做的时候，Llama 第一层的这两行会这样：
 
@@ -719,7 +719,7 @@ flowchart TB
 > [!WARNING] 这条接入路径在 v0.35.0 已弃用
 > 本节和第 7、8 节里 RMSNorm 的接法（注册 IR provider、覆盖 `get_default_ir_op_priority`、用 `ir_op_priority` 排查）是 v0.28.0 的做法。上游在 [PR #63371](https://github.com/vllm-project/vllm/pull/63371) 把 vLLM IR 标为弃用，v0.35.0 的 `docs/design/vllm_ir.md` 写明不要再往里加新算子，`--ir-op-priority` 设了就打弃用警告。
 >
-> v0.35.0 里新卡的 RMSNorm 用第四章第 3 节表里 `CustomOp` 那一行的口子：覆盖 `forward_oot`，或用 `register_oot` 把整个层换掉，机制见[《无状态小算子——RMSNorm、激活与 RoPE》的「为什么要有 CustomOp」一节](/operator-from-requirement-to-delivery.html#1-为什么要有-customop)。其他几类算子的树外登记：[低比特线性层](/low-bit-linear-layer-operators.html#7-树外登记)、[attention 后端](/attention-backends-and-kv-cache-operators.html#5-登记attentionbackendenum-与-register_backend)、[MoE 的专家实现](/moe-layer-operators-selection-and-integration.html#4-树外插件)、[all-reduce](/communication-operators-all-reduce.html#2-树外换掉整个-communicator)。
+> v0.35.0 里新卡的 RMSNorm 用第四章第 3 节表里 `CustomOp` 那一行的口子：覆盖 `forward_oot`，或用 `register_oot` 把整个层换掉，机制见[《无状态小算子——RMSNorm、激活与 RoPE》的「为什么要有 CustomOp」一节](/stateless-operators-rmsnorm-activation-and-rope.html#1-为什么要有-customop)。其他几类算子的树外登记：[低比特线性层](/low-bit-linear-layer-operators.html#7-树外登记)、[attention 后端](/attention-backends-and-kv-cache-operators.html#5-登记attentionbackendenum-与-register_backend)、[MoE 的专家实现](/moe-layer-operators-selection-and-integration.html#4-树外插件)、[all-reduce](/communication-operators-all-reduce-and-overlap.html#2-树外换掉整个-communicator)。
 
 v0.28.0 的做法是在 `import_ir_kernels` 导入的模块里，用 `register_impl` 把新卡的 kernel 注册成 `rms_norm` 的 provider：
 
@@ -950,7 +950,7 @@ def test_mycard_matches_native(dtype, n_tokens, hidden_size):
 - [容忍度](#acc-tol)不在测试里自己定，用契约文件给的：bf16 是 atol 1e-3、rtol 1.6e-2，float16 被 `rms_norm` 放宽到 atol 1e-2、rtol 2e-3。token 数与隐藏维度照抄 vLLM 测试里的 `NUM_TOKENS` 和 `COMMON_HIDDEN_SIZES`，17 这种不整齐的行数专门用来测边界；
 - [分发](#acc-dispatch)检查要求逐位相同：`dispatch` 选中 `mycard` 时调用的就是同一个函数，有任何差别都说明实际选中的不是它。
 
-用[《无状态小算子——RMSNorm、激活与 RoPE》](/operator-from-requirement-to-delivery.html)里那行能手算的数看「算得对」的标准有多宽：`x = [1, 2, 3, 4]`、`weight = [1, 0.5, 1.7, 1]`，bf16。参考实现先把 `x × 系数` 舍入成 bf16 再乘 weight，第三个元素得 1.859375；在 fp32 里连乘、最后舍入一次的 kernel 得 1.8671875，差 0.0078125，是 bf16 在 1 到 2 之间的一格。容忍度 $$10^{-3} + 1.6 \times 10^{-2} \times 1.859375 = 0.03075$$，差值在其内，**舍入顺序不同造成的一两格差别算通过**。
+用[《无状态小算子——RMSNorm、激活与 RoPE》](/stateless-operators-rmsnorm-activation-and-rope.html)里那行能手算的数看「算得对」的标准有多宽：`x = [1, 2, 3, 4]`、`weight = [1, 0.5, 1.7, 1]`，bf16。参考实现先把 `x × 系数` 舍入成 bf16 再乘 weight，第三个元素得 1.859375；在 fp32 里连乘、最后舍入一次的 kernel 得 1.8671875，差 0.0078125，是 bf16 在 1 到 2 之间的一格。容忍度 $$10^{-3} + 1.6 \times 10^{-2} \times 1.859375 = 0.03075$$，差值在其内，**舍入顺序不同造成的一两格差别算通过**。
 
 再看一个过不了的：从别的平台移植来的 kernel 把平方和直接在 bf16 里累加。一行 4096 个 1，正确的均值是 1、输出是 1；bf16 只有 8 位有效位，和加到 256 以后再加 1 会舍入回 256，均值算成 256 / 4096 = 0.0625，系数 $$1/\sqrt{0.0625} = 4$$，输出 4。在一台 Intel Mac、PyTorch 2.2.2（CPU）上用 `assert_close` 按 bf16 的容忍度比较这两行：
 

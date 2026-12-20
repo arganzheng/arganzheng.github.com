@@ -10,7 +10,7 @@ updated: 2026-12-20
 
 > **更新 @2026-12-19**：本文的 vLLM 源码引用基于 v0.35.0（2026-12-08 发布，晚于本文日期）。Triton kernel 的运行输出取自 Triton 3.9.0 的解释器（kernel 按 3.8.0 写，3.9.0 晚于本文日期）。
 
-[《无状态小算子——RMSNorm、激活与 RoPE》](/operator-from-requirement-to-delivery.html)里的 RMSNorm 什么都不绑：输出只由这一次的输入决定，换一个实现不用动任何别的东西。线性层不一样。量化模型里，一个线性层的权重以 4 bit 或 8 bit 存放，kernel 要一边读这些压缩过的权重一边做矩阵乘，而「怎样读」取决于权重在显存里是怎么排的。每个 kernel 都有自己要求的排法，所以这类算子比 RMSNorm 多出三样东西：读懂权重格式、加载后把权重重排成 kernel 要的布局、向引擎声明自己能处理哪些格式。
+[《无状态小算子——RMSNorm、激活与 RoPE》](/stateless-operators-rmsnorm-activation-and-rope.html)里的 RMSNorm 什么都不绑：输出只由这一次的输入决定，换一个实现不用动任何别的东西。线性层不一样。量化模型里，一个线性层的权重以 4 bit 或 8 bit 存放，kernel 要一边读这些压缩过的权重一边做矩阵乘，而「怎样读」取决于权重在显存里是怎么排的。每个 kernel 都有自己要求的排法，所以这类算子比 RMSNorm 多出三样东西：读懂权重格式、加载后把权重重排成 kernel 要的布局、向引擎声明自己能处理哪些格式。
 
 贯穿全篇的例子是 Llama 3 8B 的 `qkv_proj`：输入维 4096，输出维是 32 个 query 头加 2 × 8 个 KV 头、每头 128 维，$$(32 + 2 \times 8) \times 128 = 6144$$。未量化时它的权重是 $$4096 \times 6144$$ 个 bf16，约 50.3 MB；[GPTQ](# "tip: 一种训练后量化方法：逐层求解，把权重量化到 4 bit 或 8 bit，同时用二阶信息补偿误差。") 4 bit 量化后约 12.6 MB。本文的核心问题是：
 
@@ -1263,7 +1263,7 @@ class HummingLinearKernel(MPLinearKernel):
 - 设了 `VLLM_BATCH_INVARIANT` 时，只量化权重的 NVFP4 层直接指定 Humming（源码注释：batch 不变性要求确定性的执行，W4A16 用 Humming）；
 - `--linear-backend humming` 和 `linear_backend_per_quant` 里的 `humming` 都按 `_LINEAR_BACKEND_KERNEL_MAP` 把候选过滤成上表的这些类。
 
-Humming 还有一个不经过候选表的入口：`--quantization humming` 是一个独立的量化方法（`vllm/model_executor/layers/quantization/humming.py` 的 `HummingConfig` 与 `HummingLinearMethod`），`HummingLinearMethod.apply` 直接调 `humming_forward`，不经过候选表，也就不和 Marlin、Machete 竞争。MoE 层也有一套 Humming 的实现（`fused_moe/experts/fused_humming_moe.py`），见[《MoE 层（上）：算什么、怎样分段、现有实现》](/moe-layer-operators.html)。
+Humming 还有一个不经过候选表的入口：`--quantization humming` 是一个独立的量化方法（`vllm/model_executor/layers/quantization/humming.py` 的 `HummingConfig` 与 `HummingLinearMethod`），`HummingLinearMethod.apply` 直接调 `humming_forward`，不经过候选表，也就不和 Marlin、Machete 竞争。MoE 层也有一套 Humming 的实现（`fused_moe/experts/fused_humming_moe.py`），见[《MoE 层（上）：算什么、怎样分段、现有实现》](/moe-layer-operators-computation-and-implementations.html)。
 
 ## 五、什么时候选哪种
 
@@ -2075,7 +2075,7 @@ torch.testing.assert_close(marlin_q_w_1, marlin_q_w_2)
 **说明**：
 
 - Machete 的 `atol` 随 $$\sqrt{K}$$ 增长：测试里的注释说，累加的维度越大，舍入误差越多；有 zero point 时再放宽，因为 Machete 先乘 scale 再减 zero point（第四章第 3 节），在 0 附近会多出噪声；
-- 这些容忍度比 RMSNorm 那类算子（[《无状态小算子——RMSNorm、激活与 RoPE》](/operator-from-requirement-to-delivery.html)）宽得多。原因是 fp16 / bf16 下几千项的累加本身误差就不小，kernel 和参考的累加顺序又不同。**容忍度宽意味着它查不出小错**，所以重排要单独用逐元素相等来测；
+- 这些容忍度比 RMSNorm 那类算子（[《无状态小算子——RMSNorm、激活与 RoPE》](/stateless-operators-rmsnorm-activation-and-rope.html)）宽得多。原因是 fp16 / bf16 下几千项的累加本身误差就不小，kernel 和参考的累加顺序又不同。**容忍度宽意味着它查不出小错**，所以重排要单独用逐元素相等来测；
 - `test_marlin_tile_padding.py` 专门测补零：各格式各有一个 `…_padded_round_trip` 用例，对不对齐的形状把补零、重排、矩阵乘、切掉多余列整条路走一遍。
 
 ### 3. 确认选中了谁

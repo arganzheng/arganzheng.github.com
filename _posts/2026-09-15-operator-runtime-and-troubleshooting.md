@@ -23,7 +23,7 @@ hidden_states = self.input_layernorm(hidden_states)
 
 这一篇放在各类算子之后读。无状态小算子、低比特线性层、LoRA、attention 后端、线性注意力与 SSM、MoE 层、通信、采样、融合优化器与 FP8 训练算子各自怎么实现、怎么接入，前面各篇已经讲过；本文讲的确认办法（启动日志、层对象上的属性、profiler 里实际启动的 kernel）对其中每一类都适用，[第八章第 1 节](#1-各类算子怎样确认实际跑的是哪个实现)把它们汇成一张表。几套选择机制放在一起的比较在后面的[《多实现的选择与回退》](/multiple-implementations-selection-and-fallback.html)，读本文不需要先读它。
 
-读本文要用到[《无状态小算子——RMSNorm、激活与 RoPE》](/operator-from-requirement-to-delivery.html)里的三个名字：
+读本文要用到[《无状态小算子——RMSNorm、激活与 RoPE》](/stateless-operators-rmsnorm-activation-and-rope.html)里的三个名字：
 
 - **`CustomOp`**：`RMSNorm` 这类层的基类。一个子类给每个平台写一个 `forward_*` 方法，构造时按配置和平台选一个存起来；
 - **provider**：vLLM IR 对「一个实现」的叫法，日志里用的也是这个词。`rms_norm` 有 `native`（参考实现，一串 PyTorch 原语）、`vllm_c`（手写 CUDA kernel）、`oink`、`aiter` 四个；
@@ -104,7 +104,7 @@ Table: 本文的章节安排
 
 ## 二、一次调用的全过程
 
-`RMSNorm` 的源码、`CustomOp` 的入口、PyTorch 的 Dispatcher 和 vLLM IR 的思想，[《无状态小算子——RMSNorm、激活与 RoPE》](/operator-from-requirement-to-delivery.html#七接进-vllmcustomop-与分发)逐层讲过。这一章只把 `self.input_layernorm(hidden_states)` 落到 kernel 之前经过的对象按顺序列出来，每个对象在排障时怎样用，留给后面各章。追的是第一层入口这一次不带残差的调用：输入一个 `[4, 4096]` 的 bf16 张量，输出一个同样形状的张量。其余 64 次调用带着残差，用的是另一个 IR 算子 `fused_add_rms_norm`，把「加残差」和归一化合成一次调用。
+`RMSNorm` 的源码、`CustomOp` 的入口、PyTorch 的 Dispatcher 和 vLLM IR 的思想，[《无状态小算子——RMSNorm、激活与 RoPE》](/stateless-operators-rmsnorm-activation-and-rope.html#七接进-vllmcustomop-与分发)逐层讲过。这一章只把 `self.input_layernorm(hidden_states)` 落到 kernel 之前经过的对象按顺序列出来，每个对象在排障时怎样用，留给后面各章。追的是第一层入口这一次不带残差的调用：输入一个 `[4, 4096]` 的 bf16 张量，输出一个同样形状的张量。其余 64 次调用带着残差，用的是另一个 IR 算子 `fused_add_rms_norm`，把「加残差」和归一化合成一次调用。
 
 ### 1. 两种运行方式与随之变化的默认值
 
@@ -161,7 +161,7 @@ flowchart TB
 
 - 两条路径从模型代码到 kernel 各经过六站（算上最上面的模型代码），名字不同，但都绕不开同一个 IR 算子：它的参考实现、登记在它名下的 provider、它的优先级表；
 - 不开编译时，选择发生在**每一次调用**里；开编译时，选择发生在**编译期**，运行时只剩下 Inductor 生成的 kernel；
-- 同一块 H100 上，两种运行方式默认跑的不是同一个 RMSNorm kernel：一个是手写的 CUDA kernel，一个是 Inductor 生成的 Triton kernel。开编译时默认选参考实现 `native`，是为了把它的一串 PyTorch 原语交给 Inductor，和前后的运算融成一个 kernel；手写的 `vllm_c` 对 Inductor 是黑盒，融合会在它两头断开（四种配置的完整比较在[《无状态小算子——RMSNorm、激活与 RoPE》](/operator-from-requirement-to-delivery.html#2-开编译参考实现能被融合)，代价在[第六章](#六不透明算子的代价)）；
+- 同一块 H100 上，两种运行方式默认跑的不是同一个 RMSNorm kernel：一个是手写的 CUDA kernel，一个是 Inductor 生成的 Triton kernel。开编译时默认选参考实现 `native`，是为了把它的一串 PyTorch 原语交给 Inductor，和前后的运算融成一个 kernel；手写的 `vllm_c` 对 Inductor 是黑盒，融合会在它两头断开（四种配置的完整比较在[《无状态小算子——RMSNorm、激活与 RoPE》](/stateless-operators-rmsnorm-activation-and-rope.html#2-开编译参考实现能被融合)，代价在[第六章](#六不透明算子的代价)）；
 - **走 `forward_native` 不等于跑 `native` 实现**。`CustomOp` 给 `forward_native` 的定位是「只用 PyTorch 写的版本」，但 `RMSNorm.forward_native` 里调用的是 `ir.ops.rms_norm`，一个 vLLM 的 IR 算子，由这一层再选具体实现。H100 上不开编译时，它选中的是手写的 CUDA kernel；
 - **torch wrap 只在开编译时打开**。打开时 `ir.ops.rms_norm` 调用的是注册在 PyTorch 里的算子 `torch.ops.vllm_ir.rms_norm`，Dynamo 把它当成一个整体，只用它的 Fake 实现推出输出的形状和类型，图里是一个完整的节点，`VllmIRLoweringPass` 才认得出、整个换掉；关闭时它只是一次 Python 函数调用，Dynamo 会追进函数体，图里找不到代表整个 `rms_norm` 的节点。不开编译时没有 Dynamo，绕道只是多走一次 PyTorch 的分发，所以那时默认关闭，`IrOp.__call__` 直接进 `IrOp._inner_call`；
 - 不开编译的六站里，只有最后两站在 C++ 和 GPU 上，前面全是 Python。PyTorch 的 Dispatcher 到 `torch.ops._C.rms_norm` 才第一次出现，按 CUDA 这个 DispatchKey 找到 `_C_stable_libtorch`（vLLM 编译出来的 C++/CUDA 扩展）里注册的函数；
@@ -224,10 +224,10 @@ Table: 不开编译时一次 rms_norm 调用上的四个选择点与确认办法
 
 - ①、② 写在模型层的代码里，改它们要改 `RMSNorm` 这个类；
 - ③ 由优先级表驱动，改它只要改配置，本章第 2 节讲。各条日志的出处和用法在[第八章第 2 节](#2-rmsnorm-这条路径上的定位手段)；
-- ④ 每个键上只有一个实现。同一块卡上有几个候选时，Dispatcher 排不了先后，这是 ③ 这类选择层存在的原因（[《无状态小算子——RMSNorm、激活与 RoPE》](/operator-from-requirement-to-delivery.html#3-rmsnorm-的几个方法各写了什么)的「CustomOp 不管的三件事」）；
+- ④ 每个键上只有一个实现。同一块卡上有几个候选时，Dispatcher 排不了先后，这是 ③ 这类选择层存在的原因（[《无状态小算子——RMSNorm、激活与 RoPE》](/stateless-operators-rmsnorm-activation-and-rope.html#3-rmsnorm-的几个方法各写了什么)的「CustomOp 不管的三件事」）；
 - ① 和 ③ 属于两套机制：`CustomOp` 管一个函数级的层，构造时按平台选定一个 `forward_*`；IR 算子管单个算子，按优先级表选。v0.35.0 里还有第三套 `PluggableLayer`，管线性层这类整层，不按平台分方法，只能在实例化时被外部插件整类替换。三套机制的对照在[《多实现的选择与回退》](/multiple-implementations-selection-and-fallback.html)。
 
-**① 的平台入口**：基类 `CustomOp` 在构造时由 `dispatch_forward` 选定实例的入口，存进 `_forward_method`，之后每次调用都走它。`dispatch_forward` 是一串按平台的 `if/elif`：这个算子未启用时选 `forward_native`，CUDA 上选 `forward_cuda`，源码和各平台的入口在[《无状态小算子——RMSNorm、激活与 RoPE》](/operator-from-requirement-to-delivery.html#2-customop-的机制注册构造时选方法调用)。
+**① 的平台入口**：基类 `CustomOp` 在构造时由 `dispatch_forward` 选定实例的入口，存进 `_forward_method`，之后每次调用都走它。`dispatch_forward` 是一串按平台的 `if/elif`：这个算子未启用时选 `forward_native`，CUDA 上选 `forward_cuda`，源码和各平台的入口在[《无状态小算子——RMSNorm、激活与 RoPE》](/stateless-operators-rmsnorm-activation-and-rope.html#2-customop-的机制注册构造时选方法调用)。
 
 「启用」由 `custom_ops` 决定。它是一个字符串列表：恰好一个打底值 `all` 或 `none`，再加若干 `+名字`、`-名字`，名字就是 `@CustomOp.register("rms_norm")` 登记的那个。一个 CustomOp 启用的条件是「打底为 `all` 或写了 `+名字`，并且没写 `-名字`」（`CustomOp.enabled`）。例如：
 
@@ -304,7 +304,7 @@ RMSNorm 什么状态都不绑，所以它的选择可以放在每次调用里、
 
 ### 1. 编译器对一个算子的两个要求
 
-同一个 RMSNorm 的实现，注册成 PyTorch 算子时可以挂在三种键上：别名键 `CompositeImplicitAutograd`、别名键 `CompositeExplicitAutograd`，或者后端键 `CUDA`（`_C::rms_norm` 就挂在这里）。编译经过两张图：Dynamo 记下的 FX 图，和 AOTAutograd 处理之后的图。三种挂法在第一张图里都是一个 `rms_norm` 节点，差别出在第二张：AOTAutograd 只拆有 `CompositeImplicitAutograd` 实现的那种，把函数体里的 `pow`、`mean`、`rsqrt`、`mul` 等原语逐个记成节点；另外两种没有可拆的函数体，各留一个节点。三种挂法的图、实验和 Dispatcher 的表，在[《无状态小算子——RMSNorm、激活与 RoPE》](/operator-from-requirement-to-delivery.html#3-dispatcher-与-dispatchkey按设备挂实现)。
+同一个 RMSNorm 的实现，注册成 PyTorch 算子时可以挂在三种键上：别名键 `CompositeImplicitAutograd`、别名键 `CompositeExplicitAutograd`，或者后端键 `CUDA`（`_C::rms_norm` 就挂在这里）。编译经过两张图：Dynamo 记下的 FX 图，和 AOTAutograd 处理之后的图。三种挂法在第一张图里都是一个 `rms_norm` 节点，差别出在第二张：AOTAutograd 只拆有 `CompositeImplicitAutograd` 实现的那种，把函数体里的 `pow`、`mean`、`rsqrt`、`mul` 等原语逐个记成节点；另外两种没有可拆的函数体，各留一个节点。三种挂法的图、实验和 Dispatcher 的表，在[《无状态小算子——RMSNorm、激活与 RoPE》](/stateless-operators-rmsnorm-activation-and-rope.html#3-dispatcher-与-dispatchkey按设备挂实现)。
 
 开编译时，编译器对一个算子有两个相反的要求，三种挂法各满足一部分：
 
@@ -352,7 +352,7 @@ Table: VllmIRLoweringPass 的三条日志（vLLM v0.35.0）
 
 Dynamo 追踪模型时，张量都是 Fake 张量：只有形状、数据类型、设备和步长，没有数据。遇到 `torch.ops.vllm_ir.rms_norm` 这个节点，Dynamo 调用它注册的 Fake 实现，拿到一个同样是 Fake 的输出，继续往下追。
 
-Fake 张量和 Fake 实现的写法在[《无状态小算子——RMSNorm、激活与 RoPE》](/operator-from-requirement-to-delivery.html)讲过。编译期调用这个 Fake 实现的有两处：Dynamo 追踪时一次，AOTAutograd 再追踪一遍时又一次。lowering pass 不调用它，直接读节点上存好的输出 Fake 张量 `meta["val"]`。
+Fake 张量和 Fake 实现的写法在[《无状态小算子——RMSNorm、激活与 RoPE》](/stateless-operators-rmsnorm-activation-and-rope.html)讲过。编译期调用这个 Fake 实现的有两处：Dynamo 追踪时一次，AOTAutograd 再追踪一遍时又一次。lowering pass 不调用它，直接读节点上存好的输出 Fake 张量 `meta["val"]`。
 
 Fake 实现带来两条排障时要记住的结论：
 
@@ -555,7 +555,7 @@ Table: vllm/compilation/passes/fusion/ 下的 18 个 pass 类（v0.35.0）
   2. **一边是通信**：all-reduce 是 NCCL 或 FlashInfer 的集合通信，Inductor 不会把它和 RMSNorm 合成一个 kernel，`AllReduceFusionPass` 换成 FlashInfer 的 all-reduce + RMSNorm 融合算子；
   3. **一边是引擎私有的状态**：KV cache 的写入是 vLLM 的分页布局，只有 vLLM 自己知道怎样把 RoPE 和写入合在一起。
 - 表里用到的名字：
-  - **all-reduce**：张量并行时每张卡只算一部分，`o_proj` 和 `down_proj` 之后要把各卡的部分和加起来，这次集合通信叫 all-reduce。所以 all-reduce 后面紧跟的就是加残差和 RMSNorm，`AllReduceFusionPass` 把三者换成 FlashInfer（一个推理用的 GPU kernel 库）的一个融合算子，[《通信算子——all-reduce 及其与计算的重叠》](/communication-operators-all-reduce.html#六开编译时-all-reduce-与-rmsnorm-融成一个-kernel)有一章专门讲；
+  - **all-reduce**：张量并行时每张卡只算一部分，`o_proj` 和 `down_proj` 之后要把各卡的部分和加起来，这次集合通信叫 all-reduce。所以 all-reduce 后面紧跟的就是加残差和 RMSNorm，`AllReduceFusionPass` 把三者换成 FlashInfer（一个推理用的 GPU kernel 库）的一个融合算子，[《通信算子——all-reduce 及其与计算的重叠》](/communication-operators-all-reduce-and-overlap.html#六开编译时-all-reduce-与-rmsnorm-融成一个-kernel)有一章专门讲；
   - **RoPE 与 KV cache**：RoPE（Rotary Position Embedding，旋转位置编码）按 token 的位置旋转 q、k 向量；KV cache 是已经算过的 token 的 k、v，存在显存里供后面的 token 做 attention，vLLM 把它切成固定大小的块分页存放。QK-Norm 是 Qwen3 等模型在 RoPE 之前对 q、k 各做一次 RMSNorm；
   - **平台名**：ROCm 是 AMD GPU 的软件栈，AITER 是 AMD 给 ROCm 写的推理算子库；XPU 指 Intel GPU。MLA（Multi-head Latent Attention）是 DeepSeek 系模型的 attention 结构，有自己的一组 pass。
 
@@ -625,14 +625,14 @@ Table: 几种部署在 O2 默认配置下打开的融合 pass（vLLM v0.35.0，C
 **说明**：
 
 - 本文的场景在第三行：量化是静态 per-tensor，`quant_fp8` 默认关着，RMSNorm 和量化都是原语，交给 Inductor 融。[《算子的实现路线》](/operator-implementation-routes.html#6-直接手写在-kernel-里把三步做完)里的那个手写融合 kernel 在默认部署里用不上；
-- 第四行的「自动加」来自 `VllmConfig.__post_init__`：量化配置带块状权重时调用 `enable_custom_op_by_default("quant_fp8")`，[《无状态小算子——RMSNorm、激活与 RoPE》](/operator-from-requirement-to-delivery.html#3-例外单点快得多时打开-customop-再用融合-pass-补回来)讲它为什么这样做；
+- 第四行的「自动加」来自 `VllmConfig.__post_init__`：量化配置带块状权重时调用 `enable_custom_op_by_default("quant_fp8")`，[《无状态小算子——RMSNorm、激活与 RoPE》](/stateless-operators-rmsnorm-activation-and-rope.html#3-例外单点快得多时打开-customop-再用融合-pass-补回来)讲它为什么这样做；
 - 第五行：NVFP4 的激活量化只有手写版本，`enable_act_fusion` 对 NVFP4 模型总是返回真。
 
 按这些规则，H100 上用默认配置跑一个 bf16 的 Llama：单卡时 18 个融合 pass 一个都不开，归一化和激活的融合全部由 Inductor 完成；两卡张量并行时只多开 `AllReduceFusionPass`。**vLLM 的融合 pass 补的是 Inductor 的空缺，不是替代 Inductor。**
 
 ### 5. 写进模型代码的融合
 
-前四节的融合都发生在编译器里：Inductor 自己融原语，或者融合 pass 在图上换子图。v0.35.0 里还有第三种做法：**在模型代码里直接调融合 kernel**。`LlamaMLP.forward` 里的激活写成 `x = maybe_fused_act_quant(self.act_fn, x, self.down_proj)`，这个函数（`vllm/model_executor/layers/fusion/fused_act_quant.py`）问下游的线性层能不能直接接收量化好的输入：能，就调「激活 + 量化」的融合 kernel；不能，就照常调 `self.act_fn(x)`。机制、目录下的五个文件和上游把融合挪进模型代码的理由，在[《无状态小算子——RMSNorm、激活与 RoPE》](/operator-from-requirement-to-delivery.html#4-融合交给编译器还是写进模型代码)的「融合交给编译器，还是写进模型代码」一节。它对运行和排障的影响有三条：
+前四节的融合都发生在编译器里：Inductor 自己融原语，或者融合 pass 在图上换子图。v0.35.0 里还有第三种做法：**在模型代码里直接调融合 kernel**。`LlamaMLP.forward` 里的激活写成 `x = maybe_fused_act_quant(self.act_fn, x, self.down_proj)`，这个函数（`vllm/model_executor/layers/fusion/fused_act_quant.py`）问下游的线性层能不能直接接收量化好的输入：能，就调「激活 + 量化」的融合 kernel；不能，就照常调 `self.act_fn(x)`。机制、目录下的五个文件和上游把融合挪进模型代码的理由，在[《无状态小算子——RMSNorm、激活与 RoPE》](/stateless-operators-rmsnorm-activation-and-rope.html#4-融合交给编译器还是写进模型代码)的「融合交给编译器，还是写进模型代码」一节。它对运行和排障的影响有三条：
 
 1. **这种融合不看编译开关**。它是模型代码里的一次普通调用，`--enforce-eager` 时照样发生。[第二章第 1 节](#1-两种运行方式与随之变化的默认值)那五个随编译开关变化的默认值管不到它；
 2. **融合了的地方，融合 pass 不再处理**。`fused_act_quant.py` 的文件说明把它叫作 `ActivationQuantFusionPass` 的手写对应物：这里融合了，激活和量化在图里从一开始就是一个不透明的调用，pass 找不到可匹配的两个节点，Inductor 也看不进去。排查「`ActivationQuantFusionPass` 为什么一处都没匹配上」时，先看这一处是不是已经在模型代码里融合了；
@@ -654,7 +654,7 @@ Table: 几种部署在 O2 默认配置下打开的融合 pass（vLLM v0.35.0，C
 
 `torch.ops._C.fused_add_rms_norm` 这样的自定义算子，Inductor 不知道它的内部，在 Inductor 内部的循环级 IR（不是 vLLM 的 IR 算子）里把它表示成 `FallbackKernel`（「表示 Inductor 不直接支持的算子」），调度时是一个 `ExternKernelSchedulerNode`（[《编译执行与图优化》「融合决策」](/pytorch-compilation-and-graph-optimization.html#3-融合决策)）。
 
-本章用第五章那三步（加残差、RMSNorm、静态 FP8 量化）举例，沿用[《无状态小算子——RMSNorm、激活与 RoPE》](/operator-from-requirement-to-delivery.html#2-开编译参考实现能被融合)给它们的四种配置编号：
+本章用第五章那三步（加残差、RMSNorm、静态 FP8 量化）举例，沿用[《无状态小算子——RMSNorm、激活与 RoPE》](/stateless-operators-rmsnorm-activation-and-rope.html#2-开编译参考实现能被融合)给它们的四种配置编号：
 
 | 编号 | 配置 | 这三步变成什么 |
 |---|---|---|
@@ -845,7 +845,7 @@ flowchart TB
 
 - **LoRA**：编号表张量按 `max_num_batched_tokens` 和 `max_loras + 1` 预先分配，每步只往里 `copy_`，地址不变；「这一步有没有 LoRA」存成 CPU 上的单元素张量，到 `lora_shrink` / `lora_expand` 内部才 `.item()`（[《LoRA》的「与 CUDA Graph、编译的关系」](/lora-operators.html#5-与-cuda-graph编译的关系)）；
 - **线性注意力与 SSM**：`state_indices_tensor_d`、`num_accepted_tokens` 在 builder 的 `__init__` 里按最大 batch 预分配；补齐出来的请求的槽位号填 `NULL_BLOCK_ID`，kernel 见到它直接返回，不会改写任何真实请求的递推状态（[《线性注意力与 SSM》的「CUDA Graph：只有纯 decode 能整图重放」](/linear-attention-and-ssm-operators.html#7-cuda-graph只有纯-decode-能整图重放)）；
-- **序列并行的 all-gather 与 GEMM 重叠**：`can_sp_all_gather_matmul` 里有一条 `not torch.cuda.is_current_stream_capturing()`，捕获时直接答「否」，被捕获成图的 batch 一律走不融合的 all-gather；`GemmRsAr.should_run` 只看 token 数，捕获时照常执行，答案随图录下（[《通信算子——all-reduce 及其与计算的重叠》的「序列并行由模型自己写」](/communication-operators-all-reduce.html#3-vllm-v0350序列并行由模型自己写)）。
+- **序列并行的 all-gather 与 GEMM 重叠**：`can_sp_all_gather_matmul` 里有一条 `not torch.cuda.is_current_stream_capturing()`，捕获时直接答「否」，被捕获成图的 batch 一律走不融合的 all-gather；`GemmRsAr.should_run` 只看 token 数，捕获时照常执行，答案随图录下（[《通信算子——all-reduce 及其与计算的重叠》的「序列并行由模型自己写」](/communication-operators-all-reduce-and-overlap.html#3-vllm-v0350序列并行由模型自己写)）。
 
 预热和捕获都在服务开始接请求之前做完，所以 JIT 类技术栈的代价算在启动时间上。回放时 CPU 只做两件事：把这一步的输入拷进捕获时用的那组缓冲区，调用一次回放；图里录下的 grid 大小、显存地址都不变，这就是条件 2 要求启动参数固定的原因。
 
@@ -865,8 +865,8 @@ flowchart TB
 | attention 后端 | `Using <布局名> KV cache layout.` | `Using <后端名> attention backend out of potential backends: […].`<br/>`Some attention backends are not valid for … Reasons: {…}.` | 打印模型，`Attention` 层那一行里有 `backend=<实现类名>` | [《attention 后端与 KV cache》「确认运行时选中了谁」](/attention-backends-and-kv-cache-operators.html#4-确认运行时选中了谁) |
 | 线性注意力与 SSM | `Using <名字> GDN prefill kernel (requested=<要的>, head_k_dim=<维度>).`<br/>`Using <名字> Mamba SSU backend.`<br/>开投机解码而融合 CUDA kernel 不能用时：`Falling back to the Triton GDN spec decode path: …`<br/>混合模型的页对齐：`Setting attention block size to … tokens …`、`Padding mamba page size by …` | — | 后端由层类型决定，不用查<br/>decode 用哪个 kernel 每步按 batch 的组成走，不记录：对照这一步是纯 decode、混合还是带草稿 token | [《线性注意力与 SSM：带定长递推状态的算子》「确认选中了哪个 kernel」](/linear-attention-and-ssm-operators.html#3-确认选中了哪个-kernel) |
 | MoE 层 | `Using <prepare/finalize 类名>`<br/>`Using configuration from <路径> for MoE layer.`<br/>或告警 `Using default MoE config. Performance might be sub-optimal!` | `Using <后端名> … MoE backend out of potential backends: […].`<br/>`… MoE backend '<后端名>' does not support the deployment configuration since …` | 读每层的 `quant_method.moe_kernel.fused_experts` 和 `prepare_finalize` 的类型 | [《MoE 层（下）：选择、调参与接入》「确认选中了谁」](/moe-layer-operators-selection-and-integration.html#4-确认选中了谁) |
-| all-reduce | `Using […] all-reduce backends (in dispatch order) for group '…' out of potential backends: […].`：这个组可用的候选，按判断顺序 | 无 | 没有记录某一次调用走了谁；拿当时的消息大小对照判断链，或看 profiler | [《通信算子——all-reduce 及其与计算的重叠》「确认选中了谁」](/communication-operators-all-reduce.html#3-确认选中了谁) |
-| 通信与 GEMM 的重叠 | `GEMM-RS is enabled.`<br/>或告警 `GEMM-RS is disabled because …`<br/>某些层不能用时告警 `Some projections are incompatible with GEMM-RS/AR; using the unfused path instead.` | — | 某一次调用走没走融合 kernel 不记录：拿 `should_run` 的 128 和模型自己的门槛对当时的 token 数<br/>被捕获成图的 batch 一律不走 `sp_all_gather_matmul` | [《通信算子——all-reduce 及其与计算的重叠》「确认选中了谁」](/communication-operators-all-reduce.html#3-确认选中了谁) |
+| all-reduce | `Using […] all-reduce backends (in dispatch order) for group '…' out of potential backends: […].`：这个组可用的候选，按判断顺序 | 无 | 没有记录某一次调用走了谁；拿当时的消息大小对照判断链，或看 profiler | [《通信算子——all-reduce 及其与计算的重叠》「确认选中了谁」](/communication-operators-all-reduce-and-overlap.html#3-确认选中了谁) |
+| 通信与 GEMM 的重叠 | `GEMM-RS is enabled.`<br/>或告警 `GEMM-RS is disabled because …`<br/>某些层不能用时告警 `Some projections are incompatible with GEMM-RS/AR; using the unfused path instead.` | — | 某一次调用走没走融合 kernel 不记录：拿 `should_run` 的 128 和模型自己的门槛对当时的 token 数<br/>被捕获成图的 batch 一律不走 `sp_all_gather_matmul` | [《通信算子——all-reduce 及其与计算的重叠》「确认选中了谁」](/communication-operators-all-reduce-and-overlap.html#3-确认选中了谁) |
 | 采样 | `Using FlashInfer for top-p & top-k sampling.`<br/>或告警 `FlashInfer top-p/top-k sampling unavailable: …; falling back.` | 无 | 某一步走没走融合采样，看这一批请求有没有触发排除条件<br/>开投机解码时，这一步走没走 `RejectionSampler`，看这一批有没有草稿 token；验证方法看启动参数 `rejection_sample_method`<br/>结构化输出的 bitmask 和 logits processor 不改变选择，只有要返回处理后的 logprobs 时走分步 | [《采样算子——每步按请求选实现》「确认选中了谁」](/sampling-operators.html#3-确认选中了谁) |
 | 融合 pass（开编译时） | 无 | `fusion pass matches: {…}`：每个 pass 匹配了多少处<br/>各 pass 自己的 `Replaced N patterns` | 设 `-cc.debug_dump_path=<目录>`，看每个 pass 前后的图 | [第五章第 6 节](#6-确认融合有没有生效) |
 | 融合优化器（PyTorch、Megatron-LM） | — | — | 读优化器对象：PyTorch 看 `param_groups` 里的 `fused`、`foreach`（都是 `None` 时每次 `step` 才定）<br/>profiler 的 `Optimizer.step#…` 区间里是不是融合算子<br/>Megatron-LM 看 `USING_PYTORCH_OPTIMIZER` 和优化器对象的类型 | [《融合优化器》「测试与验收」](/fused-optimizer-operators.html#3-测试与验收) |
@@ -952,7 +952,7 @@ Table: 进程起不来时的四种报错（vLLM v0.35.0）
 
 - 装表断言针对的是**已知算子下面的未知 provider**。拼错的如果是算子字段（如 `--ir-op-priority.rms_nrom=...`），会更早在解析配置时失败；
 - 别的算子在启动阶段也有自己的报错，读法相同，先看是哪一步抛的：线性层所有候选都不能用时的 `ValueError` 里列着每个候选被拒的理由（[《低比特线性层》「全都选不到时」](/low-bit-linear-layer-operators.html#5-全都选不到时)），attention 是 `No valid attention backend found for …`（[《attention 后端与 KV cache》「选不到与指定错时的报错」](/attention-backends-and-kv-cache-operators.html#4-选不到与指定错时的报错)），MoE 见[《MoE 层（下）：选择、调参与接入》「选不到时」](/moe-layer-operators-selection-and-integration.html#7-选不到时)；
-- `.so` 怎样构建、怎样和 PyTorch 的 ABI 对齐，在[《无状态小算子——RMSNorm、激活与 RoPE》](/operator-from-requirement-to-delivery.html#6-交付sowheel-与-stable-abi)的交付一节。
+- `.so` 怎样构建、怎样和 PyTorch 的 ABI 对齐，在[《无状态小算子——RMSNorm、激活与 RoPE》](/stateless-operators-rmsnorm-activation-and-rope.html#6-交付sowheel-与-stable-abi)的交付一节。
 
 ### 4. 症状二：选错实现或悄悄回退
 
@@ -962,7 +962,7 @@ Table: 进程起不来时的四种报错（vLLM v0.35.0）
 - **被 `native` 截断**：部署者把表写成 `oink,native`，平台默认的 `vllm_c` 被追加在 `native` 后面，装表时截掉。想保留平台默认的回退顺序，就不要自己写 `native`；
 - **provider 不接这组参数**：例如模型的 `weight` 和输入不是同一种数据类型，`vllm_c` 不接，每次调用都回退到 `native`。要么改 provider 让它支持这组参数，要么接受回退；
 - **没有 `Skipping provider` 日志，不等于选中了它**：排在前面的候选可能已经接下了调用。确认实际执行路径，要看新编译的 `Selected implementations`、同一输入的候选隔离实验，或者 trace；
-- **开编译时默认就是 `native`**：CUDA 平台开编译时的默认表是 `["native"]`，`vllm_c` 不在表里。这不是回退，是有意的默认值，原因在[《无状态小算子——RMSNorm、激活与 RoPE》](/operator-from-requirement-to-delivery.html#五什么时候选哪种实现)；
+- **开编译时默认就是 `native`**：CUDA 平台开编译时的默认表是 `["native"]`，`vllm_c` 不在表里。这不是回退，是有意的默认值，原因在[《无状态小算子——RMSNorm、激活与 RoPE》](/stateless-operators-rmsnorm-activation-and-rope.html#五什么时候选哪种实现)；
 - **`custom_ops` 里的名字没有生效**：写了 `+某个名字` 但模型里没有这个 CustomOp，或者名字拼错，不报错，只有一条告警 `Op '…' … has no effect`。debug 日志的 `enabled custom ops: …` 里看不到它；
 - **以为开了编译，其实没开**：模型架构在默认不编译的那批里（启动日志有 `Auto-enabling VLLM_USE_BREAKABLE_CUDAGRAPH=1`），或者设了 `VLLM_BATCH_INVARIANT=1` 被自动关掉编译。这时 `custom_ops` 是 `all`、优先级表是 `vllm_c, native`，融合 pass 一个都不跑；
 - 装表之后才登记的 provider 不会自动进表，vLLM 会打一条告警 `registering new impl … while priority is set`。看到它，说明登记 provider 的模块导入得太晚。
@@ -973,7 +973,7 @@ Table: 进程起不来时的四种报错（vLLM v0.35.0）
 
 先分清「对不上」是哪一种：
 
-1. **差在容忍度之内**：换了 provider，或者开关了编译，同一个输入的输出差一两个最低位。这是舍入顺序不同，按契约算对：bf16 在 1.86 附近允许上下各 3 格，[《无状态小算子——RMSNorm、激活与 RoPE》](/operator-from-requirement-to-delivery.html#4-什么样的输出算对atol-与-rtol)里手算的那一行（`x = [1, 2, 3, 4]` 的第三个元素，`native` 得 1.859375，`vllm_c` 得 1.8671875）只差 1 格，不用修。要求逐位可复现时，应该固定 provider 和运行方式，而不是去改 kernel；
+1. **差在容忍度之内**：换了 provider，或者开关了编译，同一个输入的输出差一两个最低位。这是舍入顺序不同，按契约算对：bf16 在 1.86 附近允许上下各 3 格，[《无状态小算子——RMSNorm、激活与 RoPE》](/stateless-operators-rmsnorm-activation-and-rope.html#4-什么样的输出算对atol-与-rtol)里手算的那一行（`x = [1, 2, 3, 4]` 的第三个元素，`native` 得 1.859375，`vllm_c` 得 1.8671875）只差 1 格，不用修。要求逐位可复现时，应该固定 provider 和运行方式，而不是去改 kernel；
 2. **差超出容忍度**：某个实现算错了，或者选中的实现和以为的不一样。
 
 第二种按下面的顺序缩小范围：
@@ -981,7 +981,7 @@ Table: 进程起不来时的四种报错（vLLM v0.35.0）
 1. 用第 1、2 节的办法确认实际跑的是哪个实现；
 2. 用同一输入把优先级改成 `native` 重跑。恢复只说明问题与原路径有关；离线把原 provider 和参考实现用**同一份输入**比一次，区分 kernel 算错和调用方、融合路径出错；
 3. 固定输入和优先级，先用 `-cc.cudagraph_mode=none` 单关 CUDA Graph，再加 `--enforce-eager` 比一次。前一步就恢复，先查捕获和回放；只有后一步恢复，再查融合、lowering 或编译缓存；
-4. 找到最小复现输入后，照 `tests/kernels/ir/test_layernorm.py` 里 `test_impls` 的比对方式加一条用例（[《无状态小算子——RMSNorm、激活与 RoPE》](/operator-from-requirement-to-delivery.html#2-每个实现和参考实现做的四项比对)）；现有矩阵的形状和数据类型可以当对照，但未必覆盖出错的输入。
+4. 找到最小复现输入后，照 `tests/kernels/ir/test_layernorm.py` 里 `test_impls` 的比对方式加一条用例（[《无状态小算子——RMSNorm、激活与 RoPE》](/stateless-operators-rmsnorm-activation-and-rope.html#2-每个实现和参考实现做的四项比对)）；现有矩阵的形状和数据类型可以当对照，但未必覆盖出错的输入。
 
 | 定位结果 | 修在哪一层 |
 |---|---|

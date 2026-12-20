@@ -306,7 +306,7 @@ Table: 锚点表的八格在各部分加上的层
 
 ### 2. RMSNorm 线：一个算子贯穿全系列
 
-RMSNorm 的契约、登记在它名下的几个实现和开编译时默认走参考实现的原因，在《算子开发》的[《无状态小算子——RMSNorm、激活与 RoPE》](/operator-from-requirement-to-delivery.html)与[《算子的实现路线》](/operator-implementation-routes.html)里。下表从本系列的《推理侧算子》开始。
+RMSNorm 的契约、登记在它名下的几个实现和开编译时默认走参考实现的原因，在《算子开发》的[《无状态小算子——RMSNorm、激活与 RoPE》](/stateless-operators-rmsnorm-activation-and-rope.html)与[《算子的实现路线》](/operator-implementation-routes.html)里。下表从本系列的《推理侧算子》开始。
 
 | 篇 | 这一篇看 RMSNorm 的哪一面 | 必记 |
 |---|---|---|
@@ -330,7 +330,7 @@ Table: RMSNorm 在各篇里看到的那一面
 | 决定 | 《算子开发》：提出问题 | 第一部分：具体算子 | 第二部分：判据 | 第三部分：在生态上是否成立 |
 |---|---|---|---|---|
 | 拆多细 | 不透明算子挡住融合（[《算子的实现路线》](/operator-implementation-routes.html)）<br/>原语与复合算子为主，整层只在 MoE（[《多实现的选择与回退》](/multiple-implementations-selection-and-fallback.html)） | `silu_and_mul` 与 `SwiGLUFunction` 两种粒度 | MoE 这个整层算子分两处放：框架留在引擎，专家 GEMM 进领域库（[《算子的放置判据》](/operator-placement-criteria.html)） | 选择层没分出来，新卡就得改模型代码；torchtitan 沉到 `nn.RMSNorm` 时契约不变 |
-| 放哪层 | provider 可以来自引擎之外（[《无状态小算子——RMSNorm、激活与 RoPE》](/operator-from-requirement-to-delivery.html)） | 推理五处来源，训练两种分层 | 四层 + 六条判据，状态耦合优先（[《算子库的分层与归属》](/operator-library-layering-and-ownership.html)、[《算子的放置判据》](/operator-placement-criteria.html)） | 下沉三步、拿回四种程度；ROCm 的领域库层由厂商提供 |
+| 放哪层 | provider 可以来自引擎之外（[《无状态小算子——RMSNorm、激活与 RoPE》](/stateless-operators-rmsnorm-activation-and-rope.html)） | 推理五处来源，训练两种分层 | 四层 + 六条判据，状态耦合优先（[《算子库的分层与归属》](/operator-library-layering-and-ownership.html)、[《算子的放置判据》](/operator-placement-criteria.html)） | 下沉三步、拿回四种程度；ROCm 的领域库层由厂商提供 |
 | 谁先谁后 | 优先级表 `["vllm_c", "native"]` 与 `["native"]`<br/>好的选择层四个条件（[《多实现的选择与回退》](/multiple-implementations-selection-and-fallback.html)） | attention 后端按 GPU 选，优化器三级回退 | 四种选择策略（[《调优配置与性能回归》](/tuning-configs-and-performance-regression.html)） | 默认顺序由平台对象给出，部署者可覆盖<br/>什么时候选由绑的东西决定，不统一；怎么选的接口形状该统一，这一条是主张（[《一个理想的算子选择层》](/an-ideal-operator-selection-layer.html)） |
 | 承诺到哪一级一致性 | 容忍度表 | RMSNorm 舍入一次对两次；确定性与批不变是两种问题 | 一致性四级（[《数值契约与训推一致》](/numerical-contracts-and-train-inference-consistency.html)）；承诺签在契约层；正确性由 CI 签字、性能靠人 | 跨引擎各钉各的版本、各自回滚；主仓库对插件的承诺只到接口 |
 
@@ -340,7 +340,7 @@ Table: 四个决定从《算子开发》到本系列三部分各走的一步
 
 ### 4. 概念表
 
-契约、参考实现、容忍度、不透明算子、选择层四条件这些词由《算子开发》的[《无状态小算子——RMSNorm、激活与 RoPE》](/operator-from-requirement-to-delivery.html)、[《算子的运行与排障》](/operator-runtime-and-troubleshooting.html)和[《多实现的选择与回退》](/multiple-implementations-selection-and-fallback.html)定义。provider、优先级表、`supported` / `supports_args` 是 v0.28.0 里 vLLM IR 的用语。下表只列它们在本系列里再次用到的地方，以及本系列自己的概念。
+契约、参考实现、容忍度、不透明算子、选择层四条件这些词由《算子开发》的[《无状态小算子——RMSNorm、激活与 RoPE》](/stateless-operators-rmsnorm-activation-and-rope.html)、[《算子的运行与排障》](/operator-runtime-and-troubleshooting.html)和[《多实现的选择与回退》](/multiple-implementations-selection-and-fallback.html)定义。provider、优先级表、`supported` / `supports_args` 是 v0.28.0 里 vLLM IR 的用语。下表只列它们在本系列里再次用到的地方，以及本系列自己的概念。
 
 | 概念 | 一句话 | 详见 |
 |---|---|---|

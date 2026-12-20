@@ -1018,7 +1018,7 @@ mylib::fused_my_adamw_(Tensor(a!)[] params, Tensor[] grads, Tensor(b!)[] exp_avg
 - 不配合 `GradScaler` 时梯度只读，不标 `!`。要配合，就照 `_fused_adamw_` 加上 `grad_scale`、`found_inf` 两个可选张量，并把梯度标成 `!`；
 - 步数只读。加 1 留给 Python 端，kernel 只取它的值。
 
-不想改 PyTorch 源码时，用 `torch.library.custom_op` 在 Python 里登记，schema 由类型标注和 `mutates_args` 推出来。v2.14.0 的 `torch/_library/infer_schema.py` 把 `Sequence[Tensor]`、`list[Tensor]` 映射成 `Tensor[]`，对列在 `mutates_args` 里的参数在 `Tensor` 后面加上 `(a<序号>!)`，所以列表参数也能标成原地修改。算子登记的完整步骤见[《无状态小算子——RMSNorm、激活与 RoPE》](/operator-from-requirement-to-delivery.html)。
+不想改 PyTorch 源码时，用 `torch.library.custom_op` 在 Python 里登记，schema 由类型标注和 `mutates_args` 推出来。v2.14.0 的 `torch/_library/infer_schema.py` 把 `Sequence[Tensor]`、`list[Tensor]` 映射成 `Tensor[]`，对列在 `mutates_args` 里的参数在 `Tensor` 后面加上 `(a<序号>!)`，所以列表参数也能标成原地修改。算子登记的完整步骤见[《无状态小算子——RMSNorm、激活与 RoPE》](/stateless-operators-rmsnorm-activation-and-rope.html)。
 
 ### 2. 在 Optimizer 子类的 step 里调它
 

@@ -10,7 +10,7 @@ updated: 2026-12-19
 
 > **更新 @2026-12-20**：第五章 Triton kernel 的运行输出取自 Triton 3.9.0 的解释器（kernel 按 3.8.0 写，3.9.0 晚于本文日期）。
 
-[《无状态小算子——RMSNorm、激活与 RoPE》](/operator-from-requirement-to-delivery.html)手写的 RMSNorm 只有前向：给一行 `x` 和一个 `weight`，算出一行 `y`，推理到此结束。训练时同一个算子还要参加[反向传播](# "tip: backpropagation：从损失出发，按链式法则把梯度一层层往回传，得到每个参数的梯度，优化器再用梯度更新参数。")：损失对 `y` 的梯度传回来，它要算出损失对 `x` 和 `weight` 的梯度。这一篇把那个只有前向的 RMSNorm 改成能训练的算子，沿用同一组数：`x = [1, 2, 3, 4]`，`weight = [1, 0.5, 1.7, 1]`，`eps = 1e-5`。
+[《无状态小算子——RMSNorm、激活与 RoPE》](/stateless-operators-rmsnorm-activation-and-rope.html)手写的 RMSNorm 只有前向：给一行 `x` 和一个 `weight`，算出一行 `y`，推理到此结束。训练时同一个算子还要参加[反向传播](# "tip: backpropagation：从损失出发，按链式法则把梯度一层层往回传，得到每个参数的梯度，优化器再用梯度更新参数。")：损失对 `y` 的梯度传回来，它要算出损失对 `x` 和 `weight` 的梯度。这一篇把那个只有前向的 RMSNorm 改成能训练的算子，沿用同一组数：`x = [1, 2, 3, 4]`，`weight = [1, 0.5, 1.7, 1]`，`eps = 1e-5`。
 
 源码引用的版本：PyTorch v2.14.0、Megatron-LM core_v0.18.0、[Transformer Engine](# "tip: NVIDIA 的 Transformer 训练算子库，简称 TE：融合的归一化与线性层、attention、FP8 训练配方。Megatron-LM 默认用它做底层算子。") v2.18、torchtitan v0.3.0。本文的核心问题是：
 
@@ -771,7 +771,7 @@ flowchart TB
 
 **例子 2：给模型换一个激活**，比如把 SwiGLU 换成 `torch.square(F.relu(x))`。能用原语拼（第一问「能」）。按 `derivatives.yaml`，`relu` 的规则是 `threshold_backward(grad, result, 0)`，用的是输出；`square` 落到 `pow`，用的是输入。`relu` 的输出就是 `pow` 的输入，是同一个张量，只存一份（第二问「不成问题」）。结论是什么都不写。
 
-**例子 3：把[《无状态小算子——RMSNorm、激活与 RoPE》](/operator-from-requirement-to-delivery.html)里手写的 CUDA RMSNorm kernel 用到训练里**。前向是外部 kernel（第一问「不能」）；它已经是一个登记过的算子，训练框架开编译时要认得它（第四问「需要」）。结论是 `custom_op` 加 `register_autograd`。但那个算子把结果写进调用者传入的 `out`，schema 里声明了修改参数，`register_autograd` 不接受，要先做一个函数式的、多返回一个 `r` 的版本；反向再写一个 kernel（第五问「值得」，因为它每层调用两次）。第五章第 6 到 8 节用 Triton 把这个组合写了一遍。
+**例子 3：把[《无状态小算子——RMSNorm、激活与 RoPE》](/stateless-operators-rmsnorm-activation-and-rope.html)里手写的 CUDA RMSNorm kernel 用到训练里**。前向是外部 kernel（第一问「不能」）；它已经是一个登记过的算子，训练框架开编译时要认得它（第四问「需要」）。结论是 `custom_op` 加 `register_autograd`。但那个算子把结果写进调用者传入的 `out`，schema 里声明了修改参数，`register_autograd` 不接受，要先做一个函数式的、多返回一个 `r` 的版本；反向再写一个 kernel（第五问「值得」，因为它每层调用两次）。第五章第 6 到 8 节用 Triton 把这个组合写了一遍。
 
 `derivatives.yaml` 不在图里：它只在「这个算子要进 PyTorch 主仓库」时才是选项，那时它是唯一的写法。
 
@@ -888,7 +888,7 @@ def rms_norm(x, weight, eps=1e-5):
 - 算子[返回两个张量](#co-def)，多出来的 `r` 是为了让 `setup_context` 拿得到它。模型代码通过[外面包的一层 `rms_norm`](#co-wrap) 调用，只拿 `y`；
 - [`mark_non_differentiable(r)`](#co-nondiff) 声明 `r` 这个输出不参与求导：它只是留给反向的，没有人会对它求梯度；
 - 算子有两个输出，[`backward` 就有两个梯度参数](#co-back)。`grad_r` 不用；
-- [`register_fake`](#co-fake) 给编译器一个只推形状的实现，和反向无关，但没有它这个算子在 `torch.compile` 下不能用（见[《无状态小算子——RMSNorm、激活与 RoPE》](/operator-from-requirement-to-delivery.html)讲 Fake 实现的一节）；
+- [`register_fake`](#co-fake) 给编译器一个只推形状的实现，和反向无关，但没有它这个算子在 `torch.compile` 下不能用（见[《无状态小算子——RMSNorm、激活与 RoPE》](/stateless-operators-rmsnorm-activation-and-rope.html)讲 Fake 实现的一节）；
 - 反向的函数体和 Function 版一字不差。两种方式的区别不在公式，在这个算子对 PyTorch 的其余部分是什么：Function 版只是一段 Python，这一版有名字（`torch.ops.lab.rms_norm`）、有 schema、能被 `opcheck` 检查。
 
 ### 4. 在四个数上核对，再跑 `gradcheck`
@@ -1839,7 +1839,7 @@ print("不恢复 RNG 状态：", (grad_of_w(True, False) - ref).abs().max().item
 |---|---|---|
 | `gradcheck` / `gradgradcheck` | 反向公式和前向在数学上对得上 | kernel 在 bf16 下的数值、登记是否合规 |
 | `opcheck` | 算子的登记是否合规，编译后的结果与梯度是否和不编译时一致 | 公式本身对不对 |
-| 数值比对 | 融合 kernel 的输出和参考实现在容忍度内一致 | 见[《无状态小算子——RMSNorm、激活与 RoPE》](/operator-from-requirement-to-delivery.html) |
+| 数值比对 | 融合 kernel 的输出和参考实现在容忍度内一致 | 见[《无状态小算子——RMSNorm、激活与 RoPE》](/stateless-operators-rmsnorm-activation-and-rope.html) |
 
 Table: 带反向的算子的三类检查
 
@@ -1870,7 +1870,7 @@ Table: torch.autograd.gradcheck 的主要参数（PyTorch v2.14.0）
 
 ### 2. `opcheck` 的两项
 
-`torch.library.opcheck` 检查 `custom_op` 的登记，默认跑四项（[《无状态小算子——RMSNorm、激活与 RoPE》的「模型层的比对与 _C::rms_norm 的 opcheck」一节](/operator-from-requirement-to-delivery.html#1-模型层的比对与-_crms_norm-的-opcheck)讲了全部四项）。和反向有关的是两项：
+`torch.library.opcheck` 检查 `custom_op` 的登记，默认跑四项（[《无状态小算子——RMSNorm、激活与 RoPE》的「模型层的比对与 _C::rms_norm 的 opcheck」一节](/stateless-operators-rmsnorm-activation-and-rope.html#1-模型层的比对与-_crms_norm-的-opcheck)讲了全部四项）。和反向有关的是两项：
 
 | 检查项 | 做什么 | 挡住的错 |
 |---|---|---|

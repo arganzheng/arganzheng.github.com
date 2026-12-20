@@ -7,7 +7,7 @@ tags: [Operator, Kernel, PyTorch, vLLM, Megatron-LM, torchtitan, Roofline, AI-In
 catalog: true
 ---
 
-> **更新 @2026-12-19**：本文引用的 vLLM 源码仍是 v0.28.0。各类算子的实现与接入已按 v0.35.0 写在[《算子开发》](/operator-development-from-kernel-to-engine.html)系列里，本文相应小节给出链接；两处数字不一致时以那边为准。文中出现的 vLLM IR 是 v0.28.0 里的机制，之后已被上游弃用（PR #63371），见[《无状态小算子——RMSNorm、激活与 RoPE》的「`forward_native` 里的 `ir.ops.rms_norm`：vLLM IR 的思想」](/operator-from-requirement-to-delivery.html#4-forward_native-里的-iropsrms_normvllm-ir-的思想)。
+> **更新 @2026-12-19**：本文引用的 vLLM 源码仍是 v0.28.0。各类算子的实现与接入已按 v0.35.0 写在[《算子开发》](/operator-development-from-kernel-to-engine.html)系列里，本文相应小节给出链接；两处数字不一致时以那边为准。文中出现的 vLLM IR 是 v0.28.0 里的机制，之后已被上游弃用（PR #63371），见[《无状态小算子——RMSNorm、激活与 RoPE》的「`forward_native` 里的 `ir.ops.rms_norm`：vLLM IR 的思想」](/stateless-operators-rmsnorm-activation-and-rope.html#4-forward_native-里的-iropsrms_normvllm-ir-的思想)。
 
 [《推理侧算子》](/inference-side-operators.html)和[《训练侧算子》](/training-side-operators.html)各自列出了一步推理、一步训练用到的算子和它们多出来的契约。这一篇把两边放在一起对照，回答这个系列开头就提出的问题：训练和推理的算子是不是分开的。
 
@@ -253,7 +253,7 @@ ops.def(
 
 源文件里这两行各是一行，这里按条件折了行，并把二阶求导那个分支的参数折成了 `(...)`。普通的 `loss.backward()` 走第二个分支 `_fused_rms_norm_backward`，它的参数里有 `input`、`result1`（就是 `rstd`）和 `weight`。PyTorch 的代码生成器读到这条规则，就让 `FusedRmsNormBackward0` 节点保存这三个张量。**一个张量要不要保存，是由求导规则引用了谁决定的**。
 
-用《算子开发》的[《无状态小算子——RMSNorm、激活与 RoPE》](/operator-from-requirement-to-delivery.html#2-四个数手算一遍)那一行玩具数代进去：`x = [1, 2, 3, 4]`，平方的均值是 (1 + 4 + 9 + 16) / 4 = 7.5，`rstd = 1 / sqrt(7.5 + 1e−5) = 0.36515`。训练侧 `_fused_rms_norm` 返回两样：归一化结果和这一行的 `rstd = [0.36515]`，后者留到反向；推理侧 `fused_add_rms_norm` 也算出了 0.36515，存在共享内存变量 `s_variance` 里，kernel 结束就没了。
+用《算子开发》的[《无状态小算子——RMSNorm、激活与 RoPE》](/stateless-operators-rmsnorm-activation-and-rope.html#2-四个数手算一遍)那一行玩具数代进去：`x = [1, 2, 3, 4]`，平方的均值是 (1 + 4 + 9 + 16) / 4 = 7.5，`rstd = 1 / sqrt(7.5 + 1e−5) = 0.36515`。训练侧 `_fused_rms_norm` 返回两样：归一化结果和这一行的 `rstd = [0.36515]`，后者留到反向；推理侧 `fused_add_rms_norm` 也算出了 0.36515，存在共享内存变量 `s_variance` 里，kernel 结束就没了。
 
 真实形状下（H100，bf16，hidden 4096），两边启动的 kernel 和分配的内存：
 
@@ -510,7 +510,7 @@ PyTorch v2.14.0 的 `native_functions.yaml` 有 2585 条算子定义，其中名
 - 求导规则里，反向要用 `output` 和 `softmax_logsumexp`，所以训练调用时这两个张量会被保存；反向的签名里没有 `block_table`，分页 KV 只在前向有意义；
 - `torch.nn.attention.varlen.varlen_attn` 包的就是这个算子：torchtitan 的 `varlen` attention 后端调用它训练，它也接受 `block_table` 做推理。
 
-推理引擎自己定义的算子，参考语义同样用 PyTorch 原语写：vLLM IR 的 `rms_norm` 参考实现是转 float32、`pow`、`mean`、`rsqrt`、乘 weight 这几个原语（[《无状态小算子——RMSNorm、激活与 RoPE》的「`forward_native` 里的 `ir.ops.rms_norm`：vLLM IR 的思想」](/operator-from-requirement-to-delivery.html#4-forward_native-里的-iropsrms_normvllm-ir-的思想)），vLLM 的 `SiluAndMul.forward_native` 和 Megatron 的 `swiglu` 是同样两个原语。**两边的「算什么」最终都落在同一套 PyTorch 原语上**。
+推理引擎自己定义的算子，参考语义同样用 PyTorch 原语写：vLLM IR 的 `rms_norm` 参考实现是转 float32、`pow`、`mean`、`rsqrt`、乘 weight 这几个原语（[《无状态小算子——RMSNorm、激活与 RoPE》的「`forward_native` 里的 `ir.ops.rms_norm`：vLLM IR 的思想」](/stateless-operators-rmsnorm-activation-and-rope.html#4-forward_native-里的-iropsrms_normvllm-ir-的思想)），vLLM 的 `SiluAndMul.forward_native` 和 Megatron 的 `swiglu` 是同样两个原语。**两边的「算什么」最终都落在同一套 PyTorch 原语上**。
 
 拿 RMSNorm 看同一套定义被两边各用掉哪一部分：
 
@@ -615,7 +615,7 @@ Table: 两类负载下单次集合通信的消息大小（Llama 3 8B，bf16 激�
 **说明**：
 
 - 训练一层的梯度通信是 decode 一次 all-reduce 的 1664 倍。大消息比的是带宽，NCCL 的环、树算法正合适；512 KiB 的小消息比的是延迟，这正是 vLLM 另写实现的原因；
-- vLLM 的 `CudaCommunicator.all_reduce` 按固定顺序挑实现：NCCL 对称内存、FlashInfer all-reduce、custom all-reduce，最后才是 pynccl，每一种都有自己的条件。custom all-reduce 的条件之一是两卡（或全互联）时消息小于 `max_size` 8 MiB（`custom_all_reduce.py`）：decode 的 512 KiB 在内，prefill 的 64 MiB 不在。每种实现的做法与完整的判断链见[《通信算子——all-reduce 及其与计算的重叠》的「现有的 all-reduce 实现各是怎么做的」](/communication-operators-all-reduce.html#四现有的-all-reduce-实现各是怎么做的)与[「每次调用：判断链」](/communication-operators-all-reduce.html#2-每次调用判断链)；
+- vLLM 的 `CudaCommunicator.all_reduce` 按固定顺序挑实现：NCCL 对称内存、FlashInfer all-reduce、custom all-reduce，最后才是 pynccl，每一种都有自己的条件。custom all-reduce 的条件之一是两卡（或全互联）时消息小于 `max_size` 8 MiB（`custom_all_reduce.py`）：decode 的 512 KiB 在内，prefill 的 64 MiB 不在。每种实现的做法与完整的判断链见[《通信算子——all-reduce 及其与计算的重叠》的「现有的 all-reduce 实现各是怎么做的」](/communication-operators-all-reduce-and-overlap.html#四现有的-all-reduce-实现各是怎么做的)与[「每次调用：判断链」](/communication-operators-all-reduce-and-overlap.html#2-每次调用判断链)；
 - decode 的张量并行里，all-reduce 后面紧跟的就是下一个 RMSNorm。开编译时 vLLM 用 FlashInfer 把两者融成一个 kernel，一次读写就做完「求和 + 加残差 + 归一化」，这是训练侧没有的融合（第五章第 7 节）。
 
 ## 五、分叉的部分：逐项对照
@@ -946,7 +946,7 @@ flowchart LR
 
 两边都会把归一化的输出直接写成 FP8 交给下一个 GEMM：TE 的 `rmsnorm_fwd` 接受一个 `output_quantizer`，scale 来自 delayed scaling 的历史；vLLM 的 `rms_norm_static_fp8_quant` 用离线定好的静态 scale。**想法相同，scale 从哪来不同**。
 
-验收也随之不同。推理算子只要前向在容忍度之内（vLLM IR 的 `test_impls` 与参考实现自动比对，见[《无状态小算子——RMSNorm、激活与 RoPE》的「每个实现和参考实现做的四项比对」](/operator-from-requirement-to-delivery.html#2-每个实现和参考实现做的四项比对)），采样算子按分布验收；训练算子还要验梯度（PyTorch 的 [OpInfo](# "tip: PyTorch 测试框架里对每个算子的描述：样例输入、支持的数据类型、对应的参考实现，测试据此自动生成。") 测试与 [gradcheck](# "tip: 用有限差分数值地求梯度，与 autograd 算出的梯度比对。")），最终要看收敛曲线。`swiglu_back` 写错一个符号，前向测试全过，只有梯度错。照着 Megatron 的 `SwiGLUFunction` 写一个反向，故意把后一半梯度的符号写反：
+验收也随之不同。推理算子只要前向在容忍度之内（vLLM IR 的 `test_impls` 与参考实现自动比对，见[《无状态小算子——RMSNorm、激活与 RoPE》的「每个实现和参考实现做的四项比对」](/stateless-operators-rmsnorm-activation-and-rope.html#2-每个实现和参考实现做的四项比对)），采样算子按分布验收；训练算子还要验梯度（PyTorch 的 [OpInfo](# "tip: PyTorch 测试框架里对每个算子的描述：样例输入、支持的数据类型、对应的参考实现，测试据此自动生成。") 测试与 [gradcheck](# "tip: 用有限差分数值地求梯度，与 autograd 算出的梯度比对。")），最终要看收敛曲线。`swiglu_back` 写错一个符号，前向测试全过，只有梯度错。照着 Megatron 的 `SwiGLUFunction` 写一个反向，故意把后一半梯度的符号写反：
 
 ```python title="反向写错一个符号：前向比对通过，gradcheck 不通过"
 import torch
@@ -1015,7 +1015,7 @@ Table: 一步训练与一步推理的算子来源逐行对齐
 3. **归一化与激活两边各写各的**：契约（数学语义）相同，kernel 来自三个不同的地方。这些逐元素、按行的算子最容易被融合，融合对象又在两边完全不同（训练融反向与保存，推理融量化与通信），所以共用一个 kernel 的收益最小；
 4. **各自独有的一组**：推理的 KV 写入、采样，训练的优化器、损失。它们对应各自负载才有的步骤。
 
-表里每一行的算子怎样实现、怎样接进引擎，在《算子开发》系列里各有一篇：投影的低比特版本见[《低比特线性层》](/low-bit-linear-layer-operators.html)，attention 与 KV 写入见[《attention 后端与 KV cache》](/attention-backends-and-kv-cache-operators.html)，采样与张量并行的通信见[《通信算子——all-reduce 及其与计算的重叠》](/communication-operators-all-reduce.html)，RMSNorm 与 SwiGLU 的反向见[《带反向的算子》](/operators-with-backward.html)，优化器见[《融合优化器》](/fused-optimizer-operators.html)。
+表里每一行的算子怎样实现、怎样接进引擎，在《算子开发》系列里各有一篇：投影的低比特版本见[《低比特线性层》](/low-bit-linear-layer-operators.html)，attention 与 KV 写入见[《attention 后端与 KV cache》](/attention-backends-and-kv-cache-operators.html)，采样与张量并行的通信见[《通信算子——all-reduce 及其与计算的重叠》](/communication-operators-all-reduce-and-overlap.html)，RMSNorm 与 SwiGLU 的反向见[《带反向的算子》](/operators-with-backward.html)，优化器见[《融合优化器》](/fused-optimizer-operators.html)。
 
 ## 七、契约统一、实现分离
 
@@ -1077,7 +1077,7 @@ Table: 训练与推理算子的三种组织方式
 - PyTorch 的 `_fused_rms_norm` CUDA kernel 在 float32 里算完 `weight × (rstd × x)` 才转回 bf16，舍入一次；
 - vLLM IR 的参考实现先把归一化结果转回 weight 的类型，再在 bf16 里乘 weight，舍入两次。
 
-拿[《无状态小算子——RMSNorm、激活与 RoPE》的「两个都对的实现差一格」](/operator-from-requirement-to-delivery.html#3-两个都对的实现差一格)那行玩具数代进去（`x = [1, 2, 3, 4]`，`weight = [1, 0.5, 1.703125, 1]`，bf16）：第三个元素 `x × rstd = 3 × 0.36515 = 1.09545`。PyTorch 的 kernel 在 float32 里接着乘 weight，1.09545 × 1.703125 = 1.86568，一次舍入成 bf16 得 1.8671875；vLLM IR 的参考实现先把 1.09545 舍成 bf16（1.09375），再乘 weight 得 1.86279，又舍一次得 1.859375。两者差 bf16 的一格（0.0078125），vLLM IR 对 bf16 的默认容忍度在这个值附近允许上下各 3 格。
+拿[《无状态小算子——RMSNorm、激活与 RoPE》的「两个都对的实现差一格」](/stateless-operators-rmsnorm-activation-and-rope.html#3-两个都对的实现差一格)那行玩具数代进去（`x = [1, 2, 3, 4]`，`weight = [1, 0.5, 1.703125, 1]`，bf16）：第三个元素 `x × rstd = 3 × 0.36515 = 1.09545`。PyTorch 的 kernel 在 float32 里接着乘 weight，1.09545 × 1.703125 = 1.86568，一次舍入成 bf16 得 1.8671875；vLLM IR 的参考实现先把 1.09545 舍成 bf16（1.09375），再乘 weight 得 1.86279，又舍一次得 1.859375。两者差 bf16 的一格（0.0078125），vLLM IR 对 bf16 的默认容忍度在这个值附近允许上下各 3 格。
 
 两者都在各自的容忍度之内，但逐位不同。一层差一点，32 层、几千个 token 累积下来，同一份权重在训练框架和推理引擎里算出的 logprob 就会不同。RL 后训练用推理引擎生成、用训练框架计算梯度，这个差直接进了重要性权重（[《RL 后训练基础设施（07）：异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)）。这个差什么时候算 bug、怎样用批不变模式和统一的容忍度管住它，是[《数值契约与训推一致》](/numerical-contracts-and-train-inference-consistency.html)的内容。
 

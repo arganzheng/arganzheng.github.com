@@ -9,7 +9,7 @@ catalog: true
 
 > **更新 @2026-12-19**：本文引用的 vLLM 源码是 v0.28.0。文中的容忍度表（`vllm/ir/tolerances.py`）和 `test_impls` 属于 vLLM IR，这层 IR（参考实现、provider、优先级表）之后已被上游弃用（[PR #63371](https://github.com/vllm-project/vllm/pull/63371)），v0.35.0 里代码仍在但不再接收新算子；新写一个算子的做法见[《算子开发》](/operator-development-from-kernel-to-engine.html)。
 
-[《无状态小算子——RMSNorm、激活与 RoPE》](/operator-from-requirement-to-delivery.html)把「什么样的输出算对」写进了契约：一段参考实现，加一张按数据类型分档的容忍度表，新实现的输出和参考实现差在容忍度内就算对。这个标准管的是**一个算子、一组输入**。到了整个模型、整条服务链路上，「对不对」会以另外几种样子出现：
+[《无状态小算子——RMSNorm、激活与 RoPE》](/stateless-operators-rmsnorm-activation-and-rope.html)把「什么样的输出算对」写进了契约：一段参考实现，加一张按数据类型分档的容忍度表，新实现的输出和参考实现差在容忍度内就算对。这个标准管的是**一个算子、一组输入**。到了整个模型、整条服务链路上，「对不对」会以另外几种样子出现：
 
 - 同一个 prompt，用[贪心解码](# "tip: greedy decoding：每一步都取概率最大的那个 token，不做随机采样。同一个模型、同一个输入，理论上每次输出都一样。")单独发给 vLLM，和混在 64 个请求里一起发，输出从某个 token 开始不一样了；
 - [RL](# "tip: Reinforcement Learning，强化学习。这里指 LLM 的 RL 后训练：推理引擎生成回答（rollout），训练器按奖励更新权重。")后训练里，推理引擎生成回答时记下的 [logprob](# "tip: log probability：模型给某个 token 的概率取对数。RL 用它算新旧策略的概率比。")，和训练器用同一份权重重算出来的不一样；
@@ -488,7 +488,7 @@ Table: 同样 4 个部分和在三种合并方式下的结果（bf16）
 - 同一个 IR 算子的几个 provider（`native`、`vllm_c`、`oink`、`aiter`）只承诺和参考实现差在容忍度内，`test_impls` 用 `vllm/ir/tolerances.py` 的表比对。bf16 的默认值是 atol 1e-3、rtol 1.6e-2：**provider 之间本来就允许不逐位相同**；
 - 同一块 H100 上，不开编译时 `rms_norm` 跑手写的 CUDA kernel，开编译（默认）时跑 Inductor 生成的 Triton kernel。同一个模型、同一个请求，`--enforce-eager` 与否，结果就可能差在末位。
 
-第二种不一致不需要大 batch，一行 4 个数就能看到。用[《无状态小算子——RMSNorm、激活与 RoPE》](/operator-from-requirement-to-delivery.html)那行玩具输入：`x = [1, 2, 3, 4]`，`weight = [1, 0.5, 1.703125, 1]`（1.7 存成 bf16 是 1.703125），bf16。两种实现算第三个元素时只差在**中间结果在哪一步舍入回 bf16**：
+第二种不一致不需要大 batch，一行 4 个数就能看到。用[《无状态小算子——RMSNorm、激活与 RoPE》](/stateless-operators-rmsnorm-activation-and-rope.html)那行玩具输入：`x = [1, 2, 3, 4]`，`weight = [1, 0.5, 1.703125, 1]`（1.7 存成 bf16 是 1.703125），bf16。两种实现算第三个元素时只差在**中间结果在哪一步舍入回 bf16**：
 
 ![玩具行第三个元素在两种实现里的舍入次数与结果](/img/in-post/numerical-contracts-and-train-inference-consistency-two-roundings.svg)
 
@@ -799,7 +799,7 @@ Table: 在 vLLM 与训练框架上逐层导出激活的入口（vLLM v0.28.0）
 
 ### 1. 容忍度表就是精度的账
 
-`vllm/ir/tolerances.py` 的表（[《无状态小算子——RMSNorm、激活与 RoPE》](/operator-from-requirement-to-delivery.html#4-什么样的输出算对atol-与-rtol)的「什么样的输出算对：atol 与 rtol」一节末尾列了各数据类型的取值）每一行都在注释里写了这种格式的精度。把它和第二章第 1 节的机器精度放在一起：
+`vllm/ir/tolerances.py` 的表（[《无状态小算子——RMSNorm、激活与 RoPE》](/stateless-operators-rmsnorm-activation-and-rope.html#4-什么样的输出算对atol-与-rtol)的「什么样的输出算对：atol 与 rtol」一节末尾列了各数据类型的取值）每一行都在注释里写了这种格式的精度。把它和第二章第 1 节的机器精度放在一起：
 
 | dtype | 机器精度（1 与下一个数的差） | 一次舍入的最大相对误差 | 默认 atol | 默认 rtol | rtol ÷ 机器精度 |
 |---|---:|---:|---:|---:|---:|
@@ -1042,7 +1042,7 @@ Table: 批不变模式在 init_batch_invariance 之外改动的地方（vLLM v0.
 
 ### 2. ATen 层替换的算子
 
-`enable_batch_invariant_mode` 用 `torch.library.Library("aten", "IMPL")` 在当前平台的 DispatchKey 上重新注册了一批 ATen 算子的实现。DispatchKey 的机制在[《无状态小算子——RMSNorm、激活与 RoPE》](/operator-from-requirement-to-delivery.html#3-dispatcher-与-dispatchkey按设备挂实现)讲过：一个键上只能挂一个实现，后注册的覆盖先注册的。
+`enable_batch_invariant_mode` 用 `torch.library.Library("aten", "IMPL")` 在当前平台的 DispatchKey 上重新注册了一批 ATen 算子的实现。DispatchKey 的机制在[《无状态小算子——RMSNorm、激活与 RoPE》](/stateless-operators-rmsnorm-activation-and-rope.html#3-dispatcher-与-dispatchkey按设备挂实现)讲过：一个键上只能挂一个实现，后注册的覆盖先注册的。
 
 ```python title="vllm/model_executor/layers/batch_invariant.py：enable_batch_invariant_mode（v0.28.0，节选）"
 _batch_invariant_LIB = torch.library.Library("aten", "IMPL")

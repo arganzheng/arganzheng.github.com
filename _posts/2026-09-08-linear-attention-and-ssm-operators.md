@@ -1378,7 +1378,7 @@ CUSTOM = None
 
 ### 2. GDN prefill 的 kernel
 
-`ChunkGatedDeltaRule` 是一个 `CustomOp`（[《无状态小算子——RMSNorm、激活与 RoPE》](/operator-from-requirement-to-delivery.html)讲过它的分发方式），构造时调 `_resolve_gdn_prefill_backend`（`qwen_gdn_linear_attn.py:206`）决定 `forward` 指向哪个方法。CUDA 部分：
+`ChunkGatedDeltaRule` 是一个 `CustomOp`（[《无状态小算子——RMSNorm、激活与 RoPE》](/stateless-operators-rmsnorm-activation-and-rope.html)讲过它的分发方式），构造时调 `_resolve_gdn_prefill_backend`（`qwen_gdn_linear_attn.py:206`）决定 `forward` 指向哪个方法。CUDA 部分：
 
 ```python title="vllm/model_executor/layers/mamba/gdn/qwen_gdn_linear_attn.py：_resolve_gdn_prefill_backend（v0.35.0，节选）"
 if not current_platform.is_cuda():

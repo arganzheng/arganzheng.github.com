@@ -793,7 +793,7 @@ vLLM 自己曾经有一个 CUDA 版的 PagedAttention kernel（`paged_attention_
 
 ### 4. RMSNorm：交给框架与编译器
 
-- **谁定义**：v0.28.0 里契约是 `vllm/ir/ops/layernorm.py` 里的参考实现（[《无状态小算子——RMSNorm、激活与 RoPE》](/operator-from-requirement-to-delivery.html)）；实现有 `native`、`vllm_c`、`oink`、`aiter` 四个 provider；
+- **谁定义**：v0.28.0 里契约是 `vllm/ir/ops/layernorm.py` 里的参考实现（[《无状态小算子——RMSNorm、激活与 RoPE》](/stateless-operators-rmsnorm-activation-and-rope.html)）；实现有 `native`、`vllm_c`、`oink`、`aiter` 四个 provider；
 - **谁调用**：模型层的 `RMSNorm`；开编译时由 `VllmIRLoweringPass` 换成参考实现，交给 Inductor 生成 Triton kernel；
 - **依赖的私有结构**：无。参数是输入、权重、epsilon；
 - **结论**：框架与编译器。

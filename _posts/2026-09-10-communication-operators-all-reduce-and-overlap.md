@@ -8,6 +8,7 @@ catalog: true
 updated: 2026-12-19
 redirect_from:
   - /per-step-selected-operators-all-reduce-and-sampling.html
+  - /communication-operators-all-reduce.html
 comments_path: /per-step-selected-operators-all-reduce-and-sampling.html
 ---
 
@@ -1143,7 +1144,7 @@ True
 - reduce-scatter 紧跟在行并行 GEMM 之后。rank d 要的那一段，只依赖 GEMM 输出里属于 d 的那几行 token。所以 GEMM 可以按目的地分块算：先算发给 rank 1 的那几行，算完就开始传，同时算发给 rank 2 的；自己那一块最后算，不用传；
 - all-gather 紧挨在列并行 GEMM 之前。GEMM 输出里第 s 段 token 的结果，只依赖第 s 段输入。所以可以先乘自己手里那一段，同时收别人的段，收到一段乘一段。
 
-![行并行 GEMM 与 reduce-scatter 的三种排法：不重叠、分块流水、单 kernel 融合（TP = 4，rank 0，示意）](/img/in-post/communication-operators-all-reduce-overlap-timeline.svg)
+![行并行 GEMM 与 reduce-scatter 的三种排法：不重叠、分块流水、单 kernel 融合（TP = 4，rank 0，示意）](/img/in-post/communication-operators-all-reduce-and-overlap-timeline.svg)
 
 **说明**：
 

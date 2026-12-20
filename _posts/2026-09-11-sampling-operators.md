@@ -31,7 +31,7 @@ fused_sampler_eligible = not (
 
 读完本文，应该能自己写一种采样 kernel 并接进 vLLM，说得出 vLLM v0.35.0 里几种采样实现各是怎么做的、每步怎样在它们之间选；也能写出 logits 改写的流水、结构化输出的 bitmask 和投机解码的拒绝采样，知道它们在 vLLM 里的位置和对选择的影响。
 
-all-reduce 也是每次调用才定实现的算子，选择依据是消息大小，见[《通信算子——all-reduce 及其与计算的重叠》](/communication-operators-all-reduce.html)；第九章把两者放在一起比较。
+all-reduce 也是每次调用才定实现的算子，选择依据是消息大小，见[《通信算子——all-reduce 及其与计算的重叠》](/communication-operators-all-reduce-and-overlap.html)；第九章把两者放在一起比较。
 
 ## 一、总览
 
@@ -497,7 +497,7 @@ def any_explicit_seed(self, idx_mapping_np: np.ndarray) -> bool:
     return bool(np.any(self.seeds_set[idx_mapping_np]))
 ```
 
-每个请求的采样参数存两份：一份在 GPU 上给 kernel 读（`.gpu`），一份在 CPU 上的 NumPy 数组里（`.np`）。每步的判断只读 CPU 那一份，不需要等 GPU，也不发起 kernel。这和 all-reduce 的 `should_*` 只读元信息是同一个要求，见[《通信算子》的「什么时候选哪种（all-reduce）」一章](/communication-operators-all-reduce.html#五什么时候选哪种all-reduce)。
+每个请求的采样参数存两份：一份在 GPU 上给 kernel 读（`.gpu`），一份在 CPU 上的 NumPy 数组里（`.np`）。每步的判断只读 CPU 那一份，不需要等 GPU，也不发起 kernel。这和 all-reduce 的 `should_*` 只读元信息是同一个要求，见[《通信算子》的「什么时候选哪种（all-reduce）」一章](/communication-operators-all-reduce-and-overlap.html#五什么时候选哪种all-reduce)。
 
 **一批的选择是全批一起定的**：只要有一个请求带 seed，整批（包括其他几十个普通请求）都走分步采样。
 
@@ -1378,7 +1378,7 @@ else:
 
 ## 九、「每步才定」的共同结构与代价
 
-all-reduce 和采样计算上毫无关系，但选择方式相同：都要看这一次的输入才能定用哪个实现。all-reduce 一侧的细节见[《通信算子——all-reduce 及其与计算的重叠》](/communication-operators-all-reduce.html)。
+all-reduce 和采样计算上毫无关系，但选择方式相同：都要看这一次的输入才能定用哪个实现。all-reduce 一侧的细节见[《通信算子——all-reduce 及其与计算的重叠》](/communication-operators-all-reduce-and-overlap.html)。
 
 ### 1. 共同结构
 
@@ -1399,7 +1399,7 @@ all-reduce 和采样计算上毫无关系，但选择方式相同：都要看这
 
 **1、每步多几次判断。** 采样每步一次，读几个 NumPy 数组；all-reduce 每次调用要过若干个 `should_*`，Llama 3 8B 每步 65 次。这些判断都不碰 GPU，但它们在 Python 里，排在每一步的 CPU 时间里。
 
-**2、候选要常驻。** 采样的候选几乎不占资源：融合 kernel 只是代码和预热。all-reduce 的每个候选都要常驻自己的缓冲区，见[《通信算子》的「每次调用才选的代价与 CUDA Graph」一章](/communication-operators-all-reduce.html#八每次调用才选的代价与-cuda-graph)。
+**2、候选要常驻。** 采样的候选几乎不占资源：融合 kernel 只是代码和预热。all-reduce 的每个候选都要常驻自己的缓冲区，见[《通信算子》的「每次调用才选的代价与 CUDA Graph」一章](/communication-operators-all-reduce-and-overlap.html#八每次调用才选的代价与-cuda-graph)。
 
 **3、结果可能随 batch 的组成而变。** 同一个请求：
 
@@ -1414,7 +1414,7 @@ all-reduce 和采样计算上毫无关系，但选择方式相同：都要看这
 
 **采样在图外。** CUDA Graph 捕获的是模型的 `forward`；采样在 `forward` 返回之后由 model runner 调用，每步都真的执行那段 Python，判断每步都做。CUDA Graph 的原理见[《GPU 执行：如何让每个 Token 算得更快？》的「CUDA Graph：静态执行图捕获与重放」一节](/gpu-execution-kernels-and-graphs.html#2-cuda-graph静态执行图捕获与重放)。
 
-**all-reduce 在图内，判断在捕获时固定。** 捕获一张图时判断链走一遍，被选中的实现发起的 kernel 被录进图里，重放时不再判断；vLLM 对每个捕获大小各捕获一张图，一张图对应一个固定的消息大小，所以捕获时的选择对它的每次重放都成立。由此 `should_*` 只能依赖捕获时就确定的东西，「每步才定」在图和编译下变成了「每种形状定一次」。细节见[《通信算子》的「每次调用才选的代价与 CUDA Graph」一章](/communication-operators-all-reduce.html#八每次调用才选的代价与-cuda-graph)。
+**all-reduce 在图内，判断在捕获时固定。** 捕获一张图时判断链走一遍，被选中的实现发起的 kernel 被录进图里，重放时不再判断；vLLM 对每个捕获大小各捕获一张图，一张图对应一个固定的消息大小，所以捕获时的选择对它的每次重放都成立。由此 `should_*` 只能依赖捕获时就确定的东西，「每步才定」在图和编译下变成了「每种形状定一次」。细节见[《通信算子》的「每次调用才选的代价与 CUDA Graph」一章](/communication-operators-all-reduce-and-overlap.html#八每次调用才选的代价与-cuda-graph)。
 
 ### 4. 和前面几类算子的对比
 

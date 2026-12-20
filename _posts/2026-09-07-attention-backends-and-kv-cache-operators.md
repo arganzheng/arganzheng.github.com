@@ -1912,7 +1912,7 @@ return output.view(-1, hidden_size)
 **说明**：
 
 - 层[先分配输出](#attn-out)，再把它作为参数传下去。后端的 `forward` 只管往里写；
-- [`unified_kv_cache_update`](#attn-write) 和 [`unified_attention_with_output`](#attn-read) 是两个 PyTorch 自定义算子，用 `direct_register_custom_op` 注册在 `torch.ops.vllm` 下。它们的函数体很短：前者调 `impl.do_kv_cache_update`，后者调 `impl.forward`。注册成算子，是为了让 `torch.compile` 把整个 attention 当成一个不透明的调用，不去追踪里面的 Python；怎样注册一个自定义算子见[《无状态小算子——RMSNorm、激活与 RoPE》](/operator-from-requirement-to-delivery.html)；
+- [`unified_kv_cache_update`](#attn-write) 和 [`unified_attention_with_output`](#attn-read) 是两个 PyTorch 自定义算子，用 `direct_register_custom_op` 注册在 `torch.ops.vllm` 下。它们的函数体很短：前者调 `impl.do_kv_cache_update`，后者调 `impl.forward`。注册成算子，是为了让 `torch.compile` 把整个 attention 当成一个不透明的调用，不去追踪里面的 Python；怎样注册一个自定义算子见[《无状态小算子——RMSNorm、激活与 RoPE》](/stateless-operators-rmsnorm-activation-and-rope.html)；
 - 两个算子的参数里**没有** `kv_cache`、`attn_metadata`、`slot_mapping`，只有一个层的名字。函数体里用 `get_attention_context(layer_name)` 从[前向上下文](# "tip: ForwardContext：model runner 每步进模型前设置的一个全局对象，里面有本步的 attn_metadata、slot_mapping 和所有 attention 层的引用。")里按名字取出这三样，每步变化的元数据不出现在算子的参数里；
 - `kv_cache_dummy_dep` 是一个空张量。写 KV 的算子返回它，算 attention 的算子接收它，两者之间就有了一条数据依赖，编译器重排算子时不会把读排到写前面。**先写后读的顺序是靠这个假依赖保证的**；
 - 层声明了 `forward_includes_kv_cache_update = True` 的后端不走第一个算子，要在 `forward` 里自己写 KV；

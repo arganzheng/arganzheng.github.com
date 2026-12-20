@@ -89,7 +89,10 @@ Facts that live in the repo are not repeated here. Read them there:
   reading guide, 分章导读), the deck and pointers from other series.
 - Title / URL / content must agree. A slug follows its title; no slug is untouchable. Changing a
   post's title changes its slug and English `subtitle` in the same commit, and every link to the
-  old URL.
+  old URL. Splitting a post or narrowing / widening its content is a title change too: each part
+  gets a slug from its own title (a 上 part does not keep the parent's slug); figure files take
+  the new slug as prefix. Compatibility never keeps a slug: the old one lives on only as
+  `redirect_from`.
 - Renaming a post that has engagement: add `redirect_from: <old url>` and
   `comments_path: <old url>`. `comments_path` is the data key for the Discussion (划线评论
   included), D1 views / 点赞 / 分享 / reactions and the dashboard (read as
