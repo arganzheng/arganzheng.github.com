@@ -7,7 +7,7 @@ tags: [Operator, Kernel, PyTorch, Megatron-LM, torchtitan, Training, AI-Infra]
 catalog: true
 ---
 
-> **更新 @2026-12-19**：本文钉的版本不变（PyTorch v2.14.0、torchtitan v0.3.0、Megatron-LM core_v0.18.0、TE v2.18）。反向、保存的张量、重计算、融合优化器与 FP8 状态各自怎样实现，已写在[《算子开发》](/operator-development-from-kernel-to-engine.html)系列里（那边的 vLLM 源码引用是 v0.35.0），本文相应各章给出链接；两处数字不一致时以那边为准。
+> **更新 @2026-12-19**：本文钉的版本不变（PyTorch v2.14.0、torchtitan v0.3.0、Megatron-LM core_v0.18.0、TE v2.18）。反向、保存的张量、重计算、融合优化器与 FP8 状态各自怎样实现，已写在[《算子开发》](/operator-development-from-kernel-to-engine.html)系列里，本文相应各章给出链接；两处数字不一致时以那边为准。
 
 [《推理侧算子》](/inference-side-operators.html)列出了推理算子比一个前向 kernel 多出的几类契约。这一篇换到训练：同样从一层 decoder 出发，看训练算子还要多管哪些东西，以及 PyTorch 原生（torchtitan v0.3.0）与 Megatron-LM core_v0.18.0 加 [TE](# "tip: Transformer Engine，NVIDIA 的 Transformer 训练算子库：融合的归一化与线性层、attention、FP8 训练配方。")（Transformer Engine）v2.18 两种做法，把这些东西放在了哪一层。每一类要求怎样实现（怎样写反向、怎样写一个融合优化器），在《算子开发》的[《带反向的算子》](/operators-with-backward.html)与[《训练特有的算子——融合优化器与有状态的 FP8》](/training-only-operators-fused-optimizers-and-stateful-fp8.html)里；本文看一步训练的全貌：有哪些算子、各从哪来、作为一个整体多了哪几类要求、每一类占多大的量。
 
@@ -446,7 +446,7 @@ Table: torch.optim.AdamW 三种实现的 kernel 数与访存（参数、梯度�
 
 **说明**：
 
-- 算一下例子：Llama 3 8B 共 8,030,261,248 个参数、227 个参数张量。假设 8 卡 FSDP，每卡约 10.04 亿个参数：for-loop 每步读写约 80 GB，按 3.35 TB/s 约 24 ms，启动 8 × 227 = 1816 次 kernel；fused 读写约 28 GB，约 8.4 ms。**融合优化器省的是访存和 kernel 启动**；
+- 算一下例子：Llama 3 8B 共 8,030,261,248 个参数、291 个参数张量（32 层 × 每层 9 个，加词嵌入、最后的归一化和输出层）。假设 8 卡 FSDP，每卡约 10.04 亿个参数：for-loop 每步读写约 80 GB，按 3.35 TB/s 约 24 ms，启动 8 × 291 = 2328 次 kernel；fused 读写约 28 GB，约 8.4 ms。**融合优化器省的是访存和 kernel 启动**；
 - torchtitan 的 `OptimizersContainer.Config.implementation` 默认 `"fused"`，构造优化器时显式传 `fused=True`。这一步不能省：PyTorch 的 `adam.py` 在 `fused` 和 `foreach` 都没指定时默认用 `foreach`。
 
 **参数用 float32 存**。Adam 的更新量由学习率定尺度：第一步偏差修正后 $$\hat m / \sqrt{\hat v} = g / |g|$$，更新量就是学习率。拿 torchtitan 的学习率 $$3 \times 10^{-4}$$ 算：bf16 只有 8 位有效位，1.0 附近相邻两个可表示数差 1/128 ≈ 0.0078，一次 0.0003 的更新不到它的一半：

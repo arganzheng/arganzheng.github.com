@@ -735,7 +735,7 @@ def select_experts(
 
 ### 6. runner：把几段串起来
 
-模型代码调用 `FusedMoEFactory(...)`（`layer.py`，v0.35.0 里有 57 个参数），它构造三样东西并返回一个 `MoERunner`：
+模型代码调用 `FusedMoEFactory(...)`（`layer.py`，v0.35.0 里有 56 个参数），它构造三样东西并返回一个 `MoERunner`：
 
 - 一个路由器（`create_fused_moe_router`）；
 - 一个 `RoutedExperts`（`routed_experts.py`）：持有 `w13_weight`、`w2_weight` 等参数，以及一个 `quant_method`，后者持有选好的 `FusedMoEKernel`；
@@ -1680,7 +1680,7 @@ token 数还影响另外几个每步才做的决定，它们写在各专家类�
 - 每个专家分到几行是数据决定的，每步都不同，但这不妨碍录图：行数存在显存里的张量中（`num_tokens_post_padded`、`sorted_token_ids`、`expert_ids`），kernel 运行时读，索引数组按最坏情况分配大小。会随数据变的只是张量的内容，不是形状和 kernel 的启动序列；
 - 依赖外部库在运行时按形状挑 kernel 的实现要小心。`DeepGemmExperts.apply` 里有一处 `mk_alignment_scope(align_used)`，源码注释写的是不这样限制的话，DeepGEMM 自己挑的块大小在 CUDA Graph 重放时可能读错专家编号。
 
-调优文件是怎样生成的（`benchmarks/kernels/benchmark_moe.py`，对 18 个 batch 大小各搜一遍分块参数），配置文件不带 kernel 版本带来的问题，缺配置时谁会发现，见[《调优配置与性能回归》](/tuning-configs-and-performance-regression.html)。
+调优文件是怎样生成的（`benchmarks/kernels/benchmark_moe.py`，对 18 个 batch 大小各搜一遍分块参数），配置文件不带 kernel 版本带来的问题，缺配置时谁会发现，见《算子工程》系列的《调优配置与性能回归》。
 
 ## 八、接进 vLLM：加一种专家实现
 

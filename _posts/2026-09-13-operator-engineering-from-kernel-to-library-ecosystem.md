@@ -8,8 +8,6 @@ catalog: true
 updated: 2026-12-19
 ---
 
-
-> **更新 @2026-12-11**：系列日期按阅读顺序编排；本文引用的 PyTorch v2.14.0、torchtitan v0.3.0 和 SGLang v0.5.19 的公开 Release 均晚于本文日期（上海时间分别为 2026-09-03、2026-09-03 和 2026-09-05）。
 >
 > **更新 @2026-12-19**：本系列引用的 vLLM 源码是 v0.28.0。各篇讲到的 vLLM IR（参考实现、provider、优先级表）之后已被上游弃用（[PR #63371](https://github.com/vllm-project/vllm/pull/63371)），v0.35.0 里代码仍在但不再接收新算子；新写一个算子的做法见[《算子开发》](/operator-development-from-kernel-to-engine.html)。
 
@@ -578,7 +576,7 @@ flowchart TB
 
 - **PyTorch v2.14.0**（2026-09-03）：算子契约、Dispatcher、`torch.library`、SDPA 与 FlexAttention；
 - **vLLM v0.28.0**（2026-08-26）：推理侧锚点，CustomOp、`vllm.ir`、kernel 选择、编译 pass、批不变模式、外部项目构建；
-- **vLLM v0.35.0**（2026-12-08，晚于本文日期）：只用于《一个理想的算子选择层》，那一篇讨论的现状以它为准；
+- **vLLM v0.35.0**（2026-12-08，晚于本文日期）：用于《一个理想的算子选择层》（那一篇讨论的现状以它为准），以及《算子的准入与生命周期》里讲 vLLM IR 弃用的一节；
 - **SGLang v0.5.19**（2026-09-05）：kernel 依赖与 JIT kernel，作为 vLLM 的对照；
 - **FlashInfer v0.6.18**（2026-08-29）：独立领域算子库的代表，也是 SGLang v0.5.19 钉住的版本；
 - **torchtitan v0.3.0**（2026-09-03）：训练侧锚点之一，PyTorch 原生组件的训练做法；

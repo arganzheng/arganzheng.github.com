@@ -73,7 +73,7 @@ flowchart TB
 | 七 | 本文小结 |  |
 | 八 | 自测 | 10 道题 |
 
-Table: 本文的章节安排
+表：本文的章节安排
 
 ## 二、需求：模型里要一个 RMSNorm
 
@@ -169,7 +169,7 @@ flowchart LR
 | 先舍入再乘：舍入成 bf16 → 乘 weight → 再舍入 | 1.859375 |
 | 连乘完再舍入：fp32 里连乘 → 舍入一次 | 1.8671875 |
 
-Table: 两种乘法顺序在玩具输入第三个元素上的结果
+表：两种乘法顺序在玩具输入第三个元素上的结果
 
 ```python title="按两种顺序计算玩具输入的 rms_norm"
 import torch
@@ -217,7 +217,7 @@ vLLM 给 bf16 的是 atol = 1e-3、rtol = 1.6e-2。代入这一行的四个基�
 | 第 3 个 | 1.859375 | 0.001 | 0.02975 | 0.03075 | 0.0078125 | 3.9 |
 | 第 4 个 | 1.4609375 | 0.001 | 0.02338 | 0.02438 | 0.0078125 | 3.1 |
 
-Table: bf16 的 atol、rtol 代入玩具输入四个基准值得到的界
+表：bf16 的 atol、rtol 代入玩具输入四个基准值得到的界
 
 第三个元素两种写法差 0.0078125，是 1 格，在界 0.03075 之内，判为对。PyTorch 的 `torch.testing.assert_close` 做的就是这个判定，接着上面的代码：
 
@@ -282,7 +282,7 @@ fp16 那一行放宽的理由写在源码注释里：`rms_norm` 里的规约在�
 | 测试 | 怎样证明它算对了、登记得对 | 与 PyTorch 原语写的版本比对<br/>`opcheck` | `tests/kernels/core/test_layernorm.py` |
 | 交付 | 编好的代码怎样到达用户的机器 | `_C_stable_libtorch` 扩展，打进 wheel | `CMakeLists.txt` |
 
-Table: 一个 PyTorch 算子的五个部分（以 vLLM v0.35.0 的 _C::rms_norm 为例）
+表：一个 PyTorch 算子的五个部分（以 vLLM v0.35.0 的 _C::rms_norm 为例）
 
 一次调用从 Python 走到 GPU，经过这几部分里的三样：
 
@@ -356,7 +356,7 @@ flowchart LR
 | `_C::rms_norm`（本章的算子） | 空 | C++ 函数 `rms_norm` | 空 | 空 |
 | `vllm_ir::rms_norm`（第四章第 5 节） | `IrOp._inner_call` | `IrOp._inner_call` | `IrOp._inner_call` | 空 |
 
-Table: Dispatcher 表的样子：一行一个算子，一列一个 DispatchKey，格子里放函数（节选）
+表：Dispatcher 表的样子：一行一个算子，一列一个 DispatchKey，格子里放函数（节选）
 
 **说明**：
 
@@ -437,7 +437,7 @@ flowchart TB
 > | 中端 | AOTAutograd | ATen 级 FX 图（训练时另有反向图）；同时做**分解**（decomposition）：把一个算子节点换成它用更基础的算子写成的函数体 | 看实现挂在哪个键：被分解成 `pow → mean → …`，或保留成一个节点（下表） |
 > | 后端 | Inductor | GPU 上是 [Triton](/triton-block-level-programming.html) kernel 的源码 | 相邻的逐元素、规约原语融合成一个 kernel；不透明的节点原样调用 |
 >
-> Table: torch.compile 三段各产出什么
+> 表：torch.compile 三段各产出什么
 >
 > - 追踪时张量是没有数据的 FakeTensor（本章第 5 节）；
 > - 改写图的函数叫 **pass**：遍历节点、按规则替换。vLLM 在 AOTAutograd 之后、Inductor 生成代码之前插进自己的一组 pass（第四章第 5 节），插的位置是 Inductor 留给外部的 post-grad 钩子（[「自定义图 pass」](/pytorch-compilation-and-graph-optimization.html#8-自定义图-passpre-grad-与-post-grad-两个钩子)一节）；
@@ -451,7 +451,7 @@ flowchart TB
 | `CompositeImplicitAutograd` | 后端格为空时落到它；函数体里的原语再各自分发 | 函数体里的那串原语，原来的算子节点没了 | PyTorch 的 `_fused_rms_norm` 在没有专用 kernel 的设备上用的 `rms_norm_composite`（第六章第 1 节） |
 | `CompositeExplicitAutograd` | 后端格为空时落到它 | 一个节点 | vLLM 的 IR 算子 `vllm_ir::rms_norm`（第四章第 5 节） |
 
-Table: 同一个算子的实现挂在三种 DispatchKey 上的区别
+表：同一个算子的实现挂在三种 DispatchKey 上的区别
 
 把同一个用 PyTorch 原语写的 RMSNorm（`x * rsqrt(mean(x²) + eps) * w`）分别挂到 `CPU`、`CompositeExplicitAutograd`、`CompositeImplicitAutograd` 上，交给 `torch.compile`，看两张图里各有哪些节点：
 
@@ -548,7 +548,7 @@ C++ 函数本身在 `csrc/layernorm_kernels.cu`，参数和 schema 一一对应�
 > | `x[:, :2048]`（每行只取前一半） | `[4, 2048]` | `(4096, 1)` | 否：一行内部紧挨着，行与行之间隔着没取的 2048 个 |
 > | `x.t()`（转置） | `[4096, 4]` | `(1, 4096)` | 否：最后一维相邻两个元素隔 4096 个 |
 >
-> Table: 同一块内存上三种视图的步长
+> 表：同一块内存上三种视图的步长
 >
 > `rms_norm` 的 kernel 按行读，要求每行内部紧挨着（最后一维步长为 1），行与行之间的距离从 `input.stride(-2)` 取，所以第二种可以直接算，第三种要先复制成连续的。详见[《PyTorch 深度实践（02）：Tensor 与内存布局》](/pytorch-tensor-and-memory-layout.html#1-什么是-stride)和同篇[「什么是 contiguous」](/pytorch-tensor-and-memory-layout.html#1-什么是-contiguous)一节。
 
@@ -562,7 +562,7 @@ C++ 函数本身在 `csrc/layernorm_kernels.cu`，参数和 schema 一一对应�
 | 数据 | HBM 上 32 KiB | 没有 |
 | 遇到 `_C::rms_norm` 时 | 启动 CUDA kernel，写入 `result` | 不运行 kernel，直接返回 `None`；`result` 的元数据已经给定 |
 
-Table: 真张量与 FakeTensor 遇到同一个算子时的区别（[4, 4096] bf16 的 x）
+表：真张量与 FakeTensor 遇到同一个算子时的区别（[4, 4096] bf16 的 x）
 
 FakeTensor 的形状还可以是**符号**：把某一维标成动态时，这一维记成一个符号。vLLM 编译模型时调的是 `torch.compile(..., dynamic=False)`，只把 token 数这一维用 `mark_dynamic` / `mark_unbacked` 单独标出来（`vllm/compilation/decorators.py`）：token 数记成符号 `s0`，`x` 的形状是 `[s0, 4096]`，同一份编译结果对 4 行、8 行、256 行都能用，不必每个 batch 大小各编一次。Fake 实现推出的输出形状也带着 `s0`。符号形状怎样建立、什么时候会被特化成具体的数，见[《PyTorch 深度实践（08）：编译执行与图优化》](/pytorch-compilation-and-graph-optimization.html#3-dynamic-shape不为每个-shape-重编)。
 
@@ -633,7 +633,7 @@ flowchart TB
 | `test_faketensor` | Fake 实现推出的元数据与真实输出是否一致 | 编译时推出的形状和运行时的对不上 |
 | `test_aot_dispatch_dynamic` | 用动态形状走编译路径，并比较 eager 与编译的输出和适用时的梯度 | 追踪失败，或编译后行为与 eager 不一致 |
 
-Table: torch.library.opcheck 的四项检查（PyTorch v2.14.0）
+表：torch.library.opcheck 的四项检查（PyTorch v2.14.0）
 
 ### 7. 交付：`.so`、wheel 与 stable ABI
 
@@ -805,7 +805,7 @@ def dispatch_forward(self, compile_native: bool):
 | 开编译（vLLM 默认） | 默认 `none` | `forward_native` | `F.silu(x[..., :d]) * x[..., d:]`，由 Inductor 和前后的运算融合 |
 | 开编译，部署者写了 `+silu_and_mul` | `none,+silu_and_mul` | `forward_cuda` | 手写 kernel，编译图里是一个不透明的调用 |
 
-Table: H100 上 SiluAndMul 在三种配置下选中的方法（vLLM v0.35.0）
+表：H100 上 SiluAndMul 在三种配置下选中的方法（vLLM v0.35.0）
 
 **SGLang 的同类做法**：SGLang v0.5.18 的 `RMSNorm` 继承 `BaseFusedOp`，也是按平台分方法，外层多了几样：环境变量 `SGLANG_FORCE_FUSED_OP_BACKEND` 可以全模型强制走某个后端（比如 `native`，用来排查数值），可以按 `priority` 挑后端，`enable_fused_op_trace` 能记下每次调用走了哪条路径。`RMSNorm` 在 CUDA 上仍落到 `forward_cuda`，方法体里用 `if` 在 `sgl_kernel` 的 `rmsnorm`、`fused_add_rmsnorm`、批不变 kernel 和 `forward_native` 之间挑，外层看不到这一层的选择。ROCm 上没开 AITER 时，它直接调 vLLM 的 `torch.ops._C.rms_norm`：PyTorch 算子这一层确实与引擎无关。
 
@@ -973,7 +973,7 @@ def __call__(self, *args, **kwargs) -> Any:
 | `rms_norm` 的优先级表（本章第 4 节） | `vllm_c, native` | `native` |
 | `rms_norm` 最后变成什么 | 每次调用选一次：`vllm_c` 接受就是手写 kernel，不接受就是原语逐个执行 | 参考实现的原语，由 Inductor 和前后的运算融成 Triton kernel |
 
-Table: 开不开编译时算子这一层的默认值（H100，vLLM v0.35.0）
+表：开不开编译时算子这一层的默认值（H100，vLLM v0.35.0）
 
 下图用 H100 上 Llama 第一层的 `input_layernorm` 把两列各走一遍，输入是第二章的 `[4, 4096]` bf16，`weight` 也是 bf16；左栏不开编译，右栏开编译：
 
@@ -1031,7 +1031,7 @@ flowchart LR
 | `_inner_call` 执行吗 | 执行：按优先级表选出 `vllm_c`，`vllm_c` 再调 `_C.rms_norm`，Dispatcher 进第二次，落到 C++ 函数 | 不执行 |
 | `CompositeExplicitAutograd` 起什么作用 | 给 IR 算子一个用真张量也能跑的入口，不管张量在哪个设备上都转回 vLLM 的选择逻辑；没有它，这一行没有任何函数可调 | 它不是 Implicit，没有可拆的实现，所以追踪器不拆，`vllm_ir.rms_norm` 节点一直留到 lowering pass |
 
-Table: vllm_ir::rms_norm 的 CompositeExplicitAutograd 格在两种情况下的作用（vLLM v0.35.0）
+表：vllm_ir::rms_norm 的 CompositeExplicitAutograd 格在两种情况下的作用（vLLM v0.35.0）
 
 在 vLLM 里不开编译（`--enforce-eager`）时，两种情况都不发生：torch wrap 关着，左栏那样直接调 `_inner_call`。默认开编译时只发生情况二，lowering pass 把节点换掉之后，运行时不再经过这一格。
 
@@ -1202,7 +1202,7 @@ flowchart LR
 | 测试 | [OpInfo](# "tip: PyTorch 测试用的算子描述库：每个算子一条记录，带样例输入的生成函数、支持的数据类型等，各类测试按它自动生成用例。") 测试数据库<br/>`torch.library.opcheck`、[`gradcheck`](# "tip: 用有限差分数值地验证求导规则算出的梯度对不对。") | `vllm/ir/tolerances.py` 的容忍度表<br/>`tests/kernels/` |
 | 交付 | 按 CUDA 版本分别构建的 wheel<br/>`torch/csrc/stable/` 的 stable ABI | `_C_stable_libtorch` 扩展 |
 
-Table: 六样东西在 PyTorch 与 vLLM 里的对应物
+表：六样东西在 PyTorch 与 vLLM 里的对应物
 
 两边的重心不同，看 PyTorch 自己的 RMSNorm 就清楚，图里 `rstd` 和反向 kernel 的出处在这两个文件里：
 
@@ -1276,7 +1276,7 @@ flowchart LR
 | 测试不成体系 | 每个 kernel 的测试由作者自由发挥，阈值各写各的 | 同一个 dtype 在不同测试里阈值差十倍，「这个误差算不算 bug」没有统一答案 |
 | 交付绑死版本 | 扩展直接使用 libtorch 的 C++ 类 | PyTorch 每升一个版本，扩展都要重编、重新发布 |
 
-Table: 缺少某个组成部分时的典型样子与后果
+表：缺少某个组成部分时的典型样子与后果
 
 成熟的框架里也能找到这些痕迹，而且框架自己通常知道：`CustomOp.maybe_compile` 的注释提醒，不透明算子内部即使编译了 `forward_native`，也得不到跨算子的融合，所以不透明的算子应该尽量拆开。
 

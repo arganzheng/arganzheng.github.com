@@ -11,11 +11,11 @@ updated: 2026-12-19
 
 > **更新 @2026-12-19**：本系列的 vLLM 源码引用基于 v0.35.0（2026-12-08 发布，晚于本文日期）。vLLM IR 在 v0.35.0 里仍在使用，但上游已标为弃用，本系列只讲它的思想。
 
-十篇正文回答了[总纲](/operator-development-from-kernel-to-engine.html)提出的一个问题：**手里有一个算得又对又快的 kernel，离「模型跑起来时真的调到它」还差哪些东西**。四部分按算子绑的东西由少到多排开：第一部分用什么都不绑的 RMSNorm 把手写一个算子的全过程走一遍，再讲同一份契约的其余做法（[《一个算子从需求到交付》](/operator-from-requirement-to-delivery.html)、[《算子的实现路线》](/operator-implementation-routes.html)）；第二部分是绑了东西的推理算子（[《低比特线性层》](/low-bit-linear-layer-operators.html)、[《attention 后端与 KV cache》](/attention-backends-and-kv-cache-operators.html)、[《MoE 层》](/moe-layer-operators.html)、[《每步动态选择的算子——all-reduce 与采样》](/per-step-selected-operators-all-reduce-and-sampling.html)）；第三部分是训练侧（[《带反向的算子》](/operators-with-backward.html)、[《训练特有的算子——融合优化器与有状态的 FP8》](/training-only-operators-fused-optimizers-and-stateful-fp8.html)）；第四部分把多个实现放在一起（[《多实现的选择与回退》](/multiple-implementations-selection-and-fallback.html)、[《算子的运行与排障》](/operator-runtime-and-troubleshooting.html)）。源码基线是 vLLM v0.35.0、PyTorch v2.14.0、Megatron-LM core_v0.18.0、Transformer Engine v2.18、torchtitan v0.3.0，例子默认是 Llama 3 8B 和 H100。
+本系列的正文回答了[总纲](/operator-development-from-kernel-to-engine.html)提出的一个问题：**手里有一个算得又对又快的 kernel，离「模型跑起来时真的调到它」还差哪些东西**。四部分按算子绑的东西由少到多排开：第一部分用什么都不绑的 RMSNorm 把手写一个算子的全过程走一遍，再讲同一份契约的其余做法（[《一个算子从需求到交付》](/operator-from-requirement-to-delivery.html)、[《算子的实现路线》](/operator-implementation-routes.html)）；第二部分是绑了东西的推理算子（[《低比特线性层》](/low-bit-linear-layer-operators.html)、[《attention 后端与 KV cache》](/attention-backends-and-kv-cache-operators.html)、[《MoE 层》](/moe-layer-operators.html)、[《每步动态选择的算子——all-reduce 与采样》](/per-step-selected-operators-all-reduce-and-sampling.html)）；第三部分是训练侧（[《带反向的算子》](/operators-with-backward.html)、[《训练特有的算子——融合优化器与有状态的 FP8》](/training-only-operators-fused-optimizers-and-stateful-fp8.html)）；第四部分把多个实现放在一起（[《多实现的选择与回退》](/multiple-implementations-selection-and-fallback.html)、[《算子的运行与排障》](/operator-runtime-and-troubleshooting.html)）。源码基线是 vLLM v0.35.0、PyTorch v2.14.0、Megatron-LM core_v0.18.0、Transformer Engine v2.18、torchtitan v0.3.0，例子默认是 Llama 3 8B 和 H100。
 
-各篇自测考核单篇的机制，这里把十篇连起来：先用题目练计算、归类和取舍，再用一份[动手任务清单](#d-掌握判据)验收「拿到一类算子的需求能不能下手」。
+各篇自测考核单篇的机制，这里把各篇连起来：先用题目练计算、归类和取舍，再用一份[动手任务清单](#d-掌握判据)验收「拿到一类算子的需求能不能下手」。
 
-> **读完这十篇，你应该能回答哪些问题？[^q0] 哪些数字与结论必须能脱口而出？[^q1] 怎么判断自己是「读过」还是「掌握」了？[^q2]**
+> **读完这个系列，你应该能回答哪些问题？[^q0] 哪些数字与结论必须能脱口而出？[^q1] 怎么判断自己是「读过」还是「掌握」了？[^q2]**
 
 ## 一、总览：系列回答的问题与主线
 
@@ -34,7 +34,7 @@ updated: 2026-12-19
 | [09 多实现的选择与回退](/multiple-implementations-selection-and-fallback.html) | 各套选择机制为什么并存？评判一个选择层看什么？ | 绑的东西决定什么时候能定<br/>四个条件：有序候选、能力自声明、必定成功的兜底、可解释 | 一次选择里的五个问题<br/>全量表十三行<br/>没有一套机制四条全满足<br/>解量化兜底让 decode 的权重访存从约 1.07 ms 变成约 9.4 ms，约 8.8 倍<br/>`FusedMoEFactory` 56 个参数 |
 | [10 算子的运行与排障](/operator-runtime-and-troubleshooting.html) | 一次调用实际落到哪个实现？出问题先查什么？ | 不开编译每次调用都选，开编译在编译时选一次<br/>排障先确认实际跑的是哪个实现 | 不开编译时 RMSNorm 一次调用经过六站，四个选择点<br/>13 个文件、18 个融合 pass 类<br/>不透明算子四项代价<br/>H100 默认 51 个捕获档位，超过 512 个 token 不用 CUDA Graph<br/>线性层、attention、MoE 选中了谁的日志都在 debug 级 |
 
-Table: 十篇的核心问题、结论与必记
+Table: 各篇的核心问题、结论与必记
 
 ### 1. 本文的章节安排
 
@@ -242,7 +242,7 @@ Table: 本文的章节安排
 
 ## 三、贯穿全系列的几条线
 
-十篇里有五条线反复出现：绑什么决定什么时候定、五条实现路线、每类算子多交什么、拿参考实现当基准的测试、状态。下面每条落成一张表，最后是概念表。
+各篇里有五条线反复出现：绑什么决定什么时候定、五条实现路线、每类算子多交什么、拿参考实现当基准的测试、状态。下面每条落成一张表，最后是概念表。
 
 ### 1. 绑什么，决定什么时候定
 
@@ -334,7 +334,7 @@ Table: 各类算子的参考实现、容忍度与特有的测试
 
 ### 5. 状态：从无状态到跨迭代的状态
 
-把十篇里出现的状态按存活时间排开：
+把各篇里出现的状态按存活时间排开：
 
 | 状态 | 出现在哪类算子 | 多大 | 活多久 | 进 checkpoint 吗 | 给算子带来的约束 |
 |---|---|---|---|---|---|
@@ -347,7 +347,7 @@ Table: 各类算子的参考实现、容忍度与特有的测试
 | 优化器的 $$m$$、$$v$$、步数 | 优化器 | 参数的两倍，Llama 3 8B 是 64.2 GB | 整个训练任务，跨进程重启 | `optimizer.state_dict()` | 访存量与 checkpoint 体积；丢了不报错 |
 | FP8 的 scale 与 amax 历史 | Transformer Engine 的线性层 | 每个模块约 20 KiB（L = 1024） | 整个训练任务，跨进程重启 | `get_extra_state()` | 重计算、多卡归约、CUDA Graph 三条约束；丢了不报错 |
 
-Table: 十篇里出现的状态，按存活时间由短到长排（Llama 3 8B，8192 个 token）
+Table: 各篇里出现的状态，按存活时间由短到长排（Llama 3 8B，8192 个 token）
 
 **说明**：
 
@@ -646,7 +646,7 @@ Table: 与系列目标对应的动手任务
 
 本系列讨论的是 AI-Infra 引擎层里**单个算子**这一格：一类算子算什么、怎样实现、现有几种实现各怎么做、什么时候选哪种、怎样接进训练或推理引擎、接进去之后怎样确认和排障。以下方向与它紧邻，但不在范围内：
 
-- **几百个算子作为一个整体怎么管**：算子分几层、放在哪个库、归谁，怎样保持数值一致和性能不退，怎样构建交付、准入和删除，怎样在库之间流动、兼容多家硬件，在[《算子工程：从一个 kernel 到算子库生态》](/operator-engineering-from-kernel-to-library-ecosystem.html)。它以本系列为前置；本系列只评判现有的各套选择机制，重新设计一个选择层该统一什么、该分开什么，是它的最后一篇[《一个理想的算子选择层——该统一什么、该分开什么》](/an-ideal-operator-selection-layer.html)。
+- **几百个算子作为一个整体怎么管**：算子分几层、放在哪个库、归谁，怎样保持数值一致和性能不退，怎样构建交付、准入和删除，怎样在库之间流动、兼容多家硬件，在《算子工程：从一个 kernel 到算子库生态》。它以本系列为前置；本系列只评判现有的各套选择机制，重新设计一个选择层该统一什么、该分开什么，是它的最后一篇《一个理想的算子选择层——该统一什么、该分开什么》。
 - **kernel 的内层循环怎么写**：CUDA 执行模型、访存与规约、GEMM 与 Tensor Core、FlashAttention 的块内计算、量化 kernel 的解包与乘加，在[《GPU Kernel 工程：从 CUDA 执行模型到 FlashAttention》](/gpu-kernel-engineering.html)。本系列只讲每个 kernel 要求什么布局、接什么输入，不重讲内层循环。
 - **量化算法本身**：GPTQ、AWQ 怎样求出量化后的整数，各种格式的精度取舍，在[《高效推理与压缩（算法侧）：解码、投机、量化与 KV》](/efficient-inference-and-compression-for-llms.html)。本系列从「checkpoint 里已经是量化好的权重」开始，只讲权重格式、布局和 kernel。
 - **调度与 KV cache 的管理**：一步跑哪些请求、块怎样分配和回收、前缀缓存、采样参数与结构化输出，在[《大模型推理系统揭秘：从 vLLM 看 LLM Serving Infra 核心技术》](/deep-dive-into-vllm.html)。本系列只看调度交给算子的东西：`block_table`、`slot_mapping`、本步的 token 数和采样参数。

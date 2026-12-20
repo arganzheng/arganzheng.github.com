@@ -1,7 +1,7 @@
 ---
 layout: slides
 title: "算子开发：从一个 kernel 到接进训练与推理引擎"
-subtitle: "系列精华 · 十篇正文每篇一页：算子绑什么、多交什么、有哪几种实现、什么时候选哪种、怎样接进引擎"
+subtitle: "系列精华 · 正文每篇一页：算子绑什么、多交什么、有哪几种实现、什么时候选哪种、怎样接进引擎"
 permalink: /slides/operator-development.html
 series: operator-development
 date: 2026-09-12 23:30:00 +0800
@@ -389,10 +389,10 @@ v0.35.0 里融合也在从编译器挪进模型代码：`LlamaMLP.forward` 用 `
 ### 落地顺序：先参考实现，最后才手写
 
 - 先用 PyTorch 原语写出参考实现：语义、对拍基准、任何平台上的兜底
-- 查现成的库有没有覆盖这种算子、数据格式和硬件；有就写封装、钉版本、写能力声明
-- 没有库、又开编译时，先看 Inductor 从原语生成的够不够
-- 不够，或不开编译而这一段在热路径上，再选一种技术栈手写
-- 手写或库里的 kernel 打断了前后的融合时，补一个融合 kernel
+- 分清耗时由什么决定：小算子看搬多少字节，大算子看运算量
+- 小算子开编译时，先看 Inductor 从原语生成的够不够
+- 不够、不开编译，或者是大算子：先查现成的库，没有再选一种技术栈手写
+- kernel 前后有能并进来的小算子时，补一个融合 kernel
 {: .fragments}
 
 <aside class="notes" markdown="1">
@@ -1910,7 +1910,7 @@ kernel 本身的快慢是选实现路线时的账，在《算子的实现路线�
 
 ## 下一步
 
-- **往上**：[《算子工程：从一个 kernel 到算子库生态》](/operator-engineering-from-kernel-to-library-ecosystem.html)——几百个算子怎样分层、放在哪个库、怎样保持数值一致和性能不退
+- **往上**：《算子工程：从一个 kernel 到算子库生态》——几百个算子怎样分层、放在哪个库、怎样保持数值一致和性能不退
 - **往下**：[《GPU Kernel 工程》](/gpu-kernel-engineering.html)——kernel 的内层循环：GEMM、Tensor Core、FlashAttention、量化与融合
 - **前置**：[《PyTorch 深度实践》](/deep-dive-into-pytorch.html)——Dispatcher、自定义算子、autograd
 - **往旁**：[《大模型推理系统揭秘》](/deep-dive-into-vllm.html)——一个请求怎样穿过 vLLM，KV cache 与调度

@@ -201,7 +201,7 @@ flowchart LR
 - 图里的「键」是 PyTorch Dispatcher 的 DispatchKey：每个算子在 Dispatcher 里有一行，每种设备一格，格里放这种设备上的实现，调用时按张量所在的设备取那一格（[《一个算子从需求到交付》](/operator-from-requirement-to-delivery.html#3-dispatcher-与-dispatchkey按设备挂实现)）。PrivateUse1 是 PyTorch 留给外部硬件插件的那一格（[《Dispatcher 与算子系统》](/pytorch-dispatcher-and-operator-system.html#十新硬件怎样接进算子系统privateuse1)）。[ROCm](# "tip: AMD GPU 的软件栈，地位相当于 NVIDIA 的 CUDA。") 里的 [HIP](# "tip: ROCm 里仿 CUDA 的编程接口，CUDA 源码大多能用 hipify 工具机械地转成 HIP。")、TPU 用的 [XLA](# "tip: Accelerated Linear Algebra，谷歌的张量编译器，把整张计算图编译成 TPU 程序。") 都只在这张图里出现；
 - PyTorch 主仓库自带 CUDA（含 ROCm）、XPU、MPS、CPU 这几家的 kernel，常用原语基本齐全，但不是每个原语在每种数据类型上都有：本例最后一步转成 FP8，就要求设备和 kernel 支持 FP8；
 - 昇腾、TPU 这类硬件由厂商的插件接入，原语有没有、快不快取决于插件；
-- 所以「参考实现哪块硬件都能跑」准确的说法是：凡是 PyTorch 后端已经支持这些原语的硬件都能跑，不用为它再写 kernel。硬件厂商怎样接入，在[《多硬件生态的形态与兼容》](/multi-hardware-ecosystems-and-compatibility.html)。
+- 所以「参考实现哪块硬件都能跑」准确的说法是：凡是 PyTorch 后端已经支持这些原语的硬件都能跑，不用为它再写 kernel。硬件厂商怎样接入，在《算子工程》系列的《多硬件生态的形态与兼容》。
 
 `_FP8_MIN`、`_FP8_MAX` 是 ±448，`_FP8_DTYPE` 在 NVIDIA GPU 上是 `torch.float8_e4m3fn`。`group_broadcast` 把 scale 扩展成能和 `x` 逐元素相乘的形状：静态 per-tensor 的 scale 只有一个数，不用扩展；按组量化时每组一个 scale，要先沿组内方向复制。三种粒度的 scale 形状如下：
 
@@ -295,7 +295,7 @@ flowchart TB
 
 默认配置下 lowering 选中的是 `native`，三步全是原语。它们在图里是什么样子，可以用 `make_fx`（不经过 Dynamo、直接把一个函数追踪成 ATen 一级 FX 图的工具）看到。下面是 PyTorch 2.2.2（CPU）上追踪「加残差 + RMSNorm + 静态量化」得到的图，形状用的是 `[4, 4096]`：
 
-```text
+```text title="make_fx 追踪「加残差 + RMSNorm + 静态量化」得到的 ATen 图（PyTorch 2.2.2 CPU）"
 def forward(self, x_1, residual_1, weight_1, scale_1):
     _to_copy = torch.ops.aten._to_copy.default(x_1, dtype = torch.float32)
     _to_copy_1 = torch.ops.aten._to_copy.default(residual_1, dtype = torch.float32)
@@ -507,7 +507,7 @@ for (int idx = threadIdx.x; idx < hidden_size; idx += blockDim.x) {
 - 第二个循环重新读一遍刚写回的 `residual`（这一行 8 KiB，多半还在缓存里），[先把归一化结果舍入到输入的数据类型](#k-round)，再[乘 scale 的倒数并转 FP8](#k-quant)。`scaled_fp8_conversion` 做的就是「乘 `scale_inv`、截到 ±448、用硬件指令转 FP8」；
 - 这个 kernel 只认「加残差 + RMSNorm + 静态 per-tensor FP8 量化」这一种组合。换成动态 per-token 量化，要另一个 kernel（`rms_norm_dynamic_per_token_quant`）。
 
-图里第三个数的归一化结果是 1.86719，参考实现算出来是 1.85938，差了 bf16 的一个最小单位（0.0078125）：kernel 在 fp32 里连乘 `x × s_variance × w` 后舍入一次，参考实现先舍入成 bf16 再乘 `weight`，又舍入一次。两者乘 250 都超过 448，FP8 结果都是 448；其余三个数两边相同。源码注释说先舍入到 `scalar_t` 再量化，是为了在 FP8 的边界上和「先归一化、再单独量化」的组合路径结果一致：组合路径里量化 kernel 读到的就是 bf16 的归一化结果。**手写 kernel 不仅要快，还要和参考实现对得上**，这是[《数值契约与训推一致》](/numerical-contracts-and-train-inference-consistency.html)的话题。
+图里第三个数的归一化结果是 1.86719，参考实现算出来是 1.85938，差了 bf16 的一个最小单位（0.0078125）：kernel 在 fp32 里连乘 `x × s_variance × w` 后舍入一次，参考实现先舍入成 bf16 再乘 `weight`，又舍入一次。两者乘 250 都超过 448，FP8 结果都是 448；其余三个数两边相同。源码注释说先舍入到 `scalar_t` 再量化，是为了在 FP8 的边界上和「先归一化、再单独量化」的组合路径结果一致：组合路径里量化 kernel 读到的就是 bf16 的归一化结果。**手写 kernel 不仅要快，还要和参考实现对得上**，这是《算子工程》系列的《数值契约与训推一致》的话题。
 
 ### 5. `vllm_c` 的 `rms_norm` kernel 怎样把一行分给线程
 
@@ -630,7 +630,7 @@ flowchart TB
 - **锁定什么**：布局和接口由库定。上面的封装里有一个张量 `block_scale_unswizzled`，库在这种调用下并不写它，但库的参数检查要求它存在且尺寸完整，替换函数里只好每次分配一个（源码注释写明了这一点）。AITER 的归一化只收稠密的二维输入，封装要先判断摊平是不是免费的。库升级慢于 PyTorch 或 CUDA 时，整个引擎的升级要等它；
 - **功能边界由库定**：vLLM v0.35.0 从 FlashInfer 接进来的归一化量化只有「加残差 + RMSNorm + NVFP4」这一种组合；本文例子的静态 FP8 版走的是前四条路线；
 - **对编译器同样不透明**：库里的 kernel 和手写的 `_C.xxx` 一样，是图里的一个外部调用，Inductor 不会把它和前后的原语融合。库里有融合版时，融合由库的那个 kernel 完成；
-- 三种引入方式（按 commit 从源码构建、pip 钉版本、运行时接入）各自怎样构建、怎样升级，见[《依赖、构建与交付》](/dependencies-build-and-delivery.html#三引入外部算子的三种方式)。
+- 三种引入方式（按 commit 从源码构建、pip 钉版本、运行时接入）各自怎样构建、怎样升级，见《算子工程》系列的《依赖、构建与交付》。
 
 ### 7. 五条路线的对比与选择
 
@@ -666,39 +666,44 @@ Table: 加残差、RMSNorm、量化三步的五条实现路线（主体张量单
 %% 图：一段计算走哪条实现路线
 flowchart TB
     S["<b>一段要实现的计算</b><br/>• 先用原语写出参考实现<br/>• 它是语义、对拍基准和兜底"]
-    Q1{"现成的库覆盖这种算子、数据格式和硬件吗"}
-    L["<b>调外部库</b><br/>• 矩阵乘、attention、MoE 专家计算<br/>• 交封装、版本钉、能力声明"]
+    Q0{"这一段在每步都跑的热路径上吗"}
+    E["<b>原语组合</b><br/>• 参考实现直接跑<br/>• 新硬件先跑通时也用它"]
+    Q1{"它的耗时由什么决定"}
     Q2{"运行时开编译吗"}
     Q3{"Inductor 从原语生成的够快吗"}
     G["<b>编译器生成</b><br/>• 归一化、激活、量化的各种组合<br/>• 不用再写别的"]
-    Q5{"这一段在每步都跑的热路径上吗"}
-    E["<b>原语组合</b><br/>• 参考实现直接跑<br/>• 新硬件先跑通时也用它"]
+    Q5{"现成的库覆盖这种算子、数据格式和硬件吗"}
+    L["<b>调外部库</b><br/>• 矩阵乘、attention、MoE 专家计算<br/>• 交封装、版本钉、能力声明"]
     H["<b>直接手写</b><br/>• 用什么写见第四章"]
-    Q4{"开编译时，它挡住了前后的融合吗"}
-    P["<b>补一个融合 kernel</b><br/>• 图上按模式替换<br/>• 或在模型代码里直接调（第三章第 4 节）"]
+    Q4{"它前后有能并进来的小算子，而且省下的读写值得吗"}
+    P["<b>补一个融合 kernel</b><br/>• 开编译：图上按模式替换<br/>• 不开编译：在模型代码里直接调（第三章第 4 节）"]
     K["保持一个不透明调用"]
-    S --> Q1
-    Q1 -- "是" --> L
-    Q1 -- "否" --> Q2
+    S --> Q0
+    Q0 -- "否" --> E
+    Q0 -- "是" --> Q1
+    Q1 -- "搬多少字节：归一化、激活、量化" --> Q2
+    Q1 -- "做多少运算：矩阵乘、attention" --> Q5
     Q2 -- "是" --> Q3
     Q2 -- "否" --> Q5
     Q3 -- "是" --> G
-    Q3 -- "否" --> H
-    Q5 -- "是" --> H
-    Q5 -- "否" --> E
+    Q3 -- "否" --> Q5
+    Q5 -- "是" --> L
+    Q5 -- "否" --> H
     L --> Q4
     H --> Q4
-    Q4 -- "是，而且省下的读写值得" --> P
+    Q4 -- "是" --> P
     Q4 -- "否" --> K
 ```
 
 **说明**：每个分支在 vLLM v0.35.0 里的依据。
 
-- **先问库**：上一节的表里，矩阵乘、attention、MoE 专家计算都有库。这些 kernel 贴着每一代硬件的专用指令，库的维护者随硬件更新，自己追不划算；
-- **开编译时先交给编译器**：归一化、激活、量化每个元素只做几次运算，耗时由搬多少字节决定，融合比单点快重要。vLLM 开编译时把 `custom_ops` 设成 `none`、优先级表设成 `["native"]`，就是这个选择（第三章第 2 节）；
-- **编译器不够快时手写**：H100 上分组量化的手写 CUDA kernel 比原语实现快，vLLM 对块量化模型自动换回手写（第三章第 3 节）；
-- **不开编译时看是否在热路径上**：不开编译时默认名单是 `["vllm_c", "native"]`，有手写 kernel 就用，没有就退回原语（第三章第 1 节）；
-- **不透明的调用打断融合时补一个融合 kernel**：`FUSED_OPS` 里的 4 个手写融合算子和 FlashInfer 的 `add_rmsnorm_fp4quant` 都是这样进来的。
+- **不在热路径上的留给原语**：参考实现本来就要写，每步跑不到的计算不值得再写一份；
+- **先分清耗时由什么决定**：归一化、激活、量化每个元素只做几次运算，耗时由搬多少字节决定，能不能和前后融合比单个 kernel 快不快重要。矩阵乘、attention、MoE 专家计算的耗时由运算量决定，要的是贴着硬件专用指令写的 kernel；
+- **小算子开编译时先交给编译器**：即使库里有它的 kernel 也一样。AITER 和 Oink 都有 RMSNorm，但 vLLM 开编译时把 `custom_ops` 设成 `none`、优先级表设成 `["native"]`，让 Inductor 去融（第三章第 2 节）；
+- **编译器不够快时换回手写或库**：H100 上分组量化的手写 CUDA kernel 比原语实现快，vLLM 对块量化模型自动换回手写（第三章第 3 节）；
+- **小算子不开编译时用单个的手写或库 kernel**：默认名单是 `["vllm_c", "native"]`，有手写 kernel 就用，没有就退回原语（第三章第 1 节）；
+- **大算子先问库**：上一节的表里，矩阵乘、attention、MoE 专家计算都有库。这些 kernel 贴着每一代硬件的专用指令，库的维护者随硬件更新，自己追不划算。库没有覆盖的格式或硬件才手写；
+- **不透明的调用旁边有能并进来的小算子时补一个融合 kernel**：`FUSED_OPS` 里的 4 个手写融合算子和 FlashInfer 的 `add_rmsnorm_fp4quant` 都是这样进来的。开编译时由融合 pass 把它换进图，不开编译时模型代码直接调它。
 
 ### 8. 边界：把整个模型导出给图编译器不在这五条里
 
@@ -1216,7 +1221,7 @@ v0.35.0 的 CPU 平台上，优先级表默认只有 `native`，RMSNorm 实际�
 - 从左到右，写 kernel 的人要亲自决定的东西越来越少。CUDA C++ 要定每个线程读哪几个元素、共享内存怎么用（第二章第 4、5 节）；CUTLASS / CuTe 用模板拼出 Tensor Core 的矩阵乘和 [TMA](# "tip: Tensor Memory Accelerator，H100 起的硬件单元，一条指令在显存和共享内存之间搬一整块数据。") 拷贝；CuTe DSL 和 FlyDSL 用 Python 写同一层次的布局与拷贝，前者给 NVIDIA，后者给 AMD；
 - TileLang 和 Triton 都以一块数据为单位写。TileLang 要显式写[流水线](# "tip: 软件流水：把一块数据从 HBM 搬进共享内存的同时计算上一块，num_stages 是同时在途的块数。")和共享内存（mHC 的 kernel 写的是 `T.Pipelined(…, num_stages=2)` 和 `T.alloc_shared`），Triton 的共享内存由编译器安排；Helion 只写 PyTorch 操作和切块方式，块多大交给自动调优（第 1 节的代码）；
 - 越往左，换来的是控制力和新硬件特性最早可用，锁定的是一家厂商的架构和少数专家：CUTLASS 的 sm90 kernel 要 `9.0a` 这类[架构专属目标](# "tip: 带 a 后缀的目标（sm_90a、sm_100a）能用这一代独有的指令，如 Hopper 的 wgmma、setmaxnreg，生成的代码只能在这一代上跑。见《CUDA 编程模型与第一个 kernel》第七章的「架构专属目标 sm_90a」。")，换一代 GPU 要新写一份；越往右写得越快，锁定的换成编译器的版本和每种 GPU 型号一份的分块配置；
-- 最下一行是编译时机，和第 1 节的图一致。JIT 编译的五种把编译从构建期挪到了运行期：wheel 小了、不用为每个 arch 预编译，但启动时间、预热、和 CUDA Graph 的配合都要另外管。构建期的这笔账是[《依赖、构建与交付》](/dependencies-build-and-delivery.html)的内容。
+- 最下一行是编译时机，和第 1 节的图一致。JIT 编译的五种把编译从构建期挪到了运行期：wheel 小了、不用为每个 arch 预编译，但启动时间、预热、和 CUDA Graph 的配合都要另外管。构建期的这笔账是《算子工程》系列的《依赖、构建与交付》的内容。
 
 | 技术栈 | 换来 | 锁定 | 在 vLLM 里的可见代价 |
 |---|---|---|---|
@@ -1259,7 +1264,7 @@ flowchart TB
 2. **数量多、迭代快的融合算子**（归一化、激活、量化、RoPE 的各种组合）：优先交给编译器（Inductor 生成 Triton），编译器做不了的再用 Triton 一类块级语言手写，换来开发效率和一定的可移植性，代价是极限性能和对编译器版本的依赖；
 3. **AMD GPU**：vLLM 的 CUDA C++ kernel 经 HIP 也编给 ROCm，Triton 主仓库自带 AMD 后端，这两种写一份两边能用；核心路径在 v0.35.0 里来自 AITER 库和 FlyDSL；
 4. **CPU**：逐元素和规约的小算子先用原语；要手写时用 `csrc/cpu/` 那套向量类型加 OpenMP，一份源码覆盖 x86、ARM、RISC-V 等；矩阵乘先看 oneDNN、zentorch；
-5. **其他硬件**：用各自厂商的 kernel 语言或算子库，经硬件插件接入（[《多硬件生态的形态与兼容》](/multi-hardware-ecosystems-and-compatibility.html)）。
+5. **其他硬件**：用各自厂商的 kernel 语言或算子库，经硬件插件接入（《算子工程》系列的《多硬件生态的形态与兼容》）。
 
 **每多一种技术栈，就多一套构建或 JIT 预热、一套测试与调优配置、一批能看懂它的人。**TileLang、Helion 这类新语言，先在一两个算子上用（mHC、`vllm/kernels/helion/` 都是这种规模），证明收益后再扩大。
 
@@ -1276,11 +1281,11 @@ flowchart TB
 
 **落地顺序**：
 
-1. 先用 PyTorch 原语写出参考实现，它是语义、对拍基准，也是任何平台上的兜底；
-2. 查现成的库有没有覆盖这种算子、数据格式和硬件，有就写封装、钉版本、写能力声明；
-3. 没有库、又开编译时，先看 Inductor 从原语生成的结果够不够；
-4. 不够，或者不开编译而这一段在热路径上，再按第四章选一种技术栈手写；
-5. 手写或库里的 kernel 打断了前后的融合时，补一个融合 kernel，用融合 pass 换进图，或在模型代码里直接调。
+1. 先用 PyTorch 原语写出参考实现，它是语义、对拍基准，也是任何平台上的兜底。不在热路径上的计算到这一步为止；
+2. 分清这一段的耗时由什么决定：归一化、激活、量化由搬多少字节决定，矩阵乘、attention 由运算量决定；
+3. 搬字节的小算子，开编译时先看 Inductor 从原语生成的结果够不够，够就不再写；
+4. 不够、不开编译，或者是算运算量的大算子：查现成的库有没有覆盖这种算子、数据格式和硬件，有就写封装、钉版本、写能力声明，没有再按第四章选一种技术栈手写；
+5. 手写或库里的 kernel 前后有能并进来的小算子、省下的读写又值得时，补一个融合 kernel，用融合 pass 换进图，或在模型代码里直接调。
 
 ## 六、自测
 

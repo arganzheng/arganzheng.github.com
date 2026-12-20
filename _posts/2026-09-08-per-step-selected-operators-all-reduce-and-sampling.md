@@ -379,7 +379,7 @@ flowchart TB
 
 **说明**：
 
-- **方案一**要求卡之间能直接互访显存（P2P）。同一台机器上经 [NVLink](# "tip: NVIDIA 的 GPU 间专用高速链路。卡和卡可以直连，也可以都连到一个交换芯片 NVSwitch 上。") 互连的卡满足；只经 PCIe 的卡，两张时还行，再多就不划算。它没有协议，一次调用只发起一个 kernel，固定开销最小，适合小消息。vLLM 的 custom all-reduce、AITER 的 custom all-reduce、QuickReduce、FlashInfer 的 PCIe IPC 后端属于这一类；FlashInfer 的 `trtllm` 后端不需要多播、只支持单机，也归在这里（FlashInfer v0.6.18 的 `trtllm_ar.py` 里，它的工作区是一组 IPC 句柄）；
+- **方案一**要求卡之间能直接互访显存（P2P）。同一台机器上经 [NVLink](# "tip: NVIDIA 的 GPU 间专用高速链路。卡和卡可以直连，也可以都连到一个交换芯片 NVSwitch 上。") 互连的卡满足；只经 PCIe 的卡，两张时还行，再多就不划算。它没有协议，一次调用只发起一个 kernel，固定开销最小，适合小消息。vLLM 的 custom all-reduce、AITER 的 custom all-reduce、QuickReduce、FlashInfer 的 PCIe IPC 后端属于这一类；FlashInfer 的 `trtllm` 后端不需要多播、只支持单机，也归在这里（FlashInfer 0.7.6.post1 的 `trtllm_ar.py` 给它建工作区时传的是 `enable_multicast=False`）；
 - **方案二**要求机器有 [NVSwitch](# "tip: NVLink 的交换芯片。8 卡服务器里每张卡都连到它，任意两张卡之间都是全带宽。") 并支持[多播](# "tip: multicast：一个虚拟地址背后挂着多张卡的同一块内存。对它写一次，每张卡都收到；对它读一次，交换机把各卡的值规约后返回。NVIDIA 把这个功能叫 NVLink SHARP。")。加法在交换机里做，每张卡只读一次，大消息上带宽利用高。PyTorch 的对称内存 all-reduce 和 FlashInfer 的 `mnnvl` 后端属于这一类；
 - **方案三**对拓扑没有要求，任何能跑 NCCL 的环境都行，包括跨机器。它有建立通道、分块、同步的协议开销，小消息上固定开销大。NCCL 内部怎样选算法，见[《NCCL 架构》的「算法与协议」一章](/nccl-architecture-topology-channels-algorithms-and-protocols.html#七算法与协议)；
 - 三类通路要的硬件条件一层比一层少，所以判断链的总体顺序是「条件最苛刻的先问，什么都能接的垫底」。
@@ -1682,7 +1682,7 @@ class TestFlashInferDistributionMatch:
 
 表：选择发生的三个时间点及其后果
 
-MoE 层每步按 token 数查一次分块参数，属于同一类「每步才定」，见《MoE 层》。
+MoE 层每步按 token 数查一次分块参数，属于同一类「每步才定」，见[《MoE 层》](/moe-layer-operators.html)。
 
 ## 十三、测试与验收
 

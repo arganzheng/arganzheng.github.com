@@ -769,7 +769,7 @@ flowchart TB
 
 **例子 2：给模型换一个激活**，比如把 SwiGLU 换成 `torch.square(F.relu(x))`。能用原语拼（第一问「能」）。按 `derivatives.yaml`，`relu` 的规则是 `threshold_backward(grad, result, 0)`，用的是输出；`square` 落到 `pow`，用的是输入。`relu` 的输出就是 `pow` 的输入，是同一个张量，只存一份（第二问「不成问题」）。结论是什么都不写。
 
-**例子 3：把《一个算子从需求到交付》里手写的 CUDA RMSNorm kernel 用到训练里**。前向是外部 kernel（第一问「不能」）；它已经是一个登记过的算子，训练框架开编译时要认得它（第四问「需要」）。结论是 `custom_op` 加 `register_autograd`。但那个算子把结果写进调用者传入的 `out`，schema 里声明了修改参数，`register_autograd` 不接受，要先做一个函数式的、多返回一个 `r` 的版本；反向再写一个 kernel（第五问「值得」，因为它每层调用两次）。
+**例子 3：把[《一个算子从需求到交付》](/operator-from-requirement-to-delivery.html)里手写的 CUDA RMSNorm kernel 用到训练里**。前向是外部 kernel（第一问「不能」）；它已经是一个登记过的算子，训练框架开编译时要认得它（第四问「需要」）。结论是 `custom_op` 加 `register_autograd`。但那个算子把结果写进调用者传入的 `out`，schema 里声明了修改参数，`register_autograd` 不接受，要先做一个函数式的、多返回一个 `r` 的版本；反向再写一个 kernel（第五问「值得」，因为它每层调用两次）。
 
 `derivatives.yaml` 不在图里：它只在「这个算子要进 PyTorch 主仓库」时才是选项，那时它是唯一的写法。
 
@@ -1371,7 +1371,7 @@ class CheckpointFunction(torch.autograd.Function):
 2. 重算那一遍：`get_old_fp8_meta_tensors_for_recompute` 把第一遍的副本换回模块；
 3. 重算结束（`end_forward`）：`restore_fp8_meta_tensors` 把更新后的值写回去。
 
-只有 TE 知道哪次前向是「第二遍」，所以 Megatron-LM 在打开 FP8 时不用自己的 `CheckpointFunction`，改用 TE 的 `checkpoint`（`transformer_layer.py` 里按 `self.config.fp8 or self.config.fp4` 分支，经 `te_checkpoint` 调用）。FP8 的 scale 怎样产生、怎样进 checkpoint，是本系列《训练特有的算子》一篇的内容。
+只有 TE 知道哪次前向是「第二遍」，所以 Megatron-LM 在打开 FP8 时不用自己的 `CheckpointFunction`，改用 TE 的 `checkpoint`（`transformer_layer.py` 里按 `self.config.fp8 or self.config.fp4` 分支，经 `te_checkpoint` 调用）。FP8 的 scale 怎样产生、怎样进 checkpoint，是本系列[《训练特有的算子——融合优化器与有状态的 FP8》](/training-only-operators-fused-optimizers-and-stateful-fp8.html)一篇的内容。
 
 **能被重放，不只是随机数的事：任何在两遍前向之间会变的状态，都要有人在重算前换回去。**
 
@@ -1534,7 +1534,7 @@ except ImportError:
 
 **前向时，按配置开关选分支**。`megatron/core/transformer/mlp.py` 的 `MLP.forward` 里是一个三分支的 `if`：`use_te_activation_func`、`bias_activation_fusion`、都不是。`TransformerConfig` 在构造时检查两个开关不能同时为真。
 
-三种实现的前向在数学上相同，为反向保存的东西不同，所以**换实现会改变显存占用**：SwiGLU 从闭包换到 `SwiGLUFunction`，这一段每层少存 224 MiB（第六章）。排查「同一个模型换了后端显存不一样」时，先看每个层算子落到了哪一行。选择机制本身的设计（候选怎样登记、回退该不该静默）见[《多实现的选择与回退》](/multiple-implementations-selection-and-fallback.html)；融合优化器的多级回退属于本系列《训练特有的算子》。
+三种实现的前向在数学上相同，为反向保存的东西不同，所以**换实现会改变显存占用**：SwiGLU 从闭包换到 `SwiGLUFunction`，这一段每层少存 224 MiB（第六章）。排查「同一个模型换了后端显存不一样」时，先看每个层算子落到了哪一行。选择机制本身的设计（候选怎样登记、回退该不该静默）见[《多实现的选择与回退》](/multiple-implementations-selection-and-fallback.html)；融合优化器的多级回退属于本系列[《训练特有的算子——融合优化器与有状态的 FP8》](/training-only-operators-fused-optimizers-and-stateful-fp8.html)。
 
 ### 5. 同一个算子在推理与训练里各交什么
 

@@ -458,7 +458,7 @@ vLLM IR 是 vLLM 在模型层和各家 kernel 之间加的一层函数式算子�
 
 ### 与《算子工程》的分工
 
-本系列讲一个算子怎么实现、怎么接进引擎。几百个算子作为一个整体怎样分层、放在哪个库、怎样保持数值一致和性能不退、怎样构建交付和演进，由[《算子工程：从一个 kernel 到算子库生态》](/operator-engineering-from-kernel-to-library-ecosystem.html)的十二篇正文讲，它以本系列为前置。本系列的[《多实现的选择与回退》](/multiple-implementations-selection-and-fallback.html)只评判现有的各套选择机制；如果重新设计，一个选择层该统一什么、该分开什么，是《算子工程》最后一篇[《一个理想的算子选择层——该统一什么、该分开什么》](/an-ideal-operator-selection-layer.html)的主题。
+本系列讲一个算子怎么实现、怎么接进引擎。几百个算子作为一个整体怎样分层、放在哪个库、怎样保持数值一致和性能不退、怎样构建交付和演进，由《算子工程：从一个 kernel 到算子库生态》讲，它以本系列为前置。本系列的[《多实现的选择与回退》](/multiple-implementations-selection-and-fallback.html)只评判现有的各套选择机制；如果重新设计，一个选择层该统一什么、该分开什么，是《算子工程》最后一篇《一个理想的算子选择层——该统一什么、该分开什么》的主题。
 
 ## 章节目录
 
@@ -474,7 +474,7 @@ vLLM IR 是 vLLM 在模型层和各家 kernel 之间加的一层函数式算子�
 | 08 | [训练特有的算子——融合优化器与有状态的 FP8](/training-only-operators-fused-optimizers-and-stateful-fp8.html) | 优化器和有状态算子的状态存在哪里，怎样进 checkpoint |
 | 09 | [多实现的选择与回退](/multiple-implementations-selection-and-fallback.html) | 各套选择机制为什么并存，评判一个选择层看哪些条件 |
 | 10 | [算子的运行与排障](/operator-runtime-and-troubleshooting.html) | 一次调用实际落到哪个实现，结果不对或变慢时先查什么 |
-| 11 | [系列总结与通关自测](/operator-development-series-recap-and-self-test.html) | 十篇连起来能不能答对、能不能动手 |
+| 11 | [系列总结与通关自测](/operator-development-series-recap-and-self-test.html) | 各篇连起来能不能答对、能不能动手 |
 
 表：《算子开发》章节目录
 
