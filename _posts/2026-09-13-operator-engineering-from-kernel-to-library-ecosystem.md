@@ -15,7 +15,7 @@ updated: 2026-12-19
 
 **动手入口**：先做[《C++ 扩展与自定义算子》中的 Python 实现](/pytorch-cpp-extension-and-custom-operators.html#五阶段一python-实现建立契约)，把一个算子注册并跑起来；再做[《系列总结与通关自测》中的 RMSNorm 任务](/operator-engineering-series-recap-and-self-test.html#rmsnorm-capstone)，在 CPU 上验收两个实现怎样共存、迁移和回滚。真实性能另在目标卡上验收，跨库与跨硬件的例子以推理为主。
 
-《算子工程：从一个 kernel 到算子库生态》是一组共十二篇正文的系列文章，面向**负责训练框架或推理引擎的架构师**，以及带算子团队的技术负责人。它排在 [AI-Infra 学习地图](/ai-infra-learning-roadmap.html)引擎层的最后，系统讲解一个框架里的算子从哪里来、由谁维护、怎样共存、怎样保持正确和快，以及算子库之间怎样协作和演进。
+《算子工程：从一个 kernel 到算子库生态》是一组系列文章，面向**负责训练框架或推理引擎的架构师**，以及带算子团队的技术负责人。它排在 [AI-Infra 学习地图](/ai-infra-learning-roadmap.html)引擎层的最后，系统讲解一个框架里的算子从哪里来、由谁维护、怎样共存、怎样保持正确和快，以及算子库之间怎样协作和演进。
 
 它回答的问题是：
 
@@ -37,7 +37,7 @@ updated: 2026-12-19
 
 表：已有系列讲到的地方与本系列打开的地方
 
-系列的组织原则来自算子作用范围的大小：**先是一类负载里的一组算子，再是一个框架里的全部算子，最后是多个框架、多家硬件共享的算子库**。十二篇分三部分，作用范围逐部分变大，后一部分用前一部分建立的事实。第三部分的最后一篇是设计讨论：从前面核实过的现状出发提出主张，并写明主张的弱点。
+系列的组织原则来自算子作用范围的大小：**先是一类负载里的一组算子，再是一个框架里的全部算子，最后是多个框架、多家硬件共享的算子库**。正文分三部分，作用范围逐部分变大，后一部分用前一部分建立的事实。第三部分的最后一篇是设计讨论：从前面核实过的现状出发提出主张，并写明主张的弱点。
 
 全系列反复回到两组具体场景作为锚点，每一部分都在它们上面验证结论。
 
@@ -45,7 +45,7 @@ updated: 2026-12-19
 
 训练侧并列两种做法：用 PyTorch 原生组件训练（torchtitan v0.3.0，Llama 3 8B 的默认配置），和用 Megatron-LM core_v0.18.0 加 Transformer Engine（TE）v2.18 训练。推理侧是 vLLM v0.28.0 在 Hopper 上用 bf16 服务一个 Llama 类 dense 模型，分 prefill 与 decode 两种形状。
 
-各篇的数都按同一个模型算：Llama 3 8B，hidden 4096、32 层、RMSNorm 的 eps 1e-5，一步推理调用 65 次 RMSNorm；手算用同一行玩具输入 `x = [1, 2, 3, 4]`。一步 decode 有几个请求随篇而定，形状要看清楚：《算子开发》的[《一个算子从需求到交付》](/operator-from-requirement-to-delivery.html)用 4 个请求，单看一次调用的形状 `[4, 4096]`；本系列的[《推理侧算子》](/inference-side-operators.html)等讲带宽和 kernel 选择的篇用 64 个请求，那里的算术强度、字节数都按 64 算。
+各篇的数都按同一个模型算：Llama 3 8B，hidden 4096、32 层、RMSNorm 的 eps 1e-5，一步推理调用 65 次 RMSNorm；手算用同一行玩具输入 `x = [1, 2, 3, 4]`。一步 decode 有几个请求随篇而定，形状要看清楚：《算子开发》的[《无状态小算子——RMSNorm、激活与 RoPE》](/operator-from-requirement-to-delivery.html)用 4 个请求，单看一次调用的形状 `[4, 4096]`；本系列的[《推理侧算子》](/inference-side-operators.html)等讲带宽和 kernel 选择的篇用 64 个请求，那里的算术强度、字节数都按 64 算。
 
 | 计算 | PyTorch 原生：torchtitan v0.3.0 | Megatron-LM + TE v2.18 |
 |---|---|---|
@@ -162,7 +162,7 @@ updated: 2026-12-19
 
 ### 把一块新硬件接进框架的工程师
 
-你要把一块新加速卡接进 PyTorch 和 vLLM：算子覆盖要做到什么程度才能跑起一个模型，缺的算子怎样回退，哪些代码放进插件、哪些绝不能碰框架核心，硬件厂商自己的算子库覆盖到哪一层时框架该怎样对接。重点读第三部分，其中[《一个理想的算子选择层》](#12-一个理想的算子选择层)列了 v0.35.0 里树外插件面对的十二个入口和各自的缺口；一个实现怎样按平台接进 vLLM、缺的算子怎样回退，在《算子开发》的[《一个算子从需求到交付》](/operator-from-requirement-to-delivery.html)和[《多实现的选择与回退》](/multiple-implementations-selection-and-fallback.html)里。
+你要把一块新加速卡接进 PyTorch 和 vLLM：算子覆盖要做到什么程度才能跑起一个模型，缺的算子怎样回退，哪些代码放进插件、哪些绝不能碰框架核心，硬件厂商自己的算子库覆盖到哪一层时框架该怎样对接。重点读第三部分，其中[《一个理想的算子选择层》](#12-一个理想的算子选择层)列了 v0.35.0 里树外插件面对的十二个入口和各自的缺口；一个实现怎样按平台接进 vLLM、缺的算子怎样回退，在《算子开发》的[《无状态小算子——RMSNorm、激活与 RoPE》](/operator-from-requirement-to-delivery.html)和[《多实现的选择与回退》](/multiple-implementations-selection-and-fallback.html)里。
 
 
 ## 系列的整体主线
@@ -233,14 +233,14 @@ flowchart TB
 | 二、算子治理 | 04 算子库的分层与归属<br/>05 算子的放置判据<br/>06 数值契约与训推一致<br/>07 调优配置与性能回归<br/>08 依赖、构建与交付<br/>09 算子的准入与生命周期 | 放在哪、归谁，怎样保证正确、快、能交付，怎样进入和退出 |
 | 三、生态 | 10 算子在库之间的流动<br/>11 多硬件生态的形态与兼容<br/>12 一个理想的算子选择层 | 算子库之间、硬件厂商与社区之间怎样协作和演进；照这些现状，一个算子层该统一什么、该分开什么 |
 
-表：十二篇正文分属的三部分
+表：正文各篇分属的三部分
 
 贯穿全系列有三条线索：
 
 | 线索 | 从《推理侧算子》到《一个理想的算子选择层》 |
 |---|---|
 | 锚点线 | 一步训练与一步推理的两张来源表，每篇在上面加一层：先看每个算子的契约，再看它属于哪一层库、为什么在那里、换实现时什么会失效，最后看换一家硬件时每一格由谁提供 |
-| RMSNorm 线 | 同一个 RMSNorm：它的契约、登记在它名下的几个实现和开编译时默认走参考实现的原因，在《算子开发》的[《一个算子从需求到交付》](/operator-from-requirement-to-delivery.html)与[《算子的实现路线》](/operator-implementation-routes.html)里；本系列在《数值契约与训推一致》里看它在 float16 上单独放宽的容忍度，在《算子在库之间的流动》里看 torchtitan 怎样改用 `nn.RMSNorm` 拿到融合 kernel，在《多硬件生态的形态与兼容》里看 ROCm 平台怎样把 AITER 的实现排进优先级 |
+| RMSNorm 线 | 同一个 RMSNorm：它的契约、登记在它名下的几个实现和开编译时默认走参考实现的原因，在《算子开发》的[《无状态小算子——RMSNorm、激活与 RoPE》](/operator-from-requirement-to-delivery.html)与[《算子的实现路线》](/operator-implementation-routes.html)里；本系列在《数值契约与训推一致》里看它在 float16 上单独放宽的容忍度，在《算子在库之间的流动》里看 torchtitan 怎样改用 `nn.RMSNorm` 拿到融合 kernel，在《多硬件生态的形态与兼容》里看 ROCm 平台怎样把 AITER 的实现排进优先级 |
 | 判据线 | 每一个决定（拆多细、放哪层、谁先谁后、承诺到哪一级一致性）由《算子开发》提出问题，在第一部分找到具体算子，在第二部分给出判据，在第三部分看它在生态尺度上是否还成立；《一个理想的算子选择层》回到「谁先谁后」这一类决定，把各处选择机制的差异分成必然的和偶然的 |
 
 表：贯穿系列的三条线索
@@ -256,14 +256,14 @@ flowchart TB
 | KV cache | 推理每一步的 `reshape_and_cache_flash` | 显存里的分页块 | 跨步，一个请求结束才释放 | 《推理侧算子》 |
 | FP8 的 scale 与 amax 历史 | TE 的 delayed scaling | TE 模块的状态，经 `get_extra_state` 进 checkpoint | 跨迭代，随 checkpoint 跨任务 | 《训练侧算子》 |
 | 优化器状态（Adam 的一阶、二阶矩） | 融合优化器 | 显存，可分片 | 整个训练，随 checkpoint 跨任务 | 《训练侧算子》 |
-| 算子注册表（schema 与各分发键上的实现） | 导入扩展库时静态注册（`TORCH_LIBRARY`、`STABLE_TORCH_LIBRARY`） | 进程内的 Dispatcher | 进程 | 《算子开发》的[《一个算子从需求到交付》](/operator-from-requirement-to-delivery.html) |
+| 算子注册表（schema 与各分发键上的实现） | 导入扩展库时静态注册（`TORCH_LIBRARY`、`STABLE_TORCH_LIBRARY`） | 进程内的 Dispatcher | 进程 | 《算子开发》的[《无状态小算子——RMSNorm、激活与 RoPE》](/operator-from-requirement-to-delivery.html) |
 | 选择结果（`CustomOp` 选中的 forward、IR 优先级表、低比特线性层选中的实现） | 层构造、worker 启动、模型加载 | 对象属性、`IrOp` 的优先级列表 | 进程；开编译时还被固化进编译产物 | 《算子开发》的[《算子的运行与排障》](/operator-runtime-and-troubleshooting.html)、[《多实现的选择与回退》](/multiple-implementations-selection-and-fallback.html) |
 | CUDA Graph | vLLM 启动时按 51 个 token 数各捕获一张；torchtitan 训练时把一个 micro-batch 的前向 + 反向录成一张 | 显存 | 进程；kernel 与参数被录进图里，换实现要重新捕获 | 《推理侧算子》《训练算子与推理算子的对比》 |
 | 编译产物（Inductor 生成的 kernel、vLLM 的编译缓存） | `torch.compile` 与 vLLM 的编译 pass | 磁盘；vLLM v0.28.0 的缓存键含 IR 优先级与每个实现源文件的哈希 | 跨进程，直到缓存键变化 | 《算子开发》的[《算子的实现路线》](/operator-implementation-routes.html) |
 | JIT 编译的 kernel | FlashInfer 等库在首次调用时编译 | 磁盘（FlashInfer 默认在 `~/.cache/flashinfer/<版本>/<架构>/cached_ops`，H100 上架构是 `90a`） | 跨进程，直到库版本或参数组合变化 | 《依赖、构建与交付》 |
 | 二进制扩展库（vLLM 的 `_C_stable_libtorch` 等） | 构建 | wheel 包 | 一个发布版本 | 《依赖、构建与交付》 |
 | 调优配置（vLLM `fused_moe/configs/` 下的 330 个 JSON） | 离线调优脚本 | 仓库文件 | 跨版本；文件里没有 kernel 的版本（61 个文件带的 `triton_version` 加载时被丢掉、不比较），kernel 改了，旧配置照样被加载，不报错也不告警 | 《调优配置与性能回归》 |
-| 参考实现、容忍度、测试用例 | 算子作者 | 仓库 | 永久，算子的语义只写在这里 | 《算子开发》的[《一个算子从需求到交付》](/operator-from-requirement-to-delivery.html)、本系列的《数值契约与训推一致》 |
+| 参考实现、容忍度、测试用例 | 算子作者 | 仓库 | 永久，算子的语义只写在这里 | 《算子开发》的[《无状态小算子——RMSNorm、激活与 RoPE》](/operator-from-requirement-to-delivery.html)、本系列的《数值契约与训推一致》 |
 
 表：和算子有关的东西、存放位置与寿命
 
@@ -503,11 +503,11 @@ flowchart TB
 
 > **vLLM v0.35.0 里选实现的机制有十来套，它们之间的差异，哪些是算子本身决定的，哪些只是各写各的？[^q16] 从零设计一个覆盖全部算子的算子层，该统一什么、该分开什么？[^q17]**
 
-实践：这一篇没有配套脚本。拿《多实现的选择与回退》的[全量表](/multiple-implementations-selection-and-fallback.html#2-全量表)，逐行写下这套机制绑了什么、什么时候定；再用这一篇小结里的对照清单，逐条核对自己引擎或硬件插件的算子层。
+实践：这一篇没有配套脚本。拿《多实现的选择与回退》的[主表](/multiple-implementations-selection-and-fallback.html#2-主表选-kernel-或实现的十一行)，逐行写下这套机制绑了什么、什么时候定；再用这一篇小结里的对照清单，逐条核对自己引擎或硬件插件的算子层。
 
 ### 13. 系列总结与通关自测
 
-这里把十二篇正文压成一张「问题 → 结论 → 必记数字」的表。判断题、跨篇综合题和面试题验能否说清取舍；[RMSNorm 通关任务](/operator-engineering-series-recap-and-self-test.html#rmsnorm-capstone)验能否交付两个消费方都能复验的契约、门禁和迁移记录。
+这里把各篇正文压成一张「问题 → 结论 → 必记数字」的表。判断题、跨篇综合题和面试题验能否说清取舍；[RMSNorm 通关任务](/operator-engineering-series-recap-and-self-test.html#rmsnorm-capstone)验能否交付两个消费方都能复验的契约、门禁和迁移记录。
 
 
 ## 贯穿全系列的实践线
@@ -557,7 +557,7 @@ flowchart TB
 
 ### 前置要求
 
-- 读过[《算子开发：从一个 kernel 到接进训练与推理引擎》](/operator-development-from-kernel-to-engine.html)，至少是其中的[《一个算子从需求到交付》](/operator-from-requirement-to-delivery.html)与[《多实现的选择与回退》](/multiple-implementations-selection-and-fallback.html)：知道契约、参考实现、容忍度、按平台选实现和回退各指什么；
+- 读过[《算子开发：从一个 kernel 到接进训练与推理引擎》](/operator-development-from-kernel-to-engine.html)，至少是其中的[《无状态小算子——RMSNorm、激活与 RoPE》](/operator-from-requirement-to-delivery.html)与[《多实现的选择与回退》](/multiple-implementations-selection-and-fallback.html)：知道契约、参考实现、容忍度、按平台选实现和回退各指什么；
 - 会用 Roofline 判断一个 kernel 是算力受限还是带宽受限（[《GPU Kernel 工程（01）：GPU 为什么这样设计——硬件结构与 Roofline》](/gpu-architecture-and-roofline.html)；本系列在用到 GEMM 算术强度的地方会复述所需的最小集）；
 - 理解 PyTorch 的算子系统：schema、DispatchKey、自定义算子、Meta 与 Fake 实现（[《PyTorch 深度实践（06）：Dispatcher 与算子系统》](/pytorch-dispatcher-and-operator-system.html)、[《PyTorch 深度实践（07）：C++ 扩展与自定义算子》](/pytorch-cpp-extension-and-custom-operators.html)）；
 - 知道 `torch.compile` 的三段与融合的收益来源（[《PyTorch 深度实践（08）：编译执行与图优化》](/pytorch-compilation-and-graph-optimization.html)）；
@@ -589,7 +589,7 @@ flowchart TB
 
 vLLM IR（`vllm/ir/`）是 vLLM v0.28.0 在模型层和各家 kernel 之间的一层函数式算子：一个算子有一份用 PyTorch 原语写的参考实现，各家实现作为 provider 登记在它名下，由一张优先级表决定用哪个。本系列多处拿它当例子：《数值契约与训推一致》的容忍度表、《算子的准入与生命周期》的准入关口、《多硬件生态的形态与兼容》里新卡的 RMSNorm，写的都是 v0.28.0 的事实。
 
-v0.28.0 之后，上游决定去掉这一层，改由平台直接选 kernel（`CustomOp`），并在 [PR #63371](https://github.com/vllm-project/vllm/pull/63371) 把它标为弃用；《算子的准入与生命周期》把这次弃用当作一个例子。本系列用 IR 讲的是组织方式：契约放在哪、谁签字、默认值由谁给。v0.35.0 里新写一个算子不再往 IR 里加，写法见[《一个算子从需求到交付》](/operator-from-requirement-to-delivery.html#四接进-vllmcustomop)。
+v0.28.0 之后，上游决定去掉这一层，改由平台直接选 kernel（`CustomOp`），并在 [PR #63371](https://github.com/vllm-project/vllm/pull/63371) 把它标为弃用；《算子的准入与生命周期》把这次弃用当作一个例子。本系列用 IR 讲的是组织方式：契约放在哪、谁签字、默认值由谁给。v0.35.0 里新写一个算子不再往 IR 里加，写法见[《无状态小算子——RMSNorm、激活与 RoPE》](/operator-from-requirement-to-delivery.html#8-为什么要有-customop)。
 
 ### 关于其他硬件
 

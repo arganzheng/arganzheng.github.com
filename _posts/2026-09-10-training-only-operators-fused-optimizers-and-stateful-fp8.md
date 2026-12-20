@@ -396,7 +396,13 @@ torch.optim.AdamW(fused=True) 在这个版本的 CPU 上不可用：`fused=True`
 
 - 第 1 段和第二章的两张手算表一致：两步的 $$m$$、$$v$$ 相同（差在第 16 位之后，是 0.1、0.05 这些数在二进制里不能精确表示）；第二步的 $$p$$ 是 0.978618、−0.479924。第一步的 $$p$$ 比手算的 0.989、−0.4895 多出 $$5 \times 10^{-10}$$ 和 $$-10^{-8}$$，是分母里的 $$\epsilon$$；
 - 第 2 段的前四行都是 `0.000e+00`：三种写法走完 5 步的参数，和 `torch.optim.AdamW` 的逐位相同；
-- [最后一行](#cmp-fused)是 2.2.2 的行为：这个版本的 fused 实现只支持 `cuda`、`xpu` 和自定义后端，参数在 CPU 上时构造优化器就抛 `RuntimeError`，脚本接住后把消息打印出来。v2.14.0 的支持列表里有 `cpu`（第四章第 5 节），在那样的版本上这一行打印的是差值；
+- [最后一行](#cmp-fused)是 2.2.2 的行为：这个版本的 fused 实现只支持 `cuda`、`xpu` 和自定义后端，参数在 CPU 上时构造优化器就抛 `RuntimeError`，脚本接住后把消息打印出来。v2.14.0 的支持列表里有 `cpu`（第四章第 5 节）。同一个脚本在 Linux、PyTorch 2.14.0（CPU）上跑，前面各行相同，最后一行变成差值：
+
+  ```text title="adamw_three_ways.py 第 2 段的最后一行（PyTorch 2.14.0，CPU）"
+  torch.optim.AdamW(fused=True) vs (foreach=False): 0.000e+00
+  ```
+
+  PyTorch 自带的 fused 实现走完 5 步，参数和 for-loop 逐位相同；
 - 比对用 float64：三种写法的运算顺序不完全相同，浮点舍入的位置可以不同，float64 下这种差别最多在最后几位（这次运行里参数一位都不差），容易和真正的错误区分开。PyTorch 自己的 `test_foreach_matches_forloop` 也只用 float64；
 - 要比的不只是参数，还有 $$m$$、$$v$$：参数对了而状态错了，要多走几步才会暴露。这个脚本只打印了参数的差；
 - 至少走两步以上。第一步时 $$m$$、$$v$$ 的初值是 0，偏差修正恰好把很多错误抵消掉（第二章的手算里第一步的比值恒为 ±1），第二步起才用到上一步的状态。
@@ -1039,7 +1045,7 @@ mylib::fused_my_adamw_(Tensor(a!)[] params, Tensor[] grads, Tensor(b!)[] exp_avg
 - 不配合 `GradScaler` 时梯度只读，不标 `!`。要配合，就照 `_fused_adamw_` 加上 `grad_scale`、`found_inf` 两个可选张量，并把梯度标成 `!`；
 - 步数只读。加 1 留给 Python 端，kernel 只取它的值。
 
-不想改 PyTorch 源码时，用 `torch.library.custom_op` 在 Python 里登记，schema 由类型标注和 `mutates_args` 推出来。v2.14.0 的 `torch/_library/infer_schema.py` 把 `Sequence[Tensor]`、`list[Tensor]` 映射成 `Tensor[]`，对列在 `mutates_args` 里的参数在 `Tensor` 后面加上 `(a<序号>!)`，所以列表参数也能标成原地修改。算子登记的完整步骤见[《一个算子从需求到交付》](/operator-from-requirement-to-delivery.html)。
+不想改 PyTorch 源码时，用 `torch.library.custom_op` 在 Python 里登记，schema 由类型标注和 `mutates_args` 推出来。v2.14.0 的 `torch/_library/infer_schema.py` 把 `Sequence[Tensor]`、`list[Tensor]` 映射成 `Tensor[]`，对列在 `mutates_args` 里的参数在 `Tensor` 后面加上 `(a<序号>!)`，所以列表参数也能标成原地修改。算子登记的完整步骤见[《无状态小算子——RMSNorm、激活与 RoPE》](/operator-from-requirement-to-delivery.html)。
 
 ### 2. 在 Optimizer 子类的 step 里调它
 

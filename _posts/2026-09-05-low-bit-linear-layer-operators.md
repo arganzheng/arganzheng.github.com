@@ -10,7 +10,7 @@ updated: 2026-12-19
 
 > **更新 @2026-12-19**：本文的 vLLM 源码引用基于 v0.35.0（2026-12-08 发布，晚于本文日期）。
 
-[《一个算子从需求到交付》](/operator-from-requirement-to-delivery.html)里的 RMSNorm 什么都不绑：输出只由这一次的输入决定，换一个实现不用动任何别的东西。线性层不一样。量化模型里，一个线性层的权重以 4 bit 或 8 bit 存放，kernel 要一边读这些压缩过的权重一边做矩阵乘，而「怎样读」取决于权重在显存里是怎么排的。每个 kernel 都有自己要求的排法，所以这类算子比 RMSNorm 多出三样东西：读懂权重格式、加载后把权重重排成 kernel 要的布局、向引擎声明自己能处理哪些格式。
+[《无状态小算子——RMSNorm、激活与 RoPE》](/operator-from-requirement-to-delivery.html)里的 RMSNorm 什么都不绑：输出只由这一次的输入决定，换一个实现不用动任何别的东西。线性层不一样。量化模型里，一个线性层的权重以 4 bit 或 8 bit 存放，kernel 要一边读这些压缩过的权重一边做矩阵乘，而「怎样读」取决于权重在显存里是怎么排的。每个 kernel 都有自己要求的排法，所以这类算子比 RMSNorm 多出三样东西：读懂权重格式、加载后把权重重排成 kernel 要的布局、向引擎声明自己能处理哪些格式。
 
 贯穿全篇的例子是 Llama 3 8B 的 `qkv_proj`：输入维 4096，输出维是 32 个 query 头加 2 × 8 个 KV 头、每头 128 维，$$(32 + 2 \times 8) \times 128 = 6144$$。未量化时它的权重是 $$4096 \times 6144$$ 个 bf16，约 50.3 MB；[GPTQ](# "tip: 一种训练后量化方法：逐层求解，把权重量化到 4 bit 或 8 bit，同时用二阶信息补偿误差。") 4 bit 量化后约 12.6 MB。本文的核心问题是：
 
@@ -1595,7 +1595,7 @@ torch.testing.assert_close(marlin_q_w_1, marlin_q_w_2)
 **说明**：
 
 - Machete 的 `atol` 随 $$\sqrt{K}$$ 增长：测试里的注释说，累加的维度越大，舍入误差越多；有 zero point 时再放宽，因为 Machete 先乘 scale 再减 zero point（第四章第 3 节），在 0 附近会多出噪声；
-- 这些容忍度比 RMSNorm 那类算子（[《一个算子从需求到交付》](/operator-from-requirement-to-delivery.html)）宽得多。原因是 fp16 / bf16 下几千项的累加本身误差就不小，kernel 和参考的累加顺序又不同。**容忍度宽意味着它查不出小错**，所以重排要单独用逐元素相等来测；
+- 这些容忍度比 RMSNorm 那类算子（[《无状态小算子——RMSNorm、激活与 RoPE》](/operator-from-requirement-to-delivery.html)）宽得多。原因是 fp16 / bf16 下几千项的累加本身误差就不小，kernel 和参考的累加顺序又不同。**容忍度宽意味着它查不出小错**，所以重排要单独用逐元素相等来测；
 - `test_marlin_tile_padding.py` 专门测补零：各格式各有一个 `…_padded_round_trip` 用例，对不对齐的形状把补零、重排、矩阵乘、切掉多余列整条路走一遍。
 
 ### 3. 确认选中了谁

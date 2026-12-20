@@ -74,7 +74,7 @@ flowchart TB
 
 一个算子绑了什么，就决定了「用哪个实现」这件事最早和最晚能在什么时候定下来：
 
-- **绑持久布局的，最晚在加载或构造时定**。权重一旦按某个 kernel 的布局重排，KV cache 一旦按某个后端的要求分配，运行中就不能换实现；
+- **候选实现各要一份互不兼容的持久布局的，最晚在加载或构造时定**。权重一旦按某个 kernel 的布局重排，KV cache 一旦按某个后端的要求分配，运行中就不能换实现。两个 kernel 读同一份布局时可以在运行中切换，低比特线性层和 MoE 里各有一例；
 - **绑本步属性的，最早到调用时才能定**。消息多大、这一批里有没有带 seed 的请求、MoE 这一步有多少 token，调用之前不知道；
 - **什么都不绑的，哪个时间点定都行**。RMSNorm 可以在构造模型时定，也可以推迟到编译时。
 
@@ -82,15 +82,15 @@ vLLM v0.35.0 和 PyTorch v2.14.0 里的各套选择机制，正好落在这三�
 
 | 算子 | 绑什么 | 什么时候定 | 选实现的机制 | 哪一篇讲 |
 |---|---|---|---|---|
-| RMSNorm、激活、RoPE | 不绑 | 构造模型层时 | `CustomOp`：一个平台一个 `forward_*` 方法，构造时选一个存起来<br/>开编译时默认整类停用，走原语写的 `forward_native`<br/>RMSNorm 的 `forward_native` 里还有已弃用的 vLLM IR 优先级表 | [《一个算子从需求到交付》](/operator-from-requirement-to-delivery.html)<br/>[《算子的实现路线》](/operator-implementation-routes.html) |
-| 低比特线性层 | 权重的内存布局 | 构造层时选 kernel，权重加载后按它重排 | `kernels/linear/__init__.py` 里按格式分的 9 张候选表，从前往后取第一个能用的 | [《低比特线性层》](/low-bit-linear-layer-operators.html) |
-| attention | KV cache 的布局与块大小、每步的元数据 | 构造 attention 层时选后端类；KV cache 随后按各层后端提的要求分配一次 | `v1/attention/selector.py` 的 `get_attn_backend`：平台给优先级表，后端自己检查配置，取排位最靠前的合格者<br/>KV cache 是全模型共用的一块缓冲区，各层取视图；后端通过 `customize_spec`、`supported_kv_cache_layouts`、`get_supported_kernel_block_sizes` 提要求 | [《attention 后端与 KV cache》](/attention-backends-and-kv-cache-operators.html) |
-| MoE 层 | 专家权重的布局、跨卡通信方式 | 构造时选专家实现，权重加载后按它转换、拼装 | `fused_moe/oracle/` 按量化格式分的 9 个文件，逐个候选问 `is_supported_config` | [《MoE 层》](/moe-layer-operators.html) |
+| RMSNorm、激活、RoPE | 不绑 | 构造模型层时 | `CustomOp`：一个平台一个 `forward_*` 方法，构造时选一个存起来<br/>开编译时默认整类停用，走原语写的 `forward_native`<br/>RMSNorm 的 `forward_native` 里还有已弃用的 vLLM IR 优先级表 | [《无状态小算子——RMSNorm、激活与 RoPE》](/operator-from-requirement-to-delivery.html)<br/>[《算子的实现路线》](/operator-implementation-routes.html) |
+| 低比特线性层 | 各 kernel 互不兼容的权重布局 | 构造层时选 kernel，权重加载后按它重排 | `kernels/linear/__init__.py` 里按格式分的 9 张候选表，从前往后取第一个能用的 | [《低比特线性层》](/low-bit-linear-layer-operators.html) |
+| attention | 各后端互不兼容的 KV cache 布局与块大小、每步的元数据 | 构造 attention 层时选后端类；KV cache 随后按各层后端提的要求分配一次 | `v1/attention/selector.py` 的 `get_attn_backend`：平台给优先级表，后端自己检查配置，取排位最靠前的合格者<br/>KV cache 是全模型共用的一块缓冲区，各层取视图；后端通过 `customize_spec`、`supported_kv_cache_layouts`、`get_supported_kernel_block_sizes` 提要求 | [《attention 后端与 KV cache》](/attention-backends-and-kv-cache-operators.html) |
+| MoE 层 | 各专家实现互不兼容的专家权重布局、跨卡通信方式 | 构造时选专家实现，权重加载后按它转换、拼装 | `fused_moe/oracle/` 按量化格式分的 9 个文件，逐个候选问 `is_supported_config` | [《MoE 层》](/moe-layer-operators.html) |
 | ^^ | 本步的 token 数 | 每步 | 专家实现的 `apply` 开头按 token 数查分块参数；`fused_moe/configs/` 下 369 个调优 JSON，取最近的键 | ^^ |
 | all-reduce | 本步消息的大小 | 启动时建候选，每次调用选 | `CudaCommunicator.all_reduce` 里按固定顺序逐个问各候选的 `should_*`，第一个答应的执行，最后落到 pynccl | [《每步动态选择的算子——all-reduce 与采样》](/per-step-selected-operators-all-reduce-and-sampling.html) |
 | 采样 | 本步这一批请求的采样参数 | 启动时探测，每步判断 | `v1/worker/gpu/sample/sampler.py` 的 `Sampler.sample`：四个条件任一成立，这一批就不用融合采样 kernel，改走「过滤 + Gumbel」的分步采样 | ^^ |
 | 带反向的训练算子 | autograd 图里为反向保存的张量 | 每次前向时建图 | PyTorch 的五种写法：原语自动求导、`derivatives.yaml`、`torch.autograd.Function`、`custom_op` 的 `register_autograd`、前向反向各一个手写融合 kernel | [《带反向的算子》](/operators-with-backward.html) |
-| 优化器 | 实现之间不绑：几种实现读写同一份状态 | 构造优化器时传参；Megatron-LM 在导入时按装了哪些库定 | `torch.optim.AdamW` 的 for-loop、foreach、fused 三种实现<br/>Megatron-LM 在 Transformer Engine、Apex、PyTorch 之间回退 | [《训练特有的算子——融合优化器与有状态的 FP8》](/training-only-operators-fused-optimizers-and-stateful-fp8.html) |
+| 优化器 | 不绑：PyTorch 的三种实现读写同一份状态；Megatron-LM 按装了哪些库探测 | 构造优化器时传参；Megatron-LM 在导入时按装了哪些库定 | `torch.optim.AdamW` 的 for-loop、foreach、fused 三种实现<br/>Megatron-LM 在 Transformer Engine、Apex、PyTorch 之间回退 | [《训练特有的算子——融合优化器与有状态的 FP8》](/training-only-operators-fused-optimizers-and-stateful-fp8.html) |
 
 表：各类算子绑什么、什么时候定、由哪套机制选实现（推理侧 vLLM v0.35.0，训练侧 PyTorch v2.14.0）
 
@@ -99,7 +99,7 @@ vLLM v0.35.0 和 PyTorch v2.14.0 里的各套选择机制，正好落在这三�
 - 这么多套机制同时存在，是因为各类算子绑的东西不同，能做决定的时间点就不同。读源码时先问「它绑了什么」，再去找对应的那一套；
 - 采样的四个条件是：这一批没有任何请求开 top-k 或 top-p；有请求要返回处理后的 logprobs；有请求的 temperature 是 0（贪心）；有请求显式带了 `seed`。分步采样的 Gumbel kernel 用（seed，位置，token 编号）散列出噪声，所以能按请求复现；融合采样 kernel 的随机数不受每请求的 seed 控制；
 - 开了 CUDA Graph 时，图内的每步选择（all-reduce、MoE 的查表）只在捕获每张图时走一遍，「每步定」变成「每个捕获尺寸定一次」；采样在图外，每步都判断；
-- 表里只列各类算子。[《多实现的选择与回退》](/multiple-implementations-selection-and-fallback.html)的全量表有十三行（没有「带反向的训练算子」这一行），多出的是：已弃用的 vLLM IR 优先级表；编译期的融合 pass（绑图里相邻的算子模式，编译时定）；Megatron-LM 的优化器回退单列一行；以及两套和上表正交的机制，`PluggableLayer` 让树外的硬件插件把**整个层的类**换掉，`vllm/models/` 下按硬件分开的模型目录换的是**整个模型的实现**。
+- 表里只列各类算子。[《多实现的选择与回退》](/multiple-implementations-selection-and-fallback.html)比较了十三套机制：主表十一行，多出的是已弃用的 vLLM IR 优先级表、编译期的融合 pass（绑图里相邻的算子模式，编译时定），以及 PyTorch 与 Megatron-LM 的优化器选择各占一行；另有两套不选 kernel 的机制单列，`PluggableLayer` 让树外的硬件插件把**整个层的类**换掉，`vllm/models/` 下按硬件分开的模型目录换的是**整个模型的实现**。
 
 ## 缩写
 
@@ -135,17 +135,17 @@ vLLM v0.35.0 和 PyTorch v2.14.0 里的各套选择机制，正好落在这三�
 
 ## 系列的整体主线
 
-组织轴是**算子绑的东西从少到多**：先是什么都不绑的小算子，再是绑权重布局的、绑持久状态的、几样都绑的整层算子，然后是每步才能定的算子和训练侧的算子。各类都讲完后，再横向比较多个实现怎么选、选完怎么查。
+第一篇先讲实现路线：后面每一类算子「现有几种实现」都用它的词汇。之后的组织轴是**算子绑的东西从少到多**：先是什么都不绑的小算子，再是绑权重布局的、绑持久状态的、几样都绑的整层算子，然后是每步才能定的算子和训练侧的算子。各类都讲完后，再讲选完怎么查、多个实现怎么选。
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
-%% 图：本系列主线：按算子绑的东西由少到多分篇，再讲选择与排障
+%% 图：本系列主线：先讲实现路线，再按算子绑的东西由少到多分篇，最后讲排障与选择
 flowchart TB
-    subgraph P1["第一部分：什么都不绑的小算子"]
+    subgraph P1["第一部分：实现路线与最简单的一类算子"]
         direction TB
-        N01["<b>01《一个算子从需求到交付》</b><br/>• 手写一个 RMSNorm：契约、PyTorch 算子、接进 vLLM、测试、交付<br/>• 别的算子在这六样上多交什么"]
-        N02["<b>02《算子的实现路线》</b><br/>• 同一份契约的五条路线：原语组合、编译器生成、图上按模式替换、直接手写、调外部库<br/>• 开编译时默认走参考实现的原因<br/>• 手写用什么技术栈"]
-        N01 -- "不手写行不行" --> N02
+        N01["<b>01《算子的实现路线》</b><br/>• 五条路线：原语组合、编译器生成、图上按模式替换、直接手写、调外部库<br/>• 手写的技术栈；手写的 kernel 怎样让 Python 调到<br/>• 一段计算走哪条"]
+        N02["<b>02《无状态小算子——RMSNorm、激活与 RoPE》</b><br/>• 什么都不绑：算什么、最小实现、现有实现、怎么选<br/>• 注册成 PyTorch 算子、用 CustomOp 接进 vLLM、测试<br/>• 别的算子多交什么"]
+        N01 -- "用在最简单的一类上" --> N02
     end
     subgraph P2["第二部分：绑了东西的推理算子"]
         direction TB
@@ -163,9 +163,9 @@ flowchart TB
     end
     subgraph P4["第四部分：多个实现放在一起"]
         direction TB
-        N09["<b>09《多实现的选择与回退》</b><br/>• 各套选择机制按绑什么、什么时候定横向比较<br/>• 评判选择层的四个条件，静默回退还是报错"]
-        N10["<b>10《算子的运行与排障》</b><br/>• 一次调用的全过程、和编译器与 CUDA Graph 的配合<br/>• 先确认选中了谁，再按症状查"]
-        N09 -- "选完怎么查" --> N10
+        N09["<b>09《算子的运行与排障》</b><br/>• 一次调用的全过程、和编译器与 CUDA Graph 的配合<br/>• 先确认选中了谁，再按症状查"]
+        N10["<b>10《多实现的选择与回退》</b><br/>• 各套选择机制按绑什么、什么时候定横向比较<br/>• 评判选择层的四个条件，静默回退还是报错"]
+        N09 -- "再横向比较" --> N10
     end
     P1 -- "同样的步骤，多绑一样东西" --> P2
     P2 -- "再多一个反向和跨步的状态" --> P3
@@ -174,54 +174,55 @@ flowchart TB
 
 **说明**：
 
-- 第二、三部分的每一篇用同一个骨架：这类算子算什么（公式加一个能手算的小例子）→ 自己实现一个最小的（CPU 上能跑）→ 现有几种实现各是怎么做的 → 什么时候选哪种 → 接进引擎要实现哪些接口、怎么被选中 → 测试与验收；
-- 第一部分的两篇合起来是这个骨架用在最简单的一类算子上：《一个算子从需求到交付》把手写这条路从头走到尾，《算子的实现路线》讲其余四条路和取舍。后面各篇讲「几种做法」时都用这五条路线的名字；
-- 第四部分放在最后，是因为横向比较要等读者把每一类都见过。
+- 从第二篇起，讲一类算子的每一篇用同一个骨架：这类算子算什么（公式加一个能手算的小例子）→ 自己实现一个最小的（CPU 上能跑）→ 现有几种实现各是怎么做的 → 什么时候选哪种 → 接进引擎要实现哪些接口、怎么被选中 → 测试与验收；
+- 第一部分：《算子的实现路线》讲五条路线和取舍，后面各篇讲「几种做法」时都用这五条路线的名字；《无状态小算子——RMSNorm、激活与 RoPE》是这个骨架用在最简单的一类算子上，注册成 PyTorch 算子、用 `CustomOp` 接进 vLLM 的完整过程也在这一篇；
+- 第四部分放在最后：排障的办法对前面每一类都适用；横向比较要等读者把每一类都见过。
 
 ## 章节结构与分章导读
 
-### 1. 一个算子从需求到交付
+### 1. 算子的实现路线
 
-以 RMSNorm 为例，把手写一个算子的全过程走一遍：从公式和容忍度，到注册成 PyTorch 算子，到接进 vLLM 的模型层，到测试和打包。它是后面每一篇的对照基准：后面各类算子都是在这些步骤上多做几样。**写一个算子，除了 kernel 还要交出什么？**
-
-这一篇会讨论：
-
-- 需求：`[1, 2, 3, 4]` 一行手算；同一个公式的两种舍入顺序得到 1.859375 和 1.8671875，差 bf16 的一格，都对；「算对」定义成与基准的差不超过 atol + rtol × 基准值，bf16 是 atol = 1e-3、rtol = 1.6e-2；
-- 一个 PyTorch 算子的五个部分：schema、挂在 DispatchKey 上的实现、Fake 实现、测试与 `opcheck`、`.so` 与 wheel（stable ABI 让它不随 PyTorch 版本重编）；
-- `CustomOp`：vLLM 放在模型层和 PyTorch 算子之间、按平台分方法的一层，构造时 `dispatch_forward` 选一个 `forward_*` 存起来；v0.35.0 的 `vllm/` 下有 46 个这样的类；
-- `forward_native` 里的 `ir.ops.rms_norm`：vLLM IR 留下的两条做法（原语写的参考实现当基准；实现自己声明能力，按顺序取第一个能用的），以及一次调用怎样穿过 `CustomOp`、IR、PyTorch Dispatcher 三层；
-- 测试：每个实现和参考实现做四项比对，数值比对、对选择的断言、`opcheck` 各挡一种错；
-- 六样东西（契约、实现、选择、与编译器的接口、测试、交付）缺一样时的后果，以及别的算子在这六样上多交什么。
-
-核心问题是：
-
-> **`torch.ops._C.rms_norm` 这个名字背后是哪几样东西，各写在哪个文件里？[^q1] vLLM 的 `RMSNorm` 层在 CUDA、ROCm、CPU 上各走到哪个方法，是什么时候定下来的？[^q2]**
-
-实践：这一篇没有配套脚本。照文中贴的那段 PyTorch 代码，在 CPU 上把 `[1, 2, 3, 4]` 按「先舍入再乘」和「连乘完再舍入」两种顺序各算一遍，看第三个元素差的那一格；读 `csrc/torch_bindings.cpp` 里 `rms_norm` 的 schema 和挂到 `CUDA` 键的那一行。
-
-文章：[《一个算子从需求到交付》](/operator-from-requirement-to-delivery.html)
-
-### 2. 算子的实现路线
-
-同一份契约不一定要手写。这一篇用「加残差、RMSNorm、量化成 FP8」三步做例子，把五条路线各走一遍，再比较手写时可用的技术栈。**同一个算子，有哪几种做出来的办法，各在什么时候合算？**
+后面每一篇讲「这类算子现有几种实现」时，用的都是这一篇的词汇。它用「加残差、RMSNorm、量化成 FP8」三步做例子，把五条路线各走一遍，再讲手写时可用的技术栈、手写的 kernel 怎样让 Python 调到，最后给一张判断图。**同一个算子，有哪几种做出来的办法，各在什么时候合算？**
 
 这一篇会讨论：
 
 - 五条实现路线：原语组合、编译器生成、图上按模式替换、直接手写、调外部库；三步在 CPU eager 下是 16 次 ATen 调用、每元素读写 87 字节，融成一个 kernel 是 7 字节，拆成两个手写 kernel 是 11 字节（主体张量单次读写模型，不是实测）；
+- 五条路线是两个维度：kernel 从哪来（原语、编译器生成、手写、外部库），以及怎样和前后的算子融合（编译器自动融、图上按模式替换的 pass、模型代码里直接调融合算子）；
 - 调外部库交的三样：一层薄封装、版本钉、能力声明；
-- 默认值的账：不开编译时 `rms_norm` 的参考实现是 8 个 kernel、每元素 36 字节，手写的 `vllm_c` 是 1 个 kernel、4 字节，所以优先级表默认 `["vllm_c", "native"]`；开编译时参考实现能被 Inductor 融合，默认 `["native"]`、`custom_ops` 默认 `none`；
-- 例外：块量化的 FP8 模型在 H100 上自动打开手写的量化 kernel，再用融合 pass 把融合补回来；
-- 融合交给编译器，还是写进模型代码：v0.35.0 的 `LlamaMLP.forward` 用 `maybe_fused_act_quant` 直接调「激活 + 量化」的融合 kernel；
 - 手写的技术栈：vLLM v0.35.0 在 GPU 上用到 CUDA C++、CUTLASS、CuTe DSL、FlyDSL、Triton、TileLang、Helion 七种，CPU 上是向量类型加 OpenMP；按场景押注、控制数量；
-- 边界：把整个模型导出给 TensorRT、ONNX Runtime 这类图编译器是整图级的做法，不在这五条里，vLLM 不走。
+- 手写的 kernel 怎样让 Python 调到：注册成 PyTorch 算子、Triton 这类 Python DSL 直接调、外部库的 Python 包；只有 C++ / CUDA 写的，或者要带着 schema 进编译图的，才需要注册；
+- 一段计算走哪条：先问在不在每步都跑的热路径上，再看耗时由搬多少字节决定还是由运算量决定；把整个模型导出给 TensorRT、ONNX Runtime 这类图编译器是整图级的做法，不在这五条里，vLLM 不走。
 
 核心问题是：
 
-> **同一份契约有哪几种做法，各在什么时候选？[^q3] 同一个 RMSNorm，vLLM 开编译时默认用参考实现，不开时默认用手写 kernel，为什么？[^q4]**
+> **同一份契约有哪几种做法，各在什么时候选？[^q1] 手写的 kernel 有哪几种办法让 Python 调到，什么时候才需要把它注册成 PyTorch 算子？[^q2]**
 
-实践：这一篇没有配套目录，练习脚本贴在第三章末尾：在 CPU 上用 Inductor 把同一段「加残差 + RMSNorm + 量化」编译两次，一次三步全是原语，一次把前两步包成一个只有 Fake 实现的自定义算子，看 kernel 的边界落在哪里（需要 PyTorch 2.4 及以上和一个 C++ 编译器）。
+实践：这一篇没有配套脚本。读 `csrc/torch_bindings.cpp` 里 `rms_norm` 的 schema，再在 `vllm/model_executor/layers/activation.py` 里找一个直接启动 Triton kernel 的 `forward_cuda`，对照两种入口。
 
 文章：[《算子的实现路线》](/operator-implementation-routes.html)
+
+### 2. 无状态小算子——RMSNorm、激活与 RoPE
+
+第一类算子什么都不绑：每个元素只做几次运算，耗时由搬多少字节决定；不绑权重布局，也不绑跨步的状态，所以哪个时间点定实现都行。以 RMSNorm 为主角，用后面各篇共同的骨架走一遍，最后看同一类的激活与 RoPE。**这类算子用哪条路线实现，开不开编译时答案为什么不同？**
+
+这一篇会讨论：
+
+- 算什么：`[1, 2, 3, 4]` 一行手算；同一个公式的两种舍入顺序得到 1.859375 和 1.8671875，差 bf16 的一格，都对；「算对」定义成与基准的差不超过 atol + rtol × 基准值，bf16 是 atol = 1e-3、rtol = 1.6e-2；
+- 最小实现：七行原语写的参考实现，也就是 vLLM 里 `ir.ops.rms_norm` 的那一份；
+- 现有实现：`vllm_c` 的 CUDA kernel 一行交给一个线程块；开编译时 Inductor 生成的 kernel；加残差、量化的融合 kernel；Oink、AITER 两个外部库；
+- 什么时候选哪种：不开编译时参考实现是 8 个 kernel、每元素 36 字节，手写的 `vllm_c` 是 1 个 kernel、4 字节，所以优先级表默认 `["vllm_c", "native"]`；开编译时参考实现能被 Inductor 融合，默认 `["native"]`、`custom_ops` 默认 `none`；块量化的 FP8 模型在 H100 上是例外；v0.35.0 的 `LlamaMLP.forward` 把一部分融合直接写进模型代码；
+- 接进引擎：一个 PyTorch 算子的五个部分（schema、挂在 DispatchKey 上的实现、Fake 实现、测试与 `opcheck`、`.so` 与 wheel）；`CustomOp` 在构造时用 `dispatch_forward` 选一个 `forward_*` 存起来，v0.35.0 的 `vllm/` 下有 46 个这样的类；`forward_native` 里已弃用的 vLLM IR 留下的两条做法；
+- 测试：每个实现和参考实现做四项比对，数值比对、对选择的断言、`opcheck` 各挡一种错；
+- 同一类的激活与 RoPE：各对应哪个 `CustomOp` 类、有哪些实现，换一个算子要改哪几处；
+- 六样东西（契约、实现、选择、与编译器的接口、测试、交付）缺一样时的后果，以及别的算子在这六样上多交什么。
+
+核心问题是：
+
+> **vLLM 的 `RMSNorm` 层在 CUDA、ROCm、CPU 上各走到哪个方法，是什么时候定下来的？[^q3] 同一个 RMSNorm，vLLM 开编译时默认用参考实现，不开时默认用手写 kernel，为什么？[^q4]**
+
+实践：这一篇没有配套目录。照文中贴的代码，在 CPU 上把 `[1, 2, 3, 4]` 按「先舍入再乘」和「连乘完再舍入」两种顺序各算一遍，看第三个元素差的那一格；第五章末尾的脚本在 CPU 上用 Inductor 把同一段「加残差 + RMSNorm + 量化」编译两次，看夹进一个自定义算子后 kernel 的边界落在哪里（需要 PyTorch 2.4 及以上和一个 C++ 编译器）。
+
+文章：[《无状态小算子——RMSNorm、激活与 RoPE》](/operator-from-requirement-to-delivery.html)
 
 ### 3. 低比特线性层
 
@@ -317,7 +318,7 @@ attention 的 kernel 读的是一块跨步存在、由别的调用写好的显�
 
 ### 7. 带反向的算子
 
-训练时每个前向都要配一个反向。这一篇把《一个算子从需求到交付》里只有前向的 RMSNorm 改成能训练的算子，沿用同一组数。**把一个推理算子变成训练算子，要多交什么？**
+训练时每个前向都要配一个反向。这一篇把《无状态小算子——RMSNorm、激活与 RoPE》里只有前向的 RMSNorm 改成能训练的算子，沿用同一组数。**把一个推理算子变成训练算子，要多交什么？**
 
 这一篇会讨论：
 
@@ -361,35 +362,13 @@ attention 的 kernel 读的是一块跨步存在、由别的调用写好的显�
 
 文章：[《训练特有的算子——融合优化器与有状态的 FP8》](/training-only-operators-fused-optimizers-and-stateful-fp8.html)
 
-### 9. 多实现的选择与回退
+### 9. 算子的运行与排障
 
-把前面各类算子的选择机制放进同一张表比较，从比较里得出评判一个选择层的条件，再讨论回退该怎么设计、候选算子该拆多细，以及选择没有写进选择层时会写到哪里去。**一个好的选择层要满足哪些条件？**
-
-这一篇会讨论：
-
-- 一次选择里的五个问题：候选在哪登记、谁判断能不能做、几个都能做时取谁、全都不能做怎么办、怎么知道选了谁；以 Llama 3 8B GPTQ 4 bit 的 `qkv_proj` 在 H100 上的一次选择为例；
-- 十三行的全量表：每套机制绑什么、什么时候定、候选在哪登记、谁声明能力、部署者怎样覆盖、选不到时怎样、结果怎样观测；以及选择结果存在哪里、改写了哪些数据；
-- 评判选择层的四个条件：有序候选（平台给默认、部署者可覆盖）、实现自己声明能力、表尾有一个必定成功的实现、选择结果可解释可观测；v0.35.0 里没有一套机制四条全满足；
-- 满足前三条的 vLLM IR 仍被弃用：四个条件评的是选择层做得好不好，不评这里该不该有一层；
-- 回退设计：越细、越频繁、越属于正常工况的回退越应该静默并留下计数，越粗、越一次性、越违背部署者意图的越应该报错；W4A16 若加解量化兜底，Llama 3 8B 每个 decode 步的权重访存下限从约 1.07 ms 变成约 9.4 ms，约 8.8 倍；
-- 算子粒度：原语和复合算子的回退最便宜；整层算子只在结构稳定且收益显著的地方做，代价是接口膨胀（`FusedMoEFactory` 有 56 个参数）；
-- 越层写法：选择写进共用的模型代码、kernel 的 launch 函数或环境变量时各有什么代价。
-
-核心问题是：
-
-> **一个 W4A16、group size 128 的线性层在 H100 上是怎样选到 kernel 的，候选全都不能做时会发生什么？[^q17] 评判一个选择层看哪些条件？vLLM 的各套机制各满足了几条？[^q18]**
-
-实践：这一篇没有配套脚本。拿自己用的一个 checkpoint，把线性层的配置代进 CUDA 候选表里每个类的 `is_supported` 和 `can_implement` 推一遍，再带 `VLLM_LOGGING_LEVEL=DEBUG` 启动，对照日志里选中的 kernel。
-
-文章：[《多实现的选择与回退》](/multiple-implementations-selection-and-fallback.html)
-
-### 10. 算子的运行与排障
-
-算子接进去以后：模型里的那一行调用每一步都被执行，它实际落到哪个实现上；编译器和 CUDA Graph 在中间做了什么；结果不对或者变慢时先查哪里。例子是经过的层最多的 RMSNorm。**结果不对或变慢时，先查什么？**
+前面各类算子接进去以后：模型里的那一行调用每一步都被执行，它实际落到哪个实现上；编译器和 CUDA Graph 在中间做了什么；结果不对或者变慢时先查哪里。例子是经过的层最多的 RMSNorm。**结果不对或变慢时，先查什么？**
 
 这一篇会讨论：
 
-- 两种运行方式：不开编译时实现在每次调用里选，开编译时在编译时选一次；同一块 H100 上两种方式默认跑的不是同一个 RMSNorm kernel；v0.35.0 里有四十多个模型架构默认不开编译；
+- 两种运行方式：不开编译时实现在每次调用里选，开编译时在编译时选一次；同一块 H100 上两种方式默认跑的不是同一个 RMSNorm kernel；v0.35.0 里 CUDA 上有 44 个模型架构默认不开编译；
 - RMSNorm 一次调用上的四个选择点（`CustomOp` 构造时选方法、批不变开关、IR 优先级表、PyTorch Dispatcher 按设备），以及每个的结果在哪里查；
 - 与编译器的接口：编译器既要看得见原语（才能融合），又要一个能整体替换的节点（融合 pass 才能匹配）；Fake 实现；编译缓存键；
 - vLLM 自己的融合 pass：`vllm/compilation/passes/fusion/` 下 13 个文件、18 个 pass 类，补的是 Inductor 做不到的三类融合（不透明的手写算子、通信、引擎私有状态）；
@@ -399,11 +378,33 @@ attention 的 kernel 读的是一块跨步存在、由别的调用写好的显�
 
 核心问题是：
 
-> **vLLM v0.35.0 里一次 RMSNorm 调用，从模型代码到 CUDA kernel 依次经过哪几站？[^q19] 线上的一个算子结果不对或者变慢了，按什么顺序查？[^q20]**
+> **vLLM v0.35.0 里一次 RMSNorm 调用，从模型代码到 CUDA kernel 依次经过哪几站？[^q17] 线上的一个算子结果不对或者变慢了，按什么顺序查？[^q18]**
 
 实践：这一篇没有配套脚本。带 `VLLM_LOGGING_LEVEL=DEBUG` 启动一次并存下启动日志，按文中的汇总表找出线性层、attention、MoE 各选中了谁；再读一个 `RMSNorm` 实例的 `_forward_method` 和 `ir.ops.rms_norm.get_priority()`。
 
 文章：[《算子的运行与排障》](/operator-runtime-and-troubleshooting.html)
+
+### 10. 多实现的选择与回退
+
+把前面各类算子的选择机制放在一起比较，从比较里得出评判一个选择层的条件，再讨论回退该怎么设计、候选算子该拆多细，以及选择没有写进选择层时会写到哪里去。**一个好的选择层要满足哪些条件？**
+
+这一篇会讨论：
+
+- 一次选择里的五个问题：候选在哪登记、谁判断能不能做、几个都能做时取谁、全都不能做怎么办、怎么知道选了谁；以 Llama 3 8B GPTQ 4 bit 的 `qkv_proj` 在 H100 上的一次选择为例；
+- 十三套机制的比较：主表十一行，每行写绑什么、什么时候定、结果存在哪、能否在运行中换；执行方式（CUDA Graph、编译）怎样改写「每步定」；`PluggableLayer` 与按硬件分开的模型目录不选 kernel，单列；
+- 评判选择层的四个条件：有序候选（平台给默认、部署者可覆盖）、实现自己声明能力、表尾有一个必定成功的实现、选择结果可解释可观测；v0.35.0 里没有一套机制四条全满足；
+- 满足前三条的 vLLM IR 仍被弃用：四个条件评的是选择层做得好不好，不评这里该不该有一层；
+- 回退设计：越细、越频繁、越属于正常工况的回退越应该静默并留下计数，越粗、越一次性、越违背部署者意图的越应该报错；W4A16 若加解量化兜底，Llama 3 8B 每个 decode 步的权重访存下限从约 1.07 ms 变成约 9.4 ms，约 8.8 倍；
+- 算子粒度：原语和复合算子的回退最便宜；整层算子只在结构稳定且收益显著的地方做，代价是接口膨胀（`FusedMoEFactory` 有 56 个参数）；
+- 越层写法：选择写进共用的模型代码、kernel 的 launch 函数或环境变量时各有什么代价。
+
+核心问题是：
+
+> **一个 W4A16、group size 128 的线性层在 H100 上是怎样选到 kernel 的，候选全都不能做时会发生什么？[^q19] 评判一个选择层看哪些条件？vLLM 的各套机制各满足了几条？[^q20]**
+
+实践：这一篇没有配套脚本。拿自己用的一个 checkpoint，把线性层的配置代进 CUDA 候选表里每个类的 `is_supported` 和 `can_implement` 推一遍，再带 `VLLM_LOGGING_LEVEL=DEBUG` 启动，对照日志里选中的 kernel。
+
+文章：[《多实现的选择与回退》](/multiple-implementations-selection-and-fallback.html)
 
 ### 11. 系列总结与通关自测
 
@@ -417,16 +418,16 @@ attention 的 kernel 读的是一块跨步存在、由别的调用写好的显�
 
 | 篇 | 配套代码 | 动手做什么 | 要看到的东西 |
 |---|---|---|---|
-| 《一个算子从需求到交付》 | 文中贴的代码 | 同一行 RMSNorm 按两种舍入顺序各算一遍 | 两个都对的实现差 bf16 的一格 |
-| 《算子的实现路线》 | 文中贴的脚本 | 用 Inductor 把同一段计算编译两次 | 夹进一个自定义算子后融合在哪里断开 |
+| 《算子的实现路线》 | 无 | 读 `rms_norm` 的 schema，找一个直接启动 Triton kernel 的 `forward_cuda` | 手写的 kernel 有几种办法让 Python 调到 |
+| 《无状态小算子——RMSNorm、激活与 RoPE》 | 文中贴的代码和脚本 | 同一行 RMSNorm 按两种舍入顺序各算一遍；用 Inductor 把同一段计算编译两次 | 两个都对的实现差 bf16 的一格；夹进一个自定义算子后融合在哪里断开 |
 | 《低比特线性层》 | [`operator-development/low-bit-linear/`](https://github.com/arganzheng/ai-learning-labs/tree/main/operator-development/low-bit-linear) | W4A16 的打包、解包与前向；int8 与 FP8 的 scaled_mm | 同一份权重换一种打包，读法就要跟着换 |
 | 《attention 后端与 KV cache》 | [`operator-development/attention-backend/`](https://github.com/arganzheng/ai-learning-labs/tree/main/operator-development/attention-backend) | 带分页 KV cache 的 attention；几种物理布局 | 分页与不分页结果一致；布局决定哪些 `view` 合法 |
 | 《MoE 层》 | [`operator-development/moe-layer/`](https://github.com/arganzheng/ai-learning-labs/tree/main/operator-development/moe-layer) | 朴素版、排序版、分成两段的版本、按 token 数查表 | 三个索引数组；两段靠什么对上 |
 | 《每步动态选择的算子——all-reduce 与采样》 | [`operator-development/per-step-selection/`](https://github.com/arganzheng/ai-learning-labs/tree/main/operator-development/per-step-selection) | 带 `should_use` 的分发器；过滤、Gumbel-max、不存状态的噪声 | 顺序就是优先级；同一个 seed 可复现 |
 | 《带反向的算子》 | [`operator-development/backward-operators/`](https://github.com/arganzheng/ai-learning-labs/tree/main/operator-development/backward-operators) | RMSNorm 的三个带反向的版本、autograd 图、原地修改、带 dropout 的重计算 | 各版本保存了什么；重算两遍不一致时不报错 |
 | 《训练特有的算子——融合优化器与有状态的 FP8》 | [`operator-development/training-only-operators/`](https://github.com/arganzheng/ai-learning-labs/tree/main/operator-development/training-only-operators) | AdamW 的三种写法与 checkpoint；带 amax 历史的假 FP8 线性层 | 只恢复参数时训练结果不同；重计算要换回旧状态 |
-| 《多实现的选择与回退》 | 无 | 把一层的配置代进候选表推一遍 | 推出的结果与启动日志一致 |
 | 《算子的运行与排障》 | 无 | 带 debug 日志启动一次，读层对象 | 每类算子实际选中了谁 |
+| 《多实现的选择与回退》 | 无 | 把一层的配置代进候选表推一遍 | 推出的结果与启动日志一致 |
 
 表：各篇的配套代码与动手内容
 
@@ -454,7 +455,7 @@ attention 的 kernel 读的是一块跨步存在、由别的调用写好的显�
 
 ### 关于 vLLM IR
 
-vLLM IR 是 vLLM 在模型层和各家 kernel 之间加的一层函数式算子：一个算子有一份用 PyTorch 原语写的参考实现，各家实现登记在它名下，由一张优先级表决定用哪个。v0.35.0 里 `RMSNorm.forward_native` 仍然调用 `ir.ops.rms_norm`，`rms_norm`、`fused_add_rms_norm`、RoPE 等五个算子还经过它，读源码和排障都会碰到，所以[《一个算子从需求到交付》](/operator-from-requirement-to-delivery.html)用一节讲它的思想，[《算子的运行与排障》](/operator-runtime-and-troubleshooting.html)讲排障时要知道的事实。上游已决定移除这一层，并计划把其中的算子迁回 `CustomOp`，本系列不讲它的注册与校验细节，也不建议往里加新算子。
+vLLM IR 是 vLLM 在模型层和各家 kernel 之间加的一层函数式算子：一个算子有一份用 PyTorch 原语写的参考实现，各家实现登记在它名下，由一张优先级表决定用哪个。v0.35.0 里 `RMSNorm.forward_native` 仍然调用 `ir.ops.rms_norm`，`rms_norm`、`fused_add_rms_norm`、RoPE 等五个算子还经过它，读源码和排障都会碰到，所以[《无状态小算子——RMSNorm、激活与 RoPE》](/operator-from-requirement-to-delivery.html#11-forward_native-里的-iropsrms_normvllm-ir-的思想)用一节讲它的思想，[《算子的运行与排障》](/operator-runtime-and-troubleshooting.html)讲排障时要知道的事实。上游已决定移除这一层，并计划把其中的算子迁回 `CustomOp`，本系列不讲它的注册与校验细节，也不建议往里加新算子。
 
 ### 与《算子工程》的分工
 
@@ -464,16 +465,16 @@ vLLM IR 是 vLLM 在模型层和各家 kernel 之间加的一层函数式算子�
 
 | 篇 | 标题 | 回答的问题 |
 |---|---|---|
-| 01 | [一个算子从需求到交付](/operator-from-requirement-to-delivery.html) | 写一个算子，除了 kernel 还要交出什么 |
-| 02 | [算子的实现路线](/operator-implementation-routes.html) | 同一份契约有哪几种做法，各在什么时候选 |
+| 01 | [算子的实现路线](/operator-implementation-routes.html) | 同一份契约有哪几种做法，各在什么时候选 |
+| 02 | [无状态小算子——RMSNorm、激活与 RoPE](/operator-from-requirement-to-delivery.html) | 什么都不绑的小算子怎么实现、怎么接，开不开编译时为什么选得不同 |
 | 03 | [低比特线性层](/low-bit-linear-layer-operators.html) | 绑权重布局的算子怎么实现、怎么接，为什么加载时就要定下 kernel |
 | 04 | [attention 后端与 KV cache](/attention-backends-and-kv-cache-operators.html) | 绑跨步状态的算子怎么实现、怎么接，为什么要整个后端一起换 |
 | 05 | [MoE 层](/moe-layer-operators.html) | 同时绑几样东西的整层算子怎么拆、怎么拼，决定分几次做 |
 | 06 | [每步动态选择的算子——all-reduce 与采样](/per-step-selected-operators-all-reduce-and-sampling.html) | 每步才能定的选择写在哪里，代价是什么 |
 | 07 | [带反向的算子](/operators-with-backward.html) | 把一个推理算子变成训练算子要多交什么，反向有哪几种写法 |
 | 08 | [训练特有的算子——融合优化器与有状态的 FP8](/training-only-operators-fused-optimizers-and-stateful-fp8.html) | 优化器和有状态算子的状态存在哪里，怎样进 checkpoint |
-| 09 | [多实现的选择与回退](/multiple-implementations-selection-and-fallback.html) | 各套选择机制为什么并存，评判一个选择层看哪些条件 |
-| 10 | [算子的运行与排障](/operator-runtime-and-troubleshooting.html) | 一次调用实际落到哪个实现，结果不对或变慢时先查什么 |
+| 09 | [算子的运行与排障](/operator-runtime-and-troubleshooting.html) | 一次调用实际落到哪个实现，结果不对或变慢时先查什么 |
+| 10 | [多实现的选择与回退](/multiple-implementations-selection-and-fallback.html) | 各套选择机制为什么并存，评判一个选择层看哪些条件 |
 | 11 | [系列总结与通关自测](/operator-development-series-recap-and-self-test.html) | 各篇连起来能不能答对、能不能动手 |
 
 表：《算子开发》章节目录
@@ -489,10 +490,10 @@ vLLM IR 是 vLLM 在模型层和各家 kernel 之间加的一层函数式算子�
 - 在一个算子的几种实现方式之间做选择，并说得出理由。
 
 [^q0]: 差的东西由这个算子绑了什么决定。RMSNorm 什么都不绑，只差契约、注册、形状推导、接进模型层、测试和打包；低比特线性层绑权重的内存布局，所以构造层时就要选定 kernel，加载后按它重排权重；attention 绑跨步存在的 KV cache，所以布局、写入、读取和每步的元数据要作为一个后端一起交，KV cache 按后端提的要求分配一次；MoE 层同时绑专家权重的布局、跨卡通信方式和本步 token 数，所以拆成几段，构造时选专家实现并拼装一次，每步再按 token 数查一次分块参数。
-[^q1]: 五样。schema：一行字符串，写在 `csrc/torch_bindings.cpp` 的 `STABLE_TORCH_LIBRARY_FRAGMENT(_C, ops)` 块里。`CUDA` 这个 DispatchKey 上的实现：C++ 函数和它启动的 `rms_norm_kernel` 在 `csrc/layernorm_kernels.cu`，挂到 `CUDA` 键的那一行在 `csrc/torch_bindings.cpp`。Fake 实现：没有单独写，它只改写参数、没有返回值，PyTorch 按空操作处理。测试：`tests/kernels/core/test_layernorm.py`。交付：`CMakeLists.txt` 里的 `_C_stable_libtorch` 扩展，编成 `.so` 打进 wheel。详见[《一个算子从需求到交付》的第三章](/operator-from-requirement-to-delivery.html#三先做成一个-pytorch-算子torchops_crms_norm)。
-[^q2]: 构造时定：`CustomOp.__init__` 调 `dispatch_forward` 选一个方法存进 `self._forward_method`，之后每次 `forward` 直接调它。`custom_ops` 没启用 `rms_norm` 时（开编译时的默认），任何平台都是 `forward_native`。启用时（不开编译时的默认）：CUDA 是 `forward_cuda`；ROCm 是 `forward_hip`，基类里它转调 `forward_cuda`；CPU 是 `forward_cpu`，基类里它转调 `forward_native`。`RMSNorm.forward_cuda` 只在批不变模式下调专门的 kernel，其余也转调 `forward_native`，所以三个平台最后都走到 `forward_native` 里的 `ir.ops.rms_norm`。详见[《一个算子从需求到交付》的第四章](/operator-from-requirement-to-delivery.html#四接进-vllmcustomop)。
-[^q3]: 五种：原语组合、编译器生成、图上按模式替换、直接手写、调外部库。先用原语写参考实现，它总是要有的。矩阵乘、attention、MoE 专家计算这类贴着硬件代际的算子，库里有就调库。归一化、激活、量化这类带宽受限的小算子，开编译时交给编译器生成，因为融合比单点快重要；编译器生成的不够快，或者不开编译而这一段在热路径上，才手写。手写或库里的 kernel 打断了前后的融合时，再补一个融合 kernel，用融合 pass 按模式换进图，或在模型代码里直接调。详见[《算子的实现路线》的第二章](/operator-implementation-routes.html#二五条实现路线)。
-[^q4]: 因为开编译时有融合可做，不开时没有。不开编译时，参考实现只能按原语逐个执行（`rms_norm` 是 8 个 kernel、每元素 36 字节），手写的 `vllm_c` 是 1 个 kernel、4 字节，单点快就是全部，所以默认名单是 `["vllm_c", "native"]`。开编译时，参考实现的原语被替换进图，Inductor 能把加残差、RMSNorm 和后面的量化融成一个 kernel（每元素 7 字节）；若选 `vllm_c`，换进图的是不透明的外部调用，整段变成两个 kernel、11 字节，所以默认名单是 `["native"]`。字节数按主体张量单次读写估算。详见[《算子的实现路线》的第三章](/operator-implementation-routes.html#三开编译时默认走参考实现的原因)。
+[^q1]: 五种：原语组合、编译器生成、图上按模式替换、直接手写、调外部库。先用原语写参考实现，它总是要有的；不在每步都跑的热路径上的计算到此为止。矩阵乘、attention、MoE 专家计算这类贴着硬件代际的算子，库里有就调库。归一化、激活、量化这类带宽受限的小算子，开编译时交给编译器生成，因为融合比单点快重要；编译器生成的不够快，或者不开编译而这一段在热路径上，才手写。手写或库里的 kernel 打断了前后的融合时，再补一个融合 kernel，用融合 pass 按模式换进图，或在模型代码里直接调。详见[《算子的实现路线》的第五章](/operator-implementation-routes.html#五一段计算走哪条路线)。
+[^q2]: 三种。C++ / CUDA 写的 kernel 注册成 PyTorch 算子，Python 里按 `torch.ops.<命名空间>.<名字>` 调；Triton 这类 Python DSL 写的 kernel 本身就是 Python 函数，直接启动；外部库的 kernel 由它的 Python 包提供，import 后调。需要注册的情况：kernel 是 C++ / CUDA 写的；或者要让它带着 schema 出现在 `torch.compile` 的图里，编译器要知道它改写了哪个参数、输出什么形状。RMSNorm 的 `torch.ops._C.rms_norm` 由五样组成：schema（`csrc/torch_bindings.cpp`）、`CUDA` 键上的实现（`csrc/layernorm_kernels.cu`）、Fake 实现（它只改写参数、没有返回值，PyTorch 按空操作处理）、测试（`tests/kernels/core/test_layernorm.py`）、交付（`_C_stable_libtorch` 扩展编成 `.so` 打进 wheel）。详见[《算子的实现路线》的第四章](/operator-implementation-routes.html#四手写的-kernel-怎样让-python-调到)和[《无状态小算子——RMSNorm、激活与 RoPE》的第六章](/operator-from-requirement-to-delivery.html#六接进引擎)。
+[^q3]: 构造时定：`CustomOp.__init__` 调 `dispatch_forward` 选一个方法存进 `self._forward_method`，之后每次 `forward` 直接调它。`custom_ops` 没启用 `rms_norm` 时（开编译时的默认），任何平台都是 `forward_native`。启用时（不开编译时的默认）：CUDA 是 `forward_cuda`；ROCm 是 `forward_hip`，基类里它转调 `forward_cuda`；CPU 是 `forward_cpu`，基类里它转调 `forward_native`。`RMSNorm.forward_cuda` 只在批不变模式下调专门的 kernel，其余也转调 `forward_native`，所以三个平台最后都走到 `forward_native` 里的 `ir.ops.rms_norm`。详见[《无状态小算子——RMSNorm、激活与 RoPE》的第六章第 9 节](/operator-from-requirement-to-delivery.html#9-customop-的机制注册构造时选方法调用)。
+[^q4]: 因为开编译时有融合可做，不开时没有。不开编译时，参考实现只能按原语逐个执行（`rms_norm` 是 8 个 kernel、每元素 36 字节），手写的 `vllm_c` 是 1 个 kernel、4 字节，单点快就是全部，所以默认名单是 `["vllm_c", "native"]`。开编译时，参考实现的原语被替换进图，Inductor 能把加残差、RMSNorm 和后面的量化融成一个 kernel（每元素 7 字节）；若选 `vllm_c`，换进图的是不透明的外部调用，整段变成两个 kernel、11 字节，所以默认名单是 `["native"]`。字节数按主体张量单次读写估算。详见[《无状态小算子——RMSNorm、激活与 RoPE》的第五章](/operator-from-requirement-to-delivery.html#五什么时候选哪种实现)。
 [^q5]: 因为每个 kernel 要求权重按它自己的方式排在显存里，而重排是不可逆的一次性操作。选中 kernel 之后，`process_weights_after_loading` 把 checkpoint 布局的权重排成这个 kernel 的布局：Marlin 排成 16 × 64 的 tile，Machete 按 64 × 128 的块预打包，Triton W4A16 改成沿输出维打包。之后显存里只有这一种布局，别的 kernel 读不了；想在运行中换，要么重新加载并重排，要么同时存两份（Llama 3 8B 的 4 bit 线性层权重一份约 3.5 GB）。选择只看形状、类型、`group_size` 等配置，不看权重数值，所以在构造层、权重还没读进来时就能做。详见[《低比特线性层》的第四章](/low-bit-linear-layer-operators.html#四现有实现的做法)。
 [^q6]: 四个方法，外加登记。`is_supported`（mixed precision 家族里是 `get_min_capability`，由基类拼成 `is_supported`）和 `can_implement(config)` 是类方法，在构造线性层、选择函数遍历候选表时被调，各返回（能不能，不能的理由）；`process_weights_after_loading(layer)` 在权重加载完之后每层调一次，把层上的参数原地换成 kernel 的布局；`apply_weights(layer, x, bias)` 在每次前向被调。然后把类加进 `kernels/linear/__init__.py` 里对应的候选表，树外用 `register_linear_kernel` 追加到表尾。详见[《低比特线性层》的第六章](/low-bit-linear-layer-operators.html#六接进-vllm)。
 [^q7]: 因为 attention 的 kernel 读的是一块跨步存在、由别的调用写好的显存，它对这块显存有四方面的假设，换 kernel 时这些假设都会变：形状与布局（K、V 拼在一个格子里、每个 head 内各一段、各一个平面，还是只有一个潜向量；块内先排 token 还是先排 head；一块放几个 token）、写入函数（必须按读取 kernel 认的排法写）、每步的元数据（FlashAttention 要调度表，FlashInfer 要压缩行格式的块号表和提前 `plan` 好的 wrapper，FlexAttention 要掩码）、对 CUDA Graph 的支持程度。KV cache 启动时按选中后端的要求分配一次，运行中不能改，所以后端在层构造时选定，整个进程不换。详见[《attention 后端与 KV cache》的第四章](/attention-backends-and-kv-cache-operators.html#四现有后端各是怎么做的)。
@@ -505,7 +506,7 @@ vLLM IR 是 vLLM 在模型层和各家 kernel 之间加的一层函数式算子�
 [^q14]: 五种。前向能用原语拼出来、保存量和 kernel 数都可接受时，什么都不写，反向由每个原语的规则自动得到；算子要进 PyTorch 主仓库时，在 `derivatives.yaml` 里写一条规则；原语版多存了中间结果、或反向 kernel 太多、而编译器又解决不了时，写 `torch.autograd.Function`，自己决定存什么；前向是外部 kernel、并且要让编译器和导出工具把它当成一个有 schema 的算子时，用 `torch.library.custom_op` 加 `register_autograd`，它只接受函数式的算子；反向的几次读写值得合并时，把后两种的 `backward` 换成一个手写的融合 kernel。详见[《带反向的算子》的第四章](/operators-with-backward.html#四写反向的五种方式)。
 [^q15]: 优化器的状态是每个参数张量一份 `exp_avg`、`exp_avg_sq` 和一个标量 `step`，存在优化器对象的 `self.state[p]` 字典里，第一次 `step()` 时才创建；Llama 3 8B 用 float32 时占 64.2 GB。它经 `optimizer.state_dict()` 进 checkpoint，键是参数的序号。FP8 delayed scaling 的状态是每个 Transformer Engine 模块的 `scale` 和 `amax_history`，存在模块的 `fp8_meta` 字典里，第一次在 FP8 上下文里前向时才创建，所以不能登记成 buffer；它经 `get_extra_state()` 连同配方一起 pickle 成一个 `uint8` 张量，以 `<模块路径>._extra_state` 为键进 `state_dict`。两者丢了都不报错：优化器从 0 重新累积，FP8 的 scale 回到 1。详见[《训练特有的算子——融合优化器与有状态的 FP8》的第二章](/training-only-operators-fused-optimizers-and-stateful-fp8.html#二adamw-的一步算什么)和[第九章](/training-only-operators-fused-optimizers-and-stateful-fp8.html#九transformer-engine-的-delayed-scaling-实现)。
 [^q16]: for-loop 对每个参数张量做 9 次运算，N 个张量 9N 次，每个参数读写 80 字节（float32）；foreach 每个（设备，类型）组 9 次 `torch._foreach_*` 算子调用，读写量不变，另有一份和全部参数一样大的临时张量；fused 每组 2 次调用（`_foreach_add_` 加步数，`_fused_adamw_` 做其余全部），每个参数读写 28 字节，配合 `GradScaler` 时 32 字节。`fused`、`foreach` 都不指定时不会选 fused：参数在 `cuda`、`xpu`、`mtia` 等设备上时用 foreach，否则（包括 CPU）用 for-loop。详见[《训练特有的算子——融合优化器与有状态的 FP8》的第四章](/training-only-operators-fused-optimizers-and-stateful-fp8.html#四pytorch-里的三种实现)。
-[^q17]: 构造这一层时，量化方法类把它的形状和量化参数装成一份配置（权重类型 `uint4b8`、bf16 激活、group size 128、无 zero point），`choose_mp_linear_kernel` 沿 CUDA 的七个候选依次检查：类名在 `VLLM_DISABLED_KERNELS` 里的跳过；`is_supported` 不过的跳过；再调 `can_implement(config)`，第一个返回真的被选中。在 H100 上，`qkv_proj` 先被 `CutlassW4A8LinearKernel` 拒绝（要求 FP8 激活），再被 `MacheteLinearKernel` 接受；权重加载后被重排成 Machete 的布局，之后不能换。全都不能做时，把每个候选的拒绝理由拼成一条消息抛 `ValueError`，不静默回退：这张表里没有参考实现。详见[《多实现的选择与回退》的第二章](/multiple-implementations-selection-and-fallback.html#二从一个-gptq-线性层的选择看五个问题)。
-[^q18]: 四个条件：有序的候选，平台给默认值、部署者可以覆盖；实现自己声明能力；表尾有一个必定成功的实现；选择结果可解释、可观测，成功时也能说明为什么没选更靠前的。v0.35.0 里没有一套四条全满足：已弃用的 IR 优先级表满足前三条；低比特线性层和 MoE 的 oracle 有表和能力声明，但部署者只能删候选或指定一个，mixed precision 等几张表没有兜底，成功时丢弃拒绝理由；attention 后端的理由最完整但都在 debug 级，没有兜底；all-reduce 和采样有兜底，每次调用选了谁却没有记录；`CustomOp` 只有平台到方法的固定映射。详见[《多实现的选择与回退》的第四章](/multiple-implementations-selection-and-fallback.html#四一个好的选择层要满足的四个条件)。
-[^q19]: 不开编译时依次经过六站：模型层的 `RMSNorm`（一个 `CustomOp`，构造时在 CUDA 上选定 `forward_cuda`）；`forward_cuda` 里的批不变检查，不开就调 `forward_native`；IR 算子 `ir.ops.rms_norm`；按优先级表 `["vllm_c", "native"]` 从前往后问，选出 `vllm_c`；`vllm_c` 分配输出、调用 `torch.ops._C.rms_norm`，这里才第一次经过 PyTorch 的 Dispatcher，按 CUDA 键查到注册的函数；最后启动 `csrc/layernorm_kernels.cu` 里的 CUDA kernel。开编译（默认）时，`CustomOp` 被关掉，IR 算子被记成图节点，`VllmIRLoweringPass` 查同一张优先级表选中 `native`，把节点替换成一串 PyTorch 原语，由 Inductor 融合生成 Triton kernel。详见[《算子的运行与排障》的第二章](/operator-runtime-and-troubleshooting.html#二一次调用的全过程)。
-[^q20]: 起不来先按启动报错的类型定位。在运行的，先确认出问题的算子实际跑的是哪个实现：带 `VLLM_LOGGING_LEVEL=DEBUG` 看各类算子选中了谁的日志，构造时选的读层对象上的属性，每步才选的对照判断条件，最后用 profiler 核对实际启动的 kernel。之后固定输入和优先级，先单关 CUDA Graph，再与 eager 对照，把问题分到捕获回放、编译路径或 kernel 本身。详见[《算子的运行与排障》的第八章](/operator-runtime-and-troubleshooting.html#八排障先确认选中了谁再按症状查)。
+[^q17]: 不开编译时依次经过六站：模型层的 `RMSNorm`（一个 `CustomOp`，构造时在 CUDA 上选定 `forward_cuda`）；`forward_cuda` 里的批不变检查，不开就调 `forward_native`；IR 算子 `ir.ops.rms_norm`；按优先级表 `["vllm_c", "native"]` 从前往后问，选出 `vllm_c`；`vllm_c` 分配输出、调用 `torch.ops._C.rms_norm`，这里才第一次经过 PyTorch 的 Dispatcher，按 CUDA 键查到注册的函数；最后启动 `csrc/layernorm_kernels.cu` 里的 CUDA kernel。开编译（默认）时，`CustomOp` 被关掉，IR 算子被记成图节点，`VllmIRLoweringPass` 查同一张优先级表选中 `native`，把节点替换成一串 PyTorch 原语，由 Inductor 融合生成 Triton kernel。详见[《算子的运行与排障》的第二章](/operator-runtime-and-troubleshooting.html#二一次调用的全过程)。
+[^q18]: 起不来先按启动报错的类型定位。在运行的，先确认出问题的算子实际跑的是哪个实现：带 `VLLM_LOGGING_LEVEL=DEBUG` 看各类算子选中了谁的日志，构造时选的读层对象上的属性，每步才选的对照判断条件，最后用 profiler 核对实际启动的 kernel。之后固定输入和优先级，先单关 CUDA Graph，再与 eager 对照，把问题分到捕获回放、编译路径或 kernel 本身。详见[《算子的运行与排障》的第八章](/operator-runtime-and-troubleshooting.html#八排障先确认选中了谁再按症状查)。
+[^q19]: 构造这一层时，量化方法类把它的形状和量化参数装成一份配置（权重类型 `uint4b8`、bf16 激活、group size 128、无 zero point），`choose_mp_linear_kernel` 沿 CUDA 的七个候选依次检查：类名在 `VLLM_DISABLED_KERNELS` 里的跳过；`is_supported` 不过的跳过；再调 `can_implement(config)`，第一个返回真的被选中。在 H100 上，`qkv_proj` 先被 `CutlassW4A8LinearKernel` 拒绝（要求 FP8 激活），再被 `MacheteLinearKernel` 接受；权重加载后被重排成 Machete 的布局，之后不能换。全都不能做时，把每个候选的拒绝理由拼成一条消息抛 `ValueError`，不静默回退：这张表里没有参考实现。详见[《多实现的选择与回退》的第二章](/multiple-implementations-selection-and-fallback.html#二从一个-gptq-线性层的选择看五个问题)。
+[^q20]: 四个条件：有序的候选，平台给默认值、部署者可以覆盖；实现自己声明能力；表尾有一个必定成功的实现；选择结果可解释、可观测，成功时也能说明为什么没选更靠前的。v0.35.0 里没有一套四条全满足：已弃用的 IR 优先级表满足前三条；低比特线性层和 MoE 的 oracle 有表和能力声明，但部署者只能删候选或指定一个，mixed precision 等几张表没有兜底，成功时丢弃拒绝理由；attention 后端的理由最完整但都在 debug 级，没有兜底；all-reduce 和采样有兜底，每次调用选了谁却没有记录；`CustomOp` 只有平台到方法的固定映射。详见[《多实现的选择与回退》的第四章](/multiple-implementations-selection-and-fallback.html#四一个好的选择层要满足的四个条件)。

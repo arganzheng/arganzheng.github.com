@@ -8,7 +8,7 @@ catalog: true
 updated: 2026-12-19
 ---
 
-[《一个算子从需求到交付》](/operator-from-requirement-to-delivery.html)手写的 RMSNorm 只有前向：给一行 `x` 和一个 `weight`，算出一行 `y`，推理到此结束。训练时同一个算子还要参加[反向传播](# "tip: backpropagation：从损失出发，按链式法则把梯度一层层往回传，得到每个参数的梯度，优化器再用梯度更新参数。")：损失对 `y` 的梯度传回来，它要算出损失对 `x` 和 `weight` 的梯度。这一篇把那个只有前向的 RMSNorm 改成能训练的算子，沿用同一组数：`x = [1, 2, 3, 4]`，`weight = [1, 0.5, 1.7, 1]`，`eps = 1e-5`。
+[《无状态小算子——RMSNorm、激活与 RoPE》](/operator-from-requirement-to-delivery.html)手写的 RMSNorm 只有前向：给一行 `x` 和一个 `weight`，算出一行 `y`，推理到此结束。训练时同一个算子还要参加[反向传播](# "tip: backpropagation：从损失出发，按链式法则把梯度一层层往回传，得到每个参数的梯度，优化器再用梯度更新参数。")：损失对 `y` 的梯度传回来，它要算出损失对 `x` 和 `weight` 的梯度。这一篇把那个只有前向的 RMSNorm 改成能训练的算子，沿用同一组数：`x = [1, 2, 3, 4]`，`weight = [1, 0.5, 1.7, 1]`，`eps = 1e-5`。
 
 源码引用的版本：PyTorch v2.14.0、Megatron-LM core_v0.18.0、[Transformer Engine](# "tip: NVIDIA 的 Transformer 训练算子库，简称 TE：融合的归一化与线性层、attention、FP8 训练配方。Megatron-LM 默认用它做底层算子。") v2.18、torchtitan v0.3.0。本文的核心问题是：
 
@@ -769,7 +769,7 @@ flowchart TB
 
 **例子 2：给模型换一个激活**，比如把 SwiGLU 换成 `torch.square(F.relu(x))`。能用原语拼（第一问「能」）。按 `derivatives.yaml`，`relu` 的规则是 `threshold_backward(grad, result, 0)`，用的是输出；`square` 落到 `pow`，用的是输入。`relu` 的输出就是 `pow` 的输入，是同一个张量，只存一份（第二问「不成问题」）。结论是什么都不写。
 
-**例子 3：把[《一个算子从需求到交付》](/operator-from-requirement-to-delivery.html)里手写的 CUDA RMSNorm kernel 用到训练里**。前向是外部 kernel（第一问「不能」）；它已经是一个登记过的算子，训练框架开编译时要认得它（第四问「需要」）。结论是 `custom_op` 加 `register_autograd`。但那个算子把结果写进调用者传入的 `out`，schema 里声明了修改参数，`register_autograd` 不接受，要先做一个函数式的、多返回一个 `r` 的版本；反向再写一个 kernel（第五问「值得」，因为它每层调用两次）。
+**例子 3：把[《无状态小算子——RMSNorm、激活与 RoPE》](/operator-from-requirement-to-delivery.html)里手写的 CUDA RMSNorm kernel 用到训练里**。前向是外部 kernel（第一问「不能」）；它已经是一个登记过的算子，训练框架开编译时要认得它（第四问「需要」）。结论是 `custom_op` 加 `register_autograd`。但那个算子把结果写进调用者传入的 `out`，schema 里声明了修改参数，`register_autograd` 不接受，要先做一个函数式的、多返回一个 `r` 的版本；反向再写一个 kernel（第五问「值得」，因为它每层调用两次）。
 
 `derivatives.yaml` 不在图里：它只在「这个算子要进 PyTorch 主仓库」时才是选项，那时它是唯一的写法。
 
@@ -886,7 +886,7 @@ def rms_norm(x, weight, eps=1e-5):
 - 算子[返回两个张量](#co-def)，多出来的 `r` 是为了让 `setup_context` 拿得到它。模型代码通过[外面包的一层 `rms_norm`](#co-wrap) 调用，只拿 `y`；
 - [`mark_non_differentiable(r)`](#co-nondiff) 声明 `r` 这个输出不参与求导：它只是留给反向的，没有人会对它求梯度；
 - 算子有两个输出，[`backward` 就有两个梯度参数](#co-back)。`grad_r` 不用；
-- [`register_fake`](#co-fake) 给编译器一个只推形状的实现，和反向无关，但没有它这个算子在 `torch.compile` 下不能用（见[《一个算子从需求到交付》](/operator-from-requirement-to-delivery.html)讲 Fake 实现的一节）；
+- [`register_fake`](#co-fake) 给编译器一个只推形状的实现，和反向无关，但没有它这个算子在 `torch.compile` 下不能用（见[《无状态小算子——RMSNorm、激活与 RoPE》](/operator-from-requirement-to-delivery.html)讲 Fake 实现的一节）；
 - 反向的函数体和 Function 版一字不差。两种方式的区别不在公式，在这个算子对 PyTorch 的其余部分是什么：Function 版只是一段 Python，这一版有名字（`torch.ops.lab.rms_norm`）、有 schema、能被 `opcheck` 检查。
 
 ### 4. 在四个数上核对，再跑 `gradcheck`
@@ -939,10 +939,23 @@ gradcheck (b)： True
 - `eps` 不是张量，用 `lambda` 把它固定住，`gradcheck` 只对张量参数求导；
 - custom_op 版的检查在 `rmsnorm_custom_op.py` 里，写法相同：`gradcheck(lambda a, b: rms_norm(a, b, eps), (xs, ws))`。
 
-`rmsnorm_custom_op.py` 的输出没有贴：`torch.library.custom_op` 从 PyTorch 2.4 起才有，本文其余输出来自 2.2.2（x86_64 macOS 上能装的最后一个版本），这个脚本在那台机器上只打印一句版本提示就退出。在 2.4 及以上运行时，按代码和 v2.14.0 的源码可以确定的是：
+`torch.library.custom_op` 从 PyTorch 2.4 起才有，`rmsnorm_custom_op.py` 是在 Linux、PyTorch 2.14.0（CPU）上跑的：
 
-- 它的 `backward` 和 Function 版逐行相同，所以四个数上的 `x.grad`、`w.grad` 应当和上面两个版本一样，`gradcheck (c)` 应当打印 `True`；
-- `opcheck` 打印四行，依次是 `test_schema`、`test_autograd_registration`、`test_faketensor`、`test_aot_dispatch_dynamic`，通过的一项状态是 `SUCCESS`，没通过的一项打印的是那次的异常。四项各查什么见第八章第 2 节。
+```text title="rmsnorm_custom_op.py 在 PyTorch 2.14.0 CPU 上的输出（前 8 行）"
+(c) custom_op 版
+  x.grad  [0.317679, -0.094938, -0.763159, 0.540419]
+  w.grad  [0.365148, 0.0, -1.095444, 2.921185]
+gradcheck (c)： True
+opcheck test_schema: SUCCESS
+opcheck test_autograd_registration: SUCCESS
+opcheck test_faketensor: SUCCESS
+opcheck test_aot_dispatch_dynamic: SUCCESS
+```
+
+**说明**：
+
+- 它的 `backward` 和 Function 版逐行相同，四个数上的 `x.grad`、`w.grad` 和上面两个版本逐位相同，`gradcheck (c)` 也是 `True`；
+- `opcheck` 的四项全部是 `SUCCESS`。四项各查什么见第八章第 2 节。
 
 ### 5. 三个版本各保存什么
 
@@ -1014,6 +1027,18 @@ report("(b) Function 版", RMSNormFn.apply(xf, wf, eps))
 - 同一个张量会被几个节点各存一次，所以[按底层存储的地址去重](#st-storage)再算字节数；
 - [`next_functions` 里的每一项是（节点，序号）](#st-next)，叶子对应的 `AccumulateGrad` 也会被走到，它不保存张量。
 
+custom_op 版用同一个 `report` 函数，在 PyTorch 2.14.0（CPU）上的输出：
+
+```text title="rmsnorm_custom_op.py 在 PyTorch 2.14.0 CPU 上的输出（第 9 行起）"
+== (c) custom_op 版
+  GeneratedBackwardFor_lab_rms_norm_defaultBackward saved_tensors[0]   (8, 16)     512 B
+  GeneratedBackwardFor_lab_rms_norm_defaultBackward saved_tensors[1]   (16,)        64 B
+  GeneratedBackwardFor_lab_rms_norm_defaultBackward saved_tensors[2]   (8, 1)       32 B
+  节点 3 个，保存的张量 3 个，不同的存储 3 块，共 608 B
+```
+
+节点的类名 `GeneratedBackwardFor_lab_rms_norm_default` 是 PyTorch 替 `lab::rms_norm` 生成的那个 `autograd.Function`（第四章第 4 节）。
+
 输入是 [8, 16] 的 float32 时，`x` 占 512 字节，`weight` 64 字节，`r`（[8, 1]）32 字节。把输出里每一行对回是哪个张量（形状 (8, 16) 的 `_saved_self` 在最后一次乘法里是 `u`，在第一次乘法和 `pow` 里是 `x`），三个版本保存的是：
 
 | 版本 | 节点数（含两个 `AccumulateGrad`） | 保存的张量 | 不同的存储 | 字节数 |
@@ -1022,7 +1047,7 @@ report("(b) Function 版", RMSNormFn.apply(xf, wf, eps))
 | (b) Function 版 | 3 | `x`、`w`、`r` | `x`、`w`、`r` | 608 |
 | (c) custom_op 版 | 3 | `x`、`w`、`r` | `x`、`w`、`r` | 608 |
 
-Table: 三个版本在 [8, 16] 的 float32 输入上保存的张量（(a)、(b) 两行的数字来自上面的运行输出；(c) 一行没有运行，按 setup_context 保存的三个张量推出）
+Table: 三个版本在 [8, 16] 的 float32 输入上保存的张量（三行的数字都来自上面的运行输出）
 
 差的 512 字节就是 `u = x * r`，和输入一样大。换到 Llama 3 8B 的一层、一个 8192 token 的序列（隐藏维度 4096，bf16）：`x` 是 $$8192 \times 4096 \times 2$$ 字节 = 64 MiB，原语版每个 RMSNorm 多存 64 MiB；每层两个 RMSNorm、32 层，一共多 4 GiB。`x` 自己本来就在（它是上一个算子的输出），`r` 只有 $$8192 \times 2$$ 字节 = 16 KiB。
 
@@ -1154,7 +1179,21 @@ if self.activation_func_fp8_input_store:
 2. **时间**。前向多一次转换（读 448 MiB、写 224 MiB），反向再一次（读 224 MiB、写 448 MiB）；
 3. **反向时的临时内存**。反向转回 bf16 的那一刻，这一层临时多出一个 448 MiB 的张量。省下的是「从前向留到反向」这段时间里 32 层叠在一起的量。
 
-精度一项不能从单步数值判断是否可接受，要用收敛实验对比损失曲线。
+精度一项拿 7 个数看。前 6 个在 PyTorch 2.2.2（CPU）上实际转换；第 7 个 470 超出了 FP8 的范围，按 PyTorch v2.14.0 的转换函数推出，不用 2.2.2 的结果，原因在下面「超出范围的值」一段：
+
+![fp8_input_store 存进 ctx 的 FP8 副本与反向取回的值](/img/in-post/training-side-operators-fp8-store-toy.svg)
+
+**说明**：
+
+- `float8_e4m3fn` 在 1 到 2 之间相邻两个数差 0.125，2 到 4 之间差 0.25，所以普通大小的数相对误差在 3% 上下，比 bf16 自己的舍入（1 到 2 之间相邻差 1/128）大一个数量级；
+- 两头更糟：0.00090 小于 FP8 最小的正数 $$2^{-9} \approx 0.00195$$ 的一半，变成 0，**误差 100%**；470 超过最大值 448，饱和成 448；
+- 放大到一个矩阵看：在 [64, 512] 的随机 bf16 输入（标准差 2）上，用 FP8 副本算出的 `swiglu_back` 梯度和用 bf16 输入算的相比，相对误差（Frobenius 范数之比）是 2.9%；作为对照，只把 float32 结果舍入成 bf16 带来的误差是 0.17%（PyTorch 2.2.2 CPU 上实算）。**FP8 保存把反向的误差放大了一个数量级以上**。
+
+**超出范围的值，CPU 和 GPU 上转出来的结果曾经不同**。超出范围的值转成 `float8_e4m3fn` 时，CUDA 端一直用 `__nv_cvt_*_to_fp8(..., __NV_SATFINITE, __NV_E4M3)` 饱和到 ±448（`aten/src/ATen/native/cuda/Copy.cu`）；CPU 端的转换函数 `fp8e4m3fn_from_fp32_value` 到 v2.13.0 才改成饱和（[PR #178817](https://github.com/pytorch/pytorch/pull/178817)），之前得到的是 NaN。在 PyTorch 2.2.2（CPU）上，470、500、−600 转出来都是 `nan`。所以在 CPU 上用 2.13 之前的 PyTorch 复现 FP8 保存的数值，会看到 GPU 上没有的 NaN；反过来，GPU 上饱和的值不会报任何错，只是悄悄变成 448。
+
+Transformer Engine 做 FP8 训练时，线性层为反向保存的输入也是 FP8，走的是另一套：量化张量带着 scale，量化前按 scale 把数值放缩到 FP8 的范围里，不会像这里一样直接饱和或变成 0（scale 怎样定见[《训练特有的算子——融合优化器与有状态的 FP8》的「FP8 训练的 scale 算什么」](/training-only-operators-fused-optimizers-and-stateful-fp8.html#七fp8-训练的-scale-算什么)）。`fp8_input_store` 不依赖 FP8 训练，bf16 训练也能单独打开。
+
+2.9% 是单步、单个算子的梯度误差，它能不能接受不能从这个数判断，要用收敛实验对比损失曲线。
 
 ### 5. 省法三：卸载到 CPU
 
@@ -1179,7 +1218,7 @@ Megatron-LM 不允许卸载和重计算同时打开，`TransformerConfig` 里的
 |---|---:|---:|---|---|
 | 原语写法 | 672 MiB | 0 | 无 | 无 |
 | 只存输入（`SwiGLUFunction`） | 448 MiB | 224 MiB | 反向多算一次 sigmoid，不多读内存 | 反向要自己写、自己测 |
-| 只存输入，再转 FP8 | 224 MiB | 448 MiB | 两次类型转换，各读写 672 MiB，各约 0.21 ms | 反向梯度带量化误差<br/>反向时临时多 448 MiB |
+| 只存输入，再转 FP8 | 224 MiB | 448 MiB | 两次类型转换，各读写 672 MiB，各约 0.21 ms | 反向梯度带量化误差（本章第 4 节实测 2.9%）<br/>反向时临时多 448 MiB |
 | 只存输入，再卸载到 CPU | GPU 上 0 | 672 MiB | 前向、反向各搬 448 MiB，各约 7.3 ms | 占主机内存<br/>要和计算重叠<br/>和重计算互斥 |
 | 重算整个 MLP（第七章） | 0（只留 MLP 的输入） | 672 MiB 以上 | 两个线性层再跑一遍，约 2.9 ms | 这一段必须能重放 |
 
@@ -1433,7 +1472,7 @@ print("不恢复 RNG 状态：", (grad_of_w(True, False) - ref).abs().max().item
 |---|---|---|
 | `gradcheck` / `gradgradcheck` | 反向公式和前向在数学上对得上 | kernel 在 bf16 下的数值、登记是否合规 |
 | `opcheck` | 算子的登记是否合规，编译后的结果与梯度是否和不编译时一致 | 公式本身对不对 |
-| 数值比对 | 融合 kernel 的输出和参考实现在容忍度内一致 | 见[《一个算子从需求到交付》](/operator-from-requirement-to-delivery.html) |
+| 数值比对 | 融合 kernel 的输出和参考实现在容忍度内一致 | 见[《无状态小算子——RMSNorm、激活与 RoPE》](/operator-from-requirement-to-delivery.html) |
 
 Table: 带反向的算子的三类检查
 
@@ -1464,7 +1503,7 @@ Table: torch.autograd.gradcheck 的主要参数（PyTorch v2.14.0）
 
 ### 2. `opcheck` 的两项
 
-`torch.library.opcheck` 检查 `custom_op` 的登记，默认跑四项（[《一个算子从需求到交付》的「测试：比对与 opcheck」一节](/operator-from-requirement-to-delivery.html#6-测试比对与-opcheck)讲了全部四项）。和反向有关的是两项：
+`torch.library.opcheck` 检查 `custom_op` 的登记，默认跑四项（[《无状态小算子——RMSNorm、激活与 RoPE》的「测试：比对与 opcheck」一节](/operator-from-requirement-to-delivery.html#6-测试比对与-opcheck)讲了全部四项）。和反向有关的是两项：
 
 | 检查项 | 做什么 | 挡住的错 |
 |---|---|---|
@@ -1487,9 +1526,54 @@ for name, status in results.items():
     print(f"opcheck {name}: {status}")
 ```
 
+四项的输出在第五章第 4 节，全部是 `SUCCESS`。
+
 ### 3. 和编译的关系
 
 打开 `torch.compile` 训练时，[AOTAutograd](# "tip: torch.compile 里负责训练的一层：在抓到的前向图上追踪出对应的反向图，合成一张联合图，再切成前向、反向两张图交给后端编译。") 把前向和反向追踪成一张联合图，再切成两半，哪些中间结果保存、哪些在反向里重算由切分器决定，机制见[《PyTorch 深度实践（08）：编译执行与图优化》的「中端：AOTAutograd 变换」一章](/pytorch-compilation-and-graph-optimization.html#四中端aotautograd-变换)。这时原语版的「多存一份 `u`」由编译器处理，而 `custom_op` 对编译器不透明，存什么仍然是 `setup_context` 说了算。
+
+`custom_op` 登记过 schema 和反向，所以能整个进编译图，不会把图打断。拿第五章的 custom_op 版验证：
+
+```python title="rmsnorm_custom_op.py：torch.compile 下的前向、反向与图中断数（python rmsnorm_custom_op.py --compile）"
+torch.manual_seed(0)
+x0, w0, g0 = torch.randn(8, 16), torch.randn(16), torch.randn(8, 16)
+
+xe, we = x0.clone().requires_grad_(True), w0.clone().requires_grad_(True)
+ye = rms_norm(xe, we, eps)
+ye.backward(g0)                                  # eager 的结果当基准
+
+# !ref cc-compile
+compiled = torch.compile(rms_norm, fullgraph=True)
+xc, wc = x0.clone().requires_grad_(True), w0.clone().requires_grad_(True)
+yc = compiled(xc, wc, eps)
+yc.backward(g0)
+
+# !ref cc-explain
+exp = torch._dynamo.explain(rms_norm)(
+    x0.clone().requires_grad_(True), w0.clone().requires_grad_(True), eps
+)
+print(f"graph_count       : {exp.graph_count}")
+print(f"graph_break_count : {exp.graph_break_count}")
+print(f"graph_ops         : {[[str(n.target) for n in g.graph.nodes if n.op == 'call_function'] for g in exp.graphs]}")
+print(f"y      max diff   : {(yc - ye).abs().max().item():.3e}")
+print(f"x.grad max diff   : {(xc.grad - xe.grad).abs().max().item():.3e}")
+print(f"w.grad max diff   : {(wc.grad - we.grad).abs().max().item():.3e}")
+```
+
+```text title="rmsnorm_custom_op.py --compile 在 PyTorch 2.14.0 CPU 上的输出"
+graph_count       : 1
+graph_break_count : 0
+graph_ops         : [['lab.rms_norm.default', '<built-in function getitem>']]
+y      max diff   : 0.000e+00
+x.grad max diff   : 5.960e-08
+w.grad max diff   : 4.768e-07
+```
+
+**说明**：
+
+- [`fullgraph=True`](#cc-compile) 要求整个函数编成一张图，中途断开就报错。这里没有报错；
+- [`torch._dynamo.explain`](#cc-explain) 报告 1 张图、0 次图中断。图里只有两个调用：`lab.rms_norm.default` 和取返回值第 0 项的 `getitem`（算子返回 `(y, r)` 两个张量，包装函数只要 `y`）。编译器看到的是一个节点，不看它里面；
+- 前向和 eager 逐位相同。反向差在 float32 的最后一两位（10⁻⁷ 量级）：`backward` 是原语写的，编译后这几步被融成一个 kernel，运算顺序和 eager 逐个执行时不同。
 
 ### 4. Megatron-LM 里一个层算子的几种实现
 
@@ -1558,7 +1642,7 @@ Table: 同一个算子在推理与训练里各交什么
 3. **五种写反向的方式**：什么都不写（原语自动求导）、`derivatives.yaml`（进 PyTorch 主仓库的算子，构建时生成节点类，公式引用什么就存什么）、`torch.autograd.Function`（自己写 `forward`、`backward`，存什么自己定）、`custom_op` 的 `register_autograd`（有 schema 的算子，`setup_context` 只看得到输入和输出，只接受函数式算子）、前向反向各一个手写融合 kernel（套在后两种里面）。
 4. **为了反向，前向的输出会多一项**：PyTorch 的 `_fused_rms_norm`、TE 的 `nvte_rmsnorm_fwd` 和本文的 custom_op 版都多返回每行的 $$r$$。
 5. **保存的张量**：节点存的是对前向那块内存的引用加一个版本号，原地修改被保存的张量会在反向时报错，所以训练算子默认是函数式的。Llama 3 8B、8192 个 token 时，SwiGLU 一段三种写法每层存 672、448、224 MiB，32 层叠起来是 21、14、7 GiB，峰值在前向结束时。
-6. **省法**：算子内只存输入、中间结果反向时重算（小的存、大的重算）；存低精度（`fp8_input_store`，动了反向的数值）；卸载到 CPU（靠 `saved_tensors_hooks`，要和计算重叠）；整段重计算。
+6. **省法**：算子内只存输入、中间结果反向时重算（小的存、大的重算）；存低精度（`fp8_input_store`，动了反向的数值：随机输入上 `swiglu_back` 的梯度误差实测 2.9%，bf16 舍入是 0.17%）；卸载到 CPU（靠 `saved_tensors_hooks`，要和计算重叠）；整段重计算。
 7. **重计算的要求**：一段前向被执行两遍，随机数要从可恢复的生成器取，前向不能有只该发生一次的副作用，输入不能被原地改。`torch.utils.checkpoint` 默认只恢复 CPU 和当前设备的默认 RNG 状态，只比两遍张量的形状；Megatron-LM 为命名的 RNG 状态自己写了 `CheckpointFunction`，TE 为 FP8 的 scale 在重算前换回旧值。
 8. **验收**：`gradcheck` 用 float64 的有限差分查公式，`opcheck` 的 `test_autograd_registration` 和 `test_aot_dispatch_dynamic` 查登记和编译后的一致性，随机算子再加「同一个种子，开、关重计算比梯度」。
 
@@ -1571,7 +1655,7 @@ Table: 同一个算子在推理与训练里各交什么
 5. 需要时把 `backward` 换成一个融合 kernel，和第 1 步的参考实现做数值比对；
 6. 段内有随机数或状态时，开、关重计算各跑一次比梯度。
 
-**配套代码**：`ai-learning-labs` 仓库的 `operator-development/backward-operators/`。五个脚本都只依赖 PyTorch，在笔记本的 CPU 上就能跑，不需要 GPU；`rmsnorm_custom_op.py` 需要 PyTorch 2.4 及以上，文中没有它的输出；其余四个的输出都是在一台 Intel Mac、PyTorch 2.2.2（CPU）上跑出来的。文中 TE 与 Megatron-LM 的融合 kernel、FP8 保存和 CPU 卸载需要 NVIDIA 显卡，本文只读它们的源码，没有运行。
+**配套代码**：`ai-learning-labs` 仓库的 `operator-development/backward-operators/`。五个脚本都只依赖 PyTorch，在笔记本的 CPU 上就能跑，不需要 GPU；`rmsnorm_custom_op.py` 需要 PyTorch 2.4 及以上，它的输出是在 Linux、PyTorch 2.14.0（CPU）上跑出来的；其余四个的输出都是在一台 Intel Mac、PyTorch 2.2.2（CPU）上跑出来的。文中 TE 与 Megatron-LM 的融合 kernel、FP8 保存和 CPU 卸载需要 NVIDIA 显卡，本文只读它们的源码，没有运行。
 
 ## 十、自测
 

@@ -7,9 +7,9 @@ tags: [Operator, Kernel, vLLM, FlashAttention, FlashInfer, CUDA, AI-Infra]
 catalog: true
 ---
 
-> **更新 @2026-12-19**：本文引用的 vLLM 源码仍是 v0.28.0。各类算子的实现与接入已按 v0.35.0 写在[《算子开发》](/operator-development-from-kernel-to-engine.html)系列里，本文相应小节给出链接；两处数字不一致时以那边为准。文中出现的 vLLM IR 是 v0.28.0 里的机制，之后已被上游弃用（PR #63371），见[《一个算子从需求到交付》的「`forward_native` 里的 `ir.ops.rms_norm`：vLLM IR 的思想」](/operator-from-requirement-to-delivery.html#4-forward_native-里的-iropsrms_normvllm-ir-的思想)。
+> **更新 @2026-12-19**：本文引用的 vLLM 源码仍是 v0.28.0。各类算子的实现与接入已按 v0.35.0 写在[《算子开发》](/operator-development-from-kernel-to-engine.html)系列里，本文相应小节给出链接；两处数字不一致时以那边为准。文中出现的 vLLM IR 是 v0.28.0 里的机制，之后已被上游弃用（PR #63371），见[《无状态小算子——RMSNorm、激活与 RoPE》的「`forward_native` 里的 `ir.ops.rms_norm`：vLLM IR 的思想」](/operator-from-requirement-to-delivery.html#11-forward_native-里的-iropsrms_normvllm-ir-的思想)。
 
-《算子开发》的[《一个算子从需求到交付》](/operator-from-requirement-to-delivery.html)拆的是一个 RMSNorm，那个系列后面几篇各讲一类算子怎样实现、怎样接进引擎。这一篇把范围放大到一步推理，看这些算子合在一起的样子：vLLM v0.28.0 用 [bf16](# "tip: bfloat16，16 位浮点：8 位指数、7 位尾数，指数范围与 fp32 相同。") 服务一个 Llama 3 8B，一步 prefill 和一步 decode 各调用了哪些算子、这些算子来自哪些库，推理又给它们加了哪些前向 kernel 本身没有的要求。
+《算子开发》的[《无状态小算子——RMSNorm、激活与 RoPE》](/operator-from-requirement-to-delivery.html)拆的是一个 RMSNorm，那个系列后面几篇各讲一类算子怎样实现、怎样接进引擎。这一篇把范围放大到一步推理，看这些算子合在一起的样子：vLLM v0.28.0 用 [bf16](# "tip: bfloat16，16 位浮点：8 位指数、7 位尾数，指数范围与 fp32 相同。") 服务一个 Llama 3 8B，一步 prefill 和一步 decode 各调用了哪些算子、这些算子来自哪些库，推理又给它们加了哪些前向 kernel 本身没有的要求。
 
 全文用同一个例子：
 
@@ -21,7 +21,7 @@ catalog: true
 
 **prefill 与 decode**：推理引擎生成文本分两个阶段。prefill 一次处理整段提示词：2048 个 token 一起过 32 层，每层为每个 token 算出 K、V 存进 KV cache，最后预测第一个新 token。decode 每一步给每个请求生成 1 个新 token：这个 token 过 32 层，每层只为它自己算 K、V，写进缓存后，和缓存里的 2048 + 1 = 2049 个 token 做 attention。所以 prefill 步一个请求贡献 2048 行，decode 步一个请求只贡献 1 行。vLLM 每一步把若干请求拼成一个 batch 做一次前向，本文说的「一步」就是这样一次前向：prefill 步的 batch 是 4 × 2048 = 8192 行，decode 步是 64 × 1 = 64 行。
 
-**算子、图节点与 kernel**：算子（operator，简称 op）是框架或计算图里有名称、有输入输出约定和语义的操作，例如 RMSNorm。图节点是对算子的一次调用；GPU kernel 是设备上实际启动执行的函数。同一个算子调用既可能落到一个 kernel，也可能展开为多个 kernel，编译器还可以把多个调用融合成一个 kernel。算子的粒度由框架或图的表示决定：一次 attention 可以保留为一个算子，也可以拆成矩阵乘、softmax 等操作。[《一个算子从需求到交付》](/operator-from-requirement-to-delivery.html)用 RMSNorm 走了一遍算子的 schema、参考实现和各个具体实现（参考实现见其中的[「`forward_native` 里的 `ir.ops.rms_norm`：vLLM IR 的思想」](/operator-from-requirement-to-delivery.html#4-forward_native-里的-iropsrms_normvllm-ir-的思想)）。本文追的是一步里实际会调用哪些 kernel、各来自哪个库。
+**算子、图节点与 kernel**：算子（operator，简称 op）是框架或计算图里有名称、有输入输出约定和语义的操作，例如 RMSNorm。图节点是对算子的一次调用；GPU kernel 是设备上实际启动执行的函数。同一个算子调用既可能落到一个 kernel，也可能展开为多个 kernel，编译器还可以把多个调用融合成一个 kernel。算子的粒度由框架或图的表示决定：一次 attention 可以保留为一个算子，也可以拆成矩阵乘、softmax 等操作。[《无状态小算子——RMSNorm、激活与 RoPE》](/operator-from-requirement-to-delivery.html)用 RMSNorm 走了一遍算子的 schema、参考实现和各个具体实现（参考实现见其中的[「`forward_native` 里的 `ir.ops.rms_norm`：vLLM IR 的思想」](/operator-from-requirement-to-delivery.html#11-forward_native-里的-iropsrms_normvllm-ir-的思想)）。本文追的是一步里实际会调用哪些 kernel、各来自哪个库。
 
 本文的核心问题是：
 
@@ -208,7 +208,7 @@ flowchart LR
 vLLM 有两种运行方式，同一个模型因此有两套 kernel：
 
 - **不开编译**（`--enforce-eager`）：模型代码逐行在 Python 里执行。以本文 H100 上的带残差 RMSNorm 为例：默认不开批不变时，`forward_cuda` 转到 `forward_native`，由 vLLM 的 IR 算子选中 `vllm_c`，再调用 `_C.fused_add_rms_norm`。这一个手写 kernel 同时做残差相加和归一化；
-- **开编译**（默认）：vLLM 先用 `torch.compile` 把整个模型的前向捕获成一张计算图，交给 Inductor 编译。这时 `CustomOp` 默认关闭，归一化等层走 `forward_native`，也就是只用 PyTorch 原语写的参考实现（RMSNorm 的参考实现见[《一个算子从需求到交付》](/operator-from-requirement-to-delivery.html)）。Inductor 把相邻的逐元素、按行算子「融合」成一个 Triton kernel：几个算子的中间结果留在寄存器里，不写回显存再读出来。
+- **开编译**（默认）：vLLM 先用 `torch.compile` 把整个模型的前向捕获成一张计算图，交给 Inductor 编译。这时 `CustomOp` 默认关闭，归一化等层走 `forward_native`，也就是只用 PyTorch 原语写的参考实现（RMSNorm 的参考实现见[《无状态小算子——RMSNorm、激活与 RoPE》](/operator-from-requirement-to-delivery.html)）。Inductor 把相邻的逐元素、按行算子「融合」成一个 Triton kernel：几个算子的中间结果留在寄存器里，不写回显存再读出来。
 
 逐个算子看：
 
@@ -571,7 +571,7 @@ attention 也是这样：`Attention.forward` 先 `torch.empty` 出 `output`，�
 **说明**：
 
 - `output` 按补齐后的 56 行分配，attention 只写真实的 50 行；补齐的 6 行内容未定义，后面的 `o_proj` 照样把它们算一遍，结果在采样前被 `logits_indices` 丢掉；
-- 调用者分配、算子只写，和[《一个算子从需求到交付》的「schema：调用者分配输出」](/operator-from-requirement-to-delivery.html#2-schema调用者分配输出)里 `_C.rms_norm` 的 `Tensor! result` 是同一种 schema；不同的是这里的输出缓冲区还要在 CUDA Graph 重放之间保持地址不变。
+- 调用者分配、算子只写，和[《无状态小算子——RMSNorm、激活与 RoPE》的「schema：调用者分配输出」](/operator-from-requirement-to-delivery.html#2-schema调用者分配输出)里 `_C.rms_norm` 的 `Tensor! result` 是同一种 schema；不同的是这里的输出缓冲区还要在 CUDA Graph 重放之间保持地址不变。
 
 ### 2. 跨步的持久状态：原地写 KV cache
 
@@ -667,7 +667,7 @@ attention 后端怎样声明自己支持哪一级捕获、元数据怎样按最�
 
 | 契约 | 为什么推理才有 | 本文的例子 | 违反时的后果 | 实现见 |
 |---|---|---|---|---|
-| 输出预分配，作为可变参数传入 | 调用者决定输出放在哪；地址在 CUDA Graph 重放时不变 | `silu_and_mul(Tensor! result, Tensor input) -> ()`<br/>`unified_attention_with_output` 的 `mutates_args` | 返回新张量的算子在图里地址漂移，下游图段读到旧地址 | [《一个算子从需求到交付》](/operator-from-requirement-to-delivery.html) |
+| 输出预分配，作为可变参数传入 | 调用者决定输出放在哪；地址在 CUDA Graph 重放时不变 | `silu_and_mul(Tensor! result, Tensor input) -> ()`<br/>`unified_attention_with_output` 的 `mutates_args` | 返回新张量的算子在图里地址漂移，下游图段读到旧地址 | [《无状态小算子——RMSNorm、激活与 RoPE》](/operator-from-requirement-to-delivery.html) |
 | 跨步的持久状态 | 不为历史 token 重算 K、V | `reshape_and_cache_flash` 的 `Tensor! key_cache` | 布局理解不一致或不跳过 -1，写坏别的请求的 KV，输出悄悄出错 | [《attention 后端与 KV cache》](/attention-backends-and-kv-cache-operators.html) |
 | 低比特权重格式 | 带宽受限的 decode 少读字节；权重只读，可以为 kernel 重排 | 4 bit 权重把读权重的下限从 4.48 ms 降到 1.15 ms<br/>H100 上 GPTQ 4 bit 选中 Machete | 选不到实现时加载阶段报错；换实现要重新重排权重 | [《低比特线性层》](/low-bit-linear-layer-operators.html) |
 | 采样 | 生成的最后一步，在训练里没有对应 | `flashinfer_sample` 只保证统计上等价<br/>显式 seed 的请求走 `gumbel_sample` | 指定了 seed 的请求若走不保证逐位相同的实现，结果不可复现 | [《每步动态选择的算子——all-reduce 与采样》](/per-step-selected-operators-all-reduce-and-sampling.html) |

@@ -10,11 +10,11 @@ date: 2026-09-25 20:00:00
 
 > **更新 @2026-12-19**：本系列引用的 vLLM 源码是 v0.28.0。各篇讲到的 vLLM IR（参考实现、provider、优先级表）之后已被上游弃用（[PR #63371](https://github.com/vllm-project/vllm/pull/63371)），v0.35.0 里代码仍在但不再接收新算子；新写一个算子的做法见[《算子开发》](/operator-development-from-kernel-to-engine.html)。
 
-十二篇正文回答了[总纲](/operator-engineering-from-kernel-to-library-ecosystem.html)提出的一个问题：**几百个算子作为一个整体怎么组织、怎么管**。三部分按算子的作用范围从小到大排开：第一部分把一步推理与一步训练的每个算子追到来源（[《推理侧算子》](/inference-side-operators.html)、[《训练侧算子》](/training-side-operators.html)、[《训练算子与推理算子的对比》](/training-vs-inference-operators.html)）；第二部分讲一个框架里的全部算子怎样分层、归属、保证正确与性能、交付和进出（[《算子库的分层与归属》](/operator-library-layering-and-ownership.html)到[《算子的准入与生命周期》](/operator-admission-and-lifecycle.html)六篇）；第三部分看算子在库之间的流动和多硬件生态（[《算子在库之间的流动》](/operators-flowing-between-libraries.html)、[《多硬件生态的形态与兼容》](/multi-hardware-ecosystems-and-compatibility.html)），最后一篇[《一个理想的算子选择层》](/an-ideal-operator-selection-layer.html)从这些现状提出设计主张。单个算子怎样实现、怎样接进引擎、多个实现怎样选、上线后怎样排障，由前置的[《算子开发：从一个 kernel 到接进训练与推理引擎》](/operator-development-from-kernel-to-engine.html)讲，这里不回顾。源码基线是 vLLM v0.28.0、PyTorch v2.14.0、torchtitan v0.3.0、Megatron-LM core_v0.18.0、TE v2.18、SGLang v0.5.19、FlashInfer v0.6.18，硬件默认 H100 SXM；《一个理想的算子选择层》讨论的现状以 vLLM v0.35.0 为准。
+本系列的正文回答了[总纲](/operator-engineering-from-kernel-to-library-ecosystem.html)提出的一个问题：**几百个算子作为一个整体怎么组织、怎么管**。三部分按算子的作用范围从小到大排开：第一部分把一步推理与一步训练的每个算子追到来源（[《推理侧算子》](/inference-side-operators.html)、[《训练侧算子》](/training-side-operators.html)、[《训练算子与推理算子的对比》](/training-vs-inference-operators.html)）；第二部分讲一个框架里的全部算子怎样分层、归属、保证正确与性能、交付和进出（[《算子库的分层与归属》](/operator-library-layering-and-ownership.html)到[《算子的准入与生命周期》](/operator-admission-and-lifecycle.html)六篇）；第三部分看算子在库之间的流动和多硬件生态（[《算子在库之间的流动》](/operators-flowing-between-libraries.html)、[《多硬件生态的形态与兼容》](/multi-hardware-ecosystems-and-compatibility.html)），最后一篇[《一个理想的算子选择层》](/an-ideal-operator-selection-layer.html)从这些现状提出设计主张。单个算子怎样实现、怎样接进引擎、多个实现怎样选、上线后怎样排障，由前置的[《算子开发：从一个 kernel 到接进训练与推理引擎》](/operator-development-from-kernel-to-engine.html)讲，这里不回顾。源码基线是 vLLM v0.28.0、PyTorch v2.14.0、torchtitan v0.3.0、Megatron-LM core_v0.18.0、TE v2.18、SGLang v0.5.19、FlashInfer v0.6.18，硬件默认 H100 SXM；《一个理想的算子选择层》讨论的现状以 vLLM v0.35.0 为准。
 
-各篇自测考核单篇的机制，这里把十二篇连起来：先用题目练归属、排查和取舍，再用 [RMSNorm 通关任务](#rmsnorm-capstone) 验收从注册到迁移的全过程。
+各篇自测考核单篇的机制，这里把各篇连起来：先用题目练归属、排查和取舍，再用 [RMSNorm 通关任务](#rmsnorm-capstone) 验收从注册到迁移的全过程。
 
-> **读完这十二篇，你应该能回答哪些问题？[^q0] 哪些数字与结论必须能脱口而出？[^q1] 怎么判断自己是"读过"还是"掌握"了？[^q2]**
+> **读完这个系列，你应该能回答哪些问题？[^q0] 哪些数字与结论必须能脱口而出？[^q1] 怎么判断自己是"读过"还是"掌握"了？[^q2]**
 
 ## 一、总览：系列回答的问题与主线
 
@@ -35,7 +35,7 @@ date: 2026-09-25 20:00:00
 | [11 多硬件生态的形态与兼容](/multi-hardware-ecosystems-and-compatibility.html) | 新卡的工作落在哪层？怎样同时兼容几种生态？ | 一份契约 + 开放的登记簿 + 平台给的默认选择<br/>attention 没有参考实现，必须由平台提供<br/>CPU 回退是数量级代价 | `PrivateUse1` 最小 12 个算子<br/>低比特 9 种格式、95 个条目、71 个类<br/>8192 token 时 RMSNorm 全退 CPU 每步约 1.1 s<br/>PyTorch v2.14.0 的 hipify 映射五张表共 3404 条<br/>`register_linear_kernel` 只认 7 种类型，9 张候选表里 FP8 分块等 2 张插件进不去 |
 | [12 一个理想的算子选择层](/an-ideal-operator-selection-layer.html) | 一个算子层该统一什么、该分开什么？ | 主张：做决定的时间点不统一，契约、选择协议、树外登记三样统一<br/>主张：头部模型可以绕开选择点，不可以绕开契约<br/>排第一的反对意见：选择协议落地时容易长成一层新抽象 | 绑的东西四类：持久布局、本步属性、图的形状、什么都不绑<br/>能力声明五种形式；覆盖入口分在四个配置类和环境变量里<br/>v0.35.0：`CustomOp` 44 个子类，vLLM IR 5 个算子<br/>树外入口十二个、四种形式<br/>20 个模型 37 个厂商子目录<br/>给 W4A16 加解量化兜底，权重访存下限约为原生 kernel 的 8.8 倍 |
 
-Table: 十二篇的核心问题、结论与必记
+Table: 各篇的核心问题、结论与必记
 
 ### 1. 本文的章节安排
 
@@ -263,7 +263,7 @@ Table: 本文的章节安排
 
 **必记**：
 
-- 《算子开发》的全量表有十三行，属于 vLLM v0.35.0 的十一行里，选 kernel 或实现的是九行。
+- 《算子开发》的《多实现的选择与回退》比较了十三套选择机制：主表十一行选 kernel 或实现（其中 vLLM v0.35.0 九行、训练侧优化器两行），另两套不选 kernel。
 - 能不能晚定看布局是否相同，不看算子属于哪一类：绑持久布局的三套都没有兜底，给 W4A16 加解量化兜底，`qkv_proj` 一次 decode 调用的权重访存下限约为原生 kernel 的 8.8 倍。
 - 偶然的差异：能力声明五种形式（二元组、理由列表、布尔值、调用方判断、没有声明）；覆盖入口分在四个配置类和环境变量里，能写完整顺序的只有已弃用的 IR；线性层、attention、MoE 专家实现的选中结果都在 debug 级。
 - v0.35.0 里把层接到各平台实现上的壳有四套：`CustomOp` 44 个子类、vLLM IR 5 个算子（已弃用）、`PluggableLayer` 20 处登记、`hw_agnostic` 下另一个 `CustomOp` 2 个子类。
@@ -305,7 +305,7 @@ Table: 锚点表的八格在各部分加上的层
 
 ### 2. RMSNorm 线：一个算子贯穿全系列
 
-RMSNorm 的契约、登记在它名下的几个实现和开编译时默认走参考实现的原因，在《算子开发》的[《一个算子从需求到交付》](/operator-from-requirement-to-delivery.html)与[《算子的实现路线》](/operator-implementation-routes.html)里。下表从本系列的《推理侧算子》开始。
+RMSNorm 的契约、登记在它名下的几个实现和开编译时默认走参考实现的原因，在《算子开发》的[《无状态小算子——RMSNorm、激活与 RoPE》](/operator-from-requirement-to-delivery.html)与[《算子的实现路线》](/operator-implementation-routes.html)里。下表从本系列的《推理侧算子》开始。
 
 | 篇 | 这一篇看 RMSNorm 的哪一面 | 必记 |
 |---|---|---|
@@ -322,14 +322,14 @@ RMSNorm 的契约、登记在它名下的几个实现和开编译时默认走参
 
 Table: RMSNorm 在各篇里看到的那一面
 
-**说明**：同一个 RMSNorm 在前十一篇里没有换过契约，换的是实现、选择、层和版本。**契约只写一份**这一条，是它能在 Inductor、FlashInfer、vLLM 的 kernel、AITER、新卡之间换来换去而结果可比的前提；《一个理想的算子选择层》指出这一条在 v0.35.0 里还没有完全落实，并把它列为主张二。
+**说明**：同一个 RMSNorm 在《一个理想的算子选择层》之前的各篇里没有换过契约，换的是实现、选择、层和版本。**契约只写一份**这一条，是它能在 Inductor、FlashInfer、vLLM 的 kernel、AITER、新卡之间换来换去而结果可比的前提；《一个理想的算子选择层》指出这一条在 v0.35.0 里还没有完全落实，并把它列为主张二。
 
 ### 3. 判据线：每个决定从提出问题到生态各走一步
 
 | 决定 | 《算子开发》：提出问题 | 第一部分：具体算子 | 第二部分：判据 | 第三部分：在生态上是否成立 |
 |---|---|---|---|---|
 | 拆多细 | 不透明算子挡住融合（[《算子的实现路线》](/operator-implementation-routes.html)）<br/>原语与复合算子为主，整层只在 MoE（[《多实现的选择与回退》](/multiple-implementations-selection-and-fallback.html)） | `silu_and_mul` 与 `SwiGLUFunction` 两种粒度 | MoE 这个整层算子分两处放：框架留在引擎，专家 GEMM 进领域库（[《算子的放置判据》](/operator-placement-criteria.html)） | 选择层没分出来，新卡就得改模型代码；torchtitan 沉到 `nn.RMSNorm` 时契约不变 |
-| 放哪层 | provider 可以来自引擎之外（[《一个算子从需求到交付》](/operator-from-requirement-to-delivery.html)） | 推理五处来源，训练两种分层 | 四层 + 六条判据，状态耦合优先（[《算子库的分层与归属》](/operator-library-layering-and-ownership.html)、[《算子的放置判据》](/operator-placement-criteria.html)） | 下沉三步、拿回四种程度；ROCm 的领域库层由厂商提供 |
+| 放哪层 | provider 可以来自引擎之外（[《无状态小算子——RMSNorm、激活与 RoPE》](/operator-from-requirement-to-delivery.html)） | 推理五处来源，训练两种分层 | 四层 + 六条判据，状态耦合优先（[《算子库的分层与归属》](/operator-library-layering-and-ownership.html)、[《算子的放置判据》](/operator-placement-criteria.html)） | 下沉三步、拿回四种程度；ROCm 的领域库层由厂商提供 |
 | 谁先谁后 | 优先级表 `["vllm_c", "native"]` 与 `["native"]`<br/>好的选择层四个条件（[《多实现的选择与回退》](/multiple-implementations-selection-and-fallback.html)） | attention 后端按 GPU 选，优化器三级回退 | 四种选择策略（[《调优配置与性能回归》](/tuning-configs-and-performance-regression.html)） | 默认顺序由平台对象给出，部署者可覆盖<br/>什么时候选由绑的东西决定，不统一；怎么选的接口形状该统一，这一条是主张（[《一个理想的算子选择层》](/an-ideal-operator-selection-layer.html)） |
 | 承诺到哪一级一致性 | 容忍度表 | RMSNorm 舍入一次对两次；确定性与批不变是两种问题 | 一致性四级（[《数值契约与训推一致》](/numerical-contracts-and-train-inference-consistency.html)）；承诺签在契约层；正确性由 CI 签字、性能靠人 | 跨引擎各钉各的版本、各自回滚；主仓库对插件的承诺只到接口 |
 
@@ -339,7 +339,7 @@ Table: 四个决定从《算子开发》到本系列三部分各走的一步
 
 ### 4. 概念表
 
-契约、参考实现、容忍度、不透明算子、选择层四条件这些词由《算子开发》的[《一个算子从需求到交付》](/operator-from-requirement-to-delivery.html)、[《算子的运行与排障》](/operator-runtime-and-troubleshooting.html)和[《多实现的选择与回退》](/multiple-implementations-selection-and-fallback.html)定义。provider、优先级表、`supported` / `supports_args` 是 v0.28.0 里 vLLM IR 的用语。下表只列它们在本系列里再次用到的地方，以及本系列自己的概念。
+契约、参考实现、容忍度、不透明算子、选择层四条件这些词由《算子开发》的[《无状态小算子——RMSNorm、激活与 RoPE》](/operator-from-requirement-to-delivery.html)、[《算子的运行与排障》](/operator-runtime-and-troubleshooting.html)和[《多实现的选择与回退》](/multiple-implementations-selection-and-fallback.html)定义。provider、优先级表、`supported` / `supports_args` 是 v0.28.0 里 vLLM IR 的用语。下表只列它们在本系列里再次用到的地方，以及本系列自己的概念。
 
 | 概念 | 一句话 | 详见 |
 |---|---|---|

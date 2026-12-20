@@ -1,7 +1,7 @@
 ---
 layout: slides
 title: "算子工程：从一个 kernel 到算子库生态"
-subtitle: "系列精华 · 十二篇正文每篇一页：推理与训练一步的算子来源、四层与六条判据，正确、性能、交付三套持续的保证，再加一个算子选择层的设计主张"
+subtitle: "系列精华 · 正文每篇一页：推理与训练一步的算子来源、四层与六条判据，正确、性能、交付三套持续的保证，再加一个算子选择层的设计主张"
 permalink: /slides/operator-engineering.html
 series: operator-engineering
 date: 2026-09-25 23:30:00 +0800
@@ -1199,7 +1199,7 @@ H100 上 Llama 3 8B GPTQ 4 bit 的 `qkv_proj`：`CutlassW4A8LinearKernel` 拒绝
 **契约只写一份：它才能在 Inductor、FlashInfer、AITER、新卡之间换来换去而结果可比**
 
 <aside class="notes" markdown="1">
-系列总结「RMSNorm 线」。同一个 RMSNorm 在前十一篇里没有换过契约，换的是实现、选择、层和版本；第 12 篇指出「契约只写一份」在 v0.35.0 里还没有完全落实，并把它列为主张二。它的契约、登记在它名下的几个实现和开编译时默认走参考实现的原因在《算子开发》里。
+系列总结「RMSNorm 线」。同一个 RMSNorm 在《一个理想的算子选择层》之前的各篇里没有换过契约，换的是实现、选择、层和版本；那一篇指出「契约只写一份」在 v0.35.0 里还没有完全落实，并把它列为主张二。它的契约、登记在它名下的几个实现和开编译时默认走参考实现的原因在《算子开发》里。
 线程数随 token 数在 1024、256 之间换（06）；torchtitan 换 `nn.RMSNorm` 约 1.1%（10）。
 </aside>
 

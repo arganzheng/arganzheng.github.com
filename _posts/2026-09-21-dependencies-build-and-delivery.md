@@ -94,7 +94,7 @@ Table: 本文的章节安排
 
 ### 2. 一个扩展从源码到被导入：`_C_stable_libtorch`
 
-[《一个算子从需求到交付》](/operator-from-requirement-to-delivery.html)里的 `torch.ops._C.rms_norm`，kernel 写在 `csrc/libtorch_stable/layernorm_kernels.cu`，注册代码写在 `csrc/libtorch_stable/torch_bindings.cpp`。这两个文件和另外几十个源文件（`CMakeLists.txt` 里的 `VLLM_STABLE_EXT_SRC` 列表）一起编成一个文件：`vllm/_C_stable_libtorch.abi3.so`。先认识沿途的几样工具和文件：
+[《无状态小算子——RMSNorm、激活与 RoPE》](/operator-from-requirement-to-delivery.html)里的 `torch.ops._C.rms_norm`，kernel 写在 `csrc/libtorch_stable/layernorm_kernels.cu`，注册代码写在 `csrc/libtorch_stable/torch_bindings.cpp`。这两个文件和另外几十个源文件（`CMakeLists.txt` 里的 `VLLM_STABLE_EXT_SRC` 列表）一起编成一个文件：`vllm/_C_stable_libtorch.abi3.so`。先认识沿途的几样工具和文件：
 
 - [CMake](# "tip: 跨平台的构建配置工具：读 CMakeLists.txt，生成实际执行编译的构建文件（这里是 ninja 的 build.ninja），再驱动编译器。")：vLLM 的 C++ / CUDA 部分用它描述「哪些源文件、用什么选项、编成哪个库」。分三步：**配置**（`cmake <源码目录>`：找编译器、找 PyTorch、算出要为哪些 GPU 编），**构建**（`cmake --build`：真正调用编译器），**安装**（`cmake --install`：把产物复制到目标目录）；
 - `nvcc`：CUDA 工具包里的编译器。一个 `.cu` 文件里既有 CPU 上跑的代码，也有 GPU 上跑的 kernel；`nvcc` 把前者交给 `g++`，把后者编成 GPU 机器码，再把两部分合进同一个 `.o`（第五章第 2 节细讲）；
@@ -503,7 +503,7 @@ PLATFORM_PLUGINS_GROUP = "vllm.platform_plugins"
 
 **说明**：
 
-- 部署者 `pip install` 一个第三方包，它在自己的元数据里声明属于 `vllm.general_plugins` 组；vLLM 在每个进程里执行它的入口函数，入口函数可以做任何事，比如往 PyTorch 里注册算子。[《一个算子从需求到交付》](/operator-from-requirement-to-delivery.html)提到的 `oink`（v0.28.0 里 `rms_norm` 的一个 provider）就靠这个：`vllm/kernels/oink_ops.py` 的说明写着「vLLM does not depend on the external Oink repository/package」，插件注册了 `oink::` 命名空间下的算子，这个 provider 才可用；
+- 部署者 `pip install` 一个第三方包，它在自己的元数据里声明属于 `vllm.general_plugins` 组；vLLM 在每个进程里执行它的入口函数，入口函数可以做任何事，比如往 PyTorch 里注册算子。[《无状态小算子——RMSNorm、激活与 RoPE》](/operator-from-requirement-to-delivery.html)提到的 `oink`（v0.28.0 里 `rms_norm` 的一个 provider）就靠这个：`vllm/kernels/oink_ops.py` 的说明写着「vLLM does not depend on the external Oink repository/package」，插件注册了 `oink::` 命名空间下的算子，这个 provider 才可用；
 - `vllm.platform_plugins` 组用同样的方式接入整块硬件平台，是[《多硬件生态的形态与兼容》](/multi-hardware-ecosystems-and-compatibility.html)的内容；
 - 环境变量 `VLLM_PLUGINS` 可以限定只加载哪几个插件。
 
@@ -964,7 +964,7 @@ Table: vLLM v0.28.0 部署里各类 .so 要对齐的三层 ABI
 **说明**：
 
 1. **Python ABI**：vLLM 的扩展用 `USE_SABI` 编，只调用 CPython 的稳定子集（limited API），构建 wheel 时加 `--py-limited-api=cp38`，打成 `cp38-abi3`，一份文件给所有 Python 版本用。DeepGEMM 是例外，`deepgemm.cmake` 的注释写明了原因：「DeepGEMM's binding uses PYBIND11_MODULE, which links private CPython symbols — a single `_C.abi3.so` is not viable today」。于是构建时用 `tools/setup_deepgemm_pythons.sh` 按 `requires-python = ">=3.10,<3.15"` 准备 5 个解释器，各编一份；
-2. **libtorch ABI**：[《一个算子从需求到交付》](/operator-from-requirement-to-delivery.html#7-交付sowheel-与-stable-abi)讲过 `STABLE_TORCH_LIBRARY` 和 stable ABI。`CMakeLists.txt` 给 `_C_stable_libtorch` 定义了 `TORCH_TARGET_VERSION=0x020B000000000000ULL`，注释是「This ensures we only use C-shim APIs available in PyTorch 2.11」：二进制和 PyTorch 2.11 以后的版本都兼容。vLLM 仍然钉 `torch==2.13.0`，因为 Python 层对 `torch` 的依赖没有这样的承诺（[《算子库的分层与归属》](/operator-library-layering-and-ownership.html#5-框架与引擎精确版本加-stable-abi-审计)）；
+2. **libtorch ABI**：[《无状态小算子——RMSNorm、激活与 RoPE》](/operator-from-requirement-to-delivery.html#7-交付sowheel-与-stable-abi)讲过 `STABLE_TORCH_LIBRARY` 和 stable ABI。`CMakeLists.txt` 给 `_C_stable_libtorch` 定义了 `TORCH_TARGET_VERSION=0x020B000000000000ULL`，注释是「This ensures we only use C-shim APIs available in PyTorch 2.11」：二进制和 PyTorch 2.11 以后的版本都兼容。vLLM 仍然钉 `torch==2.13.0`，因为 Python 层对 `torch` 的依赖没有这样的承诺（[《算子库的分层与归属》](/operator-library-layering-and-ownership.html#5-框架与引擎精确版本加-stable-abi-审计)）；
 3. **CUDA**：二进制里的 GPU 机器码按架构编译，运行时要找到和当前 GPU 匹配的一份；同时它链接的 CUDA 运行库要和用 `nvcc` 编译时的大版本一致。vLLM 的 PyPI wheel 用 CUDA 13.0 编，CUDA 12.9 的版本带 `+cu129` 后缀，放在 vLLM 自己的 wheel 索引上。
 
 三层 ABI 落到二进制上，是每个 `.so` 里的两张表：

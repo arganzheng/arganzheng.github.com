@@ -789,7 +789,7 @@ flowchart TB
 
 - [channels-last 布局](#cl)、复数、[权重与输入数据类型不同](#dt)三种情况，退回 `rms_norm_composite`，也就是 v2.4 起一直在的原语组合；最后才[调融合 kernel](#fused)；
 - 这和第二章 vLLM 第一版融合算子的结构一样：**新实现接管它能处理的情况，旧实现留下兜底，对外的契约（`rms_norm` 的 schema）不变**；
-- `_fused_rms_norm` 多返回一个 `rstd` 留给反向，是[《一个算子从需求到交付》](/operator-from-requirement-to-delivery.html)讲过的训练契约，这里不展开。
+- `_fused_rms_norm` 多返回一个 `rstd` 留给反向，是[《无状态小算子——RMSNorm、激活与 RoPE》](/operator-from-requirement-to-delivery.html)讲过的训练契约，这里不展开。
 
 ### 3. PyTorch 吸收的其他算子
 

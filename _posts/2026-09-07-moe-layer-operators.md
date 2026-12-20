@@ -760,7 +760,7 @@ flowchart TB
 
 **说明**：
 
-- `moe_forward` 是用 `direct_register_custom_op` 注册的自定义算子（注册一个 PyTorch 算子要交什么，见[《一个算子从需求到交付》](/operator-from-requirement-to-delivery.html)）。它的实现只有一行：按层的名字找到 runner，调 `_forward_impl`。这样做是为了让 `torch.compile` 把整个 MoE 层看成一个不透明的节点；配套的 `_moe_forward_fake` 只按输入形状返回一个空张量，供编译器推导形状；
+- `moe_forward` 是用 `direct_register_custom_op` 注册的自定义算子（注册一个 PyTorch 算子要交什么，见[《无状态小算子——RMSNorm、激活与 RoPE》](/operator-from-requirement-to-delivery.html)）。它的实现只有一行：按层的名字找到 runner，调 `_forward_impl`。这样做是为了让 `torch.compile` 把整个 MoE 层看成一个不透明的节点；配套的 `_moe_forward_fake` 只按输入形状返回一个空张量，供编译器推导形状；
 - runner 还管几件专家 kernel 之外的事：[共享专家](# "tip: 有些模型（DeepSeek 系列）在路由专家之外还有每个 token 都要过的专家，叫 shared experts。它是一个普通的 FFN，输出和路由专家的输出相加。")、latent MoE 的输入输出变换、张量并行时最后的 all-reduce。这些不属于「选哪个专家实现」，本文不展开；
 - 跨卡的专家并行怎样和数据并行、张量并行叠加，见[《Multi-GPU：一张卡不够时如何扩展？》的「EP (Expert Parallelism)」一章](/multi-gpu-scaling-strategies.html#五ep-expert-parallelism)。
 
@@ -1839,7 +1839,7 @@ class MyPlatform(Platform):
 
 **3、`PluggableLayer`。** [`PluggableLayer`](# "tip: vLLM 里另一个基类：不按平台分 forward 方法，而是让树外平台在构造时把整个层的类换掉。") 的 `__new__` 在构造对象时查一张树外注册表，查到就实例化插件登记的类。MoE 层里有四处是它的子类：`RoutedExperts`（`@PluggableLayer.register("routed_experts")`）、`GateLinear`（`"gate_linear"`）、路由器的基类 `FusedMoERouter`、runner 的接口类 `MoERunnerInterface`。插件用 `register_oot` 登记替换的类，例如把 `RoutedExperts` 换成一个按自己的方式存放专家权重的类。
 
-三个入口的粒度不同：第一个只换专家计算这一段，路由、prepare/finalize、runner 都沿用 vLLM 的，能和现有的跨卡通信方式组合，是代价最小的；后两个把更大的一块交给插件，插件要自己负责的也更多。`CustomOp` 和 `PluggableLayer` 在整个引擎里的分工，见[《算子的运行与排障》的「CustomOp、IR 算子与 PluggableLayer 的分工」一节](/operator-runtime-and-troubleshooting.html#2-customopir-算子与-pluggablelayer-的分工)。
+三个入口的粒度不同：第一个只换专家计算这一段，路由、prepare/finalize、runner 都沿用 vLLM 的，能和现有的跨卡通信方式组合，是代价最小的；后两个把更大的一块交给插件，插件要自己负责的也更多。`CustomOp` 和 `PluggableLayer` 在整个引擎里的分工，见[《算子的运行与排障》的「一次 RMSNorm 调用上的四个选择点」一节](/operator-runtime-and-troubleshooting.html#1-一次-rmsnorm-调用上的四个选择点)。
 
 ## 九、测试与验收
 

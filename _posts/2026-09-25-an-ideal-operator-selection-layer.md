@@ -63,7 +63,7 @@ flowchart TB
 
 **说明**：
 
-- **现状：必然的差异与偶然的差异**：十三行的全量表里，时间点的差异和它带来的几项后果是算子绑的东西决定的；登记方式、能力声明的形式、覆盖入口、日志级别的差异没有这样的理由（[第二章](#二现状里的差异必然的与偶然的)）。
+- **现状：必然的差异与偶然的差异**：十三套选择机制里，时间点的差异和它带来的几项后果是算子绑的东西决定的；登记方式、能力声明的形式、覆盖入口、日志级别的差异没有这样的理由（[第二章](#二现状里的差异必然的与偶然的)）。
 - **主张 ① 不统一做决定的时间点**：v0.35.0 里把一类算子统一成一层的尝试是 vLLM IR，它的收益、代价和上游弃用它的理由；由此得到的主张是选择点的个数跟着绑的东西走（[第三章](#三不该统一的做决定的时间点)）。
 - **主张 ② 统一三样底座**：
   - 契约：每个算子一份参考语义和容忍度，登记的实现自动进入比对（[第四章](#四该统一的底座之一契约)）；
@@ -75,7 +75,7 @@ flowchart TB
 
 | 章 | 主题 | 内容 | 性质 |
 |---|---|---|---|
-| 二 | 必然的差异与偶然的差异 | 全量表里的十三行<br/>绑的东西决定时间点，以及由此而来的四项后果<br/>各套机制在五件事上的写法<br/>并存的几套壳 | 事实 |
+| 二 | 必然的差异与偶然的差异 | 选择机制的十三项<br/>绑的东西决定时间点，以及由此而来的四项后果<br/>各套机制在五件事上的写法<br/>并存的几套壳 | 事实 |
 | 三 | 不统一做决定的时间点 | 一套机制管不了三种时间点<br/>vLLM IR 统一了什么、代价是什么<br/>上游的理由 | 事实，末尾一条主张 |
 | 四 | 契约 | 各类算子的参考语义与容忍度写在哪<br/>主张与它解决的问题<br/>代价与阻力 | 事实加主张 |
 | 五 | 选择协议 | `qkv_proj` 的一次选择留下了什么<br/>协议的四个环节<br/>每步才定的选择点<br/>代价与阻力 | 事实加主张 |
@@ -92,14 +92,14 @@ Table: 本文的章节安排
 
 > **读 vLLM 源码的人觉得选择机制乱，这些差异里哪些有理由、哪些没有？[^q2]**
 
-### 1. 全量表里的十三行
+### 1. 选择机制的十三项
 
-[《多实现的选择与回退》的全量表](/multiple-implementations-selection-and-fallback.html#2-全量表)有十三行，其中两行是训练侧的优化器。属于 vLLM v0.35.0 的十一行是：
+[《多实现的选择与回退》](/multiple-implementations-selection-and-fallback.html#2-主表选-kernel-或实现的十一行)比较了十三套机制：主表十一行选 kernel 或实现，其中两行是训练侧的优化器；另两套不选 kernel，单列一张表。属于 vLLM v0.35.0 的十一项是：
 
 - 选 kernel 或实现的九行：`CustomOp`、vLLM IR 的优先级表（已弃用）、低比特线性层的候选表、attention 后端、MoE 层（占两行：构造时选专家实现，每步查分块参数）、all-reduce、采样、编译期的[融合 pass](# "tip: 编译时在计算图上找到一段固定的算子模式，换成一个手写的融合 kernel 的图变换。")；
-- 和它们正交的两行：`PluggableLayer` 换的是整个层的类，按硬件分开的模型目录换的是整个模型的实现。
+- 和它们正交的两项：`PluggableLayer` 换的是整个层的类，按硬件分开的模型目录换的是整个模型的实现。
 
-每一行回答同样的几个问题：候选在哪登记、谁声明能力、部署者怎样覆盖、选不到时怎么办、结果怎样观测，再加上「绑什么」和「什么时候定」。九行里这几列几乎没有两行相同。本章把这些不同分成两类。
+每一项都要回答同样的几个问题：候选在哪登记、谁声明能力、部署者怎样覆盖、选不到时怎么办、结果怎样观测（那一篇的第四章逐项列了），再加上「绑什么」和「什么时候定」（主表）。九行里这几列几乎没有两行相同。本章把这些不同分成两类。
 
 ### 2. 必然的差异：绑的东西决定时间点
 
@@ -107,12 +107,12 @@ Table: 本文的章节安排
 
 | 绑什么 | 什么时候定 | v0.35.0 里的选择点 | 为什么挪不动 |
 |---|---|---|---|
-| 持久布局 | 最晚在构造或加载时，只定一次 | 低比特线性层的 kernel<br/>attention 后端<br/>MoE 的专家实现 | 选中之后权重被重排成这个 kernel 的布局，KV cache 按这个后端的要求分配；换实现要重排或重新分配 |
+| 各实现互不兼容的持久布局 | 最晚在构造或加载时，只定一次 | 低比特线性层的 kernel<br/>attention 后端<br/>MoE 的专家实现 | 选中之后权重被重排成这个 kernel 的布局，KV cache 按这个后端的要求分配；换实现要重排或重新分配 |
 | 本步属性 | 最早到调用时 | all-reduce<br/>采样<br/>MoE 的分块参数 | 消息多大、这一批里有没有带 seed 的请求、这一步有多少 token，调用之前不知道 |
 | 图的形状 | 编译时 | 融合 pass | 模式要在图上匹配，有图的时候才能定 |
 | 什么都不绑 | 哪个时间点都行 | `CustomOp`<br/>vLLM IR | 输出只由这一次的输入决定 |
 
-Table: 绑的东西与做决定的时间点（vLLM v0.35.0，依据《多实现的选择与回退》的全量表）
+Table: 绑的东西与做决定的时间点（vLLM v0.35.0，依据《多实现的选择与回退》的主表）
 
 这条约束有一个反过来的验证：ROCm 上的 `RDNAHybridW4A16LinearKernel` 是低比特线性层里唯一能在运行中切换 kernel 的例子，因为它的两个 kernel 读同一份缓冲区。能不能晚定，看的是布局是否相同，不是看算子属于哪一类。
 
@@ -125,7 +125,7 @@ Table: 绑的东西与做决定的时间点（vLLM v0.35.0，依据《多实现�
 
 ### 3. 偶然的差异：同一件事的不同写法
 
-除掉上一节，九行里剩下的差异是同一件事在各处的不同写法。下面的表只列选 kernel 的八套机制（MoE 的两行合成一行），每一格的出处是[全量表](/multiple-implementations-selection-and-fallback.html#2-全量表)、[「实现自己声明能力」](/multiple-implementations-selection-and-fallback.html#2-实现自己声明能力)和[「选择结果可解释、可观测」](/multiple-implementations-selection-and-fallback.html#4-选择结果可解释可观测)三张表，以及《算子开发》讲这一类算子的那一篇：
+除掉上一节，九行里剩下的差异是同一件事在各处的不同写法。下面的表只列选 kernel 的八套机制（MoE 的两行合成一行），每一格的出处是[主表](/multiple-implementations-selection-and-fallback.html#2-主表选-kernel-或实现的十一行)、[「实现自己声明能力」](/multiple-implementations-selection-and-fallback.html#2-实现自己声明能力)和[「选择结果可解释、可观测」](/multiple-implementations-selection-and-fallback.html#4-选择结果可解释可观测)三张表，以及《算子开发》讲这一类算子的那一篇：
 
 | 机制 | 候选怎样登记 | 能力声明的形式 | 部署者的覆盖入口 | 选中了谁，在哪一级日志 |
 |---|---|---|---|---|
@@ -144,7 +144,7 @@ Table: 八套选择机制在四件事上的写法（vLLM v0.35.0）
 
 - **能力声明的形式**：融合 pass 靠模式匹配，这是它绑图的形状决定的。其余七套有五种形式：返回（能否，理由）的二元组（线性层、MoE）、返回理由列表（attention）、返回布尔值（IR、all-reduce）、调用方判断（采样）、没有声明（`CustomOp`）。上一节说过，检查要不要拆成启动时和每次调用两半是有理由的；返回值带不带理由、理由用什么类型装，没有理由；
 - **覆盖入口分布在五处**：四个配置类 `KernelConfig`（`--linear-backend`、`--moe-backend`、`--ir-op-priority`）、`AttentionConfig`（`--attention-backend`）、`CompilationConfig`（`custom_ops`、`pass_config`）、`ParallelConfig`（`disable_custom_all_reduce`），以及环境变量。能做到的程度也不同：写完整顺序的只有已弃用的 IR，其余只能指定一个、过滤、删候选或开关候选。[只能删、不能排的表](/multiple-implementations-selection-and-fallback.html#1-有序候选平台给默认部署者可覆盖)没有办法让 Marlin 排在 Machete 前面而又保留 Machete 作后备；
-- **选中结果的日志级别**：线性层、attention、MoE 专家实现这三项只做一次、影响最大的选择，结果都在 debug 级，默认的 INFO 级别下看不到。各套日志的句式各不相同，要回答「这一层到底跑的哪个 kernel」，得[按机制到不同的对象上去读](/multiple-implementations-selection-and-fallback.html#13-选择结果存在哪里)；
+- **选中结果的日志级别**：线性层、attention、MoE 专家实现这三项只做一次、影响最大的选择，结果都在 debug 级，默认的 INFO 级别下看不到。各套日志的句式各不相同，要回答「这一层到底跑的哪个 kernel」，得[按机制到不同的对象上去读](/multiple-implementations-selection-and-fallback.html#2-主表选-kernel-或实现的十一行)；
 - **成功时为什么没选更靠前的**：线性层成功时把已经记下的拒绝理由丢弃，attention 在 debug 日志里列出每个被拒后端的理由，MoE 每拒绝一个专家类记一条 debug。三套都是「构造时选一次」，时间点相同，做法不同；
 - 表里没有列「全被拒时怎么办」。这一项的差异大部分属于上一节（有没有兜底），偶然的部分是报错的类型和内容：线性层和 attention 抛 `ValueError` 并附每个候选的理由，MoE 的多数 oracle 抛 `NotImplementedError`，消息不带理由。
 
@@ -163,7 +163,7 @@ Table: 把层接到各平台实现上的四套壳（vLLM v0.35.0）
 
 **说明**：
 
-- 数量的出处是[《一个算子从需求到交付》的「CustomOp 的机制」](/operator-from-requirement-to-delivery.html#2-customop-的机制注册构造时选方法调用)和[《多实现的选择与回退》的「PluggableLayer 与按硬件分开的模型目录」](/multiple-implementations-selection-and-fallback.html#12-pluggablelayer-与按硬件分开的模型目录换的是整个类)；
+- 数量的出处是[《无状态小算子——RMSNorm、激活与 RoPE》的「CustomOp 的机制」](/operator-from-requirement-to-delivery.html#9-customop-的机制注册构造时选方法调用)和[《多实现的选择与回退》的「PluggableLayer 与按硬件分开的模型目录」](/multiple-implementations-selection-and-fallback.html#13-不选-kernel-的两套机制pluggablelayer-与按硬件分开的模型目录)；
 - 四套壳并存，一部分是过渡期的状态：H100 上不开编译时，一次 RMSNorm 调用要穿过 `CustomOp` 选方法、IR 选实现、PyTorch Dispatcher 选设备上的 kernel 三层，中间那层正在被拆掉；
 - 另一部分是有意的隔离。第四套壳来自 [RFC #44219](https://github.com/vllm-project/vllm/issues/44219)，它要求硬件无关的模型定义不影响硬件专属的模型定义，所以另起了一套基类和注册表；
 - 隔离的代价落在[树外](# "tip: out-of-tree，简称 OOT，指不在 vLLM 主仓库里、以插件形式提供的硬件平台，例如昇腾的 vllm-ascend、Intel Gaudi 的 vllm-gaudi。")插件上。两张注册表都用类名作键，互不相通：插件给树内的 `RMSNorm` 登记的替换类，在硬件无关的路径上不会被用到。`hw_agnostic/custom_op.py` 的 `_class_to_instantiate` 遇到这种情况只打一条警告，文档字符串写的是这个替换类「would never be used」。
@@ -194,7 +194,7 @@ v0.35.0 里没有一套机制试图覆盖全部时间点。离「统一」最近
 
 ### 2. vLLM IR 统一了什么
 
-vLLM IR（`vllm/ir/`）在 `CustomOp` 和各家 kernel 之间加了一层，做了三件事（[《一个算子从需求到交付》的「vLLM IR 的思想」](/operator-from-requirement-to-delivery.html#4-forward_native-里的-iropsrms_normvllm-ir-的思想)）：
+vLLM IR（`vllm/ir/`）在 `CustomOp` 和各家 kernel 之间加了一层，做了三件事（[《无状态小算子——RMSNorm、激活与 RoPE》的「vLLM IR 的思想」](/operator-from-requirement-to-delivery.html#11-forward_native-里的-iropsrms_normvllm-ir-的思想)）：
 
 1. 每个算子一份只用 PyTorch 原语写的参考实现，它同时是这个算子的语义；
 2. 各家实现用 `register_impl` 登记在算子名下，登记时声明在哪些平台可用、能处理哪些参数；
@@ -257,7 +257,7 @@ Table: vLLM IR 这一层的代价（vLLM v0.35.0）
 
 Table: 各类算子的参考语义、容忍度与比对方式（vLLM v0.35.0）
 
-出处：[《一个算子从需求到交付》的「测试：和参考实现比对」](/operator-from-requirement-to-delivery.html#五测试和参考实现比对)、[《低比特线性层》的「容忍度」](/low-bit-linear-layer-operators.html#2-容忍度)、[《attention 后端与 KV cache》的「正确性：和连续历史上的参考实现比」](/attention-backends-and-kv-cache-operators.html#1-正确性和连续历史上的参考实现比)、[《MoE 层》的「和谁比，容忍度多大」](/moe-layer-operators.html#3-和谁比容忍度多大)、[《每步动态选择的算子——all-reduce 与采样》的「all-reduce 的测试」](/per-step-selected-operators-all-reduce-and-sampling.html#1-all-reduce-的测试)与[「测试怎么写」](/per-step-selected-operators-all-reduce-and-sampling.html#3-测试怎么写)。
+出处：[《无状态小算子——RMSNorm、激活与 RoPE》的「测试与验收」](/operator-from-requirement-to-delivery.html#七测试与验收)、[《低比特线性层》的「容忍度」](/low-bit-linear-layer-operators.html#2-容忍度)、[《attention 后端与 KV cache》的「正确性：和连续历史上的参考实现比」](/attention-backends-and-kv-cache-operators.html#1-正确性和连续历史上的参考实现比)、[《MoE 层》的「和谁比，容忍度多大」](/moe-layer-operators.html#3-和谁比容忍度多大)、[《每步动态选择的算子——all-reduce 与采样》的「all-reduce 的测试」](/per-step-selected-operators-all-reduce-and-sampling.html#1-all-reduce-的测试)与[「测试怎么写」](/per-step-selected-operators-all-reduce-and-sampling.html#3-测试怎么写)。
 
 **说明**：
 
@@ -300,7 +300,7 @@ H100 上 Llama 3 8B GPTQ 4 bit 的 `qkv_proj`，`choose_mp_linear_kernel` 沿 CU
 
 Table: H100 上 qkv_proj 的一次选择之后，部署者能查到的东西（vLLM v0.35.0）
 
-出处：[《低比特线性层》的「确认选中了谁」](/low-bit-linear-layer-operators.html#3-确认选中了谁)和[《多实现的选择与回退》的「选择结果存在哪里」](/multiple-implementations-selection-and-fallback.html#13-选择结果存在哪里)。按症状排查时要到几处不同的地方去查，见[《算子的运行与排障》的排障一章](/operator-runtime-and-troubleshooting.html#八排障先确认选中了谁再按症状查)。
+出处：[《低比特线性层》的「确认选中了谁」](/low-bit-linear-layer-operators.html#3-确认选中了谁)和[《多实现的选择与回退》的主表](/multiple-implementations-selection-and-fallback.html#2-主表选-kernel-或实现的十一行)。按症状排查时要到几处不同的地方去查，见[《算子的运行与排障》的排障一章](/operator-runtime-and-troubleshooting.html#八排障先确认选中了谁再按症状查)。
 
 需要的零件 v0.35.0 里都有，只是各在各处：
 
@@ -437,7 +437,7 @@ Table: H100 上 qkv_proj 的一次选择按主张的形状留下的记录（示�
 
 Table: 树外硬件插件接入实现的入口（vLLM v0.35.0）
 
-出处：[《低比特线性层》的「树外登记」](/low-bit-linear-layer-operators.html#7-树外登记)、[《attention 后端与 KV cache》的「登记」](/attention-backends-and-kv-cache-operators.html#5-登记attentionbackendenum-与-register_backend)、[《MoE 层》的「树外插件」](/moe-layer-operators.html#4-树外插件)、[《每步动态选择的算子——all-reduce 与采样》的「树外：换掉整个 communicator」](/per-step-selected-operators-all-reduce-and-sampling.html#2-树外换掉整个-communicator)与[「要改的四处」](/per-step-selected-operators-all-reduce-and-sampling.html#1-要改的四处)、[《多实现的选择与回退》的「PluggableLayer 与按硬件分开的模型目录」](/multiple-implementations-selection-and-fallback.html#12-pluggablelayer-与按硬件分开的模型目录换的是整个类)，其余几行对着 v0.35.0 的 `vllm/platforms/interface.py`、`vllm/model_executor/hw_agnostic/custom_op.py` 和 `docs/design/plugin_system.md`。已弃用的 IR 另有一组入口（`import_ir_kernels`、`register_impl`、`get_default_ir_op_priority`），不计在内。
+出处：[《低比特线性层》的「树外登记」](/low-bit-linear-layer-operators.html#7-树外登记)、[《attention 后端与 KV cache》的「登记」](/attention-backends-and-kv-cache-operators.html#5-登记attentionbackendenum-与-register_backend)、[《MoE 层》的「树外插件」](/moe-layer-operators.html#4-树外插件)、[《每步动态选择的算子——all-reduce 与采样》的「树外：换掉整个 communicator」](/per-step-selected-operators-all-reduce-and-sampling.html#2-树外换掉整个-communicator)与[「要改的四处」](/per-step-selected-operators-all-reduce-and-sampling.html#1-要改的四处)、[《多实现的选择与回退》的「PluggableLayer 与按硬件分开的模型目录」](/multiple-implementations-selection-and-fallback.html#13-不选-kernel-的两套机制pluggablelayer-与按硬件分开的模型目录)，其余几行对着 v0.35.0 的 `vllm/platforms/interface.py`、`vllm/model_executor/hw_agnostic/custom_op.py` 和 `docs/design/plugin_system.md`。已弃用的 IR 另有一组入口（`import_ir_kernels`、`register_impl`、`get_default_ir_op_priority`），不计在内。
 
 **说明**：
 
@@ -479,7 +479,7 @@ WoosukKwon 2026-05-28 回复，长尾模型可以保留现有的共用模型做�
 
 kernel 怎样打包和登记是两件事。v0.35.0 里 kernel 的交付方式有随 wheel 发布的扩展库（CUDA 的算子在 [stable ABI](# "tip: PyTorch 提供的一组跨版本保留的 C 接口。扩展只通过这组接口访问张量，编一次就能配多个 PyTorch 版本。") 的 `_C_stable_libtorch` 里）、运行时编译的 Triton 与 FlashInfer 的 [JIT](# "tip: just-in-time，运行时第一次用到才编译；对应的 AOT 是 ahead-of-time，构建时提前编译好。") 模块、pip 钉版本的外部包，各自的构建链和缓存方式不同（本系列[《依赖、构建与交付》](/dependencies-build-and-delivery.html#四jit-与-aot二进制在什么时候编出来)）。这些差异来自工具链，属于「必然」的一类，本文不主张统一。
 
-要保持的只有一条已经成立的事实：CUDA 算子从 `_C` 扩展迁到 `_C_stable_libtorch` 时，命名空间仍然叫 `_C`，`torch.ops._C.rms_norm` 这个名字和它的 schema 没有动，调用它的代码一行不用改（[《一个算子从需求到交付》的「交付」](/operator-from-requirement-to-delivery.html#7-交付sowheel-与-stable-abi)）。**契约和登记用的名字不随交付方式变**，是交付方式可以各自演化的前提。
+要保持的只有一条已经成立的事实：CUDA 算子从 `_C` 扩展迁到 `_C_stable_libtorch` 时，命名空间仍然叫 `_C`，`torch.ops._C.rms_norm` 这个名字和它的 schema 没有动，调用它的代码一行不用改（[《无状态小算子——RMSNorm、激活与 RoPE》的「交付」](/operator-from-requirement-to-delivery.html#7-交付sowheel-与-stable-abi)）。**契约和登记用的名字不随交付方式变**，是交付方式可以各自演化的前提。
 
 ### 5. 代价与阻力
 
@@ -534,7 +534,7 @@ flowchart TB
 
 **说明**：
 
-- 目录数的出处是[《算子的实现路线》的「融合交给编译器，还是写进模型代码」](/operator-implementation-routes.html#4-融合交给编译器还是写进模型代码)。20 个模型一共 37 个厂商子目录；
+- 目录数的出处是[《无状态小算子——RMSNorm、激活与 RoPE》的「融合交给编译器，还是写进模型代码」](/operator-from-requirement-to-delivery.html#4-融合交给编译器还是写进模型代码)。20 个模型一共 37 个厂商子目录；
 - 「仍然取用」是那份进展说明的原话：「The flat models also include model and hardware specific layers and ops, but they do still consume these shared layers.」
 - 两头对共用的层要求相反。同一份说明写道，按硬件分开的这一路想改掉层的实现、不再保证能被 `torch.compile` 编译，因为这样做头部模型的优化更快；树外插件和 Transformers 建模后端却靠编译得到性能。所以另起了一套硬件无关的层，要求可编译、可定制、与硬件专属的路径隔离；
 - 长尾这一路的去向也在变。说明里写的是：之后模型要么走按硬件分开的目录，要么走 Transformers 建模后端，`vllm/model_executor/models/` 下的定义会逐步移除；
@@ -608,7 +608,7 @@ flowchart TB
 
 **说明**：
 
-- 中层的四格照[全量表](/multiple-implementations-selection-and-fallback.html#2-全量表)「绑什么」一列的口径，不是互斥的分类：MoE 层同时出现在第二格和第三格，因为它绑两样；融合 pass 把 all-reduce 的一部分选择提前到了编译期，所以 all-reduce 既在第三格，也和第四格有关；
+- 中层的四格照[主表](/multiple-implementations-selection-and-fallback.html#2-主表选-kernel-或实现的十一行)「绑什么」一列的口径，不是互斥的分类：MoE 层同时出现在第二格和第三格，因为它绑两样；融合 pass 把 all-reduce 的一部分选择提前到了编译期，所以 all-reduce 既在第三格，也和第四格有关；
 - 头部模型的那条边绕过了中层，所以也绕过了选择协议和树外登记这两样底座，但落到 kernel 库以后仍然受契约约束。这是主张五的图示；
 - 图里没有画时间。各格的时间点见[《多实现的选择与回退》里按一次启动排开的那张图](/multiple-implementations-selection-and-fallback.html#1-绑的东西决定最早最晚什么时候能定)。
 
