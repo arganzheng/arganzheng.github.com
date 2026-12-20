@@ -41,7 +41,7 @@ flowchart TB
     subgraph GN["scale 取自这一步：current、按块、MXFP8（第六至十章）"]
         direction TB
         C6["<b>不带跨步状态的三种 scale（第六章）</b><br/>• 四种 recipe 的 scale 从哪来<br/>• E4M3 的间距与三组手算<br/>• scale 的个数与开销"]
-        C7["<b>在假 FP8 层上实现（第七章）</b><br/>• 真实的 E4M3 舍入<br/>• 尖峰与宽动态范围两组输入<br/>• 两份布局与重算"]
+        C7["<b>在假 FP8 层上实现（第七章）</b><br/>• 真实的 E4M3 舍入<br/>• 尖峰、跨行量级差、通道异常值<br/>• 反向梯度的 E5M2 与 E4M3<br/>• 两份布局与重算<br/>• 什么输入下按块占优"]
         C8["<b>TE 里的其他 recipe（第八章）</b><br/>• 配方、状态、量化器、张量四层<br/>• 行方向与列方向两份布局<br/>• 硬件检查"]
         C9["<b>什么时候选哪种（第九章）</b><br/>• 第五章的约束逐条对照<br/>• 按硬件和数据的判断表"]
         C10["<b>接进训练框架（第十章）</b><br/>• autocast 的参数<br/>• Megatron-LM 的 --fp8-recipe<br/>• checkpoint 里存什么"]
@@ -68,7 +68,7 @@ flowchart TB
 - **delayed ③ TE 的实现**：数据结构、读写时间线、checkpoint、Megatron-LM（[第四章](#四transformer-engine-的-delayed-scaling-实现)）。
 - **delayed ④ 约束**：重计算、多卡、CUDA Graph，以及推理侧为什么没有这些约束（[第五章](#五跨步状态带来的约束)）。
 - **新 recipe ① 算什么**：current、1×128 与 128×128、MXFP8 的手算，scale 的个数（[第六章](#六不带跨步状态的三种-scale-算什么)）。
-- **新 recipe ② 自己实现**：四种 recipe 共用的假 FP8 层，两组输入的误差，两份布局与重算（[第七章](#七在假-fp8-线性层上加-current-与按块两种)）。
+- **新 recipe ② 自己实现**：四种 recipe 共用的假 FP8 层；尖峰、跨行量级差、行内通道异常值三类输入和反向梯度的误差；两份布局与重算；按块与 MXFP8 在什么输入下占优（[第七章](#七在假-fp8-线性层上加-current-与按块两种)）。
 - **新 recipe ③ TE 的实现**：状态类、量化器、张量类，两份布局，硬件检查（[第八章](#八transformer-engine-里的其他-recipe)）。
 - **选择**：约束对照表与判断表（[第九章](#九什么时候选哪种)）。
 - **接入**：`autocast`、Megatron-LM 的开关、checkpoint（[第十章](#十接进训练框架)）。
@@ -81,13 +81,13 @@ flowchart TB
 | 四 | Transformer Engine 的 delayed scaling | `fp8_meta`<br/>一步里的读写<br/>`get_extra_state`<br/>Megatron-LM 怎样用 |
 | 五 | 跨步状态带来的约束 | 重计算<br/>多卡归约<br/>CUDA Graph 与编译<br/>推理侧<br/>其他有状态算子 |
 | 六 | 不带跨步状态的三种 scale | 四种 recipe 对照<br/>E4M3 的间距<br/>current、按块、MXFP8 手算<br/>scale 的个数 |
-| 七 | 在假 FP8 层上实现 | 量化函数<br/>共用的线性层<br/>尖峰输入<br/>宽动态范围输入<br/>两份布局与重算 |
+| 七 | 在假 FP8 层上实现 | 量化函数<br/>共用的线性层<br/>核对手算<br/>尖峰输入<br/>尖峰放大到 40000<br/>跨行的量级差<br/>行内的通道异常值<br/>反向梯度的格式<br/>两份布局与重算<br/>小结与实验的边界 |
 | 八 | TE 里的其他 recipe | 四层的类<br/>current 的量化器<br/>按块的量化器<br/>MXFP8 与 E8M0<br/>两份布局<br/>硬件检查 |
 | 九 | 什么时候选哪种 | 约束对照表<br/>判断表 |
 | 十 | 接进训练框架 | `autocast`<br/>Megatron-LM<br/>checkpoint |
 | 十一 | 共同点与验收 | 与优化器、KV cache 对照<br/>验收清单 |
 | 十二 | 本文小结 |  |
-| 十三 | 自测 | 9 道题 |
+| 十三 | 自测 | 10 道题 |
 
 表：本文的章节安排
 ## 二、FP8 训练的 scale 算什么
@@ -894,7 +894,7 @@ E8M0 只存 $$X$$ 的指数，偏置 127，存的字节是 $$\log_2 X + 127$$。
 
 ## 七、在假 FP8 线性层上加 current 与按块两种
 
-第三章的假 FP8 层只为看清状态，量化用「舍入到整数」模拟。这一章比较的是粒度，结果取决于上一章那张间距表，所以换成真正的 E4M3 转换：PyTorch 从 2.1 起有 `torch.float8_e4m3fn` 类型，CPU 上能转过去再转回来。矩阵乘仍是 float32 的。
+第三章的假 FP8 层只为看清状态，量化用「舍入到整数」模拟。这一章比较的是粒度，结果取决于上一章那张间距表，所以换成真正的 E4M3 转换：PyTorch 从 2.1 起有 `torch.float8_e4m3fn` 类型，CPU 上能转过去再转回来。线性层前向的输入和权重转 E4M3，反向梯度的格式在第 8 节单独比；矩阵乘仍是 float32 的，这条边界在第 10 节说明。
 
 ### 1. 量化函数
 
@@ -948,17 +948,19 @@ def qdq_mxfp8(t, block=32):
 **说明**：
 
 - [转换前先饱和](#c-clamp)：PyTorch 转 `float8_e4m3fn` 时不饱和，超出 448 的数会变成 NaN，所以先截到 ±448，再按最近偶数舍入；
-- [取 2 的幂](#c-pow2)：$$\lfloor \log_2 \text{scale} \rfloor$$ 再取 2 的这么多次方，和 TE 把 FP32 尾数位清零（`recipe_common.cuh` 里的 `scale_bits &= 0xFF800000`）结果相同；amax 为 0 时 scale 取 1，也和 TE 一样；
+- [取 2 的幂](#c-pow2)：$$\lfloor \log_2 \text{scale} \rfloor$$ 再取 2 的这么多次方，和 TE 把 FP32 尾数位清零（`recipe_common.cuh` 里的 `scale_bits &= 0xFF800000`）结果相同；amax 为 0 时 scale 取 1，也和 TE 一样（`compute_scale_from_amax` 对 amax 为 0、inf、NaN 都直接返回 1）；
 - [一维的块](#c-1d)：最后一维（矩阵乘的 K 维）切成 `k // block` 段，每段求 amax；[二维的块](#c-2d)：切成 `block × block` 的方块，amax 取方块里的全部元素；
-- [MXFP8](#c-e8m0)：先求还原系数的指数 $$\lceil \log_2(\text{amax}/448) \rceil$$，E8M0 的字节是它加 127，量化时除以 $$X$$、还原时乘回去。
+- [MXFP8](#c-e8m0)：先求还原系数的指数 $$\lceil \log_2(\text{amax}/448) \rceil$$，E8M0 的字节是它加 127，量化时除以 $$X$$、还原时乘回去；
+- 全 0 的块没有「scale 取 1」这条规则：MXFP8 的块把指数定成 −127，E8M0 的字节是 0，$$X = 2^{-127}$$。这照的是 TE 的 `float_to_e8m0`：非 Blackwell 分支里 `val == 0.0f` 时直接返回 `0x00`，量化 kernel 再用 `exp2f_rcp` 取它的倒数 $$2^{127}$$ 乘到块上。块里全是 0，乘多少都还是 0，所以还原值和「scale 取 1」相同，差别只在存下来的 scale：current 和按块存 1，MXFP8 存字节 0。
 
 ### 2. 四种 recipe 共用的线性层
 
 ```python title="FakeFP8LinearRecipe：同一个线性层，按 recipe 换量化方式"
 class FakeFP8LinearRecipe(nn.Module):
-    def __init__(self, in_features, out_features, recipe, history_len=4):
+    def __init__(self, in_features, out_features, recipe, history_len=4, pow2=False):
         super().__init__()
         self.recipe = recipe
+        self.pow2 = pow2
         self.weight = nn.Parameter(torch.randn(out_features, in_features) * 0.05)
         # !ref r-state +2
         if recipe == "delayed":
@@ -970,7 +972,7 @@ class FakeFP8LinearRecipe(nn.Module):
             return qdq_per_tensor(x, self.scale[0])
         # !ref r-cur +1
         if self.recipe == "current":
-            return qdq_per_tensor(x, scale_from_amax(x.abs().max(), pow2=False))
+            return qdq_per_tensor(x, scale_from_amax(x.abs().max(), pow2=self.pow2))
         if self.recipe == "block":
             return qdq_1d(x, 128)[0]
         return qdq_mxfp8(x)[0]
@@ -980,7 +982,7 @@ class FakeFP8LinearRecipe(nn.Module):
         if self.recipe == "delayed":
             return qdq_per_tensor(w, self.scale[1])
         if self.recipe == "current":
-            return qdq_per_tensor(w, scale_from_amax(w.abs().max(), pow2=False))
+            return qdq_per_tensor(w, scale_from_amax(w.abs().max(), pow2=self.pow2))
         # !ref r-wblock +1
         if self.recipe == "block":
             return qdq_2d(w, 128)[0]
@@ -1009,8 +1011,9 @@ class FakeFP8LinearRecipe(nn.Module):
 **说明**：
 
 - [只有 delayed 建状态](#r-state)，还是第三章那两个 buffer，历史长度 4、取最大；
-- [current](#r-cur) 每次前向从输入本身求 amax，scale 不取 2 的幂（`Float8CurrentScaling` 的默认）；
+- [current](#r-cur) 每次前向从输入本身求 amax。`pow2` 默认是假，scale 不取 2 的幂，是 `Float8CurrentScaling` 的默认；设成真对应 TE 里的 `NVTE_FP8_CURRENT_SCALING_POWER_2_SCALES=1`。下面的实验同时跑这两种，记作 `current` 和 `current-pow2`：按块和 MXFP8 的 scale 都是 2 的幂，`current-pow2` 和它们只差粒度一个变量；
 - `"block"` 的输入用 1×128，[权重用 128×128](#r-wblock)，是 `Float8BlockScaling` 的默认分法；`"mxfp8"` 的输入和权重都沿 K 维每 32 个一块。前向 $$y = x W^\top$$ 沿 K 维求和，四种 recipe 的块都沿 K 维切；
+- 这个层只模拟前向，输入和权重都转 E4M3；
 - [`end_step`](#r-end) 是一步结束时的钩子，只有 delayed 有事做，对应 TE 里退出 autocast 时的那次更新。
 
 ### 3. 核对手算
@@ -1049,9 +1052,9 @@ MXFP8 式（每 4 个一块），E8M0 编码 = [120, 103]：['0.5', '1.875', '-3
 
 ### 4. 同一组带尖峰的输入
 
-四步的输入是同一个 4 × 256 的随机张量分别乘 1.0、2.0、0.5、1.0，第 4 步再把一个元素改成 40.0，比前三步见过的最大值大 5 倍。四种 recipe 各建一个层（权重相同），逐步前向，和不量化的 `F.linear` 比：
+四步的输入是同一个 4 × 256 的随机张量分别乘 1.0、2.0、0.5、1.0，第 4 步再把一个元素改成 40.0，比前三步见过的最大值大 5 倍。各 recipe 建一个层（权重相同），current 分 scale 取不取 2 的幂两种，逐步前向，和不量化的 `F.linear` 比：
 
-```python title="四种 recipe 各走 4 步：输出误差、尖峰还原成多少、跨步状态有多大"
+```python title="各 recipe 走 4 步：输出误差、尖峰还原成多少、跨步状态有多大"
 def make_inputs():
     torch.manual_seed(1)
     base = torch.randn(4, 256)
@@ -1063,11 +1066,17 @@ def make_inputs():
 def rel_err(a, ref):
     return ((a - ref).norm() / ref.norm()).item()
 
+# !ref s-recipes +3
+STATELESS = (("current", "current", False),
+             ("current-pow2", "current", True),
+             ("block", "block", True),
+             ("mxfp8", "mxfp8", True))
+
 xs = make_inputs()
 print("各步输入的 amax：", [round(x.abs().max().item(), 3) for x in xs])
-for recipe in ("delayed", "current", "block", "mxfp8"):
+for name, recipe, pow2 in (("delayed", "delayed", False),) + STATELESS:
     torch.manual_seed(0)
-    layer = FakeFP8LinearRecipe(256, 256, recipe)
+    layer = FakeFP8LinearRecipe(256, 256, recipe, pow2=pow2)
     errs = []
     for x in xs:
         y = layer(x)
@@ -1076,63 +1085,239 @@ for recipe in ("delayed", "current", "block", "mxfp8"):
         spike = layer.quantize_input(x)[0, 5].item()
         layer.end_step()
     n_state = sum(b.numel() for b in layer.buffers())
-    print(f"{recipe:8s} 输出相对误差 = {['%.4f' % e for e in errs]}"
+    print(f"{name:12s} 输出相对误差 = {['%.4f' % e for e in errs]}"
           f"  第 4 步尖峰 40.0 还原成 {spike:.3f}  跨步状态 {n_state} 个数")
 ```
 
 ```text title="fp8_scaling_recipes.py 的输出（PyTorch 2.2.2，CPU，第 2 段）"
-== 2. 同一组带尖峰的输入，四种 recipe 各走 4 步 ==
+== 2. 同一组带尖峰的输入，各 recipe 走 4 步 ==
 各步输入的 amax： [3.946, 7.891, 1.973, 40.0]
-delayed  输出相对误差 = ['0.0373', '0.1514', '0.0382', '0.6226']  第 4 步尖峰 40.0 还原成 7.891  跨步状态 10 个数
-current  输出相对误差 = ['0.0382', '0.0382', '0.0382', '0.0309']  第 4 步尖峰 40.0 还原成 40.000  跨步状态 0 个数
-block    输出相对误差 = ['0.0373', '0.0373', '0.0373', '0.0327']  第 4 步尖峰 40.0 还原成 40.000  跨步状态 0 个数
-mxfp8    输出相对误差 = ['0.0373', '0.0373', '0.0373', '0.0327']  第 4 步尖峰 40.0 还原成 40.000  跨步状态 0 个数
+delayed      输出相对误差 = ['0.0373', '0.1514', '0.0382', '0.6226']  第 4 步尖峰 40.0 还原成 7.891  跨步状态 10 个数
+current      输出相对误差 = ['0.0382', '0.0382', '0.0382', '0.0309']  第 4 步尖峰 40.0 还原成 40.000  跨步状态 0 个数
+current-pow2 输出相对误差 = ['0.0373', '0.0373', '0.0373', '0.0327']  第 4 步尖峰 40.0 还原成 40.000  跨步状态 0 个数
+block        输出相对误差 = ['0.0373', '0.0373', '0.0373', '0.0327']  第 4 步尖峰 40.0 还原成 40.000  跨步状态 0 个数
+mxfp8        输出相对误差 = ['0.0373', '0.0373', '0.0373', '0.0327']  第 4 步尖峰 40.0 还原成 40.000  跨步状态 0 个数
 ```
 
 **说明**：
 
-- 输出相对误差是 $$\lVert y_{\text{量化}} - y \rVert / \lVert y \rVert$$。三种 scale 取自这一步的 recipe，四步都在 3%–4%，尖峰 40.0 原样还原；
+- 输出相对误差是 $$\lVert y_{\text{量化}} - y \rVert / \lVert y \rVert$$。[`STATELESS`](#s-recipes) 是 scale 取自这一步的四种做法，后面几节都用它。这四行四步都在 3%–4%，尖峰 40.0 原样还原；
 - delayed 第 2 步的误差是 0.15：这一步用的 scale 是按第 1 步的 amax 3.946 定的，第 2 步的输入翻了一倍，大于 3.946 的元素都被截断。第 4 步的尖峰被截成历史最大值 7.891，误差 0.62。这就是第二章说的「delayed scaling 挡不住第一次出现的尖峰」；
-- delayed 第 1 步的 scale 是初值 1，和 `block`、`mxfp8` 的误差都是 0.0373：1 和按块的 scale 都是 2 的整数次幂，正常大小的数放大后都在正规数区，按上一章的性质，舍入结果和不缩放直接转 E4M3 一样。`block` 和 `mxfp8` 四步的误差前四位都相同，也是这个原因；
-- 跨步状态：delayed 是 2 个 scale 加 4 × 2 的历史共 10 个数，其余三种是 0。
+- `current-pow2`、`block`、`mxfp8` 三行四步的误差打印出来的四位都相同。三者的 scale 都是 2 的整数次幂，这组输入放大后都在正规数区，按上一章的性质，舍入结果和不缩放直接转 E4M3 一样，scale 管多大一块不起作用。delayed 第 1 步的 scale 是初值 1，也是 2 的幂，所以也是 0.0373；
+- `current` 和它们的差别（0.0382 对 0.0373，第 4 步 0.0309 对 0.0327）来自 scale 不取 2 的幂：放大后的数落在 E4M3 格子的不同位置，舍入误差跟着变，大小方向都不固定，和粒度无关；
+- 跨步状态：delayed 是 2 个 scale 加 4 × 2 的历史共 10 个数，其余四种是 0。
 
-### 5. 宽动态范围的输入
+这组输入里的尖峰只是平时 amax（约 3.9）的 10 倍，离 E4M3 正规数 2.9 万倍的跨度（第 6 节）很远，块的粒度用不上；误差又是对整个输出算的一个数。下面三节换三类输入，把粒度的作用逐类找出来。
 
-上一节的输入只有一个尖峰，数值范围不宽，块的粒度没有用武之地。换一个每行量级不同的张量：8 行，第 $$i$$ 行是标准正态乘 $$10^{-i}$$，逐行比较还原误差：
+### 5. 尖峰放大到 40000：没有尖峰的行被拖累
+
+还是上一节第 4 步的输入，尖峰分别取 40 和 40000，只用 scale 取自这一步的四种做法。第 0 行有尖峰，第 1 至 3 行没有，误差分开算，再数第 1 至 3 行的输入量化后变成 0 的元素：
+
+```python title="尖峰 40 与 40000：尖峰行、无尖峰行分开统计"
+x4 = make_inputs()[3]
+print("尖峰     recipe        尖峰还原成  第 0 行误差  第 1-3 行误差  第 1-3 行变成 0  全局误差")
+for spike in (40.0, 40000.0):
+    x = x4.clone()
+    x[0, 5] = spike
+    for name, recipe, pow2 in STATELESS:
+        torch.manual_seed(0)
+        layer = FakeFP8LinearRecipe(256, 256, recipe, pow2=pow2)
+        y = layer(x)
+        ref = F.linear(x, layer.weight)
+        qx = layer.quantize_input(x)
+        # !ref s-zeros
+        zeros = int((qx[1:] == 0).sum())
+        print(f"{spike:<8g} {name:12s} {qx[0, 5].item():10.1f}  {rel_err(y[0], ref[0]):10.4f}"
+              f"  {rel_err(y[1:], ref[1:]):12.4f}  {zeros:6d} / 768  {rel_err(y, ref):8.4f}")
+```
+
+```text title="fp8_scaling_recipes.py 的输出（PyTorch 2.2.2，CPU，第 3 段）"
+== 3. 第 4 步的尖峰取 40 与 40000：第 0 行有尖峰，第 1 至 3 行没有 ==
+尖峰     recipe        尖峰还原成  第 0 行误差  第 1-3 行误差  第 1-3 行变成 0  全局误差
+40       current            40.0      0.0268        0.0399       0 / 768    0.0309
+40       current-pow2       40.0      0.0299        0.0394       0 / 768    0.0327
+40       block              40.0      0.0299        0.0394       0 / 768    0.0327
+40       mxfp8              40.0      0.0299        0.0394       0 / 768    0.0327
+40000    current         40000.0      0.0248        0.0572      51 / 768    0.0248
+40000    current-pow2    40960.0      0.0402        0.0786      66 / 768    0.0402
+40000    block           40960.0      0.0402        0.0394       0 / 768    0.0402
+40000    mxfp8           40960.0      0.0402        0.0394       0 / 768    0.0402
+```
+
+尖峰 40 的四行就是上一节第 4 步，第 1 至 3 行没有元素变成 0。尖峰 40000 时，整个张量一个 scale，scale 由这一个元素定：
+
+$$
+\text{scale} = 448 / 40000 = 0.0112, \qquad
+\frac{2^{-6}}{0.0112} \approx 1.40, \qquad
+\frac{2^{-10}}{0.0112} \approx 0.087
+$$
+
+第 1 至 3 行是标准正态的数，绝对值小于 1.40 的放大后进了次正规数区，那里的间距 $$2^{-9}$$ 折回原值是 0.174；小于 0.087 的变成 0（[按元素数](#s-zeros)，768 个里 51 个）。
+
+**说明**：
+
+- 无尖峰的行：`current` 的误差从 0.0399 涨到 0.0572；`current-pow2` 的 scale 向下取到 $$2^{-7}$$，变成 0 的阈值升到 $$2^{-10} \times 128$$ = 0.125，66 个变成 0，误差 0.0786。`block` 和 `mxfp8` 是 0.0394，和尖峰 40 时一样，一个也没有变成 0：第 1 至 3 行有自己的 scale，第 0 行的尖峰影响不到它们；
+- 尖峰所在的行：`current-pow2`、`block`、`mxfp8` 都是 0.0402。尖峰所在那一块的 scale 就是尖峰定的，和整个张量一个 scale 时相同，块缩到 32 也救不了块里的其他数；
+- 只看全局误差会得出相反的结论：`current` 0.0248，比 `block` 的 0.0402 还低。输出第 0 行的范数是 32817，第 1 至 3 行是 12 到 14，全局误差几乎就是第 0 行的误差，第 1 至 3 行变差多少在这个数里看不出来；
+- 第 0 行 `current` 更好，来自 scale 不取 2 的幂：448 / 40000 把尖峰正好放到 448，还原没有误差；2 的幂的 scale 是 $$2^{-7}$$，40000 × $$2^{-7}$$ = 312.5，在 [256, 448] 里间距 32，舍入到 320，还原成 40960，误差 +2.4%。第 0 行的输出由尖峰那一项主导，这 2.4% 直接进了第 0 行的误差。这一点和粒度无关，`current-pow2` 同样是 40960。
+
+### 6. 跨行的量级差
+
+前两节的数大多是同一量级，尖峰只是少数几个元素。换一个每行量级不同的张量：8 行，第 $$i$$ 行是标准正态乘 $$10^{-i}$$，逐行比较还原误差：
 
 ```python title="每行一个量级：整个张量一个 scale 与按块 scale 的逐行误差"
 torch.manual_seed(2)
 g = torch.randn(8, 256) * torch.tensor([10.0 ** -i for i in range(8)]).unsqueeze(1)
 cur = qdq_per_tensor(g, scale_from_amax(g.abs().max(), pow2=False))
+cur2 = qdq_per_tensor(g, scale_from_amax(g.abs().max(), pow2=True))
 blk = qdq_1d(g, 128)[0]
 mx = qdq_mxfp8(g)[0]
-print("行  量级     current  1x128   MXFP8   current 下变成 0 的元素")
+print("行  量级    current  current-pow2  1x128   MXFP8   current 下变成 0 的元素")
 for i in range(8):
     zeros = int((cur[i] == 0).sum().item())
-    print(f"{i}   1e-{i}   {rel_err(cur[i], g[i]):7.4f}  {rel_err(blk[i], g[i]):6.4f}  "
-          f"{rel_err(mx[i], g[i]):6.4f}  {zeros:3d} / 256")
+    print(f"{i}   1e-{i}  {rel_err(cur[i], g[i]):7.4f}  {rel_err(cur2[i], g[i]):12.4f}  "
+          f"{rel_err(blk[i], g[i]):6.4f}  {rel_err(mx[i], g[i]):6.4f}  {zeros:3d} / 256")
 ```
 
-```text title="fp8_scaling_recipes.py 的输出（PyTorch 2.2.2，CPU，第 3 段）"
-== 3. 宽动态范围：8 行，第 i 行的量级是 10 的 -i 次方 ==
-行  量级     current  1x128   MXFP8   current 下变成 0 的元素
-0   1e-0    0.0243  0.0276  0.0276    0 / 256
-1   1e-1    0.0258  0.0245  0.0245    0 / 256
-2   1e-2    0.0283  0.0264  0.0264    0 / 256
-3   1e-3    0.0251  0.0273  0.0273    1 / 256
-4   1e-4    0.0372  0.0281  0.0281    8 / 256
-5   1e-5    0.3276  0.0270  0.0270  112 / 256
-6   1e-6    1.0000  0.0279  0.0279  256 / 256
-7   1e-7    1.0000  0.0274  0.0274  256 / 256
+```text title="fp8_scaling_recipes.py 的输出（PyTorch 2.2.2，CPU，第 4 段）"
+== 4. 跨行的量级差：8 行，第 i 行的量级是 10 的 -i 次方 ==
+行  量级    current  current-pow2  1x128   MXFP8   current 下变成 0 的元素
+0   1e-0   0.0243        0.0276  0.0276  0.0276    0 / 256
+1   1e-1   0.0258        0.0245  0.0245  0.0245    0 / 256
+2   1e-2   0.0283        0.0264  0.0264  0.0264    0 / 256
+3   1e-3   0.0251        0.0274  0.0273  0.0273    1 / 256
+4   1e-4   0.0372        0.0442  0.0281  0.0281    8 / 256
+5   1e-5   0.3276        0.4288  0.0270  0.0270  112 / 256
+6   1e-6   1.0000        1.0000  0.0279  0.0279  256 / 256
+7   1e-7   1.0000        1.0000  0.0274  0.0274  256 / 256
 ```
 
 **说明**：
 
 - 整个张量一个 scale 时，scale 由第 0 行定。从第 3 行起开始有元素变成 0（第 3 行 1 个、第 4 行 8 个），第 5 行有 112 个变成 0、相对误差 33%，第 6、7 行全部变成 0；
-- 1×128 和 MXFP8 每行都有自己的 scale，8 行的误差都在 2.4%–2.9%；
-- 这是按块缩放真正解决的问题。E4M3 的正规数从 $$2^{-6}$$ 到 448，跨度 448 / $$2^{-6}$$ ≈ 2.9 万倍：整个张量一个 scale 时，比 amax 小 2.9 万倍以上的元素放大后进了次正规数区，小约 46 万倍以上（放大后不到 $$2^{-10}$$）的变成 0。量级差不到这么多时，上一节已经看到，三种取自这一步的 scale 差不多。
+- `current-pow2` 救不了小的行，第 4、5 行反而更差（0.0442、0.4288）：scale 向下取到 2 的幂，比 448 / amax 小，小的数被推得更深；
+- 1×128 和 MXFP8 每行都有自己的 scale，8 行的误差都在 2.4%–2.9%。两列完全相同：量级差在行与行之间，一行之内是同一量级的正态数，块从 128 缩到 32 没有可以分开的东西；
+- 这是按块缩放解决的第一类问题。E4M3 的正规数从 $$2^{-6}$$ 到 448，跨度 448 / $$2^{-6}$$ ≈ 2.9 万倍：整个张量一个 scale 时，比 amax 小 2.9 万倍以上的元素放大后进了次正规数区，小约 46 万倍以上（放大后不到 $$2^{-10}$$）的变成 0。量级差不到这么多时，第 4 节已经看到，三种取自这一步的 scale 差不多。
 
-### 6. 两份布局与重算
+### 7. 行内的通道异常值：1×128 与 1×32 的差别
+
+上一节里 1×128 和 1×32 没有差别，因为一行之内没有量级差。激活里常见的是另一种分布：少数几个通道（K 维上固定的几列）在每个 token 上都比其余大很多，[《低比特线性层》的「scaled_mm 的最小版」](/low-bit-linear-layer-operators.html#5-scaled_mm-的最小版)里用这样的激活比过 int8 和 FP8。这里把它推到极端：8 行，每行第 5 列都是 50000，其余 255 列是标准正态。
+
+块沿 K 维切，第 5 列落在每行的第一块里。三种粒度下，一行里和异常值共用一个 scale 的列：
+
+| 粒度 | 第 0–31 列（含第 5 列） | 第 32–127 列 | 第 128–255 列 | 每行被异常值拖累的列数 |
+|---|---|---|---|---:|
+| 整个张量 | 共用 | 共用 | 共用 | 255 |
+| 1×128 | 共用 | 共用 | 自己的 scale | 127 |
+| MXFP8，1×32 | 共用 | 自己的 scale（3 块） | 自己的 scale（4 块） | 31 |
+
+表：每行第 5 列是异常值时，三种粒度下和它共用 scale 的列
+
+按这三段列分别统计其余 255 列的误差：
+
+```python title="行内的通道异常值：按与异常值的位置分组统计误差"
+torch.manual_seed(4)
+g = torch.randn(8, 256)
+g[:, 5] = 50000.0
+col = torch.arange(256)
+rest = col != 5
+groups = (rest & (col < 32),
+          (col >= 32) & (col < 128),
+          col >= 128,
+          rest)
+outs = (("current", qdq_per_tensor(g, scale_from_amax(g.abs().max(), pow2=False))),
+        ("current-pow2", qdq_per_tensor(g, scale_from_amax(g.abs().max(), pow2=True))),
+        ("1x128", qdq_1d(g, 128)[0]),
+        ("MXFP8", qdq_mxfp8(g)[0]))
+print("              第 0-31 列  第 32-127 列  第 128-255 列  其余 255 列  其余列变成 0")
+for name, q in outs:
+    errs = [rel_err(q[:, m], g[:, m]) for m in groups]
+    zeros = int((q[:, rest] == 0).sum())
+    print(f"{name:12s}  {errs[0]:9.4f}  {errs[1]:11.4f}  {errs[2]:12.4f}  {errs[3]:10.4f}"
+          f"  {zeros:5d} / {8 * 255}")
+```
+
+```text title="fp8_scaling_recipes.py 的输出（PyTorch 2.2.2，CPU，第 5 段）"
+== 5. 行内的通道异常值：8 行，每行第 5 列是 50000，其余 255 列标准正态 ==
+              第 0-31 列  第 32-127 列  第 128-255 列  其余 255 列  其余列变成 0
+current          0.0563       0.0619        0.0623      0.0613    170 / 2040
+current-pow2     0.0678       0.0728        0.0724      0.0719    191 / 2040
+1x128            0.0678       0.0728        0.0266      0.0538     97 / 2040
+MXFP8            0.0678       0.0280        0.0266      0.0359     26 / 2040
+```
+
+**说明**：
+
+- 和异常值共用 scale 的列，三种 2 的幂的做法误差相同：第 0–31 列都是 0.0678，第 32–127 列在 `current-pow2` 和 1×128 下都是 0.0728。scale 由 50000 定（448 / 50000 = 0.00896，取 2 的幂是 $$2^{-7}$$），标准正态的数放大后大多落进次正规数区；
+- 有自己 scale 的列回到 2.7% 上下：1×128 的第 128–255 列 0.0266，MXFP8 的第 32–127 列 0.0280、第 128–255 列 0.0266；
+- 其余 255 列合计：`current` 0.0613、1×128 0.0538、MXFP8 0.0359；变成 0 的元素 170、97、26 个（共 2040 个）。1×128 只救下了另一块的 128 列，MXFP8 把拖累的范围缩到和异常值同一块的 31 列，这是块长从 128 缩到 32 的收益；
+- 代价在第六章第 6 节：MXFP8 的 scale 个数是 1×128 的 4 倍，靠 1 字节的 E8M0 把存储开销拉回同一水平（都是 3.1%）。
+
+### 8. 反向的梯度：E5M2 与 E4M3
+
+前几节比的都是前向，输入和权重都是 E4M3。第六章第 1 节的表里，`DelayedScaling` 和 `Float8CurrentScaling` 的默认格式是 `HYBRID`，反向的梯度用 [E5M2](# "tip: 5 位指数、2 位尾数的 FP8 格式，最大 57344。每个 2 的幂区间只有 4 个值，正规数从 2 的 -14 次方到 57344。")；`Float8BlockScaling` 和 `MXFP8BlockScaling` 默认 `E4M3`，反向也用 E4M3。E5M2 少一位尾数、多一位指数：
+
+| 格式 | 尾数位 | 每个 2 的幂区间的值 | 正规数的相对误差上限 | 正规数的跨度 |
+|---|---:|---:|---:|---:|
+| E4M3 | 3 | 8 | $$2^{-4}$$ = 6.25% | 448 / $$2^{-6}$$ ≈ 2.9 万倍 |
+| E5M2 | 2 | 4 | $$2^{-3}$$ = 12.5% | 57344 / $$2^{-14}$$ ≈ 9.4 亿倍 |
+
+表：E4M3 与 E5M2 的精度和跨度
+
+TE 里决定格式的是 `get_fp8_te_dtype(recipe, fprop_tensor)`：格式是 `E4M3`，或者是 `HYBRID` 且是前向的张量，返回 E4M3，否则返回 E5M2。delayed、current、MXFP8 的状态类定格式时传 `mode == "forward"`，按块的状态类给梯度传 `False`，所以 `HYBRID` 下梯度是 E5M2。current scaling 的 scale 用输出格式的最大值算（`current_scaling.cu` 里 `max_fp8 = Quantized_Limits<DType>::max_norm`），E5M2 时是 57344 / amax。
+
+梯度取两种：没有尖峰的标准正态，和第 6 节那个每行一个量级的张量（梯度里常有不同 token 的梯度差几个数量级）。四种做法：current 的默认 E5M2、current 改用 E4M3（`Float8CurrentScaling(fp8_format=Format.E4M3)`）、1×128 E4M3、MXFP8 E4M3：
+
+```python title="反向梯度：整个张量一个 scale 的 E5M2，与 E4M3 的三种粒度"
+E5M2_MAX = 57344.0
+E5M2 = torch.float8_e5m2
+
+def qdq_per_tensor_e5m2(t):
+    scale = E5M2_MAX / t.abs().max()
+    return (t * scale).clamp(-E5M2_MAX, E5M2_MAX).to(E5M2).to(torch.float32) / scale
+
+torch.manual_seed(5)
+dy = torch.randn(8, 256)
+torch.manual_seed(2)
+wide = torch.randn(8, 256) * torch.tensor([10.0 ** -i for i in range(8)]).unsqueeze(1)
+names = ("current E5M2", "current E4M3", "1x128 E4M3", "MXFP8 E4M3")
+for label, g in (("标准正态 8x256", dy), ("8 行，第 i 行的量级是 10 的 -i 次方", wide)):
+    print(f"-- {label} --")
+    print("格式与粒度      整体误差  最差一行误差  变成 0 的元素")
+    qs = (qdq_per_tensor_e5m2(g),
+          qdq_per_tensor(g, scale_from_amax(g.abs().max(), pow2=False)),
+          qdq_1d(g, 128)[0],
+          qdq_mxfp8(g)[0])
+    for name, q in zip(names, qs):
+        worst = max(rel_err(q[i], g[i]) for i in range(8))
+        zeros = int((q == 0).sum())
+        print(f"{name:12s}  {rel_err(q, g):10.4f}  {worst:12.4f}  {zeros:6d} / {g.numel()}")
+```
+
+```text title="fp8_scaling_recipes.py 的输出（PyTorch 2.2.2，CPU，第 6 段）"
+== 6. 反向的梯度：current 默认 E5M2，按块与 MXFP8 默认 E4M3 ==
+-- 标准正态 8x256 --
+格式与粒度      整体误差  最差一行误差  变成 0 的元素
+current E5M2      0.0538        0.0637       0 / 2048
+current E4M3      0.0263        0.0290       0 / 2048
+1x128 E4M3        0.0274        0.0291       0 / 2048
+MXFP8 E4M3        0.0274        0.0291       0 / 2048
+-- 8 行，第 i 行的量级是 10 的 -i 次方 --
+格式与粒度      整体误差  最差一行误差  变成 0 的元素
+current E5M2      0.0535        0.0594       0 / 2048
+current E4M3      0.0243        1.0000     633 / 2048
+1x128 E4M3        0.0276        0.0281       0 / 2048
+MXFP8 E4M3        0.0276        0.0281       0 / 2048
+```
+
+**说明**：
+
+- 标准正态的梯度：current 默认的 E5M2 误差 0.0538，是 E4M3 的两倍上下，少一位尾数，间距翻倍。current 改用 E4M3 是 0.0263，和 1×128、MXFP8 的 0.0274 同一水平。这组输入上，current 与按块、MXFP8 在反向的差别来自格式，不来自粒度；
+- 每行一个量级的梯度：current 用 E4M3 时最差一行误差 1.0，633 个元素变成 0；用 E5M2 一个也没有变成 0，每行误差 4.7%–5.9%。E5M2 的 9.4 亿倍跨度装得下 $$10^7$$ 的量级差。这是整个张量一个 scale 的 recipe 反向默认用 E5M2 的理由：一个 scale 要盖住整个梯度张量的范围，只能拿尾数换范围；
+- 按块以后每块只需盖住一块的范围，E4M3 够用（第六章第 1 节引的 TE 文档：「with multiple scaling factors per tensor the dynamic range requirement is lowered, so E4M3 is usually sufficient」），1×128 和 MXFP8 在两种梯度上整体误差是 0.0274、0.0276，最差一行不到 3%，比 E5M2 低一半。DeepSeek-V3 技术报告（arXiv:2412.19437，2024）第 3.3 节也是这样做的：按 1×128、128×128 分块以后「we adopt the E4M3 format on all tensors for higher precision」；
+- 用 Megatron-LM 时要注意：`--fp8-format hybrid` 会让按块和 MXFP8 的梯度也变成 E5M2（第十章第 2 节），这一节的收益就没有了。
+
+### 9. 两份布局与重算
 
 两个对比留给第八章和第九章用：
 
@@ -1172,14 +1357,14 @@ for recipe in ("delayed", "current", "block", "mxfp8"):
           f"  不暂存时重算两遍的最大差 = {(y1 - y2).abs().max().item():.3e}")
 ```
 
-```text title="fp8_scaling_recipes.py 的输出（PyTorch 2.2.2，CPU，第 4、5 段）"
-== 4. 两份布局：行方向量化与列方向量化 ==
+```text title="fp8_scaling_recipes.py 的输出（PyTorch 2.2.2，CPU，第 7、8 段）"
+== 7. 两份布局：行方向量化与列方向量化 ==
 1x128：两份结果不同的元素 1 / 65536
 1x128，scale 不取 2 的幂：两份结果不同的元素 65281 / 65536
 MXFP8（1x32）：两份结果不同的元素 2 / 65536
 128x128：两份结果不同的元素 0 / 65536
 整个张量一个 scale：两份结果不同的元素 0 / 65536
-== 5. 无状态的 recipe：state_dict 与重算 ==
+== 8. 无状态的 recipe：state_dict 与重算 ==
 delayed  state_dict 的键 = ['weight', 'scale', 'amax_history']  不暂存时重算两遍的最大差 = 4.758e+00
 current  state_dict 的键 = ['weight']  不暂存时重算两遍的最大差 = 0.000e+00
 block    state_dict 的键 = ['weight']  不暂存时重算两遍的最大差 = 0.000e+00
@@ -1191,6 +1376,30 @@ mxfp8    state_dict 的键 = ['weight']  不暂存时重算两遍的最大差 = 
 - 一维的块，行方向和列方向分到的元素不同，scale 也不同。scale 不取 2 的幂时，两份结果几乎每个元素都不一样（65281 个）；取 2 的幂时只差 1、2 个元素，因为 2 的幂 scale 不改尾数，只有放大后落进次正规数区的那几个元素会因 scale 不同而舍入不同；
 - 128×128 的块转置后还是同一块，整个张量一个 scale 时两份用同一个 scale，两份结果完全相同；
 - [第一遍前向、一步结束、第二遍前向](#re-run)模拟「不暂存状态的重计算」。delayed 两遍差 4.76，就是第五章第 1 节的问题；另外三种两遍逐位相同：scale 只取决于这一次的输入，同一个输入算两遍得到同一个 scale。它们的 `state_dict` 里也只有权重。
+
+### 10. 小结：按块与 MXFP8 在什么输入下占优
+
+第 4 至 8 节的结果按输入分成三种情形：
+
+| 输入 | 例子（本章的节） | current | `current-pow2` | 1×128 | MXFP8 1×32 |
+|---|---|---:|---:|---:|---:|
+| 同一个 scale 管的数都在正规数区 | 尖峰 40，第 4 步（第 4 节） | 0.0309 | 0.0327 | 0.0327 | 0.0327 |
+| 尖峰把别的行拖进次正规数区 | 尖峰 40000，第 1–3 行（第 5 节） | 0.0572 | 0.0786 | 0.0394 | 0.0394 |
+| 行与行量级差 $$10^5$$ | 第 5 行（第 6 节） | 0.3276 | 0.4288 | 0.0270 | 0.0270 |
+| 每行有一列 50000 | 其余 255 列（第 7 节） | 0.0613 | 0.0719 | 0.0538 | 0.0359 |
+| 和尖峰在同一块里的数 | 第 7 节第 0–31 列 | 0.0563 | 0.0678 | 0.0678 | 0.0678 |
+
+表：前向 E4M3 下各输入的相对误差（前两行是输出误差，后三行是输入还原误差）
+
+**说明**：
+
+- **没有区别的输入**：同一个 scale 管的数放大后都在正规数区。2 的幂的 scale 只改指数、不改尾数（第六章第 2 节），`current-pow2`、1×128、MXFP8 的结果逐位相同，粒度不起作用。这时 current 和它们的差别只来自 scale 取不取 2 的幂，大小方向都不固定；
+- **按块占优的输入**：同一个 scale 管的范围里，有数比 amax 小 2.9 万倍以上，放大后进了次正规数区，小 46 万倍以上的变成 0。三种来源：一行里的尖峰拖累别的行，行与行的量级差，行内固定的通道异常值。前两种 1×128 和 1×32 一样；第三种只有 MXFP8 能把拖累的范围缩到同一块的 31 个数；
+- **按块也救不了的**：和尖峰、异常值在同一块里的数。这一块的 scale 就是尖峰定的，几种 2 的幂的做法误差相同；
+- **反向**：整个张量一个 scale 的 recipe 默认把梯度转成 E5M2，靠多两位指数盖住量级差，代价是误差约为 E4M3 的两倍；按块和 MXFP8 用 E4M3，在两种梯度上都不到 3%（第 8 节）；
+- **怎样比粒度**：全局误差被尖峰所在的行主导，会把结论弄反（第 5 节：current 0.0248 对 1×128 0.0402）。比粒度要按行算误差，单看没有尖峰的部分，并数变成 0 的元素。
+
+**实验的边界**：本章的矩阵乘是 float32 的 `F.linear`，量化之后的乘加没有误差，上面的数都只是量化误差。真实的 FP8 矩阵乘还有累加精度的问题，本实验不涉及。DeepSeek-V3 技术报告（arXiv:2412.19437，2024）第 3.3.2 节给了数字：H800 上 FP8 GEMM 的累加「is limited to retaining around 14 bits」，K = 4096 的两个随机矩阵相乘，最大相对误差接近 2%。他们的做法是 Tensor Core 每累加 $$N_C = 128$$ 个元素（4 条 [WGMMA](# "tip: warpgroup matrix multiply-accumulate：Hopper 上由 4 个 warp 组成的 warpgroup 一起发出的异步矩阵乘加指令。") 指令），就把部分和拷到 CUDA Core 的 FP32 寄存器里累加，每组沿 K 维的 scale 也在这一步乘上，作为反缩放。1×128 和 128×128 的块沿 K 维正好是 128，和这个间隔对齐。TE 里对应的是 `use_split_accumulator`：`Float8BlockScaling` 的 `__post_init__` 断言三个矩阵乘都打开它，文档字符串写着「FP8 block scaling requires split accumulation for numerical accuracy」；`Float8CurrentScaling` 默认只在两个反向矩阵乘上打开，前向不开。
 
 ## 八、Transformer Engine 里的其他 recipe
 
@@ -1389,7 +1598,7 @@ return exponent;
 **说明**：
 
 - SM 8.9、9.0 的 FP8 矩阵乘只支持一种布局（TE 文档：Hopper「natively supports FP8 Matrix Multiplication only in TN layout」），按列读就得真转置一份；`is_non_tn_fp8_gemm_supported` 的条件是 SM 在 [10.0, 12.0) 或 ≥ 13.0；
-- 「一般不同」：第七章第 6 节的实验里，1×128 的 scale 不取 2 的幂时两份几乎处处不同；取 2 的幂（默认）时只差落进次正规数区的一两个元素。两份不能互相推出，所以 `Float8BlockScaling` 和 `MXFP8BlockScaling` 的文档字符串都写着两份都从高精度输入量化（「both versions are computed from the high precision input to avoid double quantization errors」）。量化一个要在训练里用的张量，要读一遍高精度输入、写出两份 FP8 数据和两份 scale；
+- 「一般不同」：第七章第 9 节的实验里，1×128 的 scale 不取 2 的幂时两份几乎处处不同；取 2 的幂（默认）时只差落进次正规数区的一两个元素。两份不能互相推出，所以 `Float8BlockScaling` 和 `MXFP8BlockScaling` 的文档字符串都写着两份都从高精度输入量化（「both versions are computed from the high precision input to avoid double quantization errors」）。量化一个要在训练里用的张量，要读一遍高精度输入、写出两份 FP8 数据和两份 scale；
 - 权重默认用 128×128，正是因为二维块的两份相同。TE 文档 `fp8_blockwise_scaling.rst`：「Experiments have shown that 2D scaling for weights is more helpful for numerical stability than for activations, so by default 1D scaling is used for activations – as it is more granular – and 2D scaling is used for weights.」
 
 ### 6. 硬件检查
@@ -1447,7 +1656,7 @@ def get_default_fp8_recipe() -> Recipe:
 
 | 约束 | delayed | current | 按块、MXFP8 | 依据（TE v2.18） |
 |---|---|---|---|---|
-| 重计算要换回第一遍的状态 | 要；必须用 TE 的 `checkpoint` | 不要：同一个输入算两遍得到同一个 scale | 同 current | 暂存、换回、恢复三个方法开头都是「delayed scaling only function, noop for any other recipe」；第七章第 6 节两遍逐位相同 |
+| 重计算要换回第一遍的状态 | 要；必须用 TE 的 `checkpoint` | 不要：同一个输入算两遍得到同一个 scale | 同 current | 暂存、换回、恢复三个方法开头都是「delayed scaling only function, noop for any other recipe」；第七章第 9 节两遍逐位相同 |
 | 多卡同步 scale | 每步前向、反向各一次 all-reduce，归约所有模块的 amax；序列并行时强制 | 只在要 FP8 all-gather 的张量上，每次量化一次 all-reduce，插在前向、反向中间 | 不需要，scale 只管自己那一块 | `quantizer.cpp` 的 `quantize_impl`；文档：「The blockwise scaled tensor does not need any scale synchronization among the nodes.」 |
 | 状态进 checkpoint | pickle 成 `uint8` 张量，默认拒绝加载 | `_extra_state` 是空张量 | 同 current | `get_extra_state` 对 `is_stateless_recipe` 返回 `torch.empty(0, dtype=torch.uint8)` |
 | CUDA Graph | 登记、归约、更新放在回放之外 | 没有要放在回放之外的事 | 同 current | `add_fp8_tensors_to_global_buffer`：noop unless delayed scaling state is present |
@@ -1469,7 +1678,7 @@ def get_default_fp8_recipe() -> Recipe:
 |---|---|---|
 | GPU 是 SM 10.x | `MXFP8BlockScaling` | TE 在这类 GPU 上的默认（`get_default_fp8_recipe`）；文档 `fp8_blockwise_scaling.rst`：「MXFP8 is the preferred recipe on Blackwell」；1×32 粒度、无跨步状态 |
 | GPU 是 SM 12.0 及以上 | `Float8CurrentScaling` | MXFP8 在这类 GPU 上检查不通过；TE 的默认就是它 |
-| SM 9.0，张量里有量级差很多的部分（梯度的行、少数很小的通道） | `Float8BlockScaling` | 第七章第 5 节：量级差到 $$10^5$$ 时整个张量一个 scale 有 44% 的元素变成 0（112 / 256）；按块误差不变；要求 CUDA ≥ 12.9 |
+| SM 9.0，张量里有量级差很多的部分（梯度的行、大的尖峰、通道异常值） | `Float8BlockScaling` | 第七章第 5、6 节：量级差到 $$10^5$$ 时整个张量一个 scale 有 44% 的元素变成 0（112 / 256），按块误差不变；尖峰 40000 时无尖峰的行误差 0.0572 对 0.0394；梯度用 E4M3，误差约为 E5M2 的一半（第 8 节）；要求 CUDA ≥ 12.9 |
 | SM 8.9 或 9.0，CUDA 低于 12.9 | `Float8CurrentScaling` 或 `DelayedScaling` | 按块缩放的检查要求 CUDA ≥ 12.9；这两种只要求 SM ≥ 8.9 |
 | 激活里有突发的尖峰 | 不选 `DelayedScaling` | 第七章第 4 节：尖峰那一步被截断，输出误差 0.62 |
 | 要用 `torch.compile` 编译含 TE 模块的模型 | 不选 `DelayedScaling` | `check_recipe_support` 在编译时遇到它直接抛错 |
@@ -1618,7 +1827,7 @@ _RECIPE_POLICIES: dict[tuple[str, str], CheckpointExtraStatePolicy] = {
 | 验收项 | 有状态的前向算子（delayed scaling） | scale 取自这一步的算子（current、按块、MXFP8） |
 |---|---|---|
 | 数值对不对 | 与一个无状态的参考实现比：把参考实现的 scale 设成被测算子当步用的值，输出应一致 | 与参考实现逐元素比：同样的块、同样的 scale 规则（2 的幂、向上或向下取），量化后的值应逐位相同 |
-| 状态更新对不对 | 手算一段 amax 序列，逐步比 scale 和历史的每一行；amax 为 0 或 inf 时 scale 不变 | 不涉及；改测边界：amax 为 0 的块 scale 取 1，形状不是块长整数倍时 `is_quantizable` 为假 |
+| 状态更新对不对 | 手算一段 amax 序列，逐步比 scale 和历史的每一行；amax 为 0 或 inf 时 scale 不变 | 不涉及；改测边界：amax 为 0 的块，按块缩放的 scale 取 1，MXFP8 的 E8M0 字节是 0（$$X = 2^{-127}$$）；形状不是块长整数倍时 `is_quantizable` 为假 |
 | checkpoint | 存、读、再走一步，与不中断的一致；另查加载的返回值里没有缺 `_extra_state` | `_extra_state` 是空张量；只恢复权重时下一步与不中断的逐位相同 |
 | 重放 | 开、关重计算各跑一次，同一个种子，比梯度 | 不暂存状态，重算两遍前向逐位相同 |
 | 多卡 | 开归约时各 rank 的 scale 相等；关归约时每个 rank 的状态都进了 checkpoint | current 在序列并行时各 rank 的 scale 相等；按块、MXFP8 不需要同步 |
@@ -1631,7 +1840,7 @@ _RECIPE_POLICIES: dict[tuple[str, str], CheckpointExtraStatePolicy] = {
 
 - TE v2.18 的 `tests/pytorch/test_recipe.py`：`test_fp8_scale_update_with_linear_module`、`test_scale_update_numeric_scenarios` 测 delayed scaling 的更新；`test_stateless_pickled_extra_state_is_ignored` 测无状态 recipe 的 `_extra_state`；
 - `tests/pytorch/test_float8_current_scaling_exact.py` 的 `test_current_scaling_quantization_versus_reference`、`tests/pytorch/test_float8_blockwise_scaling_exact.py` 的 `test_quantization_block_tiling_versus_reference`：和 `tests/pytorch/references/` 下的纯 PyTorch 参考实现逐位比。scale 的参考算法在 `references/quantize_scale_calc.py`，取 2 的幂用的是 `torch.frexp`；
-- 本文的练习脚本：`fake_fp8_linear.py` 的第 2 至 4 段对应左列的 checkpoint 和重放；`fp8_scaling_recipes.py` 的第 1、4、5 段对应右列的数值、两份布局、checkpoint 与重放。
+- 本文的练习脚本：`fake_fp8_linear.py` 的第 2 至 4 段对应左列的 checkpoint 和重放；`fp8_scaling_recipes.py` 的第 1、7、8 段对应右列的数值、两份布局、checkpoint 与重放。
 
 ## 十二、本文小结
 
@@ -1639,7 +1848,7 @@ _RECIPE_POLICIES: dict[tuple[str, str], CheckpointExtraStatePolicy] = {
 2. **这份状态经 `get_extra_state` pickle 成 `uint8` 张量进 checkpoint**，因为它在第一次前向时才创建，不能登记成 buffer。TE v2.18 默认拒绝加载这份 pickle，要设 `NVTE_ALLOW_UNSAFE_PICKLE_EXTRA_STATE=1`；空的 `_extra_state` 被静默跳过。
 3. **跨步状态带来三条约束**：重计算时第二遍前向要换回第一遍之前的 scale 和历史（Megatron-LM 因此在 FP8 时改用 TE 的 `checkpoint`）；多卡时默认把 amax 在组内取最大，关掉则每个 rank 都要存状态；CUDA Graph 下状态要在 GPU 上、地址不变，更新放在回放之外。推理侧的 scale 加载时定死，三条都不存在。状态丢了不报错，验收必须有「存、读、再走一步」的对照。
 4. **TE v2.18 另有三种 FP8 recipe，scale 都取自这一步**：`Float8CurrentScaling` 整个张量一个 FP32 scale；`Float8BlockScaling` 默认激活和梯度 1×128、权重 128×128，FP32 scale 取 2 的整数次幂；`MXFP8BlockScaling` 每 32 个一块，scale 是 E8M0。三者的状态类里没有张量。
-5. **E4M3 每个 2 的幂区间只有 8 个值**，正规数的相对误差不超过 6.25%，小于 $$2^{-6}$$ 进次正规数区、小于 $$2^{-10}$$ 舍成 0。scale 取 2 的幂时只改指数不改尾数，所以粒度的作用是让量级差很多的部分各自不掉进次正规数区：第七章的实验里，比最大的一行小 $$10^5$$ 倍的那一行，整个张量一个 scale 时有 44% 的元素被舍成 0，按块时误差不变。
+5. **E4M3 每个 2 的幂区间只有 8 个值**，正规数的相对误差不超过 6.25%，小于 $$2^{-6}$$ 进次正规数区、小于 $$2^{-10}$$ 舍成 0。scale 取 2 的幂时只改指数不改尾数，所以同一个 scale 管的数都在正规数区时，current（scale 取 2 的幂）、1×128、MXFP8 的结果逐位相同；粒度的作用只是让量级差很多的部分各自不掉进次正规数区。第七章的实验里：比最大的一行小 $$10^5$$ 倍的那一行，整个张量一个 scale 时 44% 的元素被舍成 0，按块时误差不变；尖峰 40000 让无尖峰的行误差从 0.0399 涨到 0.0572，按块不受影响；每行一列 50000 的通道异常值，其余列的误差 current 0.0613、1×128 0.0538、MXFP8 0.0359，块越短被拖累的数越少。比粒度要按行统计、数变成 0 的元素，全局误差会被尖峰行主导。反向梯度上，整个张量一个 scale 的 recipe 默认用 E5M2 换范围，误差约是按块 E4M3 的两倍。
 6. **1×128、1×32 的块，行方向和列方向分到的元素不同**，反向用的那份必须从高精度输入另外量化；128×128 的两份互为转置，这是权重默认用二维块的原因。per-tensor 的 scale 在 SM 8.9、9.0 上转置 FP8 数据即可，SM 10.x 上不用转置。
 7. **硬件**：delayed 与 current 要 SM ≥ 8.9；按块要 SM ≥ 9.0 且 CUDA ≥ 12.9，SM ≥ 10.0 上矩阵乘换成 MXFP8 做；MXFP8 只在 SM 10.x。不传 recipe 时，TE 在 SM 10.x 上用 MXFP8，SM ≥ 12.0 上用 current，其余用 delayed。`DelayedScaling` 不能用于 `torch.compile`。
 8. **接入**：TE 里换 recipe 就是换传给 `autocast` 的对象；Megatron-LM 用 `--fp8-format` 打开 FP8、`--fp8-recipe` 选 recipe（默认 `delayed`），格式总是取 `--fp8-format`。无状态 recipe 的 `_extra_state` 是空张量；从 delayed 的 checkpoint 改用别的 recipe，加载时仍要设那个环境变量。
@@ -1648,7 +1857,7 @@ _RECIPE_POLICIES: dict[tuple[str, str], CheckpointExtraStatePolicy] = {
 
 1. 先写 CPU 上的模拟版，把「读 scale、量化、写 amax、更新 scale」几个时刻分开，用手算的几步核对；
 2. 依次过 checkpoint、重计算、多卡三项测试，确认只恢复权重时结果确实不同；
-3. 换成真实的 E4M3 舍入，加 current 与按块两种，用同一组输入比误差：一组带尖峰，一组量级差很多；
+3. 换成真实的 E4M3 舍入，加 current 与按块两种，current 的 scale 也取 2 的幂跑一遍，把粒度和取整分开；输入至少有大的尖峰、跨行量级差、行内通道异常值三类，按行算误差、数变成 0 的元素，不只看全局误差；
 4. 按 GPU 的 SM 版本和 CUDA 版本查第九章的判断表选 recipe，在 `autocast` 里换上，确认量化后张量的类型对了；
 5. 换成无状态的 recipe 后，复查第五章的三条约束是否还在代码里被特殊处理（TE 的 `checkpoint`、关掉的 `torch.compile`、CUDA Graph 的登记），不再需要的可以去掉。
 
@@ -1710,8 +1919,14 @@ _RECIPE_POLICIES: dict[tuple[str, str], CheckpointExtraStatePolicy] = {
    进入 autocast 时 `check_recipe_support` 调 `check_fp8_block_scaling_support`，要求 SM ≥ 9.0 且 CUDA ≥ 12.9，不满足，抛 `RuntimeError`：「FP8 block scaled GEMM requires compute capability 9.0 or higher and CUDA >= 12.9.」。不传 recipe 时用 `get_default_fp8_recipe()`：MXFP8 检查不过（要 SM 10.x），SM 也不到 12.0，返回 `DelayedScaling()`。
    </details>
 
+10. 一个 [8, 256] 的激活，每行第 5 列是 50000，其余列是标准正态，scale 取 2 的幂。分别用整个张量一个 scale、1×128、MXFP8，每行有几个数和这个异常值共用 scale？它们的 scale 是多少？和异常值不共用 scale 的数，还原误差大致多少？
+
+   <details markdown="1"><summary>答案</summary>
+   整个张量一个 scale：255 个；1×128：同一块里的 127 个；MXFP8：同一个 32 元素块里的 31 个。共用的 scale 由 50000 定，448 / 50000 = 0.00896，向下取到 2 的幂是 $$2^{-7}$$（MXFP8 的还原系数是 $$2^{\lceil \log_2(50000/448) \rceil} = 2^7$$，量化效果相同）；标准正态的数乘 $$2^{-7}$$ 后大多小于 $$2^{-6}$$，落进次正规数区。不共用的数有自己的 scale，回到 E4M3 正常的 2.7% 左右（第七章第 7 节：0.0266、0.0280）。
+   </details>
+
 [^q0]: delayed scaling 的状态是每个 TE 模块的 `scale` 和 `amax_history`（`Linear` 前向 [3] 与 [L, 3]，反向 [2] 与 [L, 2]，L 默认 1024），存在模块的 `fp8_meta` 字典里，同时被 `FP8GlobalStateManager` 的全局缓冲引用；第一次在 FP8 上下文里前向时才按配方创建，所以不能登记成 buffer。它经 `get_extra_state()` 连同配方一起 pickle 成一个 `uint8` 张量，以 `<模块路径>._extra_state` 为键进 `state_dict`；TE v2.18 加载时默认拒绝这份 pickle，要设 `NVTE_ALLOW_UNSAFE_PICKLE_EXTRA_STATE=1`。丢了不报错：scale 回到 1，第一步量化严重失真。详见[第三章](#三自己实现一个带-amax-历史的假-fp8-线性层)、[第四章](#四transformer-engine-的-delayed-scaling-实现)。
 
 [^q1]: 前向里，量化 kernel 读 `scale_fwd`，并把本步的 amax 写进 `amax_history_fwd` 的第 0 行；退出最外层 autocast 且在记录梯度时，`FP8GlobalStateManager` 把所有模块的第 0 行拼成一个张量，按 `reduce_amax` 在进程组里做一次取最大的 all-reduce，再一次更新全部模块的 scale 并滚动历史。反向同理，读写 `scale_bwd` 那一份，由前向时排第一的 FP8 模块在反向结束时触发更新。重计算要求第二遍前向用第一遍之前的 scale 和历史：TE 在第一遍之前复制一份，第二遍之前换回，第二遍结束后恢复更新后的值，所以必须用 TE 自己的 `checkpoint`。多卡要求同一组里的 scale 一致：默认归约 amax，序列并行时强制；关掉归约则每个 rank 都要把自己的状态存进 checkpoint。详见[第四章](#四transformer-engine-的-delayed-scaling-实现)、[第五章](#五跨步状态带来的约束)。
 
-[^q2]: `Float8CurrentScaling` 用这一步整个张量的 amax，scale = 448 / amax，FP32；`Float8BlockScaling` 用这一步每块的 amax，块是 1×128（默认用于激活和梯度）或 128×128（默认用于权重），FP32 的 scale 默认向下取到 2 的整数次幂；`MXFP8BlockScaling` 每 32 个一块，还原系数 $$X = 2^{\lceil \log_2(\text{amax}/448) \rceil}$$ 以 E8M0（1 字节，只存指数）保存。三者的状态类里没有张量，于是重计算不用换回状态（TE 的暂存、换回、恢复三个方法对非 delayed 直接返回），`_extra_state` 是空张量，CUDA Graph 下没有要放在回放之外的更新，`torch.compile` 可以用；current 只在序列并行时对要 all-gather 的张量做一次 all-reduce，按块和 MXFP8 不需要同步 scale。代价是 current 每次量化多读一遍输入，1×128、1×32 的块在训练时要从高精度输入量化行、列两份。选择：SM 10.x 上用 MXFP8，SM 12.0 及以上用 current（两者都是 TE 在这类 GPU 上的默认）；SM 9.0、CUDA ≥ 12.9 且张量里有量级差很多的部分时用按块；激活有尖峰或要 `torch.compile` 时不选 delayed。详见[第六章](#六不带跨步状态的三种-scale-算什么)、[第八章](#八transformer-engine-里的其他-recipe)、[第九章](#九什么时候选哪种)。
+[^q2]: `Float8CurrentScaling` 用这一步整个张量的 amax，scale = 448 / amax，FP32；`Float8BlockScaling` 用这一步每块的 amax，块是 1×128（默认用于激活和梯度）或 128×128（默认用于权重），FP32 的 scale 默认向下取到 2 的整数次幂；`MXFP8BlockScaling` 每 32 个一块，还原系数 $$X = 2^{\lceil \log_2(\text{amax}/448) \rceil}$$ 以 E8M0（1 字节，只存指数）保存。三者的状态类里没有张量，于是重计算不用换回状态（TE 的暂存、换回、恢复三个方法对非 delayed 直接返回），`_extra_state` 是空张量，CUDA Graph 下没有要放在回放之外的更新，`torch.compile` 可以用；current 只在序列并行时对要 all-gather 的张量做一次 all-reduce，按块和 MXFP8 不需要同步 scale。代价是 current 每次量化多读一遍输入，1×128、1×32 的块在训练时要从高精度输入量化行、列两份。按块和 MXFP8 的误差优势只在同一个 scale 管的范围里有数比 amax 小 2.9 万倍以上时出现（大的尖峰、跨行量级差、行内通道异常值，最后一种 1×32 明显好于 1×128）；数都在正规数区时，2 的幂的 scale 下三种粒度逐位相同。选择：SM 10.x 上用 MXFP8，SM 12.0 及以上用 current（两者都是 TE 在这类 GPU 上的默认）；SM 9.0、CUDA ≥ 12.9 且张量里有量级差很多的部分时用按块；激活有尖峰或要 `torch.compile` 时不选 delayed。详见[第六章](#六不带跨步状态的三种-scale-算什么)、[第七章](#七在假-fp8-线性层上加-current-与按块两种)、[第八章](#八transformer-engine-里的其他-recipe)、[第九章](#九什么时候选哪种)。

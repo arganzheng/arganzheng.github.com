@@ -1542,7 +1542,7 @@ methods = {
 |---|---|---|
 | 模型没写序列并行（vLLM 里的大多数模型，包括 Llama） | 第五章的 all-reduce 判断链 | vLLM v0.35.0 没有通用的序列并行改写 |
 | 模型写了序列并行，但这一批 token 数少于 TP 卡数 | 不切，照常 all-reduce | `is_sequence_parallel_active`：每卡不到一个 token 时切出来的段大多是填充 |
-| 序列并行开着，行并行层之后，每卡 token 少于 128（MiniMax-M3 是少于 1024） | 普通 GEMM + `sp_reduce_scatter` | `should_run` 的注释：小 M 走不融合的路径更快；MiniMax-M3 的常量注释：TP4 GB300 上测得 |
+| 序列并行开着，行并行层之后，这一批的总 token 数少于 128（MiniMax-M3 是少于 1024；行并行 GEMM 的输入在 reduce-scatter 之前，token 维还没切） | 普通 GEMM + `sp_reduce_scatter` | `should_run` 的注释：小 M 走不融合的路径更快；MiniMax-M3 的常量注释：TP4 GB300 上测得 |
 | 同上，token 够多，SM100、TP 卡在一个 NVLink 域里、bf16 或 FlashInfer MXFP8，`VLLM_ENABLE_GEMM_RS=1` | `GemmRsAr`（RS 模式） | 方案二；启动、构造、调用三处检查都过 |
 | 序列并行开着，列并行层之前，每卡至少 1024 个 token、bf16、未量化、不在捕获 CUDA Graph | `sp_all_gather_matmul`，即 PyTorch 的 `fused_all_gather_matmul`（内部再三选一） | `_FUSED_AG_MATMUL_MIN_TOKENS_PER_RANK` 的注释：[B300](# "tip: NVIDIA Blackwell Ultra 一代的 GPU。GB300 是它和 Grace CPU 组成的平台。")、TP4、K = 8192 上测得 |
 | 同上，条件不满足 | `sp_all_gather` 后普通 GEMM | |

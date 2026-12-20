@@ -154,10 +154,10 @@ Table: fused_add_rms_norm_static_fp8_quant 的时间线
 
 > **一个新 provider 合入之前，哪些检查会自动执行，哪一项要靠人？[^q2]**
 
-vLLM v0.28.0 里，一个新算子有两种进入方式：作为 IR 算子（`vllm.ir`，[IR](# "tip: Intermediate Representation，中间表示。vLLM IR 是 torch FX 图里的一个方言：算子以 torch.ops.vllm_ir.* 节点出现，编译后期才换成具体实现。") 机制在[《无状态小算子——RMSNorm、激活与 RoPE》](/operator-from-requirement-to-delivery.html#11-forward_native-里的-iropsrms_normvllm-ir-的思想)里讲过），或者作为一个普通的 `torch.ops._C` 算子、再由编译 pass 换进图里。贯穿例子走的是后一种；IR 机制是 2026-03-31 才加入的（PR #33825），v0.28.0 里只有 `rms_norm` 和 `fused_add_rms_norm` 两个 IR 算子。这一章先讲 v0.28.0 里 IR 算子的准入，因为它把关口写得最全，再回头看贯穿例子当年交了什么。
+vLLM v0.28.0 里，一个新算子有两种进入方式：作为 IR 算子（`vllm.ir`，[IR](# "tip: Intermediate Representation，中间表示。vLLM IR 是 torch FX 图里的一个方言：算子以 torch.ops.vllm_ir.* 节点出现，编译后期才换成具体实现。") 机制在[《无状态小算子——RMSNorm、激活与 RoPE》](/operator-from-requirement-to-delivery.html#4-forward_native-里的-iropsrms_normvllm-ir-的思想)里讲过），或者作为一个普通的 `torch.ops._C` 算子、再由编译 pass 换进图里。贯穿例子走的是后一种；IR 机制是 2026-03-31 才加入的（PR #33825），v0.28.0 里只有 `rms_norm` 和 `fused_add_rms_norm` 两个 IR 算子。这一章先讲 v0.28.0 里 IR 算子的准入，因为它把关口写得最全，再回头看贯穿例子当年交了什么。
 
 > [!WARNING] vLLM IR 已弃用，第 1、2 节是 v0.28.0 的做法
-> 上游在 [PR #63371](https://github.com/vllm-project/vllm/pull/63371) 把 vLLM IR 标为弃用，v0.35.0 的 `docs/design/vllm_ir.md` 顶部写着「Do not port new ops to vLLM IR」。第 1 节的「新增一个 IR 算子」和第 2 节的「新增一个 provider」只适用于弃用之前的版本。v0.35.0 里新算子按平台选 kernel 的写法见[《无状态小算子——RMSNorm、激活与 RoPE》的「为什么要有 CustomOp」一节](/operator-from-requirement-to-delivery.html#8-为什么要有-customop)。
+> 上游在 [PR #63371](https://github.com/vllm-project/vllm/pull/63371) 把 vLLM IR 标为弃用，v0.35.0 的 `docs/design/vllm_ir.md` 顶部写着「Do not port new ops to vLLM IR」。第 1 节的「新增一个 IR 算子」和第 2 节的「新增一个 provider」只适用于弃用之前的版本。v0.35.0 里新算子按平台选 kernel 的写法见[《无状态小算子——RMSNorm、激活与 RoPE》的「为什么要有 CustomOp」一节](/operator-from-requirement-to-delivery.html#1-为什么要有-customop)。
 >
 > 这两节讲的关口不随注册机制变：契约由参考实现给出，哪些检查在注册和测试里自动执行，哪一项要靠人。
 
@@ -769,7 +769,7 @@ sequenceDiagram
 ### 1. 注册了但默认不选
 
 > [!WARNING] 这一节用的开关在 v0.35.0 已弃用
-> `--ir-op-priority` 属于 vLLM IR。v0.35.0 里它仍然生效，但设了就打一条弃用警告（第七章第 6 节），`vllm/config/kernel.py` 里它的说明写的是之后「Kernels will be selected by the platform, as for other custom ops」。下面试用实验 provider 的步骤是 v0.28.0 的做法；v0.35.0 里按平台选 kernel 的写法见[《无状态小算子——RMSNorm、激活与 RoPE》的「为什么要有 CustomOp」一节](/operator-from-requirement-to-delivery.html#8-为什么要有-customop)。
+> `--ir-op-priority` 属于 vLLM IR。v0.35.0 里它仍然生效，但设了就打一条弃用警告（第七章第 6 节），`vllm/config/kernel.py` 里它的说明写的是之后「Kernels will be selected by the platform, as for other custom ops」。下面试用实验 provider 的步骤是 v0.28.0 的做法；v0.35.0 里按平台选 kernel 的写法见[《无状态小算子——RMSNorm、激活与 RoPE》的「为什么要有 CustomOp」一节](/operator-from-requirement-to-delivery.html#1-为什么要有-customop)。
 
 `oink` 是 `rms_norm` 的一个 provider，2026-02-24 以「opt-in」的方式进入 vLLM（PR #31828，标题是「Add opt-in SM100 Oink RMSNorm custom-op path」），到 v0.28.0 一直停在实验状态：
 
@@ -1324,7 +1324,7 @@ git grep -l gptq_marlin_24 af9b69f977^ -- csrc vllm tests benchmarks CMakeLists.
 
 **落地顺序**：
 
-1. 提一个新算子：先写参考实现，再写手写实现，让注册时的检查和与参考实现比对的测试在本地过（v0.28.0 的 IR 算子是输入生成器、`import` 时的 schema 比对和 `tests/kernels/ir/` 的测试；v0.35.0 起新算子不进 IR，写法见[《无状态小算子——RMSNorm、激活与 RoPE》](/operator-from-requirement-to-delivery.html#8-为什么要有-customop)）；提交带 `Signed-off-by`，跑 `pre-commit run --all-files`；
+1. 提一个新算子：先写参考实现，再写手写实现，让注册时的检查和与参考实现比对的测试在本地过（v0.28.0 的 IR 算子是输入生成器、`import` 时的 schema 比对和 `tests/kernels/ir/` 的测试；v0.35.0 起新算子不进 IR，写法见[《无状态小算子——RMSNorm、激活与 RoPE》](/operator-from-requirement-to-delivery.html#1-为什么要有-customop)）；提交带 `Signed-off-by`，跑 `pre-commit run --all-files`；
 2. PR 描述里贴目标硬件上的基准结果，请维护者评论 `/ci run`；
 3. 进默认是另一个 PR：改平台给出的默认选择（v0.28.0 的 IR 算子是平台的 `get_default_ir_op_priority`），带上基准；
 4. 退场时先定用户可见的开关怎样走弃用流水线，再在删除 PR 里按准入时的文件清单加 `git grep` 找全引用，测试和基准改指向替代实现。

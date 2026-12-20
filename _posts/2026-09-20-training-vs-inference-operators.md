@@ -7,7 +7,7 @@ tags: [Operator, Kernel, PyTorch, vLLM, Megatron-LM, torchtitan, Roofline, AI-In
 catalog: true
 ---
 
-> **更新 @2026-12-19**：本文引用的 vLLM 源码仍是 v0.28.0。各类算子的实现与接入已按 v0.35.0 写在[《算子开发》](/operator-development-from-kernel-to-engine.html)系列里，本文相应小节给出链接；两处数字不一致时以那边为准。文中出现的 vLLM IR 是 v0.28.0 里的机制，之后已被上游弃用（PR #63371），见[《无状态小算子——RMSNorm、激活与 RoPE》的「`forward_native` 里的 `ir.ops.rms_norm`：vLLM IR 的思想」](/operator-from-requirement-to-delivery.html#11-forward_native-里的-iropsrms_normvllm-ir-的思想)。
+> **更新 @2026-12-19**：本文引用的 vLLM 源码仍是 v0.28.0。各类算子的实现与接入已按 v0.35.0 写在[《算子开发》](/operator-development-from-kernel-to-engine.html)系列里，本文相应小节给出链接；两处数字不一致时以那边为准。文中出现的 vLLM IR 是 v0.28.0 里的机制，之后已被上游弃用（PR #63371），见[《无状态小算子——RMSNorm、激活与 RoPE》的「`forward_native` 里的 `ir.ops.rms_norm`：vLLM IR 的思想」](/operator-from-requirement-to-delivery.html#4-forward_native-里的-iropsrms_normvllm-ir-的思想)。
 
 [《推理侧算子》](/inference-side-operators.html)和[《训练侧算子》](/training-side-operators.html)各自列出了一步推理、一步训练用到的算子和它们多出来的契约。这一篇把两边放在一起对照，回答这个系列开头就提出的问题：训练和推理的算子是不是分开的。
 
@@ -510,7 +510,7 @@ PyTorch v2.14.0 的 `native_functions.yaml` 有 2585 条算子定义，其中名
 - 求导规则里，反向要用 `output` 和 `softmax_logsumexp`，所以训练调用时这两个张量会被保存；反向的签名里没有 `block_table`，分页 KV 只在前向有意义；
 - `torch.nn.attention.varlen.varlen_attn` 包的就是这个算子：torchtitan 的 `varlen` attention 后端调用它训练，它也接受 `block_table` 做推理。
 
-推理引擎自己定义的算子，参考语义同样用 PyTorch 原语写：vLLM IR 的 `rms_norm` 参考实现是转 float32、`pow`、`mean`、`rsqrt`、乘 weight 这几个原语（[《无状态小算子——RMSNorm、激活与 RoPE》的「`forward_native` 里的 `ir.ops.rms_norm`：vLLM IR 的思想」](/operator-from-requirement-to-delivery.html#11-forward_native-里的-iropsrms_normvllm-ir-的思想)），vLLM 的 `SiluAndMul.forward_native` 和 Megatron 的 `swiglu` 是同样两个原语。**两边的「算什么」最终都落在同一套 PyTorch 原语上**。
+推理引擎自己定义的算子，参考语义同样用 PyTorch 原语写：vLLM IR 的 `rms_norm` 参考实现是转 float32、`pow`、`mean`、`rsqrt`、乘 weight 这几个原语（[《无状态小算子——RMSNorm、激活与 RoPE》的「`forward_native` 里的 `ir.ops.rms_norm`：vLLM IR 的思想」](/operator-from-requirement-to-delivery.html#4-forward_native-里的-iropsrms_normvllm-ir-的思想)），vLLM 的 `SiluAndMul.forward_native` 和 Megatron 的 `swiglu` 是同样两个原语。**两边的「算什么」最终都落在同一套 PyTorch 原语上**。
 
 拿 RMSNorm 看同一套定义被两边各用掉哪一部分：
 
@@ -946,7 +946,7 @@ flowchart LR
 
 两边都会把归一化的输出直接写成 FP8 交给下一个 GEMM：TE 的 `rmsnorm_fwd` 接受一个 `output_quantizer`，scale 来自 delayed scaling 的历史；vLLM 的 `rms_norm_static_fp8_quant` 用离线定好的静态 scale。**想法相同，scale 从哪来不同**。
 
-验收也随之不同。推理算子只要前向在容忍度之内（vLLM IR 的 `test_impls` 与参考实现自动比对，见[《无状态小算子——RMSNorm、激活与 RoPE》的「每个实现和参考实现做的四项比对」](/operator-from-requirement-to-delivery.html#1-每个实现和参考实现做的四项比对)），采样算子按分布验收；训练算子还要验梯度（PyTorch 的 [OpInfo](# "tip: PyTorch 测试框架里对每个算子的描述：样例输入、支持的数据类型、对应的参考实现，测试据此自动生成。") 测试与 [gradcheck](# "tip: 用有限差分数值地求梯度，与 autograd 算出的梯度比对。")），最终要看收敛曲线。`swiglu_back` 写错一个符号，前向测试全过，只有梯度错。照着 Megatron 的 `SwiGLUFunction` 写一个反向，故意把后一半梯度的符号写反：
+验收也随之不同。推理算子只要前向在容忍度之内（vLLM IR 的 `test_impls` 与参考实现自动比对，见[《无状态小算子——RMSNorm、激活与 RoPE》的「每个实现和参考实现做的四项比对」](/operator-from-requirement-to-delivery.html#2-每个实现和参考实现做的四项比对)），采样算子按分布验收；训练算子还要验梯度（PyTorch 的 [OpInfo](# "tip: PyTorch 测试框架里对每个算子的描述：样例输入、支持的数据类型、对应的参考实现，测试据此自动生成。") 测试与 [gradcheck](# "tip: 用有限差分数值地求梯度，与 autograd 算出的梯度比对。")），最终要看收敛曲线。`swiglu_back` 写错一个符号，前向测试全过，只有梯度错。照着 Megatron 的 `SwiGLUFunction` 写一个反向，故意把后一半梯度的符号写反：
 
 ```python title="反向写错一个符号：前向比对通过，gradcheck 不通过"
 import torch

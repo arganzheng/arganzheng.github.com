@@ -7,7 +7,7 @@ tags: [Operator, Kernel, vLLM, FlashAttention, FlashInfer, CUDA, AI-Infra]
 catalog: true
 ---
 
-> **更新 @2026-12-19**：本文引用的 vLLM 源码仍是 v0.28.0。各类算子的实现与接入已按 v0.35.0 写在[《算子开发》](/operator-development-from-kernel-to-engine.html)系列里，本文相应小节给出链接；两处数字不一致时以那边为准。文中出现的 vLLM IR 是 v0.28.0 里的机制，之后已被上游弃用（PR #63371），见[《无状态小算子——RMSNorm、激活与 RoPE》的「`forward_native` 里的 `ir.ops.rms_norm`：vLLM IR 的思想」](/operator-from-requirement-to-delivery.html#11-forward_native-里的-iropsrms_normvllm-ir-的思想)。
+> **更新 @2026-12-19**：本文引用的 vLLM 源码仍是 v0.28.0。各类算子的实现与接入已按 v0.35.0 写在[《算子开发》](/operator-development-from-kernel-to-engine.html)系列里，本文相应小节给出链接；两处数字不一致时以那边为准。文中出现的 vLLM IR 是 v0.28.0 里的机制，之后已被上游弃用（PR #63371），见[《无状态小算子——RMSNorm、激活与 RoPE》的「`forward_native` 里的 `ir.ops.rms_norm`：vLLM IR 的思想」](/operator-from-requirement-to-delivery.html#4-forward_native-里的-iropsrms_normvllm-ir-的思想)。
 
 《算子开发》的[《无状态小算子——RMSNorm、激活与 RoPE》](/operator-from-requirement-to-delivery.html)拆的是一个 RMSNorm，那个系列后面几篇各讲一类算子怎样实现、怎样接进引擎。这一篇把范围放大到一步推理，看这些算子合在一起的样子：vLLM v0.28.0 用 [bf16](# "tip: bfloat16，16 位浮点：8 位指数、7 位尾数，指数范围与 fp32 相同。") 服务一个 Llama 3 8B，一步 prefill 和一步 decode 各调用了哪些算子、这些算子来自哪些库，推理又给它们加了哪些前向 kernel 本身没有的要求。
 
@@ -21,7 +21,7 @@ catalog: true
 
 **prefill 与 decode**：推理引擎生成文本分两个阶段。prefill 一次处理整段提示词：2048 个 token 一起过 32 层，每层为每个 token 算出 K、V 存进 KV cache，最后预测第一个新 token。decode 每一步给每个请求生成 1 个新 token：这个 token 过 32 层，每层只为它自己算 K、V，写进缓存后，和缓存里的 2048 + 1 = 2049 个 token 做 attention。所以 prefill 步一个请求贡献 2048 行，decode 步一个请求只贡献 1 行。vLLM 每一步把若干请求拼成一个 batch 做一次前向，本文说的「一步」就是这样一次前向：prefill 步的 batch 是 4 × 2048 = 8192 行，decode 步是 64 × 1 = 64 行。
 
-**算子、图节点与 kernel**：算子（operator，简称 op）是框架或计算图里有名称、有输入输出约定和语义的操作，例如 RMSNorm。图节点是对算子的一次调用；GPU kernel 是设备上实际启动执行的函数。同一个算子调用既可能落到一个 kernel，也可能展开为多个 kernel，编译器还可以把多个调用融合成一个 kernel。算子的粒度由框架或图的表示决定：一次 attention 可以保留为一个算子，也可以拆成矩阵乘、softmax 等操作。[《无状态小算子——RMSNorm、激活与 RoPE》](/operator-from-requirement-to-delivery.html)用 RMSNorm 走了一遍算子的 schema、参考实现和各个具体实现（参考实现见其中的[「`forward_native` 里的 `ir.ops.rms_norm`：vLLM IR 的思想」](/operator-from-requirement-to-delivery.html#11-forward_native-里的-iropsrms_normvllm-ir-的思想)）。本文追的是一步里实际会调用哪些 kernel、各来自哪个库。
+**算子、图节点与 kernel**：算子（operator，简称 op）是框架或计算图里有名称、有输入输出约定和语义的操作，例如 RMSNorm。图节点是对算子的一次调用；GPU kernel 是设备上实际启动执行的函数。同一个算子调用既可能落到一个 kernel，也可能展开为多个 kernel，编译器还可以把多个调用融合成一个 kernel。算子的粒度由框架或图的表示决定：一次 attention 可以保留为一个算子，也可以拆成矩阵乘、softmax 等操作。[《无状态小算子——RMSNorm、激活与 RoPE》](/operator-from-requirement-to-delivery.html)用 RMSNorm 走了一遍算子的 schema、参考实现和各个具体实现（参考实现见其中的[「`forward_native` 里的 `ir.ops.rms_norm`：vLLM IR 的思想」](/operator-from-requirement-to-delivery.html#4-forward_native-里的-iropsrms_normvllm-ir-的思想)）。本文追的是一步里实际会调用哪些 kernel、各来自哪个库。
 
 本文的核心问题是：
 

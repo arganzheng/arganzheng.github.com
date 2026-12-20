@@ -249,7 +249,7 @@ return (
 - 候选表里的后端不都适用于当前机器。FP8 的表在 CUDA 上也以 AITER 开头，它在 `is_supported_config` 的第 1 项（平台）就被拒，然后轮到下一个。平台的筛选一部分写在排表的函数里，一部分留给各专家类的 `_supports_current_device`；
 - 带 Humming 的几张表都经过 `prioritize_humming`：在偏好 Humming 的 GPU 型号上把它挪到紧挨 Marlin 的前面；
 - MXFP4 那一行是 `select_mxfp4_moe_backend` 用的表，选之前还要按 checkpoint 要求的激活量化过滤一遍；DeepSeek V4 走另一个函数 `select_deepseek_v4_mxfp4_moe_backend`；
-- 这些顺序里有源码注释给出理由的：Hopper 上不量化时「其余两个 FlashInfer 的未量化 MoE kernel 比 Triton 慢」；Blackwell + DeepEP v2 时 TRT-LLM 提前，因为 DeepEP v2 按最坏情况分配、带无效行，而 TRT-LLM 的 kernel 按 tile 跳过无效行，其他后端会把所有行都算一遍。全部带注释的调整，以及注释没有给出原因的那几条，见[第三章的「候选顺序的依据」](#2-候选顺序的依据)。
+- 这些顺序里有源码注释给出理由的：Hopper 上不量化时「其余两个 FlashInfer 的未量化 MoE kernel 比 Triton 慢」；Blackwell + DeepEP v2 时 TRT-LLM 提前，因为 DeepEP v2 按最坏情况分配、带无效行，而 TRT-LLM 的 kernel 按 tile 跳过无效行，其他后端会把所有行都算一遍。全部调整和各自的依据见[第三章的「候选顺序的依据」](#2-候选顺序的依据)。
 
 用 Hopper 上的两个部署走一遍 FP8 的流程。模型是按 128 × 128 分块的 FP8（权重键 `kFp8Static128BlockSym`，激活键 `kFp8Dynamic128Sym`），256 个专家，门控 SiLU：
 
@@ -351,7 +351,7 @@ def map_unquantized_backend(runner_backend: MoEBackend) -> UnquantizedMoeBackend
 
 ## 三、常见部署选到哪个专家实现
 
-第二章的规则（候选顺序、按平台和配置的调整、14 项检查）合在一起，决定一个具体部署选到哪个专家类。这一章先把「部署」换算成 oracle 实际读到的输入，再列出候选顺序里写明了原因的调整，然后用 FP8 分块格式走一遍判断过程，最后给出判断表。
+第二章的规则（候选顺序、按平台和配置的调整、14 项检查）合在一起，决定一个具体部署选到哪个专家类。这一章先把「部署」换算成 oracle 实际读到的输入，再列出候选顺序各项调整的依据，然后用 FP8 分块格式走一遍判断过程，最后给出判断表。
 
 ### 1. 部署条件怎样换算成 oracle 的输入
 
@@ -405,19 +405,19 @@ oracle 不直接看「H100、8 卡、DeepSeek-V3」这样的描述，它读的�
 
 ### 2. 候选顺序的依据
 
-第二章「各格式的候选顺序」那张表里，基础顺序本身没有注释说明为什么这样排；按平台和配置做的调整，有一部分在源码注释里写了原因，有一部分只写了偏好。逐条列出：
+第二章「各格式的候选顺序」那张表里，基础顺序本身没有注释说明为什么这样排。按平台和配置做的调整分三种情况：注释写了原因的；注释只写了偏好、没有附基准的；注释只写了偏好，但从相关类的接口能推出原因的。逐条列出：
 
 | 调整 | 源码怎么写的 | 位置（v0.35.0） |
 |---|---|---|
-| Hopper（9.0）+ FP8 分块：`ep_size` 为 1 时 Triton 提到最前，大于 1 时 FlashInfer CUTLASS 提到最前 | `On Hopper for Block Fp8, prefer Triton for TP and FI CUTLASS for EP.` 注释只写了偏好，**源码没有说明原因**；`docs/design/moe_kernel_features.md` 也没有讲 | `oracle/fp8.py:128–138`，`_get_priority_backends` |
+| Hopper（9.0）+ FP8 分块：`ep_size` 为 1 时 Triton 提到最前，大于 1 时 FlashInfer CUTLASS 提到最前 | `On Hopper for Block Fp8, prefer Triton for TP and FI CUTLASS for EP.` 注释只写了偏好，没有附基准；`docs/design/moe_kernel_features.md` 也没有讲 | `oracle/fp8.py:128–138`，`_get_priority_backends` |
 | Blackwell（10.x）+ DeepEP v2 + FP8 分块：TRT-LLM 提到最前 | `With DeepEP v2 contiguous layout (do_expand=False), tensors are worst-case allocated with padding. TrtLLM's tile-level skipping avoids wasted compute on padding rows; other backends process all rows.` | `oracle/fp8.py:116–126` |
 | Hopper 上不量化：FlashInfer CuTe DSL 插到最前，TRT-LLM 和 FlashInfer CUTLASS 挪到最后 | `On Hopper (SM90), prefer the FlashInfer CuTe-DSL kernels. The other FlashInfer unquantized MoE kernels are slower than Triton there.` 没有给数字 | `oracle/unquantized.py:80–85` |
 | 不量化、`dp_size` 大于 1：FlashInfer CUTLASS 挪到最后 | `HACK: Qwen3.5 has crash with FLASHINFER_CUTLASS BF16 if DEP.` 是为一个模型的崩溃做的临时绕开 | `oracle/unquantized.py:87–91` |
 | 不量化、激活是 SWIGLUOAI：两个 FlashInfer 后端挪到最后 | `unquantized FlashInfer aliases SWIGLUOAI to plain Swiglu ... Route to Triton's swigluoai_and_mul until that's plumbed through.` FlashInfer 那边会把这种激活当成普通 SwiGLU 算 | `oracle/unquantized.py:93–99` |
-| Humming 只在 9.0 上排到 Marlin 前面 | `_HUMMING_PREFERRED_CAPABILITIES = frozenset({90})`，注释是 `Compute capabilities where Humming outranks Marlin.` **没有说明原因** | `quantization/utils/humming/priority.py:10–11` |
+| Humming 只在 9.0 上排到 Marlin 前面 | `_HUMMING_PREFERRED_CAPABILITIES = frozenset({90})`，注释是 `Compute capabilities where Humming outranks Marlin.` 只写了偏好，没有附基准 | `quantization/utils/humming/priority.py:10–11` |
 | MXFP4（gpt-oss）在 11.x、12.x 上：Triton 挪到 Batched Marlin 之后 | `Consumer Blackwell: the OAI Triton kernels run but their 99KB shared memory budget caps them at small tiles, so MARLIN prefills ~10% faster at equal decode throughput. Jetson Thor (SM110): MARLIN stays the default as it has not been benchmarked.` | `oracle/mxfp4.py:451–463` |
-| 同一个 TRT-LLM 后端里 Monolithic 版排在 Modular 版前面 | `NOTE: prefer Monolithic > Modular, so return Monolithic first.` **没有说明原因** | `oracle/nvfp4.py:103`，`oracle/mxfp4.py:247` |
-| FP8 的两个 vLLM CUTLASS 后端在 `Fp8MoEMethod` 下被去掉 | 调用方传 `allow_vllm_cutlass=False`，**没有说明原因** | `oracle/fp8.py:538–540`，`quantization/fp8.py:545` |
+| 同一个 TRT-LLM 后端里 Monolithic 版排在 Modular 版前面 | `NOTE: prefer Monolithic > Modular, so return Monolithic first.` 注释只写了偏好；原因可以从两个类的接口推出，见表后 | `oracle/nvfp4.py:103`（这一处原文拼作 `Monolthic`），`oracle/mxfp4.py:247`、`277` |
+| FP8 的两个 vLLM CUTLASS 后端在 `Fp8MoEMethod` 下被去掉 | `Fp8MoEMethod` 调用时传 `allow_vllm_cutlass=False`，调用处和 `select_fp8_moe_backend` 里都没有注释；compressed-tensors 的 FP8 MoE 方法和在线量化的按通道 FP8 传 `True` | `oracle/fp8.py:538–540`，`quantization/fp8.py:545`；传 `True` 的两处：`compressed_tensors_moe_w8a8_fp8.py:114`、`quantization/online/fp8.py:891` |
 | Blackwell 上对部分模型去掉 DeepGEMM | `qwen3_5_text`、`qwen3_5_moe_text` 在 10.x、12.x 上，注释是 `# Accuracy`；`kolibri1` 在 12.x 上，注释是 `# Latency` | `utils/deep_gemm.py:33–40`，`oracle/fp8.py:516–522` |
 | CPU 上 FP8 先试 W8A8 | `W8A8 first: it falls through to the W8A16 backend whenever the hardware (AMX-FP8) or the config isn't supported.` | `oracle/fp8.py:146–149` |
 | NVFP4 的 FlashInfer b12x 不参加自动选择 | `FLASHINFER_B12X is intentionally excluded from auto-selection until the upstream CUTLASS SM121 MMA op guard is resolved` | `oracle/nvfp4.py:249–251` |
@@ -425,7 +425,16 @@ oracle 不直接看「H100、8 卡、DeepSeek-V3」这样的描述，它读的�
 
 表：候选顺序调整背后的依据（vLLM v0.35.0 源码注释原文）
 
-Hopper 上分块 FP8 的那条调整，源码没有给原因，但有两件和它相关的事实可以核对：
+**Monolithic 版排在 Modular 版前面的原因**。注释只有一句 `prefer`，但两个类的接口说明了这样排的道理（以下是从接口推出的，源码和文档里没有对应的测量数据）：
+
+1. 两个类能接的部署不一样。Monolithic 版拿 `router_logits` 自己做路由，只接受不用 all2all kernel 或 `allgather_reducescatter`、不开 EPLB 和序列并行的配置（`experts/trtllm_fp8_moe.py:228–235`）；开了其他 all2all 的部署只能落到 Modular 版。把 Monolithic 版排在前面，不会让任何部署选不到 TRT-LLM；
+2. 两个类都答应的部署里，Monolithic 版做的事更少。FP8 的 Modular 版也接受「不用 all2all kernel」（`experts/trtllm_fp8_moe.py:250–257`），NVFP4 的 Modular 版无条件接受（`experts/trtllm_nvfp4_moe.py:328–331`），所以单卡、TP、TP + EP 时两个类都过检查。这时 Modular 版走 `FusedMoEKernelModularImpl.apply`：vLLM 的路由先算出 `topk_ids`、`topk_weights` 写进显存，专家段再把它们读回来（`modular_kernel.py:1636–1642`）；Monolithic 版走 `FusedMoEKernelMonolithicImpl.apply`，文档字符串写的是 `kernels that have fused router + experts (e.g. FLASHINFER_TRTLLM)`（`modular_kernel.py:1785–1788`），路由在同一次 kernel 调用里做完，省掉单独的路由 kernel 和这两个中间张量的读写。
+
+两个类的分工见下文判断表后的说明（「B200 上换并行方式会换类」一条）。
+
+**`allow_vllm_cutlass=False` 实际影响的范围**。vLLM CUTLASS 的 FP8 专家类只接受按张量和按通道的量化键，不接受 128 × 128 分块（`experts/cutlass_moe.py:333–338`）。所以 `Fp8MoEMethod` 去掉这两个后端，对分块 FP8 的 checkpoint 没有影响（它们本来就会在第 4 项被拒），只改变按张量 FP8 的 checkpoint：这类 checkpoint 经 `Fp8MoEMethod` 加载时不会选到 vLLM CUTLASS，经 compressed-tensors 加载时可以。
+
+Hopper 上分块 FP8 的那条调整，注释只写了偏好，但有两件和它相关的事实可以核对：
 
 1. `FlashInferExperts` 只在 compute capability 正好是 9.0 时接受分块 FP8（`experts/flashinfer_cutlass_moe.py:200–208`），所以这条调整只写在 Hopper 的分支里；
 2. 选中 FlashInfer CUTLASS 跑分块 FP8 时，`make_fp8_moe_kernel` 让 prepare/finalize 以 bf16 分发激活，注释是 `CUTLASS block-FP8 experts quantize inside the kernel, so all2all carries BF16/FP16 activations rather than FP8 values and scales.`（`oracle/fp8.py:724–731`）。

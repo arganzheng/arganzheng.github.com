@@ -110,16 +110,16 @@ Table: 加残差、RMSNorm、量化三步各由哪套机制选实现（H100，vL
 
 **说明**：
 
-- `_C.xxx` 都是手写 kernel：`_C` 是 vLLM 构建时编译好的 C++/CUDA 扩展模块，里面的 kernel 都注册成了 PyTorch 算子，Python 里写作 `torch.ops._C.xxx`（[《无状态小算子——RMSNorm、激活与 RoPE》](/operator-from-requirement-to-delivery.html#六接进引擎)）；
-- `CustomOp` 是 vLLM 放在模型层和 PyTorch 算子之间的一层：一个层的类按平台分 `forward_cuda`、`forward_native` 等方法，构造时选一个存起来（[《无状态小算子——RMSNorm、激活与 RoPE》](/operator-from-requirement-to-delivery.html#8-为什么要有-customop)）；
-- vLLM IR（`vllm/ir/`）是 `CustomOp` 下面的又一层：一个算子有一份原语写的参考实现，各家实现登记在它名下，由优先级表选。上游已经把它标为弃用，文档写明不要再往里加新算子；v0.35.0 里加残差和 RMSNorm 这两步仍然经过它。本文只用到「优先级表里排第一的是谁」这一个事实，它的想法见[《无状态小算子——RMSNorm、激活与 RoPE》](/operator-from-requirement-to-delivery.html#11-forward_native-里的-iropsrms_normvllm-ir-的思想)的「`forward_native` 里的 `ir.ops.rms_norm`：vLLM IR 的思想」一节。
+- `_C.xxx` 都是手写 kernel：`_C` 是 vLLM 构建时编译好的 C++/CUDA 扩展模块，里面的 kernel 都注册成了 PyTorch 算子，Python 里写作 `torch.ops._C.xxx`（[《无状态小算子——RMSNorm、激活与 RoPE》](/operator-from-requirement-to-delivery.html#六pytorch-算子的注册与交付)）；
+- `CustomOp` 是 vLLM 放在模型层和 PyTorch 算子之间的一层：一个层的类按平台分 `forward_cuda`、`forward_native` 等方法，构造时选一个存起来（[《无状态小算子——RMSNorm、激活与 RoPE》](/operator-from-requirement-to-delivery.html#1-为什么要有-customop)）；
+- vLLM IR（`vllm/ir/`）是 `CustomOp` 下面的又一层：一个算子有一份原语写的参考实现，各家实现登记在它名下，由优先级表选。上游已经把它标为弃用，文档写明不要再往里加新算子；v0.35.0 里加残差和 RMSNorm 这两步仍然经过它。本文只用到「优先级表里排第一的是谁」这一个事实，它的想法见[《无状态小算子——RMSNorm、激活与 RoPE》](/operator-from-requirement-to-delivery.html#4-forward_native-里的-iropsrms_normvllm-ir-的思想)的「`forward_native` 里的 `ir.ops.rms_norm`：vLLM IR 的思想」一节。
 
 两套开关的默认值都跟着「开没开编译」变：
 
 | 项目 | 开编译（默认，`-O2`） | 不开编译（`--enforce-eager` 或 `-O0`） |
 |---|---|---|
 | `torch.compile` | 编译模式 `VLLM_COMPILE`，后端 Inductor | 编译模式 `NONE`，不编译 |
-| CUDA Graph | `FULL_AND_PIECEWISE`：decode 整串录下来重放 | 关 |
+| [CUDA Graph](# "tip: 把一串 GPU kernel 的启动录成一张图，之后整张图一次提交重放，省掉逐个启动 kernel 的 CPU 开销。录下的是固定形状、固定显存地址的 kernel 序列。") | `FULL_AND_PIECEWISE`：decode 整串录下来重放 | 关 |
 | `custom_ops` | `none`：`QuantFP8` 走 `forward_native` | `all`：`QuantFP8` 走 `forward_cuda` |
 | 优先级表（`rms_norm`、`fused_add_rms_norm`） | `["native"]` | `["vllm_c", "native"]` |
 | `fuse_norm_quant`：RMSNorm + 量化的融合 pass | 由 `enable_norm_fusion` 算出，默认配置下为假（[条件](/operator-from-requirement-to-delivery.html#2-开编译参考实现能被融合)） | 不编译，pass 不跑 |
@@ -129,7 +129,7 @@ Table: 开编译与不开编译时各开关的默认值（H100，vLLM v0.35.0）
 **说明**：
 
 - 两列的差别出自同一个考虑：开编译时有 Inductor 做融合，就把原语留给它，所以 `CustomOp` 全关、优先级表只剩 `native`；不开编译时没有人融合，就用手写 kernel。[《无状态小算子——RMSNorm、激活与 RoPE》](/operator-from-requirement-to-delivery.html#五什么时候选哪种实现)把这笔账算清；
-- 默认值出处：`VllmConfig.optimization_level` 默认 `O2`；`--enforce-eager` 把编译模式和 `cudagraph_mode` 都设成 `NONE`；`custom_ops` 的默认值在 `VllmConfig.__post_init__` 里按编译模式和后端定；优先级表的默认值在 `CudaPlatformBase.get_default_ir_op_priority`（[源码](/operator-from-requirement-to-delivery.html#1-不开编译手写-kernel-单点快)）。一次调用怎样依次穿过 `CustomOp`、IR 和 PyTorch Dispatcher，见[《无状态小算子——RMSNorm、激活与 RoPE》](/operator-from-requirement-to-delivery.html#12-一次调用怎样穿过三层customopir-算子pytorch-dispatcher)。
+- 默认值出处：`VllmConfig.optimization_level` 默认 `O2`；`--enforce-eager` 把编译模式和 `cudagraph_mode` 都设成 `NONE`；`custom_ops` 的默认值在 `VllmConfig.__post_init__` 里按编译模式和后端定；优先级表的默认值在 `CudaPlatformBase.get_default_ir_op_priority`（[源码](/operator-from-requirement-to-delivery.html#1-不开编译手写-kernel-单点快)）。一次调用怎样依次穿过 `CustomOp`、IR 和 PyTorch Dispatcher，见[《无状态小算子——RMSNorm、激活与 RoPE》](/operator-from-requirement-to-delivery.html#5-一次调用怎样穿过三层customopir-算子pytorch-dispatcher)。
 
 同一段语义有五种落到 kernel 上的办法。先把场景和三步各算什么讲清楚。
 
@@ -199,7 +199,7 @@ out = out.clamp(_FP8_MIN, _FP8_MAX).to(_FP8_DTYPE)
 
 - [加残差](#add)、[归一化](#norm)、[乘 scale 的倒数](#q-scale)、[截断并转成 FP8](#q-cast)，每一行都是一两个 PyTorch 原语；
 - eager 模式是不开编译时 PyTorch 的执行方式：Python 每调用一个原语，就立刻启动一个 kernel，算出一个完整的结果张量写进显存，下一个原语再从显存读回来。这样把中间结果整块写出去，叫**物化**。eager 不会把这串调用交给编译器做跨算子融合（[《编译执行与图优化》](/pytorch-compilation-and-graph-optimization.html#1-从-eager-到图)）。下面按每一步单独物化中间张量估算读写量；实际 GPU kernel 启动次数和 [HBM](# "tip: High Bandwidth Memory，GPU 的显存，在计算芯片之外。H100 上 80 GB、约 3.35 TB/s，比片上的寄存器和共享内存慢得多。") 流量要另测；
-- 这条路线省的是自己写 kernel，不是目标后端对原语的支持。设备和 PyTorch 后端必须支持这组操作及所用的数据类型，例如这里最后还要能转成 FP8。对支持的后端，同一份参考实现既是优先级表里的 `native`，也是其他实现的对拍基准（[《无状态小算子——RMSNorm、激活与 RoPE》](/operator-from-requirement-to-delivery.html#七测试与验收)）。
+- 这条路线省的是自己写 kernel，不是目标后端对原语的支持。设备和 PyTorch 后端必须支持这组操作及所用的数据类型，例如这里最后还要能转成 FP8。对支持的后端，同一份参考实现既是优先级表里的 `native`，也是其他实现的对拍基准（[《无状态小算子——RMSNorm、激活与 RoPE》](/operator-from-requirement-to-delivery.html#八测试与验收)）。
 
 「哪块硬件都能跑」有个前提：这块硬件上得有人先把这些原语（PyTorch 叫 ATen 算子）的 kernel 实现好。同一个 `torch.add`，在不同硬件上由不同的人提供 kernel：
 
@@ -277,7 +277,7 @@ Table: CPU eager 追踪：加残差、RMSNorm、静态 FP8 量化的 16 次 ATen
 - 逐步物化中间结果时，每元素账面读写 87 字节，T = 64 时是 262,144 × 87 B = 21.75 MiB。若只计主体输入输出的一次读写，则只有读 `x`、`residual` 和写新 `residual`、FP8 输出：每元素 2 + 2 + 2 + 1 = 7 B，即 1.75 MiB。两者相差的是中间张量的读写账，不是实测显存流量；
 - 下面三条路线都可以把这段计算放进一个 kernel。7 字节是只计主体输入输出的口径，不限定生成代码实际读几遍。
 
-**后面几类算子里的例子**：每类算子都留着一份原语写的实现当基准和兜底，例如激活的 `SiluAndMul.forward_native`、RoPE 的 `RotaryEmbedding.forward_static`（[《无状态小算子——RMSNorm、激活与 RoPE》](/operator-from-requirement-to-delivery.html#八同一类的其他算子激活与-rope)）。训练侧 `torch.optim.AdamW` 的 for-loop 和 foreach 两种实现也是原语组合（[《融合优化器》](/fused-optimizer-operators.html)）。
+**后面几类算子里的例子**：每类算子都留着一份原语写的实现当基准和兜底，例如激活的 `SiluAndMul.forward_native`、RoPE 的 `RotaryEmbedding.forward_static`（[《无状态小算子——RMSNorm、激活与 RoPE》](/operator-from-requirement-to-delivery.html#九同一类的其他算子激活与-rope)）。训练侧 `torch.optim.AdamW` 的 for-loop 和 foreach 两种实现也是原语组合（[《融合优化器》](/fused-optimizer-operators.html)）。
 
 ### 4. 编译器生成：Inductor 把原语融成一个 kernel
 
@@ -293,7 +293,7 @@ Table: CPU eager 追踪：加残差、RMSNorm、静态 FP8 量化的 16 次 ATen
 >
 > Table: torch.compile 三段的输入与输出
 >
-> 详见[《编译执行与图优化》](/pytorch-compilation-and-graph-optimization.html#三前端torchdynamo-捕获)的前端、[中端](/pytorch-compilation-and-graph-optimization.html#4-词汇下降与函数化)与[后端的融合决策](/pytorch-compilation-and-graph-optimization.html#3-融合决策)；`fused_add_rms_norm` 为什么在 AOTAutograd 之后还是一个整节点，见[《无状态小算子——RMSNorm、激活与 RoPE》](/operator-from-requirement-to-delivery.html#12-一次调用怎样穿过三层customopir-算子pytorch-dispatcher)。
+> 详见[《编译执行与图优化》](/pytorch-compilation-and-graph-optimization.html#三前端torchdynamo-捕获)的前端、[中端](/pytorch-compilation-and-graph-optimization.html#4-词汇下降与函数化)与[后端的融合决策](/pytorch-compilation-and-graph-optimization.html#3-融合决策)；`fused_add_rms_norm` 为什么在 AOTAutograd 之后还是一个整节点，见[《无状态小算子——RMSNorm、激活与 RoPE》](/operator-from-requirement-to-delivery.html#5-一次调用怎样穿过三层customopir-算子pytorch-dispatcher)。
 
 vLLM 在 AOTAutograd 之后、Inductor 生成代码之前，插进了自己的一串 pass（挂在 Inductor 的 post-grad 钩子上）。本文用到其中两个，先后固定：
 
@@ -387,7 +387,7 @@ flowchart TB
 
 vLLM 的配置文档把这一点写成了默认值的依据：`CompilationConfig.custom_ops` 的说明里写着「Inductor generates (fused) Triton kernels for disabled custom ops」，决定 `fuse_norm_quant` 默认开不开的函数 `enable_norm_fusion`（[源码](/operator-from-requirement-to-delivery.html#2-开编译参考实现能被融合)）的文档写着「otherwise Inductor handles fusion」。
 
-这条路线不用写 kernel，能不能带上前后的逐元素操作，由编译器按依赖和调度决定。代价在启动时间：vLLM 把编译结果缓存到磁盘（缓存键见[《算子的运行与排障》](/operator-runtime-and-troubleshooting.html)），但第一次启动要等编译。`OptimizationLevel` 的文档把它写成一个档位选择：O0 不编译、不录 CUDA Graph，「just starting up immediately」；O1 用 Dynamo 和 Inductor 编译；默认的 O2 在 O1 之上再录完整的 CUDA Graph。CUDA Graph 是什么，见[《无状态小算子——RMSNorm、激活与 RoPE》](/operator-from-requirement-to-delivery.html#1-不开编译手写-kernel-单点快)的背景提示。
+这条路线不用写 kernel，能不能带上前后的逐元素操作，由编译器按依赖和调度决定。代价在启动时间：vLLM 把编译结果缓存到磁盘（缓存键见[《算子的运行与排障》](/operator-runtime-and-troubleshooting.html)），但第一次启动要等编译。`OptimizationLevel` 的文档把它写成一个档位选择：O0 不编译、不录 CUDA Graph，「just starting up immediately」；O1 用 Dynamo 和 Inductor 编译；默认的 O2 在 O1 之上再录完整的 CUDA Graph。CUDA Graph 对每种算子的约束见[《无状态小算子——RMSNorm、激活与 RoPE》](/operator-from-requirement-to-delivery.html#1-不开编译手写-kernel-单点快)。
 
 **后面几类算子里的例子**：归一化、激活、RoPE 这些小算子，开编译时默认都走这条路线（[《无状态小算子——RMSNorm、激活与 RoPE》](/operator-from-requirement-to-delivery.html#五什么时候选哪种实现)）。低比特线性层、attention、MoE 这些绑了持久布局的大算子不走它，主要靠后面两条。
 
@@ -922,7 +922,7 @@ Table: Python 函数进编译图的三种做法（vLLM v0.35.0）
 - 直接手写一格按 `_C.fused_add_rms_norm` 加 `_C.static_scaled_fp8_quant` 两个 kernel 记账。直接调用现成的融合 kernel 也只有 1 个 kernel，但它和前后其他算子之间，编译器同样看不进去；
 - 调外部库一格没有写字节数：它取决于库里有没有覆盖这几步的 kernel。库只有归一化时和直接手写相同，库有融合版时和图上按模式替换相同。
 
-| 路线 | 例子里的写法 | kernel 由谁写 | 能和前后的算子融合吗 | T = 64 时的 kernel 数与 估算读写量 | 主要代价 |
+| 路线 | 例子里的写法 | kernel 由谁写 | 能和前后的算子融合吗 | T = 64 时的 kernel 数与估算读写量 | 主要代价 |
 |---|---|---|---|---|---|
 | 原语组合 | `fused_add_rms_norm` 与 `QuantFP8.forward_native` 的函数体 | 不另写，调用后端已有的原语 | 不能（eager 下逐个执行） | CPU 追踪 16 次 ATen 调用，21.75 MiB | 逐个调用、物化中间结果 |
 | 编译器生成 | 同样的原语，交给 `torch.compile` | Inductor 生成 Triton | 能，范围由编译器决定 | 融成 1 个时，1.75 MiB | 编译时间；单点性能取决于编译器 |

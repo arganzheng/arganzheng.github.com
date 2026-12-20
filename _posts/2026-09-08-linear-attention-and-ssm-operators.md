@@ -51,13 +51,13 @@ elif self.layer_type == "full_attention":
 flowchart TB
     subgraph GA["算什么、怎么写（第二、三章）"]
         direction TB
-        C2["<b>这类层算什么（第二章）</b><br/>• 线性注意力、Gated DeltaNet、Mamba2 的递推式<br/>• 短卷积与 conv_state<br/>• 3 个 token 手算：递推、矩阵、按块三种算法同一结果"]
-        C3["<b>最小实现（第三章）</b><br/>• 逐 token 递推、按块并行、decode 一步<br/>• 状态槽位与 conv_state<br/>• Qwen3-Next 一个请求的状态与 KV cache 比"]
+        C2["<b>这类层算什么（第二章）</b><br/>• 线性注意力、Gated DeltaNet、Mamba2 的递推式<br/>• 短卷积与 conv_state<br/>• 3 个 token 手算：递推、矩阵、按块三种算法同一结果<br/>• Mamba-1 与 Mamba-2：衰减是矩阵还是标量"]
+        C3["<b>最小实现（第三章）</b><br/>• 逐 token 递推、按块并行<br/>• 块内衰减先掩码再取指数<br/>• 把 S0 拆出方程组：u 和 w<br/>• decode 一步：CPU 参考与 Triton kernel<br/>• 状态槽位与 conv_state<br/>• Qwen3-Next 一个请求的状态与 KV cache 比"]
         C2 -- "把手算的三种算法写成代码" --> C3
     end
     subgraph GB["现有实现与选择（第四、五章）"]
         direction TB
-        C4["<b>现有实现各怎么做（第四章）</b><br/>• GDN：FLA 的六步分块 kernel、单步 kernel<br/>• Mamba2：SSD 五步与 selective_state_update<br/>• 短卷积、Lightning Attention、状态布局"]
+        C4["<b>现有实现各怎么做（第四章）</b><br/>• GDN：FLA 的六步分块 kernel、单步 kernel<br/>• Mamba2：SSD 五步与 selective_state_update<br/>• ReplaySSM：输入环形缓冲加低频检查点<br/>• 短卷积、Lightning Attention、状态布局"]
         C5["<b>什么时候选哪种（第五章）</b><br/>• 层类定后端，层里再选 kernel<br/>• GDN prefill 的六个 kernel、Mamba2 的三个开关<br/>• CPU 上导入时把函数换掉"]
         C4 -- "一个层有几套 kernel，怎么挑" --> C5
     end
@@ -79,27 +79,27 @@ flowchart TB
 
 **说明**：
 
-- **算什么 ① 递推式**：三种层各自的公式，以及它们为什么能看成同一个「带衰减的线性注意力」；一个 3 个 token 的例子用三种算法各算一遍（[第二章](#二这类层算什么)）。
-- **算什么 ② 最小实现**：CPU 上的 PyTorch 代码，按块和逐 token 的结果对上；decode 一步怎样读写状态槽位；一个请求的状态占多少字节（[第三章](#三自己实现一个最小的)）。
-- **现有实现 ① 各 kernel 怎么做**：v0.35.0 里每一步由哪个 kernel 做、哪些来自外部库、状态在显存里怎么放（[第四章](#四现有实现各是怎么做的)）。
+- **算什么 ① 递推式**：三种层各自的公式，以及它们为什么能看成同一个「带衰减的线性注意力」；一个 3 个 token 的例子用三种算法各算一遍；Mamba-1 的衰减是矩阵，块内写不成矩阵乘（[第二章](#二这类层算什么)）。
+- **算什么 ② 最小实现**：CPU 上的 PyTorch 代码，按块和逐 token 的结果对上；块内衰减为什么要先掩码再取指数、怎样把块起点状态拆出方程组；decode 一步怎样读写状态槽位，再用 Triton 写成 GPU kernel；一个请求的状态占多少字节（[第三章](#三自己实现一个最小的)）。
+- **现有实现 ① 各 kernel 怎么做**：v0.35.0 里每一步由哪个 kernel 做、哪些来自外部库、ReplaySSM 怎样省掉每步写回整个状态、状态在显存里怎么放（[第四章](#四现有实现各是怎么做的)）。
 - **现有实现 ② 怎么选**：这类层没有 attention 那样的优先级表，后端由层的类型一对一定下，kernel 在层内部按平台和开关选（[第五章](#五什么时候选哪种)）。
 - **接进引擎 ① 接口**：后端类、元数据、状态和 KV cache 怎样共用一个块池，prefix caching 与投机解码怎样处理覆盖式的状态（[第六章](#六接进-vllm)）。
 - **接进引擎 ② 测试**：和谁比、容忍度、测试文件（[第七章](#七测试与验收)）。
 
 | 章 | 主题 | 内容 |
 |---|---|---|
-| 二 | 这类层算什么 | 线性注意力<br/>Gated DeltaNet<br/>Mamba2<br/>短卷积与 conv_state<br/>手算：递推与矩阵形式<br/>按块：块内矩阵、块间传状态 |
-| 三 | 最小实现 | 逐 token 递推<br/>按块并行<br/>两种算法对照<br/>decode 一步与状态槽位<br/>conv_state<br/>状态占多少字节 |
-| 四 | 现有实现 | 目录与来源<br/>一层 GDN 的一次调用<br/>GDN 的 prefill kernel<br/>GDN 的 decode kernel<br/>Mamba2<br/>短卷积<br/>Lightning Attention<br/>状态布局<br/>对比表 |
+| 二 | 这类层算什么 | 线性注意力<br/>Gated DeltaNet<br/>Mamba2<br/>短卷积与 conv_state<br/>手算：递推与矩阵形式<br/>按块：块内矩阵、块间传状态<br/>Mamba-1 与 Mamba-2 的分界 |
+| 三 | 最小实现 | 逐 token 递推<br/>按块并行<br/>两种算法对照<br/>块内衰减先掩码再取指数<br/>把 S0 拆出方程组：u 和 w<br/>decode 一步与状态槽位<br/>用 Triton 写 decode 一步<br/>conv_state<br/>状态占多少字节 |
+| 四 | 现有实现 | 目录与来源<br/>一层 GDN 的一次调用<br/>GDN 的 prefill kernel<br/>GDN 的 decode kernel<br/>Mamba2<br/>ReplaySSM<br/>短卷积<br/>Lightning Attention<br/>状态布局<br/>对比表 |
 | 五 | 什么时候选哪种 | 两层选择<br/>GDN prefill 的 kernel<br/>GDN decode 的 kernel<br/>Mamba2 的 kernel 开关<br/>CPU<br/>判断表 |
 | 六 | 接进 vLLM | 和 attention 后端对照<br/>层要实现的方法<br/>每步的元数据<br/>和 KV cache 共用块池<br/>prefix caching<br/>投机解码<br/>CUDA Graph<br/>加一种新层的清单 |
 | 七 | 测试与验收 | 和逐 token 递推比<br/>测试文件<br/>确认选中了哪个 kernel |
 | 八 | 本文小结 |  |
-| 九 | 自测 | 8 道题 |
+| 九 | 自测 | 10 道题 |
 
 表：本文的章节安排
 
-版本：vLLM v0.35.0；练习代码在 PyTorch 2.2.2（CPU）上写成。贯穿全文的真实例子是 Qwen3-Next-80B-A3B，维度取自它的[官方配置](https://huggingface.co/Qwen/Qwen3-Next-80B-A3B-Instruct/raw/main/config.json)：48 层，`full_attention_interval = 4`，即 36 层 GDN、12 层 attention；GDN 层 16 个 key head、32 个 value head，head 维都是 128，卷积宽 4；attention 层 2 个 KV head，head 维 256；bf16。
+贯穿全文的真实例子是 Qwen3-Next-80B-A3B，维度取自它的[官方配置](https://huggingface.co/Qwen/Qwen3-Next-80B-A3B-Instruct/raw/main/config.json)：48 层，`full_attention_interval = 4`，即 36 层 GDN、12 层 attention；GDN 层 16 个 key head、32 个 value head，head 维都是 128，卷积宽 4；attention 层 2 个 KV head，head 维 256；bf16。
 
 ## 二、这类层算什么
 
@@ -228,7 +228,7 @@ if HAS_D:
 
 ### 4. 短卷积与 conv_state
 
-Mamba2 和 GDN 在递推之前，都先让投影出来的向量过一个**逐通道的因果卷积**：宽度 $$w = 4$$，每个通道一组 4 个权重，第 $$t$$ 个输出只看第 $$t-3$$ 到 $$t$$ 个输入，再过 SiLU：
+Mamba2 和 GDN 在递推之前，都先让投影出来的向量过一个**逐通道的因果卷积**：宽度 $$w = 4$$，每个通道一组 4 个权重，第 $$t$$ 个输出只看第 $$t-3$$ 到 $$t$$ 个输入，再过 [SiLU](# "tip: 一种激活函数，silu(x) = x · sigmoid(x)，逐元素计算。")：
 
 $$
 y_t[c] = \mathrm{silu}\Big(\sum_{j=0}^{w-1} W[c, j]\; x_{t-w+1+j}[c]\Big)
@@ -330,7 +330,151 @@ flowchart TB
 - decode 每个请求只有 1 个 token，按块没有意义，单步 kernel 一次把「读状态、更新、写回」做完；
 - 两套 kernel 读写的是同一个状态槽位，所以一个请求可以先 prefill、再 decode，也可以在 [chunked prefill](# "tip: 把一个长 prompt 的 prefill 切成几段，分几步做完，每步和别的请求的 decode 拼成一个 batch。") 时分几段 prefill，每段从槽位读出上一段留下的状态。
 
-GDN 的块内多一步：$$u_i$$ 依赖块内前面的 token 写进状态的东西，所以整块的 $$u$$ 满足一个 $$C \times C$$ 的下三角方程组（推导见[《长上下文的成本与结构手段》的「同一个算式的三种算法」](/long-context-cost-and-structural-remedies.html#3-同一个算式的三种算法递归并行分块)一节）。第三章的代码会把它解出来。
+GDN 的块内多一步：$$u_i$$ 依赖块内前面的 token 写进状态的东西，所以整块的 $$u$$ 满足一个 $$C \times C$$ 的下三角方程组（推导见[《长上下文的成本与结构手段》的「同一个算式的三种算法」](/long-context-cost-and-structural-remedies.html#3-同一个算式的三种算法递归并行分块)一节）。[第三章第 2 节](#2-按块并行)的代码会把它解出来。
+
+### 7. Mamba-1 与 Mamba-2 的分界：衰减是矩阵还是标量
+
+Mamba2 的前身 Mamba（下文叫 Mamba-1，论文 arXiv 2312.00752，2023）的核心层叫 S6（selective state space，选择性状态空间），递推和第 3 节同一个样子，差别在衰减的形状。一层有 $$D$$ 个通道，每个通道一个 $$N$$ 维状态；$$A$$ 是一个 $$D \times N$$ 的矩阵（每个通道一组 $$N$$ 个衰减系数），步长 $$\Delta_t$$ 每个通道一个：
+
+$$
+h_t[d, n] = \exp\big(\Delta_t[d]\, A[d, n]\big)\, h_{t-1}[d, n] + \Delta_t[d]\, x_t[d]\, B_t[n],\qquad
+y_t[d] = \sum_{n} C_t[n]\, h_t[d, n]
+$$
+
+Mamba2 把 $$A$$ 收成每个 head 一个负数、$$\Delta_t$$ 每个 head 一个数，一个 token 的衰减 $$\exp(\Delta_t A)$$ 就只剩一个数。
+
+| 对比项 | Mamba-1（S6） | Mamba-2（SSD） |
+|---|---|---|
+| $$A$$ 的形状 | $$[D, N]$$ | 每个 head 一个数 |
+| $$\Delta_t$$ | 每个通道一个 | 每个 head 一个 |
+| 一个 token 的衰减 | $$[D, N]$$，各元素不同 | 一个数 |
+| 块内的「注意力矩阵」 | 每个通道一个 $$T \times T$$，指数里带 $$n$$ | 一个 $$T \times T$$，所有通道共用 |
+| prefill 的算法 | 并行前缀扫描，逐元素乘加 | 按块，块内矩阵乘 |
+| 主要用到的计算单元 | [CUDA core](# "tip: GPU 上做普通标量 / 向量运算的单元，逐元素乘加都在这里做。") | [Tensor Core](# "tip: NVIDIA GPU 上专做小矩阵乘加的硬件单元，只接矩阵乘，逐元素运算用不上它。") |
+
+表：Mamba-1 与 Mamba-2 的衰减形状和算法
+
+**块内为什么写不成矩阵乘。** 记 $$c_i[d] = \sum_{m \le i} \Delta_m[d]$$（块内累计步长），照第 6 节的办法展开块内项，Mamba-1 是：
+
+$$
+y_i[d] \mathrel{+}= \sum_{j \le i} \Big[\sum_n C_i[n]\, B_j[n]\, e^{A[d,n]\,(c_i[d] - c_j[d])}\Big]\, \Delta_j[d]\, x_j[d]
+$$
+
+方括号里的 $$n$$ 同时出现在 $$C_i[n] B_j[n]$$ 和指数里，求和提不出来：方括号是一个 $$[D, T, T]$$ 的张量，每个元素是 $$N$$ 个不同指数项的和，没有一处是两个矩阵相乘。Mamba-2 的 $$A$$ 是一个数 $$a$$，累计步长 $$c$$ 也和 $$d$$ 无关，指数提到求和外面：
+
+$$
+\sum_n C_i[n]\, B_j[n]\, e^{a\,(c_i - c_j)} = (C B^\top)_{ij}\; \Gamma_{ij}
+$$
+
+$$C B^\top$$ 是一次矩阵乘，逐元素乘上衰减比 $$\Gamma$$（第三章第 2 节的 `Gam`）后再乘 $$\Delta x$$，又是一次矩阵乘。第 3 节说「Mamba2 是一种线性注意力」，靠的就是这一步。
+
+**Mamba-1 怎么并行。** 每个 $$(d, n)$$ 是一条独立的一阶线性递推 $$h_t = a_t h_{t-1} + b_t$$（$$a_t$$ 是衰减，$$b_t = \Delta_t[d]\, x_t[d]\, B_t[n]$$）。先走 $$(a_j, b_j)$$ 再走 $$(a_i, b_i)$$，等于走一步 $$(a_i a_j,\; a_i b_j + b_i)$$，这个合成满足结合律，所以能用**并行前缀扫描**：第 1 轮每个位置和左边相距 1 的位置合成，第 2 轮相距 2，第 3 轮相距 4……$$\log_2 T$$ 轮后，每个位置都合成了从开头到自己的全部步骤。每一轮是对 $$T \times D \times N$$ 个元素的逐元素乘加：
+
+```python title="Mamba-1：逐 token 递推与并行前缀扫描（T = 8，D = 4，N = 3）"
+torch.manual_seed(0)
+T, D, N = 8, 4, 3
+f64 = torch.float64
+x = torch.randn(T, D, dtype=f64)
+dt = torch.nn.functional.softplus(torch.randn(T, D, dtype=f64))   # 每个通道一个步长
+A = -torch.rand(D, N, dtype=f64)                                   # [D, N]
+B = torch.randn(T, N, dtype=f64)
+C = torch.randn(T, N, dtype=f64)
+
+h = torch.zeros(D, N, dtype=f64)
+y_ref = []
+for t in range(T):
+    h = torch.exp(dt[t][:, None] * A) * h + (dt[t] * x[t])[:, None] * B[t][None, :]
+    y_ref.append(h @ C[t])
+y_ref = torch.stack(y_ref)
+
+# !ref m1-ab +1
+a = torch.exp(dt[:, :, None] * A)                 # [T, D, N]：每个元素自己的衰减
+b = (dt * x)[:, :, None] * B[:, None, :]          # [T, D, N]
+step, rounds = 1, 0
+while step < T:
+    a_new, b_new = a.clone(), b.clone()
+    # !ref m1-comb +1
+    a_new[step:] = a[step:] * a[:-step]
+    b_new[step:] = a[step:] * b[:-step] + b[step:]
+    a, b = a_new, b_new
+    step, rounds = step * 2, rounds + 1
+y_scan = torch.einsum("tdn,tn->td", b, C)         # 扫完 b[t] 就是 h_t
+print(f"Mamba-1：a、b 的形状 {tuple(a.shape)}，扫描 {rounds} 轮，"
+      f"与递推的输出最大差 {(y_scan - y_ref).abs().max().item():.2e}")
+
+# Mamba-1 的块内「注意力矩阵」：exp 里有 n，每个通道一个 T x T
+cum = torch.cumsum(dt[:, :, None] * A, 0)         # [T, D, N]
+causal = torch.ones(T, T, dtype=torch.bool).tril()
+# !ref m1-decay +1
+diff = cum[:, None] - cum[None, :]                # [T, T, D, N]
+decay = diff.masked_fill(~causal[:, :, None, None], float("-inf")).exp()
+L1 = torch.einsum("in,jn,ijdn->dij", C, B, decay)                  # [D, T, T]
+y1 = torch.einsum("dij,jd->id", L1, dt * x)
+print(f"Mamba-1 块内：衰减张量 {tuple(decay.shape)}，L 是 {tuple(L1.shape)}（每个通道一个），"
+      f"输出最大差 {(y1 - y_ref).abs().max().item():.2e}")
+
+# Mamba-2：A 是一个数，dt 每 token 一个，衰减与 d、n 无关
+a2 = -0.5
+dt2 = dt[:, 0]                                    # [T]
+h = torch.zeros(D, N, dtype=f64)
+y2_ref = []
+for t in range(T):
+    h = torch.exp(dt2[t] * a2) * h + dt2[t] * torch.outer(x[t], B[t])
+    y2_ref.append(h @ C[t])
+y2_ref = torch.stack(y2_ref)
+G = torch.cumsum(dt2 * a2, 0)
+Gam = (G[:, None] - G[None, :]).masked_fill(~causal, float("-inf")).exp()
+# !ref m2-mm +1
+L2 = (C @ B.T) * Gam                              # 一次矩阵乘 + 逐元素乘
+y2 = L2 @ (dt2[:, None] * x)                      # 又一次矩阵乘：[T, T] @ [T, D]
+print(f"Mamba-2 块内：L 是 {tuple(L2.shape)}（所有通道共用），"
+      f"输出最大差 {(y2 - y2_ref).abs().max().item():.2e}")
+```
+
+```text title="PyTorch 2.2.2 CPU 上的输出"
+Mamba-1：a、b 的形状 (8, 4, 3)，扫描 3 轮，与递推的输出最大差 8.88e-16
+Mamba-1 块内：衰减张量 (8, 8, 4, 3)，L 是 (4, 8, 8)（每个通道一个），输出最大差 8.88e-16
+Mamba-2 块内：L 是 (8, 8)（所有通道共用），输出最大差 8.88e-16
+```
+
+**说明**：
+
+- [`a`、`b`](#m1-ab) 都是 `[T, D, N]`，每个元素有自己的衰减；[合成的两行](#m1-comb)就是 $$(a_i a_j,\; a_i b_j + b_i)$$，8 个 token 扫 3 轮；
+- 每一轮只有逐元素乘加，用不上 Tensor Core。Mamba 论文的 kernel 把扫描放在片上做：从 [HBM](# "tip: High Bandwidth Memory，GPU 的显存，容量大、带宽高，但比片上存储慢得多。") 读 $$\Delta$$、$$A$$、$$B$$、$$C$$，只在 [SRAM](# "tip: GPU 片上的高速存储（共享内存、寄存器），容量以 KB 计。") 里展开 $$D \times N$$ 的状态、扫完，只把 $$y$$ 写回 HBM；
+- Mamba-1 的块内「注意力矩阵」是 `(4, 8, 8)`：每个通道一个，算它要先造一个 `(8, 8, 4, 3)` 的[衰减张量](#m1-decay)再按 $$n$$ 求和；Mamba-2 只有[一个 `(8, 8)`](#m2-mm)，所有通道共用，两步都是矩阵乘；
+- Mamba2 论文（arXiv 2405.21060，2024）的摘要说，它的核心层比 Mamba-1 的 selective SSM 快 2–8 倍。代价是表达力：一个 head 里所有通道、所有状态维共用同一个衰减。
+
+![Mamba-1 与 Mamba-2：一个 token 的衰减形状与块内矩阵](/img/in-post/linear-attention-and-ssm-operators-mamba1-vs-mamba2.svg)
+
+**说明**：
+
+- 左边一格一个衰减系数，数值取自上面脚本的第 1 个 token；右边整个 head 只有一个数；
+- 左边下方叠着的 4 个 $$T \times T$$ 下三角是 4 个通道各自的块内矩阵；右边只有一个，再和 $$\Delta x$$ 做一次矩阵乘。
+
+vLLM v0.35.0 不支持 Mamba-1 架构的模型：`MambaForCausalLM`、`FalconMambaForCausalLM`、`JambaForCausalLM` 都在 `_PREVIOUSLY_SUPPORTED_MODELS` 里，标的最后支持版本是 0.34.0，加载时报错（`vllm/model_executor/models/registry.py:982–985`、`:1357–1365`）；仓库里也没有 Mamba-1 的扫描 kernel。两种衰减的分界还留在单步 kernel 里：
+
+```python title="vllm/model_executor/layers/mamba/ops/mamba_ssm.py：_selective_scan_update_kernel（v0.35.0，节选）"
+if not TIE_HDIM:
+    dt = tl.load(dt_ptrs, mask=offs_m < dim, other=0.0).to(tl.float32)
+    ...
+    A = tl.load(
+        A_ptrs,
+        mask=(offs_m[:, None] < dim) & (offs_n[None, :] < dstate),
+        other=0.0,
+    ).to(tl.float32)
+    dA = fast_exp(A * dt[:, None])
+else:
+    dt = tl.load(dt_ptr).to(tl.float32)
+    ...
+    A = tl.load(A_ptr).to(tl.float32)
+    dA = fast_exp(A * dt)  # scalar, not a matrix
+```
+
+**说明**：
+
+- `TIE_HDIM` 为假时 `A` 按 `[dim, dstate]` 整块读进来，`dA` 是一个矩阵，这是 Mamba-1 的形状；为真时只读一个数，这是 Mamba-2（`mamba_ssm.py:414–433`）；
+- `MambaMixer2` 的 `A` 只有 `[num_heads]` 个数（`mamba_mixer2.py:491–496`），decode 前用 `expand` 摊成 `[heads, head_dim, d_state]`（`mamba_mixer2.py:1029–1033`），最后两维步长为 0、不复制数据；`selective_state_update` 看到 `A`、`dt`、`dt_bias` 的最后两维步长都是 0，就把 `TIE_HDIM` 设为真（`mamba_ssm.py:636–641`）；
+- decode 只走一步，两种形状都是逐元素运算，差别只在读多少个数。两代模型在 kernel 上真正分开的是 prefill。
 
 ## 三、自己实现一个最小的
 
@@ -374,21 +518,22 @@ def chunk_forward(q, k, v, g, beta, S0, delta=True):
     n = q.shape[0]
     G = torch.cumsum(g, 0)                               # log 累计衰减，gamma_i = exp(G_i)
     gam = torch.exp(G)
-    Gam = torch.exp(G[:, None] - G[None, :])             # gamma_i / gamma_j
-    lower = torch.tril(torch.ones(n, n, dtype=q.dtype), -1)
+    causal = torch.ones(n, n, dtype=torch.bool).tril()   # j <= i 为 True
+    # Gam[i, j] = gamma_i / gamma_j；j > i 处先填 -inf，取指数后为 0
+    # !ref ch-gam
+    Gam = (G[:, None] - G[None, :]).masked_fill(~causal, float("-inf")).exp()
     if delta:
         # (I + M) U = R：下三角方程组，M 是块内 token 两两之间 k 的相似度
         # !ref ch-m +1
-        M = beta[:, None] * Gam * (k @ k.T) * lower
+        M = (beta[:, None] * Gam * (k @ k.T)).tril(-1)
         R = beta[:, None] * (v - gam[:, None] * (k @ S0))
         # !ref ch-solve +1
         U = torch.linalg.solve_triangular(torch.eye(n, dtype=q.dtype) + M, R,
                                           upper=False, unitriangular=True)
     else:
         U = v
-    causal = torch.tril(torch.ones(n, n, dtype=q.dtype))
     # !ref ch-out
-    out = gam[:, None] * (q @ S0) + ((q @ k.T) * Gam * causal) @ U   # 块间项 + 块内项
+    out = gam[:, None] * (q @ S0) + ((q @ k.T) * Gam) @ U   # 块间项 + 块内项
     # !ref ch-state
     S_end = gam[-1] * S0 + k.T @ (torch.exp(G[-1] - G)[:, None] * U)
     return out, S_end
@@ -408,7 +553,8 @@ def chunked(q, k, v, g, beta, S0, C=4, delta=True):
 
 **说明**：
 
-- [`M` 和 `R`](#ch-m) 是上面方程组的左右两边。`k @ k.T` 是块内 key 两两的内积，乘上衰减比 `Gam`、`beta`，只留严格下三角；
+- [`Gam`](#ch-gam) 是块内两两之间的衰减比 $$\Gamma_{ij}$$，只有 $$j \le i$$ 有意义。`j > i` 的位置先填成 $$-\infty$$ 再取指数，得到的是精确的 0；反过来先取指数再乘掩码，块长 64 时会出 NaN，见[第 4 节](#4-块内衰减比要先掩码再取指数)；
+- [`M` 和 `R`](#ch-m) 是上面方程组的左右两边。`k @ k.T` 是块内 key 两两的内积，乘上衰减比 `Gam`、`beta`，`tril(-1)` 只留严格下三角；
 - [`solve_triangular`](#ch-solve) 解出整块的 $$U$$。$$U$$ 就是这一块里每个 token 真正写进状态的值；
 - [输出](#ch-out)是块间项（用 $$q$$ 读块起点的状态，乘衰减 $$\gamma_i$$）加块内项（一个下三角的 $$n \times n$$ 矩阵乘 $$U$$），和第二章第 6 节的式子同形，只是 $$v$$ 换成了 $$U$$；
 - [块末状态](#ch-state)是起点状态衰减到块末，再加上每个 token 写进去的 $$k_j u_j^\top$$ 衰减到块末；
@@ -480,7 +626,169 @@ print(f"Mamba2 递推 与 按块线性注意力：输出最大差 {(y_ref - y_ch
 Mamba2 递推 与 按块线性注意力：输出最大差 1.78e-15
 ```
 
-### 4. decode 一步：读槽位、更新、写回
+### 4. 块内衰减比要先掩码再取指数
+
+`Gam` 里 $$j > i$$ 的那一半用不上，去掉它的顺序有讲究。$$g_t < 0$$，块内累计的 $$G$$ 单调递减；$$j > i$$ 时 $$G_i - G_j = -\sum_{i < m \le j} g_m > 0$$，取指数得到一个大于 1 的数，块越长、衰减越强就越大。GDN 的块长是 64，衰减强的 head 每个 token 的 $$g$$ 到 $$-2$$（$$\alpha = e^{-2} \approx 0.135$$）时，右上角是 $$e^{63 \times 2} = e^{126}$$，而 fp32 的 `exp` 在指数超过 88.72 时就上溢成 inf。
+
+先取指数、再乘掩码的写法是这样的（其余和第 2 节的 `chunk_forward` 相同）：
+
+```python title="反例：先对整个 n × n 取指数，再乘掩码"
+Gam = torch.exp(G[:, None] - G[None, :])             # 上三角是 exp(正数)
+lower = torch.tril(torch.ones(n, n, dtype=q.dtype), -1)
+M = beta[:, None] * Gam * (k @ k.T) * lower          # inf * 0 = NaN
+...
+causal = torch.tril(torch.ones(n, n, dtype=q.dtype))
+out = gam[:, None] * (q @ S0) + ((q @ k.T) * Gam * causal) @ U
+```
+
+把它记作 `chunk_forward_exp_first`，在块长 64、每个 token $$g = -2$$ 的 fp32 输入上和第 2 节的写法、逐 token 递推比，再看一眼反向：
+
+```python title="块长 64、每个 token g = −2：先取指数与先掩码"
+n = 64
+g = torch.full((n,), -2.0)
+G = torch.cumsum(g, 0)
+diff = G[:, None] - G[None, :]
+print(f"块长 {n}：G_i - G_j 最大 {diff.max().item():.0f}")
+for dt_ in (torch.float32, torch.float16):
+    limit = torch.log(torch.tensor(torch.finfo(dt_).max, dtype=torch.float32)).item()
+    print(f"  {str(dt_):14s} 的 exp 在指数超过 {limit:.2f} 时上溢")
+print("先取指数：inf 个数", torch.isinf(torch.exp(diff)).sum().item(),
+      " 再乘掩码后 NaN 个数",
+      torch.isnan(torch.exp(diff) * torch.tril(torch.ones(n, n), -1)).sum().item())
+causal = torch.ones(n, n, dtype=torch.bool).tril()
+safe = diff.masked_fill(~causal, float("-inf")).exp()
+print("先掩码：inf 个数", torch.isinf(safe).sum().item(),
+      " NaN 个数", torch.isnan(safe).sum().item())
+
+q, k, v, _, beta = make_inputs(n, dk, dv, torch.float32)
+S0 = torch.zeros(dk, dv)
+o_rec, S_rec = recurrent(q, k, v, g, beta, S0)
+o_bad, S_bad = chunk_forward_exp_first(q, k, v, g, beta, S0)
+o_ok, S_ok = chunk_forward(q, k, v, g, beta, S0)
+print(f"先取指数的 chunk_forward：{n} 行输出里 "
+      f"{torch.isnan(o_bad).any(1).sum().item()} 行含 NaN，"
+      f"末状态含 NaN {torch.isnan(S_bad).any().item()}")
+print(f"先掩码的 chunk_forward：输出最大差 {(o_ok - o_rec).abs().max().item():.2e}"
+      f"  末状态最大差 {(S_ok - S_rec).abs().max().item():.2e}")
+
+# !ref nan-bwd +5
+m = torch.tensor([True, False])
+x1 = torch.tensor([1.0, 100.0], requires_grad=True)
+torch.where(m, x1.exp(), torch.zeros(2)).sum().backward()
+x2 = torch.tensor([1.0, 100.0], requires_grad=True)
+x2.masked_fill(~m, float("-inf")).exp().sum().backward()
+print("反向：先 exp 再 where", x1.grad.tolist(), " 先掩码再 exp", x2.grad.tolist())
+```
+
+```text title="PyTorch 2.2.2 CPU 上的输出"
+块长 64：G_i - G_j 最大 126
+  torch.float32  的 exp 在指数超过 88.72 时上溢
+  torch.float16  的 exp 在指数超过 11.09 时上溢
+先取指数：inf 个数 190  再乘掩码后 NaN 个数 190
+先掩码：inf 个数 0  NaN 个数 0
+先取指数的 chunk_forward：64 行输出里 19 行含 NaN，末状态含 NaN False
+先掩码的 chunk_forward：输出最大差 1.19e-07  末状态最大差 5.96e-08
+反向：先 exp 再 where [2.7182817459106445, nan]  先掩码再 exp [2.7182817459106445, 0.0]
+```
+
+**说明**：
+
+- 190 个 inf：$$j - i \ge 45$$ 时 $$2(j - i) > 88.72$$，这样的 $$(i, j)$$ 有 $$19 + 18 + \dots + 1 = 190$$ 对。乘掩码把它们变成 NaN（inf × 0 在浮点里是 NaN）；
+- `solve_triangular` 只读下三角，`M` 右上角的 NaN 没有进 `U`，末状态也就没事；输出里的 `(q @ k.T) * Gam * causal` 把 NaN 留在右上角，再乘 `U` 时摊进整行：第 0 到第 18 行（右边还有相距 45 以上的 token）全成了 NaN。末状态对、只坏一部分输出，单比末状态的测试抓不到它；
+- fp16 的阈值只有 11.09，每个 token $$g = -0.2$$、块长 64 就上溢；bf16 的指数位和 fp32 一样多，阈值同为 88.72；
+- 先掩码：`masked_fill(~causal, -inf)` 后 $$e^{-\infty} = 0$$，右上角是精确的 0，之后乘什么都还是 0；
+- [反向](#nan-bwd)：用 `torch.where(causal, exp(diff), 0)` 前向不出 NaN，梯度会：被选掉的一边梯度是 0，链式法则里再乘 $$e^{100}$$ 一类的数，0 × inf = NaN。先掩码再取指数，前向反向都干净。
+
+真实 kernel 有两种处理办法。FLA 的分块 kernel 先在整个块上取指数，再用 `tl.where` 选：
+
+```python title="vllm/third_party/flash_linear_attention/ops/chunk_scaled_dot_kkt.py：chunk_scaled_dot_kkt_fwd_kernel（v0.35.0，节选）"
+if USE_G:
+    p_g = g + bos * H + i_h + o_t * H
+    b_g = tl.load(p_g, mask=m_t, other=0.0)
+    b_g_diff = b_g[:, None] - b_g[None, :]
+    b_A = b_A * exp(b_g_diff)
+b_A = b_A * b_beta[:, None]
+
+m_A = (o_t[:, None] > o_t[None, :]) & (m_t[:, None] & m_t)
+b_A = tl.where(m_A, b_A, 0)
+```
+
+**说明**：
+
+- `tl.where` 是逐元素选择，不做乘法：右上角算出来的 inf 或 NaN 直接被 0 换掉，不会漏进下三角（`chunk_scaled_dot_kkt.py:85–93`；算块内项的 `chunk_o.py:118–126` 同样是先 `exp` 再 `tl.where`）；
+- `g` 在进这个 kernel 之前已经用 fp32 求过块内前缀和（`chunk_local_cumsum` 的 `output_dtype` 默认 `torch.float`，`cumsum.py:216–223`），所以阈值是 88.72，不是 fp16 的 11.09；
+- vLLM 拷进来的这几个分块 kernel 只有前向，`tl.where` 在反向里的 NaN 问题不出现。
+
+Mamba2 的 SSD kernel 用另一种办法：取指数之前把指数截到 0 以下，右上角最大是 $$e^0 = 1$$，再按因果掩码选（`ssd_chunk_scan.py:440–445`）：
+
+```python title="vllm/model_executor/layers/mamba/ops/ssd_chunk_scan.py：_chunk_scan_fwd_kernel（v0.35.0，节选）"
+cb *= fast_exp(tl.minimum(dA_cs_m[:, None] - dA_cs_k[None, :], 0.0))
+dt_k = tl.load(dt_ptrs, mask=offs_k < chunk_size - k, other=0.0).to(tl.float32)
+cb *= dt_k
+if IS_CAUSAL:
+    mask = offs_m[:, None] >= k + offs_k[None, :]
+    cb = tl.where(mask, cb, 0.0)
+```
+
+三种写法在下三角上的值完全一样，差别只在右上角那一半怎么处理。自己写 PyTorch 参考时用先掩码的写法；写 Triton kernel 时，`tl.where` 和截断都可以，但不能用乘以 0/1 掩码代替选择。
+
+### 5. 把块起点状态拆出方程组：u 和 w
+
+第 2 节的右端项 `R` 里有块起点状态 $$S_0$$，所以第 $$c$$ 块的方程组要等第 $$c-1$$ 块算完才能解，解方程这一步也成了串行的。左边的 $$(I + M)$$ 只和本块的 $$k$$、$$g$$、$$\beta$$ 有关，方程又是线性的，可以把右端项拆成两半分别解：
+
+$$
+U = (I + M)^{-1}\beta\,(v - \gamma\, k S_0) = \underbrace{(I + M)^{-1}\beta v}_{u} - \underbrace{(I + M)^{-1}\beta\gamma k}_{w}\; S_0
+$$
+
+$$u$$ 是 $$[n, d_v]$$，$$w$$ 是 $$[n, d_k]$$，两个都与 $$S_0$$ 无关，所有块可以同时算；沿块串行的只剩 $$U = u - w S$$ 这一次 $$[n, d_k] \times [d_k, d_v]$$ 的矩阵乘和状态更新：
+
+```python title="先并行算各块的 u、w，再沿块串行做 U = u − wS"
+def chunk_u_w(k, v, g, beta):
+    """与块起点状态无关的部分：u = (I+M)^-1 beta v，w = (I+M)^-1 beta gamma k。"""
+    n = k.shape[0]
+    G = torch.cumsum(g, 0)
+    causal = torch.ones(n, n, dtype=torch.bool).tril()
+    Gam = (G[:, None] - G[None, :]).masked_fill(~causal, float("-inf")).exp()
+    A = torch.eye(n, dtype=k.dtype) + (beta[:, None] * Gam * (k @ k.T)).tril(-1)
+    u = torch.linalg.solve_triangular(A, beta[:, None] * v,
+                                      upper=False, unitriangular=True)
+    w = torch.linalg.solve_triangular(A, (beta * torch.exp(G))[:, None] * k,
+                                      upper=False, unitriangular=True)
+    return u, w
+
+
+T, C = 10, 4
+q, k, v, g, beta = make_inputs(T, dk, dv, torch.float64)
+# 非零的初始状态（续算）
+S0 = torch.randn(dk, dv, dtype=torch.float64)
+# !ref uw-par +1
+uw = [chunk_u_w(k[s:s + C], v[s:s + C], g[s:s + C], beta[s:s + C])
+      for s in range(0, T, C)]
+S = S0
+for c, s in enumerate(range(0, T, C)):
+    u, w = uw[c]
+    # !ref uw-ser
+    U = u - w @ S
+    G = torch.cumsum(g[s:s + C], 0)
+    S = torch.exp(G[-1]) * S + k[s:s + C].T @ (torch.exp(G[-1] - G)[:, None] * U)
+_, S_rec = recurrent(q, k, v, g, beta, S0)
+_, S_chk = chunked(q, k, v, g, beta, S0, C=C)
+print(f"u、w 两遍 与 递推：末状态最大差 {(S - S_rec).abs().max().item():.2e}"
+      f"  与 chunked：{(S - S_chk).abs().max().item():.2e}")
+```
+
+```text title="PyTorch 2.2.2 CPU 上的输出"
+u、w 两遍 与 递推：末状态最大差 1.11e-16  与 chunked：1.11e-16
+```
+
+**说明**：
+
+- [第一遍](#uw-par)对每块各解两次三角方程组，块与块之间没有依赖；
+- [第二遍](#uw-ser)是唯一串行的循环，每块只做一次矩阵乘加一次状态更新，不再解方程；
+- 初始状态取了随机的非零值，相当于 chunked prefill 的续算，验证的正是 $$S_0$$ 拆得对不对；
+- 第四章第 3 节的 FLA 六步就是这个拆法：`solve_tril` 和 `recompute_w_u_fwd` 是第一遍，`chunk_gated_delta_rule_fwd_h` 里的 `b_v = u - w @ h` 是第二遍。这个拆法叫[WY 表示](# "tip: 把若干个 Householder 型的秩一更新的连乘，写成单位阵减一个低秩矩阵乘积的形式，这样一串更新可以一次用矩阵乘做完。")，来自 [DeltaNet 的并行化论文](https://arxiv.org/abs/2406.06484)。
+
+### 6. decode 一步：读槽位、更新、写回
 
 引擎里的状态不是一个个单独的张量，而是一个大张量按请求分槽位：`state_pool[slot]` 是一个请求的状态。decode 一步从槽位读出状态，更新一次，再原地写回：
 
@@ -507,9 +815,192 @@ o_ref, S_ref = recurrent(q, k, v, g, beta, torch.zeros(dk, dv))
 prefill 7 + decode 3 与递推 10 步：输出最大差 5.96e-08  槽位里的状态最大差 2.98e-08
 ```
 
-这里的「0 号留作空槽」和 vLLM 一致：块号 0 是空块（`NULL_BLOCK_ID = 0`，`vllm/v1/attention/backends/utils.py:56`），[CUDA Graph](# "tip: CUDA 的一个功能：把一串 kernel 调用连同它们的参数录下来，之后一次提交重放。只录了几档 batch 大小，真实 batch 要补齐到最近的一档。") 补齐出来的行都指向它，单步 kernel 读到 0 号直接返回（`fused_recurrent.py:114`）。
+这里的「0 号留作空槽」和 vLLM 一致：块号 0 是空块（`NULL_BLOCK_ID = 0`，`vllm/v1/attention/backends/utils.py:56`），[CUDA Graph](# "tip: CUDA 的一个功能：把一串 kernel 调用连同它们的参数录下来，之后一次提交重放。只录了几档 batch 大小，真实 batch 要补齐到最近的一档。") 补齐出来的行都指向它，单步 kernel 读到 0 号直接返回（`vllm/third_party/flash_linear_attention/ops/fused_recurrent.py:114–116`）。
 
-### 5. conv_state
+### 7. 用 Triton 写 GPU 版：decode 一步
+
+第 6 节的 `decode_step` 搬到 GPU 上，算的东西不变，难在数据怎么找、怎么分：
+
+1. **按槽位找状态**：一个 batch 里各请求的状态散在大张量的不同槽位里，kernel 拿 `state_indices` 查自己的槽位；补齐的行指向 0 号空块，要早退，不碰任何状态；
+2. **状态块一直留在寄存器里**：一步 decode 读写整个状态（Qwen3-Next 一个 GDN 层 1 MiB），每个元素只做几次乘加，耗时取决于搬多少字节。读进来、更新、写回在同一个 program 里一次做完，中间不落显存；
+3. **形状不整齐**：`tl.arange` 的长度必须是 2 的幂，$$d_k$$、$$d_v$$ 不是块长的整数倍时，越界的行列靠掩码挡住；
+4. **精度**：状态存成 bf16 或 fp32，读进来一律转成 fp32 再算。
+
+**怎么分工。** 状态池按 `[num_slots, HV, V, K]` 连续存放：每个槽位、每个 value head 一个 $$[d_v, d_k]$$ 的矩阵，和 vLLM 的 GDN ssm_state 一样是第 1 节 $$S$$ 的转置。一个 program 负责（一个请求，一个 value head，$$d_v$$ 方向的一段 `BV` 行），读写这个 head 状态里 `[BV, BK]` 的一块；`BK` 是 $$d_k$$ 向上取的 2 的幂，整个 $$d_k$$ 放进一块。grid 开两维：`(cdiv(V, BV), N × HV)`。Triton 里 program、`tl.arange`、带掩码的 `tl.load` / `tl.store` 是什么，见《GPU Kernel 工程》的[《Triton——块级编程与编译器的边界》的「四个原语」](/triton-block-level-programming.html#2-四个原语program_idarangeloadstoremask)一节。
+
+![一个 program 读写的状态块：按 state_indices 找槽位，掩码挡住越界的行列](/img/in-post/linear-attention-and-ssm-operators-triton-decode-tile.svg)
+
+**说明**：
+
+- 例子是下面测试用的尺寸：4 个请求、2 个 key head、4 个 value head，$$d_k = 20$$、$$d_v = 24$$，`BK = 32`、`BV = 16`，grid 是 `(2, 16)`，一共 32 个 program；
+- 请求 1 指向 0 号空块，它的 8 个 program 只把输出写成 0 就返回；
+- 高亮的是 `program_id = (1, 2)`：请求 0、value head 2、$$d_v$$ 方向第 2 段。它的 16 行里只有 8 行（行 16–23）在 $$d_v = 24$$ 以内，32 列里只有 20 列在 $$d_k = 20$$ 以内，其余靠掩码不读不写。
+
+```python title="最小的 GDN decode Triton kernel：按槽位读状态、走一步递推、原地写回"
+@triton.jit
+def gdn_decode_kernel(
+    q, k, v, g, beta,      # q、k：[N, H, K]；v：[N, HV, V]；g、beta：[N, HV]
+    o,                     # [N, HV, V]
+    state,                 # [num_slots, HV, V, K]，原地读写
+    state_indices,         # [N]：每个请求的槽位号
+    stride_slot,           # state.stride(0) = HV * V * K
+    H: tl.constexpr, HV: tl.constexpr,
+    K: tl.constexpr, V: tl.constexpr,
+    BK: tl.constexpr, BV: tl.constexpr,
+):
+    # !ref tri-pid +4
+    i_v = tl.program_id(0)                 # V 方向第几段
+    i_nh = tl.program_id(1)                # 请求 × value head
+    i_n = i_nh // HV
+    i_hv = i_nh % HV
+    i_h = i_hv // (HV // H)                # GQA：HV // H 个 value head 共用一个 key head
+
+    # !ref tri-mask +4
+    o_k = tl.arange(0, BK)
+    o_v = i_v * BV + tl.arange(0, BV)
+    mask_k = o_k < K
+    mask_v = o_v < V
+    mask_h = mask_v[:, None] & mask_k[None, :]
+    p_o = o + (i_n * HV + i_hv) * V + o_v
+
+    # !ref tri-slot +4
+    slot = tl.load(state_indices + i_n).to(tl.int64)
+    if slot <= 0:                          # 空槽位：输出写 0，不读写状态
+        zero = tl.zeros([BV], dtype=tl.float32)
+        tl.store(p_o, zero.to(p_o.dtype.element_ty), mask=mask_v)
+        return
+
+    # !ref tri-ptr +1
+    p_h = state + slot * stride_slot + i_hv * V * K + o_v[:, None] * K + o_k[None, :]
+    b_h = tl.load(p_h, mask=mask_h, other=0).to(tl.float32)          # [BV, BK]
+    off_qk = (i_n * H + i_h) * K + o_k
+    b_q = tl.load(q + off_qk, mask=mask_k, other=0).to(tl.float32)
+    b_k = tl.load(k + off_qk, mask=mask_k, other=0).to(tl.float32)
+    off_v = (i_n * HV + i_hv) * V + o_v
+    b_v = tl.load(v + off_v, mask=mask_v, other=0).to(tl.float32)
+    b_g = tl.load(g + i_n * HV + i_hv).to(tl.float32)
+    b_beta = tl.load(beta + i_n * HV + i_hv).to(tl.float32)
+
+    # !ref tri-upd +3
+    b_h *= tl.exp(b_g)                                       # 衰减
+    b_u = b_beta * (b_v - tl.sum(b_h * b_k[None, :], 1))     # delta 修正：只写差额
+    b_h += b_u[:, None] * b_k[None, :]                       # 外积更新
+    b_o = tl.sum(b_h * b_q[None, :], 1)                      # 读出
+
+    tl.store(p_o, b_o.to(p_o.dtype.element_ty), mask=mask_v)
+    # !ref tri-store
+    tl.store(p_h, b_h.to(p_h.dtype.element_ty), mask=mask_h)  # 写回同一个槽位
+
+
+def gdn_decode(q, k, v, g, beta, state, state_indices, BV=16):
+    N, H, K = q.shape
+    HV, V = v.shape[1], v.shape[2]
+    BK = triton.next_power_of_2(K)         # 整个 K 放进一块（vLLM 也要求 NK = 1）
+    o = torch.empty_like(v)
+    # !ref tri-grid
+    grid = (triton.cdiv(V, BV), N * HV)
+    gdn_decode_kernel[grid](
+        q, k, v, g, beta, o, state, state_indices, state.stride(0),
+        H=H, HV=HV, K=K, V=V, BK=BK, BV=BV,
+    )
+    return o
+```
+
+**说明**：
+
+- [program 编号](#tri-pid)：第 0 维是 $$d_v$$ 方向第几段，第 1 维把请求和 value head 压在一起，再拆开；`i_h` 是这个 value head 共用的 key head，q、k 按它读。[grid](#tri-grid) 和这两维一一对应；
+- [下标与掩码](#tri-mask)：`o_k` 是 0 到 `BK − 1`，`o_v` 是这一段的 `BV` 个行号；`mask_k`、`mask_v` 标出哪些落在 $$d_k$$、$$d_v$$ 以内，`mask_h` 是两者的外积，形状 `[BV, BK]`。越界的位置读时取 0、写时跳过；
+- [查槽位](#tri-slot)：`<= 0` 和 vLLM 的单步 kernel 一样（`fused_recurrent.py:115`、`:301`），0 号是空块，`PAD_SLOT_ID = -1`（`vllm/v1/attention/backends/utils.py:55`）也一起挡住。早退前把输出写成 0，也和 vLLM 的 packed decode 一致（`fused_recurrent.py:301–304`）；
+- [状态指针](#tri-ptr)：连续存放的 `[num_slots, HV, V, K]` 里，元素 `[slot, i_hv, r, c]` 的偏移是 `slot × HV·V·K + i_hv × V·K + r × K + c`。`o_v[:, None]` 和 `o_k[None, :]` 广播出 `[BV, BK]` 个地址，一次 `tl.load` 把整块读进寄存器。`slot` 先转成 int64：槽位号乘上一个槽位的元素数（Qwen3-Next 上 52 万多），几千个槽位就超出 int32；
+- [四行更新](#tri-upd)和第 1 节的 `recurrent` 一行对一行（下表）。状态按 $$[d_v, d_k]$$ 存，所以 `S.T @ k` 在这里是「每行乘 `b_k` 再按行求和」；
+- 每一步都是矩阵乘向量，没有 `tl.dot`：Tensor Core 帮不上忙，时间花在读写 `b_h` 上，这正是第四章第 6 节 ReplaySSM 想省的东西；
+- [写回](#tri-store)用读进来时的同一组地址。不同 program 写的是互不重叠的块（不同请求的槽位不同；同一请求的不同 head、不同段落在不同地址），不需要同步。
+
+| `recurrent`（CPU 参考） | kernel | 做什么 |
+|---|---|---|
+| `S = alpha * S` | `b_h *= tl.exp(b_g)` | 衰减 |
+| `u = beta[t] * (v[t] - S.T @ k[t])` | `b_u = b_beta * (b_v - tl.sum(b_h * b_k[None, :], 1))` | delta 修正 |
+| `S = S + torch.outer(k[t], u)` | `b_h += b_u[:, None] * b_k[None, :]` | 外积更新 |
+| `out.append(S.T @ q[t])` | `b_o = tl.sum(b_h * b_q[None, :], 1)` | 读出 |
+
+表：Triton kernel 与 CPU 参考逐行对应
+
+和 vLLM v0.35.0 的 `fused_recurrent_gated_delta_rule_packed_decode`（`fused_recurrent.py:257–340` 是 kernel，`:438–524` 是启动函数）比，结构相同，多了三样：
+
+- 输入是卷积后拼在一起的 `mixed_qkv`，q、k、v 按偏移从同一行里取；$$g$$、$$\beta$$ 在 kernel 里由 `A_log`、`a`、`dt_bias`、`b` 现算，q、k 的 L2 归一化和 $$1/\sqrt{d_k}$$ 缩放也在 kernel 里做；
+- `BV` 默认取 `min(next_power_of_2(V), 32)`，再按卡调：B200 一类上 batch × head 不超过 64 时取 4，fp32 状态取 8；H200 上 fp32 状态取 4（`fused_recurrent.py:460–480`）；`num_warps = 1`（`:482`）；
+- batch × head 超过 65535 时 grid 改成三维 `(NV, HV, B)`，因为 CUDA 的 grid 第 2、3 维最大 65535（`:491–494`）。
+
+对拍用 CPU 参考：每个请求、每个 value head 调一次 `recurrent` 走一步，覆盖多个请求、[GQA](# "tip: Grouped-Query Attention：几个 value head 共用一组 key head，这里是 4 个 value head、2 个 key head。")、一个空槽位、$$d_k$$ 和 $$d_v$$ 都不是块长的整数倍，并连走两步，第二步读的是第一步写回的状态：
+
+```python title="和 CPU 参考对拍：多个请求、空槽位、K、V 不是块长的整数倍"
+DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
+NULL_BLOCK_ID = 0  # vllm/v1/attention/backends/utils.py:56；补齐的行指向它
+
+
+def reference(q, k, v, g, beta, state, state_indices):
+    """CPU 参考：每个请求、每个 value head 调一次 recurrent 走一步。"""
+    o = torch.zeros_like(v)
+    state = state.clone()
+    H, HV = q.shape[1], v.shape[1]
+    for n in range(q.shape[0]):
+        slot = int(state_indices[n])
+        if slot <= NULL_BLOCK_ID:
+            continue
+        for hv in range(HV):
+            h = hv // (HV // H)
+            S = state[slot, hv].T                  # 槽位里按 [V, K] 存，recurrent 要 [K, V]
+            out, S_new = recurrent(q[n, h][None], k[n, h][None], v[n, hv][None],
+                                   g[n, hv][None], beta[n, hv][None], S)
+            o[n, hv] = out[0]
+            state[slot, hv] = S_new.T
+    return o, state
+
+
+def make_step(N, H, HV, K, V):
+    q = torch.randn(N, H, K) * K ** -0.5
+    k = torch.nn.functional.normalize(torch.randn(N, H, K), dim=-1)
+    v = torch.randn(N, HV, V)
+    g = torch.nn.functional.logsigmoid(torch.randn(N, HV))
+    beta = torch.sigmoid(torch.randn(N, HV))
+    return q, k, v, g, beta
+
+
+torch.manual_seed(0)
+N, H, HV, K, V = 4, 2, 4, 20, 24       # K、V 都不是块长（BK = 32、BV = 16）的整数倍
+num_slots = 6
+state_indices = torch.tensor([3, NULL_BLOCK_ID, 1, 5], dtype=torch.int32)  # 第 2 行是补齐行
+state0 = torch.randn(num_slots, HV, V, K)
+
+state_ref = state0.clone()
+state_dev = state0.clone().to(DEVICE)
+idx_dev = state_indices.to(DEVICE)
+print(f"设备 {DEVICE}；N={N}，H={H}，HV={HV}，K={K}，V={V}；"
+      f"state_indices={state_indices.tolist()}")
+for step in range(2):                  # 连走两步：第二步读的是第一步写回的状态
+    inputs = make_step(N, H, HV, K, V)
+    o_ref, state_ref = reference(*inputs, state_ref, state_indices)
+    o = gdn_decode(*(t.to(DEVICE) for t in inputs), state_dev, idx_dev)
+    o, st = o.cpu(), state_dev.cpu()
+    ok = torch.allclose(o, o_ref, atol=1e-5) and torch.allclose(st, state_ref, atol=1e-5)
+    print(f"第 {step + 1} 步：输出最大差 {(o - o_ref).abs().max().item():.2e}，"
+          f"状态最大差 {(st - state_ref).abs().max().item():.2e}，allclose {ok}")
+used = [s for s in state_indices.tolist() if s > NULL_BLOCK_ID]
+untouched = [s for s in range(num_slots) if s not in used]
+same = torch.equal(st[untouched], state0[untouched])
+print(f"空槽位和没被引用的槽位 {untouched} 原样未动：{same}")
+print(f"空槽位那一行的输出全为 0：{bool((o[1] == 0).all())}")
+```
+
+<!-- TODO-OUTPUT: operator-development/linear-attention-ssm/triton_gdn_decode.py TRITON_INTERPRET=1 的完整输出 -->
+
+**说明**：
+
+- 没有 GPU 时用 `TRITON_INTERPRET=1 python triton_gdn_decode.py`：Triton 的解释器在 CPU 上逐个 program 执行 kernel，张量放在 CPU 上，32 个 program 几秒跑完；
+- 除了输出和状态对得上，还检查两件事：空槽位 0 和没被任何请求引用的槽位 2、4 一个字节都没变，空槽位那一行的输出全是 0。少了其中任何一条，CUDA Graph 补齐的行就可能改写别人的状态；
+- 容忍度取 `atol = 1e-5`：两边都是 fp32，差别只来自求和顺序。状态存 bf16 时要放宽到第七章那一档。
+
+### 8. conv_state
 
 ```python title="短卷积：prefill 一段算完，decode 每步只带最近 3 个输入"
 def conv_prefill(x, w, conv_state):
@@ -537,7 +1028,7 @@ decode 2 步后的 conv_state 就是最后 3 个输入： True
 
 `conv_update` 和 vLLM 的 CPU 回退实现 `causal_conv1d_update_torch`（`vllm/model_executor/layers/mamba/ops/cpu/causal_conv1d.py:119`）是同一个做法：拼上历史、卷积、把最后 `state_len` 列拷回 conv_state。
 
-### 6. 状态占多少字节
+### 9. 状态占多少字节
 
 按 Qwen3-Next 的维度、bf16、[TP](# "tip: Tensor Parallelism，张量并行：把一层按 head 切到多张卡上，每张卡只存自己那几个 head 的权重和状态。") = 1，套 v0.35.0 的形状公式（`MambaStateShapeCalculator.gated_delta_net_state_shape`，`vllm/model_executor/layers/mamba/mamba_utils.py:266`）：
 
@@ -598,7 +1089,7 @@ ssm_state  (32, 128, 128): 1,048,576 B
 
 ### 1. 目录与来源：哪些自带、哪些来自库
 
-vLLM v0.35.0 不依赖 pip 上的 `fla`（flash-linear-attention）或 `mamba_ssm` 包：`requirements/` 下没有它们，代码里也没有 `import fla`、`import mamba_ssm`。需要的 kernel 都拷进了仓库。下表「写法」一列里，[Triton](# "tip: OpenAI 的 GPU kernel 语言：用 Python 语法写按块处理的 kernel，由编译器生成 GPU 代码；NVIDIA、AMD、Intel 的 GPU 上都能编译。") 是 Python 语法的 kernel 语言，[CuTe DSL](# "tip: NVIDIA CUTLASS 4 提供的 Python DSL：用 Python 写 CuTe 风格的 kernel，运行时编译成 GPU 代码。") 是 CUTLASS 的 Python 写法；外部库 [FlashInfer](# "tip: 面向 LLM 推理的 kernel 库，提供 attention、采样、GDN、Mamba 等 kernel；部分 kernel 在第一次调用时现场编译（JIT）。") 给 NVIDIA GPU，[AITER](# "tip: AMD 的 AI Tensor Engine for ROCm：AMD 为自家 GPU 写的一组推理 kernel。") 给 AMD GPU：
+vLLM v0.35.0 不依赖 pip 上的 `fla`（flash-linear-attention）或 `mamba_ssm` 包：`requirements/` 下没有它们，代码里也没有 `import fla`、`import mamba_ssm`。需要的 kernel 都拷进了仓库。下表「写法」一列里，[Triton](# "tip: OpenAI 的 GPU kernel 语言：用 Python 语法写按块处理的 kernel，由编译器生成 GPU 代码；NVIDIA、AMD、Intel 的 GPU 上都能编译。") 是 Python 语法的 kernel 语言，[CuTe DSL](# "tip: NVIDIA CUTLASS 4 提供的 Python DSL：用 Python 写 CuTe 风格的 kernel，运行时编译成 GPU 代码。") 是 [CUTLASS](# "tip: NVIDIA 开源的 C++ 模板库，用来写矩阵乘一类的高性能 kernel。") 的 Python 写法；外部库 [FlashInfer](# "tip: 面向 LLM 推理的 kernel 库，提供 attention、采样、GDN、Mamba 等 kernel；部分 kernel 在第一次调用时现场编译（JIT）。") 给 NVIDIA GPU，[AITER](# "tip: AMD 的 AI Tensor Engine for ROCm：AMD 为自家 GPU 写的一组推理 kernel。") 给 AMD GPU：
 
 | 路径 | 内容 | 写法 | 来源 |
 |---|---|---|---|
@@ -607,13 +1098,13 @@ vLLM v0.35.0 不依赖 pip 上的 `fla`（flash-linear-attention）或 `mamba_ss
 | `vllm/model_executor/layers/mamba/ops/mamba_ssm.py` | Mamba2 的单步 decode（`selective_state_update`） | Triton | 改写自 state-spaces/mamba v2.2.4 的 `selective_state_update.py`；vLLM 另附按 GPU 型号调好的参数（`configs/selective_state_update/` 下 34 个 JSON） |
 | `vllm/model_executor/layers/mamba/ops/causal_conv1d.py` | 短卷积的 prefill（`causal_conv1d_fn`）与 decode（`causal_conv1d_update`） | Triton | 改写自 Dao-AILab/causal-conv1d |
 | `csrc/mamba/gdn_prefill_conv.cu` | GDN 纯 prefill 时把卷积和门控预处理融成一个 kernel | CUDA C++ | vLLM 自带 |
-| `csrc/gdn/fused_gdn_decode_kernel.cu` | GDN 带草稿 token 的 decode：卷积后处理与递推融成一个 kernel | CUDA C++ | vLLM 自带；ROCm 上用同名的 Triton 移植 |
-| `vllm/model_executor/layers/mamba/ops/gdn_chunk_cutedsl/` | GDN 的分块 prefill，Blackwell 专用 | CuTe DSL | vLLM 自带，依赖 `nvidia-cutlass-dsl==4.8.0`（`requirements/cuda.txt:26`） |
+| `csrc/gdn/fused_gdn_decode_kernel.cu` | GDN 带草稿 token 的 decode：卷积后处理与递推融成一个 kernel | CUDA C++ | vLLM 自带；[ROCm](# "tip: AMD GPU 的软件栈，地位相当于 NVIDIA 的 CUDA。") 上用同名的 Triton 移植 |
+| `vllm/model_executor/layers/mamba/ops/gdn_chunk_cutedsl/` | GDN 的分块 prefill，[Blackwell](# "tip: NVIDIA 的一代 GPU 架构，B200 属于这一代，计算能力 10.x。") 专用 | CuTe DSL | vLLM 自带，依赖 `nvidia-cutlass-dsl==4.8.0`（`requirements/cuda.txt:26`） |
 | `vllm/model_executor/layers/lightning_attn.py` | Lightning Attention 的 prefill 与 decode | Triton | vLLM 自带 |
 | `vllm/model_executor/layers/mamba/ops/cpu/`、`csrc/cpu/mamba_cpu.cpp` | CPU 上 Mamba2 的 SSD 与单步更新 | C++ + PyTorch | vLLM 自带 |
 | `csrc/cpu/sgl-kernels/fla.cpp`、`conv.cpp` | CPU 上 GDN 的门控与递推、短卷积 | C++ | 文件头写明改编自 SGLang 的 `sgl-kernel/csrc/cpu` |
-| FlashInfer（`flashinfer.gdn_prefill`、`flashinfer.mamba`） | GDN 分块 prefill、Mamba2 单步与分块 | CUDA（部分 JIT） | 外部库，`flashinfer-python==0.7.6.post1`（`requirements/cuda.txt:13`） |
-| AITER、`_rocm_C` | ROCm 上的 GDN prefill（FlyDSL、HIP） | — | AITER 是外部库；HIP kernel 只在 RDNA3.5 构建 |
+| FlashInfer（`flashinfer.gdn_prefill`、`flashinfer.mamba`） | GDN 分块 prefill、Mamba2 单步与分块 | CUDA（部分 [JIT](# "tip: just-in-time，第一次调用时才现场编译 kernel，编译结果缓存起来下次直接用。")） | 外部库，`flashinfer-python==0.7.6.post1`（`requirements/cuda.txt:13`） |
+| AITER、`_rocm_C` | ROCm 上的 GDN prefill（[FlyDSL](# "tip: 随 AMD 的 AITER 安装的 Python kernel 语言（包名 flydsl），按线程写 kernel。")、[HIP](# "tip: ROCm 里仿 CUDA 的编程接口，CUDA 源码大多能机械地转成 HIP。")） | — | AITER 是外部库；HIP kernel 只在 RDNA3.5 构建 |
 
 表：v0.35.0 里线性注意力与 SSM 的 kernel 从哪来
 
@@ -687,7 +1178,7 @@ o = chunk_fwd_o(
 
 **说明**：
 
-- 最小实现里 `R` 含 $$S_0$$，方程要等上一块的状态才能解。FLA 把它拆成与状态无关的 $$u$$ 和要乘状态的 $$w$$（[WY 表示](# "tip: 把若干个 Householder 型的秩一更新的连乘，写成单位阵减一个低秩矩阵乘积的形式，这样一串更新可以一次用矩阵乘做完。"))，第 3、4 步对所有块并行做完，第 5 步只剩 $$U = u - w S$$ 这一次矩阵乘是串行的。`chunk_delta_h.py:190–204` 正是 `b_v = u - w @ h`，`:155` 的 `for i_t in range(NT)` 是那条串行的块链；
+- 第 2–4 步就是[第三章第 5 节](#5-把块起点状态拆出方程组u-和-w)的第一遍：方程组的右端项拆成与状态无关的 $$u$$ 和要乘状态的 $$w$$，对所有块并行做完；第 5 步是第二遍，只剩 $$U = u - w S$$ 这一次矩阵乘是串行的。`chunk_delta_h.py:190–204` 正是 `b_v = u - w @ h`，`:155` 的 `for i_t in range(NT)` 是那条串行的块链；
 - 第 5 步顺带把每块进入时的状态存进 `h`，第 6 步各块就能并行；
 - 每一步的块内计算是若干个 $$64 \times 64$$、$$64 \times 128$$ 的小矩阵乘，Triton 里是 `tl.dot`。它的写法见《GPU Kernel 工程》的[《Triton——块级编程与编译器的边界》的「matmul」一节](/triton-block-level-programming.html#3-matmultldot-与-l2-swizzle)，分块算法的推导见 [DeltaNet 的并行化论文](https://arxiv.org/abs/2406.06484)，本文不重讲。
 
@@ -695,22 +1186,22 @@ o = chunk_fwd_o(
 
 - **FlashInfer**（`fi_chunk_gated_delta_rule`，`qwen_gdn_linear_attn.py:418`）：调 `flashinfer.gdn_prefill.chunk_gated_delta_rule`，门控要先 `exp` 成 $$\alpha$$ 再传（FLA 系的接口传的是 log 空间的 $$g$$），H100 上第一次运行要 JIT 编译；
 - **CuTe DSL**（`gdn_chunk_cutedsl/`）：三个 kernel 文件 `kernel_kkt_inv_uw.py`、`kernel_h.py`、`kernel_o.py`，正好是上表的 2–4、5、6 步；
-- **AITER FlyDSL / HIP / SYCL / CPU**：分别给 MI300 一类（AMD 数据中心 GPU）、[RDNA3.5](# "tip: AMD 消费级与集成显卡的一代架构，gfx1150 到 gfx1153。")、Intel [XPU](# "tip: vLLM 对 Intel GPU 的平台名，kernel 用 SYCL 写。") 和 CPU。SYCL 是整层融合的算子，选了它连卷积和 decode 也一起换掉。
+- **AITER FlyDSL / HIP / [SYCL](# "tip: Khronos 制定的跨厂商 C++ 异构编程标准，vLLM 在 Intel GPU 上的 kernel 用它写。") / CPU**：分别给 MI300 一类（AMD 数据中心 GPU）、[RDNA3.5](# "tip: AMD 消费级与集成显卡的一代架构，gfx1150 到 gfx1153。")、Intel [XPU](# "tip: vLLM 对 Intel GPU 的平台名，kernel 用 SYCL 写。") 和 CPU。SYCL 是整层融合的算子，选了它连卷积和 decode 也一起换掉。
 
 ### 4. GDN 的 decode：一个 kernel 做完门控和一步递推
 
-decode 的 kernel 每个 Triton program 负责（一个请求，一个 value head，$$d_v$$ 方向的一段），把 $$[BV, BK]$$ 的状态整块读进寄存器，跑第二章第 2 节那段循环（decode 时 $$T = 1$$），再写回。v0.35.0 的 GDN decode 有四条路：
+decode 的 kernel 每个 Triton program 负责（一个请求，一个 value head，$$d_v$$ 方向的一段），把 $$[BV, BK]$$ 的状态整块读进寄存器，跑第二章第 2 节那段循环（decode 时 $$T = 1$$），再写回。[第三章第 7 节](#7-用-triton-写-gpu-版decode-一步)的 kernel 就是这个结构，只是门控、L2 归一化由调用方先算好。v0.35.0 的 GDN decode 有四条路：
 
 | kernel | 文件 | 什么时候用 | 和上面那段循环的差别 |
 |---|---|---|---|
 | `fused_recurrent_gated_delta_rule_packed_decode` | `fused_recurrent.py` | 纯 decode 的 batch、不开投机解码，`VLLM_ENABLE_FLA_PACKED_RECURRENT_DECODE` 为 1（默认） | 直接读卷积后拼在一起的 q、k、v，门控也在 kernel 里算 |
 | `fused_sigmoid_gating_delta_rule_update` | `fused_sigmoid_gating.py` | 混合 batch 里的 decode 段；带草稿 token 的 decode 在下一行的 CUDA kernel 不可用时 | 在 kernel 里由 `A_log`、`a`、`dt_bias`、`b` 算 $$g$$、$$\beta$$ |
-| `fused_gdn_decode_post_conv_mtp` | `csrc/gdn/fused_gdn_decode_kernel.cu` | 带草稿 token 的 decode，`VLLM_GDN_DECODE_KERNEL=cuda`（默认）且模型满足条件 | 卷积后的拆分、门控、多 token 递推在一个 CUDA kernel 里 |
-| `fused_recurrent_gated_delta_rule_replayssm` | `fused_recurrent_replayssm.py` | `--use-replayssm`（默认关） | 不每步写回整个状态，先把最近若干步的输入攒在环形缓冲里，攒满再一次性写回 |
+| `fused_gdn_decode_post_conv_mtp` | `csrc/gdn/fused_gdn_decode_kernel.cu` | 带草稿 token 的 decode，`VLLM_GDN_DECODE_KERNEL=cuda`（默认）且模型满足条件 | 卷积后的拆分、门控、多 token 递推在一个 CUDA kernel 里；名字里的 [MTP](# "tip: Multi-Token Prediction：模型自带的额外预测层，一次多猜几个 token，常用作投机解码的草稿来源。") 指这种带草稿 token 的 decode |
+| `fused_recurrent_gated_delta_rule_replayssm` | `fused_recurrent_replayssm.py` | `--use-replayssm`（默认关），模型声明了 `SupportsReplaySSM`（Qwen3.5 等），不开投机解码 | 不每步写回整个状态：每步只往环形缓冲里追加几个向量，输出由检查点加缓冲现场重建，缓冲满了或到块边界才把状态写回一次（[第 6 节](#6-replayssm输入环形缓冲加低频检查点)） |
 
 表：GDN decode 的四个 kernel（v0.35.0）
 
-单步更新是逐元素运算：每个 token 读写一遍 $$32 \times 128 \times 128$$ 个状态元素，只做几次乘加，耗时由搬多少字节决定。ReplaySSM 那一行就是冲着这个来的：省掉每步写回 1 MiB 的状态。
+单步更新是逐元素运算：每个 token 读写一遍 $$32 \times 128 \times 128$$ 个状态元素，只做几次乘加，耗时由搬多少字节决定。ReplaySSM 那一行省的是其中写回的那一半，做法见第 6 节。
 
 ### 5. Mamba2：SSD 五步与 selective_state_update
 
@@ -735,16 +1226,58 @@ decode 的 kernel 每个 Triton program 负责（一个请求，一个 value hea
 
 decode 走 `selective_state_update`（`mamba_ssm.py:507`，第二章第 3 节贴的就是它的循环体）。它前面有一层分发（`ssu_dispatch.py`），按 `--mamba-backend` 选 Triton（默认）、FlashInfer 或 CPU 的实现。
 
-### 6. 短卷积：causal_conv1d_fn 与 causal_conv1d_update
+### 6. ReplaySSM：输入环形缓冲加低频检查点
+
+decode 每步都把整份状态读进来、再整份写回去；投机解码还要给每个草稿 token 多留一整份状态（第六章第 6 节）。两件事花的都是「整份状态」的读写和显存。ReplaySSM 换了一种记法（`--use-replayssm` 打开，默认关，`vllm/config/cache.py:323–337`；接口的注释写明还是实验性的，`vllm/model_executor/models/interfaces.py:1263–1268`）：
+
+- **检查点**：槽位里的 ssm_state 不再每步更新，只在 flush 时写，存的是上次 flush 时的状态 $$S_0$$；
+- **输入环形缓冲**：每步把这个 token 写进状态的那几样东西追加进一个长 $$L$$ 的环，GDN 是 $$u_t$$、$$k_t$$、$$g_t$$（`--replayssm-buffer-len`，默认 $$L = 16$$）；
+- **现场重建**：要用状态时，从检查点出发把环里的 $$m$$ 个条目重放一遍：
+
+$$
+S = e^{\sum_{j=1}^{m} g_j}\, S_0 + \sum_{j=1}^{m} e^{\sum_{l > j} g_l}\; k_j u_j^\top
+$$
+
+右边第二项是一次 $$[d_k, m] \times [m, d_v]$$ 的小矩阵乘。GDN 的 kernel 里这一步的注释就是这个式子，`S = total_decay * S_0 + d_scaled . k_cache`（`fused_recurrent_replayssm.py:160`；kernel 按 $$[d_v, d_k]$$ 存，环里的 `d` 就是 $$u$$）；
+
+- **flush**：环攒满 $$L$$ 步，或开 prefix caching 时走到块边界，这一步把重建出的状态加上本步的更新写回检查点，环从头开始（flush 分支 `fused_recurrent_replayssm.py:207–253`，不 flush 时追加环条目 `:254–271`；每步该不该 flush 由 `plan_replayssm_decode` 在 GPU 上排好，`vllm/model_executor/layers/mamba/ops/ssu_dispatch.py:72–94`）。
+
+![ReplaySSM 一个槽位里的检查点与三个环：每步只追加环条目，flush 时才写回整份状态](/img/in-post/linear-attention-and-ssm-operators-replayssm-ring.svg)
+
+**说明**：
+
+- 环和检查点在同一页里：开了 ReplaySSM，`gated_delta_net_state_shape` 在 conv_state、ssm_state 后面再加三份形状 `[HV, L, V]`、`[H, L, K]`、`[HV, L]`（`vllm/model_executor/layers/mamba/mamba_utils.py:266–295`），`bind_kv_cache` 照样按顺序切视图；bf16 模型的 `u`、`k` 环用 fp16，`g` 环用 fp32（`mamba_utils.py:118–136`）；
+- 图里 `write_pos = 5`：环里已有 5 个条目，本步先用 $$S_0$$ 和这 5 个条目重建状态、算输出，再把本步的 $$u$$、$$k$$、$$g$$ 写进第 5 格；
+- 按 Qwen3-Next 的维度算一个 GDN 层、一个请求、不 flush 的一步：基线写回 $$32 \times 128 \times 128 = 524{,}288$$ 个数，ReplaySSM 只追加 $$32 \times 128 + 16 \times 128 + 32 = 6{,}176$$ 个。读没有省：检查点每步照样整份读，还要多读环；环本身多占 $$32 \times 16 \times 128 \times 2 + 16 \times 16 \times 128 \times 2 + 32 \times 16 \times 4 = 198{,}656$$ 字节显存（$$L = 16$$）。Qwen3-Next 本身没有声明 `SupportsReplaySSM`，这里只借它的维度算账。
+
+环越长，flush 越少，但每步重放的条目越多。GDN 的环最长 32：`replayssm_config.py:41–43` 的注释写明，环再长就会寄存器溢出、重放的代价超过省下的写回，在 B200 上从 $$L = 64$$ 起比基线还慢；超过 32 时构造层就报错（`qwen_gdn_linear_attn.py:989–990`）。
+
+两类层的落点：
+
+| 对比项 | GDN | Mamba2 |
+|---|---|---|
+| kernel | `fused_recurrent_gated_delta_rule_replayssm` | 标准 decode：`selective_state_update_replayssm_output_only`<br/>投机解码：`selective_state_update_replayssm_spec` |
+| 环里存什么 | $$u$$：`[HV, L, V]`<br/>$$k$$：`[H, L, K]`<br/>$$g$$：`[HV, L]` | $$x$$：`[heads, L, P]`<br/>$$\Delta$$：`[heads, L]`<br/>$$B$$：`[groups, L, N]` |
+| 环长 | $$L \le 32$$ | 标准 decode $$L$$；投机解码或 FlashInfer 后端 $$L + 1 + K$$ |
+| 投机解码 | 不支持，开了报错 | 支持：整个验证窗口从一个检查点出发 |
+| 其他限制 | `--mamba-backend triton`<br/>不支持 `linear_allow_neg_eigval`<br/>不支持流水线并行 | `--mamba-backend triton` 或 `flashinfer`（后者 $$L \le 16$$）<br/>不支持流水线并行 |
+| v0.35.0 里的模型 | Qwen3.5、Qwen4Exp | Nemotron-H 一类 |
+| 依据 | `qwen_gdn_linear_attn.py:978–991`<br/>`mamba_utils.py:266–295` | `mamba_utils.py:207–241`、`:83–92`<br/>`selective_state_update_replayssm_spec.py:261–267` |
+
+表：ReplaySSM 在 GDN 与 Mamba2 上的落点（v0.35.0）
+
+Mamba2 的投机解码最能看出这个记法的好处。基线做法是给每个草稿 token 留一块状态，验证完按接受数挑一块（第六章第 6 节）。ReplaySSM 下，一步验证 $$1 + K$$ 个 token 时，kernel 先从检查点重放上一步接受了的那几个环条目，再逐个扫这一步的 $$1 + K$$ 个 token 并把它们追加进环；下一步按新的接受数决定重放到哪一条。没被接受的条目只是不再被重放，所以不需要多留状态块：开 ReplaySSM 时 `get_mamba_num_speculative_blocks` 返回 0（`vllm/model_executor/layers/mamba/abstract.py:111–117`）。环里已有的条目加上这一步的窗口快装不下时，先把重放到的状态存成新的检查点（`selective_state_update_replayssm_spec.py:261–267` 的注释）。
+
+### 7. 短卷积：causal_conv1d_fn 与 causal_conv1d_update
 
 两个都是 Triton，都在 `vllm/model_executor/layers/mamba/ops/causal_conv1d.py`：
 
 - `causal_conv1d_fn`（`:513`）：prefill，变长 batch，按 `query_start_loc` 找每个请求的起止；`has_initial_state` 为真的请求从 conv_state 读历史，算完把每个请求最后 3 个输入写回它的槽位；
-- `causal_conv1d_update`（`:1120`）：decode，每个请求 1 个（投机解码时 $$1 + K$$ 个）token，和第三章第 5 节的 `conv_update` 一样拼窗口、算、左移。
+- `causal_conv1d_update`（`:1120`）：decode，每个请求 1 个（投机解码时 $$1 + K$$ 个）token，和第三章第 8 节的 `conv_update` 一样拼窗口、算、左移。
 
 conv_state 每个槽位默认按 `[state_len, dim]` 存（`SD` 布局，`dim` 连续），kernel 要的是 `[dim, state_len]`，层里用 `transpose(-1, -2)` 换步长、不搬数据；设 `VLLM_SSM_CONV_STATE_LAYOUT=DS` 就直接按 `[dim, state_len]` 存（`mamba_utils.py:37–58`）。
 
-### 7. Lightning Attention：线性注意力的另一套 kernel
+### 8. Lightning Attention：线性注意力的另一套 kernel
 
 `BailingMoELinearAttention` 用的是第二章第 1 节的式子，每个 head 一个固定衰减 $$e^{-s_h}$$（$$s_h$$ 按 [ALiBi](# "tip: 一种位置编码：给每个 head 一个固定斜率，注意力分数按距离线性扣分。这里只借用它生成各 head 斜率的公式。") 的斜率公式生成，`bailing_linear_attn.py:542`）。prefill 调 `lightning_attention`，decode 调 `_linear_attn_decode_kernel`（`vllm/model_executor/layers/lightning_attn.py:595`）：
 
@@ -768,7 +1301,7 @@ tl.store(kv_ptr, kv_outer, mask=kv_mask)
 
 它的状态按 $$[d_k, d_v]$$ 存（`kv_outer = k[:, None] * v[None, :]`），和 GDN 的 $$[d_v, d_k]$$ 正好互为转置。只有一份状态，没有 conv_state。
 
-### 8. 状态在显存里怎么放
+### 9. 状态在显存里怎么放
 
 每种层的状态形状都由 `MambaStateShapeCalculator`（`mamba_utils.py:161`）给出，TP 切分时按 head 切：
 
@@ -787,12 +1320,12 @@ tl.store(kv_ptr, kv_outer, mask=kv_mask)
 
 **说明**：
 
-- KV cache 默认的 `LBNHC` 布局下，每层（这里是「每组里的第 l 层」）一段连续显存，段内按块号排成一页一页；
+- KV cache 默认的 [LBNHC](# "tip: KV cache 的一种物理布局，维度依次是层、块、token、head、通道：每层一段连续显存，层内按块排，块内先排 token 再排 head。") 布局下，每层（这里是「每组里的第 l 层」）一段连续显存，段内按块号排成一页一页；
 - 块号此刻归哪个组，这一页就按那个组的方式解读：归 attention 组时是 576 个 token 的 K、V，归 GDN 组时是一个请求的 conv_state + ssm_state，后面补零到和 attention 页一样大；
 - GDN 页的拆法在 `MambaBase.bind_kv_cache`（`abstract.py:37–51`）：把一页看成字节数组，按 `get_state_shape()`、`get_state_dtype()` 依次切出 conv_state、ssm_state 两个视图。层里的 `self.kv_cache[0]`、`self.kv_cache[1]` 就是这两个视图，形状是 `[num_blocks, …]`，第一维的下标就是块号，也就是状态槽位号；
 - 不开 prefix caching 时，一个请求在一个 GDN 组里只占 1 块，块号在请求结束前不变。
 
-### 9. 各实现对比
+### 10. 各实现对比
 
 | 实现 | 算什么 | prefill 的串行步数 | decode 每 token 读写 | 状态布局 | 平台 |
 |---|---|---|---|---|---|
@@ -889,7 +1422,7 @@ return backend, "triton"
 
 ### 3. GDN decode 的 kernel
 
-decode 没有命令行开关，按 batch 的组成走第四章第 4 节表里的几条路。环境变量 `VLLM_GDN_DECODE_KERNEL`（`cuda` 或 `triton`，默认 `cuda`）只管投机解码时带草稿 token 的那段：`cuda` 用融合的 CUDA kernel `fused_gdn_decode_post_conv_mtp`，它要求 bf16、$$d_k = d_v = 128$$、非交错的 [GQA](# "tip: Grouped-Query Attention 的分组方式：几个 value head 共用一组 key head。交错与否指投影输出里各组 q、k、v 的排列顺序。") 布局、计算能力 8.0 以上等（`_fused_gdn_decode_unsupported_reason`，`qwen_gdn_linear_attn.py:1059`），不满足时退回 Triton 的 `fused_sigmoid_gating_delta_rule_update`；显式设了 `cuda` 而不满足则报错（`qwen_gdn_linear_attn.py:931–944`）。Qwen3-Next 构造 GDN 层时传的是 `gqa_interleaved_layout=True`，所以走 Triton。纯 decode、不带草稿 token 的 batch 走 packed decode，可以用 `VLLM_ENABLE_FLA_PACKED_RECURRENT_DECODE=0` 关掉，改走 `fused_sigmoid_gating_delta_rule_update`。
+decode 没有命令行开关，按 batch 的组成走第四章第 4 节表里的几条路。环境变量 `VLLM_GDN_DECODE_KERNEL`（`cuda` 或 `triton`，默认 `cuda`）只管投机解码时带草稿 token 的那段：`cuda` 用融合的 CUDA kernel `fused_gdn_decode_post_conv_mtp`，它要求 bf16、$$d_k = d_v = 128$$、[非交错](# "tip: 交错与否指投影输出里各组 q、k、v 的排列顺序：交错是一组一组地 q、k、v 挨着放，非交错是所有 q、所有 k、所有 v 各自连成一段。")的 GQA 布局、计算能力 8.0 以上等（`_fused_gdn_decode_unsupported_reason`，`qwen_gdn_linear_attn.py:1059`），不满足时退回 Triton 的 `fused_sigmoid_gating_delta_rule_update`；显式设了 `cuda` 而不满足则报错（`qwen_gdn_linear_attn.py:931–944`）。Qwen3-Next 构造 GDN 层时传的是 `gqa_interleaved_layout=True`，所以走 Triton。纯 decode、不带草稿 token 的 batch 走 packed decode，可以用 `VLLM_ENABLE_FLA_PACKED_RECURRENT_DECODE=0` 关掉，改走 `fused_sigmoid_gating_delta_rule_update`。
 
 ### 4. Mamba2 的 kernel 开关
 
@@ -1083,8 +1616,8 @@ GDN 的元数据（`GDNAttentionMetadata`，`gdn_attn.py:150`）字段名不同�
 
 | 配置 | `mamba_block_size` | 一个请求同时占几块 | 依据 |
 |---|---|---|---|
-| 不开 prefix caching | `max_model_len` | $$1 + K$$ | `models/config.py:1343`、`single_type_kv_cache_manager.py:1896` |
-| 开 prefix caching | 等于 attention 的 `block_size` | 最多 $$2 + K + 1$$（多出的 1 块给 prefill 检查点，层能导出检查点时才有） | `models/config.py:1341`、`single_type_kv_cache_manager.py:1892–1895` |
+| 不开 prefix caching | `max_model_len` | $$1 + K$$ | `vllm/model_executor/models/config.py:1343–1344`、`single_type_kv_cache_manager.py:1896` |
+| 开 prefix caching | 等于 attention 的 `block_size` | 最多 $$2 + K + 1$$（多出的 1 块给 prefill 检查点，层能导出检查点时才有） | `vllm/model_executor/models/config.py:1341–1342`、`single_type_kv_cache_manager.py:1892–1895` |
 
 表：一个请求在一个 Mamba 组里占几块（K 是投机解码的草稿 token 数）
 
@@ -1130,7 +1663,7 @@ print(f"attention 块大小调到 {attn_block} 个 token，一页 {padded:,} B�
 attention 块大小调到 576 个 token，一页 1,179,648 B；GDN 页补齐 7.46%
 ```
 
-**分组。** 36 层 GDN、12 层 attention，按「每组层数相同」切成 4 组：attention 1 组、GDN 3 组，各 12 层（`_get_kv_cache_groups_uniform_page_size`，`vllm/v1/core/kv_cache_planning.py:280`）。显存是一整块，4 个组从第 0 字节起重叠着看它（`get_kv_cache_config_from_groups`，`kv_cache_planning.py:513`）；一个块号同一时刻只归一个组，所以重叠是安全的。第四章第 8 节的图画的就是这个。
+**分组。** 36 层 GDN、12 层 attention，按「每组层数相同」切成 4 组：attention 1 组、GDN 3 组，各 12 层（`_get_kv_cache_groups_uniform_page_size`，`vllm/v1/core/kv_cache_planning.py:280`）。显存是一整块，4 个组从第 0 字节起重叠着看它（`get_kv_cache_config_from_groups`，`kv_cache_planning.py:513`）；一个块号同一时刻只归一个组，所以重叠是安全的。[第四章第 9 节](#9-状态在显存里怎么放)的图画的就是这个。
 
 三个 GDN 组的元数据只差块表，GDN 的 builder 声明了 `supports_update_block_table`：第一组 `build`，后两组只调 `update_block_table` 换掉 `state_indices`（`gdn_attn.py:273–279`）。
 
@@ -1144,6 +1677,15 @@ attention 的 KV cache 是追加写的，第 1000 个 token 的 K、V 一直留�
 4. **prefill 切在块边界上**：调度器把 prefill 的每一段裁到块边界结束（`_mamba_block_aligned_split`，`scheduler.py:586`），因为状态只在一段结束时写出。层能在一次 prefill 内部导出中间状态时（`get_cache_checkpoint_alignment` 不返回 `None`），最后一段可以不切，由 kernel 在块边界处另写一份检查点：GDN 的 FLA 路径对齐到 64 个 token（`checkpoint_offsets` 参数，`chunk.py:187–192`），Mamba2 任意位置都行（builder 把一个块边界放在检查点上）；
 5. **命中时从右往左找最近的快照**：`MambaManager.find_longest_cache_hit`（`single_type_kv_cache_manager.py:1994`）只要命中位置那一块的状态，更早的块用空块占位。
 
+![开 prefix caching 时一个请求在一个 GDN 组里的块表：跨块边界前先把状态拷进新块，旧块留下快照](/img/in-post/linear-attention-and-ssm-operators-prefix-snapshot.svg)
+
+**说明**：
+
+- 例子不开投机解码（$$K = 0$$），`block_size = 576`，块号 17、21 是示例；
+- 第 n 步结束时算完 $$1{,}728 = 3 \times 576$$ 个 token，运行中的状态在第 `(1728 − 1) // 576 = 2` 列，块 17 此刻存的正好是「算完 1,728 个 token」时的状态；
+- 第 n+1 步要算第 1,729 个 token，`(1729 − 1) // 576 = 3`，状态槽位换到第 3 列的块 21。前向之前 precopy 把块 17 的 conv_state、ssm_state 拷进块 21，kernel 照常在块 21 上读写；块 17 之后不再被改写，成了快照。同时活着的就是这两块，对应上面第 2 条的 $$2 + K$$；
+- 再下一步，块 17 从这个请求的块表里换成空块、还给块池（`remove_skipped_blocks`，`single_type_kv_cache_manager.py:2161–2178`）。它的 hash 留在块池里，没被挪作他用之前，另一个前 1,728 个 token 相同的请求可以命中它，从第 1,729 个 token 接着算。
+
 prefix caching 对混合的生成模型默认打开（`ModelConfig.is_prefix_caching_supported`，`vllm/config/model.py:2541`），对纯 Mamba 一类没有 attention 层的模型默认关闭。
 
 ### 6. 投机解码：每个草稿 token 一个状态槽位
@@ -1155,9 +1697,18 @@ prefix caching 对混合的生成模型默认打开（`ModelConfig.is_prefix_cac
 - 下一步从第 `num_accepted_tokens − 1` 列读初始状态（`fused_recurrent.py:106–107`）。接受了几个，就从那一份接着走；
 - conv_state 多留 $$K$$ 个输入（形状里的 `w − 1 + K`），回退时按接受数错开读。
 
+![投机解码时一个请求的 1 + K 个状态槽位：第 i 个 token 处理完写第 i 列，下一步按接受数选一列读](/img/in-post/linear-attention-and-ssm-operators-spec-slots.svg)
+
+**说明**：
+
+- $$K = 3$$：一步验证 4 个 token，上一步确定的 `t` 和 3 个草稿 `d1`、`d2`、`d3`；块号 31–34 是示例，不开 prefix caching 时这 4 块从请求开始到结束都不换；
+- 这一步开始时从第 `num_accepted_tokens − 1` 列读初始状态（图里上一步只接受了 1 个，读第 0 列）。读进寄存器以后才开始写，所以第 0 列先读后写不冲突；
+- 验证接受了 `t`、`d1`，`num_accepted_tokens = 2`；第 2、3 列是被拒绝的草稿走出来的状态，下一步直接被覆盖；
+- 下一步从第 1 列（块 32）读，正好是处理完 `d1` 时的状态。
+
 开 prefix caching 时，验证后的状态位置可能不在块边界上，model runner 在步后再拷一次，把运行中的状态放回块对齐的位置（`postprocess_mamba_fused_kernel`，`mamba_utils.py:365`）。
 
-`--use-replayssm` 打开时，Mamba2 不再给每个草稿 token 留一块（`get_mamba_num_speculative_blocks` 返回 0），改为从一个检查点加最近几步的输入重算验证窗口。
+`--use-replayssm` 打开时，Mamba2 换了一条路：不给草稿 token 留块，整个验证窗口从一个检查点出发、重放环里接受了的条目，见[第四章第 6 节](#6-replayssm输入环形缓冲加低频检查点)；GDN 的 ReplaySSM 不支持投机解码。
 
 ### 7. CUDA Graph：只有纯 decode 能整图重放
 
@@ -1230,7 +1781,7 @@ prefix caching 对混合的生成模型默认打开（`ModelConfig.is_prefix_cac
 | `tests/kernels/mamba/test_gdn_prefill_flashinfer.py`、`test_gdn_prefill_cutedsl.py`、`test_gdn_chunked_rocm.py` | GDN 的各个 prefill kernel |
 | `tests/kernels/mamba/test_replayssm_*.py` | ReplaySSM 与基线 decode、分块 prefill 的等价 |
 | `tests/v1/attention/test_mamba_metadata_builder.py`、`test_gdn_metadata_builder.py`、`test_mamba_align_block_table.py` | builder 产出的元数据；prefix caching 时块表到 `state_indices` 的换算 |
-| `tests/models/language/generation/test_hybrid.py` | 整模型：和 Hugging Face 比 logprobs；batch 大小、chunked prefill、CUDA Graph 补齐、prefix caching 开关前后输出一致 |
+| `tests/models/language/generation/test_hybrid.py` | 整模型：和 Hugging Face 比 [logprobs](# "tip: 模型给每个候选 token 的对数概率；拿它对比，比只对比生成的文字更灵敏。")；batch 大小、chunked prefill、CUDA Graph 补齐、prefix caching 开关前后输出一致 |
 
 表：v0.35.0 里线性注意力与 SSM 的测试文件
 
@@ -1248,20 +1799,23 @@ prefix caching 对混合的生成模型默认打开（`ModelConfig.is_prefix_cac
 
 - 线性注意力、Gated DeltaNet、Mamba2 都是「带衰减的线性注意力」：每个 head 一个定长状态矩阵，每 token 先衰减、再写入、再读出。GDN 写入前先减去旧值，Mamba2 的 $$C$$、$$B$$、$$\Delta x$$ 就是 q、k、v。递推前还有一个宽度 4 的短卷积，要留最近 3 个输入；
 - 同一个式子有递推、矩阵、按块三种算法，结果相同。prefill 用按块：块内矩阵乘，块间只串行传一个状态（GDN 块长 64）；decode 用单步：读槽位、更新、写回；
+- 块内能写成矩阵乘，前提是衰减在一个 head 里是一个数：Mamba-1 的衰减是 $$[D, N]$$ 的矩阵，只能逐元素做并行前缀扫描，Mamba-2 把它收成标量才换来块内矩阵乘；
+- 块内的衰减比 $$e^{G_i - G_j}$$ 右上角是正指数，块长 64、衰减强时 fp32 也会上溢，要先掩码再取指数（或像 FLA 那样用选择而不是乘法去掉）；GDN 把块起点状态拆出方程组，得到与状态无关的 $$u$$、$$w$$，串行的只剩 $$U = u - wS$$；
+- decode 的 GPU kernel 一个 program 管一个请求、一个 value head 的 `[BV, BK]` 状态块：按槽位号找状态、空槽位早退、掩码挡住越界的行列、fp32 算完原地写回；
 - vLLM v0.35.0 的 GDN kernel 拷自 flash-linear-attention（Triton，分块六步），Mamba2 的拷自 state-spaces/mamba（Triton，SSD 五步），另有 FlashInfer、CuTe DSL、AITER、SYCL、CPU 几套；不依赖 pip 上的 `fla`、`mamba_ssm`；
 - 后端由层类型一对一定下（`MambaAttentionBackendEnum` 4 个成员），kernel 在层的构造函数里按平台和 `--gdn-prefill-backend`、`--mamba-backend`、`--mamba-prefill-backend` 选，有 Triton 兜底；
 - 后端只有声明类和 builder 两个类，计算写在层里；状态从 KV cache 池里分页，不开 prefix caching 时每个请求一块、原地改写。混合模型为了让页一样大，把 attention 的 `block_size` 调大（Qwen3-Next 上 576），再把状态页补齐；
-- 覆盖式的状态回不去，所以 prefix caching 在块边界存快照、prefill 切在块边界上，投机解码给每个草稿 token 留一个槽位；CUDA Graph 只在纯 decode 的 batch 上整图重放。
+- 覆盖式的状态回不去，所以 prefix caching 在块边界存快照、prefill 切在块边界上，投机解码给每个草稿 token 留一个槽位；ReplaySSM 换成「检查点 + 输入环形缓冲」，每步只追加几个向量，Mamba2 的投机解码也不用多留状态块；CUDA Graph 只在纯 decode 的 batch 上整图重放。
 
 **落地顺序**：
 
 1. 写逐 token 递推的参考实现，再写按块实现，两者在 fp64 下对到舍入误差；
-2. 写 decode 一步：按槽位读写，补齐行指向 0 号槽位时跳过；
+2. 写 decode 一步：先在 CPU 上按槽位读写，再写成 GPU kernel，和 CPU 版对拍（多请求、空槽位、非整块长度）；补齐行指向 0 号槽位时跳过；
 3. 层类继承 `MambaBase`，给出状态形状和类型，选 `mamba_type`，把计算包成注册过的算子并加进断点列表；
 4. 模型类实现 `IsHybrid`；
 5. 测单步（输出和状态）、分块（对参考、切段对不切段）、prefill 接 decode、整模型开关 prefix caching 输出一致。
 
-**配套代码**：`ai-learning-labs/operator-development/linear-attention-ssm/` 下有 5 个脚本：`linear_attn_hand.py`（第二章的手算例子）、`gated_delta_rule.py`（递推、按块、decode 一步与 Mamba2 映射）、`conv_state.py`、`state_bytes.py`、`mamba_metadata.py`。都在 CPU 上跑，`state_bytes.py` 只用标准库，其余只依赖 PyTorch；真正的 kernel 要 NVIDIA 或 AMD 的 GPU，脚本只复现它们算的式子和 vLLM 的元数据，不复现性能。
+**配套代码**：[`operator-development/linear-attention-ssm/`](https://github.com/arganzheng/ai-learning-labs/tree/main/operator-development/linear-attention-ssm) 下有 7 个脚本：`linear_attn_hand.py`（第二章第 5、6 节的手算例子）、`mamba1_scan.py`（第二章第 7 节，Mamba-1 的并行前缀扫描与 Mamba-2 的块内矩阵）、`gated_delta_rule.py`（第三章第 1–6 节：递推、按块、先掩码与先取指数的对照、$$u$$ 与 $$w$$ 的拆分、decode 一步、Mamba2 映射）、`triton_gdn_decode.py`（第三章第 7 节的 Triton kernel 与对拍）、`conv_state.py`、`state_bytes.py`、`mamba_metadata.py`。除 `triton_gdn_decode.py` 外都在笔记本的 CPU 上就能跑，`state_bytes.py` 只用标准库，其余只依赖 PyTorch；文中贴的输出是在一台 Intel Mac、PyTorch 2.2.2（CPU）上跑出来的。`triton_gdn_decode.py` 要装 Triton 3.8 及以上：有 NVIDIA 或 AMD 显卡时直接跑，没有显卡时加 `TRITON_INTERPRET=1` 用解释器在 CPU 上跑（只验证数值，不反映速度）。第四章讲的 FLA、SSD、FlashInfer、CuTe DSL、ReplaySSM 等真实 kernel 需要对应的 GPU，本文只读它们的源码，没有运行。
 
 ## 九、自测
 
@@ -1321,6 +1875,20 @@ prefix caching 对混合的生成模型默认打开（`ModelConfig.is_prefix_cac
 
    </details>
 
+9. 块长 64、每个 token 的 $$g = -2$$，在 fp32 下用 `torch.exp(G[:, None] - G[None, :]) * mask` 算块内衰减比，会出什么问题？怎么改？
+   <details markdown="1"><summary>答案</summary>
+
+   右上角的 $$G_i - G_j$$ 最大是 $$63 \times 2 = 126$$，超过 fp32 `exp` 的上溢阈值 88.72，190 个位置成了 inf，乘掩码的 0 变成 NaN；输出的块内项再乘 $$U$$，把 NaN 摊进 19 整行（末状态不受影响）。改成先把 $$j > i$$ 的位置填 $$-\infty$$ 再取指数，右上角是精确的 0；kernel 里也可以像 FLA 那样用 `tl.where` 选掉，或像 SSD 那样先把指数截到 0 以下。
+
+   </details>
+
+10. Mamba-1 的 prefill 为什么不能像 Mamba-2 那样在块内用矩阵乘？
+    <details markdown="1"><summary>答案</summary>
+
+    Mamba-1 的 $$A$$ 是 $$[D, N]$$，一个 token 的衰减 $$\exp(\Delta_t[d] A[d, n])$$ 每个元素都不同。块内项里 $$n$$ 同时出现在 $$C_i[n] B_j[n]$$ 和指数里，按 $$n$$ 求和提不出来，得不到 $$(C B^\top) \odot \Gamma$$ 的形式，只能把每个 $$(d, n)$$ 当一条一阶递推做并行前缀扫描（$$\log_2 T$$ 轮逐元素乘加，用不上 Tensor Core）。Mamba-2 的 $$A$$ 是一个数，指数与 $$n$$ 无关，块内就是 $$(C B^\top) \odot \Gamma$$ 再乘 $$\Delta x$$，两次矩阵乘。
+
+    </details>
+
 [^q0]: 相同的是三样一起交：一种状态布局（从 KV cache 池里分页）、每步由 builder 建的元数据（哪些请求 decode、哪些 prefill、各自的状态槽位）、按这两样读写的 kernel，换实现要一起换。差别有四点：状态定长，不随序列增长，不开 prefix caching 时每个请求只占 1 块；每步原地改写，不是追加；后端只有声明类和 builder，计算写在层里，层类型一对一决定后端，不走优先级表；prefill 和 decode 是两套 kernel。详见[第六章](#六接进-vllm)。
 [^q1]: 三种算法（逐 token 递推、一次性矩阵、按块）结果相同，成本不同。prefill 一次几千个 token，逐 token 要串行几千步且用不上矩阵乘单元，所以用按块：块内是矩阵乘，块间只串行传一个状态，GDN 块长 64 时 4096 个 token 串行 64 步。decode 每个请求只有 1 个 token，按块没有意义，单步 kernel 一次做完「读槽位、更新、写回」。两套 kernel 读写同一个槽位，所以能接力。详见[第二章第 6 节](#6-按块块内矩阵块间传状态)和[第四章](#四现有实现各是怎么做的)。
-[^q2]: 只能提前另存。prefix caching：`mamba_block_size` 对齐到 attention 的 `block_size`，块 p 存算完 $$(p+1) \times$$ `block_size` 个 token 时的状态，decode 跨块时先把状态拷进新块、旧块留作快照，prefill 切在块边界（或由 kernel 在块边界导出检查点），命中时取最近的一份快照。投机解码：每个草稿 token 多分一块，单步 kernel 把每个 token 后的状态写进各自的槽位，下一步按接受数选一份读；conv_state 多留 K 个输入。详见[第六章第 5 节](#5-prefix-caching按块边界留状态快照)和[第六章第 6 节](#6-投机解码每个草稿-token-一个状态槽位)。
+[^q2]: 只能提前另存。prefix caching：`mamba_block_size` 对齐到 attention 的 `block_size`，块 p 存算完 $$(p+1) \times$$ `block_size` 个 token 时的状态，decode 跨块时先把状态拷进新块、旧块留作快照，prefill 切在块边界（或由 kernel 在块边界导出检查点），命中时取最近的一份快照。投机解码：每个草稿 token 多分一块，单步 kernel 把每个 token 后的状态写进各自的槽位，下一步按接受数选一份读；conv_state 多留 K 个输入。开 `--use-replayssm` 时另存的是「检查点 + 最近若干步的输入」：任何时刻的状态都由检查点重放环里的条目得到，Mamba2 的投机解码因此不再多分状态块。详见[第六章第 5 节](#5-prefix-caching按块边界留状态快照)、[第六章第 6 节](#6-投机解码每个草稿-token-一个状态槽位)和[第四章第 6 节](#6-replayssm输入环形缓冲加低频检查点)。

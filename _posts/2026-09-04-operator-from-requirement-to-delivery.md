@@ -27,7 +27,7 @@ comments_path: /anatomy-of-an-operator.html
 hidden_states = self.input_layernorm(hidden_states)
 ```
 
-`input_layernorm` 是一个 RMSNorm（Root Mean Square Layer Normalization，均方根归一化；第二章先用四个数把它手算一遍）。假设 vLLM 里还没有这个算子，由你来加：它要在 NVIDIA、AMD、Intel 的 GPU 上各用合适的 kernel，没有专用 kernel 的平台也要能跑，[开不开编译](# "tip: vLLM 默认用 torch.compile 把模型编译成融合后的 kernel 再跑；部署者加 --enforce-eager 或 -O0 才不编译，逐个算子直接执行。两种模式下各项默认值的区别在第五章和第六章第 9 节。")结果都要一致。核心问题是：
+`input_layernorm` 是一个 RMSNorm（Root Mean Square Layer Normalization，均方根归一化；第二章先用四个数把它手算一遍）。假设 vLLM 里还没有这个算子，由你来加：它要在 NVIDIA、AMD、Intel 的 GPU 上各用合适的 kernel，没有专用 kernel 的平台也要能跑，[开不开编译](# "tip: vLLM 默认用 torch.compile 把模型编译成融合后的 kernel 再跑；部署者加 --enforce-eager 或 -O0 才不编译，逐个算子直接执行。两种模式下各项默认值的区别在第五章和第七章第 2 节。")结果都要一致。核心问题是：
 
 > **`torch.ops._C.rms_norm` 这个名字背后是哪几样东西，各写在哪个文件里？[^q0] vLLM 的 `RMSNorm` 层在 CUDA、ROCm、CPU 上各走到哪个方法，是什么时候定下来的？[^q1] 同一个 RMSNorm，vLLM 开编译时默认用参考实现，不开时默认用手写 kernel，为什么？[^q2]**
 
@@ -35,7 +35,7 @@ hidden_states = self.input_layernorm(hidden_states)
 
 ## 一、总览
 
-本文按**实现一类算子的六块**组织，和本系列后面各篇相同：算什么（第二章），自己实现一个最小的（第三章），现有几种实现各是怎么做的（第四章），什么时候选哪种（第五章），接进引擎（第六章），测试与验收（第七章）。六块都用 RMSNorm 走；第八章换成同一类的激活与 RoPE，看要改哪几处；第九章看别的算子在这六块上多交什么。
+本文按**实现一类算子的六块**组织，和本系列后面各篇相同：算什么（第二章），自己实现一个最小的（第三章），现有几种实现各是怎么做的（第四章），什么时候选哪种（第五章），接进引擎（第六、七章），测试与验收（第八章）。接进引擎分两章，因为它跨两套规矩：第六章把 kernel 注册成 PyTorch 算子并交付出去，这是 PyTorch 定的，换哪个引擎都一样；第七章用 vLLM 的 `CustomOp` 把算子按平台接进模型层，这是 vLLM 自己的做法。测试放在这两章之后：登记是否合规（`opcheck`）和数值是否对得上，在第八章一起验收。六块都用 RMSNorm 走；第九章换成同一类的激活与 RoPE，看要改哪几处；第十章看别的算子在这六块上多交什么。
 
 五条实现路线（原语组合、编译器生成、图上按模式替换、直接手写、调外部库）各是什么，在[《算子的实现路线》](/operator-implementation-routes.html)，本文直接用这五个名字。算子发出去之后怎样被调用、怎样和编译器配合、怎样排障，在[《算子的运行与排障》](/operator-runtime-and-troubleshooting.html)。
 
@@ -43,35 +43,37 @@ hidden_states = self.input_layernorm(hidden_states)
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
 %% 图：本篇主线：RMSNorm 的六块，再到同一类的其他算子和别的算子
 flowchart TB
-    subgraph SIX["RMSNorm 的六块（第二至七章）"]
+    subgraph SIX["RMSNorm 的六块（第二至八章）"]
         direction TB
         C2["<b>RMSNorm 算什么（第二章）</b><br/>• 公式，四个数手算一遍<br/>• 两个都对的实现差一格<br/>• atol 与 rtol：什么样的输出算对"]
         C3["<b>最小实现（第三章）</b><br/>• 七行 PyTorch 原语<br/>• 它就是 vLLM 里的参考实现"]
         C4["<b>现有实现各是怎么做的（第四章）</b><br/>• vllm_c 的 CUDA kernel<br/>• 开编译时 Inductor 生成的 kernel<br/>• 融合 kernel<br/>• 外部库：Oink 与 AITER"]
         C5["<b>什么时候选哪种实现（第五章）</b><br/>• 不开编译：手写 kernel 单点快<br/>• 开编译：参考实现能被融合<br/>• 例外：块量化模型<br/>• 融合交给编译器，还是写进模型代码"]
-        C6["<b>接进引擎（第六章）</b><br/>• 把 C++ kernel 注册成 PyTorch 算子<br/>• 用 CustomOp 按平台接进模型层<br/>• vLLM IR：只讲思想"]
-        C7["<b>测试与验收（第七章）</b><br/>• 原语写的参考实现当基准<br/>• 每个实现按容忍度和它比<br/>• 三类检查各挡一种错"]
+        C6["<b>PyTorch 算子的注册与交付（第六章）</b><br/>• schema：调用者分配输出<br/>• Dispatcher：把 kernel 挂到 CUDA 键<br/>• Fake 实现：编译时只推形状<br/>• .so、wheel 与 stable ABI"]
+        C7["<b>接进 vLLM：CustomOp 与分发（第七章）</b><br/>• 构造时按配置和平台选 forward_* 方法<br/>• RMSNorm 的几个方法<br/>• vLLM IR：只讲思想<br/>• 一次调用穿过三层"]
+        C8["<b>测试与验收（第八章）</b><br/>• 模型层比对与 opcheck<br/>• 每个实现按容忍度和参考实现比<br/>• 三类检查各挡一种错"]
         C2 -- "先定它算什么、什么算对" --> C3
         C3 -- "同一份语义，别人还怎么做" --> C4
         C4 -- "几种实现里默认用哪个" --> C5
-        C5 -- "选出来的实现怎样让模型代码调到" --> C6
-        C6 -- "同一个层背后有几个实现，要证明它们可以互换" --> C7
+        C5 -- "选出来的 kernel 先做成 PyTorch 算子" --> C6
+        C6 -- "模型代码怎样按平台调到它" --> C7
+        C7 -- "同一个层背后有几个实现，要证明它们可以互换" --> C8
     end
-    subgraph MORE["从 RMSNorm 往外（第八、九章）"]
+    subgraph MORE["从 RMSNorm 往外（第九、十章）"]
         direction TB
-        C8["<b>同一类的其他算子：激活与 RoPE（第八章）</b><br/>• 对应的 CustomOp 类与实现<br/>• 和 RMSNorm 的做法差在哪"]
-        C9["<b>别的算子多交什么（第九章）</b><br/>• 绑什么，就多交什么<br/>• 训练侧多交一个反向<br/>• 缺一步会怎样"]
-        C8 -- "同一类之外" --> C9
+        C9["<b>同一类的其他算子：激活与 RoPE（第九章）</b><br/>• 对应的 CustomOp 类与实现<br/>• 和 RMSNorm 的做法差在哪"]
+        C10["<b>别的算子多交什么（第十章）</b><br/>• 绑什么，就多交什么<br/>• 训练侧多交一个反向<br/>• 缺一步会怎样"]
+        C9 -- "同一类之外" --> C10
     end
-    C7 -- "换一个算子要改哪几处" --> C8
+    C8 -- "换一个算子要改哪几处" --> C9
     classDef need fill:#f5f5f5,stroke:#616161
     classDef impl fill:#fff3e0,stroke:#b45309
     classDef eng fill:#e3f2fd,stroke:#1565c0
     classDef more fill:#e8f5e9,stroke:#2e7d32
-    class C2,C7 need
+    class C2,C8 need
     class C3,C4,C5 impl
-    class C6 eng
-    class C8,C9 more
+    class C6,C7 eng
+    class C9,C10 more
 ```
 
 **说明**：
@@ -80,10 +82,11 @@ flowchart TB
 - **最小实现**：把手算的七步写成一个只用 PyTorch 原语的函数，在 CPU 上就能跑；vLLM 里的参考实现和它是同一份（[第三章](#三最小实现用-pytorch-原语写的参考实现)）。
 - **现有实现各是怎么做的**：手写的 CUDA kernel 怎样把一行分给线程，开编译时 Inductor 生成的 kernel，把加残差、量化做进同一个 kernel 的融合 kernel，Oink 与 AITER 两个外部库（[第四章](#四现有实现各是怎么做的)）。
 - **什么时候选哪种实现**：把这些实现放到 vLLM 的两种运行方式里比 kernel 数和显存读写量，得出默认值；再看 vLLM 正在把融合从编译器 pass 挪进模型代码的取舍（[第五章](#五什么时候选哪种实现)）。
-- **接进引擎**（蓝色）：`torch.ops._C.rms_norm` 的 schema 怎么读，实现怎样挂到 `CUDA` 这个 DispatchKey 上，编译时靠什么推形状，`.so` 怎样进 wheel；模型层用 `CustomOp` 按平台分方法；`forward_native` 里调用的 vLLM IR 是什么想法（[第六章](#六接进引擎)）。
-- **测试与验收**：原语写的那一份当基准，每个实现按数据类型的容忍度和它比，另用 `opcheck` 查登记（[第七章](#七测试与验收)）。
-- **同一类的其他算子**：`SiluAndMul`、`GeluAndMul`、RoPE 等各有哪些实现，换一个算子要改哪几处（[第八章](#八同一类的其他算子激活与-rope)）。
-- **别的算子多交什么**：低比特线性层、attention 后端、MoE 层、训练算子各在 RMSNorm 的基础上多交哪几样，缺一样时的后果（[第九章](#九别的算子多交什么)）。
+- **PyTorch 算子的注册与交付**（蓝色）：`torch.ops._C.rms_norm` 的 schema 怎么读，实现怎样挂到 `CUDA` 这个 DispatchKey 上，编译时靠什么推形状，`.so` 怎样进 wheel、为什么不随 PyTorch 版本重编（[第六章](#六pytorch-算子的注册与交付)）。
+- **接进 vLLM**（蓝色）：模型层用 `CustomOp` 按配置和平台分方法，`RMSNorm` 的几个方法各写了什么，`forward_native` 里调用的 vLLM IR 是什么想法，一次调用怎样穿过 `CustomOp`、IR、Dispatcher 三层（[第七章](#七接进-vllmcustomop-与分发)）。
+- **测试与验收**：模型层和参考实现比、对 `_C::rms_norm` 跑 `opcheck`；原语写的那一份当基准，每个实现按数据类型的容忍度和它比（[第八章](#八测试与验收)）。
+- **同一类的其他算子**：`SiluAndMul`、`GeluAndMul`、RoPE 等各有哪些实现，换一个算子要改哪几处（[第九章](#九同一类的其他算子激活与-rope)）。
+- **别的算子多交什么**：低比特线性层、attention 后端、MoE 层、训练算子各在 RMSNorm 的基础上多交哪几样，缺一样时的后果（[第十章](#十别的算子多交什么)）。
 
 | 章 | 主题 | 内容 |
 |---|---|---|
@@ -91,12 +94,13 @@ flowchart TB
 | 三 | 最小实现 | 一个函数，七行原语<br/>vLLM 里的同一份参考实现 |
 | 四 | 现有实现各是怎么做的 | `vllm_c` 的 CUDA kernel<br/>开编译时 Inductor 生成的 kernel<br/>融合 kernel<br/>外部库：Oink 与 AITER |
 | 五 | 什么时候选哪种实现 | 不开编译：手写 kernel 单点快<br/>开编译：参考实现能被融合，带宽受限<br/>例外：块量化模型打开 CustomOp 再用融合 pass 补回来<br/>融合交给编译器，还是写进模型代码<br/>练习 |
-| 六 | 接进引擎 | 一个 PyTorch 算子由哪几部分组成<br/>schema、Dispatcher、挂到 CUDA 键、Fake 实现、`opcheck`、交付<br/>为什么要有 `CustomOp`，它的机制<br/>`RMSNorm` 的几个方法各写了什么<br/>vLLM IR 的思想<br/>一次调用怎样穿过三层 |
-| 七 | 测试与验收 | 每个实现和参考实现做的四项比对<br/>参考实现自己的用例与 `opcheck`<br/>三类检查各挡一种错 |
-| 八 | 同一类的其他算子 | 激活与 RoPE 的 `CustomOp` 类、实现，和 RMSNorm 的差别 |
-| 九 | 别的算子多交什么 | 各类算子多交的东西<br/>训练侧的算子多交一个反向<br/>缺一步会怎样 |
-| 十 | 本文小结 |  |
-| 十一 | 自测 | 10 道题 |
+| 六 | PyTorch 算子的注册与交付 | 一个 PyTorch 算子由哪几部分组成<br/>schema：调用者分配输出<br/>Dispatcher 与 DispatchKey<br/>把 kernel 挂到 CUDA 键上<br/>Fake 实现<br/>交付：`.so`、wheel 与 stable ABI |
+| 七 | 接进 vLLM：`CustomOp` 与分发 | 为什么要有 `CustomOp`<br/>`CustomOp` 的机制<br/>`RMSNorm` 的几个方法各写了什么<br/>vLLM IR 的思想<br/>一次调用怎样穿过三层 |
+| 八 | 测试与验收 | 模型层的比对与 `_C::rms_norm` 的 `opcheck`<br/>每个实现和参考实现做的四项比对<br/>参考实现自己的用例与 `opcheck`<br/>三类检查各挡一种错 |
+| 九 | 同一类的其他算子 | 激活与 RoPE 的 `CustomOp` 类、实现，和 RMSNorm 的差别 |
+| 十 | 别的算子多交什么 | 各类算子多交的东西<br/>训练侧的算子多交一个反向<br/>缺一步会怎样 |
+| 十一 | 本文小结 |  |
+| 十二 | 自测 | 10 道题 |
 
 表：本文的章节安排
 
@@ -323,7 +327,7 @@ torch.Size([2, 4]) torch.bfloat16
 
 **说明**：
 
-- [转成 fp32](#m-f32)：平方和要在 fp32 里累加。bf16 只有 8 位有效位，直接在 bf16 里累加 4096 个数会丢精度，第七章第 3 节有一个加到 256 就不再增长的例子；
+- [转成 fp32](#m-f32)：平方和要在 fp32 里累加。bf16 只有 8 位有效位，直接在 bf16 里累加 4096 个数会丢精度，第八章第 4 节有一个加到 256 就不再增长的例子；
 - [求平方均值](#m-var)：`dim=-1` 表示沿最后一维（一行之内）规约；`keepdim=True` 让结果保持 `[行数, 1]` 的形状，下一行才能和 `[行数, n]` 的 `x` 逐行相乘；
 - [乘缩放系数](#m-scale)：`rsqrt` 是开方取倒数，每行一个系数；
 - [乘 `weight`](#m-w)：先把 `x` 转成 `weight` 的数据类型再乘。`weight` 是 bf16 时，转换舍入一次，bf16 乘法乘完又舍入一次，就是第二章第 3 节「先舍入再乘」的顺序；
@@ -354,7 +358,7 @@ def rms_norm(
 **说明**：
 
 - 多出的 [`variance_size`](#ref-vs) 让平方均值只用每行的前几维算，缩放仍然作用在整行上。第四章的手写 kernel 和外部库都不支持它，遇到就退回这份参考实现；
-- `@register_op` 把这个函数登记成 vLLM IR 的一个算子，名字是 `rms_norm`。vLLM IR 是什么、为什么已弃用，在第六章第 11 节；这里只需要知道：模型层的 `RMSNorm.forward_native` 最后调到的就是这个函数，vLLM 给它起的名字是 `native`；
+- `@register_op` 把这个函数登记成 vLLM IR 的一个算子，名字是 `rms_norm`。vLLM IR 是什么、为什么已弃用，在第七章第 4 节；这里只需要知道：模型层的 `RMSNorm.forward_native` 最后调到的就是这个函数，vLLM 给它起的名字是 `native`；
 - 参考实现担三个角色：**语义**，别的实现算出来的要和它对得上；**兜底**，没有专用 kernel 的平台、专用 kernel 不接的参数都用它；**开编译时交给编译器融合的原料**（第五章）。
 
 ## 四、现有实现各是怎么做的
@@ -371,7 +375,7 @@ def rms_norm(
 
 表：RMSNorm 在 vLLM v0.35.0 里的几种实现
 
-表里的 `native`、`vllm_c`、`oink`、`aiter` 是 vLLM 给这几种实现起的名字。v0.35.0 里它们登记在同一个算子名 `rms_norm` 下，每个平台有一份有序的名单，下文叫**优先级表**，调用时从前往后取第一个能用的。登记和选择的机制在第六章第 11 节；本章和第五章只用到「名单里排第一的是谁」。
+表里的 `native`、`vllm_c`、`oink`、`aiter` 是 vLLM 给这几种实现起的名字。v0.35.0 里它们登记在同一个算子名 `rms_norm` 下，每个平台有一份有序的名单，下文叫**优先级表**，调用时从前往后取第一个能用的。登记和选择的机制在第七章第 4 节；本章和第五章只用到「名单里排第一的是谁」。
 
 ### 1. `vllm_c` 的 CUDA kernel：一行交给一个线程块
 
@@ -450,7 +454,7 @@ Inductor 怎样把 16 个原语节点合成一个 kernel、为什么「一行交
 **说明**：
 
 - 思路都一样：第 1 节的 kernel 在一行之内读两遍，第一遍求平方和，第二遍乘系数写回。融合 kernel 把加残差放进第一遍、把量化放进第二遍，归一化的中间结果不落显存。`fused_add_rms_norm_static_fp8_quant` 在一行四个数上的两遍循环，见[《算子的实现路线》](/operator-implementation-routes.html#6-直接手写在-kernel-里把三步做完)的「直接手写」一节；
-- 接进模型的办法有两种。`fused_add_rms_norm` 由模型层直接调：`RMSNorm` 的调用带 `residual`、优先级表选中 `vllm_c` 时走它（第六章第 10 节）。带量化的四个由融合 pass 在编译图上按模式换进去（[《算子的实现路线》](/operator-implementation-routes.html#5-图上按模式替换认出一段子图换成手写的融合-kernel)），什么时候会换见第五章第 2、3 节；
+- 接进模型的办法有两种。`fused_add_rms_norm` 由模型层直接调：`RMSNorm` 的调用带 `residual`、优先级表选中 `vllm_c` 时走它（第七章第 3 节）。带量化的四个由融合 pass 在编译图上按模式换进去（[《算子的实现路线》](/operator-implementation-routes.html#5-图上按模式替换认出一段子图换成手写的融合-kernel)），什么时候会换见第五章第 2、3 节；
 - 代价是每种组合一个 kernel：静态、动态 per-token、按组三种量化方式各要一个，换一种归一化或量化方式就要再写。
 
 ### 4. 外部库：Oink 与 AITER
@@ -478,7 +482,7 @@ Inductor 怎样把 16 个原语节点合成一个 kernel、为什么「一行交
 
 第四章的几种实现，在 vLLM 的两种运行方式（开编译、不开编译）下各有默认的选法。这一章算两种方式下的账，回答「开编译时为什么默认用参考实现」；最后一节看融合这件事正在从编译器挪进模型代码。
 
-例子从单个 RMSNorm 扩成 Llama 解码层里连着的三步：加残差、RMSNorm、把结果量化成 FP8 交给下一个线性层。FP8、静态 scale 是什么，三步在一行四个数上的手算，见[《算子的实现路线》](/operator-implementation-routes.html#2-例子加残差rmsnorm量化三步)。本章还用到一个开关：量化那一步在模型里是 `QuantFP8` 层，它和 `RMSNorm` 一样有手写 kernel 和原语两种实现，由 `--compilation-config` 里的 `custom_ops` 决定用哪个，`all` 用手写的，`none` 用原语（机制在第六章第 9 节）。`torch.compile` 的三段（Dynamo、AOTAutograd、Inductor）和 vLLM 插在中间的 pass，见[《算子的实现路线》](/operator-implementation-routes.html#4-编译器生成inductor-把原语融成一个-kernel)的「编译器生成」一节。
+例子从单个 RMSNorm 扩成 Llama 解码层里连着的三步：加残差、RMSNorm、把结果量化成 FP8 交给下一个线性层。FP8、静态 scale 是什么，三步在一行四个数上的手算，见[《算子的实现路线》](/operator-implementation-routes.html#2-例子加残差rmsnorm量化三步)。本章还用到一个开关：量化那一步在模型里是 `QuantFP8` 层，它和 `RMSNorm` 一样有手写 kernel 和原语两种实现，由 `--compilation-config` 里的 `custom_ops` 决定用哪个，`all` 用手写的，`none` 用原语（机制在第七章第 2 节）。`torch.compile` 的三段（Dynamo、AOTAutograd、Inductor）和 vLLM 插在中间的 pass，见[《算子的实现路线》](/operator-implementation-routes.html#4-编译器生成inductor-把原语融成一个-kernel)的「编译器生成」一节。
 
 ### 1. 不开编译：手写 kernel 单点快
 
@@ -846,11 +850,11 @@ buf0 = torch.ops.demo.add_rms_norm.default(arg0_1, arg1_1, arg2_1)
 
 脚本里数外部调用的正则只匹配这种赋值形式的调用行。生成的代码里还有几行断言和注释也带着算子的名字，不算调用。
 
-## 六、接进引擎
+## 六、PyTorch 算子的注册与交付
 
-前面几章的实现要让模型代码调到，在 v0.35.0 里要过三层：先把 C++ / CUDA 写的 kernel 注册成 PyTorch 算子（第 1 到 7 节），再用 vLLM 的 `CustomOp` 把它按平台接进模型层（第 8 到 10 节）；RMSNorm 在 `CustomOp` 下面还经过已弃用的 vLLM IR（第 11、12 节）。
+前面几章的实现要让模型代码调到，在 v0.35.0 里要过三层：先把 C++ / CUDA 写的 kernel 注册成 PyTorch 算子（本章），再用 vLLM 的 `CustomOp` 把它按平台接进模型层（第七章第 1 到 3 节）；RMSNorm 在 `CustomOp` 下面还经过已弃用的 vLLM IR（第七章第 4、5 节）。
 
-**第一层不是每个 kernel 都要过**。注册成 PyTorch 算子只在两种情况下需要：kernel 是 C++ / CUDA 写的，Python 调不到；或者要让它带着 schema 出现在 `torch.compile` 的图里。Triton 写的 kernel 本身是 Python 对象，外部库有自己的 Python 包，都可以直接调（[《算子的实现路线》](/operator-implementation-routes.html#四手写的-kernel-怎样让-python-调到)）。`vllm_c` 的 `rms_norm` 是 CUDA C++ 写的，属于第一种：把第二章第 1 节的循环写成一个 CUDA kernel，登记成一个 PyTorch 算子，模型里像调用 `torch.add` 一样调用它。vLLM 的 `torch.ops._C.rms_norm` 就是这样一个算子。第 1 到 7 节用它把一个 PyTorch 算子的组成走一遍：这些都是 PyTorch 定的规矩，与用它的是哪个推理引擎无关。
+**第一层不是每个 kernel 都要过**。注册成 PyTorch 算子只在两种情况下需要：kernel 是 C++ / CUDA 写的，Python 调不到；或者要让它带着 schema 出现在 `torch.compile` 的图里。Triton 写的 kernel 本身是 Python 对象，外部库有自己的 Python 包，都可以直接调（[《算子的实现路线》](/operator-implementation-routes.html#四手写的-kernel-怎样让-python-调到)）。`vllm_c` 的 `rms_norm` 是 CUDA C++ 写的，属于第一种：把第二章第 1 节的循环写成一个 CUDA kernel，登记成一个 PyTorch 算子，模型里像调用 `torch.add` 一样调用它。vLLM 的 `torch.ops._C.rms_norm` 就是这样一个算子。本章用它把一个 PyTorch 算子的组成走一遍：这些都是 PyTorch 定的规矩，与用它的是哪个推理引擎无关。五个组成部分里的测试和别的测试一起放在第八章。
 
 ### 1. 一个 PyTorch 算子由哪几部分组成
 
@@ -881,7 +885,7 @@ flowchart TB
 
 **说明**：
 
-- Python 这一侧找不到 `_C.rms_norm` 的定义，它是 `.so` 被加载时登记进 Dispatcher 的（本章第 7 节）；
+- Python 这一侧找不到 `_C.rms_norm` 的定义，它是 `.so` 被加载时登记进 Dispatcher 的（本章第 6 节）；
 - Dispatcher 和 kernel 之间隔着一个普通的 C++ 函数：它检查输入的步长，按形状算出启动参数，再启动 kernel。kernel 里面怎样把一行分给线程，在[第四章第 1 节](#1-vllm_c-的-cuda-kernel一行交给一个线程块)。
 
 ### 2. schema：调用者分配输出
@@ -922,7 +926,7 @@ flowchart LR
     CA ~~~ FN
 ```
 
-`Tensor! result` 加 `-> ()` 是手写 kernel 常见的写法，图的左边：**调用者先分配好 `result`，kernel 把结果写进去**。好处是调用者能决定输出放在哪：可以复用一块已有的内存，也可以让它落在 [CUDA Graph](# "tip: CUDA 的一种执行方式：先把一串 kernel 启动连同它们读写的显存地址录下来，之后整串一次重放，省掉逐个启动的 CPU 开销。代价是重放时地址不能变，输入输出都要放在录制时的那几块显存里。vLLM 的 decode 默认用它。") 录制时固定下来的地址上。图的右边是**函数式**的写法：算子自己分配输出并返回，不改任何输入，schema 写成 `(Tensor input, Tensor? weight, float epsilon) -> Tensor`。函数式的好处是编译器看得懂：输入不会被改，输出是新的，节点之间只有数据依赖。本章第 11 节的 `ir.ops.rms_norm` 用的就是函数式写法。
+`Tensor! result` 加 `-> ()` 是手写 kernel 常见的写法，图的左边：**调用者先分配好 `result`，kernel 把结果写进去**。好处是调用者能决定输出放在哪：可以复用一块已有的内存，也可以让它落在 [CUDA Graph](# "tip: CUDA 的一种执行方式：先把一串 kernel 启动连同它们读写的显存地址录下来，之后整串一次重放，省掉逐个启动的 CPU 开销。代价是重放时地址不能变，输入输出都要放在录制时的那几块显存里。vLLM 的 decode 默认用它。") 录制时固定下来的地址上。图的右边是**函数式**的写法：算子自己分配输出并返回，不改任何输入，schema 写成 `(Tensor input, Tensor? weight, float epsilon) -> Tensor`。函数式的好处是编译器看得懂：输入不会被改，输出是新的，节点之间只有数据依赖。第七章第 4 节的 `ir.ops.rms_norm` 用的就是函数式写法。
 
 ### 3. Dispatcher 与 DispatchKey：按设备挂实现
 
@@ -991,7 +995,7 @@ STABLE_TORCH_LIBRARY_IMPL(_C, CUDA, ops) {
 
 **说明**：
 
-- `FRAGMENT` 块[定义 schema](#def)，`IMPL(_C, CUDA, ...)` 块把 C++ 函数[挂到 CUDA 这个 DispatchKey 上](#impl)。两个块都在 `.so` 被加载时执行（本章第 7 节），调用 `torch.ops._C.rms_norm` 时，Dispatcher 按张量所在的设备查的就是图里那张表；
+- `FRAGMENT` 块[定义 schema](#def)，`IMPL(_C, CUDA, ...)` 块把 C++ 函数[挂到 CUDA 这个 DispatchKey 上](#impl)。两个块都在 `.so` 被加载时执行（本章第 6 节），调用 `torch.ops._C.rms_norm` 时，Dispatcher 按张量所在的设备查的就是图里那张表；
 - 宏的名字是 `STABLE_TORCH_LIBRARY`，不是常见的 `TORCH_LIBRARY`：它只用 PyTorch 头文件 `torch/csrc/stable/` 下的稳定接口，`TORCH_BOX` 把普通 C++ 函数包装成稳定接口要求的形式。
 
 C++ 函数本身在 `csrc/layernorm_kernels.cu`，参数和 schema 一一对应：`Tensor! result` 是 `torch::stable::Tensor& out`，`Tensor? weight` 是 `std::optional<torch::stable::Tensor>`，`float` 在 C++ 里是 `double`。它做三件事：
@@ -1060,45 +1064,10 @@ flowchart LR
 
 在 macOS arm64、PyTorch 2.14.0 CPU 上把两边各试了一次：
 
-- **左边**：用同样的 `Tensor! result`、`-> ()` 签名注册一个写入 RMSNorm 输出的 CPU 实现，不注册 Fake。`FakeTensorMode` 下调用返回 `None`，`torch.compile(backend="aot_eager", fullgraph=True, dynamic=True)` 的结果和参考实现一致，`opcheck` 的四项（本章第 6 节）都返回 `SUCCESS`；
+- **左边**：用同样的 `Tensor! result`、`-> ()` 签名注册一个写入 RMSNorm 输出的 CPU 实现，不注册 Fake。`FakeTensorMode` 下调用返回 `None`，`torch.compile(backend="aot_eager", fullgraph=True, dynamic=True)` 的结果和参考实现一致，`opcheck` 的四项（第八章第 1 节）都返回 `SUCCESS`；
 - **右边**：把它改成返回张量、仍只注册 CPU 实现，Fake 调用和 `test_faketensor` 都报 `UnsupportedOperatorException`。用能处理 Fake 张量的 PyTorch 原语写成复合实现，则可以借用那些原语的 Fake 支持，不必单独登记。
 
-### 6. 测试：比对与 `opcheck`
-
-```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
-%% 图：test_rms_norm 的两类检查：模型层的数值比对与 _C::rms_norm 的登记检查
-flowchart TB
-    IN["<b>参数化的一组输入</b><br/>• num_tokens 取 7、83、4096<br/>• hidden_size 取 8 到 8192 的六种<br/>• dtype 取 fp16、bf16、fp32；x 可以是不连续的切片<br/>• layer = RMSNorm(hidden_size)，weight 随机"]
-    subgraph NUM["① 数值：同一个 x 走两条路"]
-        direction LR
-        A["<b>layer.forward_native(x)</b><br/>• PyTorch 原语写的版本"]
-        B["<b>layer(x)</b><br/>• CustomOp 选中的 forward_cuda<br/>• 这个测试没设优先级表，最后落到的还是原语版本"]
-    end
-    CMP["<b>torch.testing.assert_close</b><br/>• atol = 1e-2，rtol = 1e-2，写在这个测试里"]
-    OC["<b>② 登记：opcheck</b><br/>• 对象：torch.ops._C.rms_norm(out, x, weight, eps)<br/>• test_schema、test_autograd_registration<br/>• test_faketensor、test_aot_dispatch_dynamic"]
-    IN --> NUM
-    NUM -- "两个输出" --> CMP
-    CMP -- "通过后" --> OC
-```
-
-`tests/kernels/core/test_layernorm.py` 里的 `test_rms_norm` 做图里的两类检查：
-
-1. **数值**：同一组输入，经模型层的 `RMSNorm` 调用（`layer(x)`）的结果，和它的 `forward_native` 比。判定方法是第二章第 4 节的 atol、rtol，取值都是 1e-2，直接写在这个测试里。v0.35.0 里 `forward_cuda` 在非批不变模式下转调 `forward_native`，这个测试又没有设置本章第 11 节讲的优先级表，所以两边最后跑的都是原语版本：这一项查的是模型层的转调没有接错。手写 kernel `_C::rms_norm` 自己的数值比对在 `tests/kernels/ir/test_layernorm.py`，见第七章；
-2. **登记**：对 `torch.ops._C.rms_norm` 跑 `torch.library.opcheck`，四项检查全开。
-
-`opcheck` 不拿输出和 RMSNorm 的数学参考实现对比；它检查登记是否合规，并比较同一算子在 eager 和编译下的结果。四项各查一样：
-
-| 检查项 | 检查什么 | 挡住的错 |
-|---|---|---|
-| `test_schema` | 实际改写、输入输出是否共享存储，与 schema 的声明是否一致 | 改写了 `input` 却没标 `!`，编译器会把节点重排错 |
-| `test_autograd_registration` | 对需要梯度的输入，求导规则是否正确登记；不验证梯度的数值 | 要支持训练却没登记求导规则 |
-| `test_faketensor` | Fake 实现推出的元数据与真实输出是否一致 | 编译时推出的形状和运行时的对不上 |
-| `test_aot_dispatch_dynamic` | 用动态形状走编译路径，并比较 eager 与编译的输出和适用时的梯度 | 追踪失败，或编译后行为与 eager 不一致 |
-
-表：torch.library.opcheck 的四项检查（PyTorch v2.14.0）
-
-### 7. 交付：`.so`、wheel 与 stable ABI
+### 6. 交付：`.so`、wheel 与 stable ABI
 
 从源码到 Python 里能调用 `torch.ops._C.rms_norm`，中间隔着构建和加载两段。用户机器上没有编译器也能用，是因为 vLLM 以 wheel 发布：wheel 是 Python 的二进制安装包（一个 zip），`pip install` 解开就能用，里面带着事先编好的 `.so`（Linux 的动态链接库，运行时由进程加载）。
 
@@ -1148,7 +1117,11 @@ vLLM v0.35.0 自己钉的是 PyTorch 2.14.0（`requirements/cuda.txt`）。`_C_s
 
 注意命名空间仍然叫 `_C`：**交付方式换了，契约（`torch.ops._C.rms_norm` 这个名字和它的 schema）没有动，调用它的上层代码一行不用改**。
 
-### 8. 为什么要有 `CustomOp`
+## 七、接进 vLLM：`CustomOp` 与分发
+
+第六章做出的 `torch.ops._C.rms_norm` 是一个 PyTorch 算子，模型代码还调不到它。本章讲 vLLM 怎样把它接进模型层：`CustomOp` 在构造层时按配置和平台给每个层选一个方法（第 1 到 3 节）；RMSNorm 的方法下面还经过已弃用的 vLLM IR，由它在几个实现里选一个（第 4 节）；最后看一次调用怎样依次穿过 `CustomOp`、IR、PyTorch Dispatcher 三层（第 5 节）。和第六章不同，这一层是 vLLM 自己的做法，SGLang 的同类做法见第 2 节末尾。
+
+### 1. 为什么要有 `CustomOp`
 
 到这里，`_C::rms_norm` 在 H100 上已经能用了。但 vLLM 的模型代码并不直接调用 PyTorch 算子：`llama.py` 里写的是 `self.input_layernorm(hidden_states)`，`input_layernorm` 是一个 `RMSNorm` 层，`RMSNorm` 是 `CustomOp` 的子类。`CustomOp` 是 vLLM 放在模型层和 PyTorch 算子之间的一层，按平台分方法；SGLang 的 `BaseFusedOp` 是同类做法。
 
@@ -1181,7 +1154,7 @@ flowchart LR
 
 这件事看着像 PyTorch Dispatcher 的活（按设备选函数），但选的依据不同。x86 CPU 的构建里也有 `_C.silu_and_mul`，CPU 那一格并不空，vLLM 却只在 POWERPC 的 CPU 上用它，其余 CPU 走原语（`SiluAndMul.forward_cpu`）；开编译时更是故意不用 kernel。这些是 vLLM 按平台和配置定的策略，「张量在哪个设备上」回答不了；外部平台要换的也常常是整个层（层里持有的参数、调用的几个算子），不只是一个算子。
 
-### 9. `CustomOp` 的机制：注册、构造时选方法、调用
+### 2. `CustomOp` 的机制：注册、构造时选方法、调用
 
 模型里的 `RMSNorm`、`SiluAndMul` 这些层都是 `CustomOp` 的子类。v0.35.0 的 `vllm/` 下一共 46 个：44 个继承 `vllm/model_executor/custom_op.py` 里的 `CustomOp`，另外 2 个在 `vllm/model_executor/hw_agnostic/` 下，继承的是那个目录自己的一个同名基类（见下面的说明）。一个子类给每个平台写一个方法（`forward_cuda`、`forward_hip`、`forward_cpu` 等），再写一个用 PyTorch 原语的 `forward_native`；从注册到被调用分三步，用 H100 上的 `SiluAndMul` 走一遍：
 
@@ -1222,13 +1195,13 @@ flowchart TB
 - **① 注册**：`CustomOp.register` 是一个类装饰器，只做登记，不涉及平台；
 - **② 构造时先查替换、再选方法**：`__new__` 先查 `op_registry_oot`，看{% include tip.html text="外部平台（OOT）" tip="Out-of-Tree：不在 vLLM 主仓库里、以独立 Python 包发布的硬件适配，例如昇腾的 vllm-ascend。它可以用 CustomOp.register_oot 把某个层整类换成自己的实现；平台判断里的 is_out_of_tree 和 forward_oot 也是给它用的。" url="/hardware-abstraction-and-portability.html#五out-of-tree-插件架构把新硬件放到主仓库之外" %}有没有把这个类整个换掉。H100 上没有外部平台，构造的就是 `SiluAndMul` 本身。之后选方法：选择发生在 `CustomOp.__init__` 里，一个层实例只选一次。先问配置：`custom_ops` 以 `all` 或 `none` 打底，再用 `+silu_and_mul`、`-silu_and_mul` 单独打开或关掉某一个。不开编译时默认是 `all`，开编译（Inductor）时默认是 `none`，原因是关掉的算子走 `forward_native`，交给 Inductor 去融合。vLLM 默认开编译（见下面的提示），所以默认配置下选中的是 `forward_native`。启用了再按平台走一串 `if/elif`；
 - **③ 调用时不再选**：`forward` 只有一行，直接调构造时存下的方法；
-- 选中 `forward_cuda` 之后，真正干活的是本章前七节那种 PyTorch 算子：`SiluAndMul.forward_cuda` 分配好输出，调 `torch.ops._C.silu_and_mul`，再经过 PyTorch 的 Dispatcher 落到 CUDA 那一格；
+- 选中 `forward_cuda` 之后，真正干活的是第六章那种 PyTorch 算子：`SiluAndMul.forward_cuda` 分配好输出，调 `torch.ops._C.silu_and_mul`，再经过 PyTorch 的 Dispatcher 落到 CUDA 那一格；
 - **另一套 `CustomOp`**：`vllm/model_executor/hw_agnostic/` 下有一个同名的 `CustomOp` 基类和它的两个子类（`RMSNorm`、`SiluAndMul`），带自己的一张 `op_registry_oot`。环境变量 `VLLM_USE_HW_AGNOSTIC=1` 打开时，[Transformers 建模后端](# "tip: vLLM 加载模型的一条路径：不用 vLLM 自己重写的模型文件，直接复用 Hugging Face Transformers 里的模型定义。")从这里取层；`llama.py` 这类 vLLM 自己实现的模型不受影响，用的仍是 `vllm/model_executor/layers/` 下的类。外部平台想两条路径都换掉，按 `docs/design/custom_op.md` 的写法，先用 `hw_agnostic.resolve(...)` 取到类，再调这个类的 `register_oot`。
 
 > [!NOTE] 背景：vLLM 默认开编译
 > vLLM v0.35.0 的优化级别默认是 O2（`VllmConfig.optimization_level`）：模型用 `torch.compile` 编译（编译模式 `VLLM_COMPILE`，后端 Inductor），还录 CUDA Graph。部署者加 `--enforce-eager` 或 `-O0` 才不编译：编译模式变成 `NONE`，也不录 CUDA Graph。本文说「开编译」就是这个默认配置，「不开编译」指加了 `--enforce-eager` 的配置。
 >
-> `custom_ops` 写在编译配置里，例如 `--compilation-config '{"custom_ops": ["none", "+rms_norm"]}'` 只打开 RMSNorm 的平台实现。开不开编译时各项默认值怎样翻转、开编译时融合由谁来做、O0 到 O3 各打开什么、`--enforce-eager` 与 `-O0` 差在哪，见[《大模型推理系统揭秘（06）：GPU 执行：如何让每个 Token 算得更快？》](/gpu-execution-kernels-and-graphs.html#4-编译期融合开编译时由-pass-在图上换成融合-kernel)的「编译期融合」一节；算子这一层另有两个随它翻转的默认值（优先级表、torch wrap），见本章第 11、12 节，各开关的默认值汇总在[《算子的实现路线》](/operator-implementation-routes.html#2-例子加残差rmsnorm量化三步)的表里。
+> `custom_ops` 写在编译配置里，例如 `--compilation-config '{"custom_ops": ["none", "+rms_norm"]}'` 只打开 RMSNorm 的平台实现。开不开编译时各项默认值怎样翻转、开编译时融合由谁来做、O0 到 O3 各打开什么、`--enforce-eager` 与 `-O0` 差在哪，见[《大模型推理系统揭秘（06）：GPU 执行：如何让每个 Token 算得更快？》](/gpu-execution-kernels-and-graphs.html#4-编译期融合开编译时由-pass-在图上换成融合-kernel)的「编译期融合」一节；算子这一层另有两个随它翻转的默认值（优先级表、torch wrap），见本章第 4、5 节，各开关的默认值汇总在[《算子的实现路线》](/operator-implementation-routes.html#2-例子加残差rmsnorm量化三步)的表里。
 
 ② 的源码，平台判断就是一串 `if/elif`：
 
@@ -1270,7 +1243,7 @@ def dispatch_forward(self, compile_native: bool):
 
 **SGLang 的同类做法**：SGLang v0.5.18 的 `RMSNorm` 继承 `BaseFusedOp`，也是按平台分方法，外层多了几样：环境变量 `SGLANG_FORCE_FUSED_OP_BACKEND` 可以全模型强制走某个后端（比如 `native`，用来排查数值），可以按 `priority` 挑后端，`enable_fused_op_trace` 能记下每次调用走了哪条路径。`RMSNorm` 在 CUDA 上仍落到 `forward_cuda`，方法体里用 `if` 在 `sgl_kernel` 的 `rmsnorm`、`fused_add_rmsnorm`、批不变 kernel 和 `forward_native` 之间挑，外层看不到这一层的选择。ROCm 上没开 AITER 时，它直接调 vLLM 的 `torch.ops._C.rms_norm`：PyTorch 算子这一层确实与引擎无关。
 
-### 10. `RMSNorm` 的几个方法各写了什么
+### 3. `RMSNorm` 的几个方法各写了什么
 
 `RMSNorm` 用 `@CustomOp.register("rms_norm")` 注册，自己写了 `forward_native`、`forward_cuda`、`forward_xpu` 三个方法，其余平台用基类的默认。
 
@@ -1294,7 +1267,7 @@ def forward_cuda(self, x, residual=None):
 
 - [第一个分支](#bi)只管{% include tip.html text="批不变模式" tip="环境变量 VLLM_BATCH_INVARIANT=1 打开：同一个请求的输出不随它和哪些请求拼成一个 batch 而变，逐位相同。做法是换成规约顺序固定的 kernel，代价是变慢。" url="/shared-memory-reduction-and-softmax.html#十一批不变规约顺序与-batch-组成" %}：打开时调 `rms_norm_batch_invariant`；
 - 其余情况[转调 `forward_native`](#to-native)。方法体里没有出现 `torch.ops._C.rms_norm`；
-- 第二个参数 `residual` 是可选的：Llama 解码层在第二次归一化之前要先加残差，模型代码写成 `self.input_layernorm(hidden_states, residual)`，把「加残差」和归一化合成一次调用。本文只跟不带 `residual` 的调用。
+- 第二个参数 `residual` 是可选的：Llama 解码层里，除了第一层的第一次归一化，每次归一化之前都要先加残差，模型代码写成 `self.input_layernorm(hidden_states, residual)` 和 `self.post_attention_layernorm(hidden_states, residual)`，把「加残差」和归一化合成一次调用。本文只跟不带 `residual` 的调用。
 
 | 方法 | 写在哪 | 做什么 |
 |---|---|---|
@@ -1339,11 +1312,11 @@ flowchart LR
 
 `CustomOp` 管的是「这个层在这个平台上走哪个方法」。下面三件事它不管：
 
-1. **同一个平台上的多个实现**。H100 上能算 RMSNorm 的有两个：`_C::rms_norm` 这个手写 kernel，和第三章那七行 PyTorch 原语；Blackwell 上还有外部插件 Oink 的 kernel，AMD 的 GPU 上还有 AITER 库的 kernel（第四章第 4 节）。`CustomOp` 一个平台只有一个方法，同一平台上想在几个实现之间选（比如 `_C::rms_norm` 要求 `weight` 和输入是同一种数据类型，不一致时要退回原语），要么在方法体里写 `if`，要么再加一层。`forward_cuda` 里的批不变分支是前一种写法；v0.35.0 的 RMSNorm 在几个 kernel 之间选，用的是后一种，见下一节。PyTorch 的 Dispatcher 在这里同样帮不上：本章第 3 节说过，一个键上只挂一个实现，这几个实现处理的都是 GPU 上的张量，只能往 `CUDA` 这一格放；
+1. **同一个平台上的多个实现**。H100 上能算 RMSNorm 的有两个：`_C::rms_norm` 这个手写 kernel，和第三章那七行 PyTorch 原语；Blackwell 上还有外部插件 Oink 的 kernel，AMD 的 GPU 上还有 AITER 库的 kernel（第四章第 4 节）。`CustomOp` 一个平台只有一个方法，同一平台上想在几个实现之间选（比如 `_C::rms_norm` 要求 `weight` 和输入是同一种数据类型，不一致时要退回原语），要么在方法体里写 `if`，要么再加一层。`forward_cuda` 里的批不变分支是前一种写法；v0.35.0 的 RMSNorm 在几个 kernel 之间选，用的是后一种，见下一节。PyTorch 的 Dispatcher 在这里同样帮不上：第六章第 3 节说过，一个键上只挂一个实现，这几个实现处理的都是 GPU 上的张量，只能往 `CUDA` 这一格放；
 2. **编译器要什么**。`custom_ops` 打开，编译出的图里是一个看不进去的 kernel 调用；关掉，图里是一串原语，没有一个代表整个算子的节点。编译器对一个算子的这两个要求，以及 vLLM 怎样同时满足，见[《算子的运行与排障》](/operator-runtime-and-troubleshooting.html#四与编译器的接口)的「与编译器的接口」一章；
-3. **「对」的定义**。`forward_native` 是现成的基准，但允许差多少没有和算子写在一起，由测试给（第七章）。
+3. **「对」的定义**。`forward_native` 是现成的基准，但允许差多少没有和算子写在一起，由测试给（第八章）。
 
-### 11. `forward_native` 里的 `ir.ops.rms_norm`：vLLM IR 的思想
+### 4. `forward_native` 里的 `ir.ops.rms_norm`：vLLM IR 的思想
 
 上一节的 `RMSNorm.forward_native` 没有直接写公式，而是调了一个函数：
 
@@ -1381,13 +1354,13 @@ flowchart LR
     P --> I1
     P --> I2
     P -.-> I3
-    I2 --> K["<b>前七节做的 PyTorch 算子</b><br/>• Dispatcher 按设备找到 CUDA kernel"]
+    I2 --> K["<b>第六章做的 PyTorch 算子</b><br/>• Dispatcher 按设备找到 CUDA kernel"]
 ```
 
 **说明**：
 
 1. **语义和实现分开**。`vllm/ir/ops/layernorm.py` 里有一个只用 PyTorch 原语写的 `rms_norm` 函数（转成 float32、平方、求均值、乘 `rsqrt`、乘权重、转回原类型）。它既是能跑的实现（名字叫 `native`），也是「这个算子应该算出什么」的定义，别的实现都拿它当基准；
-2. **各家实现登记在算子名下**。`vllm/kernels/vllm_c.py` 用 `@ir.ops.rms_norm.register_impl("vllm_c", …)` 登记一个实现，函数体里调的就是本章前七节做的 `torch.ops._C.rms_norm`。登记时声明自己在哪些平台可用、能处理哪些参数；
+2. **各家实现登记在算子名下**。`vllm/kernels/vllm_c.py` 用 `@ir.ops.rms_norm.register_impl("vllm_c", …)` 登记一个实现，函数体里调的就是第六章做的 `torch.ops._C.rms_norm`。登记时声明自己在哪些平台可用、能处理哪些参数；
 3. **一张优先级表决定用哪个**。每个平台给一份有序的名单，调用时从前往后取第一个能用的。CUDA 上不开编译时是 `["vllm_c", "native"]`，开编译时只有 `["native"]`（`vllm/platforms/cuda.py` 的 `get_default_ir_op_priority`）。开编译时用参考实现的原因在[第五章](#五什么时候选哪种实现)。
 
 所以在 v0.35.0 里，RMSNorm 的一次调用实际经过三层：`CustomOp` 选方法，IR 选实现，PyTorch Dispatcher 选设备上的 kernel。
@@ -1395,16 +1368,16 @@ flowchart LR
 > [!WARNING] vLLM IR 已弃用
 > 上游在 [PR #63371](https://github.com/vllm-project/vllm/pull/63371) 把 vLLM IR 标为弃用，`docs/design/vllm_ir.md` 顶部写明「Do not port new ops to vLLM IR」。该 PR 列出的后续步骤是把 IR 里的算子迁回 `CustomOp` 分发，再删除 `vllm/ir`。v0.35.0 里它还在，`rms_norm`、`fused_add_rms_norm`、RoPE 等五个算子仍然经过它。
 >
-> 写新算子时不要用这一层：平台的选择写在 `CustomOp` 的 `forward_*` 方法里（本章第 9、10 节）。
+> 写新算子时不要用这一层：平台的选择写在 `CustomOp` 的 `forward_*` 方法里（本章第 2、3 节）。
 
 IR 的做法里有两条和这层代码无关，后面还会用到：
 
-- **拿一份原语写的参考实现当基准**，别的实现都和它比。第七章的测试就是这么做的，`CustomOp` 的 `forward_native` 本来也是这个角色；
+- **拿一份原语写的参考实现当基准**，别的实现都和它比。第八章的测试就是这么做的，`CustomOp` 的 `forward_native` 本来也是这个角色；
 - **实现自己声明能力，选择的一方按顺序取第一个能用的**。低比特线性层的候选表、attention 后端的选择都是这个形状，见[《多实现的选择与回退》](/multiple-implementations-selection-and-fallback.html)。
 
-### 12. 一次调用怎样穿过三层：CustomOp、IR 算子、PyTorch Dispatcher
+### 5. 一次调用怎样穿过三层：CustomOp、IR 算子、PyTorch Dispatcher
 
-到这里出现了三种「选」：`CustomOp` 选方法（本章第 9 节），IR 选实现（本章第 11 节），PyTorch 的 Dispatcher 按 DispatchKey 选函数（本章第 3 节）。它们是一层套一层的关系，一次调用从上往下依次经过。下图用 H100 上 Llama 第一层的 `input_layernorm` 走一遍，输入是第二章的 `[4, 4096]` bf16，`weight` 也是 bf16；左栏不开编译，右栏开编译：
+到这里出现了三种「选」：`CustomOp` 选方法（本章第 2 节），IR 选实现（本章第 4 节），PyTorch 的 Dispatcher 按 DispatchKey 选函数（第六章第 3 节）。它们是一层套一层的关系，一次调用从上往下依次经过。下图用 H100 上 Llama 第一层的 `input_layernorm` 走一遍，输入是第二章的 `[4, 4096]` bf16，`weight` 也是 bf16；左栏不开编译，右栏开编译：
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 330}}}%%
@@ -1452,15 +1425,50 @@ flowchart LR
 
 v0.35.0 里 RMSNorm 仍然是「`CustomOp` + IR」两层：`RMSNorm` 是 `CustomOp` 的子类，保管 `weight`、`eps` 这些属于这一层的状态；选哪个实现交给 `forward_native` 里的 `ir.ops.rms_norm`。上游的方向是去掉 IR 这一层，由平台直接选 kernel：`vllm/config/kernel.py` 里优先级表配置项的文档写的是「Kernels will be selected by the platform, as for other custom ops」。`CustomOp` 和 `PluggableLayer`（`custom_op.py` 里的另一个基类：外部平台可以把整个类换掉，但不按平台分 `forward_*` 方法）的分工，见[《算子的运行与排障》](/operator-runtime-and-troubleshooting.html#1-一次-rmsnorm-调用上的四个选择点)的「CustomOp、IR 算子与 PluggableLayer 的分工」一节；左栏每一站的源码在同篇的[「同一行代码的两条路径」](/operator-runtime-and-troubleshooting.html#2-同一行代码的两条路径)一节。
 
-## 七、测试与验收
+## 八、测试与验收
 
 > **一个新实现用什么证据证明它没算错？[^q3]**
 
 第二章第 4 节定了「算对」的办法：指定原语写的那一份当基准，其他实现按数据类型的容忍度和它比。这个办法不挑哪一层代码：`CustomOp` 的 `forward_native`、IR 的参考实现，担的都是基准这个角色。
 
-v0.35.0 里 RMSNorm 的测试在两个文件：`tests/kernels/core/test_layernorm.py`（第六章第 6 节）和 `tests/kernels/ir/test_layernorm.py`。后一个文件对登记在 `rms_norm` 名下的每个实现逐个检查，本章讲它查了哪几样、各挡什么错。
+v0.35.0 里 RMSNorm 的测试在两个文件。`tests/kernels/core/test_layernorm.py` 查第七章的模型层有没有接错，并对第六章的 `_C::rms_norm` 跑 `opcheck`，查登记是否合规（第 1 节）；`tests/kernels/ir/test_layernorm.py` 对登记在 `rms_norm` 名下的每个实现逐个和参考实现比（第 2 节），另查参考实现自己的性质，并经过选择再跑一次 `opcheck`（第 3 节）。第 4 节把各项检查挡住的错放在一起看。
 
-### 1. 每个实现和参考实现做的四项比对
+### 1. 模型层的比对与 `_C::rms_norm` 的 `opcheck`
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：test_rms_norm 的两类检查：模型层的数值比对与 _C::rms_norm 的登记检查
+flowchart TB
+    IN["<b>参数化的一组输入</b><br/>• num_tokens 取 7、83、4096<br/>• hidden_size 取 8 到 8192 的六种<br/>• dtype 取 fp16、bf16、fp32；x 可以是不连续的切片<br/>• layer = RMSNorm(hidden_size)，weight 随机"]
+    subgraph NUM["① 数值：同一个 x 走两条路"]
+        direction LR
+        A["<b>layer.forward_native(x)</b><br/>• PyTorch 原语写的版本"]
+        B["<b>layer(x)</b><br/>• CustomOp 选中的 forward_cuda<br/>• 这个测试没设优先级表，最后落到的还是原语版本"]
+    end
+    CMP["<b>torch.testing.assert_close</b><br/>• atol = 1e-2，rtol = 1e-2，写在这个测试里"]
+    OC["<b>② 登记：opcheck</b><br/>• 对象：torch.ops._C.rms_norm(out, x, weight, eps)<br/>• test_schema、test_autograd_registration<br/>• test_faketensor、test_aot_dispatch_dynamic"]
+    IN --> NUM
+    NUM -- "两个输出" --> CMP
+    CMP -- "通过后" --> OC
+```
+
+`tests/kernels/core/test_layernorm.py` 里的 `test_rms_norm` 做图里的两类检查：
+
+1. **数值**：同一组输入，经模型层的 `RMSNorm` 调用（`layer(x)`）的结果，和它的 `forward_native` 比。判定方法是第二章第 4 节的 atol、rtol，取值都是 1e-2，直接写在这个测试里。v0.35.0 里 `forward_cuda` 在非批不变模式下转调 `forward_native`，这个测试又没有设置第七章第 4 节讲的优先级表，所以两边最后跑的都是原语版本：这一项查的是模型层的转调没有接错。手写 kernel `_C::rms_norm` 自己的数值比对在 `tests/kernels/ir/test_layernorm.py`，见本章第 2 节；
+2. **登记**：对 `torch.ops._C.rms_norm` 跑 `torch.library.opcheck`，四项检查全开。
+
+`opcheck` 不拿输出和 RMSNorm 的数学参考实现对比；它检查登记是否合规，并比较同一算子在 eager 和编译下的结果。四项各查一样：
+
+| 检查项 | 检查什么 | 挡住的错 |
+|---|---|---|
+| `test_schema` | 实际改写、输入输出是否共享存储，与 schema 的声明是否一致 | 改写了 `input` 却没标 `!`，编译器会把节点重排错 |
+| `test_autograd_registration` | 对需要梯度的输入，求导规则是否正确登记；不验证梯度的数值 | 要支持训练却没登记求导规则 |
+| `test_faketensor` | Fake 实现推出的元数据与真实输出是否一致 | 编译时推出的形状和运行时的对不上 |
+| `test_aot_dispatch_dynamic` | 用动态形状走编译路径，并比较 eager 与编译的输出和适用时的梯度 | 追踪失败，或编译后行为与 eager 不一致 |
+
+表：torch.library.opcheck 的四项检查（PyTorch v2.14.0）
+
+### 2. 每个实现和参考实现做的四项比对
 
 `tests/kernels/ir/test_layernorm.py` 的 `test_impls` 用参数化把当前平台可用的每个实现（`native` 除外，它是基准）跑一遍：数据类型取 fp16、bf16、fp32 三种，token 数取 1、8、17、32、512、2048 六种，隐藏维度取 2048、4096、5120、7168、8192 五种（对应 Llama 3.2 1B、Llama 3 8B、Llama 4 Scout、DeepSeek V3、Llama 3 70B），epsilon 取 1e-6、1e-5 两种。在 H100 上可用的只有 `vllm_c`，参数化出 3 × 6 × 5 × 2 = 180 组。实现声明不接的参数组合会被跳过，不算失败；测试生成的输入 `vllm_c` 全部接受，所以这 180 组都真正执行。
 
@@ -1490,7 +1498,7 @@ flowchart TB
 3. **不支持的参数确实被拒绝**：`rms_norm` 有一个可选参数 `variance_size`（只用前几维求平方均值），登记的几个 kernel 都不支持它。这一项只断言实现对 `variance_size=4` 声明不接，位置参数和关键字参数各检查一次；不检查最后选中了谁；
 4. **`weight` 为空的行为**：不传 `weight` 和传一个全 1 的 `weight` 结果要相同。
 
-### 2. 参考实现自己的用例与 `opcheck`
+### 3. 参考实现自己的用例与 `opcheck`
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
@@ -1515,9 +1523,9 @@ flowchart LR
 
 `native` 不进 `test_impls`，它是比对的基准，图的左边是它自己的用例。它自己的性质由 `test_native_semantics` 检查：输出的形状、数据类型、设备与输入一致，输入放大 2 倍输出在容忍度内不变（epsilon 不随输入放大，所以只是近似相等），除掉 `weight` 后每行的平方均值接近 1，`weight` 为空等于全 1。
 
-图的右边 `test_torch_opcheck` 是另一个独立的用例：对 `vllm_c`、`aiter`、`native` 三个实现（平台不支持的跳过）各把优先级表设成「这个实现在前、`native` 在后」，经过选择对 `torch.ops.vllm_ir.rms_norm` 跑第六章第 6 节的 `torch.library.opcheck`。这三个名字是写在测试里的，新实现要自己加进去。这一项保护的是与编译器的接口：Fake 实现推出的形状和真实输出对不上，编译后的图就会出错。
+图的右边 `test_torch_opcheck` 是另一个独立的用例：对 `vllm_c`、`aiter`、`native` 三个实现（平台不支持的跳过）各把优先级表设成「这个实现在前、`native` 在后」，经过选择对 `torch.ops.vllm_ir.rms_norm` 跑第 1 节的 `torch.library.opcheck`。这三个名字是写在测试里的，新实现要自己加进去。这一项保护的是与编译器的接口：Fake 实现推出的形状和真实输出对不上，编译后的图就会出错。
 
-### 3. 三类检查各挡一种错
+### 4. 三类检查各挡一种错
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
@@ -1554,7 +1562,7 @@ flowchart LR
 - **对选择这一层的断言**（②、③，橙色）分别检查经过选择的结果与直接调用是否一致，以及能力声明是否拒绝了不支持的参数；
 - **`opcheck`**（蓝色）挡编译期推出的形状、类型与真实输出不一致。
 
-这三类与中间有没有 IR 这一层无关。只用 `CustomOp` 的算子，数值比对和 `opcheck` 两类同样要有，第六章第 6 节的 `test_rms_norm` 做的就是这两类；中间一类查的是选择，模型层和 kernel 之间有几层选择，就各查一次。
+这三类与中间有没有 IR 这一层无关。只用 `CustomOp` 的算子，数值比对和 `opcheck` 两类同样要有，第 1 节的 `test_rms_norm` 做的就是这两类；中间一类查的是选择，模型层和 kernel 之间有几层选择，就各查一次。
 
 在装了 vLLM 开发环境的 GPU 机器上，这个文件的全部用例用一条命令运行：
 
@@ -1562,7 +1570,7 @@ flowchart LR
 pytest tests/kernels/ir/test_layernorm.py
 ```
 
-## 八、同一类的其他算子：激活与 RoPE
+## 九、同一类的其他算子：激活与 RoPE
 
 什么都不绑的小算子不止 RMSNorm。Llama 3 8B 的一层里还有 RoPE 和 `SiluAndMul`，别的模型换成别的激活。它们在 v0.35.0 里都是 `CustomOp` 的子类：激活在 `vllm/model_executor/layers/activation.py`，RoPE 在 `vllm/model_executor/layers/rotary_embedding/`。
 
@@ -1588,7 +1596,7 @@ pytest tests/kernels/ir/test_layernorm.py
 | 算什么 | 第二章的公式；「算对」是和基准的差不超过 atol + rtol × 基准值 | 公式换掉；「算对」的定义不变，基准仍是原语写的那一份 |
 | 最小实现 | 第三章的七行 | `F.silu(x[..., :d]) * x[..., d:]` 一行 |
 | 现有实现 | 一行一个线程块，块内规约 | 没有规约，每个线程各算各的元素；kernel 更简单 |
-| 什么时候选哪种 | 开编译用原语交给 Inductor，不开编译用手写 kernel | 同一笔账：`custom_ops` 开编译时默认 `none`，不开时默认 `all`（第六章第 9 节的表） |
+| 什么时候选哪种 | 开编译用原语交给 Inductor，不开编译用手写 kernel | 同一笔账：`custom_ops` 开编译时默认 `none`，不开时默认 `all`（第七章第 2 节的表） |
 | 接进引擎 | schema、挂到 CUDA 键、`CustomOp` 的 `forward_*`，再加一层 vLLM IR | `csrc/torch_bindings.cpp` 里多一条 `silu_and_mul(Tensor! result, Tensor input) -> ()` 和一行 `ops.impl`；`CustomOp` 子类写 `forward_native` 和 `forward_cuda`；没有 IR 这一层 |
 | 测试与验收 | 每个实现和参考实现比，加 `opcheck` | `tests/kernels/core/test_activation.py` 的 `test_act_and_mul`：`layer(x)` 和 `layer.forward_native(x)` 比，再对 `_C` 算子跑 `opcheck` |
 
@@ -1596,9 +1604,9 @@ pytest tests/kernels/ir/test_layernorm.py
 
 RoPE 的对应测试在 `tests/kernels/core/test_pos_encoding.py`（和 `forward_native` 比）和 `tests/kernels/core/test_rotary_embedding.py`（`opcheck`）。
 
-## 九、别的算子多交什么
+## 十、别的算子多交什么
 
-RMSNorm 交的这六样（契约、实现、选择、与编译器的接口、测试、交付）是每个算子都要交的：契约是第二章的公式和容忍度，实现是第三章的参考实现和第四章的 kernel，选择是第六章 `CustomOp` 的 `forward_*` 方法，与编译器的接口是 schema 和 Fake 实现，测试在第七章，交付是 `.so` 和 wheel。别的算子因为绑了别的东西，要在这上面多交几样：
+RMSNorm 交的这六样（契约、实现、选择、与编译器的接口、测试、交付）是每个算子都要交的：契约是第二章的公式和容忍度，实现是第三章的参考实现和第四章的 kernel，选择是第七章 `CustomOp` 的 `forward_*` 方法，与编译器的接口是第六章的 schema 和 Fake 实现，测试在第八章，交付是第六章的 `.so` 和 wheel。别的算子因为绑了别的东西，要在这上面多交几样：
 
 | 算子 | 绑什么 | 在 RMSNorm 的基础上多交的 | 哪一篇讲 |
 |---|---|---|---|
@@ -1731,7 +1739,7 @@ flowchart LR
 
 这一篇的三种算子都靠融合省字节：它们本身算得很少，快慢取决于中间结果落不落显存，所以开编译时交给编译器最合算。从[《低比特线性层》](/low-bit-linear-layer-operators.html)起是绑了持久布局的大算子：耗时由运算量决定，权重或 KV cache 的布局又和 kernel 绑在一起，编译器融不动，主要靠手写和外部库，「用哪个实现」也要在加载或构造时就定下来。
 
-## 十、本文小结
+## 十一、本文小结
 
 1. **无状态小算子的两个特点**：不绑权重布局、不绑跨步状态，「用哪个实现」哪个时间点定都行；每个元素只做几次运算，耗时由搬多少字节决定。RMSNorm、激活、RoPE 都属于这一类。
 2. **算对的定义**：同一个公式的两种舍入顺序差一格，都对。「算对」定义成每个元素与基准的差不超过 atol + rtol × 基准值；atol 是固定的差，给接近 0 的元素兜底，rtol 是比例，随数值大小变化。bf16 在 1.86 附近允许上下各 3 格。
@@ -1744,7 +1752,7 @@ flowchart LR
 9. **换一个同类的算子**：公式、原语实现、kernel 换掉；「算对」的定义、开不开编译的那笔账、`CustomOp` 的接法、测试的做法都不变。
 10. **别的算子**绑了权重布局、KV cache 或反向，在这些步骤上各多交几样。训练侧的契约最重（求导规则、为反向多返回的 `rstd`），选择最薄；推理引擎的选择最厚。
 
-## 十一、自测
+## 十二、自测
 
 1. `_C::rms_norm` 的 schema 是 `rms_norm(Tensor! result, Tensor input, Tensor? weight, float epsilon) -> ()`。`!`、`?`、`-> ()` 各表示什么？调用之前调用者要先做什么？
 
@@ -1806,10 +1814,10 @@ flowchart LR
     每一行的 `rstd`（平方均值加 epsilon 后开方的倒数）。它是为反向准备的：`derivatives.yaml` 里 `_fused_rms_norm` 的求导规则把它作为 `result1` 传给 `_fused_rms_norm_backward`，反向不必重算平方均值。推理不做反向，存它只会多占显存。
     </details>
 
-[^q0]: 五样。schema：一行字符串，写在 `csrc/torch_bindings.cpp` 的 `STABLE_TORCH_LIBRARY_FRAGMENT(_C, ops)` 块里。`CUDA` 这个 DispatchKey 上的实现：C++ 函数 `rms_norm` 和它启动的 `rms_norm_kernel` 在 `csrc/layernorm_kernels.cu`，挂到 `CUDA` 键的那一行在 `csrc/torch_bindings.cpp` 的 `STABLE_TORCH_LIBRARY_IMPL(_C, CUDA, ops)` 块里。Fake 实现：没有单独写，它只改写参数、没有返回值，PyTorch 按空操作处理。测试：`tests/kernels/core/test_layernorm.py`。交付：`CMakeLists.txt` 里的 `_C_stable_libtorch` 扩展，编成 `.so` 打进 wheel，`vllm/platforms/cuda.py` 导入它时登记进 Dispatcher。详见[第六章](#六接进引擎)第 1 到 7 节。
+[^q0]: 五样。schema：一行字符串，写在 `csrc/torch_bindings.cpp` 的 `STABLE_TORCH_LIBRARY_FRAGMENT(_C, ops)` 块里。`CUDA` 这个 DispatchKey 上的实现：C++ 函数 `rms_norm` 和它启动的 `rms_norm_kernel` 在 `csrc/layernorm_kernels.cu`，挂到 `CUDA` 键的那一行在 `csrc/torch_bindings.cpp` 的 `STABLE_TORCH_LIBRARY_IMPL(_C, CUDA, ops)` 块里。Fake 实现：没有单独写，它只改写参数、没有返回值，PyTorch 按空操作处理。测试：`tests/kernels/core/test_layernorm.py`。交付：`CMakeLists.txt` 里的 `_C_stable_libtorch` 扩展，编成 `.so` 打进 wheel，`vllm/platforms/cuda.py` 导入它时登记进 Dispatcher。详见[第六章](#六pytorch-算子的注册与交付)，测试见[第八章第 1 节](#1-模型层的比对与-_crms_norm-的-opcheck)。
 
-[^q1]: 构造时定：`CustomOp.__init__` 调 `dispatch_forward` 选一个方法存进 `self._forward_method`，之后每次 `forward` 直接调它。`custom_ops` 没启用 `rms_norm` 时（开编译时的默认），任何平台都是 `forward_native`。启用时（不开编译时的默认）：CUDA 是 `forward_cuda`；ROCm 是 `forward_hip`，基类里它转调 `forward_cuda`；CPU 是 `forward_cpu`，基类里它转调 `forward_native`。`RMSNorm.forward_cuda` 只在批不变模式下调 `rms_norm_batch_invariant`，其余也转调 `forward_native`，所以三个平台最后都走到 `forward_native` 里的 `ir.ops.rms_norm`。详见[第六章第 9 节](#9-customop-的机制注册构造时选方法调用)和[第 10 节](#10-rmsnorm-的几个方法各写了什么)。
+[^q1]: 构造时定：`CustomOp.__init__` 调 `dispatch_forward` 选一个方法存进 `self._forward_method`，之后每次 `forward` 直接调它。`custom_ops` 没启用 `rms_norm` 时（开编译时的默认），任何平台都是 `forward_native`。启用时（不开编译时的默认）：CUDA 是 `forward_cuda`；ROCm 是 `forward_hip`，基类里它转调 `forward_cuda`；CPU 是 `forward_cpu`，基类里它转调 `forward_native`。`RMSNorm.forward_cuda` 只在批不变模式下调 `rms_norm_batch_invariant`，其余也转调 `forward_native`，所以三个平台最后都走到 `forward_native` 里的 `ir.ops.rms_norm`。详见[第七章第 2 节](#2-customop-的机制注册构造时选方法调用)和[第 3 节](#3-rmsnorm-的几个方法各写了什么)。
 
 [^q2]: 因为开编译时有融合可做，不开时没有。不开编译时，`native` 只能按原语逐个执行（`rms_norm` 是 8 个 kernel、每元素 36 字节），手写的 `vllm_c` 是 1 个 kernel；单次读写模型是 4 字节，计入第二次读 `x` 是 6 字节，单点快就是全部，所以默认名单是 `["vllm_c", "native"]`。开编译时，`VllmIRLoweringPass` 把 `native` 的原语替换进图，Inductor 能把加残差、RMSNorm 和后面的量化融成一个 kernel（每元素 7 字节）；若选 `vllm_c`，换进图的是不透明的外部调用，Inductor 对非 Triton 的外部节点一律不融，整段变成两个 kernel、11 字节，所以默认名单是 `["native"]`。手写融合 kernel 加融合 pass 也能做到一个 kernel，但每种组合都要人写，Inductor 对任何后继操作都适用，所以融合 pass 只在 CustomOp 打开或优先级表首项不是 `native` 时打开。详见[第五章](#五什么时候选哪种实现)。
 
-[^q3]: 证据是和参考实现的比对全部通过。同一组输入，新实现的输出与参考实现 `native` 的输出逐元素相差不超过 atol + rtol × 基准值（bf16 是 1e-3 和 1.6e-2）；经过选择调用与直接调用逐位相同；不支持的参数被拒绝；`weight` 为空等于全 1。v0.35.0 的 `test_impls` 把这四项参数化到三种数据类型、六种 token 数、五种隐藏维度、两种 epsilon 上。另有 `opcheck` 检查 schema、Fake 实现和真实实现三者一致。详见[第七章](#七测试与验收)。
+[^q3]: 证据是和参考实现的比对全部通过。同一组输入，新实现的输出与参考实现 `native` 的输出逐元素相差不超过 atol + rtol × 基准值（bf16 是 1e-3 和 1.6e-2）；经过选择调用与直接调用逐位相同；不支持的参数被拒绝；`weight` 为空等于全 1。v0.35.0 的 `test_impls` 把这四项参数化到三种数据类型、六种 token 数、五种隐藏维度、两种 epsilon 上。另有 `opcheck` 检查 schema、Fake 实现和真实实现三者一致。详见[第八章](#八测试与验收)。

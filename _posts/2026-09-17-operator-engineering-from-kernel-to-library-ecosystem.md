@@ -503,7 +503,7 @@ flowchart TB
 
 > **vLLM v0.35.0 里选实现的机制有十来套，它们之间的差异，哪些是算子本身决定的，哪些只是各写各的？[^q16] 从零设计一个覆盖全部算子的算子层，该统一什么、该分开什么？[^q17]**
 
-实践：这一篇没有配套脚本。拿《多实现的选择与回退》的[主表](/multiple-implementations-selection-and-fallback.html#2-主表选-kernel-或实现的十七行)，逐行写下这套机制绑了什么、什么时候定；再用这一篇小结里的对照清单，逐条核对自己引擎或硬件插件的算子层。
+实践：这一篇没有配套脚本。拿《多实现的选择与回退》的[三张选择机制表](/multiple-implementations-selection-and-fallback.html#2-选-kernel-或实现的机制按什么时候定分三张表)，逐行写下这套机制绑了什么、什么时候定；再用这一篇小结里的对照清单，逐条核对自己引擎或硬件插件的算子层。
 
 ### 13. 系列总结与通关自测
 
@@ -589,7 +589,7 @@ flowchart TB
 
 vLLM IR（`vllm/ir/`）是 vLLM v0.28.0 在模型层和各家 kernel 之间的一层函数式算子：一个算子有一份用 PyTorch 原语写的参考实现，各家实现作为 provider 登记在它名下，由一张优先级表决定用哪个。本系列多处拿它当例子：《数值契约与训推一致》的容忍度表、《算子的准入与生命周期》的准入关口、《多硬件生态的形态与兼容》里新卡的 RMSNorm，写的都是 v0.28.0 的事实。
 
-v0.28.0 之后，上游决定去掉这一层，改由平台直接选 kernel（`CustomOp`），并在 [PR #63371](https://github.com/vllm-project/vllm/pull/63371) 把它标为弃用；《算子的准入与生命周期》把这次弃用当作一个例子。本系列用 IR 讲的是组织方式：契约放在哪、谁签字、默认值由谁给。v0.35.0 里新写一个算子不再往 IR 里加，写法见[《无状态小算子——RMSNorm、激活与 RoPE》](/operator-from-requirement-to-delivery.html#8-为什么要有-customop)。
+v0.28.0 之后，上游决定去掉这一层，改由平台直接选 kernel（`CustomOp`），并在 [PR #63371](https://github.com/vllm-project/vllm/pull/63371) 把它标为弃用；《算子的准入与生命周期》把这次弃用当作一个例子。本系列用 IR 讲的是组织方式：契约放在哪、谁签字、默认值由谁给。v0.35.0 里新写一个算子不再往 IR 里加，写法见[《无状态小算子——RMSNorm、激活与 RoPE》](/operator-from-requirement-to-delivery.html#1-为什么要有-customop)。
 
 ### 关于其他硬件
 

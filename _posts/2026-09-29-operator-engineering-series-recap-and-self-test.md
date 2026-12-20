@@ -263,7 +263,7 @@ Table: 本文的章节安排
 
 **必记**：
 
-- 《算子开发》的《多实现的选择与回退》比较了十九项选择机制：主表十七行选 kernel 或实现，其中 vLLM v0.35.0 十四行（来自十一套机制，LoRA、线性注意力与 SSM、MoE 各占两行），训练侧三行（PyTorch 与 Megatron-LM 的优化器、Transformer Engine 的 FP8 recipe）；另两套（`PluggableLayer`、按硬件分开的模型目录）不选 kernel。
+- 《算子开发》的《多实现的选择与回退》比较了十九项选择机制：三张表共十七行选 kernel 或实现，其中 vLLM v0.35.0 十四行（来自十一套机制，LoRA、线性注意力与 SSM、MoE 各占两行），训练侧三行（PyTorch 与 Megatron-LM 的优化器、Transformer Engine 的 FP8 recipe）；另两套（`PluggableLayer`、按硬件分开的模型目录）不选 kernel。
 - 能不能晚定看布局是否相同，不看算子属于哪一类：绑持久布局的三套都没有兜底，给 W4A16 加解量化兜底，`qkv_proj` 一次 decode 调用的权重访存下限约为原生 kernel 的 8.8 倍。
 - 偶然的差异：能力声明五种形式（二元组、理由列表、布尔值、调用方判断、没有声明），线性注意力与 SSM 把检查写在层里、一套里混着三种；覆盖入口分在五个配置类、`additional_config` 和环境变量里，能写完整顺序的只有已弃用的 IR；线性层、attention、MoE 专家实现的选中结果都在 debug 级，一个平台只有一种实现的 LoRA 反倒在 info 级；GDN 指定的 kernel 不满足时告警退回，Mamba2 报错。
 - v0.35.0 里把层接到各平台实现上的壳有四套：`CustomOp` 44 个子类、vLLM IR 5 个算子（已弃用）、`PluggableLayer` 20 处登记、`hw_agnostic` 下另一个 `CustomOp` 2 个子类。

@@ -31,7 +31,7 @@ flowchart TB
     subgraph GA["算什么、怎么写（第二、三章）"]
         direction TB
         C2["<b>两类低比特线性层算什么（第二章）</b><br/>• W4A16：整数 + 每组一个 scale<br/>• W8A8：int8 与 FP8，权重和激活各带 scale<br/>• MXFP4、NVFP4、MXFP8、MXFP6"]
-        C3["<b>用 PyTorch 写一个最小实现（第三章）</b><br/>• 8 个 4 bit 数打包进一个 int32<br/>• 解包、乘 scale、矩阵乘<br/>• 同一份权重的两种打包布局"]
+        C3["<b>自己写一个最小实现（第三章）</b><br/>• 8 个 4 bit 数打包进一个 int32<br/>• 解包、乘 scale、矩阵乘<br/>• 同一份权重的两种打包布局<br/>• Triton W4A16：K 循环里边读边解包"]
         C2 -- "把手算的步骤写成代码" --> C3
     end
     subgraph GB["现有实现（第四、五章）"]
@@ -59,7 +59,7 @@ flowchart TB
 **说明**：
 
 - **两类低比特线性层算什么**：公式和三个手算例子，W4A16 八个权重，int8 与 FP8 各四个权重（[第二章](#二两类低比特线性层算什么)）；
-- **用 PyTorch 写一个最小实现**：打包、解包、矩阵乘，和未量化的 `F.linear` 比误差；同一份权重换一种打包方式，kernel 就要换一种读法（[第三章](#三用-pytorch-写一个最小实现)）；
+- **自己写一个最小实现**：用 PyTorch 打包、解包、矩阵乘，和未量化的 `F.linear` 比误差；同一份权重换一种打包方式，kernel 就要换一种读法；再用 Triton 写一个边读边解包的 W4A16 GEMM，和 CPU 参考对拍（[第三章](#三自己写一个最小实现)）；
 - **现有实现的做法**：每个 kernel 的 `process_weights_after_loading` 把权重排成什么样，kernel 源码在哪；外部包 Humming 在各张表里的位置和被选中的条件（[第四章](#四现有实现的做法)）；
 - **什么时候选哪种**：`kernels/linear/__init__.py` 的九张候选表，逐张列出；再往前一步，部署者按「这一步受访存还是算力限制」和「GPU 是哪一代」选量化格式（[第五章](#五什么时候选哪种)）；
 - **接进 vLLM**：基类方法、选择循环、开关、树外登记，一张从 checkpoint 到 kernel 被调用的时间线（[第六章](#六接进-vllm)）；
@@ -68,13 +68,13 @@ flowchart TB
 | 章 | 主题 | 内容 |
 |---|---|---|
 | 二 | 两类低比特线性层算什么 | 线性层的公式与循环<br/>W4A16：八个权重手算<br/>group_size<br/>带 zero point 的非对称量化<br/>W8A8：int8 手算<br/>FP8：E4M3 与手算<br/>MXFP4、NVFP4、MXFP8、MXFP6 |
-| 三 | 用 PyTorch 写一个最小实现 | 量化与打包<br/>前向<br/>和 `F.linear` 比<br/>两种打包布局<br/>scaled_mm 的最小版 |
+| 三 | 自己写一个最小实现 | 量化与打包<br/>前向<br/>和 `F.linear` 比<br/>两种打包布局<br/>scaled_mm 的最小版<br/>用 Triton 写 GPU 版 |
 | 四 | 现有实现的做法 | 目录与分工<br/>Marlin<br/>Machete<br/>ExLlama<br/>Triton W4A16<br/>CPU 上的两个实现<br/>scaled_mm<br/>新格式与模拟实现<br/>同一层在各 kernel 下的布局<br/>Humming |
 | 五 | 什么时候选哪种 | 九张候选表<br/>顺序的依据<br/>按硬件和格式的判断表<br/>选格式：访存还是算力<br/>选格式：哪一代 GPU<br/>格式的判断表 |
 | 六 | 接进 vLLM | 时间线<br/>基类的方法<br/>量化方法类怎样用 kernel<br/>选择循环<br/>全都选不到时<br/>开关<br/>树外登记<br/>写一个新 kernel 的清单 |
 | 七 | 测试与验收 | 三类测试<br/>容忍度<br/>确认选中了谁 |
 | 八 | 本文小结 |  |
-| 九 | 自测 | 9 道题 |
+| 九 | 自测 | 10 道题 |
 
 表：本文的章节安排
 
@@ -265,9 +265,9 @@ FP8 用 8 bit **浮点数**代替 8 bit 整数。常用的 E4M3 格式是 1 位�
 - MX 开头的三种，块的 scale 是 2 的整数次幂，乘 scale 只改指数；NVFP4 的块 scale 是一个 FP8 数，更细，但要多一个全局 scale 把它拉回 FP8 能表示的范围；
 - 这些格式和 W4A16 的差别在 kernel 里很大：块 scale 的排列方式（NVFP4 的 kernel 要求 scale 按特定的交错顺序存放，源码里叫 swizzled）是布局的一部分，每个 kernel 有自己的要求。
 
-## 三、用 PyTorch 写一个最小实现
+## 三、自己写一个最小实现
 
-这一章在 CPU 上用 PyTorch 把第二章的手算写成代码。目的是看清一个低比特线性层由哪几段组成，不追求速度。
+这一章先在 CPU 上用 PyTorch 把第二章的手算写成代码（第 1 到 5 节），目的是看清一个低比特线性层由哪几段组成，不追求速度；再用 Triton 写一个 GPU 上的 W4A16 kernel（第 6 节），只做真实 kernel 最难的那一件事：解量化后的权重不落回显存。
 
 ### 1. 量化与打包
 
@@ -582,6 +582,212 @@ for name, xx in [("无异常值", x), ("有异常值", x_outlier)]:
 - FP8 的格子间隔随数值大小变：大数附近疏，小数附近密。最大值变大以后，小的激活仍然有 3 位尾数的精度，没有一个被量化成 0。它的误差是 0.0258，和没有异常值时的 0.0383 在同一个量级；
 - 所以选格式要看分布：数值大小相近时 int8 的 7 位等距精度更划算，动态范围宽时 FP8 的浮点格子更稳。int8 每行（每个 token）取一个 scale 解决不了这个例子，异常值在通道方向上，每一行里都有。
 
+### 6. 用 Triton 写 GPU 版：边读边解包的 W4A16 GEMM
+
+第 2 节的 `w4a16_linear` 先把整块权重解成浮点矩阵 `w_hat`，再做矩阵乘。GPU 上这样做，量化就白做了。这一节写一个四十多行的 [Triton](# "tip: 用 Python 写 GPU kernel 的 DSL，以块为单位编程，运行时编译成 PTX 或 AMD 的机器码。") kernel：权重在显存里一直是第 1 节打包出来的 int32（布局 A，`[K // 8, N]`），kernel 每次只读一小块 int32，在寄存器里解包、减偏置、乘 scale，然后马上参加矩阵乘。
+
+**为什么边读边解包省的是显存带宽**。decode 时 M 很小，线性层每一步要把整块权重从显存读一遍，乘加只有 $$2MNK$$ 次，时间花在读权重上（第五章第 4 节按 roofline 算过）。用 `qkv_proj`（K = 4096、N = 6144、group_size 128）算一步要搬的字节：
+
+| 做法 | 从显存读 | 写回显存 | 合计 |
+|---|---:|---:|---:|
+| 不量化，bf16 权重 | 50.3 MB | 0 | 50.3 MB |
+| 先解包成 `w_hat` 写回显存，再做矩阵乘 | int32 12.6 MB + scale 0.39 MB + `w_hat` 50.3 MB | `w_hat` 50.3 MB | 113.6 MB |
+| kernel 里边读边解包 | int32 12.6 MB + scale 0.39 MB | 0 | 13.0 MB |
+
+表：`qkv_proj` 一步要搬的权重字节（M 很小时激活只有几 KB，忽略）
+
+**说明**：
+
+- int32 是 $$4096 \div 8 \times 6144 \times 4 = 12{,}582{,}912$$ 字节；scale 是 $$32 \times 6144 \times 2 = 393{,}216$$ 字节；bf16 的 `w_hat` 是 $$4096 \times 6144 \times 2 = 50{,}331{,}648$$ 字节；
+- 先解包的做法比不量化还多搬一倍多：`w_hat` 写一次、读一次。4 bit 省下的只有「从显存读的字节」，解包后的权重一旦落回显存，这部分就又回来了；
+- 边读边解包时，搬的字节约为 bf16 的四分之一；多出来的是寄存器里每个权重的几条整数和浮点指令（移位、掩码、减法、乘 scale）。
+
+**这个 kernel 怎样分工**：
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：W4A16 kernel 里一个 program 的一轮 K 循环：从显存读什么、在寄存器里做什么
+flowchart TB
+    subgraph HBM["显存（整个 kernel 只读不写，除了输出 y）"]
+        direction LR
+        X["<b>x</b><br/>• #91;M, K#93; fp16<br/>• 每轮读 #91;BLOCK_M, BLOCK_K#93;"]
+        QW["<b>qweight</b><br/>• #91;K // 8, N#93; int32，布局 A<br/>• 每轮读 BLOCK_K // 8 行、BLOCK_N 列"]
+        S["<b>scales</b><br/>• #91;K // group_size, N#93; fp16<br/>• 每轮读一行的 BLOCK_N 个"]
+    end
+    subgraph REG["一个 program 的寄存器"]
+        direction TB
+        U["<b>解包</b><br/>• 第 k 行取 int32 的第 k % 8 个 4 bit<br/>• 右移 4 × (k % 8) 位，取低 4 位得 u"]
+        W["<b>解量化</b><br/>• q = u − 8<br/>• w = q × 本组 scale，fp16 #91;BLOCK_K, BLOCK_N#93;"]
+        D["<b>tl.dot</b><br/>• acc += x 块 × w 块<br/>• acc 是 fp32 #91;BLOCK_M, BLOCK_N#93;"]
+        U --> W --> D
+    end
+    QW -- "int32 原样读进来" --> U
+    S -- "一行 scale" --> W
+    X -- "激活块" --> D
+    D -- "K 走完后写一次" --> Y["<b>y</b><br/>• #91;M, N#93; fp16"]
+```
+
+**说明**：
+
+- 一个 program 负责输出 `y` 的一个 `[BLOCK_M, BLOCK_N]` 块，沿 K 每轮走 `BLOCK_K` 行。显存里的 `qweight` 和 `scales` 从头到尾不变，解出来的 `w` 只活在这一轮的寄存器里；
+- 图里没有画出来的是 grid：`(cdiv(M, BLOCK_M), cdiv(N, BLOCK_N))`。decode 时 M 只有 1 到 4，第一维只有一个 program，第二维按输出列切。
+
+一轮里一个 `BLOCK_K = 32` 的 K 块怎样落到 int32 上：
+
+| K 块里的行 k（相对 `k0`） | 读 `qweight` 的第几行 | 取 int32 的哪几位 | 用哪一行 scale |
+|---|---|---|---|
+| 0 到 7 | `k0 // 8` | 第 0–3、4–7、…、28–31 位，依次 | `k0 // group_size` |
+| 8 到 15 | `k0 // 8 + 1` | 同上 | 同上 |
+| 16 到 23 | `k0 // 8 + 2` | 同上 | 同上 |
+| 24 到 31 | `k0 // 8 + 3` | 同上 | 同上 |
+
+表：`BLOCK_K = 32` 时一个 K 块的 32 行在 `qweight` 和 `scales` 里的位置（`group_size` 是 `BLOCK_K` 的整数倍）
+
+完整代码（[`tl.program_id`、`tl.arange`、`tl.load` 的掩码](/triton-block-level-programming.html#2-四个原语program_idarangeloadstoremask)和 [`tl.dot` 的分块矩阵乘](/triton-block-level-programming.html#3-matmultldot-与-l2-swizzle)见《GPU Kernel 工程》系列）：
+
+```python title="triton_w4a16.py：W4A16 GEMM kernel 与启动函数"
+import torch
+import triton
+import triton.language as tl
+
+
+@triton.jit
+def w4a16_gemm_kernel(x_ptr, qw_ptr, s_ptr, y_ptr, M, N, K,
+                      stride_xm, stride_qk, stride_sk, stride_ym,
+                      GROUP_SIZE: tl.constexpr, BLOCK_M: tl.constexpr,
+                      BLOCK_N: tl.constexpr, BLOCK_K: tl.constexpr):
+    # !ref tw-pid +1
+    pid_m = tl.program_id(0)                     # 第几个 M 块
+    pid_n = tl.program_id(1)                     # 第几个 N 块
+    offs_m = pid_m * BLOCK_M + tl.arange(0, BLOCK_M)
+    offs_n = pid_n * BLOCK_N + tl.arange(0, BLOCK_N)
+    # !ref tw-mask +1
+    m_mask = offs_m < M                          # decode 时 M 只有 1..4，其余行是补的
+    n_mask = offs_n < N                          # 最后一个 N 块可能不满
+    acc = tl.zeros((BLOCK_M, BLOCK_N), dtype=tl.float32)
+    # !ref tw-loop
+    for k0 in range(0, K, BLOCK_K):
+        offs_k = k0 + tl.arange(0, BLOCK_K)
+        # !ref tw-x +1
+        x = tl.load(x_ptr + offs_m[:, None] * stride_xm + offs_k[None, :],
+                    mask=m_mask[:, None], other=0.0)                     # [BLOCK_M, BLOCK_K] fp16
+        # !ref tw-packed +1
+        packed = tl.load(qw_ptr + (offs_k // 8)[:, None] * stride_qk + offs_n[None, :],
+                         mask=n_mask[None, :], other=0)                  # [BLOCK_K, BLOCK_N] int32
+        # !ref tw-unpack
+        u = (packed >> ((offs_k % 8) * 4)[:, None]) & 0xF              # 第 k 行取第 k % 8 个 4 bit
+        # !ref tw-scale +1
+        s = tl.load(s_ptr + (k0 // GROUP_SIZE) * stride_sk + offs_n,
+                    mask=n_mask, other=0.0)                              # 本组的一行 scale [BLOCK_N]
+        # !ref tw-deq
+        w = (u - 8).to(tl.float16) * s[None, :]                           # 减偏置、乘 scale
+        # !ref tw-dot
+        acc += tl.dot(x, w)                                               # fp16 × fp16，fp32 累加
+    # !ref tw-store +1
+    tl.store(y_ptr + offs_m[:, None] * stride_ym + offs_n[None, :],
+             acc.to(y_ptr.dtype.element_ty), mask=m_mask[:, None] & n_mask[None, :])
+
+
+def w4a16_triton(x, qweight, scales, group_size, BLOCK_M=16, BLOCK_N=32, BLOCK_K=32):
+    """x: [M, K] fp16；qweight: [K // 8, N] int32；scales: [K // group_size, N] fp16。"""
+    M, K = x.shape
+    N = qweight.shape[1]
+    assert qweight.shape[0] * 8 == K and K % group_size == 0
+    # !ref tw-assert
+    assert group_size % BLOCK_K == 0, "一个 K 块必须落在同一组里，才能只读一行 scale"
+    assert x.is_contiguous() and qweight.is_contiguous() and scales.is_contiguous()
+    y = torch.empty(M, N, dtype=x.dtype, device=x.device)
+    # !ref tw-grid
+    grid = (triton.cdiv(M, BLOCK_M), triton.cdiv(N, BLOCK_N))
+    w4a16_gemm_kernel[grid](x, qweight, scales, y, M, N, K,
+                            x.stride(0), qweight.stride(0), scales.stride(0), y.stride(0),
+                            GROUP_SIZE=group_size, BLOCK_M=BLOCK_M,
+                            BLOCK_N=BLOCK_N, BLOCK_K=BLOCK_K)
+    return y
+```
+
+**说明**：
+
+- **program 与 grid**：一个 [program](# "tip: Triton 里一次 kernel 启动由许多 program 组成，每个 program 对应 CUDA 的一个线程块，处理输出的一块。") 由[两个下标](#tw-pid)定位，[grid](#tw-grid) 按 M、N 两个方向各切成块。`BLOCK_M`、`BLOCK_N`、`BLOCK_K` 是 `tl.constexpr`，编译时定死，`tl.arange` 要求它们是 2 的幂；
+- **指针怎么算**：`x`、`qweight`、`scales` 的最后一维都是连续的，所以每个张量只传一个步长。[读激活](#tw-x)是 `x_ptr + 行号 × stride_xm + 列号`，一次得到一个二维的指针块；[读 int32](#tw-packed) 的行号是 `offs_k // 8`：K 块里相邻的 8 行指向 `qweight` 的同一行，同一个 int32 被读了 8 次；
+- **掩码管什么**：[`m_mask`](#tw-mask) 盖住 M 方向补出来的行，decode 时 16 行里只有 1 到 4 行是真的，其余读成 0、不写回；`n_mask` 盖住最后一个 N 块里超出 N 的列。K 方向不需要掩码：启动函数保证 K 是 `BLOCK_K` 的整数倍；
+- **解包**：[`u`](#tw-unpack) 这一行对应 CPU 参考的 [`unpack`](#fwd-unpack)，只是每次只解 `[BLOCK_K, BLOCK_N]` 个。int32 的右移是算术右移，最高 4 位是 8 到 15 时会带出符号位，`& 0xF` 把它们清掉；
+- **减偏置、乘 scale**：[`w`](#tw-deq) 对应 CPU 参考的[减偏置](#fwd-bias)和[乘 scale](#fwd-scale)。[scale 只读一行](#tw-scale)：本轮的 K 块整个落在第 `k0 // group_size` 组里，这就是[启动函数里那条断言](#tw-assert)；
+- **矩阵乘与累加精度**：[`tl.dot`](#tw-dot) 对应 CPU 参考的[矩阵乘](#fwd-mm)。两个操作数是 fp16，结果默认是 fp32，`acc` 也是 fp32，整个 K 循环在 fp32 里累加，[写回](#tw-store)时才转成输出的 fp16。
+
+**解包放在哪一层循环**。可选的位置有三处：
+
+1. 放在 kernel 之外：就是第 2 节的做法，`w_hat` 落回显存，上表算过，比不量化还多搬字节；
+2. 放在 program 开头、K 循环之前：一个 program 要先解出 `[K, BLOCK_N]` 的整列权重。`qkv_proj` 的 K 是 4096，`BLOCK_N = 32` 时是 $$4096 \times 32 \times 2 = 262{,}144$$ 字节，放不进一个 SM 的共享内存（H100 每个 SM 最多 228 KB），更放不进寄存器；
+3. 放在 [K 循环](#tw-loop)里、`tl.load` 之后、`tl.dot` 之前：每轮只解 `[BLOCK_K, BLOCK_N]` 个，`BLOCK_K = BLOCK_N = 32` 时是 1024 个 fp16，2 KB。本节的 kernel 选这一处。
+
+第三种也有代价：M 大到要切成几个 M 块时，每个 M 块的 program 都把同一块 int32 读一遍、解一遍。所以 M 大时 `BLOCK_M` 要取大，vLLM 的 Triton W4A16 在 CUDA 上 M 不超过 32 时取 32，超过 64 时取 128（`mixed_precision/triton_w4a16.py:243–249`）。
+
+**group_size 与 BLOCK_K 的约束**。kernel 每轮只读一行 scale，前提是一个 K 块不跨组，即 `group_size % BLOCK_K == 0`：
+
+- `group_size` = 128、`BLOCK_K` = 32：一组跨 4 个 K 块，每个 K 块读同一行 scale，正确；
+- `group_size` = 32、`BLOCK_K` = 64：一个 K 块的前 32 行属于第 g 组、后 32 行属于第 g + 1 组，只读第 g 行 scale 时后 32 行全用错 scale，结果错但不报错。vLLM 的 Triton W4A16 遇到这种情况把 `BLOCK_K` 缩成 `group_size`，源码注释写的正是这个错误（`mixed_precision/triton_w4a16.py:251–257`）；
+- 下限来自 `tl.dot`：Triton 3.8 在 NVIDIA 上要求 16 bit 操作数的 K 维至少 16（`third_party/nvidia/backend/compiler.py:25–33`），所以 `BLOCK_K` 至少 16，`group_size` 也至少 16。按通道量化（`group_size` = −1）时把整个 K 当一组传进去即可。
+
+对拍用第 1、2 节的函数生成权重和参考结果，覆盖 decode 的小 M、K 跨多组、N 不是 `BLOCK_N` 的整数倍：
+
+```python title="triton_w4a16.py：和 w4a16_linear.py 对拍"
+from w4a16_linear import pack_along_k, quantize_sym, unpack_along_k, w4a16_linear
+
+DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
+
+
+def check(name, M, K, N, G, BLOCK_K=32, seed=0):
+    g = torch.Generator().manual_seed(seed)
+    w = torch.randn(K, N, generator=g) * 0.05          # [K, N]，输入维在前
+    x = torch.randn(M, K, generator=g)
+    u, scale = quantize_sym(w, G)                      # 第三章第 1 节
+    qweight = pack_along_k(u)                          # [K // 8, N]，布局 A
+    x16, s16 = x.half(), scale.half()
+    # 参考：CPU 上整块解包成 w_hat 再相乘（第三章第 2 节），输入用同样舍入到 fp16 的 x、scale
+    # !ref tw-ref
+    ref = w4a16_linear(x16.float(), qweight, s16.float(), G, unpack_along_k)
+    y = w4a16_triton(x16.to(DEVICE), qweight.to(DEVICE), s16.to(DEVICE), G,
+                     BLOCK_K=BLOCK_K).float().cpu()
+    err = (y - ref).abs().max().item()
+    ok = torch.allclose(y, ref, rtol=1e-2, atol=1e-2)
+    ...                                                # 打印形状、组数、最大绝对误差和 ok
+
+
+print(f"device = {DEVICE}")
+check("decode，M=1", M=1, K=256, N=72, G=32)
+check("decode，M=4，一组跨两个 K 块", M=4, K=256, N=72, G=64)
+check("M=3，K 块比一组小", M=3, K=128, N=40, G=128, BLOCK_K=16)
+check("M=20，跨两个 M 块", M=20, K=192, N=64, G=32)
+```
+
+没有 NVIDIA 显卡时用 Triton 的解释器跑：`TRITON_INTERPRET=1 python triton_w4a16.py`。解释器在 CPU 上逐个 program 执行 kernel，`tl.dot` 用 NumPy 的矩阵乘代替，所以这四组尺寸都取得很小。
+
+<!-- TODO-OUTPUT: operator-development/low-bit-linear/triton_w4a16.py TRITON_INTERPRET=1 的完整输出 -->
+
+**说明**：
+
+- 四组覆盖的边界：N = 72、40 都不是 `BLOCK_N` = 32 的整数倍，最后一块只有 8 列；K = 256、group_size 32 时 K 方向 8 组；group_size 64、`BLOCK_K` 32 时一组跨两个 K 块；M = 20 时 M 方向两个块，第二块只有 4 行；
+- [参考](#tw-ref)用的是第 2 节的 `w4a16_linear`，输入是同样舍入到 fp16 的 `x` 和 scale，所以差别只来自 kernel 里 fp16 的 `q × scale`、fp16 的输出和累加顺序，容忍度取 1e-2。和第 3 节一样，测 kernel 时参考是解量化后的权重，不是未量化的权重。
+
+**和真实 kernel 还差什么**。这个 kernel 只做了「不把解量化后的权重落回显存」这一件事。vLLM v0.35.0 里的 W4A16 kernel 在此之外还做了这些：
+
+| 方面 | 本节的 kernel | vLLM v0.35.0 的做法 | 位置 |
+|---|---|---|---|
+| 权重布局 | 直接读 checkpoint 的布局 A，同一个 int32 被 8 行各读一次 | Triton W4A16 先重排成布局 B，每个 int32 只读一次，用 `tl.interleave` 在寄存器里复制 8 份 | `mixed_precision/triton_w4a16.py:118–132` |
+| ^^ | ^^ | Marlin 按 Tensor Core 指令里每个线程持有的元素重排，一个线程读进的 int32 正好是它要的 8 个数（第四章第 2 节） | `csrc/quantization/marlin/gptq_marlin_repack.cu:132` |
+| ^^ | ^^ | Machete 按 Hopper 的 wgmma 指令预打包，共享内存一次读 128 bit | `csrc/quantization/machete/machete_mainloop.cuh:8–13` |
+| 解包指令 | 移位、掩码、减 8、整数转 fp16 | Marlin 用一条 `lop3` 把 4 bit 数直接拼进 fp16 的尾数位（`EX = 0x64006400`），省掉整数转浮点 | `csrc/quantization/marlin/dequant.h:107–119` |
+| 小 M | `BLOCK_M` 固定 16 | Marlin 在 M 不超过 8 时用 8 行的 M 块；Triton W4A16 按 M 选块大小 | `csrc/quantization/marlin/marlin.cu:308`；`mixed_precision/triton_w4a16.py:243–249` |
+| 显存到共享内存的流水线 | 交给 Triton 编译器的默认设置 | Marlin 的模板参数 `stages`：显存到共享内存的异步多级流水线 | `csrc/quantization/marlin/marlin_template.h:52–53` |
+| K 方向的并行 | 一个 program 走完全部 K | Marlin 可以把一个输出块的 K 分给几个线程块，经 fp32 暂存 `C_tmp` 和全局锁 `locks` 归约 | `csrc/quantization/marlin/marlin_template.h:62`、`68–69` |
+| Tensor Core 指令的操作数 | `tl.dot` 自己决定 | Machete 算 $$Y^\top = W^\top X^\top$$，让权重做 wgmma 从寄存器取的那个操作数，解量化后直接喂给 Tensor Core | `csrc/quantization/machete/machete_mainloop.cuh:15–19` |
+| zero point | 只支持固定偏置 8（`uint4b8`） | Triton W4A16 读打包的 `qzeros`，用同样的方式解包 | `mixed_precision/triton_w4a16.py:143–156` |
+
+表：本节的最小 kernel 与 vLLM v0.35.0 的 W4A16 kernel 的差别
+
+前三行说的是同一件事：**解包的指令数和读 int32 的方式由布局决定**，所以真实 kernel 都在加载时把权重重排成自己的布局，这是第四章逐个看的内容。寄存器里解包、乘加的内层细节见[《量化与融合 kernel——推理系统的其余部分》的「结构：INT4 tile → 寄存器解包 → mma fragment」](/quantization-and-fused-kernels.html#1-结构int4-tile--寄存器解包--mma-fragment)，M 很小时矩阵乘退化成矩阵向量乘、受访存限制的分析见[《GEMM——从 naive 到分块》的「GEMV：GEMM 的 memory-bound 极限」](/gemm-from-naive-to-tiled.html#2-gemvgemm-的-memory-bound-极限)。
+
 ## 四、现有实现的做法
 
 ### 1. 目录与分工
@@ -602,7 +808,7 @@ vLLM v0.35.0 把线性层的 kernel 放在 `vllm/model_executor/kernels/linear/`
 | 来源 | 例子 | kernel 在哪 |
 |---|---|---|
 | vLLM 自己的 CUDA / C++ 源码 | Marlin、Machete、ExLlama、CUTLASS scaled_mm、CPU WNA16 | `csrc/quantization/` 与 `csrc/cpu/` |
-| 写在 Python 文件里的 [Triton](# "tip: 用 Python 写 GPU kernel 的 DSL，以块为单位编程，运行时编译成 PTX 或 AMD 的机器码。") kernel | `TritonW4A16LinearKernel` | `mixed_precision/triton_w4a16.py` 里的 `triton_w4a16_gemm_kernel` |
+| 写在 Python 文件里的 Triton kernel | `TritonW4A16LinearKernel` | `mixed_precision/triton_w4a16.py` 里的 `triton_w4a16_gemm_kernel` |
 | PyTorch 自带的算子 | `torch._scaled_mm`、`torch.ops.aten._dyn_quant_matmul_4bit` | PyTorch |
 | 外部包 | FlashInfer、DeepGEMM、Conch、[Humming](# "tip: PyPI 包 humming-kernels（导入名 humming）里的一组量化 GEMM kernel，v0.35.0 的 CUDA 依赖钉了 0.1.20。本文第四章第 10 节讲它。")、AMD 的 AITER | 各自的 Python 包，没装就不可用 |
 
@@ -830,7 +1036,7 @@ Weight layout expected by this kernel (post-process_weights_after_loading):
 """
 ```
 
-这就是第三章的布局 B：沿输出维打包。GPTQ checkpoint 是布局 A，所以它的 `process_weights_after_loading` 做的事和第三章第 4 节一样：把 `qweight` 完全解包成整数矩阵，转置，再沿另一个方向重新打包（源码注释：这需要一次完整的重新打包，不是转置能解决的；在加载时做一次）。`qkv_proj` 从 `(512, 6144)` 变成 `(4096, 768)`。
+这就是第三章的布局 B：沿输出维打包。第三章第 6 节的 kernel 直接读布局 A，K 块里相邻 8 行读同一个 int32；改成布局 B 后，一个 int32 里的 8 个数属于同一个输入位置、8 个输出通道，读一次就能在寄存器里复制给 8 列。GPTQ checkpoint 是布局 A，所以它的 `process_weights_after_loading` 做的事和第三章第 4 节一样：把 `qweight` 完全解包成整数矩阵，转置，再沿另一个方向重新打包（源码注释：这需要一次完整的重新打包，不是转置能解决的；在加载时做一次）。`qkv_proj` 从 `(512, 6144)` 变成 `(4096, 768)`。
 
 kernel 的内层循环按块读 `[BLOCK_K, BLOCK_N // 8]` 个 int32，把每个 int32 复制 8 份、各右移不同的位数，得到 `[BLOCK_K, BLOCK_N]` 的整数，再 `(w - zero) * scale` 解量化后和激活块相乘。Triton 的块级写法见 [《GPU Kernel 工程（07）：Triton——块级编程与编译器的边界》](/triton-block-level-programming.html)。
 
@@ -1880,7 +2086,7 @@ torch.testing.assert_close(marlin_q_w_1, marlin_q_w_2)
 ## 八、本文小结
 
 1. **两类低比特线性层**：W4A16 把权重存成 4 bit 整数加每组一个 scale（对称量化存 q + 8，类型 `uint4b8`；非对称多一个 zero point，类型 `uint4`），激活不动；W8A8 把权重和激活都存成 int8 或 FP8，各带 scale，矩阵乘之后乘两个 scale，这个算子叫 scaled_mm。`group_size` 是沿输入维多少个权重共用一个 scale。
-2. **最小实现四步**：解包、减偏置、乘 scale、矩阵乘。真实 kernel 把这四步合进内层循环，解量化后的权重不落显存。
+2. **最小实现四步**：解包、减偏置、乘 scale、矩阵乘。真实 kernel 把这四步合进内层循环，解量化后的权重不落显存。第三章的 Triton kernel 就是这样做的：每个 program 算输出的一块，K 循环每轮读一块 int32、在寄存器里解包乘 scale、`tl.dot` 在 fp32 里累加；一个 K 块必须落在同一组里（`group_size % BLOCK_K == 0`），否则会用错 scale 而不报错。decode 时 `qkv_proj` 一步只搬约 13.0 MB，先解包再相乘要搬 113.6 MB。
 3. **打包布局是实现的一部分**：同一份 4 bit 权重可以沿输入维打包，也可以沿输出维打包；读错布局不报错，只是结果错。布局、重排函数、内层循环是一套。
 4. **每个 kernel 的布局都不同**：Marlin 按 16 × 64 的 tile、按 Tensor Core 里每个线程持有的 8 个元素重排，scale 也跟着换序；Machete 按 64 × 128 的块预打包，zero point 预乘 scale；ExLlama 原地洗牌并把 zero point 填成偏置减 1；Triton W4A16 改成沿输出维打包；CPU WNA16 再按 16 个输出通道分块。`qkv_proj` 在这些 kernel 下的 `qweight` 字节数都是约 12.6 MB，顺序各不相同。
 5. **所以选择只能在加载时做一次**：选了 kernel 就定了布局，`process_weights_after_loading` 之后 checkpoint 的布局不在显存里。运行中能切换的唯一例子（ROCm 的 hybrid kernel）靠的是两个 kernel 读同一份缓冲区。
@@ -1895,12 +2101,12 @@ torch.testing.assert_close(marlin_q_w_1, marlin_q_w_2)
 
 1. 先定布局：一个 int32（或一个字节）里装哪几个数，scale 和 zero point 怎么排，是否需要补齐；
 2. 用 PyTorch 写出重排函数和一个解量化再矩阵乘的参考前向，在 CPU 上和 `F.linear` 对上；
-3. 写 kernel 和 GPU 上的重排，重排先和 PyTorch 版逐元素对上，再测矩阵乘；
+3. 写 kernel 和 GPU 上的重排，重排先和 PyTorch 版逐元素对上，再测矩阵乘；可以先写第三章那样直接读 checkpoint 布局的 Triton 版，作为后面优化版本的对照；
 4. 写包装类，把 `can_implement` 的每一条限制写清理由；
 5. 登记进候选表，定位置，补选择测试；
 6. 在真实 checkpoint 上启动，读层对象确认每一层选中的是它。
 
-配套代码：[`operator-development/low-bit-linear/`](https://github.com/arganzheng/ai-learning-labs/tree/main/operator-development/low-bit-linear)，`w4a16_linear.py` 是第三章的 W4A16 实现和两种布局的对比，`scaled_mm.py` 是 int8 与 FP8 的 scaled_mm，`format_roofline.py` 是第五章第 4 节三种格式的时间下界。前两个脚本只依赖 PyTorch，第三个只用 Python 标准库，都在笔记本的 CPU 上就能跑；第四章讲的 Marlin、Machete、CUTLASS 等真实 kernel 需要 NVIDIA 显卡，本文只读它们的源码，没有运行。
+配套代码：[`operator-development/low-bit-linear/`](https://github.com/arganzheng/ai-learning-labs/tree/main/operator-development/low-bit-linear)，`w4a16_linear.py` 是第三章的 W4A16 实现和两种布局的对比，`scaled_mm.py` 是 int8 与 FP8 的 scaled_mm，`format_roofline.py` 是第五章第 4 节三种格式的时间下界，`triton_w4a16.py` 是第三章第 6 节的 Triton kernel 和对拍。前两个脚本只依赖 PyTorch，第三个只用 Python 标准库，都在笔记本的 CPU 上就能跑；`triton_w4a16.py` 要装 Triton 3.8 以上，有 NVIDIA 显卡时直接运行，没有时用 `TRITON_INTERPRET=1` 在 CPU 上解释执行；第四章讲的 Marlin、Machete、CUTLASS 等真实 kernel 需要 NVIDIA 显卡，本文只读它们的源码，没有运行。
 
 ## 九、自测
 
@@ -1956,6 +2162,12 @@ torch.testing.assert_close(marlin_q_w_1, marlin_q_w_2)
 
    <details markdown="1"><summary>答案</summary>
    `MarlinFP8ScaledMMLinearKernel`，激活按 16 bit 算（W8A16），并打一条激活回退的告警。按块的表里排在它前面的四个都要 Hopper 或更新：FlashInfer 与 DeepGEMM 的组合只认 90，DeepGEMM 要 90、10.x 或 12.x，CUTLASS 按块要 90 起，B12x 要 12.x。Marlin FP8 从 75 起可用，`executed_activation_key` 返回 `None`。
+   </details>
+
+10. 第三章第 6 节的 Triton kernel 里，`group_size = 32`，把 `BLOCK_K` 从 32 改成 64、去掉启动函数里的断言，`qkv_proj`（K = 4096）的结果会怎样？decode 时 M = 1、`BLOCK_M = 16`，一个 program 里 `tl.dot` 算的行有几行是真的？
+
+   <details markdown="1"><summary>答案</summary>
+   结果错但不报错：每轮只读第 `k0 // 32` 行 scale，一个 64 行的 K 块后 32 行属于下一组，用的是前一组的 scale，K 方向一半的权重乘错 scale。M = 1 时 16 行里只有 1 行是真的，其余 15 行由 `m_mask` 读成 0、不写回。
    </details>
 
 [^q0]: 因为每个 kernel 要求权重按它自己的方式排在显存里，而重排是不可逆的一次性操作。选中 kernel 之后，`process_weights_after_loading` 把 checkpoint 布局的权重（GPTQ 是沿输入维每 8 个 4 bit 数装一个 int32）排成这个 kernel 的布局：Marlin 排成 16 × 64 的 tile、每个 int32 装一个线程在 Tensor Core 里持有的 8 个元素，Machete 按 64 × 128 的块预打包，Triton W4A16 改成沿输出维打包；scale 和 zero point 也各有各的处理。之后显存里只有这一种布局，别的 kernel 读不了；想在运行中换，要么重新加载并重排，要么同时存两份（Llama 3 8B 的 4 bit 线性层权重一份约 3.5 GB）。选择只看形状、类型、group_size 等配置，不看权重数值，所以在构造层、权重还没读进来时就能做。详见[第四章](#四现有实现的做法)。

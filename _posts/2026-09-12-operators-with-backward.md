@@ -18,7 +18,7 @@ updated: 2026-12-19
 
 ## 一、总览
 
-本文按**把一个推理算子改成训练算子时依次要回答的问题**来组织：先弄清反向算的是什么（第二章），再看 PyTorch 用什么数据结构把前向和反向连起来（第三章）；有了这两样，比较写反向的五种方式（第四章），并把 RMSNorm 用其中三种各写一遍（第五章）；写完之后算代价：为反向保存的张量占多少显存、怎样省（第六章），省到不存时这一段要重算一遍，算子为此要满足什么（第七章）；最后是验收和接进训练框架（第八章）。
+本文按**把一个推理算子改成训练算子时依次要回答的问题**来组织：先弄清反向算的是什么（第二章），再看 PyTorch 用什么数据结构把前向和反向连起来（第三章）；有了这两样，比较写反向的五种方式（第四章），并把 RMSNorm 用其中三种各写一遍，再用最后一种写一个前向、反向各一个 Triton kernel 的 GPU 版（第五章）；写完之后算代价：为反向保存的张量占多少显存、怎样省（第六章），省到不存时这一段要重算一遍，算子为此要满足什么（第七章）；最后是验收和接进训练框架（第八章）。
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
@@ -33,8 +33,8 @@ flowchart TB
     subgraph GB["反向怎么写（第四、五章）"]
         direction TB
         C4["<b>写反向的五种方式（第四章）</b><br/>• 原语自动求导、derivatives.yaml<br/>• autograd.Function、custom_op 的 register_autograd<br/>• 前向反向各一个手写融合 kernel"]
-        C5["<b>RMSNorm 的三个版本（第五章）</b><br/>• 原语版、Function 版、custom_op 版<br/>• gradcheck 验证<br/>• 各自保存几个张量、多少字节"]
-        C4 -- "挑三种在 CPU 上写出来" --> C5
+        C5["<b>RMSNorm 的四个版本（第五章）</b><br/>• 原语版、Function 版、custom_op 版<br/>• gradcheck 验证<br/>• 各自保存几个张量、多少字节<br/>• Triton 版：dw 跨行求和分两步"]
+        C4 -- "挑四种写出来" --> C5
     end
     subgraph GC["多出来的代价（第六、七章）"]
         direction TB
@@ -61,7 +61,7 @@ flowchart TB
 - **反向是什么 ① 反向算什么**：反向的输入是输出的梯度，输出是每个输入的梯度；RMSNorm 和 SwiGLU 各手算一遍（[第二章](#二反向算什么rmsnorm-与-swiglu-的手算)）。
 - **反向是什么 ② autograd 图**：反向公式里要用前向的量，PyTorch 在前向时建一张图把它们留住（[第三章](#三autograd-图前向时建反向时走)）。
 - **反向怎么写 ① 五种方式**：图上的节点可以由 autograd 自动建、由 PyTorch 的代码生成器建，也可以自己写（[第四章](#四写反向的五种方式)）。
-- **反向怎么写 ② RMSNorm 的三个版本**：原语版、`torch.autograd.Function` 版、`torch.library.custom_op` 版，在 CPU 上写出来并验证（[第五章](#五最小实现rmsnorm-的三个版本)）。
+- **反向怎么写 ② RMSNorm 的四个版本**：原语版、`torch.autograd.Function` 版、`torch.library.custom_op` 版在 CPU 上写出来并验证；再把 custom_op 版的函数体换成前向、反向两个 Triton kernel，反向里跨行求 `dw` 用两步归约（[第五章](#五最小实现rmsnorm-的四个版本)）。
 - **代价 ① 为反向保存的张量**：一层保存的量乘上层数才是显存里的量，三种办法各省多少（[第六章](#六为反向保存的张量)）。
 - **代价 ② 重计算**：不存、到反向时重算，要求这一段两遍前向给出同样的结果（[第七章](#七重计算被重算的一段要能重放)）。
 - **验收**：公式、登记、选择三件事各用什么查（[第八章](#八验收与接进训练框架)）。
@@ -71,12 +71,12 @@ flowchart TB
 | 二 | 反向算什么 | 反向的输入与输出<br/>RMSNorm 的两条梯度公式<br/>四个数手算一遍<br/>用有限差分核对<br/>第二个例子：SwiGLU |
 | 三 | autograd 图 | 节点、边、保存的张量<br/>RMSNorm 原语版建出的图<br/>反向沿图走一遍<br/>图在一次反向后释放 |
 | 四 | 写反向的五种方式 | 什么都不写<br/>`derivatives.yaml`<br/>`torch.autograd.Function`<br/>`custom_op` 的 `register_autograd`<br/>前向反向各一个手写融合 kernel<br/>什么时候选哪种 |
-| 五 | RMSNorm 的三个版本 | 原语版<br/>Function 版<br/>custom_op 版<br/>`gradcheck` 验证<br/>三个版本各保存什么 |
+| 五 | RMSNorm 的四个版本 | 原语版<br/>Function 版<br/>custom_op 版<br/>`gradcheck` 验证<br/>三个版本各保存什么<br/>Triton 版的前向 kernel<br/>Triton 版的反向 kernel：`dw` 两步归约<br/>接成 custom_op 并对拍 |
 | 六 | 为反向保存的张量 | 保存的是前向那块内存<br/>SwiGLU 三种写法各存多少<br/>只存输入、存低精度、卸载到 CPU<br/>几种省法的账 |
 | 七 | 重计算 | 重计算是什么<br/>`torch.utils.checkpoint` 的用法与实现<br/>对算子的三条要求<br/>Megatron-LM 与 TE 补上的两样状态<br/>练习：带 dropout 的一段 |
 | 八 | 验收与接进训练框架 | `gradcheck` 与 `gradgradcheck`<br/>`opcheck` 的两项<br/>Megatron-LM 里一个层算子的几种实现<br/>推理与训练的对照 |
 | 九 | 本文小结 |  |
-| 十 | 自测 | 7 道题 |
+| 十 | 自测 | 8 道题 |
 
 Table: 本文的章节安排
 
@@ -769,13 +769,13 @@ flowchart TB
 
 **例子 2：给模型换一个激活**，比如把 SwiGLU 换成 `torch.square(F.relu(x))`。能用原语拼（第一问「能」）。按 `derivatives.yaml`，`relu` 的规则是 `threshold_backward(grad, result, 0)`，用的是输出；`square` 落到 `pow`，用的是输入。`relu` 的输出就是 `pow` 的输入，是同一个张量，只存一份（第二问「不成问题」）。结论是什么都不写。
 
-**例子 3：把[《无状态小算子——RMSNorm、激活与 RoPE》](/operator-from-requirement-to-delivery.html)里手写的 CUDA RMSNorm kernel 用到训练里**。前向是外部 kernel（第一问「不能」）；它已经是一个登记过的算子，训练框架开编译时要认得它（第四问「需要」）。结论是 `custom_op` 加 `register_autograd`。但那个算子把结果写进调用者传入的 `out`，schema 里声明了修改参数，`register_autograd` 不接受，要先做一个函数式的、多返回一个 `r` 的版本；反向再写一个 kernel（第五问「值得」，因为它每层调用两次）。
+**例子 3：把[《无状态小算子——RMSNorm、激活与 RoPE》](/operator-from-requirement-to-delivery.html)里手写的 CUDA RMSNorm kernel 用到训练里**。前向是外部 kernel（第一问「不能」）；它已经是一个登记过的算子，训练框架开编译时要认得它（第四问「需要」）。结论是 `custom_op` 加 `register_autograd`。但那个算子把结果写进调用者传入的 `out`，schema 里声明了修改参数，`register_autograd` 不接受，要先做一个函数式的、多返回一个 `r` 的版本；反向再写一个 kernel（第五问「值得」，因为它每层调用两次）。第五章第 6 到 8 节用 Triton 把这个组合写了一遍。
 
 `derivatives.yaml` 不在图里：它只在「这个算子要进 PyTorch 主仓库」时才是选项，那时它是唯一的写法。
 
-## 五、最小实现：RMSNorm 的三个版本
+## 五、最小实现：RMSNorm 的四个版本
 
-三个版本都在 CPU 上用 PyTorch 写，前向的数学完全相同，区别只在反向由谁提供、节点存什么。
+前三个版本都在 CPU 上用 PyTorch 写，前向的数学完全相同，区别只在反向由谁提供、节点存什么。第四个版本把第三个的函数体换成前向、反向各一个 Triton kernel，在 GPU 上跑（第 6 到 8 节）。
 
 ### 1. 原语版：靠自动求导
 
@@ -1050,6 +1050,349 @@ custom_op 版用同一个 `report` 函数，在 PyTorch 2.14.0（CPU）上的输
 Table: 三个版本在 [8, 16] 的 float32 输入上保存的张量（三行的数字都来自上面的运行输出）
 
 差的 512 字节就是 `u = x * r`，和输入一样大。换到 Llama 3 8B 的一层、一个 8192 token 的序列（隐藏维度 4096，bf16）：`x` 是 $$8192 \times 4096 \times 2$$ 字节 = 64 MiB，原语版每个 RMSNorm 多存 64 MiB；每层两个 RMSNorm、32 层，一共多 4 GiB。`x` 自己本来就在（它是上一个算子的输出），`r` 只有 $$8192 \times 2$$ 字节 = 16 KiB。
+
+### 6. Triton 版：前向一个 program 算一行，留下 `rstd`
+
+前三个版本的函数体都是 PyTorch 原语，在 GPU 上是好几个 kernel。第四章第 5 节的最后一种方式是把前向、反向各换成一个 kernel，TE 的 `nvte_rmsnorm_fwd`、`nvte_rmsnorm_bwd` 就是这样。这一节和下面两节在最小的规模上把它写一遍：前向、反向各一个 [Triton](# "tip: OpenAI 开源的 GPU kernel 语言：在 Python 里按数据块写 kernel，块内由哪个线程算哪个元素由编译器决定。本文对照 Triton 3.8.0。") kernel，再照 (c) custom_op 版的结构接成一个算子，记作 **(d) Triton 版**。脚本是 `triton_rmsnorm_fwd_bwd.py`。
+
+Triton 的执行单位是 **program**。一次 kernel 启动开一个网格（grid）的 program，`tl.program_id(0)` 是一个 program 在网格里的编号；一个 program 对应 CUDA 的一个线程块，它一次处理一块数据（一个长度为 2 的幂的向量），块内的线程怎样分工由编译器定。`tl.arange`、`tl.load` / `tl.store` 和掩码这几个原语见[《GPU Kernel 工程（07）：Triton——块级编程与编译器的边界》的「四个原语」一节](/triton-block-level-programming.html#2-四个原语program_idarangeloadstoremask)，本节只讲 RMSNorm 用到的部分。
+
+前向 kernel 的分工是**一个 program 算一行**：输入摊平成 [M, N]，网格开 M 个 program。下面是 kernel：
+
+```python title="triton_rmsnorm_fwd_bwd.py：前向 kernel"
+import torch
+import triton
+import triton.language as tl
+from torch import Tensor
+
+from rmsnorm_backward import rms_norm_primitives
+
+DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
+
+
+@triton.jit
+def rms_fwd_kernel(X, W, Y, RSTD, stride, N, eps, BLOCK_N: tl.constexpr, ACC: tl.constexpr):
+    # !ref tf-row
+    row = tl.program_id(0)
+    # !ref tf-mask +1
+    cols = tl.arange(0, BLOCK_N)
+    mask = cols < N
+    # !ref tf-load +1
+    x = tl.load(X + row * stride + cols, mask=mask, other=0.0).to(ACC)
+    w = tl.load(W + cols, mask=mask, other=0.0).to(ACC)
+    # !ref tf-r
+    r = tl.rsqrt(tl.sum(x * x, axis=0) / N + eps)
+    # !ref tf-rstd
+    tl.store(RSTD + row, r)
+    # !ref tf-y
+    tl.store(Y + row * stride + cols, (x * r * w).to(Y.dtype.element_ty), mask=mask)
+```
+
+**说明**：
+
+- [每个 program 先取自己的行号](#tf-row)。参数 `X`、`W`、`Y`、`RSTD` 是四个张量第 0 个元素的地址，`stride` 是相邻两行在内存里隔几个元素（包装函数先把输入摊平成连续的 [M, N]，所以 `stride` 就是 N）；
+- [`cols` 是这一行的列号 0 到 BLOCK_N − 1](#tf-mask)。`tl.arange` 要求长度是 2 的幂，所以 `BLOCK_N` 取不小于 N 的 2 的幂；N = 6 时 `BLOCK_N` = 8，`mask` 把第 6、7 列标成假；
+- [读一行](#tf-load)：`X + row * stride + cols` 是这一行 BLOCK_N 个元素的地址。掩掉的两列不读，取 `other=0.0`，它们的平方是 0，不进平方和；均值除的是 N 不是 `BLOCK_N`。读进来立刻转成 `ACC`：输入是 bf16、fp16、fp32 时为 `tl.float32`，是 float64 时为 `tl.float64`（给 `gradcheck` 用；Triton 3.8.0 的 `tl.rsqrt` 接受 fp32 和 fp64 两种，`python/triton/language/math.py:167`）。`ACC` 和 `BLOCK_N` 都是 `tl.constexpr`：编译时就定下的常量，每种取值编出一份 kernel；
+- [求 `r`](#tf-r) 对应 CPU 版的 `torch.rsqrt(x.pow(2).mean(-1, keepdim=True) + eps)`，`tl.sum(..., axis=0)` 是这一行之内的规约，交给编译器在一个线程块内做完；
+- [把 `r` 写进 `RSTD` 的第 `row` 个位置](#tf-rstd)，每行一个数。它就是 (c) 版返回的第二个输出，留给反向；
+- [写 `y`](#tf-y) 时转回输出的类型，`mask` 让掩掉的两列不写。
+
+这个 kernel 一次把整行装进一个块，N 很大时寄存器装不下。Triton 3.8.0 的 LayerNorm 教程把前向写成按块循环一行（`python/tutorials/05-layer-norm.py:68-95`），包装函数里还限制一行不超过 64 KB（同文件 `:245-248`）。一行之内先规约、再逐元素写回的 kernel 怎样调快，见[《GPU Kernel 工程（04）：共享内存与 reduction》的「RMSNorm：均方在 FP32 累加」一节](/shared-memory-reduction-and-softmax.html#1-rmsnorm均方在-fp32-累加)；这里只求写对。
+
+### 7. Triton 版的反向：`dx` 按行算，`dw` 分两步跨行求和
+
+回到第二章第 2 节的循环。`dx` 只用本行的 `g`、`x`、`r` 和 `weight`，和前向一样，一个 program 算一行就行。`dw` 不同：每行先算 $$g_i x_i r$$，再**把所有行加起来**，CPU 版里是 `reshape(-1, n).sum(0)` 一句。到了 GPU 上，行分给了不同的 program，program 之间没有共享内存，也不能等彼此算完，这次跨行的加法要另想办法。这是 GPU 上的反向比前向多出来的难点，CPU 参考版里看不到。
+
+常见的做法有三种：
+
+| 做法 | 怎样把各行加起来 | 同样的输入算两次 | 谁这样做 |
+|---|---|---|---|
+| ① 原子加 | 每个 program 用 `tl.atomic_add` 直接加进同一个 `dw`，硬件保证不丢，先到先加 | 结果可能差在最后几位：加的先后由调度决定，浮点加法不满足结合律 | 本节脚本里只作对照（`ATOMIC=True`） |
+| ② 分组缓冲区加锁 | 第 i 行加进第 i mod G 个缓冲区，靠自旋锁保证一次只有一个 program 写；第二个 kernel 把 G 个缓冲区按列加起来 | 可能不同：同一个缓冲区里各行谁先拿到锁由调度决定 | Triton 3.8.0 的 LayerNorm 教程 |
+| ③ 固定分组，两步归约 | 每个 program 负责固定的一组行，在寄存器里加完，写一行部分和；第二步按列把部分和加起来 | 逐位相同：每一次加法的先后都是固定的 | TE 的 `rmsnorm_bwd`；本节的 kernel |
+
+Table: 反向里跨行求 dw 的三种做法
+
+②的出处：`05-layer-norm.py:153-157` 用 `row % GROUP_SIZE_M` 选缓冲区和锁，`:177-194` 是加锁、累加、解锁，`:197-221` 的 `_layer_norm_bwd_dwdb` 是第二步；`GROUP_SIZE_M` 按 N 取 64 到 256（`:267-270`）。③的出处：TE 的 `rmsnorm_bwd_tuned_kernel` 让每个线程块按跨步取行（`transformer_engine/common/normalization/rmsnorm/rmsnorm_bwd_kernels.cuh:112-114`），把 `dz * y` 累加在寄存器里的 `dzy_sum`（`:146`），最后写进 `dgamma_part`（`:186`），由另一个 kernel `rmsnorm_bwd_finalize_tuned_kernel`（`:223`）按列加起来；`dgamma_part` 的大小是「线程块数 × 列数 × fp32」（`rmsnorm_bwd_semi_cuda_kernel.cu:36-37`），线程块数取 SM 数乘每个 SM 能同时驻留的线程块数（同文件 `:28-29`）。
+
+本节用③。7 行、N = 6、3 个 program 时，数据这样走：
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：反向 kernel 的两步归约：7 行分给 3 个 program，先写部分和，再按列求和
+flowchart TB
+    subgraph IN["x、g、dx：#91;7, 6#93;，每个 program 连续的 3 行"]
+        P0["<b>program 0</b><br/>• 第 0、1、2 行<br/>• 每行写一行 dx"]
+        P1["<b>program 1</b><br/>• 第 3、4、5 行<br/>• 每行写一行 dx"]
+        P2["<b>program 2</b><br/>• 第 6 行，不满 3 行<br/>• 写一行 dx"]
+    end
+    subgraph PART["① dw_part：#91;3, 6#93;，fp32，一个 program 一行"]
+        D0["<b>dw_part 第 0 行</b><br/>• 第 0 到 2 行的 g·x·r 之和"]
+        D1["<b>dw_part 第 1 行</b><br/>• 第 3 到 5 行的 g·x·r 之和"]
+        D2["<b>dw_part 第 2 行</b><br/>• 第 6 行的 g·x·r"]
+    end
+    DW["<b>② dw：#91;6#93;</b><br/>• dw_part.sum(0)：按列把 3 行加起来<br/>• 转成 weight 的类型"]
+    P0 -- "寄存器里累加，写一次" --> D0
+    P1 -- "寄存器里累加，写一次" --> D1
+    P2 -- "写一次" --> D2
+    D0 --> DW
+    D1 --> DW
+    D2 --> DW
+```
+
+**说明**：
+
+- 上面一层是反向 kernel 的网格：3 个 program，每个负责连续的 `ceil(7 / 3)` = 3 行，最后一个只剩第 6 行。每个 program 对自己的每一行算出一行 `dx` 直接写回，同时把这一行的 $$g_i x_i r$$ 加进寄存器里的 `dw_acc`；
+- 中间一层是第一步的结果 `dw_part`，形状 [program 数, N]，每个 program 只写自己那一行，没有两个 program 写同一个地址，不用原子操作也不用锁；
+- 最下面是第二步：按列把 3 行加起来。`dw_part` 只有 program 数那么多行（GPU 上取 SM 数，H100 SXM 是 132），比 M 小得多，用 `torch.sum` 就够；Triton 教程和 TE 都另写了一个 kernel 做这一步。
+
+反向 kernel：
+
+```python title="triton_rmsnorm_fwd_bwd.py：反向 kernel"
+@triton.jit
+def rms_bwd_kernel(DY, X, W, RSTD, DX, DW_PART, stride, M, N, ROWS_PER_PROG,
+                   BLOCK_N: tl.constexpr, ACC: tl.constexpr, ATOMIC: tl.constexpr):
+    pid = tl.program_id(0)
+    cols = tl.arange(0, BLOCK_N)
+    mask = cols < N
+    # !ref tb-w +1
+    w = tl.load(W + cols, mask=mask, other=0.0).to(ACC)
+    dw_acc = tl.zeros([BLOCK_N], dtype=ACC)
+    # !ref tb-range +1
+    row_start = pid * ROWS_PER_PROG
+    row_end = tl.minimum(row_start + ROWS_PER_PROG, M)
+    for row in range(row_start, row_end):
+        x = tl.load(X + row * stride + cols, mask=mask, other=0.0).to(ACC)
+        g = tl.load(DY + row * stride + cols, mask=mask, other=0.0).to(ACC)
+        r = tl.load(RSTD + row).to(ACC)
+        # !ref tb-dx +3
+        gw = g * w
+        s = tl.sum(gw * x, axis=0)
+        dx = gw * r - x * (r * r * r * s / N)
+        tl.store(DX + row * stride + cols, dx.to(DX.dtype.element_ty), mask=mask)
+        # !ref tb-acc
+        dw_acc += g * x * r
+    if ATOMIC:
+        # !ref tb-atomic
+        tl.atomic_add(DW_PART + cols, dw_acc, mask=mask)
+    else:
+        # !ref tb-part
+        tl.store(DW_PART + pid * N + cols, dw_acc, mask=mask)
+```
+
+**说明**：
+
+- [`weight` 和部分和](#tb-w)：`weight` 各行共用，每个 program 只读一次；`dw_acc` 是长度 `BLOCK_N` 的向量，初值 0，在寄存器里；
+- [这个 program 负责的行](#tb-range)：第 `pid * ROWS_PER_PROG` 行起，最多 `ROWS_PER_PROG` 行，`tl.minimum` 让最后一个 program 不越过 M。`ROWS_PER_PROG` 由包装函数算成 `ceil(M / program 数)`；
+- [对 `x` 的梯度](#tb-dx)和 (b)、(c) 版 `backward` 里的三行一一对应：`gw` 是 $$g_k w_k$$，`s` 是一行之内的规约 $$\sum g_i w_i x_i$$，`dx` 是「直接的一条」减「经过 $$r$$ 的一条」。`r` 从前向写下的 `RSTD` 里读，不重算平方和；
+- [累加这一行对 `dw` 的贡献](#tb-acc)，对应 CPU 版 `(g * x * r)` 的一行。行与行之间的加法只发生在本 program 的寄存器里，先后固定；
+- 循环结束后，默认[把部分和写进 `dw_part` 的第 `pid` 行](#tb-part)，这是第一步；第二步在包装函数里。`ATOMIC` 为真时改成[原子加进同一行](#tb-atomic)，就是上表的①，`dw_part` 只有一行，只用来和③对照。
+
+选③不选①，原因有两条：
+
+1. **确定**。同样的输入，③每次逐位相同，①不一定。`gradcheck` 会把反向算两遍，默认要求两遍的雅可比矩阵完全相等（`nondet_tol=0.0`），不相等就报「Backward is not reentrant」（PyTorch v2.14.0 的 `torch/autograd/gradcheck.py:793-818`）；用①时，只能给 `gradcheck` 放宽 `nondet_tol`。训练里要复现一次损失曲线的抖动，也要求梯度逐位可复现；
+2. **不争用**。①里 P 个 program 对同一组 N 个地址做原子加，同一地址上的原子操作只能一个接一个执行（[《GPU Kernel 工程（04）》的「原子操作」一节](/shared-memory-reduction-and-softmax.html#4-原子操作什么时候用什么时候避免)）；③的第一步每个地址只写一次，代价是一块 [P, N] 的 fp32 缓冲区和第二步多读一遍它。P = 132、N = 4096 时缓冲区是 132 × 4096 × 4 字节 ≈ 2.1 MiB，和 `x` 本身（8192 个 token 时 64 MiB）比很小。
+
+确定和[批不变](/shared-memory-reduction-and-softmax.html#十一批不变规约顺序与-batch-组成)是两回事。`dx` 每行只用本行的数，同一行放进哪个 batch 结果都一样；`dw` 本来就是整个 batch 的和，③里行怎样分组随 M 和 program 数变，换一种 batch 组成或换一张 SM 数不同的卡，`dw` 的最后几位可能不同，但同一张卡上同样的输入每次相同。
+
+### 8. 接成 custom_op，和 CPU 参考对拍
+
+两个 kernel 照 (c) 版的结构接成一个算子：
+
+```python title="triton_rmsnorm_fwd_bwd.py：用 custom_op 把两个 kernel 接成一个算子"
+def _acc(dtype):
+    return (tl.float64, torch.float64) if dtype == torch.float64 else (tl.float32, torch.float32)
+
+
+@torch.library.custom_op("lab::rms_norm_triton", mutates_args=())
+def rms_norm_triton_op(x: Tensor, weight: Tensor, eps: float) -> tuple[Tensor, Tensor]:
+    N = x.shape[-1]
+    x2 = x.reshape(-1, N).contiguous()
+    M = x2.shape[0]
+    y = torch.empty_like(x2)
+    rstd = torch.empty(M, dtype=_acc(x.dtype)[1], device=x.device)
+    # !ref to-launch +1
+    rms_fwd_kernel[(M,)](x2, weight, y, rstd, N, N, eps,
+                         BLOCK_N=triton.next_power_of_2(N), ACC=_acc(x.dtype)[0])
+    return y.view(x.shape), rstd.view(*x.shape[:-1], 1)
+
+
+# !ref to-fake +2
+@rms_norm_triton_op.register_fake
+def _(x, weight, eps):
+    return x.new_empty(x.shape), x.new_empty(*x.shape[:-1], 1, dtype=_acc(x.dtype)[1])
+
+
+# !ref to-bwdop +2
+@torch.library.custom_op("lab::rms_norm_triton_bwd", mutates_args=())
+def rms_norm_triton_bwd(dy: Tensor, x: Tensor, weight: Tensor, rstd: Tensor,
+                        num_programs: int, atomic: bool = False) -> tuple[Tensor, Tensor]:
+    N = x.shape[-1]
+    x2 = x.reshape(-1, N).contiguous()
+    # !ref to-dy
+    dy2 = dy.reshape(-1, N).contiguous()
+    M = x2.shape[0]
+    # !ref to-grid +1
+    rows_per_prog = triton.cdiv(M, num_programs)
+    grid = triton.cdiv(M, rows_per_prog)
+    dx = torch.empty_like(x2)
+    dw_part = torch.zeros(1 if atomic else grid, N, dtype=rstd.dtype, device=x.device)
+    rms_bwd_kernel[(grid,)](dy2, x2, weight, rstd, dx, dw_part, N, M, N, rows_per_prog,
+                            BLOCK_N=triton.next_power_of_2(N), ACC=_acc(x.dtype)[0], ATOMIC=atomic)
+    # !ref to-sum
+    return dx.view(x.shape), dw_part.sum(0).to(weight.dtype)
+
+
+@rms_norm_triton_bwd.register_fake
+def _(dy, x, weight, rstd, num_programs, atomic=False):
+    return x.new_empty(x.shape), weight.new_empty(weight.shape)
+
+
+# !ref to-progs +3
+def default_programs(device):
+    if device.type == "cuda":
+        return torch.cuda.get_device_properties(device).multi_processor_count
+    return 3
+
+
+def setup_context(ctx, inputs, output):
+    x, weight, eps = inputs
+    _, rstd = output
+    ctx.mark_non_differentiable(rstd)
+    ctx.save_for_backward(x, weight, rstd)
+
+
+def backward(ctx, grad_y, grad_rstd):
+    x, weight, rstd = ctx.saved_tensors
+    # !ref to-backward
+    dx, dw = rms_norm_triton_bwd(grad_y, x, weight, rstd, default_programs(x.device))
+    return dx, dw, None
+
+
+rms_norm_triton_op.register_autograd(backward, setup_context=setup_context)
+
+
+def rms_norm_triton(x, weight, eps=1e-5):
+    y, _ = rms_norm_triton_op(x, weight, eps)
+    return y
+```
+
+和 (c) 版比，`setup_context`、外面包的 `rms_norm_triton`、`mark_non_differentiable` 都一样，不同的是下面几处：
+
+| 对比项 | (c) custom_op 版 | (d) Triton 版 |
+|---|---|---|
+| 前向的函数体 | 原语，返回 `(x * r * weight, r)` | 分配 `y`、`rstd`，[启动前向 kernel](#to-launch)，网格 M 个 program |
+| `r` 的数据类型 | 和 `x` 相同 | 累加精度：bf16、fp16、fp32 输入是 fp32，float64 输入是 float64；[Fake 实现](#to-fake)要照这个报 |
+| `backward` 的函数体 | 原语写的三行公式 | [调另一个算子](#to-backward) `lab::rms_norm_triton_bwd`，里面启动反向 kernel 并做第二步求和 |
+| 反向的登记 | 不用另外登记 | 反向本身[也是一个 custom_op](#to-bwdop)，有自己的 Fake 实现 |
+| `needs_input_grad` | 不需要的一半不算 | `dx` 和 `dw` 部分和在同一个 kernel 里一起算，总是都算 |
+
+Table: (c) custom_op 版与 (d) Triton 版的差别
+
+**说明**：
+
+- 反向要单独做成算子，是第四章第 4 节说的第二条限制：`backward` 要能被编译器追踪，而 Triton kernel 的启动在追踪时拿到的是没有数据的 Fake 张量，没法直接跑。做成 custom_op 之后，编译器追踪到的是 `lab::rms_norm_triton_bwd` 这一个节点，形状由它的 Fake 实现给出；
+- [传回来的梯度先变成连续的](#to-dy)：`y.sum().backward()` 这样的调用里，`g` 是一个标量 expand 出来的张量，步长是 0，kernel 按 `stride = N` 去读会读错；
+- [行怎样分给 program](#to-grid)：每个 program `ceil(M / num_programs)` 行，网格再按这个数取整，不开空的 program。7 行、`num_programs` = 3 时是 3、3、1 行；`num_programs` = 4 时是 2、2、2、1 行；
+- [第二步](#to-sum)：`dw_part.sum(0)` 按列求和，再转成 `weight` 的类型；
+- [program 数](#to-progs)：GPU 上取 SM 个数；CPU 上的解释器取 3，让 7 行分不均；
+- `eps` 是 Python 的 `float`，Triton 把这类参数按 fp32 标量传进 kernel（`python/src/specialize.cc:387`），float64 那条路径里的 `eps` 因此有约 $$2.5 \times 10^{-14}$$ 的舍入。它对 `gradcheck` 没有影响（差分和反向用的是同一个函数），和 CPU 参考对拍时容忍度取 1e-10 而不是更小。
+
+检查分五段，参考实现是同目录 `rmsnorm_backward.py` 的 (a) 原语版，在 CPU 上用 float64、autograd 求梯度，和本文的公式互不依赖：
+
+```python title="triton_rmsnorm_fwd_bwd.py：对拍、gradcheck、opcheck 与两种归约的对照"
+def grads(fn, x, w, g, eps):
+    x = x.detach().clone().requires_grad_(True)
+    w = w.detach().clone().requires_grad_(True)
+    y = fn(x, w, eps)
+    y.backward(g)
+    return y.detach(), x.grad, w.grad
+
+
+def main():
+    eps = 1e-5
+    f64 = dict(dtype=torch.float64, device=DEVICE)
+    print("device:", DEVICE)
+
+    # !ref tc-toy +6
+    x = torch.tensor([[1.0, 2.0, 3.0, 4.0]], **f64)
+    w = torch.tensor([1.0, 0.5, 1.7, 1.0], **f64)
+    g = torch.tensor([[1.0, 0.0, -1.0, 2.0]], **f64)
+    y, dx, dw = grads(rms_norm_triton, x, w, g, eps)
+    print("(d) Triton 版")
+    print("  y      ", [round(v, 6) for v in y.flatten().tolist()])
+    print("  x.grad ", [round(v, 6) for v in dx.flatten().tolist()])
+    print("  w.grad ", [round(v, 6) for v in dw.tolist()])
+
+    torch.manual_seed(0)
+    # !ref tc-shapes
+    for shape in [(7, 6), (5, 20), (2, 3, 33)]:
+        for dtype in (torch.float64, torch.float32):
+            x = torch.randn(shape, dtype=dtype, device=DEVICE)
+            w = torch.randn(shape[-1], dtype=dtype, device=DEVICE)
+            g = torch.randn(shape, dtype=dtype, device=DEVICE)
+            got = grads(rms_norm_triton, x, w, g, eps)
+            ref = grads(rms_norm_primitives, *(t.cpu().double() for t in (x, w, g)), eps)
+            tol = 1e-10 if dtype == torch.float64 else 1e-5
+            errs = [(a.cpu().double() - b).abs().max().item() for a, b in zip(got, ref)]
+            ok = all(torch.allclose(a.cpu().double(), b, atol=tol, rtol=tol) for a, b in zip(got, ref))
+            name = str(dtype).replace("torch.", "")
+            print(f"  {str(shape):<11} {name:<8} max|Δ| y {errs[0]:.1e}  dx {errs[1]:.1e}"
+                  f"  dw {errs[2]:.1e}  allclose {ok}")
+
+    x = torch.randn(7, 6, **f64)
+    w = torch.randn(6, **f64)
+    g = torch.randn(7, 6, **f64)
+    _, rstd = rms_norm_triton_op(x, w, eps)
+    _, ref_dx, ref_dw = grads(rms_norm_primitives, x.cpu(), w.cpu(), g.cpu(), eps)
+    # !ref tc-progs
+    for p in (1, 3, 4):
+        dx, dw = rms_norm_triton_bwd(g, x, w, rstd, p)
+        print(f"  num_programs={p}  max|Δ| dx {(dx.cpu() - ref_dx).abs().max().item():.1e}"
+              f"  dw {(dw.cpu() - ref_dw).abs().max().item():.1e}")
+
+    xs = torch.randn(3, 5, **f64, requires_grad=True)
+    ws = torch.randn(5, **f64, requires_grad=True)
+    # !ref tc-gradcheck
+    check = torch.autograd.gradcheck(lambda a, b: rms_norm_triton(a, b, eps), (xs, ws))
+    print("gradcheck (d)：", check)
+    xf = torch.randn(7, 6, device=DEVICE, requires_grad=True)
+    wf = torch.randn(6, device=DEVICE, requires_grad=True)
+    # !ref tc-opcheck +1
+    for name, status in torch.library.opcheck(rms_norm_triton_op, (xf, wf, eps),
+                                              raise_exception=False).items():
+        print(f"opcheck {name}: {status}")
+
+    x = torch.randn(512, 1000, device=DEVICE)
+    w = torch.randn(1000, device=DEVICE)
+    g = torch.randn(512, 1000, device=DEVICE)
+    _, rstd = rms_norm_triton_op(x, w, eps)
+    p = default_programs(x.device)
+    # !ref tc-atomic +5
+    for atomic in (False, True):
+        dw1 = rms_norm_triton_bwd(g, x, w, rstd, p, atomic)[1]
+        dw2 = rms_norm_triton_bwd(g, x, w, rstd, p, atomic)[1]
+        label = "atomic_add" if atomic else "两步归约 "
+        print(f"  {label} programs={p}  两次 dw 逐位相同 {torch.equal(dw1, dw2)}")
+
+
+if __name__ == "__main__":
+    main()
+```
+
+**说明**：
+
+1. [第二章的四个数](#tc-toy)：`y`、`x.grad`、`w.grad` 应当和第 4 节 (a)、(b)、(c) 三个版本打印的数相同；
+2. [三种形状、两种精度和 CPU 参考对拍](#tc-shapes)：N = 6、20、33 都不是 2 的幂，掩码要起作用；`(2, 3, 33)` 是三维输入，检查摊平成 [6, 33] 再还原形状的那几行。每组打印 `y`、`dx`、`dw` 三者的最大绝对误差和 `torch.allclose` 的结果，float32 的容忍度是 1e-5；
+3. [直接调反向算子，把 7 行分给 1、3、4 个 program](#tc-progs)：3 个时最后一个 program 只有 1 行，4 个时是 2、2、2、1 行，`dw` 的误差不应随分法变大；
+4. [`gradcheck`](#tc-gradcheck) 用 float64，走的是 `ACC = tl.float64` 的那份 kernel，它同时把反向算两遍比较（上面第 1 条理由）；[`opcheck`](#tc-opcheck) 查前向算子的四项登记，`test_aot_dispatch_dynamic` 会在编译路径里调到 `lab::rms_norm_triton_bwd`；
+5. [③和①各算两遍 `dw`，看是否逐位相同](#tc-atomic)：[512, 1000] 的 float32，program 数取 GPU 的 SM 数。在 `TRITON_INTERPRET=1` 下，解释器按网格顺序一个接一个地跑 program（`python/triton/runtime/interpreter.py:1409-1411`），原子加的先后也是固定的，两行都会是 `True`；①的不确定只在真 GPU 上才可能出现。
+
+运行方式：有 NVIDIA GPU 时 `python triton_rmsnorm_fwd_bwd.py`；没有 GPU 时 `TRITON_INTERPRET=1 python triton_rmsnorm_fwd_bwd.py`，解释器在 CPU 上逐个 program 执行，默认尺寸都很小。脚本需要 PyTorch 2.4 及以上和 Triton 3.8。
+
+<!-- TODO-OUTPUT: operator-development/backward-operators/triton_rmsnorm_fwd_bwd.py TRITON_INTERPRET=1 的完整输出 -->
+
+<!-- TODO-OUTPUT: operator-development/backward-operators/triton_rmsnorm_fwd_bwd.py 在 NVIDIA GPU 上运行的最后两行（两步归约与 atomic_add 各算两遍 dw 是否逐位相同），注明 GPU 型号 -->
 
 ## 六、为反向保存的张量
 
@@ -1486,7 +1829,7 @@ Table: 带反向的算子的三类检查
 | `atol` | `1e-5` | 绝对容忍度 |
 | `rtol` | `1e-3` | 相对容忍度。判定是 $$\lvert a - n \rvert \le \text{atol} + \text{rtol} \cdot \lvert n \rvert$$，$$a$$ 是解析值，$$n$$ 是数值 |
 | `raise_exception` | `True` | 不通过时抛 `GradcheckError`，否则返回 `False` |
-| `nondet_tol` | `0.0` | 同样的输入算两次反向，结果允许差多少。有不确定性的 kernel 要放宽 |
+| `nondet_tol` | `0.0` | 同样的输入算两次反向，结果允许差多少。有不确定性的 kernel（如用原子加跨行求和，见第五章第 7 节）要放宽 |
 | `fast_mode` | `False` | 不逐元素差分，改用随机方向各差分一次，大输入时快得多 |
 
 Table: torch.autograd.gradcheck 的主要参数（PyTorch v2.14.0）
@@ -1503,7 +1846,7 @@ Table: torch.autograd.gradcheck 的主要参数（PyTorch v2.14.0）
 
 ### 2. `opcheck` 的两项
 
-`torch.library.opcheck` 检查 `custom_op` 的登记，默认跑四项（[《无状态小算子——RMSNorm、激活与 RoPE》的「测试：比对与 opcheck」一节](/operator-from-requirement-to-delivery.html#6-测试比对与-opcheck)讲了全部四项）。和反向有关的是两项：
+`torch.library.opcheck` 检查 `custom_op` 的登记，默认跑四项（[《无状态小算子——RMSNorm、激活与 RoPE》的「模型层的比对与 _C::rms_norm 的 opcheck」一节](/operator-from-requirement-to-delivery.html#1-模型层的比对与-_crms_norm-的-opcheck)讲了全部四项）。和反向有关的是两项：
 
 | 检查项 | 做什么 | 挡住的错 |
 |---|---|---|
@@ -1641,10 +1984,11 @@ Table: 同一个算子在推理与训练里各交什么
 2. **autograd 图**：前向每调一次可求导的算子建一个节点，`next_functions` 是边，`_saved_*` 是保存的张量。RMSNorm 的原语写法建六个节点，多存一份和输入一样大的 `u = x * r`；反向公式里并不需要它。保存的张量在反向走过节点后释放。
 3. **五种写反向的方式**：什么都不写（原语自动求导）、`derivatives.yaml`（进 PyTorch 主仓库的算子，构建时生成节点类，公式引用什么就存什么）、`torch.autograd.Function`（自己写 `forward`、`backward`，存什么自己定）、`custom_op` 的 `register_autograd`（有 schema 的算子，`setup_context` 只看得到输入和输出，只接受函数式算子）、前向反向各一个手写融合 kernel（套在后两种里面）。
 4. **为了反向，前向的输出会多一项**：PyTorch 的 `_fused_rms_norm`、TE 的 `nvte_rmsnorm_fwd` 和本文的 custom_op 版都多返回每行的 $$r$$。
-5. **保存的张量**：节点存的是对前向那块内存的引用加一个版本号，原地修改被保存的张量会在反向时报错，所以训练算子默认是函数式的。Llama 3 8B、8192 个 token 时，SwiGLU 一段三种写法每层存 672、448、224 MiB，32 层叠起来是 21、14、7 GiB，峰值在前向结束时。
-6. **省法**：算子内只存输入、中间结果反向时重算（小的存、大的重算）；存低精度（`fp8_input_store`，动了反向的数值：随机输入上 `swiglu_back` 的梯度误差实测 2.9%，bf16 舍入是 0.17%）；卸载到 CPU（靠 `saved_tensors_hooks`，要和计算重叠）；整段重计算。
-7. **重计算的要求**：一段前向被执行两遍，随机数要从可恢复的生成器取，前向不能有只该发生一次的副作用，输入不能被原地改。`torch.utils.checkpoint` 默认只恢复 CPU 和当前设备的默认 RNG 状态，只比两遍张量的形状；Megatron-LM 为命名的 RNG 状态自己写了 `CheckpointFunction`，TE 为 FP8 的 scale 在重算前换回旧值。
-8. **验收**：`gradcheck` 用 float64 的有限差分查公式，`opcheck` 的 `test_autograd_registration` 和 `test_aot_dispatch_dynamic` 查登记和编译后的一致性，随机算子再加「同一个种子，开、关重计算比梯度」。
+5. **GPU 上的反向 kernel**：`dx` 只用本行的数，一个 program 算一行；`dw` 要跨行求和，而行分给了不同的 program。常见做法是两步归约：每个 program 负责固定的一组行，在寄存器里加完写一行部分和（[program 数, N]），第二步按列求和，同样的输入每次逐位相同（TE 的 `rmsnorm_bwd` 也是这样）。用 `tl.atomic_add` 直接加进同一个 `dw`，加的先后由调度决定，结果可能差在最后几位，`gradcheck` 默认把反向算两遍并要求完全相等。Triton kernel 接进 `custom_op` 时，反向本身也要做成一个 `custom_op`。
+6. **保存的张量**：节点存的是对前向那块内存的引用加一个版本号，原地修改被保存的张量会在反向时报错，所以训练算子默认是函数式的。Llama 3 8B、8192 个 token 时，SwiGLU 一段三种写法每层存 672、448、224 MiB，32 层叠起来是 21、14、7 GiB，峰值在前向结束时。
+7. **省法**：算子内只存输入、中间结果反向时重算（小的存、大的重算）；存低精度（`fp8_input_store`，动了反向的数值：随机输入上 `swiglu_back` 的梯度误差实测 2.9%，bf16 舍入是 0.17%）；卸载到 CPU（靠 `saved_tensors_hooks`，要和计算重叠）；整段重计算。
+8. **重计算的要求**：一段前向被执行两遍，随机数要从可恢复的生成器取，前向不能有只该发生一次的副作用，输入不能被原地改。`torch.utils.checkpoint` 默认只恢复 CPU 和当前设备的默认 RNG 状态，只比两遍张量的形状；Megatron-LM 为命名的 RNG 状态自己写了 `CheckpointFunction`，TE 为 FP8 的 scale 在重算前换回旧值。
+9. **验收**：`gradcheck` 用 float64 的有限差分查公式，`opcheck` 的 `test_autograd_registration` 和 `test_aot_dispatch_dynamic` 查登记和编译后的一致性，随机算子再加「同一个种子，开、关重计算比梯度」。
 
 **落地顺序**：
 
@@ -1652,10 +1996,10 @@ Table: 同一个算子在推理与训练里各交什么
 2. 按 `derivatives.yaml` 逐个原语列出它保存什么，换成真实形状算字节数，乘上层数；
 3. 保存量或 kernel 数成问题、编译器又解决不了时，写 `torch.autograd.Function` 或 `custom_op`，只存反向公式里出现的量，前向必要时多返回一个输出；
 4. 用 float64 的小形状跑 `gradcheck`；`custom_op` 再跑 `opcheck`，样例输入要有需要梯度的；
-5. 需要时把 `backward` 换成一个融合 kernel，和第 1 步的参考实现做数值比对；
+5. 需要时把前向、`backward` 各换成一个 kernel，跨行求 `dw` 用两步归约，反向也登记成一个 `custom_op`，和第 1 步的参考实现做数值比对；
 6. 段内有随机数或状态时，开、关重计算各跑一次比梯度。
 
-**配套代码**：`ai-learning-labs` 仓库的 `operator-development/backward-operators/`。五个脚本都只依赖 PyTorch，在笔记本的 CPU 上就能跑，不需要 GPU；`rmsnorm_custom_op.py` 需要 PyTorch 2.4 及以上，它的输出是在 Linux、PyTorch 2.14.0（CPU）上跑出来的；其余四个的输出都是在一台 Intel Mac、PyTorch 2.2.2（CPU）上跑出来的。文中 TE 与 Megatron-LM 的融合 kernel、FP8 保存和 CPU 卸载需要 NVIDIA 显卡，本文只读它们的源码，没有运行。
+**配套代码**：`ai-learning-labs` 仓库的 `operator-development/backward-operators/`。`triton_rmsnorm_fwd_bwd.py` 需要 PyTorch 2.4 及以上和 Triton 3.8，有 NVIDIA 显卡时直接跑，没有时加 `TRITON_INTERPRET=1` 用 Triton 的解释器在 CPU 上跑；其余五个脚本都只依赖 PyTorch，在笔记本的 CPU 上就能跑，不需要 GPU。`rmsnorm_custom_op.py` 需要 PyTorch 2.4 及以上，它的输出是在 Linux、PyTorch 2.14.0（CPU）上跑出来的；其余四个的输出都是在一台 Intel Mac、PyTorch 2.2.2（CPU）上跑出来的。文中 TE 与 Megatron-LM 的融合 kernel、FP8 保存和 CPU 卸载需要 NVIDIA 显卡，本文只读它们的源码，没有运行。
 
 ## 十、自测
 
@@ -1699,6 +2043,12 @@ Table: 同一个算子在推理与训练里各交什么
 
    <details markdown="1"><summary>答案</summary>
    公式在数学上是对的，但反向没有登记在 Autograd 键上：梯度是从后端键的实现里漏出来的（实现里直接用了可求导的 PyTorch 运算或一个 `autograd.Function`）。这样的算子在当前设备、不编译时梯度碰巧正确，换设备或打开 `torch.compile` 后行为可能改变。修法是用 `register_autograd` 登记反向，让后端键上的实现只做计算。
+   </details>
+
+8. RMSNorm 的 Triton 反向 kernel 处理 [10, 6] 的输入，`num_programs` 取 4。每个 program 负责几行？`dw_part` 是什么形状？把第一步的 `tl.store` 换成 `tl.atomic_add` 加进同一行后，`gradcheck` 可能报什么错？
+
+   <details markdown="1"><summary>答案</summary>
+   每个 program `ceil(10 / 4)` = 3 行，网格取 `ceil(10 / 3)` = 4 个 program，分别是 3、3、3、1 行。`dw_part` 是 [4, 6]，一个 program 一行，第二步按列求和得到 [6] 的 `dw`。换成原子加后，各 program 加进去的先后由调度决定，浮点加法不满足结合律，同样的输入两次反向的结果可能差在最后几位；`gradcheck` 默认 `nondet_tol=0.0`，两遍的雅可比矩阵不完全相等时报「Backward is not reentrant」。
    </details>
 
 [^q0]: 三样。一是反向：给定损失对输出的梯度 $$g$$，算出对 `weight` 的梯度 $$g_i x_i r$$ 和对 `x` 的梯度 $$g_k w_k r - \frac{r^3}{n} x_k \sum_i g_i w_i x_i$$，以一条求导规则或一个 `backward` 的形式交出。二是为反向保存的张量：`x`、`weight` 和每行的 $$r$$，为了不在反向重算 $$r$$，前向通常多返回它作为第二个输出；保存的是前向那块内存的引用，要一直占到反向，所以算子不能原地改写被保存的张量。三是可重放：打开重计算时这一段前向会被执行两遍，算子的随机数要从可恢复的生成器取，前向不能有只该发生一次的副作用。验收上再多一个 float64 下的 `gradcheck`。详见[第二章](#二反向算什么rmsnorm-与-swiglu-的手算)、[第六章](#六为反向保存的张量)、[第七章](#七重计算被重算的一段要能重放)。

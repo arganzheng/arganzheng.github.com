@@ -41,7 +41,7 @@ flowchart TB
     subgraph GA["算什么、怎么写（第二、三章）"]
         direction TB
         C2["<b>一步 attention 与分页 KV cache（第二章）</b><br/>• 手算 2 个 head、3 个 token 的 decode<br/>• KV cache 为什么存在、为什么分页<br/>• block、block_table、slot_mapping"]
-        C3["<b>最小实现（第三章）</b><br/>• 分配、按 slot_mapping 写、按 block_table 读<br/>• prefill、decode、混合 batch 与不分页的结果对照"]
+        C3["<b>最小实现（第三章）</b><br/>• 分配、按 slot_mapping 写、按 block_table 读<br/>• prefill、decode、混合 batch 与不分页的结果对照<br/>• Triton decode kernel：逐页查块表、online softmax"]
         C2 -- "把例子写成代码" --> C3
     end
     subgraph GB["现有实现与选择（第四、五章）"]
@@ -69,7 +69,7 @@ flowchart TB
 **说明**：
 
 - **算什么 ① 一步 attention 与分页 KV cache**：手算一个 decode 步，再讲 KV cache 的四个名词（[第二章](#二一步-attention-算什么与分页-kv-cache)）。
-- **算什么 ② 最小实现**：同一个例子写成 100 行 PyTorch，和不分页的结果对照（[第三章](#三自己实现一个带分页-kv-cache-的-attention)）。
+- **算什么 ② 最小实现**：同一个例子写成 100 行 PyTorch，和不分页的结果对照；再写一个在 kernel 里按 `block_table` 逐页读 K、V 的 Triton decode kernel，和 PyTorch 版对拍（[第三章](#三自己实现一个带分页-kv-cache-的-attention)）。
 - **现有实现 ① 各后端怎么做**：v0.35.0 统一了 KV cache 的逻辑形状，各后端在布局、写入函数、读取 kernel、元数据上各有不同；KV cache 是 FP8 或 NVFP4 时，各后端读取时的做法也不同（[第四章](#四现有后端各是怎么做的)）。
 - **现有实现 ② 怎么选**：平台给优先级表，后端自己检查配置，全部检查完取排位最靠前的；表的顺序有哪些写明了原因（[第五章](#五什么时候选哪种后端)）。
 - **接进引擎 ① 三个类**：每个要实现的方法什么时候被调、收到什么、返回什么；模型里有滑动窗口层、请求命中 prefix cache 时，元数据怎样变（[第六章](#六接进-vllm一个后端的三个类)）。
@@ -78,13 +78,13 @@ flowchart TB
 | 章 | 主题 | 内容 |
 |---|---|---|
 | 二 | 一步 attention 与分页 KV cache | 公式与手算<br/>KV cache 为什么存在<br/>为什么分页<br/>block、block_size、block_table、slot_mapping<br/>每步的元数据 |
-| 三 | 最小实现 | 分配<br/>算 slot_mapping 并写入<br/>读取并计算<br/>和不分页的实现对照<br/>和真实后端差在哪 |
+| 三 | 最小实现 | 分配<br/>算 slot_mapping 并写入<br/>读取并计算<br/>和不分页的实现对照<br/>和真实后端差在哪<br/>用 Triton 写 GPU 版 |
 | 四 | 现有后端 | 统一的逻辑形状与物理布局<br/>`FLASH_ATTN`<br/>`FLASHINFER`<br/>`TRITON_ATTN`<br/>`CPU_ATTN`<br/>ROCm 的几种<br/>`FLEX_ATTENTION`<br/>MLA 类<br/>对比表<br/>FP8 与 NVFP4 KV cache |
 | 五 | 什么时候选哪种 | 选择的输入<br/>CUDA 的优先级表<br/>能力检查<br/>报错文本<br/>手动指定<br/>ROCm、CPU、XPU<br/>判断表<br/>优先级的依据 |
 | 六 | 接进 vLLM | `AttentionBackend`<br/>`AttentionMetadataBuilder`<br/>`AttentionImpl`<br/>登记<br/>`Attention` 层<br/>启动与每步的时间线<br/>CUDA Graph<br/>滑动窗口与 prefix caching |
 | 七 | 测试与验收 | 正确性测试<br/>选择测试<br/>写入 kernel 的测试<br/>确认选中了谁 |
 | 八 | 本文小结 |  |
-| 九 | 自测 | 11 道题 |
+| 九 | 自测 | 12 道题 |
 
 表：本文的章节安排
 
@@ -212,7 +212,7 @@ prefill 之后，两个请求各 decode 一步：A 的新 token 在位置 6，B 
 
 ## 三、自己实现一个带分页 KV cache 的 attention
 
-这一章用 PyTorch 在 CPU 上把第二章的例子写成代码，验证的是算得对，不是跑得快。代码分四段：
+这一章先用 PyTorch 在 CPU 上把第二章的例子写成代码（第 1 到 5 节），验证的是算得对，不是跑得快；再用 Triton 写一个 GPU 上的 decode kernel（第 6 节），在 kernel 里按 `block_table` 直接读分页的 KV cache。PyTorch 的代码分四段：
 
 1. 分配 KV cache；
 2. 算 `slot_mapping`，按它写入本步的 K、V；
@@ -416,7 +416,243 @@ decode  A、B: slot_mapping=[7, 8] seq_lens=[8, 5] 最大误差=2.98e-07
 
 表：最小实现与真实后端的差别
 
-读取 kernel 的内层循环（分块、online softmax、按 `block_table` 间接寻址）在[《Attention Kernel——FlashAttention 与 PagedAttention》](/attention-kernels-flashattention-and-pagedattention.html#三flashattention分块--online-softmax--不物化-s)里讲过，本文不重复。下一章看真实后端在布局、写入、元数据上的取舍。
+读取 kernel 的内层循环（分块、online softmax）在[《Attention Kernel——FlashAttention 与 PagedAttention》](/attention-kernels-flashattention-and-pagedattention.html#三flashattention分块--online-softmax--不物化-s)里讲过，本文不重复。表里第一行的「直接按 `block_table` 在分页显存上读」是这一类算子独有的一层，下一节用 Triton 写出来。
+
+### 6. 用 Triton 写 GPU 版：按 block_table 逐页读的 decode kernel
+
+第 3 节的 `paged_attention` 读历史时先用 `gather_history` 把一个请求的几块拷成一份连续的 K、V，再交给 `attend`。GPU 上的读取 kernel 不做这次拷贝：它在 kernel 里自己查 `block_table`，一块一块地直接读分页的显存。这一节写一个五十多行的 [Triton](# "tip: OpenAI 的 GPU kernel 语言：用 Python 语法写按块处理的 kernel，由编译器生成 PTX。NVIDIA、AMD、Intel 的 GPU 上都能编译。") kernel，只做 decode（每个请求本步 1 个 query token），只抓这一类算子在 GPU 上真正多出来的那一层：**按 `block_table` 间接寻址**。分块和 online softmax 是 FlashAttention 的通用技巧，推导见[《Attention Kernel——FlashAttention 与 PagedAttention》的「每个 tile 做什么」](/attention-kernels-flashattention-and-pagedattention.html#2-每个-tile-做什么)，本节只用它的结论。
+
+**online softmax 在这里维护的三个量**。kernel 一页一页地看分数，看不到全部分数之前没法算 softmax 的分母，所以边读边维护：
+
+- `m`：目前见过的最大分数，初值 −∞；
+- `l`：目前见过的每个分数减 `m` 再取 exp 的和，初值 0；
+- `acc`：同样的权重乘 V 的和，长度 `HEAD_DIM`，初值 0，没有除以分母。
+
+每读一页，先求新的最大值 `m_new`，旧的 `l`、`acc` 乘 `exp(m − m_new)` 换到新的基准上，再加上这一页的贡献；全部读完后输出 `acc / l`。结果和先拼成连续历史再做 softmax 相同。
+
+**一个 program 负责（请求，query head）**。grid 是 `(请求数, query head 数)`。Llama 3 8B 一个 decode batch 有 64 个请求时是 64 × 32 = 2048 个 program。program 读的是哪个 KV head、哪几块：
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：decode kernel 里一个 program（请求 r，query head h）读分页 KV cache 的过程
+flowchart TB
+    subgraph META["每步的元数据（第二章第 5 节）"]
+        direction LR
+        SL["<b>seq_lens#91;r#93;</b><br/>• 要读几个 token<br/>• 页数 = cdiv(seq_len, BLOCK_SIZE)"]
+        BT["<b>block_table#91;r, j#93;</b><br/>• 逻辑页 j 在哪个物理块"]
+    end
+    subgraph KV["KV cache 视图 key_cache、value_cache"]
+        direction LR
+        KC["<b>#91;B, N, H, D#93;，按步长寻址</b><br/>• 块 blk、页内第 n 个、KV head kvh<br/>• blk × stride_kb + n × stride_kn + kvh × stride_kh + d"]
+    end
+    subgraph PROG["program (r, h) 的寄存器"]
+        direction TB
+        Q["<b>q</b><br/>• 第 r 行、第 h 个 head，HEAD_DIM 个数<br/>• kvh = h // GROUP"]
+        L["<b>第 j 页</b><br/>• 读 BLOCK_SIZE × HEAD_DIM 个 K、V<br/>• 超出 seq_len 的位置分数设为 −∞"]
+        U["<b>online softmax</b><br/>• 更新 m、l、acc"]
+        O["<b>输出</b><br/>• acc / l，seq_len 为 0 时写 0"]
+        Q --> L --> U
+        U -- "还有下一页" --> L
+        U -- "读完" --> O
+    end
+    SL -- "循环次数" --> L
+    BT -- "物理块号 blk" --> L
+    KC -- "一页的 K、V" --> L
+```
+
+**说明**：
+
+- 地址只有两层间接：先用 `(r, j)` 查 `block_table` 得到物理块号 `blk`，再用 `blk` 和三个步长算出这一页 `BLOCK_SIZE` 个 token 的 K、V 地址。块号查一次就能读一整页（[《Attention Kernel》的「block table 间接寻址」](/attention-kernels-flashattention-and-pagedattention.html#1-block-table-间接寻址)）；
+- [GQA](#lab-gqa) 不复制 K、V：query head `h` 读第 `h // GROUP` 个 KV head，`GROUP` = query head 数 ÷ KV head 数；
+- 第二章例子里请求 A 的 `block_table` 行是 [3, 1, 0]，`seq_len` 是 7，`block_size` 是 4。program 读 2 页：第 0 页在块 3，4 个 token 都有效；第 1 页在块 1，页内第 0 到 2 个有效，第 3 个（位置 7）还没写入，分数设成 −∞。块表第 2 列的 0 不会被读到。
+
+用第 3 节的配置（2 个 KV head、head 维 8、`block_size` 4，`LBNHC` 布局）把请求 A、query head 3 的地址算出来。按第四章第 1 节的拆法，`key_cache` 的步长是 (128, 32, 16, 1)，`value_cache` 的步长相同、起点多 8 个元素（一个格子里 K 占前 8 个、V 占后 8 个）：
+
+| 页 j | `block_table[A, j]` | 页内 n | 位置 | 有效 | K 的起始下标 $$\text{blk} \times 128 + n \times 32 + 1 \times 16$$ |
+|---:|---:|---:|---:|---|---:|
+| 0 | 3 | 0 | 0 | 是 | 400 |
+| ^^ | ^^ | 1 | 1 | 是 | 432 |
+| ^^ | ^^ | 2 | 2 | 是 | 464 |
+| ^^ | ^^ | 3 | 3 | 是 | 496 |
+| 1 | 1 | 0 | 4 | 是 | 144 |
+| ^^ | ^^ | 1 | 5 | 是 | 176 |
+| ^^ | ^^ | 2 | 6 | 是 | 208 |
+| ^^ | ^^ | 3 | 7 | 否，掩掉 | 240 |
+
+表：请求 A（seq_len 7）、query head 3（读 KV head 1）在 LBNHC 布局下读到的 K 地址
+
+**说明**：
+
+- query head 3 在 `GROUP` = 2 时读 KV head $$3 \div 2 = 1$$（整除），所以每个地址多 $$1 \times 16$$；
+- 同一页的 4 个 token 相差 32 个元素（`stride_kn`，即 H × C = 2 × 16），两页之间按块号跳：块 3 从 384 开始，块 1 从 128 开始；
+- 换成 `LBHNC` 布局，三个步长变成 (128, 16, 64, 1)，kernel 代码不用改，只是传进来的步长不同。
+
+完整代码：
+
+```python title="triton_paged_decode.py：分页 decode kernel 与启动函数"
+import torch
+import triton
+import triton.language as tl
+
+
+@triton.jit
+def paged_decode_kernel(q_ptr, k_ptr, v_ptr, bt_ptr, seq_lens_ptr, o_ptr, scale,
+                        stride_qt, stride_qh, stride_kb, stride_kn, stride_kh,
+                        stride_vb, stride_vn, stride_vh, stride_bt, stride_ot, stride_oh,
+                        GROUP: tl.constexpr, BLOCK_SIZE: tl.constexpr, HEAD_DIM: tl.constexpr):
+    # !ref pd-pid +1
+    req = tl.program_id(0)                       # 第几个请求，也是 q 的第几行
+    qh = tl.program_id(1)                        # 第几个 query head
+    # !ref pd-gqa
+    kvh = qh // GROUP                            # GQA：GROUP 个 query head 共用一个 KV head
+    seq_len = tl.load(seq_lens_ptr + req)
+    offs_n = tl.arange(0, BLOCK_SIZE)            # 页内第几个 token
+    offs_d = tl.arange(0, HEAD_DIM)
+    q = tl.load(q_ptr + req * stride_qt + qh * stride_qh + offs_d).to(tl.float32)
+    # !ref pd-init +2
+    m = tl.full((1,), float("-inf"), tl.float32)  # 目前见过的最大分数
+    l = tl.zeros((1,), tl.float32)                # sum(exp(分数 - m))
+    acc = tl.zeros((HEAD_DIM,), tl.float32)       # sum(exp(分数 - m) * v)，未归一化
+    # !ref pd-loop
+    for j in range(0, tl.cdiv(seq_len, BLOCK_SIZE)):            # 第 j 页
+        # !ref pd-bt
+        blk = tl.load(bt_ptr + req * stride_bt + j).to(tl.int64)  # 逻辑页 j -> 物理块号
+        # !ref pd-valid
+        valid = j * BLOCK_SIZE + offs_n < seq_len               # 最后一页可能不满
+        # !ref pd-kv +5
+        k = tl.load(k_ptr + blk * stride_kb + offs_n[:, None] * stride_kn
+                    + kvh * stride_kh + offs_d[None, :],
+                    mask=valid[:, None], other=0.0).to(tl.float32)  # [BLOCK_SIZE, HEAD_DIM]
+        v = tl.load(v_ptr + blk * stride_vb + offs_n[:, None] * stride_vn
+                    + kvh * stride_vh + offs_d[None, :],
+                    mask=valid[:, None], other=0.0).to(tl.float32)
+        # !ref pd-score +1
+        s = tl.sum(k * q[None, :], axis=1) * scale                # [BLOCK_SIZE] 个分数
+        s = tl.where(valid, s, float("-inf"))
+        # !ref pd-online +5
+        m_new = tl.maximum(m, tl.max(s, axis=0))
+        alpha = tl.exp(m - m_new)                                 # 旧的 l、acc 要缩小的倍数
+        p = tl.exp(s - m_new)
+        l = l * alpha + tl.sum(p, axis=0)
+        acc = acc * alpha + tl.sum(p[:, None] * v, axis=0)
+        m = m_new
+    # !ref pd-out
+    out = acc / tl.where(l > 0, l, 1.0)          # seq_len = 0 时 acc 是 0，输出 0
+    tl.store(o_ptr + req * stride_ot + qh * stride_oh + offs_d, out.to(o_ptr.dtype.element_ty))
+
+
+def paged_decode_triton(query, key_cache, value_cache, block_table, seq_lens, scale):
+    """query: [R, Hq, D]（每个请求 1 行）；key_cache、value_cache: [B, N, Hkv, D] 的视图；
+    block_table: [R, 每请求最多页数] int32；seq_lens: [R] int32。"""
+    R, Hq, D = query.shape
+    _, N, Hkv, _ = key_cache.shape
+    # !ref pd-assert +1
+    assert Hq % Hkv == 0 and key_cache.stride(3) == 1 and value_cache.stride(3) == 1
+    assert query.stride(2) == 1 and D == triton.next_power_of_2(D) and N == triton.next_power_of_2(N)
+    out = torch.empty_like(query)
+    # !ref pd-grid +6
+    paged_decode_kernel[(R, Hq)](
+        query, key_cache, value_cache, block_table, seq_lens, out, scale,
+        query.stride(0), query.stride(1),
+        key_cache.stride(0), key_cache.stride(1), key_cache.stride(2),
+        value_cache.stride(0), value_cache.stride(1), value_cache.stride(2),
+        block_table.stride(0), out.stride(0), out.stride(1),
+        GROUP=Hq // Hkv, BLOCK_SIZE=N, HEAD_DIM=D)
+    return out
+```
+
+**说明**：
+
+- **program 与 grid**：[两个下标](#pd-pid)是请求号和 query head 号，[grid](#pd-grid) 是 `(R, Hq)`；[`kvh`](#pd-gqa) 由 query head 号整除 `GROUP` 得到，对应 CPU 参考里 [`repeat_interleave`](#lab-gqa) 的效果，但没有复制任何数据；
+- **页的循环**：[循环次数](#pd-loop)是 `cdiv(seq_len, BLOCK_SIZE)`，由每个请求自己的 `seq_len` 决定，不同 program 循环次数不同；
+- **查块表**：[`blk`](#pd-bt) 对应 CPU 参考里 [`cache[block_ids[:num_used]]`](#lab-pages) 的下标。转成 int64 再乘步长：Llama 3 8B 上 `stride_kb` 是 131072 个元素（第四章第 2 节），块号到 16384 时乘积就是 $$2^{31}$$，超出 int32；
+- **指针与步长**：[读 K、V](#pd-kv) 的地址是 `blk × stride_kb + n × stride_kn + kvh × stride_kh + d`，三个步长都由[启动函数](#pd-grid)从视图的 `stride()` 读出，所以 `LBNHC`、`LBHNC` 两种布局、K 和 V 拼在一个格子里还是分开存，kernel 都能读。最后一维必须连续，这是[断言](#pd-assert)里检查的；
+- **掩码管什么**：[`valid`](#pd-valid) 盖住最后一页里位置不小于 `seq_len` 的 token，对应 CPU 参考里 `gather_history` 末尾的 `[:seq_len]`。被盖住的行读成 0，分数设成 −∞，`exp` 之后权重是 0；那些槽位里可能是别的请求留下的旧数据，不能读进来；
+- **算分数与 online softmax**：[分数](#pd-score)是 `q` 和这一页每个 K 的点积乘 `scale`。decode 只有 1 行 query，用逐元素乘加 `tl.sum` 就够了，不需要 `tl.dot`；[更新](#pd-online)这五行就是上面的递推；三个量的[初值](#pd-init)是 −∞、0、0。第一页里总有一个有效的 token，`m_new` 一定是有限数，`exp(m − m_new)` 是 0 而不是 NaN；
+- **`seq_len` 为 0 的请求**：CUDA Graph 补齐出来的请求 `seq_lens` 是 0（第六章[「CUDA Graph 对后端的约束」](#8-cuda-graph-对后端的约束)）。这时循环一次都不跑，`l` 是 0、`acc` 是 0，[输出](#pd-out)前把分母换成 1，写出的是 0，不是 0 ÷ 0 的 NaN；
+- **累加精度**：K、V、q 读进来就转成 fp32，`m`、`l`、`acc` 都是 fp32，最后转回输出的类型。
+
+对拍时把整块 KV cache 填满随机数：没用到的槽位、块 0 里也有值，掩码或步长错了结果就会错。两组配置分别用 `LBNHC` 和 `LBHNC`，都按第四章第 1 节的 `transpose(1, 2).split(D, dim=-1)` 拆出视图：
+
+```python title="triton_paged_decode.py：和 paged_attention.py 对拍"
+import math
+
+from paged_attention import paged_attention
+
+DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
+
+
+def check(name, layout, seq_lens, num_q_heads, num_kv_heads, head_dim, block_size,
+          num_blocks, seed):
+    g = torch.Generator().manual_seed(seed)
+    R, D = len(seq_lens), head_dim
+    # 块表：0 号块留作空块；每个请求按需要的页数分到互不相同的物理块，顺序是乱的
+    pages = [math.ceil(s / block_size) for s in seq_lens]
+    perm = (torch.randperm(num_blocks - 1, generator=g) + 1).tolist()
+    block_table = torch.zeros(R, max(pages), dtype=torch.int32)
+    for r, n in enumerate(pages):
+        block_table[r, :n] = torch.tensor(perm[:n], dtype=torch.int32)
+        perm = perm[n:]
+    # 整块 KV cache 都填随机数：没用到的槽位也有值，掩码错了结果就会错
+    if layout == "LBNHC":   # 物理顺序 B、N、H、C
+        phys = torch.randn(num_blocks, block_size, num_kv_heads, 2 * D, generator=g)
+    else:                   # LBHNC：物理顺序 B、H、N、C
+        phys = torch.randn(num_blocks, num_kv_heads, block_size, 2 * D, generator=g)
+    query = torch.randn(R, num_q_heads, D, generator=g)
+    lens = torch.tensor(seq_lens, dtype=torch.int32)
+    scale = 1 / math.sqrt(D)
+
+    def split_kv(buf):
+        kv = buf.permute(0, 2, 1, 3) if layout == "LBNHC" else buf   # 逻辑形状 [B, H, N, C]
+        return kv.transpose(1, 2).split(D, dim=-1)                   # 各 [B, N, H, D]，不连续
+
+    key_cache, value_cache = split_kv(phys)
+    # !ref pd-ref +1
+    ref = paged_attention(query, key_cache, value_cache, block_table.long(),
+                          torch.arange(R + 1), lens.long(), scale)   # 每个请求 1 行 query
+    # 先把整块缓冲区搬到设备上再拆，kernel 看到的才是真实的步长
+    # !ref pd-dev
+    key_dev, value_dev = split_kv(phys.to(DEVICE))
+    out = paged_decode_triton(query.to(DEVICE), key_dev, value_dev,
+                              block_table.to(DEVICE), lens.to(DEVICE), scale).cpu()
+    err = (out - ref).abs().max().item()
+    ok = torch.allclose(out, ref, rtol=1e-4, atol=1e-5)
+    pad_zero = all(out[r].abs().max().item() == 0 for r in range(R) if seq_lens[r] == 0)
+    ...                                       # 打印布局、步长、块表第 0 行、误差、ok、pad_zero
+
+
+print(f"device = {DEVICE}")
+check("GQA 每组 2 个", "LBNHC", [7, 4, 9, 13, 0], num_q_heads=4, num_kv_heads=2,
+      head_dim=8, block_size=4, num_blocks=16, seed=0)
+check("GQA 每组 4 个", "LBHNC", [1, 8, 17, 0, 30], num_q_heads=8, num_kv_heads=2,
+      head_dim=16, block_size=8, num_blocks=12, seed=1)
+```
+
+没有 NVIDIA 显卡时用 Triton 的解释器跑：`TRITON_INTERPRET=1 python triton_paged_decode.py`。解释器在 CPU 上逐个 program 执行，所以尺寸取得很小。
+
+<!-- TODO-OUTPUT: operator-development/attention-backend/triton_paged_decode.py TRITON_INTERPRET=1 的完整输出 -->
+
+**说明**：
+
+- [参考](#pd-ref)是第 3 节的 `paged_attention`：`query_start_loc` 取 `[0, 1, …, R]`，每个请求 1 行；它先 gather 再算，和 kernel 走的是两条路；
+- 覆盖的边界：`seq_lens` 里 7、9、13、17、30 都不是块长的整数倍，4、8 正好整块，1 只有一个 token；两组各有一个 `seq_len` = 0 的补齐请求，另外检查它的输出全为 0；GQA 每组 2 个和 4 个各一次；
+- 两组布局下 `key_cache` 的步长分别是 (128, 32, 16, 1) 和 (512, 32, 256, 1)，都不连续。[先搬整块缓冲区再拆视图](#pd-dev)：直接对拆好的视图调 `.to("cuda")` 会得到一份连续的拷贝，kernel 就测不到真实的步长了。
+
+**和 vLLM 的 Triton 读取 kernel 还差什么**。`TRITON_ATTN` 的读取 kernel 是 `kernel_unified_attention`（第四章第 4 节），它在分页寻址之外还做了这些：
+
+| 方面 | 本节的 kernel | `kernel_unified_attention` | 位置（`vllm/v1/attention/ops/triton_unified_attention.py`） |
+|---|---|---|---|
+| program 的分工 | 一个（请求，query head），同一个 KV head 的 K、V 被 `GROUP` 个 program 各读一遍 | 一个（若干 query token，KV head）：同一组的全部 query head 排成 `BLOCK_M` 行，一页 K、V 读一次给整组用 | `443–444`、`479–482` |
+| 算分数 | 逐元素乘再 `tl.sum` | `tl.dot(Q, K)`，`BLOCK_M` 行一起算，用得上 Tensor Core | `687–689`、`729`、`739` |
+| 块长与循环步长 | 一次读一整页，`BLOCK_SIZE` 要是 2 的幂 | 每次读 `TILE_SIZE` 个 token，每个 token 各查一次块表，循环步长和块长分开 | `571–573` |
+| 一个请求很长、batch 很小时 | 一个 program 从头读到尾 | 请求数低于 `seq_threshold_3D` 时把一个请求的 KV 切成几段并行算（3D grid），再由 `reduce_segments` 合并 | `445`、`460–465`、`840`；判断在 `1282–1298` |
+| prefill 与混合 batch | 只做 decode | 同一个 kernel 处理每个请求多个 query token，带因果掩码 | `443`、`479` |
+| 量化的 KV cache | 只支持 fp16 / bf16 / fp32 | FP8 KV cache 的 scale、按 token 按 head 的 scale | `645–654`、`687` |
+| 其他特性 | 无 | 滑动窗口、softcap、sink、ALiBi | 参数在 `316`、`333–334`；分支在 `691`、`711` |
+
+表：本节的最小 kernel 与 vLLM v0.35.0 的 kernel_unified_attention 的差别
+
+第一行是 GQA 在 kernel 层真正省下的东西：同一个 KV head 的 K、V 只从显存读一次（[《Attention Kernel》的「GQA 在 kernel 层的含义」](/attention-kernels-flashattention-and-pagedattention.html#3-gqa-在-kernel-层的含义)）。decode 时读 K、V 是主要开销（[《Attention Kernel》的「decode：Q 只有一行，每 token 读全部 KV」](/attention-kernels-flashattention-and-pagedattention.html#2-decodeq-只有一行每-token-读全部-kv)），本节的分工在 Llama 3 8B 上让每个 KV head 的 K、V 被 4 个 program 各读一遍。下一章看真实后端在布局、写入、元数据上的其他取舍。
 
 ## 四、现有后端各是怎么做的
 
@@ -773,9 +1009,9 @@ class FlashInferMetadata:
 
 **形状与布局**：K、V 拼在最后一维，不声明布局，和 `FLASH_ATTN` 相同。区别在量化：`--kv-cache-dtype` 是 `int8_per_token_head`、`fp8_per_token_head`、`int4_per_token_head` 时，每个（token，head）有自己的 scale，`customize_spec` 把 C 加大，在 K、V 的数据后面各留一个 fp32 的位置放它。
 
-**写入**：`triton_reshape_and_cache_flash`（`vllm/v1/attention/ops/triton_reshape_and_cache_flash.py`），和 CUDA 版做同一件事，用 [Triton](# "tip: OpenAI 的 GPU kernel 语言：用 Python 语法写按块处理的 kernel，由编译器生成 PTX。NVIDIA、AMD、Intel 的 GPU 上都能编译。") 写成。
+**写入**：`triton_reshape_and_cache_flash`（`vllm/v1/attention/ops/triton_reshape_and_cache_flash.py`），和 CUDA 版做同一件事，用 Triton 写成。
 
-**读取**：`unified_attention`（`vllm/v1/attention/ops/triton_unified_attention.py`），调用形式和 `flash_attn_varlen_func` 几乎一样：`k`、`v` 是整个 KV cache 的视图，另给 `cu_seqlens_q`、`seqused_k`、`block_table`。prefill 和 decode 同一个 kernel。它的结构见[《Attention Kernel——FlashAttention 与 PagedAttention》](/attention-kernels-flashattention-and-pagedattention.html#八triton-版-flashattention-与-cuda-版的结构对照)。
+**读取**：`unified_attention`（`vllm/v1/attention/ops/triton_unified_attention.py`），调用形式和 `flash_attn_varlen_func` 几乎一样：`k`、`v` 是整个 KV cache 的视图，另给 `cu_seqlens_q`、`seqused_k`、`block_table`。prefill 和 decode 同一个 kernel。它和第三章第 6 节的最小 kernel 差在哪，见那一节末尾的表。它的结构见[《Attention Kernel——FlashAttention 与 PagedAttention》](/attention-kernels-flashattention-and-pagedattention.html#八triton-版-flashattention-与-cuda-版的结构对照)。
 
 **元数据**：公共字段之外多几个预分配的工作区（`softmax_segm_output`、`softmax_segm_max`、`softmax_segm_expsum`）和一个阈值 `seq_threshold_3D`：batch 里的请求数低于这个阈值时，kernel 把一个请求的 KV 切成几段并行算，各段的中间结果先写进这几个工作区，再合并。
 
@@ -888,7 +1124,7 @@ def customize_spec(cls, spec: AttentionSpec) -> AttentionSpec:
 - 「哪个请求的 query 能看哪些 slot」由 `BlockMask` 表达。builder 每步用 `block_table` 建一张「slot 号 → 属于哪个请求、是它的第几个 token」的反查表，再据此构造掩码：一个 query 只看自己请求的、位置不超过自己的那些 slot；
 - 好处是不用写 kernel：`flex_attention` 由 `torch.compile` 生成代码。代价是每步要重建掩码，而且 `flex_attention` 没有「写到指定输出」的形式，结果要再拷一次到 `output`。
 
-**特性**：激活可以是 `float32`；KV cache 只支持 `auto`、`float16`、`bfloat16`；不限 head 维数。它在 CUDA 的优先级表里排在 `TRITON_ATTN` 后面。
+**特性**：激活可以是 `float32`；KV cache 只支持 `auto`、`float16`、`bfloat16`；不限 head 维数。它在 CUDA 的优先级表里排在 `TRITON_ATTN` 后面，能从实现推出的原因见第五章[「优先级为什么这么排」](#8-优先级为什么这么排)。
 
 ### 8. MLA 类后端：每个 token 只存一个潜向量
 
@@ -1367,22 +1603,22 @@ if selected_backend is not None:
 
 ### 8. 优先级为什么这么排
 
-第 2 节的表给出了顺序，没有给出理由。下表的原因只取源码注释、代码里的条件和 v0.35.0 文档里写明的，找不到的写「源码没有说明」。
+第 2 节的表给出了顺序，没有给出理由。下表的原因取自源码注释、代码里的条件和 v0.35.0 文档；注释没写、但能从后端的实现推出的，标明是推断；两样都没有的，照实写「没有注释」。
 
 | 现象 | 原因 | 出处 |
 |---|---|---|
-| 9.x（H100）上 `FLASH_ATTN` 排在 `FLASHINFER` 前面 | 源码没有说明。这个分支没有注释；`docs/design/attention_backends.md` 的优先级表由脚本从代码生成，也不写理由 | `vllm/platforms/cuda.py` 的 `_get_backend_priorities` |
+| 9.x（H100）上 `FLASH_ATTN` 排在 `FLASHINFER` 前面 | 非 MLA 分支只有一段注释（`cuda.py:155–157`），讲的是 10.x 上为什么默认 FlashInfer、非因果时为什么换回 FlashAttention；9.x 走的 `else` 分支（`cuda.py:167–179`）没有注释。`docs/design/attention_backends.md` 的优先级表由脚本从代码生成，也不写理由。两个后端在 9.x 上都合格，仓库里没有比较它们的基准 | `vllm/platforms/cuda.py` 的 `_get_backend_priorities` |
 | 9.x 上用了多模态前缀时 `TRITON_FLASH_ATTN` 排第一 | 文档：这个组合后端在当前 query 需要对图像做双向注意力时用 Triton，其余的因果 prefill 和 decode 用 FlashAttention，两者共用 KV cache | `docs/design/attention_backends.md` 的「Triton/FlashAttention Composite」 |
-| 10.x（Blackwell）上因果 attention 默认 `FLASHINFER` | 注释：10.x 上默认用 FlashInfer 做 TRTLLM 的因果 attention；它的非因果路径（cutlass 实现，dflash 用）有已知问题，所以非因果时 `FLASH_ATTN` 排在前面。TRTLLM 的 kernel 为什么更好，源码没有说明 | `cuda.py` 非 MLA 分支的注释 |
-| `TRITON_ATTN` 排在 FlashAttention、FlashInfer 后面 | 排序本身源码没有说明。代码条件上它是兜底：`supports_compute_capability` 无条件为真，数据类型和 KV cache 类型支持得最全 | `v1/attention/backends/triton_attn.py` |
+| 10.x（Blackwell）上因果 attention 默认 `FLASHINFER` | 注释：10.x 上默认用 FlashInfer 做 TRTLLM 的因果 attention；它的非因果路径（cutlass 实现，dflash 用）有已知问题，所以非因果时 `FLASH_ATTN` 排在前面。TRTLLM 的 kernel 为什么更好，注释没有讲 | `cuda.py` 非 MLA 分支的注释 |
+| `TRITON_ATTN` 排在 FlashAttention、FlashInfer 后面 | 排序本身没有注释。代码条件上它是兜底：`supports_compute_capability` 无条件为真，数据类型和 KV cache 类型支持得最全 | `v1/attention/backends/triton_attn.py` |
 | T4（7.5）上落到 `TRITON_ATTN` | 代码条件：`FLASH_ATTN` 要算力 8.0 起；`FLASHINFER` 本身支持 7.5，但注释写明它在 Turing 上坏了（FlashInfer 的 issue 3620，修复是 PR 3621），暂时把下限提到 8.0，修复合入后再改回 7.5 | `flash_attn.py`、`flashinfer.py` 的 `supports_compute_capability` |
-| `FLEX_ATTENTION` 排在 `TRITON_ATTN` 后面 | 源码没有说明 | |
+| `FLEX_ATTENTION` 排在 `TRITON_ATTN` 后面 | 没有注释。从实现可以推出它适合排在 `TRITON_ATTN` 之后（推断）：<br/>每步的 `build` 要建「物理块 → 逻辑块」的反查表并构造 `BlockMask`，层的滑动窗口或多模态前缀和上一层不同时 `forward` 里还要重建；<br/>`flex_attention` 没有写到指定输出的形式，结果要再 `copy_` 一次到 `output`（注释 `Flex doesn't have an out variant today`）；<br/>KV cache 只支持 16 bit，`TRITON_ATTN` 还支持 FP8 和按 token 的 int4、int8 | `flex_attention.py:1077`、`1139–1146`、`1303–1337`、`1404–1405`；两个后端的 `supported_kv_cache_dtypes`（`flex_attention.py:97–101`、`triton_attn.py:326–334`） |
 | `TURBOQUANT` 排在最后 | 代码条件：它只接四种 `turboquant_*` KV cache 类型，别的类型下 `supports_kv_cache_dtype` 不过；只有用这几种类型时前面的才都不合格、轮到它 | `turboquant_attn.py` |
-| 10.x 上 MLA：`FLASHINFER_MLA` 第一，`TOKENSPEED_MLA` 第二 | `TOKENSPEED_MLA` 一行的注释：它只接 R1 的维度加 FP8 KV cache，其余配置由 `supports_combination` 拒绝；batch 大于约 8 时比 `FLASHINFER_MLA` 快，不大于 2 时变慢，所以排在后面。`FLASHINFER_MLA` 为什么排第一，源码没有说明 | `cuda.py` MLA 分支的注释 |
+| 10.x 上 MLA：`FLASHINFER_MLA` 第一，`TOKENSPEED_MLA` 第二 | `TOKENSPEED_MLA` 一行的注释：它只接 R1 的维度加 FP8 KV cache，其余配置由 `supports_combination` 拒绝；batch 大于约 8 时比 `FLASHINFER_MLA` 快，不大于 2 时变慢，所以排在后面。`FLASHINFER_MLA` 为什么排第一，注释没有讲 | `cuda.py` MLA 分支的注释 |
 | 10.x 上稀疏 MLA 的顺序 | 注释给出 benchmark 的出处：vLLM 的 issue 35807。FP8 KV cache 时 FlashInfer 优先；bf16 KV cache 时 query head 不多于 16 的优先 FA4，否则优先 FlashMLA（FlashMLA 对少 head 要补齐） | `cuda.py` MLA 分支的注释；`attention_backends.md` 的脚注 |
 | 12.x 上 dense MLA 只有 `TRITON_MLA` | 代码条件：别的 dense MLA 后端的 `supports_compute_capability` 都不含 12：`FLASHMLA` 是 9、10，`FLASH_ATTN_MLA` 是 9，`FLASHINFER_MLA`、`CUTLASS_MLA`、`TOKENSPEED_MLA` 是 10 | 各 MLA 后端文件 |
-| 9.x 及其他算力上 MLA：`FLASH_ATTN_MLA` 在 `FLASHMLA` 前 | 源码没有说明。这张表里的 `FLASHINFER_MLA` 只认 10，在这些算力上不会合格；A100（8.0）上前两个也不合格（分别只认 9 和 9、10），落到 `TRITON_MLA` | `cuda.py` 与各 MLA 后端文件 |
-| ROCm 的 gfx1201、gfx1100 上 `TRITON_ATTN` 和 `ROCM_ATTN` 对调 | 为什么对调源码没有说明。注释只解释了例外：KV cache 是 `fp8_e5m2` 时不对调，因为 `Attention` 层对接受 FP8 query 的后端拒绝 `fp8_e5m2`，gfx1201 上的 `TRITON_ATTN` 正是这样 | `vllm/platforms/rocm.py` |
+| 9.x 及其他算力上 MLA：`FLASH_ATTN_MLA` 在 `FLASHMLA` 前 | 没有注释。这张表里的 `FLASHINFER_MLA` 只认 10，在这些算力上不会合格；A100（8.0）上前两个也不合格（分别只认 9 和 9、10），落到 `TRITON_MLA` | `cuda.py` 与各 MLA 后端文件 |
+| ROCm 的 gfx1201、gfx1100 上 `TRITON_ATTN` 和 `ROCM_ATTN` 对调 | 对调本身的理由注释没有写，只解释了例外：KV cache 是 `fp8_e5m2` 时不对调，因为 `Attention` 层对接受 FP8 query 的后端拒绝 `fp8_e5m2`，gfx1201 上的 `TRITON_ATTN` 正是这样 | `vllm/platforms/rocm.py` |
 | ROCm 上开了 KV 传输时不放 `ROCM_ATTN` | 注释：它的原生 K、V 视图不对称，KV connector 的传输语义还没验证过 | `rocm.py` |
 | ROCm 上 encoder-decoder 模型去掉 `ROCM_ATTN` | 注释：它还在用 K、V 在最外一维的旧布局，和 encoder 后端的布局不兼容，而 encoder 和 decoder 的布局必须一致 | `rocm.py` |
 
@@ -1390,7 +1626,7 @@ if selected_backend is not None:
 
 **说明**：
 
-- 能找到原因的大多是「为什么某个后端在某代硬件上不合格」，即代码条件；「两个都合格时为什么这个在前」写明理由的只有 Blackwell 的因果 attention、`TOKENSPEED_MLA` 和稀疏 MLA 三处。部署者要比较 `FLASH_ATTN` 和 `FLASHINFER` 在 H100 上谁快，只能自己测；
+- 能找到原因的大多是「为什么某个后端在某代硬件上不合格」，即代码条件；「两个都合格时为什么这个在前」写明理由的只有 Blackwell 的因果 attention、`TOKENSPEED_MLA` 和稀疏 MLA 三处，`FLEX_ATTENTION` 排在 `TRITON_ATTN` 后能从实现推出。部署者要比较 `FLASH_ATTN` 和 `FLASHINFER` 在 H100 上谁快，只能自己测；
 - `AttentionBackendEnum` 里有一个 `TORCH_SDPA`，值是空串，注释写明只给 ViT 用；它不在任何平台的优先级表里。
 
 ## 六、接进 vLLM：一个后端的三个类
@@ -1911,12 +2147,13 @@ CUDA 上选中后端的那条日志是 debug 级，默认看不到。要确认�
 - **算什么**：一步 attention 是本步的 q 对这个请求全部历史的 K、V 做「点积、缩放、softmax、加权求和」。历史的 K、V 不随后来的 token 变，所以存进 KV cache；请求长度不定，所以 KV cache 分页。
 - **四样东西**：一块形状约定好的显存、按 `slot_mapping` 写的函数、按 `block_table` 读并计算的 kernel、每步的元数据。它们两两之间有约定，所以绑成一个后端，要换一起换。
 - **v0.35.0 的约定**：每层的 KV cache 是一块共享缓冲区上的视图，逻辑形状固定为 `[B, H, N, C]`，物理布局是六种之一，全模型统一。后端通过 `customize_spec`、`supported_kv_cache_layouts`、`get_supported_kernel_block_sizes` 提要求。
+- **GPU 上的读取 kernel**：不先把历史拷成连续的一份，而是在 kernel 里查 `block_table` 得到物理块号、按三个步长算地址，一页一页地读 K、V，用 online softmax 累加；GQA 靠 `h // GROUP` 选 KV head，不复制数据；最后一页用掩码盖住超出 `seq_len` 的位置，`seq_len` 为 0 的补齐请求输出 0。第三章的 Triton kernel 一个 program 负责（请求，query head），vLLM 的 `kernel_unified_attention` 一个 program 负责一整组 query head，同一页 K、V 只读一次。
 - **现有后端的差别**：`FLASH_ATTN`、`TRITON_ATTN`、`FLEX_ATTENTION` 把 K、V 拼在最后一维；`CPU_ATTN` 每个 head 里 K、V 各一段；`ROCM_ATTN` 把 K、V 拆成两个平面；MLA 只存一个潜向量。读取上，`FLASH_ATTN` 和 `TRITON_ATTN` 一个 kernel 管 prefill 和 decode，`FLASHINFER`、`ROCM_ATTN`、MLA 分两条路。元数据上，FlashInfer 要压缩行格式的块号表并提前 `plan`，FlexAttention 要掩码。
 - **怎么选**：层构造时，平台给优先级表，每个后端的 `validate_configuration` 说行不行，全部检查后取最靠前的。H100 上默认 `FLASH_ATTN`，B200 上默认 `FLASHINFER`。一个都不合格，或者指定的不合格，都是 `ValueError`，没有兜底。
 - **接进引擎**：`AttentionBackend`（声明）、`AttentionMetadataBuilder`（每步一次 `build`）、`AttentionImpl`（每层每步一次 `do_kv_cache_update` 和 `forward`）。`Attention` 层用两个自定义算子和一个假依赖保证先写后读。
 - **CUDA Graph**：每步变化的张量只能原地改写；补齐的行不能影响结果；看数据才能定的事放进 `build`。后端用 `_cudagraph_support` 声明能到哪一级，全模型取最低的。
 - **FP8 与 NVFP4 KV cache**：按张量的 `k_scale`、`v_scale` 是静态的，来自 checkpoint，没有就取 1.0（数值小的层误差会大很多）；按 KV head 的只有 `FLASH_ATTN` 支持，按 token 按 head 的只有 `TRITON_ATTN`，后者是写入时现算的。读取有两种做法：读入时乘 scale 反量化（`TRITON_MLA`，Q 不是 FP8 时的 `TRITON_ATTN`），或者 Q 也量化成 FP8、把 scale 并进分数和输出（`FLASH_ATTN`、CUDA 上的 `TRITON_ATTN`、`FLASHMLA`、`FLASHINFER_MLA`，以及 Q 是 FP8 时的 `FLASHINFER`）。NVFP4 KV cache 只有 `FLASHINFER` 支持。
-- **优先级的依据**：能在源码里找到的原因大多是「某个后端在某代硬件上不合格」：T4 上 `FLASH_ATTN` 要 8.0 起、`FLASHINFER` 因为一个已知问题把下限提到 8.0，于是落到 `TRITON_ATTN`；12.x 上 dense MLA 只有 `TRITON_MLA` 合格。H100 上 `FLASH_ATTN` 为什么排在 `FLASHINFER` 前，源码没有说明。
+- **优先级的依据**：能在源码里找到的原因大多是「某个后端在某代硬件上不合格」：T4 上 `FLASH_ATTN` 要 8.0 起、`FLASHINFER` 因为一个已知问题把下限提到 8.0，于是落到 `TRITON_ATTN`；12.x 上 dense MLA 只有 `TRITON_MLA` 合格。H100 上两者都合格时的先后没有注释，见[第五章第 8 节](#8-优先级为什么这么排)。
 - **滑动窗口与 prefix caching**：滑动窗口层和全注意力层分在不同的 KV cache 组，每组一张块表、一份 `slot_mapping`，`query_start_loc` 和 `seq_lens` 共用；窗口外的块在块表里换成 0 号块，kernel 必须按窗口算。prefix caching 按整块命中、最后一个 token 一定重算；命中的 token 不进本步的 query，attention 看到的是「已有 context、再来几个 token」，块表前几列和别的请求共用。
 
 **落地顺序**（自己写一个后端时）：
@@ -1929,7 +2166,7 @@ CUDA 上选中后端的那条日志是 debug 级，默认看不到。要确认�
 6. 再处理 CUDA Graph：把 `forward` 里的分配和分支挪进 `build`，逐级提高声明的级别；
 7. 最后才考虑进优先级表、加量化、加融合。
 
-**配套代码**：`ai-learning-labs` 仓库的 `operator-development/attention-backend/` 下有四个脚本，`paged_attention.py`（第二、三章）、`kv_layouts.py`（第四章第 1 节）、`fp8_kv_cache.py`（第四章第 10 节）和 `prefix_and_window.py`（第六章第 9 节），只依赖 PyTorch，CPU 上即可运行。本文涉及的真实后端里，`CPU_ATTN` 可以在没有 GPU 的机器上跑；`FLASH_ATTN`、`FLASHINFER`、各 MLA 后端需要 NVIDIA 显卡，`ROCM_ATTN` 需要 AMD 显卡。
+**配套代码**：`ai-learning-labs` 仓库的 `operator-development/attention-backend/` 下有五个脚本，`paged_attention.py`（第二、三章）、`kv_layouts.py`（第四章第 1 节）、`fp8_kv_cache.py`（第四章第 10 节）和 `prefix_and_window.py`（第六章第 9 节）只依赖 PyTorch，CPU 上即可运行；`triton_paged_decode.py`（第三章第 6 节）要装 Triton 3.8 以上，有 NVIDIA 显卡时直接运行，没有时用 `TRITON_INTERPRET=1` 在 CPU 上解释执行。本文涉及的真实后端里，`CPU_ATTN` 可以在没有 GPU 的机器上跑；`FLASH_ATTN`、`FLASHINFER`、各 MLA 后端需要 NVIDIA 显卡，`ROCM_ATTN` 需要 AMD 显卡。
 
 ## 九、自测
 
@@ -1998,6 +2235,12 @@ CUDA 上选中后端的那条日志是 debug 级，默认看不到。要确认�
     <details markdown="1"><summary>答案</summary>
     命中两整块、32 个 token，本步只算 8 个：`query_start_loc` 是 [0, 8]，`seq_lens` 是 [40]，`slot_mapping` 长度 8。prompt 正好 32 个 token 时，命中上限是 32 − 1 = 31，按块对齐只能命中 1 块、16 个 token，后 16 个（包括最后一个）重算。
     </details>
+
+12. 第三章第 6 节的 decode kernel 里，请求的 `seq_len` 是 9、`block_size` 是 4。这个 program 循环几次？最后一次的 `valid` 是什么？如果把 `out = acc / tl.where(l > 0, l, 1.0)` 改成 `out = acc / l`，`seq_len` 为 0 的补齐请求会输出什么？
+
+   <details markdown="1"><summary>答案</summary>
+   循环 $$\lceil 9 / 4 \rceil = 3$$ 次；最后一次是第 2 页，位置 8 到 11，`valid` 是 [是, 否, 否, 否]，只有位置 8 有效。改成 `acc / l` 后，`seq_len` 为 0 时循环一次不跑，`acc`、`l` 都是 0，输出 0 ÷ 0 = NaN。
+   </details>
 
 [^q0]: 因为 attention 的 kernel 读的是一块跨步存在、由别的调用写好的显存，它对这块显存有四方面的假设，换 kernel 时这些假设都会变。一，形状与布局：K、V 是拼在一个格子里（`FLASH_ATTN`）、每个 head 内各一段（`CPU_ATTN`）、各一个平面（`ROCM_ATTN`），还是只有一个潜向量（MLA）；块内先排 token 还是先排 head；一块能放几个 token。二，写入函数：必须按读取 kernel 认的排法写。三，每步的元数据：FlashAttention 要调度表，FlashInfer 要压缩行格式的块号表和提前 `plan` 好的 wrapper，FlexAttention 要掩码。四，对 CUDA Graph 的支持程度。KV cache 启动时按选中后端的要求分配一次，运行中不能改，所以后端在层构造时选定，整个进程不换。详见[第三章第 5 节](#三自己实现一个带分页-kv-cache-的-attention)和[第四章第 9 节](#四现有后端各是怎么做的)。
 
