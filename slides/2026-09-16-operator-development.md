@@ -135,7 +135,7 @@ Table: 本系列主线：先讲实现路线，再按算子绑的东西由少到�
 | 交付 | `.so` 和 wheel |
 
 <aside class="notes" markdown="1">
-原文 /operator-from-requirement-to-delivery.html。RMSNorm、激活、RoPE 什么都不绑，「用哪个实现」哪个时间点定都行；每个元素只做几次运算，耗时由搬多少字节决定，能不能和前后融合比单个 kernel 快不快重要。例子是 Llama 解码层的 `self.input_layernorm(hidden_states)`。
+原文 /stateless-operators-rmsnorm-activation-and-rope.html。RMSNorm、激活、RoPE 什么都不绑，「用哪个实现」哪个时间点定都行；每个元素只做几次运算，耗时由搬多少字节决定，能不能和前后融合比单个 kernel 快不快重要。例子是 Llama 解码层的 `self.input_layernorm(hidden_states)`。
 算什么（第二章第 2 节）：x = [1, 2, 3, 4]，平方均值 7.5；weight = [1, 0.5, 1.7, 1]；参考实现的四个输出是 0.365234375、0.365234375、1.859375、1.4609375。这组数《带反向的算子》沿用。
 最小实现（第三章）：七行原语，平方和在 fp32 里累加（bf16 只有 8 位有效位，逐个累加 4096 个 1 加到 256 就不再增长）；它就是 vLLM 里 `ir.ops.rms_norm` 的参考实现，是语义、兜底、融合的原料，也是后面每一种实现对拍的基准。
 缺一样会在什么时候暴露（第十章第 2 节）：没有参考实现，加实现时只能和老 kernel 对拍；选择写进实现，换平台时每个模型文件都要改；绕过编译器接口，开编译或 CUDA Graph 时报错；交付绑死版本，升 PyTorch 时要重编。
@@ -589,7 +589,7 @@ Table: 按专家排序后每一行属于谁
 - fused：把（token，专家）对按专家排序，一次启动里做一组形状不同的矩阵乘
 
 <aside class="notes" markdown="1">
-原文 /moe-layer-operators.html，第二章、第三章第 3 节。Mixtral-8x7B 每层 8 个专家选 2 个，DeepSeek-V3 每层 256 个选 8 个。排好之后每个专家对应连续的一段行：e0 是第 0–2 行，e1 是第 3 行，e2 是第 4–5 行，e3 是第 6–7 行；这种「一次启动里做一组形状不同的矩阵乘」叫 grouped GEMM。
+原文 /moe-layer-operators-computation-and-implementations.html，第二章、第三章第 3 节。Mixtral-8x7B 每层 8 个专家选 2 个，DeepSeek-V3 每层 256 个选 8 个。排好之后每个专家对应连续的一段行：e0 是第 0–2 行，e1 是第 3 行，e2 是第 4–5 行，e3 是第 6–7 行；这种「一次启动里做一组形状不同的矩阵乘」叫 grouped GEMM。
 排序版比朴素版多三个索引数组：`order` 是按专家的稳定排序（[0, 5, 6, 1, 3, 4, 2, 7]），`offsets` 是每个专家行数的前缀和（[0, 3, 4, 6, 8]），`inv` 是 `order` 的逆排列；取输入用 `order // top_k`，还原用 `y_perm[inv]`。GPU 上每个专家的段还要补齐到块大小的整数倍，补位填 M × top_k（第三章第 4 节）。块内矩阵乘的写法在《GPU Kernel 工程》的 Triton 与量化融合两篇。
 </aside>
 
@@ -733,7 +733,7 @@ MoE 两篇的常见误区：「`--moe-backend` 指定的后端不支持时会退
 | 一步 prefill 8192 个 token | 8192 | 64 MiB |
 
 <aside class="notes" markdown="1">
-原文 /communication-operators-all-reduce.html，第二章。张量并行下行并行线性层的输出是部分和：2 张卡、4 个数的手算里两张卡的部分和是 [1, 2] 和 [10, −1]，相加得 [11, 1]。消息大小和卡数无关，只和输出形状有关。一层两次（`o_proj`、`down_proj`），32 层 64 次，加嵌入层一次，每步 65 次。8 KiB 的消息时间全花在固定开销上，64 MiB 的全花在搬数据上；固定开销小的实现和带宽利用高的实现不是同一个。
+原文 /communication-operators-all-reduce-and-overlap.html，第二章。张量并行下行并行线性层的输出是部分和：2 张卡、4 个数的手算里两张卡的部分和是 [1, 2] 和 [10, −1]，相加得 [11, 1]。消息大小和卡数无关，只和输出形状有关。一层两次（`o_proj`、`down_proj`），32 层 64 次，加嵌入层一次，每步 65 次。8 KiB 的消息时间全花在固定开销上，64 MiB 的全花在搬数据上；固定开销小的实现和带宽利用高的实现不是同一个。
 结构是两级：启动时每个候选探测一次，结果存成 `disabled` 一类的布尔值；每次调用按固定顺序问 `should_*`，第一个答应的执行，最后一个候选无条件接。判断只读元信息，不碰 GPU。最小实现（第三章）用张量列表模拟多个 rank。
 </aside>
 
@@ -777,7 +777,7 @@ MoE 两篇的常见误区：「`--moe-backend` 指定的后端不支持时会退
 
 ### 拆成 reduce-scatter + all-gather，才能和 GEMM 重叠
 
-![行并行 GEMM 与 reduce-scatter 的三种排法：不重叠、分块流水、单 kernel 融合（TP = 4，rank 0，示意）](/img/in-post/communication-operators-all-reduce-overlap-timeline.svg){: style="max-height: 440px"}
+![行并行 GEMM 与 reduce-scatter 的三种排法：不重叠、分块流水、单 kernel 融合（TP = 4，rank 0，示意）](/img/in-post/communication-operators-all-reduce-and-overlap-timeline.svg){: style="max-height: 440px"}
 
 **拆开后每块数据只有一个去向，GEMM 算完一块传一块**
 
