@@ -5,7 +5,7 @@ title: "算子开发（03）：低比特线性层"
 subtitle: "Low-Bit Linear Layers: Weight Formats, Repacking, Kernels and Integration"
 tags: [Operator, Kernel, vLLM, Quantization, GEMM, AI-Infra]
 catalog: true
-updated: 2026-12-19
+updated: 2026-12-20
 ---
 
 > **更新 @2026-12-19**：本文的 vLLM 源码引用基于 v0.35.0（2026-12-08 发布，晚于本文日期）。
@@ -36,8 +36,8 @@ flowchart TB
     end
     subgraph GB["现有实现（第四、五章）"]
         direction TB
-        C4["<b>现有实现的做法（第四章）</b><br/>• Marlin、Machete、ExLlama、Triton、CPU<br/>• scaled_mm 与新格式<br/>• 各自的权重布局"]
-        C5["<b>什么时候选哪种（第五章）</b><br/>• 九张候选表<br/>• 顺序背后的依据<br/>• 按硬件和格式的判断表"]
+        C4["<b>现有实现的做法（第四章）</b><br/>• Marlin、Machete、ExLlama、Triton、CPU<br/>• scaled_mm 与新格式<br/>• 各自的权重布局<br/>• Humming：九张表里都有的外部包"]
+        C5["<b>什么时候选哪种（第五章）</b><br/>• 九张候选表<br/>• 顺序背后的依据<br/>• 按硬件和格式的判断表<br/>• 部署者选格式：访存还是算力<br/>• 部署者选格式：哪一代 GPU"]
         C4 -- "同一格式有多个实现" --> C5
     end
     subgraph GC["接进引擎（第六、七章）"]
@@ -60,8 +60,8 @@ flowchart TB
 
 - **两类低比特线性层算什么**：公式和三个手算例子，W4A16 八个权重，int8 与 FP8 各四个权重（[第二章](#二两类低比特线性层算什么)）；
 - **用 PyTorch 写一个最小实现**：打包、解包、矩阵乘，和未量化的 `F.linear` 比误差；同一份权重换一种打包方式，kernel 就要换一种读法（[第三章](#三用-pytorch-写一个最小实现)）；
-- **现有实现的做法**：每个 kernel 的 `process_weights_after_loading` 把权重排成什么样，kernel 源码在哪（[第四章](#四现有实现的做法)）；
-- **什么时候选哪种**：`kernels/linear/__init__.py` 的九张候选表，逐张列出（[第五章](#五什么时候选哪种)）；
+- **现有实现的做法**：每个 kernel 的 `process_weights_after_loading` 把权重排成什么样，kernel 源码在哪；外部包 Humming 在各张表里的位置和被选中的条件（[第四章](#四现有实现的做法)）；
+- **什么时候选哪种**：`kernels/linear/__init__.py` 的九张候选表，逐张列出；再往前一步，部署者按「这一步受访存还是算力限制」和「GPU 是哪一代」选量化格式（[第五章](#五什么时候选哪种)）；
 - **接进 vLLM**：基类方法、选择循环、开关、树外登记，一张从 checkpoint 到 kernel 被调用的时间线（[第六章](#六接进-vllm)）；
 - **测试与验收**：v0.35.0 里对应的测试文件、和什么比、容忍度多少（[第七章](#七测试与验收)）。
 
@@ -69,12 +69,12 @@ flowchart TB
 |---|---|---|
 | 二 | 两类低比特线性层算什么 | 线性层的公式与循环<br/>W4A16：八个权重手算<br/>group_size<br/>带 zero point 的非对称量化<br/>W8A8：int8 手算<br/>FP8：E4M3 与手算<br/>MXFP4、NVFP4、MXFP8、MXFP6 |
 | 三 | 用 PyTorch 写一个最小实现 | 量化与打包<br/>前向<br/>和 `F.linear` 比<br/>两种打包布局<br/>scaled_mm 的最小版 |
-| 四 | 现有实现的做法 | 目录与分工<br/>Marlin<br/>Machete<br/>ExLlama<br/>Triton W4A16<br/>CPU 上的两个实现<br/>scaled_mm<br/>新格式与模拟实现<br/>同一层在各 kernel 下的布局 |
-| 五 | 什么时候选哪种 | 九张候选表<br/>顺序的依据<br/>按硬件和格式的判断表 |
+| 四 | 现有实现的做法 | 目录与分工<br/>Marlin<br/>Machete<br/>ExLlama<br/>Triton W4A16<br/>CPU 上的两个实现<br/>scaled_mm<br/>新格式与模拟实现<br/>同一层在各 kernel 下的布局<br/>Humming |
+| 五 | 什么时候选哪种 | 九张候选表<br/>顺序的依据<br/>按硬件和格式的判断表<br/>选格式：访存还是算力<br/>选格式：哪一代 GPU<br/>格式的判断表 |
 | 六 | 接进 vLLM | 时间线<br/>基类的方法<br/>量化方法类怎样用 kernel<br/>选择循环<br/>全都选不到时<br/>开关<br/>树外登记<br/>写一个新 kernel 的清单 |
 | 七 | 测试与验收 | 三类测试<br/>容忍度<br/>确认选中了谁 |
 | 八 | 本文小结 |  |
-| 九 | 自测 | 7 道题 |
+| 九 | 自测 | 9 道题 |
 
 表：本文的章节安排
 
@@ -604,7 +604,7 @@ vLLM v0.35.0 把线性层的 kernel 放在 `vllm/model_executor/kernels/linear/`
 | vLLM 自己的 CUDA / C++ 源码 | Marlin、Machete、ExLlama、CUTLASS scaled_mm、CPU WNA16 | `csrc/quantization/` 与 `csrc/cpu/` |
 | 写在 Python 文件里的 [Triton](# "tip: 用 Python 写 GPU kernel 的 DSL，以块为单位编程，运行时编译成 PTX 或 AMD 的机器码。") kernel | `TritonW4A16LinearKernel` | `mixed_precision/triton_w4a16.py` 里的 `triton_w4a16_gemm_kernel` |
 | PyTorch 自带的算子 | `torch._scaled_mm`、`torch.ops.aten._dyn_quant_matmul_4bit` | PyTorch |
-| 外部包 | FlashInfer、DeepGEMM、Conch、Humming、AMD 的 AITER | 各自的 Python 包，没装就不可用 |
+| 外部包 | FlashInfer、DeepGEMM、Conch、[Humming](# "tip: PyPI 包 humming-kernels（导入名 humming）里的一组量化 GEMM kernel，v0.35.0 的 CUDA 依赖钉了 0.1.20。本文第四章第 10 节讲它。")、AMD 的 AITER | 各自的 Python 包，没装就不可用 |
 
 表：线性层 kernel 的四种来源
 
@@ -959,7 +959,99 @@ class EmulationNvFp4LinearKernel(NvFp4LinearKernel):
 
 唯一的例外印证了这一点：ROCm 上的 `RDNAHybridW4A16LinearKernel` 在 token 数少时用一个 HIP kernel、token 数多时用 Triton kernel，运行中按激活的形状切换。它能这样做，是因为两个 kernel 被设计成读**同一份缓冲区**（文件说明：权重只存一次，Triton 一侧把同一块内存换一种视图来读）。运行时能换的前提是布局相同。
 
+### 10. Humming：九张候选表里都有一个类的外部包
+
+前几节里 Humming 出现了好几次：mixed precision 表的表尾、`prioritize_humming` 的规则、NVFP4 表里排在模拟实现后面的那一项。它是 PyPI 包 `humming-kernels`，导入名是 `humming`，提供一组量化 GEMM 的 kernel。v0.35.0 把它列进了 CUDA 的依赖：
+
+```text title="requirements/cuda.txt：Humming 的依赖（v0.35.0，节选）"
+# Humming kernels for quantization gemm
+humming-kernels[cu13]==0.1.20
+```
+
+`setup.py` 在 CUDA 12 的构建里把 `[cu13]` 换成 `[cu12]`，所以 CUDA 版的 vLLM 装好时它通常已经在了。各个类判断「装了没有」用的是 `vllm/utils/import_utils.py` 的 `has_humming()`，只看 `humming` 模块能不能导入。kernel 的源码在这个包里，不在 vLLM 仓库里；vLLM 一侧能看到的是怎样调它。
+
+**怎样接进来**。vLLM 不直接 `import humming`，而是经过 `vllm/utils/humming.py` 这一层延迟导入（文件说明：`import humming` 有导入时的副作用，推迟到第一次用到）。以 mixed precision 的包装类为例：
+
+```python title="vllm/model_executor/kernels/linear/mixed_precision/humming.py：HummingLinearKernel（v0.35.0，节选）"
+class HummingLinearKernel(MPLinearKernel):
+    @classmethod
+    def get_min_capability(cls) -> int:
+        # !ref hm-cap
+        return 75
+
+    @classmethod
+    def can_implement(cls, c: MPLinearLayerConfig) -> tuple[bool, str | None]:
+        if not current_platform.is_cuda():
+            return False, "Humming is only supported on CUDA"
+        # !ref hm-installed +1
+        if not has_humming():
+            return False, "Humming is not installed"
+        # !ref hm-act +1
+        if c.act_type.itemsize == 1 and c.act_type not in _ACT_QUANT_KEYS:
+            return False, f"Activation type ({c.act_type}) not supported by Humming"
+        return True, None
+
+    def process_weights_after_loading(self, layer: torch.nn.Module) -> None:
+        ...
+        # !ref hm-std
+        convert_linear_layer_to_humming_standard(layer=layer, name_map=name_map)
+        ...
+        # !ref hm-prep +6
+        self.layer_config = prepare_humming_linear_layer_config(
+            layer,
+            quant_config,
+            input_quant_config=input_quant_config,
+            input_schema=input_schema,
+        )
+        ...
+
+    def apply_weights(self, layer, x, bias=None) -> torch.Tensor:
+        ...
+        # !ref hm-fwd +1
+        return apply_humming_linear(
+            layer,
+            x,
+            ...
+        )
+```
+
+**说明**：
+
+- [最低算力 75](#hm-cap)：和 Marlin 一样从 Turing 起；其余几张表里的 Humming 类在 `is_supported` 里写的是同一条（`has_device_capability(75)`，消息「Humming only supported on SM75+」）；
+- [没装就拒绝](#hm-installed)，理由是「Humming is not installed」；
+- [激活是 8 bit 时只接 int8 和 FP8](#hm-act)，两者都按 token 动态量化（`_ACT_QUANT_KEYS`）。也就是说它能跑 W4A8，这一点 Marlin 做不到：v0.35.0 的文档 `docs/features/quantization/README.md` 写明 Marlin 只跑 16 bit 激活，要让 GPTQ、AWQ 这类只量化权重的 checkpoint 用 8 bit 激活，用 `--quantization humming` 加环境变量 `VLLM_HUMMING_INPUT_QUANT_CONFIG`（如 `'{"dtype":"int8"}'`）；
+- 重排分两步。[第一步](#hm-std)把层上的参数改名、转置成 Humming 的「标准格式」（`weight` 为 int32、`weight_scale` 等），这一步在 vLLM 里；[第二步](#hm-prep)由 `humming` 包的 `prepare_and_transform_humming_tensors` 排成 kernel 要的布局，调用时要求把输出维补到 256 的倍数、输入维补到 128 的倍数（`pad_n_to_multiple=256`、`pad_k_to_multiple=128`）。排出来的布局在包里，vLLM 源码看不到；
+- [前向](#hm-fwd)调的是包里的 `humming_forward`。
+
+**在九张表里的位置**。九张候选表的 CUDA 列表里各有一个 Humming 的类，ROCm、CPU、XPU 的列表里没有：
+
+| 表 | 类 | CUDA 列表里排第几 | 算力 90 时 |
+|---|---|---|---|
+| `_POSSIBLE_KERNELS` | `HummingLinearKernel` | 7 个里第 7 | 挪到 Marlin 前，第 3 |
+| `_POSSIBLE_INT8_KERNELS` | `HummingInt8ScaledMMLinearKernel` | 3 个里第 3 | 不变（表里没有 Marlin） |
+| `_POSSIBLE_FP8_KERNELS` | `HummingFP8ScaledMMLinearKernel` | 7 个里第 7 | 挪到 Marlin FP8 前，第 6 |
+| `_POSSIBLE_FP8_BLOCK_KERNELS` | 同上 | 8 个里第 6 | 挪到 Marlin FP8 前，第 5 |
+| `_POSSIBLE_WFP8A16_KERNELS` | 同上 | 2 个里第 1 | 不变 |
+| `_POSSIBLE_MXFP8_KERNELS` | `HummingMxfp8LinearKernel` | 8 个里第 6 | 挪到 Marlin 前，第 3 |
+| `_POSSIBLE_NVFP4_KERNELS` | `HummingNvFp4LinearKernel` | 14 个里第 14，在模拟实现后面 | 挪到 Marlin 前，第 6，排到模拟实现前面 |
+| `_POSSIBLE_MXFP6_KERNELS` | `HummingMxFp6LinearKernel` | 2 个里第 1 | 不变 |
+| `_POSSIBLE_MXFP4_KERNELS` | `HummingMxFp4LinearKernel` | 5 个里第 3 | 挪到 Marlin 前，第 2 |
+
+表：Humming 的类在九张候选表 CUDA 列表里的位置（vLLM v0.35.0）
+
+**说明**：
+
+- 「算力 90 时」一列来自 `prioritize_humming`：`_HUMMING_PREFERRED_CAPABILITIES = frozenset({90})`，在这个算力上把名字含 humming 的第一个类挪到名字含 marlin 的第一个类正前面，其余顺序不变（`quantization/utils/humming/priority.py`）。int8、FP8、按块 FP8、mixed precision、MXFP8、MXFP4、NVFP4 的选择函数在遍历前都经过 `_resolve_backend_kernels`，这一步在里面做；MXFP6 的选择函数不经过它，不过那张表里 Humming 本来就排第一；
+- 所以 H100 上的 NVFP4 表和其他 GPU 上不一样：Humming 排到了 `EmulationNvFp4LinearKernel` 前面，自动选择能选到它，不需要 `--linear-backend humming`；
+- 只量化权重的 NVFP4（W4A16）走另一条路：`init_nvfp4_linear_kernel` 在 compute capability 100、103 上直接指定 FlashInfer CuTe-DSL 的 W4A16 kernel，在不偏好 Humming 的算力上直接指定 Marlin，只有算力 90 时才查表，表里 Humming 排在 Marlin 前；
+- 设了 `VLLM_BATCH_INVARIANT` 时，只量化权重的 NVFP4 层直接指定 Humming（源码注释：batch 不变性要求确定性的执行，W4A16 用 Humming）；
+- `--linear-backend humming` 和 `linear_backend_per_quant` 里的 `humming` 都按 `_LINEAR_BACKEND_KERNEL_MAP` 把候选过滤成上表的这些类。
+
+Humming 还有一个不经过候选表的入口：`--quantization humming` 是一个独立的量化方法（`vllm/model_executor/layers/quantization/humming.py` 的 `HummingConfig` 与 `HummingLinearMethod`），`HummingLinearMethod.apply` 直接调 `humming_forward`，不经过候选表，也就不和 Marlin、Machete 竞争。MoE 层也有一套 Humming 的实现（`fused_moe/experts/fused_humming_moe.py`），见[《MoE 层（上）：算什么、怎样分段、现有实现》](/moe-layer-operators.html)。
+
 ## 五、什么时候选哪种
+
+第 1 到 3 节讲格式定了以后 vLLM 选到哪个 kernel；第 4 到 6 节往前一步，讲部署者怎样选格式。
 
 ### 1. 九张候选表
 
@@ -1030,7 +1122,7 @@ class EmulationNvFp4LinearKernel(NvFp4LinearKernel):
 
 表：候选表顺序背后的依据（均来自 v0.35.0 源码里的注释、类说明或条件）
 
-NVFP4 的表里，`HummingNvFp4LinearKernel` 排在必定成功的模拟实现**后面**。自动选择走到模拟实现就一定返回，它后面的候选轮不到。要用到它，得用 `--linear-backend humming` 把表过滤成只剩 Humming；或者这一层是只量化权重的 NVFP4（W4A16），那时 `init_nvfp4_linear_kernel` 先把候选过滤成四个只量化权重的 kernel，模拟实现不在其中。**表尾放了兜底之后，再往后追加的候选要靠别的入口才能被选中**，第六章第 7 节的树外登记会碰到同一个问题。
+NVFP4 的表里，`HummingNvFp4LinearKernel` 排在必定成功的模拟实现**后面**。自动选择走到模拟实现就一定返回，它后面的候选轮不到。算力 90（H100）上是例外：`prioritize_humming` 把它挪到 Marlin 前面，排在模拟实现之前（第四章第 10 节）。其他 GPU 上要用到它，得用 `--linear-backend humming` 把表过滤成只剩 Humming；或者这一层是只量化权重的 NVFP4（W4A16），那时 `init_nvfp4_linear_kernel` 先把候选过滤成四个只量化权重的 kernel，模拟实现不在其中。**表尾放了兜底之后，再往后追加的候选要靠别的入口才能被选中**，第六章第 7 节的树外登记会碰到同一个问题。
 
 ### 3. 按硬件和格式的判断表
 
@@ -1055,6 +1147,176 @@ NVFP4 的表里，`HummingNvFp4LinearKernel` 排在必定成功的模拟实现**
 表：常见格式与硬件组合选到的 kernel 及依据（按 vLLM v0.35.0 源码推出）
 
 自己加一个新实现时，这张表也回答「排在哪」：只覆盖一代 GPU 或一种形状、但更快的，排在前面，做不了的情况让后面的通用实现接；适用面广的，排在专用的后面；纯解量化的兜底，排在最后。
+
+### 4. 部署者选格式（一）：这一步受访存限制还是受算力限制
+
+前三节的前提是格式已经定了。部署者在这之前要先选格式：同一个模型可以有 W4A16、W8A8 int8、W8A8 FP8、NVFP4 等几种 checkpoint。判断看两条轴：这一步矩阵乘的时间花在读字节上还是花在乘加上（本节），这块 GPU 的 Tensor Core 能直接算哪些低精度类型（第 5 节）。
+
+一次矩阵乘的时间有两个下界：
+
+- **访存下界**：读写的字节数 ÷ 显存带宽；
+- **算力下界**：FLOPs ÷ Tensor Core 的峰值算力。
+
+实际时间不低于两者中大的那个。FLOPs 与字节数之比叫[算术强度](# "tip: 一次计算的 FLOPs ÷ 它读写的字节数。高于硬件的 ridge point（峰值算力 ÷ 带宽，H100 的 BF16 约 295）时受算力限制，低于时受访存限制。")，推导见[《前向的算量与访存量》的「时间下界」](/transformer-flops-bytes-and-roofline.html#六时间下界)。
+
+拿 `qkv_proj`（K = 4096，N = 6144）在 H100 SXM 上算两个 batch：M = 8（8 个请求各 decode 1 个 token）和 M = 4096（一段 4096 个 token 的 prefill）。硬件数字用 H100 SXM 的公开标称值，与《前向的算量与访存量》相同：BF16 dense 989 TFLOPS，FP8 dense 1979 TFLOPS，HBM3 3.35 TB/s。先手算 BF16、M = 8 这一格：
+
+```text title="BF16、M = 8 的 qkv_proj：两个下界"
+FLOPs    = 2 × M × K × N = 2 × 8 × 4096 × 6144 = 402,653,184
+字节     = 权重 4096 × 6144 × 2 + 输入 8 × 4096 × 2 + 输出 8 × 6144 × 2
+         = 50,331,648 + 65,536 + 98,304 = 50,495,488
+访存下界 = 50,495,488 ÷ 3.35e12 = 15.07 µs
+算力下界 = 402,653,184 ÷ 989e12  = 0.41 µs        → 受访存限制
+```
+
+换格式只改两处：权重和激活各占多少字节，乘加用哪种 Tensor Core。
+
+| 格式 | 权重字节 | 激活每个数的字节 | 乘加用的 Tensor Core |
+|---|---:|---:|---|
+| BF16 | $$4096 \times 6144 \times 2 = 50{,}331{,}648$$ | 2 | BF16，989 TFLOPS |
+| W4A16（group_size 128） | $$4096 \times 6144 \div 2 + 32 \times 6144 \times 2 = 12{,}976{,}128$$ | 2 | BF16（权重在寄存器里解成 bf16），989 TFLOPS |
+| W8A8 FP8（按张量的 scale） | $$4096 \times 6144 = 25{,}165{,}824$$ | 1 | FP8，1979 TFLOPS |
+
+表：三种格式下 qkv_proj 的字节数与算力（H100 SXM 标称值）
+
+```python title="format_roofline.py：每种格式、M = 8 与 M = 4096 的两个下界"
+K, N = 4096, 6144
+BW = 3.35e12                                          # 字节 / 秒
+PEAK = {"bf16": 989e12, "fp8": 1979e12}               # FLOP / 秒
+FORMATS = {                                           # 权重字节、激活每个数的字节、Tensor Core
+    "BF16":     (K * N * 2, 2, "bf16"),
+    "W4A16":    (K * N // 2 + (K // 128) * N * 2, 2, "bf16"),
+    "W8A8 FP8": (K * N * 1, 1, "fp8"),
+}
+
+
+def cost(fmt, M):
+    w_bytes, a_elem, core = FORMATS[fmt]
+    flops = 2 * M * K * N
+    bytes_ = w_bytes + M * K * a_elem + M * N * 2     # 权重 + 输入激活 + bf16 输出
+    return flops, bytes_, bytes_ / BW, flops / PEAK[core]
+
+
+for M in (8, 4096):
+    for fmt in FORMATS:
+        ...                                           # 打印 cost(fmt, M) 与「受谁限制」
+# 再从 M = 1 往上找访存下界 ≤ 算力下界的第一个 M
+```
+
+```text title="format_roofline.py 在 Python 3.9 上的输出（只用标准库）"
+格式             M    GFLOP       MB   FLOP/B     访存 µs     算力 µs  受谁限制
+BF16           8    0.403    50.50      8.0     15.07      0.41  访存
+W4A16          8    0.403    13.14     30.6      3.92      0.41  访存
+W8A8 FP8       8    0.403    25.30     15.9      7.55      0.20  访存
+BF16        4096  206.158   134.22   1536.0     40.06    208.45  算力
+W4A16       4096  206.158    96.86   2128.4     28.91    208.45  算力
+W8A8 FP8    4096  206.158    92.27   2234.2     27.54    104.17  算力
+
+访存时间 = 算力时间 的 M（交叉点）：
+BF16       M = 336
+W4A16      M = 87
+W8A8 FP8   M = 366
+```
+
+**说明**：
+
+- **M = 8，三种都受访存限制**。时间几乎全花在读权重上：W4A16 的字节是 BF16 的约 1/3.8，下界从 15.07 µs 降到 3.92 µs；FP8 是一半，7.55 µs。激活只有 64 KB，量化不量化它几乎不影响时间。**decode 小 batch 时，只压权重的 W4A16 最划算**；
+- **M = 4096，三种都受算力限制**。W4A16 读的字节少了，但乘加仍在 BF16 的 Tensor Core 上做，算力下界 208.45 µs 一点没变；FP8 的 Tensor Core 峰值是 BF16 的两倍，下界降到 104.17 µs。**prefill 大 batch 要变快，激活也得是低精度**，W8A8、FP4 才用得上低精度的 Tensor Core；
+- **交叉点**：W4A16 在 M = 87 时转为受算力限制，BF16 在 336，FP8 在 366。[《量化与融合 kernel——推理系统的其余部分》的「Roofline 两侧」](/quantization-and-fused-kernels.html#2-roofline-两侧核心问题的答案)只算权重字节，得到 H100 上 W4A16 的交叉点约 74；这里多算了激活和输出的字节，所以大一些；
+- 这些都是下界。W4A16 的 kernel 每个权重要多几条解包、乘 scale 的指令，在受算力限制的一侧可能比 BF16 还慢，那篇文章讲了这个现象；W8A8 每次前向要多一次激活量化（第三章的 `quant_fp8`，vLLM 里是单独的算子）。
+
+### 5. 部署者选格式（二）：哪一代 GPU 能用哪种格式
+
+第二条轴是硬件。激活也低精度时，乘加要在对应精度的 Tensor Core 上做，每一代 GPU 支持的类型不同。在 vLLM 里这条约束就写在候选表各个类的 `is_supported` 里（mixed precision 家族是 `get_min_capability`），逐个读出来：
+
+| 格式 | 激活也低精度的 kernel：要求的算力 | 只量化权重的后备：要求的算力 |
+|---|---|---|
+| int4 权重（W4A16，或 W4A8） | W4A8 的 CutlassW4A8（FP8 激活）：只认 90<br/>Humming 的 W4A8（int8 或 FP8 激活）：75 起，要装包 | Machete：只认 90<br/>Marlin：75 起<br/>Humming：75 起，要装包<br/>ExLlama：60 起，只接 fp16 激活<br/>Triton W4A16：不限 |
+| W8A8 int8 | CUTLASS int8：`is_supported` 只查是不是 CUDA；C++ 入口 `cutlass_scaled_mm` 按算力分派，最低一档是 sm75<br/>Triton int8：不限 | 无 |
+| W8A8 FP8，按张量 / 按通道 / 按 token | CUTLASS：89 起（89 要 CUDA 12.4，90 起要 CUDA 12.0）<br/>`torch._scaled_mm`：89 起<br/>FlashInfer：100 起，只接按张量的 scale<br/>B12x：12.x | Marlin FP8：75 起，按 W8A16 算<br/>Humming：75 起 |
+| W8A8 FP8，按块 | FlashInfer 与 DeepGEMM 的组合：只认 90<br/>DeepGEMM：90、10.x、12.x，还要装了包、`VLLM_USE_DEEP_GEMM` 开着、nvcc ≥ 12.9<br/>CUTLASS 按块：90 起<br/>`torch._scaled_mm` 按块：只认 90<br/>B12x：12.x<br/>Triton 按块：不限，但排在 Marlin、Humming 后面 | Marlin FP8：75 起<br/>Humming：75 起 |
+| NVFP4（W4A4） | CUTLASS NVFP4：100 到 129（且编进了对应的 SM、CUDA runtime ≥ 12.8）<br/>FlashInfer CuTe-DSL、TRTLLM、`torch._scaled_mm`：10.x<br/>FlashInfer Cutlass、FlashInfer cuDNN、fbgemm：100 起<br/>B12x：12.x | Marlin NVFP4：75 起<br/>FlashInfer CuTe-DSL W4A16：100、103、12.x<br/>Humming：75 起<br/>模拟实现：不限 |
+| MXFP4 | FlashInfer：100 起，要有 CuTe DSL<br/>B12x：12.x | Marlin：75 起<br/>Humming：75 起<br/>模拟实现：不限 |
+
+表：各量化格式在 NVIDIA GPU 上要求的 compute capability（按 vLLM v0.35.0 各 kernel 的 is_supported 逐个读出）
+
+算力是 vLLM 的两位整数写法：75 是 Turing（T4），80 是 Ampere（A100），89 是 Ada（L4、L40S），90 是 Hopper（H100），100 是 Blackwell（B200），12.x 是 `config/kernel.py` 说明里的 RTX Pro 6000、DGX Spark 这一类。
+
+**说明**：
+
+- **FP8 的 W8A8 从 Ada（89）起**，不是从 Hopper 起：CUTLASS 的判断函数 `cutlass_scaled_mm_supports_fp8` 对 89 返回真（要 CUDA 12.4），`CudaPlatformBase.supports_fp8` 也是 89。v0.35.0 的文档 `llm_compressor/fp8.md` 写的是同一件事：算力 8.9 起做 FP8 计算，7.5 起按只量化权重的 W8A16 跑；
+- **按块的 FP8 要 Hopper 起才有专用 kernel**：CUTLASS 按块是 90 起，DeepGEMM 是 90、10.x、12.x，FlashInfer 与 DeepGEMM 的组合只认 90。L4 这类 89 的卡上，这几项都不过，表里接下来的是 Marlin FP8，于是默认按 W8A16 算并打告警；
+- **FP4 的 W4A4 要 Blackwell**：NVFP4、MXFP4 里激活也量化的 kernel，最低都是 100（B12x 是 12.x）。H100 上加载 NVFP4 checkpoint，默认选到的是只量化权重的实现；
+- 只量化权重的后备从 Turing 起就有，所以「checkpoint 能不能加载」和「能不能用上低精度的 Tensor Core」是两回事。后备打的告警和 `VLLM_STRICT_QUANT_SCHEME` 见第六章第 4、5 节。
+
+### 6. 格式的判断表
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%% 图：部署者选量化格式的判断顺序（NVIDIA GPU，按 vLLM v0.35.0 的 kernel 条件）
+flowchart TB
+    Q1{"时间主要花在小 batch 的 decode 上吗<br/>（M 低于 W4A16 的交叉点，H100 上约 87）"}
+    W4["<b>W4A16</b><br/>• GPTQ、AWQ，group_size 128<br/>• T4 起都有 kernel<br/>• 权重字节约为 BF16 的 1/3.8"]
+    Q2{"算力 100 起（Blackwell）吗"}
+    FP4["<b>NVFP4 或 MXFP4</b><br/>• 权重、激活都 4 bit<br/>• FP4 Tensor Core"]
+    Q3{"算力 89 起（Ada、Hopper）吗"}
+    Q4{"checkpoint 是按块的 FP8 吗<br/>（weight_block_size: #91;128, 128#93;）"}
+    FB["<b>按块 FP8</b><br/>• Hopper 起有 DeepGEMM、CUTLASS<br/>• Ada 上落到 Marlin（W8A16）"]
+    FT["<b>FP8 W8A8，按张量或按通道</b><br/>• 激活有异常值时比 int8 稳"]
+    I8["<b>int8 W8A8</b><br/>• T4、A100 上唯一的 8 bit 激活格式<br/>• 激活有异常值时先做 SmoothQuant"]
+    Q1 -- "是" --> W4
+    Q1 -- "否，prefill 或大 batch 为主" --> Q2
+    Q2 -- "是" --> FP4
+    Q2 -- "否" --> Q3
+    Q3 -- "是" --> Q4
+    Q3 -- "否（Turing、Ampere）" --> I8
+    Q4 -- "是" --> FB
+    Q4 -- "否" --> FT
+```
+
+| 格式 | 存的是什么 | 适合 | 不适合或代价 | 依据 |
+|---|---|---|---|---|
+| W4A16 | 权重 4 bit + 每 128 个一个 bf16 scale，约 4.125 bit / 权重；激活 bf16 | decode 小 batch 为主、显存紧的部署；T4 起的 NVIDIA 卡 | prefill 大 batch 不变快；4 bit 的量化误差比 8 bit 大 | 第 4 节 M = 8 与 M = 4096 两行；第 5 节第一行 |
+| W8A8 int8 | 权重 int8 按通道一个 scale；激活 int8，按 token 动态求 scale | 激活分布比较均匀的模型；没有 FP8 的 Turing、Ampere 上也要 prefill 变快 | 激活有异常值时误差大：第三章的对照里从 0.0117 涨到 0.0502，23.14% 的激活被量化成 0 | 第三章第 5 节；第 5 节 int8 一行 |
+| W8A8 FP8，按张量 / 按通道 | 权重 E4M3，按张量或按通道的 scale；激活 E4M3，静态按张量或动态按 token | Ada、Hopper、Blackwell 上 prefill 和 decode 都要省；激活有异常值的模型 | 激活均匀时比 int8 略差：对照里 0.0383 对 0.0117；89 以下的卡只能当 W8A16 跑 | 第三章第 5 节；第 5 节 FP8 一行 |
+| W8A8 FP8，按块 | 权重 E4M3，每 128 × 128 一个 scale；激活每个 token 每 128 个数一个 scale，只能动态 | DeepSeek-V3 一类以这种格式发布的 checkpoint；Hopper 起 | 激活不能静态量化（`Fp8Config` 构造时拒绝）；Ada 及更老的卡上默认是 Marlin 的 W8A16 | 下面的 `Fp8LinearMethod` 节选；第 5 节按块一行 |
+| NVFP4 | E2M1 + 每 16 个一个 FP8 scale + 一个全局 scale，约 4.5 bit / 数；权重和激活都可以是 | Blackwell 上要同时省字节和算力 | Blackwell 之前只能当 W4A16 跑 | 第二章第 7 节；第 5 节 NVFP4 一行 |
+| MXFP4 | E2M1 + 每 32 个一个 E8M0 scale，约 4.25 bit / 数 | 以这种格式发布的 checkpoint；Blackwell 上激活也 4 bit | Blackwell 之前只能当只量化权重跑 | 第二章第 7 节；第 5 节 MXFP4 一行 |
+
+表：量化格式的判断表（NVIDIA GPU，vLLM v0.35.0）
+
+按块 FP8 在 vLLM 里没有单独的配置类，它是 `Fp8Config`（`quantization/fp8.py`）带上 `weight_block_size` 的情形。checkpoint 的 `quantization_config` 里写了 `weight_block_size: [128, 128]`，线性层的量化方法就按块来定两个 key：
+
+```python title="vllm/model_executor/layers/quantization/fp8.py：Fp8LinearMethod.__init__ 里定 scale 粒度的一段（v0.35.0，节选）"
+self.weight_block_size = self.quant_config.weight_block_size
+self.block_quant = self.weight_block_size is not None
+self.act_q_static = self.quant_config.activation_scheme == "static"
+
+if self.block_quant:
+    assert not self.act_q_static
+    assert self.weight_block_size is not None
+
+    # !ref fb-act +4
+    self.activation_quant_key = create_fp8_quant_key(
+        static=self.act_q_static,
+        group_shape=GroupShape(1, self.weight_block_size[0]),
+    )
+    # !ref fb-w +2
+    self.weight_quant_key = create_fp8_quant_key(
+        static=True, group_shape=GroupShape(*self.weight_block_size)
+    )
+else:
+    # !ref fb-tensor
+    self.weight_quant_key = kFp8StaticTensorSym
+    ...
+```
+
+**说明**：
+
+- [激活](#fb-act)是每个 token、每 128 个输入通道一个 scale（`GroupShape(1, 128)`），动态求；`Fp8Config` 的构造函数在 `weight_block_size` 不为空而 `activation_scheme` 不是 `dynamic` 时抛 `ValueError`；
+- [权重](#fb-w)是每 128 × 128 一个 scale，静态，存在 checkpoint 里。源码在登记这个参数处有一行注释，说参数名 `weight_scale_inv` 是特意和 DeepSeek-V3 的 checkpoint 对齐的；
+- 激活的 scale 按组，`init_fp8_linear_kernel` 于是用 `_POSSIBLE_FP8_BLOCK_KERNELS` 这张表（第六章第 4 节的入口表）；[不带 `weight_block_size`](#fb-tensor) 的 FP8 checkpoint 权重是按张量一个 scale，走 `_POSSIBLE_FP8_KERNELS`；
+- 表里排第一的 `FlashInferFp8DeepGEMMDynamicBlockScaledKernel` 是两个 kernel 拼成的：类说明写着 M < 32 时用 FlashInfer（小 batch 利用率更好），M ≥ 32 时用 DeepGEMM。两者读同一份参数布局（`process_weights_after_loading` 里的注释），所以能在运行中按 M 切换，和第四章第 9 节 ROCm 的 hybrid kernel 是同一个前提。
 
 ## 六、接进 vLLM
 
@@ -1300,6 +1562,8 @@ def apply(
 AWQ 的量化方法类多一步：AWQ checkpoint 的 `qweight` 沿输出维打包、位序也不标准，它在调 kernel 之前先用 `_convert_awq_to_standard_format` 转成和 GPTQ 一样的布局。**量化方法类负责把各种 checkpoint 归一成一种约定的布局，kernel 负责从这种约定的布局排成自己的**。两段都是重排，分工不同。
 
 对一个要写新 kernel 的人，这意味着：只要遵守 `MPLinearLayerConfig` 和三个参数名的约定，GPTQ、AWQ、compressed-tensors 三种来源的 W4A16 checkpoint 就都能用上这个 kernel，不需要改任何量化方法类。
+
+线性层上挂了 LoRA 时，基座的矩阵乘仍走本文的 kernel：`vllm/lora/layers/base_linear.py` 的 `BaseLinearLayerWithLoRA` 先调基座层的 `quant_method.apply`，也就是上面那一行转调，最后到 kernel 的 `apply_weights`；LoRA 的低秩增量由另一组算子单独算出（`punica_wrapper.add_lora_linear`，输入是激活和各 adapter 的 A、B 矩阵），再加到这个输出上。这组算子见[《LoRA：按请求挂不同 adapter 的线性层》](/lora-operators.html)。所以写低比特 kernel 不用考虑 LoRA，LoRA 的算子也不读基座权重的低比特布局。
 
 ### 4. 选择循环
 
@@ -1624,6 +1888,8 @@ torch.testing.assert_close(marlin_q_w_1, marlin_q_w_2)
 7. **接口**：`is_supported`（机器能不能跑）、`can_implement`（这一层能不能做）是类方法，选择时调；`process_weights_after_loading` 每层调一次；`apply_weights` 每次前向调。量化方法类懂 checkpoint，把它归一成约定的布局并填配置；kernel 从约定的布局排成自己的。
 8. **选不到时**：mixed precision 和 scaled_mm 抛 `ValueError` 并列出每个候选的理由；四种新格式退到模拟实现（NVFP4 打告警）。
 9. **测试分三类**：重排（和 Python 参考逐元素相等）、矩阵乘（和「激活 × 解量化后的权重」比，容忍度较宽）、选择（期望的类名）。
+10. **Humming**：PyPI 包 `humming-kernels`（v0.35.0 的 CUDA 依赖钉了 0.1.20，导入名 `humming`），九张表的 CUDA 列表里各有一个包装类，最低算力 75，能跑 int8、FP8 激活的 W4A8；算力 90 时 `prioritize_humming` 把它挪到 Marlin 前。
+11. **部署者选格式看两条轴**。一是这一步受访存还是算力限制：decode 小 batch 受访存限制，只压权重的 W4A16 最划算（`qkv_proj`、M = 8 的访存下界从 BF16 的 15.07 µs 降到 3.92 µs）；prefill 大 batch 受算力限制，要激活也低精度才用得上低精度的 Tensor Core（M = 4096 的算力下界从 208.45 µs 降到 FP8 的 104.17 µs）。二是硬件：FP8 的 W8A8 从 Ada（89）起，按块 FP8 的专用 kernel 从 Hopper（90）起，FP4 的 W4A4 从 Blackwell（100）起，更老的卡只能按只量化权重跑。激活有异常值时 FP8 比 int8 稳。按块 FP8 是 `Fp8Config` 带 `weight_block_size` 的情形，走单独的候选表。
 
 **落地顺序**：
 
@@ -1634,7 +1900,7 @@ torch.testing.assert_close(marlin_q_w_1, marlin_q_w_2)
 5. 登记进候选表，定位置，补选择测试；
 6. 在真实 checkpoint 上启动，读层对象确认每一层选中的是它。
 
-配套代码：[`operator-development/low-bit-linear/`](https://github.com/arganzheng/ai-learning-labs/tree/main/operator-development/low-bit-linear)，`w4a16_linear.py` 是第三章的 W4A16 实现和两种布局的对比，`scaled_mm.py` 是 int8 与 FP8 的 scaled_mm。两个脚本只依赖 PyTorch，在笔记本的 CPU 上就能跑；第四章讲的 Marlin、Machete、CUTLASS 等真实 kernel 需要 NVIDIA 显卡，本文只读它们的源码，没有运行。
+配套代码：[`operator-development/low-bit-linear/`](https://github.com/arganzheng/ai-learning-labs/tree/main/operator-development/low-bit-linear)，`w4a16_linear.py` 是第三章的 W4A16 实现和两种布局的对比，`scaled_mm.py` 是 int8 与 FP8 的 scaled_mm，`format_roofline.py` 是第五章第 4 节三种格式的时间下界。前两个脚本只依赖 PyTorch，第三个只用 Python 标准库，都在笔记本的 CPU 上就能跑；第四章讲的 Marlin、Machete、CUTLASS 等真实 kernel 需要 NVIDIA 显卡，本文只读它们的源码，没有运行。
 
 ## 九、自测
 
@@ -1678,6 +1944,18 @@ torch.testing.assert_close(marlin_q_w_1, marlin_q_w_2)
 
    <details markdown="1"><summary>答案</summary>
    抛 `ValueError`。`_POSSIBLE_FP8_KERNELS` 里没有 `PlatformEnum.OOT` 这个键，选择函数用 `.get(current_platform._enum, [])` 取到空表，循环一次都不执行，直接走到末尾的 `raise`，消息里的理由列表是空的。要支持 FP8，得再用 `kernel_type="fp8"`（按块的用 `"fp8_block"`）登记一个 kernel。
+   </details>
+
+8. Llama 3 8B 的 `qkv_proj`（K = 4096、N = 6144）在 H100 SXM 上、M = 16 时，BF16 和 W4A16（group_size 128）的访存下界各约多少微秒？换成 FP8 W8A8，算力下界和访存下界各约多少，受谁限制？（3.35 TB/s，BF16 989 TFLOPS，FP8 1979 TFLOPS）
+
+   <details markdown="1"><summary>答案</summary>
+   BF16 读写 $$50{,}331{,}648 + 16 \times 4096 \times 2 + 16 \times 6144 \times 2 = 50{,}659{,}328$$ 字节，约 15.12 µs；W4A16 是 $$12{,}976{,}128 + 131{,}072 + 196{,}608 = 13{,}303{,}808$$ 字节，约 3.97 µs。FP8 的 FLOPs 是 $$2 \times 16 \times 4096 \times 6144 = 805{,}306{,}368$$，算力下界约 0.41 µs；字节 $$25{,}165{,}824 + 65{,}536 + 196{,}608 = 25{,}427{,}968$$，访存下界约 7.59 µs，受访存限制。
+   </details>
+
+9. 一个 DeepSeek-V3 那样按块量化的 FP8 checkpoint（`weight_block_size: [128, 128]`），部署在 L4（算力 89）上，不设任何开关，线性层选到哪个 kernel？激活按什么精度算？
+
+   <details markdown="1"><summary>答案</summary>
+   `MarlinFP8ScaledMMLinearKernel`，激活按 16 bit 算（W8A16），并打一条激活回退的告警。按块的表里排在它前面的四个都要 Hopper 或更新：FlashInfer 与 DeepGEMM 的组合只认 90，DeepGEMM 要 90、10.x 或 12.x，CUTLASS 按块要 90 起，B12x 要 12.x。Marlin FP8 从 75 起可用，`executed_activation_key` 返回 `None`。
    </details>
 
 [^q0]: 因为每个 kernel 要求权重按它自己的方式排在显存里，而重排是不可逆的一次性操作。选中 kernel 之后，`process_weights_after_loading` 把 checkpoint 布局的权重（GPTQ 是沿输入维每 8 个 4 bit 数装一个 int32）排成这个 kernel 的布局：Marlin 排成 16 × 64 的 tile、每个 int32 装一个线程在 Tensor Core 里持有的 8 个元素，Machete 按 64 × 128 的块预打包，Triton W4A16 改成沿输出维打包；scale 和 zero point 也各有各的处理。之后显存里只有这一种布局，别的 kernel 读不了；想在运行中换，要么重新加载并重排，要么同时存两份（Llama 3 8B 的 4 bit 线性层权重一份约 3.5 GB）。选择只看形状、类型、group_size 等配置，不看权重数值，所以在构造层、权重还没读进来时就能做。详见[第四章](#四现有实现的做法)。

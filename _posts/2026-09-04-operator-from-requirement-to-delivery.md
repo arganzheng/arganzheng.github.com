@@ -1604,8 +1604,8 @@ RMSNorm 交的这六样（契约、实现、选择、与编译器的接口、测
 |---|---|---|---|
 | 低比特线性层 | 权重的内存布局 | 读懂权重格式<br/>加载后把权重重排成 kernel 要的布局<br/>声明能处理哪些格式和位宽 | [《低比特线性层》](/low-bit-linear-layer-operators.html) |
 | attention 后端 | 跨步存在的 KV cache | 对 KV cache 的布局和块大小提的要求<br/>每步的写入和读取<br/>把公共元数据加工成 kernel 要的每步元数据<br/>CUDA Graph 能支持到哪一级 | [《attention 后端与 KV cache》](/attention-backends-and-kv-cache-operators.html) |
-| MoE 层 | 专家权重布局、跨卡通信、本步 token 数 | 路由、分发、专家计算、合并各段的接口<br/>各段怎样拼装<br/>按 GPU 型号调好的分块参数 | [《MoE 层》](/moe-layer-operators.html) |
-| all-reduce、采样 | 本步的消息大小、请求参数 | 每个实现一个「这个输入我接不接」的判断，调用时逐个问 | [《每步动态选择的算子——all-reduce 与采样》](/per-step-selected-operators-all-reduce-and-sampling.html) |
+| MoE 层 | 专家权重布局、跨卡通信、本步 token 数 | 路由、分发、专家计算、合并各段的接口<br/>各段怎样拼装<br/>按 GPU 型号调好的分块参数 | [《MoE 层（上）：算什么、怎样分段、现有实现》](/moe-layer-operators.html) |
+| all-reduce、采样 | 本步的消息大小、请求参数 | 每个实现一个「这个输入我接不接」的判断，调用时逐个问 | [《通信算子——all-reduce 及其与计算的重叠》](/communication-operators-all-reduce.html) |
 | 训练算子 | autograd 图里为反向保存的张量 | 反向怎么算<br/>为反向保存哪些张量<br/>重计算时能否原样重放 | [《带反向的算子》](/operators-with-backward.html) |
 
 表：各类算子在 RMSNorm 的基础上多交的东西

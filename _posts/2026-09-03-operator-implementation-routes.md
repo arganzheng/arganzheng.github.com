@@ -277,7 +277,7 @@ Table: CPU eager 追踪：加残差、RMSNorm、静态 FP8 量化的 16 次 ATen
 - 逐步物化中间结果时，每元素账面读写 87 字节，T = 64 时是 262,144 × 87 B = 21.75 MiB。若只计主体输入输出的一次读写，则只有读 `x`、`residual` 和写新 `residual`、FP8 输出：每元素 2 + 2 + 2 + 1 = 7 B，即 1.75 MiB。两者相差的是中间张量的读写账，不是实测显存流量；
 - 下面三条路线都可以把这段计算放进一个 kernel。7 字节是只计主体输入输出的口径，不限定生成代码实际读几遍。
 
-**后面几类算子里的例子**：每类算子都留着一份原语写的实现当基准和兜底，例如激活的 `SiluAndMul.forward_native`、RoPE 的 `RotaryEmbedding.forward_static`（[《无状态小算子——RMSNorm、激活与 RoPE》](/operator-from-requirement-to-delivery.html#八同一类的其他算子激活与-rope)）。训练侧 `torch.optim.AdamW` 的 for-loop 和 foreach 两种实现也是原语组合（[《训练特有的算子——融合优化器与有状态的 FP8》](/training-only-operators-fused-optimizers-and-stateful-fp8.html)）。
+**后面几类算子里的例子**：每类算子都留着一份原语写的实现当基准和兜底，例如激活的 `SiluAndMul.forward_native`、RoPE 的 `RotaryEmbedding.forward_static`（[《无状态小算子——RMSNorm、激活与 RoPE》](/operator-from-requirement-to-delivery.html#八同一类的其他算子激活与-rope)）。训练侧 `torch.optim.AdamW` 的 for-loop 和 foreach 两种实现也是原语组合（[《融合优化器》](/fused-optimizer-operators.html)）。
 
 ### 4. 编译器生成：Inductor 把原语融成一个 kernel
 
@@ -488,7 +488,7 @@ if hasattr(torch.ops._C, "rms_norm_per_block_quant"):
 - 一共 8 项，值都是 vLLM 自己写的 CUDA kernel。换进图的 kernel 也可以来自外部库：同一个 pass 在 [Blackwell](# "tip: NVIDIA 继 Hopper（H100）之后的一代 GPU 架构，B200 属于这一代，架构号 sm100。") 上、装了 FlashInfer 时，还会注册「`fused_add_rms_norm` + [NVFP4](# "tip: NVIDIA 的 4 位浮点量化格式：每 16 个元素一组，共用一个 FP8 的 scale，Blackwell 的 Tensor Core 能直接算。") 量化」的模式，换成 FlashInfer 库里的 `add_rmsnorm_fp4quant`，它不在这张表里（第 7 节）；
 - 归一化换成 LayerNorm，或者量化方式不在这些模式里，这条路线就不生效。每多一种组合，就要多一个融合 kernel、多注册一个模式。
 
-**后面几类算子里的例子**：`vllm/compilation/passes/fusion/` 下还有把 all-reduce 和它后面的 RMSNorm 换成一次融合调用的 `AllReduceFusionPass`（[《每步动态选择的算子——all-reduce 与采样》](/per-step-selected-operators-all-reduce-and-sampling.html)），以及 `AttnQuantFusionPass`（attention 的输出接量化）、`RopeKVCacheFusionPass`（RoPE 接写 KV cache）。
+**后面几类算子里的例子**：`vllm/compilation/passes/fusion/` 下还有把 all-reduce 和它后面的 RMSNorm 换成一次融合调用的 `AllReduceFusionPass`（[《通信算子——all-reduce 及其与计算的重叠》](/communication-operators-all-reduce.html)），以及 `AttnQuantFusionPass`（attention 的输出接量化）、`RopeKVCacheFusionPass`（RoPE 接写 KV cache）。
 
 ### 6. 直接手写：在 kernel 里把三步做完
 
@@ -550,7 +550,7 @@ for (int idx = threadIdx.x; idx < hidden_size; idx += blockDim.x) {
 
 这四样在一个算子上从头走到尾，见[《无状态小算子——RMSNorm、激活与 RoPE》](/operator-from-requirement-to-delivery.html)。
 
-**后面几类算子里的例子**：低比特线性层的 Marlin（`csrc/quantization/marlin/`，CUDA C++，[《低比特线性层》](/low-bit-linear-layer-operators.html)）；MoE 的 Triton 专家实现（`fused_moe/experts/triton_moe.py`，[《MoE 层》](/moe-layer-operators.html)）；自定义 all-reduce（`csrc/custom_all_reduce.cu`，[《每步动态选择的算子——all-reduce 与采样》](/per-step-selected-operators-all-reduce-and-sampling.html)）。训练侧「前向、反向各一个手写融合 kernel」是写反向的五种方式之一（[《带反向的算子》](/operators-with-backward.html)）。
+**后面几类算子里的例子**：低比特线性层的 Marlin（`csrc/quantization/marlin/`，CUDA C++，[《低比特线性层》](/low-bit-linear-layer-operators.html)）；MoE 的 Triton 专家实现（`fused_moe/experts/triton_moe.py`，[《MoE 层（上）：算什么、怎样分段、现有实现》](/moe-layer-operators.html)）；自定义 all-reduce（`csrc/custom_all_reduce.cu`，[《通信算子——all-reduce 及其与计算的重叠》](/communication-operators-all-reduce.html)）。训练侧「前向、反向各一个手写融合 kernel」是写反向的五种方式之一（[《带反向的算子》](/operators-with-backward.html)）。
 
 ### 7. 调外部库：用别人写好的 kernel，自己只写一层封装
 
@@ -661,7 +661,7 @@ flowchart TB
 - **对编译器同样不透明**：库里的 kernel 和手写的 `_C.xxx` 一样，是图里的一个外部调用，Inductor 不会把它和前后的原语融合。库里有融合版时，融合由库的那个 kernel 完成；
 - 三种引入方式（按 commit 从源码构建、pip 钉版本、运行时接入）各自怎样构建、怎样升级，见《算子工程》系列的《依赖、构建与交付》。
 
-**后面几类算子里的例子**：attention 的 FlashAttention 和 FlashInfer 两个后端（[《attention 后端与 KV cache》](/attention-backends-and-kv-cache-operators.html)）；MoE 专家计算的 DeepGEMM 和 FlashInfer（[《MoE 层》](/moe-layer-operators.html)）；FP8 线性层的 DeepGEMM `scaled_mm`（[《低比特线性层》](/low-bit-linear-layer-operators.html)）。
+**后面几类算子里的例子**：attention 的 FlashAttention 和 FlashInfer 两个后端（[《attention 后端与 KV cache》](/attention-backends-and-kv-cache-operators.html)）；MoE 专家计算的 DeepGEMM 和 FlashInfer（[《MoE 层（上）：算什么、怎样分段、现有实现》](/moe-layer-operators.html)）；FP8 线性层的 DeepGEMM `scaled_mm`（[《低比特线性层》](/low-bit-linear-layer-operators.html)）。
 
 ## 三、手写的技术栈
 
