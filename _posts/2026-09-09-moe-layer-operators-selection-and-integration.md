@@ -385,7 +385,7 @@ oracle 不直接看「H100、8 卡、DeepSeek-V3」这样的描述，它读的�
 - `use_all2all_kernels` 要求开了专家并行，并且数据并行、[PCP](# "tip: prefill context parallel，vLLM 的一种并行方式：把 prefill 序列的计算拆给多个 rank。")、序列并行至少有一个大于 1。所以 TP + EP 不用 all2all kernel，prepare/finalize 是单卡的那一个；
 - `auto` 的解析在 `config/parallel.py` 的 `_resolve_all2all_backend`：只有 `_prefers_one_sided_all2all` 为真（GB200 一类的 ARM 机柜，或者整个部署在一台 x86 [HGX](# "tip: NVIDIA 的 8 卡服务器平台，卡间用 NVLink 互连。") B200 / B300 上）并且装的 FlashInfer 有 one-sided 通信时，才解析成 `flashinfer_nvlink_one_sided`，其余都是 `allgather_reducescatter`。
 
-**量化格式**。判断表用六种常见格式：未量化的 bf16，[ModelOpt](# "tip: NVIDIA 的模型量化工具 TensorRT Model Optimizer，能导出 FP8、NVFP4 等格式的 checkpoint。") 导出的 FP8 和 NVFP4，DeepSeek-V3 一类的分块 FP8，[GPTQ](# "tip: 一种只量化权重的训练后量化方法，checkpoint 里存 4 bit 或 8 bit 整数权重和每组的 scale。") 的 W4A16，gpt-oss 的 MXFP4。NVFP4、MXFP4 都是 4 bit 浮点、按小块共用 scale 的格式，见[《低比特线性层》的「MXFP4、NVFP4、MXFP8、MXFP6」](/low-bit-linear-layer-operators.html#7-mxfp4nvfp4mxfp8mxfp6)。它们传给 oracle 的键是：
+**量化格式**。判断表用六种常见格式：未量化的 bf16，[ModelOpt](# "tip: NVIDIA 的模型量化工具 TensorRT Model Optimizer，能导出 FP8、NVFP4 等格式的 checkpoint。") 导出的 FP8 和 NVFP4，DeepSeek-V3 一类的分块 FP8，[GPTQ](# "tip: 一种只量化权重的训练后量化方法，checkpoint 里存 4 bit 或 8 bit 整数权重和每组的 scale。") 的 W4A16，gpt-oss 的 MXFP4。NVFP4、MXFP4 都是 4 bit 浮点、按小块共用 scale 的格式，见[《低比特线性层》的「MXFP4、NVFP4、MXFP8、MXFP6」](/low-bit-linear-layer-operators.html#8-mxfp4nvfp4mxfp8mxfp6)。它们传给 oracle 的键是：
 
 | 格式 | 典型 checkpoint | 量化方法类 | 权重键 | 激活键 | oracle 文件 |
 |---|---|---|---|---|---|

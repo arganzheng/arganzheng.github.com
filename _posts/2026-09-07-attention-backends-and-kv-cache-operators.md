@@ -1214,7 +1214,7 @@ common_kwargs = dict(
 
 ### 10. FP8 与 NVFP4 KV cache：scale 从哪来，读取时谁来反量化
 
-`--kv-cache-dtype fp8` 让 KV cache 的每个数只占 1 字节（E4M3，它的格子怎么分布见[《低比特线性层》的「FP8：E4M3 与手算」](/low-bit-linear-layer-operators.html#6-fp8e4m3-与手算)），同样的显存能放两倍的 token。写入一侧第 2 节已经看到：`reshape_and_cache_flash` 拷贝时用 `layer._k_scale`、`layer._v_scale` 把 bf16 量化成 FP8。还剩两个问题：这两个 scale 从哪来、多细；读取时各后端怎样用它们。
+`--kv-cache-dtype fp8` 让 KV cache 的每个数只占 1 字节（E4M3，它的格子怎么分布见[《低比特线性层》的「FP8：E4M3 与手算」](/low-bit-linear-layer-operators.html#7-fp8e4m3-与手算)），同样的显存能放两倍的 token。写入一侧第 2 节已经看到：`reshape_and_cache_flash` 拷贝时用 `layer._k_scale`、`layer._v_scale` 把 bf16 量化成 FP8。还剩两个问题：这两个 scale 从哪来、多细；读取时各后端怎样用它们。
 
 **scale 从哪来**。加载权重之后，`Attention` 层上挂的 `BaseKVCacheMethod` 决定 `_k_scale`、`_v_scale` 的值：
 

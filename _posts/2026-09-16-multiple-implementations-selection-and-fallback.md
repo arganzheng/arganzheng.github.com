@@ -111,9 +111,9 @@ Table: H100 上 Llama 3 8B 的 qkv_proj 沿 CUDA 候选表的选择过程（vLLM
 
 | 问题 | 这个例子里的答案 | 展开的小节 |
 |---|---|---|
-| 候选在哪登记，按什么排 | `kernels/linear/__init__.py` 的 `_POSSIBLE_KERNELS`，每个平台一张按性能排好的列表；[compute capability](# "tip: NVIDIA GPU 的架构版本号，vLLM 写成整数：A100 是 80，H100 是 90，B200 是 100。") 为 90 时 Humming 被挪到 Marlin 前面 | [《低比特线性层》的「九张候选表」](/low-bit-linear-layer-operators.html#1-九张候选表)与[「顺序的依据」](/low-bit-linear-layer-operators.html#2-顺序的依据) |
-| 谁判断一个候选能不能做 | 候选自己：`is_supported` 回答这台机器行不行，`can_implement(config)` 回答这一层行不行，都返回（能否，理由） | [「基类的方法」](/low-bit-linear-layer-operators.html#2-基类的方法) |
-| 几个都能做时取谁 | 从前往后第一个通过的，后面的不再问 | [「选择循环」](/low-bit-linear-layer-operators.html#4-选择循环) |
+| 候选在哪登记，按什么排 | `kernels/linear/__init__.py` 的 `_POSSIBLE_KERNELS`，每个平台一张按性能排好的列表；[compute capability](# "tip: NVIDIA GPU 的架构版本号，vLLM 写成整数：A100 是 80，H100 是 90，B200 是 100。") 为 90 时 Humming 被挪到 Marlin 前面 | [《低比特线性层》的「候选表与排序的依据」](/low-bit-linear-layer-operators.html#3-候选表与排序的依据) |
+| 谁判断一个候选能不能做 | 候选自己：`is_supported` 回答这台机器行不行，`can_implement(config)` 回答这一层行不行，都返回（能否，理由） | [「基类的方法」](/low-bit-linear-layer-operators.html#1-基类的方法) |
+| 几个都能做时取谁 | 从前往后第一个通过的，后面的不再问 | [「选择循环」](/low-bit-linear-layer-operators.html#1-选择循环) |
 | 全都不能做怎么办 | 抛 `ValueError`，消息里每个候选一条理由。这张表里没有「慢但一定能做」的实现 | [「全都选不到时」](/low-bit-linear-layer-operators.html#5-全都选不到时) |
 | 怎么知道选了谁 | debug 日志里每种 kernel 一行；逐层要读层对象的 `quant_method.kernel`。成功时，被跳过的候选的理由不记录 | [「确认选中了谁」](/low-bit-linear-layer-operators.html#3-确认选中了谁) |
 
@@ -122,7 +122,7 @@ Table: 一次低比特线性层选择里的五个问题
 **说明**：
 
 - 这五个问题对任何一套选择机制都成立，第四章的四张小表逐机制回答它们；
-- 这个例子里还藏着第六件事：**时间**。选择发生在构造层的时候，权重还没读进来；选中之后权重被重排成 Machete 的布局，表里别的 kernel 读不了（[「同一层在各 kernel 下的布局」](/low-bit-linear-layer-operators.html#9-同一层在各-kernel-下的布局)）。所以这项选择只能做一次，运行中不能换。RMSNorm 没有这个约束，all-reduce 则相反，不到调用时定不下来。第三章按这一点来排全部机制；
+- 这个例子里还藏着第六件事：**时间**。选择发生在构造层的时候，权重还没读进来；选中之后权重被重排成 Machete 的布局，表里别的 kernel 读不了（[「同一层在各 kernel 下的布局」](/low-bit-linear-layer-operators.html#11-同一层在各-kernel-下的布局)）。所以这项选择只能做一次，运行中不能换。RMSNorm 没有这个约束，all-reduce 则相反，不到调用时定不下来。第三章按这一点来排全部机制；
 - 部署者能做的有两样：`--linear-backend` 把表过滤成只剩某个后端的候选，`VLLM_DISABLED_KERNELS` 按类名删候选（[「部署者能动的开关」](/low-bit-linear-layer-operators.html#6-部署者能动的开关)）。
 
 ## 三、按「绑什么、什么时候定」比较全部选择机制
@@ -264,7 +264,7 @@ vLLM IR（`vllm/ir/`）在 `CustomOp` 和各家 kernel 之间加了一层：每�
 
 **说明**：
 
-- 九张表共用同一个结构（禁用检查、`is_supported`、`can_implement`，首个命中），选不到时的行为却分两种：mixed precision、int8、FP8 的表里没有必定成功的实现，全被拒就抛 `ValueError`；NVFP4、MXFP4、MXFP8、MXFP6 的表里放了解量化再矩阵乘的模拟实现（[「新格式与模拟实现」](/low-bit-linear-layer-operators.html#8-新格式与模拟实现)）；
+- 九张表共用同一个结构（禁用检查、`is_supported`、`can_implement`，首个命中），选不到时的行为却分两种：mixed precision、int8、FP8 的表里没有必定成功的实现，全被拒就抛 `ValueError`；NVFP4、MXFP4、MXFP8、MXFP6 的表里放了解量化再矩阵乘的模拟实现（[「新格式与模拟实现」](/low-bit-linear-layer-operators.html#9-新格式与模拟实现)）；
 - 九张表的候选里，运行中会切换 kernel 的是 ROCm 上的 `RDNAHybridW4A16LinearKernel`：它内部的两个 kernel 读同一份缓冲区，每次调用按激活的行数切换（本章第 1 节的表）。**能不能晚定，看的是候选之间是否共用同一份布局，不是看算子是哪一类。**
 
 ### 6. LoRA：一个平台一种 kernel，每步变的是编号表
@@ -638,7 +638,7 @@ Table: 各套机制的表尾有没有必定成功的实现、选不到时怎样�
 
 有兜底的那几行，要么什么都不绑，要么绑的是本步属性，要么几个候选读写同一份状态（线性注意力与 SSM 的 kernel）：它们的参考实现和首选实现读写同样的数据，换过去不用动任何别的东西。没有兜底的三套 vLLM 机制都绑互不兼容的持久布局，一个「什么都能做」的实现意味着一种通用但慢的布局，第五章第 4 节算这笔账。FP8 recipe 没有兜底是另一回事：换一种 recipe 就换了 scale 的算法，训练的数值随之变化，TE 不替部署者做这个决定。
 
-兜底必须在表尾。NVFP4 的 CUDA 表里，`HummingNvFp4LinearKernel` 排在必定成功的 `EmulationNvFp4LinearKernel` 后面，自动选择走到模拟实现就一定返回，它后面的候选轮不到（[《低比特线性层》的「顺序的依据」](/low-bit-linear-layer-operators.html#2-顺序的依据)）。**排在兜底之后的候选，要靠别的入口才能被选中。**
+兜底必须在表尾。NVFP4 的 CUDA 表里，`HummingNvFp4LinearKernel` 排在必定成功的 `EmulationNvFp4LinearKernel` 后面，自动选择走到模拟实现就一定返回，它后面的候选轮不到（[《低比特线性层》的「候选表与排序的依据」](/low-bit-linear-layer-operators.html#3-候选表与排序的依据)）。**排在兜底之后的候选，要靠别的入口才能被选中。**
 
 ### 4. 选择结果可解释、可观测
 

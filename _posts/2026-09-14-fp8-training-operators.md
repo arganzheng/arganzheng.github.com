@@ -736,7 +736,7 @@ delayed scaling 的状态两条都满足：
 - 32 是 `transformer_engine/pytorch/constants.py` 里的 `MXFP8_BLOCK_SCALING_SIZE = 32`。`MXFP8BlockScaling` 的文档字符串：「Each group of 32 consecutive values is scaled together using their own scaling factor. The type of the scaling factor is E8M0 (8 bits of exponent, 0 bits of mantissa), equivalent to scaling by a power of 2.」；
 - 「无跨步状态」的依据：`transformer_engine/pytorch/quantization.py` 里 `Float8CurrentScalingRecipeState`、`MXFP8BlockScalingRecipeState`、`Float8BlockScalingRecipeState` 的文档字符串都写着不需要状态（does not require state），构造时一个张量也不建；
 - 后两种默认前向、反向都用 E4M3。TE 文档 `docs/features/low_precision_training/fp8_blockwise_scaling/fp8_blockwise_scaling.rst` 给的理由：「with multiple scaling factors per tensor the dynamic range requirement is lowered, so E4M3 is usually sufficient」。一个张量有多个 scale 时，每个 scale 只需覆盖一块的数值范围，梯度不必再用指数位多的 E5M2；
-- `NVFP4BlockScaling` 是两级：每 16 个元素一个 E4M3 的 scale，外加整个张量一个 FP32 的 scale，两级都取自这一步，也没有跨步状态。本文只讲 FP8 的四种；4 bit 格式的打包见[《低比特线性层》](/low-bit-linear-layer-operators.html#7-mxfp4nvfp4mxfp8mxfp6)。
+- `NVFP4BlockScaling` 是两级：每 16 个元素一个 E4M3 的 scale，外加整个张量一个 FP32 的 scale，两级都取自这一步，也没有跨步状态。本文只讲 FP8 的四种；4 bit 格式的打包见[《低比特线性层》](/low-bit-linear-layer-operators.html#8-mxfp4nvfp4mxfp8mxfp6)。
 
 一次量化里，scale 是怎样得到的：
 
@@ -1201,7 +1201,7 @@ for i in range(8):
 
 ### 7. 行内的通道异常值：1×128 与 1×32 的差别
 
-上一节里 1×128 和 1×32 没有差别，因为一行之内没有量级差。激活里常见的是另一种分布：少数几个通道（K 维上固定的几列）在每个 token 上都比其余大很多，[《低比特线性层》的「scaled_mm 的最小版」](/low-bit-linear-layer-operators.html#5-scaled_mm-的最小版)里用这样的激活比过 int8 和 FP8。这里把它推到极端：8 行，每行第 5 列都是 50000，其余 255 列是标准正态。
+上一节里 1×128 和 1×32 没有差别，因为一行之内没有量级差。激活里常见的是另一种分布：少数几个通道（K 维上固定的几列）在每个 token 上都比其余大很多，[《低比特线性层》的「激活有没有异常值」](/low-bit-linear-layer-operators.html#3-激活有没有异常值int8-还是-fp8)里用这样的激活比过 int8 和 FP8。这里把它推到极端：8 行，每行第 5 列都是 50000，其余 255 列是标准正态。
 
 块沿 K 维切，第 5 列落在每行的第一块里。三种粒度下，一行里和异常值共用一个 scale 的列：
 

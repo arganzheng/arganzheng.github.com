@@ -179,7 +179,7 @@ $$xA_1' = (3, 0)$$，$$(xA_1')B_1' = 3 \times (0,1,0,1) + 0 \times (0,0,0,0) = (
 
 基座 $$xW$$ 和 LoRA 增量是两次独立的计算，最后相加：
 
-- **基座可以是任何实现**。[《低比特线性层》](/low-bit-linear-layer-operators.html#3-量化方法类怎样用-kernel)里选中的 Marlin、Machete、scaled_mm 照常执行，权重的低比特布局 LoRA 一侧不读也不改；
+- **基座可以是任何实现**。[《低比特线性层》](/low-bit-linear-layer-operators.html#2-量化方法类怎样用-kernel)里选中的 Marlin、Machete、scaled_mm 照常执行，权重的低比特布局 LoRA 一侧不读也不改；
 - **LoRA 一侧要原始激活**。基座 kernel 可能吃已量化的激活（FP8 [W8A8](# "tip: 权重和激活都量化成 8 bit 的方案，见《低比特线性层》。") 时，前一个算子直接输出 FP8），LoRA 的 A、B 是 bf16 / fp16，要原始的 bf16 激活。vLLM 在 `BaseLinearLayerWithLoRA` 上设 `requires_unquantized_input = True`，`get_input_quant_key` 查到这个标记就返回 `None`，前一个算子不会把激活提前量化好再交过来（`vllm/model_executor/layers/fusion/quant_activation.py` 的 `get_input_quant_key`）；
 - **LoRA 的增量不经过量化**：增量是 bf16 / fp16 算出来再加到基座输出上的。所以量化基座 + LoRA 的结果和「未量化基座 + 同一个 adapter」不完全一样，差的是基座本身的量化误差；adapter 若是在未量化的基座上训练的，这个失配见[《LoRA 专题（03）》的「量化底座与 adapter 的失配」](/lora-in-production-adapters-merging-multi-lora-and-serving.html#五量化底座与-adapter-的失配)。
 

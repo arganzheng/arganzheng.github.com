@@ -611,7 +611,7 @@ Table: Llama 3 8B 的权重换成 4 bit 后 decode 步读权重的下限（H100�
 - 例子：H100 上一个对称 4 bit、组大小 128、bf16 激活的 GPTQ 模型，候选表第一项 `CutlassW4A8LinearKernel` 要求 FP8 激活，拒绝；第二项 `MacheteLinearKernel` 接受，加载后调用 `machete_prepack_B` 重排权重；
 - 这是推理侧独有的：训练要对权重求梯度、更新权重，权重必须保持在可以直接运算的格式里；推理的权重只读，可以为某一个 kernel 重排到最适合它读取的样子。
 
-量化与打包的手算、各 kernel 的权重布局见[《低比特线性层》的「两类低比特线性层算什么」](/low-bit-linear-layer-operators.html#二两类低比特线性层算什么)与[「现有实现的做法」](/low-bit-linear-layer-operators.html#四现有实现的做法)，候选表与选择循环见[「什么时候选哪种」](/low-bit-linear-layer-operators.html#五什么时候选哪种)与[「接进 vLLM」](/low-bit-linear-layer-operators.html#六接进-vllm)。
+量化与打包的手算、各 kernel 的权重布局见[《低比特线性层》的「低比特线性层算什么」](/low-bit-linear-layer-operators.html#二低比特线性层算什么)与[「现有实现的做法」](/low-bit-linear-layer-operators.html#四现有实现的做法)，候选表与选择循环见[「vLLM 怎样选 kernel」](/low-bit-linear-layer-operators.html#六vllm-怎样选-kernel)与[「把自己的 kernel 接进 vLLM」](/low-bit-linear-layer-operators.html#七把自己的-kernel-接进-vllm)。
 
 ### 4. 采样
 

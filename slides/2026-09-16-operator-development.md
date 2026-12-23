@@ -240,37 +240,63 @@ vLLM IR（第七章第 4、5 节）：v0.35.0 里 RMSNorm 的一次调用穿过�
 
 **选了 kernel 就定了权重布局，所以只能在加载时选一次**
 
-| `qkv_proj` 加载后 | `qweight` 形状（int32） | 一个 int32 里的 8 个权重 |
-|---|---|---|
-| GPTQ checkpoint | `(512, 6144)` | 同一输出通道、8 个相邻输入位置 |
-| Marlin | `(256, 12288)` | 一个线程在 Tensor Core 里持有的 8 个 |
-| Machete | `(512, 6144)` | 按 64 × 128 的块预打包 |
-| ExLlama | `(512, 6144)` | 原地洗牌后的顺序 |
-| Triton W4A16 | `(4096, 768)` | 同一输入位置、8 个相邻输出通道 |
-| CPU WNA16 | `(384, 8192)` | 沿输出维打包，每 16 个输出通道一行 |
+![同一层权重在四种布局下的前三个 int32](/img/in-post/low-bit-linear-layer-operators-first-int32.svg){: style="max-height: 440px"}
 
 <aside class="notes" markdown="1">
-原文 /low-bit-linear-layer-operators.html，表在第四章第 9 节。例子是 Llama 3 8B 的 `qkv_proj`：K = 4096，N = 6144，对称 4 bit，group_size 128；未量化约 50.3 MB，4 bit 约 12.6 MB。六行字节数相同，没有任何两个 kernel 的布局相同。
-两类算什么（第二章）：W4A16 权重 4 bit、每组一个 scale，激活 bf16，内层 `acc += x * ((u - z) * s)`；W8A8（int8 或 FP8）权重和激活都低精度，矩阵乘后乘两个 scale，这个算子叫 scaled_mm。最小实现四步：解包、减偏置、乘 scale、矩阵乘，真实 kernel 把四步合进内层循环。最小 Triton kernel（第三章第 6 节）只抓这一个难点：权重一直是打包的 int32，K 循环里边读边解包、乘本组 scale 再 `tl.dot`，解出的权重只活在寄存器里；先解包落回显存一步要搬 113.6 MB，边读边解包 13.0 MB。约束是一个 K 块不跨组（`group_size % BLOCK_K == 0`），跨了不报错、结果错。
+原文 /low-bit-linear-layer-operators.html，图和完整的表在第四章第 11 节。例子是 Llama 3 8B 的 `qkv_proj`：K = 4096，N = 6144，对称 4 bit，group_size 128；未量化约 50.3 MB，4 bit 约 12.6 MB。六行字节数相同，没有任何两个 kernel 的布局相同。
+名字（第二章第 1 节）：W 后面是权重的 bit 数，A 后面是激活的 bit 数。算什么（第二章）：W4A16 权重 4 bit、每组一个 scale，激活 bf16，内层 `acc += x * ((u - z) * s)`；W8A8（int8 或 FP8）权重和激活都低精度，矩阵乘后乘两个 scale，这个算子叫 scaled_mm。最小实现四步：解包、减偏置、乘 scale、矩阵乘，真实 kernel 把四步合进内层循环。最小 Triton kernel（第三章第 6–9 节）只抓这一个难点：权重一直是打包的 int32，K 循环里边读边解包、乘本组 scale 再 `tl.dot`，解出的权重只活在寄存器里；先解包落回显存一步要搬 113.6 MB，边读边解包 13.0 MB。约束是一个 K 块不跨组（`group_size % BLOCK_K == 0`），跨了不报错、结果错。
 同一份权重的两种打包布局（第三章第 4 节）：沿输入维 `[K // 8, N]` 或沿输出维 `[K, N // 8]`；读错布局不报错、形状也对得上，只有结果是错的。布局、重排函数、内层循环三者是一套。运行中换 kernel 只能重新加载并重排，或存两份权重。
+</aside>
+
+<!-- v -->
+
+### 最小 Triton kernel：边读边解包
+
+![W4A16 kernel 的两轮 K 循环](/img/in-post/low-bit-linear-layer-operators-k-loop.svg){: style="max-height: 440px"}
+
+**解出来的权重只活在寄存器里，不写回显存**
+
+<aside class="notes" markdown="1">
+原文第三章第 7 节的步进动画（缩小到 K = 16、N = 4）。第 0 列前 8 个权重是第二章手算的那一组，第 0 轮的 acc 是 −0.36。`qkv_proj` 一步搬的字节：不量化 50.3 MB，先解包写回再乘 113.6 MB，边读边解包 13.0 MB。真实的 BLOCK_K 是 32，一轮读 4 行 int32。
 </aside>
 
 <!-- v -->
 
 ### 三个时间点：选、重排、调
 
-| 时间点 | 发生什么 | 调到的方法 |
-|---|---|---|
-| ① 构造层时（权重还没读） | 只看形状、类型、group_size，选出 kernel 类 | `is_supported`、`can_implement` |
-| ② 权重加载之后（每层一次） | 把层上的参数原地换成 kernel 的布局 | `process_weights_after_loading` |
-| ③ 每次前向 | 直接转给构造时存下的 kernel 实例 | `apply_weights` |
+![一层 qkv_proj 的参数在四个时刻是什么样](/img/in-post/low-bit-linear-layer-operators-layer-states.svg){: style="max-height: 420px"}
 
 **② 不可逆：之后 checkpoint 的布局不在显存里了**
 
 <aside class="notes" markdown="1">
-原文第六章第 1–4 节。`is_supported` 回答这台机器能不能跑，`can_implement(config)` 回答这一层能不能做，都是类方法，返回（能否，理由）。③ 里没有任何选择。
+原文第四章第 1 节，接口细节在第七章第 1、2 节。`is_supported` 回答这台机器能不能跑，`can_implement(config)` 回答这一层能不能做，都是类方法，返回（能否，理由）。③ 里没有任何选择。
 量化方法类（如 `AutoGPTQLinearMethod`）懂 checkpoint，把它归一成约定的布局并填配置；kernel 从约定的布局排成自己的。调用点在 `layers/linear.py`（`create_weights`、`apply`）和 `model_loader/utils.py`。
-能在运行中切换的例外：ROCm 的 `RDNAHybridW4A16LinearKernel` 按 token 数切换；按块 FP8 表里排第一的 `FlashInferFp8DeepGEMMDynamicBlockScaledKernel` 在 M < 32 时用 FlashInfer、M ≥ 32 时用 DeepGEMM（第五章第 6 节）。两者都靠几个 kernel 读同一份缓冲区。
+能在运行中切换的前提是布局相同：ROCm 的 `RDNAHybridW4A16LinearKernel` 按 token 数切换；按块 FP8 表里排第一的 `FlashInferFp8DeepGEMMDynamicBlockScaledKernel` 在 M < 32 时用 FlashInfer、M ≥ 32 时用 DeepGEMM（第四章第 11 节）。两者都靠几个 kernel 读同一份缓冲区。
+</aside>
+
+<!-- v -->
+
+### 部署者选格式：先看这一步受访存还是算力限制
+
+![三种格式的时间下界随 M 的变化](/img/in-post/low-bit-linear-layer-operators-time-bound.svg){: style="max-height: 420px"}
+
+**H100 上 M 小于 164 选 W4A16，以上选 FP8 W8A8**
+
+<aside class="notes" markdown="1">
+原文第五章第 1 节。M 是一步的 token 数：decode 时约等于同时在跑的请求数。M = 8 的访存下界：BF16 15.07 µs、W4A16 3.92 µs、FP8 7.55 µs；M = 4096 的算力下界：BF16 与 W4A16 208.45 µs、FP8 104.17 µs。H100 SXM 标称值：BF16 dense 989 TFLOPS，FP8 dense 1979 TFLOPS，HBM3 3.35 TB/s；`format_roofline.py` 的输出。各条线自己的拐弯处：W4A16 在 M = 87 转为受算力限制，BF16 在 336，FP8 在 366；换格式的分界是两条线相交的地方：W4A16 与 FP8 在 164，与 BF16 在 336。这些都是下界：W4A16 的 kernel 每个权重多几条解包、乘 scale 的指令；W8A8 每次前向多一次激活量化。
+</aside>
+
+<!-- v -->
+
+### 部署者选格式：再看 GPU 是哪一代、激活有没有异常值
+
+![五代 GPU 加载各种量化格式时实际怎样算](/img/in-post/low-bit-linear-layer-operators-gpu-format.svg){: style="max-height: 380px"}
+
+- 激活有异常值：FP8 比 int8 稳；分布均匀：int8 误差略小
+
+<aside class="notes" markdown="1">
+原文第五章第 2–4 节。只量化权重的后备从 Turing（75）起就有，所以「checkpoint 能不能加载」和「能不能用上低精度的 Tensor Core」是两回事；H100 上加载 NVFP4 checkpoint，默认按只量化权重跑；L4（89）上按块 FP8 落到 Marlin 的 W8A16 并打告警。
+int8 还是 FP8 看激活的分布（第五章第 3 节）：没有异常值时 int8 误差 0.0117、FP8 0.0383；前 2 个通道乘 50 之后 int8 变成 0.0502（23.14% 的激活被量化成 0），FP8 是 0.0258。按块 FP8 是 `Fp8Config` 带 `weight_block_size` 的情形（权重 128 × 128 一个 scale，激活每 token 每 128 个一个、只能动态），走单独的候选表。
 </aside>
 
 <!-- v -->
@@ -287,30 +313,8 @@ vLLM IR（第七章第 4、5 节）：v0.35.0 里 RMSNorm 的一次调用穿过�
 | NVFP4、MXFP4、MXFP8、MXFP6 | 没有专用 kernel 的 GPU | 模拟实现 |
 
 <aside class="notes" markdown="1">
-原文第五章第 1–3 节。`kernels/linear/__init__.py` 里九张候选表共 110 个条目，按格式分、按平台列、按性能排，从前往后取第一个能用的。依据：CutlassW4A8 要 FP8 激活；Machete 要求算力正好是 90，形状是 64 / 128 的倍数；B200 上 Machete 不接。新实现排在哪：只覆盖一代 GPU 或一种形状但更快的排前面；适用面广的排在专用的后面；纯解量化的兜底排最后。
-Humming（第四章第 10 节）：PyPI 包 `humming-kernels`（v0.35.0 的 CUDA 依赖钉 0.1.20），九张表的 CUDA 列表里各有一个包装类，最低算力 75，能跑 int8、FP8 激活的 W4A8；算力 90 时 `prioritize_humming` 把它挪到 Marlin 前。
-</aside>
-
-<!-- v -->
-
-### 部署者选格式：先看这一步受访存还是算力限制
-
-| 格式 | M = 8 的访存下界 | M = 4096 的算力下界 |
-|---|---|---|
-| BF16 | 15.07 µs | 208.45 µs |
-| W4A16（group 128） | 3.92 µs | 208.45 µs |
-| W8A8 FP8 | 7.55 µs | 104.17 µs |
-
-Table: qkv_proj 在 H100 SXM 上三种格式的时间下界
-
-- decode 小 batch 受访存限制：只压权重的 W4A16 最划算
-- prefill 大 batch 受算力限制：激活也低精度才用得上低精度的 Tensor Core
-- 硬件：FP8 W8A8 从 89 起，按块 FP8 的专用 kernel 从 90 起，FP4 W4A4 从 100 起
-
-<aside class="notes" markdown="1">
-原文第五章第 4–6 节。H100 SXM 标称值：BF16 dense 989 TFLOPS，FP8 dense 1979 TFLOPS，HBM3 3.35 TB/s；`format_roofline.py` 的输出。交叉点：W4A16 在 M = 87 时转为受算力限制，BF16 在 336，FP8 在 366。这些都是下界：W4A16 的 kernel 每个权重多几条解包、乘 scale 的指令；W8A8 每次前向多一次激活量化。
-第二条轴是硬件（第五章第 5 节）：只量化权重的后备从 Turing（75）起就有，所以「checkpoint 能不能加载」和「能不能用上低精度的 Tensor Core」是两回事；H100 上加载 NVFP4 checkpoint，默认按只量化权重跑；L4（89）上按块 FP8 落到 Marlin 的 W8A16 并打告警。
-int8 还是 FP8 看激活的分布（第三章第 5 节）：没有异常值时 int8 误差 0.0117、FP8 0.0383；前 2 个通道乘 50 之后 int8 变成 0.0502（23.14% 的激活被量化成 0），FP8 是 0.0258。按块 FP8 是 `Fp8Config` 带 `weight_block_size` 的情形（权重 128 × 128 一个 scale，激活每 token 每 128 个一个、只能动态），走单独的候选表。
+原文第六章。`kernels/linear/__init__.py` 里九张候选表共 110 个条目，按格式分、按平台列、按性能排，从前往后取第一个能用的。依据：CutlassW4A8 要 FP8 激活；Machete 要求 compute capability 正好是 90，形状是 64 / 128 的倍数；B200 上 Machete 不接。新实现排在哪：只覆盖一代 GPU 或一种形状但更快的排前面；适用面广的排在专用的后面；纯解量化的兜底排最后。
+Humming（第四章第 10 节）：PyPI 包 `humming-kernels`（v0.35.0 的 CUDA 依赖钉 0.1.20），九张表的 CUDA 列表里各有一个包装类，最低 compute capability 75，能跑 int8、FP8 激活的 W4A8；H100 上 `prioritize_humming` 把它挪到 Marlin 前。
 </aside>
 
 <!-- v -->
@@ -328,7 +332,7 @@ int8 还是 FP8 看激活的分布（第三章第 5 节）：没有异常值时 
 **`can_implement` 的每一条限制都返回一句人能读懂的理由**
 
 <aside class="notes" markdown="1">
-原文第六章第 5–8 节、第七章。全部候选被拒时，这些理由就是部署者看到的错误信息：mixed precision、int8、FP8 的表没有兜底，构造模型时抛 `ValueError`，每个候选一条理由；NVFP4、MXFP4、MXFP8、MXFP6 退到模拟实现（NVFP4 打告警）。W4A16 不兜底是有意的：解量化再乘要读 4 倍的权重字节。部署者能动的开关 `VLLM_DISABLED_KERNELS`、`--linear-backend` 只能删，不能排。
+原文第七章、第八章；选不到时与开关在第六章第 5、6 节。全部候选被拒时，这些理由就是部署者看到的错误信息：mixed precision、int8、FP8 的表没有兜底，构造模型时抛 `ValueError`，每个候选一条理由；NVFP4、MXFP4、MXFP8、MXFP6 退到模拟实现（NVFP4 打告警）。W4A16 不兜底是有意的：解量化再乘要读 4 倍的权重字节。部署者能动的开关 `VLLM_DISABLED_KERNELS`、`--linear-backend` 只能删，不能排。
 测试：重排和 Python 参考逐元素相等；矩阵乘和「激活 × 解量化后的权重」比（`test_marlin_gemm` 平均相对误差小于 0.04，`test_triton_w4a16` rtol、atol 0.01）；选择断言期望的类名。选中了谁在 DEBUG 日志里每种 kernel 一行，逐层读 `quant_method.kernel`（FP8 是 `quant_method.fp8_linear`）。
 落地顺序：先定布局 → PyTorch 写重排和解量化再乘的参考前向，在 CPU 上和 `F.linear` 对上 → 写 kernel 和 GPU 上的重排 → 包装类 → 登记、定位置、补选择测试 → 在真实 checkpoint 上读层对象确认。
 本篇常见误区：「候选都做不了会退到一个慢实现」；「权重读错布局会报错」；「`VLLM_DISABLED_KERNELS` 能调顺序」；「运行中可以按 batch 换 kernel」。
@@ -1255,7 +1259,7 @@ IR 满足前三条仍被弃用（第四章第 6 节）：四个条件评的是�
 **看的是候选之间是否共用同一份持久布局，不是算子有没有持久布局**
 
 <aside class="notes" markdown="1">
-前两行是原文第三章第 1 节；第三行出自《低比特线性层》第五章第 6 节。行数少的上限是 5 行（gfx1151 上 8 行）；skinny kernel 直接读这份缓冲区，Triton kernel 用 `w_q.view(torch.int32)` 把同一块内存看成 [N, K/8]。三个类都把切换做在一个候选的内部：对选择层来说各是一个候选，构造时照常只选一次。Machete 和 Marlin 之间做不到这一点，要的是两种排法，想在运行中换就得存两份权重。
+前两行是原文第三章第 1 节；第三行出自《低比特线性层》第四章第 11 节。行数少的上限是 5 行（gfx1151 上 8 行）；skinny kernel 直接读这份缓冲区，Triton kernel 用 `w_q.view(torch.int32)` 把同一块内存看成 [N, K/8]。三个类都把切换做在一个候选的内部：对选择层来说各是一个候选，构造时照常只选一次。Machete 和 Marlin 之间做不到这一点，要的是两种排法，想在运行中换就得存两份权重。
 </aside>
 
 <!-- v -->
@@ -1353,7 +1357,7 @@ flowchart LR
 | 04 | 计算量 0.60%；每个槽位 80 MiB（rank 16） | 08 | 369 个 JSON；14 项检查 |
 
 <aside class="notes" markdown="1">
-各篇小结里的数字，对着 vLLM v0.35.0。02：bf16 在 1.86 附近允许上下各 3 格。03：`qkv_proj` 的 `qweight` 约 12.6 MB；W4A16 的交叉点 M = 87。04：Llama 3 8B 一层、rank 16；32 层每个槽位 80 MiB，`max_loras` 设成 8 是 640 MiB。06：Qwen3-Next，混合模型 attention 的 `block_size` 调到 576。08：FP8 分块在 H100 只开 TP 时是 `TritonExperts`。
+各篇小结里的数字，对着 vLLM v0.35.0。02：bf16 在 1.86 附近允许上下各 3 格。03：`qkv_proj` 的 `qweight` 约 12.6 MB；W4A16 在 M 小于 164 时最快。04：Llama 3 8B 一层、rank 16；32 层每个槽位 80 MiB，`max_loras` 设成 8 是 640 MiB。06：Qwen3-Next，混合模型 attention 的 `block_size` 调到 576。08：FP8 分块在 H100 只开 TP 时是 `TritonExperts`。
 </aside>
 
 ---
