@@ -366,7 +366,7 @@ def rms_norm(
 |---|---|---|---|---|
 | 参考实现，名字 `native` | 原语组合 | PyTorch 自带的原语 kernel | 第三章的七行；不开编译时一行原语启动一个 kernel | 兜底；开编译时作为融合的原料 |
 | `vllm_c` | 直接手写 | `csrc/layernorm_kernels.cu` | 一行交给一个线程块，一个 kernel 做完（第 1 节） | CUDA、ROCm 平台不开编译时的默认 |
-| Inductor 生成的 kernel | 编译器生成 | 引擎启动时生成的 Triton kernel | 参考实现的原语和前后的运算融成一个 kernel（第 2 节） | 开编译时的默认 |
+| Inductor 生成的 kernel | 原语组合，编译器自动融合 | 引擎启动时生成的 Triton kernel | 参考实现的原语和前后的运算融成一个 kernel（第 2 节） | 开编译时的默认 |
 | 融合 kernel | 直接手写，再由模型层或融合 pass 接进去 | `csrc/layernorm_kernels.cu`<br/>`csrc/layernorm_quant_kernels.cu`<br/>`csrc/quantization/fused_kernels/` | 把加残差、量化和归一化做进同一个 kernel（第 3 节） | 带残差的调用；量化模型打开融合 pass 时 |
 | `oink`、`aiter` | 调外部库 | Oink 插件、AMD 的 AITER 库 | 一层封装加能力声明（第 4 节） | Blackwell 上装了 Oink 插件并打开开关；ROCm 上打开 AITER |
 
