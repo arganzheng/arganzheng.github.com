@@ -371,6 +371,13 @@ vLLM 里四种格式各有一个配置类，打包方式写在它们的说明里
 
 这一章把第二章的手算写成代码。第 1 到 5 节在 CPU 上用 PyTorch，看清一个低比特线性层由哪几段组成，不追求速度；第 6 到 9 节用 Triton 写一个 GPU 上的 W4A16 kernel，只解决真实 kernel 最难的一件事：解量化后的权重不落回显存。
 
+先看 CPU 版里内存中的数据怎样一步步变，例子是第 3 节要跑的那一层（K = 256、N = 64、group_size 32，输入 4 个 token）：
+
+![第三章的最小实现里，内存中的数据怎样一步步变](/img/in-post/low-bit-linear-layer-operators-memory-steps.svg)
+
+- 量化之后长期留下的只有绿色的两块：`packed` 和 `scale`，一共 10,240 字节，约是 fp32 权重的六分之一；
+- 前向时又临时展开出两块 65,536 字节的灰色矩阵。CPU 版为了看清步骤这样写，GPU 版要去掉的正是它们。
+
 ### 1. 量化与打包
 
 ```python title="W4A16 最小实现：量化成 0..15 的存储值，再沿输入维打包"
@@ -408,6 +415,7 @@ def pack_along_k(u):
 
 **说明**：
 
+- `//` 是 Python 的整除：`32 // 4` 得到整数 `8`；普通除法 `32 / 4` 得到浮点数 `8.0`，不能拿来当张量的形状。`K // group_size` 就是「K 行能分成几组」；
 - [按组变形](#qgroup)：把 K 行切成 `K // group_size` 段，每段 `group_size` 行，之后的最大、最小值都在段内取；
 - [scale](#qscale) 和第二章第 3 节的取法相同：最大值除以 7、最小值的相反数除以 8，取大的；
 - [加偏置](#qbias)之后是 0 到 15 的存储值；
@@ -437,7 +445,7 @@ def unpack_along_k(p):
 
 
 def w4a16_linear(x, packed, scale, group_size, unpack):
-    """x 是 [M, K]，返回 [M, N]。"""
+    """x 是 [M, K]，返回 [M, N]。unpack 是一个函数，由调用方传进来。"""
     # !ref fwd-unpack
     u = unpack(packed)                                       # [K, N]，0..15
     # !ref fwd-bias
@@ -450,6 +458,7 @@ def w4a16_linear(x, packed, scale, group_size, unpack):
 
 **说明**：
 
+- **`unpack` 是当作参数传进来的函数**：第 3 节调用时传 `unpack_along_k`（只写函数名，不带括号），函数里的 `unpack(packed)` 执行的就是它。这样写，第 4 节换一种打包布局时只要传另一个解包函数，前向不用改；
 - 四步依次是[解包](#fwd-unpack)、[减偏置](#fwd-bias)、[乘 scale](#fwd-scale)、[矩阵乘](#fwd-mm)；
 - `repeat_interleave` 把每组的 scale 沿 K 重复 `group_size` 次，展开成和权重一样大。真实的 kernel 不展开：它知道「第 k 行属于第 `k // group_size` 组」，直接去读那一个 scale；
 - 这个实现把整块权重解成了浮点矩阵 `w_hat` 再相乘，占用和未量化一样多的内存。**真实 kernel 的难点就在不这样做**：一小块一小块地读 int32，在寄存器里解包、乘 scale，直接参加乘加，解量化后的权重从不落到显存里。这部分见[《量化与融合 kernel——推理系统的其余部分》的「Weight-only 量化 GEMM（W4A16）」](/quantization-and-fused-kernels.html#三weight-only-量化-gemmw4a16)。
