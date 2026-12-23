@@ -234,7 +234,7 @@ flowchart LR
 
 - vLLM 构建 DeepGEMM 时按 CUDA 版本为 `9.0a`、`10.0f`、`12.0f` 等架构分别编译（`cmake/external_projects/deepgemm.cmake`），带 `a` / `f` 后缀的架构只在对应的一代或一族 GPU 上能跑；
 - custom all-reduce 依赖卡间的 P2P 直连：`should_custom_ar` 的注释写着，4 块以上没有 NVLink 的卡上，它比 NCCL 快不了多少，所以只在两卡或全互联时启用；
-- RMSNorm 是逐元素计算加一次规约，带宽受限，Inductor 从原语生成的 Triton kernel 就够用，开编译时 vLLM 默认就走这条路（[《算子的实现路线》](/operator-implementation-routes.html)）。
+- RMSNorm 是逐元素计算加一次规约，带宽受限，用原语写就够：开编译时 Inductor 把原语和前后的算子融合成一个 Triton kernel，这是 vLLM 的默认做法（[《算子的实现路线》的「编译器自动融合」](/operator-implementation-routes.html#1-编译器自动融合inductor-把原语融成一个-kernel)）。
 
 架构号后缀的含义：`9.0a` 里的 `a` 表示只在这一代芯片上有的指令（Hopper 的 [WGMMA](# "tip: Warp Group Matrix Multiply-Accumulate，Hopper 上由 4 个 warp 一起发起的异步矩阵乘指令，FP8 GEMM 要靠它跑满张量核。") 只能用 `sm_90a` 编译），编出来的代码换到别的架构上不能跑；`f` 表示同一族芯片都能跑的指令子集（CUDA 12.9 起有）。vLLM 给 DeepGEMM 编的是 `9.0a`、`10.0f`、`10.7f`（CUDA 13.4 起）、`12.0f` 四份，每份要求的最低 CUDA 版本都不一样：**硬件亲和度高的算子，每多一代硬件就多一份要编、要测、要调的代码**。
 
@@ -253,11 +253,11 @@ Table: 两个算子在 H100 SXM 上的算术强度与时间下限（字节按每
 - 同一个 FP8 GEMM，decode 时被 12 MiB 的权重读取卡住，prefill 时被算力卡住。一份 kernel 要同时把两种情况做到接近下限：decode 要让 [TMA](# "tip: Tensor Memory Accelerator，Hopper 起的硬件单元，按描述符在显存和共享内存之间搬整块数据，不占线程。") 把权重流水线式地搬进来，prefill 要让 WGMMA 一直有活干，这两样都是 Hopper 起才有的硬件，到了 Blackwell 又换成另一套指令。这就是它值得交给按硬件代际持续调的领域库的原因；
 - RMSNorm 每个元素读一次写一次，算术强度约 1，任何实现都被带宽卡住，0.32 µs 的下限谁写都一样。Inductor 从原语生成的 kernel 已经能把带宽用起来，还能顺手和前后的逐元素操作融在一起，所以交给编译器。
 
-**决策例子**：一个新算子要在 H100 上跑，先按真实形状算算术强度。远低于 591、而且是逐元素或简单规约的（RMSNorm、SiLU、加残差），交给编译器；算力受限、要用到 `a` 后缀指令的（FP8 / FP4 GEMM、attention 的主循环），交给领域库；介于两者之间的，先让编译器生成，测出来差得多再手写。
+**决策例子**：一个新算子要在 H100 上跑，先按真实形状算算术强度。远低于 591、而且是逐元素或简单规约的（RMSNorm、SiLU、加残差），交给编译器；算力受限、要用到 `a` 后缀指令的（FP8 / FP4 GEMM、attention 的主循环），交给领域库；介于两者之间的，先用原语写、交给编译器融合，测出来差得多再手写。
 
 **放错的代价**：硬件亲和度高的算子由引擎自己写，引擎就要自己跟每一代硬件。vLLM 自己的 CUTLASS FP8 块量化 kernel 在候选表里排第 3（第五章第 2 节），H100 上前两项能用时它不会被选中，但每个版本照样要编、要测。
 
-读数高，算子需要专门的人按硬件代际持续调，适合交给有这份能力的领域库或厂商；读数低，交给编译器生成即可。
+读数高，算子需要专门的人按硬件代际持续调，适合交给有这份能力的领域库或厂商；读数低，用原语写、交给编译器融合即可。
 
 ### 5. 发版与交付节奏
 
@@ -642,11 +642,11 @@ flowchart TB
     Q1{"有私有状态？"}
     Q2{"能拆出无状态核心？"}
     Q3{"契约稳定？"}
-    Q4{"编译器生成够快？"}
+    Q4{"原语加编译器够快？"}
     Q5{"多个框架都要？"}
     Q6{"标准原语？"}
     E["<b>引擎专属</b><br/>• reshape_and_cache_flash<br/>• custom all-reduce"]
-    F["<b>框架与编译器</b><br/>• RMSNorm 交给 Inductor 生成"]
+    F["<b>框架与编译器</b><br/>• RMSNorm：原语加 Inductor"]
     D["<b>独立领域库</b><br/>• FP8 块量化 GEMM<br/>• decode attention<br/>• top-k / top-p 采样 kernel"]
     V["<b>硬件厂商库</b><br/>• bf16 GEMM（cuBLAS）<br/>• 集合通信（NCCL）"]
     S --> Q1
@@ -682,7 +682,7 @@ flowchart TB
 
 **例子**：第五章判定的算子（MoE 拆成路由与通信、专家 GEMM 两行，再加 bf16 投影 GEMM 作对照）在流程里各走哪条路，「—」表示这一问没走到：
 
-| 算子 | 有私有状态？ | 能拆出无状态核心？ | 契约稳定？ | 编译器生成够快？ | 多个框架都要？ | 标准原语？ | 落点 |
+| 算子 | 有私有状态？ | 能拆出无状态核心？ | 契约稳定？ | 原语加编译器够快？ | 多个框架都要？ | 标准原语？ | 落点 |
 |---|---|---|---|---|---|---|---|
 | KV 写入 | 有：KV 布局、`slot_mapping`、`cache_dtype` | 不能：写入 kernel 本身定义格式 | — | — | — | — | 引擎 |
 | custom all-reduce | 有：进程组、IPC 缓冲区、图地址登记 | 不能：地址在 CUDA Graph 捕获时登记 | — | — | — | — | 引擎 |

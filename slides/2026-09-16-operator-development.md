@@ -184,16 +184,16 @@ vLLM 的默认取值在 `vllm/ir/tolerances.py`：fp32 是 1e-5、1.3e-6；fp16 
 
 ### 现有实现各是怎么做的
 
-| 实现 | 路线 | 什么时候用到 |
-|---|---|---|
-| 参考实现 `native` | 原语组合 | 兜底；开编译时作为融合的原料 |
-| `vllm_c`：一行交给一个线程块 | 直接手写 | CUDA、ROCm 不开编译时的默认 |
-| Inductor 生成的 kernel | 原语组合，编译器自动融合 | 开编译时的默认 |
-| 加残差、量化的融合 kernel | 手写，模型层或融合 pass 接入 | 带残差的调用；量化模型打开融合 pass 时 |
-| `oink`、`aiter` | 调外部库 | Blackwell 装了 Oink 插件；ROCm 打开 AITER |
+| 做法 | 实现路线 | 怎样融合 | 什么时候用到 |
+|---|---|---|---|
+| `native`，不开编译 | 原语组合 | 不融合 | 兜底 |
+| `native`，开编译 | 原语组合 | 编译器自动融合 | 开编译时的默认 |
+| `vllm_c`：一行交给一个线程块 | 直接手写 | 不融合 | CUDA、ROCm 不开编译时的默认 |
+| 加残差、量化的融合 kernel | 直接手写 | 模型层直接调，或 pass 换进图 | 带残差的调用；量化模型打开融合 pass 时 |
+| `oink`、`aiter` | 调外部库 | 不融合 | Blackwell 装了 Oink 插件；ROCm 打开 AITER |
 
 <aside class="notes" markdown="1">
-原文第四章。`native`、`vllm_c`、`oink`、`aiter` 登记在同一个算子名 `rms_norm` 下，每个平台一份有序的名单（优先级表），调用时从前往后取第一个能用的。两个外部库交的东西和 `vllm_c` 一样少：一个转调的 Python 函数，加一条能力声明。AITER 的 kernel 只收稠密的二维输入，所以先判断「摊平是不是免费的」。
+原文第四章。前两行是同一份原语代码，差别只在部署时开不开编译。`vllm_c` 不算外部库：kernel 在 vLLM 自己的 `csrc/` 里。`native`、`vllm_c`、`oink`、`aiter` 登记在同一个算子名 `rms_norm` 下，每个平台一份有序的名单（优先级表），调用时从前往后取第一个能用的。两个外部库交的东西和 `vllm_c` 一样少：一个转调的 Python 函数，加一条能力声明。AITER 的 kernel 只收稠密的二维输入，所以先判断「摊平是不是免费的」。
 同一类的激活与 RoPE（第九章）：`SiluAndMul` 的 `forward_cuda` 直接调 `_C.silu_and_mul`；`SwigluStepAndMul` 直接启动 Triton kernel、不注册；`GeluAndMulSparse` 经 vLLM IR，CUDA 上优先级表 `["triton", "native"]`；RoPE 多一张构造时算好的 cos/sin 表（由配置算出、不进 checkpoint，不算绑状态），融合由 `QKNormRoPEFusionPass`、`RopeKVCacheFusionPass` 换进图。换一个同类的算子：公式和 kernel 换掉，算对的定义、开不开编译的那笔账、接法都不变。
 </aside>
 

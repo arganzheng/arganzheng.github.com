@@ -1013,7 +1013,7 @@ flowchart TB
     class D dom
     class V ven
     N -- "开编译就有" --> C
-    C -- "编译器生成的不够快" --> E
+    C -- "编译器融合后仍不够快" --> E
     E -- "别的引擎也要、接口稳定了" --> D
     D -- "成为行业标准原语" --> V
 ```
@@ -1216,4 +1216,4 @@ flowchart TB
 
 [^q4]: 因为 `torch` 的 CUDA 13 wheel 已经把 NCCL 钉成精确版本（PyTorch 2.13.0 是 `==2.29.7`），FlashInfer 再写 `>=2.30.7` 会让依赖无解，pip 会改装别的 `torch` 版本，在 aarch64 上甚至退到只有 CPU 的 torch 2.10.0。所以 FlashInfer v0.6.18 让 `torch` 提供 `libnccl`，把下限检查放到运行时（`flashinfer/moe_ep/core/validation/common.py`）：只在 `nccl_ep` 后端、compute capability ≥ 10.0 时比较，低于 2.30.7 抛 `MoEEpConfigError`，并提示用 `pip install --no-deps` 单独升级 NCCL。在装了 `torch` 的环境里，厂商库的版本由框架这一层拥有，领域库只能在运行时探测。详见[第五章第 2 节](#2-厂商库与框架精确的-wheel-版本)。
 
-[^q5]: 因为 PyTorch 原生实现一份代码同时承担四个角色：语义定义（之后任何 kernel 都拿它的输出比对）、回退（任何平台、任何参数都能跑）、Fake 实现（编译时不断图）、编译器的输入（开编译时 Inductor 能把它和前后算子融合）。SGLang v0.5.19 的 `BaseFusedOp` 把 `forward_native` 标为必须实现的正确性参考，vLLM v0.28.0 的 IR 算子把它注册为 `native` provider。之后按收益逐层下沉：编译器生成不够快才写引擎 kernel，别的引擎也要、接口稳定了才进领域库；下沉后原生实现不删。详见[第六章第 2 节](#2-正确性基准先用-pytorch-原生实现跑通)。
+[^q5]: 因为 PyTorch 原生实现一份代码同时承担四个角色：语义定义（之后任何 kernel 都拿它的输出比对）、回退（任何平台、任何参数都能跑）、Fake 实现（编译时不断图）、编译器的输入（开编译时 Inductor 能把它和前后算子融合）。SGLang v0.5.19 的 `BaseFusedOp` 把 `forward_native` 标为必须实现的正确性参考，vLLM v0.28.0 的 IR 算子把它注册为 `native` provider。之后按收益逐层下沉：编译器融合后仍不够快，才写引擎 kernel，别的引擎也要、接口稳定了才进领域库；下沉后原生实现不删。详见[第六章第 2 节](#2-正确性基准先用-pytorch-原生实现跑通)。

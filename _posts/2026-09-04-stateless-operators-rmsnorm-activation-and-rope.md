@@ -34,7 +34,19 @@ hidden_states = self.input_layernorm(hidden_states)
 
 本文按**实现一类算子的六块**组织，和本系列后面各篇相同：算什么（第二章），自己实现一个最小的（第三章），现有几种实现各是怎么做的（第四章），什么时候选哪种（第五章），接进引擎（第六、七章），测试与验收（第八章）。接进引擎分两章，因为它跨两套规矩：第六章把 kernel 注册成 PyTorch 算子并交付出去，这是 PyTorch 定的，换哪个引擎都一样；第七章用 vLLM 的 `CustomOp` 把算子按平台接进模型层，这是 vLLM 自己的做法。测试放在这两章之后：登记是否合规（`opcheck`）和数值是否对得上，在第八章一起验收。六块都用 RMSNorm 走；第九章换成同一类的激活与 RoPE，看要改哪几处；第十章看别的算子在这六块上多交什么。
 
-三条实现路线（原语组合、直接手写、调外部库）和三种融合办法（编译器自动融合、图上按模式替换、在模型代码里直接调融合算子）各是什么，在[《算子的实现路线》](/operator-implementation-routes.html)，本文直接用这些名字。算子发出去之后怎样被调用、怎样和编译器配合、怎样排障，在[《算子的运行与排障》](/operator-runtime-and-troubleshooting.html)。
+本文用到[《算子的实现路线》](/operator-implementation-routes.html)里的两组名字。**实现路线**说的是 kernel 从哪来：
+
+- **原语组合**：只用 PyTorch 原语写，用后端已有的 kernel；
+- **直接手写**：自己写 kernel、自己维护；
+- **调外部库**：kernel 由别人写、别人维护，自己只写一层封装。
+
+**融合办法**说的是怎样把相邻几步合进一个 kernel、少读写几遍显存：
+
+- **编译器自动融合**：开编译时，Inductor 把原语合成一个 kernel；
+- **图上按模式替换**：开编译时，一个 pass 在图里认出固定的几步，换成写好的融合 kernel；
+- **在模型代码里直接调融合算子**：模型代码自己把几步写成一次调用，不开编译也生效。
+
+算子发出去之后怎样被调用、怎样和编译器配合、怎样排障，在[《算子的运行与排障》](/operator-runtime-and-troubleshooting.html)。
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
@@ -360,23 +372,25 @@ def rms_norm(
 
 ## 四、现有实现各是怎么做的
 
-同一个 RMSNorm，v0.35.0 里有下面几种实现。每条路线和融合办法本身是什么，见[《算子的实现路线》](/operator-implementation-routes.html#二三条实现路线)；本章讲每一种的思路和数据怎么走。
+同一个 RMSNorm，v0.35.0 里有下面几种做法。每一种都从两方面看：kernel 从哪来，怎样和前后的算子融合。
 
-| 实现 | 属于哪条路线 | kernel 在哪 | 做法 | 什么时候用到 |
+| 做法 | 实现路线 | 怎样融合 | kernel 在哪 | 什么时候用到 |
 |---|---|---|---|---|
-| 参考实现，名字 `native` | 原语组合 | PyTorch 自带的原语 kernel | 第三章的七行；不开编译时一行原语启动一个 kernel | 兜底；开编译时作为融合的原料 |
-| `vllm_c` | 直接手写 | `csrc/layernorm_kernels.cu` | 一行交给一个线程块，一个 kernel 做完（第 1 节） | CUDA、ROCm 平台不开编译时的默认 |
-| Inductor 生成的 kernel | 原语组合，编译器自动融合 | 引擎启动时生成的 Triton kernel | 参考实现的原语和前后的运算融成一个 kernel（第 2 节） | 开编译时的默认 |
-| 融合 kernel | 直接手写，再由模型层或融合 pass 接进去 | `csrc/layernorm_kernels.cu`<br/>`csrc/layernorm_quant_kernels.cu`<br/>`csrc/quantization/fused_kernels/` | 把加残差、量化和归一化做进同一个 kernel（第 3 节） | 带残差的调用；量化模型打开融合 pass 时 |
-| `oink`、`aiter` | 调外部库 | Oink 插件、AMD 的 AITER 库 | 一层封装加能力声明（第 4 节） | Blackwell 上装了 Oink 插件并打开开关；ROCm 上打开 AITER |
+| `native`，不开编译 | 原语组合 | 不融合：一个原语启动一个 kernel | PyTorch 自带的原语 kernel | 兜底 |
+| `native`，开编译（第 2 节） | 原语组合 | 编译器自动融合 | 引擎启动时由 Inductor 生成的 Triton kernel | 开编译时的默认 |
+| `vllm_c`（第 1 节） | 直接手写 | 不融合：只做 RMSNorm | `csrc/layernorm_kernels.cu` | CUDA、ROCm 平台不开编译时的默认 |
+| 融合 kernel（第 3 节） | 直接手写 | 加残差的由模型层直接调<br/>带量化的由融合 pass 按模式换进图 | `csrc/layernorm_kernels.cu`<br/>`csrc/layernorm_quant_kernels.cu`<br/>`csrc/quantization/fused_kernels/` | 带残差的调用；量化模型打开融合 pass 时 |
+| `oink`、`aiter`（第 4 节） | 调外部库 | 不融合：只做 RMSNorm | Oink 插件、AMD 的 AITER 库 | Blackwell 上装了 Oink 插件并打开开关；ROCm 上打开 AITER |
 
-表：RMSNorm 在 vLLM v0.35.0 里的几种实现
+表：RMSNorm 在 vLLM v0.35.0 里的几种做法
+
+前两行是同一份代码：`native` 就是第三章那七行原语，写的人只交这一份。开不开编译是部署者的开关，打开之后，同样的原语由 Inductor 生成一个融合好的 kernel。
 
 表里的 `native`、`vllm_c`、`oink`、`aiter` 是 vLLM 给这几种实现起的名字。v0.35.0 里它们登记在同一个算子名 `rms_norm` 下，每个平台有一份有序的名单，下文叫**优先级表**，调用时从前往后取第一个能用的。登记和选择的机制在第七章第 4 节；本章和第五章只用到「名单里排第一的是谁」。
 
 ### 1. `vllm_c` 的 CUDA kernel：一行交给一个线程块
 
-`vllm_c` 这个实现是一个很薄的 Python 函数，它分配输出，再调手写的 CUDA kernel：
+`vllm_c` 走的是「直接手写」这条路线，不是「调外部库」。它在 Python 一侧只是一个很薄的函数，分配输出，再调 `torch.ops._C.rms_norm`，看上去很像在调别人的库；但 `_C` 是 vLLM 自己的扩展模块，被调的 CUDA kernel 就在 vLLM 仓库的 `csrc/` 里，由 vLLM 编写、编译和维护。**区分这两条路线看 kernel 由谁写、谁维护，不看 Python 里怎么调。**真正调外部库的是第 4 节的 `oink` 和 `aiter`：
 
 ```python title="vllm/kernels/vllm_c.py：rms_norm 的 vllm_c 实现（v0.35.0，节选）"
 # !ref vc-cap +2
@@ -451,12 +465,12 @@ Inductor 怎样把 16 个原语节点合成一个 kernel、为什么「一行交
 **说明**：
 
 - 思路都一样：第 1 节的 kernel 在一行之内读两遍，第一遍求平方和，第二遍乘系数写回。融合 kernel 把加残差放进第一遍、把量化放进第二遍，归一化的中间结果不落显存。`fused_add_rms_norm_static_fp8_quant` 在一行四个数上的两遍循环，见[《算子的实现路线》](/operator-implementation-routes.html#4-直接手写在-kernel-里把三步做完)的「直接手写」一节；
-- 接进模型的办法有两种。`fused_add_rms_norm` 由模型层直接调：`RMSNorm` 的调用带 `residual`、优先级表选中 `vllm_c` 时走它（第七章第 3 节）。带量化的四个由融合 pass 在编译图上按模式换进去（[《算子的实现路线》](/operator-implementation-routes.html#3-图上按模式替换认出一段子图换成手写的融合-kernel)），什么时候会换见第五章第 2、3 节；
+- 接进模型的办法有两种。`fused_add_rms_norm` 是在模型代码里直接调：`RMSNorm` 的调用带 `residual`、优先级表选中 `vllm_c` 时走它（第七章第 3 节）。带量化的四个是图上按模式替换，由融合 pass 换进编译图（[《算子的实现路线》](/operator-implementation-routes.html#3-图上按模式替换认出一段子图换成手写的融合-kernel)），什么时候会换见第五章第 2、3 节；
 - 代价是每种组合一个 kernel：静态、动态 per-token、按组三种量化方式各要一个，换一种归一化或量化方式就要再写。
 
 ### 4. 外部库：Oink 与 AITER
 
-`rms_norm` 名下还登记着两个不是 vLLM 自己写的 kernel：
+`rms_norm` 名下还登记着两个不是 vLLM 自己写的 kernel。它们的 Python 封装和 `vllm_c` 一样薄，区别是 kernel 的源码不在 vLLM 仓库里：
 
 | 对比项 | `oink` | `aiter` |
 |---|---|---|
@@ -477,9 +491,14 @@ Inductor 怎样把 16 个原语节点合成一个 kernel、为什么「一行交
 
 ## 五、什么时候选哪种实现
 
-第四章的几种实现，在 vLLM 的两种运行方式（开编译、不开编译）下各有默认的选法。这一章算两种方式下的账，回答「开编译时为什么默认用参考实现」；最后一节看融合这件事正在从编译器挪进模型代码。
+vLLM 的默认选法是：**不开编译用手写的 `vllm_c`，开编译用原语写的 `native`。** 手写 kernel 明明更快，开编译时却不用它，这一章用 kernel 个数和显存读写量说明为什么。前两节各算一种运行方式，第 3 节看一个例外，第 4 节看融合为什么正在从编译器挪进模型代码。
 
-例子从单个 RMSNorm 扩成 Llama 解码层里连着的三步：加残差、RMSNorm、把结果量化成 FP8 交给下一个线性层。FP8、静态 scale 是什么，三步在一行四个数上的手算，见[《算子的实现路线》](/operator-implementation-routes.html#2-例子加残差rmsnorm量化三步)。本章还用到一个开关：量化那一步在模型里是 `QuantFP8` 层，它和 `RMSNorm` 一样有手写 kernel 和原语两种实现，由 `--compilation-config` 里的 `custom_ops` 决定用哪个，`all` 用手写的，`none` 用原语（机制在第七章第 2 节）。`torch.compile` 的三段（Dynamo、AOTAutograd、Inductor）和 vLLM 插在中间的 pass，见[《算子的实现路线》](/operator-implementation-routes.html#1-编译器自动融合inductor-把原语融成一个-kernel)的「编译器自动融合」一节。
+例子从单个 RMSNorm 扩成 Llama 解码层里连着的三步：加残差、RMSNorm、把结果量化成 FP8 交给下一个线性层。读之前要知道两件事：
+
+- **三步各算什么**：FP8、静态 scale 的含义和一行四个数的手算，见[《算子的实现路线》](/operator-implementation-routes.html#2-例子加残差rmsnorm量化三步)；
+- **量化那一步也有两种实现**：它在模型里是 `QuantFP8` 层，由 `--compilation-config` 里的 `custom_ops` 决定用哪个，`all` 用手写的，`none` 用原语（机制在第七章第 2 节）。
+
+`torch.compile` 怎样把原语合成一个 kernel，见[《算子的实现路线》](/operator-implementation-routes.html#1-编译器自动融合inductor-把原语融成一个-kernel)的「编译器自动融合」一节。
 
 ### 1. 不开编译：手写 kernel 单点快
 
@@ -532,10 +551,10 @@ default = ["native"] if using_inductor else ["vllm_c", "native"]
 **说明**：
 
 - 字节数的口径和上一节相同：主体张量每次读写只计一遍，略去权重和 scale 的摊销项。手写的融合 kernel 第二个循环会再读一遍刚写回的那一行 `residual`，一行 8 KiB，这里不计；
-- ① 不开编译：两个手写 kernel 各自单点最快，但 `_C.fused_add_rms_norm` 必须把归一化结果写回 `x`（它是原地算子：结果直接写进输入张量那块显存，不另外分配输出），`_C.static_scaled_fp8_quant` 再把它读出来。每元素 11 字节；
-- ② 开编译的默认配置：`custom_ops` 为 `none`，`QuantFP8` 走 `forward_native`，`RMSNorm` 走 IR 算子，`rms_norm` 和 `fused_add_rms_norm` 的优先级表都是 `["native"]`。lowering 之后三步全是原语，Inductor 生成一个 kernel，每元素 7 字节；
-- ③ 假设开编译但优先级表把 `vllm_c` 排第一，又没有对应的融合 kernel：lowering 换进图的是 `_C.fused_add_rms_norm` 这个外部调用，Inductor 只能把后面的量化单独生成一个 kernel。手写 kernel 单点更快，整段反而回到 11 字节、两次启动；
-- ④ 开编译、融合 pass 匹配成功：也是一个 kernel、7 字节，kernel 由人写。
+- ① 不开编译，两步不融合：两个手写 kernel 各自单点最快，但 `_C.fused_add_rms_norm` 必须把归一化结果写回 `x`（它是原地算子：结果直接写进输入张量那块显存，不另外分配输出），`_C.static_scaled_fp8_quant` 再把它读出来。每元素 11 字节；
+- ② 开编译的默认配置，编译器自动融合：`custom_ops` 为 `none`，`QuantFP8` 走 `forward_native`，`RMSNorm` 走 IR 算子，`rms_norm` 和 `fused_add_rms_norm` 的优先级表都是 `["native"]`。lowering 之后三步全是原语，Inductor 生成一个 kernel，每元素 7 字节；
+- ③ 融合被手写 kernel 挡住：假设开编译但优先级表把 `vllm_c` 排第一，又没有对应的融合 kernel：lowering 换进图的是 `_C.fused_add_rms_norm` 这个外部调用，Inductor 只能把后面的量化单独生成一个 kernel。手写 kernel 单点更快，整段反而回到 11 字节、两次启动；
+- ④ 开编译，图上按模式替换：融合 pass 匹配成功，也是一个 kernel、7 字节，kernel 由人写。
 
 [《算子的实现路线》](/operator-implementation-routes.html#3-原语组合参考实现本身就能跑)的背景提示说过，这段计算带宽受限，代入本例的数核对一下：三步每个元素只做 8 次左右的浮点运算（加残差 1 次、平方 1 次、累加 1 次、乘系数 1 次、乘 weight 1 次、乘 scale 倒数 1 次、截断的上下限比较 2 次），按单次读写模型要搬 7 字节，约 1.1 FLOP/B，远小于 H100 的约 20 FLOP/B（67 TFLOPS 的 fp32 算力 ÷ 3.35 TB/s 的 HBM 读写合计带宽，NVIDIA H100 数据手册）。用 3.35 TB/s 估算两种跑法只搬数据要花多久：
 
@@ -636,11 +655,11 @@ if has_blocked_weights():
 
 `enable_custom_op_by_default`（`vllm/config/compilation.py`）留了一个口子：`custom_ops` 里已经有 `+quant_fp8` 或 `-quant_fp8` 时它什么都不做。所以用户写了 `-quant_fp8`，就不会再追加 `+quant_fp8`，量化回到第一种。
 
-这是[「图上按模式替换」](/operator-implementation-routes.html#3-图上按模式替换认出一段子图换成手写的融合-kernel)这种融合办法存在的典型场景：**某一步的手写 kernel 单点快到值得关掉编译器生成，融合 pass 负责把因此断开的融合接回去。**
+这是[「图上按模式替换」](/operator-implementation-routes.html#3-图上按模式替换认出一段子图换成手写的融合-kernel)这种融合办法存在的典型场景：**某一步的手写 kernel 单点快到值得放弃编译器自动融合，融合 pass 负责把因此断开的融合接回去。**
 
 ### 4. 融合交给编译器，还是写进模型代码
 
-前三节的融合都发生在编译器里：Inductor 自己融原语，或者融合 pass 在图上把一段子图换成融合 kernel。模型代码里看不出哪里融合了。v0.35.0 里还有第三种做法：**在模型代码里直接调融合 kernel**。`LlamaMLP.forward` 里的激活就是这样写的：
+前三节用的是前两种融合办法，都发生在编译器里：编译器自动融合，由 Inductor 融原语；图上按模式替换，由融合 pass 把一段子图换成融合 kernel。模型代码里看不出哪里融合了。v0.35.0 里还有第三种：**在模型代码里直接调融合算子**。`LlamaMLP.forward` 里的激活就是这样写的：
 
 ```python title="vllm/model_executor/models/llama.py：LlamaMLP.forward（v0.35.0）"
 def forward(self, x):
@@ -1198,7 +1217,7 @@ flowchart TB
 > [!NOTE] 背景：vLLM 默认开编译
 > vLLM v0.35.0 的优化级别默认是 O2（`VllmConfig.optimization_level`）：模型用 `torch.compile` 编译（编译模式 `VLLM_COMPILE`，后端 Inductor），还录 CUDA Graph。部署者加 `--enforce-eager` 或 `-O0` 才不编译：编译模式变成 `NONE`，也不录 CUDA Graph。本文说「开编译」就是这个默认配置，「不开编译」指加了 `--enforce-eager` 的配置。
 >
-> `custom_ops` 写在编译配置里，例如 `--compilation-config '{"custom_ops": ["none", "+rms_norm"]}'` 只打开 RMSNorm 的平台实现。开不开编译时各项默认值怎样翻转、开编译时融合由谁来做、O0 到 O3 各打开什么、`--enforce-eager` 与 `-O0` 差在哪，见[《大模型推理系统揭秘（06）：GPU 执行：如何让每个 Token 算得更快？》](/gpu-execution-kernels-and-graphs.html#4-编译期融合开编译时由-pass-在图上换成融合-kernel)的「编译期融合」一节；算子这一层另有两个随它翻转的默认值（优先级表、torch wrap），见本章第 4、5 节，各开关的默认值汇总在[《算子的实现路线》](/operator-implementation-routes.html#2-例子加残差rmsnorm量化三步)的表里。
+> `custom_ops` 写在编译配置里，例如 `--compilation-config '{"custom_ops": ["none", "+rms_norm"]}'` 只打开 RMSNorm 的平台实现。开不开编译时各项默认值怎样翻转、开编译时融合由谁来做、O0 到 O3 各打开什么、`--enforce-eager` 与 `-O0` 差在哪，见[《大模型推理系统揭秘（06）：GPU 执行：如何让每个 Token 算得更快？》](/gpu-execution-kernels-and-graphs.html#4-编译期融合开编译时由-pass-在图上换成融合-kernel)的「编译期融合」一节；算子这一层另有两个随它翻转的默认值（优先级表、torch wrap），见本章第 4、5 节，各开关的默认值汇总在[《算子的实现路线》](/operator-implementation-routes.html#6-vllm-里由什么开关选到哪种实现)的表里。
 
 ② 的源码，平台判断就是一串 `if/elif`：
 
@@ -1741,7 +1760,7 @@ flowchart LR
 1. **无状态小算子的两个特点**：不绑权重布局、不绑跨步状态，「用哪个实现」哪个时间点定都行；每个元素只做几次运算，耗时由搬多少字节决定。RMSNorm、激活、RoPE 都属于这一类。
 2. **算对的定义**：同一个公式的两种舍入顺序差一格，都对。「算对」定义成每个元素与基准的差不超过 atol + rtol × 基准值；atol 是固定的差，给接近 0 的元素兜底，rtol 是比例，随数值大小变化。bf16 在 1.86 附近允许上下各 3 格。
 3. **最小实现就是参考实现**：七行 PyTorch 原语。它是语义、兜底，也是开编译时交给编译器融合的原料。
-4. **现有实现**：`vllm_c` 的 CUDA kernel 一行交给一个线程块；开编译时 Inductor 把参考实现的原语和前后的运算融成一个 kernel；手写的融合 kernel 把加残差、量化做进同一个 kernel，每种组合一个；Oink 和 AITER 是外部库，vLLM 只写封装和能力声明。
+4. **现有实现**：三条路线都有。原语组合是 `native`，开编译时 Inductor 把它和前后的运算融成一个 kernel；直接手写是 `vllm_c`，一行交给一个线程块，另有把加残差、量化做进同一个 kernel 的融合 kernel，每种组合一个；调外部库是 Oink 和 AITER，vLLM 只写封装和能力声明。
 5. **什么时候选哪种**：不开编译时手写 kernel 单点快，`rms_norm` 的 `native` 是 8 个 kernel、每元素 36 字节，`vllm_c` 是 1 个 kernel、4 字节（按主体张量单次读写计），默认名单是 `["vllm_c", "native"]`。开编译时参考实现能被融合，「加残差 + RMSNorm + 静态 FP8 量化」融成一个 kernel 是每元素 7 字节，选 `vllm_c` 又没有融合 kernel 是两个 kernel、11 字节，默认名单是 `["native"]`。块量化 FP8 模型是例外：H100 上自动打开手写的量化 kernel，再用融合 pass 把融合补回来。
 6. **融合正在从编译器挪进模型代码**：v0.35.0 的 `LlamaMLP.forward` 用 `maybe_fused_act_quant` 直接调「激活 + 量化」的融合 kernel。融合 kernel 仍然要写，接进去的位置从「注册一个模式」变成「在模型代码里调用」。
 7. **接进引擎**：C++ kernel 注册成 PyTorch 算子要交 schema、挂在 DispatchKey 上的实现、Fake 实现、`opcheck`、`.so`；stable ABI 让 `.so` 不随 PyTorch 版本重编。`CustomOp` 是 vLLM 放在模型层和 PyTorch 算子之间、按平台分方法的一层：构造时 `dispatch_forward` 先看 `custom_ops` 启不启用，再按平台选一个 `forward_*` 存起来，之后每次前向直接调它。v0.35.0 的 `RMSNorm` 在 `forward_native` 里还经过已弃用的 vLLM IR；留下来的是两条做法：拿一份原语写的参考实现当基准；实现自己声明能力，选择的一方按顺序取第一个能用的。

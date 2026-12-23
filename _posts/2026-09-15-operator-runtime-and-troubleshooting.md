@@ -108,7 +108,7 @@ Table: 本文的章节安排
 
 ### 1. 两种运行方式与随之变化的默认值
 
-vLLM 有两种运行方式，这一行在两种方式下走的路不一样。**默认开编译**：优化级别分 `-O0` 到 `-O3` 四档，每一档是一组编译、CUDA Graph 等配置的默认值，档位越高启动越慢、运行越快，默认是 `-O2`（`vllm/config/vllm.py` 的 `OPTIMIZATION_LEVEL_TO_CONFIG`）；`-O0` 以上编译模式是 `VLLM_COMPILE`、后端是 Inductor（`vllm/config/vllm.py` 的 `VllmConfig.__post_init__`）。部署者加了 `--enforce-eager` 或 `-O0` 才不开编译。本文说的「开编译」专指 `VLLM_COMPILE` 模式加 Inductor 后端。编译开关一变，下面五个默认值跟着变，本文两条路径的差别大多出自它们（完整的对照表在[《算子的实现路线》](/operator-implementation-routes.html#2-例子加残差rmsnorm量化三步)）：
+vLLM 有两种运行方式，这一行在两种方式下走的路不一样。**默认开编译**：优化级别分 `-O0` 到 `-O3` 四档，每一档是一组编译、CUDA Graph 等配置的默认值，档位越高启动越慢、运行越快，默认是 `-O2`（`vllm/config/vllm.py` 的 `OPTIMIZATION_LEVEL_TO_CONFIG`）；`-O0` 以上编译模式是 `VLLM_COMPILE`、后端是 Inductor（`vllm/config/vllm.py` 的 `VllmConfig.__post_init__`）。部署者加了 `--enforce-eager` 或 `-O0` 才不开编译。本文说的「开编译」专指 `VLLM_COMPILE` 模式加 Inductor 后端。编译开关一变，下面五个默认值跟着变，本文两条路径的差别大多出自它们（完整的对照表在[《算子的实现路线》](/operator-implementation-routes.html#6-vllm-里由什么开关选到哪种实现)）：
 
 1. **`custom_ops`**：开编译时是 `none`，每个 CustomOp 走 `forward_native`；不开编译时是 `all`，走平台方法（`forward_cuda` 等）。`VllmConfig.__post_init__` 补上，模型构造时每个 CustomOp 读一次；
 2. **`rms_norm` 的默认优先级表**：开编译时是 `native`，不开编译时是 `vllm_c, native`。平台的 `get_default_ir_op_priority` 给出，worker 启动时装表；
@@ -398,13 +398,13 @@ Table: 两层编译缓存的键（vLLM v0.35.0，`vllm/compilation/backends.py`�
 
 > **Inductor 已经会融合，vLLM 为什么还要自己维护一批融合 pass？[^q3]**
 
-三步是 ① `s = x + residual`，② `n = RMSNorm(s, weight)`，③ `q = static_fp8_quant(n, scale)`。① 有两个输出：`s` 既是 ② 的输入，又要作为新的 `residual` 传下去，所以融合以后的算子也得把 `s` 写回去。同一段计算有三种跑法：
+三步是 ① `s = x + residual`，② `n = RMSNorm(s, weight)`，③ `q = static_fp8_quant(n, scale)`。① 有两个输出：`s` 既是 ② 的输入，又要作为新的 `residual` 传下去，所以融合以后的算子也得把 `s` 写回去。开编译时，同一段计算有三种跑法：
 
-1. **拆开跑**：每一步各自启动 kernel，`s`、`n` 都写回 HBM；
-2. **Inductor 融合**：三步都是 PyTorch 原语时，生成一个 Triton kernel；
-3. **vLLM 的融合 pass**：换成一个手写的融合算子 `_C.fused_add_rms_norm_static_fp8_quant`。
+1. **不融合**：每一步各自启动 kernel，`s`、`n` 都写回 HBM；
+2. **编译器自动融合**：三步都是 PyTorch 原语时，Inductor 生成一个 Triton kernel；
+3. **图上按模式替换**：vLLM 的融合 pass 把这三步换成一个手写的融合算子 `_C.fused_add_rms_norm_static_fp8_quant`。
 
-前两种在[《算子的实现路线》](/operator-implementation-routes.html)里讲过，本章讲第三种。CUDA Graph 决定怎样回放这些 kernel，并不替它们做融合。
+每种办法是什么、各在什么时候用，在[《算子的实现路线》](/operator-implementation-routes.html#三和前后的算子融合)。本章讲第 3 种的内部：一个 pass 怎样匹配、怎样替换、默认开不开、怎样确认它生效了。CUDA Graph 决定怎样回放这些 kernel，并不替它们做融合。
 
 vLLM 的融合 pass 是一批注册给 Inductor 的图改写：在图上按模式找到一段子图，换成一个手写的融合算子。本章跟踪的 `RMSNormQuantFusionPass` 把「RMSNorm + 量化」换成一个 kernel；`AllReduceFusionPass` 把多卡之间的 [all-reduce](# "tip: 多卡集合通信：每张卡各有一份部分和，all-reduce 之后每张卡都拿到全部相加的结果。张量并行每层要做两次，见《Multi-GPU：一张卡不够时如何扩展？》。") 和它后面的 RMSNorm 换成一个融合算子。下面先看它们在编译流程里的位置和一个 pass 的内部，再看一共有哪些、默认打开哪些，最后看 v0.35.0 里另一种做法：把融合直接写进模型代码。
 
@@ -632,7 +632,7 @@ Table: 几种部署在 O2 默认配置下打开的融合 pass（vLLM v0.35.0，C
 
 ### 5. 写进模型代码的融合
 
-前四节的融合都发生在编译器里：Inductor 自己融原语，或者融合 pass 在图上换子图。v0.35.0 里还有第三种做法：**在模型代码里直接调融合 kernel**。`LlamaMLP.forward` 里的激活写成 `x = maybe_fused_act_quant(self.act_fn, x, self.down_proj)`，这个函数（`vllm/model_executor/layers/fusion/fused_act_quant.py`）问下游的线性层能不能直接接收量化好的输入：能，就调「激活 + 量化」的融合 kernel；不能，就照常调 `self.act_fn(x)`。机制、目录下的五个文件和上游把融合挪进模型代码的理由，在[《无状态小算子——RMSNorm、激活与 RoPE》](/stateless-operators-rmsnorm-activation-and-rope.html#4-融合交给编译器还是写进模型代码)的「融合交给编译器，还是写进模型代码」一节。它对运行和排障的影响有三条：
+前四节的两种融合都发生在编译器里：编译器自动融合和图上按模式替换。v0.35.0 里还有一种不经过编译器：**在模型代码里直接调融合算子**。`LlamaMLP.forward` 里的激活写成 `x = maybe_fused_act_quant(self.act_fn, x, self.down_proj)`，这个函数（`vllm/model_executor/layers/fusion/fused_act_quant.py`）问下游的线性层能不能直接接收量化好的输入：能，就调「激活 + 量化」的融合 kernel；不能，就照常调 `self.act_fn(x)`。机制、目录下的五个文件和上游把融合挪进模型代码的理由，在[《无状态小算子——RMSNorm、激活与 RoPE》](/stateless-operators-rmsnorm-activation-and-rope.html#4-融合交给编译器还是写进模型代码)的「融合交给编译器，还是写进模型代码」一节。它对运行和排障的影响有三条：
 
 1. **这种融合不看编译开关**。它是模型代码里的一次普通调用，`--enforce-eager` 时照样发生。[第二章第 1 节](#1-两种运行方式与随之变化的默认值)那五个随编译开关变化的默认值管不到它；
 2. **融合了的地方，融合 pass 不再处理**。`fused_act_quant.py` 的文件说明把它叫作 `ActivationQuantFusionPass` 的手写对应物：这里融合了，激活和量化在图里从一开始就是一个不透明的调用，pass 找不到可匹配的两个节点，Inductor 也看不进去。排查「`ActivationQuantFusionPass` 为什么一处都没匹配上」时，先看这一处是不是已经在模型代码里融合了；
@@ -642,9 +642,9 @@ Table: 几种部署在 O2 默认配置下打开的融合 pass（vLLM v0.35.0，C
 
 确认「这两步有没有融成一个 kernel」时，先分清是哪一种融合，三种的证据不在同一个地方：
 
-1. **编译器生成的**：看 profiler 里 `triton_` 开头的 kernel；
-2. **融合 pass 换的**：debug 日志里 `fusion pass matches: {…}` 列出每个 pass 一共匹配了多少处，各 pass 自己还有一行 `Replaced N patterns`；某个 pass 在这个编译区间不生效时有 `Skipping <pass> with compile range …`。设 `-cc.debug_dump_path=<目录>` 可以导出每个 pass 前后的图，和每个融合 pass 注册的模式（`patterns.<pass 名>.<序号>.py`）。这些日志和文件要真正编译才有，命中编译缓存时没有；
-3. **模型代码里写的**：看调用点查表查到了什么。
+1. **编译器自动融合**：看 profiler 里 `triton_` 开头的 kernel；
+2. **图上按模式替换**：debug 日志里 `fusion pass matches: {…}` 列出每个 pass 一共匹配了多少处，各 pass 自己还有一行 `Replaced N patterns`；某个 pass 在这个编译区间不生效时有 `Skipping <pass> with compile range …`。设 `-cc.debug_dump_path=<目录>` 可以导出每个 pass 前后的图，和每个融合 pass 注册的模式（`patterns.<pass 名>.<序号>.py`）。这些日志和文件要真正编译才有，命中编译缓存时没有；
+3. **在模型代码里直接调融合算子**：看调用点查表查到了什么。
 
 ## 六、不透明算子的代价
 
@@ -1009,7 +1009,7 @@ Table: 数值对不上时的定位结果与修复位置
 
 Table: 与算子有关的六种变慢
 
-kernel 本身的快慢（线程怎样划分、读写多少显存、要不要融合）是选实现路线时的账，在[《算子的实现路线》](/operator-implementation-routes.html)。MoE 的调优配置没找到造成的变慢，看[《MoE 层（下）：选择、调参与接入》「每步的决定」](/moe-layer-operators-selection-and-integration.html#四每步的决定按-token-数查分块参数)一章和第 1 节表里的那条告警。
+kernel 本身的快慢（线程怎样划分、读写多少显存、要不要融合）是选实现路线和融合办法时的账，在[《算子的实现路线》](/operator-implementation-routes.html)。MoE 的调优配置没找到造成的变慢，看[《MoE 层（下）：选择、调参与接入》「每步的决定」](/moe-layer-operators-selection-and-integration.html#四每步的决定按-token-数查分块参数)一章和第 1 节表里的那条告警。
 
 ## 九、本文小结
 

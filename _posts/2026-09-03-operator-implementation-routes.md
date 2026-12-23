@@ -10,7 +10,14 @@ updated: 2026-12-23
 
 > **更新 @2026-12-23**：本文的 vLLM 源码引用基于 v0.35.0（2026-12-08 发布，晚于本文日期）。
 
-[《算子开发：从一个 kernel 到接进训练与推理引擎》](/operator-development-from-kernel-to-engine.html)的总纲讲的是**怎么接**：一个算子绑了什么，决定了「用哪个实现」最早和最晚在什么时候定。这一篇讲**怎么实现**：同一段计算的 kernel 有三个来源：用 PyTorch 原语拼、直接手写、调外部库。有了 kernel，还要决定它怎样和前后的算子融合：交给编译器、在图上按模式替换、在模型代码里直接调融合算子。后面各篇讲低比特线性层、attention 后端、MoE 层「现有几种实现各是怎么做的」时，用的就是这几个名字。这一篇讲清每条路线是什么、[kernel](# "tip: 在 GPU 上由成千上万个线程并行执行的一个函数。CPU 每调用一次叫一次启动（launch），第二章第 2 节的背景提示有 GPU 怎样执行它。") 由谁写、要交出什么、锁定什么，以及一段计算该走哪条。
+[《算子开发：从一个 kernel 到接进训练与推理引擎》](/operator-development-from-kernel-to-engine.html)的总纲讲的是**怎么接**：一个算子怎样被引擎选中、调到。这一篇讲**怎么实现**：手里有一段计算，怎样得到一个能在 GPU 上跑、又跑得快的 [kernel](# "tip: 在 GPU 上由成千上万个线程并行执行的一个函数。CPU 每调用一次叫一次启动（launch），第二章第 2 节的背景提示有 GPU 怎样执行它。")。
+
+要回答两个问题：
+
+1. **kernel 从哪来？** 有三条路线：用 PyTorch 原语拼、自己手写、调外部库；
+2. **怎样和前后的算子融合？** 融合指把相邻的几步放进同一个 kernel，中间结果不用写回显存再读出来。有三种办法：交给编译器、在编译图上按模式替换、在模型代码里直接调融合算子。
+
+后面各篇讲低比特线性层、attention 后端、MoE 层「现有几种实现各是怎么做的」时，用的就是这些名字。
 
 例子保持最小：Llama 解码层里带残差的那次归一化，并假设模型是 FP8 静态量化的（激活用一个 per-tensor 的 scale；FP8 和 scale 是什么，第二章第 2 节讲）：
 
@@ -23,14 +30,16 @@ hidden_states = self.mlp(hidden_states)
 
 > **同一段计算有哪几种做法，各在什么时候选？[^q0] 手写的 kernel 用什么写、怎么写，一个算子团队应该押注哪几种技术栈？[^q1] 写好之后怎样让 Python 调到，什么情况下才需要把它注册成 PyTorch 算子？[^q2]**
 
-同一块 H100 上，vLLM v0.35.0 对这三步有两种默认做法：开编译时跑的是原语写的参考实现经 [Inductor](# "tip: torch.compile 的默认后端编译器：拿到 PyTorch 原语组成的计算图，把能合并的操作合成少数几个 kernel，在 GPU 上生成 Triton 代码。") 生成的 [Triton](# "tip: OpenAI 开源的 GPU kernel 语言，用 Python 写，以一块数据（tile）为单位编程，首次调用时编译成 GPU 机器码。") kernel，不开编译时跑的是手写的 CUDA kernel。「开编译」是 vLLM 的默认（优化档位 `-O2`）：引擎启动时用 `torch.compile` 把模型编译一遍，之后每一步跑编译出来的 kernel；「不开编译」要部署者加 `--enforce-eager` 或 `-O0`，模型按 PyTorch 的 eager 方式逐个算子执行。两种方式下各个开关的默认值，第二章第 2 节有一张总表。默认值这样定的原因是下面这句话，完整的账在[《无状态小算子——RMSNorm、激活与 RoPE》](/stateless-operators-rmsnorm-activation-and-rope.html#五什么时候选哪种实现)里算：
+同一块 H100 上，vLLM v0.35.0 对这三步的默认做法有两种，取决于开不开编译：
+
+- **开编译**（默认，优化档位 `-O2`）：引擎启动时用 `torch.compile` 把模型编译一遍，之后每一步跑编译出来的 kernel。这三步用的是原语写的代码，由编译器 [Inductor](# "tip: torch.compile 的默认后端编译器：拿到 PyTorch 原语组成的计算图，把能合并的操作合成少数几个 kernel，在 GPU 上生成 Triton 代码。") 融合成一个 [Triton](# "tip: OpenAI 开源的 GPU kernel 语言，用 Python 写，以一块数据（tile）为单位编程，首次调用时编译成 GPU 机器码。") kernel；
+- **不开编译**（部署者加 `--enforce-eager` 或 `-O0`）：模型按 PyTorch 的 eager 方式逐个算子执行。这三步用的是手写的 CUDA kernel。
+
+为什么开了编译反而不用手写的 kernel？原因是下面这句话，完整的账在[《无状态小算子——RMSNorm、激活与 RoPE》](/stateless-operators-rmsnorm-activation-and-rope.html#五什么时候选哪种实现)里算：
 
 > **手写 kernel 比编译器生成的快，只在它单独跑的时候成立。一个不透明的手写 kernel 会挡住编译器的跨算子融合，所以「快不快」要放到整张图上算。**
 
-这句话里的两个词：
-
-- **融合**：把相邻的几步计算放进同一个 kernel，中间结果留在 GPU 芯片上的寄存器里，不写回显存再读出来。少写少读的这部分字节，就是融合省下的时间；
-- **不透明**：编译器只知道一个手写 kernel 的输入输出形状，看不到它里面算什么，所以没法把它和前后的计算合进一个 kernel，只能原样调用它。编译器是从算子的 Fake 实现知道形状的，见[《无状态小算子——RMSNorm、激活与 RoPE》](/stateless-operators-rmsnorm-activation-and-rope.html#5-fake-实现编译时只推形状)。
+**不透明**是说：编译器只知道一个手写 kernel 的输入输出形状，看不到它里面算什么，所以没法把它和前后的计算合进一个 kernel，只能原样调用它。编译器是从算子的 Fake 实现知道形状的，见[《无状态小算子——RMSNorm、激活与 RoPE》](/stateless-operators-rmsnorm-activation-and-rope.html#5-fake-实现编译时只推形状)。
 
 ## 一、总览
 
@@ -67,7 +76,7 @@ flowchart TB
 
 | 章 | 主题 | 内容 |
 |---|---|---|
-| 二 | 三条实现路线 | 两个问题：kernel 从哪来，怎样和前后的算子融合<br/>例子：三步各由什么机制选实现、场景、FP8 与一行的手算<br/>原语组合：CPU eager 下 16 次 ATen 调用<br/>直接手写：一行两遍循环，手写要交什么<br/>调外部库：薄封装、版本钉、能力声明 |
+| 二 | 三条实现路线 | 两个问题：kernel 从哪来，怎样和前后的算子融合<br/>例子：场景、FP8 与一行的手算<br/>原语组合：CPU eager 下 16 次 ATen 调用<br/>直接手写：一行两遍循环，手写要交什么<br/>调外部库：薄封装、版本钉、能力声明<br/>vLLM 里由什么开关选到哪种实现 |
 | 三 | 和前后的算子融合 | 编译器自动融合：按行规约与融合<br/>延迟展开：IR 算子为什么保留整节点<br/>图上按模式替换：`FUSED_OPS` 表<br/>在模型代码里直接调融合算子 |
 | 四 | 手写的技术栈 | vLLM v0.35.0 里 GPU 上用到的七种<br/>写一个 kernel 要做的六个决定<br/>CUDA C++、Triton、Helion、TileLang、CuTe DSL 各写一遍 RMSNorm<br/>CUTLASS 拼矩阵乘，CPU 上的手写<br/>从源码到机器码，各自换来什么、锁定什么，押注几种 |
 | 五 | 手写的 kernel 怎样让 Python 调到 | 三种入口<br/>什么情况下才需要注册成 PyTorch 算子<br/>三种入口在编译图里的样子 |
@@ -108,43 +117,12 @@ Table: 和前后算子融合的办法
 
 - **编译器自动融合不算第四条实现路线**：写算子的人交出的还是那份原语代码，开不开编译是部署时的开关。kernel 确实由编译器新生成，但那是融合的结果；
 - **图上按模式替换也不算**：它自己不产出 kernel，只是把已有的融合 kernel 接进编译图；
+- **直接手写和调外部库，看 kernel 由谁写、谁维护**，不看 Python 里怎么调。`_C.rms_norm` 在 Python 里也是一次函数调用，但 kernel 在 vLLM 自己的 `csrc/` 里，算直接手写；`from flashinfer import …` 调的 kernel 由 FlashInfer 维护，算调外部库；
 - 本章的三条路线先不管融合，只看一段计算自己怎么实现；融合在[第三章](#三和前后的算子融合)。
 
 ### 2. 例子：加残差、RMSNorm、量化三步
 
-各节都要用到一个事实：这三步在 vLLM v0.35.0 里各由什么机制选实现。
-
-| 步骤 | 模型里调用的 | 选实现的机制 | 候选实现 | 部署者怎样改 |
-|---|---|---|---|---|
-| 加残差 + RMSNorm | `RMSNorm` 层；它是一个 `CustomOp`，但除批不变模式外，`forward_cuda` 和 `forward_native` 最后都调 `ir.ops.fused_add_rms_norm` | vLLM IR 的优先级表：一个有序的实现名单，从前往后取第一个能用的 | `native`：参考实现，一串原语<br/>`vllm_c`：手写的 `_C.fused_add_rms_norm`<br/>`aiter`、`oink`：外部库（第 5 节） | `--ir-op-priority` 按算子名给名单；这个参数已弃用，v0.35.0 里仍生效，会打一条警告 |
-| 量化成 FP8 | `QuantFP8` 层，`CustomOp` 名为 `quant_fp8` | `CustomOp` 构造时按 `custom_ops` 选一个方法，之后每次调用不再选 | `forward_native`：原语<br/>`forward_cuda`：手写的 `_C.static_scaled_fp8_quant` | `--compilation-config` 里的 `custom_ops`：`all` 或 `none` 打底，再写 `+quant_fp8`、`-quant_fp8` 单独打开或关掉 |
-
-Table: 加残差、RMSNorm、量化三步各由哪套机制选实现（H100，vLLM v0.35.0）
-
-**说明**：
-
-- `_C.xxx` 都是手写 kernel：`_C` 是 vLLM 构建时编译好的 C++/CUDA 扩展模块，里面的 kernel 都注册成了 PyTorch 算子，Python 里写作 `torch.ops._C.xxx`（[《无状态小算子——RMSNorm、激活与 RoPE》](/stateless-operators-rmsnorm-activation-and-rope.html#六pytorch-算子的注册与交付)）；
-- `CustomOp` 是 vLLM 放在模型层和 PyTorch 算子之间的一层：一个层的类按平台分 `forward_cuda`、`forward_native` 等方法，构造时选一个存起来（[《无状态小算子——RMSNorm、激活与 RoPE》](/stateless-operators-rmsnorm-activation-and-rope.html#1-为什么要有-customop)）；
-- vLLM IR（`vllm/ir/`）是 `CustomOp` 下面的又一层：一个算子有一份原语写的参考实现，各家实现登记在它名下，由优先级表选。上游已经把它标为弃用，文档写明不要再往里加新算子；v0.35.0 里加残差和 RMSNorm 这两步仍然经过它。本文只用到「优先级表里排第一的是谁」这一个事实，它的想法见[《无状态小算子——RMSNorm、激活与 RoPE》](/stateless-operators-rmsnorm-activation-and-rope.html#4-forward_native-里的-iropsrms_normvllm-ir-的思想)的「`forward_native` 里的 `ir.ops.rms_norm`：vLLM IR 的思想」一节。
-
-两套开关的默认值都跟着「开没开编译」变：
-
-| 项目 | 开编译（默认，`-O2`） | 不开编译（`--enforce-eager` 或 `-O0`） |
-|---|---|---|
-| `torch.compile` | 编译模式 `VLLM_COMPILE`，后端 Inductor | 编译模式 `NONE`，不编译 |
-| [CUDA Graph](# "tip: 把一串 GPU kernel 的启动录成一张图，之后整张图一次提交重放，省掉逐个启动 kernel 的 CPU 开销。录下的是固定形状、固定显存地址的 kernel 序列。") | `FULL_AND_PIECEWISE`：decode 整串录下来重放 | 关 |
-| `custom_ops` | `none`：`QuantFP8` 走 `forward_native` | `all`：`QuantFP8` 走 `forward_cuda` |
-| 优先级表（`rms_norm`、`fused_add_rms_norm`） | `["native"]` | `["vllm_c", "native"]` |
-| `fuse_norm_quant`：RMSNorm + 量化的融合 pass | 由 `enable_norm_fusion` 算出，默认配置下为假（[条件](/stateless-operators-rmsnorm-activation-and-rope.html#2-开编译参考实现能被融合)） | 不编译，pass 不跑 |
-
-Table: 开编译与不开编译时各开关的默认值（H100，vLLM v0.35.0）
-
-**说明**：
-
-- 两列的差别出自同一个考虑：开编译时有 Inductor 做融合，就把原语留给它，所以 `CustomOp` 全关、优先级表只剩 `native`；不开编译时没有人融合，就用手写 kernel。[《无状态小算子——RMSNorm、激活与 RoPE》](/stateless-operators-rmsnorm-activation-and-rope.html#五什么时候选哪种实现)把这笔账算清；
-- 默认值出处：`VllmConfig.optimization_level` 默认 `O2`；`--enforce-eager` 把编译模式和 `cudagraph_mode` 都设成 `NONE`；`custom_ops` 的默认值在 `VllmConfig.__post_init__` 里按编译模式和后端定；优先级表的默认值在 `CudaPlatformBase.get_default_ir_op_priority`（[源码](/stateless-operators-rmsnorm-activation-and-rope.html#1-不开编译手写-kernel-单点快)）。一次调用怎样依次穿过 `CustomOp`、IR 和 PyTorch Dispatcher，见[《无状态小算子——RMSNorm、激活与 RoPE》](/stateless-operators-rmsnorm-activation-and-rope.html#5-一次调用怎样穿过三层customopir-算子pytorch-dispatcher)。
-
-两套开关之外，再把场景和三步各算什么讲清楚。
+后面三节都用同一个例子。这一节先讲清场景，再把三步在四个数上算一遍。
 
 **场景**：Llama 3 8B（`hidden_size` 4096，32 层，`rms_norm_eps` 1e-5）的 FP8 静态量化版本，跑在一块 H100 上。decode（推理引擎每一步给每个请求生成 1 个 token 的阶段）一步有 64 个请求，每个请求 1 个 token 进模型，所以 `hidden_states` 和 `residual` 都是 `[64, 4096]` 的 bf16，各占 64 × 4096 × 2 B = 512 KiB；prefill（一次处理整段提示词的阶段）一个 8192 token 的 batch 时是 `[8192, 4096]`，各占 64 MiB。下文用 T 表示这一步的 token 数。
 
@@ -212,7 +190,7 @@ out = out.clamp(_FP8_MIN, _FP8_MAX).to(_FP8_DTYPE)
 
 - [加残差](#add)、[归一化](#norm)、[乘 scale 的倒数](#q-scale)、[截断并转成 FP8](#q-cast)，每一行都是一两个 PyTorch 原语；
 - eager 模式是不开编译时 PyTorch 的执行方式：Python 每调用一个原语，就立刻启动一个 kernel，算出一个完整的结果张量写进显存，下一个原语再从显存读回来。这样把中间结果整块写出去，叫**物化**。eager 不会把这串调用交给编译器做跨算子融合（[《编译执行与图优化》](/pytorch-compilation-and-graph-optimization.html#1-从-eager-到图)）。下面按每一步单独物化中间张量估算读写量；实际 GPU kernel 启动次数和 [HBM](# "tip: High Bandwidth Memory，GPU 的显存，在计算芯片之外。H100 上 80 GB、约 3.35 TB/s，比片上的寄存器和共享内存慢得多。") 流量要另测；
-- 这条路线省的是自己写 kernel，不是目标后端对原语的支持。设备和 PyTorch 后端必须支持这组操作及所用的数据类型，例如这里最后还要能转成 FP8。对支持的后端，同一份参考实现既是优先级表里的 `native`，也是其他实现的对拍基准（[《无状态小算子——RMSNorm、激活与 RoPE》](/stateless-operators-rmsnorm-activation-and-rope.html#八测试与验收)）。
+- 这条路线省的是自己写 kernel，不是目标后端对原语的支持。设备和 PyTorch 后端必须支持这组操作及所用的数据类型，例如这里最后还要能转成 FP8。对支持的后端，同一份参考实现既是 vLLM 里名叫 `native` 的那个实现，也是其他实现的对拍基准（[《无状态小算子——RMSNorm、激活与 RoPE》](/stateless-operators-rmsnorm-activation-and-rope.html#八测试与验收)）。
 
 > [!TIP] 术语：物化与融合
 >
@@ -382,7 +360,7 @@ Table: vLLM v0.35.0 调用的外部 kernel 库（节选）
 
 回到本文的三步。v0.35.0 里它们有两处是调库做的：
 
-1. **ROCm 上的加残差和 RMSNorm**：AITER 有现成的 kernel，vLLM 把它登记成优先级表里的 `aiter`。部署者设了 `VLLM_ROCM_USE_AITER=1`、又录 CUDA Graph 时，ROCm 平台把 `aiter` 排到名单最前；
+1. **ROCm 上的加残差和 RMSNorm**：AITER 有现成的 kernel，vLLM 把它登记成 `rms_norm` 的一个候选实现，名叫 `aiter`。部署者设了 `VLLM_ROCM_USE_AITER=1`、又录 CUDA Graph 时，ROCm 平台把它排到候选名单最前（名单怎样起作用见下一节）；
 2. **Blackwell 上的三步合一**：模型用 NVFP4 量化时，FlashInfer 库里有一个函数 `add_rmsnorm_fp4quant`，一次调用做完加残差、RMSNorm 和 NVFP4 量化。vLLM 把它包成一个 PyTorch 算子，再由第三章第 3 节的 `RMSNormQuantFusionPass` 换进图。
 
 第 2 处的封装就在融合 pass 的文件里：
@@ -470,6 +448,42 @@ flowchart TB
 - **对编译器同样不透明**：库里的 kernel 和手写的 `_C.xxx` 一样，是图里的一个外部调用，Inductor 不会把它和前后的原语融合。库里有融合版时，融合由库的那个 kernel 完成；
 - 三种引入方式（按 commit 从源码构建、pip 钉版本、运行时接入）各自怎样构建、怎样升级，见《算子工程》系列的《依赖、构建与交付》。
 
+### 6. vLLM 里由什么开关选到哪种实现
+
+同一步计算，原语、手写、外部库的实现在 vLLM 里可以同时存在。这一节看 v0.35.0 用什么开关选到其中一种，默认选的是谁。
+
+三步由两套机制选：加残差和 RMSNorm 归一套，量化归另一套。
+
+| 步骤 | 模型里调用的 | 选实现的机制 | 候选实现 | 部署者怎样改 |
+|---|---|---|---|---|
+| 加残差 + RMSNorm | `RMSNorm` 层；它是一个 `CustomOp`，但除批不变模式外，`forward_cuda` 和 `forward_native` 最后都调 `ir.ops.fused_add_rms_norm` | vLLM IR 的优先级表：一个有序的实现名单，从前往后取第一个能用的 | `native`：参考实现，一串原语<br/>`vllm_c`：手写的 `_C.fused_add_rms_norm`<br/>`aiter`、`oink`：外部库（上一节） | `--ir-op-priority` 按算子名给名单；这个参数已弃用，v0.35.0 里仍生效，会打一条警告 |
+| 量化成 FP8 | `QuantFP8` 层，`CustomOp` 名为 `quant_fp8` | `CustomOp` 构造时按 `custom_ops` 选一个方法，之后每次调用不再选 | `forward_native`：原语<br/>`forward_cuda`：手写的 `_C.static_scaled_fp8_quant` | `--compilation-config` 里的 `custom_ops`：`all` 或 `none` 打底，再写 `+quant_fp8`、`-quant_fp8` 单独打开或关掉 |
+
+Table: 加残差、RMSNorm、量化三步各由哪套机制选实现（H100，vLLM v0.35.0）
+
+**说明**：
+
+- `_C.xxx` 都是手写 kernel：`_C` 是 vLLM 构建时编译好的 C++/CUDA 扩展模块，里面的 kernel 都注册成了 PyTorch 算子，Python 里写作 `torch.ops._C.xxx`（[《无状态小算子——RMSNorm、激活与 RoPE》](/stateless-operators-rmsnorm-activation-and-rope.html#六pytorch-算子的注册与交付)）；
+- `CustomOp` 是 vLLM 放在模型层和 PyTorch 算子之间的一层：一个层的类按平台分 `forward_cuda`、`forward_native` 等方法，构造时选一个存起来（[《无状态小算子——RMSNorm、激活与 RoPE》](/stateless-operators-rmsnorm-activation-and-rope.html#1-为什么要有-customop)）；
+- vLLM IR（`vllm/ir/`）是 `CustomOp` 下面的又一层：一个算子有一份原语写的参考实现，各家实现登记在它名下，由优先级表选。上游已经把它标为弃用，文档写明不要再往里加新算子；v0.35.0 里加残差和 RMSNorm 这两步仍然经过它。本文只用到「优先级表里排第一的是谁」这一个事实，它的想法见[《无状态小算子——RMSNorm、激活与 RoPE》](/stateless-operators-rmsnorm-activation-and-rope.html#4-forward_native-里的-iropsrms_normvllm-ir-的思想)的「`forward_native` 里的 `ir.ops.rms_norm`：vLLM IR 的思想」一节。
+
+两套机制的默认值都跟着「开没开编译」变：
+
+| 项目 | 开编译（默认，`-O2`） | 不开编译（`--enforce-eager` 或 `-O0`） |
+|---|---|---|
+| `torch.compile` | 编译模式 `VLLM_COMPILE`，后端 Inductor | 编译模式 `NONE`，不编译 |
+| [CUDA Graph](# "tip: 把一串 GPU kernel 的启动录成一张图，之后整张图一次提交重放，省掉逐个启动 kernel 的 CPU 开销。录下的是固定形状、固定显存地址的 kernel 序列。") | `FULL_AND_PIECEWISE`：decode 整串录下来重放 | 关 |
+| `custom_ops` | `none`：`QuantFP8` 走 `forward_native` | `all`：`QuantFP8` 走 `forward_cuda` |
+| 优先级表（`rms_norm`、`fused_add_rms_norm`） | `["native"]` | `["vllm_c", "native"]` |
+| `fuse_norm_quant`：RMSNorm + 量化的融合 pass | 由 `enable_norm_fusion` 算出，默认配置下为假（[条件](/stateless-operators-rmsnorm-activation-and-rope.html#2-开编译参考实现能被融合)） | 不编译，pass 不跑 |
+
+Table: 开编译与不开编译时各开关的默认值（H100，vLLM v0.35.0）
+
+**说明**：
+
+- 两列的差别出自同一个考虑：开编译时有 Inductor 做融合，就把原语留给它，所以 `CustomOp` 全关、优先级表只剩 `native`；不开编译时没有人融合，就用手写 kernel。[《无状态小算子——RMSNorm、激活与 RoPE》](/stateless-operators-rmsnorm-activation-and-rope.html#五什么时候选哪种实现)把这笔账算清；
+- 默认值出处：`VllmConfig.optimization_level` 默认 `O2`；`--enforce-eager` 把编译模式和 `cudagraph_mode` 都设成 `NONE`；`custom_ops` 的默认值在 `VllmConfig.__post_init__` 里按编译模式和后端定；优先级表的默认值在 `CudaPlatformBase.get_default_ir_op_priority`（[源码](/stateless-operators-rmsnorm-activation-and-rope.html#1-不开编译手写-kernel-单点快)）。一次调用怎样依次穿过 `CustomOp`、IR 和 PyTorch Dispatcher，见[《无状态小算子——RMSNorm、激活与 RoPE》](/stateless-operators-rmsnorm-activation-and-rope.html#5-一次调用怎样穿过三层customopir-算子pytorch-dispatcher)。
+
 ## 三、和前后的算子融合
 
 第二章的三条路线回答了 kernel 从哪来。归一化、激活、量化这类小算子的耗时主要是读写显存，单个 kernel 写得再快，中间结果每落一次显存就多一写一读。这一章看怎样把相邻几步合进一个 kernel：先看编译器自动融合，再看 vLLM 为了让两种融合办法都能用而做的延迟展开，然后是图上按模式替换和模型代码里直接调。
@@ -512,7 +526,7 @@ flowchart TB
 
 **说明**：
 
-- **① 融合 pass** 先跑，模式里写的是 IR 算子，所以不管优先级表选谁都认得出这一段。默认配置下它不打开（[第二章第 2 节](#2-例子加残差rmsnorm量化三步)默认值表的最后一行）；
+- **① 融合 pass** 先跑，模式里写的是 IR 算子，所以不管优先级表选谁都认得出这一段。默认配置下它不打开（[第二章第 6 节](#6-vllm-里由什么开关选到哪种实现)默认值表的最后一行）；
 - **② lowering** 指把一个高层节点换成更低一层的实现。`VllmIRLoweringPass` 把融合 pass 没换掉的 IR 算子节点，换成优先级表选中的那个实现的函数体。为什么拖到这时才展开，见下一节；
 - **Inductor 只给原语生成代码**。`_C.fused_add_rms_norm` 这类节点它不知道里面做什么，只当作**外部调用**（extern kernel）原样调用，前后的原语也不会并进去：这就是「不透明」在编译图里的样子。各个 pass 的完整顺序见[《算子的运行与排障》](/operator-runtime-and-troubleshooting.html#1-pass-的执行顺序先融合再-lowering)。
 

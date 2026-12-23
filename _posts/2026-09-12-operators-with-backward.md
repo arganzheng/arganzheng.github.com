@@ -392,7 +392,7 @@ if (weight_opt.has_value()) {
 1. **保存得多**。每个原语按自己的规则存，RMSNorm 多存一份和输入一样大的 `u`；
 2. **kernel 多**。前向六个原语六次调用，反向也是六个节点，每个都把整块数据从显存读一遍、写一遍。
 
-第 2 条在打开 `torch.compile` 时由编译器解决：前向和反向各被融合成少数几个 kernel，见[《算子的实现路线》](/operator-implementation-routes.html)。第 1 条编译器也能管一部分（第八章第 3 节）。不开编译时，两样代价都在。
+第 2 条在打开 `torch.compile` 时由编译器解决：前向和反向各被融合成少数几个 kernel，见[《算子的实现路线》的「编译器自动融合」](/operator-implementation-routes.html#1-编译器自动融合inductor-把原语融成一个-kernel)。第 1 条编译器也能管一部分（第八章第 3 节）。不开编译时，两样代价都在。
 
 ### 2. `derivatives.yaml`：PyTorch 自带算子的做法
 
