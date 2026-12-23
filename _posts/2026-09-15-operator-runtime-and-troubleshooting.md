@@ -118,7 +118,7 @@ vLLM 有两种运行方式，这一行在两种方式下走的路不一样。**�
 
 **不是所有模型都默认开编译**。v0.35.0 在 CUDA 上给 44 个模型架构（DeepSeek V4、Qwen3.5、Kimi K3 等，`vllm/config/vllm.py` 的 `default_breakable_cudagraph_architectures`）默认打开另一种 CUDA Graph 分段方式，同时把编译模式设成 `NONE`，启动日志里有一行 `Auto-enabling VLLM_USE_BREAKABLE_CUDAGRAPH=1`。这些模型走的是「不开编译」的 `custom_ops` 和优先级表，但仍然录 CUDA Graph（[第七章第 1 节](#1-full_and_piecewise默认的捕获方式)）。Llama 不在其中，本文的例子按默认开编译讲。
 
-开编译时 `torch.compile` 的流水线在[《编译执行与图优化》](/pytorch-compilation-and-graph-optimization.html#2-编译器前端中端后端)和[《算子的实现路线》](/operator-implementation-routes.html#4-编译器生成inductor-把原语融成一个-kernel)里讲过：Dynamo 执行模型的 Python 字节码，把张量运算记成 FX 图，追踪全程用只有形状、数据类型、设备和步长、没有数据的 Fake 张量；AOTAutograd 把图降成 ATen 算子并做函数化；Inductor 把相邻的逐元素和规约运算融成一个 kernel，生成 Triton 源码。本文还要用到两个词：pass 是遍历一张 FX 图、找到一段节点、换成另一段的改写函数；lowering 是把高层的算子节点换成更底层的实现的那一类改写。vLLM 在这条流水线里插手三处：Dynamo 之后切图（为 CUDA Graph 分段，[第七章](#七与-cuda-graph-的配合)），AOTAutograd 之前跑一个 pre-grad pass，AOTAutograd 之后跑一串 post-grad pass（融合 pass 和 lowering pass，[第五章第 1 节](#1-pass-的执行顺序先融合再-lowering)）。pre-grad、post-grad 是 Inductor 留给外部的两个钩子，按在 AOTAutograd（求导图那一步）之前还是之后命名。
+开编译时 `torch.compile` 的流水线在[《编译执行与图优化》](/pytorch-compilation-and-graph-optimization.html#2-编译器前端中端后端)和[《算子的实现路线》](/operator-implementation-routes.html#1-编译器自动融合inductor-把原语融成一个-kernel)里讲过：Dynamo 执行模型的 Python 字节码，把张量运算记成 FX 图，追踪全程用只有形状、数据类型、设备和步长、没有数据的 Fake 张量；AOTAutograd 把图降成 ATen 算子并做函数化；Inductor 把相邻的逐元素和规约运算融成一个 kernel，生成 Triton 源码。本文还要用到两个词：pass 是遍历一张 FX 图、找到一段节点、换成另一段的改写函数；lowering 是把高层的算子节点换成更底层的实现的那一类改写。vLLM 在这条流水线里插手三处：Dynamo 之后切图（为 CUDA Graph 分段，[第七章](#七与-cuda-graph-的配合)），AOTAutograd 之前跑一个 pre-grad pass，AOTAutograd 之后跑一串 post-grad pass（融合 pass 和 lowering pass，[第五章第 1 节](#1-pass-的执行顺序先融合再-lowering)）。pre-grad、post-grad 是 Inductor 留给外部的两个钩子，按在 AOTAutograd（求导图那一步）之前还是之后命名。
 
 ### 2. 同一行代码的两条路径
 
@@ -410,7 +410,7 @@ vLLM 的融合 pass 是一批注册给 Inductor 的图改写：在图上按模�
 
 ### 1. pass 的执行顺序：先融合，再 lowering
 
-`torch.compile(model, backend=...)` 可以换编译后端，vLLM 传进去的是自己的 `VllmBackend`。它在 Dynamo 之后接手，先切图（`vllm/compilation/backends.py` 的 `split_graph`，切口是 attention 和 KV cache 写入，为的是让 CUDA Graph 能分段捕获，见[第七章](#七与-cuda-graph-的配合)），再把每一段交给 Inductor 编译，并通过 Inductor 的配置项挂了两个钩子（同一文件的 `configure_post_pass` 设置 `pre_grad_custom_pass` 和 `post_grad_custom_post_pass`，这几个钩子见[《编译执行与图优化》](/pytorch-compilation-and-graph-optimization.html#8-自定义图-passpre-grad-与-post-grad-两个钩子)）。整条流水线上各站的图在[《算子的实现路线》](/operator-implementation-routes.html#4-编译器生成inductor-把原语融成一个-kernel)。
+`torch.compile(model, backend=...)` 可以换编译后端，vLLM 传进去的是自己的 `VllmBackend`。它在 Dynamo 之后接手，先切图（`vllm/compilation/backends.py` 的 `split_graph`，切口是 attention 和 KV cache 写入，为的是让 CUDA Graph 能分段捕获，见[第七章](#七与-cuda-graph-的配合)），再把每一段交给 Inductor 编译，并通过 Inductor 的配置项挂了两个钩子（同一文件的 `configure_post_pass` 设置 `pre_grad_custom_pass` 和 `post_grad_custom_post_pass`，这几个钩子见[《编译执行与图优化》](/pytorch-compilation-and-graph-optimization.html#8-自定义图-passpre-grad-与-post-grad-两个钩子)）。整条流水线上各站的图在[《算子的实现路线》](/operator-implementation-routes.html#1-编译器自动融合inductor-把原语融成一个-kernel)。
 
 本章讲的融合 pass 都挂在 post-grad 钩子上，跑在 AOTAutograd 之后、Inductor 生成代码之前。卡在这个位置，是因为前后两头都不合适：
 
@@ -624,7 +624,7 @@ Table: 几种部署在 O2 默认配置下打开的融合 pass（vLLM v0.35.0，C
 
 **说明**：
 
-- 本文的场景在第三行：量化是静态 per-tensor，`quant_fp8` 默认关着，RMSNorm 和量化都是原语，交给 Inductor 融。[《算子的实现路线》](/operator-implementation-routes.html#6-直接手写在-kernel-里把三步做完)里的那个手写融合 kernel 在默认部署里用不上；
+- 本文的场景在第三行：量化是静态 per-tensor，`quant_fp8` 默认关着，RMSNorm 和量化都是原语，交给 Inductor 融。[《算子的实现路线》](/operator-implementation-routes.html#4-直接手写在-kernel-里把三步做完)里的那个手写融合 kernel 在默认部署里用不上；
 - 第四行的「自动加」来自 `VllmConfig.__post_init__`：量化配置带块状权重时调用 `enable_custom_op_by_default("quant_fp8")`，[《无状态小算子——RMSNorm、激活与 RoPE》](/stateless-operators-rmsnorm-activation-and-rope.html#3-例外单点快得多时打开-customop-再用融合-pass-补回来)讲它为什么这样做；
 - 第五行：NVFP4 的激活量化只有手写版本，`enable_act_fusion` 对 NVFP4 模型总是返回真。
 
@@ -704,7 +704,7 @@ if (
 
 **1、跨算子融合在这里断开。**
 
-外部调用前后的逐元素操作各自成为独立的 kernel，中间结果必须完整地写回 HBM。按[《算子的实现路线》](/operator-implementation-routes.html#1-五条路线的对比与选择)的主体张量单次读写模型，这一项每元素多搬 4 字节、多一次启动。`CustomOp.maybe_compile` 的文档字符串直接提醒了这件事：
+外部调用前后的逐元素操作各自成为独立的 kernel，中间结果必须完整地写回 HBM。按[《算子的实现路线》](/operator-implementation-routes.html#1-路线与融合办法的组合)的主体张量单次读写模型，这一项每元素多搬 4 字节、多一次启动。`CustomOp.maybe_compile` 的文档字符串直接提醒了这件事：
 
 ```python title="vllm/model_executor/custom_op.py：CustomOp.maybe_compile 的文档字符串（v0.35.0）"
 """Compile fn if compilation enabled.

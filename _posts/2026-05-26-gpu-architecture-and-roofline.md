@@ -5,7 +5,7 @@ title: "GPU Kernel 工程（01）：GPU 为什么这样设计——硬件结构�
 subtitle: "Why GPUs Look the Way They Do: Architecture and the Roofline Model"
 tags: [CUDA, Triton, GPU, AI, AI-Infra]
 catalog: true
-updated: 2026-11-18
+updated: 2026-12-23
 ---
 
 这个系列要回答的问题是：**一个 kernel 为什么快、为什么慢，以及如何把它写到接近硬件极限**。要谈"极限"，先得知道极限在哪里。所以本篇不写、也不运行任何完整的 kernel，只做一件事：把一块 GPU 拆开，看清它由什么组成、硬件如何把工作切成 warp 和 block 放到 SM 上、每个部分能以多快的速度搬数据和做乘加，然后把这些数字装进一个足够简单、又足够有用的模型——Roofline——用它回答：
@@ -27,7 +27,7 @@ flowchart TB
         C2["<b>两种设计目标（第二章）</b><br/>• CPU 与 GPU 的晶体管预算<br/>• 零开销的 warp 切换<br/>• 一个 SM 的组成"]
         C3["<b>硬件怎么组织工作（第三章）</b><br/>• warp：32 个 lane 同一条指令（SIMT）<br/>• block：整块分派到一个 SM<br/>• 硬件层级与编程模型名字的对应"]
         C4["<b>SM 内部怎样执行（第四章）</b><br/>• 分歧的分支串行<br/>• 靠 warp 切换隐藏延迟<br/>• 4 个 warp 调度器与驻留上限<br/>• Tensor Core 与 CUDA Core"]
-        C5["<b>内存层次（第五章）</b><br/>• 寄存器、shared、L2、HBM 的容量、带宽与延迟<br/>• 每一级给谁用<br/>• 容量决定分块尺寸"]
+        C5["<b>内存层次（第五章）</b><br/>• 寄存器、shared、L2、HBM 的容量、带宽与延迟<br/>• 每一级给谁用<br/>• shared memory 怎样分配、怎样交换数据<br/>• 容量决定分块尺寸"]
         C2 -->|"执行单元有了，工作怎样分到 SM 上"| C3
         C3 -->|"warp 落到 SM 以后怎样执行"| C4
         C4 -->|"执行单元的操作数从哪里来"| C5
@@ -92,7 +92,7 @@ flowchart TB
 - **HBM**：绝大多数 AI kernel 的下界就是把输入从这里读一遍、输出写一遍的时间（[第五章](#五内存层次容量带宽延迟)）。
 - **L2**：GPU die 上的片上 SRAM，整卡共享；大 GEMM 之所以能跑到 compute-bound，靠它挡住 block 之间的重复读（[「GEMM 什么时候才真的 compute-bound」一节](#5-gemm-什么时候才真的-compute-bound)）。
 - **L1 / shared**：同一块 SRAM，shared 是程序员显式管理的 block 内公共存储，也是数据复用的场所（[「每一级是给谁用的」一节](#2-每一级是给谁用的)）。
-- **寄存器**：整卡 27 MiB，与 L2 同量级；每线程用得越多，能驻留的 warp 越少（[「容量数字决定了分块的尺寸」一节](#3-容量数字决定了分块的尺寸)）。
+- **寄存器**：整卡 27 MiB，与 L2 同量级；每线程用得越多，能驻留的 warp 越少（[「容量数字决定了分块的尺寸」一节](#4-容量数字决定了分块的尺寸)）。
 - **Roofline**：一段计算的理论最短时间取算力时间与带宽时间的较大者；A100 BF16 的 ridge 是 156 FLOP/byte（[第六章](#六roofline-模型)）。
 - **latency-bound**：点悬在两条屋顶下方，带宽和算力利用率都低，要靠更多 warp、更多在飞的 load 解决（[「一张诊断决策图」一节](#2-一张诊断决策图)）。
 
@@ -122,7 +122,7 @@ Table: 各级存储里的对象：谁分配、存在哪里、谁能看见、活�
 | 二 | 两种设计目标：延迟与吞吐 | CPU 与 GPU 的晶体管预算怎么分<br/>零开销上下文切换<br/>一个 SM 长什么样：partition、warp 调度器、CUDA Core |
 | 三 | 硬件怎么组织工作 | warp：32 个 lane 一条指令（SIMT），寄存器文件里各占一列<br/>block：分派到 SM 的单位，两级调度<br/>硬件层级与编程模型名字的对应图 |
 | 四 | SM、warp 与 SIMT 的硬件实现 | 分歧怎么串行<br/>靠 warp 切换而非乱序执行隐藏延迟<br/>每个 SM 为什么是 4 个 warp 调度器<br/>驻留上限<br/>Tensor Core 与 CUDA Core 的关系 |
-| 五 | 内存层次 | 寄存器 / shared / L1 / L2 / HBM 的介质、位置、容量、带宽、延迟<br/>每一级给谁用<br/>容量决定分块尺寸<br/>用一个 SAXPY kernel 的 15 条 SASS 把前几章的部件串起来 |
+| 五 | 内存层次 | 寄存器 / shared / L1 / L2 / HBM 的介质、位置、容量、带宽、延迟<br/>每一级给谁用<br/>shared memory 怎样分配、怎样交换数据<br/>容量决定分块尺寸<br/>用一个 SAXPY kernel 的 15 条 SASS 把前几章的部件串起来 |
 | 六 | Roofline 模型 | 算术强度<br/>两条屋顶<br/>ridge point<br/>四个例子<br/>GEMM 何时真的 compute-bound<br/>两个利用率<br/>一个可运行的计算器 |
 | 七 | 硬件代际 | Volta / Ampere / Hopper / Blackwell 各自引入了什么 |
 | 八 | 工具链地图 | nvcc<br/>PTX / SASS<br/>cuobjdump、nvdisasm<br/>nsys、ncu<br/>compute-sanitizer |
@@ -621,7 +621,48 @@ H100 对应的数字：shared/L1 每 SM 256 KB（shared 最大 228 KB），L2 50
 
 **HBM** 是 kernel 输入输出的最终来源和去处。绝大多数 AI kernel 的性能上限就是"把输入从 HBM 读一遍、把输出写一遍"要花的时间——这个数字是本系列每一篇的起点。
 
-### 3. 容量数字决定了分块的尺寸
+### 3. shared memory 怎样分配、怎样用来交换数据
+
+**每个 block 用多少，由写 kernel 的人定，不由硬件平均分。** 有两种写法：
+
+- **静态**：kernel 里写 `__shared__ float part[4];`，大小在编译时确定，这里是 16 字节；
+- **动态**：启动 kernel 时在 `<<<grid, block, bytes>>>` 的第三个参数里给出字节数，大小可以运行时再算。
+
+同一次启动的所有 block 用量相同。默认一个 block 两种加起来最多 48 KB，要更多得在启动前用 `cudaFuncSetAttribute` 显式申请，A100 上单个 block 的上限约 163 KB。
+
+**用得越多，同时驻留的 block 越少。** 一个 block 落到 SM 上时，硬件从这块 SRAM 里划出它要的一份，block 结束才收回；剩下的不够一份，下一个 block 就得等：
+
+![A100 一个 SM 的 192 KB SRAM 分给 L1 和各个 block 的 shared memory：每 block 32 KB 放 5 个，48 KB 放 3 个](/img/in-post/gpu-architecture-and-roofline-shared-memory-capacity.svg)
+
+**说明**：
+
+- shared memory 和 L1 共用这 192 KB，shared memory 最多配到 164 KB，图里按这一档画；
+- 这只是四个上限之一。线程数、block 数、寄存器哪个更紧，就由哪个决定驻留数（[「驻留」一节](#4-驻留2048-个线程64-个-warp32-个-block)）。一个 block 只用 16 字节时，shared memory 就不是瓶颈。
+
+**线程之间靠「写、等齐、读」三步交换数据。** 一个线程看不到别人的寄存器，要给别人的数得先写进 shared memory。下面用一个只有 4 个线程的 block 求 1 到 16 的和：
+
+```cpp title="4 个线程经 shared memory 求和（kernel 片段）"
+__shared__ float part[4];           // 整个 block 共用一份
+float sum = 0.0f;                   // 每个线程各有一份，在寄存器里
+for (int i = 0; i < 4; ++i) sum += in[threadIdx.x * 4 + i];
+
+part[threadIdx.x] = sum;            // 写：每个线程写自己的格子
+__syncthreads();                    // 等齐：4 个线程都写完才往下走
+if (threadIdx.x == 0)               // 读：线程 0 读所有人的格子
+  out[blockIdx.x] = part[0] + part[1] + part[2] + part[3];
+```
+
+![一个 block 的 4 个线程经 shared memory 求 1 到 16 的和：部分和写进 part，同步，线程 0 汇总](/img/in-post/gpu-architecture-and-roofline-shared-memory-exchange.svg)
+
+**说明**：
+
+- 少了 `__syncthreads()`，线程 0 可能在线程 3 写入之前就去读 `part[3]`，读到的是上一个 block 留下的旧值；
+- `__syncthreads()` 只管同一个 block。另一个 block 有自己的 `part`，两边互相看不见；
+- 每个线程只写自己的格子，所以不会互相覆盖。
+
+声明方式的细节、同步的代价、怎样少同步几次，在[《共享内存与 reduction》](/shared-memory-reduction-and-softmax.html#三shared-memoryblock-内的公共草稿纸)展开。
+
+### 4. 容量数字决定了分块的尺寸
 
 这张表里的容量不只是背景知识，它们直接决定了后面 kernel 的参数选择：
 
@@ -630,7 +671,7 @@ H100 对应的数字：shared/L1 每 SM 256 KB（shared 最大 228 KB），L2 50
 
 所以读一个 kernel 的源码时，看到 `BLOCK_M = 128`、`BLOCK_N = 64`、`NUM_STAGES = 3` 之类的常数，应该能把它们换算回 shared memory 字节数和寄存器数，再对照这张表判断为什么是这些值。
 
-### 4. 串起来：一个 SAXPY kernel 在 A100 上怎么执行
+### 5. 串起来：一个 SAXPY kernel 在 A100 上怎么执行
 
 把前面讲过的部件放进一个最小的 kernel 里走一遍：SAXPY，`y[i] = a * x[i] + y[i]`。
 
@@ -1058,7 +1099,7 @@ flowchart TD
 - CPU 用晶体管买单线程延迟（分支预测、OoO、大 cache），GPU 用晶体管买吞吐（ALU、寄存器），并用零开销的 warp 切换代替 OoO 来隐藏延迟；所有驻留 warp 的状态同时住在寄存器文件里，因此驻留数受寄存器总量硬性限制（occupancy）；
 - 硬件组织工作的两种批量：**warp**（32 个 lane 执行同一条指令，SIMT；每个 lane 在寄存器文件里有自己的一列槽位；分歧串行、访存按 warp 合并）和 **block**（分派到一个 SM 的单位，不迁移；block 内可共用 SM 的 shared memory，block 之间独立无序）；调度分两级：全局调度器把 block 分派到 SM，SM 内的 warp 调度器逐周期发射 warp 的指令；硬件四层（整卡 → SM → warp → lane）对应编程模型的 grid → block →（warp）→ thread；
 - SM 是基本单元，A100 有 108 个、H100 有 132 个；每 SM 分成 4 个 partition，各有一个 warp 调度器、64 KB 寄存器文件、16 个 FP32 单元和 1 个 Tensor Core，合计 64 个 FP32 CUDA Core（H100 是 128 个）、4 个 Tensor Core、256 KiB 寄存器、最多 64 个驻留 warp；CUDA Core 是一个 FP32 执行单元、不是独立的核心，一条 FFMA 在 16 个单元上分两拍；warp 驻留后固定在一个 partition 上，4 个调度器各管一组；分歧的分支串行执行；
-- 内存层次与作用域一一对应：寄存器（thread 私有，~0 周期）→ shared/L1（block 共享，~20–30 周期，每 SM 每周期 128 B）→ L2（整卡共享，~200 周期，数 TB/s）→ HBM（~400–800 周期，2.0 / 3.35 TB/s）；前三级是 GPU die 上的 SRAM，HBM 是 die 之外、同一封装内的 DRAM 堆栈；shared 的总带宽比 HBM 高一个数量级，是数据复用的场所；
+- 内存层次与作用域一一对应：寄存器（thread 私有，~0 周期）→ shared/L1（block 共享，~20–30 周期，每 SM 每周期 128 B）→ L2（整卡共享，~200 周期，数 TB/s）→ HBM（~400–800 周期，2.0 / 3.35 TB/s）；前三级是 GPU die 上的 SRAM，HBM 是 die 之外、同一封装内的 DRAM 堆栈；shared 的总带宽比 HBM 高一个数量级，是数据复用的场所；每个 block 用多少 shared memory 由程序声明，用得越多同时驻留的 block 越少，线程之间靠「写、`__syncthreads()`、读」交换数据；
 - 一个 SAXPY kernel 的 15 条 SASS 用到了上面所有部件：S2R、IMAD、ISETP 算下标和边界，参数从常量 bank 读，LDG 经 L1TEX、L2 从 HBM 取数，FFMA 在 FP32 单元上算，STG 写回；等 LDG 时调度器转去发其他 warp；
 - Tensor Core 是 SM 内与 CUDA Core 并列的执行单元，一条指令做一个小矩阵乘加，A100 每 SM 每周期 1024 次 dense BF16 FMA，是 CUDA Core 的 16 倍；
 - Roofline：$$I = F / B$$，$$T = \max(F / P_{peak}, B / BW)$$，ridge $$= P_{peak} / BW$$；A100 BF16 156、FP32 约 10，H100 BF16 295；每代硬件 ridge 都右移，更多算子变成 memory-bound；

@@ -135,7 +135,7 @@ vLLM v0.35.0 和 PyTorch v2.14.0 里的各套选择机制，正好落在这三�
 
 ### 一个算子通常不止一个实现
 
-同一个 RMSNorm，可以用 PyTorch 原语拼、让编译器生成、在图上按模式换成融合 kernel、手写 CUDA、调外部库；同一个 4 bit 线性层，vLLM 在 CUDA 上排了七个候选。写新实现的人要先知道已有的几种是怎么做的、各在什么条件下占优，才知道自己该写哪一种、写了之后排在哪里。
+同一个 RMSNorm，可以用 PyTorch 原语拼、手写 CUDA、调外部库，还要决定怎样和前后的算子融合；同一个 4 bit 线性层，vLLM 在 CUDA 上排了七个候选。写新实现的人要先知道已有的几种是怎么做的、各在什么条件下占优，才知道自己该写哪一种、写了之后排在哪里。
 
 ## 适合哪些读者？
 
@@ -161,7 +161,7 @@ vLLM v0.35.0 和 PyTorch v2.14.0 里的各套选择机制，正好落在这三�
 flowchart TB
     subgraph P1["第一部分：实现路线与无状态小算子"]
         direction TB
-        N01["<b>01《算子的实现路线》</b><br/>• 五条路线：原语组合、编译器生成、图上按模式替换、直接手写、调外部库<br/>• 手写的技术栈；手写的 kernel 怎样让 Python 调到<br/>• 一段计算走哪条"]
+        N01["<b>01《算子的实现路线》</b><br/>• 三条路线：原语组合、直接手写、调外部库<br/>• 三种融合办法：编译器、按模式替换、模型代码里直接调<br/>• 手写的技术栈怎么写；手写的 kernel 怎样让 Python 调到<br/>• 一段计算走哪条"]
         N02["<b>02《无状态小算子——RMSNorm、激活与 RoPE》</b><br/>• 什么都不绑：算什么、最小实现、现有实现、怎么选<br/>• 注册成 PyTorch 算子、用 CustomOp 接进 vLLM、测试<br/>• 别的算子多交什么"]
         N01 -- "用在最简单的一类上" --> N02
     end
@@ -214,7 +214,7 @@ flowchart TB
 **说明**：
 
 - 从[《无状态小算子——RMSNorm、激活与 RoPE》](/stateless-operators-rmsnorm-activation-and-rope.html)起，讲一类算子的每一篇用同一个骨架：这类算子算什么（公式加一个能手算的小例子）→ 自己实现一个最小的（CPU 上能跑）→ 现有几种实现各是怎么做的 → 什么时候选哪种 → 接进引擎要实现哪些接口、怎么被选中 → 测试与验收；
-- 第一部分：《算子的实现路线》讲五条路线和取舍，后面各篇讲「几种做法」时都用这五条路线的名字；《无状态小算子——RMSNorm、激活与 RoPE》是这个骨架用在最简单的一类算子上，注册成 PyTorch 算子、用 `CustomOp` 接进 vLLM 的完整过程也在这一篇；
+- 第一部分：《算子的实现路线》讲三条实现路线、三种融合办法和取舍，后面各篇讲「几种做法」时都用这些名字；《无状态小算子——RMSNorm、激活与 RoPE》是这个骨架用在最简单的一类算子上，注册成 PyTorch 算子、用 `CustomOp` 接进 vLLM 的完整过程也在这一篇；
 - 第二部分是两类线性层：低比特线性层绑权重布局，构造时选 kernel、加载后重排；LoRA 线性层的基座可以是任何一种低比特实现，多出的那一半绑每个请求各自的 adapter；
 - 第三部分是两类带跨步状态的序列算子：attention 的 KV cache 随序列增长、每步追加；线性注意力与 SSM 的状态定长、每步原地改写，沿用 attention 后端那套框架，但后端由层的类型直接定；
 - 第四部分：MoE 层同时绑专家权重的布局、跨卡通信方式和本步的 token 数，分上下两篇，上篇讲算什么、怎样分段和现有实现，下篇讲两次决定、调参与接入；
@@ -226,16 +226,16 @@ flowchart TB
 
 ### 1. 算子的实现路线
 
-后面每一篇讲「这类算子现有几种实现」时，用的都是这一篇的词汇。它用「加残差、RMSNorm、量化成 FP8」三步做例子，把五条路线各走一遍，再讲手写时可用的技术栈、手写的 kernel 怎样让 Python 调到，最后给一张判断图。**同一个算子，有哪几种做出来的办法，各在什么时候合算？**
+后面每一篇讲「这类算子现有几种实现」时，用的都是这一篇的词汇。它用「加残差、RMSNorm、量化成 FP8」三步做例子，把三条实现路线各走一遍，再讲怎样和前后的算子融合、用几种技术栈各怎么写同一个 RMSNorm、手写的 kernel 怎样让 Python 调到，最后给一张判断图。**同一个算子，有哪几种做出来的办法，各在什么时候合算？**
 
 这一篇会讨论：
 
-- 五条实现路线：原语组合、编译器生成、图上按模式替换、直接手写、调外部库；三步在 CPU eager 下是 16 次 ATen 调用、每元素读写 87 字节，融成一个 kernel 是 7 字节，拆成两个手写 kernel 是 11 字节（主体张量单次读写模型，不是实测）；
-- 五条路线是两个维度：kernel 从哪来（原语、编译器生成、手写、外部库），以及怎样和前后的算子融合（编译器自动融、图上按模式替换的 pass、模型代码里直接调融合算子）；
+- 三条实现路线：原语组合、直接手写、调外部库；三步在 CPU eager 下是 16 次 ATen 调用、每元素读写 87 字节，融成一个 kernel 是 7 字节，拆成两个手写 kernel 是 11 字节（主体张量单次读写模型，不是实测）；
+- 三种融合办法：编译器自动融合、图上按模式替换、在模型代码里直接调融合算子；vLLM 的 IR 算子推迟展开，让前两种都能用；
 - 调外部库交的三样：一层薄封装、版本钉、能力声明；
 - 手写的技术栈：vLLM v0.35.0 在 GPU 上用到 CUDA C++、CUTLASS、CuTe DSL、FlyDSL、Triton、TileLang、Helion 七种，CPU 上是向量类型加 OpenMP；按场景押注、控制数量；
 - 手写的 kernel 怎样让 Python 调到：注册成 PyTorch 算子、Triton 这类 Python DSL 直接调、外部库的 Python 包；只有 C++ / CUDA 写的，或者要带着 schema 进编译图的，才需要注册；
-- 一段计算走哪条：先问在不在每步都跑的热路径上，再看耗时由搬多少字节决定还是由运算量决定；把整个模型导出给 TensorRT、ONNX Runtime 这类图编译器是整图级的做法，不在这五条里，vLLM 不走。
+- 一段计算走哪条：先问在不在每步都跑的热路径上，再看耗时由搬多少字节决定还是由运算量决定；把整个模型导出给 TensorRT、ONNX Runtime 这类图编译器是整图级的另一类做法，vLLM 不走。
 
 核心问题是：
 
@@ -571,7 +571,7 @@ attention 的 kernel 读的是一块跨步存在、由别的调用写好的显�
 
 ### 16. 系列总结与通关自测
 
-逐篇回顾上面每个核心问题的答案，把「绑什么、什么时候定」、五条实现路线、每类算子多交什么、测试方法、状态这几条线各落成一张表，最后是判断与计算、跨篇综合、面试题和一份动手任务清单。
+逐篇回顾上面每个核心问题的答案，把「绑什么、什么时候定」、实现路线与融合办法、每类算子多交什么、测试方法、状态这几条线各落成一张表，最后是判断与计算、跨篇综合、面试题和一份动手任务清单。
 
 文章：[《系列总结与通关自测》](/operator-development-series-recap-and-self-test.html)
 
@@ -669,8 +669,8 @@ vLLM IR 是 vLLM 在模型层和各家 kernel 之间加的一层函数式算子�
 - 在一个算子的几种实现方式之间做选择，并说得出理由。
 
 [^q0]: 差的东西由这个算子绑了什么决定。RMSNorm 什么都不绑，只差契约、注册、形状推导、接进模型层、测试和打包；低比特线性层绑权重的内存布局，所以构造层时就要选定 kernel，加载后按它重排权重；LoRA 线性层在基座之外还绑每个请求各自的 adapter，所以槽位在构造层时分配，每步按这批请求建「行 → 槽位」编号表；attention 绑跨步存在的 KV cache，所以布局、写入、读取和每步的元数据要作为一个后端一起交，KV cache 按后端提的要求分配一次；线性注意力与 SSM 绑一份定长、原地改写的递推状态，状态随 KV cache 分配，prefill 和 decode 各要一套 kernel；MoE 层同时绑专家权重的布局、跨卡通信方式和本步 token 数，所以拆成几段，构造时选专家实现并拼装一次，每步再按 token 数查一次分块参数。
-[^q1]: 五种：原语组合、编译器生成、图上按模式替换、直接手写、调外部库。先用原语写参考实现，它总是要有的；不在每步都跑的热路径上的计算到此为止。矩阵乘、attention、MoE 专家计算这类贴着硬件代际的算子，库里有就调库。归一化、激活、量化这类带宽受限的小算子，开编译时交给编译器生成，因为融合比单点快重要；编译器生成的不够快，或者不开编译而这一段在热路径上，才手写。手写或库里的 kernel 打断了前后的融合时，再补一个融合 kernel，用融合 pass 按模式换进图，或在模型代码里直接调。详见[《算子的实现路线》的第五章](/operator-implementation-routes.html#五一段计算走哪条路线)。
-[^q2]: 三种。C++ / CUDA 写的 kernel 注册成 PyTorch 算子，Python 里按 `torch.ops.<命名空间>.<名字>` 调；Triton 这类 Python DSL 写的 kernel 本身就是 Python 函数，直接启动；外部库的 kernel 由它的 Python 包提供，import 后调。需要注册的情况：kernel 是 C++ / CUDA 写的；或者要让它带着 schema 出现在 `torch.compile` 的图里，编译器要知道它改写了哪个参数、输出什么形状。RMSNorm 的 `torch.ops._C.rms_norm` 由五样组成：schema（`csrc/torch_bindings.cpp`）、`CUDA` 键上的实现（`csrc/layernorm_kernels.cu`）、Fake 实现（它只改写参数、没有返回值，PyTorch 按空操作处理）、测试（`tests/kernels/core/test_layernorm.py`）、交付（`_C_stable_libtorch` 扩展编成 `.so` 打进 wheel）。详见[《算子的实现路线》的第四章](/operator-implementation-routes.html#四手写的-kernel-怎样让-python-调到)和[《无状态小算子——RMSNorm、激活与 RoPE》的第六章](/stateless-operators-rmsnorm-activation-and-rope.html#六pytorch-算子的注册与交付)。
+[^q1]: kernel 从哪来有三条路线：原语组合、直接手写、调外部库；怎样和前后的算子融合有三种办法：编译器自动融合、图上按模式替换、在模型代码里直接调融合算子。先用原语写参考实现，它总是要有的；不在每步都跑的热路径上的计算到此为止。矩阵乘、attention、MoE 专家计算这类贴着硬件代际的算子，库里有就调库。归一化、激活、量化这类带宽受限的小算子，开编译时用原语写、交给编译器自动融合，因为融合比单点快重要；编译器生成的不够快，或者不开编译而这一段在热路径上，才手写。手写或库里的 kernel 打断了前后的融合时，再补一个融合 kernel，用融合 pass 按模式换进图，或在模型代码里直接调。详见[《算子的实现路线》的第六章](/operator-implementation-routes.html#六一段计算怎么选)。
+[^q2]: 三种。C++ / CUDA 写的 kernel 注册成 PyTorch 算子，Python 里按 `torch.ops.<命名空间>.<名字>` 调；Triton 这类 Python DSL 写的 kernel 本身就是 Python 函数，直接启动；外部库的 kernel 由它的 Python 包提供，import 后调。需要注册的情况：kernel 是 C++ / CUDA 写的；或者要让它带着 schema 出现在 `torch.compile` 的图里，编译器要知道它改写了哪个参数、输出什么形状。RMSNorm 的 `torch.ops._C.rms_norm` 由五样组成：schema（`csrc/torch_bindings.cpp`）、`CUDA` 键上的实现（`csrc/layernorm_kernels.cu`）、Fake 实现（它只改写参数、没有返回值，PyTorch 按空操作处理）、测试（`tests/kernels/core/test_layernorm.py`）、交付（`_C_stable_libtorch` 扩展编成 `.so` 打进 wheel）。详见[《算子的实现路线》的第四章](/operator-implementation-routes.html#五手写的-kernel-怎样让-python-调到)和[《无状态小算子——RMSNorm、激活与 RoPE》的第六章](/stateless-operators-rmsnorm-activation-and-rope.html#六pytorch-算子的注册与交付)。
 [^q3]: 构造时定：`CustomOp.__init__` 调 `dispatch_forward` 选一个方法存进 `self._forward_method`，之后每次 `forward` 直接调它。`custom_ops` 没启用 `rms_norm` 时（开编译时的默认），任何平台都是 `forward_native`。启用时（不开编译时的默认）：CUDA 是 `forward_cuda`；ROCm 是 `forward_hip`，基类里它转调 `forward_cuda`；CPU 是 `forward_cpu`，基类里它转调 `forward_native`。`RMSNorm.forward_cuda` 只在批不变模式下调专门的 kernel，其余也转调 `forward_native`，所以三个平台最后都走到 `forward_native` 里的 `ir.ops.rms_norm`。详见[《无状态小算子——RMSNorm、激活与 RoPE》的第七章第 2 节](/stateless-operators-rmsnorm-activation-and-rope.html#2-customop-的机制注册构造时选方法调用)。
 [^q4]: 因为开编译时有融合可做，不开时没有。不开编译时，参考实现只能按原语逐个执行（`rms_norm` 是 8 个 kernel、每元素 36 字节），手写的 `vllm_c` 是 1 个 kernel、4 字节，单点快就是全部，所以默认名单是 `["vllm_c", "native"]`。开编译时，参考实现的原语被替换进图，Inductor 能把加残差、RMSNorm 和后面的量化融成一个 kernel（每元素 7 字节）；若选 `vllm_c`，换进图的是不透明的外部调用，整段变成两个 kernel、11 字节，所以默认名单是 `["native"]`。字节数按主体张量单次读写估算。详见[《无状态小算子——RMSNorm、激活与 RoPE》的第五章](/stateless-operators-rmsnorm-activation-and-rope.html#五什么时候选哪种实现)。
 [^q5]: 因为每个 kernel 要求权重按它自己的方式排在显存里，而重排是不可逆的一次性操作。选中 kernel 之后，`process_weights_after_loading` 把 checkpoint 布局的权重排成这个 kernel 的布局：Marlin 排成 16 × 64 的 tile，Machete 按 64 × 128 的块预打包，Triton W4A16 改成沿输出维打包。之后显存里只有这一种布局，别的 kernel 读不了；想在运行中换，要么重新加载并重排，要么同时存两份（Llama 3 8B 的 4 bit 线性层权重一份约 3.5 GB）。选择只看形状、类型、`group_size` 等配置，不看权重数值，所以在构造层、权重还没读进来时就能做。详见[《低比特线性层》的第四章](/low-bit-linear-layer-operators.html#四现有实现的做法)。

@@ -34,7 +34,7 @@ hidden_states = self.input_layernorm(hidden_states)
 
 本文按**实现一类算子的六块**组织，和本系列后面各篇相同：算什么（第二章），自己实现一个最小的（第三章），现有几种实现各是怎么做的（第四章），什么时候选哪种（第五章），接进引擎（第六、七章），测试与验收（第八章）。接进引擎分两章，因为它跨两套规矩：第六章把 kernel 注册成 PyTorch 算子并交付出去，这是 PyTorch 定的，换哪个引擎都一样；第七章用 vLLM 的 `CustomOp` 把算子按平台接进模型层，这是 vLLM 自己的做法。测试放在这两章之后：登记是否合规（`opcheck`）和数值是否对得上，在第八章一起验收。六块都用 RMSNorm 走；第九章换成同一类的激活与 RoPE，看要改哪几处；第十章看别的算子在这六块上多交什么。
 
-五条实现路线（原语组合、编译器生成、图上按模式替换、直接手写、调外部库）各是什么，在[《算子的实现路线》](/operator-implementation-routes.html)，本文直接用这五个名字。算子发出去之后怎样被调用、怎样和编译器配合、怎样排障，在[《算子的运行与排障》](/operator-runtime-and-troubleshooting.html)。
+三条实现路线（原语组合、直接手写、调外部库）和三种融合办法（编译器自动融合、图上按模式替换、在模型代码里直接调融合算子）各是什么，在[《算子的实现路线》](/operator-implementation-routes.html)，本文直接用这些名字。算子发出去之后怎样被调用、怎样和编译器配合、怎样排障，在[《算子的运行与排障》](/operator-runtime-and-troubleshooting.html)。
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
@@ -286,7 +286,7 @@ fp16 那一行放宽的理由写在源码注释里：`rms_norm` 里的规约在�
 
 ## 三、最小实现：用 PyTorch 原语写的参考实现
 
-第二章第 2 节手算的七步，每一步都是一个 PyTorch 原语。把它们写进一个函数，就是 RMSNorm 的最小实现：不写任何 kernel，PyTorch 支持的设备上都能跑。它是五条实现路线里的「原语组合」（[《算子的实现路线》](/operator-implementation-routes.html#3-原语组合参考实现本身就能跑)），也是后面每一种实现对拍的基准。
+第二章第 2 节手算的七步，每一步都是一个 PyTorch 原语。把它们写进一个函数，就是 RMSNorm 的最小实现：不写任何 kernel，PyTorch 支持的设备上都能跑。它是三条实现路线里的「原语组合」（[《算子的实现路线》](/operator-implementation-routes.html#3-原语组合参考实现本身就能跑)），也是后面每一种实现对拍的基准。
 
 ### 1. 一个函数，七行原语
 
@@ -360,7 +360,7 @@ def rms_norm(
 
 ## 四、现有实现各是怎么做的
 
-同一个 RMSNorm，v0.35.0 里有下面几种实现。每条路线本身是什么，见[《算子的实现路线》](/operator-implementation-routes.html#二五条实现路线)；本章讲每一种的思路和数据怎么走。
+同一个 RMSNorm，v0.35.0 里有下面几种实现。每条路线和融合办法本身是什么，见[《算子的实现路线》](/operator-implementation-routes.html#二三条实现路线)；本章讲每一种的思路和数据怎么走。
 
 | 实现 | 属于哪条路线 | kernel 在哪 | 做法 | 什么时候用到 |
 |---|---|---|---|---|
@@ -431,7 +431,7 @@ kernel 本身在 `csrc/layernorm_kernels.cu`。输入取 4 个请求的一步 de
 
 表：vllm_c 与 Inductor 生成的 kernel
 
-Inductor 怎样把 16 个原语节点合成一个 kernel、为什么「一行交给一组线程」可行，见[《算子的实现路线》](/operator-implementation-routes.html#4-编译器生成inductor-把原语融成一个-kernel)的「编译器生成」一节。
+Inductor 怎样把 16 个原语节点合成一个 kernel、为什么「一行交给一组线程」可行，见[《算子的实现路线》](/operator-implementation-routes.html#1-编译器自动融合inductor-把原语融成一个-kernel)的「编译器自动融合」一节。
 
 ### 3. 融合 kernel：加残差 + RMSNorm、RMSNorm + 量化
 
@@ -450,8 +450,8 @@ Inductor 怎样把 16 个原语节点合成一个 kernel、为什么「一行交
 
 **说明**：
 
-- 思路都一样：第 1 节的 kernel 在一行之内读两遍，第一遍求平方和，第二遍乘系数写回。融合 kernel 把加残差放进第一遍、把量化放进第二遍，归一化的中间结果不落显存。`fused_add_rms_norm_static_fp8_quant` 在一行四个数上的两遍循环，见[《算子的实现路线》](/operator-implementation-routes.html#6-直接手写在-kernel-里把三步做完)的「直接手写」一节；
-- 接进模型的办法有两种。`fused_add_rms_norm` 由模型层直接调：`RMSNorm` 的调用带 `residual`、优先级表选中 `vllm_c` 时走它（第七章第 3 节）。带量化的四个由融合 pass 在编译图上按模式换进去（[《算子的实现路线》](/operator-implementation-routes.html#5-图上按模式替换认出一段子图换成手写的融合-kernel)），什么时候会换见第五章第 2、3 节；
+- 思路都一样：第 1 节的 kernel 在一行之内读两遍，第一遍求平方和，第二遍乘系数写回。融合 kernel 把加残差放进第一遍、把量化放进第二遍，归一化的中间结果不落显存。`fused_add_rms_norm_static_fp8_quant` 在一行四个数上的两遍循环，见[《算子的实现路线》](/operator-implementation-routes.html#4-直接手写在-kernel-里把三步做完)的「直接手写」一节；
+- 接进模型的办法有两种。`fused_add_rms_norm` 由模型层直接调：`RMSNorm` 的调用带 `residual`、优先级表选中 `vllm_c` 时走它（第七章第 3 节）。带量化的四个由融合 pass 在编译图上按模式换进去（[《算子的实现路线》](/operator-implementation-routes.html#3-图上按模式替换认出一段子图换成手写的融合-kernel)），什么时候会换见第五章第 2、3 节；
 - 代价是每种组合一个 kernel：静态、动态 per-token、按组三种量化方式各要一个，换一种归一化或量化方式就要再写。
 
 ### 4. 外部库：Oink 与 AITER
@@ -473,13 +473,13 @@ Inductor 怎样把 16 个原语节点合成一个 kernel、为什么「一行交
 
 - 两处交的东西和 `vllm_c` 一样少：一个转调的 Python 函数，加一条能力声明。kernel 怎样写、怎样随硬件换代调优，由库的维护者负责；
 - 能力声明比 `vllm_c` 的长，因为库对输入的内存布局有自己的要求。AITER 的 kernel 只收稠密的二维输入，`aiter_ops.py` 的注释说明了为什么要先判断「摊平是不是免费的」：摊平如果要整块拷贝一次，花的时间比 kernel 省下的多；
-- 调外部库这条路线一般要交的三样（薄封装、版本钉、能力声明），见[《算子的实现路线》](/operator-implementation-routes.html#7-调外部库用别人写好的-kernel自己只写一层封装)。
+- 调外部库这条路线一般要交的三样（薄封装、版本钉、能力声明），见[《算子的实现路线》](/operator-implementation-routes.html#5-调外部库用别人写好的-kernel自己只写一层封装)。
 
 ## 五、什么时候选哪种实现
 
 第四章的几种实现，在 vLLM 的两种运行方式（开编译、不开编译）下各有默认的选法。这一章算两种方式下的账，回答「开编译时为什么默认用参考实现」；最后一节看融合这件事正在从编译器挪进模型代码。
 
-例子从单个 RMSNorm 扩成 Llama 解码层里连着的三步：加残差、RMSNorm、把结果量化成 FP8 交给下一个线性层。FP8、静态 scale 是什么，三步在一行四个数上的手算，见[《算子的实现路线》](/operator-implementation-routes.html#2-例子加残差rmsnorm量化三步)。本章还用到一个开关：量化那一步在模型里是 `QuantFP8` 层，它和 `RMSNorm` 一样有手写 kernel 和原语两种实现，由 `--compilation-config` 里的 `custom_ops` 决定用哪个，`all` 用手写的，`none` 用原语（机制在第七章第 2 节）。`torch.compile` 的三段（Dynamo、AOTAutograd、Inductor）和 vLLM 插在中间的 pass，见[《算子的实现路线》](/operator-implementation-routes.html#4-编译器生成inductor-把原语融成一个-kernel)的「编译器生成」一节。
+例子从单个 RMSNorm 扩成 Llama 解码层里连着的三步：加残差、RMSNorm、把结果量化成 FP8 交给下一个线性层。FP8、静态 scale 是什么，三步在一行四个数上的手算，见[《算子的实现路线》](/operator-implementation-routes.html#2-例子加残差rmsnorm量化三步)。本章还用到一个开关：量化那一步在模型里是 `QuantFP8` 层，它和 `RMSNorm` 一样有手写 kernel 和原语两种实现，由 `--compilation-config` 里的 `custom_ops` 决定用哪个，`all` 用手写的，`none` 用原语（机制在第七章第 2 节）。`torch.compile` 的三段（Dynamo、AOTAutograd、Inductor）和 vLLM 插在中间的 pass，见[《算子的实现路线》](/operator-implementation-routes.html#1-编译器自动融合inductor-把原语融成一个-kernel)的「编译器自动融合」一节。
 
 ### 1. 不开编译：手写 kernel 单点快
 
@@ -636,7 +636,7 @@ if has_blocked_weights():
 
 `enable_custom_op_by_default`（`vllm/config/compilation.py`）留了一个口子：`custom_ops` 里已经有 `+quant_fp8` 或 `-quant_fp8` 时它什么都不做。所以用户写了 `-quant_fp8`，就不会再追加 `+quant_fp8`，量化回到第一种。
 
-这是[「图上按模式替换」](/operator-implementation-routes.html#5-图上按模式替换认出一段子图换成手写的融合-kernel)这条路线存在的典型场景：**某一步的手写 kernel 单点快到值得关掉编译器生成，融合 pass 负责把因此断开的融合接回去。**
+这是[「图上按模式替换」](/operator-implementation-routes.html#3-图上按模式替换认出一段子图换成手写的融合-kernel)这种融合办法存在的典型场景：**某一步的手写 kernel 单点快到值得关掉编译器生成，融合 pass 负责把因此断开的融合接回去。**
 
 ### 4. 融合交给编译器，还是写进模型代码
 
@@ -851,7 +851,7 @@ buf0 = torch.ops.demo.add_rms_norm.default(arg0_1, arg1_1, arg2_1)
 
 前面几章的实现要让模型代码调到，在 v0.35.0 里要过三层：先把 C++ / CUDA 写的 kernel 注册成 PyTorch 算子（本章），再用 vLLM 的 `CustomOp` 把它按平台接进模型层（第七章第 1 到 3 节）；RMSNorm 在 `CustomOp` 下面还经过已弃用的 vLLM IR（第七章第 4、5 节）。
 
-**第一层不是每个 kernel 都要过**。注册成 PyTorch 算子只在两种情况下需要：kernel 是 C++ / CUDA 写的，Python 调不到；或者要让它带着 schema 出现在 `torch.compile` 的图里。Triton 写的 kernel 本身是 Python 对象，外部库有自己的 Python 包，都可以直接调（[《算子的实现路线》](/operator-implementation-routes.html#四手写的-kernel-怎样让-python-调到)）。`vllm_c` 的 `rms_norm` 是 CUDA C++ 写的，属于第一种：把第二章第 1 节的循环写成一个 CUDA kernel，登记成一个 PyTorch 算子，模型里像调用 `torch.add` 一样调用它。vLLM 的 `torch.ops._C.rms_norm` 就是这样一个算子。本章用它把一个 PyTorch 算子的组成走一遍：这些都是 PyTorch 定的规矩，与用它的是哪个推理引擎无关。五个组成部分里的测试和别的测试一起放在第八章。
+**第一层不是每个 kernel 都要过**。注册成 PyTorch 算子只在两种情况下需要：kernel 是 C++ / CUDA 写的，Python 调不到；或者要让它带着 schema 出现在 `torch.compile` 的图里。Triton 写的 kernel 本身是 Python 对象，外部库有自己的 Python 包，都可以直接调（[《算子的实现路线》](/operator-implementation-routes.html#五手写的-kernel-怎样让-python-调到)）。`vllm_c` 的 `rms_norm` 是 CUDA C++ 写的，属于第一种：把第二章第 1 节的循环写成一个 CUDA kernel，登记成一个 PyTorch 算子，模型里像调用 `torch.add` 一样调用它。vLLM 的 `torch.ops._C.rms_norm` 就是这样一个算子。本章用它把一个 PyTorch 算子的组成走一遍：这些都是 PyTorch 定的规矩，与用它的是哪个推理引擎无关。五个组成部分里的测试和别的测试一起放在第八章。
 
 ### 1. 一个 PyTorch 算子由哪几部分组成
 

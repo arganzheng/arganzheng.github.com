@@ -23,7 +23,7 @@ updated: 2026-12-20
 
 | 篇 | 回答的问题 | 一句话结论 | 必记的数字 / 结论 |
 |---|---|---|---|
-| [01 算子的实现路线](/operator-implementation-routes.html) | 同一份契约有哪几种做法，各在什么时候选？手写的 kernel 怎样让 Python 调到？ | 五条路线：原语组合、编译器生成、图上按模式替换、直接手写、调外部库<br/>五条路线是两个维度：kernel 从哪来，怎样和前后的算子融合<br/>先问在不在热路径上，再看耗时由搬字节还是由运算量决定 | 三步逐步物化 16 次 ATen 调用、每元素 87 字节<br/>融成一个 kernel 7 字节，两个手写 kernel 11 字节<br/>GPU 上七种手写技术栈<br/>Python 入口三种：注册成 PyTorch 算子、直接调 Triton kernel、import 外部库的包<br/>只有 C++ / CUDA 写的或要带 schema 进编译图的，才注册 |
+| [01 算子的实现路线](/operator-implementation-routes.html) | 同一份契约有哪几种做法，各在什么时候选？手写的 kernel 怎样让 Python 调到？ | 三条路线：原语组合、直接手写、调外部库<br/>三种融合办法：编译器自动融合、图上按模式替换、在模型代码里直接调融合算子<br/>先问在不在热路径上，再看耗时由搬字节还是由运算量决定 | 三步逐步物化 16 次 ATen 调用、每元素 87 字节<br/>融成一个 kernel 7 字节，两个手写 kernel 11 字节<br/>GPU 上七种手写技术栈<br/>Python 入口三种：注册成 PyTorch 算子、直接调 Triton kernel、import 外部库的包<br/>只有 C++ / CUDA 写的或要带 schema 进编译图的，才注册 |
 | [02 无状态小算子——RMSNorm、激活与 RoPE](/stateless-operators-rmsnorm-activation-and-rope.html) | 什么都不绑的小算子怎么实现、怎么接？开不开编译时为什么选得不同？ | 六块骨架：算什么、最小实现、现有实现、怎么选、接进引擎、测试<br/>不开编译时手写 kernel 单点快；开编译时参考实现能被融合 | 两种舍入顺序得到 1.859375 和 1.8671875，差一格，都对<br/>bf16 容忍度 atol = 1e-3、rtol = 1.6e-2<br/>不开编译：`native` 8 个 kernel、36 字节，`vllm_c` 1 个、4 字节<br/>默认名单：不开编译 `["vllm_c", "native"]`，开编译 `["native"]`<br/>一个 PyTorch 算子五个部分<br/>`CustomOp` 构造时选一次方法，`vllm/` 下 46 个 |
 | [03 低比特线性层](/low-bit-linear-layer-operators.html) | 为什么加载时就要定下 kernel？接进去要实现什么？部署时选哪种格式？ | 布局、重排函数、kernel 是一套<br/>选了 kernel 就定了布局，只能在重排之前选一次<br/>decode 小 batch 受访存限制，只压权重的 W4A16 最划算；prefill 大 batch 受算力限制，激活也要低精度 | `qkv_proj` 4096 × 6144：bf16 约 50.3 MB，4 bit 约 12.6 MB<br/>`qkv_proj`、M = 8 的访存下界：BF16 15.07 µs，W4A16 3.92 µs<br/>M = 4096 的算力下界：BF16 与 W4A16 208.45 µs，FP8 104.17 µs<br/>FP8 的 W8A8 从算力 89 起，FP4 的 W4A4 从 100 起<br/>九张候选表、110 个条目；H100 选 Machete，A100、B200 选 Marlin<br/>四个方法：`is_supported`、`can_implement`、`process_weights_after_loading`、`apply_weights`<br/>mixed precision、int8、FP8 的表没有兜底，抛 `ValueError`<br/>最小 Triton kernel 边读边解包：`qkv_proj` 一步搬 13.0 MB，先解包再乘是 113.6 MB |
 | [04 LoRA：按请求挂不同 adapter 的线性层](/lora-operators.html) | 同一批里各行乘不同的 adapter 时，权重怎样放、每步怎样取、一次启动怎样算完？ | 绑每个请求的 adapter：槽位启动时分配，「行 → 槽位」编号表每步重建<br/>基座照常走选中的 kernel，LoRA 一侧只读原始激活和槽位里的 A、B<br/>一个平台一个 `PunicaWrapper`，没有候选表 | Llama 3 8B、rank 16：LoRA 的计算量是基座的 0.60%<br/>四种算法的矩阵乘次数：请求数 × 2、段数 × 2、adapter 数 × 2、恒为 2 次批量矩阵乘<br/>Triton 的 shrink、expand 每层每步 2 次启动，无论几个 adapter<br/>rank 16 时每个槽位 32 层共 80 MiB，和实际加载几个 adapter 无关<br/>23 个 `*WithLoRA` 类<br/>CUDA Graph 默认按 0 和 `max_loras + 1` 两档捕获<br/>最小 Triton kernel：grid 按组开满，行数不够的 program 早退<br/>S-LoRA 与 KV cache 共用页池、按真实 rank 分页 |
@@ -46,7 +46,7 @@ Table: 各篇的核心问题、结论与必记
 | 章 | 内容 |
 |---|---|
 | [二、逐篇回顾](#二逐篇回顾) | 每篇的核心问题（照抄总纲的分章导读）、结论、必记、常见误解 |
-| [三、贯穿全系列的几条线](#三贯穿全系列的几条线) | 绑什么与什么时候定、五条实现路线、每类算子多交什么、测试方法、状态，以及概念表 |
+| [三、贯穿全系列的几条线](#三贯穿全系列的几条线) | 绑什么与什么时候定、实现路线与融合办法、每类算子多交什么、测试方法、状态，以及概念表 |
 | [四、常见误区](#四常见误区) | 常见误区与事实 |
 | [五、通关自测](#五通关自测) | A 判断与计算 12 题、B 跨篇综合 5 题、C 面试题 9 题、D 掌握判据与动手任务清单 |
 | [六、下一步](#六下一步) | 相邻但没讲的主题，以及本系列在地图上的位置 |
@@ -59,17 +59,18 @@ Table: 本文的章节安排
 
 **核心问题**：同一份契约有哪几种做法，各在什么时候选？手写的 kernel 有哪几种办法让 Python 调到，什么时候才需要把它注册成 PyTorch 算子？
 
-**结论**：五种：原语组合、编译器生成、图上按模式替换、直接手写、调外部库。先用原语写参考实现，它总是要有的；不在每步都跑的热路径上的计算到此为止。矩阵乘、attention、MoE 专家计算这类贴着硬件代际的算子，库里有就调库。归一化、激活、量化这类带宽受限的小算子，开编译时交给编译器生成，因为融合比单点快重要；编译器生成的不够快，或者不开编译而这一段在热路径上，才手写。手写或库里的 kernel 打断了前后的融合时，再补一个融合 kernel，用融合 pass 按模式换进图，或在模型代码里直接调。Python 入口有三种：C++ / CUDA 写的 kernel 注册成 PyTorch 算子，按 `torch.ops.<命名空间>.<名字>` 调；Triton 这类 Python DSL 写的 kernel 本身就是 Python 对象，`kernel[grid](…)` 直接启动；外部库的 kernel 由它的 Python 包提供，import 后调。需要注册的只有两种情况：kernel 是 C++ / CUDA 写的；或者要让它带着 schema 出现在 `torch.compile` 的图里，编译器要知道它改写了哪个参数、输出什么形状，这时 Python 函数也要登记（vLLM 用 `direct_register_custom_op` 或 `torch.library.triton_op`）。
+**结论**：kernel 从哪来有三条路线：原语组合、直接手写、调外部库；怎样和前后的算子融合有三种办法：编译器自动融合、图上按模式替换、在模型代码里直接调融合算子。先用原语写参考实现，它总是要有的；不在每步都跑的热路径上的计算到此为止。矩阵乘、attention、MoE 专家计算这类贴着硬件代际的算子，库里有就调库。归一化、激活、量化这类带宽受限的小算子，开编译时用原语写、交给编译器自动融合，因为融合比单点快重要；编译器生成的不够快，或者不开编译而这一段在热路径上，才手写。手写或库里的 kernel 打断了前后的融合时，再补一个融合 kernel，用融合 pass 按模式换进图，或在模型代码里直接调。Python 入口有三种：C++ / CUDA 写的 kernel 注册成 PyTorch 算子，按 `torch.ops.<命名空间>.<名字>` 调；Triton 这类 Python DSL 写的 kernel 本身就是 Python 对象，`kernel[grid](…)` 直接启动；外部库的 kernel 由它的 Python 包提供，import 后调。需要注册的只有两种情况：kernel 是 C++ / CUDA 写的；或者要让它带着 schema 出现在 `torch.compile` 的图里，编译器要知道它改写了哪个参数、输出什么形状，这时 Python 函数也要登记（vLLM 用 `direct_register_custom_op` 或 `torch.library.triton_op`）。
 
 **必记**：
 
-- 五条路线是两个维度：kernel 从哪来（原语、编译器生成、手写、外部库），以及怎样和前后的算子融合（编译器自动融、pass 在图上按模式替换、在模型代码里直接调融合算子）。「图上按模式替换」自己不产出 kernel，它把手写的或库里的融合 kernel 接回编译图。
+- 路线和融合办法是两个独立的选择。编译器自动融合只对原语组合有效；「图上按模式替换」自己不产出 kernel，它把手写的或库里的融合 kernel 接回编译图。
+- `fused_add_rms_norm` 注册在 `CompositeExplicitAutograd` 键上，AOTAutograd 不拆它：融合 pass 先按整节点匹配，剩下的才由 `VllmIRLoweringPass` 展开。
 - 「加残差 + RMSNorm + 静态 FP8 量化」在 T = 64 时：CPU eager 追踪到 16 次 ATen 调用，逐步物化 21.75 MiB；融成一个 kernel 1.75 MiB；两个手写 kernel 2.75 MiB。这些是按主体张量单次读写估算的读写量，不是实测。
 - 调外部库交三样：一层薄封装、版本钉、能力声明。库里的 kernel 对编译器同样不透明。
 - 技术栈按场景押注：vLLM v0.35.0 在 GPU 上用到 CUDA C++、CUTLASS、CuTe DSL、FlyDSL、Triton、TileLang、Helion 七种；NVIDIA 的核心路径用 CUTLASS / CuTe 系，大量融合算子交给编译器或 Triton 系。每多一种技术栈，就多一套构建或 JIT 预热、测试、调优配置和能看懂它的人。
 - Python 函数进编译图的三种样子：调库的函数用 `direct_register_custom_op` 登记成一个不透明节点；整个 attention 的前向包成一个不透明的 `unified_attention_with_output`；用 `torch.library.triton_op` 登记的 Triton kernel 对编译器可见。
 - 判断一段计算走哪条：先问它在不在每步都跑的热路径上，再看耗时由搬多少字节决定（归一化、激活、量化）还是由运算量决定（矩阵乘、attention）。
-- 五条路线都是算子级的；把整个模型导出给 TensorRT、ONNX Runtime 是整图级的另一类，vLLM 不走。
+- 这些做法都是算子级的；把整个模型导出给 TensorRT、ONNX Runtime 是整图级的另一类，vLLM 不走。
 
 **常见误解**：「手写 kernel 一定比编译器生成的快」——只在它单独跑的时候成立；一个不透明的手写 kernel 会挡住编译器的跨算子融合，「快不快」要放到整张图上算，这笔账在[《无状态小算子——RMSNorm、激活与 RoPE》的第五章](/stateless-operators-rmsnorm-activation-and-rope.html#五什么时候选哪种实现)。另一个：「Python 要调一个 kernel，先得把它注册成 PyTorch 算子」——Triton 写的 kernel 直接启动，`SwigluStepAndMul.forward_cuda` 用的 `_swiglustep_and_mul_kernel` 就没有注册。
 
@@ -370,7 +371,7 @@ Table: 本文的章节安排
 
 ## 三、贯穿全系列的几条线
 
-各篇里有五条线反复出现：绑什么决定什么时候定、五条实现路线、每类算子多交什么、拿参考实现当基准的测试、状态。下面每条落成一张表，最后是概念表。
+各篇里有五条线反复出现：绑什么决定什么时候定、实现路线与融合办法、每类算子多交什么、拿参考实现当基准的测试、状态。下面每条落成一张表，最后是概念表。
 
 ### 1. 绑什么，决定什么时候定
 
@@ -409,31 +410,31 @@ Table: 各类算子绑什么、什么时候定，以及定了之后的后果
 - Megatron-LM 和 FP8 recipe 两行的时间点不是由「绑什么」决定的：Megatron-LM 定在导入时，是因为选法是探测依赖库；FP8 recipe 定在进入 `autocast` 时，是因为 recipe 由调用方随上下文传入；
 - 候选在哪登记、谁声明能力、部署者怎样覆盖、选不到时怎样、结果怎样观测，逐机制的比较在[《多实现的选择与回退》的第四章](/multiple-implementations-selection-and-fallback.html#四一个好的选择层要满足的四个条件)。
 
-### 2. 五条实现路线在各类算子上的样子
+### 2. 实现路线与融合办法在各类算子上的样子
 
-[《算子的实现路线》](/operator-implementation-routes.html#二五条实现路线)用「加残差、RMSNorm、量化」三步建立了五个名字。五条路线其实是两个维度：kernel 从哪来（原语、编译器生成、手写、外部库），以及怎样和前后的算子融合（编译器自动融、pass 在图上按模式替换、在模型代码里直接调融合算子）。后面每一篇的「现有几种实现」都能按这五个名字归类：
+[《算子的实现路线》](/operator-implementation-routes.html#二三条实现路线)用「加残差、RMSNorm、量化」三步讲清了三条实现路线（原语组合、直接手写、调外部库）和三种融合办法（编译器自动融合、图上按模式替换、在模型代码里直接调融合算子）。后面每一篇的「现有几种实现」都能这样归类，表里前三列是实现路线，后两列是开编译时的融合办法：
 
-| 算子 | 原语组合 | 编译器生成 | 图上按模式替换 | 直接手写 | 调外部库 |
+| 算子 | 原语组合 | 直接手写 | 调外部库 | 编译器自动融合 | 图上按模式替换 |
 |---|---|---|---|---|---|
-| RMSNorm（加残差、量化） | `native`：参考实现的一串原语 | 开编译时的默认：Inductor 生成 Triton | `RMSNormQuantFusionPass` 换成融合 kernel | `vllm_c` 的 `_C.rms_norm` | ROCm 上的 AITER<br/>Blackwell 上的 Oink 插件<br/>Blackwell 上 FlashInfer 的 `add_rmsnorm_fp4quant` |
-| 低比特线性层 | 四种新格式的模拟实现：解量化成 bf16 再做普通矩阵乘 | 无 | 无 | Marlin、Machete、ExLlama、CUTLASS scaled_mm（`csrc/quantization/`）<br/>Triton W4A16<br/>CPU WNA16 | PyTorch 的 `torch._scaled_mm`<br/>FlashInfer、DeepGEMM、Conch、Humming、AITER |
-| LoRA 线性层 | CPU 的 `sgmv_*`、`bgmv_*`：展开成每行再 `einsum`<br/>测试里逐 adapter 的矩阵乘循环 | 无 | 无 | Triton 的 `lora_shrink`、`lora_expand`<br/>MoE 上的 `fused_moe_lora` | XPU 的 `vllm_xpu_kernels` 里的 BGMV<br/>FlashInfer TRT-LLM 的 LoRA 专家 |
-| attention | 测试里连续历史上的参考实现 | 无 | RoPE + KV 写入、attention + 量化的融合 pass（默认切图方式下做不了） | `TRITON_ATTN`：读写都用 Triton 写 | `FLASH_ATTN`<br/>`FLASHINFER`<br/>`ROCM_AITER_FA`<br/>`FLEX_ATTENTION`：PyTorch 自带的 `flex_attention` 加掩码 |
-| 线性注意力与 SSM | 测试里的逐 token 递推 | 无 | 无 | 拷进 vLLM 的 FLA 分块 GDN、Mamba2 SSD、`selective_state_update`、`causal_conv1d`（Triton）<br/>CuTe DSL 的 GDN prefill<br/>CPU 的 C++ 实现 | FlashInfer 的 GDN prefill 与 SSD<br/>AITER FlyDSL |
-| MoE 专家计算 | 测试里逐专家循环的 `torch_experts` | 无 | 无 | Triton 的 `fused_moe_kernel`<br/>vLLM 的 CUTLASS 分组矩阵乘<br/>Marlin | DeepGEMM<br/>FlashInfer TRT-LLM<br/>AITER |
-| all-reduce | 无 | 无 | 开编译时 all-reduce + RMSNorm 换成 FlashInfer 的融合 kernel | vLLM custom all-reduce | NCCL（pynccl）<br/>PyTorch 对称内存<br/>FlashInfer<br/>AITER |
-| 通信与 GEMM 的重叠 | 无 | 无 | Inductor 的 `micro_pipeline_tp_pass` 把「all-gather → mm」「mm → reduce-scatter」改写成对称内存算子（训练侧 torchtitan 用） | vLLM 的 `GemmRsAr`（CuTe DSL） | PyTorch 的 `fused_all_gather_matmul`、`fused_matmul_reduce_scatter`<br/>Transformer Engine 的 userbuffers |
-| 采样 | 无 | 无 | 无 | Triton 过滤 + Gumbel kernel<br/>拒绝采样的四个 Triton kernel<br/>CPU 的采样 kernel | `flashinfer_sample` |
-| 带反向的算子 | 什么都不写，原语自动求导 | 开 `torch.compile`，前向反向一起被融合 | 无 | `torch.autograd.Function` 或 `custom_op`，再套前向反向各一个融合 kernel | Transformer Engine 的 `nvte_rmsnorm_fwd`、`nvte_rmsnorm_bwd` |
-| AdamW | for-loop、foreach | 无 | 无 | PyTorch 的 `_fused_adamw_` | Transformer Engine 的 `FusedAdam`、Apex |
-| FP8 训练的量化 | Transformer Engine 测试里 `references/` 下的纯 PyTorch 参考 | 无 | 无 | 无 | Transformer Engine 四种 recipe 的量化器与 FP8 矩阵乘 |
+| RMSNorm（加残差、量化） | `native`：参考实现的一串原语 | `vllm_c` 的 `_C.rms_norm` | ROCm 上的 AITER<br/>Blackwell 上的 Oink 插件<br/>Blackwell 上 FlashInfer 的 `add_rmsnorm_fp4quant` | 开编译时的默认：Inductor 生成 Triton | `RMSNormQuantFusionPass` 换成融合 kernel |
+| 低比特线性层 | 四种新格式的模拟实现：解量化成 bf16 再做普通矩阵乘 | Marlin、Machete、ExLlama、CUTLASS scaled_mm（`csrc/quantization/`）<br/>Triton W4A16<br/>CPU WNA16 | PyTorch 的 `torch._scaled_mm`<br/>FlashInfer、DeepGEMM、Conch、Humming、AITER | 无 | 无 |
+| LoRA 线性层 | CPU 的 `sgmv_*`、`bgmv_*`：展开成每行再 `einsum`<br/>测试里逐 adapter 的矩阵乘循环 | Triton 的 `lora_shrink`、`lora_expand`<br/>MoE 上的 `fused_moe_lora` | XPU 的 `vllm_xpu_kernels` 里的 BGMV<br/>FlashInfer TRT-LLM 的 LoRA 专家 | 无 | 无 |
+| attention | 测试里连续历史上的参考实现 | `TRITON_ATTN`：读写都用 Triton 写 | `FLASH_ATTN`<br/>`FLASHINFER`<br/>`ROCM_AITER_FA`<br/>`FLEX_ATTENTION`：PyTorch 自带的 `flex_attention` 加掩码 | 无 | RoPE + KV 写入、attention + 量化的融合 pass（默认切图方式下做不了） |
+| 线性注意力与 SSM | 测试里的逐 token 递推 | 拷进 vLLM 的 FLA 分块 GDN、Mamba2 SSD、`selective_state_update`、`causal_conv1d`（Triton）<br/>CuTe DSL 的 GDN prefill<br/>CPU 的 C++ 实现 | FlashInfer 的 GDN prefill 与 SSD<br/>AITER FlyDSL | 无 | 无 |
+| MoE 专家计算 | 测试里逐专家循环的 `torch_experts` | Triton 的 `fused_moe_kernel`<br/>vLLM 的 CUTLASS 分组矩阵乘<br/>Marlin | DeepGEMM<br/>FlashInfer TRT-LLM<br/>AITER | 无 | 无 |
+| all-reduce | 无 | vLLM custom all-reduce | NCCL（pynccl）<br/>PyTorch 对称内存<br/>FlashInfer<br/>AITER | 无 | 开编译时 all-reduce + RMSNorm 换成 FlashInfer 的融合 kernel |
+| 通信与 GEMM 的重叠 | 无 | vLLM 的 `GemmRsAr`（CuTe DSL） | PyTorch 的 `fused_all_gather_matmul`、`fused_matmul_reduce_scatter`<br/>Transformer Engine 的 userbuffers | 无 | Inductor 的 `micro_pipeline_tp_pass` 把「all-gather → mm」「mm → reduce-scatter」改写成对称内存算子（训练侧 torchtitan 用） |
+| 采样 | 无 | Triton 过滤 + Gumbel kernel<br/>拒绝采样的四个 Triton kernel<br/>CPU 的采样 kernel | `flashinfer_sample` | 无 | 无 |
+| 带反向的算子 | 什么都不写，原语自动求导 | `torch.autograd.Function` 或 `custom_op`，再套前向反向各一个融合 kernel | Transformer Engine 的 `nvte_rmsnorm_fwd`、`nvte_rmsnorm_bwd` | 开 `torch.compile`，前向反向一起被融合 | 无 |
+| AdamW | for-loop、foreach | PyTorch 的 `_fused_adamw_` | Transformer Engine 的 `FusedAdam`、Apex | 无 | 无 |
+| FP8 训练的量化 | Transformer Engine 测试里 `references/` 下的纯 PyTorch 参考 | 无 | Transformer Engine 四种 recipe 的量化器与 FP8 矩阵乘 | 无 | 无 |
 
-Table: 五条实现路线在各类算子上的对应（「无」表示各篇没有讲到这种做法）
+Table: 实现路线与融合办法在各类算子上的对应（「无」表示各篇没有讲到这种做法）
 
 **说明**：
 
 - 各篇自己写的最小 Triton kernel 都属于「直接手写」，每个只抓这一类算子在 GPU 上的一个难点：低比特线性层是 K 循环里边读边解包，LoRA 是行数每步都变的分组取行，attention 是按 `block_table` 逐页读加 online softmax，线性注意力是按槽位读写一块状态，带反向的算子是 `dw` 的跨行归约；内层的分块和 `tl.dot` 指向《GPU Kernel 工程》系列；
-- 「编译器生成」一列只在两行有内容：编译器能生成的是逐元素和规约这类带宽受限的小算子；矩阵乘、attention、MoE 专家计算、递推扫描贴着硬件代际，靠手写和外部库；
+- 「编译器自动融合」一列只在两行有内容：编译器能从原语融合出来的是逐元素和规约这类带宽受限的小算子；矩阵乘、attention、MoE 专家计算、递推扫描贴着硬件代际，靠手写和外部库；
 - 「原语组合」一列在大多数行都以某种形式存在，哪怕只在测试里：它是语义和对拍的基准。attention 和 MoE 在运行时没有原语写的兜底，所以这两类选不到实现时只能报错；线性注意力与 SSM 的兜底是 Triton 写的通用实现，不是原语；
 - 「图上按模式替换」只出现在算子的边界上：RMSNorm 和量化之间、all-reduce 和 RMSNorm 之间、RoPE 和 KV 写入之间、集合通信和相邻的 GEMM 之间。它补的是不透明调用打断的融合。vLLM v0.35.0 没有把 all-reduce 改写成 reduce-scatter、all-gather 的 pass，序列并行由模型代码自己写。
 
@@ -518,8 +519,8 @@ Table: 各篇里出现的状态，按存活时间由短到长排
 
 | 概念 | 一句话 | 详见 |
 |---|---|---|
-| 五条实现路线 | 原语组合、编译器生成、图上按模式替换、直接手写、调外部库；是「kernel 从哪来」和「怎样和前后的算子融合」两个维度 | [《算子的实现路线》](/operator-implementation-routes.html#二五条实现路线) |
-| Python 入口 | 手写的 kernel 让 Python 调到的三种办法：注册成 PyTorch 算子、直接调 Triton 这类 Python 函数、import 外部库的包 | [《算子的实现路线》](/operator-implementation-routes.html#四手写的-kernel-怎样让-python-调到) |
+| 实现路线与融合办法 | kernel 从哪来：原语组合、直接手写、调外部库；怎样和前后的算子融合：编译器自动融合、图上按模式替换、在模型代码里直接调融合算子 | [《算子的实现路线》](/operator-implementation-routes.html#二三条实现路线) |
+| Python 入口 | 手写的 kernel 让 Python 调到的三种办法：注册成 PyTorch 算子、直接调 Triton 这类 Python 函数、import 外部库的包 | [《算子的实现路线》](/operator-implementation-routes.html#五手写的-kernel-怎样让-python-调到) |
 | 融合、不透明 | 相邻几步放进一个 kernel，中间结果不写回显存；编译器只知道形状、看不到里面算什么 | [《算子的实现路线》](/operator-implementation-routes.html)、[《算子的运行与排障》](/operator-runtime-and-troubleshooting.html#六不透明算子的代价) |
 | 契约 | 公式加容忍度：与基准的差不超过 atol + rtol × 基准值 | [《无状态小算子——RMSNorm、激活与 RoPE》](/stateless-operators-rmsnorm-activation-and-rope.html#4-什么样的输出算对atol-与-rtol) |
 | 参考实现 | 只用 PyTorch 原语写的那一份：语义、对拍基准、兜底 | [《无状态小算子——RMSNorm、激活与 RoPE》](/stateless-operators-rmsnorm-activation-and-rope.html#三最小实现用-pytorch-原语写的参考实现) |
@@ -565,8 +566,8 @@ Table: 系列概念与对应文章
 
 | 误区 | 事实 | 详见 |
 |---|---|---|
-| 手写 kernel 总比编译器生成的快 | 只在单独跑时成立；不透明的调用会挡住跨算子融合 | [《算子的实现路线》](/operator-implementation-routes.html#五一段计算走哪条路线) |
-| 五条路线要选一条 | 不互斥：同一张图里各段可以走不同的路线 | [《算子的实现路线》](/operator-implementation-routes.html#二五条实现路线) |
+| 手写 kernel 总比编译器生成的快 | 只在单独跑时成立；不透明的调用会挡住跨算子融合 | [《算子的实现路线》](/operator-implementation-routes.html#六一段计算怎么选) |
+| 三条路线只能选一条 | 不互斥：同一张图里各段可以走不同的路线 | [《算子的实现路线》](/operator-implementation-routes.html#二三条实现路线) |
 | Python 要调一个 kernel，先得把它注册成 PyTorch 算子 | Triton 写的 kernel 直接启动；只有 C++ / CUDA 写的，或要带着 schema 进编译图的才需要注册 | [《算子的实现路线》](/operator-implementation-routes.html#2-什么情况下才需要注册成-pytorch-算子) |
 | 写算子就是写 kernel | kernel 只是六样里「实现」的一步，之前要定契约，之后要测试、打包 | [《无状态小算子——RMSNorm、激活与 RoPE》](/stateless-operators-rmsnorm-activation-and-rope.html#十别的算子多交什么) |
 | 两个实现的输出不逐位相同，就有一个错了 | 两种舍入顺序差一格，都符合公式；对不对看容忍度 | [《无状态小算子——RMSNorm、激活与 RoPE》](/stateless-operators-rmsnorm-activation-and-rope.html#3-两个都对的实现差一格) |
@@ -776,9 +777,9 @@ Table: 常见误区与事实
 
    <details markdown="1"><summary>答案</summary>
 
-   **答案要点**：(1) 五条路线：原语组合、编译器生成、图上按模式替换、直接手写、调外部库，不互斥；它们是两个维度：kernel 从哪来，怎样和前后的算子融合（编译器自动融、pass 按模式替换、模型代码里直接调融合算子）。(2) 不开编译时手写 kernel 单点快：`rms_norm` 从 8 个 kernel、每元素 36 字节变成 1 个、4 字节。(3) 开编译时参考实现能被融合：三步一个 kernel、7 字节；手写的不透明调用把它拆成两个、11 字节。(4) 所以带宽受限的小算子交给编译器，贴着硬件代际的矩阵乘、attention、MoE 专家计算调库或手写。(5) 手写打断融合时补融合 kernel：用 pass 换进图，或写进模型代码。
+   **答案要点**：(1) 三条路线：原语组合、直接手写、调外部库，不互斥；另外要定怎样和前后的算子融合：编译器自动融合、图上按模式替换、在模型代码里直接调融合算子。(2) 不开编译时手写 kernel 单点快：`rms_norm` 从 8 个 kernel、每元素 36 字节变成 1 个、4 字节。(3) 开编译时参考实现能被融合：三步一个 kernel、7 字节；手写的不透明调用把它拆成两个、11 字节。(4) 所以带宽受限的小算子交给编译器，贴着硬件代际的矩阵乘、attention、MoE 专家计算调库或手写。(5) 手写打断融合时补融合 kernel：用 pass 换进图，或写进模型代码。
    **追问方向**：不透明算子的四项代价；融合写进模型代码的代价；一个团队该维护几种技术栈。
-   **好答案与一般答案的区别**：一般答案比较单个 kernel 的速度；好答案用读写字节数把「快不快」放到整张图上算，并说得出默认值为什么随开不开编译变。依据：[《算子的实现路线》的「五条路线的对比与选择」](/operator-implementation-routes.html#1-五条路线的对比与选择)。
+   **好答案与一般答案的区别**：一般答案比较单个 kernel 的速度；好答案用读写字节数把「快不快」放到整张图上算，并说得出默认值为什么随开不开编译变。依据：[《算子的实现路线》的「路线与融合办法的组合」](/operator-implementation-routes.html#1-路线与融合办法的组合)。
 
    </details>
 
@@ -865,7 +866,7 @@ Table: 掌握程度的判据
 | 用 Triton 写一类算子的最小 GPU kernel | 选一类：低比特线性层、LoRA、分页 attention、线性注意力的 decode 一步、RMSNorm 的前向与反向<br/>一页说明：一个 program 负责什么、grid 怎么开、掩码管什么、哪一步对应 CPU 参考的哪一行<br/>和 CPU 参考对拍的脚本 | [边读边解包的 W4A16 GEMM](/low-bit-linear-layer-operators.html#6-用-triton-写-gpu-版边读边解包的-w4a16-gemm)<br/>[按组取行的 shrink 与 expand](/lora-operators.html#7-用-triton-写-gpu-版按组取行的-shrink-与-expand)<br/>[按 block_table 逐页读的 decode kernel](/attention-backends-and-kv-cache-operators.html#6-用-triton-写-gpu-版按-block_table-逐页读的-decode-kernel)<br/>[decode 一步](/linear-attention-and-ssm-operators.html#7-用-triton-写-gpu-版decode-一步)<br/>[Triton 版的反向](/operators-with-backward.html#7-triton-版的反向dx-按行算dw-分两步跨行求和) | 用 `TRITON_INTERPRET=1` 在 CPU 上跑通<br/>覆盖边界：形状不整除块长、补齐或空的行、最后一块不满<br/>最大绝对误差在容忍度内，累加用 fp32 |
 | 把一个推理算子改成能训练的 | 函数式的前向<br/>反向<br/>保存哪些张量、多少字节<br/>是否可重放的结论 | [什么时候选哪种](/operators-with-backward.html#6-什么时候选哪种)<br/>[RMSNorm 的三个版本](/operators-with-backward.html#五最小实现rmsnorm-的四个版本)<br/>[重计算](/operators-with-backward.html#七重计算被重算的一段要能重放)<br/>[跨步状态带来的约束](/fp8-training-operators.html#五跨步状态带来的约束) | `gradcheck` 通过<br/>`opcheck` 通过<br/>有随机数或状态时，开、关重计算梯度一致 |
 | 在 FP8 训练里按 GPU 和数据选缩放方式 | 一页说明：GPU 的 SM 与 CUDA 版本、数据有没有尖峰或量级差很多的部分、选哪种 recipe<br/>换掉 delayed scaling 后去掉不再需要的特殊处理 | [四种 recipe 的 scale 各从哪来](/fp8-training-operators.html#1-四种-recipe-的-scale-各从哪来)<br/>[同一组带尖峰的输入](/fp8-training-operators.html#4-同一组带尖峰的输入)<br/>[第五章的约束在新 recipe 下](/fp8-training-operators.html#1-第五章的约束在新-recipe-下)<br/>[判断表](/fp8-training-operators.html#2-判断表) | 两组输入（带尖峰、宽动态范围）上的误差对照<br/>量化后张量的类型对<br/>无状态 recipe 的 `_extra_state` 是空张量 |
-| 在几种实现方式之间做选择并说出理由 | 一页说明：这个算子绑什么、最晚什么时候定、走五条路线里的哪条、选不到时怎么办 | [五条路线的对比与选择](/operator-implementation-routes.html#1-五条路线的对比与选择)<br/>[押注几种](/operator-implementation-routes.html#4-押注几种)<br/>[开不开编译时的账](/stateless-operators-rmsnorm-activation-and-rope.html#五什么时候选哪种实现)<br/>[选 kernel 或实现的机制：按什么时候定分三张表](/multiple-implementations-selection-and-fallback.html#2-选-kernel-或实现的机制按什么时候定分三张表)<br/>[评判选择层的四个条件](/multiple-implementations-selection-and-fallback.html#四一个好的选择层要满足的四个条件)<br/>[什么时候该静默、什么时候该报错](/multiple-implementations-selection-and-fallback.html#5-什么时候该静默什么时候该报错) | 每个结论有读写字节数、硬件条件或源码依据<br/>说得出换一个条件（开不开编译、换一代 GPU）结论怎样变 |
+| 在几种实现方式之间做选择并说出理由 | 一页说明：这个算子绑什么、最晚什么时候定、走哪条实现路线、怎样融合、选不到时怎么办 | [路线与融合办法的组合](/operator-implementation-routes.html#1-路线与融合办法的组合)<br/>[押注几种](/operator-implementation-routes.html#12-押注几种)<br/>[开不开编译时的账](/stateless-operators-rmsnorm-activation-and-rope.html#五什么时候选哪种实现)<br/>[选 kernel 或实现的机制：按什么时候定分三张表](/multiple-implementations-selection-and-fallback.html#2-选-kernel-或实现的机制按什么时候定分三张表)<br/>[评判选择层的四个条件](/multiple-implementations-selection-and-fallback.html#四一个好的选择层要满足的四个条件)<br/>[什么时候该静默、什么时候该报错](/multiple-implementations-selection-and-fallback.html#5-什么时候该静默什么时候该报错) | 每个结论有读写字节数、硬件条件或源码依据<br/>说得出换一个条件（开不开编译、换一代 GPU）结论怎样变 |
 
 Table: 与系列目标对应的动手任务
 
@@ -884,12 +885,12 @@ Table: 与系列目标对应的动手任务
 - **训练系统**：并行策略、显存账、重计算的策略选择、checkpoint 的格式与容错，在[《大规模训练工程：从并行策略到容错恢复》](/large-scale-training-from-parallelism-to-fault-tolerance.html)。本系列只讲这些机制对单个算子的要求：保存什么、能不能重放、状态怎样进 `state_dict`。
 - **集合通信的内部**：NCCL 的算法与通道、α-β 代价模型、RDMA，在[《通信与互联：从 NCCL 到 RDMA》](/communication-and-interconnect-for-ai-infra.html)。本系列只讲 all-reduce 的几种实现各接多大的消息、怎样按消息大小选，以及拆成 reduce-scatter、all-gather 后怎样和 GEMM 重叠。
 - **算子系统本身的机制**：Dispatcher、`torch.library`、autograd 引擎、`torch.compile` 的各个阶段，在[《PyTorch 深度实践：从 Tensor 到深度学习运行时》](/deep-dive-into-pytorch.html)。本系列把它们当作已知，只讲一个算子在它们之上要登记什么。
-- **ML 编译器的内部**：Triton 编译器怎样把块级程序变成机器码，在[《ML 编译器内部：从 SSA、MLIR 到 Triton 编译器》](/ml-compiler-internals.html)。本系列只把「编译器生成」当作五条路线之一，看它能融合什么、被什么打断。
+- **ML 编译器的内部**：Triton 编译器怎样把块级程序变成机器码，在[《ML 编译器内部：从 SSA、MLIR 到 Triton 编译器》](/ml-compiler-internals.html)。本系列只把编译器自动融合当作一种融合办法，看它能融合什么、被什么打断。
 - **整图级的部署**：把整个模型导出给 TensorRT、ONNX Runtime 这类图编译器。本系列讲的都是算子级的实现，只在[《算子的实现路线》](/operator-implementation-routes.html)划了一次边界；这个方向目前没有对应的系列。
 - 本系列在整张地图上的位置（L4 引擎层）见[《AI-Infra 工程师学习地图》](/ai-infra-learning-roadmap.html)；三张地图如何拼在一起见[《AI 全栈学习地图》](/ai-fullstack-learning-roadmap.html)。
 
 回到总纲：[《算子开发：从一个 kernel 到接进训练与推理引擎》](/operator-development-from-kernel-to-engine.html)。
 
-[^q0]: 总纲分章导读里每篇的核心问题：同一份契约的五种做法、手写的 kernel 怎样让 Python 调到；vLLM 的 `RMSNorm` 层在各平台走到哪个方法、开不开编译时默认值为什么不同；低比特线性层为什么加载时就要定下 kernel、要实现哪四个方法；LoRA 线性层绑了什么、哪些加载时定哪些每步定、新 kernel 怎样经 `PunicaWrapper` 接进去；为什么换 attention 实现要整个后端一起换、一个后端交哪三个类；线性注意力层和 attention 后端差在哪、prefill 和 decode 为什么各要一套 kernel；MoE 层怎样从逐专家循环变成一次启动、拆成几段靠什么对上；MoE 层的决定怎样拆成两次、加一种专家实现写什么；all-reduce 为什么每次调用才能定、为什么还要拆成 reduce-scatter 与 all-gather；采样的每步选择写在哪、投机解码怎样保证分布不变；推理算子变成训练算子多交哪三样、反向的五种写法；优化器的状态存在哪里、AdamW 三种实现差在哪；delayed scaling 的状态怎样进 checkpoint、另外三种 recipe 的 scale 从哪来、什么时候选哪种；一次调用经过哪几站、出问题按什么顺序查；一次选择里的五个问题和评判选择层的四个条件。详见[第二章](#二逐篇回顾)。
+[^q0]: 总纲分章导读里每篇的核心问题：同一份契约的几种做法、手写的 kernel 怎样让 Python 调到；vLLM 的 `RMSNorm` 层在各平台走到哪个方法、开不开编译时默认值为什么不同；低比特线性层为什么加载时就要定下 kernel、要实现哪四个方法；LoRA 线性层绑了什么、哪些加载时定哪些每步定、新 kernel 怎样经 `PunicaWrapper` 接进去；为什么换 attention 实现要整个后端一起换、一个后端交哪三个类；线性注意力层和 attention 后端差在哪、prefill 和 decode 为什么各要一套 kernel；MoE 层怎样从逐专家循环变成一次启动、拆成几段靠什么对上；MoE 层的决定怎样拆成两次、加一种专家实现写什么；all-reduce 为什么每次调用才能定、为什么还要拆成 reduce-scatter 与 all-gather；采样的每步选择写在哪、投机解码怎样保证分布不变；推理算子变成训练算子多交哪三样、反向的五种写法；优化器的状态存在哪里、AdamW 三种实现差在哪；delayed scaling 的状态怎样进 checkpoint、另外三种 recipe 的 scale 从哪来、什么时候选哪种；一次调用经过哪几站、出问题按什么顺序查；一次选择里的五个问题和评判选择层的四个条件。详见[第二章](#二逐篇回顾)。
 [^q1]: 三步逐步物化每元素 87 字节、融成一个 kernel 7 字节、两个手写 kernel 11 字节，Python 入口三种；bf16 的容忍度 atol = 1e-3、rtol = 1.6e-2，两种舍入顺序 1.859375 对 1.8671875，不开编译时 `native` 8 个 kernel 对 `vllm_c` 1 个，默认名单不开编译 `["vllm_c", "native"]`、开编译 `["native"]`；`qkv_proj` 约 50.3 MB 对 12.6 MB，M = 8 的访存下界 15.07 µs 对 3.92 µs，M = 4096 的算力下界 208.45 µs 对 FP8 104.17 µs，九张候选表 110 个条目，H100 选 Machete、A100 和 B200 选 Marlin；LoRA 的计算量是基座的 0.60%，Triton 实现每层每步 2 次启动，rank 16 每个槽位 80 MiB；slot = 块号 × 块大小 + 块内偏移，一个块在一层里 256 KiB，H100 默认 `FLASH_ATTN`、B200 默认 `FLASHINFER`，FP8 KV cache 没有 scale 时取 1.0；Qwen3-Next 一个 GDN 层一个请求约 1.05 MiB、36 层 37.7 MiB，attention 块大小调到 576；MoE 的 17 个 prepare/finalize 类、14 项检查、369 个调优 JSON，H100 分块 FP8 只开张量并行选 `TritonExperts`；每步 65 次 all-reduce、消息 8 KiB 到 64 MiB，`GemmRsAr` 至少 128 个 token；融合采样四个排除条件，拒绝采样按 min(1, p/q) 接受；SwiGLU 每层 672、448、224 MiB；优化器状态 64.2 GB，每个参数读写 80 字节对 28 字节，默认不是 fused；delayed scaling 的 `scale` [3]、`amax_history` [L, 3]，按块默认 1×128 与 128×128，MXFP8 每 32 个一块；RMSNorm 一次调用六站、18 个融合 pass 类、51 个捕获档位；选择机制三张表共十七行、四个条件、解量化兜底约 8.8 倍。详见[第一章](#一总览系列回答的问题与主线)和[第三章](#三贯穿全系列的几条线)。
 [^q2]: 判断与计算、跨篇综合和面试题只能验收能否说清；动手任务还要交出能和参考实现对上的代码。A 组答对 10 题以上、B 组至少 4 题、C 组每题能说出一半以上要点，并完成两个动手任务（其中一个是训练侧的），才算掌握。再往上一级的标志是：拿到一类没讲过的算子，能先说出它绑了什么、最晚什么时候定、要多交什么。详见[通关自测](#五通关自测)。

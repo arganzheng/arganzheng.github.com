@@ -817,7 +817,7 @@ Table: 掌握程度的判据
 
 本系列讨论的是 AI-Infra 引擎层在「算子」这个横截面上的组织与治理：一步推理与一步训练的算子来自哪里、放在哪一层、归谁、怎样保持正确、快、能交付，以及算子在库之间、在硬件生态之间怎样流动。以下方向与它紧邻，但不在范围内：
 
-- **单个算子怎样实现、怎样接进引擎**：契约与交付、五条实现路线、每类算子的实现与接入、多个实现的选择与回退、运行与排障，在[《算子开发：从一个 kernel 到接进训练与推理引擎》](/operator-development-from-kernel-to-engine.html)。本系列把它当作前置，直接用它的词汇，只讲这些算子多到几百个之后怎样组织。
+- **单个算子怎样实现、怎样接进引擎**：契约与交付、实现路线与融合办法、每类算子的实现与接入、多个实现的选择与回退、运行与排障，在[《算子开发：从一个 kernel 到接进训练与推理引擎》](/operator-development-from-kernel-to-engine.html)。本系列把它当作前置，直接用它的词汇，只讲这些算子多到几百个之后怎样组织。
 - **怎样写一个快的 kernel**：CUDA 执行模型、Roofline、访存与 Tensor Core、FlashAttention 的算法，在[《GPU Kernel 工程：从 CUDA 执行模型到 FlashAttention》](/gpu-kernel-engineering.html)。本系列只用算术强度判断瓶颈在哪一侧，不讲 kernel 内部怎样写。
 - **算子系统本身的机制**：schema、DispatchKey、`torch.library`、C++ 扩展与 `torch.compile` 的三段，在[《PyTorch 深度实践：从 Tensor 到深度学习运行时》](/deep-dive-into-pytorch.html)。本系列把这些机制当作已知，只讲算子在它们之上怎样分层、归属和交付。
 - **ML 编译器的内部**：Inductor 怎样调度与融合、Triton 编译器的 pass 与 layout。本系列把 Inductor 当作四层里的一层算子来源，只看由它生成的算子归哪一层。

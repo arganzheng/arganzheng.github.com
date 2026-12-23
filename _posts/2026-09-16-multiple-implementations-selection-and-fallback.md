@@ -394,7 +394,7 @@ all-gather 一侧由 `can_sp_all_gather_matmul` 每次调用判断：每卡至�
 
 ### 13. 编译期的融合 pass：绑相邻的图模式，编译时定
 
-融合 pass 选的是「这一段子图用几个 kernel 做」：在图里找到一个模式（比如「加残差的 RMSNorm 后面接静态 FP8 量化」），换成一个手写的融合 kernel；找不到，图保持原样。v0.35.0 的 `vllm/compilation/passes/fusion/` 下有 18 个 pass 类，`PostGradPassManager.configure` 按 `PassConfig` 的各个开关决定加入哪些。做法见[《算子的实现路线》](/operator-implementation-routes.html#5-图上按模式替换认出一段子图换成手写的融合-kernel)讲图上按模式替换的一节。
+融合 pass 选的是「这一段子图用几个 kernel 做」：在图里找到一个模式（比如「加残差的 RMSNorm 后面接静态 FP8 量化」），换成一个手写的融合 kernel；找不到，图保持原样。v0.35.0 的 `vllm/compilation/passes/fusion/` 下有 18 个 pass 类，`PostGradPassManager.configure` 按 `PassConfig` 的各个开关决定加入哪些。做法见[《算子的实现路线》](/operator-implementation-routes.html#3-图上按模式替换认出一段子图换成手写的融合-kernel)讲图上按模式替换的一节。
 
 **说明**：
 

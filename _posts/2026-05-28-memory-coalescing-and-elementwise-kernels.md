@@ -5,7 +5,7 @@ title: "GPU Kernel 工程（03）：访存合并与 elementwise kernel"
 subtitle: "Memory Coalescing and Elementwise Kernels: Hitting the Bandwidth Ceiling"
 tags: [CUDA, Triton, GPU, AI, AI-Infra]
 catalog: true
-updated: 2026-11-18
+updated: 2026-12-23
 ---
 
 [《CUDA 编程模型与第一个 kernel》](/cuda-programming-model-and-first-kernel.html)写出了第一个 kernel：一个 BF16 的 `y = x + b`，每个线程处理一个元素。它能跑、结果正确，但没有回答"它跑得够快吗"。这一篇就回答这个问题，并把答案推到极限。
@@ -16,13 +16,30 @@ $$
 \text{算术强度} = \frac{1\ \text{FLOP}}{6\ \text{B}} \approx 0.17\ \text{FLOP/B}
 $$
 
-A100 SXM 80GB 的 HBM2e 带宽约 2.0 TB/s，BF16 Tensor Core 约 312 TFLOPS（均为公开标称值），ridge point 是 $$312 / 2.0 \approx 156$$ FLOP/B。0.17 与 156 差了三个数量级：这个 kernel 无论怎么写都是 memory-bound，它的时间下界只由字节数决定：
+这个数要和硬件自己的比值比。A100 SXM 80GB 的 HBM2e 带宽约 2.0 TB/s；逐元素加法用不上专做矩阵乘的 Tensor Core，由 FP32 单元算，峰值约 19.5 TFLOPS（均为公开标称值）。两者相除，拐点（ridge point）约 10 FLOP/B：每搬 1 字节，算力够做约 10 次运算，而这个 kernel 只需要 0.17 次，低了近 60 倍。算力绝大部分时间在等数据，这就是 **memory-bound**。
+
+**为什么换什么写法都一样**：`x`、`b` 必须各读一遍，`y` 必须写一遍，这是由计算本身决定的，和循环怎么写、线程怎么分无关。写得差会多搬字节，写得再好也不能少搬。所以时间下界只由字节数决定：
 
 $$
 t_{\min} = \frac{\text{字节数}}{\text{带宽}} = \frac{3 \cdot n \cdot 2\ \text{B}}{2.0\ \text{TB/s}}
 $$
 
-$$n = 2^{28}$$（每个 tensor 512 MiB，三个共 1.5 GiB ≈ 1.61 GB）时，$$t_{\min} \approx 0.81$$ ms。任何实现都不可能比这个数快；工程的全部目标，就是逼近它。
+分子的三个因子依次是：
+
+- **3**：三个 tensor，读 `x`、读 `b`、写 `y`；
+- **n**：每个 tensor 的元素个数；
+- **2 B**：一个 BF16 占 2 字节。
+
+取 $$n = 2^{28}$$，每个 tensor 512 MiB，三个共 1.5 GiB ≈ 1.61 GB，两种时间分别是：
+
+| 要做的事 | 数量 | 硬件上限 | 至少要多久 |
+|---|---:|---:|---:|
+| 搬数据 | 1.61 GB | 2.0 TB/s | 0.81 ms |
+| 做加法 | $$2^{28}$$ ≈ 2.7 亿次 | 19.5 TFLOPS | 约 0.014 ms |
+
+Table: BF16 add 搬数据与做加法各自的最短时间（A100，n = 2^28）
+
+搬数据和做加法可以重叠进行，总时间不会短于较长的那个，所以 $$t_{\min} \approx 0.81$$ ms。任何实现都不可能比这个数快；工程的全部目标，就是逼近它。
 
 AI 负载里除 GEMM 与 attention 之外的绝大多数算子——激活函数、残差加、dtype 转换、RoPE、掩码、dropout、量化/反量化——都属于这一类。把它们写到带宽极限是最基本的功课，也是理解后面所有 kernel 的起点：GEMM 和 attention 的 tile 加载，本质上仍是这一篇讨论的访存模式。
 
@@ -151,6 +168,14 @@ GPU 不是按线程访问内存的，而是按 warp。一个 warp 的 32 个线�
 
 - **sector**：32 字节，是 L2 与 HBM 之间、以及 L1 与 L2 之间传输的最小单位；
 - **cache line**：128 字节，由 4 个连续的 sector 组成，是 L1 的行大小。
+
+![一条 128 B 的 cache line 由 4 个 32 B 的 sector 组成：连续读碰到 4 个 sector，只读一个 float 也要搬 1 个 sector](/img/in-post/memory-coalescing-line-and-sector.svg)
+
+**说明**：
+
+- **line 管登记，sector 管搬运**：L1 按 128 字节的 line 记录「这一段地址在不在」，真正向 L2 要数据时，只要缺的那几个 sector；
+- **最少也要搬一个 sector**：情形二只用到 4 字节，仍然搬了 32 字节，另外 28 字节白占带宽；
+- 合并就是把落在同一个 sector 里的地址并成一次请求。情形一里 32 个地址并成 4 次请求，每次的 32 字节都有用。
 
 把整条访存路径的各级放在一起看，sector 与 cache line 分别是哪两级之间的搬运单位、以及后面几章反复用到的延迟与带宽数字，都在这张表里（A100 SXM 80GB，延迟与 L1/L2 带宽为微基准测得的典型量级，不同型号有差异）：
 

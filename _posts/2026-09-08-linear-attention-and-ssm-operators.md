@@ -1116,7 +1116,7 @@ vLLM v0.35.0 不依赖 pip 上的 `fla`（flash-linear-attention）或 `mamba_ss
 
 **说明**：
 
-- 拷进仓库而不是钉版本依赖，是[《算子的实现路线》](/operator-implementation-routes.html#7-调外部库用别人写好的-kernel自己只写一层封装)里「调外部库」的一种变体：省掉了一个版本钉，代价是上游的修复要手动同步；
+- 拷进仓库而不是钉版本依赖，是[《算子的实现路线》](/operator-implementation-routes.html#5-调外部库用别人写好的-kernel自己只写一层封装)里「调外部库」的一种变体：省掉了一个版本钉，代价是上游的修复要手动同步；
 - `vllm/third_party/flash_linear_attention/ops/` 下 20 个 `.py`、`vllm/model_executor/layers/mamba/` 下 42 个 `.py`（含子目录）。
 
 ### 2. 一层 GDN 的一次调用

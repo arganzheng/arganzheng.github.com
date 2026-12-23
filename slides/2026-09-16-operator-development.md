@@ -48,7 +48,7 @@ transition: slide
 Table: 本系列主线：先讲实现路线，再按算子绑的东西由少到多分篇，最后讲排障与选择
 
 <aside class="notes" markdown="1">
-总纲「系列的整体主线」。01 讲五条实现路线，后面各篇讲「现有几种实现」时都用这五个名字；02 起每篇同一个骨架：算什么（公式加一个能手算的小例子）→ 自己实现一个最小的（CPU 上能跑；03 到 06 和 11 再用 Triton 写一个只抓这类算子 GPU 难点的最小 kernel，和 CPU 参考对拍）→ 现有几种实现各是怎么做的 → 什么时候选哪种 → 接进引擎要实现哪些接口、怎么被选中 → 测试与验收。拿到一类新算子，按这六块逐项回答，就是它的开发计划。
+总纲「系列的整体主线」。01 讲三条实现路线和三种融合办法，后面各篇讲「现有几种实现」时都用这些名字；02 起每篇同一个骨架：算什么（公式加一个能手算的小例子）→ 自己实现一个最小的（CPU 上能跑；03 到 06 和 11 再用 Triton 写一个只抓这类算子 GPU 难点的最小 kernel，和 CPU 参考对拍）→ 现有几种实现各是怎么做的 → 什么时候选哪种 → 接进引擎要实现哪些接口、怎么被选中 → 测试与验收。拿到一类新算子，按这六块逐项回答，就是它的开发计划。
 分组之间的过渡：同样的步骤，多绑一样东西（权重布局 → 槽位与编号表 → KV cache → 定长递推状态）；再到几样都绑的整层算子和每步才能定的算子；再多一个反向和跨步的状态；最后各类都有多个实现，讲选完怎么查、多个实现怎么选。排障与横向比较放最后，要等读者把每一类都见过。
 没有 NVIDIA 显卡也能做完全部练习；性能数字只引用上游源码注释、PR 和基准里有出处的；真实实现通过读源码讲做法和数据布局，内层循环指向《GPU Kernel 工程》。
 </aside>
@@ -57,36 +57,60 @@ Table: 本系列主线：先讲实现路线，再按算子绑的东西由少到�
 
 ## 01 · 算子的实现路线
 
-**五条路线不互斥，每一段计算各选一条**
+**先定 kernel 从哪来，再定怎样和前后融合**
 
-![五条实现路线按 kernel 由谁写、能否融合摆放](/img/in-post/operator-implementation-routes-routes-grid.svg){: style="max-height: 440px"}
+![三条实现路线与融合办法的组合：加残差、RMSNorm、量化三步的 kernel 数与读写量](/img/in-post/operator-implementation-routes-routes-grid.svg){: style="max-height: 440px"}
 
 <aside class="notes" markdown="1">
-原文 /operator-implementation-routes.html，图在第五章第 1 节。
-五条：原语组合、编译器生成、图上按模式替换、直接手写、调外部库。两个维度（第二章第 1 节）：kernel 从哪来（原语、编译器生成、手写、外部库），怎样和前后融合（编译器自动融、pass 按模式替换、在模型代码里直接调融合算子）。「图上按模式替换」自己不产出 kernel。
-例子是「加残差、RMSNorm、静态 FP8 量化」三步（第二章第 2 节）：玩具那一行走前四条路线，FP8 结果都是 [88, 88, 448, 352]。CPU eager 追踪到 16 次 ATen 调用，逐步物化每元素 87 字节，融成一个 kernel 是 7 字节；约 1.1 FLOP/B，远小于 H100 的约 20 FLOP/B，这段带宽受限，融合比单点快重要（第二章第 3、4 节）。
-同一张图里 RMSNorm 由 Inductor 生成、没量化的矩阵乘由 cuBLAS 做、attention 调 FlashAttention 或 FlashInfer，三者共存。把整个模型导出给 TensorRT、ONNX Runtime 是整图级的另一类，vLLM 不走（第五章第 2 节）。
+原文 /operator-implementation-routes.html，图在第六章第 1 节。
+两个问题（第二章第 1 节）：kernel 从哪来，三条路线（原语组合、直接手写、调外部库）；怎样和前后融合，三种办法（编译器自动融合、图上按模式替换、在模型代码里直接调融合算子）。编译器自动融合不算实现路线：交出的还是那份原语代码，开不开编译是部署时的开关。「图上按模式替换」自己不产出 kernel。
+例子是「加残差、RMSNorm、静态 FP8 量化」三步（第二章第 2 节）：玩具那一行用原语（融合或不融合）和手写 kernel（两个或一个融合 kernel）各走一遍，FP8 结果都是 [88, 88, 448, 352]。CPU eager 追踪到 16 次 ATen 调用，逐步物化每元素 87 字节，融成一个 kernel 是 7 字节；约 1.1 FLOP/B，远小于 H100 的约 20 FLOP/B，这段带宽受限，融合比单点快重要（第二章第 3 节、第三章第 1 节）。
+同一张图里 RMSNorm 由 Inductor 生成、没量化的矩阵乘由 cuBLAS 做、attention 调 FlashAttention 或 FlashInfer，三者共存。把整个模型导出给 TensorRT、ONNX Runtime 是整图级的另一类，vLLM 不走（第六章第 3 节）。
 </aside>
 
 <!-- v -->
 
-### 五条路线的对比
+### 几种组合的对比
 
-| 路线 | kernel 由谁写 | 能和前后融合吗 | T = 64 的估算读写量 |
+| 组合 | kernel 由谁写 | 怎样和前后融合 | T = 64 的估算读写量 |
 |---|---|---|---|
-| 原语组合 | 不另写，调已有原语 | 不能（eager 逐个执行） | 16 次 ATen 调用，21.75 MiB |
-| 编译器生成 | Inductor 生成 Triton | 能，范围由编译器定 | 1 个 kernel，1.75 MiB |
-| 图上按模式替换 | 人写，pass 换进图 | 只融模式里写明的几步 | 1 个，1.75 MiB |
-| 直接手写 | 自己写 | 不能，对编译器不透明 | 2 个，2.75 MiB |
-| 调外部库 | 库的维护者 | 不能，库有融合版时用库的 | 看库里有什么 |
+| 原语组合，不融合 | 不另写，调已有原语 | eager 逐个执行 | 16 次 ATen 调用，21.75 MiB |
+| 原语组合 + 编译器自动融合 | Inductor 生成 Triton | 范围由编译器定 | 1 个 kernel，1.75 MiB |
+| 直接手写 + 图上按模式替换 | 人写，pass 换进图 | 只融模式里写明的几步 | 1 个，1.75 MiB |
+| 直接手写，不融合 | 自己写 | 对编译器不透明 | 2 个，2.75 MiB |
+| 调外部库 | 库的维护者 | 库有融合版时，由 pass 或模型代码接入 | 看库里有什么 |
 
-**kernel 有四种来源，融合有三种办法**
+**kernel 有三个来源，融合有三种办法**
 
 <aside class="notes" markdown="1">
-原文第五章第 1 节。字节数按主体张量每次读写只计一遍，是数据搬运模型，不是实测。
+原文第六章第 1 节。字节数按主体张量每次读写只计一遍，是数据搬运模型，不是实测。
 图上按模式替换的例子：`RMSNormQuantFusionPass` 把子图换成 `_C.fused_add_rms_norm_static_fp8_quant`。调外部库的例子：ROCm 上 AITER 的加残差与 RMSNorm；Blackwell 上 FlashInfer 的 `add_rmsnorm_fp4quant`。
-直接手写交的是 kernel、Python 入口、对拍测试，每块硬件、每种组合各一份。调外部库交的是封装、版本钉和能力声明（第二章第 7 节）；换来不用随硬件换代写 kernel，锁定的是库的布局约定、版本和功能边界。
+直接手写交的是 kernel、Python 入口、对拍测试，每块硬件、每种组合各一份。调外部库交的是封装、版本钉和能力声明（第二章第 5 节）；换来不用随硬件换代写 kernel，锁定的是库的布局约定、版本和功能边界。
 融合的第三种办法不依赖编译：v0.35.0 的 `LlamaMLP.forward` 在模型代码里直接调「激活 + 量化」的融合 kernel。
+</aside>
+
+<!-- v -->
+
+### 延迟展开：先让融合 pass 认节点，再展开成原语
+
+![fused_add_rms_norm 节点从 AOTAutograd 之后到 Inductor 的变化：整节点保留、融合 pass 认领、没认领的展开](/img/in-post/operator-implementation-routes-deferred-lowering.svg){: style="max-height: 440px"}
+
+**拆不拆看注册方式，不看函数体里写了什么**
+
+<aside class="notes" markdown="1">
+原文第三章第 2 节。`fused_add_rms_norm` 注册在 `CompositeExplicitAutograd` 键上，AOTAutograd 只拆 `CompositeImplicitAutograd` 键上的算子，所以它留成一个整节点。融合 pass 先按整节点匹配，匹配不上的由 `VllmIRLoweringPass` 展开：选中 `native` 时变成原语，再由 Inductor 和量化一起融合；选中 `vllm_c` 时是一次外部调用。
+</aside>
+
+<!-- v -->
+
+### 同一行数据，几种技术栈怎样分给线程
+
+![一行 32 个元素分给线程的四种写法：CUDA C++ 轮流认领、CuTe DSL 用布局描述、Triton 整行一个张量、Helion 按块循环](/img/in-post/operator-implementation-routes-row-to-threads.svg){: style="max-height: 400px"}
+
+**写 RMSNorm 要做同一批决定，差别在由人做还是由编译器做**
+
+<aside class="notes" markdown="1">
+原文第四章第 2 到 8 节，五份 vLLM v0.35.0 的真实源码。六个决定：一行交给谁、行内元素怎么分、一次读写多宽、部分和怎么合并、系数怎么交回、怎么编译启动。CUDA C++ 和 CuTe DSL 写到线程一级；Triton、TileLang 按块写；Helion 只写 PyTorch 操作和切块，先生成 Triton 源码。CUTLASS 用来拼矩阵乘，不用来写 RMSNorm。
 </aside>
 
 <!-- v -->
@@ -98,8 +122,8 @@ Table: 本系列主线：先讲实现路线，再按算子绑的东西由少到�
 **每多一种技术栈，多一套构建或预热、测试、调优配置和人**
 
 <aside class="notes" markdown="1">
-原文第三章第 1、3、4 节。vLLM v0.35.0 在 GPU 上用到七种：CUDA C++（`csrc/` 下 145 个 `.cu`）、CUTLASS / CuTe、CuTe DSL、FlyDSL、Triton（1240 处 `@triton.jit`）、TileLang、Helion（只在测试中调用）。越往左换来控制力和新硬件特性最早可用，锁定一家厂商的架构和少数专家；越往右写得越快，锁定编译器版本和每种 GPU 型号一份的分块配置。JIT 类技术栈要在捕获 CUDA Graph 前预热。
-按场景押注：NVIDIA 的核心路径（GEMM、attention、MoE）先看库，自己写用 CUTLASS / CuTe 或 CuTe DSL；数量多、迭代快的融合算子先交给编译器，做不了再用 Triton 一类块级语言；AMD 上是 HIP、Triton 加 FlyDSL 与 AITER；CPU 上小算子先用原语，手写用向量类型加 OpenMP，矩阵乘先看 oneDNN、zentorch（第三章第 2 节）；其他硬件用厂商的 kernel 语言或算子库，经硬件插件接入。一个仓库用到七种是社区项目吸收各方贡献的结果，不等于一个算子团队也该同时维护七种。
+原文第四章第 1、10、11、12 节。vLLM v0.35.0 在 GPU 上用到七种：CUDA C++（`csrc/` 下 145 个 `.cu`）、CUTLASS / CuTe、CuTe DSL、FlyDSL、Triton（1240 处 `@triton.jit`）、TileLang、Helion（只在测试中调用）。越往左换来控制力和新硬件特性最早可用，锁定一家厂商的架构和少数专家；越往右写得越快，锁定编译器版本和每种 GPU 型号一份的分块配置。JIT 类技术栈要在捕获 CUDA Graph 前预热。
+按场景押注：NVIDIA 的核心路径（GEMM、attention、MoE）先看库，自己写用 CUTLASS / CuTe 或 CuTe DSL；数量多、迭代快的融合算子先交给编译器，做不了再用 Triton 一类块级语言；AMD 上是 HIP、Triton 加 FlyDSL 与 AITER；CPU 上小算子先用原语，手写用向量类型加 OpenMP，矩阵乘先看 oneDNN、zentorch（第四章第 9 节）；其他硬件用厂商的 kernel 语言或算子库，经硬件插件接入。一个仓库用到七种是社区项目吸收各方贡献的结果，不等于一个算子团队也该同时维护七种。
 </aside>
 
 <!-- v -->
@@ -114,9 +138,9 @@ Table: 本系列主线：先讲实现路线，再按算子绑的东西由少到�
 {: .fragments}
 
 <aside class="notes" markdown="1">
-原文第五章第 1 节的判断图与小结的落地顺序。补融合 kernel 有两种接法：开编译时用融合 pass 换进图，不开编译时在模型代码里直接调。小算子开编译时先交给编译器，即使库里有它的 kernel 也一样：AITER 和 Oink 都有 RMSNorm，但 vLLM 开编译时把 `custom_ops` 设成 `none`、优先级表设成 `["native"]`。
-手写的 kernel 怎样让 Python 调到（第四章）：注册成 PyTorch 算子（`torch.ops._C.rms_norm`）、直接调 Python 函数（Triton 的 `kernel[grid](…)`）、import 外部库的包（`from flashinfer import …`）。只有 C++ / CUDA 写的，或要带 schema 进编译图的，才需要注册；调库的函数用 `direct_register_custom_op` 登记成不透明节点，`torch.library.triton_op` 登记的 Triton kernel 对编译器可见。
-本篇常见误区：「手写 kernel 总是更快」（开编译时挡住融合）；「五条路线只能选一条」；「Python 要调 kernel 先得注册」（Triton kernel 直接启动）；「调外部库就不用交东西」（要交封装、版本钉和能力声明）。
+原文第六章第 2 节的判断图与小结的落地顺序。补融合 kernel 有两种接法：开编译时用融合 pass 换进图，不开编译时在模型代码里直接调。小算子开编译时先交给编译器，即使库里有它的 kernel 也一样：AITER 和 Oink 都有 RMSNorm，但 vLLM 开编译时把 `custom_ops` 设成 `none`、优先级表设成 `["native"]`。
+手写的 kernel 怎样让 Python 调到（第五章）：注册成 PyTorch 算子（`torch.ops._C.rms_norm`）、直接调 Python 函数（Triton 的 `kernel[grid](…)`）、import 外部库的包（`from flashinfer import …`）。只有 C++ / CUDA 写的，或要带 schema 进编译图的，才需要注册；调库的函数用 `direct_register_custom_op` 登记成不透明节点，`torch.library.triton_op` 登记的 Triton kernel 对编译器可见。
+本篇常见误区：「手写 kernel 总是更快」（开编译时挡住融合）；「三条路线只能选一条」；「Python 要调 kernel 先得注册」（Triton kernel 直接启动）；「调外部库就不用交东西」（要交封装、版本钉和能力声明）。
 </aside>
 
 ---
@@ -164,7 +188,7 @@ vLLM 的默认取值在 `vllm/ir/tolerances.py`：fp32 是 1e-5、1.3e-6；fp16 
 |---|---|---|
 | 参考实现 `native` | 原语组合 | 兜底；开编译时作为融合的原料 |
 | `vllm_c`：一行交给一个线程块 | 直接手写 | CUDA、ROCm 不开编译时的默认 |
-| Inductor 生成的 kernel | 编译器生成 | 开编译时的默认 |
+| Inductor 生成的 kernel | 原语组合，编译器自动融合 | 开编译时的默认 |
 | 加残差、量化的融合 kernel | 手写，模型层或融合 pass 接入 | 带残差的调用；量化模型打开融合 pass 时 |
 | `oink`、`aiter` | 调外部库 | Blackwell 装了 Oink 插件；ROCm 打开 AITER |
 
@@ -497,7 +521,7 @@ Table: Qwen3-Next 一个请求的 KV 与 GDN 状态（bf16，TP = 1）
 <aside class="notes" markdown="1">
 原文 /linear-attention-and-ssm-operators.html，表在第三章第 9 节。Qwen3-Next-80B-A3B：48 层，每 4 层 1 层 attention、3 层 Gated DeltaNet（GDN）；GDN 16 个 key head、32 个 value head，head 维 128，卷积宽 4。一个 GDN 层一个请求：conv_state `(3, 8192)` 49,152 B，ssm_state `(32, 128, 128)` 1,048,576 B，合计约 1.05 MiB；ssm_state 占 95.5%，可用 `--mamba-ssm-cache-dtype float32` 单独改成 fp32。
 算什么（第二章）：线性注意力 $$S_t = \gamma_t S_{t-1} + k_t v_t^\top$$，$$o_t = S_t^\top q_t$$；GDN 的衰减由当前 token 算出，写进状态的是「新值减去状态里已存的旧值」；Mamba2 的 $$C$$、$$B$$、$$\Delta x$$ 就是 q、k、v。递推前还有一个宽度 4 的短卷积，要留最近 3 个输入（conv_state）。
-Mamba-1 与 Mamba-2 的分界（第二章第 7 节）：Mamba-1（S6）的 $$A$$ 是 $$D \times N$$ 的矩阵，每个通道、每个状态维各有自己的衰减，块内项里 $$n$$ 同时出现在 $$C_i B_j$$ 和指数里，写不成矩阵乘，只能用并行前缀扫描，用不上 Tensor Core；Mamba-2 每个 head 一个标量衰减，块内是 $$(CB^\top) \circ \Gamma$$ 再乘 $$\Delta x$$，两次矩阵乘，这就是 SSD。代价是一个 head 共用一个衰减。vLLM v0.35.0 已不支持 Mamba-1 架构的模型，单步 kernel 里两种形状还靠 `TIE_HDIM` 区分。
+Mamba-1 与 Mamba-2 的分界（第二章第 5 节）：Mamba-1（S6）的 $$A$$ 是 $$D \times N$$ 的矩阵，每个通道、每个状态维各有自己的衰减，块内项里 $$n$$ 同时出现在 $$C_i B_j$$ 和指数里，写不成矩阵乘，只能用并行前缀扫描，用不上 Tensor Core；Mamba-2 每个 head 一个标量衰减，块内是 $$(CB^\top) \circ \Gamma$$ 再乘 $$\Delta x$$，两次矩阵乘，这就是 SSD。代价是一个 head 共用一个衰减。vLLM v0.35.0 已不支持 Mamba-1 架构的模型，单步 kernel 里两种形状还靠 `TIE_HDIM` 区分。
 </aside>
 
 <!-- v -->

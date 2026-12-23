@@ -912,7 +912,7 @@ dim3 block(std::min(hidden_size, max_block_size));
 
 ### 7. 融合与验收
 
-融合的分叉来自反向。训练侧融合一段前向，要同时回答「反向怎么写、存什么」：TE 的 `LayerNormLinear` 把 RMSNorm 和 GEMM 放进一个模块，前向保存 `inputmat`、归一化输出 `ln_out`（wgrad 要用）和 `rsigma`；Megatron 的 `SwiGLUFunction` 前向与反向各编译成一个 kernel；torchtitan 开编译时由 [AOTAutograd](# "tip: torch.compile 里把前向与反向追踪成一张联合图、再切成两张图的组件，切分时决定保存哪些中间结果。") 的分区器决定存什么、重算什么。推理侧融合只看前向，能和下游的量化、上游的通信融在一起：vLLM 的 `vllm/compilation/passes/fusion/` 下有 RMSNorm + FP8 量化、SwiGLU + FP8 量化、all-reduce + RMSNorm 等 pass（[《算子的实现路线》的「图上按模式替换：认出一段子图，换成手写的融合 kernel」](/operator-implementation-routes.html#5-图上按模式替换认出一段子图换成手写的融合-kernel)）。
+融合的分叉来自反向。训练侧融合一段前向，要同时回答「反向怎么写、存什么」：TE 的 `LayerNormLinear` 把 RMSNorm 和 GEMM 放进一个模块，前向保存 `inputmat`、归一化输出 `ln_out`（wgrad 要用）和 `rsigma`；Megatron 的 `SwiGLUFunction` 前向与反向各编译成一个 kernel；torchtitan 开编译时由 [AOTAutograd](# "tip: torch.compile 里把前向与反向追踪成一张联合图、再切成两张图的组件，切分时决定保存哪些中间结果。") 的分区器决定存什么、重算什么。推理侧融合只看前向，能和下游的量化、上游的通信融在一起：vLLM 的 `vllm/compilation/passes/fusion/` 下有 RMSNorm + FP8 量化、SwiGLU + FP8 量化、all-reduce + RMSNorm 等 pass（[《算子的实现路线》的「图上按模式替换：认出一段子图，换成手写的融合 kernel」](/operator-implementation-routes.html#3-图上按模式替换认出一段子图换成手写的融合-kernel)）。
 
 同一个 RMSNorm，两边各自和谁融在一起：
 
