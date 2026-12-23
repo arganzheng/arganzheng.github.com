@@ -736,7 +736,7 @@ delayed scaling 的状态两条都满足：
 - 32 是 `transformer_engine/pytorch/constants.py` 里的 `MXFP8_BLOCK_SCALING_SIZE = 32`。`MXFP8BlockScaling` 的文档字符串：「Each group of 32 consecutive values is scaled together using their own scaling factor. The type of the scaling factor is E8M0 (8 bits of exponent, 0 bits of mantissa), equivalent to scaling by a power of 2.」；
 - 「无跨步状态」的依据：`transformer_engine/pytorch/quantization.py` 里 `Float8CurrentScalingRecipeState`、`MXFP8BlockScalingRecipeState`、`Float8BlockScalingRecipeState` 的文档字符串都写着不需要状态（does not require state），构造时一个张量也不建；
 - 后两种默认前向、反向都用 E4M3。TE 文档 `docs/features/low_precision_training/fp8_blockwise_scaling/fp8_blockwise_scaling.rst` 给的理由：「with multiple scaling factors per tensor the dynamic range requirement is lowered, so E4M3 is usually sufficient」。一个张量有多个 scale 时，每个 scale 只需覆盖一块的数值范围，梯度不必再用指数位多的 E5M2；
-- `NVFP4BlockScaling` 是两级：每 16 个元素一个 E4M3 的 scale，外加整个张量一个 FP32 的 scale，两级都取自这一步，也没有跨步状态。本文只讲 FP8 的四种；4 bit 格式的打包见[《低比特线性层》](/low-bit-linear-layer-operators.html#8-mxfp4nvfp4mxfp8mxfp6)。
+- `NVFP4BlockScaling` 是两级：每 16 个元素一个 E4M3 的 scale，外加整个张量一个 FP32 的 scale，两级都取自这一步，也没有跨步状态。本文只讲 FP8 的四种；4 bit 格式的打包见[《低比特线性层》](/low-bit-linear-layer-operators.html#8-微缩放格式mxfp4nvfp4mxfp8mxfp6)。
 
 一次量化里，scale 是怎样得到的：
 

@@ -70,7 +70,7 @@ flowchart TB
 
 | 章 | 主题 | 内容 |
 |---|---|---|
-| 二 | 低比特线性层算什么 | 名字怎么读<br/>公式与循环<br/>W4A16 手算与打包<br/>group_size、zero point<br/>int8、FP8 手算<br/>MXFP4、NVFP4、MXFP8、MXFP6 |
+| 二 | 低比特线性层算什么 | 名字怎么读<br/>公式与循环<br/>W4A16 手算与打包<br/>group_size、zero point<br/>int8、FP8 手算<br/>微缩放格式：MXFP4、NVFP4 等 |
 | 三 | 自己写一个最小实现 | 打包与前向<br/>和 `F.linear` 比<br/>两种打包布局<br/>scaled_mm 的最小版<br/>Triton 版：为什么边读边解包、一轮循环做什么、约束、对拍 |
 | 四 | 现有实现的做法 | 三个时间点<br/>目录与分工<br/>Marlin、Machete、ExLlama、Triton、CPU<br/>scaled_mm、新格式与模拟实现、Humming<br/>各 kernel 的布局对照<br/>最小 kernel 还差什么 |
 | 五 | 部署者怎样选量化格式 | 访存还是算力<br/>哪一代 GPU<br/>int8 还是 FP8<br/>格式的判断表<br/>按块 FP8 的配置 |
@@ -160,17 +160,25 @@ M 的大小在 decode 和 prefill 里差得很远，后面选格式、选 kernel
 
 再用这组权重算一次点积。取激活 $$x = (1,\ 2,\ -1,\ 0.5,\ 2,\ 1,\ -2,\ 1)$$：
 
-```text title="原权重和量化权重各算一次点积"
-原权重：  0.13 - 0.80 - 0.33 + 0.025 - 0.42 + 0.56 + 0.14 + 0.30 = -0.395
-量化后：  (2 - 10 - 4 + 0.5 - 6 + 7 + 2 + 4) × 0.08 = -4.5 × 0.08 = -0.36
-相差：    0.035
+```text title="用原权重和量化后的权重各算一次点积"
+Σ x·w ：  1×0.13 + 2×(-0.40) - 1×0.33 + 0.5×0.05 + 2×(-0.21) + 1×0.56 - 2×(-0.07) + 1×0.30
+       =  0.13 - 0.80 - 0.33 + 0.025 - 0.42 + 0.56 + 0.14 + 0.30 = -0.395
+Σ x·ŵ ：  Σ x·q × 0.08
+       =  (2 - 10 - 4 + 0.5 - 6 + 7 + 2 + 4) × 0.08 = -4.5 × 0.08 = -0.36
+相差   ：  0.035
 ```
 
-量化后那一行先对整数 q 求和，再乘一次 scale。同一组里 scale 相同，可以这样提出来；跨组不行，每组要用自己的 scale。
+w 是原权重，ŵ 是量化后解回的权重。算 Σ x·ŵ 时先对整数 q 求和，再乘一次 scale。同一组里 scale 相同，可以这样提出来；跨组不行，每组要用自己的 scale。
 
 ### 4. group_size：多少个权重共用一个 scale
 
 `group_size` 是沿**输入维**相邻的多少个权重共用一个 scale。上面的例子是 group_size = 8。GPTQ checkpoint 常见的是 128：`qkv_proj` 的每个输出通道有 4096 个权重，分成 $$4096 \div 128 = 32$$ 组，每组一个 scale。整层的 scale 是一个 32 行 6144 列的 bf16 张量。
+
+先看三种取法各怎样存。权重部分完全一样，变的只是 scale 的个数：
+
+![group_size 取 128、32、−1 时，权重和 scale 各怎样存](/img/in-post/low-bit-linear-layer-operators-group-size.svg)
+
+乘到整层，就是下面的开销：
 
 | group_size | 含义 | `qkv_proj` 的 scale 个数 | 每个权重摊到的 bit |
 |---:|---|---:|---:|
@@ -180,15 +188,47 @@ M 的大小在 decode 和 prefill 里差得很远，后面选格式、选 kernel
 
 表：group_size 的三种取值与存储开销（Llama 3 8B 的 qkv_proj）
 
-组越小，scale 越贴合这一小段权重的范围，误差越小，但 scale 占的空间越大。对 kernel 来说，group_size 决定了内层循环**每走多少个 k 要换一次 scale**，所以每个 kernel 只支持固定的几个取值（第四章会看到 Marlin 是 −1、32、64、128，Machete 是 −1、64、128）。
+**组越小，误差越小**。scale 就是相邻两个格子的间隔，由组里绝对值最大的数决定，误差最多半个 scale。组越大，越容易混进一个特别大的数，把整组的 scale 撑大。
+
+举个例子：128 个权重里有一个 0.7，其余都在 −0.1 到 0.1 之间。拿其中三个小权重 −0.06、0.03、0.08 来看：
+
+![同样三个小权重，大组和小组各把它们放到哪个格子](/img/in-post/low-bit-linear-layer-operators-group-error.svg)
+
+- **一组 128 个**：为了装下 0.7，scale 是 0.1。其余 127 个数只能落到 −0.1、0、0.1 三个格子，误差最大 0.05；
+- **一组 32 个**：只有 0.7 所在的那一组 scale 仍是 0.1；另外三组最大只有 0.1，scale 降到约 0.014，误差最大约 0.007，是原来的七分之一。
+
+代价是 scale 多占地方：组 32 时每个权重摊到 4.5 bit，比组 128 的 4.125 bit 多约 9%。
+
+**换 scale 对 kernel 的影响**。group_size 还决定了内层循环每走多少个 k 要换一次 scale，这影响两件事：
+
+1. **多读多少字节**。decode 时时间主要花在读权重上，多读 9%，时间下界就高约 9%。组再缩到 8，每个权重要 $$4 + 16 \div 8 = 6$$ bit，4 bit 省下的字节被 scale 吃掉一大块；
+2. **循环怎样切**。kernel 沿 k 不是一个一个走，而是一次处理一块，常见是 32、64 或 128 行。一组能装下整数块时最省事：块内共用一行 scale，走完一组才换下一行。一组比一块还小时，一块里就要用到几行 scale，要么多读几行并逐段对应，要么把块切小。
+
+| | 一组 ≥ 一块 | 一组 < 一块 |
+|---|---|---|
+| 例子 | group_size 128、一块 32：每 4 块换一次 scale | group_size 32、一块 64：一块里有两组 |
+| Marlin | 只在新的一组开始时才读 scale | 一块读几行 scale（模板里的 `s_tb_groups`） |
+| Machete | 要求 group_size 是块大小的整数倍，或整个通道一组 | 不支持 |
+| Triton W4A16 | 每块读一行 scale | 把块缩到和组一样大 |
+
+表：三个 W4A16 kernel 怎样处理组与块的大小关系（vLLM v0.35.0 源码）
+
+所以每个 kernel 只支持固定的几个取值：Marlin 是 −1、32、64、128，Machete 是 −1、64、128。组和块对不齐又不处理，会用错 scale 而不报错，第三章第 8 节有图。
 
 ### 5. 带 zero point 的非对称量化
 
-一组权重的正负范围很不对称时，对称量化浪费一半的格子。非对称量化多存一个整数 zero point（记作 z），让 0 到 15 这 16 格正好铺满从最小值到最大值的区间：
+对称量化把 0 固定在格子的中间，正负两边各分一半格子。一组权重偏向一边时，另一边的格子就空着。拿四个权重 −0.12、0.48、0.11、0.31 来看：
+
+![同样四个权重，对称与非对称量化的 16 个格子各放在哪](/img/in-post/low-bit-linear-layer-operators-sym-vs-asym.svg)
+
+- **对称**：为了装下 0.48，scale 是 0.069。权重最小只到 −0.12，−8 到 −3 这 6 个格子没有数会用到；如果这组权重全是正数，负的 8 格全部空着，正好浪费一半；
+- **非对称**：第 0 格对准最小值 −0.12，第 15 格对准最大值 0.48，16 格都落在有数据的区间里，间隔缩到 0.04。
+
+0 不再固定在中间，就要另存一个整数，记录真实的 0 落在第几格，这就是 zero point（记作 z）。图里 z = 3：
 
 $$\hat{w} = (u - z) \times s,\qquad s = \frac{w_{\max} - w_{\min}}{15},\qquad z = \operatorname{round}\!\left(\frac{-w_{\min}}{s}\right)$$
 
-四个权重的例子：$$w = (-0.12,\ 0.48,\ 0.11,\ 0.31)$$。$$s = (0.48 + 0.12) \div 15 = 0.04$$，$$z = 0.12 \div 0.04 = 3$$。
+代进这四个权重：$$s = (0.48 + 0.12) \div 15 = 0.04$$，$$z = 0.12 \div 0.04 = 3$$。
 
 | 下标 | 0 | 1 | 2 | 3 |
 |---|---:|---:|---:|---:|
@@ -199,7 +239,9 @@ $$\hat{w} = (u - z) \times s,\qquad s = \frac{w_{\max} - w_{\min}}{15},\qquad z 
 
 表：四个权重的非对称 4 bit 量化（scale = 0.04，zero point = 3）
 
-AWQ checkpoint 用这种格式，vLLM 里对应的类型是 `uint4`（没有固定偏置，zero point 作为单独的张量 `qzeros` 存在 checkpoint 里，每组一个）。对 kernel 来说多了一个要读的张量，内层循环多一次减法。**对称还是非对称、有没有 zero point，是每个 kernel 都要声明的能力**：`MPLinearLayerConfig` 里有一个 `zero_points` 字段专门描述它。
+同样四个权重用对称量化，解回来是 −0.137、0.480、0.137、0.343，最大误差 0.033；非对称的最大误差是 0.01。
+
+AWQ checkpoint 用这种格式，vLLM 里对应的类型是 `uint4`（没有固定偏置，zero point 作为单独的张量 `qzeros` 存在 checkpoint 里，每组一个）。代价是对 kernel 来说多了一个要读的张量，内层循环要减的数也从固定的 8 变成每组各不相同。**对称还是非对称、有没有 zero point，是每个 kernel 都要声明的能力**：`MPLinearLayerConfig` 里有一个 `zero_points` 字段专门描述它。
 
 ### 6. W8A8：int8 手算
 
@@ -274,24 +316,55 @@ FP8 用 8 bit **浮点数**代替 8 bit 整数。常用的 E4M3 格式是 1 位�
 - 前几种粒度的 scale 沿 K 不变，矩阵乘全部算完再乘一次就行。算完之后、写回结果之前的这一段叫 [epilogue](# "tip: GEMM kernel 里乘加循环之后、写回结果之前的那一段代码，用来做缩放、加 bias、类型转换。")；
 - 按块的 scale 沿 K 每 128 个就换一次，只能边累加边乘。kernel 的写法不同，所以 vLLM 把按块的单独放在一张候选表里。
 
-### 8. MXFP4、NVFP4、MXFP8、MXFP6
+### 8. 微缩放格式：MXFP4、NVFP4、MXFP8、MXFP6
 
-这四种是按块带 scale 的浮点格式。表里的内容都来自 v0.35.0 各格式配置类的说明：
+**MX 是 Microscaling（微缩放）的缩写**，MXFP4 就是 Microscaling Floating Point 4 bit。它是 [OCP](# "tip: Open Compute Project，开放计算项目，一个制定数据中心硬件开放标准的行业组织。") 在 2023 年发布的规范，由 AMD、Arm、Intel、Meta、Microsoft、NVIDIA、Qualcomm 一起制定。
+
+它的办法和前面的分组量化一样，一小块数共用一个 scale，只是两处更省：块更小，元素是低比特**浮点数**；scale 自己也只有 8 bit，不再是 16 bit。
+
+![四种微缩放格式：一小块元素配一个 8 bit 的 scale](/img/in-post/low-bit-linear-layer-operators-microscaling.svg)
+
+图里几个名字的读法都是「E 后面是指数位数，M 后面是尾数位数」：
+
+- **E2M1**：4 bit 浮点，1 位符号、2 位指数、1 位尾数，绝对值只有 8 种：0、0.5、1、1.5、2、3、4、6；
+- **E8M0**：8 位全是指数、没有尾数，只能表示 2 的整数次幂。乘这样的 scale 只要改指数，硬件做起来便宜；
+- **E4M3**：就是上一节的 FP8，能表示带小数的 scale。
+
+NVFP4 是 NVIDIA 自己的变体，不属于 MX 规范：块更小（16 个），scale 用 E4M3，更贴合数据；代价是每个数多 0.25 bit，还要一个全局 scale 把块的 scale 拉回 FP8 能表示的范围。
+
+**手算一块**。还是第 3 节那 8 个权重，当作一块（真实的块是 32 或 16 个）。最大的 0.56 要能放进 E2M1 的最大值 6，scale 至少要 $$0.56 \div 6 \approx 0.0933$$：
+
+- MXFP4 只能取 2 的整数次幂，向上取到 $$2^{-3} = 0.125$$；
+- NVFP4 可以取 0.0933（这里忽略 E4M3 自身的舍入和全局 scale）。
+
+| 原权重 w | 0.13 | −0.40 | 0.33 | 0.05 | −0.21 | 0.56 | −0.07 | 0.30 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| MXFP4：存的 E2M1 数 | 1 | −3 | 3 | 0.5 | −1.5 | 4 | −0.5 | 2 |
+| MXFP4：解回 | 0.125 | −0.375 | 0.375 | 0.063 | −0.188 | 0.5 | −0.063 | 0.25 |
+| NVFP4：存的 E2M1 数 | 1.5 | −4 | 4 | 0.5 | −2 | 6 | −1 | 3 |
+| NVFP4：解回 | 0.14 | −0.373 | 0.373 | 0.047 | −0.187 | 0.56 | −0.093 | 0.28 |
+
+表：同样 8 个权重按 MXFP4 和 NVFP4 量化再解回（−0.07 除以 0.0933 是 −0.75，正好在 0.5 和 1 中间，按取偶舍到 1）
+
+MXFP4 的 scale 被迫取大，最大的 0.56 只存成 4，解回 0.5，误差 0.06；NVFP4 正好用满 6，误差为 0。
+
+E2M1 的编码和更多手算见[《浮点格式、数值稳定性与混合精度》的「从 FP8 到 4 位浮点」](/floating-point-formats-and-mixed-precision.html#4-从-fp8-到-4-位浮点e2m1mxfp4-与-nvfp4)，和 GPTQ、NF4 等格式的比较见[《训练后量化》的「微缩放」](/post-training-quantization-gptq-awq-and-rotation.html#2-微缩放microscaling)。
+
+vLLM 里四种格式各有一个配置类，打包方式写在它们的说明里：
 
 | 格式 | 权重元素 | 怎样打包 | 块大小 | 块的 scale | 额外的 scale | 配置类 |
 |---|---|---|---:|---|---|---|
 | MXFP4 | 4 bit 浮点（E2M1） | 2 个值占 1 字节，偶数下标在低 4 位 | 32 | 8 bit，2 的整数次幂（E8M0） | 无 | `mxfp4/base.py` 的 `MxFp4LinearLayerConfig` |
 | NVFP4 | 4 bit 浮点（E2M1） | 2 个值占 1 字节 | 16 | FP8 E4M3 | 权重和激活各一个标量的全局 scale | `nvfp4/base.py` 的 `NvFp4LinearLayerConfig` |
 | MXFP8 | FP8 E4M3 | 1 个值 1 字节 | 32 | 8 bit（E8M0） | 无 | `mxfp8/Mxfp8LinearKernel.py` 的 `Mxfp8LinearLayerConfig` |
-| MXFP6 | 6 bit 浮点（E2M3 或 E3M2） | 4 个值占 3 字节 | 32 | 每块一个 | 无 | `mxfp6/base.py` 的 `MxFp6LinearLayerConfig` |
+| MXFP6 | 6 bit 浮点（E2M3 或 E3M2） | 4 个值占 3 字节 | 32 | 8 bit（E8M0） | 无 | `mxfp6/base.py` 的 `MxFp6LinearLayerConfig` |
 
 表：四种按块带 scale 的浮点格式（vLLM v0.35.0 的配置类说明）
 
 **说明**：
 
-- **E2M1 只有 8 个绝对值**：0、0.5、1、1.5、2、3、4、6，再加一位符号（`nvfp4_emulation_utils.py` 里的查找表 `kE2M1ToFloat_handle`）。4 bit 浮点的解量化就是查这张表再乘块的 scale；
+- E2M1 只有 8 个绝对值，所以 4 bit 浮点的解量化就是查一张 8 项的表（`nvfp4_emulation_utils.py` 的 `kE2M1ToFloat_handle`）再乘块的 scale；
 - MXFP4 的解量化是 `表里的值 × 块的 scale`（`mxfp4_utils.py` 的 `dequantize_mxfp4_e8m0`）；NVFP4 是 `表里的值 × 块的 scale × 全局 scale`（`nvfp4_emulation_utils.py` 的 `dequantize_to_dtype`）；
-- MX 开头的三种，块的 scale 是 2 的整数次幂，乘 scale 只改指数；NVFP4 的块 scale 是一个 FP8 数，更细，但要多一个全局 scale 把它拉回 FP8 能表示的范围；
 - 这些格式和 W4A16 的差别在 kernel 里很大：块 scale 的排列方式（NVFP4 的 kernel 要求 scale 按特定的交错顺序存放，源码里叫 swizzled）是布局的一部分，每个 kernel 有自己的要求。
 
 ## 三、自己写一个最小实现
