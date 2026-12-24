@@ -5,10 +5,10 @@ title: "算子工程（12）：一个理想的算子选择层——该统一什�
 subtitle: "An Ideal Operator Selection Layer: What to Unify and What to Keep Apart"
 tags: [Operator, Kernel, vLLM, Architecture, AI-Infra]
 catalog: true
-updated: 2026-12-20
+updated: 2026-12-25
 ---
 
-> **更新 @2026-12-19**：本文讨论的现状以 vLLM v0.35.0（2026-12-08 发布，晚于本文日期）为准，事实取自《算子开发》系列各篇。
+> **更新 @2026-12-25**：本文讨论的现状以 vLLM v0.35.0（2026-12-08 发布，晚于本文日期）为准，事实取自《算子开发》系列各篇。
 
 [《算子开发》](/operator-development-from-kernel-to-engine.html)系列一类一类地讲了算子怎样实现、怎样接进 vLLM，每一类都带着自己的一套「这一次用哪个实现」的办法。[《多实现的选择与回退》](/multiple-implementations-selection-and-fallback.html)按什么时候定把它们分进三张表，共十七行，从比较里得出评判一个选择层的四个条件，并且说明那一章给的是评判条件，「不是一套架构设计」。本系列的[《多硬件生态的形态与兼容》](/multi-hardware-ecosystems-and-compatibility.html)又从新硬件接入的角度，归纳了让硬件差异留在插件里的五条设计。
 
@@ -85,6 +85,7 @@ flowchart TB
 | 九 | 这套主张站不住的地方 | 六条反对意见与未解决的问题 | 对主张的反驳 |
 | 十 | 本文小结 | 含一份对照清单 |  |
 | 十一 | 自测 | 7 道题 |  |
+| 十二 | 附录 | 十一套选择机制的类名、参数名与出处 | 事实 |
 
 Table: 本文的章节安排
 
@@ -129,6 +130,24 @@ Table: 本文的章节安排
 
 Table: 绑的东西与做决定的时间点（vLLM v0.35.0，依据《多实现的选择与回退》的三张选择机制表）
 
+![八个选择点各能在哪一刻定](/img/in-post/an-ideal-operator-selection-layer-bind-time.svg)
+
+**说明**：
+
+- 「太早」指决定要用的输入那时还不存在。启动时不知道下一步有 5 个 token 还是 300 个，也就不知道 all-reduce 的消息有多大；
+- 「太晚」指依赖它的东西已经建好。换线性层的 kernel 要重排全部权重，不能每步做一次；
+- MoE 占两行，因为它绑两样东西：专家权重的布局在构造时定，本步的 token 数到调用时才知道。
+
+线性层和 all-reduce 的差别，用几个数就能看出来：
+
+![换线性层的 kernel 要重排权重，换 all-reduce 的实现不用（布局是示意）](/img/in-post/an-ideal-operator-selection-layer-repack.svg)
+
+**说明**：
+
+- kernel A 要求权重按行放，kernel B 要求按列放。选中 A 之后，显存里是 1、2、3、4、5、6、7、8；这时直接换成 B，它把第二个格子当成第二行的第一个数，算出 `[4, 6]`，正确结果是 `[3, 11]`。不会报错，只是数错了；
+- 要换成 B，得先把权重重排成 1、5、2、6、3、7、4、8。例子里是 8 个数，Llama 3 8B 的 4 bit 权重约 4 GB，所以只在加载时排一次；
+- all-reduce 的两个实现读写同一个普通张量，这一步用 A、下一步用 B，结果都是 `[11, 22, 33, 44]`。所以它能每次调用重新选。
+
 这条约束有两个反过来的验证：
 
 - ROCm 上的 `RDNAHybridW4A16LinearKernel` 是低比特线性层里唯一能在运行中切换 kernel 的例子，因为它的两个 kernel 读同一份缓冲区；
@@ -145,23 +164,9 @@ Table: 绑的东西与做决定的时间点（vLLM v0.35.0，依据《多实现�
 
 ### 3. 偶然的差异：同一件事的不同写法
 
-除掉上一节，十四行里剩下的差异是同一件事在各处的不同写法。下面的表列 vLLM 里选 kernel 的十一套机制（LoRA、线性注意力与 SSM、MoE 各自的两行合成一行），每一格的出处是[三张选择机制表](/multiple-implementations-selection-and-fallback.html#5-各套机制一览)、[「候选登记在哪，部署者能改什么」](/multiple-implementations-selection-and-fallback.html#3-候选登记在哪部署者能改什么)、[「哪四条」](/multiple-implementations-selection-and-fallback.html#1-哪四条)和[「各套机制做到了几条」](/multiple-implementations-selection-and-fallback.html#2-各套机制做到了几条)四张表，以及《算子开发》讲这一类算子的那一篇（[《LoRA》的「v0.35.0 里的选择点」](/lora-operators.html#2-v0350-里的选择点)、[《线性注意力与 SSM》的「两层选择」](/linear-attention-and-ssm-operators.html#1-两层选择层类定后端层里再选-kernel)、[《通信算子》的「打开，以及接一种新的融合 kernel」](/communication-operators-all-reduce-and-overlap.html#5-打开以及接一种新的融合-kernel)、[《采样算子》的「每步怎样选中它」](/sampling-operators.html#4-每步怎样选中它)等）：
+除掉上一节，十四行里剩下的差异是同一件事在各处的不同写法。下图把 vLLM 里选 kernel 的十一套机制按时间点分组（LoRA、线性注意力与 SSM、MoE 各自的两行合成一行）。看「构造时」那一组：六套机制都是启动时选一次，三列的写法却各不相同，这些不同没有理由。每套机制的具体类名、参数名和出处在[附录](#十二附录十一套选择机制的写法)。
 
-| 机制 | 候选怎样登记 | 能力声明的形式 | 部署者的覆盖入口 | 选中了谁，在哪一级日志 |
-|---|---|---|---|---|
-| `CustomOp` | 层类上的 `forward_*` 方法 | 没有：看类里有没有这个平台的方法 | `CompilationConfig` 的 `custom_ops` | debug |
-| vLLM IR（已弃用） | `register_impl` 登记在算子名下 | `supported` 是一个布尔值<br/>`supports_args` 是返回布尔值的函数<br/>都不带理由 | `--ir-op-priority`，可写完整顺序 | info：最终的优先级表 |
-| 低比特线性层 | 源码里的九张列表 | `is_supported` 与 `can_implement`，各返回（能否，理由） | `--linear-backend` 过滤<br/>环境变量 `VLLM_DISABLED_KERNELS` 删候选 | debug，每种 kernel 一行，不带层名 |
-| LoRA | 没有表：平台类的 `get_punica_wrapper()` 返回一个 wrapper 的全限定名 | 没有：一个平台一种实现 | 只在 XPU 上有：环境变量 `XPU_USE_TRITON_KERNEL=1` 或 `VLLM_BATCH_INVARIANT=1` 改用 GPU 的 wrapper | info：`Using PunicaWrapperGPU.`；分块配置的来源是 info 或 warning |
-| attention 后端 | `AttentionBackendEnum` 的成员 | `validate_configuration`，返回理由的列表，空表示合格 | `--attention-backend`，只能指定一个 | debug |
-| 线性注意力与 SSM | 后端：`MambaAttentionBackendEnum`，与层类的 `mamba_type` 一对一<br/>kernel：写在层的构造函数里 | 后端：没有，只在开了 `VLLM_BATCH_INVARIANT` 时查一次<br/>GDN prefill：`_resolve_gdn_prefill_backend` 只返回选中的名字<br/>带草稿 token 的 GDN decode：`_fused_gdn_decode_unsupported_reason` 返回一条理由或 `None`<br/>Mamba2：`MambaConfig.validate_prefill_backend` 不满足就抛 `ValueError` | 后端：没有入口<br/>`--gdn-prefill-backend`，存进 `VllmConfig.additional_config`<br/>`--mamba-backend`、`--mamba-prefill-backend`，在 `MambaConfig` 里<br/>decode 侧只有环境变量 `VLLM_GDN_DECODE_KERNEL`、`VLLM_ENABLE_FLA_PACKED_RECURRENT_DECODE` | info：GDN prefill、Mamba2 单步各一行；某一步走了哪个 decode kernel 不记录 |
-| MoE 层 | `fused_moe/oracle/` 下九个文件里的枚举与排表函数（[oracle](# "tip: vLLM 的 MoE 层里按量化格式分的选择函数：排出候选顺序，逐个问专家类能不能做，返回第一个答应的。")） | `is_supported_config`，返回（能否，理由） | `--moe-backend`，只能指定一个<br/>环境变量 `VLLM_TUNED_CONFIG_FOLDER` 换调优文件 | debug；info 级只有通信段的类名 |
-| all-reduce | `CudaCommunicator.__init__` 里逐个构造 | 属性 `disabled`<br/>方法 `should_*`，返回布尔值 | 一组环境变量<br/>`disable_custom_all_reduce` | info：可用的候选列表；某一次走了谁不记录 |
-| 通信与 GEMM 的重叠 | 没有表：模型的前向里在融合 kernel 与「GEMM + `sp_reduce_scatter`」之间二选一 | `maybe_init_gemm_rs_ar`、`can_run`、`should_run` 都返回布尔值；启动时不能用的理由只在 warning 里 | 环境变量 `VLLM_ENABLE_GEMM_RS`（默认关）、`VLLM_KIMI_K3_GEMM_AR`，只能整体开关 | info：`GEMM-RS is enabled.`；某一次融没融不记录 |
-| 采样 | 没有表：model runner 里 `Sampler` 与 `RejectionSampler` 二选一，`Sampler.sample` 里再分两条路 | 调用方统一判断：`GPUModelRunner.sample` 看有没有草稿 token，`fused_sampler_eligible` 看四个排除条件 | 环境变量 `VLLM_USE_FLASHINFER_SAMPLER`<br/>走不走拒绝采样不能覆盖，`rejection_sample_method` 只选验证方法 | info 或 warning：启动探测；某一步走了哪条不记录 |
-| 融合 pass | `PassConfig` 的开关决定加入哪些 pass | 模式能否匹配<br/>`is_applicable_for_range` | `--compilation-config` 里的 `pass_config` | debug：每个 pass 匹配了多少处 |
-
-Table: 十一套选择机制在四件事上的写法（vLLM v0.35.0）
+![十一套选择机制在三件事上的写法](/img/in-post/an-ideal-operator-selection-layer-eleven.svg)
 
 **说明**：
 
@@ -176,7 +181,7 @@ Table: 十一套选择机制在四件事上的写法（vLLM v0.35.0）
 - **覆盖入口分布在七处**：五个配置类 `KernelConfig`（`--linear-backend`、`--moe-backend`、`--ir-op-priority`）、`AttentionConfig`（`--attention-backend`）、`MambaConfig`（`--mamba-backend`、`--mamba-prefill-backend`）、`CompilationConfig`（`custom_ops`、`pass_config`）、`ParallelConfig`（`disable_custom_all_reduce`），`VllmConfig.additional_config` 这个字典（`--gdn-prefill-backend`），以及环境变量。LoRA、通信与 GEMM 的重叠、SSM 的 decode kernel 只有环境变量。能做到的程度也不同：写完整顺序的只有已弃用的 IR，其余只能指定一个、过滤、删候选或开关候选，线性注意力与 SSM 的后端连指定一个都不行。[只能删、不能排的表](/multiple-implementations-selection-and-fallback.html#3-候选登记在哪部署者能改什么)没有办法让 Marlin 排在 Machete 前面而又保留 Machete 作后备；
 - **选中结果的日志级别**：线性层、attention、MoE 专家实现这三项只做一次、影响最大的选择，结果都在 debug 级，默认的 INFO 级别下看不到。反过来，LoRA 的 wrapper、GDN prefill 与 Mamba2 单步的 kernel、GEMM-RS 开没开都在 info 级，其中 LoRA 一个平台只有一种实现。日志级别跟选择的分量没有关系。各套日志的句式各不相同，要回答「这一层到底跑的哪个 kernel」，得[按机制到不同的对象上去读](/multiple-implementations-selection-and-fallback.html#5-各套机制一览)；
 - **成功时为什么没选更靠前的**：线性层成功时把已经记下的拒绝理由丢弃，attention 在 debug 日志里列出每个被拒后端的理由，MoE 每拒绝一个专家类记一条 debug。三套都是「构造时选一次」，时间点相同，做法不同。GDN prefill 的那条 info 日志记了部署者要的是什么（`requested=`）和实际选了谁，没选更靠前的原因不记；
-- 表里没有列「全被拒时怎么办」。这一项的差异大部分属于上一节（有没有兜底），偶然的部分是报错的类型和内容：线性层和 attention 抛 `ValueError` 并附每个候选的理由，MoE 的多数 oracle 抛 `NotImplementedError`，消息不带理由。同一类算子里也不一致：GDN 显式指定的 `flashinfer`、`cutedsl` 不满足条件时告警、退回 Triton，Mamba2 的开关不满足条件时抛 `ValueError`。两者的 kernel 都读写各自层里共用的状态槽位、都有 Triton 写的通用实现，时间点也相同。
+- 图里没有列「全被拒时怎么办」。这一项的差异大部分属于上一节（有没有兜底），偶然的部分是报错的类型和内容：线性层和 attention 抛 `ValueError` 并附每个候选的理由，MoE 的多数 oracle 抛 `NotImplementedError`，消息不带理由。同一类算子里也不一致：GDN 显式指定的 `flashinfer`、`cutedsl` 不满足条件时告警、退回 Triton，Mamba2 的开关不满足条件时抛 `ValueError`。两者的 kernel 都读写各自层里共用的状态槽位、都有 Triton 写的通用实现，时间点也相同。
 
 ### 4. 同一类事并存的几套壳
 
@@ -257,7 +262,15 @@ Table: vLLM IR 这一层的代价（vLLM v0.35.0）
 2. RFC 讲 `CustomOp` 与 vLLM IR 的一小节：有了写在模型代码里的手工融合和按硬件分开的模型代码之后，「there is little reason to further develop the `CustomOp` and vLLM IR abstractions」；
 3. WoosukKwon 2026-05-28 在讨论里回复「保留 IR 的优先级参数，方便不改代码就换 kernel 做对比」的意见：「All RoPE and RMS Norm ops in recent models (e.g., DS V3.2/V4) are fused with other ops, so these ops are (almost) never executed alone. Therefore, I think such a dispatching option only causes confusion to users. In addition, as you know, the fusion pattern changes over time (e.g., allreduce_rms -> allreduce_rms_quant -> moe_combine_allreduce_rms -> ...), which makes the standardization nearly impossible.」
 
-第三处最具体：新模型里归一化和 RoPE 几乎不再单独执行，都融进了更大的算子，给它们单独排优先级的开关就失去了对象；而融合的组合一直在变，没有稳定的算子名可以登记。
+第三处最具体，画出来是这样：
+
+![小算子融进别的算子以后，单独给它排的优先级没有对象](/img/in-post/an-ideal-operator-selection-layer-vanishing-op.svg)
+
+**说明**：
+
+- 分开写时，部署者写 `--ir-op-priority` 把 `rms_norm` 排成别的顺序，图里那个 RMSNorm 就换一个实现；
+- 融合之后，模型代码里没有单独的 `rms_norm` 了，同样的参数照样能写，但换不到任何东西。这就是 WoosukKwon 说的「只会让用户困惑」；
+- 后三行是他举的三个融合名。每换一种融合就是一个新算子，给 `allreduce_rms` 登记的实现，到 `allreduce_rms_quant` 用不上，得重新写、重新登记。
 
 讨论里也有不同意见。同一天 ProExpertProg 回复：「By naming the fusions you're directly showing how the op names could work, so I think "nearly impossible" is an exaggeration.」BadrBasowid 指出，一个融合算子有多个实现时，手工逐层挑最好的很难，最后需要某种自动选择的包装，「which starts to look very similar to IROps」。
 
@@ -282,7 +295,7 @@ Table: vLLM IR 这一层的代价（vLLM v0.35.0）
 | 算子类 | 参考语义是什么 | 容忍度写在哪、取多少 | 新实现怎样进入比对 |
 |---|---|---|---|
 | IR 算子（`rms_norm` 等 5 个） | 生产代码里原语写的 `native` | `vllm/ir/tolerances.py`，按数据类型：bf16 是 `atol` 1e-3、`rtol` 1.6e-2 | 自动：`test_impls` 遍历登记的实现 |
-| `CustomOp` 的 RMSNorm | 层自己的 `forward_native` | `tests/kernels/core/test_layernorm.py`：`atol`、`rtol` 都是 1e-2，各数据类型相同 | 手写用例 |
+| `CustomOp` 的 RMSNorm | 层自己的 `forward_native` | `tests/kernels/core/test_layernorm.py` 的 `test_rms_norm`：`atol`、`rtol` 都是 1e-2，各数据类型相同 | 手写用例 |
 | 低比特线性层 | 激活乘解量化后的权重，`torch.matmul` | 各 kernel 的测试文件：<br/>Marlin 是相对平均误差小于 0.04<br/>Machete 是 `rtol` 0.1<br/>Triton W4A16 是 `rtol`、`atol` 都 0.01 | 每个 kernel 一个测试文件 |
 | LoRA | 逐 adapter 的矩阵乘循环 | `tests/lora/utils.py` 的 `assert_close`：fp16、bf16 是 `rtol`、`atol` 6e-2，fp32 是 1e-2<br/>`test_layers.py` 的 `TOLERANCES` 另一套：bf16 是 `rtol` 3e-2、`atol` 2e-2 | 每种 kernel 一个测试文件（`test_punica_ops.py`、`test_punica_xpu_ops.py` 等） |
 | attention 后端 | 连续的 K、V 上用 `flex_attention` 加因果掩码 | `tests/v1/attention/test_attention_backends.py`：默认 `atol`、`rtol` 都是 1e-2；FP8 的 KV cache 放宽到 `atol` 不小于 6e-2、`rtol` 不小于 1e-1 | 写在测试文件里的 `BACKENDS_TO_TEST` 名单 |
@@ -299,8 +312,18 @@ Table: 各类算子的参考语义、容忍度与比对方式（vLLM v0.35.0）
 
 - **每一类都有参考语义**。把一份原语写的实现当基准、别的实现和它比，这个做法不挑机制：IR 的 `native`、`CustomOp` 的 `forward_native`、MoE 的 `torch_experts`、attention 测试里的 `flex_attention`、LoRA 的逐 adapter 循环、SSM 的逐 token 递推担的是同一个角色；
 - **容忍度取值不同，多数有理由**。线性层几千项的累加顺序不同，MoE 层串了两次矩阵乘和一次激活，Machete 的 `atol` 随累加维度的平方根增长，采样根本不能逐值比较。这些差异属于第二章的「必然」；
-- **容忍度写在哪，没有理由**。只有 IR 的五个算子把容忍度写在生产代码旁边、按数据类型成表；其余都是各个测试文件里的字面量。同一个 RMSNorm 在两个测试文件里用两套数：`tests/kernels/ir/` 下 bf16 用 `atol` 1e-3、`rtol` 1.6e-2，`tests/kernels/core/` 下各数据类型都用 1e-2。LoRA 也一样，kernel 测试和层测试各写一套；
+- **容忍度写在哪，没有理由**。只有 IR 的五个算子把容忍度写在生产代码旁边、按数据类型成表；其余都是各个测试文件里的字面量。同一个 RMSNorm 用两套数：`tests/kernels/ir/` 下 bf16 用 `atol` 1e-3、`rtol` 1.6e-2，`tests/kernels/core/test_layernorm.py` 的 `test_rms_norm` 各数据类型都用 1e-2；而后一个文件里不带权重的 `test_rms_norm_weightless`，又用 `ir.ops.rms_norm.get_tolerance` 取前一套。LoRA 也一样，kernel 测试和层测试各写一套；
 - **新实现进不进比对，取决于写在哪一套里**。IR 是登记了就进；MoE 要加一行；attention 的名单写在测试文件里，树外用 `register_backend` 登记的后端不在名单上；线性层每个 kernel 自己写测试。
+
+两套容忍度会让同一份输出得到相反的结论。`assert_close` 允许的差是 `atol + rtol × |参考值|`，拿四个 bf16 的数代进去：
+
+![同一份 RMSNorm 输出按两套容忍度判（输出是示意的数）](/img/in-post/an-ideal-operator-selection-layer-two-tolerances.svg)
+
+**说明**：
+
+- 第一个数 0.125 很小，`atol` 说了算：前一套只允许差 0.003，差了 0.0078，不通过；后一套允许差 0.0112，通过；
+- 第四个数 2.0 较大，`rtol` 说了算，结论反过来：前一套允许差 0.033，差了 0.0312，通过；后一套只允许 0.03，不通过；
+- 所以不能说哪一套更严。一个新 kernel 算得对不对，取决于它碰巧进了哪个测试文件。
 
 ### 2. 主张：契约跟着算子走，登记的实现自动进入比对
 
@@ -326,7 +349,11 @@ Table: 各类算子的参考语义、容忍度与比对方式（vLLM v0.35.0）
 
 ### 1. 现状：`qkv_proj` 的一次选择留下了什么
 
-H100 上 Llama 3 8B GPTQ 4 bit 的 `qkv_proj`，`choose_mp_linear_kernel` 沿 CUDA 的七个候选从前往后问：`CutlassW4A8LinearKernel` 拒绝，理由是 `CUTLASS W4A8 only supports FP8 (e4m3) activations`；`MacheteLinearKernel` 接受，选中。部署者事后想回答三个问题，在 v0.35.0 里能拿到的是：
+H100 上 Llama 3 8B GPTQ 4 bit 的 `qkv_proj`，`choose_mp_linear_kernel` 沿 CUDA 的七个候选从前往后问：`CutlassW4A8LinearKernel` 拒绝，理由是 `CUTLASS W4A8 only supports FP8 (e4m3) activations`；`MacheteLinearKernel` 接受，选中。下图上半是这次选择的经过，下半左边是它现在留下的东西，右边是按本章的主张应当留下的（第 2 节细讲）：
+
+![qkv_proj 的一次选择现在留下什么，按主张留下什么](/img/in-post/an-ideal-operator-selection-layer-record.svg)
+
+部署者事后想回答三个问题，在 v0.35.0 里能拿到的是：
 
 | 问题 | v0.35.0 里能拿到的 |
 |---|---|
@@ -414,17 +441,7 @@ class SelectionRecord:
 - `SelectionRecord.point` 是选择点的名字，例如 `linear/mixed_precision`、`attention`、`moe/fp8`；`subject` 对一次性的选择是层名，对每步的选择是输入的分桶（例如消息大小的区间）；
 - `rejected` 只收排在 `chosen` 前面的候选。要填满它，选择方得像 CUDA 上的 attention 那样对前面的候选都求值，不能首个命中就返回并丢掉理由。
 
-开篇例子的那一次选择，按这个形状留下的记录是：
-
-| 字段 | 值 |
-|---|---|
-| `point` | `linear/mixed_precision` |
-| `subject` | 第 0 层的 `qkv_proj`（层名由调用方给） |
-| `chosen` | `MacheteLinearKernel` |
-| `rejected` | （`CutlassW4A8LinearKernel`，`CUTLASS W4A8 only supports FP8 (e4m3) activations`） |
-| `overridden_by` | 空：部署者没有设 `--linear-backend`，也没有设 `VLLM_DISABLED_KERNELS` |
-
-Table: H100 上 qkv_proj 的一次选择按主张的形状留下的记录（示意；候选名与拒绝理由取自 v0.35.0，记录本身 vLLM 里没有）
+开篇例子的那一次选择，按这个形状留下的就是第 1 节图里右下的四行：`point` 是 `linear/mixed_precision`，`rejected` 里只有一项，`CutlassW4A8LinearKernel` 和它自己给的理由；部署者没有设 `--linear-backend`，也没有设 `VLLM_DISABLED_KERNELS`，所以 `overridden_by` 为空。排在 `MacheteLinearKernel` 后面的五个候选不收，它们没有输给谁，只是没轮到。
 
 它解决的具体问题：
 
@@ -449,9 +466,19 @@ Table: H100 上 qkv_proj 的一次选择按主张的形状留下的记录（示�
 
 每步的选择点不能每次调用都产出一条记录再写日志。v0.35.0 里每步在候选之间选的有五处：all-reduce、通信与 GEMM 的重叠、采样（两次二选一）、MoE 的分块参数、线性注意力与 SSM 的 decode kernel。LoRA 的编号表也每步重建，但它换的是数据，kernel 不换，不算这里的选择点；它要记的只有启动时选了哪个 wrapper，那条 info 日志已经有了。协议在这里的落法是：
 
-- 候选的 `supports` 每次调用求值，选择方不构造记录对象，只给「选择点、输入分桶、候选」这个三元组的计数器加一；
+- 候选的 `supports` 每次调用求值，选择方不构造记录对象，只给「选择点、输入分桶、候选」这个三元组的计数器加一（下图）；
 - 启动时照常产出一条一次性的记录：这个选择点有哪些候选通过了 `supports_platform`，哪些没有、为什么。all-reduce 现在的 info 日志（可用的候选列表）就是这条记录的一半，缺的是被排除的候选和理由；
 - 开了 CUDA Graph 时，图内的选择只在捕获每张图时执行一次，计数器数到的是捕获次数。这时该记的是「每个捕获尺寸选了谁」，它是一次性的记录，可以走日志。重放了多少次由别的指标给。哪些 batch 走整图也因算子而异：混合模型里只要有一层 GDN，整图就只用于纯 decode 的 batch，混合 batch 里 decode kernel 的选择每步都真的执行，计数器在这里数到的才是执行次数（[《多实现的选择与回退》的「CUDA Graph 和编译会改变时间」](/multiple-implementations-selection-and-fallback.html#4-cuda-graph-和编译会改变时间)）。
+
+以 all-reduce 为例，4 张 H100 上服务 Llama 3 8B，不开编译，每个 token 是 4096 个 bf16，共 8 KiB。每步取第一次 all-reduce 来数：
+
+![五步 all-reduce 之后计数器的样子（设计示意；各档的范围取自 v0.35.0）](/img/in-post/an-ideal-operator-selection-layer-step-count.svg)
+
+**说明**：
+
+- 第 1、2、4 步是 decode，5 个 token、40 KiB，FlashInfer 接；第 3 步混进一段 prompt，300 个 token、2.3 MiB，超过 FlashInfer 的上限，vLLM custom 接；第 5 步 9.4 MiB，轮到 PyTorch 的对称内存；
+- 五步之后只留下四个数：3、1、1、0。排障时看一眼就知道 custom all-reduce 有没有被用到，不用逐步打日志；
+- NCCL 一直是 0，说明这个部署里没有一步的消息超过 32 MiB。哪天它开始涨，就是有别的实现没建起来或者消息变大了。
 
 这一节没有先例可引。[《多实现的选择与回退》](/multiple-implementations-selection-and-fallback.html#2-各套机制做到了几条)指出每步的选择缺的是计数，v0.35.0 里没有实现；IR 的 lowering pass 在 `selected_impls` 里记了每个图节点选中的实现，旁边的 TODO 写的是把它写进编译调试目录，也没有做。
 
@@ -493,8 +520,17 @@ Table: 树外硬件插件接入实现的入口（vLLM v0.35.0）
 
 - **入口有十三个，形式有四种**。表里出现的入口名一共十三个（平台插件的 entry point 组、五个平台类的方法、`register_backend`、`register_linear_kernel`、`forward_oot`、三处 `register_oot`、`ModelRegistry.register_model`），采样和通信与 GEMM 的融合 kernel 两行没有入口。四种形式是：覆盖平台类的方法并返回类路径字符串；覆盖平台类的方法并返回字典；调用一个登记函数；用装饰器按类名登记。四种形式对应的不是四种需求：往线性层的表里加候选是函数调用，往 MoE 的表里加候选是返回字典，两件事是同一件事；
 - **覆盖面各有缺口**：线性层九张表缺一张，MoE 九个 oracle 只接了一个，线性注意力与 SSM 能换后端、后端之下的 kernel 没有专门的入口，采样和通信与 GEMM 的融合 kernel 没有入口；LoRA 只能整个换掉 wrapper；
-- **位置由不得插件**：线性层只能追加到表尾，MoE 的树外候选排在树内的前面。两种规定相反，都没有给插件留「排在某个候选前面」的写法；
+- **位置由不得插件**：线性层只能追加到表尾，MoE 的树外候选排在树内的前面。两种规定相反，都没有给插件留「排在某个候选前面」的写法（下图）；
+- **登记了还不一定用得上**：用 `CustomOp.register_oot` 登记的 `RMSNorm` 子类，要 `custom_ops` 里它的名字开着才走 `forward_oot`；开 Inductor 编译时默认是关的，而且名字要写类名 `RMSNorm`，写树内的 `rms_norm` 对不上（[《多硬件生态的形态与兼容》的「RMSNorm：登记插件的子类，确认开关打开」](/multi-hardware-ecosystems-and-compatibility.html#3-rmsnorm登记插件的子类确认开关打开)）；
 - 本系列的[《多硬件生态的形态与兼容》](/multi-hardware-ecosystems-and-compatibility.html#3-模型层的四个扩展点)从插件作者的角度讲过其中四个入口怎样用。
+
+![插件登记的候选排在哪：两种现状与主张](/img/in-post/an-ideal-operator-selection-layer-oot-position.svg)
+
+**说明**：
+
+- 左边是低比特线性层的 `mixed precision` 表。插件给 CUDA 加一个 W4A16 kernel，它排第八；H100 上 `MacheteLinearKernel` 排第二，它接受就结束了，插件的 kernel 登记成功却轮不到。部署者想用它，要用 `VLLM_DISABLED_KERNELS` 把前面能接的都禁掉；
+- 中间是 MoE 的 FP8。插件的专家类先问，它接受就用它，树内的候选没有机会；
+- 右边是第 3 节的主张：登记时写明位置，插件的 kernel 正好补在 Machete 接不了、本来要落到 Marlin 的那些层上。
 
 ### 2. 硬件厂商在 RFC 里的意见
 
@@ -515,7 +551,7 @@ WoosukKwon 2026-05-28 回复，长尾模型可以保留现有的共用模型做�
 ### 3. 主张：插件面对三种扩展点
 
 > [!IMPORTANT] 主张四：树外登记收成三种形状
-> 插件应当只面对三种扩展点，每种一个写法：① 往某个选择点加候选：同一个登记函数，参数是选择点的名字、候选和它相对已有候选的位置，候选自带第五章的能力声明；② 换整个层的类：`PluggableLayer.register_oot` 现在的写法；③ 换整个模型：`ModelRegistry.register_model` 现在的写法。每个选择点都应当能从 ① 进入。
+> 插件应当只面对三种扩展点，每种一个写法：① 往某个选择点加候选：同一个登记函数，参数是选择点的名字、候选和它相对已有候选的位置（例如「排在 Marlin 前面」），候选自带第五章的能力声明；② 换整个层的类：`PluggableLayer.register_oot` 现在的写法；③ 换整个模型：`ModelRegistry.register_model` 现在的写法。每个选择点都应当能从 ① 进入。
 
 它解决的具体问题：
 
@@ -791,6 +827,26 @@ WoosukKwon 反对保留 IR 优先级参数的理由是：新模型里小算子�
    <details markdown="1"><summary>答案</summary>
    只有 GDN 的 decode kernel 要。它每步在 packed decode、`fused_sigmoid_gating_delta_rule_update`、带草稿 token 的 CUDA kernel 之间选，几个 kernel 读写同一份状态槽位，是在候选之间选；混合 batch 不整图回放，选择每步真的执行，计数数到的是执行次数。LoRA 的编号表换的是数据，kernel 在一个平台上只有一种，不是选择点；要记的只有启动时选了哪个 wrapper，那条 info 日志已经有了。
    </details>
+
+## 十二、附录：十一套选择机制的写法
+
+每一格的出处是[三张选择机制表](/multiple-implementations-selection-and-fallback.html#5-各套机制一览)、[「候选登记在哪，部署者能改什么」](/multiple-implementations-selection-and-fallback.html#3-候选登记在哪部署者能改什么)、[「哪四条」](/multiple-implementations-selection-and-fallback.html#1-哪四条)和[「各套机制做到了几条」](/multiple-implementations-selection-and-fallback.html#2-各套机制做到了几条)四张表，以及《算子开发》讲这一类算子的那一篇（[《LoRA》的「v0.35.0 里的选择点」](/lora-operators.html#2-v0350-里的选择点)、[《线性注意力与 SSM》的「两层选择」](/linear-attention-and-ssm-operators.html#1-两层选择层类定后端层里再选-kernel)、[《通信算子》的「打开，以及接一种新的融合 kernel」](/communication-operators-all-reduce-and-overlap.html#5-打开以及接一种新的融合-kernel)、[《采样算子》的「每步怎样选中它」](/sampling-operators.html#4-每步怎样选中它)等）。
+
+| 机制 | 候选怎样登记 | 能力声明的形式 | 部署者的覆盖入口 | 选中了谁，在哪一级日志 |
+|---|---|---|---|---|
+| `CustomOp` | 层类上的 `forward_*` 方法 | 没有：看类里有没有这个平台的方法 | `CompilationConfig` 的 `custom_ops` | debug |
+| vLLM IR（已弃用） | `register_impl` 登记在算子名下 | `supported` 是一个布尔值<br/>`supports_args` 是返回布尔值的函数<br/>都不带理由 | `--ir-op-priority`，可写完整顺序 | info：最终的优先级表 |
+| 低比特线性层 | 源码里的九张列表 | `is_supported` 与 `can_implement`，各返回（能否，理由） | `--linear-backend` 过滤<br/>环境变量 `VLLM_DISABLED_KERNELS` 删候选 | debug，每种 kernel 一行，不带层名 |
+| LoRA | 没有表：平台类的 `get_punica_wrapper()` 返回一个 wrapper 的全限定名 | 没有：一个平台一种实现 | 只在 XPU 上有：环境变量 `XPU_USE_TRITON_KERNEL=1` 或 `VLLM_BATCH_INVARIANT=1` 改用 GPU 的 wrapper | info：`Using PunicaWrapperGPU.`；分块配置的来源是 info 或 warning |
+| attention 后端 | `AttentionBackendEnum` 的成员 | `validate_configuration`，返回理由的列表，空表示合格 | `--attention-backend`，只能指定一个 | debug |
+| 线性注意力与 SSM | 后端：`MambaAttentionBackendEnum`，与层类的 `mamba_type` 一对一<br/>kernel：写在层的构造函数里 | 后端：没有，只在开了 `VLLM_BATCH_INVARIANT` 时查一次<br/>GDN prefill：`_resolve_gdn_prefill_backend` 只返回选中的名字<br/>带草稿 token 的 GDN decode：`_fused_gdn_decode_unsupported_reason` 返回一条理由或 `None`<br/>Mamba2：`MambaConfig.validate_prefill_backend` 不满足就抛 `ValueError` | 后端：没有入口<br/>`--gdn-prefill-backend`，存进 `VllmConfig.additional_config`<br/>`--mamba-backend`、`--mamba-prefill-backend`，在 `MambaConfig` 里<br/>decode 侧只有环境变量 `VLLM_GDN_DECODE_KERNEL`、`VLLM_ENABLE_FLA_PACKED_RECURRENT_DECODE` | info：GDN prefill、Mamba2 单步各一行；某一步走了哪个 decode kernel 不记录 |
+| MoE 层 | `fused_moe/oracle/` 下九个文件里的枚举与排表函数（[oracle](# "tip: vLLM 的 MoE 层里按量化格式分的选择函数：排出候选顺序，逐个问专家类能不能做，返回第一个答应的。")） | `is_supported_config`，返回（能否，理由） | `--moe-backend`，只能指定一个<br/>环境变量 `VLLM_TUNED_CONFIG_FOLDER` 换调优文件 | debug；info 级只有通信段的类名 |
+| all-reduce | `CudaCommunicator.__init__` 里逐个构造 | 属性 `disabled`<br/>方法 `should_*`，返回布尔值 | 一组环境变量<br/>`disable_custom_all_reduce` | info：可用的候选列表；某一次走了谁不记录 |
+| 通信与 GEMM 的重叠 | 没有表：模型的前向里在融合 kernel 与「GEMM + `sp_reduce_scatter`」之间二选一 | `maybe_init_gemm_rs_ar`、`can_run`、`should_run` 都返回布尔值；启动时不能用的理由只在 warning 里 | 环境变量 `VLLM_ENABLE_GEMM_RS`（默认关）、`VLLM_KIMI_K3_GEMM_AR`，只能整体开关 | info：`GEMM-RS is enabled.`；某一次融没融不记录 |
+| 采样 | 没有表：model runner 里 `Sampler` 与 `RejectionSampler` 二选一，`Sampler.sample` 里再分两条路 | 调用方统一判断：`GPUModelRunner.sample` 看有没有草稿 token，`fused_sampler_eligible` 看四个排除条件 | 环境变量 `VLLM_USE_FLASHINFER_SAMPLER`<br/>走不走拒绝采样不能覆盖，`rejection_sample_method` 只选验证方法 | info 或 warning：启动探测；某一步走了哪条不记录 |
+| 融合 pass | `PassConfig` 的开关决定加入哪些 pass | 模式能否匹配<br/>`is_applicable_for_range` | `--compilation-config` 里的 `pass_config` | debug：每个 pass 匹配了多少处 |
+
+Table: 十一套选择机制在四件事上的写法（vLLM v0.35.0）
 
 [^q0]: 分两类。必然的差异是做决定的时间点：绑持久布局的（低比特线性层的 kernel、attention 后端、MoE 的专家实现）最晚在构造或加载时定且只定一次，线性注意力与 SSM 的后端随层类型定，绑本步属性的（all-reduce、通信与 GEMM 的重叠、采样、MoE 的分块参数、LoRA 的编号表、SSM 的 decode kernel）最早到调用时才能定，绑图的形状的融合 pass 在编译时定，什么都不绑的（`CustomOp`、vLLM IR、LoRA 的 wrapper）任选；由时间点带出的四项差异也有理由：有没有兜底、能力检查拆不拆开、没选中的候选要不要常驻、用日志还是计数观测。偶然的差异是同一件事的不同写法：候选怎样登记，能力声明的五种形式（SSM 一套里还混着三种），覆盖入口分布在五个配置类、`additional_config` 和环境变量里，三项最重要的选择结果都在 debug 级而一个平台只有一种实现的 LoRA 在 info 级，线性层成功时丢弃拒绝理由而 attention 保留，GDN 指定的 kernel 不满足时告警退回而 Mamba2 报错。详见[第二章](#二现状里的差异必然的与偶然的)。
 

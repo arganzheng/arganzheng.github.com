@@ -1247,7 +1247,7 @@ Table: 批不变模式下 RMSNorm 的三条路径（vLLM v0.35.0，PyTorch v2.14
 - custom all-reduce 内部有两个 kernel，小消息用一阶段的，大一些用两阶段的。以前两阶段的从本卡开始轮着加，顺序和一阶段不同；2026-11-04 的 [#57042](https://github.com/vllm-project/vllm/pull/57042) 把它也改成按 GPU 编号的先后，换 kernel 才不影响结果；
 - 剩下一个缺口：消息的字节数不是 16 的倍数时 custom all-reduce 接不了，会落到 NCCL。文档写明这种情形还不支持，例如 bf16 下隐藏维度不是 8 的倍数。常见模型都满足。
 
-### 6. 对 attention backend 的要求### 5. 对 attention backend 的要求
+### 6. 对 attention backend 的要求
 
 attention 后端各自声明支不支持批不变：`AttentionBackend.supports_batch_invariance()` 默认返回 `False`，选择器在 `VLLM_BATCH_INVARIANT=1` 时把不支持的后端标为不可用（理由 `batch invariance not supported`）。
 
