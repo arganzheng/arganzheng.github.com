@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 334" width="760" height="334" role="img" aria-labelledby="t d">
+<title id="t">同样的 token 数，专家数不同，合适的块大小也不同</title>
+<desc id="d">Qwen3-Next 平均每个专家 20 行，取 32；Mixtral 平均 256 行，取 128。</desc>
+<defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
+<marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
+.title{font-size:15px;font-weight:700}.sub{font-size:12px;font-weight:700}.note{font-size:11px;fill:#40566f}.c{fill:#8a97a5}.cellt{font-size:11px}
+.mono{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.mono12{font-family:"DejaVu Sans Mono",monospace;font-size:12px}.monob{font-family:"DejaVu Sans Mono",monospace;font-size:13px;font-weight:700}
+.arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
+.g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}.num{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.tick{font-size:10.5px;fill:#5b6b7b}.zero{font-family:"DejaVu Sans Mono",monospace;font-size:11px;fill:#a0abb5}.chip{font-size:12px;font-weight:700}.sm{font-size:10.5px}</style></defs>
+<rect width="760" height="334" fill="#fff" />
+<text class="title" x="12" y="22">同样 1,024 个 token，一个专家平均分到几行差得很远</text>
+<text class="sub" x="12" y="52">Qwen3-Next：512 个专家，每个 token 选 10 个</text>
+<text class="note" x="12" y="70">1,024 × 10 ÷ 512 = 20 行</text>
+<text class="cellt" x="94" y="102" text-anchor="end">块 32 行</text>
+<rect x="104.0" y="84" width="35.8" height="26" fill="#fafafa" stroke="#90a4ae" stroke-width="1.2" data-no-center=""/>
+<rect x="104.0" y="84" width="22.4" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" data-no-center=""/>
+<text class="cellt g" x="258" y="102">20 / 32，调优文件选了它</text>
+<text class="cellt" x="94" y="138" text-anchor="end">块 128 行</text>
+<rect x="104.0" y="120" width="143.4" height="26" fill="#fafafa" stroke="#90a4ae" stroke-width="1.2" data-no-center=""/>
+<rect x="104.0" y="120" width="22.4" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" data-no-center=""/>
+<text class="cellt" x="258.36" y="138">20 / 128，大半是空的</text>
+<text class="sub" x="12" y="190">Mixtral-8x7B：8 个专家，每个 token 选 2 个</text>
+<text class="note" x="12" y="208">1,024 × 2 ÷ 8 = 256 行</text>
+<text class="cellt" x="94" y="240" text-anchor="end">块 128 行</text>
+<rect x="104.0" y="222" width="143.4" height="26" fill="#fafafa" stroke="#90a4ae" stroke-width="1.2" data-no-center=""/>
+<rect x="104.0" y="222" width="143.4" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" data-no-center=""/>
+<rect x="250.4" y="222" width="143.4" height="26" fill="#fafafa" stroke="#90a4ae" stroke-width="1.2" data-no-center=""/>
+<rect x="250.4" y="222" width="143.4" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" data-no-center=""/>
+<text class="cellt g" x="428" y="240">2 块全满，权重读 2 遍，调优文件选了它</text>
+<text class="cellt" x="94" y="276" text-anchor="end">块 32 行</text>
+<rect x="104.0" y="258" width="35.8" height="26" fill="#fafafa" stroke="#90a4ae" stroke-width="1.2" data-no-center=""/>
+<rect x="104.0" y="258" width="35.8" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" data-no-center=""/>
+<rect x="142.8" y="258" width="35.8" height="26" fill="#fafafa" stroke="#90a4ae" stroke-width="1.2" data-no-center=""/>
+<rect x="142.8" y="258" width="35.8" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" data-no-center=""/>
+<rect x="181.7" y="258" width="35.8" height="26" fill="#fafafa" stroke="#90a4ae" stroke-width="1.2" data-no-center=""/>
+<rect x="181.7" y="258" width="35.8" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" data-no-center=""/>
+<rect x="220.5" y="258" width="35.8" height="26" fill="#fafafa" stroke="#90a4ae" stroke-width="1.2" data-no-center=""/>
+<rect x="220.5" y="258" width="35.8" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" data-no-center=""/>
+<rect x="259.4" y="258" width="35.8" height="26" fill="#fafafa" stroke="#90a4ae" stroke-width="1.2" data-no-center=""/>
+<rect x="259.4" y="258" width="35.8" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" data-no-center=""/>
+<rect x="298.2" y="258" width="35.8" height="26" fill="#fafafa" stroke="#90a4ae" stroke-width="1.2" data-no-center=""/>
+<rect x="298.2" y="258" width="35.8" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" data-no-center=""/>
+<rect x="337.0" y="258" width="35.8" height="26" fill="#fafafa" stroke="#90a4ae" stroke-width="1.2" data-no-center=""/>
+<rect x="337.0" y="258" width="35.8" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" data-no-center=""/>
+<rect x="375.9" y="258" width="35.8" height="26" fill="#fafafa" stroke="#90a4ae" stroke-width="1.2" data-no-center=""/>
+<rect x="375.9" y="258" width="35.8" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" data-no-center=""/>
+<text class="cellt" x="428" y="276">8 块也全满，但权重要读 8 遍</text>
+<text class="note" x="12" y="318">所以调优文件要按专家数分开存。这里都是 FP8、两张 H100 张量并行，两个模型各有自己的一份文件</text>
+</svg>

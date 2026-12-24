@@ -1,0 +1,61 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 278" width="760" height="278" role="img" aria-labelledby="t d">
+<title id="t">两张 H100、只开张量并行：问第一个候选就选中了</title>
+<desc id="d">候选队首是 TritonExperts，平台、门控、量化、并行、激活格式、专家数六项都通过，后面的候选没有被问到。</desc>
+<defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
+<marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
+.title{font-size:15px;font-weight:700}.sub{font-size:12px;font-weight:700}.note{font-size:11px;fill:#40566f}.c{fill:#8a97a5}.cellt{font-size:11px}
+.mono{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.mono12{font-family:"DejaVu Sans Mono",monospace;font-size:12px}.monob{font-family:"DejaVu Sans Mono",monospace;font-size:13px;font-weight:700}
+.arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
+.g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}.num{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.tick{font-size:10.5px;fill:#5b6b7b}.zero{font-family:"DejaVu Sans Mono",monospace;font-size:11px;fill:#a0abb5}.chip{font-size:12px;font-weight:700}.sm{font-size:10.5px}</style></defs>
+<rect width="760" height="278" fill="#fff" />
+<text class="title" x="12" y="22">候选排成一队，从前往后问，第一个全都答应的就用它</text>
+<rect x="12" y="40" width="118" height="30" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="71.0" y="58.96" text-anchor="middle">TritonExperts</text>
+<rect x="142" y="40" width="90" height="30" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="cellt" x="187.0" y="58.96" text-anchor="middle">AITER</text>
+<rect x="244" y="40" width="90" height="30" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="cellt" x="289.0" y="58.96" text-anchor="middle">TRT-LLM</text>
+<rect x="346" y="40" width="90" height="30" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="cellt" x="391.0" y="58.96" text-anchor="middle">FlashInfer</text>
+<rect x="448" y="40" width="90" height="30" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="cellt" x="493.0" y="58.96" text-anchor="middle">DeepGEMM</text>
+<rect x="550" y="40" width="90" height="30" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="cellt" x="595.0" y="58.96" text-anchor="middle">Humming</text>
+<rect x="652" y="40" width="90" height="30" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="cellt" x="697.0" y="58.96" text-anchor="middle">Marlin</text>
+<text class="note" x="142" y="88">后面这些没有问到</text>
+<text class="note" x="12" y="88">先问它</text>
+<rect x="12" y="118" width="240" height="52" fill="#fafbfc" stroke="#607d8b" stroke-width="1.2" rx="6" data-no-center=""/>
+<text class="cellt" x="24" y="139">能在这张卡上跑吗</text>
+<text class="sub" x="24" y="158">H100，CUDA</text>
+<rect x="198" y="130" width="42" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="cellt" x="219.0" y="147.96" text-anchor="middle">能</text>
+<rect x="260" y="118" width="240" height="52" fill="#fafbfc" stroke="#607d8b" stroke-width="1.2" rx="6" data-no-center=""/>
+<text class="cellt" x="272" y="139">会算这种 FFN 吗</text>
+<text class="sub" x="272" y="158">带门控，SiLU</text>
+<rect x="446" y="130" width="42" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="cellt" x="467.0" y="147.96" text-anchor="middle">能</text>
+<rect x="508" y="118" width="240" height="52" fill="#fafbfc" stroke="#607d8b" stroke-width="1.2" rx="6" data-no-center=""/>
+<text class="cellt" x="520" y="139">认得这种量化吗</text>
+<text class="sub" x="520" y="158">FP8，128 × 128 一块</text>
+<rect x="694" y="130" width="42" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="cellt" x="715.0" y="147.96" text-anchor="middle">能</text>
+<rect x="12" y="180" width="240" height="52" fill="#fafbfc" stroke="#607d8b" stroke-width="1.2" rx="6" data-no-center=""/>
+<text class="cellt" x="24" y="201">支持这种并行吗</text>
+<text class="sub" x="24" y="220">只开张量并行</text>
+<rect x="198" y="192" width="42" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="cellt" x="219.0" y="209.96" text-anchor="middle">能</text>
+<rect x="260" y="180" width="240" height="52" fill="#fafbfc" stroke="#607d8b" stroke-width="1.2" rx="6" data-no-center=""/>
+<text class="cellt" x="272" y="201">吃得下这种摆法吗</text>
+<text class="sub" x="272" y="220">Standard</text>
+<rect x="446" y="192" width="42" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="cellt" x="467.0" y="209.96" text-anchor="middle">能</text>
+<rect x="508" y="180" width="240" height="52" fill="#fafbfc" stroke="#607d8b" stroke-width="1.2" rx="6" data-no-center=""/>
+<text class="cellt" x="520" y="201">专家数超没超限</text>
+<text class="sub" x="520" y="220">512，上限不到 1,024</text>
+<rect x="694" y="192" width="42" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="cellt" x="715.0" y="209.96" text-anchor="middle">没有</text>
+<text class="cellt g" x="12" y="262">全部通过，选中 TritonExperts</text>
+<text class="note" x="200" y="262">排在队首是因为：H100 上的 FP8 分块、专家没有分到多张卡时，源码把 Triton 提到最前面</text>
+</svg>

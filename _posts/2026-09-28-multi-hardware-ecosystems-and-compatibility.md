@@ -719,7 +719,7 @@ flowchart TB
 > [!WARNING] 这条接入路径在 v0.35.0 已弃用
 > 本节和第 7、8 节里 RMSNorm 的接法（注册 IR provider、覆盖 `get_default_ir_op_priority`、用 `ir_op_priority` 排查）是 v0.28.0 的做法。上游在 [PR #63371](https://github.com/vllm-project/vllm/pull/63371) 把 vLLM IR 标为弃用，v0.35.0 的 `docs/design/vllm_ir.md` 写明不要再往里加新算子，`--ir-op-priority` 设了就打弃用警告。
 >
-> v0.35.0 里新卡的 RMSNorm 用第四章第 3 节表里 `CustomOp` 那一行的口子：覆盖 `forward_oot`，或用 `register_oot` 把整个层换掉，机制见[《无状态小算子——RMSNorm、激活与 RoPE》的「为什么要有 CustomOp」一节](/stateless-operators-rmsnorm-activation-and-rope.html#1-为什么要有-customop)。其他几类算子的树外登记：[低比特线性层](/low-bit-linear-layer-operators.html#3-登记树内与树外)、[attention 后端](/attention-backends-and-kv-cache-operators.html#5-登记attentionbackendenum-与-register_backend)、[MoE 的专家实现](/moe-layer-operators-selection-and-integration.html#4-树外插件)、[all-reduce](/communication-operators-all-reduce-and-overlap.html#2-树外换掉整个-communicator)。
+> v0.35.0 里新卡的 RMSNorm 用第四章第 3 节表里 `CustomOp` 那一行的口子：覆盖 `forward_oot`，或用 `register_oot` 把整个层换掉，机制见[《无状态小算子——RMSNorm、激活与 RoPE》的「为什么要有 CustomOp」一节](/stateless-operators-rmsnorm-activation-and-rope.html#1-为什么要有-customop)。其他几类算子的树外登记：[低比特线性层](/low-bit-linear-layer-operators.html#3-登记树内与树外)、[attention 后端](/attention-backends-and-kv-cache-operators.html#5-登记attentionbackendenum-与-register_backend)、[MoE 的专家实现](/moe-layer-operators-selection-and-integration.html#5-不改-vllm-仓库三个插件入口)、[all-reduce](/communication-operators-all-reduce-and-overlap.html#2-树外换掉整个-communicator)。
 
 v0.28.0 的做法是在 `import_ir_kernels` 导入的模块里，用 `register_impl` 把新卡的 kernel 注册成 `rms_norm` 的 provider：
 

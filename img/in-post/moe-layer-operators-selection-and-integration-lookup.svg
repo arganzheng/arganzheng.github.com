@@ -1,0 +1,135 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 322" width="760" height="322" role="img" aria-labelledby="t d">
+<title id="t">按 token 数查分块参数：300 个 token 取最近的键 256</title>
+<desc id="d">调优文件的键 256 对应块 16 行；没有文件时默认取 64 行，每个专家平均不到 6 行，计算量是 4 倍。</desc>
+<defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
+<marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
+.title{font-size:15px;font-weight:700}.sub{font-size:12px;font-weight:700}.note{font-size:11px;fill:#40566f}.c{fill:#8a97a5}.cellt{font-size:11px}
+.mono{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.mono12{font-family:"DejaVu Sans Mono",monospace;font-size:12px}.monob{font-family:"DejaVu Sans Mono",monospace;font-size:13px;font-weight:700}
+.arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
+.g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}.num{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.tick{font-size:10.5px;fill:#5b6b7b}.zero{font-family:"DejaVu Sans Mono",monospace;font-size:11px;fill:#a0abb5}.chip{font-size:12px;font-weight:700}.sm{font-size:10.5px}</style></defs>
+<rect width="760" height="322" fill="#fff" />
+<text class="title" x="12" y="22">这一步有 300 个 token，块取几行？</text>
+<text class="cellt" x="58" y="69" text-anchor="end">文件的键</text>
+<text class="cellt" x="58" y="97" text-anchor="end">块（行）</text>
+<text class="cellt" x="58" y="175" text-anchor="end">默认值</text>
+<rect x="66" y="52" width="38" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="num" x="85.0" y="68.96" text-anchor="middle">1</text>
+<rect x="66" y="80" width="38" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="85.0" y="96.96" text-anchor="middle">16</text>
+<rect x="66" y="158" width="38" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="85.0" y="174.96" text-anchor="middle">16</text>
+<rect x="104" y="52" width="38" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="num" x="123.0" y="68.96" text-anchor="middle">2</text>
+<rect x="104" y="80" width="38" height="26" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="num" x="123.0" y="96.96" text-anchor="middle">8</text>
+<rect x="104" y="158" width="38" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="123.0" y="174.96" text-anchor="middle">16</text>
+<rect x="142" y="52" width="38" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="num" x="161.0" y="68.96" text-anchor="middle">4</text>
+<rect x="142" y="80" width="38" height="26" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="num" x="161.0" y="96.96" text-anchor="middle">8</text>
+<rect x="142" y="158" width="38" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="161.0" y="174.96" text-anchor="middle">16</text>
+<rect x="180" y="52" width="38" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="num" x="199.0" y="68.96" text-anchor="middle">8</text>
+<rect x="180" y="80" width="38" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="199.0" y="96.96" text-anchor="middle">16</text>
+<rect x="180" y="158" width="38" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="199.0" y="174.96" text-anchor="middle">16</text>
+<rect x="218" y="52" width="38" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="num" x="237.0" y="68.96" text-anchor="middle">16</text>
+<rect x="218" y="80" width="38" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="237.0" y="96.96" text-anchor="middle">16</text>
+<rect x="218" y="158" width="38" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="237.0" y="174.96" text-anchor="middle">16</text>
+<rect x="256" y="52" width="38" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="num" x="275.0" y="68.96" text-anchor="middle">24</text>
+<rect x="256" y="80" width="38" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="275.0" y="96.96" text-anchor="middle">16</text>
+<rect x="256" y="158" width="38" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="275.0" y="174.96" text-anchor="middle">16</text>
+<rect x="294" y="52" width="38" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="num" x="313.0" y="68.96" text-anchor="middle">32</text>
+<rect x="294" y="80" width="38" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="313.0" y="96.96" text-anchor="middle">16</text>
+<rect x="294" y="158" width="38" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="313.0" y="174.96" text-anchor="middle">16</text>
+<rect x="332" y="52" width="38" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="num" x="351.0" y="68.96" text-anchor="middle">48</text>
+<rect x="332" y="80" width="38" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="351.0" y="96.96" text-anchor="middle">16</text>
+<rect x="332" y="158" width="38" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="351.0" y="174.96" text-anchor="middle">16</text>
+<rect x="370" y="52" width="38" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="num" x="389.0" y="68.96" text-anchor="middle">64</text>
+<rect x="370" y="80" width="38" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="389.0" y="96.96" text-anchor="middle">16</text>
+<rect x="370" y="158" width="38" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="389.0" y="174.96" text-anchor="middle">16</text>
+<rect x="408" y="52" width="38" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="num" x="427.0" y="68.96" text-anchor="middle">96</text>
+<rect x="408" y="80" width="38" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="427.0" y="96.96" text-anchor="middle">16</text>
+<rect x="408" y="158" width="38" height="26" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="427.0" y="174.96" text-anchor="middle">64</text>
+<rect x="446" y="52" width="38" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="num" x="465.0" y="68.96" text-anchor="middle">128</text>
+<rect x="446" y="80" width="38" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="465.0" y="96.96" text-anchor="middle">16</text>
+<rect x="446" y="158" width="38" height="26" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="465.0" y="174.96" text-anchor="middle">64</text>
+<rect x="484" y="52" width="38" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="num" x="503.0" y="68.96" text-anchor="middle">256</text>
+<rect x="484" y="80" width="38" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="503.0" y="96.96" text-anchor="middle">16</text>
+<rect x="484" y="158" width="38" height="26" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="503.0" y="174.96" text-anchor="middle">64</text>
+<rect x="522" y="52" width="38" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="num" x="541.0" y="68.96" text-anchor="middle">512</text>
+<rect x="522" y="80" width="38" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="541.0" y="96.96" text-anchor="middle">16</text>
+<rect x="522" y="158" width="38" height="26" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="541.0" y="174.96" text-anchor="middle">64</text>
+<rect x="560" y="52" width="38" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="num" x="579.0" y="68.96" text-anchor="middle">1024</text>
+<rect x="560" y="80" width="38" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="579.0" y="96.96" text-anchor="middle">32</text>
+<rect x="560" y="158" width="38" height="26" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="579.0" y="174.96" text-anchor="middle">64</text>
+<rect x="598" y="52" width="38" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="num" x="617.0" y="68.96" text-anchor="middle">1536</text>
+<rect x="598" y="80" width="38" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="617.0" y="96.96" text-anchor="middle">32</text>
+<rect x="598" y="158" width="38" height="26" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="617.0" y="174.96" text-anchor="middle">64</text>
+<rect x="636" y="52" width="38" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="num" x="655.0" y="68.96" text-anchor="middle">2048</text>
+<rect x="636" y="80" width="38" height="26" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="655.0" y="96.96" text-anchor="middle">64</text>
+<rect x="636" y="158" width="38" height="26" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="655.0" y="174.96" text-anchor="middle">64</text>
+<rect x="674" y="52" width="38" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="num" x="693.0" y="68.96" text-anchor="middle">3072</text>
+<rect x="674" y="80" width="38" height="26" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="693.0" y="96.96" text-anchor="middle">64</text>
+<rect x="674" y="158" width="38" height="26" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="693.0" y="174.96" text-anchor="middle">64</text>
+<rect x="712" y="52" width="38" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="num" x="731.0" y="68.96" text-anchor="middle">4096</text>
+<rect x="712" y="80" width="38" height="26" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="731.0" y="96.96" text-anchor="middle">64</text>
+<rect x="712" y="158" width="38" height="26" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="731.0" y="174.96" text-anchor="middle">64</text>
+<rect x="485" y="51" width="36" height="56" fill="none" stroke="#c62828" stroke-width="1.2" data-no-center="" style="stroke-width:2.4"/>
+<text class="cellt" x="503.0" y="126" text-anchor="middle">300 离 256 差 44，离 512 差 212，取 256</text>
+<text class="note" x="66" y="206">没有这份文件时只看 token 数：不超过 64 个取 16，再多就取 64</text>
+<text class="cellt" x="12" y="244">300 个 token 是 3,000 行，分给 512 个专家，平均不到 6 行</text>
+<rect x="12" y="258" width="64" height="24" fill="#fafafa" stroke="#90a4ae" stroke-width="1.2" data-no-center=""/>
+<rect x="12" y="258" width="24" height="24" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" data-no-center=""/>
+<text class="cellt" x="86" y="275">块 16：空 10 行</text>
+<rect x="270" y="258" width="256" height="24" fill="#fafafa" stroke="#90a4ae" stroke-width="1.2" data-no-center=""/>
+<rect x="270" y="258" width="24" height="24" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" data-no-center=""/>
+<text class="cellt" x="536" y="275">块 64：空 58 行，计算量是 4 倍</text>
+<text class="note" x="12" y="306">没有调优文件照样能跑，只是慢，启动日志里会有一条 Using default MoE config 的警告</text>
+</svg>

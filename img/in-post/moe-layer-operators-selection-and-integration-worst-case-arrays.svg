@@ -1,0 +1,51 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 208" width="760" height="208" role="img" aria-labelledby="t d">
+<title id="t">索引数组留 5 块，这一步用到 4 块</title>
+<desc id="d">num_padded 是 64，第 4 块起始行 64 不小于它，直接返回。</desc>
+<defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
+<marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
+.title{font-size:15px;font-weight:700}.sub{font-size:12px;font-weight:700}.note{font-size:11px;fill:#40566f}.c{fill:#8a97a5}.cellt{font-size:11px}
+.mono{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.mono12{font-family:"DejaVu Sans Mono",monospace;font-size:12px}.monob{font-family:"DejaVu Sans Mono",monospace;font-size:13px;font-weight:700}
+.arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
+.g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}.num{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.tick{font-size:10.5px;fill:#5b6b7b}.zero{font-family:"DejaVu Sans Mono",monospace;font-size:11px;fill:#a0abb5}.chip{font-size:12px;font-weight:700}.sm{font-size:10.5px}</style></defs>
+<rect width="760" height="208" fill="#fff" />
+<text class="title" x="12" y="22">数组按最坏情况留够，真正用到多长写在一个数里</text>
+<text class="cellt" x="98" y="69" text-anchor="end">行块</text>
+<text class="mono" x="98" y="97" text-anchor="end">expert_ids</text>
+<rect x="106" y="52" width="100" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="sm" x="156.0" y="68.96" text-anchor="middle">第 0 块，16 行</text>
+<rect x="106" y="80" width="100" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="156.0" y="96.96" text-anchor="middle">0</text>
+<rect x="210" y="52" width="100" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="sm" x="260.0" y="68.96" text-anchor="middle">第 1 块，16 行</text>
+<rect x="210" y="80" width="100" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="260.0" y="96.96" text-anchor="middle">1</text>
+<rect x="314" y="52" width="100" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="sm" x="364.0" y="68.96" text-anchor="middle">第 2 块，16 行</text>
+<rect x="314" y="80" width="100" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="364.0" y="96.96" text-anchor="middle">2</text>
+<rect x="418" y="52" width="100" height="26" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="sm" x="468.0" y="68.96" text-anchor="middle">第 3 块，16 行</text>
+<rect x="418" y="80" width="100" height="26" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="468.0" y="96.96" text-anchor="middle">3</text>
+<rect x="522" y="52" width="100" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="sm" x="572.0" y="68.96" text-anchor="middle">第 4 块，16 行</text>
+<rect x="522" y="80" width="100" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="num" x="572.0" y="96.96" text-anchor="middle">−1</text>
+<text class="mono" x="98" y="133" text-anchor="end">program</text>
+<rect x="106" y="116" width="100" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="cellt" x="156.0" y="132.96" text-anchor="middle">算</text>
+<rect x="210" y="116" width="100" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="cellt" x="260.0" y="132.96" text-anchor="middle">算</text>
+<rect x="314" y="116" width="100" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="cellt" x="364.0" y="132.96" text-anchor="middle">算</text>
+<rect x="418" y="116" width="100" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="cellt" x="468.0" y="132.96" text-anchor="middle">算</text>
+<rect x="522" y="116" width="100" height="26" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="cellt" x="572.0" y="132.96" text-anchor="middle">直接返回</text>
+<text class="mono" x="640" y="69">num_padded</text>
+<rect x="640" y="80" width="80" height="26" fill="#fce4ec" stroke="#ad1457" stroke-width="1.2" />
+<text class="num" x="680.0" y="96.96" text-anchor="middle">64</text>
+<text class="cellt" x="12" y="172">14 行、4 个专家、块 16 行：最坏要 14 + 4 × 15 = 74 行，留 5 块。这一步实际用了 4 块 = 64 行</text>
+<text class="note" x="12" y="192">第 4 块从第 64 行开始，不小于 64，program 读到就返回。这样每步启动的 program 数一样，能录进 CUDA Graph</text>
+</svg>

@@ -1,0 +1,146 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 400" width="760" height="400" role="img" aria-labelledby="t d">
+<title id="t">换成 DeepEP low-latency 之后，每个候选卡在哪一项</title>
+<desc id="d">FlashInfer、Triton、DeepGEMM、Humming grouped、Marlin 卡在激活格式；AITER 和两个 TRT-LLM 类卡在平台；另两个 Humming 类卡在自己加的检查；第 11 个 BatchedDeepGemmExperts 全过。</desc>
+<defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
+<marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
+.title{font-size:15px;font-weight:700}.sub{font-size:12px;font-weight:700}.note{font-size:11px;fill:#40566f}.c{fill:#8a97a5}.cellt{font-size:11px}
+.mono{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.mono12{font-family:"DejaVu Sans Mono",monospace;font-size:12px}.monob{font-family:"DejaVu Sans Mono",monospace;font-size:13px;font-weight:700}
+.arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
+.g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}.num{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.tick{font-size:10.5px;fill:#5b6b7b}.zero{font-family:"DejaVu Sans Mono",monospace;font-size:11px;fill:#a0abb5}.chip{font-size:12px;font-weight:700}.sm{font-size:10.5px}</style></defs>
+<rect width="760" height="400" fill="#fff" />
+<text class="title" x="12" y="22">同一个模型改用 DeepEP low-latency：前 10 个都被拒，第 11 个才选中</text>
+<text class="sub" x="322.0" y="48" text-anchor="middle">自己加的</text>
+<text class="sub" x="394.0" y="48" text-anchor="middle">哪种卡</text>
+<text class="sub" x="466.0" y="48" text-anchor="middle">量化</text>
+<text class="sub" x="538.0" y="48" text-anchor="middle">并行</text>
+<text class="sub" x="610.0" y="48" text-anchor="middle">摆法</text>
+<text class="tick" x="30" y="73" text-anchor="end">1</text>
+<text class="mono" x="38" y="73">FlashInferExperts</text>
+<rect x="286" y="56" width="72" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="sm" x="322.0" y="71.96" text-anchor="middle">过</text>
+<rect x="358" y="56" width="72" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="sm" x="394.0" y="71.96" text-anchor="middle">过</text>
+<rect x="430" y="56" width="72" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="sm" x="466.0" y="71.96" text-anchor="middle">过</text>
+<rect x="502" y="56" width="72" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="sm" x="538.0" y="71.96" text-anchor="middle">过</text>
+<rect x="574" y="56" width="72" height="24" fill="#ffcdd2" stroke="#c62828" stroke-width="1.2" />
+<text class="sm" x="610.0" y="71.96" text-anchor="middle">不行</text>
+<text class="tick" x="656" y="73">要一行一个 token</text>
+<text class="tick" x="30" y="99" text-anchor="end">2</text>
+<text class="mono" x="38" y="99">AiterExperts</text>
+<rect x="286" y="82" width="72" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="sm" x="322.0" y="97.96" text-anchor="middle">过</text>
+<rect x="358" y="82" width="72" height="24" fill="#ffcdd2" stroke="#c62828" stroke-width="1.2" />
+<text class="sm" x="394.0" y="97.96" text-anchor="middle">不行</text>
+<rect x="430" y="82" width="72" height="24" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<rect x="502" y="82" width="72" height="24" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<rect x="574" y="82" width="72" height="24" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="tick" x="656" y="99">不是这种卡的</text>
+<text class="tick" x="30" y="125" text-anchor="end">3</text>
+<text class="mono" x="38" y="125">TrtLlmFp8ExpertsMonolithic</text>
+<rect x="286" y="108" width="72" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="sm" x="322.0" y="123.96" text-anchor="middle">过</text>
+<rect x="358" y="108" width="72" height="24" fill="#ffcdd2" stroke="#c62828" stroke-width="1.2" />
+<text class="sm" x="394.0" y="123.96" text-anchor="middle">不行</text>
+<rect x="430" y="108" width="72" height="24" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<rect x="502" y="108" width="72" height="24" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<rect x="574" y="108" width="72" height="24" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="tick" x="656" y="125">不是这种卡的</text>
+<text class="tick" x="30" y="151" text-anchor="end">4</text>
+<text class="mono" x="38" y="151">TrtLlmFp8ExpertsModular</text>
+<rect x="286" y="134" width="72" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="sm" x="322.0" y="149.96" text-anchor="middle">过</text>
+<rect x="358" y="134" width="72" height="24" fill="#ffcdd2" stroke="#c62828" stroke-width="1.2" />
+<text class="sm" x="394.0" y="149.96" text-anchor="middle">不行</text>
+<rect x="430" y="134" width="72" height="24" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<rect x="502" y="134" width="72" height="24" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<rect x="574" y="134" width="72" height="24" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="tick" x="656" y="151">不是这种卡的</text>
+<text class="tick" x="30" y="177" text-anchor="end">5</text>
+<text class="mono" x="38" y="177">TritonOrDeepGemmExperts</text>
+<rect x="286" y="160" width="72" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="sm" x="322.0" y="175.96" text-anchor="middle">过</text>
+<rect x="358" y="160" width="72" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="sm" x="394.0" y="175.96" text-anchor="middle">过</text>
+<rect x="430" y="160" width="72" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="sm" x="466.0" y="175.96" text-anchor="middle">过</text>
+<rect x="502" y="160" width="72" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="sm" x="538.0" y="175.96" text-anchor="middle">过</text>
+<rect x="574" y="160" width="72" height="24" fill="#ffcdd2" stroke="#c62828" stroke-width="1.2" />
+<text class="sm" x="610.0" y="175.96" text-anchor="middle">不行</text>
+<text class="tick" x="656" y="177">要一行一个 token</text>
+<text class="tick" x="30" y="203" text-anchor="end">6</text>
+<text class="mono" x="38" y="203">TritonExperts</text>
+<rect x="286" y="186" width="72" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="sm" x="322.0" y="201.96" text-anchor="middle">过</text>
+<rect x="358" y="186" width="72" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="sm" x="394.0" y="201.96" text-anchor="middle">过</text>
+<rect x="430" y="186" width="72" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="sm" x="466.0" y="201.96" text-anchor="middle">过</text>
+<rect x="502" y="186" width="72" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="sm" x="538.0" y="201.96" text-anchor="middle">过</text>
+<rect x="574" y="186" width="72" height="24" fill="#ffcdd2" stroke="#c62828" stroke-width="1.2" />
+<text class="sm" x="610.0" y="201.96" text-anchor="middle">不行</text>
+<text class="tick" x="656" y="203">要一行一个 token</text>
+<text class="tick" x="30" y="229" text-anchor="end">7</text>
+<text class="mono" x="38" y="229">BatchedHummingGroupedExperts</text>
+<rect x="286" y="212" width="72" height="24" fill="#ffcdd2" stroke="#c62828" stroke-width="1.2" />
+<text class="sm" x="322.0" y="227.96" text-anchor="middle">不行</text>
+<rect x="358" y="212" width="72" height="24" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<rect x="430" y="212" width="72" height="24" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<rect x="502" y="212" width="72" height="24" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<rect x="574" y="212" width="72" height="24" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="tick" x="656" y="229">乘法方式不对</text>
+<text class="tick" x="30" y="255" text-anchor="end">8</text>
+<text class="mono" x="38" y="255">HummingGroupedExperts</text>
+<rect x="286" y="238" width="72" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="sm" x="322.0" y="253.96" text-anchor="middle">过</text>
+<rect x="358" y="238" width="72" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="sm" x="394.0" y="253.96" text-anchor="middle">过</text>
+<rect x="430" y="238" width="72" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="sm" x="466.0" y="253.96" text-anchor="middle">过</text>
+<rect x="502" y="238" width="72" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="sm" x="538.0" y="253.96" text-anchor="middle">过</text>
+<rect x="574" y="238" width="72" height="24" fill="#ffcdd2" stroke="#c62828" stroke-width="1.2" />
+<text class="sm" x="610.0" y="253.96" text-anchor="middle">不行</text>
+<text class="tick" x="656" y="255">要一行一个 token</text>
+<text class="tick" x="30" y="281" text-anchor="end">9</text>
+<text class="mono" x="38" y="281">HummingIndexedExperts</text>
+<rect x="286" y="264" width="72" height="24" fill="#ffcdd2" stroke="#c62828" stroke-width="1.2" />
+<text class="sm" x="322.0" y="279.96" text-anchor="middle">不行</text>
+<rect x="358" y="264" width="72" height="24" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<rect x="430" y="264" width="72" height="24" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<rect x="502" y="264" width="72" height="24" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<rect x="574" y="264" width="72" height="24" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="tick" x="656" y="281">乘法方式不对</text>
+<text class="tick" x="30" y="307" text-anchor="end">10</text>
+<text class="mono" x="38" y="307">MarlinExperts</text>
+<rect x="286" y="290" width="72" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="sm" x="322.0" y="305.96" text-anchor="middle">过</text>
+<rect x="358" y="290" width="72" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="sm" x="394.0" y="305.96" text-anchor="middle">过</text>
+<rect x="430" y="290" width="72" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="sm" x="466.0" y="305.96" text-anchor="middle">过</text>
+<rect x="502" y="290" width="72" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="sm" x="538.0" y="305.96" text-anchor="middle">过</text>
+<rect x="574" y="290" width="72" height="24" fill="#ffcdd2" stroke="#c62828" stroke-width="1.2" />
+<text class="sm" x="610.0" y="305.96" text-anchor="middle">不行</text>
+<text class="tick" x="656" y="307">要一行一个 token</text>
+<text class="tick" x="30" y="333" text-anchor="end">11</text>
+<text class="mono" x="38" y="333">BatchedDeepGemmExperts</text>
+<rect x="286" y="316" width="72" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="sm" x="322.0" y="331.96" text-anchor="middle">过</text>
+<rect x="358" y="316" width="72" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="sm" x="394.0" y="331.96" text-anchor="middle">过</text>
+<rect x="430" y="316" width="72" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="sm" x="466.0" y="331.96" text-anchor="middle">过</text>
+<rect x="502" y="316" width="72" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="sm" x="538.0" y="331.96" text-anchor="middle">过</text>
+<rect x="574" y="316" width="72" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="sm" x="610.0" y="331.96" text-anchor="middle">过</text>
+<text class="cellt g" x="656" y="333">选中</text>
+<text class="cellt" x="12" y="364">low-latency 收到的数据是一个专家一格。会算这个格式的实现很多，但大多数只吃「一行一个 token」的摆法</text>
+<text class="note" x="12" y="384">第 7、9 行是 Humming：专家分到多张卡上时它只用 grouped_contiguous 这种乘法，另外两种的类先自己拒绝</text>
+</svg>

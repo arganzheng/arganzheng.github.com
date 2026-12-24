@@ -864,7 +864,7 @@ flowchart TB
 | LoRA | `Using PunicaWrapperGPU.`（或 CPU、XPU 的）：按平台选的 wrapper<br/>`Using tuned LoRA kernel configs from …`，或告警 `Using default LoRA kernel configs` | — | 读层对象：Llama 的 `qkv_proj` 应是 `MergedQKVParallelLinearWithLoRA`，`target_modules` 没覆盖到的层还是基座类<br/>某个 adapter 在哪个槽位：`LoRAModelManager.lora_index_to_id` | [《LoRA：按请求挂不同 adapter 的线性层》「确认用的是哪个实现」](/lora-operators.html#3-确认用的是哪个实现) |
 | attention 后端 | `Using <布局名> KV cache layout.` | `Using <后端名> attention backend out of potential backends: […].`<br/>`Some attention backends are not valid for … Reasons: {…}.` | 打印模型，`Attention` 层那一行里有 `backend=<实现类名>` | [《attention 后端与 KV cache》「确认运行时选中了谁」](/attention-backends-and-kv-cache-operators.html#4-确认运行时选中了谁) |
 | 线性注意力与 SSM | `Using <名字> GDN prefill kernel (requested=<要的>, head_k_dim=<维度>).`<br/>`Using <名字> Mamba SSU backend.`<br/>开投机解码而融合 CUDA kernel 不能用时：`Falling back to the Triton GDN spec decode path: …`<br/>混合模型的页对齐：`Setting attention block size to … tokens …`、`Padding mamba page size by …` | — | 后端由层类型决定，不用查<br/>decode 用哪个 kernel 每步按 batch 的组成走，不记录：对照这一步是纯 decode、混合还是带草稿 token | [《线性注意力与 SSM：带定长递推状态的算子》「确认选中了哪个 kernel」](/linear-attention-and-ssm-operators.html#3-确认选中了哪个-kernel) |
-| MoE 层 | `Using <prepare/finalize 类名>`<br/>`Using configuration from <路径> for MoE layer.`<br/>或告警 `Using default MoE config. Performance might be sub-optimal!` | `Using <后端名> … MoE backend out of potential backends: […].`<br/>`… MoE backend '<后端名>' does not support the deployment configuration since …` | 读每层的 `quant_method.moe_kernel.fused_experts` 和 `prepare_finalize` 的类型 | [《MoE 层（下）：选择、调参与接入》「确认选中了谁」](/moe-layer-operators-selection-and-integration.html#4-确认选中了谁) |
+| MoE 层 | `Using <prepare/finalize 类名>`<br/>`Using configuration from <路径> for MoE layer.`<br/>或告警 `Using default MoE config. Performance might be sub-optimal!` | `Using <后端名> … MoE backend out of potential backends: […].`<br/>`… MoE backend '<后端名>' does not support the deployment configuration since …` | 读每层的 `quant_method.moe_kernel.fused_experts` 和 `prepare_finalize` 的类型 | [《MoE 层（下）：选择、调参与接入》「确认线上用的是它」](/moe-layer-operators-selection-and-integration.html#3-确认线上用的是它) |
 | all-reduce | `Using […] all-reduce backends (in dispatch order) for group '…' out of potential backends: […].`：这个组可用的候选，按判断顺序 | 无 | 没有记录某一次调用走了谁；拿当时的消息大小对照判断链，或看 profiler | [《通信算子——all-reduce 及其与计算的重叠》「确认选中了谁」](/communication-operators-all-reduce-and-overlap.html#3-确认选中了谁) |
 | 通信与 GEMM 的重叠 | `GEMM-RS is enabled.`<br/>或告警 `GEMM-RS is disabled because …`<br/>某些层不能用时告警 `Some projections are incompatible with GEMM-RS/AR; using the unfused path instead.` | — | 某一次调用走没走融合 kernel 不记录：拿 `should_run` 的 128 和模型自己的门槛对当时的 token 数<br/>被捕获成图的 batch 一律不走 `sp_all_gather_matmul` | [《通信算子——all-reduce 及其与计算的重叠》「确认选中了谁」](/communication-operators-all-reduce-and-overlap.html#3-确认选中了谁) |
 | 采样 | `Using FlashInfer for top-p & top-k sampling.`<br/>或告警 `FlashInfer top-p/top-k sampling unavailable: …; falling back.` | 无 | 某一步走没走融合采样，看这一批请求有没有触发排除条件<br/>开投机解码时，这一步走没走 `RejectionSampler`，看这一批有没有草稿 token；验证方法看启动参数 `rejection_sample_method`<br/>结构化输出的 bitmask 和 logits processor 不改变选择，只有要返回处理后的 logprobs 时走分步 | [《采样算子——每步按请求选实现》「确认选中了谁」](/sampling-operators.html#3-确认选中了谁) |
@@ -951,7 +951,7 @@ Table: 进程起不来时的四种报错（vLLM v0.35.0）
 **说明**：
 
 - 装表断言针对的是**已知算子下面的未知 provider**。拼错的如果是算子字段（如 `--ir-op-priority.rms_nrom=...`），会更早在解析配置时失败；
-- 别的算子在启动阶段也有自己的报错，读法相同，先看是哪一步抛的：线性层所有候选都不能用时的 `ValueError` 里列着每个候选被拒的理由（[《低比特线性层》「全都选不到时」](/low-bit-linear-layer-operators.html#5-全都选不到时)），attention 是 `No valid attention backend found for …`（[《attention 后端与 KV cache》「选不到与指定错时的报错」](/attention-backends-and-kv-cache-operators.html#4-选不到与指定错时的报错)），MoE 见[《MoE 层（下）：选择、调参与接入》「选不到时」](/moe-layer-operators-selection-and-integration.html#7-选不到时)；
+- 别的算子在启动阶段也有自己的报错，读法相同，先看是哪一步抛的：线性层所有候选都不能用时的 `ValueError` 里列着每个候选被拒的理由（[《低比特线性层》「全都选不到时」](/low-bit-linear-layer-operators.html#5-全都选不到时)），attention 是 `No valid attention backend found for …`（[《attention 后端与 KV cache》「选不到与指定错时的报错」](/attention-backends-and-kv-cache-operators.html#4-选不到与指定错时的报错)），MoE 见[《MoE 层（下）：选择、调参与接入》「自动选择失败时的报错」](/moe-layer-operators-selection-and-integration.html#8-自动选择失败时的报错)；
 - `.so` 怎样构建、怎样和 PyTorch 的 ABI 对齐，在[《无状态小算子——RMSNorm、激活与 RoPE》](/stateless-operators-rmsnorm-activation-and-rope.html#6-交付sowheel-与-stable-abi)的交付一节。
 
 ### 4. 症状二：选错实现或悄悄回退
@@ -1009,7 +1009,7 @@ Table: 数值对不上时的定位结果与修复位置
 
 Table: 与算子有关的六种变慢
 
-kernel 本身的快慢（线程怎样划分、读写多少显存、要不要融合）是选实现路线和融合办法时的账，在[《算子的实现路线》](/operator-implementation-routes.html)。MoE 的调优配置没找到造成的变慢，看[《MoE 层（下）：选择、调参与接入》「每步的决定」](/moe-layer-operators-selection-and-integration.html#四每步的决定按-token-数查分块参数)一章和第 1 节表里的那条告警。
+kernel 本身的快慢（线程怎样划分、读写多少显存、要不要融合）是选实现路线和融合办法时的账，在[《算子的实现路线》](/operator-implementation-routes.html)。MoE 的调优配置没找到造成的变慢，看[《MoE 层（下）：选择、调参与接入》「每步：按 token 数定分块参数」](/moe-layer-operators-selection-and-integration.html#五每步按-token-数定分块参数)一章和第 1 节表里的那条告警。
 
 ## 九、本文小结
 

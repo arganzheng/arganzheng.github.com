@@ -344,11 +344,11 @@ MoE 层绑的东西有两类，生效的时间不同，所以决定也分两次�
 
 Table: MoE 层的两次决定（vLLM v0.35.0）
 
-[oracle](# "tip: vLLM 的 MoE 层里按量化格式分的选择函数：排出候选顺序，逐个问专家类能不能做，返回第一个答应的。") 的候选顺序、`is_supported_config` 的检查和手动指定见[《MoE 层（下）：选择、调参与接入》的「构造时的决定：选专家实现」](/moe-layer-operators-selection-and-integration.html#二构造时的决定选专家实现)，查表见[「每步的决定：按 token 数查分块参数」](/moe-layer-operators-selection-and-integration.html#四每步的决定按-token-数查分块参数)。
+[oracle](# "tip: vLLM 的 MoE 层里按量化格式分的选择函数：排出候选顺序，逐个问专家类能不能做，返回第一个答应的。") 的候选顺序、`is_supported_config` 的检查和手动指定见[《MoE 层（下）：选择、调参与接入》的「构造时：怎样选出专家实现」](/moe-layer-operators-selection-and-integration.html#三构造时怎样选出专家实现)，查表见[「每步：按 token 数定分块参数」](/moe-layer-operators-selection-and-integration.html#五每步按-token-数定分块参数)。
 
 **说明**：
 
-- 第二次决定能动的范围有边界：不改变权重的摆法，不改变和通信段约定的激活格式。在这个范围里，除了分块参数，还有要不要排序、`TritonOrDeepGemmExperts` 每步在 DeepGEMM 和 Triton 之间二选一（两个实现吃同一份权重），都是每步定的（[「每步定下的其他事」](/moe-layer-operators-selection-and-integration.html#5-每步定下的其他事)）；
+- 第二次决定能动的范围有边界：不改变权重的摆法，不改变和通信段约定的激活格式。在这个范围里，除了分块参数，还有要不要排序、`TritonOrDeepGemmExperts` 每步在 DeepGEMM 和 Triton 之间二选一（两个实现吃同一份权重），都是每步定的（[「其他每步才定的事」](/moe-layer-operators-selection-and-integration.html#5-其他每步才定的事)）；
 - 这些每步的决定写在各专家类的 `apply` 里，不经过 oracle，`--moe-backend` 这类开关也管不到它们。
 
 ### 10. all-reduce：绑本步消息的大小，每次调用走判断链

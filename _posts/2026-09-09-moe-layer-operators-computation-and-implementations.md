@@ -170,7 +170,7 @@ for t in range(M):                  # 每个 token
 1. **逐 token 循环**：外层 M、内层 top_k，每次是一个向量乘一个矩阵。M × top_k 次小矩阵乘各启动一次 kernel，完全没有批处理；
 2. **逐专家循环**：外层 E，每个专家用掩码挑出分给自己的行，做两次矩阵乘，再写回。启动次数随 E 线性增长：每个专家至少要做一次取行、两次矩阵乘、一次激活、一次写回，Qwen3-Next 的 512 个专家都分到 token 时，一层就是 2560 次启动；而且每个专家分到几行要等掩码算完才知道，每次矩阵乘的行数都不同，行数少的专家用不满一次启动。
 
-逐专家循环是参考实现的写法，vLLM 的测试就拿它当比较对象（[《MoE 层（下）：选择、调参与接入》的「测试与验收」](/moe-layer-operators-selection-and-integration.html#六测试与验收)）。
+逐专家循环是参考实现的写法，vLLM 的测试就拿它当比较对象（[《MoE 层（下）：选择、调参与接入》的「测试与验收」](/moe-layer-operators-selection-and-integration.html#八测试与验收)）。
 
 ### 4. fused 的含义
 
@@ -382,7 +382,7 @@ num_tokens_post_padded = 20
 **说明**：
 
 - 补位填的是 M × top_k = 14。kernel 读到的下标只要不小于有效行数就跳过，这和 `moe_align_block_size` 的文档字符串里的例子一致：12 个（token，专家）对、块大小 4 时，补位填 12；
-- 14 行有效数据占了 20 个位置，将近三分之一是空的。块越大，每个块里的矩阵乘越划算，补的空位也越多；token 少的时候空位占比高。这就是块大小要随 token 数调整的原因，vLLM 每步怎样取这个数见[《MoE 层（下）：选择、调参与接入》的「每步的决定：按 token 数查分块参数」](/moe-layer-operators-selection-and-integration.html#四每步的决定按-token-数查分块参数)；
+- 14 行有效数据占了 20 个位置，将近三分之一是空的。块越大，每个块里的矩阵乘越划算，补的空位也越多；token 少的时候空位占比高。这就是块大小要随 token 数调整的原因，vLLM 每步怎样取这个数见[《MoE 层（下）：选择、调参与接入》的「每步：按 token 数定分块参数」](/moe-layer-operators-selection-and-integration.html#五每步按-token-数定分块参数)；
 - 一行也没分到的专家不占块：CUDA 实现里每个专家的行数是 `CEILDIV(expert_count, block_size) * block_size`，0 行向上取整还是 0。
 
 ### 5. 用 Triton 写分组矩阵乘
@@ -606,7 +606,7 @@ return self._finalize(
 
 - [`_prepare`](#mk-prepare)：调 `self.prepare_finalize.prepare(...)`，`topk_ids`、`topk_weights` 被它的返回值覆盖；
 - [`_fused_experts`](#mk-experts)：先调 `moe_problem_size` 取出 (E, M, N, K, top_k)，再调两次 `workspace_shapes` 向 workspace manager 要临时区，然后调 `self.fused_experts.apply(...)`。分发之后本卡一个 token 也没有（M = 0）时直接返回空张量；
-- [`_finalize`](#mk-finalize)：调 `self.prepare_finalize.finalize(output, fused_out, topk_weights, topk_ids, apply_router_weight_on_input, self.fused_experts.finalize_weight_and_reduce_impl())`。最后一个参数是专家段交给 finalize 的那个加权求和对象。prepare/finalize 支持异步时，`_finalize` 走另一个分支：先发起跨卡合并，在等它完成之前算共享专家，见[《MoE 层（下）：选择、调参与接入》的「共享专家与跨卡合并的重叠」](/moe-layer-operators-selection-and-integration.html#6-共享专家与跨卡合并的重叠)。
+- [`_finalize`](#mk-finalize)：调 `self.prepare_finalize.finalize(output, fused_out, topk_weights, topk_ids, apply_router_weight_on_input, self.fused_experts.finalize_weight_and_reduce_impl())`。最后一个参数是专家段交给 finalize 的那个加权求和对象。prepare/finalize 支持异步时，`_finalize` 走另一个分支：先发起跨卡合并，在等它完成之前算共享专家，见[《MoE 层（下）：选择、调参与接入》的「共享专家和跨卡合并怎样重叠」](/moe-layer-operators-selection-and-integration.html#六共享专家和跨卡合并怎样重叠)。
 
 ### 3. 加权求和由谁做
 
@@ -678,7 +678,7 @@ flowchart TB
 **说明**：
 
 - `moe_forward` 是用 `direct_register_custom_op` 注册的自定义算子（注册一个 PyTorch 算子要交什么，见[《无状态小算子——RMSNorm、激活与 RoPE》](/stateless-operators-rmsnorm-activation-and-rope.html)）。它的实现只有一行：按层的名字找到 runner，调 `_forward_impl`。这样做是为了让 `torch.compile` 把整个 MoE 层看成一个不透明的节点；配套的 `_moe_forward_fake` 只按输入形状返回一个空张量，供编译器推导形状；
-- runner 还管几件专家 kernel 之外的事：[共享专家](# "tip: 有些模型（DeepSeek 系列）在路由专家之外还有每个 token 都要过的专家，叫 shared experts。它是一个普通的 FFN，输出和路由专家的输出相加。")、latent MoE 的输入输出变换、张量并行时最后的 all-reduce。共享专家怎样和跨卡合并重叠见[《MoE 层（下）：选择、调参与接入》的「共享专家与跨卡合并的重叠」](/moe-layer-operators-selection-and-integration.html#6-共享专家与跨卡合并的重叠)；另外两件不属于「选哪个专家实现」，本文不展开；
+- runner 还管几件专家 kernel 之外的事：[共享专家](# "tip: 有些模型（DeepSeek 系列）在路由专家之外还有每个 token 都要过的专家，叫 shared experts。它是一个普通的 FFN，输出和路由专家的输出相加。")、latent MoE 的输入输出变换、张量并行时最后的 all-reduce。共享专家怎样和跨卡合并重叠见[《MoE 层（下）：选择、调参与接入》的「共享专家和跨卡合并怎样重叠」](/moe-layer-operators-selection-and-integration.html#六共享专家和跨卡合并怎样重叠)；另外两件不属于「选哪个专家实现」，本文不展开；
 - 跨卡的专家并行怎样和数据并行、张量并行叠加，见[《Multi-GPU：一张卡不够时如何扩展？》的「EP (Expert Parallelism)」一章](/multi-gpu-scaling-strategies.html#五ep-expert-parallelism)。
 
 ## 五、专家分在多张卡上
@@ -812,7 +812,7 @@ SGLang v0.5.19 也把这一层分成两段，目录是 `python/sglang/srt/layers
 
 `experts/triton_moe.py` 的 `TritonExperts` 是覆盖面最广的一个：CUDA、ROCm 和 Intel GPU 上都能用，未量化、INT8、FP8 的几种 scale 粒度都支持，所有并行配置都接受。它的 `apply` 分六步：
 
-1. `try_get_optimal_moe_config(...)`：按本步的 token 数取分块参数（[《MoE 层（下）：选择、调参与接入》的「每步的决定：按 token 数查分块参数」](/moe-layer-operators-selection-and-integration.html#四每步的决定按-token-数查分块参数)）；
+1. `try_get_optimal_moe_config(...)`：按本步的 token 数取分块参数（[《MoE 层（下）：选择、调参与接入》的「每步：按 token 数定分块参数」](/moe-layer-operators-selection-and-integration.html#五每步按-token-数定分块参数)）；
 2. `_prepare_expert_assignment(...)`：调 `moe_align_block_size`，得到第三章第 4 节的 `sorted_token_ids`、`expert_ids`、`num_tokens_post_padded`；
 3. 第一次 `invoke_fused_moe_triton_kernel`：乘 `w1`，结果写进 (M, top_k, 2N) 的中间缓冲；
 4. 激活：`silu(gate) * up`，量化模型在这里顺便把结果量化；
@@ -873,7 +873,7 @@ c_ptrs = c_ptr + stride_cm * c_rows[:, None] + stride_cn * offs_cn[None, :]
 - **平台**：`is_deep_gemm_supported()`，文档字符串写的是只支持 Hopper 和 Blackwell，另外要求 `VLLM_USE_DEEP_GEMM` 没被关掉、装了 `deep_gemm`、找得到 12.9 以上的 nvcc（库要用它做 JIT）；
 - **不带门控的激活**不支持：`_supports_no_act_and_mul()` 返回 `False`。
 
-FP8 的 DeepGEMM 后端实际登记的类不是它，而是 `TritonOrDeepGemmExperts`：一个同时持有 `DeepGemmExperts` 和 `TritonExperts` 的包装，每步按形状挑一个（[《MoE 层（下）：选择、调参与接入》的「每步定下的其他事」](/moe-layer-operators-selection-and-integration.html#5-每步定下的其他事)）。
+FP8 的 DeepGEMM 后端实际登记的类不是它，而是 `TritonOrDeepGemmExperts`：一个同时持有 `DeepGemmExperts` 和 `TritonExperts` 的包装，每步按形状挑一个（[《MoE 层（下）：选择、调参与接入》的「其他每步才定的事」](/moe-layer-operators-selection-and-integration.html#5-其他每步才定的事)）。
 
 ### 4. `CutlassExpertsFp8`：vLLM 自己的 CUTLASS 分组矩阵乘
 
@@ -1210,7 +1210,7 @@ ValueError: BatchedExperts expects batched_experts activations but the selected 
 | `FusedMoEPrepareAndFinalize` | prepare/finalize 两种接口的公共部分 | `activation_format`<br/>`topk_indices_dtype()`<br/>`max_num_tokens_per_rank()`<br/>`num_dispatchers()`<br/>`output_is_reduced()` | 构造 kernel 时：检查格式，给 batched 的专家类取构造参数；`topk_indices_dtype()` 和 `output_is_reduced()` 每步由 runner 读 |
 | `FusedMoEPrepareAndFinalizeModular` | Quantize-Dispatch 与 Combine | `prepare(...)`<br/>`finalize(...)` | 每步各一次，专家计算的前后 |
 | `FusedMoEPrepareAndFinalizeMonolithic` | 同上，Monolithic 接口 | `prepare(a1, router_logits, ...)`<br/>`finalize(fused_expert_output)` | 每步各一次 |
-| `FusedMoEExperts` | 专家段两种接口的公共部分：能力声明 | `activation_format()`<br/>`_supports_current_device()`<br/>`_supports_no_act_and_mul()`<br/>`_supports_quant_scheme(...)`<br/>`_supports_activation(...)`<br/>`_supports_parallel_config(...)` | 构造时，oracle 逐个候选询问（[《MoE 层（下）：选择、调参与接入》的「构造时的决定：选专家实现」](/moe-layer-operators-selection-and-integration.html#二构造时的决定选专家实现)） |
+| `FusedMoEExperts` | 专家段两种接口的公共部分：能力声明 | `activation_format()`<br/>`_supports_current_device()`<br/>`_supports_no_act_and_mul()`<br/>`_supports_quant_scheme(...)`<br/>`_supports_activation(...)`<br/>`_supports_parallel_config(...)` | 构造时，oracle 逐个候选询问（[《MoE 层（下）：选择、调参与接入》的「构造时：怎样选出专家实现」](/moe-layer-operators-selection-and-integration.html#三构造时怎样选出专家实现)） |
 | `FusedMoEExpertsModular` | Permute-Experts-Unpermute | `workspace_shapes(...)`<br/>`finalize_weight_and_reduce_impl()`<br/>`apply(...)` | 每步：先问工作区形状，再调 `apply` |
 | `FusedMoEExpertsMonolithic` | 路由 + 专家计算 | `apply(hidden_states, w1, w2, router_logits, ...)`<br/>`_supports_routing_method(...)`<br/>`_supports_router_logits_dtype(...)` | 每步一次 |
 | `TopKWeightAndReduce` | 加权求和 | `apply(output, fused_expert_output, topk_weights, topk_ids, apply_router_weight_on_input)` | 每步，在 `finalize` 里 |

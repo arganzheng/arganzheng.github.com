@@ -1,0 +1,56 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 272" width="760" height="272" role="img" aria-labelledby="t d">
+<title id="t">一个 MoE 层的几个决定各在什么时候做</title>
+<desc id="d">构造时选中 TritonExperts，加载后权重原样摆放，每步按 token 数 7、300、1024 取块 16、16、32 行。</desc>
+<defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
+<marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
+.title{font-size:15px;font-weight:700}.sub{font-size:12px;font-weight:700}.note{font-size:11px;fill:#40566f}.c{fill:#8a97a5}.cellt{font-size:11px}
+.mono{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.mono12{font-family:"DejaVu Sans Mono",monospace;font-size:12px}.monob{font-family:"DejaVu Sans Mono",monospace;font-size:13px;font-weight:700}
+.arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
+.g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}.num{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.tick{font-size:10.5px;fill:#5b6b7b}.zero{font-family:"DejaVu Sans Mono",monospace;font-size:11px;fill:#a0abb5}.chip{font-size:12px;font-weight:700}.sm{font-size:10.5px}</style></defs>
+<rect width="760" height="272" fill="#fff" />
+<text class="title" x="12" y="22">Qwen3-Next 的 FP8 版跑在两张 H100 上，只开张量并行</text>
+<rect x="12" y="36" width="200" height="194" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" rx="6" data-no-center=""/>
+<text class="sub" x="112.0" y="58" text-anchor="middle">构造模型时：做一次</text>
+<rect x="240" y="36" width="164" height="194" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" rx="6" data-no-center=""/>
+<text class="sub" x="322.0" y="58" text-anchor="middle">权重加载后：做一次</text>
+<rect x="432" y="36" width="316" height="194" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" rx="6" data-no-center=""/>
+<text class="sub" x="590.0" y="58" text-anchor="middle">每一步：都要做</text>
+<text class="cellt" x="26" y="86">看：FP8 分块、H100、</text>
+<text class="cellt" x="26" y="104">专家没有分到多张卡</text>
+<text class="cellt" x="26" y="136">定：用哪个专家实现</text>
+<rect x="26" y="146" width="172" height="28" fill="#fff" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="112.0" y="163.96" text-anchor="middle">TritonExperts</text>
+<text class="cellt r" x="26" y="204">之后不能换</text>
+<text class="cellt" x="254" y="86">看：选中的是谁</text>
+<text class="cellt" x="254" y="136">定：权重怎样摆</text>
+<rect x="254" y="146" width="136" height="28" fill="#fff" stroke="#90a4ae" stroke-width="1.2" />
+<text class="cellt" x="322.0" y="163.96" text-anchor="middle">Triton：原样</text>
+<text class="cellt r" x="254" y="204">之后不能换</text>
+<text class="cellt" x="446" y="86">看：这一步有几个 token</text>
+<rect x="446" y="94" width="90" height="26" fill="#fce4ec" stroke="#ad1457" stroke-width="1.2" />
+<text class="cellt" x="491.0" y="110.96" text-anchor="middle">7 个</text>
+<path class="arr" d="M491,120 L491,146" marker-end="url(#ar)" />
+<rect x="446" y="146" width="90" height="28" fill="#fff" stroke="#b45309" stroke-width="1.2" />
+<text class="cellt" x="491.0" y="163.96" text-anchor="middle">块 16 行</text>
+<rect x="446" y="178" width="90" height="24" fill="#fff" stroke="#b45309" stroke-width="1.2" />
+<text class="cellt" x="491.0" y="193.96" text-anchor="middle">不排序</text>
+<rect x="544" y="94" width="90" height="26" fill="#fce4ec" stroke="#ad1457" stroke-width="1.2" />
+<text class="cellt" x="589.0" y="110.96" text-anchor="middle">300 个</text>
+<path class="arr" d="M589,120 L589,146" marker-end="url(#ar)" />
+<rect x="544" y="146" width="90" height="28" fill="#fff" stroke="#b45309" stroke-width="1.2" />
+<text class="cellt" x="589.0" y="163.96" text-anchor="middle">块 16 行</text>
+<rect x="544" y="178" width="90" height="24" fill="#fff" stroke="#b45309" stroke-width="1.2" />
+<text class="cellt" x="589.0" y="193.96" text-anchor="middle">排序</text>
+<rect x="642" y="94" width="90" height="26" fill="#fce4ec" stroke="#ad1457" stroke-width="1.2" />
+<text class="cellt" x="687.0" y="110.96" text-anchor="middle">1,024 个</text>
+<path class="arr" d="M687,120 L687,146" marker-end="url(#ar)" />
+<rect x="642" y="146" width="90" height="28" fill="#fff" stroke="#b45309" stroke-width="1.2" />
+<text class="cellt" x="687.0" y="163.96" text-anchor="middle">块 32 行</text>
+<rect x="642" y="178" width="90" height="24" fill="#fff" stroke="#b45309" stroke-width="1.2" />
+<text class="cellt" x="687.0" y="193.96" text-anchor="middle">排序</text>
+<text class="cellt g" x="446" y="222">下一步重新定</text>
+<path class="arr" d="M212,120 L240,120" marker-end="url(#ar)" />
+<path class="arr" d="M404,120 L432,120" marker-end="url(#ar)" />
+<text class="note" x="12" y="256">权重只存一份，摆法跟着实现走，所以前两件事定了就不能改。token 数每步都变，跟它有关的只能每步再定</text>
+</svg>

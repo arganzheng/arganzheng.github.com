@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 224" width="760" height="224" role="img" aria-labelledby="t d">
+<title id="t">SortedTritonExperts 的三块内存怎样来回用</title>
+<desc id="d">第一次乘写 workspace13，激活写 workspace2，第二次乘写 output；output 和 workspace13 是同一块显存。</desc>
+<defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
+<marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
+.title{font-size:15px;font-weight:700}.sub{font-size:12px;font-weight:700}.note{font-size:11px;fill:#40566f}.c{fill:#8a97a5}.cellt{font-size:11px}
+.mono{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.mono12{font-family:"DejaVu Sans Mono",monospace;font-size:12px}.monob{font-family:"DejaVu Sans Mono",monospace;font-size:13px;font-weight:700}
+.arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
+.g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}.num{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.tick{font-size:10.5px;fill:#5b6b7b}.zero{font-family:"DejaVu Sans Mono",monospace;font-size:11px;fill:#a0abb5}.chip{font-size:12px;font-weight:700}.sm{font-size:10.5px}</style></defs>
+<rect width="760" height="224" fill="#fff" />
+<text class="title" x="12" y="22">Triton 版的一次 apply：两次乘、一次激活，用三块内存</text>
+<rect x="12" y="64" width="100" height="48" fill="#fce4ec" stroke="#ad1457" stroke-width="1.2" data-no-center=""/>
+<text class="mono" x="62.0" y="84" text-anchor="middle">输入 x</text>
+<text class="cellt" x="62.0" y="102" text-anchor="middle">8 × K</text>
+<rect x="196" y="64" width="152" height="48" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" data-no-center=""/>
+<text class="mono" x="272.0" y="84" text-anchor="middle">workspace13</text>
+<text class="cellt" x="272.0" y="102" text-anchor="middle">16 × 2N</text>
+<rect x="432" y="64" width="112" height="48" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" data-no-center=""/>
+<text class="mono" x="488.0" y="84" text-anchor="middle">workspace2</text>
+<text class="cellt" x="488.0" y="102" text-anchor="middle">16 × N</text>
+<rect x="628" y="64" width="120" height="48" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" data-no-center=""/>
+<text class="mono" x="688.0" y="84" text-anchor="middle">output</text>
+<text class="cellt" x="688.0" y="102" text-anchor="middle">16 × K</text>
+<path class="arr" d="M112,88 L196,88" marker-end="url(#ar)" />
+<text class="cellt" x="154.0" y="56" text-anchor="middle">乘 W₁</text>
+<path class="arr" d="M348,88 L432,88" marker-end="url(#ar)" />
+<text class="cellt" x="390.0" y="56" text-anchor="middle">SiLU、相乘</text>
+<path class="arr" d="M544,88 L628,88" marker-end="url(#ar)" />
+<text class="cellt" x="586.0" y="56" text-anchor="middle">乘 W₂</text>
+<path class="sav" d="M688,112 L688,136 L272,136 L272,112" />
+<text class="note" x="480" y="154" text-anchor="middle">同一块显存：第二次乘开始时，第一次的结果已经用完了</text>
+<text class="cellt" x="12" y="188">8 个 token（含 1 个补位）× 选 2 个 = 16 行。补位的 2 行没人写，所以先把 output 清零</text>
+<text class="note" x="12" y="208">加权求和交给 finalize：结果和 workspace13 共用显存，留到下一段做最省事</text>
+</svg>

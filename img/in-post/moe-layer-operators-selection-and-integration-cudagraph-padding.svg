@@ -1,0 +1,114 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 278" width="760" height="278" role="img" aria-labelledby="t d">
+<title id="t">CUDA Graph 下 7 个 token 补到 8 行，补的那行不进专家</title>
+<desc id="d">补位行的 topk_ids 是 −1，按专家排序后仍是 14 行；kernel 和分块参数按 8 个 token 录死。</desc>
+<defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
+<marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
+.title{font-size:15px;font-weight:700}.sub{font-size:12px;font-weight:700}.note{font-size:11px;fill:#40566f}.c{fill:#8a97a5}.cellt{font-size:11px}
+.mono{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.mono12{font-family:"DejaVu Sans Mono",monospace;font-size:12px}.monob{font-family:"DejaVu Sans Mono",monospace;font-size:13px;font-weight:700}
+.arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
+.g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}.num{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.tick{font-size:10.5px;fill:#5b6b7b}.zero{font-family:"DejaVu Sans Mono",monospace;font-size:11px;fill:#a0abb5}.chip{font-size:12px;font-weight:700}.sm{font-size:10.5px}</style></defs>
+<rect width="760" height="278" fill="#fff" />
+<text class="title" x="12" y="22">录好的图只有几种行数。这一步 7 个 token，补到 8 行再放</text>
+<text class="cellt" x="12" y="50">录过的行数</text>
+<rect x="96" y="34" width="46" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="num" x="119.0" y="50.96" text-anchor="middle">1</text>
+<rect x="142" y="34" width="46" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="num" x="165.0" y="50.96" text-anchor="middle">2</text>
+<rect x="188" y="34" width="46" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="num" x="211.0" y="50.96" text-anchor="middle">4</text>
+<rect x="234" y="34" width="46" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="257.0" y="50.96" text-anchor="middle">8</text>
+<rect x="280" y="34" width="46" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="num" x="303.0" y="50.96" text-anchor="middle">16</text>
+<rect x="326" y="34" width="46" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="num" x="349.0" y="50.96" text-anchor="middle">24</text>
+<text class="cellt" x="380" y="51">…</text>
+<path class="arr" d="M257,60 L257,86" marker-end="url(#ar)" />
+<text class="note" x="268" y="77">比 7 大的里面最小的</text>
+<text class="cellt" x="88" y="103" text-anchor="end">token</text>
+<text class="cellt" x="88" y="131" text-anchor="end">选的专家</text>
+<text class="mono" x="88" y="155" text-anchor="end">topk_ids</text>
+<rect x="96" y="86" width="68" height="26" fill="#fce4ec" stroke="#ad1457" stroke-width="1.2" />
+<text class="num" x="130.0" y="102.96" text-anchor="middle">t0</text>
+<rect x="96" y="118" width="34" height="40" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="113.0" y="141.96" text-anchor="middle">0</text>
+<rect x="130" y="118" width="34" height="40" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="147.0" y="141.96" text-anchor="middle">1</text>
+<rect x="168" y="86" width="68" height="26" fill="#fce4ec" stroke="#ad1457" stroke-width="1.2" />
+<text class="num" x="202.0" y="102.96" text-anchor="middle">t1</text>
+<rect x="168" y="118" width="34" height="40" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="185.0" y="141.96" text-anchor="middle">3</text>
+<rect x="202" y="118" width="34" height="40" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="219.0" y="141.96" text-anchor="middle">2</text>
+<rect x="240" y="86" width="68" height="26" fill="#fce4ec" stroke="#ad1457" stroke-width="1.2" />
+<text class="num" x="274.0" y="102.96" text-anchor="middle">t2</text>
+<rect x="240" y="118" width="34" height="40" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="257.0" y="141.96" text-anchor="middle">2</text>
+<rect x="274" y="118" width="34" height="40" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="291.0" y="141.96" text-anchor="middle">0</text>
+<rect x="312" y="86" width="68" height="26" fill="#fce4ec" stroke="#ad1457" stroke-width="1.2" />
+<text class="num" x="346.0" y="102.96" text-anchor="middle">t3</text>
+<rect x="312" y="118" width="34" height="40" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="329.0" y="141.96" text-anchor="middle">0</text>
+<rect x="346" y="118" width="34" height="40" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="363.0" y="141.96" text-anchor="middle">3</text>
+<rect x="384" y="86" width="68" height="26" fill="#fce4ec" stroke="#ad1457" stroke-width="1.2" />
+<text class="num" x="418.0" y="102.96" text-anchor="middle">t4</text>
+<rect x="384" y="118" width="34" height="40" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="401.0" y="141.96" text-anchor="middle">1</text>
+<rect x="418" y="118" width="34" height="40" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="435.0" y="141.96" text-anchor="middle">2</text>
+<rect x="456" y="86" width="68" height="26" fill="#fce4ec" stroke="#ad1457" stroke-width="1.2" />
+<text class="num" x="490.0" y="102.96" text-anchor="middle">t5</text>
+<rect x="456" y="118" width="34" height="40" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="473.0" y="141.96" text-anchor="middle">0</text>
+<rect x="490" y="118" width="34" height="40" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="507.0" y="141.96" text-anchor="middle">2</text>
+<rect x="528" y="86" width="68" height="26" fill="#fce4ec" stroke="#ad1457" stroke-width="1.2" />
+<text class="num" x="562.0" y="102.96" text-anchor="middle">t6</text>
+<rect x="528" y="118" width="34" height="40" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="545.0" y="141.96" text-anchor="middle">0</text>
+<rect x="562" y="118" width="34" height="40" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="579.0" y="141.96" text-anchor="middle">3</text>
+<rect x="600" y="86" width="68" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="cellt" x="634.0" y="102.96" text-anchor="middle">补的</text>
+<rect x="600" y="118" width="34" height="40" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="num" x="617.0" y="141.96" text-anchor="middle">−1</text>
+<rect x="634" y="118" width="34" height="40" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="num" x="651.0" y="141.96" text-anchor="middle">−1</text>
+<text class="note" x="690" y="128">路由器把补</text>
+<text class="note" x="690" y="146">的行写成 −1</text>
+<text class="cellt" x="88" y="201" text-anchor="end">按专家排</text>
+<rect x="96" y="184" width="36" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="114.0" y="200.96" text-anchor="middle">t0</text>
+<rect x="132" y="184" width="36" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="150.0" y="200.96" text-anchor="middle">t2</text>
+<rect x="168" y="184" width="36" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="186.0" y="200.96" text-anchor="middle">t3</text>
+<rect x="204" y="184" width="36" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="222.0" y="200.96" text-anchor="middle">t5</text>
+<rect x="240" y="184" width="36" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="258.0" y="200.96" text-anchor="middle">t6</text>
+<rect x="276" y="184" width="36" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="294.0" y="200.96" text-anchor="middle">t0</text>
+<rect x="312" y="184" width="36" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="330.0" y="200.96" text-anchor="middle">t4</text>
+<rect x="348" y="184" width="36" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="366.0" y="200.96" text-anchor="middle">t1</text>
+<rect x="384" y="184" width="36" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="402.0" y="200.96" text-anchor="middle">t2</text>
+<rect x="420" y="184" width="36" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="438.0" y="200.96" text-anchor="middle">t4</text>
+<rect x="456" y="184" width="36" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="474.0" y="200.96" text-anchor="middle">t5</text>
+<rect x="492" y="184" width="36" height="26" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="510.0" y="200.96" text-anchor="middle">t1</text>
+<rect x="528" y="184" width="36" height="26" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="546.0" y="200.96" text-anchor="middle">t3</text>
+<rect x="564" y="184" width="36" height="26" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="582.0" y="200.96" text-anchor="middle">t6</text>
+<text class="cellt" x="612" y="201">还是 14 行，−1 的不进来</text>
+<text class="cellt" x="12" y="242">图里录死的：用哪个 kernel、块取几行、8 行的缓冲区。它们都是录的时候按 8 个 token 定的</text>
+<text class="cellt" x="12" y="262">每次重放才读的：每个专家分到几行、哪几行。这些是显存里的数，变了也不用重录</text>
+</svg>

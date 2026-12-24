@@ -723,29 +723,43 @@ Table: 专家段的两种接口
 | 结果存在哪 | 层上的 `quant_method.moe_kernel` | 不存 |
 
 <aside class="notes" markdown="1">
-原文 /moe-layer-operators-selection-and-integration.html，第二章、第四章。第一次：`quant_method.__init__` 调对应量化格式的 `select_*_moe_backend`，按平台和配置排出候选，逐个 `try_backend`；每个专家类用 `is_supported_config` 的 14 项检查回答能不能做（第二章第 3 节）。选中之后才转换权重、拼 kernel，之后不能再换（第二章第 8 节）。手动指定用 `--moe-backend`，指定的后端不支持时报错，不退回自动选择；自动选择走完候选表没人答应也报错（第二章第 6、7 节）。
-跨卡通信方式经激活格式筛掉候选（第二章第 5 节）：不用 all2all kernel、`allgather_reducescatter`、`deepep_high_throughput` 等是 Standard；`deepep_v2` 是 PaddedStandard；`deepep_low_latency`、`nixl_ep`、`mooncake_ep`、`alltoall_batched` 是 BatchedExperts，只剩各家的 batched 版。`_supports_parallel_config` 是第二道筛子。
-每步的决定只能在不改变权重摆法和激活格式的范围内做；开了 CUDA Graph 时只在捕获时执行，M 是捕获尺寸（第四章第 7 节）。
+原文 /moe-layer-operators-selection-and-integration.html，第二、三、五章。第一次：`quant_method.__init__` 调对应量化格式的 `select_*_moe_backend`，按平台和配置排出候选，逐个 `try_backend`；每个专家类用 `is_supported_config` 的 14 项检查回答能不能做（第三章第 3 节）。选中之后才转换权重、拼 kernel，之后不能再换（第三章第 6 节）。手动指定用 `--moe-backend`，指定的后端不支持时报错，不退回自动选择；自动选择走完候选表没人答应也报错（第三章第 5 节）。
+跨卡通信方式经激活格式筛掉候选（附录第 7 节）：不用 all2all kernel、`allgather_reducescatter`、`deepep_high_throughput` 等是 Standard；`deepep_v2` 是 PaddedStandard；`deepep_low_latency`、`nixl_ep`、`mooncake_ep`、`alltoall_batched` 是 BatchedExperts，只剩各家的 batched 版。`_supports_parallel_config` 是第二道筛子。
+每步的决定只能在不改变权重摆法和激活格式的范围内做；开了 CUDA Graph 时只在捕获时执行，M 是捕获尺寸（第五章第 6 节）。
+</aside>
+
+<!-- v -->
+
+### 逐个问，第一个全过的就用它
+
+![换成 DeepEP low-latency 之后，前 10 个候选各卡在哪一项检查](/img/in-post/moe-layer-operators-selection-and-integration-rejected-chain.svg){: style="max-height: 470px"}
+
+<aside class="notes" markdown="1">
+原文第三章第 2 节。Qwen3-Next 的 FP8 版，两张 H100，专家分到两张卡，通信用 DeepEP low-latency。它收到的数据是一个专家一格（`BatchedExperts`），多数实现只写了一行一个 token 的版本。只开张量并行时问第一个 `TritonExperts` 就选中了。
 </aside>
 
 <!-- v -->
 
 ### 常见部署选到谁
 
-| 格式与并行 | H100 | B200 |
-|---|---|---|
-| bf16，TP | `FlashInferCuteDSLSm90Experts` | `TrtLlmBf16ExpertsMonolithic` |
-| FP8 分块，TP | `TritonExperts` | `TrtLlmFp8ExpertsMonolithic` |
-| FP8 分块，DP + EP（one-sided） | `FlashInferExperts` | `TrtLlmFp8ExpertsModular` |
-| W4A16（GPTQ），TP | `HummingIndexedExperts` | `MarlinExperts` |
-| NVFP4，TP | Humming，按 W4A16 跑 | `TrtLlmNvFp4ExpertsMonolithic` |
+![六种量化格式在 H100、B200 上各选到哪种专家实现](/img/in-post/moe-layer-operators-selection-and-integration-who-gets-picked.svg){: style="max-height: 440px"}
 
 **同一种格式，结果随 GPU 和并行方式变**
 
 <aside class="notes" markdown="1">
-原文第三章第 4 节的判断表（按 v0.35.0 源码推出，未运行）。H100 bf16 行：装的 FlashInfer 没有 `cute_dsl_fused_moe_bf16` 时是 `TritonExperts`。H100 FP8 分块：`ep_size` 为 1 时 Triton 提到最前，大于 1 时 FlashInfer CUTLASS 提到最前；DeepEP low-latency 时是 `BatchedDeepGemmExperts`。B200 上换并行方式会换类，不一定换 kernel 库：TRT-LLM 的几个后端都是「Monolithic 版优先，开了 all2all 就落到 Modular 版」，因为 Monolithic 版自己做路由，只看得到本卡的 token。
+原文第四章第 1 节、附录第 7 节的判断表（按 v0.35.0 源码推出，未运行）。H100 bf16 行：装的 FlashInfer 没有 `cute_dsl_fused_moe_bf16` 时是 `TritonExperts`。H100 FP8 分块：`ep_size` 为 1 时 Triton 提到最前，大于 1 时 FlashInfer CUTLASS 提到最前；DeepEP low-latency 时是 `BatchedDeepGemmExperts`。B200 上换并行方式会换类，不一定换 kernel 库：TRT-LLM 的几个后端都是「Monolithic 版优先，开了 all2all 就落到 Modular 版」，因为 Monolithic 版自己做路由，只看得到本卡的 token。
 H100 上 NVFP4 其实按 W4A16 跑：没有一个 9.0 上的后端执行 NVFP4 的激活量化，日志有 `runs … activations as unquantized` 的警告；设 `VLLM_STRICT_QUANT_SCHEME=1` 让它落到更慢的模拟实现。没装 humming-kernels 时 W4A16、NVFP4 落到 `MarlinExperts`。AMD 上默认落到 Triton，设了 `VLLM_ROCM_USE_AITER=1` 才用 AITER。
-候选顺序的依据（第三章第 2 节）分三种：注释写了原因的（DeepEP v2 的补齐行、Hopper 上未量化 FlashInfer kernel 比 Triton 慢、consumer Blackwell 的共享内存限制）；只写了偏好、没附基准的（Hopper 上分块 FP8「张量并行偏好 Triton、专家并行偏好 FlashInfer CUTLASS」，Humming 只在 9.0 上排到 Marlin 前）；只写偏好、但能从接口推出原因的（TRT-LLM 的 Monolithic 版排在 Modular 版前：它只接不用 all2all 的部署，排前面不会让谁选不到 TRT-LLM，两者都答应时它连路由一起做、做的事更少）。
+候选顺序的依据（附录第 6 节）分三种：注释写了原因的（DeepEP v2 的补齐行、Hopper 上未量化 FlashInfer kernel 比 Triton 慢、consumer Blackwell 的共享内存限制）；只写了偏好、没附基准的（Hopper 上分块 FP8「张量并行偏好 Triton、专家并行偏好 FlashInfer CUTLASS」，Humming 只在 9.0 上排到 Marlin 前）；只写偏好、但能从接口推出原因的（TRT-LLM 的 Monolithic 版排在 Modular 版前：它只接不用 all2all 的部署，排前面不会让谁选不到 TRT-LLM，两者都答应时它连路由一起做、做的事更少）。
+</aside>
+
+<!-- v -->
+
+### 块取多大，看每个专家分到几行
+
+![同样 1024 个 token，Qwen3-Next 平均每个专家 20 行，Mixtral 平均 256 行](/img/in-post/moe-layer-operators-selection-and-integration-rows-per-expert.svg){: style="max-height: 420px"}
+
+<aside class="notes" markdown="1">
+原文第五章第 1、2 节。一块只能有一个专家，不满的补空位：块大了空位多，块小了同一个专家的权重要重复读。平均行数是 M × top_k ÷ E。图里的 32 和 128 都来自 vLLM v0.35.0 自带的调优文件（FP8、两张 H100 张量并行）。行数的 4 倍不超过专家数时连排序都省了：Qwen3-Next 上是一步不超过 12 个 token。
 </aside>
 
 <!-- v -->
@@ -760,8 +774,8 @@ H100 上 NVFP4 其实按 W4A16 跑：没有一个 9.0 上的后端执行 NVFP4 �
 {: .fragments}
 
 <aside class="notes" markdown="1">
-原文第四章第 1–5 节。入口是 `try_get_optimal_moe_config`；`VLLM_TUNED_CONFIG_FOLDER` 指向自己的调优文件。没有本机 GPU 的调优文件不报错，只有告警 `Using default MoE config. Performance might be sub-optimal!`。同样每步才定的还有要不要排序、DeepGEMM 还是 Triton（`TritonOrDeepGemmExperts`）、共享专家和谁重叠。
-共享专家的重叠（第四章第 6 节）：prepare/finalize 支持异步时，`_finalize` 发起合并之后、等它完成之前算共享专家。DeepEP high-throughput 的合并跑在通信 stream 上，和计算 stream 上的共享专家同时进行；DeepEP low-latency 把合并拆成「发」和「收」两次启动，共享专家排在中间。
+原文第五章第 3–5 节。入口是 `try_get_optimal_moe_config`；`VLLM_TUNED_CONFIG_FOLDER` 指向自己的调优文件。没有本机 GPU 的调优文件不报错，只有告警 `Using default MoE config. Performance might be sub-optimal!`。同样每步才定的还有要不要排序、DeepGEMM 还是 Triton（`TritonOrDeepGemmExperts`）、共享专家和谁重叠。
+共享专家的重叠（第六章）：prepare/finalize 支持异步时，`_finalize` 发起合并之后、等它完成之前算共享专家。DeepEP high-throughput 的合并跑在通信 stream 上，和计算 stream 上的共享专家同时进行；DeepEP low-latency 把合并拆成「发」和「收」两次启动，共享专家排在中间。
 </aside>
 
 <!-- v -->
@@ -777,7 +791,7 @@ H100 上 NVFP4 其实按 W4A16 跑：没有一个 9.0 上的后端执行 NVFP4 �
 {: .fragments}
 
 <aside class="notes" markdown="1">
-原文第五章、第六章。落地第一步：先用 PyTorch 原语把专家计算写成子类，声明 `Standard`、自己做加权求和，在组合测试里和 `torch_experts` 对上，再把 `apply` 里的计算换成自己的 kernel、写权重转换；kernel 有分块参数的，补默认值和目标 GPU 的调优配置；要支持 DeepEP low-latency 一类通信方式的，再写一个声明 `BatchedExperts` 的版本。
+原文第七章、第八章。落地第一步：先用 PyTorch 原语把专家计算写成子类，声明 `Standard`、自己做加权求和，在组合测试里和 `torch_experts` 对上，再把 `apply` 里的计算换成自己的 kernel、写权重转换；kernel 有分块参数的，补默认值和目标 GPU 的调优配置；要支持 DeepEP low-latency 一类通信方式的，再写一个声明 `BatchedExperts` 的版本。
 `test_modular_kernel_combinations.py` 把登记的 prepare/finalize 类和专家类两两配对。树外插件用 `Platform.get_moe_backends()`（v0.35.0 只有 FP8 的 oracle 接了）、`CustomOp.register_oot` 或 `PluggableLayer.register_oot`。确认线上选中了谁，看 DEBUG 日志或读 `quant_method.moe_kernel`。
 MoE 两篇的常见误区：「`--moe-backend` 指定的后端不支持时会退回自动选择」；「新 GPU 没有调优文件会报错」；「每步的决定可以换权重摆法」；「通信方式和专家 kernel 各自独立选」。
 </aside>

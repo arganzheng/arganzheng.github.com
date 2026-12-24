@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 380" width="760" height="380" role="img" aria-labelledby="t d">
+<title id="t">新写一个专家类要实现的九个方法，各在什么时候被调用</title>
+<desc id="d">构造时 oracle 问六个能力声明；每步依次用到 workspace_shapes、apply、finalize_weight_and_reduce_impl。</desc>
+<defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
+<marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
+.title{font-size:15px;font-weight:700}.sub{font-size:12px;font-weight:700}.note{font-size:11px;fill:#40566f}.c{fill:#8a97a5}.cellt{font-size:11px}
+.mono{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.mono12{font-family:"DejaVu Sans Mono",monospace;font-size:12px}.monob{font-family:"DejaVu Sans Mono",monospace;font-size:13px;font-weight:700}
+.arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
+.g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}.num{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.tick{font-size:10.5px;fill:#5b6b7b}.zero{font-family:"DejaVu Sans Mono",monospace;font-size:11px;fill:#a0abb5}.chip{font-size:12px;font-weight:700}.sm{font-size:10.5px}</style></defs>
+<rect width="760" height="380" fill="#fff" />
+<text class="title" x="12" y="22">一个专家类的方法，各在什么时候被谁调用</text>
+<rect x="12" y="36" width="736" height="194" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" rx="6" data-no-center=""/>
+<text class="sub" x="74" y="129.0" text-anchor="middle">构造模型时</text>
+<text class="tick" x="74" y="149.0" text-anchor="middle">oracle 问</text>
+<rect x="140" y="45" width="260" height="26" fill="#fff" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="270.0" y="61.96" text-anchor="middle">_supports_current_device</text>
+<text class="cellt" x="416" y="62">能在这张卡上跑吗</text>
+<rect x="140" y="75" width="260" height="26" fill="#fff" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="270.0" y="91.96" text-anchor="middle">_supports_no_act_and_mul</text>
+<text class="cellt" x="416" y="92">会算不带门控的吗</text>
+<rect x="140" y="105" width="260" height="26" fill="#fff" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="270.0" y="121.96" text-anchor="middle">_supports_activation</text>
+<text class="cellt" x="416" y="122">会算这个激活函数吗</text>
+<rect x="140" y="135" width="260" height="26" fill="#fff" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="270.0" y="151.96" text-anchor="middle">_supports_quant_scheme</text>
+<text class="cellt" x="416" y="152">认得这种量化吗</text>
+<rect x="140" y="165" width="260" height="26" fill="#fff" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="270.0" y="181.96" text-anchor="middle">_supports_parallel_config</text>
+<text class="cellt" x="416" y="182">支持这种并行吗</text>
+<rect x="140" y="195" width="260" height="26" fill="#fff" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="270.0" y="211.96" text-anchor="middle">activation_format</text>
+<text class="cellt" x="416" y="212">要什么摆法</text>
+<rect x="12" y="240" width="736" height="104" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" rx="6" data-no-center=""/>
+<text class="sub" x="74" y="288.0" text-anchor="middle">每一步</text>
+<text class="tick" x="74" y="308.0" text-anchor="middle">框架依次调</text>
+<rect x="140" y="249" width="260" height="26" fill="#fff" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="270.0" y="265.96" text-anchor="middle">workspace_shapes</text>
+<text class="cellt" x="416" y="266">要多大的临时内存、交出多大的结果</text>
+<rect x="140" y="279" width="260" height="26" fill="#fff" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="270.0" y="295.96" text-anchor="middle">apply</text>
+<text class="cellt" x="416" y="296">拿到输入、权重、topk_ids，把结果写进 output</text>
+<rect x="140" y="309" width="260" height="26" fill="#fff" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="270.0" y="325.96" text-anchor="middle">finalize_weight_and_reduce_impl</text>
+<text class="cellt" x="416" y="326">加权求和谁来做</text>
+<text class="note" x="12" y="364">上面六个只看类、不看数据，返回能不能；下面三个每步都调，apply 里才是真正的计算</text>
+</svg>

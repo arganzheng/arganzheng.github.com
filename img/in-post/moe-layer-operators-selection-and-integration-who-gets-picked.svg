@@ -1,0 +1,105 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 394" width="760" height="394" role="img" aria-labelledby="t d">
+<title id="t">六种量化格式在 H100、B200 上各选到哪种实现</title>
+<desc id="d">B200 上除 W4A16 和按张量 FP8 的专家并行外都是 TRT-LLM；H100 上按格式分散在 CuTe DSL、CUTLASS、Triton、Humming。</desc>
+<defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
+<marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
+.title{font-size:15px;font-weight:700}.sub{font-size:12px;font-weight:700}.note{font-size:11px;fill:#40566f}.c{fill:#8a97a5}.cellt{font-size:11px}
+.mono{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.mono12{font-family:"DejaVu Sans Mono",monospace;font-size:12px}.monob{font-family:"DejaVu Sans Mono",monospace;font-size:13px;font-weight:700}
+.arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
+.g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}.num{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.tick{font-size:10.5px;fill:#5b6b7b}.zero{font-family:"DejaVu Sans Mono",monospace;font-size:11px;fill:#a0abb5}.chip{font-size:12px;font-weight:700}.sm{font-size:10.5px}</style></defs>
+<rect width="760" height="394" fill="#fff" />
+<text class="title" x="12" y="22">常见部署各选到谁（颜色是 kernel 出自哪里）</text>
+<text class="sub" x="275" y="48" text-anchor="middle">H100</text>
+<text class="sub" x="593" y="48" text-anchor="middle">B200</text>
+<text class="tick" x="195" y="68" text-anchor="middle">张量并行</text>
+<text class="tick" x="353" y="68" text-anchor="middle">数据并行 + 专家并行</text>
+<text class="tick" x="513" y="68" text-anchor="middle">张量并行</text>
+<text class="tick" x="671" y="68" text-anchor="middle">数据并行 + 专家并行</text>
+<text class="sub" x="12" y="93">bf16</text>
+<text class="tick" x="12" y="109">不量化</text>
+<rect x="118" y="76" width="154" height="38" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" data-no-center=""/>
+<text class="cellt" x="195" y="100" text-anchor="middle">CuTe DSL</text>
+<rect x="276" y="76" width="154" height="38" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" data-no-center=""/>
+<text class="cellt" x="353" y="100" text-anchor="middle">CuTe DSL</text>
+<rect x="436" y="76" width="154" height="38" fill="#dcedc8" stroke="#558b2f" stroke-width="1.2" data-no-center=""/>
+<text class="cellt" x="513" y="93" text-anchor="middle">TRT-LLM</text>
+<text class="tick" x="513" y="108" text-anchor="middle">Monolithic</text>
+<rect x="594" y="76" width="154" height="38" fill="#dcedc8" stroke="#558b2f" stroke-width="1.2" data-no-center=""/>
+<text class="cellt" x="671" y="93" text-anchor="middle">TRT-LLM</text>
+<text class="tick" x="671" y="108" text-anchor="middle">Modular</text>
+<text class="sub" x="12" y="135">FP8</text>
+<text class="tick" x="12" y="151">按张量</text>
+<rect x="118" y="118" width="154" height="38" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" data-no-center=""/>
+<text class="cellt" x="195" y="142" text-anchor="middle">CUTLASS</text>
+<rect x="276" y="118" width="154" height="38" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" data-no-center=""/>
+<text class="cellt" x="353" y="142" text-anchor="middle">CUTLASS</text>
+<rect x="436" y="118" width="154" height="38" fill="#dcedc8" stroke="#558b2f" stroke-width="1.2" data-no-center=""/>
+<text class="cellt" x="513" y="135" text-anchor="middle">TRT-LLM</text>
+<text class="tick" x="513" y="150" text-anchor="middle">Monolithic</text>
+<rect x="594" y="118" width="154" height="38" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" data-no-center=""/>
+<text class="cellt" x="671" y="142" text-anchor="middle">CUTLASS</text>
+<text class="sub" x="12" y="177">FP8</text>
+<text class="tick" x="12" y="193">128 × 128 分块</text>
+<rect x="118" y="160" width="154" height="38" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" data-no-center=""/>
+<text class="cellt" x="195" y="184" text-anchor="middle">Triton</text>
+<rect x="276" y="160" width="154" height="38" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" data-no-center=""/>
+<text class="cellt" x="353" y="184" text-anchor="middle">CUTLASS</text>
+<rect x="436" y="160" width="154" height="38" fill="#dcedc8" stroke="#558b2f" stroke-width="1.2" data-no-center=""/>
+<text class="cellt" x="513" y="177" text-anchor="middle">TRT-LLM</text>
+<text class="tick" x="513" y="192" text-anchor="middle">Monolithic</text>
+<rect x="594" y="160" width="154" height="38" fill="#dcedc8" stroke="#558b2f" stroke-width="1.2" data-no-center=""/>
+<text class="cellt" x="671" y="177" text-anchor="middle">TRT-LLM</text>
+<text class="tick" x="671" y="192" text-anchor="middle">Modular</text>
+<text class="sub" x="12" y="219">W4A16</text>
+<text class="tick" x="12" y="235">GPTQ</text>
+<rect x="118" y="202" width="154" height="38" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" data-no-center=""/>
+<text class="cellt" x="195" y="219" text-anchor="middle">Humming</text>
+<text class="tick" x="195" y="234" text-anchor="middle">Indexed</text>
+<rect x="276" y="202" width="154" height="38" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" data-no-center=""/>
+<text class="cellt" x="353" y="219" text-anchor="middle">Humming</text>
+<text class="tick" x="353" y="234" text-anchor="middle">Grouped</text>
+<rect x="436" y="202" width="154" height="38" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" data-no-center=""/>
+<text class="cellt" x="513" y="226" text-anchor="middle">Marlin</text>
+<rect x="594" y="202" width="154" height="38" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" data-no-center=""/>
+<text class="cellt" x="671" y="226" text-anchor="middle">Marlin</text>
+<text class="sub" x="12" y="268">NVFP4</text>
+<rect x="118" y="244" width="154" height="38" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" data-no-center=""/>
+<text class="cellt" x="195" y="261" text-anchor="middle">Humming</text>
+<text class="tick" x="195" y="276" text-anchor="middle">激活不量化</text>
+<rect x="276" y="244" width="154" height="38" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" data-no-center=""/>
+<text class="cellt" x="353" y="261" text-anchor="middle">Humming</text>
+<text class="tick" x="353" y="276" text-anchor="middle">激活不量化</text>
+<rect x="436" y="244" width="154" height="38" fill="#dcedc8" stroke="#558b2f" stroke-width="1.2" data-no-center=""/>
+<text class="cellt" x="513" y="261" text-anchor="middle">TRT-LLM</text>
+<text class="tick" x="513" y="276" text-anchor="middle">Monolithic</text>
+<rect x="594" y="244" width="154" height="38" fill="#dcedc8" stroke="#558b2f" stroke-width="1.2" data-no-center=""/>
+<text class="cellt" x="671" y="261" text-anchor="middle">TRT-LLM</text>
+<text class="tick" x="671" y="276" text-anchor="middle">Modular</text>
+<text class="sub" x="12" y="303">MXFP4</text>
+<text class="tick" x="12" y="319">gpt-oss</text>
+<rect x="118" y="286" width="154" height="38" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" data-no-center=""/>
+<text class="cellt" x="195" y="303" text-anchor="middle">OAI Triton</text>
+<text class="tick" x="195" y="318" text-anchor="middle">Monolithic</text>
+<rect x="276" y="286" width="154" height="38" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" data-no-center=""/>
+<text class="cellt" x="353" y="303" text-anchor="middle">OAI Triton</text>
+<text class="tick" x="353" y="318" text-anchor="middle">Modular</text>
+<rect x="436" y="286" width="154" height="38" fill="#dcedc8" stroke="#558b2f" stroke-width="1.2" data-no-center=""/>
+<text class="cellt" x="513" y="303" text-anchor="middle">TRT-LLM</text>
+<text class="tick" x="513" y="318" text-anchor="middle">Monolithic</text>
+<rect x="594" y="286" width="154" height="38" fill="#dcedc8" stroke="#558b2f" stroke-width="1.2" data-no-center=""/>
+<text class="cellt" x="671" y="303" text-anchor="middle">TRT-LLM</text>
+<text class="tick" x="671" y="318" text-anchor="middle">Modular</text>
+<rect x="118" y="160" width="154" height="38" fill="none" stroke="#c62828" stroke-width="1.2" data-no-center="" style="stroke-width:2.4"/>
+<rect x="12" y="340" width="16" height="14" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" data-no-center=""/>
+<text class="cellt" x="34" y="352">Triton 写的</text>
+<rect x="130" y="340" width="16" height="14" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" data-no-center=""/>
+<text class="cellt" x="152" y="352">FlashInfer</text>
+<rect x="248" y="340" width="16" height="14" fill="#dcedc8" stroke="#558b2f" stroke-width="1.2" data-no-center=""/>
+<text class="cellt" x="270" y="352">FlashInfer 里的 TRT-LLM</text>
+<rect x="438" y="340" width="16" height="14" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" data-no-center=""/>
+<text class="cellt" x="460" y="352">Humming</text>
+<rect x="540" y="340" width="16" height="14" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" data-no-center=""/>
+<text class="cellt" x="562" y="352">Marlin</text>
+<text class="note" x="12" y="378">红框是本文的例子。假定 FlashInfer、Humming 都装好，跨卡通信用默认的方式</text>
+</svg>

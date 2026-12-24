@@ -1428,7 +1428,7 @@ all-reduce 和采样计算上毫无关系，但选择方式相同：都要看这
 
 表：选择发生的三个时间点及其后果
 
-MoE 层每步按 token 数查一次分块参数，属于同一类「每步才定」，见[《MoE 层（下）：选择、调参与接入》](/moe-layer-operators-selection-and-integration.html#四每步的决定按-token-数查分块参数)。
+MoE 层每步按 token 数查一次分块参数，属于同一类「每步才定」，见[《MoE 层（下）：选择、调参与接入》](/moe-layer-operators-selection-and-integration.html#五每步按-token-数定分块参数)。
 
 ## 十、本文小结
 
