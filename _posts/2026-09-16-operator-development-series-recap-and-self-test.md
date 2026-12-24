@@ -37,7 +37,7 @@ updated: 2026-12-20
 | [12 融合优化器](/fused-optimizer-operators.html) | AdamW 的几种实现差在哪，优化器状态存在哪里、怎样进 checkpoint？ | 三种实现读写同一份状态，差在一步拆成几次算子调用<br/>状态经 `optimizer.state_dict()` 进 checkpoint，丢了不报错 | 优化器状态是参数的两倍，Llama 3 8B 是 64.2 GB<br/>for-loop 9N 次运算，foreach 9 次调用，fused 2 次<br/>每个参数读写 80 字节对 28 字节<br/>默认不是 fused<br/>torchtitan 默认 `"fused"`，Megatron-LM 退到 PyTorch 时走 foreach |
 | [13 FP8 训练算子：缩放系数从哪来](/fp8-training-operators.html) | 缩放系数有几种定法，跨步的状态带来哪些约束，什么时候选哪种 recipe？ | delayed scaling 用历史的 amax，带跨步状态；current、按块、MXFP8 的 scale 取自这一步，不带<br/>跨步状态带来重计算、多卡、CUDA Graph 三条约束<br/>按 SM、CUDA 版本和数据的量级分布选 recipe | `Linear` 前向 `scale` [3]、`amax_history` [L, 3]，反向 [2]、[L, 2]<br/>状态经 `get_extra_state` 进 checkpoint，加载要设 `NVTE_ALLOW_UNSAFE_PICKLE_EXTRA_STATE=1`<br/>按块默认激活 1×128、权重 128×128；MXFP8 每 32 个一块，scale 是 E8M0<br/>比最大的一行小 $$10^5$$ 倍的那一行，整个张量一个 scale 时 44% 的元素变成 0<br/>不传 recipe：SM 10.x 用 MXFP8，SM 12.0 及以上用 current，其余用 delayed<br/>Megatron-LM 的 `--fp8-recipe` 默认 `delayed` |
 | [14 算子的运行与排障](/operator-runtime-and-troubleshooting.html) | 一次调用实际落到哪个实现？出问题先查什么？ | 不开编译每次调用都选，开编译在编译时选一次<br/>排障先确认实际跑的是哪个实现 | 不开编译时 RMSNorm 一次调用经过六站，四个选择点<br/>CUDA 上 44 个模型架构默认不开编译<br/>13 个文件、18 个融合 pass 类<br/>不透明算子四项代价<br/>H100 默认 51 个捕获档位，超过 512 个 token 不用 CUDA Graph<br/>线性层、attention、MoE 选中了谁的日志都在 debug 级 |
-| [15 多实现的选择与回退](/multiple-implementations-selection-and-fallback.html) | 各套选择机制为什么并存？评判一个选择层看什么？ | 绑的东西决定最早、最晚什么时候能定；执行方式再改写「每步定」<br/>四个条件：有序候选、能力自声明、必定成功的兜底、可解释 | 一次选择里的五个问题<br/>选择机制按什么时候定分三张表，共十七行，另有两套不选 kernel 的机制单列<br/>`RDNAHybridW4A16LinearKernel`、`TritonOrDeepGemmExperts`：候选内部共用一份权重，能在运行中切换<br/>没有一套机制四条全满足<br/>解量化兜底让 decode 的权重访存从约 1.07 ms 变成约 9.4 ms，约 8.8 倍<br/>`FusedMoEFactory` 56 个参数 |
+| [15 多实现的选择与回退](/multiple-implementations-selection-and-fallback.html) | 各套选择机制为什么并存？评判一个选择层看什么？ | 绑的东西决定最早、最晚什么时候能定；执行方式再改写「每步定」<br/>四个条件：有序候选、能力自声明、必定成功的兜底、可解释 | 一次选择里的五个问题<br/>选择机制按什么时候定分三类：启动时、编译时、每次调用；另有两套不选 kernel 的机制单列<br/>三个问题决定悄悄换、告警还是报错<br/>`RDNAHybridW4A16LinearKernel`、`TritonOrDeepGemmExperts`：候选内部共用一份权重，能在运行中切换<br/>没有一套机制四条全满足<br/>解量化兜底让 decode 的权重访存从约 1.07 ms 变成约 9.4 ms，约 8.8 倍<br/>`FusedMoEFactory` 56 个参数 |
 
 Table: 各篇的核心问题、结论与必记
 
@@ -315,7 +315,7 @@ Table: 本文的章节安排
 
 - delayed scaling 前向只读 scale、只写历史第 0 行；退出 autocast 时归约 amax、更新 scale、滚动历史。三步的历史定第四步的 scale，尖峰那一步被截断，下一步才改正。
 - 跨步状态带来三条约束：重计算时第二遍前向要换回第一遍之前的状态（所以要用 Transformer Engine 自己的 `checkpoint`）；多卡时默认把 amax 在组内取最大；CUDA Graph 下状态地址不变、更新放在回放之外。推理侧的 scale 加载时定死，三条都不存在。
-- E4M3 每个 2 的幂区间只有 8 个值；scale 取 2 的幂时只改指数不改尾数。比最大的一行小 $$10^5$$ 倍的那一行，整个张量一个 scale 时有 44% 的元素被舍成 0，按块时误差不变；一个尖峰大到 40000 时，整个张量一个 scale 把没有尖峰的行拖进次正规数区，按块时这些行不受影响；每行有一列 50000 的通道异常值时，其余列的误差 current 0.0613、1×128 0.0538、MXFP8 0.0359，块越短被拖累的数越少。比较时要按行统计、数变成 0 的元素，全局误差会被尖峰行主导。反向梯度上，delayed 和 current 默认用 E5M2，误差约是按块与 MXFP8 用的 E4M3 的两倍。
+- E4M3 每个 2 的幂区间只有 8 个值；scale 取 2 的幂时只改指数不改尾数。比最大的一行小 $$10^5$$ 倍的那一行，整个张量一个 scale 时有 44% 的元素被舍成 0，按块时误差不变；一个尖峰大到 40000 时，整个张量一个 scale 把没有尖峰的行拖进次正规数区，按块时这些行不受影响；每行有一列 50000 的通道异常值时，其余列的误差 current 6.1%、1×128 5.4%、MXFP8 3.6%，块越短被拖累的数越少。比较时要按行统计、数变成 0 的元素，全局误差会被尖峰行主导。反向梯度上，delayed 和 current 默认用 E5M2，误差约是按块与 MXFP8 用的 E4M3 的两倍。
 - 自己写量化 kernel：看历史只要一个 kernel，转换时顺带用 `atomic_max` 记下最大值；current 要两个 kernel，先求最大值再转换；MXFP8 一个 program 管 32 个数，读进寄存器后求最大值、定 scale、转换一次做完。
 - 硬件：delayed 与 current 要 SM ≥ 8.9；按块要 SM ≥ 9.0 且 CUDA ≥ 12.9；MXFP8 只在 SM 10.x。不传 recipe 时 SM 10.x 用 MXFP8，SM 12.0 及以上用 current，其余用 delayed；硬件不支持时 `check_recipe_support` 抛 `RuntimeError`，不退回别的 recipe。
 - 接入：TE 里换 recipe 就是换传给 `te.autocast` 的对象；Megatron-LM 用 `--fp8-format` 打开 FP8、`--fp8-recipe` 选 recipe（默认 `delayed`），格式总是取 `--fp8-format`。
@@ -339,7 +339,7 @@ Table: 本文的章节安排
 - RMSNorm 一次调用上的四个选择点：`CustomOp` 构造时按平台选方法、批不变开关、IR 优先级表、PyTorch Dispatcher 按设备。
 - 编译器对一个算子有两个相反的要求：看得见原语才能融合，又要一个能整体替换的节点让融合 pass 匹配。
 - vLLM 自己的融合 pass 补的是 Inductor 做不到的三类：一边是不透明的手写算子、一边是通信、一边是引擎私有的状态。默认配置下，单卡 bf16 的 Llama 一个融合 pass 都不开。
-- 三种融合办法，确认有没有生效的地方各不相同：编译器自动融合看 profiler 里 `triton_` 开头的 kernel；图上按模式替换看 debug 日志里的 `fusion pass matches` 和各 pass 的 `Replaced N patterns`，命中编译缓存时没有这些日志；在模型代码里直接调的，看调用点查表查到了什么。
+- 三种融合办法，确认有没有生效的地方各不相同：编译器自动融合看 profiler 里 `triton_` 开头的 kernel；图上按模式替换看 debug 日志里的 `fusion pass matches`，命中编译缓存时没有这条日志；在模型代码里直接调的，看调用点查表查到了什么。
 - 不透明算子四项代价：融合断开、要写 Fake 实现、原地修改要绕函数化、选择结果固化进编译产物。
 - 默认 `FULL_AND_PIECEWISE` 在 attention 处切图，切口也是融合的边界。
 - 四类症状各修在一层：起不来，修交付或实现的签名；选错或回退，修配置或能力声明；数值超出容忍度，修 kernel；变慢，先看是不是回退、融合没发生或缓存键变了。
@@ -358,14 +358,14 @@ Table: 本文的章节安排
 
 - 一次选择里的五个问题：候选在哪登记、谁判断能不能做、几个都能做时取谁、全都不能做怎么办、怎么知道选了谁。
 - 绑的东西给出最早、最晚的界限：候选实现各要一份互不兼容的持久布局的三套（线性层 kernel、attention 后端、MoE 专家实现）最晚在构造或加载时定；绑本步属性的（all-reduce、通信与 GEMM 的重叠、采样与拒绝采样、MoE 的分块参数、LoRA 的编号表）最早到调用时才能定；什么都不绑的（`CustomOp`、vLLM IR）哪个时间点都行；融合 pass 绑图里相邻的算子模式，在编译时定。一项选择只要改写了别的数据，就只能做一次，除非几个实现读的是改写后的同一份。
-- 三张表之外的四种情形：共用一份持久状态的候选可以分段、分步选（GDN 的 prefill 与 decode kernel）；绑一块常驻缓冲区的部分只定一次（`GemmRsAr` 的 `partial`）；跨步状态让一个「不绑布局」的选择也带上了历史（FP8 的 delayed scaling）；每步变的可以是数据，不是实现（LoRA 的编号表）。
+- 四种容易看错的情形：共用一份持久状态的候选可以分段、分步选（GDN 的 prefill 与 decode kernel）；绑一块常驻缓冲区的部分只定一次（`GemmRsAr` 的 `partial`）；跨步状态让一个「不绑布局」的选择也带上了历史（FP8 的 delayed scaling）；每步变的可以是数据，不是实现（LoRA 的编号表）。
 - 看的是候选之间是否共用同一份持久布局，不是算子有没有持久布局：ROCm 上的 `RDNAHybridW4A16LinearKernel` 把 4 bit 权重只存一份，每次调用按激活的行数在 HIP 的 skinny GEMM 和 Triton kernel 之间切换；`TritonOrDeepGemmExperts` 每步把同一对 `w1`、`w2` 交给 DeepGEMM 或 Triton。两者都把切换做在一个候选的内部，构造时照常只选一次。
-- 三张表共十七行（构造或加载时定 6 行、编译期或每步定 8 行、训练侧 3 行），分两次定的 LoRA、线性注意力与 SSM、MoE 各占两行；`PluggableLayer` 换整个层的类，按硬件分开的模型目录换整个模型的实现，它们不选 kernel，单列一张表。
+- 附录的三张表共十七行（构造或加载时定 6 行、编译期或每步定 8 行、训练侧 3 行），分两次定的 LoRA、线性注意力与 SSM、MoE 各占两行；`PluggableLayer` 换整个层的类，按硬件分开的模型目录换整个模型的实现，它们不选 kernel，单列一张表。
 - 执行方式会改写「每步定」：回放 CUDA Graph 时，all-reduce、MoE 的查表、GEMM 重叠的门槛每个捕获尺寸定一次；LoRA 的 grid 大小按 LoRA 档位分图；含 GDN 层的模型只有纯 decode 的 batch 整图回放；token 数不超过 `max_token_num` 的编译范围里，all-reduce 与 RMSNorm 在编译时就换成了融合 kernel；采样和拒绝采样在图外，每步都判断。
 - Megatron-LM 的优化器在导入时选定，原因是依赖探测（三级 `try` / `except ImportError`），和绑什么无关；FP8 recipe 在进入 `autocast` 时定，因为 recipe 由调用方随上下文传入。
 - 有兜底的都是不绑布局、绑本步属性或候选共用状态的；绑互不兼容持久布局的三套都没有兜底。
 - vLLM IR 满足前三条仍被弃用：四个条件评的是选择层做得好不好，不评这里该不该有一层。
-- 回退：越细、越频繁、越属于正常工况，越应该静默并留下计数；越粗、越一次性、越违背部署者意图，越应该报错或大声告警。
+- 回退按三个问题走：部署者点名要的，做不了就报错；每次调用都可能发生的，悄悄换、记个数；启动时一次性的，有兜底就换过去并告警，没有就报错并列出理由。
 - 整层算子只在结构稳定且收益显著的地方做；原语和复合算子的回退最便宜，原图就是回退。
 - 判断一处选择是否越层的三个问题：部署者能不能不改代码换掉它，结果能不能在日志里看到，加新实现要不要改调用方。
 
@@ -379,12 +379,12 @@ Table: 本文的章节安排
 
 ### 1. 绑什么，决定什么时候定
 
-总纲的[分类表](/operator-development-from-kernel-to-engine.html#这些算子为什么不能用同一套办法接)按「绑什么」给各类算子排了时间点。[《多实现的选择与回退》的三张表](/multiple-implementations-selection-and-fallback.html#2-选-kernel-或实现的机制按什么时候定分三张表)按什么时候定把各套机制分成三张表；下表的「绑什么」「什么时候定」两列照抄这三张表的十七行，再加两列后果，并补上表外的带反向的算子：
+总纲的[分类表](/operator-development-from-kernel-to-engine.html#这些算子为什么不能用同一套办法接)按「绑什么」给各类算子排了时间点。[《多实现的选择与回退》的附录](/multiple-implementations-selection-and-fallback.html#1-各套机制的结果存在哪)按什么时候定把各套机制分成三张表；下表的「绑什么」「什么时候定」两列照抄这三张表的十七行，再加两列后果，并补上表外的带反向的算子：
 
 | 算子（机制） | 绑什么 | 什么时候定 | 结果存在哪 | 运行中能换吗 | 没被选中的实现占资源吗 | 详见 |
 |---|---|---|---|---|---|---|
 | RMSNorm、激活、RoPE（`CustomOp`） | 不绑 | 构造层时 | 层对象的 `_forward_method`，一个方法引用 | 原理上能；机制只在构造时选一次 | 不占 | [《无状态小算子——RMSNorm、激活与 RoPE》](/stateless-operators-rmsnorm-activation-and-rope.html#2-customop-的机制注册构造时选方法调用) |
-| RMSNorm、RoPE 等五个算子（vLLM IR 的优先级表，已弃用） | 不绑 | 装表在 worker 启动时<br/>选择在编译时；不开编译则每次调用 | `IrOp._priority_impls`，每个算子进程内一份 | 能：不开编译时每次调用都沿表重选 | 不占 | [《算子的运行与排障》](/operator-runtime-and-troubleshooting.html#2-ir-优先级表怎样决定用哪个实现) |
+| RMSNorm、RoPE 等五个算子（vLLM IR 的优先级表，已弃用） | 不绑 | 装表在 worker 启动时<br/>选择在编译时；不开编译则每次调用 | `IrOp._priority_impls`，每个算子进程内一份 | 能：不开编译时每次调用都沿表重选 | 不占 | [《算子的运行与排障》](/operator-runtime-and-troubleshooting.html#3-候选表怎样来) |
 | 低比特线性层 | 各 kernel 互不兼容的权重布局 | 构造层时选<br/>权重加载后按选中的 kernel 重排 | 层上的 `quant_method.kernel`，和重排过的权重 | 不能：换 kernel 要重排权重<br/>候选内部共用一份权重的可以：`RDNAHybridW4A16LinearKernel` | 不占 | [《低比特线性层》](/low-bit-linear-layer-operators.html#六vllm-怎样选-kernel) |
 | LoRA，第一行（选 wrapper） | 平台；不绑 adapter 的数值 | 构造 LoRA 管理器时（`load_lora_model`，基座权重处理完之后），一次 | 交给每个 `*WithLoRA` 层的 wrapper；槽位张量 `[max_loras, …]` 同时分配 | 进程内不换：一个平台只有一种实现 | 不占；槽位按 `max_loras` 常驻，和加载了几个 adapter 无关 | [《LoRA：按请求挂不同 adapter 的线性层》](/lora-operators.html#2-v0350-里的选择点) |
 | LoRA，第二行（编号表与分块） | 本步每个 token 挂哪个 adapter<br/>本次调用的 token 数 | 每步：`set_adapter_mapping`，映射或槽位布局变了才 `update_metadata` 重建编号表<br/>每次调用：`get_lora_op_configs` 按 M 是否小于 128 取分块<br/>回放 CUDA Graph 时：grid 第三维按捕获的 LoRA 档位 | wrapper 上预分配的编号表张量，每步原地拷入 | 能：下一步重建编号表 | 不占 | [《LoRA：按请求挂不同 adapter 的线性层》](/lora-operators.html#4-每一步的编号表) |
@@ -396,7 +396,7 @@ Table: 本文的章节安排
 | all-reduce | 本步消息的大小 | 启动时建候选<br/>每次调用走判断链<br/>回放 CUDA Graph 时：每个捕获尺寸一次 | 不存 | 能：各候选读写同一个普通张量 | 占：每个候选的缓冲区常驻 | [《通信算子——all-reduce 及其与计算的重叠》](/communication-operators-all-reduce-and-overlap.html#五每次调用怎样选) |
 | 通信与 GEMM 的重叠（序列并行） | 本次调用的 token 数<br/>`GemmRsAr` 另绑一块常驻的对称内存 `partial` | 启动时：`maybe_init_gemm_rs_ar` 定能不能用，开关定 RS 或 AR 模式<br/>构造时：每个投影层 `can_run`<br/>每次调用：`should_run` 加模型自己的门槛；all-gather 一侧 `can_sp_all_gather_matmul` | 进程级的 `GemmRsAr` 对象，不能用时模型拿到 `None`；每次调用的选择不存 | 每次调用能：两条路输出同一段 token 的结果<br/>RS 与 AR 模式进程内不换：`partial` 只建一份 | 占：`partial` 按 `max_num_batched_tokens` 常驻 | [《通信算子——all-reduce 及其与计算的重叠》](/communication-operators-all-reduce-and-overlap.html#2-方案二一个-kernel-里边算边加vllm-的-gemmrsar) |
 | 采样 | 本步这一批请求的采样参数<br/>这一步有没有草稿 token | 启动时探测<br/>每步：有草稿 token 整批走 `RejectionSampler`，否则 `Sampler` 再判断融合或分步 | 不存 | 能：几条路读同一份 logits | 几乎不占 | [《采样算子——每步按请求选实现》](/sampling-operators.html#4-每步怎样选中它) |
-| 编译期的融合 pass | 图里相邻的算子模式 | 编译时，每个 token 数范围一次 | 编译出的图，进编译缓存 | 不换：改了开关，缓存失效后重新编译 | 不占 | [《算子的运行与排障》](/operator-runtime-and-troubleshooting.html#五vllm-的融合-pass) |
+| 编译期的融合 pass | 图里相邻的算子模式 | 编译时，每个 token 数范围一次 | 编译出的图，进编译缓存 | 不换：改了开关，缓存失效后重新编译 | 不占 | [《算子的运行与排障》](/operator-runtime-and-troubleshooting.html#五vllm-自己的融合-pass) |
 | 优化器实现（PyTorch） | 不绑：三种实现读写同一份状态 | 构造优化器时传参<br/>都没传时每次 `step` 判断，结果不变 | `param_groups` 里每组的 `foreach`、`fused` | 原理上能：状态不用转换 | 不占 | [《融合优化器》](/fused-optimizer-operators.html#3-没有指定时默认用哪种) |
 | 优化器实现（Megatron-LM） | 不绑；按环境里装了哪些库探测 | 导入 `megatron.core.optimizer` 时 | 模块里 `Adam` 这个名字指向的类 | 进程内不换：导入只执行一次 | 不占 | [《融合优化器》](/fused-optimizer-operators.html#2-megatron-lm按导入是否成功在三个库之间回退) |
 | FP8 训练的 recipe（Transformer Engine） | delayed scaling 绑跨步状态：每个模块的 scale 与 amax 历史<br/>其余几种不绑：scale 取自这一步 | 进入 `te.autocast` 时：用传入的 recipe，不传时 `get_default_fp8_recipe` 按算力选<br/>Megatron-LM：`--fp8-recipe` 经 `get_fp8_recipe` 构造 | 模块的 `fp8_meta["recipe"]`；delayed scaling 另在 `fp8_meta` 里建状态，经 `_extra_state` 进 checkpoint | 能：换传给 `autocast` 的对象，模块不用改<br/>delayed scaling 的状态换走后用不上 | 不占 | [《FP8 训练算子：缩放系数从哪来》](/fp8-training-operators.html#1-te换传给-autocast-的对象) |
@@ -406,13 +406,13 @@ Table: 各类算子绑什么、什么时候定，以及定了之后的后果
 
 **说明**：
 
-- 「运行中能换吗」一列为「不能」的三行，正是选择之后改写了别的数据的三行：重排过的权重、按后端要求分配的 KV cache、转换过的专家权重。决定它们的是候选之间是否共用同一份持久布局：`RDNAHybridW4A16LinearKernel` 和 `TritonOrDeepGemmExperts` 内部的两个实现读同一份权重，所以能在运行中切换（[「绑的东西决定最早、最晚什么时候能定」](/multiple-implementations-selection-and-fallback.html#1-绑的东西决定最早最晚什么时候能定)）；
+- 「运行中能换吗」一列为「不能」的三行，正是选择之后改写了别的数据的三行：重排过的权重、按后端要求分配的 KV cache、转换过的专家权重。决定它们的是候选之间是否共用同一份持久布局：`RDNAHybridW4A16LinearKernel` 和 `TritonOrDeepGemmExperts` 内部的两个实现读同一份权重，所以能在运行中切换（[「绑了什么，决定什么时候能定」](/multiple-implementations-selection-and-fallback.html#1-绑了什么决定什么时候能定)）；
 - 线性注意力与 SSM 是「共用一份持久状态」的例子：递推状态每步原地覆盖，prefill 和 decode 的 kernel 读写同一个槽位，所以 prefill 的 kernel 构造时定、decode 的每步按 batch 的组成换。H100 上 Qwen3-Next 的 GDN 层 prefill 用 FlashInfer、decode 用 FLA 的 packed decode，两个库的 kernel 接力读写同一个槽位；
 - LoRA 每步变的是数据，不是实现：一个平台只有一种 kernel，构造时定；每步重建的是「每个 token 用哪个槽位」的编号表，换 adapter 只是把 A、B 拷进启动时就分配好的槽位。这些选择都不需要 adapter 的数值，所以槽位能在加载任何 adapter 之前分配；
 - 同时绑两样的拆成两次定：MoE、LoRA、线性注意力与 SSM 各在构造时定一半、每步定另一半；`GemmRsAr` 绑常驻缓冲区的模式启动时定、用不用每次调用定；
-- 执行方式会改写「每步定」：回放 CUDA Graph 时图内的 all-reduce、MoE 查表、GEMM 重叠的门槛变成每个捕获尺寸定一次，LoRA 的 grid 按 LoRA 档位分图，含 GDN 层的模型只有纯 decode 的 batch 整图回放；开编译时 all-reduce 与 RMSNorm 的融合按 token 数范围在编译时定；采样在图外仍每步判断（[「执行方式会改写「每步定」的时间点」](/multiple-implementations-selection-and-fallback.html#16-执行方式会改写每步定的时间点)）；
+- 执行方式会改写「每步定」：回放 CUDA Graph 时图内的 all-reduce、MoE 查表、GEMM 重叠的门槛变成每个捕获尺寸定一次，LoRA 的 grid 按 LoRA 档位分图，含 GDN 层的模型只有纯 decode 的 batch 整图回放；开编译时 all-reduce 与 RMSNorm 的融合按 token 数范围在编译时定；采样在图外仍每步判断（[「CUDA Graph 和编译会改变时间」](/multiple-implementations-selection-and-fallback.html#4-cuda-graph-和编译会改变时间)）；
 - Megatron-LM 和 FP8 recipe 两行的时间点不是由「绑什么」决定的：Megatron-LM 定在导入时，是因为选法是探测依赖库；FP8 recipe 定在进入 `autocast` 时，是因为 recipe 由调用方随上下文传入；
-- 候选在哪登记、谁声明能力、部署者怎样覆盖、选不到时怎样、结果怎样观测，逐机制的比较在[《多实现的选择与回退》的第四章](/multiple-implementations-selection-and-fallback.html#四一个好的选择层要满足的四个条件)。
+- 候选在哪登记、谁声明能力、部署者怎样覆盖、选不到时怎样、结果怎样观测，逐机制的比较在[《多实现的选择与回退》的第四章](/multiple-implementations-selection-and-fallback.html#四一个好的选择层要满足四条)。
 
 ### 2. 实现路线与融合办法在各类算子上的样子
 
@@ -525,7 +525,7 @@ Table: 各篇里出现的状态，按存活时间由短到长排
 |---|---|---|
 | 实现路线与融合办法 | kernel 从哪来：原语组合、直接手写、调外部库；怎样和前后的算子融合：编译器自动融合、图上按模式替换、在模型代码里直接调融合算子 | [《算子的实现路线》](/operator-implementation-routes.html#二三条实现路线) |
 | Python 入口 | 手写的 kernel 让 Python 调到的三种办法：注册成 PyTorch 算子、直接调 Triton 这类 Python 函数、import 外部库的包 | [《算子的实现路线》](/operator-implementation-routes.html#五手写的-kernel-怎样让-python-调到) |
-| 融合、不透明 | 相邻几步放进一个 kernel，中间结果不写回显存；编译器只知道形状、看不到里面算什么 | [《算子的实现路线》](/operator-implementation-routes.html)、[《算子的运行与排障》](/operator-runtime-and-troubleshooting.html#六不透明算子的代价) |
+| 融合、不透明 | 相邻几步放进一个 kernel，中间结果不写回显存；编译器只知道形状、看不到里面算什么 | [《算子的实现路线》](/operator-implementation-routes.html)、[《算子的运行与排障》](/operator-runtime-and-troubleshooting.html#六手写-kernel-在编译里的代价) |
 | 契约 | 公式加容忍度：与基准的差不超过 atol + rtol × 基准值 | [《无状态小算子——RMSNorm、激活与 RoPE》](/stateless-operators-rmsnorm-activation-and-rope.html#4-什么样的输出算对atol-与-rtol) |
 | 参考实现 | 只用 PyTorch 原语写的那一份：语义、对拍基准、兜底 | [《无状态小算子——RMSNorm、激活与 RoPE》](/stateless-operators-rmsnorm-activation-and-rope.html#三最小实现用-pytorch-原语写的参考实现) |
 | schema、DispatchKey、Fake 实现 | 参数和哪些会被改写；按设备挂实现的键；编译时只推形状的实现 | [《无状态小算子——RMSNorm、激活与 RoPE》](/stateless-operators-rmsnorm-activation-and-rope.html#六pytorch-算子的注册与交付) |
@@ -557,12 +557,12 @@ Table: 各篇里出现的状态，按存活时间由短到长排
 | 跨步状态 | 这一步算出来、下一步还要用的东西：优化器的矩、delayed scaling 的 scale 与 amax 历史 | [《融合优化器》](/fused-optimizer-operators.html#二adamw-的一步算什么)、[《FP8 训练算子：缩放系数从哪来》](/fp8-training-operators.html#十一有状态的算子怎样验收) |
 | delayed scaling | 用历史的 amax 定这一步的 scale | [《FP8 训练算子：缩放系数从哪来》](/fp8-training-operators.html#5-te-里的状态长什么样) |
 | current、按块、MXFP8 scaling | scale 取自这一步：整个张量一个；1×128 或 128×128 一块一个；每 32 个一个 E8M0 | [《FP8 训练算子：缩放系数从哪来》](/fp8-training-operators.html#4-四种做法对照) |
-| 融合 pass | 编译时在图里找出一段固定组合，换成一个融合 kernel | [《算子的运行与排障》](/operator-runtime-and-troubleshooting.html#五vllm-的融合-pass) |
+| 融合 pass | 编译时在图里找出一段固定组合，换成一个融合 kernel | [《算子的运行与排障》](/operator-runtime-and-troubleshooting.html#五vllm-自己的融合-pass) |
 | 捕获档位 | CUDA Graph 只录一组固定的 batch 大小，实际的 batch 向上补齐 | [《算子的运行与排障》](/operator-runtime-and-troubleshooting.html#七与-cuda-graph-的配合) |
-| 互不兼容的持久布局 | 每个候选实现要求权重或 KV cache 按自己的方式排；候选之间共用一份布局时仍能在运行中切换 | [《多实现的选择与回退》](/multiple-implementations-selection-and-fallback.html#1-绑的东西决定最早最晚什么时候能定) |
-| 执行方式改写「每步定」 | 回放 CUDA Graph 时图内的选择每个捕获尺寸定一次，开编译时融合 pass 按 token 数范围在编译时定 | [《多实现的选择与回退》](/multiple-implementations-selection-and-fallback.html#16-执行方式会改写每步定的时间点) |
-| 选择层的四个条件 | 有序候选、能力自声明、必定成功的兜底、可解释可观测 | [《多实现的选择与回退》](/multiple-implementations-selection-and-fallback.html#四一个好的选择层要满足的四个条件) |
-| 越层写法 | 选择写进了共用的模型代码、kernel 的 launch 函数或环境变量 | [《多实现的选择与回退》](/multiple-implementations-selection-and-fallback.html#七越层写法) |
+| 互不兼容的持久布局 | 每个候选实现要求权重或 KV cache 按自己的方式排；候选之间共用一份布局时仍能在运行中切换 | [《多实现的选择与回退》](/multiple-implementations-selection-and-fallback.html#1-绑了什么决定什么时候能定) |
+| 执行方式改写「每步定」 | 回放 CUDA Graph 时图内的选择每个捕获尺寸定一次，开编译时融合 pass 按 token 数范围在编译时定 | [《多实现的选择与回退》](/multiple-implementations-selection-and-fallback.html#4-cuda-graph-和编译会改变时间) |
+| 选择层的四个条件 | 有序候选、能力自声明、必定成功的兜底、可解释可观测 | [《多实现的选择与回退》](/multiple-implementations-selection-and-fallback.html#四一个好的选择层要满足四条) |
+| 越层写法 | 选择写进了共用的模型代码、kernel 的 launch 函数或环境变量 | [《多实现的选择与回退》](/multiple-implementations-selection-and-fallback.html#八没有写进选择层的选择) |
 
 Table: 系列概念与对应文章
 
@@ -605,11 +605,11 @@ Table: 系列概念与对应文章
 | 状态可以都登记成 buffer | 第一次前向才创建、形状取决于配方的状态登记不了，要走 `get_extra_state` | [《FP8 训练算子：缩放系数从哪来》](/fp8-training-operators.html#1-要进-checkpoint) |
 | FP8 训练开重计算，就得用 TE 自己的 `checkpoint` | 只有 delayed scaling 需要；current、按块、MXFP8 的 scale 只由这一次的输入定，两遍前向逐位相同 | [《FP8 训练算子：缩放系数从哪来》](/fp8-training-operators.html#3-第四章的麻烦还在不在) |
 | 换成 MXFP8 接着训，旧 checkpoint 里的 FP8 状态不用管 | 加载 delayed scaling 存下的 `_extra_state` 仍要设 `NVTE_ALLOW_UNSAFE_PICKLE_EXTRA_STATE=1`，否则抛 `RuntimeError` | [《FP8 训练算子：缩放系数从哪来》](/fp8-training-operators.html#1-要进-checkpoint) |
-| 开不开编译跑的是同一个 kernel | H100 上默认一个是手写 CUDA kernel，一个是 Inductor 生成的 Triton kernel | [《算子的运行与排障》](/operator-runtime-and-troubleshooting.html#1-两种运行方式与随之变化的默认值) |
-| 默认日志里能看到每层选了哪个 kernel | 线性层、attention、MoE 选中了谁都在 debug 级 | [《算子的运行与排障》](/operator-runtime-and-troubleshooting.html#1-各类算子怎样确认实际跑的是哪个实现) |
-| 这么多套选择机制是历史包袱，应该合成一套 | 绑的东西不同，能定的时间点就不同；满足三个条件的 vLLM IR 也被弃用了 | [《多实现的选择与回退》](/multiple-implementations-selection-and-fallback.html#三按绑什么什么时候定比较全部选择机制) |
-| 权重按 kernel 重排过的算子，运行中都换不了实现 | 看候选之间是否共用一份布局：`RDNAHybridW4A16LinearKernel`、`TritonOrDeepGemmExperts` 内部的两个实现读同一份权重，能切换 | [《多实现的选择与回退》](/multiple-implementations-selection-and-fallback.html#1-绑的东西决定最早最晚什么时候能定) |
-| 回退都应该打告警 | 每次调用随形状发生的回退属于正常工况，告警会淹没日志 | [《多实现的选择与回退》](/multiple-implementations-selection-and-fallback.html#5-什么时候该静默什么时候该报错) |
+| 开不开编译跑的是同一个 kernel | H100 上默认一个是手写 CUDA kernel，一个是 Inductor 生成的 Triton kernel | [《算子的运行与排障》](/operator-runtime-and-troubleshooting.html#1-两种运行方式) |
+| 默认日志里能看到每层选了哪个 kernel | 线性层、attention、MoE 选中了谁都在 debug 级 | [《算子的运行与排障》](/operator-runtime-and-troubleshooting.html#2-各类算子看哪里) |
+| 这么多套选择机制是历史包袱，应该合成一套 | 绑的东西不同，能定的时间点就不同；满足三个条件的 vLLM IR 也被弃用了 | [《多实现的选择与回退》](/multiple-implementations-selection-and-fallback.html#三什么时候选) |
+| 权重按 kernel 重排过的算子，运行中都换不了实现 | 看候选之间是否共用一份布局：`RDNAHybridW4A16LinearKernel`、`TritonOrDeepGemmExperts` 内部的两个实现读同一份权重，能切换 | [《多实现的选择与回退》](/multiple-implementations-selection-and-fallback.html#1-绑了什么决定什么时候能定) |
+| 回退都应该打告警 | 每次调用随形状发生的回退属于正常工况，告警会淹没日志 | [《多实现的选择与回退》](/multiple-implementations-selection-and-fallback.html#5-三个问题走到底) |
 
 Table: 常见误区与事实
 
@@ -701,7 +701,7 @@ Table: 常见误区与事实
 
     <details markdown="1"><summary>答案</summary>
 
-    scale = 448 / 50000 = 0.00896。乘上 scale 后小于 $$2^{-10} \approx 0.000977$$（最小次正规数的一半）的舍成 0，即原值 $$|x| < 0.000977 / 0.00896 \approx 0.109$$；标准正态里这样的数约占 8.7%（文中实验 8 行一共 2040 个这样的元素，170 个变成 0，8.3%）。乘上 scale 后小于 $$2^{-6}$$ 的进次正规数区，即 $$|x| < 0.0156 / 0.00896 \approx 1.74$$，标准正态里九成以上的数都在这里，有效位数比正规数少。MXFP8 时，不含异常值的 7 块各按自己的 amax（约 2 到 3）定 scale，元素都留在正规数区；只有和异常值同一块的 31 个元素还按 50000 定 scale，每行约 2.7 个变成 0（实验里 26 个）。依据：[《FP8 训练算子：缩放系数从哪来》的「有一列特别大：块越小越好」](/fp8-training-operators.html#2-有一列特别大块越小越好)。
+    scale = 448 / 50000 = 0.00896。乘上 scale 后小于 $$2^{-10} \approx 0.000977$$（最小次正规数的一半）的舍成 0，即原值 $$|x| < 0.000977 / 0.00896 \approx 0.109$$；标准正态里这样的数约占 8.7%（配套脚本里 8 行一共 2040 个这样的元素，170 个变成 0，8.3%）。乘上 scale 后小于 $$2^{-6}$$ 的进次正规数区，即 $$|x| < 0.0156 / 0.00896 \approx 1.74$$，标准正态里九成以上的数都在这里，有效位数比正规数少。MXFP8 时，不含异常值的 7 块各按自己的 amax（约 2 到 3）定 scale，元素都留在正规数区；只有和异常值同一块的 31 个元素还按 50000 定 scale，每行约 2.7 个变成 0（实验里 26 个）。依据：[《FP8 训练算子：缩放系数从哪来》的「有一列特别大：块越小越好」](/fp8-training-operators.html#2-有一列特别大块越小越好)。
 
     </details>
 
@@ -719,7 +719,7 @@ Table: 常见误区与事实
 
    <details markdown="1"><summary>答案</summary>
 
-   [《低比特线性层》](/low-bit-linear-layer-operators.html#3-候选表与排序的依据)：H100 选 `MacheteLinearKernel`，它和 `CutlassW4A8LinearKernel` 都要求算力正好是 90，B200 上落到 `MarlinLinearKernel`；权重按 Marlin 的布局重排，这发生在加载时。[《attention 后端与 KV cache》](/attention-backends-and-kv-cache-operators.html#2-cuda-的优先级表)：优先级表按 compute capability 给，H100 默认 `FLASH_ATTN`，B200 默认 `FLASHINFER`，KV cache 按新后端的要求分配，元数据和 CUDA Graph 的支持级别跟着变。[《无状态小算子——RMSNorm、激活与 RoPE》](/stateless-operators-rmsnorm-activation-and-rope.html#2-开编译参考实现能被融合)：RMSNorm 什么都不绑，默认开编译时两块卡上都是参考实现的原语交给 Inductor。[《算子的运行与排障》](/operator-runtime-and-troubleshooting.html#1-full_and_piecewise默认的捕获方式)：数据中心 Blackwell 上平台给了另一组默认的捕获档位。这些都是启动时一次性的决定，换卡等于重新启动，权重重排、KV cache 分配、编译和捕获全部重做。
+   [《低比特线性层》](/low-bit-linear-layer-operators.html#3-候选表与排序的依据)：H100 选 `MacheteLinearKernel`，它和 `CutlassW4A8LinearKernel` 都要求算力正好是 90，B200 上落到 `MarlinLinearKernel`；权重按 Marlin 的布局重排，这发生在加载时。[《attention 后端与 KV cache》](/attention-backends-and-kv-cache-operators.html#2-cuda-的优先级表)：优先级表按 compute capability 给，H100 默认 `FLASH_ATTN`，B200 默认 `FLASHINFER`，KV cache 按新后端的要求分配，元数据和 CUDA Graph 的支持级别跟着变。[《无状态小算子——RMSNorm、激活与 RoPE》](/stateless-operators-rmsnorm-activation-and-rope.html#2-开编译参考实现能被融合)：RMSNorm 什么都不绑，默认开编译时两块卡上都是参考实现的原语交给 Inductor。[《算子的运行与排障》](/operator-runtime-and-troubleshooting.html#1-录一次放很多次)：数据中心 Blackwell 上平台给了另一组默认的捕获档位。这些都是启动时一次性的决定，换卡等于重新启动，权重重排、KV cache 分配、编译和捕获全部重做。
 
    </details>
 
@@ -727,7 +727,7 @@ Table: 常见误区与事实
 
    <details markdown="1"><summary>答案</summary>
 
-   RMSNorm 与激活：可以什么都不做。`CustomOp` 的 `forward_oot` 在基类里转调 `forward_native`，原语能跑就能用（[《无状态小算子——RMSNorm、激活与 RoPE》](/stateless-operators-rmsnorm-activation-and-rope.html#3-rmsnorm-的几个方法各写了什么)）。量化线性层：必须做。候选表里没有这个平台的键，选择函数取到空表直接抛 `ValueError`；要用 `register_linear_kernel` 登记一个 kernel，实现四个方法（[《低比特线性层》](/low-bit-linear-layer-operators.html#3-登记树内与树外)）。attention：必须做。它没有兜底，平台的 `get_attn_backend_cls` 返回空串时抛 `ValueError`；要交一个后端的三个类，`_cudagraph_support` 可以先设 `NEVER`（[《attention 后端与 KV cache》](/attention-backends-and-kv-cache-operators.html#6-rocmcpuxpu-的做法)）。all-reduce：单卡不需要；多卡时树外平台换掉整个 communicator（[《通信算子——all-reduce 及其与计算的重叠》](/communication-operators-all-reduce-and-overlap.html#3-不改-vllm-仓库换掉整个-communicator)）。LoRA：必须做，但没有候选表可插：在平台类的 `get_punica_wrapper()` 里返回自己的 `PunicaWrapperBase` 子类，至少实现六个方法，`PunicaWrapperCPU` 用 PyTorch 原语写成，可以当起点（[《LoRA：按请求挂不同 adapter 的线性层》](/lora-operators.html#6-加一种-lora-kernel)）。GDN 层：非 CUDA 平台上 `_resolve_gdn_prefill_backend` 直接返回 Triton，有 Triton 写的通用实现兜底，Triton 能在这块硬件上跑就能先用（[《线性注意力与 SSM：带定长递推状态的算子》](/linear-attention-and-ssm-operators.html#2-gdn-prefill-的-kernel)）。更大的替换用 `PluggableLayer.register_oot` 换整个层的类（[《多实现的选择与回退》](/multiple-implementations-selection-and-fallback.html#17-不选-kernel-的两套机制pluggablelayer-与按硬件分开的模型目录)）。先做哪个的依据是有没有兜底：有原语或通用实现兜底的可以后做，绑持久布局的两类没有兜底，必须先做。
+   RMSNorm 与激活：可以什么都不做。`CustomOp` 的 `forward_oot` 在基类里转调 `forward_native`，原语能跑就能用（[《无状态小算子——RMSNorm、激活与 RoPE》](/stateless-operators-rmsnorm-activation-and-rope.html#3-rmsnorm-的几个方法各写了什么)）。量化线性层：必须做。候选表里没有这个平台的键，选择函数取到空表直接抛 `ValueError`；要用 `register_linear_kernel` 登记一个 kernel，实现四个方法（[《低比特线性层》](/low-bit-linear-layer-operators.html#3-登记树内与树外)）。attention：必须做。它没有兜底，平台的 `get_attn_backend_cls` 返回空串时抛 `ValueError`；要交一个后端的三个类，`_cudagraph_support` 可以先设 `NEVER`（[《attention 后端与 KV cache》](/attention-backends-and-kv-cache-operators.html#6-rocmcpuxpu-的做法)）。all-reduce：单卡不需要；多卡时树外平台换掉整个 communicator（[《通信算子——all-reduce 及其与计算的重叠》](/communication-operators-all-reduce-and-overlap.html#3-不改-vllm-仓库换掉整个-communicator)）。LoRA：必须做，但没有候选表可插：在平台类的 `get_punica_wrapper()` 里返回自己的 `PunicaWrapperBase` 子类，至少实现六个方法，`PunicaWrapperCPU` 用 PyTorch 原语写成，可以当起点（[《LoRA：按请求挂不同 adapter 的线性层》](/lora-operators.html#6-加一种-lora-kernel)）。GDN 层：非 CUDA 平台上 `_resolve_gdn_prefill_backend` 直接返回 Triton，有 Triton 写的通用实现兜底，Triton 能在这块硬件上跑就能先用（[《线性注意力与 SSM：带定长递推状态的算子》](/linear-attention-and-ssm-operators.html#2-gdn-prefill-的-kernel)）。更大的替换用 `PluggableLayer.register_oot` 换整个层的类（[《多实现的选择与回退》](/multiple-implementations-selection-and-fallback.html#6-pluggablelayer-与按硬件分开的模型目录)）。先做哪个的依据是有没有兜底：有原语或通用实现兜底的可以后做，绑持久布局的两类没有兜底，必须先做。
 
    </details>
 
@@ -735,7 +735,7 @@ Table: 常见误区与事实
 
    <details markdown="1"><summary>答案</summary>
 
-   [《采样算子——每步按请求选实现》的「四项代价」](/sampling-operators.html#2-四项代价)给了两处：和不同的请求拼批，token 数不同，all-reduce 走的实现不同，浮点加法顺序不同，隐藏状态的末位可能不同；和一个带 seed 或贪心的请求拼在一批，采样从融合换到分步，随机数来源不同，抽到的 token 可能不同（分布相同）。开了投机解码时，同一批里只要有一个请求带草稿 token，整批走 `RejectionSampler`（[「每步怎样选中它」](/sampling-operators.html#4-每步怎样选中它)）。挂了 LoRA 时，shrink 默认用原子加累加 split-K 的各份，顺序不固定，同样的输入两次结果可能差最后一位（[《LoRA》的「shrink 与 expand」](/lora-operators.html#5-shrink-与-expand为什么分开各怎样分块)）。固定的办法：`VLLM_BATCH_INVARIANT=1` 把顺序不固定的 all-reduce 候选关掉，all-reduce + RMSNorm 的融合也随之关闭，LoRA 的 split-K 改成先写进临时张量、再按固定顺序相加；给请求带上 `seed`，它所在的批都走由（seed，位置）决定噪声的 Gumbel kernel。同一个开关还会影响别的算子：RMSNorm 的 `forward_cuda` 在批不变模式下调专门的 kernel（[《无状态小算子——RMSNorm、激活与 RoPE》](/stateless-operators-rmsnorm-activation-and-rope.html#3-rmsnorm-的几个方法各写了什么)），attention 的选择会筛掉没声明支持批不变的后端，线性注意力的后端不支持时直接报错。代价是放弃按消息大小选最快的实现和融合采样。排查时先按[《算子的运行与排障》](/operator-runtime-and-troubleshooting.html#1-各类算子怎样确认实际跑的是哪个实现)确认两次请求实际走的实现。
+   [《采样算子——每步按请求选实现》的「四项代价」](/sampling-operators.html#2-四项代价)给了两处：和不同的请求拼批，token 数不同，all-reduce 走的实现不同，浮点加法顺序不同，隐藏状态的末位可能不同；和一个带 seed 或贪心的请求拼在一批，采样从融合换到分步，随机数来源不同，抽到的 token 可能不同（分布相同）。开了投机解码时，同一批里只要有一个请求带草稿 token，整批走 `RejectionSampler`（[「每步怎样选中它」](/sampling-operators.html#4-每步怎样选中它)）。挂了 LoRA 时，shrink 默认用原子加累加 split-K 的各份，顺序不固定，同样的输入两次结果可能差最后一位（[《LoRA》的「shrink 与 expand」](/lora-operators.html#5-shrink-与-expand为什么分开各怎样分块)）。固定的办法：`VLLM_BATCH_INVARIANT=1` 把顺序不固定的 all-reduce 候选关掉，all-reduce + RMSNorm 的融合也随之关闭，LoRA 的 split-K 改成先写进临时张量、再按固定顺序相加；给请求带上 `seed`，它所在的批都走由（seed，位置）决定噪声的 Gumbel kernel。同一个开关还会影响别的算子：RMSNorm 的 `forward_cuda` 在批不变模式下调专门的 kernel（[《无状态小算子——RMSNorm、激活与 RoPE》](/stateless-operators-rmsnorm-activation-and-rope.html#3-rmsnorm-的几个方法各写了什么)），attention 的选择会筛掉没声明支持批不变的后端，线性注意力的后端不支持时直接报错。代价是放弃按消息大小选最快的实现和融合采样。排查时先按[《算子的运行与排障》](/operator-runtime-and-troubleshooting.html#2-各类算子看哪里)确认两次请求实际走的实现。
 
    </details>
 
@@ -751,7 +751,7 @@ Table: 常见误区与事实
 
    <details markdown="1"><summary>答案</summary>
 
-   [《无状态小算子——RMSNorm、激活与 RoPE》的第五章](/stateless-operators-rmsnorm-activation-and-rope.html#五什么时候选哪种实现)：默认时三步全是原语，Inductor 融成一个 kernel，每元素 7 字节。换成 `vllm_c` 后，图里是一个不透明的外部调用，Inductor 对它前后都不融；没有融合 kernel 时是两个 kernel、11 字节。但优先级表首项不是 `native` 正是打开 RMSNorm 与量化融合 pass 的条件之一，`RMSNormQuantFusionPass` 会把「`fused_add_rms_norm` 后接静态 FP8 量化」换成手写的融合 kernel，回到一个 kernel；模式匹配不上时才停在两个 kernel。确认办法见[《算子的运行与排障》的「确认融合有没有生效」](/operator-runtime-and-troubleshooting.html#6-确认融合有没有生效)：info 日志里最终的优先级表，debug 日志里 `fusion pass matches` 的匹配数（命中编译缓存时没有），最后用 profiler 看这一段实际启动了几个 kernel、名字是不是 `triton_` 开头。优先级表进编译缓存键，改了它会重新编译。两条路：保持默认交给 Inductor（对任何后继操作都适用），或者手写融合 kernel 加融合 pass（每种组合都要人写）。另外 `--ir-op-priority` 已弃用，用了会打警告（[《多实现的选择与回退》](/multiple-implementations-selection-and-fallback.html#4-vllm-ir-的优先级表什么都不绑可以推迟到编译时)）。
+   [《无状态小算子——RMSNorm、激活与 RoPE》的第五章](/stateless-operators-rmsnorm-activation-and-rope.html#五什么时候选哪种实现)：默认时三步全是原语，Inductor 融成一个 kernel，每元素 7 字节。换成 `vllm_c` 后，图里是一个不透明的外部调用，Inductor 对它前后都不融；没有融合 kernel 时是两个 kernel、11 字节。但优先级表首项不是 `native` 正是打开 RMSNorm 与量化融合 pass 的条件之一，`RMSNormQuantFusionPass` 会把「`fused_add_rms_norm` 后接静态 FP8 量化」换成手写的融合 kernel，回到一个 kernel；模式匹配不上时才停在两个 kernel。确认办法见[《算子的运行与排障》的「确认融合有没有生效」](/operator-runtime-and-troubleshooting.html#6-确认融合有没有生效)：info 日志里最终的优先级表，debug 日志里 `fusion pass matches` 的匹配数（命中编译缓存时没有），最后用 profiler 看这一段实际启动了几个 kernel、名字是不是 `triton_` 开头。优先级表进编译缓存键，改了它会重新编译。两条路：保持默认交给 Inductor（对任何后继操作都适用），或者手写融合 kernel 加融合 pass（每种组合都要人写）。另外 `--ir-op-priority` 已弃用，用了会打警告（[《多实现的选择与回退》](/multiple-implementations-selection-and-fallback.html#4-满足了三条仍被弃用)）。
 
    </details>
 
@@ -773,7 +773,7 @@ Table: 常见误区与事实
 
    **答案要点**：(1) 各类算子的实现绑的东西不同，能做决定的时间点就不同：绑互不兼容持久布局的最晚在构造或加载时定，定了不能换；绑本步属性的最早到调用时才能定；什么都不绑的哪个时间点都行。(2) 同时绑两样的拆成两次定：MoE 构造时选专家实现、每步查分块参数；LoRA 构造时按平台定 wrapper、每步重建编号表；线性注意力层构造时定后端和 prefill kernel、每步按 batch 的组成选 decode kernel。共用一份持久状态的候选可以分段选。(3) 执行方式又会改写时间点：回放 CUDA Graph 时图内的每步选择变成每个捕获尺寸定一次。(4) 每套机制回答的是同样的五个问题，可以用四个条件评判，但没有一套四条全满足。(5) vLLM IR 是为「同一算子多个实现」专门设计的，满足前三条，仍被弃用：上游改成每家硬件一份模型代码、融合写进模型之后，这一层要选的东西少了。
    **追问方向**：哪些机制有兜底、为什么；部署者能覆盖到什么程度；如果让你重新设计，哪些可以统一。
-   **好答案与一般答案的区别**：一般答案说「历史原因」；好答案用「绑什么 → 什么时候定」解释每一套为什么长成这样，并能指出各套在可观测性和覆盖方式上的具体缺口。依据：[《多实现的选择与回退》的第三章](/multiple-implementations-selection-and-fallback.html#三按绑什么什么时候定比较全部选择机制)。
+   **好答案与一般答案的区别**：一般答案说「历史原因」；好答案用「绑什么 → 什么时候定」解释每一套为什么长成这样，并能指出各套在可观测性和覆盖方式上的具体缺口。依据：[《多实现的选择与回退》的第三章](/multiple-implementations-selection-and-fallback.html#三什么时候选)。
 
    </details>
 
@@ -823,7 +823,7 @@ Table: 常见误区与事实
 
    **答案要点**：(1) 看失败的粒度和时间点。(2) 每次调用随形状或参数发生的回退属于正常工况，静默，但留计数或 debug 日志。(3) 启动时一次性决定的：有兜底就回退并打 warning、列出每个候选的理由；没有兜底就报错并附全部理由。(4) 部署者显式指定的实现不可用时报错；GDN 的 `--gdn-prefill-backend` 是反例，指定的不满足条件时告警后退回 Triton。(5) 兜底的代价：性能（W4A16 解量化兜底约 8.8 倍）、显存与速度二选一、掩盖首选实现的失效。
    **追问方向**：为什么绑持久布局的三套都没有兜底；回退了怎么让人知道比例；显式指定时退回自动选择有什么问题；FP8 recipe 为什么也没有兜底。
-   **好答案与一般答案的区别**：一般答案选一边；好答案给出判断树，并能用具体的倍数说明为什么有的地方报错比回退好。依据：[《多实现的选择与回退》的第五章](/multiple-implementations-selection-and-fallback.html#五回退设计静默回退还是报错)。
+   **好答案与一般答案的区别**：一般答案选一边；好答案给出判断树，并能用具体的倍数说明为什么有的地方报错比回退好。依据：[《多实现的选择与回退》的第五章](/multiple-implementations-selection-and-fallback.html#五选不到时悄悄换还是报错)。
 
    </details>
 
@@ -833,7 +833,7 @@ Table: 常见误区与事实
 
    **答案要点**：(1) 先分启动失败和运行异常。(2) 运行异常先确认实际跑的是哪个实现：带 debug 日志重启一次；构造时选的读层对象；每步才选的对照判断条件；最后用 profiler 看实际启动的 kernel。(3) 固定输入和优先级，一次只改一个开关：先单关 CUDA Graph，再切 eager。(4) 四类症状各修在一层：起不来修交付或签名；选错或回退修配置或能力声明；数值超出容忍度修 kernel；变慢先看是不是回退、融合没发生或缓存键变了。
    **追问方向**：为什么不能从没有跳过日志推断选中了谁；同一个请求随拼批对象变是不是 bug；开不开编译结果不同怎么归因。
-   **好答案与一般答案的区别**：一般答案直接怀疑 kernel；好答案先确认选中了谁，并知道每类算子的选择结果各在哪里看。依据：[《算子的运行与排障》的第八章](/operator-runtime-and-troubleshooting.html#八排障先确认选中了谁再按症状查)。
+   **好答案与一般答案的区别**：一般答案直接怀疑 kernel；好答案先确认选中了谁，并知道每类算子的选择结果各在哪里看。依据：[《算子的运行与排障》的第九章](/operator-runtime-and-troubleshooting.html#九按症状查)。
 
    </details>
 
@@ -870,7 +870,7 @@ Table: 掌握程度的判据
 | 用 Triton 写一类算子的最小 GPU kernel | 选一类：低比特线性层、LoRA、分页 attention、线性注意力的 decode 一步、RMSNorm 的前向与反向<br/>一页说明：一个 program 负责什么、grid 怎么开、掩码管什么、哪一步对应 CPU 参考的哪一行<br/>和 CPU 参考对拍的脚本 | [边读边解包的 W4A16 GEMM](/low-bit-linear-layer-operators.html#7-triton-版二一轮-k-循环做什么)<br/>[按组取行的 shrink 与 expand](/lora-operators.html#7-用-triton-写-gpu-版按组取行的-shrink-与-expand)<br/>[按 block_table 逐页读的 decode kernel](/attention-backends-and-kv-cache-operators.html#6-用-triton-写-gpu-版按-block_table-逐页读的-decode-kernel)<br/>[decode 一步](/linear-attention-and-ssm-operators.html#7-用-triton-写-gpu-版decode-一步)<br/>[Triton 版的反向](/operators-with-backward.html#3-分两步加每次结果都一样) | 用 `TRITON_INTERPRET=1` 在 CPU 上跑通<br/>覆盖边界：形状不整除块长、补齐或空的行、最后一块不满<br/>最大绝对误差在容忍度内，累加用 fp32 |
 | 把一个推理算子改成能训练的 | 函数式的前向<br/>反向<br/>保存哪些张量、多少字节<br/>是否可重放的结论 | [什么时候选哪种](/operators-with-backward.html#4-什么时候选哪种)<br/>[自己写反向](/operators-with-backward.html#四自己写反向)<br/>[重计算](/operators-with-backward.html#八重计算不存用时再算)<br/>[有记忆带来的麻烦](/fp8-training-operators.html#四有记忆带来的麻烦) | `gradcheck` 通过<br/>`opcheck` 通过<br/>有随机数或状态时，开、关重计算梯度一致 |
 | 在 FP8 训练里按 GPU 和数据选缩放方式 | 一页说明：GPU 的 SM 与 CUDA 版本、数据有没有尖峰或量级差很多的部分、选哪种 recipe<br/>换掉 delayed scaling 后去掉不再需要的特殊处理 | [四种做法对照](/fp8-training-operators.html#4-四种做法对照)<br/>[突然变大的那一步](/fp8-training-operators.html#3-大多数时候没有区别)<br/>[有记忆的麻烦在四种 recipe 下还在不在](/fp8-training-operators.html#3-第四章的麻烦还在不在)<br/>[什么时候选哪种](/fp8-training-operators.html#4-什么时候选哪种) | 两组输入（带尖峰、宽动态范围）上的误差对照<br/>量化后张量的类型对<br/>无状态 recipe 的 `_extra_state` 是空张量 |
-| 在几种实现方式之间做选择并说出理由 | 一页说明：这个算子绑什么、最晚什么时候定、走哪条实现路线、怎样融合、选不到时怎么办 | [路线与融合办法的组合](/operator-implementation-routes.html#1-路线与融合办法的组合)<br/>[押注几种](/operator-implementation-routes.html#12-押注几种)<br/>[开不开编译时的账](/stateless-operators-rmsnorm-activation-and-rope.html#五什么时候选哪种实现)<br/>[选 kernel 或实现的机制：按什么时候定分三张表](/multiple-implementations-selection-and-fallback.html#2-选-kernel-或实现的机制按什么时候定分三张表)<br/>[评判选择层的四个条件](/multiple-implementations-selection-and-fallback.html#四一个好的选择层要满足的四个条件)<br/>[什么时候该静默、什么时候该报错](/multiple-implementations-selection-and-fallback.html#5-什么时候该静默什么时候该报错) | 每个结论有读写字节数、硬件条件或源码依据<br/>说得出换一个条件（开不开编译、换一代 GPU）结论怎样变 |
+| 在几种实现方式之间做选择并说出理由 | 一页说明：这个算子绑什么、最晚什么时候定、走哪条实现路线、怎样融合、选不到时怎么办 | [路线与融合办法的组合](/operator-implementation-routes.html#1-路线与融合办法的组合)<br/>[押注几种](/operator-implementation-routes.html#12-押注几种)<br/>[开不开编译时的账](/stateless-operators-rmsnorm-activation-and-rope.html#五什么时候选哪种实现)<br/>[各套机制绑什么、什么时候选](/multiple-implementations-selection-and-fallback.html#5-各套机制一览)<br/>[评判选择层的四个条件](/multiple-implementations-selection-and-fallback.html#四一个好的选择层要满足四条)<br/>[什么时候该静默、什么时候该报错](/multiple-implementations-selection-and-fallback.html#5-三个问题走到底) | 每个结论有读写字节数、硬件条件或源码依据<br/>说得出换一个条件（开不开编译、换一代 GPU）结论怎样变 |
 
 Table: 与系列目标对应的动手任务
 

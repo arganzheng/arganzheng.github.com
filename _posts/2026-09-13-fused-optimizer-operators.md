@@ -595,7 +595,7 @@ flowchart TB
 - 退到最后一级，没有传 `fused`，按上一章的规则走 foreach。**名字还叫 Adam，每个参数的读写却从 28 字节变成 80**，只有一条警告；
 - `--use-precision-aware-optimizer`（把 `m`、`v` 存成低精度）只有 TE 支持，没装 TE 会直接报错。
 
-怎样查一次训练实际用了哪种，见附录第 4 节。按能力逐个检查的另一种选法见[《多实现的选择与回退》](/multiple-implementations-selection-and-fallback.html#五回退设计静默回退还是报错)。
+怎样查一次训练实际用了哪种，见附录第 4 节。按能力逐个检查的另一种选法见[《多实现的选择与回退》](/multiple-implementations-selection-and-fallback.html#五选不到时悄悄换还是报错)。
 
 ### 3. Transformer Engine：参数是 bf16 时怎么办
 

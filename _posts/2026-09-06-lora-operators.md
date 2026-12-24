@@ -1401,7 +1401,7 @@ CUDA Graph 把一次前向里的 kernel 启动连同参数（指针、grid 大�
 2. **grid 的大小在捕获时就固定了**。第三维默认按 `max_loras + 1` 开，不随本步的组数变，多出来的组在 kernel 里读到 -1 后返回。`cudagraph_specialize_lora` 默认 `True`，此时捕获两档：0（这一步没有任何 LoRA，图里不含 LoRA 的 kernel）和 `max_loras + 1`。再开 `specialize_active_lora`，档位变成 1、2、4、… 直到 `max_loras`，加上 `max_loras + 1`，每步把活跃组数向上取到最近的档位（`prepare_tensors` 里的 `bisect_left`），用对应的图；
 3. **「这步有没有 LoRA」这类判断不能被编译器当成常数**。`LoRAKernelMeta` 的注释说明了做法：`torch.compile` 追踪时会把 Python 标量当成常数，不能处理依赖数据的控制流，也不追踪 `torch.ops` 算子内部；所以 `no_lora_flag_cpu` 和 `num_active_loras_cpu` 存成 CPU 上的单元素张量，在 `lora_shrink` / `lora_expand` 内部才 `.item()`。两个 kernel 都通过 `direct_register_custom_op` 注册成 `torch.ops.vllm.lora_shrink` / `lora_expand`，对编译器是不透明的一个节点，`mutates_args=["output_tensor"]` 告诉它会原地改输出。
 
-不透明算子对 [Inductor](# "tip: torch.compile 的默认后端，把图里的算子融合并生成 kernel。") 融合的影响见[《算子的运行与排障》的「不透明算子的代价」](/operator-runtime-and-troubleshooting.html#六不透明算子的代价)；attention 后端面对的是同一组 CUDA Graph 约束，见[《attention 后端与 KV cache》的「CUDA Graph 对后端的约束」](/attention-backends-and-kv-cache-operators.html#8-cuda-graph-对后端的约束)。
+不透明算子对 [Inductor](# "tip: torch.compile 的默认后端，把图里的算子融合并生成 kernel。") 融合的影响见[《算子的运行与排障》的「手写 kernel 在编译里的代价」](/operator-runtime-and-troubleshooting.html#六手写-kernel-在编译里的代价)；attention 后端面对的是同一组 CUDA Graph 约束，见[《attention 后端与 KV cache》的「CUDA Graph 对后端的约束」](/attention-backends-and-kv-cache-operators.html#8-cuda-graph-对后端的约束)。
 
 ### 6. 加一种 LoRA kernel
 

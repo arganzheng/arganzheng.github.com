@@ -19,7 +19,7 @@ updated: 2026-12-20
 1. **事实**：vLLM v0.35.0 的源码、上游的 [RFC](# "tip: Request for Comments，开源项目里征求意见的设计提案。vLLM 的 RFC 以 GitHub issue 的形式发布。") 和 PR 里能核对的内容。每一条都带出处：指向《算子开发》对应小节的链接，或者上游的 issue、PR；
 2. **主张**：本文作者的设计意见。写在标着「主张」的提示块里，或者用「应当」「建议」这类措辞。主张描述的东西 vLLM 里没有，也没有人实现和测量过。
 
-贯穿的例子沿用[《多实现的选择与回退》](/multiple-implementations-selection-and-fallback.html#二从一个-gptq-线性层的选择看五个问题)的那一个：[H100](# "tip: NVIDIA Hopper 架构的数据中心 GPU，compute capability 为 9.0。") 上服务 Llama 3 8B 的 [GPTQ](# "tip: 一种训练后量化方法：逐层求解，把权重量化到 4 bit 或 8 bit。") 4 bit 量化版本（权重 4 bit、激活 16 bit，写作 W4A16），每层的 `qkv_proj` 要从 CUDA 的七个候选里选一个矩阵乘 kernel。本文的核心问题是：
+贯穿的例子沿用[《多实现的选择与回退》](/multiple-implementations-selection-and-fallback.html#二一次选择)的那一个：[H100](# "tip: NVIDIA Hopper 架构的数据中心 GPU，compute capability 为 9.0。") 上服务 Llama 3 8B 的 [GPTQ](# "tip: 一种训练后量化方法：逐层求解，把权重量化到 4 bit 或 8 bit。") 4 bit 量化版本（权重 4 bit、激活 16 bit，写作 W4A16），每层的 `qkv_proj` 要从 CUDA 的七个候选里选一个矩阵乘 kernel。本文的核心问题是：
 
 > **vLLM v0.35.0 里选实现的机制有十来套，它们之间的差异，哪些是算子本身决定的，哪些只是各写各的？[^q0] 从零设计一个覆盖全部算子的算子层，该统一什么、该分开什么？[^q1]**
 
@@ -94,7 +94,7 @@ Table: 本文的章节安排
 
 ### 1. 选择机制的十九项
 
-[《多实现的选择与回退》](/multiple-implementations-selection-and-fallback.html#2-选-kernel-或实现的机制按什么时候定分三张表)比较了十九项：三张表共十七行选 kernel 或实现（构造或加载时定、编译期或每步定、训练侧），另有两套不选 kernel，单列一张表。表里 LoRA、线性注意力与 SSM、MoE 层各占两行，因为它们各绑两样东西，分两个时间点定。属于 vLLM v0.35.0 的十六项是：
+[《多实现的选择与回退》](/multiple-implementations-selection-and-fallback.html#5-各套机制一览)比较了十九项：三张表共十七行选 kernel 或实现（构造或加载时定、编译期或每步定、训练侧），另有两套不选 kernel，单列一张表。表里 LoRA、线性注意力与 SSM、MoE 层各占两行，因为它们各绑两样东西，分两个时间点定。属于 vLLM v0.35.0 的十六项是：
 
 - 选 kernel 或实现的十四行，来自十一套机制：
   - `CustomOp`；
@@ -116,7 +116,7 @@ Table: 本文的章节安排
 
 ### 2. 必然的差异：绑的东西决定时间点
 
-一个实现**绑**了什么，指它正确运行所依赖的、自己之外的东西（[「绑的东西决定最早、最晚什么时候能定」](/multiple-implementations-selection-and-fallback.html#1-绑的东西决定最早最晚什么时候能定)）。绑的东西和时间点的对应关系是硬约束：
+一个实现**绑**了什么，指它正确运行所依赖的、自己之外的东西（[「绑了什么，决定什么时候能定」](/multiple-implementations-selection-and-fallback.html#1-绑了什么决定什么时候能定)）。绑的东西和时间点的对应关系是硬约束：
 
 | 绑什么 | 什么时候定 | v0.35.0 里的选择点 | 为什么挪不动 |
 |---|---|---|---|
@@ -132,20 +132,20 @@ Table: 绑的东西与做决定的时间点（vLLM v0.35.0，依据《多实现�
 这条约束有两个反过来的验证：
 
 - ROCm 上的 `RDNAHybridW4A16LinearKernel` 是低比特线性层里唯一能在运行中切换 kernel 的例子，因为它的两个 kernel 读同一份缓冲区；
-- 线性注意力与 SSM 层的递推状态每步原地覆盖，prefill 和 decode 的几个 kernel 读写同一份状态槽位，所以 prefill 的 kernel 在构造时定，decode 的 kernel 能每步按 batch 的组成换（[《多实现的选择与回退》的「线性注意力与 SSM」](/multiple-implementations-selection-and-fallback.html#8-线性注意力与-ssm层类型定后端层的构造函数里选-kernel)）。
+- 线性注意力与 SSM 层的递推状态每步原地覆盖，prefill 和 decode 的几个 kernel 读写同一份状态槽位，所以 prefill 的 kernel 在构造时定，decode 的 kernel 能每步按 batch 的组成换（[《多实现的选择与回退》的「各套机制一览」](/multiple-implementations-selection-and-fallback.html#5-各套机制一览)）。
 
-能不能晚定，看的是候选之间布局是否相同，不是看算子属于哪一类。LoRA 是另一种情形：每步变的是数据，不是实现。adapter 的 A、B 拷进启动时就分配好的槽位，编号表告诉 kernel 每个 token 用哪个槽位，kernel 不换（[「LoRA：一个平台一种 kernel，每步变的是编号表」](/multiple-implementations-selection-and-fallback.html#6-lora一个平台一种-kernel每步变的是编号表)）。
+能不能晚定，看的是候选之间布局是否相同，不是看算子属于哪一类。LoRA 是另一种情形：每步变的是数据，不是实现。adapter 的 A、B 拷进启动时就分配好的槽位，编号表告诉 kernel 每个 token 用哪个槽位，kernel 不换（[「各套机制一览」](/multiple-implementations-selection-and-fallback.html#5-各套机制一览)）。
 
 时间点不同，还会带出四项同样有理由的差异：
 
-1. **有没有必定成功的兜底**。[有兜底的那几套，要么什么都不绑，要么绑本步属性，要么几个候选读写同一份状态](/multiple-implementations-selection-and-fallback.html#3-表尾有一个必定成功的实现)：参考实现和首选实现读写同样的数据，换过去不用动别的东西。线性注意力与 SSM 的 kernel 属于最后一种，表尾是 Triton 写的通用实现。绑持久布局的三套都没有兜底，因为一个什么都能做的实现意味着一种通用但慢的布局；给 W4A16 加解量化兜底，`qkv_proj` 一次 decode 调用的权重访存下限约为原生 kernel 的 8.8 倍（[「参考实现兜底的代价」](/multiple-implementations-selection-and-fallback.html#4-参考实现兜底的代价)）；
+1. **有没有必定成功的兜底**。[有兜底的那几套，要么什么都不绑，要么绑本步属性，要么几个候选读写同一份状态](/multiple-implementations-selection-and-fallback.html#4-选不到时怎样)：参考实现和首选实现读写同样的数据，换过去不用动别的东西。线性注意力与 SSM 的 kernel 属于最后一种，表尾是 Triton 写的通用实现。绑持久布局的三套都没有兜底，因为一个什么都能做的实现意味着一种通用但慢的布局；给 W4A16 加解量化兜底，`qkv_proj` 一次 decode 调用的权重访存下限约为原生 kernel 的 8.8 倍（[「兜底有多贵」](/multiple-implementations-selection-and-fallback.html#4-兜底有多贵)）；
 2. **能力检查要不要拆开**。每次调用才定的选择点，检查在热路径上，所以 all-reduce 把探测硬件放在启动时（结果存进 `disabled`），每次调用只剩几次比较（`should_*`）。通信与 GEMM 的重叠拆成三级：启动时 `maybe_init_gemm_rs_ar` 查平台、dtype 和 TP 卡数，构造时每个投影层 `can_run`，每次调用 `should_run` 只看 token 数。构造时只选一次的 MoE 专家实现把全部检查写在一个 `is_supported_config` 里，没有这个压力；
 3. **没被选中的候选要不要常驻**。每步才定的选择点在启动时不知道之后会遇到多大的消息，每个候选的缓冲区都要建好（[《通信算子——all-reduce 及其与计算的重叠》的「每次才选要付的代价」](/communication-operators-all-reduce-and-overlap.html#4-每次才选要付的代价)）。`GemmRsAr` 的 `partial` 也是这样，开了就按最大 token 数占着；
 4. **结果用什么方式观测**。一次性的选择可以打日志；每步的选择不能每步打日志，开了 [CUDA Graph](# "tip: CUDA 的一种执行方式：把一串 kernel 启动录下来，之后一次提交整串重放。重放时不执行 Python，所以图内的 Python 判断只在捕获时执行一次。") 时图内的判断只在捕获时执行。
 
 ### 3. 偶然的差异：同一件事的不同写法
 
-除掉上一节，十四行里剩下的差异是同一件事在各处的不同写法。下面的表列 vLLM 里选 kernel 的十一套机制（LoRA、线性注意力与 SSM、MoE 各自的两行合成一行），每一格的出处是[三张选择机制表](/multiple-implementations-selection-and-fallback.html#2-选-kernel-或实现的机制按什么时候定分三张表)、[「有序候选」](/multiple-implementations-selection-and-fallback.html#1-有序候选平台给默认部署者可覆盖)、[「实现自己声明能力」](/multiple-implementations-selection-and-fallback.html#2-实现自己声明能力)和[「选择结果可解释、可观测」](/multiple-implementations-selection-and-fallback.html#4-选择结果可解释可观测)四张表，以及《算子开发》讲这一类算子的那一篇（[《LoRA》的「v0.35.0 里的选择点」](/lora-operators.html#2-v0350-里的选择点)、[《线性注意力与 SSM》的「两层选择」](/linear-attention-and-ssm-operators.html#1-两层选择层类定后端层里再选-kernel)、[《通信算子》的「打开，以及接一种新的融合 kernel」](/communication-operators-all-reduce-and-overlap.html#5-打开以及接一种新的融合-kernel)、[《采样算子》的「每步怎样选中它」](/sampling-operators.html#4-每步怎样选中它)等）：
+除掉上一节，十四行里剩下的差异是同一件事在各处的不同写法。下面的表列 vLLM 里选 kernel 的十一套机制（LoRA、线性注意力与 SSM、MoE 各自的两行合成一行），每一格的出处是[三张选择机制表](/multiple-implementations-selection-and-fallback.html#5-各套机制一览)、[「候选登记在哪，部署者能改什么」](/multiple-implementations-selection-and-fallback.html#3-候选登记在哪部署者能改什么)、[「哪四条」](/multiple-implementations-selection-and-fallback.html#1-哪四条)和[「各套机制做到了几条」](/multiple-implementations-selection-and-fallback.html#2-各套机制做到了几条)四张表，以及《算子开发》讲这一类算子的那一篇（[《LoRA》的「v0.35.0 里的选择点」](/lora-operators.html#2-v0350-里的选择点)、[《线性注意力与 SSM》的「两层选择」](/linear-attention-and-ssm-operators.html#1-两层选择层类定后端层里再选-kernel)、[《通信算子》的「打开，以及接一种新的融合 kernel」](/communication-operators-all-reduce-and-overlap.html#5-打开以及接一种新的融合-kernel)、[《采样算子》的「每步怎样选中它」](/sampling-operators.html#4-每步怎样选中它)等）：
 
 | 机制 | 候选怎样登记 | 能力声明的形式 | 部署者的覆盖入口 | 选中了谁，在哪一级日志 |
 |---|---|---|---|---|
@@ -173,8 +173,8 @@ Table: 十一套选择机制在四件事上的写法（vLLM v0.35.0）
   - 没有声明：`CustomOp`、LoRA。
 
   线性注意力与 SSM 不在其中任何一种：它的检查写在层的构造函数里，不在 kernel 旁边，一套机制里混着「只返回选中的名字」「返回一条理由或 `None`」「直接抛错」三种写法。上一节说过，检查要不要拆成启动时和每次调用两半是有理由的；返回值带不带理由、理由用什么类型装，没有理由；
-- **覆盖入口分布在七处**：五个配置类 `KernelConfig`（`--linear-backend`、`--moe-backend`、`--ir-op-priority`）、`AttentionConfig`（`--attention-backend`）、`MambaConfig`（`--mamba-backend`、`--mamba-prefill-backend`）、`CompilationConfig`（`custom_ops`、`pass_config`）、`ParallelConfig`（`disable_custom_all_reduce`），`VllmConfig.additional_config` 这个字典（`--gdn-prefill-backend`），以及环境变量。LoRA、通信与 GEMM 的重叠、SSM 的 decode kernel 只有环境变量。能做到的程度也不同：写完整顺序的只有已弃用的 IR，其余只能指定一个、过滤、删候选或开关候选，线性注意力与 SSM 的后端连指定一个都不行。[只能删、不能排的表](/multiple-implementations-selection-and-fallback.html#1-有序候选平台给默认部署者可覆盖)没有办法让 Marlin 排在 Machete 前面而又保留 Machete 作后备；
-- **选中结果的日志级别**：线性层、attention、MoE 专家实现这三项只做一次、影响最大的选择，结果都在 debug 级，默认的 INFO 级别下看不到。反过来，LoRA 的 wrapper、GDN prefill 与 Mamba2 单步的 kernel、GEMM-RS 开没开都在 info 级，其中 LoRA 一个平台只有一种实现。日志级别跟选择的分量没有关系。各套日志的句式各不相同，要回答「这一层到底跑的哪个 kernel」，得[按机制到不同的对象上去读](/multiple-implementations-selection-and-fallback.html#2-选-kernel-或实现的机制按什么时候定分三张表)；
+- **覆盖入口分布在七处**：五个配置类 `KernelConfig`（`--linear-backend`、`--moe-backend`、`--ir-op-priority`）、`AttentionConfig`（`--attention-backend`）、`MambaConfig`（`--mamba-backend`、`--mamba-prefill-backend`）、`CompilationConfig`（`custom_ops`、`pass_config`）、`ParallelConfig`（`disable_custom_all_reduce`），`VllmConfig.additional_config` 这个字典（`--gdn-prefill-backend`），以及环境变量。LoRA、通信与 GEMM 的重叠、SSM 的 decode kernel 只有环境变量。能做到的程度也不同：写完整顺序的只有已弃用的 IR，其余只能指定一个、过滤、删候选或开关候选，线性注意力与 SSM 的后端连指定一个都不行。[只能删、不能排的表](/multiple-implementations-selection-and-fallback.html#3-候选登记在哪部署者能改什么)没有办法让 Marlin 排在 Machete 前面而又保留 Machete 作后备；
+- **选中结果的日志级别**：线性层、attention、MoE 专家实现这三项只做一次、影响最大的选择，结果都在 debug 级，默认的 INFO 级别下看不到。反过来，LoRA 的 wrapper、GDN prefill 与 Mamba2 单步的 kernel、GEMM-RS 开没开都在 info 级，其中 LoRA 一个平台只有一种实现。日志级别跟选择的分量没有关系。各套日志的句式各不相同，要回答「这一层到底跑的哪个 kernel」，得[按机制到不同的对象上去读](/multiple-implementations-selection-and-fallback.html#5-各套机制一览)；
 - **成功时为什么没选更靠前的**：线性层成功时把已经记下的拒绝理由丢弃，attention 在 debug 日志里列出每个被拒后端的理由，MoE 每拒绝一个专家类记一条 debug。三套都是「构造时选一次」，时间点相同，做法不同。GDN prefill 的那条 info 日志记了部署者要的是什么（`requested=`）和实际选了谁，没选更靠前的原因不记；
 - 表里没有列「全被拒时怎么办」。这一项的差异大部分属于上一节（有没有兜底），偶然的部分是报错的类型和内容：线性层和 attention 抛 `ValueError` 并附每个候选的理由，MoE 的多数 oracle 抛 `NotImplementedError`，消息不带理由。同一类算子里也不一致：GDN 显式指定的 `flashinfer`、`cutedsl` 不满足条件时告警、退回 Triton，Mamba2 的开关不满足条件时抛 `ValueError`。两者的 kernel 都读写各自层里共用的状态槽位、都有 Triton 写的通用实现，时间点也相同。
 
@@ -193,7 +193,7 @@ Table: 把层接到各平台实现上的四套壳（vLLM v0.35.0）
 
 **说明**：
 
-- 数量的出处是[《无状态小算子——RMSNorm、激活与 RoPE》的「CustomOp 的机制」](/stateless-operators-rmsnorm-activation-and-rope.html#2-customop-的机制注册构造时选方法调用)和[《多实现的选择与回退》的「PluggableLayer 与按硬件分开的模型目录」](/multiple-implementations-selection-and-fallback.html#17-不选-kernel-的两套机制pluggablelayer-与按硬件分开的模型目录)；
+- 数量的出处是[《无状态小算子——RMSNorm、激活与 RoPE》的「CustomOp 的机制」](/stateless-operators-rmsnorm-activation-and-rope.html#2-customop-的机制注册构造时选方法调用)和[《多实现的选择与回退》的「PluggableLayer 与按硬件分开的模型目录」](/multiple-implementations-selection-and-fallback.html#6-pluggablelayer-与按硬件分开的模型目录)；
 - 四套壳并存，一部分是过渡期的状态：H100 上不开编译时，一次 RMSNorm 调用要穿过 `CustomOp` 选方法、IR 选实现、PyTorch Dispatcher 选设备上的 kernel 三层，中间那层正在被拆掉；
 - 另一部分是有意的隔离。第四套壳来自 [RFC #44219](https://github.com/vllm-project/vllm/issues/44219)，它要求硬件无关的模型定义不影响硬件专属的模型定义，所以另起了一套基类和注册表；
 - 隔离的代价落在[树外](# "tip: out-of-tree，简称 OOT，指不在 vLLM 主仓库里、以插件形式提供的硬件平台，例如昇腾的 vllm-ascend、Intel Gaudi 的 vllm-gaudi。")插件上。两张注册表都用类名作键，互不相通：插件给树内的 `RMSNorm` 登记的替换类，在硬件无关的路径上不会被用到。`hw_agnostic/custom_op.py` 的 `_class_to_instantiate` 遇到这种情况只打一条警告，文档字符串写的是这个替换类「would never be used」。
@@ -218,7 +218,7 @@ Table: 把层接到各平台实现上的四套壳（vLLM v0.35.0）
 - 定在每次调用时，线性层和 attention 进不来，它们选中之后改写的权重和 KV cache 不能每步重排；
 - 让这套机制「分阶段」，每个阶段处理一类，那它就是几个选择点共用一个名字。
 
-MoE 层是第三种情况的现成例子。它既绑专家权重的布局，又绑本步的 token 数，v0.35.0 把它[拆成两次定](/multiple-implementations-selection-and-fallback.html#9-moe-层同时绑两样拆成两次定)：构造时由 oracle 选专家实现，每步由 `try_get_optimal_moe_config` 查分块参数。两次决定的输入、候选和覆盖方式都不同，写成两处是如实反映了它绑了两样东西。v0.35.0 里这样拆开的不止 MoE：
+MoE 层是第三种情况的现成例子。它既绑专家权重的布局，又绑本步的 token 数，v0.35.0 把它[拆成两次定](/multiple-implementations-selection-and-fallback.html#3-一次启动里的先后)：构造时由 oracle 选专家实现，每步由 `try_get_optimal_moe_config` 查分块参数。两次决定的输入、候选和覆盖方式都不同，写成两处是如实反映了它绑了两样东西。v0.35.0 里这样拆开的不止 MoE：
 
 - LoRA 构造时按平台定 `PunicaWrapper`，每步重建编号表；
 - 线性注意力与 SSM 构造层时按层类型定后端、定 prefill kernel，每步按 batch 的组成选 decode kernel；
@@ -234,7 +234,7 @@ vLLM IR（`vllm/ir/`）在 `CustomOp` 和各家 kernel 之间加了一层，做�
 2. 各家实现用 `register_impl` 登记在算子名下，登记时声明在哪些平台可用、能处理哪些参数；
 3. 一张按平台给默认值的优先级表决定用哪个，开编译时在图上逐节点替换（[lowering](# "tip: 把高一层的表示换成低一层的具体实现。这里指把图里的 IR 算子节点换成某个实现的调用。")），不开编译时每次调用沿表找一遍。
 
-按[四个条件](/multiple-implementations-selection-and-fallback.html#5-各套机制对照四个条件)衡量，它是 v0.35.0 里满足得最多的一套：有序候选、部署者能写完整顺序，实现自声明能力且两类检查分开，表尾必有 `native`，最终的优先级表打在 info 级。它的测试也是各套里最省事的：`tests/kernels/ir/test_layernorm.py` 的 `test_impls` 遍历当前平台可用的每个实现，新实现登记上就自动进入四项比对（[「每个实现和参考实现做的四项比对」](/stateless-operators-rmsnorm-activation-and-rope.html#2-每个实现和参考实现做的四项比对)）。
+按[四个条件](/multiple-implementations-selection-and-fallback.html#2-各套机制对照四个条件)衡量，它是 v0.35.0 里满足得最多的一套：有序候选、部署者能写完整顺序，实现自声明能力且两类检查分开，表尾必有 `native`，最终的优先级表打在 info 级。它的测试也是各套里最省事的：`tests/kernels/ir/test_layernorm.py` 的 `test_impls` 遍历当前平台可用的每个实现，新实现登记上就自动进入四项比对（[「每个实现和参考实现做的四项比对」](/stateless-operators-rmsnorm-activation-and-rope.html#2-每个实现和参考实现做的四项比对)）。
 
 ### 3. 这一层的代价
 
@@ -247,7 +247,7 @@ vLLM IR（`vllm/ir/`）在 `CustomOp` 和各家 kernel 之间加了一层，做�
 
 Table: vLLM IR 这一层的代价（vLLM v0.35.0）
 
-后两行的出处是本系列[《算子的准入与生命周期》的「一次进行中的弃用：vLLM IR」](/operator-admission-and-lifecycle.html#6-一次进行中的弃用vllm-ir)和[《算子的运行与排障》的「与编译器的接口」](/operator-runtime-and-troubleshooting.html#四与编译器的接口)一章。五个算子是 `rms_norm`、`fused_add_rms_norm`、`gelu_and_mul_sparse`、`rotary_embedding`、`rotary_embedding_query_only`。
+后两行的出处是本系列[《算子的准入与生命周期》的「一次进行中的弃用：vLLM IR」](/operator-admission-and-lifecycle.html#6-一次进行中的弃用vllm-ir)和[《算子的运行与排障》的「编译器要什么」](/operator-runtime-and-troubleshooting.html#四编译器要什么)一章。五个算子是 `rms_norm`、`fused_add_rms_norm`、`gelu_and_mul_sparse`、`rotary_embedding`、`rotary_embedding_query_only`。
 
 ### 4. 上游给出的理由
 
@@ -336,7 +336,7 @@ H100 上 Llama 3 8B GPTQ 4 bit 的 `qkv_proj`，`choose_mp_linear_kernel` 沿 CU
 
 Table: H100 上 qkv_proj 的一次选择之后，部署者能查到的东西（vLLM v0.35.0）
 
-出处：[《低比特线性层》的「确认选中了谁」](/low-bit-linear-layer-operators.html#3-确认选中了谁)和[《多实现的选择与回退》的三张选择机制表](/multiple-implementations-selection-and-fallback.html#2-选-kernel-或实现的机制按什么时候定分三张表)。按症状排查时要到几处不同的地方去查，见[《算子的运行与排障》的排障一章](/operator-runtime-and-troubleshooting.html#八排障先确认选中了谁再按症状查)。
+出处：[《低比特线性层》的「确认选中了谁」](/low-bit-linear-layer-operators.html#3-确认选中了谁)和[《多实现的选择与回退》的「各套机制一览」](/multiple-implementations-selection-and-fallback.html#5-各套机制一览)。按症状排查时要到几处不同的地方去查，见[《算子的运行与排障》的排障一章](/operator-runtime-and-troubleshooting.html#九按症状查)。
 
 需要的零件 v0.35.0 里都有，只是各在各处：
 
@@ -431,12 +431,12 @@ Table: H100 上 qkv_proj 的一次选择按主张的形状留下的记录（示�
 1. **「为什么没选更靠前的」有了答案**，不用把配置代进 `can_implement` 手推；
 2. **一次部署的全部选择在一处**。Llama 3 8B 有 32 层，每层的线性层、attention 各一条记录，加上 `CustomOp` 的启用情况，启动结束时可以打成一张表或导出成一个文件，排障时不用按机制到五种对象上去读；
 3. **覆盖入口不用逐个学**。现在换线性层 kernel 用 `--linear-backend` 加一个环境变量，换 attention 用 `--attention-backend`，开关 all-reduce 的候选用另一组环境变量。有序名单加禁用名单的写法能表达「Marlin 排在 Machete 前面，保留 Machete 作后备」，现有的入口表达不了；
-4. **拼错的名字会报错**。`VLLM_DISABLED_KERNELS` 里拼错的类名不报错，只是什么都没禁掉（[《多实现的选择与回退》的「写进环境变量」](/multiple-implementations-selection-and-fallback.html#3-写进环境变量)）。名单按选择点登记过的候选名校验，就能在启动时发现；
+4. **拼错的名字会报错**。`VLLM_DISABLED_KERNELS` 里拼错的类名不报错，只是什么都没禁掉（[《多实现的选择与回退》的「写在环境变量里」](/multiple-implementations-selection-and-fallback.html#3-写在环境变量里)）。名单按选择点登记过的候选名校验，就能在启动时发现；
 5. **写在层里的 kernel 选择有了名字**。线性注意力与 SSM 的后端由层类型一对一决定，不需要选；后端之下选 kernel 的地方有四处（GDN prefill、GDN decode、Mamba2 prefill、Mamba2 单步），都写在层的构造函数或前向里，检查也在层里，返回形式三种，覆盖入口分在 `additional_config`、`MambaConfig` 和两个环境变量里。按协议，这四处各是一个有名字的选择点，各 kernel 是候选，自己带理由地声明能力；部署者用同一种有序名单和禁用名单覆盖，不用分别找命令行参数、`additional_config` 和环境变量。
 
 编译缓存键这一条，v0.35.0 已经做到：`vllm/envs.py` 登记的环境变量和 `VllmConfig` 的编译因素都在键里，开关一变缓存就失效。主张里只需要保持这一点：新的覆盖入口放在配置里，随配置进键，不另开不进键的旁路。
 
-训练侧有一处选择在形状上已经接近这个协议：Transformer Engine 的 FP8 训练 recipe（[《多实现的选择与回退》的「训练侧：FP8 训练的 recipe」](/multiple-implementations-selection-and-fallback.html#15-训练侧fp8-训练的-recipe)、[《FP8 训练算子：缩放系数从哪来》的「换传给 `autocast` 的对象」](/fp8-training-operators.html#1-te换传给-autocast-的对象)）。
+训练侧有一处选择在形状上已经接近这个协议：Transformer Engine 的 FP8 训练 recipe（[《多实现的选择与回退》的「各套机制一览」](/multiple-implementations-selection-and-fallback.html#5-各套机制一览)、[《FP8 训练算子：缩放系数从哪来》的「换传给 `autocast` 的对象」](/fp8-training-operators.html#1-te换传给-autocast-的对象)）。
 
 - 候选是五个 recipe 类，平台给默认：不传 recipe 时 `get_default_fp8_recipe` 按算力选；
 - 调用方覆盖：把 recipe 对象传给 `te.autocast`，几个 autocast 可以分段包住不同的层；
@@ -451,9 +451,9 @@ Table: H100 上 qkv_proj 的一次选择按主张的形状留下的记录（示�
 
 - 候选的 `supports` 每次调用求值，选择方不构造记录对象，只给「选择点、输入分桶、候选」这个三元组的计数器加一；
 - 启动时照常产出一条一次性的记录：这个选择点有哪些候选通过了 `supports_platform`，哪些没有、为什么。all-reduce 现在的 info 日志（可用的候选列表）就是这条记录的一半，缺的是被排除的候选和理由；
-- 开了 CUDA Graph 时，图内的选择只在捕获每张图时执行一次，计数器数到的是捕获次数。这时该记的是「每个捕获尺寸选了谁」，它是一次性的记录，可以走日志。重放了多少次由别的指标给。哪些 batch 走整图也因算子而异：混合模型里只要有一层 GDN，整图就只用于纯 decode 的 batch，混合 batch 里 decode kernel 的选择每步都真的执行，计数器在这里数到的才是执行次数（[《多实现的选择与回退》的「执行方式会改写每步定的时间点」](/multiple-implementations-selection-and-fallback.html#16-执行方式会改写每步定的时间点)）。
+- 开了 CUDA Graph 时，图内的选择只在捕获每张图时执行一次，计数器数到的是捕获次数。这时该记的是「每个捕获尺寸选了谁」，它是一次性的记录，可以走日志。重放了多少次由别的指标给。哪些 batch 走整图也因算子而异：混合模型里只要有一层 GDN，整图就只用于纯 decode 的 batch，混合 batch 里 decode kernel 的选择每步都真的执行，计数器在这里数到的才是执行次数（[《多实现的选择与回退》的「CUDA Graph 和编译会改变时间」](/multiple-implementations-selection-and-fallback.html#4-cuda-graph-和编译会改变时间)）。
 
-这一节没有先例可引。[《多实现的选择与回退》](/multiple-implementations-selection-and-fallback.html#4-选择结果可解释可观测)指出每步的选择缺的是计数，v0.35.0 里没有实现；IR 的 lowering pass 在 `selected_impls` 里记了每个图节点选中的实现，旁边的 TODO 写的是把它写进编译调试目录，也没有做。
+这一节没有先例可引。[《多实现的选择与回退》](/multiple-implementations-selection-and-fallback.html#2-各套机制做到了几条)指出每步的选择缺的是计数，v0.35.0 里没有实现；IR 的 lowering pass 在 `selected_impls` 里记了每个图节点选中的实现，旁边的 TODO 写的是把它写进编译调试目录，也没有做。
 
 ### 4. 代价与阻力
 
@@ -487,7 +487,7 @@ Table: H100 上 qkv_proj 的一次选择按主张的形状留下的记录（示�
 
 Table: 树外硬件插件接入实现的入口（vLLM v0.35.0）
 
-出处：[《低比特线性层》的「登记：树内与树外」](/low-bit-linear-layer-operators.html#3-登记树内与树外)、[《attention 后端与 KV cache》的「登记」](/attention-backends-and-kv-cache-operators.html#5-登记attentionbackendenum-与-register_backend)、[《MoE 层（下）：选择、调参与接入》的「不改 vLLM 仓库：三个插件入口」](/moe-layer-operators-selection-and-integration.html#5-不改-vllm-仓库三个插件入口)、[《通信算子——all-reduce 及其与计算的重叠》的「不改 vLLM 仓库：换掉整个 communicator」](/communication-operators-all-reduce-and-overlap.html#3-不改-vllm-仓库换掉整个-communicator)与[「要改的四处」](/sampling-operators.html#1-要改的四处)、[《LoRA》的「加一种 LoRA kernel」](/lora-operators.html#6-加一种-lora-kernel)、[《线性注意力与 SSM》的「加一种新的这类层要实现什么」](/linear-attention-and-ssm-operators.html#6-加一种新的这类层要实现什么)、[《通信算子》的「打开，以及接一种新的融合 kernel」](/communication-operators-all-reduce-and-overlap.html#5-打开以及接一种新的融合-kernel)、[《多实现的选择与回退》的「PluggableLayer 与按硬件分开的模型目录」](/multiple-implementations-selection-and-fallback.html#17-不选-kernel-的两套机制pluggablelayer-与按硬件分开的模型目录)，其余几行对着 v0.35.0 的 `vllm/platforms/interface.py`、`vllm/model_executor/hw_agnostic/custom_op.py` 和 `docs/design/plugin_system.md`。已弃用的 IR 另有一组入口（`import_ir_kernels`、`register_impl`、`get_default_ir_op_priority`），不计在内。
+出处：[《低比特线性层》的「登记：树内与树外」](/low-bit-linear-layer-operators.html#3-登记树内与树外)、[《attention 后端与 KV cache》的「登记」](/attention-backends-and-kv-cache-operators.html#5-登记attentionbackendenum-与-register_backend)、[《MoE 层（下）：选择、调参与接入》的「不改 vLLM 仓库：三个插件入口」](/moe-layer-operators-selection-and-integration.html#5-不改-vllm-仓库三个插件入口)、[《通信算子——all-reduce 及其与计算的重叠》的「不改 vLLM 仓库：换掉整个 communicator」](/communication-operators-all-reduce-and-overlap.html#3-不改-vllm-仓库换掉整个-communicator)与[「要改的四处」](/sampling-operators.html#1-要改的四处)、[《LoRA》的「加一种 LoRA kernel」](/lora-operators.html#6-加一种-lora-kernel)、[《线性注意力与 SSM》的「加一种新的这类层要实现什么」](/linear-attention-and-ssm-operators.html#6-加一种新的这类层要实现什么)、[《通信算子》的「打开，以及接一种新的融合 kernel」](/communication-operators-all-reduce-and-overlap.html#5-打开以及接一种新的融合-kernel)、[《多实现的选择与回退》的「PluggableLayer 与按硬件分开的模型目录」](/multiple-implementations-selection-and-fallback.html#6-pluggablelayer-与按硬件分开的模型目录)，其余几行对着 v0.35.0 的 `vllm/platforms/interface.py`、`vllm/model_executor/hw_agnostic/custom_op.py` 和 `docs/design/plugin_system.md`。已弃用的 IR 另有一组入口（`import_ir_kernels`、`register_impl`、`get_default_ir_op_priority`），不计在内。
 
 **说明**：
 
@@ -592,7 +592,7 @@ flowchart TB
 - 长尾这一路的去向也在变。说明里写的是：之后模型要么走按硬件分开的目录，要么走 Transformers 建模后端，`vllm/model_executor/models/` 下的定义会逐步移除；
 - 讨论末尾留着一个没有结论的问题：「What is the right long-term mechanism for extensibility: CustomOp, PluggableLayer or vLLM IR?」ProExpertProg 同一天提议为这个问题单开一份 RFC。两个月后 PR #63371 弃用了三个选项里的 vLLM IR。
 
-头部这一路的选择怎样写，[《多实现的选择与回退》的「写进模型代码」](/multiple-implementations-selection-and-fallback.html#1-写进模型代码)举过例子：`vllm/models/minimax_m3/nvidia/sparse_attention_flashinfer.py` 开头的 `_IS_SM90 = current_platform.is_device_capability(90)`。这类选择不经过任何候选表，部署者不改代码换不掉，日志里也看不到；换来的是模型作者能直接读到这一步在这块卡上调的是哪个 kernel。
+头部这一路的选择怎样写，[《多实现的选择与回退》的「写在模型代码里」](/multiple-implementations-selection-and-fallback.html#1-写在模型代码里)举过例子：`vllm/models/minimax_m3/nvidia/sparse_attention_flashinfer.py` 开头的 `_IS_SM90 = current_platform.is_device_capability(90)`。这类选择不经过任何候选表，部署者不改代码换不掉，日志里也看不到；换来的是模型作者能直接读到这一步在这块卡上调的是哪个 kernel。
 
 ### 3. 主张：两轨共用 kernel 与契约，分开的只是谁来决定
 
@@ -603,11 +603,11 @@ flowchart TB
 
 1. **头部模型的融合算子同样要和参考比**。第四章举过 `tests/models/qwen3_5/` 下把容忍度写成字面量的例子。v0.35.0 的 `tests/models/` 下已经有按模型分的测试目录，这些测试用的参考语义和容忍度应当来自和长尾一轨相同的契约；
 2. **写给头部模型的 kernel，长尾一轨用得上**。amukho 2026-05-20 在 RFC #42770 下从 CPU 后端的角度问过，按模型存放 kernel 会不会造成重复，他们已经看到状态空间模型的 CPU kernel 在两个模型家族之间复用，建议是：「Instead of having per model per vendor kernels isn't it better to have per vendor ops/kernels which can then be invoked across multiple models/model families.」kernel 登记成有名字的算子，才能既被头部模型直接调用，又作为长尾一轨某个选择点的候选；
-3. **共用的层不再跟着模型变体膨胀**。`FusedMoEFactory` 有 56 个参数，其中一批是为某一类模型加进来的，每个专家实现要么支持它们，要么在能力声明里拒绝（[《多实现的选择与回退》的「整层算子：MoE 层」](/multiple-implementations-selection-and-fallback.html#3-整层算子moe-层)）。有了头部一轨，这类特例应当留在那个模型自己的目录里。
+3. **共用的层不再跟着模型变体膨胀**。`FusedMoEFactory` 有 56 个参数，其中一批是为某一类模型加进来的，每个专家实现要么支持它们，要么在能力声明里拒绝（[《多实现的选择与回退》的「整层的 MoE：什么时候值得」](/multiple-implementations-selection-and-fallback.html#3-整层的-moe什么时候值得)）。有了头部一轨，这类特例应当留在那个模型自己的目录里。
 
 ### 4. 分轨的代价
 
-- **每个模型、每种硬件一份代码**。v0.35.0 里 20 个模型已经有 37 个厂商子目录。ProExpertProg 2026-05-15 在 RFC #42770 下的意见：「Duplicated definitions will accumulate bugs independently, and maintenance costs will increase over time.」[同一个模型的修复要在几份代码里各改一次](/multiple-implementations-selection-and-fallback.html#1-写进模型代码)；
+- **每个模型、每种硬件一份代码**。v0.35.0 里 20 个模型已经有 37 个厂商子目录。ProExpertProg 2026-05-15 在 RFC #42770 下的意见：「Duplicated definitions will accumulate bugs independently, and maintenance costs will increase over time.」[同一个模型的修复要在几份代码里各改一次](/multiple-implementations-selection-and-fallback.html#1-写在模型代码里)；
 - **头部模型里的选择不可配置、不可观测**，这是 RFC 有意接受的；
 - **两轨的层正在分开**。主张里「共用同一批 kernel」能成立的层级是 PyTorch 算子（`torch.ops._C.*` 这一层），不是 `vllm/model_executor/layers/` 下的层：上一节说过，两头对层的要求相反，硬件无关的层已经另起一套；
 - **头部模型还用不用共用的层，没有定论**。sheep94lion 2026-07-18 在 RFC #42770 下问：「Will future head models still be built upon RowParallelLinear/FusedMoE/... from model_executor or be totally self-contained under models/model_name/xxx?」这个问题到 issue 关闭时没有人回答。
@@ -660,9 +660,9 @@ flowchart TB
 
 **说明**：
 
-- 中层的四格照[三张选择机制表](/multiple-implementations-selection-and-fallback.html#2-选-kernel-或实现的机制按什么时候定分三张表)「绑什么」一列的口径，不是互斥的分类：MoE 层同时出现在第二格和第三格，因为它绑两样；融合 pass 把 all-reduce 的一部分选择提前到了编译期，所以 all-reduce 既在第三格，也和第四格有关；线性注意力与 SSM 的后端随层类型定，不需要选，它的 prefill kernel 和 decode kernel 共用一份状态，分别落在第二格的时间点和第三格；LoRA 的 wrapper 一个平台一种，编号表每步重建但不换 kernel，所以图里没有单独画它；
+- 中层的四格照[三张选择机制表](/multiple-implementations-selection-and-fallback.html#5-各套机制一览)「绑什么」一列的口径，不是互斥的分类：MoE 层同时出现在第二格和第三格，因为它绑两样；融合 pass 把 all-reduce 的一部分选择提前到了编译期，所以 all-reduce 既在第三格，也和第四格有关；线性注意力与 SSM 的后端随层类型定，不需要选，它的 prefill kernel 和 decode kernel 共用一份状态，分别落在第二格的时间点和第三格；LoRA 的 wrapper 一个平台一种，编号表每步重建但不换 kernel，所以图里没有单独画它；
 - 头部模型的那条边绕过了中层，所以也绕过了选择协议和树外登记这两样底座，但落到 kernel 库以后仍然受契约约束。这是主张五的图示；
-- 图里没有画时间。各格的时间点见[《多实现的选择与回退》里按一次启动排开的那张图](/multiple-implementations-selection-and-fallback.html#1-绑的东西决定最早最晚什么时候能定)。
+- 图里没有画时间。各格的时间点见[《多实现的选择与回退》里按一次启动排开的那张图](/multiple-implementations-selection-and-fallback.html#1-绑了什么决定什么时候能定)。
 
 ### 2. 现状与主张的逐项对照
 

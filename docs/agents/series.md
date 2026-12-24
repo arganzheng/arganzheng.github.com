@@ -453,6 +453,8 @@ Only what the repo does not show. Series are named by key.
   weight gradient [4.58, 2.76, −1.76, 5.52]. Recomputed dropout: input 1–6. Values: `backward_steps.py`.
 - Optimizer: continues with that weight and gradient; step 2 gradient [4,−2,−2,1], lr .01, β .9 / .95, decay .1. Values: `adamw_steps.py`.
 - FP8 training: amax history 2.0, 2.5, 1.6, 3.0; step-4 input [0.5, 1.9, −3.0]; real E4M3 rounding only (never simulate with integer rounding). Values: `fp8_steps.py`.
+- Runtime: `self.input_layernorm(x)` of Llama 3 8B on an H100; three calls differ only in dtype / `variance_size`. Values: `runtime_steps.py`.
+- Selection: the GPTQ 4-bit `qkv_proj` of Llama 3 8B on H100 (90) and B200 (100). Values: `selection_layer.py`.
 - Weight-side operators (low-bit linear) use the 8 weights 0.13, −0.40, 0.33, 0.05, −0.21, 0.56, −0.07, 0.30.
 - Real sizes: Llama 3 8B `qkv_proj` (4096 × 6144).
 - One post uses one example throughout; a second one only for what the first cannot show, and say why.

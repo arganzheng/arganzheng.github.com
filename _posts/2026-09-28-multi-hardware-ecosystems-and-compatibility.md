@@ -533,7 +533,7 @@ def resolve_current_platform_cls_qualname() -> str:
 
 Table: 插件平台类要覆盖的 Platform 方法（vLLM v0.28.0）
 
-表的后三行就是总纲说的「平台对象通过 `import_ir_kernels` 注册自己的 provider、通过 `get_default_ir_op_priority` 给出默认优先级」。这两个方法属于 vLLM IR，是 v0.28.0 的接口，之后的变化见第五章第 3 节开头的提示。IR 算子的 provider、优先级表和装表规则，[《算子的运行与排障》](/operator-runtime-and-troubleshooting.html#三一次调用里的选择点以及怎样确认选中了谁)已经讲过，这里只看平台对象在其中的位置：
+表的后三行就是总纲说的「平台对象通过 `import_ir_kernels` 注册自己的 provider、通过 `get_default_ir_op_priority` 给出默认优先级」。这两个方法属于 vLLM IR，是 v0.28.0 的接口，之后的变化见第五章第 3 节开头的提示。IR 算子的 provider、优先级表和装表规则，[《算子的运行与排障》](/operator-runtime-and-troubleshooting.html#三谁在选选到了谁)已经讲过，这里只看平台对象在其中的位置：
 
 ```python title="vllm/platforms/interface.py：Platform 的两个 IR 方法（v0.28.0，节选）"
 @classmethod
@@ -814,7 +814,7 @@ return IrOpPriorityConfig.with_default(
 
 - [四个条件同时成立](#aiter-cond)才把 `aiter` 排在最前：`cudagraph_mode` 不是 `NONE`；`VLLM_ROCM_USE_AITER` 为真（默认 `False`，是 AITER 的总开关）；`VLLM_ROCM_USE_AITER_RMSNORM` 为真（默认 `True`）；不是 RDNA4 架构；
 - 第一个条件的求值时机有一处边界（按源码推断，未在 ROCm 上实测）：`set_platform_defaults` 调用时优化级别的默认值还没填进去，没显式设置时 `cudagraph_mode` 是 `None`，条件为真。只有 `--enforce-eager` 或显式 `cudagraph_mode=none` 已经把它设成 `NONE`，条件才为假；
-- 注意排序的方向：开编译时 CUDA 的默认表是 `["native"]`，让 Inductor 去融合；ROCm 开 CUDA Graph 时却把手写的 `aiter` 排在 `native` 前面，注释给的理由是 AITER 的 RMSNorm 在捕获 CUDA Graph 时最快。**同一个算子在不同平台上的默认选择可以相反，这个决定属于平台对象，不属于算子契约**。用环境变量控制排序的问题在[《多实现的选择与回退》](/multiple-implementations-selection-and-fallback.html#七越层写法)里讲过。
+- 注意排序的方向：开编译时 CUDA 的默认表是 `["native"]`，让 Inductor 去融合；ROCm 开 CUDA Graph 时却把手写的 `aiter` 排在 `native` 前面，注释给的理由是 AITER 的 RMSNorm 在捕获 CUDA Graph 时最快。**同一个算子在不同平台上的默认选择可以相反，这个决定属于平台对象，不属于算子契约**。用环境变量控制排序的问题在[《多实现的选择与回退》](/multiple-implementations-selection-and-fallback.html#八没有写进选择层的选择)里讲过。
 
 新卡该怎样排，取决于第三章第 4 节：新卡如果没有 Inductor 后端，编译路径走不通，部署时要关掉编译，`native` 就是一串在卡上逐个执行的原语（缺的退回 CPU），手写 kernel 应该排第一；如果有 Inductor 后端，就要像 CUDA 和 ROCm 一样比较「Inductor 融合后的 `native`」和「手写 kernel」哪个快，再决定开编译时的默认表。
 
@@ -1161,7 +1161,7 @@ Table: vLLM v0.28.0 的 vllm/ 下各平台判断出现的行数
 
 **说明**：
 
-- 前几行是硬件差异漏出平台对象的地方。上一节的 `fa_utils.py` 就是一例：同一个后端文件里三个分支各导入一个实现；`dispatch_unquantized_gemm` 里也是 `if is_rocm() ... elif is_cpu() ...`。把选择写进模型文件的更多例子（ROCm 上的 MoE 共享专家融合改写了十个模型文件）见[《多实现的选择与回退》](/multiple-implementations-selection-and-fallback.html#七越层写法)；
+- 前几行是硬件差异漏出平台对象的地方。上一节的 `fa_utils.py` 就是一例：同一个后端文件里三个分支各导入一个实现；`dispatch_unquantized_gemm` 里也是 `if is_rocm() ... elif is_cpu() ...`。把选择写进模型文件的更多例子（ROCm 上的 MoE 共享专家融合改写了十个模型文件）见[《多实现的选择与回退》](/multiple-implementations-selection-and-fallback.html#八没有写进选择层的选择)；
 - `is_out_of_tree()` 只有 6 行，分布在 `CustomOp.dispatch_forward`、并行状态里取设备名、未量化 MoE 后端选择等处。**插件平台不能被框架按名字特判**，所以它在框架里的分支最少，代价是所有插件共用同一个分支：未量化 MoE 遇到插件平台一律返回 `UnquantizedMoeBackend.OOT`，具体怎么做完全交给插件。
 
 ### 3. 每个平台一套 CI

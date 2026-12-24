@@ -934,7 +934,7 @@ class MyPlatform(Platform):
 - 名字用小写加下划线，不能和自带的 26 个重复。字典的先后就是自动选择时的先后，排在自带的实现前面；
 - v0.35.0 里只有 FP8 的 oracle 会查它，其他格式还没有接。
 
-`CustomOp` 和 `PluggableLayer` 在整个引擎里的分工，见[《算子的运行与排障》的「一次 RMSNorm 调用上的四个选择点」一节](/operator-runtime-and-troubleshooting.html#1-一次-rmsnorm-调用上的四个选择点)。
+`CustomOp` 和 `PluggableLayer` 在整个引擎里的分工，见[《算子的运行与排障》的「四个选择点」一节](/operator-runtime-and-troubleshooting.html#1-四个选择点)。
 
 ## 八、测试与验收
 

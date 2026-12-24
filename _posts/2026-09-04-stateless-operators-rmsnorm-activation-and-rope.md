@@ -508,7 +508,7 @@ vLLM 的默认选法是：**不开编译用手写的 `vllm_c`，开编译用原�
 >
 > **CUDA Graph** 的办法是录一次、放多次：启动时用一组固定的输入缓冲区把整串 kernel 跑一遍并录下来，记下每个 kernel、它的启动参数和读写的显存地址；之后每一步把新数据拷进这组缓冲区，一次调用重放整串，CPU 一侧只剩一次调用。vLLM 开编译时默认打开（`FULL_AND_PIECEWISE`），`--enforce-eager` 和 `-O0` 时关掉。
 >
-> 详见[《GPU 执行：如何让每个 Token 算得更快？》](/gpu-execution-kernels-and-graphs.html#1-痛点kernel-launch-overhead)的 kernel 启动开销与 [CUDA Graph](/gpu-execution-kernels-and-graphs.html#2-cuda-graph静态执行图捕获与重放) 两节；vLLM 怎样按 batch 选捕获方式，见[《算子的运行与排障》](/operator-runtime-and-troubleshooting.html#1-full_and_piecewise默认的捕获方式)。
+> 详见[《GPU 执行：如何让每个 Token 算得更快？》](/gpu-execution-kernels-and-graphs.html#1-痛点kernel-launch-overhead)的 kernel 启动开销与 [CUDA Graph](/gpu-execution-kernels-and-graphs.html#2-cuda-graph静态执行图捕获与重放) 两节；vLLM 怎样按 batch 选捕获方式，见[《算子的运行与排障》](/operator-runtime-and-troubleshooting.html#1-录一次放很多次)。
 
 本节的情形没有 CUDA Graph，下面的启动次数每一次都由 CPU 提交。
 
@@ -1329,7 +1329,7 @@ flowchart LR
 `CustomOp` 管的是「这个层在这个平台上走哪个方法」。下面三件事它不管：
 
 1. **同一个平台上的多个实现**。H100 上能算 RMSNorm 的有两个：`_C::rms_norm` 这个手写 kernel，和第三章那七行 PyTorch 原语；Blackwell 上还有外部插件 Oink 的 kernel，AMD 的 GPU 上还有 AITER 库的 kernel（第四章第 4 节）。`CustomOp` 一个平台只有一个方法，同一平台上想在几个实现之间选（比如 `_C::rms_norm` 要求 `weight` 和输入是同一种数据类型，不一致时要退回原语），要么在方法体里写 `if`，要么再加一层。`forward_cuda` 里的批不变分支是前一种写法；v0.35.0 的 RMSNorm 在几个 kernel 之间选，用的是后一种，见下一节。PyTorch 的 Dispatcher 在这里同样帮不上：第六章第 3 节说过，一个键上只挂一个实现，这几个实现处理的都是 GPU 上的张量，只能往 `CUDA` 这一格放；
-2. **编译器要什么**。`custom_ops` 打开，编译出的图里是一个看不进去的 kernel 调用；关掉，图里是一串原语，没有一个代表整个算子的节点。编译器对一个算子的这两个要求，以及 vLLM 怎样同时满足，见[《算子的运行与排障》](/operator-runtime-and-troubleshooting.html#四与编译器的接口)的「与编译器的接口」一章；
+2. **编译器要什么**。`custom_ops` 打开，编译出的图里是一个看不进去的 kernel 调用；关掉，图里是一串原语，没有一个代表整个算子的节点。编译器对一个算子的这两个要求，以及 vLLM 怎样同时满足，见[《算子的运行与排障》](/operator-runtime-and-troubleshooting.html#四编译器要什么)的「与编译器的接口」一章；
 3. **「对」的定义**。`forward_native` 是现成的基准，但允许差多少没有和算子写在一起，由测试给（第八章）。
 
 ### 4. `forward_native` 里的 `ir.ops.rms_norm`：vLLM IR 的思想
@@ -1436,10 +1436,10 @@ flowchart LR
 - **三层各选一次，各管一件事**（蓝色是 `CustomOp`，橙色是 IR，绿色是 PyTorch）：`CustomOp` 选「这个层用哪个方法」，按配置和平台，构造时选一次；IR 选「用哪个实现」，按优先级表和这一次的参数；Dispatcher 选「这个 PyTorch 算子在这种设备上用哪个函数」，按 DispatchKey。CUDA 上 `RMSNorm` 的 `CustomOp` 层只剩一个决定：批不变模式打开时改走 `rms_norm_batch_invariant`，其余都转进 IR 层；
 - **两栏查的是同一张优先级表**：左栏每次调用时用真张量查，右栏在编译时用 Fake 张量查一次；
 - **torch wrap** 是 IR 这一层的一个开关：调用 `ir.ops.rms_norm` 时，要不要套上一个同名的 PyTorch 算子 `torch.ops.vllm_ir.rms_norm`。不开编译时默认关，省掉一次 Dispatcher 分发，左栏里 Dispatcher 只在最后 `_C.rms_norm` 那一站出现一次；开编译时默认开，编译器追踪时才能把这次调用记成图里的一个节点；
-- **右栏的节点一直留到 lowering pass**：这个 PyTorch 算子的实现注册在别名键 `CompositeExplicitAutograd` 上，AOTAutograd 只把 `CompositeImplicitAutograd` 的实现拆成原语，所以不拆它。`VllmIRLoweringPass` 是 vLLM 插在 AOTAutograd 之后、Inductor 生成代码之前的一个 pass，lowering 指把高层的节点换成更底层的实现：它拿节点上记录的 Fake 张量按优先级表选出实现，换掉这个节点。选中默认表里的 `native`，换上的是参考实现的原语，Inductor 能把它们和前后的运算融在一起；部署者把表改成 `vllm_c, native` 时，换上的是 `torch.empty` 加一个 `_C.rms_norm` 调用，融合在这里断开。替换前后的图见[《算子的运行与排障》](/operator-runtime-and-troubleshooting.html#2-vllmirloweringpass-的替换)；
+- **右栏的节点一直留到 lowering pass**：这个 PyTorch 算子的实现注册在别名键 `CompositeExplicitAutograd` 上，AOTAutograd 只把 `CompositeImplicitAutograd` 的实现拆成原语，所以不拆它。`VllmIRLoweringPass` 是 vLLM 插在 AOTAutograd 之后、Inductor 生成代码之前的一个 pass，lowering 指把高层的节点换成更底层的实现：它拿节点上记录的 Fake 张量按优先级表选出实现，换掉这个节点。选中默认表里的 `native`，换上的是参考实现的原语，Inductor 能把它们和前后的运算融在一起；部署者把表改成 `vllm_c, native` 时，换上的是 `torch.empty` 加一个 `_C.rms_norm` 调用，融合在这里断开。替换前后的图见[《算子的运行与排障》](/operator-runtime-and-troubleshooting.html#2-换成选中的实现)；
 - **`weight` 换成 fp32 时**（输入仍是 bf16）：左栏在选实现那一站，`vllm_c` 声明不接这组参数（它要求 `weight` 与输入是同一种数据类型），轮到表里的下一个 `native`，于是不再调 `_C.rms_norm`，而是逐个执行参考实现里的原语，每个原语各自经过 Dispatcher 的 CUDA 格。
 
-v0.35.0 里 RMSNorm 仍然是「`CustomOp` + IR」两层：`RMSNorm` 是 `CustomOp` 的子类，保管 `weight`、`eps` 这些属于这一层的状态；选哪个实现交给 `forward_native` 里的 `ir.ops.rms_norm`。上游的方向是去掉 IR 这一层，由平台直接选 kernel：`vllm/config/kernel.py` 里优先级表配置项的文档写的是「Kernels will be selected by the platform, as for other custom ops」。`CustomOp` 和 `PluggableLayer`（`custom_op.py` 里的另一个基类：外部平台可以把整个类换掉，但不按平台分 `forward_*` 方法）的分工，见[《算子的运行与排障》](/operator-runtime-and-troubleshooting.html#1-一次-rmsnorm-调用上的四个选择点)的「CustomOp、IR 算子与 PluggableLayer 的分工」一节；左栏每一站的源码在同篇的[「同一行代码的两条路径」](/operator-runtime-and-troubleshooting.html#2-同一行代码的两条路径)一节。
+v0.35.0 里 RMSNorm 仍然是「`CustomOp` + IR」两层：`RMSNorm` 是 `CustomOp` 的子类，保管 `weight`、`eps` 这些属于这一层的状态；选哪个实现交给 `forward_native` 里的 `ir.ops.rms_norm`。上游的方向是去掉 IR 这一层，由平台直接选 kernel：`vllm/config/kernel.py` 里优先级表配置项的文档写的是「Kernels will be selected by the platform, as for other custom ops」。`CustomOp` 和 `PluggableLayer`（`custom_op.py` 里的另一个基类：外部平台可以把整个类换掉，但不按平台分 `forward_*` 方法）的分工，见[《算子的运行与排障》](/operator-runtime-and-troubleshooting.html#1-四个选择点)的「CustomOp、IR 算子与 PluggableLayer 的分工」一节；左栏每一站的源码在同篇的[「同一行代码的两条路径」](/operator-runtime-and-troubleshooting.html#2-同一行代码的两条路径)一节。
 
 ## 八、测试与验收
 
