@@ -174,9 +174,19 @@ w 是原权重，ŵ 是量化后解回的权重。算 Σ x·ŵ 时先对整数 q
 
 `group_size` 是沿**输入维**相邻的多少个权重共用一个 scale。上面的例子是 group_size = 8。GPTQ checkpoint 常见的是 128：`qkv_proj` 的每个输出通道有 4096 个权重，分成 $$4096 \div 128 = 32$$ 组，每组一个 scale。整层的 scale 是一个 32 行 6144 列的 bf16 张量。
 
-先看三种取法各怎样存。权重部分完全一样，变的只是 scale 的个数：
+**scale 存在哪，怎样和权重对应**。权重和 scale 是两个独立的张量，在 checkpoint 和显存里各占一块连续的内存，不挨着：
 
-![group_size 取 128、32、−1 时，权重和 scale 各怎样存](/img/in-post/low-bit-linear-layer-operators-group-size.svg)
+![权重和 scale 是两个张量，靠下标对应（qkv_proj，group_size 128）](/img/in-post/low-bit-linear-layer-operators-scale-mapping.svg)
+
+- **对应关系是算出来的，不另外存**：第 k 个输入位置、第 n 个输出通道的权重，scale 就是 `scales[k // group_size, n]`。列号相同，行号是 k 除以组大小取整（`//` 是整除）；
+- **一组是竖着的一段**：同一列里连续的 128 个权重，也就是 `qweight` 同一列的 16 个 int32，共用 `scales` 里的一个数。相邻两列各用各的；
+- **kernel 要读两处**：每处理一块权重，要从 `qweight` 读几行 int32，再从 `scales` 读对应的那一行。第三章的 kernel 里就是两次 `tl.load`。
+
+这是 GPTQ checkpoint 的存法。有的 kernel 加载后会换一种排法，比如 Arm CPU 上的 `Dynamic4bitLinearKernel` 把 scale 和权重打进同一个包（第四章第 7 节）。
+
+**组大小变了，变的只是 scale 的个数**，权重部分完全一样：
+
+![group_size 取 128、32、−1 时，各配几个 scale](/img/in-post/low-bit-linear-layer-operators-group-size.svg)
 
 乘到整层，就是下面的开销：
 
