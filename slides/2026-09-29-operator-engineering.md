@@ -1073,13 +1073,13 @@ vLLM IR 自己的弃用还在进行（PR #63371，2026-10-23 合入）：先让 
 
 **一份契约 + 开放的登记簿 + 平台给的默认选择；attention 必须由平台提供**
 
-![平台 × 实现：Llama 一层的四类算子在五个平台上的候选（vLLM v0.28.0）](/img/in-post/multi-hardware-ecosystems-and-compatibility-provider-matrix.svg){: style="max-height: 470px"}
+![平台 × 实现：Llama 一层的四类算子在五个平台上的候选（vLLM v0.35.0）](/img/in-post/multi-hardware-ecosystems-and-compatibility-provider-matrix.svg){: style="max-height: 470px"}
 
 <aside class="notes" markdown="1">
 原文 /multi-hardware-ecosystems-and-compatibility.html。
 几种生态的差别在厂商覆盖到哪一层：CUDA 领域库由第三方填满；ROCm 基础库与 CUDA 一一对应，领域库层由 AITER 提供；XPU 的引擎 kernel 在外部包；TPU 连平台类都在外部包。
-IR 算子与 `CustomOp` 不覆盖时走参考实现；attention 与低比特线性层不覆盖时报错（attention 没有参考实现）。
-ROCm 满足条件时 `rms_norm` 默认表是 `aiter, native`，`--enforce-eager` 时是 `vllm_c, native`。
+`CustomOp` 不覆盖时走参考实现，`PluggableLayer` 用树内的层；attention 与低比特线性层不覆盖时报错（attention 没有参考实现）。
+图里 rms_norm 取开编译的默认；不开编译时 CUDA、ROCm、XPU 改走手写的 C++ kernel。
 </aside>
 
 <!-- v -->
@@ -1088,17 +1088,17 @@ ROCm 满足条件时 `rms_norm` 默认表是 `aiter, native`，`--enforce-eager`
 
 | 插件里的四类 | 不该碰的 |
 |---|---|
-| PyTorch 设备扩展（`PrivateUse1`，最小 12 个算子） | 算子契约与参考实现、容忍度表 |
+| PyTorch 设备扩展（`PrivateUse1`，最小 12 个算子） | 层的参考实现 |
 | vLLM 平台类（`PlatformEnum.OOT`） | 模型代码 |
-| 算子实现与默认选择（provider、优先级、attention 后端） | 调度器与 KV cache 管理 |
-| 覆盖矩阵里的缺口与回退 | 其他平台的优先级表 |
+| 算子实现与默认开关（`register_oot`、`custom_ops`、attention 后端） | 调度器与 KV cache 管理 |
+| 覆盖矩阵里的缺口与回退 | 其他平台的平台类 |
 
 **要改模型代码才能跑，说明那个算子的选择层没有分出来**
 
 <aside class="notes" markdown="1">
 插件优先于内置平台，同时只能激活一个；`_enum` 是 `OOT`，框架判断不出是哪块卡。视图算子不能回退 CPU。
 四条回退：参考实现、模拟实现、组合实现是倍数级代价（NVFP4 模拟约 8 倍）；`cpu_fallback` 是数量级（8192 token 时一次 RMSNorm 光拷贝约 17 ms、每步约 1.1 s）。
-兼容成本是乘出来的：低比特 9 种格式 × 4 个平台、95 个条目、71 个类；主流水线 211 个步骤，AMD 另有 192 个，插件平台只有一个 soft fail 的步骤。
+兼容成本是乘出来的：低比特 9 种格式 × 4 个平台、110 个条目、85 个类；主流水线 308 个步骤，236 个在 AMD 上再跑一遍，插件平台的真机测试只有一个 soft fail 的步骤。
 </aside>
 
 <!-- v -->
@@ -1112,21 +1112,46 @@ ROCm 满足条件时 `rms_norm` 默认表是 `aiter, native`，`--enforce-eager`
 <aside class="notes" markdown="1">
 七层：运行时与驱动、编译器、厂商基础库、PyTorch 设备层、领域库与模板、引擎专属 kernel、vLLM 平台类。
 hipify 映射表（PyTorch v2.14.0）五张共 3404 条；ROCm 构建先跑 `hipify_all` 再用 HIP 编译器编同一份 `.cu`，注册在 `CUDA` 键上。
-对不上的是语义：GFX9 的 wavefront 64 线程，写死 32 的 warp 规约让 RMSNorm 输出偏大约 41%；vLLM 用 `csrc/cuda_compat.h` 的 `WARP_SIZE` 处理。
+对不上的是语义，见下一页的 warp 宽度。
+</aside>
+
+<!-- v -->
+
+### 名字对上了，warp 宽度对不上
+
+![写死 warp 宽度的规约在更宽的 wavefront 上少做一轮](/img/in-post/multi-hardware-ecosystems-and-compatibility-warp-reduce.svg){: style="max-height: 460px"}
+
+**写死 32 的规约在 64 线程的卡上只加了一半，RMSNorm 输出偏大 41%，不报错**
+
+<aside class="notes" markdown="1">
+图里用 8 个线程代表 64 线程的 wavefront（GFX9，MI300 一代）。平方和少一半，均值小一半，系数大 √2 倍。
+hipify 不会替你改：`__shfl_xor_sync` 不在映射表里，vLLM 用 `csrc/core/cuda_compat.h` 的 `WARP_SIZE` 和两套 shuffle 宏处理。
 </aside>
 
 <!-- v -->
 
 ### 同一个 rms_norm，四条路径
 
-![同一个 rms_norm 在四个平台上从 provider 到 kernel 的路径](/img/in-post/multi-hardware-ecosystems-and-compatibility-rms-paths.svg){: style="max-height: 440px"}
+![同一个 rms_norm 在四个平台上从层到 kernel 的路径](/img/in-post/multi-hardware-ecosystems-and-compatibility-rms-paths.svg){: style="max-height: 440px"}
 
-**CUDA 与 ROCm 同名同键同源码；XPU 同名不同包；新卡从 provider 起就是自己的**
+**CUDA 与 ROCm 同名同键同源码；XPU 同名不同包；新卡只借用 `forward_oot` 这个入口**
 
 <aside class="notes" markdown="1">
-ROCm 上 `vllm_c` 先把超过 2 维或不连续的输入 reshape 成 2 维。XPU 不导入 `vllm._C`，`_C.rms_norm` 来自 `vllm_xpu_kernels._C`。
-mycard：`TORCH_LIBRARY(_mycard)` 定义与 `_C.rms_norm` 同样的 schema，`TORCH_LIBRARY_IMPL(_mycard, PrivateUse1)` 挂实现；provider 函数体与 `vllm_c` 同形。经 IR provider 接入是 v0.28.0 的做法；vLLM IR 之后被上游弃用（PR #63371），v0.35.0 里新卡的 RMSNorm 用 `CustomOp` 的 `forward_oot` 或 `register_oot`。
-默认优先级：没有 Inductor 后端时 `mycard, native`（单次读写模型 36 B 对 4 B）；有的话开编译时 `native`（融合 7 B 对 11 B）。
+ROCm 上 `vllm_c.py` 先把超过 2 维或不连续的输入 reshape 成 2 维。XPU 不导入 `vllm._C`，`_C.rms_norm` 来自 `vllm_xpu_kernels._C`。
+mycard：`TORCH_LIBRARY(_mycard)` 定义与 `_C.rms_norm` 同样的 schema，`TORCH_LIBRARY_IMPL(_mycard, PrivateUse1)` 挂实现；`@RMSNorm.register_oot` 登记子类 `MyCardRMSNorm`，`forward_oot` 里调用它。
+</aside>
+
+<!-- v -->
+
+### 登记了不等于会走到
+
+![插件的 RMSNorm 怎样被换上、怎样被打开](/img/in-post/multi-hardware-ecosystems-and-compatibility-custom-ops-switch.svg){: style="max-height: 400px"}
+
+**单独打开要写类名 `+RMSNorm`；写 `+rms_norm` 只得到一条警告**
+
+<aside class="notes" markdown="1">
+`custom_ops` 没写时：用 Inductor 编译填 `none`，其他情况填 `all`。
+没有 Inductor 后端的卡：`--enforce-eager`，手写 kernel 默认生效（每元素 4 B 对参考实现 36 B）。有的话：默认让 Inductor 融合（7 B 对 11 B）。
 有没有 Inductor 后端看三张按设备名查的表：`device_interfaces`、`device_codegens`、`device_op_overrides_dict`；一张没登记就只能 `--enforce-eager`，或由平台类的 `get_compile_backend()` 给出插件自己的编译器。
 </aside>
 
@@ -1136,19 +1161,19 @@ mycard：`TORCH_LIBRARY(_mycard)` 定义与 `_C.rms_norm` 同样的 schema，`TO
 
 | 症状 | 先看哪里 |
 |---|---|
-| 没有 `Platform plugin mycard is activated` | 探测函数的返回值和异常（被静默吞掉） |
-| RMSNorm 一直走 `native` | DEBUG 日志：优先级表、`Skipping provider` |
+| 没有 `Platform plugin mycard is activated` | 探测函数的返回值；抛异常会打一条 WARNING |
+| RMSNorm 一直走参考实现 | DEBUG 日志：`Instantiating custom op`、`disabled custom ops` |
 | `Invalid attention backend for mycard` | `get_attn_backend_cls` 没覆盖 |
 | 能跑但很慢 | profiler 里的 `aten::_to_cpu` |
 | CI 全绿 | 树内 kernel 测试在插件平台上全部 skip |
 
-**验收三件事：登记对、算得对、真被选中**
+**验收三件事：登记对、真被选中、算得对**
 
 <aside class="notes" markdown="1">
-算得对：与 `native` 比，用契约的容忍度（bf16 atol 1e-3、rtol 1.6e-2）；bf16 累加平方和的 kernel 在 hidden 4096、全 1 输入上输出 4 而不是 1，hidden 8 时发现不了。
-真被选中：DEBUG 日志 `Priority for vllm.ir.rms_norm set to ['mycard', 'native']`，profiler 里是 `_mycard::rms_norm`。
-`register_linear_kernel` 只认 7 种 kernel_type，FP8 分块与 WFP8A16 两张表插件登记不进去（v0.28.0）。
-五条设计原则各有反例：attention 没有参考实现，启动即报错；`is_rocm()` 168 行特判对插件平台全为假；`silu` 退回 CPU，decode 每步多约 2.8 ms。
+算得对：`forward_oot` 与 `forward_native` 比（bf16 atol 1e-3、rtol 1.6e-2）；bf16 累加平方和的 kernel 在 hidden 4096、全 1 输入上输出 4 而不是 1，hidden 8 时发现不了。
+真被选中：测试里断言 `_forward_method` 是 `forward_oot`，配置要写 `custom_ops=["all"]`；整机上 `enabled custom ops` 里有 `RMSNorm`，profiler 里是 `_mycard::rms_norm`。
+`register_linear_kernel` 认 8 种 kernel_type，只有 WFP8A16 一张表插件登记不进去。
+五条设计原则各有反例：attention 没有参考实现，启动即报错；`is_rocm()` 345 行特判对插件平台全为假；`silu` 退回 CPU，decode 每步多约 2.8 ms。
 </aside>
 
 ---
