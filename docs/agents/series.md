@@ -459,3 +459,15 @@ Only what the repo does not show. Series are named by key.
 - Real sizes: Llama 3 8B `qkv_proj` (4096 × 6144).
 - One post uses one example throughout; a second one only for what the first cannot show, and say why.
 - Slot 0 blue, slot 1 orange, no-adapter grey in every figure.
+
+## 《算子工程》
+
+- One baseline for the whole series: vLLM v0.35.0, SGLang v1.0.0, FlashInfer 0.7.6.post1, PyTorch v2.14.0, torchtitan
+  v0.3.0, Megatron-LM core_v0.18.0, TE v2.18. Examples about a migration, deprecation or upgrade keep the versions of the event.
+- vLLM IR is being deprecated: use it only as a deprecation example, never as "how to add an operator".
+- 01 (inference) and 02 (training) stay separate posts, 03 compares them. Some redundancy is fine; each post must read on its
+  own, so avoid forward links.
+- 02 follows PyTorch-native training (torchtitan, Llama 3 8B, bf16); Megatron-LM + TE is one chapter at the end.
+- Long inventories go to an appendix; the body gets a figure.
+- Changing a conclusion or number also updates the overview (guide text + `[^qN]` footnotes), the recap (tables, conclusions,
+  self-test) and the deck.

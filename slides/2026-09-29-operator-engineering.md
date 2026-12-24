@@ -92,7 +92,7 @@ flowchart LR
 <aside class="notes" markdown="1">
 总纲「一步跑起来时，和算子有关的东西各活多久」。
 三条结论：训练状态要从前向留到反向、FP8 scale 跨迭代；推理不留给反向，但 KV cache 跨步——这是两类契约分叉的一个来源。
-选择结果会被固化：开编译时选中的实现进编译缓存（vLLM v0.28.0 的缓存键含 IR 优先级与实现源文件哈希），CUDA Graph 把 kernel 和参数录进图。
+选择结果会被固化：开编译时选中的实现进编译缓存（vLLM 的缓存键含各项配置、环境变量与 IR 算子实现源文件的哈希），CUDA Graph 把 kernel 和参数录进图。
 调优配置：kernel 改了，旧配置不报错，只会悄悄变慢（61 个文件带的 `triton_version` 加载时被丢掉）。
 </aside>
 
@@ -361,7 +361,7 @@ decode 攒到 256 仍是 238.9，带宽受限；4 bit 权重把交叉点降到�
 <aside class="notes" markdown="1">
 浮点加法不满足结合律：bf16 的 [256, 1, 1, 1] 三种顺序得 256、258、260。vLLM 的批不变模式把 fused_add_rms_norm 的线程块固定为 1024、split-KV 段数固定为 1。
 误区：「训练和推理的算子是两套，应该各管各的」——契约也分两套，训推不一致就没有基准可比；「kernel 只留一套最省事」——瓶颈相反，一套两边都不最优。
-训推不一致的玩具：RMSNorm 第三个元素，PyTorch kernel 舍入一次得 1.8671875，vLLM IR 参考实现舍入两次得 1.859375，差一格。
+训推不一致的玩具：RMSNorm 第三个元素，PyTorch kernel 舍入一次得 1.8671875，vLLM 的参考实现舍入两次得 1.859375，差一格。
 </aside>
 
 ---
@@ -423,7 +423,7 @@ NCCL 2.30.7（2026-06-04）经 PyTorch 2.14.0（隔 83 天）、vLLM v0.33.0（�
 
 <aside class="notes" markdown="1">
 KV 写入按 vLLM 的 slot_mapping 寻址：slot 115、block_size 16 → 第 7 块第 3 行；FlashInfer 的 append_paged_kv_cache 要 batch_indices、positions、kv_indices、kv_indptr、kv_last_page_len 五个张量。挪进 FlashInfer，vLLM 每改一次 KV 布局都要等 1 到 5 周。
-Gemma 的 RMSNorm（乘 1 + w）不新增算子：forward_native 算出 1 + w 后调已有的 IR 算子 rms_norm，TP > 1 时融合模式把 weight_bias 设成 1.0。
+Gemma 的 RMSNorm（乘 1 + w）不新增算子：forward_native 算出 1 + w 后调已有的 rms_norm，TP > 1 时融合模式把 weight_bias 设成 1.0。
 Megatron 的优化器在 import 时按装了哪个包三选一：TE → Apex → PyTorch AdamW。
 </aside>
 
@@ -1247,15 +1247,28 @@ MoE 层同时绑专家权重的布局和本步 token 数，v0.35.0 把它拆成�
 
 <!-- v -->
 
+### 为什么线性层只能选一次，all-reduce 能每次选
+
+![换线性层的 kernel 要重排权重，换 all-reduce 的实现不用](/img/in-post/an-ideal-operator-selection-layer-repack.svg){: style="max-height: 400px"}
+
+**不重排就换 kernel：不报错，只是算错**
+
+<aside class="notes" markdown="1">
+原文第二章第 2 节。布局是示意的，乘法是真算的：W 是 2 行 4 列的 1 到 8，x = [1, 1, 0, 0]，正确结果 [3, 11]。kernel B 按列读一份按行放的权重，得到 [4, 6]。
+Llama 3 8B 的 4 bit 权重约 4 GB，所以只在加载时排一次。all-reduce 的两个实现读写同一个普通张量，这一步用 A、下一步用 B 都对。
+</aside>
+
+<!-- v -->
+
 ### 现状：偶然的差异是同一件事的不同写法
 
 | 同一件事 | v0.35.0 里各处的写法 |
 |---|---|
 | 能力声明 | 五种形式，只有两种带理由 |
-| 部署者的覆盖入口 | 四个配置类加环境变量；能写完整顺序的只有已弃用的 IR |
+| 部署者的覆盖入口 | 五个配置类、`additional_config` 加环境变量；能写完整顺序的只有已弃用的 IR |
 | 选中了谁 | 线性层、attention、MoE 专家实现都在 debug 级 |
 | 成功时的拒绝理由 | 线性层丢弃，attention 打在 debug 日志里 |
-| 树外入口 | 十二个、四种形式，线性层、MoE、采样各有缺口 |
+| 树外入口 | 十三个、四种形式，线性层、MoE、采样各有缺口 |
 
 **时间点相同的几套机制写法也不同，只有这一类值得统一**
 
@@ -1264,6 +1277,29 @@ MoE 层同时绑专家权重的布局和本步 token 数，v0.35.0 把它拆成�
 H100 上 Llama 3 8B GPTQ 4 bit 的 `qkv_proj`：`CutlassW4A8LinearKernel` 拒绝（只支持 FP8 激活），`MacheteLinearKernel` 选中；默认日志里没有这次选择，拒绝理由随函数返回被丢弃。
 树外缺口：线性层九张表缺一张、只能追加到表尾；MoE 九个 oracle 只接了一个；采样没有入口，要改树内四处。
 把层接到各平台实现上的壳有四套：`CustomOp` 44 个子类、vLLM IR 5 个算子（已弃用）、`PluggableLayer` 20 处登记、`hw_agnostic` 下另一个 `CustomOp` 2 个子类。
+</aside>
+
+<!-- v -->
+
+### 一次选择现在留下什么，应当留下什么
+
+![qkv_proj 的一次选择现在留下什么，按主张留下什么](/img/in-post/an-ideal-operator-selection-layer-record.svg){: style="max-height: 480px"}
+
+<aside class="notes" markdown="1">
+原文第五章。H100 上 Llama 3 8B GPTQ 4 bit 的 `qkv_proj`，七个候选只问了两个。右边的四个字段是主张三的选择记录，vLLM 里没有。排在选中者后面的候选不收，它们没有输给谁，只是没轮到。
+每步才定的选择不写记录，只计数：4 张 H100 上 5 个 token 的 decode 步由 FlashInfer 接，300 个 token 的由 vLLM custom 接，1200 个 token 的由 PyTorch 对称内存接。
+</aside>
+
+<!-- v -->
+
+### 同一份输出，两套容忍度，结论相反
+
+![同一份 RMSNorm 输出按两套容忍度判](/img/in-post/an-ideal-operator-selection-layer-two-tolerances.svg){: style="max-height: 420px"}
+
+**契约只写一份：容忍度跟着算子走，不跟着测试文件走**
+
+<aside class="notes" markdown="1">
+原文第四章。允许的差是 atol + rtol × |参考值|。小的数由 atol 决定，大的数由 rtol 决定，所以两套里没有哪一套更严。输出是示意的数，两套容忍度取自 v0.35.0：`tests/kernels/ir/` 的 `test_impls` 与 `tests/kernels/core/test_layernorm.py` 的 `test_rms_norm`。
 </aside>
 
 <!-- v -->
@@ -1281,7 +1317,7 @@ H100 上 Llama 3 8B GPTQ 4 bit 的 `qkv_proj`：`CutlassW4A8LinearKernel` 拒绝
 <aside class="notes" markdown="1">
 原文第三到第八章，主张。两条限制来自 vLLM IR 的教训：不改变调用路径，不引入新的中间表示和 pass。
 主张三统一的是数据的形状和去处，不是一个所有调用都要经过的入口；每步才定的选择只计数，开了 CUDA Graph 时记每个捕获尺寸选了谁。全部求值的上限：Llama 3 8B 32 层、每层 4 个线性层、7 个候选，最多 896 次 `can_implement`，耗时没有测过。
-主张四里现有插件的迁移量：vllm-gaudi 一家有 26 处 `register_oot`。
+主张四里候选的位置：线性层的插件 kernel 只能加到表尾，H100 上 Machete 先接受就轮不到它；MoE 的 FP8 只能排在树内前面。主张是登记时能写「排在 Marlin 前面」。现有插件的迁移量：vllm-gaudi 一家有 26 处 `register_oot`。
 主张五的事实背景：RFC #42770 把融合写进模型代码、模型代码按硬件分开，v0.35.0 里 20 个模型已有 37 个厂商子目录；RFC #44219 另起一套硬件无关的层。两轨能稳定共用的层级是 PyTorch 算子，不是 `vllm/model_executor/layers/` 下的层。
 </aside>
 
@@ -1311,7 +1347,7 @@ H100 上 Llama 3 8B GPTQ 4 bit 的 `qkv_proj`：`CutlassW4A8LinearKernel` 拒绝
 | 02 · 03 | 训练多返回 32 KiB `rstd`；PyTorch 舍入一次，vLLM 参考实现舍入两次 |
 | 04 · 05 | TP=2：pass 启用且编译区间上界未超限，匹配点走 FlashInfer；未融合由 Inductor 生成，eager 走 vLLM |
 | 07 · 10 | float16 放宽到 atol 1e-2；融合变体被 Inductor 取代但还不能删 |
-| 06 · 11 | 融合 all-reduce + RMSNorm 215 天；ROCm `aiter, native`，新卡只剩 `native` |
+| 06 · 11 | 融合 all-reduce + RMSNorm 215 天；ROCm 优先用 AITER；新卡默认走参考实现，登记子类并打开 `custom_ops` 才走自己的 kernel |
 | 12 | v0.35.0：两个测试目录两套容忍度，头部模型的测试手抄默认表的数 |
 
 **契约只写一份：它才能在 Inductor、FlashInfer、AITER、新卡之间换来换去而结果可比**
@@ -1386,12 +1422,12 @@ H100 上 Llama 3 8B GPTQ 4 bit 的 `qkv_proj`：`CutlassW4A8LinearKernel` 拒绝
 | 01 | 62.7 vs 2294，拐点 295 | 07 | bf16 rtol 1.6e-2；逐位慢 2.4–2.9× |
 | 02 | 672 / 448 / 224 MiB | 08 | 369 个 JSON、34 种 GPU |
 | 03 | 2493 vs 62.9 | 09 | 0.7.6 多编 13.5 分钟；320.8 → 204.9 MiB |
-| 04 | 16 / 8 / 4.5 / 2 周；178 天 | 10 | `core` 193 条；四道检查 |
-| 05 | 6 / 8 个参数；5 → 17 种 | 11 | 12 个算子；CPU 回退 1.1 s / 步 |
-| 06 | 215 天；32 次改钉 | 12 | 十二个树外入口；兜底 8.8 倍 |
+| 04 | 14 / 8 / 4 / 2 / 1.5 周；149 天 | 10 | `core` 193 条；三种接法 |
+| 05 | 6 / 8 个参数；5 → 23 种 | 11 | 12 个算子；CPU 回退 1.1 s / 步 |
+| 06 | 215 天；35 次改钉 | 12 | 十三个树外入口；兜底 8.8 倍 |
 
 <aside class="notes" markdown="1">
-系列总结「必须脱口而出的数字」：算术强度公式与 H100 拐点 295；fused AdamW 28 B 对 foreach 80 B；2585 个 schema、209 条 `backward`、688 条求导规则；18 × 1920 次测量、61 个带 `triton_version`、9 个拼不出；8 个外部项目（7 + 1）；低比特 95 个条目；绑的东西四类、能力声明五种形式、20 个模型 37 个厂商子目录。
+系列总结「必须脱口而出的数字」：算术强度公式与 H100 拐点 295；fused AdamW 28 B 对 foreach 80 B；2585 个 schema、209 条 `backward`、688 条求导规则；18 × 1920 次测量、94 个带 `triton_version`、9 个拼不出；8 个外部项目（7 + 1）；低比特 110 个条目；绑的东西四类、能力声明五种形式、20 个模型 37 个厂商子目录。
 </aside>
 
 ---
