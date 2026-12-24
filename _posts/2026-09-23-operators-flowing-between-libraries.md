@@ -1,7 +1,7 @@
 ---
 layout: post
 series: operator-engineering
-title: "算子工程（10）：算子在库之间的流动"
+title: "算子工程（06）：算子在库之间的流动"
 subtitle: "Operators Flowing Between Libraries: Sinking into Shared Libraries, Taking Them Back, and Reuse Across Engines"
 tags: [Operator, Kernel, vLLM, SGLang, FlashInfer, DeepGEMM, PyTorch, Architecture, AI-Infra]
 catalog: true

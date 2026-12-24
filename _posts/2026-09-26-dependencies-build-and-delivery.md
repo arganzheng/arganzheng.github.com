@@ -1,7 +1,7 @@
 ---
 layout: post
 series: operator-engineering
-title: "算子工程（08）：依赖、构建与交付"
+title: "算子工程（09）：依赖、构建与交付"
 subtitle: "Dependencies, Build and Delivery: Pinned Sources, Pinned Wheels, JIT Caches and ABI"
 tags: [Operator, Kernel, vLLM, FlashInfer, SGLang, Build, AI-Infra]
 catalog: true

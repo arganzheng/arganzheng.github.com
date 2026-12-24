@@ -1,7 +1,7 @@
 ---
 layout: post
 series: operator-engineering
-title: "算子工程（07）：调优配置与性能回归"
+title: "算子工程（08）：调优配置与性能回归"
 subtitle: "Tuning Configs and Performance Regression: Lookup, Lifecycle, Selection Strategies and Regression Checks"
 tags: [Operator, Kernel, vLLM, Triton, Performance, AI-Infra]
 catalog: true

@@ -35,7 +35,7 @@ transition: slide
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 170}}}%%
-%% 图：本系列主线：三部分按算子的作用范围从小到大
+%% 图：本系列主线：有哪些算子、放在哪、怎样管住、换硬件会怎样
 flowchart LR
     PRE["前置<br/>《算子开发》"]
     subgraph P1["一、两类负载"]
@@ -43,28 +43,34 @@ flowchart LR
         N01["01 推理侧"] --> N03["03 训推对比"]
         N02["02 训练侧"] --> N03
     end
-    subgraph P2["二、算子治理"]
+    subgraph P2["二、放在哪、归谁"]
         direction TB
-        N04["04 分层 · 05 放置"] --> N06["06 · 07 · 08<br/>正确、性能、交付"] --> N09["09 准入与生命周期"]
+        N04["04 分层与归属"] --> N05["05 放置判据"] --> N06["06 库之间的流动"]
     end
-    subgraph P3["三、生态"]
+    subgraph P3["三、怎样一直管住"]
         direction TB
-        N10["10 库之间的流动"] --> N11["11 多硬件生态"] --> N12["12 理想的选择层（主张）"]
+        N07["07 · 08 · 09<br/>正确、性能、交付"] --> N10["10 准入与生命周期"]
     end
-    PRE --> P1 --> P2 --> P3
+    subgraph P4["四、硬件与设计"]
+        direction TB
+        N11["11 多硬件生态"] --> N12["12 理想的选择层（主张）"]
+    end
+    PRE --> P1 --> P2 --> P3 --> P4
     classDef pre fill:#f5f5f5,stroke:#616161,stroke-dasharray: 4 3;
     classDef two fill:#e3f2fd,stroke:#1565c0;
     classDef gov fill:#fff8e1,stroke:#f9a825;
+    classDef keep fill:#fce4ec,stroke:#c2185b;
     classDef eco fill:#e8f5e9,stroke:#2e7d32;
     class PRE pre;
     class N01,N02,N03 two;
-    class N04,N06,N09 gov;
-    class N10,N11,N12 eco;
+    class N04,N05,N06 gov;
+    class N07,N10 keep;
+    class N11,N12 eco;
 ```
 
 <aside class="notes" markdown="1">
-06《数值契约与训推一致》、07《调优配置与性能回归》、08《依赖、构建与交付》是三类持续保证（正确、性能、交付），并列后汇入 09。
-词汇来自前置的《算子开发》（契约、实现、注册、分发、参考语义、容忍度，实现路线与融合办法，多个实现的选择与回退）；第一部分建立事实（锚点场景里每个算子的真实来源与契约）；第二部分是重心：放在哪、归谁，正确、性能、交付三类持续保证分开讲（由不同的人负责、按不同节奏变化），准入与生命周期把关口串起来；第三部分看库与库、硬件与硬件之间，最后一篇从这些现状提出设计主张（该统一什么、该分开什么），和前面各篇的源码事实分开讲。
+07《数值契约与训推一致》、08《调优配置与性能回归》、09《依赖、构建与交付》是三类持续保证（正确、性能、交付），并列后汇入 10。
+词汇来自前置的《算子开发》（契约、实现、注册、分发、参考语义、容忍度，实现路线与融合办法，多个实现的选择与回退）；第一部分建立事实（锚点场景里每个算子的真实来源与契约）；第二部分是连着的三问：现在在哪一层、应该在哪一层、怎样搬；第三部分讲正确、性能、交付三类持续保证（由不同的人负责、按不同节奏变化），准入与生命周期把关口串起来；第四部分看换一种硬件会怎样，最后一篇从这些现状提出设计主张（该统一什么、该分开什么），和前面各篇的源码事实分开讲。
 01、02 只讲一步里有哪些算子、各从哪来、多出哪几类要求；每一类怎样实现在《算子开发》里。
 </aside>
 
@@ -518,7 +524,107 @@ FP8 块量化线性层的选择分两次：启动时按 8 项候选表挑类（H
 
 ---
 
-## 06 · 数值契约与训推一致
+## 06 · 算子在库之间的流动
+
+**下沉三步：库里有、引擎切过去、引擎删掉自己的**
+
+![融合 all-reduce + RMSNorm 在 FlashInfer、SGLang、vLLM 之间的时间线](/img/in-post/operators-flowing-between-libraries-ar-norm-timeline.svg){: style="max-height: 320px"}
+
+- 融合 all-reduce + RMSNorm：进 FlashInfer 到 vLLM 默认打开，215 天
+
+<aside class="notes" markdown="1">
+原文 /operators-flowing-between-libraries.html。
+2025-06-18 移植进 FlashInfer，vLLM 2026-02-11 在 `-O2` 下默认打开。2026-02-15 发现 DeepSeek V3 NVFP4 上出错，vLLM 对未显式设置的用户关掉默认，02-20 升 FlashInfer 后重新打开。
+来源是 TensorRT-LLM 的内部 kernel；SGLang 07-02、vLLM 07-11 接入。止血的前提是引擎留着不融合的路径（FlashInfer 0.6.3 → 0.6.4）。
+PagedAttention 走完三步（2026-07-02 删除 1472 行，ROCm 的一份还在）；custom all-reduce 被复制进 SGLang 与 FlashInfer，没有引擎切过去，是复制不是下沉。
+跨引擎复用：kernel 一份、接入代码两份（vLLM 在编译 pass 里替换，SGLang 在模型层调用）。
+沉到框架：torchtitan 改用 `nn.RMSNorm`，吞吐 5233 → 5173，约 1.1%。
+</aside>
+
+<!-- v -->
+
+### 拿回四种程度：分支对钉上游
+
+![vLLM 的 FlashAttention 分支与上游，以及 DeepGEMM 的两种钉法（提交图）](/img/in-post/operators-flowing-between-libraries-fork-vs-pin.svg){: style="max-height: 420px"}
+
+- 钉上游 → 维护分支 → 打补丁 → 移植；FlashAttention 分支一年改 32 次钉的提交、88 个独有提交
+
+<aside class="notes" markdown="1">
+分支里装的是 vLLM 持续要改的：上游没有的参数（`cp_world_size`、`s_aux`、`fa_version`）、自己的 CMake 与包名、stable ABI 绑定；一年 32 次改钉的提交、3 次回滚。
+DeepGEMM vLLM 不改，钉上游 `nv_dev` 的一个提交，代价是按 Python 版本构建、ABI 白名单、兼容层。SGLang 对 DeepGEMM 做了相反选择：维护 TVM FFI 绑定的分支。
+误区：「库里有了就算下沉了」——引擎没删自己的那份，负担没转移；「钉上游没有代价」。
+</aside>
+
+<!-- v -->
+
+### 跨引擎复用：kernel 一份，接入两套
+
+```mermaid
+%% 图：同一个 allreduce_fusion 的两条接入路径（H100，TP=2，Llama 3 8B）
+flowchart TB
+    subgraph VL["vLLM v0.28.0：编译期决定"]
+        direction TB
+        V1["<b>AllReduceFusionPass</b><br/>≤ 8192 个 token 的区间替换"]
+        V2["<b>call_trtllm_fused_allreduce_norm</b><br/>≤ 32 MiB one-shot，fp32_acc=True，原地"]
+        V1 --> V2
+    end
+    subgraph SG["SGLang v0.5.19：调用时决定"]
+        direction TB
+        S1["<b>RMSNorm 前向</b><br/>≤ 2048 个 token 才融合"]
+        S2["<b>flashinfer_allreduce_residual_rmsnorm</b><br/>one-shot 交给 FlashInfer，fp32_acc=False"]
+        S1 --> S2
+    end
+    K["<b>flashinfer.comm.allreduce_fusion</b><br/>同一个 kernel"]
+    V2 --> K
+    S2 --> K
+```
+
+**8192 个 token 的块：vLLM 融合走 two-shot，SGLang 不融合**
+
+<aside class="notes" markdown="1">
+vLLM 在编译期按区间替换（上限 8192 个 token），one-shot 门槛 32 MiB 是自己的表；SGLang 在调用时判断，本步超过 2048 个 token（`FUSE_ALLREDUCE_MAX_BATCH_SIZE`）不融合，one-shot 交给 FlashInfer 的启发式（TP=2 时通信量 ≤ 512 MiB）。2048 个 token 时两边都是 one-shot。
+钉不同版本：vLLM 的 0.6.16.post3 在 07-25 分出的补丁分支上，比 #3903 晚十天发版却不含它；SGLang 的 0.6.18 含 #3903 与 #4358。查包含关系用 `git merge-base --is-ancestor`，不看版本号和日期。
+按 kernel 分发：SGLang 登记了 kernel hub 的 `sgl-flash-attn3`，但 `SGLANG_USE_SGL_FA3_KERNEL` 默认为真，FA3 默认来自 `sglang-kernel`；设成 0 才去 hub，任何异常都回退。
+</aside>
+
+<!-- v -->
+
+### 新旧实现并存：按编译区间分工
+
+![vLLM v0.28.0 里新旧两份实现并存的数据结构：编译区间与每个区间的图（H100，Llama 3 8B）](/img/in-post/operators-flowing-between-libraries-ranges.svg){: style="max-height: 440px"}
+
+**两卡默认配置只有一个区间，全部融合**
+
+<aside class="notes" markdown="1">
+上限 64 MiB ÷ 8 KiB = 8192 个 token，正好等于 H100 上 `vllm serve` 默认的 `max_num_batched_tokens`，`_set_compile_ranges` 只在「小于」时加切点。四卡时 2 MiB 折合 256 个 token，切出不融合的 `Range(257, 8192)`。
+FlashInfer 接过 kernel 也接过状态：`trtllm` 后端每张卡约 512 MiB 工作区（128 MiB buffer + 3 × 128 MiB lamport + 2 KiB 标志位），进程组只在创建时用一次。
+</aside>
+
+<!-- v -->
+
+### 一次迁移的五步与三类坑
+
+| 步骤 | vLLM 的做法（融合 all-reduce） |
+|---|---|
+| 接口适配 | 注册自定义算子 + fake 实现，原地语义对齐 |
+| 双实现对拍 | `assert_close` 1e-2 + 替换次数 65 + 基准 |
+| 切换开关 | `fuse_allreduce_rms` 三态，`-O2` 给默认 |
+| 删除旧实现 | 还没到：旧 kernel 仍是别的配置的主实现 |
+
+Table: 迁移五步（判断何时迁之后）
+
+**先关开关二分新旧路径，再查版本和替换次数**
+
+<aside class="notes" markdown="1">
+数值不一致：#43103（2026-05-20）让 16 个 token 以内提前发 PDL 完成信号，one-shot 读到未写完的 lamport 缓冲区出 NaN；#45448（06-18）改回，29 天，只改适配层一个参数。
+版本错配：旧 FlashInfer 没有统一接口，导入探测失败，pass 只打 warning 不融合；`mnnvl` 默认后端依赖 FlashInfer 0.6.12 起的修复。
+静默回退：工作区建不起来时整体停用；用 DEBUG 日志数 `Replaced 65 patterns`。TP+DP、TP+PP 下这个融合已知是坏的（#34458、#35426）。
+对拍只比数值不数替换，pattern 一处没匹配上时测试照样通过。
+</aside>
+
+---
+
+## 07 · 数值契约与训推一致
 
 **根源是浮点加法不满足结合律：换一种分段求和，结果就不同**
 
@@ -641,7 +747,7 @@ dense 模型训推之间逐 token logprob 差在 1e-4 到 1e-3；FP8 权重在�
 
 ---
 
-## 07 · 调优配置与性能回归
+## 08 · 调优配置与性能回归
 
 **调优配置是 kernel 的一部分却分开存放：缺了只打一条警告**
 
@@ -712,7 +818,7 @@ dense 模型训推之间逐 token logprob 差在 1e-4 到 1e-3；FP8 权重在�
 
 ---
 
-## 08 · 依赖、构建与交付
+## 09 · 依赖、构建与交付
 
 **三类交付物、三种接入方式、三层 ABI；JIT 与 AOT 不是二选一**
 
@@ -817,7 +923,7 @@ CUDA 12.9 版本 wheel 在 B300（10.3）上：Blackwell 专用 kernel 只有 `1
 
 ---
 
-## 09 · 算子的准入与生命周期
+## 10 · 算子的准入与生命周期
 
 **正确性由 CI 签字，进默认靠基准和人；删除沿引用链倒着拆**
 
@@ -872,106 +978,6 @@ PyTorch 一侧：一条 `native_functions.yaml` 条目由 torchgen 生成绑定�
 删除 PR 20 个文件，按名字 `git grep` 只找到 11 个；`_custom_ops.py` 的条件块里还有另外 9 个算子的 Fake 实现，要挪走而不是整块删。
 PyTorch `torch.cholesky`：v1.9 起警告里写好替换写法（`torch.linalg.cholesky(A).mH`），v2.14.0 删除，留一个只会报错的同名函数，allowlist 两条永久豁免。
 vLLM IR 自己的弃用还在进行（PR #63371，2026-10-23 合入）：先让 `--ir-op-priority` 打一次警告、功能不变；后续是 IR 算子迁回 `CustomOp` 分发、改写融合 pass 的模式、再删 `vllm/ir`。警告里写的删除版本是 v0.34.0，v0.35.0 里参数和代码都还在，IR 算子有 5 个。
-</aside>
-
----
-
-## 10 · 算子在库之间的流动
-
-**下沉三步：库里有、引擎切过去、引擎删掉自己的**
-
-![融合 all-reduce + RMSNorm 在 FlashInfer、SGLang、vLLM 之间的时间线](/img/in-post/operators-flowing-between-libraries-ar-norm-timeline.svg){: style="max-height: 320px"}
-
-- 融合 all-reduce + RMSNorm：进 FlashInfer 到 vLLM 默认打开，215 天
-
-<aside class="notes" markdown="1">
-原文 /operators-flowing-between-libraries.html。
-2025-06-18 移植进 FlashInfer，vLLM 2026-02-11 在 `-O2` 下默认打开。2026-02-15 发现 DeepSeek V3 NVFP4 上出错，vLLM 对未显式设置的用户关掉默认，02-20 升 FlashInfer 后重新打开。
-来源是 TensorRT-LLM 的内部 kernel；SGLang 07-02、vLLM 07-11 接入。止血的前提是引擎留着不融合的路径（FlashInfer 0.6.3 → 0.6.4）。
-PagedAttention 走完三步（2026-07-02 删除 1472 行，ROCm 的一份还在）；custom all-reduce 被复制进 SGLang 与 FlashInfer，没有引擎切过去，是复制不是下沉。
-跨引擎复用：kernel 一份、接入代码两份（vLLM 在编译 pass 里替换，SGLang 在模型层调用）。
-沉到框架：torchtitan 改用 `nn.RMSNorm`，吞吐 5233 → 5173，约 1.1%。
-</aside>
-
-<!-- v -->
-
-### 拿回四种程度：分支对钉上游
-
-![vLLM 的 FlashAttention 分支与上游，以及 DeepGEMM 的两种钉法（提交图）](/img/in-post/operators-flowing-between-libraries-fork-vs-pin.svg){: style="max-height: 420px"}
-
-- 钉上游 → 维护分支 → 打补丁 → 移植；FlashAttention 分支一年改 32 次钉的提交、88 个独有提交
-
-<aside class="notes" markdown="1">
-分支里装的是 vLLM 持续要改的：上游没有的参数（`cp_world_size`、`s_aux`、`fa_version`）、自己的 CMake 与包名、stable ABI 绑定；一年 32 次改钉的提交、3 次回滚。
-DeepGEMM vLLM 不改，钉上游 `nv_dev` 的一个提交，代价是按 Python 版本构建、ABI 白名单、兼容层。SGLang 对 DeepGEMM 做了相反选择：维护 TVM FFI 绑定的分支。
-误区：「库里有了就算下沉了」——引擎没删自己的那份，负担没转移；「钉上游没有代价」。
-</aside>
-
-<!-- v -->
-
-### 跨引擎复用：kernel 一份，接入两套
-
-```mermaid
-%% 图：同一个 allreduce_fusion 的两条接入路径（H100，TP=2，Llama 3 8B）
-flowchart TB
-    subgraph VL["vLLM v0.28.0：编译期决定"]
-        direction TB
-        V1["<b>AllReduceFusionPass</b><br/>≤ 8192 个 token 的区间替换"]
-        V2["<b>call_trtllm_fused_allreduce_norm</b><br/>≤ 32 MiB one-shot，fp32_acc=True，原地"]
-        V1 --> V2
-    end
-    subgraph SG["SGLang v0.5.19：调用时决定"]
-        direction TB
-        S1["<b>RMSNorm 前向</b><br/>≤ 2048 个 token 才融合"]
-        S2["<b>flashinfer_allreduce_residual_rmsnorm</b><br/>one-shot 交给 FlashInfer，fp32_acc=False"]
-        S1 --> S2
-    end
-    K["<b>flashinfer.comm.allreduce_fusion</b><br/>同一个 kernel"]
-    V2 --> K
-    S2 --> K
-```
-
-**8192 个 token 的块：vLLM 融合走 two-shot，SGLang 不融合**
-
-<aside class="notes" markdown="1">
-vLLM 在编译期按区间替换（上限 8192 个 token），one-shot 门槛 32 MiB 是自己的表；SGLang 在调用时判断，本步超过 2048 个 token（`FUSE_ALLREDUCE_MAX_BATCH_SIZE`）不融合，one-shot 交给 FlashInfer 的启发式（TP=2 时通信量 ≤ 512 MiB）。2048 个 token 时两边都是 one-shot。
-钉不同版本：vLLM 的 0.6.16.post3 在 07-25 分出的补丁分支上，比 #3903 晚十天发版却不含它；SGLang 的 0.6.18 含 #3903 与 #4358。查包含关系用 `git merge-base --is-ancestor`，不看版本号和日期。
-按 kernel 分发：SGLang 登记了 kernel hub 的 `sgl-flash-attn3`，但 `SGLANG_USE_SGL_FA3_KERNEL` 默认为真，FA3 默认来自 `sglang-kernel`；设成 0 才去 hub，任何异常都回退。
-</aside>
-
-<!-- v -->
-
-### 新旧实现并存：按编译区间分工
-
-![vLLM v0.28.0 里新旧两份实现并存的数据结构：编译区间与每个区间的图（H100，Llama 3 8B）](/img/in-post/operators-flowing-between-libraries-ranges.svg){: style="max-height: 440px"}
-
-**两卡默认配置只有一个区间，全部融合**
-
-<aside class="notes" markdown="1">
-上限 64 MiB ÷ 8 KiB = 8192 个 token，正好等于 H100 上 `vllm serve` 默认的 `max_num_batched_tokens`，`_set_compile_ranges` 只在「小于」时加切点。四卡时 2 MiB 折合 256 个 token，切出不融合的 `Range(257, 8192)`。
-FlashInfer 接过 kernel 也接过状态：`trtllm` 后端每张卡约 512 MiB 工作区（128 MiB buffer + 3 × 128 MiB lamport + 2 KiB 标志位），进程组只在创建时用一次。
-</aside>
-
-<!-- v -->
-
-### 一次迁移的五步与三类坑
-
-| 步骤 | vLLM 的做法（融合 all-reduce） |
-|---|---|
-| 接口适配 | 注册自定义算子 + fake 实现，原地语义对齐 |
-| 双实现对拍 | `assert_close` 1e-2 + 替换次数 65 + 基准 |
-| 切换开关 | `fuse_allreduce_rms` 三态，`-O2` 给默认 |
-| 删除旧实现 | 还没到：旧 kernel 仍是别的配置的主实现 |
-
-Table: 迁移五步（判断何时迁之后）
-
-**先关开关二分新旧路径，再查版本和替换次数**
-
-<aside class="notes" markdown="1">
-数值不一致：#43103（2026-05-20）让 16 个 token 以内提前发 PDL 完成信号，one-shot 读到未写完的 lamport 缓冲区出 NaN；#45448（06-18）改回，29 天，只改适配层一个参数。
-版本错配：旧 FlashInfer 没有统一接口，导入探测失败，pass 只打 warning 不融合；`mnnvl` 默认后端依赖 FlashInfer 0.6.12 起的修复。
-静默回退：工作区建不起来时整体停用；用 DEBUG 日志数 `Replaced 65 patterns`。TP+DP、TP+PP 下这个融合已知是坏的（#34458、#35426）。
-对拍只比数值不数替换，pattern 一处没匹配上时测试照样通过。
 </aside>
 
 ---
@@ -1192,15 +1198,15 @@ H100 上 Llama 3 8B GPTQ 4 bit 的 `qkv_proj`：`CutlassW4A8LinearKernel` 拒绝
 | 01 | 开编译由 Inductor 生成，不开编译是 `_C.rms_norm` / `_C.fused_add_rms_norm` |
 | 02 · 03 | 训练多返回 32 KiB `rstd`；PyTorch 舍入一次，vLLM 参考实现舍入两次 |
 | 04 · 05 | TP=2：pass 启用且编译区间上界未超限，匹配点走 FlashInfer；未融合由 Inductor 生成，eager 走 vLLM |
-| 06 · 09 | float16 放宽到 atol 1e-2；融合变体被 Inductor 取代但还不能删 |
-| 10 · 11 | 融合 all-reduce + RMSNorm 215 天；ROCm `aiter, native`，新卡只剩 `native` |
+| 07 · 10 | float16 放宽到 atol 1e-2；融合变体被 Inductor 取代但还不能删 |
+| 06 · 11 | 融合 all-reduce + RMSNorm 215 天；ROCm `aiter, native`，新卡只剩 `native` |
 | 12 | v0.35.0：两个测试目录两套容忍度，头部模型的测试手抄默认表的数 |
 
 **契约只写一份：它才能在 Inductor、FlashInfer、AITER、新卡之间换来换去而结果可比**
 
 <aside class="notes" markdown="1">
 系列总结「RMSNorm 线」。同一个 RMSNorm 在《一个理想的算子选择层》之前的各篇里没有换过契约，换的是实现、选择、层和版本；那一篇指出「契约只写一份」在 v0.35.0 里还没有完全落实，并把它列为主张二。它的契约、登记在它名下的几个实现和开编译时默认走参考实现的原因在《算子开发》里。
-线程数随 token 数在 1024、256 之间换（06）；torchtitan 换 `nn.RMSNorm` 约 1.1%（10）。
+线程数随 token 数在 1024、256 之间换（07）；torchtitan 换 `nn.RMSNorm` 约 1.1%（06）。
 </aside>
 
 ---
@@ -1216,7 +1222,7 @@ H100 上 Llama 3 8B GPTQ 4 bit 的 `qkv_proj`：`CutlassW4A8LinearKernel` 拒绝
 | 训练 SwiGLU | 返回新张量，存 448 MiB | 引擎专属（`fusions`） | FP8 保存带误差进梯度 |
 
 <aside class="notes" markdown="1">
-系列总结「锚点线」的八格取五格。第三部分那一列：attention 没有参考实现，插件不覆盖 `get_attn_backend_cls` 就报错；新卡上 `F.linear` 落到 `aten::addmm` 的 `PrivateUse1` 实现，没有就退 CPU；ROCm 上 MoE 由 AITER 提供。
+系列总结「锚点线」的八格取五格。换一家硬件时：attention 没有参考实现，插件不覆盖 `get_attn_backend_cls` 就报错；新卡上 `F.linear` 落到 `aten::addmm` 的 `PrivateUse1` 实现，没有就退 CPU；ROCm 上 MoE 由 AITER 提供。
 「换实现时什么会失效」多半落在活得比进程长的东西上：编译缓存、调优文件、钉的版本、JIT 缓存。
 同一格的归属会随配置换层（all-reduce + RMSNorm：TP=1 由 Inductor、eager 是 vLLM 自己的）。
 </aside>
@@ -1225,15 +1231,15 @@ H100 上 Llama 3 8B GPTQ 4 bit 的 `qkv_proj`：`CutlassW4A8LinearKernel` 拒绝
 
 ## 贯穿线：四个决定的判据与生态
 
-| 决定 | 判据 | 第三部分：在生态上 |
+| 决定 | 判据 | 在库与库、硬件与硬件之间 |
 |---|---|---|
 | 拆多细 | 《算子开发》：原语与复合算子为主，整层只在 MoE | 选择层没分出来，新卡就得改模型代码 |
 | 放哪层 | 四层 + 六条判据，状态耦合优先 | 下沉三步、拿回四种程度 |
-| 谁先谁后 | 《算子开发》：选择层四条件；07：四种选择策略 | 默认顺序由平台对象给出；12 的主张：时间点不统一，接口形状统一 |
+| 谁先谁后 | 《算子开发》：选择层四条件；08：四种选择策略 | 默认顺序由平台对象给出；12 的主张：时间点不统一，接口形状统一 |
 | 承诺到哪一级一致性 | 一致性四级；正确性 CI 签字、性能靠人 | 跨引擎各钉各的版本、各自回滚 |
 
 <aside class="notes" markdown="1">
-系列总结「判据线」。总纲说每个问题的答案都是「看情况」，这张表就是「看什么情况」：判据那一格可以逐条检查（拆多细、谁先谁后两行的判据由《算子开发》给出，其余在第二部分），第三部分那一格说明它在生态尺度上仍然成立，代价变成版本错配与按平台乘出来的测试。
+系列总结「判据线」。总纲说每个问题的答案都是「看情况」，这张表就是「看什么情况」：判据那一格可以逐条检查（拆多细、谁先谁后两行的判据由《算子开发》给出，其余在第二、三部分），最后一格说明它在更大的尺度上仍然成立，代价变成版本错配与按平台乘出来的测试。
 </aside>
 
 ---
@@ -1265,12 +1271,12 @@ H100 上 Llama 3 8B GPTQ 4 bit 的 `qkv_proj`：`CutlassW4A8LinearKernel` 拒绝
 
 | 篇 | 数字或线索 | 篇 | 数字或线索 |
 |---|---|---|---|
-| 01 | 62.7 vs 2294，拐点 295 | 07 | 330 个 JSON、30 种 GPU |
-| 02 | 672 / 448 / 224 MiB | 08 | 0.6.16.post3 vs 0.6.18 |
-| 03 | 2493 vs 62.9 | 09 | `core` 193 条；四道检查 |
-| 04 | 16 / 8 / 4.5 / 2 周；178 天 | 10 | 215 天；32 次改钉 |
+| 01 | 62.7 vs 2294，拐点 295 | 07 | bf16 rtol 1.6e-2；逐位慢 2.4–2.9× |
+| 02 | 672 / 448 / 224 MiB | 08 | 330 个 JSON、30 种 GPU |
+| 03 | 2493 vs 62.9 | 09 | 0.6.16.post3 vs 0.6.18 |
+| 04 | 16 / 8 / 4.5 / 2 周；178 天 | 10 | `core` 193 条；四道检查 |
 | 05 | 6 / 8 个参数；5 → 17 种 | 11 | 12 个算子；CPU 回退 1.1 s / 步 |
-| 06 | bf16 rtol 1.6e-2；逐位慢 2.4–2.9× | 12 | 十二个树外入口；兜底 8.8 倍 |
+| 06 | 215 天；32 次改钉 | 12 | 十二个树外入口；兜底 8.8 倍 |
 
 <aside class="notes" markdown="1">
 系列总结「必须脱口而出的数字」：算术强度公式与 H100 拐点 295；fused AdamW 28 B 对 foreach 80 B；2585 个 schema、209 条 `backward`、688 条求导规则；18 × 1920 次测量、61 个带 `triton_version`、9 个拼不出；8 个外部项目（5 + 3）；低比特 95 个条目；绑的东西四类、能力声明五种形式、20 个模型 37 个厂商子目录。

@@ -1,7 +1,7 @@
 ---
 layout: post
 series: operator-engineering
-title: "算子工程（06）：数值契约与训推一致"
+title: "算子工程（07）：数值契约与训推一致"
 subtitle: "Numerical Contracts and Train-Inference Consistency: Reduction Order, Batch Invariance and Levels of Agreement"
 tags: [Operator, Kernel, vLLM, PyTorch, Numerics, RL, AI-Infra]
 catalog: true

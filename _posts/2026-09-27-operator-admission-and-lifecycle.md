@@ -1,7 +1,7 @@
 ---
 layout: post
 series: operator-engineering
-title: "算子工程（09）：算子的准入与生命周期"
+title: "算子工程（10）：算子的准入与生命周期"
 subtitle: "Operator Admission and Lifecycle: From Proposal to Default Path to Deletion"
 tags: [Operator, Kernel, PyTorch, vLLM, Architecture, AI-Infra]
 catalog: true
