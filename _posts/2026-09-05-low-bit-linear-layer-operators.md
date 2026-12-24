@@ -330,7 +330,11 @@ FP8 用 8 bit **浮点数**代替 8 bit 整数。常用的 E4M3 格式是 1 位�
 
 **MX 是 Microscaling（微缩放）的缩写**，MXFP4 就是 Microscaling Floating Point 4 bit。它是 [OCP](# "tip: Open Compute Project，开放计算项目，一个制定数据中心硬件开放标准的行业组织。") 在 2023 年发布的规范，由 AMD、Arm、Intel、Meta、Microsoft、NVIDIA、Qualcomm 一起制定。
 
-它的办法和前面的分组量化一样，一小块数共用一个 scale，只是两处更省：块更小，元素是低比特**浮点数**；scale 自己也只有 8 bit，不再是 16 bit。
+它的办法和前面的分组量化一样，一小块数共用一个 scale，这里的「块」就是前面的 group。和常见的 W4A16 相比有三处不同：
+
+- **元素是低比特浮点数**，不是整数；
+- **scale 只有 8 bit**，不再是 16 bit；
+- **块大小由格式规定**，MX 固定 32 个，NVFP4 固定 16 个。W4A16 的 group_size 则是量化时可以选的，常用 128。
 
 ![四种微缩放格式：一小块元素配一个 8 bit 的 scale](/img/in-post/low-bit-linear-layer-operators-microscaling.svg)
 
@@ -339,6 +343,12 @@ FP8 用 8 bit **浮点数**代替 8 bit 整数。常用的 E4M3 格式是 1 位�
 - **E2M1**：4 bit 浮点，1 位符号、2 位指数、1 位尾数，绝对值只有 8 种：0、0.5、1、1.5、2、3、4、6；
 - **E8M0**：8 位全是指数、没有尾数，只能表示 2 的整数次幂。乘这样的 scale 只要改指数，硬件做起来便宜；
 - **E4M3**：就是上一节的 FP8，能表示带小数的 scale。
+
+块小一点误差更小，但 scale 的个数更多，本来是更占地方的。**省下来的是 scale 的位数**，这样才用得起更小的块：
+
+![每个数平均占多少 bit：元素加上摊到的 scale](/img/in-post/low-bit-linear-layer-operators-scale-overhead.svg)
+
+同样是 32 个一块，MXFP4 比 W4A16 少 0.25 bit；同样花 4.5 bit，W4A16 只能做到 32 个一组，NVFP4 能做到 16 个一块。
 
 NVFP4 是 NVIDIA 自己的变体，不属于 MX 规范：块更小（16 个），scale 用 E4M3，更贴合数据；代价是每个数多 0.25 bit，还要一个全局 scale 把块的 scale 拉回 FP8 能表示的范围。
 

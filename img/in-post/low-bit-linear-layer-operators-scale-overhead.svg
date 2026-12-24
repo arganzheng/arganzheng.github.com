@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 256" width="760" height="256" role="img" aria-labelledby="t d">
+<title id="t">每个数平均占多少 bit：元素加上摊到的 scale</title>
+<desc id="d">W4A16 组 128 是 4.125 bit，组 32 是 4.5，组 16 是 5；MXFP4 块 32 是 4.25，NVFP4 块 16 是 4.5。scale 从 16 bit 降到 8 bit，同样的块开销减半。</desc>
+<defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
+<marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
+.title{font-size:15px;font-weight:700}.sub{font-size:12px;font-weight:700}.note{font-size:11px;fill:#40566f}.c{fill:#8a97a5}.cellt{font-size:11px}
+.mono{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.mono12{font-family:"DejaVu Sans Mono",monospace;font-size:12px}.monob{font-family:"DejaVu Sans Mono",monospace;font-size:13px;font-weight:700}
+.arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
+.g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}.big{font-size:13px}.tick{font-size:10.5px;fill:#5b6b7b}.t10{font-family:"DejaVu Sans Mono",monospace;font-size:10px}</style></defs>
+<rect width="760" height="256" fill="#fff" />
+<rect x="200" y="14" width="14" height="12" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="note" x="220" y="24">元素：4 bit</text>
+<rect x="320" y="14" width="14" height="12" fill="#fff3e0" stroke="#b45309" stroke-width="1.2" />
+<text class="note" x="340" y="24">摊到的 scale：scale 位数 ÷ 块大小</text>
+<text class="sub" x="188" y="61" text-anchor="end">W4A16，组 128</text>
+<rect x="200" y="40" width="344" height="32" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="mono12" x="372.0" y="60.32" text-anchor="middle">4</text>
+<rect x="544" y="40" width="10.8" height="32" fill="#fff3e0" stroke="#b45309" stroke-width="1.2" />
+<text class="cellt" x="564.75" y="61">+ 16 ÷ 128 = 4.125 bit</text>
+<text class="sub" x="188" y="101" text-anchor="end">W4A16，组 32</text>
+<rect x="200" y="80" width="344" height="32" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="mono12" x="372.0" y="100.32" text-anchor="middle">4</text>
+<rect x="544" y="80" width="43.0" height="32" fill="#fff3e0" stroke="#b45309" stroke-width="1.2" />
+<text class="cellt" x="597.0" y="101">+ 16 ÷ 32 = 4.5 bit</text>
+<text class="sub" x="188" y="141" text-anchor="end">W4A16，组 16</text>
+<rect x="200" y="120" width="344" height="32" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="mono12" x="372.0" y="140.32" text-anchor="middle">4</text>
+<rect x="544" y="120" width="86.0" height="32" fill="#fff3e0" stroke="#b45309" stroke-width="1.2" />
+<text class="cellt" x="640.0" y="141">+ 16 ÷ 16 = 5 bit</text>
+<path class="cut" d="M12,160 L748,160" />
+<text class="sub" x="188" y="191" text-anchor="end">MXFP4，块 32</text>
+<rect x="200" y="170" width="344" height="32" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="mono12" x="372.0" y="190.32" text-anchor="middle">4</text>
+<rect x="544" y="170" width="21.5" height="32" fill="#fff3e0" stroke="#b45309" stroke-width="1.2" />
+<text class="cellt" x="575.5" y="191">+ 8 ÷ 32 = 4.25 bit</text>
+<text class="sub" x="188" y="231" text-anchor="end">NVFP4，块 16</text>
+<rect x="200" y="210" width="344" height="32" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="mono12" x="372.0" y="230.32" text-anchor="middle">4</text>
+<rect x="544" y="210" width="43.0" height="32" fill="#fff3e0" stroke="#b45309" stroke-width="1.2" />
+<text class="cellt" x="597.0" y="231">+ 8 ÷ 16 = 4.5 bit</text>
+</svg>
