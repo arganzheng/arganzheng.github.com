@@ -534,7 +534,7 @@ Table: 一次 all-reduce 在 H100 上的四种实现与各自的条件（vLLM v0
 - 开编译时多一层：编译 pass 在图里找「all-reduce 之后紧跟加残差和 RMSNorm」的模式，换成 FlashInfer 的融合 kernel，通信、加残差、归一化一次做完，中间的 `[T, 4096]` 不落显存。Llama 的每一次 all-reduce 后面都正好是下一个 RMSNorm，全部符合；
 - 512 KiB 的小消息比的是延迟，64 MiB 的大消息比的是带宽，这是 vLLM 在 NCCL 之外另备三种实现的原因。
 
-三类数据通路和每种实现的做法见[《通信算子——all-reduce 及其与计算的重叠》的「现有的 all-reduce 实现各是怎么做的」](/communication-operators-all-reduce-and-overlap.html#四现有的-all-reduce-实现各是怎么做的)，每次调用的判断链见[「什么时候选哪种（all-reduce）」](/communication-operators-all-reduce-and-overlap.html#五什么时候选哪种all-reduce)，融合 pass 的模式、替换与上限见[「开编译时 all-reduce 与 RMSNorm 融成一个 kernel」](/communication-operators-all-reduce-and-overlap.html#六开编译时-all-reduce-与-rmsnorm-融成一个-kernel)。
+三类数据通路和每种实现的做法见[《通信算子——all-reduce 及其与计算的重叠》的「现有实现：数据在卡之间的三种走法」](/communication-operators-all-reduce-and-overlap.html#四现有实现数据在卡之间的三种走法)，每次调用的判断链见[「每次调用怎样选」](/communication-operators-all-reduce-and-overlap.html#五每次调用怎样选)，融合 pass 的模式、替换与上限见[「编译：和后面的 RMSNorm 合成一个 kernel」](/communication-operators-all-reduce-and-overlap.html#3-编译和后面的-rmsnorm-合成一个-kernel)。
 
 ## 六、推理特有的五类契约
 

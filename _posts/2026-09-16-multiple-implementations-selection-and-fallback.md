@@ -187,7 +187,7 @@ flowchart TB
 
 - **前三格里的选择都只做一次**。其中改写了数据布局的两项（线性层 kernel、MoE 专家实现）和决定 KV cache 布局的一项（attention 后端）必须落在这里；`CustomOp` 落在这里是因为早定省事，不是因为不能晚；
 - **编译那一格只在开编译时存在**。什么都不绑的选择可以推迟到这里，好处是选之前图上还能做跨算子的融合（[《无状态小算子——RMSNorm、激活与 RoPE》](/stateless-operators-rmsnorm-activation-and-rope.html#2-开编译参考实现能被融合)讲开编译时默认走参考实现的原因的一章）；
-- **最后一格是绑本步属性的选择**。all-reduce 和 MoE 的查表在模型的 `forward` 里面，开了 [CUDA Graph](# "tip: CUDA 的一种执行方式：把一串 kernel 启动录下来，之后一次提交整串重放，省掉每次启动的 CPU 开销。重放时不执行 Python。") 时它们只在捕获每张图时执行一次，「每步定」变成「每个捕获尺寸定一次」，GEMM 重叠的门槛、纯 decode batch 上 SSM 的 decode kernel 也一样；采样和拒绝采样都在 `forward` 之外，每步都真的判断（[《通信算子——all-reduce 及其与计算的重叠》的「和 CUDA Graph、编译的配合」](/communication-operators-all-reduce-and-overlap.html#3-和-cuda-graph编译的配合)）；
+- **最后一格是绑本步属性的选择**。all-reduce 和 MoE 的查表在模型的 `forward` 里面，开了 [CUDA Graph](# "tip: CUDA 的一种执行方式：把一串 kernel 启动录下来，之后一次提交整串重放，省掉每次启动的 CPU 开销。重放时不执行 Python。") 时它们只在捕获每张图时执行一次，「每步定」变成「每个捕获尺寸定一次」，GEMM 重叠的门槛、纯 decode batch 上 SSM 的 decode kernel 也一样；采样和拒绝采样都在 `forward` 之外，每步都真的判断（[《通信算子——all-reduce 及其与计算的重叠》的「录 CUDA Graph：问一次，录进去」](/communication-operators-all-reduce-and-overlap.html#2-录-cuda-graph问一次录进去)）；
 - 每往下走一格，前面的选择被固化得更深：重排过的权重、编译缓存、CUDA Graph 里录下的 kernel。改了靠前的选择，要么重新加载，要么让缓存失效、重新捕获。
 
 ### 2. 选 kernel 或实现的机制：按什么时候定分三张表
@@ -353,17 +353,17 @@ Table: MoE 层的两次决定（vLLM v0.35.0）
 
 ### 10. all-reduce：绑本步消息的大小，每次调用走判断链
 
-张量并行下每个行并行线性层之后要做一次 all-reduce，消息大小等于本步 token 数乘隐藏维乘每个数的字节数，每步都不同；各实现又各有适用的大小范围。所以选择分两级：启动时 `CudaCommunicator.__init__` 把这台机器上可能用到的候选都建出来，每个候选在自己的构造函数里探测硬件，结果写进 `disabled`；每次调用时 `all_reduce` 里的一串 `if` 逐个问候选的 `should_*` 方法「这个输入接不接」，第一个接的执行。判断链和各候选的条件见[《通信算子——all-reduce 及其与计算的重叠》的「什么时候选哪种（all-reduce）」](/communication-operators-all-reduce-and-overlap.html#五什么时候选哪种all-reduce)一章。
+张量并行下每个行并行线性层之后要做一次 all-reduce，消息大小等于本步 token 数乘隐藏维乘每个数的字节数，每步都不同；各实现又各有适用的大小范围。所以选择分两级：启动时 `CudaCommunicator.__init__` 把这台机器上可能用到的候选都建出来，每个候选在自己的构造函数里探测硬件，结果写进 `disabled`；每次调用时 `all_reduce` 里的一串 `if` 逐个问候选的 `should_*` 方法「这个输入接不接」，第一个接的执行。判断链和各候选的条件见[《通信算子——all-reduce 及其与计算的重叠》的「每次调用怎样选」](/communication-operators-all-reduce-and-overlap.html#五每次调用怎样选)一章。
 
 **说明**：
 
 - 它和线性层的候选表是同一个形状（有序、候选自己回答、首个命中），差别全在时间：能力声明拆成了启动时的 `disabled` 和每次调用的 `should_*` 两半，后一半只读张量的元信息，不碰 GPU；
-- 没被选中的候选也要常驻：启动时不知道之后会遇到多大的消息，每个候选的缓冲区都要建好。这是绑本步属性的选择独有的代价（[「代价」](/communication-operators-all-reduce-and-overlap.html#2-代价)）；
-- 开编译时，一部分选择提前到编译期：融合 pass 对 token 数不超过某个上限的那几段，把「all-reduce + RMSNorm」换成一个融合 kernel，这一处就不再经过判断链（[「编译期怎样定下一个每步才定的东西」](/communication-operators-all-reduce-and-overlap.html#4-编译期怎样定下一个每步才定的东西)）。
+- 没被选中的候选也要常驻：启动时不知道之后会遇到多大的消息，每个候选的缓冲区都要建好。这是绑本步属性的选择独有的代价（[「每次才选要付的代价」](/communication-operators-all-reduce-and-overlap.html#4-每次才选要付的代价)）；
+- 开编译时，一部分选择提前到编译期：融合 pass 对 token 数不超过某个上限的那几段，把「all-reduce + RMSNorm」换成一个融合 kernel，这一处就不再经过判断链（[「编译：和后面的 RMSNorm 合成一个 kernel」](/communication-operators-all-reduce-and-overlap.html#3-编译和后面的-rmsnorm-合成一个-kernel)）。
 
 ### 11. 通信与 GEMM 的重叠：选择写在模型的前向里，按 token 数定
 
-开了序列并行的模型，行并行层之后做 reduce-scatter，列并行层之前做 all-gather，两者都能和相邻的 GEMM 重叠。v0.35.0 里 GEMM 与 reduce-scatter 融成一个 kernel 的 `GemmRsAr`，在三个时间点各被问一次（[《通信算子——all-reduce 及其与计算的重叠》的「GEMM 与 reduce-scatter 融成一个 kernel」](/communication-operators-all-reduce-and-overlap.html#4-vllm-v0350gemm-与-reduce-scatter-融成一个-kernel)）：
+开了序列并行的模型，行并行层之后做 reduce-scatter，列并行层之前做 all-gather，两者都能和相邻的 GEMM 重叠。v0.35.0 里 GEMM 与 reduce-scatter 融成一个 kernel 的 `GemmRsAr`，在三个时间点各被问一次（[《通信算子——all-reduce 及其与计算的重叠》的「方案二：一个 kernel 里边算边加」](/communication-operators-all-reduce-and-overlap.html#2-方案二一个-kernel-里边算边加vllm-的-gemmrsar)）：
 
 1. 启动时 `maybe_init_gemm_rs_ar` 检查平台、dtype、TP 卡数，分配对称内存，不过就打一条 `GEMM-RS is disabled because …` 的警告；
 2. 构造模型时，每个投影层调一次 `can_run(linear)`；
@@ -373,10 +373,10 @@ all-gather 一侧由 `can_sp_all_gather_matmul` 每次调用判断：每卡至�
 
 **说明**：
 
-- 它和 all-reduce 的判断链是同一种「每次调用才定」，门槛的方向相反：all-reduce 是消息越小越要专门的实现，这里是 GEMM 越大越值得切开交错（[「什么时候选哪种」](/communication-operators-all-reduce-and-overlap.html#6-什么时候选哪种)）；
+- 它和 all-reduce 的判断链是同一种「每次调用才定」。all-reduce 从小到大每一段都有专门的实现；这里只有 token 够多才值得切开交错（[「vLLM 里谁会用到」](/communication-operators-all-reduce-and-overlap.html#4-vllm-里谁会用到)）；
 - 没有一条统一的判断链可以插进去：融合 kernel 替代的是「一个线性层 + 一次通信」，只有模型代码知道哪个线性层后面跟着 reduce-scatter，所以二选一写在模型的 `forward` 里（第七章第 1 节）；
 - 绑常驻缓冲区的部分只定一次：`GemmRsAr` 一个进程只建一份 `partial`，只绑 RS 或 AR 一种模式；
-- 序列并行本身开不开也由模型定：Kimi-K3 在 `KimiDecoderLayer.__init__` 里按流水线、专家并行、TP、MegaMoE 或数据并行的组合决定，每一批再由 `is_sequence_parallel_active` 按 token 数决定切不切（[「序列并行由模型自己写」](/communication-operators-all-reduce-and-overlap.html#3-vllm-v0350序列并行由模型自己写)）。
+- 序列并行本身开不开也由模型定：Kimi-K3 在 `KimiDecoderLayer.__init__` 里按流水线、专家并行、TP、MegaMoE 或数据并行的组合决定，每一批再由 `is_sequence_parallel_active` 按 token 数决定切不切（[「vLLM 里谁会用到」](/communication-operators-all-reduce-and-overlap.html#4-vllm-里谁会用到)）。
 
 ### 12. 采样：绑本步各请求的采样参数与草稿 token，每步判断
 
@@ -445,11 +445,11 @@ Table: 六项「每步定」的选择在三种执行方式下的时间点（vLLM
 **说明**：
 
 - **CUDA Graph 只对落在捕获档位内的 batch 回放**。H100 默认的捕获上限是 512 个 token，超过上限的 batch（例如一个 8192 token 的 prefill）不回放图，图内的几项对它仍然每步定。捕获方式和档位见[《算子的运行与排障》的「与 CUDA Graph 的配合」](/operator-runtime-and-troubleshooting.html#七与-cuda-graph-的配合)一章；
-- **捕获时的选择对这张图的每次回放都成立**：一张图对应一个补齐后的固定尺寸，也就对应固定的消息大小和 token 数。由此对每步的判断有一条约束：`should_*` 的答案只能依赖捕获时就确定的东西（形状、dtype、卡数、拓扑），不能依赖张量里的数（[《通信算子——all-reduce 及其与计算的重叠》的「和 CUDA Graph、编译的配合」](/communication-operators-all-reduce-and-overlap.html#3-和-cuda-graph编译的配合)）；
+- **捕获时的选择对这张图的每次回放都成立**：一张图对应一个补齐后的固定尺寸，也就对应固定的消息大小和 token 数。由此对每步的判断有一条约束：`should_*` 的答案只能依赖捕获时就确定的东西（形状、dtype、卡数、拓扑），不能依赖张量里的数（[《通信算子——all-reduce 及其与计算的重叠》的「录 CUDA Graph：问一次，录进去」](/communication-operators-all-reduce-and-overlap.html#2-录-cuda-graph问一次录进去)）；
 - **捕获时可以有意答「否」**：`can_sp_all_gather_matmul` 里有一条 `not torch.cuda.is_current_stream_capturing()`，答案不只依赖形状，但对每次回放仍然成立：图里录的是不融合的路径，回放时也只走它（本章第 11 节）；
 - **LoRA 让同一个 token 数档位再分几张图**：grid 的大小在捕获时就固定，编号表张量按最大尺寸预分配、每步原地拷入，所以「每步定」的组数变成按 LoRA 档位定（[《LoRA》的「与 CUDA Graph、编译的关系」](/lora-operators.html#5-与-cuda-graph编译的关系)）；
 - **线性注意力与 SSM 让整图回放只剩纯 decode**：这类后端声明的支持级别是 `UNIFORM_BATCH`，model runner 取所有组里最低的一级，混合模型里只要有一个 GDN 层，整图就只用于每个请求 token 数相同的 batch，其余 batch 里 decode kernel 的选择每步都真的执行（[《线性注意力与 SSM》的「CUDA Graph：只有纯 decode 能整图重放」](/linear-attention-and-ssm-operators.html#5-cuda-graph只有纯-decode-能整图重放)）；
-- **融合 pass 按编译范围定**：`AllReduceFusionPass.is_applicable_for_range` 只有一行判断，`compile_range.end <= self.max_token_num`。H100、TP = 4、Llama 3 8B 上 `max_token_num` 是 256：不超过 256 个 token 的范围在编译时就换成了融合 kernel，更大的范围图里仍是 all-reduce 节点，运行时照旧走判断链（[「编译期怎样定下一个每步才定的东西」](/communication-operators-all-reduce-and-overlap.html#4-编译期怎样定下一个每步才定的东西)）；
+- **融合 pass 按编译范围定**：`AllReduceFusionPass.is_applicable_for_range` 只有一行判断，`compile_range.end <= self.max_token_num`。H100、TP = 4、Llama 3 8B 上 `max_token_num` 是 256：不超过 256 个 token 的范围在编译时就换成了融合 kernel，更大的范围图里仍是 all-reduce 节点，运行时照旧走判断链（[「编译：和后面的 RMSNorm 合成一个 kernel」](/communication-operators-all-reduce-and-overlap.html#3-编译和后面的-rmsnorm-合成一个-kernel)）；
 - **时间点由「算子绑什么」和「执行图怎样捕获」共同决定**。绑什么给出最早、最晚的界限；执行方式决定做判断的那段代码实际多久跑一次。绑本步属性的选择能提前，是因为捕获和编译把形状离散成了有限个档位或范围，每个档位里要看的属性已经固定。
 
 ### 17. 不选 kernel 的两套机制：`PluggableLayer` 与按硬件分开的模型目录

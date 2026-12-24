@@ -615,7 +615,7 @@ Table: 两类负载下单次集合通信的消息大小（Llama 3 8B，bf16 激�
 **说明**：
 
 - 训练一层的梯度通信是 decode 一次 all-reduce 的 1664 倍。大消息比的是带宽，NCCL 的环、树算法正合适；512 KiB 的小消息比的是延迟，这正是 vLLM 另写实现的原因；
-- vLLM 的 `CudaCommunicator.all_reduce` 按固定顺序挑实现：NCCL 对称内存、FlashInfer all-reduce、custom all-reduce，最后才是 pynccl，每一种都有自己的条件。custom all-reduce 的条件之一是两卡（或全互联）时消息小于 `max_size` 8 MiB（`custom_all_reduce.py`）：decode 的 512 KiB 在内，prefill 的 64 MiB 不在。每种实现的做法与完整的判断链见[《通信算子——all-reduce 及其与计算的重叠》的「现有的 all-reduce 实现各是怎么做的」](/communication-operators-all-reduce-and-overlap.html#四现有的-all-reduce-实现各是怎么做的)与[「每次调用：判断链」](/communication-operators-all-reduce-and-overlap.html#2-每次调用判断链)；
+- vLLM 的 `CudaCommunicator.all_reduce` 按固定顺序挑实现：NCCL 对称内存、FlashInfer all-reduce、custom all-reduce，最后才是 pynccl，每一种都有自己的条件。custom all-reduce 的条件之一是两卡（或全互联）时消息小于 `max_size` 8 MiB（`custom_all_reduce.py`）：decode 的 512 KiB 在内，prefill 的 64 MiB 不在。每种实现的做法与完整的判断链见[《通信算子——all-reduce 及其与计算的重叠》的「现有实现：数据在卡之间的三种走法」](/communication-operators-all-reduce-and-overlap.html#四现有实现数据在卡之间的三种走法)与[「每次调用：逐个问，第一个答应的就用」](/communication-operators-all-reduce-and-overlap.html#2-每次调用逐个问第一个答应的就用)；
 - decode 的张量并行里，all-reduce 后面紧跟的就是下一个 RMSNorm。开编译时 vLLM 用 FlashInfer 把两者融成一个 kernel，一次读写就做完「求和 + 加残差 + 归一化」，这是训练侧没有的融合（第五章第 7 节）。
 
 ## 五、分叉的部分：逐项对照

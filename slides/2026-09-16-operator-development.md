@@ -800,86 +800,99 @@ MoE 两篇的常见误区：「`--moe-backend` 指定的后端不支持时会退
 
 ## 09 · 通信算子——all-reduce 及其与计算的重叠
 
-**消息大小跨四个数量级，每次调用按大小挑实现**
+![两张卡各算出 7 个 token 的部分和，相加得到完整结果](/img/in-post/communication-operators-all-reduce-and-overlap-partial-sums.svg){: style="max-height: 430px"}
 
-| 场景（Llama 3 8B，bf16） | token 数 | 一次 all-reduce 的消息 |
+<aside class="notes" markdown="1">
+原文 /communication-operators-all-reduce-and-overlap.html，第二章。张量并行时行并行线性层的输出是部分和，all-reduce 把它们逐个数相加，每张卡都拿到总和。这组权重让卡 0 的数落在个位、卡 1 的落在十位。
+消息大小是 T × 隐藏维 × 每个数的字节数，和卡数无关。Llama 3 8B 一个 token 8 KiB，每步 65 次（32 层各 2 次，加嵌入层 1 次）。小消息的时间花在发起和等待上，大消息的花在搬数据上，所以没有一种实现两头都快。
+</aside>
+
+<!-- v -->
+
+### 自己写：读之前等一次，读完再等一次
+
+![一次 all-reduce 里的两次等待，以及去掉第二次等待的后果](/img/in-post/communication-operators-all-reduce-and-overlap-two-waits.svg){: style="max-height: 430px"}
+
+<aside class="notes" markdown="1">
+原文第三章。两个进程加一块共享内存：各写自己那一格，等齐，互相读、相加，再等所有人读完。去掉第二次等待，卡 1 读到 [120, 160] 而不是 [21, 62]，程序不报错。vLLM 的 custom all-reduce 里叫 `barrier_at_start`、`barrier_at_end`。
+一阶段每张卡读 (n−1) 份消息，两阶段读 2(n−1)/n 份但多等一次。vLLM：2 张卡只用一阶段；4 张卡以 512 KiB 为界，6、8 张卡以 256 KiB 为界。相加的部分可以写成一个 Triton kernel，收到的就是几个指针。
+</aside>
+
+<!-- v -->
+
+### 三种走法，默认会建四个
+
+| 实现 | 数据怎么走 | 接多大（4 张 H100） |
 |---|---|---|
-| 1 个请求 decode | 1 | 8 KiB |
-| 64 个请求一起 decode | 64 | 512 KiB |
-| 一步 prefill 8192 个 token | 8192 | 64 MiB |
+| FlashInfer | 交换机做加法；没有 NVSwitch 时读对方显存 | 不超过 2 MiB |
+| vLLM custom | 直接读对方显存 | 小于 8 MiB |
+| PyTorch 对称内存 | 交换机做加法 | 不超过 32 MiB，只接 bf16 |
+| NCCL | 沿环或树一站站传 | 全接，兜底 |
+
 
 <aside class="notes" markdown="1">
-原文 /communication-operators-all-reduce-and-overlap.html，第二章。张量并行下行并行线性层的输出是部分和：2 张卡、4 个数的手算里两张卡的部分和是 [1, 2] 和 [10, −1]，相加得 [11, 1]。消息大小和卡数无关，只和输出形状有关。一层两次（`o_proj`、`down_proj`），32 层 64 次，加嵌入层一次，每步 65 次。8 KiB 的消息时间全花在固定开销上，64 MiB 的全花在搬数据上；固定开销小的实现和带宽利用高的实现不是同一个。
-结构是两级：启动时每个候选探测一次，结果存成 `disabled` 一类的布尔值；每次调用按固定顺序问 `should_*`，第一个答应的执行，最后一个候选无条件接。判断只读元信息，不碰 GPU。最小实现（第三章）用张量列表模拟多个 rank。
+原文第四章。直接读对方显存要求卡之间能直接互访；交换机做加法要 NVSwitch 多播，数据要先复制进对称内存；NCCL 不挑硬件，跨机器也行。默认关着的 NCCL 对称内存、FlashInfer PCIe IPC，AMD 上的 AITER 和 QuickReduce，都在原文附录。
 </aside>
 
 <!-- v -->
 
-### 现有的 all-reduce 实现
+### 每次调用逐个问，第一个答应的就用
 
-| 实现 | 数据通路 | 接的消息 | 默认 |
-|---|---|---|---|
-| vLLM custom all-reduce | 读对方显存 | 小于上限（默认 8 MiB） | 开 |
-| PyTorch 对称内存 | 交换机多播，或两阶段读对方显存 | 不超过上限（4 到 128 MiB），只接 bf16 | 开 |
-| FlashInfer | 多播，或读对方显存 | 不超过上限（0.5 到 64 MiB） | 开 |
-| NCCL 对称内存 | NCCL 针对对称内存的 kernel | 4、8 卡时小段和大段 | 关 |
-| pynccl | NCCL 的环、树 | 全接 | 开，垫底 |
+![7、1000、2048、8192 个 token 各由哪个实现接下](/img/in-post/communication-operators-all-reduce-and-overlap-four-batches.svg){: style="max-height: 420px"}
 
 <aside class="notes" markdown="1">
-原文第四章。三类数据通路：直接读对方显存（固定开销最小，要 P2P）、交换机多播（大消息带宽高，要 NVSwitch）、NCCL（什么都接）。`CudaCommunicator` 里有 8 个候选加一个 `torch.distributed` 兜底；表里没列的还有 FlashInfer PCIe IPC（默认关）、ROCm 上的 AITER custom all-reduce 和 QuickReduce。各自的范围是一张按 compute capability 和卡数查的上限表。custom all-reduce 的硬件条件：单机，2 卡或多卡全互连，不超过 8 卡。
+原文第五章。单机 4 张 H100，Llama 3 8B，不开编译，按源码上限推出。判断只看形状、类型、大小，不读数据。2 张卡、8 张卡的分界不同，见原文的范围图。
+代价：没用上的候选也占显存（4 张 H100 时每张卡 custom 128 MiB、对称内存 32 MiB、FlashInfer 约 12 MiB）；结果末位可能随拼批变（`VLLM_BATCH_INVARIANT=1` 管住）；每次多几个判断；要测的组合变多。
+加一个候选（第七章）：默认 `disabled = True` 逐项放开，`should_use` 上限先取小，先插在 NCCL 前面，做基准再定位置。
 </aside>
 
 <!-- v -->
 
-### H100 上各消息大小落到哪个实现
+### 默认部署里，选择会提前做
 
-| TP | FlashInfer | vLLM custom | PyTorch 对称内存 | pynccl |
-|---|---|---|---|---|
-| 2 | S ≤ 64 MiB | FlashInfer 不接时，S < 8 MiB | FlashInfer 不接时，S ≤ 64 MiB | 其余 |
-| 4 | S ≤ 2 MiB | 2 MiB < S < 8 MiB | 8 MiB ≤ S ≤ 32 MiB | S > 32 MiB |
-| 6 | 不支持 6 卡 | S < 512 KiB | 512 KiB ≤ S ≤ 64 MiB | S > 64 MiB |
-| 8 | S ≤ 0.5 MiB | FlashInfer 不接时，S < 256 KiB | 0.5 MiB < S ≤ 64 MiB | S > 64 MiB |
-
-**TP = 4：64 个请求 decode 走 FlashInfer，8192 token 的 prefill 走 pynccl**
+![三段 token 数的 all-reduce 选择各在什么时候做](/img/in-post/communication-operators-all-reduce-and-overlap-when-chosen.svg){: style="max-height: 420px"}
 
 <aside class="notes" markdown="1">
-原文第五章第 2、4 节。单机 H100，NVSwitch，默认开关，bf16，隐藏维 4096，不开编译；FlashInfer 一列是上界。判断链顺序：先问 FlashInfer 并记下答案 → NCCL 对称内存 → QuickReduce → FlashInfer PCIe IPC → FlashInfer → AITER custom → vLLM custom → PyTorch 对称内存 → pynccl → `torch.distributed.all_reduce`。链里没有 `else`。日志里列的顺序和这条链不完全一样，排查时以代码为准。
-开编译时 all-reduce 与 RMSNorm 融成一个 kernel（第六章）：`PassConfig.fuse_allreduce_rms`，CUDA 上要 TP > 1、装了 FlashInfer、算力 9.0 或 10.x；只对 token 数不超过 `max_token_num` 的编译范围生效（H100、TP = 4 上是 256），范围之外仍走判断链。
-代价与 CUDA Graph（第八章）：所有候选的缓冲区常驻（TP = 4 时 custom all-reduce 16 MiB + 8 MiB，PyTorch 对称内存 32 MiB）；同一个请求的结果可能随拼批对象而变（`VLLM_BATCH_INVARIANT=1` 管住）；all-reduce 在图内，判断在捕获每张图时做一次，所以 `should_*` 只能依赖捕获时就确定的东西。
-加一个候选（第七章）：默认 `disabled = True` 逐项放开；`should_use` 上限先取保守值；先放在 pynccl 之前的最后一位；做基准再定上限和位置。
+原文第六章。4 张 H100、Llama 3 8B。256 是融合 kernel 的上限 2 MiB ÷ 每个 token 8 KiB；512 是 H100 上默认录到的最大 token 数。vLLM 按 token 数分段编译，每段一份，融合 pass 用 `is_applicable_for_range` 回答这一份换不换。录 CUDA Graph 时判断链跑一遍，重放时不再执行，所以「接不接」只能依赖形状、类型、卡数。
 </aside>
 
 <!-- v -->
 
-### 拆成 reduce-scatter + all-gather，才能和 GEMM 重叠
+### 拆成两半：先各拿一段总和，再互相补齐
 
-![行并行 GEMM 与 reduce-scatter 的三种排法：不重叠、分块流水、单 kernel 融合（TP = 4，rank 0，示意）](/img/in-post/communication-operators-all-reduce-and-overlap-timeline.svg){: style="max-height: 440px"}
-
-**拆开后每块数据只有一个去向，GEMM 算完一块传一块**
+![7 个 token 补到 8 行，先 reduce-scatter 再 all-gather](/img/in-post/communication-operators-all-reduce-and-overlap-rs-ag.svg){: style="max-height: 440px"}
 
 <aside class="notes" markdown="1">
-原文第九章，图在第九章第 3 节。序列并行把行并行层之后的 all-reduce 换成 reduce-scatter，列并行层之前加 all-gather，中间逐 token 的加残差、RMSNorm 每卡只做 1/n；搬的字节数没有变多。手算：两张卡 [1, 2, 3, 4] 与 [10, 20, 30, 40]，reduce-scatter 后 rank 0 得 [11, 22]、rank 1 得 [33, 44]，all-gather 后与 all-reduce 相同。
-三种做法（第十章第 1 节）：分解成几次小 GEMM、两条 stream 交替（PyTorch `fused_matmul_reduce_scatter`、Transformer Engine 的 `pipeline` / `ring_exchange`）；一个 kernel 里 GEMM warp 写 tile、通信 warp 用交换机规约（vLLM `GemmRsAr`，Blackwell）；GEMM kernel 按信号读输入（PyTorch `_async_input_mm`）。要求的硬件条件一种比一种多，适用范围一种比一种窄。
+原文第八章。7 个 token 补一行 0 凑成 8 行，每张卡 4 行。停在中间有两个好处：加残差、RMSNorm 每张卡只做自己那段（序列并行）；每一行只有一个去处，可以和前后的矩阵乘同时做。传的数据没有变多。
+</aside>
+
+<!-- v -->
+
+### 算完一块就发一块
+
+![行并行 GEMM 与 reduce-scatter 的三种排法](/img/in-post/communication-operators-all-reduce-and-overlap-timeline.svg){: style="max-height: 440px"}
+
+<aside class="notes" markdown="1">
+原文第九、十章。方案一（分块流水）：PyTorch `fused_matmul_reduce_scatter`，两条 stream、两块缓冲区轮流用；Transformer Engine 的 `pipeline` 也是这种。方案二（一个 kernel 里边算边加）：vLLM `GemmRsAr`，只支持 Blackwell。还有方案三：GEMM 按信号读 all-gather 的结果，PyTorch `_async_input_mm`，只能用在 all-gather 之后。长短是示意。
 </aside>
 
 <!-- v -->
 
 ### 重叠怎么选：token 够多才融合
 
-| 场景 | 选什么 |
+| 场景 | 用什么 |
 |---|---|
-| 模型没写序列并行（vLLM 里的大多数模型，包括 Llama） | all-reduce 的判断链 |
-| 序列并行开着，行并行层之后每卡 token 少于 128 | 普通 GEMM + `sp_reduce_scatter` |
-| 同上，token 够多，SM100，`VLLM_ENABLE_GEMM_RS=1` | `GemmRsAr`（RS 模式） |
-| 列并行层之前，每卡至少 1024 个 token、bf16、不在捕获 CUDA Graph | `fused_all_gather_matmul` |
+| 模型没写序列并行（包括 Llama） | all-reduce 的判断链 |
+| 矩阵乘 + reduce-scatter，token 少 | 先算完，再 `sp_reduce_scatter` |
+| 同上，至少 128 个 token，Blackwell，开了 `VLLM_ENABLE_GEMM_RS` | `GemmRsAr` |
+| all-gather + 矩阵乘，每张卡至少 1024 个 token | `fused_all_gather_matmul` |
 | 训练，Megatron-LM + Transformer Engine | `--sequence-parallel --tp-comm-overlap` |
 
-**门槛和 all-reduce 相反：GEMM 越大越值得切开交错**
 
 <aside class="notes" markdown="1">
-原文第十章第 6、7 节。门槛的出处：`should_run` 的注释（小 M 走不融合的路径更快）；MiniMax-M3 的常量注释（少于 1024，TP4 GB300 上测得）；`_FUSED_AG_MATMUL_MIN_TOKENS_PER_RANK` 的注释（B300、TP4、K = 8192 上测得）。torchtitan 用 `torch.compile` 时打开 `_micro_pipeline_tp`，由 Inductor 改写成 PyTorch 的两个融合算子。vLLM v0.35.0 没有通用的序列并行改写，由模型代码调 `sequence_parallel.py`。
-接一种新的 GEMM + reduce-scatter 融合 kernel：进程级对象与 `maybe_init_xxx`、`can_run(linear)`（构造时对每个投影层调一次）、`should_run(x)`（每次调用，只看形状）、`apply`、`kernel_warmup` 登记预热、默认关的开关、模型代码里选。没有统一的判断链可插：只有模型代码知道哪个线性层后面跟着 reduce-scatter。
-测试（第十一章）：kernel 和「`torch.mm` + `dist.reduce_scatter_single`」比，覆盖 token 数不是 128、不是卡数倍数的形状；all-reduce 候选和直接相加逐位比。
+原文第十章第 4、5 节。门槛来自 Blackwell 上的测量；MiniMax-M3 把 128 提到 1024，因为低于它两种一样快。vLLM v0.35.0 不会自动拆 all-reduce，由模型代码调 `sequence_parallel.py`。
+接一种新的融合 kernel：`maybe_init_xxx`（启动时一次）、`can_run(linear)`（每层一次）、`should_run(x)` 和 `apply`（每次调用）。没有公共的判断链可插，选择写在模型的 `forward` 里。
+测试（第十一章）：和不融合的做法比；覆盖除不尽的 token 数；连着调用两次。
 本篇常见误区：「all-reduce 用哪个实现启动时就定了」；「开了 CUDA Graph 判断链照样每步走」；「没被选中的候选不占资源」。
 </aside>
 

@@ -431,6 +431,9 @@ Only what the repo does not show. Series are named by key.
 - MoE: the same 7 tokens (R0 t0–t2, R1–R4 t3–t6), 4 experts, top-2; experts get 5, 2, 4, 3 rows. Values: `moe_min.py`
   (`toy`). Real size: Qwen3-Next-80B-A3B (512 experts, top-10); part 2 deploys its FP8 checkpoint on two
   H100s with TP only (`moe_select.py`, `moe_modular.py`), Mixtral-8x7B only as the few-experts contrast.
+- All-reduce: the same 7 tokens on two cards, 2 numbers per token, W [[1,10],[2,30]]: card 0's partial sums land in the ones
+  digit, card 1's in the tens (t0: [1,2] + [20,60] = [21,62]); reduce-scatter pads 7 to 8. Values: `shm_all_reduce.py`,
+  `rs_ag_overlap.py`. Real size: Llama 3 8B on four H100s, batches of 7 / 1000 / 2048 / 8192 tokens (four implementations).
 - Weight-side operators (low-bit linear) use the 8 weights 0.13, −0.40, 0.33, 0.05, −0.21, 0.56, −0.07, 0.30.
 - Real sizes: Llama 3 8B `qkv_proj` (4096 × 6144).
 - One post uses one example throughout; a second one only for what the first cannot show, and say why.
