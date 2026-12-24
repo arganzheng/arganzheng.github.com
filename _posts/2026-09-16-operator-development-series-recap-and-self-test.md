@@ -578,7 +578,7 @@ Table: 系列概念与对应文章
 | checkpoint 能加载，就用上了低精度的 Tensor Core | 只量化权重的后备从 Turing 起就有；H100 上的 NVFP4、Ada 上的按块 FP8 默认都按只量化权重跑 | [《低比特线性层》](/low-bit-linear-layer-operators.html#2-哪一代-gpu-能用哪种格式) |
 | 一批里 adapter 越多，LoRA 的 kernel 启动越多 | vLLM 的 Triton 实现无论几个 adapter 都是 shrink、expand 各一次；按请求、按段的做法才随 adapter 数涨 | [《LoRA：按请求挂不同 adapter 的线性层》](/lora-operators.html#1-判断表) |
 | LoRA 槽位的显存随加载的 adapter 数涨 | 启动时按 `max_loras × max_lora_rank` 一次分配，算进模型占用，KV cache 只能用剩下的 | [《LoRA：按请求挂不同 adapter 的线性层》](/lora-operators.html#3-槽位的显存账) |
-| 挂 LoRA 要改基座的低比特 kernel | 基座照常走选中的 kernel；LoRA 一侧只读原始激活和槽位里的 A、B，算完加到基座输出上 | [《LoRA：按请求挂不同 adapter 的线性层》](/lora-operators.html#5-和低比特线性层的关系) |
+| 挂 LoRA 要改基座的低比特 kernel | 基座照常走选中的 kernel；LoRA 一侧只读原始激活和槽位里的 A、B，算完加到基座输出上 | [《LoRA：按请求挂不同 adapter 的线性层》](/lora-operators.html#6-和低比特线性层的关系) |
 | 换 attention 后端只是换一个函数 | 布局、写入、元数据、CUDA Graph 支持程度一起换 | [《attention 后端与 KV cache》](/attention-backends-and-kv-cache-operators.html#四现有后端各是怎么做的) |
 | KV cache 每层各分配一块 | v0.35.0 里是全模型一块缓冲区，各层取视图 | [《attention 后端与 KV cache》](/attention-backends-and-kv-cache-operators.html#1-v0350-的统一约定一个逻辑形状加一种物理布局) |
 | FP8 KV cache 不带 scale 也一样准 | 没有 `k_scale`、`v_scale` 时取 1.0，数值小的层误差会大很多 | [《attention 后端与 KV cache》](/attention-backends-and-kv-cache-operators.html#10-fp8-与-nvfp4-kv-cachescale-从哪来读取时谁来反量化) |

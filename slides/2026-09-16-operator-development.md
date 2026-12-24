@@ -345,21 +345,15 @@ Humming（第四章第 10 节）：PyPI 包 `humming-kernels`（v0.35.0 的 CUDA
 
 **基座整批共用，A、B 每行不同：难在取权重，不在算力**
 
-| 请求 | 输入 x | 挂的 adapter | 输出 y = xW + s·(xA)B |
-|---|---|---|---|
-| R0 | (1, 2, 0, 1) | adapter 0（rank 2，s = 0.5） | (2.5, 3.5, 0.5, 0.5) |
-| R1 | (0, 1, 1, 2) | adapter 1（rank 1，s = 2） | (2, 7, 1, 8) |
-| R2 | (2, 0, 1, 1) | 不挂 | (3, 0, 1, 3) |
-
-Table: 三个请求共用 W，各挂各的 adapter
+![基座整批共用一个 W，LoRA 每行用自己的 A、B、s](/img/in-post/lora-operators-shared-w-own-ab.svg){: style="max-height: 340px"}
 
 - 计算量不到基座的 1%：Llama 3 8B 一层、rank 16 时是 0.60%
 - 绑两样、分两次定：启动时按 `max_loras` 分槽位；每步建「行 → 槽位」编号表
 
 <aside class="notes" markdown="1">
-原文 /lora-operators.html，手算在第二章第 2 节。shrink 是 $$xA$$（d_in 维压到 r 维），expand 是 $$(xA)B$$（展回 d_out 维）。基座三行能一次矩阵乘，因为乘的是同一个 W；LoRA 那一半第 0 行要乘 $$A_0$$、第 1 行要乘 $$A_1$$，「X 乘一个矩阵」写不出来（第二章第 3 节）。
-rank 不同的 adapter 补 0 到 `max_lora_rank`：补的 0 不改变结果，只多算乘 0；缩放系数在加载时乘进 B（`LoRALayerWeights.optimize`），kernel 传的 scale 固定是 1.0（第二章第 4 节）。
-和低比特线性层的关系（第二章第 5 节）：基座可以是任何实现，LoRA 一侧不读也不改低比特布局；LoRA 要原始的 bf16 激活，`requires_unquantized_input = True` 让前一个算子不把激活提前量化。
+原文 /lora-operators.html，手算在第二章第 3 节。shrink 是 $$xA$$（d_in 维压到 r 维），expand 是 $$(xA)B$$（展回 d_out 维）。例子是 5 个请求拼成的 7 行，一行是一个 token：R0 在 prefill 占 t0–t2，R1 到 R4 各一行。基座 7 行能一次矩阵乘，因为乘的是同一个 W；LoRA 那一半 t0 要乘 $$A_0$$、t4 要乘 $$A_1$$，「X 乘一个矩阵」写不出来（第二章第 4 节）。
+rank 不同的 adapter 补 0 到 `max_lora_rank`：补的 0 不改变结果，只多算乘 0；缩放系数在加载时乘进 B（`LoRALayerWeights.optimize`），kernel 传的 scale 固定是 1.0（第二章第 5 节）。
+和低比特线性层的关系（第二章第 6 节）：基座可以是任何实现，LoRA 一侧不读也不改低比特布局；LoRA 要原始的 bf16 激活，`requires_unquantized_input = True` 让前一个算子不把激活提前量化。
 最小实现（第三章）：按请求循环、按连续段（SGMV）、按 adapter 分组、gather 成批量矩阵乘（BGMV），矩阵乘次数依次是请求数 × 2、段数 × 2、adapter 数 × 2、恒为 2 次；结果在容忍度内相等，不逐位相等。最小 Triton kernel（第三章第 7 节）抓的难点：每组行数每步都变，grid 却要在启动前定。做法是把排序索引表交给 kernel，grid 按（组内 M 块，第二维，组）开满，行数不够的 program 读 `counts` 后早退，不用把 `counts` 读回主机；按行号间接取 `x`、按槽位号直接读 A、B，都不复制；shrink 的第二维做 split-K。
 </aside>
 
@@ -372,9 +366,19 @@ rank 不同的 adapter 补 0 到 `max_lora_rank`：补的 0 不改变结果，�
 **槽位启动时按最大 rank 一次分配，和加载了几个 adapter 无关**
 
 <aside class="notes" markdown="1">
-原文第四章第 3 节、第五章第 3 节。`lora_a_stacked` 每片 `[max_loras, 1, max_lora_rank, in]`，`lora_b_stacked` 每片 `[max_loras, 1, out, max_lora_rank]`；`qkv_proj` 三片、`gate_up_proj` 两片。写入一个槽位是 `set_lora`：先清零再拷进 A、B，rank 小的部分保持 0。每个 token 的槽位号（`token_lora_mapping`）决定取哪一片，-1 不取。
+原文第四章第 3 节、第六章第 3 节。`lora_a_stacked` 每片 `[max_loras, 1, max_lora_rank, in]`，`lora_b_stacked` 每片 `[max_loras, 1, out, max_lora_rank]`；`qkv_proj` 三片、`gate_up_proj` 两片。写入一个槽位是 `set_lora`：先清零再拷进 A、B，rank 小的部分保持 0。每个 token 的槽位号（`token_lora_mapping`）决定取哪一片，-1 不取。
 显存账：Llama 3 8B、rank 16、bf16，一层每个槽位 2.5 MiB，32 层 80 MiB；`max_loras` 设成 8 是 640 MiB，`max_lora_rank` 再设成 64 是 2.5 GiB。这块显存在 `load_model` 里分配，算进模型占用，KV cache 只能用剩下的。
-对照 S-LoRA（arXiv 2311.03285，第四章第 9 节、第五章第 4 节）：adapter 平时在主机内存，GPU 上 adapter 与 KV cache 共用一个页池，一页是一个长 H 的向量，rank r 的 A 占 r 页，按真实 rank 分、不补 0，kernel（MBGMM、MBGMV）按页表取权重。代价是多一层间接寻址、和 KV cache 共用分配器。8 个槽位、`max_lora_rank = 64` 时槽位区 2.5 GiB，若实际多是 rank 8 只要 320 MiB：adapter 成千上万、rank 差别大时选统一分页；adapter 少、rank 相近、要 CUDA Graph 时固定槽位（vLLM v0.35.0、SGLang v0.5.19 都是）。
+对照 S-LoRA（arXiv 2311.03285，第五章第 1 节、第六章第 4 节）：adapter 平时在主机内存，GPU 上 adapter 与 KV cache 共用一个页池，一页是一个长 H 的向量，rank r 的 A 占 r 页，按真实 rank 分、不补 0，kernel（MBGMM、MBGMV）按页表取权重。代价是多一层间接寻址、和 KV cache 共用分配器。8 个槽位、`max_lora_rank = 64` 时槽位区 2.5 GiB，若实际多是 rank 8 只要 320 MiB：adapter 成千上万、rank 差别大时选统一分页；adapter 少、rank 相近、要 CUDA Graph 时固定槽位（vLLM v0.35.0、SGLang v0.5.19 都是）。
+</aside>
+
+<!-- v -->
+
+### 四种做法：同样 7 行，各圈成几次矩阵乘
+
+![同样 7 行，四种做法各圈成几次矩阵乘，谁在用](/img/in-post/lora-operators-four-ways.svg){: style="max-height: 440px"}
+
+<aside class="notes" markdown="1">
+原文第二章第 4 节，逐个的图在第三章第 2 到 4 节。红框里的行一起乘一次 A、一次 B。按请求 8 次，R3、R4 挂同一个 adapter 也分开乘；按连续段 6 次，t5、t6 合上了，t0–t2 被 t3、t4 隔开合不进来；按 adapter 分组 4 次，先排行号再按行号取行，x 不搬动；每行各取是 2 次批量矩阵乘，但同一份权重重复读。GPU 上的主流是按 adapter 分组：vLLM 用它，SGLang 默认的 csgmv 再把每组切成定长的小段。
 </aside>
 
 <!-- v -->
@@ -391,7 +395,7 @@ rank 不同的 adapter 补 0 到 `max_lora_rank`：补的 0 不改变结果，�
 | 合并进基座 $$W' = W + sAB$$ | 0 次 | 只服务一个 adapter | 多 adapter |
 
 <aside class="notes" markdown="1">
-原文第五章第 1 节；实现在第四章第 2–11 节。原文判断表另有两行：SGLang 的 `csgmv`（排序后按组、组再切定长段，按真实 rank 屏蔽补 0 的列，省计算不省显存）和 S-LoRA 的统一分页。SGMV（Segmented Gather Matrix-Vector Multiplication）、BGMV（Batched Gather Matrix-Vector Multiplication）来自 Punica（arXiv 2310.18547）：SGMV 一段交给一组线程、段内共享一片权重；BGMV 每行独立去取。FlashInfer v0.6.18 没有 SGMV kernel，`SegmentGEMMWrapper` 用 CUTLASS 的 grouped GEMM 做严格的按连续段矩阵乘。训练侧（第四章第 11 节）一个任务只训一个 adapter，没有槽位和编号表，重点换成反向（算 dA 要存整个 x）、按基座的张量并行切法摆 A、B、用 TE 的 op fuser 融合。`PunicaWrapperCPU` 是 prefill 走 `sgmv_*`、decode 走 `bgmv_*`。
+原文第六章第 1 节；实现在第四、五章。原文判断表另有两行：SGLang 的 `csgmv`（排序后按组、组再切定长段，按真实 rank 屏蔽补 0 的列，省计算不省显存）和 S-LoRA 的统一分页。SGMV（Segmented Gather Matrix-Vector Multiplication）、BGMV（Batched Gather Matrix-Vector Multiplication）来自 Punica（arXiv 2310.18547）：SGMV 一段交给一组线程、段内共享一片权重；BGMV 每行独立去取。FlashInfer v0.6.18 没有 SGMV kernel，`SegmentGEMMWrapper` 用 CUTLASS 的 grouped GEMM 做严格的按连续段矩阵乘。训练侧（第五章第 3 节）一个任务只训一个 adapter，没有槽位和编号表，重点换成反向（算 dA 要存整个 x）、按基座的张量并行切法摆 A、B、用 TE 的 op fuser 融合。`PunicaWrapperCPU` 是 prefill 走 `sgmv_*`、decode 走 `bgmv_*`。
 CUDA、ROCm 上 vLLM 用两个 Triton kernel：稳定排序得到按槽位排好的行号表，grid 第三维遍历组，每个线程块按行号从原矩阵取行，`x` 不搬动；prefill、decode 一套 kernel，只在分块上区分（M < 128 时 `split_k` 64）。shrink 沿 `in` 做 split-K、原子加进 float32 缓冲区，expand 沿 `out` 分块加回基座输出，两步之间要等 shrink 全部加完，所以分成两次启动。XPU 用外部包的 BGMV，整批一个 adapter 且 token 数 × rank ≥ 8192 时改用两次 dense GEMM。合并进基座是部署时的选择，vLLM 的 LoRA 层不动基座权重。
 MoE 层上的 LoRA（第四章第 7 节）：槽位多一维专家，增量插在专家实现内部，专家类混入 `LoRAExpertsMixin` 才能和 LoRA 一起用。
 </aside>
@@ -407,9 +411,9 @@ MoE 层上的 LoRA（第四章第 7 节）：槽位多一维专家，增量插�
 - 测试和逐 adapter 循环的参考比：bf16 层测试 `rtol = 3e-2`、`atol = 2e-2`
 
 <aside class="notes" markdown="1">
-原文第六章、第七章。时间线（第六章第 1 节）：加载基座（含 `process_weights_after_loading`）→ `load_lora_model` 建管理器、按平台选 wrapper → `_create_lora_modules` 换层、分配槽位；每一步 `make_lora_inputs` → `set_active_adapters`（不在槽位里的逐层 `set_lora`）→ `convert_mapping` 把 id 翻成槽位号、`LoRAKernelMeta.prepare_tensors` 排序计数 → 前向。槽位由两层 LRU 管理，调度器保证一批不超过 `max_loras` 个 adapter。
-CUDA Graph 与编译（第六章第 5 节）：按 0 和 `max_loras + 1` 两档捕获；「有没有 LoRA」「几组」存成 CPU 张量，在注册成自定义算子的 kernel 内部才读。
-加一种 kernel（第六章第 6 节）：新平台写一个 `PunicaWrapperBase` 子类（至少六个方法）并从平台类返回；同平台换 kernel 要改 wrapper。确认用的是哪个实现：看日志里的 wrapper 名，读层对象的类型。
+原文第七章、第八章。时间线（第七章第 1 节）：加载基座（含 `process_weights_after_loading`）→ `load_lora_model` 建管理器、按平台选 wrapper → `_create_lora_modules` 换层、分配槽位；每一步 `make_lora_inputs` → `set_active_adapters`（不在槽位里的逐层 `set_lora`）→ `convert_mapping` 把 id 翻成槽位号、`LoRAKernelMeta.prepare_tensors` 排序计数 → 前向。槽位由两层 LRU 管理，调度器保证一批不超过 `max_loras` 个 adapter。
+CUDA Graph 与编译（第七章第 5 节）：按 0 和 `max_loras + 1` 两档捕获；「有没有 LoRA」「几组」存成 CPU 张量，在注册成自定义算子的 kernel 内部才读。
+加一种 kernel（第七章第 6 节）：新平台写一个 `PunicaWrapperBase` 子类（至少六个方法）并从平台类返回；同平台换 kernel 要改 wrapper。确认用的是哪个实现：看日志里的 wrapper 名，读层对象的类型。
 落地顺序：定布局 → PyTorch 写按请求循环的参考和 gather 版 → 编号表构造与 kernel 取行逻辑用小例子手算核对 → shrink、expand 各自和参考比，再拼起来比（rank 1 到最大、片数 1 到 3、有「不挂」的行）→ wrapper 子类，所有每步变化的张量预分配 → 真实模型上用量化基座端到端跑一遍。
 </aside>
 

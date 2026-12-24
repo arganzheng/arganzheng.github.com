@@ -26,28 +26,32 @@ LoRA 的算法原理（为什么低秩够用、A 随机 B 为零的初始化、�
 
 ## 一、总览
 
-本文按**实现一个多 adapter LoRA 线性层的先后**组织：先弄清它算什么、为什么不能一次矩阵乘做完（第二章），自己写四个 PyTorch 版本和一个 Triton kernel（第三章），再看 vLLM、Punica、S-LoRA、SGLang 和训练框架的实现各怎样排数据、怎样分块（第四章）、什么条件下选哪种（第五章），然后是接进 vLLM 要碰的层、槽位、每步元数据和接口（第六章），最后是测试（第七章）。
+本文按**实现一个多 adapter LoRA 线性层的先后**组织：先弄清它算什么、为什么不能一次矩阵乘做完（第二章），自己写四个 PyTorch 版本和一个 Triton kernel（第三章），再看 vLLM 的实现（第四章）和 S-LoRA、SGLang、FlashInfer、训练框架的做法（第五章）、什么条件下选哪种（第六章），然后是接进 vLLM 要碰的层、槽位、每步元数据和接口（第七章），最后是测试（第八章）。
+
+全文用同一批数据：**5 个请求、7 个 token、2 个 adapter**，每个数都小到能手算。第二章算一遍，第三章的每种做法、第四章 vLLM 的编号表、第五章 SGLang 的切段、第七章的三种编号，用的都是它。
 
 ```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 440}}}%%
+%%{init: {"flowchart": {"wrappingWidth": 520}}}%%
 %% 图：本篇主线：从「每行乘不同的 A、B」到接进 vLLM
 flowchart TB
     subgraph GA["算什么、怎么写（第二、三章）"]
         direction TB
-        C2["<b>LoRA 线性层算什么（第二章）</b><br/>• y = xW + s·(xA)B，三个请求手算<br/>• 每行的 A、B 不同，基座那次矩阵乘帮不上<br/>• rank 不同时补 0、基座可以是低比特"]
+        C2["<b>LoRA 线性层算什么（第二章）</b><br/>• y = xW + s·(xA)B，7 行手算<br/>• 每行的 A、B 不同，基座那次矩阵乘帮不上<br/>• rank 不同时补 0、基座可以是低比特"]
         C3["<b>自己写：四个 PyTorch 版本与一个 Triton kernel（第三章）</b><br/>• 把 adapter 按槽位堆成大张量<br/>• 按请求循环、SGMV 按段、按 adapter 分组、gather<br/>• 各做几次矩阵乘，结果在容忍度内相等<br/>• Triton：按排好的行号表分组取行，shrink、expand 各一次启动"]
         C2 -- "把手算的步骤写成代码" --> C3
     end
-    subgraph GB["现有实现与选择（第四、五章）"]
+    subgraph GB["现有实现与选择（第四到六章）"]
         direction TB
-        C4["<b>现有实现的做法（第四章）</b><br/>• Punica 的 SGMV 与 BGMV<br/>• 槽位布局：[max_loras, 1, rank, in]<br/>• vLLM 的 Triton kernel：排序后按组取行<br/>• shrink 与 expand 分开、各自分块<br/>• CPU、XPU，MoE 层上的 LoRA<br/>• S-LoRA 的统一分页、SGLang 的分块 SGMV<br/>• 训练侧：单 adapter，重点在反向与张量并行"]
-        C5["<b>什么时候选哪种（第五章）</b><br/>• 按 adapter 数、rank、混杂程度、prefill 与 decode<br/>• v0.35.0 里的选择点<br/>• 槽位的显存账<br/>• 固定槽位还是统一分页"]
-        C4 -- "同一件事有几种做法" --> C5
+        C4["<b>vLLM 的实现（第四章）</b><br/>• Punica 的 SGMV 与 BGMV<br/>• 槽位布局：[max_loras, 1, rank, in]<br/>• Triton kernel：排序后按组取行<br/>• shrink 与 expand 分开、各自分块<br/>• CPU、XPU，MoE 层上的 LoRA"]
+        CX["<b>其他实现（第五章）</b><br/>• S-LoRA：adapter 与 KV cache 共用页池<br/>• SGLang：组再切成定长段<br/>• FlashInfer 的 segment GEMM<br/>• 训练侧：单 adapter，重点在反向与张量并行"]
+        C5["<b>什么时候选哪种（第六章）</b><br/>• 按 adapter 数、rank、混杂程度、prefill 与 decode<br/>• v0.35.0 里的选择点<br/>• 槽位的显存账<br/>• 固定槽位还是统一分页"]
+        C4 -- "换一家怎样做" --> CX
+        CX -- "同一件事有几种做法" --> C5
     end
-    subgraph GC["接进引擎（第六、七章）"]
+    subgraph GC["接进引擎（第七、八章）"]
         direction TB
-        C6["<b>接进 vLLM（第六章）</b><br/>• 层怎样被换成带 LoRA 的版本<br/>• 槽位管理与 LRU<br/>• 每步的编号表从哪来<br/>• 与 CUDA Graph、编译的关系<br/>• 加一种 kernel 要实现的接口"]
-        C7["<b>测试与验收（第七章）</b><br/>• 和逐 adapter 循环的参考比<br/>• 容忍度与测试文件"]
+        C6["<b>接进 vLLM（第七章）</b><br/>• 层怎样被换成带 LoRA 的版本<br/>• 槽位管理与 LRU<br/>• 每步的编号表从哪来<br/>• 与 CUDA Graph、编译的关系<br/>• 加一种 kernel 要实现的接口"]
+        C7["<b>测试与验收（第八章）</b><br/>• 和逐 adapter 循环的参考比<br/>• 容忍度与测试文件"]
         C6 -- "怎样确认接对了" --> C7
     end
     C3 -- "真实 kernel 怎样一次做完" --> C4
@@ -56,29 +60,31 @@ flowchart TB
     classDef impl fill:#fff3e0,stroke:#b45309
     classDef eng fill:#e8f5e9,stroke:#2e7d32
     class C2,C3 basic
-    class C4,C5 impl
+    class C4,CX,C5 impl
     class C6,C7 eng
 ```
 
 **说明**：
 
-- **LoRA 线性层算什么**：公式、三重循环，以及 hidden 4、rank 2 的三个请求逐步手算；为什么多 adapter 混批不能直接做一次矩阵乘（[第二章](#二lora-线性层算什么)）；
+- **LoRA 线性层算什么**：公式、三重循环，以及 5 个请求怎样拼成 7 行、逐行手算；为什么多 adapter 混批不能直接做一次矩阵乘（[第二章](#二lora-线性层算什么)）；
 - **自己写：四个 PyTorch 版本与一个 Triton kernel**：槽位堆叠、四种算法，在手算例子和一个 8 请求的批上对数，数各做了几次矩阵乘；再用 Triton 写一对按组取行的 shrink、expand kernel，和 CPU 参考对拍（[第三章](#三自己写四个-pytorch-版本与一个-triton-kernel)）；
-- **现有实现的做法**：Punica 的两种 kernel 语义、vLLM 的槽位布局与 Triton kernel、shrink 与 expand 的分块、CPU 与 [XPU](# "tip: Intel 的 GPU（Arc、Data Center GPU Max 等）在 PyTorch 和 vLLM 里的设备名。") 的实现、[MoE](# "tip: Mixture of Experts，混合专家：FFN 换成多个专家，每个 token 只走其中几个。见《MoE 层（上）：算什么、怎样分段、现有实现》。") 层上的 LoRA，以及 S-LoRA 的统一分页、SGLang 的分块 SGMV、训练侧的 LoRA（[第四章](#四现有实现的做法)）；
-- **什么时候选哪种**：一张按 adapter 数量、rank、混杂程度、prefill 与 decode 排的判断表，v0.35.0 里真正存在的几个选择点，槽位的显存账，以及固定槽位和统一分页两条路线的取舍（[第五章](#五什么时候选哪种)）；
-- **接进 vLLM**：从加载模型到每步前向的时间线，层的替换、槽位、编号表、CUDA Graph，以及加一种 kernel 要实现的方法（[第六章](#六接进-vllm)）；
-- **测试与验收**：v0.35.0 里对应的测试文件、参考实现和容忍度（[第七章](#七测试与验收)）。
+- **vLLM 的实现**：Punica 的两种 kernel 语义、槽位布局与 Triton kernel、shrink 与 expand 的分块、CPU 与 [XPU](# "tip: Intel 的 GPU（Arc、Data Center GPU Max 等）在 PyTorch 和 vLLM 里的设备名。") 的实现、[MoE](# "tip: Mixture of Experts，混合专家：FFN 换成多个专家，每个 token 只走其中几个。见《MoE 层（上）：算什么、怎样分段、现有实现》。") 层上的 LoRA（[第四章](#四vllm-的实现)）；
+- **其他实现**：S-LoRA 的统一分页、SGLang 的分块 SGMV、FlashInfer 的 segment GEMM、训练侧的 LoRA，以及一张对照表（[第五章](#五其他实现s-lorasglangflashinfer-与训练侧)）；
+- **什么时候选哪种**：一张按 adapter 数量、rank、混杂程度、prefill 与 decode 排的判断表，v0.35.0 里真正存在的几个选择点，槽位的显存账，以及固定槽位和统一分页两条路线的取舍（[第六章](#六什么时候选哪种)）；
+- **接进 vLLM**：从加载模型到每步前向的时间线，层的替换、槽位、编号表、CUDA Graph，以及加一种 kernel 要实现的方法（[第七章](#七接进-vllm)）；
+- **测试与验收**：v0.35.0 里对应的测试文件、参考实现和容忍度（[第八章](#八测试与验收)）。
 
 | 章 | 主题 | 内容 |
 |---|---|---|
-| 二 | LoRA 线性层算什么 | 公式与循环<br/>三个请求的手算<br/>为什么不能一次矩阵乘<br/>rank 不同的 adapter<br/>和低比特线性层的关系 |
+| 二 | LoRA 线性层算什么 | 公式与循环<br/>一批请求怎样拼成行<br/>7 行的手算<br/>为什么不能一次矩阵乘<br/>rank 不同的 adapter<br/>和低比特线性层的关系 |
 | 三 | 自己写：四个 PyTorch 版本与一个 Triton kernel | 槽位：把 adapter 堆成大张量<br/>按请求循环，以及按连续段<br/>按 adapter 分组再批量乘<br/>gather 成批量矩阵乘<br/>四个版本对数<br/>bf16 下的对数<br/>用 Triton 写 GPU 版 |
-| 四 | 现有实现的做法 | 目录与分工<br/>Punica 的 SGMV 与 BGMV<br/>槽位布局<br/>vLLM 的 Triton kernel：排序后按组取行<br/>shrink 与 expand<br/>CPU 与 XPU<br/>MoE 层上的 LoRA<br/>FP8 的 LoRA kernel<br/>S-LoRA：adapter 与 KV cache 共池分页<br/>SGLang 的分块 SGMV 与 FlashInfer 的 segment GEMM<br/>训练侧的 LoRA<br/>对照表 |
-| 五 | 什么时候选哪种 | 判断表<br/>v0.35.0 里的选择点<br/>槽位的显存账<br/>固定槽位还是统一分页 |
-| 六 | 接进 vLLM | 时间线<br/>层的替换<br/>槽位管理<br/>每一步的编号表<br/>与 CUDA Graph、编译的关系<br/>加一种 LoRA kernel |
-| 七 | 测试与验收 | 测试文件<br/>和谁比、容忍度<br/>确认用的是哪个实现 |
-| 八 | 本文小结 |  |
-| 九 | 自测 | 10 道题 |
+| 四 | vLLM 的实现 | 目录与分工<br/>Punica 的 SGMV 与 BGMV<br/>槽位布局<br/>Triton kernel：排序后按组取行<br/>shrink 与 expand<br/>CPU 与 XPU<br/>MoE 层上的 LoRA<br/>FP8 的 LoRA kernel |
+| 五 | 其他实现 | S-LoRA：adapter 与 KV cache 共池分页<br/>SGLang 的分块 SGMV 与 FlashInfer 的 segment GEMM<br/>训练侧的 LoRA<br/>对照表 |
+| 六 | 什么时候选哪种 | 判断表<br/>v0.35.0 里的选择点<br/>槽位的显存账<br/>固定槽位还是统一分页 |
+| 七 | 接进 vLLM | 时间线<br/>层的替换<br/>槽位管理<br/>每一步的编号表<br/>与 CUDA Graph、编译的关系<br/>加一种 LoRA kernel |
+| 八 | 测试与验收 | 测试文件<br/>和谁比、容忍度<br/>确认用的是哪个实现 |
+| 九 | 本文小结 |  |
+| 十 | 自测 | 10 道题 |
 
 表：本文的章节安排
 
@@ -95,7 +101,7 @@ $$y = xW + s \cdot (xA)B,\qquad A \in \mathbb{R}^{d_{in} \times r},\ B \in \math
 - $$r$$ 是 adapter 的秩（rank），比 $$d_{in}$$、$$d_{out}$$ 小得多，常见 8 到 64；
 - $$xA$$ 把 $$d_{in}$$ 维压到 $$r$$ 维，叫 **shrink**；$$(xA)B$$ 再从 $$r$$ 维展回 $$d_{out}$$ 维，叫 **expand**。vLLM 的 kernel 就叫这两个名字；
 - $$s$$ 是缩放系数，等于训练时的 $$\alpha$$ 除以 $$r$$（[rsLoRA](# "tip: rank-stabilized LoRA，把缩放系数改成 α 除以 r 的平方根，让大 rank 时也能训。") 是 $$\alpha / \sqrt{r}$$，`vllm/lora/peft_helper.py` 的 `_scaling`）。它是每个 adapter 自己的常数；
-- **多 adapter** 指同一批里不同的行挂不同的 $$(A, B, s)$$，也可以不挂。
+- **多 adapter** 指同一批里不同的请求挂不同的 $$(A, B, s)$$，也可以不挂。
 
 写成循环，每个 token 一行：
 
@@ -116,66 +122,68 @@ LoRA：2 × (622,592 + 688,128)                               =   2,621,440
 比值：0.60%
 ```
 
-LoRA 那一行的两个数是这一层所有 A 和所有 B 的元素个数（第五章第 3 节逐项列出）。**计算量不到基座的百分之一，难处不在算力，在「每一行乘的矩阵不一样」。**
+LoRA 那一行的两个数是这一层所有 A 和所有 B 的元素个数（第六章第 3 节逐项列出）。**计算量不到基座的百分之一，难处不在算力，在「每一行乘的矩阵不一样」。**
 
-### 2. 三个请求的手算
+### 2. 一批请求怎样拼成行
 
-取 $$d_{in} = d_{out} = 4$$，一批三个请求，每个请求这一步只有一个 token：
+线性层收到的不是一个个请求，而是一个 `[token 数, 特征维]` 的矩阵：**一行是一个 token**。请求是引擎拼进去的。看全文要用的这一批，5 个请求、每个 token 是 4 个数：
+
+![5 个请求拼成 7 行，每行带一个槽位号](/img/in-post/lora-operators-batch-rows.svg)
+
+- **一个请求出几行**：R0 在 prefill，这一步出 3 个 token，占 3 行；其余 4 个在 decode，各占 1 行；
+- **怎样知道哪几行属于同一个请求**：矩阵里没有这个信息，引擎有。它拼的时候就知道每个请求出了几个 token，把「每个请求的槽位号」照着重复几遍，就得到每行的槽位号；
+- **槽位号**说的是这一行用哪个 adapter：0 是 adapter 0，1 是 adapter 1，−1 是不挂；
+- LoRA 只看每行的槽位号，不关心它属于哪个请求。R0、R3、R4 挂的是同一个 adapter，对它来说没有区别。attention 就不行，它要知道请求的边界，一个 token 只能看自己请求里的 token。
+
+### 3. 7 行的手算
+
+取 $$d_{in} = d_{out} = 4$$。先只看 t0 这一行，它挂 adapter 0（rank 2，$$s_0 = 0.5$$）：
+
+![t0 这一行怎样算：shrink、expand、加回基座](/img/in-post/lora-operators-one-row.svg)
+
+**跟着橙色走**：4 个数先压成 2 个，这一步是 **shrink**；2 个数再展回 4 个，这一步是 **expand**；乘上 0.5，加到基座的输出上。中间那 2 个数的个数就是 rank。
+
+基座的 $$W$$ 和 t4 要用的 adapter 1（rank 1，$$s_1 = 2$$）是：
 
 $$W = \begin{pmatrix} 1&0&0&1\\ 0&1&0&0\\ 0&0&1&0\\ 1&0&0&1 \end{pmatrix},\quad
-A_0 = \begin{pmatrix} 1&0\\ 0&1\\ 1&0\\ 0&1 \end{pmatrix},\ B_0 = \begin{pmatrix} 1&0&1&0\\ 0&1&0&-1 \end{pmatrix},\quad
 A_1 = \begin{pmatrix} 1\\ 0\\ 1\\ 1 \end{pmatrix},\ B_1 = \begin{pmatrix} 0&1&0&1 \end{pmatrix}$$
 
-adapter 0 的 rank 是 2，$$\alpha = 1$$，$$s_0 = 1/2 = 0.5$$；adapter 1 的 rank 是 1，$$\alpha = 2$$，$$s_1 = 2/1 = 2$$。
+7 行都这样算一遍：
 
-| 请求 | 输入 x | 挂的 adapter | 基座输出 xW |
-|---|---|---|---|
-| R0 | (1, 2, 0, 1) | adapter 0（rank 2，s = 0.5） | (2, 2, 0, 2) |
-| R1 | (0, 1, 1, 2) | adapter 1（rank 1，s = 2） | (2, 1, 1, 2) |
-| R2 | (2, 0, 1, 1) | 不挂 | (3, 0, 1, 3) |
+![基座整批共用一个 W，LoRA 每行用自己的 A、B、s](/img/in-post/lora-operators-shared-w-own-ab.svg)
 
-表：三个请求的输入、所挂的 adapter 与基座输出
+- **左半边所有行进同一个 $$W$$**，所以基座一次矩阵乘就算完；
+- **右半边每行各找各的**：t0、t1、t2、t5、t6 用 $$A_0$$、$$B_0$$，t4 用 $$A_1$$、$$B_1$$，t3 什么都不加；
+- t4 可以自己验一下：$$xA_1 = 0 + 0 + 1 + 2 = 3$$，$$3 \times (0,1,0,1) \times 2 = (0, 6, 0, 6)$$，加上基座 $$(2, 1, 1, 2)$$ 得 $$(2, 7, 1, 8)$$；
+- 第三章的四个版本都和图里最右一列逐位相等。
 
-基座输出按行算：$$xW$$ 是 W 各行按 x 的分量加权相加。R0 是 $$1 \times (1,0,0,1) + 2 \times (0,1,0,0) + 1 \times (1,0,0,1) = (2, 2, 0, 2)$$；R1 是 $$(0,1,0,0) + (0,0,1,0) + 2 \times (1,0,0,1) = (2, 1, 1, 2)$$；R2 是 $$2 \times (1,0,0,1) + (0,0,1,0) + (1,0,0,1) = (3, 0, 1, 3)$$。
+### 4. 为什么不能一次矩阵乘
 
-再算低秩增量：
+基座那一半能一次做完，是因为 7 行乘的是同一个 $$W$$。LoRA 那一半，t0 要乘 $$A_0$$，t4 要乘 $$A_1$$，「$$X$$ 乘一个矩阵」写不出来，只能把行分成几块，块内用同一对 A、B。怎样分块，就是四种做法的全部差别：
 
-| 请求 | shrink：xA | expand：(xA)B | 乘 s | 输出 y = xW + s·(xA)B |
-|---|---|---|---|---|
-| R0 | $$(1+0,\ 2+1) = (1, 3)$$ | $$1 \times (1,0,1,0) + 3 \times (0,1,0,-1) = (1, 3, 1, -3)$$ | (0.5, 1.5, 0.5, −1.5) | (2.5, 3.5, 0.5, 0.5) |
-| R1 | $$0 + 0 + 1 + 2 = 3$$ | $$3 \times (0,1,0,1) = (0, 3, 0, 3)$$ | (0, 6, 0, 6) | (2, 7, 1, 8) |
-| R2 | 不算 | 不算 | 不算 | (3, 0, 1, 3) |
+![同样 7 行，四种做法各圈成几次矩阵乘，谁在用](/img/in-post/lora-operators-four-ways.svg)
 
-表：三个请求的 shrink、expand 与最终输出
+1. **按请求循环**：一个请求一块。R3、R4 挂同一个 adapter 也分开乘。好写、不容易错，用来当对照答案；
+2. **按连续段**（SGMV）：相邻且同 adapter 的行合成一块，t5、t6 合上了；t0–t2 被 t3、t4 隔开，合不进来。这是 Punica 论文的 kernel；
+3. **按 adapter 分组**：同一个 adapter 的行全部收到一块，不管隔多远；
+4. **每行各取**（BGMV）：不分块，每行自己拿一份 A、B，一次批量矩阵乘做完。
 
-**说明**：
+**GPU 上的主流是第 3 种**：vLLM 在 NVIDIA、AMD 上用它，SGLang 默认的后端也是它，再把每组切成定长的小段。第 4 种用在 vLLM 的 Intel GPU 上；CPU 上也归到这一种。
 
-- R0 的 shrink 结果有两个数（rank 2），R1 只有一个（rank 1）：中间结果的宽度随 adapter 的 rank 变；
-- 三行共用的只有 $$W$$。R0 用 $$(A_0, B_0, 0.5)$$，R1 用 $$(A_1, B_1, 2)$$，R2 什么都不加；
-- 第三章的脚本把这三行跑了一遍，四个版本的结果都和这张表逐位相等。
+图里数的是矩阵乘的次数。真实的 GPU kernel 还多做一步：把所有块放进**一次 kernel 启动**，次数就和 adapter 有几个无关了。第三章把四种各写一遍，再用 Triton 写出这样的 kernel。
 
-### 3. 为什么不能一次矩阵乘
+还有一种写法是每行都乘全部 adapter 再挑自己的，adapter 有几个，计算量就是几倍，adapter 一多就不划算。
 
-基座那一半能一次做完：把三行叠成 $$3 \times 4$$ 的矩阵 $$X$$，$$XW$$ 一次矩阵乘就得到三行输出，因为三行乘的是同一个 $$W$$。LoRA 那一半不行：第 0 行要乘 $$A_0$$、第 1 行要乘 $$A_1$$，「$$X$$ 乘一个矩阵」写不出来。可选的做法有这几种：
+### 5. rank 不同的 adapter：补 0 到最大 rank
 
-1. **按请求循环**：每个挂了 adapter 的请求单独做两次小矩阵乘。一批 64 个请求就是 128 次，decode 时每次只有一行；
-2. **全算再挑**：把所有 adapter 的 A 拼成 $$d_{in} \times (n \cdot r)$$，每行都乘全部 $$n$$ 个 adapter，再按编号挑出自己那份。计算量和读权重的量都是只算自己那份的 $$n$$ 倍；
-3. **按 adapter 分组**：同一个 adapter 的行收拢成一组，每组做一次矩阵乘。次数从请求数降到 adapter 数；
-4. **每行取自己的权重**：按编号为每一行取出它的 A、B，做一次批量矩阵乘（每行一个小矩阵乘，一次启动做完）。
+adapter 0 的 rank 是 2，adapter 1 的是 1。kernel 要按统一的形状读权重，所以引擎给每个槽位都按允许的最大 rank（vLLM 的 `max_lora_rank`）留宽，填不满的地方是 0：
 
-第三章把 1、3、4 和它们之间的「按连续段」各写一遍；第四章看真实 kernel 怎样把 3 或 4 做进**一次 kernel 启动**。
+![rank 1 的 adapter 补 0 到 rank 2，结果不变](/img/in-post/lora-operators-pad-zero.svg)
 
-### 4. rank 不同的 adapter：补 0 到最大 rank
+- **结果不变，计算量变大**：rank 8 的 adapter 放在 `max_lora_rank = 64` 的槽位里，shrink 和 expand 的计算量都是它本身的 8 倍；
+- **$$s$$ 提前乘进 $$B$$**：$$s \cdot (xA)B = (xA)(sB)$$，在加载时乘好，kernel 就不用知道每个 adapter 的 $$s$$。vLLM 就是这样做的：`vllm/lora/lora_weights.py` 的 `LoRALayerWeights.optimize` 执行 `self.lora_b *= self.scaling` 后把 `scaling` 置为 1，层调用 kernel 时传的缩放系数固定是 `1.0`。
 
-R0 的 adapter rank 是 2，R1 的是 1。kernel 要按统一的形状读权重，所以引擎为每个槽位按允许的最大 rank（vLLM 的 `max_lora_rank`）留空间，rank 小的 adapter 只填前 $$r$$ 列，其余是 0：
-
-$$A_1' = \begin{pmatrix} 1&0\\ 0&0\\ 1&0\\ 1&0 \end{pmatrix},\quad B_1' = \begin{pmatrix} 0&1&0&1\\ 0&0&0&0 \end{pmatrix}$$
-
-$$xA_1' = (3, 0)$$，$$(xA_1')B_1' = 3 \times (0,1,0,1) + 0 \times (0,0,0,0) = (0, 3, 0, 3)$$，和 rank 1 时一样。**补出来的 0 不改变结果，只多算了几次乘 0**：每个 adapter 都按 `max_lora_rank` 算，rank 8 的 adapter 放在 `max_lora_rank = 64` 的槽位里，shrink 和 expand 的计算量都是它本身的 8 倍。
-
-缩放系数也可以提前处理：$$s \cdot (xA)B = (xA)(sB)$$，把 $$s$$ 在加载时乘进 $$B$$，kernel 就不用知道每个 adapter 的 $$s$$。vLLM 正是这样做的：`vllm/lora/lora_weights.py` 的 `LoRALayerWeights.optimize` 执行 `self.lora_b *= self.scaling` 后把 `scaling` 置为 1，层调用 kernel 时传的缩放系数固定是 `1.0`。
-
-### 5. 和低比特线性层的关系
+### 6. 和低比特线性层的关系
 
 基座 $$xW$$ 和 LoRA 增量是两次独立的计算，最后相加：
 
@@ -183,9 +191,9 @@ $$xA_1' = (3, 0)$$，$$(xA_1')B_1' = 3 \times (0,1,0,1) + 0 \times (0,0,0,0) = (
 - **LoRA 一侧要原始激活**。基座 kernel 可能吃已量化的激活（FP8 [W8A8](# "tip: 权重和激活都量化成 8 bit 的方案，见《低比特线性层》。") 时，前一个算子直接输出 FP8），LoRA 的 A、B 是 bf16 / fp16，要原始的 bf16 激活。vLLM 在 `BaseLinearLayerWithLoRA` 上设 `requires_unquantized_input = True`，`get_input_quant_key` 查到这个标记就返回 `None`，前一个算子不会把激活提前量化好再交过来（`vllm/model_executor/layers/fusion/quant_activation.py` 的 `get_input_quant_key`）；
 - **LoRA 的增量不经过量化**：增量是 bf16 / fp16 算出来再加到基座输出上的。所以量化基座 + LoRA 的结果和「未量化基座 + 同一个 adapter」不完全一样，差的是基座本身的量化误差；adapter 若是在未量化的基座上训练的，这个失配见[《LoRA 专题（03）》的「量化底座与 adapter 的失配」](/lora-in-production-adapters-merging-multi-lora-and-serving.html#五量化底座与-adapter-的失配)。
 
-### 6. 小结
+### 7. 小结
 
-1. 公式是 $$y = xW + s \cdot (xA)B$$，基座整批共用，A、B、s 每个请求不同；
+1. 公式是 $$y = xW + s \cdot (xA)B$$，基座整批共用，A、B、s 每个请求不同；一行是一个 token，每行带一个槽位号；
 2. 计算量不到基座的 1%，难处在于每行乘的矩阵不同，基座那次矩阵乘帮不上；
 3. rank 不同的 adapter 补 0 到 `max_lora_rank`，缩放系数提前乘进 B；
 4. LoRA 一侧只读原始激活和槽位里的 A、B，基座用什么低比特 kernel 与它无关。
@@ -215,11 +223,13 @@ def stack_adapters(adapters, max_loras, max_rank, in_dim, out_dim, dtype=torch.f
     return A_stk, B_stk
 ```
 
-**说明**：
+把第二章的两个 adapter 放进去（`max_loras = 2`、`max_rank = 2`）：
 
-- [A 的一片](#stk-a)是 `[max_rank, in]`，rank 为 r 的 adapter 只填前 r 行；[B 的一片](#stk-b)是 `[out, max_rank]`，只填前 r 列，并且已经乘过 s；
-- 存转置是为了让 kernel 沿 `in`（shrink）或 `max_rank`（expand）这一维连续读：shrink 算 $$xA$$ 时对 `in` 求和，A 的转置每一行就是一段连续的 `in` 维；
-- 手算例子里 `max_rank = 2`，槽位 1 存的是第二章第 4 节的 $$A_1'$$ 与 $$s_1 B_1'$$（转置后），脚本的输出是 `[[1, 0, 1, 1], [0, 0, 0, 0]]` 和 `[[0, 0], [2, 0], [0, 0], [2, 0]]`。
+![两个 adapter 在 A_stk、B_stk 里逐格怎样放](/img/in-post/lora-operators-slots-in-memory.svg)
+
+- [A 的一片](#stk-a)填前 r 行，[B 的一片](#stk-b)填前 r 列并且已经乘过 s。adapter 1 的 B 原来是 `[0, 1, 0, 1]`，乘 2 后成了 `[0, 2, 0, 2]`；
+- **按编号取权重就是一次乘加**：每片 8 个数，槽位 1 从第 8 个数开始；
+- **为什么存转置**：shrink 沿输入维求和，$$A^\top$$ 的一行正好是连续的输入维，顺着读就行；expand 沿 rank 求和，$$(sB)^\top$$ 的一行也是连续的 rank 维。
 
 每个 token 有一个槽位号，-1 表示不挂。下面四个版本的输入都是：激活 `x: [T, in]`、基座输出 `base_out: [T, out]`、两个堆好的张量，以及每个 token 或每个请求的槽位号。为了数矩阵乘的次数，四个版本里的 `mm` 和 `bmm` 是带计数的 `a @ b` 和 `torch.bmm`：
 
@@ -260,7 +270,10 @@ def lora_naive(x, base_out, A_stk, B_stk, seq_lens, req_lora):
     return y
 ```
 
-每个挂了 adapter 的请求做一次 [shrink](#naive-shrink)（`[n, in] → [n, r]`）和一次 [expand](#naive-expand)（`[n, r] → [n, out]`，加回）。矩阵乘次数是挂了 adapter 的请求数的两倍。prefill 时一个请求有很多 token，`n` 大，每次矩阵乘还算饱满；decode 时每个请求 `n = 1`，每次只乘一行。
+![按请求循环：4 个挂了 adapter 的请求，8 次矩阵乘](/img/in-post/lora-operators-by-request.svg)
+
+- 循环走 5 次，R1 不挂、跳过；其余每个请求一次 [shrink](#naive-shrink)、一次 [expand](#naive-expand)，算完加回自己那几行；
+- R0 有 3 行，一次乘 3 行还算划算；decode 的请求每次只乘 1 行。一批 64 个 decode 请求就是 128 次小矩阵乘。
 
 把「按请求」换成「按连续段」就是 SGMV 的语义（第四章第 2 节）：相邻两个请求挂同一个 adapter 时合成一段，循环体不变。
 
@@ -279,10 +292,10 @@ def lora_sgmv(x, base_out, A_stk, B_stk, token_lora):
     return y
 ```
 
-**说明**：
+![按连续段：3 段，6 次矩阵乘](/img/in-post/lora-operators-by-segment.svg)
 
-- 输入换成了每个 token 的槽位号 `token_lora`，不再需要请求边界：[`torch.unique_consecutive`](#sgmv-seg) 把相邻且相同的槽位号合成一段，返回每段的槽位号和长度。`[0, 0, 0, -1, 0, 2]` 得到 `[0, -1, 0, 2]` 和 `[3, 1, 1, 1]`：第 3 行不挂，把前后两段槽位 0 隔开了；
-- 每段仍是连续的行（`slice`），所以 `x[rows]` 不用按行号去取；段数介于不同 adapter 数和挂了 adapter 的请求数之间。
+- 输入换成每行的槽位号，不再需要请求边界：[`torch.unique_consecutive`](#sgmv-seg) 把 `[0, 0, 0, -1, 1, 0, 0]` 压成槽位号 `[0, -1, 1, 0]` 和段长 `[3, 1, 1, 2]`；
+- t5、t6 合成一段，比按请求少 2 次。能省多少全看同一个 adapter 的行是不是恰好挨着。
 
 ### 3. 按 adapter 分组再批量乘
 
@@ -305,12 +318,12 @@ def lora_grouped(x, base_out, A_stk, B_stk, token_lora):
     return y
 ```
 
-**说明**：
+![按 adapter 分组：先排行号，再按行号取行，4 次矩阵乘](/img/in-post/lora-operators-by-adapter.svg)
 
-- [稳定排序](#grp-sort)得到的不是排好的值，而是**行号**：`order` 把同一个槽位的行号排在一起，同一槽位内保持在批里的先后；
-- [`torch.unique`](#grp-unique) 给出有哪些槽位、每个槽位几行，累加得到每组在 `order` 里从哪开始；
-- 每组用[行号](#grp-rows)从 `x` 里取出自己的行，做两次矩阵乘，再按同样的行号[加回](#grp-add) `y`。**`x` 和 `y` 本身没有被重排**，排的只是一张行号表；
-- 矩阵乘次数是这批里不同 adapter 个数的两倍，和请求数无关。vLLM 在 CUDA 上的 [Triton](# "tip: 一种 GPU kernel 的 Python DSL：按块写计算，由编译器生成 GPU 代码。") kernel 就是这个语义，只是把「每组一次矩阵乘」放进了同一次 kernel 启动（第四章第 4 节）。
+- **排的是行号，不是数据**：[稳定排序](#grp-sort)给出 `order = [3, 0, 1, 2, 5, 6, 4]`，不挂的 t3 在最前，槽位 0 的五行挨在一起，槽位 1 的 t4 在最后。`x` 和 `y` 都没有动；
+- [`torch.unique`](#grp-unique) 数出每组几行：`counts = [1, 5, 1]`，累加得到每组从 `order` 的哪里开始：`starts = [0, 1, 6]`；
+- 每组照着[行号](#grp-rows)从 `x` 里取行，乘完再照着同样的行号[加回](#grp-add) `y`；
+- 矩阵乘次数是 adapter 个数的 2 倍，和请求数无关。vLLM 在 GPU 上的 [Triton](# "tip: 一种 GPU kernel 的 Python DSL：按块写计算，由编译器生成 GPU 代码。") kernel 就是这个语义，只是把所有组放进了同一次启动（第 7 节）。
 
 ### 4. gather 成批量矩阵乘
 
@@ -331,13 +344,12 @@ def lora_gather(x, base_out, A_stk, B_stk, token_lora, buf_dtype=None):
     return base_out + d.to(base_out.dtype)
 ```
 
-**说明**：
+![每行各取：7 行各拿一份 A、B，2 次批量矩阵乘](/img/in-post/lora-operators-gather.svg)
 
-- 不挂 adapter 的行编号是 -1，不能直接当下标，先[截成 0](#g-clamp) 去取，最后[清零](#g-mask)；
-- [按编号取片](#g-gather)：`A_stk[safe]` 为每一行复制出它自己的 `[r, in]`，`T` 行就是 `T` 份；
-- 之后是两次批量矩阵乘：[shrink](#g-shrink) 是 `T` 个 `[r, in] × [in, 1]`，[expand](#g-expand) 是 `T` 个 `[out, r] × [r, 1]`。不论有几个 adapter、几个请求，都是两次调用；
-- `buf_dtype` 让 shrink 的结果用比输入高的精度存（第 6 节用 float32），对应 vLLM 把中间结果放在 float32 缓冲区里（第四章第 5 节）；
-- 这是 BGMV 的语义（第四章第 2 节）。PyTorch 版真的把权重复制了 `T` 份；真实的 BGMV kernel 不复制，每行按编号直接去槽位里读。
+- **怎样取**：[`A_stk[safe]`](#g-gather) 给每行复制出自己的 `[r, in]`，7 行就是 7 份；之后 [shrink](#g-shrink)、[expand](#g-expand) 各是一次批量矩阵乘，不论有几个 adapter；
+- **不挂的行**：−1 不能当下标，先[截成 0](#g-clamp) 照取照算，最后[清零](#g-mask)；
+- **代价是重复读**：槽位 0 的权重被取了 6 次（含 t3），分组的做法只读 1 次。同一个 adapter 的行越多越亏。这里真的复制了权重；真实的 BGMV kernel 不复制，但每行仍要各读一遍；
+- `buf_dtype` 让 shrink 的结果用更高的精度存（第 6 节用 float32），对应 vLLM 的 float32 缓冲区（第四章第 5 节）。
 
 ### 5. 四个版本对数
 
@@ -373,19 +385,21 @@ def run_all(x, W, A_stk, B_stk, seq_lens, req_lora):
     return token_lora, base_out, out
 
 
-# 手算例子（第二章第 2 节）：max_loras = 2、max_rank = 2，三个请求各一个 token
+# 手算例子（第二章第 3 节）：max_loras = 2、max_rank = 2，5 个请求 7 个 token
 W = torch.tensor([[1.0, 0, 0, 1], [0, 1, 0, 0], [0, 0, 1, 0], [1, 0, 0, 1]])
 A0 = torch.tensor([[1.0, 0], [0, 1], [1, 0], [0, 1]])
 B0 = torch.tensor([[1.0, 0, 1, 0], [0, 1, 0, -1]])
 A1 = torch.tensor([[1.0], [0], [1], [1]])
 B1 = torch.tensor([[0.0, 1, 0, 1]])
-x = torch.tensor([[1.0, 2, 0, 1], [0, 1, 1, 2], [2, 0, 1, 1]])
+x = torch.tensor([[1.0, 2, 0, 1], [0, 2, 1, 0], [1, 0, 1, 1], [2, 0, 1, 1],
+                  [0, 1, 1, 2], [1, 1, 0, 0], [2, 0, 1, 0]])
 adapters = [(A0, B0, 0.5), (A1, B1, 2.0)]
 
 A_stk, B_stk = stack_adapters(adapters, 2, 2, 4, 4)
-token_lora, base_out, out = run_all(x, W, A_stk, B_stk, [1, 1, 1], [0, 1, -1])
+token_lora, base_out, out = run_all(x, W, A_stk, B_stk, [3, 1, 1, 1, 1], [0, -1, 1, 0, 0])
 ref = reference(x, W, adapters, token_lora)
-print("参考 y    :", ref.tolist())
+for t, row in enumerate(ref.tolist()):
+    print(f"  t{t} {row}")
 print("基座矩阵乘 1 次；各版本 LoRA 部分：")
 for name, (y, n_mm, n_bmm) in out.items():
     same = torch.equal(y.double(), ref)
@@ -393,15 +407,24 @@ for name, (y, n_mm, n_bmm) in out.items():
 ```
 
 ```text title="lora_min.py 的输出（PyTorch 2.2.2 CPU 上的输出；节选：手算例子一段）"
-参考 y    : [[2.5, 3.5, 0.5, 0.5], [2.0, 7.0, 1.0, 8.0], [3.0, 0.0, 1.0, 3.0]]
+参考 y：
+  t0 [2.5, 3.5, 0.5, 0.5]
+  t1 [0.5, 3.0, 1.5, -1.0]
+  t2 [3.0, 0.5, 2.0, 1.5]
+  t3 [3.0, 0.0, 1.0, 3.0]
+  t4 [2.0, 7.0, 1.0, 8.0]
+  t5 [1.5, 1.5, 0.5, 0.5]
+  t6 [3.5, 0.0, 2.5, 2.0]
 基座矩阵乘 1 次；各版本 LoRA 部分：
-  按请求循环        mm 4 次  bmm 0 次  与参考逐位相等: True
-  SGMV 按段      mm 4 次  bmm 0 次  与参考逐位相等: True
+  按请求循环        mm 8 次  bmm 0 次  与参考逐位相等: True
+  SGMV 按段      mm 6 次  bmm 0 次  与参考逐位相等: True
   按 adapter 分组 mm 4 次  bmm 0 次  与参考逐位相等: True
   gather       mm 0 次  bmm 2 次  与参考逐位相等: True
 ```
 
-参考 y 就是第二章第 2 节表里的最后一列。这个例子每个 adapter 只有一个请求，三种循环写法都是 4 次矩阵乘，看不出差别。换一个大一点的批：输入 64 维、输出 96 维，4 个 adapter 的 rank 分别是 8、4、8、2（`max_rank = 8`），8 个请求本步的 token 数是 `[5, 1, 1, 3, 1, 1, 2, 1]`（第 0、3 个在 prefill，其余在 decode），挂的槽位是 `[0, 2, -1, 0, 0, 1, 3, 2]`：
+参考 y 就是第二章第 3 节那张图的最右一列。次数依次是 8、6、4，gather 是 2 次批量矩阵乘，和四张图数出来的一样，结果都逐位相等。
+
+手算例子的数都是整数和半数，没有舍入。换一批随机数看误差：输入 64 维、输出 96 维，4 个 adapter 的 rank 分别是 8、4、8、2（`max_rank = 8`），8 个请求本步的 token 数是 `[5, 1, 1, 3, 1, 1, 2, 1]`（第 0、3 个在 prefill，其余在 decode），挂的槽位是 `[0, 2, -1, 0, 0, 1, 3, 2]`：
 
 ```python title="LoRA 最小实现：大一点的批（节选 lora_min.py 的 bigger_batch）"
 torch.manual_seed(0)
@@ -442,13 +465,13 @@ gather 版为每行复制出的 A、B 元素数 19200，这批实际用到的 ad
 
 **说明**：
 
-- **矩阵乘次数**：按请求循环 14 次（7 个挂了 adapter 的请求 × 2）；SGMV 按段 12 次（第 3、4 个请求都挂槽位 0、在批里相邻，合成一段，6 段 × 2）；按 adapter 分组 8 次（4 个 adapter × 2）；gather 2 次批量矩阵乘。基座都是另外的 1 次；
-- **结果**：四个版本和 float64 参考的最大误差相同，都是 float32 自身的舍入；彼此之间不逐位相等，差在 $$10^{-7}$$ 量级。原因是同一行的点积在不同版本里落进形状不同的矩阵乘，求和的分块和先后不同。所以 LoRA kernel 的测试只能在容忍度内比对（第七章）；
+- **矩阵乘次数**规律不变：7 个请求 × 2、6 段 × 2、4 个 adapter × 2、恒为 2；
+- **结果**：四个版本和 float64 参考的最大误差相同，都是 float32 自身的舍入；彼此之间不逐位相等，差在 $$10^{-7}$$ 量级。原因是同一行的点积在不同版本里落进形状不同的矩阵乘，求和的分块和先后不同。所以 LoRA kernel 的测试只能在容忍度内比对（第八章）；
 - **gather 的代价**：PyTorch 版为 15 行各复制一份 `[8, 64]` 的 A 和 `[96, 8]` 的 B，共 19,200 个元素；这批真正用到的 4 个 adapter 只有 5,120 个。真实的 BGMV kernel 不复制，但「每行各读一遍自己的权重」这件事还在：同一个 adapter 的行越多，重复读得越多。
 
 ### 6. bf16 下的对数
 
-vLLM 的输入和 adapter 权重通常是 bf16，shrink 的结果放在 float32 缓冲区里。用 bf16 重跑 gather 版（中间结果 float32），和全程 bf16 的按请求循环比，这正是 vLLM 层测试的比法（第七章第 2 节）：
+vLLM 的输入和 adapter 权重通常是 bf16，shrink 的结果放在 float32 缓冲区里。用 bf16 重跑 gather 版（中间结果 float32），和全程 bf16 的按请求循环比，这正是 vLLM 层测试的比法（第八章第 2 节）：
 
 ```python title="LoRA 最小实现：bf16 下 gather 版对按请求循环"
 xb, Wb = x.bfloat16(), W.bfloat16()
@@ -477,22 +500,15 @@ for rtol, atol in [(3e-2, 2e-2), (1e-3, 1e-3)]:
 2. **`x` 不搬动**：同一组的行散在 `x` 各处，kernel 按行号去取；
 3. **权重不复制**：每组直接去自己槽位的那一片读 A、B。
 
-难点只有一个：每组的行数每步都变，而 kernel 启动前 grid 的大小就要定下来。做法是第 3 节 `lora_grouped` 那张排序索引表原样交给 kernel：
+难点只有一个：每组的行数每步都变，而 kernel 启动前 grid 的大小就要定下来。做法是把第 3 节那张行号表原样交给 kernel，grid 开满，没活的 program 自己返回。逐步看 7 行的例子：
 
-| 张量 | 含义 | 6 个 token、槽位号 `[0, 0, 0, -1, 1, 0]` 时的值 |
-|---|---|---|
-| `order` | 按槽位稳定排序后的行号 | `[3, 0, 1, 2, 5, 4]` |
-| `ids` | 每组的槽位号，-1（不挂）也算一组 | `[-1, 0, 1]` |
-| `counts` | 每组几行 | `[1, 4, 1]` |
-| `starts` | 每组在 `order` 里从第几个开始 | `[0, 1, 5]` |
+{% include anim.html name="lora-operators-triton-steps" title="Triton 版怎样一次启动算完所有组：排行号、分块、按行号取行、写回" %}
 
-表：Triton kernel 吃的排序索引表
+grid 有三维，每个 program（Triton 里的一个线程块）只算一组里的一块行：
 
-grid 按「M 块 × 第二维 × 组」开三维，每个 program（Triton 里的一个线程块）只算一组里的一块行：
-
-- **第三维是组号 `g`**：program 先读 `ids[g]` 得到槽位号，是 -1 就直接返回；
-- **第一维是组内第几个 M 块**：一组最多可能有 `T` 行，所以按 `cdiv(T, BLOCK_M)` 开满；组里行数不够的 program 一读 `counts[g]` 就返回。这样 grid 的大小不依赖每组的行数，启动前不用把 `counts` 读回主机；
-- **第二维**：expand 是输出列的第几块（`out` 有几千列，要分块）；shrink 的输出只有 `r` 列，一块就装下，第二维拿来做 split-K：沿求和维 `in` 把矩阵乘切成几份，各由一个 program 算部分和，再加起来（下面说明为什么要）。
+- **第三维是组号 `g`**：先读 `ids[g]` 得到槽位号，是 −1 就返回；
+- **第一维是组内第几个 M 块**：一组最多可能有 `T` 行，所以按 `cdiv(T, BLOCK_M)` 开满，行数不够的一读 `counts[g]` 就返回。这样启动前不用把 `counts` 读回主机；
+- **第二维**：expand 是输出列的第几块（`out` 有几千列，要分块）；shrink 的输出只有 `r` 列，不用分，第二维拿来做 split-K：沿输入维把矩阵乘切成几份，各由一个 program 算，再加起来（代码后面讲为什么要）。
 
 ```python title="triton_lora_shrink_expand.py：两个 kernel 与启动代码"
 import torch
@@ -604,8 +620,8 @@ def lora_triton(x, base_out, A_stk, B_stk, token_lora,
 
 **说明**（每一步对应 `lora_grouped` 的哪一行）：
 
-- **找组**：[读组号对应的槽位号](#t-slot)，-1 就返回，对应 `lora_grouped` 里的 `if slot < 0: continue`；[组的行数不够到本块](#t-early)也返回。上面 6 个 token 的例子里 `T = 6`、`BLOCK_M = 16`，shrink 的 grid 是 `(1, 2, 3)`，6 个 program 里第 0 组（-1）的两个直接返回，另外 4 个干活；
-- **取行号**：[从 `order` 里取出本块的原始行号](#t-rows) `rows`，对应 `rows = order[st : st + n]`。例子里槽位 0 那组取到 `[0, 1, 2, 5]`，后 12 个位置被 [`m_mask`](#t-mmask) 屏蔽，读出的是 `other=0`；
+- **找组**：[读组号对应的槽位号](#t-slot)，-1 就返回，对应 `lora_grouped` 里的 `if slot < 0: continue`；[组的行数不够到本块](#t-early)也返回。代码默认 `BLOCK_M = 16`，7 行的例子里一块就装下一组，shrink 的 grid 是 `(1, 2, 3)`，6 个 program 里第 0 组（-1）的两个直接返回，另外 4 个干活；
+- **取行号**：[从 `order` 里取出本块的原始行号](#t-rows) `rows`，对应 `rows = order[st : st + n]`。例子里槽位 0 那组取到 `[0, 1, 2, 5, 6]`，后 11 个位置被 [`m_mask`](#t-mmask) 屏蔽，读出的是 `other=0`；
 - **指针**：`x` 第 `rows[i]` 行第 `k` 列的地址是 `x_ptr + rows[i] * stride_xm + k`，[按行号取一块 `x`](#t-x)，`x` 本身没有被重排；[A 的一块](#t-a)从 `a_ptr + slot * stride_a0` 开始，也就是 `A_stk[slot]` 那一片 `[R, IN]`，按 `[BLOCK_K, BLOCK_R]` 的形状读进来，正好是 `A_stk[slot].T` 的一块，权重没有复制；
 - **掩码**：四种。`m_mask` 管组的最后一块不满，`k_mask` 管 `IN` 不是 `BLOCK_K` 的整数倍，`r_mask` 管 `BLOCK_R` 比真实的 `max_rank` 宽，expand 的 `n_mask` 管 `OUT` 不是 `BLOCK_N` 的整数倍。读的时候被屏蔽的位置填 0，乘进 `tl.dot` 贡献为 0；写的时候被屏蔽的位置不写；
 - **shrink 的循环**：[每份 split-K](#t-kloop) 隔 `SPLIT_K` 块取一块 `IN`，`pid_k = 0` 算第 0、2、4……块，`pid_k = 1` 算第 1、3、5……块，各自在 [float32 的 `acc`](#t-acc) 里累加，最后[用原子加](#t-atomic)把部分和加进 `h`。所有份加完，`h` 的第 `rows[i]` 行就是 `x[rows[i]] @ A_stk[slot].T`，对应 `h = mm(x[rows], A_stk[slot].T)`；
@@ -614,7 +630,11 @@ def lora_triton(x, base_out, A_stk, B_stk, token_lora,
 - **`BLOCK_R` 至少 16**：[`max_rank`](#t-br) 是 2、4、8 时也补到 16。`tl.dot` 的求和维在 NVIDIA 上有下限：16 bit 输入至少 16，float32 至少 8（`third_party/nvidia/backend/compiler.py` 的 `min_dot_size`）；expand 的求和维就是 rank。多出来的列由 `r_mask` 读成 0；
 - **启动代码**：[排序索引表](#t-table)和第 3 节一模一样；[`h` 先清零](#t-h)，因为 shrink 是往里原子加的。
 
-**为什么 shrink 要 split-K**：shrink 的输出是 `[T, r]`，`r` 只有 8 到 64，N 方向一块就装下；decode 时 `T` 是这批的请求数，几十。不切 K 的话，shrink 的 program 数是 `cdiv(T, BLOCK_M)` × 组数：`T = 32`、4 个 adapter 各 8 行、`BLOCK_M = 16` 时 grid 是 2 × 4 = 8 个 program，真正干活的只有 4 个，每个还要沿 `IN = 4096` 顺序走 256 块（`BLOCK_K = 16`），GPU 上大部分 [SM](# "tip: Streaming Multiprocessor，GPU 上执行线程块的单元，一张卡有几十到上百个。") 闲着。沿 `IN` 切成 `SPLIT_K` 份，program 数乘 `SPLIT_K`，每个只走 `1/SPLIT_K` 的长度。代价有两个：
+**为什么 shrink 要 split-K**：先看它做什么。t0 的 $$xA_0$$ 切成两份，各算一半输入：
+
+![split-K：一行 xA 拆给两个 program 算，部分和加到一起](/img/in-post/lora-operators-split-k.svg)
+
+这样做是为了喂饱 GPU。shrink 的输出是 `[T, r]`，`r` 只有 8 到 64，N 方向一块就装下；decode 时 `T` 是这批的请求数，几十。不切 K 的话，shrink 的 program 数是 `cdiv(T, BLOCK_M)` × 组数：`T = 32`、4 个 adapter 各 8 行、`BLOCK_M = 16` 时 grid 是 2 × 4 = 8 个 program，真正干活的只有 4 个，每个还要沿 `IN = 4096` 顺序走 256 块（`BLOCK_K = 16`），GPU 上大部分 [SM](# "tip: Streaming Multiprocessor，GPU 上执行线程块的单元，一张卡有几十到上百个。") 闲着。沿 `IN` 切成 `SPLIT_K` 份，program 数乘 `SPLIT_K`，每个只走 `1/SPLIT_K` 的长度。代价有两个：
 
 1. 各份的部分和要加起来，这里用原子加进一块先清零的 float32 缓冲区；原子加的先后不固定，同样的输入两次结果可能差最后一位（第四章第 5 节）；
 2. expand 要用完整的 `h`，而一个 kernel 里等不到「所有 program 都加完」，所以 shrink 和 expand 是两次启动，kernel 的边界就是全局同步。
@@ -693,7 +713,7 @@ device = cpu
 4. 这些版本都是 CPU 上的语义参考；
 5. Triton 版把「按 adapter 分组」放进一次 kernel 启动：grid 按（M 块，N 块或 split-K 份，组）开，每个 program 查组的槽位号、从排好的行号表取本块的原始行号，按行号读 `x`、从槽位读权重；shrink 沿 `in` 做 split-K、原子加进 float32 的 `h`，expand 读完整的 `h` 加回 `y`，两步之间是一次 kernel 边界。
 
-## 四、现有实现的做法
+## 四、vLLM 的实现
 
 ### 1. 目录与分工
 
@@ -790,17 +810,35 @@ self.lora_b_stacked = tuple(
 
 **说明**：
 
-- **第 0 维是槽位**，共 `max_loras` 个；第 1 维固定是 1；A 的一片是 `[max_lora_rank, in]`（A 的转置），B 的一片是 `[out, max_lora_rank]`（$$s \cdot B$$ 的转置）。图里是 Llama 3 8B 的 `o_proj`、`max_loras = 3`、`max_lora_rank = 16`；
+- **第 0 维是槽位**，共 `max_loras` 个；第 1 维固定是 1；后两维和第三章的 `A_stk`、`B_stk` 一样。图里是 Llama 3 8B 的 `o_proj`、`max_loras = 3`、`max_lora_rank = 16`；
 - **`n_slices` 是一个基座层里拼了几个投影**。`o_proj` 是 1；`qkv_proj` 是 q、k、v 三个投影拼成的一个矩阵乘，`MergedQKVParallelLinearWithLoRA` 的 `n_slices` 是 3，每片一对 A、B，B 的输出维各是 4096、1024、1024；`gate_up_proj` 的 `n_slices` 是 2。每个投影各有自己的 adapter 权重（adapter 文件里是 `q_proj`、`k_proj`、`v_proj` 三组），所以要分片存；
 - **写入一个槽位**是 `set_lora(index, lora_a, lora_b)`：先把这一格清零，再把 adapter 的 A 拷进 `[index, 0, :r, :in]`、B 拷进 `[index, 0, :out, :r]`（`base_linear.py` 的 `set_lora`），rank 小于 `max_lora_rank` 的部分保持 0。张量并行时先用 `slice_lora_a` / `slice_lora_b` 切出本卡的那份；
-- **每个 token 的槽位号**（`token_lora_mapping`）决定取哪一片，-1 不取。图里 t0、t1、t2、t5 取槽位 0，t4 取槽位 1，t3 不取；
-- 这块显存在启动时就分配好，大小只由 `max_loras`、`max_lora_rank` 和模型形状决定，和实际加载了几个 adapter 无关（第五章第 3 节算一笔账）。
+- **每个 token 的槽位号**（`token_lora_mapping`）决定取哪一片，-1 不取；
+- 这块显存在启动时就分配好，大小只由 `max_loras`、`max_lora_rank` 和模型形状决定，和实际加载了几个 adapter 无关（第六章第 3 节算一笔账）。
 
 ### 4. vLLM 的 Triton kernel：排序后按组取行
 
 CUDA 和 ROCm 平台用 `PunicaWrapperGPU`，它把一个 LoRA 线性层拆成两个 Triton kernel：`lora_shrink` 和 `lora_expand`。两者都不按请求或按段循环，而是用第三章「按 adapter 分组」的思路，把分组做进 kernel 的启动网格（grid）。
 
-分组靠一张每步建一次的编号表，`LoRAKernelMeta.prepare_tensors` 从每行的槽位号算出五个张量：
+行号表和第三章第 3、7 节是同一张，只是名字和长度不同：
+
+| 第三章 | vLLM | 差别 |
+|---|---|---|
+| `order` | `token_indices_sorted_by_lora_ids` | 相同 |
+| `ids` | `active_lora_ids` | 长度固定为 `max_loras + 1`，多的填 −1 |
+| `counts` | `num_tokens_per_lora` | 长度固定为 `max_loras + 1`，多的填 0 |
+| `starts` | `lora_token_start_loc` | 长度固定为 `max_loras + 2` |
+
+表：第三章的行号表与 vLLM 的编号表
+
+还是那 7 行，`max_loras = 3`：
+
+![vLLM 的编号表怎样变成每个 program 要算的行](/img/in-post/lora-operators-grouped-grid.svg)
+
+- 第 3 组这一步没人用，也照样启动，读到 −1 返回。**长度固定**换来的是 grid 大小不随这一步有几组而变，能进 CUDA Graph（第七章第 5 节）；
+- 行数不满一块时，vLLM 不用掩码挡读，而是从头重复取行号，写回时只写有效的行。图里的灰色数字就是重复取的。
+
+编号表由 `LoRAKernelMeta.prepare_tensors` 每步建一次：
 
 ```python title="vllm/lora/ops/triton_ops/lora_kernel_metadata.py：LoRAKernelMeta.prepare_tensors（v0.35.0，节选）"
 def prepare_tensors(self, token_lora_mapping: torch.Tensor) -> None:
@@ -846,47 +884,12 @@ def prepare_tensors(self, token_lora_mapping: torch.Tensor) -> None:
     )
 ```
 
-用 PyTorch 把这段逻辑抄一遍（去掉预分配和 CUDA Graph 的档位），拿第 3 节图里的 6 个 token、`max_loras = 3` 跑：
-
-```python title="LoRA 最小实现：prepare_tensors 的五个张量"
-def kernel_meta(token_lora, max_loras):
-    _, order = torch.sort(token_lora, stable=True)
-    ids, counts = torch.unique(token_lora, sorted=True, return_counts=True)
-    active = torch.full((max_loras + 1,), -1, dtype=torch.long)
-    active[: ids.numel()] = ids
-    num_tok = torch.zeros(max_loras + 1, dtype=torch.long)
-    num_tok[: counts.numel()] = counts
-    start = torch.zeros(max_loras + 2, dtype=torch.long)
-    start[1 : 1 + counts.numel()] = torch.cumsum(counts, 0)
-    return order, active, num_tok, start
-
-
-token_lora = torch.tensor([0, 0, 0, -1, 1, 0])  # t0..t5：R0 三个 token、R1、R2、R3
-order, active, num_tok, start = kernel_meta(token_lora, max_loras=3)
-print("token_lora_mapping              :", token_lora.tolist())
-print("token_indices_sorted_by_lora_ids:", order.tolist())
-print("active_lora_ids                 :", active.tolist())
-print("num_tokens_per_lora             :", num_tok.tolist())
-print("lora_token_start_loc            :", start.tolist())
-```
-
-
-```text title="lora_min.py 的输出（PyTorch 2.2.2 CPU 上的输出；节选：kernel 元数据一段）"
-=== vLLM 的 kernel 元数据：6 个 token，max_loras = 3 ===
-token_lora_mapping              : [0, 0, 0, -1, 1, 0]
-token_indices_sorted_by_lora_ids: [3, 0, 1, 2, 5, 4]
-active_lora_ids                 : [-1, 0, 1, -1]
-num_tokens_per_lora             : [1, 4, 1, 0]
-lora_token_start_loc            : [0, 1, 5, 6, 0]
-```
-
 **说明**：
 
 - [整批都不挂](#meta-nolora)时只记一个标志，kernel 一启动就返回；
-- [稳定排序](#meta-sort)得到按槽位排好的行号：-1 的 t3 在最前，然后是槽位 0 的 t0、t1、t2、t5，最后是槽位 1 的 t4；
-- [`torch.unique`](#meta-unique) 给出这批出现了哪些槽位（`active_lora_ids`，-1 也算一个，尾部空位填 -1）和各有几行，前缀和给出每组在行号表里的起点。`active_lora_ids` 长 `max_loras + 1`，因为最多 `max_loras` 个 adapter 外加「不挂」这一组；
-- 这五个张量都是在 `LoRAKernelMeta.make` 里按最大尺寸预先分配的，每步只往里拷数，地址不变（第六章第 5 节说明为什么要这样）；
-- [向上取整](#meta-round)只在开了 `specialize_active_lora` 时生效，把活跃的组数取到 [CUDA Graph](# "tip: 把一次前向里的 kernel 启动连同参数录成一张图，之后整张回放，省掉逐个启动的开销；录下的指针和 grid 大小回放时不变。本文第六章第 5 节详述。") 捕获过的档位上。
+- [稳定排序](#meta-sort)、[`torch.unique`](#meta-unique) 和前缀和，对应第三章 `lora_grouped` 的前三行；
+- 这五个张量都是在 `LoRAKernelMeta.make` 里按最大尺寸预先分配的，每步只往里拷数，地址不变（第七章第 5 节说明为什么要这样）；
+- [向上取整](#meta-round)只在开了 `specialize_active_lora` 时生效，把活跃的组数取到 [CUDA Graph](# "tip: 把一次前向里的 kernel 启动连同参数录成一张图，之后整张回放，省掉逐个启动的开销；录下的指针和 grid 大小回放时不变。本文第七章第 5 节详述。") 捕获过的档位上。
 
 kernel 的 grid 有三维，第三维就是「第几组」：
 
@@ -919,13 +922,11 @@ offset_m = tl.arange(0, BLOCK_M) % cta_m_len
 ram = tl.load(cta_lora_seq_indices + offset_m)
 ```
 
-![排好的行号表怎样变成 grid 里每个 program 要算的行](/img/in-post/lora-operators-grouped-grid.svg)
-
 **说明**：
 
 - **第一维**是普通分块矩阵乘的 tile 编号（M 方向按整批 token 数开，乘上 N 方向的块数和 split-K 份数）；**第二维**是第几片（`qkv_proj` 是 3）；**第三维**是第几组，组号 `lora_idx` 查 `active_lora_ids` 得到槽位号 `lora_id`；
-- 每个 program（Triton 里的一个线程块，源码注释里叫 [CTA](# "tip: Cooperative Thread Array，CUDA 里线程块（thread block）的正式名称。")）先判断两件事：这一组是不是「不挂」（-1），这一组的行数够不够到自己的 M 块；不是自己的活就直接返回。图里第 0、3 列读到 -1，第二行的 M 块 1 起始偏移是 4，而组 1 只有 4 行、组 2 只有 1 行，都直接返回；
-- [取行号](#tri-ram)：从排好的行号表里取出本块要算的那几行的原始行号 `ram`，之后从 `x` 里按 `ram` 读行、往输出里按 `ram` 写行，`x` 不搬动。图里组 1 的 M 块 0 从 `lora_token_start_loc[1] = 1` 开始取 4 个，得到 `[0, 1, 2, 5]`；组 2 只有 1 行，`offset_m = arange(4) % 1` 全是 0，`ram` 是 `[4, 4, 4, 4]`，写回时掩码 `offset_cm < cta_m_len` 只放行第一个（`lora_shrink_op.py` 第 73、77 行）。读权重时，`kernel_utils.py` 的 `do_shrink_kernel` 用 `lora_ptr + lora_d0_stride * lora_index` 定位槽位那一片，这一行就是第 3 节图里的箭头；
+- 每个 program（源码注释里叫 [CTA](# "tip: Cooperative Thread Array，CUDA 里线程块（thread block）的正式名称。")）先判断两件事：这一组是不是「不挂」，行数够不够到自己的 M 块；不是自己的活就返回；
+- [取行号](#tri-ram)：`ram` 就是图里 grid 每格的那四个数，之后按它从 `x` 读行、往输出里写行。`offset_m = arange(BLOCK_M) % cta_m_len` 是从头重复的那一步，写回的掩码是 `offset_cm < cta_m_len`（`lora_shrink_op.py` 第 73、77 行）。权重用 `lora_ptr + lora_d0_stride * lora_index` 定位到槽位那一片；
 - **一次启动做完所有组**。代价写在源码的 TODO 里：M 方向按整批 token 数开块，「只有少数 token 需要 LoRA 时，会白白启动很多线程块」。默认第三维开 `max_loras + 1`（`specialize_active_lora` 关时 `meta_args` 返回的是这个默认值），没出现的组也要启动、再立刻返回。
 
 和第二节的两种语义对照：这个 kernel 按组处理，同组的行共享一片权重，接近 SGMV；但它不要求同组的行在批里连续，靠排序后的行号表间接取行，因此 prefill 和 decode 用同一个 kernel。`LoRAModelRunnerMixin._set_active_loras` 的注释写明「cuda 平台 prefill 和 decode 用同一组 kernel，这个标志一般被忽略」，并且总是把 `is_prefill` 设成 `True`。
@@ -965,7 +966,7 @@ self.add_expand(y, buffer, lora_b_stacked, output_slices, add_inputs=add_inputs,
 **说明**：
 
 - **为什么分两次**：expand 要用完整的 $$xA$$，而 shrink 为了填满 GPU 沿 `in` 切成多份（split-K），每份只有部分和，要等所有份加完才是 $$xA$$。一次 kernel 里做不到「等所有线程块都加完再接着算」，所以在这里断开，用全局内存里的缓冲区交接；
-- **split-K**：shrink 的输出只有 `r` 列，M 又小（decode 时就是请求数），按输出分块只有几个块；沿求和维切成 64 份，块数就乘 64。这是小 M、大 K 矩阵乘的标准做法，原理见[《GEMM——从 naive 到分块》的「split-K、stream-K 与 GEMV」](/gemm-from-naive-to-tiled.html#十split-kstream-k-与-gemv)；
+- **split-K**：shrink 的输出只有 `r` 列，M 又小（decode 时就是请求数），按输出分块只有几个块；沿求和维切开，块数就成倍增加。表里的 64 是上限：源码取 `min(split_k, cdiv(in, block_k))`，M < 128 时 `block_k` 是 256，所以 4096 维的输入实际切 16 份，`down_proj` 的 14336 维切 56 份。这是小 M、大 K 矩阵乘的标准做法，原理见[《GEMM——从 naive 到分块》的「split-K、stream-K 与 GEMV」](/gemm-from-naive-to-tiled.html#十split-kstream-k-与-gemv)；
 - **原子加的顺序不固定**，同样的输入两次结果可能差最后一位。`LoRAConfig.split_k_reduction` 默认 `"atomic"`；设成 `"kernel"`（或开 `VLLM_BATCH_INVARIANT=1`）时，各份先写进 `[片数, 8, M, r]` 的 float32 临时张量（`FIXED_SHRINK_SPLIT_K = 8`），再由 `_lora_shrink_reduce_kernel` 按固定顺序相加，并且 `BLOCK_K` 固定为 256，让不同 M 下切法一致；
 - **多片一次做完**：`qkv_proj` 的三片共用一个 `x`，shrink 的 grid 第二维是片号，三片在一次启动里各算各的；expand 时各片的输出宽度不同（4096、1024、1024），kernel 读 `output_hs_ptr` 拿到本片的宽度，`slice_start_loc` 给出本片在 y 里的起始列；
 - **分块参数可以按 GPU 调**：设了 `VLLM_TUNED_CONFIG_FOLDER` 时读 `<GPU 名>_SHRINK.json`、`<GPU 名>_EXPAND_<TRUE|FALSE>.json`，按 `max_loras`、片数、M、K、N 逐层取最近的键；v0.35.0 仓库里没有随附这类文件，不设时打一条「Using default LoRA kernel configs」告警，用上表的默认值。
@@ -1039,11 +1040,15 @@ flowchart TB
 
 `ops/triton_ops/` 里还有 `lora_shrink_fp8`、`lora_expand_fp8`、`fused_moe_lora_fp8` 三个 FP8 版本，`__init__.py` 导出了它们。在 v0.35.0 的 `vllm/` 下，三个 `punica_wrapper` 都不调用它们，只有 `tests/lora/test_punica_ops_fp8.py` 在测。也就是说，adapter 权重在 v0.35.0 里总是按 `lora_dtype`（`auto` 时等于模型的 dtype，只能是 fp16 或 bf16）存、按 16 bit 算。
 
-### 9. S-LoRA：adapter 与 KV cache 共池分页
+## 五、其他实现：S-LoRA、SGLang、FlashInfer 与训练侧
+
+这一章看 vLLM 之外的做法，只用 vLLM 的读者可以先跳过。每节先说它和前面的做法差在哪，再看细节。
+
+### 1. S-LoRA：adapter 与 KV cache 共池分页
 
 vLLM 的槽位是「启动时按 `max_loras × max_lora_rank` 一次分配」（第 3 节）。这条路线有两笔浪费，本文前面都算过：
 
-- **补 0**：rank 8 的 adapter 放进 `max_lora_rank = 64` 的槽位，shrink、expand 都按 64 算，计算量是它本身的 8 倍（第二章第 4 节）；显存也一样，Llama 3 8B 上一个 rank 64 的槽位是 320 MiB，放 rank 8 的 adapter 只用到 40 MiB（按第五章第 3 节的账：rank 16 时每槽位 80 MiB，按 rank 线性缩放）；
+- **补 0**：rank 8 的 adapter 放进 `max_lora_rank = 64` 的槽位，shrink、expand 都按 64 算，计算量是它本身的 8 倍（第二章第 5 节）；显存也一样，Llama 3 8B 上一个 rank 64 的槽位是 320 MiB，放 rank 8 的 adapter 只用到 40 MiB（按第六章第 3 节的账：rank 16 时每槽位 80 MiB，按 rank 线性缩放）；
 - **静态划分**：槽位区在启动时从显存里切走，KV cache 只能用剩下的；这一步 adapter 用得少、KV cache 不够时，槽位区也让不出来。
 
 *S-LoRA: Serving Thousands of Concurrent LoRA Adapters*（[arXiv 2311.03285](https://arxiv.org/abs/2311.03285)，2023）走的是另一条路，要服务的是成千上万个 adapter、rank 各不相同的场景。做法有三部分：
@@ -1062,9 +1067,9 @@ vLLM 的槽位是「启动时按 `max_loras × max_lora_rank` 一次分配」（
 - 下半是统一分页：同样 56 页，a 占 4 页、b 占 16 页，散在 KV 页之间，KV cache 多出 16 页、还空 12 页；
 - 「按页取」落到 kernel 上，就是把第三章 Triton 版里 `a_ptr + slot * stride_a0 + r * stride_a1` 这一步换成「查这个 adapter 的页表，取第 `r` 页的地址」：多一层间接寻址，`R` 也从全批统一的 `max_rank` 变成每个 adapter 自己的 rank。
 
-两条路线怎么选放在第五章第 4 节。
+两条路线怎么选放在第六章第 4 节。
 
-### 10. SGLang 的分块 SGMV 与 FlashInfer 的 segment GEMM
+### 2. SGLang 的分块 SGMV 与 FlashInfer 的 segment GEMM
 
 **SGLang**（v0.5.19，2026-09-03）的 `--lora-backend` 有 `triton`、`csgmv`、`ascend`、`torch_native` 四个选项，默认 `csgmv`（`python/sglang/srt/server_args.py` 第 3007 到 3014 行）。登记表里还留着一个 `flashinfer` 的名字，取它直接报错「FlashInfer LoRA backend has been deprecated, please use `triton` instead.」（`srt/lora/backend/lora_registry.py` 第 47 到 51 行）。
 
@@ -1072,6 +1077,14 @@ vLLM 的槽位是「启动时按 `max_loras × max_lora_rank` 一次分配」（
 
 1. **排序**：把每个请求的 adapter 下标按 token 数展开成每个 token 的下标，`torch.argsort(stable=True)` 得到 `permutation`（第 459 到 498 行），和第三章 `lora_grouped` 的 `order` 是同一个东西；
 2. **切段**：排好后同一 adapter 的行连成一组，每组按 `chunk_size` 切成若干段，得到每段的 adapter 下标和 `seg_indptr`（第 500 到 563 行）。`chunk_size` 按本批 token 数取：不少于 256 取 128，不少于 64 取 32，否则 16，再不超过 `--max-lora-chunk-size`（第 191 到 202 行）。
+
+还是那 7 行，两家各开几个 program：
+
+![同一批 7 行：vLLM 按整批开满，SGLang 按段开](/img/in-post/lora-operators-sglang-segments.svg)
+
+- **程序数**：vLLM 不知道每组几行，只能按最坏情况开满；SGLang 先在主机上把段数算好，有几段开几个；
+- **rank**：t4 的 adapter 是 rank 1，SGLang 只算 1 列，补的 0 不算；
+- 代价是段数每步在变，grid 的大小也跟着变，而且每步要在主机上先把段切好。
 
 kernel 是 `sglang/kernels/ops/gemm/chunked_sgmv_shrink.py` 的 `_chunked_lora_shrink_kernel`，和第三章的 Triton 版对照：
 
@@ -1097,11 +1110,15 @@ kernel 是 `sglang/kernels/ops/gemm/chunked_sgmv_shrink.py` 的 `_chunked_lora_s
 - 它是严格的 SGMV：段必须是 `x` 里连续的行（`x` 的指针是 `x + seg_indptr[i] * k`），按 adapter 分组就要调用方先把 `x` 按 adapter 重排、算完再排回去，不能像第三章的 kernel 那样按行号间接取；
 - 按 tile 形状推算，shrink 的 N 是 rank（8 到 64），128 宽的 tile 大部分列是空的；expand 的 N 是输出维，tile 才填得满。
 
-### 11. 训练侧的 LoRA：单 adapter，重点在反向与张量并行
+### 3. 训练侧的 LoRA：单 adapter，重点在反向与张量并行
 
 训练时一个任务只训一个 adapter，整批每一行乘的是同一对 A、B：没有槽位、没有编号表，LoRA 支路就是两次普通矩阵乘。本章前面讲的「按请求路由」在这里都不需要，算子要处理的问题换成了反向、和张量并行的配合、融合。
 
-**反向要存什么**。前向 $$h = xA$$、$$y = xW + s \cdot hB$$，基座 $$W$$ 冻结。设 $$G = \partial L / \partial y$$：
+**反向要存什么**。基座冻结之后，反向本来用不到输入 `x`；挂上 LoRA，又得把它整个存下来：
+
+![挂上 LoRA 后，反向为什么又要存整个 x](/img/in-post/lora-operators-train-memory.svg)
+
+写成式子，前向 $$h = xA$$、$$y = xW + s \cdot hB$$，基座 $$W$$ 冻结。设 $$G = \partial L / \partial y$$：
 
 ```python title="LoRA 线性层的反向（基座冻结）"
 h = x @ A                      # 前向：[T, in] × [in, r]，存 h
@@ -1114,7 +1131,7 @@ dx = G @ W.T + dh @ A.T        # 传给前一层；W 冻结，没有 dW = x.T @ 
 
 **说明**：
 
-- 基座冻结，基座这一侧的反向只算 $$dx = GW^\top$$，用不到 $$x$$；LoRA 一侧算 $$dA$$ 却要整个 $$x$$（`[T, in]`）。所以给一个冻结的线性层挂上 LoRA，激活显存多出来的主要就是这一份 $$x$$，$$h$$ 只有 `[T, r]`；
+- 激活显存多出来的主要就是这一份 $$x$$：T = 2048、4096 维时 16 MiB，$$h$$ 只有 64 KiB；
 - [序列并行](# "tip: Sequence Parallel：张量并行时把 LayerNorm、dropout 这些逐 token 的计算按序列维切到各卡，进入线性层前再 all-gather。")打开时，列并行层的输入是 all-gather 之后的完整序列，LoRA 的 A 要存的就是这一份完整的输入。Megatron-Bridge 的 `sequence_parallel_input_regather`（`src/megatron/bridge/peft/lora.py` 第 119 到 125、152 行，默认关）在前向里临时 gather、算完 A 就释放，反向算 A 的权重梯度时再 gather 一次，并尽量和 dgrad 的计算重叠；只对 `linear_qkv`、`linear_fc1` 这类列并行层生效，开了 CUDA Graph 或整层重算时退回原路径（`peft/utils.py` 第 1348 行起的 `_sequence_parallel_input_regather_eligibility`）。
 
 **和张量并行的配合**。Megatron-Bridge 的 `ParallelLinearAdapter`（`peft/utils.py` 第 1127 行）按基座层的切法摆 A、B（第 1270 到 1320 行）：
@@ -1126,7 +1143,7 @@ dx = G @ W.T + dh @ A.T        # 传给前一层；W 冻结，没有 dW = x.T @ 
 
 表：Megatron-Bridge v0.7.1 里 LoRA 的 A、B 按基座层的张量并行方式摆放
 
-A 一侧的通信量是 `[T, r]`，只有基座同一位置通信量 `[T, in]` 或 `[T, out]` 的 $$r / H$$ 量级；行并行时 B 的输出还要 all-gather 一次，这一次是 `[T, out]`。推理侧 vLLM 的做法见第六章第 2 节：行并行层把 LoRA 增量直接加进基座的部分和，跟着基座一起 all-reduce。
+A 一侧的通信量是 `[T, r]`，只有基座同一位置通信量 `[T, in]` 或 `[T, out]` 的 $$r / H$$ 量级；行并行时 B 的输出还要 all-gather 一次，这一次是 `[T, out]`。推理侧 vLLM 的做法见第七章第 2 节：行并行层把 LoRA 增量直接加进基座的部分和，跟着基座一起 all-reduce。
 
 **融合**。`use_transformer_engine_op_fuser` 打开时（`peft/lora.py` 第 160 行，默认关），LoRA 层换成 `TEFusedLoRALinear`（`peft/lora_layers.py` 第 110 行），用 Transformer Engine 的 `te.ops.Sequential` 把两条支路各拼成一串可融合的算子：
 
@@ -1134,7 +1151,7 @@ A 一侧的通信量是 `[T, r]`，只有基座同一位置通信量 `[T, in]` �
 - **LoRA 支路**：`Linear`（A）→ `Linear`（B）→ `ConstantScale`（乘 $$s$$）→ `AddExtraInput(in_place=True)`，注释「GEMM with beta=1 in forward pass」（第 323、324 行）：LoRA 的输出在前向的矩阵乘里直接加到基座输出上；
 - 这条路径在 v0.7.1 还不支持张量并行（第 128 行的 TODO，第 298、320 行对行、列并行抛 `NotImplementedError`），LoRA 支路在 `te.fp8_autocast(enabled=False)` 下运行（第 346 行），即使基座用 FP8 训练，LoRA 也按高精度算。
 
-### 12. 对照表
+### 4. 对照表
 
 | 实现 | 平台 | 语义 | 一个 LoRA 线性层每步启动几次 | 怎样找到每行的权重 | 源码 |
 |---|---|---|---|---|---|
@@ -1151,11 +1168,11 @@ A 一侧的通信量是 `[T, r]`，只有基座同一位置通信量 `[T, in]` �
 
 表：多 adapter LoRA 的实现对照（vLLM v0.35.0 及其他实现）
 
-## 五、什么时候选哪种
+## 六、什么时候选哪种
 
 ### 1. 判断表
 
-第三章的四个版本、两种特殊情况，加上第四章第 9、10 节的两种变体，按一批的特征排：
+第三章的四个版本、两种特殊情况，加上第五章第 1、2 节的两种变体，按一批的特征排：
 
 | 做法 | 每步启动次数 | 每个 adapter 的权重读几遍 | 合适的情况 | 不合适的情况 |
 |---|---|---|---|---|
@@ -1173,7 +1190,7 @@ A 一侧的通信量是 `[T, r]`，只有基座同一位置通信量 `[T, in]` �
 **说明**：
 
 - **adapter 数量**影响的是按请求、按段的做法：次数随它涨；排序后按组和 BGMV 的启动次数不变。槽位数 `max_loras` 还决定 Triton kernel grid 第三维的默认大小（`max_loras + 1`），设得比实际需要大，空跑的块就多；
-- **rank**：vLLM 的做法都按 `max_lora_rank` 算，rank 小的 adapter 补 0 照样算（第二章第 4 节）；SGLang 的 `csgmv` 按每个槽位的真实 rank 屏蔽多余的列，S-LoRA 连显存也按真实 rank 分。rank 大时 shrink 的输出列多一些，split-K 的必要性下降；MoE 的 one-shot kernel 只接 rank ≤ 128；
+- **rank**：vLLM 的做法都按 `max_lora_rank` 算，rank 小的 adapter 补 0 照样算（第二章第 5 节）；SGLang 的 `csgmv` 按每个槽位的真实 rank 屏蔽多余的列，S-LoRA 连显存也按真实 rank 分。rank 大时 shrink 的输出列多一些，split-K 的必要性下降；MoE 的 one-shot kernel 只接 rank ≤ 128；
 - **混杂程度**：整批一个 adapter 时，各做法都退化成一次普通矩阵乘，XPU 专门为此开了 dense GEMM 分支；每个请求一个不同的 adapter 时，按段和按请求一样差，排序后按组的每组只有一两行；
 - **prefill 与 decode**：v0.35.0 的 Triton 实现不分 kernel，只在分块上区分：shrink 的 M < 128 时用 `split_k` 64、`block_k` 256，M ≥ 128 时用 `split_k` 8、`block_k` 32；
 - **合并进基座**是部署时的选择，不是 vLLM 的运行时实现：vLLM 的 LoRA 层不动基座权重。只服务一个 adapter 时，离线把它合并进基座、当普通模型部署，就没有 LoRA 算子了；合并的数值问题见[《LoRA 专题（03）》的「加载与合并」](/lora-in-production-adapters-merging-multi-lora-and-serving.html#四加载与合并数值上等价到什么程度)。
@@ -1219,7 +1236,7 @@ vLLM 里「用哪种 LoRA 实现」只在少数几处决定，大多数是平台
 
 ### 4. 固定槽位还是统一分页
 
-第 3 节的账说明，槽位区的大小只由 `max_loras` 和 `max_lora_rank` 决定。第四章第 9 节的 S-LoRA 把这块显存改成和 KV cache 共用的页池。两条路线比的是这几件事：
+第 3 节的账说明，槽位区的大小只由 `max_loras` 和 `max_lora_rank` 决定。第五章第 1 节的 S-LoRA 把这块显存改成和 KV cache 共用的页池。两条路线比的是这几件事：
 
 | 方面 | 固定槽位（vLLM；SGLang 也是） | 统一分页（S-LoRA） |
 |---|---|---|
@@ -1228,7 +1245,7 @@ vLLM 里「用哪种 LoRA 实现」只在少数几处决定，大多数是平台
 | 补 0 的计算 | vLLM 照算；SGLang 按真实 rank 屏蔽，不算 | 没有补 0 |
 | kernel 怎样找权重 | `槽位基址 + 槽位号 × stride`，一次乘加 | 查每个 adapter 的页表，按页取，多一层间接寻址 |
 | 一批里的 rank | 统一按 `max_lora_rank` 的形状 | 每个 adapter 自己的 rank，kernel 要支持多种 rank 混在一批 |
-| 和 CUDA Graph | 槽位地址、形状启动时就固定（第六章第 5 节） | 页表和 rank 每步在变，kernel 只能读页表间接取，图里不能写死地址 |
+| 和 CUDA Graph | 槽位地址、形状启动时就固定（第七章第 5 节） | 页表和 rank 每步在变，kernel 只能读页表间接取，图里不能写死地址 |
 | 实现成本 | 低：换入就是往固定地址拷 | 高：adapter 和 KV cache 共用一个分配器和换出策略，kernel 要重写 |
 
 表：固定槽位与统一分页的取舍
@@ -1240,7 +1257,7 @@ vLLM 里「用哪种 LoRA 实现」只在少数几处决定，大多数是平台
 
 拿第 3 节的数字估一下：`max_lora_rank = 64`、8 个槽位时槽位区是 2.5 GiB；如果实际 adapter 大多是 rank 8，按真实 rank 只要 320 MiB，差出来的 2.2 GiB 在固定槽位下只能空着，在统一分页下可以给 KV cache。
 
-## 六、接进 vLLM
+## 七、接进 vLLM
 
 ### 1. 时间线
 
@@ -1351,7 +1368,11 @@ def _apply_lora_to_output(self, x, output):
 
 ### 4. 每一步的编号表
 
-编号表从请求一路传到 kernel，经过三种编号：请求带来的 `lora_int_id`（正整数，0 表示不挂）、槽位号（0 到 `max_loras − 1`，-1 表示不挂）、kernel 里的组号。
+编号表从请求一路传到 kernel，同一个 adapter 换了三种编号：
+
+![同一个 adapter 的三种编号：id、槽位号、组号](/img/in-post/lora-operators-three-ids.svg)
+
+三种编号各管一段：请求带来的 `lora_int_id`（正整数，0 表示不挂）、槽位号（0 到 `max_loras − 1`，-1 表示不挂）、kernel 里的组号。
 
 ```python title="vllm/v1/worker/gpu/lora_utils.py：LoraState.make_lora_inputs（v0.35.0，节选）"
 def make_lora_inputs(self, req_ids, idx_mapping, num_scheduled_tokens, num_logits):
@@ -1413,7 +1434,7 @@ CUDA 上 `PunicaWrapperGPU` 直接 import `lora_shrink` / `lora_expand`，没有
 
 在专家类的基类列表里加上 `LoRAExpertsMixin`，在 `apply` 里读 `self._lora_context`，非空时在 w13 矩阵乘之后、激活之前调 `self.apply_w13_lora(...)`，在 w2 矩阵乘之后、加权求和之前调 `self.apply_w2_lora(...)`，第二次调用用第一次返回的排序索引。`TritonExperts.apply` 是参照。
 
-## 七、测试与验收
+## 八、测试与验收
 
 ### 1. 测试文件
 
@@ -1466,7 +1487,7 @@ v0.35.0 的 `tests/lora/` 下有 42 个文件。和本文的算子直接相关�
 
 各类算子的确认手段放在一起比较，见[《算子的运行与排障》](/operator-runtime-and-troubleshooting.html)。
 
-## 八、本文小结
+## 九、本文小结
 
 1. **LoRA 线性层算 $$y = xW + s \cdot (xA)B$$**：基座整批共用，A、B、s 每个请求不同，也可以不挂。计算量不到基座的 1%（Llama 3 8B、rank 16 时 0.60%），难处在每行乘的矩阵不同。
 2. **它绑两样东西，分两次定**：adapter 的权重在启动时按 `max_loras` 个槽位、`max_lora_rank` 的宽度一次分配，adapter 用到时拷进空槽位；每步按这批请求的 adapter 建「行 → 槽位」编号表，kernel 照表取权重。
@@ -1484,21 +1505,21 @@ v0.35.0 的 `tests/lora/` 下有 42 个文件。和本文的算子直接相关�
 
 **落地顺序**：
 
-1. 定布局：固定槽位还是分页（第五章第 4 节）；每个槽位存 A 还是 Aᵀ、B 是否已乘 s、rank 补到多少、几片；
+1. 定布局：固定槽位还是分页（第六章第 4 节）；每个槽位存 A 还是 Aᵀ、B 是否已乘 s、rank 补到多少、几片；
 2. 用 PyTorch 写按请求循环的参考实现和一个 gather 版，在 CPU 上对上；
 3. 写编号表的构造（排序、计数、起点），和 kernel 的取行逻辑一起用小例子手算核对；
 4. 写 shrink、expand 两个 kernel（第三章第 7 节是最小的样子），先各自和参考比，再拼起来比；覆盖 rank 1 到最大、片数 1 到 3、有「不挂」的行和整批不挂、token 数不是块长的整数倍；
 5. 写 `PunicaWrapper` 子类，从平台类返回它；所有每步变化的张量预分配、原地写；
 6. 在真实模型上启动，看日志里的 wrapper 名，读层对象确认类型，用量化基座再跑一遍端到端。
 
-配套代码：[`operator-development/lora/`](https://github.com/arganzheng/ai-learning-labs/tree/main/operator-development/lora)，`lora_min.py` 是第三章第 1 到 6 节的槽位堆叠、四个版本、对数与矩阵乘计数，以及第四章第 4 节的编号表，只依赖 PyTorch，在笔记本的 CPU 上就能跑；`triton_lora_shrink_expand.py` 是第三章第 7 节的 Triton kernel 与对拍，要 `triton>=3.8`，有 NVIDIA GPU 时直接跑，没有 GPU 时用 `TRITON_INTERPRET=1` 在 CPU 上解释执行（慢，用例尺寸很小）。第四章讲的 vLLM、SGLang、FlashInfer、XPU 的 kernel 需要对应的 GPU，本文只读它们的源码，没有运行。
+配套代码：[`operator-development/lora/`](https://github.com/arganzheng/ai-learning-labs/tree/main/operator-development/lora)，`lora_min.py` 是第三章第 1 到 6 节的槽位堆叠、四个版本、对数与矩阵乘计数，以及第四章第 4 节的编号表，只依赖 PyTorch，在笔记本的 CPU 上就能跑；`triton_lora_shrink_expand.py` 是第三章第 7 节的 Triton kernel 与对拍，要 `triton>=3.8`，有 NVIDIA GPU 时直接跑，没有 GPU 时用 `TRITON_INTERPRET=1` 在 CPU 上解释执行（慢，用例尺寸很小）。第四、五章讲的 vLLM、SGLang、FlashInfer、XPU 的 kernel 需要对应的 GPU，本文只读它们的源码，没有运行。
 
-## 九、自测
+## 十、自测
 
-1. 第二章的例子里，把 R2 改成挂 adapter 0，它的输出是多少？
+1. 第二章的例子里，把 R1（t3）改成挂 adapter 0，它的输出是多少？
 
    <details markdown="1"><summary>答案</summary>
-   R2 的 $$x = (2, 0, 1, 1)$$。$$xA_0 = (2 + 1,\ 0 + 1) = (3, 1)$$，$$(xA_0)B_0 = 3 \times (1,0,1,0) + 1 \times (0,1,0,-1) = (3, 1, 3, -1)$$，乘 0.5 得 $$(1.5, 0.5, 1.5, -0.5)$$，加上基座 $$(3, 0, 1, 3)$$，输出 $$(4.5, 0.5, 2.5, 2.5)$$。
+   t3 的 $$x = (2, 0, 1, 1)$$。$$xA_0 = (2 + 1,\ 0 + 1) = (3, 1)$$，$$(xA_0)B_0 = 3 \times (1,0,1,0) + 1 \times (0,1,0,-1) = (3, 1, 3, -1)$$，乘 0.5 得 $$(1.5, 0.5, 1.5, -0.5)$$，加上基座 $$(3, 0, 1, 3)$$，输出 $$(4.5, 0.5, 2.5, 2.5)$$。
    </details>
 
 2. `max_lora_rank = 64`，一个 rank 8 的 adapter 放进槽位后，shrink 的计算量是它本身 rank 的几倍？为什么结果不受影响？
@@ -1543,10 +1564,10 @@ v0.35.0 的 `tests/lora/` 下有 42 个文件。和本文的算子直接相关�
    有 adapter 时用 `max_loras + 1 = 5` 那一档的图，第三维是 5：实际只有两组（-1 和那个槽位），另外三格读到 -1 直接返回。整批不挂时用 0 那一档的图，图里没有 LoRA 的 kernel。
    </details>
 
-9. 第三章第 7 节的 Triton 版，6 个 token 的槽位号是 `[0, 0, 0, -1, 1, 0]`，`OUT = 96`，取默认的 `BLOCK_M = 16`、`BLOCK_N = 32`、`SPLIT_K = 2`。shrink 和 expand 的 grid 各是多少，各有几个 program 真正干活？为什么 shrink 写 `h` 要用原子加，expand 写 `y` 不用？
+9. 第三章第 7 节的 Triton 版，7 个 token 的槽位号是 `[0, 0, 0, -1, 1, 0, 0]`，`OUT = 96`，取默认的 `BLOCK_M = 16`、`BLOCK_N = 32`、`SPLIT_K = 2`。shrink 和 expand 的 grid 各是多少，各有几个 program 真正干活？为什么 shrink 写 `h` 要用原子加，expand 写 `y` 不用？
 
    <details markdown="1"><summary>答案</summary>
-   组是 `[-1, 0, 1]`，3 组。shrink 的 grid 是 `(cdiv(6, 16), 2, 3) = (1, 2, 3)`，6 个 program，第 0 组（-1）的 2 个直接返回，干活的 4 个；expand 的 grid 是 `(1, cdiv(96, 32), 3) = (1, 3, 3)`，9 个 program，干活的 2 组 × 3 个 N 块 = 6 个。shrink 的两份 split-K 写的是 `h` 的同一批位置，各自只有部分和，要加起来，所以用原子加；expand 里每一行只属于一组、组内行号不重复、不同 N 块写不同的列，没有两个 program 写同一个位置。
+   组是 `[-1, 0, 1]`，3 组。shrink 的 grid 是 `(cdiv(7, 16), 2, 3) = (1, 2, 3)`，6 个 program，第 0 组（-1）的 2 个直接返回，干活的 4 个；expand 的 grid 是 `(1, cdiv(96, 32), 3) = (1, 3, 3)`，9 个 program，干活的 2 组 × 3 个 N 块 = 6 个。shrink 的两份 split-K 写的是 `h` 的同一批位置，各自只有部分和，要加起来，所以用原子加；expand 里每一行只属于一组、组内行号不重复、不同 N 块写不同的列，没有两个 program 写同一个位置。
    </details>
 
 10. Llama 3 8B、bf16、`max_loras = 8`、`max_lora_rank = 64`，实际用到的 8 个 adapter 都是 rank 8。固定槽位的槽位区占多少显存？按 S-LoRA 的统一分页，这 8 个 adapter 占多少？
@@ -1555,6 +1576,6 @@ v0.35.0 的 `tests/lora/` 下有 42 个文件。和本文的算子直接相关�
    rank 16 时一个槽位 80 MiB（32 层），rank 64 是 320 MiB，8 个槽位 2.5 GiB，启动时就分配，和实际 rank 无关。统一分页按真实 rank 占页：rank 8 的一个 adapter 40 MiB，8 个 320 MiB；差出来的约 2.2 GiB 在统一分页下可以给 KV cache。
    </details>
 
-[^q0]: 绑两样：每个请求各自的 adapter 权重，和这一步每行该用哪个 adapter。前者在启动时按槽位分配：每个带 LoRA 的层构造时分配 `max_loras` 个槽位，每片按 `max_lora_rank` 留宽（`create_lora_weights`），adapter 第一次被用到时 `activate_adapter` 逐层 `set_lora` 拷进空槽位，rank 小的补 0、s 在加载时乘进 B；槽位满了按 LRU 换出。后者每步定：`make_lora_inputs` 把每个请求的 `lora_int_id` 按 token 数展开，`convert_mapping` 翻成槽位号（不挂为 -1），`LoRAKernelMeta.prepare_tensors` 排序、计数得到 kernel 的编号表。选哪种 kernel 只看平台，在构造 LoRA 管理器时定一次。详见[第二章](#二lora-线性层算什么)和[第六章](#六接进-vllm)。
-[^q1]: 把所有 adapter 的 A、B 按槽位堆成 `[max_loras, ...]` 的大张量，每步把每行的槽位号做稳定排序，得到按槽位排好的行号表和每组的行数、起点；kernel 的 grid 第三维遍历组，每个线程块查出本组的槽位号，从行号表里取出本块的原始行号，按行号从 `x` 读行、从槽位读那一片权重、把结果按行号写回，`x` 不搬动。shrink 和 expand 各一次启动，无论这批有几个 adapter。另一种做法是 BGMV：每行按槽位号各自取权重做矩阵-向量乘，也是一次启动，但同一 adapter 的行重复读权重。详见[第三章](#三自己写四个-pytorch-版本与一个-triton-kernel)和[第四章](#四现有实现的做法)。
-[^q2]: v0.35.0 没有 LoRA kernel 的候选表和登记函数。新平台要写一个 `PunicaWrapperBase` 的子类，实现 `add_shrink`、`add_expand`、`add_lora_embedding`、`add_lora_linear`、`add_lora_logits`、`apply_lora_full_linear` 六个方法（需要额外元数据时覆盖 `update_metadata`，支持 MoE 时再实现四个 MoE 方法），并在平台类的 `get_punica_wrapper()` 里返回它的全限定名；`get_punica_wrapper` 在构造 LoRA 管理器时按平台导入它，所有 `*WithLoRA` 层前向时调它的 `add_lora_linear`。同一平台上换 kernel 要改 wrapper 本身；MoE 专家实现要混入 `LoRAExpertsMixin`。每步变化的张量要预分配、原地写，判断要放在主机张量上，才能进 CUDA Graph 和编译图。详见[第六章](#六接进-vllm)的「加一种 LoRA kernel」。
+[^q0]: 绑两样：每个请求各自的 adapter 权重，和这一步每行该用哪个 adapter。前者在启动时按槽位分配：每个带 LoRA 的层构造时分配 `max_loras` 个槽位，每片按 `max_lora_rank` 留宽（`create_lora_weights`），adapter 第一次被用到时 `activate_adapter` 逐层 `set_lora` 拷进空槽位，rank 小的补 0、s 在加载时乘进 B；槽位满了按 LRU 换出。后者每步定：`make_lora_inputs` 把每个请求的 `lora_int_id` 按 token 数展开，`convert_mapping` 翻成槽位号（不挂为 -1），`LoRAKernelMeta.prepare_tensors` 排序、计数得到 kernel 的编号表。选哪种 kernel 只看平台，在构造 LoRA 管理器时定一次。详见[第二章](#二lora-线性层算什么)和[第七章](#七接进-vllm)。
+[^q1]: 把所有 adapter 的 A、B 按槽位堆成 `[max_loras, ...]` 的大张量，每步把每行的槽位号做稳定排序，得到按槽位排好的行号表和每组的行数、起点；kernel 的 grid 第三维遍历组，每个线程块查出本组的槽位号，从行号表里取出本块的原始行号，按行号从 `x` 读行、从槽位读那一片权重、把结果按行号写回，`x` 不搬动。shrink 和 expand 各一次启动，无论这批有几个 adapter。另一种做法是 BGMV：每行按槽位号各自取权重做矩阵-向量乘，也是一次启动，但同一 adapter 的行重复读权重。详见[第三章](#三自己写四个-pytorch-版本与一个-triton-kernel)和[第四章](#四vllm-的实现)。
+[^q2]: v0.35.0 没有 LoRA kernel 的候选表和登记函数。新平台要写一个 `PunicaWrapperBase` 的子类，实现 `add_shrink`、`add_expand`、`add_lora_embedding`、`add_lora_linear`、`add_lora_logits`、`apply_lora_full_linear` 六个方法（需要额外元数据时覆盖 `update_metadata`，支持 MoE 时再实现四个 MoE 方法），并在平台类的 `get_punica_wrapper()` 里返回它的全限定名；`get_punica_wrapper` 在构造 LoRA 管理器时按平台导入它，所有 `*WithLoRA` 层前向时调它的 `add_lora_linear`。同一平台上换 kernel 要改 wrapper 本身；MoE 专家实现要混入 `LoRAExpertsMixin`。每步变化的张量要预分配、原地写，判断要放在主机张量上，才能进 CUDA Graph 和编译图。详见[第七章](#七接进-vllm)的「加一种 LoRA kernel」。

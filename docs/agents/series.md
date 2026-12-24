@@ -416,3 +416,13 @@ Only what the repo does not show. Series are named by key.
 - Do not `cd` into `../tvm-v0.26.0`, `../pytorch-*` or `/opt/homebrew` from the blog shell: they
   ship their own AGENTS.md whose rules leak into the session. Run their commands with `workdir`
   or absolute paths.
+
+## Running examples of 《算子开发》
+
+- Per-request / per-token operators (LoRA, attention, SSM, MoE, sampling) share one batch: 5 requests,
+  7 tokens. R0 is in prefill with 3 tokens (t0–t2); R1–R4 are in decode with 1 token each (t3–t6).
+  LoRA slots `[0, 0, 0, −1, 1, 0, 0]`; rows and matrices as in `lora_min.py` (`hand_example`).
+- Weight-side operators (low-bit linear) use the 8 weights 0.13, −0.40, 0.33, 0.05, −0.21, 0.56, −0.07, 0.30.
+- Real sizes: Llama 3 8B `qkv_proj` (4096 × 6144).
+- One post uses one example throughout; a second one only for what the first cannot show, and say why.
+- Slot 0 blue, slot 1 orange, no-adapter grey in every figure.
