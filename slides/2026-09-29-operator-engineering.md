@@ -17,8 +17,8 @@ transition: slide
 
 | vLLM v0.35.0 里的现象 | 数 |
 |---|---|
-| 同一个 RMSNorm 的实现 | `native`、`vllm_c`、`oink`、`aiter` 四个 |
-| 低比特线性层在 CUDA 上的候选 | 8 个，按性能排序 |
+| 同一个 RMSNorm 在 H100 上的跑法 | 三种：编译器生成、vLLM 手写、融进 FlashInfer |
+| 4 bit 权重的线性层在 CUDA 上的候选 | 7 个，按性能排序 |
 | `fused_moe/configs/` 下按 GPU 型号调好的 JSON | 369 个 |
 | 钉的 FlashInfer 版本 | vLLM 0.7.6.post1，SGLang 0.7.4 |
 
@@ -93,7 +93,7 @@ flowchart LR
 总纲「一步跑起来时，和算子有关的东西各活多久」。
 三条结论：训练状态要从前向留到反向、FP8 scale 跨迭代；推理不留给反向，但 KV cache 跨步——这是两类契约分叉的一个来源。
 选择结果会被固化：开编译时选中的实现进编译缓存（vLLM 的缓存键含各项配置、环境变量与 IR 算子实现源文件的哈希），CUDA Graph 把 kernel 和参数录进图。
-调优配置：kernel 改了，旧配置不报错，只会悄悄变慢（61 个文件带的 `triton_version` 加载时被丢掉）。
+调优配置：kernel 改了，旧配置不报错，只会悄悄变慢（94 个文件带的 `triton_version` 加载时被丢掉）。
 </aside>
 
 ---
