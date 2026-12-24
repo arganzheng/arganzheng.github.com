@@ -7,7 +7,7 @@ tags: [Operator, Kernel, vLLM, PyTorch, Numerics, RL, AI-Infra]
 catalog: true
 ---
 
-> **更新 @2026-12-19**：本文引用的 vLLM 源码是 v0.28.0。文中的容忍度表（`vllm/ir/tolerances.py`）和 `test_impls` 属于 vLLM IR，这层 IR（参考实现、provider、优先级表）之后已被上游弃用（[PR #63371](https://github.com/vllm-project/vllm/pull/63371)），v0.35.0 里代码仍在但不再接收新算子；新写一个算子的做法见[《算子开发》](/operator-development-from-kernel-to-engine.html)。
+> **更新 @2026-12-25**：本文的 vLLM 源码引用基于 v0.35.0（2026-12-08 发布，晚于本文日期）。文中的容忍度表（`vllm/ir/tolerances.py`）和 `test_impls` 属于 vLLM IR，这层 IR 已被上游弃用（[PR #63371](https://github.com/vllm-project/vllm/pull/63371)），不再接收新算子，RMSNorm 等五个算子仍走它；新写一个算子的做法见[《算子开发》](/operator-development-from-kernel-to-engine.html)。
 
 [《无状态小算子——RMSNorm、激活与 RoPE》](/stateless-operators-rmsnorm-activation-and-rope.html)把「什么样的输出算对」写进了契约：一段参考实现，加一张按数据类型分档的容忍度表，新实现的输出和参考实现差在容忍度内就算对。这个标准管的是**一个算子、一组输入**。到了整个模型、整条服务链路上，「对不对」会以另外几种样子出现：
 
@@ -15,7 +15,7 @@ catalog: true
 - [RL](# "tip: Reinforcement Learning，强化学习。这里指 LLM 的 RL 后训练：推理引擎生成回答（rollout），训练器按奖励更新权重。")后训练里，推理引擎生成回答时记下的 [logprob](# "tip: log probability：模型给某个 token 的概率取对数。RL 用它算新旧策略的概率比。")，和训练器用同一份权重重算出来的不一样；
 - 换上 [FP8](# "tip: 8 位浮点格式：每个参数 1 字节，显存占用约为 bf16 的一半，精度略有损失。") 权重的模型，逐 token 的输出和 bf16 版本对不上，评测分数也跟着变。
 
-vLLM v0.28.0 自己的测试把第一种现象写成了断言：`tests/v1/determinism/test_batch_invariance.py` 里的 `test_logprobs_without_batch_invariance_should_fail` 关掉批不变模式，同一组 prompt 单独跑一遍、成批跑一遍，**要求**两边的 logprob 出现差异，没有差异反而算测试失败。本文的核心问题是：
+vLLM v0.35.0 自己的测试把第一种现象写成了断言：`tests/v1/determinism/test_batch_invariance.py` 里的 `test_logprobs_without_batch_invariance_should_fail` 关掉批不变模式，同一组 prompt 单独跑一遍、成批跑一遍，**要求**两边的 logprob 出现差异，没有差异反而算测试失败。本文的核心问题是：
 
 > **同一个请求单独跑和混在 64 个请求里跑，输出 token 不同，是不是 bug？[^q0] 推理引擎和训练器用同一份权重算出的 logprob 对不上，怎样判断差在哪、要不要修？[^q1]**
 
@@ -81,7 +81,7 @@ Table: 三种不一致对比
 | 三 | 同一实现、不同 batch 组成 | rms_norm 按 token 数选线程数<br/>attention 按 batch 组成切分 KV<br/>split-K 与 all-reduce<br/>判别：批不变与确定性 |
 | 四 | 不同实现之间 | 同一引擎里的 provider 与编译路径<br/>训练器与推理引擎<br/>逐位对齐要对齐哪些算子<br/>判别 |
 | 五 | 精度格式与量化 | 容忍度表<br/>量化误差有方向<br/>判别 |
-| 六 | vLLM 的批不变模式 | 打开之后做了什么<br/>ATen 层替换的算子<br/>Hopper 上怎样关掉 split-K<br/>固定顺序的 Triton kernel<br/>对 attention backend 的要求<br/>代价<br/>练习 |
+| 六 | vLLM 的批不变模式 | 打开之后做了什么<br/>ATen 层替换的算子<br/>Hopper 上怎样关掉 split-K<br/>固定顺序的 Triton kernel<br/>固定顺序的 all-reduce<br/>对 attention backend 的要求<br/>代价<br/>练习 |
 | 七 | 一致性的分级 | 四级一致性与代价<br/>判别顺序<br/>谁定标准、谁签字 |
 | 八 | 本文小结 |  |
 | 九 | 自测 | 8 道题 |
@@ -147,10 +147,10 @@ Table: LLM 推理里的规约与决定其顺序的因素
 | 规约 | 和 3 个请求一起（4 个 token） | 混在 300 个 token 里 | 出处 |
 |---|---|---|---|
 | `rms_norm` 一行 4096 个平方的和 | 512 个线程，每个线程 8 个 | 256 个线程，每个线程 16 个 | 本文第三章第 1 节 |
-| 张量并行 4 的 all-reduce（H100） | 消息 4 × 4096 × 2 B = 32 KiB，custom all-reduce | 2.3 MiB，仍是 custom all-reduce；1024 个 token（8 MiB）起换成对称内存 | 本文第三章第 3 节 |
+| 张量并行 4 的 all-reduce（H100） | 消息 4 × 4096 × 2 B = 32 KiB，FlashInfer 的 all-reduce | 2.3 MiB，超过 2 MiB，换成 vLLM 自己的 custom all-reduce | 本文第三章第 3 节 |
 | QKV 投影 GEMM（N = 6144，K = 4096） | M = 4，128 × 128 的输出块只有 48 个，少于 H100 的 132 个 SM，cuBLAS 可能切 K | M = 300，3 × 48 = 144 个输出块，多半不切 | cuBLAS 启发式不公开 |
 
-Table: 同一个 token 在两种 batch 里遇到的规约拆法（Llama 3 8B，vLLM v0.28.0 默认配置）
+Table: 同一个 token 在两种 batch 里遇到的规约拆法（Llama 3 8B，vLLM v0.35.0 默认配置）
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
@@ -160,7 +160,7 @@ flowchart LR
     K1["<b>rms_norm 的线程数</b><br/>• num_tokens &lt; 256：512 个线程<br/>• 否则：256 个线程"]
     K2["<b>QKV 投影 GEMM 切不切 K</b><br/>• M = num_tokens<br/>• 输出块少于 132 个 SM 时可能切"]
     K3["<b>Triton attention 切不切 KV</b><br/>• num_seqs ≤ 16 且全是 decode：切 16 段<br/>• 否则不切"]
-    K4["<b>all-reduce 用哪个实现</b><br/>• 消息 = num_tokens × 8 KiB<br/>• 小于 8 MiB：custom all-reduce<br/>• 8 到 32 MiB：对称内存<br/>• 更大：NCCL"]
+    K4["<b>all-reduce 用哪个实现</b><br/>• 消息 = num_tokens × 8 KiB<br/>• 不超过 2 MiB：FlashInfer<br/>• 不到 8 MiB：custom all-reduce<br/>• 再大：对称内存、NCCL"]
     R["<b>某个 token 的一行</b><br/>• 4096 个 bf16 数<br/>• 两种 batch 里一个字节不变"]
     O["<b>这一行的规约顺序</b><br/>• 部分和怎样分组<br/>• 按什么顺序合并"]
     B --> K1 & K2 & K3 & K4
@@ -175,7 +175,7 @@ flowchart LR
 **说明**：
 
 - 左边的三个量都是整个 batch 的属性，四个选择全部只看它们；绿色的这一行只作为被加的数进来，**不参与任何一个选择**；
-- 代入上表的两种 batch：4 个 token 的 decode 落在每个框的第一个分支（512 个线程、可能切 K、Triton attention 切 16 段、32 KiB 的 custom all-reduce），300 个 token 的 prefill 落在 256 个线程、2D kernel、2.3 MiB 的 custom all-reduce；
+- 代入上表的两种 batch：4 个 token 的 decode 落在每个框的第一个分支（512 个线程、可能切 K、Triton attention 切 16 段、FlashInfer 的 all-reduce），300 个 token 的 prefill 落在 256 个线程、2D kernel、custom all-reduce，四个框全换了分支；
 - 四个框里只要有一个换了分支，这一行的规约顺序就变了。H100 默认的 FlashAttention 后端同样按形状选 `num_splits`（第三章第 2 节），图里以 Triton 后端为例，因为它的条件写在 vLLM 源码里。
 
 这一行数据本身一个字节都没变，变的是同批的其他请求。同一个请求的同一行，在 batch 1 里和在 batch 64 里走的是不同的拆法。PyTorch v2.14.0 的文档 `docs/source/notes/numerical_accuracy.md` 写得很直接：对一个 3 维张量做批量矩阵乘，`(A@B)[0]` 不保证和 `A[0]@B[0]` 逐位相同；`A.sum(-1)[0]` 也不保证和 `A[:,0].sum()` 逐位相同。
@@ -231,7 +231,7 @@ RL 后训练里，推理引擎按旧策略 $$\pi_{rollout}$$ 生成回答，训�
 |---|---:|---|
 | 1e-3，正负随机 | 1.001，远在截断区间内 | 和约为 $$\sqrt{2000} \times 10^{-3} \approx 0.045$$，exp 后约 1.046 |
 | 1e-3，都朝一个方向 | 1.001 | exp(2000 × 1e-3) = exp(2) ≈ 7.39 |
-| 1.56（第六章第 6 节：dense Qwen3-8B 不开批不变时实测的最大值） | 4.76：优势为正时被截断，这个 token 梯度为 0；优势为负时按 4.76 倍加权 | 一个 token 就把整条序列的权重放大 4.76 倍 |
+| 1.56（第六章第 7 节：dense Qwen3-8B 不开批不变时实测的最大值） | 4.76：优势为正时被截断，这个 token 梯度为 0；优势为负时按 4.76 倍加权 | 一个 token 就把整条序列的权重放大 4.76 倍 |
 
 Table: logprob 差在重要性比上的放大（ε = 0.2，序列长 2000）
 
@@ -297,13 +297,13 @@ fp64 -39.44626906828489
 
 ## 三、同一实现、不同 batch 组成
 
-第一种不一致里，kernel 是同一个，代码一行没变，变的只是它按 batch 形状做出的选择。下面是 vLLM v0.28.0 里三个具体的地方。
+第一种不一致里，kernel 是同一个，代码一行没变，变的只是它按 batch 形状做出的选择。下面是 vLLM v0.35.0 里三个具体的地方。
 
 ### 1. rms_norm 按 token 数选线程数
 
-[《算子的运行与排障》](/operator-runtime-and-troubleshooting.html)讲过，不开编译时 `rms_norm` 的 `vllm_c` provider 调用 `torch.ops._C.rms_norm`，背后是 `csrc/libtorch_stable/layernorm_kernels.cu` 里的 CUDA kernel：一个 CTA 处理一行，CTA 里的线程先各自累加自己负责的元素的平方，再用 `cub::BlockReduce` 把各线程的部分和合起来。CTA 里有多少线程，是启动时按 token 数定的：
+[《算子的运行与排障》](/operator-runtime-and-troubleshooting.html)讲过，不开编译时 `rms_norm` 的 `vllm_c` provider 调用 `torch.ops._C.rms_norm`，背后是 `csrc/layernorm_kernels.cu` 里的 CUDA kernel：一个 CTA 处理一行，CTA 里的线程先各自累加自己负责的元素的平方，再用 `cub::BlockReduce` 把各线程的部分和合起来。CTA 里有多少线程，是启动时按 token 数定的：
 
-```cpp title="csrc/libtorch_stable/layernorm_kernels.cu：rms_norm 的启动参数（v0.28.0，节选）"
+```cpp title="csrc/layernorm_kernels.cu：rms_norm 的启动参数（v0.35.0，节选）"
 int num_tokens = input.numel() / hidden_size;
 ...
 // For large num_tokens, use smaller blocks to increase SM concurrency.
@@ -358,30 +358,37 @@ decode 时每个请求只有一个 query token，attention 要对它的全部历
 
 切不切、切几段，取决于这一步 batch 里有几个请求、有没有 prefill。
 
-vLLM v0.28.0 的 Triton attention 后端把这个选择写得很清楚：
+vLLM v0.35.0 的 Triton attention 后端把这个选择写得很清楚：
 
-```python title="vllm/v1/attention/ops/triton_unified_attention.py：选择 2D 还是 3D kernel（v0.28.0，节选）"
+```python title="vllm/v1/attention/ops/triton_unified_attention.py：选择 2D 还是 3D kernel（v0.35.0，节选）"
 # Launch the 2D kernel if
-# 1. No intermediate tiled softmax buffers for the 3D kernel have been allocated, or
-# 2. The batch includes at least one prefill request, or
-# 3. The number of sequences exceeds the configured threshold, or
+# 1. No split-K threshold or scratch buffers, ...
+# 2. max_seqlen_q > 1 and either it exceeds MAX_3D_QUERY_LEN, ...
+# 3. The number of Q blocks exceeds seq_threshold_3D, or
 # 4. Batch invariance is enabled
 use_3d = not (
     seq_threshold_3D is None
     ...
-    or max_seqlen_q > 1
-    or num_seqs > seq_threshold_3D
+    or (
+        max_seqlen_q > 1
+        and (
+            max_seqlen_q > MAX_3D_QUERY_LEN
+            or not use_causal
+            ...
+        )
+    )
+    or num_seqs * triton.cdiv(max_seqlen_q, BLOCK_Q) > seq_threshold_3D
     or is_batch_invariant
 )
 ```
 
-节选省略了另外四个缓冲区是否为空的检查。
+节选省略了另外四个缓冲区是否为空的检查，和三种特殊掩码。`MAX_3D_QUERY_LEN` 是 8。
 
 **说明**：
 
 - 3D kernel 把每个请求的 KV 切成 `NUM_PAR_SOFTMAX_SEGMENTS = 16` 段并行算，再合并；2D kernel 不切；
 - 阈值 `seq_threshold_3D` 是 `128 // num_kv_heads`：Llama 3 8B 有 8 个 KV 头，阈值是 16。开了 CUDA Graph 时取捕获尺寸里离它最近的那个；
-- 于是同一个请求：batch 里只有它一个、全是 decode 时走 3D（切 16 段）；batch 里有 17 个以上的请求，或者混进了一个 prefill，就走 2D（不切）。**这个请求本身什么都没变，变的是和它同批的请求**；
+- 于是同一个请求：batch 里只有它一个、全是 decode 时走 3D（切 16 段）；batch 里有 17 个以上的请求，或者混进了一个 8 个 token 以上的 prefill，就走 2D（不切）。**这个请求本身什么都没变，变的是和它同批的请求**；
 - 批不变模式打开时，第 4 个条件让它永远走 2D。
 
 H100 上默认的 FlashAttention 后端也是同样的问题：`num_splits` 传 0 表示交给 FA3 自己的启发式按形状选切分数；开 CUDA Graph、且本步 token 数不超过最大捕获尺寸时，上限是 `flash_attn_max_num_splits_for_cuda_graph`（默认 32）。批不变模式把它固定为 1。
@@ -400,11 +407,18 @@ H100 上默认的 FlashAttention 后端也是同样的问题：`num_splits` 传 
 
 Table: QKV 投影的输出块数与 SM 数（Llama 3 8B，128 × 128 一块，示意）
 
-块数少于 SM 数时，split-K 能把闲着的 SM 用上：沿 K 再切几段，每段一个 CTA，各自算出部分和写进一块显存（workspace），最后再加起来。代价就是第二章那张图：**同一个输出元素，切几段就是几种加法分组**。cuBLAS 按 M、N、K 从一组算法里挑一个，挑哪个、切几段由它的启发式决定，源码不公开；vLLM 在批不变模式的源码注释里写明了它的判断：**在 Hopper 和 Blackwell 上，批相关差异的唯一来源是 split-K**（第六章第 3 节）。
+块数少于 SM 数时，split-K 能把闲着的 SM 用上：沿 K 再切几段，每段一个 CTA，各自算出部分和写进一块显存（workspace），最后再加起来。代价就是第二章那张图：**同一个输出元素，切几段就是几种加法分组**。cuBLAS 按 M、N、K 从一组算法里挑一个，挑哪个、切几段由它的启发式决定，源码不公开；split-K 是其中最大的一个来源，但不是唯一的：vLLM 在批不变模式里关掉它以后，cuBLAS 在有些形状上仍然随 batch 变（第六章第 2 节）。
 
-[张量并行](# "tip: Tensor Parallelism：把一层的权重按行或列切到几张卡上，每张卡算一部分，再用 all-reduce 把部分和加起来。")时，每层末尾的 all-reduce 把几张卡上的部分和加起来，这也是一次规约。vLLM v0.28.0 的 `CudaCommunicator.all_reduce` 按顺序试几种实现，第一个说「这个大小我能做」的就用它：
+[张量并行](# "tip: Tensor Parallelism：把一层的权重按行或列切到几张卡上，每张卡算一部分，再用 all-reduce 把部分和加起来。")时，每层末尾的 all-reduce 把几张卡上的部分和加起来，这也是一次规约。vLLM v0.35.0 的 `CudaCommunicator.all_reduce` 按顺序试几种实现，第一个说「这个大小我能做」的就用它：
 
-```python title="vllm/distributed/device_communicators/cuda_communicator.py：all_reduce 选实现（v0.28.0，节选）"
+```python title="vllm/distributed/device_communicators/cuda_communicator.py：all_reduce 选实现（v0.35.0，节选）"
+# !ref fi +2
+if use_fi_ar:
+    assert fi_ar_comm is not None
+    out = fi_ar_comm.all_reduce(input_)
+    ...
+    return out
+...
 ca_comm = self.ca_comm
 # !ref ca +5
 if (
@@ -415,6 +429,7 @@ if (
     out = ca_comm.custom_all_reduce(input_)
     assert out is not None
     return out
+...
 symm_mem_comm = self.symm_mem_comm
 # !ref symm +1
 if symm_mem_comm is not None and symm_mem_comm.should_use_symm_mem(input_):
@@ -426,10 +441,11 @@ if symm_mem_comm is not None and symm_mem_comm.should_use_symm_mem(input_):
 out = pynccl_comm.all_reduce(input_)
 ```
 
-节选省略了排在前面的 NCCL 对称内存、quick reduce（ROCm）、FlashInfer、AITER 四个分支，它们在 H100 的默认配置下都不启用。
+节选省略了 NCCL 对称内存、FlashInfer 的 PCIe 版本和 ROCm 的几个分支，它们在 H100 的默认配置下都不启用。
 
 **说明**：
 
+- [FlashInfer 的 all-reduce](#fi) 排在最前，H100 上 4 卡只接不超过 2 MiB 的消息；
 - [custom all-reduce](#ca) 是 vLLM 自己的 kernel，`should_custom_ar` 要求消息小于 `max_size`：默认 8 MiB，打开对称内存时再和 `CUSTOM_ALL_REDUCE_MAX_SIZES` 表里按 GPU 和卡数给的值取小，H100（9.0）4 卡是 32 MiB，取小后仍是 8 MiB；卡数大于 2 时还要求卡之间全互联（H100 SXM 的 NVLink 满足）；
 - [对称内存](#symm)是 PyTorch 的 `torch.distributed._symmetric_memory`，`VLLM_ALLREDUCE_USE_SYMM_MEM` 默认打开，上限按 `SYMM_MEM_ALL_REDUCE_MAX_SIZES` 取，H100 4 卡是 32 MiB；H100 上 4、6、8 卡用 `multimem_all_reduce_`，2 卡用 `two_shot_all_reduce_`；
 - 再大的消息[交给 NCCL](#nccl)，NCCL 自己还会按消息大小选环或树、选通道数。
@@ -440,9 +456,9 @@ out = pynccl_comm.all_reduce(input_)
 
 **说明**：
 
-- 同一个 token 的同一层，本步 token 数从 1023 变成 1024，部分和就从 custom all-reduce 换到对称内存。三种实现是三个不同的 kernel，4 张卡的部分和怎样分组相加由各自决定，没有哪个实现承诺和另一个逐位相同；
+- 同一个 token 的同一层，本步 token 数从 256 变成 257，部分和就从 FlashInfer 换到 custom all-reduce；从 1023 变成 1024，又换到对称内存。四种实现是四个不同的 kernel，4 张卡的部分和怎样分组相加由各自决定，没有哪个实现承诺和另一个逐位相同；
 - 分组为什么要紧：4 张卡的部分和是 256、1、1、1 时（bf16），从左往右加、两两相加、先加小的，分别得 256、258、260（[《训练算子与推理算子的对比》](/training-vs-inference-operators.html)实跑过这三种顺序）。两张卡时只有一次加法，a + b 与 b + a 相同，浮点加法满足交换律，不满足的是结合律；
-- 批不变模式关掉 custom all-reduce 和对称内存，并把 NCCL 固定成单通道、树形（第六章第 1 节），所有消息大小都走同一条路。
+- 批不变模式只留 custom all-reduce 一条路：FlashInfer 和对称内存关掉，再大的消息也由它切段做完（第六章第 5 节）。
 
 ### 4. 判别：批不变与确定性
 
@@ -526,17 +542,17 @@ flowchart TB
 - 手算一个 4 个词的例子：logits `[2.0, 1.0, 0.5, -1.0]`，m = 2，$$\sum e^{z_j - m} = 1 + 0.36788 + 0.22313 + 0.04979 = 1.64080$$，logsumexp = 2 + log 1.64080 = 2.49518，第一个词的 logprob = 2.0 − 2.49518 = −0.49518；
 - 同样 4 个数，按上面的公式逐步算得 −0.49518180，`torch.log_softmax` 得 −0.49518189（Intel Mac，PyTorch 2.2.2 CPU，fp32）：词表只有 4 个，两种写法就差 9e-8。
 
-两边用的是不同的框架，每个算子都可能是不同的 kernel。以 torchtitan v0.3.0 和 vLLM v0.28.0 为例：
+两边用的是不同的框架，每个算子都可能是不同的 kernel。以 torchtitan v0.3.0 和 vLLM v0.35.0 为例：
 
-| 计算 | 训练器：torchtitan v0.3.0 | 推理引擎：vLLM v0.28.0（H100，默认配置） | 差在哪 |
+| 计算 | 训练器：torchtitan v0.3.0 | 推理引擎：vLLM v0.35.0（H100，默认配置） | 差在哪 |
 |---|---|---|---|
 | 投影 GEMM | `nn.Linear` → cuBLAS，M 是一个 micro-batch 的全部 token | `F.linear` → cuBLAS，M 是本步的 token 数 | 同一个库，M 不同，cuBLAS 可以选不同的算法 |
 | RMSNorm | `nn.RMSNorm` → ATen 的 `_fused_rms_norm` | 开编译时 Inductor 生成的 Triton kernel | 两个不同的 kernel |
 | attention | FlexAttention 或 varlen（FlashAttention） | vLLM 维护的 FlashAttention 分支，读分页的 KV | 分块与切分数不同 |
-| logprob | `compute_logprobs`：logits 转 fp32 后算 `-F.cross_entropy` | Model Runner V2 的 Triton kernel `_topk_log_softmax_kernel`：每行一个程序，按 1024 一块求 logsumexp | 两个不同的 kernel |
+| logprob | `compute_logprobs`：logits 转 fp32 后算 `-F.cross_entropy` | 采样侧的 Triton kernel `_topk_log_softmax_kernel`：每行一个程序，按 1024 一块求 logsumexp | 两个不同的 kernel |
 | batch 形状 | 按数据并行切分后的样本数 | 生成时同批的请求数 | 两边的 batch 组成本来就不同 |
 
-Table: 同一次前向在训练器与推理引擎里的实现（torchtitan v0.3.0 与 vLLM v0.28.0）
+Table: 同一次前向在训练器与推理引擎里的实现（torchtitan v0.3.0 与 vLLM v0.35.0）
 
 表的最后一行说明，**两边各自打开批不变模式还不够**：批不变只保证每一边内部不随 batch 变，两边用的仍是不同的 kernel，规约顺序不同，和第二章三栏之间的关系一样。
 
@@ -782,16 +798,16 @@ lm_head        trainer 0.227  engine 0.227
 - 回放那一列答案很清楚：只有推理侧的 `layers.2.norm` 超出容差（2.303 倍），训练侧同一个模块是 0.427；所有 Linear 两边相同，因为它们在两边是同一个实现；
 - 训练侧的 RMSNorm（0.38 到 0.43）比推理侧（0.22 左右）离 fp64 更远，但仍在容差内：舍入两次本来就比舍入一次误差大，**离精确值远一点不是 bug，超出契约才是**。
 
-搬到真实的 vLLM 上，做法相同，换几个入口（都在 v0.28.0 里核实过，没有在本文环境运行）：
+搬到真实的 vLLM 上，做法相同，换几个入口（都在 v0.35.0 里核实过，没有在本文环境运行）：
 
-| 要做的事 | 推理侧 vLLM v0.28.0 | 训练侧 PyTorch |
+| 要做的事 | 推理侧 vLLM v0.35.0 | 训练侧 PyTorch |
 |---|---|---|
 | 让 hook 生效 | `LLM(..., enforce_eager=True)`：不编译、不用 CUDA Graph，模块的 `forward` 真的被调用 | 直接跑 eager 前向 |
 | 在模型上挂 hook | `llm.apply_model(fn)`：把 `fn` 序列化后发到每个 worker，对模型执行；要设 `VLLM_ALLOW_INSECURE_SERIALIZATION=1`（测试里的 `enable_pickle` fixture 就是这么做的） | `model.register_forward_hook` |
 | 取回记录 | 再调一次 `apply_model`，返回搬到 CPU 的张量（文档字符串提醒不要返回大张量） | 直接读字典 |
 | 确认编译后实际跑的是哪个 kernel | `VLLM_DEBUG_DUMP_PATH=<目录>`：把 FX 图写到这个目录，图里能看到每个算子是自定义算子还是交给 Inductor 生成 | — |
 
-Table: 在 vLLM 与训练框架上逐层导出激活的入口（vLLM v0.28.0）
+Table: 在 vLLM 与训练框架上逐层导出激活的入口（vLLM v0.35.0）
 
 ## 五、精度格式与量化
 
@@ -808,7 +824,7 @@ Table: 在 vLLM 与训练框架上逐层导出激活的入口（vLLM v0.28.0）
 | bfloat16 | 7.81e-3 | 3.91e-3 | 1e-3 | 1.6e-2 | 2.0 |
 | float8_e4m3fn | 0.125 | 0.0625 | 1e-1 | 1e-1 | 0.8 |
 
-Table: 默认容忍度与各格式的机器精度（vLLM v0.28.0 tolerances.py；机器精度取 torch.finfo）
+Table: 默认容忍度与各格式的机器精度（vLLM v0.35.0 tolerances.py；机器精度取 torch.finfo）
 
 **说明**：
 
@@ -921,7 +937,7 @@ ref fp32 atol=0.0001 rtol=0: out of 8208384 -> [0, 8208384, 8207223]
 1. 和 fp64 比，kernel 的最大误差 2.15e-6，正好是最后一步减法的量级，规约的误差比典型估计还小；
 2. **PyTorch 自己的 fp32 `log_softmax` 在这台机器上离 fp64 最远 4.75e-5**，比 kernel 大 20 倍。拿它当参考、用 fp32 的默认容差（atol 1e-5、rtol 1.3e-6），正确的 kernel 有 392262 个元素「不过」：**参考实现自己的误差进了比较**；
 3. 两个 bug 的误差在 1e-1 量级，用哪组容差、和哪个参考比都全部失败；
-4. 决策：vLLM v0.28.0 里 IR 的 `test_impls` 拿 provider 和同 dtype 的 `native` 比，用 float32 的默认容差，就是输出里「ref fp32 atol=1e-05」那一行，正确的 kernel 过不了。两个办法：要么让参考在 fp64 里算，用默认容差；要么保留 fp32 参考，把 float32 放宽到 atol 1e-4、rtol 0：比 kernel 与 fp32 参考的实测最大差 4.96e-5 留了 2 倍余量，比两个 bug 的 1e-1 小三个数量级，对 RL 来说 1e-4 的 logprob 差对应重要性比 1.0001，可以忽略；
+4. 决策：vLLM v0.35.0 里 IR 的 `test_impls` 拿 provider 和同 dtype 的 `native` 比，用 float32 的默认容差，就是输出里「ref fp32 atol=1e-05」那一行，正确的 kernel 过不了。两个办法：要么让参考在 fp64 里算，用默认容差；要么保留 fp32 参考，把 float32 放宽到 atol 1e-4、rtol 0：比 kernel 与 fp32 参考的实测最大差 4.96e-5 留了 2 倍余量，比两个 bug 的 1e-1 小三个数量级，对 RL 来说 1e-4 的 logprob 差对应重要性比 1.0001，可以忽略；
 5. 写进契约，照 `rms_norm` 的写法：
 
 ```python title="假想的 log_softmax IR 算子放宽 float32 容差（写法照 vllm/ir/ops/layernorm.py）"
@@ -931,7 +947,7 @@ ref fp32 atol=0.0001 rtol=0: out of 8208384 -> [0, 8208384, 8207223]
 log_softmax.override_tolerance(torch.float32, atol=1e-4, rtol=0.0)
 ```
 
-vLLM v0.28.0 的 IR 里没有 `log_softmax` 这个算子，上面是按 `rms_norm.override_tolerance(torch.float16, atol=1e-2, rtol=2e-3)` 的写法给的示例。IR 这一层之后被上游弃用（[PR #63371](https://github.com/vllm-project/vllm/pull/63371)），这段示例要说明的是做法：容忍度的例外写在契约文件里，旁边带上理由。
+vLLM v0.35.0 的 IR 里没有 `log_softmax` 这个算子，上面是按 `rms_norm.override_tolerance(torch.float16, atol=1e-2, rtol=2e-3)` 的写法给的示例。IR 这一层之后被上游弃用（[PR #63371](https://github.com/vllm-project/vllm/pull/63371)），这段示例要说明的是做法：容忍度的例外写在契约文件里，旁边带上理由。
 
 ### 2. 量化误差有方向
 
@@ -961,7 +977,7 @@ Table: 同一个点积在六种分段下的误差：bf16 权重与 FP8 权重（
 
 块量化给每一小块权重配一个缩放因子，误差比整张量一个缩放因子小，但方向性还在。这也是为什么[《RL 后训练基础设施（07）》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)把「推理 FP8、训练 bf16」单独列为一个来源：它造成的 logprob 差在 1e-2 到 1e-1，比规约顺序的差大一到两个数量级，而且是系统性的偏移。
 
-批不变模式对这一种不一致不起作用：它只固定规约顺序，不改变权重格式。vLLM v0.28.0 的 `Fp8LinearMethod.apply` 在批不变模式下优先走直接的 FP8 GEMM，不支持时把 FP8 权重反量化成 bf16 再做 GEMM；两种做法用的都是量化后的权重，和 bf16 训练的权重本来就不是同一组数。
+批不变模式对这一种不一致不起作用：它只固定规约顺序，不改变权重格式。vLLM v0.35.0 的 `Fp8LinearMethod.apply` 在批不变模式下优先走直接的 FP8 GEMM，不支持时把 FP8 权重反量化成 bf16 再做 GEMM；两种做法用的都是量化后的权重，和 bf16 训练的权重本来就不是同一组数。
 
 ### 3. 判别：看偏差的均值，再看分布
 
@@ -971,18 +987,20 @@ Table: 同一个点积在六种分段下的误差：bf16 权重与 FP8 权重（
 
 ## 六、vLLM 的批不变模式
 
-> **vLLM 的批不变模式在 Hopper 上为什么只需要关掉 split-K，在 Ampere 上却要替换整个 GEMM？[^q3]**
+> **vLLM 的批不变模式在 Hopper 上已经关掉了 cuBLAS 的 split-K，为什么线性层还要换成自己的矩阵乘？[^q3]**
 
-批不变模式要做的事可以从第三章倒推：凡是按 batch 形状选规约拆法的地方，都要改成一种固定的拆法。vLLM v0.28.0 的文档 `docs/features/batch_invariance.md` 把它标为 beta，硬件要求是 compute capability 8.0 及以上的 NVIDIA GPU，打开方式是环境变量 `VLLM_BATCH_INVARIANT=1`。
+批不变模式要做的事可以从第三章倒推：凡是按 batch 形状选规约拆法的地方，都要改成一种固定的拆法。vLLM v0.35.0 的文档 `docs/features/batch_invariance.md` 把它标为 beta，支持 compute capability 8.0 及以上的 NVIDIA GPU、AMD Instinct 和 Intel XPU，本章只讲 NVIDIA；打开方式是环境变量 `VLLM_BATCH_INVARIANT=1`。
 
 ### 1. 打开之后做了什么
 
 worker 初始化分布式环境时（`init_worker_distributed_environment`）先调用 `init_batch_invariance()`：
 
-```python title="vllm/model_executor/layers/batch_invariant.py：init_batch_invariance（v0.28.0）"
+```python title="vllm/model_executor/determinism/batch_invariant.py：init_batch_invariance（v0.35.0）"
 def init_batch_invariance():
     # this will hit all the csrc overrides as well
     if envs.VLLM_BATCH_INVARIANT:
+        # !ref tuned
+        resolve_tuned_matmul_configs()
         # !ref envs
         override_envs_for_invariance()
         # !ref enable
@@ -997,7 +1015,8 @@ def init_batch_invariance():
 
 **说明**：
 
-- [`override_envs_for_invariance`](#envs) 设环境变量：关掉对称内存 all-reduce，把 `CUBLAS_WORKSPACE_CONFIG` 设成 `:4096:8`，把 NCCL 固定为单通道（`NCCL_MIN_NCHANNELS`、`NCCL_MAX_NCHANNELS` 都是 1）、`Simple` 协议、树形 all-reduce（`NCCL_ALGO=allreduce:tree`），关掉 NVLink 与 InfiniBand 上的交换机内规约（`NCCL_NVLS_ENABLE=0`、`NCCL_COLLNET_ENABLE=0`），并关掉 AOT 编译（`VLLM_USE_AOT_COMPILE=0`）；
+- [`resolve_tuned_matmul_configs`](#tuned) 按 GPU 架构取出批不变矩阵乘的分块参数表，本章第 4 节用到；
+- [`override_envs_for_invariance`](#envs) 设环境变量：关掉对称内存 all-reduce，把 `CUBLAS_WORKSPACE_CONFIG` 设成 `:4096:8`，把 NCCL 固定为单通道（`NCCL_MIN_NCHANNELS`、`NCCL_MAX_NCHANNELS` 都是 1）、`Simple` 协议、树形 all-reduce（`NCCL_ALGO=ring,tree;allreduce:tree`），关掉 NVLink 与 InfiniBand 上的交换机内规约（`NCCL_NVLS_ENABLE=0`、`NCCL_COLLNET_ENABLE=0`），关掉 AOT 编译（`VLLM_USE_AOT_COMPILE=0`），再打开 Inductor 自己的批不变开关（`torch._inductor.config.batch_invariant`）；
 - [`enable_batch_invariant_mode`](#enable) 在 ATen 层替换算子，下一节讲；
 - [关掉 TF32](#tf32)：fp32 矩阵乘不再用 [TF32](# "tip: TensorFloat-32：Ampere 起 Tensor Core 支持的一种格式，fp32 输入在乘法时只保留 10 位尾数，比 fp32 快、精度低。") 的低精度乘法。
 
@@ -1005,11 +1024,11 @@ def init_batch_invariance():
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
-%% 图：worker 初始化时批不变设置的生效顺序（vLLM v0.28.0 gpu_worker.py）
+%% 图：worker 初始化时批不变设置的生效顺序（vLLM v0.35.0 gpu_worker.py）
 flowchart TB
     A["<b>Worker.init_device</b><br/>• 选定这张卡"]
     B["<b>init_batch_invariance()</b><br/>• 写 NCCL_*、CUBLAS_WORKSPACE_CONFIG 等环境变量<br/>• 在 ATen 层替换算子、关 TF32"]
-    C["<b>set_custom_all_reduce</b><br/>• 参数来自 parallel_config.disable_custom_all_reduce<br/>• 批不变模式下已被设成 True"]
+    C["<b>set_custom_all_reduce</b><br/>• 参数来自 parallel_config.disable_custom_all_reduce<br/>• 批不变模式不改它：custom all-reduce 保持打开"]
     D["<b>init_distributed_environment</b><br/>• 建 NCCL 通信器，这时读 NCCL_ALGO、通道数"]
     E["<b>load_model</b><br/>• 线性层、RMSNorm 按 VLLM_BATCH_INVARIANT 选实现"]
     F["<b>第一次前向</b><br/>• 第一次调 cuBLAS，PyTorch 解析 workspace 配置并缓存"]
@@ -1024,85 +1043,101 @@ flowchart TB
 
 - 这几步都在 `init_worker_distributed_environment` 和它之后，前三步在同一个函数里，`init_batch_invariance()` 是它的第一行；
 - NCCL 在建通信器时读环境变量，cuBLAS 的 workspace 配置在第一次调用时解析并缓存，**都晚于 `init_batch_invariance()`**，所以在这里设环境变量有效；
-- 反过来，在自己的代码里等模型跑过一次前向之后再设 `CUBLAS_WORKSPACE_CONFIG`，已经不起作用了。这也是本章第 7 节的练习要求在 `import vllm` 之前设环境变量的原因之一。
+- 反过来，在自己的代码里等模型跑过一次前向之后再设 `CUBLAS_WORKSPACE_CONFIG`，已经不起作用了。这也是本章第 8 节的练习要求在 `import vllm` 之前设环境变量的原因之一。
 
 另外几处不在这个函数里，由各自的模块读同一个环境变量：
 
 | 位置 | 批不变模式下的做法 |
 |---|---|
-| `vllm/config/parallel.py` | `disable_custom_all_reduce = True`，张量并行的 all-reduce 不走 custom all-reduce |
-| `vllm/config/vllm.py` | 关掉 cascade attention（共享前缀单独算再合并的做法） |
-| `csrc/core/batch_invariant.hpp` | C++ 侧的 `vllm_is_batch_invariant()`，`rms_norm` 等 kernel 据此固定 block 大小 |
+| `cuda_communicator.py`、`custom_all_reduce.py` | FlashInfer 的 all-reduce 不启用；custom all-reduce 不再有大小上限，大消息切段做（本章第 5 节） |
+| `vllm/config/vllm.py` | 关掉融合 all-reduce + RMSNorm；模型有调好的矩阵乘参数时不用 `torch.compile`，改用可中断的 CUDA Graph（本章第 4 节） |
+| `csrc/core/utils.hpp` | C++ 侧的 `vllm_is_batch_invariant()`，`rms_norm` 等 kernel 据此固定 block 大小 |
 | `vllm/model_executor/layers/linear.py` | 非量化线性层的 `apply` 直接调用 `linear_batch_invariant` |
 | `vllm/model_executor/layers/vocab_parallel_embedding.py` | LM head 同样调用 `linear_batch_invariant` |
 | `vllm/model_executor/layers/layernorm.py` | `RMSNorm.forward_cuda` 调用 `rms_norm_batch_invariant` |
-| `vllm/model_executor/layers/fused_moe/fused_moe.py` | 不读调优好的 JSON 配置，用一组固定的分块参数；top-k 要求排序 |
+| `vllm/model_executor/layers/fused_moe/fused_moe.py` | 不读调优好的 JSON 配置，按专家的形状取一组固定的分块参数，和 token 数无关；top-k 要求排序 |
 
-Table: 批不变模式在 init_batch_invariance 之外改动的地方（vLLM v0.28.0）
+Table: 批不变模式在 init_batch_invariance 之外改动的地方（vLLM v0.35.0）
 
 ### 2. ATen 层替换的算子
 
 `enable_batch_invariant_mode` 用 `torch.library.Library("aten", "IMPL")` 在当前平台的 DispatchKey 上重新注册了一批 ATen 算子的实现。DispatchKey 的机制在[《无状态小算子——RMSNorm、激活与 RoPE》](/stateless-operators-rmsnorm-activation-and-rope.html#3-dispatcher-与-dispatchkey按设备挂实现)讲过：一个键上只能挂一个实现，后注册的覆盖先注册的。
 
-```python title="vllm/model_executor/layers/batch_invariant.py：enable_batch_invariant_mode（v0.28.0，节选）"
+```python title="vllm/model_executor/determinism/batch_invariant.py：enable_batch_invariant_mode（v0.35.0，节选）"
 _batch_invariant_LIB = torch.library.Library("aten", "IMPL")
 key = current_platform.dispatch_key
 
-if current_platform.is_cuda():
-    # !ref sm80
-    if current_platform.is_device_capability_family(80):
-        # SM80 (Ampere) cannot rely on cuBLASLt-only determinism; install
-        # the triton persistent matmul overrides for mm/addmm/matmul/linear.
-        # !ref gemm +3
+if current_platform.is_cuda_alike():
+    # !ref sm80 +2
+    if current_platform.is_rocm() or current_platform.is_device_capability_family(
+        80
+    ):
+        # Neither cuBLASLt on SM80 (Ampere) nor hipBLASLt can be made batch
+        # invariant; install the triton persistent matmul overrides for
+        # mm/addmm/matmul/linear.
+        # !ref gemm +5
         _batch_invariant_LIB.impl("aten::mm", mm_batch_invariant, key)
         _batch_invariant_LIB.impl("aten::addmm", addmm_batch_invariant, key)
+        _batch_invariant_LIB.impl("aten::mm.out", mm_out_batch_invariant, key)
+        _batch_invariant_LIB.impl("aten::addmm.out", addmm_out_batch_invariant, key)
         _batch_invariant_LIB.impl("aten::matmul", matmul_batch_invariant, key)
         _batch_invariant_LIB.impl("aten::linear", linear_batch_invariant, key)
     else:
-        # Hopper (SM90) and Blackwell (SM100): the only source of batch
-        # variance is split-k, which we disable via the cuBLAS workspace
-        # config.
+        # Hopper (SM90) and Blackwell (SM100): aten matmuls are not
+        # overridden here; the cuBLAS workspace config below disables
+        # split-k. That alone does not make cuBLAS batch invariant for
+        # every shape (e.g. narrow MoE router projections), so unquantized
+        # Linear layers use the Triton linear_batch_invariant on every
+        # CUDA device (see #35404).
         # !ref ws +1
         os.environ["CUBLAS_WORKSPACE_CONFIG"] = ":16:8"
         os.environ["CUBLASLT_WORKSPACE_SIZE"] = "1"
-
-# !ref common +3
-_batch_invariant_LIB.impl("aten::_log_softmax", _log_softmax_batch_invariant, key)
+...
+# !ref common +5
+_batch_invariant_LIB.impl("aten::mean.dim", mean_batch_invariant, key)
+_batch_invariant_LIB.impl(
+    "aten::_log_softmax", _log_softmax_batch_invariant, key
+)
 _batch_invariant_LIB.impl("aten::softmax", softmax_batch_invariant, key)
 _batch_invariant_LIB.impl("aten::_softmax", softmax_batch_invariant, key)
-_batch_invariant_LIB.impl("aten::mean.dim", mean_batch_invariant, key)
-# !ref bmm +3
+# !ref bmm +5
 _batch_invariant_LIB.impl(
     "aten::bmm", bmm_batch_invariant, key, allow_override=True
 )
-torch.bmm = bmm_batch_invariant
-
-# !ref rpr +4
-torch.backends.cuda.matmul.allow_fp16_reduced_precision_reduction = (False, False)
-torch.backends.cuda.matmul.allow_bf16_reduced_precision_reduction = (False, False)
+_batch_invariant_LIB.impl(
+    "aten::bmm.out", bmm_out_batch_invariant, key, allow_override=True
+)
+reduced_precision_val = (False, False)
+# !ref rpr +7
+torch.backends.cuda.matmul.allow_fp16_reduced_precision_reduction = (
+    reduced_precision_val
+)
+torch.backends.cuda.matmul.allow_bf16_reduced_precision_reduction = (
+    reduced_precision_val
+)
 if current_platform.is_cuda():
     torch.backends.cuda.preferred_blas_library(backend="cublaslt")
 ```
 
-节选省略了函数头、XPU 分支、fp16 分块大小的设置；最后两行源码里先按 PyTorch 版本算出 `(False, False)` 再赋值，这里直接写成了结果。
+节选省略了函数头、XPU 分支、分块大小的设置，和 `mm` 带输出类型的两个重载。
 
 **说明**：
 
 - [`is_device_capability_family(80)`](#sm80) 判断主版本号是否为 8，A100（8.0）、A10（8.6）、L40S（8.9）都算；
-- 这一族上[换掉四个 GEMM 入口](#gemm)，改用 Triton 写的 `matmul_persistent`。源码注释给的理由是 Ampere 上不能只靠 cuBLASLt 保证确定的规约；
-- 其他 CUDA 架构（Hopper、Blackwell）不换 GEMM，只[把 cuBLAS 与 cuBLASLt 的 workspace 设得很小](#ws)，下一节讲为什么这样就关掉了 split-K；
-- 所有平台都换掉[两个 softmax、`_log_softmax`、`mean.dim`](#common)，以及 [`bmm`](#bmm)。`bmm` 显式写了 `allow_override=True`：源码注释说 PyTorch 2.12 起 CUDA 上已经用 Python 注册了一个内置的 Triton `bmm` kernel（`torch._native.ops.bmm_outer_product`）。PyTorch 2.12 的 `Library.impl` 默认 `allow_override=False`，同一个算子、同一个键上已有 Python 注册时会报错；2.13 起默认改成了 `True`，vLLM v0.28.0 钉的 2.13.0 上不写也能覆盖，显式写上在两个版本上都成立。同时还把 Python 层的 `torch.bmm` 直接换掉；
-- [最后四行](#rpr)关掉 cuBLAS 在 fp16、bf16 上的低精度规约与 split-K，并让 PyTorch 优先用 cuBLASLt。
+- 这一族上[换掉四个 GEMM 入口](#gemm)，改用 Triton 写的 `matmul_persistent`。源码注释给的理由是 Ampere 上没有办法让 cuBLASLt 做到批不变。`mm.out`、`addmm.out` 也要换：Inductor 编译出来的图调用的是带 `out` 参数的重载，只换默认的那个，编译后就仍走 cuBLAS；
+- 其他 CUDA 架构（Hopper、Blackwell）不换 GEMM，只[把 cuBLAS 与 cuBLASLt 的 workspace 设得很小](#ws)，下一节讲为什么这样就关掉了 split-K。但注释接着写明，**关掉 split-K 还不够**：有些形状上 cuBLAS 仍会随 batch 变，例子是很窄的 MoE 路由投影。这来自 [#35404](https://github.com/vllm-project/vllm/pull/35404)：在 H100 上跑 gpt-oss-20b 的批不变测试，32 个 prompt 全部不过。所以非量化线性层不经过 cuBLAS，直接用 Triton 的矩阵乘；
+- 所有平台都换掉[两个 softmax、`_log_softmax`、`mean.dim`](#common)，以及 [`bmm`](#bmm)。`bmm` 显式写了 `allow_override=True`：源码注释说 PyTorch 2.12 起 CUDA 上已经用 Python 注册了一个内置的 Triton `bmm` kernel（`torch._native.ops.bmm_outer_product`）。PyTorch 2.12 的 `Library.impl` 默认 `allow_override=False`，同一个算子、同一个键上已有 Python 注册时会报错；2.13 起默认改成了 `True`，vLLM v0.35.0 钉的 2.14.0 上不写也能覆盖；
+- [最后几行](#rpr)关掉 cuBLAS 在 fp16、bf16 上的低精度规约与 split-K，并让 PyTorch 优先用 cuBLASLt。
 
 | ATen 算子 | Ampere（8.x） | Hopper、Blackwell | 替换成 |
 |---|---|---|---|
 | `mm`、`addmm`、`matmul`、`linear` | 替换 | 不替换：cuBLASLt + 小 workspace + 关 split-K | `matmul_persistent`（Triton） |
 | `bmm` | 替换 | 替换 | `bmm_batch_invariant`（Triton） |
-| `softmax`、`_softmax` | 替换 | 替换 | `amax`、`exp`、`sum` 组合 |
-| `_log_softmax` | 替换 | 替换 | `_log_softmax_kernel`（Triton，每行一个程序） |
+| `softmax`、`_softmax` | 替换 | 替换 | `_softmax_kernel`（Triton，每行一个程序）；不在最后一维时退回 `amax`、`exp`、`sum` 组合 |
+| `_log_softmax` | 替换 | 替换 | 同一个 `_softmax_kernel`，`LOG=True` |
 | `mean.dim` | 替换 | 替换 | `mean_kernel`（Triton，每个输出元素一个程序） |
 
-Table: 批不变模式在 ATen 层替换的算子（vLLM v0.28.0，CUDA）
+Table: 批不变模式在 ATen 层替换的算子（vLLM v0.35.0，CUDA）
 
 「替换」在分发器里是什么样子：PyTorch 给每个算子一个 `OperatorEntry`，按 DispatchKey 存着一串注册过的实现，新注册的插到最前面，分发表那一格指向最前面的那个。以 A100 上的 `aten::mm` 为例：
 
@@ -1114,7 +1149,7 @@ Table: 批不变模式在 ATen 层替换的算子（vLLM v0.28.0，CUDA）
 - 同一个键上已有实现时，它打印一次 `TORCH_WARN_ONCE`「Overriding a previously registered kernel for the same operator and the same dispatch key」。**worker 日志里有这一行，是确认覆盖生效的最直接证据**：它只打印一次，后面的算子被覆盖时不再提示；
 - `_batch_invariant_LIB` 这个 `Library` 对象要一直活着：对象析构时注册会被撤销，vLLM 把它存在模块级变量里。
 
-注意上面那张替换表只管经过 ATen 分发的调用。模型里的非量化线性层和 LM head 在批不变模式下**不经过 ATen**，直接调用 `linear_batch_invariant`（上一节的表），它内部就是 `matmul_persistent`。这两处只判断 `current_platform.is_cuda_alike()`，不分架构：**在 Hopper 上，模型主干的投影 GEMM 同样是 Triton 的 persistent matmul**，「只关 split-K」管到的是其余经过 `aten::mm` 的调用。
+注意上面那张替换表只管经过 ATen 分发的调用。模型里的非量化线性层和 LM head 在批不变模式下**不经过 ATen**，直接调用 `linear_batch_invariant`（上一节的表），它内部就是 `matmul_persistent`。这两处只判断 `current_platform.is_cuda_alike()`，不分架构：**在 Hopper 上，模型主干的投影 GEMM 同样是 Triton 的 persistent matmul**，关 split-K 管到的是其余经过 `aten::mm` 的调用。
 
 ### 3. Hopper 上怎样关掉 split-K
 
@@ -1170,27 +1205,49 @@ flowchart LR
 
 **说明**：
 
-- `matmul_persistent` 启动 `min(NUM_SMS, tile 数)` 个程序，每个程序按 `tile_id += NUM_SMS` 轮流领取输出 tile，所以叫 persistent。bf16 的配置是 `BLOCK_SIZE_M = BLOCK_SIZE_N = 128`、`BLOCK_SIZE_K = 64`；
-- 一个 tile 由一个程序算完：fp32 的 `accumulator` 沿 `ki = 0 … k_tiles − 1` 依次 `tl.dot`，K = 4096 时是 64 次，没有 workspace，也没有跨程序的合并；
-- M 变了，只是 tile 的行数变了：第 m 行总在第 m // 128 行 tile 里，那个 tile 的 `ki` 循环和 M 无关。**第 m 行的结果只取决于这一行自己的 K 循环**；
+- `matmul_persistent` 启动 `min(NUM_SMS, tile 数)` 个程序，每个程序按 `tile_id += NUM_SMS` 轮流领取输出 tile，所以叫 persistent。bf16 没有专门调过的形状用 `BLOCK_SIZE_M = BLOCK_SIZE_N = 128`、`BLOCK_SIZE_K = 64`；
+- Llama 3 8B 的 QKV 投影（N = 6144，K = 4096）在 H100 上有一组调好的参数，写在 `batch_invariant_configs.py` 里：输出 tile 的大小按 M 分 10 档，`BLOCK_SIZE_K` 却只有一个值 128；
+- 一个 tile 由一个程序算完：fp32 的 `accumulator` 沿 `ki = 0 … 31` 依次 `tl.dot`，没有 workspace，也没有跨程序的合并；
+- M 从 4 变成 300，输出 tile 从 16 × 64 换成 64 × 128，第 5 行和谁装在一个 tile 里变了；沿 K 的切点和先后没变。**一行的结果只取决于这一行自己的 K 循环**，所以 tile 大小可以放心按 M 调优，K 方向的块宽不行；
 - 哪个程序领到哪个 tile 随 M 变，但这不影响结果：同一个 tile 不论谁算，循环都一样。
+
+调好的参数要按本步真实的 M 去查。`torch.compile` 编译时会把查到的那一档固定进图里，换了 M 也不再重查。所以模型里有调过参数的形状时，vLLM 在批不变模式下默认不编译，改用可中断的 CUDA Graph，每个捕获尺寸各查一次（`VLLM_USE_BREAKABLE_CUDAGRAPH=0` 可以退出）。H100 上的 Llama 3 8B、Qwen3-8B 都属于这种。
 
 逐行的算子用同一个思路，每行一个程序，分块大小写死：
 
 | kernel | 每个程序负责 | 分块 | 规约顺序 |
 |---|---|---|---|
 | `_rms_norm_kernel` | 一行 | `BLOCK_SIZE = 1024` | 1024 一块，块内 `tl.sum`，块间按顺序累加，fp32 |
-| `_log_softmax_kernel` | 一行 | `BLOCK_SIZE = 1024` | 先求最大值，再按块累加 exp，最后取 log |
+| `_softmax_kernel` | 一行 | `BLOCK_SIZE = 1024` | 先求最大值，再按块累加 exp，最后相除；`log_softmax` 再取 log |
 | `mean_kernel` | 一个输出元素 | `BLOCK_SIZE = 1024` | 沿规约维按块累加，再除以长度 |
 | `bmm_kernel` | 一个矩阵的一个 tile | 与 `matmul_persistent` 相同 | 沿 K 按块累加 |
 
-Table: 批不变模式的逐行 kernel（vLLM v0.28.0 batch_invariant.py）
+Table: 批不变模式的逐行 kernel（vLLM v0.35.0 batch_invariant.py）
 
-RMSNorm 在批不变模式下的路径分两种：不带残差时，`RMSNorm.forward_cuda` 调用 `rms_norm_batch_invariant`，走上表的 `_rms_norm_kernel`；带残差时，它调用 `vllm._custom_ops.fused_add_rms_norm`，也就是第三章那个 C++ kernel，靠 `vllm_is_batch_invariant()` 把 block 固定在 1024。
+RMSNorm 走哪条路，看模型这时编不编译：
 
-`forward_cuda` 只在 `RMSNorm` 这个 CustomOp 启用时才会经过（不开编译，或者在 `custom_ops` 里打开了 `rms_norm`）。默认开编译时，`custom_ops` 为 `none`，RMSNorm 走参考实现，由 Inductor 生成规约 kernel；v0.28.0 里 `VLLM_BATCH_INVARIANT` 不改变编译配置，也不改变 IR 算子的优先级表。这条路径上的批不变依赖 Inductor 生成的逐行规约不随行数变，这一点本文没有单独核实。vLLM 的端到端测试 `test_logprobs_bitwise_batch_invariance_bs1_vs_bsN` 用的是默认配置（开编译）。
+| 情形 | RMSNorm 跑的实现 | 靠什么批不变 |
+|---|---|---|
+| 不编译（上面说的 Llama 3 8B，或 `--enforce-eager`） | `RMSNorm.forward_cuda` 调 `rms_norm_batch_invariant`，也就是上表的 `_rms_norm_kernel`，带不带残差都是它 | 每行一个程序，1024 一块按顺序累加 |
+| 编译（没有调过参数的模型） | 参考实现，由 Inductor 生成规约 kernel | `torch._inductor.config.batch_invariant`：选规约 kernel 的参数时，把行数按至少 4096 算，行数不同也得到同一组参数 |
+| 直接调用 C++ 的 `_C.rms_norm` | 第三章那个 kernel | `vllm_is_batch_invariant()` 把线程上限固定为 1024 |
 
-### 5. 对 attention backend 的要求
+Table: 批不变模式下 RMSNorm 的三条路径（vLLM v0.35.0，PyTorch v2.14.0）
+
+### 5. 固定顺序的 all-reduce
+
+第三章第 3 节里，张量并行的 all-reduce 按消息大小在四种实现之间换。批不变模式只留下 vLLM 自己的 custom all-reduce，因为它的求和顺序可以固定。用一个数跟到底：某个 token 的某一维，在 4 张卡上的部分和是 256、1、1、1。
+
+![批不变模式下 custom all-reduce 对同一个数的求和顺序：小消息与大消息](/img/in-post/numerical-contracts-and-train-inference-consistency-fixed-allreduce.svg)
+
+**说明**：
+
+- 每个数都按 GPU 0、1、2、3 的先后相加，加法在 fp32 里做，最后写回 bf16 只舍入一次：256 + 1 + 1 + 1 = 259，舍入成 260。这个数排在消息的哪个位置都一样；
+- 默认模式下消息到了 8 MiB 就换实现，批不变模式取消了这个上限：`should_custom_ar` 直接返回真，超过缓冲区的消息按 8 MiB 一段切开，一段一段做；
+- custom all-reduce 内部有两个 kernel，小消息用一阶段的，大一些用两阶段的。以前两阶段的从本卡开始轮着加，顺序和一阶段不同；2026-11-04 的 [#57042](https://github.com/vllm-project/vllm/pull/57042) 把它也改成按 GPU 编号的先后，换 kernel 才不影响结果；
+- 剩下一个缺口：消息的字节数不是 16 的倍数时 custom all-reduce 接不了，会落到 NCCL。文档写明这种情形还不支持，例如 bf16 下隐藏维度不是 8 的倍数。常见模型都满足。
+
+### 6. 对 attention backend 的要求### 5. 对 attention backend 的要求
 
 attention 后端各自声明支不支持批不变：`AttentionBackend.supports_batch_invariance()` 默认返回 `False`，选择器在 `VLLM_BATCH_INVARIANT=1` 时把不支持的后端标为不可用（理由 `batch invariance not supported`）。
 
@@ -1200,25 +1257,25 @@ attention 后端各自声明支不支持批不变：`AttentionBackend.supports_b
 | `TRITON_ATTN` | 是 | 只用 2D kernel，不切分 KV |
 | `FLEX_ATTENTION` | 是 | `BLOCK_M`、`BLOCK_N` 默认 16，`IS_DIVISIBLE=False` |
 | `FLASH_ATTN_MLA`、`TRITON_MLA` | 是 | MLA 模型用 |
-| `FLASHINFER` | 否 | 类里没有覆盖 `supports_batch_invariance`；测试注释写着因 CTA 大小问题暂时禁用（FlashInfer issue #2424） |
+| `FLASHINFER` | 否 | 没有声明 `supports_batch_invariance`；测试注释写着因 CTA 大小问题暂时禁用（FlashInfer issue #2424） |
 
-Table: 各 attention 后端对批不变模式的支持（vLLM v0.28.0）
+Table: 各 attention 后端对批不变模式的支持（vLLM v0.35.0）
 
 要求归结为一条：**KV 方向的规约不能切分，或者切分方式必须固定**。FlashAttention 和 Triton 都选了不切；FlexAttention 选了固定 tile 大小。
 
-### 6. 代价
+### 7. 代价
 
-vLLM v0.28.0 的文档只写了定性的一句：打开批不变模式可能影响性能，这是为了可复现有意做的取舍。源码里没有基准数字。从上面的改动能数出代价落在哪：
+vLLM v0.35.0 的文档只写了定性的一句：打开批不变模式可能影响性能，这是为了可复现有意做的取舍。源码里没有基准数字。从上面的改动能数出代价落在哪：
 
 | 改动 | 失去的东西 | 影响最大的场景 |
 |---|---|---|
 | 不切分 KV（`num_splits=1`、只用 2D kernel） | decode 时请求少、上下文长，CTA 填不满 SM | 小 batch、长上下文的 decode |
-| GEMM 不用 split-K；非量化线性层改用 Triton persistent matmul | cuBLAS 按形状挑的最快算法 | decode 的小 M GEMM |
-| 关 custom all-reduce、NCCL 单通道树形 | 小消息的低延迟 all-reduce、多通道带宽 | 张量并行 |
-| FlashInfer、FA4、cascade attention 不可用 | 这些后端在各自场景上的优势 | Blackwell；共享长前缀 |
+| GEMM 不用 split-K；非量化线性层改用 Triton persistent matmul，部分形状还放弃 `torch.compile` | cuBLAS 按形状挑的最快算法；编译期的融合 | decode 的小 M GEMM |
+| 只用 custom all-reduce，不融合 all-reduce 与 RMSNorm | 小消息上的 FlashInfer、大消息上的对称内存与 NCCL | 张量并行 |
+| FlashInfer、FA4 不可用 | 这些后端在各自场景上的优势 | Blackwell |
 | fused MoE 不读调优配置 | 按 GPU 型号调好的分块参数 | MoE 模型 |
 
-Table: 批不变模式的代价落在哪里（按 vLLM v0.28.0 源码整理，定性）
+Table: 批不变模式的代价落在哪里（按 vLLM v0.35.0 源码整理，定性）
 
 公开的数字来自 torchtitan v0.3.0 的 `docs/bitwise_parity.md`：dense Qwen3-8B、8 张 H100、训练器和推理引擎都是张量并行 2、推理侧开 CUDA Graph，只切换批不变开关，30 步取中位数。它测的是 TitanRL 的完整批不变配置（`batch_invariant_ops` 的替换、`num_splits=1`、`bmm` 补丁，加上关掉 TF32 与低精度规约），不是单独的 vLLM：
 
@@ -1238,9 +1295,9 @@ Table: torchtitan v0.3.0 文档给出的批不变模式代价（Qwen3-8B，8 张
 - 每步墙钟时间几乎不变，因为这个任务的一步主要花在多轮 rollout 的编排、检索的往返和等待最慢的 rollout 上，计算的变慢被掩盖了。文档也写明，换成计算占主导的负载，2.5 倍左右的变慢会体现在墙钟时间上；
 - 换来的是 logprob 差从最大 1.56 降到每一步都是 0。
 
-### 7. 练习：用 vLLM 对比单独跑与成批跑
+### 8. 练习：用 vLLM 对比单独跑与成批跑
 
-需要一块 compute capability 8.0 以上的 NVIDIA GPU 和 vLLM v0.28.0。分别用 `0` 和 `1` 作为参数各跑一次，比较输出的 token 是否相同、逐 token logprob 的最大差。
+需要一块 compute capability 8.0 以上的 NVIDIA GPU 和 vLLM v0.35.0。分别用 `0` 和 `1` 作为参数各跑一次，比较输出的 token 是否相同、逐 token logprob 的最大差。
 
 ```python title="单独跑与混在 64 个请求里跑的 logprob 对比"
 import os
@@ -1286,8 +1343,8 @@ print("max |delta logprob|:", max(abs(x - y) for x, y in zip(a[:n], b[:n])))
 | 级别 | 含义 | 需要什么 | 代价 | 例子 |
 |---|---|---|---|---|
 | 逐位相同（跨实现） | 训练器与推理引擎，同一输入逐位相同 | 两边逐算子用同一个 kernel，且都批不变；精度设置一致；并行度相同 | 推理侧放弃引擎自己的融合 kernel；计算慢 2.4 到 2.9 倍（torchtitan 文档的一组数据）；不支持序列并行 | TitanRL 的批不变配置 |
-| 同实现批不变 | 同一个引擎里，结果与 batch 组成无关 | `VLLM_BATCH_INVARIANT=1`，所有用到的后端都声明支持 | 不切 K、不切 KV；关 custom all-reduce；部分后端不可用；vLLM 没有公布数字 | vLLM 的批不变模式 |
-| 容忍度内 | 每个算子和参考实现差在按数据类型的容忍度内 | 参考实现、容忍度表、自动比对的测试 | 几乎为零：kernel 可以按形状自由选规约方式 | vLLM v0.28.0 里 IR 算子的 `test_impls`，引擎默认 |
+| 同实现批不变 | 同一个引擎里，结果与 batch 组成无关 | `VLLM_BATCH_INVARIANT=1`，所有用到的后端都声明支持 | 不切 K、不切 KV；all-reduce 只用一种实现；部分后端不可用；vLLM 没有公布数字 | vLLM 的批不变模式 |
+| 容忍度内 | 每个算子和参考实现差在按数据类型的容忍度内 | 参考实现、容忍度表、自动比对的测试 | 几乎为零：kernel 可以按形状自由选规约方式 | vLLM v0.35.0 里 IR 算子的 `test_impls`，引擎默认 |
 | 分布一致 | 输出的分布或下游指标一致，单次输出可以不同 | 评测集、阈值 | 评测的算力与时间；单次结果不可比 | 量化模型的 GSM8K 阈值；`flashinfer_sample` 只保证和参考采样「统计上等价」 |
 
 Table: 四级一致性：含义、条件与代价
@@ -1348,7 +1405,7 @@ flowchart TB
 | 逐位相同（跨实现） | 用到它的 RL 系统负责人 | torchtitan 的 `docs/bitwise_parity.md` 与批不变配置 | 每一步记录的 logprob 差，要求为 0 |
 | 分布一致 | 模型与评测的负责人 | `tests/evals/gsm8k/configs/*.yaml` 的阈值；调用处的文档字符串 | 评测任务 |
 
-Table: 各级一致性由谁定标准、写在哪、由谁验收（vLLM v0.28.0 与 torchtitan v0.3.0）
+Table: 各级一致性由谁定标准、写在哪、由谁验收（vLLM v0.35.0 与 torchtitan v0.3.0）
 
 **说明**：
 
@@ -1374,10 +1431,10 @@ Table: 选一致性级别的两个决策例子
 ## 八、本文小结
 
 1. **根源是浮点加法不满足结合律**：同一行数换一种分段求和，结果就不同，三个结果没有哪个「更对」。规约在矩阵乘的 K 方向、RMSNorm 的平方和、attention 对 KV 的求和、张量并行的 all-reduce 里都有。
-2. **第一种不一致：同一实现随 batch 组成换规约顺序**。vLLM v0.28.0 的 `rms_norm` kernel 按 token 数是否小于 256 把线程上限定为 1024 或 256，hidden 4096、bf16 时实际是 512 或 256 个线程；Triton attention 在请求少、全是 decode 时把 KV 切成 16 段；cuBLAS 按形状选不选 split-K。判别方法是单独跑与成批跑对比，再打开批不变模式看差异是否消失。批不变比确定性更强。
+2. **第一种不一致：同一实现随 batch 组成换规约顺序**。vLLM v0.35.0 的 `rms_norm` kernel 按 token 数是否小于 256 把线程上限定为 1024 或 256，hidden 4096、bf16 时实际是 512 或 256 个线程；Triton attention 在请求少、全是 decode 时把 KV 切成 16 段；cuBLAS 按形状选不选 split-K。判别方法是单独跑与成批跑对比，再打开批不变模式看差异是否消失。批不变比确定性更强。
 3. **第二种不一致：不同实现各有各的顺序**。provider 之间、编译与不编译之间、训练器与推理引擎之间都是。两边各自批不变还不够，逐位相同需要两边逐算子用同一个 kernel；torchtitan 的 TitanRL 为此对齐了 GEMM、softmax、attention 的切分、NCCL、MoE gate 的 `bmm`、logprob 的计算路径和 RoPE 的精度。判别用两步：端到端逐层导出看差异从哪里放大，再把同一份输入回放给两边的同名模块、各自和 fp64 比，超出容差的那个模块就是 bug 所在；MoE 还要比路由，gate 分数差 fp32 一个最低位就可能换掉一个专家。
 4. **第三种不一致：精度格式与量化**。容忍度按数据类型分档，档距就是格式的舍入粒度。给新算子定容差按六步走：写契约、列误差来源、和比两边都精确的参考实测、留余量定值、注入 bug 反向验证、写进契约；词表 128256 的 fp32 `log_softmax` 上，fp32 参考自己就差 fp64 4.75e-5，拿它当基准会冤枉正确的 kernel。量化误差有方向，均值不为 0，批不变模式对它不起作用，只能用容忍度或分布级指标验收。
-5. **vLLM 的批不变模式**在 ATen 层替换 `bmm`、两个 softmax、`_log_softmax`、`mean.dim`，Ampere 上再替换 `mm`、`addmm`、`matmul`、`linear`；Hopper、Blackwell 上靠 1 KiB 的 cuBLASLt workspace、不跨 CTA 的规约方案关掉 split-K。非量化线性层和 LM head 在所有 CUDA 架构上都直接用 Triton 的 persistent matmul。attention 只能用声明支持的后端，KV 方向不切分；custom all-reduce 关闭，NCCL 单通道树形。
+5. **vLLM 的批不变模式**在 ATen 层替换 `bmm`、两个 softmax、`_log_softmax`、`mean.dim`，Ampere 上再替换 `mm`、`addmm`、`matmul`、`linear`；Hopper、Blackwell 上靠 1 KiB 的 cuBLASLt workspace、不跨 CTA 的规约方案关掉 split-K，但这不能让 cuBLAS 在所有形状上都批不变。非量化线性层和 LM head 在所有 CUDA 架构上都直接用 Triton 的 persistent matmul：输出 tile 可以按 M 换大小，K 方向的块宽固定。attention 只能用声明支持的后端，KV 方向不切分；all-reduce 只用 custom all-reduce，按 GPU 编号的先后相加，大消息切段。
 6. **一致性分四级**：跨实现逐位相同、同实现批不变、容忍度内、分布一致，每升一级都要用性能换。框架默认只承诺容忍度级；要哪一级由结果的使用者决定，每一级的标准都要落成一个会失败的检查。
 
 ## 九、自测
@@ -1388,22 +1445,22 @@ Table: 选一致性级别的两个决策例子
    分 4 段：段内和 256、2、2、2（256 + 1 = 257 舍入回 256），合并 256 + 2 + 2 + 2 = 262。不分段：7 次 256 + 1 都舍入回 256，结果 256。精确和 263，bf16 的最近可表示值是 264。
    </details>
 
-2. vLLM v0.28.0 不开批不变模式时，`rms_norm` 的 CUDA kernel（Llama 3 8B，hidden 4096，bf16）在一步有 300 个 token 和只有 1 个 token 时，各用多少线程的 block？为什么这会让同一个 token 的输出不同？
+2. vLLM v0.35.0 不开批不变模式时，`rms_norm` 的 CUDA kernel（Llama 3 8B，hidden 4096，bf16）在一步有 300 个 token 和只有 1 个 token 时，各用多少线程的 block？为什么这会让同一个 token 的输出不同？
 
    <details markdown="1"><summary>答案</summary>
    300 个 token（≥ 256）时上限 256，block 是 min(4096 / 8, 256) = 256 个线程，每个线程读 16 个平方；1 个 token 时上限 1024，block 是 min(512, 1024) = 512 个线程，每个线程读 8 个。线程数变了，每个线程负责的元素和 `BlockReduce` 合并的部分和个数都变了，同一行的平方和按不同顺序累加，末位可以不同。批不变模式把上限固定为 1024，hidden 4096 时恒为 512 个线程。
    </details>
 
-3. 一个只有 1 个请求的纯 decode batch，和一个含 1 个 prefill 的 batch，vLLM 的 Triton attention 后端（Llama 3 8B，8 个 KV 头，不开 CUDA Graph）各走 2D 还是 3D kernel？
+3. 一个只有 1 个请求的纯 decode batch，和一个含 1 个 300 token prefill 的 batch，vLLM 的 Triton attention 后端（Llama 3 8B，8 个 KV 头，不开 CUDA Graph）各走 2D 还是 3D kernel？
 
    <details markdown="1"><summary>答案</summary>
-   阈值是 128 // 8 = 16。只有 1 个请求、全是 decode：`max_seqlen_q = 1`、`num_seqs = 1 ≤ 16`，走 3D，把 KV 切成 16 段。含 prefill：`max_seqlen_q > 1`，走 2D。同一个 decode 请求在两种 batch 里的 KV 求和顺序不同。批不变模式下一律 2D。
+   阈值是 128 // 8 = 16。只有 1 个请求、全是 decode：`max_seqlen_q = 1`、`num_seqs = 1 ≤ 16`，走 3D，把 KV 切成 16 段。含 300 token 的 prefill：`max_seqlen_q = 300 > 8`，走 2D。同一个 decode 请求在两种 batch 里的 KV 求和顺序不同。批不变模式下一律 2D。
    </details>
 
 4. 在 H100 上打开 `VLLM_BATCH_INVARIANT=1` 后，`aten::mm` 被替换了吗？模型里非量化的 QKV 投影走的是 cuBLAS 还是别的？
 
    <details markdown="1"><summary>答案</summary>
-   `aten::mm` 没有被替换：只有主版本号为 8 的 Ampere 一族才替换 `mm`、`addmm`、`matmul`、`linear`，Hopper 上靠 `CUBLAS_WORKSPACE_CONFIG=:16:8`、`CUBLASLT_WORKSPACE_SIZE=1` 和 `(False, False)` 的规约设置关掉 split-K。但 QKV 投影走的不是 cuBLAS：非量化线性层的 `apply` 在批不变模式下直接调用 `linear_batch_invariant`，也就是 Triton 的 `matmul_persistent`，不经过 ATen。
+   `aten::mm` 没有被替换：只有主版本号为 8 的 Ampere 一族才替换 `mm`、`addmm`、`matmul`、`linear`，Hopper 上靠 `CUBLAS_WORKSPACE_CONFIG=:16:8`、`CUBLASLT_WORKSPACE_SIZE=1` 和 `(False, False)` 的规约设置关掉 split-K。但 QKV 投影走的不是 cuBLAS：非量化线性层的 `apply` 在批不变模式下直接调用 `linear_batch_invariant`，也就是 Triton 的 `matmul_persistent`，不经过 ATen：关掉 split-K 以后，cuBLAS 在有些形状上仍会随 batch 变。
    </details>
 
 5. 训练器和推理引擎都打开了各自的批不变模式、都用 bf16，logprob 仍然不同。这是 bug 吗？要做到逐位相同，最少要改什么？
@@ -1434,8 +1491,8 @@ Table: 选一致性级别的两个决策例子
 
 [^q1]: 按顺序排除三种来源。先固定 batch 组成（或两边都打开批不变模式），排除随 batch 变的差异；再确认两边的精度格式相同，FP8 对 bf16 这类差异有方向、均值不为 0，只能按分布级指标验收；剩下的是实现不同：让两边各自和 fp32 或 fp64 的参考比，都在数据类型的容忍度内就是规约顺序的噪声，超出的一边有 bug，用逐层导出激活找第一个出差的算子。要不要修取决于用途：dense 模型上规约顺序带来的逐 token 差在 1e-4 到 1e-3，RL 可以用重算或截断的重要性采样处理；需要逐位相同时，只能让两边逐算子用同一个 kernel。详见[第四章](#四不同实现之间)、[第五章](#五精度格式与量化)。
 
-[^q2]: 因为批不变只保证每一边内部不随 batch 组成变，两边用的仍是不同的 kernel，规约顺序本来就不同。torchtitan v0.3.0 与 vLLM v0.28.0 之间：RMSNorm 一边是 ATen 的 `_fused_rms_norm`、一边是 Inductor 生成的 kernel；logprob 一边是 `-F.cross_entropy`、一边是 Triton 的 `_topk_log_softmax_kernel`；MoE 的 gate 一边落到 `aten::mm`、一边落到 `aten::bmm`。TitanRL 的做法是统一模型定义，两边共用同一组批不变 kernel，再把推理侧的 `bmm` 和 logprob 计算换成和训练器相同的实现，并要求两边张量并行度相同。详见[第四章](#四不同实现之间)。
+[^q2]: 因为批不变只保证每一边内部不随 batch 组成变，两边用的仍是不同的 kernel，规约顺序本来就不同。torchtitan v0.3.0 与 vLLM v0.35.0 之间：RMSNorm 一边是 ATen 的 `_fused_rms_norm`、一边是 Inductor 生成的 kernel；logprob 一边是 `-F.cross_entropy`、一边是 Triton 的 `_topk_log_softmax_kernel`；MoE 的 gate 一边落到 `aten::mm`、一边落到 `aten::bmm`。TitanRL 的做法是统一模型定义，两边共用同一组批不变 kernel，再把推理侧的 `bmm` 和 logprob 计算换成和训练器相同的实现，并要求两边张量并行度相同。详见[第四章](#四不同实现之间)。
 
-[^q3]: vLLM v0.28.0 的源码注释认为 Hopper 与 Blackwell 上批相关差异的唯一来源是 split-K，所以那里不替换 `aten::mm` 一类入口，只把 `CUBLAS_WORKSPACE_CONFIG` 设成 `:16:8`（128 KiB）、`CUBLASLT_WORKSPACE_SIZE` 设成 1 KiB，并以 `(False, False)` 关掉低精度规约与 split-K，cuBLASLt 选不了需要 workspace 的跨 CTA 规约算法。Ampere 一族（主版本号 8）上注释说不能只靠 cuBLASLt 保证，所以把 `mm`、`addmm`、`matmul`、`linear` 换成 Triton 的 `matmul_persistent`。两种情况下都替换 `bmm`、`softmax`、`_softmax`、`_log_softmax`、`mean.dim`。另外，模型里的非量化线性层和 LM head 在批不变模式下不经过 ATen，在所有 CUDA 架构上都直接调用 `linear_batch_invariant`，即 Triton 的 persistent matmul。详见[第六章](#六vllm-的批不变模式)。
+[^q3]: 因为关掉 split-K 还不够。Hopper 上 vLLM 把 `CUBLASLT_WORKSPACE_SIZE` 设成 1 KiB、并以 `(False, False)` 关掉低精度规约与 split-K，cuBLASLt 就选不了跨 CTA 规约的算法；但有些形状（例如很窄的 MoE 路由投影）上，cuBLAS 的结果仍会随 batch 变，gpt-oss-20b 的批不变测试因此全部不过（#35404）。所以非量化线性层和 LM head 不经过 ATen，在所有 CUDA 架构上都直接调用 `linear_batch_invariant`，即 Triton 的 persistent matmul：输出 tile 的大小可以按 M 换，沿 K 的块宽和先后固定。Ampere 上连关 split-K 都靠不住，所以把经过 ATen 的 `mm`、`addmm`、`matmul`、`linear` 也一起换掉。两种架构都替换 `bmm`、`softmax`、`_softmax`、`_log_softmax`、`mean.dim`。详见[第六章](#六vllm-的批不变模式)。
 
-[^q4]: 四级：跨实现逐位相同，要两边逐算子用同一个 kernel 且都批不变，torchtitan 文档给的一组数据是计算慢 2.4 到 2.9 倍；同实现批不变，要不切 K、不切 KV、关 custom all-reduce、部分后端不可用，vLLM 没有公布数字；容忍度内，几乎没有性能代价；分布一致，代价是评测的算力与时间。框架默认只承诺容忍度级（PyTorch 明说不保证批量与逐个计算逐位相同，vLLM 的算子按容忍度比对参考实现、整模型按评测阈值验收）。要哪一级由结果的使用者决定；签字的是落成检查的标准：`tolerances.py` 与 `test_impls`、`tests/v1/determinism/` 的逐位测试、logprob 差为 0 的记录、评测阈值。详见[第七章](#七一致性的分级)。
+[^q4]: 四级：跨实现逐位相同，要两边逐算子用同一个 kernel 且都批不变，torchtitan 文档给的一组数据是计算慢 2.4 到 2.9 倍；同实现批不变，要不切 K、不切 KV、all-reduce 只用一种实现、部分后端不可用，vLLM 没有公布数字；容忍度内，几乎没有性能代价；分布一致，代价是评测的算力与时间。框架默认只承诺容忍度级（PyTorch 明说不保证批量与逐个计算逐位相同，vLLM 的算子按容忍度比对参考实现、整模型按评测阈值验收）。要哪一级由结果的使用者决定；签字的是落成检查的标准：`tolerances.py` 与 `test_impls`、`tests/v1/determinism/` 的逐位测试、logprob 差为 0 的记录、评测阈值。详见[第七章](#七一致性的分级)。

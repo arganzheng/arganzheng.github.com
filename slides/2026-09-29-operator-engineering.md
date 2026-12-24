@@ -15,18 +15,18 @@ transition: slide
 
 > **契约只写一份、由框架持有**；实现按负载和硬件分开、按判据放进不同的库；正确、性能、交付各有一套持续的保证。
 
-| vLLM v0.28.0 里的现象 | 数 |
+| vLLM v0.35.0 里的现象 | 数 |
 |---|---|
 | 同一个 RMSNorm 的实现 | `native`、`vllm_c`、`oink`、`aiter` 四个 |
 | 低比特线性层在 CUDA 上的候选 | 8 个，按性能排序 |
-| `fused_moe/configs/` 下按 GPU 型号调好的 JSON | 330 个 |
-| 钉的 FlashInfer 版本 | vLLM 0.6.16.post3，SGLang 0.6.18 |
+| `fused_moe/configs/` 下按 GPU 型号调好的 JSON | 369 个 |
+| 钉的 FlashInfer 版本 | vLLM 0.7.6.post1，SGLang 0.7.4 |
 
 <aside class="notes" markdown="1">
 总纲：/operator-engineering-from-kernel-to-library-ecosystem.html。
 已有系列回答「一个算子怎么做出来」，本系列回答「几百个算子作为一个整体怎么组织、怎么管」。前置是《算子开发》系列：它把一个算子拆成一份契约、多个实现和一层选择，讲实现路线、多实现的选择与回退、运行与排障，本讲义直接用这些词。
 训练那边：Megatron-LM 的优化器在 Transformer Engine、Apex、PyTorch 三个库之间回退。
-基线：vLLM v0.28.0、PyTorch v2.14.0、torchtitan v0.3.0、Megatron-LM core_v0.18.0、TE v2.18、SGLang v0.5.19、FlashInfer v0.6.18，硬件默认 H100 SXM。第 12 篇《一个理想的算子选择层》讨论的现状以 vLLM v0.35.0 为准。
+基线：vLLM v0.35.0、PyTorch v2.14.0、torchtitan v0.3.0、Megatron-LM core_v0.18.0、TE v2.18、SGLang v1.0.0、FlashInfer 0.7.6.post1，硬件默认 H100 SXM。讲历史的例子保留当时的版本。
 </aside>
 
 ---
@@ -109,7 +109,7 @@ flowchart LR
 <aside class="notes" markdown="1">
 原文 /inference-side-operators.html。这一篇只讲一步推理里有哪些算子、各从哪来、多出哪五类契约；每一类算子怎样实现、怎样接进引擎，在《算子开发》对应的文章里。
 算子（operator / op）有名称、输入输出约定和语义。图节点是一次调用，GPU kernel 是设备上实际执行的函数。一次调用可以对应一个或多个 kernel，多个调用也可以融合成一个 kernel。
-能用同一个调用：vLLM 在 CUDA 上对未量化线性层一律 `F.linear`，按形状挑 kernel 是 cuBLAS 内部的事。唯一不同的选择是 CUDA Graph：纯 decode 补齐后录整图，含 prefill 的 batch 默认分段捕获，超过最大捕获大小 512 不用图。
+能用同一个调用：vLLM 在 H100 上对未量化线性层一律 `F.linear`，按形状挑 kernel 是 cuBLAS 内部的事；B200 上个位数 token 的小批会换成 vLLM 自己的 skinny GEMM。唯一不同的选择是 CUDA Graph：纯 decode 补齐后录整图，含 prefill 的 batch 默认分段捕获，超过最大捕获大小 512 不用图。
 读一遍 15.0 GB 权重至少 4.48 ms；越过拐点要 M 在 319 到 345 之间。
 默认配置下一步推理的 kernel 来自五处：cuBLAS、Inductor 生成的 Triton、vLLM 自己的 kernel、vLLM 维护的 FlashAttention 分支、FlashInfer。
 </aside>
@@ -128,10 +128,10 @@ flowchart LR
 
 <aside class="notes" markdown="1">
 原文 /inference-side-operators.html 第六章。五类契约都不在算子的数学语义里，来自推理的三个特点：权重只读、状态跨步保留、每步很小而步数很多。
-跨步状态：KV 写入用 `slot_mapping`，读取用 `block_table`；slot 号 = 块号 × 16 + 块内偏移，补齐行写 -1，`reshape_and_cache_flash` 见 -1 跳过。逐个 token 的算法在《算子开发》的 /attention-backends-and-kv-cache-operators.html。
+跨步状态：KV 写入用 `slot_mapping`，读取用 `block_table`；slot 号 = 块号 × block_size（默认 64）+ 块内偏移，补齐行写 -1，`reshape_and_cache_flash` 见 -1 跳过。逐个 token 的算法在《算子开发》的 /attention-backends-and-kv-cache-operators.html。
 低比特：组大小 128 的 4 bit 权重每个摊 4.125 bit，15.0 GB → 3.87 GB，读权重下限 1.15 ms。显存里的权重格式属于选中的 kernel：H100 上 GPTQ 4 bit、组 128、bf16 激活选 Machete（CutlassW4A8 要 FP8 激活，被拒），加载后重排权重。量化与打包在 /low-bit-linear-layer-operators.html。
 CUDA Graph：默认按 51 个 token 数捕获，最大 512；50 个请求的 decode 步补齐到 56。
-两卡 all-reduce：decode 512 KiB、8K prefill 64 MiB，一步 65 次；融合 pass 启用且编译区间上界不超过 8192 token（64 MiB）时，匹配点走 FlashInfer 的 `allreduce_fusion`；不开编译时 custom all-reduce（小于 8 MiB）→ 对称内存（不超过 64 MiB）→ NCCL。
+两卡 all-reduce：decode 512 KiB、8K prefill 64 MiB，一步 65 次；融合 pass 启用且编译区间上界不超过 8192 token（64 MiB）时，匹配点走 FlashInfer 的 `allreduce_fusion`；不开编译时逐个问：FlashInfer 单独的 all-reduce（不超过 2 MiB，decode 走它）→ vLLM custom（小于 8 MiB）→ PyTorch 对称内存（不超过 64 MiB，prefill 走它）→ NCCL。
 误区：「logits 对每个 token 都算」——只对每个请求的最后一个 token 算。
 </aside>
 
@@ -139,7 +139,7 @@ CUDA Graph：默认按 51 个 token 数捕获，最大 512；50 个请求的 dec
 
 ### 一层 10 个算子：两种运行方式与图的切口
 
-![一层 decoder 的 10 个算子在两种运行方式下的 kernel 与编译图的切分（vLLM v0.28.0，H100）](/img/in-post/inference-side-operators-compile-pieces.svg){: style="max-height: 470px"}
+![一层 decoder 的 10 个算子在两种运行方式下的 kernel 与编译图的切分（vLLM v0.35.0，H100）](/img/in-post/inference-side-operators-compile-pieces.svg){: style="max-height: 470px"}
 
 <aside class="notes" markdown="1">
 原文 /inference-side-operators.html 二.3。左列是逻辑数据流：先投影并切出 Q/K/V，再对 Q/K 做 RoPE，不是 kernel 时间线。投影、KV 写入、attention 两条路径相同；归一化、RoPE、激活不开编译是 vLLM 的 `_C` kernel，开编译由 Inductor 生成。FlashInfer 采样与 FlashAttention 后端独立选择。
@@ -174,14 +174,14 @@ decode 还要读 KV：64 个请求各 2048 token 时 17.2 GB，比读权重的 1
 
 **训练算子多出来的都是状态：保存的张量、RNG、矩、FP8 scale**
 
-![Megatron SwiGLUFunction 打开 fp8_input_store 时 ctx 保存的张量与反向的取用](/img/in-post/training-side-operators-swiglu-ctx.svg){: style="max-height: 400px"}
+![两个数走完一步训练：前向、反向、优化器各读写什么](/img/in-post/training-side-operators-one-step.svg){: style="max-height: 400px"}
 
-- SwiGLU 一层为反向保存：逐元素 672 MiB，`SwiGLUFunction` 448 MiB，FP8 保存 224 MiB（32 层 21 / 14 / 7 GiB）
+- 绿色两格：前向算出的 `h` 就是 `w` 的梯度，得有人替反向留着；橙色的两个矩留到下一步
 
 <aside class="notes" markdown="1">
-原文 /training-side-operators.html。Llama 3 8B、seq 8192、bf16。这一篇只讲一步训练的算子来源和训练侧多出的五类要求各占多大的量、放在哪一层；怎样写反向、怎样写融合优化器，在《算子开发》的 /operators-with-backward.html 与 /training-only-operators-fused-optimizers-and-stateful-fp8.html。
-FP8 保存的代价：转换不带 scale，绝对值超过 448 饱和、很小的值变 0，反向的输入与梯度带误差（前向输出不受影响）；前向、反向各多一次约 0.21 ms 的转换；反向转回 bf16 时临时多出 448 MiB。
-`derivatives.yaml` 688 条求导规则，公式引用了什么就保存什么；`_fused_rms_norm` 多返回 32 KiB 的 `rstd`。
+原文 /training-side-operators.html。主线用 PyTorch 原生的写法（torchtitan v0.3.0，bf16），最后换成 Megatron-LM + TE 看哪几行变了；大规模预训练里更常见的是后者。例子是 Llama 3 8B、seq 8192。
+torchtitan 自己没有一个 CUDA kernel：归一化是 `_fused_rms_norm`，attention 是 FlexAttention 加编译器，激活是两个 ATen 算子，优化器是 fused AdamW，矩阵乘和通信落到 cuBLAS 与 NCCL。
+怎样写反向、怎样写融合优化器、FP8 的 scale 怎样定，在《算子开发》的 /operators-with-backward.html、/fused-optimizer-operators.html、/fp8-training-operators.html。
 </aside>
 
 <!-- v -->
@@ -190,44 +190,17 @@ FP8 保存的代价：转换不带 scale，绝对值超过 448 饱和、很小�
 
 | 多出来的东西 | Llama 3 8B 一层里的例子 | 活多久 |
 |---|---|---|
-| 反向算子与求导规则 | `_fused_rms_norm_backward`、`swiglu_back` | 写在代码里，跨版本 |
-| 为反向保存的张量 | RMSNorm 的输入与 `rstd`、SwiGLU 的输入 | 本步前向到反向 |
-| 随机数状态 | RNG tracker 里的三个命名状态 | 本步前向到重算 |
+| 反向算子与求导规则 | `_fused_rms_norm_backward` | 写在代码里，跨版本 |
+| 为反向保存的张量 | `silu` 的输入、RMSNorm 的输入与 `rstd` | 本步前向到反向 |
+| 随机数状态 | CPU 与 CUDA 的 RNG 状态 | 本步前向到重算 |
 | 优化器状态 | AdamW 的两个矩 | 整个训练，进 checkpoint |
-| FP8 缩放状态 | TE 线性层的 `scale`、`amax_history` | 跨迭代，进 checkpoint |
+| FP8 缩放状态（TE） | TE 线性层的 `scale`、`amax_history` | 跨迭代，进 checkpoint |
 
 <aside class="notes" markdown="1">
-原文 /training-side-operators.html 第一章的表，第三到第七章各讲一行。
-重计算要求被重算的一段能重放：随机算子必须从 RNG tracker 取随机数，自建生成器的算子不会被恢复；TE 在第一遍前向时把 `amax_history` 和 `scale` 各复制一份，重算时换回，所以 Megatron-LM 打开 FP8 时改用 TE 的 `checkpoint`。不恢复的后果是静默出错。
+原文 /training-side-operators.html 第一章的表，第三到第七章各讲一行，前四行是 PyTorch 原生也有的，最后一行只在用 TE 做 FP8 训练时有。
+重计算要求被重算的一段能重放：Megatron-LM 的随机算子必须从 RNG tracker 取随机数，自建生成器的算子不会被恢复；TE 在第一遍前向时把 `amax_history` 和 `scale` 各复制一份，重算时换回，所以 Megatron-LM 打开 FP8 时改用 TE 的 `checkpoint`。不恢复的后果是静默出错。
 FP8 缩放状态每层约 80 KiB，32 层约 2.5 MiB；它不是参数也不是 buffer，经 `get_extra_state` 以 `_extra_state` 为键进 checkpoint。
 </aside>
-
-<!-- v -->
-
-### 两种做法，两种分层
-
-| | torchtitan | Megatron-LM + TE |
-|---|---|---|
-| 归一化 + 投影 | `_fused_rms_norm`、cuBLAS | `TELayerNormColumnParallelLinear` |
-| attention | FlexAttention + Inductor | TE 的三后端之一 |
-| SwiGLU、交叉熵 | ATen | Megatron 自己的融合算子 |
-| 优化器 | fused AdamW，28 B / 参数 | TE → Apex → PyTorch（foreach 80 B） |
-
-<aside class="notes" markdown="1">
-torchtitan 几乎全部用框架与编译器层；Megatron-LM 把归一化加投影、attention 交给 TE。两边通信都经 `torch.distributed` 调 NCCL。
-优化器退到 PyTorch 时 `--use-precision-aware-optimizer` 抛 `RuntimeError`。
-TE delayed scaling 的状态每个线性层前向 [1024, 3]、反向 [1024, 2]，经 `get_extra_state` 进 checkpoint；丢了它，恢复后第一步用 scale 1。
-同一份保存的张量三种省法：换格式（FP8）、换位置（CPU 卸载）、不存（重计算）；Megatron 不允许卸载与重计算同时打开。
-</aside>
-
-<!-- v -->
-
-### 常见误区
-
-- 「Megatron 的 SwiGLU 用 `torch.compile` 生成，属于框架层」——定义由 Megatron 维护、随它发版，属于引擎专属层
-- 「FP8 保存只省显存、没有代价」——没有 scale，饱和与下溢会进梯度
-- 「参数用 bf16 存就够了」——约 0.0003 的 Adam 更新在 1.0 附近被舍入掉，参数不动
-- 「重计算不恢复 RNG 只是有点噪声」——掩码换了，梯度对应另一个网络，不报错
 
 <!-- v -->
 
@@ -239,7 +212,7 @@ TE delayed scaling 的状态每个线性层前向 [1024, 3]、反向 [1024, 2]�
 
 <aside class="notes" markdown="1">
 这张图的例子在《算子开发》的《带反向的算子》里（/operators-with-backward.html 第三章）：y1 = [1, -2]，y2 = [2, 0.5]，`MulBackward0` 存 h 与 y2，`SiluBackward0` 存 y1；y1.grad = [1.8553, -0.0454]。
-《训练侧算子》第三章讲两种写法的分工：ATen 算子靠 `derivatives.yaml` 的求导规则，保存什么由代码生成器决定；自定义算子用 `torch.autograd.Function` 手写反向，保存什么由作者决定、可以换格式，代价是反向的正确性由框架自己保证，要靠 float64 小形状上的 `gradcheck` 查。
+《训练侧算子》第三章：`derivatives.yaml` 有 688 条规则；`_fused_rms_norm` 为反向多返回一个 32 KiB 的 `rstd`。ATen 算子靠 `derivatives.yaml` 的求导规则，保存什么由代码生成器决定；自定义算子用 `torch.autograd.Function` 手写反向，保存什么由作者决定、可以换格式，代价是反向的正确性由框架自己保证，要靠 float64 小形状上的 `gradcheck` 查。
 保存不复制，保存后原地修改会在反向取用时被版本号检查拦下。
 </aside>
 
@@ -247,14 +220,13 @@ TE delayed scaling 的状态每个线性层前向 [1024, 3]、反向 [1024, 2]�
 
 ### 保存的激活：前向堆到 32 层，反向一层层放
 
-![一步训练中 SwiGLUFunction 为反向保存的字节数](/img/in-post/training-side-operators-saved-memory.svg){: style="max-height: 420px"}
+![torchtitan 一步训练中 SwiGLU 一段为反向保存的字节数](/img/in-post/training-side-operators-titan-memory.svg){: style="max-height: 420px"}
 
-**峰值在前向刚结束时：bf16 14 GiB，FP8 7 GiB**
+**峰值在前向刚结束时：不重计算 21 GiB，SelectiveAC 7 GiB**
 
 <aside class="notes" markdown="1">
-原文 /training-side-operators.html 第四章。打开 `fp8_input_store` 后，反向每层先把 FP8 副本转回 bf16，那一层临时多出 448 MiB，峰值是 7 GiB + 448 MiB。
-三种省法的账（一层）：FP8 保存省 224 MiB、两次转换各约 0.21 ms；卸载省 448 MiB、PCIe 单向约 7.3 ms；重算 MLP 省至少 672 MiB、多约 2.9 ms。先算够不够，再算时间占比，最后看精度与互斥。
-FP8 保存的数值误差、卸载的实现在《算子开发》的 /operators-with-backward.html 第六章。
+原文 /training-side-operators.html 第四章。逐元素写法一层存三个 [8192, 14336] 的 bf16：`w1(x)`、`silu(w1(x))`、`w3(x)`，共 672 MiB。
+省法只有三类：不存、用时重算；搬到 CPU；换成低精度副本。搬到 CPU 走 PCIe，32 层 235 ms，前向的投影 GEMM 只有约 116 ms，藏不进去；换格式要自己写反向，见 Megatron-LM 那一页。
 </aside>
 
 <!-- v -->
@@ -267,6 +239,7 @@ FP8 保存的数值误差、卸载的实现在《算子开发》的 /operators-w
 
 <aside class="notes" markdown="1">
 原文 /training-side-operators.html 第五章。计数器每层重建，第 1、3、5 个矩阵乘（wqkv、w1、w2）保存，wo、w3 重算；flex_attention 保存。32 层约 16 GiB，反向前一层多算 1.24 TFLOP 的投影 GEMM；`FullAC` 只存层输入，一层 64 MiB、32 层 2 GiB，多算整层前向 3.57 TFLOP。
+多算的部分约占一层前向加反向的 12%，`FullAC` 约 33%。micro-batch 加到 4：`SelectiveAC` 68.7 + 16.1 = 84.8 GB，80 GB 放不下；`FullAC` 24.7 GB。
 不恢复 RNG 的反例在《算子开发》的 /operators-with-backward.html 第七章：checkpoint 一段 dropout，不恢复时掩码换了一批，梯度最大差 6.44，程序正常结束。
 </aside>
 
@@ -281,8 +254,52 @@ FP8 保存的数值误差、卸载的实现在《算子开发》的 /operators-w
 <aside class="notes" markdown="1">
 原文 /training-side-operators.html 第六章。第一步偏差修正后更新量就是学习率；bf16 的 1.0 减 0.0003 连续 100 次仍是 1.0，float32 是 0.9700。每卡模型状态 16 字节 / 参数（参数、梯度各 4 字节，两个矩 8 字节），torchtitan 8 卡约 16.1 GB。for-loop 实现每步启动 8 × 227 = 1816 次 kernel、读写约 80 GB，fused 约 28 GB。
 Megatron 示例 `--grad-reduce-in-bf16`：16 个 micro-batch 在 bf16 里累加，误差 0.53%（float32 缓冲区 7.7e-8）。
-`_extra_state` 加载时的检查（TE v2.18 默认拒绝 pickle、空的 `_extra_state` 被静默跳过）在《算子开发》的 /training-only-operators-fused-optimizers-and-stateful-fp8.html。
+`_extra_state` 加载时的检查（TE v2.18 默认拒绝 pickle、空的 `_extra_state` 被静默跳过）在《算子开发》的 /fp8-training-operators.html。
 </aside>
+
+<!-- v -->
+
+### 换成 Megatron-LM + TE，哪几行变了
+
+| | torchtitan | Megatron-LM + TE |
+|---|---|---|
+| 归一化 + 投影 | `_fused_rms_norm`、cuBLAS | `TELayerNormColumnParallelLinear` |
+| attention | FlexAttention + 编译器 | TE 的三后端之一 |
+| SwiGLU、交叉熵 | ATen | Megatron 自己的融合算子 |
+| 重计算 | 按算子决定 | 按模块切 |
+| 优化器 | fused AdamW，28 B / 参数 | TE → Apex → PyTorch（foreach 80 B） |
+| FP8 状态 | 无（bf16） | 每个线性层的 `scale`、`amax_history` |
+
+<aside class="notes" markdown="1">
+原文 /training-side-operators.html 第七章。
+torchtitan 几乎全部用框架与编译器层；Megatron-LM 把归一化加投影、attention 交给 TE。两边通信都经 `torch.distributed` 调 NCCL。
+优化器退到 PyTorch 时 `--use-precision-aware-optimizer` 抛 `RuntimeError`。
+TE delayed scaling 的状态每个线性层前向 [1024, 3]、反向 [1024, 2]，经 `get_extra_state` 进 checkpoint；丢了它，恢复后第一步用 scale 1。
+同一份保存的张量三种省法：换格式（FP8）、换位置（CPU 卸载）、不存（重计算）；Megatron 不允许卸载与重计算同时打开。
+</aside>
+
+<!-- v -->
+
+### Megatron-LM 的 SwiGLU：自己写反向，换来保存格式
+
+![Megatron SwiGLUFunction 打开 fp8_input_store 时 ctx 保存的张量与反向的取用](/img/in-post/training-side-operators-swiglu-ctx.svg){: style="max-height: 420px"}
+
+**一层 672 → 448 → 224 MiB**
+
+<aside class="notes" markdown="1">
+原文 /training-side-operators.html 七.3。只存输入 `y` 一个张量，silu 在反向里重算；打开 `fp8_input_store` 再减半，32 层 21 / 14 / 7 GiB。
+FP8 保存的代价：转换不带 scale，绝对值超过 448 饱和、很小的值变 0，梯度带误差（前向输出不受影响）；前向、反向各多一次约 0.21 ms 的转换；反向转回 bf16 时临时多出 448 MiB。
+反向的正确性由框架自己保证，要靠 float64 小形状上的 `gradcheck` 查。
+</aside>
+
+<!-- v -->
+
+### 常见误区
+
+- 「Megatron 的 SwiGLU 用 `torch.compile` 生成，属于框架层」——定义由 Megatron 维护、随它发版，属于引擎专属层
+- 「FP8 保存只省显存、没有代价」——没有 scale，饱和与下溢会进梯度
+- 「参数用 bf16 存就够了」——约 0.0003 的 Adam 更新在 1.0 附近被舍入掉，参数不动
+- 「重计算不恢复 RNG 只是有点噪声」——掩码换了，梯度对应另一个网络，不报错
 
 ---
 
@@ -366,15 +383,15 @@ decode 攒到 256 仍是 238.9，带宽受限；4 bit 权重把交叉点降到�
 
 ### 发版节奏与钉版本
 
-![2026 年 6 月到 9 月各库的发版时间线与钉版本关系](/img/in-post/operator-library-layering-and-ownership-release-timeline.svg){: style="max-height: 420px"}
+![2026 年 9 月到 12 月各库的发版时间线与钉版本关系](/img/in-post/operator-library-layering-and-ownership-release-timeline.svg){: style="max-height: 420px"}
 
-- NCCL 约 16 周、PyTorch 约 8 周、TE 约 4.5 周、FlashInfer 与引擎约 2 周；NCCL 2.29.7 到 vLLM 用了 178 天
+- NCCL 约 14 周、PyTorch 约 8 周、TE 约 4 周、引擎 2 周出头、FlashInfer 约 1.5 周；NCCL 2.30.7 发布 149 天后才第一次随 vLLM 到用户手里
 
 <aside class="notes" markdown="1">
-NCCL 2.29.7（2026-02-27）经 PyTorch 2.13.0（隔 126 天）、vLLM v0.28.0（再隔 52 天）。
+NCCL 2.30.7（2026-06-04）经 PyTorch 2.14.0（隔 83 天）、vLLM v0.33.0（再隔 66 天）；v0.35.0 仍是这一版，已发布 186 天。
 归属按调用点和配置说：同一个 RMSNorm，TP=2 时，融合 pass 启用且编译区间上界不超过融合上限，匹配点才走 FlashInfer；未融合时由 Inductor 生成，`--enforce-eager` 是 vLLM 自己的 kernel。
 层间契约四种形式：精确 wheel 版本、版本范围加运行时探测、C ABI（pynccl）、算子 schema 与 Python API。Megatron-LM 120 处 `is_te_min_version`。
-`benchmark_rmsnorm.py` 有三层实现对比和 40 组形状，但缺硬件约定、阈值，不进 CI，还不是承诺。验收流程：CI 触发 → 固定硬件 → 按 tolerances.py 比数值 → 40 组形状计时 → 与基线比，超阈值打回；脚本只有中间两步。
+`bench_ir_ops.py` 把登记的各实现放在 189 组形状上计时、算相对 native 的倍数，但不规定硬件、没有阈值、不进 CI，还不是承诺。验收流程：CI 触发 → 固定硬件 → 按 tolerances.py 比数值 → 189 组形状计时 → 与基线比，超阈值打回；现在只有中间两步。
 </aside>
 
 <!-- v -->
@@ -386,9 +403,9 @@ NCCL 2.29.7（2026-02-27）经 PyTorch 2.13.0（隔 126 天）、vLLM v0.28.0（
 **修复写在出错的那一层，止血写在离用户最近的那一层**
 
 <aside class="notes" markdown="1">
-例子：vLLM v0.28.0、TP=2，RMSNorm 走 FlashInfer 的 allreduce_fusion 时输出不对，要求两周内修好。
+例子：vLLM v0.35.0、TP=2，RMSNorm 走 FlashInfer 的 allreduce_fusion 时输出不对，要求两周内修好。
 部署者当天用 `-cc '{"pass_config": {"fuse_allreduce_rms": false}}'` 关 pass：用户给的值优先于 -O2 默认值。vLLM 下一版（约 2 周）对受影响配置默认关 pass。
-修复要串两个发版单位：FlashInfer 发版 → vLLM 改钉 flashinfer-python==0.6.16.post3 → vLLM 发版，2 到 6 周；到达后重新打开 pass。
+修复要串两个发版单位：FlashInfer 发版 → vLLM 改钉 flashinfer-python==0.7.6.post1 → vLLM 发版，1 到 5 周；到达后重新打开 pass。
 </aside>
 
 <!-- v -->
@@ -405,9 +422,20 @@ NCCL 2.29.7（2026-02-27）经 PyTorch 2.13.0（隔 126 天）、vLLM v0.28.0（
 **接口由谁的私有数据结构决定，算子就归谁**
 
 <aside class="notes" markdown="1">
-KV 写入按 vLLM 的 slot_mapping 寻址：slot 115、block_size 16 → 第 7 块第 3 行；FlashInfer 的 append_paged_kv_cache 要 batch_indices、positions、kv_indices、kv_indptr、kv_last_page_len 五个张量。挪进 FlashInfer，vLLM 每改一次 KV 布局都要等 2 到 6 周。
+KV 写入按 vLLM 的 slot_mapping 寻址：slot 115、block_size 16 → 第 7 块第 3 行；FlashInfer 的 append_paged_kv_cache 要 batch_indices、positions、kv_indices、kv_indptr、kv_last_page_len 五个张量。挪进 FlashInfer，vLLM 每改一次 KV 布局都要等 1 到 5 周。
 Gemma 的 RMSNorm（乘 1 + w）不新增算子：forward_native 算出 1 + w 后调已有的 IR 算子 rms_norm，TP > 1 时融合模式把 weight_bias 设成 1.0。
 Megatron 的优化器在 import 时按装了哪个包三选一：TE → Apex → PyTorch AdamW。
+</aside>
+
+<!-- v -->
+
+### 训练的两种分层：换来什么、付出什么
+
+![同一步训练的两种分层：torchtitan 与 Megatron-LM + TE 每个算子归哪一层](/img/in-post/operator-library-layering-and-ownership-train-layers.svg){: style="max-height: 470px"}
+
+<aside class="notes" markdown="1">
+torchtitan：算子几乎全在框架层。换来一个依赖、随意改模型、跨硬件；付出融合靠编译器、FP8 另装 torchao 且只管线性层、改进等 PyTorch 约 8 周一版。
+Megatron-LM + TE：重算子交给领域库。换来归一化与投影一次调用、线性层和 attention 都有 FP8；付出三个库版本互相匹配（120 处 is_te_min_version）、只面向 NVIDIA GPU、融合边界由 TE 定、checkpoint 多一份 _extra_state。
 </aside>
 
 <!-- v -->
@@ -435,8 +463,9 @@ Megatron 的优化器在 import 时按装了哪个包三选一：TE → Apex →
 
 <aside class="notes" markdown="1">
 torch 2.13.0 钉 ==2.29.7，FlashInfer 若写 >=2.30.7，交集为空，pip 换掉 torch，aarch64 上退到 CPU 版 torch 2.10.0。
-FlashInfer v0.6.18 实际只在 nccl_ep 后端、compute capability ≥ 10.0 时运行时比较，低于 2.30.7 抛 MoEEpConfigError。
-pynccl 直接签 C ABI：18 个 ctypes 声明由 vLLM 自己维护，必需符号缺失时 pynccl 被停用，参数布局错了 ctypes 查不出来。
+PyTorch 2.14.0 改钉 2.30.7，这一处冲突消失，但 FlashInfer 仍不写下限。
+FlashInfer 实际只在 nccl_ep 后端、compute capability ≥ 10.0 时运行时比较，低于 2.30.7 抛 MoEEpConfigError。
+pynccl 直接签 C ABI：21 个 ctypes 声明由 vLLM 自己维护，必需符号缺失时 pynccl 被停用，参数布局错了 ctypes 查不出来。
 </aside>
 
 ---
@@ -461,14 +490,14 @@ pynccl 直接签 C ABI：18 个 ctypes 声明由 vLLM 自己维护，必需符�
 |---|---|---|
 | 状态耦合 | 8 个参数 6 个来自私有结构 | 无私有状态 |
 | 跨框架复用 | 只有 vLLM 用 | vLLM、SGLang、FlashInfer |
-| 算法收敛 | 存储类型 5 → 17 种 | 1 × 128 激活、128 × 128 权重 |
+| 算法收敛 | 存储类型 5 → 23 种 | 1 × 128 激活、128 × 128 权重 |
 | 硬件亲和 | 带宽受限的拷贝 | 按 `9.0a`、`10.0f`、`12.0f` 编译 |
-| 发版 / 维护 | 随 vLLM 两周一版 | 钉上游，DeepSeek 维护 |
+| 发版 / 维护 | 随 vLLM 两周多一版 | DeepSeek 维护，vLLM 带一份分支 |
 
 <aside class="notes" markdown="1">
-KV 存储类型从 v0.10.0 的 5 种变成 v0.28.0 的 17 种。交出去的只是 kernel，分组检查、按模型排除、权重布局转换仍在 vLLM 里。
+KV 存储类型从 v0.10.0 的 5 种变成 v0.35.0 的 23 种。Hopper 上 `nvfp4` 的写入交给了 FlashInfer：读它的也是 FlashInfer，slot 号和「负数跳过」成了显式参数。交出去的只是 kernel，分组检查、按模型排除、权重布局转换仍在 vLLM 里。
 七个算子：KV 写入、custom all-reduce 留在引擎；FP8 块量化 GEMM、decode attention 进领域库；RMSNorm 交给框架与编译器；MoE 框架在引擎、专家 GEMM 在领域库；采样 kernel 在领域库、请求状态与回退在引擎。
-放错层的代价不对称：太高是复制（SGLang 的 custom all-reduce 改编自 vLLM v0.8.2，MoE 配置 330 对 370 个），可以事后下沉；有状态的放太低，格式两个仓库共同拥有，很难收回。
+放错层的代价不对称：太高是复制（SGLang 的 custom all-reduce 改编自 vLLM v0.8.2，MoE 配置 369 对 405 个），可以事后下沉；有状态的放太低，格式两个仓库共同拥有，很难收回。
 </aside>
 
 <!-- v -->
@@ -488,13 +517,13 @@ KV 存储类型从 v0.10.0 的 5 种变成 v0.28.0 的 17 种。交出去的只�
 
 ### 修复到达用户的天数
 
-**每往下一层，等待叠加一段：15、35、116、296 天**
+**每往下一层，等待叠加一段：23、38、129、310 天**
 
 ![一个修复合入不同的层之后，最晚多少天随 vLLM 到达用户](/img/in-post/operator-placement-criteria-arrival-delay.svg){: style="max-height: 420px"}
 
 <aside class="notes" markdown="1">
-发版间隔取最近几个版本里最长的一次（vLLM 15、FlashInfer 18、PyTorch 64、NCCL 118 天），钉版本延迟取 vLLM v0.28.0 一例（FlashInfer 17、PyTorch 52、NCCL 到 PyTorch 126 天）。
-KV 存储类型 13 个月加了 12 种；写入 kernel 若在 FlashInfer，每种多等 20 天。
+发版间隔与钉版本延迟都取最近几次里最长的：vLLM 23、FlashInfer 20 + 18、PyTorch 63 + 66、NCCL 118 + 126 + 66 天。
+KV 存储类型 16 个半月加了 18 种；写入 kernel 若在 FlashInfer，最坏情况每种多等 15 天。
 硬件亲和要按真实形状算：FP8 qkv_proj decode（M = 64）算术强度 122 FLOP/B，带宽受限；prefill（M = 8192）2114，算力受限；RMSNorm 约 1，交给编译器。
 排查：启动日志 `Selected <类名> for Fp8LinearMethod`；`Custom allreduce is disabled ...`；带 `seed` 的请求让整批采样离开 FlashInfer。
 FP8 块量化线性层的选择分两次：启动时按 8 项候选表挑类（H100 上第 1 项 `FlashInferFp8DeepGEMMDynamicBlockScaledKernel` 要求 FlashInfer 与 DeepGEMM 同时可用，B200 上落到第 2 项 DeepGEMM），之后每次前向用 `torch.cond` 按 M 分：M < 32 走 FlashInfer，M ≥ 32 走 DeepGEMM（DeepSeek-V3.1 的 GSM8K 88% 对 95%）。
@@ -530,28 +559,28 @@ FP8 块量化线性层的选择分两次：启动时按 8 项候选表挑类（H
 
 ![融合 all-reduce + RMSNorm 在 FlashInfer、SGLang、vLLM 之间的时间线](/img/in-post/operators-flowing-between-libraries-ar-norm-timeline.svg){: style="max-height: 320px"}
 
-- 融合 all-reduce + RMSNorm：进 FlashInfer 到 vLLM 默认打开，215 天
+- 融合 all-reduce + RMSNorm：vLLM 接入到默认打开 215 天；单独的 all-reduce 可选到默认 175 天
 
 <aside class="notes" markdown="1">
 原文 /operators-flowing-between-libraries.html。
 2025-06-18 移植进 FlashInfer，vLLM 2026-02-11 在 `-O2` 下默认打开。2026-02-15 发现 DeepSeek V3 NVFP4 上出错，vLLM 对未显式设置的用户关掉默认，02-20 升 FlashInfer 后重新打开。
 来源是 TensorRT-LLM 的内部 kernel；SGLang 07-02、vLLM 07-11 接入。止血的前提是引擎留着不融合的路径（FlashInfer 0.6.3 → 0.6.4）。
-PagedAttention 走完三步（2026-07-02 删除 1472 行，ROCm 的一份还在）；custom all-reduce 被复制进 SGLang 与 FlashInfer，没有引擎切过去，是复制不是下沉。
+PagedAttention 走完三步（2026-07-02 删除 1472 行，ROCm 的一份还在）；custom all-reduce 被复制进 SGLang 与 FlashInfer，没有引擎切过去，是复制不是下沉。顶替它的是 FlashInfer 的 `allreduce_fusion`（只做 all-reduce 的模式）：`VLLM_ALLREDUCE_USE_FLASHINFER` 2026-02-26 加入时默认 0，08-20 改成 1（v0.29.0）；H100 上只接不超过 2 MiB 的消息，再往上到 8 MiB 仍是 custom all-reduce，只顶替了一半。
 跨引擎复用：kernel 一份、接入代码两份（vLLM 在编译 pass 里替换，SGLang 在模型层调用）。
 沉到框架：torchtitan 改用 `nn.RMSNorm`，吞吐 5233 → 5173，约 1.1%。
 </aside>
 
 <!-- v -->
 
-### 拿回四种程度：分支对钉上游
+### 拿回四种程度：一直是分支，和中途改成分支
 
 ![vLLM 的 FlashAttention 分支与上游，以及 DeepGEMM 的两种钉法（提交图）](/img/in-post/operators-flowing-between-libraries-fork-vs-pin.svg){: style="max-height: 420px"}
 
-- 钉上游 → 维护分支 → 打补丁 → 移植；FlashAttention 分支一年改 32 次钉的提交、88 个独有提交
+- 四种程度：钉上游、维护分支、打补丁、移植；DeepGEMM 钉上游 160 天后改成分支
 
 <aside class="notes" markdown="1">
-分支里装的是 vLLM 持续要改的：上游没有的参数（`cp_world_size`、`s_aux`、`fa_version`）、自己的 CMake 与包名、stable ABI 绑定；一年 32 次改钉的提交、3 次回滚。
-DeepGEMM vLLM 不改，钉上游 `nv_dev` 的一个提交，代价是按 Python 版本构建、ABI 白名单、兼容层。SGLang 对 DeepGEMM 做了相反选择：维护 TVM FFI 绑定的分支。
+分支里装的是 vLLM 持续要改的：上游没有的参数（`cp_world_size`、`s_aux`、`fa_version`）、自己的 CMake 与包名、stable ABI 绑定；一年 35 次改钉的提交（3 次是回滚），106 个独有提交。
+DeepGEMM 2026-04-08 起钉上游，代价是按 Python 版本构建、ABI 白名单、兼容层；09-14 的 2.8.0 正式版没带 SM120 与 H100 paged-MQA 两处移植，09-15 改钉 vllm-project 的分支，绑定问题随后也在分支里解决。SGLang 一开始就维护自己的分支，换成 TVM FFI 绑定。
 误区：「库里有了就算下沉了」——引擎没删自己的那份，负担没转移；「钉上游没有代价」。
 </aside>
 
@@ -562,16 +591,16 @@ DeepGEMM vLLM 不改，钉上游 `nv_dev` 的一个提交，代价是按 Python 
 ```mermaid
 %% 图：同一个 allreduce_fusion 的两条接入路径（H100，TP=2，Llama 3 8B）
 flowchart TB
-    subgraph VL["vLLM v0.28.0：编译期决定"]
+    subgraph VL["vLLM v0.35.0：编译期决定"]
         direction TB
         V1["<b>AllReduceFusionPass</b><br/>≤ 8192 个 token 的区间替换"]
         V2["<b>call_trtllm_fused_allreduce_norm</b><br/>≤ 32 MiB one-shot，fp32_acc=True，原地"]
         V1 --> V2
     end
-    subgraph SG["SGLang v0.5.19：调用时决定"]
+    subgraph SG["SGLang v1.0.0：调用时决定"]
         direction TB
         S1["<b>RMSNorm 前向</b><br/>≤ 2048 个 token 才融合"]
-        S2["<b>flashinfer_allreduce_residual_rmsnorm</b><br/>one-shot 交给 FlashInfer，fp32_acc=False"]
+        S2["<b>flashinfer_allreduce_residual_rmsnorm</b><br/>one-shot 交给 FlashInfer，fp32_acc=True"]
         S1 --> S2
     end
     K["<b>flashinfer.comm.allreduce_fusion</b><br/>同一个 kernel"]
@@ -583,15 +612,15 @@ flowchart TB
 
 <aside class="notes" markdown="1">
 vLLM 在编译期按区间替换（上限 8192 个 token），one-shot 门槛 32 MiB 是自己的表；SGLang 在调用时判断，本步超过 2048 个 token（`FUSE_ALLREDUCE_MAX_BATCH_SIZE`）不融合，one-shot 交给 FlashInfer 的启发式（TP=2 时通信量 ≤ 512 MiB）。2048 个 token 时两边都是 one-shot。
-钉不同版本：vLLM 的 0.6.16.post3 在 07-25 分出的补丁分支上，比 #3903 晚十天发版却不含它；SGLang 的 0.6.18 含 #3903 与 #4358。查包含关系用 `git merge-base --is-ancestor`，不看版本号和日期。
-按 kernel 分发：SGLang 登记了 kernel hub 的 `sgl-flash-attn3`，但 `SGLANG_USE_SGL_FA3_KERNEL` 默认为真，FA3 默认来自 `sglang-kernel`；设成 0 才去 hub，任何异常都回退。
+钉不同版本：vLLM 的 0.7.6.post1 比 SGLang 的 0.7.4 多 #9379（lamport 清零的大小）和 #3850（MNNVL 后端的分组 FP8）；它比 #9949 进 main 晚七天发版却不含它，因为发布分支早就分出去了。查包含关系用 `git merge-base --is-ancestor`，不看版本号和日期。
+按 kernel 分发：SGLang 登记了 kernel hub 的 `sgl-flash-attn3`，但 `SGLANG_USE_SGL_FA3_KERNEL` 默认为真，FA3 默认来自 `sgl-fa3`；设成 0 才去 hub，任何异常都回退。
 </aside>
 
 <!-- v -->
 
 ### 新旧实现并存：按编译区间分工
 
-![vLLM v0.28.0 里新旧两份实现并存的数据结构：编译区间与每个区间的图（H100，Llama 3 8B）](/img/in-post/operators-flowing-between-libraries-ranges.svg){: style="max-height: 440px"}
+![vLLM v0.35.0 里新旧两份实现并存的数据结构：编译区间与每个区间的图（H100，Llama 3 8B）](/img/in-post/operators-flowing-between-libraries-ranges.svg){: style="max-height: 440px"}
 
 **两卡默认配置只有一个区间，全部融合**
 
@@ -606,7 +635,7 @@ FlashInfer 接过 kernel 也接过状态：`trtllm` 后端每张卡约 512 MiB �
 
 | 步骤 | vLLM 的做法（融合 all-reduce） |
 |---|---|
-| 接口适配 | 注册自定义算子 + fake 实现，原地语义对齐 |
+| 接口适配 | 注册自定义算子，原地语义对齐 |
 | 双实现对拍 | `assert_close` 1e-2 + 替换次数 65 + 基准 |
 | 切换开关 | `fuse_allreduce_rms` 三态，`-O2` 给默认 |
 | 删除旧实现 | 还没到：旧 kernel 仍是别的配置的主实现 |
@@ -635,8 +664,8 @@ Table: 迁移五步（判断何时迁之后）
 <aside class="notes" markdown="1">
 原文 /numerical-contracts-and-train-inference-consistency.html。
 三种不一致：同实现随 batch 组成、不同实现之间、精度格式。判别顺序：固定 batch → 确认精度格式 → 各自和高精度参考比，在容忍度内就是规约顺序的噪声。
-批相关来源：`rms_norm` 线程上限 1024 或 256（hidden 4096、bf16 时实际 512 或 256 个线程），Triton attention 请求少时把 KV 切 16 段，cuBLAS split-K，张量并行 4 时 all-reduce 在 1024 个 token（8 MiB）处从 custom all-reduce 换到对称内存。
-Hopper：cuBLASLt workspace 1 KiB、`CUBLAS_WORKSPACE_CONFIG=:16:8` 关 split-K；Ampere：把 `mm`、`addmm`、`matmul`、`linear` 换成 Triton persistent matmul。
+批相关来源：`rms_norm` 线程上限 1024 或 256（hidden 4096、bf16 时实际 512 或 256 个线程），Triton attention 请求少时把 KV 切 16 段，cuBLAS split-K，H100 张量并行 4 时 all-reduce 在 256 个 token（2 MiB）以上从 FlashInfer 换到 custom all-reduce，1024 个 token（8 MiB）起换到对称内存。
+批不变模式：Hopper 上关掉 cuBLAS 的 split-K，但有些形状仍随 batch 变，所以非量化线性层在所有 CUDA 架构上都换成 Triton persistent matmul（输出 tile 可按 M 换大小，K 方向块宽固定）；Ampere 连 ATen 的 `mm`、`addmm`、`matmul`、`linear` 一起换。
 四个选择（线程数、切 K、切 KV、all-reduce 实现）只看 num_tokens、num_seqs、有没有 prefill，这一行的数据不参与（原文二.2 的图）。末位差的去向：贪心解码要两个候选的 logit 比末位差还近才翻转，RL 的 ρ = exp(Δ) 没有门槛，每个 token 的差都进梯度（原文二.3 的图）。
 </aside>
 
@@ -658,6 +687,16 @@ bf16 尾数 7 位，[256, 512) 里格宽 2，只能表示偶数；257、263 正�
 
 <aside class="notes" markdown="1">
 原文 /numerical-contracts-and-train-inference-consistency.html 三.1，原文里这张图可以逐步播放。平方值 [256, 1 ×7]，bf16 逐次舍入：单独跑 block 512 线程（画成 4 个），部分和 256、2、2、2 → 262；混在 300 个 token 里 block 256 线程（画成 2 个），线程 0 的三个 1 都被舍掉，256 + 4 → 260。block = min(4096 / 8, 上限)，批不变模式把上限固定为 1024，hidden 4096 时恒为 512。
+</aside>
+
+<!-- v -->
+
+### 批不变的 all-reduce：每个数都按 GPU 编号相加
+
+![批不变模式下 custom all-reduce 对同一个数的求和顺序：小消息与大消息](/img/in-post/numerical-contracts-and-train-inference-consistency-fixed-allreduce.svg){: style="max-height: 440px"}
+
+<aside class="notes" markdown="1">
+原文 /numerical-contracts-and-train-inference-consistency.html 六.5。默认模式按消息大小在四种实现之间换，求和顺序跟着换。批不变模式只留 custom all-reduce：没有大小上限，超过 8 MiB 的消息切段做；加法在 fp32 里按 GPU 0、1、2、3 的先后做，最后写回 bf16 舍入一次。256 + 1 + 1 + 1 = 259，舍入成 260。缺口：消息字节数不是 16 的倍数时落到 NCCL。
 </aside>
 
 <!-- v -->
@@ -755,8 +794,9 @@ dense 模型训推之间逐 token logprob 差在 1e-4 到 1e-3；FP8 权重在�
 
 <aside class="notes" markdown="1">
 原文 /tuning-configs-and-performance-regression.html。
+例子用 `--moe-backend triton` 固定后端：v0.35.0 在 H100 上的默认后端是 FlashInfer CuTeDSL（#66749），分块由它的 autotuner 在预热时测，不读这些文件；块量化 FP8 在 Hopper 上不开 EP 时、A100 等更老的卡仍默认走 Triton。
 新 GPU 没有 MoE 调优文件：`get_moe_configs` 打一条「Using default MoE config. Performance might be sub-optimal!」的 `warning_once`，改用 `get_default_config`；结果正确，可能更慢，没有指标、没有异常。修复是跑 `benchmark_moe.py --tune`。
-330 个 JSON 覆盖 30 种 GPU 型号；键是 batch 大小，取离 M 最近的键；文件名里没有隐藏维度、top-k 和 kernel 版本。
+369 个 JSON 覆盖 34 种 GPU 型号；键是 batch 大小，取离 M 最近的键；文件名里没有隐藏维度、top-k 和 kernel 版本。
 文件名里的 N 是 `w2.shape[2]` = 7168：TP=2 把 gate、up、down 沿中间维 14336 切两半，一块卡上 gate 半块和 up 半块拼成 `w13_weight`（8, 14336, 4096），`w2_weight` 是（8, 4096, 7168）；一块卡一层专家权重 1344 MiB。
 </aside>
 
@@ -777,15 +817,32 @@ dense 模型训推之间逐 token logprob 差在 1e-4 到 1e-3；FP8 权重在�
 
 ![fused_moe_kernel 的源码改动与两个调优文件的修改时间](/img/in-post/tuning-configs-and-performance-regression-config-timeline.svg){: style="max-height: 300px"}
 
-- Mixtral 在 H100 上的文件自 2024-03-14 未变，其间 `fused_moe_kernel` 改了 30 次
-- 61 个文件带 `triton_version`，加载时被丢掉；9 个文件名加载器永远拼不出
+- Mixtral 在 H100 上的文件自 2024-03-14 未变，其间 `fused_moe_kernel` 改了 35 次
+- 94 个文件带 `triton_version`，加载时被丢掉；9 个文件名加载器永远拼不出
 - 生成一份：18 个 batch × 1920 个组合，34560 次带 JIT 编译的测量
 
 <aside class="notes" markdown="1">
 调优脚本用 Ray 每块卡起一个 BenchmarkWorker，按下标轮流派发 18 个 batch 大小，每块卡上串行测；ray.get 按派发顺序收齐后 zip 成 {M: 配置} 写一个文件，任何一个任务失败就一个文件也不写。
 四种选择策略：静态优先级表、按形状的规则、离线调优表、在线 autotune；只有在线 autotune 把 kernel 源码哈希放进缓存键。
 退化定位顺序：后端 → 调优文件命中 → kernel 层对比 → 用 `VLLM_TUNED_CONFIG_FOLDER` 换配置复原。
-误区：「CI 会拦住性能退化」——MoE 的 CI 只比数值，性能基准手动触发、只给比值。
+误区：「CI 会拦住性能退化」——MoE 的 CI 只比数值，latency 用例没固定后端、在 H100 上测的是 FlashInfer，性能基准手动触发、只给比值。
+</aside>
+
+<!-- v -->
+
+### 新代码路径的三种开关
+
+| 新路径 | 开关 | 旧配置会怎样 |
+|---|---|---|
+| swap-AB | 旧的 `BLOCK_SIZE_M`、`BLOCK_SIZE_N` | 有的关掉、有的打开，都没测过 |
+| 权重走 TMA | 新键 `USE_TMA`，不写就算打开 | 一律自动打开，没测过 |
+| 激活也走 TMA | 单独的 `_down.json` | 没有文件走原路径，不受影响 |
+
+![两个 _down.json 按最近的键决定第二个 GEMM 走哪条路径](/img/in-post/tuning-configs-and-performance-regression-down-file.svg){: style="max-height: 300px"}
+
+<aside class="notes" markdown="1">
+原文四.3。TMA 是 Hopper 起的硬件搬运单元。#63820（2026-10-27）给块量化 FP8 的权重加 TMA，configs/ 里共用的文件都没写 USE_TMA，所以一律打开；#64760（2026-11-04）给 H200 的两个形状加 `_down.json`。
+取键取最近：N=512 的文件多写一个键 1023，把 M = 513 到 1023 留在原路径。表里只能写点，想要准确的分界线就在两边各放一个键。
 </aside>
 
 <!-- v -->
@@ -813,7 +870,7 @@ dense 模型训推之间逐 token logprob 差在 1e-4 到 1e-3；FP8 权重在�
 <aside class="notes" markdown="1">
 调优只比 20 次重放的平均值，噪声以内的组合谁被选中看运气：评审新配置看不加 --tune 的前后对比（100 次重放，每次 10 次算子调用；总耗时除以 100 × 10）。
 两组样本独立时，均值差达到合并标准误 √(se₁² + se₂²) 的两三倍可触发复测；独立启动并交替跑新旧版本，复现后再对照可接受退化比例。
-提交定位：v0.27.0 → v0.28.0 分叉点以来 601 个提交，59 个改 fused_moe/，3 个改 configs/（都不是 Mixtral 的 H100 文件），fused_moe_kernel 0 次；缩不下来用 git bisect run + kernel 层脚本。
+提交定位：v0.34.0 → v0.35.0 分叉点以来 1732 个提交，89 个改 fused_moe/，7 个改 oracle/unquantized.py，其中 #66749 换了 Hopper 的默认后端，是 bf16 Mixtral 的头号嫌疑；5 个改 configs/（都不是 Mixtral 的 H100 文件），fused_moe_kernel 的 2 个只动 FP8、INT8。先固定后端再比；缩不下来用 git bisect run + kernel 层脚本。
 </aside>
 
 ---
@@ -1217,7 +1274,7 @@ H100 上 Llama 3 8B GPTQ 4 bit 的 `qkv_proj`：`CutlassW4A8LinearKernel` 拒绝
 |---|---|---|---|
 | decode 投影 | `F.linear`，62.7 FLOP/B | 厂商库 cuBLAS | 低比特选中即重排权重 |
 | attention | 预分配 `output`，读分页 KV | 领域库（FA 分支） | 后端决定 KV 形状，构造时选一次 |
-| KV 写入 | 原地写，-1 跳过补齐行 | 引擎专属 | 存储类型 5 → 17 种 |
+| KV 写入 | 原地写，-1 跳过补齐行 | 引擎专属 | 存储类型 5 → 23 种 |
 | MoE | 不透明的 `moe_forward` | 框架在引擎，GEMM 在领域库 | 调优文件缺失只打警告 |
 | 训练 SwiGLU | 返回新张量，存 448 MiB | 引擎专属（`fusions`） | FP8 保存带误差进梯度 |
 
