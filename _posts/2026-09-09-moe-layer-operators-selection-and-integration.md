@@ -20,11 +20,11 @@ MoE 层同时绑着三样东西：专家权重的布局、跨卡通信方式、�
 本文用到上篇的这几样东西：
 
 - **四段与两种接口**：一层分成路由、prepare、专家计算、finalize 四段，prepare 和 finalize 由同一个类实现；专家段有 Modular（拿路由选好的 `topk_ids`、`topk_weights`）和 Monolithic（拿路由分数 `router_logits`，自己做路由）两种接口（[《MoE 层（上）：算什么、怎样分段、现有实现》的「四段与两种接口」](/moe-layer-operators-computation-and-implementations.html#1-四段与两种接口)）；
-- **激活格式**：prepare 输出、专家段读入的数据摆法，有 `Standard`、`BatchedExperts`、`PaddedStandard` 三种，由跨卡通信方式决定（例如 [DeepEP](# "tip: DeepSeek 开源的 MoE 跨卡分发与合并通信库，有 high-throughput、low-latency 等几种模式。") 的 low-latency 模式收到的数据是每个专家一格，即 `BatchedExperts`）；专家类声明的格式要包含 prepare 输出的格式（[「激活格式：哪两段能拼在一起」](/moe-layer-operators-computation-and-implementations.html#3-激活格式哪两段能拼在一起)）；
-- **能力声明**：每个专家类用 `_supports_current_device`、`_supports_quant_scheme`、`_supports_parallel_config` 等六个方法声明自己能做什么（[「每个基类管哪一段」](/moe-layer-operators-computation-and-implementations.html#2-每个基类管哪一段)）；
-- **现有的专家实现**：vLLM 自己的 Triton kernel（`TritonExperts`），外部库 [DeepGEMM](# "tip: DeepSeek 开源的 FP8 矩阵乘库，kernel 在运行时按形状 JIT 编译。")，vLLM 和 FlashInfer 各自的 CUTLASS 分组矩阵乘，FlashInfer 的 TRT-LLM 整层 kernel，只量化权重的 [Marlin](# "tip: 做「权重低比特、激活 16 bit」矩阵乘的 kernel，权重解包和矩阵乘在同一个 kernel 里。")、外部库 [Humming](# "tip: 一个外部的低比特矩阵乘 kernel 库（pip 包 humming-kernels），vLLM 用它跑量化权重的线性层和 MoE。")、AMD 的 [AITER](# "tip: AMD 的 ROCm 算子库。vLLM 在 MI300 一类 GPU 上用它的 MoE kernel，要设 VLLM_ROCM_USE_AITER=1 才启用。")，以及它们的 batched 版（[「现有的专家实现」](/moe-layer-operators-computation-and-implementations.html#五现有的专家实现)）。
+- **激活格式**：prepare 输出、专家段读入的数据摆法，有 `Standard`、`BatchedExperts`、`PaddedStandard` 三种，由跨卡通信方式决定（例如 [DeepEP](# "tip: DeepSeek 开源的 MoE 跨卡分发与合并通信库，有 high-throughput、low-latency 等几种模式。") 的 low-latency 模式收到的数据是每个专家一格，即 `BatchedExperts`）；专家类声明的格式要包含 prepare 输出的格式（[「激活格式：收到的数据怎么摆」](/moe-layer-operators-computation-and-implementations.html#2-激活格式收到的数据怎么摆)）；
+- **能力声明**：每个专家类用 `_supports_current_device`、`_supports_quant_scheme`、`_supports_parallel_config` 等六个方法声明自己能做什么（[「基类要实现的方法与参数」](/moe-layer-operators-computation-and-implementations.html#2-基类要实现的方法与参数)）；
+- **现有的专家实现**：vLLM 自己的 Triton kernel（`TritonExperts`），外部库 [DeepGEMM](# "tip: DeepSeek 开源的 FP8 矩阵乘库，kernel 在运行时按形状 JIT 编译。")，vLLM 和 FlashInfer 各自的 CUTLASS 分组矩阵乘，FlashInfer 的 TRT-LLM 整层 kernel，只量化权重的 [Marlin](# "tip: 做「权重低比特、激活 16 bit」矩阵乘的 kernel，权重解包和矩阵乘在同一个 kernel 里。")、外部库 [Humming](# "tip: 一个外部的低比特矩阵乘 kernel 库（pip 包 humming-kernels），vLLM 用它跑量化权重的线性层和 MoE。")、AMD 的 [AITER](# "tip: AMD 的 ROCm 算子库。vLLM 在 MI300 一类 GPU 上用它的 MoE kernel，要设 VLLM_ROCM_USE_AITER=1 才启用。")，以及它们的 batched 版（[「现有的专家实现」](/moe-layer-operators-computation-and-implementations.html#六现有的专家实现)）。
 
-全文用到的符号和上篇相同，沿用 vLLM 源码里的字母：
+全文用到的符号和上篇相同，沿用 vLLM 源码里的字母。真实尺寸用 Mixtral-8x7B，因为 vLLM 自带的分块参数文件里，它的专家尺寸有现成的一份，第四章要用：
 
 | 符号 | 含义 | Mixtral-8x7B |
 |---|---|---:|
@@ -736,7 +736,7 @@ token 数还影响另外几个每步才做的决定，它们写在各专家类�
 1. **要不要排序**。`_prepare_expert_assignment` 里有一个 `naive_block_assignment` 分支：没有专家映射表、权重不在主机内存里、`num_tokens * top_k * 4 <= global_num_experts` 等几个条件同时成立时，跳过 `moe_align_block_size`，让每个（token，专家）对各占一个块。条件的意思是这一步激活的专家只占全部专家的一小部分，几乎没有两个 token 落在同一个专家上，排序没有收益；
 2. **DeepGEMM 还是 Triton**。`TritonOrDeepGemmExperts._select_experts_impl` 每步判断：`is_deep_gemm_e8m0_used()` 为真时固定用 DeepGEMM；否则调 `_valid_deep_gemm`，M 不小于 DeepGEMM 的对齐值、N 和 K 是对齐值的倍数、N 大于 512、权重和输入都连续时用 DeepGEMM，其余情况用 Triton。日志里写的是「不是错误，回退到 Triton」；
 3. **CUTLASS 的 swap-AB**。`run_cutlass_moe_fp8` 里 `swap_ab = a1q.size(0) <= 64`：重排后的行数不超过 64 时换一种矩阵乘的摆法；
-4. **Marlin 的块大小**。[《MoE 层（上）：算什么、怎样分段、现有实现》的「`MarlinExperts`：只量化权重」](/moe-layer-operators-computation-and-implementations.html#5-marlinexperts只量化权重)里的那个循环，按「平均每个专家的行数」取块大小。
+4. **Marlin 的块大小**。[《MoE 层（上）：算什么、怎样分段、现有实现》的「`MarlinExperts`：只量化权重」](/moe-layer-operators-computation-and-implementations.html#6-marlinexperts只量化权重)里的那个循环，按「平均每个专家的行数」取块大小。
 
 **说明**：
 
@@ -756,7 +756,7 @@ DeepSeek 系列的 MoE 层在路由专家之外还有**共享专家**（shared e
 
 表：共享专家的三种执行顺序（`runner/shared_experts.py`，vLLM v0.35.0）
 
-第一种的判断条件就是 `FusedMoEKernel.can_overlap_shared_experts`：kernel 是 Modular 接口，并且 prepare/finalize 的 `supports_async()` 为真。这时上篇[「每个基类管哪一段」](/moe-layer-operators-computation-and-implementations.html#2-每个基类管哪一段)里那段 `FusedMoEKernelModularImpl.apply` 最后调的 `_finalize` 走异步的分支：
+第一种的判断条件就是 `FusedMoEKernel.can_overlap_shared_experts`：kernel 是 Modular 接口，并且 prepare/finalize 的 `supports_async()` 为真。这时上篇[「一次前向怎样串起来」](/moe-layer-operators-computation-and-implementations.html#2-一次前向怎样串起来)里那段 `FusedMoEKernelModularImpl.apply` 最后调的 `_finalize` 走异步的分支：
 
 ```python title="vllm/model_executor/layers/fused_moe/modular_kernel.py：FusedMoEKernelModularImpl._finalize（v0.35.0，节选）"
 if not self.prepare_finalize.supports_async():
@@ -859,7 +859,7 @@ high-throughput 的情形画成时间线：
 
 ### 2. 骨架代码
 
-这个专家类把[《MoE 层（上）：算什么、怎样分段、现有实现》的「排序版与三个索引数组」](/moe-layer-operators-computation-and-implementations.html#3-排序版与三个索引数组)里的排序版搬进 vLLM 的接口。它不是 vLLM 源码，是对照 v0.35.0 的基类写的示例：只支持未量化、带门控的 SiLU、不做专家并行，专家计算用 PyTorch 原语。
+这个专家类把[《MoE 层（上）：算什么、怎样分段、现有实现》的「排序版与四个索引数组」](/moe-layer-operators-computation-and-implementations.html#3-排序版与四个索引数组)里的排序版搬进 vLLM 的接口。它不是 vLLM 源码，是对照 v0.35.0 的基类写的示例：只支持未量化、带门控的 SiLU、不做专家并行，专家计算用 PyTorch 原语。
 
 ```python title="新增一种专家实现的骨架（对照 vLLM v0.35.0 的 FusedMoEExpertsModular 接口写的示例）"
 import torch

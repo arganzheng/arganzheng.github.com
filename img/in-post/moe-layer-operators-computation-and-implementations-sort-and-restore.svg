@@ -1,0 +1,189 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 422" width="760" height="422" role="img" aria-labelledby="t d">
+<title id="t">排序版：14 行按专家重排、分段相乘、再放回原位</title>
+<desc id="d">按 order 取行后 e0 占 0–4、e1 占 5–6、e2 占 7–10、e3 占 11–13；乘完按 inv 还原，再按权重求和。</desc>
+<defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
+<marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
+.title{font-size:15px;font-weight:700}.sub{font-size:12px;font-weight:700}.note{font-size:11px;fill:#40566f}.c{fill:#8a97a5}.cellt{font-size:11px}
+.mono{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.mono12{font-family:"DejaVu Sans Mono",monospace;font-size:12px}.monob{font-family:"DejaVu Sans Mono",monospace;font-size:13px;font-weight:700}
+.arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
+.g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}.num{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.tick{font-size:10.5px;fill:#5b6b7b}.zero{font-family:"DejaVu Sans Mono",monospace;font-size:11px;fill:#a0abb5}.chip{font-size:12px;font-weight:700}.sm{font-size:10.5px}</style></defs>
+<rect width="760" height="422" fill="#fff" />
+<text class="title" x="12" y="22">排序版：取行只做一次，写回也只做一次</text>
+<text class="tick" x="113" y="46" text-anchor="middle">0</text>
+<text class="tick" x="159" y="46" text-anchor="middle">1</text>
+<text class="tick" x="205" y="46" text-anchor="middle">2</text>
+<text class="tick" x="251" y="46" text-anchor="middle">3</text>
+<text class="tick" x="297" y="46" text-anchor="middle">4</text>
+<text class="tick" x="343" y="46" text-anchor="middle">5</text>
+<text class="tick" x="389" y="46" text-anchor="middle">6</text>
+<text class="tick" x="435" y="46" text-anchor="middle">7</text>
+<text class="tick" x="481" y="46" text-anchor="middle">8</text>
+<text class="tick" x="527" y="46" text-anchor="middle">9</text>
+<text class="tick" x="573" y="46" text-anchor="middle">10</text>
+<text class="tick" x="619" y="46" text-anchor="middle">11</text>
+<text class="tick" x="665" y="46" text-anchor="middle">12</text>
+<text class="tick" x="711" y="46" text-anchor="middle">13</text>
+<text class="tick" x="80" y="46" text-anchor="end">r</text>
+<text class="cellt" x="80" y="69" text-anchor="end">原来的顺序</text>
+<rect x="90" y="52" width="46" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="113.0" y="68.96" text-anchor="middle">t0</text>
+<rect x="136" y="52" width="46" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="159.0" y="68.96" text-anchor="middle">t0</text>
+<rect x="182" y="52" width="46" height="26" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="205.0" y="68.96" text-anchor="middle">t1</text>
+<rect x="228" y="52" width="46" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="251.0" y="68.96" text-anchor="middle">t1</text>
+<rect x="274" y="52" width="46" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="297.0" y="68.96" text-anchor="middle">t2</text>
+<rect x="320" y="52" width="46" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="343.0" y="68.96" text-anchor="middle">t2</text>
+<rect x="366" y="52" width="46" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="389.0" y="68.96" text-anchor="middle">t3</text>
+<rect x="412" y="52" width="46" height="26" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="435.0" y="68.96" text-anchor="middle">t3</text>
+<rect x="458" y="52" width="46" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="481.0" y="68.96" text-anchor="middle">t4</text>
+<rect x="504" y="52" width="46" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="527.0" y="68.96" text-anchor="middle">t4</text>
+<rect x="550" y="52" width="46" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="573.0" y="68.96" text-anchor="middle">t5</text>
+<rect x="596" y="52" width="46" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="619.0" y="68.96" text-anchor="middle">t5</text>
+<rect x="642" y="52" width="46" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="665.0" y="68.96" text-anchor="middle">t6</text>
+<rect x="688" y="52" width="46" height="26" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="711.0" y="68.96" text-anchor="middle">t6</text>
+<path class="arr" d="M159,78 L343,126" marker-end="url(#ar)" />
+<path class="arr" d="M481,78 L389,126" marker-end="url(#ar)" />
+<text class="note" x="557" y="108" text-anchor="middle">按 order 取行（只画了 e1 的两行）</text>
+<text class="cellt" x="80" y="145" text-anchor="end">按专家排好</text>
+<rect x="90" y="128" width="46" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="113.0" y="144.96" text-anchor="middle">t0</text>
+<rect x="136" y="128" width="46" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="159.0" y="144.96" text-anchor="middle">t2</text>
+<rect x="182" y="128" width="46" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="205.0" y="144.96" text-anchor="middle">t3</text>
+<rect x="228" y="128" width="46" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="251.0" y="144.96" text-anchor="middle">t5</text>
+<rect x="274" y="128" width="46" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="297.0" y="144.96" text-anchor="middle">t6</text>
+<rect x="320" y="128" width="46" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="343.0" y="144.96" text-anchor="middle">t0</text>
+<rect x="366" y="128" width="46" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="389.0" y="144.96" text-anchor="middle">t4</text>
+<rect x="412" y="128" width="46" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="435.0" y="144.96" text-anchor="middle">t1</text>
+<rect x="458" y="128" width="46" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="481.0" y="144.96" text-anchor="middle">t2</text>
+<rect x="504" y="128" width="46" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="527.0" y="144.96" text-anchor="middle">t4</text>
+<rect x="550" y="128" width="46" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="573.0" y="144.96" text-anchor="middle">t5</text>
+<rect x="596" y="128" width="46" height="26" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="619.0" y="144.96" text-anchor="middle">t1</text>
+<rect x="642" y="128" width="46" height="26" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="665.0" y="144.96" text-anchor="middle">t3</text>
+<rect x="688" y="128" width="46" height="26" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="711.0" y="144.96" text-anchor="middle">t6</text>
+<path class="arr" d="M205,154 L205,178" marker-end="url(#ar)" />
+<rect x="92" y="180" width="226" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="sm" x="205.0" y="197.96" text-anchor="middle">乘 e0 的权重</text>
+<path class="arr" d="M205,208 L205,232" marker-end="url(#ar)" />
+<path class="arr" d="M366,154 L366,178" marker-end="url(#ar)" />
+<rect x="322" y="180" width="88" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="sm" x="366.0" y="197.96" text-anchor="middle">乘 e1 的权重</text>
+<path class="arr" d="M366,208 L366,232" marker-end="url(#ar)" />
+<path class="arr" d="M504,154 L504,178" marker-end="url(#ar)" />
+<rect x="414" y="180" width="180" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="sm" x="504.0" y="197.96" text-anchor="middle">乘 e2 的权重</text>
+<path class="arr" d="M504,208 L504,232" marker-end="url(#ar)" />
+<path class="arr" d="M665,154 L665,178" marker-end="url(#ar)" />
+<rect x="598" y="180" width="134" height="28" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="sm" x="665.0" y="197.96" text-anchor="middle">乘 e3 的权重</text>
+<path class="arr" d="M665,208 L665,232" marker-end="url(#ar)" />
+<text class="cellt" x="80" y="251" text-anchor="end">结果</text>
+<rect x="90" y="234" width="46" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="sm" x="113.0" y="250.96" text-anchor="middle">3,2</text>
+<rect x="136" y="234" width="46" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="sm" x="159.0" y="250.96" text-anchor="middle">4,3</text>
+<rect x="182" y="234" width="46" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="sm" x="205.0" y="250.96" text-anchor="middle">1,1</text>
+<rect x="228" y="234" width="46" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="sm" x="251.0" y="250.96" text-anchor="middle">3,1</text>
+<rect x="274" y="234" width="46" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="sm" x="297.0" y="250.96" text-anchor="middle">2,1</text>
+<rect x="320" y="234" width="46" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="sm" x="343.0" y="250.96" text-anchor="middle">0,4</text>
+<rect x="366" y="234" width="46" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="sm" x="389.0" y="250.96" text-anchor="middle">0,2</text>
+<rect x="412" y="234" width="46" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="sm" x="435.0" y="250.96" text-anchor="middle">0,2</text>
+<rect x="458" y="234" width="46" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="sm" x="481.0" y="250.96" text-anchor="middle">3,4</text>
+<rect x="504" y="234" width="46" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="sm" x="527.0" y="250.96" text-anchor="middle">1,1</text>
+<rect x="550" y="234" width="46" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="sm" x="573.0" y="250.96" text-anchor="middle">1,3</text>
+<rect x="596" y="234" width="46" height="26" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="sm" x="619.0" y="250.96" text-anchor="middle">−2,4</text>
+<rect x="642" y="234" width="46" height="26" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="sm" x="665.0" y="250.96" text-anchor="middle">1,0</text>
+<rect x="688" y="234" width="46" height="26" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="sm" x="711.0" y="250.96" text-anchor="middle">−2,4</text>
+<path class="arr" d="M343,260 L159,308" marker-end="url(#ar)" />
+<path class="arr" d="M389,260 L481,308" marker-end="url(#ar)" />
+<text class="note" x="557" y="290" text-anchor="middle">按 inv 放回原来的顺序</text>
+<text class="cellt" x="80" y="327" text-anchor="end">还原后</text>
+<rect x="90" y="310" width="46" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="sm" x="113.0" y="326.96" text-anchor="middle">3,2</text>
+<rect x="136" y="310" width="46" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="sm" x="159.0" y="326.96" text-anchor="middle">0,4</text>
+<rect x="182" y="310" width="46" height="26" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="sm" x="205.0" y="326.96" text-anchor="middle">−2,4</text>
+<rect x="228" y="310" width="46" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="sm" x="251.0" y="326.96" text-anchor="middle">0,2</text>
+<rect x="274" y="310" width="46" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="sm" x="297.0" y="326.96" text-anchor="middle">3,4</text>
+<rect x="320" y="310" width="46" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="sm" x="343.0" y="326.96" text-anchor="middle">4,3</text>
+<rect x="366" y="310" width="46" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="sm" x="389.0" y="326.96" text-anchor="middle">1,1</text>
+<rect x="412" y="310" width="46" height="26" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="sm" x="435.0" y="326.96" text-anchor="middle">1,0</text>
+<rect x="458" y="310" width="46" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="sm" x="481.0" y="326.96" text-anchor="middle">0,2</text>
+<rect x="504" y="310" width="46" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="sm" x="527.0" y="326.96" text-anchor="middle">1,1</text>
+<rect x="550" y="310" width="46" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="sm" x="573.0" y="326.96" text-anchor="middle">3,1</text>
+<rect x="596" y="310" width="46" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="sm" x="619.0" y="326.96" text-anchor="middle">1,3</text>
+<rect x="642" y="310" width="46" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="sm" x="665.0" y="326.96" text-anchor="middle">2,1</text>
+<rect x="688" y="310" width="46" height="26" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="sm" x="711.0" y="326.96" text-anchor="middle">−2,4</text>
+<rect x="90" y="310" width="92" height="26" fill="none" stroke="#37474f" stroke-width="1.2" data-no-center=""/>
+<text class="tick" x="136" y="352" text-anchor="middle">t0</text>
+<text class="sm" x="136" y="378" text-anchor="middle">2.25, 2.5</text>
+<rect x="182" y="310" width="92" height="26" fill="none" stroke="#37474f" stroke-width="1.2" data-no-center=""/>
+<text class="tick" x="228" y="352" text-anchor="middle">t1</text>
+<text class="sm" x="228" y="378" text-anchor="middle">−1.5, 3.5</text>
+<rect x="274" y="310" width="92" height="26" fill="none" stroke="#37474f" stroke-width="1.2" data-no-center=""/>
+<text class="tick" x="320" y="352" text-anchor="middle">t2</text>
+<text class="sm" x="320" y="378" text-anchor="middle">3.375, 3.625</text>
+<rect x="366" y="310" width="92" height="26" fill="none" stroke="#37474f" stroke-width="1.2" data-no-center=""/>
+<text class="tick" x="412" y="352" text-anchor="middle">t3</text>
+<text class="sm" x="412" y="378" text-anchor="middle">1, 0.625</text>
+<rect x="458" y="310" width="92" height="26" fill="none" stroke="#37474f" stroke-width="1.2" data-no-center=""/>
+<text class="tick" x="504" y="352" text-anchor="middle">t4</text>
+<text class="sm" x="504" y="378" text-anchor="middle">0.25, 1.75</text>
+<rect x="550" y="310" width="92" height="26" fill="none" stroke="#37474f" stroke-width="1.2" data-no-center=""/>
+<text class="tick" x="596" y="352" text-anchor="middle">t5</text>
+<text class="sm" x="596" y="378" text-anchor="middle">2.25, 1.75</text>
+<rect x="642" y="310" width="92" height="26" fill="none" stroke="#37474f" stroke-width="1.2" data-no-center=""/>
+<text class="tick" x="688" y="352" text-anchor="middle">t6</text>
+<text class="sm" x="688" y="378" text-anchor="middle">1, 1.75</text>
+<text class="cellt" x="80" y="378" text-anchor="end">加权求和</text>
+<text class="note" x="12" y="406">颜色是专家。排好之后同一个专家的行挨在一起，一段就是一次矩阵乘</text>
+</svg>

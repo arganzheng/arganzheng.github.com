@@ -636,20 +636,13 @@ CUDA Graph（第八章第 5 节）只在纯 decode 的 batch 上整图重放。
 
 **按专家排序，一个 kernel 做完所有专家的矩阵乘**
 
-| 排序后的行 | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 |
-|---|---|---|---|---|---|---|---|---|
-| 专家 | e0 | e0 | e0 | e1 | e2 | e2 | e3 | e3 |
-| token | t0 | t2 | t3 | t0 | t1 | t2 | t1 | t3 |
+![排序版：14 行按专家重排、分段相乘、再放回原位](/img/in-post/moe-layer-operators-computation-and-implementations-sort-and-restore.svg){: style="max-height: 400px"}
 
-Table: 按专家排序后每一行属于谁
-
-- 4 个 token、4 个专家、top-2：算 8 次 FFN，全算是 16 次
-- 逐专家循环的 kernel 启动次数随专家数线性增长
-- fused：把（token，专家）对按专家排序，一次启动里做一组形状不同的矩阵乘
+- 7 个 token、4 个专家、每个选 2 个：算 14 次 FFN，全算是 28 次
 
 <aside class="notes" markdown="1">
-原文 /moe-layer-operators-computation-and-implementations.html，第二章、第三章第 3 节。Mixtral-8x7B 每层 8 个专家选 2 个，DeepSeek-V3 每层 256 个选 8 个。排好之后每个专家对应连续的一段行：e0 是第 0–2 行，e1 是第 3 行，e2 是第 4–5 行，e3 是第 6–7 行；这种「一次启动里做一组形状不同的矩阵乘」叫 grouped GEMM。
-排序版比朴素版多三个索引数组：`order` 是按专家的稳定排序（[0, 5, 6, 1, 3, 4, 2, 7]），`offsets` 是每个专家行数的前缀和（[0, 3, 4, 6, 8]），`inv` 是 `order` 的逆排列；取输入用 `order // top_k`，还原用 `y_perm[inv]`。GPU 上每个专家的段还要补齐到块大小的整数倍，补位填 M × top_k（第三章第 4 节）。块内矩阵乘的写法在《GPU Kernel 工程》的 Triton 与量化融合两篇。
+原文 /moe-layer-operators-computation-and-implementations.html，第二章、第三章第 3 节。逐专家循环的 kernel 启动次数随专家数线性增长：Qwen3-Next 每层 512 个专家选 10 个，循环最多要启动 2560 次。fused 是把（token，专家）对按专家排序，排好之后每个专家对应连续的一段行：e0 是第 0–4 行，e1 是第 5–6 行，e2 是第 7–10 行，e3 是第 11–13 行；这种「一次启动里做一组形状不同的矩阵乘」叫 grouped GEMM。
+排序版比朴素版多三个索引数组：`order` 是按专家的稳定排序（[0, 5, 6, 10, 12, 1, 8, 3, 4, 9, 11, 2, 7, 13]），`offsets` 是每个专家行数的前缀和（[0, 5, 7, 11, 14]），`inv` 是 `order` 的逆排列；取输入用 `order // top_k`，还原用 `y_perm[inv]`。GPU 上每个专家的段还要补齐到块大小的整数倍，补位填 M × top_k（第三章第 4 节）。第三章第 5 节用 Triton 写了一个最小的分组矩阵乘：一个 program 处理一个行块，按 `expert_ids` 找权重、按下标取行和写回。块内矩阵乘的写法在《GPU Kernel 工程》的 Triton 与量化融合两篇。
 </aside>
 
 <!-- v -->
@@ -668,7 +661,17 @@ Table: 专家段的两种接口
 - 分段之后，17 个 prepare/finalize 类和专家类各写各的：组合数从相乘变成相加
 
 <aside class="notes" markdown="1">
-原文第四章第 1、4、9 节。Monolithic 接口留给把路由和专家计算做进同一个 kernel 的外部库。如果不分段，「DeepEP low-latency + FP8 + DeepGEMM」和「单卡 + FP8 + DeepGEMM」是两个不同的整层实现，通信方式数乘以专家 kernel 数都要写一遍。加权求和由谁做，通过 `TopKWeightAndReduce` 对象商定（NoOP、Contiguous、NaiveBatched、Delegate）。v0.35.0 的 `fused_moe/` 下 `router/` 18 个文件，`prepare_finalize/` 15 个，`experts/` 44 个。
+原文第四章第 1、3 节、第五章第 4 节。Monolithic 接口留给把路由和专家计算做进同一个 kernel 的外部库。如果不分段，「DeepEP low-latency + FP8 + DeepGEMM」和「单卡 + FP8 + DeepGEMM」是两个不同的整层实现，通信方式数乘以专家 kernel 数都要写一遍。加权求和由谁做，通过 `TopKWeightAndReduce` 对象商定（NoOP、Contiguous、NaiveBatched、Delegate）。v0.35.0 的 `fused_moe/` 下 `router/` 18 个文件，`prepare_finalize/` 15 个，`experts/` 44 个。
+</aside>
+
+<!-- v -->
+
+### 专家分在多张卡上：token 去找专家，算完再回来
+
+![专家分在两张卡上，做法二：只发给需要的卡](/img/in-post/moe-layer-operators-computation-and-implementations-two-cards-alltoall.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文第五章第 1 节。另一种做法是每张卡都收齐全部 token、只算自己有的专家，再跨卡相加（vLLM 默认的 `allgather_reducescatter`）：简单，但卡越多浪费越大。怎样发出去就得怎样收回来，所以 prepare 和 finalize 是同一个类。
 </aside>
 
 <!-- v -->
@@ -684,7 +687,7 @@ Table: 专家段的两种接口
 **专家声明的格式要包含 prepare 输出的格式**
 
 <aside class="notes" markdown="1">
-原文第四章第 3、7 节。两段能不能拼，由三样决定：接口同为 Modular 或 Monolithic；激活格式满足 `is_superset`；专家实现的 `_supports_parallel_config` 接受这种通信方式。前两条在 `make_moe_kernel` 和 `FusedMoEKernel` 构造时检查，第三条在选择时检查。17 个 prepare/finalize 类里，输出 Standard 的 11 个，BatchedExperts 的 5 个，PaddedStandard 的 1 个（DeepEP v2）。
+原文第五章第 2、3 节。两段能不能拼，由三样决定：接口同为 Modular 或 Monolithic；激活格式满足 `is_superset`；专家实现的 `_supports_parallel_config` 接受这种通信方式。前两条在 `make_moe_kernel` 和 `FusedMoEKernel` 构造时检查，第三条在选择时检查。17 个 prepare/finalize 类里，输出 Standard 的 11 个，BatchedExperts 的 5 个，PaddedStandard 的 1 个（DeepEP v2）。
 </aside>
 
 <!-- v -->
@@ -701,7 +704,7 @@ Table: 专家段的两种接口
 | `BatchedTritonExperts` | 不需要：输入已按专家分格 | 不变 |
 
 <aside class="notes" markdown="1">
-原文第五章第 8 节的对照表。第三处差别是加权求和在专家段做（NoOP）还是交给 finalize（`BatchedTritonExperts` 是 Delegate）。kernel 位置：`fused_moe.py`（Triton）、外部库 `deep_gemm`、`csrc/quantization/w8a8/cutlass/moe/`、外部库 `flashinfer`、`csrc/moe/marlin_moe_wna16/`、`fused_batched_moe.py`。
+原文第六章第 1、9 节。第三处差别是加权求和在专家段做（NoOP）还是交给 finalize（`BatchedTritonExperts` 是 Delegate）。kernel 位置：`fused_moe.py`（Triton）、外部库 `deep_gemm`、`csrc/quantization/w8a8/cutlass/moe/`、外部库 `flashinfer`、`csrc/moe/marlin_moe_wna16/`、`fused_batched_moe.py`。
 专家段能和哪些 prepare/finalize 拼、能做哪些量化格式，都写在专家类的能力声明里；构造模型时逐个询问这些声明来选实现，在《MoE 层（下）：选择、调参与接入》。
 </aside>
 

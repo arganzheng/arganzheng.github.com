@@ -1,0 +1,78 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 288" width="760" height="288" role="img" aria-labelledby="t d">
+<title id="t">按 4 行一块补齐：每块只有一个专家，不满的填空位</title>
+<desc id="d">5 个行块属于专家 0、0、1、2、3，20 个位置里 6 个是空位。</desc>
+<defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
+<marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
+.title{font-size:15px;font-weight:700}.sub{font-size:12px;font-weight:700}.note{font-size:11px;fill:#40566f}.c{fill:#8a97a5}.cellt{font-size:11px}
+.mono{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.mono12{font-family:"DejaVu Sans Mono",monospace;font-size:12px}.monob{font-family:"DejaVu Sans Mono",monospace;font-size:13px;font-weight:700}
+.arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
+.g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}.num{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.tick{font-size:10.5px;fill:#5b6b7b}.zero{font-family:"DejaVu Sans Mono",monospace;font-size:11px;fill:#a0abb5}.chip{font-size:12px;font-weight:700}.sm{font-size:10.5px}</style></defs>
+<rect width="760" height="288" fill="#fff" />
+<text class="title" x="12" y="22">GPU 一次处理固定的几行。这里取 4 行一块，一块只能有一个专家</text>
+<text class="sub" x="136" y="50">sorted_token_ids：展平下标 r</text>
+<text class="sub" x="436" y="50" text-anchor="middle">expert_ids</text>
+<text class="sub" x="560" y="50" text-anchor="middle">占用</text>
+<text class="cellt" x="122" y="78" text-anchor="end">行块 0</text>
+<rect x="136" y="60" width="56" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="164.0" y="77.96" text-anchor="middle">0</text>
+<rect x="192" y="60" width="56" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="220.0" y="77.96" text-anchor="middle">5</text>
+<rect x="248" y="60" width="56" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="276.0" y="77.96" text-anchor="middle">6</text>
+<rect x="304" y="60" width="56" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="332.0" y="77.96" text-anchor="middle">10</text>
+<rect x="412" y="60" width="48" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="436.0" y="77.96" text-anchor="middle">0</text>
+<text class="cellt" x="560" y="78" text-anchor="middle">4 / 4</text>
+<text class="cellt" x="122" y="112" text-anchor="end">行块 1</text>
+<rect x="136" y="94" width="56" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="164.0" y="111.96" text-anchor="middle">12</text>
+<rect x="192" y="94" width="56" height="28" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="cellt" x="220.0" y="111.96" text-anchor="middle">14 空</text>
+<rect x="248" y="94" width="56" height="28" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="cellt" x="276.0" y="111.96" text-anchor="middle">14 空</text>
+<rect x="304" y="94" width="56" height="28" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="cellt" x="332.0" y="111.96" text-anchor="middle">14 空</text>
+<rect x="412" y="94" width="48" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="436.0" y="111.96" text-anchor="middle">0</text>
+<text class="cellt" x="560" y="112" text-anchor="middle">1 / 4</text>
+<text class="cellt" x="122" y="146" text-anchor="end">行块 2</text>
+<rect x="136" y="128" width="56" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="164.0" y="145.96" text-anchor="middle">1</text>
+<rect x="192" y="128" width="56" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="220.0" y="145.96" text-anchor="middle">8</text>
+<rect x="248" y="128" width="56" height="28" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="cellt" x="276.0" y="145.96" text-anchor="middle">14 空</text>
+<rect x="304" y="128" width="56" height="28" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="cellt" x="332.0" y="145.96" text-anchor="middle">14 空</text>
+<rect x="412" y="128" width="48" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="436.0" y="145.96" text-anchor="middle">1</text>
+<text class="cellt" x="560" y="146" text-anchor="middle">2 / 4</text>
+<text class="cellt" x="122" y="180" text-anchor="end">行块 3</text>
+<rect x="136" y="162" width="56" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="164.0" y="179.96" text-anchor="middle">3</text>
+<rect x="192" y="162" width="56" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="220.0" y="179.96" text-anchor="middle">4</text>
+<rect x="248" y="162" width="56" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="276.0" y="179.96" text-anchor="middle">9</text>
+<rect x="304" y="162" width="56" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="332.0" y="179.96" text-anchor="middle">11</text>
+<rect x="412" y="162" width="48" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="436.0" y="179.96" text-anchor="middle">2</text>
+<text class="cellt" x="560" y="180" text-anchor="middle">4 / 4</text>
+<text class="cellt" x="122" y="214" text-anchor="end">行块 4</text>
+<rect x="136" y="196" width="56" height="28" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="164.0" y="213.96" text-anchor="middle">2</text>
+<rect x="192" y="196" width="56" height="28" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="220.0" y="213.96" text-anchor="middle">7</text>
+<rect x="248" y="196" width="56" height="28" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="276.0" y="213.96" text-anchor="middle">13</text>
+<rect x="304" y="196" width="56" height="28" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="cellt" x="332.0" y="213.96" text-anchor="middle">14 空</text>
+<rect x="412" y="196" width="48" height="28" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="436.0" y="213.96" text-anchor="middle">3</text>
+<text class="cellt" x="560" y="214" text-anchor="middle">3 / 4</text>
+<text class="note" x="12" y="252">14 行有效数据占了 20 个位置，空 6 个。空位填 14（= 7 × 2），比任何合法的下标都大，kernel 看到就跳过</text>
+<text class="note" x="12" y="272">e0 有 5 行，要 2 块，第二块只用了 1 格。一行都没有的专家不占块</text>
+</svg>

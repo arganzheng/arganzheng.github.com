@@ -1,0 +1,117 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 394" width="760" height="394" role="img" aria-labelledby="t d">
+<title id="t">专家分在两张卡上，做法一：收齐全部 token，各算各的专家</title>
+<desc id="d">两张卡先 all-gather 得到 7 个 token，卡 0 算 e0、e1 的 7 行，卡 1 算 e2、e3 的 7 行，再 reduce-scatter 相加并各取自己的 token。</desc>
+<defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
+<marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
+.title{font-size:15px;font-weight:700}.sub{font-size:12px;font-weight:700}.note{font-size:11px;fill:#40566f}.c{fill:#8a97a5}.cellt{font-size:11px}
+.mono{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.mono12{font-family:"DejaVu Sans Mono",monospace;font-size:12px}.monob{font-family:"DejaVu Sans Mono",monospace;font-size:13px;font-weight:700}
+.arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
+.g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}.num{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.tick{font-size:10.5px;fill:#5b6b7b}.zero{font-family:"DejaVu Sans Mono",monospace;font-size:11px;fill:#a0abb5}.chip{font-size:12px;font-weight:700}.sm{font-size:10.5px}</style></defs>
+<rect width="760" height="394" fill="#fff" />
+<text class="title" x="12" y="22">做法一：人人都拿全部 token，各自只算自己有的专家（默认）</text>
+<rect x="12" y="34" width="360" height="300" fill="#fafbfc" stroke="#607d8b" stroke-width="1.2" rx="6" data-no-center=""/>
+<text class="sub" x="192" y="54" text-anchor="middle">卡 0：有 e0、e1；手上是 R0 的 token</text>
+<rect x="388" y="34" width="360" height="300" fill="#fafbfc" stroke="#607d8b" stroke-width="1.2" rx="6" data-no-center=""/>
+<text class="sub" x="568" y="54" text-anchor="middle">卡 1：有 e2、e3；手上是 R1 到 R4 的 token</text>
+<rect x="28" y="66" width="40" height="24" fill="#fce4ec" stroke="#ad1457" stroke-width="1.2" />
+<text class="num" x="48.0" y="81.96" text-anchor="middle">t0</text>
+<rect x="68" y="66" width="40" height="24" fill="#fce4ec" stroke="#ad1457" stroke-width="1.2" />
+<text class="num" x="88.0" y="81.96" text-anchor="middle">t1</text>
+<rect x="108" y="66" width="40" height="24" fill="#fce4ec" stroke="#ad1457" stroke-width="1.2" />
+<text class="num" x="128.0" y="81.96" text-anchor="middle">t2</text>
+<rect x="404" y="66" width="40" height="24" fill="#fce4ec" stroke="#ad1457" stroke-width="1.2" />
+<text class="num" x="424.0" y="81.96" text-anchor="middle">t3</text>
+<rect x="444" y="66" width="40" height="24" fill="#fce4ec" stroke="#ad1457" stroke-width="1.2" />
+<text class="num" x="464.0" y="81.96" text-anchor="middle">t4</text>
+<rect x="484" y="66" width="40" height="24" fill="#fce4ec" stroke="#ad1457" stroke-width="1.2" />
+<text class="num" x="504.0" y="81.96" text-anchor="middle">t5</text>
+<rect x="524" y="66" width="40" height="24" fill="#fce4ec" stroke="#ad1457" stroke-width="1.2" />
+<text class="num" x="544.0" y="81.96" text-anchor="middle">t6</text>
+<text class="cellt" x="28" y="116">all-gather 之后：两张卡都有 7 个</text>
+<text class="cellt" x="404" y="116">all-gather 之后：两张卡都有 7 个</text>
+<rect x="28" y="126" width="40" height="24" fill="#fce4ec" stroke="#ad1457" stroke-width="1.2" />
+<text class="num" x="48.0" y="141.96" text-anchor="middle">t0</text>
+<rect x="68" y="126" width="40" height="24" fill="#fce4ec" stroke="#ad1457" stroke-width="1.2" />
+<text class="num" x="88.0" y="141.96" text-anchor="middle">t1</text>
+<rect x="108" y="126" width="40" height="24" fill="#fce4ec" stroke="#ad1457" stroke-width="1.2" />
+<text class="num" x="128.0" y="141.96" text-anchor="middle">t2</text>
+<rect x="148" y="126" width="40" height="24" fill="#fce4ec" stroke="#ad1457" stroke-width="1.2" />
+<text class="num" x="168.0" y="141.96" text-anchor="middle">t3</text>
+<rect x="188" y="126" width="40" height="24" fill="#fce4ec" stroke="#ad1457" stroke-width="1.2" />
+<text class="num" x="208.0" y="141.96" text-anchor="middle">t4</text>
+<rect x="228" y="126" width="40" height="24" fill="#fce4ec" stroke="#ad1457" stroke-width="1.2" />
+<text class="num" x="248.0" y="141.96" text-anchor="middle">t5</text>
+<rect x="268" y="126" width="40" height="24" fill="#fce4ec" stroke="#ad1457" stroke-width="1.2" />
+<text class="num" x="288.0" y="141.96" text-anchor="middle">t6</text>
+<rect x="404" y="126" width="40" height="24" fill="#fce4ec" stroke="#ad1457" stroke-width="1.2" />
+<text class="num" x="424.0" y="141.96" text-anchor="middle">t0</text>
+<rect x="444" y="126" width="40" height="24" fill="#fce4ec" stroke="#ad1457" stroke-width="1.2" />
+<text class="num" x="464.0" y="141.96" text-anchor="middle">t1</text>
+<rect x="484" y="126" width="40" height="24" fill="#fce4ec" stroke="#ad1457" stroke-width="1.2" />
+<text class="num" x="504.0" y="141.96" text-anchor="middle">t2</text>
+<rect x="524" y="126" width="40" height="24" fill="#fce4ec" stroke="#ad1457" stroke-width="1.2" />
+<text class="num" x="544.0" y="141.96" text-anchor="middle">t3</text>
+<rect x="564" y="126" width="40" height="24" fill="#fce4ec" stroke="#ad1457" stroke-width="1.2" />
+<text class="num" x="584.0" y="141.96" text-anchor="middle">t4</text>
+<rect x="604" y="126" width="40" height="24" fill="#fce4ec" stroke="#ad1457" stroke-width="1.2" />
+<text class="num" x="624.0" y="141.96" text-anchor="middle">t5</text>
+<rect x="644" y="126" width="40" height="24" fill="#fce4ec" stroke="#ad1457" stroke-width="1.2" />
+<text class="num" x="664.0" y="141.96" text-anchor="middle">t6</text>
+<text class="cellt" x="28" y="176">只算选了自己专家的行</text>
+<text class="cellt" x="28" y="202">e0</text>
+<rect x="54" y="186" width="40" height="24" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="74.0" y="201.96" text-anchor="middle">t0</text>
+<rect x="94" y="186" width="40" height="24" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="114.0" y="201.96" text-anchor="middle">t2</text>
+<rect x="134" y="186" width="40" height="24" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="154.0" y="201.96" text-anchor="middle">t3</text>
+<rect x="174" y="186" width="40" height="24" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="194.0" y="201.96" text-anchor="middle">t5</text>
+<rect x="214" y="186" width="40" height="24" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="234.0" y="201.96" text-anchor="middle">t6</text>
+<text class="cellt" x="28" y="232">e1</text>
+<rect x="54" y="216" width="40" height="24" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="74.0" y="231.96" text-anchor="middle">t0</text>
+<rect x="94" y="216" width="40" height="24" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="114.0" y="231.96" text-anchor="middle">t4</text>
+<text class="cellt" x="404" y="176">只算选了自己专家的行</text>
+<text class="cellt" x="404" y="202">e2</text>
+<rect x="430" y="186" width="40" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="450.0" y="201.96" text-anchor="middle">t1</text>
+<rect x="470" y="186" width="40" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="490.0" y="201.96" text-anchor="middle">t2</text>
+<rect x="510" y="186" width="40" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="530.0" y="201.96" text-anchor="middle">t4</text>
+<rect x="550" y="186" width="40" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="570.0" y="201.96" text-anchor="middle">t5</text>
+<text class="cellt" x="404" y="232">e3</text>
+<rect x="430" y="216" width="40" height="24" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="450.0" y="231.96" text-anchor="middle">t1</text>
+<rect x="470" y="216" width="40" height="24" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="490.0" y="231.96" text-anchor="middle">t3</text>
+<rect x="510" y="216" width="40" height="24" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="530.0" y="231.96" text-anchor="middle">t6</text>
+<text class="cellt" x="28" y="266">每个 token 只有一部分结果</text>
+<text class="cellt" x="404" y="266">每个 token 只有一部分结果</text>
+<text class="cellt" x="28" y="300">reduce-scatter 之后</text>
+<text class="cellt" x="404" y="300">reduce-scatter 之后</text>
+<rect x="160" y="284" width="40" height="24" fill="#fce4ec" stroke="#ad1457" stroke-width="1.2" />
+<text class="num" x="180.0" y="299.96" text-anchor="middle">t0</text>
+<rect x="200" y="284" width="40" height="24" fill="#fce4ec" stroke="#ad1457" stroke-width="1.2" />
+<text class="num" x="220.0" y="299.96" text-anchor="middle">t1</text>
+<rect x="240" y="284" width="40" height="24" fill="#fce4ec" stroke="#ad1457" stroke-width="1.2" />
+<text class="num" x="260.0" y="299.96" text-anchor="middle">t2</text>
+<rect x="536" y="284" width="40" height="24" fill="#fce4ec" stroke="#ad1457" stroke-width="1.2" />
+<text class="num" x="556.0" y="299.96" text-anchor="middle">t3</text>
+<rect x="576" y="284" width="40" height="24" fill="#fce4ec" stroke="#ad1457" stroke-width="1.2" />
+<text class="num" x="596.0" y="299.96" text-anchor="middle">t4</text>
+<rect x="616" y="284" width="40" height="24" fill="#fce4ec" stroke="#ad1457" stroke-width="1.2" />
+<text class="num" x="636.0" y="299.96" text-anchor="middle">t5</text>
+<rect x="656" y="284" width="40" height="24" fill="#fce4ec" stroke="#ad1457" stroke-width="1.2" />
+<text class="num" x="676.0" y="299.96" text-anchor="middle">t6</text>
+<text class="note" x="28" y="322">相加后各拿回自己的 token</text>
+<text class="note" x="404" y="322">相加后各拿回自己的 token</text>
+<text class="note" x="12" y="358">t2 选了 e2 和 e0：0.375 × (4, 3) 在卡 0 上算，0.625 × (3, 4) 在卡 1 上算，相加才是 (3.375, 3.625)</text>
+<text class="note" x="12" y="378">好处是简单；代价是每张卡都收全部 token，卡越多浪费越大</text>
+</svg>

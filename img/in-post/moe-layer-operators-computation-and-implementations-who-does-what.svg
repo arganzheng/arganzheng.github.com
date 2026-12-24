@@ -1,0 +1,94 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 334" width="760" height="334" role="img" aria-labelledby="t d">
+<title id="t">六种专家实现各包办哪几步</title>
+<desc id="d">TRT-LLM 的 Monolithic 版连路由在内一次调用全做；Triton 与 Marlin 不搬输入也不还原；CUTLASS 与 DeepGEMM 要搬和还原；Batched 版不排序，加权求和交给 finalize。</desc>
+<defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
+<marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
+.title{font-size:15px;font-weight:700}.sub{font-size:12px;font-weight:700}.note{font-size:11px;fill:#40566f}.c{fill:#8a97a5}.cellt{font-size:11px}
+.mono{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.mono12{font-family:"DejaVu Sans Mono",monospace;font-size:12px}.monob{font-family:"DejaVu Sans Mono",monospace;font-size:13px;font-weight:700}
+.arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
+.g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}.num{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.tick{font-size:10.5px;fill:#5b6b7b}.zero{font-family:"DejaVu Sans Mono",monospace;font-size:11px;fill:#a0abb5}.chip{font-size:12px;font-weight:700}.sm{font-size:10.5px}</style></defs>
+<rect width="760" height="334" fill="#fff" />
+<text class="title" x="12" y="22">每种实现自己包办哪几步</text>
+<text class="sub" x="247.0" y="48" text-anchor="middle">路由</text>
+<text class="sub" x="317.0" y="48" text-anchor="middle">排序</text>
+<text class="sub" x="387.0" y="48" text-anchor="middle">搬输入</text>
+<text class="sub" x="497.0" y="48" text-anchor="middle">两次矩阵乘</text>
+<text class="sub" x="607.0" y="48" text-anchor="middle">还原</text>
+<text class="sub" x="684.0" y="48" text-anchor="middle">加权求和</text>
+<text class="mono" x="12" y="73">TritonExperts</text>
+<text class="tick" x="12" y="89">vLLM 自己写</text>
+<rect x="212" y="58" width="70" height="36" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="cellt" x="247.0" y="79.96" text-anchor="middle">别段</text>
+<rect x="282" y="58" width="70" height="36" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="317.0" y="79.96" text-anchor="middle">做</text>
+<rect x="352" y="58" width="70" height="36" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="cellt" x="387.0" y="79.96" text-anchor="middle">不用</text>
+<rect x="422" y="58" width="150" height="36" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="497.0" y="79.96" text-anchor="middle">做</text>
+<rect x="572" y="58" width="70" height="36" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="cellt" x="607.0" y="79.96" text-anchor="middle">不用</text>
+<rect x="642" y="58" width="84" height="36" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="684.0" y="79.96" text-anchor="middle">做</text>
+<text class="mono" x="12" y="113">MarlinExperts</text>
+<text class="tick" x="12" y="129">vLLM 自己写</text>
+<rect x="212" y="98" width="70" height="36" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="cellt" x="247.0" y="119.96" text-anchor="middle">别段</text>
+<rect x="282" y="98" width="70" height="36" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="317.0" y="119.96" text-anchor="middle">做</text>
+<rect x="352" y="98" width="70" height="36" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="cellt" x="387.0" y="119.96" text-anchor="middle">不用</text>
+<rect x="422" y="98" width="150" height="36" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="497.0" y="119.96" text-anchor="middle">做</text>
+<rect x="572" y="98" width="70" height="36" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="cellt" x="607.0" y="119.96" text-anchor="middle">不用</text>
+<rect x="642" y="98" width="84" height="36" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="684.0" y="119.96" text-anchor="middle">做</text>
+<text class="mono" x="12" y="153">CutlassExpertsFp8</text>
+<text class="tick" x="12" y="169">vLLM 自己写</text>
+<rect x="212" y="138" width="70" height="36" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="cellt" x="247.0" y="159.96" text-anchor="middle">别段</text>
+<rect x="282" y="138" width="70" height="36" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="317.0" y="159.96" text-anchor="middle">做</text>
+<rect x="352" y="138" width="70" height="36" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="387.0" y="159.96" text-anchor="middle">做</text>
+<rect x="422" y="138" width="150" height="36" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="497.0" y="159.96" text-anchor="middle">做</text>
+<rect x="572" y="138" width="70" height="36" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="607.0" y="159.96" text-anchor="middle">做</text>
+<rect x="642" y="138" width="84" height="36" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="684.0" y="159.96" text-anchor="middle">做</text>
+<text class="mono" x="12" y="193">DeepGemmExperts</text>
+<text class="tick" x="12" y="209">调外部库做矩阵乘</text>
+<rect x="212" y="178" width="70" height="36" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="cellt" x="247.0" y="199.96" text-anchor="middle">别段</text>
+<rect x="282" y="178" width="70" height="36" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="317.0" y="199.96" text-anchor="middle">做</text>
+<rect x="352" y="178" width="70" height="36" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="387.0" y="199.96" text-anchor="middle">做</text>
+<rect x="422" y="178" width="150" height="36" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="cellt" x="497.0" y="199.96" text-anchor="middle">库</text>
+<rect x="572" y="178" width="70" height="36" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="607.0" y="199.96" text-anchor="middle">做</text>
+<rect x="642" y="178" width="84" height="36" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="684.0" y="199.96" text-anchor="middle">做</text>
+<text class="mono" x="12" y="233">TRT-LLM Monolithic</text>
+<text class="tick" x="12" y="249">整层都在外部库</text>
+<rect x="212" y="218" width="514" height="36" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="cellt" x="469.0" y="239.96" text-anchor="middle">一次调用全部做完</text>
+<text class="mono" x="12" y="273">BatchedTritonExperts</text>
+<text class="tick" x="12" y="289">输入已按专家分好</text>
+<rect x="212" y="258" width="70" height="36" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="cellt" x="247.0" y="279.96" text-anchor="middle">别段</text>
+<rect x="282" y="258" width="70" height="36" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="cellt" x="317.0" y="279.96" text-anchor="middle">不用</text>
+<rect x="352" y="258" width="70" height="36" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="cellt" x="387.0" y="279.96" text-anchor="middle">不用</text>
+<rect x="422" y="258" width="150" height="36" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="497.0" y="279.96" text-anchor="middle">做</text>
+<rect x="572" y="258" width="70" height="36" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="cellt" x="607.0" y="279.96" text-anchor="middle">不用</text>
+<rect x="642" y="258" width="84" height="36" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="cellt" x="684.0" y="279.96" text-anchor="middle">别段</text>
+<text class="note" x="12" y="318">蓝：专家段里 vLLM 自己的 kernel 做；橙：一次外部库调用里做完；灰：交给路由段或 finalize；白：不需要这一步</text>
+</svg>

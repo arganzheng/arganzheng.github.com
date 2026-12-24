@@ -1,0 +1,77 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 230" width="760" height="230" role="img" aria-labelledby="t d">
+<title id="t">token t0 在 MoE 层里走过的四步</title>
+<desc id="d">t0 的分数 0.6、0.2、0.1、0.1，选 e0、e1，权重 0.75、0.25，两个 FFN 输出 (3,2)、(0,4)，加权得 (2.25,2.5)。</desc>
+<defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
+<marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
+.title{font-size:15px;font-weight:700}.sub{font-size:12px;font-weight:700}.note{font-size:11px;fill:#40566f}.c{fill:#8a97a5}.cellt{font-size:11px}
+.mono{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.mono12{font-family:"DejaVu Sans Mono",monospace;font-size:12px}.monob{font-family:"DejaVu Sans Mono",monospace;font-size:13px;font-weight:700}
+.arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
+.g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}.num{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.tick{font-size:10.5px;fill:#5b6b7b}.zero{font-family:"DejaVu Sans Mono",monospace;font-size:11px;fill:#a0abb5}.chip{font-size:12px;font-weight:700}.sm{font-size:10.5px}</style></defs>
+<rect width="760" height="230" fill="#fff" />
+<text class="title" x="12" y="22">t0 走一遍：4 个专家里选 2 个，各算一次 FFN，按权重加起来</text>
+<text class="sub" x="44" y="50" text-anchor="middle">输入 x</text>
+<text class="sub" x="170" y="50" text-anchor="middle">① 打分</text>
+<text class="sub" x="306" y="50" text-anchor="middle">② 选 2 个</text>
+<text class="sub" x="500" y="50" text-anchor="middle">③ 专家的 FFN</text>
+<text class="sub" x="698" y="50" text-anchor="middle">④ 加权求和</text>
+<rect x="12" y="112" width="32" height="24" fill="#fce4ec" stroke="#ad1457" stroke-width="1.2" />
+<text class="num" x="28.0" y="127.96" text-anchor="middle">1</text>
+<rect x="44" y="112" width="32" height="24" fill="#fce4ec" stroke="#ad1457" stroke-width="1.2" />
+<text class="num" x="60.0" y="127.96" text-anchor="middle">2</text>
+<rect x="136" y="64" width="68" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="170.0" y="80.96" text-anchor="middle">e0：0.6</text>
+<rect x="136" y="94" width="68" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="cellt" x="170.0" y="110.96" text-anchor="middle">e1：0.2</text>
+<rect x="136" y="124" width="68" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="cellt" x="170.0" y="140.96" text-anchor="middle">e2：0.1</text>
+<rect x="136" y="154" width="68" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="cellt" x="170.0" y="170.96" text-anchor="middle">e3：0.1</text>
+<path class="arr" d="M76,124 L134,124" />
+<path class="arr" d="M204,77 L226,77 L226,87 L262,87" />
+<rect x="262" y="74" width="92" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="308.0" y="90.96" text-anchor="middle">e0：权重 0.75</text>
+<path class="arr" d="M354,87 L386,87" marker-end="url(#ar)" />
+<rect x="388" y="75" width="32" height="24" fill="#fff" stroke="#b0bec5" stroke-width="1.2" />
+<text class="num" x="404.0" y="90.96" text-anchor="middle">1</text>
+<rect x="420" y="75" width="32" height="24" fill="#fff" stroke="#b0bec5" stroke-width="1.2" />
+<text class="num" x="436.0" y="90.96" text-anchor="middle">2</text>
+<text class="chip" x="466" y="92" text-anchor="middle">›</text>
+<rect x="476" y="75" width="32" height="24" fill="#fff" stroke="#b0bec5" stroke-width="1.2" />
+<text class="num" x="492.0" y="90.96" text-anchor="middle">1</text>
+<rect x="508" y="75" width="32" height="24" fill="#fff" stroke="#b0bec5" stroke-width="1.2" />
+<text class="num" x="524.0" y="90.96" text-anchor="middle">2</text>
+<text class="chip" x="554" y="92" text-anchor="middle">›</text>
+<rect x="564" y="75" width="32" height="24" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="580.0" y="90.96" text-anchor="middle">3</text>
+<rect x="596" y="75" width="32" height="24" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="612.0" y="90.96" text-anchor="middle">2</text>
+<path class="arr" d="M628,87 L646,87 L646,125 L662,125" marker-end="url(#ar)" />
+<path class="arr" d="M204,107 L226,107 L226,157 L262,157" />
+<rect x="262" y="144" width="92" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="cellt" x="308.0" y="160.96" text-anchor="middle">e1：权重 0.25</text>
+<path class="arr" d="M354,157 L386,157" marker-end="url(#ar)" />
+<rect x="388" y="145" width="32" height="24" fill="#fff" stroke="#b0bec5" stroke-width="1.2" />
+<text class="num" x="404.0" y="160.96" text-anchor="middle">−1</text>
+<rect x="420" y="145" width="32" height="24" fill="#fff" stroke="#b0bec5" stroke-width="1.2" />
+<text class="num" x="436.0" y="160.96" text-anchor="middle">4</text>
+<text class="chip" x="466" y="162" text-anchor="middle">›</text>
+<rect x="476" y="145" width="32" height="24" fill="#fff" stroke="#b0bec5" stroke-width="1.2" />
+<text class="num" x="492.0" y="160.96" text-anchor="middle">0</text>
+<rect x="508" y="145" width="32" height="24" fill="#fff" stroke="#b0bec5" stroke-width="1.2" />
+<text class="num" x="524.0" y="160.96" text-anchor="middle">4</text>
+<text class="chip" x="554" y="162" text-anchor="middle">›</text>
+<rect x="564" y="145" width="32" height="24" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="580.0" y="160.96" text-anchor="middle">0</text>
+<rect x="596" y="145" width="32" height="24" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="612.0" y="160.96" text-anchor="middle">4</text>
+<path class="arr" d="M628,157 L646,157 L646,125 L662,125" marker-end="url(#ar)" />
+<rect x="664" y="113" width="38" height="24" fill="#fce4ec" stroke="#ad1457" stroke-width="1.2" />
+<text class="num" x="683.0" y="128.96" text-anchor="middle">2.25</text>
+<rect x="702" y="113" width="38" height="24" fill="#fce4ec" stroke="#ad1457" stroke-width="1.2" />
+<text class="num" x="721.0" y="128.96" text-anchor="middle">2.5</text>
+<text class="tick" x="420" y="66" text-anchor="middle">W₁ x</text>
+<text class="tick" x="508" y="66" text-anchor="middle">ReLU</text>
+<text class="tick" x="596" y="66" text-anchor="middle">乘 W₂</text>
+<text class="note" x="12" y="214">权重 = 0.6 ÷ (0.6 + 0.2) = 0.75 和 0.25。输出 = 0.75 × (3, 2) + 0.25 × (0, 4) = (2.25, 2.5)。灰色的 e2、e3 完全不算</text>
+</svg>

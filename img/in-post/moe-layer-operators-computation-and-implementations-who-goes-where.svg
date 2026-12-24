@@ -1,0 +1,76 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 320" width="760" height="320" role="img" aria-labelledby="t d">
+<title id="t">7 个 token 各选了哪两个专家</title>
+<desc id="d">e0 分到 5 行，e1 2 行，e2 4 行，e3 3 行，共 14 行。</desc>
+<defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
+<marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
+.title{font-size:15px;font-weight:700}.sub{font-size:12px;font-weight:700}.note{font-size:11px;fill:#40566f}.c{fill:#8a97a5}.cellt{font-size:11px}
+.mono{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.mono12{font-family:"DejaVu Sans Mono",monospace;font-size:12px}.monob{font-family:"DejaVu Sans Mono",monospace;font-size:13px;font-weight:700}
+.arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
+.g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}.num{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.tick{font-size:10.5px;fill:#5b6b7b}.zero{font-family:"DejaVu Sans Mono",monospace;font-size:11px;fill:#a0abb5}.chip{font-size:12px;font-weight:700}.sm{font-size:10.5px}</style></defs>
+<rect width="760" height="320" fill="#fff" />
+<text class="title" x="12" y="22">7 个 token 各选了哪 2 个专家（格子里是权重）</text>
+<text class="sub" x="204.0" y="46" text-anchor="middle">专家 e0</text>
+<text class="sub" x="312.0" y="46" text-anchor="middle">专家 e1</text>
+<text class="sub" x="420.0" y="46" text-anchor="middle">专家 e2</text>
+<text class="sub" x="528.0" y="46" text-anchor="middle">专家 e3</text>
+<text class="cellt" x="138" y="72" text-anchor="end">t0（R0）</text>
+<rect x="150" y="54" width="108" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="204.0" y="71.96" text-anchor="middle">0.75</text>
+<rect x="258" y="54" width="108" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="312.0" y="71.96" text-anchor="middle">0.25</text>
+<rect x="366" y="54" width="108" height="28" fill="#fff" stroke="#b0bec5" stroke-width="1.2" />
+<rect x="474" y="54" width="108" height="28" fill="#fff" stroke="#b0bec5" stroke-width="1.2" />
+<text class="cellt" x="138" y="100" text-anchor="end">t1（R0）</text>
+<rect x="150" y="82" width="108" height="28" fill="#fff" stroke="#b0bec5" stroke-width="1.2" />
+<rect x="258" y="82" width="108" height="28" fill="#fff" stroke="#b0bec5" stroke-width="1.2" />
+<rect x="366" y="82" width="108" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="420.0" y="99.96" text-anchor="middle">0.25</text>
+<rect x="474" y="82" width="108" height="28" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="528.0" y="99.96" text-anchor="middle">0.75</text>
+<text class="cellt" x="138" y="128" text-anchor="end">t2（R0）</text>
+<rect x="150" y="110" width="108" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="204.0" y="127.96" text-anchor="middle">0.375</text>
+<rect x="258" y="110" width="108" height="28" fill="#fff" stroke="#b0bec5" stroke-width="1.2" />
+<rect x="366" y="110" width="108" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="420.0" y="127.96" text-anchor="middle">0.625</text>
+<rect x="474" y="110" width="108" height="28" fill="#fff" stroke="#b0bec5" stroke-width="1.2" />
+<text class="cellt" x="138" y="156" text-anchor="end">t3（R1）</text>
+<rect x="150" y="138" width="108" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="204.0" y="155.96" text-anchor="middle">0.625</text>
+<rect x="258" y="138" width="108" height="28" fill="#fff" stroke="#b0bec5" stroke-width="1.2" />
+<rect x="366" y="138" width="108" height="28" fill="#fff" stroke="#b0bec5" stroke-width="1.2" />
+<rect x="474" y="138" width="108" height="28" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="528.0" y="155.96" text-anchor="middle">0.375</text>
+<text class="cellt" x="138" y="184" text-anchor="end">t4（R2）</text>
+<rect x="150" y="166" width="108" height="28" fill="#fff" stroke="#b0bec5" stroke-width="1.2" />
+<rect x="258" y="166" width="108" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="312.0" y="183.96" text-anchor="middle">0.75</text>
+<rect x="366" y="166" width="108" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="420.0" y="183.96" text-anchor="middle">0.25</text>
+<rect x="474" y="166" width="108" height="28" fill="#fff" stroke="#b0bec5" stroke-width="1.2" />
+<text class="cellt" x="138" y="212" text-anchor="end">t5（R3）</text>
+<rect x="150" y="194" width="108" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="204.0" y="211.96" text-anchor="middle">0.625</text>
+<rect x="258" y="194" width="108" height="28" fill="#fff" stroke="#b0bec5" stroke-width="1.2" />
+<rect x="366" y="194" width="108" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="420.0" y="211.96" text-anchor="middle">0.375</text>
+<rect x="474" y="194" width="108" height="28" fill="#fff" stroke="#b0bec5" stroke-width="1.2" />
+<text class="cellt" x="138" y="240" text-anchor="end">t6（R4）</text>
+<rect x="150" y="222" width="108" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="204.0" y="239.96" text-anchor="middle">0.75</text>
+<rect x="258" y="222" width="108" height="28" fill="#fff" stroke="#b0bec5" stroke-width="1.2" />
+<rect x="366" y="222" width="108" height="28" fill="#fff" stroke="#b0bec5" stroke-width="1.2" />
+<rect x="474" y="222" width="108" height="28" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="528.0" y="239.96" text-anchor="middle">0.25</text>
+<text class="sub" x="204.0" y="274" text-anchor="middle">5 行</text>
+<text class="sub" x="312.0" y="274" text-anchor="middle">2 行</text>
+<text class="sub" x="420.0" y="274" text-anchor="middle">4 行</text>
+<text class="sub" x="528.0" y="274" text-anchor="middle">3 行</text>
+<text class="cellt" x="138" y="274" text-anchor="end">分到几行</text>
+<text class="note" x="600" y="82">横着看：每行正好 2 个</text>
+<text class="note" x="600" y="104">竖着看：多少不一定</text>
+<text class="note" x="600" y="136">哪个请求的 token</text>
+<text class="note" x="600" y="154">不重要，都混在一起</text>
+<text class="note" x="12" y="304">一共 7 × 2 = 14 次 FFN；每个 token 把 4 个专家都算一遍要 28 次</text>
+</svg>

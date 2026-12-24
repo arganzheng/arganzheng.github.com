@@ -428,6 +428,8 @@ Only what the repo does not show. Series are named by key.
 - Linear attention / SSM: state slots R1 3, R2 4, R3 5, R4 7, R0 2 (0 is the empty slot); hand numbers are R0's
   three tokens, K [[1,0],[0,2],[1,1]], V [[1,0],[0,1],[3,1]], decay 0.5, states [[1,0],[0,0]], [[0.5,0],[0,2]],
   [[3.25,1],[3,2]]. Values: `linear_attn_hand.py`.
+- MoE: the same 7 tokens (R0 t0–t2, R1–R4 t3–t6), 4 experts, top-2; experts get 5, 2, 4, 3 rows. Values: `moe_min.py`
+  (`toy`). Real size: Qwen3-Next-80B-A3B (512 experts, top-10); part 2 keeps Mixtral-8x7B for its tuned config file.
 - Weight-side operators (low-bit linear) use the 8 weights 0.13, −0.40, 0.33, 0.05, −0.21, 0.56, −0.07, 0.30.
 - Real sizes: Llama 3 8B `qkv_proj` (4096 × 6144).
 - One post uses one example throughout; a second one only for what the first cannot show, and say why.

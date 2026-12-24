@@ -1,0 +1,56 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 286" width="760" height="286" role="img" aria-labelledby="t d">
+<title id="t">加权求和的两种分工</title>
+<desc id="d">左：专家段自己加权求和，交出 7 × 2；右：专家段交出 7 × 2 × 2，finalize 乘权重再相加。结果都是 (2.25, 2.5)。</desc>
+<defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
+<marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
+.title{font-size:15px;font-weight:700}.sub{font-size:12px;font-weight:700}.note{font-size:11px;fill:#40566f}.c{fill:#8a97a5}.cellt{font-size:11px}
+.mono{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.mono12{font-family:"DejaVu Sans Mono",monospace;font-size:12px}.monob{font-family:"DejaVu Sans Mono",monospace;font-size:13px;font-weight:700}
+.arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
+.g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}.num{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.tick{font-size:10.5px;fill:#5b6b7b}.zero{font-family:"DejaVu Sans Mono",monospace;font-size:11px;fill:#a0abb5}.chip{font-size:12px;font-weight:700}.sm{font-size:10.5px}</style></defs>
+<rect width="760" height="286" fill="#fff" />
+<rect x="12" y="8" width="364" height="236" fill="#fafbfc" stroke="#607d8b" stroke-width="1.2" rx="6" data-no-center=""/>
+<text class="sub" x="194" y="30" text-anchor="middle">专家段自己做完</text>
+<text class="mono" x="194" y="48" text-anchor="middle">TopKWeightAndReduceNoOP</text>
+<rect x="384" y="8" width="364" height="236" fill="#fafbfc" stroke="#607d8b" stroke-width="1.2" rx="6" data-no-center=""/>
+<text class="sub" x="566" y="30" text-anchor="middle">留给 finalize 做</text>
+<text class="mono" x="566" y="48" text-anchor="middle">TopKWeightAndReduceContiguous</text>
+<text class="cellt" x="26" y="84">专家段算出 t0 的两行</text>
+<rect x="202" y="68" width="36" height="24" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="220.0" y="83.96" text-anchor="middle">3</text>
+<rect x="238" y="68" width="36" height="24" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="256.0" y="83.96" text-anchor="middle">2</text>
+<rect x="288" y="68" width="36" height="24" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="306.0" y="83.96" text-anchor="middle">0</text>
+<rect x="324" y="68" width="36" height="24" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="342.0" y="83.96" text-anchor="middle">4</text>
+<text class="cellt" x="398" y="84">专家段算出 t0 的两行</text>
+<rect x="574" y="68" width="36" height="24" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="592.0" y="83.96" text-anchor="middle">3</text>
+<rect x="610" y="68" width="36" height="24" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="628.0" y="83.96" text-anchor="middle">2</text>
+<rect x="660" y="68" width="36" height="24" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="678.0" y="83.96" text-anchor="middle">0</text>
+<rect x="696" y="68" width="36" height="24" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="714.0" y="83.96" text-anchor="middle">4</text>
+<text class="cellt" x="26" y="130">顺手乘权重、相加</text>
+<rect x="202" y="114" width="44" height="24" fill="#fce4ec" stroke="#ad1457" stroke-width="1.2" />
+<text class="num" x="224.0" y="129.96" text-anchor="middle">2.25</text>
+<rect x="246" y="114" width="44" height="24" fill="#fce4ec" stroke="#ad1457" stroke-width="1.2" />
+<text class="num" x="268.0" y="129.96" text-anchor="middle">2.5</text>
+<path class="arr" d="M246,92 L246,114" />
+<text class="cellt" x="26" y="176">交出去</text>
+<text class="cellt" x="202" y="176">7 × 2，每个 token 一行</text>
+<text class="cellt" x="26" y="212">finalize</text>
+<text class="cellt" x="202" y="212">什么都不用做</text>
+<text class="cellt" x="398" y="130">原样交出去</text>
+<text class="cellt" x="574" y="130">7 × 2 × 2，没乘权重</text>
+<text class="cellt" x="398" y="176">finalize</text>
+<text class="cellt" x="574" y="176">0.75 ×、0.25 ×，相加</text>
+<text class="cellt" x="398" y="212">结果</text>
+<rect x="574" y="196" width="44" height="24" fill="#fce4ec" stroke="#ad1457" stroke-width="1.2" />
+<text class="num" x="596.0" y="211.96" text-anchor="middle">2.25</text>
+<rect x="618" y="196" width="44" height="24" fill="#fce4ec" stroke="#ad1457" stroke-width="1.2" />
+<text class="num" x="640.0" y="211.96" text-anchor="middle">2.5</text>
+<text class="note" x="12" y="270">专家段返回一个对象说明「这件事谁来做」，finalize 拿着它执行，这样不会两边都做，也不会都漏掉</text>
+</svg>
