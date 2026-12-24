@@ -1,0 +1,62 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 308" width="760" height="308" role="img" aria-labelledby="t d">
+<title id="t">把进来的状态拆出方程组：排队的部分变短</title>
+<desc id="d">不拆时 4 块依次解方程并更新；拆开后 4 块的 u、w 同时算，再依次做 u − wS。</desc>
+<defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
+<marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
+.title{font-size:15px;font-weight:700}.sub{font-size:12px;font-weight:700}.note{font-size:11px;fill:#40566f}.c{fill:#8a97a5}.cellt{font-size:11px}
+.mono{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.mono12{font-family:"DejaVu Sans Mono",monospace;font-size:12px}.monob{font-family:"DejaVu Sans Mono",monospace;font-size:13px;font-weight:700}
+.arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
+.g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}.num{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.tick{font-size:10.5px;fill:#5b6b7b}.zero{font-family:"DejaVu Sans Mono",monospace;font-size:11px;fill:#a0abb5}.chip{font-size:12px;font-weight:700}.sm{font-size:10.5px}</style></defs>
+<rect width="760" height="308" fill="#fff" />
+<text class="title" x="12" y="22">不拆：每块都要等上一块的状态，才能解自己的方程组</text>
+<rect x="70" y="40" width="100" height="30" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="sm" x="120.0" y="58.96" text-anchor="middle">块 1 解方程</text>
+<rect x="170" y="40" width="48" height="30" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="sm" x="194.0" y="58.96" text-anchor="middle">更新</text>
+<rect x="230" y="40" width="100" height="30" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="sm" x="280.0" y="58.96" text-anchor="middle">块 2 解方程</text>
+<rect x="330" y="40" width="48" height="30" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="sm" x="354.0" y="58.96" text-anchor="middle">更新</text>
+<path class="arr" d="M218,55 L230,55" />
+<rect x="390" y="40" width="100" height="30" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="sm" x="440.0" y="58.96" text-anchor="middle">块 3 解方程</text>
+<rect x="490" y="40" width="48" height="30" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="sm" x="514.0" y="58.96" text-anchor="middle">更新</text>
+<path class="arr" d="M378,55 L390,55" />
+<rect x="550" y="40" width="100" height="30" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="sm" x="600.0" y="58.96" text-anchor="middle">块 4 解方程</text>
+<rect x="650" y="40" width="48" height="30" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="sm" x="674.0" y="58.96" text-anchor="middle">更新</text>
+<path class="arr" d="M538,55 L550,55" />
+<text class="tick" x="12" y="59">时间 →</text>
+<text class="title" x="12" y="112">拆开：方程组和进来的状态 S 无关的部分先一起算好，排队的只剩一次小矩阵乘</text>
+<rect x="70" y="126" width="170" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="sm" x="155.0" y="142.96" text-anchor="middle">块 1：解出 u、w</text>
+<rect x="70" y="156" width="170" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="sm" x="155.0" y="172.96" text-anchor="middle">块 2：解出 u、w</text>
+<rect x="70" y="186" width="170" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="sm" x="155.0" y="202.96" text-anchor="middle">块 3：解出 u、w</text>
+<rect x="70" y="216" width="170" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="sm" x="155.0" y="232.96" text-anchor="middle">块 4：解出 u、w</text>
+<text class="note" x="155" y="264" text-anchor="middle">4 块同时算</text>
+<rect x="300" y="171" width="76" height="30" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="sm" x="338.0" y="189.96" text-anchor="middle">u − w S</text>
+<text class="tick" x="338" y="220" text-anchor="middle">块 1</text>
+<rect x="392" y="171" width="76" height="30" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="sm" x="430.0" y="189.96" text-anchor="middle">u − w S</text>
+<text class="tick" x="430" y="220" text-anchor="middle">块 2</text>
+<path class="arr" d="M376,186 L392,186" />
+<rect x="484" y="171" width="76" height="30" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="sm" x="522.0" y="189.96" text-anchor="middle">u − w S</text>
+<text class="tick" x="522" y="220" text-anchor="middle">块 3</text>
+<path class="arr" d="M468,186 L484,186" />
+<rect x="576" y="171" width="76" height="30" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="sm" x="614.0" y="189.96" text-anchor="middle">u − w S</text>
+<text class="tick" x="614" y="220" text-anchor="middle">块 4</text>
+<path class="arr" d="M560,186 L576,186" />
+<path class="arr" d="M242,186 L298,186" marker-end="url(#ar)" />
+<text class="tick" x="12" y="144">时间 →</text>
+<text class="note" x="484" y="160" text-anchor="middle">按顺序，每块只做一次矩阵乘和状态更新</text>
+<text class="note" x="12" y="292">u 是「假设进来的状态是 0」时每个 token 该写的内容；w 说进来的状态每有 1，这些内容要扣掉多少</text>
+</svg>

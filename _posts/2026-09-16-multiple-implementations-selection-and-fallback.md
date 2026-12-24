@@ -157,7 +157,7 @@ Table: 权重按 kernel 排过、却能在运行中切换实现的两个类（vL
 
 线性注意力与 SSM、通信与 GEMM 的重叠、FP8 训练的 recipe、LoRA 各给上面三条添了一种情形：
 
-1. **共用一份持久状态的候选，可以分段、分步选**。线性注意力与 SSM 层的递推状态每步原地覆盖，prefill 和 decode 的 kernel 读写同一份状态槽位。H100 上 Qwen3-Next 的 GDN 层 prefill 用 FlashInfer、decode 用 FLA 的 packed decode，两个库的 kernel 接力读写同一个槽位，所以 prefill 的 kernel 在构造时定，decode 的 kernel 每步按 batch 的组成换（[《线性注意力与 SSM》的「判断表」](/linear-attention-and-ssm-operators.html#6-判断表)）。共用的代价是每个候选都要守同一个槽位约定：开投机解码时，单步 kernel 把每个草稿 token 之后的状态写进 `1 + K` 个槽位里对应的一列，下一步从接受的那一列接着走；带草稿 token 的 CUDA kernel 不满足条件时能退回 Triton kernel，前提就是两者守这同一个约定（[「投机解码：每个草稿 token 一个状态槽位」](/linear-attention-and-ssm-operators.html#6-投机解码每个草稿-token-一个状态槽位)）；
+1. **共用一份持久状态的候选，可以分段、分步选**。线性注意力与 SSM 层的递推状态每步原地覆盖，prefill 和 decode 的 kernel 读写同一份状态槽位。H100 上 Qwen3-Next 的 GDN 层 prefill 用 FlashInfer、decode 用 FLA 的 packed decode，两个库的 kernel 接力读写同一个槽位，所以 prefill 的 kernel 在构造时定，decode 的 kernel 每步按 batch 的组成换（[《线性注意力与 SSM》的「判断表」](/linear-attention-and-ssm-operators.html#6-判断表)）。共用的代价是每个候选都要守同一个槽位约定：开投机解码时，单步 kernel 把每个草稿 token 之后的状态写进 `1 + K` 个槽位里对应的一列，下一步从接受的那一列接着走；带草稿 token 的 CUDA kernel 不满足条件时能退回 Triton kernel，前提就是两者守这同一个约定（[「投机解码：每个草稿 token 一个状态槽位」](/linear-attention-and-ssm-operators.html#2-投机解码每个草稿-token-一个状态槽位)）；
 2. **绑一块常驻缓冲区的部分只定一次**。`GemmRsAr` 的 `partial` 是按 `max_num_batched_tokens` 建的一大块对称内存，一个 worker 进程只建一份，只绑 RS 或 AR 一种模式；用不用这个融合 kernel，却是每次调用按 token 数定的。同一套机制按绑的东西拆成启动时和调用时两半；
 3. **跨步状态让一个「不绑布局」的选择也带上了历史**。FP8 训练的 recipe 决定 scale 怎样算：current scaling、按块缩放、MXFP8 的 scale 取自这一步，模块里没有跨步状态，换 recipe 就是换传给 `te.autocast` 的对象；delayed scaling 在每个模块的 `fp8_meta` 里攒 scale 和 amax 历史，并写进 checkpoint，换走之后这份状态用不上，从它存下的 checkpoint 改用别的 recipe，加载时仍要设 `NVTE_ALLOW_UNSAFE_PICKLE_EXTRA_STATE=1`（[《FP8 训练算子》的「状态怎样进 checkpoint」](/fp8-training-operators.html#3-状态怎样进-checkpoint-1)）；
 4. **每步变的可以是数据，不是实现**。LoRA 线性层在一个平台上只有一种 kernel，构造时定；每步变的是「每个 token 用哪个槽位里的 adapter」这份编号表，kernel 不换。
@@ -327,7 +327,7 @@ flowchart LR
 **说明**：
 
 - 后端绑的是层类型，比任何配置都早定：模型结构一定，后端就定了；
-- 递推状态每步原地覆盖，prefill 和 decode 的 kernel 读写同一份状态槽位，所以 kernel 可以分段选：prefill 的在构造时定；decode 的每步按 batch 的组成，在纯 decode 用的 packed decode、混合 batch 里 decode 段用的 `fused_sigmoid_gating_delta_rule_update`、带草稿 token 用的 CUDA kernel 之间走（[「GDN 的 decode」](/linear-attention-and-ssm-operators.html#4-gdn-的-decode一个-kernel-做完门控和一步递推)）。这一步选择写在注册算子 `vllm::qwen_gdn_attention_core` 内部；
+- 递推状态每步原地覆盖，prefill 和 decode 的 kernel 读写同一份状态槽位，所以 kernel 可以分段选：prefill 的在构造时定；decode 的每步按 batch 的组成，在纯 decode 用的 packed decode、混合 batch 里 decode 段用的 `fused_sigmoid_gating_delta_rule_update`、带草稿 token 用的 CUDA kernel 之间走（[「GDN 的 decode」](/linear-attention-and-ssm-operators.html#4-decode一个-kernel-做完门控和一步递推)）。这一步选择写在注册算子 `vllm::qwen_gdn_attention_core` 内部；
 - 选不到时的处理分两种：GDN 的 `auto` 选不中 FlashInfer 就用 Triton，显式指定的 `flashinfer`、`cutedsl` 不满足条件时告警后退回 Triton；Mamba2 的开关不满足条件时抛 `ValueError`。两者都有 Triton 写的通用实现兜底，这一点和 attention 后端不同；
 - CPU 上不走上面任何一套，在模块导入时把 `causal_conv1d_fn` 等函数名整个替换成 CPU 版本（[「CPU：导入时把函数换掉」](/linear-attention-and-ssm-operators.html#5-cpu导入时把函数换掉)）。
 
@@ -448,7 +448,7 @@ Table: 六项「每步定」的选择在三种执行方式下的时间点（vLLM
 - **捕获时的选择对这张图的每次回放都成立**：一张图对应一个补齐后的固定尺寸，也就对应固定的消息大小和 token 数。由此对每步的判断有一条约束：`should_*` 的答案只能依赖捕获时就确定的东西（形状、dtype、卡数、拓扑），不能依赖张量里的数（[《通信算子——all-reduce 及其与计算的重叠》的「和 CUDA Graph、编译的配合」](/communication-operators-all-reduce-and-overlap.html#3-和-cuda-graph编译的配合)）；
 - **捕获时可以有意答「否」**：`can_sp_all_gather_matmul` 里有一条 `not torch.cuda.is_current_stream_capturing()`，答案不只依赖形状，但对每次回放仍然成立：图里录的是不融合的路径，回放时也只走它（本章第 11 节）；
 - **LoRA 让同一个 token 数档位再分几张图**：grid 的大小在捕获时就固定，编号表张量按最大尺寸预分配、每步原地拷入，所以「每步定」的组数变成按 LoRA 档位定（[《LoRA》的「与 CUDA Graph、编译的关系」](/lora-operators.html#5-与-cuda-graph编译的关系)）；
-- **线性注意力与 SSM 让整图回放只剩纯 decode**：这类后端声明的支持级别是 `UNIFORM_BATCH`，model runner 取所有组里最低的一级，混合模型里只要有一个 GDN 层，整图就只用于每个请求 token 数相同的 batch，其余 batch 里 decode kernel 的选择每步都真的执行（[《线性注意力与 SSM》的「CUDA Graph：只有纯 decode 能整图重放」](/linear-attention-and-ssm-operators.html#7-cuda-graph只有纯-decode-能整图重放)）；
+- **线性注意力与 SSM 让整图回放只剩纯 decode**：这类后端声明的支持级别是 `UNIFORM_BATCH`，model runner 取所有组里最低的一级，混合模型里只要有一个 GDN 层，整图就只用于每个请求 token 数相同的 batch，其余 batch 里 decode kernel 的选择每步都真的执行（[《线性注意力与 SSM》的「CUDA Graph：只有纯 decode 能整图重放」](/linear-attention-and-ssm-operators.html#5-cuda-graph只有纯-decode-能整图重放)）；
 - **融合 pass 按编译范围定**：`AllReduceFusionPass.is_applicable_for_range` 只有一行判断，`compile_range.end <= self.max_token_num`。H100、TP = 4、Llama 3 8B 上 `max_token_num` 是 256：不超过 256 个 token 的范围在编译时就换成了融合 kernel，更大的范围图里仍是 all-reduce 节点，运行时照旧走判断链（[「编译期怎样定下一个每步才定的东西」](/communication-operators-all-reduce-and-overlap.html#4-编译期怎样定下一个每步才定的东西)）；
 - **时间点由「算子绑什么」和「执行图怎样捕获」共同决定**。绑什么给出最早、最晚的界限；执行方式决定做判断的那段代码实际多久跑一次。绑本步属性的选择能提前，是因为捕获和编译把形状离散成了有限个档位或范围，每个档位里要看的属性已经固定。
 

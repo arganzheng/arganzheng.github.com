@@ -1,0 +1,94 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 390" width="760" height="390" role="img" aria-labelledby="t d">
+<title id="t">一步的状态元数据在内存里是哪几个数组</title>
+<desc id="d">第 n 步槽位 3、4、5、7 给 decode，2 给 prefill，初始状态否；第 n+1 步 R0 续算 7 个，切成 1 + 4 + 2，初始状态是。</desc>
+<defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
+<marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
+.title{font-size:15px;font-weight:700}.sub{font-size:12px;font-weight:700}.note{font-size:11px;fill:#40566f}.c{fill:#8a97a5}.cellt{font-size:11px}
+.mono{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.mono12{font-family:"DejaVu Sans Mono",monospace;font-size:12px}.monob{font-family:"DejaVu Sans Mono",monospace;font-size:13px;font-weight:700}
+.arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
+.g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}.num{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.tick{font-size:10.5px;fill:#5b6b7b}.zero{font-family:"DejaVu Sans Mono",monospace;font-size:11px;fill:#a0abb5}.chip{font-size:12px;font-weight:700}.sm{font-size:10.5px}</style></defs>
+<rect width="760" height="390" fill="#fff" />
+<text class="title" x="12" y="22">第 n 步：R1 到 R4 decode，R0 算 prompt 的前 3 个</text>
+<text class="mono" x="220" y="53" text-anchor="end">query_start_loc [6]</text>
+<rect x="230" y="36" width="44" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="252.0" y="52.96" text-anchor="middle">0</text>
+<rect x="274" y="36" width="44" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="296.0" y="52.96" text-anchor="middle">1</text>
+<rect x="318" y="36" width="44" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="340.0" y="52.96" text-anchor="middle">2</text>
+<rect x="362" y="36" width="44" height="26" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="384.0" y="52.96" text-anchor="middle">3</text>
+<rect x="406" y="36" width="44" height="26" fill="#fce4ec" stroke="#ad1457" stroke-width="1.2" />
+<text class="num" x="428.0" y="52.96" text-anchor="middle">4</text>
+<rect x="450" y="36" width="44" height="26" fill="#fff" stroke="#b0bec5" stroke-width="1.2" />
+<text class="num" x="472.0" y="52.96" text-anchor="middle">7</text>
+<text class="note" x="506" y="53">第 r 个请求占哪几行</text>
+<text class="mono" x="220" y="87" text-anchor="end">state_indices_tensor_d [4, 1]</text>
+<rect x="230" y="70" width="44" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="252.0" y="86.96" text-anchor="middle">3</text>
+<rect x="274" y="70" width="44" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="296.0" y="86.96" text-anchor="middle">4</text>
+<rect x="318" y="70" width="44" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="340.0" y="86.96" text-anchor="middle">5</text>
+<rect x="362" y="70" width="44" height="26" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="384.0" y="86.96" text-anchor="middle">7</text>
+<text class="note" x="418" y="87">decode 的请求去哪个槽位读写</text>
+<text class="mono" x="220" y="121" text-anchor="end">state_indices_tensor_p [1]</text>
+<rect x="230" y="104" width="44" height="26" fill="#fce4ec" stroke="#ad1457" stroke-width="1.2" />
+<text class="num" x="252.0" y="120.96" text-anchor="middle">2</text>
+<text class="note" x="286" y="121">prefill 的请求算完写进哪个槽位</text>
+<text class="mono" x="220" y="155" text-anchor="end">query_start_loc_p [2]</text>
+<rect x="230" y="138" width="44" height="26" fill="#fce4ec" stroke="#ad1457" stroke-width="1.2" />
+<text class="num" x="252.0" y="154.96" text-anchor="middle">0</text>
+<rect x="274" y="138" width="44" height="26" fill="#fff" stroke="#b0bec5" stroke-width="1.2" />
+<text class="num" x="296.0" y="154.96" text-anchor="middle">3</text>
+<text class="note" x="330" y="155">prefill 段里从 0 重新数</text>
+<text class="mono" x="220" y="189" text-anchor="end">has_initial_states_p [1]</text>
+<rect x="230" y="172" width="44" height="26" fill="#fce4ec" stroke="#ad1457" stroke-width="1.2" />
+<text class="num" x="252.0" y="188.96" text-anchor="middle">否</text>
+<text class="note" x="286" y="189">R0 是新请求，状态从 0 开始，不读槽位 2 里的旧内容</text>
+<text class="title" x="12" y="232">第 n + 1 步：R0 接着算后 7 个，块长 4。块边界按 R0 自己的位置定</text>
+<rect x="230" y="252" width="44" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="num" x="252.0" y="268.96" text-anchor="middle">0</text>
+<rect x="274" y="252" width="44" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="num" x="296.0" y="268.96" text-anchor="middle">1</text>
+<rect x="318" y="252" width="44" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="num" x="340.0" y="268.96" text-anchor="middle">2</text>
+<rect x="362" y="252" width="44" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="384.0" y="268.96" text-anchor="middle">3</text>
+<rect x="406" y="252" width="44" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="428.0" y="268.96" text-anchor="middle">4</text>
+<rect x="450" y="252" width="44" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="472.0" y="268.96" text-anchor="middle">5</text>
+<rect x="494" y="252" width="44" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="516.0" y="268.96" text-anchor="middle">6</text>
+<rect x="538" y="252" width="44" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="560.0" y="268.96" text-anchor="middle">7</text>
+<rect x="582" y="252" width="44" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="604.0" y="268.96" text-anchor="middle">8</text>
+<rect x="626" y="252" width="44" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="648.0" y="268.96" text-anchor="middle">9</text>
+<path class="arr" d="M230,246 L230,294" />
+<path class="arr" d="M406,246 L406,294" />
+<path class="arr" d="M582,246 L582,294" />
+<text class="cellt" x="220" y="269" text-anchor="end">R0 的位置</text>
+<text class="tick" x="296.0" y="294" text-anchor="middle">上一步算过</text>
+<text class="tick" x="384.0" y="294" text-anchor="middle">补 1 个</text>
+<text class="tick" x="494" y="294" text-anchor="middle">一整块 4 个</text>
+<text class="tick" x="626" y="294" text-anchor="middle">剩 2 个</text>
+<text class="mono" x="220" y="329" text-anchor="end">cu_chunk_seqlen_p [4]</text>
+<rect x="230" y="312" width="44" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="252.0" y="328.96" text-anchor="middle">0</text>
+<rect x="274" y="312" width="44" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="296.0" y="328.96" text-anchor="middle">1</text>
+<rect x="318" y="312" width="44" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="340.0" y="328.96" text-anchor="middle">5</text>
+<rect x="362" y="312" width="44" height="26" fill="#fff" stroke="#b0bec5" stroke-width="1.2" />
+<text class="num" x="384.0" y="328.96" text-anchor="middle">7</text>
+<text class="note" x="418" y="329">三块的起止：[0, 1)、[1, 5)、[5, 7)</text>
+<text class="mono" x="220" y="363" text-anchor="end">has_initial_states_p [1]</text>
+<rect x="230" y="346" width="44" height="26" fill="#fce4ec" stroke="#ad1457" stroke-width="1.2" />
+<text class="num" x="252.0" y="362.96" text-anchor="middle">是</text>
+<text class="note" x="286" y="363">先从槽位 2 读出上一步留下的状态</text>
+</svg>

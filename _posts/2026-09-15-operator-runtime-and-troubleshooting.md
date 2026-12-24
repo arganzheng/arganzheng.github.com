@@ -796,7 +796,7 @@ flowchart TB
 **说明**：
 
 - 上限 512 来自 `VllmConfig._set_cudagraph_sizes`：`min(max_num_seqs × decode 查询长度 × 2, 平台的默认上限)`。平台的默认上限是 `CUDAGraphCaptureDefaults.legacy_max_tokens`，默认 512；H100 80 GB 上 `max_num_seqs` 默认 1024，取到 512。一个 8192 token 的 prefill batch 不用 CUDA Graph，它的 kernel 启动开销相对计算量可以忽略。数据中心 Blackwell 上平台给了另一组默认值，prefill 和 decode 各用一套档位：prefill 按 token 数最多录到 8192，decode 按请求数最多录到 `max_num_seqs`（`CudaPlatform.get_cudagraph_capture_defaults`）；
-- decode batch 每步只有几十到几百个 token，CPU 启动开销占比大，完整图收益最大。完整图要求 attention 后端支持（`AttentionCGSupport`），见[《attention 后端与 KV cache》](/attention-backends-and-kv-cache-operators.html#8-cuda-graph-对后端的约束)的「CUDA Graph 对后端的约束」一节。model runner 取所有层里最低的一级：线性注意力与 SSM 的后端多数声明的是 `UNIFORM_BATCH`，混合模型里只要有一个 GDN 或 Mamba2 层，完整图就只用于每个请求 token 数相同的 batch，也就是纯 decode（含草稿 token）的 batch（[《线性注意力与 SSM：带定长递推状态的算子》的「CUDA Graph：只有纯 decode 能整图重放」](/linear-attention-and-ssm-operators.html#7-cuda-graph只有纯-decode-能整图重放)）；
+- decode batch 每步只有几十到几百个 token，CPU 启动开销占比大，完整图收益最大。完整图要求 attention 后端支持（`AttentionCGSupport`），见[《attention 后端与 KV cache》](/attention-backends-and-kv-cache-operators.html#8-cuda-graph-对后端的约束)的「CUDA Graph 对后端的约束」一节。model runner 取所有层里最低的一级：线性注意力与 SSM 的后端多数声明的是 `UNIFORM_BATCH`，混合模型里只要有一个 GDN 或 Mamba2 层，完整图就只用于每个请求 token 数相同的 batch，也就是纯 decode（含草稿 token）的 batch（[《线性注意力与 SSM：带定长递推状态的算子》的「CUDA Graph：只有纯 decode 能整图重放」](/linear-attention-and-ssm-operators.html#5-cuda-graph只有纯-decode-能整图重放)）；
 - **两种模式用的是同一组编译好的段**：PIECEWISE 给每段各录一张图，段之间的 attention 每次照常执行、不录；FULL 在整个模型外面录一张图，把各段和 attention 一起录进去。含 prefill 的 batch 里每个请求的 token 数各不相同，attention 的输入形状和元数据几乎不重复，录好的图对不上，所以只能 PIECEWISE；纯 decode 的 batch 形状只由请求数决定，可以按档位提前录好完整的图；
 - **另一种分段方式不靠编译**：上面的分段是 `torch.compile` 切 FX 图切出来的，所以 PIECEWISE 要求开编译。v0.35.0 还有 breakable CUDA graph（`vllm/compilation/breakable_cudagraph.py`）：不切图，捕获时跑到 attention、KV 写入这类算子，就结束当前这一段流捕获，在图外执行这个算子，再接着捕获下一段。[第二章](#二一次调用的全过程)说的那 44 个架构默认用它，编译模式随之设成 `NONE`。这些模型有 CUDA Graph，但没有 Inductor 的融合，也没有第五章的融合 pass。
 
@@ -844,7 +844,7 @@ flowchart TB
 前面各篇的算子各有满足这三条的做法：
 
 - **LoRA**：编号表张量按 `max_num_batched_tokens` 和 `max_loras + 1` 预先分配，每步只往里 `copy_`，地址不变；「这一步有没有 LoRA」存成 CPU 上的单元素张量，到 `lora_shrink` / `lora_expand` 内部才 `.item()`（[《LoRA》的「与 CUDA Graph、编译的关系」](/lora-operators.html#5-与-cuda-graph编译的关系)）；
-- **线性注意力与 SSM**：`state_indices_tensor_d`、`num_accepted_tokens` 在 builder 的 `__init__` 里按最大 batch 预分配；补齐出来的请求的槽位号填 `NULL_BLOCK_ID`，kernel 见到它直接返回，不会改写任何真实请求的递推状态（[《线性注意力与 SSM》的「CUDA Graph：只有纯 decode 能整图重放」](/linear-attention-and-ssm-operators.html#7-cuda-graph只有纯-decode-能整图重放)）；
+- **线性注意力与 SSM**：`state_indices_tensor_d`、`num_accepted_tokens` 在 builder 的 `__init__` 里按最大 batch 预分配；补齐出来的请求的槽位号填 `NULL_BLOCK_ID`，kernel 见到它直接返回，不会改写任何真实请求的递推状态（[《线性注意力与 SSM》的「CUDA Graph：只有纯 decode 能整图重放」](/linear-attention-and-ssm-operators.html#5-cuda-graph只有纯-decode-能整图重放)）；
 - **序列并行的 all-gather 与 GEMM 重叠**：`can_sp_all_gather_matmul` 里有一条 `not torch.cuda.is_current_stream_capturing()`，捕获时直接答「否」，被捕获成图的 batch 一律走不融合的 all-gather；`GemmRsAr.should_run` 只看 token 数，捕获时照常执行，答案随图录下（[《通信算子——all-reduce 及其与计算的重叠》的「序列并行由模型自己写」](/communication-operators-all-reduce-and-overlap.html#3-vllm-v0350序列并行由模型自己写)）。
 
 预热和捕获都在服务开始接请求之前做完，所以 JIT 类技术栈的代价算在启动时间上。回放时 CPU 只做两件事：把这一步的输入拷进捕获时用的那组缓冲区，调用一次回放；图里录下的 grid 大小、显存地址都不变，这就是条件 2 要求启动参数固定的原因。

@@ -1,0 +1,72 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 272" width="760" height="272" role="img" aria-labelledby="t d">
+<title id="t">Mamba2 和线性注意力：同一份状态换名字、换方向</title>
+<desc id="d">S 是 [[3.25,1],[3,2]]，h 是它的转置 [[3.25,3],[1,2]]；B 对应 k，Δx 对应 v，C 对应 q。</desc>
+<defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
+<marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
+.title{font-size:15px;font-weight:700}.sub{font-size:12px;font-weight:700}.note{font-size:11px;fill:#40566f}.c{fill:#8a97a5}.cellt{font-size:11px}
+.mono{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.mono12{font-family:"DejaVu Sans Mono",monospace;font-size:12px}.monob{font-family:"DejaVu Sans Mono",monospace;font-size:13px;font-weight:700}
+.arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
+.g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}.num{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.tick{font-size:10.5px;fill:#5b6b7b}.zero{font-family:"DejaVu Sans Mono",monospace;font-size:11px;fill:#a0abb5}.chip{font-size:12px;font-weight:700}.sm{font-size:10.5px}</style></defs>
+<rect width="760" height="272" fill="#fff" />
+<text class="title" x="12" y="22">同一个 token、同一份状态，两种写法</text>
+<rect x="12" y="36" width="362" height="196" fill="#fafbfc" stroke="#607d8b" stroke-width="1.2" rx="6" data-no-center=""/>
+<text class="sub" x="193" y="58" text-anchor="middle">带衰减的线性注意力</text>
+<text class="cellt" x="78" y="84" text-anchor="middle">k</text>
+<text class="cellt" x="193" y="84" text-anchor="middle">v</text>
+<text class="cellt" x="308" y="84" text-anchor="middle">q</text>
+<rect x="42" y="92" width="36" height="24" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="60.0" y="107.96" text-anchor="middle">1</text>
+<rect x="78" y="92" width="36" height="24" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="96.0" y="107.96" text-anchor="middle">1</text>
+<rect x="157" y="92" width="36" height="24" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="175.0" y="107.96" text-anchor="middle">3</text>
+<rect x="193" y="92" width="36" height="24" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="211.0" y="107.96" text-anchor="middle">1</text>
+<rect x="272" y="92" width="36" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="290.0" y="107.96" text-anchor="middle">1</text>
+<rect x="308" y="92" width="36" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="326.0" y="107.96" text-anchor="middle">1</text>
+<text class="cellt" x="42" y="140">S，形状 [k 维, v 维]</text>
+<rect x="157" y="146" width="36" height="24" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="175.0" y="161.96" text-anchor="middle">3.25</text>
+<rect x="193" y="146" width="36" height="24" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="211.0" y="161.96" text-anchor="middle">1</text>
+<rect x="157" y="170" width="36" height="24" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="175.0" y="185.96" text-anchor="middle">3</text>
+<rect x="193" y="170" width="36" height="24" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="211.0" y="185.96" text-anchor="middle">2</text>
+<text class="tick" x="146" y="163" text-anchor="end">k 第 0 维</text>
+<text class="tick" x="146" y="187" text-anchor="end">k 第 1 维</text>
+<text class="note" x="193" y="216" text-anchor="middle">衰减都是一个数：0.5</text>
+<rect x="386" y="36" width="362" height="196" fill="#fafbfc" stroke="#607d8b" stroke-width="1.2" rx="6" data-no-center=""/>
+<text class="sub" x="567" y="58" text-anchor="middle">Mamba2</text>
+<text class="cellt" x="452" y="84" text-anchor="middle">B</text>
+<text class="cellt" x="567" y="84" text-anchor="middle">Δ · x</text>
+<text class="cellt" x="682" y="84" text-anchor="middle">C</text>
+<rect x="416" y="92" width="36" height="24" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="434.0" y="107.96" text-anchor="middle">1</text>
+<rect x="452" y="92" width="36" height="24" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="470.0" y="107.96" text-anchor="middle">1</text>
+<rect x="531" y="92" width="36" height="24" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="549.0" y="107.96" text-anchor="middle">3</text>
+<rect x="567" y="92" width="36" height="24" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="585.0" y="107.96" text-anchor="middle">1</text>
+<rect x="646" y="92" width="36" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="664.0" y="107.96" text-anchor="middle">1</text>
+<rect x="682" y="92" width="36" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="700.0" y="107.96" text-anchor="middle">1</text>
+<text class="cellt" x="416" y="140">h，形状 [x 维, B 维]</text>
+<rect x="531" y="146" width="36" height="24" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="549.0" y="161.96" text-anchor="middle">3.25</text>
+<rect x="567" y="146" width="36" height="24" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="585.0" y="161.96" text-anchor="middle">3</text>
+<rect x="531" y="170" width="36" height="24" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="549.0" y="185.96" text-anchor="middle">1</text>
+<rect x="567" y="170" width="36" height="24" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="585.0" y="185.96" text-anchor="middle">2</text>
+<text class="tick" x="520" y="163" text-anchor="end">x 第 0 维</text>
+<text class="tick" x="520" y="187" text-anchor="end">x 第 1 维</text>
+<text class="note" x="567" y="216" text-anchor="middle">衰减都是一个数：0.5</text>
+<text class="note" x="12" y="256">B 就是 k，Δ·x 就是 v，C 就是 q，h 是 S 横竖互换。读出的都是 (6.25, 3)，Mamba2 另外再加一条直连 D·x</text>
+</svg>

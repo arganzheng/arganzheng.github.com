@@ -1,0 +1,191 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 416" width="760" height="416" role="img" aria-labelledby="t d">
+<title id="t">块内衰减：先取指数会出 NaN，先掩码不会</title>
+<desc id="d">右上角的指数 30、60、90，取指数后 90 那格上溢成 inf，乘掩码 0 得 NaN。先填负无穷再取指数得 0。</desc>
+<defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
+<marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
+.title{font-size:15px;font-weight:700}.sub{font-size:12px;font-weight:700}.note{font-size:11px;fill:#40566f}.c{fill:#8a97a5}.cellt{font-size:11px}
+.mono{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.mono12{font-family:"DejaVu Sans Mono",monospace;font-size:12px}.monob{font-family:"DejaVu Sans Mono",monospace;font-size:13px;font-weight:700}
+.arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
+.g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}.num{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.tick{font-size:10.5px;fill:#5b6b7b}.zero{font-family:"DejaVu Sans Mono",monospace;font-size:11px;fill:#a0abb5}.chip{font-size:12px;font-weight:700}.sm{font-size:10.5px}</style></defs>
+<rect width="760" height="416" fill="#fff" />
+<text class="title" x="12" y="22">块长 4、每个 token 的 g = −30：格子 (i, j) 是第 j 个写入的内容衰减到第 i 个的系数</text>
+<text class="sub" x="104" y="70" text-anchor="middle">指数 G_i − G_j</text>
+<rect x="16" y="82" width="44" height="26" fill="#fff" stroke="#b0bec5" stroke-width="1.2" />
+<text class="sm" x="38.0" y="98.96" text-anchor="middle">0</text>
+<rect x="60" y="82" width="44" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="sm" x="82.0" y="98.96" text-anchor="middle">30</text>
+<rect x="104" y="82" width="44" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="sm" x="126.0" y="98.96" text-anchor="middle">60</text>
+<rect x="148" y="82" width="44" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="sm" x="170.0" y="98.96" text-anchor="middle">90</text>
+<rect x="16" y="108" width="44" height="26" fill="#fff" stroke="#b0bec5" stroke-width="1.2" />
+<text class="sm" x="38.0" y="124.96" text-anchor="middle">−30</text>
+<rect x="60" y="108" width="44" height="26" fill="#fff" stroke="#b0bec5" stroke-width="1.2" />
+<text class="sm" x="82.0" y="124.96" text-anchor="middle">0</text>
+<rect x="104" y="108" width="44" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="sm" x="126.0" y="124.96" text-anchor="middle">30</text>
+<rect x="148" y="108" width="44" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="sm" x="170.0" y="124.96" text-anchor="middle">60</text>
+<rect x="16" y="134" width="44" height="26" fill="#fff" stroke="#b0bec5" stroke-width="1.2" />
+<text class="sm" x="38.0" y="150.96" text-anchor="middle">−60</text>
+<rect x="60" y="134" width="44" height="26" fill="#fff" stroke="#b0bec5" stroke-width="1.2" />
+<text class="sm" x="82.0" y="150.96" text-anchor="middle">−30</text>
+<rect x="104" y="134" width="44" height="26" fill="#fff" stroke="#b0bec5" stroke-width="1.2" />
+<text class="sm" x="126.0" y="150.96" text-anchor="middle">0</text>
+<rect x="148" y="134" width="44" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="sm" x="170.0" y="150.96" text-anchor="middle">30</text>
+<rect x="16" y="160" width="44" height="26" fill="#fff" stroke="#b0bec5" stroke-width="1.2" />
+<text class="sm" x="38.0" y="176.96" text-anchor="middle">−90</text>
+<rect x="60" y="160" width="44" height="26" fill="#fff" stroke="#b0bec5" stroke-width="1.2" />
+<text class="sm" x="82.0" y="176.96" text-anchor="middle">−60</text>
+<rect x="104" y="160" width="44" height="26" fill="#fff" stroke="#b0bec5" stroke-width="1.2" />
+<text class="sm" x="126.0" y="176.96" text-anchor="middle">−30</text>
+<rect x="148" y="160" width="44" height="26" fill="#fff" stroke="#b0bec5" stroke-width="1.2" />
+<text class="sm" x="170.0" y="176.96" text-anchor="middle">0</text>
+<text class="note" x="104" y="204" text-anchor="middle">右上角是正数，用不上</text>
+<text class="r" x="228" y="64">先取指数</text>
+<text class="sub" x="388" y="70" text-anchor="middle">exp</text>
+<rect x="300" y="82" width="44" height="26" fill="#fff" stroke="#b0bec5" stroke-width="1.2" />
+<text class="sm" x="322.0" y="98.96" text-anchor="middle">1</text>
+<rect x="344" y="82" width="44" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="sm" x="366.0" y="98.96" text-anchor="middle">1e13</text>
+<rect x="388" y="82" width="44" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="sm" x="410.0" y="98.96" text-anchor="middle">1e26</text>
+<rect x="432" y="82" width="44" height="26" fill="#ffebee" stroke="#c62828" stroke-width="1.2" />
+<text class="sm" x="454.0" y="98.96" text-anchor="middle">inf</text>
+<rect x="300" y="108" width="44" height="26" fill="#fff" stroke="#b0bec5" stroke-width="1.2" />
+<text class="sm" x="322.0" y="124.96" text-anchor="middle">9e−14</text>
+<rect x="344" y="108" width="44" height="26" fill="#fff" stroke="#b0bec5" stroke-width="1.2" />
+<text class="sm" x="366.0" y="124.96" text-anchor="middle">1</text>
+<rect x="388" y="108" width="44" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="sm" x="410.0" y="124.96" text-anchor="middle">1e13</text>
+<rect x="432" y="108" width="44" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="sm" x="454.0" y="124.96" text-anchor="middle">1e26</text>
+<rect x="300" y="134" width="44" height="26" fill="#fff" stroke="#b0bec5" stroke-width="1.2" />
+<text class="sm" x="322.0" y="150.96" text-anchor="middle">9e−27</text>
+<rect x="344" y="134" width="44" height="26" fill="#fff" stroke="#b0bec5" stroke-width="1.2" />
+<text class="sm" x="366.0" y="150.96" text-anchor="middle">9e−14</text>
+<rect x="388" y="134" width="44" height="26" fill="#fff" stroke="#b0bec5" stroke-width="1.2" />
+<text class="sm" x="410.0" y="150.96" text-anchor="middle">1</text>
+<rect x="432" y="134" width="44" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="sm" x="454.0" y="150.96" text-anchor="middle">1e13</text>
+<rect x="300" y="160" width="44" height="26" fill="#fff" stroke="#b0bec5" stroke-width="1.2" />
+<text class="sm" x="322.0" y="176.96" text-anchor="middle">8e−40</text>
+<rect x="344" y="160" width="44" height="26" fill="#fff" stroke="#b0bec5" stroke-width="1.2" />
+<text class="sm" x="366.0" y="176.96" text-anchor="middle">9e−27</text>
+<rect x="388" y="160" width="44" height="26" fill="#fff" stroke="#b0bec5" stroke-width="1.2" />
+<text class="sm" x="410.0" y="176.96" text-anchor="middle">9e−14</text>
+<rect x="432" y="160" width="44" height="26" fill="#fff" stroke="#b0bec5" stroke-width="1.2" />
+<text class="sm" x="454.0" y="176.96" text-anchor="middle">1</text>
+<text class="note" x="388" y="204" text-anchor="middle">90 &gt; 88.72，fp32 上溢</text>
+<text class="sub" x="654" y="70" text-anchor="middle">再乘 0/1 掩码</text>
+<rect x="566" y="82" width="44" height="26" fill="#fff" stroke="#b0bec5" stroke-width="1.2" />
+<text class="sm" x="588.0" y="98.96" text-anchor="middle">1</text>
+<rect x="610" y="82" width="44" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="sm" x="632.0" y="98.96" text-anchor="middle">0</text>
+<rect x="654" y="82" width="44" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="sm" x="676.0" y="98.96" text-anchor="middle">0</text>
+<rect x="698" y="82" width="44" height="26" fill="#ffebee" stroke="#c62828" stroke-width="1.2" />
+<text class="sm" x="720.0" y="98.96" text-anchor="middle">NaN</text>
+<rect x="566" y="108" width="44" height="26" fill="#fff" stroke="#b0bec5" stroke-width="1.2" />
+<text class="sm" x="588.0" y="124.96" text-anchor="middle">9e−14</text>
+<rect x="610" y="108" width="44" height="26" fill="#fff" stroke="#b0bec5" stroke-width="1.2" />
+<text class="sm" x="632.0" y="124.96" text-anchor="middle">1</text>
+<rect x="654" y="108" width="44" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="sm" x="676.0" y="124.96" text-anchor="middle">0</text>
+<rect x="698" y="108" width="44" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="sm" x="720.0" y="124.96" text-anchor="middle">0</text>
+<rect x="566" y="134" width="44" height="26" fill="#fff" stroke="#b0bec5" stroke-width="1.2" />
+<text class="sm" x="588.0" y="150.96" text-anchor="middle">9e−27</text>
+<rect x="610" y="134" width="44" height="26" fill="#fff" stroke="#b0bec5" stroke-width="1.2" />
+<text class="sm" x="632.0" y="150.96" text-anchor="middle">9e−14</text>
+<rect x="654" y="134" width="44" height="26" fill="#fff" stroke="#b0bec5" stroke-width="1.2" />
+<text class="sm" x="676.0" y="150.96" text-anchor="middle">1</text>
+<rect x="698" y="134" width="44" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="sm" x="720.0" y="150.96" text-anchor="middle">0</text>
+<rect x="566" y="160" width="44" height="26" fill="#fff" stroke="#b0bec5" stroke-width="1.2" />
+<text class="sm" x="588.0" y="176.96" text-anchor="middle">8e−40</text>
+<rect x="610" y="160" width="44" height="26" fill="#fff" stroke="#b0bec5" stroke-width="1.2" />
+<text class="sm" x="632.0" y="176.96" text-anchor="middle">9e−27</text>
+<rect x="654" y="160" width="44" height="26" fill="#fff" stroke="#b0bec5" stroke-width="1.2" />
+<text class="sm" x="676.0" y="176.96" text-anchor="middle">9e−14</text>
+<rect x="698" y="160" width="44" height="26" fill="#fff" stroke="#b0bec5" stroke-width="1.2" />
+<text class="sm" x="720.0" y="176.96" text-anchor="middle">1</text>
+<text class="note" x="654" y="204" text-anchor="middle">inf × 0 = NaN</text>
+<path class="arr" d="M196,134 L298,134" marker-end="url(#ar)" />
+<path class="arr" d="M480,134 L564,134" marker-end="url(#ar)" />
+<text class="g" x="228" y="256">先掩码</text>
+<text class="sub" x="388" y="262" text-anchor="middle">右上角填 −∞</text>
+<rect x="300" y="274" width="44" height="26" fill="#fff" stroke="#b0bec5" stroke-width="1.2" />
+<text class="sm" x="322.0" y="290.96" text-anchor="middle">0</text>
+<rect x="344" y="274" width="44" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="sm" x="366.0" y="290.96" text-anchor="middle">−∞</text>
+<rect x="388" y="274" width="44" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="sm" x="410.0" y="290.96" text-anchor="middle">−∞</text>
+<rect x="432" y="274" width="44" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="sm" x="454.0" y="290.96" text-anchor="middle">−∞</text>
+<rect x="300" y="300" width="44" height="26" fill="#fff" stroke="#b0bec5" stroke-width="1.2" />
+<text class="sm" x="322.0" y="316.96" text-anchor="middle">−30</text>
+<rect x="344" y="300" width="44" height="26" fill="#fff" stroke="#b0bec5" stroke-width="1.2" />
+<text class="sm" x="366.0" y="316.96" text-anchor="middle">0</text>
+<rect x="388" y="300" width="44" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="sm" x="410.0" y="316.96" text-anchor="middle">−∞</text>
+<rect x="432" y="300" width="44" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="sm" x="454.0" y="316.96" text-anchor="middle">−∞</text>
+<rect x="300" y="326" width="44" height="26" fill="#fff" stroke="#b0bec5" stroke-width="1.2" />
+<text class="sm" x="322.0" y="342.96" text-anchor="middle">−60</text>
+<rect x="344" y="326" width="44" height="26" fill="#fff" stroke="#b0bec5" stroke-width="1.2" />
+<text class="sm" x="366.0" y="342.96" text-anchor="middle">−30</text>
+<rect x="388" y="326" width="44" height="26" fill="#fff" stroke="#b0bec5" stroke-width="1.2" />
+<text class="sm" x="410.0" y="342.96" text-anchor="middle">0</text>
+<rect x="432" y="326" width="44" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="sm" x="454.0" y="342.96" text-anchor="middle">−∞</text>
+<rect x="300" y="352" width="44" height="26" fill="#fff" stroke="#b0bec5" stroke-width="1.2" />
+<text class="sm" x="322.0" y="368.96" text-anchor="middle">−90</text>
+<rect x="344" y="352" width="44" height="26" fill="#fff" stroke="#b0bec5" stroke-width="1.2" />
+<text class="sm" x="366.0" y="368.96" text-anchor="middle">−60</text>
+<rect x="388" y="352" width="44" height="26" fill="#fff" stroke="#b0bec5" stroke-width="1.2" />
+<text class="sm" x="410.0" y="368.96" text-anchor="middle">−30</text>
+<rect x="432" y="352" width="44" height="26" fill="#fff" stroke="#b0bec5" stroke-width="1.2" />
+<text class="sm" x="454.0" y="368.96" text-anchor="middle">0</text>
+<text class="note" x="388" y="396" text-anchor="middle"></text>
+<text class="sub" x="654" y="262" text-anchor="middle">exp</text>
+<rect x="566" y="274" width="44" height="26" fill="#fff" stroke="#b0bec5" stroke-width="1.2" />
+<text class="sm" x="588.0" y="290.96" text-anchor="middle">1</text>
+<rect x="610" y="274" width="44" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="sm" x="632.0" y="290.96" text-anchor="middle">0</text>
+<rect x="654" y="274" width="44" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="sm" x="676.0" y="290.96" text-anchor="middle">0</text>
+<rect x="698" y="274" width="44" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="sm" x="720.0" y="290.96" text-anchor="middle">0</text>
+<rect x="566" y="300" width="44" height="26" fill="#fff" stroke="#b0bec5" stroke-width="1.2" />
+<text class="sm" x="588.0" y="316.96" text-anchor="middle">9e−14</text>
+<rect x="610" y="300" width="44" height="26" fill="#fff" stroke="#b0bec5" stroke-width="1.2" />
+<text class="sm" x="632.0" y="316.96" text-anchor="middle">1</text>
+<rect x="654" y="300" width="44" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="sm" x="676.0" y="316.96" text-anchor="middle">0</text>
+<rect x="698" y="300" width="44" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="sm" x="720.0" y="316.96" text-anchor="middle">0</text>
+<rect x="566" y="326" width="44" height="26" fill="#fff" stroke="#b0bec5" stroke-width="1.2" />
+<text class="sm" x="588.0" y="342.96" text-anchor="middle">9e−27</text>
+<rect x="610" y="326" width="44" height="26" fill="#fff" stroke="#b0bec5" stroke-width="1.2" />
+<text class="sm" x="632.0" y="342.96" text-anchor="middle">9e−14</text>
+<rect x="654" y="326" width="44" height="26" fill="#fff" stroke="#b0bec5" stroke-width="1.2" />
+<text class="sm" x="676.0" y="342.96" text-anchor="middle">1</text>
+<rect x="698" y="326" width="44" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="sm" x="720.0" y="342.96" text-anchor="middle">0</text>
+<rect x="566" y="352" width="44" height="26" fill="#fff" stroke="#b0bec5" stroke-width="1.2" />
+<text class="sm" x="588.0" y="368.96" text-anchor="middle">8e−40</text>
+<rect x="610" y="352" width="44" height="26" fill="#fff" stroke="#b0bec5" stroke-width="1.2" />
+<text class="sm" x="632.0" y="368.96" text-anchor="middle">9e−27</text>
+<rect x="654" y="352" width="44" height="26" fill="#fff" stroke="#b0bec5" stroke-width="1.2" />
+<text class="sm" x="676.0" y="368.96" text-anchor="middle">9e−14</text>
+<rect x="698" y="352" width="44" height="26" fill="#fff" stroke="#b0bec5" stroke-width="1.2" />
+<text class="sm" x="720.0" y="368.96" text-anchor="middle">1</text>
+<text class="note" x="654" y="396" text-anchor="middle"></text>
+<path class="arr" d="M104,212 L104,326 L298,326" marker-end="url(#ar)" />
+<path class="arr" d="M480,326 L564,326" marker-end="url(#ar)" />
+<text class="note" x="522" y="318" text-anchor="middle">取指数</text>
+<text class="note" x="300" y="400">右上角是精确的 0，后面乘什么都是 0</text>
+</svg>

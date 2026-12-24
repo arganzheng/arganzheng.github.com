@@ -1,0 +1,64 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 358" width="760" height="358" role="img" aria-labelledby="t d">
+<title id="t">Mamba2 SSD 的五步：哪些步各块同时算</title>
+<desc id="d">第三步沿块传状态，其余各块同时算。</desc>
+<defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
+<marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
+.title{font-size:15px;font-weight:700}.sub{font-size:12px;font-weight:700}.note{font-size:11px;fill:#40566f}.c{fill:#8a97a5}.cellt{font-size:11px}
+.mono{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.mono12{font-family:"DejaVu Sans Mono",monospace;font-size:12px}.monob{font-family:"DejaVu Sans Mono",monospace;font-size:13px;font-weight:700}
+.arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
+.g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}.num{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.tick{font-size:10.5px;fill:#5b6b7b}.zero{font-family:"DejaVu Sans Mono",monospace;font-size:11px;fill:#a0abb5}.chip{font-size:12px;font-weight:700}.sm{font-size:10.5px}.r{font-size:11px}</style></defs>
+<rect width="760" height="358" fill="#fff" />
+<text class="title" x="12" y="22">Mamba2 的 SSD prefill：少了解方程，排队的同样只有传状态</text>
+<text class="sub" x="346" y="46" text-anchor="middle">块 1</text>
+<text class="sub" x="486" y="46" text-anchor="middle">块 2</text>
+<text class="sub" x="626" y="46" text-anchor="middle">块 3</text>
+<text class="cellt" x="12" y="74">1. 块内累计衰减</text>
+<text class="mono" x="26" y="91">_chunk_cumsum_fwd</text>
+<rect x="290" y="58" width="112" height="34" fill="#fff" stroke="#b0bec5" stroke-width="1.2" />
+<text class="sm" x="346.0" y="78.96" text-anchor="middle">Δ、AΔ 的前缀和</text>
+<rect x="430" y="58" width="112" height="34" fill="#fff" stroke="#b0bec5" stroke-width="1.2" />
+<text class="sm" x="486.0" y="78.96" text-anchor="middle">Δ、AΔ 的前缀和</text>
+<rect x="570" y="58" width="112" height="34" fill="#fff" stroke="#b0bec5" stroke-width="1.2" />
+<text class="sm" x="626.0" y="78.96" text-anchor="middle">Δ、AΔ 的前缀和</text>
+<text class="note" x="704" y="79">同时算</text>
+<text class="cellt" x="12" y="128">2. 假设从 0 开始的块末状态</text>
+<text class="mono" x="26" y="145">_chunk_state_fwd</text>
+<rect x="290" y="112" width="112" height="34" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="sm" x="346.0" y="132.96" text-anchor="middle">块内的贡献</text>
+<rect x="430" y="112" width="112" height="34" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="sm" x="486.0" y="132.96" text-anchor="middle">块内的贡献</text>
+<rect x="570" y="112" width="112" height="34" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="sm" x="626.0" y="132.96" text-anchor="middle">块内的贡献</text>
+<text class="note" x="704" y="133">同时算</text>
+<text class="cellt" x="12" y="182">3. 传状态</text>
+<text class="mono" x="26" y="199">_state_passing_fwd</text>
+<rect x="290" y="166" width="112" height="34" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="sm" x="346.0" y="186.96" text-anchor="middle">+ 0.5 × S₀</text>
+<path class="arr" d="M402,183 L428,183" marker-end="url(#ar)" />
+<rect x="430" y="166" width="112" height="34" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="sm" x="486.0" y="186.96" text-anchor="middle">+ 0.5 × S₁</text>
+<path class="arr" d="M542,183 L568,183" marker-end="url(#ar)" />
+<rect x="570" y="166" width="112" height="34" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="sm" x="626.0" y="186.96" text-anchor="middle">+ 0.5 × S₂</text>
+<text class="r" x="704" y="187">按顺序</text>
+<text class="cellt" x="12" y="236">4. 块内 C 和 B 的点积</text>
+<text class="mono" x="26" y="253">_bmm_chunk_fwd</text>
+<rect x="290" y="220" width="112" height="34" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="sm" x="346.0" y="240.96" text-anchor="middle">C Bᵀ</text>
+<rect x="430" y="220" width="112" height="34" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="sm" x="486.0" y="240.96" text-anchor="middle">C Bᵀ</text>
+<rect x="570" y="220" width="112" height="34" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="sm" x="626.0" y="240.96" text-anchor="middle">C Bᵀ</text>
+<text class="note" x="704" y="241">同时算</text>
+<text class="cellt" x="12" y="290">5. 算输出</text>
+<text class="mono" x="26" y="307">_chunk_scan_fwd</text>
+<rect x="290" y="274" width="112" height="34" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="sm" x="346.0" y="294.96" text-anchor="middle">块间项 + 块内项</text>
+<rect x="430" y="274" width="112" height="34" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="sm" x="486.0" y="294.96" text-anchor="middle">块间项 + 块内项</text>
+<rect x="570" y="274" width="112" height="34" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="sm" x="626.0" y="294.96" text-anchor="middle">块间项 + 块内项</text>
+<text class="note" x="704" y="295">同时算</text>
+<text class="note" x="12" y="342">第 3 步：上一块的末状态衰减后加上本块的贡献，图里的 0.5 代表整块的衰减</text>
+</svg>

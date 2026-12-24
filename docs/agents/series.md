@@ -425,6 +425,9 @@ Only what the repo does not show. Series are named by key.
 - Attention adds history and blocks to that batch (block_size 4): R1 6 + 1 tokens in blocks 3, 1; R2 3 + 1 in 4;
   R3 4 + 1 in 5, 6; R4 1 + 1 in 7; R0 0 + 3 in 2. vLLM orders decode rows first: R1, R2, R3, R4, R0,
   `slot_mapping` `[6, 19, 24, 29, 8, 9, 10]`. Values: `paged_attention.py` (`batch_example`).
+- Linear attention / SSM: state slots R1 3, R2 4, R3 5, R4 7, R0 2 (0 is the empty slot); hand numbers are R0's
+  three tokens, K [[1,0],[0,2],[1,1]], V [[1,0],[0,1],[3,1]], decay 0.5, states [[1,0],[0,0]], [[0.5,0],[0,2]],
+  [[3.25,1],[3,2]]. Values: `linear_attn_hand.py`.
 - Weight-side operators (low-bit linear) use the 8 weights 0.13, −0.40, 0.33, 0.05, −0.21, 0.56, −0.07, 0.30.
 - Real sizes: Llama 3 8B `qkv_proj` (4096 × 6144).
 - One post uses one example throughout; a second one only for what the first cannot show, and say why.

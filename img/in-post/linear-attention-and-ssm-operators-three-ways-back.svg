@@ -1,0 +1,104 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 362" width="760" height="362" role="img" aria-labelledby="t d">
+<title id="t">要回到处理完 t1 时的状态：三种办法</title>
+<desc id="d">快照提前存 S₂；多槽位存下 S₁、S₂、S₃；检查点存 S₁ 和各 token 的 k、v，重放 t1 得 S₂。</desc>
+<defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
+<marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
+.title{font-size:15px;font-weight:700}.sub{font-size:12px;font-weight:700}.note{font-size:11px;fill:#40566f}.c{fill:#8a97a5}.cellt{font-size:11px}
+.mono{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.mono12{font-family:"DejaVu Sans Mono",monospace;font-size:12px}.monob{font-family:"DejaVu Sans Mono",monospace;font-size:13px;font-weight:700}
+.arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
+.g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}.num{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.tick{font-size:10.5px;fill:#5b6b7b}.zero{font-family:"DejaVu Sans Mono",monospace;font-size:11px;fill:#a0abb5}.chip{font-size:12px;font-weight:700}.sm{font-size:10.5px}</style></defs>
+<rect width="760" height="362" fill="#fff" />
+<text class="title" x="12" y="22">t0、t1、t2 都处理完，状态已经是 S₃。现在要从「处理完 t1」的 S₂ 接着算</text>
+<rect x="12" y="38" width="236" height="284" fill="#fafbfc" stroke="#607d8b" stroke-width="1.2" rx="6" data-no-center=""/>
+<text class="sub" x="130" y="60" text-anchor="middle">存快照</text>
+<text class="note" x="130" y="78" text-anchor="middle">prefix caching 用</text>
+<rect x="28" y="92" width="36" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="46.0" y="107.96" text-anchor="middle">0.5</text>
+<rect x="64" y="92" width="36" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="82.0" y="107.96" text-anchor="middle">0</text>
+<rect x="28" y="116" width="36" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="46.0" y="131.96" text-anchor="middle">0</text>
+<rect x="64" y="116" width="36" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="82.0" y="131.96" text-anchor="middle">2</text>
+<text class="cellt" x="110" y="120">S₂ 拷一份留着</text>
+<rect x="28" y="150" width="36" height="24" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="46.0" y="165.96" text-anchor="middle">3.25</text>
+<rect x="64" y="150" width="36" height="24" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="82.0" y="165.96" text-anchor="middle">1</text>
+<rect x="28" y="174" width="36" height="24" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="46.0" y="189.96" text-anchor="middle">3</text>
+<rect x="64" y="174" width="36" height="24" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="82.0" y="189.96" text-anchor="middle">2</text>
+<text class="cellt" x="110" y="178">S₃ 正在用</text>
+<text class="note" x="28" y="288">提前知道要停在哪：块边界</text>
+<text class="note" x="28" y="308">多占一整份状态</text>
+<rect x="262" y="38" width="236" height="284" fill="#fafbfc" stroke="#607d8b" stroke-width="1.2" rx="6" data-no-center=""/>
+<text class="sub" x="380" y="60" text-anchor="middle">每个 token 一个槽位</text>
+<text class="note" x="380" y="78" text-anchor="middle">投机解码用</text>
+<rect x="278" y="92" width="36" height="24" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="296.0" y="107.96" text-anchor="middle">1</text>
+<rect x="314" y="92" width="36" height="24" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="332.0" y="107.96" text-anchor="middle">0</text>
+<rect x="278" y="116" width="36" height="24" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="296.0" y="131.96" text-anchor="middle">0</text>
+<rect x="314" y="116" width="36" height="24" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="332.0" y="131.96" text-anchor="middle">0</text>
+<text class="cellt" x="360" y="120">处理完 t0：S₁</text>
+<rect x="278" y="150" width="36" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="296.0" y="165.96" text-anchor="middle">0.5</text>
+<rect x="314" y="150" width="36" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="332.0" y="165.96" text-anchor="middle">0</text>
+<rect x="278" y="174" width="36" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="296.0" y="189.96" text-anchor="middle">0</text>
+<rect x="314" y="174" width="36" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="332.0" y="189.96" text-anchor="middle">2</text>
+<text class="cellt" x="360" y="178">处理完 t1：S₂</text>
+<rect x="278" y="208" width="36" height="24" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="296.0" y="223.96" text-anchor="middle">3.25</text>
+<rect x="314" y="208" width="36" height="24" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="332.0" y="223.96" text-anchor="middle">1</text>
+<rect x="278" y="232" width="36" height="24" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="296.0" y="247.96" text-anchor="middle">3</text>
+<rect x="314" y="232" width="36" height="24" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="332.0" y="247.96" text-anchor="middle">2</text>
+<text class="cellt" x="360" y="236">处理完 t2：S₃</text>
+<text class="note" x="278" y="288">接受几个，就读第几格</text>
+<text class="note" x="278" y="308">草稿 K 个，多占 K 份状态</text>
+<rect x="512" y="38" width="236" height="284" fill="#fafbfc" stroke="#607d8b" stroke-width="1.2" rx="6" data-no-center=""/>
+<text class="sub" x="630" y="60" text-anchor="middle">检查点 + 重放</text>
+<text class="note" x="630" y="78" text-anchor="middle">ReplaySSM</text>
+<rect x="528" y="92" width="36" height="24" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="546.0" y="107.96" text-anchor="middle">1</text>
+<rect x="564" y="92" width="36" height="24" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="582.0" y="107.96" text-anchor="middle">0</text>
+<rect x="528" y="116" width="36" height="24" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="546.0" y="131.96" text-anchor="middle">0</text>
+<rect x="564" y="116" width="36" height="24" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="582.0" y="131.96" text-anchor="middle">0</text>
+<text class="cellt" x="610" y="120">检查点 S₁</text>
+<text class="cellt" x="528" y="168">记下的输入</text>
+<text class="tick" x="528" y="195">t1</text>
+<rect x="546" y="180" width="30" height="22" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="561.0" y="194.96" text-anchor="middle">0</text>
+<rect x="576" y="180" width="30" height="22" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="591.0" y="194.96" text-anchor="middle">2</text>
+<rect x="618" y="180" width="30" height="22" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="633.0" y="194.96" text-anchor="middle">0</text>
+<rect x="648" y="180" width="30" height="22" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="663.0" y="194.96" text-anchor="middle">1</text>
+<text class="cellt" x="688" y="195">重放</text>
+<text class="tick" x="528" y="225">t2</text>
+<rect x="546" y="210" width="30" height="22" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="561.0" y="224.96" text-anchor="middle">1</text>
+<rect x="576" y="210" width="30" height="22" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="591.0" y="224.96" text-anchor="middle">1</text>
+<rect x="618" y="210" width="30" height="22" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="633.0" y="224.96" text-anchor="middle">3</text>
+<rect x="648" y="210" width="30" height="22" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="663.0" y="224.96" text-anchor="middle">1</text>
+<text class="cellt" x="688" y="225">不用</text>
+<text class="note" x="528" y="288">0.5 × S₁ + k₁v₁ᵀ = S₂</text>
+<text class="note" x="528" y="308">只多存几个向量，用时现算</text>
+<text class="note" x="12" y="346">绿色是要找回的 S₂。从 S₃ 倒着减回去不可靠：衰减很强时，旧状态在加上新值的那一刻就被舍入掉了</text>
+</svg>

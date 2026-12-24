@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 304" width="760" height="304" role="img" aria-labelledby="t d">
+<title id="t">一层里一个请求：attention 的 KV 与 GDN 的状态各占多少</title>
+<desc id="d">64 个 token 时 KV 0.12 MiB，536 个时 1.05，2048 个时 4.00，4096 个时 8.00 MiB；GDN 状态始终 1.05 MiB。</desc>
+<defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
+<marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
+.title{font-size:15px;font-weight:700}.sub{font-size:12px;font-weight:700}.note{font-size:11px;fill:#40566f}.c{fill:#8a97a5}.cellt{font-size:11px}
+.mono{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.mono12{font-family:"DejaVu Sans Mono",monospace;font-size:12px}.monob{font-family:"DejaVu Sans Mono",monospace;font-size:13px;font-weight:700}
+.arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
+.g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}.num{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.tick{font-size:10.5px;fill:#5b6b7b}.zero{font-family:"DejaVu Sans Mono",monospace;font-size:11px;fill:#a0abb5}.chip{font-size:12px;font-weight:700}.sm{font-size:10.5px}</style></defs>
+<rect width="760" height="304" fill="#fff" />
+<text class="title" x="12" y="22">Qwen3-Next 的一层、一个请求（bf16）：KV 随 token 数变长，GDN 状态不变</text>
+<text class="sub" x="12" y="60">64 个 token</text>
+<rect x="130" y="46" width="8.0" height="18" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="145.96875" y="60">KV 0.12 MiB</text>
+<rect x="130" y="68" width="66.7" height="18" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="cellt" x="204.73828125" y="82">GDN 状态 1.05 MiB</text>
+<text class="sub" x="12" y="116">536 个 token</text>
+<rect x="130" y="102" width="66.7" height="18" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="204.73828125" y="116">KV 1.05 MiB</text>
+<rect x="130" y="124" width="66.7" height="18" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="cellt" x="204.73828125" y="138">GDN 状态 1.05 MiB</text>
+<text class="sub" x="12" y="172">2,048 个 token</text>
+<rect x="130" y="158" width="255.0" height="18" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="393.0" y="172">KV 4.00 MiB</text>
+<rect x="130" y="180" width="66.7" height="18" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="cellt" x="204.73828125" y="194">GDN 状态 1.05 MiB</text>
+<text class="sub" x="12" y="228">4,096 个 token</text>
+<rect x="130" y="214" width="510.0" height="18" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="648.0" y="228">KV 8.00 MiB</text>
+<rect x="130" y="236" width="66.7" height="18" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="cellt" x="204.73828125" y="250">GDN 状态 1.05 MiB</text>
+<text class="note" x="12" y="288">到 536 个 token 两者一样大。更短的请求 GDN 反而占得多；再长就越来越省，10 万个 token 时 KV 是 195 MiB</text>
+</svg>

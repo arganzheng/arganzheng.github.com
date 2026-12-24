@@ -196,18 +196,20 @@ attention 的 kernel 因此面对的是一块**别的调用写好、自己只读
 
 ![一步 attention 的元数据在内存里是哪几个数组](/img/in-post/attention-backends-and-kv-cache-operators-metadata.svg)
 
-- **行的顺序**：decode 的请求在前、prefill 的在后，model runner 每步都这样排（`vllm/v1/worker/gpu/model_runner.py` 的 `sort_batch_req_ids`），所以 R0 在最后；
+- **行的顺序**：decode 的请求在前、prefill 的在后，model runner 每步都这样排（`vllm/v1/worker/gpu/model_runner.py` 的 `sort_batch_req_ids`），所以 R0 在最后。这样排是为了**让 decode 和 prefill 各占连续的一段**：
+  - 有的后端对两段用不同的 kernel（第四章的 `FLASHINFER`），只要知道 decode 有几行，切一刀就分开：第 0 到 3 行归 decode，第 4 到 6 行归 prefill。混着排的话，得先按下标把两种行各挑出来，算完再放回原位；
+  - 排序集中在 model runner 做一次，各后端都按这个约定来。切分用的公共函数 `split_decodes_and_prefills`（`vllm/v1/attention/backends/utils.py`）就要求 decode 在前；
 - **`query_start_loc`** 是前缀和：第 r 个请求占第 `[r]` 到 `[r+1]` − 1 行。R0 是第 4 到 6 行；
 - **`seq_lens`** 是算完本步后的总长度，历史加本步。R1 是 6 + 1 = 7；
 - **`block_table`** 是请求数 × 每请求最多块数的矩阵，短的补 0；
 - 另有两个标量 `max_query_len` = 3、`max_seq_len` = 7，kernel 用来选分支和分配工作区。
 
-这几个数组怎样被用，跟着 R1 看一遍：
+这几个数组怎样被用，只看 R1 一个请求：
 
-{% include anim.html name="attention-backends-and-kv-cache-operators-write-read-steps" title="元数据怎样被用：先按 slot_mapping 写，再查 seq_lens 和 block_table 读" %}
+![元数据怎样被用：以 R1 为例，按 slot_mapping 写，按 block_table 读](/img/in-post/attention-backends-and-kv-cache-operators-write-read.svg)
 
-- **写只用 `slot_mapping`**：7 行各去各的 slot，不需要知道谁是谁；
-- **读用另外三个**：`query_start_loc` 找到自己的 q，`seq_lens` 说要读几个，`block_table` 说去哪几块读。
+- **写只用 `slot_mapping`**：每行去自己的 slot，不需要知道谁是谁；
+- **读用另外三个**：`query_start_loc` 找到自己的 q（R1 是第 0 行），`block_table` 说去哪几块读，`seq_lens` 说读到第几个为止。
 
 这几个字段在 v0.35.0 里是 `CommonAttentionMetadata` 的成员（`vllm/v1/attention/backend.py`，其中块表的字段名是 `block_table_tensor`），由 model runner 每步填好，再交给各后端加工成自己的格式。第七章讲这个加工过程。
 
@@ -392,7 +394,7 @@ decode（5 行补齐到 8 行）: slot_mapping=[7, 32, 25, 30, 11] seq_lens=[8, 
 
 | | 最小实现 | 真实后端 |
 |---|---|---|
-| 读取 | 每个请求一个 Python 循环，先把历史拷成连续的一份再算 | 一个 kernel 处理整个 batch，直接按 `block_table` 在分页显存上读，不拷贝；分块读、边读边更新 softmax |
+| 读取 | 每个请求一个 Python 循环，先把历史拷成连续的一份再算 | 一个 kernel 处理整个 batch，直接按 `block_table` 在分页显存上读，不拷贝；分块读，用 online softmax 边读边更新 |
 | 写入 | PyTorch 的索引赋值 | 专门的 kernel，一个 token 一个线程块；可以顺手做量化 |
 | 显存 | K、V 两个 float32 张量 | 整个模型所有层共用一块大缓冲区，K、V 的排法因后端而异；bf16、FP8 或更低比特 |
 | 元数据 | 四个数组原样使用 | 各后端加工成 kernel 要的格式，有的还要提前做一次规划 |

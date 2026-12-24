@@ -207,6 +207,8 @@ at all, and titles / alt text: `docs/agents/writing.md`.
 - Use one when the point is how data moves over time across storage levels or threads (a
   reduction, a shuffle, a pipeline) and a static figure would need the reader to replay it in
   their head. Topology, layouts and comparisons stay static figures.
+- Try a static figure first: one concrete example, arrows for who writes / reads what. If that says
+  it, no animation (a write-then-read through index arrays is a static figure).
 - One animation = `img/in-post/<post-slug>-<name>.svg` + `<post-slug>-<name>.steps.json`,
   embedded on its own line with
   `{% include anim.html name="<post-slug>-<name>" title="图题" %}`. Player:

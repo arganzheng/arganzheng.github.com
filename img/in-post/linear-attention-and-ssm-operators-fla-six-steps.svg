@@ -1,0 +1,73 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 412" width="760" height="412" role="img" aria-labelledby="t d">
+<title id="t">FLA 分块 GDN 的六步：哪些步各块同时算</title>
+<desc id="d">前四步和第六步各块互不依赖，第五步沿块传状态。</desc>
+<defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
+<marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
+.title{font-size:15px;font-weight:700}.sub{font-size:12px;font-weight:700}.note{font-size:11px;fill:#40566f}.c{fill:#8a97a5}.cellt{font-size:11px}
+.mono{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.mono12{font-family:"DejaVu Sans Mono",monospace;font-size:12px}.monob{font-family:"DejaVu Sans Mono",monospace;font-size:13px;font-weight:700}
+.arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
+.g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}.num{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.tick{font-size:10.5px;fill:#5b6b7b}.zero{font-family:"DejaVu Sans Mono",monospace;font-size:11px;fill:#a0abb5}.chip{font-size:12px;font-weight:700}.sm{font-size:10.5px}.r{font-size:11px}</style></defs>
+<rect width="760" height="412" fill="#fff" />
+<text class="title" x="12" y="22">FLA 的 GDN prefill：六步里只有第 5 步在块之间排队</text>
+<text class="sub" x="346" y="46" text-anchor="middle">块 1</text>
+<text class="sub" x="486" y="46" text-anchor="middle">块 2</text>
+<text class="sub" x="626" y="46" text-anchor="middle">块 3</text>
+<text class="cellt" x="12" y="74">1. 块内累计衰减</text>
+<text class="mono" x="26" y="91">chunk_local_cumsum</text>
+<rect x="290" y="58" width="112" height="34" fill="#fff" stroke="#b0bec5" stroke-width="1.2" />
+<text class="sm" x="346.0" y="78.96" text-anchor="middle">G</text>
+<rect x="430" y="58" width="112" height="34" fill="#fff" stroke="#b0bec5" stroke-width="1.2" />
+<text class="sm" x="486.0" y="78.96" text-anchor="middle">G</text>
+<rect x="570" y="58" width="112" height="34" fill="#fff" stroke="#b0bec5" stroke-width="1.2" />
+<text class="sm" x="626.0" y="78.96" text-anchor="middle">G</text>
+<text class="note" x="704" y="79">同时算</text>
+<text class="cellt" x="12" y="128">2. 块内 key 的相似度</text>
+<text class="mono" x="26" y="145">chunk_scaled_dot_kkt_fwd</text>
+<rect x="290" y="112" width="112" height="34" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="sm" x="346.0" y="132.96" text-anchor="middle">M（64 × 64）</text>
+<rect x="430" y="112" width="112" height="34" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="sm" x="486.0" y="132.96" text-anchor="middle">M（64 × 64）</text>
+<rect x="570" y="112" width="112" height="34" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="sm" x="626.0" y="132.96" text-anchor="middle">M（64 × 64）</text>
+<text class="note" x="704" y="133">同时算</text>
+<text class="cellt" x="12" y="182">3. 求逆</text>
+<text class="mono" x="26" y="199">solve_tril</text>
+<rect x="290" y="166" width="112" height="34" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="sm" x="346.0" y="186.96" text-anchor="middle">(I + M) 的逆</text>
+<rect x="430" y="166" width="112" height="34" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="sm" x="486.0" y="186.96" text-anchor="middle">(I + M) 的逆</text>
+<rect x="570" y="166" width="112" height="34" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="sm" x="626.0" y="186.96" text-anchor="middle">(I + M) 的逆</text>
+<text class="note" x="704" y="187">同时算</text>
+<text class="cellt" x="12" y="236">4. 算出 u、w</text>
+<text class="mono" x="26" y="253">recompute_w_u_fwd</text>
+<rect x="290" y="220" width="112" height="34" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="sm" x="346.0" y="240.96" text-anchor="middle">u、w</text>
+<rect x="430" y="220" width="112" height="34" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="sm" x="486.0" y="240.96" text-anchor="middle">u、w</text>
+<rect x="570" y="220" width="112" height="34" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="sm" x="626.0" y="240.96" text-anchor="middle">u、w</text>
+<text class="note" x="704" y="241">同时算</text>
+<text class="cellt" x="12" y="290">5. 传状态</text>
+<text class="mono" x="26" y="307">chunk_gated_delta_rule_fwd_h</text>
+<rect x="290" y="274" width="112" height="34" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="sm" x="346.0" y="294.96" text-anchor="middle">U = u − w S₀</text>
+<path class="arr" d="M402,291 L428,291" marker-end="url(#ar)" />
+<rect x="430" y="274" width="112" height="34" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="sm" x="486.0" y="294.96" text-anchor="middle">U = u − w S₁</text>
+<path class="arr" d="M542,291 L568,291" marker-end="url(#ar)" />
+<rect x="570" y="274" width="112" height="34" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="sm" x="626.0" y="294.96" text-anchor="middle">U = u − w S₂</text>
+<text class="r" x="704" y="295">按顺序</text>
+<text class="cellt" x="12" y="344">6. 算输出</text>
+<text class="mono" x="26" y="361">chunk_fwd_o</text>
+<rect x="290" y="328" width="112" height="34" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="sm" x="346.0" y="348.96" text-anchor="middle">块间项 + 块内项</text>
+<rect x="430" y="328" width="112" height="34" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="sm" x="486.0" y="348.96" text-anchor="middle">块间项 + 块内项</text>
+<rect x="570" y="328" width="112" height="34" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="sm" x="626.0" y="348.96" text-anchor="middle">块间项 + 块内项</text>
+<text class="note" x="704" y="349">同时算</text>
+<text class="note" x="12" y="396">第 5 步顺手记下每块进来时的状态，第 6 步各块才能同时算输出</text>
+</svg>

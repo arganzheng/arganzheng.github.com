@@ -1,0 +1,159 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 344" width="760" height="344" role="img" aria-labelledby="t d">
+<title id="t">线性注意力逐 token 更新状态（衰减 0.5）</title>
+<desc id="d">三个 token 依次更新 2 × 2 的状态，得到 [[1,0],[0,0]]、[[0.5,0],[0,2]]、[[3.25,1],[3,2]]；输出 (1,0)、(0,2)、(6.25,3)。</desc>
+<defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
+<marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
+.title{font-size:15px;font-weight:700}.sub{font-size:12px;font-weight:700}.note{font-size:11px;fill:#40566f}.c{fill:#8a97a5}.cellt{font-size:11px}
+.mono{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.mono12{font-family:"DejaVu Sans Mono",monospace;font-size:12px}.monob{font-family:"DejaVu Sans Mono",monospace;font-size:13px;font-weight:700}
+.arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
+.g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}.num{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.tick{font-size:10.5px;fill:#5b6b7b}.zero{font-family:"DejaVu Sans Mono",monospace;font-size:11px;fill:#a0abb5}.chip{font-size:12px;font-weight:700}.sm{font-size:10.5px}</style></defs>
+<rect width="760" height="344" fill="#fff" />
+<text class="title" x="12" y="22">R0 的 3 个 token，每来一个：旧状态乘 0.5，加上 k 和 v 的外积，再用 q 读</text>
+<text class="sub" x="48" y="50" text-anchor="middle">k</text>
+<text class="sub" x="120" y="50" text-anchor="middle">v</text>
+<text class="sub" x="206" y="50" text-anchor="middle">0.5 × 旧 S</text>
+<text class="sub" x="320" y="50" text-anchor="middle">k 的每个数乘整行 v</text>
+<text class="sub" x="452" y="50" text-anchor="middle">新的 S</text>
+<text class="sub" x="568" y="50" text-anchor="middle">q</text>
+<text class="sub" x="674" y="50" text-anchor="middle">输出</text>
+<text class="tick" x="6" y="90">t0</text>
+<rect x="30" y="62" width="36" height="24" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="48.0" y="77.96" text-anchor="middle">1</text>
+<rect x="30" y="86" width="36" height="24" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="48.0" y="101.96" text-anchor="middle">0</text>
+<rect x="84" y="74" width="36" height="24" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="102.0" y="89.96" text-anchor="middle">1</text>
+<rect x="120" y="74" width="36" height="24" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="138.0" y="89.96" text-anchor="middle">0</text>
+<rect x="170" y="62" width="36" height="24" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="num" x="188.0" y="77.96" text-anchor="middle">0</text>
+<rect x="206" y="62" width="36" height="24" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="num" x="224.0" y="77.96" text-anchor="middle">0</text>
+<rect x="170" y="86" width="36" height="24" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="num" x="188.0" y="101.96" text-anchor="middle">0</text>
+<rect x="206" y="86" width="36" height="24" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="num" x="224.0" y="101.96" text-anchor="middle">0</text>
+<text class="chip" x="262" y="90" text-anchor="middle">+</text>
+<rect x="284" y="62" width="36" height="24" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="302.0" y="77.96" text-anchor="middle">1</text>
+<rect x="320" y="62" width="36" height="24" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="338.0" y="77.96" text-anchor="middle">0</text>
+<rect x="284" y="86" width="36" height="24" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="302.0" y="101.96" text-anchor="middle">0</text>
+<rect x="320" y="86" width="36" height="24" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="338.0" y="101.96" text-anchor="middle">0</text>
+<text class="chip" x="380" y="90" text-anchor="middle">=</text>
+<rect x="416" y="62" width="36" height="24" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="434.0" y="77.96" text-anchor="middle">1</text>
+<rect x="452" y="62" width="36" height="24" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="470.0" y="77.96" text-anchor="middle">0</text>
+<rect x="416" y="86" width="36" height="24" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="434.0" y="101.96" text-anchor="middle">0</text>
+<rect x="452" y="86" width="36" height="24" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="470.0" y="101.96" text-anchor="middle">0</text>
+<text class="chip" x="512" y="90" text-anchor="middle">·</text>
+<rect x="532" y="74" width="36" height="24" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="550.0" y="89.96" text-anchor="middle">1</text>
+<rect x="568" y="74" width="36" height="24" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="586.0" y="89.96" text-anchor="middle">0</text>
+<path class="arr" d="M608,86 L634,86" marker-end="url(#ar)" />
+<rect x="638" y="74" width="36" height="24" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="656.0" y="89.96" text-anchor="middle">1</text>
+<rect x="674" y="74" width="36" height="24" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="692.0" y="89.96" text-anchor="middle">0</text>
+<path class="arr" d="M452,110 L452,124 L206,124 L206,136" marker-end="url(#ar)" />
+<text class="tick" x="6" y="166">t1</text>
+<rect x="30" y="138" width="36" height="24" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="48.0" y="153.96" text-anchor="middle">0</text>
+<rect x="30" y="162" width="36" height="24" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="48.0" y="177.96" text-anchor="middle">2</text>
+<rect x="84" y="150" width="36" height="24" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="102.0" y="165.96" text-anchor="middle">0</text>
+<rect x="120" y="150" width="36" height="24" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="138.0" y="165.96" text-anchor="middle">1</text>
+<rect x="170" y="138" width="36" height="24" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="188.0" y="153.96" text-anchor="middle">0.5</text>
+<rect x="206" y="138" width="36" height="24" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="224.0" y="153.96" text-anchor="middle">0</text>
+<rect x="170" y="162" width="36" height="24" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="188.0" y="177.96" text-anchor="middle">0</text>
+<rect x="206" y="162" width="36" height="24" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="224.0" y="177.96" text-anchor="middle">0</text>
+<text class="chip" x="262" y="166" text-anchor="middle">+</text>
+<rect x="284" y="138" width="36" height="24" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="302.0" y="153.96" text-anchor="middle">0</text>
+<rect x="320" y="138" width="36" height="24" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="338.0" y="153.96" text-anchor="middle">0</text>
+<rect x="284" y="162" width="36" height="24" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="302.0" y="177.96" text-anchor="middle">0</text>
+<rect x="320" y="162" width="36" height="24" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="338.0" y="177.96" text-anchor="middle">2</text>
+<text class="chip" x="380" y="166" text-anchor="middle">=</text>
+<rect x="416" y="138" width="36" height="24" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="434.0" y="153.96" text-anchor="middle">0.5</text>
+<rect x="452" y="138" width="36" height="24" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="470.0" y="153.96" text-anchor="middle">0</text>
+<rect x="416" y="162" width="36" height="24" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="434.0" y="177.96" text-anchor="middle">0</text>
+<rect x="452" y="162" width="36" height="24" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="470.0" y="177.96" text-anchor="middle">2</text>
+<text class="chip" x="512" y="166" text-anchor="middle">·</text>
+<rect x="532" y="150" width="36" height="24" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="550.0" y="165.96" text-anchor="middle">0</text>
+<rect x="568" y="150" width="36" height="24" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="586.0" y="165.96" text-anchor="middle">1</text>
+<path class="arr" d="M608,162 L634,162" marker-end="url(#ar)" />
+<rect x="638" y="150" width="36" height="24" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="656.0" y="165.96" text-anchor="middle">0</text>
+<rect x="674" y="150" width="36" height="24" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="692.0" y="165.96" text-anchor="middle">2</text>
+<path class="arr" d="M452,186 L452,200 L206,200 L206,212" marker-end="url(#ar)" />
+<text class="tick" x="6" y="242">t2</text>
+<rect x="30" y="214" width="36" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="48.0" y="229.96" text-anchor="middle">1</text>
+<rect x="30" y="238" width="36" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="48.0" y="253.96" text-anchor="middle">1</text>
+<rect x="84" y="226" width="36" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="102.0" y="241.96" text-anchor="middle">3</text>
+<rect x="120" y="226" width="36" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="138.0" y="241.96" text-anchor="middle">1</text>
+<rect x="170" y="214" width="36" height="24" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="188.0" y="229.96" text-anchor="middle">0.25</text>
+<rect x="206" y="214" width="36" height="24" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="224.0" y="229.96" text-anchor="middle">0</text>
+<rect x="170" y="238" width="36" height="24" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="188.0" y="253.96" text-anchor="middle">0</text>
+<rect x="206" y="238" width="36" height="24" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="224.0" y="253.96" text-anchor="middle">1</text>
+<text class="chip" x="262" y="242" text-anchor="middle">+</text>
+<rect x="284" y="214" width="36" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="302.0" y="229.96" text-anchor="middle">3</text>
+<rect x="320" y="214" width="36" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="338.0" y="229.96" text-anchor="middle">1</text>
+<rect x="284" y="238" width="36" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="302.0" y="253.96" text-anchor="middle">3</text>
+<rect x="320" y="238" width="36" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="338.0" y="253.96" text-anchor="middle">1</text>
+<text class="chip" x="380" y="242" text-anchor="middle">=</text>
+<rect x="416" y="214" width="36" height="24" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="434.0" y="229.96" text-anchor="middle">3.25</text>
+<rect x="452" y="214" width="36" height="24" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="470.0" y="229.96" text-anchor="middle">1</text>
+<rect x="416" y="238" width="36" height="24" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="434.0" y="253.96" text-anchor="middle">3</text>
+<rect x="452" y="238" width="36" height="24" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="470.0" y="253.96" text-anchor="middle">2</text>
+<text class="chip" x="512" y="242" text-anchor="middle">·</text>
+<rect x="532" y="226" width="36" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="550.0" y="241.96" text-anchor="middle">1</text>
+<rect x="568" y="226" width="36" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="586.0" y="241.96" text-anchor="middle">1</text>
+<path class="arr" d="M608,238 L634,238" marker-end="url(#ar)" />
+<rect x="638" y="226" width="36" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="656.0" y="241.96" text-anchor="middle">6.25</text>
+<rect x="674" y="226" width="36" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="692.0" y="241.96" text-anchor="middle">3</text>
+<text class="note" x="12" y="308">S 的第 0 行存 k 第 0 维对应的内容，第 1 行存第 1 维的。t2 的 q = (1, 1)，两行相加：(3.25 + 3, 1 + 2) = (6.25, 3)</text>
+<text class="note" x="12" y="328">S 一直是 2 × 2：来 3 个 token 和来 3 万个，存的都是这 4 个数</text>
+</svg>

@@ -453,7 +453,7 @@ CUDA Graph 与编译（第七章第 5 节）：按 0 和 `max_loras + 1` 两档�
 ![一步 attention 的元数据在内存里是哪几个数组](/img/in-post/attention-backends-and-kv-cache-operators-metadata.svg){: style="max-height: 440px"}
 
 <aside class="notes" markdown="1">
-原文第二章第 5 节，那里有步进动画，跟着 R1 走一遍先写后读。写只用 `slot_mapping`；读用另外三个：`query_start_loc` 找到自己的 q，`seq_lens` 说读几个，`block_table` 说去哪几块读。第三章第 6 节还有一个动画，看 Triton kernel 怎样逐页读、边读边更新 softmax。
+原文第二章第 5 节，那里有一张图，以 R1 为例画出写到哪、从哪读。写只用 `slot_mapping`；读用另外三个：`query_start_loc` 找到自己的 q，`seq_lens` 说读几个，`block_table` 说去哪几块读。第三章第 6 节还有一个动画，看 Triton kernel 怎样逐页读、边读边更新 softmax。
 </aside>
 
 <!-- v -->
@@ -536,7 +536,17 @@ Table: Qwen3-Next 一个请求的 KV 与 GDN 状态（bf16，TP = 1）
 <aside class="notes" markdown="1">
 原文 /linear-attention-and-ssm-operators.html，表在第三章第 9 节。Qwen3-Next-80B-A3B：48 层，每 4 层 1 层 attention、3 层 Gated DeltaNet（GDN）；GDN 16 个 key head、32 个 value head，head 维 128，卷积宽 4。一个 GDN 层一个请求：conv_state `(3, 8192)` 49,152 B，ssm_state `(32, 128, 128)` 1,048,576 B，合计约 1.05 MiB；ssm_state 占 95.5%，可用 `--mamba-ssm-cache-dtype float32` 单独改成 fp32。
 算什么（第二章）：线性注意力 $$S_t = \gamma_t S_{t-1} + k_t v_t^\top$$，$$o_t = S_t^\top q_t$$；GDN 的衰减由当前 token 算出，写进状态的是「新值减去状态里已存的旧值」；Mamba2 的 $$C$$、$$B$$、$$\Delta x$$ 就是 q、k、v。递推前还有一个宽度 4 的短卷积，要留最近 3 个输入（conv_state）。
-Mamba-1 与 Mamba-2 的分界（第二章第 5 节）：Mamba-1（S6）的 $$A$$ 是 $$D \times N$$ 的矩阵，每个通道、每个状态维各有自己的衰减，块内项里 $$n$$ 同时出现在 $$C_i B_j$$ 和指数里，写不成矩阵乘，只能用并行前缀扫描，用不上 Tensor Core；Mamba-2 每个 head 一个标量衰减，块内是 $$(CB^\top) \circ \Gamma$$ 再乘 $$\Delta x$$，两次矩阵乘，这就是 SSD。代价是一个 head 共用一个衰减。vLLM v0.35.0 已不支持 Mamba-1 架构的模型，单步 kernel 里两种形状还靠 `TIE_HDIM` 区分。
+Mamba-1 与 Mamba-2 的分界（第二章第 6 节，推导在附录）：Mamba-1（S6）的 $$A$$ 是 $$D \times N$$ 的矩阵，每个通道、每个状态维各有自己的衰减，块内项里 $$n$$ 同时出现在 $$C_i B_j$$ 和指数里，写不成矩阵乘，只能用并行前缀扫描，用不上 Tensor Core；Mamba-2 每个 head 一个标量衰减，块内是 $$(CB^\top) \circ \Gamma$$ 再乘 $$\Delta x$$，两次矩阵乘，这就是 SSD。代价是一个 head 共用一个衰减。
+</aside>
+
+<!-- v -->
+
+### 每来一个 token：旧状态衰减，加上新的，再读
+
+![线性注意力逐 token 更新状态（衰减 0.5）](/img/in-post/linear-attention-and-ssm-operators-state-steps.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文第二章第 1 节。R0 的 3 个 token，衰减取 0.5。状态一直是 2 × 2，不随 token 数变大；输出是用 q 对状态的两行加权。GDN 再多一步：写之前先减去这个 key 上的旧值，只写差额（第二章第 2 节）。
 </aside>
 
 <!-- v -->
@@ -561,7 +571,7 @@ flowchart TB
 **递推、矩阵、按块三种算法结果相同，两套 kernel 读写同一个槽位**
 
 <aside class="notes" markdown="1">
-原文第二章第 5、6 节，图在第二章第 6 节。3 个 token 的手算用递推、矩阵、按块（C = 2）三种算法各算一遍，块末状态就是递推的 $$S_2$$、$$S_3$$。按块：各块的块内项互不依赖，只有块间那条状态链是串行的，T 个 token 只串行 T/C 步；GDN 的块长是 64，一个 4096 token 的 prompt 串行 64 步。decode 每个请求只有 1 个 token，单步 kernel 一次把「读状态、更新、写回」做完，逐元素运算，没有矩阵乘。chunked prefill 时每段从槽位读出上一段留下的状态。
+原文第二章第 5 节。3 个 token 的手算用递推、矩阵、按块（C = 2）三种算法各算一遍，块末状态就是递推的 $$S_2$$、$$S_3$$。按块：各块的块内项互不依赖，只有块间那条状态链是串行的，T 个 token 只串行 T/C 步；GDN 的块长是 64，一个 4096 token 的 prompt 串行 64 步。decode 每个请求只有 1 个 token，单步 kernel 一次把「读状态、更新、写回」做完，逐元素运算，没有矩阵乘。chunked prefill 时每段从槽位读出上一段留下的状态。
 最小实现（第三章）：逐 token 递推与按块在 fp64 下对到舍入误差；GDN 块内多一个 C × C 的下三角方程组。
 NaN 坑（第三章第 4 节）：块内衰减比要先掩码再取指数。先取指数时 $$j > i$$ 那一半是大于 1 的数，块长 64、每 token $$g = -2$$ 时 190 个上溢成 inf，乘掩码变 NaN；末状态是对的，输出第 0 到 18 行全成 NaN，只比末状态的测试抓不到；fp16 的上溢阈值只有 11.09。把块起点状态从方程组里拆出 u、w（第 5 节）后，解方程组的一步所有块并行，串行的只剩 $$U = u - wS$$。
 最小 Triton kernel（第 7 节）只做 decode 一步：按 `state_indices` 找槽位、补齐行早退；一个 program 负责（请求，value head，`BV` 行），`[BV, BK]` 的状态块读进寄存器、fp32 更新、原地写回，中间不落显存；$$d_k$$、$$d_v$$ 不是 2 的幂时靠掩码。
@@ -583,9 +593,19 @@ NaN 坑（第三章第 4 节）：块内衰减比要先掩码再取指数。先�
 **都有 Triton 写的通用实现兜底，这一点和 attention 后端不同**
 
 <aside class="notes" markdown="1">
-原文第四章第 10 节、第五章。GDN 的 kernel 拷自 flash-linear-attention（Triton，分块六步），Mamba2 的拷自 state-spaces/mamba（Triton，SSD 五步），另有 FlashInfer、CuTe DSL、AITER、SYCL、CPU 几套；不依赖 pip 上的 `fla`、`mamba_ssm`。ReplaySSM（第四章第 6 节，`--use-replayssm`，默认关、实验性）：槽位里的状态只在 flush 时写，平时把每步写进状态的 $$u_t$$、$$k_t$$、$$g_t$$ 追加进长 16 的环，用时从检查点重放。省的是每步整份状态的写回（读没有省，环还多占显存）；Mamba2 投机解码时不用给每个草稿 token 多留状态块，GDN 开投机解码则直接报错。
-两层选择（第五章第 1 节）：后端由层类型一对一定下，`MambaAttentionBackendEnum` 有 MAMBA2、SHORT_CONV、LINEAR、GDN_ATTN 四个成员（另有 CUSTOM 占位），`get_mamba_attn_backend` 没有候选、没有排序。kernel 在层的构造函数里按平台和开关选：`--gdn-prefill-backend` 不给时是 `auto`，硬件和维度满足 FlashInfer 就用它，否则 Triton；指定 `flashinfer` 或 `cutedsl` 而条件不满足时打 warning 退回 Triton。Mamba2 的 `--mamba-backend`、`--mamba-prefill-backend flashinfer` 条件更窄（SM100、SM103，head_dim 64、d_state 128、bf16），不满足时直接 `ValueError`。CPU 上在模块导入时把函数名整个替换掉。
+原文第四到六章。GDN 的 kernel 拷自 flash-linear-attention（Triton，分块六步），Mamba2 的拷自 state-spaces/mamba（Triton，SSD 五步），另有 FlashInfer、CuTe DSL、AITER、SYCL、CPU 几套；不依赖 pip 上的 `fla`、`mamba_ssm`。ReplaySSM（第七章第 3 节，`--use-replayssm`，默认关、实验性）：槽位里的状态只在 flush 时写，平时把每步写进状态的 $$u_t$$、$$k_t$$、$$g_t$$ 追加进长 16 的环，用时从检查点重放。省的是每步整份状态的写回（读没有省，环还多占显存）；Mamba2 投机解码时不用给每个草稿 token 多留状态块，GDN 开投机解码则直接报错。
+两层选择（第六章第 1 节）：后端由层类型一对一定下，`MambaAttentionBackendEnum` 有 MAMBA2、SHORT_CONV、LINEAR、GDN_ATTN 四个成员（另有 CUSTOM 占位），`get_mamba_attn_backend` 没有候选、没有排序。kernel 在层的构造函数里按平台和开关选：`--gdn-prefill-backend` 不给时是 `auto`，硬件和维度满足 FlashInfer 就用它，否则 Triton；指定 `flashinfer` 或 `cutedsl` 而条件不满足时打 warning 退回 Triton。Mamba2 的 `--mamba-backend`、`--mamba-prefill-backend flashinfer` 条件更窄（SM100、SM103，head_dim 64、d_state 128、bf16），不满足时直接 `ValueError`。CPU 上在模块导入时把函数名整个替换掉。
 选中谁：GDN prefill 打一行 `Using %s GDN prefill kernel (requested=%s, head_k_dim=%s).`。
+</aside>
+
+<!-- v -->
+
+### 状态被覆盖了，怎样回到过去
+
+![要回到处理完 t1 时的状态：三种办法](/img/in-post/linear-attention-and-ssm-operators-three-ways-back.svg){: style="max-height: 470px"}
+
+<aside class="notes" markdown="1">
+原文第七章。prefix caching 在块边界存一份快照：跨块之前把状态拷进新槽位，旧槽位就是快照，prefill 也切在块边界上。投机解码给每个草稿 token 留一个状态槽位，接受几个就从第几个槽位读。ReplaySSM 只存检查点和最近几步的输入，用时重放，Mamba2 的投机解码因此不用多留槽位。
 </aside>
 
 <!-- v -->
@@ -600,13 +620,13 @@ NaN 坑（第三章第 4 节）：块内衰减比要先掩码再取指数。先�
 | 显存 | KV cache 池，按块分页 | 同一个池，一个状态槽位就是一页 |
 | 选不到 | `ValueError`，没有兜底 | Triton 兜底 |
 
-**覆盖式的状态回不去：prefix caching 和投机解码都要提前另存**
+**状态是覆盖写的，要回到过去得提前另存**
 
 <aside class="notes" markdown="1">
-原文第六章第 1–8 节，表在第六章第 1 节；状态布局图 `linear-attention-and-ssm-operators-state-layout.svg` 在第四章第 9 节。层继承 `MambaBase`（`AttentionLayerBase` 的子类），实现 `get_state_shape()`、`get_state_dtype()`、`mamba_type` 等；模型类实现 `IsHybrid`。
-和 KV cache 共用块池（第六章第 4 节）：一页按归属的组解读，归 attention 组时是若干 token 的 K、V，归 GDN 组时是一个请求的 conv_state + ssm_state、补零到同样大；混合模型为了让页一样大，把 attention 的 `block_size` 调大（Qwen3-Next 上 576）。不开 prefix caching 时一个请求在一个 GDN 组里只占 1 块。
-prefix caching（第 5 节）在块边界存状态快照、prefill 切在块边界上；投机解码（第 6 节）给每个草稿 token 留一个状态槽位；CUDA Graph（第 7 节）只在纯 decode 的 batch 上整图重放。
-测试（第七章）：和逐 token 递推比；测单步（输出和状态）、分块（对参考、切段对不切段）、prefill 接 decode、整模型开关 prefix caching 输出一致。
+原文第八章，表在第八章第 1 节；状态布局图 `linear-attention-and-ssm-operators-state-layout.svg` 在第四章第 5 节。层继承 `MambaBase`（`AttentionLayerBase` 的子类），实现 `get_state_shape()`、`get_state_dtype()`、`mamba_type` 等；模型类实现 `IsHybrid`。
+和 KV cache 共用块池（第八章第 4 节）：一页按归属的组解读，归 attention 组时是若干 token 的 K、V，归 GDN 组时是一个请求的 conv_state + ssm_state、补零到同样大；混合模型为了让页一样大，把 attention 的 `block_size` 调大（Qwen3-Next 上 576）。不开 prefix caching 时一个请求在一个 GDN 组里只占 1 块。
+CUDA Graph（第八章第 5 节）只在纯 decode 的 batch 上整图重放。
+测试（第九章）：和逐 token 递推比；测单步（输出和状态）、分块（对参考、切段对不切段）、prefill 接 decode、整模型开关 prefix caching 输出一致。
 落地顺序：递推参考 → 按块实现在 fp64 下对上 → decode 一步按槽位读写（补齐行指向 0 号槽位时跳过）→ 层类继承 `MambaBase`、把计算包成注册过的算子并加进断点列表 → 模型类实现 `IsHybrid` → 上面四类测试。
 </aside>
 

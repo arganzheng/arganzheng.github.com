@@ -1,0 +1,65 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 328" width="760" height="328" role="img" aria-labelledby="t d">
+<title id="t">状态按槽位存放：decode 读一次写一次，prefill 只写末状态</title>
+<desc id="d">R1 到 R4 用槽位 3、4、5、7，每步读出再写回；R0 prefill 完把末状态写进槽位 2；补齐的行指向 0 号空槽，跳过。</desc>
+<defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
+<marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
+.title{font-size:15px;font-weight:700}.sub{font-size:12px;font-weight:700}.note{font-size:11px;fill:#40566f}.c{fill:#8a97a5}.cellt{font-size:11px}
+.mono{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.mono12{font-family:"DejaVu Sans Mono",monospace;font-size:12px}.monob{font-family:"DejaVu Sans Mono",monospace;font-size:13px;font-weight:700}
+.arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
+.g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}.num{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.tick{font-size:10.5px;fill:#5b6b7b}.zero{font-family:"DejaVu Sans Mono",monospace;font-size:11px;fill:#a0abb5}.chip{font-size:12px;font-weight:700}.sm{font-size:10.5px}</style></defs>
+<rect width="760" height="328" fill="#fff" />
+<text class="title" x="12" y="22">一层的状态池：8 个槽位，每个槽位放一个请求的整份状态</text>
+<rect x="52" y="150" width="76" height="44" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" data-no-center=""/>
+<text class="cellt" x="90" y="168" text-anchor="middle">槽位 0</text>
+<text class="tick" x="90" y="186" text-anchor="middle">空槽</text>
+<rect x="136" y="150" width="76" height="44" fill="#fff" stroke="#b0bec5" stroke-width="1.2" data-no-center=""/>
+<text class="cellt" x="174" y="168" text-anchor="middle">槽位 1</text>
+<text class="tick" x="174" y="186" text-anchor="middle">空闲</text>
+<rect x="220" y="150" width="76" height="44" fill="#fce4ec" stroke="#ad1457" stroke-width="1.2" data-no-center=""/>
+<text class="cellt" x="258" y="168" text-anchor="middle">槽位 2</text>
+<text class="tick" x="258" y="186" text-anchor="middle">R0</text>
+<rect x="304" y="150" width="76" height="44" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" data-no-center=""/>
+<text class="cellt" x="342" y="168" text-anchor="middle">槽位 3</text>
+<text class="tick" x="342" y="186" text-anchor="middle">R1</text>
+<rect x="388" y="150" width="76" height="44" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" data-no-center=""/>
+<text class="cellt" x="426" y="168" text-anchor="middle">槽位 4</text>
+<text class="tick" x="426" y="186" text-anchor="middle">R2</text>
+<rect x="472" y="150" width="76" height="44" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" data-no-center=""/>
+<text class="cellt" x="510" y="168" text-anchor="middle">槽位 5</text>
+<text class="tick" x="510" y="186" text-anchor="middle">R3</text>
+<rect x="556" y="150" width="76" height="44" fill="#fff" stroke="#b0bec5" stroke-width="1.2" data-no-center=""/>
+<text class="cellt" x="594" y="168" text-anchor="middle">槽位 6</text>
+<text class="tick" x="594" y="186" text-anchor="middle">空闲</text>
+<rect x="640" y="150" width="76" height="44" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" data-no-center=""/>
+<text class="cellt" x="678" y="168" text-anchor="middle">槽位 7</text>
+<text class="tick" x="678" y="186" text-anchor="middle">R4</text>
+<text class="cellt" x="12" y="54">decode 4 行</text>
+<text class="mono" x="12" y="80">state_indices</text>
+<rect x="304" y="60" width="76" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="342.0" y="77.96" text-anchor="middle">R1：3</text>
+<path class="arr" d="M328,88 L328,148" marker-end="url(#ar)" />
+<path class="arr" d="M356,150 L356,90" marker-end="url(#ar)" />
+<rect x="388" y="60" width="76" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="cellt" x="426.0" y="77.96" text-anchor="middle">R2：4</text>
+<path class="arr" d="M412,88 L412,148" marker-end="url(#ar)" />
+<path class="arr" d="M440,150 L440,90" marker-end="url(#ar)" />
+<rect x="472" y="60" width="76" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="cellt" x="510.0" y="77.96" text-anchor="middle">R3：5</text>
+<path class="arr" d="M496,88 L496,148" marker-end="url(#ar)" />
+<path class="arr" d="M524,150 L524,90" marker-end="url(#ar)" />
+<rect x="640" y="60" width="76" height="28" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="cellt" x="678.0" y="77.96" text-anchor="middle">R4：7</text>
+<path class="arr" d="M664,88 L664,148" marker-end="url(#ar)" />
+<path class="arr" d="M692,150 L692,90" marker-end="url(#ar)" />
+<text class="note" x="594" y="112" text-anchor="middle">左读右写</text>
+<rect x="52" y="238" width="76" height="28" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="cellt" x="90.0" y="255.96" text-anchor="middle">补齐：0</text>
+<path class="arr" d="M90,238 L90,194" />
+<text class="note" x="60" y="286">读到 0 就跳过，不碰状态</text>
+<rect x="220" y="238" width="76" height="28" fill="#fce4ec" stroke="#ad1457" stroke-width="1.2" />
+<text class="cellt" x="258.0" y="255.96" text-anchor="middle">R0 prefill</text>
+<path class="arr" d="M258,238 L258,196" marker-end="url(#ar)" />
+<text class="note" x="308" y="256">3 个 token 按块算完，只写一次末状态</text>
+<text class="note" x="12" y="312">decode：读出整份状态，更新一次，写回同一个槽位。旧状态被覆盖，没有留底</text>
+</svg>
