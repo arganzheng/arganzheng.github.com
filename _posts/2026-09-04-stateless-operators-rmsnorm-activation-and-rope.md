@@ -1217,7 +1217,7 @@ flowchart TB
 > [!NOTE] 背景：vLLM 默认开编译
 > vLLM v0.35.0 的优化级别默认是 O2（`VllmConfig.optimization_level`）：模型用 `torch.compile` 编译（编译模式 `VLLM_COMPILE`，后端 Inductor），还录 CUDA Graph。部署者加 `--enforce-eager` 或 `-O0` 才不编译：编译模式变成 `NONE`，也不录 CUDA Graph。本文说「开编译」就是这个默认配置，「不开编译」指加了 `--enforce-eager` 的配置。
 >
-> `custom_ops` 写在编译配置里，例如 `--compilation-config '{"custom_ops": ["none", "+rms_norm"]}'` 只打开 RMSNorm 的平台实现。开不开编译时各项默认值怎样翻转、开编译时融合由谁来做、O0 到 O3 各打开什么、`--enforce-eager` 与 `-O0` 差在哪，见[《大模型推理系统揭秘（06）：GPU 执行：如何让每个 Token 算得更快？》](/gpu-execution-kernels-and-graphs.html#4-编译期融合开编译时由-pass-在图上换成融合-kernel)的「编译期融合」一节；算子这一层另有两个随它翻转的默认值（优先级表、torch wrap），见本章第 4、5 节，各开关的默认值汇总在[《算子的实现路线》](/operator-implementation-routes.html#6-vllm-里由什么开关选到哪种实现)的表里。
+> `custom_ops` 写在编译配置里，例如 `--compilation-config '{"custom_ops": ["none", "+rms_norm"]}'` 只打开 RMSNorm 的平台实现。开不开编译时各项默认值怎样翻转、开编译时融合由谁来做、O0 到 O3 各打开什么、`--enforce-eager` 与 `-O0` 差在哪，见[《大模型推理系统揭秘（07）：GPU 执行：如何让每个 Token 算得更快？》](/gpu-execution-kernels-and-graphs.html#4-编译期融合开编译时由-pass-在图上换成融合-kernel)的「编译期融合」一节；算子这一层另有两个随它翻转的默认值（优先级表、torch wrap），见本章第 4、5 节，各开关的默认值汇总在[《算子的实现路线》](/operator-implementation-routes.html#6-vllm-里由什么开关选到哪种实现)的表里。
 
 ② 的源码，平台判断就是一串 `if/elif`：
 

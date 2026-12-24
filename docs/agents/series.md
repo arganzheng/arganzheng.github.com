@@ -193,10 +193,10 @@ Facts that live in the repo are not repeated here. Read them there:
   summaries, do not grow them.
 - L6 `efficient-inference` builds on 现代 LLM 结构 Roofline / 投机解码 / KV and must not
   re-derive them; L7 `multimodal` builds on its 多模态 post and L3-05 (ViT).
-- vLLM: speculative decoding → 06 §六
+- vLLM: speculative decoding → 07 §六
   (`/gpu-execution-kernels-and-graphs.html#六能不能少跑几轮模型-投机解码`); multi-LoRA / 多模态
-  input → 10; sampling / structured output → 11; chat template / output parsing → 12; Multi-GPU → 07;
-  PD 分离 → 08; KV offloading / sharing → 09.
+  input → 12; sampling / structured output → 13; chat template → 04; output parsing → 08; Multi-GPU → 09;
+  PD 分离 → 10; KV offloading / sharing → 11.
 - Coordinate tools (run in the checkout; `BLOG_ROOT` overrides): `tools/series-index.py [<key>…]`
   prints 序号 → title / URL per series; `tools/series-coords.py --series <key> --dry-run|--apply
   <post>` rewrites in-series 「第 N 篇」 to links; `tools/coord-fix.py <key> [--apply|--manual]`
@@ -264,15 +264,19 @@ Only what the repo does not show. Series are named by key.
 
 ### `deep-dive-into-vllm`
 
-- Six segments, 16 posts: 问题与全景 01–03; 一个实例之内 04 Scheduler, 05 KV Cache, 06 GPU 执行; 往外扩 07 Multi-GPU,
-  08 PD 分离, 09 KV 分层与共享; 请求在变 10 LoRA 与多模态, 11 采样与结构化输出, 12 API Server;
-  模型与硬件在变 13, 14; 放到更大的范围看 15 SGLang, 16 下一站. 17 is the recap.
-- Segment rule: does it change the output? Speculative decoding does not, so it stays a chapter of 06. MoE / EP is one
-  way to split a model, so it stays a chapter of 07. Async scheduling is a chapter of 06, before CUDA Graph; 04 keeps
+- Six segments, 17 posts: 问题与全景 01–03; 一个实例之内 04 从 messages 到 token, 05 Scheduler, 06 KV Cache, 07 GPU 执行,
+  08 从 token 到响应; 往外扩 09 Multi-GPU, 10 PD 分离, 11 KV 分层与共享; 请求在变 12 LoRA 与多模态, 13 采样与结构化输出;
+  模型与硬件在变 14, 15; 放到更大的范围看 16 SGLang, 17 下一站. 18 is the recap.
+- A post sits where its topic falls on the request path, not next to the post its text came from. 04 and 08 are the two
+  ends of the API Server; every request passes them, so they are not 请求在变.
+- Segment rule: does it change the output? Speculative decoding does not, so it stays a chapter of 07. MoE / EP is one
+  way to split a model, so it stays a chapter of 09. Async scheduling is a chapter of 07, before CUDA Graph; 05 keeps
   only the placeholder bookkeeping and links there.
-- 12 owns both ends of the API Server (chat template in, reasoning / tool parsing out); 10 and 11 do not repeat it.
-  09 owns KV offloading, transfer-vs-recompute accounts and cache-aware routing; 05 and 16 keep one conclusion + link.
-- 10 uses `SupportsLoRA` / `SupportsMultiModal`, explained in place with a forward pointer to 13.
+- 04 owns chat template and request rendering; 08 owns detokenize, reasoning / tool parsing and `tool_choice`. Both use
+  one example (Qwen2.5-7B-Instruct + `get_weather`: 232 tokens in, 20 out). 08 owns 「模板教的格式 = 解析器认的格式」 and
+  explains structured output in one paragraph + link to 13; 12 and 13 do not repeat either.
+  11 owns KV offloading, transfer-vs-recompute accounts and cache-aware routing; 06 and 17 keep one conclusion + link.
+- 12 uses `SupportsLoRA` / `SupportsMultiModal`, explained in place with a forward pointer to 14.
 - Two running examples: mechanisms use the 5-request, 7-token batch of 《算子开发》 (block_size 4, see "Running
   examples" below); accounts use Llama-3-70B, 8×H100, TP=8, 2050 + 300 tokens (2000 of them the shared system prompt).
 - Content cut from a post but worth keeping moves, with its figure, to the post that owns the topic, and the old place
@@ -286,9 +290,9 @@ Only what the repo does not show. Series are named by key.
   has no redirect.
 - Anchors into 03: `#3-核心数据对象四个域`,
   `#24-executorworker-与-modelrunner模型执行的设备抽象`, `#放大同一条生命周期落到组件和关键方法上`.
-- Version plan: posts are upgraded to v0.35.0 one at a time as each is revised (09 already is); until then a post stays
+- Version plan: posts are upgraded to v0.35.0 one at a time as each is revised (11 already is); until then a post stays
   on v0.27.1 and says so in its NOTE. The overview's 版本与硬件基线 lists which post is on which version. v0.35.0 has no
-  `gpu_model_runner.py`: 03's ModelRunner section and request-flow zoom, 04 §五.5, 06 §二 and 11 are rewritten on
+  `gpu_model_runner.py`: 03's ModelRunner section and request-flow zoom, 05 §五.5, 07 §二 and 13 are rewritten on
   `vllm/v1/worker/gpu/`. An upgraded post gets the `> **更新 @…**` note.
 
 ### `rl-post-training-infra`, `diffusion-inference-infra`
@@ -316,7 +320,7 @@ Only what the repo does not show. Series are named by key.
   (`diffusion_ledger.py`, stdlib). FLOPs use `P_tok` (parameters a token actually passes); MFU
   default 0.45.
 - `diffusion-inference-infra` is titled 多模态与生成模型推理 and covers two workloads: post 1 is the
-  理解类 (VLM) summary — conclusions and numbers only, mechanisms link to vLLM 10; posts 2–10 are the
+  理解类 (VLM) summary — conclusions and numbers only, mechanisms link to vLLM 12; posts 2–10 are the
   生成类 (diffusion) body. It mirrors the training series `multimodal-training-infra`.
 
 ### `ai-platform-engineering`

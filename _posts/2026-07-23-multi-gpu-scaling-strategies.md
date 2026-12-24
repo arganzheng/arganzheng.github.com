@@ -1,7 +1,7 @@
 ---
 layout: post
 series: deep-dive-into-vllm
-title: 大模型推理系统揭秘（07）：Multi-GPU：一张卡不够时如何扩展？
+title: 大模型推理系统揭秘（09）：Multi-GPU：一张卡不够时如何扩展？
 tags: [AI, AI-Infra, Inference]
 catalog: true
 updated: 2026-12-11

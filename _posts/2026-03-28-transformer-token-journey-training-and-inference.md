@@ -683,7 +683,7 @@ Table: GPT-2 small 在 A100 上一次前向的算量与访存量；KV 时间用�
 - prefill 也只读一遍权重，但算 1,024 个 token，估算的计算时间比读权重或写 KV 的时间都长。
 - decode 把多个请求拼成一个 batch，一次读权重出 32 个 token，摊到每个 token 的读权重时间从 0.12 ms 降到 0.004 ms。只看权重的话，$$B$$ 到 150 左右计算时间才追上读权重的时间。
 - 历史 KV 不像权重那样能在请求之间摊薄：这里每多一个请求就多读约 37.71 MB。$$B = 32$$ 时，KV 读写折算为 0.604 ms，已经超过读权重的 0.12 ms。把权重和 KV 的字节数合起来算，平均每个 token 的访存时间从约 0.14 ms 降到 0.023 ms，但 decode 在这个长度下仍然是访存密集。
-- 请求随时到达、随时结束，推理引擎每一步重新决定哪些请求进这个 batch，这叫 continuous batching（[《大模型推理系统揭秘（04）：Scheduler：GPU 这一轮到底给谁用？》](/scheduler-batch-and-fairness.html)）。这笔账的完整算法见[《现代 LLM 结构（02）：前向的算量与访存量》](/transformer-flops-bytes-and-roofline.html)的 Roofline 模型。
+- 请求随时到达、随时结束，推理引擎每一步重新决定哪些请求进这个 batch，这叫 continuous batching（[《大模型推理系统揭秘（05）：Scheduler：GPU 这一轮到底给谁用？》](/scheduler-batch-and-fairness.html)）。这笔账的完整算法见[《现代 LLM 结构（02）：前向的算量与访存量》](/transformer-flops-bytes-and-roofline.html)的 Roofline 模型。
 
 "第一个 token 慢、后面快"就是 prefill 与 decode 的区别在用户体验上的样子：
 
@@ -862,11 +862,11 @@ Table: 生成长度与 KV cache 的加速比（prompt 256 个 token，同一次�
 - 每步从 0.691 ms 涨到 0.840 ms，多了 0.15 ms。
 - 其中约 0.06 ms 来自 `torch.cat`：[第 5.3 小节](#53-cache-的读写prefill-写入decode-追加)那三行每步都新建一个张量，把整份旧 cache 复制过去，cache 越长复制越久。换成写进预先分配好的张量，这一项固定在 0.019 ms。
 - 其余约 0.09 ms 脚本没有再拆。新 token 的 q 要和 cache 里全部 K 打分，这部分的计算量也随 cache 长度增长。
-- 推理引擎不这样追加。vLLM 启动时把 KV cache 的显存一次分配好，切成固定大小的块，新 token 的 K、V 直接写进块里，不复制旧的（[《大模型推理系统揭秘（05）：KV Cache：LLM Serving 的第一号内存问题》](/kv-cache-memory-core.html)）。
+- 推理引擎不这样追加。vLLM 启动时把 KV cache 的显存一次分配好，切成固定大小的块，新 token 的 K、V 直接写进块里，不复制旧的（[《大模型推理系统揭秘（06）：KV Cache：LLM Serving 的第一号内存问题》](/kv-cache-memory-core.html)）。
 
 #### 5.6 代价：显存
 
-省下的是计算，花掉的是显存：每层、每个 token 都要存一份 K 和一份 V。Llama-3-8B：32 层 × 2（K、V）× 8 个 KV 头 × 128 维 × 2 字节（bf16）= **128 KiB / token**；一个 8K 上下文的请求 1 GiB，一张 80 GB 的卡除掉 16 GB 权重只能同时服务几十个这样的请求。[《现代 LLM 结构（04）：Attention 变体与 KV cache》](/attention-variants-and-kv-cache.html)整篇讲的是怎么把 K、V 做小：GQA 把 KV 头从 32 减到 8，已经省了 4 倍；DeepSeek-V2 的 MLA 把每个 token 的 K、V 压成一个低维向量再存。推理引擎这一侧要管理的是这块显存怎么分配给各个请求，vLLM 的 PagedAttention 做的就是这件事（[《大模型推理系统揭秘（05）：KV Cache：LLM Serving 的第一号内存问题》](/kv-cache-memory-core.html)）。
+省下的是计算，花掉的是显存：每层、每个 token 都要存一份 K 和一份 V。Llama-3-8B：32 层 × 2（K、V）× 8 个 KV 头 × 128 维 × 2 字节（bf16）= **128 KiB / token**；一个 8K 上下文的请求 1 GiB，一张 80 GB 的卡除掉 16 GB 权重只能同时服务几十个这样的请求。[《现代 LLM 结构（04）：Attention 变体与 KV cache》](/attention-variants-and-kv-cache.html)整篇讲的是怎么把 K、V 做小：GQA 把 KV 头从 32 减到 8，已经省了 4 倍；DeepSeek-V2 的 MLA 把每个 token 的 K、V 压成一个低维向量再存。推理引擎这一侧要管理的是这块显存怎么分配给各个请求，vLLM 的 PagedAttention 做的就是这件事（[《大模型推理系统揭秘（06）：KV Cache：LLM Serving 的第一号内存问题》](/kv-cache-memory-core.html)）。
 
 > [!NOTE] Java 经验参照：KV cache 是 memoization，不是可淘汰的缓存
 > KV cache 的做法与 memoization 相同：结果只由输入决定，算一次存下来，以空间换时间。它与 Caffeine、Redis 这类缓存的差别在于条目不能随意淘汰——之后每一步 decode 都要读**全部**历史 token 的 K、V，缺一个 token 的份，新 token 的输出就是错的。显存不够时只能把整条请求的 cache 释放掉，之后从 prompt 重新 prefill。

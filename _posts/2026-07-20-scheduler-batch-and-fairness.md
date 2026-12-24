@@ -1,7 +1,7 @@
 ---
 layout: post
 series: deep-dive-into-vllm
-title: 大模型推理系统揭秘（04）：Scheduler：GPU 这一轮到底给谁用？
+title: 大模型推理系统揭秘（05）：Scheduler：GPU 这一轮到底给谁用？
 tags: [AI, AI-Infra, Inference]
 catalog: true
 updated: 2026-12-11

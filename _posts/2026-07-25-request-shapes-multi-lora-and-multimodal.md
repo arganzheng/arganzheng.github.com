@@ -1,7 +1,7 @@
 ---
 layout: post
 series: deep-dive-into-vllm
-title: 大模型推理系统揭秘（10）：请求形态的扩展：multi-LoRA 与多模态
+title: 大模型推理系统揭秘（12）：请求形态的扩展：multi-LoRA 与多模态
 tags: [AI, AI-Infra, Inference]
 catalog: true
 updated: 2026-12-24
@@ -32,7 +32,7 @@ updated: 2026-12-24
 - 两者都要**隔离 prefix cache**：往 KV 块哈希里多加一个键（adapter 名 / 图片哈希 + 偏移），否则不同 adapter、不同图片会错误地复用同一份 KV。
 - **代价**：multi-LoRA 花的是显存（静态买断）与 kernel launch 次数，不是 FLOPs；多模态花的主要是图片占位 token 的 KV（比 encoder 输出大约 20 倍、且伴随请求全程），encoder 输出本身既小又短命。
 
-请求在变成这串 token id 之前，还要在 API Server 里过一遍 chat template。那一步不打破上面任何假设，单独放在[《API Server：文本进、文本出》](/api-server-text-in-text-out.html)。
+请求在变成这串 token id 之前，还要在 API Server 里过一遍 chat template。那一步不打破上面任何假设，已经在[《从 messages 到 token》](/messages-to-tokens-chat-template.html)里讲过。
 
 ## 一、总览：假设在哪里破了
 
@@ -65,7 +65,7 @@ flowchart TB
 %%{init: {"flowchart": {"wrappingWidth": 460}}}%%
 %% 图：一个带 adapter 和图片的请求在原有链路上多走的三步
 flowchart TB
-    IN["<b>请求带进来什么</b><br/>• messages、工具定义、模板开关<br/>• 一个 adapter 名<br/>• 几张图片或一段视频"] --> REND["<b>先压成一串 token id（《API Server》）</b><br/>• chat template 把对话与工具定义渲染成 prompt<br/>• 图片位置先放普通占位 token<br/>• 这一步不破坏任何假设，但模板与模型不配是最常见的线上故障"]
+    IN["<b>请求带进来什么</b><br/>• messages、工具定义、模板开关<br/>• 一个 adapter 名<br/>• 几张图片或一段视频"] --> REND["<b>先压成一串 token id（《从 messages 到 token》）</b><br/>• chat template 把对话与工具定义渲染成 prompt<br/>• 图片位置先放普通占位 token<br/>• 这一步不破坏任何假设，但模板与模型不配是最常见的线上故障"]
     REND --> SCH["<b>调度：多了两种预算（第二章第 5 节、第三章第 3 节）</b><br/>• 一步内不同 adapter 的个数有上限，超了的请求推迟<br/>• encoder 另有一份计算预算和一块短期缓存<br/>• 分块不能把一张图切开"]
     SCH --> HASH["<b>缝补一：块哈希多加一个键（第二、三章）</b><br/>• 加 adapter 名；加（图片哈希，块内偏移）<br/>• 否则同一串 token 在不同 adapter、不同图片下会错误复用 KV"]
     HASH --> EMB["<b>缝补二：embedding 之后盖一层（第三章第 2 节）</b><br/>• 占位 token 查表得到「形状对、值错」的向量<br/>• 再按一张布尔掩码把 encoder 的输出散射进去"]
@@ -82,7 +82,7 @@ flowchart TB
 **说明**：
 
 - **请求带进来什么**：这一篇的全部变化都来自请求自己带的东西，所以它们是**请求级**的——同一个 batch 里每行都可能不同，不能靠启动参数一次定下。
-- **先压成一串 token id**（[《API Server》](/api-server-text-in-text-out.html#二进messages-怎样变成-token-id)）：渲染发生在引擎之外，产出的正是引擎假设的那串 token，图片位置先留占位；
+- **先压成一串 token id**（[《从 messages 到 token》](/messages-to-tokens-chat-template.html)）：渲染发生在引擎之外，产出的正是引擎假设的那串 token，图片位置先留占位；
 - **调度多了两种预算**（[第二章第 5 节](#5-请求到-adapter-的映射如何进入调度与-kv)、[第三章第 3 节](#3-encoder-的独立执行与预算)）：原来只有一种预算（token），现在多了「活跃 adapter 数」和「encoder 计算量」两道闸，所以[《Scheduler》](/scheduler-batch-and-fairness.html)里「预算够但调不进来」又多了两个原因。
 - **缝补一：块哈希多加一个键**（[第二章第 5 节](#5-请求到-adapter-的映射如何进入调度与-kv)、[第三章第 5 节](#5-多模态-prefix-cache哈希与复用条件)）：三个假设里最危险的是第三个——它破了不会报错，只会算出错的结果，所以这一处是正确性问题而不是性能问题。
 - **缝补二：embedding 之后盖一层**（[第三章第 2 节](#2-多模态-token-与占位符如何进入-prompt)）：占位 token 照常查表，查出来的值是错的但形状是对的，再被掩码覆盖——「浪费一次查表」是为了让后面的 kernel 不必知道有多模态这件事。
@@ -95,7 +95,7 @@ flowchart TB
 
 | 对象 | 谁创建 | 活在哪一侧 | 活多久 | 谁能看见 | 本篇章节 |
 |---|---|---|---|---|---|
-| 渲染后的 prompt（含工具定义） | API 进程里的 chat template | CPU 侧，随请求进引擎 | 整个请求 | 引擎只看到渲染结果，看不到原始 messages | 《API Server》 |
+| 渲染后的 prompt（含工具定义） | API 进程里的 chat template | CPU 侧，随请求进引擎 | 整个请求 | 引擎只看到渲染结果，看不到原始 messages | 《从 messages 到 token》 |
 | adapter 权重的 GPU 槽位 | 启动时按上限一次性买断，空着也占 | 每张卡的显存 | **整个实例**（槽位固定，里面的内容按最久未用换出） | 同一步里用这个 adapter 的请求 | 第二章第 3、4 节 |
 | adapter 权重的 CPU 副本 | 第一次加载时放进来，另一层最久未用淘汰 | 主机内存 | 比槽位里的内容长 | 换入时拷进 GPU 槽位 | 第二章第 3 节 |
 | 这一步的「token → adapter」行号名单 | 每步按 batch 组成现算 | CPU 侧算好，拷到显存 | **一步** | 只有 LoRA 的 kernel | 第二章第 2 节 |
@@ -387,7 +387,7 @@ Table: 有无 LoRA 时录的 CUDA graph
 
 ### 1. 输入处理流水线：HF processor 的复用与缓存
 
-文本请求在[渲染流水线](/api-server-text-in-text-out.html#2-渲染流水线从-http-请求到-enginecorerequest)里走到 tokenize 就结束了；多模态请求在那之后还要把图片变成像素张量、算出它会占多少 token、把占位符（placeholder：在 prompt 里替图片"占座"的 N 个特殊 token，N = 这张图会变成多少个 embedding）展开进 prompt——chat template 只写下了**一个**占位标记（[《API Server》第二章第 3 节](/api-server-text-in-text-out.html#3-chat-template-从哪来content-format-与图片占位)），这里把它换成 N 个。一张图从进门到变成 KV 的完整路径跨了三个进程，两级缓存（processor cache、encoder cache）分别落在前两个进程的边界上：
+文本请求在[渲染流水线](/messages-to-tokens-chat-template.html#三渲染流水线从-http-请求到-enginecorerequest)里走到 tokenize 就结束了；多模态请求在那之后还要把图片变成像素张量、算出它会占多少 token、把占位符（placeholder：在 prompt 里替图片"占座"的 N 个特殊 token，N = 这张图会变成多少个 embedding）展开进 prompt——chat template 只写下了**一个**占位标记（[《从 messages 到 token》第四章](/messages-to-tokens-chat-template.html#四chat-template-从哪来content-format-与图片占位)），这里把它换成 N 个。一张图从进门到变成 KV 的完整路径跨了三个进程，两级缓存（processor cache、encoder cache）分别落在前两个进程的边界上：
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 260}}}%%

@@ -139,4 +139,4 @@ changing a series post that has a deck (the deck must be updated in the same cha
 - vLLM deck: when posts are renumbered or restructured, sync the deck the same day. Deck
   diagrams are simplified or re-oriented copies of the post figures (20 px Mermaid text within
   the deck cap, see the check-render `smalltext` rule), with the dropped detail in the notes.
-  The dissolved post 14 is sub-slides under 03 and 06 plus a 五笔账 slide.
+  The dissolved post 14 is sub-slides under 03 and 07 plus a 五笔账 slide.

@@ -22,7 +22,7 @@ catalog: true
 
 > **LoRA 线性层 = 基座线性层（可以是任何一种低比特实现）+ 一组按行选权重的小矩阵乘。基座那一半不知道 LoRA 存在；LoRA 那一半不读基座的权重，只读激活和槽位里的 A、B，算完加到基座的输出上。**
 
-LoRA 的算法原理（为什么低秩够用、A 随机 B 为零的初始化、四本账）不在本文范围，见[《LoRA 专题（01）：低秩假设：为什么两个瘦矩阵够用，以及它省了哪几本账》](/lora-low-rank-hypothesis-gradients-and-accounts.html)；adapter 文件、合并与多 LoRA 服务的成本账见[《LoRA 专题（03）：工程：adapter 文件、合并、多 LoRA 服务与参考模型》](/lora-in-production-adapters-merging-multi-lora-and-serving.html)。多 LoRA 在推理系统里怎样调度、槽位怎样随请求换入换出，[《大模型推理系统揭秘（10）：请求形态的扩展：multi-LoRA 与多模态》](/request-shapes-multi-lora-and-multimodal.html#二multi-lora同一个-batch每一行乘不同的权重)有一节逐步演示；本文讲的是算子本身：怎么算、怎么实现、有哪几种实现、怎样接进引擎。
+LoRA 的算法原理（为什么低秩够用、A 随机 B 为零的初始化、四本账）不在本文范围，见[《LoRA 专题（01）：低秩假设：为什么两个瘦矩阵够用，以及它省了哪几本账》](/lora-low-rank-hypothesis-gradients-and-accounts.html)；adapter 文件、合并与多 LoRA 服务的成本账见[《LoRA 专题（03）：工程：adapter 文件、合并、多 LoRA 服务与参考模型》](/lora-in-production-adapters-merging-multi-lora-and-serving.html)。多 LoRA 在推理系统里怎样调度、槽位怎样随请求换入换出，[《大模型推理系统揭秘（12）：请求形态的扩展：multi-LoRA 与多模态》](/request-shapes-multi-lora-and-multimodal.html#二multi-lora同一个-batch每一行乘不同的权重)有一节逐步演示；本文讲的是算子本身：怎么算、怎么实现、有哪几种实现、怎样接进引擎。
 
 ## 一、总览
 
@@ -1364,7 +1364,7 @@ def _apply_lora_to_output(self, x, output):
 
 `activate_adapter(lora_id)` 找第一个空槽位（`lora_index_to_id` 里的第一个 `None`），对 `self.modules` 里每个带 LoRA 的层调 `set_lora(index, A, B)`，这个 adapter 没有给某层提供权重时调 `reset_lora(index)` 把那一格清零，最后在表里记下 `lora_index_to_id[index] = lora_model.id`。`LRUCacheLoRAModelManager.activate_adapter` 在槽位满时先 `remove_oldest()`，回调把被换出的 adapter 在表里的那一格置为 `None`；被换出的权重不会被清零，下一个 adapter 写进这一格时 `set_lora` 先清零再拷。
 
-一批里不同 adapter 的数量不能超过 `max_loras`，这一条由调度器保证：`v1/core/sched/scheduler.py` 在调度等待队列时，如果已选中的请求用到的 adapter 已经有 `max_loras` 个、新请求的 adapter 又不在其中，就跳过这个请求。worker 一侧还有一道检查，超了抛 `RuntimeError`。磁盘、CPU、槽位三级之间逐步换入换出的例子见[《大模型推理系统揭秘（10）》的「槽位与 LRU」](/request-shapes-multi-lora-and-multimodal.html#3-槽位与-lruadapter-在-gpu-和-cpu-之间怎么换)。
+一批里不同 adapter 的数量不能超过 `max_loras`，这一条由调度器保证：`v1/core/sched/scheduler.py` 在调度等待队列时，如果已选中的请求用到的 adapter 已经有 `max_loras` 个、新请求的 adapter 又不在其中，就跳过这个请求。worker 一侧还有一道检查，超了抛 `RuntimeError`。磁盘、CPU、槽位三级之间逐步换入换出的例子见[《大模型推理系统揭秘（12）》的「槽位与 LRU」](/request-shapes-multi-lora-and-multimodal.html#3-槽位与-lruadapter-在-gpu-和-cpu-之间怎么换)。
 
 ### 4. 每一步的编号表
 

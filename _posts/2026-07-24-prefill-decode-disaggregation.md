@@ -1,7 +1,7 @@
 ---
 layout: post
 series: deep-dive-into-vllm
-title: 大模型推理系统揭秘（08）：PD 分离：从资源混部走向计算解耦
+title: 大模型推理系统揭秘（10）：PD 分离：从资源混部走向计算解耦
 tags: [AI, AI-Infra, Inference]
 catalog: true
 updated: 2026-12-11

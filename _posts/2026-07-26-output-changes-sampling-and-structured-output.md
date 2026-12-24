@@ -1,7 +1,7 @@
 ---
 layout: post
 series: deep-dive-into-vllm
-title: 大模型推理系统揭秘（11）：输出在变：采样参数与结构化输出
+title: 大模型推理系统揭秘（13）：输出在变：采样参数与结构化输出
 tags: [AI, AI-Infra, Inference]
 catalog: true
 updated: 2026-12-24
@@ -24,7 +24,7 @@ updated: 2026-12-24
 
 投机解码不在本篇：它不改变输出分布，只改变一次 forward 产出几个 token，是性能手段，已经在[《GPU 执行》第六章](/gpu-execution-kernels-and-graphs.html#六能不能少跑几轮模型-投机解码)讲完。但它会改变 logits 的行数，和本篇的两类变化都有交叉，交叉点在各章里单独说明。
 
-token 采出来之后，API Server 还要把它切成 `content`、`reasoning`、`tool_calls` 交给客户端。那一步不改变任何 token，见[《API Server：文本进、文本出》](/api-server-text-in-text-out.html#三出一串-token-怎样切成-contentreasoning-与-tool_calls)。
+token 采出来之后，API Server 还要把它切成 `content`、`reasoning`、`tool_calls` 交给客户端。那一步不改变任何 token，见[《从 token 到响应》](/tokens-to-response-output-parsing.html)。
 
 ## 一、总览：输出契约与两类变化
 
@@ -66,7 +66,7 @@ flowchart TB
     API["<b>API 进程：先校验，再决定后端（第三章第 1 节）</b><br/>• 校验采样参数与 schema<br/>• 为这个请求选结构化输出后端<br/>• tool_choice 在这里被翻成一条约束"] --> SCH["<b>调度器进程：编译一次，然后每步一张掩码（第三章）</b><br/>• 首次要编译 grammar，请求挂在一个等待状态上<br/>• 每步在 CPU 上为每行填一张词表大小的掩码，与 forward 重叠<br/>• 步后推进状态机；开投机时还要先过滤 draft"]
     SCH --> RUN["<b>Worker：按行准备参数（第二章第 1、5 节）</b><br/>• 持久 batch 里按下标存每请求的采样参数<br/>• 增删行时要同步各处理器的状态<br/>• 开 penalties 时每步上传历史输出、重建直方图"]
     RUN --> SMP["<b>Sampler：先共用、再分两路、最后按行合流（第二章第 2 节）</b><br/>• 掩码在进 Sampler 之前已经打好<br/>• 会改变 argmax 的处理共用一段<br/>• greedy 与随机采样分开算，再按行挑结果"]
-    SMP --> OUT["<b>API 进程：同一串 token 切成三个字段（《API Server》）</b><br/>• 不改变任何 token<br/>• reasoning 与 tool 两个解析器按流式状态切<br/>• 约束在前、解析在后，两者要配对"]
+    SMP --> OUT["<b>API 进程：同一串 token 切成三个字段（《从 token 到响应》）</b><br/>• 不改变任何 token<br/>• reasoning 与 tool 两个解析器按流式状态切<br/>• 约束在前、解析在后，两者要配对"]
     classDef cpu fill:#eef5ff,stroke:#5880b4;
     classDef gpu fill:#eff9f4,stroke:#4b9477;
     class API,SCH,OUT cpu;
@@ -75,11 +75,11 @@ flowchart TB
 
 **说明**：
 
-- **API 进程先校验再选后端**（[第三章第 1 节](#1-约束在哪里生效四个位置)）：这一层拦掉的是参数本身不合法的请求；它也是 `tool_choice` 变成结构化输出约束的地方，所以[《API Server》](/api-server-text-in-text-out.html#6-和结构化输出的关系约束在前解析在后)讲的解析和第三章的约束在这里就已经相遇。
+- **API 进程先校验再选后端**（[第三章第 1 节](#1-约束在哪里生效四个位置)）：这一层拦掉的是参数本身不合法的请求；它也是 `tool_choice` 变成结构化输出约束的地方，所以[《从 token 到响应》第七章](/tokens-to-response-output-parsing.html#七和结构化输出的关系约束在前解析在后)讲的解析和第三章的约束在这里就已经相遇。
 - **调度器进程编译一次、每步一张掩码**（[第三章](#三输出约束把-grammar-变成每步一张掩码)）：结构化输出的代价几乎全在这里——编译是几十到几百毫秒、直接加在 TTFT 上，每步填掩码是调度器进程的 CPU 工作。GPU 侧只多一个打掩码的 kernel。
 - **Worker 按行准备参数**（[第二章第 1](#1-从请求到张量参数在哪几层被接住)、[5 节](#5-penalties-的真实代价)）：采样参数住在跨步常驻的 batch 里按行号索引，所以请求增删时必须同步——这是[第二章第 4 节](#4-logitsprocessor-接口为什么它长成跟着-batch-变化的样子)那个接口长成那样的原因。penalties 是本篇唯一真正花显存与带宽的东西。
 - **Sampler 的流水线**（[第二章第 2 节](#2-sampler-的流水线)）：组织原则是「会不会改变 argmax」——会的放在共用段，不会的只在随机采样那一路算，最后按行挑。
-- **API 进程切成三个字段**（[《API Server》](/api-server-text-in-text-out.html#三出一串-token-怎样切成-contentreasoning-与-tool_calls)）：这一步不碰 token，只决定客户端看到的结构；它和前面两类变化的关系是「约束在前、解析在后」，两端的格式必须对上。
+- **API 进程切成三个字段**（[《从 token 到响应》](/tokens-to-response-output-parsing.html)）：这一步不碰 token，只决定客户端看到的结构；它和前面两类变化的关系是「约束在前、解析在后」，两端的格式必须对上。
 - 有一行是空的：**KV Cache 完全不受影响**（[第三章](#三输出约束把-grammar-变成每步一张掩码)）。不同的采样参数、不同的 grammar 产出的都是普通 token，块哈希不用加键——这和[《请求形态的扩展》](/request-shapes-multi-lora-and-multimodal.html)里两种变化都要加键正好相反。
 
 ### 2. 输出语义带来的几个对象：谁创建、活在哪一侧、活多久、谁能看见
@@ -94,7 +94,7 @@ flowchart TB
 | 编译好的 grammar | 调度器进程在请求首次进来时异步编译，可按 schema 复用 | **调度器进程的 CPU 侧** | 比请求长：相同 schema 再来不必重编 | 只有调度器 | 第三章第 1、2 节 |
 | 这一步的掩码 | 调度器进程每步为每行填一份，随 RPC 下发 | CPU 侧产生，GPU 上应用 | **一步** | 本步全部 Worker | 第三章第 3 节 |
 | grammar 的状态机位置 | 每步结束后按已接受的 token 推进 | 调度器进程 | 整个请求 | 只有调度器；开投机时还要用它过滤 draft | 第三章第 1、4 节 |
-| 两个解析器的流式状态 | API 进程为每个请求各建一份 | **API Server 进程** | 整个请求 | 只有 API 进程；引擎完全不知道有解析这件事 | 《API Server》 |
+| 两个解析器的流式状态 | API 进程为每个请求各建一份 | **API Server 进程** | 整个请求 | 只有 API 进程；引擎完全不知道有解析这件事 | 《从 token 到响应》 |
 
 Table: 输出语义带来的对象及其生命周期
 
@@ -143,7 +143,7 @@ Table: 两类输出变化与它们打破的约定
 
 Table: 两类输出变化在各层的适配与代价
 
-表里没有列出的第三件事是输出解析：采出的 token 在 API Server 进程里被 detokenize，再由 reasoning parser 和 tool parser 切成响应字段（[《API Server》](/api-server-text-in-text-out.html#三出一串-token-怎样切成-contentreasoning-与-tool_calls)）；它不进 EngineCore，但 `tool_choice` 会经它反过来变成一条结构化输出约束。
+表里没有列出的第三件事是输出解析：采出的 token 在 API Server 进程里被 detokenize，再由 reasoning parser 和 tool parser 切成响应字段（[《从 token 到响应》](/tokens-to-response-output-parsing.html)）；它不进 EngineCore，但 `tool_choice` 会经它反过来变成一条结构化输出约束。
 
 KV Cache 一行是空的：**输出语义的变化不影响状态怎么存**——不同的采样参数、不同的 grammar 产生的都是普通 token，KV 与 prefix cache 不需要多一个键（对比《请求形态的扩展》，LoRA 和多模态都要往块哈希里加 `extra_keys`）。
 
@@ -480,7 +480,7 @@ class StructuredOutputGrammar(ABC):                 # 请求级，一个请求�
 - `should_advance(request, new_token_ids)`：用 `reasoner.is_reasoning_end_streaming()` 检测本步的新 token 里是否出现了思考结束标记，出现则置 `reasoning_ended=True` 并记下边界 `reasoning_end_token_index`；
 - `trim_reasoning_for_advance()`：思考结束的那一步，新 token 可能是"思考尾巴 + 结束标记 + JSON 开头"混在一起，只把结束标记之后的部分喂给 `accept_tokens()`。
 
-这里的 `ReasoningParser` 和 API Server 用来把思考内容切进 `reasoning` 字段的是同一个类、同一个 `--reasoning-parser` 参数，但在两个进程里各有一个实例；"推理是否已结束"的初值由 API Server 从 prompt 算出、随请求带进来，见[《API Server》第三章第 3 节](/api-server-text-in-text-out.html#3-reasoning-parser按-token-id-找结束标记)。
+这里的 `ReasoningParser` 和 API Server 用来把思考内容切进 `reasoning` 字段的是同一个类、同一个 `--reasoning-parser` 参数，但在两个进程里各有一个实例；"推理是否已结束"的初值由 API Server 从 prompt 算出、随请求带进来，见[《从 token 到响应》第四章](/tokens-to-response-output-parsing.html#四reasoning-parser按-token-id-找结束标记)。
 
 和投机解码叠加时，一个 draft 窗口内可能刚好跨过结束标记。`grammar_bitmask()` 的循环里 `detect_reasoning_end` 分支会对每个 draft 位置模拟"到这里为止的序列"判断是否结束，结束后把该窗口剩余位置改为约束、但**容忍**这些 draft 被 grammar 拒绝（它们是在没有掩码时产生的，不保证合法）。
 

@@ -12,7 +12,7 @@ updated: 2026-12-24
 
 把一个大模型跑起来，几十行代码就够：输入一段文字，循环调用模型，每次得到一个 token。要让它同时服务几百个用户，就成了另一个问题：谁先算、中间结果放在哪、显存满了怎么办、一张卡装不下怎么拆。
 
-本系列以 vLLM 为例讲清楚这件事，共十六篇正文加一篇总结。它要回答的问题是：
+本系列以 vLLM 为例讲清楚这件事，共十七篇正文加一篇总结。它要回答的问题是：
 
 > **一个文本生成请求，为什么会演化成一个涉及计算、显存、调度、通信与状态管理的复杂系统？[^q0]**
 
@@ -53,7 +53,7 @@ updated: 2026-12-24
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 250}}}%%
-%% 图：全系列主线：六段、十六篇，从问题到一个实例，再到多个实例和各种变化
+%% 图：全系列主线：六段、十七篇，从问题到一个实例，再到多个实例和各种变化
 flowchart TB
     subgraph S1["一、问题与全景（01–03）"]
         direction LR
@@ -62,38 +62,43 @@ flowchart TB
         P03["<b>03 鸟瞰 vLLM</b><br/>• 三类进程、四类对象<br/>• 一个请求的全程"]
         P01 --> P02 --> P03
     end
-    subgraph S2["二、一个实例之内（04–06）"]
-        direction LR
-        P04["<b>04 Scheduler</b><br/>• 这一步给谁算、算几个"]
-        P05["<b>05 KV Cache</b><br/>• 中间结果放在哪<br/>• 怎样复用和回收"]
-        P06["<b>06 GPU 执行</b><br/>• 每一步怎样更快<br/>• 异步调度、投机解码"]
-        P04 --> P05 --> P06
+    subgraph S2["二、一个实例之内（04–08）"]
+        direction TB
+        P04["<b>04 从 messages 到 token</b><br/>• 对话和工具定义怎样拼成模型认识的格式"]
+        subgraph CORE["每生成一步，这三件事都做一遍"]
+            direction LR
+            P05["<b>05 Scheduler</b><br/>• 这一步给谁算、算几个"]
+            P06["<b>06 KV Cache</b><br/>• 中间结果放在哪<br/>• 怎样复用和回收"]
+            P07["<b>07 GPU 执行</b><br/>• 每一步怎样更快<br/>• 异步调度、投机解码"]
+            P05 --> P06 --> P07
+        end
+        P08["<b>08 从 token 到响应</b><br/>• 边生成边还原文本<br/>• 切出推理内容和工具调用"]
+        P04 --> CORE --> P08
     end
-    subgraph S3["三、往外扩（07–09）"]
+    subgraph S3["三、往外扩（09–11）"]
         direction LR
-        P07["<b>07 Multi-GPU</b><br/>• 一张卡装不下怎样切<br/>• TP / PP / DP / EP"]
-        P08["<b>08 PD 分离</b><br/>• 两个阶段拆到两组卡"]
-        P09["<b>09 KV 分层与共享</b><br/>• 显存放不下的 KV 去哪<br/>• 多个实例怎样共用"]
-        P07 --> P08 --> P09
+        P09["<b>09 Multi-GPU</b><br/>• 一张卡装不下怎样切<br/>• TP / PP / DP / EP"]
+        P10["<b>10 PD 分离</b><br/>• 两个阶段拆到两组卡"]
+        P11["<b>11 KV 分层与共享</b><br/>• 显存放不下的 KV 去哪<br/>• 多个实例怎样共用"]
+        P09 --> P10 --> P11
     end
-    subgraph S4["四、请求在变（10–12）"]
+    subgraph S4["四、请求在变（12–13）"]
         direction LR
-        P10["<b>10 LoRA 与多模态</b><br/>• 各带各的 adapter<br/>• 各带各的图片"]
-        P11["<b>11 采样与结构化输出</b><br/>• 同一批里各有各的输出要求"]
-        P12["<b>12 API Server</b><br/>• 文本怎样变成 token<br/>• token 怎样变回响应字段"]
-        P10 --> P11 --> P12
+        P12["<b>12 LoRA 与多模态</b><br/>• 各带各的 adapter<br/>• 各带各的图片"]
+        P13["<b>13 采样与结构化输出</b><br/>• 同一批里各有各的输出要求"]
+        P12 --> P13
     end
-    subgraph S5["五、模型与硬件在变（13–14）"]
+    subgraph S5["五、模型与硬件在变（14–15）"]
         direction LR
-        P13["<b>13 模型适配</b><br/>• 新结构进来，改动停在哪一层"]
-        P14["<b>14 硬件解耦</b><br/>• 换芯片，核心代码怎样不动"]
-        P13 --> P14
+        P14["<b>14 模型适配</b><br/>• 新结构进来，改动停在哪一层"]
+        P15["<b>15 硬件解耦</b><br/>• 换芯片，核心代码怎样不动"]
+        P14 --> P15
     end
-    subgraph S6["六、放到更大的范围看（15–16）"]
+    subgraph S6["六、放到更大的范围看（16–17）"]
         direction LR
-        P15["<b>15 对照 SGLang</b><br/>• 同一个请求走另一套系统"]
-        P16["<b>16 下一站</b><br/>• 一组实例上面还缺什么"]
-        P15 --> P16
+        P16["<b>16 对照 SGLang</b><br/>• 同一个请求走另一套系统"]
+        P17["<b>17 下一站</b><br/>• 一组实例上面还缺什么"]
+        P16 --> P17
     end
     S1 -- "先看一个实例怎样解决" --> S2
     S2 -- "一张卡、一个实例不够了" --> S3
@@ -106,25 +111,25 @@ flowchart TB
     classDef d fill:#fff8e1,stroke:#f9a825
     classDef e fill:#f3e5f5,stroke:#7b1fa2
     class P01,P02,P03 a
-    class P04,P05,P06 b
-    class P07,P08,P09 c
-    class P10,P11,P12,P13,P14 d
-    class P15,P16 e
+    class P04,P05,P06,P07,P08 b
+    class P09,P10,P11 c
+    class P12,P13,P14,P15 d
+    class P16,P17 e
 ```
 
 **说明**：
 
 - **第一段**给出问题、指标和地图，后面每一篇都会用到；
-- **第二段**是核心。调度、显存、执行三件事每一步都在一起发生，下一节用一个例子走一遍；
+- **第二段**跟着一个请求走。一头一尾是文本和 token 的互相转换，在 API Server 进程里完成；中间三篇是核心，调度、显存、执行每一步都在一起发生，下一节用一个例子走一遍。只关心引擎内部的读者可以先跳过 04，直接从 05 读起；
 - **第三段**每一篇解决一种「不够」：显存不够、阶段互相干扰、KV 留不住；
 - **第四、五段**看变化。请求的差异在同一批里就会出现，每一步都要处理；模型和硬件在启动时就定了，要在接口处隔开；
 - **第六段**把前面的方法用到另一个引擎上，再看一组实例之上还需要什么。
 
-投机解码放在第二段，因为它不改变输出分布，只让同样的输出更快算出来；采样和结构化输出改变的是「输出什么」，所以放在第四段。
+投机解码放在第二段，因为它不改变输出分布，只让同样的输出更快算出来；采样和结构化输出改变的是「输出什么」，所以放在第四段。08 也讲输出，但它不改变任何 token，只负责把 token 变回客户端认识的字段，每个请求都要经过，所以在第二段。
 
 ### 核心三篇怎样配合：5 个请求走完一步
 
-vLLM 把推理做成一个循环，每转一圈叫**一步**。下图是其中一步：R0 刚进来，prompt 有 3 个 token；R1 到 R4 已经在生成，每个只需要算 1 个。为了画得下，每个 KV 块只有 4 格，vLLM 默认是 16 格。
+请求进来时已经变成一串 token id（[《从 messages 到 token》](/messages-to-tokens-chat-template.html)）。vLLM 把推理做成一个循环，每转一圈叫**一步**。下图是其中一步：R0 刚进来，prompt 有 3 个 token；R1 到 R4 已经在生成，每个只需要算 1 个。为了画得下，每个 KV 块只有 4 格，vLLM 默认是 16 格。
 
 ![5 个请求、7 个 token 从调度到返回，走完一步](/img/in-post/deep-dive-into-vllm-one-step.svg)
 
@@ -134,7 +139,7 @@ vLLM 把推理做成一个循环，每转一圈叫**一步**。下图是其中�
 - **② 显存**给新 token 找位置。R1 的 KV 放在块 3 和块 1，两块不相邻也没关系（[《KV Cache》](/kv-cache-memory-core.html)）；
 - **③ 执行**把 7 个 token 拼成一条，一次算完。同时处理 5 个请求，权重只读一遍（[《GPU 执行》](/gpu-execution-kernels-and-graphs.html)）；
 - **④ 采样**每个请求取最后一个 token 的结果，R0 的前两个 token 只为留下 KV（[《输出在变》](/output-changes-sampling-and-structured-output.html)）；
-- **⑤ 返回**把 token 变回文本发给客户端（[《API Server》](/api-server-text-in-text-out.html)）。
+- **⑤ 返回**把 token 变回文本发给客户端（[《从 token 到响应》](/tokens-to-response-output-parsing.html)）。
 
 后面讲机制时，会反复用到这个例子。
 
@@ -257,93 +262,99 @@ Table: 真实负载的几个基本数字（估算）
 
 ### 第二段：一个实例之内
 
-**04 [《Scheduler》](/scheduler-batch-and-fairness.html)**
+**04 [《从 messages 到 token》](/messages-to-tokens-chat-template.html)**
 
-> **GPU 这一步给哪些请求算、各算多少？[^q4]**
+> **一个带对话和工具定义的请求，怎样变成引擎看到的那串 token？[^q4]**
+
+讲 chat template 怎样把对话拼成模型训练时的格式，以及模板配错时会怎样。「工具从不被调用」「模型停不下来」多半出在这里。
+
+**05 [《Scheduler》](/scheduler-batch-and-fairness.html)**
+
+> **GPU 这一步给哪些请求算、各算多少？[^q5]**
 
 讲连续批处理、把长 prompt 切开算、token 预算，以及显存不够时让谁先退出。
 
-**05 [《KV Cache》](/kv-cache-memory-core.html)**
+**06 [《KV Cache》](/kv-cache-memory-core.html)**
 
-> **算过的中间结果放在哪里，怎样复用，什么时候释放？[^q5]**
+> **算过的中间结果放在哪里，怎样复用，什么时候释放？[^q6]**
 
 讲分块管理、前缀缓存、混合注意力模型的 KV，以及怎样让 KV 变小。
 
-**06 [《GPU 执行》](/gpu-execution-kernels-and-graphs.html)**
+**07 [《GPU 执行》](/gpu-execution-kernels-and-graphs.html)**
 
-> **要算的 token 已经定了，怎样算得更快？[^q6]**
+> **要算的 token 已经定了，怎样算得更快？[^q7]**
 
 先看调度结果怎样变成 GPU 的输入，再看 CUDA Graph、attention kernel、融合和低精度怎样缩短一步，投机解码怎样减少步数。
 
+**08 [《从 token 到响应》](/tokens-to-response-output-parsing.html)**
+
+> **输出的 token 怎样变成 `content`、`reasoning` 和 `tool_calls`？[^q8]**
+
+讲怎样边生成边还原文本，推理解析器和工具解析器怎样切分，`tool_calls` 为空时该查哪里。
+
 ### 第三段：往外扩
 
-**07 [《Multi-GPU》](/multi-gpu-scaling-strategies.html)**
+**09 [《Multi-GPU》](/multi-gpu-scaling-strategies.html)**
 
-> **一张卡装不下，或者不够快，该怎样切？[^q7]**
+> **一张卡装不下，或者不够快，该怎样切？[^q9]**
 
 讲张量并行、流水线并行、数据并行、专家并行各切什么、每步通信多少、怎样组合。MoE 模型的部署也在这一篇。
 
-**08 [《PD 分离》](/prefill-decode-disaggregation.html)**
+**10 [《PD 分离》](/prefill-decode-disaggregation.html)**
 
-> **为什么要把读 prompt 和生成放到两组卡上？KV 怎样交过去？[^q8]**
+> **为什么要把读 prompt 和生成放到两组卡上？KV 怎样交过去？[^q10]**
 
 讲两个阶段为什么互相干扰，一次交接怎样保证正确，什么时候不值得拆。
 
-**09 [《KV 分层与共享》](/tiered-and-shared-kv-cache.html)**
+**11 [《KV 分层与共享》](/tiered-and-shared-kv-cache.html)**
 
-> **显存留不住的 KV 放到哪里？取回来比重算快吗？[^q9]**
+> **显存留不住的 KV 放到哪里？取回来比重算快吗？[^q11]**
 
 讲 CPU 内存、磁盘、远端各适合放什么，vLLM 怎样取回，多个实例怎样共用同一段前缀。
 
 ### 第四段：请求在变
 
-**10 [《请求形态的扩展》](/request-shapes-multi-lora-and-multimodal.html)**
+**12 [《请求形态的扩展》](/request-shapes-multi-lora-and-multimodal.html)**
 
-> **同一批请求各用各的 LoRA、各带各的图片，还能一起算吗？[^q10]**
+> **同一批请求各用各的 LoRA、各带各的图片，还能一起算吗？[^q12]**
 
 「一个模型、一份权重、一串 token」的假设不再成立。这一篇看它在哪里被打破，又怎样补上。
 
-**11 [《输出在变》](/output-changes-sampling-and-structured-output.html)**
+**13 [《输出在变》](/output-changes-sampling-and-structured-output.html)**
 
-> **同一批请求各有各的采样参数，有的还要求输出合法 JSON，在哪里处理？[^q11]**
+> **同一批请求各有各的采样参数，有的还要求输出合法 JSON，在哪里处理？[^q13]**
 
 讲采样怎样逐行按参数处理，语法约束怎样变成每一步的掩码，以及它们为什么会影响调度。
 
-**12 [《API Server》](/api-server-text-in-text-out.html)**
-
-> **messages 怎样变成 token id，输出的 token 又怎样变成 `content` 和 `tool_calls`？[^q12]**
-
-讲 chat template、推理解析器和工具解析器。工具从不被调用、`tool_calls` 为空这类问题多半出在这里。
-
 ### 第五段：模型与硬件在变
 
-**13 [《模型适配》](/model-adaptation-architecture.html)**
+**14 [《模型适配》](/model-adaptation-architecture.html)**
 
-> **一种新结构的模型进来，要改 vLLM 的哪几层？[^q13]**
+> **一种新结构的模型进来，要改 vLLM 的哪几层？[^q14]**
 
 讲模型怎样声明自己的能力，怎样注册，哪些差异会一直影响到 KV 管理和 kernel。
 
-**14 [《硬件解耦》](/hardware-abstraction-and-portability.html)**
+**15 [《硬件解耦》](/hardware-abstraction-and-portability.html)**
 
-> **换一种芯片，怎样不改调度和 KV 管理？[^q14]**
+> **换一种芯片，怎样不改调度和 KV 管理？[^q15]**
 
 讲 `Platform` 抽象、树外插件，以及哪些性能特性无法靠抽象抹平。
 
 ### 第六段：放到更大的范围看
 
-**15 [《vLLM 与 SGLang》](/vllm-vs-sglang.html)**
+**16 [《vLLM 与 SGLang》](/vllm-vs-sglang.html)**
 
-> **同一个请求在 SGLang 里走哪条路，差别来自哪里？[^q15]**
+> **同一个请求在 SGLang 里走哪条路，差别来自哪里？[^q16]**
 
 把前面的分析方法用到第二个系统上，分清哪些差别来自设计出发点，哪些只是功能先后。
 
-**16 [《Serving Infra 的下一站》](/future-of-serving-infra.html)**
+**17 [《Serving Infra 的下一站》](/future-of-serving-infra.html)**
 
-> **一组实例之上，还需要一个什么样的系统？[^q16]**
+> **一组实例之上，还需要一个什么样的系统？[^q17]**
 
 讲自动规划、独立的状态管理、分阶段执行和故障恢复，以及 vLLM 在其中的位置。
 
-**17 [《系列总结与通关自测》](/deep-dive-into-vllm-series-recap-and-self-test.html)**：不讲新内容。把十六篇压成一张表，再用一组跨篇的题检验能不能连起来用。
+**18 [《系列总结与通关自测》](/deep-dive-into-vllm-series-recap-and-self-test.html)**：不讲新内容。把十七篇压成一张表，再用一组跨篇的题检验能不能连起来用。
 
 ## 贯穿全系列的源码阅读线
 
@@ -351,7 +362,7 @@ Table: 真实负载的几个基本数字（估算）
 
 | 走到哪里 | 在哪个进程 | 主要目录 | 哪一篇 |
 |---|---|---|---|
-| 收到 HTTP 请求，变成 token id | API Server | `vllm/entrypoints/`、`vllm/renderers/` | [《API Server》](/api-server-text-in-text-out.html) |
+| 收到 HTTP 请求，变成 token id | API Server | `vllm/entrypoints/`、`vllm/renderers/` | [《从 messages 到 token》](/messages-to-tokens-chat-template.html) |
 | 交给引擎进程 | API Server → EngineCore | `vllm/v1/engine/` | [《鸟瞰 vLLM》](/vllm-request-lifecycle-overview.html) |
 | 选出这一步要算的请求 | EngineCore | `vllm/v1/core/sched/` | [《Scheduler》](/scheduler-batch-and-fairness.html) |
 | 找前缀、分配块 | EngineCore | `vllm/v1/core/` | [《KV Cache》](/kv-cache-memory-core.html) |
@@ -360,7 +371,7 @@ Table: 真实负载的几个基本数字（估算）
 | 模型本身的代码 | Worker | `vllm/model_executor/` | [《模型适配》](/model-adaptation-architecture.html) |
 | 采样 | Worker | `vllm/v1/sample/`、`vllm/v1/worker/gpu/sample/` | [《输出在变》](/output-changes-sampling-and-structured-output.html) |
 | KV 送出去、取回来 | EngineCore 与 Worker | `vllm/distributed/kv_transfer/`、`vllm/v1/kv_offload/` | [《PD 分离》](/prefill-decode-disaggregation.html)<br/>[《KV 分层与共享》](/tiered-and-shared-kv-cache.html) |
-| token 变回文本和字段 | API Server | `vllm/v1/engine/`、`vllm/parser/` | [《API Server》](/api-server-text-in-text-out.html) |
+| token 变回文本和字段 | API Server | `vllm/v1/engine/`、`vllm/parser/` | [《从 token 到响应》](/tokens-to-response-output-parsing.html) |
 
 Table: 顺着一个请求读源码，各段在哪个目录、哪一篇
 
@@ -406,16 +417,17 @@ vLLM 的版本会变，类名也会变，但分析方法不变。遇到一个新
 [^q1]: 三点不同。**逐步执行**：一个请求要跑几百步，每一步的批次组成都在变。**带状态**：KV Cache 随生成增长，Llama-3-70B 每个 token 320 KiB，一个 2050 + 300 token 的请求约 734 MiB。**两种负载混在一起**：读 prompt 时瓶颈在算力，生成时瓶颈在显存带宽。目标也不同：不是批次越大越好，而是在延迟达标的前提下服务更多请求。详见[《为什么 LLM Serving 难》](/why-llm-serving-is-hard.html)。
 [^q2]: 看首字延迟 TTFT、逐字间隔 ITL、吞吐，以及同时满足延迟目标的请求数 Goodput。指标变差时先拆段：TTFT 拆成排队和 prefill；ITL 分均值和 P99，均值高说明每一步都太重，只有 P99 高多半是抢占，或者混进了大块 prefill。`max_num_batched_tokens` 和 `max_num_seqs` 调大，都是让一步多装东西，吞吐上升，这一步也变长。详见[《如何衡量 LLM Serving》第五章](/how-to-measure-llm-serving.html#五从症状到参数指标异常时在-vllm-里调什么)。
 [^q3]: 三类进程：API Server 做文本和 token 的转换，EngineCore 里的调度器做决定，每张卡一个 Worker 执行。请求先经 ZMQ 进入 EngineCore，每一步的调度结果再经共享内存广播给 Worker。对象分成请求、调度、显存、模型四类，调度器和 Worker 靠请求编号和整数块号对上。详见[《鸟瞰 vLLM》的「核心数据对象：四个域」](/vllm-request-lifecycle-overview.html#3-核心数据对象四个域)。
-[^q4]: 每一步有一个 token 预算。先给正在运行的请求，正在生成的各算 1 个；剩下的预算给等待队列里的请求读 prompt，长 prompt 分几步读完。还要满足两个条件：同时运行的请求数不超过上限，KV 块够用。块不够时，先到先服务的策略会让最晚到的请求退出，释放它的块，以后重算。详见[《Scheduler》](/scheduler-batch-and-fairness.html)。
-[^q5]: 放在显存里，切成固定大小的块（默认 16 个 token），用多少拿多少，不要求相邻。写满的块按内容登记哈希，前缀相同的请求直接共用。请求结束或被抢占时归还；归还的块仍可命中，直到被新请求占用。详见[《KV Cache》](/kv-cache-memory-core.html)。
-[^q6]: 分两类。**让每一步更短**：CUDA Graph 省掉逐个下发 kernel 的开销，融合减少中间结果的读写，低精度减少要读的字节。**让步数更少**：投机解码先猜几个 token，再一次验证，输出分布不变。并发很高、算力不再空闲时，投机解码的收益会消失。详见[《GPU 执行》](/gpu-execution-kernels-and-graphs.html)。
-[^q7]: 看缺什么。一层放不下用张量并行，每层多两次合并通信；层数太多、要跨机器用流水线并行；模型装得下、要更多吞吐用数据并行；MoE 的专家太多，用专家并行把专家分到各卡，每层按 token 去找专家。数据并行放在最外层，和其他几种组合。详见[《Multi-GPU》](/multi-gpu-scaling-strategies.html)。
-[^q8]: 读长 prompt 会拉长这一步，让正在生成的请求卡顿；两个阶段的瓶颈不同，适合的批次和卡数也不同。拆开后，prefill 实例算完把 KV 传给 decode 实例，一个请求传一次，确认收到后才能释放。prompt 短、负载低或网络慢时，不值得拆。详见[《PD 分离》](/prefill-decode-disaggregation.html)。
-[^q9]: 可以放到 CPU 内存、磁盘或远端。Llama-3-70B、8 张 H100、2000 token 的前缀，重算约 89 ms；从 CPU 取约 1.3 ms，从 50 GB/s 的远端内存取约 13 ms，从 7 GB/s 的单块 SSD 取约 94 ms。很短的前缀会输在查索引、建连接的固定开销上。详见[《KV 分层与共享》](/tiered-and-shared-kv-cache.html)。
-[^q10]: 能。LoRA 用一个 kernel 处理全批，按行号取各自 adapter 的权重，adapter 放在预先分好的槽位里；图片先由 encoder 单独算成 embedding，再盖到占位 token 的位置上。两者都要把 adapter 名或图片哈希写进块哈希，否则会错误地共用 KV。代价分别是固定占用的显存，和图片 token 的 KV。详见[《请求形态的扩展》](/request-shapes-multi-lora-and-multimodal.html)。
-[^q11]: 都在采样这一步。温度、top-p 等按行组成张量，一次处理全批；语法约束编译后，每一步给出一张掩码，把不合法的 token 屏蔽掉。它们会影响调度，是因为语法没编译好之前请求不能开始，掩码又取决于上一步选出的 token。详见[《输出在变》](/output-changes-sampling-and-structured-output.html)。
-[^q12]: 都在 API Server 进程里。**进**：chat template 把对话和工具定义拼成模型训练时的格式，再分词。**出**：逐步还原文本，推理解析器切出 `reasoning`，工具解析器切出 `tool_calls`，其余是 `content`。模板或解析器配错时多半不报错：返回 200，但工具从不被调用，或者 `tool_calls` 为空。详见[《API Server》](/api-server-text-in-text-out.html)。
-[^q13]: 看差异有多深。只是层的组合不同，写一个模型类、注册就行；注意力的状态形式变了（例如 MLA、Mamba），KV 管理也要跟着变，这一类最费事；计算方式变了，要加专门的 kernel。模型用 `SupportsLoRA`、`SupportsPP` 这样的协议声明能力，引擎据此决定能开哪些功能。详见[《模型适配》](/model-adaptation-architecture.html)。
-[^q14]: 核心代码只问「有没有这个能力」，不问「是什么芯片」。设备差异集中在 `Platform`、Worker、attention 后端和 kernel 里，树外插件通过入口点注册，不改主仓库。性能特性抹不平，例如 CUDA Graph，只能各平台各自实现。详见[《硬件解耦》](/hardware-abstraction-and-portability.html)。
-[^q15]: 四处不同：vLLM 一个调度器指挥各卡，SGLang 每张卡跑一份同样的调度器；vLLM 用一个 token 预算混合两种请求，SGLang 先 prefill 后 decode；vLLM 按块哈希复用前缀，SGLang 用基数树；PD 分离时 vLLM 靠外部代理，SGLang 自带队列和网关。前三处来自设计出发点，不容易趋同。详见[《vLLM 与 SGLang》](/vllm-vs-sglang.html)。
-[^q16]: 需要一个统一管理计算、状态和调度的系统：自动选择并行方式和容量，跨实例管理 KV 和会话，把请求拆成几个阶段执行，出故障后能从中间接上。vLLM 在其中是单个实例的执行引擎，跨实例的部分由 llm-d、Dynamo、Mooncake 一类系统承担。详见[《Serving Infra 的下一站》](/future-of-serving-infra.html)。
+[^q4]: 在 API Server 进程里分几步：校验参数，把消息整理成模板认识的形式，用模型自带的 chat template 拼成训练时的格式，再分词；有图片时把一个占位换成 N 个。引擎只看到最后那串 token id。模板配错时多半不报错：返回 200，但工具从不被调用，或者模型停不下来。用 `POST /tokenize` 可以看到渲染结果。详见[《从 messages 到 token》](/messages-to-tokens-chat-template.html)。
+[^q5]: 每一步有一个 token 预算。先给正在运行的请求，正在生成的各算 1 个；剩下的预算给等待队列里的请求读 prompt，长 prompt 分几步读完。还要满足两个条件：同时运行的请求数不超过上限，KV 块够用。块不够时，先到先服务的策略会让最晚到的请求退出，释放它的块，以后重算。详见[《Scheduler》](/scheduler-batch-and-fairness.html)。
+[^q6]: 放在显存里，切成固定大小的块（默认 16 个 token），用多少拿多少，不要求相邻。写满的块按内容登记哈希，前缀相同的请求直接共用。请求结束或被抢占时归还；归还的块仍可命中，直到被新请求占用。详见[《KV Cache》](/kv-cache-memory-core.html)。
+[^q7]: 分两类。**让每一步更短**：CUDA Graph 省掉逐个下发 kernel 的开销，融合减少中间结果的读写，低精度减少要读的字节。**让步数更少**：投机解码先猜几个 token，再一次验证，输出分布不变。并发很高、算力不再空闲时，投机解码的收益会消失。详见[《GPU 执行》](/gpu-execution-kernels-and-graphs.html)。
+[^q8]: 也在 API Server 进程里。先把新 token 增量还原成文本，再由推理解析器切出 `reasoning`，工具解析器切出 `tool_calls`，其余是 `content`。工具解析器认的格式必须和模板教的一致；模型把格式写坏时，内容会原样退回 `content`，`tool_calls` 为空。要格式有保证，得在采样时加约束。详见[《从 token 到响应》](/tokens-to-response-output-parsing.html)。
+[^q9]: 看缺什么。一层放不下用张量并行，每层多两次合并通信；层数太多、要跨机器用流水线并行；模型装得下、要更多吞吐用数据并行；MoE 的专家太多，用专家并行把专家分到各卡，每层按 token 去找专家。数据并行放在最外层，和其他几种组合。详见[《Multi-GPU》](/multi-gpu-scaling-strategies.html)。
+[^q10]: 读长 prompt 会拉长这一步，让正在生成的请求卡顿；两个阶段的瓶颈不同，适合的批次和卡数也不同。拆开后，prefill 实例算完把 KV 传给 decode 实例，一个请求传一次，确认收到后才能释放。prompt 短、负载低或网络慢时，不值得拆。详见[《PD 分离》](/prefill-decode-disaggregation.html)。
+[^q11]: 可以放到 CPU 内存、磁盘或远端。Llama-3-70B、8 张 H100、2000 token 的前缀，重算约 89 ms；从 CPU 取约 1.3 ms，从 50 GB/s 的远端内存取约 13 ms，从 7 GB/s 的单块 SSD 取约 94 ms。很短的前缀会输在查索引、建连接的固定开销上。详见[《KV 分层与共享》](/tiered-and-shared-kv-cache.html)。
+[^q12]: 能。LoRA 用一个 kernel 处理全批，按行号取各自 adapter 的权重，adapter 放在预先分好的槽位里；图片先由 encoder 单独算成 embedding，再盖到占位 token 的位置上。两者都要把 adapter 名或图片哈希写进块哈希，否则会错误地共用 KV。代价分别是固定占用的显存，和图片 token 的 KV。详见[《请求形态的扩展》](/request-shapes-multi-lora-and-multimodal.html)。
+[^q13]: 都在采样这一步。温度、top-p 等按行组成张量，一次处理全批；语法约束编译后，每一步给出一张掩码，把不合法的 token 屏蔽掉。它们会影响调度，是因为语法没编译好之前请求不能开始，掩码又取决于上一步选出的 token。详见[《输出在变》](/output-changes-sampling-and-structured-output.html)。
+[^q14]: 看差异有多深。只是层的组合不同，写一个模型类、注册就行；注意力的状态形式变了（例如 MLA、Mamba），KV 管理也要跟着变，这一类最费事；计算方式变了，要加专门的 kernel。模型用 `SupportsLoRA`、`SupportsPP` 这样的协议声明能力，引擎据此决定能开哪些功能。详见[《模型适配》](/model-adaptation-architecture.html)。
+[^q15]: 核心代码只问「有没有这个能力」，不问「是什么芯片」。设备差异集中在 `Platform`、Worker、attention 后端和 kernel 里，树外插件通过入口点注册，不改主仓库。性能特性抹不平，例如 CUDA Graph，只能各平台各自实现。详见[《硬件解耦》](/hardware-abstraction-and-portability.html)。
+[^q16]: 四处不同：vLLM 一个调度器指挥各卡，SGLang 每张卡跑一份同样的调度器；vLLM 用一个 token 预算混合两种请求，SGLang 先 prefill 后 decode；vLLM 按块哈希复用前缀，SGLang 用基数树；PD 分离时 vLLM 靠外部代理，SGLang 自带队列和网关。前三处来自设计出发点，不容易趋同。详见[《vLLM 与 SGLang》](/vllm-vs-sglang.html)。
+[^q17]: 需要一个统一管理计算、状态和调度的系统：自动选择并行方式和容量，跨实例管理 KV 和会话，把请求拆成几个阶段执行，出故障后能从中间接上。vLLM 在其中是单个实例的执行引擎，跨实例的部分由 llm-d、Dynamo、Mooncake 一类系统承担。详见[《Serving Infra 的下一站》](/future-of-serving-infra.html)。

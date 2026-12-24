@@ -441,7 +441,7 @@ Worker 侧从 `SchedulerOutput` 到这些张量的每一步在[《GPU 执行》�
 
 FastAPI 的 OpenAI route 调用同进程里的 `AsyncLLM`。`InputProcessor` 产出 `EngineCoreRequest`；`OutputProcessor` 把 `EngineCoreOutputs` 增量 detokenize 成 `RequestOutput`，输出循环由 asyncio task 驱动。
 
-“处理文本”的两端各有一层容易出错的转换：进门时 chat template 把 messages 和工具定义渲染成 token id（[《API Server》第二章](/api-server-text-in-text-out.html#二进messages-怎样变成-token-id)），出门时 reasoning parser 和 tool parser 把 token 切成 content、reasoning、tool_calls（[《API Server》第三章](/api-server-text-in-text-out.html#三出一串-token-怎样切成-contentreasoning-与-tool_calls)）。两者都只在这个进程里运行，`--api-server-count` 扩的正是它们。
+“处理文本”的两端各有一层容易出错的转换：进门时 chat template 把 messages 和工具定义渲染成 token id（[《从 messages 到 token》](/messages-to-tokens-chat-template.html)），出门时 reasoning parser 和 tool parser 把 token 切成 content、reasoning、tool_calls（[《从 token 到响应》](/tokens-to-response-output-parsing.html)）。两者都只在这个进程里运行，`--api-server-count` 扩的正是它们。
 
 ### 2. EngineCoreProc：持有调度状态
 
@@ -865,7 +865,7 @@ sequenceDiagram
 
 第二章那张单步时间线说的“Python 控制面只占约 1%”，指的就是 ⑦ 之前这一段相对 ⑦–⑩ 的耗时占比。
 
-三段链各活在一个进程里，进程之间只靠消息队列衔接，没有哪一段调用同时横跨两道边界：每个进程里都常驻一个“循环 + 一次调用”形状的东西，请求本身只是在队列里流过的数据。各进程里常驻的循环和调用栈分别在机制篇里展开：API Server 进程的协程见[《API Server》第三章第 1 节](/api-server-text-in-text-out.html#1-解析在哪个进程里跑由哪些参数打开)，EngineCoreProc 的三个线程和 `step()` 见[《Scheduler》第五章第 5 节](/scheduler-batch-and-fairness.html#5-调度循环跑在哪里enginecoreproc-的三个线程与-step)，WorkerProc 的循环和 ⑥–⑩ 在 Worker 里的细节见[《GPU 执行》第二章](/gpu-execution-kernels-and-graphs.html#二forward-之前scheduleroutput-如何变成-gpu-张量)。
+三段链各活在一个进程里，进程之间只靠消息队列衔接，没有哪一段调用同时横跨两道边界：每个进程里都常驻一个“循环 + 一次调用”形状的东西，请求本身只是在队列里流过的数据。各进程里常驻的循环和调用栈分别在机制篇里展开：API Server 进程的协程见[《从 token 到响应》第二章](/tokens-to-response-output-parsing.html#二解析在哪个进程里跑由哪些参数打开)，EngineCoreProc 的三个线程和 `step()` 见[《Scheduler》第五章第 5 节](/scheduler-batch-and-fairness.html#5-调度循环跑在哪里enginecoreproc-的三个线程与-step)，WorkerProc 的循环和 ⑥–⑩ 在 Worker 里的细节见[《GPU 执行》第二章](/gpu-execution-kernels-and-graphs.html#二forward-之前scheduleroutput-如何变成-gpu-张量)。
 
 ### 2. 数据流：Token 如何穿过整个 Serving 栈
 
@@ -920,13 +920,13 @@ Table: 四问与承担模块
 
 按数据对象看是同一副骨架：请求域（`Request`）是四问的输入，调度域（`SchedulerOutput` / `ModelRunnerOutput`）和显存域（`KVCacheBlock` / `BlockTable`）是前两问的产物，模型域是第三问的战场；它们之间只靠 `request_id` 和 `block_id` 两个整数串起来（第二章第 3 节）。
 
-本篇停在组件和关键方法一级。每个进程里常驻什么、一轮在函数里怎么走，在讲对应机制的几篇里：EngineCoreProc 的主循环在[《Scheduler》](/scheduler-batch-and-fairness.html)，WorkerProc 的循环和从 Python 到 kernel 的调用路径在[《GPU 执行》](/gpu-execution-kernels-and-graphs.html)，API Server 进门的渲染在[《请求形态的扩展》](/request-shapes-multi-lora-and-multimodal.html)、出门的解析在[《输出在变》](/output-changes-sampling-and-structured-output.html)。
+本篇停在组件和关键方法一级。每个进程里常驻什么、一轮在函数里怎么走，在讲对应机制的几篇里：EngineCoreProc 的主循环在[《Scheduler》](/scheduler-batch-and-fairness.html)，WorkerProc 的循环和从 Python 到 kernel 的调用路径在[《GPU 执行》](/gpu-execution-kernels-and-graphs.html)，API Server 进门的渲染在[《从 messages 到 token》](/messages-to-tokens-chat-template.html)、出门的解析在[《从 token 到响应》](/tokens-to-response-output-parsing.html)。
 
 
 <details markdown="1">
 <summary><b>📂 本章源码导航</b></summary>
 
-正文只讲架构，下面是各节涉及的源码位置（v0.27.1）。各进程里常驻的循环和调用栈在机制篇里展开：API Server 的协程见[《API Server》第三章第 1 节](/api-server-text-in-text-out.html#1-解析在哪个进程里跑由哪些参数打开)，EngineCoreProc 的三个线程与 `step()` 见[《Scheduler》第五章第 5 节](/scheduler-batch-and-fairness.html#5-调度循环跑在哪里enginecoreproc-的三个线程与-step)，WorkerProc 的循环与 Python → kernel 的调用路径见[《GPU 执行》第二章](/gpu-execution-kernels-and-graphs.html#二forward-之前scheduleroutput-如何变成-gpu-张量)。
+正文只讲架构，下面是各节涉及的源码位置（v0.27.1）。各进程里常驻的循环和调用栈在机制篇里展开：API Server 的协程见[《从 token 到响应》第二章](/tokens-to-response-output-parsing.html#二解析在哪个进程里跑由哪些参数打开)，EngineCoreProc 的三个线程与 `step()` 见[《Scheduler》第五章第 5 节](/scheduler-batch-and-fairness.html#5-调度循环跑在哪里enginecoreproc-的三个线程与-step)，WorkerProc 的循环与 Python → kernel 的调用路径见[《GPU 执行》第二章](/gpu-execution-kernels-and-graphs.html#二forward-之前scheduleroutput-如何变成-gpu-张量)。
 
 **入口与引擎循环**
 
