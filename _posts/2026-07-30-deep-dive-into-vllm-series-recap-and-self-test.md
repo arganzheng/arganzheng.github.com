@@ -64,7 +64,7 @@ flowchart TB
 
 | 篇 | 回答的问题 | 一句话结论 | 必记的数字 / 公式 |
 |---|---|---|---|
-| [第一篇：为什么 LLM Serving 比传统 DL 推理难](/why-llm-serving-is-hard.html) | 为什么不能沿用"一次前向、一次返回"？ | 服务对象变成了持续生成过程：动态执行、带状态、Prefill / Decode 混合 workload；目标是 SLO 约束下的执行规模而非最大 batch | 每 token KV 320 KB（每层 4 KB）、请求 734 MB<br/>权重每卡 17.6 GB<br/>拐点 295 FLOP/B<br/>Prefill 2050 token 算力下界 37 ms、Decode 一步带宽下界 5.3 ms<br/>batch 1 → 64 一步 5.3 → 7.0 ms |
+| [第一篇：为什么 LLM Serving 比传统 DL 推理难](/why-llm-serving-is-hard.html) | 为什么不能沿用"一次前向、一次返回"？ | 一个请求要做几百次前向，步数事先不知道；KV 越积越多，占到请求结束；读 prompt 卡在计算、逐个生成卡在读显存；必须一起算，但 batch 受延迟目标和显存限制 | 每 token KV 320 KiB（每层 4 KiB）、请求 734 MiB<br/>权重每卡 17.6 GB<br/>拐点 295 FLOP/B<br/>Prefill 2050 token 算力下界 37 ms、Decode 一步带宽下界 5.3 ms<br/>batch 1 → 64 一步 5.3 → 7.1 ms，产出约 48 倍 |
 | [第二篇：如何衡量一个 LLM Serving 系统](/how-to-measure-llm-serving.html) | 用哪些指标、指标异常时看哪一段？指标异常时 vLLM 里先动哪个参数，为什么调大 `max_num_batched_tokens`、`max_num_seqs` 总让一个指标变好、另一个变坏？上线后靠 `/metrics` 的哪些指标盯症状，服务端口径和 `vllm bench` 有什么不同？ | 四个维度（延迟 / 吞吐 / 效率 / 质量）；吞吐量系统做了多少工作，延迟量用户等了多久，Goodput 量 SLO 内的有效工作<br/>落到 vLLM：先把 TTFT 拆成排队 / prefill、把 ITL 分成均值 / P99，再动参数；每个参数都是在两个指标之间换<br/>线上看 `/metrics` 的分段直方图与 `waiting_by_reason`、`kv_cache_usage_perc`、`num_preemptions`；服务端没有 Goodput | TTFT 从 t0 起算含排队<br/>TPOT = (E2E − TTFT) / (N − 1) 不含首 token<br/>Goodput 按请求计、ttft / tpot / e2el 三项"与"<br/>E2E ≈ 0.3 + 299 × 0.03 ≈ 9.3 s，decode 占 97%<br/>预算 2048 → 8192：总吞吐 +5%、ITL 99 → 376 ms<br/>`max_num_seqs` 128 → 256：吞吐 +54%、TPOT 11.8 → 15.4 ms；70B TP=8 上真正卡住 batch 的是约 540 条请求的 KV 池 |
 | [第三篇：鸟瞰 vLLM](/vllm-request-lifecycle-overview.html) | 请求穿过系统时谁决策、谁执行、传的是什么？源码里的每个核心对象归哪个域管？一次请求的生命周期落到哪些组件和关键方法、被哪几道边界切开？ | 控制面 / 数据面分离：EngineCore 驱动循环，Scheduler 决策，Executor 分发，ModelRunner 执行；Scheduler 与 ModelRunner 之间传元数据不传 tensor<br/>逻辑视图按两个面 → 四类核心组件 → 四个域（请求 / 调度 / 显存 / 模型）展开，对象靠 `request_id`、`block_id` 两个整数跨进程对上<br/>请求流放大一级：两道进程边界加一道 Python → GPU 边界，把链切成四段；函数级调用栈在[《Scheduler》](/scheduler-batch-and-fairness.html)、[《GPU 执行》](/gpu-execution-kernels-and-graphs.html)、[《从 token 到响应》](/tokens-to-response-output-parsing.html) | 三类进程两道 IPC：API Server ↔ EngineCoreProc 走 ZMQ + msgspec（token id），EngineCoreProc ↔ WorkerProc 走共享内存 MessageQueue（SchedulerOutput 广播、只有 output_rank 回传）<br/>Python 控制面约 0.15 ms 对 15 ms 的 forward ≈ 1%<br/>Scheduler 约 3000 行 |
 | [第四篇：从 messages 到 token](/messages-to-tokens-chat-template.html) | messages、tools 怎样变成 token id？模板配错坏在哪？ | 全在 API Server 进程，引擎只看到 token id<br/>模板就是模型的训练格式，配错多半不报错<br/>工具定义排在最前面，逐字相同才能共享前缀 | Qwen2.5 两轮对话加一个工具渲染出 232 token，工具段占 132<br/>模板四级来源：`--chat-template` → processor 模板（不带 `tools` 时）→ `tokenizer_config.json` → 兜底文件<br/>排查用 `POST /tokenize` |
@@ -104,11 +104,11 @@ Table: 本文的章节安排
 
 ### 1. 第一篇：为什么 LLM Serving 比传统 DL 推理难？
 
-难点不在"模型更大"，而在服务对象变了：从一次性、静态、可预测的前向计算，变成持续进行、动态变化、状态不断增长的自回归过程，输入长度、输出长度、服务时长在到达时都未知。归纳为三个根本变化——静态计算 → 动态执行、无状态 → 带状态、单一 workload → Prefill / Decode 混合；目标也变了：不是最大 batch，而是 SLO 约束下的执行规模。
+难点不在"模型更大"，而在服务对象变了：从一次性、静态、可预测的前向计算，变成持续进行、动态变化、状态不断增长的自回归过程，输出长度和服务时长在到达时都未知。难点有四处：步数事先不知道；KV 越积越多，一直占到请求结束；读 prompt 和逐个生成瓶颈相反，却共用一批卡；必须把很多请求一起算，但 batch 受延迟目标和显存两道上限约束。
 
-- 贯穿全系列的例子：Llama-3-70B（80 层、GQA-8、head_dim 128）、8×H100 TP=8、2050 token prompt + 300 输出；每 token 每层 KV 4 KB、80 层 320 KB、请求约 734 MB、权重每卡 17.6 GB。
-- H100 拐点约 295 FLOP/B：Prefill 2050 token 算术强度约 4100、算力下界 37 ms；Decode batch=1 读 17.6 GB、下界 5.3 ms。
-- Decode batch 1 → 64 → 256：5.3 → 7.0 → 12.4 ms；batch 256 时 KV 读取 24 GB 已超过权重本身。
+- 贯穿全系列的例子：Llama-3-70B（80 层、GQA-8、head_dim 128）、8×H100 TP=8、2050 token prompt + 300 输出；每 token 每层 KV 4 KiB、80 层 320 KiB、请求约 734 MiB、权重每卡 17.6 GB。
+- H100 拐点约 295 FLOP/B：Prefill 2050 token 算术强度约 2050、算力下界 37 ms；Decode batch=1 读 17.6 GB、下界 5.3 ms。
+- Decode batch 1 → 64 → 256：5.3 → 7.1 → 12.6 ms；batch 256 时 KV 读取 24.6 GB 已超过权重本身。每步不超过 10 ms 时，最多约 160 个请求。
 
 **常见误解**："LLM 推理难是因为参数多"——参数多只让每步更慢，真正的难点是服务模型的改变。
 
@@ -317,13 +317,13 @@ forward 之前先过一层翻译：`GPUModelRunner.execute_model()` 的前半段
 
 ### 1. 一个请求的五笔账与各环节耗时量级
 
-[《为什么 LLM Serving 难》](/why-llm-serving-is-hard.html)定下的例子（Llama-3-70B、8×H100、TP=8、2050 + 300 token）是全系列的度量衡。《为什么 LLM Serving 难》算出每 token 320 KB、请求 734 MB、权重每卡 17.6 GB、Prefill 算力下界 37 ms、Decode 带宽下界 5.3 ms；[《Scheduler》](/scheduler-batch-and-fairness.html)把 2050 按 512 切成 5 段；[《KV Cache》](/kv-cache-memory-core.html)把 734 MB 切成 147 个 640 KB 的块，其中 125 个 system prompt 块可共享；[《GPU 执行》](/gpu-execution-kernels-and-graphs.html)把时间账算成 92 ms + 3000 ms，解释了为什么优化都在 Decode 侧，并在这条账上加投机解码（120 步 ≈ 1450 ms、2.1×）；[《Multi-GPU》](/multi-gpu-scaling-strategies.html)加通信（每步 160 次 all-reduce，约 2.5 MB）；[《PD 分离》](/prefill-decode-disaggregation.html)算 KV 跨节点搬一次（2048 token 640 MiB、13.42 ms）；[《请求形态的扩展》](/request-shapes-multi-lora-and-multimodal.html)加 LoRA 槽位（1.44 GB / 卡 = 15 个这样的请求）与一张图（KV 184–438 MB）；[《输出在变》](/output-changes-sampling-and-structured-output.html)加 logits（513 KB 一行）。
+[《为什么 LLM Serving 难》](/why-llm-serving-is-hard.html)定下的例子（Llama-3-70B、8×H100、TP=8、2050 + 300 token）是全系列的度量衡。《为什么 LLM Serving 难》算出每 token 320 KiB、请求 734 MiB、权重每卡 17.6 GB、Prefill 算力下界 37 ms、Decode 带宽下界 5.3 ms；[《Scheduler》](/scheduler-batch-and-fairness.html)把 2050 按 512 切成 5 段；[《KV Cache》](/kv-cache-memory-core.html)把 734 MiB 切成 147 个 640 KB 的块，其中 125 个 system prompt 块可共享；[《GPU 执行》](/gpu-execution-kernels-and-graphs.html)把时间账算成 92 ms + 3000 ms，解释了为什么优化都在 Decode 侧，并在这条账上加投机解码（120 步 ≈ 1450 ms、2.1×）；[《Multi-GPU》](/multi-gpu-scaling-strategies.html)加通信（每步 160 次 all-reduce，约 2.5 MB）；[《PD 分离》](/prefill-decode-disaggregation.html)算 KV 跨节点搬一次（2048 token 640 MiB、13.42 ms）；[《请求形态的扩展》](/request-shapes-multi-lora-and-multimodal.html)加 LoRA 槽位（1.44 GB / 卡 = 15 个这样的请求）与一张图（KV 184–438 MB）；[《输出在变》](/output-changes-sampling-and-structured-output.html)加 logits（513 KB 一行）。
 
 其中五笔账并排放在下表：
 
 | 篇 | 这个请求在这一篇遭遇了什么 | 数字 |
 |---|---|---|
-| 六 | 它的 KV 被切成块存放；system prompt 那 125 个整块可被后续请求复用 | 147 块 / 734 MB |
+| 六 | 它的 KV 被切成块存放；system prompt 那 125 个整块可被后续请求复用 | 147 块 / 734 MiB |
 | 五 | 它没有"prefill 阶段"，只是被持续发放 token 额度，直到追平 2050 | 若 chunk=512 则分 5 段 |
 | 七 | 97% 的时间花在 300 次逐 token 的 decode 上 | 92 ms + 3000 ms |
 | 九 | 每个 token 每步在 8 张卡间同步约 2.5 MB | NVLink 上 ~0.09 ms |
@@ -417,7 +417,7 @@ Table: 全系列的对象、生命周期与可见范围
 
 ### 5. Prefill 与 Decode：两种 workload 的一条主线
 
-[《为什么 LLM Serving 难》](/why-llm-serving-is-hard.html)建立判断：Prefill compute-bound（算术强度约 4100，高于拐点 295 十几倍），Decode memory-bound（约 1 FLOP/B）。[《如何衡量 LLM Serving》](/how-to-measure-llm-serving.html)由此把指标映射到阶段：TTFT 归 Prefill 与排队，TPOT / ITL 归 Decode。[《Scheduler》](/scheduler-batch-and-fairness.html)的 Chunked Prefill 与 Mixed Batch 是把两种 workload 塞进同一个 step 的办法；[《GPU 执行》](/gpu-execution-kernels-and-graphs.html)的四种浪费几乎全在 Decode 侧（97% 的时间），CUDA Graph 基本只对 decode 有意义，权重量化直接减半 decode 带宽，激活量化更利于 Prefill 的 GEMM，投机解码一节算出 memory-bound 与 compute-bound 的分界约 300 token / 步 / 卡，投机解码只在分界之下"免费"。
+[《为什么 LLM Serving 难》](/why-llm-serving-is-hard.html)建立判断：Prefill compute-bound（算术强度约 2050，是拐点 295 的约 7 倍），Decode memory-bound（约 1 FLOP/B）。[《如何衡量 LLM Serving》](/how-to-measure-llm-serving.html)由此把指标映射到阶段：TTFT 归 Prefill 与排队，TPOT / ITL 归 Decode。[《Scheduler》](/scheduler-batch-and-fairness.html)的 Chunked Prefill 与 Mixed Batch 是把两种 workload 塞进同一个 step 的办法；[《GPU 执行》](/gpu-execution-kernels-and-graphs.html)的四种浪费几乎全在 Decode 侧（97% 的时间），CUDA Graph 基本只对 decode 有意义，权重量化直接减半 decode 带宽，激活量化更利于 Prefill 的 GEMM，投机解码一节算出 memory-bound 与 compute-bound 的分界约 300 token / 步 / 卡，投机解码只在分界之下"免费"。
 
 [《PD 分离》](/prefill-decode-disaggregation.html)是这条线的终点：当共置干扰与配置耦合超过共享节省时，把两种 workload 分到两个资源域——P 偏大 batch、高 TP 追 TTFT，D 偏大并发、大 KV 池追 TPOT——但它同时提醒"Prefill compute-bound、Decode memory-bound 是起点不是定律"，Prefill batch 太小用不满算力，大 batch Decode 也能形成高效 GEMM。[《Serving Infra 的下一站》](/future-of-serving-infra.html)把 encoder 池、draft 池、多模型级联都归入"多阶段分布式执行"，理由相同：各阶段的最优硬件与配置不同。
 
@@ -427,7 +427,7 @@ Table: 全系列的对象、生命周期与可见范围
 
 | 概念 | 出现的篇 | 关系 |
 |---|---|---|
-| 贯穿全文的请求（320 KB、734 MB、5.3 ms） | 一、五、六、七、九、十、十二、十三 | 一定下度量衡<br/>各篇各算一笔账<br/>本文第三章第 1 节并排复盘 |
+| 贯穿全文的请求（320 KiB、734 MiB、5.3 ms） | 一、五、六、七、九、十、十二、十三 | 一定下度量衡<br/>各篇各算一笔账<br/>本文第三章第 1 节并排复盘 |
 | KV Cache 作为约束 | 一、五、六、七、九、十、十一、十二、十七 | 一提出<br/>五被它触发抢占<br/>六管理并缩小它<br/>七投机解码的预留与回滚<br/>九随切法分布<br/>十交接<br/>十一放到显存之外、跨实例共用<br/>十二加哈希键<br/>十七撞回这堵墙 |
 | token 级调度 | 一、二、五、七、十、十二 | 一提出问题<br/>二给旋钮的指标含义<br/>五给模型并在源码里找到原文<br/>七推广到 1 + K<br/>十加等待远端 KV 的状态<br/>十二给第一个例外 |
 | Prefill / Decode 两种 workload | 一、二、五、七、十、十七 | 一建立判断<br/>二映射到指标<br/>五混批<br/>七 97% 在 decode、投机解码的分界<br/>十拆成两池<br/>十七推广为多阶段 |
@@ -462,7 +462,7 @@ flowchart TB
 
 | 误区 | 为什么错 | 正确的说法 | 出处 |
 |---|---|---|---|
-| LLM 推理难是因为模型大 | 参数多只让每步更慢；难点是服务对象从一次前向变成持续生成过程 | 三个根本变化：动态执行、带状态、Prefill / Decode 混合 workload | [《为什么 LLM Serving 难》](/why-llm-serving-is-hard.html) |
+| LLM 推理难是因为模型大 | 参数多只让每步更慢；难点是服务对象从一次前向变成持续生成过程 | 四处难点：步数不知道、KV 越积越多、两种步骤瓶颈相反、必须一起算又不能无限加 | [《为什么 LLM Serving 难》](/why-llm-serving-is-hard.html) |
 | 最大 batch 就是目标 | batch 增大抬高 TPOT、尾延迟与 KV 压力 | 在 TTFT / TPOT 的 SLO 下选执行规模，超 SLO 的吞吐不算 Goodput | [《为什么 LLM Serving 难》](/why-llm-serving-is-hard.html)、[《如何衡量 LLM Serving》](/how-to-measure-llm-serving.html) |
 | ITL 等于 TPOT × batch | 稳态下 ITL 约等于 TPOT；batch 从 1 到 32，7B / A100 单步只从 ~10 ms 涨到 ~15 ms | ITL 反映的是波动：chunked prefill 插入、抢占会造成尖峰，优化靠稳定调度而不是缩小 batch | [《如何衡量 LLM Serving》](/how-to-measure-llm-serving.html)、[本文第三章第 1 节](#1-一个请求的五笔账与各环节耗时量级) |
 | TTFT 等于 Prefill 时间 | TTFT 从客户端发出请求起算，含排队、调度等待、首 token 采样与网络 | TTFT 高先看 waiting 队列、`max_num_seqs`、抢占次数、长 prompt 独占 budget | [《如何衡量 LLM Serving》](/how-to-measure-llm-serving.html) |
@@ -716,5 +716,5 @@ Table: 掌握程度的判据
 回到总纲：[《大模型推理系统揭秘：从 vLLM 看 LLM Serving Infra 核心技术》](/deep-dive-into-vllm.html)。
 
 [^q0]: 四个核心问题加四个横切约束：这一轮谁执行、执行多少（token 级调度、Chunked Prefill、准入与抢占）；历史状态放哪、怎么复用、何时释放（分页 KV、Prefix Cache、GQA / MLA / FP8）；已经确定要算的 token 怎么算得更快（四种浪费：CUDA Graph、FlashAttention 与融合、量化，以及让 forward 轮数变少、输出分布不变的投机解码）；一张卡不够怎么扩（TP / PP / EP / CP / DP、PD 分离、集群级的状态平面与编排）；输入、输出、模型、硬件在变时变化停在哪一层（请求级：multi-LoRA 与多模态、采样参数与结构化输出；部署级：三层模型适配、五层硬件边界）。再加上能把每个概念落到源码里的对象、状态变化与调用链（[《鸟瞰 vLLM》](/vllm-request-lifecycle-overview.html)的四个域与请求流放大图，[《Scheduler》](/scheduler-batch-and-fairness.html)、[《GPU 执行》](/gpu-execution-kernels-and-graphs.html)、[《从 token 到响应》](/tokens-to-response-output-parsing.html)各进程里的调用栈，《GPU 执行》 `SchedulerOutput` → GPU 张量的翻译层），以及把同一套框架用到第二个引擎（SGLang）上、分清出发点与时间差。详见[第二章](#二逐篇回顾)。
-[^q1]: 贯穿全文的请求：Llama-3-70B 每 token KV 320 KB（每层 4 KB）、请求 734 MB、权重每卡 17.6 GB、拐点 295 FLOP/B、Prefill 算力下界 37 ms（40% MFU 约 92 ms）、Decode 一步带宽下界 5.3 ms、实测约 10 ms；TPOT = (E2E − TTFT) / (N − 1)，Goodput 按请求计、三项"与"；2050 token 按 512 切 5 段；`block_size` 16、一块每卡 640 KB、2000 token 125 块全命中；旧系统有效 KV 20.4%–38.2%；MHA → GQA-8 → FP8 是 2.56 MB → 320 KB → 160 KB；capture sizes [1, 2, 4] + 8 步进 + 16 步进、默认 FULL_AND_PIECEWISE；投机解码分界约 300 token / 步 / 卡、batch 1 约 2.1×、batch 128 每步慢 1.9 倍；TP8 每层 2 次 all-reduce、每步 160 次；8 个 rank-16 LoRA 槽位 1.44 GB / 卡；一张图 KV 约 encoder 输出的 20 倍；PD 交接 2048 token 640 MiB、400 Gb/s 共享链路 13.42 ms；单卡口径（Llama-2-7B / A100）下权重读取 13.5 GB ÷ 2.0 TB/s ≈ 6.6 ms，decode 一步 batch 1 8–12 ms、batch 32 10–18 ms，吞吐 100 → 2000 tok/s。详见[第一章](#一总览系列回答的问题与主线)、[第三章](#三贯穿全系列的几条线)。
+[^q1]: 贯穿全文的请求：Llama-3-70B 每 token KV 320 KiB（每层 4 KiB）、请求 734 MiB、权重每卡 17.6 GB、拐点 295 FLOP/B、Prefill 算力下界 37 ms（40% MFU 约 92 ms）、Decode 一步带宽下界 5.3 ms、实测约 10 ms；TPOT = (E2E − TTFT) / (N − 1)，Goodput 按请求计、三项"与"；2050 token 按 512 切 5 段；`block_size` 16、一块每卡 640 KB、2000 token 125 块全命中；旧系统有效 KV 20.4%–38.2%；MHA → GQA-8 → FP8 是 2.56 MB → 320 KB → 160 KB；capture sizes [1, 2, 4] + 8 步进 + 16 步进、默认 FULL_AND_PIECEWISE；投机解码分界约 300 token / 步 / 卡、batch 1 约 2.1×、batch 128 每步慢 1.9 倍；TP8 每层 2 次 all-reduce、每步 160 次；8 个 rank-16 LoRA 槽位 1.44 GB / 卡；一张图 KV 约 encoder 输出的 20 倍；PD 交接 2048 token 640 MiB、400 Gb/s 共享链路 13.42 ms；单卡口径（Llama-2-7B / A100）下权重读取 13.5 GB ÷ 2.0 TB/s ≈ 6.6 ms，decode 一步 batch 1 8–12 ms、batch 32 10–18 ms，吞吐 100 → 2000 tok/s。详见[第一章](#一总览系列回答的问题与主线)、[第三章](#三贯穿全系列的几条线)。
 [^q2]: 用第五章的三段自测：A 组 10 题判断与计算（至少 8 题）、B 组 5 题跨篇综合（至少 4 题）、C 组 8 道面试题（每题说出一半以上要点）；D 组的表给出"读过 / 掌握 / 能教人"三级的表现。详见[第五章](#五通关自测)。

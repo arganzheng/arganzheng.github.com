@@ -216,11 +216,6 @@
   zh: 高带宽显存
   say: 逐字母 H-B-M
   desc: GPU 上的高带宽显存
-- term: TFLOP
-  full: tera floating point operations
-  zh: 万亿次浮点运算
-  say: "「T-FLOP」"
-  desc: 10^12 次浮点运算
 - term: D2H
   full: device to host
   zh: 设备到主机

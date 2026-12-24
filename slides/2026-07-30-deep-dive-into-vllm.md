@@ -114,41 +114,62 @@ flowchart TB
 
 ## 01 · 为什么 LLM Serving 比传统推理难
 
-**接纳时不知道要跑几轮 forward，KV 又跨步常驻、越长越大——请求有了生命周期**
+**一个请求要走几百步，走到哪一步停事先不知道；每走一步，KV 就多一格**
 
-![LLM Serving 中一个请求的持续生成、状态与资源关系](/img/in-post/why-llm-serving-is-hard-request-flow.svg){: style="max-height: 400px"}
+![一个小请求逐步执行：送进模型的 token、显存里的 KV、选出的 token](/img/in-post/why-llm-serving-is-hard-request-steps.svg){: style="max-height: 400px"}
 
 <aside class="notes" markdown="1">
-原文：[/why-llm-serving-is-hard.html](/why-llm-serving-is-hard.html)。输入长度可变不是 LLM 独有的问题（传统 Serving 用 padding / bucketing 规整），LLM 只是跨度大了几个数量级。真正改变服务对象的是两点：一个请求要循环多少次「Forward → 采样」，要到生成 EOS / `max_tokens` / stop 才知道，接纳时无法规划；KV Cache 从 Prefill 起一直占着显存并逐步追加，直到请求结束才释放。两点合起来，请求就有了接纳 → Prefill → 若干轮 Decode → 完成（或被抢占、重算）的生命周期，系统每一步都要重新决策。由此引出三个变化：动态执行、带状态推理、Prefill / Decode 混合 workload。贯穿全系列的例子：Llama-3-70B、8×H100，每 token KV 320 KB，2050 token prompt + 300 token 输出约 734 MB。
+原文：[/why-llm-serving-is-hard.html](/why-llm-serving-is-hard.html)。第 1 步 Prefill 读完 3 个 token 的 prompt，选出「很」；之后每步只送进上一步选出的 1 个 token。第 4 步选出「结束」才知道做完了。贯穿全系列的请求：Llama-3-70B、8×H100，2050 token prompt + 300 token 输出，要做 1 次 Prefill 加 299 次 Decode。
 </aside>
 
 <!-- v -->
 
-### Prefill 与 Decode 争用不同资源
+### KV 占的显存只增不减，直到请求结束
 
-![Prefill 与 Decode 的算力、权重读取和 KV 读取路径](/img/in-post/why-llm-serving-is-hard-prefill-decode-dataflow.svg){: style="max-height: 390px"}
+![显存占用随时间的变化：传统推理与一个 LLM 请求](/img/in-post/why-llm-serving-is-hard-kv-growth.svg){: style="max-height: 390px"}
 
-**Prefill 偏计算密集，Decode 偏内存带宽；两者竞争同一组 GPU 资源。**
+**每个 token 320 KiB；这个请求结束时约 734 MiB。显存同时放得下约 550 个**
 
 <aside class="notes" markdown="1">
-原文：[/why-llm-serving-is-hard.html](/why-llm-serving-is-hard.html)。Decode 从 batch 1 到 64，单步时间从 5.3 ms 到 7.0 ms；batch 256 时 KV 读取达到 24 GB。
+原文：[/why-llm-serving-is-hard.html#三占用的显存越来越多](/why-llm-serving-is-hard.html#三占用的显存越来越多)。2 × 80 层 × 8 头 × 128 维 × 2 字节 = 320 KiB。550 个 = 每张卡 50 GiB 的 KV 池 ÷ 每个请求每张卡 92 MiB。
 </aside>
 
 <!-- v -->
 
-### 四个核心问题与四个横切约束
+### 读 prompt 卡在计算，逐个生成卡在读显存
 
-| 核心问题 | 主要机制 | 篇 |
+![三种步骤的计算时间与读显存时间](/img/in-post/why-llm-serving-is-hard-compute-vs-read.svg){: style="max-height: 400px"}
+
+<aside class="notes" markdown="1">
+原文：[/why-llm-serving-is-hard.html#四读-prompt-和生成瓶颈正好相反](/why-llm-serving-is-hard.html#四读-prompt-和生成瓶颈正好相反)。计算按 2 × 参数量 × token 数 ÷ 989 TFLOPS，读取按权重加 KV ÷ 3.35 TB/s，都是理想下限。64 个请求共用一次权重读取，所以一步只从 5.3 ms 涨到 7.1 ms。两种步骤放在同一步时，一个 2050 token 的 prompt 会让正在生成的请求等约 38 ms。
+</aside>
+
+<!-- v -->
+
+### 必须一起算，又不能无限加
+
+![一步里的请求数对吞吐和每步时间的影响](/img/in-post/why-llm-serving-is-hard-batch-tradeoff.svg){: style="max-height: 400px"}
+
+**权重可以分摊，KV 不能分摊：先定延迟目标，再看能放多少个请求**
+
+<aside class="notes" markdown="1">
+原文：[/why-llm-serving-is-hard.html#五必须一起算又不能无限加](/why-llm-serving-is-hard.html#五必须一起算又不能无限加)。每步时间 ≈（17.6 GB + 请求数 × 96 MB）÷ 3.35 TB/s。从 1 到 64，产出约 48 倍；从 64 到 512，请求数 8 倍，产出和每步时间都是 2.8 倍。假设每步不超过 10 ms，最多约 160 个。
+</aside>
+
+<!-- v -->
+
+### 难点对应到后面各篇
+
+| 难点 | 要解决的问题 | 篇 |
 |---|---|---|
-| 这一轮谁执行、执行多少？ | Continuous Batching、Token Budget、Chunked Prefill、抢占 | 《Scheduler》 |
-| 历史状态放哪、如何复用？ | PagedAttention、Prefix Cache、GQA / MLA、KV 量化 | 《KV Cache》 |
-| 这一轮如何算得更快？ | FlashAttention、CUDA Graph、融合、量化、投机解码 | 《GPU 执行》 |
-| 一张卡不够，如何扩展？ | TP、PP、EP、CP、DP；PD 分离 | 《Multi-GPU》·《PD 分离》 |
-
-**横切约束，从请求到芯片：输入在变 · 输出在变 · 模型在变 · 硬件在变**
+| 步数事先不知道 | 每一步给谁算、算几个 token | 《Scheduler》 |
+| KV 越积越多 | 怎样存、怎样共用、放不下时去哪 | 《KV Cache》·《KV 分层与共享》 |
+| 生成时 GPU 在等数据 | 怎样少读、少等，或一次多产出几个 token | 《GPU 执行》 |
+| 两种步骤抢同一批卡 | 混在一起怎样切，分开了怎样交接 | 《Scheduler》·《PD 分离》 |
+| 一张卡放不下权重 | 模型怎样切到多张卡 | 《Multi-GPU》 |
 
 <aside class="notes" markdown="1">
-原文：[/why-llm-serving-is-hard.html#六阅读地图后续内容如何展开](/why-llm-serving-is-hard.html#六阅读地图后续内容如何展开)。对应《为什么 LLM Serving 难》的表 4。代码落点：Scheduler、KVCacheManager / BlockPool、ModelRunner / Attention Backend、Executor / distributed。横切约束：一个请求可以带自己的 LoRA、带图片（《请求形态的扩展》）；每个请求有自己的采样参数、可能要求符合 JSON schema（《输出在变》）；MLA、MoE、MTP 等新结构（《模型适配》）；同一套 Serving 逻辑跑在不同芯片上（《硬件解耦》）。
+原文：[/why-llm-serving-is-hard.html#六由此引出的问题](/why-llm-serving-is-hard.html#六由此引出的问题)。请求怎样变成 token、token 怎样变回响应，见《从 messages 到 token》和《从 token 到响应》；换模型、换硬件、换引擎见后面几段。
 </aside>
 
 ---
@@ -1299,7 +1320,7 @@ flowchart TB
 
 | 篇 | 这个请求遭遇了什么 | 数字 |
 |---|---|---|
-| 06 | KV 切成块，125 个 system prompt 块可复用 | 147 块 / 734 MB |
+| 06 | KV 切成块，125 个 system prompt 块可复用 | 147 块 / 734 MiB |
 | 05 | 没有 prefill 阶段，被持续发放 token 额度 | chunk=512 分 5 段 |
 | 07 | 97% 的时间花在 300 步 decode 上 | 92 ms + 3,000 ms |
 | 09 | 每 token 每步在 8 卡间同步 | 约 2.5 MB、~0.09 ms |

@@ -349,7 +349,7 @@ Worker 管“这张卡上有什么”，ModelRunner 管“这一轮怎么算”�
 - **显存域**：`KVCacheBlock` 是物理块的元数据（含引用计数和哈希），Worker 侧的 `BlockTable` 维护请求的逻辑块 → 物理块映射。
 - **模型域**：模型权重常驻 GPU，激活张量在前向计算中动态生成和销毁。
 
-这四个域和[《为什么 LLM Serving 难》的四个核心问题](/why-llm-serving-is-hard.html#六阅读地图后续内容如何展开)是对应的：请求域是四问的输入，调度域是第一问（这一轮谁执行、执行多少）的产物，显存域是第二问（状态放哪、怎么复用）的产物，模型域是第三问（怎么算得更快）的战场。
+这四个域和[《为什么 LLM Serving 难》列出的问题](/why-llm-serving-is-hard.html#六由此引出的问题)对得上：请求域是输入；调度域回答「每一步给谁算、算几个 token」；显存域回答「KV 怎样存、怎样共用」；模型域回答「怎样算得更快」。
 
 ![核心数据对象全景图：四个域](/img/in-post/source-code-request-walkthrough-four-domains.svg)
 
