@@ -31,6 +31,13 @@ at all, and titles / alt text: `docs/agents/writing.md`.
   cells, graphs with real node names, a cut line, a highlighted cell, before / after the step.
   Use the real class / field / node names of the pinned source. Examples (PyTorch 07):
   `…-dynamo-outputs.svg`, `…-joint-graph.svg`, `…-grad-fn-node.svg`, `…-fusion-buffers.svg`.
+- How data changes step by step (packing, repacking, tiling, indexing, accumulation): draw the
+  arrays with the real values in the cells, not empty boxes with a shape label. Preferred form;
+  use it wherever it fits. Colour one small group of values and keep that colour from the first
+  step to the last; draw a neighbouring column as contrast; elide the rest with `…` / `⋮`; label
+  indices, shape and bytes. Cells sit where they are in memory (8 consecutive rows of one column
+  stay a column). Follow the figure with one item that walks the coloured values through. Values:
+  the post's running hand-computed example. Example: `low-bit-linear-layer-operators-memory-steps.svg`.
 - A one-to-one mapping, an enumeration, or a 3-row 「层 | 关注点」 box diagram is a Markdown table
   (`Table:` caption after the table), not a figure.
 - Timing-accurate interaction (overlap and durations matter, e.g. CPU scheduler vs GPU worker):
