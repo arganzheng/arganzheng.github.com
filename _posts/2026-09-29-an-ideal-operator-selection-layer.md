@@ -145,7 +145,7 @@ Table: 绑的东西与做决定的时间点（vLLM v0.35.0，依据《多实现�
 
 ### 3. 偶然的差异：同一件事的不同写法
 
-除掉上一节，十四行里剩下的差异是同一件事在各处的不同写法。下面的表列 vLLM 里选 kernel 的十一套机制（LoRA、线性注意力与 SSM、MoE 各自的两行合成一行），每一格的出处是[三张选择机制表](/multiple-implementations-selection-and-fallback.html#2-选-kernel-或实现的机制按什么时候定分三张表)、[「有序候选」](/multiple-implementations-selection-and-fallback.html#1-有序候选平台给默认部署者可覆盖)、[「实现自己声明能力」](/multiple-implementations-selection-and-fallback.html#2-实现自己声明能力)和[「选择结果可解释、可观测」](/multiple-implementations-selection-and-fallback.html#4-选择结果可解释可观测)四张表，以及《算子开发》讲这一类算子的那一篇（[《LoRA》的「v0.35.0 里的选择点」](/lora-operators.html#2-v0350-里的选择点)、[《线性注意力与 SSM》的「两层选择」](/linear-attention-and-ssm-operators.html#1-两层选择层类定后端层里再选-kernel)、[《通信算子》的「打开，以及接一种新的融合 kernel」](/communication-operators-all-reduce-and-overlap.html#5-打开以及接一种新的融合-kernel)、[《采样算子》的「每步怎样被选中」](/sampling-operators.html#4-每步怎样被选中)等）：
+除掉上一节，十四行里剩下的差异是同一件事在各处的不同写法。下面的表列 vLLM 里选 kernel 的十一套机制（LoRA、线性注意力与 SSM、MoE 各自的两行合成一行），每一格的出处是[三张选择机制表](/multiple-implementations-selection-and-fallback.html#2-选-kernel-或实现的机制按什么时候定分三张表)、[「有序候选」](/multiple-implementations-selection-and-fallback.html#1-有序候选平台给默认部署者可覆盖)、[「实现自己声明能力」](/multiple-implementations-selection-and-fallback.html#2-实现自己声明能力)和[「选择结果可解释、可观测」](/multiple-implementations-selection-and-fallback.html#4-选择结果可解释可观测)四张表，以及《算子开发》讲这一类算子的那一篇（[《LoRA》的「v0.35.0 里的选择点」](/lora-operators.html#2-v0350-里的选择点)、[《线性注意力与 SSM》的「两层选择」](/linear-attention-and-ssm-operators.html#1-两层选择层类定后端层里再选-kernel)、[《通信算子》的「打开，以及接一种新的融合 kernel」](/communication-operators-all-reduce-and-overlap.html#5-打开以及接一种新的融合-kernel)、[《采样算子》的「每步怎样选中它」](/sampling-operators.html#4-每步怎样选中它)等）：
 
 | 机制 | 候选怎样登记 | 能力声明的形式 | 部署者的覆盖入口 | 选中了谁，在哪一级日志 |
 |---|---|---|---|---|

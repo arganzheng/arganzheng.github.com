@@ -394,7 +394,7 @@ Table: 本文的章节安排
 | MoE 层，第二次 | 本步的 token 数 | 每步：专家实现的 `apply` 开头查分块参数<br/>回放 CUDA Graph 时：每个捕获尺寸一次 | 不存 | 能：下一步重新查 | 不占 | [《MoE 层（下）：选择、调参与接入》](/moe-layer-operators-selection-and-integration.html#五每步按-token-数定分块参数) |
 | all-reduce | 本步消息的大小 | 启动时建候选<br/>每次调用走判断链<br/>回放 CUDA Graph 时：每个捕获尺寸一次 | 不存 | 能：各候选读写同一个普通张量 | 占：每个候选的缓冲区常驻 | [《通信算子——all-reduce 及其与计算的重叠》](/communication-operators-all-reduce-and-overlap.html#五每次调用怎样选) |
 | 通信与 GEMM 的重叠（序列并行） | 本次调用的 token 数<br/>`GemmRsAr` 另绑一块常驻的对称内存 `partial` | 启动时：`maybe_init_gemm_rs_ar` 定能不能用，开关定 RS 或 AR 模式<br/>构造时：每个投影层 `can_run`<br/>每次调用：`should_run` 加模型自己的门槛；all-gather 一侧 `can_sp_all_gather_matmul` | 进程级的 `GemmRsAr` 对象，不能用时模型拿到 `None`；每次调用的选择不存 | 每次调用能：两条路输出同一段 token 的结果<br/>RS 与 AR 模式进程内不换：`partial` 只建一份 | 占：`partial` 按 `max_num_batched_tokens` 常驻 | [《通信算子——all-reduce 及其与计算的重叠》](/communication-operators-all-reduce-and-overlap.html#2-方案二一个-kernel-里边算边加vllm-的-gemmrsar) |
-| 采样 | 本步这一批请求的采样参数<br/>这一步有没有草稿 token | 启动时探测<br/>每步：有草稿 token 整批走 `RejectionSampler`，否则 `Sampler` 再判断融合或分步 | 不存 | 能：几条路读同一份 logits | 几乎不占 | [《采样算子——每步按请求选实现》](/sampling-operators.html#4-每步怎样被选中) |
+| 采样 | 本步这一批请求的采样参数<br/>这一步有没有草稿 token | 启动时探测<br/>每步：有草稿 token 整批走 `RejectionSampler`，否则 `Sampler` 再判断融合或分步 | 不存 | 能：几条路读同一份 logits | 几乎不占 | [《采样算子——每步按请求选实现》](/sampling-operators.html#4-每步怎样选中它) |
 | 编译期的融合 pass | 图里相邻的算子模式 | 编译时，每个 token 数范围一次 | 编译出的图，进编译缓存 | 不换：改了开关，缓存失效后重新编译 | 不占 | [《算子的运行与排障》](/operator-runtime-and-troubleshooting.html#五vllm-的融合-pass) |
 | 优化器实现（PyTorch） | 不绑：三种实现读写同一份状态 | 构造优化器时传参<br/>都没传时每次 `step` 判断，结果不变 | `param_groups` 里每组的 `foreach`、`fused` | 原理上能：状态不用转换 | 不占 | [《融合优化器》](/fused-optimizer-operators.html#4-没有指定时默认用哪种) |
 | 优化器实现（Megatron-LM） | 不绑；按环境里装了哪些库探测 | 导入 `megatron.core.optimizer` 时 | 模块里 `Adam` 这个名字指向的类 | 进程内不换：导入只执行一次 | 不占 | [《融合优化器》](/fused-optimizer-operators.html#2-megatron-lm按导入是否成功在三个库之间回退) |
@@ -454,7 +454,7 @@ Table: 实现路线与融合办法在各类算子上的对应（「无」表示�
 | MoE 层 | 专家权重布局、跨卡通信、本步 token 数 | 各段的接口<br/>各段怎样拼装<br/>按 GPU 型号调好的分块参数 | 六个能力声明加 `workspace_shapes`、`finalize_weight_and_reduce_impl`、`apply`<br/>激活格式与 `make_moe_kernel`<br/>`configs/` 下的调优 JSON 与默认配置 | [《MoE 层（下）：选择、调参与接入》](/moe-layer-operators-selection-and-integration.html#七接进-vllm加一种专家实现) |
 | all-reduce | 本步消息的大小 | 每个实现一个「这个输入我接不接」的判断 | 启动时的 `disabled` 与每次调用的 `should_*` | [《通信算子——all-reduce 及其与计算的重叠》](/communication-operators-all-reduce-and-overlap.html#七把一种新的-all-reduce-接进-vllm) |
 | 通信与 GEMM 的重叠 | 本次调用的 token 数、一块常驻的对称内存 | 启动、构造、每次调用三处判断<br/>常驻缓冲区<br/>运行时编译的 kernel 要预热 | `maybe_init_xxx`、`can_run`、`should_run`、`apply`<br/>`kernel_warmup.py` 里登记预热<br/>模型代码里二选一 | [《通信算子——all-reduce 及其与计算的重叠》](/communication-operators-all-reduce-and-overlap.html#5-打开以及接一种新的融合-kernel) |
-| 采样 | 本步这一批请求的采样参数、有没有草稿 token | 融合 kernel 的可用性探测<br/>整批的排除条件<br/>−∞ 的 token 一次都抽不到 | `xxx_sampler_supported`<br/>`fused_sampler_eligible`<br/>`Sampler.__init__`、`sample`、`_sample_random` 与预热四处 | [《采样算子——每步按请求选实现》](/sampling-operators.html#五把一种新的融合采样-kernel-接进-vllm) |
+| 采样 | 本步这一批请求的采样参数、有没有草稿 token | 融合 kernel 的可用性探测<br/>整批的排除条件<br/>−∞ 的 token 一次都抽不到 | `xxx_sampler_supported`<br/>`fused_sampler_eligible`<br/>`Sampler.__init__`、`sample`、`_sample_random` 与预热四处 | [《采样算子——每步按请求选实现》](/sampling-operators.html#六把一种新的采样-kernel-接进-vllm) |
 | 带反向的算子 | 为反向保存的张量 | 反向怎么算<br/>保存哪些张量<br/>重计算时能否原样重放 | 求导规则或 `backward`<br/>`save_for_backward` 或 `setup_context`，前向多返回 $$r$$<br/>随机数从可恢复的生成器取 | [《带反向的算子》](/operators-with-backward.html#四写反向的五种方式) |
 | 融合优化器 | 跨步的状态 | 状态存在哪里<br/>怎样进 checkpoint<br/>张量列表上的原地 schema | `self.state[p]` 与 `state_dict()`<br/>`Tensor(a!)[]` | [《融合优化器》](/fused-optimizer-operators.html#六自己写一个融合优化器要交什么) |
 | FP8 训练的线性层 | delayed scaling：跨步的 scale 与 amax 历史；其余 recipe 不绑 | scale 从哪来<br/>状态的四个问题（delayed）<br/>行、列两份布局（按块、MXFP8） | `fp8_meta` 与 `get_extra_state()`<br/>重计算前换回旧状态<br/>recipe 对象传给 `te.autocast` | [《FP8 训练算子：缩放系数从哪来》](/fp8-training-operators.html#十接进训练框架) |
@@ -548,9 +548,9 @@ Table: 各篇里出现的状态，按存活时间由短到长排
 | `should_*` | 候选自己回答「这个输入我接不接」，只读元信息 | [《通信算子——all-reduce 及其与计算的重叠》](/communication-operators-all-reduce-and-overlap.html#2-每次调用逐个问第一个答应的就用) |
 | 序列并行 | 行并行层之后做 reduce-scatter、列并行层之前做 all-gather，中间逐 token 的运算每卡只做 1/n | [《通信算子——all-reduce 及其与计算的重叠》](/communication-operators-all-reduce-and-overlap.html#2-停在中间的好处一重复的活只做一份) |
 | reduce-scatter、all-gather 与 GEMM 的重叠 | 拆开后每块数据只有一个去向，GEMM 按同样的边界分块，算完一块传一块 | [《通信算子——all-reduce 及其与计算的重叠》](/communication-operators-all-reduce-and-overlap.html#3-好处二能和矩阵乘同时做) |
-| 融合采样、分步采样 | 一个 kernel 做完过滤和抽样；过滤加 Gumbel kernel，噪声可按请求复现 | [《采样算子——每步按请求选实现》](/sampling-operators.html#四vllm-的采样实现与每步的选择) |
-| bitmask | 结构化输出每个 int32 管 32 个 token，语法不允许的写成 −∞，在采样选择之前做完 | [《采样算子——每步按请求选实现》](/sampling-operators.html#2-结构化输出的-bitmask) |
-| 拒绝采样 | 投机解码的验证：按 min(1, p/q) 接受草稿，被拒的位置从 (p − q)+ 重采样，输出分布等于目标分布 | [《采样算子——每步按请求选实现》](/sampling-operators.html#七投机解码的验证与拒绝采样) |
+| 融合采样、分步采样 | 一个 kernel 做完过滤和抽样；过滤加 Gumbel kernel，噪声可按请求复现 | [《采样算子——每步按请求选实现》](/sampling-operators.html#五每步怎样选实现) |
+| bitmask | 结构化输出每个 int32 管 32 个 token，语法不允许的写成 −∞，在采样选择之前做完 | [《采样算子——每步按请求选实现》](/sampling-operators.html#1-bitmask语法允许哪些词) |
+| 拒绝采样 | 投机解码的验证：按 min(1, p/q) 接受草稿，被拒的位置从 (p − q)+ 重采样，输出分布等于目标分布 | [《采样算子——每步按请求选实现》](/sampling-operators.html#八投机解码的验证) |
 | 保存的张量 | autograd 节点对前向那块内存的引用加版本号，占到反向 | [《带反向的算子》](/operators-with-backward.html#六为反向保存的张量) |
 | 重计算、可重放 | 前向不存、反向时把这一段重跑；要求两遍给出同样的结果 | [《带反向的算子》](/operators-with-backward.html#七重计算被重算的一段要能重放) |
 | 跨步状态 | 这一步算出来、下一步还要用的东西：优化器的矩、delayed scaling 的 scale 与 amax 历史 | [《融合优化器》](/fused-optimizer-operators.html#二adamw-的一步算什么)、[《FP8 训练算子：缩放系数从哪来》](/fp8-training-operators.html#十一带跨步状态的算子的共同点与验收) |
@@ -595,9 +595,9 @@ Table: 系列概念与对应文章
 | H100 上加载 NVFP4 的 MoE 模型，激活也按 4 bit 算 | 9.0 上没有执行 NVFP4 激活量化的后端，选中的 Humming 或 Marlin 按 W4A16 跑 | [《MoE 层（下）：选择、调参与接入》](/moe-layer-operators-selection-and-integration.html#7-完整的判断表) |
 | all-reduce 启动时选定一个实现 | 候选全部常驻，每次调用按消息大小选 | [《通信算子——all-reduce 及其与计算的重叠》](/communication-operators-all-reduce-and-overlap.html#五每次调用怎样选) |
 | 通信与 GEMM 的重叠，batch 越小越该用 | 门槛都是「token 数够多才融合」：`GemmRsAr` 至少 128 个 token，`sp_all_gather_matmul` 每卡至少 1024 个 | [《通信算子——all-reduce 及其与计算的重叠》](/communication-operators-all-reduce-and-overlap.html#4-vllm-里谁会用到) |
-| 同一个请求的输出不该随拼批对象变 | all-reduce 的实现和采样的路径都可能随 batch 的组成变；要固定，用批不变开关和每请求的 seed | [《采样算子——每步按请求选实现》](/sampling-operators.html#2-代价) |
-| 有结构化输出的请求不能走融合采样 | bitmask 在选择之前就做完，四个排除条件里没有一条和它有关 | [《采样算子——每步按请求选实现》](/sampling-operators.html#5-对融合采样选择的影响) |
-| 草稿模型猜得差，投机解码的输出分布就会偏 | 拒绝采样保证每个位置的输出分布等于目标分布；草稿差只降低接受率 | [《采样算子——每步按请求选实现》](/sampling-operators.html#七投机解码的验证与拒绝采样) |
+| 同一个请求的输出不该随拼批对象变 | all-reduce 的实现和采样的路径都可能随 batch 的组成变；要固定，用批不变开关和每请求的 seed | [《采样算子——每步按请求选实现》](/sampling-operators.html#2-四项代价) |
+| 有结构化输出的请求不能走融合采样 | bitmask 在选择之前就做完，四个排除条件里没有一条和它有关 | [《采样算子——每步按请求选实现》](/sampling-operators.html#4-对选择的影响) |
+| 草稿模型猜得差，投机解码的输出分布就会偏 | 拒绝采样保证每个位置的输出分布等于目标分布；草稿差只降低接受率 | [《采样算子——每步按请求选实现》](/sampling-operators.html#八投机解码的验证) |
 | 推理算子加一个 `backward` 就能训练 | 还要决定保存什么、能不能重放，原地写输出的 schema 也要改成函数式 | [《带反向的算子》](/operators-with-backward.html#八验收与接进训练框架) |
 | 重计算只是用时间换显存，对算子没有要求 | 段内的随机数和有状态算子两遍不一致时梯度是错的，而且不报错 | [《带反向的算子》](/operators-with-backward.html#3-对算子的三条要求) |
 | foreach 减少了读写量 | 只减少了算子调用次数，每个参数仍读写 80 字节 | [《融合优化器》](/fused-optimizer-operators.html#7-一步的访存量) |
@@ -676,7 +676,7 @@ Table: 常见误区与事实
 
    <details markdown="1"><summary>答案</summary>
 
-   贪心草稿的 q 只在 token 2 上为 1，接受概率 $$\min(1, 0.2 / 1) = 0.2$$。剩余分布是 p − q 的正部 [0.1, 0.6, 0, 0.1]，归一化为 [0.125, 0.75, 0, 0.125]。输出 token 1 的概率是 $$\min(p_1, q_1) = 0$$ 加上被拒概率 0.8 乘 0.75，等于 0.6，正好是 $$p_1$$。依据：[《采样算子——每步按请求选实现》的「投机解码的验证与拒绝采样」](/sampling-operators.html#七投机解码的验证与拒绝采样)。
+   贪心草稿的 q 只在 token 2 上为 1，接受概率 $$\min(1, 0.2 / 1) = 0.2$$。剩余分布是 p − q 的正部 [0.1, 0.6, 0, 0.1]，归一化为 [0.125, 0.75, 0, 0.125]。输出 token 1 的概率是 $$\min(p_1, q_1) = 0$$ 加上被拒概率 0.8 乘 0.75，等于 0.6，正好是 $$p_1$$。依据：[《采样算子——每步按请求选实现》的「投机解码的验证」](/sampling-operators.html#八投机解码的验证)。
 
    </details>
 
@@ -734,7 +734,7 @@ Table: 常见误区与事实
 
    <details markdown="1"><summary>答案</summary>
 
-   [《采样算子——每步按请求选实现》的「代价」](/sampling-operators.html#2-代价)给了两处：和不同的请求拼批，token 数不同，all-reduce 走的实现不同，浮点加法顺序不同，隐藏状态的末位可能不同；和一个带 seed 或贪心的请求拼在一批，采样从融合换到分步，随机数来源不同，抽到的 token 可能不同（分布相同）。开了投机解码时，同一批里只要有一个请求带草稿 token，整批走 `RejectionSampler`（[「每步怎样被选中」](/sampling-operators.html#4-每步怎样被选中)）。挂了 LoRA 时，shrink 默认用原子加累加 split-K 的各份，顺序不固定，同样的输入两次结果可能差最后一位（[《LoRA》的「shrink 与 expand」](/lora-operators.html#5-shrink-与-expand为什么分开各怎样分块)）。固定的办法：`VLLM_BATCH_INVARIANT=1` 把顺序不固定的 all-reduce 候选关掉，all-reduce + RMSNorm 的融合也随之关闭，LoRA 的 split-K 改成先写进临时张量、再按固定顺序相加；给请求带上 `seed`，它所在的批都走由（seed，位置）决定噪声的 Gumbel kernel。同一个开关还会影响别的算子：RMSNorm 的 `forward_cuda` 在批不变模式下调专门的 kernel（[《无状态小算子——RMSNorm、激活与 RoPE》](/stateless-operators-rmsnorm-activation-and-rope.html#3-rmsnorm-的几个方法各写了什么)），attention 的选择会筛掉没声明支持批不变的后端，线性注意力的后端不支持时直接报错。代价是放弃按消息大小选最快的实现和融合采样。排查时先按[《算子的运行与排障》](/operator-runtime-and-troubleshooting.html#1-各类算子怎样确认实际跑的是哪个实现)确认两次请求实际走的实现。
+   [《采样算子——每步按请求选实现》的「四项代价」](/sampling-operators.html#2-四项代价)给了两处：和不同的请求拼批，token 数不同，all-reduce 走的实现不同，浮点加法顺序不同，隐藏状态的末位可能不同；和一个带 seed 或贪心的请求拼在一批，采样从融合换到分步，随机数来源不同，抽到的 token 可能不同（分布相同）。开了投机解码时，同一批里只要有一个请求带草稿 token，整批走 `RejectionSampler`（[「每步怎样选中它」](/sampling-operators.html#4-每步怎样选中它)）。挂了 LoRA 时，shrink 默认用原子加累加 split-K 的各份，顺序不固定，同样的输入两次结果可能差最后一位（[《LoRA》的「shrink 与 expand」](/lora-operators.html#5-shrink-与-expand为什么分开各怎样分块)）。固定的办法：`VLLM_BATCH_INVARIANT=1` 把顺序不固定的 all-reduce 候选关掉，all-reduce + RMSNorm 的融合也随之关闭，LoRA 的 split-K 改成先写进临时张量、再按固定顺序相加；给请求带上 `seed`，它所在的批都走由（seed，位置）决定噪声的 Gumbel kernel。同一个开关还会影响别的算子：RMSNorm 的 `forward_cuda` 在批不变模式下调专门的 kernel（[《无状态小算子——RMSNorm、激活与 RoPE》](/stateless-operators-rmsnorm-activation-and-rope.html#3-rmsnorm-的几个方法各写了什么)），attention 的选择会筛掉没声明支持批不变的后端，线性注意力的后端不支持时直接报错。代价是放弃按消息大小选最快的实现和融合采样。排查时先按[《算子的运行与排障》](/operator-runtime-and-troubleshooting.html#1-各类算子怎样确认实际跑的是哪个实现)确认两次请求实际走的实现。
 
    </details>
 

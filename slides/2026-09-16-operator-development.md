@@ -900,74 +900,103 @@ MoE 两篇的常见误区：「`--moe-backend` 指定的后端不支持时会退
 
 ## 10 · 采样算子——每步按请求选实现
 
-**这一批能不能走融合采样，要看本步各请求的参数**
+**最快的 kernel 能不能用，要看这一批请求各自带了什么参数**
 
-```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 200}}}%%
-%% 图：vLLM v0.35.0 一步采样的两条路与分叉点
-flowchart LR
-    LG["logits<br/>每个请求一行"] --> PRE["前处理（原地）<br/>bias、惩罚、temperature、min-p"] --> DEC{"这一批能走<br/>融合采样？"}
-    DEC -- "是" --> FUS["融合采样<br/>过滤和抽样在一个 kernel 里"] --> OUT["每个请求<br/>一个 token 编号"]
-    DEC -- "否" --> FIL["过滤<br/>apply_top_k_top_p"] --> GUM["Gumbel-max 抽样<br/>gumbel_sample"] --> OUT
-```
+![7 个 token 里只有 5 行 logits 进采样，每行带自己的参数](/img/in-post/sampling-operators-rows.svg){: style="max-height: 420px"}
 
 <aside class="notes" markdown="1">
-原文 /sampling-operators.html，图在第四章第 1 节。采样四步：temperature、top-k、top-p、抽样；Gumbel-max 不做 softmax 也能按概率抽（第二章）。融合采样是 `flashinfer_sample` 或 `xpu_sample`，随机数来自库自己或设备默认的发生器；分步采样的 Gumbel kernel 噪声由（seed，位置，token 编号）散列得到，所以能按请求复现、能和贪心混批，temperature 为 0 的行直接 argmax（第三章第 3、4 节）。
-采样之前的改写（第六章）：model runner 里先屏蔽固定 token、应用结构化输出的 bitmask；`Sampler` 里依次是 logit bias、惩罚、屏蔽词、自定义 processor、思考预算、温度、min-p。都是一个 kernel 处理整批，每行按请求槽位读自己的参数；它们只改 logits 的值，不影响融合采样的选择，融合 kernel 要保证 −∞ 的 token 不被抽到。
+原文 /sampling-operators.html，图在第二章第 1 节。还是前几篇的 5 个请求、7 个 token，词表缩成 6 个「词」。R0 温度、top-k、top-p 都开；R1 只开 top-p；R2 带 seed；R3 贪心；R4 有结构化输出。
+采样四步：温度、top-k、top-p、抽样（第二章第 2 节）。
 </aside>
 
 <!-- v -->
 
-### 一批请求不走融合采样的四个条件
+### 加噪声取最大，就等于按概率抽
 
-| 这一批的属性 | 为什么融合采样做不了 |
-|---|---|
-| 没有任何请求开 top-k 或 top-p | 没有东西可融合，Gumbel kernel 直接抽 |
-| 有请求要处理后的 logprobs | 要的是过滤之后的 logits，融合 kernel 不产出 |
-| 有请求的 temperature 是 0 | 融合 kernel 对每一行都随机抽 |
-| 有请求显式带了 `seed` | 融合 kernel 的随机数不受每请求的 seed 控制 |
-
-**四个条件任一成立，整批都走分步采样**
+![Gumbel-max：logits 加噪声后取最大，两次手算](/img/in-post/sampling-operators-gumbel.svg){: style="max-height: 440px"}
 
 <aside class="notes" markdown="1">
-原文第四章第 2–8 节。判断是 `Sampler.sample` 里的 `fused_sampler_eligible`，读的是 CPU 上的 NumPy 数组。启动时探测一次融合 kernel 能不能用（`use_flashinfer`、`use_xpu_sampler`）。FlashInfer 采样不可用的 CUDA 机器上，分步是 Triton 过滤 + Gumbel；CPU 上是 CPU 过滤 + `gumbel_sample_cpu`。FlashInfer 采样要一张 SM 数多于 16 的 NVIDIA 卡。
+原文第二章第 3 节。每个词一个闹钟，logit 越大响得越早，谁先响选谁。不用先求和，切成块就能并行；不加噪声就是贪心，所以一批里贪心和随机的行可以混着算。最小的 Triton kernel 在第三章第 4 节：每块求最大，再合并。
 </aside>
 
 <!-- v -->
 
-### 投机解码：有草稿 token 时整批走拒绝采样
+### 每个请求自己的 seed：噪声算出来，不排队领
 
-| 这一步的 batch | 走哪条路 |
-|---|---|
-| 没开投机解码，或所有请求都没有草稿 token | `Sampler`：按四个条件在融合与分步之间选 |
-| 至少一个请求有草稿 token | `RejectionSampler`：整批走四个 Triton kernel |
-
-Table: 普通采样与投机解码验证的选择
-
-- 逐个按 min(1, p/q) 接受；第一个被拒处从 (p − q)+ 归一化后重采样；全接受再抽一个 bonus
-- 每个位置的输出分布严格等于目标分布
-- `RejectionSampler` 里没有融合采样，四个排除条件不起作用
+![共用随机数发生器与由 seed 计算噪声的对比](/img/in-post/sampling-operators-noise-source.svg){: style="max-height: 440px"}
 
 <aside class="notes" markdown="1">
-原文第七章，表在第七章第 4 节。一轮输出 1 到 k + 1 个 token；一个位置上输出 x 的概率是 $$\min(p(x), q(x))$$ 加上被拒后从剩余分布抽中 x 的概率，两部分相加正好是 $$p(x)$$。贪心请求：草稿 token 等于目标的 argmax 就接受，否则直接输出目标的 argmax。vLLM 的 `draft_sample_method` 默认 `greedy`，草稿概率按 one-hot 处理；`probabilistic` 要完整的草稿 logits，多占显存。
-四个 Triton kernel 复用 `Sampler` 的前处理和种子；这一步没有草稿的请求只抽 bonus，结果和普通采样的分步路径相同。选择在 `GPUModelRunner.sample` 里按 `num_draft_tokens` 二选一。
+原文第三章第 3 节。噪声由（seed，位置，词的编号）散列得到，和谁拼批、排第几行都不影响。vLLM 的 `gumbel_sample` 用 MurmurHash3，没带 seed 的请求入队时随机分配一个。
 </aside>
 
 <!-- v -->
 
-### 每步才定的代价与接入
+### 不排序的过滤：先抽一个，再看够不够格
 
-- 每步多几次判断：都不碰 GPU，但排在每一步的 CPU 时间里
-- 结果可能随 batch 的组成而变：和带 seed 的请求拼批，就从融合换到分步
-- 采样在 CUDA Graph 之外，每步都真的判断
-- 测试矩阵变大：每个候选、候选之间的边界、混合批都要测
-- 加一种融合 kernel 改四处，契约是统计等价：支撑集、健壮性、分布检验
+![FlashInfer 的先抽再核对：R1 用三次抽到一个够格的词](/img/in-post/sampling-operators-sample-then-check.svg){: style="max-height: 440px"}
 
 <aside class="notes" markdown="1">
-原文第九章、第五章、第八章。all-reduce 与采样的共同结构（第九章第 1 节）：都是两级，启动时把这台机器上永远不可能用的候选排除掉，存成一个布尔值；每步在剩下的里面按输入选。all-reduce 由每个候选自己的 `should_*` 回答，采样由调用方统一判断（候选少，条件相同）；兜底分别是 pynccl 和「过滤 + Gumbel」。
-批不变：需要「同一个请求不管和谁拼批，输出都一样」时，采样一侧给请求带上 `seed`，它所在的批就都走由（seed，位置）决定噪声的 Gumbel kernel。
-加一种融合采样 kernel 的落地顺序：先过支撑集测试和健壮性测试（含大量 −∞ 的输入）→ 分布检验（只有 top-k、只有 top-p、两者都有）→ 写 `xxx_sampler_supported` 接进 `Sampler.__init__` → 接进 `sample` 和 `_sample_random`，核对四个排除条件哪些对它仍然成立 → 登记预热。
-本篇常见误区：「带 seed 的请求也能走融合采样」（整批都走分步）；「开了投机解码还会用融合采样」（有草稿的步整批走拒绝采样）。
+原文第四章。两种办法：vLLM 的 Triton 过滤找一个门槛，恰好 k 个比它大（三分法，论文 Qrita）；FlashInfer 先抽再核对，不够格就把它和比它小的都排除、重抽。每次排除的都是本来就该删的词，所以分布不变。小批量时 vLLM 把只开 top-p 的行切成几段并行扫，最多 32 段。
+</aside>
+
+<!-- v -->
+
+### 混进一个请求，整批换路
+
+![同一批请求逐个加入时，整批走融合还是分步](/img/in-post/sampling-operators-batch-choice.svg){: style="max-height: 440px"}
+
+<aside class="notes" markdown="1">
+原文第五章。启动时查一次融合采样可不可用；每步由 `Sampler.sample` 里的 `fused_sampler_eligible` 看四个条件：没人开 top-k 或 top-p、要处理后的 logprobs、有贪心的、有带 `seed` 的。一条成立，整批走分步（Triton 过滤 + Gumbel）。判断只读 CPU 上的 NumPy 数组。
+什么参数都不带，不等于不过滤：vLLM 默认读模型的 `generation_config.json`，Qwen3-8B 写着 top-k 20、top-p 0.95，所以整批走融合。
+加一种融合 kernel（第六章）：改四处；分布要对；−∞ 的词一次都不能抽到。
+</aside>
+
+<!-- v -->
+
+### 抽之前的改写：只改数，不影响选择
+
+![一行 logits 依次经过 bitmask、logit bias、惩罚、温度、min-p、top-k 与 top-p](/img/in-post/sampling-operators-logits-chain.svg){: style="max-height: 440px"}
+
+<aside class="notes" markdown="1">
+原文第七章。bitmask 在 model runner 里最先做，一个 int32 管 32 个词；`Sampler` 里依次是 logit bias、惩罚、屏蔽词、自己加的 processor、思考预算、温度、min-p。都是一个 kernel 处理整批，每行按请求取自己的参数。必须先屏蔽再 top-k，不然名额会被不允许的词占掉。有结构化输出的请求照样能走融合采样。
+</aside>
+
+<!-- v -->
+
+### 投机解码：从左到右验草稿
+
+![R1 的两个草稿词逐个验证](/img/in-post/sampling-operators-verify.svg){: style="max-height: 440px"}
+
+<aside class="notes" markdown="1">
+原文第八章第 1 节。按 $$\min(1, p/q)$$ 接受；第一个被拒的位置在 p 比 q 多的部分里重抽，后面作废；全部接受多抽一个 bonus。例子里平均每轮 2.28 个词。
+只要有一个请求带草稿，整批都交给 `RejectionSampler`，四个 Triton kernel 接力，里面没有融合采样（第八章第 3、4 节）。
+</aside>
+
+<!-- v -->
+
+### 分布为什么不变：接受的加上补抽的，正好是目标
+
+![接受的部分加上重抽的部分等于目标分布](/img/in-post/sampling-operators-verify-sum.svg){: style="max-height: 440px"}
+
+<aside class="notes" markdown="1">
+原文第八章第 2 节。草稿差只会拒得多，不会改变分布。草稿模型抽词和被拒后重抽不能用同一组噪声，否则词 1 的 28% 变成 26.8%、词 4 的 15% 变成 16.1%；vLLM 给草稿的位置加 2 的 30 次方错开。
+</aside>
+
+<!-- v -->
+
+### 每步才选，代价是什么
+
+| 代价 | all-reduce | 采样 |
+|---|---|---|
+| 每步多几次判断 | 录进 CUDA Graph 后不再问 | 在图外，每步都问 |
+| 候选要备着 | 每个都占缓冲区 | 几乎不占显存 |
+| 拼批会改变结果 | 相加的顺序可能不同 | 随机数来源不同，带 `seed` 可避免 |
+| 要测的组合变多 | 每个候选、每段边界 | 每个候选、混批 |
+
+<aside class="notes" markdown="1">
+原文第十章。共同的做法是分两级：能在启动时排除的先排除，留到每步的只有真正要看输入的那一点，而且不碰 GPU。能不能每步换，看它有没有留下按自己格式存的东西：线性层留下权重，attention 留下 KV cache，采样什么都不留。
+测试（第九章）：过滤逐个比；抽样做卡方检验；同样的 seed 和位置结果相同；不该出现的词一次都不能出现。
+本篇常见误区：「带 seed 的请求只影响自己」（整批都走分步）；「有结构化输出就不能走融合」；「开了投机解码还会用融合采样」。
 </aside>
 
 ---
@@ -1370,7 +1399,7 @@ flowchart LR
 | 训练的跨步状态（优化器、delayed FP8） | 存在哪、谁更新、进 checkpoint、重放时怎么办 | 优化器在构造时；FP8 recipe 在进入 `autocast` 时 | 优化器实现原理上能换；状态丢了不报错 |
 
 <aside class="notes" markdown="1">
-《无状态小算子——RMSNorm、激活与 RoPE》第十章「别的算子多交什么」、《多实现的选择与回退》第三章的三张选择机制表、《采样算子》第九章第 4 节的对比表。RMSNorm 交的六样（契约、实现、选择、与编译器的接口、测试、交付）每个算子都要交。
+《无状态小算子——RMSNorm、激活与 RoPE》第十章「别的算子多交什么」、《多实现的选择与回退》第三章的三张选择机制表、《采样算子》第十章第 3 节的对比表。RMSNorm 交的六样（契约、实现、选择、与编译器的接口、测试、交付）每个算子都要交。
 定得越早，结果固化得越深（重排过的权重、按后端分配的 KV cache、编译缓存、CUDA Graph）；定得越晚，代价换成每步的判断、常驻的候选和随拼批而变的结果。同时绑两样的拆成两次定：MoE 构造时选专家实现、每步查分块参数；LoRA 启动时分槽位、每步建编号表。
 </aside>
 
@@ -1428,7 +1457,7 @@ flowchart LR
 | 篇 | 数字或线索 | 篇 | 数字或线索 |
 |---|---|---|---|
 | 09 | 每步 65 次；8 KiB 到 64 MiB | 13 | 历史 [1024, 3]，约 20 KiB / 模块；44% 舍成 0 |
-| 10 | 四个排除条件；拒绝采样四个 Triton kernel | 14 | 18 个 pass 类；51 档，上限 512 |
+| 10 | 不走融合的四个条件；拒绝采样四个 Triton kernel | 14 | 18 个 pass 类；51 档，上限 512 |
 | 11 | 672 / 448 / 224 MiB | 15 | 三张表共十七行；兜底约 8.8 倍 |
 | 12 | 状态 64.2 GB；80 B 对 28 B | | |
 

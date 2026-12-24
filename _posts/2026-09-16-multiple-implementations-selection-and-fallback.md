@@ -380,16 +380,16 @@ all-gather 一侧由 `can_sp_all_gather_matmul` 每次调用判断：每卡至�
 
 ### 12. 采样：绑本步各请求的采样参数与草稿 token，每步判断
 
-采样只有两条路：一个融合 kernel 一次做完过滤和抽样，或者分步做。启动时 `Sampler.__init__` 探测融合 kernel 能不能用；每步 `Sampler.sample` 看这一批请求：没有任何请求开 top-k / top-p、有请求要处理后的 logprobs、有贪心请求、有请求显式带了 `seed`，四条任一成立，这一批就走分步采样（[「四个排除条件」](/sampling-operators.html#2-四个排除条件)）。
+采样只有两条路：一个融合 kernel 一次做完过滤和抽样，或者分步做。启动时 `Sampler.__init__` 探测融合 kernel 能不能用；每步 `Sampler.sample` 看这一批请求：没有任何请求开 top-k / top-p、有请求要处理后的 logprobs、有贪心请求、有请求显式带了 `seed`，四条任一成立，这一批就走分步采样（[「五个请求，一个一个加进来」](/sampling-operators.html#2-五个请求一个一个加进来)）。
 
-开投机解码时，在这之前还有一次整批的二选一：`GPUModelRunner.sample` 里，这一批只要有一个请求带着草稿 token，整批交给 `RejectionSampler`；一个都没有，才走上面的 `Sampler`（[《采样算子——每步按请求选实现》的「每步怎样被选中」](/sampling-operators.html#4-每步怎样被选中)）。
+开投机解码时，在这之前还有一次整批的二选一：`GPUModelRunner.sample` 里，这一批只要有一个请求带着草稿 token，整批交给 `RejectionSampler`；一个都没有，才走上面的 `Sampler`（[《采样算子——每步按请求选实现》的「每步怎样选中它」](/sampling-operators.html#4-每步怎样选中它)）。
 
 **说明**：
 
 - 候选只有两个，条件对两个融合 kernel 相同，所以能力判断由调用方统一做，没有让候选各自声明。候选一多，这种写法就要换成 all-reduce 那样的 `should_*`；
 - 选择是**全批一起定**的：一批里只要有一个带 `seed` 的请求，其他请求也跟着走分步采样；只要有一个请求带草稿 token，整批走拒绝采样；
 - `RejectionSampler` 里没有融合采样：top-k / top-p 在 `apply_sampling_params` 里就做掉，四个 kernel 都是 Triton 写的，有草稿的那一步四个排除条件不起作用。验证方法 `rejection_sample_method`（`standard`、`block`、`synthetic`、`fly`）是启动参数，不每步选；
-- logits processor 和结构化输出的 bitmask 在这两次选择之前改写 logits，不参与选择：有结构化输出的请求照样能走融合采样，会改变选择的只有要不要返回处理后的 logprobs（[「对融合采样选择的影响」](/sampling-operators.html#5-对融合采样选择的影响)）；
+- logits processor 和结构化输出的 bitmask 在这两次选择之前改写 logits，不参与选择：有结构化输出的请求照样能走融合采样，会改变选择的只有要不要返回处理后的 logprobs（[「对选择的影响」](/sampling-operators.html#4-对选择的影响)）；
 - 两次选择都在模型的 `forward` 之外，不进 CUDA Graph，是「每步定」的几项里仅有的在任何执行方式下都每步执行判断的（本章第 16 节）。
 
 ### 13. 编译期的融合 pass：绑相邻的图模式，编译时定

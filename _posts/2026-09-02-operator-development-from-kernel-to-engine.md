@@ -439,20 +439,21 @@ attention 的 kernel 读的是一块跨步存在、由别的调用写好的显�
 
 这一篇会讨论：
 
-- 采样算什么：temperature、top-k、top-p、抽样四步和 Gumbel-max，6 个词的词表手算；
-- 最小实现：两种抽法，每个请求一个 seed，以及由（seed，位置，token 编号）散列出、不存状态的噪声；
+- 采样算什么：temperature、top-k、top-p、抽样四步和 Gumbel-max，5 个请求、6 个词的词表手算；
+- 自己写：排序版的过滤，由（seed，位置，token 编号）算出、不存状态的噪声，最小的 Triton kernel；
+- 不排序的过滤：找一个门槛（vLLM 的 Triton 过滤），或者先抽一个再核对（FlashInfer）；
 - 两条路：融合采样（FlashInfer 或 XPU 的一个 kernel 做完过滤和抽样）与分步采样（Triton 过滤 + Gumbel kernel）；
 - 融合采样的四个排除条件，以及带 seed 的批为什么不走它：Gumbel kernel 的噪声由（seed，位置，token 编号）散列得到，融合 kernel 的随机数不受每请求的 seed 控制；选择是整批的，一个请求不满足，整批走分步；
 - 加一种融合采样 kernel：要改的四处，kernel 要保证 −∞ 的 token 一次都抽不到、大量 −∞ 时不出 NaN；
 - 采样之前的改写：model runner 里先屏蔽固定 token、应用结构化输出的 bitmask；`Sampler` 里依次是 logit bias、惩罚、屏蔽词、自定义 processor、思考预算、温度、min-p；它们只改 logits 的值，不影响融合采样的选择；
-- 投机解码的验证：按 min(1, p/q) 接受草稿，第一个被拒的位置从 (p − q)+ 归一化后重采样，全部接受再抽一个 bonus；词表 4、k = 2 的手算；vLLM 用四个 Triton kernel 实现，一步里只要有草稿 token，整批走 `RejectionSampler`，不用融合采样；
+- 投机解码的验证：按 min(1, p/q) 接受草稿，第一个被拒的位置从 (p − q)+ 归一化后重采样，全部接受再抽一个 bonus；词表 6、两个草稿的手算；vLLM 用四个 Triton kernel 实现，一步里只要有草稿 token，整批走 `RejectionSampler`，不用融合采样；
 - 代价与 CUDA Graph：每步多几次判断、同一个请求的结果可能随拼批对象而变（带 seed 管住）、测试矩阵变大；采样在图外，每步都判断；和 all-reduce 对照，选择发生的三个时间点。
 
 核心问题是：
 
 > **每步才能定的选择写在哪里，代价是什么？[^q19] 投机解码的验证怎样保证输出的分布和不投机时完全一样？[^q20]**
 
-实践：`per-step-selection/` 下的 `sampling.py` 实现过滤、两种抽法和由（seed，位置，token）算噪声的 Gumbel-max；`logits_pipeline.py` 按 vLLM 的顺序做 bitmask、logit bias、惩罚、温度、min-p 和 top-k / top-p；`spec_decode_rejection.py` 对一个请求逐位置做拒绝采样，用 50 万次试验核对输出分布。
+实践：`per-step-selection/` 下的 `sampling.py` 实现过滤、两种抽法和由（seed，位置，token）算噪声的 Gumbel-max；`logits_pipeline.py` 按 vLLM 的顺序做 bitmask、logit bias、惩罚、温度、min-p 和 top-k / top-p；`spec_decode_rejection.py` 对一个请求逐位置做拒绝采样，用 50 万次试验核对输出分布；`triton_gumbel.py` 是最小的 Triton kernel，没有 GPU 时用解释器跑。
 
 文章：[《采样算子——每步按请求选实现》](/sampling-operators.html)
 
@@ -591,7 +592,7 @@ attention 的 kernel 读的是一块跨步存在、由别的调用写好的显�
 | 《MoE 层（上）：算什么、怎样分段、现有实现》 | [`operator-development/moe-layer/`](https://github.com/arganzheng/ai-learning-labs/tree/main/operator-development/moe-layer)：`moe_min.py`、`triton_grouped_gemm.py`、`moe_modular.py` 第 1、2 段 | 朴素版、排序版、补齐布局；分组矩阵乘的 Triton kernel；分成两段的版本 | 三个索引数组；两段靠什么对上 |
 | 《MoE 层（下）：选择、调参与接入》 | [`operator-development/moe-layer/`](https://github.com/arganzheng/ai-learning-labs/tree/main/operator-development/moe-layer)：`moe_select.py`、`moe_modular.py` 第 4–6 段、`sorted_experts.py` | 逐个询问候选；按本步 token 数查分块参数；写一个新专家类 | DeepEP low-latency 时前 10 个候选被拒<br/>300 个 token 取键 256<br/>补位行输出为 0 |
 | 《通信算子——all-reduce 及其与计算的重叠》 | [`operator-development/per-step-selection/`](https://github.com/arganzheng/ai-learning-labs/tree/main/operator-development/per-step-selection)：`shm_all_reduce.py`、`triton_all_reduce.py`、`rs_ag_overlap.py` | 共享内存版 all-reduce 与按大小选<br/>相加的 Triton kernel<br/>reduce-scatter 加 all-gather<br/>分块 GEMM + 逐块发送 | 少一次等待就会读到下一次的数；分块不改变结果 |
-| 《采样算子——每步按请求选实现》 | [`operator-development/per-step-selection/`](https://github.com/arganzheng/ai-learning-labs/tree/main/operator-development/per-step-selection)：`sampling.py`、`logits_pipeline.py`、`spec_decode_rejection.py` | 过滤、Gumbel-max、不存状态的噪声<br/>logits 改写的顺序<br/>拒绝采样 | 同一个 seed 可复现；拒绝采样的输出分布等于目标分布 |
+| 《采样算子——每步按请求选实现》 | [`operator-development/per-step-selection/`](https://github.com/arganzheng/ai-learning-labs/tree/main/operator-development/per-step-selection)：`sampling.py`、`logits_pipeline.py`、`spec_decode_rejection.py`、`triton_gumbel.py` | 过滤、Gumbel-max、不存状态的噪声<br/>logits 改写的顺序<br/>拒绝采样 | 同一个 seed 可复现；拒绝采样的输出分布等于目标分布 |
 | 《带反向的算子》 | [`operator-development/backward-operators/`](https://github.com/arganzheng/ai-learning-labs/tree/main/operator-development/backward-operators) | RMSNorm 的三个带反向的版本、autograd 图、原地修改、带 dropout 的重计算<br/>前向、反向各一个 Triton kernel | 各版本保存了什么；重算两遍不一致时不报错<br/>`dw` 两步归约的结果逐位可复现 |
 | 《融合优化器》 | [`operator-development/training-only-operators/`](https://github.com/arganzheng/ai-learning-labs/tree/main/operator-development/training-only-operators)：`adamw_three_ways.py` | AdamW 的三种写法、自己的 `Optimizer` 子类与 checkpoint | 只恢复参数时训练结果不同 |
 | 《FP8 训练算子：缩放系数从哪来》 | [`operator-development/training-only-operators/`](https://github.com/arganzheng/ai-learning-labs/tree/main/operator-development/training-only-operators)：`fake_fp8_linear.py`、`fp8_scaling_recipes.py` | 带 amax 历史的假 FP8 线性层；四种 recipe 在两组输入上的误差 | 重计算要换回旧状态；量级差很多时，按块的误差不变 |
@@ -688,8 +689,8 @@ vLLM IR 是 vLLM 在模型层和各家 kernel 之间加的一层函数式算子�
 [^q16]: 写一个 `FusedMoEExpertsModular` 的子类（kernel 自己做路由的继承 `FusedMoEExpertsMonolithic`），实现九个方法：六个能力声明 `activation_format`、`_supports_current_device`、`_supports_no_act_and_mul`、`_supports_quant_scheme`、`_supports_activation`、`_supports_parallel_config`，以及每步用到的 `workspace_shapes`、`finalize_weight_and_reduce_impl`、`apply`。登记在 `fused_moe/oracle/` 下对应量化格式的文件里：后端枚举、`backend_to_kernel_cls`、候选表的位置、`--moe-backend` 名字的映射。树外插件不改仓库：平台类重写 `get_moe_backends()`（v0.35.0 只有 FP8 的 oracle 会查它），或者用 `CustomOp.register_oot`、`PluggableLayer.register_oot` 换掉更大的一块。详见[《MoE 层（下）：选择、调参与接入》的第五章](/moe-layer-operators-selection-and-integration.html#七接进-vllm加一种专家实现)。
 [^q17]: 线性层和 attention 的实现绑的是持久的东西（重排过的权重、按后端形状分配的 KV cache），这些东西启动时就有，而且定了之后换不了。all-reduce 绑的是本次输入的属性：最优实现取决于消息字节数，Llama 3 8B 上从 1 个 token 的 8 KiB 到 8192 个 token 的 64 MiB，跨四个数量级；小消息要固定开销小的实现，大消息要带宽利用高的实现。消息大小每步都在变，启动时无从得知，所以所有候选在启动时建好、常驻，`CudaCommunicator.all_reduce` 每次调用按固定顺序逐个问 `should_*`，第一个答应的执行。详见[《通信算子——all-reduce 及其与计算的重叠》的第二章](/communication-operators-all-reduce-and-overlap.html#二all-reduce-算什么)和[第五章](/communication-operators-all-reduce-and-overlap.html#五每次调用怎样选)。
 [^q18]: 挑到最快的实现，通信仍然排在 GEMM 之后、下一次计算之前。拆成 reduce-scatter 和 all-gather（序列并行）有两个好处：一是中间逐 token 的加残差、RMSNorm 每张卡只做 T/n 个 token；二是每块数据只有一个去向，reduce-scatter 的第 d 块只依赖 GEMM 输出里属于 rank d 的那几行，all-gather 之后 GEMM 的第 s 段只依赖第 s 段输入，于是 GEMM 可以按同样的边界分块，算完一块传一块，把通信藏到计算后面。搬的字节数不变：all-reduce 本来就是 reduce-scatter 加 all-gather。做法有三种：分解成几次小 GEMM 用两条 stream 交替，一个 kernel 里按 tile 交错（vLLM 的 `GemmRsAr`），GEMM kernel 按信号读输入；门槛都是 token 数够多才融合。详见[《通信算子——all-reduce 及其与计算的重叠》的第八章](/communication-operators-all-reduce-and-overlap.html#八把-all-reduce-拆成-reduce-scatter-与-all-gather)和[第十章](/communication-operators-all-reduce-and-overlap.html#十现有的三种重叠做法与选择)。
-[^q19]: 写在调用路径上：`Sampler.sample` 里的 `fused_sampler_eligible`，四个条件任一成立就不走融合采样（这一批没有任何请求开 top-k 或 top-p、有请求要返回处理后的 logprobs、有贪心请求、有请求显式带了 `seed`）；更外一层，`GPUModelRunner.sample` 看这一批有没有草稿 token，决定交给 `Sampler` 还是 `RejectionSampler`。判断只读 CPU 上的 NumPy 数组。代价是每步多几次 Python 里的判断、同一个请求的结果可能随拼批对象而变（带 seed 可以管住）、测试矩阵变大；采样在 CUDA Graph 之外，每步都真的执行这些判断。详见[《采样算子——每步按请求选实现》的第四章](/sampling-operators.html#四vllm-的采样实现与每步的选择)和[第九章](/sampling-operators.html#九每步才定的共同结构与代价)。
-[^q20]: 用拒绝采样：位置 i 的草稿 token x 以概率 min(1, p(x)/q(x)) 接受；第一个被拒的位置从 max(0, p − q) 归一化后的分布重新抽，之后的草稿作废；全部接受再从下一个位置的 p 抽一个 bonus。一个位置输出 x 的概率是 min(p(x), q(x)) 加上「被拒的概率 × 剩余分布在 x 上的值」，两项之和正好是 p(x)。词表 4、k = 2 的例子里位置 2：min(p, q) = [0.1, 0.2, 0.3, 0.1]，被拒概率 0.3 乘剩余分布 [1/3, 2/3, 0, 0] 得 [0.1, 0.2, 0, 0]，相加就是 p₂ = [0.2, 0.4, 0.3, 0.1]。草稿差只降低接受率，不影响分布。详见[《采样算子——每步按请求选实现》的第七章](/sampling-operators.html#七投机解码的验证与拒绝采样)。
+[^q19]: 写在调用路径上：`Sampler.sample` 里的 `fused_sampler_eligible`，四个条件任一成立就不走融合采样（这一批没有任何请求开 top-k 或 top-p、有请求要返回处理后的 logprobs、有贪心请求、有请求显式带了 `seed`）；更外一层，`GPUModelRunner.sample` 看这一批有没有草稿 token，决定交给 `Sampler` 还是 `RejectionSampler`。判断只读 CPU 上的 NumPy 数组。代价是每步多几次 Python 里的判断、同一个请求的结果可能随拼批对象而变（带 seed 可以管住）、测试矩阵变大；采样在 CUDA Graph 之外，每步都真的执行这些判断。详见[《采样算子——每步按请求选实现》的第五章](/sampling-operators.html#五每步怎样选实现)和[第十章](/sampling-operators.html#十每步才选的代价)。
+[^q20]: 用拒绝采样：位置 i 的草稿 token x 以概率 min(1, p(x)/q(x)) 接受；第一个被拒的位置从 max(0, p − q) 归一化后的分布重新抽，之后的草稿作废；全部接受再从下一个位置的 p 抽一个 bonus。一个位置输出 x 的概率是 min(p(x), q(x)) 加上「被拒的概率 × 剩余分布在 x 上的值」，两项之和正好是 p(x)。6 个词的例子里位置 1：min(p, q) = [8, 18, 4, 40, 5, 5]%，被拒的 20% 乘剩余分布 [0, 0.5, 0, 0, 0.5, 0] 得 [0, 10, 0, 0, 10, 0]%，相加就是 p₁ = [8, 28, 4, 40, 15, 5]%。草稿差只降低接受率，不影响分布。详见[《采样算子——每步按请求选实现》的第八章](/sampling-operators.html#八投机解码的验证)。
 [^q21]: 三样。一是反向：给定损失对输出的梯度，算出对 `weight` 和对 `x` 的梯度，以一条求导规则或一个 `backward` 的形式交出。二是为反向保存的张量：`x`、`weight` 和每行的 $$r$$，为了不在反向重算 $$r$$，前向通常多返回它作为第二个输出；保存的是前向那块内存的引用，要一直占到反向，所以算子不能原地改写被保存的张量。三是可重放：打开重计算时这一段前向会被执行两遍，算子的随机数要从可恢复的生成器取，前向不能有只该发生一次的副作用。验收上再多一个 float64 下的 `gradcheck`。详见[《带反向的算子》的第六章](/operators-with-backward.html#六为反向保存的张量)和[第七章](/operators-with-backward.html#七重计算被重算的一段要能重放)。
 [^q22]: 五种。前向能用原语拼出来、保存量和 kernel 数都可接受时，什么都不写，反向由每个原语的规则自动得到；算子要进 PyTorch 主仓库时，在 `derivatives.yaml` 里写一条规则；原语版多存了中间结果、或反向 kernel 太多、而编译器又解决不了时，写 `torch.autograd.Function`，自己决定存什么；前向是外部 kernel、并且要让编译器和导出工具把它当成一个有 schema 的算子时，用 `torch.library.custom_op` 加 `register_autograd`，它只接受函数式的算子；反向的几次读写值得合并时，把后两种的 `backward` 换成一个手写的融合 kernel。详见[《带反向的算子》的第四章](/operators-with-backward.html#四写反向的五种方式)。
 [^q23]: 优化器的状态是每个参数张量一份 `exp_avg`、`exp_avg_sq`（形状、类型、设备都和参数相同）和一个标量 `step`，存在优化器对象的 `self.state[p]` 字典里，第一次 `step()` 时才创建；Llama 3 8B 用 float32 时占 64.2 GB。它经 `optimizer.state_dict()` 进 checkpoint，键是参数的序号，加载时按构造优化器时的参数顺序对回去。丢了不报错：$$m$$、$$v$$ 从 0 重新累积，步数从 1 开始，头一段更新量和不中断的训练不同。详见[《融合优化器》的第二章](/fused-optimizer-operators.html#二adamw-的一步算什么)和[第六章](/fused-optimizer-operators.html#六自己写一个融合优化器要交什么)。

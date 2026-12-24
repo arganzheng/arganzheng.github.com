@@ -434,6 +434,10 @@ Only what the repo does not show. Series are named by key.
 - All-reduce: the same 7 tokens on two cards, 2 numbers per token, W [[1,10],[2,30]]: card 0's partial sums land in the ones
   digit, card 1's in the tens (t0: [1,2] + [20,60] = [21,62]); reduce-scatter pads 7 to 8. Values: `shm_all_reduce.py`,
   `rs_ag_overlap.py`. Real size: Llama 3 8B on four H100s, batches of 7 / 1000 / 2048 / 8192 tokens (four implementations).
+- Sampling: the same 5 requests give 5 rows of logits over 6 "词" (0–5). R0 [2,1,.5,0,−1,−2] τ .5, top-k 3, top-p .9; R1 about
+  8/28/4/40/15/5 %, top-p .8; R2 [1,2,0,1.5,−1,.5] top-p .9, seed 42; R3 [.5,0,3,1,−1,2] greedy; R4 [3,1,2.5,2,0,−1] top-k 3,
+  grammar allows 1, 3, 4 (bitmask 26). Speculative: R1 with drafts [3, 2]. Values: `sampling.py`, `logits_pipeline.py`,
+  `spec_decode_rejection.py`.
 - Weight-side operators (low-bit linear) use the 8 weights 0.13, −0.40, 0.33, 0.05, −0.21, 0.56, −0.07, 0.30.
 - Real sizes: Llama 3 8B `qkv_proj` (4096 × 6144).
 - One post uses one example throughout; a second one only for what the first cannot show, and say why.
