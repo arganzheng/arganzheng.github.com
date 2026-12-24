@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 248" width="760" height="248" role="img" aria-labelledby="t d">
+<title id="t">五种配置下每个参数一步读写的字节数</title>
+<desc id="d">for 循环与 foreach 80，fused 28，配 GradScaler 32，m、v 用 bf16 时 20。</desc>
+<defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
+<marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
+.title{font-size:15px;font-weight:700}.sub{font-size:12px;font-weight:700}.note{font-size:11px;fill:#40566f}.c{fill:#8a97a5}.cellt{font-size:11px}
+.mono{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.mono12{font-family:"DejaVu Sans Mono",monospace;font-size:12px}.monob{font-family:"DejaVu Sans Mono",monospace;font-size:13px;font-weight:700}
+.arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
+.g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}.num{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.numb{font-family:"DejaVu Sans Mono",monospace;font-size:11px;font-weight:700}.tick{font-size:10.5px;fill:#5b6b7b}.sm{font-size:10.5px}.off{font-family:"DejaVu Sans Mono",monospace;font-size:11px;fill:#a0abb5}</style></defs>
+<rect width="760" height="248" fill="#fff" />
+<text class="title" x="12" y="22">每个参数一步要读写多少字节</text>
+<text class="cellt" x="160" y="58" text-anchor="end">for 循环</text>
+<rect x="170" y="40" width="296.0" height="28" fill="#ffcdd2" stroke="#c62828" stroke-width="1.2" />
+<text class="numb" x="318.0" y="57.96" text-anchor="middle">80</text>
+<text class="cellt" x="476.0" y="58">642 GB</text>
+<text class="cellt" x="160" y="92" text-anchor="end">foreach</text>
+<rect x="170" y="74" width="296.0" height="28" fill="#ffcdd2" stroke="#c62828" stroke-width="1.2" />
+<text class="numb" x="318.0" y="91.96" text-anchor="middle">80</text>
+<text class="cellt" x="476.0" y="92">642 GB，另要 32.1 GB 临时张量</text>
+<text class="cellt" x="160" y="126" text-anchor="end">fused</text>
+<rect x="170" y="108" width="103.60000000000001" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="numb" x="221.8" y="125.96" text-anchor="middle">28</text>
+<text class="cellt" x="283.6" y="126">225 GB</text>
+<text class="cellt" x="160" y="160" text-anchor="end">fused + GradScaler</text>
+<rect x="170" y="142" width="118.4" height="28" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<text class="numb" x="229.2" y="159.96" text-anchor="middle">32</text>
+<text class="cellt" x="298.4" y="160">257 GB：多写一次梯度</text>
+<text class="cellt" x="160" y="194" text-anchor="end">fused，m、v 存 bf16</text>
+<rect x="170" y="176" width="74.0" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="numb" x="207.0" y="193.96" text-anchor="middle">20</text>
+<text class="cellt" x="254.0" y="194">161 GB</text>
+<text class="note" x="12" y="232">右边是 Llama 3 8B 一步的合计（所有卡加起来，按源码算的账，没有在 GPU 上实测）</text>
+</svg>

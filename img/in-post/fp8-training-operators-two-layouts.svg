@@ -1,0 +1,119 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 280" width="760" height="280" role="img" aria-labelledby="t d">
+<title id="t">按行分块、按列分块与方块包含的数</title>
+<desc id="d">按行 1×2 时 -6 与 2 同块，按列 2×1 时 -6 与 0.3 同块，2×2 方块两个方向一致。</desc>
+<defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
+<marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
+.title{font-size:15px;font-weight:700}.sub{font-size:12px;font-weight:700}.note{font-size:11px;fill:#40566f}.c{fill:#8a97a5}.cellt{font-size:11px}
+.mono{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.mono12{font-family:"DejaVu Sans Mono",monospace;font-size:12px}.monob{font-family:"DejaVu Sans Mono",monospace;font-size:13px;font-weight:700}
+.arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
+.g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}.num{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.numb{font-family:"DejaVu Sans Mono",monospace;font-size:11px;font-weight:700}.tick{font-size:10.5px;fill:#5b6b7b}.sm{font-size:10.5px}.off{font-family:"DejaVu Sans Mono",monospace;font-size:11px;fill:#a0abb5}</style></defs>
+<rect width="760" height="280" fill="#fff" />
+<text class="title" x="12" y="22">前向按行读权重，反向按列读：两边的「一块」不是同样的数</text>
+<text class="sub" x="20" y="50">前向：每行切成 1 × 2</text>
+<rect x="20" y="60" width="52" height="32" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="46.0" y="79.96" text-anchor="middle">0.5</text>
+<rect x="72" y="60" width="52" height="32" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="98.0" y="79.96" text-anchor="middle">−0.25</text>
+<rect x="124" y="60" width="52" height="32" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="150.0" y="79.96" text-anchor="middle">0.01</text>
+<rect x="176" y="60" width="52" height="32" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="202.0" y="79.96" text-anchor="middle">0.02</text>
+<rect x="20" y="92" width="52" height="32" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="46.0" y="111.96" text-anchor="middle">1</text>
+<rect x="72" y="92" width="52" height="32" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="98.0" y="111.96" text-anchor="middle">0.75</text>
+<rect x="124" y="92" width="52" height="32" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="150.0" y="111.96" text-anchor="middle">−0.03</text>
+<rect x="176" y="92" width="52" height="32" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="202.0" y="111.96" text-anchor="middle">0.005</text>
+<rect x="20" y="124" width="52" height="32" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<text class="num" x="46.0" y="143.96" text-anchor="middle">−6</text>
+<rect x="72" y="124" width="52" height="32" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<text class="num" x="98.0" y="143.96" text-anchor="middle">2</text>
+<rect x="124" y="124" width="52" height="32" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="150.0" y="143.96" text-anchor="middle">0.1</text>
+<rect x="176" y="124" width="52" height="32" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="202.0" y="143.96" text-anchor="middle">−0.2</text>
+<rect x="20" y="156" width="52" height="32" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="46.0" y="175.96" text-anchor="middle">0.3</text>
+<rect x="72" y="156" width="52" height="32" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="98.0" y="175.96" text-anchor="middle">0.6</text>
+<rect x="124" y="156" width="52" height="32" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="150.0" y="175.96" text-anchor="middle">0.05</text>
+<rect x="176" y="156" width="52" height="32" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="202.0" y="175.96" text-anchor="middle">0.4</text>
+<text class="cellt" x="20" y="210">−6 所在的块：−6、2</text>
+<text class="cellt" x="20" y="228">最大值 6</text>
+<text class="sub" x="276" y="50">反向：每列切成 2 × 1</text>
+<rect x="276" y="60" width="52" height="32" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="302.0" y="79.96" text-anchor="middle">0.5</text>
+<rect x="328" y="60" width="52" height="32" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="354.0" y="79.96" text-anchor="middle">−0.25</text>
+<rect x="380" y="60" width="52" height="32" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<text class="num" x="406.0" y="79.96" text-anchor="middle">0.01</text>
+<rect x="432" y="60" width="52" height="32" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="458.0" y="79.96" text-anchor="middle">0.02</text>
+<rect x="276" y="92" width="52" height="32" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="302.0" y="111.96" text-anchor="middle">1</text>
+<rect x="328" y="92" width="52" height="32" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="354.0" y="111.96" text-anchor="middle">0.75</text>
+<rect x="380" y="92" width="52" height="32" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<text class="num" x="406.0" y="111.96" text-anchor="middle">−0.03</text>
+<rect x="432" y="92" width="52" height="32" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="458.0" y="111.96" text-anchor="middle">0.005</text>
+<rect x="276" y="124" width="52" height="32" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="302.0" y="143.96" text-anchor="middle">−6</text>
+<rect x="328" y="124" width="52" height="32" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="354.0" y="143.96" text-anchor="middle">2</text>
+<rect x="380" y="124" width="52" height="32" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="406.0" y="143.96" text-anchor="middle">0.1</text>
+<rect x="432" y="124" width="52" height="32" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="458.0" y="143.96" text-anchor="middle">−0.2</text>
+<rect x="276" y="156" width="52" height="32" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="302.0" y="175.96" text-anchor="middle">0.3</text>
+<rect x="328" y="156" width="52" height="32" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="354.0" y="175.96" text-anchor="middle">0.6</text>
+<rect x="380" y="156" width="52" height="32" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="406.0" y="175.96" text-anchor="middle">0.05</text>
+<rect x="432" y="156" width="52" height="32" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="458.0" y="175.96" text-anchor="middle">0.4</text>
+<text class="cellt" x="276" y="210">−6 所在的块：−6、0.3</text>
+<text class="cellt r" x="276" y="228">同伴变了，要重新量化一份</text>
+<text class="sub" x="532" y="50">2 × 2 的块</text>
+<rect x="532" y="60" width="52" height="32" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="558.0" y="79.96" text-anchor="middle">0.5</text>
+<rect x="584" y="60" width="52" height="32" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="610.0" y="79.96" text-anchor="middle">−0.25</text>
+<rect x="636" y="60" width="52" height="32" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="662.0" y="79.96" text-anchor="middle">0.01</text>
+<rect x="688" y="60" width="52" height="32" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="714.0" y="79.96" text-anchor="middle">0.02</text>
+<rect x="532" y="92" width="52" height="32" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="558.0" y="111.96" text-anchor="middle">1</text>
+<rect x="584" y="92" width="52" height="32" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="610.0" y="111.96" text-anchor="middle">0.75</text>
+<rect x="636" y="92" width="52" height="32" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="662.0" y="111.96" text-anchor="middle">−0.03</text>
+<rect x="688" y="92" width="52" height="32" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="714.0" y="111.96" text-anchor="middle">0.005</text>
+<rect x="532" y="124" width="52" height="32" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="558.0" y="143.96" text-anchor="middle">−6</text>
+<rect x="584" y="124" width="52" height="32" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="610.0" y="143.96" text-anchor="middle">2</text>
+<rect x="636" y="124" width="52" height="32" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="662.0" y="143.96" text-anchor="middle">0.1</text>
+<rect x="688" y="124" width="52" height="32" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="714.0" y="143.96" text-anchor="middle">−0.2</text>
+<rect x="532" y="156" width="52" height="32" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="558.0" y="175.96" text-anchor="middle">0.3</text>
+<rect x="584" y="156" width="52" height="32" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="610.0" y="175.96" text-anchor="middle">0.6</text>
+<rect x="636" y="156" width="52" height="32" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="662.0" y="175.96" text-anchor="middle">0.05</text>
+<rect x="688" y="156" width="52" height="32" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="714.0" y="175.96" text-anchor="middle">0.4</text>
+<text class="cellt" x="532" y="210">−6 所在的块：−6、2、0.3、0.6</text>
+<text class="cellt g" x="532" y="228">按行按列看都是这一块</text>
+<text class="cellt" x="12" y="264">同一种颜色是一块（颜色会重复使用）。真实的块是 1 × 128 和 128 × 128。权重默认用方块，就是因为一份就够</text>
+</svg>

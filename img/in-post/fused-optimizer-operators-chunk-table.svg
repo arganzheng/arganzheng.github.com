@@ -1,0 +1,109 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 336" width="760" height="336" role="img" aria-labelledby="t d">
+<title id="t">把多个张量切块装进两次 kernel 启动</title>
+<desc id="d">三个张量 5、10、3 个数，每块 4 个，共 6 块；一次最多 4 块，分两次启动。</desc>
+<defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
+<marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
+.title{font-size:15px;font-weight:700}.sub{font-size:12px;font-weight:700}.note{font-size:11px;fill:#40566f}.c{fill:#8a97a5}.cellt{font-size:11px}
+.mono{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.mono12{font-family:"DejaVu Sans Mono",monospace;font-size:12px}.monob{font-family:"DejaVu Sans Mono",monospace;font-size:13px;font-weight:700}
+.arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
+.g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}.num{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.numb{font-family:"DejaVu Sans Mono",monospace;font-size:11px;font-weight:700}.tick{font-size:10.5px;fill:#5b6b7b}.sm{font-size:10.5px}.off{font-family:"DejaVu Sans Mono",monospace;font-size:11px;fill:#a0abb5}</style></defs>
+<rect width="760" height="336" fill="#fff" />
+<text class="title" x="12" y="22">很多张量，一次启动：先切块，再填一张「谁管哪块」的表</text>
+<text class="cellt" x="12" y="48">例子：每块 4 个数，一次启动最多装 4 块</text>
+<text class="cellt" x="76" y="79" text-anchor="end">张量 0</text>
+<rect x="86" y="62" width="24" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="98.0" y="78.96" text-anchor="middle">0</text>
+<rect x="110" y="62" width="24" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="122.0" y="78.96" text-anchor="middle">1</text>
+<rect x="134" y="62" width="24" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="146.0" y="78.96" text-anchor="middle">2</text>
+<rect x="158" y="62" width="24" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="170.0" y="78.96" text-anchor="middle">3</text>
+<rect x="190" y="62" width="24" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="202.0" y="78.96" text-anchor="middle">0</text>
+<text class="tick" x="134" y="102" text-anchor="middle">第 0 块</text>
+<text class="tick" x="202" y="102" text-anchor="middle">第 1 块</text>
+<text class="cellt" x="76" y="129" text-anchor="end">张量 1</text>
+<rect x="86" y="112" width="24" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="98.0" y="128.96" text-anchor="middle">0</text>
+<rect x="110" y="112" width="24" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="122.0" y="128.96" text-anchor="middle">1</text>
+<rect x="134" y="112" width="24" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="146.0" y="128.96" text-anchor="middle">2</text>
+<rect x="158" y="112" width="24" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="170.0" y="128.96" text-anchor="middle">3</text>
+<rect x="190" y="112" width="24" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="202.0" y="128.96" text-anchor="middle">0</text>
+<rect x="214" y="112" width="24" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="226.0" y="128.96" text-anchor="middle">1</text>
+<rect x="238" y="112" width="24" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="250.0" y="128.96" text-anchor="middle">2</text>
+<rect x="262" y="112" width="24" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="274.0" y="128.96" text-anchor="middle">3</text>
+<rect x="294" y="112" width="24" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="306.0" y="128.96" text-anchor="middle">0</text>
+<rect x="318" y="112" width="24" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="330.0" y="128.96" text-anchor="middle">1</text>
+<text class="tick" x="134" y="152" text-anchor="middle">第 0 块</text>
+<text class="tick" x="238" y="152" text-anchor="middle">第 1 块</text>
+<text class="tick" x="318" y="152" text-anchor="middle">第 2 块</text>
+<text class="cellt" x="76" y="179" text-anchor="end">张量 2</text>
+<rect x="86" y="162" width="24" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="98.0" y="178.96" text-anchor="middle">0</text>
+<rect x="110" y="162" width="24" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="122.0" y="178.96" text-anchor="middle">1</text>
+<rect x="134" y="162" width="24" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="146.0" y="178.96" text-anchor="middle">2</text>
+<text class="tick" x="122" y="202" text-anchor="middle">第 0 块</text>
+<text class="sub" x="480" y="64">第 1 次启动</text>
+<text class="cellt" x="542" y="89" text-anchor="end">线程块</text>
+<text class="cellt" x="542" y="117" text-anchor="end">哪个张量</text>
+<text class="cellt" x="542" y="145" text-anchor="end">第几块</text>
+<rect x="550" y="72" width="42" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="num" x="571.0" y="88.96" text-anchor="middle">0</text>
+<rect x="550" y="100" width="42" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="571.0" y="116.96" text-anchor="middle">0</text>
+<rect x="550" y="128" width="42" height="26" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="num" x="571.0" y="144.96" text-anchor="middle">0</text>
+<rect x="592" y="72" width="42" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="num" x="613.0" y="88.96" text-anchor="middle">1</text>
+<rect x="592" y="100" width="42" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="613.0" y="116.96" text-anchor="middle">0</text>
+<rect x="592" y="128" width="42" height="26" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="num" x="613.0" y="144.96" text-anchor="middle">1</text>
+<rect x="634" y="72" width="42" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="num" x="655.0" y="88.96" text-anchor="middle">2</text>
+<rect x="634" y="100" width="42" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="655.0" y="116.96" text-anchor="middle">1</text>
+<rect x="634" y="128" width="42" height="26" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="num" x="655.0" y="144.96" text-anchor="middle">0</text>
+<rect x="676" y="72" width="42" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="num" x="697.0" y="88.96" text-anchor="middle">3</text>
+<rect x="676" y="100" width="42" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="697.0" y="116.96" text-anchor="middle">1</text>
+<rect x="676" y="128" width="42" height="26" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="num" x="697.0" y="144.96" text-anchor="middle">1</text>
+<text class="sub" x="480" y="182">第 2 次启动</text>
+<text class="cellt" x="542" y="207" text-anchor="end">线程块</text>
+<text class="cellt" x="542" y="235" text-anchor="end">哪个张量</text>
+<text class="cellt" x="542" y="263" text-anchor="end">第几块</text>
+<rect x="550" y="190" width="42" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="num" x="571.0" y="206.96" text-anchor="middle">0</text>
+<rect x="550" y="218" width="42" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="571.0" y="234.96" text-anchor="middle">1</text>
+<rect x="550" y="246" width="42" height="26" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="num" x="571.0" y="262.96" text-anchor="middle">2</text>
+<rect x="592" y="190" width="42" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="num" x="613.0" y="206.96" text-anchor="middle">1</text>
+<rect x="592" y="218" width="42" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="613.0" y="234.96" text-anchor="middle">2</text>
+<rect x="592" y="246" width="42" height="26" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="num" x="613.0" y="262.96" text-anchor="middle">0</text>
+<path class="arr" d="M410,110 L470,110" marker-end="url(#ar)" />
+<text class="tick" x="440" y="102" text-anchor="middle">装满</text>
+<path class="arr" d="M410,220 L470,220" marker-end="url(#ar)" />
+<text class="tick" x="440" y="212" text-anchor="middle">剩下的</text>
+<text class="cellt" x="12" y="300">每个线程块拿自己的编号去查表，就知道该算哪个张量的哪一段。表里还有各张量在 p、g、m、v 里的地址</text>
+<text class="cellt" x="12" y="320">PyTorch v2.14.0 每块 65536 个数，一次最多 320 块（用 CUDA 13 构建时 2240 块），装不下就再启动一次</text>
+</svg>

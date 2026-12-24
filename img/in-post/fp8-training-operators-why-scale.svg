@@ -1,0 +1,60 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 232" width="760" height="232" role="img" aria-labelledby="t d">
+<title id="t">权重不乘 scale 与乘 scale 后转 FP8 的结果</title>
+<desc id="d">直接转时 0.0005 变成 0；先乘 34461.5 再转，四个数都保住。</desc>
+<defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
+<marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
+.title{font-size:15px;font-weight:700}.sub{font-size:12px;font-weight:700}.note{font-size:11px;fill:#40566f}.c{fill:#8a97a5}.cellt{font-size:11px}
+.mono{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.mono12{font-family:"DejaVu Sans Mono",monospace;font-size:12px}.monob{font-family:"DejaVu Sans Mono",monospace;font-size:13px;font-weight:700}
+.arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
+.g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}.num{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.numb{font-family:"DejaVu Sans Mono",monospace;font-size:11px;font-weight:700}.tick{font-size:10.5px;fill:#5b6b7b}.sm{font-size:10.5px}.off{font-family:"DejaVu Sans Mono",monospace;font-size:11px;fill:#a0abb5}</style></defs>
+<rect width="760" height="232" fill="#fff" />
+<text class="title" x="12" y="22">不乘 scale：权重本来就小，转成 FP8 后有的变粗，有的变成 0</text>
+<text class="cellt" x="190" y="59" text-anchor="end">权重</text>
+<rect x="200" y="42" width="110" height="26" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<text class="num" x="255.0" y="58.96" text-anchor="middle">0.013</text>
+<rect x="310" y="42" width="110" height="26" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<text class="num" x="365.0" y="58.96" text-anchor="middle">−0.004</text>
+<rect x="420" y="42" width="110" height="26" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<text class="num" x="475.0" y="58.96" text-anchor="middle">0.0021</text>
+<rect x="530" y="42" width="110" height="26" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<text class="num" x="585.0" y="58.96" text-anchor="middle">0.0005</text>
+<text class="cellt" x="190" y="103" text-anchor="end">直接转成 FP8</text>
+<rect x="200" y="86" width="110" height="26" fill="#ffcdd2" stroke="#c62828" stroke-width="1.2" />
+<text class="num" x="255.0" y="102.96" text-anchor="middle">0.013672</text>
+<rect x="310" y="86" width="110" height="26" fill="#ffcdd2" stroke="#c62828" stroke-width="1.2" />
+<text class="num" x="365.0" y="102.96" text-anchor="middle">−0.003906</text>
+<rect x="420" y="86" width="110" height="26" fill="#ffcdd2" stroke="#c62828" stroke-width="1.2" />
+<text class="num" x="475.0" y="102.96" text-anchor="middle">0.001953</text>
+<rect x="530" y="86" width="110" height="26" fill="#ffcdd2" stroke="#c62828" stroke-width="1.2" />
+<text class="num" x="585.0" y="102.96" text-anchor="middle">0</text>
+<text class="cellt" x="652" y="103.0">最后一个没了</text>
+<text class="cellt" x="190" y="147" text-anchor="end">先乘 34461.5</text>
+<rect x="200" y="130" width="110" height="26" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="num" x="255.0" y="146.96" text-anchor="middle">448</text>
+<rect x="310" y="130" width="110" height="26" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="num" x="365.0" y="146.96" text-anchor="middle">−137.85</text>
+<rect x="420" y="130" width="110" height="26" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="num" x="475.0" y="146.96" text-anchor="middle">72.37</text>
+<rect x="530" y="130" width="110" height="26" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="num" x="585.0" y="146.96" text-anchor="middle">17.23</text>
+<text class="cellt" x="190" y="177" text-anchor="end">转成 FP8</text>
+<rect x="200" y="160" width="110" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="255.0" y="176.96" text-anchor="middle">448</text>
+<rect x="310" y="160" width="110" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="365.0" y="176.96" text-anchor="middle">−144</text>
+<rect x="420" y="160" width="110" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="475.0" y="176.96" text-anchor="middle">72</text>
+<rect x="530" y="160" width="110" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="585.0" y="176.96" text-anchor="middle">18</text>
+<text class="cellt" x="190" y="207" text-anchor="end">再除回来</text>
+<rect x="200" y="190" width="110" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="255.0" y="206.96" text-anchor="middle">0.013</text>
+<rect x="310" y="190" width="110" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="365.0" y="206.96" text-anchor="middle">−0.004179</text>
+<rect x="420" y="190" width="110" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="475.0" y="206.96" text-anchor="middle">0.002089</text>
+<rect x="530" y="190" width="110" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="585.0" y="206.96" text-anchor="middle">0.000522</text>
+<text class="cellt" x="652" y="207.0">误差都在 5% 内</text>
+</svg>

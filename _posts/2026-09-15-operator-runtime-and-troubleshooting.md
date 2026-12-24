@@ -869,8 +869,8 @@ flowchart TB
 | 通信与 GEMM 的重叠 | `GEMM-RS is enabled.`<br/>或告警 `GEMM-RS is disabled because …`<br/>某些层不能用时告警 `Some projections are incompatible with GEMM-RS/AR; using the unfused path instead.` | — | 某一次调用走没走融合 kernel 不记录：拿 `should_run` 的 128 和模型自己的门槛对当时的 token 数<br/>被捕获成图的 batch 一律不走 `sp_all_gather_matmul` | [《通信算子——all-reduce 及其与计算的重叠》「确认线上用的是哪个」](/communication-operators-all-reduce-and-overlap.html#2-确认线上用的是哪个) |
 | 采样 | `Using FlashInfer for top-p & top-k sampling.`<br/>或告警 `FlashInfer top-p/top-k sampling unavailable: …; falling back.` | 无 | 某一步走没走融合采样，看这一批请求有没有触发排除条件<br/>开投机解码时，这一步走没走 `RejectionSampler`，看这一批有没有草稿 token；验证方法看启动参数 `rejection_sample_method`<br/>结构化输出的 bitmask 和 logits processor 不改变选择，只有要返回处理后的 logprobs 时走分步 | [《采样算子——每步按请求选实现》「确认走了哪条路」](/sampling-operators.html#2-确认走了哪条路) |
 | 融合 pass（开编译时） | 无 | `fusion pass matches: {…}`：每个 pass 匹配了多少处<br/>各 pass 自己的 `Replaced N patterns` | 设 `-cc.debug_dump_path=<目录>`，看每个 pass 前后的图 | [第五章第 6 节](#6-确认融合有没有生效) |
-| 融合优化器（PyTorch、Megatron-LM） | — | — | 读优化器对象：PyTorch 看 `param_groups` 里的 `fused`、`foreach`（都是 `None` 时每次 `step` 才定）<br/>profiler 的 `Optimizer.step#…` 区间里是不是融合算子<br/>Megatron-LM 看 `USING_PYTORCH_OPTIMIZER` 和优化器对象的类型 | [《融合优化器》「测试与验收」](/fused-optimizer-operators.html#3-测试与验收) |
-| FP8 训练的 recipe（Transformer Engine） | — | — | 打印模块的 `fp8_meta["recipe"]`<br/>看量化后张量的类型：`Float8Tensor`、`Float8BlockwiseQTensor`、`MXFP8Tensor`<br/>delayed scaling 再看 scale 是否离开了初值 1 | [《FP8 训练算子：缩放系数从哪来》「测试与验收」](/fp8-training-operators.html#2-测试与验收) |
+| 融合优化器（PyTorch、Megatron-LM） | — | — | 读优化器对象：PyTorch 看 `param_groups` 里的 `fused`、`foreach`（都是 `None` 时每次 `step` 才定）<br/>profiler 的 `Optimizer.step#…` 区间里是不是融合算子<br/>Megatron-LM 看 `USING_PYTORCH_OPTIMIZER` 和优化器对象的类型 | [《融合优化器》「测试与验收」](/fused-optimizer-operators.html#6-测试与验收) |
+| FP8 训练的 recipe（Transformer Engine） | — | — | 打印模块的 `fp8_meta["recipe"]`<br/>看量化后张量的类型：`Float8Tensor`、`Float8BlockwiseQTensor`、`MXFP8Tensor`<br/>delayed scaling 再看 scale 是否离开了初值 1 | [《FP8 训练算子：缩放系数从哪来》「验收清单」](/fp8-training-operators.html#2-验收清单) |
 
 Table: 各类算子确认实际实现的办法（vLLM v0.35.0；融合优化器一行对着 PyTorch v2.14.0 与 Megatron-LM core_v0.18.0，FP8 训练的 recipe 一行对着 Transformer Engine v2.18）
 

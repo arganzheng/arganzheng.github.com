@@ -1,0 +1,136 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 242" width="760" height="242" role="img" aria-labelledby="t d">
+<title id="t">for 循环与 foreach 的执行顺序</title>
+<desc id="d">3 个张量各 8 步：for 循环发起 24 次，foreach 发起 8 次。</desc>
+<defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
+<marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
+.title{font-size:15px;font-weight:700}.sub{font-size:12px;font-weight:700}.note{font-size:11px;fill:#40566f}.c{fill:#8a97a5}.cellt{font-size:11px}
+.mono{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.mono12{font-family:"DejaVu Sans Mono",monospace;font-size:12px}.monob{font-family:"DejaVu Sans Mono",monospace;font-size:13px;font-weight:700}
+.arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
+.g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}.num{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.numb{font-family:"DejaVu Sans Mono",monospace;font-size:11px;font-weight:700}.tick{font-size:10.5px;fill:#5b6b7b}.sm{font-size:10.5px}.off{font-family:"DejaVu Sans Mono",monospace;font-size:11px;fill:#a0abb5}</style></defs>
+<rect width="760" height="242" fill="#fff" />
+<text class="title" x="12" y="22">同样 24 件小事，两种顺序</text>
+<text class="sub" x="12" y="50">for 循环：一个张量做完 8 步，再做下一个</text>
+<text class="tick" x="91" y="72" text-anchor="middle">p×</text>
+<text class="tick" x="125" y="72" text-anchor="middle">m</text>
+<text class="tick" x="159" y="72" text-anchor="middle">v×</text>
+<text class="tick" x="193" y="72" text-anchor="middle">v+</text>
+<text class="tick" x="227" y="72" text-anchor="middle">√</text>
+<text class="tick" x="261" y="72" text-anchor="middle">÷</text>
+<text class="tick" x="295" y="72" text-anchor="middle">+ε</text>
+<text class="tick" x="329" y="72" text-anchor="middle">p−</text>
+<text class="cellt" x="66" y="97" text-anchor="end">张量 0</text>
+<rect x="74" y="80" width="32" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="90.0" y="97.96" text-anchor="middle">1</text>
+<rect x="108" y="80" width="32" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="124.0" y="97.96" text-anchor="middle">2</text>
+<rect x="142" y="80" width="32" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="158.0" y="97.96" text-anchor="middle">3</text>
+<rect x="176" y="80" width="32" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="192.0" y="97.96" text-anchor="middle">4</text>
+<rect x="210" y="80" width="32" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="226.0" y="97.96" text-anchor="middle">5</text>
+<rect x="244" y="80" width="32" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="260.0" y="97.96" text-anchor="middle">6</text>
+<rect x="278" y="80" width="32" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="294.0" y="97.96" text-anchor="middle">7</text>
+<rect x="312" y="80" width="32" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="328.0" y="97.96" text-anchor="middle">8</text>
+<text class="cellt" x="66" y="129" text-anchor="end">张量 1</text>
+<rect x="74" y="112" width="32" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="90.0" y="129.96" text-anchor="middle">9</text>
+<rect x="108" y="112" width="32" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="124.0" y="129.96" text-anchor="middle">10</text>
+<rect x="142" y="112" width="32" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="158.0" y="129.96" text-anchor="middle">11</text>
+<rect x="176" y="112" width="32" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="192.0" y="129.96" text-anchor="middle">12</text>
+<rect x="210" y="112" width="32" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="226.0" y="129.96" text-anchor="middle">13</text>
+<rect x="244" y="112" width="32" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="260.0" y="129.96" text-anchor="middle">14</text>
+<rect x="278" y="112" width="32" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="294.0" y="129.96" text-anchor="middle">15</text>
+<rect x="312" y="112" width="32" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="328.0" y="129.96" text-anchor="middle">16</text>
+<text class="cellt" x="66" y="161" text-anchor="end">张量 2</text>
+<rect x="74" y="144" width="32" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="90.0" y="161.96" text-anchor="middle">17</text>
+<rect x="108" y="144" width="32" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="124.0" y="161.96" text-anchor="middle">18</text>
+<rect x="142" y="144" width="32" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="158.0" y="161.96" text-anchor="middle">19</text>
+<rect x="176" y="144" width="32" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="192.0" y="161.96" text-anchor="middle">20</text>
+<rect x="210" y="144" width="32" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="226.0" y="161.96" text-anchor="middle">21</text>
+<rect x="244" y="144" width="32" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="260.0" y="161.96" text-anchor="middle">22</text>
+<rect x="278" y="144" width="32" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="294.0" y="161.96" text-anchor="middle">23</text>
+<rect x="312" y="144" width="32" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="328.0" y="161.96" text-anchor="middle">24</text>
+<text class="sub" x="396" y="50">foreach：一步做完所有张量，再做下一步</text>
+<text class="tick" x="475" y="72" text-anchor="middle">p×</text>
+<text class="tick" x="509" y="72" text-anchor="middle">m</text>
+<text class="tick" x="543" y="72" text-anchor="middle">v×</text>
+<text class="tick" x="577" y="72" text-anchor="middle">v+</text>
+<text class="tick" x="611" y="72" text-anchor="middle">√</text>
+<text class="tick" x="645" y="72" text-anchor="middle">÷</text>
+<text class="tick" x="679" y="72" text-anchor="middle">+ε</text>
+<text class="tick" x="713" y="72" text-anchor="middle">p−</text>
+<text class="cellt" x="450" y="97" text-anchor="end">张量 0</text>
+<rect x="458" y="80" width="32" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="474.0" y="97.96" text-anchor="middle">1</text>
+<rect x="492" y="80" width="32" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="508.0" y="97.96" text-anchor="middle">2</text>
+<rect x="526" y="80" width="32" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="542.0" y="97.96" text-anchor="middle">3</text>
+<rect x="560" y="80" width="32" height="28" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="576.0" y="97.96" text-anchor="middle">4</text>
+<rect x="594" y="80" width="32" height="28" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<text class="num" x="610.0" y="97.96" text-anchor="middle">5</text>
+<rect x="628" y="80" width="32" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="644.0" y="97.96" text-anchor="middle">6</text>
+<rect x="662" y="80" width="32" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="678.0" y="97.96" text-anchor="middle">7</text>
+<rect x="696" y="80" width="32" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="712.0" y="97.96" text-anchor="middle">8</text>
+<text class="cellt" x="450" y="129" text-anchor="end">张量 1</text>
+<rect x="458" y="112" width="32" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="474.0" y="129.96" text-anchor="middle">1</text>
+<rect x="492" y="112" width="32" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="508.0" y="129.96" text-anchor="middle">2</text>
+<rect x="526" y="112" width="32" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="542.0" y="129.96" text-anchor="middle">3</text>
+<rect x="560" y="112" width="32" height="28" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="576.0" y="129.96" text-anchor="middle">4</text>
+<rect x="594" y="112" width="32" height="28" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<text class="num" x="610.0" y="129.96" text-anchor="middle">5</text>
+<rect x="628" y="112" width="32" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="644.0" y="129.96" text-anchor="middle">6</text>
+<rect x="662" y="112" width="32" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="678.0" y="129.96" text-anchor="middle">7</text>
+<rect x="696" y="112" width="32" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="712.0" y="129.96" text-anchor="middle">8</text>
+<text class="cellt" x="450" y="161" text-anchor="end">张量 2</text>
+<rect x="458" y="144" width="32" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="474.0" y="161.96" text-anchor="middle">1</text>
+<rect x="492" y="144" width="32" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="508.0" y="161.96" text-anchor="middle">2</text>
+<rect x="526" y="144" width="32" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="542.0" y="161.96" text-anchor="middle">3</text>
+<rect x="560" y="144" width="32" height="28" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="576.0" y="161.96" text-anchor="middle">4</text>
+<rect x="594" y="144" width="32" height="28" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<text class="num" x="610.0" y="161.96" text-anchor="middle">5</text>
+<rect x="628" y="144" width="32" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="644.0" y="161.96" text-anchor="middle">6</text>
+<rect x="662" y="144" width="32" height="28" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="678.0" y="161.96" text-anchor="middle">7</text>
+<rect x="696" y="144" width="32" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="712.0" y="161.96" text-anchor="middle">8</text>
+<text class="cellt" x="12" y="198">发起 24 次；临时张量用完一个放一个</text>
+<text class="cellt" x="396" y="198">发起 8 次；3 个张量的临时张量同时存在</text>
+<text class="cellt g" x="12" y="226">格子里的数是第几次发起。发起的次数少了，但每个数该读几遍还是读几遍</text>
+</svg>

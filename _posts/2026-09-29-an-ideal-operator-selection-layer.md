@@ -436,7 +436,7 @@ Table: H100 上 qkv_proj 的一次选择按主张的形状留下的记录（示�
 
 编译缓存键这一条，v0.35.0 已经做到：`vllm/envs.py` 登记的环境变量和 `VllmConfig` 的编译因素都在键里，开关一变缓存就失效。主张里只需要保持这一点：新的覆盖入口放在配置里，随配置进键，不另开不进键的旁路。
 
-训练侧有一处选择在形状上已经接近这个协议：Transformer Engine 的 FP8 训练 recipe（[《多实现的选择与回退》的「训练侧：FP8 训练的 recipe」](/multiple-implementations-selection-and-fallback.html#15-训练侧fp8-训练的-recipe)、[《FP8 训练算子：缩放系数从哪来》的「用 autocast 选 recipe」](/fp8-training-operators.html#1-用-autocast-选-recipe)）。
+训练侧有一处选择在形状上已经接近这个协议：Transformer Engine 的 FP8 训练 recipe（[《多实现的选择与回退》的「训练侧：FP8 训练的 recipe」](/multiple-implementations-selection-and-fallback.html#15-训练侧fp8-训练的-recipe)、[《FP8 训练算子：缩放系数从哪来》的「换传给 `autocast` 的对象」](/fp8-training-operators.html#1-te换传给-autocast-的对象)）。
 
 - 候选是五个 recipe 类，平台给默认：不传 recipe 时 `get_default_fp8_recipe` 按算力选；
 - 调用方覆盖：把 recipe 对象传给 `te.autocast`，几个 autocast 可以分段包住不同的层；

@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 244" width="760" height="244" role="img" aria-labelledby="t d">
+<title id="t">bf16 参数丢掉小更新与两种保存高精度副本的办法</title>
+<desc id="d">bf16 连减四次 0.001 仍是 1；存完整 float32 副本多 4 字节，只存 16 位余量多 2 字节。</desc>
+<defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
+<marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
+.title{font-size:15px;font-weight:700}.sub{font-size:12px;font-weight:700}.note{font-size:11px;fill:#40566f}.c{fill:#8a97a5}.cellt{font-size:11px}
+.mono{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.mono12{font-family:"DejaVu Sans Mono",monospace;font-size:12px}.monob{font-family:"DejaVu Sans Mono",monospace;font-size:13px;font-weight:700}
+.arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
+.g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}.num{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.numb{font-family:"DejaVu Sans Mono",monospace;font-size:11px;font-weight:700}.tick{font-size:10.5px;fill:#5b6b7b}.sm{font-size:10.5px}.off{font-family:"DejaVu Sans Mono",monospace;font-size:11px;fill:#a0abb5}</style></defs>
+<rect width="760" height="244" fill="#fff" />
+<text class="title" x="12" y="22">参数存成 bf16，小的更新会被吞掉</text>
+<text class="tick" x="269.0" y="48" text-anchor="middle">起点</text>
+<text class="tick" x="347.0" y="48" text-anchor="middle">第 1 步</text>
+<text class="tick" x="425.0" y="48" text-anchor="middle">第 2 步</text>
+<text class="tick" x="503.0" y="48" text-anchor="middle">第 3 步</text>
+<text class="tick" x="581.0" y="48" text-anchor="middle">第 4 步</text>
+<text class="cellt" x="220" y="73" text-anchor="end">只有 bf16，每步减 0.001</text>
+<rect x="230" y="56" width="78" height="26" fill="#ffcdd2" stroke="#c62828" stroke-width="1.2" />
+<text class="num" x="269.0" y="72.96" text-anchor="middle">1</text>
+<rect x="308" y="56" width="78" height="26" fill="#ffcdd2" stroke="#c62828" stroke-width="1.2" />
+<text class="num" x="347.0" y="72.96" text-anchor="middle">1</text>
+<rect x="386" y="56" width="78" height="26" fill="#ffcdd2" stroke="#c62828" stroke-width="1.2" />
+<text class="num" x="425.0" y="72.96" text-anchor="middle">1</text>
+<rect x="464" y="56" width="78" height="26" fill="#ffcdd2" stroke="#c62828" stroke-width="1.2" />
+<text class="num" x="503.0" y="72.96" text-anchor="middle">1</text>
+<rect x="542" y="56" width="78" height="26" fill="#ffcdd2" stroke="#c62828" stroke-width="1.2" />
+<text class="num" x="581.0" y="72.96" text-anchor="middle">1</text>
+<text class="cellt" x="632" y="73.0">一直没动</text>
+<text class="cellt" x="220" y="109" text-anchor="end">float32</text>
+<rect x="230" y="92" width="78" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="269.0" y="108.96" text-anchor="middle">1</text>
+<rect x="308" y="92" width="78" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="347.0" y="108.96" text-anchor="middle">0.999</text>
+<rect x="386" y="92" width="78" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="425.0" y="108.96" text-anchor="middle">0.998</text>
+<rect x="464" y="92" width="78" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="503.0" y="108.96" text-anchor="middle">0.997</text>
+<rect x="542" y="92" width="78" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="581.0" y="108.96" text-anchor="middle">0.996</text>
+<text class="cellt" x="12" y="142">1 附近，相邻两个 bf16 差 0.0039；减 0.001 又舍入回 1。所以更新必须在 float32 上做。float32 存在哪，有两种办法：</text>
+<text class="sub" x="20" y="172">多存一整份 float32</text>
+<rect x="20" y="180" width="150" height="30" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="95.0" y="198.96" text-anchor="middle">bf16：0.99609375</text>
+<rect x="174" y="180" width="160" height="30" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="254.0" y="198.96" text-anchor="middle">float32：0.996</text>
+<text class="cellt" x="20" y="228">每个参数多 4 字节</text>
+<text class="sub" x="400" y="172">只存差的那 16 位</text>
+<rect x="400" y="180" width="150" height="30" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="475.0" y="198.96" text-anchor="middle">bf16：0.99609375</text>
+<rect x="554" y="180" width="110" height="30" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<text class="num" x="609.0" y="198.96" text-anchor="middle">int16：−1573</text>
+<text class="cellt" x="400" y="228">每个参数多 2 字节；两个拼起来就是 0.996 的 32 位</text>
+</svg>

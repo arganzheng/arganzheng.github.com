@@ -1,0 +1,83 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 292" width="760" height="292" role="img" aria-labelledby="t d">
+<title id="t">TE 一个线性层在 delayed scaling 下的状态</title>
+<desc id="d">前向 3 个量化点、反向 2 个，各有 scale 和长 1024 的历史，第 0 格由当前步写入。</desc>
+<defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
+<marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
+.title{font-size:15px;font-weight:700}.sub{font-size:12px;font-weight:700}.note{font-size:11px;fill:#40566f}.c{fill:#8a97a5}.cellt{font-size:11px}
+.mono{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.mono12{font-family:"DejaVu Sans Mono",monospace;font-size:12px}.monob{font-family:"DejaVu Sans Mono",monospace;font-size:13px;font-weight:700}
+.arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
+.g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}.num{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.numb{font-family:"DejaVu Sans Mono",monospace;font-size:11px;font-weight:700}.tick{font-size:10.5px;fill:#5b6b7b}.sm{font-size:10.5px}.off{font-family:"DejaVu Sans Mono",monospace;font-size:11px;fill:#a0abb5}</style></defs>
+<rect width="760" height="292" fill="#fff" />
+<text class="title" x="12" y="22">TE 里一个线性层的状态：两份 scale，两份历史</text>
+<text class="sub" x="20" y="50">前向</text>
+<text class="sub" x="470" y="50">反向</text>
+<text class="cellt" x="175" y="70" text-anchor="middle">输入</text>
+<text class="cellt" x="245" y="70" text-anchor="middle">权重</text>
+<text class="cellt" x="315" y="70" text-anchor="middle">输出</text>
+<text class="cellt" x="602" y="70" text-anchor="middle">输出的梯度</text>
+<text class="cellt" x="686" y="70" text-anchor="middle">输入的梯度</text>
+<text class="cellt" x="130" y="95" text-anchor="end">scale</text>
+<rect x="140" y="78" width="70" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="175.0" y="94.96" text-anchor="middle">179.2</text>
+<rect x="210" y="78" width="70" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="245.0" y="94.96" text-anchor="middle">1120</text>
+<rect x="280" y="78" width="70" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="315.0" y="94.96" text-anchor="middle">1</text>
+<text class="cellt" x="552" y="95" text-anchor="end">scale</text>
+<rect x="560" y="78" width="84" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="602.0" y="94.96" text-anchor="middle">900</text>
+<rect x="644" y="78" width="84" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="686.0" y="94.96" text-anchor="middle">760</text>
+<text class="cellt" x="130" y="137" text-anchor="end">第 0 格</text>
+<rect x="140" y="120" width="70" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="175.0" y="136.96" text-anchor="middle">3.0</text>
+<rect x="210" y="120" width="70" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="245.0" y="136.96" text-anchor="middle">0.4</text>
+<rect x="280" y="120" width="70" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="315.0" y="136.96" text-anchor="middle">—</text>
+<text class="cellt" x="552" y="137" text-anchor="end">第 0 格</text>
+<rect x="560" y="120" width="84" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="602.0" y="136.96" text-anchor="middle">0.5</text>
+<rect x="644" y="120" width="84" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="686.0" y="136.96" text-anchor="middle">0.6</text>
+<text class="cellt" x="130" y="165" text-anchor="end">第 1 格</text>
+<rect x="140" y="148" width="70" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="num" x="175.0" y="164.96" text-anchor="middle">2.5</text>
+<rect x="210" y="148" width="70" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="num" x="245.0" y="164.96" text-anchor="middle">0.4</text>
+<rect x="280" y="148" width="70" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="num" x="315.0" y="164.96" text-anchor="middle">—</text>
+<text class="cellt" x="552" y="165" text-anchor="end">第 1 格</text>
+<rect x="560" y="148" width="84" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="num" x="602.0" y="164.96" text-anchor="middle">0.4</text>
+<rect x="644" y="148" width="84" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="num" x="686.0" y="164.96" text-anchor="middle">0.5</text>
+<text class="cellt" x="130" y="193" text-anchor="end">⋮</text>
+<rect x="140" y="176" width="70" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="num" x="175.0" y="192.96" text-anchor="middle">⋮</text>
+<rect x="210" y="176" width="70" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="num" x="245.0" y="192.96" text-anchor="middle">⋮</text>
+<rect x="280" y="176" width="70" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="num" x="315.0" y="192.96" text-anchor="middle">⋮</text>
+<text class="cellt" x="552" y="193" text-anchor="end">⋮</text>
+<rect x="560" y="176" width="84" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="num" x="602.0" y="192.96" text-anchor="middle">⋮</text>
+<rect x="644" y="176" width="84" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="num" x="686.0" y="192.96" text-anchor="middle">⋮</text>
+<text class="cellt" x="130" y="221" text-anchor="end">第 1023 格</text>
+<rect x="140" y="204" width="70" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="num" x="175.0" y="220.96" text-anchor="middle">1.6</text>
+<rect x="210" y="204" width="70" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="num" x="245.0" y="220.96" text-anchor="middle">0.4</text>
+<rect x="280" y="204" width="70" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="num" x="315.0" y="220.96" text-anchor="middle">—</text>
+<text class="cellt" x="552" y="221" text-anchor="end">第 1023 格</text>
+<rect x="560" y="204" width="84" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="num" x="602.0" y="220.96" text-anchor="middle">0.5</text>
+<rect x="644" y="204" width="84" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="num" x="686.0" y="220.96" text-anchor="middle">0.6</text>
+<text class="cellt g" x="360" y="137">← 这一步写这里</text>
+<text class="cellt" x="12" y="256">一共 5 个 scale、1024 × 5 个历史，每个数 4 字节，约 20 KiB。比起优化器的 64 GB 几乎不占地方，麻烦在别处</text>
+<text class="note" x="12" y="276">格子里的数是示意</text>
+</svg>

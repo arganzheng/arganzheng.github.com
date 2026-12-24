@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 332" width="760" height="332" role="img" aria-labelledby="t d">
+<title id="t">定 scale 的三种办法各看哪些数</title>
+<desc id="d">看前几步的最大值、看这一步整个张量的最大值、看这一步每一块的最大值。</desc>
+<defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
+<marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
+.title{font-size:15px;font-weight:700}.sub{font-size:12px;font-weight:700}.note{font-size:11px;fill:#40566f}.c{fill:#8a97a5}.cellt{font-size:11px}
+.mono{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.mono12{font-family:"DejaVu Sans Mono",monospace;font-size:12px}.monob{font-family:"DejaVu Sans Mono",monospace;font-size:13px;font-weight:700}
+.arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
+.g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}.num{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.numb{font-family:"DejaVu Sans Mono",monospace;font-size:11px;font-weight:700}.tick{font-size:10.5px;fill:#5b6b7b}.sm{font-size:10.5px}.off{font-family:"DejaVu Sans Mono",monospace;font-size:11px;fill:#a0abb5}</style></defs>
+<rect width="760" height="332" fill="#fff" />
+<text class="title" x="12" y="22">scale 从哪来：三种办法</text>
+<text class="sub" x="20" y="50">① 看前几步</text>
+<rect x="20" y="60" width="46" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="num" x="43.0" y="76.96" text-anchor="middle">2.0</text>
+<rect x="66" y="60" width="46" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="num" x="89.0" y="76.96" text-anchor="middle">2.5</text>
+<rect x="112" y="60" width="46" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="num" x="135.0" y="76.96" text-anchor="middle">1.6</text>
+<text class="cellt" x="174" y="77">前三步各自的最大值</text>
+<path class="arr" d="M310,73 L372,73" marker-end="url(#ar)" />
+<rect x="374" y="60" width="110" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="429.0" y="76.96" text-anchor="middle">448 ÷ 2.5</text>
+<text class="cellt" x="500" y="77">不用读这一步的数，但要记住历史</text>
+<text class="sub" x="20" y="120">② 看这一步</text>
+<rect x="20" y="130" width="46" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="43.0" y="146.96" text-anchor="middle">0.5</text>
+<rect x="66" y="130" width="46" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="89.0" y="146.96" text-anchor="middle">1.9</text>
+<rect x="112" y="130" width="46" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="numb" x="135.0" y="146.96" text-anchor="middle">−3</text>
+<rect x="158" y="130" width="46" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="181.0" y="146.96" text-anchor="middle">0.2</text>
+<path class="arr" d="M204,143 L372,143" marker-end="url(#ar)" />
+<rect x="374" y="130" width="110" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="429.0" y="146.96" text-anchor="middle">448 ÷ 3</text>
+<text class="cellt" x="500" y="147">不用记，但要先把整个张量读一遍</text>
+<text class="sub" x="20" y="190">③ 看这一步的每一块</text>
+<rect x="20" y="200" width="46" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="43.0" y="216.96" text-anchor="middle">0.5</text>
+<rect x="66" y="200" width="46" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="89.0" y="216.96" text-anchor="middle">1.9</text>
+<rect x="112" y="200" width="46" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="numb" x="135.0" y="216.96" text-anchor="middle">−3</text>
+<rect x="158" y="200" width="46" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="181.0" y="216.96" text-anchor="middle">0.2</text>
+<rect x="212" y="200" width="46" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="numb" x="235.0" y="216.96" text-anchor="middle">2e−5</text>
+<rect x="258" y="200" width="46" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="281.0" y="216.96" text-anchor="middle">…</text>
+<path class="arr" d="M112,226 L112,256" marker-end="url(#ar)" />
+<rect x="58" y="258" width="110" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="113.0" y="274.96" text-anchor="middle">448 ÷ 3</text>
+<path class="arr" d="M258,226 L258,256" marker-end="url(#ar)" />
+<rect x="203" y="258" width="110" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="258.0" y="274.96" text-anchor="middle">448 ÷ 2e−5</text>
+<text class="cellt" x="500" y="217">小的数不受大的数影响，但 scale 变多了</text>
+<text class="cellt g" x="20" y="316">①：delayed scaling　②：current scaling　③：按块缩放、MXFP8</text>
+</svg>

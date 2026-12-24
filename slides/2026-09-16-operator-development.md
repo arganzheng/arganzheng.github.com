@@ -1101,138 +1101,176 @@ Megatron-LM 里同一个层算子有几种实现，换实现会改变显存占�
 
 ## 12 · 融合优化器
 
-**优化器的一步是作用在全部参数上的原地算子**
+**一个有记忆的算子：这一步算出的 m、v，下一步还要用**
 
-| 内容 | 字节 / 参数 | 合计 |
-|---|---|---|
-| 参数 | 4 | 32.1 GB |
-| 梯度 | 4 | 32.1 GB |
-| `exp_avg`（$$m$$） | 4 | 32.1 GB |
-| `exp_avg_sq`（$$v$$） | 4 | 32.1 GB |
-| 优化器状态小计（$$m$$ + $$v$$ + `step`） | 8 | 64.2 GB |
+![优化器一步读写什么](/img/in-post/fused-optimizer-operators-io.svg){: style="max-height: 420px"}
 
 <aside class="notes" markdown="1">
-原文 /fused-optimizer-operators.html，第二章第 3 节。Llama 3 8B（8,030,261,248 个参数）用 float32 的 AdamW。AdamW 每个元素读参数、梯度、m、v，写参数、m、v。状态是每个参数张量一份 `exp_avg`、`exp_avg_sq` 和一个 `step`（291 个参数张量），惰性创建。它不在模型的前向里，每步训练的最后调用一次。最小实现（第三章）在 CPU 上写单张量循环、foreach、逐元素融合三种，与 `torch.optim.AdamW` 逐步比对。
+原文 /fused-optimizer-operators.html，图在第二章第 1 节。例子接着上一篇：RMSNorm 的 weight 和它的梯度。m 是梯度的滑动平均，v 是梯度平方的滑动平均。源码版本：PyTorch v2.14.0、Transformer Engine v2.18、Megatron-LM core_v0.18.0、torchtitan v0.3.0。
+Llama 3 8B 用 float32：参数、梯度、m、v 各 32.1 GB，状态是参数的两倍，64.2 GB。
 </aside>
 
 <!-- v -->
 
-### 三种实现算同一个公式
+### 每步走多远由学习率定，梯度只决定方向
 
-| 实现 | 算子调用次数 | kernel 启动（CUDA 12 构建） | 每个参数读写的字节 |
-|---|---|---|---|
-| for-loop | 2619 | 2328 | 80 |
-| foreach | 9 | 约 3072 | 80 |
-| fused | 2 | 384 | 28 |
-
-**「融合成一个 kernel」不等于「启动一次」**
+![AdamW 第二步的手算](/img/in-post/fused-optimizer-operators-step2.svg){: style="max-height: 460px"}
 
 <aside class="notes" markdown="1">
-原文第四章第 1–3、7 节。账面数字，按 v2.14.0 的装表规则推算，未在 GPU 上实测。for-loop 每个参数张量 9 次运算；foreach 用 `torch._foreach_*` 变成 9 次算子调用，但每个元素仍被读写 20 次；fused 是 `_foreach_add_` 加一次 `_fused_adamw_`，每个元素读写 7 次。`_fused_adamw_` 按 65536 个元素一块、每次启动最多 320 块（CUDA 13 构建时 2240 块）分批：384 次或 55 次启动。对这种大模型，foreach 的 kernel 启动次数不比 for-loop 少，省的是 Python 和 Dispatcher 的调用次数。一步合计访存：for-loop 与 foreach 642 GB，fused 225 GB；两个矩用 bf16 时 161 GB。
+原文第二章第 2、3 节。第一步比值都是正负 1；第二步第 1 个参数的梯度反了向，m 几乎抵消，只走 0.001。偏差修正要用步数，所以步数也是状态（第二章第 4 节）。
 </aside>
 
 <!-- v -->
 
-### 默认不是 fused，框架各有选法
+### 三种写法差在读写几遍
 
-- PyTorch：`fused`、`foreach` 都不指定时，参数全在 CUDA 等设备上用 foreach，在 CPU 上用 for-loop
-- fused 必须显式传；不支持对优化器求导和 TorchScript
-- torchtitan：配置项默认 `"fused"`，另有把 $$m$$、$$v$$ 存成 bf16 的选项
-- Megatron-LM：按 `import` 是否成功在 TE、Apex、PyTorch 之间回退
-- 退到 PyTorch 时没有传 `fused`，走的是 foreach，并失去 precision-aware 选项
+![八个小运算与一个融合 kernel 各读写每个数几遍](/img/in-post/fused-optimizer-operators-passes.svg){: style="max-height: 460px"}
 
 <aside class="notes" markdown="1">
-原文第四章第 4–6 节、第五章。fused 配合 `GradScaler` 时把反缩放和 inf 检查并进 kernel（每参数 32 字节）。TE 的 `FusedAdam`：m、v 的类型可选 float32、float16、bfloat16、uint8（表示 FP8），`master_weights=True` 时多存一份高精度参数副本；只支持 GPU，不支持 AMSGrad。Megatron-LM 的回退只有一条 `warnings.warn`，看模块变量 `USING_PYTORCH_OPTIMIZER`；它定在导入时是因为依赖探测，不是绑了什么。
+原文第三章。for 循环和 foreach 都是 8 个运算、20 次读写、80 字节；foreach 只是把发起的次数减少，还要多占一整份参数的内存。融合 7 次、28 字节。
 </aside>
 
 <!-- v -->
 
-### 自己写一个融合优化器交四样
+### 自己写：一个 program 管一段
 
-- kernel：逐元素融合，每个元素读写 7 次
-- schema：张量列表上的原地算子，用 `Tensor(a!)[]` 标出会被写的列表
-- `Optimizer` 子类：状态放在 `self.state[p]` 里，`step` 里调这个算子
-- 测试：与单张量循环版逐步比对参数和状态，float64，至少走过两步
-- 状态丢了不报错：验收要有「存、读、再走一步」，并确认只恢复参数时结果确实不同
+![融合 AdamW 的一个 program 读写什么](/img/in-post/fused-optimizer-operators-program.svg){: style="max-height: 420px"}
 
 <aside class="notes" markdown="1">
-原文第六章、第七章。CUDA 上 `_fused_adamw_` 经 `FusedAdamWKernel.cu`、`fused_adamw_impl.cu` 到 `fused_adam_utils.cuh` 的 `adam_math`。PyTorch v2.14.0 的 `test/test_optim.py`：`test_foreach_matches_forloop`、`test_fused_matches_forloop`、`test_fused_does_not_step_if_foundinf`、`test_fused_mixed_precision_state_init`。测试要覆盖「没有梯度的一步」。
-优化器状态的约束（第七章）：不在前向里，不受重计算和多卡归约牵扯，跟着参数切分；要录进 CUDA Graph 时步数必须在 GPU 上，参数组设 `capturable=True`（TE `FusedAdam(capturable=True)` 把步数和学习率都变成 GPU 上的张量）。上多卡前登记 DTensor 的分片策略，在 profiler 的 `Optimizer.step#…` 区间里确认调用的是自己的算子。
-本篇常见误区：「`torch.optim.AdamW` 默认就是 fused」；「foreach 一定省 kernel 启动」；「checkpoint 丢了优化器状态会报错」。
+原文第四章。Triton kernel 用解释器跑过，和 torch.optim.AdamW 走 5 步最大差 2.4e-07（float32）。登记成 custom_op 时，会被改写的张量列表都要写进 mutates_args。
+</aside>
+
+<!-- v -->
+
+### 很多张量一次启动：查表
+
+![把多个张量切块装进两次 kernel 启动](/img/in-post/fused-optimizer-operators-chunk-table.svg){: style="max-height: 440px"}
+
+<aside class="notes" markdown="1">
+原文第四章第 2 节、第五章第 5 节。PyTorch 每块 65536 个数，一次最多 320 块（CUDA 13 构建时 2240 块）。Llama 3 8B 一步，fused 要启动 384 次或 55 次；for 循环 2328 次；foreach 约 3072 次或 440 次。账面数字，未在 GPU 上实测。另一种办法是先把参数拼成一整块内存，一步只启动一次。
+</aside>
+
+<!-- v -->
+
+### 默认不是 fused，要自己传
+
+- PyTorch：什么都不传，GPU 上用 foreach，CPU 上用 for 循环
+- torchtitan：配置项默认 `"fused"`，另有把 m、v 存成 bf16 的一档
+- Megatron-LM：TE → Apex → PyTorch，只看装没装
+- 退到 PyTorch 时没传 `fused`：名字还叫 Adam，读写从 28 字节变成 80
+
+<aside class="notes" markdown="1">
+原文第五章第 3 节、第六章。fused 配合 GradScaler 时，把「除回缩放系数」和「有 inf 就跳过」都放进 kernel，每参数 32 字节。Megatron-LM 的回退只有一条警告，看模块变量 `USING_PYTORCH_OPTIMIZER`。
+</aside>
+
+<!-- v -->
+
+### 参数是 bf16：小更新会被舍掉
+
+![bf16 参数丢掉小更新与两种保存高精度副本的办法](/img/in-post/fused-optimizer-operators-remainder.svg){: style="max-height: 400px"}
+
+<aside class="notes" markdown="1">
+原文第六章第 3 节。TE FusedAdam 的 `master_weights` 存整份 float32，`store_param_remainders` 只存差的 16 位。PyTorch 的 fused 没有这个功能。
+</aside>
+
+<!-- v -->
+
+### 状态丢了不报错，要再走一步才知道
+
+![从 checkpoint 恢复后第 3 步的更新量](/img/in-post/fused-optimizer-operators-resume.svg){: style="max-height: 420px"}
+
+<aside class="notes" markdown="1">
+原文第七章。state_dict 按参数的序号对应，恢复时顺序不能变。验收：存、读、再走一步，和不中断的一致；只恢复参数时应当不一致。CUDA Graph 回放时 Python 不执行，步数要在 GPU 上，设 `capturable=True`。上多卡前向 DTensor 登记切分方式。
+常见误区：「AdamW 默认就是 fused」；「foreach 一定更快」；「checkpoint 丢了优化器状态会报错」。
 </aside>
 
 ---
 
 ## 13 · FP8 训练算子：缩放系数从哪来
 
-**delayed scaling 用历史的 amax 定 scale，挡不住第一次出现的尖峰**
+**FP8 能表示的数少，转之前先乘一个 scale，把数挪进误差稳定的那一段**
 
-| 定 scale 的办法 | scale | 0.5 | 1.9 | −3.0 |
-|---|---|---|---|---|
-| delayed，取历史最大（2.5） | 179.2 | 0.5022 | 1.8973 | **−2.5** |
-| delayed，取最近一步（1.6） | 280 | 0.5 | **1.6** | **−1.6** |
-| current，取本步（3.0） | 149.33 | 0.5022 | 1.9018 | −3.0 |
+![E4M3 在几个区间里的取值与间距](/img/in-post/fp8-training-operators-spacing.svg){: style="max-height: 440px"}
 
 <aside class="notes" markdown="1">
-原文 /fp8-training-operators.html，第二章第 3 节。前三步的 amax 是 2.0、2.5、1.6，scale = 448 / 2.5 = 179.2；第四步输入 [0.5, 1.9, −3.0]。整数舍入模拟：−3.0 × 179.2 = −537.6，截成 −448，除回得 −2.5，误差 17%。这一步结束后 3.0 被记进历史，下一步 scale 变成 149.33。delayed scaling 省掉量化前求 amax 的那一遍读和插在前向中间的通信，换来跨步状态。
-TE 的 `fp8_meta`（第四章第 1 节）：一个 `Linear` 前向 `scale` [3]、`amax_history` [1024, 3]，反向 [2]、[1024, 2]，约 20 KiB；前向只读 scale、只写历史第 0 行，退出 autocast 时归约、更新、滚动。这份状态经 `get_extra_state` pickle 成 `uint8` 张量进 checkpoint（第一次前向才创建，不能登记成 buffer）；TE v2.18 默认拒绝加载这份 pickle，要设 `NVTE_ALLOW_UNSAFE_PICKLE_EXTRA_STATE=1`；空的 `_extra_state` 被静默跳过。
+原文 /fp8-training-operators.html，图在第二章第 2 节。E4M3 从 0.0156 到 448 这一段误差都差不多，差 2.9 万倍；再小就越来越粗，不到 0.001 变成 0。所以 scale 不用很准，只要把数挪进这一段。版本：Transformer Engine v2.18、Megatron-LM core_v0.18.0。
 </aside>
 
 <!-- v -->
 
-### 四种 recipe 的 scale 各从哪来
+### scale 的三种来源
 
-| recipe 类 | scale 从哪来 | 粒度 | 跨步状态 |
-|---|---|---|---|
-| `DelayedScaling` | 前面若干步的 amax | 整个张量，FP32 | 有：`scale` 与 `amax_history` |
-| `Float8CurrentScaling` | 这一步、这个张量的 amax | 整个张量，FP32 | 无 |
-| `Float8BlockScaling` | 这一步、这一块的 amax | 1×128 或 128×128，默认取 2 的幂 | 无 |
-| `MXFP8BlockScaling` | 这一步、这一块的 amax | 1×32，E8M0 | 无 |
-
-**只有 delayed 带跨步状态，另外三种的 scale 都取自这一步**
+![定 scale 的三种办法各看哪些数](/img/in-post/fp8-training-operators-three-sources.svg){: style="max-height: 460px"}
 
 <aside class="notes" markdown="1">
-原文第六章第 1 节（TE v2.18）。默认激活和梯度 1×128、权重 128×128；32 是 `MXFP8_BLOCK_SCALING_SIZE`。另有 4 bit 的 `NVFP4BlockScaling`（每 16 个一个 E4M3 scale 加一个全局 FP32 scale）和 `CustomRecipe`。读几遍输入：delayed 一遍；current 两遍（第一遍只为求 amax，TE 文档列为它的主要开销）；按块与 MXFP8 在一个 kernel 里求 amax 和转换，一遍。
-E4M3 每个 2 的幂区间只有 8 个值（第六章第 2 节）；scale 取 2 的幂只改指数不改尾数，粒度的作用是让量级差很多的部分各自不掉进次正规数区：量级差到 $$10^5$$ 时整个张量一个 scale 有 44% 的元素被舍成 0（112 / 256），按块时误差不变（第七章第 6 节）；尖峰放大到 40000 时，整个张量一个 scale 把没有尖峰的行拖进次正规数区（768 个里 51 个变 0），按块和 MXFP8 的这几行不受影响，尖峰所在那一块则谁也救不了（第七章第 5 节，汇总在第 10 节）。行内有一列通道异常值时，1×32 比 1×128 少舍掉很多元素，这是 MXFP8 把块缩到 32 的理由（第七章第 7 节）；反向梯度上，delayed 和 current 默认用 E5M2，按块与 MXFP8 用 E4M3，误差约差一倍，来自格式而不是块长（第七章第 8 节）。scale 开销（第六章第 6 节）：`qkv_proj` 权重 1×128 或 MXFP8 1×32 都是 3.1%，128×128 是 0.024%。1×128、1×32 的行、列两份布局各自从高精度输入量化（第七章第 9 节、第八章第 5 节）。
+原文第二章第 3 节、第五章第 4 节。TE 的四种 recipe：delayed（看前几步）；current（这一步，整个张量）；按块（这一步，1×128 或 128×128，scale 取 2 的幂）；MXFP8（这一步，每 32 个一个，scale 存成 1 字节）。只有 delayed 有跨步状态。
 </aside>
 
 <!-- v -->
 
-### 跨步状态带来的约束，换 recipe 就消失
+### delayed：挡不住突然变大的那一步
 
-| 约束 | delayed | current | 按块、MXFP8 |
-|---|---|---|---|
-| 重计算 | 要换回第一遍之前的状态 | 不用 | 不用 |
-| 多卡 | 每步前向、反向各归约一次 amax | 序列并行时每次量化一次 all-reduce | 不需要 |
-| checkpoint | pickle 成 `uint8` 张量 | `_extra_state` 是空张量 | 同 current |
-| CUDA Graph | 登记、归约、更新放在回放之外 | 无事要放在回放之外 | 同 current |
-| `torch.compile` | 不支持 | 可以 | 可以 |
-
-**推理侧的 scale 加载时定死，这些约束本来就不存在**
+![尖峰出现的那一步三种 scale 还原出的值](/img/in-post/fp8-training-operators-spike.svg){: style="max-height: 440px"}
 
 <aside class="notes" markdown="1">
-原文第五章、第九章第 1 节。Megatron-LM 因重计算在 FP8 时改用 TE 的 `checkpoint`；TE 的暂存、换回、恢复三个方法开头都写着「delayed scaling only function, noop for any other recipe」。多卡归约关掉时每个 rank 都要存状态。`check_recipe_support`：「DelayedScaling is not supported under torch.compile.」
-状态的四个问题（第十一章第 1 节，对照优化器状态与 KV cache）：存在哪、谁在什么时候更新、怎样进 checkpoint、重放时怎么办。两类训练状态的共同点是丢了不报错：都有合法初值（0 和 1），算子照样能算，只是和不中断的训练不一样。它们和 KV cache 的分界在「活多久」：KV cache 是可以重算出来的缓存，训练状态是算不回来的历史。
+原文第三章第 1、2 节。前三步最大 2.0、2.5、1.6，scale = 448 ÷ 2.5 = 179.2；第 4 步来了 −3.0，被截成 −2.5。这一步结束后 3.0 进历史，下一步 scale 变成 149.33。数值用真实的 E4M3 舍入。好处是量化只读一遍。
 </aside>
 
 <!-- v -->
 
-### 什么时候选哪种 recipe
+### 有记忆的麻烦：重计算要换回旧 scale
+
+![重计算时换回与不换回 scale 的差别](/img/in-post/fp8-training-operators-recompute.svg){: style="max-height: 420px"}
+
+<aside class="notes" markdown="1">
+原文第四章。PyTorch 自带的 checkpoint 不知道要换，也不报错，要用 TE 的 `te.checkpoint`。另外三件：状态要进 checkpoint，丢了不报错，TE v2.18 默认不让读，要设 `NVTE_ALLOW_UNSAFE_PICKLE_EXTRA_STATE=1`；多卡默认取全局最大；不能用 `torch.compile`。其余三种 recipe 没有这些事。
+</aside>
+
+<!-- v -->
+
+### 每块一个 scale：小的数不再被大的数拖累
+
+![一行 8 个数共用一个 scale 与每块一个 scale](/img/in-post/fp8-training-operators-block.svg){: style="max-height: 440px"}
+
+<aside class="notes" markdown="1">
+原文第五章第 2 节、第六章。只有同一个 scale 管的数差到 2.9 万倍以上时，分块才有用；平时四种做法误差都是 3.7% 左右。固定几列特别大时，每 32 个一块比每 128 个一块好。梯度：一个 scale 管整个张量只能用 E5M2，误差是 E4M3 的两倍；分块就能用 E4M3。
+</aside>
+
+<!-- v -->
+
+### 自己写量化 kernel：读一遍还是两遍
+
+![三种定 scale 的办法各启动几个 kernel、读几遍输入](/img/in-post/fp8-training-operators-read-passes.svg){: style="max-height: 420px"}
+
+<aside class="notes" markdown="1">
+原文第七章。三个 Triton kernel 用解释器跑过，没有在 GPU 上跑。Triton 3.9.0 的解释器转 FP8 时会丢进位，1000 个数里有 25 个因此不同，其余和参考实现完全相同。
+</aside>
+
+<!-- v -->
+
+### 反向按列读，要另一份布局
+
+![按行分块、按列分块与方块包含的数](/img/in-post/fp8-training-operators-two-layouts.svg){: style="max-height: 420px"}
+
+<aside class="notes" markdown="1">
+原文第八章。一起相加的数要用同一个 scale，所以块沿求和的方向切。1×128、1×32 要从高精度数据再量化一份；128×128 转置就行，这是权重默认用方块的原因。
+</aside>
+
+<!-- v -->
+
+### 什么时候选哪种
 
 | 情形 | 选 |
 |---|---|
-| GPU 是 SM 10.x | `MXFP8BlockScaling`（TE 在这类 GPU 上的默认） |
-| GPU 是 SM 12.0 及以上 | `Float8CurrentScaling` |
-| SM 9.0，张量里有量级差很多的部分 | `Float8BlockScaling`（要 CUDA ≥ 12.9） |
-| 激活里有突发的尖峰 | 不选 `DelayedScaling` |
-| 要用 `torch.compile` 编译含 TE 模块的模型 | 不选 `DelayedScaling` |
-| 量化这一步带宽是瓶颈，且能接受跨步状态的约束 | `DelayedScaling` |
+| Blackwell（SM 10.x） | MXFP8，TE 的默认 |
+| SM ≥ 12.0 | current |
+| H100，数据大小差很多，CUDA ≥ 12.9 | 按块 |
+| 会突然出现很大的数，或要 `torch.compile` | 不选 delayed |
+| 量化的读写是瓶颈，能接受有记忆的麻烦 | delayed |
 
 <aside class="notes" markdown="1">
-原文第九章第 2 节。依据：TE 的 `get_default_fp8_recipe`（SM 10.x 用 MXFP8，SM ≥ 12.0 用 current，其余用 delayed）；按块缩放要 SM ≥ 9.0 且 CUDA ≥ 12.9；delayed 与 current 只要求 SM ≥ 8.9；尖峰那一步被截断，输出误差 0.62（第七章第 4 节）；要 FP8 attention 时不选 `Float8BlockScaling`。表里没有「哪种收敛更好」一列：收敛性要在自己的模型上比。
-接入（第十章）：TE 里换 recipe 就是换传给 `autocast` 的对象，模块不用改；Megatron-LM 用 `--fp8-format` 打开 FP8、`--fp8-recipe` 选 recipe（`delayed`、`tensorwise`、`blockwise`、`mxfp8`、`custom`，默认 `delayed`），四种都传 `--fp8-format` 的格式；`--fp8-amax-history-len` 等只对 delayed 有用。从 delayed 的 checkpoint 改用别的 recipe，加载时仍要设那个环境变量。
-验收（第十一章第 2 节）：delayed 手算一段 amax 序列逐步比 scale 和历史；存、读、再走一步与不中断的一致，只恢复参数时应当不一致；开、关重计算同一个种子比梯度；开归约时各 rank 的 scale 相等。current、按块、MXFP8 和参考实现逐位比量化后的值，`_extra_state` 是空张量。确认被选中：打印 `fp8_meta["recipe"]`，看量化后张量的类型。
-本篇常见误区：「TE 的 FP8 状态是普通 buffer」；「换了 MXFP8 还要用 TE 的 `checkpoint`、关掉 `torch.compile`」（这些只为 delayed）。
+原文第九、十章。H100 上不传 recipe，默认是 delayed。Megatron-LM 用 `--fp8-format` 打开、`--fp8-recipe` 选；用按块和 MXFP8 时要写 `--fp8-format e4m3`，写成 `hybrid` 梯度就成了 E5M2。哪种收敛更好要在自己的模型上比。
+常见误区：「丢了 FP8 状态，加载会报错」；「换了 MXFP8 还要用 TE 的 checkpoint、关掉 torch.compile」（这些只为 delayed）。
 </aside>
 
 ---

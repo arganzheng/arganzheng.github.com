@@ -1,0 +1,97 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 366" width="760" height="366" role="img" aria-labelledby="t d">
+<title id="t">优化器一步读写什么</title>
+<desc id="d">读参数、梯度、m、v、步数；改写参数、m、v、步数，梯度只读。</desc>
+<defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
+<marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
+.title{font-size:15px;font-weight:700}.sub{font-size:12px;font-weight:700}.note{font-size:11px;fill:#40566f}.c{fill:#8a97a5}.cellt{font-size:11px}
+.mono{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.mono12{font-family:"DejaVu Sans Mono",monospace;font-size:12px}.monob{font-family:"DejaVu Sans Mono",monospace;font-size:13px;font-weight:700}
+.arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
+.g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}.num{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.numb{font-family:"DejaVu Sans Mono",monospace;font-size:11px;font-weight:700}.tick{font-size:10.5px;fill:#5b6b7b}.sm{font-size:10.5px}.off{font-family:"DejaVu Sans Mono",monospace;font-size:11px;fill:#a0abb5}</style></defs>
+<rect width="760" height="366" fill="#fff" />
+<text class="title" x="12" y="22">优化器的一步：读 5 样，原地改写 4 样</text>
+<text class="sub" x="20" y="50">这一步之前</text>
+<text class="sub" x="540" y="50">这一步之后</text>
+<text class="cellt" x="20" y="72">参数 p</text>
+<rect x="20" y="78" width="54" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="47.0" y="94.96" text-anchor="middle">1</text>
+<rect x="74" y="78" width="54" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="101.0" y="94.96" text-anchor="middle">0.5</text>
+<rect x="128" y="78" width="54" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="155.0" y="94.96" text-anchor="middle">1.7</text>
+<rect x="182" y="78" width="54" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="209.0" y="94.96" text-anchor="middle">1</text>
+<text class="cellt" x="520" y="72">参数 p</text>
+<rect x="520" y="78" width="54" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="547.0" y="94.96" text-anchor="middle">0.989</text>
+<rect x="574" y="78" width="54" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="601.0" y="94.96" text-anchor="middle">0.4895</text>
+<rect x="628" y="78" width="54" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="655.0" y="94.96" text-anchor="middle">1.7083</text>
+<rect x="682" y="78" width="54" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="709.0" y="94.96" text-anchor="middle">0.989</text>
+<path class="arr" d="M236,91 L316,91" marker-end="url(#ar)" />
+<path class="arr" d="M444,91 L520,91" marker-end="url(#ar)" />
+<text class="cellt" x="20" y="128">m：梯度的滑动平均</text>
+<rect x="20" y="134" width="54" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="47.0" y="150.96" text-anchor="middle">0</text>
+<rect x="74" y="134" width="54" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="101.0" y="150.96" text-anchor="middle">0</text>
+<rect x="128" y="134" width="54" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="155.0" y="150.96" text-anchor="middle">0</text>
+<rect x="182" y="134" width="54" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="209.0" y="150.96" text-anchor="middle">0</text>
+<text class="cellt" x="520" y="128">m</text>
+<rect x="520" y="134" width="54" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="547.0" y="150.96" text-anchor="middle">0.458</text>
+<rect x="574" y="134" width="54" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="601.0" y="150.96" text-anchor="middle">0.276</text>
+<rect x="628" y="134" width="54" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="655.0" y="150.96" text-anchor="middle">−0.176</text>
+<rect x="682" y="134" width="54" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="709.0" y="150.96" text-anchor="middle">0.552</text>
+<path class="arr" d="M236,147 L316,147" marker-end="url(#ar)" />
+<path class="arr" d="M444,147 L520,147" marker-end="url(#ar)" />
+<text class="cellt" x="20" y="184">v：梯度平方的滑动平均</text>
+<rect x="20" y="190" width="54" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="47.0" y="206.96" text-anchor="middle">0</text>
+<rect x="74" y="190" width="54" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="101.0" y="206.96" text-anchor="middle">0</text>
+<rect x="128" y="190" width="54" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="155.0" y="206.96" text-anchor="middle">0</text>
+<rect x="182" y="190" width="54" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="209.0" y="206.96" text-anchor="middle">0</text>
+<text class="cellt" x="520" y="184">v</text>
+<rect x="520" y="190" width="54" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="547.0" y="206.96" text-anchor="middle">1.049</text>
+<rect x="574" y="190" width="54" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="601.0" y="206.96" text-anchor="middle">0.381</text>
+<rect x="628" y="190" width="54" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="655.0" y="206.96" text-anchor="middle">0.155</text>
+<rect x="682" y="190" width="54" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="709.0" y="206.96" text-anchor="middle">1.524</text>
+<path class="arr" d="M236,203 L316,203" marker-end="url(#ar)" />
+<path class="arr" d="M444,203 L520,203" marker-end="url(#ar)" />
+<text class="cellt" x="20" y="240">步数 t</text>
+<rect x="20" y="246" width="54" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="num" x="47.0" y="262.96" text-anchor="middle">0</text>
+<text class="cellt" x="520" y="240">步数 t</text>
+<rect x="520" y="246" width="54" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="num" x="547.0" y="262.96" text-anchor="middle">1</text>
+<path class="arr" d="M74,259 L316,259" marker-end="url(#ar)" />
+<path class="arr" d="M444,259 L520,259" marker-end="url(#ar)" />
+<text class="cellt" x="20" y="294">梯度 g（只读）</text>
+<rect x="20" y="300" width="54" height="26" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="47.0" y="316.96" text-anchor="middle">4.58</text>
+<rect x="74" y="300" width="54" height="26" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="101.0" y="316.96" text-anchor="middle">2.76</text>
+<rect x="128" y="300" width="54" height="26" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="155.0" y="316.96" text-anchor="middle">−1.76</text>
+<rect x="182" y="300" width="54" height="26" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="209.0" y="316.96" text-anchor="middle">5.52</text>
+<path class="arr" d="M236,313 L380,313 L380,280" marker-end="url(#ar)" />
+<rect x="316" y="70" width="128" height="210" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" rx="6" data-no-center=""/>
+<text class="sub" x="380" y="170" text-anchor="middle">AdamW</text>
+<text class="cellt" x="380" y="190" text-anchor="middle">一步</text>
+<text class="cellt" x="12" y="350">m、v、t 这一步写、下一步读，叫「状态」。推理的算子没有这种东西</text>
+</svg>

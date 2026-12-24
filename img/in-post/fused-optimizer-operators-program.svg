@@ -1,0 +1,89 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 252" width="760" height="252" role="img" aria-labelledby="t d">
+<title id="t">融合 AdamW 的一个 program 读写什么</title>
+<desc id="d">program 0 读入 p、g、m、v 各 4 个数，在寄存器里算完，写回 p、m、v。</desc>
+<defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
+<marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
+.title{font-size:15px;font-weight:700}.sub{font-size:12px;font-weight:700}.note{font-size:11px;fill:#40566f}.c{fill:#8a97a5}.cellt{font-size:11px}
+.mono{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.mono12{font-family:"DejaVu Sans Mono",monospace;font-size:12px}.monob{font-family:"DejaVu Sans Mono",monospace;font-size:13px;font-weight:700}
+.arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
+.g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}.num{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.numb{font-family:"DejaVu Sans Mono",monospace;font-size:11px;font-weight:700}.tick{font-size:10.5px;fill:#5b6b7b}.sm{font-size:10.5px}.off{font-family:"DejaVu Sans Mono",monospace;font-size:11px;fill:#a0abb5}</style></defs>
+<rect width="760" height="252" fill="#fff" />
+<text class="title" x="12" y="22">自己写的 kernel：一个 program 管一段，从头算到尾</text>
+<text class="sub" x="120" y="50" text-anchor="middle">显存</text>
+<text class="sub" x="396" y="50" text-anchor="middle">program 0 的寄存器</text>
+<text class="sub" x="650" y="50" text-anchor="middle">写回显存</text>
+<text class="sub" x="20" y="81">p</text>
+<rect x="36" y="64" width="48" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="60.0" y="80.96" text-anchor="middle">1</text>
+<rect x="84" y="64" width="48" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="108.0" y="80.96" text-anchor="middle">0.5</text>
+<rect x="132" y="64" width="48" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="156.0" y="80.96" text-anchor="middle">1.7</text>
+<rect x="180" y="64" width="48" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="204.0" y="80.96" text-anchor="middle">1</text>
+<path class="arr" d="M228,77 L290,77" marker-end="url(#ar)" />
+<text class="sub" x="20" y="117">g</text>
+<rect x="36" y="100" width="48" height="26" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="60.0" y="116.96" text-anchor="middle">4.58</text>
+<rect x="84" y="100" width="48" height="26" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="108.0" y="116.96" text-anchor="middle">2.76</text>
+<rect x="132" y="100" width="48" height="26" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="156.0" y="116.96" text-anchor="middle">−1.76</text>
+<rect x="180" y="100" width="48" height="26" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="204.0" y="116.96" text-anchor="middle">5.52</text>
+<path class="arr" d="M228,113 L290,113" marker-end="url(#ar)" />
+<text class="sub" x="20" y="153">m</text>
+<rect x="36" y="136" width="48" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="60.0" y="152.96" text-anchor="middle">0</text>
+<rect x="84" y="136" width="48" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="108.0" y="152.96" text-anchor="middle">0</text>
+<rect x="132" y="136" width="48" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="156.0" y="152.96" text-anchor="middle">0</text>
+<rect x="180" y="136" width="48" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="204.0" y="152.96" text-anchor="middle">0</text>
+<path class="arr" d="M228,149 L290,149" marker-end="url(#ar)" />
+<text class="sub" x="20" y="189">v</text>
+<rect x="36" y="172" width="48" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="60.0" y="188.96" text-anchor="middle">0</text>
+<rect x="84" y="172" width="48" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="108.0" y="188.96" text-anchor="middle">0</text>
+<rect x="132" y="172" width="48" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="156.0" y="188.96" text-anchor="middle">0</text>
+<rect x="180" y="172" width="48" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="204.0" y="188.96" text-anchor="middle">0</text>
+<path class="arr" d="M228,185 L290,185" marker-end="url(#ar)" />
+<rect x="290" y="58" width="212" height="146" fill="#fff" stroke="#40566f" stroke-width="1.2" rx="6" data-no-center=""/>
+<text class="mono" x="304" y="84">p = p × 0.999</text>
+<text class="mono" x="304" y="114">m = 0.9m + 0.1g</text>
+<text class="mono" x="304" y="144">v = 0.95v + 0.05g²</text>
+<text class="mono" x="304" y="174">p = p − 0.01 × 比值</text>
+<path class="arr" d="M502,77 L552,77" marker-end="url(#ar)" />
+<rect x="552" y="64" width="48" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="576.0" y="80.96" text-anchor="middle">0.989</text>
+<rect x="600" y="64" width="48" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="624.0" y="80.96" text-anchor="middle">0.4895</text>
+<rect x="648" y="64" width="48" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="672.0" y="80.96" text-anchor="middle">1.7083</text>
+<rect x="696" y="64" width="48" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="720.0" y="80.96" text-anchor="middle">0.989</text>
+<path class="arr" d="M502,137 L552,137" marker-end="url(#ar)" />
+<rect x="552" y="124" width="48" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="576.0" y="140.96" text-anchor="middle">0.458</text>
+<rect x="600" y="124" width="48" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="624.0" y="140.96" text-anchor="middle">0.276</text>
+<rect x="648" y="124" width="48" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="672.0" y="140.96" text-anchor="middle">−0.176</text>
+<rect x="696" y="124" width="48" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="720.0" y="140.96" text-anchor="middle">0.552</text>
+<path class="arr" d="M502,185 L552,185" marker-end="url(#ar)" />
+<rect x="552" y="172" width="48" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="576.0" y="188.96" text-anchor="middle">1.049</text>
+<rect x="600" y="172" width="48" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="624.0" y="188.96" text-anchor="middle">0.381</text>
+<rect x="648" y="172" width="48" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="672.0" y="188.96" text-anchor="middle">0.155</text>
+<rect x="696" y="172" width="48" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="720.0" y="188.96" text-anchor="middle">1.524</text>
+<text class="cellt" x="12" y="236">读一次、写一次，中间的「修正后的 m」「√v」都只在寄存器里。没有哪个数要看别的数，所以怎样切段都行</text>
+</svg>

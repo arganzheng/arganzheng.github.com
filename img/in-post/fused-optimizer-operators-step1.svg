@@ -1,0 +1,97 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 364" width="760" height="364" role="img" aria-labelledby="t d">
+<title id="t">AdamW 第一步的手算</title>
+<desc id="d">四个参数的 m、v、修正、比值与新的 p：比值都是正负 1，更新量都是 0.01。</desc>
+<defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
+<marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
+.title{font-size:15px;font-weight:700}.sub{font-size:12px;font-weight:700}.note{font-size:11px;fill:#40566f}.c{fill:#8a97a5}.cellt{font-size:11px}
+.mono{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.mono12{font-family:"DejaVu Sans Mono",monospace;font-size:12px}.monob{font-family:"DejaVu Sans Mono",monospace;font-size:13px;font-weight:700}
+.arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
+.g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}.num{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.numb{font-family:"DejaVu Sans Mono",monospace;font-size:11px;font-weight:700}.tick{font-size:10.5px;fill:#5b6b7b}.sm{font-size:10.5px}.off{font-family:"DejaVu Sans Mono",monospace;font-size:11px;fill:#a0abb5}</style></defs>
+<rect width="760" height="364" fill="#fff" />
+<text class="title" x="12" y="22">第 1 步：梯度差 3 倍，走的步子一样大</text>
+<text class="tick" x="296.0" y="48" text-anchor="middle">第 0 个</text>
+<text class="tick" x="388.0" y="48" text-anchor="middle">第 1 个</text>
+<text class="tick" x="480.0" y="48" text-anchor="middle">第 2 个</text>
+<text class="tick" x="572.0" y="48" text-anchor="middle">第 3 个</text>
+<text class="cellt" x="240" y="73" text-anchor="end">梯度 g</text>
+<rect x="250" y="56" width="92" height="26" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="296.0" y="72.96" text-anchor="middle">4.58</text>
+<rect x="342" y="56" width="92" height="26" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="388.0" y="72.96" text-anchor="middle">2.76</text>
+<rect x="434" y="56" width="92" height="26" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="480.0" y="72.96" text-anchor="middle">−1.76</text>
+<rect x="526" y="56" width="92" height="26" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="572.0" y="72.96" text-anchor="middle">5.52</text>
+<text class="cellt" x="240" y="107" text-anchor="end">m = 0.1 × g</text>
+<rect x="250" y="90" width="92" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="296.0" y="106.96" text-anchor="middle">0.458</text>
+<rect x="342" y="90" width="92" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="388.0" y="106.96" text-anchor="middle">0.276</text>
+<rect x="434" y="90" width="92" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="480.0" y="106.96" text-anchor="middle">−0.176</text>
+<rect x="526" y="90" width="92" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="572.0" y="106.96" text-anchor="middle">0.552</text>
+<text class="cellt" x="630" y="107.0">m 从 0 开始</text>
+<text class="cellt" x="240" y="141" text-anchor="end">v = 0.05 × g²</text>
+<rect x="250" y="124" width="92" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="296.0" y="140.96" text-anchor="middle">1.049</text>
+<rect x="342" y="124" width="92" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="388.0" y="140.96" text-anchor="middle">0.381</text>
+<rect x="434" y="124" width="92" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="480.0" y="140.96" text-anchor="middle">0.155</text>
+<rect x="526" y="124" width="92" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="572.0" y="140.96" text-anchor="middle">1.524</text>
+<text class="cellt" x="630" y="141.0">v 从 0 开始</text>
+<text class="cellt" x="240" y="175" text-anchor="end">修正后的 m = m ÷ 0.1</text>
+<rect x="250" y="158" width="92" height="26" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="num" x="296.0" y="174.96" text-anchor="middle">4.58</text>
+<rect x="342" y="158" width="92" height="26" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="num" x="388.0" y="174.96" text-anchor="middle">2.76</text>
+<rect x="434" y="158" width="92" height="26" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="num" x="480.0" y="174.96" text-anchor="middle">−1.76</text>
+<rect x="526" y="158" width="92" height="26" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="num" x="572.0" y="174.96" text-anchor="middle">5.52</text>
+<text class="cellt" x="630" y="175.0">又变回 g</text>
+<text class="cellt" x="240" y="209" text-anchor="end">修正后的 √v = √(v ÷ 0.05)</text>
+<rect x="250" y="192" width="92" height="26" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="num" x="296.0" y="208.96" text-anchor="middle">4.58</text>
+<rect x="342" y="192" width="92" height="26" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="num" x="388.0" y="208.96" text-anchor="middle">2.76</text>
+<rect x="434" y="192" width="92" height="26" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="num" x="480.0" y="208.96" text-anchor="middle">1.76</text>
+<rect x="526" y="192" width="92" height="26" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="num" x="572.0" y="208.96" text-anchor="middle">5.52</text>
+<text class="cellt" x="630" y="209.0">就是 g 的绝对值</text>
+<text class="cellt" x="240" y="243" text-anchor="end">两者相除</text>
+<rect x="250" y="226" width="92" height="26" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<text class="num" x="296.0" y="242.96" text-anchor="middle">1</text>
+<rect x="342" y="226" width="92" height="26" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<text class="num" x="388.0" y="242.96" text-anchor="middle">1</text>
+<rect x="434" y="226" width="92" height="26" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<text class="num" x="480.0" y="242.96" text-anchor="middle">−1</text>
+<rect x="526" y="226" width="92" height="26" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<text class="num" x="572.0" y="242.96" text-anchor="middle">1</text>
+<text class="cellt" x="630" y="243.0">只剩正负号</text>
+<text class="cellt" x="240" y="277" text-anchor="end">p 先乘 0.999</text>
+<rect x="250" y="260" width="92" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="296.0" y="276.96" text-anchor="middle">0.999</text>
+<rect x="342" y="260" width="92" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="388.0" y="276.96" text-anchor="middle">0.4995</text>
+<rect x="434" y="260" width="92" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="480.0" y="276.96" text-anchor="middle">1.6983</text>
+<rect x="526" y="260" width="92" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="572.0" y="276.96" text-anchor="middle">0.999</text>
+<text class="cellt" x="630" y="277.0">权重衰减</text>
+<text class="cellt" x="240" y="311" text-anchor="end">再减 0.01 × 比值</text>
+<rect x="250" y="294" width="92" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="296.0" y="310.96" text-anchor="middle">0.989</text>
+<rect x="342" y="294" width="92" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="388.0" y="310.96" text-anchor="middle">0.4895</text>
+<rect x="434" y="294" width="92" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="480.0" y="310.96" text-anchor="middle">1.7083</text>
+<rect x="526" y="294" width="92" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="572.0" y="310.96" text-anchor="middle">0.989</text>
+<text class="cellt" x="630" y="311.0">新的 p</text>
+<text class="cellt" x="12" y="348">学习率 0.01：第 1 步每个参数都正好走 0.01，梯度多大都一样，只看方向</text>
+</svg>

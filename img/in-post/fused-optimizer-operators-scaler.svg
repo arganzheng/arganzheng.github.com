@@ -1,0 +1,66 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 342" width="760" height="342" role="img" aria-labelledby="t d">
+<title id="t">fused 优化器配合 GradScaler 的正常一步与溢出一步</title>
+<desc id="d">正常时梯度除以 1024 后更新，步数 7 变 8；有 inf 时整个 kernel 返回，步数 8 加 1 再减回 8。</desc>
+<defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
+<marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
+.title{font-size:15px;font-weight:700}.sub{font-size:12px;font-weight:700}.note{font-size:11px;fill:#40566f}.c{fill:#8a97a5}.cellt{font-size:11px}
+.mono{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.mono12{font-family:"DejaVu Sans Mono",monospace;font-size:12px}.monob{font-family:"DejaVu Sans Mono",monospace;font-size:13px;font-weight:700}
+.arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
+.g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}.num{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.numb{font-family:"DejaVu Sans Mono",monospace;font-size:11px;font-weight:700}.tick{font-size:10.5px;fill:#5b6b7b}.sm{font-size:10.5px}.off{font-family:"DejaVu Sans Mono",monospace;font-size:11px;fill:#a0abb5}</style></defs>
+<rect width="760" height="342" fill="#fff" />
+<text class="title" x="12" y="22">float16 训练：梯度先放大 1024 倍，优化器里再除回来</text>
+<text class="sub" x="20" y="48">正常的一步</text>
+<text class="tick" x="20" y="70">放大过的梯度</text>
+<rect x="20" y="78" width="60" height="28" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="50.0" y="95.96" text-anchor="middle">512</text>
+<rect x="80" y="78" width="60" height="28" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="110.0" y="95.96" text-anchor="middle">−256</text>
+<path class="arr" d="M140,92 L206,92" marker-end="url(#ar)" />
+<rect x="208" y="68" width="150" height="48" fill="#fff" stroke="#40566f" stroke-width="1.2" rx="6" data-no-center=""/>
+<text class="cellt" x="283" y="88" text-anchor="middle">found_inf 是 1 吗</text>
+<text class="sub" x="283" y="106" text-anchor="middle">不是</text>
+<path class="arr" d="M358,92 L410,92" marker-end="url(#ar)" />
+<text class="tick" x="412" y="70">÷ 1024</text>
+<rect x="412" y="78" width="56" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="440.0" y="95.96" text-anchor="middle">0.5</text>
+<rect x="468" y="78" width="56" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="496.0" y="95.96" text-anchor="middle">−0.25</text>
+<text class="cellt g" x="534" y="96">参数、m、v 都更新</text>
+<text class="cellt" x="20" y="150">步数：</text>
+<rect x="66" y="134" width="40" height="24" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="num" x="86.0" y="149.96" text-anchor="middle">7</text>
+<rect x="198" y="134" width="40" height="24" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="num" x="218.0" y="149.96" text-anchor="middle">8</text>
+<rect x="330" y="134" width="40" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="350.0" y="149.96" text-anchor="middle">8</text>
+<path class="arr" d="M106,146 L198,146" marker-end="url(#ar)" />
+<text class="tick" x="152" y="141" text-anchor="middle">先加 1</text>
+<path class="arr" d="M238,146 L330,146" marker-end="url(#ar)" />
+<text class="tick" x="284" y="141" text-anchor="middle">减 found_inf</text>
+<text class="sub" x="20" y="184">溢出的一步</text>
+<text class="tick" x="20" y="206">放大过的梯度</text>
+<rect x="20" y="214" width="60" height="28" fill="#ffcdd2" stroke="#c62828" stroke-width="1.2" />
+<text class="num" x="50.0" y="231.96" text-anchor="middle">inf</text>
+<rect x="80" y="214" width="60" height="28" fill="#ffcdd2" stroke="#c62828" stroke-width="1.2" />
+<text class="num" x="110.0" y="231.96" text-anchor="middle">−256</text>
+<path class="arr" d="M140,228 L206,228" marker-end="url(#ar)" />
+<rect x="208" y="204" width="150" height="48" fill="#fff" stroke="#40566f" stroke-width="1.2" rx="6" data-no-center=""/>
+<text class="cellt" x="283" y="224" text-anchor="middle">found_inf 是 1 吗</text>
+<text class="sub" x="283" y="242" text-anchor="middle">是</text>
+<path class="arr" d="M358,228 L410,228" marker-end="url(#ar)" />
+<rect x="412" y="214" width="190" height="28" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="cellt r" x="507.0" y="231.96" text-anchor="middle">什么都不写，原样返回</text>
+<text class="cellt" x="20" y="286">步数：</text>
+<rect x="66" y="270" width="40" height="24" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="num" x="86.0" y="285.96" text-anchor="middle">8</text>
+<rect x="198" y="270" width="40" height="24" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="num" x="218.0" y="285.96" text-anchor="middle">9</text>
+<rect x="330" y="270" width="40" height="24" fill="#ffcdd2" stroke="#c62828" stroke-width="1.2" />
+<text class="num" x="350.0" y="285.96" text-anchor="middle">8</text>
+<path class="arr" d="M106,282 L198,282" marker-end="url(#ar)" />
+<text class="tick" x="152" y="277" text-anchor="middle">先加 1</text>
+<path class="arr" d="M238,282 L330,282" marker-end="url(#ar)" />
+<text class="tick" x="284" y="277" text-anchor="middle">减 found_inf</text>
+<text class="cellt" x="12" y="326">判断全在 GPU 上做，CPU 不用停下来等结果。跳过的那一步，步数也要退回去</text>
+</svg>

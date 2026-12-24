@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 208" width="760" height="208" role="img" aria-labelledby="t d">
+<title id="t">delayed scaling 在一个训练步里的读写时刻</title>
+<desc id="d">前向各层读 scale 写最大值，前向结束时跨卡取最大并更新；反向同理。</desc>
+<defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
+<marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
+.title{font-size:15px;font-weight:700}.sub{font-size:12px;font-weight:700}.note{font-size:11px;fill:#40566f}.c{fill:#8a97a5}.cellt{font-size:11px}
+.mono{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.mono12{font-family:"DejaVu Sans Mono",monospace;font-size:12px}.monob{font-family:"DejaVu Sans Mono",monospace;font-size:13px;font-weight:700}
+.arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
+.g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}.num{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.numb{font-family:"DejaVu Sans Mono",monospace;font-size:11px;font-weight:700}.tick{font-size:10.5px;fill:#5b6b7b}.sm{font-size:10.5px}.off{font-family:"DejaVu Sans Mono",monospace;font-size:11px;fill:#a0abb5}</style></defs>
+<rect width="760" height="208" fill="#fff" />
+<text class="title" x="12" y="22">一个训练步里，scale 什么时候读、什么时候改</text>
+<rect x="12" y="46" width="142" height="92" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" rx="6" data-no-center=""/>
+<text class="sub" x="83" y="68" text-anchor="middle">前向</text>
+<text class="sm" x="83" y="94" text-anchor="middle">各层读前向的 scale</text>
+<text class="sm" x="83" y="118" text-anchor="middle">各层把最大值写进第 0 格</text>
+<rect x="160" y="46" width="142" height="92" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" rx="6" data-no-center=""/>
+<text class="sub" x="231" y="68" text-anchor="middle">前向结束</text>
+<text class="sm" x="231" y="94" text-anchor="middle">所有卡取最大</text>
+<text class="sm" x="231" y="118" text-anchor="middle">算新 scale，历史滚动</text>
+<rect x="308" y="46" width="142" height="92" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" rx="6" data-no-center=""/>
+<text class="sub" x="379" y="68" text-anchor="middle">反向</text>
+<text class="sm" x="379" y="94" text-anchor="middle">各层读反向的 scale</text>
+<text class="sm" x="379" y="118" text-anchor="middle">各层把最大值写进第 0 格</text>
+<rect x="456" y="46" width="142" height="92" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" rx="6" data-no-center=""/>
+<text class="sub" x="527" y="68" text-anchor="middle">反向结束</text>
+<text class="sm" x="527" y="94" text-anchor="middle">所有卡取最大</text>
+<text class="sm" x="527" y="118" text-anchor="middle">算新 scale，历史滚动</text>
+<rect x="604" y="46" width="142" height="92" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" rx="6" data-no-center=""/>
+<text class="sub" x="675" y="68" text-anchor="middle">更新参数</text>
+<text class="sm" x="675" y="94" text-anchor="middle">优化器走一步</text>
+<text class="sm" x="675" y="118" text-anchor="middle">和 scale 无关</text>
+<path class="arr" d="M12,154 L742,154" />
+<text class="tick" x="742" y="172" text-anchor="end">时间</text>
+<text class="cellt" x="12" y="192">前向和反向各有一份 scale。前向途中 scale 一直不变，所有层算完才一起更新，所以多卡只多一次通信</text>
+</svg>

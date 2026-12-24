@@ -159,7 +159,7 @@ Table: 权重按 kernel 排过、却能在运行中切换实现的两个类（vL
 
 1. **共用一份持久状态的候选，可以分段、分步选**。线性注意力与 SSM 层的递推状态每步原地覆盖，prefill 和 decode 的 kernel 读写同一份状态槽位。H100 上 Qwen3-Next 的 GDN 层 prefill 用 FlashInfer、decode 用 FLA 的 packed decode，两个库的 kernel 接力读写同一个槽位，所以 prefill 的 kernel 在构造时定，decode 的 kernel 每步按 batch 的组成换（[《线性注意力与 SSM》的「判断表」](/linear-attention-and-ssm-operators.html#6-判断表)）。共用的代价是每个候选都要守同一个槽位约定：开投机解码时，单步 kernel 把每个草稿 token 之后的状态写进 `1 + K` 个槽位里对应的一列，下一步从接受的那一列接着走；带草稿 token 的 CUDA kernel 不满足条件时能退回 Triton kernel，前提就是两者守这同一个约定（[「投机解码：每个草稿 token 一个状态槽位」](/linear-attention-and-ssm-operators.html#2-投机解码每个草稿-token-一个状态槽位)）；
 2. **绑一块常驻缓冲区的部分只定一次**。`GemmRsAr` 的 `partial` 是按 `max_num_batched_tokens` 建的一大块对称内存，一个 worker 进程只建一份，只绑 RS 或 AR 一种模式；用不用这个融合 kernel，却是每次调用按 token 数定的。同一套机制按绑的东西拆成启动时和调用时两半；
-3. **跨步状态让一个「不绑布局」的选择也带上了历史**。FP8 训练的 recipe 决定 scale 怎样算：current scaling、按块缩放、MXFP8 的 scale 取自这一步，模块里没有跨步状态，换 recipe 就是换传给 `te.autocast` 的对象；delayed scaling 在每个模块的 `fp8_meta` 里攒 scale 和 amax 历史，并写进 checkpoint，换走之后这份状态用不上，从它存下的 checkpoint 改用别的 recipe，加载时仍要设 `NVTE_ALLOW_UNSAFE_PICKLE_EXTRA_STATE=1`（[《FP8 训练算子》的「状态怎样进 checkpoint」](/fp8-training-operators.html#3-状态怎样进-checkpoint-1)）；
+3. **跨步状态让一个「不绑布局」的选择也带上了历史**。FP8 训练的 recipe 决定 scale 怎样算：current scaling、按块缩放、MXFP8 的 scale 取自这一步，模块里没有跨步状态，换 recipe 就是换传给 `te.autocast` 的对象；delayed scaling 在每个模块的 `fp8_meta` 里攒 scale 和 amax 历史，并写进 checkpoint，换走之后这份状态用不上，从它存下的 checkpoint 改用别的 recipe，加载时仍要设 `NVTE_ALLOW_UNSAFE_PICKLE_EXTRA_STATE=1`（[《FP8 训练算子》的「要进 checkpoint」](/fp8-training-operators.html#1-要进-checkpoint)）；
 4. **每步变的可以是数据，不是实现**。LoRA 线性层在一个平台上只有一种 kernel，构造时定；每步变的是「每个 token 用哪个槽位里的 adapter」这份编号表，kernel 不换。
 
 绑的东西给出的是最早、最晚的界限，另有两件事也影响时间点：执行方式（CUDA Graph、编译）会把「每步定」改成「每个捕获尺寸定一次」或「编译时定」，本章第 16 节讲；Megatron-LM 的优化器在导入时选定，原因是依赖探测，和绑什么无关，本章第 14 节讲。
@@ -407,7 +407,7 @@ all-gather 一侧由 `can_sp_all_gather_matmul` 每次调用判断：每卡至�
 
 训练侧「一个算子多个实现」最典型的是优化器的一步。两个例子的选法截然不同：
 
-- **PyTorch 的 Adam / AdamW**（v2.14.0）有单张量循环、foreach、fused 三种实现，三者读写同一份状态，不绑布局。用户传了 `foreach=` 或 `fused=` 就按用户的；都没传时，每次 `step` 调 `_default_to_fused_or_foreach` 按参数的类型和设备判断，默认不会选 fused（[《融合优化器》的「没有指定时默认用哪种」](/fused-optimizer-operators.html#4-没有指定时默认用哪种)）；
+- **PyTorch 的 Adam / AdamW**（v2.14.0）有单张量循环、foreach、fused 三种实现，三者读写同一份状态，不绑布局。用户传了 `foreach=` 或 `fused=` 就按用户的；都没传时，每次 `step` 调 `_default_to_fused_or_foreach` 按参数的类型和设备判断，默认不会选 fused（[《融合优化器》的「没有指定时默认用哪种」](/fused-optimizer-operators.html#3-没有指定时默认用哪种)）；
 - **Megatron-LM**（core_v0.18.0）在导入 `megatron/core/optimizer/__init__.py` 时用三级 `try` / `except ImportError` 定下 `Adam` 这个名字指向谁：[Transformer Engine](# "tip: 简称 TE，NVIDIA 的 Transformer 训练加速库，提供 FP8 训练与融合算子。") 的 `FusedAdam`，导入失败换 [Apex](# "tip: NVIDIA 早年的 PyTorch 扩展库，提供融合优化器、混合精度等组件。") 的，再失败换 `torch.optim.AdamW`（[「Megatron-LM：按导入是否成功在三个库之间回退」](/fused-optimizer-operators.html#2-megatron-lm按导入是否成功在三个库之间回退)）。
 
 **说明**：
@@ -418,7 +418,7 @@ all-gather 一侧由 `can_sp_all_gather_matmul` 每次调用判断：每卡至�
 
 ### 15. 训练侧：FP8 训练的 recipe
 
-Transformer Engine（v2.18）把几种定 scale 的做法各做成一个 recipe：`DelayedScaling`、`Float8CurrentScaling`、`Float8BlockScaling`、`MXFP8BlockScaling`、`NVFP4BlockScaling`。选法是把 recipe 对象传给 `te.autocast`；不传时 `get_default_fp8_recipe` 按算力选：SM 10.x 用 MXFP8，SM 12.0 及以上用 current scaling，其余（SM 8.9、9.0）用 delayed scaling。Megatron-LM 由 `--fp8-recipe`（默认 `delayed`）经 `get_fp8_recipe` 构造 recipe（[《FP8 训练算子：缩放系数从哪来》的「硬件检查」](/fp8-training-operators.html#6-硬件检查)、[「用 autocast 选 recipe」](/fp8-training-operators.html#1-用-autocast-选-recipe)、[「Megatron-LM 的开关」](/fp8-training-operators.html#2-megatron-lm-的开关)）。
+Transformer Engine（v2.18）把几种定 scale 的做法各做成一个 recipe：`DelayedScaling`、`Float8CurrentScaling`、`Float8BlockScaling`、`MXFP8BlockScaling`、`NVFP4BlockScaling`。选法是把 recipe 对象传给 `te.autocast`；不传时 `get_default_fp8_recipe` 按算力选：SM 10.x 用 MXFP8，SM 12.0 及以上用 current scaling，其余（SM 8.9、9.0）用 delayed scaling。Megatron-LM 由 `--fp8-recipe`（默认 `delayed`）经 `get_fp8_recipe` 构造 recipe（[《FP8 训练算子：缩放系数从哪来》的「哪种 GPU 能用哪种」](/fp8-training-operators.html#2-哪种-gpu-能用哪种)、[「换传给 `autocast` 的对象」](/fp8-training-operators.html#1-te换传给-autocast-的对象)、[「Megatron-LM：两个开关」](/fp8-training-operators.html#2-megatron-lm两个开关)）。
 
 **说明**：
 

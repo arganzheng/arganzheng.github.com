@@ -1,0 +1,103 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 372" width="760" height="372" role="img" aria-labelledby="t d">
+<title id="t">八个小运算与一个融合 kernel 各读写每个数几遍</title>
+<desc id="d">逐个运算合计读写 20 次，80 字节；融合后 7 次，28 字节。</desc>
+<defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
+<marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
+.title{font-size:15px;font-weight:700}.sub{font-size:12px;font-weight:700}.note{font-size:11px;fill:#40566f}.c{fill:#8a97a5}.cellt{font-size:11px}
+.mono{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.mono12{font-family:"DejaVu Sans Mono",monospace;font-size:12px}.monob{font-family:"DejaVu Sans Mono",monospace;font-size:13px;font-weight:700}
+.arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
+.g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}.num{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.numb{font-family:"DejaVu Sans Mono",monospace;font-size:11px;font-weight:700}.tick{font-size:10.5px;fill:#5b6b7b}.sm{font-size:10.5px}.off{font-family:"DejaVu Sans Mono",monospace;font-size:11px;fill:#a0abb5}</style></defs>
+<rect width="760" height="372" fill="#fff" />
+<text class="title" x="12" y="22">一个数要被读写几遍：8 个小运算 20 次，合成一个 7 次</text>
+<text class="sub" x="221.0" y="48" text-anchor="middle">p</text>
+<text class="sub" x="283.0" y="48" text-anchor="middle">g</text>
+<text class="sub" x="345.0" y="48" text-anchor="middle">m</text>
+<text class="sub" x="407.0" y="48" text-anchor="middle">v</text>
+<text class="sub" x="469.0" y="48" text-anchor="middle">临时</text>
+<text class="sub" x="530" y="48" text-anchor="middle">小计</text>
+<text class="cellt" x="180" y="73" text-anchor="end">p × 0.999</text>
+<rect x="190" y="56" width="62" height="24" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="cellt" x="221.0" y="71.96" text-anchor="middle">读写</text>
+<rect x="252" y="56" width="62" height="24" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<rect x="314" y="56" width="62" height="24" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<rect x="376" y="56" width="62" height="24" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<rect x="438" y="56" width="62" height="24" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="num" x="530" y="73" text-anchor="middle">2</text>
+<text class="cellt" x="180" y="99" text-anchor="end">m 混入 g</text>
+<rect x="190" y="82" width="62" height="24" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<rect x="252" y="82" width="62" height="24" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="283.0" y="97.96" text-anchor="middle">读</text>
+<rect x="314" y="82" width="62" height="24" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="cellt" x="345.0" y="97.96" text-anchor="middle">读写</text>
+<rect x="376" y="82" width="62" height="24" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<rect x="438" y="82" width="62" height="24" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="num" x="530" y="99" text-anchor="middle">3</text>
+<text class="cellt" x="180" y="125" text-anchor="end">v × 0.95</text>
+<rect x="190" y="108" width="62" height="24" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<rect x="252" y="108" width="62" height="24" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<rect x="314" y="108" width="62" height="24" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<rect x="376" y="108" width="62" height="24" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="cellt" x="407.0" y="123.96" text-anchor="middle">读写</text>
+<rect x="438" y="108" width="62" height="24" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="num" x="530" y="125" text-anchor="middle">2</text>
+<text class="cellt" x="180" y="151" text-anchor="end">v 加上 g²</text>
+<rect x="190" y="134" width="62" height="24" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<rect x="252" y="134" width="62" height="24" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="283.0" y="149.96" text-anchor="middle">读</text>
+<rect x="314" y="134" width="62" height="24" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<rect x="376" y="134" width="62" height="24" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="cellt" x="407.0" y="149.96" text-anchor="middle">读写</text>
+<rect x="438" y="134" width="62" height="24" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="num" x="530" y="151" text-anchor="middle">3</text>
+<text class="cellt" x="180" y="177" text-anchor="end">√v</text>
+<rect x="190" y="160" width="62" height="24" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<rect x="252" y="160" width="62" height="24" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<rect x="314" y="160" width="62" height="24" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<rect x="376" y="160" width="62" height="24" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="407.0" y="175.96" text-anchor="middle">读</text>
+<rect x="438" y="160" width="62" height="24" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="cellt" x="469.0" y="175.96" text-anchor="middle">写</text>
+<text class="num" x="530" y="177" text-anchor="middle">2</text>
+<text class="cellt" x="180" y="203" text-anchor="end">÷ 修正项</text>
+<rect x="190" y="186" width="62" height="24" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<rect x="252" y="186" width="62" height="24" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<rect x="314" y="186" width="62" height="24" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<rect x="376" y="186" width="62" height="24" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<rect x="438" y="186" width="62" height="24" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="cellt" x="469.0" y="201.96" text-anchor="middle">读写</text>
+<text class="num" x="530" y="203" text-anchor="middle">2</text>
+<text class="cellt" x="180" y="229" text-anchor="end">+ ε</text>
+<rect x="190" y="212" width="62" height="24" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<rect x="252" y="212" width="62" height="24" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<rect x="314" y="212" width="62" height="24" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<rect x="376" y="212" width="62" height="24" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<rect x="438" y="212" width="62" height="24" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="cellt" x="469.0" y="227.96" text-anchor="middle">读写</text>
+<text class="num" x="530" y="229" text-anchor="middle">2</text>
+<text class="cellt" x="180" y="255" text-anchor="end">更新 p</text>
+<rect x="190" y="238" width="62" height="24" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="cellt" x="221.0" y="253.96" text-anchor="middle">读写</text>
+<rect x="252" y="238" width="62" height="24" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<rect x="314" y="238" width="62" height="24" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="345.0" y="253.96" text-anchor="middle">读</text>
+<rect x="376" y="238" width="62" height="24" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<rect x="438" y="238" width="62" height="24" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="469.0" y="253.96" text-anchor="middle">读</text>
+<text class="num" x="530" y="255" text-anchor="middle">4</text>
+<text class="numb" x="530" y="282" text-anchor="middle">20</text>
+<text class="cellt" x="550" y="282">次 = 80 字节</text>
+<text class="sub" x="180" y="321" text-anchor="end">合成一个 kernel</text>
+<rect x="190" y="304" width="62" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="cellt" x="221.0" y="320.96" text-anchor="middle">读写</text>
+<rect x="252" y="304" width="62" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="283.0" y="320.96" text-anchor="middle">读</text>
+<rect x="314" y="304" width="62" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="cellt" x="345.0" y="320.96" text-anchor="middle">读写</text>
+<rect x="376" y="304" width="62" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="cellt" x="407.0" y="320.96" text-anchor="middle">读写</text>
+<rect x="438" y="304" width="62" height="26" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="numb" x="530" y="321" text-anchor="middle">7</text>
+<text class="cellt" x="550" y="321">次 = 28 字节</text>
+<text class="cellt" x="12" y="356">这种运算的时间几乎全花在读写显存上，所以省下的就是 80 比 28。中间结果留在寄存器里，不用写出去再读回来</text>
+</svg>

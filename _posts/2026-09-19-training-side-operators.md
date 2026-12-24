@@ -542,7 +542,7 @@ flowchart TB
 
 优化器算子还有一条来自分布式的要求。torchtitan 用 FSDP2 时，参数是 [DTensor](# "tip: PyTorch 的分布式张量：一个逻辑张量加上它在设备网格上的放置方式（Shard、Replicate）。")，对 DTensor 调用任何算子都要先查这个算子的分片策略，没有注册策略的算子直接报错。`_fused_adamw_` 列在逐元素算子表里，各卡在本地分片上更新，不需要通信；`_fused_rms_norm` 有专门的策略，只能沿归一化维度之外的维度切。**一个新的训练算子要进 torchtitan 这样的原生栈，除了前向、反向，还要有 DTensor 的分片策略**。
 
-AdamW 的公式与手算、三种实现的源码、`_fused_adamw_` 的 schema 与按块分批，见[《融合优化器》的「AdamW 的一步算什么」](/fused-optimizer-operators.html#二adamw-的一步算什么)与[「PyTorch 里的三种实现」](/fused-optimizer-operators.html#四pytorch-里的三种实现)；回退链的源码与「这次训练到底用了哪个 Adam」的排查见[「Megatron-LM：按导入是否成功在三个库之间回退」](/fused-optimizer-operators.html#2-megatron-lm按导入是否成功在三个库之间回退)；分片策略见[「分布式张量对优化器算子的要求」](/fused-optimizer-operators.html#4-分布式张量对优化器算子的要求)。
+AdamW 的公式与手算、三种实现的源码、`_fused_adamw_` 的 schema 与按块分批，见[《融合优化器》的「AdamW 的一步算什么」](/fused-optimizer-operators.html#二adamw-的一步算什么)与[「PyTorch 里的三种实现」](/fused-optimizer-operators.html#五pytorch-里的三种实现)；回退链的源码与「这次训练到底用了哪个 Adam」的排查见[「Megatron-LM：按导入是否成功在三个库之间回退」](/fused-optimizer-operators.html#2-megatron-lm按导入是否成功在三个库之间回退)；分片策略见[「分布式张量对优化器算子的要求」](/fused-optimizer-operators.html#4-分布式张量对优化器算子的要求)。
 
 ## 七、FP8 训练：有状态的算子契约
 
@@ -573,7 +573,7 @@ Table: linear_fc1 的 delayed scaling 状态（amax_history_len = 1024）
 
 推理算子也可以用 FP8，但 scale 在离线量化时就定下、随权重一起加载，运行时不变；KV cache 虽然跨步，但只活到请求结束，不进 checkpoint。**会随训练演化、又要跨任务保留的算子状态，只在训练侧出现**。和推理算子的逐项对照，见[《训练算子与推理算子的对比》](/training-vs-inference-operators.html)。
 
-scale 的两种定法与手算见[《FP8 训练算子：缩放系数从哪来》的「FP8 训练的 scale 算什么」](/fp8-training-operators.html#二fp8-训练的-scale-算什么)；`fp8_meta` 的数据结构、一步里什么时候读写、状态怎样进 checkpoint 与加载时的检查，见[「Transformer Engine 的 delayed scaling 实现」](/fp8-training-operators.html#四transformer-engine-的-delayed-scaling-实现)；重计算、多卡、CUDA Graph 三方面的约束见[「跨步状态带来的约束」](/fp8-training-operators.html#五跨步状态带来的约束)。
+scale 的两种定法与手算见[《FP8 训练算子：缩放系数从哪来》的「FP8 线性层里的 scale」](/fp8-training-operators.html#二fp8-线性层里的-scale)；`fp8_meta` 的数据结构、一步里什么时候读写、状态怎样进 checkpoint 与加载时的检查，见[「TE 里的状态长什么样」](/fp8-training-operators.html#5-te-里的状态长什么样)；重计算、多卡、CUDA Graph 三方面的约束见[「有记忆带来的麻烦」](/fp8-training-operators.html#四有记忆带来的麻烦)。
 
 {% include anim.html name="training-side-operators-delayed-scaling-steps" title="delayed scaling 逐步更新 amax 历史与 scale 的演示（历史缩小为 4 行）" %}
 

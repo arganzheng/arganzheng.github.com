@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 174" width="760" height="174" role="img" aria-labelledby="t d">
+<title id="t">参数顺序换了，状态就对错了人</title>
+<desc id="d">保存时 x 的 m 是 0.1，y 的是 -0.5；读回时顺序相反，x 拿到 -0.5。</desc>
+<defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
+<marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
+.title{font-size:15px;font-weight:700}.sub{font-size:12px;font-weight:700}.note{font-size:11px;fill:#40566f}.c{fill:#8a97a5}.cellt{font-size:11px}
+.mono{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.mono12{font-family:"DejaVu Sans Mono",monospace;font-size:12px}.monob{font-family:"DejaVu Sans Mono",monospace;font-size:13px;font-weight:700}
+.arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
+.g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}.num{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.numb{font-family:"DejaVu Sans Mono",monospace;font-size:11px;font-weight:700}.tick{font-size:10.5px;fill:#5b6b7b}.sm{font-size:10.5px}.off{font-family:"DejaVu Sans Mono",monospace;font-size:11px;fill:#a0abb5}</style></defs>
+<rect width="760" height="174" fill="#fff" />
+<text class="title" x="12" y="22">state_dict 按「第几个」认参数，不认名字</text>
+<text class="sub" x="20" y="50">保存时</text>
+<rect x="20" y="60" width="40" height="30" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="num" x="40.0" y="78.96" text-anchor="middle">0</text>
+<rect x="62" y="60" width="60" height="30" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="92.0" y="78.96" text-anchor="middle">x</text>
+<rect x="124" y="60" width="126" height="30" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="187.0" y="78.96" text-anchor="middle">m = [0.1, 0.1]</text>
+<rect x="20" y="96" width="40" height="30" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="num" x="40.0" y="114.96" text-anchor="middle">1</text>
+<rect x="62" y="96" width="60" height="30" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="cellt" x="92.0" y="114.96" text-anchor="middle">y</text>
+<rect x="124" y="96" width="126" height="30" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="187.0" y="114.96" text-anchor="middle">m = [−0.5, −0.5]</text>
+<path class="arr" d="M252,92 L296,92" marker-end="url(#ar)" />
+<text class="tick" x="274" y="84" text-anchor="middle">存盘</text>
+<rect x="298" y="60" width="40" height="30" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="num" x="318.0" y="78.96" text-anchor="middle">0</text>
+<rect x="340" y="60" width="120" height="30" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="num" x="400.0" y="78.96" text-anchor="middle">m = [0.1, 0.1]</text>
+<rect x="298" y="96" width="40" height="30" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="num" x="318.0" y="114.96" text-anchor="middle">1</text>
+<rect x="340" y="96" width="120" height="30" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="num" x="400.0" y="114.96" text-anchor="middle">m = [−0.5, −0.5]</text>
+<text class="sub" x="298" y="50">文件里</text>
+<path class="arr" d="M464,92 L522,92" marker-end="url(#ar)" />
+<text class="tick" x="493" y="84" text-anchor="middle">读回</text>
+<text class="sub" x="524" y="50">读回时，参数换了顺序</text>
+<rect x="524" y="60" width="40" height="30" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="num" x="544.0" y="78.96" text-anchor="middle">0</text>
+<rect x="566" y="60" width="60" height="30" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="cellt" x="596.0" y="78.96" text-anchor="middle">y</text>
+<rect x="628" y="60" width="126" height="30" fill="#ffcdd2" stroke="#c62828" stroke-width="1.2" />
+<text class="num" x="691.0" y="78.96" text-anchor="middle">m = [0.1, 0.1]</text>
+<rect x="524" y="96" width="40" height="30" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="num" x="544.0" y="114.96" text-anchor="middle">1</text>
+<rect x="566" y="96" width="60" height="30" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="596.0" y="114.96" text-anchor="middle">x</text>
+<rect x="628" y="96" width="126" height="30" fill="#ffcdd2" stroke="#c62828" stroke-width="1.2" />
+<text class="num" x="691.0" y="114.96" text-anchor="middle">m = [−0.5, −0.5]</text>
+<text class="cellt r" x="12" y="158">x 和 y 形状一样，读回不报错，但 x 拿到了 y 的 m。所以恢复时，参数要按保存时的顺序传给优化器</text>
+</svg>

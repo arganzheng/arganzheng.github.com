@@ -1,0 +1,74 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 268" width="760" height="268" role="img" aria-labelledby="t d">
+<title id="t">CUDA Graph 回放时步数停住与不停住的差别</title>
+<desc id="d">步数录死在 1 时，更新量是应有的 1.36、1.60、2.30 倍；步数在 GPU 上时一直是 1 倍。</desc>
+<defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
+<marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
+.title{font-size:15px;font-weight:700}.sub{font-size:12px;font-weight:700}.note{font-size:11px;fill:#40566f}.c{fill:#8a97a5}.cellt{font-size:11px}
+.mono{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.mono12{font-family:"DejaVu Sans Mono",monospace;font-size:12px}.monob{font-family:"DejaVu Sans Mono",monospace;font-size:13px;font-weight:700}
+.arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
+.g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}.num{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.numb{font-family:"DejaVu Sans Mono",monospace;font-size:11px;font-weight:700}.tick{font-size:10.5px;fill:#5b6b7b}.sm{font-size:10.5px}.off{font-family:"DejaVu Sans Mono",monospace;font-size:11px;fill:#a0abb5}</style></defs>
+<rect width="760" height="268" fill="#fff" />
+<text class="title" x="12" y="22">CUDA Graph 只重放 kernel，Python 不再执行</text>
+<text class="tick" x="296.0" y="48" text-anchor="middle">录制</text>
+<text class="tick" x="388.0" y="48" text-anchor="middle">回放 1</text>
+<text class="tick" x="480.0" y="48" text-anchor="middle">回放 2</text>
+<text class="tick" x="572.0" y="48" text-anchor="middle">回放 9</text>
+<text class="tick" x="664.0" y="48" text-anchor="middle">一直放</text>
+<text class="cellt" x="240" y="73" text-anchor="end">该用的 t</text>
+<rect x="250" y="56" width="92" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="num" x="296.0" y="72.96" text-anchor="middle">1</text>
+<rect x="342" y="56" width="92" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="num" x="388.0" y="72.96" text-anchor="middle">2</text>
+<rect x="434" y="56" width="92" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="num" x="480.0" y="72.96" text-anchor="middle">3</text>
+<rect x="526" y="56" width="92" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="num" x="572.0" y="72.96" text-anchor="middle">10</text>
+<rect x="618" y="56" width="92" height="26" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="num" x="664.0" y="72.96" text-anchor="middle">很大</text>
+<text class="cellt" x="240" y="113" text-anchor="end">t 由 Python 数：录死了</text>
+<rect x="250" y="96" width="92" height="26" fill="#ffcdd2" stroke="#c62828" stroke-width="1.2" />
+<text class="num" x="296.0" y="112.96" text-anchor="middle">1</text>
+<rect x="342" y="96" width="92" height="26" fill="#ffcdd2" stroke="#c62828" stroke-width="1.2" />
+<text class="num" x="388.0" y="112.96" text-anchor="middle">1</text>
+<rect x="434" y="96" width="92" height="26" fill="#ffcdd2" stroke="#c62828" stroke-width="1.2" />
+<text class="num" x="480.0" y="112.96" text-anchor="middle">1</text>
+<rect x="526" y="96" width="92" height="26" fill="#ffcdd2" stroke="#c62828" stroke-width="1.2" />
+<text class="num" x="572.0" y="112.96" text-anchor="middle">1</text>
+<rect x="618" y="96" width="92" height="26" fill="#ffcdd2" stroke="#c62828" stroke-width="1.2" />
+<text class="num" x="664.0" y="112.96" text-anchor="middle">1</text>
+<text class="cellt" x="240" y="143" text-anchor="end">更新量是该有的几倍</text>
+<rect x="250" y="126" width="92" height="26" fill="#ffcdd2" stroke="#c62828" stroke-width="1.2" />
+<text class="num" x="296.0" y="142.96" text-anchor="middle">1</text>
+<rect x="342" y="126" width="92" height="26" fill="#ffcdd2" stroke="#c62828" stroke-width="1.2" />
+<text class="num" x="388.0" y="142.96" text-anchor="middle">1.36</text>
+<rect x="434" y="126" width="92" height="26" fill="#ffcdd2" stroke="#c62828" stroke-width="1.2" />
+<text class="num" x="480.0" y="142.96" text-anchor="middle">1.60</text>
+<rect x="526" y="126" width="92" height="26" fill="#ffcdd2" stroke="#c62828" stroke-width="1.2" />
+<text class="num" x="572.0" y="142.96" text-anchor="middle">2.30</text>
+<rect x="618" y="126" width="92" height="26" fill="#ffcdd2" stroke="#c62828" stroke-width="1.2" />
+<text class="num" x="664.0" y="142.96" text-anchor="middle">2.24</text>
+<text class="cellt" x="240" y="187" text-anchor="end">t 在 GPU 上，加 1 也录进去</text>
+<rect x="250" y="170" width="92" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="296.0" y="186.96" text-anchor="middle">1</text>
+<rect x="342" y="170" width="92" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="388.0" y="186.96" text-anchor="middle">2</text>
+<rect x="434" y="170" width="92" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="480.0" y="186.96" text-anchor="middle">3</text>
+<rect x="526" y="170" width="92" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="572.0" y="186.96" text-anchor="middle">10</text>
+<rect x="618" y="170" width="92" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="664.0" y="186.96" text-anchor="middle">很大</text>
+<text class="cellt" x="240" y="217" text-anchor="end">更新量是该有的几倍</text>
+<rect x="250" y="200" width="92" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="296.0" y="216.96" text-anchor="middle">1</text>
+<rect x="342" y="200" width="92" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="388.0" y="216.96" text-anchor="middle">1</text>
+<rect x="434" y="200" width="92" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="480.0" y="216.96" text-anchor="middle">1</text>
+<rect x="526" y="200" width="92" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="572.0" y="216.96" text-anchor="middle">1</text>
+<rect x="618" y="200" width="92" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="664.0" y="216.96" text-anchor="middle">1</text>
+<text class="cellt" x="12" y="252">偏差修正用的是 t。t 停在 1，就一直按第 1 步去补，步子大一倍多，也不报错。capturable=True 就是把 t 放到 GPU 上</text>
+</svg>

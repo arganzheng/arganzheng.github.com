@@ -316,12 +316,13 @@ Table: 本文的章节安排
 - delayed scaling 前向只读 scale、只写历史第 0 行；退出 autocast 时归约 amax、更新 scale、滚动历史。三步的历史定第四步的 scale，尖峰那一步被截断，下一步才改正。
 - 跨步状态带来三条约束：重计算时第二遍前向要换回第一遍之前的状态（所以要用 Transformer Engine 自己的 `checkpoint`）；多卡时默认把 amax 在组内取最大；CUDA Graph 下状态地址不变、更新放在回放之外。推理侧的 scale 加载时定死，三条都不存在。
 - E4M3 每个 2 的幂区间只有 8 个值；scale 取 2 的幂时只改指数不改尾数。比最大的一行小 $$10^5$$ 倍的那一行，整个张量一个 scale 时有 44% 的元素被舍成 0，按块时误差不变；一个尖峰大到 40000 时，整个张量一个 scale 把没有尖峰的行拖进次正规数区，按块时这些行不受影响；每行有一列 50000 的通道异常值时，其余列的误差 current 0.0613、1×128 0.0538、MXFP8 0.0359，块越短被拖累的数越少。比较时要按行统计、数变成 0 的元素，全局误差会被尖峰行主导。反向梯度上，delayed 和 current 默认用 E5M2，误差约是按块与 MXFP8 用的 E4M3 的两倍。
+- 自己写量化 kernel：看历史只要一个 kernel，转换时顺带用 `atomic_max` 记下最大值；current 要两个 kernel，先求最大值再转换；MXFP8 一个 program 管 32 个数，读进寄存器后求最大值、定 scale、转换一次做完。
 - 硬件：delayed 与 current 要 SM ≥ 8.9；按块要 SM ≥ 9.0 且 CUDA ≥ 12.9；MXFP8 只在 SM 10.x。不传 recipe 时 SM 10.x 用 MXFP8，SM 12.0 及以上用 current，其余用 delayed；硬件不支持时 `check_recipe_support` 抛 `RuntimeError`，不退回别的 recipe。
 - 接入：TE 里换 recipe 就是换传给 `te.autocast` 的对象；Megatron-LM 用 `--fp8-format` 打开 FP8、`--fp8-recipe` 选 recipe（默认 `delayed`），格式总是取 `--fp8-format`。
 - 从 delayed scaling 存下的 checkpoint 改用 MXFP8 接着训，加载时仍要设那个环境变量；新 recipe 的量化器不读这份状态。
 - 两类训练状态（优化器、delayed scaling）丢了都不报错，验收必须有「存、读、再走一步」的对照。
 
-**常见误解**：「checkpoint 里少了 FP8 状态，加载会报错」——空的 `_extra_state` 被静默跳过，scale 从 1 开始，第一步量化严重失真。另一个：「FP8 训练开重计算就得用 TE 的 `checkpoint`」——只有 delayed scaling 需要；current、按块、MXFP8 的 scale 只由这一次的输入定，两遍前向逐位相同。
+**常见误解**：「checkpoint 里少了 FP8 状态，加载会报错」——空的 `_extra_state` 被静默跳过，scale 从 1 开始，第一步里小的数（约 0.0156 以下）变粗甚至变成 0。另一个：「FP8 训练开重计算就得用 TE 的 `checkpoint`」——只有 delayed scaling 需要；current、按块、MXFP8 的 scale 只由这一次的输入定，两遍前向逐位相同。
 
 原文：[《FP8 训练算子：缩放系数从哪来》](/fp8-training-operators.html)。
 
@@ -396,9 +397,9 @@ Table: 本文的章节安排
 | 通信与 GEMM 的重叠（序列并行） | 本次调用的 token 数<br/>`GemmRsAr` 另绑一块常驻的对称内存 `partial` | 启动时：`maybe_init_gemm_rs_ar` 定能不能用，开关定 RS 或 AR 模式<br/>构造时：每个投影层 `can_run`<br/>每次调用：`should_run` 加模型自己的门槛；all-gather 一侧 `can_sp_all_gather_matmul` | 进程级的 `GemmRsAr` 对象，不能用时模型拿到 `None`；每次调用的选择不存 | 每次调用能：两条路输出同一段 token 的结果<br/>RS 与 AR 模式进程内不换：`partial` 只建一份 | 占：`partial` 按 `max_num_batched_tokens` 常驻 | [《通信算子——all-reduce 及其与计算的重叠》](/communication-operators-all-reduce-and-overlap.html#2-方案二一个-kernel-里边算边加vllm-的-gemmrsar) |
 | 采样 | 本步这一批请求的采样参数<br/>这一步有没有草稿 token | 启动时探测<br/>每步：有草稿 token 整批走 `RejectionSampler`，否则 `Sampler` 再判断融合或分步 | 不存 | 能：几条路读同一份 logits | 几乎不占 | [《采样算子——每步按请求选实现》](/sampling-operators.html#4-每步怎样选中它) |
 | 编译期的融合 pass | 图里相邻的算子模式 | 编译时，每个 token 数范围一次 | 编译出的图，进编译缓存 | 不换：改了开关，缓存失效后重新编译 | 不占 | [《算子的运行与排障》](/operator-runtime-and-troubleshooting.html#五vllm-的融合-pass) |
-| 优化器实现（PyTorch） | 不绑：三种实现读写同一份状态 | 构造优化器时传参<br/>都没传时每次 `step` 判断，结果不变 | `param_groups` 里每组的 `foreach`、`fused` | 原理上能：状态不用转换 | 不占 | [《融合优化器》](/fused-optimizer-operators.html#4-没有指定时默认用哪种) |
+| 优化器实现（PyTorch） | 不绑：三种实现读写同一份状态 | 构造优化器时传参<br/>都没传时每次 `step` 判断，结果不变 | `param_groups` 里每组的 `foreach`、`fused` | 原理上能：状态不用转换 | 不占 | [《融合优化器》](/fused-optimizer-operators.html#3-没有指定时默认用哪种) |
 | 优化器实现（Megatron-LM） | 不绑；按环境里装了哪些库探测 | 导入 `megatron.core.optimizer` 时 | 模块里 `Adam` 这个名字指向的类 | 进程内不换：导入只执行一次 | 不占 | [《融合优化器》](/fused-optimizer-operators.html#2-megatron-lm按导入是否成功在三个库之间回退) |
-| FP8 训练的 recipe（Transformer Engine） | delayed scaling 绑跨步状态：每个模块的 scale 与 amax 历史<br/>其余几种不绑：scale 取自这一步 | 进入 `te.autocast` 时：用传入的 recipe，不传时 `get_default_fp8_recipe` 按算力选<br/>Megatron-LM：`--fp8-recipe` 经 `get_fp8_recipe` 构造 | 模块的 `fp8_meta["recipe"]`；delayed scaling 另在 `fp8_meta` 里建状态，经 `_extra_state` 进 checkpoint | 能：换传给 `autocast` 的对象，模块不用改<br/>delayed scaling 的状态换走后用不上 | 不占 | [《FP8 训练算子：缩放系数从哪来》](/fp8-training-operators.html#1-用-autocast-选-recipe) |
+| FP8 训练的 recipe（Transformer Engine） | delayed scaling 绑跨步状态：每个模块的 scale 与 amax 历史<br/>其余几种不绑：scale 取自这一步 | 进入 `te.autocast` 时：用传入的 recipe，不传时 `get_default_fp8_recipe` 按算力选<br/>Megatron-LM：`--fp8-recipe` 经 `get_fp8_recipe` 构造 | 模块的 `fp8_meta["recipe"]`；delayed scaling 另在 `fp8_meta` 里建状态，经 `_extra_state` 进 checkpoint | 能：换传给 `autocast` 的对象，模块不用改<br/>delayed scaling 的状态换走后用不上 | 不占 | [《FP8 训练算子：缩放系数从哪来》](/fp8-training-operators.html#1-te换传给-autocast-的对象) |
 | 带反向的算子（三张表之外） | autograd 图里为反向保存的张量 | 每次前向时建图 | 图上的节点，一次反向后释放 | 换实现会改变保存量 | 不占 | [《带反向的算子》](/operators-with-backward.html#六现有的几种写法) |
 
 Table: 各类算子绑什么、什么时候定，以及定了之后的后果
@@ -456,7 +457,7 @@ Table: 实现路线与融合办法在各类算子上的对应（「无」表示�
 | 通信与 GEMM 的重叠 | 本次调用的 token 数、一块常驻的对称内存 | 启动、构造、每次调用三处判断<br/>常驻缓冲区<br/>运行时编译的 kernel 要预热 | `maybe_init_xxx`、`can_run`、`should_run`、`apply`<br/>`kernel_warmup.py` 里登记预热<br/>模型代码里二选一 | [《通信算子——all-reduce 及其与计算的重叠》](/communication-operators-all-reduce-and-overlap.html#5-打开以及接一种新的融合-kernel) |
 | 采样 | 本步这一批请求的采样参数、有没有草稿 token | 融合 kernel 的可用性探测<br/>整批的排除条件<br/>−∞ 的 token 一次都抽不到 | `xxx_sampler_supported`<br/>`fused_sampler_eligible`<br/>`Sampler.__init__`、`sample`、`_sample_random` 与预热四处 | [《采样算子——每步按请求选实现》](/sampling-operators.html#六把一种新的采样-kernel-接进-vllm) |
 | 带反向的算子 | 为反向保存的张量 | 反向怎么算<br/>保存哪些张量<br/>重计算时能否原样重放 | 求导规则或 `backward`<br/>`save_for_backward` 或 `setup_context`，前向多返回 $$r$$<br/>随机数从可恢复的生成器取 | [《带反向的算子》](/operators-with-backward.html#六现有的几种写法) |
-| 融合优化器 | 跨步的状态 | 状态存在哪里<br/>怎样进 checkpoint<br/>张量列表上的原地 schema | `self.state[p]` 与 `state_dict()`<br/>`Tensor(a!)[]` | [《融合优化器》](/fused-optimizer-operators.html#六自己写一个融合优化器要交什么) |
+| 融合优化器 | 跨步的状态 | 状态存在哪里<br/>怎样进 checkpoint<br/>张量列表上的原地 schema | `self.state[p]` 与 `state_dict()`<br/>`Tensor(a!)[]` | [《融合优化器》](/fused-optimizer-operators.html#七优化器的状态) |
 | FP8 训练的线性层 | delayed scaling：跨步的 scale 与 amax 历史；其余 recipe 不绑 | scale 从哪来<br/>状态的四个问题（delayed）<br/>行、列两份布局（按块、MXFP8） | `fp8_meta` 与 `get_extra_state()`<br/>重计算前换回旧状态<br/>recipe 对象传给 `te.autocast` | [《FP8 训练算子：缩放系数从哪来》](/fp8-training-operators.html#十接进训练框架) |
 
 Table: 各类算子多交的东西与兑现成的接口
@@ -553,9 +554,9 @@ Table: 各篇里出现的状态，按存活时间由短到长排
 | 拒绝采样 | 投机解码的验证：按 min(1, p/q) 接受草稿，被拒的位置从 (p − q)+ 重采样，输出分布等于目标分布 | [《采样算子——每步按请求选实现》](/sampling-operators.html#八投机解码的验证) |
 | 保存的张量 | autograd 节点对前向那块内存的引用加版本号，占到反向 | [《带反向的算子》](/operators-with-backward.html#七为反向保存的张量) |
 | 重计算、可重放 | 前向不存、反向时把这一段重跑；要求两遍给出同样的结果 | [《带反向的算子》](/operators-with-backward.html#八重计算不存用时再算) |
-| 跨步状态 | 这一步算出来、下一步还要用的东西：优化器的矩、delayed scaling 的 scale 与 amax 历史 | [《融合优化器》](/fused-optimizer-operators.html#二adamw-的一步算什么)、[《FP8 训练算子：缩放系数从哪来》](/fp8-training-operators.html#十一带跨步状态的算子的共同点与验收) |
-| delayed scaling | 用历史的 amax 定这一步的 scale | [《FP8 训练算子：缩放系数从哪来》](/fp8-training-operators.html#四transformer-engine-的-delayed-scaling-实现) |
-| current、按块、MXFP8 scaling | scale 取自这一步：整个张量一个；1×128 或 128×128 一块一个；每 32 个一个 E8M0 | [《FP8 训练算子：缩放系数从哪来》](/fp8-training-operators.html#1-四种-recipe-的-scale-各从哪来) |
+| 跨步状态 | 这一步算出来、下一步还要用的东西：优化器的矩、delayed scaling 的 scale 与 amax 历史 | [《融合优化器》](/fused-optimizer-operators.html#二adamw-的一步算什么)、[《FP8 训练算子：缩放系数从哪来》](/fp8-training-operators.html#十一有状态的算子怎样验收) |
+| delayed scaling | 用历史的 amax 定这一步的 scale | [《FP8 训练算子：缩放系数从哪来》](/fp8-training-operators.html#5-te-里的状态长什么样) |
+| current、按块、MXFP8 scaling | scale 取自这一步：整个张量一个；1×128 或 128×128 一块一个；每 32 个一个 E8M0 | [《FP8 训练算子：缩放系数从哪来》](/fp8-training-operators.html#4-四种做法对照) |
 | 融合 pass | 编译时在图里找出一段固定组合，换成一个融合 kernel | [《算子的运行与排障》](/operator-runtime-and-troubleshooting.html#五vllm-的融合-pass) |
 | 捕获档位 | CUDA Graph 只录一组固定的 batch 大小，实际的 batch 向上补齐 | [《算子的运行与排障》](/operator-runtime-and-troubleshooting.html#七与-cuda-graph-的配合) |
 | 互不兼容的持久布局 | 每个候选实现要求权重或 KV cache 按自己的方式排；候选之间共用一份布局时仍能在运行中切换 | [《多实现的选择与回退》](/multiple-implementations-selection-and-fallback.html#1-绑的东西决定最早最晚什么时候能定) |
@@ -600,10 +601,10 @@ Table: 系列概念与对应文章
 | 草稿模型猜得差，投机解码的输出分布就会偏 | 拒绝采样保证每个位置的输出分布等于目标分布；草稿差只降低接受率 | [《采样算子——每步按请求选实现》](/sampling-operators.html#八投机解码的验证) |
 | 推理算子加一个 `backward` 就能训练 | 还要决定保存什么、能不能重放，原地写输出的 schema 也要改成函数式 | [《带反向的算子》](/operators-with-backward.html#九测试与接进训练框架) |
 | 重计算只是用时间换显存，对算子没有要求 | 段内的随机数和有状态算子两遍不一致时梯度是错的，而且不报错 | [《带反向的算子》](/operators-with-backward.html#3-对算子的三条要求) |
-| foreach 减少了读写量 | 只减少了算子调用次数，每个参数仍读写 80 字节 | [《融合优化器》](/fused-optimizer-operators.html#7-一步的访存量) |
-| 状态可以都登记成 buffer | 第一次前向才创建、形状取决于配方的状态登记不了，要走 `get_extra_state` | [《FP8 训练算子：缩放系数从哪来》](/fp8-training-operators.html#3-状态经-get_extra_state-进-state_dict) |
-| FP8 训练开重计算，就得用 TE 自己的 `checkpoint` | 只有 delayed scaling 需要；current、按块、MXFP8 的 scale 只由这一次的输入定，两遍前向逐位相同 | [《FP8 训练算子：缩放系数从哪来》](/fp8-training-operators.html#1-第五章的约束在新-recipe-下) |
-| 换成 MXFP8 接着训，旧 checkpoint 里的 FP8 状态不用管 | 加载 delayed scaling 存下的 `_extra_state` 仍要设 `NVTE_ALLOW_UNSAFE_PICKLE_EXTRA_STATE=1`，否则抛 `RuntimeError` | [《FP8 训练算子：缩放系数从哪来》](/fp8-training-operators.html#3-状态怎样进-checkpoint-1) |
+| foreach 减少了读写量 | 只减少了算子调用次数，每个参数仍读写 80 字节 | [《融合优化器》](/fused-optimizer-operators.html#5-一步的账发起几次读写多少) |
+| 状态可以都登记成 buffer | 第一次前向才创建、形状取决于配方的状态登记不了，要走 `get_extra_state` | [《FP8 训练算子：缩放系数从哪来》](/fp8-training-operators.html#1-要进-checkpoint) |
+| FP8 训练开重计算，就得用 TE 自己的 `checkpoint` | 只有 delayed scaling 需要；current、按块、MXFP8 的 scale 只由这一次的输入定，两遍前向逐位相同 | [《FP8 训练算子：缩放系数从哪来》](/fp8-training-operators.html#3-第四章的麻烦还在不在) |
+| 换成 MXFP8 接着训，旧 checkpoint 里的 FP8 状态不用管 | 加载 delayed scaling 存下的 `_extra_state` 仍要设 `NVTE_ALLOW_UNSAFE_PICKLE_EXTRA_STATE=1`，否则抛 `RuntimeError` | [《FP8 训练算子：缩放系数从哪来》](/fp8-training-operators.html#1-要进-checkpoint) |
 | 开不开编译跑的是同一个 kernel | H100 上默认一个是手写 CUDA kernel，一个是 Inductor 生成的 Triton kernel | [《算子的运行与排障》](/operator-runtime-and-troubleshooting.html#1-两种运行方式与随之变化的默认值) |
 | 默认日志里能看到每层选了哪个 kernel | 线性层、attention、MoE 选中了谁都在 debug 级 | [《算子的运行与排障》](/operator-runtime-and-troubleshooting.html#1-各类算子怎样确认实际跑的是哪个实现) |
 | 这么多套选择机制是历史包袱，应该合成一套 | 绑的东西不同，能定的时间点就不同；满足三个条件的 vLLM IR 也被弃用了 | [《多实现的选择与回退》](/multiple-implementations-selection-and-fallback.html#三按绑什么什么时候定比较全部选择机制) |
@@ -692,7 +693,7 @@ Table: 常见误区与事实
 
     <details markdown="1"><summary>答案</summary>
 
-    错。`fused`、`foreach` 都不指定时，CUDA 上用 foreach：每个（设备，类型）组 9 次算子调用，每个参数仍读写 80 字节，另有一份和全部参数一样大的临时张量。要 28 字节得显式传 `fused=True`。依据：[《融合优化器》的「没有指定时默认用哪种」](/fused-optimizer-operators.html#4-没有指定时默认用哪种)、[「一步的访存量」](/fused-optimizer-operators.html#7-一步的访存量)。
+    错。`fused`、`foreach` 都不指定时，CUDA 上用 foreach：每个（设备，类型）组 9 次算子调用，每个参数仍读写 80 字节，另有一份和全部参数一样大的临时张量。要 28 字节得显式传 `fused=True`。依据：[《融合优化器》的「没有指定时默认用哪种」](/fused-optimizer-operators.html#3-没有指定时默认用哪种)、[「一步的账：发起几次、读写多少」](/fused-optimizer-operators.html#5-一步的账发起几次读写多少)。
 
     </details>
 
@@ -700,7 +701,7 @@ Table: 常见误区与事实
 
     <details markdown="1"><summary>答案</summary>
 
-    scale = 448 / 50000 = 0.00896。乘上 scale 后小于 $$2^{-10} \approx 0.000977$$（最小次正规数的一半）的舍成 0，即原值 $$|x| < 0.000977 / 0.00896 \approx 0.109$$；标准正态里这样的数约占 8.7%（文中实验 8 行一共 2040 个这样的元素，170 个变成 0，8.3%）。乘上 scale 后小于 $$2^{-6}$$ 的进次正规数区，即 $$|x| < 0.0156 / 0.00896 \approx 1.74$$，标准正态里九成以上的数都在这里，有效位数比正规数少。MXFP8 时，不含异常值的 7 块各按自己的 amax（约 2 到 3）定 scale，元素都留在正规数区；只有和异常值同一块的 31 个元素还按 50000 定 scale，每行约 2.7 个变成 0（实验里 26 个）。依据：[《FP8 训练算子：缩放系数从哪来》的「行内的通道异常值」](/fp8-training-operators.html#7-行内的通道异常值1128-与-132-的差别)。
+    scale = 448 / 50000 = 0.00896。乘上 scale 后小于 $$2^{-10} \approx 0.000977$$（最小次正规数的一半）的舍成 0，即原值 $$|x| < 0.000977 / 0.00896 \approx 0.109$$；标准正态里这样的数约占 8.7%（文中实验 8 行一共 2040 个这样的元素，170 个变成 0，8.3%）。乘上 scale 后小于 $$2^{-6}$$ 的进次正规数区，即 $$|x| < 0.0156 / 0.00896 \approx 1.74$$，标准正态里九成以上的数都在这里，有效位数比正规数少。MXFP8 时，不含异常值的 7 块各按自己的 amax（约 2 到 3）定 scale，元素都留在正规数区；只有和异常值同一块的 31 个元素还按 50000 定 scale，每行约 2.7 个变成 0（实验里 26 个）。依据：[《FP8 训练算子：缩放系数从哪来》的「有一列特别大：块越小越好」](/fp8-training-operators.html#2-有一列特别大块越小越好)。
 
     </details>
 
@@ -742,7 +743,7 @@ Table: 常见误区与事实
 
    <details markdown="1"><summary>答案</summary>
 
-   [《带反向的算子》](/operators-with-backward.html#4-什么时候选哪种)的例子 3：前向是外部 kernel，并且要让编译器认得它，用 `custom_op` 加 `register_autograd`。推理用的那个算子把结果写进调用者传入的输出，schema 里声明了修改参数，`register_autograd` 不接受，要先做一个函数式的、多返回每行 $$r$$ 的版本；`setup_context` 存 `x`、`weight` 和 $$r$$；反向再写一个融合 kernel。还要补一条 float64 的路径给 `gradcheck`。验收：手算的四个数核对、`gradcheck`、`opcheck`（样例输入要有需要梯度的）、反向 kernel 和原语版的数值比对。重计算方面，RMSNorm 没有随机数也没有跨步状态，本身可重放。同一段里的 Transformer Engine FP8 线性层要看 recipe：delayed scaling 时要用 Transformer Engine 自己的 `checkpoint` 包这一段，否则第二遍前向用的是更新后的 scale，梯度是错的而且不报错；Megatron-LM 在配置了 FP8 时就改用它（[《FP8 训练算子》的「重计算：第二遍前向要用第一遍的状态」](/fp8-training-operators.html#1-重计算第二遍前向要用第一遍的状态)）。MXFP8 的 scale 只由这一次的输入定，第二遍前向和第一遍逐位相同，TE 的暂存、换回、恢复三个方法对它直接返回（[「第五章的约束在新 recipe 下」](/fp8-training-operators.html#1-第五章的约束在新-recipe-下)）。
+   [《带反向的算子》](/operators-with-backward.html#4-什么时候选哪种)的例子 3：前向是外部 kernel，并且要让编译器认得它，用 `custom_op` 加 `register_autograd`。推理用的那个算子把结果写进调用者传入的输出，schema 里声明了修改参数，`register_autograd` 不接受，要先做一个函数式的、多返回每行 $$r$$ 的版本；`setup_context` 存 `x`、`weight` 和 $$r$$；反向再写一个融合 kernel。还要补一条 float64 的路径给 `gradcheck`。验收：手算的四个数核对、`gradcheck`、`opcheck`（样例输入要有需要梯度的）、反向 kernel 和原语版的数值比对。重计算方面，RMSNorm 没有随机数也没有跨步状态，本身可重放。同一段里的 Transformer Engine FP8 线性层要看 recipe：delayed scaling 时要用 Transformer Engine 自己的 `checkpoint` 包这一段，否则第二遍前向用的是更新后的 scale，梯度是错的而且不报错；Megatron-LM 在配置了 FP8 时就改用它（[《FP8 训练算子》的「重计算：第二遍前向要用第一遍的状态」](/fp8-training-operators.html#2-重计算第二遍前向要用第一遍的状态)）。MXFP8 的 scale 只由这一次的输入定，第二遍前向和第一遍逐位相同，TE 的暂存、换回、恢复三个方法对它直接返回（[「第四章的麻烦还在不在」](/fp8-training-operators.html#3-第四章的麻烦还在不在)）。
 
    </details>
 
@@ -842,7 +843,7 @@ Table: 常见误区与事实
 
    **答案要点**：(1) delayed 用前几步的 amax 历史定这一步的 scale，状态存在模块的 `fp8_meta` 里、进 checkpoint；另外三种的 scale 都取自这一步：current 整个张量一个，按块 1×128 或 128×128 一个，MXFP8 每 32 个一个 E8M0 指数。(2) 跨步状态带来三条约束：重计算要换回状态、多卡要同步 amax、CUDA Graph 下更新放在回放之外；无状态的三种都没有。(3) 粒度只在量级差很多时起作用：scale 取 2 的幂时只改指数不改尾数，同一个 scale 管的数都在正规数区时，三种结果逐位相同；跨行量级差到 $$10^5$$，或者行内有一列通道异常值，整个张量一个 scale 会把小的数舍成 0，块越短被拖累的数越少。误差要按行统计，全局误差会被尖峰行主导。(4) 反向格式也不同：delayed 和 current 默认反向用 E5M2，按块和 MXFP8 全程 E4M3，梯度误差约差一倍。(5) 选择：B200（SM 10.x）用 MXFP8，H100 上激活有尖峰或要 `torch.compile` 时不选 delayed，量级差大时用按块（要 CUDA ≥ 12.9）。硬件不支持时 `check_recipe_support` 直接报错，不回退。
    **追问方向**：delayed scaling 的 checkpoint 怎样存、加载时为什么默认被拒；为什么 `Float8BlockScaling` 要求三个矩阵乘都打开分段累加；current scaling 每次量化多读一遍输入，代价算在哪。
-   **好答案与一般答案的区别**：一般答案说「粒度越细越准」；好答案说得出粒度在什么输入下才有用、怎样量化比较，并把 scale 的来源和重计算、多卡、CUDA Graph 的约束对上。依据：[《FP8 训练算子：缩放系数从哪来》的「按块与 MXFP8 在什么输入下占优」](/fp8-training-operators.html#10-小结按块与-mxfp8-在什么输入下占优)。
+   **好答案与一般答案的区别**：一般答案说「粒度越细越准」；好答案说得出粒度在什么输入下才有用、怎样量化比较，并把 scale 的来源和重计算、多卡、CUDA Graph 的约束对上。依据：[《FP8 训练算子：缩放系数从哪来》的「块分多小才有用」](/fp8-training-operators.html#六块分多小才有用)。
 
    </details>
 
@@ -867,8 +868,8 @@ Table: 掌握程度的判据
 | 加一种 MoE 专家实现 | 一个 `FusedMoEExpertsModular` 子类<br/>声明的激活格式<br/>权重转换<br/>oracle 里的登记 | [一层分成四段](/moe-layer-operators-computation-and-implementations.html#四vllm-把一层分成四段)<br/>[加一种专家实现](/moe-layer-operators-selection-and-integration.html#七接进-vllm加一种专家实现)<br/>[测试与验收](/moe-layer-operators-selection-and-integration.html#八测试与验收) | 和逐专家循环的参考实现在容忍度内一致<br/>能和至少一种 prepare/finalize 拼起来<br/>`--moe-backend` 指定时选中它 |
 | 给张量并行加一种 all-reduce，或一个和 GEMM 重叠的 reduce-scatter | kernel<br/>启动时的探测与每次调用的判断（`should_*` 或 `should_run`）<br/>开关与预热<br/>门槛和它在判断链上的位置 | [自己写一个 all-reduce](/communication-operators-all-reduce-and-overlap.html#三自己写一个-all-reduce)<br/>[写一个候选](/communication-operators-all-reduce-and-overlap.html#1-写一个候选)<br/>[算完一块就发一块](/communication-operators-all-reduce-and-overlap.html#九自己写算完一块就发一块)<br/>[在 vLLM 里打开与接入](/communication-operators-all-reduce-and-overlap.html#5-打开以及接一种新的融合-kernel) | 不量化的 all-reduce 和直接相加逐位相等<br/>判断函数单独测边界<br/>融合 kernel 和「`torch.mm` + reduce-scatter」一致，补齐的行是 0 |
 | 用 Triton 写一类算子的最小 GPU kernel | 选一类：低比特线性层、LoRA、分页 attention、线性注意力的 decode 一步、RMSNorm 的前向与反向<br/>一页说明：一个 program 负责什么、grid 怎么开、掩码管什么、哪一步对应 CPU 参考的哪一行<br/>和 CPU 参考对拍的脚本 | [边读边解包的 W4A16 GEMM](/low-bit-linear-layer-operators.html#7-triton-版二一轮-k-循环做什么)<br/>[按组取行的 shrink 与 expand](/lora-operators.html#7-用-triton-写-gpu-版按组取行的-shrink-与-expand)<br/>[按 block_table 逐页读的 decode kernel](/attention-backends-and-kv-cache-operators.html#6-用-triton-写-gpu-版按-block_table-逐页读的-decode-kernel)<br/>[decode 一步](/linear-attention-and-ssm-operators.html#7-用-triton-写-gpu-版decode-一步)<br/>[Triton 版的反向](/operators-with-backward.html#3-分两步加每次结果都一样) | 用 `TRITON_INTERPRET=1` 在 CPU 上跑通<br/>覆盖边界：形状不整除块长、补齐或空的行、最后一块不满<br/>最大绝对误差在容忍度内，累加用 fp32 |
-| 把一个推理算子改成能训练的 | 函数式的前向<br/>反向<br/>保存哪些张量、多少字节<br/>是否可重放的结论 | [什么时候选哪种](/operators-with-backward.html#4-什么时候选哪种)<br/>[自己写反向](/operators-with-backward.html#四自己写反向)<br/>[重计算](/operators-with-backward.html#八重计算不存用时再算)<br/>[跨步状态带来的约束](/fp8-training-operators.html#五跨步状态带来的约束) | `gradcheck` 通过<br/>`opcheck` 通过<br/>有随机数或状态时，开、关重计算梯度一致 |
-| 在 FP8 训练里按 GPU 和数据选缩放方式 | 一页说明：GPU 的 SM 与 CUDA 版本、数据有没有尖峰或量级差很多的部分、选哪种 recipe<br/>换掉 delayed scaling 后去掉不再需要的特殊处理 | [四种 recipe 的 scale 各从哪来](/fp8-training-operators.html#1-四种-recipe-的-scale-各从哪来)<br/>[同一组带尖峰的输入](/fp8-training-operators.html#4-同一组带尖峰的输入)<br/>[第五章的约束在新 recipe 下](/fp8-training-operators.html#1-第五章的约束在新-recipe-下)<br/>[判断表](/fp8-training-operators.html#2-判断表) | 两组输入（带尖峰、宽动态范围）上的误差对照<br/>量化后张量的类型对<br/>无状态 recipe 的 `_extra_state` 是空张量 |
+| 把一个推理算子改成能训练的 | 函数式的前向<br/>反向<br/>保存哪些张量、多少字节<br/>是否可重放的结论 | [什么时候选哪种](/operators-with-backward.html#4-什么时候选哪种)<br/>[自己写反向](/operators-with-backward.html#四自己写反向)<br/>[重计算](/operators-with-backward.html#八重计算不存用时再算)<br/>[有记忆带来的麻烦](/fp8-training-operators.html#四有记忆带来的麻烦) | `gradcheck` 通过<br/>`opcheck` 通过<br/>有随机数或状态时，开、关重计算梯度一致 |
+| 在 FP8 训练里按 GPU 和数据选缩放方式 | 一页说明：GPU 的 SM 与 CUDA 版本、数据有没有尖峰或量级差很多的部分、选哪种 recipe<br/>换掉 delayed scaling 后去掉不再需要的特殊处理 | [四种做法对照](/fp8-training-operators.html#4-四种做法对照)<br/>[突然变大的那一步](/fp8-training-operators.html#3-大多数时候没有区别)<br/>[有记忆的麻烦在四种 recipe 下还在不在](/fp8-training-operators.html#3-第四章的麻烦还在不在)<br/>[什么时候选哪种](/fp8-training-operators.html#4-什么时候选哪种) | 两组输入（带尖峰、宽动态范围）上的误差对照<br/>量化后张量的类型对<br/>无状态 recipe 的 `_extra_state` 是空张量 |
 | 在几种实现方式之间做选择并说出理由 | 一页说明：这个算子绑什么、最晚什么时候定、走哪条实现路线、怎样融合、选不到时怎么办 | [路线与融合办法的组合](/operator-implementation-routes.html#1-路线与融合办法的组合)<br/>[押注几种](/operator-implementation-routes.html#12-押注几种)<br/>[开不开编译时的账](/stateless-operators-rmsnorm-activation-and-rope.html#五什么时候选哪种实现)<br/>[选 kernel 或实现的机制：按什么时候定分三张表](/multiple-implementations-selection-and-fallback.html#2-选-kernel-或实现的机制按什么时候定分三张表)<br/>[评判选择层的四个条件](/multiple-implementations-selection-and-fallback.html#四一个好的选择层要满足的四个条件)<br/>[什么时候该静默、什么时候该报错](/multiple-implementations-selection-and-fallback.html#5-什么时候该静默什么时候该报错) | 每个结论有读写字节数、硬件条件或源码依据<br/>说得出换一个条件（开不开编译、换一代 GPU）结论怎样变 |
 
 Table: 与系列目标对应的动手任务

@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 282" width="760" height="282" role="img" aria-labelledby="t d">
+<title id="t">不做偏差修正时头几步的比值</title>
+<desc id="d">梯度不变时，不修正的比值第 1 步 0.447，第 2 步 0.608，第 5 步 0.861，之后接近 1。</desc>
+<defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
+<marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
+.title{font-size:15px;font-weight:700}.sub{font-size:12px;font-weight:700}.note{font-size:11px;fill:#40566f}.c{fill:#8a97a5}.cellt{font-size:11px}
+.mono{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.mono12{font-family:"DejaVu Sans Mono",monospace;font-size:12px}.monob{font-family:"DejaVu Sans Mono",monospace;font-size:13px;font-weight:700}
+.arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
+.g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}.num{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.numb{font-family:"DejaVu Sans Mono",monospace;font-size:11px;font-weight:700}.tick{font-size:10.5px;fill:#5b6b7b}.sm{font-size:10.5px}.off{font-family:"DejaVu Sans Mono",monospace;font-size:11px;fill:#a0abb5}</style></defs>
+<rect width="760" height="282" fill="#fff" />
+<text class="title" x="12" y="22">为什么要除以 1 − 0.9ᵗ：m、v 从 0 起步，头几步都偏小</text>
+<text class="cellt" x="12" y="46">假设梯度一直不变，比值本该是 1。不修正的话：</text>
+<path class="arr" d="M60,220 L720,220" />
+<rect x="60" y="100" width="660" height="0.8" fill="#c62828" stroke="#c62828" stroke-width="1.2" data-no-center=""/>
+<text class="cellt r" x="52" y="104" text-anchor="end">1</text>
+<rect x="80" y="166.36" width="56" height="53.64" fill="#ffcdd2" stroke="#c62828" stroke-width="1.2" data-no-center=""/>
+<text class="num" x="108" y="160.36" text-anchor="middle">0.447</text>
+<text class="cellt" x="108" y="238" text-anchor="middle">第 1 步</text>
+<rect x="172" y="147.04000000000002" width="56" height="72.96" fill="#ffcdd2" stroke="#c62828" stroke-width="1.2" data-no-center=""/>
+<text class="num" x="200" y="141.04000000000002" text-anchor="middle">0.608</text>
+<text class="cellt" x="200" y="238" text-anchor="middle">第 2 步</text>
+<rect x="264" y="116.68" width="56" height="103.32" fill="#ffcdd2" stroke="#c62828" stroke-width="1.2" data-no-center=""/>
+<text class="num" x="292" y="110.68" text-anchor="middle">0.861</text>
+<text class="cellt" x="292" y="238" text-anchor="middle">第 5 步</text>
+<rect x="356" y="96.64" width="56" height="123.36" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" data-no-center=""/>
+<text class="num" x="384" y="90.64" text-anchor="middle">1.028</text>
+<text class="cellt" x="384" y="238" text-anchor="middle">第 10 步</text>
+<rect x="448" y="88.36000000000001" width="56" height="131.64" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" data-no-center=""/>
+<text class="num" x="476" y="82.36000000000001" text-anchor="middle">1.097</text>
+<text class="cellt" x="476" y="238" text-anchor="middle">第 20 步</text>
+<rect x="540" y="95.80000000000001" width="56" height="124.19999999999999" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" data-no-center=""/>
+<text class="num" x="568" y="89.80000000000001" text-anchor="middle">1.035</text>
+<text class="cellt" x="568" y="238" text-anchor="middle">第 50 步</text>
+<rect x="632" y="99.64000000000001" width="56" height="120.35999999999999" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" data-no-center=""/>
+<text class="num" x="660" y="93.64000000000001" text-anchor="middle">1.003</text>
+<text class="cellt" x="660" y="238" text-anchor="middle">第 100 步</text>
+<text class="cellt" x="12" y="266">第 1 步只走该走的 45%。修正正好补上，t 越大修正越接近「除以 1」。所以步数 t 也是状态，丢了会补错</text>
+</svg>
