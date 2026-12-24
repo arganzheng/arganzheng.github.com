@@ -178,8 +178,9 @@ w 是原权重，ŵ 是量化后解回的权重。算 Σ x·ŵ 时先对整数 q
 
 ![权重和 scale 是两个张量，靠下标对应（qkv_proj，group_size 128）](/img/in-post/low-bit-linear-layer-operators-scale-mapping.svg)
 
-- **对应关系是算出来的，不另外存**：第 k 个输入位置、第 n 个输出通道的权重，scale 就是 `scales[k // group_size, n]`。列号相同，行号是 k 除以组大小取整（`//` 是整除）；
-- **一组是竖着的一段**：同一列里连续的 128 个权重，也就是 `qweight` 同一列的 16 个 int32，共用 `scales` 里的一个数。相邻两列各用各的；
+- **先找行，再对列**。箭头的意思是「这一段 k 的权重，scale 到右边第几行去查」：k 在 128 到 255 之间，就查第 1 行。查到这一行后按列对列取，第 3 列的权重用这一行第 3 列的 scale；
+- **共用一个 scale 的是一竖条**，不是一整块：同一列里连续的 128 个权重（16 个 int32）共用 1 个，相邻两列各用各的；
+- **对应关系是算出来的，不另外存**：第 k 个输入位置、第 n 个输出通道的权重，scale 就是 `scales[k // group_size, n]`（`//` 是整除）；
 - **kernel 要读两处**：每处理一块权重，要从 `qweight` 读几行 int32，再从 `scales` 读对应的那一行。第三章的 kernel 里就是两次 `tl.load`。
 
 这是 GPTQ checkpoint 的存法。有的 kernel 加载后会换一种排法，比如 Arm CPU 上的 `Dynamic4bitLinearKernel` 把 scale 和权重打进同一个包（第四章第 7 节）。
