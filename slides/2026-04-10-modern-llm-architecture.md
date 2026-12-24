@@ -346,7 +346,7 @@ flowchart TB
 **decode 用递归，prefill 用分块：128K、块长 64 时串行 2,048 步，不是 131,072 步。**
 
 <aside class="notes" markdown="1">
-原文：[/long-context-cost-and-structural-remedies.html#3-同一个算式的三种算法递归并行分块](/long-context-cost-and-structural-remedies.html#3-同一个算式的三种算法递归并行分块)。同一组 4 个 token（k、q 二维，v 标量）：递归形式 4 步串行，状态 (0,0) → (7,4)，输出 2、5、4、11；并行形式是下三角矩阵 tril(QKᵀ) 乘 V，一次矩阵乘但中间量 T × T，等于去掉 softmax 的 full attention；分块形式块内算小三角，块 2 对块 1 的依赖只读块 1 末的状态 (2,3)。每 token 算量：递归 O(d_k d_v)，分块 O(C(d_k + d_v) + d_k d_v)，都与序列长度无关。delta rule 的分块在块内多算一个 KKᵀ 下三角、多解一次 C × C 的三角方程组。Qwen3-Next 的 prefill 二次项只剩 12 层 full attention，系数是全层 attention 对照的 1/4。
+原文：[/long-context-cost-and-structural-remedies.html#4-同一个算式的三种算法递归并行分块](/long-context-cost-and-structural-remedies.html#4-同一个算式的三种算法递归并行分块)。同一组 4 个 token（k、q 二维，v 标量）：递归形式 4 步串行，状态 (0,0) → (7,4)，输出 2、5、4、11；并行形式是下三角矩阵 tril(QKᵀ) 乘 V，一次矩阵乘但中间量 T × T，等于去掉 softmax 的 full attention；分块形式块内算小三角，块 2 对块 1 的依赖只读块 1 末的状态 (2,3)。每 token 算量：递归 O(d_k d_v)，分块 O(C(d_k + d_v) + d_k d_v)，都与序列长度无关。delta rule 的分块在块内多算一个 KKᵀ 下三角、多解一次 C × C 的三角方程组。Qwen3-Next 的 prefill 二次项只剩 12 层 full attention，系数是全层 attention 对照的 1/4。
 </aside>
 
 <!-- v -->

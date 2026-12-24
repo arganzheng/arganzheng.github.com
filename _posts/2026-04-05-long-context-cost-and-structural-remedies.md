@@ -9,7 +9,7 @@ date: 2026-04-05
 updated: 2026-12-08
 ---
 
-> **更新 @2026-12-08**：第三章新增 DeepSeek-V3.2 的稀疏 attention（DSA）一节和处理 attention sink 的两种结构做法，第四章的层比例表补到 2026 年 12 月。新增内容依据 DeepSeek-V3.2、DeepSeek-V4 的技术报告与各模型的官方配置，其余内容仍以发文时的版本为准。
+> **更新 @2026-12-08**：第三章新增 DeepSeek-V3.2 的稀疏 attention（DSA）一节和处理 attention sink 的两种结构做法，第四章的层比例表补到 2026 年 12 月，并在开头补上线性 attention 是什么、为什么引入、现在是不是主流。新增内容依据 DeepSeek-V3.2、DeepSeek-V4 的技术报告与各模型的官方配置，其余内容仍以发文时的版本为准。
 
 > **本篇在系列中的位置。** 现代 LLM 结构系列的第五篇。[《位置编码与外推》](/positional-encoding-and-long-context.html)讲了位置能不能外推，[《Attention 变体与 KV cache》](/attention-variants-and-kv-cache.html)讲了 KV cache 的账，本篇先算长上下文下 KV cache、prefill 与中间量各涨成什么函数，再比较线性 attention、SSM 与混合架构如何改变历史信息的保存方式。完整地图见[总纲](/llm-architecture-evolution-roadmap-from-gpt2.html)。
 
@@ -73,8 +73,8 @@ flowchart TB
 - **线性项：KV cache**：每个 token 在每一层留下一份 K、V，每请求 $$b \cdot L \cdot s$$ 字节（$$b$$ 是每层每 token 的 KV 字节数）。Llama-3-8B 128K 是 16 GiB，Llama-3-70B 是 40 GiB（[第二章第 3 节](#3-kv-cache-的线性项)）。
 - **二次项：prefill 的 attention**：prefill 对 $$s$$ 个 token 各看一遍前文，合计 $$4dL \cdot s^2/2$$ FLOPs。Llama-3-8B 的每 token attention 算量在约 28.6K 处超过权重算量；128K prefill 共 6.5 PFLOP，其中 4.5 PFLOP 是这一项（[第二章第 1 节](#1-每-token-的-attention-算量与权重算量的交叉点)、[第 2 节](#2-prefill-的二次项一个-128k-请求的-11-秒)）。
 - **中间量：s × s 的 logits**：$$QK^\top$$ 的分数矩阵，128K 时单头 32 GiB、32 头 1 TiB。它不计入 FLOPs，也不在 KV cache 里，但写不进显存（[第二章第 4 节](#4-中间量s-的-logits-矩阵)）。
-- **谁改写线性项**：滑窗与 sink + 滑窗把 $$s$$ 换成 $$\min(s, W)$$，改的是阶；全局 / 局部交错与 MLA 只改系数；块稀疏要留着全部块供挑选，一般不减（[第三章](#三缩短成本的结构手段)）。线性 attention 与 SSM 不再逐 token 保存 K、V，换成每层固定大小的递归状态（[第四章第 1 节](#1-kv-cache-与递归状态)）。
-- **谁改写二次项**：滑窗把整段 prefill 的 attention 从 $$s^2$$ 变成 $$sW$$；交错与混合架构不改阶，系数变成 full attention 层的占比；块稀疏乘上保留比例 $$\rho$$（[第三章第 5 节](#6-对比每种手段把成本改成了什么函数)）。线性层的分块形式每 token 算量与 $$s$$ 无关（[第四章第 3 节](#3-同一个算式的三种算法递归并行分块)）。
+- **谁改写线性项**：滑窗与 sink + 滑窗把 $$s$$ 换成 $$\min(s, W)$$，改的是阶；全局 / 局部交错与 MLA 只改系数；块稀疏要留着全部块供挑选，一般不减（[第三章](#三缩短成本的结构手段)）。线性 attention 与 SSM 不再逐 token 保存 K、V，换成每层固定大小的递归状态（[第四章第 1 节](#2-kv-cache-与递归状态)）。
+- **谁改写二次项**：滑窗把整段 prefill 的 attention 从 $$s^2$$ 变成 $$sW$$；交错与混合架构不改阶，系数变成 full attention 层的占比；块稀疏乘上保留比例 $$\rho$$（[第三章第 5 节](#6-对比每种手段把成本改成了什么函数)）。线性层的分块形式每 token 算量与 $$s$$ 无关（[第四章第 3 节](#4-同一个算式的三种算法递归并行分块)）。
 - **FlashAttention**：把 softmax 拆成分块的 online softmax，分数矩阵一次只有一个块，留在 SRAM 里，不写回 HBM。这一项靠 kernel 的写法解决，与模型结构无关（[第二章第 4 节](#4-中间量s-的-logits-矩阵)）。
 - **并发数**：一张卡放下权重后剩余的显存除以每请求 KV，就是并发上限；H100 上的 Llama-3-8B，8K 上下文 59 个请求，128K 只有 3 个（[第五章](#五对-infra-的影响汇总)）。
 - **TTFT 与调度**：prefill 时间是首 token 延迟的下界（8B、128K、单卡约 11 s）；chunked prefill 让这 11 s 不被一个请求独占，序列并行把单个请求切到多卡（[第五章](#五对-infra-的影响汇总)）。
@@ -116,7 +116,7 @@ Table: 长上下文下六样对象的产生时机、存放位置与存活时间
 |---|---|---|
 | 二 | 长上下文的成本 | attention 算量与权重算量的交叉点（图）、128K prefill 的 11 秒、KV cache 线性项、s² 的 logits |
 | 三 | 缩短成本的结构手段 | sliding window、全局/局部交错、attention sink 与输出门控、稀疏 attention 的形态、DeepSeek-V3.2 的 DSA；每种手段改成了什么函数 |
-| 四 | 换掉 attention：线性 attention、SSM 与混合架构 | 递归状态、delta rule、同一个算式的三种算法（递归 / 并行 / 分块）、2025–2026 年各模型的层比例、Qwen3-Next 配置内存算例 |
+| 四 | 换掉 attention：线性 attention、SSM 与混合架构 | 线性 attention 是什么、为什么引入、现在是不是主流，递归状态、delta rule、同一个算式的三种算法（递归 / 并行 / 分块）、2025–2026 年各模型的层比例、Qwen3-Next 配置内存算例 |
 | 五 | 对 Infra 的影响汇总 | 五处影响的汇总表、并发数、TTFT、chunked prefill、序列并行 |
 | 六 | 实践 | `llm_cost.py` 上下文长度扫描 |
 | 七 | 本文小结 |  |
@@ -479,7 +479,26 @@ MLA 那一行减的是 KV cache 的**系数**（从 3.81 MiB 到 68.6 KiB），�
 
 前几节仍以 attention 为出发点：改变可见范围，压缩 K/V 表示，或避免物化中间矩阵。另一条路线则不保存每个过去 token 的完整 K/V，而是把历史递归地写进固定大小的状态。它换掉了 full attention 的信息访问方式，不是把 full attention 的 KV 系数再压小一点。
 
-### 1. KV cache 与递归状态
+### 1. 线性 attention 是什么，为什么引入
+
+**要解决的问题**：普通 attention 里，每个历史 token 的 K、V 都要留着，因为下一个 q 要和它们逐个算。上下文越长，KV cache 越大，每个新 token 要读的也越多，整段 prefill 的算量按长度的平方涨（[第二章](#二长上下文的成本)）。
+
+**做法**：换一下乘的顺序。同样三个 token，不做 softmax，两种顺序算出来一样：
+
+![同样三个 token：普通 attention 与线性 attention 的计算顺序](/img/in-post/long-context-cost-linear-vs-softmax.svg)
+
+- **普通顺序**：q 先和每个 K 算出分数，再拿分数加权 V。K、V 有几个 token 就有几行；
+- **线性顺序**：每个 token 先把自己的 K、V 乘成一个小矩阵，加到 S 上，然后就可以丢掉。q 来的时候只读 S。读 10 个 token 和读 10 万个 token，S 都一样大；
+- 每个新 token 的计算量固定，整段的总量和长度成正比，「线性」说的就是这个。这个写法出自 2020 年的论文 [*Transformers are RNNs*](https://arxiv.org/abs/2006.16236)。
+
+**代价**：
+
+1. **没有 softmax**。softmax 能让一个 token 独占大部分权重，把那一条原文准确取回来；去掉它，换来的才是可以先乘 K、V。论文用一个函数 $$\phi$$ 先变换 q 和 K 来代替它，后来的做法是加门控和 delta rule（第 3 节）；
+2. **S 装不下所有细节**。历史被加进一个固定大小的矩阵，后来的会盖住先来的，单独某一条不一定还取得准。所以实际模型大多隔几层留一层普通 attention（第 5 节）。
+
+**SSM**（state space model，状态空间模型，代表是 Mamba）从另一个方向走到同一处：它本来就是「一个固定大小的状态，每个 token 更新一次」，不是从 attention 改出来的。两者的更新式最后写得几乎一样，工程上要解决的问题也相同，所以本章放在一起讲。
+
+### 2. KV cache 与递归状态
 
 Full attention 的每个新 token 都要把 K、V 加入 cache；有 $$L$$ 层、每层 $$n_{kv}$$ 个 KV heads、head dim 为 $$d_h$$、每个数 $$b$$ 字节时：
 
@@ -499,13 +518,13 @@ $$
 > [!NOTE] Java 经验参照：保留全部事件与只留聚合值
 > KV cache 相当于把每条事件都留在一个 `List` 里：内存随条数线性增长，之后任何查询都能重新扫一遍、取回任意一条。线性 attention 的状态相当于 `stream.reduce` 的累加器：每来一条就并进一个固定大小的聚合值，内存不变，但并进去之后单条事件取不回来，只能问聚合值答得出的问题。$$S_t = S_{t-1} + \phi(k_t)v_t^\top$$ 就是一次 fold。混合架构每隔几层保留一层 full attention，等于聚合值之外仍留着一份明细。
 
-### 2. Mamba 与 delta rule
+### 3. Mamba 与 delta rule
 
 [Mamba](https://arxiv.org/html/2312.00752)把 selective state space model（选择性状态空间模型）用于序列建模：离散状态的更新参数依赖当前输入，使模型能够选择性地保留或遗忘历史；推理时维护固定长度状态，而不是逐 token 的全量 KV。它的线性序列处理形态不代表任意远处的信息都能像 full attention 一样逐项精确读取。
 
 [Gated Delta Networks](https://arxiv.org/html/2412.06464)把 delta rule 的“用新观测修正状态”与门控遗忘结合起来；Qwen3-Next 使用 Gated DeltaNet 作为混合架构中的线性 attention。线性状态让缓存不随上下文线性增长，但状态是对历史的压缩，精确检索与长程信息保真需要用具体任务评估，不能只看复杂度阶。
 
-第 1 节的线性 attention 每步只往状态上加一项。Gated DeltaNet 的一步写成更新式是：
+第 2 节的线性 attention 每步只往状态上加一项。Gated DeltaNet 的一步写成更新式是：
 
 $$
 u_t=\beta_t\,\big(v_t-\alpha_t S_{t-1}^\top k_t\big),\qquad
@@ -520,13 +539,13 @@ $$
 2. 读出旧值：$$S_{t-1}^\top k_t$$ 是状态里 $$k_t$$ 这个方向上已经存着的 value。
 3. 只写差额：写入的 $$u_t$$ 是「新值减旧值」的 $$\beta_t$$ 倍，不是 $$v_t$$ 本身。
 
-取 $$\alpha_t = \beta_t = 1$$、$$k_t$$ 为单位向量，更新后再用 $$k_t$$ 去读，读到的恰好是 $$v_t$$：旧值被改写了。第 1 节的加法形式做不到这一点，它只会把新旧两个 value 叠在一起。
+取 $$\alpha_t = \beta_t = 1$$、$$k_t$$ 为单位向量，更新后再用 $$k_t$$ 去读，读到的恰好是 $$v_t$$：旧值被改写了。第 2 节的加法形式做不到这一点，它只会把新旧两个 value 叠在一起。
 
-### 3. 同一个算式的三种算法：递归、并行、分块
+### 4. 同一个算式的三种算法：递归、并行、分块
 
 > **递归状态一次只吃一个 token，那一个 128K 的 prompt 要串行更新 131,072 步吗？[^q2]**
 
-不用。递归式只是三种等价算法中的一种，[RetNet](https://arxiv.org/html/2307.08621) 把它们并列写了出来。下面用 4 个 token 手算一遍，取第 1 节的加法形式，$$d_k = 2$$、$$d_v = 1$$，$$\phi$$ 为恒等映射：
+不用。递归式只是三种等价算法中的一种，[RetNet](https://arxiv.org/html/2307.08621) 把它们并列写了出来。下面用 4 个 token 手算一遍，取第 2 节的加法形式，$$d_k = 2$$、$$d_v = 1$$，$$\phi$$ 为恒等映射：
 
 | token | $$k_t$$ | $$v_t$$ | $$q_t$$ |
 |---:|---|---:|---|
@@ -607,9 +626,9 @@ $$
 
 之后用 $$u$$ 取代 $$v$$、乘上衰减因子，就回到上面的分块公式。[DeltaNet 的并行化论文](https://arxiv.org/html/2406.06484)给出了完整推导。这两步都是 $$C \times C$$ 的小矩阵运算，「块内并行、块间一条状态链」的结构不变。
 
-### 4. 混合架构的已发表层比例
+### 5. 现在是主流吗：混合架构的层比例
 
-不少模型并非在“全层 full attention”和“全层线性 attention”之间二选一，而是周期性保留 full-attention 层：
+**混合着用，已经是主流选项之一；整个模型全用线性 attention 的，在大模型里很少见；也还有不少模型不用它。** 混合的做法是大多数层用线性 attention 或 SSM，隔几层留一层普通 attention：
 
 | 模型（发布时间） | 线性 / SSM 层 : attention 层 | 结构与来源 |
 |---|---:|---|
@@ -631,12 +650,18 @@ Table: 混合架构中线性 / SSM 层与 attention 层的比例（按发布时�
 
 **说明**：
 
-- **混合成了默认配置**：Qwen3-Next 是单个模型，Qwen3.5 起整个系列的各个尺寸都用 3 : 1。
+- **从单个模型变成整个系列**：Qwen3-Next 是单个模型，Qwen3.5 起整个系列的各个尺寸都用 3 : 1；Kimi、GLM、Ling、Nemotron 也都有混合结构的型号。
 - **比例在 3 : 1 到 7 : 1 之间**，没有收敛到一个值。
 - **留下来的 attention 层也在换**：2026 年 8 月之后的三行里，它已经不是 full attention，而是[上一章的稀疏 attention](#5-dsa索引器打分每个-query-只算-top-k-个-token)。线性层负责不随上下文增长的状态，稀疏层负责按需取回远处的原文。
-MiniMax 后续在 M2 选择 full attention；[官方解释](https://www.minimax.io/news/why-did-m2-end-up-as-a-full-attention-model)强调，纸面上的高效 attention 不必然在复杂生产系统中胜过 full attention。
 
-### 5. Qwen3-Next：128K 与 1M 的每序列状态估算
+**没有走这条路的**：
+
+- **DeepSeek-V4** 仍是 attention，省成本靠压缩和稀疏：CSA 把 KV 沿序列方向压缩后再挑着看，HCA 压得更狠、但全部都看（见[《Attention 变体与 KV cache》的「沿序列方向压缩」](/attention-variants-and-kv-cache.html#五沿序列方向压缩deepseek-v4-的-csa-与-hca)）；
+- **MiniMax** 走了一个来回：MiniMax-01 用 7 : 1 的混合，M2 又回到 full attention。[官方的解释](https://www.minimax.io/news/why-did-m2-end-up-as-a-full-attention-model)是：小规模实验和榜单上看不出差别，模型做大之后，复杂的多跳推理有明显缺陷，针对性修过之后指标追平了，但更大规模上没有验证；另外线性 attention 对数值精度更敏感，prefix caching 和投机解码也要重新做适配。
+
+可以这么理解：长上下文的成本必须压下来，这一点各家一致；压法有两条路，换成线性层，或者留着 attention 只看一部分。最近的模型常常两条一起用，表里最后几行就是。
+
+### 6. Qwen3-Next：128K 与 1M 的每序列状态估算
 
 用[官方 `Qwen3-Next-80B-A3B-Instruct` 配置](https://huggingface.co/Qwen/Qwen3-Next-80B-A3B-Instruct/raw/main/config.json)估算单个序列的推理状态。配置给出 48 层、`full_attention_interval = 4`，即 12 层 full attention 与 36 层线性层；full-attention 的 `num_key_value_heads = 2`、`head_dim = 256`，线性状态字段为 32 个 value heads、key/value head dim 都是 128，权重 dtype 为 BF16（2 bytes）。这里仅计 KV 与线性 attention 的递归矩阵状态，不计卷积状态、权重、临时激活、框架与 allocator 开销。
 
@@ -890,7 +915,7 @@ DeepSeek-V3 的 attention FLOPs 按未吸收的朴素形式（128 头、q/k 192 
 
    <details markdown="1"><summary>答案</summary>
 
-   块间项 $$q_3^\top S_2 = (1, 0) \cdot (2, 3) = 2$$，块内项 $$(q_3^\top k_3)\,v_3 = 1 \times 1 = 1$$，$$o_3 = 3$$（与递归形式的 $$q_3^\top S_3 = (1, 0) \cdot (3, 4) = 3$$ 相同）。串行步数是 $$131072 / 64 = 2048$$，递归形式是 131,072。见[第四章第 3 节](#3-同一个算式的三种算法递归并行分块)。
+   块间项 $$q_3^\top S_2 = (1, 0) \cdot (2, 3) = 2$$，块内项 $$(q_3^\top k_3)\,v_3 = 1 \times 1 = 1$$，$$o_3 = 3$$（与递归形式的 $$q_3^\top S_3 = (1, 0) \cdot (3, 4) = 3$$ 相同）。串行步数是 $$131072 / 64 = 2048$$，递归形式是 131,072。见[第四章第 3 节](#4-同一个算式的三种算法递归并行分块)。
 
    </details>
 

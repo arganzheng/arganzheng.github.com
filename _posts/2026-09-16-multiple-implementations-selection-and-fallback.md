@@ -280,7 +280,7 @@ LoRA 线性层的 kernel 不经过候选表。构造 LoRA 管理器时，`get_pu
 
 ### 7. attention 后端：绑 KV cache 布局与每步的元数据，构造 attention 层时选
 
-每个 `Attention` 层构造时调一次 `get_attn_backend`，拿到一个后端类；一个后端管四样东西（KV cache 的排法、写入、读取与计算、每步的元数据），要换一起换。优先级表、能力检查和报错见[《attention 后端与 KV cache》的「什么时候选哪种后端」](/attention-backends-and-kv-cache-operators.html#五什么时候选哪种后端)一章。
+每个 `Attention` 层构造时调一次 `get_attn_backend`，拿到一个后端类；一个后端管四样东西（KV cache 的排法、写入、读取与计算、每步的元数据），要换一起换。优先级表、能力检查和报错见[《attention 后端与 KV cache》的「什么时候选哪种后端」](/attention-backends-and-kv-cache-operators.html#六什么时候选哪种后端)一章。
 
 它和线性层一样是「有序表 + 实现自己声明能力」，选法却不同。线性层是**首个命中**，CUDA 和 ROCm 上的 attention 是**全部求值**再取最靠前的：
 

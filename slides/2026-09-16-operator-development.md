@@ -435,15 +435,25 @@ CUDA Graph 与编译（第七章第 5 节）：按 0 和 `max_loras + 1` 两档�
 
 ### 分页 KV cache：写按 slot，读按 block_table
 
-![两个请求的 block_table、slot 号与一个 decode 步写入的位置（block_size = 4）](/img/in-post/attention-backends-and-kv-cache-operators-paging.svg){: style="max-height: 440px"}
+![5 个请求的块表，和本步 7 个 token 写到的 slot（每块 4 个）](/img/in-post/attention-backends-and-kv-cache-operators-paging.svg){: style="max-height: 440px"}
 
 **slot 号 = 块号 × `block_size` + 块内偏移**
 
 <aside class="notes" markdown="1">
-原文第二章第 4、5 节。A 的位置 6：6 // 4 = 1，查 A 行第 1 列得块 1，偏移 2，slot = 6；B 的位置 3：块 4、偏移 3，slot = 19。本步 `slot_mapping` = [6, 19]。写的是本步的几个 token，按 token 给地址；读的是一个请求的全部历史，按块给地址。块 0 留作空块。v0.35.0 的 `block_size` 默认 64。
+原文第二章第 4、5 节。和 LoRA 一节是同一批：R0 prefill 3 个 token，R1 到 R4 各 decode 1 个；model runner 把 decode 的排在前面。R1 的位置 6：6 // 4 = 1，查 R1 行第 1 列得块 1，偏移 2，slot = 6；R3 的位置 4 落进新块 6，slot = 24。写的是本步的几个 token，按 token 给地址；读的是一个请求的全部历史，按块给地址。块 0 留作空块。v0.35.0 的 `block_size` 默认 64。
 每步的公共元数据（`CommonAttentionMetadata`）：`query_start_loc`（前缀和）、`seq_lens`、`block_table_tensor`、`slot_mapping`、`max_query_len`、`max_seq_len`；由 model runner 每步填好，再交给各后端加工。
 最小 Triton kernel（第三章第 6 节）抓的难点是「读」：CPU 版先把几块拷成连续历史再算，GPU 版不拷，一个 program 负责（请求，query head），在 kernel 里查 `block_table` 得物理块号、一页一页直接读 K、V；看不到全部分数就没法算 softmax，所以边读边维护 m、l、acc 三个量（online softmax）。GQA 按 `h // GROUP` 读 KV head，不复制；最后一页里超出 `seq_len` 的位置分数设成 −∞。
-滑动窗口与 prefix caching（第六章第 9 节）：滑动窗口层和全注意力层分在不同的 KV cache 组，每组一张块表、一份 `slot_mapping`；窗口外的块在块表里换成 0 号块，kernel 必须按窗口算。prefix caching 按整块命中、最后一个 token 一定重算，命中的 token 不进本步的 query，块表前几列和别的请求共用。
+滑动窗口与 prefix caching（第七章第 9 节）：滑动窗口层和全注意力层分在不同的 KV cache 组，每组一张块表、一份 `slot_mapping`；窗口外的块在块表里换成 0 号块，kernel 必须按窗口算。prefix caching 按整块命中、最后一个 token 一定重算，命中的 token 不进本步的 query，块表前几列和别的请求共用。
+</aside>
+
+<!-- v -->
+
+### 每步的元数据：几个小数组
+
+![一步 attention 的元数据在内存里是哪几个数组](/img/in-post/attention-backends-and-kv-cache-operators-metadata.svg){: style="max-height: 440px"}
+
+<aside class="notes" markdown="1">
+原文第二章第 5 节，那里有步进动画，跟着 R1 走一遍先写后读。写只用 `slot_mapping`；读用另外三个：`query_start_loc` 找到自己的 q，`seq_lens` 说读几个，`block_table` 说去哪几块读。第三章第 6 节还有一个动画，看 Triton kernel 怎样逐页读、边读边更新 softmax。
 </aside>
 
 <!-- v -->
@@ -464,25 +474,21 @@ Table: 现有 attention 后端的布局、读取与元数据
 - 读 FP8 KV 两种做法：读入时乘 scale 反量化，或把 Q 也量化、scale 并进分数；NVFP4 KV 只有 `FLASHINFER`
 
 <aside class="notes" markdown="1">
-原文第四章第 2–10 节。另有 `FLEX_ATTENTION`（把整个 KV cache 当一条长序列，用 `BlockMask` 表达分页，写入同 `FLASH_ATTN`）和 `CPU_ATTN`（每个 head 里 K 一段、V 一段，写入读取都是 C++）。`TRITON_ATTN` 不依赖任何 C++ 扩展，数据类型支持最全，怀疑默认后端算错时换它对照。
-FP8 与 NVFP4 KV cache（第四章第 10 节）：按张量的 `k_scale`、`v_scale` 是静态的，没有就取 1.0，数值小的层误差会大很多；按 KV head 的只有 `FLASH_ATTN` 支持，按 token 按 head 的只有 `TRITON_ATTN`（写入时现算）。读入时反量化：`TRITON_MLA`、Q 不是 FP8 时的 `TRITON_ATTN`；Q 也量化成 FP8、把 scale 并进分数和输出：`FLASH_ATTN`、CUDA 上的 `TRITON_ATTN`、`FLASHMLA`、`FLASHINFER_MLA`，以及 Q 是 FP8 时的 `FLASHINFER`。
+原文第四章第 2 到 8 节。另有 `FLEX_ATTENTION`（把整个 KV cache 当一条长序列，用 `BlockMask` 表达分页，写入同 `FLASH_ATTN`）和 `CPU_ATTN`（每个 head 里 K 一段、V 一段，写入读取都是 C++）。`TRITON_ATTN` 不依赖任何 C++ 扩展，数据类型支持最全，怀疑默认后端算错时换它对照。
+FP8 与 NVFP4 KV cache（第五章）：按张量的 `k_scale`、`v_scale` 是静态的，没有就取 1.0，数值小的层误差会大很多；按 KV head 的只有 `FLASH_ATTN` 支持，按 token 按 head 的只有 `TRITON_ATTN`（写入时现算）。读入时反量化：`TRITON_MLA`、Q 不是 FP8 时的 `TRITON_ATTN`；Q 也量化成 FP8、把 scale 并进分数和输出：`FLASH_ATTN`、CUDA 上的 `TRITON_ATTN`、`FLASHMLA`、`FLASHINFER_MLA`，以及 Q 是 FP8 时的 `FLASHINFER`。
 </aside>
 
 <!-- v -->
 
 ### 怎么选：全部检查，取最靠前的
 
-| H100 上的配置 | `FLASH_ATTN` | `FLASHINFER` | `TRITON_ATTN` | 选中 |
-|---|---|---|---|---|
-| Llama 3 8B，bf16，head 128 | 合格 | 合格 | 合格 | `FLASH_ATTN` |
-| 同上，激活 float32 | dtype 不支持 | dtype 不支持 | 合格 | `TRITON_ATTN` |
-| float32，head 16 | dtype 不支持 | head、dtype 不支持 | head 不支持 | `FLEX_ATTENTION` |
+![同一个模型在几种 GPU 上选到哪个后端](/img/in-post/attention-backends-and-kv-cache-operators-selection.svg){: style="max-height: 380px"}
 
 **一个都不合格，或指定的不合格，都是 `ValueError`，没有兜底**
 
 <aside class="notes" markdown="1">
-原文第五章。层构造时，平台给优先级表，每个后端的 `validate_configuration` 说行不行。全部检查而不是遇到第一个合格的就停，是为了报错和日志里能列出每一个被拒的后端和原因；导入失败也算一条不合格的原因。第三行是 `test_fp32_fallback`。
-B200 上表的第一项是 `FLASHINFER`；MLA 模型在 9.x 上是 `FLASH_ATTN_MLA`，10.x 上是 `FLASHINFER_MLA`；AMD 上是 `ROCM_ATTN`；CPU 上是 `CPU_ATTN`。优先级的依据（第五章第 8 节）：源码里能找到的多是「某后端在某代硬件上不合格」，如 T4 上 `FLASH_ATTN` 要 8.0 起、`FLASHINFER` 因已知问题把下限提到 8.0，于是落到 `TRITON_ATTN`；「两个都合格时为什么这个在前」写明理由的只有 Blackwell 的因果 attention、`TOKENSPEED_MLA` 和稀疏 MLA 三处，H100 上 `FLASH_ATTN` 和 `FLASHINFER` 谁快只能自己测。手动指定用 `--attention-backend`。
+原文第六章。层构造时，平台给优先级表，每个后端的 `validate_configuration` 说行不行。全部检查而不是遇到第一个合格的就停，是为了报错和日志里能列出每一个被拒的后端和原因；导入失败也算一条不合格的原因。激活是 float32、head 又只有 16 维时，前三个都出局，落到 `FLEX_ATTENTION`（测试里的 `test_fp32_fallback`）。
+B200 上表的第一项是 `FLASHINFER`；MLA 模型在 9.x 上是 `FLASH_ATTN_MLA`，10.x 上是 `FLASHINFER_MLA`；AMD 上是 `ROCM_ATTN`；CPU 上是 `CPU_ATTN`。优先级的依据（第六章第 8 节）：源码里能找到的多是「某后端在某代硬件上不合格」，如 T4 上 `FLASH_ATTN` 要 8.0 起、`FLASHINFER` 因已知问题把下限提到 8.0，于是落到 `TRITON_ATTN`；「两个都合格时为什么这个在前」写明理由的只有 Blackwell 的因果 attention、`TOKENSPEED_MLA` 和稀疏 MLA 三处，H100 上 `FLASH_ATTN` 和 `FLASHINFER` 谁快只能自己测。手动指定用 `--attention-backend`。
 </aside>
 
 <!-- v -->
@@ -501,9 +507,9 @@ Table: 一个 attention 后端的三个类
 - 测试：分页 KV cache（块号打乱）上的输出，和连续历史上的参考实现比
 
 <aside class="notes" markdown="1">
-原文第六章、第七章。`AttentionBackend` 必须实现 `get_name()`（必须是 `AttentionBackendEnum` 的成员名）、`get_impl_cls()`、`get_builder_cls()`。Llama 3 8B 的 32 层是一组，共用一个 builder；`Attention` 层用两个自定义算子和一个假依赖保证先写后读。
-时间线（第六章第 7 节）：构造模型时每层 `get_attn_backend` → worker 上报 spec 和接受的布局 → EngineCore 定物理布局和块数 → 建 builder、分配缓冲区并绑定视图 → 录 CUDA Graph；每步：调度、算 slot、填公共元数据、每组一次 `builder.build`、每层先写后读。后端类的类方法不能依赖实例或 KV cache 已经存在。
-CUDA Graph（第六章第 8 节）：每步变化的张量只能原地改写；补齐的行不能影响结果；看数据才能定的事放进 `build`。`FLASH_ATTN`（第 3、4 版）和 `TRITON_ATTN` 是 `ALWAYS`，`CPU_ATTN` 是 `NEVER`。
+原文第七章、第八章。`AttentionBackend` 必须实现 `get_name()`（必须是 `AttentionBackendEnum` 的成员名）、`get_impl_cls()`、`get_builder_cls()`。Llama 3 8B 的 32 层是一组，共用一个 builder；`Attention` 层用两个自定义算子和一个假依赖保证先写后读。
+时间线（第七章第 7 节）：构造模型时每层 `get_attn_backend` → worker 上报 spec 和接受的布局 → EngineCore 定物理布局和块数 → 建 builder、分配缓冲区并绑定视图 → 录 CUDA Graph；每步：调度、算 slot、填公共元数据、每组一次 `builder.build`、每层先写后读。后端类的类方法不能依赖实例或 KV cache 已经存在。
+CUDA Graph（第七章第 8 节）：每步变化的张量只能原地改写；补齐的行不能影响结果；看数据才能定的事放进 `build`。`FLASH_ATTN`（第 3、4 版）和 `TRITON_ATTN` 是 `ALWAYS`，`CPU_ATTN` 是 `NEVER`。
 测试：参考结果在连续的 K、V 上用 `flex_attention` 加因果掩码算出；默认 `atol=1e-2`、`rtol=1e-2`，FP8 KV cache 放宽到 atol 不小于 6e-2、rtol 不小于 1e-1。
 落地顺序：先定 KV 的排法（能沿用「K、V 拼在最后一维」就沿用）→ `do_kv_cache_update` → 读取 kernel 与 `forward`，先纯 decode 再 prefill 和混合 batch → builder，`_cudagraph_support` 先设 `NEVER` → 声明与登记，用 `--attention-backend` 指定着跑通 → 逐级提高 CUDA Graph 级别 → 最后进优先级表、加量化。
 本篇常见误区：「换后端只是换一个 kernel」；「指定的后端不合格会退回默认」；「遇到第一个合格的就停」；「CUDA Graph 支持各层各算」。

@@ -411,7 +411,7 @@ Table: H100 与 B200 上默认的 attention 后端（Llama 类 dense 模型）
 - `fa_utils.get_flash_attn_version` 在 compute capability 9.0 上默认选第 3 版，10.0 上选第 4 版，其他选第 2 版；
 - vLLM v0.28.0 的 `csrc/` 下已经没有给 CUDA 用的 paged attention kernel，唯一的 `paged_attention` 实现在 `csrc/rocm/attention.cu`，给 ROCm 后端用。**H100 上 attention 的 kernel 来自一个 vLLM 维护的外部分支，KV 写入的 kernel 来自 vLLM 自己**。
 
-候选表的完整顺序、每个后端的能力检查和选不到时的报错，见[《attention 后端与 KV cache》的「什么时候选哪种后端」](/attention-backends-and-kv-cache-operators.html#五什么时候选哪种后端)；各后端的做法与 KV cache 布局见同一篇的[「现有后端各是怎么做的」](/attention-backends-and-kv-cache-operators.html#四现有后端各是怎么做的)。
+候选表的完整顺序、每个后端的能力检查和选不到时的报错，见[《attention 后端与 KV cache》的「什么时候选哪种后端」](/attention-backends-and-kv-cache-operators.html#六什么时候选哪种后端)；各后端的做法与 KV cache 布局见同一篇的[「现有后端各是怎么做的」](/attention-backends-and-kv-cache-operators.html#四现有后端各是怎么做的)。
 
 ### 2. prefill 与 decode 共用一次 `flash_attn_varlen_func`
 
@@ -592,7 +592,7 @@ ops.def(
 - 为了什么：decode 步只为 64 个新 token 算 K、V 投影，而不是为 64 × 2049 个；代价是每个 token 128 KiB 常驻显存（第四章第 4 节）；
 - 违反的后果是悄悄出错：布局理解不一致或不跳过 -1，会写坏别的请求的 KV，不报任何错。写入与 attention 的先后也属于这条契约：attention 排到写入前面，本步新 token 的 K、V 还没进缓存，读到的是那个 slot 里的旧数据。
 
-`Attention` 层怎样保证先写后读、开编译时这个顺序靠什么维持，见[《attention 后端与 KV cache》的「`Attention` 层：先写 KV 再算」](/attention-backends-and-kv-cache-operators.html#6-attention-层先写-kv-再算)；一个后端要实现哪些方法见同一篇的[「接进 vLLM：一个后端的三个类」](/attention-backends-and-kv-cache-operators.html#六接进-vllm一个后端的三个类)。
+`Attention` 层怎样保证先写后读、开编译时这个顺序靠什么维持，见[《attention 后端与 KV cache》的「`Attention` 层：先写 KV 再算」](/attention-backends-and-kv-cache-operators.html#6-attention-层先写-kv-再算)；一个后端要实现哪些方法见同一篇的[「接进 vLLM：一个后端的三个类」](/attention-backends-and-kv-cache-operators.html#七接进-vllm一个后端的三个类)。
 
 ### 3. 低比特权重格式
 

@@ -422,6 +422,9 @@ Only what the repo does not show. Series are named by key.
 - Per-request / per-token operators (LoRA, attention, SSM, MoE, sampling) share one batch: 5 requests,
   7 tokens. R0 is in prefill with 3 tokens (t0–t2); R1–R4 are in decode with 1 token each (t3–t6).
   LoRA slots `[0, 0, 0, −1, 1, 0, 0]`; rows and matrices as in `lora_min.py` (`hand_example`).
+- Attention adds history and blocks to that batch (block_size 4): R1 6 + 1 tokens in blocks 3, 1; R2 3 + 1 in 4;
+  R3 4 + 1 in 5, 6; R4 1 + 1 in 7; R0 0 + 3 in 2. vLLM orders decode rows first: R1, R2, R3, R4, R0,
+  `slot_mapping` `[6, 19, 24, 29, 8, 9, 10]`. Values: `paged_attention.py` (`batch_example`).
 - Weight-side operators (low-bit linear) use the 8 weights 0.13, −0.40, 0.33, 0.05, −0.21, 0.56, −0.07, 0.30.
 - Real sizes: Llama 3 8B `qkv_proj` (4096 × 6144).
 - One post uses one example throughout; a second one only for what the first cannot show, and say why.

@@ -9,7 +9,17 @@ catalog: true
 
 > **更新 @2026-12-20**：本文的 vLLM 源码引用基于 v0.35.0（2026-12-08 发布，晚于本文日期）。Triton kernel 的运行输出取自 Triton 3.9.0 的解释器（kernel 按 3.8.0 写，3.9.0 晚于本文日期）。
 
-Qwen3-Next-80B-A3B 有 48 层，每 4 层里只有 1 层是 attention，另外 3 层是 [Gated DeltaNet](# "tip: 一种线性注意力：每个 head 维护一个定长的状态矩阵，每来一个 token 先按门控遗忘一部分，再按 delta rule 改写状态里与这个 key 相关的那部分。论文 arXiv 2412.06464。")（下文简称 GDN）。两种层在模型代码里各是一行：
+先交代背景。**线性注意力**是把 attention 的计算换了个顺序：去掉 softmax，每个 token 的 K、V 先乘起来、加进一个固定大小的矩阵 S，新来的 q 只读 S：
+
+![同样三个 token：普通 attention 与线性 attention 的计算顺序](/img/in-post/long-context-cost-linear-vs-softmax.svg)
+
+- **为什么引入**：普通 attention 要留着每个历史 token 的 K、V，上下文越长，占的显存和每步要读的都越多。S 的大小固定，读 10 个 token 和读 10 万个一样大；
+- **代价**：历史被压进一个小矩阵，单独某一条不一定还取得准。所以实际模型大多隔几层留一层普通 attention；
+- **现在是主流吗**：混合着用，已经是主流选项之一，Qwen3.5 整个系列、Kimi、GLM 的一些型号都这样做；全部换成线性层的大模型很少见。也有不走这条路的，DeepSeek-V4 用的是稀疏 attention，MiniMax 用过之后在 M2 又回到了普通 attention。
+
+**SSM**（状态空间模型，代表是 Mamba）不是从 attention 改来的，但同样是「一个固定大小的状态，每个 token 更新一次」，算子的写法和线性注意力几乎一样，所以放在一篇里讲。这几点的来龙去脉、各模型的层比例见[《长上下文的成本与结构手段》的「线性 attention 是什么，为什么引入」](/long-context-cost-and-structural-remedies.html#1-线性-attention-是什么为什么引入)和[「现在是主流吗」](/long-context-cost-and-structural-remedies.html#5-现在是主流吗混合架构的层比例)。
+
+本文讲它在引擎里怎么实现。Qwen3-Next-80B-A3B 有 48 层，每 4 层里只有 1 层是 attention，另外 3 层是 [Gated DeltaNet](# "tip: 一种线性注意力：每个 head 维护一个定长的状态矩阵，每来一个 token 先按门控遗忘一部分，再按 delta rule 改写状态里与这个 key 相关的那部分。论文 arXiv 2412.06464。")（下文简称 GDN）。两种层在模型代码里各是一行：
 
 ```python title="vllm/model_executor/models/qwen3_next.py：Qwen3NextDecoderLayer（v0.35.0，节选）"
 if self.layer_type == "linear_attention":
@@ -330,7 +340,7 @@ flowchart TB
 - decode 每个请求只有 1 个 token，按块没有意义，单步 kernel 一次把「读状态、更新、写回」做完；
 - 两套 kernel 读写的是同一个状态槽位，所以一个请求可以先 prefill、再 decode，也可以在 [chunked prefill](# "tip: 把一个长 prompt 的 prefill 切成几段，分几步做完，每步和别的请求的 decode 拼成一个 batch。") 时分几段 prefill，每段从槽位读出上一段留下的状态。
 
-GDN 的块内多一步：$$u_i$$ 依赖块内前面的 token 写进状态的东西，所以整块的 $$u$$ 满足一个 $$C \times C$$ 的下三角方程组（推导见[《长上下文的成本与结构手段》的「同一个算式的三种算法」](/long-context-cost-and-structural-remedies.html#3-同一个算式的三种算法递归并行分块)一节）。[第三章第 2 节](#2-按块并行)的代码会把它解出来。
+GDN 的块内多一步：$$u_i$$ 依赖块内前面的 token 写进状态的东西，所以整块的 $$u$$ 满足一个 $$C \times C$$ 的下三角方程组（推导见[《长上下文的成本与结构手段》的「同一个算式的三种算法」](/long-context-cost-and-structural-remedies.html#4-同一个算式的三种算法递归并行分块)一节）。[第三章第 2 节](#2-按块并行)的代码会把它解出来。
 
 ### 7. Mamba-1 与 Mamba-2 的分界：衰减是矩阵还是标量
 

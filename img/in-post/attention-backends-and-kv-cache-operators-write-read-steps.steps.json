@@ -1,0 +1,92 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "caption": "先写：第 t 行的 K、V 写到第 slot_mapping[t] 个 slot。7 个 token 各写各的，互不影响。",
+   "code": "k_flat[slot_mapping] = key;  v_flat[slot_mapping] = value",
+   "show": [
+    "n6",
+    "n19",
+    "n24",
+    "n29",
+    "n8",
+    "n9",
+    "n10"
+   ],
+   "move": {
+    "n6": "t0",
+    "n19": "t1",
+    "n24": "t2",
+    "n29": "t3",
+    "n8": "t4",
+    "n9": "t5",
+    "n10": "t6"
+   }
+  },
+  {
+   "caption": "再读。先用 query_start_loc 认出哪几行是 R1 的 q。",
+   "code": "start, end = query_start_loc[r], query_start_loc[r + 1]",
+   "show": [
+    "g2"
+   ]
+  },
+  {
+   "caption": "seq_lens 说 R1 一共有 7 个 token，所以要读 2 块。",
+   "code": "pages = ceil(seq_lens[r] / block_size)",
+   "show": [
+    "g3"
+   ]
+  },
+  {
+   "caption": "查块表第 0 列得块 3，把整块搬来：位置 0 到 3。",
+   "code": "blk = block_table[r, 0]",
+   "show": [
+    "g4",
+    "h0",
+    "h1",
+    "h2",
+    "h3"
+   ],
+   "move": {
+    "h0": "s12",
+    "h1": "s13",
+    "h2": "s14",
+    "h3": "s15"
+   }
+  },
+  {
+   "caption": "查第 1 列得块 1：位置 4、5 是以前写的，位置 6 是刚写的。第 4 格还没写过，盖住不用。",
+   "code": "valid = j * block_size + n < seq_lens[r]",
+   "show": [
+    "g5",
+    "h4",
+    "h5",
+    "h6",
+    "h7"
+   ],
+   "move": {
+    "h4": "s4",
+    "h5": "s5",
+    "h6": "n6"
+   }
+  },
+  {
+   "caption": "R1 的 q 对这 7 个 token 算 attention，结果写回第 0 行。其他请求同样各读各的。",
+   "code": "out[start:end] = attend(query[start:end], k, v)",
+   "show": [
+    "out"
+   ],
+   "merge": {
+    "out": [
+     "h0",
+     "h1",
+     "h2",
+     "h3",
+     "h4",
+     "h5",
+     "h6"
+    ]
+   }
+  }
+ ]
+}
