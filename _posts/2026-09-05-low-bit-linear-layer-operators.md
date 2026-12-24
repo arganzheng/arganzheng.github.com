@@ -1330,9 +1330,17 @@ Humming 还有一个不经过自动选择的入口：`--quantization humming` �
 
 ### 11. 同一层在各 kernel 下的布局
 
-把四种布局并排画出来，看前三个 int32 各装了哪些权重：
+还是第二章手算过的那 8 个权重，放在 `qkv_proj` 第 0 列的最上面，看它们在四种布局里各落到哪些格子：
 
-![同一层权重在四种布局下的前三个 int32（qkv_proj 左上角 16 × 32）](/img/in-post/low-bit-linear-layer-operators-first-int32.svg)
+![同一组权重在四种布局里各落在哪（qkv_proj 左上角，涂色以外的数是随手填的）](/img/in-post/low-bit-linear-layer-operators-four-layouts.svg)
+
+- **跟着橙色的 8 个数走一遍**：它们是 A、3、C、9、5、F、7、C，在矩阵里竖着相邻；
+  - GPTQ：8 个全在第 0 个 int32 里，就是第三章拼出来的 `C7F59C3A`；
+  - Marlin：分进第 0、4、8、12 个 int32，每个装 2 个。第 0 个 int32 从右往左是 A、5、B、8、3、E、5、F，回左上的矩阵里找，是第 0、1、8、9 行与第 0、8 列相交的 8 格，也就是 warp 0 的 0 号线程要的 8 个；
+  - Triton：一个 int32 装同一行的 8 列，所以 8 个数分进 8 个 int32，每个只占最低 4 bit。相邻两个隔着一整行，即 768 个 int32；
+  - CPU：int32 的内容和 Triton 一样，差别在先后顺序。每 16 列归成一块，块里一行只有 2 个 int32，所以下一行紧跟在后面，8 个数首尾只跨 60 字节；
+- 蓝色的第 1 列同理：GPTQ 里自成一个 int32，Marlin 里归另外四个线程，Triton 和 CPU 里就挨在橙色左边；
+- **数本身没变，变的只是谁和谁装在同一个 int32 里、int32 按什么顺序排**。拿一种布局的 kernel 去读另一种，每一格都能读出合法的 4 bit 数，只是对错了行列。
 
 把 Llama 3 8B 的 `qkv_proj`（K = 4096，N = 6144，对称 4 bit，group_size 128，单卡）交给不同的 kernel，加载后显存里的参数是这样：
 

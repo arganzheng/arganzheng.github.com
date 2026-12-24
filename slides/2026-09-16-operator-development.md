@@ -240,10 +240,11 @@ vLLM IR（第七章第 4、5 节）：v0.35.0 里 RMSNorm 的一次调用穿过�
 
 **选了 kernel 就定了权重布局，所以只能在加载时选一次**
 
-![同一层权重在四种布局下的前三个 int32](/img/in-post/low-bit-linear-layer-operators-first-int32.svg){: style="max-height: 440px"}
+![同一组权重在四种布局里各落在哪](/img/in-post/low-bit-linear-layer-operators-four-layouts-slide.svg){: style="max-height: 440px"}
 
 <aside class="notes" markdown="1">
 原文 /low-bit-linear-layer-operators.html，图和完整的表在第四章第 11 节。例子是 Llama 3 8B 的 `qkv_proj`：K = 4096，N = 6144，对称 4 bit，group_size 128；未量化约 50.3 MB，4 bit 约 12.6 MB。六行字节数相同，没有任何两个 kernel 的布局相同。
+图怎么看：每栏按内存地址从小到大列 int32，一格是一个 4 bit 数。橙色是同一列相邻的 8 个权重，GPTQ 里在 1 个 int32 里，Marlin 分进 4 个（每个线程拿两列、各四个位置），Triton 和 CPU 分进 8 个；CPU 每 16 列一块，所以挨得近。
 名字（第二章第 1 节）：W 后面是权重的 bit 数，A 后面是激活的 bit 数。算什么（第二章）：W4A16 权重 4 bit、每组一个 scale，激活 bf16，内层 `acc += x * ((u - z) * s)`；W8A8（int8 或 FP8）权重和激活都低精度，矩阵乘后乘两个 scale，这个算子叫 scaled_mm。最小实现四步：解包、减偏置、乘 scale、矩阵乘，真实 kernel 把四步合进内层循环。最小 Triton kernel（第三章第 6–9 节）只抓这一个难点：权重一直是打包的 int32，K 循环里边读边解包、乘本组 scale 再 `tl.dot`，解出的权重只活在寄存器里；先解包落回显存一步要搬 113.6 MB，边读边解包 13.0 MB。约束是一个 K 块不跨组（`group_size % BLOCK_K == 0`），跨了不报错、结果错。
 同一份权重的两种打包布局（第三章第 4 节）：沿输入维 `[K // 8, N]` 或沿输出维 `[K, N // 8]`；读错布局不报错、形状也对得上，只有结果是错的。布局、重排函数、内层循环三者是一套。运行中换 kernel 只能重新加载并重排，或存两份权重。
 </aside>
