@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 280" width="760" height="280" role="img" aria-labelledby="t d">
+<title id="t">derivatives.yaml 的一条规则与它生成的节点</title>
+<desc id="d">rsqrt 的规则引用 result，生成的 RsqrtBackward0 保存 0.365，收到 3.9 传出 -0.095。</desc>
+<defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
+<marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
+.title{font-size:15px;font-weight:700}.sub{font-size:12px;font-weight:700}.note{font-size:11px;fill:#40566f}.c{fill:#8a97a5}.cellt{font-size:11px}
+.mono{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.mono12{font-family:"DejaVu Sans Mono",monospace;font-size:12px}.monob{font-family:"DejaVu Sans Mono",monospace;font-size:13px;font-weight:700}
+.arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
+.g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}.num{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.numb{font-family:"DejaVu Sans Mono",monospace;font-size:11px;font-weight:700}.tick{font-size:10.5px;fill:#5b6b7b}.sm{font-size:10.5px}.off{font-family:"DejaVu Sans Mono",monospace;font-size:11px;fill:#a0abb5}</style></defs>
+<rect width="760" height="280" fill="#fff" />
+<text class="title" x="12" y="22">derivatives.yaml 里的一行，怎样变成图上的一个节点</text>
+<text class="sub" x="20" y="50">源码里写的规则</text>
+<rect x="20" y="58" width="440" height="54" fill="#fafbfc" stroke="#607d8b" stroke-width="1.2" rx="6" data-no-center=""/>
+<text class="mono" x="32" y="80">- name: rsqrt(Tensor self) -&gt; Tensor</text>
+<text class="mono" x="32" y="100">  self: -0.5 * grad * result.pow(3)</text>
+<text class="cellt" x="480" y="82">grad：传回来的梯度</text>
+<text class="cellt g" x="480" y="102">result：前向的输出</text>
+<path class="arr" d="M200,112 L200,142" marker-end="url(#ar)" />
+<text class="note" x="210" y="132">构建 PyTorch 时生成 C++ 类</text>
+<rect x="20" y="144" width="300" height="92" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" rx="6" data-no-center=""/>
+<text class="monob" x="32" y="164">RsqrtBackward0</text>
+<text class="cellt" x="32" y="188">前向时存下 result</text>
+<rect x="180" y="174" width="80" height="24" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="numb" x="220.0" y="189.96" text-anchor="middle">0.365</text>
+<text class="cellt" x="32" y="220">apply()：执行上面那行公式</text>
+<rect x="400" y="150" width="110" height="28" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="cellt" x="455.0" y="167.96" text-anchor="middle">传回来 3.9</text>
+<path class="arr" d="M400,164 L322,164" marker-end="url(#ar)" />
+<rect x="400" y="200" width="110" height="28" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="cellt" x="455.0" y="217.96" text-anchor="middle">传出去 −0.095</text>
+<path class="arr" d="M320,214 L398,214" marker-end="url(#ar)" />
+<text class="mono" x="524" y="196">−0.5 × 3.9 × 0.365³</text>
+<text class="cellt" x="12" y="264">公式里写到谁，节点就存谁。这里写的是 result，所以存输出；写 self 就存输入；都没写到（如加法）就什么都不存</text>
+</svg>

@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 278" width="760" height="278" role="img" aria-labelledby="t d">
+<title id="t">保存之后原地修改，反向靠版本号发现</title>
+<desc id="d">silu 保存输入时版本 0，原地加 1 后版本 1，反向取用时两者不等而报错。</desc>
+<defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
+<marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
+.title{font-size:15px;font-weight:700}.sub{font-size:12px;font-weight:700}.note{font-size:11px;fill:#40566f}.c{fill:#8a97a5}.cellt{font-size:11px}
+.mono{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.mono12{font-family:"DejaVu Sans Mono",monospace;font-size:12px}.monob{font-family:"DejaVu Sans Mono",monospace;font-size:13px;font-weight:700}
+.arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
+.g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}.num{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.numb{font-family:"DejaVu Sans Mono",monospace;font-size:11px;font-weight:700}.tick{font-size:10.5px;fill:#5b6b7b}.sm{font-size:10.5px}.off{font-family:"DejaVu Sans Mono",monospace;font-size:11px;fill:#a0abb5}</style></defs>
+<rect width="760" height="278" fill="#fff" />
+<text class="title" x="12" y="22">存的是同一块内存，不是副本，所以改了就会被发现</text>
+<text class="sub" x="12" y="62">① 前向：silu 把输入 a 存下来</text>
+<rect x="240" y="44" width="48" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="264.0" y="61.96" text-anchor="middle">1</text>
+<rect x="288" y="44" width="48" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="312.0" y="61.96" text-anchor="middle">−2</text>
+<rect x="340" y="44" width="70" height="28" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="cellt" x="375.0" y="61.96" text-anchor="middle">版本 0</text>
+<rect x="510" y="44" width="110" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="cellt" x="565.0" y="61.96" text-anchor="middle">记下：版本 0</text>
+<path class="arr" d="M510,58 L412,58" marker-end="url(#ar)" />
+<text class="tick" x="461" y="52" text-anchor="middle">指着</text>
+<text class="sub" x="12" y="132">② 有人原地加 1：a.add_(1)</text>
+<rect x="240" y="114" width="48" height="28" fill="#ffcdd2" stroke="#c62828" stroke-width="1.2" />
+<text class="num" x="264.0" y="131.96" text-anchor="middle">2</text>
+<rect x="288" y="114" width="48" height="28" fill="#ffcdd2" stroke="#c62828" stroke-width="1.2" />
+<text class="num" x="312.0" y="131.96" text-anchor="middle">−1</text>
+<rect x="340" y="114" width="70" height="28" fill="#ffcdd2" stroke="#c62828" stroke-width="1.2" />
+<text class="cellt" x="375.0" y="131.96" text-anchor="middle">版本 1</text>
+<rect x="510" y="114" width="110" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="cellt" x="565.0" y="131.96" text-anchor="middle">记下：版本 0</text>
+<path class="arr" d="M510,128 L412,128" marker-end="url(#ar)" />
+<text class="tick" x="461" y="122" text-anchor="middle">指着</text>
+<text class="cellt r" x="240" y="162">内存里的数已经变了</text>
+<text class="sub" x="12" y="202">③ 反向来取</text>
+<rect x="240" y="184" width="48" height="28" fill="#ffcdd2" stroke="#c62828" stroke-width="1.2" />
+<text class="num" x="264.0" y="201.96" text-anchor="middle">2</text>
+<rect x="288" y="184" width="48" height="28" fill="#ffcdd2" stroke="#c62828" stroke-width="1.2" />
+<text class="num" x="312.0" y="201.96" text-anchor="middle">−1</text>
+<rect x="340" y="184" width="70" height="28" fill="#ffcdd2" stroke="#c62828" stroke-width="1.2" />
+<text class="cellt" x="375.0" y="201.96" text-anchor="middle">版本 1</text>
+<rect x="510" y="184" width="110" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="cellt" x="565.0" y="201.96" text-anchor="middle">记下：版本 0</text>
+<path class="arr" d="M510,198 L412,198" marker-end="url(#ar)" />
+<text class="tick" x="461" y="192" text-anchor="middle">指着</text>
+<text class="cellt r" x="240" y="232">1 ≠ 0，报错，不算出错的梯度</text>
+<text class="tick" x="288" y="38"></text>
+<text class="cellt" x="12" y="262">每个张量带一个计数器，每被原地改一次就加 1。节点存的时候记下当时的值，取的时候再比</text>
+</svg>

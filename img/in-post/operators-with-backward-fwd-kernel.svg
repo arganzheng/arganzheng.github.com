@@ -1,0 +1,86 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 230" width="760" height="230" role="img" aria-labelledby="t d">
+<title id="t">Triton 前向：每个 program 读一行 x，写一行 y 和一个 r</title>
+<desc id="d">t0 到 t6 各一个 program，写出 y 的一行和 r。</desc>
+<defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
+<marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
+.title{font-size:15px;font-weight:700}.sub{font-size:12px;font-weight:700}.note{font-size:11px;fill:#40566f}.c{fill:#8a97a5}.cellt{font-size:11px}
+.mono{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.mono12{font-family:"DejaVu Sans Mono",monospace;font-size:12px}.monob{font-family:"DejaVu Sans Mono",monospace;font-size:13px;font-weight:700}
+.arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
+.g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}.num{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.numb{font-family:"DejaVu Sans Mono",monospace;font-size:11px;font-weight:700}.tick{font-size:10.5px;fill:#5b6b7b}.sm{font-size:10.5px}.off{font-family:"DejaVu Sans Mono",monospace;font-size:11px;fill:#a0abb5}</style></defs>
+<rect width="760" height="230" fill="#fff" />
+<text class="title" x="12" y="22">前向 kernel：一个 program 算一行，顺手把 r 写下来</text>
+<text class="sub" x="150" y="48" text-anchor="middle">x</text>
+<text class="sub" x="420" y="48" text-anchor="middle">y</text>
+<text class="sub" x="640" y="48" text-anchor="middle">r</text>
+<rect x="62" y="58" width="44" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="84.0" y="74.96" text-anchor="middle">1</text>
+<rect x="106" y="58" width="44" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="128.0" y="74.96" text-anchor="middle">2</text>
+<rect x="150" y="58" width="44" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="172.0" y="74.96" text-anchor="middle">3</text>
+<rect x="194" y="58" width="44" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="216.0" y="74.96" text-anchor="middle">4</text>
+<text class="cellt" x="52" y="75" text-anchor="end">t0</text>
+<text class="tick" x="286" y="68" text-anchor="middle">program 0</text>
+<path class="arr" d="M238,73 L334,73" marker-end="url(#ar)" />
+<rect x="336" y="58" width="44" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="358.0" y="74.96" text-anchor="middle">0.37</text>
+<rect x="380" y="58" width="44" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="402.0" y="74.96" text-anchor="middle">0.37</text>
+<rect x="424" y="58" width="44" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="446.0" y="74.96" text-anchor="middle">1.86</text>
+<rect x="468" y="58" width="44" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="490.0" y="74.96" text-anchor="middle">1.46</text>
+<path class="arr" d="M512,73 L610,73" marker-end="url(#ar)" />
+<rect x="612" y="58" width="60" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="642.0" y="74.96" text-anchor="middle">0.365</text>
+<rect x="62" y="92" width="44" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="84.0" y="108.96" text-anchor="middle">2</text>
+<rect x="106" y="92" width="44" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="128.0" y="108.96" text-anchor="middle">0</text>
+<rect x="150" y="92" width="44" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="172.0" y="108.96" text-anchor="middle">1</text>
+<rect x="194" y="92" width="44" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="216.0" y="108.96" text-anchor="middle">1</text>
+<text class="cellt" x="52" y="109" text-anchor="end">t1</text>
+<text class="tick" x="286" y="102" text-anchor="middle">program 1</text>
+<path class="arr" d="M238,107 L334,107" marker-end="url(#ar)" />
+<rect x="336" y="92" width="44" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="358.0" y="108.96" text-anchor="middle">1.63</text>
+<rect x="380" y="92" width="44" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="402.0" y="108.96" text-anchor="middle">0</text>
+<rect x="424" y="92" width="44" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="446.0" y="108.96" text-anchor="middle">1.39</text>
+<rect x="468" y="92" width="44" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="490.0" y="108.96" text-anchor="middle">0.82</text>
+<path class="arr" d="M512,107 L610,107" marker-end="url(#ar)" />
+<rect x="612" y="92" width="60" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="642.0" y="108.96" text-anchor="middle">0.816</text>
+<text class="cellt" x="150" y="144" text-anchor="middle">⋮</text>
+<text class="cellt" x="420" y="144" text-anchor="middle">⋮</text>
+<text class="cellt" x="640" y="144" text-anchor="middle">⋮</text>
+<rect x="62" y="160" width="44" height="26" fill="#e0f2f1" stroke="#00695c" stroke-width="1.2" />
+<text class="num" x="84.0" y="176.96" text-anchor="middle">4</text>
+<rect x="106" y="160" width="44" height="26" fill="#e0f2f1" stroke="#00695c" stroke-width="1.2" />
+<text class="num" x="128.0" y="176.96" text-anchor="middle">0</text>
+<rect x="150" y="160" width="44" height="26" fill="#e0f2f1" stroke="#00695c" stroke-width="1.2" />
+<text class="num" x="172.0" y="176.96" text-anchor="middle">0</text>
+<rect x="194" y="160" width="44" height="26" fill="#e0f2f1" stroke="#00695c" stroke-width="1.2" />
+<text class="num" x="216.0" y="176.96" text-anchor="middle">0</text>
+<text class="cellt" x="52" y="177" text-anchor="end">t6</text>
+<text class="tick" x="286" y="170" text-anchor="middle">program 6</text>
+<path class="arr" d="M238,175 L334,175" marker-end="url(#ar)" />
+<rect x="336" y="160" width="44" height="26" fill="#e0f2f1" stroke="#00695c" stroke-width="1.2" />
+<text class="num" x="358.0" y="176.96" text-anchor="middle">2</text>
+<rect x="380" y="160" width="44" height="26" fill="#e0f2f1" stroke="#00695c" stroke-width="1.2" />
+<text class="num" x="402.0" y="176.96" text-anchor="middle">0</text>
+<rect x="424" y="160" width="44" height="26" fill="#e0f2f1" stroke="#00695c" stroke-width="1.2" />
+<text class="num" x="446.0" y="176.96" text-anchor="middle">0</text>
+<rect x="468" y="160" width="44" height="26" fill="#e0f2f1" stroke="#00695c" stroke-width="1.2" />
+<text class="num" x="490.0" y="176.96" text-anchor="middle">0</text>
+<path class="arr" d="M512,175 L610,175" marker-end="url(#ar)" />
+<rect x="612" y="160" width="60" height="26" fill="#e0f2f1" stroke="#00695c" stroke-width="1.2" />
+<text class="num" x="642.0" y="176.96" text-anchor="middle">0.5</text>
+<text class="cellt" x="12" y="214">y 交给下一层。r 没人要，只是留给反向：每行一个数，几乎不占地方</text>
+</svg>

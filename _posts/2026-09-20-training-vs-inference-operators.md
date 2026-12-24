@@ -989,7 +989,7 @@ Jacobian mismatch for output 0 with respect to input 0,
 
 - 前向和参考实现逐位相同，任何只比前向的测试都会通过；
 - `gradcheck` 把每个输入挪动一点点、用有限差分算出数值梯度，再和 `backward` 给出的梯度比，[写反的那一项](#bad-sign)立刻暴露。它要求 float64，所以这类测试用小形状跑；
-- 推理侧的算子没有 `backward`，不需要这一层验收；训练侧的融合算子每写一个，就要多一个 `gradcheck` 或与参考实现的梯度比对。`gradcheck` 的用法与它查不出的情况，见[《带反向的算子》的「`gradcheck` 与 `gradgradcheck`」](/operators-with-backward.html#1-gradcheck-与-gradgradcheck)。
+- 推理侧的算子没有 `backward`，不需要这一层验收；训练侧的融合算子每写一个，就要多一个 `gradcheck` 或与参考实现的梯度比对。`gradcheck` 的用法与它查不出的情况，见[《带反向的算子》的「`gradcheck` 怎样用」](/operators-with-backward.html#2-gradcheck-怎样用)。
 
 ## 六、同一个算子在两边的实现
 

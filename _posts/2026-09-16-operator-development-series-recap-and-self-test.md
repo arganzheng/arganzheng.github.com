@@ -399,7 +399,7 @@ Table: 本文的章节安排
 | 优化器实现（PyTorch） | 不绑：三种实现读写同一份状态 | 构造优化器时传参<br/>都没传时每次 `step` 判断，结果不变 | `param_groups` 里每组的 `foreach`、`fused` | 原理上能：状态不用转换 | 不占 | [《融合优化器》](/fused-optimizer-operators.html#4-没有指定时默认用哪种) |
 | 优化器实现（Megatron-LM） | 不绑；按环境里装了哪些库探测 | 导入 `megatron.core.optimizer` 时 | 模块里 `Adam` 这个名字指向的类 | 进程内不换：导入只执行一次 | 不占 | [《融合优化器》](/fused-optimizer-operators.html#2-megatron-lm按导入是否成功在三个库之间回退) |
 | FP8 训练的 recipe（Transformer Engine） | delayed scaling 绑跨步状态：每个模块的 scale 与 amax 历史<br/>其余几种不绑：scale 取自这一步 | 进入 `te.autocast` 时：用传入的 recipe，不传时 `get_default_fp8_recipe` 按算力选<br/>Megatron-LM：`--fp8-recipe` 经 `get_fp8_recipe` 构造 | 模块的 `fp8_meta["recipe"]`；delayed scaling 另在 `fp8_meta` 里建状态，经 `_extra_state` 进 checkpoint | 能：换传给 `autocast` 的对象，模块不用改<br/>delayed scaling 的状态换走后用不上 | 不占 | [《FP8 训练算子：缩放系数从哪来》](/fp8-training-operators.html#1-用-autocast-选-recipe) |
-| 带反向的算子（三张表之外） | autograd 图里为反向保存的张量 | 每次前向时建图 | 图上的节点，一次反向后释放 | 换实现会改变保存量 | 不占 | [《带反向的算子》](/operators-with-backward.html#四写反向的五种方式) |
+| 带反向的算子（三张表之外） | autograd 图里为反向保存的张量 | 每次前向时建图 | 图上的节点，一次反向后释放 | 换实现会改变保存量 | 不占 | [《带反向的算子》](/operators-with-backward.html#六现有的几种写法) |
 
 Table: 各类算子绑什么、什么时候定，以及定了之后的后果
 
@@ -455,7 +455,7 @@ Table: 实现路线与融合办法在各类算子上的对应（「无」表示�
 | all-reduce | 本步消息的大小 | 每个实现一个「这个输入我接不接」的判断 | 启动时的 `disabled` 与每次调用的 `should_*` | [《通信算子——all-reduce 及其与计算的重叠》](/communication-operators-all-reduce-and-overlap.html#七把一种新的-all-reduce-接进-vllm) |
 | 通信与 GEMM 的重叠 | 本次调用的 token 数、一块常驻的对称内存 | 启动、构造、每次调用三处判断<br/>常驻缓冲区<br/>运行时编译的 kernel 要预热 | `maybe_init_xxx`、`can_run`、`should_run`、`apply`<br/>`kernel_warmup.py` 里登记预热<br/>模型代码里二选一 | [《通信算子——all-reduce 及其与计算的重叠》](/communication-operators-all-reduce-and-overlap.html#5-打开以及接一种新的融合-kernel) |
 | 采样 | 本步这一批请求的采样参数、有没有草稿 token | 融合 kernel 的可用性探测<br/>整批的排除条件<br/>−∞ 的 token 一次都抽不到 | `xxx_sampler_supported`<br/>`fused_sampler_eligible`<br/>`Sampler.__init__`、`sample`、`_sample_random` 与预热四处 | [《采样算子——每步按请求选实现》](/sampling-operators.html#六把一种新的采样-kernel-接进-vllm) |
-| 带反向的算子 | 为反向保存的张量 | 反向怎么算<br/>保存哪些张量<br/>重计算时能否原样重放 | 求导规则或 `backward`<br/>`save_for_backward` 或 `setup_context`，前向多返回 $$r$$<br/>随机数从可恢复的生成器取 | [《带反向的算子》](/operators-with-backward.html#四写反向的五种方式) |
+| 带反向的算子 | 为反向保存的张量 | 反向怎么算<br/>保存哪些张量<br/>重计算时能否原样重放 | 求导规则或 `backward`<br/>`save_for_backward` 或 `setup_context`，前向多返回 $$r$$<br/>随机数从可恢复的生成器取 | [《带反向的算子》](/operators-with-backward.html#六现有的几种写法) |
 | 融合优化器 | 跨步的状态 | 状态存在哪里<br/>怎样进 checkpoint<br/>张量列表上的原地 schema | `self.state[p]` 与 `state_dict()`<br/>`Tensor(a!)[]` | [《融合优化器》](/fused-optimizer-operators.html#六自己写一个融合优化器要交什么) |
 | FP8 训练的线性层 | delayed scaling：跨步的 scale 与 amax 历史；其余 recipe 不绑 | scale 从哪来<br/>状态的四个问题（delayed）<br/>行、列两份布局（按块、MXFP8） | `fp8_meta` 与 `get_extra_state()`<br/>重计算前换回旧状态<br/>recipe 对象传给 `te.autocast` | [《FP8 训练算子：缩放系数从哪来》](/fp8-training-operators.html#十接进训练框架) |
 
@@ -551,8 +551,8 @@ Table: 各篇里出现的状态，按存活时间由短到长排
 | 融合采样、分步采样 | 一个 kernel 做完过滤和抽样；过滤加 Gumbel kernel，噪声可按请求复现 | [《采样算子——每步按请求选实现》](/sampling-operators.html#五每步怎样选实现) |
 | bitmask | 结构化输出每个 int32 管 32 个 token，语法不允许的写成 −∞，在采样选择之前做完 | [《采样算子——每步按请求选实现》](/sampling-operators.html#1-bitmask语法允许哪些词) |
 | 拒绝采样 | 投机解码的验证：按 min(1, p/q) 接受草稿，被拒的位置从 (p − q)+ 重采样，输出分布等于目标分布 | [《采样算子——每步按请求选实现》](/sampling-operators.html#八投机解码的验证) |
-| 保存的张量 | autograd 节点对前向那块内存的引用加版本号，占到反向 | [《带反向的算子》](/operators-with-backward.html#六为反向保存的张量) |
-| 重计算、可重放 | 前向不存、反向时把这一段重跑；要求两遍给出同样的结果 | [《带反向的算子》](/operators-with-backward.html#七重计算被重算的一段要能重放) |
+| 保存的张量 | autograd 节点对前向那块内存的引用加版本号，占到反向 | [《带反向的算子》](/operators-with-backward.html#七为反向保存的张量) |
+| 重计算、可重放 | 前向不存、反向时把这一段重跑；要求两遍给出同样的结果 | [《带反向的算子》](/operators-with-backward.html#八重计算不存用时再算) |
 | 跨步状态 | 这一步算出来、下一步还要用的东西：优化器的矩、delayed scaling 的 scale 与 amax 历史 | [《融合优化器》](/fused-optimizer-operators.html#二adamw-的一步算什么)、[《FP8 训练算子：缩放系数从哪来》](/fp8-training-operators.html#十一带跨步状态的算子的共同点与验收) |
 | delayed scaling | 用历史的 amax 定这一步的 scale | [《FP8 训练算子：缩放系数从哪来》](/fp8-training-operators.html#四transformer-engine-的-delayed-scaling-实现) |
 | current、按块、MXFP8 scaling | scale 取自这一步：整个张量一个；1×128 或 128×128 一块一个；每 32 个一个 E8M0 | [《FP8 训练算子：缩放系数从哪来》](/fp8-training-operators.html#1-四种-recipe-的-scale-各从哪来) |
@@ -598,7 +598,7 @@ Table: 系列概念与对应文章
 | 同一个请求的输出不该随拼批对象变 | all-reduce 的实现和采样的路径都可能随 batch 的组成变；要固定，用批不变开关和每请求的 seed | [《采样算子——每步按请求选实现》](/sampling-operators.html#2-四项代价) |
 | 有结构化输出的请求不能走融合采样 | bitmask 在选择之前就做完，四个排除条件里没有一条和它有关 | [《采样算子——每步按请求选实现》](/sampling-operators.html#4-对选择的影响) |
 | 草稿模型猜得差，投机解码的输出分布就会偏 | 拒绝采样保证每个位置的输出分布等于目标分布；草稿差只降低接受率 | [《采样算子——每步按请求选实现》](/sampling-operators.html#八投机解码的验证) |
-| 推理算子加一个 `backward` 就能训练 | 还要决定保存什么、能不能重放，原地写输出的 schema 也要改成函数式 | [《带反向的算子》](/operators-with-backward.html#八验收与接进训练框架) |
+| 推理算子加一个 `backward` 就能训练 | 还要决定保存什么、能不能重放，原地写输出的 schema 也要改成函数式 | [《带反向的算子》](/operators-with-backward.html#九测试与接进训练框架) |
 | 重计算只是用时间换显存，对算子没有要求 | 段内的随机数和有状态算子两遍不一致时梯度是错的，而且不报错 | [《带反向的算子》](/operators-with-backward.html#3-对算子的三条要求) |
 | foreach 减少了读写量 | 只减少了算子调用次数，每个参数仍读写 80 字节 | [《融合优化器》](/fused-optimizer-operators.html#7-一步的访存量) |
 | 状态可以都登记成 buffer | 第一次前向才创建、形状取决于配方的状态登记不了，要走 `get_extra_state` | [《FP8 训练算子：缩放系数从哪来》](/fp8-training-operators.html#3-状态经-get_extra_state-进-state_dict) |
@@ -742,7 +742,7 @@ Table: 常见误区与事实
 
    <details markdown="1"><summary>答案</summary>
 
-   [《带反向的算子》](/operators-with-backward.html#6-什么时候选哪种)的例子 3：前向是外部 kernel，并且要让编译器认得它，用 `custom_op` 加 `register_autograd`。推理用的那个算子把结果写进调用者传入的输出，schema 里声明了修改参数，`register_autograd` 不接受，要先做一个函数式的、多返回每行 $$r$$ 的版本；`setup_context` 存 `x`、`weight` 和 $$r$$；反向再写一个融合 kernel。还要补一条 float64 的路径给 `gradcheck`。验收：手算的四个数核对、`gradcheck`、`opcheck`（样例输入要有需要梯度的）、反向 kernel 和原语版的数值比对。重计算方面，RMSNorm 没有随机数也没有跨步状态，本身可重放。同一段里的 Transformer Engine FP8 线性层要看 recipe：delayed scaling 时要用 Transformer Engine 自己的 `checkpoint` 包这一段，否则第二遍前向用的是更新后的 scale，梯度是错的而且不报错；Megatron-LM 在配置了 FP8 时就改用它（[《FP8 训练算子》的「重计算：第二遍前向要用第一遍的状态」](/fp8-training-operators.html#1-重计算第二遍前向要用第一遍的状态)）。MXFP8 的 scale 只由这一次的输入定，第二遍前向和第一遍逐位相同，TE 的暂存、换回、恢复三个方法对它直接返回（[「第五章的约束在新 recipe 下」](/fp8-training-operators.html#1-第五章的约束在新-recipe-下)）。
+   [《带反向的算子》](/operators-with-backward.html#4-什么时候选哪种)的例子 3：前向是外部 kernel，并且要让编译器认得它，用 `custom_op` 加 `register_autograd`。推理用的那个算子把结果写进调用者传入的输出，schema 里声明了修改参数，`register_autograd` 不接受，要先做一个函数式的、多返回每行 $$r$$ 的版本；`setup_context` 存 `x`、`weight` 和 $$r$$；反向再写一个融合 kernel。还要补一条 float64 的路径给 `gradcheck`。验收：手算的四个数核对、`gradcheck`、`opcheck`（样例输入要有需要梯度的）、反向 kernel 和原语版的数值比对。重计算方面，RMSNorm 没有随机数也没有跨步状态，本身可重放。同一段里的 Transformer Engine FP8 线性层要看 recipe：delayed scaling 时要用 Transformer Engine 自己的 `checkpoint` 包这一段，否则第二遍前向用的是更新后的 scale，梯度是错的而且不报错；Megatron-LM 在配置了 FP8 时就改用它（[《FP8 训练算子》的「重计算：第二遍前向要用第一遍的状态」](/fp8-training-operators.html#1-重计算第二遍前向要用第一遍的状态)）。MXFP8 的 scale 只由这一次的输入定，第二遍前向和第一遍逐位相同，TE 的暂存、换回、恢复三个方法对它直接返回（[「第五章的约束在新 recipe 下」](/fp8-training-operators.html#1-第五章的约束在新-recipe-下)）。
 
    </details>
 
@@ -812,7 +812,7 @@ Table: 常见误区与事实
 
    **答案要点**：(1) 多三样：反向、为反向保存的张量、可重放。(2) 写反向五种方式，按前向能不能用原语拼、保存量和 kernel 数是否成问题、编译器能不能解决、要不要 schema 来选。(3) 保存量要乘层数：SwiGLU 一段原语写法每层 672 MiB，32 层 21 GiB，峰值在前向结束时。(4) 省法：只存输入（448 MiB）、存低精度（224 MiB，动了反向的数值）、卸载到 CPU、整段重计算。(5) 重计算要求段内可重放；随机数和 delayed scaling 的 scale 是两个要专门处理的状态。(6) 验收加 `gradcheck`，随机算子加开、关重计算比梯度。
    **追问方向**：`gradcheck` 过了还可能错在哪；原地写输出的推理 schema 为什么不能直接用；优化器的显存怎么省；FP8 换成 current scaling 后重计算还要不要特殊处理。
-   **好答案与一般答案的区别**：一般答案停在「写一个 `backward`」；好答案算得出保存量，并知道哪些错误程序不会报。依据：[《带反向的算子》的「为反向保存的张量」](/operators-with-backward.html#六为反向保存的张量)、[「重计算」](/operators-with-backward.html#七重计算被重算的一段要能重放)。
+   **好答案与一般答案的区别**：一般答案停在「写一个 `backward`」；好答案算得出保存量，并知道哪些错误程序不会报。依据：[《带反向的算子》的「为反向保存的张量」](/operators-with-backward.html#七为反向保存的张量)、[「重计算」](/operators-with-backward.html#八重计算不存用时再算)。
 
    </details>
 
@@ -866,8 +866,8 @@ Table: 掌握程度的判据
 | 给混合模型的线性注意力层写 prefill 与 decode 两套 kernel | 逐 token 递推的参考实现<br/>按块实现<br/>decode 一步按槽位读、更新、写回<br/>`MambaBase` 的层、注册算子与 builder | [按块：块内矩阵，块间传状态](/linear-attention-and-ssm-operators.html#5-同一个结果的三种算法)<br/>[自己实现一个最小的](/linear-attention-and-ssm-operators.html#三自己实现一个最小的)<br/>[层要实现的方法](/linear-attention-and-ssm-operators.html#2-层要实现的方法)<br/>[加一种新的这类层](/linear-attention-and-ssm-operators.html#6-加一种新的这类层要实现什么) | 按块与逐 token 对到舍入误差<br/>prefill 接 decode 与一口气算完一致<br/>单步同时比输出和写回的状态<br/>开、关 prefix caching 输出相同 |
 | 加一种 MoE 专家实现 | 一个 `FusedMoEExpertsModular` 子类<br/>声明的激活格式<br/>权重转换<br/>oracle 里的登记 | [一层分成四段](/moe-layer-operators-computation-and-implementations.html#四vllm-把一层分成四段)<br/>[加一种专家实现](/moe-layer-operators-selection-and-integration.html#七接进-vllm加一种专家实现)<br/>[测试与验收](/moe-layer-operators-selection-and-integration.html#八测试与验收) | 和逐专家循环的参考实现在容忍度内一致<br/>能和至少一种 prepare/finalize 拼起来<br/>`--moe-backend` 指定时选中它 |
 | 给张量并行加一种 all-reduce，或一个和 GEMM 重叠的 reduce-scatter | kernel<br/>启动时的探测与每次调用的判断（`should_*` 或 `should_run`）<br/>开关与预热<br/>门槛和它在判断链上的位置 | [自己写一个 all-reduce](/communication-operators-all-reduce-and-overlap.html#三自己写一个-all-reduce)<br/>[写一个候选](/communication-operators-all-reduce-and-overlap.html#1-写一个候选)<br/>[算完一块就发一块](/communication-operators-all-reduce-and-overlap.html#九自己写算完一块就发一块)<br/>[在 vLLM 里打开与接入](/communication-operators-all-reduce-and-overlap.html#5-打开以及接一种新的融合-kernel) | 不量化的 all-reduce 和直接相加逐位相等<br/>判断函数单独测边界<br/>融合 kernel 和「`torch.mm` + reduce-scatter」一致，补齐的行是 0 |
-| 用 Triton 写一类算子的最小 GPU kernel | 选一类：低比特线性层、LoRA、分页 attention、线性注意力的 decode 一步、RMSNorm 的前向与反向<br/>一页说明：一个 program 负责什么、grid 怎么开、掩码管什么、哪一步对应 CPU 参考的哪一行<br/>和 CPU 参考对拍的脚本 | [边读边解包的 W4A16 GEMM](/low-bit-linear-layer-operators.html#7-triton-版二一轮-k-循环做什么)<br/>[按组取行的 shrink 与 expand](/lora-operators.html#7-用-triton-写-gpu-版按组取行的-shrink-与-expand)<br/>[按 block_table 逐页读的 decode kernel](/attention-backends-and-kv-cache-operators.html#6-用-triton-写-gpu-版按-block_table-逐页读的-decode-kernel)<br/>[decode 一步](/linear-attention-and-ssm-operators.html#7-用-triton-写-gpu-版decode-一步)<br/>[Triton 版的反向](/operators-with-backward.html#7-triton-版的反向dx-按行算dw-分两步跨行求和) | 用 `TRITON_INTERPRET=1` 在 CPU 上跑通<br/>覆盖边界：形状不整除块长、补齐或空的行、最后一块不满<br/>最大绝对误差在容忍度内，累加用 fp32 |
-| 把一个推理算子改成能训练的 | 函数式的前向<br/>反向<br/>保存哪些张量、多少字节<br/>是否可重放的结论 | [什么时候选哪种](/operators-with-backward.html#6-什么时候选哪种)<br/>[RMSNorm 的三个版本](/operators-with-backward.html#五最小实现rmsnorm-的四个版本)<br/>[重计算](/operators-with-backward.html#七重计算被重算的一段要能重放)<br/>[跨步状态带来的约束](/fp8-training-operators.html#五跨步状态带来的约束) | `gradcheck` 通过<br/>`opcheck` 通过<br/>有随机数或状态时，开、关重计算梯度一致 |
+| 用 Triton 写一类算子的最小 GPU kernel | 选一类：低比特线性层、LoRA、分页 attention、线性注意力的 decode 一步、RMSNorm 的前向与反向<br/>一页说明：一个 program 负责什么、grid 怎么开、掩码管什么、哪一步对应 CPU 参考的哪一行<br/>和 CPU 参考对拍的脚本 | [边读边解包的 W4A16 GEMM](/low-bit-linear-layer-operators.html#7-triton-版二一轮-k-循环做什么)<br/>[按组取行的 shrink 与 expand](/lora-operators.html#7-用-triton-写-gpu-版按组取行的-shrink-与-expand)<br/>[按 block_table 逐页读的 decode kernel](/attention-backends-and-kv-cache-operators.html#6-用-triton-写-gpu-版按-block_table-逐页读的-decode-kernel)<br/>[decode 一步](/linear-attention-and-ssm-operators.html#7-用-triton-写-gpu-版decode-一步)<br/>[Triton 版的反向](/operators-with-backward.html#3-分两步加每次结果都一样) | 用 `TRITON_INTERPRET=1` 在 CPU 上跑通<br/>覆盖边界：形状不整除块长、补齐或空的行、最后一块不满<br/>最大绝对误差在容忍度内，累加用 fp32 |
+| 把一个推理算子改成能训练的 | 函数式的前向<br/>反向<br/>保存哪些张量、多少字节<br/>是否可重放的结论 | [什么时候选哪种](/operators-with-backward.html#4-什么时候选哪种)<br/>[自己写反向](/operators-with-backward.html#四自己写反向)<br/>[重计算](/operators-with-backward.html#八重计算不存用时再算)<br/>[跨步状态带来的约束](/fp8-training-operators.html#五跨步状态带来的约束) | `gradcheck` 通过<br/>`opcheck` 通过<br/>有随机数或状态时，开、关重计算梯度一致 |
 | 在 FP8 训练里按 GPU 和数据选缩放方式 | 一页说明：GPU 的 SM 与 CUDA 版本、数据有没有尖峰或量级差很多的部分、选哪种 recipe<br/>换掉 delayed scaling 后去掉不再需要的特殊处理 | [四种 recipe 的 scale 各从哪来](/fp8-training-operators.html#1-四种-recipe-的-scale-各从哪来)<br/>[同一组带尖峰的输入](/fp8-training-operators.html#4-同一组带尖峰的输入)<br/>[第五章的约束在新 recipe 下](/fp8-training-operators.html#1-第五章的约束在新-recipe-下)<br/>[判断表](/fp8-training-operators.html#2-判断表) | 两组输入（带尖峰、宽动态范围）上的误差对照<br/>量化后张量的类型对<br/>无状态 recipe 的 `_extra_state` 是空张量 |
 | 在几种实现方式之间做选择并说出理由 | 一页说明：这个算子绑什么、最晚什么时候定、走哪条实现路线、怎样融合、选不到时怎么办 | [路线与融合办法的组合](/operator-implementation-routes.html#1-路线与融合办法的组合)<br/>[押注几种](/operator-implementation-routes.html#12-押注几种)<br/>[开不开编译时的账](/stateless-operators-rmsnorm-activation-and-rope.html#五什么时候选哪种实现)<br/>[选 kernel 或实现的机制：按什么时候定分三张表](/multiple-implementations-selection-and-fallback.html#2-选-kernel-或实现的机制按什么时候定分三张表)<br/>[评判选择层的四个条件](/multiple-implementations-selection-and-fallback.html#四一个好的选择层要满足的四个条件)<br/>[什么时候该静默、什么时候该报错](/multiple-implementations-selection-and-fallback.html#5-什么时候该静默什么时候该报错) | 每个结论有读写字节数、硬件条件或源码依据<br/>说得出换一个条件（开不开编译、换一代 GPU）结论怎样变 |
 

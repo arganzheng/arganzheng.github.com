@@ -1,0 +1,67 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 364" width="760" height="364" role="img" aria-labelledby="t d">
+<title id="t">对 x 的梯度由两份相减得到</title>
+<desc id="d">直接的一份 [0.365,0,-0.621,0.730] 减去经过 r 的一份 [0.047,0.095,0.142,0.190]，得 [0.318,-0.095,-0.763,0.540]。</desc>
+<defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
+<marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
+.title{font-size:15px;font-weight:700}.sub{font-size:12px;font-weight:700}.note{font-size:11px;fill:#40566f}.c{fill:#8a97a5}.cellt{font-size:11px}
+.mono{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.mono12{font-family:"DejaVu Sans Mono",monospace;font-size:12px}.monob{font-family:"DejaVu Sans Mono",monospace;font-size:13px;font-weight:700}
+.arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
+.g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}.num{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.numb{font-family:"DejaVu Sans Mono",monospace;font-size:11px;font-weight:700}.tick{font-size:10.5px;fill:#5b6b7b}.sm{font-size:10.5px}.off{font-family:"DejaVu Sans Mono",monospace;font-size:11px;fill:#a0abb5}</style></defs>
+<rect width="760" height="364" fill="#fff" />
+<text class="title" x="12" y="22">x 有两条路影响 y，反向就是两份相减</text>
+<text class="tick" x="272.0" y="48" text-anchor="middle">第 0 个</text>
+<text class="tick" x="356.0" y="48" text-anchor="middle">第 1 个</text>
+<text class="tick" x="440.0" y="48" text-anchor="middle">第 2 个</text>
+<text class="tick" x="524.0" y="48" text-anchor="middle">第 3 个</text>
+<text class="cellt" x="220" y="73" text-anchor="end">x</text>
+<rect x="230" y="56" width="84" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="272.0" y="72.96" text-anchor="middle">1</text>
+<rect x="314" y="56" width="84" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="356.0" y="72.96" text-anchor="middle">2</text>
+<rect x="398" y="56" width="84" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="440.0" y="72.96" text-anchor="middle">3</text>
+<rect x="482" y="56" width="84" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="524.0" y="72.96" text-anchor="middle">4</text>
+<text class="cellt" x="220" y="109" text-anchor="end">g × weight</text>
+<rect x="230" y="92" width="84" height="26" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="272.0" y="108.96" text-anchor="middle">1</text>
+<rect x="314" y="92" width="84" height="26" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="356.0" y="108.96" text-anchor="middle">0</text>
+<rect x="398" y="92" width="84" height="26" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="440.0" y="108.96" text-anchor="middle">−1.7</text>
+<rect x="482" y="92" width="84" height="26" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="524.0" y="108.96" text-anchor="middle">2</text>
+<text class="cellt" x="220" y="163" text-anchor="end">① 直接的一份：乘 r</text>
+<rect x="230" y="146" width="84" height="26" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="num" x="272.0" y="162.96" text-anchor="middle">0.365</text>
+<rect x="314" y="146" width="84" height="26" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="num" x="356.0" y="162.96" text-anchor="middle">0</text>
+<rect x="398" y="146" width="84" height="26" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="num" x="440.0" y="162.96" text-anchor="middle">−0.621</text>
+<rect x="482" y="146" width="84" height="26" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="num" x="524.0" y="162.96" text-anchor="middle">0.730</text>
+<text class="cellt" x="578" y="163.0">每个位置只看自己</text>
+<text class="cellt" x="220" y="217" text-anchor="end">② 经过 r 的一份：x 乘同一个数</text>
+<rect x="230" y="200" width="84" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="272.0" y="216.96" text-anchor="middle">0.047</text>
+<rect x="314" y="200" width="84" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="356.0" y="216.96" text-anchor="middle">0.095</text>
+<rect x="398" y="200" width="84" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="440.0" y="216.96" text-anchor="middle">0.142</text>
+<rect x="482" y="200" width="84" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="524.0" y="216.96" text-anchor="middle">0.190</text>
+<text class="cellt" x="578" y="217.0">0.0475 × x</text>
+<text class="cellt" x="220" y="271" text-anchor="end">① − ②：对 x 的梯度</text>
+<rect x="230" y="254" width="84" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="272.0" y="270.96" text-anchor="middle">0.318</text>
+<rect x="314" y="254" width="84" height="26" fill="#ffcdd2" stroke="#c62828" stroke-width="1.2" />
+<text class="numb" x="356.0" y="270.96" text-anchor="middle">−0.095</text>
+<rect x="398" y="254" width="84" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="440.0" y="270.96" text-anchor="middle">−0.763</text>
+<rect x="482" y="254" width="84" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="524.0" y="270.96" text-anchor="middle">0.540</text>
+<text class="cellt" x="12" y="308">0.0475 是一整行共用的：先把 g × weight × x 加起来（1 + 0 − 5.1 + 8 = 3.9），再乘 r³ ÷ 4</text>
+<text class="cellt r" x="12" y="328">看第 1 个：g 是 0，直接的一份是 0。但它变大会让 r 变小，把另外三个 y 一起拉低，所以梯度不是 0</text>
+<text class="note" x="12" y="348">漏写 ② 是手写归一化反向时最常见的错</text>
+</svg>

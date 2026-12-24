@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 258" width="760" height="258" role="img" aria-labelledby="t d">
+<title id="t">RMSNorm 两种写法为反向保存的字节数</title>
+<desc id="d">自动求导存 x、u、weight、r 共 1120 字节；自己写反向存 x、weight、r 共 608 字节。</desc>
+<defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
+<marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
+.title{font-size:15px;font-weight:700}.sub{font-size:12px;font-weight:700}.note{font-size:11px;fill:#40566f}.c{fill:#8a97a5}.cellt{font-size:11px}
+.mono{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.mono12{font-family:"DejaVu Sans Mono",monospace;font-size:12px}.monob{font-family:"DejaVu Sans Mono",monospace;font-size:13px;font-weight:700}
+.arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
+.g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}.num{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.numb{font-family:"DejaVu Sans Mono",monospace;font-size:11px;font-weight:700}.tick{font-size:10.5px;fill:#5b6b7b}.sm{font-size:10.5px}.off{font-family:"DejaVu Sans Mono",monospace;font-size:11px;fill:#a0abb5}</style></defs>
+<rect width="760" height="258" fill="#fff" />
+<text class="title" x="12" y="22">同一个 RMSNorm，靠自动求导比自己写反向多存一整块</text>
+<text class="sub" x="12" y="56">自动求导</text>
+<rect x="110" y="62" width="230" height="34" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="225.0" y="82.96" text-anchor="middle">x</text>
+<text class="tick" x="225.0" y="112" text-anchor="middle">512 字节</text>
+<rect x="344" y="62" width="230" height="34" fill="#ffcdd2" stroke="#c62828" stroke-width="1.2" />
+<text class="cellt" x="459.0" y="82.96" text-anchor="middle">u = x × r</text>
+<text class="tick" x="459.0" y="112" text-anchor="middle">512 字节：反向公式里没有它</text>
+<rect x="578" y="62" width="60" height="34" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<text class="cellt" x="608.0" y="82.96" text-anchor="middle">weight</text>
+<text class="tick" x="608.0" y="112" text-anchor="middle">64</text>
+<rect x="642" y="62" width="34" height="34" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="cellt" x="659.0" y="82.96" text-anchor="middle">r</text>
+<text class="tick" x="659.0" y="112" text-anchor="middle">32</text>
+<text class="sub" x="690" y="84">1120</text>
+<text class="sub" x="12" y="136">自己写反向</text>
+<rect x="110" y="142" width="230" height="34" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="225.0" y="162.96" text-anchor="middle">x</text>
+<text class="tick" x="225.0" y="192" text-anchor="middle">512 字节</text>
+<rect x="344" y="142" width="60" height="34" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<text class="cellt" x="374.0" y="162.96" text-anchor="middle">weight</text>
+<text class="tick" x="374.0" y="192" text-anchor="middle">64</text>
+<rect x="408" y="142" width="34" height="34" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="cellt" x="425.0" y="162.96" text-anchor="middle">r</text>
+<text class="tick" x="425.0" y="192" text-anchor="middle">32</text>
+<text class="sub" x="456" y="164">608</text>
+<text class="cellt" x="12" y="222">输入是 [8, 16] 的 float32。u 是第一次乘法的结果，第二次乘法的反向要用它，于是被留下</text>
+<text class="cellt" x="12" y="242">换成 Llama 3 8B、8192 个 token：x 是 64 MiB，每个 RMSNorm 多存 64 MiB，32 层 64 个 RMSNorm 多 4 GiB</text>
+</svg>

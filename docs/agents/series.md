@@ -445,6 +445,8 @@ Only what the repo does not show. Series are named by key.
   8/28/4/40/15/5 %, top-p .8; R2 [1,2,0,1.5,−1,.5] top-p .9, seed 42; R3 [.5,0,3,1,−1,2] greedy; R4 [3,1,2.5,2,0,−1] top-k 3,
   grammar allows 1, 3, 4 (bitmask 26). Speculative: R1 with drafts [3, 2]. Values: `sampling.py`, `logits_pipeline.py`,
   `spec_decode_rejection.py`.
+- Backward operators: RMSNorm on x [1,2,3,4], weight [1,.5,1.7,1], g [1,0,−1,2]; the 7 tokens split 3/3/1 over 3 programs give
+  weight gradient [4.58, 2.76, −1.76, 5.52]. Recomputed dropout: input 1–6. Values: `backward_steps.py`.
 - Weight-side operators (low-bit linear) use the 8 weights 0.13, −0.40, 0.33, 0.05, −0.21, 0.56, −0.07, 0.30.
 - Real sizes: Llama 3 8B `qkv_proj` (4096 × 6144).
 - One post uses one example throughout; a second one only for what the first cannot show, and say why.

@@ -1003,86 +1003,98 @@ MoE 两篇的常见误区：「`--moe-backend` 指定的后端不支持时会退
 
 ## 11 · 带反向的算子
 
-**训练算子多三样：反向、留到反向的张量、能原样重放**
+**训练算子多交三样：反向、留到反向的数据、能原样再算一遍**
 
-![RMSNorm 两种写法在四个数上建出的 autograd 图：节点、边与保存的张量](/img/in-post/operators-with-backward-autograd-graph.svg){: style="max-height: 440px"}
+![RMSNorm 的前向与反向各读写什么](/img/in-post/operators-with-backward-io.svg){: style="max-height: 420px"}
 
 <aside class="notes" markdown="1">
-原文 /operators-with-backward.html，图在第三章第 2 节。源码版本：PyTorch v2.14.0、Megatron-LM core_v0.18.0、Transformer Engine v2.18、torchtitan v0.3.0。沿用 x = [1, 2, 3, 4]、weight = [1, 0.5, 1.7, 1]。
-反向算什么（第二章）：输入是损失对输出的梯度和前向留下的量，输出是损失对每个输入的梯度；RMSNorm 对 `x` 的梯度有两项，直接的一条和经过 r 的一条（整行一次规约）。g = [1, 0, −1, 2] 时梯度是 [0.317679, −0.094938, −0.763159, 0.540419]，有限差分给出同样的数。为了反向，前向会多返回每行的 r（PyTorch 的 `_fused_rms_norm`、TE 的 `nvte_rmsnorm_fwd`）。
-图：前向每调一次可求导的算子建一个节点，`_saved_*` 是保存的张量。原语写法多存一份和输入一样大的 `u = x * r`，反向公式里并不需要它。三个版本（第五章第 5 节）：[8, 16] float32 输入，原语版 8 个节点、1120 字节；Function 版、custom_op 版 3 个节点、608 字节。换到 Llama 3 8B、8192 个 token，原语版每个 RMSNorm 多存 64 MiB，32 层一共多 4 GiB。
-反向写得对不对 `gradcheck` 能查出来；保存量和重放决定显存够不够、重计算之后梯度还对不对，出了错程序不会报。
+原文 /operators-with-backward.html，图在第二章第 1 节。沿用 RMSNorm 的四个数。源码版本：PyTorch v2.14.0、Megatron-LM core_v0.18.0、Transformer Engine v2.18、torchtitan v0.3.0。
+反向写错了 `gradcheck` 能查出来；后两样出了错程序不报，只是显存不够，或者梯度悄悄变错。
+</aside>
+
+<!-- v -->
+
+### 对 x 的梯度有两份，漏一份不报错
+
+![对 x 的梯度由两份相减得到](/img/in-post/operators-with-backward-two-paths.svg){: style="max-height: 440px"}
+
+<aside class="notes" markdown="1">
+原文第二章第 2 节。核对用有限差分：x 加一点减一点，看损失差多少，第 0 个数得 0.317679，和公式一致（第二章第 4 节）。
+</aside>
+
+<!-- v -->
+
+### 靠自动求导，每个节点只管自己
+
+![RMSNorm 两种写法为反向保存的字节数](/img/in-post/operators-with-backward-saved-bytes.svg){: style="max-height: 400px"}
+
+<aside class="notes" markdown="1">
+原文第三章、第四章第 3 节。前向每调一次可求导的运算就建一个节点，节点留下自己反向要用的张量。第二次乘法要用它的乘数 u，就把和 x 一样大的 u 留下了，公式里并没有它。自己写 `autograd.Function` 只存 x、weight、r。
+</aside>
+
+<!-- v -->
+
+### GPU 上的难点：weight 的梯度要跨行相加
+
+![两步归约：3 个 program 各写一行部分和，再按列相加](/img/in-post/operators-with-backward-two-step.svg){: style="max-height: 440px"}
+
+<aside class="notes" markdown="1">
+原文第五章第 2、3 节。行分给了不同的 program，都要往同一个梯度里加。原子加先后不定，浮点的和就可能不同。分两步：每个 program 先加完固定的几行，写自己那一行；再按列加。TE 的 `rmsnorm_bwd` 也这样做。反向 kernel 自己也要登记成一个 `custom_op`，编译时才走得通（第五章第 4 节）。
 </aside>
 
 <!-- v -->
 
 ### 写反向的五种方式
 
-| 方式 | 保存什么 | 正确性由谁保证 |
+| 写法 | 存什么 | 对不对由谁保证 |
 |---|---|---|
-| 什么都不写（原语自动求导） | 每个原语各存各的，常多出中间结果 | PyTorch |
-| `derivatives.yaml` | 公式引用了什么就存什么 | PyTorch 的测试 |
-| `torch.autograd.Function` | 作者定，可以换格式 | 作者 |
-| `custom_op` 的 `register_autograd` | 作者定，只能从输入和输出里取 | 作者 |
-| 前向反向各一个手写融合 kernel | 作者定 | 作者，kernel 也要自己测 |
+| 什么都不写 | 每个运算各存各的，常有多余 | PyTorch |
+| `derivatives.yaml` | 规则里写到谁就存谁 | PyTorch 的测试 |
+| `autograd.Function` | 自己定，格式也能换 | 自己 |
+| `custom_op` + `register_autograd` | 自己定，只能从输入输出里取 | 自己 |
+| 前向反向各一个 kernel | 自己定 | 自己，kernel 还要另测 |
 
 <aside class="notes" markdown="1">
-原文第四章。前两种是 PyTorch 自带算子的做法，后三种是自己写算子时的做法。`derivatives.yaml` 必须进 PyTorch 主仓库，构建时生成节点类；`register_autograd` 的 `setup_context` 只看得到输入和输出，只接受函数式算子；手写融合 kernel 套在后两种里面。「什么都不写」要求前向能用原语拼出来，前向反向的 kernel 数各等于原语个数。什么时候选哪种在第四章第 6 节。
-第五种的最小 Triton 版（第五章第 6–8 节）：前向一个 program 算一行，留下每行的 `rstd`；反向 `dx` 也按行算，难点是 `dw` 要把所有行加起来，而 program 之间不能互等。原子加和分组加锁的结果随调度变；这里每个 program 负责固定的一组行、在寄存器里加完写一行部分和，第二步按列相加，结果逐位可复现（TE 的 `rmsnorm_bwd` 也这样做）。两个 kernel 照 custom_op 版接成算子，Fake 实现要按累加精度报 `rstd` 的类型，再和 CPU 参考对拍、跑 `gradcheck`。
+原文第六章。`derivatives.yaml` 要进 PyTorch 主仓库；`custom_op` 的算子不能原地改输入。选的时候依次问：能不能用自带运算拼、存得多不多、编译器能不能解决、要不要让编译器认得、反向值不值得合成一个 kernel（第六章第 4 节，有三个例子）。
 </aside>
 
 <!-- v -->
 
-### 为反向保存多少：SwiGLU 三种写法
+### SwiGLU 三种写法，一层差 448 MiB
 
-| 写法 | 保存的张量 | 一层 | 32 层 |
-|---|---|---|---|
-| 原语：torchtitan 的 `F.silu(w1(x)) * w3(x)` | `silu` 的输入，乘法的两个乘数 | 672 MiB | 21 GiB |
-| Megatron-LM 的 `SwiGLUFunction` | 输入 `y`，bf16 | 448 MiB | 14 GiB |
-| 同上，打开 `fp8_input_store` | `y` 的 FP8 副本 | 224 MiB | 7 GiB |
-
-**峰值在前向刚结束、反向刚开始的那一刻**
+![SwiGLU 三种写法为反向保存的张量](/img/in-post/operators-with-backward-swiglu-saved.svg){: style="max-height: 400px"}
 
 <aside class="notes" markdown="1">
-原文第六章第 1、2、6 节。Llama 3 8B，8192 个 token，不开重计算、不开编译，按求导规则和源码推出；FFN 中间维度 14336，一个 [8192, 14336] 的 bf16 张量是 224 MiB。节点存的是对前向那块内存的引用加一个版本号，原地修改被保存的张量会在反向时报错，所以训练算子默认是函数式的。
-几种省法的账（SwiGLU 一层，按硬件峰值算的下限估计）：只存输入 448 MiB，反向多算一次 sigmoid；再转 FP8 224 MiB，两次类型转换各约 0.21 ms，反向梯度带量化误差（随机输入上 `swiglu_back` 的梯度误差实测 2.9%，bf16 舍入是 0.17%）；卸载到 CPU，GPU 上 0，前向反向各约 7.3 ms（PCIe Gen5 x16）；重算整个 MLP，0，约 2.9 ms，这一段必须能重放。
+原文第七章。最满的时刻在前向刚结束、反向刚开始（第三章第 3 节）。存的是同一块内存，原地改了会靠版本号发现并报错，所以训练算子默认写进新张量。
+存 FP8：随机输入上梯度误差 2.9%，只舍入到 bf16 是 0.17%。搬到 CPU 来回各约 7.3 ms，整段重算约 2.9 ms，都是按硬件峰值估的下限（第七章第 5 节）。
 </aside>
 
 <!-- v -->
 
-### 重计算对段内算子的三条要求
+### 重计算：两遍不一样，也不报错
 
-| 要求 | 违反时会怎样 |
-|---|---|
-| 随机数从全局默认生成器取 | 两遍的随机数不同，梯度对应的是另一个网络 |
-| 前向不能有只该发生一次的副作用 | 统计量被更新两次；两遍读到的状态不同 |
-| 不原地修改这一段的输入 | 第二遍读到的输入已经不是第一遍的输入 |
-
-**前两条违反时程序不报错，损失照样算得出，梯度是错的**
+![重算 dropout 时恢复与不恢复随机数状态](/img/in-post/operators-with-backward-dropout.svg){: style="max-height: 440px"}
 
 <aside class="notes" markdown="1">
-原文第七章第 2–4 节。重算把一段前向执行两遍，并且假定两遍给出同样的结果。`torch.utils.checkpoint` 默认只恢复 CPU 和当前设备的默认 RNG 状态，只比两遍张量的形状；算子自建的 `torch.Generator`、框架自管的命名状态不恢复。第三条有版本检查兜着。Megatron-LM 为命名的 RNG 状态自己写了 `CheckpointFunction`，TE 为 FP8 的 scale 在重算前换回旧值。
+原文第八章。三条要求：随机数从默认发生器取；前向没有只该发生一次的动作；不原地改这一段的输入。`torch.utils.checkpoint` 只恢复 CPU 和当前设备的默认状态，核对时只比个数、形状、类型、设备。Megatron-LM 为有名字的随机数状态自己写了 `CheckpointFunction`，TE 为 FP8 的缩放系数在重算前换回旧值。
 </aside>
 
 <!-- v -->
 
-### 验收：三类检查各查一样东西
+### 四类检查，各查一样东西
 
-| 检查 | 查什么 | 不查什么 |
+| 检查 | 查什么 | 查不出什么 |
 |---|---|---|
-| `gradcheck` / `gradgradcheck` | 反向公式和前向在数学上对得上 | kernel 在 bf16 下的数值、登记是否合规 |
-| `opcheck` | 登记是否合规，编译后的结果与梯度是否一致 | 公式本身对不对 |
-| 数值比对 | 融合 kernel 的输出和参考实现在容忍度内一致 | 公式与登记 |
+| `gradcheck` | 反向的公式对不对 | bf16 下的数值误差、登记 |
+| `opcheck` | 登记对不对，编译后变没变 | 公式 |
+| 和参考答案比数值 | kernel 算得准不准 | 前两样 |
+| 开、关重计算比梯度 | 能不能原样再算一遍 | 前三样 |
 
-Table: 带反向的算子的三类检查
-
-- 随机算子再加一项：同一个种子，开、关重计算各跑一次比梯度
 
 <aside class="notes" markdown="1">
-原文第八章。`gradcheck` 用 float64 的有限差分查公式，所以训练算子还要有一条 float64 的路径。`opcheck` 里和反向有关的两项是 `test_autograd_registration` 和 `test_aot_dispatch_dynamic`，样例输入要有需要梯度的。
-同一个算子在推理与训练里各交什么（第八章第 5 节）：训练算子的契约里可能多一个留给反向的输出（如 r）；反向要用的张量从前向占到反向；默认函数式，不原地写回；随机数可恢复、前向没有一次性副作用；还要一条 float64 的路径；用哪个实现由训练框架的后端与配置开关定（Megatron-LM 里一个层算子有几种实现，第八章第 4 节）。
-落地顺序：原语版手算核对 → 逐个原语列出保存什么，换成真实形状算字节数乘上层数 → 保存量或 kernel 数成问题、编译器又解决不了时写 `autograd.Function` 或 `custom_op` → `gradcheck`、`opcheck` → 需要时把 `backward` 换成融合 kernel → 有随机数或状态时开关重计算比梯度。
-本篇常见误区：「`gradcheck` 过了就验收完了」；「原语拼出来的最省事也最省显存」；「`torch.utils.checkpoint` 会恢复全部随机状态」；「存 FP8 只省显存」。
+原文第九章。`gradcheck` 要 float64，形状要小但要多行。`opcheck` 里和反向有关的是 `test_autograd_registration` 和 `test_aot_dispatch_dynamic`。
+Megatron-LM 里同一个层算子有几种实现，换实现会改变显存占用（第九章第 5 节）。
+本篇常见误区：「`gradcheck` 过了就验收完了」；「靠自动求导最省事也最省显存」；「`checkpoint` 会恢复全部随机状态」；「存 FP8 只省显存」。
 </aside>
 
 ---

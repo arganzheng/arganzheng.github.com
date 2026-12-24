@@ -335,7 +335,7 @@ Table: ATen 求导规则与 autograd.Function 的分工
 
 Megatron-LM 走右边一列，换来两样东西：保存什么、以什么格式保存可以自己定；反向可以和前向一样融成一个 kernel。**代价是反向公式的正确性从 PyTorch 转到了框架自己身上**：`swiglu_back` 写错一个符号，前向照样对，损失也照样下降，只有梯度错，要靠 float64 小形状上的 `torch.autograd.gradcheck` 才查得出来。
 
-写反向的几种方式各怎么写、什么时候选哪种，见[《带反向的算子》的「写反向的五种方式」](/operators-with-backward.html#四写反向的五种方式)（其中[「`derivatives.yaml`：PyTorch 自带算子的做法」](/operators-with-backward.html#2-derivativesyamlpytorch-自带算子的做法)和[「`torch.autograd.Function`：自己写一个节点」](/operators-with-backward.html#3-torchautogradfunction自己写一个节点)就是上面两列）；autograd 图怎样建、怎样走见[「autograd 图：前向时建、反向时走」](/operators-with-backward.html#三autograd-图前向时建反向时走)；验收见[「`gradcheck` 与 `gradgradcheck`」](/operators-with-backward.html#1-gradcheck-与-gradgradcheck)。
+写反向的几种方式各怎么写、什么时候选哪种，见[《带反向的算子》的「现有的几种写法」](/operators-with-backward.html#六现有的几种写法)（其中[「PyTorch 自带的算子：`derivatives.yaml`」](/operators-with-backward.html#1-pytorch-自带的算子derivativesyaml)和[「`torch.autograd.Function`：自己写一个节点」](/operators-with-backward.html#2-torchautogradfunction自己写一个节点)就是上面两列）；autograd 图怎样建、怎样走见[「PyTorch 怎样把反向串起来」](/operators-with-backward.html#三pytorch-怎样把反向串起来)；验收见[「`gradcheck` 怎样用」](/operators-with-backward.html#2-gradcheck-怎样用)。
 
 ## 四、为反向保存的张量：大小、格式与位置
 
@@ -387,7 +387,7 @@ Table: 三种省法在 Llama 3 8B 一层上的账（8192 个 token，H100 峰值
 **说明**：
 
 - 作为对照，一层前向的投影 GEMM 约 3.57 TFLOP，前向加反向约 3 倍，32 层约 343 TFLOP，理想情况下约 347 ms；
-- `fp8_input_store` 的梯度误差有实测：[64, 512] 的随机输入上，用 FP8 副本算出的 `swiglu_back` 梯度相对误差是 2.9%，只做 bf16 舍入是 0.17%（[《带反向的算子》的「省法二：存低精度」](/operators-with-backward.html#4-省法二存低精度)）；
+- `fp8_input_store` 的梯度误差有实测：[64, 512] 的随机输入上，用 FP8 副本算出的 `swiglu_back` 梯度相对误差是 2.9%，只做 bf16 舍入是 0.17%（[《带反向的算子》的「存低精度」](/operators-with-backward.html#3-存低精度)）；
 - 前两种由算子在 `forward` 里配合（转类型、经 `save_for_backward` 保存好让卸载机制看得到），第三种要求算子能被重放；Megatron-LM 的 `TransformerConfig` 不允许卸载和重计算同时打开，校验时抛 `ValueError("CPU offloading does not work when activation recomputation is enabled")`。
 
 ### 4. 两个算例：显存差 5 GiB 与差 12 GiB
@@ -412,7 +412,7 @@ Table: 三种省法在 Llama 3 8B 一层上的账（8192 个 token，H100 峰值
 
 **判断顺序是：先算每种省法能省多少（够不够），再算它多花的时间占一步的比例，最后看有没有精度或互斥的约束**；不要凭「重计算慢」「FP8 不准」的印象直接选。
 
-原地修改的版本检查怎样报错、怎样定位，见[《带反向的算子》的「保存的是前向那块内存，原地修改会被拦下」](/operators-with-backward.html#1-保存的是前向那块内存原地修改会被拦下)；FP8 保存逐个数的误差和超出范围时的版本差别见[「省法二：存低精度」](/operators-with-backward.html#4-省法二存低精度)，卸载的实现见[「省法三：卸载到 CPU」](/operators-with-backward.html#5-省法三卸载到-cpu)，几种省法放在一起的比较见[「几种省法的账」](/operators-with-backward.html#6-几种省法的账)。
+原地修改的版本检查怎样报错、怎样定位，见[《带反向的算子》的「存的是同一块内存，不是副本」](/operators-with-backward.html#1-存的是同一块内存不是副本)；FP8 保存逐个数的误差和超出范围时的版本差别见[「存低精度」](/operators-with-backward.html#3-存低精度)，卸载的实现见[「搬到 CPU 内存」](/operators-with-backward.html#4-搬到-cpu-内存)，几种省法放在一起的比较见[「几种省法的账」](/operators-with-backward.html#5-几种省法的账)。
 
 ## 五、重计算：被重算的一段要能重放
 
@@ -468,7 +468,7 @@ Table: torchtitan 三档重计算在 Llama 3 8B 一层上的账（8192 个 token
 
 不恢复的后果是静默出错：程序不报错，损失照样能算出来，只是梯度对应的是另一个掩码、另一个 scale 下的网络。Llama 3 的预训练不用 dropout，Megatron 的示例脚本显式写了 `--attention-dropout 0.0 --hidden-dropout 0.0`，随机数这套机制对它是空转；但 `TransformerConfig` 里两者的默认值是 0.1，忘了改就会走到这里。
 
-`torch.utils.checkpoint` 的实现、重计算对算子的三条要求、不恢复 RNG 状态时梯度差多少的实验，见[《带反向的算子》的「重计算：被重算的一段要能重放」](/operators-with-backward.html#七重计算被重算的一段要能重放)；RNG tracker 与 FP8 scale 暂存的源码见其中的[「Megatron-LM 与 TE 补上的两样状态」](/operators-with-backward.html#4-megatron-lm-与-te-补上的两样状态)。
+`torch.utils.checkpoint` 的实现、重计算对算子的三条要求、不恢复 RNG 状态时梯度差多少的实验，见[《带反向的算子》的「重计算：不存，用时再算」](/operators-with-backward.html#八重计算不存用时再算)；RNG tracker 与 FP8 scale 暂存的源码见其中的[「Megatron-LM 与 TE 补上的两样」](/operators-with-backward.html#5-megatron-lm-与-te-补上的两样)。
 
 {% include anim.html name="training-side-operators-recompute-state-steps" title="重计算前后 RNG 状态与 FP8 scale 暂存、换回、恢复的逐步演示（只画一个 RNG 状态和一个 scale）" %}
 

@@ -1,0 +1,58 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 228" width="760" height="228" role="img" aria-labelledby="t d">
+<title id="t">用有限差分核对 x 第 0 个数的梯度</title>
+<desc id="d">x0 取 1.001 和 0.999 各做一次前向，损失差除以 0.002 得 0.317679，与公式一致。</desc>
+<defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
+<marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
+.title{font-size:15px;font-weight:700}.sub{font-size:12px;font-weight:700}.note{font-size:11px;fill:#40566f}.c{fill:#8a97a5}.cellt{font-size:11px}
+.mono{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.mono12{font-family:"DejaVu Sans Mono",monospace;font-size:12px}.monob{font-family:"DejaVu Sans Mono",monospace;font-size:13px;font-weight:700}
+.arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
+.g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}.num{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.numb{font-family:"DejaVu Sans Mono",monospace;font-size:11px;font-weight:700}.tick{font-size:10.5px;fill:#5b6b7b}.sm{font-size:10.5px}.off{font-family:"DejaVu Sans Mono",monospace;font-size:11px;fill:#a0abb5}</style></defs>
+<rect width="760" height="228" fill="#fff" />
+<text class="title" x="12" y="22">不用公式也能求梯度：把 x 的第 0 个数加一点、减一点，看损失差多少</text>
+<text class="cellt" x="12" y="48">损失 = 1 × y₀ + 0 × y₁ − 1 × y₂ + 2 × y₃（系数就是 g）</text>
+<rect x="20" y="66" width="44" height="30" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="numb" x="42.0" y="84.96" text-anchor="middle">1.001</text>
+<rect x="64" y="66" width="44" height="30" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="86.0" y="84.96" text-anchor="middle">2</text>
+<rect x="108" y="66" width="44" height="30" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="130.0" y="84.96" text-anchor="middle">3</text>
+<rect x="152" y="66" width="44" height="30" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="174.0" y="84.96" text-anchor="middle">4</text>
+<path class="arr" d="M196,81 L236,81" marker-end="url(#ar)" />
+<text class="tick" x="216" y="75" text-anchor="middle">前向</text>
+<rect x="238" y="66" width="78" height="30" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="num" x="277.0" y="84.96" text-anchor="middle">0.365501</text>
+<rect x="316" y="66" width="78" height="30" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="num" x="355.0" y="84.96" text-anchor="middle">0.365136</text>
+<rect x="394" y="66" width="78" height="30" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="num" x="433.0" y="84.96" text-anchor="middle">1.862193</text>
+<rect x="472" y="66" width="78" height="30" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="num" x="511.0" y="84.96" text-anchor="middle">1.460544</text>
+<path class="arr" d="M550,81 L590,81" marker-end="url(#ar)" />
+<rect x="592" y="66" width="110" height="30" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="numb" x="647.0" y="84.96" text-anchor="middle">1.424395</text>
+<rect x="20" y="116" width="44" height="30" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="numb" x="42.0" y="134.96" text-anchor="middle">0.999</text>
+<rect x="64" y="116" width="44" height="30" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="86.0" y="134.96" text-anchor="middle">2</text>
+<rect x="108" y="116" width="44" height="30" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="130.0" y="134.96" text-anchor="middle">3</text>
+<rect x="152" y="116" width="44" height="30" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="num" x="174.0" y="134.96" text-anchor="middle">4</text>
+<path class="arr" d="M196,131 L236,131" marker-end="url(#ar)" />
+<text class="tick" x="216" y="125" text-anchor="middle">前向</text>
+<rect x="238" y="116" width="78" height="30" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="num" x="277.0" y="134.96" text-anchor="middle">0.364795</text>
+<rect x="316" y="116" width="78" height="30" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="num" x="355.0" y="134.96" text-anchor="middle">0.365160</text>
+<rect x="394" y="116" width="78" height="30" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="num" x="433.0" y="134.96" text-anchor="middle">1.862318</text>
+<rect x="472" y="116" width="78" height="30" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="num" x="511.0" y="134.96" text-anchor="middle">1.460641</text>
+<path class="arr" d="M550,131 L590,131" marker-end="url(#ar)" />
+<rect x="592" y="116" width="110" height="30" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="numb" x="647.0" y="134.96" text-anchor="middle">1.423760</text>
+<text class="sub" x="300" y="184">(1.424395 − 1.423760) ÷ 0.002 = 0.317679</text>
+<text class="cellt" x="12" y="212">和上一张图公式算出的第 0 个数一样（那里写成 0.318）。每个数都这样试一遍，就能把整个反向查一遍</text>
+</svg>

@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 220" width="760" height="220" role="img" aria-labelledby="t d">
+<title id="t">三层模型不重算与重计算的执行顺序</title>
+<desc id="d">不重算时最满存 3 层；重计算时反向每层前先再算一遍，最满只存 1 层。</desc>
+<defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
+<marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
+.title{font-size:15px;font-weight:700}.sub{font-size:12px;font-weight:700}.note{font-size:11px;fill:#40566f}.c{fill:#8a97a5}.cellt{font-size:11px}
+.mono{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.mono12{font-family:"DejaVu Sans Mono",monospace;font-size:12px}.monob{font-family:"DejaVu Sans Mono",monospace;font-size:13px;font-weight:700}
+.arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
+.g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}.num{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.numb{font-family:"DejaVu Sans Mono",monospace;font-size:11px;font-weight:700}.tick{font-size:10.5px;fill:#5b6b7b}.sm{font-size:10.5px}.off{font-family:"DejaVu Sans Mono",monospace;font-size:11px;fill:#a0abb5}</style></defs>
+<rect width="760" height="220" fill="#fff" />
+<text class="title" x="12" y="22">重计算：前向不存，反向走到这一层时再算一遍</text>
+<text class="sub" x="12" y="59">都存着</text>
+<rect x="110" y="40" width="64" height="30" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="sm" x="142.0" y="58.96" text-anchor="middle">前向 1</text>
+<rect x="178" y="40" width="64" height="30" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="sm" x="210.0" y="58.96" text-anchor="middle">前向 2</text>
+<rect x="246" y="40" width="64" height="30" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="sm" x="278.0" y="58.96" text-anchor="middle">前向 3</text>
+<rect x="314" y="40" width="64" height="30" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="sm" x="346.0" y="58.96" text-anchor="middle">反向 3</text>
+<rect x="382" y="40" width="64" height="30" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="sm" x="414.0" y="58.96" text-anchor="middle">反向 2</text>
+<rect x="450" y="40" width="64" height="30" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="sm" x="482.0" y="58.96" text-anchor="middle">反向 1</text>
+<text class="cellt" x="110" y="88">最满时存 3 层的中间结果</text>
+<text class="sub" x="12" y="125">重计算</text>
+<rect x="110" y="106" width="64" height="30" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="sm" x="142.0" y="124.96" text-anchor="middle">前向 1</text>
+<rect x="178" y="106" width="64" height="30" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="sm" x="210.0" y="124.96" text-anchor="middle">前向 2</text>
+<rect x="246" y="106" width="64" height="30" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="sm" x="278.0" y="124.96" text-anchor="middle">前向 3</text>
+<rect x="314" y="106" width="64" height="30" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="sm" x="346.0" y="124.96" text-anchor="middle">再算 3</text>
+<rect x="382" y="106" width="64" height="30" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="sm" x="414.0" y="124.96" text-anchor="middle">反向 3</text>
+<rect x="450" y="106" width="64" height="30" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="sm" x="482.0" y="124.96" text-anchor="middle">再算 2</text>
+<rect x="518" y="106" width="64" height="30" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="sm" x="550.0" y="124.96" text-anchor="middle">反向 2</text>
+<rect x="586" y="106" width="64" height="30" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="sm" x="618.0" y="124.96" text-anchor="middle">再算 1</text>
+<rect x="654" y="106" width="64" height="30" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="sm" x="686.0" y="124.96" text-anchor="middle">反向 1</text>
+<text class="cellt g" x="110" y="154">最满时只存 1 层的中间结果，加上每层的输入</text>
+<text class="cellt r" x="110" y="174">代价：前向多做一遍</text>
+<text class="cellt" x="12" y="204">「再算」必须和第一遍算得一模一样，否则反向用到的就是另一组数</text>
+</svg>

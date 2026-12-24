@@ -1,0 +1,106 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 510" width="760" height="510" role="img" aria-labelledby="t d">
+<title id="t">梯度沿 RMSNorm 的图从 y 走回 x</title>
+<desc id="d">依次经过两次乘法、开方取倒数、求均值、平方，x 收到两份梯度相加得到 [0.318,-0.095,-0.763,0.540]。</desc>
+<defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
+<marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
+.title{font-size:15px;font-weight:700}.sub{font-size:12px;font-weight:700}.note{font-size:11px;fill:#40566f}.c{fill:#8a97a5}.cellt{font-size:11px}
+.mono{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.mono12{font-family:"DejaVu Sans Mono",monospace;font-size:12px}.monob{font-family:"DejaVu Sans Mono",monospace;font-size:13px;font-weight:700}
+.arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
+.g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}.num{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.numb{font-family:"DejaVu Sans Mono",monospace;font-size:11px;font-weight:700}.tick{font-size:10.5px;fill:#5b6b7b}.sm{font-size:10.5px}.off{font-family:"DejaVu Sans Mono",monospace;font-size:11px;fill:#a0abb5}</style></defs>
+<rect width="760" height="510" fill="#fff" />
+<text class="title" x="12" y="22">梯度从 y 往回走：每个节点只做自己那一步小算术</text>
+<text class="sub" x="20" y="50">g</text>
+<rect x="40" y="36" width="40" height="22" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="60.0" y="50.96" text-anchor="middle">1</text>
+<rect x="80" y="36" width="40" height="22" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="100.0" y="50.96" text-anchor="middle">0</text>
+<rect x="120" y="36" width="40" height="22" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="140.0" y="50.96" text-anchor="middle">−1</text>
+<rect x="160" y="36" width="40" height="22" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="num" x="180.0" y="50.96" text-anchor="middle">2</text>
+<rect x="20" y="86" width="130" height="42" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" rx="6" data-no-center=""/>
+<text class="sub" x="85" y="104" text-anchor="middle">第二次乘法</text>
+<text class="mono" x="85" y="121" text-anchor="middle">y = u × w</text>
+<text class="note" x="174" y="94">给 u：g × w</text>
+<rect x="174" y="100" width="56" height="26" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="num" x="202.0" y="116.96" text-anchor="middle">1</text>
+<rect x="230" y="100" width="56" height="26" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="num" x="258.0" y="116.96" text-anchor="middle">0</text>
+<rect x="286" y="100" width="56" height="26" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="num" x="314.0" y="116.96" text-anchor="middle">−1.7</text>
+<rect x="342" y="100" width="56" height="26" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="num" x="370.0" y="116.96" text-anchor="middle">2</text>
+<text class="note" x="450" y="94">给 w：g × u</text>
+<rect x="450" y="100" width="56" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="478.0" y="116.96" text-anchor="middle">0.37</text>
+<rect x="506" y="100" width="56" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="534.0" y="116.96" text-anchor="middle">0</text>
+<rect x="562" y="100" width="56" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="590.0" y="116.96" text-anchor="middle">−1.10</text>
+<rect x="618" y="100" width="56" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="646.0" y="116.96" text-anchor="middle">2.92</text>
+<path class="arr" d="M85,128 L85,156" marker-end="url(#ar)" />
+<rect x="20" y="156" width="130" height="42" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" rx="6" data-no-center=""/>
+<text class="sub" x="85" y="174" text-anchor="middle">第一次乘法</text>
+<text class="mono" x="85" y="191" text-anchor="middle">u = x × r</text>
+<text class="note" x="174" y="164">给 x：上面的 × r</text>
+<rect x="174" y="170" width="56" height="26" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="num" x="202.0" y="186.96" text-anchor="middle">0.365</text>
+<rect x="230" y="170" width="56" height="26" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="num" x="258.0" y="186.96" text-anchor="middle">0</text>
+<rect x="286" y="170" width="56" height="26" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="num" x="314.0" y="186.96" text-anchor="middle">−0.621</text>
+<rect x="342" y="170" width="56" height="26" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="num" x="370.0" y="186.96" text-anchor="middle">0.730</text>
+<text class="note" x="450" y="164">给 r：× x 再求和</text>
+<rect x="450" y="170" width="56" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="num" x="478.0" y="186.96" text-anchor="middle">3.9</text>
+<path class="arr" d="M85,198 L85,226" marker-end="url(#ar)" />
+<rect x="20" y="226" width="130" height="42" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" rx="6" data-no-center=""/>
+<text class="sub" x="85" y="244" text-anchor="middle">开方取倒数</text>
+<text class="mono" x="85" y="261" text-anchor="middle">r = 1/√m</text>
+<text class="note" x="174" y="234">−0.5 × 3.9 × r³</text>
+<rect x="174" y="240" width="56" height="26" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="num" x="202.0" y="256.96" text-anchor="middle">−0.095</text>
+<path class="arr" d="M85,268 L85,296" marker-end="url(#ar)" />
+<rect x="20" y="296" width="130" height="42" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" rx="6" data-no-center=""/>
+<text class="sub" x="85" y="314" text-anchor="middle">求均值</text>
+<text class="mono" x="85" y="331" text-anchor="middle">m = 均值</text>
+<text class="note" x="174" y="304">除以 4，每个位置一份</text>
+<rect x="174" y="310" width="56" height="26" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="num" x="202.0" y="326.96" text-anchor="middle">−0.024</text>
+<rect x="230" y="310" width="56" height="26" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="num" x="258.0" y="326.96" text-anchor="middle">−0.024</text>
+<rect x="286" y="310" width="56" height="26" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="num" x="314.0" y="326.96" text-anchor="middle">−0.024</text>
+<rect x="342" y="310" width="56" height="26" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="num" x="370.0" y="326.96" text-anchor="middle">−0.024</text>
+<path class="arr" d="M85,338 L85,366" marker-end="url(#ar)" />
+<rect x="20" y="366" width="130" height="42" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" rx="6" data-no-center=""/>
+<text class="sub" x="85" y="384" text-anchor="middle">平方</text>
+<text class="mono" x="85" y="401" text-anchor="middle">x²</text>
+<text class="note" x="174" y="374">× 2x</text>
+<rect x="174" y="380" width="56" height="26" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="num" x="202.0" y="396.96" text-anchor="middle">−0.047</text>
+<rect x="230" y="380" width="56" height="26" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="num" x="258.0" y="396.96" text-anchor="middle">−0.095</text>
+<rect x="286" y="380" width="56" height="26" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="num" x="314.0" y="396.96" text-anchor="middle">−0.142</text>
+<rect x="342" y="380" width="56" height="26" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="num" x="370.0" y="396.96" text-anchor="middle">−0.190</text>
+<path class="arr" d="M85,58 L85,86" marker-end="url(#ar)" />
+<text class="cellt g" x="690" y="117">→ w 的梯度</text>
+<text class="sub" x="20" y="459">x 收到两份</text>
+<text class="cellt" x="174" y="459">「给 x」那一份，加上最后「× 2x」那一份：</text>
+<rect x="450" y="442" width="56" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="478.0" y="458.96" text-anchor="middle">0.318</text>
+<rect x="506" y="442" width="56" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="534.0" y="458.96" text-anchor="middle">−0.095</text>
+<rect x="562" y="442" width="56" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="590.0" y="458.96" text-anchor="middle">−0.763</text>
+<rect x="618" y="442" width="56" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="num" x="646.0" y="458.96" text-anchor="middle">0.540</text>
+<text class="cellt g" x="690" y="459">→ x 的梯度</text>
+<text class="note" x="12" y="494">没有谁知道第二章那条合并好的公式。五条小规则串起来，结果一样；代价是反向要做五六次小运算</text>
+</svg>
