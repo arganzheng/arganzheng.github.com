@@ -1,31 +1,31 @@
 ---
 layout: post
 series: deep-dive-into-vllm
-title: "大模型推理系统揭秘（15）：系列总结与通关自测"
+title: "大模型推理系统揭秘（17）：系列总结与通关自测"
 subtitle: "Deep Dive into vLLM: Series Recap and Final Self-Test"
 tags: [AI, AI-Infra, Inference]
 catalog: true
 date: 2026-07-30 20:00:00
-updated: 2026-11-24
+updated: 2026-12-24
 ---
 
-十四篇正文回答了一个问题：**一个文本生成请求，为什么会演化成一个涉及计算、显存、调度、通信与状态管理的复杂系统——vLLM 又是怎样把它组织起来的**。前三篇定义问题、立尺子、画全景（[《鸟瞰 vLLM》](/vllm-request-lifecycle-overview.html)同时把对象分到四个域、把一次请求的生命周期放大到组件和关键方法，函数级的调用栈落在[《Scheduler》](/scheduler-batch-and-fairness.html)、[《GPU 执行》](/gpu-execution-kernels-and-graphs.html)、[《输出在变》](/output-changes-sampling-and-structured-output.html)）；《Scheduler》、[《KV Cache》](/kv-cache-memory-core.html)、《GPU 执行》是单机上的三个战场（调度、KV Cache、GPU 执行，《GPU 执行》先讲调度结果怎样被翻译成 GPU 张量，让 forward 轮数变少的投机解码也归在执行）；[《Multi-GPU》](/multi-gpu-scaling-strategies.html)、[《PD 分离》](/prefill-decode-disaggregation.html)沿规模线扩到多卡与多实例；[《请求形态的扩展》](/request-shapes-multi-lora-and-multimodal.html)、《输出在变》、[《模型适配》](/model-adaptation-architecture.html)、[《硬件解耦》](/hardware-abstraction-and-portability.html)看四种变化各停在哪一层——先是请求级的输入（multi-LoRA 与多模态）与输出（采样参数与结构化输出），再是部署级的模型与硬件；[《Serving Infra 的下一站》](/future-of-serving-infra.html)望向集群级的系统，[《vLLM 与 SGLang》](/vllm-vs-sglang.html)用同一套框架对照 SGLang。十四篇反复回到同一个请求算账：Llama-3-70B、8×H100、TP=8、2050 token prompt、生成 300 token。
+十六篇正文回答了一个问题：**一个文本生成请求，为什么会演化成一个涉及计算、显存、调度、通信与状态管理的复杂系统——vLLM 又是怎样把它组织起来的**。前三篇定义问题、立尺子、画全景（[《鸟瞰 vLLM》](/vllm-request-lifecycle-overview.html)同时把对象分到四个域、把一次请求的生命周期放大到组件和关键方法，函数级的调用栈落在[《Scheduler》](/scheduler-batch-and-fairness.html)、[《GPU 执行》](/gpu-execution-kernels-and-graphs.html)、[《API Server》](/api-server-text-in-text-out.html)）；《Scheduler》、[《KV Cache》](/kv-cache-memory-core.html)、《GPU 执行》是单机上的三个战场（调度、KV Cache、GPU 执行，《GPU 执行》先讲调度结果怎样被翻译成 GPU 张量，让 forward 轮数变少的投机解码也归在执行）；[《Multi-GPU》](/multi-gpu-scaling-strategies.html)、[《PD 分离》](/prefill-decode-disaggregation.html)、[《KV 分层与共享》](/tiered-and-shared-kv-cache.html)沿规模线扩到多卡、多实例，以及显存放不下的 KV；[《请求形态的扩展》](/request-shapes-multi-lora-and-multimodal.html)、《输出在变》、[《API Server》](/api-server-text-in-text-out.html)、[《模型适配》](/model-adaptation-architecture.html)、[《硬件解耦》](/hardware-abstraction-and-portability.html)看四种变化各停在哪一层——先是请求级的输入（multi-LoRA 与多模态）与输出（采样参数与结构化输出）以及两头的文本处理，再是部署级的模型与硬件；[《vLLM 与 SGLang》](/vllm-vs-sglang.html)用同一套框架对照 SGLang，[《Serving Infra 的下一站》](/future-of-serving-infra.html)望向集群级的系统。各篇反复回到同一个请求算账：Llama-3-70B、8×H100、TP=8、2050 token prompt、生成 300 token。
 
 本文不讲新内容，做三件事：
 
-1. 把十四篇压成一张表与十四段回顾；
+1. 把十六篇压成一张表与逐篇回顾；
 2. 把贯穿全系列的几条线拎出来；
 3. 给一套三段式的通关自测——判断与计算、跨篇综合、面试题。
 
-各篇末尾的自测检验的是"这一篇读懂了没有"，这里检验的是"十四篇能不能连起来用"。各篇分头算的账——同一个请求的五笔账，以及一张各环节耗时量级的表——并排放在第三章第 1 节。
+各篇末尾的自测检验的是"这一篇读懂了没有"，这里检验的是"十六篇能不能连起来用"。各篇分头算的账——同一个请求的五笔账，以及一张各环节耗时量级的表——并排放在第三章第 1 节。
 
-> **读完这十四篇，你应该能回答哪些问题？[^q0] 哪些数字与结论必须能脱口而出？[^q1] 怎么判断自己是"读过"还是"掌握"了？[^q2]**
+> **读完这十六篇，你应该能回答哪些问题？[^q0] 哪些数字与结论必须能脱口而出？[^q1] 怎么判断自己是"读过"还是"掌握"了？[^q2]**
 
 下图是整个系列的全景，箭头是**推导或前置上的依赖**（箭头尾端的结论被箭头头端当作前提），不是阅读顺序：
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 150}}}%%
-%% 图：vLLM 系列全景：问题 → 指标 → 全景 → 单机三个战场 → 多卡与集群 → 输入、输出、模型与硬件适配 → 演进 → 对照 SGLang
+%% 图：vLLM 系列全景：问题 → 指标 → 全景 → 单机三个战场 → 多卡与集群 → 输入、输出、模型与硬件适配 → 对照 SGLang → 演进
 flowchart TB
     V1["01 为什么 LLM Serving 难"] --> V2["02 怎么衡量：TTFT / TPOT / 吞吐"] --> V3["03 鸟瞰 vLLM：一个请求的路径"]
     subgraph ONE["单机三个战场"]
@@ -35,28 +35,29 @@ flowchart TB
     V3 --> ONE
     subgraph SCALE["多卡与集群"]
         direction LR
-        V7["07 Multi-GPU"] --> V8["08 PD 分离"]
+        V7["07 Multi-GPU"] --> V8["08 PD 分离"] --> V16["09 KV 分层与共享"]
     end
     subgraph REQ["请求级变化"]
         direction LR
-        V9["09 输入：LoRA、多模态"] --- V10["10 输出：采样参数、结构化输出"]
+        V9["10 输入：LoRA、多模态"] --- V10["11 输出：采样参数、结构化输出"] --- V17["12 API Server：文本进、文本出"]
     end
     subgraph DEP["部署级变化"]
         direction LR
-        V11["11 模型适配"] --- V12["12 硬件解耦"]
+        V11["13 模型适配"] --- V12["14 硬件解耦"]
     end
     ONE --> SCALE
     V5 --> V8
+    V5 --> V16
     ONE --> REQ
     REQ --> DEP
-    SCALE --> V13["13 下一站：分布式智能操作系统"]
-    V3 -. "同一套框架" .-> V14["14 对照 SGLang：同一个请求穿过两套系统"]
+    SCALE --> V13["16 下一站：分布式智能操作系统"]
+    V3 -. "同一套框架" .-> V14["15 对照 SGLang：同一个请求穿过两套系统"]
 
 ```
 
 ## 一、总览：系列回答的问题与主线
 
-系列的一句话主张是：**LLM Serving 的本质，是围绕生成过程对请求、Token、计算资源和中间状态进行持续协调；vLLM 不是一堆优化技术的集合，而是一套围绕「动态请求 + KV 状态 + GPU 资源」构建起来的推理操作系统**。主线是总纲那条：问题定义 → 指标体系 → 系统全景 → 单机三个战场（调度 / 内存 / 执行）→ 多卡与集群扩展 → 输入、输出、模型与硬件适配 → 未来演进 → 对照 SGLang。贯穿全系列的两条判断是：KV Cache 是一切约束的源头（它是唯一随时间增长的状态）；调度的单位是 token 不是 request。
+系列的一句话主张是：**LLM Serving 的本质，是围绕生成过程对请求、Token、计算资源和中间状态进行持续协调；vLLM 不是一堆优化技术的集合，而是一套围绕「动态请求 + KV 状态 + GPU 资源」构建起来的推理操作系统**。主线是总纲那条：问题定义 → 指标体系 → 系统全景 → 单机三个战场（调度 / 内存 / 执行）→ 多卡与集群扩展 → 输入、输出、模型与硬件适配 → 对照 SGLang → 未来演进。贯穿全系列的两条判断是：KV Cache 是一切约束的源头（它是唯一随时间增长的状态）；调度的单位是 token 不是 request。
 
 | 篇 | 回答的问题 | 一句话结论 | 必记的数字 / 公式 |
 |---|---|---|---|
@@ -68,21 +69,23 @@ flowchart TB
 | [第六篇：GPU 执行](/gpu-execution-kernels-and-graphs.html) | `SchedulerOutput` 怎样变成 kernel 要的 `input_ids`、`slot_mapping`、`block_table`，一步之内 CPU 与 GPU 在哪里等谁？已经确定要算的 token 怎么算得更快？能不能少跑几轮 forward？ | 翻译层：`_update_states()` → `_prepare_inputs()` → attention metadata → 选 CUDA Graph / eager；`execute_model()` 全程异步，整步唯一的同步点在采样结果 D2H<br/>浪费只有四种：等 CPU 发指令（CUDA Graph）、等 HBM（FlashAttention、融合）、每个数太胖（量化）、轮次太多（投机解码）<br/>开编译时 CustomOp 走参考实现，Inductor 融原语，vLLM 的融合 pass 只补通信、手写算子与 KV 写入，且只在 PIECEWISE 切出的段内<br/>投机解码无损（拒绝采样保证分布不变），只把每步决定的位置数从 1 改成 1 + K：`1 + K` 进预算、`num_lookahead_tokens` 预留 KV、步后回滚 `num_computed_tokens` | Prefill 92 ms（40% MFU）占 3%、300 步 decode 3000 ms 占 97%<br/>一步约 10 ms，权重读取下界 5.3 ms<br/>capture sizes [1, 2, 4] + 8 步进到 256 + 16 步进到 512，默认 `FULL_AND_PIECEWISE`<br/>80 层切成约 81 段图<br/>18 个融合 pass 类，例子默认只开 all-reduce + RMSNorm，≤ 32 token 生效<br/>FP8 1979 vs BF16 989 TFLOPS<br/>投机临界点约 300 token / 步 / 卡：batch 1、接受长度 2.5 约 2.1×，batch 128 每步慢 1.9 倍 |
 | [第七篇：Multi-GPU](/multi-gpu-scaling-strategies.html) | 一张卡不够时模型、KV、通信怎么切？ | 单层放不下 TP、整个模型太大 PP、专家太多 EP、上下文太长 CP、装得下要更多吞吐 DP；TP/PP/EP/CP 解决"装不下"，DP 解决"想要更多"且永远最外层 | TP 每层 2 次 all-reduce（Attention 后 + MLP 后），80 层每步 160 次，只放 NVLink 内<br/>PP8 每 stage 10 层、每步 7 次 P2P<br/>TP × EP = 总 GPU 数<br/>CP 适合 64K–1M token<br/>rank 排布 DP × PP × PCP × TP（TP 最内层） |
 | [第八篇：PD 分离](/prefill-decode-disaggregation.html) | Prefill 产生的状态怎么办、Decode 何时接管、D 满了 P 还收不收？ | 三个设计问题：计算如何拆、状态如何交接、系统如何协同<br/>"匹配不等于就绪"、"计算结束不等于块可回收"<br/>PD 不会自动产生全局调度器或分布式缓存管理器 | 每 token 320 KiB<br/>2048 token → 640 MiB（TP8 每 rank 80 MiB）<br/>400 Gb/s ≈ 50 GB/s：共享一条链路 13.42 ms、八路并行 1.68 ms<br/>4096 token → 1.25 GiB、每 rank 160 MiB、3.4 ms ≈ 一步 decode 量级<br/>D 侧状态 `WAITING_FOR_REMOTE_KVS`<br/>P 待交接 KV 20000 tok/s × 0.2 s ≈ 1.22 GiB |
-| [第九篇：请求形态的扩展](/request-shapes-multi-lora-and-multimodal.html) | messages / tools / 图片怎样被 chat template 渲染成 token id，模板不配坏在哪？各带不同 LoRA、各带几张图时"一个模型、一份权重、一串 token"在哪里破了？ | chat template 在 API Server 把 messages、tools 渲染成文本再分词，引擎只看到 `prompt_token_ids`；模板就是训练格式，配错多半不报错<br/>三个假设被破：同一份权重、embedding 是查表、相同前缀相同 KV<br/>LoRA 靠一个 kernel 处理全部 adapter + 槽位静态预分配 + 两层 LRU<br/>多模态靠 encoder 独立预算 + 占位符 + 布尔掩码散射<br/>两者都往块哈希加 `extra_keys` | Qwen2.5 两轮对话加一个工具渲染出 232 token，工具段占 132；排查用 `/tokenize`<br/>8 个 rank-16 槽位 ≈ 1.44 GB / 卡 = 15 个请求的 KV，与实际加载几个无关<br/>每步多 1120 次 launch、FLOPs 只多 0.2%<br/>一张图 576 / 1369 个 token，encoder 输出 9–22 MB 但 KV 184–438 MB（约 20 倍）<br/>`encoder_compute_budget` = `max(max_num_batched_tokens, 单项最大 token 数)` |
-| [第十篇：输出在变](/output-changes-sampling-and-structured-output.html) | 每请求不同的采样参数与 JSON / 语法约束在哪一层生效？为什么只动 logits 也要牵动调度器与 model runner，到多卡与 PD 下又落在哪一侧？token 怎样在 API Server 被切成 content / reasoning / tool_calls，`tool_choice` 怎样变成结构化输出约束？ | 采样参数改分布本身，结构化输出改分布的支撑集；都不只改 Sampler，因为 `InputBatch` 是持久的、bitmask 要在调度器侧异步编译、与投机解码同开时要对每个 draft 位置逐个对账<br/>TP 下 logits all-gather 到每个 rank、各自采样（同一种子保证一致），`GrammarOutput` 广播给所有 worker，PP 在最后一个 stage 采样<br/>解析在 API Server：reasoning parser 按 token id 找结束标记，tool parser 从模型的调用格式里抠出函数调用；`required`、点名函数、`strict` 工具走 structural tag——约束在前、解析在后 | 一行 fp32 logits 513 KB<br/>penalties 每步两张 [B, V+1] int64 直方图<br/>bitmask 每行 16 KB（4008 个 int32），分配 `max_num_seqs` × (1 + K) 行<br/>`--tool-call-parser` 要配 `--enable-auto-tool-choice`；`hermes` 遇到坏 JSON 整段退回 `content`；字段名 `reasoning`<br/>流式工具调用：第 9 步发函数名、第 13–18 步发参数片段、第 20 步 `finish_reason: tool_calls` |
-| [第十一篇：模型适配](/model-adaptation-architecture.html) | 模型剧变时引擎在哪一层吸收变化？ | 三层适配模型：模型层吸收结构变化、运行时层吸收状态表示变化（最贵）、算子层吸收执行方式变化；通用抽象扩大范围，特化 kernel 守住性能<br/>能力用 `Supports*` 协议声明，检查两次：启动时注册表在子进程里查类、写进 `_ModelInfo`；Worker 建好实例后用 `isinstance` 查 | 判断法：改了「算什么」→ 模型层，「状态长什么样」→ 运行时层，「怎么算」→ 算子层<br/>MLA = 512 维 latent + 64 维 RoPE key<br/>新模型 = 一个文件 + 注册 `ModelRegistry`，权重经 `WeightsMapper` / `AutoWeightsLoader` 映射<br/>新量化 = `QuantizationConfig` + `LinearMethodBase` 子类<br/>MTP 被拒的位置只回退 `num_computed_tokens`<br/>验收阶梯 10 级，每级只加一个变量 |
-| [第十二篇：硬件解耦](/hardware-abstraction-and-portability.html) | 如何让芯片差异不渗进 Scheduler、KV Cache 与请求生命周期？ | 三句话：Serving 核心依赖抽象能力不依赖具体芯片<br/>Platform 是能力中心但不是所有底层组件的唯一父类<br/>Out-of-Tree 独立演进的前提是主仓库提供稳定契约 | 五层边界：Serving Core / 抽象契约 / 平台实现 / 硬件运行时 / Kernel<br/>`get_attn_backend_cls`、`get_device_communicator_cls`、`get_worker_cls`、`check_and_update_config`<br/>插件经 `vllm.platform_plugins` entry point 注册<br/>五条检查项 |
-| [第十三篇：Serving Infra 的下一站](/future-of-serving-infra.html) | Serving 会不会从模型执行器演化为分布式系统？vLLM 在哪？ | 会，且在发生：四个转变（手工配置 → 自动执行计划、本地缓存 → 分布式状态平面、单体推理 → 多阶段分布式执行、GPU 利用率 → Goodput / SLO / 成本）；vLLM 是执行引擎层 | 三个平面：计算 / 状态 / 调度<br/>OS 类比：vLLM = 内核里的调度器 + 内存管理器（请求 = 进程、KV 块 = 页），llm-d / Dynamo / Mooncake 一类 = 集群资源管理器<br/>契约 = KV 传输、能力发现、指标 |
-| [第十四篇：对照 SGLang](/vllm-vs-sglang.html) | 同一个请求在 SGLang 里走哪条路？哪些差异来自出发点、哪些只是时间差？ | vLLM「一个调度器 + 块」，SGLang「N 个相同的调度器 + 树」：前者把状态做成可序列化、可跨进程传递的单位，后者把状态做成调度器直接看见、直接利用的结构<br/>差异分三类：出发点（块 vs 树、1 份 vs N 份调度器）、定位（执行层 vs 带编排）、时间差<br/>按工作负载选，不按 benchmark | SGLang 每 TP rank 一份 Scheduler、与 ModelRunner 同进程，rank 0 收请求后广播<br/>先 prefill 后 decode，`PrefillAdder` 用 `new_token_ratio` 预估准入，`retract_decode` 批量撤回并调高 ratio<br/>`RadixCache` token 粒度（`page_size` 默认 1）、`lock_ref`、无锁叶子驱逐；`req_to_token` 矩阵对应 block table<br/>DP attention 要求 `dp_size == tp_size`；PD 两级队列 + `bootstrap_room`；benchmark 至少七个变量 |
+| [第九篇：KV 分层与共享](/tiered-and-shared-kv-cache.html) | 显存留不住的 KV 放哪里？取回和重算哪个快？多个实例怎样共用？ | 三种处理：常驻、换出、丢弃重算<br/>块写满就拷到 CPU，查找从左往右、第一块哪里都没有就停<br/>块在磁盘上要先到 CPU，请求留在队列，GPU 照常算别人<br/>键是内容哈希，配置一致的实例可共用；路由把排队、取回、剩余计算一起算 | 2000 token 前缀（655 MB）：重算 89 ms，CPU 1.3 ms，50 GB/s 远端 13 ms，单块 SSD 94 ms<br/>固定开销 5 ms 时，走 RDMA 要 131 token 以上才合算<br/>`--kv-offloading-size`，默认只存 prompt 的块 |
+| [第十篇：请求形态的扩展](/request-shapes-multi-lora-and-multimodal.html) | 各带不同 LoRA、各带几张图时"一个模型、一份权重、一串 token"在哪里破了？ | 三个假设被破：同一份权重、embedding 是查表、相同前缀相同 KV<br/>LoRA 靠一个 kernel 处理全部 adapter + 槽位静态预分配 + 两层 LRU<br/>多模态靠 encoder 独立预算 + 占位符 + 布尔掩码散射<br/>两者都往块哈希加 `extra_keys` | 8 个 rank-16 槽位 ≈ 1.44 GB / 卡 = 15 个请求的 KV，与实际加载几个无关<br/>每步多 1120 次 launch、FLOPs 只多 0.2%<br/>一张图 576 / 1369 个 token，encoder 输出 9–22 MB 但 KV 184–438 MB（约 20 倍）<br/>`encoder_compute_budget` = `max(max_num_batched_tokens, 单项最大 token 数)` |
+| [第十一篇：输出在变](/output-changes-sampling-and-structured-output.html) | 每请求不同的采样参数与 JSON / 语法约束在哪一层生效？为什么只动 logits 也要牵动调度器与 model runner，到多卡与 PD 下又落在哪一侧？ | 采样参数改分布本身，结构化输出改分布的支撑集；都不只改 Sampler，因为 `InputBatch` 是持久的、bitmask 要在调度器侧异步编译、与投机解码同开时要对每个 draft 位置逐个对账<br/>TP 下 logits all-gather 到每个 rank、各自采样（同一种子保证一致），`GrammarOutput` 广播给所有 worker，PP 在最后一个 stage 采样 | 一行 fp32 logits 513 KB<br/>penalties 每步两张 [B, V+1] int64 直方图<br/>bitmask 每行 16 KB（4008 个 int32），分配 `max_num_seqs` × (1 + K) 行 |
+| [第十二篇：API Server](/api-server-text-in-text-out.html) | messages、tools 怎样变成 token id，配错坏在哪？token 怎样切成 content / reasoning / tool_calls？ | 两头都在 API Server 进程，引擎只看到 token id<br/>模板就是训练格式，配错多半不报错<br/>reasoning parser 按 token id 找结束标记，tool parser 抠出函数调用；`required`、点名函数、`strict` 工具走 structural tag，约束在前、解析在后 | Qwen2.5 两轮对话加一个工具渲染出 232 token，工具段占 132；排查用 `/tokenize`<br/>`--tool-call-parser` 要配 `--enable-auto-tool-choice`；`hermes` 遇到坏 JSON 整段退回 `content`<br/>流式工具调用：第 9 步发函数名、第 13–18 步发参数片段、第 20 步 `finish_reason: tool_calls` |
+| [第十三篇：模型适配](/model-adaptation-architecture.html) | 模型剧变时引擎在哪一层吸收变化？ | 三层适配模型：模型层吸收结构变化、运行时层吸收状态表示变化（最贵）、算子层吸收执行方式变化；通用抽象扩大范围，特化 kernel 守住性能<br/>能力用 `Supports*` 协议声明，检查两次：启动时注册表在子进程里查类、写进 `_ModelInfo`；Worker 建好实例后用 `isinstance` 查 | 判断法：改了「算什么」→ 模型层，「状态长什么样」→ 运行时层，「怎么算」→ 算子层<br/>MLA = 512 维 latent + 64 维 RoPE key<br/>新模型 = 一个文件 + 注册 `ModelRegistry`，权重经 `WeightsMapper` / `AutoWeightsLoader` 映射<br/>新量化 = `QuantizationConfig` + `LinearMethodBase` 子类<br/>MTP 被拒的位置只回退 `num_computed_tokens`<br/>验收阶梯 10 级，每级只加一个变量 |
+| [第十四篇：硬件解耦](/hardware-abstraction-and-portability.html) | 如何让芯片差异不渗进 Scheduler、KV Cache 与请求生命周期？ | 三句话：Serving 核心依赖抽象能力不依赖具体芯片<br/>Platform 是能力中心但不是所有底层组件的唯一父类<br/>Out-of-Tree 独立演进的前提是主仓库提供稳定契约 | 五层边界：Serving Core / 抽象契约 / 平台实现 / 硬件运行时 / Kernel<br/>`get_attn_backend_cls`、`get_device_communicator_cls`、`get_worker_cls`、`check_and_update_config`<br/>插件经 `vllm.platform_plugins` entry point 注册<br/>五条检查项 |
+| [第十五篇：对照 SGLang](/vllm-vs-sglang.html) | 同一个请求在 SGLang 里走哪条路？哪些差异来自出发点、哪些只是时间差？ | vLLM「一个调度器 + 块」，SGLang「N 个相同的调度器 + 树」：前者把状态做成可序列化、可跨进程传递的单位，后者把状态做成调度器直接看见、直接利用的结构<br/>差异分三类：出发点（块 vs 树、1 份 vs N 份调度器）、定位（执行层 vs 带编排）、时间差<br/>按工作负载选，不按 benchmark | SGLang 每 TP rank 一份 Scheduler、与 ModelRunner 同进程，rank 0 收请求后广播<br/>先 prefill 后 decode，`PrefillAdder` 用 `new_token_ratio` 预估准入，`retract_decode` 批量撤回并调高 ratio<br/>`RadixCache` token 粒度（`page_size` 默认 1）、`lock_ref`、无锁叶子驱逐；`req_to_token` 矩阵对应 block table<br/>DP attention 要求 `dp_size == tp_size`；PD 两级队列 + `bootstrap_room`；benchmark 至少七个变量 |
+| [第十六篇：Serving Infra 的下一站](/future-of-serving-infra.html) | Serving 会不会从模型执行器演化为分布式系统？vLLM 在哪？ | 会，且在发生：四个转变（手工配置 → 自动执行计划、本地缓存 → 分布式状态平面、单体推理 → 多阶段分布式执行、GPU 利用率 → Goodput / SLO / 成本）；vLLM 是执行引擎层 | 三个平面：计算 / 状态 / 调度<br/>OS 类比：vLLM = 内核里的调度器 + 内存管理器（请求 = 进程、KV 块 = 页），llm-d / Dynamo / Mooncake 一类 = 集群资源管理器<br/>契约 = KV 传输、能力发现、指标 |
 
-Table: 十四篇的核心问题、结论与必记公式
+Table: 十六篇的核心问题、结论与必记公式
 
 ### 1. 本文的章节安排
 
 | 章 | 内容 |
 |---|---|
-| 二 | 逐篇回顾：按主线的五段，每篇一段结论、三条必记、一个常见误解 |
-| 三 | 贯穿十四篇的五条线：同一个请求的五笔账与各环节耗时量级、KV Cache 是约束的源头、调度单位是 token、Prefill / Decode 两种 workload、边界与契约 |
+| 二 | 逐篇回顾：按主线分段，每篇一段结论、三条必记、一个常见误解 |
+| 三 | 贯穿十六篇的五条线：同一个请求的五笔账与各环节耗时量级、KV Cache 是约束的源头、调度单位是 token、Prefill / Decode 两种 workload、边界与契约 |
 | 四 | 常见误区表 |
 | 五 | 通关自测：A 判断与计算 10 题、B 跨篇综合 5 题、C 面试题 8 题、D 掌握判据 |
 | 六 | 下一步 |
@@ -181,7 +184,7 @@ forward 之前先过一层翻译：`GPUModelRunner.execute_model()` 的前半段
 
 **常见误解**："CUDA Graph 把 forward 融成一个超级 kernel"——图只记录 kernel 序列一次重放，减少的是 launch 开销与间隙，每个 kernel 内部时间不变，与 `torch.compile` 正交。"开了编译，融合都是 vLLM 的 pass 做的"——默认配置下融合 pass 大多关着，归一化、激活和量化由 Inductor 在原语上融合，pass 只补通信与手写算子那几处。"投机解码总能加速"——batch 过临界点后步数减 2.5 倍、每步慢 1.9 倍，吞吐下降；"它打破了 token 依赖"——依赖在 draft 模型内部照样串行。
 
-**多卡与集群（07–08）**
+**多卡、集群与 KV 分层（07–09）**
 
 ### 7. 第七篇：Multi-GPU：一张卡不够时如何扩展？
 
@@ -203,39 +206,54 @@ forward 之前先过一层翻译：`GPUModelRunner.execute_model()` 的前半段
 
 **常见误解**："PD 分离后尾延迟被彻底消除"——D 内部的长短上下文干扰、通信、抢占仍在；"P 的 prefix cache 命中率能乘进网络节省"——P 命中省的是计算，D 没有这些 KV 仍要传。
 
-**输入、输出、模型与硬件适配（09–12）**
+### 9. 第九篇：KV 分层与共享：显存放不下的 KV 去哪里
 
-### 9. 第九篇：请求形态的扩展：multi-LoRA 与多模态
+显存留不住的 KV 有三种处理：常驻、换出、丢弃重算。等得越久、上下文越长，换出越合算。vLLM 抢占时重算；前缀被驱逐时默认丢弃，打开 KV offloading 后 CPU 上有一份副本。块写满就异步拷出去，驱逐时不用再搬。查找从左往右逐块进行，块在磁盘上要先搬到 CPU，这期间请求留在等待队列。块的键是内容哈希，所以配置一致的实例能读同一份副本，路由把排队、取回和剩余计算的时间加起来选实例。
 
-**核心问题**：一个请求还可以带什么进来？一个 chat 请求带着的 messages、tools 和图片，怎样被 chat template 渲染成引擎看到的那串 token id，模板和模型不配时坏在哪里？当一个 batch 里的请求各带不同的 LoRA、各带几张图片时，"一个模型、一份权重、一串 token"的假设在哪里破了？vLLM 用什么把它重新缝起来，代价是多少？
+- 2000 token 的前缀约 655 MB（8×H100，每卡 82 MB）：重算约 89 ms；CPU 约 1.3 ms；50 GB/s 的远端内存约 13 ms；7 GB/s 的单块 SSD 约 94 ms，与重算打平。
+- 取回和重算的时间都随长度成比例增长，短前缀输在固定开销上：固定开销 5 ms 时，走 RDMA 要 131 个 token 以上才合算。
+- 二级层（`fs`、`obj`、`p2p`）不能直接碰显存，都要经过 CPU；直连走 `FSOffloadingSpec`。并行度不同的实例要共享，得开 `canonical_layout`。
 
-渲染全在 API Server 进程里：`parse_chat_messages()` 把图片收进 `mm_data`、留下占位，把历史 `tool_calls` 的参数转成 dict；`safe_apply_chat_template()` 按 `--chat-template` → processor 模板（不带 `tools` 时）→ `tokenizer_config.json` → vLLM 兜底文件四级选模板、渲染成文本；分词默认不加特殊 token；多模态处理器再把一个占位换成 N 个。引擎从头到尾只看到 `prompt_token_ids`。模板就是模型的训练格式，配错多半不报错：模板不渲染工具时工具从不被调用（HTTP 200），轮次标记属于别的家族时被切成普通 token、模型答非所问或停不下来，`add_generation_prompt=false` 时模型替用户接着说，思考开关传给不认识它的模板被静默丢掉，模板教的调用格式与 `--tool-call-parser` 不配时模型调了工具、客户端收不到。
+**常见误解**："开了 offloading，抢占就变成换出"——抢占仍是重算，只是恢复时能从 CPU 取回已经拷出去的块；"CPU 里有就一定命中"——前缀必须从头连续，中间断一块，后面的都用不上。
+
+**输入、输出、模型与硬件适配（10–14）**
+
+### 10. 第十篇：请求形态的扩展：multi-LoRA 与多模态
+
+**核心问题**：一个请求还可以带什么进来？当一个 batch 里的请求各带不同的 LoRA、各带几张图片时，"一个模型、一份权重、一串 token"的假设在哪里破了？vLLM 用什么把它重新缝起来，代价是多少？
 
 单模型 serving 隐含三个假设：batch 内所有 token 乘同一份权重、输入 embedding 是查表、相同 token 前缀有相同 KV。multi-LoRA 打破第一条，多模态打破第二条，两者都打破第三条——所以块哈希的 `extra_keys` 里同时有 `lora_name` 与 `(mm_hash, 块内偏移)`。multi-LoRA 靠一个 kernel 处理全部 adapter（Triton `lora_shrink` / `lora_expand` 按排序后的 token 索引 gather）与槽位静态预分配 + 两层 LRU；多模态靠 encoder 的独立预算与 encoder cache、占位符与布尔掩码散射。两者都要求模型类声明能力（`SupportsLoRA`、`SupportsMultiModal`），这套声明机制在[《模型适配》](/model-adaptation-architecture.html)里；两者也把新问题放回[《PD 分离》](/prefill-decode-disaggregation.html)的 PD 分离——encoder 放哪一侧、两个池的 adapter 集合如何一致。
 
-- Qwen2.5-7B-Instruct 两轮对话加一个工具渲染出 232 个 token，不带 `tools` 只有 100 个：工具定义与格式说明占 132 个、放在最前面，是 prefix cache 可共享的前缀，改一个工具描述后面整段都要重算；`POST /tokenize` 返回的就是引擎会看到的那串。
 - 8 个 rank-16 槽位 ≈ 1.44 GB / 卡 = 15 个请求的 KV，与实际加载几个 adapter 无关；每个 LoRA 层每步多两次 launch，一步多 1120 次，FLOPs 只多 0.2%。
 - 一张图：LLaVA 类 576 token、Qwen2-VL 类 1369 token；encoder 输出 9–22 MB，但 KV 184–438 MB——贵的是 KV 不是 encoder 输出。
 - `encoder_compute_budget` = `encoder_cache_size` = `max(max_num_batched_tokens, 单个图片或视频的最大 token 数)`，单位是 embedding 数（Qwen2.5-VL 默认 114,688，即一段 14 帧视频）；一张图必须整体编码，预算不够就把 `num_new_tokens` 截到图之前——Token Budget 模型的第一个例外。
 
-**常见误解**："只加载一个 adapter 就只占一个槽的显存"——槽位按 `max_loras × max_lora_rank` 买断；"多模态贵在 ViT"——贵在图片占位 token 的 KV；"模板配错会报错"——五种不配里只有工具解析器找不到它要的特殊 token 时报错，其余都是 HTTP 200。
+**常见误解**："只加载一个 adapter 就只占一个槽的显存"——槽位按 `max_loras × max_lora_rank` 买断；"多模态贵在 ViT"——贵在图片占位 token 的 KV。
 
-### 10. 第十篇：输出在变：采样参数与结构化输出
+### 11. 第十一篇：输出在变：采样参数与结构化输出
 
-**核心问题**：同一个 batch 里，有的请求要 `top_p=0.9` 加重复惩罚，有的要求输出必须是合法 JSON——这些按请求不同的输出约束在哪一层生效？为什么只动 logits 的功能也要牵动调度器与 model runner，到了多卡与 PD 部署下又落在哪一侧？同一串 token 怎样在 API Server 里被切成 `content`、`reasoning` 与 `tool_calls`，`tool_choice` 怎样变成结构化输出的约束？
+**核心问题**：同一个 batch 里，有的请求要 `top_p=0.9` 加重复惩罚，有的要求输出必须是合法 JSON——这些按请求不同的输出约束在哪一层生效？为什么只动 logits 的功能也要牵动调度器与 model runner，到了多卡与 PD 部署下又落在哪一侧？
 
 采样参数改分布本身，结构化输出改分布的支撑集——它们改的是"输出什么"，所以属于变化段；投机解码不改输出，留在[《GPU 执行》](/gpu-execution-kernels-and-graphs.html)。两者都不只改 Sampler：`InputBatch` 是持久的，温度、top-p 等是 batch 维张量、按请求向量化而不是循环，penalties 要统计每个请求的历史输出、每步把它搬上 GPU；结构化输出在调度器侧异步编译 grammar（编译完之前请求不进调度），每步按请求填一张 bitmask、在采样前把非法 token 打成 −∞，与投机解码同开时 bitmask 要对每个 draft 位置逐个对账、被拒位置的语法状态回退。多卡与 PD 下：TP 下词表分片的 logits 经 all-gather 到每个 rank，每个 rank 各自打掩码、采样，靠同一个随机种子得到同一个 token，只有 `output_rank` 回传；`GrammarOutput` 经 executor 广播到所有 worker；PP 在最后一个 stage 采样、结果广播回其他 stage；PD 分离后 P、D 两侧各编译一次 grammar，两段编译都落在 TTFT 上。
-
-采出 token 之后的解析在 API Server 进程：`OutputProcessor` 增量 detokenize，`DelegatingParser.parse_delta()` 先交 reasoning parser 按 token id 找结束标记（`deepseek_r1` 找 `</think>`，prompt 末尾已有 `</think>` 则从第一个 token 起算推理已结束），之后交 tool parser 从模型的调用格式里抠出函数调用。约束与解析是两层：`Parser.adjust_request()` 在请求进引擎前把 `required`、点名函数和带 `strict: true` 工具的 `auto` 写成 xgrammar structural tag，之后走结构化输出的 grammar 与 bitmask；不标 `strict` 的 `auto` 不加约束，格式全靠模型。约束在前、解析在后，两边用同一个 `is_reasoning_end_streaming()` 定位推理边界，所以掩码生效的位置和 `content` 开始的位置是同一个 token。
 
 - 一行 fp32 logits ≈ 513 KB，Sampler 本身可忽略；真正有成本的是 penalties（每步两张 [B, V+1] int64 直方图）与 per-request seed。
 - bitmask int32、每行 16 KB（4008 个 word），分配 `max_num_seqs` × (1 + K) 行；贵在 CPU 编译与每步填 bitmask，GPU 只有一个打 −∞ 的 kernel。
 - 每个 TP rank 都打掩码、都采样，结果一致靠同一个随机种子；结构化输出的异步编译与 `external_launcher` 互斥——多卡让"每个 rank 做同样的事"成为硬约束，而采样参数与 grammar 引入的是 per-request 的差异。
+
+**常见误解**："结构化输出只是采样器里加一道过滤"——grammar 编译在调度器侧、请求要等编译完才进调度，bitmask 的行序还要随投机解码的 draft 数重排；"采样参数不同的请求不能放进同一个 batch"——参数是 batch 维张量，同一个 batch 里逐行生效。
+
+### 12. 第十二篇：API Server：文本进、文本出
+
+渲染全在 API Server 进程里：`parse_chat_messages()` 把图片收进 `mm_data`、留下占位，把历史 `tool_calls` 的参数转成 dict；`safe_apply_chat_template()` 按 `--chat-template` → processor 模板（不带 `tools` 时）→ `tokenizer_config.json` → vLLM 兜底文件四级选模板、渲染成文本；分词默认不加特殊 token；多模态处理器再把一个占位换成 N 个。引擎从头到尾只看到 `prompt_token_ids`。模板就是模型的训练格式，配错多半不报错：模板不渲染工具时工具从不被调用（HTTP 200），轮次标记属于别的家族时被切成普通 token、模型答非所问或停不下来，`add_generation_prompt=false` 时模型替用户接着说，思考开关传给不认识它的模板被静默丢掉，模板教的调用格式与 `--tool-call-parser` 不配时模型调了工具、客户端收不到。
+
+采出 token 之后的解析在 API Server 进程：`OutputProcessor` 增量 detokenize，`DelegatingParser.parse_delta()` 先交 reasoning parser 按 token id 找结束标记（`deepseek_r1` 找 `</think>`，prompt 末尾已有 `</think>` 则从第一个 token 起算推理已结束），之后交 tool parser 从模型的调用格式里抠出函数调用。约束与解析是两层：`Parser.adjust_request()` 在请求进引擎前把 `required`、点名函数和带 `strict: true` 工具的 `auto` 写成 xgrammar structural tag，之后走结构化输出的 grammar 与 bitmask；不标 `strict` 的 `auto` 不加约束，格式全靠模型。约束在前、解析在后，两边用同一个 `is_reasoning_end_streaming()` 定位推理边界，所以掩码生效的位置和 `content` 开始的位置是同一个 token。
+
+- Qwen2.5-7B-Instruct 两轮对话加一个工具渲染出 232 个 token，不带 `tools` 只有 100 个：工具定义与格式说明占 132 个、放在最前面，是 prefix cache 可共享的前缀，改一个工具描述后面整段都要重算；`POST /tokenize` 返回的就是引擎会看到的那串。
 - 工具解析要 `--enable-auto-tool-choice` 与 `--tool-call-parser` 一起开；`hermes` 遇到写坏的 JSON 整段退回 `content`、`tool_calls` 为空；响应字段叫 `reasoning`，`reasoning_content` 是旧名。Qwen2.5 一个 20 token 的流式工具调用：第 9 步发函数名，第 13–18 步发六段参数片段，第 20 步空 delta 带 `finish_reason: "tool_calls"`。
 
-**常见误解**："结构化输出只是采样器里加一道过滤"——grammar 编译在调度器侧、请求要等编译完才进调度，bitmask 的行序还要随投机解码的 draft 数重排；"采样参数不同的请求不能放进同一个 batch"——参数是 batch 维张量，同一个 batch 里逐行生效；"配了 tool parser 就保证工具调用格式合法"——解析器只是事后抠，`auto` 不标 `strict` 时不加约束，格式坏了退回 `content`。
+**常见误解**："模板配错会报错"——五种不配里只有工具解析器找不到它要的特殊 token 时报错，其余都是 HTTP 200；"配了 tool parser 就保证工具调用格式合法"——解析器只是事后抠，`auto` 不标 `strict` 时不加约束，格式坏了退回 `content`。
 
-### 11. 第十一篇：模型适配：如何跟上变化极快的模型世界？
+### 13. 第十三篇：模型适配：如何跟上变化极快的模型世界？
 
 输入与输出是请求级的变化，模型与硬件是部署级的变化——实例启动时就定下，引擎要在接口层把它们隔离开。模型变化在三层里按性质吸收，让变化停在尽可能高、尽可能窄的层：结构变化（新 attention 变体、激活、MoE 路由）用模型层吸收——模型文件用共享的 `LinearBase`、`Attention`、`FusedMoE` 拼装，新模型 = 一个文件 + 注册 `ModelRegistry`；状态表示变化（MLA、滑窗、SSM、混合模型）触及运行时层——`KVCacheSpec` 让每层声明 cache 形态，这是最贵的一层；执行方式变化（量化、新 kernel）停在算子层——`QuantizationConfig` + `LinearMethodBase` 子类、Attention Backend。
 
@@ -248,7 +266,7 @@ forward 之前先过一层翻译：`GPUModelRunner.execute_model()` 的前半段
 
 **常见误解**："新模型能跑就是适配完成"——能跑是起点，高效、稳定、可维护地运行才是目标；"MoE 要往 `SchedulerOutput` 里加路由字段"——路由在 forward 里由 `FusedMoE` 完成，调度器看不到专家。
 
-### 12. 第十二篇：硬件解耦：如何不让芯片差异污染 Serving 核心？
+### 14. 第十四篇：硬件解耦：如何不让芯片差异污染 Serving 核心？
 
 让芯片差异停在最底层，靠多层边界：Serving Core（Scheduler、KVCacheManager、请求生命周期）只依赖抽象能力；抽象契约（`Platform`、Attention Backend、通信组件、Worker 接口）定义能力而不定义实现；平台实现各自满足契约。三句话：Serving 核心依赖抽象能力而不依赖具体芯片——调度器问「一块 KV 多少字节、能不能 CUDA Graph」，不问「是不是 NVIDIA」；Platform 是硬件能力中心但不是所有底层组件的唯一父类；Out-of-Tree 独立演进的前提是主仓库提供稳定契约。
 
@@ -258,21 +276,11 @@ forward 之前先过一层翻译：`GPUModelRunner.execute_model()` 的前半段
 
 **常见误解**："Attention Backend 是 Platform 的子类"——是被派发的独立实现树，否则组合爆炸。
 
-**演进与验收（13–14）**
+**对照与演进（15–16）**
 
-### 13. 第十三篇：Serving Infra 的下一站：从模型执行器到分布式智能操作系统
+### 15. 第十五篇：vLLM 与 SGLang：同一个请求穿过两套 Serving 系统
 
-会从执行器演化为分布式系统，而且已经在发生：请求正从一次函数调用变成持续数分钟甚至数小时的分布式任务（超长上下文、多轮、工具调用、多模态），核心问题变成三个平面——计算在哪执行、状态存在哪、请求如何被调度迁移恢复。四个转变：手工配置 → 自动执行计划；本地缓存 → 分布式状态平面；单体推理 → 多阶段分布式执行（PD、encoder 池、draft 池、多模型级联）；GPU 利用率 → Goodput、SLO 与成本联合优化。vLLM 在其中是执行引擎层。
-
-- 分层：模型与编译层 → Serving Runtime → Inference State Plane → 分布式调度与编排层 → 硬件基础设施。
-- 自动执行计划要定的量：TP / PP / DP 度、PD 池比例、batch 与 token budget、量化、投机开关与 K、KV 预算；状态平面的新问题：目录一致性、传输 vs 重算、块的生命周期与所有权。
-- OS 类比：vLLM = 内核里的调度器 + 内存管理器（请求 = 进程、KV 块 = 页）；llm-d / Dynamo / Mooncake 一类 = 集群资源管理器；契约 = KV 传输、能力 / 容量发现、统一指标与事件。
-
-**常见误解**："vLLM 会长成整个 Serving OS"——它是执行层，完整系统需要更多组件。
-
-### 14. 第十四篇：vLLM 与 SGLang：同一个请求穿过两套 Serving 系统
-
-**核心问题**：把前十三篇的框架用到 SGLang v0.5.18 上，同一个请求在两边各走哪条路；哪些差异来自出发点、哪些来自定位、哪些只是时间差；什么工作负载更适合谁。
+**核心问题**：把前面各篇的框架用到 SGLang v0.5.18 上，同一个请求在两边各走哪条路；哪些差异来自出发点、哪些来自定位、哪些只是时间差；什么工作负载更适合谁。
 
 **结论**：vLLM 是「一个调度器 + 块」，SGLang 是「N 个相同的调度器 + 树」。进程上，vLLM 的 Scheduler 与 KVCacheManager 在 EngineCore 进程、`SchedulerOutput` 经共享内存队列发给被动的 WorkerProc；SGLang 每个 TP rank 一个 Scheduler 进程、内含 TpModelWorker 与 ModelRunner，rank 0 收请求后广播、所有 rank 做相同决策，`ScheduleBatch` 直接变成 `ForwardBatch`。调度上，vLLM 一个 token 预算、无阶段、事后逐个抢占；SGLang 先组 prefill batch 否则 decode、`PrefillAdder` 用 `new_token_ratio` 预估未来 KV 做准入、`retract_decode` 事前批量撤回并把 ratio 调高。KV 上，块哈希表 + `ref_cnt` + LRU 空闲队列 vs 基数树 + `lock_ref` + 无锁叶子驱逐，前者可序列化给 `KVConnector`，后者能被 `lpm` / `dfs-weight` 调度与同批前缀检测直接利用。PD 分离一边是 `KVConnector` 钩子加外部 proxy，一边是 P / D 各两级队列加原生 Rust 网关。差异分三类：出发点（短期不变，选型最该看）、定位（执行层 vs 带编排）、时间差（下一个版本就可能抹平）。
 
@@ -285,6 +293,16 @@ forward 之前先过一层翻译：`GPUModelRunner.execute_model()` 的前半段
 - benchmark 至少七个变量：模型、硬件、输入 / 输出长度分布、并发、prefix cache 命中率、attention / 采样 backend、默认值；用自己的 trace、同一口径配置、`vllm bench serve` 与 `sglang.bench_serving` 各测一遍。
 
 **常见误解**："SGLang 有 RadixAttention 所以 prefix cache 更强、vLLM 没有"——vLLM V1 默认开 prefix caching，差别是块粒度 vs token 粒度、调度器能否利用命中信息，不是有无。另一个："两边都是 continuous batching，调度一样"——vLLM 没有 prefill / decode 阶段、SGLang 有 `forward_mode`，抢占与撤回的时机、粒度、反馈都不同。
+
+### 16. 第十六篇：Serving Infra 的下一站：从模型执行器到分布式智能操作系统
+
+会从执行器演化为分布式系统，而且已经在发生：请求正从一次函数调用变成持续数分钟甚至数小时的分布式任务（超长上下文、多轮、工具调用、多模态），核心问题变成三个平面——计算在哪执行、状态存在哪、请求如何被调度迁移恢复。四个转变：手工配置 → 自动执行计划；本地缓存 → 分布式状态平面；单体推理 → 多阶段分布式执行（PD、encoder 池、draft 池、多模型级联）；GPU 利用率 → Goodput、SLO 与成本联合优化。vLLM 在其中是执行引擎层。
+
+- 分层：模型与编译层 → Serving Runtime → Inference State Plane → 分布式调度与编排层 → 硬件基础设施。
+- 自动执行计划要定的量：TP / PP / DP 度、PD 池比例、batch 与 token budget、量化、投机开关与 K、KV 预算；状态平面的新问题：目录一致性、传输 vs 重算、块的生命周期与所有权。
+- OS 类比：vLLM = 内核里的调度器 + 内存管理器（请求 = 进程、KV 块 = 页）；llm-d / Dynamo / Mooncake 一类 = 集群资源管理器；契约 = KV 传输、能力 / 容量发现、统一指标与事件。
+
+**常见误解**："vLLM 会长成整个 Serving OS"——它是执行层，完整系统需要更多组件。
 
 ## 三、贯穿全系列的几条线
 
@@ -327,7 +345,7 @@ Table: 贯穿全系列的请求在各篇遭遇了什么
 
 Table: 各环节的典型耗时量级（Llama-2-7B / A100 单卡）
 
-各环节分别在这些篇里展开：tokenize / detokenize 与调度、拷贝的位置见[《鸟瞰 vLLM》](/vllm-request-lifecycle-overview.html)请求流的放大图，`Scheduler.schedule()` 见[《Scheduler》](/scheduler-batch-and-fairness.html)，H2D 拷贝、kernel launch、CUDA Graph 与采样见[《GPU 执行》](/gpu-execution-kernels-and-graphs.html)，API Server 里的 detokenize 协程见[《输出在变》](/output-changes-sampling-and-structured-output.html)。派生指标（定义见[《如何衡量 LLM Serving》](/how-to-measure-llm-serving.html)）：
+各环节分别在这些篇里展开：tokenize / detokenize 与调度、拷贝的位置见[《鸟瞰 vLLM》](/vllm-request-lifecycle-overview.html)请求流的放大图，`Scheduler.schedule()` 见[《Scheduler》](/scheduler-batch-and-fairness.html)，H2D 拷贝、kernel launch、CUDA Graph 与采样见[《GPU 执行》](/gpu-execution-kernels-and-graphs.html)，API Server 里的 detokenize 协程见[《API Server》](/api-server-text-in-text-out.html)。派生指标（定义见[《如何衡量 LLM Serving》](/how-to-measure-llm-serving.html)）：
 
 | 指标 | batch=1 | batch=32 | 说明 |
 |---|---|---|---|
@@ -347,7 +365,7 @@ Table: 派生指标在 batch=1 与 batch=32 下的量级
 
 ### 2. 全系列的对象总表：谁创建、活在哪一侧、活多久、谁能看见
 
-十四篇各有一张对象表，合起来就是下面这一张。绝大多数「为什么会这样」的问题，答案都在某一行的「活在哪一侧」或「谁能看见」里：
+十六篇各有一张对象表，合起来就是下面这一张。绝大多数「为什么会这样」的问题，答案都在某一行的「活在哪一侧」或「谁能看见」里：
 
 | 对象 | 谁创建 | 活在哪一侧 | 活多久 | 谁能看见 | 哪几篇讲它 |
 |---|---|---|---|---|---|
@@ -362,8 +380,9 @@ Table: 派生指标在 batch=1 与 batch=32 下的量级
 | adapter 的 GPU 槽位 | 启动时按上限一次买断，空着也占 | 每张卡的显存 | 整个实例；里面的内容按最久未用换出 | 同一步里用同一个 adapter 的请求 | [《请求形态的扩展》](/request-shapes-multi-lora-and-multimodal.html) |
 | encoder 的输出 | prefill 前现算，按图片哈希记账 | 张量在显存，账在 CPU 侧 | **很短**：这张图的占位 token 全部 prefill 完就可释放 | 本实例的请求可按哈希共用 | [《请求形态的扩展》](/request-shapes-multi-lora-and-multimodal.html) |
 | 编译好的 grammar 与每步的掩码 | 调度进程异步编译；掩码每步现填 | **调度进程的 CPU 侧** | grammar 比请求长（同 schema 可复用）；掩码一步 | 只有调度器 | [《输出在变》](/output-changes-sampling-and-structured-output.html) |
-| 两个输出解析器的流式状态 | API 进程为每个请求各建一份 | **API Server 进程** | 整个请求 | 只有 API 进程；引擎不知道有解析这件事 | [《输出在变》](/output-changes-sampling-and-structured-output.html) |
+| 两个输出解析器的流式状态 | API 进程为每个请求各建一份 | **API Server 进程** | 整个请求 | 只有 API 进程；引擎不知道有解析这件事 | [《API Server》](/api-server-text-in-text-out.html) |
 | PD 分离里 P 侧的源块 | P 侧 prefill 写入后继续保留 | **P 实例的显存** | 到 D 通知读完——比 P 侧的请求活得久 | P 持有，D 按描述符按字节片段读 | [《PD 分离》](/prefill-decode-disaggregation.html) |
+| CPU、磁盘上的 KV 副本 | 块写满后异步拷出 | **CPU 内存、文件或对象存储** | 跨请求，直到被淘汰；磁盘上的可以比实例活得久 | 按内容哈希查找；共享存储上的别的实例也能读 | [《KV 分层与共享》](/tiered-and-shared-kv-cache.html) |
 | 平台对象（硬件能力的统一入口） | 启动最早阶段探测得到 | **每个进程各一份** | 整个进程 | 核心代码只通过它提问，不直接认芯片 | [《硬件解耦》](/hardware-abstraction-and-portability.html) |
 
 Table: 全系列的对象、生命周期与可见范围
@@ -373,13 +392,13 @@ Table: 全系列的对象、生命周期与可见范围
 1. **「活多久」只有三档**：整个实例（权重、KV 池、CUDA Graph、adapter 槽位、平台对象）、整个请求（请求对象、镜像、解析状态）、一步（调度结果、预算、掩码）。跨档的只有两个特例——KV 块在实例级的池子里按请求级的节奏分配，PD 分离的源块由对端决定何时释放。
 2. **「谁能看见」的分界线就是进程边界**。引用计数、块哈希、队列顺序、grammar 状态全部留在调度进程，过了边界只剩整数；文本只在 API 进程里存在。所以「执行侧能不能利用某个信息」这个问题，查一下这一列就有答案。
 3. **显存里住着五样长期对象**：权重、KV 池、CUDA Graph、adapter 槽位、激活峰值。它们互相挤占，而其中只有 KV 池是「越大越好」的——这就是启动参数之间那些反直觉的联动的来源。
-4. **真正的 KV 张量从头到尾没动过**。分页、复用、驱逐、抢占、PD 交接，改的都是 CPU 侧那些块对象的字段和块号列表（唯一的例外是 PD 分离里跨机器的那次真实拷贝）。
+4. **真正的 KV 张量从头到尾没动过**。分页、复用、驱逐、抢占、PD 交接，改的都是 CPU 侧那些块对象的字段和块号列表（例外有两个：PD 分离里跨机器的那次拷贝，和 KV 分层里在显存与 CPU 之间的拷贝）。
 
 ### 3. KV Cache 是一切约束的源头
 
 [《为什么 LLM Serving 难》](/why-llm-serving-is-hard.html)说它是唯一随时间增长的状态，决定并发上限、上下文上限与抢占时机，并算出 batch 256 时 KV 读取 24 GB 已超过权重——KV 不只是容量问题也是带宽问题。[《Scheduler》](/scheduler-batch-and-fairness.html)的 Admission Control、Watermark、LIFO 抢占全部由"KV 块够不够"触发，Token Budget 解决"算多少"，KV 解决"能不能装下"。[《KV Cache》](/kv-cache-memory-core.html)是它的正面：分页消灭内部碎片，Prefix Cache 让重算变便宜（这反过来解释了《Scheduler》为何选重算不选 swap），GQA / MLA / FP8 从源头缩小它。
 
-[《GPU 执行》](/gpu-execution-kernels-and-graphs.html)的投机解码要为 draft 预留 `num_lookahead_tokens`、拒绝后回滚 `num_computed_tokens`；EAGLE 为拿 hidden state 主动少命中一块。[《Multi-GPU》](/multi-gpu-scaling-strategies.html)里 KV 跟着切法走：TP 按 head、PP 按层、CP 按 token 段、DP 各自一池且 prefix cache 不共享。[《PD 分离》](/prefill-decode-disaggregation.html)整篇是 KV 的交接：数据量、布局、就绪与回收时机、待交接 KV 变成显存占用。[《请求形态的扩展》](/request-shapes-multi-lora-and-multimodal.html)一张图真正贵的是它的 KV 而非 encoder 输出，LoRA 与图片都要往块哈希里加键；[《模型适配》](/model-adaptation-architecture.html)最贵的适配是状态表示变化（`KVCacheSpec`）。[《Serving Infra 的下一站》](/future-of-serving-infra.html)说任何"未来方向"最后都撞回这堵墙。
+[《GPU 执行》](/gpu-execution-kernels-and-graphs.html)的投机解码要为 draft 预留 `num_lookahead_tokens`、拒绝后回滚 `num_computed_tokens`；EAGLE 为拿 hidden state 主动少命中一块。[《Multi-GPU》](/multi-gpu-scaling-strategies.html)里 KV 跟着切法走：TP 按 head、PP 按层、CP 按 token 段、DP 各自一池且 prefix cache 不共享。[《PD 分离》](/prefill-decode-disaggregation.html)整篇是 KV 的交接：数据量、布局、就绪与回收时机、待交接 KV 变成显存占用；[《KV 分层与共享》](/tiered-and-shared-kv-cache.html)让它离开显存后还能取回来，也能给别的实例用。[《请求形态的扩展》](/request-shapes-multi-lora-and-multimodal.html)一张图真正贵的是它的 KV 而非 encoder 输出，LoRA 与图片都要往块哈希里加键；[《模型适配》](/model-adaptation-architecture.html)最贵的适配是状态表示变化（`KVCacheSpec`）。[《Serving Infra 的下一站》](/future-of-serving-infra.html)说任何"未来方向"最后都撞回这堵墙。
 
 ### 4. 调度的单位是 token，不是 request
 
@@ -399,15 +418,15 @@ Table: 全系列的对象、生命周期与可见范围
 
 | 概念 | 出现的篇 | 关系 |
 |---|---|---|
-| 贯穿全文的请求（320 KB、734 MB、5.3 ms） | 一、四、五、六、七、八、九、十 | 一定下度量衡<br/>各篇各算一笔账<br/>本文第三章第 1 节并排复盘 |
-| KV Cache 作为约束 | 一、四、五、六、七、八、九、十三 | 一提出<br/>四被它触发抢占<br/>五管理并缩小它<br/>六投机解码的预留与回滚<br/>七随切法分布<br/>八交接<br/>九加哈希键<br/>十三撞回这堵墙 |
-| token 级调度 | 一、二、四、六、八、九 | 一提出问题<br/>二给旋钮的指标含义<br/>四给模型并在源码里找到原文<br/>六推广到 1 + K<br/>八加等待远端 KV 的状态<br/>九给第一个例外 |
-| Prefill / Decode 两种 workload | 一、二、四、六、八、十三 | 一建立判断<br/>二映射到指标<br/>四混批<br/>六 97% 在 decode、投机解码的分界<br/>八拆成两池<br/>十三推广为多阶段 |
-| Prefix Cache | 四、五、六、七、八、九 | 四让重算变便宜<br/>五给机制<br/>六 EAGLE 少命中一块<br/>七 DP 副本间不共享<br/>八 P 命中不等于 D 免传<br/>九加 `extra_keys` |
-| CUDA Graph 的形状约束 | 六、八、九 | 六分桶捕获、`1 + K` 改变纯 decode 定义<br/>八 D 实例用 FULL_DECODE_ONLY<br/>九按有无 LoRA 各录一套 |
-| 边界与契约 | 三、六、八、十一、十二、十三 | 三的控制面 / 数据面与进程边界<br/>六的翻译层<br/>八的 `KVConnector`<br/>十一的三层适配<br/>十二的五层硬件边界<br/>十三的层间契约 |
+| 贯穿全文的请求（320 KB、734 MB、5.3 ms） | 一、四、五、六、七、八、十、十一 | 一定下度量衡<br/>各篇各算一笔账<br/>本文第三章第 1 节并排复盘 |
+| KV Cache 作为约束 | 一、四、五、六、七、八、九、十、十六 | 一提出<br/>四被它触发抢占<br/>五管理并缩小它<br/>六投机解码的预留与回滚<br/>七随切法分布<br/>八交接<br/>九放到显存之外、跨实例共用<br/>十加哈希键<br/>十六撞回这堵墙 |
+| token 级调度 | 一、二、四、六、八、十 | 一提出问题<br/>二给旋钮的指标含义<br/>四给模型并在源码里找到原文<br/>六推广到 1 + K<br/>八加等待远端 KV 的状态<br/>十给第一个例外 |
+| Prefill / Decode 两种 workload | 一、二、四、六、八、十六 | 一建立判断<br/>二映射到指标<br/>四混批<br/>六 97% 在 decode、投机解码的分界<br/>八拆成两池<br/>十六推广为多阶段 |
+| Prefix Cache | 四、五、六、七、八、九、十 | 四让重算变便宜<br/>五给机制<br/>六 EAGLE 少命中一块<br/>七 DP 副本间不共享<br/>八 P 命中不等于 D 免传<br/>九被驱逐后还能取回<br/>十加 `extra_keys` |
+| CUDA Graph 的形状约束 | 六、八、十 | 六分桶捕获、`1 + K` 改变纯 decode 定义<br/>八 D 实例用 FULL_DECODE_ONLY<br/>十按有无 LoRA 各录一套 |
+| 边界与契约 | 三、六、八、十三、十四、十六 | 三的控制面 / 数据面与进程边界<br/>六的翻译层<br/>八的 `KVConnector`<br/>十三的三层适配<br/>十四的五层硬件边界<br/>十六的层间契约 |
 
-Table: 贯穿十四篇的概念及其关系
+Table: 贯穿十六篇的概念及其关系
 
 ```mermaid
 %% 图：KV Cache 是唯一随时间增长的状态：准入、并发上限、PD 交接、decode 每步时间都由它决定
@@ -417,8 +436,8 @@ flowchart TB
     CAP["并发上限 = KV 池 ÷ 每请求 KV（一、五）"]
     XFER["PD 交接的数据量与就绪时机（八）"]
     STEP["decode 每步时间 = 权重读取 + KV 读取（一、六）"]
-    SHRINK["GQA / MLA / FP8 缩小每 token KV（五、十一）"]
-    PREFIX["Prefix Cache 与 extra_keys（五、九）"]
+    SHRINK["GQA / MLA / FP8 缩小每 token KV（五、十三）"]
+    PREFIX["Prefix Cache 与 extra_keys（五、十）"]
     SPEC["投机解码 lookahead 预留与回滚（六）"]
     KV --> ADM
     KV --> CAP
@@ -448,7 +467,7 @@ flowchart TB
 | 投机解码总能加速、打破了 token 依赖 | 依赖在 draft 内部照样串行；batch × (1 + K) 超约 300 后验证不再免费 | batch 1 接受长度 2.5 约 2.1×；batch 128 每步慢 1.9 倍、吞吐反降 | [《GPU 执行》](/gpu-execution-kernels-and-graphs.html#六能不能少跑几轮模型-投机解码) |
 | TP 卡数翻倍单请求延迟减半 | 每层两次 all-reduce 在关键路径上、不可重叠 | TP 只放 NVLink 内<br/>跨机用 PP<br/>DP 是最外层的吞吐倍增器 | [《Multi-GPU》](/multi-gpu-scaling-strategies.html) |
 | MTP / 投机解码的回滚是事务，要恢复 block table、释放候选写下的块 | 调度时 draft 已进预算、KV 已按 `num_lookahead_tokens` 预留槽位，验证后不调用任何撤销接口 | 只把 `num_computed_tokens` 减去被拒个数；被拒位置的 KV 留在原地，下一步按 `slot_mapping` 直接覆盖 | [《GPU 执行》](/gpu-execution-kernels-and-graphs.html#4-调度器与-kvdraft-进预算预留-lookahead-槽位按接受数回滚)、[《模型适配》](/model-adaptation-architecture.html#3-mtp从单步生成到可验证的多步执行) |
-| 配了 `--tool-call-parser` 就保证工具调用格式合法 | 解析器只是事后从文本里抠；`hermes` 遇到写坏的 JSON 整段退回 `content`、HTTP 200 | 要格式保证就在采样时约束：`required`、点名函数或给工具标 `strict: true`，由 structural tag 约束；模板教的格式还必须和解析器配对 | [《请求形态的扩展》](/request-shapes-multi-lora-and-multimodal.html#5-模板与模型不配时会怎样)、[《输出在变》](/output-changes-sampling-and-structured-output.html#6-和结构化输出的关系约束在前解析在后) |
+| 配了 `--tool-call-parser` 就保证工具调用格式合法 | 解析器只是事后从文本里抠；`hermes` 遇到写坏的 JSON 整段退回 `content`、HTTP 200 | 要格式保证就在采样时约束：`required`、点名函数或给工具标 `strict: true`，由 structural tag 约束；模板教的格式还必须和解析器配对 | [《API Server》](/api-server-text-in-text-out.html#5-模板与模型不配时会怎样)、[《API Server》](/api-server-text-in-text-out.html#6-和结构化输出的关系约束在前解析在后) |
 | 只加载一个 LoRA 就只占一个槽 | 槽位按 `max_loras × max_lora_rank` 静态买断 | 8 个 rank-16 槽位约 1.44 GB / 卡，与实际加载几个无关 | [《请求形态的扩展》](/request-shapes-multi-lora-and-multimodal.html) |
 | 多模态贵在 ViT encoder | encoder 输出 9–22 MB 且短命 | 图片占位 token 的 KV 184–438 MB、约 20 倍、伴随请求全程 | [《请求形态的扩展》](/request-shapes-multi-lora-and-multimodal.html) |
 | Attention Backend 应该继承 Platform | 一个平台多个 backend，接口与平台无关，继承会组合爆炸 | Platform 按条件派发一个类；backend 有独立实现树 | [《硬件解耦》](/hardware-abstraction-and-portability.html) |
@@ -668,9 +687,9 @@ Table: 常见误区与正确说法
 
 | 水平 | 表现 |
 |---|---|
-| 读过 | 能说出十四篇各讲什么；知道 PagedAttention、Continuous Batching、Chunked Prefill、CUDA Graph、投机解码、TP / PP / EP、PD 分离这些名词 |
+| 读过 | 能说出十六篇各讲什么；知道 PagedAttention、Continuous Batching、Chunked Prefill、CUDA Graph、投机解码、TP / PP / EP、PD 分离这些名词 |
 | 掌握 | A 组能不翻书算出 8 题以上<br/>B 组能说出每题用了哪几篇的什么<br/>拿到一个 serving 系统的指标面板能按"排队 → Prefill → Decode → 资源"定位瓶颈，拿到一个部署方案能算出 KV 池、每步时间与通信次数 |
-| 能教人 | C 组每题能给出全部要点并预判追问；能解释十四篇里每个反直觉结论为什么成立（调度单位是 token、重算比 swap 好、投机解码高并发下负收益、TP 不减单请求延迟、图片贵在 KV、PD 分离不产生全局调度器） |
+| 能教人 | C 组每题能给出全部要点并预判追问；能解释十六篇里每个反直觉结论为什么成立（调度单位是 token、重算比 swap 好、投机解码高并发下负收益、TP 不减单请求延迟、图片贵在 KV、PD 分离不产生全局调度器） |
 
 Table: 掌握程度的判据
 
@@ -678,7 +697,7 @@ Table: 掌握程度的判据
 
 ## 六、下一步
 
-十四篇讲的是 memory-bound 的 LLM serving 以及 vLLM 如何组织它，三个方向紧邻但不在范围内：
+十六篇讲的是 memory-bound 的 LLM serving 以及 vLLM 如何组织它，三个方向紧邻但不在范围内：
 
 - **模型作为计算对象的本身**——参数量、Prefill / Decode 的 FLOPs 与访存量、KV Cache 的大小公式、GQA / MLA 对 KV 的影响——是本系列的前置，本系列直接使用这些结论而不再推导，在[《现代 LLM 结构：从 GPT-2 到今天的演进》](/llm-architecture-evolution-roadmap-from-gpt2.html)。
 - **图像与视频生成模型的推理**是另一半：单请求就 compute-bound、没有 KV cache、batch 几乎不提吞吐、请求时长可预测，几乎每一个系统答案都相反，在[《多模态与生成模型的推理基础设施：从一张图的编码到一段视频的生成》](/diffusion-model-inference-infrastructure.html)。

@@ -1,12 +1,12 @@
 ---
 layout: slides
 title: "大模型推理系统揭秘：从 vLLM 看 LLM Serving 核心技术"
-subtitle: "系列精华 · 十四篇正文逐篇看图，第十五篇总结与自测"
+subtitle: "系列精华 · 十六篇正文逐篇看图，第十七篇总结与自测"
 permalink: /slides/deep-dive-into-vllm.html
 series: deep-dive-into-vllm
 date: 2026-07-30 23:30:00 +0800
 author: arganzheng
-description: "大模型推理系统揭秘系列分享：从 Serving 难点与指标，到调度、KV、GPU、多卡、PD、模型与请求适配、硬件抽象、未来架构、源码里的请求路径和 SGLang 对照。"
+description: "大模型推理系统揭秘系列分享：从 Serving 难点与指标，到调度、KV、GPU、多卡、PD、KV 分层、模型与请求适配、硬件抽象、未来架构、源码里的请求路径和 SGLang 对照。"
 theme: white
 transition: slide
 ---
@@ -15,12 +15,12 @@ transition: slide
 
 ### 从动态请求到推理操作系统
 
-**十四篇正文 · 一条请求路径 · 一切围绕动态请求、KV 状态与 GPU 资源**
+**十六篇正文 · 一条请求路径 · 一切围绕动态请求、KV 状态与 GPU 资源**
 
 ![一次请求从入口、调度、KV 到 GPU 执行的路径](/img/in-post/why-llm-serving-is-hard-request-flow.svg){: style="max-height: 420px"}
 
 <aside class="notes" markdown="1">
-系列总纲：[/deep-dive-into-vllm.html](/deep-dive-into-vllm.html)。全系列以[《系列总结与通关自测》](/deep-dive-into-vllm-series-recap-and-self-test.html)收尾。主线：Serving 难点 → 指标 → 系统全景 → 调度、内存、执行（含投机解码）→ 多卡和 PD → 输入、输出、模型、硬件适配 → 未来与 SGLang 对照；源码落在讲到它的那一篇里（03 的四个域与调用链、06 的翻译层）。
+系列总纲：[/deep-dive-into-vllm.html](/deep-dive-into-vllm.html)。全系列以[《系列总结与通关自测》](/deep-dive-into-vllm-series-recap-and-self-test.html)收尾。主线：Serving 难点 → 指标 → 系统全景 → 调度、内存、执行（含投机解码）→ 多卡、PD 和 KV 分层 → 输入、输出、模型、硬件适配 → SGLang 对照与未来；源码落在讲到它的那一篇里（03 的四个域与调用链、06 的翻译层）。
 </aside>
 
 ---
@@ -30,7 +30,7 @@ transition: slide
 > 一个持续生成的请求，如何在 SLO、KV 显存与 GPU 算力之间被系统持续协调？
 
 - KV Cache 是随生成增长的状态；调度的单位是 token。
-- 01–14：定义问题、建立指标、逐层拆系统并落到源码，再用第二个引擎检验分析框架。
+- 01–16：定义问题、建立指标、逐层拆系统并落到源码，再用第二个引擎检验分析框架。
 - 目标不是最大 batch，而是在 SLO 约束下选择合适的执行规模。
 
 <aside class="notes" markdown="1">
@@ -39,18 +39,17 @@ transition: slide
 
 <!-- v -->
 
-### 版本：基于 vLLM v0.27.1，之后的变化
+### 版本：v0.27.1，09 篇用 v0.35.0
 
-| 变化 | 版本 | 涉及 |
-|---|---|---|
-| Model Runner V2 成为所有模型的默认 | v0.29 | 03 · 06 · 10 |
-| 持有 KV 的等待请求单独排队、优先调度 | v0.31 | 04 · 08 |
-| TP all-reduce 默认走 FlashInfer | v0.29 | 07 |
-| `max_num_batched_tokens` 默认 8192 → 16384 | v0.28 | 04 · 09 |
-| 删除 Medusa 与旧 Ray executor | v0.33 rc | 03 · 06 |
+| 两个版本之间的变化 | 涉及 |
+|---|---|
+| 旧的 `gpu_model_runner.py` 删除，执行代码都在 `vllm/v1/worker/gpu/` | 03 · 06 · 11 |
+| 占着 KV 块的等待请求单独排队、优先调度 | 04 · 08 |
+| 前缀哈希默认有固定的起始值，多实例算出同样的键 | 05 · 09 |
+| ≥160 GB 显存的卡在线服务默认 `max_num_batched_tokens` 16384；H100 仍是 8192 | 04 |
 
 <aside class="notes" markdown="1">
-版本提示 @2026-11-12。全系列源码钉在 v0.27.1（2026-08-11）；截至 v0.32.0（2026-10-18），分层架构（API Server → AsyncLLM → EngineCore → Executor → Worker）与进程间通信不变，变化集中在 ModelRunner 层：v0.29.0 起 `vllm/v1/worker/gpu/` 的 Model Runner V2 是所有模型的默认实现（v0.27.1 里非 MoE 的生成模型大多已默认走 V2），有自己的 CUDA Graph 管理、采样器、logits processor 接口和投机解码子包；V1 的 `gpu_model_runner.py` 被宣布弃用，v0.32.0 中仍在。另有 prefix cache 的 `NONE_HASH` 默认改为确定值（v0.29，[《KV Cache》](/kv-cache-memory-core.html)）。完整清单见总纲「版本与硬件基线」：[/deep-dive-into-vllm.html#版本与硬件基线](/deep-dive-into-vllm.html#版本与硬件基线)。
+09《KV 分层与共享》用 vLLM v0.35.0（2026-12-07），其余各篇用 v0.27.1（2026-08-11）。分层架构（API Server → AsyncLLM → EngineCore → Executor → Worker）与进程间通信不变，变化集中在执行侧。完整说明见总纲「版本与硬件基线」：[/deep-dive-into-vllm.html#版本与硬件基线](/deep-dive-into-vllm.html#版本与硬件基线)。
 </aside>
 
 ---
@@ -60,20 +59,40 @@ transition: slide
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 300}}}%%
 flowchart TB
-    subgraph S1["一台机器"]
+    subgraph S1["一个实例"]
         direction LR
-        A["01 为什么难<br/>02 怎么衡量"] --> B["03 一个请求的路径"] --> C["04 调度 · 05 KV Cache<br/>06 GPU 执行与投机解码"]
+        A["<b>一、问题与全景</b><br/>01 难在哪<br/>02 怎样衡量<br/>03 鸟瞰 vLLM"] --> B["<b>二、一个实例之内</b><br/>04 Scheduler<br/>05 KV Cache<br/>06 GPU 执行"]
     end
     subgraph S2["扩展与变化"]
         direction LR
-        D["07 Multi-GPU<br/>08 PD 分离"] ~~~ E["请求级：09 输入 · 10 输出"] --> F["部署级：11 模型 · 12 硬件"]
+        C["<b>三、往外扩</b><br/>07 Multi-GPU<br/>08 PD 分离<br/>09 KV 分层与共享"] --> D["<b>四、请求在变</b><br/>10 LoRA 与多模态<br/>11 采样与结构化输出<br/>12 API Server"] --> E["<b>五、模型与硬件在变</b><br/>13 模型适配<br/>14 硬件解耦"]
     end
-    subgraph S3["演进与验收"]
+    subgraph S3["放到更大的范围看"]
         direction LR
-        G["13 下一站"] --> H["14 对照 SGLang"]
+        F["15 对照 SGLang"] --> G["16 下一站"]
     end
     S1 --> S2 --> S3
 ```
+
+<!-- v -->
+
+### 5 个请求走完一步
+
+![5 个请求、7 个 token 从调度到返回，走完一步](/img/in-post/deep-dive-into-vllm-one-step.svg){: style="max-height: 540px"}
+
+<aside class="notes" markdown="1">
+原文：[/deep-dive-into-vllm.html#核心三篇怎样配合5-个请求走完一步](/deep-dive-into-vllm.html#核心三篇怎样配合5-个请求走完一步)。R0 刚进来，prompt 3 个 token；R1–R4 在生成，各 1 个。块 4 格（vLLM 默认 16）。R1 占块 3 和块 1，不相邻；它的新 token 在位置 6，是第 2 块的第 3 格，写到 1 × 4 + 2 = 6。R0 的前两个 token 只留下 KV，不采样。
+</aside>
+
+<!-- v -->
+
+### 一个实例里住着什么
+
+![一个 vLLM 实例里的对象：按所在进程和显存摆放，颜色表示活多久](/img/in-post/deep-dive-into-vllm-instance-objects.svg){: style="max-height: 500px"}
+
+<aside class="notes" markdown="1">
+原文：[/deep-dive-into-vllm.html#一个实例里住着什么](/deep-dive-into-vllm.html#一个实例里住着什么)。块池活到实例关闭，块借给请求；调度结果只活一步；调度器和 Worker 靠整数块号对上。
+</aside>
 
 <!-- v -->
 
@@ -82,13 +101,13 @@ flowchart TB
 | 机制 | 输出分布 | 归属 |
 |---|---|---|
 | 投机解码 | 不变（拒绝采样保证无损） | 06 执行效率 |
-| 采样参数、结构化输出 | 改变「输出什么」 | 10 输出在变 |
-| multi-LoRA、多模态 | 每个请求带进来的东西不同 | 09 输入在变 |
+| 采样参数、结构化输出 | 改变「输出什么」 | 11 输出在变 |
+| multi-LoRA、多模态 | 每个请求带进来的东西不同 | 10 请求形态的扩展 |
 
 **变化段按粒度排：请求级（输入、输出，同一 batch 逐请求不同）→ 部署级（模型、硬件，实例启动时定下）。**
 
 <aside class="notes" markdown="1">
-01 [/why-llm-serving-is-hard.html](/why-llm-serving-is-hard.html)；02 [/how-to-measure-llm-serving.html](/how-to-measure-llm-serving.html)；03 [/vllm-request-lifecycle-overview.html](/vllm-request-lifecycle-overview.html)；04 [/scheduler-batch-and-fairness.html](/scheduler-batch-and-fairness.html)；05 [/kv-cache-memory-core.html](/kv-cache-memory-core.html)；06 [/gpu-execution-kernels-and-graphs.html](/gpu-execution-kernels-and-graphs.html)；07 [/multi-gpu-scaling-strategies.html](/multi-gpu-scaling-strategies.html)；08 [/prefill-decode-disaggregation.html](/prefill-decode-disaggregation.html)；09 [/request-shapes-multi-lora-and-multimodal.html](/request-shapes-multi-lora-and-multimodal.html)；10 [/output-changes-sampling-and-structured-output.html](/output-changes-sampling-and-structured-output.html)；11 [/model-adaptation-architecture.html](/model-adaptation-architecture.html)；12 [/hardware-abstraction-and-portability.html](/hardware-abstraction-and-portability.html)；13 [/future-of-serving-infra.html](/future-of-serving-infra.html)；14 [/vllm-vs-sglang.html](/vllm-vs-sglang.html)。系列总结：[/deep-dive-into-vllm-series-recap-and-self-test.html](/deep-dive-into-vllm-series-recap-and-self-test.html)。
+01 [/why-llm-serving-is-hard.html](/why-llm-serving-is-hard.html)；02 [/how-to-measure-llm-serving.html](/how-to-measure-llm-serving.html)；03 [/vllm-request-lifecycle-overview.html](/vllm-request-lifecycle-overview.html)；04 [/scheduler-batch-and-fairness.html](/scheduler-batch-and-fairness.html)；05 [/kv-cache-memory-core.html](/kv-cache-memory-core.html)；06 [/gpu-execution-kernels-and-graphs.html](/gpu-execution-kernels-and-graphs.html)；07 [/multi-gpu-scaling-strategies.html](/multi-gpu-scaling-strategies.html)；08 [/prefill-decode-disaggregation.html](/prefill-decode-disaggregation.html)；09 [/tiered-and-shared-kv-cache.html](/tiered-and-shared-kv-cache.html)；10 [/request-shapes-multi-lora-and-multimodal.html](/request-shapes-multi-lora-and-multimodal.html)；11 [/output-changes-sampling-and-structured-output.html](/output-changes-sampling-and-structured-output.html)；12 [/api-server-text-in-text-out.html](/api-server-text-in-text-out.html)；13 [/model-adaptation-architecture.html](/model-adaptation-architecture.html)；14 [/hardware-abstraction-and-portability.html](/hardware-abstraction-and-portability.html)；15 [/vllm-vs-sglang.html](/vllm-vs-sglang.html)；16 [/future-of-serving-infra.html](/future-of-serving-infra.html)。系列总结：[/deep-dive-into-vllm-series-recap-and-self-test.html](/deep-dive-into-vllm-series-recap-and-self-test.html)。
 </aside>
 
 ---
@@ -503,7 +522,7 @@ flowchart LR
 **十一步、三道边界：③ ZMQ 与 ⑤ 共享内存队列是进程边界，⑦ 是 Python → CUDA。**
 
 <aside class="notes" markdown="1">
-原文：[/vllm-request-lifecycle-overview.html#放大同一条生命周期落到组件和关键方法上](/vllm-request-lifecycle-overview.html#放大同一条生命周期落到组件和关键方法上)。① `create_chat_completion()` → ② `AsyncLLM.add_request()` + `InputProcessor` tokenize → ③ ZMQ + msgspec 进 EngineCore → ④ `Scheduler.schedule()` → ⑤ `Executor.execute_model()` 经 `rpc_broadcast_mq` 到 Worker（也是控制面与数据面的边界；单卡 `UniProcExecutor` 时退化为函数调用）→ ⑥ `GPUModelRunner` 准备张量 → ⑦ `model(input_ids, positions)` → ⑧ attention kernel → ⑨ 可选 CUDA Graph 重放 → ⑩ 采样结果 D2H → ⑪ `update_from_output()`、detokenize、SSE。三段分别活在 API Server、EngineCoreProc、WorkerProc 里，彼此只靠消息队列衔接；每个进程里常驻的循环与调用栈在机制篇：API Server 的协程见[《输出在变》第六章第 1 节](/output-changes-sampling-and-structured-output.html#1-解析在哪个进程里跑由哪些参数打开)，EngineCoreProc 的三个线程与 `step()` 见[《Scheduler》第五章第 5 节](/scheduler-batch-and-fairness.html#5-调度循环跑在哪里enginecoreproc-的三个线程与-step)，WorkerProc 的循环与 Python 怎样调到 kernel 见[《GPU 执行》第二章](/gpu-execution-kernels-and-graphs.html#二forward-之前scheduleroutput-如何变成-gpu-张量)。（版本提示：执行侧走的是 v0.27.1 的 V1 `GPUModelRunner`；v0.29 起调试断点要打在 `vllm/v1/worker/gpu/model_runner.py`。）
+原文：[/vllm-request-lifecycle-overview.html#放大同一条生命周期落到组件和关键方法上](/vllm-request-lifecycle-overview.html#放大同一条生命周期落到组件和关键方法上)。① `create_chat_completion()` → ② `AsyncLLM.add_request()` + `InputProcessor` tokenize → ③ ZMQ + msgspec 进 EngineCore → ④ `Scheduler.schedule()` → ⑤ `Executor.execute_model()` 经 `rpc_broadcast_mq` 到 Worker（也是控制面与数据面的边界；单卡 `UniProcExecutor` 时退化为函数调用）→ ⑥ `GPUModelRunner` 准备张量 → ⑦ `model(input_ids, positions)` → ⑧ attention kernel → ⑨ 可选 CUDA Graph 重放 → ⑩ 采样结果 D2H → ⑪ `update_from_output()`、detokenize、SSE。三段分别活在 API Server、EngineCoreProc、WorkerProc 里，彼此只靠消息队列衔接；每个进程里常驻的循环与调用栈在机制篇：API Server 的协程见[《API Server》第三章第 1 节](/api-server-text-in-text-out.html#1-解析在哪个进程里跑由哪些参数打开)，EngineCoreProc 的三个线程与 `step()` 见[《Scheduler》第五章第 5 节](/scheduler-batch-and-fairness.html#5-调度循环跑在哪里enginecoreproc-的三个线程与-step)，WorkerProc 的循环与 Python 怎样调到 kernel 见[《GPU 执行》第二章](/gpu-execution-kernels-and-graphs.html#二forward-之前scheduleroutput-如何变成-gpu-张量)。（版本提示：执行侧走的是 v0.27.1 的 V1 `GPUModelRunner`；v0.29 起调试断点要打在 `vllm/v1/worker/gpu/model_runner.py`。）
 </aside>
 
 <!-- v -->
@@ -843,7 +862,59 @@ flowchart TB
 
 ---
 
-## 09 · 输入在变：multi-LoRA 与多模态
+## 09 · KV 分层与共享：显存放不下的 KV 去哪里
+
+**常驻、换出、丢弃重算：等得越久、上下文越长，换出越合算**
+
+![三种 KV 处理策略下 HBM 占用随时间的变化](/img/in-post/tiered-and-shared-kv-cache-strategies-hbm-timeline.svg){: style="max-height: 420px"}
+
+<aside class="notes" markdown="1">
+原文：[/tiered-and-shared-kv-cache.html](/tiered-and-shared-kv-cache.html)。vLLM 抢占时丢弃重算；前缀被驱逐时默认丢弃，打开 `--kv-offloading-size` 后 CPU 上有一份副本。对 vLLM 来说，等工具返回就是旧请求结束、新请求带着更长的前缀再来。
+</aside>
+
+<!-- v -->
+
+### 2000 token 的前缀：取回还是重算
+
+| 从哪里来 | 时间 | 和重算比 |
+|---|---:|---|
+| CPU 内存（每卡 64 GB/s，单向） | 约 1.3 ms | 快约 70 倍 |
+| 远端内存（一张 400 Gb/s 网卡，单向） | 约 13 ms | 快约 7 倍 |
+| 本地 SSD（一块 7 GB/s 的盘） | 约 94 ms | 差不多 |
+| 重算（8×H100，40% 利用率） | 约 89 ms | — |
+
+**时间都随长度成比例增长；短前缀输在固定开销上。**
+
+<aside class="notes" markdown="1">
+原文：[/tiered-and-shared-kv-cache.html#三取回还是重算每一层要多久](/tiered-and-shared-kv-cache.html#三取回还是重算每一层要多久)。Llama-3-70B，每 token 320 KiB，2000 token 约 655 MB，每卡约 82 MB。假设固定开销 5 ms，走 RDMA 要 131 个 token 以上才合算。
+</aside>
+
+<!-- v -->
+
+### 查找：从左往右，第一块哪里都没有就停
+
+![一次前缀查找：8 块分别落在 GPU 显存、CPU 内存、磁盘和未命中](/img/in-post/tiered-and-shared-kv-cache-lookup-walk.svg){: style="max-height: 440px"}
+
+<aside class="notes" markdown="1">
+原文：[/tiered-and-shared-kv-cache.html#3-找从左往右一块一块查](/tiered-and-shared-kv-cache.html#3-找从左往右一块一块查)。块写满就异步拷到 CPU，默认只存 prompt 的块。b5 只在磁盘上，要先搬到 CPU，这期间查找返回 `None`，请求留在等待队列；从 CPU 往显存搬时请求处于 `WAITING_FOR_REMOTE_KVS`，GPU 照常算别的请求。
+</aside>
+
+<!-- v -->
+
+### 多个实例共用一份 KV
+
+- 键是内容哈希：模型、块大小、并行方式一致的实例算出同样的键
+- 三种共享：共享文件系统 `fs`、对象存储 `obj`、点对点 `p2p`
+- 路由把**排队 + 取回 + 剩余计算**加起来，选合计最小的实例
+- KV 事件 `BlockStored` / `BlockRemoved` 告诉路由每块在哪
+
+<aside class="notes" markdown="1">
+原文：[/tiered-and-shared-kv-cache.html#五多个实例共享一份-kv](/tiered-and-shared-kv-cache.html#五多个实例共享一份-kv)。并行度不同也想共享，两边都要开 `canonical_layout`。
+</aside>
+
+---
+
+## 10 · 请求形态的扩展：multi-LoRA 与多模态
 
 **8 个 rank-16 槽位静态占 1.44 GB/卡，与实际加载数无关**
 
@@ -860,7 +931,7 @@ flowchart TB
 ![multi-LoRA kernel 从点名单元数据到 shrink、expand（6 个 token、max_loras = 3）](/img/in-post/request-shapes-multi-lora-and-multimodal-lora-kernel-steps.svg){: style="max-height: 460px"}
 
 <aside class="notes" markdown="1">
-原文 /request-shapes-multi-lora-and-multimodal.html 三.2，原文里这张图可以逐步播放。token_lora_mapping = [1, 1, 2, −1, −1, 1]：稳定排序得点名单 [3, 4, 0, 1, 5, 2]；unique 得 active_lora_ids = [−1, 1, 2, −1]、num_tokens_per_lora = [2, 3, 1, 0]；前缀和 lora_token_start_loc = [0, 2, 5, 6, 0]。grid 第三维默认 max_loras + 1 = 4，lora_idx 0 和 3 读到 −1 直接 return；开 specialize_active_lora 时取不同值个数 3，向上取到捕获档位 [1, 2, 4] 里的 4。lora_idx 1 gather 第 0、1、5 行，lora_idx 2 gather 第 2 行；shrink 写 fp32 buffer（乘 scale），expand 乘 B 后加回 y，第 3、4 行只有基座 Wx。
+原文 /request-shapes-multi-lora-and-multimodal.html 二.2，原文里这张图可以逐步播放。token_lora_mapping = [1, 1, 2, −1, −1, 1]：稳定排序得点名单 [3, 4, 0, 1, 5, 2]；unique 得 active_lora_ids = [−1, 1, 2, −1]、num_tokens_per_lora = [2, 3, 1, 0]；前缀和 lora_token_start_loc = [0, 2, 5, 6, 0]。grid 第三维默认 max_loras + 1 = 4，lora_idx 0 和 3 读到 −1 直接 return；开 specialize_active_lora 时取不同值个数 3，向上取到捕获档位 [1, 2, 4] 里的 4。lora_idx 1 gather 第 0、1、5 行，lora_idx 2 gather 第 2 行；shrink 写 fp32 buffer（乘 scale），expand 乘 B 后加回 y，第 3、4 行只有基座 Wx。
 </aside>
 
 <!-- v -->
@@ -870,7 +941,7 @@ flowchart TB
 ![adapter 在磁盘、CPU LRU 与 GPU 槽位之间换入换出（max_loras = 2、max_cpu_loras = 3）](/img/in-post/request-shapes-multi-lora-and-multimodal-lora-lru-steps.svg){: style="max-height: 460px"}
 
 <aside class="notes" markdown="1">
-原文 /request-shapes-multi-lora-and-multimodal.html 三.3，原文里这张图可以逐步播放。请求流 a；b；a,b；c；a；d。GPU 层淘汰只把 lora_index_to_id 置 None，旧权重留在槽里，到下次换入才 reset_lora 清零；adapter 仍在 CPU 层，所以步 5 的 a 只 H2D、不读盘。CPU 层淘汰才真正丢弃：步 6 先读盘校验 d（CPU 侧暂时 4 个），再淘汰最旧的 b。读盘 4 次（步 1、2、4、6），只 H2D 1 次（步 5），零拷贝 1 次（步 3）。
+原文 /request-shapes-multi-lora-and-multimodal.html 二.3，原文里这张图可以逐步播放。请求流 a；b；a,b；c；a；d。GPU 层淘汰只把 lora_index_to_id 置 None，旧权重留在槽里，到下次换入才 reset_lora 清零；adapter 仍在 CPU 层，所以步 5 的 a 只 H2D、不读盘。CPU 层淘汰才真正丢弃：步 6 先读盘校验 d（CPU 侧暂时 4 个），再淘汰最旧的 b。读盘 4 次（步 1、2、4、6），只 H2D 1 次（步 5），零拷贝 1 次（步 3）。
 </aside>
 
 <!-- v -->
@@ -885,67 +956,9 @@ flowchart TB
 原文：[/request-shapes-multi-lora-and-multimodal.html](/request-shapes-multi-lora-and-multimodal.html)。图片示例 576 或 1,369 个 token；encoder 输出短命，KV 在生成期间持续驻留。
 </aside>
 
-<!-- v -->
-
-### 从 messages 到 token id
-
-| 步 | 函数 | 做什么 |
-|---:|---|---|
-| 1 | `OnlineRenderer.render_chat()` | 校验 `tool_choice` 与启动参数 |
-| 2 | `parse_chat_messages()` | 图片进 `mm_data`，留下占位 |
-| 3 | `safe_apply_chat_template()` | 选模板，Jinja 渲染出文本 |
-| 4 | `tokenize_prompts_async()` | 文本 → token id |
-| 5 | `_process_multimodal()` | 一个图片占位 → N 个 |
-| 6 | `Parser.adjust_request()` | 按 `tool_choice` 写约束 |
-| 7 | `InputProcessor.process_inputs()` | 并入停止 token |
-
-**引擎只看到 `prompt_token_ids`；模板就是训练格式，配错不报错。**
-
-<aside class="notes" markdown="1">
-原文：[/request-shapes-multi-lora-and-multimodal.html#2-渲染流水线从-http-请求到-enginecorerequest](/request-shapes-multi-lora-and-multimodal.html#2-渲染流水线从-http-请求到-enginecorerequest)。全在 API Server 进程、用 CPU，`--api-server-count` 加的就是这一段的并行度。原文这里是一张九个方框的流程图，幻灯片上改成表。模板四级来源：`--chat-template` → 不带 `tools` 时的 processor 模板 → `tokenizer_config.json` → vLLM 兜底文件；都没有就报 `ChatTemplateResolutionError`。`add_special_tokens` 默认关（模板已写 BOS）；多模态处理器在分词之后把一个占位换成 N 个；`InputProcessor` 把 `generation_config.json` 的 `eos_token_id` 并进停止集合。
-</aside>
-
-<!-- v -->
-
-### 实例：工具段占 232 个 token 里的 132 个
-
-```text
-<|im_start|>system
-You are Qwen, created by Alibaba Cloud. ...
-# Tools
-<tools>{"type": "function", "function": {"name": "get_weather", ...}}</tools>
-...<|im_end|>
-<|im_start|>user
-深圳现在多少度？<|im_end|>
-<|im_start|>assistant
-<tool_call>{"name": "get_weather", "arguments": {"city": "深圳"}}</tool_call><|im_end|>
-...
-<|im_start|>assistant
-```
-
-**Qwen2.5-7B-Instruct 两轮对话加一个工具：232 token，不带 `tools` 只有 100。**
-
-<aside class="notes" markdown="1">
-原文：[/request-shapes-multi-lora-and-multimodal.html#4-实例两轮对话加一个工具渲染出来是什么](/request-shapes-multi-lora-and-multimodal.html#4-实例两轮对话加一个工具渲染出来是什么)。节选，完整渲染见原文。工具定义与格式说明在最前面，`tools` 相同的请求共享这段前缀；改一个工具描述或调换顺序，后面整段都要重算。`<|im_start|>` / `<|im_end|>` 是特殊 token；`<tool_call>` 是单个普通 token，所以 `skip_special_tokens` 不会删掉它。排查用 `POST /tokenize`（加 `"return_token_strs": true`）：它走同一个 `preprocess_chat()`，返回的就是引擎会看到的那串。
-</aside>
-
-<!-- v -->
-
-### 模板与模型不配：五种坏法
-
-1. 模板不渲染工具：工具从不被调用，HTTP 200
-2. 轮次标记属于别的家族：被切成普通 token，停不下来
-3. `add_generation_prompt=false`：模型替用户接着说
-4. 思考开关传给不认识它的模板：被静默丢掉
-5. 调用格式与 `--tool-call-parser` 不配：调了工具，客户端收不到
-
-<aside class="notes" markdown="1">
-原文：[/request-shapes-multi-lora-and-multimodal.html#5-模板与模型不配时会怎样](/request-shapes-multi-lora-and-multimodal.html#5-模板与模型不配时会怎样)。第 2 条：Llama 3 的 `<|eot_id|>` 在 Qwen2.5 词表里被切成 7 个普通 token；模板结束一轮的 token 不在停止集合里也一样停不下来。第 4 条：Qwen3 的 `enable_thinking` 只能经 `chat_template_kwargs` 进模板，`resolve_chat_template_kwargs()` 过滤掉模板不引用的变量。第 5 条：Qwen2.5 的模板教 `<tool_call>` 包 JSON，对应 `hermes`；配成 `llama3_json` 构造时找不到 `<|python_tag|>`，每个请求都失败。没打工具定义时用 `examples/tool_chat_template_*.jinja`。
-</aside>
-
 ---
 
-## 10 · 输出在变：采样参数与结构化输出
+## 11 · 输出在变：采样参数与结构化输出
 
 **同一 batch 每行按自己的采样参数；grammar 变成每步一张 16 KB / 行的 bitmask**
 
@@ -1005,6 +1018,78 @@ You are Qwen, created by Alibaba Cloud. ...
 原文：[/output-changes-sampling-and-structured-output.html#四多卡与-pd-分离下的适配](/output-changes-sampling-and-structured-output.html#四多卡与-pd-分离下的适配)。TP：`lm_head` 按词表切，`Platform.use_all_gather()` 默认 True，CUDA 平台每个 rank 都得到完整 `[num_tokens, V]`；`sample_tokens(grammar_output)` 经共享内存一次广播；各 rank 自己采是为了让下一步输入直接留在本 rank 的 `InputBatch`，省一次广播，前提是 `set_random_seed(model_config.seed)` 对齐随机状态。例子 batch=64、TP=8：完整 bf16 logits 约 16 MB、每卡贡献 2 MB，all-gather 在 NVLink 上几十微秒。`external_launcher` 下每个 TP rank 一个调度器，异步编译会让各 rank 状态转换时刻不同而死锁，所以改同步编译。PD（NIXL toy proxy）：P 收到 `max_tokens=1` 的请求，同样等 grammar 就绪才调度、用掩码采出一个会被丢弃的 token；P 上的编译落在 $$Q_P$$，D 上的串在 $$T_{\text{handoff}}$$ 前。缓解：xgrammar 缓存让重复 schema 几乎免费；proxy 可在发往 P 的请求里去掉结构化输出参数。
 </aside>
 
+---
+
+## 12 · API Server：文本进、文本出
+
+**引擎只认 token id；两头的翻译都在 API Server 进程**
+
+- **进**：messages、工具定义 → chat template → token id
+- **出**：token → 文本 → `reasoning`、`tool_calls`、`content`
+- 模板教给模型的格式，就是解析器要认的格式
+
+<aside class="notes" markdown="1">
+原文：[/api-server-text-in-text-out.html](/api-server-text-in-text-out.html)。两头用同一个例子：Qwen2.5-7B-Instruct 带一个 `get_weather` 工具，进是 232 个 token，出是 20 个 token。这一层配错多半不报错：HTTP 200，内容不对。
+</aside>
+
+<!-- v -->
+
+### 从 messages 到 token id
+
+| 步 | 函数 | 做什么 |
+|---:|---|---|
+| 1 | `OnlineRenderer.render_chat()` | 校验 `tool_choice` 与启动参数 |
+| 2 | `parse_chat_messages()` | 图片进 `mm_data`，留下占位 |
+| 3 | `safe_apply_chat_template()` | 选模板，Jinja 渲染出文本 |
+| 4 | `tokenize_prompts_async()` | 文本 → token id |
+| 5 | `_process_multimodal()` | 一个图片占位 → N 个 |
+| 6 | `Parser.adjust_request()` | 按 `tool_choice` 写约束 |
+| 7 | `InputProcessor.process_inputs()` | 并入停止 token |
+
+**引擎只看到 `prompt_token_ids`；模板就是训练格式，配错不报错。**
+
+<aside class="notes" markdown="1">
+原文：[/api-server-text-in-text-out.html#2-渲染流水线从-http-请求到-enginecorerequest](/api-server-text-in-text-out.html#2-渲染流水线从-http-请求到-enginecorerequest)。全在 API Server 进程、用 CPU，`--api-server-count` 加的就是这一段的并行度。原文这里是一张九个方框的流程图，幻灯片上改成表。模板四级来源：`--chat-template` → 不带 `tools` 时的 processor 模板 → `tokenizer_config.json` → vLLM 兜底文件；都没有就报 `ChatTemplateResolutionError`。`add_special_tokens` 默认关（模板已写 BOS）；多模态处理器在分词之后把一个占位换成 N 个；`InputProcessor` 把 `generation_config.json` 的 `eos_token_id` 并进停止集合。
+</aside>
+
+<!-- v -->
+
+### 实例：工具段占 232 个 token 里的 132 个
+
+```text
+<|im_start|>system
+You are Qwen, created by Alibaba Cloud. ...
+# Tools
+<tools>{"type": "function", "function": {"name": "get_weather", ...}}</tools>
+...<|im_end|>
+<|im_start|>user
+深圳现在多少度？<|im_end|>
+<|im_start|>assistant
+<tool_call>{"name": "get_weather", "arguments": {"city": "深圳"}}</tool_call><|im_end|>
+...
+<|im_start|>assistant
+```
+
+**Qwen2.5-7B-Instruct 两轮对话加一个工具：232 token，不带 `tools` 只有 100。**
+
+<aside class="notes" markdown="1">
+原文：[/api-server-text-in-text-out.html#4-实例两轮对话加一个工具渲染出来是什么](/api-server-text-in-text-out.html#4-实例两轮对话加一个工具渲染出来是什么)。节选，完整渲染见原文。工具定义与格式说明在最前面，`tools` 相同的请求共享这段前缀；改一个工具描述或调换顺序，后面整段都要重算。`<|im_start|>` / `<|im_end|>` 是特殊 token；`<tool_call>` 是单个普通 token，所以 `skip_special_tokens` 不会删掉它。排查用 `POST /tokenize`（加 `"return_token_strs": true`）：它走同一个 `preprocess_chat()`，返回的就是引擎会看到的那串。
+</aside>
+
+<!-- v -->
+
+### 模板与模型不配：五种坏法
+
+1. 模板不渲染工具：工具从不被调用，HTTP 200
+2. 轮次标记属于别的家族：被切成普通 token，停不下来
+3. `add_generation_prompt=false`：模型替用户接着说
+4. 思考开关传给不认识它的模板：被静默丢掉
+5. 调用格式与 `--tool-call-parser` 不配：调了工具，客户端收不到
+
+<aside class="notes" markdown="1">
+原文：[/api-server-text-in-text-out.html#5-模板与模型不配时会怎样](/api-server-text-in-text-out.html#5-模板与模型不配时会怎样)。第 2 条：Llama 3 的 `<|eot_id|>` 在 Qwen2.5 词表里被切成 7 个普通 token；模板结束一轮的 token 不在停止集合里也一样停不下来。第 4 条：Qwen3 的 `enable_thinking` 只能经 `chat_template_kwargs` 进模板，`resolve_chat_template_kwargs()` 过滤掉模板不引用的变量。第 5 条：Qwen2.5 的模板教 `<tool_call>` 包 JSON，对应 `hermes`；配成 `llama3_json` 构造时找不到 `<|python_tag|>`，每个请求都失败。没打工具定义时用 `examples/tool_chat_template_*.jinja`。
+</aside>
+
 <!-- v -->
 
 ### 同一串 token → content / reasoning / tool_calls
@@ -1033,7 +1118,7 @@ flowchart LR
 **解析在 API Server；约束在前、解析在后。**
 
 <aside class="notes" markdown="1">
-原文：[/output-changes-sampling-and-structured-output.html#2-一个-delta-怎么流过解析器](/output-changes-sampling-and-structured-output.html#2-一个-delta-怎么流过解析器)，图按原图简化（原图还列出各方框里的方法名，以及最后写成 SSE chunk 那一步）。`DelegatingParser` 把流分成推理阶段与工具阶段：reasoning parser 按 token id 找结束标记（`deepseek_r1` 找 `</think>`；prompt 末尾已有 `</think>`，如 Qwen3 关思考，则从第一个 token 起推理已结束），切换那一步工具解析器的累计文本从结束标记之后重新开始，所以思考里写的 `<tool_call>` 不算调用。工具解析要 `--enable-auto-tool-choice` 与 `--tool-call-parser` 一起开；`hermes` 遇到坏 JSON 整段退回 `content`、HTTP 200；响应字段是 `reasoning`，`reasoning_content` 是旧名。解析是 API Server 里的纯 Python，每个 delta 重扫全文。
+原文：[/api-server-text-in-text-out.html#2-一个-delta-怎么流过解析器](/api-server-text-in-text-out.html#2-一个-delta-怎么流过解析器)，图按原图简化（原图还列出各方框里的方法名，以及最后写成 SSE chunk 那一步）。`DelegatingParser` 把流分成推理阶段与工具阶段：reasoning parser 按 token id 找结束标记（`deepseek_r1` 找 `</think>`；prompt 末尾已有 `</think>`，如 Qwen3 关思考，则从第一个 token 起推理已结束），切换那一步工具解析器的累计文本从结束标记之后重新开始，所以思考里写的 `<tool_call>` 不算调用。工具解析要 `--enable-auto-tool-choice` 与 `--tool-call-parser` 一起开；`hermes` 遇到坏 JSON 整段退回 `content`、HTTP 200；响应字段是 `reasoning`，`reasoning_content` 是旧名。解析是 API Server 里的纯 Python，每个 delta 重扫全文。
 </aside>
 
 <!-- v -->
@@ -1051,7 +1136,7 @@ flowchart LR
 **要格式保证就约束采样；`auto` 不标 `strict` 时格式全靠模型。**
 
 <aside class="notes" markdown="1">
-原文：[/output-changes-sampling-and-structured-output.html#6-和结构化输出的关系约束在前解析在后](/output-changes-sampling-and-structured-output.html#6-和结构化输出的关系约束在前解析在后)。`Parser.adjust_request()` 在请求进引擎前把约束写进 `SamplingParams.structured_outputs`：解析器声明了 `structural_tag_model` 且 `VLLM_ENFORCE_STRICT_TOOL_CALLING` 为真（默认）时走 xgrammar structural tag，约束的就是模板教的格式；否则退回 JSON schema。约束一旦写上，就付结构化输出的全部成本（grammar 编译落在 TTFT 上、每步填 bitmask）。推理模型下约束与解析都从 `</think>` 之后开始，由同一个 `is_reasoning_end_streaming()` 定位。
+原文：[/api-server-text-in-text-out.html#6-和结构化输出的关系约束在前解析在后](/api-server-text-in-text-out.html#6-和结构化输出的关系约束在前解析在后)。`Parser.adjust_request()` 在请求进引擎前把约束写进 `SamplingParams.structured_outputs`：解析器声明了 `structural_tag_model` 且 `VLLM_ENFORCE_STRICT_TOOL_CALLING` 为真（默认）时走 xgrammar structural tag，约束的就是模板教的格式；否则退回 JSON schema。约束一旦写上，就付结构化输出的全部成本（grammar 编译落在 TTFT 上、每步填 bitmask）。推理模型下约束与解析都从 `</think>` 之后开始，由同一个 `is_reasoning_end_streaming()` 定位。
 </aside>
 
 <!-- v -->
@@ -1069,12 +1154,12 @@ flowchart LR
 **名字整块发，参数按文本差分发；客户端拼完才是合法 JSON。**
 
 <aside class="notes" markdown="1">
-原文：[/output-changes-sampling-and-structured-output.html#5-实例流式输出一个工具调用](/output-changes-sampling-and-structured-output.html#5-实例流式输出一个工具调用)。Qwen2.5-7B-Instruct，`--enable-auto-tool-choice --tool-call-parser hermes`，`tool_choice` 缺省为 `auto`，不开投机解码。第 10–12 步（` "` `arguments` `":`）不发：后面还没有值。第 18 步一个 token 同时收尾参数对象、外层对象和换行，JSON 完整后才剥掉外层的 `}`。停止 token `<|im_end|>` 不进任何字段；流里出现过工具调用且不是点名函数，`finish_reason` 从 `stop` 改写成 `tool_calls`。
+原文：[/api-server-text-in-text-out.html#5-实例流式输出一个工具调用](/api-server-text-in-text-out.html#5-实例流式输出一个工具调用)。Qwen2.5-7B-Instruct，`--enable-auto-tool-choice --tool-call-parser hermes`，`tool_choice` 缺省为 `auto`，不开投机解码。第 10–12 步（` "` `arguments` `":`）不发：后面还没有值。第 18 步一个 token 同时收尾参数对象、外层对象和换行，JSON 完整后才剥掉外层的 `}`。停止 token `<|im_end|>` 不进任何字段；流里出现过工具调用且不是点名函数，`finish_reason` 从 `stop` 改写成 `tool_calls`。
 </aside>
 
 ---
 
-## 11 · 模型适配：变化落在哪一层
+## 13 · 模型适配：变化落在哪一层
 
 **模型变化按「算什么 / 状态长什么样 / 怎么算」落到模型层、运行时层、算子层**
 
@@ -1135,7 +1220,7 @@ flowchart TB
 
 ---
 
-## 12 · 硬件解耦：Platform 是边界，不是万能胶
+## 14 · 硬件解耦：Platform 是边界，不是万能胶
 
 **核心依赖抽象能力而非具体芯片；OOT 靠主仓库的稳定契约**
 
@@ -1147,19 +1232,7 @@ flowchart TB
 
 ---
 
-## 13 · Serving 的下一站：分布式智能操作系统
-
-**四转变：配置→自动计划、缓存→分布式状态、执行→多阶段、目标→Goodput**
-
-![AI Serving Operating System 的计算、状态与编排层次](/img/in-post/future-of-serving-infra-ai-serving-os-layers.svg){: style="max-height: 400px"}
-
-<aside class="notes" markdown="1">
-原文：[/future-of-serving-infra.html](/future-of-serving-infra.html)。未来系统还要管理可编排计算、可迁移状态、可恢复请求、异构资源和动态执行计划；vLLM 当前代表 Runtime 层。多阶段执行不止 PD：encoder 独立成池（交给 P 的 encoder 输出比 KV 小约 20 倍）、多模型级联与路由，每个阶段各出一份执行计划；多租户时 Goodput 里每个租户各一项 SLO。
-</aside>
-
----
-
-## 14 · vLLM 与 SGLang：同一请求，两种状态组织
+## 15 · vLLM 与 SGLang：同一请求，两种状态组织
 
 | 维度 | vLLM v0.27.1 | SGLang v0.5.18 |
 |---|---|---|
@@ -1196,6 +1269,18 @@ flowchart TB
 
 ---
 
+## 16 · Serving 的下一站：分布式智能操作系统
+
+**四转变：配置→自动计划、缓存→分布式状态、执行→多阶段、目标→Goodput**
+
+![AI Serving Operating System 的计算、状态与编排层次](/img/in-post/future-of-serving-infra-ai-serving-os-layers.svg){: style="max-height: 400px"}
+
+<aside class="notes" markdown="1">
+原文：[/future-of-serving-infra.html](/future-of-serving-infra.html)。未来系统还要管理可编排计算、可迁移状态、可恢复请求、异构资源和动态执行计划；vLLM 当前代表 Runtime 层。多阶段执行不止 PD：encoder 独立成池（交给 P 的 encoder 输出比 KV 小约 20 倍）、多模型级联与路由，每个阶段各出一份执行计划；多租户时 Goodput 里每个租户各一项 SLO。
+</aside>
+
+---
+
 ## 同一个请求的五笔账
 
 | 篇 | 这个请求遭遇了什么 | 数字 |
@@ -1214,13 +1299,13 @@ flowchart TB
 
 ---
 
-## 两条判断贯穿十四篇
+## 两条判断贯穿十六篇
 
 - **KV 是一切约束的源头**：并发上限、抢占、前缀复用、Decode 带宽与 PD 交接。
 - **调度单位是 token**：budget、chunk、投机 lookahead 与 encoder 预算都围绕 token 推进。
 
 <aside class="notes" markdown="1">
-系列总结：[/deep-dive-into-vllm-series-recap-and-self-test.html](/deep-dive-into-vllm-series-recap-and-self-test.html)。《系列总结与通关自测》回顾十四篇正文并提供通关自测。
+系列总结：[/deep-dive-into-vllm-series-recap-and-self-test.html](/deep-dive-into-vllm-series-recap-and-self-test.html)。《系列总结与通关自测》回顾十六篇正文并提供通关自测。
 </aside>
 
 ---
@@ -1236,7 +1321,7 @@ flowchart TB
 **跨档的只有两个特例：KV 块，和 PD 分离的源块。**
 
 <aside class="notes" markdown="1">
-系列总结第三章第 2 节的全系列对象总表：[/deep-dive-into-vllm-series-recap-and-self-test.html#2-全系列的对象总表谁创建活在哪一侧活多久谁能看见](/deep-dive-into-vllm-series-recap-and-self-test.html#2-全系列的对象总表谁创建活在哪一侧活多久谁能看见)。那张表按十四篇各自的对象表合成，共 14 行，每行写明谁创建、活在哪一侧、活多久、谁能看见。两个跨档特例的细节：KV 块住在实例级的池子里，却按请求级的节奏分配与归还；PD 分离里 P 侧的源块由对端决定何时释放，比 P 侧的请求活得久。另外两条结论：显存里住着五样长期对象（权重、KV 池、CUDA Graph、adapter 槽位、激活峰值），它们互相挤占，而其中只有 KV 池是「越大越好」的，这是启动参数之间那些反直觉联动的来源；真正的 KV 张量从头到尾没动过——分页、复用、驱逐、抢占改的都是 CPU 侧那些块对象的字段和块号列表，唯一的例外是 PD 分离里跨机器的那次真实拷贝。
+系列总结第三章第 2 节的全系列对象总表：[/deep-dive-into-vllm-series-recap-and-self-test.html#2-全系列的对象总表谁创建活在哪一侧活多久谁能看见](/deep-dive-into-vllm-series-recap-and-self-test.html#2-全系列的对象总表谁创建活在哪一侧活多久谁能看见)。那张表按各篇的对象表合成，共 15 行，每行写明谁创建、活在哪一侧、活多久、谁能看见。两个跨档特例的细节：KV 块住在实例级的池子里，却按请求级的节奏分配与归还；PD 分离里 P 侧的源块由对端决定何时释放，比 P 侧的请求活得久。另外两条结论：显存里住着五样长期对象（权重、KV 池、CUDA Graph、adapter 槽位、激活峰值），它们互相挤占，而其中只有 KV 池是「越大越好」的，这是启动参数之间那些反直觉联动的来源；真正的 KV 张量从头到尾没动过——分页、复用、驱逐、抢占改的都是 CPU 侧那些块对象的字段和块号列表，唯一的例外是 PD 分离里跨机器的那次真实拷贝。
 </aside>
 
 ---
@@ -1265,5 +1350,5 @@ flowchart TB
 - **回看总纲**：[/deep-dive-into-vllm.html](/deep-dive-into-vllm.html)
 
 <aside class="notes" markdown="1">
-正文顺序为 01–14；系列总结与自测编号为 15。所有结论与数字以对应正文为准。
+正文顺序为 01–16；系列总结与自测编号为 17。所有结论与数字以对应正文为准。
 </aside>

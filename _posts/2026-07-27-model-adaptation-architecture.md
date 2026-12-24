@@ -1,7 +1,7 @@
 ---
 layout: post
 series: deep-dive-into-vllm
-title: 大模型推理系统揭秘（11）：模型适配：如何跟上变化极快的模型世界？
+title: 大模型推理系统揭秘（13）：模型适配：如何跟上变化极快的模型世界？
 tags: [AI, AI-Infra, Inference]
 catalog: true
 updated: 2026-12-11

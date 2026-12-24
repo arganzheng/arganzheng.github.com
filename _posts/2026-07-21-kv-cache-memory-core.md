@@ -69,8 +69,8 @@ flowchart TB
 - **一个 KV 块的生命周期**（[第三章](#三一个-kv-块的完整生命周期分配写入读取归还)）：块从 BlockPool 分配，Prefill 批量写、Decode 逐 slot 追加，kernel 只按 Block Table 读；请求结束后引用计数归零、块进空闲队列，下一件事「复用」就从这里接上。
 - **相同前缀只存一份**（[第四章](#四prefix-cache命中怎么找谁先被驱逐)）：复用减少的既是显存也是计算——命中的那段 prefill 一个 token 都不用算。代价是命中率不稳定，第 6 节列出它塌掉的五种负载。
 - **有些层不必存整条序列**（[第五章](#五混合-kv一个模型里有几种注意力)）：这一项只对混合注意力的模型有效，但效果很大（Gemma-3-27B 的 32K 请求差 5.2 倍）；代价是分组填充与 cascade attention 用不上。
-- **每 token 的字节本身可以更小**（[第六章](#六kv-cache-还能更小吗结构数值与分层存储)）：结构级的 GQA / MLA 是模型选型时就定下的，推理侧只能接受；数值级的量化是启动参数，代价是精度要自己验证。
-- **还是不够**（[第六章第 4 节](#4-kv-cache-offloading-与-swapping)）：往下一层存的代价是 PCIe 往返，抢占的代价是重算——两者都不是「省显存」，而是把显存压力换成别的开销。
+- **每 token 的字节本身可以更小**（[第六章](#六kv-cache-还能更小吗结构与数值)）：结构级的 GQA / MLA 是模型选型时就定下的，推理侧只能接受；数值级的量化是启动参数，代价是精度要自己验证。
+- **还是不够**（[第六章第 4 节](#4-还是放不下重算或者从别处取回)）：抢占靠重算，被驱逐的前缀可以从 CPU 取回。两者都不是「省显存」，而是把显存压力换成别的开销；怎样取、取回值不值得，见[《KV 分层与共享》](/tiered-and-shared-kv-cache.html)。
 
 ### 2. 显存域里的几个对象：谁创建、活在哪一侧、活多久、谁能看见
 
@@ -112,7 +112,7 @@ Table: 显存域里的核心对象及其生命周期
 | 三 | 一个 KV 块的完整生命周期 | 分配（BlockPool、allocate_slots）<br/>写入、读取<br/>归还与复用（空闲队列、引用计数、驱逐） |
 | 四 | Prefix Cache：命中怎么找、谁先被驱逐 | 块哈希与 extra_keys<br/>find_longest_cache_hit 与容量检查<br/>五个请求共享 system prompt 的逐步推演<br/>驱逐顺序、命中率为什么会塌 |
 | 五 | 混合 KV：一个模型里有几种注意力 | 各类层的 KV 形状与寿命、KVCacheSpec 家族<br/>KV cache group 与页大小统一<br/>滑窗组的块表、混合模型的命中查找<br/>Gemma-3-27B 算账与代价 |
-| 六 | KV Cache 还能更小吗：结构、数值与分层存储 | GQA / MQA、MLA<br/>KV 量化（dtype、scale、后端支持、容量算账）<br/>Offloading 与 Swapping |
+| 六 | KV Cache 还能更小吗：结构与数值 | GQA / MQA、MLA<br/>KV 量化（dtype、scale、后端支持、容量算账）<br/>放不下时重算或取回 |
 | 七 | 本文小结 |  |
 | 八 | 自测 | 6 道题 |
 
@@ -631,7 +631,7 @@ gpt-oss-120b 是另一种比例：36 层里 18 层全注意力、18 层滑窗，
 
 开关是 `--disable-hybrid-kv-cache-manager`：默认 `None`，由 vLLM 按平台、KV connector 和模型自动决定；显式设成 `False` 而配置又不支持时会报错。
 
-## 六、KV Cache 还能更小吗：结构、数值与分层存储
+## 六、KV Cache 还能更小吗：结构与数值
 
 第四、五章都是在「已经要存这么多」的前提下管好显存。这一章换个方向：本来要存的量能不能更少，每个元素能不能更小。三个层面互不冲突，可以叠加：
 
@@ -780,29 +780,14 @@ Table: Llama-3-70B / 8×H100 每卡 50 GiB KV 池在 BF16 与 FP8 下的并发�
 3. **PD 分离**：NIXL connector 握手时比对的兼容性哈希（`compute_nixl_compatibility_hash()`）把 `cache_dtype` 算了进去，`enforce_handshake_compat` 默认开启，Prefill 和 Decode 两端的 `kv_cache_dtype` 必须一致；一致时每个请求要传的字节数减半。
 4. **Offload**：存到 CPU 的是块的原始字节，FP8 的块在 CPU 上也只占一半，PCIe 搬运量同样减半。
 
-### 4. KV Cache Offloading 与 Swapping
+### 4. 还是放不下：重算，或者从别处取回
 
-当 GPU 显存不足时，KV Cache 还可以放到更低层的存储：
+显存满了，块就要离开。vLLM 在两个场合的处理不同：
 
-| 层级 | 容量 | 带宽 | 延迟 | 存什么 |
-|---|---|---|---|---|
-| **GPU HBM**（热） | 10–80 GB | 3.35 TB/s (H100) | ~ns | 活跃请求的 KV + 当前的 Prefix Cache |
-| **CPU DRAM**（温） | 256 GB–2 TB | ~200 GB/s（经 PCIe Gen5 约 64 GB/s 回到 GPU） | ~100 ns | 从 GPU 上驱逐的前缀块（Prefix Cache 的二级缓存） |
-| **NVMe SSD**（冷） | 1–16 TB | ~7 GB/s | ~10 μs | 长期前缀缓存（较新的方向） |
+- **抢占**：`Scheduler._preempt_request()` 归还全部块，把 `num_computed_tokens` 置零，恢复时重算。归还的块哈希还在，大部分前缀仍能命中，实际重算的很少；
+- **前缀驱逐**：默认直接丢弃。设置 `--kv-offloading-size` 后，块在 CPU 内存里还有一份副本，被驱逐之后能取回来，不必重算。这要求 connector 支持混合 KV（第五章第 6 节），否则滑窗模型会退回不区分窗口的显存占用。
 
-Table: KV Cache 的分层存储
-
-当 GPU 显存不够时，有三种应对策略，代价各不相同：
-
-| 策略 | 做法 | 优点 | 缺点 |
-|---|---|---|---|
-| **Recomputation**（重算） | 直接释放 KV，恢复时从头算 | 无传输开销，不占 CPU 内存 | 浪费 GPU 算力 |
-| **Swapping**（换出） | KV 块 GPU→CPU，恢复时回传 | 保留了已算结果 | 吃 PCIe 带宽 |
-| **Quantization + Offload** | 量化后再换出 | 传输量减半 | 额外精度损失 |
-
-Table: 显存不够时的三种应对策略
-
-vLLM V1 抢占时用 **Recomputation**（`Scheduler._preempt_request()` 归还全部块、把 `num_computed_tokens` 置零），因为在 Prefix Cache 存在的情况下，重算的实际成本远低于理论最坏情况——大部分前缀块仍在缓存中可复用（前提是第四章那几种塌方没有发生）。CPU 这一层在 v0.27.1 里不是抢占时的换出目的地，而是通过 KV connector 接入的二级缓存：设置 `kv_offloading_size`（GiB）后，`kv_offloading_backend`（`native` 或 `lmcache`）把块存到 CPU，前缀在 GPU 上被驱逐之后还能读回来，而不必重算。这条路要求 connector 支持混合 KV（第五章第 6 节），否则滑窗模型会退回不区分窗口的显存占用。
+副本还可以放到磁盘或别的机器。每一层取回要多久、什么时候不如重算、多个实例怎样共享，见[《KV 分层与共享》](/tiered-and-shared-kv-cache.html)。
 
 <details markdown="1">
 <summary><b>📂 本章源码导航</b></summary>
@@ -837,7 +822,7 @@ Table: KV Cache 与 PagedAttention 源码导航
 - Prefix Cache 用链式哈希做键（`extra_keys` 隔离 LoRA、多模态、`cache_salt`），从链头逐块查到第一个未命中为止，命中上限是 `num_tokens - 1`；命中的块若还在空闲队列里，要算进本次分配的容量。空闲块按 LRU 排队、同一请求的链尾先走，驱逐是分配时顺手做的。前缀不稳定、工作集超过块池、高负载、抢占与多实例、整块粒度，都会让命中率塌下去。
 - 混合模型里各层的 KV 寿命不同：vLLM 把层按规格分成层数相同、页大小相同的 KV cache group，共用一个块池；滑窗组每步把窗口外的块换成 null_block 归还。Gemma-3-27B 的 32K 请求因此从 15.5 GiB 降到约 3 GiB；代价是分组填充、部分功能不支持，以及 KV connector 必须支持 HMA。
 - 让 KV Cache 更小有三个正交层面：系统管理层（分页、Prefix Cache、混合 KV 管理）、模型架构层（MQA / GQA / MLA）、数值层（KV 量化）。H100 默认的 FlashAttention 后端只支持 E4M3 按张量量化，scale 是每层一对标量；Llama-3-70B 换成 FP8 后每卡并发上限翻倍，PD 两端的 `kv_cache_dtype` 必须一致。
-- 显存不够时 vLLM V1 抢占用重算，CPU 层是 Prefix Cache 的二级缓存而不是换出目的地。
+- 显存不够时 vLLM 抢占用重算；CPU 层是 Prefix Cache 的二级缓存，不是抢占时的换出目的地（[《KV 分层与共享》](/tiered-and-shared-kv-cache.html)）。
 
 ## 八、自测
 
@@ -889,7 +874,7 @@ Table: KV Cache 与 PagedAttention 源码导航
 
    </details>
 
-[^q0]: **放在哪里**：按块放。请求到达时不知道它会生成 300 还是 20K 个 token，按最坏情况预留连续显存会让有效数据不到三成；PagedAttention 把每个请求的 KV 切成固定大小（`block_size`，默认 16 token）的块，用多少申请多少、块之间不要求相邻——`KVCacheManager` 管每个请求的块列表、`BlockPool` 管空闲块与引用计数、Block Table 是逻辑块到物理块的映射，attention kernel 经它查地址（[第二章](#二pagedattention-的数学本质与源码实现)）。**如何复用**：Prefix Cache——块写满才进缓存，用链式哈希（前一块的哈希 + 本块 token + extra_keys）做键、`ref_cnt` 让多个请求共享同一物理块；2000 token 的 system prompt 是 125 个整块，第二个请求全部命中（[第四章](#四prefix-cache命中怎么找谁先被驱逐)）。混合模型里各层寿命不同，滑窗层只留窗口里的块（[第五章](#五混合-kv一个模型里有几种注意力)）。**何时释放**：Prefill 批量写入 → Decode 每步追加一个 slot、块满了再申请 → 完成或被抢占时反序归还；`ref_cnt` 为零的块进空闲队列、仍可被后来者命中，直到被分配时顺手驱逐（[第三章](#三一个-kv-块的完整生命周期分配写入读取归还)）。让 KV 更小还有结构（GQA / MLA）和数值（FP8）两层，显存不够时 V1 用重算而不是换出（[第六章](#六kv-cache-还能更小吗结构数值与分层存储)）。
+[^q0]: **放在哪里**：按块放。请求到达时不知道它会生成 300 还是 20K 个 token，按最坏情况预留连续显存会让有效数据不到三成；PagedAttention 把每个请求的 KV 切成固定大小（`block_size`，默认 16 token）的块，用多少申请多少、块之间不要求相邻——`KVCacheManager` 管每个请求的块列表、`BlockPool` 管空闲块与引用计数、Block Table 是逻辑块到物理块的映射，attention kernel 经它查地址（[第二章](#二pagedattention-的数学本质与源码实现)）。**如何复用**：Prefix Cache——块写满才进缓存，用链式哈希（前一块的哈希 + 本块 token + extra_keys）做键、`ref_cnt` 让多个请求共享同一物理块；2000 token 的 system prompt 是 125 个整块，第二个请求全部命中（[第四章](#四prefix-cache命中怎么找谁先被驱逐)）。混合模型里各层寿命不同，滑窗层只留窗口里的块（[第五章](#五混合-kv一个模型里有几种注意力)）。**何时释放**：Prefill 批量写入 → Decode 每步追加一个 slot、块满了再申请 → 完成或被抢占时反序归还；`ref_cnt` 为零的块进空闲队列、仍可被后来者命中，直到被分配时顺手驱逐（[第三章](#三一个-kv-块的完整生命周期分配写入读取归还)）。让 KV 更小还有结构（GQA / MLA）和数值（FP8）两层，显存不够时 V1 用重算而不是换出（[第六章](#六kv-cache-还能更小吗结构与数值)）。
 [^q1]: **怎么找**：请求侧在 token 追加时为每个写满的块算链式哈希，`find_longest_cache_hit` 从链头逐块查 `cached_block_hash_to_block`，第一块未命中就停；上限是 `num_tokens - 1`，所以 prompt 完全相同时最后一整块也要重算。命中的块若 `ref_cnt == 0`（还在空闲队列里），要和新块一起算进容量，容量不够就整个请求等待、不 touch。**先丢哪些**：空闲队列按 LRU 排序，同一请求归还的块链尾在前（`free()` 用 `reversed()`），没 hash 的块直接插到队首；驱逐发生在 `get_new_blocks()` 从队首取块时。**什么负载会塌**：前缀开头有变化的内容、工作集超过块池（轮转访问时 LRU 命中率接近 0）、高负载下空闲块少、抢占与不感知前缀的多实例路由、整块粒度。详见[第四章](#四prefix-cache命中怎么找谁先被驱逐)。
 [^q2]: vLLM 按每层的 `KVCacheSpec` 分桶，再切成层数相同、页大小相同的 KV cache group，所有组共用一个 `BlockPool`；block_id j 在各个 `KVCacheTensor` 里的第 j 格归当前持有它的组。滑窗组每步把窗口外的块换成 null_block 归还，Mamba 组每个请求只留一份状态；命中查找由 `HybridKVCacheCoordinator` 对齐到各组共同的长度。Gemma-3-27B 一个 32K 请求从 15.5 GiB 降到约 2.98 GiB（5.2 倍）；代价是分组填充（滑窗部分最多 15%）、cascade attention 等功能不可用、KV connector 必须支持 HMA。详见[第五章](#五混合-kv一个模型里有几种注意力)。
 [^q3]: FP8 每个元素从 2 字节降到 1 字节：Llama-3-70B / 8×H100 每卡 50 GiB 的块池从 81,920 块变成 163,840 块，8K 请求的并发上限从 160 到 320，decode 每步读的 KV 也减半。按张量的 FP8 用每层一对标量 `k_scale` / `v_scale`，从 checkpoint 读、没有就是 1.0；per-token-head 模式在写入时动态算 scale，多占约 3% 显存，只有 Triton 后端支持。H100 上默认的 FlashAttention（FA3）只支持 E4M3。代价是精度（K 的误差经 softmax 放大，scale 为 1.0 时风险最大），PD 分离两端的 `kv_cache_dtype` 必须一致。详见[第六章第 3 节](#3-kv-量化每个元素占几个字节)。

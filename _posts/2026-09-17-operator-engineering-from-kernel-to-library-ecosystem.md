@@ -92,7 +92,7 @@ updated: 2026-12-19
 
 地图上和算子有关的内容已经很多，但都停在「一个算子」或「一个框架」的粒度上：怎样定义和注册一个算子、怎样写一个快的 kernel、怎样把它接进 vLLM，以及《算子开发》讲的一个算子从需求到交付、多个实现怎样选。这些系列合起来给出了所有机制，但有三处只能给结论、给不出体系：
 
-1. **一个算子放在哪一层、归谁**。[《GPU Kernel 工程（10）：剖析、测试与贡献》](/kernel-profiling-testing-and-contribution.html)讲了一个 kernel 怎样接进 vLLM，[《大模型推理系统揭秘（12）：硬件解耦》](/hardware-abstraction-and-portability.html)讲了 Platform 与 Attention Backend 的选择，《算子开发》的[《多实现的选择与回退》](/multiple-implementations-selection-and-fallback.html)讲了同一处的多个实现怎样选，但都没有讲一个新写的 kernel 该留在引擎里、贡献给独立的库，还是交给编译器，也没有讲各层由谁维护、团队之间的契约签在哪一层。
+1. **一个算子放在哪一层、归谁**。[《GPU Kernel 工程（10）：剖析、测试与贡献》](/kernel-profiling-testing-and-contribution.html)讲了一个 kernel 怎样接进 vLLM，[《大模型推理系统揭秘（14）：硬件解耦》](/hardware-abstraction-and-portability.html)讲了 Platform 与 Attention Backend 的选择，《算子开发》的[《多实现的选择与回退》](/multiple-implementations-selection-and-fallback.html)讲了同一处的多个实现怎样选，但都没有讲一个新写的 kernel 该留在引擎里、贡献给独立的库，还是交给编译器，也没有讲各层由谁维护、团队之间的契约签在哪一层。
 2. **正确与性能怎样持续地保证**。容忍度、确定性、批不变、调优配置、性能回归各在不同的系列里出现过一次，没有作为一个体系讲：谁定标准、谁签字、换了实现之后哪些缓存和 CUDA Graph 要失效。
 3. **算子库之间的关系**。没有一篇讲过 FlashInfer、TE、DeepGEMM 这类独立算子库在生态里的位置，引擎什么时候该把外部实现 fork 回来，两个引擎依赖同一个库的不同版本意味着什么。
 

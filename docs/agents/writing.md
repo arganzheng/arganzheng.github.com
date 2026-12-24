@@ -120,7 +120,8 @@ Series members / dates / pinned checkouts: `docs/agents/series.md`.
 - Why a series sits where it does is stated directly, not as a change: never 「它曾在本图作为
   选修……到 2026 年这个理由不再成立」 / 「地图最初把它列为…」.
 - Across series, link backward only: a post may link to an earlier-dated post of another series,
-  never to a later-dated one (roadmaps excepted, see `series.md`). Within a series, pointers to
+  never to a later-dated one (exceptions: roadmaps, see `series.md`; content moved out of a post into
+  a later series leaves one conclusion and a link there). Within a series, pointers to
   later posts are fine.
 - In-series pointers are titles with links, not numbers:
   `[《Scheduler》](/scheduler-batch-and-fairness.html)`, never 「第四篇」 / 「（04）」 / a 「机制见」

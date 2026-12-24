@@ -13,7 +13,7 @@ updated: 2026-12-11
 
 多模态推理有两类负载。**生成类**是图像与视频的扩散模型，本系列从[《负载画像》](/diffusion-inference-workload-anatomy-and-cost-ledger.html)开始的九篇讲它。**理解类**是视觉语言模型——VLM（Vision-Language Model，视觉语言模型），例如 Qwen2.5-VL、Qwen3-VL：一个视觉编码器把图片变成一串向量，接在文本 token 中间送进一个普通的 LLM，回答仍然是一个 token 一个 token 地生成。
 
-理解类负载跑在 vLLM、SGLang 这类 LLM serving 引擎里，KV cache、连续批处理、chunked prefill、PD 分离（prefill 与 decode 分到两组实例上）都照样成立。引擎为图片多做的事——占位符展开、encoder 预算、`EncoderCacheManager`、多模态 prefix cache 的哈希——在[《大模型推理系统揭秘》的《请求形态的扩展：multi-LoRA 与多模态》](/request-shapes-multi-lora-and-multimodal.html)（下文简称 vLLM 09）里已经按源码讲过；编码器本身的算量与 image token 的字节数在[《现代 LLM 结构》的《多模态：vision encoder 的算量与 image token 的 KV 代价》](/multimodal-vision-encoder-cost-and-image-token-kv.html)里推导过。本篇不重讲这些机制，只回答一个 serving 侧的问题：**同样一个 7B 的 LLM 服务，请求里带上图片、多张图片、一段视频之后，账上多出了哪几项，每一项有多大，引擎用什么办法把它们减下来。**
+理解类负载跑在 vLLM、SGLang 这类 LLM serving 引擎里，KV cache、连续批处理、chunked prefill、PD 分离（prefill 与 decode 分到两组实例上）都照样成立。引擎为图片多做的事——占位符展开、encoder 预算、`EncoderCacheManager`、多模态 prefix cache 的哈希——在[《大模型推理系统揭秘》的《请求形态的扩展：multi-LoRA 与多模态》](/request-shapes-multi-lora-and-multimodal.html)（下文简称 vLLM 10）里已经按源码讲过；编码器本身的算量与 image token 的字节数在[《现代 LLM 结构》的《多模态：vision encoder 的算量与 image token 的 KV 代价》](/multimodal-vision-encoder-cost-and-image-token-kv.html)里推导过。本篇不重讲这些机制，只回答一个 serving 侧的问题：**同样一个 7B 的 LLM 服务，请求里带上图片、多张图片、一段视频之后，账上多出了哪几项，每一项有多大，引擎用什么办法把它们减下来。**
 
 本篇要回答的核心问题是：
 
@@ -114,7 +114,7 @@ Table: 本文的章节安排
 
 ## 二、一张图进来之后多出来的对象
 
-一个带图请求在 vLLM 里走过三个进程：API server 做输入处理（调用 Hugging Face 的 processor，下文简称 HF processor），EngineCore 里的调度器记账，Worker 在 GPU 上先跑视觉编码器、再跑 LLM。路径本身见 vLLM 09 的[「输入处理流水线」](/request-shapes-multi-lora-and-multimodal.html#1-输入处理流水线hf-processor-的复用与缓存)与[「多模态 token 与占位符如何进入 prompt」](/request-shapes-multi-lora-and-multimodal.html#2-多模态-token-与占位符如何进入-prompt)两节。这里把路径上每一段的大小与耗时标出来：
+一个带图请求在 vLLM 里走过三个进程：API server 做输入处理（调用 Hugging Face 的 processor，下文简称 HF processor），EngineCore 里的调度器记账，Worker 在 GPU 上先跑视觉编码器、再跑 LLM。路径本身见 vLLM 10 的[「输入处理流水线」](/request-shapes-multi-lora-and-multimodal.html#1-输入处理流水线hf-processor-的复用与缓存)与[「多模态 token 与占位符如何进入 prompt」](/request-shapes-multi-lora-and-multimodal.html#2-多模态-token-与占位符如何进入-prompt)两节。这里把路径上每一段的大小与耗时标出来：
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 430}}}%%
@@ -240,7 +240,7 @@ $$
 
 ### 2. 8 张图的请求在 chunked prefill 下怎样走
 
-把第一章表里 8 张 1024² 图的请求放进 vLLM：`vllm serve` 在 H100 上的 `max_num_batched_tokens` 默认是 8192，11,152 个 token 要分两步 prefill。vLLM 的调度器只为与本步 token 窗口重叠的图安排编码，而且一张图必须整张编码（vLLM 09 的[「encoder 的独立执行与预算」](/request-shapes-multi-lora-and-multimodal.html#3-encoder-的独立执行与预算)）。每步的 encoder 预算是 `max(max_num_batched_tokens, 单个图片或视频的最大 token 数)`，Qwen2.5-VL 默认 114,688，所以跨窗口的第 6 张也放得下：
+把第一章表里 8 张 1024² 图的请求放进 vLLM：`vllm serve` 在 H100 上的 `max_num_batched_tokens` 默认是 8192，11,152 个 token 要分两步 prefill。vLLM 的调度器只为与本步 token 窗口重叠的图安排编码，而且一张图必须整张编码（vLLM 10 的[「encoder 的独立执行与预算」](/request-shapes-multi-lora-and-multimodal.html#3-encoder-的独立执行与预算)）。每步的 encoder 预算是 `max(max_num_batched_tokens, 单个图片或视频的最大 token 数)`，Qwen2.5-VL 默认 114,688，所以跨窗口的第 6 张也放得下：
 
 | 步 | 本步 token 窗口 | 本步编码的图 | 编码 | prefill | 这一步多长 |
 |---|---|---|---:|---:|---:|
@@ -270,7 +270,7 @@ Table: 8 张 1024² 图的请求在 chunked prefill 下的两步（Qwen2.5-VL-7B
 
 Table: 控制 image token 数的旋钮
 
-最后一行要注意：剪枝发生在编码**之后**，省的是 LLM 的 prefill 与 KV，编码器照样要算全部帧。机制见 vLLM 09 的[「视频与音频：差在哪里」](/request-shapes-multi-lora-and-multimodal.html#7-视频与音频差在哪里)。
+最后一行要注意：剪枝发生在编码**之后**，省的是 LLM 的 prefill 与 KV，编码器照样要算全部帧。机制见 vLLM 10 的[「视频与音频：差在哪里」](/request-shapes-multi-lora-and-multimodal.html#7-视频与音频差在哪里)。
 
 ## 五、图像 token 进 KV cache 的显存账
 
@@ -287,7 +287,7 @@ Table: 一张 1024² 图的 KV 与 encoder 输出
 
 **说明**：
 
-1. **KV 是 encoder 输出的几倍，而且活得久得多。**比值等于 $$2 L \cdot n_{kv} d_\text{head} / d_\text{model}$$：K、V 两份，乘层数，乘 KV 头的总维度与模型维度之比。Qwen2.5-VL 是 8，vLLM 09 里 Llama-3-70B 规格的例子是 20（[「显存账：encoder 输出与 KV 之争」](/request-shapes-multi-lora-and-multimodal.html#6-显存账encoder-输出与-kv-之争)）。
+1. **KV 是 encoder 输出的几倍，而且活得久得多。**比值等于 $$2 L \cdot n_{kv} d_\text{head} / d_\text{model}$$：K、V 两份，乘层数，乘 KV 头的总维度与模型维度之比。Qwen2.5-VL 是 8，vLLM 10 里 Llama-3-70B 规格的例子是 20（[「显存账：encoder 输出与 KV 之争」](/request-shapes-multi-lora-and-multimodal.html#6-显存账encoder-输出与-kv-之争)）。
 2. **Qwen3-VL 的 encoder 输出是 4 份。**它的 deepstack 把视觉编码器第 8、16、24 层的特征也送进 LLM 的前几层，所以每个 image token 的 encoder 输出是 $$4096 \times (1 + 3)$$ 维。这会影响第七章：编码器单独部署时，每个 image token 要传的字节是 Qwen2.5-VL 的 4.6 倍。
 
 ### 2. 一个 KV 池能放多少个带图请求
@@ -323,8 +323,8 @@ Table: vLLM 里一张图的四层缓存
 **说明**：
 
 1. **四层的键是同一个 `mm_hash`，值越往下越贵。**processor cache 存像素张量，encoder cache 和 EC connector 存 encoder 输出，prefix cache 存 KV。命中越靠下的层，省掉的计算越多。图里假设这张图从 prompt 的第 12 个 token 开始，KV 块哈希的 extra key 是图的哈希加「图的起点相对块起点的偏移」，所以块 0 是 12、块 1 是 −4。
-2. **encoder cache 很小、活得很短。**它的容量按 embedding 个数算，默认约 83 张 1024² 图（784 MiB）；一张图的占位区间 prefill 完，它就进入可驱逐队列（vLLM 09 的[「`EncoderCacheManager`」一节](/request-shapes-multi-lora-and-multimodal.html#4-encodercachemanagerencoder-输出的分配与释放)）。跨请求的命中要靠两个请求离得足够近。
-3. **prefix cache 的命中条件最严。**同一张图，前面的系统提示词或对话历史变了一个 token，后面的块哈希就全不一样；图换了位置也不命中（vLLM 09 的[「多模态 prefix cache」一节](/request-shapes-multi-lora-and-multimodal.html#5-多模态-prefix-cache哈希与复用条件)）。多轮对话是它最理想的场景：历史原样渲染，图一直在同一个位置。
+2. **encoder cache 很小、活得很短。**它的容量按 embedding 个数算，默认约 83 张 1024² 图（784 MiB）；一张图的占位区间 prefill 完，它就进入可驱逐队列（vLLM 10 的[「`EncoderCacheManager`」一节](/request-shapes-multi-lora-and-multimodal.html#4-encodercachemanagerencoder-输出的分配与释放)）。跨请求的命中要靠两个请求离得足够近。
+3. **prefix cache 的命中条件最严。**同一张图，前面的系统提示词或对话历史变了一个 token，后面的块哈希就全不一样；图换了位置也不命中（vLLM 10 的[「多模态 prefix cache」一节](/request-shapes-multi-lora-and-multimodal.html#5-多模态-prefix-cache哈希与复用条件)）。多轮对话是它最理想的场景：历史原样渲染，图一直在同一个位置。
 4. **EC connector 把 encoder cache 从「一个实例、几步」扩到「多个实例、按存储容量」。**`ECCPUConnector` 用 CPU 内存里的 mmap 区域，一个 `ec_both` 角色的实例会把自己算过的 encoder 输出卸到这里、下次直接读回，不必等第七章的三池部署也能用。
 
 SGLang 的做法相同而层数少：`MultiModalStaticCache` 是一个服务级的 embedding LRU（容量由环境变量 `SGLANG_VLM_CACHE_SIZE_MB` 定，默认 100 MiB），按一个请求里全部图片的组合哈希查找；prefix cache 用 RadixAttention 的前缀树：每张图的占位 token 被换成由图片哈希算出的 pad 值，前缀树因此能区分不同的图。

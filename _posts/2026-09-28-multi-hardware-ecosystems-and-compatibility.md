@@ -446,7 +446,7 @@ Table: mycard 接入编译器的三种做法
 
 > **vLLM 怎样在不改自己代码的情况下发现并加载一个新平台？[^q4]**
 
-[《大模型推理系统揭秘（12）：硬件解耦：如何不让芯片差异污染 Serving 核心？》](/hardware-abstraction-and-portability.html)讲过 `Platform` 抽象和 out-of-tree 插件的分工。这一章只看与算子有关的部分：插件怎样被找到、平台对象里哪些方法决定算子的选择、模型层留了哪些口子。
+[《大模型推理系统揭秘（14）：硬件解耦：如何不让芯片差异污染 Serving 核心？》](/hardware-abstraction-and-portability.html)讲过 `Platform` 抽象和 out-of-tree 插件的分工。这一章只看与算子有关的部分：插件怎样被找到、平台对象里哪些方法决定算子的选择、模型层留了哪些口子。
 
 ### 1. entry point 与 `current_platform` 的解析
 

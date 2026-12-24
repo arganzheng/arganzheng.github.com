@@ -1198,7 +1198,7 @@ Table: PD 分离源码导航
 
 </details>
 
-到这里，“一张卡不够”之后的两级扩展——多卡（[《Multi-GPU》](/multi-gpu-scaling-strategies.html)）与多实例（本篇）——都已讲完。接下来四篇换一个方向：引擎如何承受输入、输出、模型与硬件四种外部变化；当这些边界不断外推，Serving Infra 会如何从一个模型执行器演进为更完整的系统，留到[《Serving Infra 的下一站》](/future-of-serving-infra.html)。
+到这里，“一张卡不够”之后的两级扩展——多卡（[《Multi-GPU》](/multi-gpu-scaling-strategies.html)）与多实例（本篇）——都已讲完。KV 离开显存、又能给以后的请求和别的实例用，见[《KV 分层与共享》](/tiered-and-shared-kv-cache.html)；再往后换一个方向：引擎如何承受输入、输出、模型与硬件四种外部变化；当这些边界不断外推，Serving Infra 会如何从一个模型执行器演进为更完整的系统，留到[《Serving Infra 的下一站》](/future-of-serving-infra.html)。
 
 ## 七、自测
 

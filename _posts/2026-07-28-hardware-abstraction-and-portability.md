@@ -1,7 +1,7 @@
 ---
 layout: post
 series: deep-dive-into-vllm
-title: 大模型推理系统揭秘（12）：硬件解耦：如何不让芯片差异污染 Serving 核心？
+title: 大模型推理系统揭秘（14）：硬件解耦：如何不让芯片差异污染 Serving 核心？
 tags: [AI, AI-Infra, Inference]
 catalog: true
 updated: 2026-12-11
@@ -12,7 +12,7 @@ updated: 2026-12-11
 > **NOTE** 本文基于 vLLM v0.27.1（tag `6e448d0`, 2026-08-11）源码剖析。文中文件路径、类名和函数名均以该版本为准；vLLM 迭代很快，阅读时请以你手上的版本对照。
 
 
-前三篇讨论了三种变化来源：输入在变——同一个 batch 里的请求各带 LoRA、各带图片时，引擎如何把破掉的假设缝回去（[《请求形态的扩展》](/request-shapes-multi-lora-and-multimodal.html)）；输出在变——采样参数与结构化输出如何按请求改写「从 logits 到 token」这一步（[《输出在变》](/output-changes-sampling-and-structured-output.html)）；模型在变——面对不断变化的模型结构，Serving 框架如何通过统一接口、模型注册和模块化执行路径，降低新模型接入成本（[《模型适配》](/model-adaptation-architecture.html)）。
+前面几篇讨论了三种变化来源：输入在变——同一个 batch 里的请求各带 LoRA、各带图片时，引擎如何把破掉的假设缝回去（[《请求形态的扩展》](/request-shapes-multi-lora-and-multimodal.html)）；输出在变——采样参数与结构化输出如何按请求改写「从 logits 到 token」这一步（[《输出在变》](/output-changes-sampling-and-structured-output.html)）；模型在变——面对不断变化的模型结构，Serving 框架如何通过统一接口、模型注册和模块化执行路径，降低新模型接入成本（[《模型适配》](/model-adaptation-architecture.html)）。
 
 但输入、输出和模型都还只是软件侧的变化。
 

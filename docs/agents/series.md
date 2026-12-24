@@ -195,7 +195,8 @@ Facts that live in the repo are not repeated here. Read them there:
   re-derive them; L7 `multimodal` builds on its 多模态 post and L3-05 (ViT).
 - vLLM: speculative decoding → 06 §六
   (`/gpu-execution-kernels-and-graphs.html#六能不能少跑几轮模型-投机解码`); multi-LoRA / 多模态
-  input → 09; sampling / structured output → 10; Multi-GPU → 07; PD 分离 → 08.
+  input → 10; sampling / structured output → 11; chat template / output parsing → 12; Multi-GPU → 07;
+  PD 分离 → 08; KV offloading / sharing → 09.
 - Coordinate tools (run in the checkout; `BLOG_ROOT` overrides): `tools/series-index.py [<key>…]`
   prints 序号 → title / URL per series; `tools/series-coords.py --series <key> --dry-run|--apply
   <post>` rewrites in-series 「第 N 篇」 to links; `tools/coord-fix.py <key> [--apply|--manual]`
@@ -263,14 +264,21 @@ Only what the repo does not show. Series are named by key.
 
 ### `deep-dive-into-vllm`
 
-- Body order follows the overview's 主线. Segment rule: does it change the output? Lossless
-  techniques (speculative decoding) are performance; sampling params and structured output
-  change what is output and sit in the 变化 segment.
-- 变化 segment order is by granularity: request-level first (09 input, 10 output), then
-  deployment-level (11 model, 12 hardware). 09 uses `SupportsLoRA` / `SupportsMultiModal`,
-  explained in place with a forward pointer to 11.
-- If posts move again, sync the overview (主线 Mermaid, 段表, 问题 → 篇 reading guide, 分章导读,
-  q-footnotes), 01's 横切约束 table, the recap, the deck and other series' pointers.
+- Six segments, 16 posts: 问题与全景 01–03; 一个实例之内 04 Scheduler, 05 KV Cache, 06 GPU 执行; 往外扩 07 Multi-GPU,
+  08 PD 分离, 09 KV 分层与共享; 请求在变 10 LoRA 与多模态, 11 采样与结构化输出, 12 API Server;
+  模型与硬件在变 13, 14; 放到更大的范围看 15 SGLang, 16 下一站. 17 is the recap.
+- Segment rule: does it change the output? Speculative decoding does not, so it stays a chapter of 06. MoE / EP is one
+  way to split a model, so it stays a chapter of 07. Async scheduling is a chapter of 06, before CUDA Graph; 04 keeps
+  only the placeholder bookkeeping and links there.
+- 12 owns both ends of the API Server (chat template in, reasoning / tool parsing out); 10 and 11 do not repeat it.
+  09 owns KV offloading, transfer-vs-recompute accounts and cache-aware routing; 05 and 16 keep one conclusion + link.
+- 10 uses `SupportsLoRA` / `SupportsMultiModal`, explained in place with a forward pointer to 13.
+- Two running examples: mechanisms use the 5-request, 7-token batch of 《算子开发》 (block_size 4, see "Running
+  examples" below); accounts use Llama-3-70B, 8×H100, TP=8, 2050 + 300 tokens (2000 of them the shared system prompt).
+- Content cut from a post but worth keeping moves, with its figure, to the post that owns the topic, and the old place
+  keeps one conclusion + link. That link may point to a later series.
+- If posts move again, sync the overview (主线 Mermaid, 分章导读, 源码阅读线, q-footnotes), 01's 横切约束 table, the
+  recap, the deck and other series' pointers.
 - 03 是鸟瞰: function-level source detail goes in the mechanism posts; 03 keeps only a folded
   源码导航 at its end. Posts carry per-post 「本章源码导航」 tables; there is no standalone
   source walkthrough.
@@ -278,11 +286,10 @@ Only what the repo does not show. Series are named by key.
   has no redirect.
 - Anchors into 03: `#3-核心数据对象四个域`,
   `#24-executorworker-与-modelrunner模型执行的设备抽象`, `#放大同一条生命周期落到组件和关键方法上`.
-- Version plan: stay on v0.27.1. Posts 03 / 06 / 10 carry a `> **版本提示 @2026-11-12**` line
-  under the NOTE; the overview's 版本与硬件基线 lists relevant changes up to v0.32.0. Upgrade
-  the whole series in one pass once Model Runner V1 (`gpu_model_runner.py`) is actually removed
-  (03's ModelRunner section and request-flow zoom, 04 §五.5, 06 §二 and 10 rewritten on V2,
-  light edits elsewhere); each post then gets the `> **更新 @…**` note.
+- Version plan: posts are upgraded to v0.35.0 one at a time as each is revised (09 already is); until then a post stays
+  on v0.27.1 and says so in its NOTE. The overview's 版本与硬件基线 lists which post is on which version. v0.35.0 has no
+  `gpu_model_runner.py`: 03's ModelRunner section and request-flow zoom, 04 §五.5, 06 §二 and 11 are rewritten on
+  `vllm/v1/worker/gpu/`. An upgraded post gets the `> **更新 @…**` note.
 
 ### `rl-post-training-infra`, `diffusion-inference-infra`
 
@@ -309,7 +316,7 @@ Only what the repo does not show. Series are named by key.
   (`diffusion_ledger.py`, stdlib). FLOPs use `P_tok` (parameters a token actually passes); MFU
   default 0.45.
 - `diffusion-inference-infra` is titled 多模态与生成模型推理 and covers two workloads: post 1 is the
-  理解类 (VLM) summary — conclusions and numbers only, mechanisms link to vLLM 09; posts 2–10 are the
+  理解类 (VLM) summary — conclusions and numbers only, mechanisms link to vLLM 10; posts 2–10 are the
   生成类 (diffusion) body. It mirrors the training series `multimodal-training-infra`.
 
 ### `ai-platform-engineering`
@@ -378,7 +385,7 @@ Only what the repo does not show. Series are named by key.
   `../nccl` (v2.28.9-1), `../nccl-tests` (v2.18.3), `../pytorch-v2.12.0`, `../vllm-v0.23.0`.
 - `large-scale-training`: `../pytorch-v2.13.0`, `../Megatron-LM` (core_v0.18.0), `../DeepSpeed` (v0.19.2),
   `../torchtitan` (v0.3.0), `../torchft` (v0.2.0), `../nvidia-resiliency-ext` (v0.6.0).
-- `communication-and-interconnect` (MoE post): `../DeepEP` (v1.2.1). `deep-dive-into-vllm`: `../vllm-v0.27.1`.
+- `communication-and-interconnect` (MoE post): `../DeepEP` (v1.2.1). `deep-dive-into-vllm`: `../vllm-v0.27.1`, `../vllm-v0.35.0`.
 - `ai-platform-engineering` and `contributing-to-ai-infra-open-source`: `../vllm-v0.28.0`; the platform series uses it only for CLI flags /
   metric names / OpenAI protocol fields. The contributing series also uses `../pytorch-v2.14.0`.
 - `ai-platform-engineering` components (tags released before the overview's 2026-09-30, stated once in
