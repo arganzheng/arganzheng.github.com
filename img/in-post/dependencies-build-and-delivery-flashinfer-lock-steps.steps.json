@@ -2,7 +2,7 @@
  "version": 1,
  "steps": [
   {
-   "caption": "三个 worker 同时第一次调用 top_k_top_p_sampling_from_logits，各自进 build_and_load。先不加锁地 try_load：它只认 jit-cache 包里的 aot_path，没装这个包，三个都返回 None。",
+   "caption": "三个 worker 同时第一次调用 top_k_top_p_sampling_from_logits，各自进 build_and_load。先不加锁地 try_load：它只认 jit-cache 包里的预编译产物，没装这个包，三个都返回 None。",
    "code": "cached = self.try_load()",
    "show": [
     "l-1",

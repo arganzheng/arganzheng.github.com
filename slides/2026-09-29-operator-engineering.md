@@ -879,15 +879,15 @@ dense 模型训推之间逐 token logprob 差在 1e-4 到 1e-3；FP8 权重在�
 
 **三类交付物、三种接入方式、三层 ABI；JIT 与 AOT 不是二选一**
 
-![vLLM v0.28.0 部署里的三类产物与各自钉版本的位置](/img/in-post/dependencies-build-and-delivery-artifacts.svg){: style="max-height: 420px"}
+![vLLM v0.35.0 部署里的三类产物与各自钉版本的位置](/img/in-post/dependencies-build-and-delivery-artifacts.svg){: style="max-height: 420px"}
 
-- vLLM 钉 FlashInfer `==0.6.16.post3`，SGLang 钉 `==0.6.18`：pip 无解，装不进同一个环境
+- vLLM 钉 FlashInfer `==0.7.6.post1`，SGLang 钉 `==0.7.4`：pip 无解，装不进同一个环境
 
 <aside class="notes" markdown="1">
 原文 /dependencies-build-and-delivery.html。
-三类交付物：编进 wheel（vLLM 0.28.0 的 wheel 299.9 MiB，FlashAttention 占一半，CI 卡 500 MiB）、pip 装进来（FlashInfer 拆成源码包和两个超过 1 GB 的预编译包）、运行时 JIT 写进磁盘（`~/.cache/flashinfer/<版本>/<架构>/cached_ops`，H100 是 `90a`）。
-0.6.17、0.6.18 的修复只有 SGLang 用户拿到；FlashInfer 改了接口，vLLM 只探测能力、不查版本，要到下次改钉版本才发现。
-装不进同一环境的冲突只在 `flashinfer-python` 一个包上（`torch==2.13.0`、`apache-tvm-ffi==0.1.11` 两边相同）；拆开后 JIT 目录也分开：vLLM 用 `~/.cache/flashinfer/0.6.16.post3/90a/`，SGLang 用 `~/.cache/sglang/.cache/flashinfer/0.6.18/90a/`，同一个模块各编一次。
+三类交付物：编进 wheel（vLLM 0.35.0 的 wheel 204.9 MiB，vLLM 自己的两个扩展加 FlashAttention 占 70%，CI 卡 500 MiB）、pip 装进来（FlashInfer 拆成源码包、jit-cache、cubin 三类包）、运行时 JIT 写进磁盘（`~/.cache/flashinfer/<版本>/<架构>/cached_ops`，H100 是 `90a`）。
+0.7.4 之后的修复只有 vLLM 用户拿到，0.7.6 新带来的问题也只有 vLLM 碰到；vLLM 选 kernel 时只探测能力、不看版本。
+装不进同一环境：`flashinfer-python` 差两个版本，`torch` 差一个补丁版本（2.14.0 对 2.14.1），`apache-tvm-ffi==0.1.11` 两边相同；拆开后 JIT 目录也分开：vLLM 用 `~/.cache/flashinfer/0.7.6.post1/90a/`，SGLang 用 `~/.cache/sglang/.cache/flashinfer/0.7.4/90a/`，同一个模块各编一次。
 </aside>
 
 <!-- v -->
@@ -896,44 +896,59 @@ dense 模型训推之间逐 token logprob 差在 1e-4 到 1e-3；FP8 权重在�
 
 | 方式 | 适合 | 代价 |
 |---|---|---|
-| 按 commit 从源码构建（8 个 `external_projects`） | 要改代码、统一编译设置，或上游无可用发布 | 构建、体积、ABI 算在引擎头上 |
+| 按 commit 从源码构建（8 个 `external_projects`） | 要改代码、统一编译设置，或改动还没进上游发布 | 构建、体积、ABI 算在引擎头上 |
 | pip 钉版本 | 接口稳定、上游自己发版与预编译 | 跟上游节奏，一个环境一个版本 |
 | 运行时接入（插件、`kernels` 包） | 只有部分部署需要 | 兼容性交给部署者，出错只表现为静默回退 |
 
 <aside class="notes" markdown="1">
-8 个 `external_projects`：5 个自己组织、3 个钉上游。
-三层 ABI：Python（`cp38-abi3`，DeepGEMM 的 pybind11 绑定例外，5 份 `_C.cpython-3XX`）、libtorch（`_C_stable_libtorch` 兼容 PyTorch ≥ 2.11）、CUDA 工具包与 GPU 架构。wheel 标签 `manylinux_2_28` 来自 `_rust_tool_parser` 引用的 `GLIBC_2.28`，算子扩展最高只要 2.14。架构列表决定体积：CUDA 12.9 的版本为 500 MiB 少编两个架构。
-升 FlashInfer 0.6.16.post3 → 0.6.18 改四处：`requirements/cuda.txt` 两行、`docker/Dockerfile` 的 `FLASHINFER_VERSION`、重新生成 `docker/versions.json`；cubin 与 `flashinfer-python` 版本逐字相同、jit-cache 以同一版本开头，否则 `import flashinfer` 抛 `RuntimeError`。
-误区：「`pip install vllm` 就带了 FlashInfer 的全部 kernel」——只带源码包，没有 `nvcc` 时 `has_flashinfer()` 为假。
+8 个 `external_projects`：7 个自己组织、1 个（`triton_kernels`）钉上游。
+三层 ABI：Python（`cp38-abi3`）、libtorch（stable ABI，兼容 PyTorch ≥ 2.11）、CUDA 工具包与 GPU 架构。DeepGEMM 走过一遍：v0.28.0 用 pybind11，5 份 `_C.cpython-3XX`；v0.35.0 一份 `_C_extension.abi3.so`，只剩 kernel 要在运行时 JIT。wheel 标签 `manylinux_2_28` 来自可执行文件 `vllm-rs`，算子扩展最高只要 2.26。
+误区：「`pip install vllm` 就带了 FlashInfer 的全部 kernel」——只带源码包，没有 cubin 包又缺 `nvcc` 或 `ninja` 时 `has_flashinfer()` 为假；补一条 `vllm download-kernels`。
 </aside>
 
 <!-- v -->
 
-### FlashInfer 三个包：版本写在两处，导入时才核对
+### FlashInfer 三类包：版本只写一处
 
-**忘改 Dockerfile：装包不报错，`import flashinfer` 才抛错**
+**自己维护的环境里版本错开：不报错，预编译包被忽略，首次启动变慢**
 
 ```mermaid
-%% 图：vLLM v0.28.0 镜像里 FlashInfer 三个包的版本写在哪、由谁检查
+%% 图：vLLM v0.35.0 镜像里 FlashInfer 三类包的版本从哪来、由谁检查
 flowchart TB
-    R["<b>requirements/cuda.txt</b><br/>python、cubin ==0.6.16.post3"]
-    DF["<b>docker/Dockerfile</b><br/>FLASHINFER_VERSION=0.6.16.post3"]
-    P["<b>flashinfer-python</b><br/>0.6.16.post3"]
-    C["<b>flashinfer-cubin</b><br/>0.6.16.post3"]
-    J["<b>flashinfer-jit-cache</b><br/>0.6.16.post3+cu130"]
-    E["<b>import flashinfer：jit/env.py</b><br/>cubin 逐字相同，jit-cache 前缀相同，否则 RuntimeError"]
-    R -. "只靠一行注释对齐" .- DF
-    R --> P
-    R --> C
-    DF --> J
-    P --> E
+    R["<b>requirements/cuda.txt</b><br/>flashinfer-python==0.7.6.post1（源码与 JIT 框架）"]
+    C["<b>两类预编译包</b><br/>• flashinfer-cubin 0.7.6.post1<br/>• jit-cache，6 个架构，0.7.6.post1+cu130"]
+    E["<b>import flashinfer：jit/env.py</b><br/>版本不符：忽略这个包，打一条警告"]
+    R -- "flashinfer download-kernels：按已装的版本下载" --> C
     C --> E
-    J --> E
 ```
 
 <aside class="notes" markdown="1">
-原文 /dependencies-build-and-delivery.html 三.2。两个预编译包的 `pyproject.toml` 写 `dependencies = []`，pip 不知道它们和 `flashinfer-python` 有关；改了 `requirements/cuda.txt` 没改 Dockerfile，jit-cache 还是 `0.6.16.post3+cu130`，`startswith("0.6.18")` 为假，导入时报错。vLLM 的 `has_flashinfer()` 只看包在不在，不看版本。
+原文 /dependencies-build-and-delivery.html 三.2。两类预编译包没有声明对 `flashinfer-python` 的依赖，pip 不知道它们有关；只升 `flashinfer-python` 时，`0.7.4+cu130` 不以 `0.7.6+` 开头，被忽略，改为现编。
 缓存键（四.2）：FlashInfer 把版本、架构、模块名（9 个模板参数）写进路径，哪段变了在哪层分叉；Triton 把版本与自身文件、源码与特化、ptxas 版本与架构、编译选项、环境变量拼起来算 SHA-256，base32 成目录名。升级 FlashInfer 或把缓存挂到 B200（`100a`）都要整套重编；`python -m flashinfer clear-cache` 只删当前版本、当前架构的目录。
+</aside>
+
+<!-- v -->
+
+### 升到 0.7.6：多编了 13.5 分钟
+
+```mermaid
+%% 图：同一个 vLLM 镜像在 H100 SXM 上选 MoE 模块
+flowchart TB
+    A["<b>镜像里</b><br/>jit-cache 有通用模块；nvcc、ninja 也在"]
+    B["<b>H100 专用模块不在 jit-cache 里</b>"]
+    C["<b>0.7.6：有编译工具就现编专用模块</b><br/>约 13.5 分钟，CI 超时"]
+    D["<b>0.7.6.post1：已装通用模块就用它</b><br/>不编译"]
+    A --> B
+    B --> C
+    B --> D
+```
+
+**拿「能不能编」当「该不该编」：环境越完整，启动越慢**
+
+<aside class="notes" markdown="1">
+原文 /dependencies-build-and-delivery.html 六.4。vLLM #70075（11-30）把 0.7.4 升到 0.7.6：除了版本号，还改了 cuDNN 前端的版本约束，和 `trtllm_bmm.py` 里十几个写死的 cubin 名字（`transOut` → `transO`）。
+`(H100) FusedMoE Layer Kernels` 用 2 块 H100，步骤限时 30 分钟、worker 限时 15 分钟；超时后自动分片从 1 变 6，一次构建占 12 块 H100。FlashInfer #10333 修复，vLLM #71868（12-04）改一行跟上。
+设 `FLASHINFER_DISABLE_JIT=1` 也不会碰到。
 </aside>
 
 <!-- v -->
@@ -943,7 +958,7 @@ flowchart TB
 ![FlashInfer 加载 sampling 模块：3 个 worker 抢文件锁，第一个编译、其余直接加载](/img/in-post/dependencies-build-and-delivery-flashinfer-lock-steps.svg){: style="max-height: 460px"}
 
 <aside class="notes" markdown="1">
-原文 /dependencies-build-and-delivery.html 四.1，原文里这张图可以逐步播放。没装 `flashinfer-jit-cache` 时 `try_load` 只认 `aot_path`，每个 worker 都返回 None、都去拿 `tmp/sampling.lock`；第一个拿到的跑 ninja + nvcc 编出 `sampling.so`，后面的依次拿锁，`build()` 里 ninja 发现产物已是最新、什么也不做，加载同一个 `.so`。张量并行 8 卡时是 1 次编译 + 7 次空跑（FlashInfer v0.6.18 `jit/core.py`）。
+原文 /dependencies-build-and-delivery.html 四.1，原文里这张图可以逐步播放。`try_load` 只认预编译产物，没装 `flashinfer-jit-cache` 时每个 worker 都返回 None、都去拿 `tmp/sampling.lock`；第一个拿到的跑 ninja + nvcc 编出 `sampling.so`，后面的依次拿锁，`build()` 里 ninja 发现产物已是最新、什么也不做，加载同一个 `.so`。张量并行 8 卡时是 1 次编译 + 7 次空跑（FlashInfer v0.7.6.post1 `jit/core.py`）。
 </aside>
 
 <!-- v -->
@@ -952,13 +967,25 @@ flowchart TB
 
 ![架构列表与 fatbin 大小：_C_stable_libtorch 每个架构的字节数，以及三个扩展 .so 的组成](/img/in-post/dependencies-build-and-delivery-fatbin.svg){: style="max-height: 440px"}
 
-- `_C_stable_libtorch` 77.2 MiB 里 fatbin 占 52.9 MiB，每个架构的 SASS 平均 5.2 MiB
+- `_C_stable_libtorch` 88.4 MiB 里 fatbin 占 57.0 MiB，每个架构的 SASS 平均 6.5 MiB
 
 <aside class="notes" markdown="1">
-原文 /dependencies-build-and-delivery.html 五.2。数字是用 pyelftools 读 PyPI 上 vLLM 0.28.0 x86_64 wheel 的 `.nv_fatbin` 段，按条目类型和架构号累加（条目在 `--compress-mode=size` 下压缩存放）。
+原文 /dependencies-build-and-delivery.html 五.2。数字是用 pyelftools 读 PyPI 上 vLLM 0.35.0 x86_64 wheel 的 `.nv_fatbin` 段，按条目类型和架构号累加（条目在 `--compress-mode=size` 下压缩存放）。
 nvcc 为每个架构编一份 SASS，按需加 PTX。SASS 只在同一主版本、次版本不低于它的 GPU 上跑；PTX 由驱动现编；`9.0a` 只在 9.0 上跑，`10.0f` 覆盖 10.x 一族。
-FA2 整个扩展只为 8.0 编（SASS 221.4 + PTX 62.0 MiB），H100、B200 上走到 FA2 只能靠驱动现编 PTX；FA3 只有 sm_90。
+FA2 整个扩展只为 8.0 编（SASS 16.6 + PTX 16.1 MiB），H100、B200 上走到 FA2 只能靠驱动现编 PTX；FA3 只有 sm_90。
 PTX 只有 compute_80 / 89 / 90 三种，对应带 `+PTX` 的 kernel 列表：Marlin 的 `8.0+PTX`、`9.0+PTX`，`scaled_mm_c2x` 的 `7.5;8.0;8.7;8.9+PTX` 取松交集后得到 `7.5;8.0;8.9+PTX`。
+</aside>
+
+<!-- v -->
+
+### 一次瘦身：320.8 → 204.9 MiB
+
+![vLLM 0.28.0 到 0.35.0 各版 x86_64 wheel 的大小，以及 0.33.0 之后变小的原因](/img/in-post/dependencies-build-and-delivery-wheel-size.svg){: style="max-height: 400px"}
+
+**压缩存放、少编架构、少编模板实例，各对应一个体积因素**
+
+<aside class="notes" markdown="1">
+原文 /dependencies-build-and-delivery.html 五.3。#65518：FlashAttention 漏了 `--compress-mode=size`，补上后 wheel 小约 82 MB，kernel 机器码逐个相同。#65540：Marlin 不再单独编 sm_120，靠 PTX 现编，冷缓存启动慢约 5 到 9 秒。#68348：FA2 去掉追加 KV 的 864 个实例，229.32 → 201.20 MiB。
 </aside>
 
 <!-- v -->
@@ -968,14 +995,14 @@ PTX 只有 compute_80 / 89 / 90 三种，对应带 `+PTX` 的 kernel 列表：Ma
 | 时刻 | 报错 | 先查 |
 |---|---|---|
 | 构建 | `No supported CUDA architectures` | `TORCH_CUDA_ARCH_LIST` 与 `CUDA_SUPPORTED_ARCHS` |
-| 导入 | `undefined symbol: _ZN2at…` | `c++filt` 还原；`torch.__version__` 对钉住的 2.13.0 |
+| 导入 | `undefined symbol: _ZN2at…` | `c++filt` 还原；`torch.__version__` 对钉住的 2.14.0 |
 | 调用 | `no kernel image is available` | `compute_cap` 对 `cuobjdump --list-elf` |
 | 不报错 | INFO「Vendored deep_gemm not found either」 | 单独 `import vllm.third_party.deep_gemm` 看真错误 |
 
 <aside class="notes" markdown="1">
-原文 /dependencies-build-and-delivery.html 五.1、五.4。`_C_stable_libtorch.abi3.so` 的未定义符号里 libtorch C++ 0 个、C shim 88 个、CPython 1 个；DeepGEMM 的 `_C.cpython-312` 里 libtorch C++ 64 个、CPython 130 个（含 `_PyType_Lookup`），修饰名把参数类型编进名字，所以只能配编译时的 `torch`。
-换了 `torch` 后 vLLM 仍能启动（stable ABI），但 DeepGEMM 的导入失败只打 INFO，`_moe_C_stable_libtorch` 的导入失败被 `contextlib.suppress` 吞掉。
-CUDA 12.9 版本 wheel 在 B300（10.3）上：Blackwell 专用 kernel 只有 `10.0a`，报 no kernel image；CUDA 13 的 wheel 用 `10.0f` 覆盖。
+原文 /dependencies-build-and-delivery.html 五.1、五.4。DeepGEMM 扩展的未定义符号：v0.28.0 里 libtorch C++ 64 个、CPython 130 个（含 `_PyType_Lookup`），修饰名把参数类型编进名字，所以只能配编译时的 `torch`；v0.35.0 里 libtorch C++ 0 个、C 函数 85 个、CPython 19 个。
+v0.28.0 换了 `torch` 仍能启动，但 DeepGEMM 的导入失败只打 INFO；`_moe_C_stable_libtorch` 的导入失败至今被 `contextlib.suppress` 吞掉。
+vLLM 0.32.0 的 CUDA 12.9 版本在 B300（10.3）上：Blackwell 专用 kernel 只有 `10.0a`，报 no kernel image；CUDA 13 的 wheel 用 `10.0f` 覆盖。
 </aside>
 
 ---
@@ -984,12 +1011,12 @@ CUDA 12.9 版本 wheel 在 B300（10.3）上：Blackwell 专用 kernel 只有 `1
 
 **正确性由 CI 签字，进默认靠基准和人；删除沿引用链倒着拆**
 
-![一个 vLLM 算子的五个状态：关口与产物（v0.28.0）](/img/in-post/operator-admission-and-lifecycle-states.svg){: style="max-height: 470px"}
+![一个 vLLM 算子的五个状态：关口与产物（v0.35.0）](/img/in-post/operator-admission-and-lifecycle-states.svg){: style="max-height: 470px"}
 
 <aside class="notes" markdown="1">
 原文 /operator-admission-and-lifecycle.html。
-五个状态：提议 → 实验 → 默认 → 弃用 → 删除。四道自动检查：schema 逐字比对、注册矩阵、`test_impls` 的容忍度比对、`test_torch_opcheck`；只在 `vllm/ir` 或 `vllm/kernels` 改动时触发。进默认：`benchmarks/kernels/ir/` 下的基准手动运行，CODEOWNERS 维护者批准，写进 `get_default_ir_op_priority`。这套关口是 v0.28.0 里 IR 算子的；vLLM IR 之后被上游弃用（PR #63371），v0.35.0 里新算子按平台选 kernel 写在 `CustomOp` 的 `forward_*` 方法里。
-稳定集合两种：PyTorch `core` 193 个条目（164 个算子），不许破坏；vLLM 是平台默认优先级表和默认 pass，改一行就换。
+五个状态：提议 → 实验 → 默认 → 弃用 → 删除。三种接法：`CustomOp` 的平台分支（`quant_fp8`）、层里的条件函数（`gdn_prefill_conv`）、编译 pass（`fused_add_rms_norm_static_fp8_quant`）。自动检查：DCO、pre-commit、`tests/kernels/` 的比对测试和 `opcheck`，只在步骤列出的路径改动时触发。进默认：目标硬件上的基准贴在 PR 里，CODEOWNERS 维护者批准。
+稳定集合两种：PyTorch `core` 193 个条目（164 个算子），不许破坏；vLLM 是不配置就会走到的那组 kernel，改一行就换。
 </aside>
 
 <!-- v -->
@@ -1003,22 +1030,24 @@ CUDA 12.9 版本 wheel 在 B300（10.3）上：Blackwell 专用 kernel 只有 `1
 <aside class="notes" markdown="1">
 kernel 不在弃用政策覆盖范围内，可以一次删掉；用户可见的开关走三段：标弃用、默认关、再删。
 `fused_add_rms_norm_static_fp8_quant`：2024-11 随 PR #9138 进入，默认配置下被 Inductor 融合取代，只在 `rms_norm` 或 `quant_fp8` 用手写 kernel 时启用，还有调用者，不能删。
-它在 v0.28.0 的引用链：`fuse_norm_quant` 开关 → `rms_quant_fusion.py` 的 `FUSED_OPS` → `_C` 算子（schema 与 CUDA 实现）→ `layernorm_quant_kernels.cu` 与 CMake；`fix_functionalization.py` 按名字认它；`git grep` 搜名字找到 10 个文件，`CMakeLists.txt`、`test_fusion.py`（经 `FUSED_OPS`）和开关搜不到。
+它在 v0.35.0 的引用链：`fuse_norm_quant` 开关 → `rms_quant_fusion.py` 的 `FUSED_OPS` → `_C` 算子（schema 与 CUDA 实现）→ `layernorm_quant_kernels.cu` 与 CMake；`fix_functionalization.py` 按名字认它；`git grep` 搜名字找到 9 个文件，`CMakeLists.txt`、`test_fusion.py`（经 `FUSED_OPS`）和开关搜不到。
 PyTorch 删 ATen 算子要在兼容性 allowlist 里加带日期的豁免，core 算子不能豁免。
 </aside>
 
 <!-- v -->
 
-### v0.28.0 的新 IR 算子交了什么：#36823
+### 一个新 kernel 交了什么：#69135
 
-![PR #36823 往 IR 登记表里加的条目（vLLM）](/img/in-post/operator-admission-and-lifecycle-ir-admission.svg){: style="max-height: 420px"}
+![合并前后的 GDN 预填充卷积：一个通道的数值与两种数据流](/img/in-post/operator-admission-and-lifecycle-gdn-prefill-conv.svg){: style="max-height: 430px"}
 
-- 参考实现、容忍度例外、输入生成器、配置字段、测试，一个 PR 交齐
+- 算子快 3 倍，端到端输入吞吐 +2.0%；有 decode 行的批次走不到新 kernel
 
 <aside class="notes" markdown="1">
-`fused_add_rms_norm` 2026-05-02（UTC）随 #36823 进入：参考实现、fp16 容忍度例外（atol 1e-2、rtol 2e-3）、输入生成器都在 `vllm/ir/ops/layernorm.py`；`IrOpPriorityConfig` 加字段；`tests/kernels/ir/test_layernorm.py` 加注册矩阵和 4 个测试；4 个 provider；CUDA 默认表与 `rms_norm` 相同。
-44 个文件，19 个没有 CODEOWNERS；作者是 `/vllm/ir` 唯一负责人，批准来自 zou3519（`/vllm/compilation`）和 xinyu-intel。
-最常被打回：DCO 签名、pre-commit、没人 `/ci run`、为过 `test_impls` 放宽容忍度。
+2026-11-25 合入，随 v0.35.0 发布，8 个文件、+943/−35：层 → 条件函数与封装 → `_custom_ops.py` → schema 与注册 → kernel（410 行）→ CMake，加测试。
+两层测试：kernel 与原来两个 kernel 比，层里新旧两条路比；先断言 `gdn_prefill_conv_supported` 为真，否则比对没有意义。卷积状态只是拷贝，容忍度 0；q、k 是 atol 0.0125。
+CI 的「Mamba Kernels」跑在 H200 上，只给 sm_103a 编译的那段靠作者在 GB300 上跑。
+签字：自动请了 12 位负责人，批准的是 mamba 层的 ZJY0516；kernel 源码没有指定负责人。
+最常被打回：DCO 签名、pre-commit、没人 `/ci run`、分支落后、为过测试放宽容忍度。
 PyTorch 一侧：一条 `native_functions.yaml` 条目由 torchgen 生成绑定、分发注册和 c_shim（头文件不同就构建失败），求导、分解、vmap、DTensor、`overrides.py` 五处手写登记。合入看 `merge_rules.yaml`：规则要覆盖全部文件，#153666 的 21 个文件只有 `'*'` 规则接得住，按 v2.14.0 规则重放落在 Core Reviewers（ngimel 批准）。
 </aside>
 
@@ -1028,10 +1057,11 @@ PyTorch 一侧：一条 `native_functions.yaml` 条目由 torchgen 生成绑定�
 
 ![vLLM 弃用政策与两次实际弃用的版本时间线](/img/in-post/operator-admission-and-lifecycle-deprecation-timeline.svg){: style="max-height: 440px"}
 
-**gptq_marlin_24 两个版本后删除；环境变量改名当版就失效**
+**gptq_marlin_24 两个版本后删除；环境变量改名当版就失效，三个版本后删除**
 
 <aside class="notes" markdown="1">
-`gptq_marlin_24`：2024-05 #4790 准入（v0.4.3）；2026-01-08 #31688 进入 `DEPRECATED_QUANTIZATION_METHODS`，v0.14、v0.15 默认报错，`--allow-deprecated-quantization` 可重开；#32688 删除，随 v0.16.0。没有替代 kernel，迁移就是换模型。
+`gptq_marlin_24`：2024-05 #4790 准入（v0.4.3）；2026-01-08 #31688 进入 `DEPRECATED_QUANTIZATION_METHODS`，v0.14、v0.15 默认报错，`--allow-deprecated-quantization` 可重开；#32688 删除，随 v0.16.0。没有替代 kernel，迁移就是换模型。同一批进名单的 `fp_quant` 到 v0.34.0（#65230）才删，默认报错持续了 20 个小版本。
+`VLLM_TRITON_ATTN_USE_TD`：v0.26 改名后旧名被忽略，警告里写 v0.25 删除，实际 v0.29 才删（#53559）。
 删除 PR 20 个文件，按名字 `git grep` 只找到 11 个；`_custom_ops.py` 的条件块里还有另外 9 个算子的 Fake 实现，要挪走而不是整块删。
 PyTorch `torch.cholesky`：v1.9 起警告里写好替换写法（`torch.linalg.cholesky(A).mH`），v2.14.0 删除，留一个只会报错的同名函数，allowlist 两条永久豁免。
 vLLM IR 自己的弃用还在进行（PR #63371，2026-10-23 合入）：先让 `--ir-op-priority` 打一次警告、功能不变；后续是 IR 算子迁回 `CustomOp` 分发、改写融合 pass 的模式、再删 `vllm/ir`。警告里写的删除版本是 v0.34.0，v0.35.0 里参数和代码都还在，IR 算子有 5 个。
@@ -1329,14 +1359,14 @@ H100 上 Llama 3 8B GPTQ 4 bit 的 `qkv_proj`：`CutlassW4A8LinearKernel` 拒绝
 | 篇 | 数字或线索 | 篇 | 数字或线索 |
 |---|---|---|---|
 | 01 | 62.7 vs 2294，拐点 295 | 07 | bf16 rtol 1.6e-2；逐位慢 2.4–2.9× |
-| 02 | 672 / 448 / 224 MiB | 08 | 330 个 JSON、30 种 GPU |
-| 03 | 2493 vs 62.9 | 09 | 0.6.16.post3 vs 0.6.18 |
+| 02 | 672 / 448 / 224 MiB | 08 | 369 个 JSON、34 种 GPU |
+| 03 | 2493 vs 62.9 | 09 | 0.7.6 多编 13.5 分钟；320.8 → 204.9 MiB |
 | 04 | 16 / 8 / 4.5 / 2 周；178 天 | 10 | `core` 193 条；四道检查 |
 | 05 | 6 / 8 个参数；5 → 17 种 | 11 | 12 个算子；CPU 回退 1.1 s / 步 |
 | 06 | 215 天；32 次改钉 | 12 | 十二个树外入口；兜底 8.8 倍 |
 
 <aside class="notes" markdown="1">
-系列总结「必须脱口而出的数字」：算术强度公式与 H100 拐点 295；fused AdamW 28 B 对 foreach 80 B；2585 个 schema、209 条 `backward`、688 条求导规则；18 × 1920 次测量、61 个带 `triton_version`、9 个拼不出；8 个外部项目（5 + 3）；低比特 95 个条目；绑的东西四类、能力声明五种形式、20 个模型 37 个厂商子目录。
+系列总结「必须脱口而出的数字」：算术强度公式与 H100 拐点 295；fused AdamW 28 B 对 foreach 80 B；2585 个 schema、209 条 `backward`、688 条求导规则；18 × 1920 次测量、61 个带 `triton_version`、9 个拼不出；8 个外部项目（7 + 1）；低比特 95 个条目；绑的东西四类、能力声明五种形式、20 个模型 37 个厂商子目录。
 </aside>
 
 ---
