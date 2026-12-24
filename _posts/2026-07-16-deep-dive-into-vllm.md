@@ -57,7 +57,7 @@ updated: 2026-12-24
 flowchart TB
     subgraph S1["一、问题与全景（01–03）"]
         direction LR
-        P01["<b>01 难在哪</b><br/>• 每步读全部权重，只出一个 token<br/>• KV 随生成增长"]
+        P01["<b>01 难在哪</b><br/>• 一步读全部权重，出一个字<br/>• KV 随生成增长"]
         P02["<b>02 怎样衡量</b><br/>• TTFT、ITL、吞吐、Goodput<br/>• 症状对到参数"]
         P03["<b>03 鸟瞰 vLLM</b><br/>• 三类进程、四类对象<br/>• 一个请求的全程"]
         P01 --> P02 --> P03
@@ -78,7 +78,7 @@ flowchart TB
     end
     subgraph S4["四、请求在变（10–12）"]
         direction LR
-        P10["<b>10 LoRA 与多模态</b><br/>• 同一批里各带各的 adapter 和图片"]
+        P10["<b>10 LoRA 与多模态</b><br/>• 各带各的 adapter<br/>• 各带各的图片"]
         P11["<b>11 采样与结构化输出</b><br/>• 同一批里各有各的输出要求"]
         P12["<b>12 API Server</b><br/>• 文本怎样变成 token<br/>• token 怎样变回响应字段"]
         P10 --> P11 --> P12
@@ -95,11 +95,11 @@ flowchart TB
         P16["<b>16 下一站</b><br/>• 一组实例上面还缺什么"]
         P15 --> P16
     end
-    S1 -- "知道了难在哪，先看一个实例怎样解决" --> S2
+    S1 -- "先看一个实例怎样解决" --> S2
     S2 -- "一张卡、一个实例不够了" --> S3
-    S3 -- "规模定了，看同一批请求各不相同时" --> S4
-    S4 -- "请求之外，模型和芯片也会换" --> S5
-    S5 -- "一个系统看完，拿它去对照和展望" --> S6
+    S3 -- "同一批请求各不相同时" --> S4
+    S4 -- "模型和芯片也会换" --> S5
+    S5 -- "拿它去对照和展望" --> S6
     classDef a fill:#f5f5f5,stroke:#616161
     classDef b fill:#eff9f4,stroke:#4b9477
     classDef c fill:#eef5ff,stroke:#5880b4
