@@ -47,10 +47,17 @@ flowchart TB
 
 **说明**：
 
-- **DP：整个模型复制一份**（[第二章](#二dp-data-parallelism复制整份模型)）：DP（Data Parallelism）。和其余四种不是一类：它的前提就是装得下，所以叠加时总在最外层。
-- **切哪一维**：TP（Tensor Parallelism，[第三章](#三tp-tensor-parallelism每一层都切开)）、PP（Pipeline Parallelism，[第四章](#四pp-pipeline-parallelism按层分成-stage)）、EP（Expert Parallelism，[第五章](#五ep-expert-parallelism把-expert-分到各张卡)）、CP（Context Parallelism，[第六章](#六cp-context-parallelism长上下文按-token-切)）。四种切法对应四种「太大」，可以同时用。
-- **通信的位置与频率**：Llama-3-70B 有 80 层，TP 每步要做 160 次 All-Reduce，PP 分 4 个 Stage 只传 3 次。频率决定了哪种切法可以跨机器。
-- **rank 布局、走哪条链路**（[第七章](#七组合起来rank-怎样排通信走哪条链路)）：TP 组的 rank 相邻，正好落在同一台机器里。
+- **缺的是容量还是吞吐**：这个分叉决定了后面的全部选择。容量不够，是被迫拆开，拆开就一定要通信；吞吐不够，是整体复制，普通模型的副本之间不用传任何激活。所以先分清是哪一种。
+- **切哪一维**：四种切法对应四种「太大」，不能互相替代，实际部署常常同时用两三种。
+  - TP（Tensor Parallelism，[第三章](#三tp-tensor-parallelism每一层都切开)）
+  - PP（Pipeline Parallelism，[第四章](#四pp-pipeline-parallelism按层分成-stage)）
+  - EP（Expert Parallelism，[第五章](#五ep-expert-parallelism把-expert-分到各张卡)）
+  - CP（Context Parallelism，[第六章](#六cp-context-parallelism长上下文按-token-切)）
+- **DP：整个模型复制一份**（[第二章](#二dp-data-parallelism复制整份模型)）：DP（Data Parallelism）和其余四种不是一类。它的前提就是一组卡已经装得下，所以叠加时总在最外层。
+- **通信的位置与频率**（[TP](#6-每步要传多少)、[PP](#2-一个请求怎样走过各个-stage)、[EP](#2-ep-的五个阶段)、[CP](#2-按-token-切以后缺什么)）：TP 是每层两次，PP 是每个 Stage 边界一次。Llama-3-70B 有 80 层，TP 每步要做 160 次 All-Reduce，PP 分 4 个 Stage 只传 3 次。频率差这么多，直接决定了哪种切法可以跨机器。
+- **混合并行与 rank 布局**（[rank 的排布](#1-rank-的排布)、[怎样选组合](#6-怎样选组合)）：vLLM 把 TP 排在最内层，让 rank 相邻、通信最频繁的 TP 组落在同一台机器里。DP 的副本整体复制，排在最外层。
+- **通信落在哪条链路上**（[第七章第 2 节](#2-哪种通信走哪条链路)）：同一个 All-Reduce，走 NVLink 和走网卡差一个数量级。「TP 留在机内、PP 可以跨机器」不是要背的口诀，是从链路带宽推出来的。
+- **让通信不出现在关键路径上**（[重叠](#4-通信的时候算点别的)、[排查](#5-觉得通信慢按什么顺序查)）：重叠能把通信藏到计算后面，但藏不掉同步点，最慢的 rank 不到，大家都得等。所以排查时先分清：是带宽打满了，还是在等某个 rank。
 
 | 遇到的问题 | 用什么 | 切的是什么 | 卡之间传什么 |
 |---|---|---|---|

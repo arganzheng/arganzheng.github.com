@@ -3,7 +3,7 @@ changes:
   - title: "主线图"
     old: c-main-old.webp
     new: c-main-new.webp
-    what: "逻辑不变：缺什么 → 切哪一维 → 通信落在哪条链路。每个框标上对应的章节，EP、CP 的通信按 vLLM 的实际做法改正。"
+    what: "逻辑不变：缺什么 → 切哪一维 → 通信落在哪条链路。每个框标上对应的章节，EP、CP 的通信按 vLLM 的实际做法改正。图下的 7 条说明保留，章节链接更新，通信频率补上 Llama-3-70B 的数字。"
     why: "和正文章节一一对应。"
   - title: "同样 8 张卡差多少"
     new: c-eight-new.webp
