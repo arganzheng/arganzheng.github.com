@@ -64,10 +64,10 @@ flowchart TB
 
 **说明**：
 
-- [第二章](#二跟着一个请求走一遍)把 11 步画在一张图上，后面各章都是放大其中的一段；
+- [第二章](#二跟着一个请求走一遍)先画通用的流程，再用一个例子走完 11 步，后面各章都是放大其中的一段；
 - [第三章](#三三类进程)说明为什么拆成三类进程，以及它们怎样通信；
 - [第四章](#四进程里的模块)打开进程，看每个模块管什么；
-- [第五章](#五请求和-kv-块怎样对上)用 5 个小请求，把请求编号一路换算成显存里的位置；
+- [第五章](#五请求和-kv-块怎样对上)先讲两个编号怎样串起两个进程，再用 5 个小请求算一遍；
 - [第六章](#六cpu-怎样不拖慢-gpu)解释异步调度；
 - [第七章](#七一次前向prefill-和-decode)对照读 prompt 和生成两种步骤；
 - [第八章](#八部署进程怎样落到-gpu-上)把进程放到单卡、多卡、多机上；
@@ -77,12 +77,12 @@ flowchart TB
 
 | 章 | 主题 | 内容 |
 |---|---|---|
-| 二 | 跟着一个请求走一遍 | 从 HTTP 请求到最后一个字的 11 步<br/>同一个请求在各处叫什么、装着什么 |
+| 二 | 跟着一个请求走一遍 | 通用的流程<br/>例子：从 HTTP 请求到最后一个字的 11 步<br/>同一个请求在各处叫什么、装着什么 |
 | 三 | 三类进程 | 为什么拆开<br/>两道边界上的消息<br/>启动顺序 |
 | 四 | 进程里的模块 | 模块图<br/>四组模块各管什么 |
-| 五 | 请求和 KV 块怎样对上 | 四类数据<br/>请求编号 → 块号 → 显存里的一格 |
+| 五 | 请求和 KV 块怎样对上 | 四类数据<br/>两个编号怎样串起两个进程<br/>例子：从请求编号到显存里的一格 |
 | 六 | CPU 怎样不拖慢 GPU | 只传编号<br/>异步调度<br/>什么时候 CPU 仍是瓶颈 |
-| 七 | 一次前向：Prefill 和 Decode | 数据流对照图<br/>九个方面的对比 |
+| 七 | 一次前向：Prefill 和 Decode | 数据流对照图<br/>九个方面的对比<br/>例子：同一个请求的三步 |
 | 八 | 部署 | 进程数怎样算<br/>五种配置各一张图 |
 | 九 | 去哪里读源码 | 目录之间的调用方向<br/>模块、源码、进程对照表 |
 | 十 | 本文小结 | 后面各篇的四个问题由谁承担 |
@@ -92,7 +92,52 @@ Table: 本文的章节安排
 
 ## 二、跟着一个请求走一遍
 
-### 1. 十一步，中间一圈转 300 次
+### 1. 通用的流程：进门、循环、出门
+
+不管 prompt 多长、几张卡，请求走的都是同一条路。请求先进队列；然后一步一步地循环，每步选出一个 token；满足结束条件就离开：
+
+```mermaid
+%% 图：一个请求的通用流程：进门时变成 token id，中间循环调度、执行、更新，结束时归还 KV 块
+sequenceDiagram
+    participant C as 客户端
+    participant A as API Server
+    participant E as EngineCore
+    participant K as KVCacheManager
+    participant W as Worker × N
+
+    C->>A: POST /v1/chat/completions
+    A->>A: 套模板、分词
+    A->>E: EngineCoreRequest（token id、采样参数）
+    Note over E: Request 进入等待队列（WAITING）
+
+    loop 每一步，直到结束
+        E->>K: 第一次被调度：get_computed_blocks() 查前缀命中
+        K-->>E: 命中的块，不用再算
+        E->>K: allocate_slots() 给这一步的 token 要块
+        K-->>E: 块号；不够就等，或让别的请求退出
+        Note over E: 状态变成 RUNNING
+        E->>W: SchedulerOutput（谁算、算几个、新块号）
+        W->>W: 准备输入 → 前向 → 采样
+        W-->>E: ModelRunnerOutput（选出的 token id）
+        E->>E: update_from_output()：接上 token，检查是否结束
+        E-->>A: EngineCoreOutputs（新 token id）
+        A-->>C: 变回文字，SSE 推送
+    end
+
+    Note over E: 遇到结束符或达到长度上限（FINISHED）
+    E->>K: free() 归还 KV 块
+    A-->>C: [DONE]
+```
+
+**说明**：
+
+- **循环里没有「读 prompt」和「生成」两套流程**。区别只在这一步分到几个 token：prompt 还没算完，就分到很多个；算完以后，每步分到 1 个。
+- **prompt 太长、一步放不下**，就分几步算。只有算完最后一段的那一步，才会选出 token。
+- **图是按先后顺序画的**，看起来 EngineCore 每步都在等结果。实际上它会提前排好下一步，[第六章](#2-提前排好下一步)再讲。
+
+### 2. 代入一个例子：十一步，中间一圈转 300 次
+
+prompt 有 2050 个 token，生成 300 个，跑在 8 张卡上，没有命中前缀，prompt 一步算完：
 
 ![一个请求从进门到出门：四类角色、十一步，中间的虚线框转 300 圈](/img/in-post/vllm-request-lifecycle-whole-path.svg)
 
@@ -106,7 +151,7 @@ Table: 本文的章节安排
 
 实际运行时，一步里不只有这一个请求。EngineCore 每步都会挑一批请求一起算，例如 63 个请求各算 1 个 token，再加上这个请求的 2050 个。图里只画了一个，其他请求走的是同一条路。
 
-### 2. 每过一道边界，请求就换一个样子
+### 3. 每过一道边界，请求就换一个样子
 
 同一个请求，在不同的进程里是不同的对象：
 
@@ -324,7 +369,52 @@ Table: 四类数据和它们的归属
 
 KV 块比较特殊：别的数据都只属于一个请求或一步，KV 块却可以被几个请求共用。同时它又分成两半，账本在 EngineCore，实物在 GPU。两边靠编号对上。
 
-### 2. 从请求编号到显存里的一格
+### 2. 两个编号，把两边串起来
+
+EngineCore 和 Worker 是两个进程，看不到对方的对象，只能靠编号对上。**请求编号**说明是谁，**块号**说明 K、V 在哪：
+
+```mermaid
+%%{init: {"flowchart": {"wrappingWidth": 400}}}%%
+%% 图：请求编号和块号怎样串起两个进程：EngineCore 查出块号，Worker 用块号算出写到哪一格
+flowchart TB
+    subgraph SB["EngineCore 进程：记账"]
+        direction TB
+        REQ["<b>Request</b><br/>• 请求编号、状态<br/>• 已经算过几个 token<br/>• 每段内容的哈希"]
+        R2B["<b>req_to_blocks</b><br/>• 请求编号 → 它占的块"]
+        POOL["<b>BlockPool</b><br/>• 每个块：块号、引用计数、哈希<br/>• 哈希 → 块：查前缀命中"]
+        REQ -- "请求编号" --> R2B
+        R2B -- "块号" --> POOL
+        REQ -. "用哈希查有没有现成的块" .-> POOL
+    end
+    SO["<b>SchedulerOutput</b><br/>• 新请求：全部 token id 和块号<br/>• 已有的请求：只带新增的块号<br/>• 每个请求这一步算几个"]
+    subgraph WK["Worker 进程：执行"]
+        direction TB
+        RS["<b>RequestState、BlockTables</b><br/>• 每个请求一个固定槽位<br/>• 记着 token、已算过几个、块号"]
+        IB["<b>InputBatch</b><br/>• 这一步的批次，每步现拼<br/>• 记着每个请求来自哪个槽位"]
+        SM["<b>slot_mapping</b><br/>• 每个 token 写到第几格<br/>• 在 GPU 上算"]
+        KV["<b>KV 张量</b><br/>• 显存里的实物"]
+        RS -- "取出这一步要算的" --> IB
+        IB -- "槽位、位置" --> SM
+        SM -- "写入新的 K、V" --> KV
+        RS -. "注意力按块号读 K、V" .-> KV
+    end
+    SB -- "只取出整数" --> SO
+    SO -- "按请求编号找到槽位，更新" --> WK
+    classDef state fill:#fff8e1,stroke:#c98a1b
+    classDef msg fill:#f5f5f5,stroke:#616161
+    classDef work fill:#eff9f4,stroke:#4b9477
+    class REQ,R2B,POOL state
+    class SO msg
+    class RS,IB,SM,KV work
+```
+
+**说明**：
+
+- **上半部分是账本**：一个块能不能共用、什么时候归还，都看引用计数和哈希，所以它们只留在 EngineCore。
+- **中间是一条消息**：老请求只带新增的部分，其余的 Worker 已经记着。
+- **下半部分是执行**：一个 token 的位置除以每块的格数，商说明它在这个请求的第几块，余数是块内偏移。写到的那一格 = 块号 × 每块格数 + 块内偏移。
+
+### 3. 代入一个例子：从请求编号到显存里的一格
 
 用 5 个小请求看这个过程，每块只放 4 个 token。R0 刚来，这一步要算 3 个 token；R1 到 R4 各算 1 个，一共 7 个。蓝色的 R1 从头跟到尾：
 
@@ -338,9 +428,9 @@ KV 块比较特殊：别的数据都只属于一个请求或一步，KV 块却�
 - **每步现拼一批**。从 5 个槽位里取出 7 个 token，排成一条，用完就丢。它们的先后顺序和槽位顺序无关，所以多记一行「来自槽位」。
 - **最后算出写到哪一格**。R1 的位置 6 落在它的第 2 块，也就是块 1，偏移是 2：1 × 4 + 2 = 6。
 
-在源码里，槽位表是 `RequestState` 和 `BlockTables`，这一批是 `InputBatch`，「写到第几格」叫 `slot_mapping`，由一个 Triton kernel 在 GPU 上算。逐个函数的讲解在[《GPU 执行》](/gpu-execution-kernels-and-graphs.html#二forward-之前scheduleroutput-如何变成-gpu-张量)。
+和上一节的图对照：左边的槽位表是 `RequestState` 和 `BlockTables`，右边这一批是 `InputBatch`，最后一行「写到第几格」是 `slot_mapping`，由一个 Triton kernel 算出。逐个函数的讲解在[《GPU 执行》](/gpu-execution-kernels-and-graphs.html#二forward-之前scheduleroutput-如何变成-gpu-张量)。
 
-### 3. 三个容易想错的地方
+### 4. 三个容易想错的地方
 
 1. **引用计数和哈希不会发给 Worker**。一段前缀有没有命中，Worker 并不知道，它只是发现这个请求「已经算过」的数一开始就不是 0，要算的 token 变少了。
 2. **槽位里的记录不会往回传**。`Request` 是准的，槽位只跟着更新。两边一旦对不上，结果就是错的，没有「重新读一遍」来补救。
@@ -363,7 +453,12 @@ EngineCore 每步发给 Worker 的，是请求编号、token 数和新块号。�
 
 ### 2. 提前排好下一步
 
-消息再小，调度也要花时间。如果每次都等 GPU 算完，再由 CPU 排下一步，GPU 就会空等：
+消息再小，调度也要花时间。如果每次都等 GPU 算完，再由 CPU 排下一步，GPU 就会空等。两种排法，每步的时间不同：
+
+- 同步：CPU 时间 + GPU 时间；
+- 异步：两者中较长的那个。
+
+代入 CPU 3 ms、GPU 10 ms：
 
 ![CPU 的活放在哪里做：同步时每步 13 ms、GPU 空等 3 ms，异步时每步 10 ms](/img/in-post/vllm-request-lifecycle-async-scheduling.svg)
 
@@ -429,6 +524,22 @@ GPU 只用了三分之一多的时间。后来的几项改动都是冲着它来�
 Table: Prefill 与 Decode 的对比
 
 图和表都是按单个请求分开讲的。vLLM 实际执行时不分两个阶段：同一步里，有的请求分到几百个 token（在做 Prefill），有的只分到 1 个（在做 Decode），它们拼成一条输入，一次前向算完。
+
+**代入一个例子**：Llama-3-70B，prompt 2050 个 token，生成 300 个。每个 token 的 KV 是 320 KiB（8 张卡合计）：
+
+| | 第 1 步：Prefill | 第 2 步：Decode | 第 300 步：Decode |
+|---|---:|---:|---:|
+| 输入几个 token | 2050 | 1 | 1 |
+| 每个注意力头算多少对 q 和 k | 约 210 万 | 2051 | 2349 |
+| 写入 KV | 641 MiB | 320 KiB | 320 KiB |
+| 读出 KV | 0 | 641 MiB | 734 MiB |
+| 选出几个 token | 1 | 1 | 1 |
+
+Table: 同一个请求的三步各算多少、读写多少
+
+- **算得差很多**：第 1 步的注意力有 2050 × 2051 ÷ 2 ≈ 210 万对，第 2 步只有 2051 对，差一千倍。
+- **读得差不多**：第 2 步只算 1 个 token，却要把 641 MiB 的 KV 读一遍，外加一整份权重。所以一个请求单独生成很不划算，要很多请求拼在一起，分摊读权重的开销。
+- **越往后读得越多**：从 641 MiB 涨到 734 MiB，因为每一步都多出 1 个 token 的 KV。
 
 ## 八、部署：进程怎样落到 GPU 上
 

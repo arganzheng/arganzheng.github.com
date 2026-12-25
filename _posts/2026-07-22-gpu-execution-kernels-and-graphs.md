@@ -154,7 +154,7 @@ Table: SchedulerOutput 的字段
 
 ### 2. 四步翻译：从调度决策到 kernel 参数
 
-Worker 一侧常驻一份 `InputBatch`（`vllm/v1/worker/gpu_input_batch.py`，每个在跑的请求占一行）和每个 KV cache group 一张 `BlockTable`（`vllm/v1/worker/block_table.py`）。它们和调度器进程里的对象怎样靠 `request_id`、`block_id` 两个整数对上，见[《鸟瞰 vLLM》](/vllm-request-lifecycle-overview.html#2-从请求编号到显存里的一格)。那张图按 v0.35.0 画，每个请求占一个固定的槽位；本文讲的是 v0.27.1 的 V1 实现，请求结束后行号会变，其余的对应关系相同。每一步，Worker 把 `SchedulerOutput` 翻译成 GPU 数据结构，分四步：
+Worker 一侧常驻一份 `InputBatch`（`vllm/v1/worker/gpu_input_batch.py`，每个在跑的请求占一行）和每个 KV cache group 一张 `BlockTable`（`vllm/v1/worker/block_table.py`）。它们和调度器进程里的对象怎样靠 `request_id`、`block_id` 两个整数对上，见[《鸟瞰 vLLM》](/vllm-request-lifecycle-overview.html#3-代入一个例子从请求编号到显存里的一格)。那张图按 v0.35.0 画，每个请求占一个固定的槽位；本文讲的是 v0.27.1 的 V1 实现，请求结束后行号会变，其余的对应关系相同。每一步，Worker 把 `SchedulerOutput` 翻译成 GPU 数据结构，分四步：
 
 | 步骤 | 函数 | 做什么 | 细节 |
 |---|---|---|---|

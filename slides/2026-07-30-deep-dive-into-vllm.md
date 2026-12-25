@@ -277,7 +277,7 @@ flowchart TB
 **可见性边界就是进程边界：执行侧不知道前缀是否命中。**
 
 <aside class="notes" markdown="1">
-原文：[/vllm-request-lifecycle-overview.html#2-每过一道边界请求就换一个样子](/vllm-request-lifecycle-overview.html#2-每过一道边界请求就换一个样子)。文本只在 API Server 里出现。引用计数和哈希不出 EngineCore，所以 Worker 不知道前缀有没有命中，只看到「已经算过」的数一开始就大于 0。SGLang 的调度和执行在同一个进程里，这一点和 vLLM 不同，见《vLLM 与 SGLang》。
+原文：[/vllm-request-lifecycle-overview.html#3-每过一道边界请求就换一个样子](/vllm-request-lifecycle-overview.html#3-每过一道边界请求就换一个样子)。文本只在 API Server 里出现。引用计数和哈希不出 EngineCore，所以 Worker 不知道前缀有没有命中，只看到「已经算过」的数一开始就大于 0。SGLang 的调度和执行在同一个进程里，这一点和 vLLM 不同，见《vLLM 与 SGLang》。
 </aside>
 
 <!-- v -->
