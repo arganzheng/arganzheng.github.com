@@ -4,7 +4,7 @@ series: deep-dive-into-vllm
 title: 大模型推理系统揭秘（03）：鸟瞰 vLLM：一个请求如何穿过整个推理系统？
 tags: [AI, AI-Infra, Inference]
 catalog: true
-updated: 2026-12-11
+updated: 2026-12-25
 ---
 
 > **更新 @2026-12-11**：本文所在系列按学习地图的阅读顺序排到这个日期，版本没有回退：文中引用的 vLLM v0.27.1（2026-08-11）发布于本文日期之后。
@@ -47,7 +47,7 @@ flowchart TB
         direction LR
         V3["<b>开发视图：按源码目录（第四章）</b><br/>• 模块 ↔ 目录 ↔ 进程<br/>• 包依赖树与旁路 import<br/>• 编译出哪些制品"] -->|"编译出的制品装到每台机器上"| V4["<b>部署视图：按物理设备（第五章）</b><br/>• 进程落到几张卡、几个节点<br/>• 五种典型部署"]
     end
-    G2 -->|"沿时间轴走一遍请求，对上前四个视图"| SC["<b>场景视图：沿时间轴验收（第六章）</b><br/>• 请求流：HTTP 进来到 SSE 结束<br/>• 数据流：一个 token 的去程与回程<br/>• 前四个视图分出的组必须对得上"]
+    G2 -->|"沿时间轴走一遍请求，对上前四个视图"| SC["<b>场景视图：沿时间轴验收（第六章）</b><br/>• 请求流：HTTP 进来到 SSE 结束<br/>• 数据流：一个 token 的去程与回程<br/>• 一次前向：Prefill 与 Decode 各怎样走<br/>• 前四个视图分出的组必须对得上"]
     classDef sys fill:#f5f5f5,stroke:#616161;
     classDef view fill:#e3f2fd,stroke:#1565c0;
     classDef code fill:#fff8e1,stroke:#f9a825;
@@ -74,8 +74,8 @@ flowchart TB
 | 三 | 进程视图 | API Server、EngineCoreProc、WorkerProc 的职责与 IPC |
 | 四 | 开发视图 | 模块 ↔ 源码目录 ↔ 所在进程的对照表<br/>包依赖树<br/>源码到 wheel 制品的构建，以及哪些进程加载这些制品 |
 | 五 | 部署/物理视图 | 五种典型部署各一张部署图：进程、GPU、节点怎样对应 |
-| 六 | 场景视图（+1） | 1. 请求流：一次请求的完整生命周期，HTTP → SSE [DONE]；放大一级，落到组件和关键方法上的同一条链与它的三道边界<br/>2. 数据流：Token 如何穿过整个 Serving 栈 |
-| 七 | 本文小结 | 模块分工，以及与[《为什么 LLM Serving 难》](/why-llm-serving-is-hard.html)“四问”的对应 |
+| 六 | 场景视图（+1） | 1. 请求流：一次请求的完整生命周期，HTTP → SSE [DONE]；放大一级，落到组件和关键方法上的同一条链与它的三道边界<br/>2. 数据流：Token 如何穿过整个 Serving 栈<br/>3. 放大到一次前向：Prefill 与 Decode 的数据流对照 |
+| 七 | 本文小结 | 模块分工，以及后面各篇的四个问题由谁承担 |
 | 八 | 自测 | 7 道题 |
 
 Table: 本文的章节安排
@@ -903,11 +903,41 @@ Table: 一个请求在各层的对象
 2. **状态只在 EngineCoreProc 和 WorkerProc 各有一份**：`Request` 是权威，`CachedRequestState` 是靠每步增量同步的镜像；所有跨进程的载荷（`EngineCoreRequest`、`SchedulerOutput`、`ModelRunnerOutput`、`EngineCoreOutputs`）都是无状态的一次性消息，读完即弃，也因此可以随意序列化、走任何 IPC 通道。
 3. **文本只在 API Server 进程出现**：从 `EngineCoreRequest` 到 `EngineCoreOutputs` 全程都是 token ids，EngineCoreProc 和 WorkerProc 完全不需要 tokenizer。
 
+### 3. 放大到一次前向：Prefill 与 Decode 在 GPU 上各怎样走
+
+前两节跟着数据走到 WorkerProc 就停了。这一节看模型里面：token id 进了 GPU，在一层注意力里怎样变成 Q、K、V，KV Cache 什么时候写、什么时候读。[《为什么 LLM Serving 难》](/why-llm-serving-is-hard.html#四读-prompt-和生成瓶颈正好相反)算过两种步骤的时间，原因就在下面这张图里。
+
+图中 N 是 prompt 的 token 数，L 是走到这一步时的总 token 数，$$H$$ 是 Q 的头数，$$H_{kv}$$ 是 KV 的头数，$$d$$ 是每个头的维度：
+
+![Prefill 与 Decode 的数据流对照](/img/in-post/vllm-request-lifecycle-prefill-decode-dataflow.svg)
+
+**说明**：
+
+- **Prefill 只写不读**：N 个 token 一起算出 N 行 Q、K、V，K 和 V 写进 KV Cache；注意力用的就是刚算出的这 N 行。（开头命中了前缀缓存时，命中的部分不再算，直接从缓存里读。）
+- **Decode 写 1 个、读 L 个**：新 token 只算出 1 行 q、k、v，k 和 v 追加进 KV Cache，再把 L 个位置全部读出来和 q 做注意力。右图的绿色箭头就是这次读取，请求越长读得越多。
+- **两边都只采样 1 个 token**：Prefill 算出了 N 个位置的结果，但只有最后一个位置用来选下一个 token。
+
+| 维度 | Prefill | Decode | 说明 |
+|---|---|---|---|
+| 单步输入的 token 数 | N 个 | 每个请求 1 个 | Prefill 一次送进整段 prompt；Decode 只送进上一步刚采样出的那个 token |
+| 单个请求内的并行度 | 高 | 低 | Prefill 的矩阵乘有 N 行，同时算；Decode 每步只有 1 行，下一个 token 要等这一个采样完 |
+| 跨请求的并行 | 可以拼 batch | 必须拼 batch | Decode 要把很多请求各自的 1 行拼在一起，矩阵乘才够大。请求随时结束、随时加入，所以每步都重新组 batch，见[《Scheduler》](/scheduler-batch-and-fairness.html) |
+| KV Cache 操作 | 写入 N 个位置 | 追加 1 个位置，读取全部 L 个 | 每个 token 的 K、V 算出来就存下，后面每个 token 做注意力时都要读 |
+| 注意力的计算量 | $$O(N^2 \cdot d)$$ | $$O(L \cdot d)$$ | Prefill 是 N 个 query 对 N 个 key，Decode 是 1 个 query 对 L 个 key |
+| 总计算量 | $$O(N \cdot d^2 + N^2 \cdot d)$$ | 每步 $$O(d^2 + L \cdot d)$$ | $$d^2$$ 那一项是投影和 MLP，每个 token 都要过一遍；另一项是上一行的注意力。这两行的 $$d$$ 指模型的隐藏维度，常数倍省略 |
+| 典型瓶颈 | 计算 | 读显存 | 权重都要读一遍。Prefill 读一遍算 N 行，算得多；Decode 读一遍只算 1 行，还要加上 L 个位置的 KV，读得多 |
+| 常见优化 | FlashAttention 分块计算、Chunked Prefill | 分页 KV、Flash-Decoding、CUDA Graph | Prefill 的难处是 N × N 的分数矩阵，分块算就不用写回显存。Decode 要从分散的块里读 KV，单条很长时再切成几段并行读。详见[《GPU 执行》](/gpu-execution-kernels-and-graphs.html) |
+| CUDA Graph 能不能用上 | 常常用不上 | 通常能用上 | CUDA Graph 按一步的 token 总数分档提前录好，默认最大一档不超过 512。纯 Decode 一步的 token 数等于请求数，容易落在档内；Prefill 一步动辄几千个 token，超出后就逐个发射 kernel |
+
+Table: Prefill 与 Decode 的对比
+
+图和表都是按单个请求分开讲的。vLLM 实际执行时不分两个阶段：同一步里，有的请求分到几百个 token（在做 Prefill），有的只分到 1 个（在做 Decode），它们拼成一条输入，一次前向算完。
+
 ## 七、本文小结
 
 读 trace 时，先分清两种流量：请求、token ids 和 `SchedulerOutput` 属于控制流；TP/PP 的激活张量在 Worker 间走 collective，不经 EngineCore 转发。
 
-把它和[《为什么 LLM Serving 难》](/why-llm-serving-is-hard.html)的四问对齐，就得到全系列的骨架：
+[《为什么 LLM Serving 难》](/why-llm-serving-is-hard.html#六由此引出的问题)列出的问题里，有四个落在引擎内部，下面简称四问。把它们和模块对齐，就得到全系列的骨架：
 
 | 四问 | 承担模块 |
 |------|---------|

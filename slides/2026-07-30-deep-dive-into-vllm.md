@@ -570,6 +570,16 @@ flowchart LR
 原文：[/vllm-request-lifecycle-overview.html](/vllm-request-lifecycle-overview.html)。stop 字符命中后 abort_requests_async 回到 EngineCoreProc；RequestOutputCollector 合并 deltas，再由 generate() 发 SSE。
 </aside>
 
+<!-- v -->
+
+### 放大到一次前向：Prefill 只写 KV，Decode 写 1 个、读全部
+
+![Prefill 与 Decode 的数据流对照](/img/in-post/vllm-request-lifecycle-prefill-decode-dataflow.svg){: style="max-height: 480px"}
+
+<aside class="notes" markdown="1">
+原文：[/vllm-request-lifecycle-overview.html#3-放大到一次前向prefill-与-decode-在-gpu-上各怎样走](/vllm-request-lifecycle-overview.html#3-放大到一次前向prefill-与-decode-在-gpu-上各怎样走)。Prefill 有 N 行 Q，K、V 是自己刚算出的；Decode 只有 1 行 q，要读出全部 L 个位置的 K、V（绿色箭头）。两边都只用最后一个位置采样。原文的对比表另有计算量、优化手段和 CUDA Graph 几行。vLLM 实际执行时，两种请求可以拼在同一步里。
+</aside>
+
 ---
 
 ## 04 · 从 messages 到 token：chat template
