@@ -359,11 +359,15 @@ class EngineCore:
 - **每步有两条上限**：总共算多少个 token（`max_num_batched_tokens`），同时跑多少个请求（`max_num_seqs`）。
 - **先排 running，再接 waiting**。running 的请求要不到 block，就让其中一个退出来，把 block 让给别人，以后重算。这叫 Preemption。
 
+一次 `schedule()` 的完整流程，见[《Scheduler》](/scheduler-batch-and-fairness.html#7-scheduler-的核心源码逻辑)的流程图。
+
 **KVCacheManager** 记着每个请求占了哪些 block，block 从 **BlockPool** 里拿。BlockPool 有三样东西：
 
 - **全部 block**：每个只有 block id、ref_cnt 和 hash。
 - **空闲队列**：ref_cnt 为 0 的 block。取的时候从队头拿。
 - **hash 表**：从内容的 hash 查到 block。新请求的开头和以前的一样，就能查到现成的 block，ref_cnt 加 1，直接共用。
+
+这几个对象怎样互相引用，见[《KV Cache》](/kv-cache-memory-core.html#3-源码解密核心数据结构)的数据结构图。
 
 **KVConnector** 分成两半：scheduler 侧决定存取什么，worker 侧动手搬。不做 PD 分离、也不做 KV Offloading 时，没有这个模块。
 
@@ -893,7 +897,7 @@ sequenceDiagram
 - **第一次输出就是 TTFT，后面每转一圈是一个 ITL**。循环里多花 1 毫秒，影响的是每一个 token。
 - **一圈里不只有这一个请求**。Scheduler 每步挑一批请求一起算，图里只画了一个。
 - **EngineCore 不等 Frontend**。它把 `EngineCoreOutputs` 交给输出线程，就回去排下一步；detokenize 慢了，只影响显示，不影响 GPU。
-- **代价是 stop 字符串晚一步才停**。文本到了 API Server 才还原出来，发现匹配后再发 ABORT 回去，这时 GPU 可能已经多算了一步。stop token 不一样，EngineCore 自己就能判断。
+- **代价是 stop 字符串晚一步才停**。文本到了 API Server 才还原出来，发现匹配后再发 ABORT 回去，这时 GPU 可能已经多算了一步。stop token 不一样，EngineCore 自己就能判断。一个 token 从 GPU 回到客户端的每一站，见[《从 token 到响应》](/tokens-to-response-output-parsing.html#1-两类协程的分工)。
 
 **代入一个例子**：Llama-3-70B 跑在 8 张 H100 上，prompt 有 2050 个 token，生成 300 个，没有命中 Prefix Cache，prompt 一步算完：
 
