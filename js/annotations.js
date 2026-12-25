@@ -4095,7 +4095,7 @@
     var key = 'viewed:' + cfg.path, now = Date.now(), last = 0;
     try { last = +localStorage.getItem(key) || 0; } catch (e) { /* ignore */ }
     var local = /^(localhost|127\.0\.0\.1)$/.test(location.hostname);
-    var count = !/\b(?:private-post|pane)\b/.test(document.documentElement.className) && !local && now - last > 86400000;
+    var count = !document.documentElement.classList.contains('private-post') && !local && now - last > 86400000;
     var req = count ? api('/views', { method: 'POST', body: { path: cfg.path } }) : api('/views?path=' + encodeURIComponent(cfg.path));
     req.then(function (data) {
       if (count) { try { localStorage.setItem(key, String(now)); } catch (e) { /* ignore */ } }

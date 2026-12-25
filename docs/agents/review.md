@@ -23,8 +23,12 @@ review of a content change.
 - Before rewriting, splitting, merging or taking down a post: `tools/versions.py save <slug> --note
   "<why it is replaced>"` (`--of a,b` when several posts replace it; `retire` to take it down).
   Commit it with the rewrite. Small edits need no snapshot.
-- After the rewrite, open `/versions/<slug>/<date>/compare.html` and go through 新版没有: put back
-  what is useful or move it to the post where it belongs. Give the user this page with the report.
+- With the rewrite, write `_data/compare/<slug>/<date>.yml` (format: `_plugins/versions.rb`):
+  `changes` = the before / after items of the report, screenshots as WebP; `removed` = everything
+  the new text dropped or moved, one row each, with where it is now. Get the candidates from
+  `ruby tools/versions-diff.rb <slug>/<date>`, then check each one by reading: never paste the list.
+  Useful content that is nowhere any more is 漏了: put it back or ask. Give the user
+  `/versions/<slug>/<date>/compare.html` with the report.
 - Figures edited or deleted: `tools/versions.py sync`, same commit.
 - Bring one back: `tools/versions.py restore <slug>/<date>` (today's text is saved first). For one
   passage or figure, copy it from `_versions/<slug>/<date>.md`.

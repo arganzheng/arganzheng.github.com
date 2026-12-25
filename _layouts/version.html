@@ -18,7 +18,7 @@ layout: default
                 <div class="version-banner" role="note">
                     <p><strong>这是 {{ v.date }} 的旧版</strong>，内容可能已经过时。
                     {%- if v.posts.size > 0 %}请看新版：{% for p in v.posts %}<a href="{{ p.url | prepend: site.baseurl }}">《{{ p.title }}》</a>{% unless forloop.last %}、{% endunless %}{% endfor %}。{% else %}这篇文章已经下线。{% endif %}
-                    <span class="post-history" data-author="{{ site.github_username | strip }}" hidden><a href="{{ v.compare | prepend: site.baseurl }}">与新版对比</a></span></p>
+                    {% if v.compare %}<span class="post-history" data-author="{{ site.github_username | strip }}" hidden><a href="{{ v.compare | prepend: site.baseurl }}">改前 / 改后对比</a></span>{% endif %}</p>
                     {% if v.note %}<p>替换原因：{{ v.note | escape }}</p>{% endif %}
                 </div>
 <!-- article -->

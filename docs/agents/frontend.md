@@ -158,12 +158,10 @@ search, themes, the service worker, or anything in `js/*.js`, `less/*.less`, `_i
 - `/versions/<slug>/<date>.html` (layout `version`) is readable by anyone with the link, so posts can
   cite it. The entry points are author-only: 历史版本 in `post-meta.html` (`.post-history`),
   `/versions/` and the compare pages (`visibility: private`).
-- Compare page: `_layouts/version-compare.html`, `js/version-compare.js` (not in the bundle),
-  `less/versions.less`. Each side is the real page in an iframe with `?pane=1`; `head.html` then sets
-  `html.pane`, which hides the page chrome and turns off view counting and reading progress. New
-  page chrome must be hidden there too.
-- `Versions.compare` statuses: `missing`, `similar` (idf cosine over the new posts, their series and the posts they link to),
-  `moved` (same title or file in another post), `kept`.
+- Compare page (`_layouts/version-compare.html`, `less/versions.less`): static, written by hand in
+  `_data/compare/<slug>/<date>.yml`, pictures in `img/versions/<slug>/<date>/compare/` (WebP).
+  Without that file the version has only its old text. The build stops on a missing picture, an
+  unknown version or status.
 
 ## Home, lists, archive
 

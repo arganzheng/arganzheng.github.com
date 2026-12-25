@@ -120,7 +120,6 @@
     {% if page.layout == 'post' or page.layout == 'header-post' or page.layout == 'keynote' %}
     <script>document.documentElement.classList.add('rs-focus-page');</script>
     {% endif %}
-    <script>if (window.self !== window.top && /[?&]pane=1/.test(location.search)) document.documentElement.classList.add('pane');</script>
     {% if page.noindex %}<meta name="robots" content="noindex, nofollow">{% endif %}
     
     <title>{% if page.title %}{{ page.title }} - {{ site.SEOTitle }}{% else %}{{ site.SEOTitle }}{% endif %}</title>

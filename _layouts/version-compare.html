@@ -1,45 +1,50 @@
 ---
 layout: default
 ---
-{%- comment -%} Old | new side by side, each side the real page in an iframe (`?pane=1` hides its chrome: head.html, less/versions.less). Script: js/version-compare.js. {%- endcomment -%}
+{%- comment -%} 改前 / 改后 of a rewritten post, author only. Text and pictures: _data/compare/<slug>/<date>.yml (_plugins/versions.rb documents it). {%- endcomment -%}
 {%- assign v = page.version -%}
-<div class="vc">
-    <header class="vc-head">
-        <h1>{{ v.title | escape }}</h1>
-        <div class="vc-picks">
-            <label>旧版 <select class="vc-version">
-                {%- for s in page.siblings %}<option value="{{ s.compare | prepend: site.baseurl }}"{% if s.compare == v.compare %} selected{% endif %}>{{ s.date }} · {{ s.title | escape }}</option>{% endfor -%}
-            </select></label>
-            {% if v.posts.size > 0 %}<label>新版 <select class="vc-post">
-                {%- for p in v.posts %}<option value="{{ p.url | prepend: site.baseurl }}">{{ p.title | escape }}</option>{% endfor -%}
-            </select></label>{% endif %}
-            <a href="{{ '/versions/' | prepend: site.baseurl }}">全部旧版</a>
+{%- assign d = v.data -%}
+<div class="container vc">
+    <h1>{{ v.title | escape }}</h1>
+    <p class="vc-links">{{ v.date }} 的旧版：<a href="{{ v.url | prepend: site.baseurl }}">旧版全文</a>
+        {%- for p in v.posts %} · 新版：<a href="{{ p.url | prepend: site.baseurl }}">{{ p.title | escape }}</a>{% endfor %} · <a href="{{ '/versions/' | prepend: site.baseurl }}">全部旧版</a></p>
+    {% if v.note %}<p>为什么重写：{{ v.note | escape }}</p>{% endif %}
+    {% if d.removed.size > 0 %}<p class="vc-sum"><a href="#removed">删掉和挪走的内容 {{ d.removed.size }} 项</a>：{% for c in d.counts %}{{ c.status }} {{ c.count }}{% unless forloop.last %}，{% endunless %}{% endfor %}</p>{% endif %}
+
+    {%- for c in d.changes %}
+    <section class="vc-item">
+        <h2>{{ forloop.index }}. {{ c.title | escape }}</h2>
+        <div class="vc-pair{% unless c.old %} vc-new-only{% endunless %}">
+            {% if c.old %}<figure><figcaption>改前</figcaption><img src="{{ d.folder | append: c.old | prepend: site.baseurl }}" alt="改前：{{ c.title | escape }}" loading="lazy" tabindex="0" role="button" title="点击放大"></figure>{% endif %}
+            <figure><figcaption>{% if c.old %}改后{% else %}改后（新增，原来没有）{% endif %}</figcaption><img src="{{ d.folder | append: c.new | prepend: site.baseurl }}" alt="改后：{{ c.title | escape }}" loading="lazy" tabindex="0" role="button" title="点击放大"></figure>
         </div>
-        {% if v.note %}<p class="vc-note">替换原因：{{ v.note | escape }}</p>{% endif %}
-        <div class="vc-tabs" role="tablist"><button type="button" data-pane="list">清单</button><button type="button" data-pane="old">旧版</button>{% if v.posts.size > 0 %}<button type="button" data-pane="new">新版</button>{% endif %}</div>
-    </header>
-    <div class="vc-body{% if v.posts.size == 0 %} vc-single{% endif %}" data-show="list">
-        <nav class="vc-list" aria-label="旧版内容的去向">
-            {%- assign states = 'missing,similar,moved,kept' | split: ',' -%}
-            {%- for st in states -%}
-            {%- assign rows = v.items | where: 'status', st -%}
-            <details class="vc-group vc-{{ st }}"{% unless st == 'kept' %} open{% endunless %}>
-                <summary>{% case st %}{% when 'missing' %}新版没有{% when 'similar' %}改写了{% when 'moved' %}挪到别的文章{% else %}原样还在{% endcase %} <b>{{ rows.size }}</b></summary>
-                {% if st == 'missing' and rows.size > 0 %}<p class="vc-hint">标题、图片和文字都没有对上的，重点看这一组。</p>{% endif %}
-                {% if st == 'similar' and rows.size > 0 %}<p class="vc-hint">按文字相似度找到的最接近处，可能不准。</p>{% endif %}
-                <ul>
-                {%- for r in rows %}
-                    <li><button type="button" data-kind="{{ r.kind }}" data-title="{{ r.title | escape }}" data-file="{{ r.file }}"{% if r.to %} data-to="{{ r.to.url | prepend: site.baseurl }}" data-to-title="{{ r.to.item | escape }}" data-to-file="{{ r.to.file }}"{% endif %}><span class="vc-kind">{% case r.kind %}{% when 'section' %}节{% when 'figure' %}图{% else %}表{% endcase %}</span>{{ r.title | escape }}</button>
-                    {%- if r.to %}<span class="vc-to">→ {% assign same = v.posts | where: 'url', r.to.url %}{% if same.size == 0 or v.posts.size > 1 %}《{{ r.to.title | escape }}》{% endif %}{% if st == 'similar' %}{{ r.to.item | escape }}{% endif %}</span>{% endif %}</li>
-                {%- endfor %}
-                </ul>
-            </details>
-            {%- endfor -%}
-        </nav>
-        <section class="vc-pane" data-pane="old"><h2>旧版 {{ v.date }}<a href="{{ v.url | prepend: site.baseurl }}" target="_blank" rel="noopener">单独打开</a></h2>
-            <iframe class="vc-old" title="旧版" data-src="{{ v.url | prepend: site.baseurl }}?pane=1"></iframe></section>
-        {% if v.posts.size > 0 %}<section class="vc-pane" data-pane="new"><h2><span class="vc-new-name">新版</span><a class="vc-open-new" href="{{ v.posts[0].url | prepend: site.baseurl }}" target="_blank" rel="noopener">单独打开</a></h2>
-            <iframe class="vc-new" title="新版" data-src="{{ v.posts[0].url | prepend: site.baseurl }}?pane=1"></iframe></section>{% endif %}
-    </div>
+        <dl><dt>改了什么</dt><dd>{{ c.what | markdownify }}</dd><dt>为什么改</dt><dd>{{ c.why | markdownify }}</dd></dl>
+    </section>
+    {%- endfor %}
+
+    {% if d.removed.size > 0 %}
+    <section id="removed">
+        <h2>删掉和挪走的内容</h2>
+        <div class="vc-scroll"><table>
+            <thead><tr><th>原来的内容</th><th>处理</th><th>现在在哪</th><th>为什么</th></tr></thead>
+            <tbody>
+            {%- for r in d.removed %}
+            <tr{% if r.status == '漏了' %} class="vc-lost"{% endif %}><td>{{ r.item | markdownify }}</td><td>{{ r.status }}</td><td>{% if r.to %}{{ r.to | markdownify }}{% else %}没有{% endif %}</td><td>{{ r.why | markdownify }}</td></tr>
+            {%- endfor %}
+            </tbody>
+        </table></div>
+    </section>
+    {% endif %}
 </div>
-<script src="{{ '/js/version-compare.js' | prepend: site.baseurl }}?v={{ '/js/version-compare.js' | asset_v }}" defer></script>
+<script>
+(function () {
+    function zoom(e) {
+        var img = e.target.closest && e.target.closest('.vc-pair img');
+        if (!img || !window.DiagramZoom || (e.type === 'keydown' && e.key !== 'Enter')) return;
+        e.preventDefault();
+        window.DiagramZoom.open(img);
+    }
+    document.addEventListener('click', zoom);
+    document.addEventListener('keydown', zoom);
+})();
+</script>

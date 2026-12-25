@@ -1,0 +1,90 @@
+# 改前 / 改后 for /versions/why-llm-serving-is-hard/2026-12-11/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "主线图：从「三条假设、三个差异、三个变化」改成跟着一个请求走"
+    old: main-old.webp
+    new: main-new.webp
+    what: "前三章只看一个请求：步数、显存、时间。算完发现 GPU 大半时间在等数据，于是第五章把很多请求放在一起，第六章列出由此产生的问题。"
+    why: "原来的三个差异和三个根本变化讲的是同一件事，读者要读四遍。现在每一章只推进一步，框里直接写数字。"
+  - title: "第二章：把一个请求一步一步走给读者看"
+    old: steps-old.webp
+    new: steps-new.webp
+    what: "用「今天 天气 怎样」3 个 token 做例子。每一行是一步：送进什么、KV 多了哪一格、选出什么。深绿是新写的，浅绿是要读的。"
+    why: "原来的流程图只有方框，看不出 KV 在增长，也看不出上一步的输出就是下一步的输入。"
+  - title: "第三章：KV 占多少显存、占多久"
+    old: kv-old.webp
+    new: kv-new.webp
+    what: "新图画出 641 → 734 MiB，虚线是继续写到第 2000 个 token 的情况；左边是传统推理，算完就释放。单位统一成 KiB / MiB。"
+    why: "原来的时间线没有任何数字。现在能直接看出两件事：显存一直占到结束，终点事先不知道。"
+  - title: "第四章：时间花在计算还是读显存"
+    old: read-old.webp
+    new: read-new.webp
+    what: "三种步骤各画两条，长度就是时间。顺带改正一处算错：Prefill 的算术强度原来写约 4100，应为约 2050。"
+    why: "「一个卡在计算、一个卡在读显存」原来只是文字判断，数字要到第七章才出现。"
+  - title: "第四章：Prefill 与 Decode 对比表，从 9 行减到 5 行"
+    old: table-old.webp
+    new: table-new.webp
+    what: "留下读者现在需要的 5 行。O(N²·d)、FlashAttention、CUDA Graph 这些行去掉，《GPU 执行》里已经有完整讲解。"
+    why: "第一篇就讲这些，读者还没有基础。"
+  - title: "第五章：批次大小的影响，用算出来的数重画"
+    old: batch-old.webp
+    new: batch-new.webp
+    what: "两张图都按公式算：1 / 64 / 256 / 512 个请求。加了一条假设的 10 ms 上限，绿色区域是能用的范围。原来的「可接受区间」图合并到这里。"
+    why: "原图是示意曲线，和正文对不上：图里到 32 时延迟涨了约 9 倍，按正文的算法到 64 只慢三分之一。"
+  - title: "第三章：改正「换出和重算代价相当」"
+    old: java-old.webp
+    new: java-new.webp
+    what: "改成：vLLM 抢占时丢掉重算；KV 也可以提前在 CPU 内存里存一份，2000 个 token 取回约 1.3 ms，重算约 89 ms。"
+    why: "原来的说法和《KV 分层与共享》算出的结果矛盾，也容易让人以为 vLLM 会把请求换出去。"
+  - title: "第六章：阅读地图换成一张对照表"
+    old: map-old.webp
+    new: map-new.webp
+    what: "每行从「传统推理怎样」到「LLM 怎样」，再到要解决的问题和对应文章。其余各篇链接到总纲。"
+    why: "原来的四问表和总纲重复，还漏了新增的几篇。"
+removed:
+  - item: "图：Prefill 与 Decode 的数据流对照"
+    status: 挪走
+    to: "[《鸟瞰 vLLM》](/vllm-request-lifecycle-overview.html) 第六章第 3 节"
+    why: "您提出保留。放在看全景的那一篇，并补上 Decode 读 KV 的箭头。"
+  - item: "表：Prefill 与 Decode 对比的完整 9 行（O(N²·d)、FlashAttention、CUDA Graph 等）"
+    status: 挪走
+    to: "[《鸟瞰 vLLM》](/vllm-request-lifecycle-overview.html) 第六章第 3 节；本篇留 5 行"
+    why: "第一篇的读者还没有这些基础。"
+  - item: "表：四个核心问题与代码落点"
+    status: 挪走
+    to: "[《鸟瞰 vLLM》](/vllm-request-lifecycle-overview.html) 的「四问与承担模块」表"
+    why: "第一篇不需要类名。"
+  - item: "四个横切约束（输入、输出、模型、硬件在变）"
+    status: 挪走
+    to: "[总纲](/deep-dive-into-vllm.html) 的分章导读"
+    why: "属于全系列的组织，本篇第六章末尾留一句话和链接。"
+  - item: "表：传统推理与 LLM 推理的对比（8 行）"
+    status: 合并
+    to: "本篇第六章的对照表"
+    why: "两张表讲的是同一件事，合成一张，每行再加上要解决的问题和对应文章。"
+  - item: "图：请求流程、请求时间线"
+    status: 合并
+    to: "本篇第二章的逐步执行图"
+    why: "新图每一步都有真实的 token，也能看出 KV 在变多。"
+  - item: "表：一个请求带来的几样东西（7 行：谁创建、在哪、活多久、谁能看见）"
+    status: 合并
+    to: "本篇第三章留权重、中间激活、KV 三行；全系列的对象总表在[总结篇](/deep-dive-into-vllm-series-recap-and-self-test.html)"
+    why: "本篇只用到显存里的三样。prompt 的 token id、采样参数、已生成的 token 这三行没有单独成行。"
+  - item: "图：吞吐与时延的可接受区间"
+    status: 合并
+    to: "本篇第五章的批次图，绿色区域就是可接受的范围"
+    why: "原图没有数字。"
+  - item: "第五章：三个根本变化"
+    status: 合并
+    to: "本篇第二、三、四章"
+    why: "和前面三章讲的是同一件事。"
+  - item: "表：一个 step 的算术强度"
+    status: 合并
+    to: "本篇第四章第 1 节（时间与算术强度）、第五章第 1 节（64 / 256 / 512 个请求）"
+    why: "拆到用得着的地方。顺带改正 Prefill 的算术强度：约 2050，不是 4100。"
+  - item: "Continuous Batching、Token Budget、Chunked Prefill、抢占、PD 分离五种机制的列表"
+    status: 合并
+    to: "本篇第三章的说明、第四章第 3 节、第五章第 3 节，细节在[《Scheduler》](/scheduler-batch-and-fairness.html)"
+    why: "改成遇到问题时再引出对应的办法。"
+  - item: "自测里「三个假设」「四个核心问题」两题"
+    status: 删了
+    why: "对应的章节已经合并。新的 5 道题都要动手算。"
