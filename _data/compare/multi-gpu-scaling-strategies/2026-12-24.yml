@@ -3,8 +3,8 @@ changes:
   - title: "主线图"
     old: c-main-old.webp
     new: c-main-new.webp
-    what: "改成一个问题：一份模型装得下吗？装得下就复制（DP），装不下就切（TP / PP / EP / CP），最后叠起来放到机器上。"
-    why: "先讲 DP，再讲四种切法，和正文章节一一对应。"
+    what: "逻辑不变：缺什么 → 切哪一维 → 通信走哪条链路。DP 排到最前，EP、CP 的通信按 vLLM 的实际做法改正，章节号更新。"
+    why: "和正文章节一一对应。"
   - title: "同样 8 张卡差多少"
     new: c-eight-new.webp
     what: "新增一张图：TP8、PP2×TP4、DP2×TP4 每张卡放多少权重、剩多少给 KV、能放多少请求。"
@@ -17,13 +17,17 @@ changes:
   - title: "TP：两张卡算一个小矩阵"
     old: c-tp2-old.webp
     new: c-tp2-new.webp
-    what: "原来用 5 张只有形状的图讲列切和行切，现在用一张图把真实数值从头算到尾。"
+    what: "原理图仍在前面（列切、行切、怎样配对），后面新增一张例子图，把真实数值从头算到尾。"
     why: "看得到部分和 [1, 2] 和 [10, 4] 怎样加成 [11, 6]。"
   - title: "TP：放进一层 Transformer"
     old: c-tpl-old.webp
     new: c-tpl-new.webp
-    what: "按 Llama-3-70B、TP = 8 重画：每卡 8 个头、1 个 KV 头、前馈 3584 维，两处合并。"
-    why: "和全系列用同一个例子，也说明了 KV 为什么跟着切。"
+    what: "整层每一步怎样处理的图按原图重画，补上 RMSNorm、RoPE 和残差；后面新增一张 Llama-3-70B、TP = 8 的例子图。"
+    why: "先看懂一般做法，再看每张卡上具体是多少。"
+  - title: "PP：通用结构"
+    new: c-ppst-new.webp
+    what: "新增一张图：L 层切成 P 段，每段放什么、段之间传什么。"
+    why: "原文只有一张三段的示意图。"
   - title: "PP：KV 怎样分段"
     new: c-ppkv-new.webp
     what: "新增一张图：四段用同样的块编号，各存自己那些层的 KV。"
@@ -31,8 +35,21 @@ changes:
   - title: "PP：几批请求同时在路上"
     old: c-ppb-old.webp
     new: c-ppb-new.webp
-    what: "原图是训练式的「填满、稳定、排空」。改成推理的情形：只有一批时三段空闲，四批错开后填满，同一批隔四格才走下一步。"
+    what: "原图「填满、稳定、排空」保留，补上利用率的算法。后面新增推理的情形：只有一批时三段空闲，四批错开后填满，同一批隔四格才走下一步。"
     why: "说明单个请求为什么不会变快。"
+  - title: "PP：prefill 与 decode 怎样走过各段"
+    new: c-pppd-new.webp
+    what: "新增一张图和一张表：6 个 token 的 prompt 走过四段，每段写哪些 KV、读哪些 KV。"
+    why: "原文只有文字。"
+  - title: "PP：最慢的一段决定节拍"
+    new: c-ppslow-new.webp
+    what: "新增一张图：四段用时 10、10、15、10 ms，每 15 ms 才出来一批。"
+    why: "原文说「会被最慢的拖慢」，没有数字。"
+  - title: "EP：五步流程"
+    old: c-ep5-old.webp
+    new: c-ep5-new.webp
+    what: "五个阶段保留，标出哪两步跨卡，并列两种发送方式。"
+    why: "原图只画了 all-to-all，它不是 H100 上的默认做法。"
   - title: "EP：默认做法"
     old: c-ep1-old.webp
     new: c-ep1-new.webp
@@ -47,6 +64,10 @@ changes:
     new: c-ep3-new.webp
     what: "新增一节和一张图：没有请求的副本也要跑空批次，每 16 步一起决定停不停。"
     why: "原文没有讲，部署 MoE 时会直接碰到。"
+  - title: "CP：按 token 切以后缺什么"
+    new: c-cpb-new.webp
+    what: "新增一张图：哪些 K、V 在本卡，哪些在别的卡上，以及补上它们的两条路。"
+    why: "先讲清要解决什么，再讲 PCP 和 DCP。"
   - title: "CP：PCP"
     old: c-pcp-old.webp
     new: c-pcp-new.webp
@@ -81,7 +102,7 @@ removed:
   - item: "Ring Attention 的逐步演示、GPU 0 的四步"
     status: 挪走
     to: "[《并行策略全景》](/parallelism-strategies-which-state-to-shard.html) 第四章第 2 节"
-    why: "vLLM 没有用 Ring Attention。本篇第六章第 4 节留一张图和一张对照表。"
+    why: "vLLM 没有用 Ring Attention。本篇第六章第 5 节留一张图和一张对照表。"
   - item: "分块流水的四张图（边发 token 边算专家）"
     status: 挪走
     to: "[《并行策略全景》](/parallelism-strategies-which-state-to-shard.html) 第六章第 5 节"
@@ -89,18 +110,18 @@ removed:
   - item: "grouped GEMM 与专家矩阵填不满的三张图"
     status: 挪走
     to: "[《MoE 的路由、专家并行与负载均衡》](/moe-compute-and-communication.html) 第六章第 2 节"
-    why: "合成两张。本篇第五章第 2 节留一段说明。"
-  - item: "图和表：列切、行切、部分和（5 张图）"
+    why: "合成两张。本篇第五章第 3 节留一段说明。"
+  - item: "图：W₁ 的列切、W₂ 的行切、部分和的 all-reduce（3 张）"
     status: 合并
-    to: "本篇第三章第 2 节的一张图"
-    why: "用真实数值从头算到尾。"
+    to: "前两张合成本篇第三章第 3 节的「W₁ 按列切、W₂ 按行切的形状」，第三张在同一节的「Linear 1 列切、Linear 2 行切」里"
+    why: "两个矩阵放在一起，才看得出切的是同一个维度。"
   - item: "图：all-to-all 分发与合并、按专家分组、执行全图（6 张）"
     status: 合并
-    to: "本篇第五章第 2、3 节的两张图"
+    to: "本篇第五章第 3、4 节的两张图"
     why: "每一步都有数值。原文讲的不是 H100 上的默认做法，已改正。"
-  - item: "图：TP 与 EP 的切法对比、注意力用 TP 而专家用 EP；表：TP × EP 的分配"
+  - item: "表：TP × EP 的分配"
     status: 合并
-    to: "本篇第五章第 4 节的一张图"
+    to: "本篇第五章第 5 节的一张图"
     why: "改用 8 张卡、64 个专家的同一个例子。"
   - item: "表：DP=2 与 TP=2 的对比（9 行）"
     status: 合并
@@ -108,16 +129,16 @@ removed:
     why: "换成 8 张卡的真实数字，保留权重、KV、延迟、前缀缓存、坏一张卡这几项。"
   - item: "表：不同互联对 TP 的适合度（用星级表示）"
     status: 合并
-    to: "本篇第三章第 6 节"
+    to: "本篇第三章第 8 节"
     why: "换成传输时间：机内 2.6 ms，跨机 23.5 ms。"
   - item: "PP 什么时候适合、对 KV 的影响（两节长文）"
     status: 合并
-    to: "本篇第四章第 1、4 节"
+    to: "本篇第四章第 1、2、6 节"
     why: "原文说「各段要同步释放 KV」，不对：调度器只有一个，收回一次编号就行。"
-  - item: "两张并行策略选择表、按模型规模的推荐表"
+  - item: "按模型规模的推荐表"
     status: 合并
     to: "本篇第七章第 6 节"
-    why: "三张表内容重复。"
+    why: "按情况选，不按规模选。策略选择表仍在第一章第 1 节。"
   - item: "表：链路带宽、主要的数据移动"
     status: 合并
     to: "本篇第七章第 2 节"
@@ -133,7 +154,7 @@ removed:
   - item: "容量因子与负载均衡损失，两张配图"
     status: 删了
     to: "[《MoE 的路由、专家并行与负载均衡》](/moe-compute-and-communication.html) 第七章已有更细的讲解"
-    why: "属于训练侧的做法，推理不能丢 token。本篇第五章第 6 节留两句话和链接。"
+    why: "属于训练侧的做法，推理不能丢 token。本篇第五章第 7 节留两句话和链接。"
   - item: "NCCL 的原语、算法、协议和 9 个环境变量"
     status: 删了
     to: "[《nccl-tests、调优与排障》](/nccl-tests-tuning-and-debugging-hangs.html)等通信系列文章已有"
@@ -141,7 +162,7 @@ removed:
   - item: "表：vLLM 通信后端的三层抽象"
     status: 删了
     to: "[《推理侧的通信》](/inference-communication-custom-all-reduce-and-kv-transfer.html)已有"
-    why: "重复。本篇第三章第 5 节留「按大小选哪种实现」的表。"
+    why: "重复。本篇第三章第 7 节留「按大小选哪种实现」的表。"
   - item: "表：训练与推理的 PP 有什么不同"
     status: 删了
     to: "[《并行策略全景》](/parallelism-strategies-which-state-to-shard.html) 第一章第 2 节的「训练侧与推理侧并行策略的对照」"
@@ -158,9 +179,9 @@ removed:
     status: 删了
     to: "[《通信算子》](/communication-operators-all-reduce-and-overlap.html)已有"
     why: "重复。"
-  - item: "图：TP 层的简化图、all-reduce 在关键路径上、NVLink 与网络的拓扑"
+  - item: "图：TP 层的简化图、NVLink 与网络的拓扑"
     status: 删了
-    to: "本篇第三章第 3 节、第七章第 1 节的图里已包含"
+    to: "本篇第三章第 5 节、第七章第 1 节的图里已包含"
     why: "和留下的图重复。"
   - item: "表：分布式源码导航（5 行）"
     status: 删了

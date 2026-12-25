@@ -1,0 +1,77 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 236" width="760" height="236" role="img" aria-labelledby="t d">
+<title id="t">最慢的一段决定节拍</title>
+<desc id="d">四段用时 10、10、15、10 毫秒，四批依次在 45、60、75、90 毫秒完成，间隔等于最慢一段的 15 毫秒。</desc>
+<defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
+<marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
+.title{font-size:15px;font-weight:700}.sub{font-size:12px;font-weight:700}.note{font-size:11px;fill:#40566f}.c{fill:#8a97a5}.cellt{font-size:11px}
+.mono{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.mono12{font-family:"DejaVu Sans Mono",monospace;font-size:12px}.monob{font-family:"DejaVu Sans Mono",monospace;font-size:13px;font-weight:700}
+.arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
+.g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}.num{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.numb{font-family:"DejaVu Sans Mono",monospace;font-size:11px;font-weight:700}.tick{font-size:10.5px;fill:#5b6b7b}.sm{font-size:10.5px}.off{font-family:"DejaVu Sans Mono",monospace;font-size:11px;fill:#a0abb5}</style></defs>
+<rect width="760" height="236" fill="#fff" />
+<text class="title" x="12" y="22">四段用时 10、10、15、10 ms：每 15 ms 才出来一批</text>
+<text class="cellt" x="76" y="63" text-anchor="end">第 0 段</text>
+<rect x="84.0" y="44" width="66.0" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="numb" x="117.0" y="61.96" text-anchor="middle">A</text>
+<rect x="150.0" y="44" width="66.0" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="numb" x="183.0" y="61.96" text-anchor="middle">B</text>
+<rect x="216.0" y="44" width="66.0" height="28" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="numb" x="249.0" y="61.96" text-anchor="middle">C</text>
+<rect x="282.0" y="44" width="66.0" height="28" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<text class="numb" x="315.0" y="61.96" text-anchor="middle">D</text>
+<text class="cellt" x="76" y="97" text-anchor="end">第 1 段</text>
+<rect x="84.0" y="78" width="66.0" height="28" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="sm" x="117.0" y="95.96" text-anchor="middle">等</text>
+<rect x="150.0" y="78" width="66.0" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="numb" x="183.0" y="95.96" text-anchor="middle">A</text>
+<rect x="216.0" y="78" width="66.0" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="numb" x="249.0" y="95.96" text-anchor="middle">B</text>
+<rect x="282.0" y="78" width="66.0" height="28" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="numb" x="315.0" y="95.96" text-anchor="middle">C</text>
+<rect x="348.0" y="78" width="66.0" height="28" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<text class="numb" x="381.0" y="95.96" text-anchor="middle">D</text>
+<text class="cellt" x="76" y="131" text-anchor="end">第 2 段</text>
+<rect x="84.0" y="112" width="132.0" height="28" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="sm" x="150.0" y="129.96" text-anchor="middle">等</text>
+<rect x="216.0" y="112" width="99.0" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="numb" x="265.5" y="129.96" text-anchor="middle">A</text>
+<rect x="315.0" y="112" width="99.0" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="numb" x="364.5" y="129.96" text-anchor="middle">B</text>
+<rect x="414.0" y="112" width="99.0" height="28" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="numb" x="463.5" y="129.96" text-anchor="middle">C</text>
+<rect x="513.0" y="112" width="99.0" height="28" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<text class="numb" x="562.5" y="129.96" text-anchor="middle">D</text>
+<text class="cellt" x="76" y="165" text-anchor="end">第 3 段</text>
+<rect x="84.0" y="146" width="231.0" height="28" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="sm" x="199.5" y="163.96" text-anchor="middle">等</text>
+<rect x="315.0" y="146" width="66.0" height="28" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="numb" x="348.0" y="163.96" text-anchor="middle">A</text>
+<rect x="381.0" y="146" width="33.0" height="28" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="sm" x="397.5" y="163.96" text-anchor="middle">等</text>
+<rect x="414.0" y="146" width="66.0" height="28" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="numb" x="447.0" y="163.96" text-anchor="middle">B</text>
+<rect x="480.0" y="146" width="33.0" height="28" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="sm" x="496.5" y="163.96" text-anchor="middle">等</text>
+<rect x="513.0" y="146" width="66.0" height="28" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="numb" x="546.0" y="163.96" text-anchor="middle">C</text>
+<rect x="579.0" y="146" width="33.0" height="28" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="sm" x="595.5" y="163.96" text-anchor="middle">等</text>
+<rect x="612.0" y="146" width="66.0" height="28" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<text class="numb" x="645.0" y="163.96" text-anchor="middle">D</text>
+<text class="tick" x="84.0" y="196" text-anchor="middle">0</text>
+<path d="M84.0,180 L84.0,185" stroke="#90a4ae" fill="none"/>
+<text class="tick" x="183.0" y="196" text-anchor="middle">15</text>
+<path d="M183.0,180 L183.0,185" stroke="#90a4ae" fill="none"/>
+<text class="tick" x="282.0" y="196" text-anchor="middle">30</text>
+<path d="M282.0,180 L282.0,185" stroke="#90a4ae" fill="none"/>
+<text class="tick" x="381.0" y="196" text-anchor="middle">45</text>
+<path d="M381.0,180 L381.0,185" stroke="#90a4ae" fill="none"/>
+<text class="tick" x="480.0" y="196" text-anchor="middle">60</text>
+<path d="M480.0,180 L480.0,185" stroke="#90a4ae" fill="none"/>
+<text class="tick" x="579.0" y="196" text-anchor="middle">75</text>
+<path d="M579.0,180 L579.0,185" stroke="#90a4ae" fill="none"/>
+<text class="tick" x="678.0" y="196" text-anchor="middle">90</text>
+<path d="M678.0,180 L678.0,185" stroke="#90a4ae" fill="none"/>
+<text class="tick" x="692.0" y="196">ms</text>
+<text class="cellt" x="12" y="222">A 在 45 ms 出来，之后 B、C、D 都隔 15 ms，等于最慢那一段的用时。第 3 段每批都要空等 5 ms</text>
+</svg>

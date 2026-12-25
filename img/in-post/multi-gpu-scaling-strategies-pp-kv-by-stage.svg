@@ -72,5 +72,5 @@
 <text class="cellt" x="716.0" y="256.96" text-anchor="middle">块 7</text>
 <text class="cellt" x="668" y="292" text-anchor="middle">R0 用 3 和 7，R1 用 5</text>
 <path class="arr" d="M380,94 L380,108 L668,108 L668,122" marker-end="url(#ar)" />
-<text class="cellt" x="380" y="336" text-anchor="middle">段与段之间只传激活：prefill 2050 个 token 约 32 MiB，decode 每个请求 16 KiB</text>
+<text class="cellt" x="380" y="336" text-anchor="middle">段与段之间只传激活：prefill 2050 个 token 约 64 MiB，decode 每个请求 32 KiB</text>
 </svg>

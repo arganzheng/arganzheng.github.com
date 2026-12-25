@@ -1,0 +1,172 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 336" width="760" height="336" role="img" aria-labelledby="t d">
+<title id="t">一个请求的 prefill 与 decode 走过四段</title>
+<desc id="d">prefill 时每段写下 6 个 token 的 KV，decode 时每段读 6 个旧的、写 1 个新的，段间只传激活。</desc>
+<defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
+<marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
+.title{font-size:15px;font-weight:700}.sub{font-size:12px;font-weight:700}.note{font-size:11px;fill:#40566f}.c{fill:#8a97a5}.cellt{font-size:11px}
+.mono{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.mono12{font-family:"DejaVu Sans Mono",monospace;font-size:12px}.monob{font-family:"DejaVu Sans Mono",monospace;font-size:13px;font-weight:700}
+.arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
+.g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}.num{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.numb{font-family:"DejaVu Sans Mono",monospace;font-size:11px;font-weight:700}.tick{font-size:10.5px;fill:#5b6b7b}.sm{font-size:10.5px}.off{font-family:"DejaVu Sans Mono",monospace;font-size:11px;fill:#a0abb5}</style></defs>
+<rect width="760" height="336" fill="#fff" />
+<text class="title" x="12" y="22">同一个请求走过四段：prefill 写下 KV，decode 读旧的、再添一个</text>
+<text class="sub" x="12" y="52">prefill：6 个 token 的 prompt 一起进去</text>
+<rect x="12" y="90" width="72" height="34" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="cellt" x="48.0" y="110.96" text-anchor="middle">token 0–5</text>
+<rect x="114" y="64" width="104" height="92" fill="#fff" stroke="#1565c0" stroke-width="1.2" rx="6" data-no-center=""/>
+<text class="cellt" x="166" y="82" text-anchor="middle">第 0–19 层</text>
+<rect x="121" y="94" width="13" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="sm" x="127.5" y="110.96" text-anchor="middle">0</text>
+<rect x="134" y="94" width="13" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="sm" x="140.5" y="110.96" text-anchor="middle">1</text>
+<rect x="147" y="94" width="13" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="sm" x="153.5" y="110.96" text-anchor="middle">2</text>
+<rect x="160" y="94" width="13" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="sm" x="166.5" y="110.96" text-anchor="middle">3</text>
+<rect x="173" y="94" width="13" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="sm" x="179.5" y="110.96" text-anchor="middle">4</text>
+<rect x="186" y="94" width="13" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="sm" x="192.5" y="110.96" text-anchor="middle">5</text>
+<rect x="199" y="94" width="13" height="26" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="sm" x="166" y="142" text-anchor="middle">写 6 个</text>
+<path class="arr" d="M84,107 L114,107" marker-end="url(#ar)" />
+<rect x="254" y="64" width="104" height="92" fill="#fff" stroke="#2e7d32" stroke-width="1.2" rx="6" data-no-center=""/>
+<text class="cellt" x="306" y="82" text-anchor="middle">第 20–39 层</text>
+<rect x="261" y="94" width="13" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="sm" x="267.5" y="110.96" text-anchor="middle">0</text>
+<rect x="274" y="94" width="13" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="sm" x="280.5" y="110.96" text-anchor="middle">1</text>
+<rect x="287" y="94" width="13" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="sm" x="293.5" y="110.96" text-anchor="middle">2</text>
+<rect x="300" y="94" width="13" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="sm" x="306.5" y="110.96" text-anchor="middle">3</text>
+<rect x="313" y="94" width="13" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="sm" x="319.5" y="110.96" text-anchor="middle">4</text>
+<rect x="326" y="94" width="13" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="sm" x="332.5" y="110.96" text-anchor="middle">5</text>
+<rect x="339" y="94" width="13" height="26" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="sm" x="306" y="142" text-anchor="middle">写 6 个</text>
+<path class="arr" d="M218,107 L254,107" marker-end="url(#ar)" />
+<text class="tick" x="236" y="99" text-anchor="middle">6×H</text>
+<rect x="394" y="64" width="104" height="92" fill="#fff" stroke="#7b1fa2" stroke-width="1.2" rx="6" data-no-center=""/>
+<text class="cellt" x="446" y="82" text-anchor="middle">第 40–59 层</text>
+<rect x="401" y="94" width="13" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="sm" x="407.5" y="110.96" text-anchor="middle">0</text>
+<rect x="414" y="94" width="13" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="sm" x="420.5" y="110.96" text-anchor="middle">1</text>
+<rect x="427" y="94" width="13" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="sm" x="433.5" y="110.96" text-anchor="middle">2</text>
+<rect x="440" y="94" width="13" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="sm" x="446.5" y="110.96" text-anchor="middle">3</text>
+<rect x="453" y="94" width="13" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="sm" x="459.5" y="110.96" text-anchor="middle">4</text>
+<rect x="466" y="94" width="13" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="sm" x="472.5" y="110.96" text-anchor="middle">5</text>
+<rect x="479" y="94" width="13" height="26" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="sm" x="446" y="142" text-anchor="middle">写 6 个</text>
+<path class="arr" d="M358,107 L394,107" marker-end="url(#ar)" />
+<text class="tick" x="376" y="99" text-anchor="middle">6×H</text>
+<rect x="534" y="64" width="104" height="92" fill="#fff" stroke="#a08000" stroke-width="1.2" rx="6" data-no-center=""/>
+<text class="cellt" x="586" y="82" text-anchor="middle">第 60–79 层</text>
+<rect x="541" y="94" width="13" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="sm" x="547.5" y="110.96" text-anchor="middle">0</text>
+<rect x="554" y="94" width="13" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="sm" x="560.5" y="110.96" text-anchor="middle">1</text>
+<rect x="567" y="94" width="13" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="sm" x="573.5" y="110.96" text-anchor="middle">2</text>
+<rect x="580" y="94" width="13" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="sm" x="586.5" y="110.96" text-anchor="middle">3</text>
+<rect x="593" y="94" width="13" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="sm" x="599.5" y="110.96" text-anchor="middle">4</text>
+<rect x="606" y="94" width="13" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="sm" x="612.5" y="110.96" text-anchor="middle">5</text>
+<rect x="619" y="94" width="13" height="26" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="sm" x="586" y="142" text-anchor="middle">写 6 个</text>
+<path class="arr" d="M498,107 L534,107" marker-end="url(#ar)" />
+<text class="tick" x="516" y="99" text-anchor="middle">6×H</text>
+<path class="arr" d="M638,107 L672,107" marker-end="url(#ar)" />
+<rect x="672" y="90" width="76" height="34" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="cellt" x="710.0" y="110.96" text-anchor="middle">得到 token 6</text>
+<text class="sub" x="12" y="192">decode：只有 token 6 一个进去</text>
+<rect x="12" y="230" width="72" height="34" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="cellt" x="48.0" y="250.96" text-anchor="middle">token 6</text>
+<rect x="114" y="204" width="104" height="92" fill="#fff" stroke="#1565c0" stroke-width="1.2" rx="6" data-no-center=""/>
+<text class="cellt" x="166" y="222" text-anchor="middle">第 0–19 层</text>
+<rect x="121" y="234" width="13" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="sm" x="127.5" y="250.96" text-anchor="middle">0</text>
+<rect x="134" y="234" width="13" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="sm" x="140.5" y="250.96" text-anchor="middle">1</text>
+<rect x="147" y="234" width="13" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="sm" x="153.5" y="250.96" text-anchor="middle">2</text>
+<rect x="160" y="234" width="13" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="sm" x="166.5" y="250.96" text-anchor="middle">3</text>
+<rect x="173" y="234" width="13" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="sm" x="179.5" y="250.96" text-anchor="middle">4</text>
+<rect x="186" y="234" width="13" height="26" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="sm" x="192.5" y="250.96" text-anchor="middle">5</text>
+<rect x="199" y="234" width="13" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="sm" x="205.5" y="250.96" text-anchor="middle">6</text>
+<text class="sm" x="166" y="282" text-anchor="middle">读 0–5，写第 6 个</text>
+<path class="arr" d="M84,247 L114,247" marker-end="url(#ar)" />
+<rect x="254" y="204" width="104" height="92" fill="#fff" stroke="#2e7d32" stroke-width="1.2" rx="6" data-no-center=""/>
+<text class="cellt" x="306" y="222" text-anchor="middle">第 20–39 层</text>
+<rect x="261" y="234" width="13" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="sm" x="267.5" y="250.96" text-anchor="middle">0</text>
+<rect x="274" y="234" width="13" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="sm" x="280.5" y="250.96" text-anchor="middle">1</text>
+<rect x="287" y="234" width="13" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="sm" x="293.5" y="250.96" text-anchor="middle">2</text>
+<rect x="300" y="234" width="13" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="sm" x="306.5" y="250.96" text-anchor="middle">3</text>
+<rect x="313" y="234" width="13" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="sm" x="319.5" y="250.96" text-anchor="middle">4</text>
+<rect x="326" y="234" width="13" height="26" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="sm" x="332.5" y="250.96" text-anchor="middle">5</text>
+<rect x="339" y="234" width="13" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="sm" x="345.5" y="250.96" text-anchor="middle">6</text>
+<text class="sm" x="306" y="282" text-anchor="middle">读 0–5，写第 6 个</text>
+<path class="arr" d="M218,247 L254,247" marker-end="url(#ar)" />
+<text class="tick" x="236" y="239" text-anchor="middle">1×H</text>
+<rect x="394" y="204" width="104" height="92" fill="#fff" stroke="#7b1fa2" stroke-width="1.2" rx="6" data-no-center=""/>
+<text class="cellt" x="446" y="222" text-anchor="middle">第 40–59 层</text>
+<rect x="401" y="234" width="13" height="26" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="sm" x="407.5" y="250.96" text-anchor="middle">0</text>
+<rect x="414" y="234" width="13" height="26" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="sm" x="420.5" y="250.96" text-anchor="middle">1</text>
+<rect x="427" y="234" width="13" height="26" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="sm" x="433.5" y="250.96" text-anchor="middle">2</text>
+<rect x="440" y="234" width="13" height="26" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="sm" x="446.5" y="250.96" text-anchor="middle">3</text>
+<rect x="453" y="234" width="13" height="26" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="sm" x="459.5" y="250.96" text-anchor="middle">4</text>
+<rect x="466" y="234" width="13" height="26" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="sm" x="472.5" y="250.96" text-anchor="middle">5</text>
+<rect x="479" y="234" width="13" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="sm" x="485.5" y="250.96" text-anchor="middle">6</text>
+<text class="sm" x="446" y="282" text-anchor="middle">读 0–5，写第 6 个</text>
+<path class="arr" d="M358,247 L394,247" marker-end="url(#ar)" />
+<text class="tick" x="376" y="239" text-anchor="middle">1×H</text>
+<rect x="534" y="204" width="104" height="92" fill="#fff" stroke="#a08000" stroke-width="1.2" rx="6" data-no-center=""/>
+<text class="cellt" x="586" y="222" text-anchor="middle">第 60–79 层</text>
+<rect x="541" y="234" width="13" height="26" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<text class="sm" x="547.5" y="250.96" text-anchor="middle">0</text>
+<rect x="554" y="234" width="13" height="26" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<text class="sm" x="560.5" y="250.96" text-anchor="middle">1</text>
+<rect x="567" y="234" width="13" height="26" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<text class="sm" x="573.5" y="250.96" text-anchor="middle">2</text>
+<rect x="580" y="234" width="13" height="26" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<text class="sm" x="586.5" y="250.96" text-anchor="middle">3</text>
+<rect x="593" y="234" width="13" height="26" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<text class="sm" x="599.5" y="250.96" text-anchor="middle">4</text>
+<rect x="606" y="234" width="13" height="26" fill="#fff9c4" stroke="#a08000" stroke-width="1.2" />
+<text class="sm" x="612.5" y="250.96" text-anchor="middle">5</text>
+<rect x="619" y="234" width="13" height="26" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="sm" x="625.5" y="250.96" text-anchor="middle">6</text>
+<text class="sm" x="586" y="282" text-anchor="middle">读 0–5，写第 6 个</text>
+<path class="arr" d="M498,247 L534,247" marker-end="url(#ar)" />
+<text class="tick" x="516" y="239" text-anchor="middle">1×H</text>
+<path class="arr" d="M638,247 L672,247" marker-end="url(#ar)" />
+<rect x="672" y="230" width="76" height="34" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="cellt" x="710.0" y="250.96" text-anchor="middle">得到 token 7</text>
+<text class="cellt" x="12" y="322">小格子是每一段自己那 20 层的 KV，橙色是这一步新写的。KV 从头到尾没有离开过所在的段</text>
+</svg>

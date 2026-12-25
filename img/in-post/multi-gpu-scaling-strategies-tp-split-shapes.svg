@@ -1,0 +1,173 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 346" width="760" height="346" role="img" aria-labelledby="t d">
+<title id="t">W1 按列切、W2 按行切的形状</title>
+<desc id="d">W1 的列与 W2 的行按同一个维度切成四份，GPU i 的 Y_i 正好与 W2 的第 i 份相乘。</desc>
+<defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
+<marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
+.title{font-size:15px;font-weight:700}.sub{font-size:12px;font-weight:700}.note{font-size:11px;fill:#40566f}.c{fill:#8a97a5}.cellt{font-size:11px}
+.mono{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.mono12{font-family:"DejaVu Sans Mono",monospace;font-size:12px}.monob{font-family:"DejaVu Sans Mono",monospace;font-size:13px;font-weight:700}
+.arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
+.g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}.num{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.numb{font-family:"DejaVu Sans Mono",monospace;font-size:11px;font-weight:700}.tick{font-size:10.5px;fill:#5b6b7b}.sm{font-size:10.5px}.off{font-family:"DejaVu Sans Mono",monospace;font-size:11px;fill:#a0abb5}</style></defs>
+<rect width="760" height="346" fill="#fff" />
+<text class="title" x="12" y="22">两个矩阵怎样切才接得上：W₁ 按列切，W₂ 按行切，都是切 Y 的那 8 个数</text>
+<text class="sub" x="102.0" y="116" text-anchor="middle">X</text>
+<text class="tick" x="102.0" y="131" text-anchor="middle">B × 8</text>
+<rect x="14" y="140" width="22" height="22" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<rect x="36" y="140" width="22" height="22" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<rect x="58" y="140" width="22" height="22" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<rect x="80" y="140" width="22" height="22" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<rect x="102" y="140" width="22" height="22" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<rect x="124" y="140" width="22" height="22" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<rect x="146" y="140" width="22" height="22" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<rect x="168" y="140" width="22" height="22" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<rect x="14" y="162" width="22" height="22" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<rect x="36" y="162" width="22" height="22" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<rect x="58" y="162" width="22" height="22" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<rect x="80" y="162" width="22" height="22" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<rect x="102" y="162" width="22" height="22" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<rect x="124" y="162" width="22" height="22" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<rect x="146" y="162" width="22" height="22" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<rect x="168" y="162" width="22" height="22" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="sub" x="206" y="168" text-anchor="middle">·</text>
+<text class="sub" x="310.0" y="50" text-anchor="middle">W₁ 按列切</text>
+<text class="tick" x="310.0" y="65" text-anchor="middle">8 × 8</text>
+<rect x="222" y="74" width="22" height="22" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<rect x="244" y="74" width="22" height="22" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<rect x="266" y="74" width="22" height="22" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<rect x="288" y="74" width="22" height="22" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<rect x="310" y="74" width="22" height="22" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<rect x="332" y="74" width="22" height="22" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<rect x="354" y="74" width="22" height="22" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<rect x="376" y="74" width="22" height="22" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<rect x="222" y="96" width="22" height="22" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<rect x="244" y="96" width="22" height="22" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<rect x="266" y="96" width="22" height="22" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<rect x="288" y="96" width="22" height="22" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<rect x="310" y="96" width="22" height="22" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<rect x="332" y="96" width="22" height="22" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<rect x="354" y="96" width="22" height="22" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<rect x="376" y="96" width="22" height="22" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<rect x="222" y="118" width="22" height="22" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<rect x="244" y="118" width="22" height="22" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<rect x="266" y="118" width="22" height="22" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<rect x="288" y="118" width="22" height="22" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<rect x="310" y="118" width="22" height="22" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<rect x="332" y="118" width="22" height="22" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<rect x="354" y="118" width="22" height="22" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<rect x="376" y="118" width="22" height="22" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<rect x="222" y="140" width="22" height="22" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<rect x="244" y="140" width="22" height="22" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<rect x="266" y="140" width="22" height="22" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<rect x="288" y="140" width="22" height="22" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<rect x="310" y="140" width="22" height="22" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<rect x="332" y="140" width="22" height="22" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<rect x="354" y="140" width="22" height="22" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<rect x="376" y="140" width="22" height="22" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<rect x="222" y="162" width="22" height="22" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<rect x="244" y="162" width="22" height="22" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<rect x="266" y="162" width="22" height="22" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<rect x="288" y="162" width="22" height="22" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<rect x="310" y="162" width="22" height="22" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<rect x="332" y="162" width="22" height="22" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<rect x="354" y="162" width="22" height="22" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<rect x="376" y="162" width="22" height="22" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<rect x="222" y="184" width="22" height="22" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<rect x="244" y="184" width="22" height="22" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<rect x="266" y="184" width="22" height="22" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<rect x="288" y="184" width="22" height="22" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<rect x="310" y="184" width="22" height="22" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<rect x="332" y="184" width="22" height="22" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<rect x="354" y="184" width="22" height="22" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<rect x="376" y="184" width="22" height="22" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<rect x="222" y="206" width="22" height="22" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<rect x="244" y="206" width="22" height="22" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<rect x="266" y="206" width="22" height="22" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<rect x="288" y="206" width="22" height="22" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<rect x="310" y="206" width="22" height="22" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<rect x="332" y="206" width="22" height="22" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<rect x="354" y="206" width="22" height="22" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<rect x="376" y="206" width="22" height="22" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<rect x="222" y="228" width="22" height="22" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<rect x="244" y="228" width="22" height="22" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<rect x="266" y="228" width="22" height="22" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<rect x="288" y="228" width="22" height="22" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<rect x="310" y="228" width="22" height="22" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<rect x="332" y="228" width="22" height="22" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<rect x="354" y="228" width="22" height="22" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<rect x="376" y="228" width="22" height="22" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="sub" x="414" y="168" text-anchor="middle">=</text>
+<text class="sub" x="518.0" y="116" text-anchor="middle">Y</text>
+<text class="tick" x="518.0" y="131" text-anchor="middle">B × 8</text>
+<rect x="430" y="140" width="22" height="22" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<rect x="452" y="140" width="22" height="22" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<rect x="474" y="140" width="22" height="22" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<rect x="496" y="140" width="22" height="22" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<rect x="518" y="140" width="22" height="22" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<rect x="540" y="140" width="22" height="22" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<rect x="562" y="140" width="22" height="22" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<rect x="584" y="140" width="22" height="22" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<rect x="430" y="162" width="22" height="22" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<rect x="452" y="162" width="22" height="22" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<rect x="474" y="162" width="22" height="22" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<rect x="496" y="162" width="22" height="22" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<rect x="518" y="162" width="22" height="22" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<rect x="540" y="162" width="22" height="22" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<rect x="562" y="162" width="22" height="22" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<rect x="584" y="162" width="22" height="22" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="sub" x="622" y="168" text-anchor="middle">·</text>
+<text class="sub" x="684.0" y="50" text-anchor="middle">W₂ 按行切</text>
+<text class="tick" x="684.0" y="65" text-anchor="middle">8 × 4</text>
+<rect x="640" y="74" width="22" height="22" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<rect x="662" y="74" width="22" height="22" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<rect x="684" y="74" width="22" height="22" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<rect x="706" y="74" width="22" height="22" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<rect x="640" y="96" width="22" height="22" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<rect x="662" y="96" width="22" height="22" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<rect x="684" y="96" width="22" height="22" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<rect x="706" y="96" width="22" height="22" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<rect x="640" y="118" width="22" height="22" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<rect x="662" y="118" width="22" height="22" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<rect x="684" y="118" width="22" height="22" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<rect x="706" y="118" width="22" height="22" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<rect x="640" y="140" width="22" height="22" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<rect x="662" y="140" width="22" height="22" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<rect x="684" y="140" width="22" height="22" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<rect x="706" y="140" width="22" height="22" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<rect x="640" y="162" width="22" height="22" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<rect x="662" y="162" width="22" height="22" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<rect x="684" y="162" width="22" height="22" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<rect x="706" y="162" width="22" height="22" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<rect x="640" y="184" width="22" height="22" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<rect x="662" y="184" width="22" height="22" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<rect x="684" y="184" width="22" height="22" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<rect x="706" y="184" width="22" height="22" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<rect x="640" y="206" width="22" height="22" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<rect x="662" y="206" width="22" height="22" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<rect x="684" y="206" width="22" height="22" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<rect x="706" y="206" width="22" height="22" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<rect x="640" y="228" width="22" height="22" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<rect x="662" y="228" width="22" height="22" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<rect x="684" y="228" width="22" height="22" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<rect x="706" y="228" width="22" height="22" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="cellt" x="244" y="268" text-anchor="middle">W₁₀</text>
+<text class="cellt" x="452" y="202" text-anchor="middle">Y₀</text>
+<text class="sm" x="734" y="100">W₂₀</text>
+<text class="cellt" x="288" y="268" text-anchor="middle">W₁₁</text>
+<text class="cellt" x="496" y="202" text-anchor="middle">Y₁</text>
+<text class="sm" x="734" y="144">W₂₁</text>
+<text class="cellt" x="332" y="268" text-anchor="middle">W₁₂</text>
+<text class="cellt" x="540" y="202" text-anchor="middle">Y₂</text>
+<text class="sm" x="734" y="188">W₂₂</text>
+<text class="cellt" x="376" y="268" text-anchor="middle">W₁₃</text>
+<text class="cellt" x="584" y="202" text-anchor="middle">Y₃</text>
+<text class="sm" x="734" y="232">W₂₃</text>
+<rect x="222" y="288" width="18" height="18" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="246" y="302">GPU 0</text>
+<rect x="322" y="288" width="18" height="18" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="cellt" x="346" y="302">GPU 1</text>
+<rect x="422" y="288" width="18" height="18" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="cellt" x="446" y="302">GPU 2</text>
+<rect x="522" y="288" width="18" height="18" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="cellt" x="546" y="302">GPU 3</text>
+<text class="cellt" x="12" y="332">X 每张卡都有一份。GPU 1 用 W₁₁ 算出 Y₁，下一步的 W₂₁ 正好只和 Y₁ 相乘，所以 Y 不用在卡之间传</text>
+</svg>

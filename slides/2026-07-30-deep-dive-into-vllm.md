@@ -808,7 +808,7 @@ flowchart LR
 
 ## 09 · Multi-GPU：复制一份，还是切开一份
 
-**装得下就复制（DP），装不下就切（TP / PP / EP / CP）**
+**缺什么 → 切哪一维 → 通信走哪条链路**
 
 | 遇到的问题 | 用什么 | 怎么做 | 代价 |
 |---|---|---|---|
@@ -844,12 +844,32 @@ flowchart LR
 
 <!-- v -->
 
+### TP：W₁ 按列切，W₂ 按行切，中间不用传
+
+![W₁ 按列切、W₂ 按行切的形状](/img/in-post/multi-gpu-scaling-strategies-tp-split-shapes.svg){: style="max-height: 480px"}
+
+<aside class="notes" markdown="1">
+原文：[/multi-gpu-scaling-strategies.html#3-为什么两种切法总是成对用](/multi-gpu-scaling-strategies.html#3-为什么两种切法总是成对用)。两个矩阵切的都是 Y 的那 8 个数，所以每张卡算出的 Yᵢ 正好是自己下一步的输入。按列切的结果拼起来，按行切的结果加起来。
+</aside>
+
+<!-- v -->
+
 ### TP：两张卡合算一个小矩阵
 
 ![两张卡合算一个小矩阵：W₁ 按列切，W₂ 按行切](/img/in-post/multi-gpu-scaling-strategies-tp-two-cards.svg){: style="max-height: 520px"}
 
 <aside class="notes" markdown="1">
-原文：[/multi-gpu-scaling-strategies.html#2-两张卡算一个小矩阵](/multi-gpu-scaling-strategies.html#2-两张卡算一个小矩阵)。W₁ 按列切、W₂ 按行切，中间的 Y 不用传。两张卡各得到一份部分和，相加才是答案，这就是 all-reduce。
+原文：[/multi-gpu-scaling-strategies.html#4-例子两张卡算一个小矩阵](/multi-gpu-scaling-strategies.html#4-例子两张卡算一个小矩阵)。W₁ 按列切、W₂ 按行切，中间的 Y 不用传。两张卡各得到一份部分和，相加才是答案，这就是 all-reduce。
+</aside>
+
+<!-- v -->
+
+### 一层 Transformer：两头切开，中间留在本卡
+
+![一层 Transformer 切到多张卡，每一步怎样处理](/img/in-post/multi-gpu-scaling-strategies-tp-layer-inside.svg){: style="max-height: 520px"}
+
+<aside class="notes" markdown="1">
+原文：[/multi-gpu-scaling-strategies.html#5-放进一层-transformer](/multi-gpu-scaling-strategies.html#5-放进一层-transformer)。Q、K、V 和 Gate、Up 按列切；softmax、SiLU 在本卡算；O 和 Down 按行切，各做一次 all-reduce。
 </aside>
 
 <!-- v -->
@@ -859,7 +879,7 @@ flowchart LR
 ![Llama-3-70B 的一层在 TP = 8 下怎样算](/img/in-post/multi-gpu-scaling-strategies-tp-transformer-layer.svg){: style="max-height: 520px"}
 
 <aside class="notes" markdown="1">
-原文：[/multi-gpu-scaling-strategies.html#3-放进一层-transformer](/multi-gpu-scaling-strategies.html#3-放进一层-transformer)。每次的数据量是 token 数 × 16 KiB：256 个请求 decode 时一次 4 MiB、每步 640 MiB。只算传输，机内 NVLink 约 2.6 ms，400 Gb/s 网卡约 23.5 ms，所以 TP 留在一台机器里。
+原文：[/multi-gpu-scaling-strategies.html#5-放进一层-transformer](/multi-gpu-scaling-strategies.html#5-放进一层-transformer)。每次的数据量是 token 数 × 16 KiB：256 个请求 decode 时一次 4 MiB、每步 640 MiB。只算传输，机内 NVLink 约 2.6 ms，400 Gb/s 网卡约 23.5 ms，所以 TP 留在一台机器里。
 </aside>
 
 <!-- v -->
@@ -869,7 +889,17 @@ flowchart LR
 ![两阶段 all-reduce：缩小成 TP = 4、每卡 4 段](/img/in-post/multi-gpu-scaling-strategies-two-stage-allreduce-steps.svg){: style="max-height: 460px"}
 
 <aside class="notes" markdown="1">
-原文：[/multi-gpu-scaling-strategies.html#4-每步要传多少](/multi-gpu-scaling-strategies.html#4-每步要传多少)。原文里这张图可以逐步播放。阶段 1 每张卡加好其中一段，阶段 2 互相取回。N = 4 时共 1.5 份，N = 8 时 1.75 份。H100、TP = 8 时，vLLM v0.35.0 按大小选实现：小于 256 KiB 用 CustomAllreduce，到 64 MiB 用 PyTorch 对称内存，更大用 NCCL。
+原文：[/multi-gpu-scaling-strategies.html#6-每步要传多少](/multi-gpu-scaling-strategies.html#6-每步要传多少)。原文里这张图可以逐步播放。阶段 1 每张卡加好其中一段，阶段 2 互相取回。N = 4 时共 1.5 份，N = 8 时 1.75 份。H100、TP = 8 时，vLLM v0.35.0 按大小选实现：小于 256 KiB 用 CustomAllreduce，到 64 MiB 用 PyTorch 对称内存，更大用 NCCL。
+</aside>
+
+<!-- v -->
+
+### PP：按层分段，只在交界处传激活
+
+![PP 的通用结构：L 层切成 P 段](/img/in-post/multi-gpu-scaling-strategies-pp-stages.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+原文：[/multi-gpu-scaling-strategies.html#1-按层分段](/multi-gpu-scaling-strategies.html#1-按层分段)。每段存约 1/P 的权重和自己那些层的 KV。P 段有 P − 1 个交界，和层数无关。最慢的一段决定多久出来一批。
 </aside>
 
 <!-- v -->
@@ -899,7 +929,7 @@ flowchart LR
 ![两个 MoE 副本一起走每一步，没有请求也要跑空批次](/img/in-post/multi-gpu-scaling-strategies-ep-dummy-batches.svg){: style="max-height: 460px"}
 
 <aside class="notes" markdown="1">
-原文：[/multi-gpu-scaling-strategies.html#5-moe-的副本要一起走每一步](/multi-gpu-scaling-strategies.html#5-moe-的副本要一起走每一步)。每一层的收发都要所有卡到场，没有请求的副本也要跑空批次；每 16 步互问一次，都做完了才一起停。最忙的副本决定每一步的时间。
+原文：[/multi-gpu-scaling-strategies.html#6-moe-的副本要一起走每一步](/multi-gpu-scaling-strategies.html#6-moe-的副本要一起走每一步)。每一层的收发都要所有卡到场，没有请求的副本也要跑空批次；每 16 步互问一次，都做完了才一起停。最忙的副本决定每一步的时间。
 </aside>
 
 <!-- v -->

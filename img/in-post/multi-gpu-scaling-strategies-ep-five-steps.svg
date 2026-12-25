@@ -1,0 +1,55 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 362" width="760" height="362" role="img" aria-labelledby="t d">
+<title id="t">EP 的五步</title>
+<desc id="d">路由、送出去、算专家、送回来、接着算；默认做法用 all-gather 与 reduce-scatter，按需发送用两次 all-to-all。</desc>
+<defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
+<marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
+.title{font-size:15px;font-weight:700}.sub{font-size:12px;font-weight:700}.note{font-size:11px;fill:#40566f}.c{fill:#8a97a5}.cellt{font-size:11px}
+.mono{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.mono12{font-family:"DejaVu Sans Mono",monospace;font-size:12px}.monob{font-family:"DejaVu Sans Mono",monospace;font-size:13px;font-weight:700}
+.arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
+.g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}.num{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.numb{font-family:"DejaVu Sans Mono",monospace;font-size:11px;font-weight:700}.tick{font-size:10.5px;fill:#5b6b7b}.sm{font-size:10.5px}.off{font-family:"DejaVu Sans Mono",monospace;font-size:11px;fill:#a0abb5}</style></defs>
+<rect width="760" height="362" fill="#fff" />
+<text class="title" x="12" y="22">一层 MoE 加上 EP 以后的五步：只有第 2、4 步跨卡</text>
+<text class="sub" x="262" y="48" text-anchor="middle">每一步做什么</text>
+<text class="sub" x="494" y="48" text-anchor="middle">默认做法</text>
+<text class="sub" x="660" y="48" text-anchor="middle">按需发送</text>
+<rect x="120" y="60" width="284" height="38" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" rx="6" data-no-center=""/>
+<text class="cellt" x="262" y="83" text-anchor="middle">给每个 token 选 k 个专家，算出权重</text>
+<text class="sub" x="110" y="83" text-anchor="end">1　路由</text>
+<rect x="414" y="60" width="160" height="38" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="sm" x="494.0" y="82.96" text-anchor="middle">本卡自己算</text>
+<rect x="584" y="60" width="164" height="38" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="sm" x="666.0" y="82.96" text-anchor="middle">本卡自己算</text>
+<path class="arr" d="M262,98 L262,122" marker-end="url(#ar)" />
+<rect x="120" y="122" width="284" height="38" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" rx="6" data-no-center=""/>
+<text class="cellt" x="262" y="145" text-anchor="middle">token 要到专家所在的卡上</text>
+<text class="sub" x="110" y="145" text-anchor="end">2　送出去</text>
+<rect x="414" y="122" width="160" height="38" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="sm" x="494.0" y="144.96" text-anchor="middle">all-gather：每卡收齐全部</text>
+<rect x="584" y="122" width="164" height="38" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="sm" x="666.0" y="144.96" text-anchor="middle">all-to-all：只发需要的</text>
+<path class="arr" d="M262,160 L262,184" marker-end="url(#ar)" />
+<rect x="120" y="184" width="284" height="38" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" rx="6" data-no-center=""/>
+<text class="cellt" x="262" y="207" text-anchor="middle">每张卡只算自己放着的专家</text>
+<text class="sub" x="110" y="207" text-anchor="end">3　算专家</text>
+<rect x="414" y="184" width="160" height="38" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="sm" x="494.0" y="206.96" text-anchor="middle">本卡自己算</text>
+<rect x="584" y="184" width="164" height="38" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="sm" x="666.0" y="206.96" text-anchor="middle">本卡自己算</text>
+<path class="arr" d="M262,222 L262,246" marker-end="url(#ar)" />
+<rect x="120" y="246" width="284" height="38" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" rx="6" data-no-center=""/>
+<text class="cellt" x="262" y="269" text-anchor="middle">结果回到 token 原来的卡</text>
+<text class="sub" x="110" y="269" text-anchor="end">4　送回来</text>
+<rect x="414" y="246" width="160" height="38" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="sm" x="494.0" y="268.96" text-anchor="middle">reduce-scatter：边加边分回</text>
+<rect x="584" y="246" width="164" height="38" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="sm" x="666.0" y="268.96" text-anchor="middle">all-to-all：发回去再加</text>
+<path class="arr" d="M262,284 L262,308" marker-end="url(#ar)" />
+<rect x="120" y="308" width="284" height="38" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" rx="6" data-no-center=""/>
+<text class="cellt" x="262" y="331" text-anchor="middle">加上残差，交给下一层</text>
+<text class="sub" x="110" y="331" text-anchor="end">5　接着算</text>
+<rect x="414" y="308" width="160" height="38" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="sm" x="494.0" y="330.96" text-anchor="middle">本卡自己算</text>
+<rect x="584" y="308" width="164" height="38" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="sm" x="666.0" y="330.96" text-anchor="middle">本卡自己算</text>
+</svg>
