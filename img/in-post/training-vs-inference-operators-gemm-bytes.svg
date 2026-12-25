@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 752 180" width="752" height="180" role="img" aria-labelledby="t d">
+<title id="t">同一个 GEMM 在训练与 decode 时搬多少字节</title>
+<desc id="d">训练搬 736 MiB，decode 搬 228 MiB 其中 224 MiB 是权重；每字节分摊的计算相差约 40 倍。</desc>
+<defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
+<marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
+.title{font-size:15px;font-weight:700}.sub{font-size:12px;font-weight:700}.note{font-size:11px;fill:#40566f}.c{fill:#8a97a5}.cellt{font-size:11px}
+.mono{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.mono12{font-family:"DejaVu Sans Mono",monospace;font-size:12px}.monob{font-family:"DejaVu Sans Mono",monospace;font-size:13px;font-weight:700}
+.arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
+.g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}.num{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.numb{font-family:"DejaVu Sans Mono",monospace;font-size:11px;font-weight:700}.tick{font-size:10.5px;fill:#5b6b7b}.sm{font-size:10.5px}.off{font-family:"DejaVu Sans Mono",monospace;font-size:11px;fill:#a0abb5}</style></defs>
+<rect width="752" height="180" fill="#fff" />
+<text class="cellt" x="140" y="32" text-anchor="end">训练，8192 行</text>
+<rect x="150" y="12" width="48.69565217391305" height="30" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" data-no-center=""/>
+<text class="cellt" x="174.34782608695653" y="32" text-anchor="middle">x 64</text>
+<rect x="198.69565217391306" y="12" width="170.43478260869566" height="30" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" data-no-center=""/>
+<text class="cellt" x="283.9130434782609" y="32" text-anchor="middle">权重 224</text>
+<rect x="369.13043478260875" y="12" width="340.8695652173913" height="30" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" data-no-center=""/>
+<text class="cellt" x="539.5652173913044" y="32" text-anchor="middle">输出 448 MiB</text>
+<text class="tick" x="150" y="62">共 736 MiB，做 1.92 × 10¹² 次运算：每字节 2493 次</text>
+<text class="cellt" x="140" y="102" text-anchor="end">decode，64 行</text>
+<rect x="150" y="82" width="3" height="30" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" data-no-center=""/>
+<rect x="153" y="82" width="170.43478260869566" height="30" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" data-no-center=""/>
+<text class="cellt" x="238.2173913043478" y="102" text-anchor="middle">权重 224 MiB</text>
+<rect x="323.4347826086956" y="82" width="3" height="30" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" data-no-center=""/>
+<text class="tick" x="150" y="132">共 228 MiB，做 1.50 × 10¹⁰ 次运算：每字节 63 次</text>
+<text class="cellt" x="386" y="102">x 0.5 MiB、输出 3.5 MiB，窄到几乎看不见</text>
+<text class="cellt" x="12" y="166">两边读的是同一份权重。训练读一遍算 8192 行，decode 读一遍只算 64 行，权重的搬运费摊不开。</text>
+</svg>

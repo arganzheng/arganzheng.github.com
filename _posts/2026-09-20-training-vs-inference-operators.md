@@ -24,7 +24,12 @@ catalog: true
 
 ## 一、总览
 
-本文按**从现象到根源、再到逐项归纳**来组织：第二章先看同一个 SwiGLU 和 [RMSNorm](# "tip: Root Mean Square Layer Normalization，均方根归一化：x / sqrt(mean(x²) + eps) × weight。Llama 一族每层用两次。") 在两边的写法，看到差别；第三章找差别的根源，用同一个 GEMM 在两种 M 下手算算术强度；第四、五章分别列出形状不改变的东西（共享）和形状牵出的东西（分叉），每一项给源码证据；第六章把两篇的来源表逐行对齐；第七章收成组织上的结论。
+本文分四步：
+
+1. **看现象**（第二章）：同一个 SwiGLU 和 [RMSNorm](# "tip: Root Mean Square Layer Normalization，均方根归一化：x / sqrt(mean(x²) + eps) × weight。Llama 一族每层用两次。") 在两边怎样写，差别在哪；
+2. **找根源**（第三章）：用同一个 GEMM 在两种行数下手算，看瓶颈为什么不同；
+3. **逐项归纳**（第四到六章）：哪些共享，哪些分叉，再逐个算子对齐，每一项给源码证据；
+4. **收成结论**（第七章）：为什么是「契约统一、实现分离」。
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 440}}}%%
@@ -104,7 +109,7 @@ def forward_native(x: torch.Tensor) -> torch.Tensor:
 
 - 输入都是一个 `[T, 2 × 14336]` 的张量（T 是这次调用的 token 数），前一半进 `silu`，后一半做乘数，输出 `[T, 14336]`。gate、up 两个投影在 Megatron-LM 里合成 `linear_fc1`，在 vLLM 里合成 `gate_up_proj`，两边的输出都是前一半 gate、后一半 up；
 - `silu(z) = z × sigmoid(z) = z / (1 + e^(−z))`，是一个逐元素函数：每个输出只依赖同一位置的一个 gate 和一个 up，没有跨位置的求和；
-- 两边都用 PyTorch 原语写出「这个算子算什么」：Megatron 的 `jit_fuser` 在 PyTorch 2.2 及以上就是 `torch.compile`，vLLM 默认开编译时 `CustomOp`（vLLM 里「一个算子类同时带 `forward_native` 和各平台 `forward_cuda` 等实现」的基类）关闭、直接走 `forward_native` 交给 [Inductor](# "tip: torch.compile 的默认后端，把计算图里的逐元素、规约等算子融合并生成 Triton kernel。")。**同一段原语组合，既是语义定义，又是一条可执行的实现**。
+- 两边都用 PyTorch 原语写出「这个算子算什么」，开编译时又都把这段原语交给 `torch.compile` 的后端 [Inductor](# "tip: torch.compile 的默认后端，把计算图里的逐元素、规约等算子融合并生成 Triton kernel。") 生成 kernel。**同一段原语组合，既是语义定义，又是一条可执行的实现**。
 
 把宽度缩到 2（gate、up 各 2 个数），拿一行能手算的数走一遍：输入 `[1, −1, 2, 3]`，前一半 gate = `[1, −1]`，后一半 up = `[2, 3]`。
 
@@ -115,7 +120,9 @@ def forward_native(x: torch.Tensor) -> torch.Tensor:
 
 Table: SwiGLU 在一行 4 个输入上的逐步结果（PyTorch 2.2.2 CPU、float32 实算）
 
-两边的参考写法对这一行都给出 `[1.46212, −0.80682]`：数学上没有任何差别。
+两边的参考写法对这一行都给出 `[1.46212, −0.80682]`，数学上没有任何差别：
+
+![一行 SwiGLU：前向的数相同，训练还要把输入留给反向](/img/in-post/training-vs-inference-operators-swiglu-row.svg)
 
 差别不在这几行，而在这几行外面包着什么。Megatron-LM 用 `SwiGLUFunction` 把 `swiglu` 包成一个 `torch.autograd.Function`：这是 PyTorch 让用户自己写「前向做什么、反向做什么」的类，`forward` 里用 `ctx.save_for_backward(...)` 登记反向要用的张量，`backward` 收到输出的梯度、返回输入的梯度：
 
@@ -251,7 +258,12 @@ ops.def(
        : std::tuple<Tensor, Tensor>())"
 ```
 
-源文件里这两行各是一行，这里按条件折了行，并把二阶求导那个分支的参数折成了 `(...)`。普通的 `loss.backward()` 走第二个分支 `_fused_rms_norm_backward`，它的参数里有 `input`、`result1`（就是 `rstd`）和 `weight`。PyTorch 的代码生成器读到这条规则，就让 `FusedRmsNormBackward0` 节点保存这三个张量。**一个张量要不要保存，是由求导规则引用了谁决定的**。
+节选按条件折了行，并把二阶求导那个分支的参数折成了 `(...)`。怎样读这条规则：
+
+- 普通的 `loss.backward()` 走第二个分支 `_fused_rms_norm_backward`，它的参数里有 `input`、`result1`（就是 `rstd`）和 `weight`；
+- PyTorch 的代码生成器读到它，就让前向的 `FusedRmsNormBackward0` 节点保存这三个张量。
+
+**一个张量要不要保存，是由求导规则引用了谁决定的**。
 
 用《算子开发》的[《无状态小算子——RMSNorm、激活与 RoPE》](/stateless-operators-rmsnorm-activation-and-rope.html#2-四个数手算一遍)那一行玩具数代进去：`x = [1, 2, 3, 4]`，平方的均值是 (1 + 4 + 9 + 16) / 4 = 7.5，`rstd = 1 / sqrt(7.5 + 1e−5) = 0.36515`。训练侧 `_fused_rms_norm` 返回两样：归一化结果和这一行的 `rstd = [0.36515]`，后者留到反向；推理侧 `fused_add_rms_norm` 也算出了 0.36515，存在共享内存变量 `s_variance` 里，kernel 结束就没了。
 
@@ -342,7 +354,12 @@ print(gemm_cost(2, 4, 3))        # (48, 52)：2 × 4 × 3 的小例子
 
 $$\text{算术强度} = \frac{2MKN}{2\,(MK + KN + MN)} = \frac{1}{\dfrac{1}{M} + \dfrac{1}{K} + \dfrac{1}{N}}$$
 
-一块 GPU 有两个上限：每秒最多算多少（H100 bf16 稠密 989 TFLOPS），每秒最多从显存搬多少（3.35 TB/s）。两者之比 989 ÷ 3.35 = 295 FLOP/B 叫**拐点**（ridge point）：算术强度高于 295，搬数据比算快，速度由算力决定（**算力受限**）；低于 295，算比搬快，速度由显存带宽决定（**带宽受限**）。把算子画在「算术强度 – 可达性能」的双对数图上，两条上限连成一个屋顶形状，所以叫**屋顶模型**（roofline），第 4 节画出来。
+一块 GPU 有两个上限：每秒最多算多少（H100 bf16 稠密 989 TFLOPS），每秒最多从显存搬多少（3.35 TB/s）。两者之比 989 ÷ 3.35 = 295 FLOP/B 叫**拐点**（ridge point）：
+
+- 算术强度高于 295，搬数据比算快，速度由算力决定（**算力受限**）；
+- 低于 295，算比搬快，速度由显存带宽决定（**带宽受限**）。
+
+把两条上限画成图，连起来像一个屋顶，所以叫**屋顶模型**（roofline），第 4 节画出来。
 
 取 Megatron-LM 的 `linear_fc1`（等于 vLLM 的 `gate_up_proj`），K = 4096，N = 28672：
 
@@ -359,6 +376,8 @@ $$\text{算术强度} = \frac{2MKN}{2\,(MK + KN + MN)} = \frac{1}{\dfrac{1}{M} +
 | 瓶颈 | 算力 | 带宽 |
 
 Table: 同一个 gate_up GEMM 在训练与 decode 下的计算量、访存量与瓶颈（bf16，H100）
+
+![同一个 gate_up GEMM 在训练与 decode 时搬多少字节](/img/in-post/training-vs-inference-operators-gemm-bytes.svg)
 
 **说明**：
 
@@ -424,7 +443,10 @@ Table: linear_fc1 在一步训练里的三次 GEMM（8192 个 token，bf16，按
 
 ### 4. attention 的算术强度
 
-attention 也一样。训练时一层的 causal attention 前向是 $$2 \times 8192^2 \times 128 \times 32 = 5.50 \times 10^{11}$$ FLOP（两次矩阵乘各 $$2T^2d$$，causal 去掉一半，32 个 query head），至少读写 Q、O 各 64 MiB、K、V 各 16 MiB，共 160 MiB，按这个最少读写量算，算术强度约 3277（kernel 分块时重读 K、V，实际只会更低）。decode 时每个请求读自己的 [KV](# "tip: attention 的 key 与 value。推理时把历史 token 的 K、V 缓存起来（KV cache），每步只为新 token 计算。")，[《推理侧算子》的「prefill 与 decode 共用一次 `flash_attn_varlen_func`」](/inference-side-operators.html#2-prefill-与-decode-共用一次-flash_attn_varlen_func)算过：算术强度 = 4 FLOP/B，与 batch 大小无关。
+attention 也一样，训练在拐点右边，decode 在左边：
+
+- **训练**：一层的 causal attention 前向是 $$2 \times 8192^2 \times 128 \times 32 = 5.50 \times 10^{11}$$ FLOP（两次矩阵乘各 $$2T^2d$$，causal 去掉一半，32 个 query head）。至少读写 Q、O 各 64 MiB，K、V 各 16 MiB，共 160 MiB，算术强度约 3277。kernel 分块时会重读 K、V，实际只会更低；
+- **decode**：每个请求读自己的 [KV](# "tip: attention 的 key 与 value。推理时把历史 token 的 K、V 缓存起来（KV cache），每步只为新 token 计算。")，算术强度 = 4 FLOP/B，与 batch 大小无关（算法见[《推理侧算子》的「prefill 与 decode 共用一次 `flash_attn_varlen_func`」](/inference-side-operators.html#2-prefill-与-decode-共用一次-flash_attn_varlen_func)）。
 
 | 算子 | 训练（8192 个 token） | decode（64 个请求） |
 |---|---:|---:|
@@ -442,7 +464,8 @@ RMSNorm 一行按每个元素约 4 次运算算（平方、累加、乘 `rstd`�
 **说明**：
 
 - 训练的两个大算子都在拐点右侧、贴着算力屋顶；decode 的同一个 GEMM 和 attention 掉到左侧斜线上，性能等于算术强度 × 3.35 TB/s；
-- RMSNorm 两边都在最左下角。按带宽算，训练一次前向至少 128 MiB ÷ 3.35 TB/s = 40 µs，反向的两个 kernel 共读写约 320 MiB、至少 100 µs；decode 一次只有 2 MiB、0.63 µs。**RMSNorm 两边的分叉不来自屋顶模型上的位置，而来自要不要反向**（第二章第 3 节），以及 decode 里每个 kernel 的活太小（0.63 µs），CPU 逐个启动 kernel 的开销反而占了大头（第五章第 5 节）。
+- RMSNorm 两边都在最左下角，**它的分叉不来自屋顶模型上的位置，而来自要不要反向**（第二章第 3 节）；
+- 另一个原因是活的大小。按带宽算，训练一次前向至少 40 µs，decode 一次只有 0.63 µs，CPU 逐个启动 kernel 的开销反而占了大头（第五章第 5 节）。
 
 ### 5. 瓶颈决定优化方向
 
@@ -469,8 +492,16 @@ flowchart TB
 
 拿到一个新形状，判断它站在屋顶的哪一侧，只要把 M、K、N 代进公式和 295 比。`gate_up`（K = 4096，N = 28672）的交叉点是 $$M = 1 / (\frac{1}{295} - \frac{1}{4096} - \frac{1}{28672}) \approx 322$$：M 小于 322 带宽受限，大于 322 算力受限。两个例子：
 
-1. **decode 把 batch 从 64 攒到 256，还值不值得继续攒？** 算术强度 = 1 / (1/256 + 1/4096 + 1/28672) = 238.9，仍小于 295，仍在带宽屋顶下。读一遍权重 224 MiB 至少 70 µs，计算 2 × 256 × 4096 × 28672 = 6.0 × 10¹⁰ FLOP 只要 61 µs，单步时间仍由读权重决定。结论：再攒到 322 以上之前，多一个请求几乎不增加这个 GEMM 的时间，攒 batch 仍然划算；
-2. **权重换成 4 bit 之后，batch 的取舍变不变？** 权重每个元素 0.5 字节，`x`、`y` 仍是 bf16，字节数变成 2MK + 0.5KN + 2MN，计算仍按 bf16 的 989 TFLOPS 算（kernel 把权重解量化成 bf16 再乘）。M = 64 时共 60 MiB，读写至少 18.8 µs，计算 15.2 µs，两者已经接近；代进公式，交叉点从 322 降到 81。结论：4 bit 权重下 batch 攒到一百左右就进了算力受限区，再往上攒，每多一个请求就多一份计算时间。**少读字节和攒大 batch 解决的是同一件事，做了一样，另一样的收益就变小**。
+1. **decode 把 batch 从 64 攒到 256，还值不值得继续攒？**
+   - 算术强度 = 1 / (1/256 + 1/4096 + 1/28672) = 238.9，仍小于 295；
+   - 读一遍权重至少 70 µs，计算只要 61 µs，单步时间仍由读权重决定；
+   - 结论：值得。攒到 322 之前，多一个请求几乎不增加这个 GEMM 的时间。
+2. **权重换成 4 bit 之后，batch 的取舍变不变？**
+   - 权重每个元素只占 0.5 字节，计算仍按 bf16 算（kernel 把权重解量化成 bf16 再乘）；
+   - M = 64 时共读写 60 MiB，至少 18.8 µs，计算 15.2 µs，两者已经接近；交叉点从 322 降到 81；
+   - 结论：变。batch 攒到一百左右就进了算力受限区，再往上，每多一个请求就多一份计算时间。
+
+**少读字节和攒大 batch 解决的是同一件事，做了一样，另一样的收益就变小**。
 
 ## 四、共享的部分
 
@@ -510,7 +541,7 @@ PyTorch v2.14.0 的 `native_functions.yaml` 有 2585 条算子定义，其中名
 - 求导规则里，反向要用 `output` 和 `softmax_logsumexp`，所以训练调用时这两个张量会被保存；反向的签名里没有 `block_table`，分页 KV 只在前向有意义；
 - `torch.nn.attention.varlen.varlen_attn` 包的就是这个算子：torchtitan 的 `varlen` attention 后端调用它训练，它也接受 `block_table` 做推理。
 
-推理引擎自己定义的算子，参考语义同样用 PyTorch 原语写。vLLM 有一层叫 vLLM IR 的算子定义（一个算子一份参考实现，下面登记几个可替换的 kernel；上游已宣布弃用，v0.35.0 的 RMSNorm 仍走它），其中 `rms_norm` 的参考实现是转 float32、`pow`、`mean`、`rsqrt`、乘 weight 这几个原语（[《无状态小算子——RMSNorm、激活与 RoPE》的「`forward_native` 里的 `ir.ops.rms_norm`：vLLM IR 的思想」](/stateless-operators-rmsnorm-activation-and-rope.html#4-forward_native-里的-iropsrms_normvllm-ir-的思想)），vLLM 的 `SiluAndMul.forward_native` 和 Megatron 的 `swiglu` 是同样两个原语。**两边的「算什么」最终都落在同一套 PyTorch 原语上**。
+推理引擎自己定义的算子，参考语义同样用 PyTorch 原语写：vLLM 的 `rms_norm` 是转 float32、`pow`、`mean`、`rsqrt`、乘 weight 这几个原语（[《无状态小算子——RMSNorm、激活与 RoPE》的「`forward_native` 里的 `ir.ops.rms_norm`：vLLM IR 的思想」](/stateless-operators-rmsnorm-activation-and-rope.html#4-forward_native-里的-iropsrms_normvllm-ir-的思想)），`SiluAndMul.forward_native` 和 Megatron 的 `swiglu` 是同样两个原语。**两边的「算什么」最终都落在同一套 PyTorch 原语上**。
 
 拿 RMSNorm 看同一套定义被两边各用掉哪一部分：
 
@@ -736,7 +767,12 @@ PyTorch 2.2.2（CPU）上的输出：
 
 ### 4. 访存：连续张量与分页 KV
 
-两边都会把变长序列首尾相接：torchtitan 的 `varlen` 后端和 vLLM 的 `flash_attn_varlen_func` 都用 `cu_seqlens` 标出每段的起点。分叉在 KV：训练的 K、V 是本步前向现算的连续张量，作为保存的激活留到本层反向用完，这一步结束就释放，不跨步；推理的 K、V 存在分页缓存里，写入按 `slot_mapping` 找 slot，读取按 `block_table` 找块（[《推理侧算子》的「attention 与分页 KV cache」](/inference-side-operators.html#四attention-与分页-kv-cache)一章；两张表的定义与 `slot_mapping` 的算法见[《attention 后端与 KV cache》的「block、block_size、block_table、slot_mapping」](/attention-backends-and-kv-cache-operators.html#4-blockblock_sizeblock_tableslot_mapping)）。分页让请求能按块分配显存、互不挤占，代价是 attention kernel 要接受一张块表，写入 kernel 和读取 kernel 要对布局有同样的理解。
+两边都会把变长序列首尾相接，用 `cu_seqlens` 标出每段的起点。分叉在 K、V 住在哪、住多久：
+
+- **训练**：K、V 是本步前向现算的连续张量，留到本层反向用完就释放，不跨步；
+- **推理**：K、V 存在分页缓存里，跨很多步。写入按 `slot_mapping` 找 slot，读取按 `block_table` 找块（[《推理侧算子》的「attention 与分页 KV cache」](/inference-side-operators.html#四attention-与分页-kv-cache)一章）。
+
+分页让请求能按块分配显存、互不挤占；代价是 attention kernel 要接受一张块表，写入和读取两个 kernel 要对布局有同样的理解。
 
 用两个请求走一步 decode。vLLM v0.35.0 默认一块放 64 个 token，例子里取 16，格子少一些，算法相同：
 
@@ -814,12 +850,24 @@ flowchart LR
 
 **CUDA Graph 不是推理独有的约束；推理独有的是「为变化的 M 准备多张图」带来的补齐与分段**。
 
-补齐落到 RMSNorm 上是这样的：decode 一步来了 65 个请求，65 不在捕获大小里（捕获大小是 1、2、4，8 到 248 每隔 8，256 到 512 每隔 16，共 51 个），向上补齐到 72，重放的是为 72 录的那张图。图里的 RMSNorm kernel（默认开编译时是 Inductor 生成的 Triton kernel，换成 `fused_add_rms_norm` 就是 72 个线程块）处理 72 行，后 7 行算的是缓冲区里留着的旧数据，结果没人读，因为 RMSNorm 一行一行独立，补齐行不影响真实行。会写持久状态的算子就不能这样：KV 写入要靠 `slot_mapping = −1` 跳过补齐行（`reshape_and_cache_flash` 的 kernel 里 `if (slot_idx < 0) return`），否则会把垃圾写进别的请求的块。
+补齐落到 RMSNorm 上是这样的：
+
+- decode 一步来了 65 个请求，65 不在捕获大小里（捕获大小是 1、2、4，8 到 248 每隔 8，256 到 512 每隔 16，共 51 个），向上补齐到 72，重放为 72 录的那张图；
+- 图里的 RMSNorm kernel 处理 72 行，后 7 行算的是缓冲区里留着的旧数据，结果没人读；
+- 因为 RMSNorm 一行一行独立，补齐行不影响真实行。
+
+会写持久状态的算子就不能这样：KV 写入要靠 `slot_mapping = −1` 跳过补齐行（`reshape_and_cache_flash` 的 kernel 里 `if (slot_idx < 0) return`），否则会把垃圾写进别的请求的块。
 
 两个常见的坑：
 
-1. **torchtitan 训练中途换了序列长度**。症状：开训后几步抛 `ValueError: CUDA graph tensor inputs must keep the same shape, dtype, and device, but input i changed from ... to ...`。定位：报错里的两组形状就是捕获时和这一步的输入。修：数据管线把每个 micro-batch 补齐或截断到同一长度；确实需要变长时设 `disable_cuda_graphs = True`（torchtitan 自己的 varlen 调试配置就是这么做的）；
-2. **vLLM 的 decode 在大 batch 下突然变慢**。症状：并发涨过某个值以后，每步时间跳一截。定位：看这一步的 token 数是否超过 `compilation_config.cudagraph_capture_sizes` 的最大值（默认 512，由 `max_num_seqs` 与 `max_cudagraph_capture_size` 决定），超过就不用图，每个 kernel 由 CPU 逐个启动。修：调大 `max_cudagraph_capture_size`（代价是启动时多捕获几张图、多占一些显存），或把 `max_num_seqs` 限制在最大捕获大小以内（代价是并发上限变低）。
+1. **torchtitan 训练中途换了序列长度**。
+   - 现象：开训后几步抛 `ValueError: CUDA graph tensor inputs must keep the same shape, dtype, and device, …`；
+   - 查什么：报错里的两组形状，就是捕获时和这一步的输入；
+   - 怎么改：数据管线把每个 micro-batch 补齐或截断到同一长度；确实需要变长时设 `disable_cuda_graphs = True`。
+2. **vLLM 的 decode 在大 batch 下突然变慢**。
+   - 现象：并发涨过某个值以后，每步时间跳一截；
+   - 查什么：这一步的 token 数是否超过 `cudagraph_capture_sizes` 的最大值（默认 512）。超过就不用图，每个 kernel 由 CPU 逐个启动；
+   - 怎么改：调大 `max_cudagraph_capture_size`（启动时多捕获几张图、多占一些显存），或把 `max_num_seqs` 限制在最大捕获大小以内（并发上限变低）。
 
 ### 6. 确定性：两种不同的「可复现」
 
@@ -920,7 +968,18 @@ dim3 block(std::min(hidden_size, max_block_size));
 
 ### 7. 融合与验收
 
-融合的分叉来自反向。训练侧融合一段前向，要同时回答「反向怎么写、存什么」：TE 的 `LayerNormLinear` 把 RMSNorm 和 GEMM 放进一个模块，前向保存 `inputmat`、归一化输出 `ln_out`（wgrad 要用）和 `rsigma`；Megatron 的 `SwiGLUFunction` 前向与反向各编译成一个 kernel；torchtitan 开编译时由 [AOTAutograd](# "tip: torch.compile 里把前向与反向追踪成一张联合图、再切成两张图的组件，切分时决定保存哪些中间结果。") 的分区器决定存什么、重算什么。推理侧融合只看前向，能和下游的量化、上游的通信融在一起。SwiGLU + FP8 量化写在模型代码里（`maybe_fused_act_quant`），开不开编译都生效；RMSNorm + FP8 量化、all-reduce + RMSNorm 由 `vllm/compilation/passes/fusion/` 下的 pass 在编译时替换（[《算子的实现路线》的「图上按模式替换：认出一段子图，换成手写的融合 kernel」](/operator-implementation-routes.html#3-图上按模式替换认出一段子图换成手写的融合-kernel)）。
+融合的分叉来自反向。
+
+**训练侧**融合一段前向，要同时回答「反向怎么写、存什么」：
+
+- TE 的 `LayerNormLinear` 把 RMSNorm 和 GEMM 放进一个模块，前向要保存归一化的输出（算权重的梯度要用）等几个张量；
+- Megatron 的 `SwiGLUFunction` 前向与反向各编译成一个 kernel；
+- torchtitan 开编译时，由 [AOTAutograd](# "tip: torch.compile 里把前向与反向追踪成一张联合图、再切成两张图的组件，切分时决定保存哪些中间结果。") 的分区器决定存什么、重算什么。
+
+**推理侧**只看前向，能和下游的量化、上游的通信融在一起：
+
+- SwiGLU + FP8 量化写在模型代码里，开不开编译都生效；
+- RMSNorm + FP8 量化、all-reduce + RMSNorm 由编译 pass 替换（[《算子的实现路线》的「图上按模式替换：认出一段子图，换成手写的融合 kernel」](/operator-implementation-routes.html#3-图上按模式替换认出一段子图换成手写的融合-kernel)）。
 
 同一个 RMSNorm，两边各自和谁融在一起：
 
@@ -954,7 +1013,12 @@ flowchart LR
 
 两边都会把归一化的输出直接写成 FP8 交给下一个 GEMM：TE 的 `rmsnorm_fwd` 接受一个 `output_quantizer`，scale 来自 delayed scaling 的历史；vLLM 的 `rms_norm_static_fp8_quant` 用离线定好的静态 scale。**想法相同，scale 从哪来不同**。
 
-验收也随之不同。推理算子只要前向在容忍度之内（vLLM IR 的 `test_impls` 与参考实现自动比对，见[《无状态小算子——RMSNorm、激活与 RoPE》的「每个实现和参考实现做的四项比对」](/stateless-operators-rmsnorm-activation-and-rope.html#2-每个实现和参考实现做的四项比对)），采样算子按分布验收；训练算子还要验梯度（PyTorch 的 [OpInfo](# "tip: PyTorch 测试框架里对每个算子的描述：样例输入、支持的数据类型、对应的参考实现，测试据此自动生成。") 测试与 [gradcheck](# "tip: 用有限差分数值地求梯度，与 autograd 算出的梯度比对。")），最终要看收敛曲线。`swiglu_back` 写错一个符号，前向测试全过，只有梯度错。照着 Megatron 的 `SwiGLUFunction` 写一个反向，故意把后一半梯度的符号写反：
+验收也随之不同：
+
+- **推理算子**只要前向在容忍度之内，采样算子按分布验收；
+- **训练算子**还要验梯度：PyTorch 用 [OpInfo](# "tip: PyTorch 测试框架里对每个算子的描述：样例输入、支持的数据类型、对应的参考实现，测试据此自动生成。") 测试和 [gradcheck](# "tip: 用有限差分数值地求梯度，与 autograd 算出的梯度比对。")，最终要看收敛曲线。
+
+`swiglu_back` 写错一个符号，前向测试全过，只有梯度错。照着 Megatron 的 `SwiGLUFunction` 写一个反向，故意把后一半梯度的符号写反：
 
 ```python title="反向写错一个符号：前向比对通过，gradcheck 不通过"
 import torch
@@ -1085,7 +1149,12 @@ Table: 训练与推理算子的三种组织方式
 - PyTorch 的 `_fused_rms_norm` CUDA kernel 在 float32 里算完 `weight × (rstd × x)` 才转回 bf16，舍入一次；
 - vLLM IR 的参考实现先把归一化结果转回 weight 的类型，再在 bf16 里乘 weight，舍入两次。
 
-拿[《无状态小算子——RMSNorm、激活与 RoPE》的「两个都对的实现差一格」](/stateless-operators-rmsnorm-activation-and-rope.html#3-两个都对的实现差一格)那行玩具数代进去（`x = [1, 2, 3, 4]`，`weight = [1, 0.5, 1.703125, 1]`，bf16）：第三个元素 `x × rstd = 3 × 0.36515 = 1.09545`。PyTorch 的 kernel 在 float32 里接着乘 weight，1.09545 × 1.703125 = 1.86568，一次舍入成 bf16 得 1.8671875；vLLM IR 的参考实现先把 1.09545 舍成 bf16（1.09375），再乘 weight 得 1.86279，又舍一次得 1.859375。两者差 bf16 的一格（0.0078125），vLLM IR 对 bf16 的默认容忍度在这个值附近允许上下各 3 格。
+拿[《无状态小算子——RMSNorm、激活与 RoPE》的「两个都对的实现差一格」](/stateless-operators-rmsnorm-activation-and-rope.html#3-两个都对的实现差一格)那行玩具数代进去（`x = [1, 2, 3, 4]`，`weight = [1, 0.5, 1.703125, 1]`，bf16）：第三个元素 `x × rstd = 3 × 0.36515 = 1.09545`，接下来两边不同：
+
+- **PyTorch 的 kernel** 在 float32 里接着乘 weight，1.09545 × 1.703125 = 1.86568，最后舍入一次，得 1.8671875；
+- **vLLM IR 的参考实现**先把 1.09545 舍成 bf16（1.09375），再乘 weight 得 1.86279，又舍一次，得 1.859375。
+
+两者差 bf16 的一格（0.0078125）。vLLM IR 对 bf16 的默认容忍度在这个值附近允许上下各 3 格，两个都算对。
 
 两者都在各自的容忍度之内，但逐位不同。一层差一点，32 层、几千个 token 累积下来，同一份权重在训练框架和推理引擎里算出的 logprob 就会不同。RL 后训练用推理引擎生成、用训练框架计算梯度，这个差直接进了重要性权重（[《RL 后训练基础设施（07）：异步与 off-policy》](/async-rl-staleness-partial-rollout-and-off-policy-correction.html)）。这个差什么时候算 bug、怎样用批不变模式和统一的容忍度管住它，是[《数值契约与训推一致》](/numerical-contracts-and-train-inference-consistency.html)的内容。
 
