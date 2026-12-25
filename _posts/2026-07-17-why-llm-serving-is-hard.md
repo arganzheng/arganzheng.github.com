@@ -257,7 +257,7 @@ Table: 请求数增加时，每步时间与产出的变化（读取量按每张�
 | 一次前向算完整个输入 | 生成时每步只算 1 个 token，GPU 在等数据 | 怎样少读、少等，或者一次多产出几个 token | [《GPU 执行》](/gpu-execution-kernels-and-graphs.html) |
 | 只有一种步骤 | 两种步骤瓶颈相反，又抢同一批卡 | 混在一起怎样切，分开了怎样交接 | [《Scheduler》](/scheduler-batch-and-fairness.html)<br/>[《PD 分离》](/prefill-decode-disaggregation.html) |
 | 多数模型一张卡放得下 | 70B 的权重有 141 GB，一张卡放不下 | 模型怎样切到多张卡 | [《Multi-GPU》](/multi-gpu-scaling-strategies.html) |
-| 看吞吐和单次延迟 | 第一个字和后面的字要分开看 | 用什么指标，指标变差时动哪个参数 | [《如何衡量 LLM Serving》](/how-to-measure-llm-serving.html) |
+| 看吞吐和单次延迟 | 第一个字和后面的字要分开看 | 用什么指标，指标变差时动哪个参数 | [《如何衡量 LLM Serving》](/how-to-measure-llm-serving.html)<br/>[《线上调优》](/tuning-from-symptoms-to-parameters.html) |
 
 Table: LLM 推理的难点、要解决的问题与对应的文章
 

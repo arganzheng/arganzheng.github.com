@@ -1,7 +1,7 @@
 ---
 layout: slides
 title: "大模型推理系统揭秘：从 vLLM 看 LLM Serving 核心技术"
-subtitle: "系列精华 · 十七篇正文逐篇看图，第十八篇总结与自测"
+subtitle: "系列精华 · 十八篇正文逐篇看图，第十九篇总结与自测"
 permalink: /slides/deep-dive-into-vllm.html
 series: deep-dive-into-vllm
 date: 2026-07-30 23:30:00 +0800
@@ -15,12 +15,12 @@ transition: slide
 
 ### 从动态请求到推理操作系统
 
-**十七篇正文 · 一条请求路径 · 一切围绕动态请求、KV 状态与 GPU 资源**
+**十八篇正文 · 一条请求路径 · 一切围绕动态请求、KV 状态与 GPU 资源**
 
 ![一次请求从入口、调度、KV 到 GPU 执行的路径](/img/in-post/why-llm-serving-is-hard-request-flow.svg){: style="max-height: 420px"}
 
 <aside class="notes" markdown="1">
-系列总纲：[/deep-dive-into-vllm.html](/deep-dive-into-vllm.html)。全系列以[《系列总结与通关自测》](/deep-dive-into-vllm-series-recap-and-self-test.html)收尾。主线：Serving 难点 → 指标 → 系统全景 → 文本变成 token → 调度、内存、执行（含投机解码）→ token 变回响应 → 多卡、PD 和 KV 分层 → 输入、输出、模型、硬件适配 → SGLang 对照与未来；源码落在讲到它的那一篇里（03 的四个域与调用链、07 的翻译层）。
+系列总纲：[/deep-dive-into-vllm.html](/deep-dive-into-vllm.html)。全系列以[《系列总结与通关自测》](/deep-dive-into-vllm-series-recap-and-self-test.html)收尾。主线：Serving 难点 → 指标 → 系统全景 → 文本变成 token → 调度、内存、执行（含投机解码）→ token 变回响应 → 多卡、PD 和 KV 分层 → 输入与输出的变化 → 线上调优 → 模型、硬件适配 → SGLang 对照与未来；源码落在讲到它的那一篇里（03 的四个域与调用链、07 的翻译层）。
 </aside>
 
 ---
@@ -30,7 +30,7 @@ transition: slide
 > 一个持续生成的请求，如何在 SLO、KV 显存与 GPU 算力之间被系统持续协调？
 
 - KV Cache 是随生成增长的状态；调度的单位是 token。
-- 01–17：定义问题、建立指标、逐层拆系统并落到源码，再用第二个引擎检验分析框架。
+- 01–18：定义问题、建立指标、逐层拆系统并落到源码，再用第二个引擎检验分析框架。
 - 目标不是最大 batch，而是在 SLO 约束下选择合适的执行规模。
 
 <aside class="notes" markdown="1">
@@ -39,17 +39,18 @@ transition: slide
 
 <!-- v -->
 
-### 版本：v0.27.1，11 篇用 v0.35.0
+### 版本：六篇用 v0.35.0，其余 v0.27.1
 
 | 两个版本之间的变化 | 涉及 |
 |---|---|
 | 旧的 `gpu_model_runner.py` 删除，执行代码都在 `vllm/v1/worker/gpu/` | 03 · 07 · 13 |
 | 占着 KV 块的等待请求单独排队、优先调度 | 05 · 10 |
 | 前缀哈希默认有固定的起始值，多实例算出同样的键 | 06 · 11 |
-| ≥160 GB 显存的卡在线服务默认 `max_num_batched_tokens` 16384；H100 仍是 8192 | 05 |
+| ≥160 GB 显存的卡在线服务默认 `max_num_batched_tokens` 16384；H100 仍是 8192 | 05 · 14 |
+| KV 池按预热后实测剩余的显存来定，`gpu_memory_utilization` 默认 1.0（NVIDIA 卡） | 06 · 14 |
 
 <aside class="notes" markdown="1">
-11《KV 分层与共享》用 vLLM v0.35.0（2026-12-07），其余各篇用 v0.27.1（2026-08-11）。分层架构（API Server → AsyncLLM → EngineCore → Executor → Worker）与进程间通信不变，变化集中在执行侧。完整说明见总纲「版本与硬件基线」：[/deep-dive-into-vllm.html#版本与硬件基线](/deep-dive-into-vllm.html#版本与硬件基线)。
+01、02、04、08、11、14 用 vLLM v0.35.0（2026-12-07），其余各篇用 v0.27.1（2026-08-11）。分层架构（API Server → AsyncLLM → EngineCore → Executor → Worker）与进程间通信不变，变化集中在执行侧。完整说明见总纲「版本与硬件基线」：[/deep-dive-into-vllm.html#版本与硬件基线](/deep-dive-into-vllm.html#版本与硬件基线)。
 </aside>
 
 ---
@@ -59,19 +60,15 @@ transition: slide
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 300}}}%%
 flowchart TB
-    subgraph S1["一个实例"]
+    subgraph S1["从一个实例到多个实例"]
         direction LR
-        A["<b>一、问题与全景</b><br/>01 难在哪<br/>02 怎样衡量<br/>03 鸟瞰 vLLM"] --> B["<b>二、一个实例之内</b><br/>04 从 messages 到 token<br/>05 Scheduler<br/>06 KV Cache<br/>07 GPU 执行<br/>08 从 token 到响应"]
+        A["<b>一、问题与全景</b><br/>01 难在哪<br/>02 怎样衡量<br/>03 鸟瞰 vLLM"] --> B["<b>二、一个实例之内</b><br/>04 从 messages 到 token<br/>05 Scheduler<br/>06 KV Cache<br/>07 GPU 执行<br/>08 从 token 到响应"] --> C["<b>三、往外扩</b><br/>09 Multi-GPU<br/>10 PD 分离<br/>11 KV 分层与共享"]
     end
-    subgraph S2["扩展与变化"]
+    subgraph S2["变化、调优与对照"]
         direction LR
-        C["<b>三、往外扩</b><br/>09 Multi-GPU<br/>10 PD 分离<br/>11 KV 分层与共享"] --> D["<b>四、请求在变</b><br/>12 LoRA 与多模态<br/>13 采样与结构化输出"] --> E["<b>五、模型与硬件在变</b><br/>14 模型适配<br/>15 硬件解耦"]
+        D["<b>四、请求在变</b><br/>12 LoRA 与多模态<br/>13 采样与结构化输出"] --> E["<b>五、把它调好</b><br/>14 线上调优"] --> H["<b>六、模型与硬件在变</b><br/>15 模型适配<br/>16 硬件解耦"] --> F["<b>七、更大的范围</b><br/>17 对照 SGLang<br/>18 下一站"]
     end
-    subgraph S3["放到更大的范围看"]
-        direction LR
-        F["16 对照 SGLang"] --> G["17 下一站"]
-    end
-    S1 --> S2 --> S3
+    S1 --> S2
 ```
 
 <!-- v -->
@@ -81,7 +78,7 @@ flowchart TB
 ![5 个请求、7 个 token 从调度到返回，走完一步](/img/in-post/deep-dive-into-vllm-one-step.svg){: style="max-height: 540px"}
 
 <aside class="notes" markdown="1">
-原文：[/deep-dive-into-vllm.html#核心三篇怎样配合5-个请求走完一步](/deep-dive-into-vllm.html#核心三篇怎样配合5-个请求走完一步)。R0 刚进来，prompt 3 个 token；R1–R4 在生成，各 1 个。块 4 格（vLLM 默认 16）。R1 占块 3 和块 1，不相邻；它的新 token 在位置 6，是第 2 块的第 3 格，写到 1 × 4 + 2 = 6。R0 的前两个 token 只留下 KV，不采样。
+原文：[/deep-dive-into-vllm.html#核心三篇怎样配合5-个请求走完一步](/deep-dive-into-vllm.html#核心三篇怎样配合5-个请求走完一步)。R0 刚进来，prompt 3 个 token；R1–R4 在生成，各 1 个。块 4 格（vLLM v0.35.0 默认 64）。R1 占块 3 和块 1，不相邻；它的新 token 在位置 6，是第 2 块的第 3 格，写到 1 × 4 + 2 = 6。R0 的前两个 token 只留下 KV，不采样。
 </aside>
 
 <!-- v -->
@@ -107,7 +104,7 @@ flowchart TB
 **变化段按粒度排：请求级（输入、输出，同一 batch 逐请求不同）→ 部署级（模型、硬件，实例启动时定下）。**
 
 <aside class="notes" markdown="1">
-01 [/why-llm-serving-is-hard.html](/why-llm-serving-is-hard.html)；02 [/how-to-measure-llm-serving.html](/how-to-measure-llm-serving.html)；03 [/vllm-request-lifecycle-overview.html](/vllm-request-lifecycle-overview.html)；04 [/messages-to-tokens-chat-template.html](/messages-to-tokens-chat-template.html)；05 [/scheduler-batch-and-fairness.html](/scheduler-batch-and-fairness.html)；06 [/kv-cache-memory-core.html](/kv-cache-memory-core.html)；07 [/gpu-execution-kernels-and-graphs.html](/gpu-execution-kernels-and-graphs.html)；08 [/tokens-to-response-output-parsing.html](/tokens-to-response-output-parsing.html)；09 [/multi-gpu-scaling-strategies.html](/multi-gpu-scaling-strategies.html)；10 [/prefill-decode-disaggregation.html](/prefill-decode-disaggregation.html)；11 [/tiered-and-shared-kv-cache.html](/tiered-and-shared-kv-cache.html)；12 [/request-shapes-multi-lora-and-multimodal.html](/request-shapes-multi-lora-and-multimodal.html)；13 [/output-changes-sampling-and-structured-output.html](/output-changes-sampling-and-structured-output.html)；14 [/model-adaptation-architecture.html](/model-adaptation-architecture.html)；15 [/hardware-abstraction-and-portability.html](/hardware-abstraction-and-portability.html)；16 [/vllm-vs-sglang.html](/vllm-vs-sglang.html)；17 [/future-of-serving-infra.html](/future-of-serving-infra.html)。系列总结：[/deep-dive-into-vllm-series-recap-and-self-test.html](/deep-dive-into-vllm-series-recap-and-self-test.html)。
+01 [/why-llm-serving-is-hard.html](/why-llm-serving-is-hard.html)；02 [/how-to-measure-llm-serving.html](/how-to-measure-llm-serving.html)；03 [/vllm-request-lifecycle-overview.html](/vllm-request-lifecycle-overview.html)；04 [/messages-to-tokens-chat-template.html](/messages-to-tokens-chat-template.html)；05 [/scheduler-batch-and-fairness.html](/scheduler-batch-and-fairness.html)；06 [/kv-cache-memory-core.html](/kv-cache-memory-core.html)；07 [/gpu-execution-kernels-and-graphs.html](/gpu-execution-kernels-and-graphs.html)；08 [/tokens-to-response-output-parsing.html](/tokens-to-response-output-parsing.html)；09 [/multi-gpu-scaling-strategies.html](/multi-gpu-scaling-strategies.html)；10 [/prefill-decode-disaggregation.html](/prefill-decode-disaggregation.html)；11 [/tiered-and-shared-kv-cache.html](/tiered-and-shared-kv-cache.html)；12 [/request-shapes-multi-lora-and-multimodal.html](/request-shapes-multi-lora-and-multimodal.html)；13 [/output-changes-sampling-and-structured-output.html](/output-changes-sampling-and-structured-output.html)；14 [/tuning-from-symptoms-to-parameters.html](/tuning-from-symptoms-to-parameters.html)；15 [/model-adaptation-architecture.html](/model-adaptation-architecture.html)；16 [/hardware-abstraction-and-portability.html](/hardware-abstraction-and-portability.html)；17 [/vllm-vs-sglang.html](/vllm-vs-sglang.html)；18 [/future-of-serving-infra.html](/future-of-serving-infra.html)。系列总结：[/deep-dive-into-vllm-series-recap-and-self-test.html](/deep-dive-into-vllm-series-recap-and-self-test.html)。
 </aside>
 
 ---
@@ -174,94 +171,44 @@ flowchart TB
 
 ---
 
-## 02 · 如何衡量：吞吐、延迟与 Goodput
+## 02 · 如何衡量：先看一个请求等了多久
 
-**吞吐算系统做了多少，延迟算用户等多久，Goodput 算 SLO 内有效工作**
+**第一个字看 TTFT，后面的字看 ITL；TPOT 是平均值，会盖住卡顿**
 
-![一次请求的 TTFT、TPOT、ITL 与 E2E 时间线](/img/in-post/how-to-measure-llm-serving-request-timeline.svg){: style="max-height: 420px"}
+![一个请求的时间线：TTFT、ITL、TPOT 与 E2E](/img/in-post/how-to-measure-llm-serving-request-timeline.svg){: style="max-height: 430px"}
 
 <aside class="notes" markdown="1">
-原文：[/how-to-measure-llm-serving.html](/how-to-measure-llm-serving.html)。指标覆盖延迟（TTFT、TPOT、ITL、E2E）、吞吐（Tokens/s、Requests/s、Goodput）、效率和质量；对比 benchmark 前需先统一统计口径。
+原文：[/how-to-measure-llm-serving.html#二一个请求等了多久](/how-to-measure-llm-serving.html#二一个请求等了多久)。TTFT 300 ms 里，排队 185 ms，读 prompt 只有 102 ms。299 个间隔里有 4 次 102 ms 的卡顿，TPOT 只从 10 ms 变成 11.2 ms。E2E 3658 ms。
 </aside>
 
 <!-- v -->
 
-### 指标定位到哪一段，参数就动哪一个
+### 很多请求放在一起，看最慢的那几个
 
-```mermaid
-%%{init: {"flowchart": {"nodeSpacing": 10, "rankSpacing": 36, "padding": 10}}}%%
-%% 图：TTFT 变差时的排查顺序与第一个要试的参数
-flowchart LR
-    S{"TTFT 变差"}
-    S --> T{"queue_time 与 prefill_time<br/>谁占大头？"}
-    T -->|queue_time| Q{"waiting_by_reason<br/>与 KV 用量、running 数"}
-    Q -->|"capacity，KV 用量 ≈ 1"| Q1["<b>KV 池不够</b><br/>kv_cache_dtype=fp8 或扩副本"]
-    Q -->|"capacity，running = max_num_seqs"| Q2["<b>并发上限</b><br/>max_num_seqs ↑（先看 TPOT 余量）"]
-    Q -->|"capacity，KV 与 running 都有余量"| Q4["<b>预算被长 prompt 吃光</b><br/>long_prefill_token_threshold"]
-    T -->|prefill_time| P{"前缀命中率下降了？"}
-    P -->|是| P1["<b>前缀没复用上</b><br/>固定前缀、KV 容量 ↑"]
-    P -->|否| P2["<b>prefill 算量本身</b><br/>预算 ↑、TP ↑、PD 分离"]
-```
-
-**TTFT 先拆排队与 prefill：排队长是容量或预算，prefill 长是算得多或算得慢。**
+![均值相同的两个系统，尾部差很多](/img/in-post/how-to-measure-llm-serving-mean-vs-p99.svg){: style="max-height: 440px"}
 
 <aside class="notes" markdown="1">
-原文：[/how-to-measure-llm-serving.html#3-排查顺序先拆-ttft-和-itl再碰参数](/how-to-measure-llm-serving.html#3-排查顺序先拆-ttft-和-itl再碰参数)。两个分叉点：TTFT 先拆成排队（`request_queue_time_seconds`）和 prefill（`request_prefill_time_seconds`），两段原因不重叠——排队长是连第一次调度都没拿到，卡在 KV 池、并发上限或预算；prefill 长是要算的多或算得慢。ITL 先分均值和 P99——均值高是每一步都重（batch 与上下文），只有 P99 高是个别步突然变重（prefill 块或抢占）。第五章有 22 个参数（含 v0.27.1 默认值）与 14 行症状表。原图是一张树，这里按 TTFT、ITL 拆成两页；排队分支里还有一片叶子：`waiting_by_reason` 为 `deferred` 时是 LoRA 预算，`max_loras` ↑。
+原文：[/how-to-measure-llm-serving.html#三很多请求放在一起看最慢的那几个](/how-to-measure-llm-serving.html#三很多请求放在一起看最慢的那几个)。两个系统的均值都是 300 ms；系统 B 的中位数更好，P99 却是系统 A 的 5 倍。TTFT 的样本是请求，ITL 的样本是间隔，两个 P99 说的不是同一种「1%」。延迟目标（SLO）要写明指标、分位数和上限。
 </aside>
 
 <!-- v -->
 
-### ITL / TPOT：先分均值和 P99
+### Goodput：只数按时做完的
 
-```mermaid
-%% 图：ITL / TPOT 变差时的排查顺序与第一个要试的参数
-flowchart LR
-    S{"ITL / TPOT 变差"}
-    S --> I{"均值高，还是只有 P99 高？"}
-    I -->|均值| I1["<b>每步太重</b><br/>max_num_seqs ↓<br/>KV fp8、TP ↑"]
-    I -->|P99| R{"抢占速率 > 0？"}
-    R -->|是| R1["<b>重算式抢占</b><br/>KV 容量 ↑、watermark"]
-    R -->|否| R2["<b>大 prefill 块混进 decode 步</b><br/>max_num_batched_tokens ↓<br/>或 PD 分离"]
-```
-
-**均值高是每步都重，只有 P99 高是个别步突然变重。**
+![六个请求对两条延迟目标：Requests/s 与 Goodput](/img/in-post/how-to-measure-llm-serving-goodput.svg){: style="max-height: 440px"}
 
 <aside class="notes" markdown="1">
-原文同上。均值高：batch 大、上下文长，每步读的 KV 多，`max_num_seqs` ↓、`kv_cache_dtype=fp8`、TP ↑，或低并发时开投机解码。P99 尖刺：先看 `num_preemptions` 速率；非零是重算式抢占（V1 没有 swap），加 KV 容量或 `--watermark 0.01–0.05`；为零是大 prefill 块和 decode 进了同一步，压 `max_num_batched_tokens` 或 PD 分离。
+原文：[/how-to-measure-llm-serving.html#2-goodput只数按时做完的](/how-to-measure-llm-serving.html#2-goodput只数按时做完的)。两项都达标才计入，不能分开算达标率再相乘。吞吐上涨时 Goodput 可能下降：一步的请求从 128 加到 256，吞吐多 53%，TPOT 从 11.9 ms 变成 15.6 ms，目标是 15 ms 时全部越线。
 </aside>
 
 <!-- v -->
 
-### 一个参数，两个方向
+### GPU 利用率 100%，不等于算力用满
 
-| 调大 | 变好 | 变坏 |
-|---|---|---|
-| `max_num_batched_tokens` 2048 → 8192 | 总吞吐 20.3k → 21.4k tok/s（+5%） | 同一步 64 个 decode 流的 ITL 99 → 376 ms |
-| `max_num_seqs` 128 → 256 | Output tok/s +54% | TPOT 11.8 → 15.4 ms，越过 15 ms SLO 后 Goodput 断崖 |
-
-**每个参数都是在两个指标之间换：一步多装一点，摊薄权重读取，这一步也更长。**
+![生成与读 prompt 时的 GPU 利用率、带宽利用率与 MFU](/img/in-post/how-to-measure-llm-serving-utilization.svg){: style="max-height: 440px"}
 
 <aside class="notes" markdown="1">
-原文：[/how-to-measure-llm-serving.html#4-五组需要算账的取舍](/how-to-measure-llm-serving.html#4-五组需要算账的取舍)。算例：Llama-3-70B、8×H100、TP=8，每步 ≈ t_decode(B) + 45 µs × prefill token 数。预算那组的 Output Tokens/s 反而从 764 降到 329——"吞吐变高"要说清是哪个吞吐。H100 默认 `max_num_seqs` 1024 在 70B / TP=8 上碰不到，真正限制 batch 的是 KV 池：每卡约 51 GB、约 540 条 2350 token 的请求，那时 TPOT ≈ 23.5 ms；有 TPOT SLO 的服务应显式把 `max_num_seqs` 设到约 200–250。`kv_cache_dtype=fp8` 是少有的两个指标一起变好（B=256 时 TPOT 15.4 → 11.8 ms，容量翻倍），代价在精度。V1 只有重算式抢占，`--swap-space` / `--preemption-mode` 已不存在。
-</aside>
-
-<!-- v -->
-
-### 线上看什么：`/metrics` 的 8 个面板
-
-| # | 面板 |
-|---:|---|
-| 1 | 请求与 token 流量（按 `finished_reason`） |
-| 2 | TTFT 分位数与排队 |
-| 3 | ITL 与 TPOT（P99 / P50） |
-| 4 | 队列：running、`waiting_by_reason` |
-| 5 | KV 用量与抢占速率 |
-| 6 | Prefix cache 命中率 |
-| 7 | 每步 token 数与请求形状 |
-| 8 | 效率：MFU 估算、投机接受率 |
-
-<aside class="notes" markdown="1">
-原文：[/how-to-measure-llm-serving.html#六线上监控metrics-里该看什么](/how-to-measure-llm-serving.html#六线上监控metrics-里该看什么)。面板 2、3、4、5 就是排查顺序图的四个分叉点。服务端口径与 `vllm bench` 差四处：TTFT 偏小（不含回送首 token 的网络与 SSE）；ITL 按引擎步记，投机一步出 3 个 token 也只记一个样本；Queueing Time 只算第一次，抢占后的再等待算进 prefill / decode；服务端没有 Goodput，直方图回不到单个请求，只能逐指标估达标率，要真 Goodput 在网关或请求日志里逐请求算。KV 用量看 `vllm:kv_cache_usage_perc`。告警：SLO（TTFT P99 / TPOT P95 持续 5 分钟）、容量（`waiting_by_reason{capacity}` 持续非零）、抢占（速率 > 0 且 KV 用量 > 0.95）、前缀命中率低于前一天同时段 70%、错误与 abort 比例。
+原文：[/how-to-measure-llm-serving.html#1-三个利用率说的是三件事](/how-to-measure-llm-serving.html#1-三个利用率说的是三件事)。利用率只说明有 kernel 在跑。生成时带宽用了约七成，MFU 约一成；读 prompt 时 MFU 约四成。压测要固定四个条件：输入输出长度、到达方式、缓存冷热、请求数，并且测一组请求速率。
 </aside>
 
 ---
@@ -1197,7 +1144,121 @@ flowchart TB
 
 ---
 
-## 14 · 模型适配：变化落在哪一层
+## 14 · 线上调优：先看碰到了哪道限制
+
+**四道限制同时起作用，先碰到哪一道，就停在哪一道**
+
+![一个请求碰到的四道限制，以及管每道限制的参数](/img/in-post/tuning-from-symptoms-to-parameters-limits.svg){: style="max-height: 430px"}
+
+<aside class="notes" markdown="1">
+原文：[/tuning-from-symptoms-to-parameters.html#二一个请求会碰到四道限制](/tuning-from-symptoms-to-parameters.html#二一个请求会碰到四道限制)。入口：`max_num_queued_reqs`、`max_num_queued_tokens`，默认不限。名额：`max_num_seqs`，H100 默认 1024。每步预算：`max_num_batched_tokens`，H100 在线默认 8192。KV 池：`kv_cache_dtype`、`max_model_len`、`watermark`。去调一道没碰到的限制，什么都不会变。
+</aside>
+
+<!-- v -->
+
+### TTFT 变差：先拆成排队和读 prompt
+
+```mermaid
+%%{init: {"flowchart": {"nodeSpacing": 10, "rankSpacing": 36, "padding": 10}}}%%
+%% 图：TTFT 变差时的排查顺序与第一个要试的参数
+flowchart LR
+    S{"TTFT 变差"}
+    S --> T{"queue_time 与 prefill_time<br/>谁占大头？"}
+    T -->|queue_time| Q{"waiting_by_reason<br/>与 KV 用量、running 数"}
+    Q -->|"capacity，KV 用量 ≈ 1"| Q1["<b>KV 池不够</b><br/>kv_cache_dtype=fp8 或扩副本"]
+    Q -->|"capacity，running = max_num_seqs"| Q2["<b>并发上限</b><br/>max_num_seqs ↑（先看 TPOT 余量）"]
+    Q -->|"capacity，KV 与 running 都有余量"| Q4["<b>预算被长 prompt 吃光</b><br/>long_prefill_token_threshold"]
+    T -->|prefill_time| P{"前缀命中率下降了？"}
+    P -->|是| P1["<b>前缀没复用上</b><br/>固定前缀、KV 容量 ↑"]
+    P -->|否| P2["<b>prefill 算量本身</b><br/>预算 ↑、TP ↑、PD 分离"]
+```
+
+**TTFT 先拆排队与 prefill：排队长是容量或预算，prefill 长是算得多或算得慢。**
+
+<aside class="notes" markdown="1">
+原文：[/tuning-from-symptoms-to-parameters.html#1-排查图先拆开再碰参数](/tuning-from-symptoms-to-parameters.html#1-排查图先拆开再碰参数)。排队长，说明请求还没开始算，卡在某道限制上；读 prompt 长，说明已经在算，只是要算的多或者算得慢。原文是一张图，这里按 TTFT、ITL 拆成两页。原文还有一个例子：TTFT 的 P99 从 0.8 秒涨到 3 秒，排队变长、KV 用量 0.97、请求数离上限还远，所以是 KV 池；再算平均每个请求占多少 token，发现每个请求长了 40%。
+</aside>
+
+<!-- v -->
+
+### ITL / TPOT：先分均值和 P99
+
+```mermaid
+%% 图：ITL / TPOT 变差时的排查顺序与第一个要试的参数
+flowchart LR
+    S{"ITL / TPOT 变差"}
+    S --> I{"均值高，还是只有 P99 高？"}
+    I -->|均值| I1["<b>每步太重</b><br/>max_num_seqs ↓<br/>KV fp8、TP ↑"]
+    I -->|P99| R{"抢占速率 > 0？"}
+    R -->|是| R1["<b>重算式抢占</b><br/>KV 容量 ↑、watermark"]
+    R -->|否| R2["<b>大 prefill 块混进 decode 步</b><br/>max_num_batched_tokens ↓<br/>或 PD 分离"]
+```
+
+**均值高是每步都重，只有 P99 高是个别步突然变重。**
+
+<aside class="notes" markdown="1">
+原文同上。均值高：请求多、上下文长，每步读的 KV 多。只有 P99 高：先看抢占次数。有抢占就是退出后重算，扩大 KV 池或设 `--watermark 0.01–0.05`；没有抢占，就是大段 prompt 和生成进了同一步，调小 `max_num_batched_tokens` 或做 PD 分离。
+</aside>
+
+<!-- v -->
+
+### 预算调大 4 倍：吞吐多 5%，卡顿变成 3.8 倍
+
+![两种 token 预算下，4 个新 prompt 怎样分到各步](/img/in-post/tuning-from-symptoms-to-parameters-token-budget.svg){: style="max-height: 440px"}
+
+<aside class="notes" markdown="1">
+原文：[/tuning-from-symptoms-to-parameters.html#1-token-预算吞吐换卡顿](/tuning-from-symptoms-to-parameters.html#1-token-预算吞吐换卡顿)。64 个请求在生成，同时来了 4 个 2050 token 的 prompt。预算 2048：最长一次卡顿 99 ms，Total 20.3k tok/s；预算 8192：376 ms，21.4k tok/s，Output Tokens/s 反而从 764 降到 329。聊天类服务按 ITL 上限反推预算。
+</aside>
+
+<!-- v -->
+
+### 名额：默认值不会替你守住延迟目标
+
+| 一步里的请求数 | TPOT | Output Tokens/s | KV 用 fp8 的 TPOT |
+|---:|---:|---:|---:|
+| 64 | 10.1 ms | 6.3k | 9.2 ms |
+| 128 | 11.9 ms | 10.7k | 10.1 ms |
+| 256 | 15.6 ms | 16.4k | 11.9 ms |
+| 512 | 23.0 ms | 22.3k | 15.6 ms |
+
+**目标 15 ms：最多约 234 个请求；KV 用 fp8，约 468 个**
+
+<aside class="notes" markdown="1">
+原文：[/tuning-from-symptoms-to-parameters.html#2-名额吞吐换每个字的速度](/tuning-from-symptoms-to-parameters.html#2-名额吞吐换每个字的速度)。Llama-3-70B、8×H100、TP=8。`max_num_seqs` 默认 1024，这个例子碰不到：约 550 个请求就装满每张卡 50 GiB 的 KV 池，那时 TPOT 约 24 ms。fp8 的代价在精度，要用自己的评测集确认。
+</aside>
+
+<!-- v -->
+
+### 长 prompt 慢 8%，短问题从 1.5 秒降到 0.2 秒
+
+![长 prompt 与短问题怎样分每一步的预算](/img/in-post/tuning-from-symptoms-to-parameters-long-prompt.svg){: style="max-height: 440px"}
+
+<aside class="notes" markdown="1">
+原文：[/tuning-from-symptoms-to-parameters.html#3-长-prompt让它慢一点短的快很多](/tuning-from-symptoms-to-parameters.html#3-长-prompt让它慢一点短的快很多)。预算 8192，32768 token 的长文档先到，200 token 的短问题后到。`long_prefill_token_threshold` 设为 2048：长 prompt 从 1.52 秒变成 1.64 秒，正在生成的请求卡顿从 376 ms 降到约 100 ms。
+</aside>
+
+<!-- v -->
+
+### 上线以后看什么：八个面板
+
+| 面板 | 看什么 |
+|---|---|
+| 1 流量 | 负载有没有变，`abort` 有没有变多 |
+| 2 首字延迟 | TTFT 上涨时，是不是排队在涨 |
+| 3 出字速度 | ITL 的 P99 和 P50 有没有拉开 |
+| 4 队列 | 等待数是不是一直不为 0 |
+| 5 KV 池 | 用量接近 1，而且一直有抢占 |
+| 6 前缀命中率 | 有没有突然下降 |
+| 7 请求和每步的大小 | 有没有新出现的超长请求 |
+| 8 入口 | 拒绝的请求有没有变多 |
+
+<aside class="notes" markdown="1">
+原文：[/tuning-from-symptoms-to-parameters.html#五上线以后看什么](/tuning-from-symptoms-to-parameters.html#五上线以后看什么)。服务端和 `vllm bench` 差四处：TTFT 不含网络；ITL 每步记一次，投机一步出 3 个 token 也只记一次；排队只算第一次；服务端没有 Goodput，要在网关或请求日志里逐个请求算。五条告警：延迟超标、容量不足、反复抢占、前缀命中率骤降、请求出错。KV 用量 95% 本身不该告警。
+</aside>
+
+---
+
+## 15 · 模型适配：变化落在哪一层
 
 **模型变化按「算什么 / 状态长什么样 / 怎么算」落到模型层、运行时层、算子层**
 
@@ -1258,7 +1319,7 @@ flowchart TB
 
 ---
 
-## 15 · 硬件解耦：Platform 是边界，不是万能胶
+## 16 · 硬件解耦：Platform 是边界，不是万能胶
 
 **核心依赖抽象能力而非具体芯片；OOT 靠主仓库的稳定契约**
 
@@ -1270,7 +1331,7 @@ flowchart TB
 
 ---
 
-## 16 · vLLM 与 SGLang：同一请求，两种状态组织
+## 17 · vLLM 与 SGLang：同一请求，两种状态组织
 
 | 维度 | vLLM v0.27.1 | SGLang v0.5.18 |
 |---|---|---|
@@ -1307,7 +1368,7 @@ flowchart TB
 
 ---
 
-## 17 · Serving 的下一站：分布式智能操作系统
+## 18 · Serving 的下一站：分布式智能操作系统
 
 **四转变：配置→自动计划、缓存→分布式状态、执行→多阶段、目标→Goodput**
 
@@ -1337,13 +1398,13 @@ flowchart TB
 
 ---
 
-## 两条判断贯穿十七篇
+## 两条判断贯穿十八篇
 
 - **KV 是一切约束的源头**：并发上限、抢占、前缀复用、Decode 带宽与 PD 交接。
 - **调度单位是 token**：budget、chunk、投机 lookahead 与 encoder 预算都围绕 token 推进。
 
 <aside class="notes" markdown="1">
-系列总结：[/deep-dive-into-vllm-series-recap-and-self-test.html](/deep-dive-into-vllm-series-recap-and-self-test.html)。《系列总结与通关自测》回顾十七篇正文并提供通关自测。
+系列总结：[/deep-dive-into-vllm-series-recap-and-self-test.html](/deep-dive-into-vllm-series-recap-and-self-test.html)。《系列总结与通关自测》回顾十八篇正文并提供通关自测。
 </aside>
 
 ---

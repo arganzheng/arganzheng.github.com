@@ -264,9 +264,11 @@ Only what the repo does not show. Series are named by key.
 
 ### `deep-dive-into-vllm`
 
-- Six segments, 17 posts: 问题与全景 01–03; 一个实例之内 04 从 messages 到 token, 05 Scheduler, 06 KV Cache, 07 GPU 执行,
+- Seven segments, 18 posts: 问题与全景 01–03; 一个实例之内 04 从 messages 到 token, 05 Scheduler, 06 KV Cache, 07 GPU 执行,
   08 从 token 到响应; 往外扩 09 Multi-GPU, 10 PD 分离, 11 KV 分层与共享; 请求在变 12 LoRA 与多模态, 13 采样与结构化输出;
-  模型与硬件在变 14, 15; 放到更大的范围看 16 SGLang, 17 下一站. 18 is the recap.
+  把它调好 14 线上调优; 模型与硬件在变 15, 16; 放到更大的范围看 17 SGLang, 18 下一站. 19 is the recap.
+- 02 owns what a metric means and how to benchmark; 14 owns symptom → parameter, parameter defaults, trade-off accounts,
+  `/metrics`, dashboards and alerts. Mechanism posts link to 14 for tuning advice instead of repeating it.
 - A post sits where its topic falls on the request path, not next to the post its text came from. 04 and 08 are the two
   ends of the API Server; every request passes them, so they are not 请求在变.
 - Segment rule: does it change the output? Speculative decoding does not, so it stays a chapter of 07. MoE / EP is one
@@ -275,8 +277,8 @@ Only what the repo does not show. Series are named by key.
 - 04 owns chat template and request rendering; 08 owns detokenize, reasoning / tool parsing and `tool_choice`. Both use
   one example (Qwen2.5-7B-Instruct + `get_weather`: 232 tokens in, 20 out). 08 owns 「模板教的格式 = 解析器认的格式」 and
   explains structured output in one paragraph + link to 13; 12 and 13 do not repeat either.
-  11 owns KV offloading, transfer-vs-recompute accounts and cache-aware routing; 06 and 17 keep one conclusion + link.
-- 12 uses `SupportsLoRA` / `SupportsMultiModal`, explained in place with a forward pointer to 14.
+  11 owns KV offloading, transfer-vs-recompute accounts and cache-aware routing; 06 and 18 keep one conclusion + link.
+- 12 uses `SupportsLoRA` / `SupportsMultiModal`, explained in place with a forward pointer to 15.
 - Two running examples: mechanisms use the 5-request, 7-token batch of 《算子开发》 (block_size 4, see "Running
   examples" below); accounts use Llama-3-70B, 8×H100, TP=8, 2050 + 300 tokens (2000 of them the shared system prompt).
 - Content cut from a post but worth keeping moves, with its figure, to the post that owns the topic, and the old place

@@ -1,7 +1,7 @@
 ---
 layout: post
 series: deep-dive-into-vllm
-title: 大模型推理系统揭秘（15）：硬件解耦：如何不让芯片差异污染 Serving 核心？
+title: 大模型推理系统揭秘（16）：硬件解耦：如何不让芯片差异污染 Serving 核心？
 tags: [AI, AI-Infra, Inference]
 catalog: true
 updated: 2026-12-11

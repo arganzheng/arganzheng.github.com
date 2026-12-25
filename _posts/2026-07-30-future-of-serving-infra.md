@@ -1,7 +1,7 @@
 ---
 layout: post
 series: deep-dive-into-vllm
-title: 大模型推理系统揭秘（17）：Serving Infra 的下一站：从模型执行器到分布式智能操作系统
+title: 大模型推理系统揭秘（18）：Serving Infra 的下一站：从模型执行器到分布式智能操作系统
 tags: [AI, AI-Infra, Inference]
 catalog: true
 updated: 2026-12-11
