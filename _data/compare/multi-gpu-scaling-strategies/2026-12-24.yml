@@ -107,11 +107,11 @@ removed:
   - item: "分块流水的四张图（边发 token 边算 Expert）"
     status: 挪走
     to: "[《并行策略全景》](/parallelism-strategies-which-state-to-shard.html) 第六章第 5 节"
-    why: "四张合成一张，那边原来只有表。"
+    why: "四张合成一张，那边原来只有表。本篇第七章第 4 节用两句话说明做法和效果。"
   - item: "图：逐个 launch 与 Grouped GEMM 的对比、大批次与小批次的 GEMM 效率（2 张）"
     status: 挪走
     to: "[《MoE 的路由、专家并行与负载均衡》](/moe-compute-and-communication.html) 第六章第 2 节"
-    why: "重画后放到那边。本篇第五章第 3 节保留「Grouped GEMM」那张图。"
+    why: "重画后放到那边。本篇第五章第 3 节保留「Grouped GEMM」那张图，并说明 Token 太少时 GPU 填不满。"
   - item: "图：W₁ 的列切、W₂ 的行切、部分和的 all-reduce（3 张）"
     status: 合并
     to: "前两张合成本篇第三章第 3 节的「W₁ 按列切、W₂ 按行切的形状」，第三张在同一节的「Linear 1 列切、Linear 2 行切」里"
@@ -143,11 +143,11 @@ removed:
   - item: "表：链路带宽、主要的数据移动"
     status: 合并
     to: "本篇第七章第 2 节"
-    why: "只留推理每一步会走的链路。"
+    why: "带宽表只留推理每一步会走的链路。哪些通信值得优化、PCIe 上有哪些数据，改成表后面的几条说明。"
   - item: "表：多卡部署里的几个对象（8 行）"
     status: 合并
-    to: "权重分片、KV 块、调度结果在[总结篇](/deep-dive-into-vllm-series-recap-and-self-test.html)的对象总表；通信组、交结果的 worker 在本篇第七章第 1、3 节"
-    why: "在用到的地方讲。"
+    to: "本篇第七章第 3 节的同名表（7 行），交回结果的 `output_rank` 在同一节的说明里"
+    why: "保留在本篇，去掉「谁创建」和「章节」两列；「换并行度要重启」写在表后面。"
   - item: "没有重叠 / 有重叠的两张时间线"
     status: 合并
     to: "本篇第七章第 4 节的一张图"
@@ -158,28 +158,28 @@ removed:
     why: "属于训练侧的做法，推理不能丢 token。本篇第五章第 7 节留两句话和链接。"
   - item: "NCCL 的原语、算法、协议和 9 个环境变量"
     status: 删了
-    to: "[《nccl-tests、调优与排障》](/nccl-tests-tuning-and-debugging-hangs.html)等通信系列文章已有"
-    why: "重复。本篇留排查的四步、`NCCL_DEBUG=INFO` 和应用侧症状表。"
+    to: "[《nccl-tests、调优与排障》](/nccl-tests-tuning-and-debugging-hangs.html)、[《NCCL 架构》](/nccl-architecture-topology-channels-algorithms-and-protocols.html)、[《集合通信原语与代价模型》](/collective-communication-primitives-and-cost-model.html)已有"
+    why: "重复。本篇第三章第 7 节用一句话说明 NCCL 怎样选算法；第七章第 5 节留排查的四步、最常设的几个环境变量和应用侧症状表。"
   - item: "表：vLLM 通信后端的三层抽象"
     status: 删了
     to: "[《推理侧的通信》](/inference-communication-custom-all-reduce-and-kv-transfer.html)已有"
-    why: "重复。本篇第三章第 7 节留「按大小选哪种实现」的表。"
+    why: "重复。本篇第三章第 7 节用三条说明每一层做什么。"
   - item: "表：训练与推理的 PP 有什么不同"
     status: 删了
     to: "[《并行策略全景》](/parallelism-strategies-which-state-to-shard.html) 第一章第 2 节的「训练侧与推理侧并行策略的对照」"
-    why: "重复，那张表更全。"
+    why: "重复，那张表更全。本篇第一章第 1 节说明训练多出哪些状态，第四章第 6 节留一句话和链接。"
   - item: "表：MoE 专家后端的文件清单"
     status: 删了
     to: "[《MoE 层（上）》](/moe-layer-operators-computation-and-implementations.html)已有"
-    why: "重复。"
+    why: "重复。本篇第五章第 3 节说明 Fused MoE 是什么，并给出链接。"
   - item: "图：用 Event 连接计算流与通信流"
     status: 删了
     to: "[《PyTorch 的通信栈》](/pytorch-communication-stack-processgroupnccl-and-streams.html)已有"
-    why: "重复。"
+    why: "重复。本篇第七章第 4 节说明通信要放到另一条 CUDA stream 上，并给出链接。"
   - item: "图：Reduce-Scatter 后先算局部"
     status: 删了
-    to: "[《通信算子》](/communication-operators-all-reduce-and-overlap.html)已有"
-    why: "重复。"
+    to: "[《通信算子》](/communication-operators-all-reduce-and-overlap.html)第八、九章已有"
+    why: "重复。本篇第七章第 4 节用一句话说明做法，并给出链接。"
   - item: "图：TP 层的简化图、NVLink 与网络的拓扑"
     status: 删了
     to: "本篇第三章第 5 节、第七章第 1 节的图里已包含"
@@ -188,3 +188,11 @@ removed:
     status: 删了
     to: "[《vLLM 整体架构》](/vllm-architecture-overview.html) 有全系列的源码导航"
     why: "各文件在讲到它的文章里引用。"
+  - item: "Router 打分、Expert（SwiGLU）与加权求和的公式"
+    status: 合并
+    to: "本篇第五章第 1 节的说明；完整公式在[《MoE 的路由、专家并行与负载均衡》](/moe-compute-and-communication.html) 第二章第 2 节"
+    why: "本篇只需要知道 Router 怎样选 Expert、每个 Expert 算什么。"
+  - item: "EP 通信量的公式"
+    status: 合并
+    to: "本篇第五章第 4 节：每个 Token 发几份、每份多大；分精度的字节数在[《MoE 的通信》](/moe-communication-all-to-all-deepep-and-gpu-initiated.html) 第二章第 1 节"
+    why: "用 DeepSeek-V3 的真实数字代替比例式。"

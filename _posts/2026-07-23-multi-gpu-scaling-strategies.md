@@ -62,6 +62,10 @@ flowchart TB
 
 Table: 五种并行策略的选择表
 
+TP、PP、EP、CP 解决的是「装不下」，DP 解决的是「不够快」，所以 DP 总在最外层：先用切法把模型放进一组卡，再把这组卡整体复制几份。
+
+训练也用这五种策略。训练多出梯度、优化器状态和为反向传播保存的激活，所以还有切这些状态的 ZeRO（Zero Redundancy Optimizer）和 FSDP（Fully Sharded Data Parallel）。推理没有这些状态，用不上。两边的逐项对照见[《并行策略全景》](/parallelism-strategies-which-state-to-shard.html#2-并行是状态的放置方案)。
+
 ### 2. 同样 8 张卡，三种用法差多少
 
 先看一笔具体的账：8 张 H100，跑 Llama-3-70B，每个请求 2050 个输入 token、300 个输出 token，整个请求的 KV 约 734 MiB。
@@ -299,7 +303,15 @@ N 张卡时，每张卡两个阶段各要从别人那里读 $$\frac{N-1}{N}$$ �
 
 Table: H100、TP = 8 时按大小选择 All-Reduce 实现（v0.35.0 默认配置）
 
-平时不用管这个选择。分界会随显卡和卡数变化，例如 TP = 4 时 `CustomAllreduce` 能管到 32 MiB。它们各自怎样实现、怎样换成别的，见[《推理侧的通信》](/inference-communication-custom-all-reduce-and-kv-transfer.html)和[《通信算子》](/communication-operators-all-reduce-and-overlap.html)。
+模型代码不关心最后是谁来做。中间隔了三层：
+
+- **模型代码**只调用 `tensor_model_parallel_all_reduce()`，表示「这里要合并」。
+- **`GroupCoordinator`** 管理一个通信组，知道该和哪几张卡合并。
+- **`CudaCommunicator`** 按上表挑一种实现。换成别的芯片，换掉的是这一层。
+
+NCCL 自己也要再选一次：把卡连成环（Ring）、连成树（Tree），或者让 NVSwitch 做加法（NVLS），取决于消息大小和卡的连接方式，见[《NCCL 架构》](/nccl-architecture-topology-channels-algorithms-and-protocols.html#七算法与协议)。
+
+平时不用管这些选择。分界会随显卡和卡数变化，例如 TP = 4 时 `CustomAllreduce` 能管到 32 MiB。它们各自怎样实现、怎样换成别的，见[《推理侧的通信》](/inference-communication-custom-all-reduce-and-kv-transfer.html)和[《通信算子》](/communication-operators-all-reduce-and-overlap.html)。
 
 ### 8. 为什么 TP 要留在一台机器里
 
@@ -480,6 +492,11 @@ $$
 y = 0.7 \times E_3(x) + 0.3 \times E_{17}(x)
 $$
 
+- **Router** 是一个小的线性层：用这个 Token 的 `hidden_states` 给每个 Expert 打一个分，取最高的 K 个，分数归一化以后就是路由权重。
+- **每个 Expert** 的结构和普通 MLP 一样：Gate / Up Projection、SiLU、Down Projection，只是中间维度小得多。
+
+打分的公式和一个 Expert 的完整计算见[《MoE 的路由、专家并行与负载均衡》](/moe-compute-and-communication.html#2-moe-层的结构)。
+
 所以 MoE 的权重很大，每个 Token 用到的却很少。DeepSeek-V3 每层 256 个 Expert，每个 Token 只用 8 个；全部权重约 671 GB，一台 8 卡 H100 放不下。
 
 TP 也能切 Expert，把每个 Expert 都切成几份。但 Expert 本来就小，切完以后矩阵太窄，GPU 算起来效率低。更自然的办法是**每张卡放几个完整的 Expert**，这就是 EP。新的问题是：Token 在这张卡上，它选的 Expert 可能在另一张卡上。
@@ -518,7 +535,9 @@ TP 切的是同一个线性层的权重，EP 分的是不同的 Expert：
 
 ![Grouped GEMM：一张 GPU 上多个 Expert 的批量计算](/img/in-post/multi-gpu-scaling-strategies-grouped-gemm.svg)
 
-怎样分组、有哪些现成的 kernel，见[《MoE 层（上）》](/moe-layer-operators-computation-and-implementations.html)。
+Grouped GEMM 省的是一次次启动的开销，省不掉另一个问题：**每个 Expert 分到的 Token 太少时，GPU 填不满**。GPU 一次按 128 行左右的小块来算，某个 Expert 只收到 1 个 Token，这一块也要占满一次。decode 时尤其明显，要靠更多的并发来填，见[《MoE 的路由、专家并行与负载均衡》](/moe-compute-and-communication.html#2-为什么-moe-的-gemm-天然低效)。
+
+vLLM 还把分组、计算和加权放进同一个 kernel，叫 Fused MoE，省掉中间结果在显存里的来回读写。怎样分组、有哪些现成的 kernel，见[《MoE 层（上）》](/moe-layer-operators-computation-and-implementations.html)。
 
 ### 4. 卡多了以后：All-to-All
 
@@ -551,6 +570,8 @@ $$
 | 64 | 63 | 7.5 |
 
 Table: 两种做法下每个 Token 要跨卡发送的份数
+
+每一份是一个 Token 的 `hidden_states`。DeepSeek-V3 的 H = 7168，用 BF16 约 14 KiB；Combine 时 Expert 的输出也是这么大。各种精度下的字节数见[《MoE 的通信》](/moe-communication-all-to-all-deepep-and-gpu-initiated.html#1-每个-token-多少字节)。
 
 All-Gather 的份数随卡数一直涨，All-to-All 最多 8 份。8 张卡时差不到一倍，简单的做法就够了；几十张卡以上就要换成 All-to-All 的后端，例如 DeepSeek 开源的 DeepEP：
 
@@ -765,6 +786,12 @@ Table: 三种链路的带宽与用途
 
 跨机时要确认网卡能直接读写显存（GPUDirect RDMA），否则数据要绕到内存里再走一遍。
 
+不是每一种都值得优化：
+
+- **最值得看的是 TP 的 All-Reduce，以及 EP 的 Dispatch 和 Combine**。它们每层都有，后面的计算要等它们做完。
+- **PP 的 P2P send** 次数少，主要影响流水线气泡。
+- **PCIe 上的 `input_ids` 和采样结果**每步只有 KB 级，不是瓶颈。PCIe 上量大的有两种：启动时加载权重，只有一次；把 KV cache 存到内存再取回，见[《KV 分层与共享》](/tiered-and-shared-kv-cache.html)。
+
 ### 3. 一步怎样发下去、收回来
 
 TP 的几张卡要算同一批请求，必须拿到完全一样的输入。这部分不走 GPU 之间的通信，而是走 CPU 上的共享内存。以 TP = 2 为例：
@@ -796,7 +823,24 @@ sequenceDiagram
 
 - **每张卡一个 worker 进程**（`WorkerProc`），平时就等在 `rpc_broadcast_mq` 上，来一份 `SchedulerOutput` 就算一步。
 - **只有 `output_rank` 交结果**：它是最后一个 Stage 的第一张卡。用 PP 时，前面几个 Stage 手里只有 `hidden_states`，没有 token。
+- **PP 的 `hidden_states` 不经过这个队列**：后面的 Stage 先用 `irecv_tensor_dict()` 从上一个 Stage 的卡上收，再开始算；前面的 Stage 算完用 `isend_tensor_dict()` 发出去，不等对方收完。
 - **每个副本都有自己的一套**：一个 EngineCore 加 TP × PP 个 worker。上面 8 张卡的例子里，两台机器各有一套。
+
+和单卡相比，多卡部署多出来的就是下面这些对象。它们活多久、谁能看见，决定了通信发生在哪里：
+
+| 对象 | 在哪里 | 活多久 | 谁能看见 |
+|---|---|---|---|
+| 权重分片、Expert 分片 | 每张卡的显存 | 整个实例 | 只有本卡 |
+| 通信组（communicator） | 每个 worker 进程各有一份句柄 | 整个实例 | 组内的 rank |
+| KV cache 分片 | 每张卡的显存 | 请求活着期间 | 只有本卡 |
+| 层内的部分和 | 显存 | 一次 All-Reduce | TP 组，合并后每张卡都有完整结果 |
+| Stage 边界的 `hidden_states` | 显存 | 一次 P2P send | 相邻的两个 Stage |
+| 路由结果 | 显存 | 一个 MoE 层 | EP 组 |
+| `SchedulerOutput` | 共享内存 | 一步 | 本副本的全部 worker |
+
+Table: 多卡部署里的几个对象
+
+前两行在启动时就定下来了，所以**改 TP、PP、DP 的大小都要重启**。单卡上的其他对象见[总结篇的对象总表](/deep-dive-into-vllm-series-recap-and-self-test.html#2-全系列的对象总表谁创建活在哪一侧活多久谁能看见)。
 
 ### 4. 通信的时候算点别的
 
@@ -810,13 +854,18 @@ A 半在通信时，GPU 正好算 B 半。通信时间没有变短，只是藏�
 
 不是什么时候都划算。拆开以后每半的 token 更少，矩阵乘的效率会下降。所以 vLLM 设了门槛：decode 至少 32 个 token、prefill 至少 512 个 token 才拆。通信占比高的场景收益最大，典型的就是跨机的 MoE。
 
-要让两件事真的同时发生，还要把通信放到另一条 CUDA stream 上，并避开各种隐式的等待，见[《PyTorch 的通信栈》](/pytorch-communication-stack-processgroupnccl-and-streams.html#六async_optrue-与计算通信重叠)。
+拆 batch 是 vLLM 的办法，还有两种思路也很常见：
+
+- **分块流水**：把 MoE 层的 Token 分成几个 chunk，chunk 0 在算 Expert 时，chunk 1 正在 Dispatch。时间从三段相加，降到接近通信和计算中较长的那个，见[《并行策略全景》](/parallelism-strategies-which-state-to-shard.html#5-分块流水把-all-to-all-藏进专家计算)。
+- **拆开 All-Reduce**：先做 Reduce-Scatter，每张卡先拿到自己那一段的完整结果；矩阵乘算完一段就能先发一段，不用等全部算完，见[《通信算子》](/communication-operators-all-reduce-and-overlap.html#3-好处二能和矩阵乘同时做)。
+
+无论哪一种，要让两件事真的同时发生，都要把通信放到另一条 CUDA stream 上，并避开各种隐式的等待，见[《PyTorch 的通信栈》](/pytorch-communication-stack-processgroupnccl-and-streams.html#六async_optrue-与计算通信重叠)。
 
 ### 5. 觉得通信慢，按什么顺序查
 
 1. **看卡是怎么连的**：`nvidia-smi topo -m`。TP 的卡之间应该显示 `NV` 开头，表示 NVLink；如果是 `SYS`，说明要绕过两颗 CPU。
 2. **看通信库选了什么**：启动时加 `NCCL_DEBUG=INFO`，日志里能看到用了哪块网卡，有没有退回到普通的 TCP。
-3. **单独测通信**：用 nccl-tests 的 `all_reduce_perf` 跑一遍。这里就慢，是硬件或网络的问题；这里正常，再回头看 vLLM。
+3. **单独测通信**：用 nccl-tests 的 `all_reduce_perf` 跑一遍。这里就慢，是硬件或网络的问题；这里正常，再回头看 vLLM：每步通信次数是不是太多，有没有隐式的同步，各卡的负载是否均衡。
 4. **对照现象**：
 
 | 现象 | 先怀疑什么 |
@@ -828,7 +877,7 @@ A 半在通信时，GPU 正好算 B 半。通信时间没有变短，只是藏�
 
 Table: 应用侧常见的通信现象
 
-第 2、3 步的日志怎样读、环境变量怎样调，见[《nccl-tests、调优与排障》](/nccl-tests-tuning-and-debugging-hangs.html)。
+最常要手动设的是选网卡的环境变量：`NCCL_IB_HCA` 指定传数据的网卡，`NCCL_SOCKET_IFNAME` 指定建立连接用的网口。用 RoCE 时还要看 `NCCL_IB_GID_INDEX`。`NCCL_ALGO`、`NCCL_PROTO` 用来做对照实验，不要在线上固定。日志怎样读、其余参数怎样调，见[《nccl-tests、调优与排障》](/nccl-tests-tuning-and-debugging-hangs.html#9-该动少动几乎不动)。
 
 ### 6. 怎样选组合
 
