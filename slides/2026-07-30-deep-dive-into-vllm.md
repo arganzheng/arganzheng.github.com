@@ -543,7 +543,7 @@ flowchart LR
 **十一步、三道边界：③ ZMQ 与 ⑤ 共享内存队列是进程边界，⑦ 是 Python → CUDA。**
 
 <aside class="notes" markdown="1">
-原文：[/vllm-request-lifecycle-overview.html#放大同一条生命周期落到组件和关键方法上](/vllm-request-lifecycle-overview.html#放大同一条生命周期落到组件和关键方法上)。① `create_chat_completion()` → ② `AsyncLLM.add_request()` + `InputProcessor` tokenize → ③ ZMQ + msgspec 进 EngineCore → ④ `Scheduler.schedule()` → ⑤ `Executor.execute_model()` 经 `rpc_broadcast_mq` 到 Worker（也是控制面与数据面的边界；单卡 `UniProcExecutor` 时退化为函数调用）→ ⑥ `GPUModelRunner` 准备张量 → ⑦ `model(input_ids, positions)` → ⑧ attention kernel → ⑨ 可选 CUDA Graph 重放 → ⑩ 采样结果 D2H → ⑪ `update_from_output()`、detokenize、SSE。三段分别活在 API Server、EngineCoreProc、WorkerProc 里，彼此只靠消息队列衔接；每个进程里常驻的循环与调用栈在机制篇：API Server 的协程见[《从 token 到响应》第二章](/tokens-to-response-output-parsing.html#二解析在哪个进程里跑由哪些参数打开)，EngineCoreProc 的三个线程与 `step()` 见[《Scheduler》第五章第 5 节](/scheduler-batch-and-fairness.html#5-调度循环跑在哪里enginecoreproc-的三个线程与-step)，WorkerProc 的循环与 Python 怎样调到 kernel 见[《GPU 执行》第二章](/gpu-execution-kernels-and-graphs.html#二forward-之前scheduleroutput-如何变成-gpu-张量)。（版本提示：执行侧走的是 v0.27.1 的 V1 `GPUModelRunner`；v0.29 起调试断点要打在 `vllm/v1/worker/gpu/model_runner.py`。）
+原文：[/vllm-request-lifecycle-overview.html#放大同一条生命周期落到组件和关键方法上](/vllm-request-lifecycle-overview.html#放大同一条生命周期落到组件和关键方法上)。① `create_chat_completion()` → ② `AsyncLLM.add_request()` + `InputProcessor` tokenize → ③ ZMQ + msgspec 进 EngineCore → ④ `Scheduler.schedule()` → ⑤ `Executor.execute_model()` 经 `rpc_broadcast_mq` 到 Worker（也是控制面与数据面的边界；单卡 `UniProcExecutor` 时退化为函数调用）→ ⑥ `GPUModelRunner` 准备张量 → ⑦ `model(input_ids, positions)` → ⑧ attention kernel → ⑨ 可选 CUDA Graph 重放 → ⑩ 采样结果 D2H → ⑪ `update_from_output()`、detokenize、SSE。三段分别活在 API Server、EngineCoreProc、WorkerProc 里，彼此只靠消息队列衔接；每个进程里常驻的循环与调用栈在机制篇：API Server 的协程见[《从 token 到响应》第二章](/tokens-to-response-output-parsing.html#二一个-token-怎样回到客户端)，EngineCoreProc 的三个线程与 `step()` 见[《Scheduler》第五章第 5 节](/scheduler-batch-and-fairness.html#5-调度循环跑在哪里enginecoreproc-的三个线程与-step)，WorkerProc 的循环与 Python 怎样调到 kernel 见[《GPU 执行》第二章](/gpu-execution-kernels-and-graphs.html#二forward-之前scheduleroutput-如何变成-gpu-张量)。（版本提示：执行侧走的是 v0.27.1 的 V1 `GPUModelRunner`；v0.29 起调试断点要打在 `vllm/v1/worker/gpu/model_runner.py`。）
 </aside>
 
 <!-- v -->
@@ -584,72 +584,73 @@ flowchart LR
 
 ## 04 · 从 messages 到 token：chat template
 
-**引擎只认 token id；模板就是模型的训练格式**
+**引擎只认 token id；模板按模型训练时的格式拼文本**
 
-- messages、工具定义 → chat template → 文本 → token id
+- 消息、工具 → chat template → 文本 → token id
 - 全在 API Server 进程里，不花 GPU
 - 配错多半不报错：HTTP 200，内容不对
 
 <aside class="notes" markdown="1">
-原文：[/messages-to-tokens-chat-template.html](/messages-to-tokens-chat-template.html)。例子是 Qwen2.5-7B-Instruct 带一个 `get_weather` 工具，进引擎时是 232 个 token；08 接着同一个例子讲模型回的 20 个 token。
+原文：[/messages-to-tokens-chat-template.html](/messages-to-tokens-chat-template.html)。例子是 Qwen2.5-7B-Instruct 带一个 `get_weather` 工具，进引擎时是 232 个 token；08 接着同一个例子讲模型回的 20 个 token。chat template 是模型作者随权重发布的 Jinja 模板，vLLM 只负责找到它、套上它。
 </aside>
 
 <!-- v -->
 
-### 从 messages 到 token id
+### 5 条消息加 1 个工具，拼成 232 个 token
 
-| 步 | 函数 | 做什么 |
+![请求里的内容、拼出的文本与 token 数的对应](/img/in-post/messages-to-tokens-chat-template-segments.svg){: style="max-height: 560px"}
+
+<aside class="notes" markdown="1">
+原文：[/messages-to-tokens-chat-template.html#二对话被拼成什么样](/messages-to-tokens-chat-template.html#二对话被拼成什么样)。工具段排在最前面；不带工具只有 100 个 token，工具占 132 个。工具结果放进 user 轮。最后 3 个 token 是模板补的「轮到助手说」。`<|im_start|>`、`<|im_end|>` 各是一个特殊 token。
+</aside>
+
+<!-- v -->
+
+### 从请求到 token 的六步
+
+| 步 | 做什么 | 例子 |
 |---:|---|---|
-| 1 | `OnlineRenderer.render_chat()` | 校验 `tool_choice` 与启动参数 |
-| 2 | `parse_chat_messages()` | 图片进 `mm_data`，留下占位 |
-| 3 | `safe_apply_chat_template()` | 选模板，Jinja 渲染出文本 |
-| 4 | `tokenize_prompts_async()` | 文本 → token id |
-| 5 | `_process_multimodal()` | 一个图片占位 → N 个 |
-| 6 | `Parser.adjust_request()` | 按 `tool_choice` 写约束 |
-| 7 | `InputProcessor.process_inputs()` | 并入停止 token |
+| 1 | 校验 | 带了工具而服务端没开解析，返回 400 |
+| 2 | 整理消息 | 工具参数：JSON 字符串 → 对象 |
+| 3 | 套模板 | 消息 + 工具 → 一段文本 |
+| 4 | 分词 | 文本 → 232 个 token id |
+| 5 | 展开图片 | 1024×1024 的图：1 个占位 → 1369 个 |
+| 6 | 补齐并组装 | 输出约束、结束 token |
 
-**引擎只看到 `prompt_token_ids`；模板就是训练格式，配错不报错。**
+**引擎只收到最后那串 token id**
 
 <aside class="notes" markdown="1">
-原文：[/messages-to-tokens-chat-template.html#三渲染流水线从-http-请求到-enginecorerequest](/messages-to-tokens-chat-template.html#三渲染流水线从-http-请求到-enginecorerequest)。全在 API Server 进程、用 CPU，`--api-server-count` 加的就是这一段的并行度。原文这里是一张九个方框的流程图，幻灯片上改成表。模板四级来源：`--chat-template` → 不带 `tools` 时的 processor 模板 → `tokenizer_config.json` → vLLM 兜底文件；都没有就报 `ChatTemplateResolutionError`。`add_special_tokens` 默认关（模板已写 BOS）；多模态处理器在分词之后把一个占位换成 N 个；`InputProcessor` 把 `generation_config.json` 的 `eos_token_id` 并进停止集合。
+原文：[/messages-to-tokens-chat-template.html#三从请求到-token-要走几步](/messages-to-tokens-chat-template.html#三从请求到-token-要走几步)。原文是流程图，这里改成表。找模板的顺序：`--chat-template` → vLLM 强制替换的少数模板 → processor 模板（不带 `tools` 时）→ tokenizer 模板 → vLLM 兜底文件。图片占位有两种写法：`openai` 由模板按内容顺序写，`string` 由 vLLM 写、默认放在文字前面。
 </aside>
 
 <!-- v -->
 
-### 实例：工具段占 232 个 token 里的 132 个
+### 历史拼得和上次一样，才能接着用 KV
 
-```text
-<|im_start|>system
-You are Qwen, created by Alibaba Cloud. ...
-# Tools
-<tools>{"type": "function", "function": {"name": "get_weather", ...}}</tools>
-...<|im_end|>
-<|im_start|>user
-深圳现在多少度？<|im_end|>
-<|im_start|>assistant
-<tool_call>{"name": "get_weather", "arguments": {"city": "深圳"}}</tool_call><|im_end|>
-...
-<|im_start|>assistant
-```
+![同一段对话的三次请求各能复用多少 KV](/img/in-post/messages-to-tokens-chat-template-kv-reuse.svg){: style="max-height: 440px"}
 
-**Qwen2.5-7B-Instruct 两轮对话加一个工具：232 token，不带 `tools` 只有 100。**
+**两个工具换个顺序，就只剩第 1 块能用**
 
 <aside class="notes" markdown="1">
-原文：[/messages-to-tokens-chat-template.html#五实例两轮对话加一个工具渲染出来是什么](/messages-to-tokens-chat-template.html#五实例两轮对话加一个工具渲染出来是什么)。节选，完整渲染见原文。工具定义与格式说明在最前面，`tools` 相同的请求共享这段前缀；改一个工具描述或调换顺序，后面整段都要重算。`<|im_start|>` / `<|im_end|>` 是特殊 token；`<tool_call>` 是单个普通 token，所以 `skip_special_tokens` 不会删掉它。排查用 `POST /tokenize`（加 `"return_token_strs": true`）：它走同一个 `preprocess_chat()`，返回的就是引擎会看到的那串。
+原文：[/messages-to-tokens-chat-template.html#五拼出来的-token-能不能复用-kv](/messages-to-tokens-chat-template.html#五拼出来的-token-能不能复用-kv)。v0.35.0 默认每块 64 个 token，只有写满的块能复用。模型上一轮生成的 token 也能复用，前提是模板重新拼出来时一个 token 都不差。Qwen3 的模板会去掉历史思考内容，那一轮生成的部分就不能用。
 </aside>
 
 <!-- v -->
 
-### 模板与模型不配：五种坏法
+### 模板和模型不配：多数返回 200
 
-1. 模板不渲染工具：工具从不被调用，HTTP 200
-2. 轮次标记属于别的家族：被切成普通 token，停不下来
-3. `add_generation_prompt=false`：模型替用户接着说
-4. 思考开关传给不认识它的模板：被静默丢掉
-5. 调用格式与 `--tool-call-parser` 不配：调了工具，客户端收不到
+| 现象 | 原因 |
+|---|---|
+| 工具从来不被调用 | 模板里没有写入工具的部分 |
+| 调用文本出现在 `content` 里 | 模板教的格式和解析器认的不同 |
+| 答非所问，停不下来 | 用了别的模型的标记，或结束 token 没被识别 |
+| 模型替用户说话 | 末尾缺少「轮到助手说」的标记 |
+| 关了思考仍然思考 | 模板没有这个开关，参数被忽略 |
+
+**用 `POST /tokenize` 看拼出来的 token**
 
 <aside class="notes" markdown="1">
-原文：[/messages-to-tokens-chat-template.html#六模板与模型不配时会怎样](/messages-to-tokens-chat-template.html#六模板与模型不配时会怎样)。第 2 条：Llama 3 的 `<|eot_id|>` 在 Qwen2.5 词表里被切成 7 个普通 token；模板结束一轮的 token 不在停止集合里也一样停不下来。第 4 条：Qwen3 的 `enable_thinking` 只能经 `chat_template_kwargs` 进模板，`resolve_chat_template_kwargs()` 过滤掉模板不引用的变量。第 5 条：Qwen2.5 的模板教 `<tool_call>` 包 JSON，对应 `hermes`；配成 `llama3_json` 构造时找不到 `<|python_tag|>`，每个请求都失败。没打工具定义时用 `examples/tool_chat_template_*.jinja`。
+原文：[/messages-to-tokens-chat-template.html#六模板和模型不配时会怎样](/messages-to-tokens-chat-template.html#六模板和模型不配时会怎样)。例子：Llama 3 的 `<|eot_id|>` 在 Qwen2.5 词表里是 7 个普通 token。会直接报错的只有两类：服务端没开工具解析返回 400；解析器必需的 token 不在词表里，启动失败。检查三样：工具在不在、标记有没有被切碎、末尾对不对。支持工具的模板样例在 `examples/tool_chat_template_*.jinja`。
 </aside>
 
 ---
@@ -883,79 +884,71 @@ flowchart TB
 
 **同一串 token，切成 `reasoning`、`tool_calls`、`content`**
 
-- 先还原文本，再切推理，最后抠工具调用
+- 先还原文本，再切思考，最后找工具调用
 - 04 的模板教什么格式，这里的解析器就认什么格式
 - 格式写坏了救不回来；要保证，就在采样时约束
 
 <aside class="notes" markdown="1">
-原文：[/tokens-to-response-output-parsing.html](/tokens-to-response-output-parsing.html)。接着 04 的例子：Qwen2.5-7B-Instruct 带一个 `get_weather` 工具，模型回了 20 个 token，内容是一次工具调用。结构化输出是在采样时限制每一步能选哪些 token，13 展开讲。
+原文：[/tokens-to-response-output-parsing.html](/tokens-to-response-output-parsing.html)。接着 04 的例子：Qwen2.5-7B-Instruct 带一个 `get_weather` 工具，模型回了 20 个 token，内容是一次工具调用。约束解码在 13 展开讲。
 </aside>
 
 <!-- v -->
 
-### 同一串 token → content / reasoning / tool_calls
+### 一个公共协程还原文本，每个请求一个协程解析
 
-```mermaid
-%% 图：一步采出的 token 在 API Server 进程里变成 OpenAI 响应字段
-flowchart LR
-  core["<b>EngineCore</b><br/>新 token id"]
-  subgraph api["API Server 进程"]
-    direction LR
-    det["<b>OutputProcessor</b><br/>detokenize"]
-    rp{"推理已结束？"}
-    rs["<b>ReasoningParser</b><br/>切出 reasoning"]
-    tp["<b>ToolParser</b><br/>抠出 tool_calls"]
-    dm["<b>DeltaMessage</b><br/>三个字段"]
-    det --> rp
-    rp -- "否" --> rs
-    rp -- "是" --> tp
-    rs -- "标记之后" --> tp
-    rs --> dm
-    tp --> dm
-  end
-  core -- "ZMQ" --> det
-```
+![一步的输出在 API Server 进程里怎样经过公共协程和各请求的协程](/img/in-post/tokens-to-response-output-parsing-runtime.svg){: style="max-height: 440px"}
 
-**解析在 API Server；约束在前、解析在后。**
+**客户端收得慢，几个 token 会合成一块发出**
 
 <aside class="notes" markdown="1">
-原文：[/tokens-to-response-output-parsing.html#三一个-delta-怎么流过解析器](/tokens-to-response-output-parsing.html#三一个-delta-怎么流过解析器)，图按原图简化（原图还列出各方框里的方法名，以及最后写成 SSE chunk 那一步）。`DelegatingParser` 把流分成推理阶段与工具阶段：reasoning parser 按 token id 找结束标记（`deepseek_r1` 找 `</think>`；prompt 末尾已有 `</think>`，如 Qwen3 关思考，则从第一个 token 起推理已结束），切换那一步工具解析器的累计文本从结束标记之后重新开始，所以思考里写的 `<tool_call>` 不算调用。工具解析要 `--enable-auto-tool-choice` 与 `--tool-call-parser` 一起开；`hermes` 遇到坏 JSON 整段退回 `content`、HTTP 200；响应字段是 `reasoning`，`reasoning_content` 是旧名。解析是 API Server 里的纯 Python，每个 delta 重扫全文。
+原文：[/tokens-to-response-output-parsing.html#二一个-token-怎样回到客户端](/tokens-to-response-output-parsing.html#二一个-token-怎样回到客户端)。公共协程是 `output_handler()`，每个请求的协程是 `AsyncLLM.generate()`，中间的格子是 `RequestOutputCollector`。都是 CPU 工作，用 `--api-server-count` 扩。chunk 数和 token 数对不上，统计 token 要看 `usage`。
+</aside>
+
+<!-- v -->
+
+### 从 token 到文本：不能确定的先不发
+
+![一个字跨两个 token，以及停止词的扣留](/img/in-post/tokens-to-response-output-parsing-detokenize.svg){: style="max-height: 560px"}
+
+<aside class="notes" markdown="1">
+原文：[/tokens-to-response-output-parsing.html#三从-token-到文本](/tokens-to-response-output-parsing.html#三从-token-到文本)。扣留长度是最长停止词的长度减 1。停止词在 API Server 里检查，命中后反过来通知引擎停止，GPU 可能多算一步。停止 token 由引擎判断，不进文本。
+</aside>
+
+<!-- v -->
+
+### 切出思考：要连着 prompt 的末尾一起看
+
+![两个模型的 prompt 末尾与输出各进哪个字段](/img/in-post/tokens-to-response-output-parsing-reasoning-boundary.svg){: style="max-height: 480px"}
+
+<aside class="notes" markdown="1">
+原文：[/tokens-to-response-output-parsing.html#四切出思考过程](/tokens-to-response-output-parsing.html#四切出思考过程)。按 token id 找 `</think>`。从 prompt 末尾往前找，先遇到 `<think>` 说明还没结束，先遇到 `</think>` 说明已经结束。思考里写的 `<tool_call>` 不算调用。
 </aside>
 
 <!-- v -->
 
 ### 流式输出一个工具调用：20 个 token
 
-| 步 | 新 token | 本步发出的 delta |
-|---:|---|---|
-| 1–8 | `<tool_call>` … `_weather` | 无：名字的右引号还没到 |
-| 9 | `",` | 函数名 `get_weather` + 调用 id |
-| 13–18 | ` {"` … `"}}\n` | 六段 `arguments` 片段，拼起来是 `{"city": "广州"}` |
-| 19 | `</tool_call>` | 无 |
-| 20 | <code>&lt;&#124;im_end&#124;&gt;</code> | 空 delta，`finish_reason: "tool_calls"` |
-
-**名字整块发，参数按文本差分发；客户端拼完才是合法 JSON。**
+![hermes 解析器逐个 token 处理一次工具调用](/img/in-post/tokens-to-response-output-parsing-tool-call-steps.svg){: style="max-height: 560px"}
 
 <aside class="notes" markdown="1">
-原文：[/tokens-to-response-output-parsing.html#六实例流式输出一个工具调用](/tokens-to-response-output-parsing.html#六实例流式输出一个工具调用)。Qwen2.5-7B-Instruct，`--enable-auto-tool-choice --tool-call-parser hermes`，`tool_choice` 缺省为 `auto`，不开投机解码。第 10–12 步（` "` `arguments` `":`）不发：后面还没有值。第 18 步一个 token 同时收尾参数对象、外层对象和换行，JSON 完整后才剥掉外层的 `}`。停止 token `<|im_end|>` 不进任何字段；流里出现过工具调用且不是点名函数，`finish_reason` 从 `stop` 改写成 `tool_calls`。
+原文：[/tokens-to-response-output-parsing.html#五抠出工具调用](/tokens-to-response-output-parsing.html#五抠出工具调用)。`--enable-auto-tool-choice --tool-call-parser hermes`。函数名完整了才发；参数来多少发多少，客户端拼完才是合法 JSON。第 18 步最后一个 `}` 属于外层，不发。出现过工具调用，结束原因从 `stop` 改写成 `tool_calls`。
 </aside>
 
 <!-- v -->
 
-### `tool_choice` 落在采样与解析两层
+### `required` 保证格式，`strict` 才保证参数
 
-| `tool_choice` | 采样时（EngineCore） | 解析时（API Server） |
-|---|---|---|
-| `none` | 不约束 | 全部是 `content` |
-| `auto` | 不约束 | 事后抠，坏了退回 `content` |
-| `auto` + `strict: true` | structural tag，`<tool_call>` 触发 | 调用部分已保证合法 |
-| `required` | structural tag，至少一个调用 | 同一个 `hermes` 解析器 |
-| 点名函数 | structural tag，恰好一个调用 | 同上，`finish_reason: stop` |
+| `tool_choice` | 会调用工具吗 | 调用格式 | 参数符合 schema |
+|---|---|---|---|
+| `auto` | 模型决定 | 不保证 | 不保证 |
+| `auto` + `strict` | 模型决定 | 保证 | 保证 |
+| `required` | 至少一次 | 保证 | 标了 `strict` 才保证 |
+| 点名函数 | 恰好一次 | 保证 | 标了 `strict` 才保证 |
 
-**要格式保证就约束采样；`auto` 不标 `strict` 时格式全靠模型。**
+**默认的 `auto` 什么都不保证，写坏了也返回 200**
 
 <aside class="notes" markdown="1">
-原文：[/tokens-to-response-output-parsing.html#七和结构化输出的关系约束在前解析在后](/tokens-to-response-output-parsing.html#七和结构化输出的关系约束在前解析在后)。`Parser.adjust_request()` 在请求进引擎前把约束写进 `SamplingParams.structured_outputs`：解析器声明了 `structural_tag_model` 且 `VLLM_ENFORCE_STRICT_TOOL_CALLING` 为真（默认）时走 xgrammar structural tag，约束的就是模板教的格式；否则退回 JSON schema。约束一旦写上，就付结构化输出的全部成本（grammar 编译落在 TTFT 上、每步填 bitmask）。推理模型下约束与解析都从 `</think>` 之后开始，由同一个 `is_reasoning_end_streaming()` 定位。
+原文：[/tokens-to-response-output-parsing.html#六格式写坏了怎么办](/tokens-to-response-output-parsing.html#六格式写坏了怎么办)。少一个右括号时：非流式请求整段退回 `content`；流式请求已经把函数名和参数发出去了。服务端可以用 `--tool-strict-level function` 或 `parameter` 统一加约束。代价是约束解码：第一次要编译规则，每步多花一点 CPU。被 `max_tokens` 截断时仍会得到半截 JSON。
 </aside>
 
 ---

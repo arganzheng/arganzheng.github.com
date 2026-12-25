@@ -1,0 +1,96 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 334" width="760" height="334" role="img" aria-labelledby="t d">
+<title id="t">推理内容与正文的边界</title>
+<desc id="d">上：prompt 末尾有 &lt;think&gt;，&lt;/think&gt; 之前的输出进 reasoning，之后进 content。下：prompt 里已经有 &lt;/think&gt;，输出全部进 content。</desc>
+<defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
+<marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
+.title{font-size:15px;font-weight:700}.sub{font-size:12px;font-weight:700}.note{font-size:11px;fill:#40566f}.c{fill:#8a97a5}.cellt{font-size:11px}
+.mono{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.mono12{font-family:"DejaVu Sans Mono",monospace;font-size:12px}.monob{font-family:"DejaVu Sans Mono",monospace;font-size:13px;font-weight:700}
+.arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
+.g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}.num{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.numb{font-family:"DejaVu Sans Mono",monospace;font-size:11px;font-weight:700}.tick{font-size:10.5px;fill:#5b6b7b}.sm{font-size:10.5px}.off{font-family:"DejaVu Sans Mono",monospace;font-size:11px;fill:#a0abb5}.id{font-family:"DejaVu Sans Mono",monospace;font-size:10px;fill:#5b6b7b}</style></defs>
+<rect width="760" height="334" fill="#fff" />
+<text class="title" x="12" y="22">输出从哪里开始算正文，要连着 prompt 的末尾一起看</text>
+<text class="sub" x="12" y="54">DeepSeek-R1-Distill：模板在 prompt 末尾写了 &lt;think&gt;</text>
+<rect x="12" y="92" width="68" height="30" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="mono" x="46.0" y="110.96" text-anchor="middle">&lt;think&gt;</text>
+<text class="id" x="46.0" y="136" text-anchor="middle">151648</text>
+<rect x="80" y="92" width="34" height="30" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="mono" x="97.0" y="110.96" text-anchor="middle">\n</text>
+<text class="id" x="97.0" y="136" text-anchor="middle">198</text>
+<text class="cellt" x="12" y="82">prompt 末尾</text>
+<text class="cellt" x="132" y="82">模型的输出</text>
+<rect x="132" y="92" width="46" height="30" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="mono" x="155.0" y="110.96" text-anchor="middle">先</text>
+<text class="id" x="155.0" y="136" text-anchor="middle">60726</text>
+<rect x="178" y="92" width="46" height="30" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="mono" x="201.0" y="110.96" text-anchor="middle">查</text>
+<text class="id" x="201.0" y="136" text-anchor="middle">32876</text>
+<rect x="224" y="92" width="50" height="30" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="mono" x="249.0" y="110.96" text-anchor="middle">实时</text>
+<text class="id" x="249.0" y="136" text-anchor="middle">105143</text>
+<rect x="274" y="92" width="46" height="30" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="mono" x="297.0" y="110.96" text-anchor="middle">数据</text>
+<text class="id" x="297.0" y="136" text-anchor="middle">20074</text>
+<rect x="320" y="92" width="44" height="30" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="mono" x="342.0" y="110.96" text-anchor="middle">。\n</text>
+<text class="id" x="342.0" y="136" text-anchor="middle">8997</text>
+<rect x="132" y="146" width="232" height="22" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" data-no-center=""/>
+<text class="sm" x="248.0" y="161" text-anchor="middle">reasoning</text>
+<rect x="364" y="92" width="76" height="30" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="mono" x="402.0" y="110.96" text-anchor="middle">&lt;/think&gt;</text>
+<text class="id" x="402.0" y="136" text-anchor="middle">151649</text>
+<rect x="364" y="146" width="76" height="22" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" data-no-center=""/>
+<text class="sm" x="402.0" y="161" text-anchor="middle">不发</text>
+<rect x="440" y="92" width="40" height="30" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="mono" x="460.0" y="110.96" text-anchor="middle">\n\n</text>
+<text class="id" x="460.0" y="136" text-anchor="middle">271</text>
+<rect x="480" y="92" width="50" height="30" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="mono" x="505.0" y="110.96" text-anchor="middle">广州</text>
+<text class="id" x="505.0" y="136" text-anchor="middle">101980</text>
+<rect x="530" y="92" width="30" height="30" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="mono" x="545.0" y="110.96" text-anchor="middle">␣</text>
+<text class="id" x="545.0" y="136" text-anchor="middle">220</text>
+<rect x="560" y="92" width="28" height="30" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="mono" x="574.0" y="110.96" text-anchor="middle">1</text>
+<text class="id" x="574.0" y="136" text-anchor="middle">16</text>
+<rect x="588" y="92" width="28" height="30" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="mono" x="602.0" y="110.96" text-anchor="middle">1</text>
+<text class="id" x="602.0" y="136" text-anchor="middle">16</text>
+<rect x="616" y="92" width="46" height="30" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="mono" x="639.0" y="110.96" text-anchor="middle">°C</text>
+<text class="id" x="639.0" y="136" text-anchor="middle">30937</text>
+<rect x="440" y="146" width="222" height="22" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" data-no-center=""/>
+<text class="sm" x="551.0" y="161" text-anchor="middle">content</text>
+<text class="sub" x="12" y="206">Qwen3 关闭思考：模板在 prompt 末尾写了一对空的标记</text>
+<rect x="12" y="244" width="68" height="30" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="mono" x="46.0" y="262.96" text-anchor="middle">&lt;think&gt;</text>
+<text class="id" x="46.0" y="288" text-anchor="middle">151667</text>
+<rect x="80" y="244" width="40" height="30" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="mono" x="100.0" y="262.96" text-anchor="middle">\n\n</text>
+<text class="id" x="100.0" y="288" text-anchor="middle">271</text>
+<rect x="120" y="244" width="76" height="30" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="mono" x="158.0" y="262.96" text-anchor="middle">&lt;/think&gt;</text>
+<text class="id" x="158.0" y="288" text-anchor="middle">151668</text>
+<rect x="196" y="244" width="40" height="30" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="mono" x="216.0" y="262.96" text-anchor="middle">\n\n</text>
+<text class="id" x="216.0" y="288" text-anchor="middle">271</text>
+<text class="cellt" x="12" y="234">prompt 末尾</text>
+<text class="cellt" x="254" y="234">模型的输出</text>
+<rect x="254" y="244" width="50" height="30" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="mono" x="279.0" y="262.96" text-anchor="middle">广州</text>
+<text class="id" x="279.0" y="288" text-anchor="middle">101980</text>
+<rect x="304" y="244" width="30" height="30" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="mono" x="319.0" y="262.96" text-anchor="middle">␣</text>
+<text class="id" x="319.0" y="288" text-anchor="middle">220</text>
+<rect x="334" y="244" width="28" height="30" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="mono" x="348.0" y="262.96" text-anchor="middle">1</text>
+<text class="id" x="348.0" y="288" text-anchor="middle">16</text>
+<rect x="362" y="244" width="28" height="30" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="mono" x="376.0" y="262.96" text-anchor="middle">1</text>
+<text class="id" x="376.0" y="288" text-anchor="middle">16</text>
+<rect x="390" y="244" width="46" height="30" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="mono" x="413.0" y="262.96" text-anchor="middle">°C</text>
+<text class="id" x="413.0" y="288" text-anchor="middle">30937</text>
+<rect x="254" y="298" width="182" height="22" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" data-no-center=""/>
+<text class="sm" x="345.0" y="313" text-anchor="middle">content</text>
+</svg>

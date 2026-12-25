@@ -75,7 +75,7 @@ flowchart TB
 
 **说明**：
 
-- **API 进程先校验再选后端**（[第三章第 1 节](#1-约束在哪里生效四个位置)）：这一层拦掉的是参数本身不合法的请求；它也是 `tool_choice` 变成结构化输出约束的地方，所以[《从 token 到响应》第七章](/tokens-to-response-output-parsing.html#七和结构化输出的关系约束在前解析在后)讲的解析和第三章的约束在这里就已经相遇。
+- **API 进程先校验再选后端**（[第三章第 1 节](#1-约束在哪里生效四个位置)）：这一层拦掉的是参数本身不合法的请求；它也是 `tool_choice` 变成结构化输出约束的地方，所以[《从 token 到响应》第六章](/tokens-to-response-output-parsing.html#六格式写坏了怎么办)讲的解析和第三章的约束在这里就已经相遇。
 - **调度器进程编译一次、每步一张掩码**（[第三章](#三输出约束把-grammar-变成每步一张掩码)）：结构化输出的代价几乎全在这里——编译是几十到几百毫秒、直接加在 TTFT 上，每步填掩码是调度器进程的 CPU 工作。GPU 侧只多一个打掩码的 kernel。
 - **Worker 按行准备参数**（[第二章第 1](#1-从请求到张量参数在哪几层被接住)、[5 节](#5-penalties-的真实代价)）：采样参数住在跨步常驻的 batch 里按行号索引，所以请求增删时必须同步——这是[第二章第 4 节](#4-logitsprocessor-接口为什么它长成跟着-batch-变化的样子)那个接口长成那样的原因。penalties 是本篇唯一真正花显存与带宽的东西。
 - **Sampler 的流水线**（[第二章第 2 节](#2-sampler-的流水线)）：组织原则是「会不会改变 argmax」——会的放在共用段，不会的只在随机采样那一路算，最后按行挑。
@@ -480,7 +480,7 @@ class StructuredOutputGrammar(ABC):                 # 请求级，一个请求�
 - `should_advance(request, new_token_ids)`：用 `reasoner.is_reasoning_end_streaming()` 检测本步的新 token 里是否出现了思考结束标记，出现则置 `reasoning_ended=True` 并记下边界 `reasoning_end_token_index`；
 - `trim_reasoning_for_advance()`：思考结束的那一步，新 token 可能是"思考尾巴 + 结束标记 + JSON 开头"混在一起，只把结束标记之后的部分喂给 `accept_tokens()`。
 
-这里的 `ReasoningParser` 和 API Server 用来把思考内容切进 `reasoning` 字段的是同一个类、同一个 `--reasoning-parser` 参数，但在两个进程里各有一个实例；"推理是否已结束"的初值由 API Server 从 prompt 算出、随请求带进来，见[《从 token 到响应》第四章](/tokens-to-response-output-parsing.html#四reasoning-parser按-token-id-找结束标记)。
+这里的 `ReasoningParser` 和 API Server 用来把思考内容切进 `reasoning` 字段的是同一个类、同一个 `--reasoning-parser` 参数，但在两个进程里各有一个实例；"推理是否已结束"的初值由 API Server 从 prompt 算出、随请求带进来，见[《从 token 到响应》第四章](/tokens-to-response-output-parsing.html#四切出思考过程)。
 
 和投机解码叠加时，一个 draft 窗口内可能刚好跨过结束标记。`grammar_bitmask()` 的循环里 `detect_reasoning_end` 分支会对每个 draft 位置模拟"到这里为止的序列"判断是否结束，结束后把该窗口剩余位置改为约束、但**容忍**这些 draft 被 grammar 拒绝（它们是在没有掩码时产生的，不保证合法）。
 

@@ -865,7 +865,7 @@ sequenceDiagram
 
 第二章那张单步时间线说的“Python 控制面只占约 1%”，指的就是 ⑦ 之前这一段相对 ⑦–⑩ 的耗时占比。
 
-三段链各活在一个进程里，进程之间只靠消息队列衔接，没有哪一段调用同时横跨两道边界：每个进程里都常驻一个“循环 + 一次调用”形状的东西，请求本身只是在队列里流过的数据。各进程里常驻的循环和调用栈分别在机制篇里展开：API Server 进程的协程见[《从 token 到响应》第二章](/tokens-to-response-output-parsing.html#二解析在哪个进程里跑由哪些参数打开)，EngineCoreProc 的三个线程和 `step()` 见[《Scheduler》第五章第 5 节](/scheduler-batch-and-fairness.html#5-调度循环跑在哪里enginecoreproc-的三个线程与-step)，WorkerProc 的循环和 ⑥–⑩ 在 Worker 里的细节见[《GPU 执行》第二章](/gpu-execution-kernels-and-graphs.html#二forward-之前scheduleroutput-如何变成-gpu-张量)。
+三段链各活在一个进程里，进程之间只靠消息队列衔接，没有哪一段调用同时横跨两道边界：每个进程里都常驻一个“循环 + 一次调用”形状的东西，请求本身只是在队列里流过的数据。各进程里常驻的循环和调用栈分别在机制篇里展开：API Server 进程的协程见[《从 token 到响应》第二章](/tokens-to-response-output-parsing.html#二一个-token-怎样回到客户端)，EngineCoreProc 的三个线程和 `step()` 见[《Scheduler》第五章第 5 节](/scheduler-batch-and-fairness.html#5-调度循环跑在哪里enginecoreproc-的三个线程与-step)，WorkerProc 的循环和 ⑥–⑩ 在 Worker 里的细节见[《GPU 执行》第二章](/gpu-execution-kernels-and-graphs.html#二forward-之前scheduleroutput-如何变成-gpu-张量)。
 
 ### 2. 数据流：Token 如何穿过整个 Serving 栈
 
@@ -956,7 +956,7 @@ Table: 四问与承担模块
 <details markdown="1">
 <summary><b>📂 本章源码导航</b></summary>
 
-正文只讲架构，下面是各节涉及的源码位置（v0.27.1）。各进程里常驻的循环和调用栈在机制篇里展开：API Server 的协程见[《从 token 到响应》第二章](/tokens-to-response-output-parsing.html#二解析在哪个进程里跑由哪些参数打开)，EngineCoreProc 的三个线程与 `step()` 见[《Scheduler》第五章第 5 节](/scheduler-batch-and-fairness.html#5-调度循环跑在哪里enginecoreproc-的三个线程与-step)，WorkerProc 的循环与 Python → kernel 的调用路径见[《GPU 执行》第二章](/gpu-execution-kernels-and-graphs.html#二forward-之前scheduleroutput-如何变成-gpu-张量)。
+正文只讲架构，下面是各节涉及的源码位置（v0.27.1）。各进程里常驻的循环和调用栈在机制篇里展开：API Server 的协程见[《从 token 到响应》第二章](/tokens-to-response-output-parsing.html#二一个-token-怎样回到客户端)，EngineCoreProc 的三个线程与 `step()` 见[《Scheduler》第五章第 5 节](/scheduler-batch-and-fairness.html#5-调度循环跑在哪里enginecoreproc-的三个线程与-step)，WorkerProc 的循环与 Python → kernel 的调用路径见[《GPU 执行》第二章](/gpu-execution-kernels-and-graphs.html#二forward-之前scheduleroutput-如何变成-gpu-张量)。
 
 **入口与引擎循环**
 

@@ -387,7 +387,7 @@ Table: 有无 LoRA 时录的 CUDA graph
 
 ### 1. 输入处理流水线：HF processor 的复用与缓存
 
-文本请求在[渲染流水线](/messages-to-tokens-chat-template.html#三渲染流水线从-http-请求到-enginecorerequest)里走到 tokenize 就结束了；多模态请求在那之后还要把图片变成像素张量、算出它会占多少 token、把占位符（placeholder：在 prompt 里替图片"占座"的 N 个特殊 token，N = 这张图会变成多少个 embedding）展开进 prompt——chat template 只写下了**一个**占位标记（[《从 messages 到 token》第四章](/messages-to-tokens-chat-template.html#四chat-template-从哪来content-format-与图片占位)），这里把它换成 N 个。一张图从进门到变成 KV 的完整路径跨了三个进程，两级缓存（processor cache、encoder cache）分别落在前两个进程的边界上：
+文本请求在[渲染流水线](/messages-to-tokens-chat-template.html#三从请求到-token-要走几步)里走到 tokenize 就结束了；多模态请求在那之后还要把图片变成像素张量、算出它会占多少 token、把占位符（placeholder：在 prompt 里替图片"占座"的 N 个特殊 token，N = 这张图会变成多少个 embedding）展开进 prompt——chat template 只写下了**一个**占位标记（[《从 messages 到 token》第四章](/messages-to-tokens-chat-template.html#四模板从哪来图片放在哪)），这里把它换成 N 个。一张图从进门到变成 KV 的完整路径跨了三个进程，两级缓存（processor cache、encoder cache）分别落在前两个进程的边界上：
 
 ```mermaid
 %%{init: {"flowchart": {"wrappingWidth": 260}}}%%

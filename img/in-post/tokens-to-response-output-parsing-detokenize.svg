@@ -1,0 +1,132 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 432" width="760" height="432" role="img" aria-labelledby="t d">
+<title id="t">从 token 到文本的两种扣留</title>
+<desc id="d">上：🧣 由两个 token 组成，第二个到了才发。下：停止词长 3 个字，末尾始终扣住 2 个字，命中后丢掉。</desc>
+<defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
+<marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
+.title{font-size:15px;font-weight:700}.sub{font-size:12px;font-weight:700}.note{font-size:11px;fill:#40566f}.c{fill:#8a97a5}.cellt{font-size:11px}
+.mono{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.mono12{font-family:"DejaVu Sans Mono",monospace;font-size:12px}.monob{font-family:"DejaVu Sans Mono",monospace;font-size:13px;font-weight:700}
+.arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
+.g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}.num{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.numb{font-family:"DejaVu Sans Mono",monospace;font-size:11px;font-weight:700}.tick{font-size:10.5px;fill:#5b6b7b}.sm{font-size:10.5px}.off{font-family:"DejaVu Sans Mono",monospace;font-size:11px;fill:#a0abb5}.id{font-family:"DejaVu Sans Mono",monospace;font-size:10px;fill:#5b6b7b}</style></defs>
+<rect width="760" height="432" fill="#fff" />
+<text class="title" x="12" y="22">一个字跨两个 token：第一个到了什么也不发</text>
+<text class="cellt" x="112" y="61" text-anchor="end">token id</text>
+<rect x="122" y="40" width="104" height="30" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="mono" x="174.0" y="58.96" text-anchor="middle">105769</text>
+<rect x="226" y="40" width="104" height="30" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="mono" x="278.0" y="58.96" text-anchor="middle">100469</text>
+<rect x="330" y="40" width="104" height="30" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="mono" x="382.0" y="58.96" text-anchor="middle">123908</text>
+<rect x="434" y="40" width="104" height="30" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="mono" x="486.0" y="58.96" text-anchor="middle">96</text>
+<rect x="538" y="40" width="104" height="30" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="mono" x="590.0" y="58.96" text-anchor="middle">1773</text>
+<rect x="642" y="40" width="104" height="30" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="mono" x="694.0" y="58.96" text-anchor="middle">151645</text>
+<text class="cellt" x="112" y="95" text-anchor="end">字节</text>
+<rect x="122" y="74" width="104" height="30" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="mono" x="174.0" y="92.96" text-anchor="middle">6 个字节</text>
+<rect x="226" y="74" width="104" height="30" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="mono" x="278.0" y="92.96" text-anchor="middle">e6 88 b4</text>
+<rect x="330" y="74" width="104" height="30" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="mono" x="382.0" y="92.96" text-anchor="middle">f0 9f a7</text>
+<rect x="434" y="74" width="104" height="30" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="mono" x="486.0" y="92.96" text-anchor="middle">a3</text>
+<rect x="538" y="74" width="104" height="30" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="mono" x="590.0" y="92.96" text-anchor="middle">e3 80 82</text>
+<rect x="642" y="74" width="104" height="30" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="mono" x="694.0" y="92.96" text-anchor="middle">不转文字</text>
+<text class="cellt" x="112" y="129" text-anchor="end">这个 token 是</text>
+<rect x="122" y="108" width="104" height="30" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="174.0" y="126.96" text-anchor="middle">出门</text>
+<rect x="226" y="108" width="104" height="30" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="278.0" y="126.96" text-anchor="middle">戴</text>
+<rect x="330" y="108" width="104" height="30" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="cellt" x="382.0" y="126.96" text-anchor="middle">🧣 的前 3 字节</text>
+<rect x="434" y="108" width="104" height="30" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="cellt" x="486.0" y="126.96" text-anchor="middle">🧣 的第 4 字节</text>
+<rect x="538" y="108" width="104" height="30" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="cellt" x="590.0" y="126.96" text-anchor="middle">。</text>
+<rect x="642" y="108" width="104" height="30" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="cellt" x="694.0" y="126.96" text-anchor="middle">停止 token</text>
+<text class="cellt" x="112" y="163" text-anchor="end">发给客户端</text>
+<rect x="122" y="142" width="104" height="30" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="cellt" x="174.0" y="160.96" text-anchor="middle">出门</text>
+<rect x="226" y="142" width="104" height="30" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="cellt" x="278.0" y="160.96" text-anchor="middle">戴</text>
+<rect x="330" y="142" width="104" height="30" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="cellt" x="382.0" y="160.96" text-anchor="middle">不发</text>
+<rect x="434" y="142" width="104" height="30" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="cellt" x="486.0" y="160.96" text-anchor="middle">🧣</text>
+<rect x="538" y="142" width="104" height="30" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="cellt" x="590.0" y="160.96" text-anchor="middle">。</text>
+<rect x="642" y="142" width="104" height="30" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="cellt" x="694.0" y="160.96" text-anchor="middle">不发</text>
+<text class="title" x="12" y="204">设了停止词「观察：」：末尾始终扣住 2 个字</text>
+<text class="cellt" x="112" y="243" text-anchor="end">token id</text>
+<rect x="122" y="222" width="104" height="30" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="mono" x="174.0" y="240.96" text-anchor="middle">60726</text>
+<rect x="226" y="222" width="104" height="30" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="mono" x="278.0" y="240.96" text-anchor="middle">32876</text>
+<rect x="330" y="222" width="104" height="30" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="mono" x="382.0" y="240.96" text-anchor="middle">101980</text>
+<rect x="434" y="222" width="104" height="30" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="mono" x="486.0" y="240.96" text-anchor="middle">1773</text>
+<rect x="538" y="222" width="104" height="30" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="mono" x="590.0" y="240.96" text-anchor="middle">104144</text>
+<rect x="642" y="222" width="104" height="30" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="mono" x="694.0" y="240.96" text-anchor="middle">5122</text>
+<text class="cellt" x="112" y="277" text-anchor="end">这个 token 是</text>
+<rect x="122" y="256" width="104" height="30" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="mono" x="174.0" y="274.96" text-anchor="middle">先</text>
+<rect x="226" y="256" width="104" height="30" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="mono" x="278.0" y="274.96" text-anchor="middle">查</text>
+<rect x="330" y="256" width="104" height="30" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="mono" x="382.0" y="274.96" text-anchor="middle">广州</text>
+<rect x="434" y="256" width="104" height="30" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="mono" x="486.0" y="274.96" text-anchor="middle">。</text>
+<rect x="538" y="256" width="104" height="30" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="mono" x="590.0" y="274.96" text-anchor="middle">观察</text>
+<rect x="642" y="256" width="104" height="30" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="mono" x="694.0" y="274.96" text-anchor="middle">：</text>
+<text class="cellt" x="112" y="311" text-anchor="end">已还原</text>
+<rect x="122" y="290" width="104" height="30" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="cellt" x="174.0" y="308.96" text-anchor="middle">先</text>
+<rect x="226" y="290" width="104" height="30" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="cellt" x="278.0" y="308.96" text-anchor="middle">先查</text>
+<rect x="330" y="290" width="104" height="30" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="cellt" x="382.0" y="308.96" text-anchor="middle">先查广州</text>
+<rect x="434" y="290" width="104" height="30" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="cellt" x="486.0" y="308.96" text-anchor="middle">先查广州。</text>
+<rect x="538" y="290" width="104" height="30" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" />
+<text class="cellt" x="590.0" y="308.96" text-anchor="middle">先查广州。观察</text>
+<rect x="642" y="290" width="104" height="30" fill="#ffebee" stroke="#c62828" stroke-width="1.2" />
+<text class="cellt" x="694.0" y="308.96" text-anchor="middle">命中停止词</text>
+<text class="cellt" x="112" y="345" text-anchor="end">扣住不发</text>
+<rect x="122" y="324" width="104" height="30" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="cellt" x="174.0" y="342.96" text-anchor="middle">先</text>
+<rect x="226" y="324" width="104" height="30" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="cellt" x="278.0" y="342.96" text-anchor="middle">先查</text>
+<rect x="330" y="324" width="104" height="30" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="cellt" x="382.0" y="342.96" text-anchor="middle">广州</text>
+<rect x="434" y="324" width="104" height="30" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="cellt" x="486.0" y="342.96" text-anchor="middle">州。</text>
+<rect x="538" y="324" width="104" height="30" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="cellt" x="590.0" y="342.96" text-anchor="middle">观察</text>
+<rect x="642" y="324" width="104" height="30" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="cellt" x="694.0" y="342.96" text-anchor="middle">丢掉「观察：」</text>
+<text class="cellt" x="112" y="379" text-anchor="end">发给客户端</text>
+<rect x="122" y="358" width="104" height="30" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="cellt" x="174.0" y="376.96" text-anchor="middle">不发</text>
+<rect x="226" y="358" width="104" height="30" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="cellt" x="278.0" y="376.96" text-anchor="middle">不发</text>
+<rect x="330" y="358" width="104" height="30" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="cellt" x="382.0" y="376.96" text-anchor="middle">先查</text>
+<rect x="434" y="358" width="104" height="30" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="cellt" x="486.0" y="376.96" text-anchor="middle">广</text>
+<rect x="538" y="358" width="104" height="30" fill="#e8f5e9" stroke="#2e7d32" stroke-width="1.2" />
+<text class="cellt" x="590.0" y="376.96" text-anchor="middle">州。</text>
+<rect x="642" y="358" width="104" height="30" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="cellt" x="694.0" y="376.96" text-anchor="middle">不发</text>
+<text class="cellt" x="12" y="416">客户端最后得到「先查广州。」，停止词的任何一个字都没有漏出去</text>
+</svg>

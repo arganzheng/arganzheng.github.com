@@ -290,7 +290,7 @@ Table: 真实负载的几个基本数字（估算）
 
 > **输出的 token 怎样变成 `content`、`reasoning` 和 `tool_calls`？[^q8]**
 
-讲怎样边生成边还原文本，推理解析器和工具解析器怎样切分，`tool_calls` 为空时该查哪里。
+讲怎样边生成边还原文本，哪些 token 到了还不能发，思考和工具调用怎样切出来，格式写坏了会怎样。
 
 ### 第三段：往外扩
 
@@ -421,7 +421,7 @@ vLLM 的版本会变，类名也会变，但分析方法不变。遇到一个新
 [^q5]: 每一步有一个 token 预算。先给正在运行的请求，正在生成的各算 1 个；剩下的预算给等待队列里的请求读 prompt，长 prompt 分几步读完。还要满足两个条件：同时运行的请求数不超过上限，KV 块够用。块不够时，先到先服务的策略会让最晚到的请求退出，释放它的块，以后重算。详见[《Scheduler》](/scheduler-batch-and-fairness.html)。
 [^q6]: 放在显存里，切成固定大小的块（默认 16 个 token），用多少拿多少，不要求相邻。写满的块按内容登记哈希，前缀相同的请求直接共用。请求结束或被抢占时归还；归还的块仍可命中，直到被新请求占用。详见[《KV Cache》](/kv-cache-memory-core.html)。
 [^q7]: 分两类。**让每一步更短**：CUDA Graph 省掉逐个下发 kernel 的开销，融合减少中间结果的读写，低精度减少要读的字节。**让步数更少**：投机解码先猜几个 token，再一次验证，输出分布不变。并发很高、算力不再空闲时，投机解码的收益会消失。详见[《GPU 执行》](/gpu-execution-kernels-and-graphs.html)。
-[^q8]: 也在 API Server 进程里。先把新 token 增量还原成文本，再由推理解析器切出 `reasoning`，工具解析器切出 `tool_calls`，其余是 `content`。工具解析器认的格式必须和模板教的一致；模型把格式写坏时，内容会原样退回 `content`，`tool_calls` 为空。要格式有保证，得在采样时加约束。详见[《从 token 到响应》](/tokens-to-response-output-parsing.html)。
+[^q8]: 也在 API Server 进程里。先把新 token 增量还原成文本，再由推理解析器切出 `reasoning`，工具解析器切出 `tool_calls`，其余是 `content`。工具解析器认的格式必须和模板教的一致；模型把格式写坏时不会报错：非流式请求的内容原样退回 `content`、`tool_calls` 为空，流式请求可能已经发出了一部分。要格式有保证，得在采样时加约束。详见[《从 token 到响应》](/tokens-to-response-output-parsing.html)。
 [^q9]: 看缺什么。一层放不下用张量并行，每层多两次合并通信；层数太多、要跨机器用流水线并行；模型装得下、要更多吞吐用数据并行；MoE 的专家太多，用专家并行把专家分到各卡，每层按 token 去找专家。数据并行放在最外层，和其他几种组合。详见[《Multi-GPU》](/multi-gpu-scaling-strategies.html)。
 [^q10]: 读长 prompt 会拉长这一步，让正在生成的请求卡顿；两个阶段的瓶颈不同，适合的批次和卡数也不同。拆开后，prefill 实例算完把 KV 传给 decode 实例，一个请求传一次，确认收到后才能释放。prompt 短、负载低或网络慢时，不值得拆。详见[《PD 分离》](/prefill-decode-disaggregation.html)。
 [^q11]: 可以放到 CPU 内存、磁盘或远端。Llama-3-70B、8 张 H100、2000 token 的前缀，重算约 89 ms；从 CPU 取约 1.3 ms，从 50 GB/s 的远端内存取约 13 ms，从 7 GB/s 的单块 SSD 取约 94 ms。很短的前缀会输在查索引、建连接的固定开销上。详见[《KV 分层与共享》](/tiered-and-shared-kv-cache.html)。

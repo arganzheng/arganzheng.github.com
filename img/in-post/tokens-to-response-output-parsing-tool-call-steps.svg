@@ -1,0 +1,180 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 600" width="760" height="600" role="img" aria-labelledby="t d">
+<title id="t">hermes 解析器逐个 token 处理一次工具调用</title>
+<desc id="d">第 9 步发函数名，第 13 到 18 步发六段参数，第 20 步发结束原因，其余各步什么都不发。</desc>
+<defs><marker id="ar" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#40566f" /></marker>
+<marker id="ag" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse"><path d="M0,0 L8,4 L0,8 Z" fill="#2e7d32" /></marker>
+<style>text{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#243447}
+.title{font-size:15px;font-weight:700}.sub{font-size:12px;font-weight:700}.note{font-size:11px;fill:#40566f}.c{fill:#8a97a5}.cellt{font-size:11px}
+.mono{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.mono12{font-family:"DejaVu Sans Mono",monospace;font-size:12px}.monob{font-family:"DejaVu Sans Mono",monospace;font-size:13px;font-weight:700}
+.arr{stroke:#40566f;stroke-width:1.4;fill:none}.sav{stroke:#2e7d32;stroke-width:1.8;fill:none}.cut{stroke:#c62828;stroke-width:1.6;stroke-dasharray:7 5;fill:none}
+.g{fill:#2e7d32;font-weight:700}.r{fill:#c62828;font-weight:700}.o{fill:#b45309}.num{font-family:"DejaVu Sans Mono",monospace;font-size:11px}.numb{font-family:"DejaVu Sans Mono",monospace;font-size:11px;font-weight:700}.tick{font-size:10.5px;fill:#5b6b7b}.sm{font-size:10.5px}.off{font-family:"DejaVu Sans Mono",monospace;font-size:11px;fill:#a0abb5}.id{font-family:"DejaVu Sans Mono",monospace;font-size:10px;fill:#5b6b7b}</style></defs>
+<rect width="760" height="600" fill="#fff" />
+<text class="title" x="12" y="22">20 个 token 逐个到达：累计的 JSON 与每一步发出的片段</text>
+<text class="sub" x="27.0" y="50" text-anchor="middle">步</text>
+<text class="sub" x="98.0" y="50" text-anchor="middle">新 token</text>
+<text class="sub" x="183.0" y="50" text-anchor="middle">id</text>
+<text class="sub" x="399.0" y="50" text-anchor="middle">到这一步累计的 JSON</text>
+<text class="sub" x="667.0" y="50" text-anchor="middle">发给客户端</text>
+<text class="cellt" x="27" y="79" text-anchor="middle">1</text>
+<rect x="46" y="62" width="104" height="25" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="mono" x="98.0" y="78.46" text-anchor="middle">&lt;tool_call&gt;</text>
+<text class="id" x="183" y="79" text-anchor="middle">151657</text>
+<rect x="216" y="62" width="366" height="25" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" data-no-center=""/>
+<text class="cellt" x="224" y="79">（空）</text>
+<rect x="586" y="62" width="162" height="25" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="sm" x="667.0" y="78.46" text-anchor="middle">不发</text>
+<text class="cellt" x="27" y="104" text-anchor="middle">2</text>
+<rect x="46" y="87" width="104" height="25" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="mono" x="98.0" y="103.46" text-anchor="middle">\n</text>
+<text class="id" x="183" y="104" text-anchor="middle">198</text>
+<rect x="216" y="87" width="366" height="25" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" data-no-center=""/>
+<text class="cellt" x="224" y="104">（空）</text>
+<rect x="586" y="87" width="162" height="25" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="sm" x="667.0" y="103.46" text-anchor="middle">不发</text>
+<text class="cellt" x="27" y="129" text-anchor="middle">3</text>
+<rect x="46" y="112" width="104" height="25" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="mono" x="98.0" y="128.46" text-anchor="middle">{"</text>
+<text class="id" x="183" y="129" text-anchor="middle">4913</text>
+<rect x="216" y="112" width="366" height="25" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" data-no-center=""/>
+<text class="mono" x="224" y="129" xml:space="preserve"><tspan fill="#8a97a5"></tspan><tspan fill="#b45309" font-weight="700">{"</tspan></text>
+<rect x="586" y="112" width="162" height="25" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="sm" x="667.0" y="128.46" text-anchor="middle">不发</text>
+<text class="cellt" x="27" y="154" text-anchor="middle">4</text>
+<rect x="46" y="137" width="104" height="25" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="mono" x="98.0" y="153.46" text-anchor="middle">name</text>
+<text class="id" x="183" y="154" text-anchor="middle">606</text>
+<rect x="216" y="137" width="366" height="25" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" data-no-center=""/>
+<text class="mono" x="224" y="154" xml:space="preserve"><tspan fill="#8a97a5">{"</tspan><tspan fill="#b45309" font-weight="700">name</tspan></text>
+<rect x="586" y="137" width="162" height="25" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="sm" x="667.0" y="153.46" text-anchor="middle">不发</text>
+<text class="cellt" x="27" y="179" text-anchor="middle">5</text>
+<rect x="46" y="162" width="104" height="25" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="mono" x="98.0" y="178.46" text-anchor="middle">":</text>
+<text class="id" x="183" y="179" text-anchor="middle">788</text>
+<rect x="216" y="162" width="366" height="25" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" data-no-center=""/>
+<text class="mono" x="224" y="179" xml:space="preserve"><tspan fill="#8a97a5">{"name</tspan><tspan fill="#b45309" font-weight="700">":</tspan></text>
+<rect x="586" y="162" width="162" height="25" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="sm" x="667.0" y="178.46" text-anchor="middle">不发</text>
+<text class="cellt" x="27" y="204" text-anchor="middle">6</text>
+<rect x="46" y="187" width="104" height="25" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="mono" x="98.0" y="203.46" text-anchor="middle">␣"</text>
+<text class="id" x="183" y="204" text-anchor="middle">330</text>
+<rect x="216" y="187" width="366" height="25" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" data-no-center=""/>
+<text class="mono" x="224" y="204" xml:space="preserve"><tspan fill="#8a97a5">{"name":</tspan><tspan fill="#b45309" font-weight="700"> "</tspan></text>
+<rect x="586" y="187" width="162" height="25" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="sm" x="667.0" y="203.46" text-anchor="middle">不发</text>
+<text class="cellt" x="27" y="229" text-anchor="middle">7</text>
+<rect x="46" y="212" width="104" height="25" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="mono" x="98.0" y="228.46" text-anchor="middle">get</text>
+<text class="id" x="183" y="229" text-anchor="middle">455</text>
+<rect x="216" y="212" width="366" height="25" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" data-no-center=""/>
+<text class="mono" x="224" y="229" xml:space="preserve"><tspan fill="#8a97a5">{"name": "</tspan><tspan fill="#b45309" font-weight="700">get</tspan></text>
+<rect x="586" y="212" width="162" height="25" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="sm" x="667.0" y="228.46" text-anchor="middle">不发</text>
+<text class="cellt" x="27" y="254" text-anchor="middle">8</text>
+<rect x="46" y="237" width="104" height="25" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="mono" x="98.0" y="253.46" text-anchor="middle">_weather</text>
+<text class="id" x="183" y="254" text-anchor="middle">69364</text>
+<rect x="216" y="237" width="366" height="25" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" data-no-center=""/>
+<text class="mono" x="224" y="254" xml:space="preserve"><tspan fill="#8a97a5">{"name": "get</tspan><tspan fill="#b45309" font-weight="700">_weather</tspan></text>
+<rect x="586" y="237" width="162" height="25" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="sm" x="667.0" y="253.46" text-anchor="middle">不发</text>
+<text class="cellt" x="27" y="279" text-anchor="middle">9</text>
+<rect x="46" y="262" width="104" height="25" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="mono" x="98.0" y="278.46" text-anchor="middle">",</text>
+<text class="id" x="183" y="279" text-anchor="middle">497</text>
+<rect x="216" y="262" width="366" height="25" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" data-no-center=""/>
+<text class="mono" x="224" y="279" xml:space="preserve"><tspan fill="#8a97a5">{"name": "get_weather</tspan><tspan fill="#b45309" font-weight="700">",</tspan></text>
+<rect x="586" y="262" width="162" height="25" fill="#ffe0b2" stroke="#b45309" stroke-width="1.2" />
+<text class="sm" x="667.0" y="278.46" text-anchor="middle">函数名 get_weather</text>
+<text class="cellt" x="27" y="304" text-anchor="middle">10</text>
+<rect x="46" y="287" width="104" height="25" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="mono" x="98.0" y="303.46" text-anchor="middle">␣"</text>
+<text class="id" x="183" y="304" text-anchor="middle">330</text>
+<rect x="216" y="287" width="366" height="25" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" data-no-center=""/>
+<text class="mono" x="224" y="304" xml:space="preserve"><tspan fill="#8a97a5">{"name": "get_weather",</tspan><tspan fill="#90a4ae" font-weight="700"> "</tspan></text>
+<rect x="586" y="287" width="162" height="25" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="sm" x="667.0" y="303.46" text-anchor="middle">不发</text>
+<text class="cellt" x="27" y="329" text-anchor="middle">11</text>
+<rect x="46" y="312" width="104" height="25" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="mono" x="98.0" y="328.46" text-anchor="middle">arguments</text>
+<text class="id" x="183" y="329" text-anchor="middle">16370</text>
+<rect x="216" y="312" width="366" height="25" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" data-no-center=""/>
+<text class="mono" x="224" y="329" xml:space="preserve"><tspan fill="#8a97a5">{"name": "get_weather", "</tspan><tspan fill="#90a4ae" font-weight="700">arguments</tspan></text>
+<rect x="586" y="312" width="162" height="25" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="sm" x="667.0" y="328.46" text-anchor="middle">不发</text>
+<text class="cellt" x="27" y="354" text-anchor="middle">12</text>
+<rect x="46" y="337" width="104" height="25" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="mono" x="98.0" y="353.46" text-anchor="middle">":</text>
+<text class="id" x="183" y="354" text-anchor="middle">788</text>
+<rect x="216" y="337" width="366" height="25" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" data-no-center=""/>
+<text class="mono" x="224" y="354" xml:space="preserve"><tspan fill="#8a97a5">{"name": "get_weather", "arguments</tspan><tspan fill="#90a4ae" font-weight="700">":</tspan></text>
+<rect x="586" y="337" width="162" height="25" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="sm" x="667.0" y="353.46" text-anchor="middle">不发</text>
+<text class="cellt" x="27" y="379" text-anchor="middle">13</text>
+<rect x="46" y="362" width="104" height="25" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="mono" x="98.0" y="378.46" text-anchor="middle">␣{"</text>
+<text class="id" x="183" y="379" text-anchor="middle">5212</text>
+<rect x="216" y="362" width="366" height="25" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" data-no-center=""/>
+<text class="mono" x="224" y="379" xml:space="preserve"><tspan fill="#8a97a5">{"name": "get_weather", "arguments":</tspan><tspan fill="#1565c0" font-weight="700"> {"</tspan></text>
+<rect x="586" y="362" width="162" height="25" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="sm" x="667.0" y="378.46" text-anchor="middle">参数  {"</text>
+<text class="cellt" x="27" y="404" text-anchor="middle">14</text>
+<rect x="46" y="387" width="104" height="25" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="mono" x="98.0" y="403.46" text-anchor="middle">city</text>
+<text class="id" x="183" y="404" text-anchor="middle">8926</text>
+<rect x="216" y="387" width="366" height="25" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" data-no-center=""/>
+<text class="mono" x="224" y="404" xml:space="preserve"><tspan fill="#8a97a5">{"name": "get_weather", "arguments": {"</tspan><tspan fill="#1565c0" font-weight="700">city</tspan></text>
+<rect x="586" y="387" width="162" height="25" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="sm" x="667.0" y="403.46" text-anchor="middle">参数  city</text>
+<text class="cellt" x="27" y="429" text-anchor="middle">15</text>
+<rect x="46" y="412" width="104" height="25" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="mono" x="98.0" y="428.46" text-anchor="middle">":</text>
+<text class="id" x="183" y="429" text-anchor="middle">788</text>
+<rect x="216" y="412" width="366" height="25" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" data-no-center=""/>
+<text class="mono" x="224" y="429" xml:space="preserve"><tspan fill="#8a97a5">{"name": "get_weather", "arguments": {"city</tspan><tspan fill="#1565c0" font-weight="700">":</tspan></text>
+<rect x="586" y="412" width="162" height="25" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="sm" x="667.0" y="428.46" text-anchor="middle">参数  ":</text>
+<text class="cellt" x="27" y="454" text-anchor="middle">16</text>
+<rect x="46" y="437" width="104" height="25" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="mono" x="98.0" y="453.46" text-anchor="middle">␣"</text>
+<text class="id" x="183" y="454" text-anchor="middle">330</text>
+<rect x="216" y="437" width="366" height="25" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" data-no-center=""/>
+<text class="mono" x="224" y="454" xml:space="preserve"><tspan fill="#8a97a5">{"name": "get_weather", "arguments": {"city":</tspan><tspan fill="#1565c0" font-weight="700"> "</tspan></text>
+<rect x="586" y="437" width="162" height="25" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="sm" x="667.0" y="453.46" text-anchor="middle">参数  ␣"</text>
+<text class="cellt" x="27" y="479" text-anchor="middle">17</text>
+<rect x="46" y="462" width="104" height="25" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="mono" x="98.0" y="478.46" text-anchor="middle">广州</text>
+<text class="id" x="183" y="479" text-anchor="middle">101980</text>
+<rect x="216" y="462" width="366" height="25" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" data-no-center=""/>
+<text class="mono" x="224" y="479" xml:space="preserve"><tspan fill="#8a97a5">{"name": "get_weather", "arguments": {"city": "</tspan><tspan fill="#1565c0" font-weight="700">广州</tspan></text>
+<rect x="586" y="462" width="162" height="25" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="sm" x="667.0" y="478.46" text-anchor="middle">参数  广州</text>
+<text class="cellt" x="27" y="504" text-anchor="middle">18</text>
+<rect x="46" y="487" width="104" height="25" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="mono" x="98.0" y="503.46" text-anchor="middle">"}}\n</text>
+<text class="id" x="183" y="504" text-anchor="middle">95642</text>
+<rect x="216" y="487" width="366" height="25" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" data-no-center=""/>
+<text class="mono" x="224" y="504" xml:space="preserve"><tspan fill="#8a97a5">{"name": "get_weather", "arguments": {"city": "广州</tspan><tspan fill="#1565c0" font-weight="700">"}}</tspan></text>
+<rect x="586" y="487" width="162" height="25" fill="#e3f2fd" stroke="#1565c0" stroke-width="1.2" />
+<text class="sm" x="667.0" y="503.46" text-anchor="middle">参数  "}</text>
+<text class="cellt" x="27" y="529" text-anchor="middle">19</text>
+<rect x="46" y="512" width="104" height="25" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="mono" x="98.0" y="528.46" text-anchor="middle">&lt;/tool_call&gt;</text>
+<text class="id" x="183" y="529" text-anchor="middle">151658</text>
+<rect x="216" y="512" width="366" height="25" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" data-no-center=""/>
+<text class="mono" x="224" y="529" xml:space="preserve"><tspan fill="#8a97a5">{"name": "get_weather", "arguments": {"city": "广州"}}</tspan><tspan fill="#8a97a5" font-weight="700"></tspan></text>
+<rect x="586" y="512" width="162" height="25" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="sm" x="667.0" y="528.46" text-anchor="middle">不发</text>
+<text class="cellt" x="27" y="554" text-anchor="middle">20</text>
+<rect x="46" y="537" width="104" height="25" fill="#eceff1" stroke="#90a4ae" stroke-width="1.2" />
+<text class="mono" x="98.0" y="553.46" text-anchor="middle">&lt;|im_end|&gt;</text>
+<text class="id" x="183" y="554" text-anchor="middle">151645</text>
+<rect x="216" y="537" width="366" height="25" fill="#fff" stroke="#cfd8dc" stroke-width="1.2" data-no-center=""/>
+<text class="mono" x="224" y="554" xml:space="preserve"><tspan fill="#8a97a5">{"name": "get_weather", "arguments": {"city": "广州"}}</tspan><tspan fill="#8a97a5" font-weight="700"></tspan></text>
+<rect x="586" y="537" width="162" height="25" fill="#f3e5f5" stroke="#7b1fa2" stroke-width="1.2" />
+<text class="sm" x="667.0" y="553.46" text-anchor="middle">结束：tool_calls</text>
+<text class="cellt" x="12" y="584">六段参数拼起来：{"city": "广州"}</text>
+<text class="cellt" x="300" y="584">␣ 表示空格。第 18 步的最后一个 } 属于外层，不发给客户端</text>
+</svg>
