@@ -168,6 +168,18 @@ decode 还要读 KV：64 个请求各 2048 token 时 17.2 GB，比读权重的 1
 各后端的做法与 KV cache 布局在《算子开发》的 /attention-backends-and-kv-cache-operators.html。
 </aside>
 
+<!-- v -->
+
+### 选哪个 attention 后端
+
+**候选表按 GPU 换顺序，第一个合格的胜出**
+
+![Llama 3 8B 在 H100 与 B200 上选到哪个 attention 后端](/img/in-post/inference-side-operators-backend-pick.svg){: style="max-height: 320px"}
+
+<aside class="notes" markdown="1">
+候选表只画前三项。每个后端检查 head 维度、KV 数据类型、compute capability；指定了 `--attention-backend` 时只检查那一个，不合格就报错。
+</aside>
+
 ---
 
 ## 02 · 训练侧算子
@@ -364,6 +376,18 @@ decode 攒到 256 仍是 238.9，带宽受限；4 bit 权重把交叉点降到�
 训推不一致的玩具：RMSNorm 第三个元素，PyTorch kernel 舍入一次得 1.8671875，vLLM 的参考实现舍入两次得 1.859375，差一格。
 </aside>
 
+<!-- v -->
+
+### 同一份权重，摊给多少行
+
+**训练读一遍权重算 8192 行，decode 只算 64 行**
+
+![同一个 gate_up GEMM 在训练与 decode 时搬多少字节](/img/in-post/training-vs-inference-operators-gemm-bytes.svg){: style="max-height: 330px"}
+
+<aside class="notes" markdown="1">
+训练共 736 MiB，算术强度 2493；decode 共 228 MiB，其中 224 MiB 是权重，算术强度 62.9。H100 的拐点是 295。
+</aside>
+
 ---
 
 ## 04 · 算子库的分层与归属
@@ -468,6 +492,18 @@ FlashInfer 实际只在 nccl_ep 后端、compute capability ≥ 10.0 时运行�
 pynccl 直接签 C ABI：21 个 ctypes 声明由 vLLM 自己维护，必需符号缺失时 pynccl 被停用，参数布局错了 ctypes 查不出来。
 </aside>
 
+<!-- v -->
+
+### API 没变，ABI 变了
+
+**源码一个字没改，旧 .so 也可能读错位置**
+
+![API 没变、ABI 变了：旧 .so 读错位置（示意）](/img/in-post/operator-library-layering-and-ownership-abi-layout.svg){: style="max-height: 420px"}
+
+<aside class="notes" markdown="1">
+ABI 是编译好的二进制之间怎样互相调用：符号名、参数位置、字段在第几个字节。stable ABI 的扩展只用承诺不变的 C 函数，不碰字段位置。
+</aside>
+
 ---
 
 ## 05 · 算子的放置判据
@@ -541,6 +577,18 @@ FP8 块量化线性层的选择分两次：启动时按 8 项候选表挑类（H
 <aside class="notes" markdown="1">
 `SamplingStates` 按请求槽位存温度、top_p、`seeds_set`、`seeds`；`Sampler.sample` 用 `np.any(seeds_set[idx_mapping_np])` 判整批。没传 seed 的槽位也有随机种子，`seeds_set` 才区分用户要不要可复现。
 真实规模：batch 64 里 1 个请求带种子，64 行一起改走 `apply_top_k_top_p` 加 `gumbel_sample`；没有逐步日志，启动时只打一次 `Using FlashInfer for top-p & top-k sampling.`。
+</aside>
+
+<!-- v -->
+
+### 算术强度决定交给谁
+
+**时间花在算上，还是花在搬数据上**
+
+![三个场景的算术强度在 H100 上落在哪一边](/img/in-post/operator-placement-criteria-intensity.svg){: style="max-height: 360px"}
+
+<aside class="notes" markdown="1">
+1979 TFLOPS ÷ 3.35 TB/s 约 591 FLOP/B。RMSNorm 约 1，谁写都一样；FP8 GEMM 从 decode 的 122 到 prefill 的 2114，要靠每代硬件的专有指令。
 </aside>
 
 <!-- v -->
@@ -651,6 +699,18 @@ Table: 迁移五步（判断何时迁之后）
 对拍只比数值不数替换，pattern 一处没匹配上时测试照样通过。
 </aside>
 
+<!-- v -->
+
+### 只同步一半的后果
+
+**清零按元素数算，缓冲区按字节算，就会漏清**
+
+![lamport 缓冲区清零的大小按什么单位记（以 8 个 fp32 为例）](/img/in-post/operators-flowing-between-libraries-stale.svg){: style="max-height: 360px"}
+
+<aside class="notes" markdown="1">
+靠「值是不是空」判断对端写完没有，漏清的部分留着上一次的旧值，会被当成已经写好的数据。
+</aside>
+
 ---
 
 ## 07 · 数值契约与训推一致
@@ -734,7 +794,7 @@ CPU 复现：hidden 4096、64 个专家选 8 个，20 万个随机 token 里 1 �
 **拿 fp32 参考比，正确的 kernel 有 39 万个元素不过**
 
 <aside class="notes" markdown="1">
-六步：写契约 → 列误差来源 → 和更精确的参考实测 → 留余量定值 → 注入 bug 反向验证 → 写进 override_tolerance。logsumexp 的规约误差变成 logprob 的绝对误差，主要调 atol。两个办法：参考改 fp64、用默认值；或保留 fp32 参考，放宽到 atol 1e-4、rtol 0（实测最大差 4.96e-5）。Intel Mac、PyTorch 2.2.2 CPU 实测。
+三步：数舍入次数 → 和更精确的参考实测、留余量 → 故意写错，确认测试会失败；放宽的理由写在测试里。logsumexp 的规约误差变成 logprob 的绝对误差，主要调 atol。两个办法：参考改 fp64、用默认值；或保留 fp32 参考，放宽到 atol 1e-4、rtol 0（实测最大差 4.96e-5）。Intel Mac、PyTorch 2.2.2 CPU 实测。
 </aside>
 
 <!-- v -->
@@ -782,6 +842,18 @@ flowchart LR
 容忍度默认表：float16 atol 1e-3、rtol 1e-3，bfloat16 rtol 1.6e-2（约 2 个机器精度），float8_e4m3fn 1e-1；`rms_norm` float16 放宽到 atol 1e-2、rtol 2e-3，理由（32768×16384 大形状上规约的舍入累积）写在同一个契约文件里。
 dense 模型训推之间逐 token logprob 差在 1e-4 到 1e-3；FP8 权重在一个点积上差 −2.7e-2，六种分段下都一样。GSM8K 验收：0.375 − 0.08 = 0.295，1319 题至少答对 390 道。
 误区：「批不变就是确定性」——批不变更强；「两边都开了批不变，训推就逐位一致」——两边 kernel 不同，规约顺序本来就不同。
+</aside>
+
+<!-- v -->
+
+### atol 与 rtol 各管哪一段
+
+**小数看 atol，大数看 rtol**
+
+![atol 与 rtol 各管哪一段（bf16 默认容忍度，示意的 4 个数）](/img/in-post/numerical-contracts-and-train-inference-consistency-atol-rtol.svg){: style="max-height: 440px"}
+
+<aside class="notes" markdown="1">
+允许的差 = atol + rtol × |参考值|。bf16 默认 atol 1e-3、rtol 1.6e-2。
 </aside>
 
 ---
@@ -1005,6 +1077,18 @@ v0.28.0 换了 `torch` 仍能启动，但 DeepGEMM 的导入失败只打 INFO；
 vLLM 0.32.0 的 CUDA 12.9 版本在 B300（10.3）上：Blackwell 专用 kernel 只有 `10.0a`，报 no kernel image；CUDA 13 的 wheel 用 `10.0f` 覆盖。
 </aside>
 
+<!-- v -->
+
+### 编译时间落在哪里
+
+**编译的时间不会消失，只能挪地方**
+
+![JIT 的编译时间落在哪里：四种情况（长度是示意）](/img/in-post/dependencies-build-and-delivery-jit-when.svg){: style="max-height: 420px"}
+
+<aside class="notes" markdown="1">
+不预热落在第一批请求上，预热落在启动时间上；缓存命中或装了预编译包才真的省下来。
+</aside>
+
 ---
 
 ## 10 · 算子的准入与生命周期
@@ -1065,6 +1149,18 @@ PyTorch 一侧：一条 `native_functions.yaml` 条目由 torchgen 生成绑定�
 删除 PR 20 个文件，按名字 `git grep` 只找到 11 个；`_custom_ops.py` 的条件块里还有另外 9 个算子的 Fake 实现，要挪走而不是整块删。
 PyTorch `torch.cholesky`：v1.9 起警告里写好替换写法（`torch.linalg.cholesky(A).mH`），v2.14.0 删除，留一个只会报错的同名函数，allowlist 两条永久豁免。
 vLLM IR 自己的弃用还在进行（PR #63371，2026-10-23 合入）：先让 `--ir-op-priority` 打一次警告、功能不变；后续是 IR 算子迁回 `CustomOp` 分发、改写融合 pass 的模式、再删 `vllm/ir`。警告里写的删除版本是 v0.34.0，v0.35.0 里参数和代码都还在，IR 算子有 5 个。
+</aside>
+
+<!-- v -->
+
+### 合入规则要覆盖全部文件
+
+**一条规则要管得到 PR 改的全部文件，才能据它合入**
+
+![合入规则要覆盖 PR 的全部文件：只改 MPS 的 PR 与 #153666](/img/in-post/operator-admission-and-lifecycle-rule-cover.svg){: style="max-height: 460px"}
+
+<aside class="notes" markdown="1">
+PyTorch 的 `merge_rules.yaml` 有 33 条规则，合并机器人逐条试。只改某个后端的 PR，那个后端的维护者就能签；改到公共部分的只能落到管所有文件的规则上，由核心的人签。
 </aside>
 
 ---
@@ -1174,6 +1270,18 @@ mycard：`TORCH_LIBRARY(_mycard)` 定义与 `_C.rms_norm` 同样的 schema，`TO
 真被选中：测试里断言 `_forward_method` 是 `forward_oot`，配置要写 `custom_ops=["all"]`；整机上 `enabled custom ops` 里有 `RMSNorm`，profiler 里是 `_mycard::rms_norm`。
 `register_linear_kernel` 认 8 种 kernel_type，只有 WFP8A16 一张表插件登记不进去。
 五条设计原则各有反例：attention 没有参考实现，启动即报错；`is_rocm()` 345 行特判对插件平台全为假；`silu` 退回 CPU，decode 每步多约 2.8 ms。
+</aside>
+
+<!-- v -->
+
+### CPU 回退做得了什么
+
+**能算的搬到 CPU 算，view 搬不了**
+
+![CPU 回退走一遍：silu 可以，view 不行（4 个数）](/img/in-post/multi-hardware-ecosystems-and-compatibility-cpu-fallback.svg){: style="max-height: 420px"}
+
+<aside class="notes" markdown="1">
+回退把输入拷到 CPU、算完拷回。view 要和原张量共用显存，拷出去再拷回来就不是同一块了。
 </aside>
 
 ---
@@ -1335,6 +1443,18 @@ H100 上 Llama 3 8B GPTQ 4 bit 的 `qkv_proj`：`CutlassW4A8LinearKernel` 拒绝
 <aside class="notes" markdown="1">
 原文第三章与第九章。IR 的代价：H100 上不开编译时一次 RMSNorm 调用经过 `CustomOp`、IR、PyTorch Dispatcher 三层选择；`passes/ir/` 下 3 个 pass 文件；`passes/fusion/` 下 8 个文件的匹配模式写在 IR 算子上；从 v0.28.0 到 v0.35.0 只从 2 个算子迁到 5 个，同一版本里 `CustomOp` 的子类是 44 个。IR 没有尝试统一时间点，它的弃用不能当作「时间点不该统一」的证据。
 上游的三件事：RFC #42770 把融合和分派写回模型代码；PR #63371 开始拆 vLLM IR；RFC #44219 另起一套隔离的层。所以这套主张只能是不新增机制、在现有机制被修改时顺手对齐的那一种。
+</aside>
+
+<!-- v -->
+
+### 协议对哪些选择点有用
+
+**真有候选表的才有得选**
+
+![选择协议对哪些选择点真有用](/img/in-post/an-ideal-operator-selection-layer-reach.svg){: style="max-height: 440px"}
+
+<aside class="notes" markdown="1">
+线性层、attention、MoE 和 SSM 层里的 kernel 能带来实际变化，其余几处帮助很小。这是主张三收益的上限。
 </aside>
 
 ---
