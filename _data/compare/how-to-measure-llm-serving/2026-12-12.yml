@@ -1,0 +1,103 @@
+# 改前 / 改后 for /versions/how-to-measure-llm-serving/2026-12-12/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "主线"
+    old: main-old.webp
+    new: main-new.webp
+    what: "主线改成范围逐步放大：一个请求 → 很多请求 → 整个系统 → GPU → 动手压测。调参和监控不在本篇了。"
+    why: "原来一篇同时讲「指标是什么」和「线上怎样调参」。后一半要用到调度、KV、CUDA Graph、PD 分离，读者读到第 2 篇时都还没学过。"
+  - title: "时间线图"
+    old: time-old.webp
+    new: time-new.webp
+    what: "换成一个有真实数字的请求：TTFT 300 ms 拆成网络、排队 185、读 prompt 102，后面 299 个间隔里有 4 次 102 ms 的卡顿。"
+    why: "原图只有 t0、t1 这样的符号，看不出 TTFT 里排队占大头，也看不出 TPOT 会盖住卡顿。"
+  - title: "均值和 P99"
+    new: p99-new.webp
+    what: "两个系统的均值都是 300 ms，每个点是一个请求。"
+    why: "原文只用文字说「要报分位数」，没有让人看到差别在哪。"
+  - title: "Goodput 怎样数"
+    new: goodput-new.webp
+    what: "6 个请求对两条延迟目标，落在绿色区域里的才计入。"
+    why: "最容易错的是把两项达标率分开算再相乘，画出来一眼就能看出只有 3 个。"
+  - title: "三个利用率"
+    new: util-new.webp
+    what: "生成和读 prompt 两种情况，GPU 利用率都是 100%，带宽利用率和 MFU 却差很多。"
+    why: "「利用率 100% 就是用满了」是最常见的误解。"
+  - title: "《线上调优》：四道限制"
+    new: limits-new.webp
+    what: "按请求走过的路，把参数归到入口、名额、每步预算、KV 池四道限制上。"
+    why: "原来是一张 22 行的参数表，看不出哪个参数管哪件事。"
+  - title: "《线上调优》：排查图（从 02 搬来）"
+    old: tree-old.webp
+    new: tree-new.webp
+    what: "结构不变，文字改成大白话，每个方框是「结论 + 列表」。图后新增一个完整的排查例子：TTFT 从 0.8 秒涨到 3 秒。"
+    why: "原图方框里只有参数名，没讲怎样一步步判断。"
+  - title: "《线上调优》：token 预算"
+    new: budget-new.webp
+    what: "4 个新 prompt 在预算 2048 和 8192 下怎样分到各步，每步多长。"
+    why: "原文只有算式。画出来才能看出：预算大了，工作量没少，只是挤进了同一步。"
+  - title: "《线上调优》：长 prompt 和短问题"
+    new: long-new.webp
+    what: "长文档每步最多读 2048 个 token，短问题的首字从 1.5 秒降到 0.2 秒，长文档只慢 8%。"
+    why: "说明这个参数换来了什么、付出了什么。"
+removed:
+  - item: "症状：用了结构化输出、`n` > 1 或大量 `logprobs` 之后变慢；指标 `request_params_n`"
+    status: 漏了
+    why: "重写症状表时丢了。《采样与结构化输出》只讲了结构化输出为什么慢。**建议补回《线上调优》的症状对照表**。"
+  - item: "MFU 与带宽指标：`estimated_flops_per_gpu_total` 等三个、开关 `--enable-mfu-metrics`，以及看板的「效率」面板"
+    status: 漏了
+    why: "02 仍在讲 MFU 和带宽利用率，线上怎样看却没有写了。v0.35.0 还有这几个指标。**建议补回《线上调优》第五章**。"
+  - item: "投机解码的接受率指标：`spec_decode_num_accepted_tokens`、`spec_decode_num_draft_tokens` 等"
+    status: 漏了
+    why: "症状表还在说「接受的 token ÷ 猜的 token」，但没写指标名，读者没法查。**建议补回同一行**。"
+  - item: "缓存块寿命指标：`kv_block_idle_before_evict_seconds` 等三个，开关 `--kv-cache-metrics`"
+    status: 漏了
+    why: "前缀命中率下降时，靠它区分是「块被挤掉了」还是「前缀变了」。**建议补回症状表的前缀那一行**。"
+  - item: "参数 `--kv-cache-memory-bytes`：直接指定每张卡的 KV 大小"
+    status: 漏了
+    why: "两个实例共用一张卡时，比按比例设更直接。**建议补回《线上调优》第四章第 5 节**。"
+  - item: "第五章：参数表、症状表、排查图、五组取舍"
+    status: 挪走
+    to: "[《线上调优》](/tuning-from-symptoms-to-parameters.html) 第二到四章"
+    why: "要先懂调度、KV 和 PD 分离，放在讲完它们之后。取舍从五组变成六组，新增「入口限流」。"
+  - item: "第六章：指标名、与压测的口径差异、8 个面板、告警"
+    status: 挪走
+    to: "[《线上调优》](/tuning-from-symptoms-to-parameters.html) 第五章"
+    why: "同上。面板 8 原来是「效率」，现在是「入口」，见上面漏掉的那一项。"
+  - item: "启动时报 KV 不够、启动 OOM"
+    status: 挪走
+    to: "[《线上调优》](/tuning-from-symptoms-to-parameters.html) 第四章第 5 节"
+    why: "从症状表挪到讲显存怎样分的地方，写明两种报错各怎么办。"
+  - item: "图：指标体系的四组思维导图；表：18 行的指标总览"
+    status: 合并
+    to: "本篇第二到五章，每章讲一组"
+    why: "一次给 18 个定义记不住，改成用到时再讲。"
+  - item: "表：每个数由谁测、一个样本多长"
+    status: 合并
+    to: "本篇第三章第 2 节（样本是什么）；[《线上调优》](/tuning-from-symptoms-to-parameters.html) 第五章第 2 节（服务端与压测的差别）"
+    why: "只留会造成误读的差别。"
+  - item: "六个常见误区（长文）"
+    status: 合并
+    to: "本篇第六章第 4 节的「六种常见的误读」表；「显存占用越高越好」在第五章第 2 节"
+    why: "改成「看到的、容易得出的结论、实际上」三列。"
+  - item: "表：指标与优化方向的对应（10 行）；分析顺序 6 步"
+    status: 合并
+    to: "[《线上调优》](/tuning-from-symptoms-to-parameters.html) 的症状对照表与排查图"
+    why: "原表只写到「减少排队」这样的方向，新表直接写参数。"
+  - item: "表：Goodput 的 6 个请求"
+    status: 合并
+    to: "本篇第四章第 2 节的图"
+    why: "同样是 6 个请求，画成图更直观。"
+  - item: "`vllm bench` 四个子命令的表格"
+    status: 合并
+    to: "本篇第六章第 1 节的一段话"
+    why: "只展开最常用的 `serve`。"
+  - item: "`--enable-prefix-caching`、`--block-size`、CUDA Graph 捕获尺寸的规则"
+    status: 合并
+    to: "[《KV Cache》](/kv-cache-memory-core.html)、[《GPU 执行》](/gpu-execution-kernels-and-graphs.html)"
+    why: "默认就是对的，平时不用调，参数表里不再列。"
+  - item: "参数表的「定义位置」列，指标和压测代码的源码路径"
+    status: 删了
+    why: "对选参数没有帮助，换个版本就会变。"
+  - item: "8 个面板各自的 PromQL"
+    status: 删了
+    why: "留 3 条有代表性的写法，其余照着换指标名即可。需要整套查询的话可以恢复。"

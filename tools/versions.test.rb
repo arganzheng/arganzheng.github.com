@@ -4,6 +4,7 @@ require 'tmpdir'
 require 'open3'
 require 'json'
 require_relative '../_plugins/versions'
+require_relative 'versions-diff'
 
 class VersionsTest < Minitest::Test
   OLD = <<~MD
@@ -30,12 +31,12 @@ class VersionsTest < Minitest::Test
   MD
 
   def rows(old, new, others = [], pool = nil)
-    Versions.compare(Versions.items(old), Versions.items(new), others, pool).to_h { |r| [r['title'], r] }
+    VersionsDiff.compare(VersionsDiff.items(old), VersionsDiff.items(new), others, pool).to_h { |r| [r['title'], r] }
   end
 
   def test_items_in_reading_order
     assert_equal [%w[section 一、调度], %w[figure 两个请求排队], %w[figure 一轮调度], %w[table 调度参数], ['section', '1.2 抢占与重算']],
-                 Versions.items(OLD).map { |i| [i.kind, i.title] }
+                 VersionsDiff.items(OLD).map { |i| [i.kind, i.title] }
   end
 
   def test_numbering_is_ignored_and_the_rest_is_missing
@@ -45,7 +46,7 @@ class VersionsTest < Minitest::Test
   end
 
   def test_same_file_is_kept_and_other_posts_are_named
-    other = { 'title' => 'B', 'url' => '/b.html', 'items' => Versions.items("### 3. 抢占与重算\n") }
+    other = { 'title' => 'B', 'url' => '/b.html', 'items' => VersionsDiff.items("### 3. 抢占与重算\n") }
     r = rows(OLD, "![新标题](/img/in-post/queue.svg)\n", [other])
     assert_equal 'kept', r['两个请求排队']['status']
     assert_equal ['moved', '/b.html'], [r['1.2 抢占与重算']['status'], r['1.2 抢占与重算']['to']['url']]
@@ -54,12 +55,28 @@ class VersionsTest < Minitest::Test
   def test_rewritten_section_points_at_the_closest_one
     text = '调度器先看等待队列里的请求，再按预算分配本轮的词元，显存不够时抢占最后来的那个请求并把它放回队首等待重算。'
     post = lambda do |body|
-      { 'title' => 'N', 'url' => '/n.html', 'items' => Versions.items(body) }
+      { 'title' => 'N', 'url' => '/n.html', 'items' => VersionsDiff.items(body) }
     end
-    pool = Versions.pool([post.call("## 谁先跑\n\n#{text}多写一句。\n\n## 量化\n\n把权重从十六位压到四位，精度损失由校准集估计，和前面讲的内容完全无关。\n")])
+    pool = VersionsDiff.pool([post.call("## 谁先跑\n\n#{text}多写一句。\n\n## 量化\n\n把权重从十六位压到四位，精度损失由校准集估计，和前面讲的内容完全无关。\n")])
     r = rows("## 队列与抢占\n\n#{text}\n\n## 采样\n\n温度越高分布越平，核采样只保留累计概率最大的那些候选，然后重新归一化再抽取。\n", '', [], pool)
     assert_equal ['similar', '谁先跑'], [r['队列与抢占']['status'], r['队列与抢占']['to']['item']]
     assert_equal 'missing', r['采样']['status']
+  end
+
+  Site = Struct.new(:source, :data)
+
+  def test_compare_data_is_checked
+    Dir.mktmpdir do |d|
+      FileUtils.mkdir_p("#{d}/img/versions/a/2026-01-02/compare")
+      File.write("#{d}/img/versions/a/2026-01-02/compare/x-new.webp", '')
+      change = { 'title' => 't', 'new' => 'x-new.webp', 'what' => 'w', 'why' => 'y' }
+      removed = { 'item' => 'i', 'status' => '挪走', 'why' => 'y' }
+      data = ->(c, r) { Versions.compare_data(Site.new(d, { 'compare' => { 'a' => { '2026-01-02' => { 'changes' => [c], 'removed' => [r] } } } }), 'a', '2026-01-02') }
+      assert_equal [{ 'status' => '挪走', 'count' => 1 }], data.call(change, removed)['counts']
+      assert_raises(RuntimeError) { data.call(change.merge('old' => 'gone.webp'), removed) }
+      assert_raises(RuntimeError) { data.call(change, removed.merge('status' => '其他')) }
+      assert_nil Versions.compare_data(Site.new(d, {}), 'a', '2026-01-02')
+    end
   end
 
   # tools/versions.py in a throwaway repository: save, edit the figure, sync, restore, retire

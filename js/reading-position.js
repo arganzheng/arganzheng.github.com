@@ -3,8 +3,7 @@
 
     var meta = document.querySelector('.post-container .post-length, .post-length');
     var article = meta && document.querySelector('.post-container');
-    if (!article || article.classList.contains('moments') ||
-        document.documentElement.classList.contains('pane')) return; // shown inside the version compare page
+    if (!article || article.classList.contains('moments')) return;
 
     var key = 'readpos:' + location.pathname;
     var endSelector = '.post-license, .pager, .backlinks, .related-posts, .comment';

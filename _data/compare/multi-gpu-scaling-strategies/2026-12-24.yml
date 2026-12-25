@@ -1,0 +1,168 @@
+# 改前 / 改后 for /versions/multi-gpu-scaling-strategies/2026-12-24/compare.html; format: _plugins/versions.rb
+changes:
+  - title: "主线图"
+    old: c-main-old.webp
+    new: c-main-new.webp
+    what: "改成一个问题：一份模型装得下吗？装得下就复制（DP），装不下就切（TP / PP / EP / CP），最后叠起来放到机器上。"
+    why: "先讲 DP，再讲四种切法，和正文章节一一对应。"
+  - title: "同样 8 张卡差多少"
+    new: c-eight-new.webp
+    what: "新增一张图：TP8、PP2×TP4、DP2×TP4 每张卡放多少权重、剩多少给 KV、能放多少请求。"
+    why: "一开始就给出能比较的数字。"
+  - title: "DP：请求发给谁"
+    old: c-dp-old.webp
+    new: c-dp-new.webp
+    what: "新增一张图：两个副本的负载分怎样算，同一段 system prompt 为什么要算两遍。"
+    why: "原文只说「按负载分发」，没说怎样算。"
+  - title: "TP：两张卡算一个小矩阵"
+    old: c-tp2-old.webp
+    new: c-tp2-new.webp
+    what: "原来用 5 张只有形状的图讲列切和行切，现在用一张图把真实数值从头算到尾。"
+    why: "看得到部分和 [1, 2] 和 [10, 4] 怎样加成 [11, 6]。"
+  - title: "TP：放进一层 Transformer"
+    old: c-tpl-old.webp
+    new: c-tpl-new.webp
+    what: "按 Llama-3-70B、TP = 8 重画：每卡 8 个头、1 个 KV 头、前馈 3584 维，两处合并。"
+    why: "和全系列用同一个例子，也说明了 KV 为什么跟着切。"
+  - title: "PP：KV 怎样分段"
+    new: c-ppkv-new.webp
+    what: "新增一张图：四段用同样的块编号，各存自己那些层的 KV。"
+    why: "原文用文字讲，不容易想象。"
+  - title: "PP：几批请求同时在路上"
+    old: c-ppb-old.webp
+    new: c-ppb-new.webp
+    what: "原图是训练式的「填满、稳定、排空」。改成推理的情形：只有一批时三段空闲，四批错开后填满，同一批隔四格才走下一步。"
+    why: "说明单个请求为什么不会变快。"
+  - title: "EP：默认做法"
+    old: c-ep1-old.webp
+    new: c-ep1-new.webp
+    what: "改正：vLLM 在 H100 上默认先收齐全部 token、各算各的专家、再相加分回去，不是原文讲的 all-to-all。用 4 个 token、4 个专家把数值算完。"
+    why: "原文讲的是另一种后端的做法。"
+  - title: "EP：按需发送"
+    old: c-ep2-old.webp
+    new: c-ep2-new.webp
+    what: "同一个例子，只发 2 份。后面补一张表，说明卡多到什么程度才划算。"
+    why: "两种做法用同一组数，能直接对比。"
+  - title: "EP：副本要一起走"
+    new: c-ep3-new.webp
+    what: "新增一节和一张图：没有请求的副本也要跑空批次，每 16 步一起决定停不停。"
+    why: "原文没有讲，部署 MoE 时会直接碰到。"
+  - title: "CP：PCP"
+    old: c-pcp-old.webp
+    new: c-pcp-new.webp
+    what: "改讲 vLLM 实际的做法。图里画出一头一尾配对后两张卡各算 68 次。"
+    why: "原文以 Ring Attention 为主，而 vLLM 没有用它。"
+  - title: "CP：DCP"
+    new: c-dcp-new.webp
+    what: "新增：KV 分开存以后，两张卡的结果怎样合并成和单卡一样的 27.5。"
+    why: "讲清为什么能分开算。"
+  - title: "通信与计算重叠"
+    old: c-dbo-old.webp
+    new: c-dbo-new.webp
+    what: "改正依赖关系：同一批数据通信没做完，下一层不能开始。能重叠是因为拆成了两半。"
+    why: "原图会让人以为下一层可以先算。"
+  - title: "挪到《并行策略全景》：Ring Attention 动画"
+    new: c-mv1-new.webp
+    what: "动画从 09 挪到讲 Ring Attention 的地方，补一段说明。09 里留下一张图和一张对照表。"
+    why: "vLLM 没有用 Ring Attention，动画放在讲它的文章里更合适。"
+  - title: "挪到《并行策略全景》：分块流水"
+    new: c-mv2-new.webp
+    what: "原来目标文章只有一张表，按 09 的旧图重画后补上。"
+    why: "挪到讲专家通信的地方，09 不再重复。"
+  - title: "挪到《现代 LLM 结构 06 MoE》：专家矩阵填不满"
+    new: c-mv3-new.webp
+    what: "按 09 的旧图重画后补上。"
+    why: "挪到讲专家计算的地方，09 只留结论。"
+  - title: "挪到《现代 LLM 结构 06 MoE》：grouped GEMM"
+    new: c-mv4-new.webp
+    what: "按 09 的旧图重画后补上。"
+    why: "挪到讲专家计算的地方，09 只留结论。"
+removed:
+  - item: "Ring Attention 的逐步演示、GPU 0 的四步"
+    status: 挪走
+    to: "[《并行策略全景》](/parallelism-strategies-which-state-to-shard.html) 第四章第 2 节"
+    why: "vLLM 没有用 Ring Attention。本篇第六章第 4 节留一张图和一张对照表。"
+  - item: "分块流水的四张图（边发 token 边算专家）"
+    status: 挪走
+    to: "[《并行策略全景》](/parallelism-strategies-which-state-to-shard.html) 第六章第 5 节"
+    why: "四张合成一张，那边原来只有表。"
+  - item: "grouped GEMM 与专家矩阵填不满的三张图"
+    status: 挪走
+    to: "[《MoE 的路由、专家并行与负载均衡》](/moe-compute-and-communication.html) 第六章第 2 节"
+    why: "合成两张。本篇第五章第 2 节留一段说明。"
+  - item: "图和表：列切、行切、部分和（5 张图）"
+    status: 合并
+    to: "本篇第三章第 2 节的一张图"
+    why: "用真实数值从头算到尾。"
+  - item: "图：all-to-all 分发与合并、按专家分组、执行全图（6 张）"
+    status: 合并
+    to: "本篇第五章第 2、3 节的两张图"
+    why: "每一步都有数值。原文讲的不是 H100 上的默认做法，已改正。"
+  - item: "图：TP 与 EP 的切法对比、注意力用 TP 而专家用 EP；表：TP × EP 的分配"
+    status: 合并
+    to: "本篇第五章第 4 节的一张图"
+    why: "改用 8 张卡、64 个专家的同一个例子。"
+  - item: "表：DP=2 与 TP=2 的对比（9 行）"
+    status: 合并
+    to: "本篇第二章第 4 节（DP2×TP4 与 TP8）"
+    why: "换成 8 张卡的真实数字，保留权重、KV、延迟、前缀缓存、坏一张卡这几项。"
+  - item: "表：不同互联对 TP 的适合度（用星级表示）"
+    status: 合并
+    to: "本篇第三章第 6 节"
+    why: "换成传输时间：机内 2.6 ms，跨机 23.5 ms。"
+  - item: "PP 什么时候适合、对 KV 的影响（两节长文）"
+    status: 合并
+    to: "本篇第四章第 1、4 节"
+    why: "原文说「各段要同步释放 KV」，不对：调度器只有一个，收回一次编号就行。"
+  - item: "两张并行策略选择表、按模型规模的推荐表"
+    status: 合并
+    to: "本篇第七章第 6 节"
+    why: "三张表内容重复。"
+  - item: "表：链路带宽、主要的数据移动"
+    status: 合并
+    to: "本篇第七章第 2 节"
+    why: "只留推理每一步会走的链路。"
+  - item: "表：多卡部署里的几个对象（8 行）"
+    status: 合并
+    to: "权重分片、KV 块、调度结果在[总结篇](/deep-dive-into-vllm-series-recap-and-self-test.html)的对象总表；通信组、交结果的 worker 在本篇第七章第 1、3 节"
+    why: "在用到的地方讲。"
+  - item: "没有重叠 / 有重叠的两张时间线"
+    status: 合并
+    to: "本篇第七章第 4 节的一张图"
+    why: "原图依赖关系画错了：通信没做完，下一层不能开始。"
+  - item: "容量因子与负载均衡损失，两张配图"
+    status: 删了
+    to: "[《MoE 的路由、专家并行与负载均衡》](/moe-compute-and-communication.html) 第七章已有更细的讲解"
+    why: "属于训练侧的做法，推理不能丢 token。本篇第五章第 6 节留两句话和链接。"
+  - item: "NCCL 的原语、算法、协议和 9 个环境变量"
+    status: 删了
+    to: "[《nccl-tests、调优与排障》](/nccl-tests-tuning-and-debugging-hangs.html)等通信系列文章已有"
+    why: "重复。本篇留排查的四步、`NCCL_DEBUG=INFO` 和应用侧症状表。"
+  - item: "表：vLLM 通信后端的三层抽象"
+    status: 删了
+    to: "[《推理侧的通信》](/inference-communication-custom-all-reduce-and-kv-transfer.html)已有"
+    why: "重复。本篇第三章第 5 节留「按大小选哪种实现」的表。"
+  - item: "表：训练与推理的 PP 有什么不同"
+    status: 删了
+    to: "[《并行策略全景》](/parallelism-strategies-which-state-to-shard.html) 第一章第 2 节的「训练侧与推理侧并行策略的对照」"
+    why: "重复，那张表更全。"
+  - item: "表：MoE 专家后端的文件清单"
+    status: 删了
+    to: "[《MoE 层（上）》](/moe-layer-operators-computation-and-implementations.html)已有"
+    why: "重复。"
+  - item: "图：用 Event 连接计算流与通信流"
+    status: 删了
+    to: "[《PyTorch 的通信栈》](/pytorch-communication-stack-processgroupnccl-and-streams.html)已有"
+    why: "重复。"
+  - item: "图：Reduce-Scatter 后先算局部"
+    status: 删了
+    to: "[《通信算子》](/communication-operators-all-reduce-and-overlap.html)已有"
+    why: "重复。"
+  - item: "图：TP 层的简化图、all-reduce 在关键路径上、NVLink 与网络的拓扑"
+    status: 删了
+    to: "本篇第三章第 3 节、第七章第 1 节的图里已包含"
+    why: "和留下的图重复。"
+  - item: "表：分布式源码导航（5 行）"
+    status: 删了
+    to: "[《鸟瞰 vLLM》](/vllm-request-lifecycle-overview.html) 有全系列的源码导航"
+    why: "各文件在讲到它的文章里引用。"
