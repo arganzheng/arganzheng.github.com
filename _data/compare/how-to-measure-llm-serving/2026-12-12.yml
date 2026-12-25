@@ -41,20 +41,25 @@ changes:
     why: "说明这个参数换来了什么、付出了什么。"
 removed:
   - item: "症状：用了结构化输出、`n` > 1 或大量 `logprobs` 之后变慢；指标 `request_params_n`"
-    status: 漏了
-    why: "重写症状表时丢了。《采样与结构化输出》只讲了结构化输出为什么慢。**建议补回《线上调优》的症状对照表**。"
+    status: 挪走
+    to: "[《线上调优》](/tuning-from-symptoms-to-parameters.html) 第三章第 3 节"
+    why: "症状表里分成两行：结构化输出、`n` 和 `logprobs`，各写了确认方法和办法。"
   - item: "MFU 与带宽指标：`estimated_flops_per_gpu_total` 等三个、开关 `--enable-mfu-metrics`，以及看板的「效率」面板"
-    status: 漏了
-    why: "02 仍在讲 MFU 和带宽利用率，线上怎样看却没有写了。v0.35.0 还有这几个指标。**建议补回《线上调优》第五章**。"
+    status: 挪走
+    to: "[《线上调优》](/tuning-from-symptoms-to-parameters.html) 第五章"
+    why: "指标表、看板的面板 9 和 3 条查询都有，并说明两个利用率合起来怎样看。"
   - item: "投机解码的接受率指标：`spec_decode_num_accepted_tokens`、`spec_decode_num_draft_tokens` 等"
-    status: 漏了
-    why: "症状表还在说「接受的 token ÷ 猜的 token」，但没写指标名，读者没法查。**建议补回同一行**。"
+    status: 挪走
+    to: "[《线上调优》](/tuning-from-symptoms-to-parameters.html) 第三章第 3 节、第五章"
+    why: "症状表里写了指标名，第五章有接受率的查询。"
   - item: "缓存块寿命指标：`kv_block_idle_before_evict_seconds` 等三个，开关 `--kv-cache-metrics`"
-    status: 漏了
-    why: "前缀命中率下降时，靠它区分是「块被挤掉了」还是「前缀变了」。**建议补回症状表的前缀那一行**。"
+    status: 挪走
+    to: "[《线上调优》](/tuning-from-symptoms-to-parameters.html) 第三章第 3 节、第五章"
+    why: "前缀命中率下降分成两行：prompt 开头变了、缓存被挤掉了，靠这个指标区分。"
   - item: "参数 `--kv-cache-memory-bytes`：直接指定每张卡的 KV 大小"
-    status: 漏了
-    why: "两个实例共用一张卡时，比按比例设更直接。**建议补回《线上调优》第四章第 5 节**。"
+    status: 挪走
+    to: "[《线上调优》](/tuning-from-symptoms-to-parameters.html) 第四章第 5 节"
+    why: "和按比例设放在一起，说明两种设法的差别。"
   - item: "第五章：参数表、症状表、排查图、五组取舍"
     status: 挪走
     to: "[《线上调优》](/tuning-from-symptoms-to-parameters.html) 第二到四章"
@@ -62,7 +67,7 @@ removed:
   - item: "第六章：指标名、与压测的口径差异、8 个面板、告警"
     status: 挪走
     to: "[《线上调优》](/tuning-from-symptoms-to-parameters.html) 第五章"
-    why: "同上。面板 8 原来是「效率」，现在是「入口」，见上面漏掉的那一项。"
+    why: "同上。面板 8 换成「入口」，原来的「效率」是面板 9。"
   - item: "启动时报 KV 不够、启动 OOM"
     status: 挪走
     to: "[《线上调优》](/tuning-from-symptoms-to-parameters.html) 第四章第 5 节"
@@ -100,4 +105,4 @@ removed:
     why: "对选参数没有帮助，换个版本就会变。"
   - item: "8 个面板各自的 PromQL"
     status: 删了
-    why: "留 3 条有代表性的写法，其余照着换指标名即可。需要整套查询的话可以恢复。"
+    why: "留 6 条有代表性的写法，其余照着换指标名即可。"

@@ -1293,7 +1293,7 @@ flowchart LR
 
 <!-- v -->
 
-### 上线以后看什么：八个面板
+### 上线以后看什么：九个面板
 
 | 面板 | 看什么 |
 |---|---|
@@ -1305,9 +1305,10 @@ flowchart LR
 | 6 前缀命中率 | 有没有突然下降 |
 | 7 请求和每步的大小 | 有没有新出现的超长请求 |
 | 8 入口 | 拒绝的请求有没有变多 |
+| 9 效率（选看） | MFU 和带宽利用率有没有一起下降 |
 
 <aside class="notes" markdown="1">
-原文：[/tuning-from-symptoms-to-parameters.html#五上线以后看什么](/tuning-from-symptoms-to-parameters.html#五上线以后看什么)。服务端和 `vllm bench` 差四处：TTFT 不含网络；ITL 每步记一次，投机一步出 3 个 token 也只记一次；排队只算第一次；服务端没有 Goodput，要在网关或请求日志里逐个请求算。五条告警：延迟超标、容量不足、反复抢占、前缀命中率骤降、请求出错。KV 用量 95% 本身不该告警。
+原文：[/tuning-from-symptoms-to-parameters.html#五上线以后看什么](/tuning-from-symptoms-to-parameters.html#五上线以后看什么)。服务端和 `vllm bench` 差四处：TTFT 不含网络；ITL 每步记一次，投机一步出 3 个 token 也只记一次；排队只算第一次；服务端没有 Goodput，要在网关或请求日志里逐个请求算。五条告警：延迟超标、容量不足、反复抢占、前缀命中率骤降、请求出错。KV 用量 95% 本身不该告警。面板 9 要加 `--enable-mfu-metrics`，数字是按模型结构估算的：生成为主时带宽约七成、MFU 约一成，是正常的；两个都低，才说明 GPU 没吃饱。
 </aside>
 
 ---

@@ -36,7 +36,7 @@ flowchart TB
         C2 -- "知道有哪些限制，才能判断碰到了哪一道" --> C3
     end
     C4["<b>动手之前先算账（第四章）</b><br/>• 六笔账，每笔都是拿一个指标换另一个<br/>• 能用具体数字说出换得值不值"]
-    C5["<b>上线以后看什么（第五章）</b><br/>• 八个面板、五条告警<br/>• 服务端的数和压测的数差在哪"]
+    C5["<b>上线以后看什么（第五章）</b><br/>• 九个面板、五条告警<br/>• 服务端的数和压测的数差在哪"]
     FIND -- "找到了参数，还不知道该调多少" --> C4
     C4 -- "调完要验收，之后负载还会变" --> C5
     C5 -. "指标又变差了" .-> FIND
@@ -177,15 +177,25 @@ Table: 一次 TTFT 变差时，看板上的数
 | TPOT 均值高 | 处理中的请求多，上下文长 | `max_num_seqs` ↓，或 `kv_cache_dtype=fp8` | 吞吐 ↓，或精度要验证 |
 | ITL 只有 P99 高 | 没有抢占，`iteration_tokens_total` 里有接近预算的大步 | `max_num_batched_tokens` ↓，或 PD 分离 | 新请求读得慢，TTFT ↑ |
 | 抢占频繁 | `num_preemptions` 一直在涨 | `kv_cache_dtype=fp8`，`max_num_seqs` ↓，`watermark` 0.01 到 0.05 | 并发 ↓ |
-| 前缀命中率下降 | `prefix_cache_hits` ÷ `prefix_cache_queries` | 查 prompt 开头是不是混进了时间戳，工具定义的顺序有没有变；开 `kv_offloading_size` | 占用 CPU 内存 |
+| 前缀命中率下降，prompt 开头变了 | `prefix_cache_hits` ÷ `prefix_cache_queries` 下降，`kv_block_idle_before_evict_seconds` 没有变短 | 查开头是不是混进了时间戳，工具定义的顺序有没有变 | 要改上游的 prompt 模板 |
+| 前缀命中率下降，缓存被挤掉了 | 命中率下降，同时 `kv_block_idle_before_evict_seconds` 变短 | 扩大 KV 池，或开 `kv_offloading_size` | 占用 CPU 内存 |
 | 吞吐低，GPU 有空闲 | GPU 时间线上有空隙 | 查有没有关掉异步调度或 CUDA Graph；`api_server_count` ↑ | 占用更多 CPU |
 | 多个 LoRA 时，部分请求等很久 | `num_requests_waiting_by_reason` 的 `deferred` 一直不为 0 | `max_loras` ↑ | adapter 占用更多显存 |
-| 开了投机解码反而变慢 | 接受的 token ÷ 猜的 token 太低，或并发很高 | 每次少猜几个；高并发的实例关掉它 | 低并发时的收益变小 |
+| 开了投机解码反而变慢 | `spec_decode_num_accepted_tokens` ÷ `spec_decode_num_draft_tokens` 太低，或并发很高 | 每次少猜几个；高并发的实例关掉它 | 低并发时的收益变小 |
+| 用了结构化输出，首字变慢 | 只有带 schema 的请求慢，`deferred` 的等待数跟着上涨 | 复用同一个 schema，别每次请求都生成新的 | schema 不能随意变 |
+| `n` 大于 1，或要了很多 `logprobs` 以后变慢 | `request_params_n` 里大于 1 的变多；`logprobs` 没有指标，要查请求日志 | 限制 `n`；用不到就不要 `logprobs`，也可以用 `max_logprobs` 限制个数 | 少几个备选答案，或少一些概率信息 |
 | 突发流量时大家都超时 | `num_requests_waiting` 突然上升 | 设 `max_num_queued_tokens`，超出的返回 503；提前加副本 | 部分请求被拒绝 |
 
 Table: 症状、确认方法与先动的参数
 
-每一行背后的机制，请求和 KV 的部分在[《Scheduler》](/scheduler-batch-and-fairness.html)和[《KV Cache》](/kv-cache-memory-core.html)，异步调度、CUDA Graph 和投机解码在[《GPU 执行》](/gpu-execution-kernels-and-graphs.html)，LoRA 在[《请求形态的扩展》](/request-shapes-multi-lora-and-multimodal.html)，加卡和加副本在[《Multi-GPU》](/multi-gpu-scaling-strategies.html)和[《PD 分离》](/prefill-decode-disaggregation.html)，把 KV 放到 CPU 内存在[《KV 分层与共享》](/tiered-and-shared-kv-cache.html)。
+**说明**：
+
+- **前缀命中率下降，要先分清是哪一种**。`kv_block_idle_before_evict_seconds` 记的是：一个 KV 块从分配出来或最后一次命中，到被别的请求占走，隔了多久。比如同一段 system prompt 平均 60 秒来一次，这个时间从 300 秒缩短到 20 秒，说明块还没等到下一次就被挤掉了，要扩大 KV 池；如果还是 300 秒，块一直都在，那就是 prompt 的开头变了，对不上。有多个副本时，还要查请求有没有按前缀分到同一个副本（[《Multi-GPU》](/multi-gpu-scaling-strategies.html)）。这个指标要加 `--kv-cache-metrics` 才有，默认只抽查 1% 的块。
+- **结构化输出主要慢在第一次**。新的 schema 要先编译，复杂的要几十到几百毫秒，这段时间请求在等待，直接加在 TTFT 上。同一个 schema 再来，就不用重新编译了。之后每一步还要在 CPU 上标出哪些 token 合法，这类请求很多时，每一步也会变慢。
+- **`n` 是翻倍的请求**。`n=4` 的一个请求，引擎会当成 4 个来跑：占 4 个名额，各自生成、各自占 KV，只有相同的 prompt 部分可以共用。用户请求数没有变，处理中的请求却多了 3 倍，原因往往在这里。
+- **`logprobs` 每一步都有代价**。每生成一个 token，都要在整个词表里挑出概率最大的几个，再传回 CPU、转成文字发出去。要的个数越多，这些工作越多。
+
+每一行背后的机制，请求和 KV 的部分在[《Scheduler》](/scheduler-batch-and-fairness.html)和[《KV Cache》](/kv-cache-memory-core.html)，异步调度、CUDA Graph 和投机解码在[《GPU 执行》](/gpu-execution-kernels-and-graphs.html)，结构化输出在[《采样与结构化输出》](/output-changes-sampling-and-structured-output.html)，LoRA 在[《请求形态的扩展》](/request-shapes-multi-lora-and-multimodal.html)，加卡和加副本在[《Multi-GPU》](/multi-gpu-scaling-strategies.html)和[《PD 分离》](/prefill-decode-disaggregation.html)，把 KV 放到 CPU 内存在[《KV 分层与共享》](/tiered-and-shared-kv-cache.html)。
 
 ## 四、动手之前先算账
 
@@ -272,7 +282,10 @@ H100 上 `max_num_seqs` 默认是 1024，这个例子里碰不到：KV 池约 50
 
 vLLM 启动时先装权重，再捕获 CUDA Graph、跑一遍预热，**然后量一下实际还剩多少显存**，留出安全余量，其余全部给 KV 池。因为是实测，所以在 NVIDIA 卡上 `gpu_memory_utilization` 默认就是 1.0，不需要为了多要一点 KV 去调它。手动设成 0.9，只会白白少掉一成。
 
-只有一种情况要设：同一张卡上还有 vLLM 看不见的东西，例如另一个实例、训练进程，或者启动以后才分配显存的组件。两个实例共用一张卡，就各设 0.5 以下。
+只有一种情况要设：同一张卡上还有 vLLM 看不见的东西，例如另一个实例、训练进程，或者启动以后才分配显存的组件。这时有两种设法：
+
+- **按比例**：两个实例共用一张卡，就各设 `--gpu-memory-utilization` 0.5 以下。这个比例要装下权重、CUDA Graph 和 KV 池，KV 池最后有多大，要启动后才知道。
+- **直接指定 KV 池的大小**：`--kv-cache-memory-bytes 20G`，每张卡的 KV 池就是 20 GiB，两个实例各拿多少一眼能看出来。设了它，`gpu_memory_utilization` 就不起作用，vLLM 也不再按实测的剩余显存分配，所以要自己留出余量：设大了，启动时会显存不足。
 
 启动后先看这一行日志，它给出真正的容量：
 
@@ -324,15 +337,18 @@ $$\text{上限} = \text{TTFT 目标} \times \text{每秒能读多少 prompt toke
 | 输出平均多快 | `request_time_per_output_token_seconds` | 每个请求一个数 |
 | 总时长 | `e2e_request_latency_seconds` |  |
 | 时间花在哪一段 | `request_queue_time_seconds`<br/>`request_prefill_time_seconds`<br/>`request_decode_time_seconds` | 排队、读 prompt、生成 |
-| 现在有多少请求 | `num_requests_running`<br/>`num_requests_waiting_by_reason` | 等待的原因分两种：`capacity` 是碰到了限制，`deferred` 是在等 LoRA 名额或 KV 传输 |
+| 现在有多少请求 | `num_requests_running`<br/>`num_requests_waiting_by_reason` | 等待的原因分两种：`capacity` 是碰到了限制，`deferred` 是在等 LoRA 名额、KV 传输或 schema 编译 |
 | KV 池 | `kv_cache_usage_perc`<br/>`num_preemptions` | 1 表示 100%。只作为缓存留着的块算空闲 |
 | 单个请求被抢占几次 | `request_num_preemptions` | 第一个桶里同时有 0 次和 1 次的请求 |
 | 前缀命中率 | `prefix_cache_hits`<br/>`prefix_cache_queries` | 单位是 token |
 | prompt 从哪来 | `prompt_tokens_by_source` | `local_compute` 是真正要算的，另外两种来自本机缓存和外部传输 |
 | 每步多大 | `iteration_tokens_total` | 看预算用满了没有 |
-| 请求长什么样 | `request_prompt_tokens`<br/>`request_generation_tokens` | 负载变了，这里最先看出来 |
+| 请求长什么样 | `request_prompt_tokens`<br/>`request_generation_tokens`<br/>`request_params_n` | 负载变了，这里最先看出来。最后一个是每个请求要几份答案 |
 | 产出 | `generation_tokens`<br/>`request_success` | 后者按结束原因分类 |
 | 入口拒绝了多少 | `admission_rejections` | 按触发的是哪个上限分类 |
+| 投机解码猜得准不准 | `spec_decode_num_accepted_tokens`<br/>`spec_decode_num_draft_tokens` | 前者除以后者是接受率。配置了投机解码才有 |
+| 缓存的块能留多久 | `kv_block_idle_before_evict_seconds`<br/>`kv_block_lifetime_seconds`<br/>`kv_block_reuse_gap_seconds` | 分别是被占走前闲了多久、一共留了多久、两次命中隔多久。要加 `--kv-cache-metrics` |
+| 算力和显存带宽用了多少 | `estimated_flops_per_gpu`<br/>`estimated_read_bytes_per_gpu`<br/>`estimated_write_bytes_per_gpu` | 按模型结构估算，不是硬件计数。要加 `--enable-mfu-metrics` |
 
 Table: 常用的 vLLM 指标（v0.35.0）
 
@@ -355,7 +371,7 @@ Table: 服务端指标与压测口径的四处差别
 
 分别看达标比例时，目标最好落在直方图的边界上。TTFT 默认的边界有 0.25、0.5、0.75、1.0 秒；ITL 和 TPOT 有 0.01、0.025、0.05、0.075、0.1 秒。TPOT 目标是 15 ms，就落在 10 和 25 之间，只能得到估计值，可以用 `--custom-histogram-buckets` 加一个边界。
 
-### 3. 八个面板
+### 3. 九个面板
 
 | 面板 | 画什么 | 看什么 |
 |---|---|---|
@@ -367,8 +383,9 @@ Table: 服务端指标与压测口径的四处差别
 | 6 前缀命中率 | 命中的 token ÷ 查询的 token | 突然下降，多半是上游改了 prompt 模板 |
 | 7 请求和每步的大小 | prompt 长度的 P50 和 P99，每步 token 数的分布 | 有没有新出现的超长请求，预算是不是一直用满 |
 | 8 入口 | 每秒拒绝的请求数 | 拒绝变多，该加副本了 |
+| 9 效率（选看） | MFU，显存带宽利用率；开了投机解码再加接受率 | 延迟没变、效率却下降，说明同样的卡做的事变少了 |
 
-Table: 线上看板的 8 个面板
+Table: 线上看板的 9 个面板
 
 面板 2 到 5 对应排查图的几个分叉点，出问题时按这个顺序看就行。几条常用的查询：
 
@@ -379,7 +396,27 @@ histogram_quantile(0.99, sum by (le) (rate(vllm:time_to_first_token_seconds_buck
 rate(vllm:num_preemptions_total[5m])
 # 前缀命中率
 rate(vllm:prefix_cache_hits_total[5m]) / rate(vllm:prefix_cache_queries_total[5m])
+# MFU：除以一张 H100 的 BF16 峰值 989 TFLOPS
+rate(vllm:estimated_flops_per_gpu_total[1m]) / 989e12
+# 显存带宽利用率：除以一张 H100 的 3.35 TB/s
+(rate(vllm:estimated_read_bytes_per_gpu_total[1m])
+  + rate(vllm:estimated_write_bytes_per_gpu_total[1m])) / 3.35e12
+# 投机解码的接受率
+rate(vllm:spec_decode_num_accepted_tokens_total[5m])
+  / rate(vllm:spec_decode_num_draft_tokens_total[5m])
 ```
+
+面板 9 的两个利用率要合起来看（[《如何衡量 LLM Serving》](/how-to-measure-llm-serving.html#五gpu-用得怎么样)算过这个例子）：
+
+| 显存带宽利用率 | MFU | 说明 |
+|---|---|---|
+| 高，约七成 | 低，约一成 | 以生成为主，正常。想更快，要减小 KV 或让更多请求一起算 |
+| 低 | 高，约四成 | 以读 prompt 为主，正常 |
+| 低 | 低 | GPU 没吃饱。先看请求够不够多，再查通信和 CPU |
+
+Table: 显存带宽利用率和 MFU 合起来怎么看
+
+这两个数是按模型结构和每步的 token 数估出来的，适合看趋势，和自己的昨天比，不适合拿去和别人的绝对值比。
 
 ### 4. 五条告警
 
@@ -406,7 +443,7 @@ rate(vllm:prefix_cache_hits_total[5m]) / rate(vllm:prefix_cache_queries_total[5m
 3. 把 `max_model_len` 设成业务实际需要的长度，`gpu_memory_utilization` 不要动；
 4. 设好入口上限，让过载时一部分请求尽早失败，而不是全部超时；
 5. 从低到高压测一组请求速率，确认 Goodput 最高的那一点；
-6. 接上八个面板和五条告警，再放流量。
+6. 接上九个面板和五条告警，再放流量。
 
 ## 七、自测
 
@@ -422,7 +459,7 @@ rate(vllm:prefix_cache_hits_total[5m]) / rate(vllm:prefix_cache_queries_total[5m
 
    <details markdown="1"><summary>答案</summary>
 
-   每步的 token 预算被长 prompt 占满了，后来的请求一个 token 也分不到。看 `iteration_tokens_total` 是不是经常接近预算，再看有没有很长的 prompt。先设 `long_prefill_token_threshold`，例如预算的四分之一。如果等待的原因是 `deferred`，那就是在等 LoRA 名额或 KV 传输，和预算无关。
+   每步的 token 预算被长 prompt 占满了，后来的请求一个 token 也分不到。看 `iteration_tokens_total` 是不是经常接近预算，再看有没有很长的 prompt。先设 `long_prefill_token_threshold`，例如预算的四分之一。如果等待的原因是 `deferred`，那就是在等 LoRA 名额、KV 传输或 schema 编译，和预算无关。
 
    </details>
 
